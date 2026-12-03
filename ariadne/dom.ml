@@ -121,6 +121,10 @@ let remove n =
      (match n.next with Some s -> s.prev <- n.prev | None -> p.last_child <- n.prev));
   n.parent <- None; n.prev <- None; n.next <- None
 
+(* told of a node inserted (its subtree with it): the HTML Standard's
+   insertion steps that the page's state needs (Nodes: autofocus) *)
+let on_insert : (node -> unit) ref = ref (fun _ -> ())
+
 let insert_before parent child reference =
   remove child;
   child.parent <- Some parent;
@@ -128,7 +132,7 @@ let insert_before parent child reference =
   (let d = node_document parent in
    let same = match child.owner, d with Some a, Some b -> a == b | None, None -> true | _ -> false in
    if not same && Option.is_some d then set_owner_tree child d);
-  match reference with
+  (match reference with
   | None ->
     child.prev <- parent.last_child;
     (match parent.last_child with Some l -> l.next <- Some child | None -> parent.first_child <- Some child);
@@ -137,7 +141,8 @@ let insert_before parent child reference =
     child.next <- Some r;
     child.prev <- r.prev;
     (match r.prev with Some p -> p.next <- Some child | None -> parent.first_child <- Some child);
-    r.prev <- Some child
+    r.prev <- Some child);
+  !on_insert child
 
 let append parent child = insert_before parent child None
 

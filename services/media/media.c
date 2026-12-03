@@ -26,6 +26,9 @@
 
 const unsigned char * source_at(const struct source * s, size_t off, size_t n)
 {
+  /* (the readers' place, for a live stream's window: the source is the
+     media's own, const here only for the readers' sake) */
+  if (s->live && off > s->hi) ((struct source *)s)->hi = off;
   if (off < s->base || off - s->base > s->len || s->len - (off - s->base) < n) return NULL;
   return s->buf + (off - s->base);
 }
@@ -36,8 +39,29 @@ size_t source_avail(const struct source * s, size_t off)
   return s->len - (off - s->base);
 }
 
+/* a live stream's bytes the readers are done with, dropped (once they
+   make a MB, a move of what is left a minute or so of radio apart) */
+static void live_window(struct source * s)
+{
+  size_t keep_from = s->hi > LIVE_KEEP ? s->hi - LIVE_KEEP : 0, drop;
+  if (keep_from <= s->base) return;
+  drop = keep_from - s->base;
+  if (drop > s->len) drop = s->len;
+  if (drop < (1u << 20)) return;
+  memmove(s->buf, s->buf + drop, s->len - drop);
+  s->base += drop;
+  s->len -= drop;
+}
+
 int source_feed(struct source * s, const void * p, size_t n)
 {
+  if (s->live) {
+    size_t read_to;
+    live_window(s);
+    read_to = s->hi > s->base ? s->hi - s->base : 0;
+    if (read_to > s->len) read_to = s->len;
+    if (s->len - read_to + n > LIVE_AHEAD) { s->skipped += n; return 0; }
+  }
   if (n > MEDIA_MAX_BYTES - s->len) return -1;
   if (s->len + n > s->cap) {
     size_t cap = s->cap ? s->cap : 65536;
@@ -56,6 +80,7 @@ int source_feed(struct source * s, const void * p, size_t n)
 
 void source_restart(struct source * s, size_t off)
 {
+  s->hi = off;
   s->base = off;
   s->len = 0;
   s->ended = 0;
@@ -329,9 +354,28 @@ static int take_skip(struct media * m, int * frames)
     m->skip -= drop;
   }
   *frames -= drop;
-  if (m->limit >= 0 && m->decoded + *frames > m->limit)
+  /* (a live stream has no end: a length its first headers say, an MP3's
+     Xing frame count, is not its) */
+  if (m->limit >= 0 && !m->src->live && m->decoded + *frames > m->limit)
     *frames = m->decoded >= m->limit ? 0 : (int)(m->limit - m->decoded);
   return drop;
+}
+
+/* the frames to the tap, in WAV's order */
+static void tap(struct media * m, const float * f, int frames, int channels, int order)
+{
+  float buf[256 * 8];
+  int map[8], i, j, c, done;
+  if (order == 0 || channels < 3 || channels > 8) { m->tap(m->tap_arg, f, frames, channels); return; }
+  for (j = 0; j < channels; j++)               /* WAV's place j: the order's channel */
+    for (map[j] = j, c = 0; c < channels; c++)
+      if (roles[order][channels][c] == roles[0][channels][j]) { map[j] = c; break; }
+  for (done = 0; done < frames; done += 256) {
+    int n = frames - done < 256 ? frames - done : 256;
+    for (i = 0; i < n; i++)
+      for (j = 0; j < channels; j++) buf[i * channels + j] = f[(size_t)(done + i) * channels + map[j]];
+    m->tap(m->tap_arg, buf, n, channels);
+  }
 }
 
 void media_emit_float(struct media * m, const float * f, int frames, int channels, int order)
@@ -341,6 +385,7 @@ void media_emit_float(struct media * m, const float * f, int frames, int channel
   drop = take_skip(m, &frames);
   f += (size_t)drop * channels;
   if (frames > media_room(m)) frames = media_room(m);
+  if (m->tap) tap(m, f, frames, channels, order);
   out = m->pcm + 2 * m->pcm_len;
   for (i = 0; i < frames; i++, f += channels) {
     float l = 0, r = 0;
@@ -364,7 +409,7 @@ void media_emit_s16(struct media * m, const short * s, int frames, int channels,
   float buf[512 * 8];
   int drop = take_skip(m, &frames), done = 0;
   s += (size_t)drop * channels;
-  if (channels == 2) {
+  if (channels == 2 && !m->tap) {           /* (the tap: through the floats) */
     if (frames > media_room(m)) frames = media_room(m);
     memcpy(m->pcm + 2 * m->pcm_len, s, (size_t)frames * 4);
     m->pcm_len += frames;
@@ -402,7 +447,8 @@ int media_open(struct media * m, const char * hint)
   if (r == MEDIA_OK) {
     m->opened = 1;
     m->skip0 = m->skip;
-    if (m->rate < 1 || m->channels < 1) return media_fail(m, "a track without a rate or channels");
+    if (m->codec && (m->rate < 1 || m->channels < 1)) return media_fail(m, "a track without a rate or channels");
+    if (!m->codec && !m->vcodec) return media_fail(m, "no track mediad plays");
   }
   else if (r == MEDIA_MORE && m->src->ended) return media_fail(m, "the media ends in its headers");
   return r;

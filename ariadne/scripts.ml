@@ -442,7 +442,9 @@ let geometry_of s : Dom_api.geometry =
     match List.assoc_opt n.id page.Layout.scrollers with
     | Some sc -> [ sc.sleft; sc.stop; sc.sext_w; sc.sext_h; sc.spw; sc.sph ]
     | None ->
-      match Hashtbl.find_opt idx.Layout.blocks n.id, Style.get styles n with
+      (* (as laid out: before transforms) *)
+      let block id = match Hashtbl.find_opt idx.Layout.ublocks id with Some r -> Some r | None -> Hashtbl.find_opt idx.Layout.blocks id in
+      match block n.id, Style.get styles n with
       | Some r, Some st ->
         let bw i = if st.border_style.(i) then int_of_float st.border_width.(i) else 0 in
         let px0 = r.rx + bw 3 and py0 = r.ry + bw 0 in
@@ -451,7 +453,7 @@ let geometry_of s : Dom_api.geometry =
         let pad i = Layout.px st.padding.(i) ~of_:pw in
         Nodes.flat_walk n ~leave:ignore ~enter:(fun (x : Dom.node) ->
             if x != n then
-              (match Layout.element_box idx x with
+              (match Layout.element_box ~laid:true idx x with
                | Some b ->
                  right := max !right (b.rx + b.rw - px0); bottom := max !bottom (b.ry + b.rh - py0);
                  (* (an in-flow child: the end padding after it, its
@@ -487,7 +489,7 @@ let geometry_of s : Dom_api.geometry =
     (* the styles alone, but for what the layout resolves (width, height,
        percentages of the containing block's width) *)
     let styles = styled_now s in
-    let box n = let _, idx, _ = laid_out s in Layout.element_box idx n in
+    let box n = let _, idx, _ = laid_out s in Layout.element_box ~laid:true idx n in
     match Style.get styles n with
     | None -> ""
     | Some st ->
@@ -642,6 +644,12 @@ let geometry_of s : Dom_api.geometry =
         (match (if prop = "min-width" then st.min_width else st.min_height) with Style.Auto -> "auto" | l -> len l ~of_:w_)
       | "max-width" | "max-height" ->
         (match (if prop = "max-width" then st.max_width else st.max_height) with Style.Auto -> "none" | l -> len l ~of_:w_)
+      (* a custom property: its value, var()s substituted (one that cannot
+         be: the guaranteed-invalid value, ""); none: "" (CSS Variables 1) *)
+      | p when String.length p > 2 && String.sub p 0 2 = "--" ->
+        (match Style.Smap.find_opt p st.custom with
+         | Some v -> (match Style.substitute st.custom 0 v with Some v -> String.trim (Css.to_string v) | None -> "")
+         | None -> "")
       (* the others: as cascaded (or animated), else the initial value *)
       | p ->
         (match List.assoc_opt p st.extra with
@@ -668,7 +676,10 @@ let geometry_of s : Dom_api.geometry =
     Option.map (fun (x, y, h) -> (x - sx, y - sy, h)) (Layout.caret_rect page n b) in
   (* a media query as the viewport is: the cascade's own test *)
   let media q = let w, h = s.view in Style.media_ok ~width:w ~height:h (Css.parse_values q) in
-  { box; viewport; page_height; scroll_info; offset_parent; computed; scroll_to; element_at; caret_at; caret_rect; media }
+  let laid_box n =
+    let _, idx, _ = laid_out s in
+    Option.map (fun (r : Layout.rect) -> (r.rx, r.ry, r.rw, r.rh)) (Layout.element_box ~laid:true idx n) in
+  { box; laid_box; viewport; page_height; scroll_info; offset_parent; computed; scroll_to; element_at; caret_at; caret_rect; media }
 
 (* localStorage (the HTML Standard's): an origin's, every page of it sees
    it while Ariadne runs; keys in the order they were set *)
@@ -940,6 +951,17 @@ let media_control s (n : Dom.node) action frac =
             (Printf.sprintf "__mediaControl(%s, %S, %g)" (js_string (Dom_api.handle s.dom n)) action frac));
   refresh_group s
 
+(* the user's exit from full screen (Escape): the page's document fully
+   exited (the prelude's Fullscreen API) *)
+let fullscreen_exit s =
+  ignore (eval s ~name:"fullscreen" "__fsUserExit()");
+  refresh_group s
+
+(* the viewport resized (the window, full screen): the resize steps *)
+let resized s =
+  ignore (eval s ~name:"resize" "__resized()");
+  refresh_group s
+
 let target_args s (n : Dom.node option) = match n with
   | Some n -> Printf.sprintf "%S, %S, %S" (Dom_api.handle s.dom n) (Dom_api.type_tag n) (Dom_api.node_name n)
   | None -> "\"\", \"\", \"\""
@@ -1145,7 +1167,7 @@ let rec close s =
 let workers_made = ref 0
 
 (* the prelude's texts, which a parent's script runs in a new realm *)
-let prelude_texts () = [ Js_prelude.url_polyfill; Js_prelude.source ]
+let prelude_texts () = [ Js_prelude.url_polyfill; Js_prelude.source; Js_webaudio.source ]
 
 (* a realm's context, told by its parent's script *)
 let set_realm_cx sid id =
@@ -1398,6 +1420,7 @@ let run ?progress ?(framed = false) ?parent ?(around = fun f -> f ()) ?(shown = 
         around (fun () -> match eval s ~name code with Some r when not r.ok -> incr failed | _ -> ()) in
       run_one ~name:"url.js" Js_prelude.url_polyfill;
       run_one ~name:"prelude.js" Js_prelude.source;
+      run_one ~name:"webaudio.js" Js_webaudio.source;
       let quote x = "\"" ^ String.concat "\\\"" (String.split_on_char '"' x) ^ "\"" in
       (* (a frame's browsing context name: its iframe's name, as the HTML
          Standard creates its navigable; window.name gives it) *)

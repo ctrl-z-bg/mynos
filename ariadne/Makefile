@@ -24,8 +24,8 @@ all: ariadne.byte
 
 core: $(CORE) expected.cmo expected_layout.cmo
 
-ariadne.byte: $(CORE) loader.ml websocket.ml media_element.ml check_images.ml check_js.ml js_prelude.ml scripts.ml ariadne.ml $(MYNOS)
-	$(OCAMLC) mynos.cma unix.cma threads.cma -o $@ $(CORE) loader.ml websocket.ml media_element.ml check_images.ml check_js.ml js_prelude.ml scripts.ml ariadne.ml
+ariadne.byte: $(CORE) loader.ml websocket.ml media_element.ml check_images.ml check_js.ml js_prelude.ml js_webaudio.ml scripts.ml ariadne.ml $(MYNOS)
+	$(OCAMLC) mynos.cma unix.cma threads.cma -o $@ $(CORE) loader.ml websocket.ml media_element.ml check_images.ml check_js.ml js_prelude.ml js_webaudio.ml scripts.ml ariadne.ml
 
 # generated at every make, replaced only when they change (so that a file
 # copied back with an older date, as rsync does, still counts): the test
@@ -76,7 +76,7 @@ fonts.cmo: ttf.cmo inflate.cmo style.cmo
 forms.cmo: dom.cmi nodes.cmo text.cmo url.cmo
 dom_api.cmo: dom.cmi nodes.cmo xml.cmo cssgrammar.cmo style.cmo html.cmi selector.cmo css.cmo forms.cmo text.cmo
 svg.cmo: style.cmo dom.cmi
-layout.cmo: par.cmo style.cmo fonts.cmo forms.cmo svg.cmo dom.cmi nodes.cmo
+layout.cmo: par.cmo style.cmo fonts.cmo forms.cmo svg.cmo dom.cmi nodes.cmo dom_api.cmo
 
 # the checks, on the host's ocamlrun: the core's (tests/run_tests.ml), and
 # html5lib-tests (tests/html5lib.ml, with a copy of MyNOS's Json)

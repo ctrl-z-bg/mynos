@@ -14,6 +14,10 @@ type _ request =
   | Wait : int -> (int * int * string) request
   | Close : int -> unit request
   | Seek : int * int -> int request
+  | Live : int -> unit request
+  | Route : int * int -> unit request
+  | Vinfo : int -> (string * int * int) request
+  | Vring : int * int * int * int -> unit request
 
 let session_f = Wire.(field "session" int)
 let feed_args = Wire.(pair session_f (field "bytes" string))
@@ -23,6 +27,9 @@ let info_codec =
 let volume_args = Wire.(pair session_f (field "level" int))
 let seek_args = Wire.(pair session_f (field "time" int))
 let status_codec = Wire.(triple (field "state" int) (field "time" int) (field "error" string))
+let vinfo_codec = Wire.(triple (field "codec" string) (field "width" int) (field "height" int))
+let vring_args =
+  Wire.(pair (pair session_f (field "width" int)) (pair (field "height" int) (field "slots" int)))
 
 module Protocol = struct
   let id = "media/1"
@@ -61,7 +68,25 @@ module Protocol = struct
          the end of the bytes fed, or a place past or before them (fetched with a Range request), \
          the bytes held dropped. Until the bytes that say the place have come, status says 5 \
          (seeking)."
-        seek_args Wire.int ]
+        seek_args Wire.int;
+      request 12 "live"
+        "A live stream (a length not known, no Range): only a window of its bytes is held, \
+         those decoded dropped; it does not seek."
+        session_f Wire.unit;
+      request 13 "route"
+        "The session's sound into a Web Audio graph (webaudio/1's node: a \
+         MediaElementAudioSourceNode), not to soundd; node 0: to soundd again."
+        Wire.(pair session_f (field "node" int)) Wire.unit;
+      request 14 "vinfo"
+        "The media's video once its headers are read: its codec (\"\" none), the picture's size."
+        session_f vinfo_codec;
+      request 15 "vring"
+        "The video's pictures, scaled to width x height, into the ring that follows this request, \
+         shared: a header of 16 words of 24 bits (the picture shown's sequence number, slot, time \
+         in ms (low 24 bits, high), the pictures shown, dropped, the picture's own width and \
+         height) in its first rows of width words, then each slot's pixels (0xRRGGBB). Each \
+         picture is shown at its time; another ring replaces the one before."
+        vring_args Wire.unit ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -81,6 +106,10 @@ module Protocol = struct
     | Wait s -> case 9; Wire.write w session_f s
     | Close s -> case 10; Wire.write w session_f s
     | Seek (s, t) -> case 11; Wire.write w seek_args (s, t)
+    | Live s -> case 12; Wire.write w session_f s
+    | Route (s, n) -> case 13; Wire.write w Wire.(pair session_f (field "node" int)) (s, n)
+    | Vinfo s -> case 14; Wire.write w session_f s
+    | Vring (s, wd, h, n) -> case 15; Wire.write w vring_args ((s, wd), (h, n))
 
   let read_request r =
     match Wire.read r Wire.int with
@@ -96,6 +125,10 @@ module Protocol = struct
     | 9 -> Request (Wait (Wire.read r session_f))
     | 10 -> Request (Close (Wire.read r session_f))
     | 11 -> let s, t = Wire.read r seek_args in Request (Seek (s, t))
+    | 12 -> Request (Live (Wire.read r session_f))
+    | 13 -> let s, n = Wire.read r Wire.(pair session_f (field "node" int)) in Request (Route (s, n))
+    | 14 -> Request (Vinfo (Wire.read r session_f))
+    | 15 -> let (s, wd), (h, n) = Wire.read r vring_args in Request (Vring (s, wd, h, n))
     | n -> raise (Wire.Error (Printf.sprintf "media: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -111,6 +144,10 @@ module Protocol = struct
     | Wait _ -> status_codec
     | Close _ -> Wire.unit
     | Seek _ -> Wire.int
+    | Live _ -> Wire.unit
+    | Route _ -> Wire.unit
+    | Vinfo _ -> vinfo_codec
+    | Vring _ -> Wire.unit
 end
 
 module I = Ipc.Make (Protocol)
@@ -145,6 +182,25 @@ let open_session ?media ?(hint = "") () =
 
 let feed s b = call s.media (Feed (s.id, b))
 let end_of_data s = call s.media (End s.id)
+let live s = call s.media (Live s.id)
+let route s node = call s.media (Route (s.id, node))
+
+let vinfo s = call s.media (Vinfo s.id)
+
+(* the request, then the ring, shared, on the same connection (as
+   Display.window attaches a window's pixels) *)
+let vring s ring ~width ~height ~slots =
+  let req = Vring (s.id, width, height, slots) in
+  let ch = Mynos.connect (Mynos.lookup (I.service s.media)) in
+  let answer =
+    Fun.protect ~finally:(fun () -> try Mynos.free_channel ch with Mynos.Error _ -> ())
+      (fun () ->
+         Mynos.send ch (I.request_message req);
+         Gfx.send_shared ch ring;
+         Mynos.recv ch) in
+  I.read_reply answer req
+
+let vring_rows width = (16 + width - 1) / width
 
 type info = {
   container : string;

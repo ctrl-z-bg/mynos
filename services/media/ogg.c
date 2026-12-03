@@ -16,6 +16,10 @@
  * the exact length (RFC 7845, 4.4), so the encoder's padding at the end
  * is not played: read as that page arrives, and looked for at the file's
  * end when all its bytes are there before (for the duration).
+ *
+ * A live stream (internet radio, Icecast) is a chain of them (RFC 3533,
+ * 4): each song a logical stream of its own, its headers again; at the
+ * end of one the next is read on, at the same rate and channels.
  */
 
 #include <stdlib.h>
@@ -40,6 +44,7 @@ struct ogg {
      granule) */
   int seeking;
   long long prev_gran;
+  int relinking;               /* a live chain's next link: its headers */
 };
 
 /* a page's header at b: its stream, its granule position (-1: no packet
@@ -110,7 +115,7 @@ static void length(struct media * m, struct ogg * g)
 static void page_in(struct media * m, struct ogg * g, ogg_page * og)
 {
   if (ogg_stream_pagein(&g->os, og) < 0) return;  /* another stream's */
-  if (ogg_page_eos(og) && g->kind) {
+  if (ogg_page_eos(og) && g->kind && !m->src->live) {
     long long granule = ogg_page_granulepos(og);
     if (g->kind == CODEC_OPUS) granule -= g->c.preskip;
     if (granule >= 0) m->duration = m->limit = granule;
@@ -180,7 +185,7 @@ ready:
   m->channels = g->c.channels;
   m->codec = g->c.name;
   m->skip = g->c.preskip;
-  if (m->src->ended) length(m, g);
+  if (m->src->ended && !m->src->live) length(m, g);
   return MEDIA_OK;
 }
 
@@ -190,12 +195,32 @@ static int ogg_decode(struct media * m)
   ogg_page og;
   ogg_packet op;
   int r;
-  if (!g->lengthed && m->src->ended) length(m, g);
+  if (!g->lengthed && m->src->ended && !m->src->live) length(m, g);
+  if (g->relinking) {
+    int rate = m->rate, channels = m->channels;
+    if ((r = ogg_open(m)) != MEDIA_OK) return r;
+    g->relinking = 0;
+    if (m->rate != rate || m->channels != channels)
+      return media_fail(m, "a live Ogg stream changed its rate or channels");
+  }
   for (;;) {
     r = ogg_stream_packetout(&g->os, &op);
     if (r > 0) return g->c.decode(m, &g->c, op.packet, (size_t)op.bytes);
     if (r < 0) continue;                        /* a gap */
-    if (ogg_stream_eos(&g->os)) return MEDIA_END;
+    if (ogg_stream_eos(&g->os)) {
+      if (!m->src->live) return MEDIA_END;
+      /* (its bytes ended there, none in libogg's either: the end) */
+      if (m->src->ended && source_avail(m->src, g->at) == 0 && g->oy.fill == g->oy.returned) return MEDIA_END;
+      /* the chain's next link: its headers read as for the first */
+      if (g->c.close) g->c.close(&g->c);
+      memset(&g->c, 0, sizeof g->c);
+      ogg_stream_clear(&g->os);
+      g->stream = 0;
+      g->kind = 0;
+      g->headers = 0;
+      g->relinking = 1;
+      return ogg_decode(m);
+    }
     r = page(m, g, &og);
     if (r != MEDIA_OK) return r;
     if (g->seeking && ogg_page_serialno(&og) == g->serial) {

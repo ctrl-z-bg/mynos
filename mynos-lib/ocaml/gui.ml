@@ -483,7 +483,12 @@ exception Quit
 
 let last_press_time = ref 0.
 
-let run ?(title = "") ?(tick = 0.) ?resizable ?unsaved w h state frame =
+(* the tick a frame asked for (set_tick: a video playing), else run's *)
+let tick_asked = ref None
+let set_tick t = tick_asked := t
+
+let run ?(title = "") ?tick:(tick0 = 0.) ?resizable ?unsaved w h state frame =
+  let tick () = match !tick_asked with Some t -> t | None -> tick0 in
   let window =
     try Display.window ~title w h with
     | Ipc.Remote_error (_, m) | Failure m ->
@@ -508,7 +513,7 @@ let run ?(title = "") ?(tick = 0.) ?resizable ?unsaved w h state frame =
   (* ticks keep their pace: the wait for the next one is what is left until
      it is due, not a whole period after every event (moving the mouse over
      a window stopped its animation) *)
-  let next_tick = ref (Mynos.uptime () +. tick) in
+  let next_tick = ref (Mynos.uptime () +. tick ()) in
   (* the close box with changes not saved: a question over the window,
      which takes the clicks meanwhile (a modal, as the file picker) *)
   let closing = ref false in
@@ -531,9 +536,9 @@ let run ?(title = "") ?(tick = 0.) ?resizable ?unsaved w h state frame =
         close) in
   let first_broken = ref 0. and last_broken = ref neg_infinity in
   let rec loop state =
-    if tick > 0. && Mynos.uptime () >= !next_tick then begin
+    if tick () > 0. && Mynos.uptime () >= !next_tick then begin
       ui.tick <- true;
-      next_tick := Mynos.uptime () +. tick
+      next_tick := Mynos.uptime () +. tick ()
     end;
     Gfx.fill ui.g 0 0 (width ui) (height ui) background;
     pieces := [];
@@ -556,7 +561,9 @@ let run ?(title = "") ?(tick = 0.) ?resizable ?unsaved w h state frame =
       let changed = ui.clicked || ui.keys <> [] in
       ui.clicked <- false; ui.keys <- []; ui.tick <- false; ui.wheel <- 0; ui.released <- [];
       if changed then loop state else
-      let timeout = if tick > 0. then max 0.001 (!next_tick -. Mynos.uptime ()) else tick in
+      (* (a faster tick asked: due sooner) *)
+      if tick () > 0. && !next_tick -. Mynos.uptime () > tick () then next_tick := Mynos.uptime () +. tick ();
+      let timeout = if tick () > 0. then max 0.001 (!next_tick -. Mynos.uptime ()) else tick () in
       (match Display.next_event ~timeout ui.window with
        | Display.Close ->
          (match unsaved with
@@ -585,7 +592,7 @@ let run ?(title = "") ?(tick = 0.) ?resizable ?unsaved w h state frame =
          ui.held <- List.filter (( <> ) k) ui.held;
          loop state
        | Display.Tick ->
-         ui.tick <- true; next_tick := Mynos.uptime () +. tick; loop state
+         ui.tick <- true; next_tick := Mynos.uptime () +. tick (); loop state
        | Display.Focus f ->
          (* the keys held go with the focus: their releases come to
             another window *)

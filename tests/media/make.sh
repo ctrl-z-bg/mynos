@@ -17,3 +17,28 @@ tone 620 48000 tone-620.opus -c:a libopus -b:a 48k
 tone 740 44100 tone-740.flac -c:a flac
 tone 800 44100 tone-800.m4a -c:a aac -b:a 96k
 tone 1000 48000 tone-1000.webm -c:a libopus -b:a 48k
+# a live stream's chain (RFC 3533, 4; Icecast's): three Vorbis links, one
+# after the other, each its own serial number; played through as a live
+# stream (MEDIATOOL_LIVE), the tone their average, 550 Hz
+for hz in 440 550 660; do
+    tone $hz 44100 link-$hz.ogg -c:a libvorbis -q:a 2 -serial_offset $hz
+done
+cat link-440.ogg link-550.ogg link-660.ogg > tone-chain.ogg
+rm link-440.ogg link-550.ogg link-660.ogg
+# videos (V1): a second of solid colours, a quarter of a second each (red,
+# green, blue, white; 12 frames a second, 160x120: mediatool names each
+# run's colour and time), with a tone of their own (Opus)
+video() {  # frequency, output, codec options...
+    hz=$1 out=$2; shift 2
+    ffmpeg -v error -y \
+        -f lavfi -i "color=c=red:s=160x120:r=12:d=0.25" -f lavfi -i "color=c=lime:s=160x120:r=12:d=0.25" \
+        -f lavfi -i "color=c=blue:s=160x120:r=12:d=0.25" -f lavfi -i "color=c=white:s=160x120:r=12:d=0.25" \
+        -f lavfi -i "sine=frequency=$hz:sample_rate=48000:duration=1" \
+        -filter_complex "[0:v][1:v][2:v][3:v]concat=n=4:v=1:a=0,format=yuv420p[v]" -map "[v]" -map 4:a \
+        -af volume=3 -ac 2 -c:a libopus -b:a 48k -map_metadata -1 -fflags +bitexact "$@" "$out"
+}
+video 1250 video-vp9.webm -c:v libvpx-vp9 -b:v 100k -g 6
+video 1750 video-vp8.webm -c:v libvpx -b:v 100k -g 6
+video 2000 video-av1.webm -c:v libaom-av1 -b:v 100k -g 6 -cpu-used 8 -row-mt 0
+# H.264 (High, B-frames: reordered) and AAC in MP4
+video 2250 video-h264.mp4 -c:v libx264 -profile:v high -bf 2 -g 6 -c:a aac -b:a 64k -movflags +faststart

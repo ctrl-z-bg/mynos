@@ -51,9 +51,11 @@
 #            an IDE disk and an NE2000 (doc/decisions/virtio.md)
 #   KVM      if set, the host's processor runs MyNOS's (KVM: /dev/kvm),
 #            far faster than emulating it; run-demo.sh sets it if it can
-#   SOUND    a Sound Blaster 16 (soundd), heard through this audio backend
+#   SOUND    a sound card (soundd), heard through this audio backend
 #            of QEMU's (pipewire, pa, alsa, coreaudio...), or wav:FILE to
-#            record it; run-demo.sh picks one
+#            record it; run-demo.sh picks one. The card: a virtio one
+#            (virtio-sound-pci) on AArch64 and with VIRTIO on the x86-64,
+#            else a Sound Blaster 16; SOUNDCARD=sb16 or virtio chooses
 #   VERBOSE  if set, kernel messages stay on screen after boot (they always
 #            go to the second serial port)
 #   USB      if set, an xHCI controller (qemu-xhci) with a USB keyboard
@@ -105,23 +107,38 @@ if [ -z "$modules" ] && [ -z "${KERNEL_ONLY:-}" ]; then
     exec "$root/tools/run-demo.sh" -- "$@"
 fi
 
+# the sound card (SOUNDCARD: sb16 or virtio): a virtio one on AArch64
+# and, with VIRTIO, on the x86-64 (media.md, choice 5); the i386 keeps
+# the Sound Blaster 16 of its PC
+card=${SOUNDCARD:-}
+if [ -z "$card" ]; then
+    case ${ARCH:-i386} in
+        aarch64) card=virtio ;;
+        x86_64) card=sb16; [ -n "${VIRTIO:-}" ] && card=virtio ;;
+        *) card=sb16 ;;
+    esac
+fi
+case $card in
+    virtio) snddev="-device virtio-sound-pci,audiodev=snd,streams=1" ;;   # (output only: soundd records nothing)
+    *) snddev="-device sb16,audiodev=snd" ;;
+esac
 audio=
 case ${SOUND:-} in
     "") ;;
-    wav:*) audio="-audiodev wav,id=snd,path=${SOUND#wav:} -device sb16,audiodev=snd" ;;
-    *) audio="-audiodev $SOUND,id=snd -device sb16,audiodev=snd" ;;
+    wav:*) audio="-audiodev wav,id=snd,path=${SOUND#wav:} $snddev" ;;
+    *) audio="-audiodev $SOUND,id=snd $snddev" ;;
 esac
 
-# AArch64 (QEMU virt, doc/decisions/aarch64.md): virtio devices only, no
-# sound card, no KVM on a PC (on an AArch64 host, KVM=1: its own processor);
+# AArch64 (QEMU virt, doc/decisions/aarch64.md): virtio devices only (the
+# sound card too), no KVM on a PC (on an AArch64 host, KVM=1: its own processor);
 # one UART, COM2's part: of a
 # caller's two -serial (COM1's, COM2's) the second is kept. A caller's
 # PC options go (-machine, -vga: the machine is virt), and the devices
 # virt always has here (keyboard, tablet, GPU) are not added twice
 if [ "${ARCH:-i386}" = aarch64 ]; then
-    VIRTIO=1 audio= rom=,romfile=     # (no network boot ROM: no firmware)
+    VIRTIO=1 rom=,romfile=     # (no network boot ROM: no firmware)
     [ "$(uname -m)" = aarch64 ] || KVM=
-    case ${MACHINE:-virt} in raspi*) NET= ;; esac   # (a Pi's network: not yet)
+    case ${MACHINE:-virt} in raspi*) NET= audio= ;; esac   # (a Pi's network, its sound: not yet)
     n=0
     for a; do [ "$a" = -serial ] && n=$((n + 1)); done
     drop=$((n >= 2)) skip= prev=

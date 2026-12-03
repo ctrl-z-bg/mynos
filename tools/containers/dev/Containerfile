@@ -85,4 +85,13 @@ ENV MYNOS_CC=musl-gcc \
 RUN apt-get update \
  && apt-get install -y --no-install-recommends grub-pc-bin xorriso \
  && rm -rf /var/lib/apt/lists/*
+# C++ for the libraries written in it (openh264's decoder, in mediad:
+# doc/decisions/media.md, choice 9), compiled without a C++ library:
+# REALGCC=$MYNOS_GXX musl-gcc -nostdinc++ -fno-exceptions -fno-rtti
+# (musl's headers; operator new and the rest are mediad's own). Last,
+# so that adding it reuses every layer above
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends g++ \
+ && rm -rf /var/lib/apt/lists/*
+ENV MYNOS_GXX=i686-linux-gnu-g++
 WORKDIR /mynos
