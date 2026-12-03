@@ -192,7 +192,8 @@ let fetch_css ?(get = fun u -> Loader.load ~dest:Loader.Style u) url =
 (* a sheet, after the sheets it imports (three levels at most): those
    fetched together, used in their order *)
 let rec with_imports ?get ?parsed ~base ~depth ?media text =
-  (* (parsed already, with the page's other sheets: numbered now, in order) *)
+  (* (parsed already, with the page's other sheets: numbered now; its place
+     in the cascade is its place in the page's list, after its imports) *)
   let sh = match parsed with
     | Some sh -> Style.number sh
     | None -> Style.parse_sheet ~base ?media text in

@@ -185,6 +185,21 @@ let sources () =
        | _ -> ()) doc;
    if !bad <> [] then prerr_endline ("unequal: " ^ String.concat ", " !bad);
    check "style: a cascade made anew, its styles equal" (!bad = []));
+  (* rules of equal specificity: in their sheets' order in the document
+     (an imported sheet before its importer), not in the order the sheets
+     were parsed (CSS Cascade 4, order of appearance; mynos-3a9g.72) *)
+  (let doc = Html.parse "<p>a</p>" in
+   let importer = Style.parse_sheet "p { color: #ff0000 }" in
+   let imported = Style.parse_sheet "p { color: #008000 } p { color: #0000ff }" in
+   let color sheets =
+     let st = Style.compute ~width:800 ~height:600 sheets doc in
+     let c = ref (-1) in
+     Dom.iter (fun n -> if Dom.name n = "p" then Option.iter (fun (s : Style.t) -> c := s.color) (Style.get st n)) doc;
+     !c in
+   check "style: an imported sheet's rules before its importer's, parsed after it"
+     (color [ importer ] = 0xff0000 && color [ imported; importer ] = 0xff0000);
+   check "style: a sheet put before another, its rules before the other's"
+     (color [ importer; imported ] = 0x0000ff && color [ imported ] = 0x0000ff && color [ importer; imported; importer ] = 0xff0000));
   (* a request's headers (the Fetch Standard, Referrer Policy, Fetch Metadata) *)
   (let h ~dest ?referrer ?user u = Request.fetch_headers ~dest ?referrer ?user u in
    let get k l = List.assoc_opt k l in

@@ -1866,7 +1866,8 @@ type rule = {
   sel : Selector.complex;
   anc : string list;            (* the ancestor filter's keys (Selector.ancestor_keys) *)
   spec : int;
-  order : int;
+  order : int;                  (* its place in its sheet, from 1 *)
+  sheet : int;                  (* its sheet's ([number]): placed by the cascade's list *)
   decls : decl list;
   media : cv list list;         (* the conditions it sits in: all must hold *)
   origin : origin;
@@ -1885,9 +1886,13 @@ type keyframes = (float list * decl list) list
 type sheet = { rules : rule list; imports : (string * cv list) list; faces : font_face list;
                keyframes : (string * keyframes) list }
 
-(* rules are numbered in the order their sheets were parsed: a sheet's
-   from 1 by [flatten], then given their place by [number] (a sheet may be
-   parsed in a worker domain, Par; numbered by its caller, in order) *)
+(* a sheet's rules are numbered from 1 by [flatten], and given their
+   sheet's number by [number] (a sheet may be parsed in a worker domain,
+   Par; numbered by its caller). Rules of equal specificity are ordered by
+   their sheets' places in the list the cascade is given (the document's
+   order, an imported sheet before its importer: CSS Cascade 4, order of
+   appearance), then by their places in their sheet; not by when their
+   sheets were parsed (mynos-3a9g.72) *)
 let counter = Atomic.make 0
 
 (* url()s made absolute: against the sheet's own URL (a data: URL, or a
@@ -1980,7 +1985,7 @@ let flatten ~origin ?base ?(media = []) rules_in =
              if pseudo = None || pseudo = Some "before" || pseudo = Some "after" then begin
                incr counter;
                out := { sel; anc = Selector.ancestor_keys sel; spec = Selector.specificity sel;
-                        order = !counter; decls; media; origin; pseudo } :: !out
+                        order = !counter; sheet = 0; decls; media; origin; pseudo } :: !out
              end) sels
        | None -> ());
       go media rest
@@ -2025,10 +2030,10 @@ let flatten ~origin ?base ?(media = []) rules_in =
   go media rules_in;
   { rules = List.rev !out; imports = List.rev !imports; faces = List.rev !faces; keyframes = List.rev !keyframes }
 
-(* a sheet's rules after those of the sheets parsed before it *)
+(* a sheet's rules given its number, one no other sheet has *)
 let number (sh : sheet) =
-  let base = Atomic.fetch_and_add counter (List.length sh.rules) in
-  if base = 0 then sh else { sh with rules = List.map (fun r -> { r with order = r.order + base }) sh.rules }
+  let id = 1 + Atomic.fetch_and_add counter 1 in
+  { sh with rules = List.map (fun r -> { r with sheet = id }) sh.rules }
 
 (* a sheet whose rules are not yet numbered ([number]): what a worker
    domain may do, nothing shared touched (after [prepare]) *)
@@ -2204,14 +2209,26 @@ type index = {
   by_class : (string, rule list) Hashtbl.t;
   by_tag : (string, rule list) Hashtbl.t;
   mutable any : rule list;
+  mutable places : (int, int) Hashtbl.t;   (* a sheet's number: its place in the index's sheets *)
 }
+
+let empty_index () = { by_id = Hashtbl.create 256; by_class = Hashtbl.create 1024; by_tag = Hashtbl.create 64; any = [];
+                       places = Hashtbl.create 16 }
+
+(* the sheets' places, in their order (a sheet given twice: its last) *)
+let place_sheets ix sheets =
+  let t = Hashtbl.create 16 in
+  List.iteri (fun i (sh : sheet) -> match sh.rules with
+      | r :: _ -> Hashtbl.replace t r.sheet i
+      | [] -> ()) sheets;
+  ix.places <- t
 
 (* the elements' rules, or (with [~pseudo:true]) the pseudo-elements' *)
 (* [into]: an index to add the sheets' rules to (a copy of another's) *)
 let build_index ?(pseudo = false) ?into ~width ~height sheets =
   let ix = match into with
     | Some ix -> ix
-    | None -> { by_id = Hashtbl.create 256; by_class = Hashtbl.create 1024; by_tag = Hashtbl.create 64; any = [] } in
+    | None -> let ix = empty_index () in place_sheets ix sheets; ix in
   let add tbl k r = Hashtbl.replace tbl k (r :: Option.value (Hashtbl.find_opt tbl k) ~default:[]) in
   List.iter (fun sh ->
       List.iter (fun r ->
@@ -2269,8 +2286,9 @@ let declarations_for ?(filter = Hashtbl.create 1) ?pseudo ix (n : Dom.node) =
   List.iter (fun c -> take (Option.value (Hashtbl.find_opt ix.by_class c) ~default:[])) (List.sort_uniq compare (classes n));
   take (Option.value (Hashtbl.find_opt ix.by_tag (Dom.name n)) ~default:[]);
   (* one rule matched through two keys counts once *)
-  let matched = List.sort_uniq (fun a b -> compare (a.origin = Author, a.spec, a.order) (b.origin = Author, b.spec, b.order))
-      !candidates in
+  let place r = Option.value (Hashtbl.find_opt ix.places r.sheet) ~default:(-1) in
+  let matched = List.map snd (List.sort_uniq (fun (a, _) (b, _) -> compare a b)
+      (List.map (fun r -> ((r.origin = Author, r.spec, place r, r.order), r)) !candidates)) in
   let ua = List.filter (fun r -> r.origin = User_agent) matched
   and author = List.filter (fun r -> r.origin = Author) matched in
   let inline = match Dom.attr n "style", pseudo with Some s, None -> valid_decls (Css.parse_declarations s) | _ -> [] in
@@ -2341,7 +2359,7 @@ let index_memo : (sheet list * int * int * index * index * (string, feature) Has
 let index_lock = Mutex.create ()
 (* (a copy to add to: the lists are shared, the tables and features not) *)
 let copy_index ix = { by_id = Hashtbl.copy ix.by_id; by_class = Hashtbl.copy ix.by_class;
-                      by_tag = Hashtbl.copy ix.by_tag; any = ix.any }
+                      by_tag = Hashtbl.copy ix.by_tag; any = ix.any; places = ix.places }
 let copy_features feats =
   let c = Hashtbl.create (Hashtbl.length feats) in
   Hashtbl.iter (fun k f -> Hashtbl.replace c k { where = f.where; targets = Option.map Hashtbl.copy f.targets }) feats;
@@ -2355,8 +2373,9 @@ let indexes ~width ~height sheets =
     (* the indexes of fewer sheets, all of them among these (a page that
        added a sheet: YouTube's <style>s, 22,000 rules indexed again at each
        one, 100-200 ms, mynos-ea9s): copied, the other sheets' rules added.
-       A rule's place in the cascade is its own (origin, specificity,
-       order), not its place in the index's lists *)
+       A rule's place in the cascade is its (origin, specificity, its
+       sheet's place in these sheets, its place in its sheet), not its
+       place in the index's lists; the places made again for these *)
     let base = Mutex.protect index_lock (fun () ->
         List.fold_left (fun best ((s, w, h, _, _, _) as e) ->
             if w = width && h = height && List.for_all (fun x -> List.memq x sheets) s then
@@ -2368,10 +2387,9 @@ let indexes ~width ~height sheets =
       | Some (s, _, _, ix, pix, feats) ->
         (copy_index ix, copy_index pix, copy_features feats, List.filter (fun x -> not (List.memq x s)) sheets)
       | None ->
-        ({ by_id = Hashtbl.create 256; by_class = Hashtbl.create 1024; by_tag = Hashtbl.create 64; any = [] },
-         { by_id = Hashtbl.create 256; by_class = Hashtbl.create 1024; by_tag = Hashtbl.create 64; any = [] },
-         Hashtbl.create 1024, sheets) in
+        (empty_index (), empty_index (), Hashtbl.create 1024, sheets) in
     let ix = build_index ~into:ix ~width ~height todo and pix = build_index ~pseudo:true ~into:pix ~width ~height todo in
+    place_sheets ix sheets; pix.places <- ix.places;
     (* the features the rules read, and where (Selector.features) *)
     List.iter (fun (sh : sheet) -> List.iter (fun (r : rule) ->
         let subj = Selector.subject_keys r.sel in
