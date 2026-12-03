@@ -1,0 +1,205 @@
+(* Orpheus: MyNOS's media player (doc/decisions/media.md, choice 12).
+   Music and the videos mediad decodes, from the disks.
+
+     orpheus FILE          FILE, playing
+     orpheus [FOLDER]      the folder's media (/disk by default), to choose
+     orpheus --check FILE  FILE played without a window: its format, a
+                           picture of its video, its end (the tests)
+
+   Space plays or pauses, S stops, Left and Right go five seconds back or
+   on, Up and Down change the volume, L shows the folder's list, F the
+   video alone, O opens a file, Q quits. *)
+
+let width = 720 and height = 480
+let bar = 76                 (* the controls, below *)
+let list_w = 260             (* the folder's list, at the left, beside a video *)
+
+type state = {
+  p : Player.t;
+  mutable folder : string;
+  mutable items : string list;          (* the folder's media *)
+  mutable show_list : bool;
+  mutable full : bool;                  (* the video alone, no controls *)
+  mutable picker_asked : bool;
+}
+
+let load_folder st dir =
+  st.folder <- dir;
+  st.items <- Core.media_of (List.map (fun e -> (e.Gui.name, e.Gui.is_dir)) (try Gui.entries dir with _ -> []))
+
+let play_file st path =
+  Player.open_file st.p path;
+  let dir = Filename.dirname path in
+  if dir <> st.folder then load_folder st dir
+
+let state_text = function
+  | Media.Idle -> "Ready" | Media.Playing -> "Playing" | Media.Paused -> "Paused"
+  | Media.Ended -> "Ended" | Media.Seeking -> "Seeking" | Media.Failed m -> m
+
+(* ---- the window ---- *)
+
+let frame ui st =
+  let g = ui.Gui.g in
+  let w = Gui.width ui and h = Gui.height ui in
+  let p = st.p in
+  let status = Player.status p in
+  let playing = match status with Some (Media.Playing, _, _) -> true | _ -> false in
+  (* (play: from the start again once it has ended) *)
+  let replay () =
+    (match status with Some (Media.Ended, _, _) -> Player.seek p 0. | _ -> ());
+    Player.play p in
+  let is_video = match p.Player.video with Some (c, _, _) -> c <> "" | None -> false in
+  (* (a video playing: a frame every 60th of a second; else four a second) *)
+  Gui.set_tick (if playing && is_video then Some (1. /. 60.) else Some 0.25);
+  let controls = not (st.full && is_video) in
+  let bar_h = if controls then bar else 0 in
+  let main_h = h - bar_h in
+  let list_on = st.show_list && st.items <> [] && controls in
+  let lx = if list_on then list_w else 0 in
+  (* the picture, or the file's name *)
+  Gfx.fill g lx 0 (w - lx) main_h (if is_video then 0x000000 else 0x23272B);
+  if is_video then begin
+    match p.Player.video with
+    | Some (_, vw, vh) ->
+      let x, y, fw, fh = Core.fit ~w:vw ~h:vh ~bw:(w - lx) ~bh:main_h in
+      (match Player.picture p ~w:fw ~h:fh with
+       | Some (ring, row, rw, rh, _) -> Gfx.blit ring 0 row g (lx + x) y (min rw fw) (min rh fh)
+       | None -> ())
+    | None -> ()
+  end else begin
+    let cx = lx + 24 in
+    if p.Player.path = "" then
+      ignore (Gfx.text g cx 40 "No file: choose one (O, or the list)" 0xB0BEC5)
+    else begin
+      ignore (Gfx.text ~bold:true ~max:((w - cx - 16) / Gfx.char_w) g cx 40
+                (Filename.remove_extension (Filename.basename p.Player.path)) 0xFFFFFF);
+      let fmt = match p.Player.info with
+        | Some i ->
+          let c = String.uppercase_ascii i.Media.container and k = String.uppercase_ascii i.Media.codec in
+          Printf.sprintf "%s, %d Hz, %s" (if c = k then c else c ^ ", " ^ k) i.Media.rate
+                      (match i.Media.channels with 1 -> "mono" | 2 -> "stereo" | n -> string_of_int n ^ " channels")
+        | None -> "" in
+      ignore (Gfx.text ~max:((w - cx - 16) / Gfx.char_w) g cx 64 fmt 0xB0BEC5);
+      ignore (Gfx.text ~max:((w - cx - 16) / Gfx.char_w) g cx 84 (Filename.dirname p.Player.path) 0x78909C)
+    end
+  end;
+  (* the folder's list *)
+  if list_on then begin
+    Gfx.fill g 0 0 list_w main_h Gui.background;
+    ignore (Gfx.text ~max:((list_w - 16) / Gfx.char_w) g 8 6 st.folder Gui.muted);
+    Gui.scroll ui 1 0 26 list_w (main_h - 26) (fun top ->
+        List.iteri (fun i name ->
+            let path = Gui.join st.folder name in
+            if Gui.list_item ui 0 (top + i * 22) (list_w - 10) ~selected:(path = p.Player.path) name then
+              play_file st path) st.items;
+        List.length st.items * 22)
+  end;
+  (* the controls: the position, then the buttons *)
+  if controls then begin
+    let y0 = main_h in
+    Gfx.fill g 0 y0 w bar_h Gui.panel_colour;
+    let st_, t, dur = match status with Some (s, t, d) -> (s, t, d) | None -> (Media.Idle, 0., None) in
+    (* the position's bar: a click goes there *)
+    let px = 12 and pw = w - 24 and py = y0 + 10 in
+    Gfx.fill g px py pw 8 0xCFD8DC;
+    (match dur with
+     | Some d when d > 0. ->
+       let fw = int_of_float (float pw *. Float.min 1. (t /. d)) in
+       Gfx.fill g px py fw 8 Gui.accent;
+       if ui.Gui.clicked && Gui.hovered ui px (py - 4) pw 16 then
+         Player.seek p (d *. float (ui.Gui.mx - px) /. float pw)
+     | _ -> ());
+    let by = y0 + 30 in
+    if Gui.button ui 12 by 64 "Open" then
+      Gui.open_file_picker ~title:"A media file" ~dir:(if p.Player.path <> "" then p.Player.path else st.folder)
+        ~filter:Core.is_media 1;
+    (* (Pause while it plays, or is about to: asked, its bytes not in yet) *)
+    let label = if playing || (p.Player.want_play && (st_ = Media.Idle || st_ = Media.Seeking) && p.Player.session <> None)
+      then "Pause" else "Play" in
+    if Gui.button ui 82 by 70 label then (if label = "Pause" then Player.pause p else replay ());
+    if Gui.button ui 158 by 60 "Stop" then Player.stop p;
+    if Gui.button ui 224 by 54 "List" then st.show_list <- not st.show_list;
+    let msg = if p.Player.error <> "" then p.Player.error else state_text st_ in
+    let times = Printf.sprintf "%s / %s" (Core.time_text (Some t)) (Core.time_text dur) in
+    let tx = 290 in
+    ignore (Gfx.text g tx (by + 5) times Gui.foreground);
+    let vx = w - 150 in
+    ignore (Gfx.text ~max:(max 0 ((vx - tx - 16) / Gfx.char_w - String.length times - 2)) g
+              (tx + (String.length times + 2) * Gfx.char_w) (by + 5) msg
+              (if p.Player.error <> "" then 0xC62828 else Gui.muted));
+    (* the volume *)
+    if Gui.button ui vx by 26 "-" then Player.set_volume p (Core.volume_step p.Player.volume (-10));
+    Gfx.fill g (vx + 32) (by + 9) 80 8 0xCFD8DC;
+    Gfx.fill g (vx + 32) (by + 9) (p.Player.volume * 80 / 100) 8 Gui.accent;
+    if ui.Gui.clicked && Gui.hovered ui (vx + 32) by 80 26 then
+      Player.set_volume p (max 0 (min 100 ((ui.Gui.mx - vx - 32) * 100 / 80)));
+    if Gui.button ui (vx + 118) by 26 "+" then Player.set_volume p (Core.volume_step p.Player.volume 10)
+  end;
+  (* the keys *)
+  let pos () = match status with Some (_, t, _) -> t | None -> 0. in
+  List.iter (function
+      | "q" | "Q" -> Player.close p; raise Gui.Quit
+      | " " -> if playing then Player.pause p else replay ()
+      | "s" | "S" -> Player.stop p
+      | "l" | "L" -> st.show_list <- not st.show_list
+      | "f" | "F" -> st.full <- not st.full
+      | "o" | "O" -> Gui.open_file_picker ~title:"A media file" ~dir:st.folder ~filter:Core.is_media 1
+      | "\027[D" -> Player.seek p (Float.max 0. (pos () -. 5.))
+      | "\027[C" -> Player.seek p (pos () +. 5.)
+      | "\027[A" -> Player.set_volume p (Core.volume_step p.Player.volume 10)
+      | "\027[B" -> Player.set_volume p (Core.volume_step p.Player.volume (-10))
+      | _ -> ()) ui.Gui.keys;
+  (match Gui.file_picker ui 1 with
+   | Some (Gui.Picked path) -> play_file st path
+   | Some Gui.Cancelled | None -> ());
+  st
+
+(* ---- without a window: the tests ---- *)
+
+let check path =
+  let p = Player.create () in
+  Player.open_file p path;
+  let say fmt = Printf.ksprintf (fun s -> print_endline ("orpheus: " ^ s)) fmt in
+  let t0 = Unix.gettimeofday () in
+  let told_info = ref false and told_picture = ref false in
+  let rec loop () =
+    if p.Player.error <> "" then (say "%s: %s" (Filename.basename path) p.Player.error; exit 1);
+    match Player.status p with
+    | None -> say "%s: no session" (Filename.basename path); exit 1
+    | Some (st, t, dur) ->
+      (match p.Player.info with
+       | Some i when not !told_info ->
+         told_info := true;
+         say "%s: %s %d Hz, %d channels, %s" (Filename.basename path) i.Media.codec i.Media.rate i.Media.channels
+           (match dur with Some d -> Printf.sprintf "%.2f s" d | None -> "duration unknown");
+         (match p.Player.video with
+          | Some (c, w, h) when c <> "" -> say "video %s %dx%d" c w h
+          | _ -> ())
+       | _ -> ());
+      (match p.Player.video with
+       | Some (c, w, h) when c <> "" && not !told_picture ->
+         let _, _, fw, fh = Core.fit ~w ~h ~bw:160 ~bh:120 in
+         (match Player.picture p ~w:fw ~h:fh with
+          | Some (_, _, _, _, seq) when seq > 0 -> told_picture := true; say "a picture shown (%dx%d)" fw fh
+          | _ -> ())
+       | _ -> ());
+      match st with
+      | Media.Ended -> say "ended at %.1f s" t; Player.close p
+      | Media.Failed m -> say "failed: %s" m; exit 1
+      | _ when Unix.gettimeofday () -. t0 > 60. -> say "still %s at %.1f s after a minute" (state_text st) t; exit 1
+      | _ -> Thread.delay 0.1; loop () in
+  loop ()
+
+let () =
+  match List.tl (Array.to_list Sys.argv) with
+  | [ "--check"; path ] -> check path
+  | args ->
+    let p = Player.create () in
+    let st = { p; folder = "/disk"; items = []; show_list = true; full = false; picker_asked = false } in
+    (match args with
+     | [ a ] when (try Sys.is_directory a with Sys_error _ -> false) -> load_folder st a
+     | [ a ] -> play_file st a; st.show_list <- false
+     | [] -> load_folder st "/disk"
+     | _ -> prerr_endline "usage: orpheus [FILE | FOLDER] | orpheus --check FILE"; exit 2);
+    Gui.run ~title:"Orpheus" ~tick:0.25 ~resizable:(460, 260) width height st frame;
+    Player.close p

@@ -413,14 +413,15 @@ static void turn(struct session * s)
   if (s->state == S_ENDED || s->state == S_FAILED) return;
   if (s->src.live && time_ms(s) >= s->live_log_ms) {
     /* (an hour's radio: what it holds stays a window) */
-    mynos_log("mediad: live session %d: %lld min played, %zu KB held (%zu KB allocated), %llu KB skipped\n",
-              s->id, time_ms(s) / 60000, s->src.len >> 10, s->src.cap >> 10, s->src.skipped >> 10);
+    mynos_log("mediad: live session %d: %lld min played, %zu KB held, %llu KB skipped\n",
+              s->id, time_ms(s) / 60000, source_held(&s->src) >> 10, s->src.skipped >> 10);
     s->live_log_ms += 600000;
   }
   if (open_now(s) <= 0) return;
   if (s->seeking) {                               /* (answered: no jump now) */
     size_t need;
-    if (seek_now(s, 0, &need) < 0 || s->seeking) return;
+    /* (a client that follows the source: a jump now too, a seek's search) */
+    if (seek_now(s, s->src.jumps, &need) < 0 || s->seeking) return;
   }
   if (s->state != S_PLAYING) return;
   for (;;) {
@@ -911,6 +912,14 @@ static const wire_request_doc requests[] = {
   { 0, "mse_attach", "(session:I,source:I)", "U",
     "The session plays a page's MediaSource (mse/1's object: its SourceBuffers' track buffers), "
     "not bytes fed; its end, the MediaSource's end of stream." },
+  { 0, "room", "(session:I,length:I)", "(offset:I,room:I)",
+    "Where the media's bytes are wanted next, and how many it takes now (0: full, or all "
+    "fed); length: the media's, as the client knows it (-1 not). A client that asks feeds "
+    "with feed_at, from that offset: mediad then holds only a window of a long media, "
+    "and its readers jump (a seek back, an index at the end)." },
+  { 0, "feed_at", "((session:I,offset:I),bytes:S)", "(offset:I,room:I)",
+    "The media's bytes at an offset: kept if it is the one wanted (else dropped). Where "
+    "they are wanted next, and the room, as room says." },
 };
 
 static void describe(int ch)
@@ -1063,7 +1072,7 @@ static void handle(int ch, const char * msg, unsigned int len, int caller)
     int sid = (int)wire_get_int(&r);
     END();
     if (!(s = owned(ch, sid, caller))) return;
-    s->src.ended = 1;
+    source_end(&s->src);
     pthread_cond_signal(&wake);
     reply_unit(ch);
     return;
@@ -1168,7 +1177,7 @@ static void handle(int ch, const char * msg, unsigned int len, int caller)
       return;
     }
     pthread_cond_signal(&wake);
-    reply_int(ch, need != (size_t)-1 ? (long long)need : (long long)(s->src.base + s->src.len));
+    reply_int(ch, (long long)s->src.next);
     return;
   }
   case 13: {                                       /* route */
@@ -1250,6 +1259,33 @@ static void handle(int ch, const char * msg, unsigned int len, int caller)
     if (mse_attach(&s->m, id, &err) < 0) { reply_error(ch, err); return; }
     reply_unit(ch);
     pthread_cond_signal(&wake);
+    return;
+  }
+  case 17:                                         /* room */
+  case 18: {                                       /* feed_at */
+    int sid = (int)wire_get_int(&r);
+    long long a = wire_get_int(&r);
+    const char * b = NULL;
+    wire_writer w;
+    if (kind == 18) b = wire_get_string(&r, &n);
+    END();
+    if (!(s = owned(ch, sid, caller))) return;
+    if (s->src.live) { reply_error(ch, "a live stream is fed with feed"); return; }
+    /* (from now on the client follows the source: a window, jumps) */
+    s->src.jumps = 1;
+    if (kind == 17 && a >= 0) source_length(&s->src, (size_t)a);
+    if (kind == 18 && n > 0 && a >= 0 && (size_t)a == s->src.next && !s->src.ended) {
+      /* (past the room: refused, the client asks again later) */
+      if (n <= source_room(&s->src) && source_feed(&s->src, b, n) == 0) {
+        if (s->src.eof_known && s->src.next >= s->src.eof) s->src.ended = 1;
+        pthread_cond_signal(&wake);
+      }
+    }
+    wire_writer_init(&w);
+    wire_reply_ok(&w);
+    wire_put_int(&w, (long long)s->src.next);
+    wire_put_int(&w, (long long)source_room(&s->src));
+    send_reply(ch, &w);
     return;
   }
   default:

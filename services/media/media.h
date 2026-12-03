@@ -42,11 +42,38 @@
 #define LIVE_KEEP  (256u << 10)
 #define LIVE_AHEAD (8u << 20)
 
-/* a media's bytes, as fed: [base, base + len) of the whole */
-struct source {
+/* a media's bytes (doc/decisions/media.md, choice 13): a few stretches
+   of the whole, each contiguous ("extents"), one of them fed: the bytes
+   from `next` on come there. Once its readers say where they are
+   (source_keep), the bytes well behind them are dropped and at most
+   SOURCE_AHEAD are fed ahead of them (source_room); a reader wanting
+   bytes elsewhere (a seek back, an index at the end) jumps there
+   (source_want): the client feeds from `next` again. Without readers
+   that say where they are, everything fed is held (MEDIA_MAX_BYTES at
+   most), as before. */
+#define SOURCE_EXTENTS 4
+#define SOURCE_READERS 2       /* a media's sound and its video */
+#define SOURCE_AHEAD  (32u << 20)
+#define SOURCE_BEHIND (4u << 20)       /* kept behind the readers: a short seek back */
+
+struct extent {
   unsigned char * buf;
-  size_t base, len, cap;
-  int ended;                   /* all its bytes have been fed */
+  size_t base, len, cap;       /* [base, base + len) of the whole */
+};
+
+struct source {
+  struct extent x[SOURCE_EXTENTS];
+  int nx;                      /* extents in use */
+  int cur;                     /* the one fed */
+  size_t next;                 /* the offset of the next byte to be fed */
+  int ended;                   /* fed to its end: no more bytes come (until a jump) */
+  int eof_known;
+  size_t eof;                  /* its length, once its end was told */
+  /* the client follows the source (media/1's room and feed_at): only
+     then are bytes dropped behind the readers, and may they jump */
+  int jumps;
+  unsigned int kept;           /* the readers that say where they are (a bit each) */
+  size_t keep[SOURCE_READERS]; /* the lowest offset each still needs */
   /* live (a stream that does not seek: internet radio): the bytes more
      than LIVE_KEEP before `hi`, the furthest place a reader has read
      from, dropped as more come; `skipped`: the bytes dropped unread */
@@ -58,13 +85,34 @@ struct source {
 /* the bytes [off, off + n), or NULL if they have not all arrived (or
    are gone) */
 const unsigned char * source_at(const struct source * s, size_t off, size_t n);
-/* bytes after off that have arrived */
+/* bytes from off on that have arrived (contiguous) */
 size_t source_avail(const struct source * s, size_t off);
-/* bytes appended: 0, or -1 (over MEDIA_MAX_BYTES, no memory) */
+/* whether a reader at off has to have its bytes fed from elsewhere: not
+   held, nor coming next (nor past an end told) */
+int source_needs(const struct source * s, size_t off);
+/* the bytes held, in all */
+size_t source_held(const struct source * s);
+/* bytes appended at `next`: 0, or -1 (over MEDIA_MAX_BYTES, no memory) */
 int source_feed(struct source * s, const void * p, size_t n);
-/* the bytes held dropped: the next fed are those from off (a seek's, past
-   or before what is held: the client fetches from there, with Range) */
+/* how many bytes the source takes now, from `next` (0: full, or ended) */
+size_t source_room(const struct source * s);
+/* the media's end is reached: all its bytes fed (its length `next`) */
+void source_end(struct source * s);
+/* its length, as the client knows it (a file's, Content-Length) */
+void source_length(struct source * s, size_t len);
+/* the next bytes fed are those from off (a seek's, past or before what
+   is held: the client fetches from there, with Range); what is held is
+   kept (a stretch holding off: fed on from its end) */
 void source_restart(struct source * s, size_t off);
+/* reader r (0 the sound's, 1 the video's) still needs the bytes from
+   off on; source_unkeep: it needs none any more */
+void source_keep(struct source * s, int r, size_t off);
+void source_unkeep(struct source * s, int r);
+/* a reader needs the bytes at off: a jump there unless they are held or
+   come next (1: a jump) */
+int source_want(struct source * s, size_t off);
+/* the bytes [off, off + n): their first one not held wanted */
+int source_want_range(struct source * s, size_t off, size_t n);
 void source_free(struct source * s);
 
 /* channel orders of the decoders' output */

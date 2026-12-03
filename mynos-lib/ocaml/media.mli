@@ -35,6 +35,13 @@ type _ request =
   | Mse_attach : int * int -> unit request
       (** [(session, width, height, slots)]: its pictures into the ring
           (a shared message after the request) *)
+  | Room : int * int -> (int * int) request
+      (** [(session, length)]: [(offset, room)], where mediad wants the
+          media's bytes next and how many it takes now (0: full, or all
+          fed); length: the media's (-1 not known) *)
+  | Feed_at : int * int * string -> (int * int) request
+      (** [(session, offset, bytes)]: kept if at the offset wanted (else
+          dropped); [(offset, room)] as [Room] *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
 
@@ -61,7 +68,24 @@ val open_session : ?media:t -> ?hint:string -> unit -> session
     mediad sniffs it from its bytes). *)
 
 val feed : session -> string -> unit
-(** The media's next bytes. *)
+(** The media's next bytes (all of them held: 64 MB at most). *)
+
+val room : session -> length:int -> int * int
+(** [(offset, room)]: where mediad wants the media's bytes next, and how
+    many it takes now (0: full, or all fed); [length] the media's (-1 if
+    not known). A client that asks feeds with {!feed_at}: mediad then
+    holds only a window of a long media, the bytes well behind its
+    readers dropped, and wants bytes elsewhere when a seek or an index
+    needs them (doc/decisions/media.md, choice 13). *)
+
+val feed_at : session -> int -> string -> int * int
+(** [feed_at s offset bytes]: the media's bytes at [offset], kept if it
+    is where they are wanted (else dropped); then as {!room}. *)
+
+val follow : session -> in_channel -> length:int -> stop:(unit -> bool) -> unit
+(** A file fed as mediad wants it: from the offsets it says (the file
+    read from there), as much as it takes, asking again a moment later
+    when it is full or all is fed, until [stop ()] (asked then). *)
 
 val end_of_data : session -> unit
 (** All its bytes have been fed. *)

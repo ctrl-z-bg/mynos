@@ -5191,6 +5191,13 @@ let source = {js|
           if (flag === "selected" && v && this.__lists) for (const l of this.__lists) for (const t of l.__items) if (t !== this) t.__on = false;
           this.__on = v;
           if (this.__lists) for (const l of this.__lists) g.setTimeout(() => l.dispatchEvent(new Event("change")), 0);
+          // (a MediaSource's: its SourceBuffers' activity, MSE's "changes
+          // to selected/enabled track state")
+          if (this.__lists) {
+            const sbs = new Set();
+            for (const l of this.__lists) for (const t of l.__items) if (t.__sb) sbs.add(t.__sb);
+            for (const sb of sbs) mseActiveUpdate(sb);
+          }
         } } });
   }
   const mediaTrackList = (s, key, make, C, has) => {
@@ -5508,8 +5515,10 @@ let source = {js|
     // (a MediaSource's object URL: attached, nothing fetched)
     const ms = mseUrls.get(String(url)) || (s.mseCapture && s.mseCapture[0] === String(url) ? s.mseCapture[1] : undefined);
     if (ms) { mseAttach(el, ms, fail); return; }
-    // preload=none: suspended until it is played or seeks
-    if (mediaPreload(el) === "none" && !el.hasAttribute("autoplay") && s.paused && s.waitNone === null) {
+    // preload=none: suspended until it is played or seeks (a blob: URL,
+    // nothing to fetch from the network, not: as browsers, its error now)
+    if (mediaPreload(el) === "none" && !el.hasAttribute("autoplay") && s.paused && s.waitNone === null
+        && !/^blob:/i.test(String(url))) {
       s.network = 1;
       mediaTask(el, () => mfire(el, "suspend"));
       mediaDelay(el, false);
@@ -6393,6 +6402,8 @@ let source = {js|
     // (MPEG audio and ADTS: audio, their one codec)
     const raw = /^(mpeg|aac)$/i.test(m[2]);
     if (raw && m[1].toLowerCase() !== "audio") return false;
+    // (their byte stream formats name no codecs: a codecs parameter is invalid)
+    if (raw && /;\s*codecs\s*=/i.test(m[3] || "")) return false;
     // (a container without parameters: its usual codecs, as browsers answer)
     if (m[3] === undefined && (relaxed || m[2].toLowerCase() !== "webm")) { try { return D("mediaCanPlay", type)[0] !== ""; } catch (e) { return false; } }
     const c = /;\s*codecs\s*=\s*(?:"([^"]*)"|([^;]*))/i.exec(m[3] || "");
@@ -6406,6 +6417,24 @@ let source = {js|
       : /^(mp4a\.40\.(2|5|29)|mp4a\.6[6-9]|mp4a\.6B|mp3|opus|Opus|avc[13]\..+|vp0[89]\..+|av01\..+)$/.test(x);
     if (list.some(x => !ok(x) || (audio && video(x)))) return false;
     try { return D("mediaCanPlay", type)[0] === "probably"; } catch (e) { return false; }
+  };
+  // a SourceBuffer in activeSourceBuffers while one of its tracks is
+  // enabled or selected (addsourcebuffer, removesourcebuffer)
+  const mseActiveUpdate = sb => {
+    const S = sb.__s, M = S.ms.__m;
+    if (S.removed || !S.firstInit) return;
+    const on = sb.audioTracks.__items.some(t => t.__on === true) || sb.videoTracks.__items.some(t => t.__on === true);
+    const i = M.active.__items.indexOf(sb);
+    if (on && i < 0) {
+      M.active.__items.push(sb);
+      M.active.__items.sort((a, b) => M.sbs.__items.indexOf(a) - M.sbs.__items.indexOf(b));
+      syncIndexed(M.active, M.active.__items);
+      msTask(() => msFire(M.active, "addsourcebuffer"));
+    } else if (!on && i >= 0) {
+      M.active.__items.splice(i, 1);
+      syncIndexed(M.active, M.active.__items);
+      msTask(() => msFire(M.active, "removesourcebuffer"));
+    }
   };
   const mseGenerates = type => /^\s*audio\/(mpeg|aac)\s*(;|$)/i.test(type);
   const rangesOf = blob => {
@@ -6640,8 +6669,9 @@ let source = {js|
     appendBuffer(data) {
       const sb = this, S = sb.__s;
       let bytes;
-      if (data instanceof ArrayBuffer || (typeof SharedArrayBuffer === "function" && data instanceof SharedArrayBuffer)) bytes = new Uint8Array(data);
-      else if (ArrayBuffer.isView(data)) bytes = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+      // (a detached buffer: no bytes, as WebIDL has it)
+      if (data instanceof ArrayBuffer || (typeof SharedArrayBuffer === "function" && data instanceof SharedArrayBuffer)) bytes = data.detached === true ? new Uint8Array(0) : new Uint8Array(data);
+      else if (ArrayBuffer.isView(data)) bytes = data.buffer.detached === true ? new Uint8Array(0) : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
       else throw new TypeError("appendBuffer: not a BufferSource");
       // the prepare append algorithm
       if (S.removed) throw new g.DOMException("appendBuffer: removed from its MediaSource", "InvalidStateError");
@@ -6774,11 +6804,7 @@ let source = {js|
       if (S.audio.length) s.hasAudio = true;
       if (s.ready === 0 && M.sbs.__items.every(x => x.__s.firstInit)) {
         s.duration = M.duration;
-        // (the video's size its track's, known with its metadata)
-        if (!s.vw) for (const x of M.sbs.__items) for (const t of x.__s.video) {
-          const f = t.split(","), w = +f[3], h = +f[4];
-          if (!s.vw && w > 0 && h > 0) { s.vw = w; s.vh = h; try { D("mediaVideo", M.el.__h, String(w), String(h)); } catch (e) {} }
-        }
+
         try { MS("msReady", [M.id]); } catch (e) {}   // (mediad's session: its tracks now)
         mediaReady(M.el, s, 1);
       }
@@ -6859,6 +6885,13 @@ let source = {js|
       to = atEnd || ahead >= 2 ? 4 : ahead > 0.05 ? 3 : 2;
       if (early && to > 2) to = Math.max(2, s.ready);
     }
+    // (a seek whose place is buffered now: it ends (seeked) before the
+    // readiness climbs (canplay, playing))
+    if (s.seeking && r && !early && to > s.ready) {
+      mediaSeekDone(el, s);
+      Promise.resolve().then(() => { if (!s.seeking) mseUpdateReady(el); });
+      return;
+    }
     if (to < s.ready) {
       const was = s.ready;
       s.ready = to;
@@ -6912,13 +6945,14 @@ let source = {js|
   // (an object URL of a MediaSource: URL.createObjectURL's)
   g.__mseRegister = (u, b) => { if (!(b instanceof MediaSource)) return false; mseUrls.set(u, b); return true; };
   g.__mseRevoke = u => mseUrls.delete(u);
-  // (the range at t; before a first range that starts within a second
-  // of 0 (a stream's start: its first frames a moment after it), that one,
-  // as browsers have it)
+  // (the range at t; a range starting a moment after t, that one, as
+  // browsers have it (their fudge room): a tenth of a second, or before a
+  // first range that starts within a second of 0 (a stream's start: its
+  // first frames a moment after it))
   const mseRangeAt = (el, t) => {
     const l = mseBuffered(el);
     return l.find(x => x[0] <= t + 0.0005 && t < x[1] + 0.0005)
-      || (l.length && t >= 0 && t < l[0][0] && l[0][0] < 1 ? l[0] : undefined);
+      || l.find((x, i) => t >= 0 && t < x[0] && (x[0] - t <= 0.1 || (i === 0 && x[0] < 1)));
   };
   const mseHas = (el, t) => mseRangeAt(el, t) !== undefined;
   // a src set (a script's, the parser's: once the element has its object),
@@ -9596,9 +9630,14 @@ let source = {js|
     const list = transfer === undefined || transfer === null ? [] : Array.from(transfer);
     // (a port may be another realm's: told by its class's name)
     const ports = list.filter(p => p && p.constructor && p.constructor.name === "MessagePort");
+    // (its ArrayBuffers transferred: moved to the copy, the originals
+    // detached, those the data does not hold too)
+    const bufs = list.filter(b => b instanceof ArrayBuffer);
+    for (const b of bufs) if (b.detached === true) throw new g.DOMException("postMessage: a detached ArrayBuffer", "DataCloneError");
     let copy;
-    try { copy = g.structuredClone(data); }
+    try { copy = g.structuredClone(data, { transfer: bufs }); }
     catch (e) { throw new g.DOMException("postMessage: the data cannot be cloned", "DataCloneError"); }
+    for (const b of bufs) { try { if (!b.detached && typeof b.transfer === "function") b.transfer(); } catch (e) {} }
     g.setTimeout(() => g.dispatchEvent(new MessageEvent("message", { data: copy, origin: callerOrigin, source: caller, ports })), 0);
   };
   // a message from another frame: [source] "parent", "top", or

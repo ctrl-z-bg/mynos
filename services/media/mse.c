@@ -1164,6 +1164,19 @@ static int m_fragment(struct sbuf * s, const unsigned char * moof, unsigned long
   struct mpends q = { NULL, 0, 0 };
   int i, r = m_fragment_frames(s, &q, moof, n, moof_at, mdat, mlen, mdat_at);
   if (r == 0) qsort(q.p, (size_t)q.n, sizeof *q.p, pend_order);
+  /* (first, of the tracks' first frames, the earliest presented: sequence
+     mode's offset its, as browsers have it) */
+  if (r == 0 && q.n > 1) {
+    int t, k = 0;
+    for (t = 0; t < s->ntb; t++)
+      for (i = 0; i < q.n; i++)
+        if (q.p[i].b == &s->tb[t]) { if (q.p[i].f.pts < q.p[k].f.pts) k = i; break; }
+    if (k > 0) {
+      struct mpend first = q.p[k];
+      memmove(q.p + 1, q.p, (size_t)k * sizeof *q.p);
+      q.p[0] = first;
+    }
+  }
   for (i = 0; i < q.n; i++) {
     if (r == 0 && coded_frame(s, q.p[i].b, &q.p[i].f) < 0) r = -1;
     else if (r < 0) frame_free(&q.p[i].f);
@@ -2033,3 +2046,382 @@ int mse_attach(struct media * m, int id, const char ** err)
   m->target = -1;
   return 0;
 }
+
+/* ---- a fragmented MP4 file (mp4.c's, choice 12's leftover from V2):
+   played through a MediaSource of its own, not a page's, its bytes
+   appended to its one SourceBuffer as they arrive; ended once all of
+   them are in, its duration then the highest end time ---- */
+
+struct fplay {
+  struct mplay p;                        /* (first: format_mse's calls take it) */
+  struct sbuf * sb;
+  size_t fed;                            /* the file's next byte to append */
+  /* a long file's (choice 13): its fragments' index (each one's time and
+     place: sidx's, or mfra's tfra), read once (idx_read); the mfra's
+     search at the file's end (probe); a seek's search (seek_t, its
+     tries); a place estimated: the next moof found there (resync) */
+  struct { long long t; size_t at; } * idx;
+  int nidx, idx_read, probe, resync, tries;
+  size_t mfra_at, mfra_len;
+  long long seek_t;
+};
+
+#define F_AHEAD  (20 * 1000000LL)       /* parsed ahead of the playing, at most */
+#define F_BEHIND (10 * 1000000LL)       /* kept behind it */
+#define F_PIECE  (256u << 10)           /* appended at a time */
+
+static int idx_add(struct fplay * fp, long long t, size_t at)
+{
+  void * n = realloc(fp->idx, (size_t)(fp->nidx + 1) * sizeof fp->idx[0]);
+  if (!n) return -1;
+  fp->idx = n;
+  fp->idx[fp->nidx].t = t;
+  fp->idx[fp->nidx].at = at;
+  fp->nidx++;
+  return 0;
+}
+
+/* a sidx box (ISO 14496-12, 8.16.3) at off, its body b: each
+   subsegment's time and place, and the media's duration */
+static void read_sidx(struct fplay * fp, const unsigned char * b, unsigned long long n, size_t end)
+{
+  unsigned int scale, count, i, v;
+  unsigned long long t, first;
+  const unsigned char * q;
+  size_t at;
+  if (n < 24) return;
+  v = b[0];
+  scale = u32(b + 8);
+  if (!scale) return;
+  if (v == 0) { t = u32(b + 12); first = u32(b + 16); q = b + 20; }
+  else { if (n < 32) return; t = u64(b + 12); first = u64(b + 20); q = b + 28; }
+  count = u16(q + 2);
+  q += 4;
+  at = end + (size_t)first;
+  for (i = 0; i < count && (unsigned long long)(q - b) + 12 <= n; i++, q += 12) {
+    unsigned int size = u32(q) & 0x7FFFFFFF, d = u32(q + 4);
+    if (u32(q) >> 31) return;                    /* (a reference to another sidx: not followed) */
+    if (idx_add(fp, (long long)(t * 1000000 / scale), at) < 0) return;
+    at += size;
+    t += d;
+  }
+  fp->p.ms->duration = (long long)(t * 1000000 / scale);
+}
+
+/* an mfra's tfra (8.8.10) of the first track: each fragment's time and
+   moof's place; the duration: the last's time and a fragment more */
+static void read_mfra(struct fplay * fp, const unsigned char * b, unsigned long long n)
+{
+  struct sbuf * s = fp->sb;
+  unsigned long long at = 0, l;
+  unsigned int type;
+  const unsigned char * body;
+  while (at + 8 <= n && box(b + at, n - at, &type, &body, &l)) {
+    at = (unsigned long long)(body - b) + l;
+    if (type == T('t','f','r','a') && l >= 16 && s->ntb > 0) {
+      unsigned int v = body[0], id = u32(body + 4), sizes = u32(body + 8), count = u32(body + 12), i;
+      unsigned int skip = ((sizes >> 4) & 3) + ((sizes >> 2) & 3) + (sizes & 3) + 3;
+      const unsigned char * q = body + 16;
+      struct tbuf * t = track(s, (int)id);
+      if (!t || !t->t.scale || fp->nidx) continue;
+      for (i = 0; i < count; i++) {
+        unsigned long long tm, off;
+        if (v == 1) { if ((unsigned long long)(q - body) + 16 + skip > l) break; tm = u64(q); off = u64(q + 8); q += 16; }
+        else { if ((unsigned long long)(q - body) + 8 + skip > l) break; tm = u32(q); off = u32(q + 4); q += 8; }
+        q += skip;
+        if (idx_add(fp, us_of((long long)tm - t->t.edit, t->t.scale) + t->t.shift, (size_t)off) < 0) break;
+      }
+      if (fp->nidx > 1)
+        fp->p.ms->duration = fp->idx[fp->nidx - 1].t + (fp->idx[fp->nidx - 1].t - fp->idx[0].t) / (fp->nidx - 1);
+    }
+  }
+}
+
+/* the index, once: a sidx among the first boxes; else the mfra the file's
+   last 16 bytes (its mfro) point to, read there and the reading resumed:
+   MEDIA_OK, or MEDIA_MORE (its bytes awaited) */
+static int f_index(struct media * m, struct fplay * fp)
+{
+  struct source * src = m->src;
+  const unsigned char * b;
+  if (fp->idx_read || !src->jumps || !src->eof_known || !fp->sb->first_init) return MEDIA_OK;
+  if (fp->probe == 0) {
+    size_t at = 0;
+    unsigned long long l;
+    unsigned int type;
+    const unsigned char * body;
+    while ((b = source_at(src, at, 16)) != NULL) {
+      unsigned long long size = u32(b);
+      if (size == 1) size = u64(b + 8);
+      type = u32(b + 4);
+      if (type == T('m','o','o','f') || type == T('m','d','a','t') || size < 8) break;
+      if (type == T('s','i','d','x') && (b = source_at(src, at, (size_t)size)) && box(b, size, &type, &body, &l)) {
+        read_sidx(fp, body, l, at + (size_t)size);
+        fp->idx_read = 1;
+        if (m->opened && m->rate > 0 && fp->p.ms->duration != UNSET) m->duration = fp->p.ms->duration * m->rate / 1000000;
+        return MEDIA_OK;
+      }
+      at += (size_t)size;
+    }
+    if (src->eof < 16) { fp->idx_read = 1; return MEDIA_OK; }
+    fp->probe = 1;
+  }
+  if (fp->probe == 1) {                          /* the mfro */
+    source_want_range(src, src->eof - 16, 16);
+    if (!(b = source_at(src, src->eof - 16, 16))) return MEDIA_MORE;
+    if (u32(b + 4) != T('m','f','r','o') || u32(b + 12) < 16 || u32(b + 12) > src->eof || u32(b + 12) > (16u << 20)) {
+      fp->idx_read = 1; fp->probe = 0; source_want(src, fp->fed); return MEDIA_OK;
+    }
+    fp->mfra_len = u32(b + 12);
+    fp->mfra_at = src->eof - fp->mfra_len;
+    fp->probe = 2;
+  }
+  source_want_range(src, fp->mfra_at, fp->mfra_len);
+  if (!(b = source_at(src, fp->mfra_at, fp->mfra_len))) return MEDIA_MORE;
+  {
+    unsigned long long l;
+    unsigned int type;
+    const unsigned char * body;
+    if (box(b, fp->mfra_len, &type, &body, &l) && type == T('m','f','r','a')) read_mfra(fp, body, l);
+  }
+  fp->idx_read = 1;
+  fp->probe = 0;
+  if (m->opened && m->rate > 0 && fp->p.ms->duration != UNSET) m->duration = fp->p.ms->duration * m->rate / 1000000;
+  source_want(src, fp->fed);                     /* (back where the reading was) */
+  return MEDIA_OK;
+}
+
+/* the playing's place (µs): the slower of the sound's and the video's
+   (UNSET: one of them not started) */
+static long long f_pos(const struct fplay * fp)
+{
+  long long a = fp->p.at ? fp->p.apos : INF, v = fp->p.vt ? fp->p.vdts : INF;
+  if (a == UNSET || v == LLONG_MIN) return UNSET;
+  if (a == INF && v == INF) return UNSET;
+  return a < v ? a : v;
+}
+
+/* the highest end of the frames buffered */
+static long long f_high(const struct sbuf * s)
+{
+  long long hi = UNSET;
+  int i, j;
+  for (i = 0; i < s->ntb; i++)
+    for (j = 0; j < s->tb[i].n; j++) if (s->tb[i].f[j].pts + s->tb[i].f[j].dur > hi) hi = s->tb[i].f[j].pts + s->tb[i].f[j].dur;
+  return hi;
+}
+
+/* the bytes arrived since, appended and parsed (a long file's: as far as
+   F_AHEAD past the playing; the frames F_BEHIND before it evicted) */
+static int f_pump(struct media * m)
+{
+  struct fplay * fp = m->st;
+  struct sbuf * s = fp->sb;
+  struct msrc * ms = fp->p.ms;
+  long long pos = f_pos(fp);
+  int windowed = m->src->jumps && m->src->eof_known;
+  int r = f_index(m, fp);
+  if (r != MEDIA_OK) return r;
+  for (;;) {
+    size_t n = source_avail(m->src, fp->fed);
+    const unsigned char * b;
+    if (windowed && pos != UNSET && s->first_init) {
+      long long hi = f_high(s);
+      if (hi != UNSET && hi - pos > F_AHEAD) break;
+    }
+    if (n == 0) { if (windowed && !ms->ended) source_want(m->src, fp->fed); break; }
+    if (windowed && n > F_PIECE) n = F_PIECE;
+    if (!(b = source_at(m->src, fp->fed, n))) return media_fail(m, "mediad: a fragmented MP4 file's bytes gone");
+    if (fp->resync) {                            /* (an estimated place: from the next moof) */
+      size_t i;
+      for (i = 4; i + 4 <= n; i++)
+        if (!memcmp(b + i, "moof", 4) && u32(b + i - 4) >= 16 && u32(b + i - 4) < (64u << 20)) break;
+      if (i + 4 > n) { fp->fed += n > 8 ? n - 8 : n; continue; }
+      fp->fed += i - 4;
+      fp->resync = 0;
+      continue;
+    }
+    if (s->in_len + n > s->in_cap) {
+      size_t cap = s->in_len + n + 65536;
+      unsigned char * nb = realloc(s->in, cap);
+      if (!nb) return media_fail(m, "mediad: out of memory");
+      s->in = nb;
+      s->in_cap = cap;
+    }
+    memcpy(s->in + s->in_len, b, n);
+    s->in_len += n;
+    fp->fed += n;
+    s->err[0] = 0;
+    if (parse(s) < 0) return media_fail(m, "a fragmented MP4 file that does not parse");
+    if (ms->duration == UNSET && s->first_init && s->init_duration != UNSET && s->init_duration != INF && s->init_duration > 0)
+      ms->duration = s->init_duration;
+    if (!windowed) continue;
+    if (!fp->idx_read && s->first_init) { if ((r = f_index(m, fp)) != MEDIA_OK) return r; }
+  }
+  if (windowed) {
+    source_keep(m->src, 0, fp->fed - (s->in_len < fp->fed ? s->in_len : 0));
+    /* the frames well behind the playing: up to its last random access
+       point before then, the earliest track's */
+    if (pos != UNSET && pos > F_BEHIND) {
+      long long cut = INF;
+      int i, j;
+      for (i = 0; i < s->ntb; i++) {
+        long long k = UNSET;
+        for (j = 0; j < s->tb[i].n; j++)
+          if (s->tb[i].f[j].key && s->tb[i].f[j].pts <= pos - F_BEHIND && s->tb[i].f[j].pts > k) k = s->tb[i].f[j].pts;
+        if (k != UNSET && k < cut) cut = k;
+      }
+      if (cut != INF && cut > 0) remove_range(s, -INF, cut);
+    }
+  }
+  if (m->src->ended && !ms->ended && source_avail(m->src, fp->fed) == 0
+      && (!m->src->eof_known || fp->fed >= m->src->eof)) {
+    long long hi = f_high(s);
+    ms->ended = 1;
+    if (hi != UNSET) ms->duration = hi;            /* (exact now: an index's was a fragment out) */
+  }
+  if (m->opened && m->rate > 0 && ms->duration != UNSET && ms->duration != INF) m->duration = ms->duration * m->rate / 1000000;
+  return MEDIA_OK;
+}
+
+static int f_open(struct media * m)
+{
+  int r = f_pump(m);
+  if (r == MEDIA_ERROR) return MEDIA_ERROR;
+  return mse_open(m);
+}
+
+static int f_decode(struct media * m)
+{
+  struct fplay * fp = m->st;
+  int r = f_pump(m);
+  if (r == MEDIA_ERROR) return MEDIA_ERROR;
+  if (r == MEDIA_MORE && fp->probe) return MEDIA_MORE;
+  return mse_decode(m);
+}
+
+static int f_video(struct media * m, struct vpacket * pk)
+{
+  struct fplay * fp = m->st;
+  int r = f_pump(m);
+  if (r == MEDIA_ERROR) return MEDIA_ERROR;
+  if (r == MEDIA_MORE && fp->probe) return MEDIA_MORE;
+  return mse_video(m, pk);
+}
+
+/* whether the frames at t are buffered: each track's from a random
+   access point at or before t, to past it */
+static int f_has(const struct sbuf * s, long long t)
+{
+  int i, j, any = 0;
+  for (i = 0; i < s->ntb; i++) {
+    int key = 0, past = 0;
+    if (!s->tb[i].n) return 0;
+    for (j = 0; j < s->tb[i].n; j++) {
+      const struct mframe * f = &s->tb[i].f[j];
+      if (f->key && f->pts <= t + 1000) key = 1;
+      if (f->pts + f->dur > t) past = 1;
+    }
+    if (!key || !past) return 0;
+    any = 1;
+  }
+  return any;
+}
+
+/* a seek: within the frames buffered, format_mse's; else the parser put
+   at the fragment before the place (the index's, else a place estimated
+   and refined), the frames there awaited */
+static int ms_duration_known(const struct msrc * ms) { return ms->duration != UNSET && ms->duration != INF && ms->duration > 0; }
+
+static int f_seek(struct media * m, long long frame, size_t * need)
+{
+  struct fplay * fp = m->st;
+  struct sbuf * s = fp->sb;
+  struct source * src = m->src;
+  long long t = frame * 1000000 / (m->rate ? m->rate : 1);
+  int r;
+  if (!src->jumps || !src->eof_known || f_has(s, t)) { fp->seek_t = UNSET; return mse_seek(m, frame, need); }
+  if (fp->seek_t != t) {
+    size_t at = 0;
+    long long hi = f_high(s);
+    int i;
+    fp->seek_t = t;
+    fp->tries = 0;
+    for (i = 0; i < fp->nidx; i++) if (fp->idx[i].t <= t) at = fp->idx[i].at;
+    if (!fp->nidx) {
+      long long d = s->ntb && ms_duration_known(fp->p.ms) ? fp->p.ms->duration : (hi > 0 ? hi * (long long)(src->eof / (fp->fed ? fp->fed : 1)) : 0);
+      at = d > 0 ? (size_t)((double)src->eof * ((double)t / (double)d)) : 0;
+      fp->resync = 1;
+    }
+    else fp->resync = 0;
+    reset_parser(s);
+    remove_range(s, -INF, INF);
+    fp->fed = at;
+    source_want(src, at);
+  }
+  r = f_pump(m);
+  if (r == MEDIA_ERROR) return MEDIA_ERROR;
+  if (f_has(s, t)) { fp->seek_t = UNSET; return mse_seek(m, frame, need); }
+  /* (an estimate past the place: back, a few times) */
+  {
+    long long lo = INF;
+    int i, j;
+    for (i = 0; i < s->ntb; i++) for (j = 0; j < s->tb[i].n; j++) if (s->tb[i].f[j].pts < lo) lo = s->tb[i].f[j].pts;
+    if (lo != INF && lo > t && fp->tries < 6) {
+      long long hi = f_high(s);
+      double rate = hi > lo ? (double)fp->fed / (double)hi : 0;
+      size_t back = (size_t)((double)(lo - t) * (rate > 0 ? rate : 0)) + (1u << 20);
+      fp->tries++;
+      reset_parser(s);
+      remove_range(s, -INF, INF);
+      fp->fed = fp->fed > back + (4u << 20) ? fp->fed - back - (4u << 20) : 0;
+      fp->resync = 1;
+      source_want(src, fp->fed);
+    }
+  }
+  if (src->ended && source_avail(src, fp->fed) == 0) return mse_seek(m, frame, need);
+  return MEDIA_MORE;
+}
+
+static void f_close(struct media * m)
+{
+  struct fplay * fp = m->st;
+  if (!fp) return;
+  if (fp->p.c_open && fp->p.c.close) fp->p.c.close(&fp->p.c);
+  ms_free(fp->p.ms);
+  free(fp->idx);
+  free(fp);
+  m->st = NULL;
+}
+
+static const struct format format_fmp4 = { "mp4", f_open, f_decode, f_close, f_seek, f_video };
+
+int mse_file(struct media * m, const char ** err)
+{
+  struct fplay * fp = calloc(1, sizeof *fp);
+  struct msrc * ms = calloc(1, sizeof *ms);
+  struct sbuf * s = calloc(1, sizeof *s);
+  if (!fp || !ms || !s) { free(fp); free(ms); free(s); *err = "mediad: out of memory"; return -1; }
+  ms->id = 0;                            /* (no page's: not among sources) */
+  ms->owner = -2;
+  ms->duration = UNSET;
+  ms->ready = 1;
+  ms->sb[0] = s;
+  ms->nsb = 1;
+  ms->playing = m;
+  s->id = next_id++;
+  s->ms = ms;
+  s->win_end = INF;
+  s->group_start = UNSET;
+  s->group_end = 0;
+  s->quota = MEDIA_MAX_BYTES;
+  s->tc_scale = 1000000;
+  s->info_duration = -1;
+  fp->p.ms = ms;
+  fp->sb = s;
+  fp->seek_t = UNSET;
+  m->st = fp;
+  m->fmt = &format_fmp4;
+  return 0;
+}
+

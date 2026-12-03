@@ -604,6 +604,169 @@ exists, as of 2026-12-02:
 4. A short report with each path's cost and gain, for the owner to
    choose from.
 
+### 12. Orpheus: the media player (the owner's, 2026-12-03)
+
+MyNOS's media player, for the files on its disks: music first, and the
+videos mediad decodes. `play` stays as it is, for the shell and the
+tests.
+
+- **A package, as Ariadne is.** Its sources are a folder of their own,
+  `orpheus/` (a Makefile; the part with no input or output built and
+  checked on the host too); `packages/orpheus/` holds its `spec` and
+  `README.md`, and `tools/pkg-build.sh` makes the package from them. It
+  is installed from the package repository, not on the system's RAM disk.
+  Its licence is MIT, as the applications'.
+- **Gui, not Graphics.** It is written with MyNOS's own toolkit (module
+  `Gui`, as `view` and Ariadne are): its buttons, lists and file picker,
+  and its window a `Gfx` image, which mediad's video ring
+  (`Media.vring`) fills directly. The OCaml Graphics module has no place
+  for a video's pictures. (The plan's bead said Graphics; this replaces
+  it.)
+- **mediad does the work, through module `Media`.** Orpheus reads a
+  file and feeds its bytes to a media session in a thread of its own (as
+  `Media.play_file` does); a seek asks mediad for the byte offset to feed
+  from (`Media.seek`). Sound goes to soundd from mediad; a video's
+  pictures to the window through the ring, in step with the sound as in
+  Ariadne.
+- **The window.**
+  - Above: the video's picture, fitted to the window (black bars), or,
+    for music, the file's name and later its tags.
+  - Below, a bar: play/pause, stop, previous and next (Orpheus 3), the
+    position and the duration, a seek bar (Orpheus 2) and the volume.
+  - Keys: Space plays or pauses, S stops, the arrows seek five seconds
+    or change the volume, F toggles a video's full window, O opens a
+    file, Q quits.
+- **What it opens.** `orpheus FILE` plays FILE; `orpheus DIR`, or none,
+  shows the folder's media (the extensions mediad plays) to choose from.
+- **Tested in a lane.** `orpheus --check FILE` plays a test file without
+  a window and prints its states and position (as `play check`); the
+  lane also opens the window on a test video and checks its screenshot.
+
+Its three steps:
+
+1. **Orpheus 1:** the window: play and pause, stop, volume, position and
+   duration, a video's pictures; a file from the command line or chosen
+   among a folder's.
+2. **Orpheus 2:** a seek bar (`Media.seek`, already in media/1); the
+   tags (a new media/1 request, `tags`: ID3v2, Vorbis comments in Ogg and
+   FLAC, MP4's `ilst`, Matroska's Tags): title, artist and album shown.
+3. **Orpheus 3:** a playlist: a folder, or an M3U file; next and
+   previous; the list in the window.
+
+As built (Orpheus 1, 2026-12-03): `orpheus/` (core.ml, the part checked
+on the host; player.ml, the session and its feeding thread, a seek
+starting a new feed from mediad's offset, each piece fed under the lock
+so that no older feed's piece follows a seek; orpheus.ml, the window and
+`--check`), the package orpheus 0.1 (`PRIMITIVES=tree`: the video ring).
+The position's bar already seeks on a click, and Left and Right go five
+seconds back or on (the seek of Orpheus 2 without its tags). Lane g
+installs it and checks a VP9 video (its format, its first picture in
+the ring, its end) and a FLAC file. A fragmented MP4 file (MSE's kind,
+DASH's segments saved whole) plays through mse.c (V2's leftover,
+2026-12-03): mp4.c, finding its moov's mvex, hands the session to
+`mse_file`, a MediaSource of mediad's own whose one SourceBuffer gets the
+file's bytes as they arrive (its video, every track's times and key
+frames, seeks; the duration the highest end time once all are in).
+
+### 13. Media of any length: a window of bytes (the owner's, 2026-12-03)
+
+mediad holds every byte of a media from its start (or a seek's jump),
+64 MB at most (`MEDIA_MAX_BYTES`): a two-hour podcast, a film, does not
+fit, and what has played stays in memory (mynos-gyzz.13, mynos-gyzz.10).
+Internet radio already has a window of its own (A3's `live`).
+
+- **A window, not the file.** Each session's bytes are a window: what
+  its readers still need, and what is fed ahead of them, at most 32 MB
+  ahead and 64 MB in all. Bytes before the lowest offset its readers
+  need are dropped as more come.
+- **The readers say where they are.** Each reader of a session (the
+  sound's, the video's) tells the source the lowest offset it still
+  needs (`source_keep(src, reader, off)`), as it moves on. What a reader
+  copied (MP4's moov, Matroska's tracks) it keeps itself.
+- **The readers say where they want to read.** A reader that needs bytes
+  elsewhere (MP4's moov after its mdat, Matroska's Cues at its end, Ogg's
+  last page for its length, a seek back past the window) asks for them
+  (`source_want(src, off)`): the bytes held are dropped, and the client
+  feeds from there, as a seek's jump does today.
+- **media/1: one request more, `Room` (17).** `Room session` answers
+  `(offset, bytes)`: the offset mediad wants fed next, and how many bytes
+  it takes now (0: full, ask again later). A client feeds while there is
+  room, from the offset it says (another than its own: it seeks there,
+  `Range` over HTTP). A `Feed` past the room is refused (`full`), as
+  `too large` is today. `Feed` itself does not change: mediad answers
+  its requests in one loop, so a `Feed` cannot wait for room.
+- **Fragmented MP4 (choice 12's `mse_file`):** its track buffers drop
+  the frames played (as MSE's eviction does), and keep an index of its
+  fragments (each moof's offset and first time) to seek back by.
+- **The clients:** `Media.play_file` and Orpheus (a file: `seek_in`),
+  Ariadne's loader (the HTML Standard's suspend: the fetch held while
+  mediad is full; a `Range` request when it wants another place).
+
+In steps:
+
+1. The window, `Room`, `source_keep`/`source_want`; the clients; the
+   files read in order (MP3, ADTS, WAV, FLAC, Ogg, WebM and Matroska),
+   their seeks back by jumps.
+2. MP4: a plain file's sound and video (two readers), its moov after its
+   mdat; a fragmented file's eviction and index.
+3. Ariadne's loader: held while full, `Range` where mediad wants.
+
+How players do it (asked by the owner): FFmpeg, GStreamer and the
+browsers pull: the demuxer reads at an offset from an I/O layer that
+fetches (Range) and caches blocks, with a bounded read-ahead and the
+fetch held when far enough ahead. mediad's media/1 pushes; `room` makes
+it a pull of sorts (mediad says where, the client feeds), and the source
+holds a few stretches of the file rather than one window, so that a
+file's start or index stays while its middle streams by (as their block
+caches keep them). The pull proper (mediad reading files itself, asking
+Ariadne for a network media's bytes) stays possible later.
+
+As built (step 1, 2026-12-03):
+
+- `struct source` (media.h): up to 4 stretches (`extent`s), one fed;
+  `source_keep` (reader 0 the sound's, 1 the video's), `source_want`,
+  `source_room` (32 MB ahead of the readers at most, 64 MB in all),
+  `source_length` (the client's length, from `room`). Nothing is dropped,
+  and no reader jumps, unless the client follows the source (`jumps`:
+  it has asked `room` or fed with `feed_at`): Ariadne, still feeding with
+  `feed`, behaves as before until step 3.
+- media/1: `room` (17) and `feed_at` (18); `Media.follow`, `play_file`
+  and Orpheus feed by them. A seek that waits may now jump on its
+  retries (a search in several steps).
+- The readers: WAV, MP3, ADTS (a seek past the bytes held estimated from
+  the bytes a frame averages), FLAC (a seek: an estimated place, a
+  frame's header found and checked by its CRC-8, a few tries nearer,
+  dr_flac reopened on its STREAMINFO then the file from that frame),
+  Ogg (its length read at its end once, the reading resumed; a seek by
+  halves of the file, by its pages' granules), Matroska (two readers; a
+  seek by halves, by its Clusters' times; a reader whose bytes are gone
+  asks for them).
+- Checked on the host (mediatool feeds as a client: from where the
+  source says, what it takes; `MEDIATOOL_HELD` says the most held):
+  100 MB of WAV, 69 MB of MP3 (30 min), 77 MB of AAC, 71 MB of FLAC,
+  76 MB of Vorbis, 74 MB of Opus, a 20-minute WebM with its video, each
+  decoded whole holding at most 5 MB, and sought to 10 minutes and back
+  to 5 seconds after 5 minutes (at most 15 MB held). In Orpheus on a
+  512 MB disk: the MP3, the FLAC and the WebM play and seek both ways.
+
+As built (step 2, 2026-12-03):
+
+- Plain MP4: its sound's and its video's walks say their next sample's
+  place (the next chunk's past a chunk's end); a sample not held is
+  wanted from its first byte not held (`source_want_range`): a moov after
+  its mdat read first, then the mdat. Bytes a little past what is fed
+  (16 MB) count as on their way: two interleaved readers do not jump.
+- Fragmented MP4 (`mse_file`): its index read once, a sidx among its
+  first boxes or the mfra its last 16 bytes (mfro) point to; the
+  fragments parsed 20 s ahead of the slower reader at most, the frames
+  10 s behind it evicted (to its last random access point); a seek
+  outside the frames buffered puts the parser at the index's fragment
+  before it (none: a place estimated, the next moof found there, a few
+  tries back); the duration exact once all is read.
+- Checked on the host: a 76 MB M4A (its moov at its end), 60 MB H.264
+  films with the moov at either end and fragmented (all 30000 pictures),
+  decoded holding at most 5 MB, sought both ways.
+
 ## Architectures
 
 - **mediad and soundd** are C and build everywhere: i386, x86-64 and
@@ -898,8 +1061,26 @@ changes during playback (`resize`), `playbackRate`, MediaSource.
   page kept (YouTube's own interface still changes its page several
   times a second, so most frames there are painted whole).
 
-Next: the rest of WPT `media-source` (MSE in workers and
-ManagedMediaSource apart); fragmented MP4 video in plain files.
+- **WPT `media-source`'s tail** (2026-12-03): 333 to 420 of 516
+  subtests. MPEG audio and ADTS byte streams (`audio/mpeg`,
+  `audio/aac`: ID3 tags and an Icecast header skipped, timestamps
+  generated, mode sequence); the byte stream errors (a WebM block of an
+  unknown track, an MP4 box no byte stream has); a fragment's frames in
+  decode order, the earliest presented of the tracks' first frames
+  first (sequence mode's offset); the highest end time per track buffer
+  (`sbEnd`); update and updateend queued after the element's metadata
+  events, canplay, canplaythrough and a seek's end after them, seeked
+  before playing; a position a tenth of a second before a range (or
+  before a first one within a second of 0) counts as in it, as
+  browsers' fudge room; activeSourceBuffers following enabled and
+  selected tracks; transferred ArrayBuffers detached by
+  window.postMessage, a detached one appending nothing; a blob: URL not
+  held back by preload=none.
+  Left: MSE in workers, ManagedMediaSource, FLAC in MP4, the last
+  frame's size after a 2 µs frame, the quota test's gap, the events
+  order test's readyState after an initialization segment.
+
+Next: the rest above, as issues.
 
 **A5** (2026-12-02): virtio-sound in soundd (`services/sound/vsnd.c`):
 the first output stream that plays 44100 Hz, 16-bit stereo, four periods

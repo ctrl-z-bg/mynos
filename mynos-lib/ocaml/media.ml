@@ -19,6 +19,8 @@ type _ request =
   | Vinfo : int -> (string * int * int) request
   | Vring : int * int * int * int -> unit request
   | Mse_attach : int * int -> unit request
+  | Room : int * int -> (int * int) request
+  | Feed_at : int * int * string -> (int * int) request
 
 let session_f = Wire.(field "session" int)
 let feed_args = Wire.(pair session_f (field "bytes" string))
@@ -29,6 +31,9 @@ let volume_args = Wire.(pair session_f (field "level" int))
 let seek_args = Wire.(pair session_f (field "time" int))
 let status_codec = Wire.(triple (field "state" int) (field "time" int) (field "error" string))
 let mse_args = Wire.(pair session_f (field "source" int))
+let room_args = Wire.(pair session_f (field "length" int))
+let room_codec = Wire.(pair (field "offset" int) (field "room" int))
+let feed_at_args = Wire.(pair (pair session_f (field "offset" int)) (field "bytes" string))
 let vinfo_codec = Wire.(triple (field "codec" string) (field "width" int) (field "height" int))
 let vring_args =
   Wire.(pair (pair session_f (field "width" int)) (pair (field "height" int) (field "slots" int)))
@@ -92,7 +97,17 @@ module Protocol = struct
       request 16 "mse_attach"
         "The session plays a page's MediaSource (mse/1's object: its SourceBuffers' track buffers), \
          not bytes fed; its end, the MediaSource's end of stream."
-        mse_args Wire.unit ]
+        mse_args Wire.unit;
+      request 17 "room"
+        "Where the media's bytes are wanted next, and how many it takes now (0: full, or all \
+         fed); length: the media's, as the client knows it (-1 not). A client that asks feeds \
+         with feed_at, from that offset: mediad then holds only a window of a long media, \
+         and its readers jump (a seek back, an index at the end)."
+        room_args room_codec;
+      request 18 "feed_at"
+        "The media's bytes at an offset: kept if it is the one wanted (else dropped). Where \
+         they are wanted next, and the room, as room says."
+        feed_at_args room_codec ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -117,6 +132,8 @@ module Protocol = struct
     | Vinfo s -> case 14; Wire.write w session_f s
     | Vring (s, wd, h, n) -> case 15; Wire.write w vring_args ((s, wd), (h, n))
     | Mse_attach (s, m) -> case 16; Wire.write w mse_args (s, m)
+    | Room (s, l) -> case 17; Wire.write w room_args (s, l)
+    | Feed_at (s, o, b) -> case 18; Wire.write w feed_at_args ((s, o), b)
 
   let read_request r =
     match Wire.read r Wire.int with
@@ -137,6 +154,8 @@ module Protocol = struct
     | 14 -> Request (Vinfo (Wire.read r session_f))
     | 15 -> let (s, wd), (h, n) = Wire.read r vring_args in Request (Vring (s, wd, h, n))
     | 16 -> let s, m = Wire.read r mse_args in Request (Mse_attach (s, m))
+    | 17 -> let s, l = Wire.read r room_args in Request (Room (s, l))
+    | 18 -> let (s, o), b = Wire.read r feed_at_args in Request (Feed_at (s, o, b))
     | n -> raise (Wire.Error (Printf.sprintf "media: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -157,6 +176,8 @@ module Protocol = struct
     | Vinfo _ -> vinfo_codec
     | Vring _ -> Wire.unit
     | Mse_attach _ -> Wire.unit
+    | Room _ -> room_codec
+    | Feed_at _ -> room_codec
 end
 
 module I = Ipc.Make (Protocol)
@@ -190,6 +211,8 @@ let open_session ?media ?(hint = "") () =
   { media = m; id = call m (Open hint) }
 
 let feed s b = call s.media (Feed (s.id, b))
+let room s ~length = call s.media (Room (s.id, length))
+let feed_at s off b = call s.media (Feed_at (s.id, off, b))
 let end_of_data s = call s.media (End s.id)
 let live s = call s.media (Live s.id)
 let route s node = call s.media (Route (s.id, node))
@@ -246,29 +269,51 @@ let seek s t = call s.media (Seek (s.id, int_of_float (Float.round (t *. 1000.))
 (* a piece of the file a request: what mediad's feed copies at a time *)
 let piece = 65536
 
+(* a file fed as mediad wants it (choice 13): from the offset it says
+   (a seek, a reader's jump: the file read from there), as much as it
+   takes; when it is full or all is fed, asked again a moment later *)
+let follow s ic ~length ~stop =
+  let buf = Bytes.create piece in
+  let rec loop (off, room) =
+    if room = 0 || off >= length then begin
+      if stop () then ()
+      else begin Mynos.sleep 0.05; loop (call s.media (Room (s.id, length))) end
+    end else begin
+      if Int64.of_int off <> In_channel.pos ic then In_channel.seek ic (Int64.of_int off);
+      let n = In_channel.input ic buf 0 (min piece room) in
+      if n = 0 then loop (call s.media (Room (s.id, off)))   (* (shorter than said: its end there) *)
+      else loop (call s.media (Feed_at (s.id, off, Bytes.sub_string buf 0 n)))
+    end in
+  loop (call s.media (Room (s.id, length)))
+
 let play_file ?media ?(start = 0.) path =
   In_channel.with_open_bin path (fun ic ->
       let s = open_session ?media ~hint:(type_of_name path) () in
       let fail m = (try close s with _ -> ()); failwith m in
-      let buf = Bytes.create piece in
-      let rec feed_all started =
-        let n = In_channel.input ic buf 0 piece in
-        if n = 0 then end_of_data s
-        else begin
-          feed s (Bytes.sub_string buf 0 n);
-          (* it plays once the first piece is in, from start (the bytes
-             fed from where mediad says); the rest follows *)
-          if not started then begin
-            if start > 0. then begin
-              let off = seek s start in
-              if Int64.of_int off <> In_channel.pos ic then In_channel.seek ic (Int64.of_int off)
-            end;
-            play s
-          end;
-          feed_all true
-        end in
-      (try feed_all false with Ipc.Remote_error (_, m) -> fail m);
-      match wait s with
+      let length = Int64.to_int (In_channel.length ic) in
+      let first = ref true in
+      let over () = match status s with (Ended | Failed _), _ -> true | _ -> false in
+      (* it plays once the first piece is in, from start (the bytes then
+         fed from where mediad says); the rest follows *)
+      let stop () =
+        if !first then begin
+          first := false;
+          if start > 0. then ignore (seek s start);
+          play s
+        end;
+        over () in
+      (try
+         (match room s ~length with
+          | off, r when r > 0 && off < length ->
+            let n = min piece r in
+            let b = Bytes.create n in
+            let got = In_channel.input ic b 0 n in
+            ignore (feed_at s off (Bytes.sub_string b 0 got))
+          | _ -> ());
+         ignore (stop ());
+         follow s ic ~length ~stop:over
+       with Ipc.Remote_error (_, m) -> fail m);
+      match status s with
       | Ended, _ -> close s
       | Failed m, _ -> fail m
       | _ -> fail "the media stopped")

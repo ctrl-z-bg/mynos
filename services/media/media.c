@@ -22,73 +22,274 @@
 #include <ctype.h>
 #include "media.h"
 
-/* ---- the bytes ---- */
+/* ---- the bytes (choice 13: a few stretches, the readers' window) ---- */
 
 const unsigned char * source_at(const struct source * s, size_t off, size_t n)
 {
+  int i;
   /* (the readers' place, for a live stream's window: the source is the
      media's own, const here only for the readers' sake) */
   if (s->live && off > s->hi) ((struct source *)s)->hi = off;
-  if (off < s->base || off - s->base > s->len || s->len - (off - s->base) < n) return NULL;
-  return s->buf + (off - s->base);
+  for (i = 0; i < s->nx; i++) {
+    const struct extent * e = &s->x[i];
+    if (off >= e->base && off - e->base <= e->len && e->len - (off - e->base) >= n) return e->buf + (off - e->base);
+  }
+  return NULL;
 }
 
 size_t source_avail(const struct source * s, size_t off)
 {
-  if (off < s->base || off - s->base > s->len) return 0;
-  return s->len - (off - s->base);
+  size_t best = 0;
+  int i;
+  for (i = 0; i < s->nx; i++) {
+    const struct extent * e = &s->x[i];
+    if (off >= e->base && off - e->base <= e->len && e->len - (off - e->base) > best) best = e->len - (off - e->base);
+  }
+  return best;
+}
+
+int source_needs(const struct source * s, size_t off)
+{
+  int i;
+  if (off == s->next || (s->ended && off >= s->next)) return 0;
+  /* (a little past what is fed: on its way, fed in order) */
+  if (s->jumps && off > s->next && off - s->next < SOURCE_AHEAD / 2) return 0;
+  for (i = 0; i < s->nx; i++)
+    if (off >= s->x[i].base && off - s->x[i].base < s->x[i].len) return 0;
+  return 1;
+}
+
+size_t source_held(const struct source * s)
+{
+  size_t t = 0;
+  int i;
+  for (i = 0; i < s->nx; i++) t += s->x[i].len;
+  return t;
+}
+
+/* the lowest offset the readers still need (SIZE_MAX: none says) */
+static size_t keep_lo(const struct source * s)
+{
+  size_t lo = (size_t)-1;
+  int r;
+  for (r = 0; r < SOURCE_READERS; r++) if ((s->kept >> r & 1) && s->keep[r] < lo) lo = s->keep[r];
+  return lo;
+}
+
+static void drop_extent(struct source * s, int i)
+{
+  free(s->x[i].buf);
+  memmove(&s->x[i], &s->x[i + 1], (size_t)(s->nx - i - 1) * sizeof s->x[0]);
+  s->nx--;
+  if (s->cur > i) s->cur--;
+  else if (s->cur == i) s->cur = s->nx ? 0 : 0;
+}
+
+/* the fed stretch's bytes well behind the readers, dropped (once they
+   make a MB: a move of what is left) */
+static void trim(struct source * s)
+{
+  struct extent * e;
+  size_t lo, drop;
+  if (!s->jumps || !s->kept || s->live || !s->nx) return;
+  lo = keep_lo(s);
+  e = &s->x[s->cur];
+  if (lo == (size_t)-1 || lo < e->base + SOURCE_BEHIND) return;
+  drop = lo - SOURCE_BEHIND - e->base;
+  if (drop > e->len) drop = e->len;
+  if (drop < (1u << 20)) return;
+  memmove(e->buf, e->buf + drop, e->len - drop);
+  e->base += drop;
+  e->len -= drop;
+}
+
+/* room for n more: the other stretches dropped, those farthest from the
+   readers first (none a reader needs: what they copied they keep) */
+static int make_room(struct source * s, size_t n)
+{
+  size_t lo = keep_lo(s);
+  while (source_held(s) + n > MEDIA_MAX_BYTES && s->nx > 1) {
+    int i, far = -1;
+    size_t d = 0;
+    for (i = 0; i < s->nx; i++) {
+      size_t dist;
+      if (i == s->cur) continue;
+      dist = lo == (size_t)-1 ? (size_t)-1 - s->x[i].base
+           : s->x[i].base > lo ? s->x[i].base - lo : lo - s->x[i].base;
+      if (far < 0 || dist >= d) { far = i; d = dist; }
+    }
+    if (far < 0) break;
+    drop_extent(s, far);
+  }
+  return source_held(s) + n > MEDIA_MAX_BYTES ? -1 : 0;
 }
 
 /* a live stream's bytes the readers are done with, dropped (once they
    make a MB, a move of what is left a minute or so of radio apart) */
 static void live_window(struct source * s)
 {
+  struct extent * e = &s->x[s->cur];
   size_t keep_from = s->hi > LIVE_KEEP ? s->hi - LIVE_KEEP : 0, drop;
-  if (keep_from <= s->base) return;
-  drop = keep_from - s->base;
-  if (drop > s->len) drop = s->len;
+  if (keep_from <= e->base) return;
+  drop = keep_from - e->base;
+  if (drop > e->len) drop = e->len;
   if (drop < (1u << 20)) return;
-  memmove(s->buf, s->buf + drop, s->len - drop);
-  s->base += drop;
-  s->len -= drop;
+  memmove(e->buf, e->buf + drop, e->len - drop);
+  e->base += drop;
+  e->len -= drop;
 }
 
 int source_feed(struct source * s, const void * p, size_t n)
 {
+  struct extent * e;
+  int i;
+  if (!s->nx) {                                  /* (the first bytes: a stretch from next) */
+    memset(&s->x[0], 0, sizeof s->x[0]);
+    s->x[0].base = s->next;
+    s->nx = 1;
+    s->cur = 0;
+  }
+  e = &s->x[s->cur];
   if (s->live) {
     size_t read_to;
     live_window(s);
-    read_to = s->hi > s->base ? s->hi - s->base : 0;
-    if (read_to > s->len) read_to = s->len;
-    if (s->len - read_to + n > LIVE_AHEAD) { s->skipped += n; return 0; }
+    read_to = s->hi > e->base ? s->hi - e->base : 0;
+    if (read_to > e->len) read_to = e->len;
+    if (e->len - read_to + n > LIVE_AHEAD) { s->skipped += n; return 0; }
   }
-  if (n > MEDIA_MAX_BYTES - s->len) return -1;
-  if (s->len + n > s->cap) {
-    size_t cap = s->cap ? s->cap : 65536;
+  else {
+    trim(s);
+    if (make_room(s, n) < 0) return -1;
+    e = &s->x[s->cur];
+  }
+  if (e->len + n > e->cap) {
+    size_t cap = e->cap ? e->cap : 65536;
     unsigned char * b;
-    while (cap < s->len + n) cap *= 2;
+    while (cap < e->len + n) cap *= 2;
     if (cap > MEDIA_MAX_BYTES) cap = MEDIA_MAX_BYTES;
-    b = realloc(s->buf, cap);
+    if (cap < e->len + n) return -1;
+    b = realloc(e->buf, cap);
     if (!b) return -1;
-    s->buf = b;
-    s->cap = cap;
+    e->buf = b;
+    e->cap = cap;
   }
-  memcpy(s->buf + s->len, p, n);
-  s->len += n;
+  memcpy(e->buf + e->len, p, n);
+  e->len += n;
+  s->next += n;
+  /* (reaching a stretch held after it: the two one, fed on from its end) */
+  for (i = 0; i < s->nx; i++) {
+    struct extent * o = &s->x[i];
+    if (i == s->cur || o->base > s->next || o->base < e->base || o->base + o->len <= s->next) continue;
+    {
+      size_t more = o->base + o->len - s->next;
+      if (e->len + more > e->cap) {
+        unsigned char * b = realloc(e->buf, e->len + more);
+        if (!b) break;
+        e->buf = b;
+        e->cap = e->len + more;
+      }
+      memcpy(e->buf + e->len, o->buf + (s->next - o->base), more);
+      e->len += more;
+      s->next += more;
+      drop_extent(s, i);
+      e = &s->x[s->cur];
+      if (s->eof_known && s->next >= s->eof) s->ended = 1;
+      break;
+    }
+  }
   return 0;
+}
+
+size_t source_room(const struct source * s)
+{
+  size_t lim, other = 0, ahead;
+  int i;
+  if (s->ended) return 0;
+  if (s->live) return LIVE_AHEAD;
+  for (i = 0; i < s->nx; i++) if (i != s->cur) other += s->x[i].len;
+  /* (the other stretches go when room is wanted) */
+  lim = source_held(s) - other;
+  lim = lim < MEDIA_MAX_BYTES ? MEDIA_MAX_BYTES - lim : 0;
+  if (s->jumps && s->kept && s->nx) {
+    const struct extent * e = &s->x[s->cur];
+    size_t lo = keep_lo(s);
+    ahead = lo != (size_t)-1 && lo >= e->base && lo <= s->next ? s->next - lo : lo > s->next ? 0 : e->len;
+    ahead = ahead < SOURCE_AHEAD ? SOURCE_AHEAD - ahead : 0;
+    if (ahead < lim) lim = ahead;
+  }
+  return lim;
+}
+
+void source_end(struct source * s)
+{
+  s->ended = 1;
+  s->eof_known = 1;
+  s->eof = s->next;
+}
+
+void source_length(struct source * s, size_t len)
+{
+  s->eof_known = 1;
+  s->eof = len;
+  if (s->next >= len) s->ended = 1;
 }
 
 void source_restart(struct source * s, size_t off)
 {
+  int i;
   s->hi = off;
-  s->base = off;
-  s->len = 0;
-  s->ended = 0;
+  for (i = 0; i < s->nx; i++)
+    if (off >= s->x[i].base && off - s->x[i].base <= s->x[i].len) {
+      s->cur = i;
+      s->next = s->x[i].base + s->x[i].len;
+      s->ended = s->eof_known && s->next >= s->eof;
+      return;
+    }
+  if (s->nx == SOURCE_EXTENTS) {                 /* (the stretch farthest from off goes) */
+    int far = 0;
+    size_t d = 0;
+    for (i = 0; i < s->nx; i++) {
+      size_t dist = s->x[i].base > off ? s->x[i].base - off : off - s->x[i].base;
+      if (dist >= d) { far = i; d = dist; }
+    }
+    drop_extent(s, far);
+  }
+  memset(&s->x[s->nx], 0, sizeof s->x[0]);
+  s->x[s->nx].base = off;
+  s->cur = s->nx++;
+  s->next = off;
+  s->ended = s->eof_known && off >= s->eof;
+}
+
+void source_keep(struct source * s, int r, size_t off)
+{
+  if (r < 0 || r >= SOURCE_READERS) return;
+  s->kept |= 1u << r;
+  s->keep[r] = off;
+}
+
+void source_unkeep(struct source * s, int r)
+{
+  if (r >= 0 && r < SOURCE_READERS) s->keep[r] = (size_t)-1;
+}
+
+int source_want(struct source * s, size_t off)
+{
+  if (!s->jumps || !source_needs(s, off)) return 0;
+  source_restart(s, off);
+  return 1;
+}
+
+int source_want_range(struct source * s, size_t off, size_t n)
+{
+  if (source_at(s, off, n)) return 0;
+  return source_want(s, off + source_avail(s, off));
 }
 
 void source_free(struct source * s)
 {
-  free(s->buf);
+  int i;
+  for (i = 0; i < s->nx; i++) free(s->x[i].buf);
   memset(s, 0, sizeof *s);
 }
 
