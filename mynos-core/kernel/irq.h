@@ -31,6 +31,7 @@ int __OS_driverRegister(char * name, uint32_t irq,
 int __OS_irq_owns(uint32_t irq, int pid);
 int __OS_irq_valid(uint32_t irq);
 void __OS_irq_processEnded(int pid);
+void __OS_irq_enable(uint32_t irq, int pid);
 uint32_t __OS_irq_count(int n);
 
 #endif
