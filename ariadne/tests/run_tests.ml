@@ -298,6 +298,31 @@ let sources () =
    let ok = match imgs with [ (_, y, w, h) ] -> h = 150 && w = 375 && y = 0 | _ -> false in
    if not ok then List.iter (fun (x, y, w, h) -> Printf.printf "doodle img %d,%d %dx%d\n" x y w h) imgs;
    check "layout: an image's max-height: 100% inside an inline, of its block container's height" ok);
+  (* a stretched grid or flex item's height: definite, its children's
+     percentages of it (CSS Grid 6.6 and Box Alignment: no automatic
+     minimum in a minmax(0, 1fr) row; Flexbox 9.8: a stretched item in a
+     container of a definite height; a flexed item, of a definite basis) *)
+  List.iter (fun (name, html) ->
+      let doc = Html.parse ({|<body style="margin:0">|} ^ html) in
+      let st = Style.compute ~width:800 ~height:600 [] doc in
+      let page = Layout.layout ~width:800 ~height:600 st doc in
+      let imgs = Array.to_list page.items |> List.filter_map (function Layout.Image { x; y; w; h; _ } -> Some (x, y, w, h) | _ -> None) in
+      let ok = match imgs with [ (_, _, w, h) ] -> h = 150 && w = 375 | _ -> false in
+      if not ok then List.iter (fun (x, y, w, h) -> Printf.printf "%s img %d,%d %dx%d\n" name x y w h) imgs;
+      check ("layout: a stretched item's height definite for its children's percentages (" ^ name ^ ")") ok)
+    [ ("grid", {|<div style="display:grid;height:150px;grid-template-rows:minmax(0,1fr)"><div><img src="d.gif" width="500" height="200" style="max-height:100%;width:auto"></div></div>|});
+      ("grid, fixed row", {|<div style="display:grid;grid-template-rows:150px"><div><img src="d.gif" width="500" height="200" style="max-height:100%;width:auto"></div></div>|});
+      ("flex row", {|<div style="display:flex;height:150px"><div><img src="d.gif" width="500" height="200" style="max-height:100%;width:auto"></div></div>|});
+      ("grid, auto row in a definite height", {|<div style="display:grid;height:150px;grid-template-rows:1fr"><div style="overflow:hidden"><img src="d.gif" width="500" height="200" style="max-height:100%;width:auto"></div></div>|});
+      ("flex column, flexed", {|<div style="display:flex;flex-direction:column;height:150px"><div style="flex:1 1 0;min-height:0"><img src="d.gif" width="500" height="200" style="max-height:100%;width:auto"></div></div>|}) ];
+  (* an img's width and height both given (its attributes): max-height
+     clamps its height alone, the width kept (CSS 2.1 10.7) *)
+  (let doc = Html.parse {|<body style="margin:0"><img src="d.gif" width="500" height="200" style="max-height:150px;min-width:600px">|} in
+   let st = Style.compute ~width:800 ~height:600 [] doc in
+   let page = Layout.layout ~width:800 ~height:600 st doc in
+   let imgs = Array.to_list page.items |> List.filter_map (function Layout.Image { w; h; _ } -> Some (w, h) | _ -> None) in
+   if imgs <> [ (600, 150) ] then List.iter (fun (w, h) -> Printf.printf "sized img %dx%d\n" w h) imgs;
+   check "layout: an img of a given width and height within its min-width and max-height" (imgs = [ (600, 150) ]));
   (* an inline box's translucent background: its alpha kept (blended),
      not drawn opaque (YouTube's description, a black bar) *)
   (let doc = Html.parse {|<body style="margin:0"><p>a <span style="background: rgba(0, 0, 0, 0.05)">bb</span> c</p>|} in

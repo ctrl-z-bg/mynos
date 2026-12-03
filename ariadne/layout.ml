@@ -1290,9 +1290,11 @@ let atomic o (n : Dom.node) (st : Style.t) ~cw : atom_kind option =
        Some (box w h)
      (* (no ratio: an img representing nothing (empty alt, no picture
         size) has a natural size of zero, as an empty inline (the HTML
-        Standard's rendering, images); one with alt text, a line's) *)
+        Standard's rendering, images); one with alt text, a line's; its
+        width and height both given: each within its own min and max,
+        CSS 2.1 10.4 and 10.7, the ratio not kept) *)
      | _ -> let w, h = size 0 (if a "alt" = Some "" && natural = None then 0 else Metrics.line_height st) in
-       Some (box (clamp_w w) h))
+       Some (box (max minw (clamp_w w)) (clamp_h h)))
   | "input" | "button" | "select" | "textarea" ->
     (* a form control: its box, the painter shows its state (Forms.shown) *)
     (* (its native frame, unless the page styled its border) *)
@@ -4166,8 +4168,11 @@ and grid_ o (n : Dom.node) (st : Style.t) ~x ~y ~cw ~ch ~depth =
   let ritems = List.map2 (fun (it, (r0, r1, _, _)) h ->
       let mt, mb = vmargins it in
       let m = float (Option.value mt ~default:0 + Option.value mb ~default:0) in
+      (* (its automatic minimum: none if its overflow-y scrolls, CSS Grid
+         6.6's scrollable overflow value in that axis; overflow-y: clip
+         does not) *)
       let minimum = match it with
-        | Item (_, s) when s.overflow_bfc -> m
+        | Item (_, s) when s.scrollable_y -> m
         | _ -> float h +. m in
       (r0, r1, (fun k -> match k with `Min | `Max -> float h +. m | `Minimum -> minimum))) placed heights in
   let rows = grid_tracks rtracks rcoll ~avail:(Option.map float ch) ~gap:row_gap ~mode:`Normal ~stretch:(stretch_of st.align_content) ritems in
@@ -4195,7 +4200,20 @@ and grid_ o (n : Dom.node) (st : Style.t) ~x ~y ~cw ~ch ~depth =
              Some (if s.border_box then max v vf else max 0 v + vf)
            | _ -> None)
         | None -> None in
-      let bh = match pct_h with Some v -> Some v | None -> if stretch then Some (max h (area_h - m)) else None in
+      (* stretched: its area's height, at least its automatic minimum
+         (CSS Grid 6.6: its content's, if it spans a row whose minimum is
+         auto and its overflow-y is not a scrollable one, else 0; at most its area's when its rows'
+         maximums are all fixed); that height then definite, its
+         children's percentages of it (Google's doodle, max-height: 100%
+         in a minmax(0, 1fr) row) *)
+      let auto_min =
+        let range = List.init (max 0 (r1 - r0)) (fun k -> r0 + k) in
+        let spans_auto_min = List.exists (fun i -> i >= Array.length rtracks || (match rtracks.(i).gmin with G_auto -> true | _ -> false)) range in
+        let fixed_max = range <> [] && List.for_all (fun i -> i < Array.length rtracks && (match rtracks.(i).gmax with G_len (_, 0.) -> true | _ -> false)) range in
+        match s with
+        | Some s when s.scrollable_y || not spans_auto_min -> 0
+        | _ -> if fixed_max then min h (area_h - m) else h in
+      let bh = match pct_h with Some v -> Some v | None -> if stretch then Some (max auto_min (area_h - m)) else None in
       let hh = Option.value bh ~default:h in
       let free = area_h - hh - m in
       let dy = match mt, mb with

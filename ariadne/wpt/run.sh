@@ -4,17 +4,18 @@
 # the guest); their results in OUT/results.jsonl, summed up in OUT/summary.txt.
 #   ariadne/wpt/run.sh WPT_ROOT LIST OUT     (after tools/build-x86_64.sh;
 #   ARIADNE_BYTE: another build's ariadne.byte, to compare)
-# Environment: PORT (8123), TEST_TIMEOUT (s a test may take: 120), STALL (s with no
-# new result before giving up: 300)
+# Environment: TREE (the build tree: build/x86_64/tree), BASE_DISK (the disk
+# copied for the guest: TREE's system/disk.img), PORT (8123), TEST_TIMEOUT (s a
+# test may take: 120), STALL (s with no new result before giving up: 300)
 set -e
 WPT=$(realpath "$1"); LIST=$(realpath "$2"); mkdir -p "$3"; OUT=$(realpath "$3")
 HERE=$(dirname "$(realpath "$0")")
-TREE=$(realpath "$HERE/../../build/x86_64/tree")
+TREE=$(realpath "${TREE:-$HERE/../../build/x86_64/tree}")
 PORT=${PORT:-8123}; STALL=${STALL:-300}; TEST_TIMEOUT=${TEST_TIMEOUT:-120}
 rm -f "$OUT/results.jsonl"; touch "$OUT/results.jsonl"
 python3 -I "$HERE/serve.py" "$WPT" "$PORT" "$LIST" "$OUT/results.jsonl" &
 SERVER=$!
-cp "$TREE/system/disk.img" "$OUT/disk.img"
+cp "${BASE_DISK:-$TREE/system/disk.img}" "$OUT/disk.img"
 # WPT's hosts, for the guest (its /disk/hosts: netd answers them, 10.0.2.2
 # being the host): its tests' origins, cross-origin ones too
 HOST=10.0.2.2

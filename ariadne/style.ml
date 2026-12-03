@@ -122,6 +122,7 @@ type t = {
   mutable overflow_bfc : bool;        (* anything but visible: a new formatting context *)
   mutable scroll_x : bool;            (* overflow-x auto or scroll: a scroll container across *)
   mutable scroll_y : bool;            (* ... down *)
+  mutable scrollable_y : bool;        (* overflow-y hidden, auto or scroll: a scrollable overflow value in the block axis *)
   mutable clipped : bool;             (* clip: rect(...), clip-path: inset(50%): not shown *)
   mutable vertical_align : string;     (* a keyword; "length": va_len's *)
   mutable va_len : length;            (* vertical-align's length or percentage (of the line height): raised by it *)
@@ -215,7 +216,7 @@ let initial () = {
   width = Auto; height = Auto; min_width = Auto; max_width = Auto;
   min_height = Auto; max_height = Auto; border_box = false; visible = true; pointer_events = true;
   list_style = "disc"; custom = Smap.empty;
-  clear = "none"; inset = Array.make 4 Auto; overflow_clip = false; overflow_bfc = false; scroll_x = false; scroll_y = false;
+  clear = "none"; inset = Array.make 4 Auto; overflow_clip = false; overflow_bfc = false; scroll_x = false; scroll_y = false; scrollable_y = false;
   clipped = false; vertical_align = "baseline"; va_len = Len (0., 0.);
   flex_direction = "row"; flex_wrap = false; justify = "normal"; align_items = "normal";
   align_self = "auto"; flex_grow = 0.; flex_shrink = 1.; flex_basis = Auto; order = 0;
@@ -1416,7 +1417,7 @@ let rec apply ctx (s : t) (parent : t) name (v : cv list) =
       | "overflow-y", [ a ] -> (None, Some a)
       | _ -> (None, None) in
     Option.iter (fun a -> s.scroll_x <- scrolls a) xv;
-    Option.iter (fun a -> s.scroll_y <- scrolls a) yv;
+    Option.iter (fun a -> s.scroll_y <- scrolls a; s.scrollable_y <- scrolls a || a = "hidden") yv;
     if List.exists (fun i -> clips i || scrolls i) ids then (s.overflow_clip <- true; s.overflow_bfc <- true)
     else if ids = [ "visible" ] && name = "overflow" then (s.overflow_clip <- false; s.overflow_bfc <- false)
   | "clip" ->
@@ -2969,7 +2970,7 @@ let compute ?prev ?animated ~width ~height sheets (doc : Dom.node) =
         | "aspect-ratio" -> s.aspect <- src.aspect; s.aspect_auto <- src.aspect_auto
         | "z-index" -> s.z_index <- src.z_index
         | "overflow" -> s.overflow_clip <- src.overflow_clip; s.overflow_bfc <- src.overflow_bfc;
-          s.scroll_x <- src.scroll_x; s.scroll_y <- src.scroll_y
+          s.scroll_x <- src.scroll_x; s.scroll_y <- src.scroll_y; s.scrollable_y <- src.scrollable_y
         | _ -> () in
       List.iter (fun d ->
           if d.name = "font-size" || d.name = "font" then
