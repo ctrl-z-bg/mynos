@@ -604,6 +604,55 @@ exists, as of 2026-12-02:
 4. A short report with each path's cost and gain, for the owner to
    choose from.
 
+### 12. Orpheus: the media player (proposed, 2026-12-03)
+
+MyNOS's media player, for the files on its disks: music first, and the
+videos mediad decodes. `play` stays as it is, for the shell and the
+tests.
+
+- **A package, as Ariadne is.** Its sources are a folder of their own,
+  `orpheus/` (a Makefile; the part with no input or output built and
+  checked on the host too); `packages/orpheus/` holds its `spec` and
+  `README.md`, and `tools/pkg-build.sh` makes the package from them. It
+  is installed from the package repository, not on the system's RAM disk.
+  Its licence is MIT, as the applications'.
+- **Gui, not Graphics.** It is written with MyNOS's own toolkit (module
+  `Gui`, as `view` and Ariadne are): its buttons, lists and file picker,
+  and its window a `Gfx` image, which mediad's video ring
+  (`Media.vring`) fills directly. The OCaml Graphics module has no place
+  for a video's pictures. (The plan's bead said Graphics; this replaces
+  it.)
+- **mediad does the work, through module `Media`.** Orpheus reads a
+  file and feeds its bytes to a media session in a thread of its own (as
+  `Media.play_file` does); a seek asks mediad for the byte offset to feed
+  from (`Media.seek`). Sound goes to soundd from mediad; a video's
+  pictures to the window through the ring, in step with the sound as in
+  Ariadne.
+- **The window.**
+  - Above: the video's picture, fitted to the window (black bars), or,
+    for music, the file's name and later its tags.
+  - Below, a bar: play/pause, stop, previous and next (Orpheus 3), the
+    position and the duration, a seek bar (Orpheus 2) and the volume.
+  - Keys: Space plays or pauses, S stops, the arrows seek five seconds
+    or change the volume, F toggles a video's full window, O opens a
+    file, Q quits.
+- **What it opens.** `orpheus FILE` plays FILE; `orpheus DIR`, or none,
+  shows the folder's media (the extensions mediad plays) to choose from.
+- **Tested in a lane.** `orpheus --check FILE` plays a test file without
+  a window and prints its states and position (as `play check`); the
+  lane also opens the window on a test video and checks its screenshot.
+
+Its three steps:
+
+1. **Orpheus 1:** the window: play and pause, stop, volume, position and
+   duration, a video's pictures; a file from the command line or chosen
+   among a folder's.
+2. **Orpheus 2:** a seek bar (`Media.seek`, already in media/1); the
+   tags (a new media/1 request, `tags`: ID3v2, Vorbis comments in Ogg and
+   FLAC, MP4's `ilst`, Matroska's Tags): title, artist and album shown.
+3. **Orpheus 3:** a playlist: a folder, or an M3U file; next and
+   previous; the list in the window.
+
 ## Architectures
 
 - **mediad and soundd** are C and build everywhere: i386, x86-64 and
