@@ -207,6 +207,28 @@ let sources () =
    if x <> y then (match first_difference x y with
        | Some (i, p, q) -> Printf.printf "line %d: %s (replayed) vs %s (whole)\n" i p q | None -> ());
    check "layout: a replayed box's transformed groups as the whole layout's" (replayed > 0 && x = y));
+  (* @import's grammar (CSS Cascade 5) and its place, @namespace's (CSS
+     Syntax 3): out of place, or with a prelude the grammar refuses,
+     dropped; supports() not met: not imported *)
+  (let imports t = List.map (fun (u, m) -> (u, Css.to_string m)) (Style.parse_sheet t).imports in
+   check "style: @import's url, layer, supports() and media"
+     (imports {|@import url("a.css") layer(x.y) supports(display: grid) screen and (min-width: 1px);|}
+      = [ ("a.css", "screen and (min-width: 1px)") ]
+      && imports {|@import "b.css" layer;|} = [ ("b.css", "") ]
+      && imports {|@import url(c.css) supports(not (display: grid));|} = []
+      && imports {|@import supports(display: flex);|} = [] && imports {|@import ;|} = []
+      (* (a layer() the grammar refuses: the media query list's start, never met) *)
+      && imports {|@import url(d.css) layer(1x);|} = [ ("d.css", "layer(1x)") ]);
+   check "style: a <style>'s text has @imports, told by its first rules"
+     (Style.has_imports {| /* a; */ @charset "x;"; @layer a, b; @foo { x: "}" } @IMPORT url(a);|}
+      && not (Style.has_imports {|p { } @import url(a);|}) && not (Style.has_imports {|@layer a { } @import "b";|})
+      && not (Style.has_imports {|@media all { @import "c"; }|}) && not (Style.has_imports "")
+      && not (Style.has_imports {|@importx "d";|}));
+   check "style: @import only before the other rules, not within one"
+     (imports {|@charset "utf-8"; @layer a; @import "e.css"; @namespace svg url(x); @import "f.css";|} = [ ("e.css", "") ]
+      && imports {|p { color: red } @import "g.css";|} = []
+      && imports {|@media all { @import "h.css"; } @import "i.css";|} = []
+      && imports {|@foo; @import "j.css";|} = [ ("j.css", "") ]));
   (* rules of equal specificity: in their sheets' order in the document
      (an imported sheet before its importer), not in the order the sheets
      were parsed (CSS Cascade 4, order of appearance; mynos-3a9g.72) *)

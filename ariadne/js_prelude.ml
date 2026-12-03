@@ -1403,6 +1403,15 @@ let source = {js|
     || (p.startsWith("-webkit-") && webkitAliases.has(p.slice(8)));
   const normProperty = p => { p = String(p); return p.startsWith("--") ? p : p.toLowerCase(); };
   const camel = p => p.replace(/-([a-z])/g, (m, c) => c.toUpperCase());
+  // a declaration block's parse (CSSOM's parse a CSS declaration block):
+  // a later declaration of a property replaces the earlier, at the end,
+  // unless the earlier is important and the later not (as the cascade
+  // would order them)
+  const addDecl = (out, d) => {
+    const j = out.findIndex(x => x.name === d.name);
+    if (j >= 0) { if (out[j].important && !d.important) return; out.splice(j, 1); }
+    out.push(d);
+  };
   class CSSStyleDeclaration {
     constructor() { if (!internal) throw new TypeError("Illegal constructor"); }
     // its declarations: [{ name, value, important }]
@@ -1411,12 +1420,7 @@ let source = {js|
       if (this.__el) {
         const r = D("cssParseDecls", this.__el.getAttribute("style") || "");
         const out = [];
-        for (let i = 0; i + 2 < r.length; i += 3) {
-          const d = { name: r[i], value: r[i + 1], important: r[i + 2] === "1" };
-          const j = out.findIndex(x => x.name === d.name);
-          if (j >= 0) out.splice(j, 1);
-          out.push(d);
-        }
+        for (let i = 0; i + 2 < r.length; i += 3) addDecl(out, { name: r[i], value: r[i + 1], important: r[i + 2] === "1" });
         return out;
       }
       return this.__list || (this.__list = []);
@@ -1430,12 +1434,7 @@ let source = {js|
     set cssText(v) {
       this.__writable();
       const r = D("cssParseDecls", v === null ? "" : String(v)), out = [];
-      for (let i = 0; i + 2 < r.length; i += 3) {
-        const d = { name: r[i], value: r[i + 1], important: r[i + 2] === "1" };
-        const j = out.findIndex(x => x.name === d.name);
-        if (j >= 0) out.splice(j, 1);
-        out.push(d);
-      }
+      for (let i = 0; i + 2 < r.length; i += 3) addDecl(out, { name: r[i], value: r[i + 1], important: r[i + 2] === "1" });
       this.__write(out);
     }
     get length() { return this.__computed ? computedNames().length : this.__decls().length; }
@@ -11061,18 +11060,33 @@ let source = {js|
   class MediaList {
     constructor() { if (!internal) throw new TypeError("Illegal constructor"); }
     get mediaText() { return this.__list.join(", "); }
-    set mediaText(v) { this.__list = String(v ?? "").split(",").map(x => x.trim().replace(/\s+/g, " ")).filter(Boolean); this.__changed && this.__changed(); }
+    set mediaText(v) { this.__list = D("cssMediaList", String(v ?? "")); this.__changed && this.__changed(); }
     get length() { return this.__list.length; }
     item(i) { return this.__list[i >>> 0] ?? null; }
-    appendMedium(m) { m = String(m).trim(); if (m && !this.__list.includes(m)) { this.__list.push(m); this.__changed && this.__changed(); } }
+    // (CSSOM: the medium parsed as one query, an invalid one "not all";
+    // appended unless an equal one is there; deleted: all equal to it)
+    appendMedium(m) {
+      if (!arguments.length) throw new TypeError("appendMedium: a medium is required");
+      const q = D("cssMediaList", String(m));
+      if (q.length !== 1 || this.__list.includes(q[0])) return;
+      this.__list.push(q[0]); this.__changed && this.__changed();
+    }
     deleteMedium(m) {
-      const i = this.__list.indexOf(String(m).trim());
-      if (i < 0) throw new g.DOMException("no medium " + m, "NotFoundError");
-      this.__list.splice(i, 1); this.__changed && this.__changed();
+      if (!arguments.length) throw new TypeError("deleteMedium: a medium is required");
+      const q = D("cssMediaList", String(m));
+      const kept = q.length === 1 ? this.__list.filter(x => x !== q[0]) : this.__list;
+      if (kept.length === this.__list.length) throw new g.DOMException("no medium " + m, "NotFoundError");
+      this.__list = kept; this.__changed && this.__changed();
     }
     toString() { return this.mediaText; }
   }
-  const mediaList = (text, changed) => { const m = inst(MediaList); m.__list = []; m.mediaText = text; m.__changed = changed; return m; };
+  const mediaList = (text, changed) => {
+    const m = inst(MediaList);
+    for (const k of ["__list", "__changed"]) Object.defineProperty(m, k, { value: undefined, writable: true, configurable: true });
+    Object.defineProperty(m, "__items", { value: () => m.__list });
+    m.__list = D("cssMediaList", String(text ?? "")); m.__changed = changed;
+    return new Proxy(m, nodeListHandler);
+  };
   class CSSRuleList {
     constructor() { if (!internal) throw new TypeError("Illegal constructor"); }
     get length() { return this.__items().length; }
@@ -11108,6 +11122,7 @@ let source = {js|
   class CSSMediaRule extends CSSConditionRule {
     get type() { return 4; }
     get media() { return this.__media || (this.__media = mediaList(this.__cond, () => { this.__cond = this.__media.mediaText; changed(this); })); }
+    set media(v) { this.media.mediaText = v; }
     get conditionText() { return this.media.mediaText; }
     get cssText() { return blockText("@media " + this.media.mediaText, this.__rules); }
   }
@@ -11147,6 +11162,7 @@ let source = {js|
     get type() { return 6; }
     get selectorText() { return this.__cond; } set selectorText(v) { this.__cond = String(v).trim(); changed(this); }
     get style() { return this.__style; }
+    set style(v) { this.__style.cssText = v; }
     get cssText() { const d = this.__style.cssText; return "@page" + (this.__cond ? " " + this.__cond : "") + " {" + (d ? " " + d : "") + " }"; }
   }
   class CSSFontFaceRule extends CSSRule {
@@ -11175,14 +11191,39 @@ let source = {js|
     findRule(key) { return this.__rules.find(r => r.keyText === String(key)) || null; }
     get cssText() { return blockText("@keyframes " + this.__cond, this.__rules); }
   }
+  // (CSSOM's serialize a string: in double quotes, " and \ escaped, the
+  // control characters as code points)
+  const cssString = s => '"' + String(s).replace(/[\0-\x1f\x7f"\\]/g, c =>
+    c === '"' || c === "\\" ? "\\" + c : c === "\0" ? "\ufffd" : "\\" + c.charCodeAt(0).toString(16) + " ") + '"';
+  // an @import (CSS Cascade 5's: url, layer, supports(), media), its sheet
+  // made when first asked for: one per rule, though two import one URL;
+  // none if its supports() does not hold (not fetched)
   class CSSImportRule extends CSSRule {
     get type() { return 3; }
-    get href() { const m = /^(?:url\(\s*)?["']?([^"')\s]*)["']?\)?/.exec(this.__cond); return m ? m[1] : ""; }
-    get media() { return this.__media || (this.__media = mediaList(this.__cond.replace(/^(url\([^)]*\)|"[^"]*"|'[^']*')\s*/, ""), () => changed(this))); }
-    get styleSheet() { return null; }
-    get layerName() { return null; }
-    get supportsText() { return null; }
-    get cssText() { const m = this.media.mediaText; return "@import url(\"" + this.href + "\")" + (m ? " " + m : "") + ";"; }
+    get href() { return this.__href; }
+    get media() { return this.__media || (this.__media = mediaList(this.__mediaText, () => changed(this))); }
+    set media(v) { this.media.mediaText = v; }
+    get layerName() { return this.__layer; }
+    get supportsText() { return this.__supportsText; }
+    get styleSheet() {
+      if (!this.__supportsOk) return null;
+      if (this.__child) return this.__child;
+      const s = inst(CSSStyleSheet), parent = this.__sheet;
+      s.__ownerRule = this; s.__docs = new Set();
+      let u = null;
+      try { u = new URL(this.__href, (parent && parent.__href) || g.document.baseURI); } catch (e) {}
+      s.__href = u ? u.href : this.__href;
+      // (a data: URL's sheet is clean, Fetch's basic response; another origin's not)
+      s.__clean = !u || u.protocol === "data:" || u.origin === g.location.origin;
+      s.__importUrl = s.__href;
+      s.__media = this.media;
+      return (this.__child = s);
+    }
+    get cssText() {
+      const m = this.media.mediaText, l = this.__layer, su = this.__supportsText;
+      return "@import url(" + cssString(this.__href) + ")" + (l === null ? "" : l ? " layer(" + l + ")" : " layer")
+        + (su === null ? "" : " supports(" + su + ")") + (m ? " " + m : "") + ";";
+    }
   }
   class CSSNamespaceRule extends CSSRule {
     get type() { return 10; }
@@ -11202,7 +11243,10 @@ let source = {js|
     if (!C) return null;
     const r = inst(C);
     r.__sheet = sheet; r.__parent = parent || null; r.__cond = j.cond || ""; r.__sel = j.sel || "";
-    if (j.decls) r.__style = declarationBlock({ __list: j.decls.map(([name, value, important]) => ({ name, value, important })),
+    if (j.t === "import") {
+      r.__href = j.href; r.__layer = j.layer; r.__supportsText = j.supports; r.__supportsOk = j.supportsOk; r.__mediaText = j.media;
+    }
+    if (j.decls) r.__style = declarationBlock({ __list: j.decls.reduce((out, [name, value, important]) => (addDecl(out, { name, value, important }), out), []),
                                                 __changed: () => changed(r), __rule: r });
     if (j.rules) r.__rules = j.rules.map(x => makeRule(x, sheet, r)).filter(Boolean);
     else if (C.prototype instanceof CSSGroupingRule) r.__rules = [];
@@ -11239,10 +11283,13 @@ let source = {js|
     constructor() { if (!internal && !(this instanceof CSSStyleSheet)) throw new TypeError("Illegal constructor"); }
     get type() { return "text/css"; }
     get href() { return this.__href || null; }
-    get ownerNode() { return this.__owner || null; }
-    get parentStyleSheet() { return null; }
+    // (its element removed: the sheet removed, CSSOM's remove a CSS style sheet)
+    get ownerNode() { const o = this.__owner; return o && o.isConnected && o.__sheet === this ? o : null; }
+    // (an @import's sheet: the sheet of its rule, until the rule is removed)
+    get parentStyleSheet() { const r = this.__ownerRule; return r && r.__sheet || null; }
     get title() { const o = this.__owner; return o && o.getAttribute("title") || null; }
     get media() { return this.__media || (this.__media = mediaList((this.__owner && this.__owner.getAttribute("media")) || this.__mediaText || "", () => {})); }
+    set media(v) { this.media.mediaText = v; }
     get disabled() { return !!this.__disabled; }
     set disabled(v) { this.__disabled = !!v; this.__changed(); }
   }
@@ -11255,7 +11302,7 @@ let source = {js|
       this.__mediaText = typeof options.media === "string" ? options.media : options.media ? String(options.media.mediaText || "") : "";
       this.__docs = new Set();
     }
-    get ownerRule() { return null; }
+    get ownerRule() { const r = this.__ownerRule; return r && r.__sheet ? r : null; }
     __origin() {
       // a sheet of another origin: its rules hidden (CSSOM's origin-clean flag)
       if (this.__href && !this.__clean) throw new g.DOMException("the sheet is another origin's", "SecurityError");
@@ -11321,6 +11368,12 @@ let source = {js|
   // parses nothing: Amazon's results, 1.8 s of sheets parsed for nothing)
   Object.defineProperty(CSSStyleSheet.prototype, "__rules", { configurable: true,
     get() {
+      // (an @import's sheet: its text once fetched, the window's)
+      if (this.__importUrl !== undefined && this.__parsed === undefined && this.__unparsed === undefined) {
+        const r = D("importText", this.__importUrl);
+        if (!r.length) return [];
+        this.__unparsed = r[0];
+      }
       if (this.__unparsed !== undefined) { const t = this.__unparsed; this.__unparsed = undefined; this.__parsed = parseRules(t, this, null); }
       return this.__parsed;
     },
@@ -13273,7 +13326,9 @@ let source = {js|
     for (const [h, type, name, ok] of list) {
       const ev = new Event(ok ? "load" : "error");
       ev.__byUser = true;
-      wrap(h, type, name).dispatchEvent(ev);
+      const el = wrap(h, type, name);
+      el.__loadSettled = true;
+      el.dispatchEvent(ev);
     }
   };
   // the document's readiness (the HTML Standard's "the end"): interactive
@@ -13355,10 +13410,12 @@ let source = {js|
     navMarks.dclStart = perfNow();
     g.document.dispatchEvent(new Event("DOMContentLoaded", { bubbles: true }));
     navMarks.dclEnd = perfNow();
-    // the load event: now, unless iframes or imgs still loading delay it
-    // (the HTML Standard's "delay the load event": Ariadne calls
-    // __windowLoad once they are in)
+    // the load event: now, unless iframes, imgs or style sheets (a link's,
+    // a <style>'s imports) still loading delay it (the HTML Standard's
+    // "delay the load event": Ariadne calls __windowLoad once they are in)
     if (g.document.querySelector("iframe")) return;
+    for (const e of g.document.querySelectorAll("link[href], style"))
+      if (!e.__loadSettled && (e.localName === "style" || /(^|\s)stylesheet(\s|$)/i.test(e.getAttribute("rel") || ""))) return;
     for (const i of g.document.images)
       if ((i.hasAttribute("src") || i.hasAttribute("srcset")) && String(i.getAttribute("loading")).toLowerCase() !== "lazy"
           && !lazyOnce.has(i.__h) && !i.complete) return;

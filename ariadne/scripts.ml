@@ -642,6 +642,12 @@ let geometry_of s : Dom_api.geometry =
         (match (if prop = "min-width" then st.min_width else st.min_height) with Style.Auto -> "auto" | l -> len l ~of_:w_)
       | "max-width" | "max-height" ->
         (match (if prop = "max-width" then st.max_width else st.max_height) with Style.Auto -> "none" | l -> len l ~of_:w_)
+      (* a custom property: its value, var()s substituted (one that cannot
+         be: the guaranteed-invalid value, ""); none: "" (CSS Variables 1) *)
+      | p when String.length p > 2 && String.sub p 0 2 = "--" ->
+        (match Style.Smap.find_opt p st.custom with
+         | Some v -> (match Style.substitute st.custom 0 v with Some v -> String.trim (Css.to_string v) | None -> "")
+         | None -> "")
       (* the others: as cascaded (or animated), else the initial value *)
       | p ->
         (match List.assoc_opt p st.extra with
