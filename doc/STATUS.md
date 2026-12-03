@@ -3683,5 +3683,5 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   MIT. `packages/basic/doc/LICENSE` (CC BY 4.0, its examples also MIT)
   goes into the package as `manual/LICENSE`; the spec's `LICENSE`, the
   package's README, `packages/LICENSE`, `COPYING` and
-  `doc/decisions/licenses.md` say so. BASIC itself stays MIT. Not yet
-  published again (the published basic 1.0 says MIT).
+  `doc/decisions/licenses.md` say so. BASIC itself stays MIT. Published
+  again (mynos-packages b5265a1, basic 1.0 with `manual/LICENSE`).
