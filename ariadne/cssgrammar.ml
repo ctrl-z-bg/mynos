@@ -189,8 +189,12 @@ let unaliased p =
 (* the Compat Standard's value aliases: display's -webkit-box family, the
    -webkit- gradients (their legacy syntax: taken as they come) *)
 let extend name extra l = List.map (fun (n, s) -> if n = name then (n, "[ " ^ s ^ " ] | " ^ extra) else (n, s)) l
+(* the legacy box's orientation, which webref does not list but every
+   engine takes (Firefox's alias of its -moz-box-orient): with display:
+   -webkit-box, -webkit-line-clamp's boxes *)
+let legacy_props = [ ("-webkit-box-orient", "horizontal | vertical | inline-axis | block-axis") ]
 let prop_syntax = lazy (table (extend "display" "-webkit-box | -webkit-inline-box | -webkit-flex | -webkit-inline-flex"
-                                 (List.map (fun (n, s, _, _, _) -> (n, s)) Css_data.properties)))
+                                 (List.map (fun (n, s, _, _, _) -> (n, s)) Css_data.properties @ legacy_props)))
 let type_syntax = lazy (table (extend "gradient"
                                  "-webkit-linear-gradient( <declaration-value> ) | -webkit-radial-gradient( <declaration-value> ) \
                                   | -webkit-repeating-linear-gradient( <declaration-value> ) \

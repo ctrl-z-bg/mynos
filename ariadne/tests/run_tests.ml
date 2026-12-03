@@ -208,6 +208,20 @@ let sources () =
    let faces = List.map (fun (_, _, k) -> k) run and gl = List.map (fun (g, _, _) -> g) run in
    if faces <> [ 0; 2; 1 ] then Printf.printf "emoji run faces %s glyphs %s\n" (String.concat "," (List.map string_of_int faces)) (String.concat "," (List.map string_of_int gl));
    check "fonts: an emoji from Noto Emoji, a variation selector not drawn" (faces = [ 0; 2; 1 ] && List.for_all (fun g -> g <> 0) gl));
+  (* display: -webkit-box with -webkit-box-orient: vertical: a column
+     (radio24.it's cards, their title and summary side by side) *)
+  (let doc = Html.parse {|<body style="margin:0"><div style="display:-webkit-box;-webkit-box-orient:vertical;width:130px"><div id=t>Storie in Uniforme</div><div id=u>Donne e uomini</div></div>|} in
+   let st = Style.compute ~width:800 ~height:600 [] doc in
+   let idx = Layout.index (Layout.layout ~width:800 ~height:600 st doc) in
+   let box id = Option.get (Layout.element_box idx (Option.get (Dom.find (fun n -> Dom.attr n "id" = Some id) doc))) in
+   let t = box "t" and u = box "u" in
+   check "layout: -webkit-box-orient: vertical lays a -webkit-box out as a column" (u.ry > t.ry && u.rx = t.rx && t.rw = 130));
+  (let doc = Html.parse {|<body style="margin:0"><div id=c style="display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;width:60px;line-height:20px;font-size:16px">one two three four five six seven eight</div>|} in
+   let st = Style.compute ~width:800 ~height:600 [] doc in
+   let idx = Layout.index (Layout.layout ~width:800 ~height:600 st doc) in
+   let c = Option.get (Layout.element_box idx (Option.get (Dom.find (fun n -> Dom.attr n "id" = Some "c") doc))) in
+   if c.rh <> 40 then Printf.printf "clamped box %d high\n" c.rh;
+   check "layout: -webkit-line-clamp: 2, the box two lines high" (c.rh = 40));
   (* a button that is a flex item, taller than its content: the content
      centred (HTML's anonymous button content box) *)
   (let doc = Html.parse {|<body style="margin:0"><div style="display:flex"><button style="height:36px;padding:0 8px;border:0;display:inline-block"><div id=l style="height:20px">AI Mode</div></button></div>|} in

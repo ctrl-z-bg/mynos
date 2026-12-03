@@ -2611,6 +2611,14 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
     | Some h when from_ratio && not st.overflow_clip -> max h content_h
     | Some h -> h
     | None -> content_h in
+  (* -webkit-line-clamp on a vertical -webkit-box (CSS Overflow 4's
+     legacy line-clamp): an auto height, its first lines' only (their
+     line height each); the rest cut where it hides its overflow
+     (radio24.it's cards, a third line of title over the summary) *)
+  let content_h = match definite_h with
+    | None when st.line_clamp > 0 && st.legacy_box && st.box_vertical ->
+      min content_h (st.line_clamp * Metrics.line_height st)
+    | _ -> content_h in
   (* (max-height, then min-height: the stronger, CSS 2.1 10.7) *)
   let content_h = match st.max_height, force_h with
     | Len (hp, 0.), None -> min content_h (int_of_float hp - (if st.border_box then vframe else 0))

@@ -75,6 +75,9 @@ type t = {
   mutable color_a : int;              (* its alpha, 0 to 255 (color: transparent, 0) *)
   mutable text_fill : int;            (* -webkit-text-fill-color, 0xAARRGGBB (AA 255: opaque); -1: currentcolor *)
   mutable bg_clip_text : bool;        (* background-clip: text (the background seen through the box's text) *)
+  mutable legacy_box : bool;          (* display: -webkit-box or -webkit-inline-box (a flex container whose direction is its orient's) *)
+  mutable box_vertical : bool;        (* -webkit-box-orient: vertical or block-axis *)
+  mutable line_clamp : int;           (* line-clamp, -webkit-line-clamp: its lines at most (0: none) *)
   mutable background : int;           (* 0xAARRGGBB; alpha 0: transparent *)
   mutable font_size : float;
   mutable font_weight : int;
@@ -203,7 +206,7 @@ type t = {
 
 let initial () = {
   display = Inline; position = Static; float_ = "none"; color = 0x000000; color_a = 255; text_fill = -1;
-  bg_clip_text = false; background = 0;
+  bg_clip_text = false; legacy_box = false; box_vertical = false; line_clamp = 0; background = 0;
   font_size = 16.; font_weight = 400; italic = false; font_family = "serif";
   line_height = Lh_normal; text_align = Left; legacy_align = None; text_indent = Len (0., 0.); white_space = Normal;
   underline = false; line_through = false; overline = false; transform = No_transform;
@@ -629,7 +632,7 @@ let display_of = function
   | "table-row-group" | "table-header-group" | "table-footer-group" -> Some Table_group
   | "table-caption" -> Some Table_caption | "table-column" | "table-column-group" -> Some Table_column
   | "flex" | "-webkit-box" | "-webkit-flex" | "-ms-flexbox" -> Some Flex
-  | "inline-flex" | "-webkit-inline-flex" -> Some Inline_flex
+  | "inline-flex" | "-webkit-inline-flex" | "-webkit-inline-box" -> Some Inline_flex
   | "grid" | "-ms-grid" -> Some Grid | "inline-grid" -> Some Inline_grid
   | "ruby" | "ruby-base" | "ruby-text" -> Some Inline
   | _ -> None
@@ -1151,7 +1154,8 @@ let rec apply ctx (s : t) (parent : t) name (v : cv list) =
     (* flow-root: a block with a formatting context of its own *)
     if List.mem "flow-root" (idents v) then s.overflow_bfc <- true;
     (match idents v with
-     | [ d ] -> Option.iter (fun d -> s.display <- d) (display_of d)
+     | [ d ] ->
+       Option.iter (fun d' -> s.display <- d'; s.legacy_box <- (d = "-webkit-box" || d = "-webkit-inline-box")) (display_of d)
      | [ "block"; "flow-root" ] | [ "block"; "flow" ] -> s.display <- Block
      | [ "inline"; "flow-root" ] -> s.display <- Inline_block
      | [ "block"; "flex" ] -> s.display <- Flex | [ "inline"; "flex" ] -> s.display <- Inline_flex
@@ -1371,6 +1375,21 @@ let rec apply ctx (s : t) (parent : t) name (v : cv list) =
      logical margins and paddings): block start and end the top and
      bottom, inline start and end the left and right (Google's AI Mode
      button placed its icons with inset-inline-start and -end) *)
+  (* the legacy box's orientation (the Compatibility Standard; WebKit's
+     and Blink's -webkit-box: a vertical one is a column, as -webkit-line-
+     clamp's boxes are: radio24.it's cards, title and summary side by side) *)
+  (* CSS Overflow 4's line-clamp (and its legacy -webkit-line-clamp, on a
+     vertical -webkit-box): the box as tall as its first lines *)
+  | "line-clamp" | "-webkit-line-clamp" ->
+    (match List.filter (fun c -> c <> Tok Whitespace) v with
+     | [ Tok (Number (n, true)) ] when n >= 1. -> s.line_clamp <- int_of_float n
+     | [ Tok (Ident "none") ] -> s.line_clamp <- 0
+     | _ -> ())
+  | "-webkit-box-orient" ->
+    (match ident v with
+     | Some ("vertical" | "block-axis") -> s.box_vertical <- true
+     | Some ("horizontal" | "inline-axis") -> s.box_vertical <- false
+     | _ -> ())
   | "inset-block-start" -> len (fun l -> s.inset.(0) <- l)
   | "inset-block-end" -> len (fun l -> s.inset.(2) <- l)
   | "inset-inline-start" -> len (fun l -> s.inset.(3) <- l)
@@ -1761,7 +1780,7 @@ let applied = [
   "clip-path"; "color"; "column-gap"; "content"; "display"; "fill"; "flex"; "flex-basis"; "flex-direction";
   "flex-flow"; "flex-grow"; "flex-shrink"; "flex-wrap"; "float"; "font"; "font-family"; "font-size"; "font-style";
   "font-weight"; "gap"; "height"; "inline-size"; "inset"; "inset-block"; "inset-block-end"; "inset-block-start";
-  "inset-inline"; "inset-inline-end"; "inset-inline-start"; "justify-content"; "left"; "line-height"; "list-style";
+  "inset-inline"; "inset-inline-end"; "inset-inline-start"; "-webkit-box-orient"; "line-clamp"; "-webkit-line-clamp"; "justify-content"; "left"; "line-height"; "list-style";
   "list-style-type"; "margin"; "margin-block"; "margin-block-end"; "margin-block-start"; "margin-bottom";
   "margin-inline"; "margin-inline-end"; "margin-inline-start"; "margin-left"; "margin-right"; "margin-top"; "mask";
   "mask-image"; "mask-position"; "mask-repeat"; "mask-size"; "max-height"; "max-inline-size"; "max-width";
@@ -2916,7 +2935,9 @@ let compute ?prev ?animated ~width ~height sheets (doc : Dom.node) =
                                  "text-transform" ] then parent else src
           | _ -> src in
         match d.name with
-        | "display" -> s.display <- src.display
+        | "display" -> s.display <- src.display; s.legacy_box <- src.legacy_box
+        | "-webkit-box-orient" -> s.box_vertical <- src.box_vertical
+        | "line-clamp" | "-webkit-line-clamp" -> s.line_clamp <- src.line_clamp
         | "color" -> s.color <- src.color; s.color_a <- src.color_a
         | "-webkit-text-fill-color" -> s.text_fill <- src.text_fill
         | "background-clip" | "-webkit-background-clip" -> s.bg_clip_text <- src.bg_clip_text
@@ -2968,6 +2989,9 @@ let compute ?prev ?animated ~width ~height sheets (doc : Dom.node) =
        | None -> ());
       (* the opacity it is painted with: its own, within its ancestors' *)
       s.opacity <- s.opacity *. s.own_opacity;
+      (* (a legacy box: its direction its orient's, flex-direction not
+         applying to it) *)
+      if s.legacy_box then s.flex_direction <- (if s.box_vertical then "column" else "row");
       s
   (* CSS Animations 3: an element's animations at the clock's time *)
   and animate (n : Dom.node) s parent ctx decls =
