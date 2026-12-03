@@ -619,6 +619,7 @@ let restyle_at l ~width ~height =
         (* the sheets as the document is now: scripts may have added some *)
         let ts0 = now () in
         let sheets = current_sheets l.css l.doc in
+        let ts1 = now () in
         if debug then trace "cascade: the sheets in %.0f ms" ((now () -. ts0) *. 1000.);
         let same = List.length sheets = List.length l.sheets && List.for_all2 ( == ) sheets l.sheets in
         let dirt = match l.session, l.js with
@@ -627,9 +628,14 @@ let restyle_at l ~width ~height =
           | None, _ -> None in
         (* (the elements whose animations run: restyled, as the scripts'
            changes are; a page without scripts, they alone) *)
+        (* (those only animated: Style.compute's ~animated) *)
+        let animated = Hashtbl.create 8 in
         let dirt =
           if Hashtbl.length l.anim_dirt = 0 then dirt
           else begin
+            (match dirt with
+             | Some (roots, _, _) -> Hashtbl.iter (fun id n -> if not (Hashtbl.mem roots id) then Hashtbl.replace animated id n) l.anim_dirt
+             | None -> Hashtbl.iter (fun id n -> Hashtbl.replace animated id n) l.anim_dirt);
             let add roots = Hashtbl.iter (fun id n -> Hashtbl.replace roots id n) l.anim_dirt in
             let d = match dirt with
               | Some (roots, checks, changes) -> add roots; Some (roots, checks, changes)
@@ -666,7 +672,8 @@ let restyle_at l ~width ~height =
         l.restyle <- false;
         l.sheets <- sheets;
         let tc0 = now () in
-        let s = Style.compute ?prev ~width ~height l.sheets l.doc in l.styled <- Some (width, s);
+        let s = Style.compute ?prev ~animated ~width ~height l.sheets l.doc in l.styled <- Some (width, s);
+        let tc1 = now () in
         (* ARIADNE_STYLE_CHECK: a restyle of the changes alone checked
            against one of all (the elements whose styles differ, named) *)
         if style_check && prev <> None then begin
@@ -710,6 +717,12 @@ let restyle_at l ~width ~height =
         if prev <> None && only_free && snd !Style.last_counts = 0 then unchanged := true;
         if debug then trace "cascade: computed in %.0f ms (%d kept, %d computed; %s)" ((now () -. tc0) *. 1000.)
             (fst !Style.last_counts) (snd !Style.last_counts) !Style.last_skip;
+        (* (a restyle of 3 ms or more: where its time went) *)
+        if debug && now () -. ts0 >= 0.003 then
+          trace "restyle phases: sheets %.1f, before %.1f, compute %.1f (%s), after %.1f ms"
+            ((ts1 -. ts0) *. 1000.) ((tc0 -. ts1) *. 1000.) ((tc1 -. tc0) *. 1000.)
+            (String.concat ", " (List.rev_map (fun (n, t) -> Printf.sprintf "%s %.1f" n t) !Style.phases))
+            ((now () -. tc1) *. 1000.);
         s end in
         (* kept for the next layout *)
         if not l.restyled_since then begin
@@ -950,6 +963,13 @@ let canvas_image l id w h =
         Hashtbl.replace canvas_shown id (gen, w, h, img);
         Some img
 
+(* a painting that left a picture out (not fetched, or not decoded at the
+   size drawn, yet): its frame is not to be kept as it is (copied, or
+   painted again only where it changed), the picture shows when it comes
+   and the counters (pics_gen) may not tell in time (mynos-3a9g.83: a
+   frame copied without bsky.app's modal picture) *)
+let paint_incomplete = ref false
+
 let pic_image l src w h =
   if String.starts_with ~prefix:"canvas:" src then
     canvas_image l (int_of_string (String.sub src 7 (String.length src - 7))) w h
@@ -966,8 +986,11 @@ let pic_image l src w h =
              p.asked <- (w, h) :: (match p.asked with x :: _ -> [ x ] | [] -> []);
              ask := Some p
            end;
+           paint_incomplete := true;
            None)
       | Some None ->
+        (* (not fetched yet; a fetch that failed leaves nothing out) *)
+        if not (Hashtbl.mem l.ended u) then paint_incomplete := true;
         (* on screen and not fetched yet: before the others *)
         if not (Hashtbl.mem l.started u) && not (Hashtbl.mem l.hurried u) then begin
           Hashtbl.replace l.hurried u (); first := true
@@ -975,6 +998,7 @@ let pic_image l src w h =
         None
       | None ->
         (* not met before (an inline svg's): fetched first *)
+        paint_incomplete := true;
         if Hashtbl.length l.pics < max_pics && register l u then begin
           Hashtbl.replace l.hurried u (); first := true
         end;
@@ -2123,6 +2147,8 @@ let page_painted : (Gfx.t * Obj.t list) option ref = ref None
 (* the page it painted (as scrolled), for {!Layout.damage}; and the frames
    painted again only where their page changed *)
 let painted_page : Layout.page option ref = ref None
+(* the frame kept left a picture out: not to be reused (paint_incomplete) *)
+let kept_incomplete = ref false
 let frames_damaged = ref 0
 (* ARIADNE_DAMAGE_CHECK: each frame painted only where it changed
    compared with one painted whole, the pixels that differ told *)
@@ -3510,6 +3536,7 @@ let window first =
         go page.items in
       let to_keep = ref None and to_keep_page = ref None in
       selection := Option.map ordered st.sel;
+      paint_incomplete := false;
       Gui.scroll ~colour:page.background ui 2 box_x box_y box_w box_h (fun top ->
           top_ref := top;
           (* (the scroll: the toolkit's offset; the content starts a
@@ -3566,10 +3593,11 @@ let window first =
             Fun.protect ~finally:(fun () -> frame_mode := `All) (fun () ->
                 paint_items l page ~ox:page_x ~oy:top ~vy0:box_y ~vy1:(box_y + box_h) ~depth:0) in
           (match !page_painted, !painted_page with
-           | Some (buf, k), _ when copyable && same_key k key ->
+           | Some (buf, k), _ when copyable && not !kept_incomplete && same_key k key ->
              incr frames_kept;
              Gfx.blit buf 0 0 g box_x box_y box_w box_h
-           | Some (buf, k), Some old when keepable && !video_rects = [] && base_same k && not (frame_in_group page.items) ->
+           | Some (buf, k), Some old when keepable && not !kept_incomplete && !video_rects = [] && base_same k
+                                         && not (frame_in_group page.items) ->
              let tp0 = now () in
              (* the frames' lives, all, as a painting runs them *)
              let before = Hashtbl.copy frames_prepared in
@@ -3623,7 +3651,7 @@ incr frames_painted;
                 draw_whole ());
              paint_time := !paint_time +. (now () -. tp0);
              to_keep := Some key; to_keep_page := Some page
-           | Some (buf, _ :: k), _ when copyable && !video_rects <> [] && same_key k (List.tl key) ->
+           | Some (buf, _ :: k), _ when copyable && not !kept_incomplete && !video_rects <> [] && same_key k (List.tl key) ->
              incr frames_kept;
              Gfx.blit buf 0 0 g box_x box_y box_w box_h;
              let rects = !video_rects in
@@ -3710,7 +3738,8 @@ incr frames_painted;
            | _ -> Gfx.create (max 1 box_w) (max 1 box_h) in
          Gfx.blit g box_x box_y buf 0 0 box_w box_h;
          page_painted := Some (buf, key);
-         painted_page := !to_keep_page
+         painted_page := !to_keep_page;
+         kept_incomplete := !paint_incomplete
        | None -> ());
       (* the sideways bar, at the view's foot: dragged, the page follows *)
       if max_h > 0 then begin

@@ -157,9 +157,11 @@ let append parent child = insert_before parent child None
 
 let set_attrs n a = match n.kind with
   | Element e ->
-    (* (slot, a slot's name: which slot an element is assigned to) *)
+    (* (slot, a slot's name: which slot an element is assigned to; a
+       <link>'s or <style>'s: which style sheets the document has) *)
     let v l k = List.find_map (fun (x : attr) -> if x.name = k then Some x.value else None) l in
-    if v e.attrs "slot" <> v a "slot" || v e.attrs "name" <> v a "name" then mutated ();
+    if v e.attrs "slot" <> v a "slot" || v e.attrs "name" <> v a "name"
+       || ((e.name = "link" || e.name = "style") && e.attrs != a) then mutated ();
     e.attrs <- a; n.cls <- None
   | _ -> ()
 let scripted : (int, unit) Hashtbl.t = Hashtbl.create 4
