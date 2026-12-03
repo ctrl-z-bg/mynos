@@ -108,11 +108,11 @@ These are steps 4 and 5 of §A8:
 |---|---|
 | 4a | a pending respawn (§L21), with the screen off; upload of the pending room (`present`) or a step of the bitmap room change. **zt today:** the game calls `room_step()` itself |
 | 4b | automatic step of the scrollers (`auto`) and of the road |
-| 4c | `waves` on the rows that entered; squads in progress. **Not yet.** |
+| 4c | `waves` on the rows that entered; squads in progress (**Not yet**); a `formation`'s march and emits (§L23, built 2026-12-03, after the scene's `update:`) |
 | 4d | tile animations; `cycle`; `palette schedule`. `cycle` and `palette schedule`: **Not yet** |
 | 4e | HUD: at most one changed entry (§L18), the letters of `say` |
 | 4f | the rules' timers (delayed `over`, §L20) |
-| 5a | for each actor, in order of declaration (§A1), for each live slot, not born in this frame, not at `OFF` and without `freeze` (which does not stop the `effect`s); for a `still` slot only state and animation: `life` count, behaviour (`update:`, or controller, `moves`, the scripts in order), `on step`, `on tile`, `emits`, `bounds`, `kill offscreen`. Right after the actor followed by `follow`, the view's step (§L4). `on tile`, `emits`, `kill offscreen`: **Not yet** |
+| 5a | for each actor, in order of declaration (§A1), for each live slot, not born in this frame, not at `OFF` and without `freeze` (which does not stop the `effect`s); for a `still` slot only state and animation: `life` count, behaviour (`update:`, or controller, `moves`, the scripts in order), `on step`, `on tile`, `emits`, `bounds`, `kill offscreen`. Right after the actor followed by `follow`, the view's step (§L4). `on tile`, `kill offscreen`: **Not yet** |
 | 5a′ | `scrolls with view` conversion of all the slots; then the implicit drawing, in order of declaration (D54, D59) |
 | 5b | declared collisions, in order of declaration: `harms`, `strikes`, `stomps`, `deadly` (D36); with `every n` only the slots with (slot + frame) % n = 0; then the scene's `on A hits B`. Nothing with `freeze`. `stomps`, `deadly`: **Not yet** |
 
@@ -768,8 +768,10 @@ actor Hero platformer speed 1.5 jump -4.0 sprite hero_s:
   (§L23): holding button B (`fire`), one shot every N frames if there is a
   free slot. With `dir facing` the direction is the facing (`flip`) and
   `dx` changes sign when the actor looks left. The `platformer` does not
-  shoot on the ladder. **Built so far:** on the `twinstick` only, with
-  `dirs 8`; `on B`, `dir facing` and `dir up` are rejected.
+  shoot on the ladder. **Built so far:** the `twinstick` (`dirs 8`, the
+  aim) and the `ship` (2026-12-03: `dir up | down | left | right`, up by
+  default, `on B`); on the platformer and the topdown, and `dir facing`:
+  **Not yet**. **zt today:** `from` is (0, 0) by default.
 
 ### `anims`
 
@@ -914,7 +916,22 @@ Ixtal: the hero costs a median of 1.28 kT (m).
 
 ## L14. `ship`
 
-**Not yet** (zt has no `ship` controller).
+```
+actor Player ship speed 2 dirs x hitbox (0, 2, 7, 5) sprite cannon_s:
+    fire Shot every 1 speed 4 from (0, -4) sound zap
+    hurt safe 100 blink 4 sound ouch
+    on hurt: clear Bomb
+```
+
+**Built** (2026-12-03, msxdsl's arcade kit): `speed v`, `dirs 8` (the
+default), `dirs x` or `dirs y` (one axis: a cannon along the bottom),
+clamped to the `arena` (or the screen) on its box, without inertia; `fire
+A every N [on B] [dir d] [speed v] [from (dx, dy)] [sound S]` while B
+(`fire`) is held, a shot every N frames if A's pool has room (a pool of 1:
+one shot at a time); `hurt [safe n] [blink b] [sound S [priority p]]`
+takes a life with `rules: lives`, respawn `here`; `on hurt: …` after it.
+The states: `stand`, `walk` while moving (`anims`). **Not yet:** `accel`,
+`on view`, `fire … on fire2`, the states `left`, `right`, `up`, `down`.
 
 | Parameter | Unit | Default | Meaning |
 |---|---|---|---|
@@ -1085,7 +1102,11 @@ hud top:                                   # or: top 2, bottom, bottom 2, at (x,
 A game `hud` belongs to every `scene` without a `hud` in its body, and
 stays (updated) in the `screen … keep`s. The texts use the `font` of the
 scene or of the game (§L26), otherwise the machine's.
-**Built so far:** a `hud` is drawn only with a `world`.
+**Built so far:** with a `world` its start draws it and its late step
+updates it; without one (2026-12-03) it is drawn after the `enter:` of
+every `scene` (not of a `screen`) and updated each frame, after the
+scene's `update:`, in the scenes and in the `screen … keep`s (the
+GAME OVER over the last frame shows the lives at 0).
 
 ### Position
 
@@ -1100,7 +1121,7 @@ first row, `at (c, r)` row r. **Not yet:** `top n`, `bottom n` (with n),
 
 | Entry | Draws | Options |
 |---|---|---|
-| `"TEXT" at c` | once, on entering the scene or the room. **Not yet.** | `color C` |
+| `"TEXT" at c` | once, on entering the scene or the room. **Built** (2026-12-03), without `color C` | `color C` |
 | `EXPR at c` | a number | `digits n` (`score`/`best`: those of `rules`; u8: 3; u16: 5); `zeros` / `spaces` (default `zeros` for all, as msxdsl's `Hud.score`; D27, revised); `suffix "0"`, drawn once (score in tens). **Built so far:** EXPR a plain variable. **zt today:** the default is 5 digits. **Not yet:** `spaces`, `suffix`. |
 | `tile T.n at c` | a tile, once | |
 | `EXPR at c icon T [max n] [empty T2]` | min(v, n) icons, then `empty` (default: blank) up to n (n = 5, as `Hud.lives`) | `lives at 26 icon T.heart max 5`; `lives - 1` allowed. **Built so far:** EXPR a plain variable. **Not yet:** `empty`. |
@@ -1210,7 +1231,7 @@ first scene is the flow's); **Not yet:** `skip key`, `done fade N`.
 | Line | Effect | Fields |
 |---|---|---|
 | `hp N` | hit points | `hp: u8 = N` (reset to N at every `spawn`) |
-| `score N` | points given when dying by `hurt` (not by `kill`, `life`, `offscreen`) | |
+| `score N` | points given when dying by `hurt` (not by `kill`, `life`, `offscreen`); N may be an expression of the slot's fields, `score POINTS[kind]` (2026-12-03) | |
 | `die [effect E] [sound S [priority P]]` | dying by `hurt`: `score + N`, `spawn E` centred on the actor, `play S`, `kill`. The statement `die quiet` does the same without `score` (the grunt on the electrode). **zt today:** E is spawned at the actor's x, y; `die quiet` is the method `die_quiet()` | |
 | `hurt [options]` | how it reacts to a hit (below) | `safe`, `knock_t`, `dying` |
 | `harms A, B [every n]` | touching A calls `A.hurt(1, self)`. `every n`: **Not yet.** | |
@@ -1227,12 +1248,17 @@ hurt [safe n] [blink b] [knock v for n] [respawn entry|here|start|checkpoint] [d
 | Option | Default | Semantics |
 |---|---|---|
 | `safe n` | from `rules`; 90 for the hero, 8 for an actor with `hp` > 1, 0 otherwise | after a hit, n frames without damage |
-| `blink b` | from `rules`, 4 | while `safe`, not drawn when `safe & b` ≠ 0. On a hero with a controller: **Not yet.** |
+| `blink b` | from `rules`, 4 | while `safe`, not drawn when `safe & b` ≠ 0. On a hero with a controller: the `hurt` line's (2026-12-03), or the header's |
 | `knock v for n` | none | away from the origin of the hit: platformer vx = ±v, vy = −v/2; topdown dx/dy = ±v on the dominant axis; for n frames no input and no change of room (D37) |
 | `respawn` | `entry` for the hero of a world, `here` for the others | where it goes back when it loses a life: the entry of the room (`entry_x/y`), where it is, the `spawn` of the room, or the last checkpoint (below). In all cases vx, vy = 0, `on_ladder` false, state `stand`, `safe` re-armed |
 | `dying n` | 0 | `dead` state for n frames, still and without collisions, before respawn or `kill` |
 | `sound S` | | at every hit taken |
 | `out SCENE` | that of `rules` | **Not yet.** |
+
+**`on hurt: S; S …`** (an actor line, built 2026-12-03): the statements
+run after the library's `hurt` has taken the hit (not while `safe`), the
+life already lost: `on hurt: clear Bomb` (the arcade cannon: the bombs
+gone with the hit).
 
 ### Semantics of `hurt(n, src)`, run at once
 
@@ -1328,12 +1354,17 @@ effects.
 
 - **`anim [f, …] every n`** in the header of an actor means `anims stand
   [f, …] every n`; it starts again at every `spawn`.
-- **`cells T`** instead of `sprite` (D68): the actor is drawn with the
-  tiles of T (2×2 for a 16×16), written at the `spawn` with x, y rounded
-  to the cell and erased (the world's tiles underneath) at `kill` and
-  `clear`. It does not move, does not blink, does not use sprites: on the
-  ZX it costs no software sprite. `recolor T` recolours it. ~1 kT at the
-  spawn (s). **Not yet** (`cells T`, `recolor T`).
+- **`cells T [size (w, h)]`** instead of `sprite` (D68): the actor is
+  drawn with the tiles of T, w × h cells (2 × 2 by default), where x, y
+  fall (x >> 3, y >> 3); frame F (the `draw frame F` line, or `look`) is
+  the tiles F · w · h on, row by row. Its drawing writes them when the
+  cell or the frame changes and erases the cells it left; `kill`, `A[k].kill()`
+  and `clear` erase it. It does not blink and uses no sprite: a row of
+  six aliens does not break the MSX1's four sprites a line, and on the ZX
+  it costs no software sprite. T is loaded at the start. ~200 T a frame
+  when nothing changed, ~1 kT (s) a redraw. **Built** (2026-12-03); the
+  erase writes the blank (32), not the world's tiles underneath (**Not
+  yet**, as `recolor T`).
 
 ### `life n`, `kill offscreen`
 
@@ -1474,11 +1505,58 @@ region, at a distance of r at least (the larger difference), 8 attempts.
 
 ### `emits`
 
-`emits A every E [phase E0] [from (dx, dy)] [while C]`: an actor line.
-Every E frames (per slot; the first after E0, default E) `spawn A` at the
-actor's position plus (dx, dy); with `scrolls with view` A is born at the
+`emits A[(field = v, …)] (every E [phase E0] | chance 1 in N) [from (dx,
+dy)] [while C]`: an actor line. Every E frames (per slot; the first after
+E0, default E) `spawn A` at the actor's position plus (dx, dy), with the
+fields given; `chance 1 in N`: each frame, with that chance (N a power of
+2 costs no multiplication); with `scrolls with view` A is born at the
 same `wy`. At `OFF` it does not emit; with C false the count stops.
-Caves's dripper: `emits Drop every p * 8`. ~60 T per frame (s). **Not yet.**
+Caves's dripper: `emits Drop every p * 8`. ~60 T per frame (s). **Built**
+(2026-12-03; E and N constants, rescaled to 50 Hz like the other times),
+after the moves and before `bounds`; not `scrolls with view`, not `OFF`.
+
+### `formation`
+
+```
+formation Invaders of Alien grid (6, 4) step (24, 16):
+    each kind = row * 3 // 4                  # the members' fields at the start
+    march 8 down 8 within 16..=232 every 26..2
+    emits Bomb(vy = 2.0) chance 1 in 20 from (6, 8) while player.safe == 0
+    on step:
+        music tempo (24 - Invaders.count) * 4
+        if Invaders.bottom >= 168: over
+    on empty:
+        wave += 1
+        Invaders.start(16, 32)
+```
+
+A grid of A's slots that moves together (the invaders, a centipede's
+rows, a Galaxian convoy), **built** 2026-12-03 from msxdsl's arcade kit:
+
+- **`F.start(x, y)`** empties A, spawns the grid with its corner at (x,
+  y), slot `row · cols + col` at (x + col · dx, y + row · dy) with the
+  `each` fields (`row`, `col` are the loop's), and starts it; a scene's
+  start stops it, as `F.stop()`. A needs `max` cols · rows at least.
+- **The march:** every `period[count]` frames (from `slow` with the whole
+  grid to `fast` with one left, in proportion, rescaled to 50 Hz) a step:
+  d pixels sideways, or e down (then the other way) when a member's x
+  would leave a..b (Zeta's range: `..=` includes b). A step moves one row
+  a frame, from the bottom one, each member's `phase` (a field it is
+  given, 0 or 1) flipping as it moves: `draw frame kind * 2 + phase`.
+- **Its members drawn with `cells`** are drawn by the formation, a row a
+  frame as they appear, then as they move: with nothing else to do (no
+  `moves`, `anims`, scripts) they have no update of their own (the 24
+  aliens cost nothing in the frames they stand).
+- **`on step:`** runs as a step starts, **`on empty:`** once when none is
+  left (the formation stops before it: `F.start` again for a new wave).
+- **`emits B … chance 1 in N | every E`**: from a member chosen at random
+  in the grid, none if that one is dead (fewer bombs as it thins).
+- **`F.count`, `F.left`, `F.right`, `F.top`, `F.bottom`** (the live
+  members' x and y extremes): as the last step began (and at the start).
+- **Cost** (MSX1, arcade.zt, 6 × 4, measured over 300 frames of play):
+  ~2.2 kT a frame on average, its members' cells included (the march
+  0.4, a row's move 0.6, the scan 0.4, the cells 0.9); the whole game
+  16.6 kT on average, 33.9 kT at worst (msxdsl's kit: 13 and 41).
 
 ### `waves`
 
@@ -1755,7 +1833,7 @@ v0.3 say so), D51–D80 from v0.3, from the second round (`round2/`,
 | D51 | the order of declaration between files: the root, then the others in alphabetical order, then the `use` folders; no `order` keyword | Robotron A1; one rule is enough, `--report` shows it |
 | D52 | the vocabulary's words are reserved only at the head of a declaration; the building blocks only after `control` | Caves: the fields `jet`, `look` |
 | D53 | enum members scoped to the enum, bare where the expected type is the enum | Caves: `Kind.card` and the singleton `card` |
-| D54 | the implicit drawing is for an actor without an `update:` written by hand (v0.6: before, it stayed if `update:` did not contain `draw`, which drew LANDFALL's scene-drawn actors twice); the `draw [options]` line gives its options; drawing is at 5a′ | Robotron G9, Caves (the Slab) |
+| D54 | the implicit drawing is for an actor without an `update:` written by hand (v0.6: before, it stayed if `update:` did not contain `draw`, which drew LANDFALL's scene-drawn actors twice); the `draw [options]` line gives its options (built 2026-12-03); drawing is at 5a′ | Robotron G9, Caves (the Slab) |
 | D55 | `go` empties all the pools; `screen … keep` keeps the screen, `keep actors` the still actors too. **Not yet:** `keep actors`. | Rooms G4 and Robotron G6 are a single construct |
 | D56 | a game `hud` belongs to all the `scene`s without a `hud` of their own and stays in the `screen … keep`s; no `hud … in S` | Rooms and Robotron: the rule covers both |
 | D57 | `body` (movement) and `hitbox` (collisions), each by default the other, then the sprite; `width` is a shorthand | Caves (12×16 against 10×14) |
@@ -1769,8 +1847,8 @@ v0.3 say so), D51–D80 from v0.3, from the second round (`round2/`,
 | D65 | `center` = (32 − len) // 2; white on black, black border | `rooms.py` (THE ROOMS at 11, PRESS SPACE at 10) |
 | D66 | `harms` and `strikes` pass `src`; in `hurt:` `n` and `src` are implicit | Robotron G10 (the hulk pushed back), Caves |
 | D67 | the respawn runs at 4a of the next frame, replaceable with `respawn:`; `respawn checkpoint` with the scroller's `checkpoints`; `safe` is re-armed | Caves (the screen off halfway through 5a) |
-| D68 | `cells T`: an actor made of tiles, without sprites. **Not yet.** | Robotron (the electrodes), ZX without software sprites |
-| D69 | in an actor: `moves`, scripts in order, `on step`, `on tile`, `emits`, `bounds`; all scripts advance by themselves. **Not yet:** `emits`. | Robotron A14 |
+| D68 | `cells T [size (w, h)]`: an actor made of tiles, without sprites, redrawn when its cell or frame changes (built 2026-12-03; it moves: msxdsl's aliens) | Robotron (the electrodes), ZX without software sprites, the arcade kit |
+| D69 | in an actor: `moves`, scripts in order, `on step`, `on tile`, `emits`, `bounds`; all scripts advance by themselves. **zt today:** `emits` right after the moves, before the scripts | Robotron A14 |
 | D70 | the beep derived from `tone`: one step per frame, f = clock / (16 · period), `ms 3`, volume 0 silent, `noise` → `beep noise`; `period` in MSX units, rescaled on the 128K | Rooms G2: five `when zx48` lines fewer |
 | D71 | ZX sprites in order of y behind the beam, with the rows restored before drawing (§L27). **zt today:** all erased, then all drawn ORed (no sort, no mask). | Rooms: the LIBRARY did not say how to avoid the flicker |
 | D72 | `freeze`: actors still and without collisions, effects, scene scripts and `update` alive, timers stopped; the timers restart at `enter` and `thaw` | Robotron G5, G15 (the `round` script) |

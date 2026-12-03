@@ -3660,3 +3660,20 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   - The static cost estimate is dropped, into the new
     packages/zeta/doc/IDEAS.md (the annex of the forms no game needed).
   - tests/zeta: 173 ok, the two tapes among them.
+- **2026-12-03** — Zeta 0.6, msxdsl's arcade kit in the vocabulary
+  (mynos-3rsx.51.2; the owner: general forms, not a copy of the ROM).
+  - New in LIBRARY: `formation F of A grid (c, r) step (dx, dy)` (a grid
+    that marches together: `march … within a..b every slow..fast`,
+    `each`, `emits`, `on step:`, `on empty:`, `F.start`, `F.count`,
+    `F.bottom`), and the actors' `emits` (every E or chance 1 in N).
+  - Built: `cells T size (w, h)` (D68: actors drawn with tiles, which
+    move), the `draw [options]` line (D54), the `ship` controller (L14)
+    with `fire … dir … on B`, `score E`, `on hurt:`, `music tempo d`,
+    the `hud` of a game without a world (drawn in the scenes, updated
+    in the keep screens) with `"TEXT" at c`.
+  - `A.count` and `A.count == 0` use runtime loops (zt_count, zt_any:
+    ~40 T a slot, they were ~90): every game.
+  - tests/zeta/games/arcade.zt (the port, also a package example) and
+    formation.zt: MSX1 16.6 kT a frame on average, 33.9 at worst
+    (msxdsl's kit 13 and 41); ZX 48K ~30 kT, a frame at 64-70 kT now and
+    then (the beeper). tests/zeta: 183 ok.

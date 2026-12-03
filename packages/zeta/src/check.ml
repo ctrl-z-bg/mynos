@@ -1148,6 +1148,9 @@ let count_proc a =
                  SFor (j, mk (K 0) U8, mk (K a.amax) (if a.amax > 255 then U16 else U8), 1, false,
                        [ SIf (live, [ SSet (n, mk (B ("+", mk (V n) U8, mk (K 1) U8)) U8) ], []) ]);
                  SReturn (Some (mk (V n) U8)) ] in
+    (* a pool of up to 255 slots: zt_count's loop over its alive flags *)
+    let body = if a.amax > 255 then body
+      else [ SReturn (Some (mk (Rt ("zt_count", [ "hl", mk (KStr a.alive.label) U16; "b", mk (K a.amax) U8 ])) U8)) ] in
     let p = new_helper name U8 [] [ j; n ] body in
     Hashtbl.replace count_procs a.an p; p
 
@@ -1162,6 +1165,8 @@ let any_proc a =
     let body = [ SFor (j, mk (K 0) U8, mk (K a.amax) (if a.amax > 255 then U16 else U8), 1, false,
                        [ SIf (live, [ SReturn (Some (mk (K 1) Bool)) ], []) ]);
                  SReturn (Some (mk (K 0) Bool)) ] in
+    let body = if a.amax > 255 then body
+      else [ SReturn (Some (mk (Rt ("zt_any", [ "hl", mk (KStr a.alive.label) U16; "b", mk (K a.amax) U8 ])) Bool)) ] in
     let p = new_helper name Bool [] [ j ] body in
     Hashtbl.replace count_procs (a.an ^ "?") p; p
 
@@ -2098,7 +2103,14 @@ let run_loop sc line first =
          [ SIf (mk (Cmp ("==", v zt_scene, mk (K (x.sc_index + 1)) U8)) Bool, [ SExpr (mk (Callp (p, [])) Void) ], []) ]
        | None -> [])
     | _ -> [] in
+  (* the library's start-up (the tiles of the actors drawn with cells) *)
+  let boot = match Hashtbl.find_opt globals "__lib_boot" with
+    | Some (GProc p, _) ->
+      if not (List.mem p.pname sc.proc.calls) then sc.proc.calls <- p.pname :: sc.proc.calls;
+      [ SExpr (mk (Callp (p, [])) Void) ]
+    | _ -> [] in
   (if !screen_set then [] else [ SCmd (Screen "tiles") ])
+  @ boot
   @ [ SSet (zt_next, mk (K (first.sc_index + 1)) U8);
     SLoop ([ SCmd WaitFrame ]
            @ (if !worlds <> [] then [ SExpr (mk (Rt ("zw_present", [])) Void) ] else [])
@@ -2184,6 +2196,13 @@ let script_fields (sname : string) line (body : Syntax.stmt list) =
   !fields, body
 
 let rec stmts sc (l : Syntax.stmt list) = List.concat_map (stmt sc) l
+
+(* an actor drawn with cells (LIBRARY L22): its cells erased as it dies
+   (its library method cells_erase_) *)
+and erase_cells sc line a slot =
+  match List.assoc_opt "cells_erase_" a.amethods with
+  | Some p -> [ SExpr (call_method sc line p slot []) ]
+  | None -> []
 
 and stmt sc (st : Syntax.stmt) : st list =
   let line = st.line in
@@ -2285,7 +2304,8 @@ and stmt sc (st : Syntax.stmt) : st list =
     @ (if !worlds <> [] then [ SExpr (mk (Rt ("zw_forget", [])) Void) ] else [])
   | Kill ->
     let a = match sc.actor with Some a -> a | None -> err line "kill: only in an actor's method" in
-    [ SSetIx (a.alive, self_ex sc line, mk (K 0) U8) ] @ hide_fixed a (self_ex sc line)
+    erase_cells sc line a (self_ex sc line)
+    @ [ SSetIx (a.alive, self_ex sc line, mk (K 0) U8) ] @ hide_fixed a (self_ex sc line)
     @ [ SReturn (if sc.proc.ret = Void then None else Some (mk (K 0) sc.proc.ret)) ]
   | Expr { e = Call ({ e = Field ({ e = Name i; _ }, (("load" | "draw" | "draw_t") as m)); _ }, _); _ }
     when List.mem_assoc i !images && not (List.mem_assoc i sc.vars) && String.starts_with ~prefix:"zx" !build_target ->
@@ -2461,7 +2481,7 @@ and stmt sc (st : Syntax.stmt) : st list =
           [ 0; 1; 2 ]) [ "pat", "PATTERNS"; "col", "COLORS" ]
   | Expr { e = Call ({ e = Field (obj, "kill"); _ }, []); _ } ->
     let a, slot = slot_of sc line obj in
-    [ SSetIx (a.alive, slot, mk (K 0) U8) ] @ hide_fixed a slot
+    erase_cells sc line a slot @ [ SSetIx (a.alive, slot, mk (K 0) U8) ] @ hide_fixed a slot
   | Expr e ->
     (match e.e with
      | Call _ | Spawn _ -> [ SExpr (elab sc None e) ]
@@ -2689,6 +2709,14 @@ and stmt sc (st : Syntax.stmt) : st list =
     let s = match lookup sc line n with `Rom s -> s | _ -> err line "%s is not a song" n in
     music_play n s
   | Cmd ("music", _, _) -> err line "music SONG, or music stop"
+  | Cmd ("music tempo", _, _) when !no_music || not (mml_songs ()) -> []
+  | Cmd ("music tempo", [ d ], []) ->
+    (* the MML player's tempo plus d (signed): msxdsl's music.tempo *)
+    [ SExpr (mk (Rt ("rt_music_tempo", [ "a", convert line I8 (elab sc (Some I8) d) ])) Void) ]
+  | Cmd ("draw", [], []) when (match sc.actor with Some a -> a.asprite = None && List.mem_assoc "cells_" a.amethods | None -> false) ->
+    (* an actor drawn with cells (LIBRARY L22): its cells written again
+       when they change *)
+    stmt sc { st with s = Expr { e = Call ({ e = Name "cells_"; at = line }, []); at = line } }
   | Cmd ("draw", sheet, opts) ->
     let a = match sc.actor with Some a -> a | None -> err line "draw: in an actor's method (it draws the actor)" in
     let name = match sheet, a.asprite with
@@ -2823,8 +2851,12 @@ and stmt sc (st : Syntax.stmt) : st list =
         | Name n ->
           let a = match actor_named n with Some a -> a | None -> err line "clear %s: not an actor" n in
           let i = new_local sc line (Printf.sprintf "__clr%d_%s" line n) U8 in
+          (* an actor drawn with cells: each live one's cells erased *)
+          let erase = match erase_cells sc line a (mk (V i) U8) with
+            | [] -> []
+            | e -> [ SIf (mk (Cmp ("!=", mk (Ix (a.alive, mk (V i) U8)) U8, mk (K 0) U8)) Bool, e, []) ] in
           [ SFor (i, mk (K 0) U8, mk (K a.amax) (if a.amax > 255 then U16 else U8), 1, false,
-                  [ SSetIx (a.alive, mk (V i) U8, mk (K 0) U8) ] @ hide_fixed a (mk (V i) U8)) ]
+                  erase @ [ SSetIx (a.alive, mk (V i) U8, mk (K 0) U8) ] @ hide_fixed a (mk (V i) U8)) ]
         | _ -> err line "clear A, B") pools
   | Cmd ("palette", [ { e = Name p; _ } ], []) ->
     (* palette P (SPEC B6): its 16 entries now *)
@@ -4956,8 +4988,24 @@ let check (decls : Syntax.decl list) : game =
                 || (Hashtbl.mem globals "__ZBW_EB" && !scrollers <> [])
       then List.map (fun s -> SExpr (mk (Rt (spre s "zh_off", [])) Void)) !scrollers else [])
       @ (if Hashtbl.mem globals "__ZBW_EB" then [ SExpr (mk (Rt ("zbw_off", [])) Void) ] else []) in
-    zenter.body <- offs @ clears @ dispatch (fun x -> x.sc_enter);
-    zenter.calls <- calls_of (fun x -> x.sc_enter);
+    (* the library's procedures run at every scene's start (a formation
+       stops) and every frame after the scene's update (a formation's
+       march, step 4c; the hud of a game without a world, 4e) *)
+    let lib_calls (p : proc) names =
+      List.filter_map (fun n -> match Hashtbl.find_opt globals n with
+          | Some (GProc q, _) -> p.calls <- q.pname :: p.calls; Some (call q)
+          | _ -> None) names in
+    (* the hud of a game without a world: drawn at a scene's enter (not a
+       screen's), a step each frame in the scenes and the keep screens *)
+    let no_world_hud = !worlds = [] && Hashtbl.mem globals "__hud" in
+    let in_scenes ?(keep = false) body = match List.filter (fun x -> not x.sc_decl.screen_ || (keep && x.sc_decl.keep)) !scenes with
+      | [] -> []
+      | xs -> [ SIf (List.fold_left (fun acc x ->
+          let c = mk (Cmp ("==", v zt_scene, mk (K (x.sc_index + 1)) U8)) Bool in
+          match acc with None -> Some c | Some a -> Some (mk (Log ("or", a, c)) Bool)) None xs |> Option.get, body, []) ] in
+    let hud_enter = if no_world_hud then in_scenes (lib_calls zenter [ "__hud_reset" ]) else [] in
+    zenter.body <- offs @ clears @ lib_calls zenter !Lib.enter_procs @ dispatch (fun x -> x.sc_enter) @ hud_enter;
+    zenter.calls <- zenter.calls @ calls_of (fun x -> x.sc_enter);
     let updates = List.filter_map (fun (_, a) ->
         match List.assoc_opt "update" a.amethods with
         | Some { decl = Some d; _ } when d.body <> [] && List.for_all (fun (st : Syntax.stmt) -> st.s = Pass) d.body ->
@@ -5079,7 +5127,10 @@ let check (decls : Syntax.decl list) : game =
        p.calls <- calls_of (fun x -> x.sc_over);
        helpers := p :: !helpers
      | None -> ());
-    zupdate.body <- over_t @ autos @ dispatch (fun x -> x.sc_update) @ updates @ world_steps @ dispatch (fun x -> x.sc_timers);
+    let lib_frame = lib_calls zupdate !Lib.frame_procs in
+    (* and updated in the screens drawn over a scene (screen … keep, L18) *)
+    let hud_frame = if no_world_hud then in_scenes ~keep:true (lib_calls zupdate [ "__hud" ]) else [] in
+    zupdate.body <- over_t @ autos @ dispatch (fun x -> x.sc_update) @ lib_frame @ hud_frame @ updates @ world_steps @ dispatch (fun x -> x.sc_timers);
     zupdate.calls <- zupdate.calls @ calls_of (fun x -> x.sc_update) @ calls_of (fun x -> x.sc_timers);
     helpers := zenter :: zupdate :: !helpers
   end;

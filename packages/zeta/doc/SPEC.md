@@ -407,7 +407,9 @@ actor Grunt max 14 hitbox (3, 1, 10, 13) sprite grunt_s:
 - **Implicit fields** of every actor: `x`, `y` (`u8`, or declared
   `ufix`), `look` (`u8`, the frame to draw), `alive`.
 - **Of the pool:** `Grunt.count` (the live slots; v0.5: counted when
-  read, one loop over the pool, ~20 T a slot) and `Grunt.MAX`.
+  read, one loop over the pool; v0.6: the runtime's zt_count, ~40 T a
+  slot, it was ~90; `Grunt.count == 0` stops at the first live one) and
+  `Grunt.MAX`.
 - **In the methods** the fields are written without a prefix; `self` is
   the slot.
 - **`for g in Grunt`** gives a reference to a slot: `g.x`, `g.kill()`,
@@ -435,7 +437,8 @@ actor Grunt max 14 hitbox (3, 1, 10, 13) sprite grunt_s:
   `update:`: the vocabulary's update draws it with `look_()` (after its
   steps and scripts), one with scripts after them, a plain actor with a
   `sprite` and nothing else at its update. The `draw [options]` line:
-  **Not yet**.
+  built (2026-12-03); on an actor drawn with `cells` it is `draw frame F`
+  (LIBRARY L22).
 - **Who updates:** `run` (§A8) updates all live actors by itself, in
   order of declaration (§A1). `update all X` is needed only in a `main`
   written by hand.
@@ -803,8 +806,11 @@ sfx crash = beep noise frames 8 [ms 3]
 
 - **Statements:** `play S [priority N]` (music or effect), `stop music`,
   `music tempo d`. Every `sound S` of the vocabulary accepts `priority N`.
-  `play`, `stop music`, `music tempo`: **Not yet** (**zt today:** `music
-  S`, `music stop`, `sound S [priority p] [channel c]`). **zt today:** a
+  `play`, `stop music`: **Not yet** (**zt today:** `music
+  S`, `music stop`, `sound S [priority p] [channel c]`). `music tempo d`
+  (built 2026-12-03): d (signed, a value of the game) added to the MML
+  song's tempo, msxdsl's `music.tempo` (the arcade march speeding up);
+  nothing for a PT3 song or without music. **zt today:** a
   pool's `hurt … sound S priority p` drops the priority.
 - **Built** (v0.5): `song S = pt3 "f.pt3" [once]` (written `song`, not
   `music`): the module in ROM as it is, msxdsl's PT3 player in the frame
@@ -1262,8 +1268,11 @@ effect Blast sprite boom_s anim [0, 1, 2, 1] every 4 loop # until someone remove
 effect Bonus sprite bonus_s life 60 rise every 4
 actor Shot max 4 sprite shot_s life 40 kill offscreen   # zt today: life n a line; kill offscreen: not yet
 actor Bat max 3 sprite bat_s anim [0, 1] every 8         # `anim` on actors too
-actor Electrode max 8 cells electrode_t                  # drawn with tiles, without sprites; not yet
+actor Electrode max 8 cells electrode_t                  # drawn with tiles, without sprites
 ```
+
+`cells T [size (w, h)]` (built 2026-12-03): redrawn when its cell or its
+frame changes, erased at `kill` and `clear` (LIBRARY L22).
 
 ## C8. Movements
 
@@ -1318,7 +1327,16 @@ waves WAVES on view rows [up|down]:         # while the view advances; not yet
 place Grunt count w.grunts random in arena away (CENTER_X, CENTER_Y, 41) (mt 1 + rand(32))
 place each Grunt random in (16, 24)..(240, 176) away (CENTER_X, CENTER_Y, 41)   # repositions the live ones
 spawns from level                            # the map's 'b's (World); not yet
+formation Invaders of Alien grid (6, 4) step (24, 16):   # a grid that marches together
+    march 8 down 8 within 16..=232 every 26..2
+emits Bomb(vy = 2.0) chance 1 in 20 from (6, 8)           # an actor's or a formation's line
 ```
+
+- **`formation`** (built 2026-12-03, LIBRARY L23): a grid of a pool's
+  slots that marches together, sideways and down at its band's edges,
+  faster as it thins; `F.start(x, y)`, `on step:`, `on empty:`,
+  `F.count`, `F.bottom`. **`emits`** (built): every E frames or with a
+  chance a frame, from the actor (from a random member of a formation).
 
 - **Named arguments** without `=` everywhere: `spawn A(x, y, kind
   WEAVER)`. **zt today:** `spawn A(x = …, y = …, kind = …)`, each field

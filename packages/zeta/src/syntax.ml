@@ -695,6 +695,11 @@ and simple_stmt st src _indent =
   | [ TName "new"; TName "game" ] -> mk NewGame
   (* the rules and the flow (LIBRARY L20): lose life, over, done *)
   | [ TName "lose"; TName "life" ] -> mk (Cmd ("lose life", [], []))
+  | TName "music" :: TName "tempo" :: rest ->
+    (* music tempo d (SPEC B3): d added to the song's tempo *)
+    let st = { toks = rest; no } in
+    let e = expr st in finish st;
+    mk (Cmd ("music tempo", [ e ], []))
   | [ TName ("over" | "done" as k) ] -> mk (Cmd (k, [], []))
   | [ TName ("over" | "done" as k); TName "fade"; _ ] -> err no "%s fade N: not yet (%s is)" k k
   | [ TName "next"; TName "frame" ] -> mk NextFrame
@@ -849,10 +854,14 @@ let src_ref = ref { lines = [||]; i = 0 }
 
 (* the lines of an actor that the library reads (LIBRARY §L11, §L22) *)
 let actor_lines = [ "anims"; "jump"; "hurt"; "moves"; "harms"; "fire"; "move"; "aim"; "lock"; "bounds";
-                     "hp"; "score"; "die"; "strikes"; "life"; "on" ]
+                     "hp"; "score"; "die"; "strikes"; "life"; "on"; "draw"; "emits" ]
+
+(* a formation's lines (LIBRARY L23): its members' fields, its march, what
+   it emits *)
+let formation_lines = [ "each"; "march"; "emits" ]
 
 (* the actor's options that take no value *)
-let actor_flags = [ "platformer"; "topdown"; "body"; "twinstick" ]
+let actor_flags = [ "platformer"; "topdown"; "body"; "twinstick"; "ship" ]
 
 (* the lines of a block below line l, tokenized *)
 let block_lines src (l : line) =
@@ -871,7 +880,7 @@ let block_lines src (l : line) =
 
 (* an actor's lines: fields (x: u8 = 0), constants, methods (update:,
    proc name(…):) *)
-let actor_body src (l : line) aname amax aopts =
+let actor_body ?(formation = false) src (l : line) aname amax aopts =
   skip_blank src;
   let fields = ref [] and consts = ref [] and methods = ref [] and alines = ref [] and scripts = ref [] in
   (match cur src with
@@ -911,8 +920,10 @@ let actor_body src (l : line) aname amax aopts =
             let init = if is_op st "=" then (advance st; Some (expr st)) else None in
             finish st;
             fields := (n, t, init) :: !fields
+          | TName "on" :: TName ev :: TOp ":" :: rest when formation -> method_ ("on_" ^ ev) [] None rest
           | TName n :: TOp ":" :: rest -> method_ n [] None rest
-          | TName k :: rest when List.mem k actor_lines -> alines := (k, rest, m.no) :: !alines
+          | TName k :: rest when (if formation then List.mem k formation_lines else List.mem k actor_lines) ->
+            alines := (k, rest, m.no) :: !alines
           | _ -> err m.no "an actor holds fields (x: u8), constants (const) and methods (update:)");
          go ()
        | Some m when m.indent > bi -> err m.no "this line is indented more than the actor's"
@@ -1133,6 +1144,21 @@ let rec decl ?(at = 0) src =
         | Some t -> err no "%s is not expected here" (show t) in
       let amax, aopts = options None [] in
       mk (Actor (actor_body src l n amax aopts))
+    | TName "formation" :: _ ->
+      (* formation F of A grid (c, r) step (dx, dy): an actor's record
+         marked __formation, its lines and its on EVENT: methods; the
+         library makes it into variables and procedures *)
+      let h, rest = header src l toks in
+      if rest <> [] then err no "a formation's lines go below it";
+      let st = { toks = List.tl h; no } in
+      let n = name st in
+      let rec options acc =
+        match peek st with
+        | None -> List.rev acc
+        | Some (TName w) -> advance st; let e = expr st in options ((w, Some e) :: acc)
+        | Some t -> err no "%s is not expected here" (show t) in
+      let opts = options [] in
+      mk (Actor (actor_body ~formation:true src l n None (("__formation", None) :: opts)))
     | TName (("scene" | "screen") as kind) :: _ ->
       let h, rest = header src l toks in
       if rest <> [] then err no "a %s's lines go below it" kind;

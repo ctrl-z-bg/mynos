@@ -1,0 +1,78 @@
+# formation.zt: the fixed-screen forms (LIBRARY L14, L22, L23): a
+# formation of actors drawn with cells (tiles, not sprites) that marches
+# to the edges of its band and down, faster as it thins, and emits drops
+# every 20 frames from a member; a ship on one axis (dirs x), clamped to
+# the arena, that fires up while SPACE is held; score E (a kind's
+# points), on hurt (the drops cleared), on empty (the formation again,
+# lower). The ship sweeps the formation's band, x 8 to 88. rate native:
+# the same frames on both machines.
+# frames: 1400
+# input: 10:SPACE+LEFT 200:SPACE+RIGHT 240:SPACE+LEFT 280:SPACE+RIGHT 320:SPACE+LEFT 360:SPACE+RIGHT 400:SPACE+LEFT 440:SPACE+RIGHT 480:SPACE+LEFT 520:SPACE+RIGHT 560:SPACE+LEFT 600:SPACE+RIGHT 640:SPACE+LEFT 680:SPACE+RIGHT 720:SPACE+LEFT 760:SPACE+RIGHT 800:SPACE+LEFT 840:SPACE+RIGHT 880:SPACE+LEFT 920:SPACE+RIGHT 960:SPACE+LEFT 1000:SPACE+RIGHT 1040:SPACE+LEFT 1080:SPACE+RIGHT 1120:SPACE+LEFT 1160:SPACE+RIGHT 1200:SPACE+LEFT 1240:SPACE+RIGHT 1280:SPACE+LEFT 1320:SPACE+RIGHT 1360:SPACE+LEFT
+# expect log: step 8 56 24 40 6
+# expect log: step 40 88 24 40 6
+# expect log: step 40 88 32 48 6
+# expect log: step 32 80 32 48 6
+# expect log: ship 8
+# expect log: hurt lives 2 at
+# expect log: empty score 18
+# expect log: step 8 56 80 96 6
+
+game "Formation" for msx1, zx48
+rate native
+
+arena (8, 8)..(248, 192)
+
+tiles blob_t = txt "arcade/aliens.txt" palette {'.': black, 'A': magenta, 'B': cyan, 'C': light_green}
+
+sprite ship_s color white:
+    XXXXXXXX
+    XXXXXXXX
+sprite shot_s color white:
+    XX
+    XX
+    XX
+sprite drop_s color yellow:
+    XX
+    XX
+    XX
+
+rules:
+    score
+    lives 3
+
+const POINTS: rom u8[] = [5, 1]
+
+actor Ship ship speed 2 dirs x hitbox (0, 0, 8, 2) sprite ship_s:
+    fire Shot every 6 dir up speed 4 from (3, -4)
+    hurt safe 30 blink 2
+    on hurt: clear Drop; log "hurt lives {} at {}", lives, u8(ship.x)
+
+actor Shot max 2 hitbox (0, 0, 2, 3) sprite shot_s:
+    moves straight
+    bounds kill
+    strikes Blob once
+
+actor Drop max 2 hitbox (0, 0, 2, 3) sprite drop_s:
+    moves straight
+    bounds kill
+    harms Ship
+
+actor Blob max 6 hitbox (0, 0, 16, 8) cells blob_t size (2, 1):
+    kind: u8
+    score POINTS[kind]
+    draw frame kind * 2 + phase
+
+formation Pack of Blob grid (3, 2) step (24, 16):
+    each kind = row
+    march 8 down 8 within 8..=88 every 6..3
+    emits Drop(vy = 2.0) every 20 from (7, 8)
+    on step: log "step {} {} {} {} {}", Pack.left, Pack.right, Pack.top, Pack.bottom, Pack.count
+    on empty:
+        log "empty score {}", score
+        Pack.start(8, 80)
+
+scene Play:
+    enter:
+        Pack.start(8, 24)
+        spawn Ship(x = 120, y = 176)
+    every 100: log "ship {}", u8(ship.x)

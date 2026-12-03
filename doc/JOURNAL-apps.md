@@ -3419,3 +3419,54 @@ types the procs is a constraint any new statement has to respect.
 
 **Lesson.** On the 128K the printer buffer is not free: the 128K BASIC
 keeps its paging code there. A loader goes above RAMTOP.
+
+## 2026-12-03 — Zeta: the arcade kit in the vocabulary (mynos-3rsx.51.2)
+
+**What.** msxdsl's arcade kit (arcade_msx1: a formation of 24 aliens
+drawn with tiles, a cannon, bombs) ported to Zeta, the owner's way: not
+a copy of the ROM but new general forms of the LIBRARY, the game then
+written with them (tests/zeta/games/arcade.zt, ~170 lines with its
+scenarios, against msxdsl's 370 + 50 + 41). Built: `cells T size (w, h)` (D68, an actor
+drawn with tiles that moves), the `draw [options]` line (D54), the
+`ship` controller (L14) with `fire … dir up`, `emits` (L23, `every E` or
+`chance 1 in N`, with fields), `formation F of A grid (c, r) step (dx,
+dy)` (new in L23: the march, `on step`, `on empty`, `F.start`,
+`F.count`, `F.bottom`), `score E` (an expression), `on hurt:`, `music
+tempo d` (SPEC B3), the `hud` of a game without a world with `"TEXT" at
+c`. tests/zeta/games/formation.zt tests the forms one by one on both
+machines (rate native, no randomness in what it checks).
+
+**Symptom 1.** The first build showed the aliens as accented letters
+on the MSX and nothing on the Spectrum.
+**Cause.** The run loop called a `__lib_boot` hook for the cells' tiles,
+but the library never wrote it: the patterns at 128 were the BIOS font's.
+**Fix.** The library writes `__lib_boot` with `T.load()` for every sheet
+a cells actor uses; the run loop calls it once after the screen is set.
+
+**Symptom 2.** It played, but cost twice msxdsl's kit: MSX1 a mean of
+29 kT a frame (msxdsl: a median of 13), ZX 48K 42 kT with frames at
+70 kT (the whole frame: dropped).
+**Diagnosis.** tests/zeta's profiler (PROF=game.sym, a routine's
+T-states a frame): the formation's scan of its members' extremes every
+frame 4.7 kT; each alien's own drawing step, a check that its cell and
+frame had not changed, 4.4 kT for 24 (plus 1 kT of calls); `A.count`
+2.2 kT: the loop the checker wrote costs ~90 T a slot.
+**Fix.** The extremes are scanned as a step starts (they are documented
+as of then); a formation draws its cells members itself, a row a frame
+as they appear and as they move, and a member with nothing else to do
+gets no update at all; `A.count` and `A.count == 0` call two runtime
+loops (zt_count, zt_any: ~40 T a slot), for every game. MSX1 16.6 kT on
+average, 33.9 at worst (msxdsl: 41); ZX 48K ~30 kT on average, a frame
+at 64-70 kT now and then (the beeper's 3 ms beep for every shot, the
+software sprites).
+
+**Symptom 3.** GAME OVER showed "LIVES 1".
+**Cause.** The last hit goes to the Over screen at once; the HUD was
+updated only in scenes, and Over is a `screen … keep`.
+**Fix.** As LIBRARY L18 (D56) says: the HUD is updated in the keep
+screens too.
+
+**Lesson.** A form that reads well is not done until a profiler has
+run over it: the first formation was correct and twice too slow, and
+two of its three costs were general (a pool's count, a cells actor's
+check), so the fix helped every game.
