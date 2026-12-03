@@ -546,7 +546,7 @@ last commit that still builds with that toolchain `legacy-last`.
 | mynos-awn | `mynos-core/kernel/` | One CPU: threads and domains run in turn, not in parallel. |
 | mynos-37p | `mynos-core/kernel/` | The io privilege is all or nothing (no per-port I/O bitmap yet); copies to user memory go through `copy_to_user` only where a call blocks first (`recv`, `wait4`): elsewhere the entry check suffices, as the kernel is not preempted. |
 | — | `mynos-core/kernel/threads.c` | Native MyNOS threads (`mynos_threadCreate`) share their creator's TLS: code that uses the C library should use pthreads. |
-| — | `mynos-lib/src/fileio.c` | `/` (memrofs) is read-only and flat, `/tmp` (tmpfs) flat and in memory; `/disk` (fatfs) has directories. `rename` within one service; paths up to 63 characters inside a service. |
+| — | `mynos-lib/src/fileio.c` | `/` (memrofs) is read-only and flat, `/tmp` (tmpfs) flat and in memory; `/disk` (fatfs) has directories. `rename` within one service; paths up to 255 characters inside a service (63 until 2026-12-03, mynos-qm03). |
 | — | `services/ata/ata.ml` | One disk (primary master), PIO with polling, LBA28 (128 GB). |
 | — | `mynos-lib/src/socket.c`, `fileio.c` | BSD sockets: IPv4 only; no TLS (`net/1`'s `Connect_tls` is not a socket call); a non-blocking `connect` waits. `poll` with the console and sockets together asks each in turn every 20 ms. |
 | — | `services/net/netd.c` | TLS: clients only (no `Listen_tls`); no revocation checks (CRL, OCSP); Mozilla's list is parsed at the first TLS connection (about 1.5 s in QEMU), later handshakes take 0.2-0.4 s; the clear bytes travel between netd and the program over IPC. |
@@ -3685,6 +3685,17 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   package's README, `packages/LICENSE`, `COPYING` and
   `doc/decisions/licenses.md` say so. BASIC itself stays MIT. Published
   again (mynos-packages b5265a1, basic 1.0 with `manual/LICENSE`).
+- **2026-12-03** — A path inside a file service may be 255 characters
+  long, not 63 (mynos-qm03): `FS_NAMEMAX` 256 in libmynos, the RAM
+  disk's entries keep their 64 bytes (`FILENAMEMAXLEN`), tmpfs's names
+  up to 255; the FAT test checks a path of 178 characters, also as the
+  current directory. The manual (7.5, 18, appendix E) says so.
+- **2026-12-03** — `htop` in utils 1.3 (mynos-4gj0): `top` in a whole
+  screen (bars, a table that scrolls, sorts, the tree, search, filter,
+  end a process), on the console, in a terminal and through ssh; `top`
+  and `htop` share `Procs`, and `top`'s load now counts all the
+  processors (it said 0% busy on four, JOURNAL-apps). Published
+  (mynos-packages 27a3427, utils 1.3 from 4ea9567).
 - **2026-12-03** — Zeta 0.6, the racer port begun (mynos-3rsx.51.3; the
   owner: every machine, zx48 included; all the forms first). The `Road`
   of LIBRARY L8 on every machine: on the MSX1 and the Spectrums the cell
