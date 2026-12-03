@@ -1265,6 +1265,12 @@ let call_ t op (args : string list) : string list =
     changed (); []
   (* a dialog shown modal or closed (the prelude's showModal, close):
      the state :modal matches *)
+  (* a document's autofocus candidates, in order, those still in it *)
+  | "autofocusCandidates", [ d ] ->
+    let doc = node t d in
+    let rec connected (n : Dom.node) = match n.parent with Some p -> connected p | None -> n == doc in
+    many (List.rev (List.filter connected
+                      (Option.value (Hashtbl.find_opt Nodes.autofocus_candidates doc.id) ~default:[])))
   | "dialogModal", [ n; v ] ->
     let e = node t n in
     if v = "1" then Hashtbl.replace Nodes.dialog_modal e.id () else Hashtbl.remove Nodes.dialog_modal e.id;
@@ -1532,6 +1538,15 @@ let mark_dirt ?old t op args =
   | _ -> t.dirt_all <- true);
   if t.dirt_all && not was_all then all_by := op
   end
+
+(* a parser's insertion (Treebuilder.watch), as a script's: the node's
+   subtree, its parent and siblings rechecked (a parent rechecked already:
+   its new child alone, the others are) *)
+let parsed_insert t (p : Dom.node) (c : Dom.node) =
+  (match c.kind with Dom.Element _ -> Hashtbl.replace t.dirt c.id c | _ -> ());
+  if Hashtbl.mem t.check p.id then
+    (match c.kind with Dom.Element _ -> Hashtbl.replace t.check c.id c | _ -> ())
+  else recheck_children t p
 
 (* the cascade's: the elements to restyle (None: all), now forgotten *)
 (* changes not yet taken (take_dirt): the tree is not as last restyled *)

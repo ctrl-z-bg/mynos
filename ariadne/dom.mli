@@ -127,6 +127,9 @@ val insert_before : node -> node -> node option -> unit
     steps the layout's state needs: Nodes) *)
 val on_remove : (node -> unit) ref
 
+(** told of a node inserted (with its subtree), after it is *)
+val on_insert : (node -> unit) ref
+
 val remove : node -> unit
 (** Out of its parent; its own children stay with it. *)
 

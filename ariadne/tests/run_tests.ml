@@ -185,6 +185,43 @@ let sources () =
        | _ -> ()) doc;
    if !bad <> [] then prerr_endline ("unequal: " ^ String.concat ", " !bad);
    check "style: a cascade made anew, its styles equal" (!bad = []));
+  (* a box replayed lower (the box above it grew): its transformed groups
+     as laying it out there gives them, their items moved and the same
+     transform about the moved origin (mynos-3a9g.71) *)
+  (let doc = Html.parse {|<div id=a style="height:10px"></div>
+     <div><p>t</p><div style="transform:rotate(10deg);width:50px">x <span style="display:inline-block;transform:translate(3px,4px) scale(2)">y</span></div>
+     <div style="transform:translateY(24px);width:15px;height:11px;border-radius:3px;overflow:hidden">z</div></div>|} in
+   let a = ref doc in
+   Dom.iter (fun n -> if Dom.attr n "id" = Some "a" then a := n) doc;
+   let c = Layout.new_cache () in
+   ignore (Layout.layout ~cache:c ~width:800 ~height:600 (Style.compute ~width:800 ~height:600 [] doc) doc);
+   Dom.set_attrs !a (List.map (fun (x : Dom.attr) -> if x.name = "style" then { x with value = "height:52px" } else x) (Dom.attrs !a));
+   let st = Style.compute ~width:800 ~height:600 [] doc in
+   let changed = Hashtbl.create 1 in
+   Hashtbl.replace changed !a.id ();
+   Layout.stats_replayed := 0;
+   let inc = Layout.layout ~cache:c ~changed ~width:800 ~height:600 st doc in
+   let replayed = !Layout.stats_replayed in
+   let whole = Layout.layout ~width:800 ~height:600 st doc in
+   let x = Layout.dump inc and y = Layout.dump whole in
+   if x <> y then (match first_difference x y with
+       | Some (i, p, q) -> Printf.printf "line %d: %s (replayed) vs %s (whole)\n" i p q | None -> ());
+   check "layout: a replayed box's transformed groups as the whole layout's" (replayed > 0 && x = y));
+  (* rules of equal specificity: in their sheets' order in the document
+     (an imported sheet before its importer), not in the order the sheets
+     were parsed (CSS Cascade 4, order of appearance; mynos-3a9g.72) *)
+  (let doc = Html.parse "<p>a</p>" in
+   let importer = Style.parse_sheet "p { color: #ff0000 }" in
+   let imported = Style.parse_sheet "p { color: #008000 } p { color: #0000ff }" in
+   let color sheets =
+     let st = Style.compute ~width:800 ~height:600 sheets doc in
+     let c = ref (-1) in
+     Dom.iter (fun n -> if Dom.name n = "p" then Option.iter (fun (s : Style.t) -> c := s.color) (Style.get st n)) doc;
+     !c in
+   check "style: an imported sheet's rules before its importer's, parsed after it"
+     (color [ importer ] = 0xff0000 && color [ imported; importer ] = 0xff0000);
+   check "style: a sheet put before another, its rules before the other's"
+     (color [ importer; imported ] = 0x0000ff && color [ imported ] = 0x0000ff && color [ importer; imported; importer ] = 0xff0000));
   (* a request's headers (the Fetch Standard, Referrer Policy, Fetch Metadata) *)
   (let h ~dest ?referrer ?user u = Request.fetch_headers ~dest ?referrer ?user u in
    let get k l = List.assoc_opt k l in
@@ -589,6 +626,64 @@ let generated () =
   check "fixed: scrolled, where the viewport is"
     (at scrolled = Some 1550 && on scrolled 1560 && not (on scrolled 560)
      && Layout.scrolled scrolled ~sx:0 ~sy:0 |> at = Some 550);
+  (* a form control's native frame: unless the page styles its border
+     (border: none, Google's outlined fields; a border of its own drawn) *)
+  let fills html color = let _, page = laid (base ^ html) in
+    Array.fold_left (fun n it -> match it with Layout.Fill f when f.color = color -> n + 1 | _ -> n) 0 page.Layout.items in
+  check "form controls: the native frame, unless the page styles the border"
+    (fills "<input>" 0x767676 >= 4 && fills "<input style='border:none'>" 0x767676 = 0
+     && fills "<input style='border:2px solid red'>" 0xFF0000 >= 4 && fills "<input style='border:2px solid red'>" 0x767676 = 0
+     && fills "<input style='display:block;border:0'>" 0x767676 = 0 && fills "<input style='display:block'>" 0x767676 >= 4);
+  (* positioned boxes with z-index auto, at the same level: painted in
+     tree order (CSS 2.1 Appendix E), though an absolutely positioned one
+     is laid out at its containing block's end: an earlier overlay under a
+     later card (Google's sign-in: its heading was hidden) *)
+  let under display =
+    let doc, page = laid (base ^ "<div style='position:relative;display:" ^ display ^ "'>"
+                          ^ "<div id=o style='position:absolute;inset:0;background:#fff'></div>"
+                          ^ "<div id=c style='position:relative'><h1 id=h>Sign in</h1></div></div>") in
+    let first p = let r = ref (-1) in Array.iteri (fun i it -> if !r < 0 && p it then r := i) page.Layout.items; !r in
+    let overlay = first (function Layout.Fill f -> f.color = 0xFFFFFF && f.w > 50 | _ -> false)
+    and text = first (function Layout.Text t -> t.s = "Sign" | _ -> false) in
+    overlay >= 0 && text > overlay
+    && (match Layout.element_at (Layout.index page) page ~x:10 ~y:40 with Some n -> n == by_id doc "h" | None -> false) in
+  check "positioned, z-index auto: an earlier absolute box painted under a later relative one"
+    (under "block" && under "flex" && under "grid");
+  (* an ancestor's clip does not move with a relatively positioned or
+     translated box (Leaflet's map pane in its container, a carousel) *)
+  let visible html =
+    let _, page = laid (base ^ "<div style='overflow:hidden;width:100px;height:50px'>" ^ html ^ "</div>") in
+    Array.fold_left (fun (a, b) it -> match it with
+        | Layout.Fill f when f.color = 0xFF0000 -> (min a f.x, max b (f.x + f.w))
+        | Layout.Group { m; items; _ } ->
+          Array.fold_left (fun (a, b) it -> match it with
+              | Layout.Fill f when f.color = 0xFF0000 -> (min a (f.x + int_of_float m.(4)), max b (f.x + f.w + int_of_float m.(4)))
+              | _ -> (a, b)) (a, b) items
+        | _ -> (a, b)) (max_int, min_int) page.Layout.items in
+  let red = "<div style='width:300px;height:20px;background:#f00'></div>" in
+  check "clip: an ancestor's not moved with a relatively positioned box"
+    (visible ("<div style='position:relative;left:-50px'>" ^ red ^ "</div>") = (0, 100));
+  check "clip: an ancestor's applied after a translation"
+    (let page_of html = snd (laid (base ^ "<div style='overflow:hidden;width:100px;height:50px'>" ^ html ^ "</div>")) in
+     let p = page_of ("<div style='transform:translate(-50px,0)'>" ^ red ^ "</div>") in
+     Array.exists (function Layout.Group { clip = Some (0, 0, 100, 50); _ } -> true | _ -> false) p.Layout.items);
+  (* an inline-block with max-width: 100% in a flex item (GitHub's file
+     names): its content's width counts in the item's (a cyclic percentage
+     as none, CSS Sizing 3 5.2.1), not 0 *)
+  let doc, page = laid (base ^ "<div style='display:flex;width:300px'><span style='width:16px;flex:none'>i</span>"
+                        ^ "<div id=o style='overflow:hidden'><div><div style='display:inline-block;max-width:100%;"
+                        ^ "overflow:hidden;white-space:nowrap'><a id=a>README.md</a></div></div></div></div>") in
+  check "flex: an item's inline-block with max-width: 100% sized by its content"
+    (match Layout.element_box (Layout.index page) (by_id doc "o") with Some r -> r.rw > 40 | None -> false);
+  (* a z-index in a z-index auto positioned box: its level in the nearest
+     stacking context (BBC's consent: an overlay, z 2147483646, first; then
+     a relative box, z auto, holding the dialog, z 2147483646: the dialog
+     on top, its buttons hit) *)
+  let doc, page = laid (base ^ "<div id=o style='position:absolute;inset:0;z-index:10;background:#000;height:300px'></div>"
+                        ^ "<div style='position:relative'><div style='position:absolute;z-index:10;top:0;left:0'>"
+                        ^ "<p id=b>I agree</p></div></div>") in
+  check "z-index: a box's in a z-index auto positioned one, in the nearest stacking context"
+    (match Layout.element_at (Layout.index page) page ~x:10 ~y:24 with Some n -> n == by_id doc "b" | None -> false);
   (* sticky (CSS Positioned Layout 3 §3.4): in flow, then held inside the
      viewport less its insets, as far as its containing block goes *)
   let doc, page = laid (base ^ "<div style='height:60px'>top</div><div id=h style='position:sticky;top:0;height:40px'>header</div>"
