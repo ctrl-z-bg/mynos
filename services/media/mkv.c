@@ -27,6 +27,12 @@
 #define ID_DOCTYPE       0x4282
 #define ID_SEGMENT       0x18538067
 #define ID_INFO          0x1549A966
+#define ID_TITLE         0x7BA9
+#define ID_TAGS          0x1254C367
+#define ID_TAG           0x7373
+#define ID_SIMPLETAG     0x67C8
+#define ID_TAGNAME       0x45A3
+#define ID_TAGSTRING     0x4487
 #define ID_TIMESCALE     0x2AD7B1
 #define ID_DURATION      0x4489
 #define ID_TRACKS        0x1654AE6B
@@ -164,6 +170,32 @@ static int info_child(struct media * m, void * u, unsigned long long id, const u
   (void)m;
   if (id == ID_TIMESCALE && n >= 1 && n <= 8) k->timescale = uint_of(b, n);
   else if (id == ID_DURATION) k->duration = float_of(b, n);
+  else if (id == ID_TITLE) media_tag(m, TAG_TITLE, (const char *)b, (size_t)n);
+  return MEDIA_OK;
+}
+
+/* Tags (Orpheus 2): each SimpleTag's name and string; TITLE, ARTIST, ALBUM */
+struct simple { const unsigned char * name, * value; unsigned long long nlen, vlen; };
+
+static int simple_child(struct media * m, void * u, unsigned long long id, const unsigned char * b, unsigned long long n)
+{
+  struct simple * t = u;
+  (void)m;
+  if (id == ID_TAGNAME) { t->name = b; t->nlen = n; }
+  else if (id == ID_TAGSTRING) { t->value = b; t->vlen = n; }
+  return MEDIA_OK;
+}
+
+static int tag_child(struct media * m, void * u, unsigned long long id, const unsigned char * b, unsigned long long n)
+{
+  struct simple t;
+  if (id == ID_TAG) return children(m, u, b, n, tag_child);
+  if (id != ID_SIMPLETAG) return MEDIA_OK;
+  memset(&t, 0, sizeof t);
+  if (children(m, &t, b, n, simple_child) != MEDIA_OK || !t.name || !t.value) return MEDIA_OK;
+  if (t.nlen == 5 && !memcmp(t.name, "TITLE", 5)) media_tag(m, TAG_TITLE, (const char *)t.value, (size_t)t.vlen);
+  else if (t.nlen == 6 && !memcmp(t.name, "ARTIST", 6)) media_tag(m, TAG_ARTIST, (const char *)t.value, (size_t)t.vlen);
+  else if (t.nlen == 5 && !memcmp(t.name, "ALBUM", 5)) media_tag(m, TAG_ALBUM, (const char *)t.value, (size_t)t.vlen);
   return MEDIA_OK;
 }
 
@@ -359,7 +391,7 @@ static int step(struct media * m, struct mkv * k)
   if (id == ID_SEGMENT || id == ID_CLUSTER) { k->at = data; return MEDIA_OK; }
   if (size == UNKNOWN) return media_fail(m, "a Matroska element of unknown size that mediad cannot skip");
   if (size > MEDIA_MAX_BYTES) return media_fail(m, "a Matroska element too large");
-  if (id == ID_INFO || id == ID_TRACKS || id == ID_SIMPLEBLOCK || id == ID_BLOCKGROUP || id == ID_EBML ||
+  if (id == ID_INFO || id == ID_TRACKS || id == ID_SIMPLEBLOCK || id == ID_BLOCKGROUP || id == ID_EBML || id == ID_TAGS ||
       id == ID_TIMESTAMP) {
     if (!(b = source_at(m->src, data, (size_t)size))) {
       if (source_want_range(m->src, k->at, data - k->at + (size_t)size)) return MEDIA_MORE;
@@ -368,6 +400,7 @@ static int step(struct media * m, struct mkv * k)
     r = MEDIA_OK;
     if (id == ID_TIMESTAMP) { if (size >= 1 && size <= 8) k->cluster_ts = uint_of(b, size); }
     else if (id == ID_INFO) r = children(m, k, b, size, info_child);
+    else if (id == ID_TAGS) r = children(m, k, b, size, tag_child);
     else if (id == ID_TRACKS) { r = children(m, k, b, size, tracks_child); k->tracks_read = 1; }
     else if (id == ID_SIMPLEBLOCK) r = k->track ? block(m, k, data, size) : MEDIA_OK;
     else if (id == ID_BLOCKGROUP) {

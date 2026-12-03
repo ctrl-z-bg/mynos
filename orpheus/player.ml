@@ -14,6 +14,7 @@ type t = {
   mutable gen : int;                   (* the file's feeder: a newer one stops it *)
   mutable error : string;              (* the feed's, or mediad's *)
   mutable info : Media.info option;
+  mutable tags : Media.tags option;    (* its title, artist, album, once its headers are read *)
   mutable video : (string * int * int) option;  (* codec, width, height (none: "") *)
   mutable ring : (int * int * Gfx.t) option;    (* the pictures' ring: its size *)
   mutable ring_failed : (int * int) option;
@@ -23,7 +24,7 @@ type t = {
 
 let create () =
   { m = Mutex.create (); session = None; path = ""; gen = 0; error = "";
-    info = None; video = None; ring = None; ring_failed = None; volume = 80; want_play = false }
+    info = None; tags = None; video = None; ring = None; ring_failed = None; volume = 80; want_play = false }
 
 let message = function
   | Ipc.Remote_error (_, m) | Failure m | Sys_error m -> m
@@ -46,7 +47,7 @@ let close p =
   Mutex.protect p.m (fun () ->
       p.gen <- p.gen + 1;
       Option.iter (fun s -> try Media.close s with _ -> ()) p.session;
-      p.session <- None; p.info <- None; p.video <- None; p.ring <- None; p.ring_failed <- None;
+      p.session <- None; p.info <- None; p.tags <- None; p.video <- None; p.ring <- None; p.ring_failed <- None;
       p.error <- ""; p.want_play <- false)
 
 (* a file, played from its start *)
@@ -97,6 +98,7 @@ let status p =
   | Some s ->
     (if p.info = None then try p.info <- Media.info s with _ -> ());
     (if p.video = None && p.info <> None then try p.video <- Some (Media.vinfo s) with _ -> ());
+    (if p.tags = None && p.info <> None then try p.tags <- Some (Media.tags s) with _ -> ());
     (* (a duration learned late: an Ogg's, once its end is read) *)
     (match p.info with
      | Some ({ duration = None; _ }) -> (try p.info <- Media.info s with _ -> ())

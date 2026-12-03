@@ -48,12 +48,15 @@ size_t source_avail(const struct source * s, size_t off)
   return best;
 }
 
+size_t source_room(const struct source * s);
+
 int source_needs(const struct source * s, size_t off)
 {
   int i;
   if (off == s->next || (s->ended && off >= s->next)) return 0;
-  /* (a little past what is fed: on its way, fed in order) */
-  if (s->jumps && off > s->next && off - s->next < SOURCE_AHEAD / 2) return 0;
+  /* (a little past what is fed, and room for the bytes up to it: on its
+     way, fed in order) */
+  if (s->jumps && off > s->next && off - s->next < SOURCE_AHEAD / 2 && off - s->next < source_room(s)) return 0;
   for (i = 0; i < s->nx; i++)
     if (off >= s->x[i].base && off - s->x[i].base < s->x[i].len) return 0;
   return 1;
@@ -291,6 +294,120 @@ void source_free(struct source * s)
   int i;
   for (i = 0; i < s->nx; i++) free(s->x[i].buf);
   memset(s, 0, sizeof *s);
+}
+
+/* ---- tags (Orpheus 2) ---- */
+
+void media_tag(struct media * m, int which, const char * s, size_t n)
+{
+  char * t;
+  if (which < 0 || which > 2 || m->tag[which]) return;
+  while (n && (s[n - 1] == 0 || s[n - 1] == ' ')) n--;   /* (a terminator, padding) */
+  if (!n || n > 1024) return;
+  if (!(t = malloc(n + 1))) return;
+  memcpy(t, s, n);
+  t[n] = 0;
+  m->tag[which] = t;
+}
+
+/* a code point's UTF-8 into o (its length) */
+static size_t utf8(unsigned int c, char * o)
+{
+  if (c < 0x80) { o[0] = (char)c; return 1; }
+  if (c < 0x800) { o[0] = (char)(0xC0 | c >> 6); o[1] = (char)(0x80 | (c & 63)); return 2; }
+  if (c < 0x10000) { o[0] = (char)(0xE0 | c >> 12); o[1] = (char)(0x80 | (c >> 6 & 63)); o[2] = (char)(0x80 | (c & 63)); return 3; }
+  o[0] = (char)(0xF0 | c >> 18); o[1] = (char)(0x80 | (c >> 12 & 63)); o[2] = (char)(0x80 | (c >> 6 & 63)); o[3] = (char)(0x80 | (c & 63));
+  return 4;
+}
+
+void media_tag_id3(struct media * m, int which, const unsigned char * b, size_t n)
+{
+  char out[1024 * 4];
+  size_t o = 0, i;
+  int enc, be = 1;
+  if (n < 2) return;
+  enc = b[0]; b++; n--;
+  if (enc == 3 || enc > 3) { media_tag(m, which, (const char *)b, n); return; }
+  if (enc == 0) {                               /* Latin-1 */
+    for (i = 0; i < n && b[i] && o + 4 < sizeof out; i++) o += utf8(b[i], out + o);
+  } else {                                      /* UTF-16, its BOM (1), or big-endian (2) */
+    i = 0;
+    if (enc == 1 && n >= 2) {
+      if (b[0] == 0xFF && b[1] == 0xFE) { be = 0; i = 2; }
+      else if (b[0] == 0xFE && b[1] == 0xFF) i = 2;
+    }
+    for (; i + 1 < n && o + 4 < sizeof out; i += 2) {
+      unsigned int c = be ? (unsigned)b[i] << 8 | b[i + 1] : (unsigned)b[i + 1] << 8 | b[i];
+      if (c == 0) break;
+      if (c >= 0xD800 && c < 0xDC00 && i + 3 < n) {
+        unsigned int d = be ? (unsigned)b[i + 2] << 8 | b[i + 3] : (unsigned)b[i + 3] << 8 | b[i + 2];
+        if (d >= 0xDC00 && d < 0xE000) { c = 0x10000 + ((c - 0xD800) << 10) + (d - 0xDC00); i += 2; }
+      }
+      o += utf8(c, out + o);
+    }
+  }
+  media_tag(m, which, out, o);
+}
+
+void media_tag_id3v2(struct media * m, const unsigned char * b, size_t n)
+{
+  int v;
+  size_t size, at = 10;
+  if (n < 10 || memcmp(b, "ID3", 3)) return;
+  v = b[3];
+  size = (size_t)(b[6] & 0x7F) << 21 | (size_t)(b[7] & 0x7F) << 14 | (size_t)(b[8] & 0x7F) << 7 | (b[9] & 0x7F);
+  if (size + 10 < n) n = size + 10;
+  if ((b[5] & 0x40) && v >= 3 && n > 14) {      /* (an extended header: past it) */
+    size_t x = v == 4 ? ((size_t)(b[10] & 0x7F) << 21 | (size_t)(b[11] & 0x7F) << 14 | (size_t)(b[12] & 0x7F) << 7 | (b[13] & 0x7F))
+                      : ((size_t)b[10] << 24 | (size_t)b[11] << 16 | (size_t)b[12] << 8 | b[13]) + 4;
+    at += x;
+  }
+  while (at + (v == 2 ? 6 : 10) <= n) {
+    const unsigned char * f = b + at;
+    size_t fs, h = v == 2 ? 6 : 10;
+    int which = -1;
+    if (f[0] == 0) break;                       /* (the padding) */
+    if (v == 2) fs = (size_t)f[3] << 16 | (size_t)f[4] << 8 | f[5];
+    else if (v == 4) fs = (size_t)(f[4] & 0x7F) << 21 | (size_t)(f[5] & 0x7F) << 14 | (size_t)(f[6] & 0x7F) << 7 | (f[7] & 0x7F);
+    else fs = (size_t)f[4] << 24 | (size_t)f[5] << 16 | (size_t)f[6] << 8 | f[7];
+    if (fs > n - at - h) break;
+    if (v == 2) {
+      if (!memcmp(f, "TT2", 3)) which = TAG_TITLE;
+      else if (!memcmp(f, "TP1", 3)) which = TAG_ARTIST;
+      else if (!memcmp(f, "TAL", 3)) which = TAG_ALBUM;
+    } else {
+      if (!memcmp(f, "TIT2", 4)) which = TAG_TITLE;
+      else if (!memcmp(f, "TPE1", 4)) which = TAG_ARTIST;
+      else if (!memcmp(f, "TALB", 4)) which = TAG_ALBUM;
+    }
+    if (which >= 0) media_tag_id3(m, which, f + h, fs);
+    at += h + fs;
+  }
+}
+
+static unsigned int tag_le32(const unsigned char * p) { return (unsigned)p[0] | (unsigned)p[1] << 8 | (unsigned)p[2] << 16 | (unsigned)p[3] << 24; }
+
+void media_tag_comments(struct media * m, const unsigned char * b, size_t n)
+{
+  size_t at, len;
+  unsigned int count, i;
+  if (n < 8) return;
+  len = tag_le32(b);
+  if (len > n - 8) return;
+  at = 4 + len;
+  count = tag_le32(b + at);
+  at += 4;
+  for (i = 0; i < count && at + 4 <= n; i++) {
+    const char * c;
+    len = tag_le32(b + at);
+    at += 4;
+    if (len > n - at) return;
+    c = (const char *)b + at;
+    if (len > 6 && !strncasecmp(c, "TITLE=", 6)) media_tag(m, TAG_TITLE, c + 6, len - 6);
+    else if (len > 7 && !strncasecmp(c, "ARTIST=", 7)) media_tag(m, TAG_ARTIST, c + 7, len - 7);
+    else if (len > 6 && !strncasecmp(c, "ALBUM=", 6)) media_tag(m, TAG_ALBUM, c + 6, len - 6);
+    at += len;
+  }
 }
 
 /* ---- the format: the MIME Sniffing Standard, 6.2 ---- */
@@ -729,7 +846,9 @@ int media_seek(struct media * m, long long frame, int jump, size_t * need)
 
 void media_close(struct media * m)
 {
+  int i;
   if (m->fmt && m->fmt->close) m->fmt->close(m);
   m->fmt = NULL;
   m->st = NULL;
+  for (i = 0; i < 3; i++) { free(m->tag[i]); m->tag[i] = NULL; }
 }

@@ -67,3 +67,43 @@ let neighbour l x d =
   match List.find_index (( = ) x) l with
   | Some i when n > 0 -> Some (List.nth l (((i + d) mod n + n) mod n))
   | _ -> None
+
+(* ---- playlists (Orpheus 3) ---- *)
+
+let is_playlist name =
+  let n = String.lowercase_ascii name in
+  Filename.check_suffix n ".m3u" || Filename.check_suffix n ".m3u8"
+
+(* an M3U playlist's entries: each a file's path (relative to the
+   playlist's folder dir, or absolute) and its title (#EXTINF's, if it
+   says one); comments, blank lines and URLs left out *)
+let parse_m3u ~dir text =
+  let text =
+    if String.length text >= 3 && String.sub text 0 3 = "\xEF\xBB\xBF" then String.sub text 3 (String.length text - 3)
+    else text in
+  let lines = String.split_on_char '\n' text |> List.map (fun l ->
+      let l = if String.ends_with ~suffix:"\r" l then String.sub l 0 (String.length l - 1) else l in
+      String.trim l) in
+  let title_of l =
+    (* #EXTINF:seconds,Title *)
+    match String.index_opt l ',' with
+    | Some i -> let t = String.trim (String.sub l (i + 1) (String.length l - i - 1)) in if t = "" then None else Some t
+    | None -> None in
+  let rec go title acc = function
+    | [] -> List.rev acc
+    | l :: rest when l = "" -> go title acc rest
+    | l :: rest when String.length l >= 8 && String.uppercase_ascii (String.sub l 0 8) = "#EXTINF:" -> go (title_of l) acc rest
+    | l :: rest when l.[0] = '#' -> go title acc rest
+    | l :: rest when String.contains l ':' && (match String.index_opt l ':' with Some i -> i > 1 | None -> false) ->
+      go None acc rest                                    (* (a URL: not a file) *)
+    | l :: rest ->
+      let l = String.map (fun c -> if c = '\\' then '/' else c) l in
+      let path = if l.[0] = '/' then l else Filename.concat dir l in
+      go None ((path, title) :: acc) rest in
+  go None [] lines
+
+(* the next or previous entry, without going around: None at the ends *)
+let step l x d =
+  match List.find_index (( = ) x) l with
+  | Some i when i + d >= 0 && i + d < List.length l -> Some (List.nth l (i + d))
+  | _ -> None

@@ -360,6 +360,9 @@ int main(int argc, char ** argv)
   if (getenv("MEDIATOOL_HELD")) printf("held: at most %zu MB\n", (most > most_held ? most : most_held) >> 20);
   if (out) { wav_header(out, m.rate, bytes); fclose(out); }
   if (m.opened && m.vcodec && m.fmt->video && video(&m, &src, file, size, &fed)) r = MEDIA_ERROR;
+  /* its tags, if it has some (Orpheus 2) */
+  if (m.tag[0] || m.tag[1] || m.tag[2])
+    printf("tags: %s: %s / %s / %s\n", m.fmt ? m.fmt->name : "-", m.tag[0] ? m.tag[0] : "-", m.tag[1] ? m.tag[1] : "-", m.tag[2] ? m.tag[2] : "-");
   printf("%s %s %d Hz %d ch, duration %lld, decoded %lld, tone %lld Hz%s%s\n", m.fmt ? m.fmt->name : "-",
          m.codec ? m.codec : "-", m.rate, m.channels, m.duration, m.decoded,
          bytes ? (crossings * m.rate / 2 + bytes / 8) / (bytes / 4) : 0LL,

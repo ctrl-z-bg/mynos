@@ -920,6 +920,9 @@ static const wire_request_doc requests[] = {
   { 0, "feed_at", "((session:I,offset:I),bytes:S)", "(offset:I,room:I)",
     "The media's bytes at an offset: kept if it is the one wanted (else dropped). Where "
     "they are wanted next, and the room, as room says." },
+  { 0, "tags", "session:I", "(title:S,artist:S,album:S)",
+    "The media's tags, once its headers are read, as its file says them (ID3v2, Vorbis "
+    "comments, MP4's ilst, Matroska's Tags, WAV's INFO), in UTF-8: \"\" none." },
 };
 
 static void describe(int ch)
@@ -1259,6 +1262,19 @@ static void handle(int ch, const char * msg, unsigned int len, int caller)
     if (mse_attach(&s->m, id, &err) < 0) { reply_error(ch, err); return; }
     reply_unit(ch);
     pthread_cond_signal(&wake);
+    return;
+  }
+  case 19: {                                       /* tags */
+    int sid = (int)wire_get_int(&r);
+    wire_writer w;
+    END();
+    if (!(s = owned(ch, sid, caller))) return;
+    wire_writer_init(&w);
+    wire_reply_ok(&w);
+    wire_put_cstring(&w, s->m.tag[0] ? s->m.tag[0] : "");
+    wire_put_cstring(&w, s->m.tag[1] ? s->m.tag[1] : "");
+    wire_put_cstring(&w, s->m.tag[2] ? s->m.tag[2] : "");
+    send_reply(ch, &w);
     return;
   }
   case 17:                                         /* room */

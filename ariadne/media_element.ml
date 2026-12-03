@@ -33,6 +33,13 @@ type res = {
   mutable ring : (int * int * Gfx.t) option;  (* the ring mediad shows its pictures in: its size *)
   mutable ring_failed : (int * int) option;   (* a size mediad refused (not asked again) *)
   mutable playing : bool;                (* asked to play (the window ticks faster) *)
+  (* the fetch follows mediad (choice 13: room, feed_at): mediad holds a
+     window of a long media, says where it wants bytes (a Range from
+     there), and the fetch is held while it is full (the HTML Standard's
+     suspend). A resource that takes Range requests, or a file's; a live
+     stream's and the others' are fed whole, as before *)
+  mutable follow : bool;
+  mutable length : int;                  (* its length (-1: not known) *)
 }
 
 exception Restart
@@ -105,6 +112,39 @@ let accepts_ranges headers =
   | Some v -> String.lowercase_ascii (String.trim v) = "bytes"
   | None -> false
 
+(* a piece fed where mediad wants it: taken (on); full (held: room
+   asked again a moment later, the connection kept: suspend); wanted
+   elsewhere (a reader's jump: the fetch from there) *)
+let follow_feed r piece =
+  let n = String.length piece in
+  let rec go () =
+    let s, at = Mutex.protect r.m (fun () ->
+        if r.dropped then raise Exit;
+        if r.restart <> None then raise Restart;
+        (Option.get r.session, r.fed)) in
+    match Media.feed_at s at piece with
+    | off, _ when off = at + n ->
+      Mutex.protect r.m (fun () ->
+          r.fed <- off;
+          Queue.push [ "bytes"; string_of_int r.fed ] r.events)
+    | off, _ when off <> at ->
+      Mutex.protect r.m (fun () -> if r.restart = None then r.restart <- Some off);
+      raise Restart
+    | _ ->
+      let rec wait () =
+        Thread.delay 0.1;
+        let s = Mutex.protect r.m (fun () ->
+            if r.dropped then raise Exit;
+            if r.restart <> None then raise Restart;
+            Option.get r.session) in
+        match Media.room s ~length:r.length with
+        | off, _ when off <> at -> Mutex.protect r.m (fun () -> if r.restart = None then r.restart <- Some off); raise Restart
+        | _, room when room >= n -> ()
+        | _ -> wait () in
+      wait ();
+      go () in
+  go ()
+
 let run r ~url ~credentials ~referrer ~dest =
   (* (fed in pieces of 32 KB at least: one call of mediad's each) *)
   let pending = Buffer.create piece_size in
@@ -122,11 +162,14 @@ let run r ~url ~credentials ~referrer ~dest =
           if r.restart <> None then raise Restart;
           (* (held once a few pieces are in: a seek's place has its bytes) *)
           if r.hold && r.fed - !started >= 8 * piece_size then raise Hold;
-          Media.feed (Option.get r.session) piece;
+          if not r.follow then Media.feed (Option.get r.session) piece);
+      if r.follow then follow_feed r piece
+      else Mutex.protect r.m (fun () ->
           r.fed <- r.fed + String.length piece;
           Queue.push [ "bytes"; string_of_int r.fed ] r.events);
       if tell then tell_info r
     end in
+  let retries = ref 0 in
   let rec fetch from =
     let skip = ref 0 in
     Buffer.clear pending;
@@ -143,7 +186,14 @@ let run r ~url ~credentials ~referrer ~dest =
                  && not (accepts_ranges headers) then
                 Option.iter (fun s -> try Media.live s with _ -> ()) r.session;
               skip := if from_ok then 0 else from;
-              if from = 0 then Option.iter (fun n -> push r [ "total"; string_of_int n ]) total)
+              if from = 0 then Option.iter (fun n -> push r [ "total"; string_of_int n ]) total;
+              (* (following mediad: a file's, or a resource with Range) *)
+              if from = 0 && not r.follow && (Url.scheme_of url = Some "file" || accepts_ranges headers)
+                 && (total <> None || Url.scheme_of url = Some "file") then begin
+                r.follow <- true;
+                r.length <- Option.value total ~default:(-1);
+                Option.iter (fun s -> try ignore (Media.room s ~length:r.length) with _ -> ()) r.session
+              end)
           ~write:(fun piece ->
               let n = String.length piece in
               let k = min !skip n in
@@ -165,10 +215,38 @@ let run r ~url ~credentials ~referrer ~dest =
       | Hold -> `Held
       | Exit -> `Dropped
       | No_session m -> push r [ "neterror"; m ]; `Done
+      (* (a connection held long while mediad was full may be closed by
+         the server: the fetch again from where it was, a few times) *)
+      | Loader.Stream_error _ when r.follow && !retries < 3 && not (Mutex.protect r.m (fun () -> r.dropped)) ->
+        incr retries;
+        Mutex.protect r.m (fun () -> if r.restart = None then r.restart <- Some r.fed);
+        `Retry
       | Loader.Stream_error m -> push r [ "neterror"; m ]; `Done
       | e -> push r [ "neterror"; message e ]; `Done in
     match outcome with
     | `Dropped -> ()
+    | `Retry -> Thread.delay 0.5; fetch (Mutex.protect r.m (fun () -> let at = Option.value r.restart ~default:r.fed in r.restart <- None; r.fed <- at; at))
+    | `Done when r.follow ->
+      (* (all fed, or a jump: mediad asked a moment later where it wants
+         bytes, as a seek's search or a reader may) *)
+      let rec idle () =
+        match Mutex.protect r.m (fun () ->
+            if r.dropped then `Stop
+            else match r.restart with
+              | Some at -> r.restart <- None; r.fed <- at; `At at
+              | None -> `Ask r.session) with
+        | `Stop -> ()
+        | `At at -> fetch at
+        | `Ask s ->
+          let want = match s with
+            | Some s -> (try (match Media.room s ~length:r.length with
+                | off, room when room > 0 && off <> r.fed && (r.length < 0 || off < r.length) -> Some off
+                | _ -> None) with _ -> None)
+            | None -> None in
+          match want with
+          | Some off -> Mutex.protect r.m (fun () -> r.fed <- off); fetch off
+          | None -> Thread.delay 0.2; idle () in
+      idle ()
     | `Done | `Held ->
       (* a seek's jump, or the end; held: until it plays (from where it
          was) or seeks *)
@@ -237,7 +315,7 @@ let call ~owner ~page op args =
     let r = { m = Mutex.create (); cv = Condition.create (); session = None; hint; want_play = false;
               want_volume = None; want_route = 0; events = Queue.create (); fed = 0;
               restart = None; dropped = false; meta = false; lengthed = false; hold = false; owner;
-              video = None; ring = None; ring_failed = None; playing = false } in
+              video = None; ring = None; ring_failed = None; playing = false; follow = false; length = -1 } in
     let id = Mutex.protect ress_lock (fun () -> incr next_id; Hashtbl.replace ress !next_id r; !next_id) in
     let dest = if video = "1" then Loader.Video else Loader.Audio in
     Loader.spawn "media" (fun () -> run r ~url ~credentials:(credentials = "1") ~referrer:(Some page) ~dest);
@@ -247,7 +325,7 @@ let call ~owner ~page op args =
     let r = { m = Mutex.create (); cv = Condition.create (); session = None; hint = ""; want_play = false;
               want_volume = None; want_route = 0; events = Queue.create (); fed = 0;
               restart = None; dropped = false; meta = false; lengthed = true; hold = false; owner;
-              video = None; ring = None; ring_failed = None; playing = false } in
+              video = None; ring = None; ring_failed = None; playing = false; follow = false; length = -1 } in
     let id = Mutex.protect ress_lock (fun () -> incr next_id; Hashtbl.replace ress !next_id r; !next_id) in
     Loader.spawn "media" (fun () -> run_mse r ~source:(int_of_string source));
     [ string_of_int id ]

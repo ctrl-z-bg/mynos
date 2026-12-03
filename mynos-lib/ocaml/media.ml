@@ -21,6 +21,7 @@ type _ request =
   | Mse_attach : int * int -> unit request
   | Room : int * int -> (int * int) request
   | Feed_at : int * int * string -> (int * int) request
+  | Tags : int -> (string * string * string) request
 
 let session_f = Wire.(field "session" int)
 let feed_args = Wire.(pair session_f (field "bytes" string))
@@ -34,6 +35,7 @@ let mse_args = Wire.(pair session_f (field "source" int))
 let room_args = Wire.(pair session_f (field "length" int))
 let room_codec = Wire.(pair (field "offset" int) (field "room" int))
 let feed_at_args = Wire.(pair (pair session_f (field "offset" int)) (field "bytes" string))
+let tags_codec = Wire.(triple (field "title" string) (field "artist" string) (field "album" string))
 let vinfo_codec = Wire.(triple (field "codec" string) (field "width" int) (field "height" int))
 let vring_args =
   Wire.(pair (pair session_f (field "width" int)) (pair (field "height" int) (field "slots" int)))
@@ -107,7 +109,11 @@ module Protocol = struct
       request 18 "feed_at"
         "The media's bytes at an offset: kept if it is the one wanted (else dropped). Where \
          they are wanted next, and the room, as room says."
-        feed_at_args room_codec ]
+        feed_at_args room_codec;
+      request 19 "tags"
+        "The media's tags, once its headers are read, as its file says them (ID3v2, Vorbis \
+         comments, MP4's ilst, Matroska's Tags, WAV's INFO), in UTF-8: \"\" none."
+        session_f tags_codec ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -134,6 +140,7 @@ module Protocol = struct
     | Mse_attach (s, m) -> case 16; Wire.write w mse_args (s, m)
     | Room (s, l) -> case 17; Wire.write w room_args (s, l)
     | Feed_at (s, o, b) -> case 18; Wire.write w feed_at_args ((s, o), b)
+    | Tags s -> case 19; Wire.write w session_f s
 
   let read_request r =
     match Wire.read r Wire.int with
@@ -156,6 +163,7 @@ module Protocol = struct
     | 16 -> let s, m = Wire.read r mse_args in Request (Mse_attach (s, m))
     | 17 -> let s, l = Wire.read r room_args in Request (Room (s, l))
     | 18 -> let (s, o), b = Wire.read r feed_at_args in Request (Feed_at (s, o, b))
+    | 19 -> Request (Tags (Wire.read r session_f))
     | n -> raise (Wire.Error (Printf.sprintf "media: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -178,6 +186,7 @@ module Protocol = struct
     | Mse_attach _ -> Wire.unit
     | Room _ -> room_codec
     | Feed_at _ -> room_codec
+    | Tags _ -> tags_codec
 end
 
 module I = Ipc.Make (Protocol)
@@ -249,6 +258,12 @@ let info s =
   | (_, container, codec), (rate, channels, d) ->
     Some { container; codec; rate; channels;
            duration = if d < 0 then None else Some (float d /. 1000.) }
+
+type tags = { title : string; artist : string; album : string }
+
+let tags s =
+  let title, artist, album = call s.media (Tags s.id) in
+  { title; artist; album }
 
 let play s = call s.media (Play s.id)
 let pause s = call s.media (Pause s.id)

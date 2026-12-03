@@ -183,6 +183,11 @@ static int ogg_open(struct media * m)
         g->headers = 1;
         continue;
       }
+      /* (the comment header: its tags) */
+      if (g->kind == CODEC_VORBIS && op.bytes > 7 && !memcmp(op.packet, "\x03vorbis", 7))
+        media_tag_comments(m, op.packet + 7, (size_t)op.bytes - 7);
+      else if (g->kind == CODEC_OPUS && op.bytes > 8 && !memcmp(op.packet, "OpusTags", 8))
+        media_tag_comments(m, op.packet + 8, (size_t)op.bytes - 8);
       if (g->kind == CODEC_VORBIS) {
         if (codec_vorbis_header(m, &g->c, op.packet, (size_t)op.bytes, g->headers == 2) != MEDIA_OK) return MEDIA_ERROR;
         if (++g->headers == 3) goto ready;
