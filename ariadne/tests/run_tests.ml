@@ -201,6 +201,20 @@ let sources () =
    check "layout: vertical-align: a length, middle, top, bottom, text-top"
      (y "r" + 10 = base - 5 && y "m" + 10 = base - 4 && y "t" = 0 && h "l" = 60 && y "o" = 0
       && base > 40 && y "tt" < base - 10));
+  (* a text field, border: none, border-box, height 42 with 16px padding:
+     its background over its border box, its text's room its padding box
+     (hn.algolia.com's search box, drawn 10px tall around its text) *)
+  (let doc = Html.parse {|<body style="margin:0"><input id=q style="border:none;height:42px;width:300px;padding:16px 10px;box-sizing:border-box;background-color:#fff;font-size:16px;line-height:1.15;display:inline-block">|} in
+   let st = Style.compute ~width:800 ~height:600 [] doc in
+   let page = Layout.layout ~width:800 ~height:600 st doc in
+   let items = Array.to_list page.items in
+   let bg = List.exists (function Layout.Fill { x = 0; y = 0; w = 300; h = 42; color = 0xffffff } -> true | _ -> false) items in
+   let ctl = List.exists (function Layout.Control { x = 10; y = 16; w = 280; h = 10; pt = 16; pb = 16; _ } -> true | _ -> false) items in
+   if not (bg && ctl) then List.iter (function
+       | Layout.Fill { x; y; w; h; color } -> Printf.printf "field fill %d,%d %dx%d %06x\n" x y w h color
+       | Layout.Control { x; y; w; h; pt; pb; _ } -> Printf.printf "field control %d,%d %dx%d pad %d %d\n" x y w h pt pb
+       | _ -> ()) items;
+   check "layout: a text field's background over its border box, its text's room its padding box" (bg && ctl));
   (* an image's max-height: 100% in an inline (a picture): of its containing
      block's height, the block container's (Google's doodle: 500x200 in a
      150px box, drawn over the search box) *)

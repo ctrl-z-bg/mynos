@@ -76,7 +76,8 @@ type item =
   | Bg of { x : int; y : int; w : int; h : int; layer : Style.layer; tint : int option;
             clip : (int * int * int * int) option; op : int }
   | Control of { x : int; y : int; w : int; h : int; node : Dom.node; font : Fonts.font; color : int;
-                 paint : bool }
+                 paint : bool;
+                 pt : int; pb : int }   (* its padding above and below its content box: its text's room *)
   | Gradient of { x : int; y : int; w : int; h : int; g : Style.gradient; clip : (int * int * int * int) option; op : int }
   | Frame of { x : int; y : int; w : int; h : int; node : Dom.node; clip : (int * int * int * int) option }
       (** an iframe's content box: the window draws the document it holds
@@ -2624,7 +2625,7 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
    | Some _ when (Dom.is_html n "video" || Dom.is_html n "audio") && Dom.attr n "controls" <> None
                  && st.visible && not st.transparent && content_w > 0 && content_h > 0 ->
      emit o (Control { x = cx; y = cy; w = content_w; h = content_h; node = n; font = Metrics.font st; color = st.color;
-                       paint = true })
+                       paint = true; pt = p 0; pb = p 2 })
    | _ -> ());
   (* a form control laid out as a block: its box for the painter and the
      clicks (a button element's content is laid out as any) *)
@@ -2633,7 +2634,7 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
     let bx0, by0, bw0, bh0 = if button then (bx, y, bw, h) else (cx, cy, content_w, content_h) in
     if bw0 > 0 && bh0 > 0 then
       emit o (Control { x = bx0; y = by0; w = bw0; h = bh0; node = n; font = Metrics.font st; color = st.color;
-                        paint = not button });
+                        paint = not button; pt = (if button then 0 else p 0); pb = (if button then 0 else p 2) });
     (* its own frame, as a control in a line has (the native look), unless
        it has borders of its own *)
     let bordered = border st 0 +. border st 1 +. border st 2 +. border st 3 > 0. || st.border_declared in
@@ -2991,19 +2992,25 @@ and inline_layout o ~bfc (container : Style.t) atoms ~x ~y ~w ~depth =
              (* its border box (its background: a control's, below), its
                 border, then its content in its content box *)
              let ox = !cx + rdx and oy = top_of a ~bh ~up0:(box_above a) + rdy in
+             (* (a control's background, an iframe's own (under its
+                document's): its border box's, under its border, as CSS
+                paints a background; it was its content box's, a field
+                with padding drawn as a strip around its text:
+                hn.algolia.com's search box) *)
+             (match ctl with
+              | Some c when visible_color st.background && bw > 2 && bh > 2 && Forms.kind c <> Forms.Radio ->
+                emit o (Fill { x = ox; y = oy; w = bw; h = bh; color = bg_color st.background })
+              | None when nested <> None && visible_color st.background && bw > 0 && bh > 0 ->
+                emit o (Fill { x = ox; y = oy; w = bw; h = bh; color = bg_color st.background })
+              | _ -> ());
              if nested = None then paint_border o st ~bx:ox ~y:oy ~bw ~h:bh ~radii:(radii_of st ~w:bw ~h:bh);
              let cx = ref (ox + ins.(3)) in
              let by = oy + ins.(0) in
              let bw = max 0 (bw - ins.(1) - ins.(3)) and bh = max 0 (bh - ins.(0) - ins.(2)) in
-             (match ctl with
-              | Some _ when visible_color st.background && bw > 2 && bh > 2 && Forms.kind (Option.get ctl) <> Forms.Radio ->
-                emit o (Fill { x = !cx; y = by; w = bw; h = bh; color = bg_color st.background })
-              | None when nested <> None && visible_color st.background && bw > 0 && bh > 0 ->
-                (* an iframe's own background, under its document's *)
-                emit o (Fill { x = !cx; y = by; w = bw; h = bh; color = bg_color st.background })
-              | _ -> ());
              let control () = match ctl with
-               | Some node -> emit o (Control { x = !cx; y = by; w = bw; h = bh; node; font = f; color = st.color; paint = true })
+               | Some node ->
+                 let pad i = max 0 (ins.(i) - int_of_float (border st i)) in
+                 emit o (Control { x = !cx; y = by; w = bw; h = bh; node; font = f; color = st.color; paint = true; pt = pad 0; pb = pad 2 })
                | None -> () in
              (* (a video's controls over its picture, after it) *)
              let over = match ctl with Some c -> Dom.is_html c "video" | None -> false in

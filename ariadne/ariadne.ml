@@ -3094,7 +3094,7 @@ let window first =
                        (fun () -> Picture.draw ~opacity:op g (ox + x) yy img)
                  | None -> Picture.draw ~opacity:op g (ox + x) yy img)
               | None -> ())
-          | Control { x; y; w; h; node; font; color; paint } ->
+          | Control { x; y; w; h; node; font; color; paint; pt; pb } ->
             let sx = ox + x and sy = oy + y in
             if paint && sy + h > vy0 && sy < vy1 && w > 2 && h > 2 && Dom.is_html node "audio" then begin
               incr drawn;
@@ -3104,7 +3104,7 @@ let window first =
               incr drawn;
               draw_video_controls g sx sy w h font node
             end else
-            if paint && sy + h > vy0 && sy < vy1 && w > 2 && h > 2 then begin
+            if paint && sy + h + pb > vy0 && sy - pt < vy1 && w > 2 && h + pt + pb > 2 then begin
               incr drawn;
               let sh = Forms.shown node in
               (match Forms.kind node, sh.mark with
@@ -3124,7 +3124,11 @@ let window first =
                | _ -> ());
               let caret = match st.focus with Some (n, c) when n == node -> Some c | _ -> None in
               if sh.text <> "" || caret <> None then
-                Gfx.with_clip (sx + 1) (sy + 1) (w - (if Forms.kind node = Forms.Select then 16 else 2)) (h - 2) (fun () ->
+                (* (its text centred in its content box, seen in its
+                   padding box: a field shorter than its font, its padding
+                   around, shows it whole) *)
+                let cy0 = if pt > 0 then sy - pt else sy + 1 and cy1 = if pb > 0 then sy + h + pb else sy + h - 1 in
+                Gfx.with_clip (sx + 1) cy0 (w - (if Forms.kind node = Forms.Select then 16 else 2)) (cy1 - cy0) (fun () ->
                     let colour = if sh.placeholder then 0x757575 else color in
                     match Forms.kind node with
                     | Forms.Area ->
