@@ -86,6 +86,7 @@ type t = {
   mutable frame_window : Dom.node -> string list;
   mutable sheet_text : Dom.node -> string option;      (* a <link>'s sheet as fetched *)
   mutable import_text : string -> string option;      (* an @import's sheet as fetched, by its URL *)
+  mutable url_now : string option;                    (* the document's URL changed in place (pushState, a fragment): the window's to show *)
   mutable event_stream : string -> string -> string -> head:(int -> string -> bool) -> write:(string -> unit) -> unit;
       (* an EventSource's request: URL, credentials mode, last event ID;
          [head status content-type] (-1: refused by CORS; false: not
@@ -148,7 +149,7 @@ let create ?(cookies = ((fun () -> ""), ignore)) ?(fetch = fun _ -> failwith "Ne
             ever_active = false; storage = (fun _ -> []); submit_request = None;
             websocket = (fun _ _ -> failwith "NetworkError: no WebSockets here");
             media = (fun op _ -> match op with "mediaCanPlay" -> [ "" ] | "mediaAutoplay" -> [ "0" ] | _ -> [ ""; "no media here" ]); media_end = ignore;
-            frame_realm = (fun _ -> []); frame_window = (fun _ -> []); sheet_text = (fun _ -> None); import_text = (fun _ -> None);
+            frame_realm = (fun _ -> []); frame_window = (fun _ -> []); sheet_text = (fun _ -> None); import_text = (fun _ -> None); url_now = None;
             event_stream = (fun _ _ _ ~head:_ ~write:_ -> failwith "no event streams"); event_sources = Hashtbl.create 1; focus_request = None; ignore_writes = 0; dirt = Hashtbl.create 16; check = Hashtbl.create 16; attr_changes = Hashtbl.create 16; dirt_all = false; set_realm_cx = (fun _ _ -> ()); prelude = (fun () -> []) } in
   Hashtbl.replace t.nodes doc.Dom.id doc;
   Mutex.protect owners_lock (fun () -> Hashtbl.replace owners doc.Dom.id t);
@@ -1045,6 +1046,9 @@ let call_ t op (args : string list) : string list =
   (* the User-Agent (navigator.userAgent: the requests' own) and the
      processor (navigator.platform, oscpu) *)
   | "userAgent", [] -> let u, m = !user_agent in [ u; m ]
+  | "urlChanged", [ u ] -> t.url_now <- Some u; []
+  (* window.stop(): a navigation asked for and not begun, dropped *)
+  | "stopNavigation", [] -> t.navigation <- None; t.submit_request <- None; []
   (* (ARIADNE_PRESCRIPT: a file's script run in each page before its own,
      as a developer's: what to watch from the start) *)
   | "prescript", [] ->

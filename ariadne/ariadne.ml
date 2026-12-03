@@ -3792,15 +3792,26 @@ let window first =
          match anchor px py, anchor ui.Gui.mx ui.Gui.my with
          | Some a, Some a2 when a == a2 ->
            let h = Option.value (Dom.attr a "href") ~default:"" in
-           let named = match Dom.attr a "target" with Some t -> String.trim t | None -> "" in
+           let named = match Dom.attr a "target" with
+             | Some t -> String.trim t
+             | None -> (match Dom.find (fun n -> Dom.is_html n "base" && Dom.attr n "target" <> None) st.shown.doc with
+                 | Some b -> String.trim (Option.value (Dom.attr b "target") ~default:"") | None -> "") in
            let target = Url.resolve st.shown.base h in
            let here, _ = Url.strip_fragment st.shown.response.url in
-           (match Url.strip_fragment target with
-            | t, Some f when t = here ->
+           (* (this page's own browsing context, its scripts there: the
+              HTML Standard's navigate algorithm theirs, its navigate
+              event first: the Navigation API's, an SPA's router) *)
+           let own_context = (named = "" || String.lowercase_ascii named = "_self") && Dom.attr a "download" = None
+                             && (match Url.scheme_of target with Some ("javascript" | "mailto" | "tel") -> false | _ -> true) in
+           (match Url.strip_fragment target, st.shown.session with
+            | _, Some s when own_context ->
+              ignore (Scripts.eval s ~name:"follow" (Printf.sprintf "__followHyperlink(%s, %S)" (Scripts.js_string target) (Dom_api.handle s.dom a)));
+              Scripts.refresh_pending s
+            | (t, Some f), _ when t = here ->
               st.address <- target;
               (match List.assoc_opt f page.anchors with
                | Some y -> Gui.scroll_to ui 2 y | None -> ())
-            | _ ->
+            | _, _ ->
               (* a download attribute: the hyperlink downloaded (same
                  origin, data: and blob: URLs; another origin's followed) *)
               let origin u = match Url.scheme_of u with
@@ -3846,6 +3857,10 @@ let window first =
               (match s.Scripts.dom.downloads_asked with
                | [] -> ()
                | l -> s.dom.downloads_asked <- []; List.iter (fun (u, name, data) -> download_link u name data) l);
+              (* (its URL changed in place: pushState, a fragment) *)
+              (match s.Scripts.dom.url_now with
+               | Some u -> s.dom.url_now <- None; t.address <- u
+               | None -> ());
               (match s.Scripts.dom.navigation with
                | Some (url, replace) ->
                  s.dom.navigation <- None;

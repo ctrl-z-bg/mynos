@@ -2104,7 +2104,15 @@ let source = {js|
     } else if (scheme === "data") { if (method === "get") mutateAction(); }
     else if (scheme === "javascript") { g.setTimeout(() => { g.location.href = url; }, 0); return; }
     else if (scheme !== "file" && scheme !== "about") return;
-    D("submitNav", form.__h, submitter === form ? "" : submitter.__h, method, url, ctype, body);
+    const send = () => D("submitNav", form.__h, submitter === form ? "" : submitter.__h, method, url, ctype, body);
+    // (this document's own browsing context: navigate fired at its
+    // navigation first, a POST's entries its formData; another's: sent)
+    const target = (own("target") || (doc.querySelector("base[target]") || { getAttribute: () => "" }).getAttribute("target") || "").trim().toLowerCase();
+    if ((target === "" || target === "_self") && typeof g.__navigateForm === "function" && doc === g.document) {
+      let fd = null;
+      if (method === "post") { fd = new FormData(); fd.__list = list; }
+      g.__navigateForm(new URL(url), fd, !fromSubmitMethod, submitter === form ? null : submitter, send);
+    } else send();
   }
   // the window's: a submit button the user activated; Enter in a field
   g.__submitFrom = function (h) {
@@ -2197,6 +2205,7 @@ let source = {js|
       // and data: URLs; another origin's: followed)
       if (el.hasAttribute("download") && downloadHyperlink(href, el.getAttribute("download"))) return;
       if (target === "_blank" || (target && target !== "_self" && target !== "_parent" && target !== "_top")) g.open(href, target);
+      else if ((target === "" || target === "_self") && typeof g.__navigateLink === "function" && el.ownerDocument === g.document) g.__navigateLink(href, el, ev.isTrusted);
       else g.location.href = href;
     } else if (ln === "summary") { const d = el.parentNode; d.open = !d.open; }
   }
@@ -13562,7 +13571,12 @@ let source = {js|
     const el = d.__focused && d.__focused.isConnected ? d.__focused : d.body;
     if (el) try { D("setFocus", d.__h, el.__h); } catch (e) {}
   };
-  Object.assign(g, { stop() {}, blur() {}, close() {}, moveTo() {}, moveBy() {}, resizeTo() {}, resizeBy() {},
+  Object.assign(g, { stop() {
+      // (stop document loading: the navigation this page asked for, not
+      // begun yet, dropped; the Navigation API's ongoing one aborted)
+      D("stopNavigation");
+      if (typeof g.__abortNavigation === "function") g.__abortNavigation();
+    }, blur() {}, close() {}, moveTo() {}, moveBy() {}, resizeTo() {}, resizeBy() {},
                      print() {}, captureEvents() {}, releaseEvents() {} });
 
   class ResizeObserver { constructor() {} observe() {} unobserve() {} disconnect() {} }
@@ -13911,12 +13925,292 @@ let source = {js|
         g.frameElement = null;
       }
     }
-    // Location (the HTML Standard): its URL, and navigating: Ariadne goes
-    // there after this run (navigation is asynchronous); a change of the
-    // fragment alone stays in the page (a scroll, hashchange)
+    // ---- navigating (the HTML Standard's 7.4): the document's session
+    // history entries, shared by History and the Navigation API (7.2.6):
+    // each its URL, its classic history state, its navigation API state,
+    // its key and id. A navigation fires navigate at window.navigation
+    // first (cancelable, interceptable: a same-origin one made
+    // same-document by its handlers); a change of the fragment alone, a
+    // pushState or replaceState, a traversal among these entries stay in
+    // the page; another URL Ariadne loads (after this run) ----
     let here = new URL(url);
-    const navigate = (to, replace) => {
-      const u = new URL(String(to), (g.document && g.document.baseURI) || here.href);
+    const uuid = () => g.crypto && g.crypto.randomUUID ? g.crypto.randomUUID()
+      : Math.random().toString(16).slice(2) + Date.now().toString(16);
+    const newEntry = (u, state, navState, key) => ({ url: u.href, state, navState, key: key || uuid(), id: uuid(), obj: null, gone: false });
+    const entries = [newEntry(here, null, undefined)];
+    let at = 0;
+    const sameOrigin = u => u.origin === here.origin || (here.origin === "null" && u.href.split("#")[0] === here.href.split("#")[0]);
+    // (StructuredSerializeForStorage: a copy kept; the caller's errors its own)
+    const serialize = v => v === undefined ? undefined : g.structuredClone(v);
+    const deferred = () => { let res, rej; const p = new Promise((a, b) => { res = a; rej = b; }); p.catch(() => {}); return { p, res, rej }; };
+
+    class NavigationHistoryEntry extends EventTarget {
+      constructor() { super(); if (!internal) throw new TypeError("Illegal constructor"); }
+      get url() { return this.__e.url; }
+      get key() { return this.__e.gone ? "" : this.__e.key; }
+      get id() { return this.__e.gone ? "" : this.__e.id; }
+      get index() { return entries.indexOf(this.__e); }
+      get sameDocument() { return entries.includes(this.__e); }
+      getState() { const s = this.__e.navState; return s === undefined ? undefined : g.structuredClone(s); }
+    }
+    const entryObj = e => {
+      if (e.obj) return e.obj;
+      internal = true;
+      try { e.obj = new NavigationHistoryEntry(); } finally { internal = false; }
+      Object.defineProperty(e.obj, "__e", { value: e });
+      return e.obj;
+    };
+    // entries gone (forward ones a push cut off, one replaced): disposed
+    const dispose = list => {
+      for (const e of list) {
+        e.gone = true;
+        if (e.obj) { const ev = new Event("dispose"); ev.__byUser = true; e.obj.dispatchEvent(ev); }
+      }
+    };
+    class NavigationDestination {
+      constructor() { if (!internal) throw new TypeError("Illegal constructor"); }
+      get url() { return this.__d.url; }
+      get key() { return this.__d.key; }
+      get id() { return this.__d.id; }
+      get index() { return this.__d.index; }
+      get sameDocument() { return this.__d.sameDocument; }
+      getState() { const s = this.__d.navState; return s === undefined ? undefined : g.structuredClone(s); }
+    }
+    const destinationOf = d => {
+      internal = true;
+      let o; try { o = new NavigationDestination(); } finally { internal = false; }
+      Object.defineProperty(o, "__d", { value: d });
+      return o;
+    };
+    class NavigateEvent extends Event {
+      constructor(type, init) {
+        super(type, init);
+        if (!init || init.navigationType === undefined || init.destination === undefined)
+          throw new TypeError("NavigateEvent: navigationType and destination are needed");
+        if (!["push", "replace", "reload", "traverse"].includes(init.navigationType))
+          throw new TypeError("NavigateEvent: no such navigationType");
+        if (!(init.destination instanceof NavigationDestination)) throw new TypeError("NavigateEvent: destination is not a NavigationDestination");
+        Object.defineProperty(this, "__n", { value: {
+          navigationType: init.navigationType, destination: init.destination, canIntercept: !!init.canIntercept,
+          userInitiated: !!init.userInitiated, hashChange: !!init.hashChange,
+          signal: init.signal || new g.AbortController().signal, formData: init.formData ?? null,
+          downloadRequest: init.downloadRequest ?? null, info: init.info, hasUAVisualTransition: !!init.hasUAVisualTransition,
+          sourceElement: init.sourceElement ?? null, handlers: [], precommit: [], intercepted: false, focusReset: null,
+          scrollMode: null, scrolled: false, committed: false } });
+      }
+      get navigationType() { return this.__n.navigationType; }
+      get destination() { return this.__n.destination; }
+      get canIntercept() { return this.__n.canIntercept; }
+      get userInitiated() { return this.__n.userInitiated; }
+      get hashChange() { return this.__n.hashChange; }
+      get signal() { return this.__n.signal; }
+      get formData() { return this.__n.formData; }
+      get downloadRequest() { return this.__n.downloadRequest; }
+      get info() { return this.__n.info; }
+      get hasUAVisualTransition() { return this.__n.hasUAVisualTransition; }
+      get sourceElement() { return this.__n.sourceElement; }
+      intercept(options = {}) {
+        const n = this.__n;
+        if (!this.isTrusted) throw new g.DOMException("intercept: not the browser's navigate event", "SecurityError");
+        if (!n.canIntercept) throw new g.DOMException("intercept: this navigation cannot be intercepted", "SecurityError");
+        if (!this.__dispatching) throw new g.DOMException("intercept: not while the event is dispatched", "InvalidStateError");
+        if (this.defaultPrevented) throw new g.DOMException("intercept: the navigation was canceled", "InvalidStateError");
+        n.intercepted = true;
+        if (options.handler !== undefined) {
+          if (typeof options.handler !== "function") throw new TypeError("intercept: handler is not a function");
+          n.handlers.push(options.handler);
+        }
+        if (options.precommitHandler !== undefined) {
+          if (typeof options.precommitHandler !== "function") throw new TypeError("intercept: precommitHandler is not a function");
+          if (!this.cancelable) throw new g.DOMException("intercept: a precommitHandler on a navigation that cannot be canceled", "InvalidStateError");
+          n.precommit.push(options.precommitHandler);
+        }
+        if (options.focusReset !== undefined) n.focusReset = String(options.focusReset);
+        if (options.scroll !== undefined) n.scrollMode = String(options.scroll);
+      }
+      scroll() {
+        const n = this.__n;
+        if (!n.intercepted || !n.committed) throw new g.DOMException("scroll: not an intercepted, committed navigation", "InvalidStateError");
+        if (n.scrolled) throw new g.DOMException("scroll: already scrolled", "InvalidStateError");
+        scrollFor(n);
+      }
+    }
+    // (after an intercepted navigation: to the destination's fragment, or
+    // the top for push and replace, as a load would; a traversal or a
+    // reload: where it was, so nothing)
+    const scrollFor = n => {
+      n.scrolled = true;
+      if (n.navigationType === "traverse" || n.navigationType === "reload") return;
+      scrollToFragment(new URL(n.destination.url));
+    };
+    const scrollToFragment = u => {
+      if (!g.document) return;
+      const id = u.hash ? decodeURIComponent(u.hash.slice(1)) : "";
+      const el = id && (g.document.getElementById(id) || g.document.querySelector("a[name=\"" + id.replace(/"/g, "") + "\"]"));
+      if (el) el.scrollIntoView(); else if (id === "" || id.toLowerCase() === "top") g.scrollTo(0, 0);
+    };
+    const NavigationCurrentEntryChangeEvent = (() => {
+      class NavigationCurrentEntryChangeEvent extends Event {
+        constructor(type, init) {
+          super(type, init);
+          if (!init || init.from === undefined) throw new TypeError("NavigationCurrentEntryChangeEvent: from is needed");
+          this.__navigationType = init.navigationType ?? null; this.__from = init.from;
+        }
+        get navigationType() { return this.__navigationType; }
+        get from() { return this.__from; }
+      }
+      return NavigationCurrentEntryChangeEvent;
+    })();
+    class NavigationTransition {
+      constructor() { if (!internal) throw new TypeError("Illegal constructor"); }
+      get navigationType() { return this.__t.type; }
+      get from() { return this.__t.from; }
+      get finished() { return this.__t.finished.p; }
+      get committed() { return this.__t.committed.p; }
+    }
+    class NavigationActivation {
+      constructor() { if (!internal) throw new TypeError("Illegal constructor"); }
+      get from() { return null; }
+      get entry() { return entryObj(entries[at]); }
+      get navigationType() {
+        const t = navMarks.type || "navigate";
+        return t === "reload" ? "reload" : t === "back_forward" ? "traverse" : "push";
+      }
+    }
+    // the ongoing navigation: its navigate event, its promises (an API
+    // method's), aborted by the next
+    let ongoing = null, transition = null;
+    const fireAt = (target, ev) => { ev.__byUser = true; return target.dispatchEvent(ev); };
+    const abortOngoing = (reason) => {
+      const o = ongoing;
+      if (!o) return;
+      ongoing = null;
+      if (!o.controller.signal.aborted) o.controller.abort(reason);
+      // (aborted while its navigate event is dispatched: the event canceled)
+      if (o.dispatching && o.ev && o.ev.cancelable) o.ev.defaultPrevented = true;
+      if (transition === o.transition) transition = null;
+      const err = reason instanceof Error || (reason && reason.name) ? reason : new g.DOMException("the navigation was aborted", "AbortError");
+      fireAt(navigation, new ErrorEvent("navigateerror", { error: err, message: String(err && err.message || err) }));
+      if (o.tracker) { o.tracker.committed.rej(err); o.tracker.finished.rej(err); }
+      if (o.transition) o.transition.__t.finished.rej(err);
+    };
+    // a navigation's promises, for navigate() and the others
+    const newTracker = () => ({ committed: deferred(), finished: deferred() });
+    const resultOf = tr => ({ committed: tr.committed.p, finished: tr.finished.p });
+    const doneResult = e => { const tr = newTracker(); tr.committed.res(e); tr.finished.res(e); return resultOf(tr); };
+    // fire navigate (7.2.6.11): "abort" (canceled), "intercept" (made
+    // same-document: commit() run, its handlers then), "continue" (the
+    // caller goes on: same-document, it commits and calls finish)
+    function fireNavigate(o) {
+      abortOngoing(new g.DOMException("a new navigation began", "AbortError"));
+      const u = o.url, sameDoc = !!o.sameDocument;
+      const rewritable = sameOrigin(u) && !(u.protocol !== here.protocol);
+      const canIntercept = rewritable && (o.type !== "traverse" || sameDoc);
+      const cancelable = o.type !== "traverse" || sameDoc;
+      const hashChange = sameDoc && o.type !== "traverse" && u.href.split("#")[0] === here.href.split("#")[0] && u.hash !== here.hash && u.href.includes("#");
+      const controller = new g.AbortController();
+      const destination = destinationOf(o.destination || { url: u.href, key: "", id: "", index: -1, sameDocument: sameDoc, navState: o.navState });
+      const ev = new NavigateEvent("navigate", { cancelable, canIntercept, navigationType: o.type, destination,
+        userInitiated: !!o.userInitiated, hashChange, signal: controller.signal, formData: o.formData || null,
+        info: o.info, sourceElement: o.sourceElement || null });
+      const n = ev.__n;
+      const tracker = o.tracker || null;
+      // (the ongoing navigation from its event's dispatch on: a stop() or a
+      // new navigation in a handler aborts it)
+      const me = { controller, tracker, transition: null, ev, dispatching: true };
+      ongoing = me;
+      const go = fireAt(navigation, ev);
+      me.dispatching = false;
+      if (ongoing !== me) return "abort";
+      ongoing = null;
+      if (!go) {
+        controller.abort(new g.DOMException("the navigation was canceled", "AbortError"));
+        const err = new g.DOMException("the navigation was canceled", "AbortError");
+        fireAt(navigation, new ErrorEvent("navigateerror", { error: err, message: err.message }));
+        if (tracker) { tracker.committed.rej(err); tracker.finished.rej(err); }
+        return "abort";
+      }
+      const from = entryObj(entries[at]);
+      const t = { type: o.type, from, finished: deferred(), committed: deferred() };
+      internal = true;
+      let tr; try { tr = new NavigationTransition(); } finally { internal = false; }
+      Object.defineProperty(tr, "__t", { value: t });
+      me.transition = tr;
+      if (n.intercepted) {
+        ongoing = me; transition = tr;
+        const commit = () => {
+          if (ongoing !== me) return;
+          o.commit();
+          n.committed = true;
+          t.committed.res(entryObj(entries[at]));
+          if (tracker) tracker.committed.res(entryObj(entries[at]));
+        };
+        const run = () => {
+          if (ongoing !== me) return;
+          const ps = n.handlers.map(h => { try { return Promise.resolve(h.call(ev)); } catch (e) { return Promise.reject(e); } });
+          Promise.all(ps).then(() => {
+            if (ongoing !== me) return;
+            ongoing = null;
+            if (!n.scrolled && n.scrollMode !== "manual") scrollFor(n);
+            fireAt(navigation, new Event("navigatesuccess"));
+            t.finished.res(); if (transition === tr) transition = null;
+            if (tracker) tracker.finished.res(entryObj(entries[at]));
+          }, err => {
+            if (ongoing !== me) return;
+            ongoing = null;
+            fireAt(navigation, new ErrorEvent("navigateerror", { error: err, message: String(err && err.message || err) }));
+            t.finished.rej(err); if (transition === tr) transition = null;
+            if (tracker) tracker.finished.rej(err);
+          });
+        };
+        if (n.precommit.length) {
+          const ps = n.precommit.map(h => { try { return Promise.resolve(h.call(ev, { redirect() {} })); } catch (e) { return Promise.reject(e); } });
+          Promise.all(ps).then(() => { commit(); run(); }, err => abortOngoing(err));
+        } else { commit(); run(); }
+        return "intercept";
+      }
+      // (not intercepted: same-document, the caller commits now; the
+      // navigation then succeeds at once; another document's: ongoing
+      // until this one goes, a stop() or a new navigation aborting it)
+      if (!sameDoc) { me.transition = null; ongoing = me; }
+      if (sameDoc) {
+        o.commit();
+        t.committed.res(entryObj(entries[at]));
+        if (tracker) tracker.committed.res(entryObj(entries[at]));
+        fireAt(navigation, new Event("navigatesuccess"));
+        t.finished.res();
+        if (tracker) tracker.finished.res(entryObj(entries[at]));
+      }
+      return "continue";
+    }
+    // the current entry changed (a push, a replace, a traversal): the
+    // event, from the entry before
+    const entryChanged = (type, from) =>
+      fireAt(navigation, new NavigationCurrentEntryChangeEvent("currententrychange", { navigationType: type, from }));
+    // the URL and history update steps (pushState, replaceState, a
+    // fragment, an intercepted navigation): a new entry pushed, or this
+    // one replaced (its key kept, a new id)
+    const updateEntry = (u, { push, state, navState, type, keepState }) => {
+      const cur = entries[at], from = entryObj(cur);
+      const ns = navState !== undefined ? navState : cur.navState;
+      if (push) {
+        dispose(entries.splice(at + 1));
+        entries.push(newEntry(u, keepState ? cur.state : state, ns));
+        at = entries.length - 1;
+      } else {
+        const e = newEntry(u, keepState ? cur.state : state, ns, cur.key);
+        entries[at] = e;
+        dispose([cur]);
+      }
+      here = u;
+      D("urlChanged", here.href);
+      entryChanged(type, from);
+    };
+    // navigate to [u] (7.4.2): [how] push or replace; [userInitiated],
+    // [sourceElement], [info], [navState], [formData]; the cross-document
+    // way: [load] (else location's: Ariadne loads it, replace or not)
+    function navigateTo(u, o = {}) {
+      const tracker = o.tracker || newTracker();
       // a javascript: URL (the HTML Standard's): its script, percent-decoded,
       // run in this page as a task; a string it gives, the page's new
       // document; no navigation otherwise
@@ -13929,26 +14223,48 @@ let source = {js|
           try { r = (0, g.eval)(src); } catch (e) { g.reportError(e); return; }
           if (typeof r === "string" && g.document) { g.document.open(); g.document.write(r); g.document.close(); }
         }, 0);
-        return;
+        return resultOf(tracker);
       }
-      const same = u.href.split("#")[0] === here.href.split("#")[0];
-      if (same && u.href.includes("#")) {
+      // (auto: replace for this same URL, a GET's; push otherwise)
+      const push = o.how === "push" || (o.how === "auto" && (u.href !== here.href || !!o.formData));
+      // a fragment of this document's URL: same-document (7.4.2.3.3)
+      const fragment = !o.formData && u.href.split("#")[0] === here.href.split("#")[0] && u.href.includes("#") && o.how !== "reload";
+      if (fragment) {
         const old = here.href;
-        here = u;
-        const id = decodeURIComponent(u.hash.slice(1));
-        const el = id && (g.document.getElementById(id) || g.document.querySelector("a[name=\"" + id.replace(/"/g, "") + "\"]"));
-        if (el) el.scrollIntoView(); else if (id === "" || id === "top") g.scrollTo(0, 0);
-        const e = new Event("hashchange"); e.oldURL = old; e.newURL = u.href;
-        g.setTimeout(() => g.dispatchEvent(e), 0);
-        return;
+        const r = fireNavigate({ type: push ? "push" : "replace", url: u, sameDocument: true, userInitiated: o.userInitiated,
+          sourceElement: o.sourceElement, info: o.info, navState: o.navState, tracker,
+          commit: () => updateEntry(u, { push, state: null, navState: o.navState, type: push ? "push" : "replace" }) });
+        if (r === "abort") return resultOf(tracker);
+        scrollToFragment(u);
+        // (hashchange a task after, when the fragment changed)
+        if (old.split("#")[1] !== u.href.split("#")[1] || !old.includes("#") !== !u.href.includes("#")) {
+          const e = new HashChangeEvent("hashchange", { oldURL: old, newURL: u.href });
+          g.setTimeout(() => fireAt(g, e), 0);
+        }
+        return resultOf(tracker);
       }
-      D("navigate", u.href, replace ? "1" : "0");
-    };
+      const type = o.how === "reload" ? "reload" : push ? "push" : "replace";
+      const r = fireNavigate({ type, url: u, sameDocument: false, userInitiated: o.userInitiated, sourceElement: o.sourceElement,
+        info: o.info, navState: o.navState !== undefined ? o.navState : (type === "reload" ? entries[at].navState : undefined),
+        formData: o.formData, tracker,
+        // (intercepted: the URL and history update steps instead, a reload
+        // replacing this entry with itself)
+        commit: () => updateEntry(u, { push: type === "push", state: null, navState: o.navState, type,
+          keepState: type === "reload" }) });
+      if (r === "continue") {
+        if (o.load) o.load();
+        else D("navigate", u.href, type === "push" ? "0" : "1");
+      }
+      return resultOf(tracker);
+    }
+    const resolveUrl = to => new URL(String(to), (g.document && g.document.baseURI) || here.href);
+    // (location's: its navigations, not the user's)
+    const navigate = (to, replace) => navigateTo(resolveUrl(to), { how: replace ? "replace" : "auto" });
     class Location {
       get href() { return here.href; } set href(v) { navigate(v, false); }
       assign(v) { navigate(v, false); }
       replace(v) { navigate(v, true); }
-      reload() { D("navigate", here.href, "1"); }
+      reload() { navigateTo(here, { how: "reload" }); }
       toString() { return here.href; }
       get origin() { return here.origin; }
       get ancestorOrigins() { return []; }
@@ -13961,19 +14277,32 @@ let source = {js|
     Object.defineProperty(g, "location", { configurable: true, enumerable: true,
       get() { return loc; }, set(v) { navigate(v, false); } });
     g.Location = Location;
-    // History (the HTML Standard's session history, this document's
-    // entries): pushState and replaceState change the URL and the state
-    // without loading; back, forward, go move among them (popstate)
-    const entries = [{ url: here.href, state: null }];
-    let at = 0;
-    const sameOrigin = u => u.origin === here.origin || (here.origin === "null" && u.href.split("#")[0] === here.href.split("#")[0]);
+    // History (7.2.5): pushState and replaceState change the URL and the
+    // state without loading (a navigate event first, which may cancel
+    // them); back, forward, go traverse among the entries (popstate)
     const setEntry = (url, state, push) => {
-      const u = url === undefined || url === null ? here : new URL(String(url), here.href);
+      const u = url === undefined || url === null ? here : new URL(String(url), (g.document && g.document.baseURI) || here.href);
       if (!sameOrigin(u)) throw new g.DOMException("history: another origin's URL", "SecurityError");
       const clone = state === undefined ? null : g.structuredClone(state);
-      if (push) { entries.splice(at + 1); entries.push({ url: u.href, state: clone }); at = entries.length - 1; }
-      else entries[at] = { url: u.href, state: clone };
-      here = u;
+      fireNavigate({ type: push ? "push" : "replace", url: u, sameDocument: true,
+        commit: () => updateEntry(u, { push, state: clone, type: push ? "push" : "replace" }) });
+    };
+    // a traversal to entries[to] (7.4.6): navigate (cancelable, these
+    // being same-document), then the entry current, popstate, hashchange
+    const traverseTo = (to, tracker) => {
+      const target = entries[to], cur = entries[at];
+      const dest = { url: target.url, key: target.key, id: target.id, index: to, sameDocument: true, navState: target.navState };
+      const r = fireNavigate({ type: "traverse", url: new URL(target.url), sameDocument: true, destination: dest, tracker,
+        info: tracker && tracker.info,
+        commit: () => {
+          const from = entryObj(cur), old = here.href;
+          at = to; here = new URL(target.url);
+          D("urlChanged", here.href);
+          entryChanged("traverse", from);
+          fireAt(g, new PopStateEvent("popstate", { state: target.state }));
+          if (old.split("#")[1] !== target.url.split("#")[1]) fireAt(g, new HashChangeEvent("hashchange", { oldURL: old, newURL: target.url }));
+        } });
+      return r;
     };
     class History {
       get length() { return entries.length; }
@@ -13986,16 +14315,103 @@ let source = {js|
         if (n === 0) { loc.reload(); return; }
         const to = at + n;
         if (to < 0 || to >= entries.length) return;
-        g.setTimeout(() => {
-          at = to; here = new URL(entries[at].url);
-          g.dispatchEvent(Object.assign(new Event("popstate"), { state: entries[at].state }));
-        }, 0);
+        g.setTimeout(() => traverseTo(to, null), 0);
       }
       back() { this.go(-1); }
       forward() { this.go(1); }
     }
     g.History = History;
     g.history = new History();
+    // window.navigation (the Navigation API, 7.2.6)
+    class Navigation extends EventTarget {
+      constructor() { super(); if (!internal) throw new TypeError("Illegal constructor"); }
+      entries() { return entries.map(entryObj); }
+      get currentEntry() { return entryObj(entries[at]); }
+      updateCurrentEntry(options) {
+        if (!options || !("state" in options)) throw new TypeError("updateCurrentEntry: a state is needed");
+        const s = serialize(options.state);
+        const cur = entries[at];
+        cur.navState = s;
+        entryChanged(null, entryObj(cur));
+      }
+      get transition() { return transition; }
+      get activation() {
+        if (!this.__activation) { internal = true; try { this.__activation = new NavigationActivation(); } finally { internal = false; } }
+        return this.__activation;
+      }
+      get canGoBack() { return at > 0; }
+      get canGoForward() { return at < entries.length - 1; }
+      navigate(url, options = {}) {
+        let u;
+        try { u = resolveUrl(url); } catch (e) { return resultOf((tr => (tr.committed.rej(e = new g.DOMException("navigate: not a URL", "SyntaxError")), tr.finished.rej(e), tr))(newTracker())); }
+        const how = options.history === undefined ? "auto" : String(options.history);
+        if (!["auto", "push", "replace"].includes(how)) throw new TypeError("navigate: history is auto, push or replace");
+        if (how === "push" && u.protocol === "javascript:")
+          return resultOf((tr => { const e = new g.DOMException("navigate: push to a javascript: URL", "NotSupportedError"); tr.committed.rej(e); tr.finished.rej(e); return tr; })(newTracker()));
+        let navState;
+        try { navState = serialize(options.state); }
+        catch (e) { const tr = newTracker(); tr.committed.rej(e); tr.finished.rej(e); return resultOf(tr); }
+        // (auto: push, but replace for this same URL)
+        const replace = how === "replace" || (how === "auto" && u.href === here.href);
+        return navigateTo(u, { how: replace ? "replace" : "push", info: options.info, navState });
+      }
+      reload(options = {}) {
+        let navState;
+        if ("state" in options) {
+          try { navState = serialize(options.state); }
+          catch (e) { const tr = newTracker(); tr.committed.rej(e); tr.finished.rej(e); return resultOf(tr); }
+        }
+        return navigateTo(here, { how: "reload", info: options.info, navState });
+      }
+      traverseTo(key, options = {}) {
+        key = String(key);
+        const to = entries.findIndex(e => e.key === key);
+        if (to < 0) return resultOf((tr => { const e = new g.DOMException("traverseTo: no entry with that key", "InvalidStateError"); tr.committed.rej(e); tr.finished.rej(e); return tr; })(newTracker()));
+        if (to === at) return doneResult(entryObj(entries[at]));
+        const tr = newTracker(); tr.info = options.info;
+        // (a task, as history.go's)
+        g.setTimeout(() => traverseTo(to, tr), 0);
+        return resultOf(tr);
+      }
+      back(options = {}) {
+        if (at === 0) return resultOf((tr => { const e = new g.DOMException("back: no entry before", "InvalidStateError"); tr.committed.rej(e); tr.finished.rej(e); return tr; })(newTracker()));
+        return this.traverseTo(entries[at - 1].key, options);
+      }
+      forward(options = {}) {
+        if (at >= entries.length - 1) return resultOf((tr => { const e = new g.DOMException("forward: no entry after", "InvalidStateError"); tr.committed.rej(e); tr.finished.rej(e); return tr; })(newTracker()));
+        return this.traverseTo(entries[at + 1].key, options);
+      }
+    }
+    for (const t of ["navigate", "navigatesuccess", "navigateerror", "currententrychange"])
+      Object.defineProperty(Navigation.prototype, "on" + t, { configurable: true, enumerable: true,
+        get() { return this["__on" + t] || null; },
+        set(f) { Object.defineProperty(this, "__on" + t, { value: typeof f === "function" || (typeof f === "object" && f !== null) ? f : null, writable: true, configurable: true }); } });
+    Object.defineProperty(NavigationHistoryEntry.prototype, "ondispose", { configurable: true, enumerable: true,
+      get() { return this.__ondispose || null; },
+      set(f) { Object.defineProperty(this, "__ondispose", { value: typeof f === "function" || (typeof f === "object" && f !== null) ? f : null, writable: true, configurable: true }); } });
+    internal = true;
+    let navigation; try { navigation = new Navigation(); } finally { internal = false; }
+    Object.defineProperty(g, "navigation", { configurable: true, enumerable: true, get() { return navigation; } });
+    Object.assign(g, { Navigation, NavigationHistoryEntry, NavigationDestination, NavigateEvent, NavigationTransition,
+      NavigationActivation, NavigationCurrentEntryChangeEvent });
+    // (the window's: a hyperlink the user followed in this page's own
+    // browsing context, a form it submitted: the navigate algorithm here)
+    g.__abortNavigation = () => abortOngoing(new g.DOMException("the navigation was stopped", "AbortError"));
+    g.__followHyperlink = function (href, sourceH) {
+      let u;
+      try { u = resolveUrl(href); } catch (e) { return; }
+      const src = sourceH ? one(D("node", sourceH)) : null;
+      navigateTo(u, { how: "auto", userInitiated: true, sourceElement: src });
+    };
+    // (a script's click on a link: its activation behavior, the same)
+    g.__navigateLink = (href, el, user) => {
+      let u;
+      try { u = resolveUrl(href); } catch (e) { return; }
+      navigateTo(u, { how: "auto", userInitiated: !!user, sourceElement: el });
+    };
+    g.__navigateForm = function (u, formData, userInitiated, sourceElement, load) {
+      return navigateTo(u, { how: "auto", formData, userInitiated, sourceElement, load });
+    };
     g.origin = here.origin;
     // (Secure Contexts: a potentially trustworthy origin: https, wss,
     // file, loopback hosts, about:'s (the creator's), or one the user
