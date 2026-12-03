@@ -41,7 +41,9 @@
 #define FATFS_SERVICE    "fatfs"
 #define FATFS_MOUNT      "disk"     /* /disk/PATH is PATH on fatfs */
 
-#define FS_NAMEMAX  64       /* a path, including the final 0 */
+#define FS_NAMEMAX  256      /* a path inside a service, including the final
+                                0: 255 characters, as Linux's names (63
+                                until 2026-12, the RAM disk's entries) */
 #define FS_IOMAX    16384    /* the largest Read or Write */
 
 /* the requests (case numbers), their arguments and replies (shapes in the

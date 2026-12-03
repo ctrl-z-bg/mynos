@@ -26,7 +26,7 @@ let next_fd = ref 3
 
 (* a name in the flat directory *)
 let valid_name n =
-  n <> "" && String.length n < 64 && not (String.contains n '/')
+  n <> "" && String.length n < 256 && not (String.contains n '/')
 
 (* the open file fd of the caller *)
 let owned me fd =

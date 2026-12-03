@@ -99,7 +99,7 @@ starts at the current directory, which the prompt shows.
 starts in the directory `sh` is in, and gets it in its environment
 (`PWD`).
 
-Inside `/tmp` or `/disk`, a path may be at most 63 characters long,
+Inside `/tmp` or `/disk`, a path may be at most 255 characters long,
 counted from the place's own root: `/disk/notes/todo.txt` counts
 `notes/todo.txt`. A longer one is refused with `Filename too long`.
 
