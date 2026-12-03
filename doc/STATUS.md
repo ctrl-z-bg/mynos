@@ -3677,3 +3677,11 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
     formation.zt: MSX1 16.6 kT a frame on average, 33.9 at worst
     (msxdsl's kit 13 and 41); ZX 48K ~30 kT, a frame at 64-70 kT now and
     then (the beeper). tests/zeta: 183 ok.
+- **2026-12-03** — Zeta 0.6, the racer port begun (mynos-3rsx.51.3; the
+  owner: every machine, zx48 included; all the forms first). The `Road`
+  of LIBRARY L8 on every machine: on the MSX1 and the Spectrums the cell
+  scroller with its rows made by the game's proc into a RAM ring;
+  `R.push(v)`, `R.pushed`, `R.row_at(y)`, `R.row_y(t)`, the actors that
+  `scrolls with R` carried; tiles' `flags {name: solid | rough}`
+  (tests/zeta/games/road.zt). Fixed: a road's sheet loaded with the
+  length of its own tables (the copy wiped the font and the name tables).

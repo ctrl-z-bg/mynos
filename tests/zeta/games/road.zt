@@ -1,0 +1,62 @@
+# road.zt: a Road (LIBRARY L8) whose rows a proc makes as they come in:
+# on the MSX1 and the Spectrums the cell scroller (8 pixels a step, the
+# rows in a RAM ring of 32; chunk 214: a row in 3 frames, 8/3 pixels a
+# frame at most), on the MSX2 the hardware one (R#23, a pixel a step).
+# Each row shows its number: the view at the start is rows 180 to 199
+# (the map's bottom). road.push(2.0) moves it on 2 pixels a frame; a mark
+# put on course row 10 (row_y) scrolls with the road and stays on it
+# (row_at).
+# on: msx1
+# frames: 400
+# expect screen: ROAD
+# expect screen: 122
+# expect log: moved 32 mark on 10
+# expect log: progress 24 moved 192
+# scenario: zx
+# on: zx
+# frames: 400
+# expect screen: ROAD
+# expect log: moved 32 mark on 10
+# expect log: progress 24 moved 192
+# scenario: msx2
+# The ring is in VRAM page 1 (the harness reads page 0's names): the
+# numbers only.
+# on: msx2
+# frames: 400
+# expect screen: ROAD
+# expect log: moved 40 mark on 10
+# expect log: progress 25 moved 200
+
+game "Road" for msx1, msx2, zx48, zx128
+
+tiles road_t = txt "arcade/aliens.txt" palette {'.': black, 'A': magenta, 'B': cyan, 'C': light_green}
+var buf: u8[32]
+object road = Road(make_row, tiles road_t, length 200, buf buf, rows 20, top 2, bottom 2, chunk 214)
+
+# a mark on course row 10, carried by the road
+actor Mark scrolls with road:
+    x: u8
+    y: u8
+
+# map row y: its number at columns 2 to 4, an alien at column 8 + y % 16
+proc make_row(y: u16):
+    for i in 0..32: buf[i] = 32
+    buf[2] = 48 + u8(y // 100)
+    buf[3] = 48 + u8(y // 10 % 10)
+    buf[4] = 48 + u8(y % 10)
+    buf[8 + u8(y & 15)] = road_t.base
+
+var n: u8 = 0
+var moved: u16 = 0
+
+scene Play:
+    enter:
+        text 0, 0, "ROAD"
+        road.start()
+    update:
+        moved += road.push(2.0)
+        n += 1
+        if n == 2: spawn Mark(x = 40, y = road.row_y(10))
+        if n == 20: log "moved {} mark on {}", moved, road.row_at(mark.y)
+        if n == 100: log "progress {} moved {}", road.progress(), moved
+

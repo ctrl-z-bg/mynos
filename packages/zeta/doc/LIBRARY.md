@@ -389,7 +389,7 @@ All the scrollers (L5–L7) and `Road` (L8) have these things in common.
 
 | What | Semantics |
 |---|---|
-| collision | with a legend (by tile name: only flags and `spawn`, D11) or `flags {T.rock: solid, …}`: `flags_at`, `span_v`, `span_h` in screen pixels, on the view of the **next** frame. In the frame in which `step` gives 1, the actors fixed to the ground move with the scenery and the tiles under them are already the new ones. **Not yet:** `spawn` in a scroller's legend, `flags {T.rock: solid, …}` |
+| collision | with a legend (by tile name: only flags and `spawn`, D11) or `flags {T.rock: solid, …}`: `flags_at`, `span_v`, `span_h` in screen pixels, on the view of the **next** frame. In the frame in which `step` gives 1, the actors fixed to the ground move with the scenery and the tiles under them are already the new ones. **Not yet:** `spawn` in a scroller's legend. **Built** (2026-12-03) on the sheet: `tiles T = txt … names "grass tree …" flags {tree: solid \| rough, grass: rough}` (png too): the library's flags, and the game's own (bits 5, 6, 7 in the order they first appear) |
 | progress | `progress() -> u16` (tiles travelled towards the end after `start`: upwards or to the right), `remaining()`, `at_end()`; a few tens of T (msxdsl-u9x) |
 | `start` / `start(pos)` | the first view (vertical: the bottom of the map; horizontal: column 0; with `checkpoints`, that of the first one); resets `progress` and brings the `waves` cursor to the first record in the direction of the `waves` (`down`: the first with `row` ≥ the top). **zt today:** with `checkpoints` too, `start` shows the map's bottom. **Not yet:** `start(pos)` (`show(top)` instead), the `waves` cursor |
 | `auto d [every n]` | `step(d)` at step 4b every n frames, until `at_end`; `view.stop`, `view.go` (D17). **Built so far:** in a game with scenes; in a game without scenes **not yet** |
@@ -603,10 +603,27 @@ VRAM. `road.tiles()` loads T's patterns and colours (one pattern bank;
 `row_tile` are the game's (run.zt writes `road_fill` in asm). Not built:
 `Road(list of rows)`, a road on the cell scroller.
 
+**Built** (2026-12-03, for msxdsl's racer kit): `object R = Road(make_row,
+tiles T, length N, buf B, rows, top, bottom [, chunk C])` on every
+machine: the MSX2's hardware scroller (as above; `chunk` dropped), the
+cell scroller elsewhere (L5: the MSX1, the Spectrums), its rows made into
+a RAM ring of 64 rows (2 KB: each row written twice, 32 apart, so that
+any 32 rows from a row lie in a row and the fill copies them as a map's),
+the row coming in made as a step begins, the view's rows at `start` and
+`show`; `chunk C` sets the fill's frames for a row (a row in
+⌈32 · rows / C⌉ frames, 8 pixels: chunk 214 for 20 rows, 8/3 pixels a
+frame at most). The course, for both: **`R.push(v)`** moves the road on
+by v pixels (the fractions carried; on the cells a step of the fill each
+8/frames pixels, more is not carried over), its result and **`R.pushed`**
+the pixels the scenery came down this frame (8 on the cells as a row's
+table is complete, n on the hardware); every actor `scrolls with R` is
+moved down by them; **`R.row_at(y)`** the course row under screen line y,
+**`R.row_y(t)`** the screen line of course row t's top (course row t is
+map row length − 1 − t: 0 the map's bottom, where the race starts).
+tests/zeta/games/road.zt (all four machines).
+
 A vertical scroller whose rows are generated when they enter the view, in
-a ring of 32 rows in RAM (1 KB): the Road Fighter road. `Road(…)` as written
-here: **not yet**. **zt today:** a road is `Scroller hardware(make_row, tiles T,
-length N, buf B, …)` (above).
+a ring of 32 rows in RAM (1 KB): the Road Fighter road.
 
 ```
 object road = Road(track, tiles road_t, top 1)                  # rows from the build

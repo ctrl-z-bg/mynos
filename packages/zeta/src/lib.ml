@@ -75,6 +75,26 @@ let toks_src toks =
       | TFix f -> if Float.is_integer f then Printf.sprintf "%.1f" f else Printf.sprintf "%.17g" f
       | t -> show t) toks)
 
+(* tiles T … flags {name: solid | rough, …} (LIBRARY L4, L0): the
+   library's flags (bits 0-4) and the game's own, bits 5, 6, 7 in the
+   order they first appear; each named tile's flags *)
+let lib_tile_flags = [ "solid", 1; "ladder", 2; "hazard", 4; "pickup", 8; "platform", 16 ]
+let flag_bits no (kv : (expr * expr) list) =
+  let own = ref [] in
+  let rec words (e : expr) = match e.e with
+    | Name w -> [ w ]
+    | Binop ("|", a, b) -> words a @ words b
+    | _ -> err no "tiles … flags {name: flag | flag, …}" in
+  List.iter (fun (_, v) -> List.iter (fun w ->
+      if not (List.mem_assoc w lib_tile_flags) && not (List.mem_assoc w !own) then begin
+        if List.length !own = 3 then err no "tiles … flags: three flags of the game's own at most (%s)" w;
+        own := !own @ [ w, 32 lsl List.length !own ]
+      end) (words v)) kv;
+  let bits = lib_tile_flags @ !own in
+  bits, List.map (fun ((k : expr), v) ->
+      let n = match k.e with Name n | Str n -> n | _ -> err no "tiles … flags {name: …}: a tile's name" in
+      n, List.fold_left (fun acc w -> acc lor List.assoc w bits) 0 (words v)) kv
+
 (* split a line's tokens at ';' *)
 let split_semi toks =
   let rec go acc cur = function
@@ -2598,6 +2618,56 @@ let formation_text decls line (f : actor) =
   frame_procs := !frame_procs @ [ v "frame" ];
   parse_text (Buffer.contents b) @ procs
 
+(* a road's course (LIBRARY L8): R.push(v) moves the road on by v
+   pixels (the fractions carried; on the cells a step of the fill each
+   8 / calls pixels, calls the fill's frames for a row), R.pushed the
+   pixels the scenery came down this frame (the actors that scroll with
+   R moved by them), R.row_at(y) the course row under screen line y and
+   R.row_y(t) the screen line of course row t's top (course row t is map
+   row length - 1 - t: 0 the map's bottom, where the road starts) *)
+let road_text decls hw line n opts =
+  let num k d = match opt_of opts k with Some e -> int_of line e | None -> d in
+  let len = match opt_of opts "length" with Some e -> src_of e | None -> err line "%s = Road(…, length N)" n in
+  let top = num "top" 1 and bottom = num "bottom" 0 in
+  let rows = num "rows" (24 - top - bottom) and chunk = num "chunk" 92 in
+  let calls = (32 * rows + chunk - 1) / chunk in
+  let v x = Printf.sprintf "__%s_%s" n x in
+  let carried = List.filter_map (fun d -> match d.d with
+      | Actor a when (match opt_of a.aopts "scrolls" with Some { e = Name r; _ } -> r = n | _ -> false) ->
+        let fy = match List.find_opt (fun (f, _, _) -> f = "y") a.fields with Some (_, TyName t, _) -> t | _ -> "ufix" in
+        Some (a.aname, (match a.amax with Some m -> m | None -> 1), fy)
+      | _ -> None) decls in
+  let carry = String.concat "" (List.map (fun (a, mx, fy) ->
+      Printf.sprintf "        for __k in 0..%d:\n            if %s[__k].alive: %s[__k].y += %s\n" mx a a
+        (if fy = "ufix" then Printf.sprintf "ufix(%s)" (v "pushed") else v "pushed")) carried) in
+  let b = Buffer.create 1024 in
+  let p fmt = Printf.bprintf b fmt in
+  p "var %s: fix = 0\nvar %s: u8 = 0\n" (v "acc") (v "pushed");
+  p "proc %s() -> u16:\n    return %s\n" (v "wy") (if hw then n ^ ".world_y" else n ^ ".atop * 8");
+  p "proc %s(y: u8) -> u16:\n    return (%s) - 1 - ((%s() + u16(y) - %d) >> 3)\n" (v "row_at") len (v "wy") (8 * top);
+  p "proc %s(t: u16) -> u8:\n    return u8(((%s) - 1 - t) * 8 - %s()) + %d\n" (v "row_y") len (v "wy") (8 * top);
+  p "proc %s(s: fix) -> u8:\n    %s = 0\n    %s += s\n" (v "push") (v "pushed") (v "acc");
+  if hw then
+    p {|    let __n: u8 = u8(int(%s))
+    if __n != 0:
+        %s -= fix(__n)
+        if %s.step(-i8(__n)) != 0: %s = __n
+|} (v "acc") (v "acc") n (v "pushed")
+  else begin
+    let px = 8.0 /. float_of_int calls in
+    p {|    let __r: u8 = 0
+    if %s >= %.6f:
+        %s -= %.6f
+        if %s > %.6f: %s = %.6f
+        __r = %s.step(-1)
+    else: __r = %s.step(0)
+    if __r == 1: %s = 8
+|} (v "acc") px (v "acc") px (v "acc") px (v "acc") px n n (v "pushed")
+  end;
+  if carry <> "" then p "    if %s != 0:\n%s" (v "pushed") carry;
+  p "    return %s\n" (v "pushed");
+  parse_text (Buffer.contents b)
+
 (* rules: score digits 6, lives 3 out Over, counter coins (§L20): the
    variables, per game; hud top: its entries (§L18) *)
 let expand ?(target = "msx1") (decls : decl list) =
@@ -2622,6 +2692,16 @@ let expand ?(target = "msx1") (decls : decl list) =
       | Block ("music", _, _) -> err d.dline "music none on TARGET"
       | _ -> [ d ]) ds in
   let decls = flat decls in
+  (* object R = Road(make_row, tiles T, length N, buf B, …) (LIBRARY L8):
+     the MSX2's hardware scroller (R#23, a pixel a step), the cells
+     elsewhere (8 pixels a step, the rows in a RAM ring) *)
+  let decls = List.map (fun d -> match d.d with
+      | Object (n, "Road", "", (m, None) :: opts) ->
+        (* chunk is the cells' (the hardware fills a row as it comes in) *)
+        if target = "msx2" then { d with d = Object (n, "Scroller hardware", m, List.remove_assoc "chunk" opts) }
+        else { d with d = Object (n, "Scroller cells", m, opts) }
+      | Object (_, "Road", _, _) -> err d.dline "object R = Road(make_row, tiles T, length N, buf B, …)"
+      | _ -> d) decls in
   enter_procs := [];
   frame_procs := [];
   (* a formation's members: the field phase (0, 1), flipped at each step *)
@@ -2845,6 +2925,10 @@ let expand ?(target = "msx1") (decls : decl list) =
         { d with d = Object (n, cls, m, List.remove_assoc "checkpoints" opts) }
         :: parse_text (checkpoints_text decls d.dline n opts)
       | Block (("rules" | "hud" | "arena" | "rate"), _, _) -> []
+      | Object (n, (("Scroller cells" | "Scroller hardware") as cls), m, opts)
+        when List.exists (fun d -> match d.d with Proc p -> p.name = m | _ -> false) decls ->
+        (* a road: its course's procedures after it *)
+        d :: road_text decls (cls = "Scroller hardware") d.dline n opts
       | Object (n, "Aim", _, opts) -> parse_text (aim_text d.dline n opts)
       | Object (n, "BitmapWorld", _, opts) -> parse_text (bitmap_world_text pal_files d.dline n opts)
       | Object (n, "BitmapScroll", _, opts) -> parse_text (bitmap_scroll_text d.dline n opts)
