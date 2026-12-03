@@ -668,6 +668,15 @@ DASH's segments saved whole) plays through mse.c (V2's leftover,
 file's bytes as they arrive (its video, every track's times and key
 frames, seeks; the duration the highest end time once all are in).
 
+Orpheus 2 (2026-12-03): media/1's `tags` (19): title, artist and album
+from ID3v2 (2.2 to 2.4, its text encodings), Vorbis comments (Ogg
+Vorbis, Opus, FLAC), MP4's ilst, Matroska's Info Title and Tags, WAV's
+LIST INFO; Orpheus shows them. Orpheus 3: the list is a folder's media
+or an M3U playlist (its relative and whole paths, its #EXTINF titles);
+|< and >| (P, N); at a file's end the next plays, the list's last ends
+it. Orpheus 4 (the owner's wish): a spectrum while music plays
+(mynos-gyzz.9.4).
+
 ### 13. Media of any length: a window of bytes (the owner's, 2026-12-03)
 
 mediad holds every byte of a media from its start (or a seek's jump),
