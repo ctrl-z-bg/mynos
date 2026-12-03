@@ -222,6 +222,7 @@ type ctx = {
   fired : (string * int) list;                 (* the actors a fire … every spawns, its dirs *)
   sticks : string list;                        (* the sticks of the controls *)
   vscroll : string list;                       (* the vertical hardware scrollers: their tiles off the screen's grid *)
+  safe_d : int; blink_d : int;                 (* rules' safe n blink b: hurt's defaults (90, 4) *)
 }
 
 (* twinstick (§L15): the fields *)
@@ -396,19 +397,17 @@ let expand_actor ctx (dline : int) (a : actor) =
          | Some (Some { e = Name v; _ }) when v = can -> ()
          | Some _ -> err dline "hurt … respawn: this controller's is respawn %s (the others not yet)" can);
         let safe = rt (match opt_of hw "safe", opt_of a.aopts "safe" with
-          | Some e, _ | None, Some e -> int_of dline e | None, None -> 90) in
+          | Some e, _ | None, Some e -> int_of dline e | None, None -> ctx.safe_d) in
         pr "    hurt:\n        if safe > 0: return\n%s" (sound_of "hurt" "        ");
         (match ctx.lives with
-         | Some (l, out) ->
-           pr "        %s -= 1\n" l;
-           (match out with Some o -> pr "        if %s == 0: go %s\n" l o | None -> ())
+         | Some _ -> pr "        lose life\n"
          | None -> ());
         reset ();
         pr "        safe = %d\n" safe
       end in
     let extra_tables = ref "" in
     let blink = match hint "blink", opt_of a.aopts "blink" with
-      | Some b, _ -> b | None, Some e -> int_of dline e | None, None -> 4 in
+      | Some b, _ -> b | None, Some e -> int_of dline e | None, None -> ctx.blink_d in
     (* a pool that nothing hurts (no hurt, hp, score, die: safe stays 0)
        draws without the blink's test *)
     let hurtable = not pool || List.exists (fun k -> line k <> None) [ "hurt"; "hp"; "score"; "die" ] || has_method "hurt" in
@@ -2268,13 +2267,29 @@ let expand ?(target = "msx1") (decls : decl list) =
       | Block ("rules", _, _) -> err d.dline "rules: takes nothing before its ':'"
       | _ -> []) decls in
   let digits = Hashtbl.create 4 in
-  let lives = ref None and extra = ref None in
+  let lives = ref None and extra = ref None and safe_d = ref 90 and blink_d = ref 4 in
+  let lives_max = ref 255 and out_after = ref 0 in
+  let const n v l = { d = Const ([ n ], None, [ { e = v; at = l } ]); dline = l } in
   let new_vars = List.concat_map (fun (t, l) ->
       let var n ty init =
         if List.mem_assoc n vars then []
         else [ { d = Var (n, TyName ty, Some { e = Int init; at = l }, Some "game"); dline = l } ] in
       match t with
       | TName "score" :: rest ->
+        (* … best NAME [= V]: the record, per boot (§L20) *)
+        let rec cut acc = function
+          | TName "best" :: TName b :: TOp "=" :: TInt v :: r -> Some (b, v), List.rev_append acc r
+          | TName "best" :: TName b :: r -> Some (b, 0), List.rev_append acc r
+          | TName "best" :: _ -> err l "score … best NAME [= V]"
+          | t :: r -> cut (t :: acc) r
+          | [] -> None, List.rev acc in
+        let best, rest = cut [] rest in
+        let best_decls = match best with
+          | None -> []
+          | Some (b, v) ->
+            (if List.mem_assoc b vars then [] else [ { d = Var (b, TyName "u16", Some { e = Int v; at = l }, None); dline = l } ])
+            @ parse_text (Printf.sprintf "proc __best():\n    if score > %s: %s = score\n" b b) in
+        best_decls @ (
         (* score [digits n] [extra life every N [max M] [sound S [priority p]]] *)
         let ws = words l [ "extra"; "life" ] rest in
         List.iter (fun (k, _) -> if not (List.mem k [ "digits"; "extra"; "life"; "every"; "max"; "sound"; "priority" ]) then
@@ -2290,25 +2305,38 @@ let expand ?(target = "msx1") (decls : decl list) =
            extra := Some (int_of l n, (match opt_of ws "max" with Some m -> int_of l m | None -> 9), snd, l)
          | false, None -> ()
          | _ -> err l "score … extra life every N [max M] [sound S]");
-        var "score" "u16" 0
+        var "score" "u16" 0)
       | TName "lives" :: TInt n :: rest ->
+        (* lives n [max m] [out SCENE [after k]] (§L20): u8 per game,
+           saturated at m; lose life at 0 does over *)
+        let rest = match rest with
+          | TName "max" :: TInt m :: r -> lives_max := m; r
+          | TName "max" :: _ -> err l "lives N max M"
+          | r -> r in
         let out = match rest with
-          | [ TName "out"; TName s ] -> Some s | [] -> None
-          | TName "out" :: TName _ :: TName "after" :: _ -> err l "lives N out Scene after k: not yet (out Scene goes at once)"
-          | TName "max" :: _ -> err l "lives N max M: not yet"
-          | _ -> err l "lives N [out Scene]" in
+          | [ TName "out"; TName s ] -> Some s
+          | [ TName "out"; TName s; TName "after"; TInt k ] -> out_after := k; Some s
+          | [] -> None
+          | _ -> err l "lives N [max M] [out Scene [after k]]" in
         lives := Some ("lives", out);
-        var "lives" "u8" n
+        var "lives" "u8" n @ [ const "__max_lives" (Int !lives_max) l ]
+        @ (match out with Some o -> [ const "__OUT" (Str o) l; const "__OUT_AFTER" (Int (rt !out_after)) l ] | None -> [])
+        @ parse_text "proc __lose_life():\n    if lives > 0:\n        lives -= 1\n        if lives == 0: over\n"
       | TName "counter" :: rest ->
-        (* counter a, b, …: u8 per game *)
+        (* counter a, b, … [max m]: u8 per game, saturated at m (255) *)
         let rec names = function
-          | [] -> []
-          | TName c :: TOp "," :: r -> c :: names r
-          | [ TName c ] -> [ c ]
-          | TName c :: TName "max" :: _ -> ignore c; err l "counter … max m: not yet"
-          | _ -> err l "counter NAME[, NAME …]" in
-        List.concat_map (fun c -> var c "u8" 0) (names rest)
-      | _ -> err l "rules: score [digits n] [extra life every N …], lives N [out Scene], counter NAME, …") rules in
+          | [] -> [], 255
+          | TName c :: TOp "," :: r -> let ns, m = names r in c :: ns, m
+          | [ TName c ] -> [ c ], 255
+          | [ TName c; TName "max"; TInt m ] -> [ c ], m
+          | _ -> err l "counter NAME[, NAME …] [max m]" in
+        let ns, m = names rest in
+        if m < 1 || m > 255 then err l "counter … max 1 to 255";
+        List.concat_map (fun c -> var c "u8" 0 @ [ const ("__max_" ^ c) (Int m) l ]) ns
+      | [ TName "safe"; TInt n; TName "blink"; TInt b ] | [ TName "blink"; TInt b; TName "safe"; TInt n ] ->
+        safe_d := n; blink_d := b; []
+      | [ TName "safe"; TInt n ] -> safe_d := n; []
+      | _ -> err l "rules: score [digits n] [extra life every N …] [best B], lives N [max M] [out Scene [after k]], counter NAME, …, safe n blink b") rules in
   (* extra life every N (LIBRARY L20): the next score that gives one, per
      game; check calls __extra_life after each score += *)
   let new_vars = new_vars @ match !extra with
@@ -2316,7 +2344,7 @@ let expand ?(target = "msx1") (decls : decl list) =
     | Some (n, m, snd, l) ->
       if !lives = None then err l "extra life: the rules need lives N";
       { d = Var ("__life_next", TyName "u16", Some { e = Int n; at = l }, Some "game"); dline = l }
-      :: parse_text (Printf.sprintf "proc __extra_life():\n    if score >= __life_next:\n        __life_next += %d\n        if lives < %d:\n            lives += 1\n%s" n m snd) in
+      :: parse_text (Printf.sprintf "proc __extra_life():\n    if score >= __life_next:\n        __life_next += %d\n        if lives < %d:\n            lives += 1\n%s" n (min m !lives_max) snd) in
   (* arena (x0, y0)..(x1, y1) (§L22): its corners, arena.x0 … in the game *)
   let arenas = List.filter_map (fun d -> match d.d with Block ("arena", t, _) -> Some (t, d.dline) | _ -> None) decls in
   let arena = match arenas with
@@ -2342,7 +2370,7 @@ let expand ?(target = "msx1") (decls : decl list) =
       | _ -> []) decls in
   let vscroll = List.filter_map (fun d -> match d.d with
       | Object (n, "Scroller hardware", _, _) -> Some n | _ -> None) decls in
-  let ctx = { world; mirrored; lives = !lives; arena; fired; sticks; vscroll } in
+  let ctx = { world; mirrored; lives = !lives; arena; fired; sticks; vscroll; safe_d = !safe_d; blink_d = !blink_d } in
   (* hit_x, hit_y: where the one that hits is, for hurt's knock (§L21's src) *)
   let hit_vars = if List.exists (fun d -> match d.d with
       | Actor a -> List.exists (fun (k, _, _) -> k = "strikes" || k = "harms") a.alines | _ -> false) decls

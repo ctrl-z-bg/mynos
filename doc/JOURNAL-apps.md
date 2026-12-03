@@ -3292,3 +3292,50 @@ LIBRARY say so.
 it is built: D54 read well and would have broken LANDFALL. Building
 every image before and after a change (tmp/romb, not in git) shows at
 once which games a fix touches.
+
+## 2026-12-03 — Zeta: a screen's frame and the rules' flow (mynos-3rsx.35, .36)
+
+**Goal.** The first of 0.6's general groups (owner, 2026-12-03: small
+general groups first, then the ports). The goal was the LIBRARY's L19
+(screens) and L20 (rules, flow), as written.
+
+**Design.**
+- A screen's update is now:
+  - the blinks, then the numbers (each with a hidden last value, drawn
+    when it changes);
+  - the `on` lines, then the `after`/`every` timers in the order
+    written;
+  - after each body, `if zt_next != 0: return`. The first `go` closes
+    the frame, because `go` only sets zt_next.
+- A screen's `every` counts in a hidden counter of the screen, reset as
+  it begins.
+- Its drawing runs between `zt_vshow 0` and `zt_vshow 1` on the MSX.
+  The Spectrum has no display to turn off.
+- The rules stay in lib.ml, which writes Zeta:
+  - `__lose_life` (`lives -= 1`, at 0 `over`);
+  - `__best`;
+  - consts that check.ml reads back: `__OUT`, `__OUT_AFTER`,
+    `__max_c`.
+- `over` (check.ml):
+  - calls `zt_over`, a dispatcher like zt_enter, to the current scene's
+    `on over:` method;
+  - then sets zt_next to the out scene, or `zt_over_t` = k, which the
+    scenes' update counts down.
+- The run loop calls `__best` when it leaves the out scene. `done` sets
+  zt_next to the flow's next scene; the last one before the ring closes
+  calls `__best` first.
+- `c += k` on a counter is summed in 16 bits and saturated at its max.
+
+**Check.**
+- screens.zt: `every … while`, a number redrawn, a second `after` that
+  never runs.
+- flow.zt: the flow's first scene declared last; saturation; `on over`;
+  the out scene 31 frames later (26 on the Spectrum, k rescaled to 25);
+  the record kept on leaving it and at the victory.
+- The games whose images changed (those with screens or with lives) pass
+  their scenarios; tests/zeta has 171 ok.
+
+**Lesson.** `zt_over` is made at the first `over`, which can come from
+a library proc typed before the scenes. `new_proc` is defined after
+`stmt`, so the record is built in place. The order in which check.ml
+types the procs is a constraint any new statement has to respect.

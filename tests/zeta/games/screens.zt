@@ -1,0 +1,38 @@
+# screens.zt: a screen's frame (LIBRARY L19): `every N while C` counts
+# the frames with C true; a `number` is drawn again when its value
+# changes; the first line that runs a `go` closes the frame (the second
+# `after 120` never runs). The title comes at frame ~165 on the MSX, ~5
+# on the Spectrum.
+# on: msx
+# frames: 420
+# expect log: play n 3 late 0
+# scenario: drawn
+# on: msx
+# frames: 260
+# expect screen: SCREENS
+# expect screen: 003
+# scenario: zx
+# on: zx
+# frames: 200
+# expect log: play n 3 late 0
+# scenario: drawn zx
+# on: zx
+# frames: 90
+# expect screen: SCREENS
+# expect screen: 003
+
+game "Screens" for msx1, zx48
+
+var n: u8 = 0
+var late: u8 = 0
+
+screen Title:
+    text 0, 0, "SCREENS"
+    number 0, 2, n digits 3
+    every 10 while n < 3: n += 1
+    after 120: go Play
+    after 120: late = 1
+
+scene Play:
+    enter:
+        log "play n {} late {}", n, late

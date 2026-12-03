@@ -693,6 +693,10 @@ and simple_stmt st src _indent =
   | [ TName "go"; TName n ] -> mk (Go n)
   | [ TName "run"; TName n ] -> mk (Run n)
   | [ TName "new"; TName "game" ] -> mk NewGame
+  (* the rules and the flow (LIBRARY L20): lose life, over, done *)
+  | [ TName "lose"; TName "life" ] -> mk (Cmd ("lose life", [], []))
+  | [ TName ("over" | "done" as k) ] -> mk (Cmd (k, [], []))
+  | [ TName ("over" | "done" as k); TName "fade"; _ ] -> err no "%s fade N: not yet (%s is)" k k
   | [ TName "next"; TName "frame" ] -> mk NextFrame
   | TName "until" :: rest -> let st = { toks = rest; no } in let c = expr st in finish st; mk (Until c)
   | TName "fire" :: TName a :: TName "from" :: rest ->
@@ -943,12 +947,16 @@ let scene_body src (l : line) scname screen_ keep sopts =
             src.i <- src.i + 1;
             let body = stmt_block src m.indent rest m.no in
             methods := { name = n; params = []; ret = None; inline = false; budget = None; bank = None; body } :: !methods
-          | TName "on" :: _ | TName "after" :: _ when screen_ ->
+          | TName "on" :: _ | TName "after" :: _ | TName "every" :: _ when screen_ ->
             src.i <- src.i + 1;
             let h, rest = header src m toks in
             let st = { toks = h; no = m.no } in
             let kind = name st in
-            let arg = if kind = "after" then begin
+            let arg = if kind = "every" then begin
+                (* every N [while C] (LIBRARY L19): [N; C] with the condition *)
+                let n = expr st in
+                if is_name st "while" then (advance st; Some { e = List [ n; expr st ]; at = m.no }) else Some n
+              end else if kind = "after" then begin
                 (* (N's arithmetic only: its "or" is the line's) *)
                 let n = arith st in
                 (* after N or BUTTON after M (LIBRARY L19) *)
@@ -963,6 +971,11 @@ let scene_body src (l : line) scname screen_ keep sopts =
               end else (let k = name st in Some { e = Name k; at = m.no }) in
             finish st;
             handlers := (kind, arg, stmt_block src m.indent rest m.no) :: !handlers
+          | TName "on" :: TName "over" :: TOp ":" :: rest when not screen_ ->
+            (* on over: when the lives reach 0 (LIBRARY L20) *)
+            src.i <- src.i + 1;
+            let body = stmt_block src m.indent rest m.no in
+            methods := { name = "over"; params = []; ret = None; inline = false; budget = None; bank = None; body } :: !methods
           | TName (("every" | "after") as kind) :: _ when not screen_ ->
             src.i <- src.i + 1;
             let h, rest = header src m toks in
@@ -972,7 +985,7 @@ let scene_body src (l : line) scname screen_ keep sopts =
             finish st;
             timers := (kind, n, c, stmt_block src m.indent rest m.no, m.no) :: !timers
           | _ when screen_ -> shows := List.rev_append (stmt_line src) !shows
-          | _ -> err m.no "a scene holds var, enter:, update:, every N: and after N:");
+          | _ -> err m.no "a scene holds var, enter:, update:, on over:, every N: and after N:");
          go ()
        | Some m when m.indent > bi -> err m.no "this line is indented more than the scene's"
        | _ -> () in
@@ -1331,6 +1344,8 @@ let rec decl ?(at = 0) src =
     | TName "arena" :: rest -> mk (Block ("arena", rest, []))
     | TName "type" :: rest -> mk (Block ("type", rest, []))
     | TName "rate" :: rest -> mk (Block ("rate", rest, []))
+    | TName "flow" :: rest -> mk (Block ("flow", rest, []))
+    | TName "skip" :: TName "key" :: _ -> err no "skip key K: not yet (the keyboard's keys are not read yet)"
     | TName "effect" :: rest -> mk (Block ("effect", rest, []))
     | TName (("rules" | "hud" | "controls") as k) :: _ ->
       let h, rest = header src l toks in

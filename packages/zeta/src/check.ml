@@ -566,6 +566,7 @@ type scene_info = { sc_name : string; sc_index : int; sc_screen : bool; sc_decl 
                     mutable sc_enter : proc option; mutable sc_update : proc option;
                     mutable sc_timers : proc option;   (* every N: / after N:, after the actors *)
                     mutable sc_vblank : proc option;   (* vblank: the frame interrupt's, while the scene is shown *)
+                    mutable sc_over : proc option;     (* on over: when the lives reach 0 *)
                     sc_vars : (sym * Syntax.expr option) list }   (* its own variables: set as it begins *)
 (* the counters of the scenes' every N: (thaw restarts them) *)
 let every_syms : sym list ref = ref []
@@ -577,6 +578,14 @@ let zt_scene = hidden "zt_scene" U8
 let zt_next = hidden "zt_next" U8
 let zt_timer = hidden "zt_timer" U16
 let zt_frozen = hidden "zt_frozen" U8      (* freeze (LIBRARY L23): actors still *)
+let zt_over_t = hidden "zt_over_t" U16     (* lives … out S after k: the frames left *)
+let uses_over_t = ref false
+(* flow A -> B -> … [-> A] (LIBRARY L20): its scenes, and whether it closes *)
+let flow : (string list * bool * int) option ref = ref None
+(* a const the library wrote (rules: __OUT, __OUT_AFTER, __max_c) *)
+let lib_const n = match Hashtbl.find_opt globals n with
+  | Some (GConst _, _) -> Some (eval [] { Syntax.e = Name n; at = 0 })
+  | _ -> None
 let uses_freeze = ref false
 let per_game : (sym * value option) list ref = ref []
 (* the songs and the effects (ROM tables) *)
@@ -2078,13 +2087,22 @@ let run_loop sc line first =
   List.iter (fun p -> if not (List.mem p.pname sc.proc.calls) then sc.proc.calls <- p.pname :: sc.proc.calls) [ enter; update ];
   ignore line;
   let v s = mk (V s) s.sty in
+  (* leaving the rules' out scene: the record (LIBRARY L20, D30) *)
+  let best = match lib_const "__OUT", Hashtbl.find_opt globals "__best" with
+    | Some (VStr o), Some (GProc p, _) ->
+      (match List.find_opt (fun x -> x.sc_name = o) !scenes with
+       | Some x ->
+         if not (List.mem p.pname sc.proc.calls) then sc.proc.calls <- p.pname :: sc.proc.calls;
+         [ SIf (mk (Cmp ("==", v zt_scene, mk (K (x.sc_index + 1)) U8)) Bool, [ SExpr (mk (Callp (p, [])) Void) ], []) ]
+       | None -> [])
+    | _ -> [] in
   (if !screen_set then [] else [ SCmd (Screen "tiles") ])
   @ [ SSet (zt_next, mk (K (first.sc_index + 1)) U8);
     SLoop ([ SCmd WaitFrame ]
            @ (if !worlds <> [] then [ SExpr (mk (Rt ("zw_present", [])) Void) ] else [])
            @ (if !uses_dl then [ SCmd FlushSprites ] else [])
            @ [ SIf (mk (Cmp ("!=", v zt_next, mk (K 0) U8)) Bool,
-                    [ SSet (zt_scene, v zt_next); SSet (zt_next, mk (K 0) U8); SSet (zt_timer, mk (K 0) U16); SSet (zt_frozen, mk (K 0) U8);
+                    best @ [ SSet (zt_scene, v zt_next); SSet (zt_next, mk (K 0) U8); SSet (zt_timer, mk (K 0) U16); SSet (zt_frozen, mk (K 0) U8);
                       SExpr (mk (Callp (enter, [])) Void) ],
                     [ SSet (zt_timer, mk (B ("+", v zt_timer, mk (K 1) U16)) U16);
                       SExpr (mk (Callp (update, [])) Void) ]) ]) ]
@@ -2260,7 +2278,9 @@ and stmt sc (st : Syntax.stmt) : st list =
      | Some x -> run_loop sc line x
      | None -> err line "%s is not a scene" n)
   | NewGame ->
+    (* the per-game values back, the worlds forgotten (LIBRARY L20) *)
     List.map (fun (s, v) -> SSet (s, match v with Some v -> const_of line (Some s.sty) v | None -> mk (K 0) s.sty)) !per_game
+    @ (if !worlds <> [] then [ SExpr (mk (Rt ("zw_forget", [])) Void) ] else [])
   | Kill ->
     let a = match sc.actor with Some a -> a | None -> err line "kill: only in an actor's method" in
     [ SSetIx (a.alive, self_ex sc line, mk (K 0) U8) ] @ hide_fixed a (self_ex sc line)
@@ -2496,6 +2516,13 @@ and stmt sc (st : Syntax.stmt) : st list =
      | "+", Name "score", Some (GProc p, _) when sc.proc.pname <> "__extra_life" ->
        if not (List.mem p.pname sc.proc.calls) then sc.proc.calls <- p.pname :: sc.proc.calls;
        set @ [ SExpr (mk (Callp (p, [])) Void) ]
+     | "+", Name c, _ when not (List.mem_assoc c sc.vars) && (match lib_const ("__max_" ^ c) with Some (VInt m) -> m < 255 || c <> "lives" | _ -> false) ->
+       (* a rules' counter (lives too): saturated at its max (LIBRARY L20);
+          the sum in 16 bits, so it does not wrap first *)
+       let m = match lib_const ("__max_" ^ c) with Some (VInt m) -> m | _ -> 255 in
+       let wide x = { Syntax.e = Call ({ e = Name "u16"; at = line }, [ Pos x ]); at = line } in
+       let over = { Syntax.e = Compare (wide { Syntax.e = Binop ("+", wide target, wide e); at = line }, [ (">", { Syntax.e = Int m; at = line }) ]); at = line } in
+       [ SIf (cond sc over, stmt sc { st with s = Assign (target, { e = Int m; at = line }) }, set) ]
      | _ -> set)
   | If (arms, els) ->
     List.fold_right (fun (c, b) rest -> [ SIf (cond sc c, block b, rest) ]) arms (block els)
@@ -2554,6 +2581,50 @@ and stmt sc (st : Syntax.stmt) : st list =
          | _ -> err line "asm inputs: a or hl");
         (r, x)) inputs in
     [ SAsm (ins, out, text, sc.proc) ]
+  | Cmd ("lose life", [], []) ->
+    (match Hashtbl.find_opt globals "__lose_life" with
+     | Some (GProc p, _) ->
+       if not (List.mem p.pname sc.proc.calls) then sc.proc.calls <- p.pname :: sc.proc.calls;
+       [ SExpr (mk (Callp (p, [])) Void) ]
+     | _ -> err line "lose life: the rules need lives N")
+  | Cmd ("over", [], []) ->
+    (* the scene's on over:, then the rules' out scene, at once or after k
+       frames (LIBRARY L20) *)
+    if lib_const "__max_lives" = None then err line "over: the rules need lives N [out Scene]";
+    let dispatcher = match Hashtbl.find_opt helper_by_name "zt_over" with
+      | Some p -> p
+      | None ->
+        let p = { pname = "zt_over"; plabel = "p_zt_over"; params = []; ret = Void; locals = []; body = []; inline = false;
+                  budget = None; decl = None; pline = 0; calls = []; pbank = 0 } in
+        Hashtbl.replace helper_by_name "zt_over" p; p in
+    if not (List.mem dispatcher.pname sc.proc.calls) then sc.proc.calls <- dispatcher.pname :: sc.proc.calls;
+    let out = match lib_const "__OUT" with
+      | Some (VStr o) ->
+        (match List.find_opt (fun x -> x.sc_name = o) !scenes with
+         | Some x ->
+           (match lib_const "__OUT_AFTER" with
+            | Some (VInt k) when k > 0 -> uses_over_t := true; [ SSet (zt_over_t, mk (K k) U16) ]
+            | _ -> [ SSet (zt_next, mk (K (x.sc_index + 1)) U8) ])
+         | None -> err line "lives … out %s: not a scene" o)
+      | _ -> [] in
+    SExpr (mk (Callp (dispatcher, [])) Void) :: out
+  | Cmd ("done", [], []) ->
+    (* the next scene of the flow; the one closing the ring is a victory:
+       the record kept (LIBRARY L20) *)
+    let ns, closes, _ = match !flow with Some f -> f | None -> err line "done: the game has no flow" in
+    let idx n = match List.find_opt (fun x -> x.sc_name = n) !scenes with
+      | Some x -> x.sc_index + 1 | None -> err line "flow: %s is not a scene" n in
+    let best = match Hashtbl.find_opt globals "__best" with
+      | Some (GProc p, _) ->
+        if not (List.mem p.pname sc.proc.calls) then sc.proc.calls <- p.pname :: sc.proc.calls;
+        [ SExpr (mk (Callp (p, [])) Void) ]
+      | _ -> [] in
+    let n = List.length ns in
+    List.fold_right (fun (i, a) rest ->
+        let next = if i + 1 < n then Some (List.nth ns (i + 1), []) else if closes then Some (List.hd ns, best) else None in
+        match next with
+        | Some (b, extra) -> [ SIf (mk (Cmp ("==", mk (V zt_scene) U8, mk (K (idx a)) U8)) Bool, extra @ [ SSet (zt_next, mk (K (idx b)) U8) ], rest) ]
+        | None -> rest) (List.mapi (fun i a -> i, a) ns) []
   | Cmd ("update_all", [ { e = Name n; _ } ], _) ->
     let a = match actor_named n with Some a -> a | None -> err line "%s is not an actor" n in
     let up = match List.assoc_opt "update" a.amethods with Some p -> p | None -> err line "%s has no update:" n in
@@ -3756,7 +3827,7 @@ let check (decls : Syntax.decl list) : game =
   uses_ticks := false;
   sheets := []; sprite_bytes := []; next_pattern := 0; sprite_groups := [];
   actors := []; helpers := []; Hashtbl.reset pools; uses_input := false; uses_dl := false; fixed_top := 0; Controls.reset (); uses_freeze := false;
-  scenes := []; per_game := []; Hashtbl.reset helper_by_name; songs := []; pt3s := []; sfxs := []; beeps := []; afxs := [];
+  scenes := []; per_game := []; Hashtbl.reset helper_by_name; flow := None; uses_over_t := false; songs := []; pt3s := []; sfxs := []; beeps := []; afxs := [];
   Mml.psg_clock := (if !build_target = "zx128" then 3546900. else 3579545.);
   Mml.cpu_clock := (if !build_target = "zx128" then 3546900 else 3_500_000); Hashtbl.reset spawn_variants; Hashtbl.reset count_procs; every_syms := []; keep_bytes := 0; Hashtbl.reset movers;
   tilesets := []; palettes := []; images := []; canvas := None; worlds := []; scrollers := []; spr2_blocks := []; Hashtbl.reset world_procs; sprite_mode := "mono";
@@ -4085,8 +4156,16 @@ let check (decls : Syntax.decl list) : game =
                       sty = U16; owner = ""; init = None; rom = [] } in
             if kind = "every" then every_syms := s :: !every_syms;
             s, None) sd.timers in
+        (* a screen's: each number's last value drawn, each every's count *)
+        let hidden_of fmt n = { sname = Printf.sprintf fmt n; label = Printf.sprintf ("g_%s_" ^^ fmt) sd.scname n;
+                                sty = U16; owner = ""; init = None; rom = [] }, None in
+        let counters = counters
+          @ (if not sd.screen_ then [] else
+               List.mapi (fun k _ -> hidden_of "__num%d" k)
+                 (List.filter (fun (st : Syntax.stmt) -> match st.s with Cmd ("number", _, _) -> true | _ -> false) sd.shows)
+               @ List.mapi (fun k _ -> hidden_of "__every%d" k) (List.filter (fun (k, _, _) -> k = "every") sd.handlers)) in
         scenes := !scenes @ [ { sc_name = sd.scname; sc_index = List.length !scenes; sc_screen = sd.screen_;
-                                sc_decl = sd; sc_enter = None; sc_update = None; sc_timers = None; sc_vblank = None;
+                                sc_decl = sd; sc_enter = None; sc_update = None; sc_timers = None; sc_vblank = None; sc_over = None;
                                 sc_vars = vars @ counters } ]
       | Asset ("palette", n, kind, path, _) ->
         if kind <> "pal" then err line "palette %s = pal \"FILE\" (a JASC .pal of 16 colours)" n;
@@ -4326,6 +4405,18 @@ let check (decls : Syntax.decl list) : game =
       | Object (n, cls, m, opts) -> object_decls := (n, cls, m, opts, line) :: !object_decls
       | Block ("sprites", [ Syntax.TName ("clash" | "mono" as m) ], _) -> sprite_mode := m
       | Block ("nomusic", _, _) -> no_music := true
+      | Block ("flow", toks, _) ->
+        if !flow <> None then err line "one flow";
+        let rec names = function
+          | [ Syntax.TName n ] -> [ n ]
+          | Syntax.TName n :: Syntax.TOp "->" :: r -> n :: names r
+          | _ -> err line "flow A -> B -> … [-> A]" in
+        let ns = names toks in
+        let closes = List.length ns > 1 && List.hd ns = List.nth ns (List.length ns - 1) in
+        let open_part = if closes then List.filteri (fun i _ -> i < List.length ns - 1) ns else ns in
+        List.iteri (fun i n -> if List.exists (( = ) n) (List.filteri (fun j _ -> j < i) open_part) then
+                       err line "flow: %s twice (only the first may close the ring)" n) open_part;
+        flow := Some (open_part, closes, line)
       | Block ("controls", [], lines) -> Controls.declare !build_target lines
       | Block ("controls", _, _) -> err line "controls: takes nothing before its ':'"
       | Block ("sprites", _, _) -> err line "sprites clash, or sprites mono"
@@ -4720,13 +4811,22 @@ let check (decls : Syntax.decl list) : game =
         if sd.screen_ then begin
           let pe = new_scene_proc "enter" and pu = new_scene_proc "update" in
           let se = scope pe and su = scope pu in
-          let ups = ref [] in
+          let ups = ref [] and nums = ref [] in
+          let var n = List.assoc n (List.map (fun (s, _) -> s.sname, s) x.sc_vars) in
           let shows = List.concat_map (fun (st : Syntax.stmt) ->
               match st.s with
+              | Cmd ("number", [ _; _; v ], _) ->
+                (* drawn in enter, then again when its value changes (as a
+                   HUD's entry) *)
+                let last = var (Printf.sprintf "__num%d" (List.length !nums)) in
+                let value sc = convert st.line U16 (elab sc None v) in
+                let changed = mk (Cmp ("!=", value su, mk (V last) U16)) Bool in
+                nums := !nums @ [ SIf (changed, SSet (last, value su) :: stmt su st, []) ];
+                SSet (last, value se) :: stmt se st
               | Cmd ("blink", args, opts) ->
                 List.iter (fun (k, _) -> if k <> "every" then err st.line "blink … %s: not yet (every n is)" k) opts;
                 let n = match List.assoc_opt "every" opts with
-                  | Some (Some e) -> int_of st.line (eval [] e) | _ -> 30 in
+                  | Some (Some e) -> int_of st.line (eval [] e) | _ -> 32 in
                 let blank = match List.rev args with
                   | s :: rest -> (match eval [] s with
                       | VStr t -> List.rev ({ s with e = Str (String.make (String.length t) ' ') } :: rest)
@@ -4742,10 +4842,27 @@ let check (decls : Syntax.decl list) : game =
               | _ -> stmt se st) sd.shows in
           (* enter: after the lines drawn (LIBRARY L19) *)
           let enter = List.concat_map (fun (m : Syntax.proc) -> if m.name = "enter" then stmts se m.body else []) sd.smethods in
-          pe.body <- set_vars pe @ scene_music sd @ (if sd.keep then [] else [ SCmd Cls ]) @ shows @ enter;
+          (* drawn with the display off (the MSX's; the Spectrum has none) *)
+          let vshow n = if String.starts_with ~prefix:"zx" !build_target then []
+            else [ SExpr (mk (Rt ("zt_vshow", [ "a", mk (K n) U8 ])) Void) ] in
+          pe.body <- set_vars pe @ scene_music sd @ vshow 0 @ (if sd.keep then [] else [ SCmd Cls ]) @ shows @ enter @ vshow 1;
+          (* every frame: the blinks, the numbers, the on lines, then the
+             timers (after, every), each in the order written; the first
+             that runs a go closes the frame *)
+          let ons, timers = List.partition (fun (k, _, _) -> k = "on") sd.handlers in
+          let everies = ref 0 in
+          let closes = SIf (mk (Cmp ("!=", mk (V zt_next) U8, mk (K 0) U8)) Bool, [ SReturn None ], []) in
           let handlers = List.concat_map (fun (kind, arg, body) ->
-              let b = stmts su body in
+              let b = stmts su body @ [ closes ] in
               match kind, arg with
+              | "every", Some n ->
+                let n, c = match n.e with Syntax.List [ n; c ] -> n, Some c | _ -> n, None in
+                let t = var (Printf.sprintf "__every%d" !everies) in
+                incr everies;
+                let tv = mk (V t) U16 in
+                let count = [ SSet (t, mk (B ("+", tv, mk (K 1) U16)) U16);
+                              SIf (mk (Cmp (">=", tv, convert 0 U16 (elab su (Some U16) n))) Bool, SSet (t, mk (K 0) U16) :: b, []) ] in
+                (match c with Some c -> [ SIf (elab su (Some Bool) c, count, []) ] | None -> count)
               | "after", Some { e = List [ n; { e = Name k; at }; m ]; _ } ->
                 (* after N or BUTTON after M: at N, or at the button from M on;
                    once in a frame *)
@@ -4753,13 +4870,13 @@ let check (decls : Syntax.decl list) : game =
                 let probe = { Syntax.e = Probe ("pressed", k); at } in
                 [ SIf (mk (Cmp ("==", t, convert 0 U16 (elab su (Some U16) n))) Bool, b,
                        [ SIf (elab su (Some Bool) probe,
-                              [ SIf (mk (Cmp (">=", t, convert 0 U16 (elab su (Some U16) m))) Bool, stmts su body, []) ], []) ]) ]
+                              [ SIf (mk (Cmp (">=", t, convert 0 U16 (elab su (Some U16) m))) Bool, stmts su body @ [ closes ], []) ], []) ]) ]
               | "after", Some n -> [ SIf (mk (Cmp ("==", mk (V zt_timer) U16, convert 0 U16 (elab su (Some U16) n))) Bool, b, []) ]
               | "on", Some { e = Name k; at } ->
                 let probe = { Syntax.e = Probe ("pressed", k); at } in
                 [ SIf (elab su (Some Bool) probe, b, []) ]
-              | _ -> err 0 "on BUTTON: or after N:") sd.handlers in
-          pu.body <- !ups @ handlers;
+              | _ -> err 0 "on BUTTON:, after N: or every N:") (ons @ timers) in
+          pu.body <- !ups @ !nums @ handlers;
           x.sc_enter <- Some pe; x.sc_update <- Some pu;
           typed := pe :: pu :: !typed
         end else
@@ -4769,7 +4886,8 @@ let check (decls : Syntax.decl list) : game =
               typed := pr :: !typed;
               if m.name = "enter" then (pr.body <- set_vars pr @ scene_music sd @ pr.body; x.sc_enter <- Some pr)
               else if m.name = "update" then x.sc_update <- Some pr
-              else if m.name = "vblank" then x.sc_vblank <- Some pr) sd.smethods;
+              else if m.name = "vblank" then x.sc_vblank <- Some pr
+              else if m.name = "over" then x.sc_over <- Some pr) sd.smethods;
         (* the scene's timers (SPEC A8, LIBRARY D72): a u16 counter each,
            stopped by freeze; every N [while C] counts the frames with C
            true, at N runs and starts again; after N runs once. A constant
@@ -4940,10 +5058,30 @@ let check (decls : Syntax.decl list) : game =
         Option.to_list u @ (match List.assoc_opt n follows with Some f -> f | None -> [])
         @ List.filter_map (fun (h, st) -> if h = n then Some st else None) hero_steps) named_updates in
     List.iter (fun (n, _) -> if not (List.mem_assoc n named_updates) then err 0 "follow %s: it has no behaviour to follow" n) follows;
-    zupdate.body <- autos @ dispatch (fun x -> x.sc_update) @ updates @ world_steps @ dispatch (fun x -> x.sc_timers);
+    (* lives … out S after k: the frames left, then go S *)
+    let over_t = if not !uses_over_t then [] else
+        match lib_const "__OUT" with
+        | Some (VStr o) ->
+          let x = List.find (fun x -> x.sc_name = o) !scenes in
+          let t = v zt_over_t in
+          [ SIf (mk (Cmp ("!=", t, mk (K 0) U16)) Bool,
+                 [ SSet (zt_over_t, mk (B ("-", t, mk (K 1) U16)) U16);
+                   SIf (mk (Cmp ("==", t, mk (K 0) U16)) Bool, [ SSet (zt_next, mk (K (x.sc_index + 1)) U8) ], []) ], []) ]
+        | _ -> [] in
+    (match Hashtbl.find_opt helper_by_name "zt_over" with
+     | Some p ->
+       p.body <- dispatch (fun x -> x.sc_over);
+       p.calls <- calls_of (fun x -> x.sc_over);
+       helpers := p :: !helpers
+     | None -> ());
+    zupdate.body <- over_t @ autos @ dispatch (fun x -> x.sc_update) @ updates @ world_steps @ dispatch (fun x -> x.sc_timers);
     zupdate.calls <- zupdate.calls @ calls_of (fun x -> x.sc_update) @ calls_of (fun x -> x.sc_timers);
     helpers := zenter :: zupdate :: !helpers
   end;
+  (* over without scenes: no on over: to run *)
+  (match Hashtbl.find_opt helper_by_name "zt_over" with
+   | Some p when not (List.memq p !helpers) -> helpers := p :: !helpers
+   | _ -> ());
   List.iter (fun (_, (wi : world_info)) -> world_bodies wi) !worlds;
   if !bank7 && !ula_bank_used then
     err 0 "ula.bank with ula.draw_to or a Canvas of 2 pages: they keep bank 7 at 0xC000";
@@ -4952,8 +5090,15 @@ let check (decls : Syntax.decl list) : game =
      are at 0x1C00, the MSX1's second table) *)
   if !build_target = "msx2" && List.exists (fun s -> not s.s_hw) !scrollers && !next_pattern > 128 then
     err 0 "Scroller cells on the MSX2: the sprites use %d patterns of 8x8, at most 128 (the second name table is at 0x3C00)" !next_pattern;
+  (* the first scene: the flow's (LIBRARY L20), else the first declared *)
+  let first = match !flow with
+    | Some (f :: _, _, l) ->
+      List.iter (fun n -> if not (List.exists (fun x -> x.sc_name = n) !scenes) then err l "flow: %s is not a scene" n)
+        (match !flow with Some (ns, _, _) -> ns | None -> []);
+      f
+    | _ -> (match !scenes with x :: _ -> x.sc_name | [] -> "") in
   let mains = if !mains = [] && !scenes <> [] then
-      [ { Syntax.d = Main [ { Syntax.s = Run (List.hd !scenes).sc_name; line = 0 } ]; dline = 0 } ]
+      [ { Syntax.d = Main [ { Syntax.s = Run first; line = 0 } ]; dline = 0 } ]
     else !mains in
   let main = match mains with
     | [ { d = Main b; dline } ] ->
@@ -5020,7 +5165,8 @@ let check (decls : Syntax.decl list) : game =
    | None -> ());
   let globals_l = Hashtbl.fold (fun _ (d, _) acc -> match d with GVar s -> s :: acc | _ -> acc) globals [] in
   let globals_l = globals_l @ List.concat_map (fun (_, a) -> a.alive :: List.map snd a.afields) !actors in
-  let globals_l = globals_l @ (if !scenes <> [] || !uses_freeze then [ zt_scene; zt_next; zt_timer; zt_frozen ] else []) in
+  let globals_l = globals_l @ (if !scenes <> [] || !uses_freeze then [ zt_scene; zt_next; zt_timer; zt_frozen ] else [])
+                  @ (if !uses_over_t then [ zt_over_t ] else []) in
   let globals_l = globals_l @ (if !scrollers <> [] then [ zs_auto_off; zs_moved; zs_autot; zs_carry_i ] else []) in
   let globals_l = globals_l @ List.concat_map (fun (_, im) -> [ im.im_page; im.im_y ]) !images in
   let globals_l = globals_l @ (if !canvas <> None then [ zc_front; zc_back; zc_posted ] else []) in

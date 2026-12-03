@@ -3608,3 +3608,18 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   stay the scene's). PT3 plays on the 128K. New tests: core.zt and
   pt3zx.zt (`# expect sound: yes`, run_zx's SOUND). tests/zeta: all
   ok; of the 103 images only vocab2's changed (its Rock now drawn).
+- **2026-12-03** — Zeta 0.6, the screens and the rules' flow (LIBRARY
+  L19, L20; mynos-3rsx.35, .36).
+  - Screens: the frame's order (blinks, numbers, on, then the timers),
+    the first `go` closing the frame; `number` drawn again when its
+    value changes; `blink` every 32; `every N [while C]`; drawn with the
+    MSX's display off.
+  - Rules: `best NAME [= V]`; `lives n [max m] out S [after k]`;
+    `lose life` (a controller's hurt is one); `over` and a scene's
+    `on over:`; `counter … max m` (counters saturate);
+    `safe n blink b`; `new game` forgets the worlds.
+  - Flow: `flow A -> B -> … [-> A]` with `done` (the first scene is the
+    flow's; closing the ring keeps the record).
+  - Left to the ports: picture, palette/fade, coloured text, `on key`,
+    `skip key`, `keep actors`, the BCD score.
+  - New tests: screens.zt, flow.zt. tests/zeta: 171 ok.

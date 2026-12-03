@@ -1154,19 +1154,18 @@ A scene without logic (§C4).
 | Line | Semantics |
 |---|---|
 | `text [color C [on P]] x, y, s`; `text center y, s` | drawn in `enter`. `center` = (32 − len) // 2 on cells, rounded down (D65); the centre in pixels on bitmaps. Over a `picture` the background is transparent (m: 3.5–4.2 kT per letter). `color C [on P]`: **Not yet.** **zt today:** `center` counts cells on bitmaps too |
-| `number x, y, V digits n` | redrawn when V changes, like an entry of the HUD. **zt today:** drawn once, in `enter` |
-| `blink x, y, s [every n]`; `blink center y, s [every n]` | n = 32: visible for n frames, hidden for n frames. **zt today:** the default is 30 |
+| `number x, y, V digits n` | redrawn when V changes, like an entry of the HUD |
+| `blink x, y, s [every n]`; `blink center y, s [every n]` | n = 32: visible for n frames, hidden for n frames |
 | `tile`, `fill`, `blit` | drawn in `enter`. **zt today:** `blit` is not a screen line (`vdp.blit` is) |
 | `on BUTTON: STMT` | at the first `pressed` (after the hold-off of §A8) |
 | `on key K: STMT` | **Not yet.** |
-| `after N: STMT`, `every N [while C]: STMT` | the timers of §A8 (also in the `scene`s). `every` in a `screen`: **Not yet.** |
-| `enter: STMT` | after the lines drawn (built 2026-12-01: Boot to Shell's logo), with the screen off. **zt today:** the screen stays on (no blanking) |
+| `after N: STMT`, `every N [while C]: STMT` | the timers of §A8 (also in the `scene`s); `every` counts the frames with C true |
+| `enter: STMT` | after the lines drawn (built 2026-12-01: Boot to Shell's logo), with the screen off (the MSX's display; the Spectrum has none to turn off) |
 | `after N or BUTTON after M: STMT` | after N frames, or at the button if at least M frames have passed (built 2026-12-02: Boot to Shell's Panic) |
 | `demo` (as a statement) | §L23. **Not yet.** |
 
 - **Every frame:** blink → numbers → `on` in order → `after` in order.
-  The first that runs a `go` closes the frame. **zt today:** they run in
-  the order written, and a `go` does not close the frame.
+  The first that runs a `go` closes the frame.
 - **The screen:** without a `picture` it is `screen tiles` with the font,
   clean, white on black with a black border (D65).
 - **`keep`** (D55): no `cls`, sprites off, the screen and HUD of before
@@ -1182,17 +1181,18 @@ A scene without logic (§C4).
 |---|---|---|
 | `score digits n` | `score` is a **packed BCD** of n digits (⌈n/2⌉ bytes; D29). `score + k` with k constant is an addition with DAA; with k variable (u8/u16) it goes through a conversion first. **Built so far:** `score` is a u16 (0..65535), `score += k`, shown with n digits by the HUD; the packed BCD is not yet | ~100 T (k constant); ~1 kT (k variable) (s) |
 | `… extra life every N [max M] [sound S [priority p]]` | at every `score +` that passes a multiple of N: `lives + 1`, at most M (default 9). Built 2026-12-02 (mynos-3rsx.29): after each `score += k` the score is compared with the next threshold (one life a `score +=`) | +~60 T per `score +` |
-| `… best NAME [= V]` | the record, `per boot`, initial value V (0). It is updated when leaving the `out` scene (which can still test `score > best`) and when the `flow` goes back to the first scene after a victory (D30, revised). **Not yet** | |
-| `lives n [max m] out SCENE [after k]` | `lives` u8 `per game`. `lose life` takes 1 away; at 0, after k frames (default 0) it does `go SCENE` (D31). **Built so far:** `lives n [out SCENE]`, `hurt` takes a life and at 0 goes to SCENE at once; `max m`, `after k` and the statement `lose life` are not yet (zt says so) | |
-| `counter a, b [max m]` | u8 counters `per game`, saturated at m (255). Built: `counter a, b, …` (2026-12-02); `max m` not yet | |
-| `safe n blink b` | the values of `hurt` when the actor does not give them (90, 4). **Not yet** in `rules` (the actor's `safe`, `blink` are) | |
+| `… best NAME [= V]` | the record, `per boot`, initial value V (0). It is updated when leaving the `out` scene (which can still test `score > best`) and when the `flow` goes back to the first scene after a victory (D30, revised). Built 2026-12-03: a `u16`, per boot | |
+| `lives n [max m] out SCENE [after k]` | `lives` u8 `per game`. `lose life` takes 1 away; at 0, after k frames (default 0) it does `go SCENE` (D31). Built 2026-12-03: a controller's `hurt` is a `lose life`; at 0 `over` (the scene's `on over:`, then SCENE after k frames, rescaled at 50 Hz) | |
+| `counter a, b [max m]` | u8 counters `per game`, saturated at m (255): `c += k` is summed in 16 bits (k is evaluated twice). Built 2026-12-03 | |
+| `safe n blink b` | the values of `hurt` when the actor does not give them (90, 4) | |
 
 `new game` resets `score`, `lives`, counters, `var … per game` and worlds
-(`forget`); it does not touch `best`. **zt today:** it resets what is
-`per game`, not the worlds. `over [fade N]` goes to the `out`
-scene. **Not yet.** `on over:` in a scene runs when the lives reach 0, at once, before
-the `after k` wait (the GAME OVER written into Caves's ring). **Not yet.** In
-comparisons (`if score > 10000`) the constant becomes BCD.
+(`forget`); it does not touch `best`. `over [fade N]` runs the scene's
+`on over:`, then goes to the `out` scene (after k frames). `on over:` in
+a scene runs when the lives reach 0, at once, before the `after k` wait
+(the GAME OVER written into Caves's ring). `fade N`: **Not yet.** In
+comparisons (`if score > 10000`) the constant becomes BCD (**Not yet**,
+with the BCD score).
 
 ### `flow`
 
@@ -1200,7 +1200,8 @@ comparisons (`if score > 10000`) the constant becomes BCD.
 error, except for the closing of the ring: D32); in the last one before
 the closing it is a victory (`best` is updated). `skip key f5`: in every
 scene of the `flow` the key does `done`, in every build; `skip key f5
-debug` only with `--debug` (D33). **Not yet** (`flow`, `done`, `skip key`).
+debug` only with `--debug` (D33). Built 2026-12-03: `flow`, `done` (the
+first scene is the flow's); **Not yet:** `skip key`, `done fade N`.
 
 ## L21. Combat (§C6)
 

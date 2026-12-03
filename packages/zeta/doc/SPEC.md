@@ -153,7 +153,7 @@ music on the AY. With `zx48` among the targets one more line is enough
   `--report` prints it (**zt today:** it prints the sizes, the procs and
   their frames, not this order). For another order, the declarations are moved
   (D51).
-- **The first scene** is the first of the `flow` (**Not yet**); without a `flow`, the
+- **The first scene** is the first of the `flow`; without a `flow`, the
   first `scene` or `screen` declared; a `main` written by hand wins.
 - **Two times:**
   - *At build time* the compiler evaluates the constants, the assets, the
@@ -498,7 +498,7 @@ scene Caves world view palette CAVE_PAL music caves_song fade 8 every 2:   # not
     enter: border black
     update: ...
     every 150 while boss.alive: play roar_s     # scene timer; play: not yet (zt: sound S)
-    on over: banner "GAME OVER"                 # at zero lives, before the `after` of rules; not yet
+    on over: banner "GAME OVER"                 # at zero lives, before the `after` of rules (banner: not yet)
     script intro:                               # a scene script: sequences without an enum; not yet
         banner "READY" for 90                   # not yet
         wait 30
@@ -652,7 +652,7 @@ is accepted and ignored (the block is a statement, not a value).
 | `blit x, y, MAP` **Not yet** (zt has `vdp.blit(T.map, …)`, MSX) | | | |
 | `text [color C [on P]] x, y, s`; `text center y, s`. `color C [on P]`: **Not yet**. **Built so far:** `center` with a constant string | | | |
 | `number x, y, v digits n [spaces]`. **zt today:** `digits n` pads with zeros; `spaces` (and any other word after the value) is accepted and ignored | | | |
-| `blink x, y, s every n`. **Built so far:** in a `screen`'s lines only (every 30 without `every`) | | | |
+| `blink x, y, s every n`. **Built so far:** in a `screen`'s lines only (every 32 without `every`) | | | |
 | `border c` | | | |
 | `cls` | | | |
 | `recolor TILES ink c [on p]` **Not yet** | colour table | same | the attributes of the cells of those tiles |
@@ -1077,10 +1077,10 @@ and a documented cost. Every actor can redefine `update:` or a method
 
 ```
 rules:
-    score digits 6 extra life every 25000 best best   # best: not yet
-    lives 3 max 6 out GameOver               # max: not yet
+    score digits 6 extra life every 25000 best best
+    lives 3 max 6 out GameOver
     counter coins, keys
-    safe 90 blink 4                          # after a hit; not yet
+    safe 90 blink 4                          # after a hit
 ```
 
 - **What it declares:** `score` (packed BCD of `digits` digits: it is
@@ -1089,15 +1089,16 @@ rules:
   u16 (0..65535); `digits` is the HUD's.
 - **Statements that come from it:**
   - `score + n` (**zt today:** written `score += n`);
-  - `lose life`, which at zero sends to the `out` scene (**Not yet**);
+  - `lose life`, which at zero does `over`: the scene's `on over:`, then
+    the `out` scene;
   - `new game`, which resets everything that is `per game`.
 - **`best`** is the record. It is updated when leaving the `out` scene
   (which can still compare `score > best`) and at a victory (D30).
-  **Not yet.**
 
 ## C2. Sequence
 
-**Not yet** (zt has no `flow`, `skip key`, `done`, `over`, `on over`).
+**Not yet:** `skip key` and `fade N` (`flow`, `done`, `over`, `on over`
+are built).
 
 ```
 flow Title -> Descent -> Caves -> Base -> Run -> Ending -> Title
@@ -1155,7 +1156,7 @@ screen GameOver keep actors music over_song:         # over the stopped arena; k
 ```
 
 A `screen` is a scene without logic: text, picture, music, waits and
-keys. Statements are written on `on`/`after` and in `enter:`.
+keys. Statements are written on `on`/`after`/`every` and in `enter:`.
 
 - **The screen:** a `screen` starts clean. **`keep`** keeps the screen of
   the scene before, with its HUD, and turns off the sprites; **`keep
