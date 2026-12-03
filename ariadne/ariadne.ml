@@ -652,11 +652,39 @@ let restyle_at l ~width ~height =
           let counts = !Style.last_counts in
           let all = Style.compute ~width ~height l.sheets l.doc in
           Style.last_counts := counts;
-          let bad = ref [] and n = ref 0 in
+          let bad = ref [] and n = ref 0 and animated = ref 0 in
+          (* (an element animated or in transition: its value is of the
+             moment, this second cascade's a later one: not compared) *)
+          let running = Hashtbl.create 8 in
+          List.iter (fun (x : Dom.node) -> Hashtbl.replace running x.id ()) (Style.running_animations l.doc);
           Dom.iter (fun d -> match Style.get s d, Style.get all d with
               | a, b when (try a = b with Invalid_argument _ -> true) -> ()
-              | _ -> incr n; if List.length !bad < 5 then bad := Layout.prof_key d :: !bad) l.doc;
-          trace "style check: %s" (if !n = 0 then "the same" else Printf.sprintf "%d elements differ (%s)" !n (String.concat ", " (List.rev !bad)))
+              | _ when Hashtbl.mem running d.id -> incr animated
+              | a, b ->
+                incr n;
+                if List.length !bad < 5 then begin
+                  (* (the fields that differ, by their place in Style.t) *)
+                  let fields = match a, b with
+                    | Some a, Some b ->
+                      let ra = Obj.repr a and rb = Obj.repr b in
+                      List.filter_map (fun i -> if (try Obj.field ra i = Obj.field rb i with Invalid_argument _ -> true) then None
+                                        else Some (string_of_int i)) (List.init (Obj.size ra) Fun.id)
+                      |> String.concat " "
+                    | None, _ -> "none incrementally" | _, None -> "none in all" in
+                  let rec path (x : Dom.node) k = match x.parent with
+                    | Some p when k > 0 -> path p (k - 1) ^ " > " ^ Layout.prof_key x
+                    | _ -> Layout.prof_key x in
+                  let ext = match a, b with
+                    | Some a, Some b ->
+                      let ins (st : Style.t) = String.concat " " (Array.to_list (Array.map (function
+                          | Style.Auto -> "auto" | Style.Len (p, c) -> Printf.sprintf "%g+%g%%" p c) st.inset)) in
+                      let names (st : Style.t) = String.concat "," (List.map fst st.extra) in
+                      Printf.sprintf "; inset %s vs %s; extra %s vs %s" (ins a) (ins b) (names a) (names b)
+                    | _ -> "" in
+                  bad := Printf.sprintf "%s#%s [%s%s]" (path d 4) (Option.value (Dom.attr d "id") ~default:"") fields ext :: !bad
+                end) l.doc;
+          trace "style check: %s%s" (if !n = 0 then "the same" else Printf.sprintf "%d elements differ (%s)" !n (String.concat ", " (List.rev !bad)))
+            (if !animated > 0 then Printf.sprintf " (%d animated, not compared)" !animated else "")
         end;
         if prev <> None && only_free && snd !Style.last_counts = 0 then unchanged := true;
         if debug then trace "cascade: computed in %.0f ms (%d kept, %d computed)" ((now () -. tc0) *. 1000.)
