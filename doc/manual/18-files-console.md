@@ -19,7 +19,7 @@ services themselves are described in appendix E.6 to E.11; how
 
 `libmynos` makes a path absolute against the current directory, cleans
 it (`.`, `..`, doubled `/`), and chooses the service by its first
-component; the rest is the path inside the service, at most 63 bytes.
+component; the rest is the path inside the service, at most 255 bytes.
 Listing `/` shows the RAM disk's files and, after them, the mount points
 of the services that are running (`tmp`, `disk`). Nothing else is
 shared: there are no owners, permissions or links, and a descriptor
@@ -436,7 +436,7 @@ has input, and kill its `Foreground` program on Ctrl-C, as
 - memrofs and tmpfs are flat; only fatfs has directories. No owners,
   permissions, links or file locks.
 - A process has at most 64 open files; a path inside a service is at
-  most 63 bytes.
+  most 255 bytes (63 until December 2026); a name on the RAM disk, 63.
 - No pipes: `sh` runs a pipeline one command after the other, through
   files.
 - `freopen` and `tmpfile` bypass `libmynos` (appendix D.9).

@@ -81,6 +81,14 @@ val set_content : node -> node -> unit
 (** [set_content template fragment] *)
 
 val set_shadow : node -> node -> unit
+
+(** The tree's changes, by anyone (scripts, the parser): a count that
+    moves at each insertion, removal, text replaced or appended, shadow
+    root attached, slot assignment changed (a [slot] or [name] attribute,
+    assign()). [mutated] moves it, for the changes made outside this
+    module. *)
+val mutations : int Atomic.t
+val mutated : unit -> unit
 (** [set_shadow host root]: a shadow root (a fragment) attached *)
 
 val set_content_target : node -> node -> unit

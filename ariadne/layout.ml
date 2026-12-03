@@ -379,9 +379,10 @@ let next_okey o = let k = o.oprefix @ [ o.oseq ] in o.oseq <- o.oseq + 1; k
 let here_key o = o.oprefix @ [ o.oseq - 1 ]
 
 (* tree order's keys compared: a shorter first where one is the other's start *)
-let rec compare_okeys a b = match a, b with
+(* (ints: compared as such, not by the generic compare) *)
+let rec compare_okeys (a : int list) (b : int list) = match a, b with
   | [], [] -> 0 | [], _ -> -1 | _, [] -> 1
-  | x :: xs, y :: ys -> if x <> y then compare x y else compare_okeys xs ys
+  | x :: xs, y :: ys -> if x <> y then Int.compare x y else compare_okeys xs ys
 
 let add_item o it zk =
   Dynarray.add_last o.items_ it; Dynarray.add_last o.zkeys_ zk; Dynarray.add_last o.okeys_ (next_okey o)
@@ -610,6 +611,74 @@ let item_box = function
   | Gradient { x; y; w; h; _ } | Frame { x; y; w; h; _ } | Round { x; y; w; h; _ } -> (x, y, w, h)
   | Text { x; y; s; font; _ } -> (x, y - font.ascent, Fonts.width font s, font.ascent + font.descent)
   | Group { m; gx; gy; gw; gh; _ } -> map_rect m gx gy gw gh
+
+(* two items the same painting: the same item, or the same values (an
+   ancestor laid out anew emits its backgrounds and text anew); the
+   fonts, layers, gradients compared as the same objects *)
+let item_same a b = a == b || match a, b with
+  | Fill x, Fill y -> x.x = y.x && x.y = y.y && x.w = y.w && x.h = y.h && x.color = y.color
+  | Text x, Text y -> x.x = y.x && x.y = y.y && x.color = y.color && x.font == y.font && String.equal x.s y.s
+  | Image x, Image y ->
+    x.x = y.x && x.y = y.y && x.w = y.w && x.h = y.h && String.equal x.src y.src && x.clip = y.clip && x.op = y.op
+  | Bg x, Bg y ->
+    x.x = y.x && x.y = y.y && x.w = y.w && x.h = y.h && x.layer == y.layer && x.tint = y.tint && x.clip = y.clip && x.op = y.op
+  | Gradient x, Gradient y ->
+    x.x = y.x && x.y = y.y && x.w = y.w && x.h = y.h && x.g == y.g && x.clip = y.clip && x.op = y.op
+  (* (an iframe's box; what it shows is compared apart, by the window) *)
+  | Frame x, Frame y -> x.x = y.x && x.y = y.y && x.w = y.w && x.h = y.h && x.node == y.node && x.clip = y.clip
+  | Round x, Round y ->
+    x.x = y.x && x.y = y.y && x.w = y.w && x.h = y.h && x.color = y.color && x.clip = y.clip
+    && (x.r == y.r || x.r = y.r) && x.hole = y.hole && x.sides = y.sides
+  | _ -> false
+
+(* where two pages' paintings differ, item by item in painting order:
+   the box (in the page) covering the items of either that the other has
+   not at that place, a little wider (a glyph's overhang); [] if none.
+   None: not comparable so (other numbers of items, another height or
+   background), or an iframe's, a form control's or a transformed group's
+   item among them (their painting is more than their items): painted
+   whole. A frame of a running animation repaints only that (radio24's
+   carousel bar: 13 ms a frame painted whole, mynos-3a9g.83) *)
+let rec has_frame (items : item array) =
+  Array.exists (function Frame _ -> true | Group g -> has_frame g.items | _ -> false) items
+let damage (a : page) (b : page) =
+  if Array.length a.items <> Array.length b.items || a.height <> b.height || a.background <> b.background
+     || a.canvas <> b.canvas then None
+  else begin
+    let x0 = ref max_int and y0 = ref max_int and x1 = ref min_int and y1 = ref min_int in
+    (* [m]: a group's matrix, where its items' boxes go in the page *)
+    let add m it =
+      let x, y, w, h = item_box it in
+      let x, y, w, h = match m with Some m -> map_rect m x y w h | None -> (x, y, w, h) in
+      if w > 0 && h > 0 then begin
+        x0 := min !x0 x; y0 := min !y0 y; x1 := max !x1 (x + w); y1 := max !y1 (y + h)
+      end in
+    let whole = ref false in
+    (* (a transformed group the same but for some of its items, the same
+       number: those compared, their boxes through its matrix; radio24's
+       content is in such groups) *)
+    let rec cmp m (xa : item array) (xb : item array) =
+      let i = ref 0 and n = Array.length xa in
+      while not !whole && !i < n do
+        let ia = xa.(!i) and ib = xb.(!i) in
+        if not (item_same ia ib) then
+          (match ia, ib with
+           | Group ga, Group gb when m = None && Array.length ga.items = Array.length gb.items
+                                    && (ga.m == gb.m || ga.m = gb.m) && ga.gx = gb.gx && ga.gy = gb.gy && ga.gw = gb.gw
+                                    && ga.gh = gb.gh && ga.clip = gb.clip && ga.round = gb.round && ga.sticky == gb.sticky ->
+             cmp (Some ga.m) ga.items gb.items
+           (* (another group with a frame in it: painted whole, the frames'
+              places are the window's; else, as any item that differs,
+              what either painted: its box, a clip only cuts it) *)
+           | Group g, _ | _, Group g when has_frame g.items -> whole := true
+           | _ -> add m ia; add m ib);
+        incr i
+      done in
+    cmp None a.items b.items;
+    if !whole then None
+    else if !x1 <= !x0 || !y1 <= !y0 then Some []
+    else Some [ (!x0 - 2, !y0 - 2, !x1 - !x0 + 4, !y1 - !y0 + 4) ]
+  end
 
 let rec zcompare a b = match a, b with
   | [], [] -> 0
@@ -1159,6 +1228,33 @@ let atomic o (n : Dom.node) (st : Style.t) ~cw : atom_kind option =
       | Len (p, 0.) -> min w (int_of_float p)
       | Len (_, _) as l when cw > 0 -> min w (px l ~of_:cw)
       | _ -> w in
+    (* min-width, min-height, max-height (max-height a percentage only of a
+       definite containing block's height: resolve_heights) *)
+    let lim_w l = match l with Len (p, 0.) -> Some (int_of_float p) | Len _ when cw > 0 -> Some (px l ~of_:cw) | _ -> None in
+    let lim_h l = match l with Len (p, 0.) -> Some (int_of_float p) | _ -> None in
+    let minw = Option.value (lim_w st.min_width) ~default:0 and minh = Option.value (lim_h st.min_height) ~default:0 in
+    let maxw = Option.map (max minw) (lim_w st.max_width) and maxh = Option.map (max minh) (lim_h st.max_height) in
+    let clamp_h h = max minh (match maxh with Some m -> min h m | None -> h) in
+    (* CSS 2.1 10.4's table: a replaced element with a ratio, its width
+       and height both auto, within the four (the ratio kept where it can) *)
+    let constrain w h =
+      let inf = max_int and f = float_of_int and i x = int_of_float (Float.round x) in
+      let mw = Option.value maxw ~default:inf and mh = Option.value maxh ~default:inf in
+      if w <= 0 || h <= 0 then (max minw (min w mw), clamp_h h)
+      else
+        let ow = w > mw and uw = w < minw and oh = h > mh and uh = h < minh in
+        let sc a b c = f a *. f b /. f c in
+        if ow && oh then
+          (if f mw /. f w <= f mh /. f h then (mw, max minh (i (sc mw h w))) else (max minw (i (sc mh w h)), mh))
+        else if uw && uh then
+          (if f minw /. f w <= f minh /. f h then (min mw (i (sc minh w h)), minh) else (minw, min mh (i (sc minw h w))))
+        else if uw && oh then (minw, mh)
+        else if ow && uh then (mw, minh)
+        else if ow then (mw, max minh (i (sc mw h w)))
+        else if uw then (minw, min mh (i (sc minw h w)))
+        else if oh then (max minw (i (sc mh w h)), mh)
+        else if uh then (min mw (i (sc minh w h)), minh)
+        else (w, h) in
     (* drawn (once its pixels arrive) when its size is known, given or its
        own; else, for now, a frame with the alt text *)
     let box w h =
@@ -1167,18 +1263,18 @@ let atomic o (n : Dom.node) (st : Style.t) ~cw : atom_kind option =
     (match st.width, st.height, ratio with
      | Auto, Auto, None -> if alt = "" then None else Some (Word ("[" ^ alt ^ "]"))
      | w, Auto, Some r when not (is_auto w) ->
-       let w = clamp_w (px w ~of_:cw) in
-       Some (box w (int_of_float (float w *. r)))
+       let w = max minw (clamp_w (px w ~of_:cw)) in
+       Some (box w (clamp_h (int_of_float (float w *. r))))
      | Auto, h, Some r when not (is_auto h) ->
-       let h = px h ~of_:cw in
-       Some (box (clamp_w (int_of_float (float h /. r))) h)
+       let h = clamp_h (px h ~of_:cw) in
+       Some (box (max minw (clamp_w (int_of_float (float h /. r)))) h)
      | Auto, Auto, Some r ->
        let w0 = match num "width", natural with
          | Some w, _ when num "height" <> None -> int_of_float w
          | _, Some (w, _) -> w
          | _ -> 0 in
-       let w = clamp_w w0 in
-       Some (box w (int_of_float (Float.round (float w *. r))))
+       let w, h = constrain w0 (int_of_float (Float.round (float w0 *. r))) in
+       Some (box w h)
      (* (no ratio: an img representing nothing (empty alt, no picture
         size) has a natural size of zero, as an empty inline (the HTML
         Standard's rendering, images); one with alt text, a line's) *)
@@ -2233,7 +2329,10 @@ and block_ o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (st : S
     o.scrollers_ <- r.r_scrollers @ o.scrollers_;
     translate o m 0 (y - r.r_y);
     merge_bl r.r_result;
-    record r.r_result;
+    (* (where it was: recorded anew, it would be this record again, its
+       items copied and their keys made once more; an animation's frames
+       replay most of a page there, mynos-3a9g.83) *)
+    if y = r.r_y then Hashtbl.replace o.recorded_ n.id r else record r.r_result;
     r.r_result
   | None ->
     let abs0 = List.map (fun l -> List.length !l) o.abs in
@@ -2410,6 +2509,22 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
       Some (if st.border_box then max 0 (int_of_float (float bw /. st.aspect) - b 0 - b 2 - p 0 - p 2)
             else int_of_float (float content_w /. st.aspect))
     else definite_h in
+  (* (its own height or aspect-ratio's, within min-height and max-height,
+     min-height the stronger: CSS 2.1 10.7; a flex or grid container's
+     items stretched to that, not to its height alone: YouTube's player,
+     its full-bleed container's 56.25vw capped at 100vh - 169px) *)
+  let definite_h = match force_h, definite_h with
+    | None, Some h ->
+      let content (l : length) = match l with
+        | Len (v, 0.) -> let v = int_of_float v in Some (if st.border_box then max 0 (v - b 0 - b 2 - p 0 - p 2) else v)
+        | Len (v, pct) when o.cbh <> None ->
+          let v = int_of_float (v +. pct *. float (Option.get o.cbh) /. 100.) in
+          Some (if st.border_box then max 0 (v - b 0 - b 2 - p 0 - p 2) else v)
+        | _ -> None in
+      let h = match content st.max_height with Some m -> min h m | None -> h in
+      let h = match content st.min_height with Some m -> max h m | None -> h in
+      Some h
+    | _ -> definite_h in
   (* overflow: hidden, auto, scroll: what is drawn outside the padding box
      is cut (its height: a definite one, else at most max-height's) *)
   let saved_clip = o.clip in
@@ -2461,11 +2576,12 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
     | Some h when from_ratio && not st.overflow_clip -> max h content_h
     | Some h -> h
     | None -> content_h in
-  let content_h = max content_h (match st.min_height with
-      | Len (hp, 0.) -> int_of_float hp - (if st.border_box then vframe else 0) | _ -> 0) in
+  (* (max-height, then min-height: the stronger, CSS 2.1 10.7) *)
   let content_h = match st.max_height, force_h with
     | Len (hp, 0.), None -> min content_h (int_of_float hp - (if st.border_box then vframe else 0))
     | _ -> content_h in
+  let content_h = max content_h (match st.min_height with
+      | Len (hp, 0.) -> int_of_float hp - (if st.border_box then vframe else 0) | _ -> 0) in
   let h = vframe + valign + content_h in
   (* a scroll container: its padding box, its scrollable overflow (its
      descendants' boxes, as they would be unscrolled, and its padding) *)
@@ -2868,7 +2984,7 @@ and inline_layout o ~bfc (container : Style.t) atoms ~x ~y ~w ~depth =
         if st.visible && not st.transparent then begin
           o.op <- op_of st;
           if a.bg <> 0 && aw > 0 then
-            emit o (Fill { x = !cx; y = ty - f.ascent - 1; w = aw; h = f.ascent + f.descent + 2; color = rgb a.bg });
+            emit o (Fill { x = !cx; y = ty - f.ascent - 1; w = aw; h = f.ascent + f.descent + 2; color = bg_color a.bg });
           (match a.kind with
            | Word s -> emit o (Text { x = !cx; y = ty; s; color = st.color; font = f })
            | Box { w = bw; h = bh; label; frame; img; ctl; nested; ins } ->
@@ -4206,6 +4322,8 @@ type cache = {
   mutable c_dirty : (int, unit) Hashtbl.t option;      (* the elements whose subtree changed since (None: all) *)
   c_shapes : (int, int) Hashtbl.t;   (* each node's shape when laid out: its children's ids (an element), its length (a text) *)
   c_font_keys : (int, string) Hashtbl.t;   (* each element's font when laid out: a web font arrived, those whose font is another changed *)
+  mutable c_mutations : int;         (* Dom.mutations then: the shapes are looked at only if it moved *)
+  mutable c_font_gen : int;          (* Fonts.web_gen then: the fonts, only for restyled elements if it did not *)
 }
 
 (* a node's shape: what changes when nodes are inserted in it or removed
@@ -4218,11 +4336,12 @@ let shape (n : Dom.node) =
 
 let new_cache () = { c_measures = Hashtbl.create 1024; c_intrinsics = Hashtbl.create 1024; c_styles = None; c_size = (0, 0);
                      c_pics = Hashtbl.create 64; c_boxes = Hashtbl.create 1; c_dirty = None;
-                     c_shapes = Hashtbl.create 1024; c_font_keys = Hashtbl.create 1024 }
+                     c_shapes = Hashtbl.create 1024; c_font_keys = Hashtbl.create 1024; c_mutations = -1; c_font_gen = -1 }
 
 let reset_cache c =
   Hashtbl.reset c.c_measures; Hashtbl.reset c.c_intrinsics; Hashtbl.reset c.c_pics; c.c_styles <- None;
-  c.c_boxes <- Hashtbl.create 1; c.c_dirty <- None; Hashtbl.reset c.c_shapes; Hashtbl.reset c.c_font_keys
+  c.c_boxes <- Hashtbl.create 1; c.c_dirty <- None; Hashtbl.reset c.c_shapes; Hashtbl.reset c.c_font_keys;
+  c.c_mutations <- -1; c.c_font_gen <- -1
 
 (* the last layout's kept measurements: [changed], the nodes the scripts
    changed (None: anything may have) *)
@@ -4247,6 +4366,11 @@ let prepare_cache c ~image ~width ~height (styles : Style.styles) (doc : Dom.nod
   (* (its source as the layout picks it: a srcset's, a picture's, the src;
      each source looked at once, for all the imgs that show it) *)
   let looked = Hashtbl.create 64 in
+  (* (the tree as it was, no web font since: an animation's frames; the
+     nodes' shapes not looked at, nor the fonts of elements whose style is
+     the same. Walking them took two thirds of this, on every layout) *)
+  let mutations = Atomic.get Dom.mutations and font_gen = Fonts.locked (fun () -> !Fonts.web_gen) in
+  let tree_same = c.c_mutations = mutations and fonts_same = c.c_font_gen = font_gen in
   let pic_changed (n : Dom.node) =
     Dom.is_html n "img" && (match img_source ~vw:width ~vh:height n with
         | Some src ->
@@ -4267,7 +4391,7 @@ let prepare_cache c ~image ~width ~height (styles : Style.styles) (doc : Dom.nod
     let was = Hashtbl.find_opt c.c_font_keys n.id in
     Hashtbl.replace c.c_font_keys n.id k;
     was <> None && was <> Some k in
-  match c.c_styles, changed with
+  (match c.c_styles, changed with
   | Some prev, Some changed when c.c_size = (width, height) ->
     let dirty = Hashtbl.create 64 in
     (* a node's subtree is clean if its style is the one it was, the
@@ -4300,20 +4424,22 @@ let prepare_cache c ~image ~width ~height (styles : Style.styles) (doc : Dom.nod
            | _ -> if prof_on then dirty_note "style gained or lost"; false in
           let ch = Hashtbl.mem changed n.id in
           if ch && prof_on then dirty_note "changed";
-          let sh = shape n in
-          let reshaped = Hashtbl.find_opt c.c_shapes n.id <> Some sh in
-          Hashtbl.replace c.c_shapes n.id sh;
+          let reshaped = not tree_same && begin
+              let sh = shape n in
+              let r = Hashtbl.find_opt c.c_shapes n.id <> Some sh in
+              Hashtbl.replace c.c_shapes n.id sh; r end in
           if reshaped && not ch && prof_on then dirty_note "reshaped";
           let ch = ch || reshaped in
           let pic = same_style && not ch && pic_changed n in
           if pic && prof_on then dirty_note "picture";
-          let fnt = match Style.get styles n with Some st -> refont n st | None -> false in
+          let fnt = not (fonts_same && same_style) && (match Style.get styles n with Some st -> refont n st | None -> false) in
           if fnt && same_style && prof_on then dirty_note "font";
           same_style && not ch && not pic && not fnt
         | _ ->
-          let sh = shape n in
-          let reshaped = Hashtbl.find_opt c.c_shapes n.id <> Some sh in
-          Hashtbl.replace c.c_shapes n.id sh;
+          let reshaped = not tree_same && begin
+              let sh = shape n in
+              let r = Hashtbl.find_opt c.c_shapes n.id <> Some sh in
+              Hashtbl.replace c.c_shapes n.id sh; r end in
           not (Hashtbl.mem changed n.id) && not reshaped in
       if force && prof_on then dirty_note "shadow";
       if (not kids) && own && not force && prof_on then dirty_note "a child's";
@@ -4333,7 +4459,9 @@ let prepare_cache c ~image ~width ~height (styles : Style.styles) (doc : Dom.nod
       (match Style.get styles n with Some st -> ignore (refont n st) | None -> ());
       Hashtbl.replace c.c_shapes n.id (shape n);
       List.iter walk (Nodes.flat_children n) in
-    walk doc
+    walk doc);
+  (* (read before the walk: a change meanwhile is seen next time) *)
+  c.c_mutations <- mutations; c.c_font_gen <- font_gen
 
 (* an item's opacity in the dump, if it has one *)
 let op_note op = if op >= 255 then "" else Printf.sprintf " op %d" op
@@ -4385,7 +4513,14 @@ let dump p =
   Printf.bprintf b "height %d\n" p.height;
   Buffer.contents b
 
+(* the last layout's phases and their times (ms), in reverse: for
+   benches and slow-layout traces; [phase_clock] Unix's time where the
+   program has it (the core has no Unix) *)
+let phase_clock : (unit -> float) ref = ref Sys.time
+let phases : (string * float) list ref = ref []
 let rec layout ?(image = fun _ -> None) ?cache ?changed ?(scroll_of = fun _ -> (0, 0)) ~width ~height (styles : Style.styles) (doc : Dom.node) =
+  let ph_t = ref (!phase_clock ()) in phases := [];
+  let ph n = let t = !phase_clock () in phases := (n, (t -. !ph_t) *. 1000.) :: !phases; ph_t := t in
   let fonts0 = Fonts.locked (fun () -> !Fonts.web_gen) in
   (* (ARIADNE_LAYOUT_CHECK: the pictures' sizes as this layout saw them,
      for the whole one it is compared with: one arriving between the two
@@ -4406,6 +4541,7 @@ let rec layout ?(image = fun _ -> None) ?cache ?changed ?(scroll_of = fun _ -> (
             intrinsics; abs = [ ref [] ]; image; unsized_ = []; grids_ = []; grid_names = ([], 0, [], 0); caller = None;
             replay; dirty; recorded_ = Hashtbl.create (if cache = None then 1 else 256); scroll_of; scrollers_ = [];
             zkey = []; zctx = []; zkeys_ = Dynarray.create (); oprefix = []; oseq = 0; okeys_ = Dynarray.create (); item_keys = Hashtbl.create 64 } in
+  ph "prepare";
   let root = Dom.find (fun n -> Dom.is_html n "html") doc in
   let total =
     match root with
@@ -4424,6 +4560,7 @@ let rec layout ?(image = fun _ -> None) ?cache ?changed ?(scroll_of = fun _ -> (
      out in turn, till none is left) *)
   (* (a fixed box's: the viewport (CSS 2 §10.1), at the scroll 0; what it
      emitted kept, for {!scrolled}) *)
+  ph "flow";
   let fixed = ref [] in
   (match o.abs with
    | l :: _ ->
@@ -4439,9 +4576,13 @@ let rec layout ?(image = fun _ -> None) ?cache ?changed ?(scroll_of = fun _ -> (
          drain () in
      drain ()
    | [] -> ());
-  let ranges f = List.concat_map (fun (a, b) -> List.init (max 0 (f b - f a)) (fun i -> f a + i)) !fixed in
+  ph "abs";
+  (* (the fixed boxes' ranges, as arrays: a page whose content is in a
+     fixed box has most of its items, boxes and words in them; lists of
+     all of them took 5 ms a layout) *)
+  let ranges f = Array.concat (List.map (fun (a, b) -> Array.init (max 0 (f b - f a)) (fun i -> f a + i)) !fixed) in
   let pinned_item = Array.make (Dynarray.length o.items_) false in
-  List.iter (fun i -> pinned_item.(i) <- true) (ranges (fun m -> m.mi));
+  List.iter (fun (a, b) -> Array.fill pinned_item a.mi (max 0 (b.mi - a.mi)) true) !fixed;
   let bg_of n = match Option.bind n (Style.get styles) with
     | Some st when visible_color st.background -> Some (rgb st.background) | _ -> None in
   let canvas = match bg_of root with
@@ -4457,17 +4598,55 @@ let rec layout ?(image = fun _ -> None) ?cache ?changed ?(scroll_of = fun _ -> (
   (* the painting order: the items sorted by their stacking keys (a stable
      sort: tree order within a layer); a shorter key's next level is the
      flow's, (0, 0) *)
+  ph "bottom";
   let rec compare_zkeys a b = match a, b with
     | [], [] -> 0
     | x :: xs, [] -> let c = compare x (0, 0) in if c <> 0 then c else compare_zkeys xs []
     | [], y :: ys -> let c = compare (0, 0) y in if c <> 0 then c else compare_zkeys [] ys
     | x :: xs, y :: ys -> let c = compare x y in if c <> 0 then c else compare_zkeys xs ys in
   let items = Dynarray.to_array o.items_ and zkeys = Dynarray.to_array o.zkeys_ and okeys = Dynarray.to_array o.okeys_ in
-  let order = Array.init (Array.length items) Fun.id in
-  if Array.length zkeys = Array.length items && Array.length okeys = Array.length items then
-    Array.stable_sort (fun a b -> let c = compare_zkeys zkeys.(a) zkeys.(b) in
-                        if c <> 0 then c else compare_okeys okeys.(a) okeys.(b)) order;
+  let n_items = Array.length items in
+  let order = Array.init n_items Fun.id in
+  (* (as a stable sort by the two keys, in a few passes: a page has few
+     distinct layer keys, and within one layer its items come mostly in
+     tree order. Each item's layer ranked (the distinct keys sorted, equal
+     ones one rank), the items put in their ranks' runs in turn, a run
+     sorted by tree order only if it is not yet. A stable sort of all of
+     them, list keys compared, took 19 ms a layout for 15 000 items: a
+     running animation's every frame, mynos-3a9g.83) *)
+  if Array.length zkeys = n_items && Array.length okeys = n_items && n_items > 1 then begin
+    let ranks = Hashtbl.create 16 in
+    let seen = ref [] in
+    Array.iter (fun k -> if not (List.memq k !seen) then begin
+        seen := k :: (match !seen with a :: b :: _ -> [ a; b ] | l -> l);
+        if not (Hashtbl.mem ranks k) then Hashtbl.add ranks k 0 end) zkeys;
+    let distinct = Array.of_list (List.sort compare_zkeys (Hashtbl.fold (fun k _ acc -> k :: acc) ranks [])) in
+    let r = ref 0 in
+    Array.iteri (fun j k -> if j > 0 && compare_zkeys distinct.(j - 1) k <> 0 then incr r; Hashtbl.replace ranks k !r) distinct;
+    let nranks = !r + 1 in
+    let last_k = ref zkeys.(0) and last_r = ref (Hashtbl.find ranks zkeys.(0)) in
+    let rank = Array.map (fun k -> if k != !last_k then (last_k := k; last_r := Hashtbl.find ranks k); !last_r) zkeys in
+    let starts = Array.make (nranks + 1) 0 in
+    Array.iter (fun r -> starts.(r + 1) <- starts.(r + 1) + 1) rank;
+    for j = 1 to nranks do starts.(j) <- starts.(j) + starts.(j - 1) done;
+    let fill = Array.sub starts 0 nranks in
+    Array.iteri (fun i r -> order.(fill.(r)) <- i; fill.(r) <- fill.(r) + 1) rank;
+    for j = 0 to nranks - 1 do
+      let a = starts.(j) and b = starts.(j + 1) in
+      let sorted = ref true and i = ref (a + 1) in
+      while !sorted && !i < b do
+        if compare_okeys okeys.(order.(!i - 1)) okeys.(order.(!i)) > 0 then sorted := false;
+        incr i
+      done;
+      if not !sorted then begin
+        let run = Array.sub order a (b - a) in
+        Array.stable_sort (fun x y -> compare_okeys okeys.(x) okeys.(y)) run;
+        Array.blit run 0 order a (b - a)
+      end
+    done
+  end;
   let items = Array.map (fun i -> items.(i)) order in
+  ph "sort";
   (* sticky boxes: their containing blocks' boxes, now that they are laid out *)
   let items =
     if not (Array.exists has_sticky items) then items
@@ -4484,14 +4663,21 @@ let rec layout ?(image = fun _ -> None) ?cache ?changed ?(scroll_of = fun _ -> (
         | it -> it in
       Array.map fill items
     end in
-  let indices a f = Array.of_list (List.filter (fun i -> f a.(i)) (List.init (Array.length a) Fun.id)) in
+  ph "sticky";
+  (* (the indices where [f] holds, by a loop: few do, and the lists of
+     all of them made for each array took 9 ms a layout with radio24's
+     sheets) *)
+  let indices a f =
+    let acc = ref [] in
+    for i = Array.length a - 1 downto 0 do if f a.(i) then acc := i :: !acc done;
+    Array.of_list !acc in
   let hits_a = Dynarray.to_array o.hits_ and frags_a = Dynarray.to_array o.frags_ and links_a = Dynarray.to_array o.links_ in
   let sticks = { pitems = indices items has_sticky; phits = indices hits_a (fun h -> h.hstick <> 0);
                  pfrags = indices frags_a (fun h -> h.hstick <> 0); plinks = indices links_a (fun l -> l.lstick <> 0);
                  pscrollers = [] } in
-  let pins = { pitems = Array.of_list (List.filter (fun j -> pinned_item.(order.(j))) (List.init (Array.length order) Fun.id));
-               phits = Array.of_list (ranges (fun m -> m.mh)); pfrags = Array.of_list (ranges (fun m -> m.mf));
-               plinks = Array.of_list (ranges (fun m -> m.ml));
+  let pins = { pitems = indices order (fun i -> pinned_item.(i));
+               phits = ranges (fun m -> m.mh); pfrags = ranges (fun m -> m.mf);
+               plinks = ranges (fun m -> m.ml);
                (* (the scroll containers added: the list's first ones) *)
                pscrollers = List.concat_map (fun (a, b) ->
                    List.filteri (fun i _ -> i < b.ms - a.ms) (List.filteri (fun i _ -> i >= List.length o.scrollers_ - b.ms) o.scrollers_)
@@ -4499,6 +4685,7 @@ let rec layout ?(image = fun _ -> None) ?cache ?changed ?(scroll_of = fun _ -> (
   let page = { items; links = links_a; height = max total bottom; background; canvas;
     anchors = o.anchors_; unsized = o.unsized_; grids = o.grids_; hits = hits_a;
     frags = frags_a; scrollers = o.scrollers_; pins; sticks; view = (width, height); base = None; shifted = None } in
+  ph "arrays";
   (match cache with
    | Some c ->
      c.c_boxes <- o.recorded_;
@@ -4514,6 +4701,7 @@ let rec layout ?(image = fun _ -> None) ?cache ?changed ?(scroll_of = fun _ -> (
        if a <> b && Fonts.locked (fun () -> !Fonts.web_gen) = fonts0 then !on_check_fail (Printf.sprintf "%d replayed boxes; %s" !stats_replayed (first_difference a b))
      end
    | None -> ());
+  ph "end";
   page
 
 (* where two dumps first differ: the lines there *)

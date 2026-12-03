@@ -1,0 +1,167 @@
+# arcade.zt: a fixed-screen invaders game (msxdsl's arcade kit, written in
+# Zeta's vocabulary): a formation of aliens drawn with tiles marches across
+# the screen and down, faster as it thins, and drops bombs; the cannon
+# moves along the bottom (the cursors) and fires one shot at a time
+# (SPACE). Three lives; the formation reaching the cannon's row ends the
+# game. The forms: ship, fire, cells, formation, emits, strikes, harms,
+# score, die, hurt and on hurt, effect, hud, rules, music tempo.
+# The title, SPACE: the first wave (its HUD).
+# frames: 300
+# keys: 200:SPACE
+# expect screen: SCORE 00000  HI 00500   LIVES 3
+# scenario: play
+# SPACE held: the shots; the formation reaches the right edge (x 232),
+# steps down, comes back, thinning.
+# on: msx
+# frames: 1500
+# input: 200:SPACE 210: 300:SPACE 600:SPACE+LEFT 700:SPACE 900:SPACE+RIGHT 1000:SPACE
+# cost: 300
+# expect log: step 112 232 80
+# expect log: step 112 232 88
+# expect log: step 104 224 88
+# expect screen: SCORE 00280  HI 00500   LIVES 3
+# scenario: play zx
+# on: zx
+# frames: 1500
+# input: 30:SPACE 40: 100:SPACE 400:SPACE+LEFT 500:SPACE 700:SPACE+RIGHT 800:SPACE
+# cost: 300
+# expect log: step 112 232 80
+# expect log: step 112 232 88
+# expect log: step 104 224 88
+# scenario: over
+# The cannon stands still under the bombs: three lives, GAME OVER over the
+# formation, then the title.
+# frames: 3000
+# keys: 200:SPACE
+# expect log: hurt 2
+# expect log: hurt 0
+# expect screen: ARCADE
+# scenario: game over
+# on: msx
+# frames: 2000
+# keys: 200:SPACE
+# expect screen: SCORE 00000  HI 00500   LIVES 0
+# expect screen: GAME OVER
+# scenario: game over zx
+# on: zx
+# frames: 2200
+# keys: 200:SPACE
+# expect screen: SCORE 00000  HI 00500   LIVES 0
+# expect screen: GAME OVER
+
+game "Arcade" for msx1, zx48
+
+music none on zx48
+
+arena (8, 8)..(248, 192)
+
+tiles alien_t = txt "arcade/aliens.txt" palette {'.': black, 'A': magenta, 'B': cyan, 'C': light_green}
+
+sprite cannon_s color light_green:
+    ...X....
+    ..XXX...
+    ..XXX...
+    .XXXXX..
+    XXXXXXX.
+    XXXXXXX.
+    XXXXXXX.
+sprite shot_s color white:
+    ...X....
+    ...X....
+    ...X....
+    ...X....
+sprite bomb_s color light_yellow:
+    .X......
+    ..X.....
+    .X......
+    ..X.....
+    .X......
+sprite boom_s color light_red:
+    X..X..X.
+    .X.X.X..
+    ..XXX...
+    XXX.XXX.
+    ..XXX...
+    .X.X.X..
+    X..X..X.
+
+song march_m = mml a: "T90 O2 L4 [C<B->A-G]8"
+song title_m = mml a: "T140 O4 L8 EG>C<G EG>C<G FA>C<A G4R4" b: "O3 L2 C E F G"
+song over_m = mml a: "T80 O3 L4 GFED C2" b: "O2 L2 C<G> C1" once
+
+sfx zap = tone volume [13, 12, 11, 10, 9, 8, 6, 4, 2, 0] period [60, 72, 84, 96, 108, 120, 132, 144, 156, 168]
+sfx splat = tone volume [15, 13, 11, 9, 7, 5, 3, 1, 0] period [6, 6, 6, 6, 6, 6, 6, 6, 6] noise
+sfx ouch = tone volume [15, 15, 15, 15, 15, 15, 13, 11, 9, 7, 5, 3, 1, 0] period [20, 28, 20, 28, 20, 28, 20, 28, 20, 28, 20, 28, 20, 28] noise
+
+rules:
+    score best hi = 500
+    lives 3 out Over
+
+hud top:
+    "SCORE" at 0; score at 6 digits 5
+    "HI" at 13; hi at 16 digits 5
+    "LIVES" at 24; lives at 30 digits 1
+
+const POINTS: rom u8[] = [30, 20, 10]
+
+var wave: u8 = 0
+
+# the cannon: along the bottom, one shot at a time (Shot is a pool of 1)
+actor Player ship speed 2 dirs x hitbox (0, 2, 7, 5) sprite cannon_s:
+    fire Shot every 1 speed 4 from (0, -4) sound zap
+    hurt safe 100 blink 4 sound ouch priority 2
+    on hurt: clear Bomb; log "hurt {}", lives
+
+actor Shot max 1 hitbox (3, 0, 1, 4) sprite shot_s:
+    moves straight
+    bounds kill
+    strikes Alien once
+
+actor Bomb max 3 hitbox (1, 0, 2, 5) sprite bomb_s:
+    moves straight
+    bounds kill
+    harms Player
+
+effect Boom max 1 sprite boom_s life 8
+
+# the aliens: tiles, not sprites (a row of six would break the MSX1's four
+# sprites a line); two frames a kind, the frame flipping at each step
+actor Alien max 24 hitbox (1, 0, 14, 8) cells alien_t size (2, 1):
+    kind: u8
+    score POINTS[kind]
+    die effect Boom sound splat priority 1
+    draw frame kind * 2 + phase
+
+formation Invaders of Alien grid (6, 4) step (24, 16):
+    each kind = row * 3 // 4
+    march 8 down 8 within 16..=232 every 26..2
+    emits Bomb(vy = 2.0) chance 1 in 20 from (6, 8) while player.safe == 0
+    on step:
+        log "step {} {} {} {}", Invaders.left, Invaders.right, Invaders.bottom, Invaders.count
+        music tempo (24 - Invaders.count) * 4
+        if Invaders.bottom >= 168: over
+    on empty:
+        wave += 1
+        start_wave()
+
+# each wave starts a row lower, every fourth back at the top
+proc start_wave():
+    Invaders.start(16, (4 + (wave & 3)) * 8)
+
+screen Title music title_m:
+    text center 8, "ARCADE"
+    text center 14, "PRESS SPACE"
+    on fire:
+        new game
+        go Play
+
+scene Play music march_m:
+    enter:
+        cls
+        wave = 0
+        start_wave()
+        spawn Player(x = 120, y = 176, safe = 100)     # a grace: no bombs yet
+
+screen Over keep music over_m:
+    text center 12, "GAME OVER"
+    after 240 or fire after 60: go Title

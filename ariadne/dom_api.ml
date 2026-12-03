@@ -48,6 +48,7 @@ type t = {
   doc : Dom.node;
   mutable geometry : geometry;
   mutable version : int;                           (* one more at each change: a layout's freshness *)
+  mutable parsed : int;                            (* one more at each node the parser inserts *)
   cookies : (unit -> string) * (string -> unit);   (* document.cookie: read, set (the Loader's jar) *)
   fetch : string list -> string list;              (* a request: the browser's (fetch, XMLHttpRequest) *)
   fetches : (int, string list option ref) Hashtbl.t;   (* requests started: their answers when in *)
@@ -86,6 +87,7 @@ type t = {
   mutable frame_window : Dom.node -> string list;
   mutable sheet_text : Dom.node -> string option;      (* a <link>'s sheet as fetched *)
   mutable import_text : string -> string option;      (* an @import's sheet as fetched, by its URL *)
+  mutable url_now : string option;                    (* the document's URL changed in place (pushState, a fragment): the window's to show *)
   mutable event_stream : string -> string -> string -> head:(int -> string -> bool) -> write:(string -> unit) -> unit;
       (* an EventSource's request: URL, credentials mode, last event ID;
          [head status content-type] (-1: refused by CORS; false: not
@@ -142,13 +144,13 @@ let owner_of t (n : Dom.node) =
 
 let create ?(cookies = ((fun () -> ""), ignore)) ?(fetch = fun _ -> failwith "NetworkError: no network here")
     ?(prefetch = ignore) ?(ready = fun _ -> true) ?(clock = fun () -> 0.) doc =
-  let t = { doc; cookies; fetch; fetches = Hashtbl.create 4; spawn = (fun f -> f ()); gone = false; sleep = ignore; prefetch; prefetch_module = ignore; caret = None; caret_range = None; sel_segments = []; clipboard_read = (fun () -> ""); clipboard_write = ignore; ready; nodes = Hashtbl.create 256; runtime_nodes = Hashtbl.create 256; downloads_asked = []; changed = false; image_state = (fun _ -> [ "1"; "0"; "0" ]); image_pixels = (fun _ -> []); decode_picture = (fun _ -> []); canvases = Hashtbl.create 2; set_scroll = (fun _ _ _ -> ()); images_watched = Hashtbl.create 4; geometry = no_geometry; version = 0; loading_restyled = false;
+  let t = { doc; cookies; fetch; fetches = Hashtbl.create 4; spawn = (fun f -> f ()); gone = false; sleep = ignore; prefetch; prefetch_module = ignore; caret = None; caret_range = None; sel_segments = []; clipboard_read = (fun () -> ""); clipboard_write = ignore; ready; nodes = Hashtbl.create 256; runtime_nodes = Hashtbl.create 256; downloads_asked = []; changed = false; image_state = (fun _ -> [ "1"; "0"; "0" ]); image_pixels = (fun _ -> []); decode_picture = (fun _ -> []); canvases = Hashtbl.create 2; set_scroll = (fun _ _ _ -> ()); images_watched = Hashtbl.create 4; geometry = no_geometry; version = 0; parsed = 0; loading_restyled = false;
             navigation = None; outbox = []; opened = []; activation = neg_infinity; clock;
             start_worker = (fun _ _ -> failwith "no workers here"); end_worker = ignore; claim_port = ignore;
             ever_active = false; storage = (fun _ -> []); submit_request = None;
             websocket = (fun _ _ -> failwith "NetworkError: no WebSockets here");
             media = (fun op _ -> match op with "mediaCanPlay" -> [ "" ] | "mediaAutoplay" -> [ "0" ] | _ -> [ ""; "no media here" ]); media_end = ignore;
-            frame_realm = (fun _ -> []); frame_window = (fun _ -> []); sheet_text = (fun _ -> None); import_text = (fun _ -> None);
+            frame_realm = (fun _ -> []); frame_window = (fun _ -> []); sheet_text = (fun _ -> None); import_text = (fun _ -> None); url_now = None;
             event_stream = (fun _ _ _ ~head:_ ~write:_ -> failwith "no event streams"); event_sources = Hashtbl.create 1; focus_request = None; ignore_writes = 0; dirt = Hashtbl.create 16; check = Hashtbl.create 16; attr_changes = Hashtbl.create 16; dirt_all = false; set_realm_cx = (fun _ _ -> ()); prelude = (fun () -> []) } in
   Hashtbl.replace t.nodes doc.Dom.id doc;
   Mutex.protect owners_lock (fun () -> Hashtbl.replace owners doc.Dom.id t);
@@ -712,7 +714,9 @@ let call_ t op (args : string list) : string list =
   | "body", [ d ] -> opt (body_of (node t d))
   | "head", [ d ] -> opt (head_of (node t d))
   (* the tree's version: one more at each change (the prelude's caches) *)
-  | "domVersion", [] -> [ string_of_int t.version ]
+  (* (the tree's changes, a script's or the parser's: document.styleSheets
+     walks the tree again only after one) *)
+  | "domVersion", [] -> [ string_of_int t.version ^ "." ^ string_of_int t.parsed ]
   | "byId", [ root; id ] ->
     let root = node t root in
     if id = "" then []
@@ -873,7 +877,7 @@ let call_ t op (args : string list) : string list =
     List.iter (fun k ->
         let l = Hashtbl.find Nodes.manual k in
         Hashtbl.replace Nodes.manual k (List.filter (fun x -> not (List.exists (fun y -> y == x) nodes)) l)) keys;
-    Hashtbl.replace Nodes.manual s.id nodes; changed (); []
+    Hashtbl.replace Nodes.manual s.id nodes; Dom.mutated (); changed (); []
   | "replaceAll", [ p; c ] ->
     let p = node t p and c = node t c in
     Nodes.ensure_pre_insert_validity c p None [];
@@ -1045,6 +1049,15 @@ let call_ t op (args : string list) : string list =
   (* the User-Agent (navigator.userAgent: the requests' own) and the
      processor (navigator.platform, oscpu) *)
   | "userAgent", [] -> let u, m = !user_agent in [ u; m ]
+  | "urlChanged", [ u ] -> t.url_now <- Some u; []
+  (* window.stop(): a navigation asked for and not begun, dropped *)
+  | "stopNavigation", [] -> t.navigation <- None; t.submit_request <- None; []
+  (* (ARIADNE_PRESCRIPT: a file's script run in each page before its own,
+     as a developer's: what to watch from the start) *)
+  | "prescript", [] ->
+    (match Sys.getenv_opt "ARIADNE_PRESCRIPT" with
+     | Some f when f <> "" -> (try [ In_channel.with_open_bin f In_channel.input_all ] with _ -> [])
+     | _ -> [])
   | "trustworthy", [ origin ] ->
     (match Sys.getenv_opt "ARIADNE_TRUSTWORTHY" with
      | Some l when List.mem origin (List.map String.trim (String.split_on_char ',' l)) -> [ "1" ]
@@ -1710,6 +1723,7 @@ let mark_dirt ?old t op args =
    subtree, its parent and siblings rechecked (a parent rechecked already:
    its new child alone, the others are) *)
 let parsed_insert t (p : Dom.node) (c : Dom.node) =
+  t.parsed <- t.parsed + 1;
   (match c.kind with Dom.Element _ -> Hashtbl.replace t.dirt c.id c | _ -> ());
   if Hashtbl.mem t.check p.id then
     (match c.kind with Dom.Element _ -> Hashtbl.replace t.check c.id c | _ -> ())

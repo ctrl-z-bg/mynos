@@ -546,7 +546,7 @@ last commit that still builds with that toolchain `legacy-last`.
 | mynos-awn | `mynos-core/kernel/` | One CPU: threads and domains run in turn, not in parallel. |
 | mynos-37p | `mynos-core/kernel/` | The io privilege is all or nothing (no per-port I/O bitmap yet); copies to user memory go through `copy_to_user` only where a call blocks first (`recv`, `wait4`): elsewhere the entry check suffices, as the kernel is not preempted. |
 | — | `mynos-core/kernel/threads.c` | Native MyNOS threads (`mynos_threadCreate`) share their creator's TLS: code that uses the C library should use pthreads. |
-| — | `mynos-lib/src/fileio.c` | `/` (memrofs) is read-only and flat, `/tmp` (tmpfs) flat and in memory; `/disk` (fatfs) has directories. `rename` within one service; paths up to 63 characters inside a service. |
+| — | `mynos-lib/src/fileio.c` | `/` (memrofs) is read-only and flat, `/tmp` (tmpfs) flat and in memory; `/disk` (fatfs) has directories. `rename` within one service; paths up to 255 characters inside a service (63 until 2026-12-03, mynos-qm03). |
 | — | `services/ata/ata.ml` | One disk (primary master), PIO with polling, LBA28 (128 GB). |
 | — | `mynos-lib/src/socket.c`, `fileio.c` | BSD sockets: IPv4 only; no TLS (`net/1`'s `Connect_tls` is not a socket call); a non-blocking `connect` waits. `poll` with the console and sockets together asks each in turn every 20 ms. |
 | — | `services/net/netd.c` | TLS: clients only (no `Listen_tls`); no revocation checks (CRL, OCSP); Mozilla's list is parsed at the first TLS connection (about 1.5 s in QEMU), later handshakes take 0.2-0.4 s; the clear bytes travel between netd and the program over IPC. |
@@ -3624,3 +3624,74 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   `pkg-build.sh` puts the licence's text in an archive that has none;
   `make-release.sh` ships the four. The bytecode packages were built
   again from main and republished with their licences.
+- **2026-12-03** — Zeta 0.6 begun (epic mynos-3rsx.51) with the bugs of
+  the SPEC audit (mynos-3rsx.47). `i16(f)`/`u16(f)` round a fix down.
+  `hz` in a constant expression is computed by the build with whole
+  numbers, as a `const` (the owner's choice: 100 on the MSX, not 1). A
+  vocabulary actor's scripts run (after its steps, SPEC §A7). The
+  implicit drawing is for an actor without an update written by hand
+  (the owner's choice, D54 rewritten: LANDFALL's `update: pass` actors
+  stay the scene's). PT3 plays on the 128K. New tests: core.zt and
+  pt3zx.zt (`# expect sound: yes`, run_zx's SOUND). tests/zeta: all
+  ok; of the 103 images only vocab2's changed (its Rock now drawn).
+- **2026-12-03** — Zeta 0.6, the screens and the rules' flow (LIBRARY
+  L19, L20; mynos-3rsx.35, .36).
+  - Screens: the frame's order (blinks, numbers, on, then the timers),
+    the first `go` closing the frame; `number` drawn again when its
+    value changes; `blink` every 32; `every N [while C]`; drawn with the
+    MSX's display off.
+  - Rules: `best NAME [= V]`; `lives n [max m] out S [after k]`;
+    `lose life` (a controller's hurt is one); `over` and a scene's
+    `on over:`; `counter … max m` (counters saturate);
+    `safe n blink b`; `new game` forgets the worlds.
+  - Flow: `flow A -> B -> … [-> A]` with `done` (the first scene is the
+    flow's; closing the ring keeps the record).
+  - Left to the ports: picture, palette/fade, coloured text, `on key`,
+    `skip key`, `keep actors`, the BCD score.
+  - New tests: screens.zt, flow.zt. tests/zeta: 171 ok.
+- **2026-12-03** — Zeta 0.6, the tools (mynos-3rsx.50, the owner's
+  choices).
+  - `zt build --debug`: `log` is built only with it (zt run, test,
+    profile and tests/zeta build with it).
+  - `zt build --tap`: a tape for the 48K or the 128K, loaded by the ROM
+    as on a real machine; the 128K's banks are paged in by its loader.
+  - `--report` prints the files in their order of declaration, now the
+    SPEC's: the root, its folder, then the `use` folders.
+  - The static cost estimate is dropped, into the new
+    packages/zeta/doc/IDEAS.md (the annex of the forms no game needed).
+  - tests/zeta: 173 ok, the two tapes among them.
+- **2026-12-03** — Zeta 0.6, msxdsl's arcade kit in the vocabulary
+  (mynos-3rsx.51.2; the owner: general forms, not a copy of the ROM).
+  - New in LIBRARY: `formation F of A grid (c, r) step (dx, dy)` (a grid
+    that marches together: `march … within a..b every slow..fast`,
+    `each`, `emits`, `on step:`, `on empty:`, `F.start`, `F.count`,
+    `F.bottom`), and the actors' `emits` (every E or chance 1 in N).
+  - Built: `cells T size (w, h)` (D68: actors drawn with tiles, which
+    move), the `draw [options]` line (D54), the `ship` controller (L14)
+    with `fire … dir … on B`, `score E`, `on hurt:`, `music tempo d`,
+    the `hud` of a game without a world (drawn in the scenes, updated
+    in the keep screens) with `"TEXT" at c`.
+  - `A.count` and `A.count == 0` use runtime loops (zt_count, zt_any:
+    ~40 T a slot, they were ~90): every game.
+  - tests/zeta/games/arcade.zt (the port, also a package example) and
+    formation.zt: MSX1 16.6 kT a frame on average, 33.9 at worst
+    (msxdsl's kit 13 and 41); ZX 48K ~30 kT, a frame at 64-70 kT now and
+    then (the beeper). tests/zeta: 183 ok.
+- **2026-12-03** — BASIC's manual is CC BY 4.0, as MyNOS's documentation
+  (the owner's, to keep the documentation uniform): moved into its
+  package (`packages/basic/doc`), it had fallen under `packages/LICENSE`'s
+  MIT. `packages/basic/doc/LICENSE` (CC BY 4.0, its examples also MIT)
+  goes into the package as `manual/LICENSE`; the spec's `LICENSE`, the
+  package's README, `packages/LICENSE`, `COPYING` and
+  `doc/decisions/licenses.md` say so. BASIC itself stays MIT. Published
+  again (mynos-packages b5265a1, basic 1.0 with `manual/LICENSE`).
+- **2026-12-03** — A path inside a file service may be 255 characters
+  long, not 63 (mynos-qm03): `FS_NAMEMAX` 256 in libmynos, the RAM
+  disk's entries keep their 64 bytes (`FILENAMEMAXLEN`), tmpfs's names
+  up to 255; the FAT test checks a path of 178 characters, also as the
+  current directory. The manual (7.5, 18, appendix E) says so.
+- **2026-12-03** — `htop` in utils 1.3 (mynos-4gj0): `top` in a whole
+  screen (bars, a table that scrolls, sorts, the tree, search, filter,
+  end a process), on the console, in a terminal and through ssh; `top`
+  and `htop` share `Procs`, and `top`'s load now counts all the
+  processors (it said 0% busy on four, JOURNAL-apps).

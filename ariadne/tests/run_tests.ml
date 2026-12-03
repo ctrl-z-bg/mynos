@@ -201,6 +201,37 @@ let sources () =
    check "layout: vertical-align: a length, middle, top, bottom, text-top"
      (y "r" + 10 = base - 5 && y "m" + 10 = base - 4 && y "t" = 0 && h "l" = 60 && y "o" = 0
       && base > 40 && y "tt" < base - 10));
+  (* an image's max-height: 100% in an inline (a picture): of its containing
+     block's height, the block container's (Google's doodle: 500x200 in a
+     150px box, drawn over the search box) *)
+  (let doc = Html.parse {|<body style="margin:0"><div style="display:grid;height:150px;grid-template-rows:minmax(0,1fr)"><div style="height:100%;max-height:230px;text-align:center"><div style="height:calc(100% - 200px)"></div><picture><img src="d.gif" width="500" height="200" style="max-height:100%;max-width:100%;width:auto;vertical-align:bottom"></picture></div></div><p id=after>after</p>|} in
+   let st = Style.compute ~width:800 ~height:600 [] doc in
+   let page = Layout.layout ~width:800 ~height:600 st doc in
+   let imgs = Array.to_list page.items |> List.filter_map (function Layout.Image { x; y; w; h; _ } -> Some (x, y, w, h) | _ -> None) in
+   let ok = match imgs with [ (_, y, w, h) ] -> h = 150 && w = 375 && y = 0 | _ -> false in
+   if not ok then List.iter (fun (x, y, w, h) -> Printf.printf "doodle img %d,%d %dx%d\n" x y w h) imgs;
+   check "layout: an image's max-height: 100% inside an inline, of its block container's height" ok);
+  (* an inline box's translucent background: its alpha kept (blended),
+     not drawn opaque (YouTube's description, a black bar) *)
+  (let doc = Html.parse {|<body style="margin:0"><p>a <span style="background: rgba(0, 0, 0, 0.05)">bb</span> c</p>|} in
+   let st = Style.compute ~width:800 ~height:600 [] doc in
+   let page = Layout.layout ~width:800 ~height:600 st doc in
+   let fills = Array.to_list page.items |> List.filter_map (function Layout.Fill { color; w; _ } when w > 0 -> Some color | _ -> None) in
+   check "layout: an inline box's translucent background keeps its alpha"
+     (List.exists (fun c -> c lsr 24 > 0 && c lsr 24 < 255 && c land 0xFFFFFF = 0) fills && not (List.mem 0 fills)));
+  (* a flex row whose height max-height clamps: its items stretched to the
+     clamped height, not its height property's (CSS 2.1 10.7, Flexbox 9.4):
+     YouTube's player box *)
+  (let doc = Html.parse {|<body style="margin:0"><div id=d style="display:flex; height:500px; max-height:300px; min-height:100px">
+     <div id=i style="flex:1"></div></div>
+     <div id=e style="display:flex; height:50px; min-height:120px; max-height:80px"><div id=j style="flex:1"></div></div>|} in
+   let st = Style.compute ~width:800 ~height:600 [] doc in
+   let idx = Layout.index (Layout.layout ~width:800 ~height:600 st doc) in
+   let find id = let r = ref doc in Dom.iter (fun n -> if Dom.attr n "id" = Some id then r := n) doc; !r in
+   let h id = match Layout.element_box idx (find id) with Some r -> r.rh | None -> -1 in
+   if h "d" <> 300 || h "i" <> 300 || h "e" <> 120 || h "j" <> 120 then Printf.printf "flex clamp: d %d i %d e %d j %d\n" (h "d") (h "i") (h "e") (h "j");
+   check "layout: a flex row clamped by max-height (min-height the stronger), its items stretched to that"
+     (h "d" = 300 && h "i" = 300 && h "e" = 120 && h "j" = 120));
   (* a column flex container whose height max-height clamps: its items
      shrink into it (CSS Flexbox 9.7), a scroll container's automatic
      minimum height 0 (4.5): YouTube's consent dialog *)

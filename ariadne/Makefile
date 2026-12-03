@@ -104,6 +104,10 @@ tests/render.byte: $(CORE) tests/render.ml
 tests/bench.byte: $(CORE) tests/bench.ml
 	ocamlc -I . -I +unix -o $@ unix.cma $(CORE) tests/bench.ml
 
+# a CSS animation's frames timed (restyle, relayout): ocamlrun tests/anim_bench.byte FILE [FRAMES]
+tests/anim_bench.byte: $(CORE) tests/anim_bench.ml
+	ocamlc -I . -I +unix -o $@ unix.cma $(CORE) tests/anim_bench.ml
+
 # the stages in several domains at once (mynos-3a9g.70): ocamlrun tests/parbench.byte DIR...
 tests/parbench.byte: $(CORE) tests/parbench.ml $(MYNOS)
 	$(OCAMLC) -I . -o $@ unix.cma $(CORE) tests/parbench.ml

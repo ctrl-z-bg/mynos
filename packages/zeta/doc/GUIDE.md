@@ -14,8 +14,10 @@ writing or changing a game; the rest is in this folder:
   and an example disagree, the example is right. `rooms.zt` (a world of
   rooms, a platformer hero, bats, a HUD, songs; for msx1, zx48, zx128) and
   `castle.zt` (PNG art, a Tiled map) and `robotron.zt` (all four machines: twinstick,
-  waves from a CSV, ayFX sounds, MML files, tile sheets, Aim) are whole
-  games; `twin.zt` (a
+  waves from a CSV, ayFX sounds, MML files, tile sheets, Aim) and
+  `arcade.zt` (an invaders game: a formation of aliens drawn with tiles,
+  a ship that fires, bombs emitted, the HUD of a game without a world)
+  are whole games; `twin.zt` (a
   twinstick hero, `controls:`, an arena), `hello.zt`,
   `counter.zt`, `pool.zt`, `scenes.zt`, `scripts.zt`, `tables.zt` show one
   thing each.
@@ -106,6 +108,12 @@ controls:
   `fire Shot every 6 dirs 8 speed 4 from (6, 6)`, and
   `actor Shot max 4 sprite shot_s hitbox (0, 0, 4, 4):` with `bounds kill`:
   see `twin.zt`.
+- Fixed-screen shooters (LIBRARY L14, L22, L23): `actor Player ship
+  speed 2 dirs x sprite cannon_s:` with `fire Shot every 1 speed 4`;
+  `actor Alien max 24 cells alien_t size (2, 1):` (tiles, not sprites)
+  with `draw frame kind * 2 + phase`; `formation Invaders of Alien grid
+  (6, 4) step (24, 16):` with `march …`, `emits Bomb(vy = 2.0) chance 1 in
+  20`, `on step:`, `on empty:`: see `arcade.zt`.
 - The vocabulary (`world ... = rooms "f.txt"`, `actor Hero platformer ...`,
   `rules:`, `hud top:`, `moves wave ...`, `harms Hero`, `sfx`, `song = mml`)
   does most of the work: see `rooms.zt`, then LIBRARY.
@@ -144,7 +152,10 @@ in code written by hand are not: write them as `const T = 90 * hz //
 ## Build, test, look
 
 - `zt build GAME.zt [--target T]`: the images; errors as `FILE:LINE: message`.
-  `--report`: the code's and RAM's sizes, procedure by procedure.
+  `--report`: the files in their order, the code's and RAM's sizes,
+  procedure by procedure. `--debug`: `log` built (`zt test` and `zt run`
+  build with it). `--tap`: a tape for the Spectrum, instead of a
+  snapshot.
 - `zt test GAME.zt [--target T]`: the scenarios in the game line's file's
   comment lines, on each machine of the game line (headless):
 

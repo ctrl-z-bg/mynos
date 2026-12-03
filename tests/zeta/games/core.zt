@@ -1,0 +1,62 @@
+# core.zt: the language's core where it was wrong (mynos-3rsx.47): a
+# fix's whole part as a 16-bit integer (rounded down), a constant
+# expression with hz computed by the build with whole numbers (100 on the
+# MSX, 83 on the Spectrum, as with a const), the scripts of an actor with
+# the vocabulary's lines and no update, the implicit drawing of an actor
+# with a sprite and no update (two sprites shown: Drifter and Rock).
+# on: msx
+# frames: 300
+# expect log: i16 -3 5 u16 200
+# expect log: hz 100 100 100 n 100
+# expect log: script at 11 x 61
+# expect sprites: 2
+# scenario: zx
+# on: zx
+# frames: 120
+# expect log: i16 -3 5 u16 200
+# expect log: hz 83 83 83 n 100
+# expect log: script at 11 x 61
+
+game "Core" for msx1, zx48
+rate native                         # the vocabulary's numbers as written: the same frames on the ZX
+
+sprite dot color white:
+    XXXX
+    XXXX
+    XXXX
+    XXXX
+
+# the vocabulary's line, a script, no update: act_, its script, look_
+actor Drifter sprite dot:
+    moves straight
+    script tell:
+        wait 10
+        log "script at {} x {}", t, int(x)
+
+# a sprite and nothing else: drawn
+actor Rock sprite dot:
+    x: u8
+    y: u8
+
+const N = 60
+
+var t: u16 = 0
+var f: fix = 0
+var g: ufix = 0
+var a: u8 = 0
+var b: u8 = 0
+var c: u16 = 0
+
+scene Play:
+    enter:
+        f = -2.5
+        g = 200.75
+        log "i16 {} {} u16 {}", i16(f), i16(fix(5.5)), u16(g)
+        a = 100 * hz // 60
+        c = 100 * hz // 60
+        b = u8(100 * hz // 60)
+        log "hz {} {} {} n {}", a, b, c, 100 * N // 60
+        spawn Drifter(x = 50, y = 60, vx = 1.0, vy = 0)
+        spawn Rock(x = 120, y = 100)
+    update:
+        t += 1

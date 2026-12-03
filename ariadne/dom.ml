@@ -30,6 +30,13 @@ type node = {
 }
 
 let next_id = ref 0
+(* the tree's changes, by anyone (scripts, the parser): a count that moves
+   at each insertion, removal, text replaced or appended, shadow root
+   attached, slot assignment changed. The layout's cache looks at the
+   nodes' shapes only when it moved (an animation's frames: it did not;
+   mynos-3a9g.83) *)
+let mutations = Atomic.make 0
+let mutated () = Atomic.incr mutations
 
 let make kind =
   incr next_id;
@@ -56,7 +63,7 @@ let rec originating n = if n.id >= 0 then n else match n.parent with Some p -> o
 let doctype ?(public_id = "") ?(system_id = "") name =
   make (Doctype { name; public_id; system_id })
 let set_content t f = t.content <- Some f; f.host <- Some t
-let set_shadow e r = e.shadow <- Some r; r.host <- Some e
+let set_shadow e r = e.shadow <- Some r; r.host <- Some e; mutated ()
 let set_content_target t f = t.content <- Some f
 
 let html_ns = "http://www.w3.org/1999/xhtml"
@@ -118,7 +125,8 @@ let remove n =
    | Some p ->
      !on_remove n;
      (match n.prev with Some s -> s.next <- n.next | None -> p.first_child <- n.next);
-     (match n.next with Some s -> s.prev <- n.prev | None -> p.last_child <- n.prev));
+     (match n.next with Some s -> s.prev <- n.prev | None -> p.last_child <- n.prev);
+     mutated ());
   n.parent <- None; n.prev <- None; n.next <- None
 
 (* told of a node inserted (its subtree with it): the HTML Standard's
@@ -142,11 +150,18 @@ let insert_before parent child reference =
     child.prev <- r.prev;
     (match r.prev with Some p -> p.next <- Some child | None -> parent.first_child <- Some child);
     r.prev <- Some child);
+  mutated ();
   !on_insert child
 
 let append parent child = insert_before parent child None
 
-let set_attrs n a = match n.kind with Element e -> e.attrs <- a; n.cls <- None | _ -> ()
+let set_attrs n a = match n.kind with
+  | Element e ->
+    (* (slot, a slot's name: which slot an element is assigned to) *)
+    let v l k = List.find_map (fun (x : attr) -> if x.name = k then Some x.value else None) l in
+    if v e.attrs "slot" <> v a "slot" || v e.attrs "name" <> v a "name" then mutated ();
+    e.attrs <- a; n.cls <- None
+  | _ -> ()
 let scripted : (int, unit) Hashtbl.t = Hashtbl.create 4
 let set_quirks n q = match n.kind with Document d -> d.quirks <- q | _ -> ()
 let content_type n = match n.kind with Document d -> d.ctype | _ -> ""
