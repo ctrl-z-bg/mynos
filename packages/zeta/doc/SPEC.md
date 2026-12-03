@@ -730,6 +730,7 @@ image), not the scene's.
 ```
 sprite hero_s = png "hero.png" size 16 mirror          # frames from left to right
 sprite hero_s = txt "hero.txt" size 16 mirror color light_green   # art in text
+sprite car_s = txt "car.txt" palette {'R': medium_red, 'K': black} layers 2   # colours in text
 sprite boss_s = png "boss.png" figure (32, 32) layers 2 # MSX2
 sprite (slime, archer, bat) = png "sprites/{}.png" size 16        # by position; not yet
 sprites spr = png "sprites/*.png" size 16               # a bank: spr.hero, spr.grunt; not yet
@@ -738,7 +739,9 @@ sprites clash                                           # ZX: the sprite's colou
 ```
 
 - **`txt`:** as for the tiles; `.` is transparent, every other character
-  is the `color C`. A frame smaller than `size` is completed with `.` on
+  is the `color C`; or, with `palette {'c': colour, …}` (no `color`), each
+  character its colour, the art then taken as a png's: `layers 2`
+  (2026-12-03, racer.zt's car: red, then the windows and wheels). A frame smaller than `size` is completed with `.` on
   the right and at the bottom.
 - **A bank** (a single name for many files, or for the entries of an
   `.afb`, §B3) is a namespace like a tile sheet: `spr.hero` does not

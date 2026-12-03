@@ -4050,8 +4050,16 @@ let check (decls : Syntax.decl list) : game =
         define p.name (GProc { pr with inline = p.inline; budget = p.budget; pbank = Option.value p.bank ~default:0 }) line
       | Sprite (n, opts, src) -> (try
         if List.mem_assoc n !sheets then err line "a second sprite %s" n;
-        (* palette P: the colours of an MSX2 palette (its 0..255 RGB) *)
+        (* palette P: the colours of an MSX2 palette (its 0..255 RGB); a
+           txt's palette {'c': colour, …}: its characters' colours, the
+           art then a picture as a png's (several colours, layers) *)
+        let txt_pal = match List.assoc_opt "palette" opts with
+          | Some (Some { Syntax.e = Dict kv; _ }) ->
+            List.map (fun (k, v) -> (match eval [] k with VInt c -> Char.chr c | _ -> err line "palette {'c': colour}"),
+                                    int_of line (eval [] v)) kv
+          | _ -> [] in
         let custom = match List.assoc_opt "palette" opts with
+          | Some (Some { Syntax.e = Dict _; _ }) -> None
           | Some (Some { Syntax.e = Name "sprite8"; _ }) ->
             (* screen 8's 16 fixed sprite colours (msxdsl's SPRITE8, as
                openMSX shows them) *)
@@ -4098,10 +4106,30 @@ let check (decls : Syntax.decl list) : game =
           | Some (VList [ a; b ]) -> Some (int_of line a, int_of line b)
           | Some _ -> err line "sprite … figure (w, h)"
           | None -> None in
-        (match src with
-         | File ("png", path) ->
+        let picture = match src with
+          | File ("png", path) -> Some (path, Pic.read_png path (read_rel line path))
+          | File ("txt", path) when txt_pal <> [] ->
+            if List.mem_assoc "color" opts then err line "sprite = txt … palette {…}: the colours are the palette's, not color";
+            let frames = art_frames line (String.split_on_char '\n' (read_rel line path)) in
+            let nf = List.length frames in
+            let im = { Pic.w = size * nf; h = size; rgb = Array.make (size * size * nf) 0; alpha = Array.make (size * size * nf) 0 } in
+            List.iteri (fun f rows ->
+                if List.length rows > size then err line "a frame is %d rows, a sprite %d" (List.length rows) size;
+                List.iteri (fun y r ->
+                    if String.length r > size then err line "a frame row is %d wide, a sprite %d" (String.length r) size;
+                    String.iteri (fun x c -> if c <> '.' then begin
+                        let k = match List.assoc_opt c txt_pal with
+                          | Some k when k >= 1 && k <= 15 -> k
+                          | Some _ -> err line "palette {'%c': …}: a colour 1 to 15" c
+                          | None -> err line "the colour of '%c' is not in the palette" c in
+                        let r, g, b = Pic.palette.(k) and i = y * im.w + f * size + x in
+                        im.rgb.(i) <- (r lsl 16) lor (g lsl 8) lor b;
+                        im.alpha.(i) <- 255 end) r) rows) frames;
+            Some (path, im)
+          | _ -> None in
+        (match picture with
+         | Some (path, im) ->
            let layers = Option.value (ints "layers") ~default:1 in
-           let im = Pic.read_png path (read_rel line path) in
            (* row r: the sheet's r-th row of frames only *)
            let im = match ints "row" with
              | Some r ->
@@ -4128,7 +4156,8 @@ let check (decls : Syntax.decl list) : game =
                                      quarters = (match figure with Some (w, h) -> (w / 16) * (h / 16) | None -> 1);
                                      fig_nx = (match figure with Some (w, _) -> w / 16 | None -> 1) }) :: !sheets;
            raise_notrace Exit
-         | _ -> ());
+         | None -> ());
+        if List.mem_assoc "layers" opts then err line "sprite … layers: a png's, or a txt's with palette {…}";
         let rows = match src with
           | Art rows -> rows
           | File ("txt", path) ->

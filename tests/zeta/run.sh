@@ -27,8 +27,10 @@
 #   only that) of NAME.asm with sjasmplus's NAME.rom and NAME.sym beside
 #   them: msxdsl's programs, made by tests/zeta/msxdsl-corpus.sh into
 #   tests/zeta/_corpus.
-# - first, every file of packages/zeta/runtime must be in the package
-#   (packages/zeta/spec's EXTRA).
+# - first, every file of packages/zeta/runtime, and every file in the
+#   directory of a game the package has among its examples (games/NAME/
+#   for games/NAME.zt), must be in the package (packages/zeta/spec's
+#   EXTRA).
 set -eu
 root=$(cd "$(dirname "$0")/../.." && pwd)
 corpus=${1:-}
@@ -38,6 +40,14 @@ for f in "$root"/packages/zeta/runtime/*; do
     b=$(basename "$f")
     grep -q "packages/zeta/runtime/$b:runtime/$b" "$root/packages/zeta/spec" ||
         { echo "FAIL packages/zeta/spec: runtime/$b is not in EXTRA" >&2; exit 1; }
+done
+cd "$root"
+for z in $(grep -o 'tests/zeta/games/[a-z_0-9]*\.zt:' packages/zeta/spec | sed 's/\.zt:$//'); do
+    [ -d "$z" ] || continue
+    for f in $(find "$z" -type f | sort); do
+        grep -q "$f:" packages/zeta/spec ||
+            { echo "FAIL packages/zeta/spec: $f (an example's) is not in EXTRA" >&2; exit 1; }
+    done
 done
 exec "$root/tools/in-container.sh" dev sh -euc '
 only="'"${ONLY:-}"'"

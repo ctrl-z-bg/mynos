@@ -1005,9 +1005,10 @@ actor Car racer top 2.0 accel 0.03125 band 1.25 brake 0.0625 drag 0.015625 steer
     anims stand 0, walk 0, hurt [1, 2, 3, 0] every 4      # hurt: the spin
     rough slow speed 0.75                                  # on the tiles with flag slow
     gas while fuel > 0
-    crash safe 90 sound wreck_s                            # a solid tile: a life
+    crash dying 60 safe 90 sound wreck_s                   # a solid tile: a life, the wreck
     hurt knock 1.0 for 40 slow 0.5 sound bump_s            # harms, strikes: the bump
-    on crash: car.x = ufix(mid_x(road.row_at(158)))
+    on crash: spawn Boom(x = u8(car.x), y = 150)
+    on respawn: car.x = ufix(mid_x(road.row_at(158)))
     on hurt: spill()
 ```
 
@@ -1019,13 +1020,17 @@ C`: only with C true), `accel` below `band` and `accel_hi` (a/2) above,
 down the brake, `drag` without, `ease` above the ground's top (`top`, or
 `rough F speed v` on the tiles with flag F); the flags at the box's four
 corners (the road's sheet's `flags {…}`). **`crash`**: a solid tile under
-the box, not while `safe`: a life (with `rules: lives`), v = 0, `safe
-n` (rules' by default), `sound`, then `on crash:`. **`hurt`** (a `harms`
+the box, not while `safe`: a life (with `rules: lives`), v = 0, `sound`,
+then `on crash:`; with `dying n` the wreck: n frames gone (not drawn, no
+input, the road still, no crash nor bump; the field `dying_t` counts
+them down: a can's `hits Car` tests it), then the respawn: v = 0, `safe
+n` (rules' by default), `on respawn:` (msxdsl's wreck and new_car;
+without `dying` the respawn comes at once). **`hurt`** (a `harms`
 or `strikes` that touches it): the bump, not a life: `knock v for n`
 spins it round n frames (no steering, drifting away from who hit it at
 v, the state `hurt` for its `anims`), `slow s` caps v, then `on hurt:`.
-Fields `v` (fix), `dx`, `vx`, `knock_t`, `safe`. **Not yet:** `ground
-from TABLE`, `crash die`, the states `left`, `right`, `stop`, `dist`.
+Fields `v` (fix), `dx`, `vx`, `knock_t`, `safe` (and `dying_t`). **Not
+yet:** `ground from TABLE`, the states `left`, `right`, `stop`, `dist`.
 
 The car stays at a fixed y of the screen and pushes the road.
 
@@ -1042,7 +1047,7 @@ The car stays at a fixed y of the screen and pushes the road.
 | `rough F speed v` | | | on the tiles with flag F the maximum is v |
 | `road R` | the only `Road` | | the road it pushes |
 | `at y` | px | 150 | the screen row of the car |
-| `crash hurt \| die` | | `hurt` | what a `solid` tile does |
+| `crash [dying n] [safe n] [sound S]` | frames | | what a `solid` tile does: a life; `dying`, the wreck's frames before the respawn |
 
 - **Fields:** `v: fix` (speed), `dist: u16` (pixels travelled), `sub`.
 - **`control`:** (1) input, no steering during `knock_t` (the skid); (2)

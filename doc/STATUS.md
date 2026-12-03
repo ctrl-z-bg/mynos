@@ -3727,3 +3727,11 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   tests/zeta/run.sh checks every runtime file is in the package.
   Published (mynos-packages 2347b2d, zeta 0.6 from 88e9491), after
   every example's scenarios passed in a MyNOS VM on each machine.
+- **2026-12-03** — Zeta, the racer polished as msxdsl's (mynos-3rsx.51.3):
+  `crash dying n` and `on respawn:` (LIBRARY L16: the wreck, n frames
+  gone, the road still, then the car again at a stop, blinking); a txt
+  sprite with `palette {'c': colour}` and `layers 2` (SPEC B2: the car
+  red with black wheels and windows on the MSX1, a colour a line on the
+  MSX2; one ink on the Spectrum); the title's TOP record.
+  tests/zeta/run.sh also checks every file of a packaged example's
+  directory is in the package.

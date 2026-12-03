@@ -416,8 +416,8 @@ let expand_actor ctx (dline : int) (a : actor) =
   let on_ls = List.filter_map (fun (k, t, l) -> if k = "on" then Some (t, l) else None) a.alines in
   List.iter (fun (t, l) -> match t with
       | TName ("step" | "hurt") :: TOp ":" :: _ :: _ -> ()
-      | TName "crash" :: TOp ":" :: _ :: _ when racer -> ()
-      | _ -> err l "on step: STATEMENT, on hurt: STATEMENT%s (statements split by ;)" (if racer then ", on crash: STATEMENT" else "")) on_ls;
+      | TName ("crash" | "respawn") :: TOp ":" :: _ :: _ when racer -> ()
+      | _ -> err l "on step: STATEMENT, on hurt: STATEMENT%s (statements split by ;)" (if racer then ", on crash: STATEMENT, on respawn: STATEMENT" else "")) on_ls;
   List.iter (fun k -> match line k with
       | Some (_, _, l) when not racer -> err l "%s …: a racer's (actor %s racer …)" k a.aname
       | _ -> ()) [ "rough"; "gas"; "crash" ];
@@ -504,6 +504,8 @@ let expand_actor ctx (dline : int) (a : actor) =
     let knock = match opt_of hw "knock", hint "for" with
       | Some v, Some n -> Some (int_of_float (Float.round (rv (num_f dline v))), n) | None, None -> None | _ -> err dline "hurt … knock v for n" in
     let dying_n = hint "dying" in
+    (* a racer's crash dying n: the wreck's frames (§L16) *)
+    let crash_dying = racer && (match line "crash" with Some (_, t, l) -> opt_of (words l [] t) "dying" <> None | None -> false) in
     (* without a world (and without a controller) the fields the
        vocabulary uses, not the platformer's body *)
     let base = if twin then twin_fields else if ship then ship_fields else if racer then racer_fields else if w = "" && not platformer && not body then nw_fields else body_fields in
@@ -514,7 +516,7 @@ let expand_actor ctx (dline : int) (a : actor) =
          @ (match life_n with Some n -> [ "life_t", Printf.sprintf "u8 = %d" n ] | None -> [])
          @ (match hp_n with Some n -> [ "hp", Printf.sprintf "u8 = %d" n ] | None -> [])
          @ (if knock <> None then [ "knock_t", "u8" ] else [])
-         @ (if dying_n <> None then [ "dying_t", "u8" ] else [])
+         @ (if dying_n <> None || crash_dying then [ "dying_t", "u8" ] else [])
          @ (if cells <> None then [ "__cx", "u8 = 255"; "__cy", "u8 = 255"; "__cf", "u8 = 255" ] else [])
          @ List.concat (List.mapi (fun i em -> match em.em_every with
              | Some (_, p) -> [ Printf.sprintf "__em%d" i, Printf.sprintf "u8 = %d" p ] | None -> []) emits)) in
@@ -991,11 +993,12 @@ let expand_actor ctx (dline : int) (a : actor) =
         | Some { e = Name n; _ } ->
           Printf.sprintf "        sound %s%s\n" n (match opt_of ws "priority" with Some p -> Printf.sprintf " priority %d" (int_of dline p) | None -> "")
         | Some _ -> err dline "sound S" | None -> "" in
-      (* the crash: crash [safe n] [sound S [priority p]] *)
+      (* the crash: crash [safe n] [dying n] [sound S [priority p]] *)
       let cw = match line "crash" with Some (_, t, l) -> words l [] t | None -> [] in
-      List.iter (fun (k, _) -> if not (List.mem k [ "safe"; "sound"; "priority" ]) then
-                    err dline "crash [safe n] [sound S [priority p]]: not %s" k) cw;
+      List.iter (fun (k, _) -> if not (List.mem k [ "safe"; "dying"; "sound"; "priority" ]) then
+                    err dline "crash [safe n] [dying n] [sound S [priority p]]: not %s" k) cw;
       let csafe = rt (match opt_of cw "safe" with Some e -> int_of dline e | None -> ctx.safe_d) in
+      let cdying = match opt_of cw "dying" with Some e -> Some (rt (int_of dline e)) | None -> None in
       let bx, by, bw, bh = hb in
       pr "    proc drive_(mx: i8):\n        dx = 0\n        if knock_t > 0:\n            knock_t -= 1\n            dx = vx\n";
       pr "        elif mx > 0: dx = P_STEER\n        elif mx < 0: dx = -P_STEER\n%s" (clamp_text "x" "dx" x0 x1 bx bw);
@@ -1010,8 +1013,11 @@ let expand_actor ctx (dline : int) (a : actor) =
         if v < 0: v = 0
 |} gas;
       let corner cx cy = Printf.sprintf "%s.flags_at(__px + %d, %d)" road cx cy in
-      pr {|    proc control():
-        if safe > 0: safe -= 1
+      (* crash dying n: the wreck, n frames gone (not drawn, no input, the
+         road still, no crash or bump), then the respawn *)
+      pr "    proc control():\n%s"
+        (if cdying <> None then "        if dying_t > 0:\n            dying_t -= 1\n            if dying_t == 0: respawn_()\n            return\n" else "");
+      pr {|        if safe > 0: safe -= 1
         y = ufix(%d)
         drive_(move.x)
         let __px: u8 = u8(x)
@@ -1023,10 +1029,14 @@ let expand_actor ctx (dline : int) (a : actor) =
 |} at (corner bx (at + by)) (corner (bx + bw - 1) (at + by)) (corner bx (at + by + bh - 1)) (corner (bx + bw - 1) (at + by + bh - 1)) road;
       pr "    proc crash_():\n%s" (snd_of cw);
       (match ctx.lives with Some _ -> pr "        lose life\n" | None -> ());
-      pr "        v = 0\n        knock_t = 0\n        safe = %d\n%s" csafe (on_text "crash" "        ");
+      pr "        v = 0\n        knock_t = 0\n";
+      (match cdying with
+       | Some n -> pr "        dying_t = %d\n%s" n (on_text "crash" "        ")
+       | None -> pr "%s        respawn_()\n" (on_text "crash" "        "));
+      pr "    proc respawn_():\n        v = 0\n        knock_t = 0\n        safe = %d\n%s" csafe (on_text "respawn" "        ");
       if not (has_method "update") then pr "    update:\n        control()\n";
       if not (has_method "hurt") then begin
-        pr "    hurt:\n        if safe > 0 or knock_t > 0: return\n%s" (snd_of hw);
+        pr "    hurt:\n        if safe > 0 or knock_t > 0%s: return\n%s" (if cdying <> None then " or dying_t > 0" else "") (snd_of hw);
         pr "        knock_t = %d\n        if hit_x > u8(x): vx = %.6f\n        else: vx = %.6f\n" kn (-. kv) kv;
         (match slow with Some sv -> pr "        if v > %.6f: v = %.6f\n" sv sv | None -> ());
         pr "%s" (on_text "hurt" "        ")
