@@ -32,7 +32,9 @@ let target (n : Dom.node) =
   match href n with
   | Some h when String.length h > 1 && h.[0] = '#' ->
     let id = String.sub h 1 (String.length h - 1) in
-    Dom.find (fun x -> Dom.attr x "id" = Some id) (root n)
+    (* (by the tree's index of ids: each <use> searched the whole
+       document, at each layout of its SVG) *)
+    Dom_api.by_id (root n) id
   | _ -> None
 
 (* a paint as SVG writes it; currentColor: [color] (the colour in this
