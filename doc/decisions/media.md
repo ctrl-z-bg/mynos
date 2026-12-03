@@ -898,8 +898,26 @@ changes during playback (`resize`), `playbackRate`, MediaSource.
   page kept (YouTube's own interface still changes its page several
   times a second, so most frames there are painted whole).
 
-Next: the rest of WPT `media-source` (MSE in workers and
-ManagedMediaSource apart); fragmented MP4 video in plain files.
+- **WPT `media-source`'s tail** (2026-12-03): 333 to 420 of 516
+  subtests. MPEG audio and ADTS byte streams (`audio/mpeg`,
+  `audio/aac`: ID3 tags and an Icecast header skipped, timestamps
+  generated, mode sequence); the byte stream errors (a WebM block of an
+  unknown track, an MP4 box no byte stream has); a fragment's frames in
+  decode order, the earliest presented of the tracks' first frames
+  first (sequence mode's offset); the highest end time per track buffer
+  (`sbEnd`); update and updateend queued after the element's metadata
+  events, canplay, canplaythrough and a seek's end after them, seeked
+  before playing; a position a tenth of a second before a range (or
+  before a first one within a second of 0) counts as in it, as
+  browsers' fudge room; activeSourceBuffers following enabled and
+  selected tracks; transferred ArrayBuffers detached by
+  window.postMessage, a detached one appending nothing; a blob: URL not
+  held back by preload=none.
+  Left: MSE in workers, ManagedMediaSource, FLAC in MP4, the last
+  frame's size after a 2 µs frame, the quota test's gap, the events
+  order test's readyState after an initialization segment.
+
+Next: fragmented MP4 video in plain files; the rest above as issues.
 
 **A5** (2026-12-02): virtio-sound in soundd (`services/sound/vsnd.c`):
 the first output stream that plays 44100 Hz, 16-bit stereo, four periods

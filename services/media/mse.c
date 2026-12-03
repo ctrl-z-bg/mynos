@@ -1164,6 +1164,19 @@ static int m_fragment(struct sbuf * s, const unsigned char * moof, unsigned long
   struct mpends q = { NULL, 0, 0 };
   int i, r = m_fragment_frames(s, &q, moof, n, moof_at, mdat, mlen, mdat_at);
   if (r == 0) qsort(q.p, (size_t)q.n, sizeof *q.p, pend_order);
+  /* (first, of the tracks' first frames, the earliest presented: sequence
+     mode's offset its, as browsers have it) */
+  if (r == 0 && q.n > 1) {
+    int t, k = 0;
+    for (t = 0; t < s->ntb; t++)
+      for (i = 0; i < q.n; i++)
+        if (q.p[i].b == &s->tb[t]) { if (q.p[i].f.pts < q.p[k].f.pts) k = i; break; }
+    if (k > 0) {
+      struct mpend first = q.p[k];
+      memmove(q.p + 1, q.p, (size_t)k * sizeof *q.p);
+      q.p[0] = first;
+    }
+  }
   for (i = 0; i < q.n; i++) {
     if (r == 0 && coded_frame(s, q.p[i].b, &q.p[i].f) < 0) r = -1;
     else if (r < 0) frame_free(&q.p[i].f);
