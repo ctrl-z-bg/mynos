@@ -185,6 +185,23 @@ let end_of_data s = call s.media (End s.id)
 let live s = call s.media (Live s.id)
 let route s node = call s.media (Route (s.id, node))
 
+let vinfo s = call s.media (Vinfo s.id)
+
+(* the request, then the ring, shared, on the same connection (as
+   Display.window attaches a window's pixels) *)
+let vring s ring ~width ~height ~slots =
+  let req = Vring (s.id, width, height, slots) in
+  let ch = Mynos.connect (Mynos.lookup (I.service s.media)) in
+  let answer =
+    Fun.protect ~finally:(fun () -> try Mynos.free_channel ch with Mynos.Error _ -> ())
+      (fun () ->
+         Mynos.send ch (I.request_message req);
+         Gfx.send_shared ch ring;
+         Mynos.recv ch) in
+  I.read_reply answer req
+
+let vring_rows width = (16 + width - 1) / width
+
 type info = {
   container : string;
   codec : string;

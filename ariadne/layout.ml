@@ -1113,7 +1113,19 @@ let atomic o (n : Dom.node) (st : Style.t) ~cw : atom_kind option =
   | "audio" when a "controls" <> None ->
     let w, h = size 300 32 in
     Some (Box { w; h; label = ""; frame = true; img = None; ctl = Some n; nested = None })
-  | "video" | "embed" | "object" | "audio" ->
+  (* a video (V1): its own size once its resource says it (300 x 150
+     before, the HTML Standard's rendering, 15.4.17); one side given, the
+     other in its ratio; its pictures the window's (src "video:" and its
+     node's id: the ring mediad shows them in) *)
+  | "video" ->
+    let nw, nh = Option.value (Dom_api.video_size n.Dom.id) ~default:(300, 150) in
+    let w, h = match st.width, st.height with
+      | Auto, Auto -> (nw, nh)
+      | wl, Auto -> let w = px wl ~of_:cw in (w, int_of_float (Float.round (float w *. float nh /. float nw)))
+      | Auto, hl -> let h = px hl ~of_:cw in (int_of_float (Float.round (float h *. float nw /. float nh)), h)
+      | wl, hl -> (px wl ~of_:cw, px hl ~of_:cw) in
+    Some (Box { w; h; label = ""; frame = false; img = Some ("video:" ^ string_of_int n.Dom.id); ctl = None; nested = None })
+  | "embed" | "object" | "audio" ->
     let w, h = size 300 150 in
     Some (Box { w; h; label = Dom.name n; frame = true; img = None; ctl = None; nested = None })
   | "svg" ->

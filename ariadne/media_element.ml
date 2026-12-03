@@ -7,7 +7,11 @@
    (Loader.stream: a Range request, from where mediad says after a seek)
    and feeds them. The element's states and events are the prelude's (its
    HTMLMediaElement): it calls these operations (Dom_api's mediaOpen and the rest) and
-   polls each resource's events and status, as WebSockets' are. *)
+   polls each resource's events and status, as WebSockets' are.
+
+   A video's pictures (V1): mediad shows them, each at its time, in a
+   ring this side shares with it (Media.vring: a Gfx buffer at the size
+   of the element's box); the window blits the one shown (video_ring). *)
 
 type res = {
   m : Mutex.t;
@@ -25,6 +29,10 @@ type res = {
   mutable lengthed : bool;               (* its duration told (an Ogg's: once its end is in) *)
   mutable hold : bool;                   (* preload=metadata's: no more bytes until it plays *)
   owner : int;
+  mutable video : (int * int) option;    (* its video's own size, once known *)
+  mutable ring : (int * int * Gfx.t) option;  (* the ring mediad shows its pictures in: its size *)
+  mutable ring_failed : (int * int) option;   (* a size mediad refused (not asked again) *)
+  mutable playing : bool;                (* asked to play (the window ticks faster) *)
 }
 
 exception Restart
@@ -52,6 +60,13 @@ let tell_info r =
     | Some i ->
       r.meta <- true;
       r.lengthed <- i.duration <> None;
+      (* (a video's size first: the element's videoWidth at its
+         loadedmetadata) *)
+      (match Media.vinfo session with
+       | c, w, h when c <> "" && w > 0 && h > 0 ->
+         r.video <- Some (w, h);
+         push r [ "video"; string_of_int w; string_of_int h ]
+       | _ | exception _ -> ());
       let ms = match i.duration with Some d -> string_of_int (int_of_float (d *. 1000.)) | None -> "-1" in
       push r [ "meta"; ms; i.container; i.codec; string_of_int i.rate; string_of_int i.channels ]
     | None -> ()
@@ -203,7 +218,8 @@ let call ~owner ~page op args =
   | "mediaOpen", [ url; hint; credentials; video ] ->
     let r = { m = Mutex.create (); cv = Condition.create (); session = None; hint; want_play = false;
               want_volume = None; want_route = 0; events = Queue.create (); fed = 0;
-              restart = None; dropped = false; meta = false; lengthed = false; hold = false; owner } in
+              restart = None; dropped = false; meta = false; lengthed = false; hold = false; owner;
+              video = None; ring = None; ring_failed = None; playing = false } in
     let id = Mutex.protect ress_lock (fun () -> incr next_id; Hashtbl.replace ress !next_id r; !next_id) in
     let dest = if video = "1" then Loader.Video else Loader.Audio in
     Loader.spawn "media" (fun () -> run r ~url ~credentials:(credentials = "1") ~referrer:(Some page) ~dest);
@@ -212,8 +228,10 @@ let call ~owner ~page op args =
     Option.iter (fun r -> Mutex.protect r.m (fun () -> r.hold <- on = "1"; Condition.broadcast r.cv)) (find id); []
   (* a user who lets pages play sound before they are used *)
   | "mediaAutoplay", [] -> [ (if Sys.getenv_opt "ARIADNE_AUTOPLAY" <> None then "1" else "0") ]
-  | "mediaPlay", [ id ] -> Option.iter (fun r -> with_session r (fun () -> r.want_play <- true) Media.play) (find id); []
-  | "mediaPause", [ id ] -> Option.iter (fun r -> with_session r (fun () -> r.want_play <- false) Media.pause) (find id); []
+  | "mediaPlay", [ id ] ->
+    Option.iter (fun r -> r.playing <- true; with_session r (fun () -> r.want_play <- true) Media.play) (find id); []
+  | "mediaPause", [ id ] ->
+    Option.iter (fun r -> r.playing <- false; with_session r (fun () -> r.want_play <- false) Media.pause) (find id); []
   | "mediaVolume", [ id; level ] ->
     let v = int_of_string level in
     Option.iter (fun r -> with_session r (fun () -> r.want_volume <- Some v) (fun s -> ignore (Media.volume s v))) (find id); []
@@ -247,7 +265,9 @@ let call ~owner ~page op args =
        let evs = Mutex.protect r.m (fun () -> let l = List.of_seq (Queue.to_seq r.events) in Queue.clear r.events; l) in
        let st = match Option.map Media.status (Mutex.protect r.m (fun () -> r.session)) with
          | None -> [ "status"; "0"; "0"; "" ]
-         | Some (st, t) -> let c, e = state_code st in [ "status"; c; string_of_int (int_of_float (t *. 1000.)); e ]
+         | Some (st, t) ->
+           (match st with Media.Ended | Media.Failed _ -> r.playing <- false | _ -> ());
+           let c, e = state_code st in [ "status"; c; string_of_int (int_of_float (t *. 1000.)); e ]
          | exception e -> [ "status"; "4"; "0"; message e ] in
        List.concat evs @ st
      | None -> [])
@@ -257,6 +277,45 @@ let call ~owner ~page op args =
      | Some r -> drop r; []
      | None -> [])
   | _ -> failwith ("media: " ^ op)
+
+(* ---- video (V1) ---- *)
+
+let ring_slots = 3
+
+(* a video's ring at w x h (the size its box is drawn at), mediad told
+   to show its pictures there: made (or made again, the box resized) as
+   the window asks; None until its video is known *)
+let video_ring id ~w ~h =
+  match find id with
+  | None -> None
+  | Some r ->
+    match r.ring with
+    | Some (rw, rh, g) when rw = w && rh = h -> Some g
+    | old ->
+      if r.video = None || w < 1 || h < 1 || w > 4096 || h > 4096 || r.ring_failed = Some (w, h) then
+        Option.map (fun (_, _, g) -> g) old
+      else
+        match Mutex.protect r.m (fun () -> r.session) with
+        | None -> None
+        | Some s ->
+          let g = Gfx.create w (Media.vring_rows w + ring_slots * h) in
+          (match Media.vring s g ~width:w ~height:h ~slots:ring_slots with
+           | () -> r.ring <- Some (w, h, g); Some g
+           | exception _ -> r.ring_failed <- Some (w, h); Option.map (fun (_, _, g) -> g) old)
+
+(* a ring's picture shown: its sequence number (0: none yet), its slot *)
+let ring_word g w i = Gfx.get g (i mod w) (i / w)
+let shown g =
+  let w = g.Gfx.width in
+  (ring_word g w 0, ring_word g w 1)
+
+(* the pictures shown, all videos': the window draws again when it
+   changes; and whether one plays (the window ticks faster) *)
+let video_seq () =
+  Mutex.protect ress_lock (fun () ->
+      Hashtbl.fold (fun _ r acc -> match r.ring with Some (_, _, g) -> acc + fst (shown g) | None -> acc) ress 0)
+let videos_playing () =
+  Mutex.protect ress_lock (fun () -> Hashtbl.fold (fun _ r acc -> acc || (r.playing && r.ring <> None)) ress false)
 
 (* a page's (or a worker's, a frame's) operations, and their end *)
 let wire (t : Dom_api.t) ~page =

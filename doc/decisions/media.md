@@ -690,8 +690,28 @@ the sound.
   and white at 12 frames a second, with a tone. Each colour was seen
   within 10 ms of its time, none dropped.
 
-Next: Ariadne's `<video>`, then AV1 (dav1d), H.264 (openh264) and MP4's
-video tracks.
+**Ariadne's `<video>`** (V1, first part, 2026-12-03):
+
+- The element's resource is its node's (Dom_api's `videos`): the layout
+  gives its box the video's own size once known (300 x 150 before; one
+  side given in CSS or its attributes, the other in its ratio), its
+  picture the window's (`video:` and the node's id).
+- The window asks Media_element for a ring at the box's size
+  (`video_ring`: a Gfx buffer, sent with `vring`; again when the box is
+  resized) and blits the slot shown; the picture's sequence number is in
+  the painted page's key, so a new one paints again. While a video
+  plays, the window ticks every 20 ms (`Gui.set_tick`).
+- `videoWidth`, `videoHeight` (0 before the metadata), and `resize` when
+  they change after it.
+- `ariadne --check-media` plays lane g's test video as a data: URL, reads
+  its pictures through a ring as the window does, and checks its size,
+  its events and its colours in turn. In the GUI under KVM, a 640 x 360
+  VP9 or VP8 video at 25 frames a second plays all its 250 pictures in
+  10 s, none dropped: 0.4 s of decoding and 0.7 s of conversion in
+  mediad's log.
+
+Next: AV1 (dav1d), H.264 (openh264) and MP4's video tracks; the poster
+and native controls for a video; WPT's video tests.
 
 **A5** (2026-12-02): virtio-sound in soundd (`services/sound/vsnd.c`):
 the first output stream that plays 44100 Hz, 16-bit stereo, four periods

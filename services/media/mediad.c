@@ -105,6 +105,7 @@ struct session {
   int vw, vh, vslots, vnext, vnew_w, vnew_h, vnew_slots;
   unsigned int * vhdr, * vpix;
   long long vshown, vdropped;
+  long long vdecode_us, vconvert_us;   /* the video's decoding, its conversion */
   long long vclock, vsince;
   long long aend;                /* when the sound ran out (us), 0: not yet */
   int vstarted;                  /* a picture shown since the start or seek */
@@ -307,6 +308,10 @@ static void finish(struct session * s, int state)
     /* the decoding's cost, against the time it plays (media.md, Testing) */
     mynos_log("mediad: %s %s, %d Hz: %lld ms decoded in %lld ms\n", s->m.fmt->name,
               s->m.codec ? s->m.codec : "?", s->m.rate, s->final_ms, s->decode_us / 1000);
+    if (s->vthread_on)
+      mynos_log("mediad: video %s %dx%d to %dx%d: %lld pictures shown, %lld dropped; decoded in %lld ms, "
+                "converted in %lld ms\n", vcodec_name(s->m.vcodec), s->m.vwidth, s->m.vheight, s->vw, s->vh,
+                s->vshown, s->vdropped, s->vdecode_us / 1000, s->vconvert_us / 1000);
   }
   close_ring(s);
   s->state = state;
@@ -684,8 +689,13 @@ static void * video_thread(void * arg)
     }
     memcpy(pkt, p.data, p.len);
     pthread_mutex_unlock(&lock);
-    sent = vdec_send(s->vdec, pkt, p.len, p.pts, &err);
-    pthread_mutex_lock(&lock);
+    {
+      long long t0 = now_us();
+      sent = vdec_send(s->vdec, pkt, p.len, p.pts, &err);
+      t0 = now_us() - t0;
+      pthread_mutex_lock(&lock);
+      s->vdecode_us += t0;
+    }
     if (sent < 0) { mynos_log("mediad: session %d: video: %s\n", s->id, err ? err : "?"); waitkey = 1; continue; }
     while (!s->vstop && gen == s->vgen && vdec_receive(s->vdec, &pic)) {
       int slot;
@@ -706,9 +716,13 @@ static void * video_thread(void * arg)
       s->vbusy = 1;
       {
         int w = s->vw, h = s->vh;
+        long long t0;
         pthread_mutex_unlock(&lock);
+        t0 = now_us();
         vpicture_rgb(&pic, px, w, h, w);
+        t0 = now_us() - t0;
         pthread_mutex_lock(&lock);
+        s->vconvert_us += t0;
       }
       s->vbusy = 0;
       if (s->vnew) continue;                     /* (for the ring before: the next for the new) */

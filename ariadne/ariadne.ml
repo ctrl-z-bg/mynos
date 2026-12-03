@@ -1527,7 +1527,61 @@ const near = (a, b, e) => Math.abs(a - b) < (e || 1e-6);
 })();
 </script>|}
 
+(* and a <video> (V1): lane g's test video (a quarter of a second each
+   of red, green, blue and white, with a tone), as a data: URL, muted
+   (allowed to play); its size and events; its pictures through a ring as
+   the window's (Media_element.video_ring), each colour in its turn *)
+let video_check_page url = {|<!doctype html><title>video</title><video id=v muted autoplay></video><script>
+const v = document.getElementById("v"), log = [];
+for (const t of ["loadedmetadata", "resize", "playing", "ended", "error"]) v.addEventListener(t, () => log.push(t));
+let size = null;
+v.addEventListener("loadedmetadata", () => { size = [v.videoWidth, v.videoHeight]; document.title = "meta"; });
+v.addEventListener("ended", () => { document.title = "done " + JSON.stringify({ log, size, ended: v.ended, error: v.error && v.error.message }); });
+v.addEventListener("error", () => { document.title = "done " + JSON.stringify({ log, error: v.error.code + " " + v.error.message }); });
+v.src = "|} ^ url ^ {|";
+</script>|}
+
+let check_video () =
+  match In_channel.with_open_bin "/disk/media/video-vp9.webm" In_channel.input_all with
+  | exception Sys_error _ -> None
+  | bytes ->
+    let l = load ~html:(video_check_page ("data:video/webm;base64," ^ Svg.base64 bytes)) "http://video.check/" in
+    attach l ~width:(fun () -> 800) ~height:(fun () -> 600);
+    let title () = match l.session with
+      | Some s -> Mutex.protect Scripts.dom_lock (fun () ->
+          match Scripts.eval s ~name:"check" "document.title" with Some r when r.ok -> r.value | _ -> "")
+      | None -> "" in
+    let rec wait p i = let t = title () in if p t || i = 0 then t else (Thread.delay 0.01; wait p (i - 1)) in
+    ignore (wait (fun t -> t = "meta" || String.starts_with ~prefix:"done " t) 1000);
+    (* the window's part: a ring at 64 x 48, its pictures read as shown *)
+    let w = 64 and h = 48 in
+    let res = Mutex.protect Dom_api.canvas_lock (fun () -> Hashtbl.fold (fun _ v _ -> Some v.Dom_api.v_res) Dom_api.videos None) in
+    let ring = Option.bind res (fun r -> Media_element.video_ring r ~w ~h) in
+    let runs = ref [] and last = ref 0 in
+    let colour c = match c lsr 16, (c lsr 8) land 255, c land 255 with
+      | r, g, b when r > 200 && g < 60 && b < 60 -> "red" | r, g, b when r < 60 && g > 200 && b < 60 -> "green"
+      | r, g, b when r < 60 && g < 60 && b > 200 -> "blue" | r, g, b when r > 200 && g > 200 && b > 200 -> "white"
+      | _ -> "other" in
+    let t = wait (fun t ->
+        (match ring with
+         | Some g ->
+           let seq, slot = Media_element.shown g in
+           if seq <> !last && slot < Media_element.ring_slots then begin
+             last := seq;
+             let c = colour (Gfx.get g (w / 2) (Media.vring_rows w + slot * h + h / 2)) in
+             match !runs with x :: _ when x = c -> () | _ -> runs := c :: !runs
+           end
+         | None -> ());
+        String.starts_with ~prefix:"done " t) 1000 in
+    (match l.session with Some s -> Scripts.close s | None -> ());
+    let expected = {|done {"log":["loadedmetadata","playing","ended"],"size":[160,120],"ended":true,"error":null}|} in
+    let ok = t = expected && List.rev !runs = [ "red"; "green"; "blue"; "white" ] in
+    Printf.printf "ariadne: media: %-40s %s\n" "a <video>: its size, its pictures, end" (if ok then "ok" else "FAIL");
+    if not ok then Printf.printf "ariadne: media: %s; pictures %s\n" t (String.concat " " (List.rev !runs));
+    Some ok
+
 let check_media () =
+  let vok = check_video () in
   let l = load ~html:media_check_page "http://media.check/" in
   attach l ~width:(fun () -> 800) ~height:(fun () -> 600);
   let title () = match l.session with
@@ -1557,6 +1611,7 @@ let check_media () =
   Printf.printf "ariadne: media: %-40s %s\n" "Web Audio: a graph, a decode, a game's sounds" (if wok then "ok" else "FAIL");
   if not wok then Printf.printf "ariadne: media: %s\n" wt;
   (match w.session with Some s -> Scripts.close s | None -> ());
+  let ok = ok && vok <> Some false in
   print_endline (if ok && wok then "ariadne: media: all checks passed" else "ariadne: media: FAIL");
   exit (if ok && wok then 0 else 1)
 
@@ -2354,6 +2409,8 @@ let window first =
       fetch_fonts ();
       mark "before anim";
       anim_tick st.shown ~top:!offset ~view_h:box_h;
+      (* (a video playing: its pictures drawn as mediad shows them) *)
+      Gui.set_tick (if Media_element.videos_playing () then Some 0.02 else None);
       mark "anim";
       refresh st.shown ~locked;
       mark "refresh";
@@ -2687,6 +2744,26 @@ let window first =
                       { Gfx.mask_width = b.width; mask_height = b.height; grey = b.grey } color)
                   (Fonts.glyphs font s)
               | None -> ignore (Gfx.text g (ox + x) (yy - font.ascent) s color)
+            end
+          | Image { x; y; w; h; src; clip; op } when String.starts_with ~prefix:"video:" src ->
+            (* a video's picture shown (V1): the slot of its ring mediad
+               shows, at the box's size; nothing before its first *)
+            let yy = oy + y in
+            if yy + h > vy0 && yy < vy1 && op > 0 && w > 0 && h > 0 then begin
+              incr drawn;
+              let id = int_of_string_opt (String.sub src 6 (String.length src - 6)) in
+              match Option.bind (Option.bind id Dom_api.video_res) (fun res -> Media_element.video_ring res ~w ~h) with
+              | Some ring ->
+                let seq, slot = Media_element.shown ring in
+                if seq > 0 && slot >= 0 && slot < Media_element.ring_slots then begin
+                  let draw () = Gfx.blit ring 0 (Media.vring_rows w + slot * h) g (ox + x) yy w h in
+                  match clip with
+                  | Some (x0, y0, x1, y1) ->
+                    let x0 = max x0 x and y0 = max y0 y and x1 = min x1 (x + w) and y1 = min y1 (y + h) in
+                    if x1 > x0 && y1 > y0 then Gfx.with_clip (ox + x0) (oy + y0) (x1 - x0) (y1 - y0) draw
+                  | None -> draw ()
+                end
+              | None -> ()
             end
           | Image { x; y; w; h; src; clip; op } ->
             let yy = oy + y in
@@ -3056,6 +3133,7 @@ let window first =
                     :: Obj.repr !selection
                     :: Obj.repr (Mutex.protect pics_lock (fun () -> !pics_gen)) :: Obj.repr !fonts_gen
                     :: Obj.repr (Mutex.protect Dom_api.canvas_lock (fun () -> (!Dom_api.canvas_gen, !Dom_api.media_gen)))
+                    :: Obj.repr (Media_element.video_seq ())
                     :: Obj.repr (version l) :: Obj.repr (st.popup = None) :: frames in
           (* (a focused field's caret, and frames' lives while the tree is
              held, need the painting) *)

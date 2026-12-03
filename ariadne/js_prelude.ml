@@ -5172,7 +5172,8 @@ let source = {js|
     autoplayOk: true, promises: [], tasks: new Set(), gen: 0, res: null, timer: 0, ended: false,
     played: [], playFrom: null, total: -1, fed: 0, fedFrom: 0, fromTime: 0, loaded: false, lastProgress: 0,
     lastBytes: 0, lastProgressBytes: 0, stalled: false, lastUpdate: 0, seekGen: 0, waitNone: null, srcSeen: false,
-    pointer: null, waitSource: null, mode: null, connected: false, everPlayed: false, held: false }, configurable: true }), el.__media);
+    pointer: null, waitSource: null, mode: null, connected: false, everPlayed: false, held: false,
+    vw: 0, vh: 0 }, configurable: true }), el.__media);
   const mfire = (el, type) => { el.dispatchEvent(new Event(type)); mediaShow(el); };
   // its state, for its native controls (the window draws them)
   const mediaShow = (el) => {
@@ -5427,7 +5428,8 @@ let source = {js|
     let cred = "1";
     const co = el.getAttribute("crossorigin");
     try { if (co !== null && co.toLowerCase() !== "use-credentials" && new URL(url).origin !== g.location.origin) cred = "0"; } catch (e) {}
-    const r = MR("mediaOpen", url, hint, cred, el.localName === "video" ? "1" : "0");
+    // (a video's node: the window draws its pictures in its box)
+    const r = el.localName === "video" ? MR("mediaOpen", url, hint, cred, "1", el.__h) : MR("mediaOpen", url, hint, cred, "0");
     if (r[0] === "") { fail(r[1]); return; }
     s.res = r[0]; s.fail = fail;
     mediaWithRes.set(s, el); s.connected = el.isConnected;
@@ -5493,6 +5495,17 @@ let source = {js|
         s.fromTime = s.total > 0 && isFinite(s.duration) ? s.duration * s.fedFrom / s.total : 0;
       }
       else if (k === "bytes") { s.fed = +r[i + 1]; s.lastBytes = now; s.stalled = false; i += 2; }
+      else if (k === "video") {
+        // a video's own size (before its metadata's events: videoWidth
+        // known at loadedmetadata); a change later fires resize
+        const w = +r[i + 1], h = +r[i + 2]; i += 3;
+        if (w !== s.vw || h !== s.vh) {
+          const later = s.ready > 0;
+          s.vw = w; s.vh = h;
+          try { D("mediaVideo", el.__h, String(w), String(h)); } catch (e) {}
+          if (later) mediaTask(el, () => mfire(el, "resize"));
+        }
+      }
       else if (k === "meta") {
         const ms = +r[i + 1]; i += 6;
         if (s.ready === 0) {
@@ -5769,6 +5782,11 @@ let source = {js|
     }
   };
   iface("HTMLVideoElement", ["VIDEO"], [["poster", "u"], ["playsInline", "b", "playsinline"], ["width", "n"], ["height", "n"]], media);
+  // its video's own size (0 before its metadata: the Standard's 4.8.9)
+  Object.defineProperties(ifaces.HTMLVideoElement.prototype, {
+    videoWidth: { configurable: true, enumerable: true, get() { const s = mediaOf(this); return s.ready === 0 ? 0 : s.vw; } },
+    videoHeight: { configurable: true, enumerable: true, get() { const s = mediaOf(this); return s.ready === 0 ? 0 : s.vh; } },
+  });
   iface("HTMLAudioElement", ["AUDIO"], null, media);
   iface("HTMLSourceElement", ["SOURCE"], [["src", "u"], ["type", "s"], ["srcset", "s"], ["sizes", "s"], ["media", "s"]]);
   iface("HTMLCanvasElement", ["CANVAS"], [["width", "n", null, 300], ["height", "n", null, 150]]);
