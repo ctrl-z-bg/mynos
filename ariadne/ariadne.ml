@@ -2778,7 +2778,7 @@ let window first =
        | Some s ->
          let in_box x y = x >= box_x && x < box_x + box_w - 14 && y >= box_y && y < box_y + box_h - 10 in
          let inside x y = in_box x y && frame_at x y = None in
-         let target x y = if inside x y then Layout.element_at () page ~x:(x - page_x) ~y:(y - box_y + !offset) else None in
+         let target x y = if inside x y then Layout.element_at () page ~x:(x - page_x) ~y:(y - box_y - 1 + !offset) else None in
          (* where a point's events go: the page's scripts, or a frame's
             (its page's element there, its viewport's coordinates: a
             consent dialog in an iframe listens for mousedown, w3schools') *)
@@ -2970,7 +2970,7 @@ let window first =
       (if ui.Gui.wheel <> 0 then
          match st.shown.last with
          | Some lp ->
-           let px = ui.Gui.mx - page_x and py = ui.Gui.my - box_y + !offset in
+           let px = ui.Gui.mx - page_x and py = ui.Gui.my - box_y - 1 + !offset in
            let d = ui.Gui.wheel * 48 in
            let under = List.filter (fun (_, (sc : Layout.scroller)) ->
                sc.sys && px >= sc.spx && px < sc.spx + sc.spw && py >= sc.spy && py < sc.spy + sc.sph
@@ -3512,7 +3512,10 @@ let window first =
       selection := Option.map ordered st.sel;
       Gui.scroll ~colour:page.background ui 2 box_x box_y box_w box_h (fun top ->
           top_ref := top;
-          offset := box_y - top;
+          (* (the scroll: the toolkit's offset; the content starts a
+             pixel in, inside the box's frame: box_y - top was one less,
+             scrollY -1 at the top, a script's scrollTo(y) read back y - 1) *)
+          offset := box_y + 1 - top;
           let page = Layout.scrolled page ~sx:st.hscroll ~sy:!offset in
           let l = st.shown in
           let version (p : loaded) = match p.session with Some s -> s.Scripts.dom.version | None -> 0 in

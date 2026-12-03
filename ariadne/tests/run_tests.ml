@@ -201,6 +201,15 @@ let sources () =
    check "layout: vertical-align: a length, middle, top, bottom, text-top"
      (y "r" + 10 = base - 5 && y "m" + 10 = base - 4 && y "t" = 0 && h "l" = 60 && y "o" = 0
       && base > 40 && y "tt" < base - 10));
+  (* a column flex container's item, width 100%, max-width 600px, auto
+     margins: 600 wide, centred (bsky.app's feed column, 878 wide) *)
+  (let doc = Html.parse {|<body style="margin:0"><div style="display:flex;flex-direction:column;width:878px"><div id=c style="display:flex;flex-direction:column;width:100%;max-width:600px;margin-left:auto;margin-right:auto;height:20px"></div><div id=d style="display:flex;width:100%;max-width:600px;height:20px"></div></div>|} in
+   let st = Style.compute ~width:878 ~height:600 [] doc in
+   let idx = Layout.index (Layout.layout ~width:878 ~height:600 st doc) in
+   let box id = Option.get (Layout.element_box idx (Option.get (Dom.find (fun n -> Dom.attr n "id" = Some id) doc))) in
+   let c = box "c" and d = box "d" in
+   if not (c.rw = 600 && c.rx = 139 && d.rw = 600 && d.rx = 0) then Printf.printf "column item c %d,%d d %d,%d\n" c.rx c.rw d.rx d.rw;
+   check "layout: a column flex item's width 100% within its max-width, centred by auto margins" (c.rw = 600 && c.rx = 139 && d.rw = 600 && d.rx = 0));
   (* background-clip: text (CSS Backgrounds 4) with a transparent text
      fill: the gradient in a group masked by the text, the text itself not
      drawn (bsky.app's headline, a dark box behind black text) *)

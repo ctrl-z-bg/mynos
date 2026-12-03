@@ -1801,6 +1801,7 @@ type flexed = {
   grow : float; shrink : float;
   falign : string;                        (* its align-self, resolved *)
   cross_w : float;                        (* a column's item: its width, as measured *)
+  cclamp : float -> float;                (* a cross size (border box) within its min and max *)
   mutable target : float; mutable frozen : bool;
   mutable hcross : float; mutable cross : float; mutable stretched : bool;
   mutable pmain : float; mutable pcross : float;
@@ -3280,13 +3281,25 @@ and flex_ o (n : Dom.node) (st : Style.t) ~x ~y ~cw ~ch ~depth =
     let mmain = v mms +. v mme and mcross = v mcs +. v mce in
     let frame_m = if not is_item then 0. else fl (if column then vframe s else hframe s ~cw ~margins:false) in
     let falign = align_of it in
-    (* a column's item: its width (stretched, its own, or fit-content) *)
+    (* its cross size's limits: min-width and max-width across a column,
+       min-height and max-height across a row (CSS Flexbox 9.4: a
+       stretched size, a column's item's width, within them) *)
+    let cclamp = match it with
+      | Item (_, s) ->
+        let frame = fl (if column then hframe s ~cw ~margins:false else vframe s) in
+        let of_ = if column then Some (fl cw) else Option.map fl ch in
+        let lo = Option.value (to_border it (if column then s.min_width else s.min_height) ~of_ ~frame) ~default:0. in
+        let hi = to_border it (if column then s.max_width else s.max_height) ~of_ ~frame in
+        (fun c -> Float.max lo (match hi with Some h -> Float.min c h | None -> c))
+      | Txt _ -> Fun.id in
+    (* a column's item: its width (stretched, its own, or fit-content),
+       within its min-width and max-width *)
     let cross_w =
       if not column then 0.
       else match it with
         | Item (c, s) ->
           let frame = fl (hframe s ~cw ~margins:false) in
-          (match to_border it s.width ~of_:(Some (fl cw)) ~frame with
+          cclamp (match to_border it s.width ~of_:(Some (fl cw)) ~frame with
            | Some w -> w
            | None ->
              if falign = "stretch" && mcs <> None && mce <> None then Float.max frame (fl cw -. mcross)
@@ -3344,7 +3357,7 @@ and flex_ o (n : Dom.node) (st : Style.t) ~x ~y ~cw ~ch ~depth =
     let hyp = Float.max minm (Float.min maxm base) in
     { fit = it; mms; mme; mcs; mce; mmain; mcross; frame_m; base; minm; maxm; hyp;
       grow = (if is_item then s.flex_grow else 0.); shrink = (if is_item then s.flex_shrink else 1.);
-      falign; cross_w; target = hyp; frozen = false; hcross = 0.; cross = 0.; stretched = false; pmain = 0.; pcross = 0. } in
+      falign; cross_w; cclamp; target = hyp; frozen = false; hcross = 0.; cross = 0.; stretched = false; pmain = 0.; pcross = 0. } in
   (* (ahead, in the worker domains: each large item's flex base size and
      what it measures for it; a row's, if its intrinsic widths are not
      known yet) *)
@@ -3510,7 +3523,7 @@ and flex_ o (n : Dom.node) (st : Style.t) ~x ~y ~cw ~ch ~depth =
           let s = style_of i.fit in
           let cross_prop = match i.fit with Item _ -> if column then s.width else s.height | Txt _ -> Auto in
           if i.falign = "stretch" && cross_prop = Auto && i.mcs <> None && i.mce <> None then begin
-            i.cross <- Float.max 0. (lc -. i.mcross);
+            i.cross <- i.cclamp (Float.max 0. (lc -. i.mcross));
             i.stretched <- true
           end else i.cross <- i.hcross;
           let room = lc -. i.cross -. i.mcross in
