@@ -3694,4 +3694,5 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   screen (bars, a table that scrolls, sorts, the tree, search, filter,
   end a process), on the console, in a terminal and through ssh; `top`
   and `htop` share `Procs`, and `top`'s load now counts all the
-  processors (it said 0% busy on four, JOURNAL-apps).
+  processors (it said 0% busy on four, JOURNAL-apps). Published
+  (mynos-packages 27a3427, utils 1.3 from 4ea9567).
