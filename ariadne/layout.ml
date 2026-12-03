@@ -828,7 +828,8 @@ type atom_kind =
   | Abs of Dom.node                                                      (* where its static position is *)
 
 type atom = { kind : atom_kind; st : Style.t; font : Fonts.font; link : (string * Dom.node) option; bg : int;
-              dy : int;   (* raised (negative) or lowered by vertical-align *)
+              dy : int;   (* raised (negative) or lowered by vertical-align: an atomic box's, its parent's baseline's *)
+              pfont : Fonts.font;   (* its parent inline box's font (an atomic box's vertical-align: text-top, middle...) *)
               owner : Dom.node option;   (* the element it is of: a text's parent, an atomic element *)
               src : (Dom.node * int * int) option }   (* a word's or space's text node, and its bytes there *)
 
@@ -1371,8 +1372,10 @@ let rec pieces o container ~cw ~depth = timed "pieces" (fun () -> pieces_ o cont
 and pieces_ o (container : Dom.node) ~cw ~depth =
   let out = ref [] in
   let links = ref [] and bgs = ref [] and shifts = ref [ 0 ] in
+  let pfonts = ref [ (match Style.get o.styles container with Some st -> Metrics.font st | None -> Metrics.font (Style.initial ())) ] in
   let add p = out := p :: !out in
   let dy () = List.hd !shifts in
+  let pfont () = List.hd !pfonts in
   let top_link () = match !links with l :: _ -> l | [] -> None in
   let flows_inline (n : Dom.node) (st : Style.t) =
     not (st.display = None_ || st.clipped || positioned st || st.float_ <> "none"
@@ -1396,7 +1399,7 @@ and pieces_ o (container : Dom.node) ~cw ~depth =
         else if ps.float_ <> "none" then add (P_float (b, ps))
         else if block_level ps.display then add (P_block (b, ps))
         else add (P_atom { kind = Ibox { node = b; bw = 0; bh = 0; ml = 0; mr = 0 }; st = ps; font = Metrics.font ps;
-                           link = top_link (); bg = 0; dy = dy (); owner = Some n; src = None })
+                           link = top_link (); bg = 0; dy = dy (); pfont = pfont (); owner = Some n; src = None })
       end
     | None -> () in
   let enter (n : Dom.node) =
@@ -1415,33 +1418,41 @@ and pieces_ o (container : Dom.node) ~cw ~depth =
            if st.display = None_ || st.clipped || st.display = Table_column then false
            else if positioned st then (add (P_abs (n, st)); false)
            else if st.float_ <> "none" then (add (P_float (n, st)); false)
-           else if Dom.is_html n "br" then (add (P_atom { kind = Break; st; font = Metrics.font st; link = None; bg = 0; dy = 0; owner = None; src = None }); false)
+           else if Dom.is_html n "br" then (add (P_atom { kind = Break; st; font = Metrics.font st; link = None; bg = 0; dy = 0; pfont = Metrics.font st; owner = None; src = None }); false)
            else if block_level st.display && depth < max_depth then (add (P_block (n, st)); false)
            (* a button: its content laid out as any (an inline-block's;
               HTML's rendering), not a control's label *)
            else if Dom.is_html n "button" && inline_box st.display && depth < max_depth then begin
              add (P_atom { kind = Ibox { node = n; bw = 0; bh = 0; ml = 0; mr = 0 }; st; font = Metrics.font st;
-                           link = top_link (); bg = 0; dy = dy (); owner = Some n; src = None });
+                           link = top_link (); bg = 0; dy = dy (); pfont = pfont (); owner = Some n; src = None });
              false
            end
            else if is_atomic n then begin
              (match atomic o n st ~cw with
               | Some kind -> add (P_atom { kind = with_insets st ~cw kind; st; font = Metrics.font st; link = top_link (); bg = 0; dy = dy ();
-                                           owner = Some n; src = None })
+                                           pfont = pfont (); owner = Some n; src = None })
               | None -> ());
              false
            end else if inline_box st.display && depth < max_depth then begin
              add (P_atom { kind = Ibox { node = n; bw = 0; bh = 0; ml = 0; mr = 0 }; st; font = Metrics.font st;
-                           link = top_link (); bg = 0; dy = dy (); owner = Some n; src = None });
+                           link = top_link (); bg = 0; dy = dy (); pfont = pfont (); owner = Some n; src = None });
              false
            end else begin
              let href = if Dom.is_html n "a" then Dom.attr n "href" else None in
              links := (match href with Some h -> Some (h, n) | None -> top_link ()) :: !links;
              bgs := (if visible_color st.background then st.background else (match !bgs with b :: _ -> b | [] -> 0)) :: !bgs;
+             (* (CSS 2.1 10.8.1: its baseline moved from its parent's; one
+                aligned with the line box's top or bottom: as baseline) *)
+             let f = Metrics.font st and pf = pfont () in
              shifts := (dy () + (match st.vertical_align with
                  | "super" -> - int_of_float (st.font_size *. 0.45)
                  | "sub" -> int_of_float (st.font_size *. 0.25)
+                 | "length" -> - px st.va_len ~of_:(Metrics.line_height st)
+                 | "text-top" -> f.ascent - pf.ascent
+                 | "text-bottom" -> pf.descent - f.descent
+                 | "middle" -> (f.ascent - f.descent) / 2 - pf.size / 4
                  | _ -> 0)) :: !shifts;
+             pfonts := f :: !pfonts;
              if st.display <> Contents then begin
                let left = px st.margin.(3) ~of_:cw + int_of_float (border st 3) + px st.padding.(3) ~of_:cw in
                if left > 0 then add (P_space (left, st))
@@ -1459,6 +1470,7 @@ and pieces_ o (container : Dom.node) ~cw ~depth =
         links := (match !links with _ :: r -> r | [] -> []);
         bgs := (match !bgs with _ :: r -> r | [] -> []);
         shifts := (match !shifts with _ :: (_ :: _ as r) -> r | l -> l);
+        pfonts := (match !pfonts with _ :: (_ :: _ as r) -> r | l -> l);
         if st.display <> Contents then begin
           let right = px st.margin.(1) ~of_:cw + int_of_float (border st 1) + px st.padding.(1) ~of_:cw in
           if right > 0 then add (P_space (right, st))
@@ -1476,16 +1488,16 @@ let atoms_of pieces =
   let add a = out := a :: !out in
   List.iter (function
       | P_atom a -> add a; prev_space := (a.kind = Break)
-      | P_space (w, st) -> add { kind = Box { ins = no_ins; w; h = 0; label = ""; frame = false; img = None; ctl = None; nested = None }; st; font = Metrics.font st; link = None; bg = 0; dy = 0; owner = None; src = None }
-      | P_float (n, st) -> add { kind = Float n; st; font = Metrics.font st; link = None; bg = 0; dy = 0; owner = None; src = None }
-      | P_abs (n, st) -> add { kind = Abs n; st; font = Metrics.font st; link = None; bg = 0; dy = 0; owner = None; src = None }
+      | P_space (w, st) -> add { kind = Box { ins = no_ins; w; h = 0; label = ""; frame = false; img = None; ctl = None; nested = None }; st; font = Metrics.font st; link = None; bg = 0; dy = 0; pfont = Metrics.font st; owner = None; src = None }
+      | P_float (n, st) -> add { kind = Float n; st; font = Metrics.font st; link = None; bg = 0; dy = 0; pfont = Metrics.font st; owner = None; src = None }
+      | P_abs (n, st) -> add { kind = Abs n; st; font = Metrics.font st; link = None; bg = 0; dy = 0; pfont = Metrics.font st; owner = None; src = None }
       | P_block _ -> ()
       | P_text (data, st, link, bg, dy, owner, tnode) ->
         let font = Metrics.font st in
         (* (an atom's bytes in its text node's data: where a caret goes) *)
         let mk ?(at = (0, 0)) kind =
           let src = Option.map (fun t -> (t, fst at, snd at)) tnode in
-          { kind; st; font; link; bg; dy; owner; src } in
+          { kind; st; font; link; bg; dy; pfont = font; owner; src } in
         (match st.white_space with
          | Pre | Pre_wrap ->
            let lines = String.split_on_char '\n' data in
@@ -2699,7 +2711,9 @@ and inline_layout o ~bfc (container : Style.t) atoms ~x ~y ~w ~depth =
   let y = ref y in
   let first_line = ref true in
   let edges () = (left_edge bfc !y strut x, right_edge bfc !y strut (x + w)) in
-  let emit_line (line : atom list) =
+  (* [wrapped]: a line the next word did not fit on (not the last, nor one
+     a forced break ends): the one text-align: justify stretches *)
+  let emit_line ?(wrapped = false) (line : atom list) =
     let rec drop_trailing = function
       | a :: r when a.kind = Space -> drop_trailing r
       | l -> l in
@@ -2722,25 +2736,62 @@ and inline_layout o ~bfc (container : Style.t) atoms ~x ~y ~w ~depth =
         let v = max 0 ((bh - hn) / 2) in
         Some (v, int_of_float (border at.st 0) + px at.st.padding.(0) ~of_:w + v + fst (parts at.font (Metrics.line_height at.st)))
       | _ -> None in
-    let above, below = List.fold_left (fun (a, b) at ->
+    (* an atomic box's place (CSS 2.1 10.8.1): how far it reaches above
+       the line's baseline (the rest below), or at the line box's top or
+       bottom. [up0]: above its own baseline (an inline-block's: its
+       bottom, a button's its text's; a replaced box's: box_above); its
+       parent's baseline [dy] from the line's; the parent's x-height 0.5em
+       (CSS Values 4, a font's x-height unknown) *)
+    let place at ~bh ~up0 =
+      let pf = at.pfont in
+      match at.st.vertical_align with
+      | "top" -> `Top
+      | "bottom" -> `Bottom
+      | "middle" -> `Up (bh / 2 + pf.size / 4 - at.dy)
+      | "text-top" -> `Up (pf.ascent - at.dy)
+      | "text-bottom" -> `Up (bh - pf.descent - at.dy)
+      | "super" -> `Up (up0 - at.dy + pf.size * 45 / 100)
+      | "sub" -> `Up (up0 - at.dy - pf.size / 4)
+      | "length" -> `Up (up0 - at.dy + px at.st.va_len ~of_:(Metrics.line_height at.st))
+      | _ -> `Up (up0 - at.dy) in
+    let ibox_up0 at bh = match button_valign at with Some (_, up) -> up | None -> bh in
+    let boxed (a, b, t, bo) h = function
+      | `Up up -> (max a up, max b (h - up), t, bo)
+      | `Top -> (a, b, max t h, bo)
+      | `Bottom -> (a, b, t, max bo h) in
+    let above, below, tops, bottoms = List.fold_left (fun ((a, b, t, bo) as acc) at ->
         match at.kind with
-        | Word _ | Space -> let x, y = parts at.font (Metrics.line_height at.st) in (max a x, max b y)
-        | Box { h; _ } -> let up = box_above at in (max a up, max b (h - up))
-        | Ibox { bh; _ } ->
-          (match button_valign at with
-           | Some (_, up) when at.st.vertical_align = "baseline" -> (max a up, max b (bh - up))
-           | _ -> (max a bh, b))
-        | _ -> (a, b)) (sa, sb) line in
-    let lh = above + below in
+        (* (text raised or lowered: the line around it, its half-leading's too) *)
+        | Word _ | Space -> let x, y = parts at.font (Metrics.line_height at.st) in (max a (x - at.dy), max b (y + at.dy), t, bo)
+        | Box { h; _ } -> boxed acc h (place at ~bh:h ~up0:(box_above at))
+        | Ibox { bh; _ } -> boxed acc bh (place at ~bh ~up0:(ibox_up0 at bh))
+        | _ -> acc) (sa, sb, 0, 0) line in
+    (* (boxes at the line's top or bottom: the line as tall as they are;
+       a bottom one taller than the rest: the rest at its bottom) *)
+    let lh = max (above + below) (max tops bottoms) in
+    let above = if bottoms > above + below && bottoms >= tops then lh - below else above in
     let shift = match container.text_align with
       | Center -> max 0 ((lw - indent - width) / 2)
       | Right -> max 0 (lw - indent - width)
       | Left | Justify -> 0 in
+    (* justified (CSS Text 3: text-align-last auto, start for the others):
+       the room left shared by the line's spaces, the first ones a pixel
+       more; each atom's share asked once, in order *)
+    let share =
+      let spaces = List.length (List.filter (fun a -> a.kind = Space) line) and room = lw - indent - width in
+      if wrapped && container.text_align = Justify && spaces > 0 && room > 0 then begin
+        let k = ref 0 in
+        fun a -> if a.kind = Space then (let i = !k in incr k; room / spaces + (if i < room mod spaces then 1 else 0)) else 0
+      end else fun _ -> 0 in
     let cx = ref (l + indent + shift) in
     let line_y = !y in
     let baseline = line_y + above in
+    let top_of at ~bh ~up0 = match place at ~bh ~up0 with
+      | `Up up -> baseline - up
+      | `Top -> line_y
+      | `Bottom -> line_y + lh - bh in
     List.iter (fun a ->
-        let aw = atom_width a in
+        let aw = atom_width a + share a in
         let st = a.st in
         let f = a.font in
         let ty = baseline + a.dy in
@@ -2753,7 +2804,7 @@ and inline_layout o ~bfc (container : Style.t) atoms ~x ~y ~w ~depth =
         (match a.owner with
          | Some owner when o.dry = 0 && aw > 0 ->
            let fy, fh = match a.kind with
-             | Box { h = bh; _ } -> (max line_y (baseline - box_above a) + rdy, bh)
+             | Box { h = bh; _ } -> (top_of a ~bh ~up0:(box_above a) + rdy, bh)
              | _ -> (ty - f.ascent, f.ascent + f.descent) in
            let htext = match a.src, a.kind with
              | Some (tnode, tstart, tend), Word w -> Some { tnode; tstart; tend; tshown = w; tfont = f }
@@ -2770,7 +2821,7 @@ and inline_layout o ~bfc (container : Style.t) atoms ~x ~y ~w ~depth =
            | Box { w = bw; h = bh; label; frame; img; ctl; nested; ins } ->
              (* its border box (its background: a control's, below), its
                 border, then its content in its content box *)
-             let ox = !cx + rdx and oy = max line_y (baseline - box_above a) + rdy in
+             let ox = !cx + rdx and oy = top_of a ~bh ~up0:(box_above a) + rdy in
              if nested = None then paint_border o st ~bx:ox ~y:oy ~bw ~h:bh ~radii:(radii_of st ~w:bw ~h:bh);
              let cx = ref (ox + ins.(3)) in
              let by = oy + ins.(0) in
@@ -2818,12 +2869,7 @@ and inline_layout o ~bfc (container : Style.t) atoms ~x ~y ~w ~depth =
              end
            | Ibox { node; bw; bh; ml; _ } ->
              let bv = button_valign a in
-             let by = match st.vertical_align, bv with
-               | "middle", _ -> baseline - f.ascent / 3 - bh / 2
-               | ("top" | "text-top"), _ -> line_y
-               | "baseline", Some (_, up) -> baseline - up
-               | _ -> baseline - bh in
-             let by = max line_y (min by (line_y + lh - bh)) in
+             let by = top_of a ~bh ~up0:(ibox_up0 a bh) in
              (* (measuring: its size is all that counts, measured) *)
              if o.dry = 0 then
              (match bv with
@@ -2852,7 +2898,7 @@ and inline_layout o ~bfc (container : Style.t) atoms ~x ~y ~w ~depth =
   let line = ref [] and lx = ref 0 in
   let avail () = let l, r = edges () in r - l - (if !first_line then px container.text_indent ~of_:w else 0) in
   let breakable a = a.kind = Space && a.st.white_space <> Nowrap in
-  let flush () = if !line <> [] then emit_line (List.rev !line); line := []; lx := 0 in
+  let flush ?wrapped () = if !line <> [] then emit_line ?wrapped (List.rev !line); line := []; lx := 0 in
   let rec place_all atoms =
     match atoms with
     | [] -> flush ()
@@ -2880,16 +2926,16 @@ and inline_layout o ~bfc (container : Style.t) atoms ~x ~y ~w ~depth =
              | e :: r -> split_at (e :: acc) r in
            (match split_at [] !line with
             | Some (before, after) when before <> [] ->
-              line := List.rev before; flush ();
+              line := List.rev before; flush ~wrapped:true ();
               place_all (after @ (a :: rest))
             | _ ->
               (match !line with
                | last :: _ when (match last.kind with Box _ | Ibox _ -> true | _ -> false) ->
-                 flush (); place_all (a :: rest)
+                 flush ~wrapped:true (); place_all (a :: rest)
                | _ -> line := a :: !line; lx := !lx + aw; place_all rest))
          end else if !line = [] && aw > av && (match a.kind with Word _ -> true | _ -> false) then begin
            match cut_word a av with
-           | first :: (_ :: _ as more) -> line := [ first ]; lx := atom_width first; flush (); place_all (more @ rest)
+           | first :: (_ :: _ as more) -> line := [ first ]; lx := atom_width first; flush ~wrapped:true (); place_all (more @ rest)
            | _ -> line := [ a ]; lx := aw; place_all rest
          end else begin
            line := a :: !line; lx := !lx + aw; place_all rest
