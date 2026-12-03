@@ -38,6 +38,7 @@ let enabled = Sys.getenv_opt "ARIADNE_NOJS" = None
    kernel's log *)
 let () =
   Style.prof_clock := Unix.gettimeofday;
+  Layout.phase_clock := Unix.gettimeofday;
   Style.profiling := Dom_api.slow_calls_ms >= 0.;
   Dom_api.thread_times := (fun () ->
       try List.map (fun (x : Thread_info.t) -> (x.tid, x.name, x.cpu_ms)) (Thread_info.of_process (Mynos.getpid ()))

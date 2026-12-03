@@ -3,8 +3,9 @@
    restyled alone and the page laid out again with the last layout's
    cache, as the window does at each tick of a running animation. The
    mean of each step and of the layout's phases.
-     anim_bench FILE.html [FRAMES]   (make -C ariadne tests/anim_bench.byte)
-   The page's <style> sheets count. BENCH_STYLE_PROFILE=1: the cascade's
+     anim_bench FILE.html [FRAMES] [--css FILE.css...]   (make -C ariadne tests/anim_bench.byte)
+   tests/anim-page.html: 12 000 nodes, radio24's carousel bar animated.
+   The page's <style> sheets count, and the --css files after them. BENCH_STYLE_PROFILE=1: the cascade's
    own profile too (it slows it); ARIADNE_LAYOUT_CHECK=1: each layout
    compared with a whole one, a difference told. *)
 
@@ -12,14 +13,18 @@ let now = Unix.gettimeofday
 let ms a b = (b -. a) *. 1000.
 
 let () =
-  let file = Sys.argv.(1) in
-  let frames = if Array.length Sys.argv > 2 then int_of_string Sys.argv.(2) else 20 in
+  let args = List.tl (Array.to_list Sys.argv) in
+  let rec split acc = function "--css" :: css -> (List.rev acc, css) | a :: r -> split (a :: acc) r | [] -> (List.rev acc, []) in
+  let args, css = split [] args in
+  let file = List.hd args in
+  let frames = match args with _ :: f :: _ -> int_of_string f | _ -> 20 in
   let width = 878 and height = 600 in
   let text = snd (Encoding.to_utf8 (In_channel.with_open_bin file In_channel.input_all)) in
   let doc = Html.parse text in
   let sheets = List.concat_map (function
       | Style.Inline_sheet (t, media) -> [ Style.parse_sheet ?media t ]
-      | Style.Linked _ | Style.Linked_text _ -> []) (Style.sources doc) in
+      | Style.Linked _ | Style.Linked_text _ -> []) (Style.sources doc)
+    @ List.map (fun f -> Style.parse_sheet (In_channel.with_open_bin f In_channel.input_all)) css in
   Layout.phase_clock := Unix.gettimeofday;
   let style_profile = Sys.getenv_opt "BENCH_STYLE_PROFILE" <> None in
   if style_profile then (Style.profiling := true; Style.prof_clock := Unix.gettimeofday);
@@ -30,8 +35,10 @@ let () =
   let t1 = now () in
   let p = Layout.layout ~cache ~width ~height styles doc in
   let t2 = now () in
-  Printf.printf "%s: %d nodes; first: cascade %.0f ms, layout %.0f ms (%d items)\n%!"
-    (Filename.basename file) (Dom.count doc) (ms t0 t1) (ms t1 t2) (Array.length p.Layout.items);
+  Printf.printf "%s: %d nodes; first: cascade %.0f ms, layout %.0f ms (%d items, %d hits, %d frags, %d links; pinned %d items, %d hits, %d frags)\n%!"
+    (Filename.basename file) (Dom.count doc) (ms t0 t1) (ms t1 t2) (Array.length p.Layout.items)
+    (Array.length p.Layout.hits) (Array.length p.Layout.frags) (Array.length p.Layout.links)
+    (Array.length p.Layout.pins.pitems) (Array.length p.Layout.pins.phits) (Array.length p.Layout.pins.pfrags);
   let styles = ref styles and tot_c = ref 0. and tot_l = ref 0. in
   let phase_tot : (string, float) Hashtbl.t = Hashtbl.create 8 and phase_names = ref [] in
   for _ = 1 to frames do

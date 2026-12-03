@@ -2683,6 +2683,8 @@ type part = {
 let par_min = ref (Option.value (Option.bind (Sys.getenv_opt "ARIADNE_PAR_MIN") int_of_string_opt) ~default:1500)
 (* the parts of the last cascade (0: walked whole) *)
 let last_parts = ref 0
+(* whether the last restyle skipped the clean subtrees, or why not *)
+let last_skip = ref ""
 
 let compute ?prev ~width ~height sheets (doc : Dom.node) =
   prepare ();
@@ -2794,6 +2796,12 @@ let compute ?prev ~width ~height sheets (doc : Dom.node) =
   let skip = match prev with
     | Some ((ps : styles), _, _) -> ps.stamp = stamp && Hashtbl.length Nodes.shadows = 0
     | None -> false in
+  last_skip := (match prev with
+      | None -> "no last styles"
+      | Some ((ps : styles), _, _) ->
+        if skip then "skipped clean subtrees"
+        else if ps.stamp <> stamp then Printf.sprintf "the tree changed (%d changes)" (stamp - ps.stamp)
+        else Printf.sprintf "%d shadow trees" (Hashtbl.length Nodes.shadows));
   let hot : (int, unit) Hashtbl.t = Hashtbl.create 64 in
   if skip then begin
     let rec mark (n : Dom.node) =
