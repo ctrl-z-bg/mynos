@@ -1498,6 +1498,15 @@ let mark_dirt ?old t op args =
   if t.dirt_all && not was_all then all_by := op
   end
 
+(* a parser's insertion (Treebuilder.watch), as a script's: the node's
+   subtree, its parent and siblings rechecked (a parent rechecked already:
+   its new child alone, the others are) *)
+let parsed_insert t (p : Dom.node) (c : Dom.node) =
+  (match c.kind with Dom.Element _ -> Hashtbl.replace t.dirt c.id c | _ -> ());
+  if Hashtbl.mem t.check p.id then
+    (match c.kind with Dom.Element _ -> Hashtbl.replace t.check c.id c | _ -> ())
+  else recheck_children t p
+
 (* the cascade's: the elements to restyle (None: all), now forgotten *)
 (* changes not yet taken (take_dirt): the tree is not as last restyled *)
 let has_dirt t = t.dirt_all || Hashtbl.length t.dirt > 0 || Hashtbl.length t.check > 0 || Hashtbl.length t.attr_changes > 0

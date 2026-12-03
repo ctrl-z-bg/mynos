@@ -108,6 +108,7 @@ type loaded = {
   mutable changed_since : (int, unit) Hashtbl.t option;
   mutable unchanged_since : bool;
   mutable relaying : bool;             (* a layout being made in the background *)
+  mutable sharing : bool;              (* its scripts' layout the window's while it loads: their changes its restyle's *)
   lcache : Layout.cache;               (* its measurements, kept from one layout to the next *)
   progress : Loader.progress;          (* its requests (its frames' too): asked, answered *)
   mutable settled : bool;              (* loaded: its window's load fired, nothing it asked for pending (or stopped) *)
@@ -404,7 +405,7 @@ let load ?post ?html ?base_url ?framed ?parent ?early ?committed ?(progress = Lo
             pics = Hashtbl.create 16; started = Hashtbl.create 16; ended = Hashtbl.create 16; imgs = Hashtbl.create 16; lazy_imgs = Hashtbl.create 4; lazy_index = None; load_waits = ""; relaid = false; anim_dirt = Hashtbl.create 8; anim_last = 0.; el_scroll = Hashtbl.create 4; scrolled = Hashtbl.create 4; scroll_gen = 0; imgs_version = -1; links = Hashtbl.create 8; links_version = -1; reported = Hashtbl.create 16; hurried = Hashtbl.create 16;
             sized = 0; laid_sized = 0; console = ""; session = None; js = None; scripts_done = false; attached = false;
             frames_version = -1; frames_scanned = false; load_sent = false; window_loaded = false;
-            closed = false; frames = Hashtbl.create 2; t_relayout = 0.; t_changed = 0.; font_gen = 0; restyle = false; restyled_since = false; changed_since = None; unchanged_since = true; relaying = false; lcache = Layout.new_cache (); progress; settled = false; lh = 0;
+            closed = false; frames = Hashtbl.create 2; t_relayout = 0.; t_changed = 0.; font_gen = 0; restyle = false; restyled_since = false; changed_since = None; unchanged_since = true; relaying = false; sharing = false; lcache = Layout.new_cache (); progress; settled = false; lh = 0;
             times = [ "load", ms t0 t1; "decode", ms t1 t2; "parse", ms t2 t3; "css", ms t3 t4 ] } in
   (* [early]: the page given to the window now, parsed and styled, before
      its scripts (browsers show what they have while scripts load and
@@ -417,14 +418,20 @@ let load ?post ?html ?base_url ?framed ?parent ?early ?committed ?(progress = Lo
      script-blocking sheets (the parser's) waited for and in it, the
      parser's insertions seen (the styles of all made again, as the
      scripts' own layout did) *)
-  let shared = ref false in
+  let shared = ref false and ins_seen = ref 0 and ins_shown = ref 0 in
   let share () =
     match l.js, l.laid with
     | Some ss, Some (w, _) when !shown && not !shared ->
       shared := true;
       let size = ref (w, l.lh) in
-      let ins_seen = ref (Atomic.get Treebuilder.document_insertions) in
+      ins_seen := Atomic.get Treebuilder.document_insertions;
       Mutex.protect Scripts.dom_lock (fun () ->
+          (* (made after it was shown: what the parser inserted meanwhile
+             not among the changes, the styles made again) *)
+          if !ins_seen <> !ins_shown then (l.styled <- None; l.laid <- None);
+          l.sharing <- true;
+          (* the parser's insertions from now on: changes, as the scripts' *)
+          Treebuilder.watch doc (fun p c -> Dom_api.parsed_insert ss.Scripts.dom p c);
           !share_layout_ref l ss
             ~size:(fun () -> (match l.laid with Some (w, _) -> size := (w, l.lh) | None -> ()); !size)
             ~before:(fun () ->
@@ -432,12 +439,13 @@ let load ?post ?html ?base_url ?framed ?parent ?early ?committed ?(progress = Lo
                 if not (List.length sh = List.length l.sheets && List.for_all2 ( == ) sh l.sheets) then
                   (l.laid <- None; l.styled <- None);
                 let ins = Atomic.get Treebuilder.document_insertions in
-                if ins <> !ins_seen then (ins_seen := ins; l.laid <- None; l.styled <- None)))
+                if ins <> !ins_seen then (ins_seen := ins; l.laid <- None; l.restyle <- true)))
     | _ -> () in
   let show () =
     if not !shown then begin
       if parser <> None then l.sheets <- current_sheets ~wait:true ~get css doc;
       shown := true;
+      ins_shown := Atomic.get Treebuilder.document_insertions;
       match early with
       | Some f -> f l; trace "page %s: shown (its head's scripts run), at %.0f ms" url (ms t0 (now ())); share ()
       | None -> ()
@@ -462,7 +470,12 @@ let load ?post ?html ?base_url ?framed ?parent ?early ?committed ?(progress = Lo
   let parsed () =
     if !shown && early <> None && now () -. !t_parsed > 0.5 then begin
       t_parsed := now ();
-      around (fun () -> l.laid <- None; l.styled <- None; l.title <- title_of ())
+      (* (its styles shared with the scripts: the parser's insertions are
+         among the changes, restyled alone) *)
+      around (fun () ->
+          l.laid <- None;
+          if l.sharing then l.restyle <- true else l.styled <- None;
+          l.title <- title_of ())
     end in
   let scroll_of id = Option.value (Hashtbl.find_opt l.el_scroll id) ~default:(0, 0) in
   (* [committed]: the navigation commits (its answer is a document, parsed
@@ -492,9 +505,19 @@ let load ?post ?html ?base_url ?framed ?parent ?early ?committed ?(progress = Lo
       l.session <- Option.map snd scripts;
 
       l.title <- title_of ();
-      Option.iter (fun sh -> l.sheets <- sh) rest_sheets;
+      (* (its layout shared with the scripts, and no node parsed since it
+         last looked: the window's styles are the document's but for the
+         scripts' changes since, which the restyle takes alone; other
+         sheets, its own check sees) *)
+      let current = !shared in
+      Treebuilder.unwatch doc;
+      l.sharing <- false;
+      if not current then Option.iter (fun sh -> l.sheets <- sh) rest_sheets;
       l.times <- l.times @ [ "scripts", ms t4 t5 ];
-      if scripts <> None then (l.laid <- None; l.styled <- None);
+      if scripts <> None then begin
+        l.laid <- None;
+        if current then l.restyle <- true else l.styled <- None
+      end;
       l.scripts_done <- true;
       if l.closed then Option.iter Scripts.close l.session);
   (* memory (ARIADNE_DEBUG): its own heap, the system's free pages, the
@@ -563,6 +586,8 @@ let anim_tick l ~top ~view_h =
     if ns <> [] then (l.restyle <- true; l.laid <- None)
   | _ -> ()
 
+let style_check = Sys.getenv_opt "ARIADNE_STYLE_CHECK" <> None
+
 let restyle_at l ~width ~height =
   view_height l height;
   let changed = ref None and unchanged = ref false in
@@ -575,7 +600,10 @@ let restyle_at l ~width ~height =
         let sheets = current_sheets l.css l.doc in
         if debug then trace "cascade: the sheets in %.0f ms" ((now () -. ts0) *. 1000.);
         let same = List.length sheets = List.length l.sheets && List.for_all2 ( == ) sheets l.sheets in
-        let dirt = match l.session with Some s -> Dom_api.take_dirt s.Scripts.dom | None -> None in
+        let dirt = match l.session, l.js with
+          | Some s, _ -> Dom_api.take_dirt s.Scripts.dom
+          | None, Some s when l.sharing -> Dom_api.take_dirt s.Scripts.dom
+          | None, _ -> None in
         (* (the elements whose animations run: restyled, as the scripts'
            changes are; a page without scripts, they alone) *)
         let dirt =
@@ -584,7 +612,7 @@ let restyle_at l ~width ~height =
             let add roots = Hashtbl.iter (fun id n -> Hashtbl.replace roots id n) l.anim_dirt in
             let d = match dirt with
               | Some (roots, checks, changes) -> add roots; Some (roots, checks, changes)
-              | None when l.session = None ->
+              | None when l.session = None && not l.sharing ->
                 let roots = Hashtbl.create 8 in add roots; Some (roots, Hashtbl.create 1, Hashtbl.create 1)
               | None -> None in
             Hashtbl.reset l.anim_dirt; d
@@ -618,6 +646,18 @@ let restyle_at l ~width ~height =
         l.sheets <- sheets;
         let tc0 = now () in
         let s = Style.compute ?prev ~width ~height l.sheets l.doc in l.styled <- Some (width, s);
+        (* ARIADNE_STYLE_CHECK: a restyle of the changes alone checked
+           against one of all (the elements whose styles differ, named) *)
+        if style_check && prev <> None then begin
+          let counts = !Style.last_counts in
+          let all = Style.compute ~width ~height l.sheets l.doc in
+          Style.last_counts := counts;
+          let bad = ref [] and n = ref 0 in
+          Dom.iter (fun d -> match Style.get s d, Style.get all d with
+              | a, b when (try a = b with Invalid_argument _ -> true) -> ()
+              | _ -> incr n; if List.length !bad < 5 then bad := Layout.prof_key d :: !bad) l.doc;
+          trace "style check: %s" (if !n = 0 then "the same" else Printf.sprintf "%d elements differ (%s)" !n (String.concat ", " (List.rev !bad)))
+        end;
         if prev <> None && only_free && snd !Style.last_counts = 0 then unchanged := true;
         if debug then trace "cascade: computed in %.0f ms (%d kept, %d computed)" ((now () -. tc0) *. 1000.)
             (fst !Style.last_counts) (snd !Style.last_counts);
@@ -641,8 +681,9 @@ let rec layout_at l ~width ~height =
     (* the scripts changed the tree since the last cascade (the window's
        restyle waits up to a second): restyled now, incrementally, so that
        the layout's kept measures and boxes know what changed *)
-    (match l.session with
-     | Some s when Dom_api.has_dirt s.Scripts.dom -> l.restyle <- true
+    (match l.session, l.js with
+     | Some s, _ when Dom_api.has_dirt s.Scripts.dom -> l.restyle <- true
+     | None, Some s when l.sharing && Dom_api.has_dirt s.Scripts.dom -> l.restyle <- true
      | _ -> ());
     let t0 = now () in
     let styles = restyle_at l ~width ~height in
