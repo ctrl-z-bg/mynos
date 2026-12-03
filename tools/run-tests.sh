@@ -1837,6 +1837,13 @@ s7_packages() {
     # df: the file systems' space, each asked (fs/1 space); clip: the
     # clipboard service, set and read back
     shcmd 'df; X=ok; clip clip-$X; clip; ps -f' 20
+    # htop (mynos-4gj0): its screen sorted by pid, the tree of who started
+    # whom, its help, then q twice (out of the help, out of htop)
+    tools/type-keys.py "$mon7" 'htop -s pid\n'; sleep 5
+    tools/type-keys.py "$mon7" 't'; sleep 3
+    tools/type-keys.py "$mon7" 'h'; sleep 2
+    tools/type-keys.py "$mon7" 'qq'; sleep 2
+    shcmd 'echo htop-$?' 15
     # the external pager (mynos-vzp): files mapped, each page read by pagerd
     # at its first touch, compared with the files read as usual
     # memory of the pager past its budget (16 pages: through /disk/swap), a
@@ -2150,7 +2157,7 @@ if [ -f system/ramdisk.dsk ]; then
     expect "bytes, gzip"                               # pkg info
     expect "start /disk/pkg/pkghello/bin/pkghello --service"
     reject "pkghello: unexpected argument"             # #!!: no script path
-    expect "pkg: utils 1.2 installed (its bytecode): grep wc head tail sort uniq find du df hexdump tree clip top"
+    expect "pkg: utils 1.3 installed (its bytecode): grep wc head tail sort uniq find du df hexdump tree clip top htop"
     expect "1:alpha"                                  # sort | head | grep
     expect "1267650600228229401496703205376"          # calc
     expect "1/2 = 0.5"
@@ -2179,6 +2186,11 @@ if [ -f system/ramdisk.dsk ]; then
     expect "Directions: north, south"                 # minotaur
     expect "%  /disk"                                 # df
     expect "clip-ok"                                  # clip, the clipboard service
+    expect "  PID  PPID  %CPU    MEM  THR  FLT/s  NAME"  # htop's table
+    expect "Processes:"                               # its header
+    expect "\`- "                                     # its tree
+    expect "htop: the processes at work, as top"      # its help
+    expect "htop-0"                                   # q, and its status
     expect "      since boot "                        # ps -f: page faults counted
     expect "mapcat: /disk/czech.z5: the same (13312 bytes, 4 pages)"  # the external pager
     expect "mapcat: /AUTOEXEC.BAT: the same (59 bytes, 1 pages)"

@@ -40,6 +40,8 @@ let rec drop_target = function "--target" :: _ :: r -> r | a :: r -> a :: drop_t
 (* the game built for the machine; its image beside it, named as zt build
    names it *)
 let build src m =
+  (* run, test and profile: a debug build (log writes the debug port) *)
+  Check.debug := true;
   let o = Zt.compile ~target:m.target src in
   let named = Zt.targets_of src in
   let first = match List.find_opt (fun t -> Zt.image_ext t = Zt.image_ext m.target) named with

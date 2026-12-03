@@ -49,4 +49,6 @@ computers' (its examples are tests), is in `/disk/pkg/basic/manual`,
 files `palette.txt` and `font.txt` beside the program: change them, and
 the machine changes at its next start.
 
-License: MIT (the text is LICENSE).
+License: MIT (the text is LICENSE). The manual (`manual/`) and the
+decision (`tests/basic.md`) are documentation, as MyNOS's: CC BY 4.0
+(`manual/LICENSE`), their examples of code also MIT.

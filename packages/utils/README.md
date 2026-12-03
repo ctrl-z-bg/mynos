@@ -17,7 +17,8 @@ standard input, so they work in pipes (`ls /disk | sort -r | head -3`).
 | `hexdump [-n N] [-s OFFSET] [FILE...]` | bytes in hexadecimal and as text |
 | `clip [TEXT...]` | the clipboard (the system's, shared with the windows): prints it; with words, or from a pipe (`ls \| clip`), copies |
 | `tree [-ad] [-L N] [DIR...]` | directories as a tree |
-| `top [-b] [-n N] [-d SECS]` | the processes, the busiest first: CPU %, memory, threads, page faults a second, and the processor's load and the memory in use; again every SECS seconds (1) until `q`, or `-b` N tables (1) one after the other |
+| `top [-b] [-n N] [-d SECS]` | the processes, the busiest first: CPU %, memory, threads, page faults a second, and the processors' load and the memory in use; again every SECS seconds (1) until `q`, or `-b` N tables (1) one after the other |
+| `htop [-d SECS] [-s cpu\|mem\|pid\|threads\|name] [-t]` | top in a whole screen you move around in: the load and the memory as bars, the processes with their parent and the services they serve; arrows and pages move, `P` `M` `N` `T` sort, `t` the tree, `/` searches, `\` filters, `k` ends the selected process, `h` the help, `q` quits |
 
 `grep`'s patterns are OCaml's `Str` regular expressions, written as in
 Emacs: `.` `*` `+` `?` `[...]` `^` `$`, `\|` between alternatives,
@@ -27,3 +28,32 @@ shell's (`*`, `?`, `[...]`), quoted too: `find /disk -name '*.ml'`.
 
 Exit status: 0, or 1 when a file could not be read; `grep` 0 when a line
 matched, 1 when none did, 2 on an error.
+
+## htop
+
+`htop` shows what `top` shows, on the whole screen of the console, of a
+terminal window or of an `ssh` session, redrawn every second and at
+every key. MyNOS's console has no function keys, so its keys are
+letters:
+
+| Key | What it does |
+|---|---|
+| Up, Down, Page Up, Page Down, Home, End | move the selection |
+| `P` `M` `N` `T` | sort by CPU, memory, pid, threads; the same key again, the other way round |
+| `>` `<`, `I` | the next or previous column to sort by; the other way round |
+| `t` | the tree: each process under the one that started it |
+| `/`, `n` | search for a name (Enter keeps it, Esc cancels); the next match |
+| `\` | filter: only the processes whose name or services contain the text; Esc clears it |
+| `k` | end the selected process, after `y`: as `kill` (not a driver, unless htop could start one) |
+| `h`, `?` | the help |
+| `q`, Ctrl-C | quit |
+
+`CPU` is the processors' load, all of them together (`x4`: four
+processors, on x86-64); a process's `%CPU` is the share of one
+processor, so one whose threads run on several can pass 100. `MEM` is
+its pages in memory, `FLT/s` its page faults a second; drivers are
+grey, and the services a process serves are in brackets. The numbers
+are the kernel's (system call 38), the same as `top`'s and
+`sysmonitor`'s. With its output going to a file, `htop` says to use
+`top -b`.
+

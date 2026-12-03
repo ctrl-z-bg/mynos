@@ -1910,7 +1910,9 @@ chapters when its statements work.
 Where its text lives, the owner's (2026-12-03): in the package, as
 Zeta's (`packages/zeta/doc`); `doc/` is the project's and the system's
 (the book, the decisions, the guides, MyNOS's manual, the journals).
-Until then it was `doc/basic`.
+Until then it was `doc/basic`. Its licence is the documentation's,
+CC BY 4.0, its examples also MIT (`packages/basic/doc/LICENSE`; the
+owner's, 2026-12-03), while BASIC is MIT as the other packages.
 
 Phase 4's, by the owner (2026-12-02): every example with its output
 where it can have one; chapter 12, "A game for two", the game that

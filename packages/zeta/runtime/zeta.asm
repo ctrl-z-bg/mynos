@@ -1,5 +1,33 @@
 ; Zeta's own runtime routines (the rest is msxdsl's: README.md).
 
+;@@ zt_count
+; A.count: HL = the pool's alive flags, B = its slots (1..255): A = the
+; live ones (~40 T a slot)
+zt_count:
+    ld c,0
+.l: ld a,(hl)
+    or a
+    jr z,.s
+    inc c
+.s: inc hl
+    djnz .l
+    ld a,c
+    ret
+
+;@@ zt_any
+; A.count != 0: HL = the pool's alive flags, B = its slots (1..255): A = 1
+; at the first live one, else 0
+zt_any:
+    ld a,(hl)
+    or a
+    jr nz,.y
+    inc hl
+    djnz zt_any
+    xor a
+    ret
+.y: ld a,1
+    ret
+
 ;@@ zt_dbg_dec
 ;@deps rt_utoa
 ;@ram rv_numbuf 5
