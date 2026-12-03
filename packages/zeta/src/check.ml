@@ -963,9 +963,11 @@ let load_tiles line kind path opts =
         let row = match List.nth_opt rows r with Some x -> x | None -> "" in
         let row = row ^ String.make (max 0 (8 - String.length row)) '.' in
         let chars = List.sort_uniq compare (List.init 8 (fun i -> row.[i])) in
+        (* a row of one colour is all paper (the ink black): on the
+           Spectrum a sprite ORs its pixels with the ink, and shows on it *)
         let ink, paper = match chars with
           | [ c ] when c = '.' -> c, c
-          | [ c ] -> c, '.'
+          | [ c ] -> '.', c
           | [ a; b ] -> if a = '.' then b, a else if b = '.' then a, b else a, b
           | _ -> err line "a tile row has %d colours: the TMS9918 has two a row of 8" (List.length chars) in
         let bits = List.fold_left (fun acc i -> (acc lsl 1) lor (if row.[i] = ink && ink <> paper then 1 else 0)) 0 (List.init 8 Fun.id) in
@@ -2729,6 +2731,24 @@ and stmt sc (st : Syntax.stmt) : st list =
     let s = match lookup sc line n with `Rom s -> s | _ -> err line "%s is not a song" n in
     music_play n s
   | Cmd ("music", _, _) -> err line "music SONG, or music stop"
+  | Cmd ("say", [ { e = Str txt; _ } ], opts) ->
+    (* say "TEXT" [for N] (LIBRARY L18): centred in the hud's say entry,
+       spaces after N frames (360; a vocabulary time, rescaled at 50 Hz) *)
+    let x, y, w = match lib_const "__SAY_X", lib_const "__SAY_Y", lib_const "__SAY_W" with
+      | Some (VInt x), Some (VInt y), Some (VInt w) -> x, y, w
+      | _ -> err line "say: the hud has no say entry (hud …: say at c)" in
+    if String.length txt > w then err line "say \"%s\": wider than the say entry (%d)" txt w;
+    let pad = (w - String.length txt) / 2 in
+    let shown = String.make pad ' ' ^ txt ^ String.make (w - pad - String.length txt) ' ' in
+    let n = match List.assoc_opt "for" opts with
+      | Some (Some e) -> Lib.rt (int_of line (eval sc.cenv e))
+      | Some None -> err line "say \"…\" for N"
+      | None -> Lib.rt 360 in
+    List.iter (fun (k, _) -> if k <> "for" then err line "say \"TEXT\" [for N]: not %s" k) opts;
+    let e x = { Syntax.e = x; at = line } in
+    stmt sc { st with s = Cmd ("text", [ e (Int x); e (Int y); e (Str shown) ], []) }
+    @ stmt sc { st with s = Assign (e (Name "__say_t"), e (Int n)) }
+  | Cmd ("say", _, _) -> err line "say \"TEXT\" [for N]"
   | Cmd ("music tempo", _, _) when !no_music || not (mml_songs ()) -> []
   | Cmd ("music tempo", [ d ], []) ->
     (* the MML player's tempo plus d (signed): msxdsl's music.tempo *)

@@ -1000,7 +1000,32 @@ zx48 (the sprites in software).
 
 ## L16. `racer`
 
-**Not yet** (zt has no `racer` controller).
+```
+actor Car racer top 2.0 accel 0.03125 band 1.25 brake 0.0625 drag 0.015625 steer 1.5 at 150 sprite car_s:
+    anims stand 0, walk 0, hurt [1, 2, 3, 0] every 4      # hurt: the spin
+    rough slow speed 0.75                                  # on the tiles with flag slow
+    gas while fuel > 0
+    crash safe 90 sound wreck_s                            # a solid tile: a life
+    hurt knock 1.0 for 40 slow 0.5 sound bump_s            # harms, strikes: the bump
+    on crash: car.x = ufix(mid_x(road.row_at(158)))
+    on hurt: spill()
+```
+
+**Built** (2026-12-03, msxdsl's racer kit) on a `Road` (L8; `road R`,
+by default the game's only one): the car stays at screen line `at y`
+and pushes the road (`R.push(v)`) at its speed v; LEFT and RIGHT steer
+(`steer`), within the arena on its box; up or fire the gas (`gas while
+C`: only with C true), `accel` below `band` and `accel_hi` (a/2) above,
+down the brake, `drag` without, `ease` above the ground's top (`top`, or
+`rough F speed v` on the tiles with flag F); the flags at the box's four
+corners (the road's sheet's `flags {…}`). **`crash`**: a solid tile under
+the box, not while `safe`: a life (with `rules: lives`), v = 0, `safe
+n` (rules' by default), `sound`, then `on crash:`. **`hurt`** (a `harms`
+or `strikes` that touches it): the bump, not a life: `knock v for n`
+spins it round n frames (no steering, drifting away from who hit it at
+v, the state `hurt` for its `anims`), `slow s` caps v, then `on hurt:`.
+Fields `v` (fix), `dx`, `vx`, `knock_t`, `safe`. **Not yet:** `ground
+from TABLE`, `crash die`, the states `left`, `right`, `stop`, `dist`.
 
 The car stays at a fixed y of the screen and pushes the road.
 
@@ -1132,7 +1157,8 @@ the cell (or the pixel, x even, on bitmaps) at the top left. The rows
 must be those that the world or the scroller leaves to the HUD, or it is
 an error that names them. In the entries `at c` is the column in the
 first row, `at (c, r)` row r. **Not yet:** `top n`, `bottom n` (with n),
-`at (x, y)`, the overlap error and `at (c, r)`.
+`at (x, y)`, the overlap error. **Built** (2026-12-03): `at (c, r)` on
+the entries (r rows under the hud's row: a second row of the HUD).
 
 ### Entries
 
@@ -1142,9 +1168,9 @@ first row, `at (c, r)` row r. **Not yet:** `top n`, `bottom n` (with n),
 | `EXPR at c` | a number | `digits n` (`score`/`best`: those of `rules`; u8: 3; u16: 5); `zeros` / `spaces` (default `zeros` for all, as msxdsl's `Hud.score`; D27, revised); `suffix "0"`, drawn once (score in tens). **Built so far:** EXPR a plain variable. **zt today:** the default is 5 digits. **Not yet:** `spaces`, `suffix`. |
 | `tile T.n at c` | a tile, once | |
 | `EXPR at c icon T [max n] [empty T2]` | min(v, n) icons, then `empty` (default: blank) up to n (n = 5, as `Hud.lives`) | `lives at 26 icon T.heart max 5`; `lives - 1` allowed. **Built so far:** EXPR a plain variable. **Not yet:** `empty`. |
-| `EXPR at c bar n of MAX [tiles A..=B \| tiles [t0, …, tk]]` | n cells filled in proportion; with `tiles` a cell has k levels (`[empty, full]`: 1) | default: 5 levels (0, 2, 4, 6, 8 px) added by the compiler to the HUD's font. **Not yet.** |
+| `EXPR at c bar n of MAX [tiles A..=B \| tiles [t0, …, tk]]` | n cells filled in proportion; with `tiles` a cell has k levels (`[empty, full]`: 1) | default: 5 levels (0, 2, 4, 6, 8 px) added by the compiler to the HUD's font. **Built** (2026-12-03): `tiles [t0, …, tk]`; not the default levels, not `tiles A..=B` |
 | `… while COND` | the entry is drawn only with COND true; when it becomes false it is erased once | **Not yet.** |
-| `say at c [per_frame n]` | the place of the messages | n = 4. **Not yet.** |
+| `say at c [per_frame n]` | the place of the messages | n = 4. **Built** (2026-12-03): `say at c [width w]` (w: to the row's end), the text written at once (not `per_frame`) |
 
 ### Semantics in a frame (step 4e)
 
@@ -1157,7 +1183,9 @@ first row, `at (c, r)` row r. **Not yet:** `top n`, `bottom n` (with n),
   frame, only those that differ from the cache. After N frames (360 if
   missing) it writes spaces. A new `say` replaces the one in progress.
   Cost: 1.08 kT for 4 letters, 72 T at rest (m). The text is cut at the
-  end of the row. **Not yet.**
+  end of the row. **Built** (2026-12-03): a constant text, centred in the
+  entry's width and written at once (wider: an error); N a vocabulary
+  time (rescaled at 50 Hz).
 - **End of a `say`:** the entries the message covered are redrawn (one
   per frame, like the others). **Not yet.**
 - **Full redraw:** at every entry into the scene and every change of room
@@ -1577,7 +1605,19 @@ rows, a Galaxian convoy), **built** 2026-12-03 from msxdsl's arcade kit:
 
 ### `waves`
 
-**Not yet:** zt does not build `waves`.
+**Built** (2026-12-03, on a `Road`, L8): `waves T on R [at Y]:` with
+lines `KIND -> STATEMENT`. T is a build-time table of records with `row`
+(a course row: 0 the road's start, where its map ends) and `kind` (a
+name): a `const` of them, or `csv "f.csv"`. The records sorted by row;
+each one's line runs (one record a frame) when its row comes in at the
+top of R's view, or with `at Y` when it reaches screen line Y (the
+checkpoints under the car); in the line `.f` is the record's field f
+(the numbers, as u16) and `.y` its row's screen line (the top). Kinds
+without a line are left out; a scene's start sets the cursor back to the
+first record, and it moves on once R is pushed (`R.push`). racer.zt:
+the traffic, the cans, the checkpoints and the finish. **Not yet:** the
+forms below (`on view rows up | down`, squads `every g count n`, `on tile
+T`, a scroller's `auto` or `follow` moving the cursor).
 
 ```
 waves WAVES on view rows [up | down]:     # or: on view cols, on road rows

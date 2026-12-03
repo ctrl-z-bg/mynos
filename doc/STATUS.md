@@ -3685,3 +3685,15 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   `scrolls with R` carried; tiles' `flags {name: solid | rough}`
   (tests/zeta/games/road.zt). Fixed: a road's sheet loaded with the
   length of its own tables (the copy wiped the font and the name tables).
+- **2026-12-03** — Zeta 0.6, the racer port (mynos-3rsx.51.3): the
+  `racer` controller (LIBRARY L16: the car pushes its road, rough
+  ground, gas while C, crash a life, hurt the bump's spin), `waves T on
+  R [at Y]` (L23: a course's spawns from a CSV as their rows come in),
+  the hud's `bar n of MAX tiles […]`, `say at` and `say "…" for N`, `at
+  (c, r)` (L18). tests/zeta/games/drive.zt (the forms) and racer.zt
+  (msxdsl's racer kit, on the MSX1, MSX2, ZX 48K and 128K; a package
+  example). MSX1 31 kT a frame on average while driving, 57 at worst
+  (msxdsl: 30 and 48); the Spectrum ~55 kT, frames at 70 (the view
+  redrawn at each row: the road at speed slows the game). Fixed: a
+  tile's row of one colour is paper (a Spectrum sprite ORed on the ink
+  showed nothing on the asphalt); the hud's sheets loaded at the start.

@@ -520,7 +520,7 @@ let split_colon toks =
 
 (* the commands, statements that start with a word and take
    comma-separated values and "word value" options *)
-let commands = [ "screen"; "text"; "number"; "border"; "color"; "cls"; "log"; "wait"; "tile"; "fill"; "draw"; "blink"; "sound"; "music"; "ink";
+let commands = [ "screen"; "text"; "number"; "border"; "color"; "cls"; "log"; "wait"; "tile"; "fill"; "draw"; "blink"; "sound"; "music"; "ink"; "say";
                   "freeze"; "thaw"; "palette"; "fade" ]
 (* options that take no value *)
 let flag_options = [ "zeros"; "center" ]
@@ -695,6 +695,11 @@ and simple_stmt st src _indent =
   | [ TName "new"; TName "game" ] -> mk NewGame
   (* the rules and the flow (LIBRARY L20): lose life, over, done *)
   | [ TName "lose"; TName "life" ] -> mk (Cmd ("lose life", [], []))
+  | TName "say" :: TStr txt :: TName "for" :: rest ->
+    (* say "TEXT" for N (LIBRARY L18; for is a keyword, not an option) *)
+    let st = { toks = rest; no } in
+    let e = expr st in finish st;
+    mk (Cmd ("say", [ { e = Str txt; at = no } ], [ "for", Some e ]))
   | TName "music" :: TName "tempo" :: rest ->
     (* music tempo d (SPEC B3): d added to the song's tempo *)
     let st = { toks = rest; no } in
@@ -854,14 +859,14 @@ let src_ref = ref { lines = [||]; i = 0 }
 
 (* the lines of an actor that the library reads (LIBRARY §L11, §L22) *)
 let actor_lines = [ "anims"; "jump"; "hurt"; "moves"; "harms"; "fire"; "move"; "aim"; "lock"; "bounds";
-                     "hp"; "score"; "die"; "strikes"; "life"; "on"; "draw"; "emits" ]
+                     "hp"; "score"; "die"; "strikes"; "life"; "on"; "draw"; "emits"; "rough"; "gas"; "crash" ]
 
 (* a formation's lines (LIBRARY L23): its members' fields, its march, what
    it emits *)
 let formation_lines = [ "each"; "march"; "emits" ]
 
 (* the actor's options that take no value *)
-let actor_flags = [ "platformer"; "topdown"; "body"; "twinstick"; "ship" ]
+let actor_flags = [ "platformer"; "topdown"; "body"; "twinstick"; "ship"; "racer" ]
 
 (* the lines of a block below line l, tokenized *)
 let block_lines src (l : line) =
@@ -1373,7 +1378,7 @@ let rec decl ?(at = 0) src =
     | TName "flow" :: rest -> mk (Block ("flow", rest, []))
     | TName "skip" :: TName "key" :: _ -> err no "skip key K: not yet (the keyboard's keys are not read yet)"
     | TName "effect" :: rest -> mk (Block ("effect", rest, []))
-    | TName (("rules" | "hud" | "controls") as k) :: _ ->
+    | TName (("rules" | "hud" | "controls" | "waves") as k) :: _ ->
       let h, rest = header src l toks in
       if rest <> [] then err no "%s's lines go below it" k;
       mk (Block (k, List.tl h, block_lines src l))

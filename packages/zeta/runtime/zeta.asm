@@ -637,8 +637,18 @@ zt_ink:
 ;@ram zs_buf 32
 zs_vars:
 
+;@@ zs_ring_zx
+; the road's ring on the Spectrum: in the program (its RAM), not in the
+; variables' 7 KB under the glyph pages
+zs_ring:
+    ds 2048
+
 ;@@ zs_gen
+;@if ZX
+;@deps zs_ring_zx
+;@else
 ;@ram zs_ring 2048
+;@endif
 ; a road on the cells (LIBRARY L8): HL = a map row, made by the game's
 ; row proc (zr_rowproc, its argument zr_rowarg) into its buffer (zr_buf),
 ; copied into the ring at (row & 31) and again 32 rows on: any 32 rows

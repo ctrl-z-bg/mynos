@@ -3470,3 +3470,37 @@ screens too.
 run over it: the first formation was correct and twice too slow, and
 two of its three costs were general (a pool's count, a cells actor's
 check), so the fix helped every game.
+
+## 2026-12-03 — Zeta: the racer kit in the vocabulary (mynos-3rsx.51.3)
+
+**What.** msxdsl's racer kit (a Road Fighter-like race) ported as forms
+of the LIBRARY, the owner's choices: every machine, the zx48 included,
+and all the forms before the game. Built: `Road(make_row, …)` on every
+machine (L8: the MSX2's hardware scroller, the cell scroller elsewhere),
+`R.push`, `R.pushed`, `R.row_at`, `R.row_y`, `scrolls with R`; the
+`racer` controller (L16); `waves T on R [at Y]` (L23); the hud's `bar`,
+`say`, `at (c, r)` (L18); tiles' `flags {name: …}` (L4). Each with its
+test (road.zt, drive.zt), then racer.zt.
+
+**Symptom 1.** The road on the MSX1 showed C-BIOS's error text in the
+HUD rows, the font invisible; on the MSX2 "STACK ERROR".
+**Cause.** `zw_tiles` and `zh_tiles` took the patterns' length as
+`zw_tile_col - zw_tile_pat`, the two tables side by side as a map's are;
+a road names its sheet's own tables, apart: the copy ran over the VRAM.
+**Fix.** A road's load takes `zw_tile_len`; the hardware one loads from
+its sheet's first tile.
+
+**Symptom 2.** On the Spectrum the car was not there.
+**Cause.** A tile's row of one colour was made all ink; a Spectrum
+sprite is ORed onto the ink: on the asphalt it set bits already set.
+**Fix.** A row of one colour is paper, the ink black (the MSX's look
+unchanged).
+
+**Symptom 3.** "READY" stayed on the screen.
+**Cause.** The hud's reset, after the scene's `enter:`, zeroed the
+message's frames the `enter:` had just set.
+**Fix.** They are zeroed as a scene starts, before its `enter:`.
+
+**Lesson.** A test of my own run while the suite ran in the background
+deleted the suite's directory under it: the rule (one tests/zeta/run.sh
+at a time) holds for my own runs too.

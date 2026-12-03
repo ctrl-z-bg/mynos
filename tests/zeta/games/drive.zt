@@ -1,0 +1,80 @@
+# drive.zt: the racer controller (LIBRARY L16) on a Road (L8): the car at
+# a fixed line pushes the road at its speed; UP the gas, LEFT and RIGHT
+# steer; the grass (flag slow) holds it to 0.75; a tree (solid) is the
+# crash (a life, on crash); a car of the traffic that touches it (harms)
+# is the bump: spun round 40 frames, slowed to 0.5. rate native: the same
+# frames on every machine.
+# frames: 900
+# input: 10:UP 200:UP+LEFT 260:UP 400:UP+RIGHT 430:UP
+# expect log: f 50 v 44
+# expect log: f 700 v 6
+# expect log: check at
+
+game "Drive" for msx1, msx2, zx48, zx128
+rate native
+
+tiles drive_t = txt "drive/tiles.txt" names "grass asphalt tree" palette {'G': green, 'g': light_green, 'W': gray, 't': dark_green} flags {grass: slow, tree: solid | slow}
+
+sprite car_s color light_red:
+    ..XXXX..
+    .XXXXXX.
+    .XXXXXX.
+    XX....XX
+    .XXXXXX.
+    .XXXXXX.
+    XX....XX
+    .XXXXXX.
+
+var buf: u8[32]
+object road = Road(make_row, tiles drive_t, length 2000, buf buf, rows 22, top 2, bottom 0, chunk 235)
+
+# the asphalt from column 8 to 23, a tree on the left verge every 16 rows
+proc make_row(y: u16):
+    for i in 0..32: buf[i] = drive_t.grass
+    for i in 8..24: buf[i] = drive_t.asphalt
+    if y & 15 == 0: buf[5] = drive_t.tree
+
+rules:
+    lives 3
+    counter fuel max 48
+
+hud top:
+    "FUEL" at 0; fuel at 5 bar 3 of 48 tiles [drive_t.grass, drive_t.asphalt, drive_t.tree]
+    "LIVES" at 10; lives at 16 digits 1
+    say at (18, 0) width 10
+
+# the course's spawns (course rows: 0 the start), as they come in at the top
+waves "drive/spawns.csv" on road:
+    car -> spawn Traffic(x = u8(.off) + 64, y = .y - 8)
+    can -> spawn Can(x = u8(.off) + 64, y = .y - 8)
+    check -> checked()
+
+proc checked():
+    say "CHECK" for 60
+    log "check at {} fuel bar", road.at()
+
+actor Car racer top 2.0 accel 0.03125 band 1.25 brake 0.0625 drag 0.015625 steer 1.5 at 150 hitbox (0, 0, 8, 8) sprite car_s:
+    rough slow speed 0.75
+    crash safe 60
+    hurt knock 1.0 for 40 slow 0.5
+    on crash: log "crash lives {} at {}", lives, u8(car.x)
+    on hurt: log "bump v {}", i16(car.v * 32.0)
+
+actor Traffic max 2 hitbox (0, 0, 8, 8) sprite car_s scrolls with road:
+    bounds kill
+    harms Car
+
+actor Can max 2 hitbox (0, 0, 8, 8) sprite car_s scrolls with road:
+    bounds kill
+
+var n: u16 = 0
+
+scene Play:
+    enter:
+        text 0, 0, "DRIVE"
+        road.start()
+        spawn Car(x = 120, y = 150)
+    update:
+        n += 1
+        if n % 50 == 0: log "f {} v {} x {}", n, i16(car.v * 32.0), u8(car.x)
+        if n == 1: fuel = 30
