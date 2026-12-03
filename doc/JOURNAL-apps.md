@@ -3576,3 +3576,76 @@ file of packages/zeta/runtime is in EXTRA.
 **Lesson.** A package's files are a list made by hand: a test against
 the tree is not a test of the package. Try the package in MyNOS before
 publishing, each example on each of its machines.
+
+## 2026-12-03 — BASIC's games: STICK, an Esc lost, and a game's keys at Ready.
+
+**Symptom.** Trying the two new games (`packages/basic/games`) in QEMU:
+after Esc, `Ready.` came out as `Re d .` with the cursor on it, and
+`SYSTEM` typed next became `ReSYSTEM`.
+
+**Diagnosis.** The arrows and spaces of a game read with `STICK` and
+`STRIG` also go into the queue of keys typed (`INKEY$`'s), which the
+game never empties; at `Ready.` the window replays them as typed ahead
+(a feature, for a program that ends while one types): the arrows moved
+the cursor, the spaces blanked letters. Looking at it, a second fault:
+`INKEY$` (and `STICK`) took the window's events with `poll`, which
+returns whether Esc was pressed, and ignored that answer: an Esc read
+there was lost, and only a second one stopped the program.
+
+**Fix.** The window keeps Esc (`w.esc`) until the program's own poll
+takes it (`pump` reads the events, `poll` answers); after a program read
+`STICK` or `STRIG`, the keys typed meanwhile are dropped at the next line
+typed.
+
+**Lesson.** A host function that drains an event queue must not drop
+what it does not use; and a new way to read the keyboard changes what is
+left in the old one's queue.
+
+**Measured.** With KVM both games keep 50 frames a second: Swarm with 30
+sprites and `HIT` every frame, Maze with four chasers choosing at each
+crossing.
+
+## 2026-12-03 — basic --full FILE.bas: SYSTEM after Esc left the desktop on
+
+**Symptom.** The owner: `basic --full /disk/pkg/basic/games/maze.bas`
+from the text shell, Esc, `SYSTEM`: MyNOS's desktop, and no keys. With
+`basic --full` alone, `SYSTEM` went back to the shell.
+
+**Diagnosis.** The serial console: `Fatal error: exception Repl.Quit`.
+After Esc the program's stop has its own `Ready.`, nested inside the
+run; `SYSTEM` there raises `Repl.Quit`, which `Repl.main` catches, but
+the branch of `basic_main.ml` that runs a file called `run_program`
+itself and caught only errors. `basic` died without `Window.close`: the
+session it had started was never stopped, and the shell, behind it,
+got the keys unseen. `RUN` or `STEP BACK` typed there (`Restart`,
+`Go_back`) would have done the same.
+
+**Fix.** The file is run through `Repl.again`, the way `RUN` typed at
+`Ready.` runs: its stops' commands are handled as anywhere else.
+
+**Lesson.** Two ways into the same loop drift apart: the second one
+should call the first's code, not copy part of it.
+
+## 2026-12-03 — The first Esc "lost" in Maze: QEMU's sendkey, not MyNOS
+
+**Symptom.** In the automated tries of Maze (QEMU's monitor, `sendkey`
+with hold times for the arrows), the first Esc did not stop the game;
+the second did. Programs typed by hand, with arrows held and Esc after,
+stopped at the first.
+
+**Diagnosis.** The window's events, logged on the serial console: both
+Escs reached BASIC 20 ms apart. One level down, displayd's reads from
+the console (logged too, for the try): both arrived together, each with
+its release. The guest's clock was right throughout: every hold lasted
+in MyNOS exactly what `sendkey` asked, and a `TIMER` loop kept time with
+the host. But each key's press reached MyNOS as late as the previous
+key's hold: QEMU queues the events of a `sendkey` with a hold time, and
+the last one stayed in its queue until the next `sendkey` came.
+
+**Fix.** None in MyNOS. The tries send a key, or wait, after the Esc
+they look at; the real keyboard (the owner's, in QEMU's window) is not
+concerned.
+
+**Lesson.** Before suspecting the guest, check the guest's own clock
+against the host's: the arrows' hold times, exact in MyNOS, said the
+delay was before it.

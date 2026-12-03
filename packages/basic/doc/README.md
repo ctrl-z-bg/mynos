@@ -39,12 +39,13 @@ an example that draws ends by asking the screen what it has.
 10. [Keys, time and a game](10-games.md)
 11. [The model, the network and MyNOS](11-2026.md)
 12. [A game for two](12-two-players.md)
+13. [Two games from the arcades](13-arcade.md)
 
 **Part II — Reference**
 
-13. [Statements and commands](13-statements.md)
-14. [Functions](14-functions.md)
-15. [Operators](15-operators.md)
+14. [Statements and commands](14-statements.md)
+15. [Functions](15-functions.md)
+16. [Operators](16-operators.md)
 
 **Appendices**
 

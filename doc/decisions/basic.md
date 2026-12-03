@@ -65,7 +65,9 @@ them: `tests/basic/`, in a lane of `tools/run-tests.sh`).
   before it has appeared; `⟨type Ada⟩`: the test types `Ada` and Enter
   (`Ada` then shows on the screen in its place); `⟨key q⟩`, `⟨key
   left⟩`: a key pressed for `INKEY$`, once what comes before it has
-  appeared (phase 4's manual: the games are tests).
+  appeared (phase 4's manual: the games are tests); `⟨hold left⟩`,
+  `⟨release left⟩` (the arrows, `space`): a key held down and let go,
+  for `STICK` and `STRIG`, one at each time they ask.
 - `RND` draws the same numbers in every run of the tests (a seed of the
   tests'); `RANDOMIZE` alone draws its own. A game's output in the manual
   is one game's, and says so.
@@ -1139,6 +1141,19 @@ version.
   seconds since MyNOS started, exact to the millisecond; `INKEY$`, the key
   typed or `""`, with the arrows as the MSX gave them (`CHR$(28)` right,
   29 left, 30 up, 31 down), Enter `CHR$(13)`, Backspace `CHR$(8)`.
+  `STICK(0)` and `STRIG(0)` (the owner's, 2026-12-03, for the games:
+  mynos-pa14.10), the keys *held down*, as the MSX's joystick: the
+  arrows' direction, 0 none, 1 up, clockwise to 8 up and left (two
+  opposite arrows cancel), and space. `INKEY$` gives keys typed, and an
+  arrow held comes once, then after a pause as the keyboard repeats it:
+  a ship cannot move with it. From the window's key presses and
+  releases (`Key`, `Key_up`); nothing held while it is not in front.
+  `STICK(1)`, `(2)` and `STRIG(1)` to `(4)`, the MSX's joystick ports,
+  are there with nothing plugged in. Only the program reads them, as
+  `INKEY$`. The keys typed while a program reads `STICK` or `STRIG` are
+  forgotten at the next line typed (`Ready.`, `INPUT`): typed ahead,
+  as they are after any program, a game's arrows would move the cursor
+  at `Ready.` and its spaces blank what is under it.
 - **The screen editor:** the arrows move over the whole screen; a
   character is written over the one under the cursor (as on the C64);
   Backspace deletes the one before it and Delete the one under it, the
@@ -1568,7 +1583,7 @@ own stack). The machine runs the program again from its start, to the
 statement wanted, as fast as it can and without being seen: no waiting
 (`WAIT`), no sound. What came from outside the first time comes from the
 run's journal, in its order: the lines typed for `INPUT`, the keys of
-`INKEY$`, `TIMER`, the answers of `ASK$`, `HTTP$` and `CALL` (and their
+`INKEY$`, `STICK` and `STRIG`, `TIMER`, the answers of `ASK$`, `HTTP$` and `CALL` (and their
 errors), the permissions given, the seeds of `RANDOMIZE`; and every stop
 at `Ready.` on the way, with what was typed there (`x = 5`) done again
 and the screen put back as it was left. So the variables, the
@@ -1921,6 +1936,15 @@ sprites, `FRAME` and `PLAY`), so the reference became chapters 13 to
 15; an index (appendix F); and `HELP` at `Ready.`, which writes the
 reference's entry for a statement or a function from the manual in the
 package, so that the machine's help and its manual are one text.
+
+The games, by the owner (2026-12-03, mynos-pa14.11): two games of its
+own in the package (`/disk/pkg/basic/games`), Swarm (a swarm shooter)
+and Maze (a maze with four chasers), to put BASIC to the test, then in
+the manual: chapter 13, "Two games from the arcades", Swarm's listing
+whole and Maze's ideas (the maze as text, how a spark chooses), so the
+reference became chapters 14 to 16. `tests/basic/host.sh` checks that
+the chapter's listing is the package's `swarm.bas`, and its functions
+`maze.bas`'s.
 
 ## Not now
 
