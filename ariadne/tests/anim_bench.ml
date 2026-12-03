@@ -7,7 +7,11 @@
    tests/anim-page.html: 12 000 nodes, radio24's carousel bar animated.
    The page's <style> sheets count, and the --css files after them. BENCH_STYLE_PROFILE=1: the cascade's
    own profile too (it slows it); ARIADNE_LAYOUT_CHECK=1: each layout
-   compared with a whole one, a difference told. *)
+   compared with a whole one, a difference told.
+   BENCH_THRASH=ID: at each frame, instead, the element ID's width set
+   (its style attribute) and the page laid out again, as a script's
+   style write then offsetWidth does (tests/thrash-page.html: bench.html's
+   2000 rows and box; mynos-3a9g.89). ARIADNE_DEBUG: layout's own parts. *)
 
 let now = Unix.gettimeofday
 let ms a b = (b -. a) *. 1000.
@@ -41,10 +45,21 @@ let () =
     (Array.length p.Layout.pins.pitems) (Array.length p.Layout.pins.phits) (Array.length p.Layout.pins.pfrags);
   let styles = ref styles and tot_c = ref 0. and tot_l = ref 0. in
   let phase_tot : (string, float) Hashtbl.t = Hashtbl.create 8 and phase_names = ref [] in
-  for _ = 1 to frames do
-    Unix.sleepf 0.05;
+  let thrash = Option.map (fun id ->
+      let found = ref None in
+      Dom.iter (fun n -> if !found = None && Dom.attr n "id" = Some id then found := Some n) doc;
+      match !found with Some n -> n | None -> failwith ("no element " ^ id)) (Sys.getenv_opt "BENCH_THRASH") in
+  for frame = 1 to frames do
     let roots = Hashtbl.create 4 in
-    List.iter (fun (n : Dom.node) -> Hashtbl.replace roots n.id n) (Style.running_animations doc);
+    (match thrash with
+     | Some n ->
+       let others = List.filter (fun (a : Dom.attr) -> a.name <> "style") (Dom.attrs n) in
+       Dom.set_attrs n (others @ [ { Dom.name = "style"; value = Printf.sprintf "width: %dpx" (100 + frame mod 50);
+                                     ans = Dom.attr_ns_of_uri None } ]);
+       Hashtbl.replace roots n.Dom.id n
+     | None ->
+       Unix.sleepf 0.05;
+       List.iter (fun (n : Dom.node) -> Hashtbl.replace roots n.id n) (Style.running_animations doc));
     let a = now () in
     let s = Style.compute ~prev:(!styles, roots, Hashtbl.create 1, Hashtbl.create 1) ~width ~height sheets doc in
     let b = now () in
@@ -74,6 +89,7 @@ let () =
     tot_c := !tot_c +. ms a b; tot_l := !tot_l +. ms b c
   done;
   if style_profile then Printf.printf "the last cascade: %s\n" !Style.last_profile;
+  if Sys.getenv_opt "ARIADNE_DEBUG" <> None then Printf.printf "%s\n" (Layout.take_profile ());
   let mean x = x /. float frames in
   Printf.printf "mean of %d frames: cascade %.1f ms, layout %.1f ms (%s)\n" frames (mean !tot_c) (mean !tot_l)
     (String.concat ", " (List.rev_map (fun n -> Printf.sprintf "%s %.1f" n (mean (Hashtbl.find phase_tot n))) !phase_names))

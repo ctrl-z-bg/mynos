@@ -185,6 +185,51 @@ let sources () =
        | _ -> ()) doc;
    if !bad <> [] then prerr_endline ("unequal: " ^ String.concat ", " !bad);
    check "style: a cascade made anew, its styles equal" (!bad = []));
+  (* a sheet's rules inserted or removed (a script's insertRule): the
+     elements their subjects may be rechecked, the others' styles kept;
+     the same as a cascade of all (Style.sheet_targets, mynos-3a9g.89) *)
+  (let doc = Html.parse {|<div class=a id=x><p class=c>x</p><span class=d>y</span></div><div class=e><p>z</p><i>w</i></div>|} in
+   let base = ".a{color:red} .b{margin:1px} p{padding:1px}" in
+   let all_equal (s1 : Style.styles) (s2 : Style.styles) =
+     let ok = ref true in
+     Dom.iter (fun n -> match Style.get s1 n, Style.get s2 n with
+         | Some x, Some y -> (try if x <> y then ok := false with Invalid_argument _ -> ())
+         | None, None -> ()
+         | _ -> ok := false) doc;
+     !ok in
+   let restyled css =
+     let a = [ Style.parse_sheet base ] and b = [ Style.parse_sheet css ] in
+     let s0 = Style.compute ~width:800 ~height:600 a doc in
+     match Style.sheet_targets ~styles:s0 a b with
+     | None -> None
+     | Some t ->
+       let e () = Hashtbl.create 1 in
+       let s1 = Style.compute ~prev:(s0, e (), e (), e ()) ~targets:t ~width:800 ~height:600 b doc in
+       Some (all_equal s1 (Style.compute ~width:800 ~height:600 b doc)) in
+   List.iter (fun (what, css, expect) ->
+       check ("style: sheet changed, " ^ what) (restyled css = expect))
+     [ "a rule inserted first", ".c{color:blue} " ^ base, Some true;
+       "an inherited value", base ^ " .e{color:green}", Some true;
+       "a rule removed", ".b{margin:1px} p{padding:1px}", Some true;
+       "a rule by id, by type", base ^ " #x{color:blue} i{color:blue}", Some true;
+       "a rule matching none", base ^ " .zz{color:blue}", Some true;
+       "@keyframes none runs", base ^ " @keyframes spin{from{opacity:0}to{opacity:1}}", Some true;
+       "a ::before rule: all", base ^ " p::before{content:'-'}", None;
+       "a rule for any element: all", base ^ " *{color:blue}", None ]);
+  (* a sheet parsed rule by rule (its rules' parses kept): as parsed whole *)
+  (let unit i = Printf.sprintf {|.r%d { color: red; content: "} {" } /* } { */
+     @media (min-width: %dpx) { .m%d { margin: 1px } .n%d::before { content: '{' } }
+     @keyframes k%d { from { opacity: 0 } 50%% { opacity: .5 } to { opacity: 1 } }
+     @font-face { font-family: F%d; src: url(f%d.woff2) format("woff2") }
+     a.b%d > i, p:not(.x%d) { padding: 2px !important; background: url("x;y.png") }
+     .s%d{margin:0;padding:calc(1px + 2px)} [dir=rtl] .t%d{left:0} .u%d:hover{color:rgba(0,0,0,.5)}|} i (100 + i) i i i i i i i i i i in
+   let text = String.concat "\n" (List.init 40 unit) in
+   let whole = Style.flatten ~origin:Style.Author ~base:"https://a.example/" ~media:[] (Css.parse_stylesheet text) in
+   let first = Style.parse_sheet_unnumbered ~memo:true ~base:"https://a.example/" text in
+   let again = Style.parse_sheet_unnumbered ~memo:true ~base:"https://a.example/" (text ^ "\n.late { color: blue }") in
+   check "style: a sheet parsed rule by rule, as whole" (String.length text >= 4096 && first = whole);
+   check "style: a sheet's rules kept, one added" (again.rules = whole.rules @ (List.filteri (fun i _ -> i >= List.length whole.rules) again.rules)
+                                                    && List.length again.rules = List.length whole.rules + 1));
   (* vertical-align (CSS 2.1 10.8.1): atomic boxes at the parent's
      baseline, raised by a length, middle at the x-height's half, at the
      line box's top and bottom; the line box as tall as they need *)
