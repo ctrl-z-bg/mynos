@@ -3579,3 +3579,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   101 **Not yet**, 74 **zt today:**, 22 **Built so far:**. GUIDE brought
   up to date. More silently ignored forms are now errors. Real bugs
   found, for 0.6: mynos-3rsx.47. The 0.6 epic: mynos-3rsx.51.
+- **2026-12-03** — zeta 0.5 prepared: the package's version, description
+  and README (MegaROM, bank auto, the audio bank, the MSX2's own; SPEC
+  and LIBRARY checked form by form). Boot to Shell joins the examples
+  (examples/mynos); its README and header name `zt test`.

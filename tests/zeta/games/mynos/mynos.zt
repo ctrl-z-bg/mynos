@@ -26,8 +26,9 @@
 # tool outside Zeta is needed. README.md walks through the game.
 #
 # The lines below that start with `# frames:`, `# keys:`... are not for
-# the game: they are the scenarios of the test suite (tests/zeta/run.sh),
-# which runs the game in an emulator and reads its screen.
+# the game: they are its scenarios. `zt test mynos.zt` (and the test
+# suite, tests/zeta/run.sh) runs the game in an emulator and reads its
+# screen.
 #
 # Space at the title, then right: the camel jumps the first panic (and
 # lands on a platform, taking a package), walks off it, jumps the second
