@@ -44,7 +44,7 @@ own entry.
 - `FOR … NEXT` — [1](01-meeting.md), [2](02-programs.md), [3](03-numbers.md), [5](05-flow.md), [6](06-structures.md), [7](07-procedures.md), [8](08-graphics.md), [9](09-sound.md), [10](10-games.md), [12](12-two-players.md), **[13](13-statements.md)**
 - `FOR EACH … NEXT` — [6](06-structures.md), [12](12-two-players.md), **[13](13-statements.md)**
 - `FRAC$` — [3](03-numbers.md), [11](11-2026.md), **[14](14-functions.md)**
-- `FRAME` — [8](08-graphics.md), [12](12-two-players.md), **[13](13-statements.md)**
+- `FRAME` — [8](08-graphics.md), [10](10-games.md), [12](12-two-players.md), **[13](13-statements.md)**
 - `FUNCTION … END FUNCTION` — [7](07-procedures.md), [11](11-2026.md), [12](12-two-players.md), **[13](13-statements.md)**
 - `GLOBAL` — [7](07-procedures.md), **[13](13-statements.md)**
 - `GOSUB` — [2](02-programs.md), [5](05-flow.md), [7](07-procedures.md), **[13](13-statements.md)**
@@ -113,8 +113,10 @@ own entry.
 - `SPRITE` — [8](08-graphics.md), [12](12-two-players.md), **[13](13-statements.md)**
 - `SQR` — [3](03-numbers.md), **[14](14-functions.md)**
 - `STEP` — [2](02-programs.md), [5](05-flow.md), [9](09-sound.md), [10](10-games.md), **[13](13-statements.md)**
+- `STICK` — [10](10-games.md), **[14](14-functions.md)**
 - `STOP` — [2](02-programs.md), **[13](13-statements.md)**
 - `STR$` — [4](04-text.md), **[14](14-functions.md)**
+- `STRIG` — [10](10-games.md), **[14](14-functions.md)**
 - `STRING$` — [4](04-text.md), [7](07-procedures.md), **[14](14-functions.md)**
 - `SUB … END SUB` — [7](07-procedures.md), **[13](13-statements.md)**
 - `SYSTEM` — [1](01-meeting.md), **[13](13-statements.md)**
@@ -167,6 +169,7 @@ own entry.
 - Joining and cutting — [4](04-text.md)
 - JSON — [6](06-structures.md)
 - Keeping programs — [2](02-programs.md)
+- Keys held down — [10](10-games.md)
 - Keys, time and a game — [10](10-games.md)
 - Leaving — [1](01-meeting.md)
 - Letters and codes — [4](04-text.md)

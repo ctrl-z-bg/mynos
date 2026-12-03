@@ -29,6 +29,9 @@ type t = {
   mutable ox : int;                           (* where the picture is in the window *)
   mutable oy : int;
   keys : string Queue.t;                      (* typed while a program runs: INKEY$ *)
+  mutable held : int;                         (* the arrows and space held down: STICK, STRIG *)
+  mutable esc : bool;                         (* Esc pressed, until the program hears it (poll) *)
+  mutable sticks : bool;                      (* STICK or STRIG read since the last line typed *)
   mutable last_render : float;
   mutable cursor_on : bool;                   (* the editor shows it *)
   mutable insert : bool;                      (* Insert: the MSX's insert mode *)
@@ -150,24 +153,35 @@ let resize w nw nh =
 
 let stop_sound w = match w.sound with Some p -> Sound_play.stop p | None -> ()
 
+(* the keys STICK and STRIG see held down (Interp.host's held) *)
+let held_bit = function
+  | "\027[A" -> 1 | "\027[C" -> 2 | "\027[B" -> 4 | "\027[D" -> 8 | " " -> 16 | _ -> 0
+
 (* the events waiting, while a program runs: Esc says so, the other keys
-   wait for INKEY$ and INPUT *)
-let poll w =
-  let esc = ref false in
+   wait for INKEY$ and INPUT; the arrows and space held, for STICK and
+   STRIG. INKEY$, STICK and STRIG take the events too (pump): an Esc
+   among them waits in [esc] for the program's poll *)
+let pump w =
   let rec go () =
     match Display.poll w.win with
     | Display.Tick -> ()
-    | Display.Key "\027" -> esc := true; go ()
-    | Display.Key k -> if Queue.length w.keys < 64 then Queue.add k w.keys; go ()
+    | Display.Key "\027" -> if not w.esc then stop_sound w; w.esc <- true; go ()
+    | Display.Key k -> w.held <- w.held lor held_bit k; if Queue.length w.keys < 64 then Queue.add k w.keys; go ()
+    | Display.Key_up k -> w.held <- w.held land lnot (held_bit k); go ()
+    | Display.Focus false -> w.held <- 0; go ()
     | Display.Close -> raise Closed
     | Display.Resize (nw, nh) -> resize w nw nh; go ()
     | _ -> go ()
     | exception (Ipc.Remote_error _ | Mynos.Error _) -> raise Closed in
   go ();
-  if Mynos.uptime () -. w.last_render > 0.04 then show w;
-  if !esc then stop_sound w;
+  if Mynos.uptime () -. w.last_render > 0.04 then show w
+
+let poll w =
+  pump w;
+  let esc = w.esc in
+  w.esc <- false;
   (* a task's Break or error, for the program; the program's stop, for a task *)
-  !esc || Interp.tasks_wanted ()
+  esc || Interp.tasks_wanted ()
 
 (* {1 Waiting: ASK$, HTTP$, CALL}
 
@@ -370,7 +384,10 @@ let read_line w ~input =
   (* INPUT and Ready. show everything as it is drawn *)
   w.framed <- false;
   let from = (s.Screen.cy, s.Screen.cx) in
-  (* the keys typed while the program ran come first *)
+  (* the keys typed while the program ran come first; but not those of
+     a game that read the keys held (STICK, STRIG): its arrows would
+     move the cursor, its spaces blank the screen *)
+  if w.sticks then (Queue.clear w.keys; w.sticks <- false);
   let pending = Queue.create () in
   Queue.transfer w.keys pending;
   w.cursor_on <- true;
@@ -660,13 +677,16 @@ let point w x y =
 (* INKEY$: a key typed, as the old machines gave them: the arrows
    CHR$(28) to CHR$(31), Enter CHR$(13), Backspace CHR$(8) *)
 let inkey w =
-  ignore (poll w);
+  pump w;
   if Queue.is_empty w.keys then ""
   else match Queue.pop w.keys with
     | "\027[C" -> "\028" | "\027[D" -> "\029" | "\027[A" -> "\030" | "\027[B" -> "\031"
     | "\r" | "\n" -> "\r" | "\127" -> "\b"
     | k when String.length k > 0 && k.[0] = '\027' -> ""
     | k -> k
+
+(* STICK and STRIG: the keys held down now *)
+let held w = pump w; w.sticks <- true; w.held
 
 (* {1 The window} *)
 
@@ -701,7 +721,7 @@ let open_window ?(full = false) ~title font palette =
   (* the whole screen: a resize event follows, answered as the user's *)
   if full then (try Display.fullscreen win true with Ipc.Remote_error _ | Mynos.Error _ -> ());
   let screen = Screen.create font palette in
-  let w = { win; screen; canvas = Gfx.create 1 1; scale = 0; ox = 0; oy = 0; keys = Queue.create ();
+  let w = { win; screen; canvas = Gfx.create 1 1; scale = 0; ox = 0; oy = 0; keys = Queue.create (); held = 0; esc = false; sticks = false;
             last_render = 0.; cursor_on = false; insert = false; full = true; sound = Sound_play.create ();
             framed = false; last_frame = 0. } in
   layout w;

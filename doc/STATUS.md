@@ -3695,3 +3695,12 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   end a process), on the console, in a terminal and through ssh; `top`
   and `htop` share `Procs`, and `top`'s load now counts all the
   processors (it said 0% busy on four, JOURNAL-apps).
+- **2026-12-03** — BASIC: `STICK(n)` and `STRIG(n)`, the keys held down
+  as the MSX's joystick (mynos-pa14.10; window's `Key`/`Key_up`, the
+  journal's `J_held` for going back, ⟨hold⟩/⟨release⟩ in the tests);
+  an Esc taken by `INKEY$`'s look at the window is no longer lost; the
+  keys typed while a program reads `STICK` are forgotten at the next line
+  typed. Two games in the package (mynos-pa14.11),
+  `/disk/pkg/basic/games/swarm.bas` (a swarm shooter, 30 sprites) and
+  `maze.bas` (a maze with four chasers): 50 frames a second in QEMU with
+  KVM. Not yet in the manual (the owner: first see how they come out).

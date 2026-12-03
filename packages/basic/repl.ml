@@ -585,7 +585,7 @@ END WHILE, EXIT FOR, EXIT WHILE, GOTO, GOSUB/RETURN, SUB NAME(p) ... END SUB (ca
 NAME args), FUNCTION NAME(p) ... RETURN value ... END FUNCTION, GLOBAL, DIM, APPEND, REMOVE, \
 DATA/READ/RESTORE, TRY ... CATCH ... END TRY (ERR$), RAISE, END. Functions: LEN, MID$, LEFT$, \
 RIGHT$, INSTR, UPPER$, LOWER$, STR$, VAL, CHR$, ASC, STRING$, ABS, INT, FIX, ROUND, SQR, SIN, \
-COS, RND(n) (1 to n), KEYS, HAS, JSON, JSON$, INKEY$, TIMER. The screen: 32x24 characters, \
+COS, RND(n) (1 to n), KEYS, HAS, JSON, JSON$, INKEY$, STICK(0) (arrows held: 0 none, 1 up, clockwise to 8), STRIG(0) (space held), TIMER. The screen: 32x24 characters, \
 256x192 dots, colours 0-15: CLS, LOCATE col,row (from 1), COLOR fg,bg, BORDER c, PSET x,y,c, \
 LINE x1,y1,x2,y2,c, RECT x1,y1,x2,y2,c,filled, CIRCLE x,y,r,c, PAINT x,y,c, WAIT seconds. \
 Sound: BEEP, SOUND hz,ms, PLAY \"MML\" (MSX). A variable read before it has a value is an error."

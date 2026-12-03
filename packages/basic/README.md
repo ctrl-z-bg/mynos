@@ -26,6 +26,14 @@ change it and press Enter: that is how lines are corrected.
   to Ready., F5 (or Ctrl-R) runs.
 - Esc stops a program: `Break in 20`.
 
+## Two games
+
+`/disk/pkg/basic/games` has two games written in MyNOS BASIC, to play
+and to read: `basic /disk/pkg/basic/games/swarm.bas`, a swarm that comes
+down and dives at your ship (hold the arrows, space fires), and
+`basic /disk/pkg/basic/games/maze.bas`, a robot eating the dots of a
+maze while four sparks hunt it. Esc stops them; `LIST` shows them.
+
 ## A taste
 
 ```

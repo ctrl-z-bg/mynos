@@ -61,6 +61,7 @@ let console_host () =
         | _ -> raise (Value.Error (k ^ " needs the window")));
     point = (fun _ _ -> -1);
     inkey = (fun () -> "");
+    held = (fun () -> 0);
     timer = Mynos.uptime;
     ask = (fun _ _ _ -> ("", 0)); http = (fun _ _ _ _ _ -> (0, "", ""));
     request_safe = (fun _ _ -> true); call = (fun _ _ _ _ -> "null");
@@ -179,6 +180,7 @@ let window ?(full = false) file =
     command = Window.command w;
     point = Window.point w;
     inkey = (fun () -> Window.inkey w);
+    held = (fun () -> Window.held w);
     timer = Mynos.uptime;
     ask = (fun _ _ _ -> ("", 0)); http = (fun _ _ _ _ _ -> (0, "", ""));
     request_safe = (fun _ _ -> true); call = (fun _ _ _ _ -> "null");

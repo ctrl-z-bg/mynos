@@ -32,6 +32,38 @@ The arrows come as the MSX gave them: `CHR$(28)` right, `CHR$(29)` left,
 `CHR$(30)` up, `CHR$(31)` down; Enter is `CHR$(13)`, Backspace
 `CHR$(8)`. Esc is not a key for `INKEY$`: it stops the program.
 
+## Keys held down
+
+`INKEY$` gives the keys *typed*: an arrow held down comes once, then,
+after a pause, again and again, as the keyboard repeats it. A ship that
+moves while the arrow is down asks which keys are held, now, as the
+MSX's joystick: `STICK(0)` is 0 when no arrow is held, 3 for →, 7 for
+←, 1 and 5 for ↑ and ↓, and 2, 4, 6, 8 for two arrows together;
+`STRIG(0)` is `TRUE` while space is held.
+
+```basic
+x = 100
+FOR t = 1 TO 5
+  s = STICK(0)
+  IF s = 3 THEN x = x + 1
+  IF s = 7 THEN x = x - 1
+  PRINT s; " "; x; " "; STRIG(0)
+NEXT
+```
+```output
+⟨hold right⟩3 101 FALSE
+3 102 FALSE
+⟨hold space⟩3 103 TRUE
+⟨release right⟩0 103 TRUE
+⟨release space⟩0 103 FALSE
+```
+
+Here → was held for three turns of the loop, and space from the third
+(in this manual, ⟨hold right⟩ and ⟨release right⟩ are a key pressed
+and let go while the program runs). A game asks once a frame, after
+`FRAME`: the ship moves as long as the arrow is down, and the fire
+button is space.
+
 ## Time
 
 `TIMER` is the number of seconds since MyNOS started, exact to the

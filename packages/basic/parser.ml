@@ -17,7 +17,7 @@ let builtins = [
   "CHR$"; "ASC"; "STRING$"; "HAS"; "KEYS"; "JSON"; "JSON$";
   "POINT"; "INKEY$"; "TIMER";
   "ASK$"; "HTTP$"; "CALL"; "ERR$"; "ERL";
-  "RECEIVE"; "PARENT"; "TASK"; "LINK"; "XSIZE"; "YSIZE"; "HIT";
+  "RECEIVE"; "PARENT"; "TASK"; "LINK"; "XSIZE"; "YSIZE"; "HIT"; "STICK"; "STRIG";
 ]
 let no_brackets = [ "PI"; "RND"; "INKEY$"; "TIMER"; "ERR$"; "ERL"; "RECEIVE"; "PARENT"; "TASK"; "LINK";
                     "XSIZE"; "YSIZE" ]

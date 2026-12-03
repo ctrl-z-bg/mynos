@@ -3523,3 +3523,31 @@ tree, its help, q.
 **Lesson.** Two programs that show the same numbers should share the
 code that takes them: the formula fixed in one (sysmonitor, at SMP)
 stayed wrong in the other for two weeks.
+
+## 2026-12-03 — BASIC's games: STICK, an Esc lost, and a game's keys at Ready.
+
+**Symptom.** Trying the two new games (`packages/basic/games`) in QEMU:
+after Esc, `Ready.` came out as `Re d .` with the cursor on it, and
+`SYSTEM` typed next became `ReSYSTEM`.
+
+**Diagnosis.** The arrows and spaces of a game read with `STICK` and
+`STRIG` also go into the queue of keys typed (`INKEY$`'s), which the
+game never empties; at `Ready.` the window replays them as typed ahead
+(a feature, for a program that ends while one types): the arrows moved
+the cursor, the spaces blanked letters. Looking at it, a second fault:
+`INKEY$` (and `STICK`) took the window's events with `poll`, which
+returns whether Esc was pressed, and ignored that answer: an Esc read
+there was lost, and only a second one stopped the program.
+
+**Fix.** The window keeps Esc (`w.esc`) until the program's own poll
+takes it (`pump` reads the events, `poll` answers); after a program read
+`STICK` or `STRIG`, the keys typed meanwhile are dropped at the next line
+typed.
+
+**Lesson.** A host function that drains an event queue must not drop
+what it does not use; and a new way to read the keyboard changes what is
+left in the old one's queue.
+
+**Measured.** With KVM both games keep 50 frames a second: Swarm with 30
+sprites and `HIT` every frame, Maze with four chasers choosing at each
+crossing.

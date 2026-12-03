@@ -49,7 +49,9 @@ function says it is approximate (`~`).
 | `SGN(x)` | -1, 0 or 1 |
 | `SIN(x)` | the sine, `x` in radians (~) |
 | `SQR(x)` | the square root: exact when it is a square |
+| `STICK(n)` | the arrows held down now: 0 none, 1 up, 2 up and right, clockwise to 8 up and left; `STICK(1)`, `STICK(2)`: the MSX's joysticks, none (0) |
 | `STR$(x)` | the number as `PRINT` writes it |
+| `STRIG(n)` | `TRUE` while space is held down (`STRIG(0)`); 1 to 4, the joysticks' buttons: `FALSE` |
 | `STRING$(n, a$)` | `a$` repeated `n` times |
 | `TAN(x)` | the tangent, `x` in radians (~) |
 | `TASK` | this task's number (0: the program) |
