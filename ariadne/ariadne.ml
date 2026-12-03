@@ -4255,6 +4255,13 @@ incr frames_painted;
            trace "tree calls: %d, %.0f ms: %s" calls (t *. 1000.)
              (String.concat ", " (List.filteri (fun i _ -> i < 12) ops |> List.map (fun (op, (n, d)) ->
                   Printf.sprintf "%s %d (%.0f ms)" op n (d *. 1000.)))));
+        (match Dom_api.take_sel_totals () with
+         | [] -> ()
+         | l ->
+           let show l = String.concat " | " (List.filteri (fun i _ -> i < 6) l |> List.map (fun (k, (n, d)) ->
+               Printf.sprintf "%s: %d (%.0f ms)" k n (d *. 1000.))) in
+           trace "selector calls: %d selectors; the costliest: %s; the most asked: %s" (List.length l) (show l)
+             (show (List.sort (fun (_, (a, _)) (_, (b, _)) -> compare b a) l)));
         trace "window: %d frames painted, %d painted where they changed, %d copied, %.0f ms in frames over %.0f s; painting %.0f ms; heap %d MB, free %d MB"
           !frames_painted !frames_damaged !frames_kept (!frames_time *. 1000.) (now () -. !frames_told) (!paint_time *. 1000.)
           ((Gc.quick_stat ()).Gc.heap_words * (Sys.word_size / 8) / 1_048_576)

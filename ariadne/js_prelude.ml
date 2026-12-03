@@ -12926,7 +12926,9 @@ let source = {js|
       let u = null;
       try { u = new URL(base, el.ownerDocument.baseURI); } catch (e) {}
       s.__href = u ? u.href : base;
-      s.__clean = !u || u.origin === g.location.origin || el.hasAttribute("crossorigin");
+      // (a data: URL's: Fetch's answer a basic one, as the document's own
+      // origin's; its rules readable)
+      s.__clean = !u || u.origin === g.location.origin || u.protocol === "data:" || el.hasAttribute("crossorigin");
     }
     s.__unparsed = text;
     el.__sheet = s;

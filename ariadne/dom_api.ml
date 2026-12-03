@@ -52,6 +52,12 @@ type t = {
   doc : Dom.node;
   mutable geometry : geometry;
   mutable version : int;                           (* one more at each change: a layout's freshness *)
+  (* querySelector(All)'s results, by root and selector, while the tree and
+     the attributes are as they were (qstamp: Dom.mutations,
+     Dom.attr_changes); selectors without a pseudo-class or element (a
+     state's: :hover, :checked) *)
+  qcache : (string, string list) Hashtbl.t;
+  mutable qstamp : int * int;
   mutable parsed : int;                            (* one more at each node the parser inserts *)
   cookies : (unit -> string) * (string -> unit);   (* document.cookie: read, set (the Loader's jar) *)
   fetch : string list -> string list;              (* a request: the browser's (fetch, XMLHttpRequest) *)
@@ -148,7 +154,7 @@ let owner_of t (n : Dom.node) =
 
 let create ?(cookies = ((fun () -> ""), ignore)) ?(fetch = fun _ -> failwith "NetworkError: no network here")
     ?(prefetch = ignore) ?(ready = fun _ -> true) ?(clock = fun () -> 0.) doc =
-  let t = { doc; cookies; fetch; fetches = Hashtbl.create 4; spawn = (fun f -> f ()); gone = false; sleep = ignore; prefetch; prefetch_module = ignore; caret = None; caret_range = None; sel_segments = []; clipboard_read = (fun () -> ""); clipboard_write = ignore; ready; nodes = Hashtbl.create 256; runtime_nodes = Hashtbl.create 256; downloads_asked = []; changed = false; image_state = (fun _ -> [ "1"; "0"; "0" ]); image_pixels = (fun _ -> []); decode_picture = (fun _ -> []); canvases = Hashtbl.create 2; set_scroll = (fun _ _ _ -> ()); images_watched = Hashtbl.create 4; geometry = no_geometry; version = 0; parsed = 0; loading_restyled = false;
+  let t = { doc; cookies; fetch; fetches = Hashtbl.create 4; spawn = (fun f -> f ()); gone = false; sleep = ignore; prefetch; prefetch_module = ignore; caret = None; caret_range = None; sel_segments = []; clipboard_read = (fun () -> ""); clipboard_write = ignore; ready; nodes = Hashtbl.create 256; runtime_nodes = Hashtbl.create 256; downloads_asked = []; changed = false; image_state = (fun _ -> [ "1"; "0"; "0" ]); image_pixels = (fun _ -> []); decode_picture = (fun _ -> []); canvases = Hashtbl.create 2; set_scroll = (fun _ _ _ -> ()); images_watched = Hashtbl.create 4; geometry = no_geometry; version = 0; qcache = Hashtbl.create 64; qstamp = (-1, -1); parsed = 0; loading_restyled = false;
             navigation = None; outbox = []; opened = []; activation = neg_infinity; clock;
             start_worker = (fun _ _ -> failwith "no workers here"); end_worker = ignore; claim_port = ignore;
             ever_active = false; storage = (fun _ -> []); submit_request = None;
@@ -974,12 +980,22 @@ let call_ t op (args : string list) : string list =
   | "replaceChild", [ p; nw; old ] ->
     let r = Nodes.replace (node t old) (node t nw) (node t p) in changed (); h r
   | "removeChild", [ p; c ] -> let r = Nodes.pre_remove (node t c) (node t p) in changed (); h r
-  | "query", [ root; sel ] ->
-    let r = node t root in
-    many (timed_query t.clock "query" r sel (fun () -> selectors sel) (fun l -> query ~first:true r l))
-  | "queryAll", [ root; sel ] ->
-    let r = node t root in
-    many (timed_query t.clock "queryAll" r sel (fun () -> selectors sel) (fun l -> query r l))
+  | ("query" | "queryAll"), [ root; sel ] ->
+    let run () =
+      let r = node t root in
+      many (timed_query t.clock op r sel (fun () -> selectors sel) (fun l -> query ~first:(op = "query") r l)) in
+    (* (a query asked again, nothing changed since: its answer kept.
+       Repubblica's querySelector("base[href]"), no <base>, the whole
+       document walked: 471 times a minute, 1.6 ms each) *)
+    if String.contains sel ':' then run ()
+    else begin
+      let stamp = (Atomic.get Dom.mutations, Atomic.get Dom.attr_changes) in
+      if t.qstamp <> stamp then (Hashtbl.reset t.qcache; t.qstamp <- stamp);
+      let k = op ^ "\000" ^ root ^ "\000" ^ sel in
+      match Hashtbl.find_opt t.qcache k with
+      | Some r -> r
+      | None -> let r = run () in if Hashtbl.length t.qcache < 512 then Hashtbl.replace t.qcache k r; r
+    end
   (* (the shadow-including descendants that match, in shadow-including
      tree order: the custom element upgrades') *)
   | "queryAllDeep", [ root; sel ] -> many (query_deep (node t root) (selectors sel))
@@ -1882,6 +1898,8 @@ let profiling = Sys.getenv_opt "ARIADNE_DEBUG" <> None
 let op_times : (string, int * float) Hashtbl.t = Hashtbl.create 64
 (* the same, over all runs until taken (ARIADNE_DEBUG: every 10 s) *)
 let op_totals : (string, int * float) Hashtbl.t = Hashtbl.create 64
+(* (and the selector queries' by their selector: which ones cost) *)
+let sel_totals : (string, int * float) Hashtbl.t = Hashtbl.create 64
 let op_lock = Mutex.create ()
 (* ARIADNE_SLOW_CALLS=MS: a call slower than MS ms told ([slow_call_log]),
    with each thread's processor time meanwhile, the most first: in this
@@ -1926,9 +1944,20 @@ let call t op args =
             let n, s = Option.value (Hashtbl.find_opt op_times op) ~default:(0, 0.) in
             Hashtbl.replace op_times op (n + 1, s +. d);
             let n, s = Option.value (Hashtbl.find_opt op_totals op) ~default:(0, 0.) in
-            Hashtbl.replace op_totals op (n + 1, s +. d)))
+            Hashtbl.replace op_totals op (n + 1, s +. d);
+            (match op, args with
+             | ("query" | "queryAll" | "matches" | "closest"), _ :: sel :: _ when Hashtbl.length sel_totals < 2000 ->
+               let k = op ^ " " ^ (if String.length sel > 80 then String.sub sel 0 80 else sel) in
+               let n, s = Option.value (Hashtbl.find_opt sel_totals k) ~default:(0, 0.) in
+               Hashtbl.replace sel_totals k (n + 1, s +. d)
+             | _ -> ())))
   end
 (* the totals since the last call, the costliest first *)
+let take_sel_totals () =
+  Mutex.protect op_lock (fun () ->
+      let l = List.of_seq (Hashtbl.to_seq sel_totals) in
+      Hashtbl.reset sel_totals;
+      List.sort (fun (_, (_, a)) (_, (_, b)) -> compare b a) l)
 let take_op_totals () =
   Mutex.protect op_lock (fun () ->
       let l = List.of_seq (Hashtbl.to_seq op_totals) in
