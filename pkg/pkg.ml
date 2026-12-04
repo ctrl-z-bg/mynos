@@ -200,6 +200,15 @@ let libraries names =
         | l -> fail "unknown library %s" l in
       acc @ List.filter (fun c -> not (List.mem c acc)) cmas) [] names
 
+(* the sources with a file for each word size (a package's "variants"):
+   this MyNOS's put in place, NAME_32.ml or NAME_64.ml as NAME.ml *)
+let choose_variants dir variants =
+  List.iter (fun v ->
+      let f = Printf.sprintf "%s_%d%s" (Filename.remove_extension v) Sys.word_size (Filename.extension v) in
+      match read (Filename.concat dir f) with
+      | text -> write (Filename.concat dir v) text
+      | exception Sys_error _ -> fail "%s: no %s among its sources" v f) variants
+
 let compile dir sources libs target =
   let env = Array.of_list (
       List.filter (fun kv -> not (String.starts_with ~prefix:"OCAMLLIB=" kv))
@@ -286,6 +295,7 @@ let optimize name =
   if m.native_kind then fail "%s: its programs are native code already" name;
   if m.progs = [] then fail "%s: a package of data, nothing to compile" name;
   let dir = Filename.concat root name in
+  choose_variants (Filename.concat dir "src") m.variants;
   List.iter (fun p ->
       say "pkg: %s: compiling %d files to native code (this takes a while)\n%!"
         (Filename.remove_extension p.file) (List.length p.sources);
@@ -425,13 +435,19 @@ let rec install ~source ?(chain = []) name =
       let target = Filename.concat bin p.file in
       let bytecode = Filename.concat dir p.file in
       let refused = if source || not (Sys.file_exists bytecode) then None
-        else incompatible bytecode in
+        else match m.word_size with
+          (* (bytecode of another word size, the sources having a file for
+             each: compiled here, this one's) *)
+          | Some w when m.variants <> [] && w <> Sys.word_size ->
+            Some (Printf.sprintf "built for a %d-bit OCaml" w)
+          | _ -> incompatible bytecode in
       if not source && Sys.file_exists bytecode && refused = None then begin
         write target (read bytecode);
         `Bytecode
       end else begin
         say "pkg: %s: compiling %s\n%!" (Filename.remove_extension p.file)
           (String.concat " " p.sources);
+        choose_variants (Filename.concat dir "src") m.variants;
         (try compile (Filename.concat dir "src") p.sources m.libraries target
          with Fail _ when refused <> None ->
            (* neither runs here: the package was made for a newer MyNOS *)
