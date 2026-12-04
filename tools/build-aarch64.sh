@@ -36,4 +36,5 @@ $default"
 script=${*:-$default}
 # MyNOS's C code was written where char is signed (x86): the same here
 exec podman run --rm --platform linux/amd64 -v "$tree:/mynos:Z" -w /mynos \
+    ${KERNEL_OPT:+-e KERNEL_OPT="$KERNEL_OPT"} \
     -e MYNOS_CC="musl-gcc -fsigned-char" mynos-dev-aarch64 sh -euc "$script"

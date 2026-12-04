@@ -172,8 +172,6 @@ static inline void arch_load_task_register(unsigned short selector) { (void)sele
 
 /* ---- fork (linux_syscalls.c), as on x86-64 ---- */
 #define ARCH_FORK_SAVE_REGISTERS(t) arch_fork_child(t)
-#define ARCH_FORK_SWITCH(t)         do { } while (0)
-#define ARCH_FORK_CHILD_RESUME(t)   do { } while (0)
 void arch_fork_child(void * t);
 
 /* ---- the FPU: nothing to reset (fpu_init keeps a clean state) ---- */

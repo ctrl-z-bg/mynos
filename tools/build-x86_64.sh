@@ -31,4 +31,5 @@ else
              sed '1d;$d' | sed 's@^make -C mynos-core/kernel$@sh tools/build-kernel-x86_64.sh@')
 fi
 exec podman run --rm --platform linux/amd64 -v "$tree:/mynos:Z" -w /mynos \
+    ${KERNEL_OPT:+-e KERNEL_OPT="$KERNEL_OPT"} \
     mynos-dev-x86_64 sh -euc "$script"

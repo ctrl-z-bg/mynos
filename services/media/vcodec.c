@@ -29,6 +29,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
+#include <pthread.h>
 #include "media.h"
 #include "vcodec.h"
 #include "vpx/vpx_decoder.h"
@@ -47,6 +49,8 @@ struct vdec {
   Dav1dContext * dav1d;
   Dav1dPicture pic;             /* the last given out (held until the next) */
   int held;
+  Dav1dPicture q[16];           /* (frame threads) pictures taken out to send more, not given out yet */
+  int qn;
 #if MEDIA_PATENTED
   ISVCDecoder * h264;
   unsigned char * ps;           /* avcC's SPS and PPS, as Annex B */
@@ -91,7 +95,10 @@ static int dav1d_start(struct vdec * d, const char ** err)
   Dav1dSettings s;
   dav1d_default_settings(&s);
   s.n_threads = d->threads;
-  s.max_frame_delay = 1;                        /* (a picture out for each packet in) */
+  /* one thread: a picture out for each packet in; more: frames decoded
+     in parallel (dav1d's own delay, about the threads' square root), the
+     pictures it hands back meanwhile kept in order (q) */
+  s.max_frame_delay = d->threads > 1 ? 0 : 1;
   s.logger.callback = NULL;
   if (dav1d_open(&d->dav1d, &s) < 0) { *err = "dav1d refused the decoder"; return -1; }
   return 0;
@@ -100,6 +107,11 @@ static int dav1d_start(struct vdec * d, const char ** err)
 static void dav1d_release(struct vdec * d)
 {
   if (d->held) { dav1d_picture_unref(&d->pic); d->held = 0; }
+}
+
+static void dav1d_drop_queue(struct vdec * d)
+{
+  while (d->qn > 0) dav1d_picture_unref(&d->q[--d->qn]);
 }
 
 #if MEDIA_PATENTED
@@ -250,14 +262,18 @@ static int av1_send(struct vdec * d, const unsigned char * p, size_t n, long lon
   if (!(b = dav1d_data_create(&data, n))) { *err = "mediad: out of memory"; return -1; }
   memcpy(b, p, n);
   data.m.timestamp = pts;
-  /* (all of it taken: with a frame's delay of one, the decoder's pictures
-     are ours to take between) */
+  /* (all of it taken: a picture the decoder must hand back first is kept
+     for vdec_receive, in its order; only beyond the queue's room is one
+     not shown) */
   while (data.sz > 0) {
     r = dav1d_send_data(d->dav1d, &data);
     if (r == DAV1D_ERR(EAGAIN)) {
       Dav1dPicture pic;
       memset(&pic, 0, sizeof pic);
-      if (dav1d_get_picture(d->dav1d, &pic) == 0) dav1d_picture_unref(&pic);   /* (not shown: late) */
+      if (dav1d_get_picture(d->dav1d, &pic) == 0) {
+        if (d->qn < (int)(sizeof d->q / sizeof d->q[0])) d->q[d->qn++] = pic;
+        else dav1d_picture_unref(&pic);
+      }
       continue;
     }
     if (r < 0) { dav1d_data_unref(&data); *err = "dav1d: a corrupt packet"; return -1; }
@@ -286,7 +302,11 @@ static int av1_receive(struct vdec * d, struct vpicture * pic)
   const Dav1dSequenceHeader * seq;
   dav1d_release(d);
   memset(&d->pic, 0, sizeof d->pic);
-  if (dav1d_get_picture(d->dav1d, &d->pic) < 0) return 0;
+  if (d->qn > 0) {                              /* (the pictures kept while sending: first) */
+    d->pic = d->q[0];
+    memmove(d->q, d->q + 1, (size_t)--d->qn * sizeof d->q[0]);
+  }
+  else if (dav1d_get_picture(d->dav1d, &d->pic) < 0) return 0;
   d->held = 1;
   if (d->pic.p.bpc != 8) return 0;              /* (built for 8 bits only) */
   seq = d->pic.seq_hdr;
@@ -349,7 +369,7 @@ void vdec_flush(struct vdec * d)
 void vdec_reset(struct vdec * d)
 {
   const char * err;
-  if (d->codec == VCODEC_AV1) { dav1d_release(d); dav1d_flush(d->dav1d); return; }
+  if (d->codec == VCODEC_AV1) { dav1d_release(d); dav1d_drop_queue(d); dav1d_flush(d->dav1d); return; }
 #if MEDIA_PATENTED
   if (d->codec == VCODEC_H264) { h264_stop(d); if (h264_start(d, &err) < 0) d->h264 = NULL; return; }
 #endif
@@ -360,7 +380,7 @@ void vdec_reset(struct vdec * d)
 void vdec_close(struct vdec * d)
 {
   if (!d) return;
-  if (d->codec == VCODEC_AV1) { dav1d_release(d); if (d->dav1d) dav1d_close(&d->dav1d); }
+  if (d->codec == VCODEC_AV1) { dav1d_release(d); dav1d_drop_queue(d); if (d->dav1d) dav1d_close(&d->dav1d); }
 #if MEDIA_PATENTED
   else if (d->codec == VCODEC_H264) { h264_stop(d); free(d->ps); free(d->annexb); }
 #endif
@@ -389,7 +409,7 @@ static inline unsigned int clamp8(int v) { return v < 0 ? 0 : v > 255 ? 255 : (u
 struct col { int x0, x1, ax, cx0, cx1, cax; };
 
 /* the plain C (a processor without SSE2 or NEON) */
-static void rgb_c(const struct vpicture * pic, unsigned int * out, int w, int h, int pitch)
+static void rgb_c(const struct vpicture * pic, unsigned int * out, int w, int h, int pitch, int j0, int j1)
 {
   /* the matrix (ITU-R BT.601 or BT.709), in 16.16, for Y' 16-235 and
      Cb Cr 16-240 (the studio's range) or 0-255 (full) */
@@ -434,7 +454,7 @@ static void rgb_c(const struct vpicture * pic, unsigned int * out, int w, int h,
       cols[i].cax = (cfx >> 8) & 255;
       cols[i].cx1 = cols[i].cx0 + 1 < cw ? cols[i].cx0 + 1 : cw - 1;
     }
-    for (j = 0; j < h; j++) {
+    for (j = j0; j < j1; j++) {
       int fy = (j * sy) + sy / 2 - 32768, cfy, ly, lay, lby, cy, cay, cby;
       const unsigned char * l0, * l1, * u0, * u1, * v0, * v1;
       unsigned int * o = out + (size_t)j * pitch;
@@ -862,7 +882,7 @@ static void row_neon(const struct conv * c, unsigned int * o)
 }
 #endif
 
-static void rgb_simd(const struct vpicture * pic, unsigned int * out, int w, int h, int pitch)
+static void rgb_simd(const struct vpicture * pic, unsigned int * out, int w, int h, int pitch, int j0, int j1)
 {
   int cw = (pic->width + (1 << pic->xs) - 1) >> pic->xs, ch = (pic->height + (1 << pic->ys) - 1) >> pic->ys;
   int sx, sy, i, j, flip = 0;
@@ -934,7 +954,7 @@ static void rgb_simd(const struct vpicture * pic, unsigned int * out, int w, int
     }
   }
 #endif
-  for (j = 0; j < h; j++) {
+  for (j = j0; j < j1; j++) {
     int fy = (j * sy) + sy / 2 - 32768, cfy, ly, lay, cy, cay;
     const unsigned char * l0, * l1, * u0, * u1, * v0, * v1;
     if (fy < 0) fy = 0;
@@ -970,13 +990,93 @@ static void rgb_simd(const struct vpicture * pic, unsigned int * out, int w, int
 }
 #endif
 
+/* the rows j0 to j1 (excluded) of the picture converted to w x h */
+static void rgb_rows(const struct vpicture * pic, unsigned int * out, int w, int h, int pitch, int j0, int j1)
+{
+  if (w < 1 || h < 1 || pic->width < 1 || pic->height < 1 || j0 >= j1) return;
+#if CONV_SSE2
+  if (has_sse2()) { rgb_simd(pic, out, w, h, pitch, j0, j1); return; }
+#elif CONV_NEON
+  rgb_simd(pic, out, w, h, pitch, j0, j1); return;
+#endif
+  rgb_c(pic, out, w, h, pitch, j0, j1);
+}
+
 void vpicture_rgb(const struct vpicture * pic, unsigned int * out, int w, int h, int pitch)
 {
-  if (w < 1 || h < 1 || pic->width < 1 || pic->height < 1) return;
-#if CONV_SSE2
-  if (has_sse2()) { rgb_simd(pic, out, w, h, pitch); return; }
-#elif CONV_NEON
-  rgb_simd(pic, out, w, h, pitch); return;
-#endif
-  rgb_c(pic, out, w, h, pitch);
+  rgb_rows(pic, out, w, h, pitch, 0, h);
+}
+
+/* the processors (the decoders' threads, the conversion's bands): 1 to 8 */
+int vcodec_cpus(void)
+{
+  static int n;
+  if (!n) {
+    long c = sysconf(_SC_NPROCESSORS_ONLN);
+    n = c < 1 ? 1 : c > 8 ? 8 : (int)c;
+  }
+  return n;
+}
+
+/* the conversion in bands of rows, one a thread (mynos-gyzz: a Short's
+   1080x1920 to a window took 13 ms of the 33 a picture has, on a Pi):
+   the caller converts the first band, workers (started once, kept) the
+   others; the same pixels as vpicture_rgb's */
+static struct {
+  pthread_mutex_t m;
+  pthread_cond_t go, done;
+  int workers, gen, left, bands;
+  const struct vpicture * pic;
+  unsigned int * out;
+  int w, h, pitch;
+} pool = { PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, PTHREAD_COND_INITIALIZER, 0, 0, 0, 0, NULL, NULL, 0, 0, 0 };
+
+static void * band_worker(void * a)
+{
+  int me = (int)(long)a, seen = 0;
+  pthread_mutex_lock(&pool.m);
+  for (;;) {
+    while (pool.gen == seen) pthread_cond_wait(&pool.go, &pool.m);
+    seen = pool.gen;
+    if (me < pool.bands) {
+      const struct vpicture * pic = pool.pic;
+      unsigned int * out = pool.out;
+      int w = pool.w, h = pool.h, pitch = pool.pitch, b = pool.bands;
+      pthread_mutex_unlock(&pool.m);
+      rgb_rows(pic, out, w, h, pitch, (int)((long long)h * me / b), (int)((long long)h * (me + 1) / b));
+      pthread_mutex_lock(&pool.m);
+      if (--pool.left == 0) pthread_cond_signal(&pool.done);
+    }
+  }
+  return NULL;
+}
+
+void vpicture_rgb_par(const struct vpicture * pic, unsigned int * out, int w, int h, int pitch, int threads)
+{
+  static pthread_mutex_t one = PTHREAD_MUTEX_INITIALIZER;   /* (one picture at a time in the pool) */
+  int bands = threads, gen;
+  if (bands > h / 16) bands = h / 16;           /* (a small window: not worth it) */
+  if (bands > 8) bands = 8;
+  if (bands < 2) { vpicture_rgb(pic, out, w, h, pitch); return; }
+  pthread_mutex_lock(&one);
+  pthread_mutex_lock(&pool.m);
+  while (pool.workers < bands - 1) {
+    pthread_t t;
+    if (pthread_create(&t, NULL, band_worker, (void *)(long)(pool.workers + 1)) != 0) break;
+    pthread_detach(t);
+    pool.workers++;
+  }
+  if (bands > pool.workers + 1) bands = pool.workers + 1;
+  pool.pic = pic; pool.out = out; pool.w = w; pool.h = h; pool.pitch = pitch;
+  pool.bands = bands;
+  pool.left = bands - 1;
+  gen = ++pool.gen;
+  (void)gen;
+  pthread_cond_broadcast(&pool.go);
+  pthread_mutex_unlock(&pool.m);
+  rgb_rows(pic, out, w, h, pitch, 0, (int)((long long)h / bands));
+  pthread_mutex_lock(&pool.m);
+  while (pool.left > 0) pthread_cond_wait(&pool.done, &pool.m);
+  pthread_mutex_unlock(&pool.m);
+  pthread_mutex_unlock(&one);
 }

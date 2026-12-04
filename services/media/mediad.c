@@ -797,7 +797,7 @@ static void * video_thread(void * arg)
     if (r == MEDIA_MORE) { timed_wait(&vwake, 20000); continue; }
     /* (a stream's new configuration, MSE's: a decoder for it) */
     if (r == MEDIA_OK && p.reconfig) {
-      struct vdec * d = vdec_open(s->m.vcodec, s->m.vconfig, s->m.vconfig_len, 1, &err);
+      struct vdec * d = vdec_open(s->m.vcodec, s->m.vconfig, s->m.vconfig_len, vcodec_cpus(), &err);
       if (!d) { mynos_log("mediad: session %d: video: %s\n", s->id, err ? err : "?"); s->vended = 1; continue; }
       vdec_close(s->vdec);
       s->vdec = d;
@@ -856,7 +856,7 @@ static void * video_thread(void * arg)
         long long t0;
         pthread_mutex_unlock(&lock);
         t0 = now_us();
-        vpicture_rgb(&pic, px, w, h, w);
+        vpicture_rgb_par(&pic, px, w, h, w, vcodec_cpus());   /* (in bands, one a processor) */
         t0 = now_us() - t0;
         pthread_mutex_lock(&lock);
         s->vconvert_us += t0;
@@ -883,7 +883,7 @@ static void * video_thread(void * arg)
         px = s->vpix + (size_t)slot * w * h;
         s->vbusy = 1;
         pthread_mutex_unlock(&lock);
-        vpicture_rgb(&pic, px, w, h, w);
+        vpicture_rgb_par(&pic, px, w, h, w, vcodec_cpus());
         pthread_mutex_lock(&lock);
         s->vbusy = 0;
         if (s->vnew || s->vstop || gen != s->vgen) continue;
@@ -928,7 +928,7 @@ static const char * video_start(struct session * s)
   pthread_attr_t attr;
   const char * err = NULL;
   if (s->vthread_on) return NULL;
-  if (!(s->vdec = vdec_open(s->m.vcodec, s->m.vconfig, s->m.vconfig_len, 1, &err))) return err;
+  if (!(s->vdec = vdec_open(s->m.vcodec, s->m.vconfig, s->m.vconfig_len, vcodec_cpus(), &err))) return err;
   s->vstop = 0;
   s->vsince = -1;
   pthread_attr_init(&attr);

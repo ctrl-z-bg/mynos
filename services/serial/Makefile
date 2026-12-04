@@ -26,7 +26,7 @@ OFILES  =       $(SRC:%.c=%.o)
 
 DEPEND = Makefile.depend
 
-CFLAGS = -Wall -I../../mynos-lib/include
+CFLAGS = -Wall -O2 -I../../mynos-lib/include
 LDFLAGS = -L../../mynos-lib/lib/ -lmynos $(MYNOS_LDFLAGS)
 
 all: seriald

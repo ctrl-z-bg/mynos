@@ -41,7 +41,7 @@ int32_t __OS_ipc_send(int32_t c, void * start, uint32_t size,
 		      uint32_t flags) {
   uint32_t spage, tpage;  // start and terminal pages
   int32_t destpage;
-  vaddr_t destpageaddr;
+  vaddr_t destpageaddr = 0;   /* (set where it is used: -O2 cannot tell) */
   msg_t * msg;
   vaddr_t uintstart = (vaddr_t)start;
   unichannel_t * channel;

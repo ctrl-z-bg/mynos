@@ -166,6 +166,49 @@ __asm__ (".pushsection .text\n" ".globl startThread \n" \
 
 
 
+/* the switch itself, in one piece of assembly (mynos-gyzz.20: it was
+   several asm statements in switchTo, which changed the stack under the
+   compiler's feet, right only while every variable was in memory, at
+   -O0): the outgoing thread's registers pushed on its kernel stack, the
+   page directory changed if it is another, its esp and its eip (the
+   label 1) kept in its tss, then the incoming thread's esp, and a jump to
+   its eip: the label 1 again (a thread that was switched out), or where
+   a new thread starts (startThread, startClonedThread, startForkedChild) */
+__attribute__((naked, noinline))
+static void switch_stacks(tss_t * old, tss_t * new) {
+  __asm__ volatile (
+    "movl 4(%%esp), %%eax\n\t"          /* old */
+    "movl 8(%%esp), %%edx\n\t"          /* new */
+    "pushl %%esi\n\t"
+    "pushl %%edi\n\t"
+    "pushl %%ebx\n\t"
+    "pushl %%ebp\n\t"
+    "pushw %%ds\n\t"
+    "pushw %%es\n\t"
+    "pushw %%fs\n\t"
+    "pushw %%gs\n\t"
+    "movl %c[pgdir](%%edx), %%ecx\n\t"
+    "cmpl %c[pgdir](%%eax), %%ecx\n\t"
+    "je 2f\n\t"
+    "movl %%ecx, %%cr3\n"
+    "2:\tmovl %%esp, %c[esp](%%eax)\n\t"
+    "movl $1f, %c[eip](%%eax)\n\t"
+    "movl %c[esp](%%edx), %%esp\n\t"
+    "jmp *%c[eip](%%edx)\n"
+    "1:\tpopw %%gs\n\t"                 /* (the TLS segment: tls_load's) */
+    "popw %%fs\n\t"
+    "popw %%es\n\t"
+    "popw %%ds\n\t"
+    "popl %%ebp\n\t"
+    "popl %%ebx\n\t"
+    "popl %%edi\n\t"
+    "popl %%esi\n\t"
+    "ret"
+    : : [pgdir] "i" (__builtin_offsetof(tss_t, pgdir)),
+        [esp] "i" (__builtin_offsetof(tss_t, esp)),
+        [eip] "i" (__builtin_offsetof(tss_t, eip)));
+}
+
 void switchTo(tss_t * old, tss_t * new) {
   tss = &THEtss;
   
@@ -184,47 +227,6 @@ void switchTo(tss_t * old, tss_t * new) {
   /* the incoming thread's TLS segment, reloaded when %gs is popped below */
   tls_load(next);
 
-  /* save some register */
-  asm volatile(\
-	       "pushl %esi\n\t"			\
-	       "pushl %edi\n\t"			\
-	       "pushl %ebx\n\t"			\
-	       "pushl %ebp\n\t"			\
-	       "pushw %ds\n"\
-	       "pushw %es\n"\
-	       "pushw %fs\n"\
-	       "pushw %gs\n");
-
-  /* change page directories only if they are different */
-  if (prev->pgdir != next->pgdir)
-    asm volatile("movl %0,%%cr3\n\t" :: "r"(next->pgdir) : "memory");
-
-  /* save esp and eip (a fixed label) of the outcoming process, 
-     restore esp of the incoming process */
-  asm volatile(\
-	       "movl %%esp,%0\n\t"	/* save old process ESP */	\
-	       "movl %2,%%esp\n\t"	/* restore new process ESP */	\
-	       "movl $1f,%1\n\t"	/* save old process EIP */\
-	       :"=m" (prev->esp),"=m" (prev->eip)	\
-	       :"m" (next->esp), "m"(next->eip));
-
-  /* restore the incoming process's eip and jump to it */
-  asm volatile(\
-	       "pushl %3\n"\
-	       "ret\n"				\
-	       "1:\t"						\
-	       :"=m" (prev->esp),"=m" (prev->eip)	\
-	       :"m" (next->esp), "m"(next->eip));
-
-  /* restore some register */
-  asm volatile(\
-	       "popw %gs\n"\
-	       "popw %fs\n"\
-	       "popw %es\n"\
-	       "popw %ds\n"\
-	       "popl %ebp\n\t"					\
-	       "popl %ebx\n\t"					\
-	       "popl %edi\n\t"					\
-	       "popl %esi\n\t");
+  switch_stacks(prev, next);
   
 }
