@@ -247,6 +247,13 @@ assert len(WAVES) <= 32, "too many waves"       # not yet
 fn bonus(k: int) -> int: return 100 * (k + 1)
 ```
 
+- **A typed scalar const** (`const TOP_SPEED: ufix = 200.5`) keeps its
+  type where nothing asks for one (`u8(TOP_SPEED)`, a `let` without a
+  type); where the context asks for one it takes that one, as a literal
+  does (2026-12-04: before, it was a literal everywhere, and 200.5 out of
+  any context a fix, which cannot hold it). A cast of a constant is made
+  by the build, with the game's rules (wrapped; 8.8 to an integer
+  rounding down): `ufix(208)` is the constant 0xD000.
 - **Build types:** `int` (unbounded), `float`, `string`, `bool`, tuples,
   `list[T]`, dictionaries (`{k: v}`), records, `T?`, anonymous functions
   (`fn x: x * 2`). **Built so far:** `int` (63 bits, not unbounded),

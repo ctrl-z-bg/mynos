@@ -189,10 +189,12 @@ def one_type(t):
                 "    let s: u8 = SN_%s[k]" % t.upper(),
                 "    let r: %s = a %s s" % (t, op),
                 "    if r != %s[k]: fail(%d, k)" % (R, c)])
-    # a variable and a constant
-    g.decls.append("var gv: %s = %s" % (t, lit(0, t)))
-    g.decls.append("var gr: %s = %s" % (t, lit(0, t)))
-    lefts = [vals[1], vals[len(vals) // 2], vals[-2], vals[-1]] if not SIGNED[t] else [vals[0], vals[2], vals[len(vals) // 2 + 1], vals[-1]]
+    # a variable and a constant: a game of its own (arith_Tk: one game
+    # would not fit a 32 KB cartridge)
+    g1 = g
+    g = Game("arith_%sk" % t, "Arith %s k" % t)
+    g.case = g1.case
+    g.decls.append("var gb: u8 = 0")
     if fx:
         kc = {"+": [0, 1, 128, 256, 768], "-": [0, 1, 128, 256, 768],
               "*": [0, 64, 128, 256, 512, 1024, 384, 640, 25600]}
@@ -209,28 +211,57 @@ def one_type(t):
         if SIGNED[t]:
             for o in ("+", "-", "*", "//", "%"):
                 kc[o] += [-1, -2, -7] if o != "*" else [-1, -2, -4, -3]
-    body = []
     count = 0
+    # a variable and a constant: every value of the type on the left, read
+    # from a table in a loop, the constant in the code
+    g.table("V_" + t.upper(), t, vals)
     for op, ks in kc.items():
         for k in ks:
-            if op in ("<<", ">>") and k >= BITS[t]:
-                pass
-            for a in lefts:
-                if op in ("<<", ">>"):
-                    # a shift by a constant: the count a whole number
-                    want = wrap(a << k, t) if op == "<<" else wrap(a >> min(k, 63), t)
-                    kl = str(k)
-                else:
-                    want = binop(op, a, k, t)
-                    kl = lit(k, t)
-                c, _ = g.new_case(op + " const")
-                count += 1
-                body += ["gv = %s" % lit(a, t), "gr = gv %s %s" % (op, kl), "if gr != %s: fail(%d, 0)" % (lit(want, t), c)]
-    # split the constants' cases into procs of 40 (a long proc is fine, a
-    # short one easier to read in the listing)
-    for i in range(0, len(body), 120):
-        g.proc("k%d" % (i // 120), body[i:i + 120])
-    return g
+            if op in ("<<", ">>"):
+                # a shift by a constant: the count a whole number
+                wants = [wrap(a << k, t) if op == "<<" else wrap(a >> min(k, 63), t) for a in vals]
+                kl = str(k)
+            else:
+                wants = [binop(op, a, k, t) for a in vals]
+                kl = lit(k, t)
+            c, _ = g.new_case(op + " const")
+            count += 1
+            g.table("K%d" % c, t, wants)
+            g.proc("k%d" % c, [
+                "for k in 0..%d:" % len(vals),
+                "    let a: %s = V_%s[k]" % (t, t.upper()),
+                "    let r: %s = a %s %s" % (t, op, kl),
+                "    if r != K%d[k]: fail(%d, k)" % (c, c)])
+    # comparisons with constants (the generator's shortcuts: > K as >= K+1,
+    # a 16-bit K with a low byte 0 on the high bytes): the boundaries
+    lo, hi = {"fix": (-32768, 32767), "ufix": (0, 65535)}.get(t, INT.get(t, (0, 0)))
+    ks = sorted({lo, lo + 1, 0, 1, hi - 1, hi} | ({255, 256, 257, 0x7F00, 0x7FFF, 0x1200, 0x12FF} if BITS[t] == 16 else {127, 128, 100})
+                | ({-256, -255, -0x1200, -0x1201} if SIGNED[t] and BITS[t] == 16 else set()) | ({-1, -2, -100} if SIGNED[t] and BITS[t] == 8 else set()))
+    ks = [k for k in ks if lo <= k <= hi]
+    for op in CMPS:
+        for k in ks:
+            c, _ = g.new_case(op + " const")
+            g.table("W%d" % c, "u8", [1 if cmp(op, a, k) else 2 for a in vals])
+            g.proc("q%d" % c, [
+                "for k in 0..%d:" % len(vals),
+                "    let a: %s = V_%s[k]" % (t, t.upper()),
+                "    gb = 0",
+                "    if a %s %s: gb = 1" % (op, lit(k, t)),
+                "    if not (a %s %s): gb += 2" % (op, lit(k, t)),
+                "    if gb != W%d[k]: fail(%d, k)" % (c, c)])
+    # u8(a >> n) & m of a 16-bit a (the generator narrows it to the low
+    # byte when m is below 2^(8 - n)): the masks at the edge and past it
+    if BITS[t] == 16 and not fx:
+        for n_ in range(1, 8):
+            for m in sorted({1, 3, (1 << (8 - n_)) - 1, 1 << (8 - n_), 255}):
+                c, _ = g.new_case("u8(a >> %d) & %d" % (n_, m))
+                g.table("N%d" % c, "u8", [(wrap(a >> n_, t) & 0xFF) & m for a in vals])
+                g.proc("n%d" % c, [
+                    "for k in 0..%d:" % len(vals),
+                    "    let a: %s = V_%s[k]" % (t, t.upper()),
+                    "    let r: u8 = u8(a >> %d) & %d" % (n_, m),
+                    "    if r != N%d[k]: fail(%d, k)" % (c, c)])
+    return g1, g
 
 
 def mixed():
@@ -305,8 +336,12 @@ def mixed():
                 "    if a %s b: r = 1" % op,
                 "    if r != MR%d[k]: fail(%d, k)" % (c, c)])
     # casts: from fix rounding down, to fix, between the integers
+    consts = []        # the same casts of constants: folded by the build
+
     def cast(frm, to, f):
         rows = [(a, f(a)) for a in VALUES[frm]]
+        for a, w in rows:
+            consts.append("%s\x00%s\x00%s\x00%s" % (frm, lit(a, frm), to, lit(w, to)))
         c, _ = g.new_case("%s(%s)" % (to, frm))
         g.table("CA%d" % c, frm, [a for a, _ in rows])
         g.table("CR%d" % c, to, [w for _, w in rows])
@@ -328,14 +363,23 @@ def mixed():
     cast("i16", "i8", lambda a: wrap(a, "i8"))
     cast("u16", "u8", lambda a: wrap(a, "u8"))
     cast("i8", "u16", lambda a: wrap(a, "u16"))
+    body = []
+    for x in consts:
+        frm, a, to, want = x.split("\x00")
+        c, _ = g.new_case("const cast")
+        g.decls.append("const CK%d: %s = %s" % (c, frm, a))
+        body += ["let r%d: %s = %s(CK%d)" % (c, to, to, c), "if r%d != %s: fail(%d, 0)" % (c, want, c)]
+    for i in range(0, len(body), 120):
+        g.proc("cc%d" % (i // 120), body[i:i + 120])
     return g
 
 
 def main():
     os.makedirs(OUT, exist_ok=True)
     for t in ("u8", "i8", "u16", "i16", "fix", "ufix"):
-        g = one_type(t)
-        g.write(header(g.name, "%s's arithmetic and comparisons" % t, g.case))
+        g, gk = one_type(t)
+        g.write(header(g.name, "%s's arithmetic, comparisons, shifts of two variables" % t, g.case))
+        gk.write(header(gk.name, "%s's arithmetic and comparisons with constants" % t, gk.case - g.case))
     g = mixed()
     g.write(header(g.name, "mixed types, their comparisons, casts", g.case))
 

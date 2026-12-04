@@ -1183,8 +1183,17 @@ let expand_actor ctx (dline : int) (a : actor) =
                 under the box's centre kills too (a shot against the cave) *)
              let wall = if w = "" then ""
                else Printf.sprintf " or %s.flags_at(%s + %d, %s + %d) & 1 != 0" w (px "x") (bx + bw / 2) (px "y") (by + bh / 2) in
-             Printf.sprintf "        if u16(%s) + %d < %d or u16(%s) + %d > %d or u16(%s) + %d < %d or u16(%s) + %d > %d%s: kill\n"
-               (px "x") bx x0 (px "x") (bx + bw) x1 (px "y") by y0 (px "y") (by + bh) y1 wall
+             (* the box out of [v0, v1]: the pixel's tests that can be
+                true, in 8 bits (p + b < v0: p < v0 - b; p + b + w > v1:
+                p > v1 - b - w); a step past 0 or 255 wraps beyond the far
+                side, so it dies there too *)
+             let side v b w v0 v1 =
+               (if v0 - b > 0 then [ Printf.sprintf "%s < %d" (px v) (v0 - b) ] else [])
+               @ (if v1 - b - w < 0 then [ "true" ]
+                  else if v1 - b - w < 255 then [ Printf.sprintf "%s > %d" (px v) (v1 - b - w) ] else []) in
+             let tests = side "x" bx bw x0 x1 @ side "y" by bh y0 y1 in
+             let tests = if tests = [] then [ "false" ] else tests in
+             Printf.sprintf "        if %s%s: kill\n" (String.concat " or " tests) wall
            | TName (("clamp" | "bounce") as m) ->
              let lo v b lim = max 0 (lim - b) and hi v b sz lim = lim - b - sz in
              let one v b sz l0 l1 back =

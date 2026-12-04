@@ -3801,3 +3801,19 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   One bug: a signed 16-bit value shifted right by a constant of 16 or more
   gave 0, not its sign (fixed); SPEC A3 now states the shifts and the
   fixed point's products.
+- **2026-12-04** — Zeta: the first measured optimizations (mynos-3rsx.51.4),
+  each run against the arithmetic battery (now also with constants on
+  every left value, comparisons with constants at their boundaries,
+  `u8(a >> n) & m`, casts of constants; a game a type for the variables,
+  arith_Tk for the constants). `bounds kill` tests only what can be true,
+  in 8 bits; a method's self kept in C across calls and draws when the
+  count says it pays; casts of constants made by the build (`ufix(208)`
+  a constant); `a > K` as `a >= K + 1`; a 16-bit `<`/`>=` with a constant
+  whose low byte is 0 on the high bytes; `u8(x >> n) & m` on the low byte
+  (an animation's frame); a field's address L kept when it is already
+  there (a peephole). Fixed: a typed scalar const lost its type out of a
+  context (`u8(C)`, C a ufix of 200.5: an error). Mean T a frame, MSX1
+  (MSX2): shooter 40297 → 37884 (41569 → 39157), shooter_x 39601 → 37810,
+  twin 14598 → 13662, arcade 16618 → 16026, robotron 36460 → 35392,
+  balls 18729 → 18359, pool 14406 → 14078, racer and skyraid the same
+  (their time in the runtime). msxdsl's shooter: 30.6.

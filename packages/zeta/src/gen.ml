@@ -450,7 +450,13 @@ and cast t x =
 
 (* A = a OP b; [b] put in B (or used at once when it is a constant) *)
 and bin8 op t a b =
-  (* A = a, B = b *)
+  (* u8(x >> n) & m with m below 2^(8 - n): the bits wanted are x's low
+     byte's (an animation's u8(ticks >> 3) & 1): an 8-bit shift of it *)
+  let a = match op, a.k, b.k with
+    | "&", Cast ({ k = B (">>", x, { k = K n; _ }); t = st }), K m
+      when wide st && not (is_fix st) && n >= 1 && n <= 7 && m >= 0 && m < 1 lsl (8 - n) ->
+      { k = B (">>", { k = Cast x; t = U8 }, { k = K n; t = U8 }); t = U8 }
+    | _ -> a in
   let both () =
     if simple a then (gen8 b; emit "ld b,a"; gen8 a)
     else if simple b then (gen8 a; emit "ld d,a"; gen8 b; emit "ld b,a"; emit "ld a,d")
@@ -623,7 +629,29 @@ and zero_cmp op a =
   | _ -> None
 
 (* jump to [f] when [e] is false *)
+(* a comparison with a constant made cheaper: a > K as a >= K + 1, a <= K
+   as a < K + 1 (one jump, not two; K = 0 keeps the zero test) *)
+and norm_cmp e =
+  match e.k with
+  | Cmp ((">" | "<=") as op, a, ({ k = K n; _ } as b)) when n <> 0 && (is_int a.t || is_fix a.t) && a.t <> Bool
+                                                          && n + 1 <= snd (range a.t) ->
+    { e with k = Cmp ((if op = ">" then ">=" else "<"), a, { b with k = K (n + 1) }) }
+  | _ -> e
+
+(* a wide a < K or a >= K, K's low byte 0: the high bytes only (the carry
+   of H - hi(K), both flipped when signed) *)
+and hi_cmp op a b =
+  match op, b.k with
+  | ("<" | ">="), K n when wide a.t && n land 0xFF = 0 ->
+    let flip = signed a.t in
+    gen16 a; emit "ld a,h";
+    if flip then emit "xor 0x80";
+    emit "cp %d" ((((n lsr 8) land 0xFF) lxor (if flip then 0x80 else 0)) land 0xFF);
+    true
+  | _ -> false
+
 and jf e f =
+  let e = norm_cmp e in
   match e.k with
   | K n -> if n = 0 then jp_ "" f
   | Not x -> jt x f
@@ -634,7 +662,7 @@ and jf e f =
      | Some (_, `Any fs) -> List.iter (fun c -> jp_ c f) fs
      | None -> ())
   | Cmp (op, a, b) ->
-    compare a b;
+    if not (hi_cmp op a b) then compare a b;
     (match op with
      | "==" -> jp_ "nz" f
      | "!=" -> jp_ "z" f
@@ -647,6 +675,7 @@ and jf e f =
 
 (* jump to [l] when [e] is true *)
 and jt e l =
+  let e = norm_cmp e in
   match e.k with
   | K n -> if n <> 0 then jp_ "" l
   | Not x -> jf x l
@@ -657,7 +686,7 @@ and jt e l =
      | Some (`Any ts, _) -> List.iter (fun c -> jp_ c l) ts
      | None -> ())
   | Cmp (op, a, b) ->
-    compare a b;
+    if not (hi_cmp op a b) then compare a b;
     (match op with
      | "==" -> jp_ "z" l
      | "!=" -> jp_ "nz" l
@@ -689,6 +718,10 @@ and call p args =
   if wrap then begin
     emit "call %s ;@safe" p.plabel;
     List.iter (fun r -> emit "pop %s ;@safe" r) (List.rev !protect)
+  end else if !self_in_c <> None then begin
+    (* a method's self kept in C: saved around the call (21 T; a field's
+       address from C saves ~9 T an access) *)
+    emit "push bc ;@selfc"; emit "call %s ;@safe" p.plabel; emit "pop bc ;@safe"
   end else emit "call %s" p.plabel
 
 (* ---------------------------------------------------------------- statements *)
@@ -1101,6 +1134,24 @@ and command = function
       gen8 col; emit "ld (de),a"; emit "inc de";
       emit "ld (rv_dl_ptr),de";
       label full
+    end else if !self_in_c <> None then begin
+      (* self kept in C: the four values on the stack, then stored from
+         the entry's end back (A, H, L and DE only) *)
+      let done_ = fresh () in
+      emit ";@selfd";
+      gen8 y; emit "dec a"; emit "cp 208"; emit "jr nz,%s" ok; emit "inc a"; label ok; emit "push af";
+      gen8 x; emit "push af";
+      gen8 pat; emit "push af";
+      gen8 col; emit "push af";
+      emit "ld hl,(rv_dl_ptr)"; emit "ld a,(rv_dl_end)"; emit "cp l"; emit "jr z,%s" full;
+      emit "inc hl"; emit "inc hl"; emit "inc hl";
+      emit "pop af"; emit "ld (hl),a"; emit "dec hl";
+      emit "pop af"; emit "ld (hl),a"; emit "dec hl";
+      emit "pop af"; emit "ld (hl),a"; emit "dec hl";
+      emit "pop af"; emit "ld (hl),a";
+      emit "ld de,4"; emit "add hl,de"; emit "ld (rv_dl_ptr),hl"; emit "jr %s" done_;
+      label full; emit "ld hl,8"; emit "add hl,sp"; emit "ld sp,hl";
+      label done_
     end else begin
     gen8 y; emit "dec a"; emit "cp 208"; emit "jr nz,%s" ok; emit "inc a"; label ok; emit "push af";
     gen8 x; emit "push af";
@@ -1142,7 +1193,16 @@ let proc_text ~irq (p : proc) =
      body ();
      self_in_c := None;
      let text = Buffer.sub buf start (Buffer.length buf - start) in
-     if List.exists writes_c (String.split_on_char '\n' text) then begin
+     let lines = String.split_on_char '\n' text in
+     (* worth it: ~9 T an access to self (ld a,c for ld a,(self); the
+        entry's ld c,a too) against 21 T a call saved around and ~60 a
+        draw without B, C (counted once, in a loop or not) *)
+     let n p = List.length (List.filter p lines) in
+     let has s l = let t = String.trim l in String.length t >= String.length s
+                                            && String.sub t (String.length t - String.length s) (String.length s) = s in
+     let gain = 9 * (1 + n (fun l -> String.trim l = "ld a,c" || String.trim l = "ld l,c"))
+                - 21 * n (has ";@selfc") - 60 * n (fun l -> String.trim l = ";@selfd") in
+     if gain <= 0 || List.exists writes_c lines then begin
        Buffer.truncate buf before;
        let c, j, js = saved in
        counter := c; jcount := j; Hashtbl.reset jumps; Hashtbl.iter (Hashtbl.replace jumps) js;
@@ -1217,7 +1277,68 @@ let render code =
            if t = "" || String.starts_with ~prefix:";" t then l :: reload known rest
            else if keeps t then l :: reload known rest
            else l :: reload None rest) in
-  String.concat "\n" (reload None (peep lines))
+  (* a field's address L = base + N (the actors' columns: H the field's
+     page, L the slot plus the field's offset) that L holds already goes:
+     ld a,c / add a,N / ld l,a (or ld a,(self), ld a,b; ld l,c) before
+     ld h,P, when the lines since touched neither L nor the base and the
+     line after ld h (and inc h) uses (hl) without reading A (A held the
+     address only). Any line not known to keep them forgets it. *)
+  let field_addr ls =
+    let tr = List.map String.trim in
+    let base b = b = "c" || b = "b" || (String.length b > 2 && b.[0] = '(' && b.[String.length b - 1] = ')' && fixed_mem (String.sub b 1 (String.length b - 2))) in
+    match ls with
+    | a :: b :: c :: d :: rest when (match tr [ a; b; c; d ] with
+        | [ ta; tb; "ld l,a"; td ] -> String.starts_with ~prefix:"ld a," ta && base (String.sub ta 5 (String.length ta - 5))
+                                      && String.starts_with ~prefix:"add a," tb && String.starts_with ~prefix:"ld h," td
+        | _ -> false) ->
+      let ta = String.trim a and tb = String.trim b in
+      Some (String.sub ta 5 (String.length ta - 5) ^ "+" ^ String.sub tb 6 (String.length tb - 6), [ a; b; c ], d :: rest)
+    | a :: c :: d :: rest when (match tr [ a; c; d ] with
+        | [ ta; "ld l,a"; td ] -> String.starts_with ~prefix:"ld a," ta && base (String.sub ta 5 (String.length ta - 5))
+                                  && String.starts_with ~prefix:"ld h," td
+        | _ -> false) ->
+      let ta = String.trim a in Some (String.sub ta 5 (String.length ta - 5) ^ "+0", [ a; c ], d :: rest)
+    | a :: d :: rest when (let ta = String.trim a in (ta = "ld l,c" || ta = "ld l,b") && String.starts_with ~prefix:"ld h," (String.trim d)) ->
+      Some (String.sub (String.trim a) 5 1 ^ "+0", [ a ], d :: rest)
+    | _ -> None in
+  let src_of key = String.sub key 0 (String.index key '+') in
+  (* after ld h,P (and inc h): a use of (hl) that does not read A *)
+  let no_a_after = function
+    | _ :: rest ->
+      let rest = match rest with x :: r when String.trim x = "inc h" -> r | r -> r in
+      (match rest with
+       | x :: _ -> let t = String.trim x in
+         t = "ld a,(hl)" || t = "inc (hl)" || t = "dec (hl)"
+         || (String.starts_with ~prefix:"ld (hl)," t && t <> "ld (hl),a")
+       | [] -> false)
+    | [] -> false in
+  let l_keeps key t =
+    let p x = String.starts_with ~prefix:x t in
+    let src = src_of key in
+    let writes_src = (src = "c" && (p "ld c," || t = "inc c" || t = "dec c" || p "pop bc" || p "ld bc,"))
+                     || (src = "b" && (p "ld b," || t = "inc b" || t = "dec b" || p "pop bc" || p "ld bc," || p "djnz "))
+                     || (src.[0] = '(' && p ("ld " ^ src)) in
+    not writes_src &&
+    (t = "" || p ";" || (String.length t > 3 && String.sub t 0 3 = ".zj")
+     || p "ld h," || t = "inc h" || t = "dec h" || t = "ld a,(hl)" || p "ld (hl)," || t = "inc (hl)" || t = "dec (hl)"
+     || List.mem t [ "ld e,(hl)"; "ld d,(hl)"; "ld b,(hl)"; "ld c,(hl)"; "ld e,a"; "ld d,a"; "ld b,a"; "ld c,a"; "ld a,e"; "ld a,d";
+                     "ld a,b"; "ld a,c"; "ld a,h"; "inc a"; "dec a"; "neg"; "cpl"; "rla"; "rra"; "rlca"; "rrca"; "or a"; "and a";
+                     "srl a"; "sla a"; "sra a"; "push af"; "pop af"; "push de"; "pop de"; "push bc"; "pop bc" ]
+     || (p "ld a," && not (p "ld a,(hl")) || p "ld e," && not (p "ld e,(") || p "ld d," && not (p "ld d,(") || p "ld de,"
+     || p "add a," || p "adc a," || p "sub " || p "sbc a," || p "and " || p "or " || p "xor " || p "cp "
+     || (p "jr " || (p "jp " && t <> "jp (hl)"))
+     || (p "ld (" && String.ends_with ~suffix:"),a" t && fixed_mem (String.sub t 4 (String.length t - 6)))) in
+  let rec lre known = function
+    | [] -> []
+    | (l :: rest) as ls ->
+      (match field_addr ls with
+       | Some (key, addr, after) ->
+         if known = Some key && no_a_after after then lre known after
+         else addr @ lre (Some key) after
+       | None ->
+         let t = String.trim l in
+         l :: lre (match known with Some k when l_keeps k t -> known | _ -> None) rest) in
+  String.concat "\n" (lre None (reload None (peep lines)))
 
 let string_db s =
   let b = Buffer.create (String.length s * 2) in

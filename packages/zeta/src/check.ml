@@ -994,6 +994,9 @@ type scope = {
 
 let mk k t = { k; t }
 
+(* the declared type of a scalar const (const C: ufix = …) *)
+let const_types : (string, ty) Hashtbl.t = Hashtbl.create 32
+
 let rec const_of line want v =
   match v with
   | VStr s -> mk (KStr (string_label s)) Str
@@ -1021,12 +1024,24 @@ let common line a b =
   | _ -> err line "a %s and a %s cannot be compared: cast one side" (show_ty a) (show_ty b)
 
 let convert line t e =
+  (* a constant into t as the cast would make it in the game (wrapped) *)
+  let wrap n = match t with
+    | U8 -> n land 0xFF | I8 -> ((n land 0xFF) lxor 0x80) - 0x80
+    | U16 | UFix -> n land 0xFFFF | I16 | Fix -> ((n land 0xFFFF) lxor 0x8000) - 0x8000
+    | _ -> n in
+  let num = function U8 | I8 | U16 | I16 -> true | _ -> false in
   if e.t = t then e
   else match e.k with
     | K n when not (is_fix t) && not (is_fix e.t) ->
       let lo, hi = range t in
       if n < lo || n > hi then err line "%d does not fit a %s" n (show_ty t);
       mk (K n) t
+    (* folded at build time (ufix(208) a constant 0xD000, not a cast in
+       the game): an integer to 8.8, 8.8 to an integer rounding down, fix
+       and ufix the same raw bits *)
+    | K n when is_fix t && num e.t -> mk (K (wrap (n * 256))) t
+    | K n when num t && is_fix e.t -> mk (K (wrap (n asr 8))) t
+    | K n when is_fix t && is_fix e.t -> mk (K (wrap n)) t
     | _ -> mk (Cast e) t
 
 let rec is_const_expr (e : Syntax.expr) (sc : scope) =
@@ -1261,6 +1276,11 @@ let zx_tiles (ts : tileset) =
 
 let rec elab sc want (e : Syntax.expr) : ex =
   let line = e.at in
+  (* a typed const where nothing asks for a type: its own (u8(C) with
+     const C: ufix = 200.5; it was taken as a fix, which cannot hold it) *)
+  let want = match want, e.e with
+    | None, Name n when Hashtbl.mem const_types n && not (List.mem_assoc n sc.vars) -> Some (Hashtbl.find const_types n)
+    | _ -> want in
   if is_const_expr e sc then const_of line want (eval sc.cenv e)
   else match e.e with
     | Name n ->
@@ -1548,7 +1568,17 @@ and call sc want line f args =
        let t = match f with
          | "int" -> (match x.t with Fix -> I8 | UFix -> U8 | t -> t)
          | n -> ty_of line (TyName n) in
-       mk (Cast x) t
+       (* a constant cast at build time, as the game would (wrapped, 8.8
+          to an integer rounding down) *)
+       let num = function U8 | I8 | U16 | I16 | Fix | UFix -> true | _ -> false in
+       (match x.k with
+        | K n when num t && num x.t && x.t <> t ->
+          let n = if is_fix x.t && not (is_fix t) then n asr 8 else if is_fix t && not (is_fix x.t) then n * 256 else n in
+          let n = match t with
+            | U8 -> n land 0xFF | I8 -> ((n land 0xFF) lxor 0x80) - 0x80
+            | U16 | UFix -> n land 0xFFFF | _ -> ((n land 0xFFFF) lxor 0x8000) - 0x8000 in
+          mk (K n) t
+        | _ -> mk (Cast x) t)
      | _ -> err line "%s(x)" f)
   | "rand" ->
     (match pos args with
@@ -3924,7 +3954,7 @@ let auto_pack (symbols : (string * int) list) =
   auto_assign := Some tbl
 
 let check (decls : Syntax.decl list) : game =
-  Hashtbl.reset globals;
+  Hashtbl.reset globals; Hashtbl.reset const_types;
   strings := [];
   uses_ticks := false;
   sheets := []; sprite_bytes := []; next_pattern := 0; sprite_groups := [];
@@ -4058,7 +4088,7 @@ let check (decls : Syntax.decl list) : game =
               banked := (b, s.label) :: !banked
             | None -> ());
            ignore v
-         | _ -> define n (GConst (v, ref None, ref false)) line)
+         | ct -> Hashtbl.replace const_types n ct; define n (GConst (v, ref None, ref false)) line)
       | Const _ -> err line "a typed const is one name and one value"
       | Var (n, t, _, _) ->
         let t = ty_of line t in

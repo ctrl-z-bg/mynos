@@ -3686,3 +3686,36 @@ four machines.
 cases its shortcuts cover; the battery's value is from now on, each
 optimization run against it.
 
+## 2026-12-04 — Zeta: the first optimizations, measured (mynos-3rsx.51.4)
+
+**Symptom.** shooter.zt 40.3 kT a frame on the MSX1, msxdsl's 30.6; the
+profile (PROF): Foe's script 4.0 kT, its drawing 3.5, the shots' moves
+and bounds 3.2, their hits 3.2.
+**Diagnosis.** The code generated for the actors: `bounds kill` as four
+16-bit comparisons (`u16(x) + 6 < 5`, two never true); each field's
+address made again from self in RAM (`ld a,(self) / add a,N / ld l,a /
+ld h,P`, 31 T) because one call in a method was enough to give up self
+in C; `ufix(208)` a cast made in the game; `a > K` two jumps; `u8(ticks
+>> 3) & 1` a 16-bit shift.
+**Fix.** One at a time, each measured on the same play (the same score at
+its end) and run against the battery: bounds in 8 bits, its possible
+tests only (−1.6 kT); self in C with BC saved around the calls, when a
+count of the accesses against the calls and draws says it pays (the
+first try, always, was worse: −0.1 kT in the end); constant casts folded
+(−0.2); `>` / `<=` with K as `>=` / `<` with K + 1 and the high bytes
+only against a K with a low byte 0 (−0.15); the masked shift on the low
+byte (−0.15); a field's L kept in the peephole (−0.1). shooter.zt 37.9
+kT, −6 %; twin −6 %, arcade −4 %, robotron −3 %. The battery found one
+more bug on the way, not in the generator: a typed const (`const C: ufix
+= 200.5`) was a bare literal out of a context, so `u8(C)` failed (200.5
+does not fit a fix); it keeps its type there now.
+**Lesson.** A generator's shortcut can lose: self in C saved 9 T an
+access and cost 21 a call and ~60 a draw, so the first version made
+Foe's drawing slower; decide per method with a count, then measure. And
+on a machine whose frames overrun (balls on the ZX 48K) a faster loop
+shows a higher cost a frame: it does more rounds in a frame (the main
+loop +6.6 %, the update a round −4 %); compare the work a round there.
+The rest of the gap to msxdsl is in the layout (a field a page with the
+slot in L would make an address one `ld h,P`, the "H = field, L = actor"
+of the Z80's struct-of-arrays) and in the runtime's share.
+
