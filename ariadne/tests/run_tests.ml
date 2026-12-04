@@ -397,7 +397,7 @@ let sources () =
    let page = Layout.layout ~width:800 ~height:600 st doc in
    let el id = Option.get (Dom.find (fun n -> Dom.attr n "id" = Some id) doc) in
    let bb id = match Style.get st (el id) with Some s -> s.Style.border_box | None -> false in
-   let fill = Array.exists (function Layout.Fill { x = 0; w = 800; h = 10; color = 0xff0000; _ } -> true | _ -> false) page.items in
+   let fill = Array.exists (function Layout.Fill { x = 0; w = 800; h = 10; color; _ } when Argb.equal color (Argb.of_rgb 0xff0000) -> true | _ -> false) page.items in
    let mh = match Style.get st (el "g") with Some s -> s.Style.min_height = Style.Auto | None -> false in
    let ff = match Style.get st (el "i") with Some s -> s.Style.font_family = "Foo" | None -> false in
    check "style: the CSS-wide keywords on every property (box-sizing: inherit; min-height: initial)"
