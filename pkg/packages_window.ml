@@ -3,7 +3,8 @@
    packages itself (module Pkgdb), and runs pkg (/pkg.byte) as a process
    for what changes them: Update index, Install, Remove, Optimize (native
    code, where the card has the compiler) and back. The window keeps
-   drawing while pkg works, and shows pkg's output as it comes. An
+   drawing while pkg works, and shows pkg's output as it comes, and a
+   bar while it downloads (the file MYNOS_PKG_PROGRESS names). An
    installed package is started from here, or by its name in a Terminal. *)
 
 open Pkgdb
@@ -11,7 +12,7 @@ open Pkgdb
 let width = 720 and height = 460
 let side = 220                      (* the list's width *)
 
-type job = { pid : int; out : string; what : string }
+type job = { pid : int; out : string; what : string; progress : string }
 
 type state = {
   mutable index : entry list;
@@ -29,6 +30,8 @@ type state = {
   mutable job : job option;
   mutable output : string list;     (* the last job's lines *)
   mutable verdict : (bool * string) option;
+  mutable download : (string * int * int) option;
+    (* pkg's download going on: name, bytes received, total (mynos-iltn) *)
 }
 
 let reload st =
@@ -73,16 +76,19 @@ let wrap per s =
 let start st what args =
   let out = Printf.sprintf "/tmp/packages-%d.out" (Mynos.getpid ()) in
   let inp = out ^ ".in" in
+  let progress = out ^ ".progress" in
   write out ""; write inp "";
+  if Sys.file_exists progress then (try Sys.remove progress with Sys_error _ -> ());
   let env = Array.of_list (
       List.filter (fun kv ->
           not (List.exists (fun p -> String.starts_with ~prefix:(p ^ "=") kv)
-                 [ "MYNOS_STDIN"; "MYNOS_STDOUT"; "MYNOS_STDERR" ]))
+                 [ "MYNOS_STDIN"; "MYNOS_STDOUT"; "MYNOS_STDERR"; progress_env ]))
         (Array.to_list (Mynos.environment ()))
-      @ [ "MYNOS_STDIN=" ^ inp; "MYNOS_STDOUT=>>" ^ out; "MYNOS_STDERR=>>" ^ out ]) in
-  st.output <- []; st.verdict <- None;
+      @ [ "MYNOS_STDIN=" ^ inp; "MYNOS_STDOUT=>>" ^ out; "MYNOS_STDERR=>>" ^ out;
+          progress_env ^ "=" ^ progress ]) in
+  st.output <- []; st.verdict <- None; st.download <- None;
   match Mynos.spawn ~env "ocamlrun" (Array.of_list ("ocamlrun" :: "/pkg.byte" :: args)) with
-  | pid -> st.job <- Some { pid; out; what }
+  | pid -> st.job <- Some { pid; out; what; progress }
   | exception Mynos.Error (_, code) ->
     st.verdict <- Some (false, "cannot start pkg: " ^ Mynos.error_name code)
 
@@ -92,6 +98,9 @@ let poll st =
   | None -> ()
   | Some j ->
     st.output <- lines_of j.out;
+    (* a file read while pkg writes it says nothing: the last value stays *)
+    if not (Sys.file_exists j.progress) then st.download <- None
+    else Option.iter (fun d -> st.download <- Some d) (read_progress j.progress);
     (match Mynos.process_info j.pid with
      | Some { Mynos.alive = true; _ } -> ()
      | _ ->
@@ -100,8 +109,9 @@ let poll st =
          | _ -> false
          | exception Mynos.Error _ -> true in
        st.output <- lines_of j.out;
-       List.iter (fun f -> try Sys.remove f with Sys_error _ -> ()) [ j.out; j.out ^ ".in" ];
-       st.job <- None;
+       List.iter (fun f -> try Sys.remove f with Sys_error _ -> ())
+         [ j.out; j.out ^ ".in"; j.progress ];
+       st.job <- None; st.download <- None;
        st.verdict <- Some (ok, j.what ^ (if ok then ": done." else ": it failed, see above."));
        reload st)
 
@@ -183,7 +193,7 @@ let details ui st x =
 
 let () =
   let st = { index = []; installed = []; runs = []; natives = []; selected = ""; job = None; output = [];
-             verdict = None } in
+             verdict = None; download = None } in
   reload st;
   if not (Sys.file_exists index_file) then start st "Reading the index" [ "update" ];
   Gui.run ~title:"Packages" ~tick:0.25 ~resizable:(560, 380) width height st (fun ui st ->
@@ -226,6 +236,23 @@ let () =
        | None, Some (ok, text) ->
          Gui.label ~bold:true ~colour:(if ok then 0x2E7D32 else 0xC62828) ui x y text
        | None, None -> ());
+      (* the download's bar, below: its package (a dependency's too), how
+         much of it has come *)
+      let y = match st.download with
+        | Some (name, got, total) when st.job <> None ->
+          let total' = max total got in
+          let text = Printf.sprintf "%s: %s of %s" name (size_text got)
+              (if total = 0 then "?" else size_text total) in
+          let tw = Gfx.char_w * String.length text in
+          let bw = max 80 (w - tw - 12) in
+          let by = y + 22 in
+          Gfx.fill g x by bw 14 0xE6EBF0;
+          if total' > 0 then Gfx.fill g x by (got * bw / total') 14 Gui.accent;
+          Gfx.rect g x by bw 14 0xB8C2CC;
+          ignore (Gfx.text ~max:((w - bw - 12) / Gfx.char_w) g (x + bw + 10) (by - 1) text
+                    Gui.muted);
+          y + 22
+        | _ -> y in
       if st.output <> [] then begin
         let lines = List.concat_map (wrap ((w - 20) / Gfx.char_w)) st.output in
         Gui.scroll ~colour:0xF4F6F8 ui 2 x (y + 22) w (height - y - 34) (fun top ->

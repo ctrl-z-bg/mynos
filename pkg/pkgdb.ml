@@ -25,6 +25,30 @@ let base () =
 let read path = In_channel.with_open_bin path In_channel.input_all
 let write path s = Out_channel.with_open_bin path (fun oc -> output_string oc s)
 
+(* {1 A download's progress} (mynos-iltn)
+
+   pkg install, given MYNOS_PKG_PROGRESS=FILE (the Packages window does),
+   writes into FILE "NAME RECEIVED TOTAL" as an archive comes, and
+   removes it when the download ends. *)
+
+let progress_env = "MYNOS_PKG_PROGRESS"
+
+(* the package being downloaded, the bytes received, the total (0: not
+   known); None if no download is going on, or FILE is being written *)
+let read_progress file =
+  match String.split_on_char ' ' (String.trim (read file)) with
+  | [ name; got; total ] ->
+    (match int_of_string_opt got, int_of_string_opt total with
+     | Some g, Some t when name <> "" -> Some (name, g, t)
+     | _ -> None)
+  | _ -> None
+  | exception Sys_error _ -> None
+
+let size_text n =
+  if n < 1024 then Printf.sprintf "%d B" n
+  else if n < 1024 * 1024 then Printf.sprintf "%d KB" ((n + 512) / 1024)
+  else Printf.sprintf "%.1f MB" (float n /. 1048576.)
+
 (* {1 The index} *)
 
 type entry = {

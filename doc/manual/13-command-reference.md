@@ -905,7 +905,11 @@ pkg boot
 **Description** Reads the index of the packages' repository
 (`ctrl-z-bg/mynos-packages` on GitHub, or the one `MYNOS_PKG_URL`, or
 else the first line of `/disk/pkg/url`, names) and keeps a copy in `/disk/pkg/index.json`; `update` reads it
-again. `install` downloads a package's archive, checks its size and
+again. `install` downloads a package's archive (on the console or a
+Terminal, a bar shows how much has come: not when the output goes to a
+file; for the Packages window, given `MYNOS_PKG_PROGRESS=FILE`, `pkg`
+writes `NAME RECEIVED TOTAL` into `FILE` as it comes, and removes it at
+the end), checks its size and
 BLAKE2b hash against the index, unpacks it in `/disk/pkg/NAME` and puts
 its program in `/disk/bin`, on `PATH`: the bytecode it holds if this
 MyNOS can run it, otherwise (or with `-s`) the program compiled from its
