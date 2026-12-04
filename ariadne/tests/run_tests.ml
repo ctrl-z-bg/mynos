@@ -268,6 +268,12 @@ let sources () =
        "one added, another edited", [ base; ".c{color:blue}" ], [ base; ".c{color:red}"; other ], Some true;
        "one added for any element: all", [ base ], [ base; "*{color:blue}" ], None;
        "reordered: all", [ base; other ], [ other; base ], None ]);
+  (* a colour transition from a transparent one: its alpha from 0 (not
+     from opaque: rgba(255,255,255,0) to rgba(202,205,207,0.1)) *)
+  check "style: interpolating from a transparent colour"
+    (match Style.interpolate (Css.parse_values "RGBA(255,255,255,0)") (Css.parse_values "rgba(202,205,207,0.1)") 0.5 with
+     | Some v -> (match Style.color ~current:0 v with Some c -> Argb.alpha c <= 14 | None -> false)
+     | None -> false);
   (* a sheet parsed rule by rule (its rules' parses kept): as parsed whole *)
   (let unit i = Printf.sprintf {|.r%d { color: red; content: "} {" } /* } { */
      @media (min-width: %dpx) { .m%d { margin: 1px } .n%d::before { content: '{' } }
