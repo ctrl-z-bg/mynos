@@ -1110,6 +1110,15 @@ let call_ t op (args : string list) : string list =
     opt (up (node t n))
   | "info", [ n ] -> let n = node t n in [ string_of_int (node_type n); node_name n ]
   | "parent", [ n ] -> opt (node t n).parent
+  (* DOM 4.4, getRootNode: its tree's root, through shadow roots to their
+     hosts' trees if composed; in one call (isConnected, at every check a
+     call a level: 38 000 a 10 s on YouTube's watch page loading) *)
+  | "root", [ n; composed ] ->
+    let rec up (n : Dom.node) = match n.parent with
+      | Some p -> up p
+      | None when composed = "1" && Nodes.is_shadow_root n -> (match n.host with Some h -> up h | None -> n)
+      | None -> n in
+    h (up (node t n))
   | "children", [ n ] -> many (Dom.children (node t n))
   | "elements", [ n ] -> many (List.filter is_element (Dom.children (node t n)))
   | "next", [ n ] -> opt (node t n).next
