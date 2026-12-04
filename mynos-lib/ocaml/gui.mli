@@ -89,7 +89,7 @@ val scroll_to : ui -> int -> int -> unit
 (** The box [id], scrolled to its end at the next frame (a log, a
     conversation). *)
 
-val text_field : ?select_on_focus:bool -> ui -> int -> int -> int -> int -> string -> string
+val text_field : ?select_on_focus:bool -> ?secret:bool -> ui -> int -> int -> int -> int -> string -> string
 (** [text_field ui id x y width value]: an editable line; [id] tells the
     fields of a window apart (a press gives the keys to one, and puts the
     cursor there; dragging selects; a double click selects a word, a
@@ -100,7 +100,8 @@ val text_field : ?select_on_focus:bool -> ui -> int -> int -> int -> int -> stri
     Delete replace or take away the selection; Ctrl-U (all gone), Ctrl-C
     and Ctrl-X (the selection, else the field), Ctrl-V (the clipboard,
     over the selection). A value the program changes puts the cursor at
-    its end. *)
+    its end. With [~secret:true] (a passphrase) each character shows as
+    [*], and Ctrl-C and Ctrl-X copy nothing. *)
 
 val list_item : ui -> int -> int -> int -> selected:bool -> string -> bool
 (** [list_item ui x y width ~selected label]: a row of a list; [true] when

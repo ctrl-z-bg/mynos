@@ -22,6 +22,9 @@ int genet_init(unsigned char mac[6], int * irq);
 /* whether its link was up when it started (a cable to something) */
 int genet_link(void);
 
+/* the link asked of the PHY now (a cable plugged in later): 1 up, 0 not */
+int genet_check_link(void);
+
 /* send a frame: 0, or -1 */
 int genet_send(const void * frame, unsigned int len);
 

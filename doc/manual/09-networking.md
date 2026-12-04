@@ -61,6 +61,29 @@ It takes effect within two seconds (`ifconfig` shows it), and at every
 start; `rm /disk/address` goes back to DHCP. Each machine of the
 network needs an address of its own (`10.0.9.2/24` on the second).
 
+On a Raspberry Pi 4 or 400 without a cable, the network is the Wi-Fi.
+`wifi scan` lists the networks in range, `wifi connect NAME PASSPHRASE`
+joins one (WPA2; an open one without a passphrase), and `wifi` alone
+says whether it is connected. The network joined is remembered in
+`/disk/wifi.env` for the next start, and netd asks it for an address
+by DHCP:
+
+```
+mynos:/$ wifi connect home 'my passphrase'
+connecting to home...
+connected to home (remembered in /disk/wifi.env); the address comes by DHCP (ifconfig)
+```
+
+In the graphical session, the top bar's network panel has a **Wi-Fi
+networks...** button for the same, in a window.
+
+netd chooses its card at the start: the cable if it has a link, else the
+Wi-Fi. A cable plugged in later is taken while the Wi-Fi is not
+connected: `wifi off` (or the window's **Turn off**) and, within a
+second, the network goes through the cable, with an address by DHCP.
+`wifi on` joins the Wi-Fi's network again; netd goes back to the Wi-Fi
+at the next start without a cable.
+
 ## 9.3 Step 2: is it there? — `ping`
 
 `ping HOST` sends a small packet (ICMP echo) to a machine and waits up to

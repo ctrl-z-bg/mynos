@@ -293,7 +293,7 @@ let utf8_offset s k =
    non-ASCII character (as browsers: dots and slashes end a word) *)
 let word_char c = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c = '_' || Char.code c >= 0x80
 
-let text_field ?(select_on_focus = false) ui id x y w value =
+let text_field ?(select_on_focus = false) ?(secret = false) ui id x y w value =
   let h = 22 in
   let inside (px, py) = px >= x && py >= y && px < x + w && py < y + h in
   if inside (ui.mx, ui.my) && not (blocked ()) then ui.pointer <- Display.Text;
@@ -382,6 +382,7 @@ let text_field ?(select_on_focus = false) ui id x y w value =
            Ctrl-X cuts it (else the field) *)
         | "\022" ->
           (match String.split_on_char '\n' (Clipboard.get ()) with l :: _ -> insert l | [] -> v)
+        | "\003" | "\024" when secret -> v          (* (a secret is not copied) *)
         | "\003" -> (match selection () with
             | Some (a, b) -> Clipboard.set (String.sub v a (b - a))
             | None -> Clipboard.set v); v
@@ -412,7 +413,9 @@ let text_field ?(select_on_focus = false) ui id x y w value =
    | _ -> ());
   let a = utf8_offset value first in
   let b = utf8_offset value (first + room) in
-  ignore (Gfx.text ui.g (x + 6) (y + 3) (String.sub value a (b - a)) foreground);
+  let shown = String.sub value a (b - a) in
+  let shown = if secret then String.make (Gfx.cells shown) '*' else shown in
+  ignore (Gfx.text ui.g (x + 6) (y + 3) shown foreground);
   if focused && (anchor = None || anchor = Some cur) then
     Gfx.fill ui.g (x + 6 + (at - first) * Gfx.char_w) (y + 4) 2 14 accent;
   value
