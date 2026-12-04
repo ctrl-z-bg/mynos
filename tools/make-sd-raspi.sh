@@ -25,7 +25,8 @@
 # empty but for these files.
 #
 # Usage: [SIZE_MB=N] [VERBOSE=1] [TOOLCHAIN=0] [PKGS="name..."] tools/make-sd-raspi.sh [OUT]
-# PKGS: packages installed on the card already, as pkg install would
+# PKGS: packages installed on the card already, as pkg install would (an
+#   OUT directory too: each replaced by this build's)
 #   (/disk/pkg/NAME with its "installed" record, its programs in /disk/bin),
 #   from the tree's build (tmp/packages: tools/build-aarch64.sh), those
 #   not published yet too (Ariadne); bytecode packages with programs and
@@ -128,46 +129,6 @@ CFG
 printf 'This is the MyNOS disk of a Raspberry Pi: a FAT32 partition, mounted at /disk.\nThe Pi boots from its files: leave them.\n' > "$w/README.TXT"
 
 # a card already made, mounted: its files brought up to date
-if [ -d "$out" ]; then
-    [ -f "$out/start4.elf" ] || [ -f "$out/kernel8.img" ] ||
-        { echo "make-sd-raspi.sh: $out is not a MyNOS card's partition" >&2; exit 1; }
-    mkdir -p "$out/overlays"
-    for f in $files; do [ -f "$out/$f" ] || cp "$fw/$f" "$out/$f"; done
-    mkdir -p "$out/wifi"
-    for f in $wifi_files; do cmp -s "$wifi/$f" "$out/wifi/$f" || cp "$wifi/$f" "$out/wifi/$f"; done
-    cp "$tree/build/aarch64/kernel8.img" "$out/kernel8.img"
-    cp "$w/mynos.mod" "$w/config.txt" "$w/README.TXT" "$out/"
-    if [ -n "$toolchain" ]; then        # only the files that changed
-        mkdir -p "$out/ocaml"
-        rsync -r --checksum --no-perms --no-owner --no-group "$toolchain/" "$out/ocaml/"
-    fi
-    sync
-    echo "make-sd-raspi.sh: $out updated: $(cat "$tree/VERSION")${VERBOSE:+, verbose}; unmount it before taking the card out"
-    exit 0
-fi
-
-# the card: SIZE_MB (default 2048: written whole to a card, the rest of
-# a larger card stays unused), an MBR with one partition (FAT32 LBA,
-# 0x0C) from 1 MB to the end, formatted in place (mkfs.fat --offset; the
-# image is sparse: nothing of its 2 GB copied); mtools reach it at 1 MB
-size_mb=${SIZE_MB:-2048}
-mt() { if command -v mcopy >/dev/null && command -v mkfs.fat >/dev/null; then "$@" </dev/null
-       else "$root/tools/in-container.sh" dev "$@" </dev/null; fi; }
-mkdir -p "$(dirname "$out")"
-rm -f "$out"
-python3 - "$out" "$size_mb" <<'PY'
-import struct, sys
-out, size_mb = sys.argv[1], int(sys.argv[2])
-start, count = 2048, size_mb * 2048 - 2048
-mbr = bytearray(512)
-mbr[446:462] = struct.pack('<B3sB3sII', 0x00, b'\xfe\xff\xff', 0x0C, b'\xfe\xff\xff', start, count)
-mbr[510:512] = b'\x55\xaa'
-with open(out, 'wb') as f:
-    f.write(mbr)
-    f.truncate(size_mb * 1024 * 1024)
-PY
-mt mkfs.fat -F 32 -n MYNOS --offset 2048 "$out" $(((size_mb - 1) * 1024)) >/dev/null
-img="$out@@1M"
 # PKGS: their files made ready in $w/pkgs (pkg/NAME/..., bin/...)
 pkgs_ready=
 if [ -n "${PKGS:-}" ]; then
@@ -205,6 +166,53 @@ for n in names:
 PY
     pkgs_ready=yes
 fi
+if [ -d "$out" ]; then
+    [ -f "$out/start4.elf" ] || [ -f "$out/kernel8.img" ] ||
+        { echo "make-sd-raspi.sh: $out is not a MyNOS card's partition" >&2; exit 1; }
+    mkdir -p "$out/overlays"
+    for f in $files; do [ -f "$out/$f" ] || cp "$fw/$f" "$out/$f"; done
+    mkdir -p "$out/wifi"
+    for f in $wifi_files; do cmp -s "$wifi/$f" "$out/wifi/$f" || cp "$wifi/$f" "$out/wifi/$f"; done
+    cp "$tree/build/aarch64/kernel8.img" "$out/kernel8.img"
+    cp "$w/mynos.mod" "$w/config.txt" "$w/README.TXT" "$out/"
+    # (PKGS: each package replaced by this build's, as pkg install would)
+    if [ -n "$pkgs_ready" ]; then
+        for n in $PKGS; do rm -rf "$out/pkg/$n"; done
+        mkdir -p "$out/pkg" "$out/bin"
+        cp -r "$w/pkgs/pkg/." "$out/pkg/"
+        cp "$w/pkgs/bin/"* "$out/bin/"
+    fi
+    if [ -n "$toolchain" ]; then        # only the files that changed
+        mkdir -p "$out/ocaml"
+        rsync -r --checksum --no-perms --no-owner --no-group "$toolchain/" "$out/ocaml/"
+    fi
+    sync
+    echo "make-sd-raspi.sh: $out updated: $(cat "$tree/VERSION")${VERBOSE:+, verbose}; unmount it before taking the card out"
+    exit 0
+fi
+
+# the card: SIZE_MB (default 2048: written whole to a card, the rest of
+# a larger card stays unused), an MBR with one partition (FAT32 LBA,
+# 0x0C) from 1 MB to the end, formatted in place (mkfs.fat --offset; the
+# image is sparse: nothing of its 2 GB copied); mtools reach it at 1 MB
+size_mb=${SIZE_MB:-2048}
+mt() { if command -v mcopy >/dev/null && command -v mkfs.fat >/dev/null; then "$@" </dev/null
+       else "$root/tools/in-container.sh" dev "$@" </dev/null; fi; }
+mkdir -p "$(dirname "$out")"
+rm -f "$out"
+python3 - "$out" "$size_mb" <<'PY'
+import struct, sys
+out, size_mb = sys.argv[1], int(sys.argv[2])
+start, count = 2048, size_mb * 2048 - 2048
+mbr = bytearray(512)
+mbr[446:462] = struct.pack('<B3sB3sII', 0x00, b'\xfe\xff\xff', 0x0C, b'\xfe\xff\xff', start, count)
+mbr[510:512] = b'\x55\xaa'
+with open(out, 'wb') as f:
+    f.write(mbr)
+    f.truncate(size_mb * 1024 * 1024)
+PY
+mt mkfs.fat -F 32 -n MYNOS --offset 2048 "$out" $(((size_mb - 1) * 1024)) >/dev/null
+img="$out@@1M"
 mt mmd -i "$img" ::/overlays
 mt mmd -i "$img" ::/wifi
 for f in $wifi_files; do mt mcopy -i "$img" "$wifi/$f" "::/wifi/$f"; done

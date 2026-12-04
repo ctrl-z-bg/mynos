@@ -630,8 +630,10 @@ exists, as of 2026-12-02:
      firmware's goes back to it once read (its recycle queue and event),
      one of ours is taken once given back. On a Pi 400: the service
      opened, MMAL 16.1 answered;
-  3. MMAL's `ril.video_decode`: H.264 in, pictures out (VCHIQ's bulk
-     transfers), a test file first;
+  3. MMAL's `ril.video_decode`: 3a and 3b done (the component created,
+     its two ports read, its input set to H.264 and its output to I420,
+     the component and both ports enabled: every status 0 on a Pi 400);
+     3c, the buffers through VCHIQ's bulk transfers, a test file decoded;
   4. a decoder service (`decode/1`) mediad uses for H.264 when there is
      one;
   5. Ariadne offering YouTube H.264 on a Pi with the decoder.

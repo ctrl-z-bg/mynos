@@ -29,12 +29,18 @@
  * stays: the firmware writes into the slots from then on, so their memory
  * must never be freed (the process's end would free it).
  *
- * Stage 2 (this one): the firmware's mmal service opened (VCHIQ's OPEN,
+ * Stage 2: the firmware's mmal service opened (VCHIQ's OPEN,
  * its OPENACK), and asked MMAL's version (GET_VERSION, a DATA message
  * between the two services' ports): MMAL answers. Every message is copied
  * out as it is read, so a slot of the firmware's goes back to it (its
  * recycle queue, its recycle event) once read to its end; a slot of ours
  * is taken only once the firmware gave it back.
+ *
+ * Stage 3 (this one, its first steps, 3a and 3b): the firmware's H.264
+ * decoder, MMAL's ril.video_decode, created; its ports read; its input
+ * set to H.264, its output to I420; the component and its ports enabled.
+ * Each step's status logged. (3c: buffers through VCHIQ's bulk
+ * transfers, a test file decoded.)
  *
  * Written from the protocol, as Linux's vchiq_core.c and vchiq_arm.c
  * (dual BSD-3-Clause / GPL-2.0) implement it: the shared structures'
@@ -49,6 +55,7 @@
  */
 #include <stdio.h>
 #include <string.h>
+#include <stddef.h>
 #include <mynos.h>
 
 #ifdef __aarch64__
@@ -82,6 +89,18 @@
 #define MMAL_VERSION    15
 #define MMAL_VERSION_MIN 10
 #define MMAL_GET_VERSION 3
+#define MMAL_COMPONENT_CREATE 4
+#define MMAL_COMPONENT_ENABLE 6
+#define MMAL_PORT_INFO_GET 8
+#define MMAL_PORT_INFO_SET 9
+#define MMAL_PORT_ACTION 10
+#define MMAL_PORT_ACTION_ENABLE 1
+#define MMAL_PORT_INPUT 2
+#define MMAL_PORT_OUTPUT 3
+#define MMAL_ES_VIDEO   3
+#define MMAL_FOURCC(a, b, c, d) ((unsigned)(a) | (unsigned)(b) << 8 | (unsigned)(c) << 16 | (unsigned)(d) << 24)
+#define MMAL_H264       MMAL_FOURCC('H', '2', '6', '4')
+#define MMAL_I420       MMAL_FOURCC('I', '4', '2', '0')
 #define MY_PORT         1             /* our mmal service's port */
 
 struct event { int armed, fired, unused; };
@@ -254,6 +273,165 @@ static int wait_for(int * flag)
   return 0;
 }
 
+/* ---- MMAL (Linux's vchiq-mmal/mmal-msg*.h, the firmware's layout) ---- */
+
+struct mmal_header { unsigned int magic, type, control_service, context, status, padding; };
+struct mmal_port {
+  unsigned int priv, name, type;
+  unsigned short index, index_all;
+  unsigned int is_enabled, format, buffer_num_min, buffer_size_min, buffer_alignment_min,
+    buffer_num_recommended, buffer_size_recommended, buffer_num, buffer_size, component,
+    userdata, capabilities;
+};
+struct mmal_format {
+  unsigned int type, encoding, encoding_variant, es, bitrate, flags, extradata_size, extradata;
+};
+struct mmal_video {
+  unsigned int width, height;
+  int crop_x, crop_y, crop_w, crop_h, rate_num, rate_den, par_num, par_den;
+  unsigned int color_space;
+};
+/* (PORT_INFO_GET's answer and PORT_INFO_SET's request share this tail) */
+struct mmal_port_info {
+  struct mmal_port port;
+  struct mmal_format format;
+  struct mmal_video video;           /* (the union's largest member) */
+  unsigned char extradata[128];
+};
+_Static_assert(sizeof(struct mmal_port) == 64, "MMAL's port");
+_Static_assert(sizeof(struct mmal_video) == 44, "MMAL's video format");
+
+static unsigned int mmal_context;
+
+/* an MMAL request (its header, then its body of len bytes) to the mmal
+   service, its answer of the same type waited for (2 s): the answer's
+   body in *out (at most outlen bytes), its length; -1 if none came */
+static int mmal_call(unsigned int type, const void * body, unsigned int len, void * out, unsigned int outlen)
+{
+  unsigned char m[512];
+  struct mmal_header * h = (struct mmal_header *)m;
+  int t;
+  if (sizeof *h + len > sizeof m) return -1;
+  memset(h, 0, sizeof *h);
+  h->magic = MMAL_MAGIC;
+  h->type = type;
+  h->context = ++mmal_context;
+  memcpy(m + sizeof *h, body, len);
+  got_data = 0;
+  if (send_message(MAKE_MSG(MSG_DATA, MY_PORT, mmal_port), m, sizeof *h + len) < 0) return -1;
+  for (t = 0; t < 200; t++) {
+    if (receive() < 0) return -1;
+    if (got_data) {
+      struct mmal_header * r = (struct mmal_header *)data_in;
+      got_data = 0;
+      if (data_len >= sizeof *r && r->magic == MMAL_MAGIC && r->type == type) {
+        unsigned int n = data_len - sizeof *r;
+        if (n > outlen) n = outlen;
+        memcpy(out, data_in + sizeof *r, n);
+        return (int)n;
+      }
+      mynos_log("vchiqd: MMAL message %u (%u bytes) while waiting for %u\n",
+                data_len >= 8 ? r->type : 0, data_len, type);
+      continue;
+    }
+    mynos_sleep(10000);
+  }
+  mynos_log("vchiqd: MMAL did not answer request %u in 2 s\n", type);
+  return -1;
+}
+
+static void fourcc_text(unsigned int f, char * s)
+{
+  int i;
+  for (i = 0; i < 4; i++) { unsigned c = (f >> (8 * i)) & 255; s[i] = c >= 32 && c < 127 ? (char)c : '?'; }
+  s[4] = 0;
+}
+
+/* a port's state (PORT_INFO_GET): its handle, or 0 */
+struct port_reply { unsigned int status, component, port_type, port_index; int found; unsigned int handle; struct mmal_port_info info; };
+static unsigned int get_port(unsigned int component, unsigned int type, struct port_reply * r)
+{
+  unsigned int q[3] = { component, type, 0 };
+  char enc[5];
+  memset(r, 0, sizeof *r);
+  if (mmal_call(MMAL_PORT_INFO_GET, q, sizeof q, r, sizeof *r) < (int)offsetof(struct port_reply, info.extradata)) return 0;
+  fourcc_text(r->info.format.encoding, enc);
+  mynos_log("vchiqd: the decoder's %s: status %u, handle %u, %s %ux%u, buffers %u x %u bytes (at least %u x %u)\n",
+            type == MMAL_PORT_INPUT ? "input" : "output", r->status, r->handle, enc,
+            r->info.video.width, r->info.video.height, r->info.port.buffer_num_recommended,
+            r->info.port.buffer_size_recommended, r->info.port.buffer_num_min, r->info.port.buffer_size_min);
+  return r->status == 0 ? r->handle : 0;
+}
+
+/* a port's format set (PORT_INFO_SET): its status */
+static int set_port(unsigned int component, unsigned int type, struct port_reply * cur, unsigned int encoding,
+                    unsigned int w, unsigned int h)
+{
+  struct { unsigned int component, type, index; struct mmal_port_info info; } q;
+  struct port_reply r;
+  memset(&q, 0, sizeof q);
+  q.component = component;
+  q.type = type;
+  q.info = cur->info;
+  q.info.port.buffer_num = cur->info.port.buffer_num_recommended;
+  q.info.port.buffer_size = cur->info.port.buffer_size_recommended;
+  q.info.format.type = MMAL_ES_VIDEO;
+  q.info.format.encoding = encoding;
+  q.info.format.encoding_variant = 0;
+  q.info.format.extradata_size = 0;
+  q.info.video.width = (w + 31) & ~31u;
+  q.info.video.height = (h + 15) & ~15u;
+  q.info.video.crop_x = q.info.video.crop_y = 0;
+  q.info.video.crop_w = (int)w;
+  q.info.video.crop_h = (int)h;
+  q.info.video.rate_num = 30;
+  q.info.video.rate_den = 1;
+  q.info.video.par_num = q.info.video.par_den = 1;
+  if (mmal_call(MMAL_PORT_INFO_SET, &q, sizeof q, &r, sizeof r) < 4) return -1;
+  mynos_log("vchiqd: the decoder's %s set: status %u\n", type == MMAL_PORT_INPUT ? "input" : "output", r.status);
+  return (int)r.status;
+}
+
+/* 3a and 3b: the decoder created, its ports read and set, all enabled */
+static void decoder_setup(void)
+{
+  struct { unsigned int client; char name[128]; unsigned int pid; } create;
+  struct { unsigned int status, handle, inputs, outputs, clocks; } created;
+  struct port_reply in, out;
+  unsigned int component, st;
+  memset(&create, 0, sizeof create);
+  create.client = 1;
+  strcpy(create.name, "ril.video_decode");
+  if (mmal_call(MMAL_COMPONENT_CREATE, &create, sizeof create, &created, sizeof created) < (int)sizeof created) return;
+  mynos_log("vchiqd: ril.video_decode: status %u, handle %u, %u inputs, %u outputs, %u clocks\n",
+            created.status, created.handle, created.inputs, created.outputs, created.clocks);
+  if (created.status != 0) return;
+  component = created.handle;
+  if (!get_port(component, MMAL_PORT_INPUT, &in) || !get_port(component, MMAL_PORT_OUTPUT, &out)) return;
+  if (set_port(component, MMAL_PORT_INPUT, &in, MMAL_H264, 1280, 720) != 0) return;
+  if (!get_port(component, MMAL_PORT_OUTPUT, &out)) return;
+  if (out.info.format.encoding != MMAL_I420 && set_port(component, MMAL_PORT_OUTPUT, &out, MMAL_I420, 1280, 720) != 0) return;
+  if (!get_port(component, MMAL_PORT_INPUT, &in) || !get_port(component, MMAL_PORT_OUTPUT, &out)) return;
+  if (mmal_call(MMAL_COMPONENT_ENABLE, &component, sizeof component, &st, sizeof st) < 4) return;
+  mynos_log("vchiqd: the decoder enabled: status %u\n", st);
+  {
+    struct { unsigned int component, port, action; struct mmal_port p; } a;
+    struct port_reply * ports[2] = { &in, &out };
+    int i;
+    for (i = 0; i < 2; i++) {
+      memset(&a, 0, sizeof a);
+      a.component = component;
+      a.port = ports[i]->handle;
+      a.action = MMAL_PORT_ACTION_ENABLE;
+      a.p = ports[i]->info.port;
+      a.p.buffer_num = ports[i]->info.port.buffer_num_recommended;
+      a.p.buffer_size = ports[i]->info.port.buffer_size_recommended;
+      if (mmal_call(MMAL_PORT_ACTION, &a, sizeof a, &st, sizeof st) < 4) return;
+      mynos_log("vchiqd: the decoder's %s enabled: status %u\n", i == 0 ? "input" : "output", st);
+    }
+  }
+}
+
 /* the VideoCore's doorbells: a Pi 4's or 400's, else a Pi 3's (the
    kernel maps only its own Pi's) */
 static int map_bells(void)
@@ -357,8 +535,11 @@ int main(void)
         if (!wait_for(&got_data)) mynos_log("vchiqd: MMAL did not answer in 2 s\n");
         else {
           unsigned int * r = (unsigned int *)data_in;
-          if (data_len >= 40 && r[0] == MMAL_MAGIC && r[1] == MMAL_GET_VERSION)
+          if (data_len >= 40 && r[0] == MMAL_MAGIC && r[1] == MMAL_GET_VERSION) {
             mynos_log("vchiqd: MMAL %u.%u (at least %u)\n", r[7], r[8], r[9]);
+            got_data = 0;
+            decoder_setup();
+          }
           else mynos_log("vchiqd: MMAL answered %u bytes, type %u, status %u\n", data_len,
                          data_len >= 8 ? r[1] : 0, data_len >= 20 ? r[4] : 0);
         }
