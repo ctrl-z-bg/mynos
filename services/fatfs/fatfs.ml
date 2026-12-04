@@ -244,6 +244,18 @@ let store l =
     List.iteri (fun i c -> write_cluster c (Bytes.sub l.data (i * cluster_bytes) cluster_bytes))
       l.clus
 
+(* only the sector holding byte [off] of the directory: a file's entry
+   changes at each of its writes, and the whole directory written each
+   time made most of a small write's requests (mynos-ro7) *)
+let store_sector l off =
+  let s = off / bps in
+  let lba = match l.dir with
+    | Root16 -> root_start + s
+    | Chain _ ->
+      let per = cluster_bytes / bps in
+      cluster_lba (List.nth l.clus (s / per)) + s mod per in
+  write_sectors lba (Bytes.sub l.data (s * bps) bps)
+
 let slots l = Bytes.length l.data / 32
 
 type entry = {
@@ -518,7 +530,7 @@ let update_entry f =
   set_u16 l.data (off + 22) time;
   set_u16 l.data (off + 24) date;
   set_u16 l.data (off + 18) date;
-  store l
+  store_sector l off
 
 let do_open r name =
   let d, last = parent name in

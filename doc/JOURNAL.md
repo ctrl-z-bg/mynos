@@ -3908,3 +3908,26 @@ paths as they did, they do not break.
 disk) and reused for a larger one (a path through directories) keeps
 the first thing's size. Where a limit lives in a format (the RAM disk's
 entries) it needs a name of its own, so that the protocol's can move.
+
+## 2026-12-04 — A whole directory for one entry
+
+**Symptom.** bench's `/disk: 1 MB written` gave 0.65 MB/s under KVM on
+a fresh disk, and 0.35 on the same disk with a hundred files in its
+root; on virtio (main), 43 MB/s on the fresh disk and 11 with the
+hundred files (mynos-ro7).
+
+**Diagnosis.** A directory's size should not change how fast a file in
+it is written. `fatfs` updates the file's entry (first cluster, size,
+time) after each write, and `update_entry` loaded the directory and
+stored it back whole: with a hundred long names, some 20 sectors for
+the 32 bytes of one entry, at every write of 16 KB (libmynos's largest),
+beside the 32 sectors of data and one FAT sector for each copy.
+
+**Fix.** `store_sector`: only the sector holding the entry is written.
+0.35 to 0.67 MB/s on the IDE disk with the hundred files, as on a fresh
+disk. What remains on the IDE disk is QEMU's: under KVM each word of a
+PIO write is a trip to QEMU (2026-11-21, mynos-5v0); on main the demo
+uses virtio's disk.
+
+**Lesson.** A measure on an empty disk hides what grows with the disk:
+measure again with the directories a real one has.
