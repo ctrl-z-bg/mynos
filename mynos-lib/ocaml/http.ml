@@ -19,10 +19,17 @@ let parse_url url =
     if starts "https://" then true, String.sub url 8 (String.length url - 8)
     else if starts "http://" then false, String.sub url 7 (String.length url - 7)
     else error "%s: not an http:// or https:// URL" url in
+  (* the request target (RFC 9112's origin-form, RFC 9113's :path): the
+     path and the query; the fragment is the client's alone (the Fetch
+     Standard serializes a request's URL with exclude fragment). The
+     authority ends at the first '/', '?' or '#' (the URL Standard) *)
+  let rest = match String.index_opt rest '#' with Some i -> String.sub rest 0 i | None -> rest in
   let authority, path =
-    match String.index_opt rest '/' with
-    | Some i -> String.sub rest 0 i, String.sub rest i (String.length rest - i)
-    | None -> rest, "/" in
+    let n = String.length rest in
+    let rec stop i = if i >= n || rest.[i] = '/' || rest.[i] = '?' then i else stop (i + 1) in
+    let i = stop 0 in
+    let tail = String.sub rest i (n - i) in
+    String.sub rest 0 i, (if tail = "" then "/" else if tail.[0] = '?' then "/" ^ tail else tail) in
   let host, port =
     match String.rindex_opt authority ':' with
     | Some i ->
