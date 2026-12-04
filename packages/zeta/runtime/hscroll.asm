@@ -719,6 +719,22 @@ zsx_phx:
     pop bc
     ret
 
+;@@ zsx_ahead_x_get
+;@deps zsx_vars
+; HL = the next frame's view's world pixel x (its screen pixel 0)
+zsx_ahead_x_get:
+    ld hl,(zsx_ahead_x)
+    ret
+
+;@@ zsx_phase_get
+;@deps zsx_vars
+; A = the next frame's view's pixels within its first column (ahead_x &
+; 7): a tile's left edge on the screen is at 8k - A (a smooth map's)
+zsx_phase_get:
+    ld a,(zsx_ahead_x)
+    and 7
+    ret
+
 ;@@ zsx_sub_get
 ;@deps zsx_vars
 ; A = the view's step within its first column (0 .. steps - 1)

@@ -109,6 +109,9 @@ let split_semi toks =
 let states = [ "stand", 0; "walk", 1; "air", 2; "climb", 3; "hang", 4 ]
 (* a pool's (§L11): after a hit that leaves it alive, while dying *)
 let pool_states = [ "hurt", 5; "dead", 6 ]
+(* the platformer's finer states (§L11), each only when the anims name
+   it: rise and fall (else air's), skid and run (else walk's) *)
+let fine_states = [ "rise", 7; "fall", 8; "skid", 9; "run", 10 ]
 
 (* anims stand 0, walk [1, 0, 2, 0] every 6, …: state, frames, every *)
 let parse_anims no toks =
@@ -117,8 +120,8 @@ let parse_anims no toks =
     if at_end st then List.rev acc
     else begin
       let s = name st in
-      if not (List.mem_assoc s (states @ pool_states)) then
-        err no "%s: the states are %s" s (String.concat ", " (List.map fst (states @ pool_states)));
+      if not (List.mem_assoc s (states @ pool_states @ fine_states)) then
+        err no "%s: the states are %s" s (String.concat ", " (List.map fst (states @ pool_states @ fine_states)));
       let frames = ints_of no (expr st) in
       let every = if is_name st "every" then (advance st; int_of no (expr st)) else 1 in
       if is_op st "," then advance st;
@@ -137,7 +140,8 @@ let resolve ?(pools = false) anims =
         | ("climb" | "air" | "walk" | "hurt"), None -> stand ()
         | "dead", None -> (match get "hurt" with Some a -> a | None -> stand ())
         | _ -> [ 0 ], 1 in
-      n, s, a) (states @ (if pools then pool_states else []))
+      n, s, a) (states @ (if pools then pool_states else [])
+                @ List.filter (fun (s, _) -> List.mem_assoc s anims) fine_states)
 
 (* the look method: the state chosen by [choose], its frame, the drawing *)
 let look_text ?(pools = false) actor anims ~choose ~draw =
@@ -171,11 +175,12 @@ let look_text ?(pools = false) actor anims ~choose ~draw =
    y against the leading row (solid; platform when falling onto it from
    above); the row under the feet is tested at rest (on_ground); on a
    ladder the box is the 8 centre columns. msxdsl's Body.move. *)
-let move_text ?(scroll_y = false) w (bx, by, bw, bh) =
+let move_text ?(scroll_y = false) ?(scroll_x = false) w (bx, by, bw, bh) =
   (* a vertical hardware scroller: its tiles' edges on the screen are at
      8k - phase (phase = world_y & 7, its sub), msxdsl's Body.move with
-     SCROLL_Y *)
+     SCROLL_Y; a smooth horizontal one's at 8k - phase_x (SCROLL_X) *)
   let edge e = if scroll_y then Printf.sprintf "u8(((%s + %s.sub) & 0xF8) - %s.sub)" e w w else Printf.sprintf "(%s & 0xF8)" e in
+  let xedge e = if scroll_x then Printf.sprintf "u8(((%s + %s.phase_x) & 0xF8) - %s.phase_x)" e w w else Printf.sprintf "(%s & 0xF8)" e in
   Printf.sprintf {|    proc move_():
         if not on_ladder:
             vy += P_GRAVITY
@@ -185,19 +190,19 @@ let move_text ?(scroll_y = false) w (bx, by, bw, bh) =
         let px: u8 = 0
         if vx != 0:
             let nx: ufix = ufix(fix(x) + vx)
-            let top: u8 = int(y) + %d
+            let __top: u8 = int(y) + %d
             if vx > 0:
                 px = int(nx) + %d
                 if px >= int(nx):
-                    if %s.span_v(px, top, top + %d) & 1 != 0:
-                        nx = ufix((px & 0xF8) - %d)
+                    if %s.span_v(px, __top, __top + %d) & 1 != 0:
+                        nx = ufix(%s - %d)
                         vx = 0
                         blocked_right = true
             else:
                 px = int(nx) + %d
                 if nx < x:
-                    if %s.span_v(px, top, top + %d) & 1 != 0:
-                        nx = ufix((px & 0xF8) + %d)
+                    if %s.span_v(px, __top, __top + %d) & 1 != 0:
+                        nx = ufix(%s + %d)
                         vx = 0
                         blocked_left = true
             x = nx
@@ -227,7 +232,7 @@ let move_text ?(scroll_y = false) w (bx, by, bw, bh) =
                     vy = 0
         y = ny
 |}
-    by (bx + bw - 1) w (bh - 1) (bx + bw) bx w (bh - 1) (8 - bx)
+    by (bx + bw - 1) w (bh - 1) (xedge "px") (bx + bw) bx w (bh - 1) (xedge "px") (8 - bx)
     bx (bw - 1) (bx + (bw - 8) / 2)
     (by + bh) w (by + bh) (edge "px") (edge "px") (by + bh) by w (edge "px") (8 - by)
 
@@ -251,7 +256,12 @@ type ctx = {
   arena : int * int * int * int;               (* arena (x0, y0)..(x1, y1), or the screen *)
   fired : (string * int) list;                 (* the actors a fire … every spawns, its dirs *)
   sticks : string list;                        (* the sticks of the controls *)
+  buttons : string list;                       (* the buttons a controls: block declares *)
   vscroll : string list;                       (* the vertical hardware scrollers: their tiles off the screen's grid *)
+  xsmooth : string list;                       (* the smooth horizontal scrollers: theirs too, on x *)
+  views : string list;                         (* every scroller (no rooms: no entry to go back to) *)
+  stomps : (string * string * float * int * int) list;  (* stomps A: the stomper, A, bounce, margin, its box's bottom *)
+  boxes : (string * (int * int * int * int)) list;       (* every actor's hitbox (its body without one; 16 x 16) *)
   safe_d : int; blink_d : int;                 (* rules' safe n blink b: hurt's defaults (90, 4) *)
   formed : string list;                        (* the formations' members: drawn by them *)
   roads : (string * (string * int) list) list; (* the roads (a Road, or a scroller with a row proc), their sheet's flag bits *)
@@ -443,8 +453,9 @@ let expand_actor ctx (dline : int) (a : actor) =
   (match line "hp" with
    | Some (_, _, l) when ctrl -> err l "hp on a controller's actor: not yet (its hurt takes a life)"
    | _ -> ());
+  let stomped = List.exists (fun (_, a', _, _, _) -> a' = a.aname) ctx.stomps in
   let combat = List.exists (fun k -> line k <> None) [ "hp"; "score"; "die"; "strikes"; "life"; "on" ]
-               || (line "hurt" <> None && not ctrl) in
+               || (line "hurt" <> None && not ctrl) || stomped in
   if not ctrl && not body && fired = None && bounds_l = None && moves = None && anims_l = None
      && header_anim = None && harms = [] && not combat && cells = None && draw_l = None && emits = [] then (a, [])
   else begin
@@ -499,8 +510,9 @@ let expand_actor ctx (dline : int) (a : actor) =
       | Some (_, t, _) -> Some (toks_src t)
       | None -> None in
     (* a pool's hurt [safe n] [blink b] [knock v for n] [dying n] [sound S]
-       (§L21): without a controller and without a world *)
-    let pool = not ctrl && not body && w = "" in
+       (§L21): an actor without a controller (on a world too: the
+       platformer kit's walkers, squashed for a while once stomped) *)
+    let pool = not ctrl in
     let hw = match line "hurt" with Some (_, t, l) when pool -> words l [] t | _ -> [] in
     if pool then List.iter (fun (k, _) -> if not (List.mem k [ "safe"; "blink"; "knock"; "for"; "dying"; "sound"; "priority" ]) then
                                err dline "hurt [safe n] [blink b] [knock v for n] [dying n] [sound S]: not %s" k) hw;
@@ -523,6 +535,7 @@ let expand_actor ctx (dline : int) (a : actor) =
          @ (match life_n with Some n -> [ "life_t", Printf.sprintf "u8 = %d" n ] | None -> [])
          @ (match hp_n with Some _ -> [ "hp", Printf.sprintf "u8 = %s" hp_src ] | None -> [])
          @ (if knock <> None then [ "knock_t", "u8" ] else [])
+         @ (if platformer && line "rides" <> None then [ "ride", "u8 = 255"; "ride_k", "u8" ] else [])
          @ (if dying_n <> None || crash_dying then [ "dying_t", "u8" ] else [])
          @ (if cells <> None then [ "__cx", "u8 = 255"; "__cy", "u8 = 255"; "__cf", "u8 = 255" ] else [])
          @ List.concat (List.mapi (fun i em -> match em.em_every with
@@ -535,7 +548,7 @@ let expand_actor ctx (dline : int) (a : actor) =
     let pr fmt = Printf.bprintf text fmt in
     pr "actor __lib:\n";
     List.iter (fun (f, t) -> pr "    %s: %s\n" f t) fields;
-    if w <> "" && not twin && not topdown && not ship then pr "%s" (move_text ~scroll_y:(List.mem w ctx.vscroll) w hb);
+    if w <> "" && not twin && not topdown && not ship then pr "%s" (move_text ~scroll_y:(List.mem w ctx.vscroll) ~scroll_x:(List.mem w ctx.xsmooth) w hb);
     (* `jump sound S [priority p]`, `hurt sound S …`: the sound statement *)
     let sound_of k indent =
       match List.find_opt (fun (k', _, _) -> k' = k) a.alines with
@@ -605,9 +618,19 @@ let expand_actor ctx (dline : int) (a : actor) =
       | None -> if hurtable then [ Printf.sprintf "if safe & %d == 0: %s" blink draw_st ] else [ draw_st ] in
     let tables, look =
       if platformer then
+        (* the finer states (§L11) only when the anims name them: rise
+           and fall in the air by vy's sign, skid pushing against the
+           motion, run faster than speed *)
+        let has s = List.mem_assoc s anims in
+        let air = match has "rise", has "fall" with
+          | false, false -> [ "elif not on_ground: st = 2" ]
+          | r, f -> [ "elif not on_ground:"; Printf.sprintf "    st = %d" (if f then 8 else 2);
+                      Printf.sprintf "    if vy < 0: st = %d" (if r then 7 else 2) ] in
+        let ground = [ "elif vx != 0:"; "    st = 1" ]
+                     @ (if has "run" then [ "    if vx > P_SPEED or vx < -P_SPEED: st = 10" ] else [])
+                     @ (if has "skid" then [ "    if move.x > 0 and vx < 0 or move.x < 0 and vx > 0: st = 9" ] else []) in
         look_text a.aname anims
-          ~choose:[ "if on_ladder:"; "    st = 4"; "    if vy != 0: st = 3";
-                    "elif not on_ground: st = 2"; "elif vx != 0: st = 1" ]
+          ~choose:([ "if on_ladder:"; "    st = 4"; "    if vy != 0: st = 3" ] @ air @ ground)
           ~draw
       else if twin || ship then look_text a.aname anims ~choose:[ "if dx != 0 or dy != 0: st = 1" ] ~draw
       else if racer then look_text ~pools:true a.aname anims ~choose:[ "if knock_t > 0: st = 5"; "elif v != 0: st = 1" ] ~draw
@@ -752,14 +775,15 @@ let expand_actor ctx (dline : int) (a : actor) =
       const "P_FALL" (fixe dline (rv (pf "fall" 4.0)));
       const "P_CLIMB" (fixe dline (rv (pf "climb" 1.0)));
       const "P_COYOTE" { e = Int (rt (match opt_of a.aopts "coyote" with Some e -> int_of dline e | None -> 4)); at = dline };
-      let bx, _, bw, _ = hb in
-      let _, by, _, bh = hb in
-      pr {|    proc climb_(my: i8):
-        on_ladder = true
-        vy = 0
-        if my < 0: vy = -P_CLIMB
-        elif my > 0: vy = P_CLIMB
-    proc walk_(mx: i8):
+      (* jump on the controls' jump button if they declare one, else fire *)
+      let jb = if List.mem "jump" ctx.buttons then "jump" else "fire" in
+      (* run v accel a friction f skid s (msxdsl's Body.run): momentum up to
+         speed, up to run with fire2 held; against the motion skid, with no
+         direction (or above the top speed) friction, never past it *)
+      let walk = match opt_of a.aopts "run" with
+        | None ->
+          List.iter (fun k -> if opt_of a.aopts k <> None then err dline "%s … %s: with run v" a.aname k) [ "accel"; "friction"; "skid" ];
+          {|    proc walk_(mx: i8):
         if mx > 0:
             vx = P_SPEED
             flip = false
@@ -768,7 +792,105 @@ let expand_actor ctx (dline : int) (a : actor) =
             flip = true
         else:
             vx = 0
-    proc ladder_(my: i8) -> bool:
+|}
+        | Some e ->
+          const "P_RUN" (fixe dline (rv (num_f dline e)));
+          const "P_ACCEL" (fixe dline (ra (pf "accel" 0.0625)));
+          const "P_FRICTION" (fixe dline (ra (pf "friction" 0.0625)));
+          const "P_SKID" (fixe dline (ra (pf "skid" 0.125)));
+          {|    proc walk_(mx: i8):
+        let __top: fix = P_SPEED
+        if held fire2: __top = P_RUN
+        if mx > 0:
+            flip = false
+            if vx < 0: vx += P_SKID
+            elif vx < __top:
+                vx += P_ACCEL
+                if vx > __top: vx = __top
+            elif vx > __top:
+                vx -= P_FRICTION
+                if vx < __top: vx = __top
+        elif mx < 0:
+            flip = true
+            if vx > 0: vx -= P_SKID
+            elif vx > -__top:
+                vx -= P_ACCEL
+                if vx < -__top: vx = -__top
+            elif vx < -__top:
+                vx += P_FRICTION
+                if vx > -__top: vx = -__top
+        elif vx > P_FRICTION: vx -= P_FRICTION
+        elif vx < -P_FRICTION: vx += P_FRICTION
+        else: vx = 0
+|} in
+      let bx, _, bw, _ = hb in
+      let _, by, _, bh = hb in
+      (* rides A, B (§L12): the top of a slot of A's hitbox is a platform:
+         falling onto it (its feet within 6 pixels below the top) it
+         stands there, and the frames after it takes A's vx before its
+         own move (A declared before it: its move done this frame) *)
+      let rides = match line "rides" with
+        | Some (_, t, l) -> List.filter_map (function TName n -> Some (n, l) | TOp "," -> None | _ -> err l "rides A, B") t
+        | None -> [] in
+      let ride_text = if rides = [] then "" else begin
+          let b = Buffer.create 512 in
+          let p fmt = Printf.bprintf b fmt in
+          p "    proc ride_():
+        if ride != 255:
+";
+          List.iteri (fun j (r, _) ->
+              p "            %s ride_k == %d: x = ufix(fix(x) + %s[ride].vx)
+" (if j = 0 then "if" else "elif") (j + 1) r) rides;
+          p "    proc land_():
+        ride = 255
+        if vy < 0 or on_ground: return
+";
+          p "        let __b: u8 = int(y) + %d
+" (by + bh);
+          List.iteri (fun j (r, l) ->
+              let ax, ay, aw, _ = match List.assoc_opt r ctx.boxes with Some b -> b | None -> err l "rides %s: not an actor" r in
+              p "        for __r in %s:
+" r;
+              p "            let __rx: u8 = int(%s[__r].x)
+            let __ry: u8 = int(%s[__r].y) + %d
+" r r ay;
+              p "            if int(x) + %d >= __rx + %d and int(x) + %d <= __rx + %d and __b >= __ry and __b <= __ry + 6:
+"
+                (bx + bw - 1) ax bx (ax + aw - 1);
+              p "                y = ufix(__ry - %d)
+                vy = 0
+                on_ground = true
+                ride = __r
+                ride_k = %d
+                return
+"
+                (by + bh) (j + 1)) rides;
+          Buffer.contents b
+        end in
+      pr "%s" ride_text;
+      (* edges stop (§L12, the default off a world of rooms): x kept in
+         the screen, [0, 256 - the box's right]; one that passed the left
+         edge (x wrapped) at 0 *)
+      let stop = List.mem w ctx.views in
+      (match opt_of a.aopts "edges" with
+       | Some { e = Name "stop"; _ } when stop -> ()
+       | Some { e = Name "room"; _ } when not stop -> ()
+       | Some _ -> err dline "edges: room on a world of rooms, stop on a scroller (the others not yet)"
+       | None -> ());
+      if stop then pr {|    proc edge_(ox: ufix):
+        if vx < 0 and x > ox:
+            x = ufix(0)
+            vx = 0
+        elif int(x) > %d:
+            x = ufix(%d)
+            vx = 0
+|} (256 - bx - bw) (256 - bx - bw);
+      pr {|    proc climb_(my: i8):
+        on_ladder = true
+        vy = 0
+        if my < 0: vy = -P_CLIMB
+        elif my > 0: vy = P_CLIMB
+%s    proc ladder_(my: i8) -> bool:
         let cx: u8 = int(x) + %d
         let lad_c: u8 = %s.flags_at(cx, int(y) + %d) & 2
         let lad_f: u8 = %s.flags_at(cx, int(y) + %d) & 2
@@ -784,25 +906,28 @@ let expand_actor ctx (dline : int) (a : actor) =
     proc hop_() -> bool:
         if on_ground: coyote = P_COYOTE
         elif coyote > 0: coyote -= 1
-        if pressed fire and (coyote > 0 or on_ladder):
+        if pressed %s and (coyote > 0 or on_ladder):
             vy = P_JUMP
             on_ladder = false
             on_ground = false
             coyote = 0
 %s            return true
-        if vy < P_CUT and not held fire: vy = P_CUT
+        if vy < P_CUT and not held %s: vy = P_CUT
         return false
     proc control():
         if safe > 0: safe -= 1
         walk_(move.x)
         ladder_(move.y)
         hop_()
-        move_()
-        look_()
-|} (bx + bw / 2) w (by + bh / 2) w (by + bh) (bx + (bw - 8) / 2) (sound_of "jump" "            ");
+%s%s        move_()
+%s%s        look_()
+|} walk (bx + bw / 2) w (by + bh / 2) w (by + bh) (bx + (bw - 8) / 2) jb (sound_of "jump" "            ") jb
+        (if stop then "        let __ox: ufix = x\n" else "") (if rides = [] then "" else "        ride_()\n")
+        (if rides = [] then "" else "        land_()\n") (if stop then "        edge_(__ox)\n" else "");
       if not (has_method "update") then pr "    update:\n        control()\n";
       hurt_text (fun () ->
-          pr "        x = ufix(%s.entry_x)\n        y = ufix(%s.entry_y)\n" w w;
+          (* on a scroller there is no room's entry: it stays where it is *)
+          if not (List.mem w ctx.views) then pr "        x = ufix(%s.entry_x)\n        y = ufix(%s.entry_y)\n" w w;
           pr "        vx = 0\n        vy = 0\n        on_ladder = false\n")
     end else if topdown then begin
       (* topdown (§L13): 8 directions at speed (diagonals not slowed, as
@@ -835,10 +960,10 @@ let expand_actor ctx (dline : int) (a : actor) =
         blocked = 0
         if vx != 0:
             let nx: ufix = ufix(fix(x) + vx)
-            let top: u8 = int(y) + %d
+            let __top: u8 = int(y) + %d
             let px: u8 = int(nx) + %d
             if vx > 0: px = int(nx) + %d
-            if int(nx) <= 240 and %s.span_v(px, top, top + %d) & %d == 0: x = nx
+            if int(nx) <= 240 and %s.span_v(px, __top, __top + %d) & %d == 0: x = nx
             else: blocked |= 1
         if vy != 0:
             let ny: ufix = ufix(fix(y) + vy)
@@ -1104,7 +1229,9 @@ let expand_actor ctx (dline : int) (a : actor) =
         else: return false
         if ahead >= 248: return true
         return %s.flags_at(ahead, int(y) + %d) & 17 == 0
-|} (bx + bw) ((bx - 1) land 255) w (let _, by, _, bh = hb in by + bh);
+    proc edge_ahead_() -> bool:
+        return vx > 0 and int(x) + %d >= 248
+|} (bx + bw) ((bx - 1) land 255) w (let _, by, _, bh = hb in by + bh) (bx + bw);
       (* moves wave vx A period P vy B period Q [bounce walls] (§L22): the
          speeds' signs flip every P frames (P a power of 2: the bit P of a
          counter, msxdsl's t & 64); bounce walls flips the phase on x *)
@@ -1152,12 +1279,21 @@ let expand_actor ctx (dline : int) (a : actor) =
              (* moves patrol speed v: along its floor, turning at walls,
                 ledges and the screen's edge (flip says which way) *)
              let ws = words l [ "fly" ] rest in
-             (* (turn walls, turn ledges, fly, axis y: not built; it always
-                turns at walls, ledges and the screen's edge) *)
-             List.iter (fun (k, _) -> if k <> "speed" then err l "moves patrol … %s: not yet (speed v is)" k) ws;
+             (* turn walls, turn ledges: where it turns (both without
+                either); a wall's turn counts the screen's right edge
+                (msxdsl's platformer kit: a walker walks off a ledge and
+                falls). fly, axis y: not built *)
+             let turns = List.filter_map (fun (k, e) -> match k, e with
+                 | "turn", Some { e = Name ("walls" | "ledges" as t); _ } -> Some t
+                 | "turn", _ -> err l "moves patrol … turn walls | turn ledges"
+                 | "speed", _ -> None
+                 | _ -> err l "moves patrol … %s: not yet (speed v, turn walls, turn ledges are)" k) ws in
              const "P_PATROL" (fixe l (rv (match opt_of ws "speed" with Some e -> num_f l e | None -> 0.5)));
              "        if flip: vx = -P_PATROL\n        else: vx = P_PATROL\n        move_()\n"
-             ^ "        if on_ground and (blocked_left or blocked_right or at_ledge_()): flip = not flip\n"
+             ^ (match List.mem "walls" turns, List.mem "ledges" turns with
+                 | true, true | false, false -> "        if on_ground and (blocked_left or blocked_right or at_ledge_()): flip = not flip\n"
+                 | true, false -> "        if blocked_left or blocked_right or edge_ahead_(): flip = not flip\n"
+                 | false, true -> "        if on_ground and at_ledge_(): flip = not flip\n")
            | TName "chase" :: TName target :: rest -> chase_text l target (words l [] rest)
            | TName "wander" :: rest -> wander_text l rest
            | [ TName "straight" ] -> "        x = ufix(fix(x) + vx)\n        y = ufix(fix(y) + vy)\n"
@@ -1261,10 +1397,27 @@ let expand_actor ctx (dline : int) (a : actor) =
           | Some c -> ind 8 (Printf.sprintf "if %s:\n%s" c (ind 4 body))
           | None -> ind 8 body) emits) in
       let mv = lf ^ after ^ mv ^ em ^ bk ^ st in
-      let hm = String.concat "" (List.concat_map (fun (t, l) ->
-          List.map (fun (k, _) ->
-              Printf.sprintf "        if hits %s:\n            hit_x = %s\n            hit_y = %s\n            %s.hurt()\n" k (px "x") (px "y") (String.uncapitalize_ascii k))
-            (List.filter_map (function TName k -> Some (k, ()) | TOp "," -> None | _ -> err l "harms A, B") t)) harms) in
+      let harmed = List.concat_map (fun (t, l) ->
+          List.filter_map (function TName k -> Some k | TOp "," -> None | _ -> err l "harms A, B") t) harms in
+      (* stomps (§L21): the stomper S falling onto this one (overlapping,
+         S.vy > 0, its box's bottom at most margin + vy into this one's
+         top: msxdsl's hits_from_above) hurts it and bounces; otherwise a
+         harm, if it harms S *)
+      let stompers = List.filter_map (fun (st, a', b, m, bot) -> if a' = a.aname then Some (st, b, m, bot) else None) ctx.stomps in
+      let _, hby, _, _ = hb in
+      let stomp_text (st, b, m, bot) els =
+        let sv = String.uncapitalize_ascii st in
+        Printf.sprintf "        if hits %s:\n            if %s.vy > 0 and int(%s.y) + %d <= %s + %d + int(%s.vy):\n                hit_x = int(%s.x)\n                hit_y = int(%s.y)\n                %s.vy = %s\n                hurt()\n%s"
+          st sv sv bot (px "y") (hby + m) sv sv sv sv (toks_src [ TFix (rv b) ])
+          (match els with
+           | Some k -> Printf.sprintf "            else:\n                hit_x = %s\n                hit_y = %s\n                %s.hurt()\n" (px "x") (px "y") k
+           | None -> "") in
+      let hm = String.concat "" (List.map (fun k ->
+          match List.find_opt (fun (st, _, _, _) -> st = k) stompers with
+          | Some sp -> stomp_text sp (Some (String.uncapitalize_ascii k))
+          | None -> Printf.sprintf "        if hits %s:\n            hit_x = %s\n            hit_y = %s\n            %s.hurt()\n" k (px "x") (px "y") (String.uncapitalize_ascii k)) harmed)
+               ^ String.concat "" (List.filter_map (fun ((st, _, _, _) as sp) ->
+                   if List.mem st harmed then None else Some (stomp_text sp None)) stompers) in
       (* act_: the vocabulary's steps (life, moves, bounds, strikes,
          harms), for an update: written by hand; update: act_, look_ *)
       let steps = mv ^ hm in
@@ -1361,13 +1514,13 @@ let expand_actor ctx (dline : int) (a : actor) =
     let la = match lib_actor with [ { d = Actor x; _ } ] -> x | _ -> assert false in
     let taken = List.map (fun (m : proc) -> m.name) a.methods in
     let lib_keys = [ "platformer"; "topdown"; "feet"; "blocking"; "dirs"; "twinstick"; "ship"; "racer"; "road"; "top"; "accel"; "accel_hi"; "band";
-                     "brake"; "drag"; "ease"; "steer"; "at"; "body"; "speed"; "jump"; "cut"; "gravity"; "fall"; "climb"; "coyote"; "safe"; "blink";
+                     "brake"; "drag"; "ease"; "steer"; "run"; "friction"; "skid"; "edges"; "at"; "body"; "speed"; "jump"; "cut"; "gravity"; "fall"; "climb"; "coyote"; "safe"; "blink";
                      "anim"; "every"; "body"; "cells"; "size" ] in
     ({ a with fields = a.fields @ la.fields;
               aconsts = a.aconsts @ List.rev !consts;
               methods = a.methods @ List.filter (fun (m : proc) -> not (List.mem m.name taken)) la.methods;
               aopts = List.filter (fun (k, _) -> not (List.mem k lib_keys)) a.aopts;
-              alines = List.filter (fun (k, _, _) -> not (List.mem k [ "anims"; "moves"; "harms"; "jump"; "hurt"; "fire"; "move"; "aim"; "lock"; "bounds";
+              alines = List.filter (fun (k, _, _) -> not (List.mem k [ "anims"; "moves"; "harms"; "stomps"; "rides"; "jump"; "hurt"; "fire"; "move"; "aim"; "lock"; "bounds";
                                                         "hp"; "score"; "die"; "strikes"; "life"; "on"; "draw"; "emits"; "rough"; "gas"; "crash" ])) a.alines },
      extra)
   end
@@ -3066,6 +3219,62 @@ let waves_text decls k line toks (lines : (tok list * int) list) =
   frame_procs := !frame_procs @ [ w "frame" ];
   road, w "on", parse_text (Buffer.contents b)
 
+(* a map's spawns on a horizontal scroller (LIBRARY L4): the legend's
+   'c': [T] spawn A, each such cell a record (its column's world pixel,
+   its row's screen line, A), in column order; once a frame, in the
+   scenes (as the waves), every record whose column has come into the
+   view the next frame shows is born there (spawn A(x, y): nothing if
+   A's pool is full, msxdsl's platformer kit's spawn_due); the scene's
+   start back to the first *)
+let map_spawns_text decls line n m top =
+  let w = match List.find_map (fun d -> match d.d with Map w when w.wname = m -> Some (d, w) | _ -> None) decls with
+    | Some (d, w) -> Some (d.dline, w) | None -> None in
+  match w with
+  | None -> ""
+  | Some (_, w) ->
+    let spawn_of toks =
+      let rec go = function
+        | [ TName "spawn"; TName a ] -> Some a
+        | _ :: r -> go r
+        | [] -> None in
+      go toks in
+    let legend = List.filter_map (fun (c, toks, _) -> match spawn_of toks with Some a -> Some (Char.chr c, a) | None -> None) w.legend in
+    if legend = [] then "" else begin
+      if w.wkind <> "txt" then err line "spawn A in a map's legend: a txt map's";
+      let src = match List.nth_opt !files (line / line_span) with Some f -> f | None -> !file in
+      let path = if Filename.is_relative w.wfile then Filename.concat (Filename.dirname src) w.wfile else w.wfile in
+      let rows = (try In_channel.with_open_bin path In_channel.input_all with Sys_error _ -> err line "%s: no such file" path)
+                 |> String.split_on_char '\n'
+                 |> List.map (fun l -> if String.length l > 0 && l.[String.length l - 1] = '\r' then String.sub l 0 (String.length l - 1) else l)
+                 |> List.filter (fun l -> String.trim l <> "") in
+      let kinds = List.sort_uniq compare (List.map snd legend) in
+      let recs = List.concat (List.mapi (fun r l ->
+          List.concat (List.init (String.length l) (fun c -> match List.assoc_opt l.[c] legend with
+              | Some a -> [ c * 8, (top + r) * 8, a ]
+              | None -> []))) rows)
+                 |> List.stable_sort (fun (c, _, _) (c', _, _) -> compare c c') in
+      let k a = 1 + Option.get (List.find_index (( = ) a) kinds) in
+      let v x = Printf.sprintf "__waves_map_%s_%s" n x in
+      let b = Buffer.create 1024 in
+      let p fmt = Printf.bprintf b fmt in
+      let ints f = String.concat ", " (List.map f recs) in
+      p "const %s: rom u16[] = [%s%s65535]\n" (v "c") (ints (fun (c, _, _) -> string_of_int c)) (if recs = [] then "" else ", ");
+      p "const %s: rom u8[] = [%s%s0]\n" (v "y") (ints (fun (_, y, _) -> string_of_int y)) (if recs = [] then "" else ", ");
+      p "const %s: rom u8[] = [%s%s0]\n" (v "k") (ints (fun (_, _, a) -> string_of_int (k a))) (if recs = [] then "" else ", ");
+      p "var %s: u16 = 0\n" (v "i");
+      p "proc %s():\n    %s = 0\n" (v "reset") (v "i");
+      p "proc %s():\n    let __ax: u16 = %s.ahead_x\n" (v "frame") n;
+      p "    while %s[%s] < __ax + 256:\n" (v "c") (v "i");
+      p "        let __k: u16 = %s\n        %s += 1\n" (v "i") (v "i");
+      p "        if %s[__k] >= __ax:\n" (v "c");
+      p "            let __x: u8 = u8(%s[__k] - __ax)\n            let __y: u8 = %s[__k]\n" (v "c") (v "y");
+      List.iteri (fun j a ->
+          p "            %s %s[__k] == %d: spawn %s(x = __x, y = __y)\n" (if j = 0 then "if" else "elif") (v "k") (k a) a) kinds;
+      enter_procs := !enter_procs @ [ v "reset" ];
+      frame_procs := !frame_procs @ [ v "frame" ];
+      Buffer.contents b
+    end
+
 (* rules: score digits 6, lives 3 out Over, counter coins (§L20): the
    variables, per game; hud top: its entries (§L18) *)
 let expand ?(target = "msx1") (decls : decl list) =
@@ -3251,6 +3460,10 @@ let expand ?(target = "msx1") (decls : decl list) =
       | _ -> []) decls in
   let vscroll = List.filter_map (fun d -> match d.d with
       | Object (n, "Scroller hardware", _, _) -> Some n | _ -> None) decls in
+  let xsmooth = List.filter_map (fun d -> match d.d with
+      | Object (n, "Scroller smooth", _, _) -> Some n | _ -> None) decls in
+  let views = List.filter_map (fun d -> match d.d with
+      | Object (n, t, _, _) when String.starts_with ~prefix:"Scroller" t -> Some n | _ -> None) decls in
   let roads = List.filter_map (fun d -> match d.d with
       | Object (n, ("Scroller cells" | "Scroller hardware"), m, opts)
         when List.exists (fun d -> match d.d with Proc p -> p.name = m | _ -> false) decls ->
@@ -3262,7 +3475,37 @@ let expand ?(target = "msx1") (decls : decl list) =
           | _ -> lib_tile_flags in
         Some (n, bits)
       | _ -> None) decls in
-  let ctx = { world; mirrored; lives = !lives; arena; fired; sticks; vscroll; safe_d = !safe_d; blink_d = !blink_d; formed = members; roads } in
+  let buttons = List.concat_map (fun d -> match d.d with
+      | Block ("controls", _, lines) -> List.filter_map (function (TName "button" :: TName n :: _, _) -> Some n | _ -> None) lines
+      | _ -> []) decls in
+  (* stomps A, B [bounce v] [margin m] (§L21): on a single actor with
+     vy; A tests it where it tests harms *)
+  let stomps = List.concat_map (fun d -> match d.d with
+      | Actor s -> List.concat_map (fun (k, t, l) ->
+          if k <> "stomps" then [] else begin
+            if List.exists (fun (k', _) -> k' = "max") s.aopts then err l "stomps: a single actor's (%s is a pool)" s.aname;
+            let rec split acc = function
+              | TName n :: TOp "," :: r -> split (n :: acc) r
+              | TName n :: r -> List.rev (n :: acc), r
+              | _ -> err l "stomps A, B [bounce v] [margin m]" in
+            let targets, rest = split [] t in
+            let ws = words l [] rest in
+            List.iter (fun (k, _) -> if not (List.mem k [ "bounce"; "margin" ]) then err l "stomps … %s: bounce v, margin m" k) ws;
+            let jump = match opt_of s.aopts "jump" with Some e -> num_f l e | None -> -3.75 in
+            let bounce = match opt_of ws "bounce" with Some e -> num_f l e | None -> jump /. 2. in
+            let margin = match opt_of ws "margin" with Some e -> int_of l e | None -> 4 in
+            let bottom = match opt_of s.aopts "body", opt_of s.aopts "hitbox" with
+              | Some e, _ | None, Some e -> (match ints_of l e with [ _; y; _; h ] -> y + h | _ -> 16)
+              | None, None -> 16 in
+            List.map (fun a -> s.aname, a, bounce, margin, bottom) targets
+          end) s.alines
+      | _ -> []) decls in
+  let boxes = List.filter_map (fun d -> match d.d with
+      | Actor a -> Some (a.aname, match opt_of a.aopts "hitbox", opt_of a.aopts "body" with
+          | Some e, _ | None, Some e -> (match ints_of d.dline e with [ x; y; w'; h ] -> x, y, w', h | _ -> 0, 0, 16, 16)
+          | None, None -> 0, 0, 16, 16)
+      | _ -> None) decls in
+  let ctx = { world; mirrored; lives = !lives; arena; fired; sticks; buttons; stomps; boxes; vscroll; xsmooth; views; safe_d = !safe_d; blink_d = !blink_d; formed = members; roads } in
   (* hit_x, hit_y: where the one that hits is, for hurt's knock (§L21's src) *)
   let hit_vars = if List.exists (fun d -> match d.d with
       | Actor a -> List.exists (fun (k, _, _) -> k = "strikes" || k = "harms") a.alines | _ -> false) decls
@@ -3432,6 +3675,11 @@ let expand ?(target = "msx1") (decls : decl list) =
         d :: road_text ~shown:true decls (cls = "Scroller hardware") d.dline n opts
       | Block ("waves", _, _) ->
         (match List.assoc_opt d.dline waves with Some (_, _, ds) -> ds | None -> [])
+      | Object (n, (("Scroller cells" | "Scroller smooth") as cls), m, opts)
+        when cls = "Scroller smooth" || (match opt_of opts "axis" with Some { e = Name "x"; _ } -> true | _ -> false) ->
+        (* a horizontal scroller: its map's legend's spawns *)
+        let top = match opt_of opts "top" with Some e -> int_of d.dline e | None -> 1 in
+        d :: parse_text (map_spawns_text decls d.dline n m top)
       | Object (n, "Aim", _, opts) -> parse_text (aim_text d.dline n opts)
       | Object (n, "BitmapWorld", _, opts) -> parse_text (bitmap_world_text pal_files d.dline n opts)
       | Object (n, "BitmapScroll", _, opts) -> parse_text (bitmap_scroll_text d.dline n opts)

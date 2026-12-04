@@ -3887,3 +3887,25 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   ret z`); jump threading (a jump to a label whose first instruction is
   a jump goes to that one's target), the dispatch's jumps through it.
   shooter 34776 → 34026 (MSX1), shooter_x 35675 → 35527. 305 ok.
+- **2026-12-04** — Zeta forms for msxdsl's platformer kit (mynos-3rsx.51.7,
+  the next port): the platformer's `run v accel a friction f skid s`
+  (fire2 runs), its jump on the controls' `jump` button, the states
+  rise, fall, skid, run (only when the anims name them), `rides A` (a
+  lift), `edges stop` on a scroller; `moves patrol … turn walls | turn
+  ledges`; `stomps A [bounce v] [margin m]`, tested by A with its harms;
+  a pool's hurt options on an actor that moves on a world (a walker's
+  `hurt dying n`); on the horizontal scrollers `follow A margin (m0,
+  m1)`, `scrolls with VIEW` on x (killed past the edge), `ahead_x`,
+  `phase_x` on smooth maps (the platformer's walls off the 8-pixel
+  grid), `spawn A` in a map's legend (born as its column comes into the
+  view). Tests platrun, patrol, hfollow, mapspawn, stomp, rides. Then
+  the port: tests/zeta/games/platformer.zt (msx1, zx48, zx128; its art
+  and level converted from the kit's art.py and level1.txt): the whole
+  level played by a recorded run (found by a beam search with
+  savestates, as msxdsl's find_run.py), a death, game over, the title.
+  MSX1 in play 16.2 kT a frame, msxdsl's 14.3 (worst 26.7 against
+  36.6). The MSX2: its scroller's second name table over the sprites
+  past 128 patterns, the game has 140 (mynos-3rsx.51.8). Fixed on the
+  way: a character literal '[' or '(' in a legend opened a bracket (the
+  line joined to the next), `draw ox d` without a sheet, the library's
+  locals named top against a game's `best top`.

@@ -3887,3 +3887,55 @@ against 14 T a point), not taken. shooter.zt 34.8 → 34.0 kT.
 changed a register choice, so the measured build was not the game. And
 before optimizing the runtime, profile the reference: the same routines
 cost the same.
+
+## 2026-12-04 — Zeta: the platformer kit's forms (mynos-3rsx.51.7)
+
+**Symptom.** Porting msxdsl's platformer kit needed what Zeta's
+platformer lacked: momentum, lifts, stomping, a camera that follows on
+x, enemies born from the level's map. Two surprises on the way: a
+walker's `hurt dying 20` did nothing, and the lift test failed on the
+Spectrum only.
+**Diagnosis.** The hurt options (`safe`, `knock`, `dying`) were read for
+a "pool" defined as an actor without a controller *and without a
+world*: an actor with `body` that patrols a world had its hurt line
+ignored without a word. The lift: the hero's offset on it was exact to
+the 256th of a pixel (1120 every frame), but the test compared whole
+pixels, and at the Spectrum's speeds (x 1.2) the fractions of the two
+x differ: the whole parts' difference swings by one.
+**Fix.** lib.ml: the hurt options for any actor without a controller.
+The forms: `run` (msxdsl's Body.run), the finer states only when the
+anims name them (so other platformers pay nothing), `rides A` (land_
+after the move, ride_ before it with A's vx), `edges stop`, `stomps`
+generated inside A's harms test (the stomp first, whatever the
+declaration order: msxdsl's kit tests it in the foe's update), `follow`
+and `scrolls with` on x (the shift on the frame zsx_step gives 1, the
+one that passes the edge killed), x snapping at `((px + phase_x) &
+0xF8) - phase_x` on smooth maps, legend spawns as a generated table and
+a frame procedure (as the waves). The test compares the offsets as ufix.
+**Lesson.** An option a form accepts must act or be refused: a silent
+no-op hides for months. And a test on positions with fractions compares
+them whole, not their integer parts.
+
+## 2026-12-04 — Zeta: the platformer kit ported (mynos-3rsx.51.7)
+
+**Symptom.** platformer.zt, written in the vocabulary, hit three
+compiler errors that had nothing to do with it: `'[': pipe_tl solid`
+in the map's legend joined the next line to it; `draw ox 16` said "16
+is not expected in draw"; `rules: score best top = 2000` with a
+platformer said "top is the name of a global". And msxdsl's recorded
+run of the level died half way through.
+**Diagnosis.** The line joiner counts brackets outside strings, but not
+outside a character literal: `'['` opened one. `draw` takes its first
+name as the sheet unless it is an option's; `ox` and `oy` were missing
+from the list. The library's move_ (and run's walk_) had locals named
+`top`, which a game's `best top` makes a global. The run: our physics
+are msxdsl's, but small differences (an actor born on its block, not 8
+pixels above it; the camera stepping after the hero's move, not before)
+add up over 80 segments.
+**Fix.** syntax.ml skips `'c'`; `ox`, `oy` are options; the locals are
+`__top`. The run: our own, found as msxdsl's find_run.py finds its own
+(tmp/plat/search.ml: segments of 12 frames, a beam of 8 savestates kept
+by the hero's world x, the dead dropped), 74 segments to the flag.
+**Lesson.** A library's generated code must use names a game cannot
+take. And a recorded input is a property of one implementation: port
+the search that made it, not the input.

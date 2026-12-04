@@ -1,0 +1,308 @@
+# platformer.zt: a side-scrolling platformer (msxdsl's platformer kit,
+# platformer_msx1/msx2, written in Zeta's vocabulary): run, jump, stomp
+# the walkers, jump over the spikies, collect the coins, ride the lift
+# over the wide pit, touch the flag at the end. The cursors walk, SPACE
+# jumps (held: higher), M held runs. The forms: a map of 16 tile kinds
+# whose legend places the actors (born as their column comes into the
+# view), a smooth Scroller on the MSX (4 pixels a step) and a cell one on
+# the Spectrum that follow the hero past x 112, the platformer with
+# momentum (run … accel … friction … skid …), rides (the lift), stomps
+# (the walkers), the actors that scroll with the view, the hud's row, a
+# clock, rules' lives and best score. The art and the level are the
+# kit's (platformer/, converted from its art.py and maps/level1.txt).
+# The whole level, as a player would (a run found by a search with
+# savestates, as msxdsl's find_run.py: segments of 12 frames, the hero's
+# progress kept): the walkers stomped, the coins, the lift, the flag, the
+# clock counted, then the next stage.
+# on: msx
+# frames: 1750
+# input: 300:SPACE 304: 430:RIGHT 454:RIGHT+M 538:RIGHT+M+SPACE 550:RIGHT+M 598:RIGHT+M+SPACE 610:RIGHT+M 622:RIGHT 634:RIGHT+M 646:RIGHT+SPACE 658:RIGHT+M 682:RIGHT 694:RIGHT+M+SPACE 706:RIGHT+M 754:RIGHT 766:RIGHT+M+SPACE 778:RIGHT 802:RIGHT+M 814:RIGHT+M+SPACE 826:RIGHT+M 874:SPACE 886:RIGHT 898:RIGHT+M 910:RIGHT+M+SPACE 922:RIGHT+M 958:RIGHT 970:RIGHT+M 994:RIGHT+M+SPACE 1006:RIGHT+M 1030:SPACE 1042:RIGHT+M 1102:RIGHT+M+SPACE 1114:RIGHT+M 1186:RIGHT+M+SPACE 1198:SPACE 1210:RIGHT+M 1222:RIGHT 1234:RIGHT+M+SPACE 1246:RIGHT+M 1306:RIGHT+SPACE 1318:
+# expect log: flag at 94 score 61
+# expect log: clear score 811
+# scenario: death
+# RIGHT held: the first walker, a life (the intro again: x 2).
+# frames: 900
+# input: 300:SPACE 304: 430:RIGHT
+# expect log: dies at
+# expect log: lives 2
+# scenario: over
+# The last life (poked): GAME OVER, then the title.
+# frames: 960
+# input: 300:SPACE 304: 430:RIGHT
+# poke: 500:g_lives:1
+# expect screen: GAME OVER
+# scenario: title
+# frames: 290
+# expect screen: TOP 020000
+# scenario: cost
+# on: msx
+# frames: 900
+# input: 300:SPACE 304: 440:RIGHT
+# cost: 300
+
+game "Platformer" for msx1, zx48, zx128
+
+controls:
+    stick move = cursors, joy 1
+    button fire = key space, joy 1 a
+    button fire2 = key m, joy 1 b
+
+# ---------------------------------------------------------------- the art
+when zx:                        # a cell has one ink: the grass's top all green
+    tiles level_t = txt "platformer/tiles_zx.txt" names "sky grass dirt brick stone pipe_tl pipe_tr pipe_l pipe_r bridge pole ball cloud_tl cloud_tr cloud_bl cloud_br" \
+        palette {'.': light_blue, 'g': light_green, 'd': dark_yellow, 'r': medium_red, 's': gray, 'p': medium_green, 'b': dark_yellow, 'w': white, 'k': dark_green}
+else:
+    tiles level_t = txt "platformer/tiles.txt" names "sky grass dirt brick stone pipe_tl pipe_tr pipe_l pipe_r bridge pole ball cloud_tl cloud_tr cloud_bl cloud_br" \
+        palette {'.': light_blue, 'g': light_green, 'd': dark_yellow, 'r': medium_red, 's': gray, 'p': medium_green, 'b': dark_yellow, 'w': white, 'k': dark_green}
+tiles hud_t = txt "platformer/hud.txt" names "coin life" palette {'X': light_yellow}
+
+sprites clash                   # the Spectrum: a sprite's colour into its cells
+when zx:
+    sprite hero_s = txt "platformer/hero.txt" palette {'R': medium_red, 'S': medium_red, 'B': medium_red, 'K': medium_red} mirror
+else:
+    sprite hero_s = txt "platformer/hero.txt" palette {'R': medium_red, 'S': light_yellow, 'B': medium_red, 'K': medium_red} layers 2 mirror
+sprite walker_s = txt "platformer/walker.txt" palette {'X': dark_red, 'W': white}
+sprite spiky_s = txt "platformer/spiky.txt" palette {'X': magenta, 'W': light_yellow}
+sprite coin_s = txt "platformer/coin.txt" color light_yellow
+sprite lift_s = txt "platformer/lift.txt" color white
+sprite flag_s = txt "platformer/flag.txt" color white
+
+# ---------------------------------------------------------------- the sound
+song stage_m = mml a: "T160 O4 L8 V12 [CEGE>C<GEG FAFA>C4<R4 EGEG>CDE4< DFDFB4>C4<]2 AAGFE4C4 FFEDC4R4 AAGFE4G4 FEDEC4R4" b: "O2 L4 V10 [CGCG FAFA CGCG GBGB]2 FAFA CGCG FAFA GB>C<R"
+song title_m = mml a: "T120 O4 L8 V12 G>C<G>E<G>CE4< FA>C<AGB>D<B >C4<G4>C4<R4" b: "O3 L4 V10 CGCG FAGB >C<G>C<R"
+song clear_m = mml a: "T150 O4 L16 V13 CEG>CEG>C4<R8 <<DF+A>DF+A>D4< R8 EG+B>EG+B>E2" b: "O3 L8 V11 C4G4 D4A4 E4B4 E2" once
+song die_m = mml a: "T180 O5 L16 V13 C<BAGFEDC<BAGF4R4" b: "O3 L4 V10 C<G>C<C" once
+song over_m = mml a: "T90 O4 L4 V12 C<GE>C8<B8 A2 R4" b: "O3 L2 V10 CC<A R" once
+music none on zx48
+
+sfx jump_s = tone volume [12, 11, 10, 9, 7, 5, 3] period [180, 160, 140, 125, 112, 100, 90]
+sfx coin_s = tone volume [14, 14, 13, 12, 10, 8, 5, 2] period [71, 71, 53, 53, 53, 53, 53, 53]
+sfx stomp_s = tone volume [15, 13, 11, 9, 6, 3] period [300, 340, 380, 420, 460, 500]
+sfx bump_s = tone volume [13, 11, 8, 5, 2] period [600, 640, 680, 720, 760]
+sfx oneup_s = tone volume [14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 10, 6, 2] period [107, 107, 107, 90, 90, 90, 71, 71, 71, 53, 53, 53, 53, 53, 53]
+sfx flag_s = tone volume [13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 10, 7, 4, 2] period [200, 192, 184, 176, 168, 160, 152, 144, 136, 128, 120, 112, 104, 96, 88, 80, 72, 64, 56, 48]
+
+# ---------------------------------------------------------------- the level
+# a character a tile (the kit's 16x16 blocks, 2x2 tiles each); the actors
+# in a block's top left tile, born as their column comes into the view
+map level = txt "platformer/level.txt" tiles level_t:
+    '.': sky
+    'g': grass solid
+    'd': dirt solid
+    'B': brick solid
+    'S': stone solid
+    'T': pipe_tl solid
+    'U': pipe_tr solid
+    'P': pipe_l solid
+    'Q': pipe_r solid
+    '=': bridge platform
+    '|': pole goal
+    '*': ball goal
+    '1': cloud_tl
+    '2': cloud_tr
+    '3': cloud_bl
+    '4': cloud_br
+    'w': sky spawn Walker
+    's': sky spawn Spiky
+    'o': sky spawn Coin
+    '-': sky spawn Lift
+    'F': sky spawn Flag
+    '@': sky spawn Hero
+
+const GOAL = 32                 # the level's own flag (the first: bit 5)
+
+# the camera: the view steps right while the hero is past x 112, 4 pixels
+# every 2 frames on the MSX (2 a frame: as fast as it runs), a column
+# every 3 frames on the Spectrum
+when zx:
+    object view = Scroller cells(level, axis x, top 1, frames 3, follow hero, margin (0, 112))
+else:
+    object view = Scroller smooth(level, steps 2, top 1, frames 2, follow hero, margin (0, 112))
+
+# ---------------------------------------------------------------- the rules
+const TIME = 300                # the clock, in ticks
+const TICK = 24                 # frames a tick
+const COINS_FOR_LIFE = 50
+
+rules:
+    score best top = 2000
+    lives 3 out Over
+
+var coins: u8 = 0
+var stage: u8 = 1
+var clock: u16 = TIME
+var tick: u8 = 0
+
+hud top:
+    score at 1 digits 5; "0" at 6
+    tile hud_t.coin at 9; "X" at 10
+    coins at 11 digits 2
+    "WORLD 1-" at 15
+    stage at 23 digits 1
+    "T" at 26
+    clock at 27 digits 3
+    tile hud_t.life at 30
+    lives at 31 digits 1
+
+# ---------------------------------------------------------------- the actors
+# the lift first: the hero rides it after its move of the frame
+actor Lift max 1 sprite lift_s hitbox (0, 0, 32, 6) world view scrolls with view:
+    moves wave vx 0.75 period 64
+    update:
+        act_()
+        draw
+        draw ox 16
+
+actor Hero platformer speed 1.25 run 2.0 accel 0.0625 friction 0.09375 skid 0.1875 jump -6.0 cut -2.0 gravity 0.25 fall 5.0 coyote 5 \
+        hitbox (0, 0, 12, 16) sprite hero_s world view:
+    anims stand 0, walk [1, 2] every 7, run [1, 2] every 4, air 3, skid 4
+    rides Lift
+    stomps Walker bounce -3.5 margin 6
+    jump sound jump_s
+    dead: u8                    # frames since it died (0: alive)
+    goal: u8                    # frames since it touched the pole (0: playing)
+    hurt:
+        die_()
+    update:
+        if dead > 0:
+            dying_()
+            return
+        if goal > 0:
+            finale_()
+            return
+        let up: bool = vy < -0.25
+        control()
+        if up and vy == 0: sound bump_s
+        if view.flags_at(int(x) + 6, int(y) + 8) & GOAL != 0: touch_pole_()
+        elif int(y) > 176: die_()
+    proc die_():
+        if dead == 0:
+            dead = 1
+            vx = 0
+            vy = 0
+            music die_m
+            log "dies at {}", view.world_x + u16(int(x))
+    # still for half a second, then a hop and a fall off the screen
+    proc dying_():
+        dead += 1
+        if dead == 30: vy = -4.0
+        if dead > 30:
+            vy += 0.25
+            if y < ufix(200): y = ufix(fix(y) + vy)
+        if dead == 150:
+            lose life
+            log "lives {}", lives
+            if lives > 0: go Intro
+            return
+        if y < ufix(192): draw frame 5
+    proc touch_pole_():
+        goal = 1
+        vx = 0
+        music stop
+        sound flag_s priority 2
+        score += (152 - int(y)) >> 1    # higher on the pole, more points
+        log "flag at {} score {}", int(y), score
+    # down the pole, off to the right, the clock counted into points
+    proc finale_():
+        goal += 1
+        if goal < 100:
+            if view.flags_at(int(x) + 6, int(y) + 16) & 1 == 0: y = ufix(fix(y) + 2.0)
+        elif goal == 100: music clear_m
+        elif int(x) < 236:
+            vx = 1.25
+            move_()
+        if clock > 0 and goal > 100:
+            clock -= 1
+            score += 5
+        if goal == 250:
+            stage += 1
+            log "clear score {}", score
+            go Intro
+            return
+        if int(x) < 236:
+            if goal <= 100: draw frame 3
+            else: look_()
+
+# walkers (stomp them) and spikies (jump over them): they walk at the
+# hero, fall off ledges, turn at walls
+actor Walker max 3 body sprite walker_s hitbox (2, 4, 12, 12) world view scrolls with view:
+    flip: bool = true
+    anims stand [0, 1] every 12, dead 2
+    moves patrol speed 0.5 turn walls
+    harms Hero
+    hurt dying 30 sound stomp_s
+    score 10
+    update:
+        act_()
+        if int(y) > 184: kill
+        look_()
+
+actor Spiky max 3 body sprite spiky_s hitbox (2, 4, 12, 12) world view scrolls with view:
+    flip: bool = true
+    anims stand [0, 1] every 12
+    moves patrol speed 0.5 turn walls
+    harms Hero
+    update:
+        act_()
+        if int(y) > 184: kill
+        look_()
+
+actor Coin max 5 sprite coin_s hitbox (3, 1, 10, 12) scrolls with view:
+    update:
+        if hits Hero and hero.dead == 0:
+            score += 2
+            coins += 1
+            if coins == COINS_FOR_LIFE:
+                coins = 0
+                if lives < 9: lives += 1
+                sound oneup_s priority 3
+            else: sound coin_s priority 1
+            kill
+        draw frame u8(ticks >> 3) & 3    # all the coins spin together
+
+actor Flag sprite flag_s scrolls with view:
+    update:
+        if hero.goal > 0 and hero.goal < 100 and y < ufix(136): y = ufix(fix(y) + 2.0)
+        draw
+
+# ---------------------------------------------------------------- the screens
+screen Title music title_m:
+    text center 6, "PLATFORMER"
+    text 9, 8, "TOP"
+    number 13, 8, top digits 5
+    text 18, 8, "0"
+    text 5, 16, "CURSORS WALK  SPACE JUMP"
+    text 5, 17, "HOLD M TO RUN"
+    blink 10, 11, "PUSH SPACE" every 16
+    on fire:
+        new game
+        coins = 0
+        stage = 1
+        go Intro
+
+screen Intro:
+    text 11, 9, "WORLD 1-"
+    number 19, 9, stage digits 1
+    text 15, 12, "X"
+    number 17, 12, lives digits 1
+    after 120: go Play
+
+scene Play music stage_m:
+    enter:
+        clock = TIME
+        tick = 0
+        view.start
+        log "play"
+    update:
+        if hero.dead == 0 and hero.goal == 0:
+            tick += 1
+            if tick == TICK:
+                tick = 0
+                clock -= 1
+                if clock == 0: hero.die_()
+
+flow Title -> Intro -> Play
+
+screen Over music over_m:
+    text 11, 11, "GAME OVER"
+    after 240 or fire after 60: go Title

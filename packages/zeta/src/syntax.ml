@@ -51,15 +51,25 @@ let strip_comment s =
       | _ -> go (i + 1) q in
   go 0 None
 
+(* the brackets a line leaves open (outside strings and a character
+   literal: a map's legend '[': … is no bracket) *)
 let depth_change s =
-  let d = ref 0 and q = ref false in
-  String.iteri (fun i c ->
-      if !q then (if c = '"' && (i = 0 || s.[i - 1] <> '\\') then q := false)
-      else match c with
-        | '"' -> q := true
-        | '(' | '[' | '{' -> incr d
-        | ')' | ']' | '}' -> decr d
-        | _ -> ()) s;
+  let d = ref 0 and q = ref false and n = String.length s in
+  let rec go i =
+    if i < n then begin
+      let c = s.[i] in
+      if !q then (if c = '"' && (i = 0 || s.[i - 1] <> '\\') then q := false; go (i + 1))
+      else if c = '\'' && i + 2 < n && s.[i + 2] = '\'' then go (i + 3)
+      else begin
+        (match c with
+         | '"' -> q := true
+         | '(' | '[' | '{' -> incr d
+         | ')' | ']' | '}' -> decr d
+         | _ -> ());
+        go (i + 1)
+      end
+    end in
+  go 0;
   !d
 
 let indent_of s =
@@ -783,7 +793,7 @@ and simple_stmt st src _indent =
     (* draw [SHEET] [frame F] [flip] [color C] *)
     let st = { toks = rest; no } in
     let sheet = match peek st with
-      | Some (TName w) when not (List.mem w [ "frame"; "flip"; "color"; "first"; "at" ]) -> advance st; [ { e = Name w; at = no } ]
+      | Some (TName w) when not (List.mem w [ "frame"; "flip"; "color"; "first"; "at"; "ox"; "oy" ]) -> advance st; [ { e = Name w; at = no } ]
       | _ -> [] in
     let rec opts acc =
       match peek st with
@@ -792,7 +802,7 @@ and simple_stmt st src _indent =
         (* draw flip: the actor's flip; draw flip EXPR *)
         advance st;
         (match peek st with
-         | None | Some (TName ("frame" | "color" | "first" | "at")) -> opts (("flip", None) :: acc)
+         | None | Some (TName ("frame" | "color" | "first" | "at" | "ox" | "oy")) -> opts (("flip", None) :: acc)
          | _ -> let e = expr st in opts (("flip", Some e) :: acc))
       | Some (TName ("first" as w)) -> advance st; opts ((w, None) :: acc)
       | Some (TName w) -> advance st; let e = expr st in opts ((w, Some e) :: acc)
@@ -858,7 +868,7 @@ let params st =
 let src_ref = ref { lines = [||]; i = 0 }
 
 (* the lines of an actor that the library reads (LIBRARY §L11, §L22) *)
-let actor_lines = [ "anims"; "jump"; "hurt"; "moves"; "harms"; "fire"; "move"; "aim"; "lock"; "bounds";
+let actor_lines = [ "anims"; "jump"; "hurt"; "moves"; "harms"; "stomps"; "rides"; "fire"; "move"; "aim"; "lock"; "bounds";
                      "hp"; "score"; "die"; "strikes"; "life"; "on"; "draw"; "emits"; "rough"; "gas"; "crash" ]
 
 (* a formation's lines (LIBRARY L23): its members' fields, its march, what

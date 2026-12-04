@@ -114,7 +114,7 @@ These are steps 4 and 5 of §A8:
 | 4f | the rules' timers (delayed `over`, §L20) |
 | 5a | for each actor, in order of declaration (§A1), for each live slot, not born in this frame, not at `OFF` and without `freeze` (which does not stop the `effect`s); for a `still` slot only state and animation: `life` count, behaviour (`update:`, or controller, `moves`, the scripts in order), `on step`, `on tile`, `emits`, `bounds`, `kill offscreen`. Right after the actor followed by `follow`, the view's step (§L4). `on tile`, `kill offscreen`: **Not yet** |
 | 5a′ | `scrolls with view` conversion of all the slots; then the implicit drawing, in order of declaration (D54, D59) |
-| 5b | declared collisions, in order of declaration: `harms`, `strikes`, `stomps`, `deadly` (D36); with `every n` only the slots with (slot + frame) % n = 0; then the scene's `on A hits B`. Nothing with `freeze`. `stomps`, `deadly`: **Not yet** |
+| 5b | declared collisions, in order of declaration: `harms`, `strikes`, `stomps`, `deadly` (D36); with `every n` only the slots with (slot + frame) % n = 0; then the scene's `on A hits B`. Nothing with `freeze`. `deadly`: **Not yet**; `stomps` (2026-12-04) is tested by A with its `harms` (§L21) |
 
 - **Slots born in the frame:** a slot born in this frame starts at the
   next frame (D6).
@@ -389,12 +389,12 @@ All the scrollers (L5–L7) and `Road` (L8) have these things in common.
 
 | What | Semantics |
 |---|---|
-| collision | with a legend (by tile name: only flags and `spawn`, D11) or `flags {T.rock: solid, …}`: `flags_at`, `span_v`, `span_h` in screen pixels, on the view of the **next** frame. In the frame in which `step` gives 1, the actors fixed to the ground move with the scenery and the tiles under them are already the new ones. **Not yet:** `spawn` in a scroller's legend. **Built** (2026-12-03) on the sheet: `tiles T = txt … names "grass tree …" flags {tree: solid \| rough, grass: rough}` (png too): the library's flags, and the game's own (bits 5, 6, 7 in the order they first appear) |
+| collision | with a legend (by tile name: only flags and `spawn`, D11) or `flags {T.rock: solid, …}`: `flags_at`, `span_v`, `span_h` in screen pixels, on the view of the **next** frame. In the frame in which `step` gives 1, the actors fixed to the ground move with the scenery and the tiles under them are already the new ones. **Built** (2026-12-04, the horizontal scrollers, msxdsl's platformer kit's spawn table): `spawn A` in the map's legend (`'w': spawn Walker`, `'c': T spawn A` on tile T, else the map's `empty`): each such cell is born, `spawn A(x, y)`, once a frame in the scenes, as its column comes into the view the next frame shows (x its screen pixel then, y its row's line; nothing if A's pool is full), the scene's start back to the first (tests/zeta/games/mapspawn.zt); on the vertical ones **not yet**. **Built** (2026-12-03) on the sheet: `tiles T = txt … names "grass tree …" flags {tree: solid \| rough, grass: rough}` (png too): the library's flags, and the game's own (bits 5, 6, 7 in the order they first appear) |
 | progress | `progress() -> u16` (tiles travelled towards the end after `start`: upwards or to the right), `remaining()`, `at_end()`; a few tens of T (msxdsl-u9x) |
 | course | `length` (the map's rows), `shown_top()` (the first map row of the view shown; `atop` the next frame's, a row on from a step's completion: the actors that `scrolls with` the view move with the one shown); with `waves` on it, a Road's `at()`, `row_at(y)`, `row_y(t)` (§L8, §L23). Built 2026-12-04 |
 | `start` / `start(pos)` | the first view (vertical: the bottom of the map; horizontal: column 0; with `checkpoints`, that of the first one); resets `progress` and brings the `waves` cursor to the first record in the direction of the `waves` (`down`: the first with `row` ≥ the top). **zt today:** with `checkpoints` too, `start` shows the map's bottom. **Not yet:** `start(pos)` (`show(top)` instead), the `waves` cursor |
 | `auto d [every n]` | `step(d)` at step 4b every n frames, until `at_end`; `view.stop`, `view.go` (D17). **Built so far:** in a game with scenes; in a game without scenes **not yet** |
-| `follow A margin (m0, m1) [max n]` | the view keeps A's y (or x) between m0 and m1 pixels, at most n pixels per frame (default: one step; one row on the cell scrollers). It runs at step 5a right after A's behaviour, and moves A by the view's real step; the other actors are converted at 5a′ (D17, D59). On axis x **not yet** |
+| `follow A margin (m0, m1) [max n]` | the view keeps A's y (or x) between m0 and m1 pixels, at most n pixels per frame (default: one step; one row on the cell scrollers). It runs at step 5a right after A's behaviour, and moves A by the view's real step; the other actors are converted at 5a′ (D17, D59). On axis x (2026-12-04): A's x kept between m0 and m1 (msxdsl's platformer camera: `margin (0, 112)`), the view stepping right or left, A moved back by the step on the frame its scenery moves (tests/zeta/games/hfollow.zt) |
 | `checkpoints TAB [kind K]` | the records of TAB (with `row`, `x`; of kind K) in row order, for `respawn checkpoint` (§L21): field `check` (u8, the last one passed). **Built so far:** CP a list of `(row, x)` on the vertical scrollers; `kind K`, axis x and the link to `respawn checkpoint` **not yet** |
 | `poke(c, r, t)`, `blit(c, r, MAP)` | write into the table or ring shown, at row r of the map if it is inside; the map in ROM does not change, and when the row comes back in its own content returns. On MSX2 `Scroller hardware` goes through page 1 of VRAM. ~250 T per cell (s). **zt today:** `poke(c, y, t)` at row y of the view shown, on the MSX only, not on axis x nor `Scroller smooth`; `blit` **not yet** |
 | `screen_y(wy) -> u8`, `screen_x` | actors in world coordinates: `OFF` (214) out of view, `GONE` (215) beyond one screen (§L22). **Not yet** here: `screen_y` only on `Scroller hardware` (L7), `screen_x` nowhere |
@@ -426,7 +426,7 @@ object cave = Scroller cells(cave_map, axis x, top 1, frames 8)  # horizontal
 | copy of the HUD at every swap | automatic | 2.4 kT (vertical); 3.0 kT per row (horizontal) |
 | `row_tile(x, y)`, `col_tile(x, y)`, `tile_at(px, py)` | the tile under a cell or a pixel of the view shown | |
 | `flags_at`, `span_v`, `span_h` | §L4 | horizontal ~230 T, 680 T, 630 T |
-| fields | `top` / `left`, `atop` / `ahead_x` (the view of the next frame), `phase_x`, `shift` (the pixels by which the scenery moves in the next frame), `world_y` / `world_x`, `front`. **Not yet:** `world_y`, `ahead_x`, `shift` on axis y. **zt today:** `phase_x` is always 0 | |
+| fields | `top` / `left`, `atop` / `ahead_x` (the view of the next frame), `phase_x`, `shift` (the pixels by which the scenery moves in the next frame), `world_y` / `world_x`, `front`. **Not yet:** `world_y`, `shift` on axis y. Built (2026-12-04): `ahead_x`, and `phase_x` on a smooth map (ahead_x & 7: a tile's left edge on the screen is at 8k − phase_x; the platformer's walls use it) | |
 
 **ZX (D18, corrected in v0.3: D62).** *zx128*: the screens of banks 5 and
 7 act as name tables; the one behind is filled `chunk` cells per frame,
@@ -833,8 +833,10 @@ anims STATE FRAME [every N] [by x|y [every N]] [facing K], …
   → `walk`, `rise`/`fall` → `air`, `jet` → `air`, `hurt` → `stand`, `dead`
   → `hurt`. `hang` takes the **first frame** of `climb` (the `Anim([3])`
   of `rooms.py`). A state without a parent and without an entry uses
-  frame 0. **Not yet:** the states `run`, `skid`, `rise`, `fall`, `jet`,
-  and `hurt`, `dead` on a controller.
+  frame 0. **Built** (2026-12-04, the platformer): `rise`, `fall`,
+  `skid`, `run`, each chosen only when the anims name it (so a
+  platformer without them costs what it did); tests/zeta/games/platrun.zt.
+  **Not yet:** `jet`, and `hurt`, `dead` on a controller.
 - **Without a controller** `anims` is allowed: the states are `stand`,
   `hurt` and `dead`. **Built so far:** on a pool that has `safe`, `knock`
   or `dying`.
@@ -874,16 +876,18 @@ frame 0 after a hit, the moth of Caves shows `hurt` for its 6 frames of
 | `ladders` / `no ladders` | | yes, if the world has `ladder` tiles (D24) | **Not yet** (the ladders are always on). |
 | `climb v` | px/frame | 1.0 | speed on the ladders |
 | `jetpack fuel n thrust a cap v` | frames, px/frame², px/frame | 90, 0.3125, −0.75 | in the air, holding `jump`: vy −= a down to `cap`; uses 1 per frame; recharges on the ground or on the ladder. **Not yet.** |
-| `run v accel a friction f skid s` | px/frame, px/frame² | v = 2·speed, a = 0.0625, f = 0.0625, s = 0.125 | inertia (msxdsl's `Body.run`); `fire2` runs, and only if there is `run`. **Not yet.** |
+| `rides A, …` (a line) | | | the top of A's hitbox is a platform: falling onto it (the feet within 6 px below it) the platformer stands there, and the frames after it moves by A's `vx` before its own move (A declared first: its move done in the frame). **Built** (2026-12-04, the platformer kit's lifts): tests/zeta/games/rides.zt |
+| `run v accel a friction f skid s` | px/frame, px/frame² | a = 0.0625, f = 0.0625, s = 0.125 | inertia (msxdsl's `Body.run`): a direction accelerates by a up to `speed` (up to v with `fire2` held), against the motion `skid`, with none (or above the top speed) `friction`, never past it; `fire2` runs, and only if there is `run`. **Built** (2026-12-04; v required): tests/zeta/games/platrun.zt |
 | `rides A, …` | | | the top of the hitbox of a slot of A is a `platform`; whoever lands on it (vy ≥ 0, feet within 6 px below the top) takes A's displacement of the frame, at step 6, before gravity. A must be declared earlier (otherwise a warning: the displacement is the previous frame's). ~150 T per slot of A (s). **Not yet.** |
 | `body`, `width w` | px | from the `hitbox` | §L11. **Not yet:** `width w`. |
 | `jump sound S`, `jet sound S` | | | **Not yet:** `jet sound S`. |
-| `edges room \| stop \| none` | | `room` if the world is made of rooms, otherwise `stop` | what it does at an edge. **Not yet.** |
+| `edges room \| stop \| none` | | `room` if the world is made of rooms, otherwise `stop` | what it does at an edge. **Built** (2026-12-04): `stop` on a scroller (x kept in [0, 256 − the box's right], one that passed the left edge at 0; tests/zeta/games/hfollow.zt), `room` on the rooms; `none` **not yet** |
 
 - **Buttons** (D24): `move` for the direction; `jump` if `controls`
   declares it, otherwise `fire`; `fire2` to run if there is `run`,
   otherwise it is free (Caves's shot: `fire Bolt on fire2`).
-  **Not yet:** zt always jumps on `fire`, and `fire2` does not run.
+  **Built** (2026-12-04): `jump` when the controls declare it, `fire2`
+  runs with `run`.
 
 ### Fields added
 
@@ -897,14 +901,14 @@ frame 0 after a hit, the moth of Caves shows `hurt` for its 6 frames of
 | # | Step | Building block | Cost (m, single slot) |
 |---|---|---|---|
 | 1 | input: `move`, `jump`, `fire2`; zero during `knock_t`, `dying` or a room change. **Not yet:** the zeroing | `read` | ~60 T |
-| 2 | horizontal: vx = ±speed and `flip` (or `run`: accelerates up to `speed`/`run`, `skid` against the motion, `friction` without a direction). **Not yet:** `run`. | `walk` / `run` | 105–158 T; `run` 540–840 T |
+| 2 | horizontal: vx = ±speed and `flip` (or `run`: accelerates up to `speed`/`run`, `skid` against the motion, `friction` without a direction). | `walk` / `run` | 105–158 T; `run` 540–840 T |
 | 3 | ladders: up with a ladder at the centre, or down with a ladder under the feet, grabs (box centred on the column, vx = 0); on the ladder up/down climb at `climb`; a step sideways or the end of the ladder lets go | `ladder` | 457 T |
 | 4 | jump: `jump` pressed on the ground, on the ladder or within `coyote` → vy = jump, sound; rising with the button released → vy = max(vy, cut) | `hop` | 266 T |
 | 5 | jetpack: in the air, `jump` held, `fuel > 0` and (already `jet` or vy ≥ 0) → `jet`, vy −= thrust, vy ≥ cap, fuel −= 1; on the ground or on the ladder fuel = n. **Not yet.** | `jet` | ~150 T (s) |
 | 6 | movement: `rides`; gravity (not on the ladder), x with the leading column against `solid`, then y with the leading row: `solid`, and `platform` if falling from above. The row under the feet is tested even when still (`on_ground`); on the ladder the box is 8 px wide. **Not yet:** `rides`. | `move` | 1.2–1.55 kT (singleton), ~2 kT (slot of a pool); 2.5–2.75 kT on a scroller |
 | 7 | tiles: legend actions at the centre, `hazard` at the centre and at the feet, bumps (§L17) | `act` | ~300 T (s) |
 | 8 | edge: world of rooms → `exit_edge` → `go_edge` (L1); `stop` → x limited to [0, 256 − w]. **Not yet:** `stop`. | `edge` | 141–241 T |
-| 9 | state: `dead` > `hurt` > `climb` (`hang` if still) > `jet` > `rise`/`fall` (`air`) > `skid` > `run` (\|vx\| > speed) > `walk` (vx ≠ 0) > `stand`. **Not yet:** `dead`, `hurt`, `jet`, `rise`/`fall`, `skid`, `run`. | `look` | ~100 T |
+| 9 | state: `dead` > `hurt` > `climb` (`hang` if still) > `jet` > `rise`/`fall` (`air`) > `skid` > `run` (\|vx\| > speed) > `walk` (vx ≠ 0) > `stand`. **Not yet:** `dead`, `hurt`, `jet`. | `look` | ~100 T |
 | 10 | `safe` −= 1; if `safe & blink` it does not draw; otherwise `draw` with `flip` | `look` | ~175 T plus the flush (m: 116 T per sprite on MSX1) |
 
 Total ~2.7–3.5 kT per frame for a hero on MSX1 (s, from the measured
@@ -1332,7 +1336,7 @@ first scene is the flow's); **Not yet:** `skip key`, `done fade N`.
 | `hurt [options]` | how it reacts to a hit (below) | `safe`, `knock_t`, `dying` |
 | `harms A, B [every n]` | touching A calls `A.hurt(1, self)`. `every n`: **Not yet.** | |
 | `strikes A, B [damage n] [once] [every n]` | touching A calls `A.hurt(n, self)` (n = 1); with `once` the shot dies at the first hit (D34). `every n`: the slot tests one frame in n, (slot + frame) % n = 0: Robotron's shot that covers a target for two steps, with half the tests. `damage n`: **Not yet** (the damage is 1) | |
-| `stomps A [bounce v]` | the Mario-style jump (msxdsl's `hits_from_above`: overlapping, vy > 0, depth ≤ 4 + vy): `A.hurt(1)`, vy = v (jump/2), and A does not hurt in that frame (D35) | |
+| `stomps A [bounce v] [margin m]` | the Mario-style jump (msxdsl's `hits_from_above`: overlapping, vy > 0, depth ≤ m + vy, m 4): `A.hurt(1)`, vy = v (jump/2), and A does not hurt in that frame (D35). **Built** (2026-12-04) on a single actor: A tests it where it tests `harms` (the stomp first, else the harm), whatever their order; tests/zeta/games/stomp.zt | |
 | `deadly` | the actor enters the `deadly` set: `hits deadly` in the methods; at step 5b every actor with a controller and `hurt` tests the set (D36, revised) | |
 
 ### `hurt`: the options
@@ -1436,7 +1440,9 @@ and without collisions, then `die`), the anims' states `hurt` (while
 which `strikes` and `harms` set before calling `hurt()`. `respawn`: a
 hero's only (the platformer's `entry`, the twinstick's `here`). Not
 built: `knock` and `dying` on the controllers, `respawn start |
-checkpoint`, `stomps`, `deadly`.
+checkpoint`, `deadly`. Built (2026-12-04): `stomps`; a pool's hurt
+options (`dying n` …) on an actor without a controller that moves on a
+world too (the kit's walkers).
 
 ## L22. Effects, short lives, movements (§C7, §C8)
 
@@ -1489,7 +1495,7 @@ per slot (a field, `grunt_delay`), where the table allows it.
 | Form | Semantics, every frame | Cost (s) |
 |---|---|---|
 | `moves straight vx a vy b` | x += vx; y += vy | ~150 T |
-| `moves patrol speed s [turn walls] [turn ledges] [fly] [axis y]` | a platform body without input: vx = ±s, gravity (unless `fly`), `move` on the world; `turn walls`: turn round if blocked; `turn ledges`: turn round if the floor ahead is missing (`at_ledge`); `flip` follows the direction. On a scroller it works in world rows and tests the tiles of the view where the actor is shown. **Built so far:** `moves patrol speed s`, which always turns at walls, ledges and the screen's edge; `turn walls`, `turn ledges`, `fly`, `axis y`: **Not yet.** | ~2 kT per slot (m: `Body.move` of a pool) + ~300 T |
+| `moves patrol speed s [turn walls] [turn ledges] [fly] [axis y]` | a platform body without input: vx = ±s, gravity (unless `fly`), `move` on the world; `turn walls`: turn round if blocked; `turn ledges`: turn round if the floor ahead is missing (`at_ledge`); `flip` follows the direction. On a scroller it works in world rows and tests the tiles of the view where the actor is shown. **Built so far:** `moves patrol speed s`, which without `turn` turns at walls, ledges and the screen's edge; `turn walls` (a solid tile, or the screen's right edge, ahead: it walks off a ledge and falls, the platformer kit's walkers) and `turn ledges` (2026-12-04, tests/zeta/games/patrol.zt); `fly`, `axis y`: **Not yet.** | ~2 kT per slot (m: `Body.move` of a pool) + ~300 T |
 | `moves wave vx a period p vy b period q [sine] [bounce walls [xy]]` | square wave (msxdsl's bat). A counter t starts from 0 at the spawn and grows by 1 before the test: vx = a if t & p = 0, otherwise −a; the same for vy with q. The first half-wave therefore has the sign written and lasts p − 1 frames, as in `rooms.py` (D42, revised). p and q powers of two (one bit), otherwise a comparison (+~50 T). `sine`: a·sin(2πt/2p) from a table. `bounce walls`: the `platformer`'s `move` (`solid`, and `platform` falling from above) without gravity; blocked in x, t ^= p; with `xy` also in y, t ^= q. `sine`, `bounce walls xy` and periods that are not powers of two: **Not yet.** | ~300 T; with `walls` ~2 kT |
 | `moves chase A speed s [every E] [phase E0] [dirs D]` | every E frames (1 = always) one step towards A on each axis: s, but only if the distance on that axis exceeds s (no jitter). The first step after E0 frames from the spawn (default E). With `dirs D` along the `Aim` direction. After each step `on step:`. `phase E0`: **Not yet.** | ~200 T in step frames, ~60 T in the others |
 | `moves wander speed s [dirs 4 \| 8] turn every a..b [toward A [odds n]]` | every a..b frames (at random, each slot on its own) a new direction: at random among the `dirs` (8), or, once in n (2), towards A along the longer axis. With `bounds bounce` it bounces (Robotron's hulk and humans) | ~150 T; ~400 T at a turn |
@@ -1576,7 +1582,9 @@ drawn, no collisions and no behaviour (neither `moves`, nor scripts, nor
 lifts and card, which at GONE stay at `OFF`). It is born with `spawn A(x,
 wy …)` or from `waves … on tile`. ~150 T (s). **Built so far:** `scrolls
 with VIEW`: the live actors' `y` moves with the scenery at each step of
-the view. `wy`, `OFF`, `GONE` and `keep`: **Not yet.**
+the view. `wy`, `OFF`, `GONE` and `keep`: **Not yet.** On axis x (2026-12-04,
+msxdsl's shift_world): the live actors' `x` moves with the scenery, one
+that would pass the screen's edge killed (tests/zeta/games/hfollow.zt).
 
 ## L23. Firing, spawns, demo and the rest (§C9–§C13)
 

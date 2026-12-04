@@ -1118,6 +1118,10 @@ let new_helper name ret params locals body =
             budget = None; decl = None; pline = 0; calls = []; pbank = 0 } in
   helpers := p :: !helpers; p
 
+(* the pixels a step of a horizontal scroller moves: 8, or 8 / steps on
+   a smooth map *)
+let hx_px (s : scroller) = match s.s_smooth with Some (st, _) -> 8 / st | None -> 8
+
 (* a field as a pixel: a ufix's whole part, a u8 as it is *)
 let pixel s slot =
   let v = mk (Ix (s, slot)) (elem_ty s) in
@@ -1811,8 +1815,9 @@ and hx_call sc line s v m pos =
   | "step", [ d ] -> rt "zsx_step" [ "a", convert line I8 (elab sc (Some I8) d) ] U8
   | "left", [] -> rt "zsx_left_get" [] U16
   | "world_x", [] -> rt "zsx_world_x_get" [] U16
+  | "ahead_x", [] -> rt "zsx_ahead_x_get" [] U16
   | "shift", [] -> rt "zsx_shift_get" [] I8
-  | "phase_x", [] -> mk (K 0) U8
+  | "phase_x", [] -> if s.s_smooth = None then mk (K 0) U8 else rt "zsx_phase_get" [] U8
   | "sub", [] -> rt "zsx_sub_get" [] U8
   | "STEPS", [] -> mk (K (match (List.hd !scrollers).s_smooth with Some (st, _) -> st | None -> 1)) U8
   | "col_tile", [ x; y ] -> rt "zsx_col_tile" [ "d", u8 x; "e", u8 y ] U8
@@ -1829,7 +1834,7 @@ and hx_call sc line s v m pos =
   | "TOP", [] -> mk (K s.s_top) U8
   | "LAST", [] -> mk (K (s.s_w - 32)) U16
   | "WIDTH", [] -> mk (K s.s_w) U16
-  | _ -> err line "%s.%s: a Scroller cells on axis x has start, show(left), step(dx), left, world_x, shift, \
+  | _ -> err line "%s.%s: a Scroller cells on axis x has start, show(left), step(dx), left, world_x, ahead_x, shift, \
                    phase_x, col_tile(x, y), tile_at(px, py), flags_at(px, py), span_v(px, y0, y1), \
                    span_h(x0, x1, py), progress(), remaining(), at_end(), front, state, ROWS, TOP, LAST, WIDTH" v m
 
@@ -3293,15 +3298,26 @@ let load_map line (w : Syntax.world) =
             | _ -> err line "%s: row %d: %s is not a tile (0..%d)" w.wfile (r + 1) v (nt - 1)) vs) rows;
     ts, cells, List.length rows, flags, width
   end else
+  (* 'c': [T [flags]] spawn A: an actor born there as its column comes
+     into a horizontal scroller's view (lib's map spawns), on tile T (the
+     map's empty, or its first, without one) *)
+  let empty = if List.mem "empty" ts.ts_names then tile_no "empty" else tbase in
+  let rec no_spawn = function
+    | [ Syntax.TName "spawn"; Syntax.TName a ] ->
+      if actor_named a = None then err line "spawn %s: not an actor" a; []
+    | Syntax.TName "spawn" :: _ -> err line "'c': … spawn A (an actor's name, the line's end)"
+    | t :: r -> t :: no_spawn r
+    | [] -> [] in
   let legend = List.map (fun (c, toks, l) ->
-      match toks with
+      match no_spawn toks with
+      | [] -> (Char.chr c, empty)
       | Syntax.TName t :: rest ->
         let n = tile_no t in
         (match tile_line l flags gflags n rest with
          | Some _ -> err l "a map's tile has flags, not actions (pickup, key, door, exit)"
          | None -> ());
         (Char.chr c, n)
-      | _ -> err l "'c': a tile and its flags") w.legend in
+      | _ -> err l "'c': a tile and its flags [spawn A]") w.legend in
   let rows = String.split_on_char '\n' (read_rel line w.wfile)
              |> List.map (fun l -> if String.length l > 0 && l.[String.length l - 1] = '\r' then String.sub l 0 (String.length l - 1) else l)
              |> List.filter (fun l -> String.trim l <> "") in
@@ -4918,7 +4934,6 @@ let check (decls : Syntax.decl list) : game =
                            | None -> if List.mem_assoc "every" opts then err line "every n goes with auto d"; None);
                        s_follow = (match List.assoc_opt "follow" opts with
                            | Some (Some { Syntax.e = Name a; _ }) ->
-                             if axis_x then err line "follow on axis x: not yet";
                              if List.mem_assoc "auto" opts then err line "auto or follow, not both";
                              let m0, m1 = match List.assoc_opt "margin" opts with
                                | Some (Some e) -> (match eval [] e with
@@ -5236,6 +5251,18 @@ let check (decls : Syntax.decl list) : game =
       let k8 n = mk (K n) U8 in
       List.concat_map (fun (_, a) ->
           match List.assoc_opt "scrolls" (List.assoc a.an (List.map (fun (i, d) -> i.an, d.Syntax.aopts) !actor_decls)) with
+          | Some (Some { Syntax.e = Name vn; _ }) when vn = s.s_name && s.s_x ->
+            (* axis x: x with the scenery, px a step; one that would pass
+               the screen's edge is killed (msxdsl's shift_world) *)
+            let xs = List.assoc "x" a.afields in
+            let px = hx_px s in
+            let c = const_of 0 (Some (elem_ty xs)) (VInt px) in
+            let vi = mk (V zs_carry_i) U8 in
+            let out = if d > 0 then mk (Cmp ("<", pixel xs vi, k8 px)) Bool else mk (Cmp (">=", pixel xs vi, k8 (256 - px))) Bool in
+            [ SFor (zs_carry_i, k8 0, mk (K a.amax) U8, 1, false,
+                    [ SIf (mk (Cmp ("!=", mk (Ix (a.alive, vi)) U8, k8 0)) Bool,
+                           [ SIf (out, SSetIx (a.alive, vi, k8 0) :: hide_fixed a vi,
+                                  [ SSetIx (xs, vi, mk (B ((if d > 0 then "-" else "+"), mk (Ix (xs, vi)) (elem_ty xs), c)) (elem_ty xs)) ]) ], []) ]) ]
           | Some (Some { Syntax.e = Name vn; _ }) when vn = s.s_name ->
             let ys = List.assoc "y" a.afields in
             let px = if s.s_hw then 1 else 8 in
@@ -5252,7 +5279,7 @@ let check (decls : Syntax.decl list) : game =
       | s when s.s_x -> mk (Rt ("zsx_step", [ "a", mk (K d) I8 ])) U8
       | _ -> mk (Rt ("zs_step", [ "a", mk (K d) I8 ])) U8 in
     let k8 n = mk (K n) U8 in
-    let moved_of (s : scroller) = if s.s_hw then mk (Cmp ("!=", v zs_moved, k8 0)) Bool else mk (Cmp ("==", v zs_moved, k8 2)) Bool in
+    let moved_of (s : scroller) = if s.s_x then mk (Cmp ("==", v zs_moved, k8 1)) Bool else if s.s_hw then mk (Cmp ("!=", v zs_moved, k8 0)) Bool else mk (Cmp ("==", v zs_moved, k8 2)) Bool in
     let carry (s : scroller) d = match carried s d with [] -> [] | c -> [ SIf (moved_of s, c, []) ] in
     let autos = List.concat_map (fun s -> match s.s_auto with
         | None -> []
@@ -5270,14 +5297,14 @@ let check (decls : Syntax.decl list) : game =
           let a = match actor_named an, actor_named (String.capitalize_ascii an) with
             | Some a, _ | None, Some a -> a | None, None -> err 0 "follow %s: not an actor" an in
           let an = a.an in
-          let ys = List.assoc "y" a.afields in
+          let ys = List.assoc (if s.s_x then "x" else "y") a.afields in
           let slot = k8 0 in
           let y = pixel ys slot in
-          let px = if s.s_hw then 1 else 8 in
+          let px = if s.s_x then hx_px s else if s.s_hw then 1 else 8 in
           let shift d = (* the view went up (d < 0): the actor down the screen *)
             let c = const_of 0 (Some (elem_ty ys)) (VInt px) in
             SSetIx (ys, slot, mk (B ((if d < 0 then "+" else "-"), mk (Ix (ys, slot)) (elem_ty ys), c)) (elem_ty ys)) in
-          let moved_ok = if s.s_hw then mk (Cmp ("!=", v zs_moved, k8 0)) Bool else mk (Cmp ("==", v zs_moved, k8 2)) Bool in
+          let moved_ok = moved_of s in
           let go d = [ SSet (zs_moved, step_of s d); SIf (moved_ok, shift d :: carried s d, []) ] in
           let live = mk (Cmp ("!=", mk (Ix (a.alive, slot)) U8, k8 0)) Bool in
           let once idle = SIf (mk (Log ("and", live, mk (Cmp ("<", y, k8 m0)) Bool)) Bool, go (-1),

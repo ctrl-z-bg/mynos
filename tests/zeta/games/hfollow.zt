@@ -1,0 +1,68 @@
+# hfollow.zt: a platformer on a horizontal scroller (LIBRARY L4, L6):
+# `follow A margin (m0, m1)` on axis x (the view steps right while A is
+# past m1, msxdsl's platformer camera, and A moves back by the step),
+# `actor … scrolls with VIEW` on x (every live one moved with the
+# scenery, killed when it would pass the screen's left edge: msxdsl's
+# shift_world), the platformer's edges (stop: kept in the screen), and
+# its walls on a smooth map, whose tiles' edges are off the screen's
+# 8-pixel grid (phase_x). RIGHT held: the
+# hero walks to the wall at map column 40 and stops against it, its box's
+# right edge at world pixel 320 (the view at 196, its phase 4: the wall
+# at screen pixel 124), the hero kept at 112 by the camera (2 pixels
+# every 2 frames: as fast as it walks); the marks moved by the view's
+# 196 pixels: the first two died at the left edge, the third at 34.
+# frames: 1100
+# input: 300:RIGHT
+# expect log: marks 3
+# expect log: wall world 320 marks 1
+# expect log: wx 196 hx 112
+# expect log: mark x 34
+# scenario: left
+# LEFT held: the hero stops at the screen's left edge (edges stop, the
+# default on a scroller), not wrapped to the right.
+# frames: 700
+# input: 300:LEFT
+# expect log: left edge 0
+
+game "HFollow" for msx1, msx2
+
+tiles cave_t = txt "scroll_tiles.txt" names "empty rock gem" palette {'.': black, 'G': gray, 'L': light_green}
+sprite hero_s = txt "rooms_hero.txt" size 16 mirror color light_green
+sprite bat_s = txt "rooms_bat.txt" size 16 color magenta
+
+map cave = txt "hscroll_map.txt" tiles cave_t:
+    '.': empty
+    '#': rock solid
+    '*': gem
+
+object view = Scroller smooth(cave, steps 4, top 1, frames 2, follow hero, margin (0, 112))
+
+actor Hero platformer speed 1.0 jump -4.0 hitbox (0, 0, 12, 16) sprite hero_s world view:
+    anims stand 0, walk [1, 0, 2, 0] every 6, air 3
+
+actor Mark max 3 sprite bat_s scrolls with view:
+    update: draw
+
+proc marks() -> u8:
+    let c: u8 = 0
+    for m in Mark: c += 1
+    return c
+
+scene Play:
+    var t: u16
+    var done: bool
+    enter:
+        view.start
+        spawn Hero(x = 16, y = 160)
+        spawn Mark(x = 60, y = 40)
+        spawn Mark(x = 140, y = 40)
+        spawn Mark(x = 230, y = 40)
+    update:
+        t += 1
+        if t == 2: log "marks {}", marks()
+        if t == 400: log "left edge {}", int(hero.x)
+        if not done and hero.blocked_right:
+            log "wall world {} marks {}", view.world_x + u16(int(hero.x)) + 12, marks()
+            done = true
+            log "wx {} hx {}", view.world_x, int(hero.x)
+            for m in Mark: log "mark x {}", m.x
