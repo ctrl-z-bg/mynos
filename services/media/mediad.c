@@ -315,7 +315,7 @@ static void log_video(struct session * s, const char * how)
 {
   if (s->vshown || s->vdropped)
     mynos_log("mediad: video %s %dx%d to %dx%d: %lld pictures shown, %lld dropped; decoded in %lld ms, "
-              "converted in %lld ms (%s)\n", vcodec_name(s->m.vcodec), s->m.vwidth, s->m.vheight, s->vw, s->vh,
+              "converted in %lld ms (%s)\n", s->vdec ? vdec_name(s->vdec) : vcodec_name(s->m.vcodec), s->m.vwidth, s->m.vheight, s->vw, s->vh,
               s->vshown, s->vdropped, s->vdecode_us / 1000, s->vconvert_us / 1000, how);
 }
 
@@ -806,7 +806,7 @@ static void * video_thread(void * arg)
     if (r == MEDIA_MORE) { timed_wait(&vwake, 20000); continue; }
     /* (a stream's new configuration, MSE's: a decoder for it) */
     if (r == MEDIA_OK && p.reconfig) {
-      struct vdec * d = vdec_open(s->m.vcodec, s->m.vconfig, s->m.vconfig_len, vcodec_cpus(), &err);
+      struct vdec * d = vdec_open(s->m.vcodec, s->m.vconfig, s->m.vconfig_len, s->m.vwidth, s->m.vheight, vcodec_cpus(), &err);
       if (!d) { mynos_log("mediad: session %d: video: %s\n", s->id, err ? err : "?"); s->vended = 1; continue; }
       vdec_close(s->vdec);
       s->vdec = d;
@@ -937,7 +937,7 @@ static const char * video_start(struct session * s)
   pthread_attr_t attr;
   const char * err = NULL;
   if (s->vthread_on) return NULL;
-  if (!(s->vdec = vdec_open(s->m.vcodec, s->m.vconfig, s->m.vconfig_len, vcodec_cpus(), &err))) return err;
+  if (!(s->vdec = vdec_open(s->m.vcodec, s->m.vconfig, s->m.vconfig_len, s->m.vwidth, s->m.vheight, vcodec_cpus(), &err))) return err;
   s->vstop = 0;
   s->vsince = -1;
   pthread_attr_init(&attr);

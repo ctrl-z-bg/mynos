@@ -132,3 +132,5 @@ tests/msx/_*/
 tests/nettools/_*/
 tests/zeta/_*/
 tests/smp/heap
+services/vc/vchiqd
+system/vchiqd

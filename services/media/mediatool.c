@@ -145,7 +145,7 @@ static int video(struct media * m, struct source * src, const unsigned char * fi
   /* MEDIATOOL_THREADS=N: the decoder's threads (1 by default) */
   const char * nt = getenv("MEDIATOOL_THREADS");
   int threads = nt && atoi(nt) > 0 ? atoi(nt) : 1;
-  if (!(d = vdec_open(m->vcodec, m->vconfig, m->vconfig_len, threads, &err))) {
+  if (!(d = vdec_open(m->vcodec, m->vconfig, m->vconfig_len, m->vwidth, m->vheight, threads, &err))) {
     printf("video: %s: %s\n", vcodec_name(m->vcodec), err);
     return 1;
   }
@@ -207,7 +207,7 @@ static int video(struct media * m, struct source * src, const unsigned char * fi
          m->error ? ": " : "", m->error ? m->error : "");
   if (tbuf && pictures > 0)
     printf("time: %s %dx%d: decoded in %lld ms (%.1f a second), converted to %dx%d in %lld ms (%.2f ms a picture), sum %016llx\n",
-           vcodec_name(m->vcodec), w, h, dec_us / 1000, pictures * 1e6 / (dec_us ? dec_us : 1), tw, th, conv_us / 1000,
+           vdec_name(d), w, h, dec_us / 1000, pictures * 1e6 / (dec_us ? dec_us : 1), tw, th, conv_us / 1000,
            conv_us / 1000.0 / pictures, sum);
   free(tbuf);
   vdec_close(d);
