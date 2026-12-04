@@ -473,6 +473,44 @@ let sources () =
    if x <> y then (match first_difference x y with
        | Some (i, p, q) -> Printf.printf "line %d: %s (replayed) vs %s (whole)\n" i p q | None -> ());
    check "layout: a replayed box's transformed groups as the whole layout's" (replayed > 0 && x = y));
+  (* pictures arriving: an img whose size is given (its attributes) keeps
+     its ancestors clean; one sized by its picture is laid out again; both
+     as a whole layout with the pictures *)
+  (let doc = Html.parse {|<div><div><p>a <img src="http://x.example/s.png" width=40 height=30> b</p></div></div>
+     <div><div><p>c <img src="http://x.example/u.png"> d</p></div></div>|} in
+   let pics = ref false in
+   let image u = if !pics then Some ((if String.ends_with ~suffix:"s.png" u then 80 else 50), 60) else None in
+   let st = Style.compute ~width:800 ~height:600 [] doc in
+   let c = Layout.new_cache () in
+   ignore (Layout.layout ~image ~cache:c ~width:800 ~height:600 st doc);
+   pics := true;
+   let inc = Layout.layout ~image ~cache:c ~changed:(Hashtbl.create 1) ~width:800 ~height:600 st doc in
+   let whole = Layout.layout ~image ~width:800 ~height:600 st doc in
+   let x = Layout.dump inc and y = Layout.dump whole in
+   if x <> y then (match first_difference x y with
+       | Some (i, p, q) -> Printf.printf "line %d: %s (incremental) vs %s (whole)\n" i p q | None -> ());
+   let dirty = match c.Layout.c_dirty with Some d -> Hashtbl.length d | None -> -1 in
+   check "layout: pictures arriving, a sized img's ancestors clean" (x = y && dirty = 7));
+  (* an SVG <use>: clean while what it refers to is; laid out again when
+     that changes (its path's colour), as a whole layout *)
+  (let doc = Html.parse {|<svg style="display:none"><symbol id=i viewBox="0 0 10 10"><path id=p d="M0 0H10V10z" fill="red"/></symbol></svg>
+     <div><div><p>x <svg width=10 height=10><use href="#i"/></svg></p></div></div><div id=o style="height:5px"></div>|} in
+   let find id = let r = ref doc in Dom.iter (fun n -> if Dom.attr n "id" = Some id then r := n) doc; !r in
+   let set n k v = Dom.set_attrs n (List.map (fun (x : Dom.attr) -> if x.name = k then { x with value = v } else x) (Dom.attrs n)) in
+   let c = Layout.new_cache () in
+   ignore (Layout.layout ~cache:c ~width:800 ~height:600 (Style.compute ~width:800 ~height:600 [] doc) doc);
+   let relayout id =
+     let ch = Hashtbl.create 1 in Hashtbl.replace ch (find id).id ();
+     let st = Style.compute ~width:800 ~height:600 [] doc in
+     let inc = Layout.layout ~cache:c ~changed:ch ~width:800 ~height:600 st doc in
+     let whole = Layout.layout ~width:800 ~height:600 st doc in
+     let dirty = match c.Layout.c_dirty with Some d -> Hashtbl.length d | None -> -1 in
+     (Layout.dump inc = Layout.dump whole, dirty) in
+   set (find "o") "style" "height:7px";
+   let same1, d1 = relayout "o" in
+   set (find "p") "fill" "blue";
+   let same2, d2 = relayout "p" in
+   check "layout: an SVG <use> clean while what it refers to is" (same1 && same2 && d1 <= 4 && d2 > d1));
   (* @import's grammar (CSS Cascade 5) and its place, @namespace's (CSS
      Syntax 3): out of place, or with a prelude the grammar refuses,
      dropped; supports() not met: not imported *)

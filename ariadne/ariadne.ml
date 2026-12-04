@@ -49,6 +49,13 @@ type sheet_cache = {
      texts) forgotten; all kept, bsky.app's grew the heap by 200 MB *)
   used : (string, int) Hashtbl.t;
   mutable gen : int;
+  (* one more at each change of [parsed]; current_sheets' last answer, its
+     sources (the same list while the tree is: Style.sources) and [pgen]
+     then, if every source's sheets were parsed: the same again, at once.
+     A script's getComputedStyle asked for each property, the sheets' keys
+     made and looked up each time: Repubblica's 10 000 a minute *)
+  mutable pgen : int;
+  mutable sheets_memo : (Style.source list * int * Style.sheet list) option;
 }
 let sheets_lock = Mutex.create ()
 
@@ -248,7 +255,7 @@ let start_sheet ?get c k href media =
         trace "sheet %s: added by a script, fetching" u;
         let s = match fetch_css ?get u with Some t -> with_imports ?get ~base:u ~depth:0 ?media t | None -> [] in
         trace "sheet %s: %d rules" u (List.fold_left (fun a (sh : Style.sheet) -> a + List.length sh.rules) 0 s);
-        Mutex.protect sheets_lock (fun () -> Hashtbl.replace c.parsed k s; c.arrived <- true)) ())
+        Mutex.protect sheets_lock (fun () -> Hashtbl.replace c.parsed k s; c.pgen <- c.pgen + 1; c.arrived <- true)) ())
 
 (* a <style>'s sheet parsed in the background, its imports fetched (a
    <style> a script added, its load event: links_tick), once *)
@@ -258,12 +265,23 @@ let start_style ?get c k text media =
   if start then
     ignore (Thread.create (fun () -> Loader.name_thread "style";
         let s = with_imports ?get ~base:c.sheet_base ~depth:0 ?media text in
-        Mutex.protect sheets_lock (fun () -> Hashtbl.replace c.parsed k s; c.arrived <- true)) ())
+        Mutex.protect sheets_lock (fun () -> Hashtbl.replace c.parsed k s; c.pgen <- c.pgen + 1; c.arrived <- true)) ())
 
 (* the sheets of [doc] as it is now; [wait]: links fetched now (the page's
    own, when it loads), else in the background *)
-let current_sheets ?(wait = false) ?(wait_for = fun _ -> false) ?get c doc =
+let rec current_sheets ?(wait = false) ?(wait_for = fun _ -> false) ?get c doc =
   let sources = Style.sources doc in
+  match Mutex.protect sheets_lock (fun () -> match c.sheets_memo with
+      | Some (src, g, sheets) when src == sources && g = c.pgen -> Some sheets
+      | _ -> None) with
+  | Some sheets -> sheets
+  | None ->
+    let pending = ref false in
+    let sheets = current_sheets_ ~wait ~wait_for ?get ~pending c sources in
+    (* (complete: no link's sheet still on its way) *)
+    Mutex.protect sheets_lock (fun () -> c.sheets_memo <- if !pending then None else Some (sources, c.pgen, sheets));
+    sheets
+and current_sheets_ ~wait ~wait_for ?get ~pending c sources =
   let parsed k = Mutex.protect sheets_lock (fun () -> Hashtbl.find_opt c.parsed k) in
   (* the sheets to parse now: their base, text (None: a fetch that failed)
      and media, by key *)
@@ -291,21 +309,22 @@ let current_sheets ?(wait = false) ?(wait_for = fun _ -> false) ?get c doc =
         let old = Hashtbl.fold (fun k _ acc ->
             let text_keyed = k <> "" && (k.[0] = 's' || k.[0] = 't') in
             if text_keyed && Option.value (Hashtbl.find_opt c.used k) ~default:0 < c.gen - 4 then k :: acc else acc) c.parsed [] in
-        List.iter (fun k -> Hashtbl.remove c.parsed k; Hashtbl.remove c.used k) old
+        List.iter (fun k -> Hashtbl.remove c.parsed k; Hashtbl.remove c.used k) old;
+        if old <> [] then c.pgen <- c.pgen + 1
       end);
   List.concat_map (fun src ->
       let k = source_key src in
       match parsed k with
       | Some s -> s
       | None ->
-        let store s = Mutex.protect sheets_lock (fun () -> Hashtbl.replace c.parsed k s) in
+        let store s = Mutex.protect sheets_lock (fun () -> Hashtbl.replace c.parsed k s; c.pgen <- c.pgen + 1) in
         match List.assoc_opt k ready, List.assoc_opt k todo with
         | Some (Some sh), Some (base, Some t, media) ->
           let s = with_imports ?get ~parsed:sh ~base ~depth:0 ?media t in store s; s
         | Some None, _ -> store []; []
         | _ ->
           match src with
-          | Style.Linked (href, media) -> start_sheet ?get c k href media; []
+          | Style.Linked (href, media) -> pending := true; start_sheet ?get c k href media; []
           (* (forgotten meanwhile, another call's: parsed now) *)
           | Style.Inline_sheet (t, media) ->
             let s = with_imports ?get ~base:c.sheet_base ~depth:0 ?media t in store s; s
@@ -461,7 +480,7 @@ let load ?post ?html ?base_url ?framed ?parent ?(sandbox = []) ?early ?committed
     | Some a -> Hashtbl.remove ahead u; Loader.await a
     | None -> Loader.counted progress (fun () -> Loader.load ~dest:Loader.Style ~referrer:page_url u) in
   let css = { sheet_base = base; parsed = Hashtbl.create 16; fetching = Hashtbl.create 4; arrived = false;
-              used = Hashtbl.create 16; gen = 0 } in
+              used = Hashtbl.create 16; gen = 0; pgen = 0; sheets_memo = None } in
   (* the sheets: the document's so far (all of it, unless its parse waits
      for its scripts: then the head's, when it is shown) *)
   let sheets = if parser = None then current_sheets ~wait:true ~get css doc else [] in

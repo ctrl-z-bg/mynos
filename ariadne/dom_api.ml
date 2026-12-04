@@ -1328,9 +1328,18 @@ let call_ t op (args : string list) : string list =
   | "moTake", [ ob ] -> records (Nodes.mo_take (int_of_string ob))
   | "moNotify", obs ->
     (* each observer's records, after its id and their count *)
-    List.concat_map (fun ob ->
+    let t0 = t.clock () and tn = ref 0. and nr = ref 0 in
+    let out = List.concat_map (fun ob ->
+        let a = t.clock () in
         let r = Nodes.mo_notify (int_of_string ob) in
-        if r = [] then [] else ob :: string_of_int (List.length r) :: records r) obs
+        tn := !tn +. (t.clock () -. a);
+        nr := !nr + List.length r;
+        if r = [] then [] else ob :: string_of_int (List.length r) :: records r) obs in
+    let dt = t.clock () -. t0 in
+    if !sheet_debug && dt > 0.01 then
+      !slow_call_log (Printf.sprintf "moNotify: %.0f ms, %d observers, %d records, %d nodes watched; notify %.0f ms, records %.0f ms"
+                        (dt *. 1000.) (List.length obs) !nr (Hashtbl.length Nodes.watched) (!tn *. 1000.) ((dt -. !tn) *. 1000.));
+    out
   | "value", [ n ] -> [ Forms.value (node t n) ]
   | "setValue", [ n; v ] -> Forms.set_value (node t n) v; []
   | "checked", [ n ] -> [ if Forms.checked (node t n) then "1" else "0" ]

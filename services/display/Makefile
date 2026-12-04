@@ -3,12 +3,16 @@
 
 include ../../mynos.mk
 CC = $(MYNOS_CC)
-CFLAGS = -Wall -O2 -I../../mynos-lib/include
+# its pixel loops (fill, a row zoomed twice) vectorized whatever their
+# length (-O2's model takes only lengths a multiple of the vector's):
+# SSE2 on x86-64, NEON on AArch64; a row zoomed 2x 91 -> 45 us (Ryzen 7
+# 5800X), fills bound by memory (mynos-gyzz.19)
+CFLAGS = -Wall -O2 -fvect-cost-model=dynamic -I../../mynos-lib/include
 LDFLAGS = -L../../mynos-lib/lib/ -lmynos $(MYNOS_LDFLAGS)
 
 all: displayd
 
-displayd: displayd.c ../../mynos-lib/lib/libmynos.a
+displayd: displayd.c Makefile ../../mynos-lib/lib/libmynos.a
 	$(CC) $(CFLAGS) -c displayd.c -o displayd.o
 	$(CC) displayd.o -o $@ -lpthread $(LDFLAGS)
 

@@ -96,6 +96,10 @@ static inline void arch_flush_page(unsigned long laddr) {
 static inline void arch_flush_page_local(unsigned long laddr) {
   arch_flush_page(laddr);
 }
+
+/* code the kernel wrote into a page (a program loaded, a copy-on-write
+   copy), seen by the instruction fetches: x86's caches are coherent */
+static inline void arch_sync_icache(void * kva, unsigned long len) { (void)kva; (void)len; }
 /* a page of another address space: one processor, which holds none of it
    (a switch of CR3 flushed it) */
 static inline void arch_flush_page_in(unsigned long space, unsigned long laddr) {
