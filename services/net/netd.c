@@ -77,7 +77,7 @@
 #define NE2K_IOBASE 0x300
 #define NE2K_IRQ    9         /* QEMU's ne2k_isa: tools/run-qemu.sh */
 #define WAKE_MS     100       /* the loop runs at least this often */
-#define MAXSOCK     64
+#define MAXSOCK     256
 #define MAXBACKLOG  8
 #define MAXRECV     16384
 /* a Connect or Connect_tls (the handshake included) that waits longer
@@ -896,6 +896,10 @@ static void do_connect(int ch, const char * host, long long port) {
 #define CA_USER   "/disk/ca.pem"
 
 static struct altcp_tls_config * tls_conf;
+/* the same, its handshake offering HTTP/2 first (ALPN, RFC 7301:
+   Connect_h2): a configuration of its own, the others' unchanged */
+static struct altcp_tls_config * tls_conf_h2;
+static const char * alpn_h2[] = { "h2", "http/1.1", NULL };
 
 /* a file at the end of buf (NUL-terminated) */
 static char * append_file(const char * path, char * buf, size_t * len) {
@@ -935,6 +939,8 @@ static struct altcp_tls_config * tls_config(void) {
   pem = append_file(CA_USER, pem, &len);
   if (pem == NULL || len == 0) { free(pem); return NULL; }
   tls_conf = altcp_tls_create_config_client((const u8_t *)pem, len + 1);
+  tls_conf_h2 = altcp_tls_create_config_client((const u8_t *)pem, len + 1);
+  if (tls_conf_h2 && altcp_tls_configure_alpn_protocols(tls_conf_h2, alpn_h2) != 0) tls_conf_h2 = NULL;
   mynos_log("netd: TLS: %u KB of trusted certificates%s\n",
             (unsigned)(len / 1024), tls_conf ? "" : ", not usable");
   free(pem);
@@ -945,7 +951,7 @@ static struct altcp_tls_config * tls_config(void) {
 static void tls_start(struct sock * s, const ip_addr_t * addr) {
   int ch = s->rx_ch;
   err_t e;
-  s->pcb = altcp_tls_new(tls_conf, IPADDR_TYPE_V4);
+  s->pcb = altcp_tls_new(s->tls == 2 && tls_conf_h2 ? tls_conf_h2 : tls_conf, IPADDR_TYPE_V4);
   if (s->pcb == NULL) { s->state = S_FREE; reply_error(ch, "out of memory"); return; }
   /* the name for the server (SNI) and for checking its certificate */
   if (mbedtls_ssl_set_hostname(altcp_tls_context(s->pcb), s->host) != 0) {
@@ -973,7 +979,7 @@ static void on_tls_resolved(const char * name, const ip_addr_t * addr, void * ar
   else { s->state = S_FREE; reply_error(s->rx_ch, "host not found"); }
 }
 
-static void do_connect_tls(int ch, const char * host, long long port) {
+static void do_connect_tls(int ch, const char * host, long long port, int h2) {
   ip_addr_t addr;
   struct sock * s;
   int id;
@@ -990,7 +996,7 @@ static void do_connect_tls(int ch, const char * host, long long port) {
   s->rx_kind = W_CONNECT;
   s->rx_ch = ch;
   s->rx_deadline = sys_now() + CONNECT_TIMEOUT;
-  s->tls = 1;
+  s->tls = h2 ? 2 : 1;
   s->peer_port = (u16_t)port;
   strcpy(s->host, host);
   load_hosts();
@@ -1139,6 +1145,16 @@ static void release_pcb(struct sock * s) {
 /* Shutdown: the end of what this side sends (TCP's FIN, after the data
    already sent); recv goes on until the peer's end. Not on TLS (it would
    end without TLS's close_notify) */
+/* a TLS socket's application protocol, as its server chose it (ALPN):
+   "" none, or not a TLS socket */
+static void do_alpn(int ch, long long id) {
+  struct sock * s = get_sock(id, current_caller);
+  const char * p = NULL;
+  if (s == NULL) { reply_error(ch, sock_error); return; }
+  if (s->tls && s->pcb != NULL) p = mbedtls_ssl_get_alpn_protocol(altcp_tls_context(s->pcb));
+  reply_string(ch, p ? p : "", p ? (unsigned int)strlen(p) : 0);
+}
+
 static void do_shutdown(int ch, long long id) {
   struct sock * s = get_sock(id, current_caller);
   err_t e;
@@ -1486,7 +1502,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len) {
   case 9: x = wire_get_int(&r); y = wire_get_int(&r); END();
     do_set_timeout(ch, x, y); break;
   case 10: wire_get_cstring(&r, a, sizeof a); x = wire_get_int(&r); END();
-    do_connect_tls(ch, a, x); break;
+    do_connect_tls(ch, a, x, 0); break;
   case 11: x = wire_get_int(&r); END(); do_udp_bind(ch, x); break;
   case 12: x = wire_get_int(&r); wire_get_cstring(&r, a, sizeof a);
     y = wire_get_int(&r); data = wire_get_string(&r, &n); END();
@@ -1496,6 +1512,9 @@ static void handle(int ch, int caller, const char * msg, unsigned int len) {
   case 14: do_poll(ch, &r); break;
   case 15: END(); do_interface(ch); break;
   case 16: x = wire_get_int(&r); END(); do_shutdown(ch, x); break;
+  case 17: wire_get_cstring(&r, a, sizeof a); x = wire_get_int(&r); END();
+    do_connect_tls(ch, a, x, 1); break;
+  case 18: x = wire_get_int(&r); END(); do_alpn(ch, x); break;
   default: reply_error(ch, "unknown request"); break;
   }
 #undef END

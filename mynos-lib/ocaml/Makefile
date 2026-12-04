@@ -66,10 +66,19 @@ json.cmi: json.mli
 json.cmo: json.ml json.cmi
 	$(OCAMLC) -c json.ml
 
+hpack.cmi: hpack.mli
+	$(OCAMLC) -c hpack.mli
+
+hpack.cmo: hpack.ml hpack.cmi
+	$(OCAMLC) -c hpack.ml
+
+http2.cmo: http2.ml hpack.cmi net.cmi
+	$(OCAMLC) -c http2.ml
+
 http.cmi: http.mli net.cmi
 	$(OCAMLC) -c http.mli
 
-http.cmo: http.ml http.cmi
+http.cmo: http.ml http.cmi http2.cmo
 	$(OCAMLC) -c http.ml
 
 llm.cmi: llm.mli ipc.cmi
@@ -204,7 +213,7 @@ tracer.cmi: tracer.mli
 tracer.cmo: tracer.ml tracer.cmi
 	$(OCAMLC) -c tracer.ml
 
-MODULES = mynos.cmo machine.cmo thread_info.cmo gzip.cmo wire.cmo ipc.cmo block.cmo fs.cmo console.cmo registry.cmo net.cmo wifi.cmo json.cmo http.cmo llm.cmo tools.cmo tracer.cmo agent.cmo voice.cmo gfx.cmo picture.cmo display.cmo clipboard.cmo gui.cmo textarea.cmo power.cmo sound.cmo media.cmo images.cmo comp.cmo fontd.cmo js.cmo pager.cmo
+MODULES = mynos.cmo machine.cmo thread_info.cmo gzip.cmo wire.cmo ipc.cmo block.cmo fs.cmo console.cmo registry.cmo net.cmo wifi.cmo json.cmo hpack.cmo http2.cmo http.cmo llm.cmo tools.cmo tracer.cmo agent.cmo voice.cmo gfx.cmo picture.cmo display.cmo clipboard.cmo gui.cmo textarea.cmo power.cmo sound.cmo media.cmo images.cmo comp.cmo fontd.cmo js.cmo pager.cmo
 
 # every module but Mynos uses Mynos: a change in mynos.mli recompiles them
 $(filter-out mynos.cmo,$(MODULES)) $(filter-out mynos.cmi,$(MODULES:.cmo=.cmi)): mynos.cmi
