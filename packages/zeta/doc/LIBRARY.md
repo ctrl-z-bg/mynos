@@ -960,6 +960,16 @@ takes a life with `rules: lives`, respawn `here`; `on hurt: …` after it.
 The states: `stand`, `walk` while moving (`anims`). **Not yet:** `accel`,
 `on view`, `fire … on fire2`, the states `left`, `right`, `up`, `down`.
 
+**Built** (2026-12-04, msxdsl's shooter kit): **several `fire` lines**,
+the guns, each with its `while C` (the power-up's second set: `fire Shot
+… from (0, -10) while power == 0`, two more `while power == 1`), one
+reload for all (the same `every` and button), the sound once a volley;
+**`hurt dying n`**: the ship gone n frames after the hit (no input, not
+drawn, not hurt; the field `dying_t`), then the respawn: `safe n`, then
+**`on respawn: …`** (msxdsl's new ship at its start: `on respawn: ship.x
+= ufix(120); ship.y = ufix(160)`). tests/zeta/games/guns.zt,
+shooter.zt.
+
 | Parameter | Unit | Default | Meaning |
 |---|---|---|---|
 | `speed v` | px/frame | 1.5 | 8 directions, without inertia |
@@ -1375,6 +1385,12 @@ src)` calls the library's. `super.hurt` and a redefined `respawn:`:
 | `on A hits B: …` (scene) | for each overlapping pair, `a` and `b` are the slots. **Not yet.** | same |
 
 An actor killed at step 5b still shows this frame's sprite (D6).
+
+**Built** (2026-12-04): `hp CONST` (a constant's name: `hp BOSS_HP`);
+`on hurt:` on an actor with `hp`, at every hit taken (hp already down,
+before the `die` at 0: a boss's flash and its point a hit); `safe`
+counts down on a single actor without a controller too (a boss stayed
+safe for ever after its first hit: only a pool's counted).
 
 **Built** (2026-11-30, without a world, all machines): `hp N` (a field
 reset at the spawn), `score N` (added to the game's `score` variable),

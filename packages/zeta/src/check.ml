@@ -831,6 +831,9 @@ let zs_auto_off = hidden "zs_auto_off" U8   (* view.stop: auto paused *)
 let zs_moved = hidden "zs_moved" U8         (* the last automatic step's result *)
 let zs_autot = hidden "zs_autot" U8
 let zs_carry_i = hidden "zs_carry_i" U8
+(* a draw's frame computed once, when its pattern and its colour (or its
+   layers) both read it *)
+let zt_draw_f = hidden "zt_draw_f" U8
 let scrollers : scroller list ref = ref []
 let is_scroller n = List.exists (fun s -> s.s_name = n) !scrollers
 
@@ -2781,6 +2784,16 @@ and stmt sc (st : Syntax.stmt) : st list =
         Some (mk (Ifx (cond sc fl, mk (B ("+", f, mk (K sh.frames) U8)) U8, f)) U8)
       | Some _ when not sh.mirrored -> err line "draw … flip: %s is not mirror" name
       | _ -> frame in
+    (* the frame read more than once (a colour table, layers): once, into
+       zt_draw_f *)
+    let uniform = List.for_all (( = ) sh.colour) sh.colours in
+    let simple e = match e.k with K _ | V _ -> true | _ -> false in
+    let pre, shown, frame = match shown with
+      | Some f when not (simple f) && (sh.layers > 1 || (not uniform && not (List.mem_assoc "color" opts))) ->
+        let v = mk (V zt_draw_f) U8 in
+        (* without a flip the colour's frame is the one shown *)
+        [ SSet (zt_draw_f, f) ], Some v, (if shown == frame then Some v else frame)
+      | _ -> [], shown, frame in
     (* a sprite a layer: plane (shown * layers + k), its colour that of
        the frame's plane (a table when the frames differ) *)
     let plane f k =
@@ -2789,7 +2802,6 @@ and stmt sc (st : Syntax.stmt) : st list =
     let pattern k = match shown with
       | None -> mk (K (sh.base + 4 * k)) U8
       | Some f -> mk (B ("+", mk (B ("*", plane f k, mk (K 4) U8)) U8, mk (K sh.base) U8)) U8 in
-    let uniform = List.for_all (( = ) sh.colour) sh.colours in
     let colour k = match List.assoc_opt "color" opts with
       | Some (Some c) -> u8 c
       | _ when uniform -> mk (K sh.colour) U8
@@ -2844,7 +2856,7 @@ and stmt sc (st : Syntax.stmt) : st list =
            SCmd (DrawFixed (base + k * a.amax, (if a.single then None else Some slot), px, py, pattern k, colour k)))
      | None ->
        uses_dl := true;
-       List.init sh.layers (fun k -> SCmd (Draw (px, py, pattern k, colour k))))
+       pre @ List.init sh.layers (fun k -> SCmd (Draw (px, py, pattern k, colour k))))
   | Cmd ("place", [ { e = Name an; _ }; n; region; away ], fields) ->
     (* place A count n random in R [away (x, y, r)] [(f e, …)] (LIBRARY
        L23): n spawns, each at a random place of R (the sprite's 16 x 16
@@ -5304,6 +5316,7 @@ let check (decls : Syntax.decl list) : game =
   let globals_l = globals_l @ (if !scenes <> [] || !uses_freeze then [ zt_scene; zt_next; zt_timer; zt_frozen ] else [])
                   @ (if !uses_over_t then [ zt_over_t ] else []) in
   let globals_l = globals_l @ (if !scrollers <> [] then [ zs_auto_off; zs_moved; zs_autot; zs_carry_i ] else []) in
+  let globals_l = globals_l @ [ zt_draw_f ] in
   let globals_l = globals_l @ List.concat_map (fun (_, im) -> [ im.im_page; im.im_y ]) !images in
   let globals_l = globals_l @ (if !canvas <> None then [ zc_front; zc_back; zc_posted ] else []) in
   let globals_l = globals_l @ List.concat_map (fun x -> List.map fst x.sc_vars) !scenes in

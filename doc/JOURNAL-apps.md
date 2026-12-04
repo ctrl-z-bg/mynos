@@ -3595,3 +3595,22 @@ order of before. ONLY=NAME works in `_t_NAME`. 4 min 27 s, the same ok
 lines and the same costs as the sequential run, twice in a row.
 **Lesson.** The time of a parallel run is its longest unit: split
 until no unit dominates, then start the long ones first.
+
+## 2026-12-04 — Zeta: a boss that could not be hurt (mynos-3rsx.51.6)
+
+**Symptom.** In shooter.zt (msxdsl's shooter kit) the boss took the
+shots and never lost a point: 5000 frames under fire, its bar full.
+**Diagnosis.** Its `hurt` returned at once: `safe` was not 0. A log of
+it showed safe stuck; with it counting, `on hurt:` (the flash, a point a
+hit) still never ran.
+**Cause.** Two gaps of the library's combat for a single actor with
+`hp` and no controller: `safe` (set to 8 by a hit when hp > 1) counted
+down only in a pool's slots (the controllers count it in their
+control()), so the first hit left it safe for ever; and the `hurt`
+generated for an actor with `hp` did not run its `on hurt:` lines (only
+the controllers' did).
+**Fix.** `safe` counts down in every actor without a controller;
+`on hurt:` runs at each hit taken, hp already down, before the die.
+**Lesson.** A form built for pools (Robotron's, Castle's) was used by a
+single actor for the first time: the vocabulary's combinations need a
+test each (a boss is a single actor with hp).

@@ -290,8 +290,8 @@ let fire_clause (t, l) =
   match t with
   | TName shot :: rest ->
     let ws = words l [] rest in
-    List.iter (fun (k, _) -> if not (List.mem k [ "every"; "dirs"; "dir"; "on"; "speed"; "from"; "sound"; "priority" ]) then
-                  err l "fire A every N [on B] [dirs 8 | dir up] [speed v] [from (dx, dy)] [sound S]: not %s" k) ws;
+    List.iter (fun (k, _) -> if not (List.mem k [ "every"; "dirs"; "dir"; "on"; "speed"; "from"; "sound"; "priority"; "while" ]) then
+                  err l "fire A every N [on B] [dirs 8 | dir up] [speed v] [from (dx, dy)] [sound S] [while C]: not %s" k) ws;
     let every = match opt_of ws "every" with Some e -> rt (int_of l e) | None -> err l "fire %s every N" shot in
     let dirs = match opt_of ws "dirs" with Some e -> int_of l e | None -> 8 in
     if dirs <> 8 then err l "fire … dirs %d: 8 only, for now" dirs;
@@ -417,6 +417,7 @@ let expand_actor ctx (dline : int) (a : actor) =
   List.iter (fun (t, l) -> match t with
       | TName ("step" | "hurt" | "die") :: TOp ":" :: _ :: _ -> ()
       | TName ("crash" | "respawn") :: TOp ":" :: _ :: _ when racer -> ()
+      | TName "respawn" :: TOp ":" :: _ :: _ when ship -> ()
       | _ -> err l "on step: STATEMENT, on hurt: STATEMENT, on die: STATEMENT%s (statements split by ;)" (if racer then ", on crash: STATEMENT, on respawn: STATEMENT" else "")) on_ls;
   List.iter (fun k -> match line k with
       | Some (_, _, l) when not racer -> err l "%s …: a racer's (actor %s racer …)" k a.aname
@@ -486,7 +487,12 @@ let expand_actor ctx (dline : int) (a : actor) =
       | _ -> false in
     let int_line k = match line k with
       | Some (_, t, l) -> (match t with [ TInt n ] -> Some n | _ -> err l "%s N" k) | None -> None in
-    let life_n = Option.map rt (int_line "life") and hp_n = int_line "hp" in
+    let life_n = Option.map rt (int_line "life") in
+    (* hp N or hp CONST (a constant: more than 1, for the safe frames) *)
+    let hp_n, hp_src = match line "hp" with
+      | Some (_, [ TInt n ], _) -> Some n, string_of_int n
+      | Some (_, [ TName c ], _) -> Some 2, c
+      | Some (_, _, l) -> err l "hp N" | None -> None, "" in
     (* score E: a number or an expression of the slot's fields *)
     let score_e = match line "score" with
       | Some (_, [], l) -> err l "score N"
@@ -505,7 +511,8 @@ let expand_actor ctx (dline : int) (a : actor) =
       | Some v, Some n -> Some (int_of_float (Float.round (rv (num_f dline v))), n) | None, None -> None | _ -> err dline "hurt … knock v for n" in
     let dying_n = hint "dying" in
     (* a racer's crash dying n: the wreck's frames (§L16) *)
-    let crash_dying = racer && (match line "crash" with Some (_, t, l) -> opt_of (words l [] t) "dying" <> None | None -> false) in
+    let crash_dying = (racer && (match line "crash" with Some (_, t, l) -> opt_of (words l [] t) "dying" <> None | None -> false))
+                      || (ship && (match line "hurt" with Some (_, t, l) -> opt_of (words l [ "entry" ] t) "dying" <> None | None -> false)) in
     (* without a world (and without a controller) the fields the
        vocabulary uses, not the platformer's body *)
     let base = if twin then twin_fields else if ship then ship_fields else if racer then racer_fields else if w = "" && not platformer && not body then nw_fields else body_fields in
@@ -514,7 +521,7 @@ let expand_actor ctx (dline : int) (a : actor) =
          @ (if wave_np then [ "mtx", "u8"; "mty", "u8" ] else [])
          @ (if wander then [ "wt", "u8" ] else [])
          @ (match life_n with Some n -> [ "life_t", Printf.sprintf "u8 = %d" n ] | None -> [])
-         @ (match hp_n with Some n -> [ "hp", Printf.sprintf "u8 = %d" n ] | None -> [])
+         @ (match hp_n with Some _ -> [ "hp", Printf.sprintf "u8 = %s" hp_src ] | None -> [])
          @ (if knock <> None then [ "knock_t", "u8" ] else [])
          @ (if dying_n <> None || crash_dying then [ "dying_t", "u8" ] else [])
          @ (if cells <> None then [ "__cx", "u8 = 255"; "__cy", "u8 = 255"; "__cf", "u8 = 255" ] else [])
@@ -548,8 +555,9 @@ let expand_actor ctx (dline : int) (a : actor) =
         let hw = match line "hurt" with
           | Some (_, t, l) -> words l [ "entry" ] t | None -> [] in
         (* (blink: the header's blink is the one read, LIBRARY L21) *)
-        List.iter (fun (k, _) -> if not (List.mem k [ "sound"; "priority"; "safe"; "blink"; "respawn"; "entry" ]) then
+        List.iter (fun (k, _) -> if not (List.mem k [ "sound"; "priority"; "safe"; "blink"; "respawn"; "entry"; "dying" ]) then
                       err dline "hurt … %s: not yet" k) hw;
+        if List.mem_assoc "dying" hw && not ship then err dline "hurt … dying n: the ship's (the other controllers' not yet)";
         (* respawn: what the controller does (the platformer and topdown
            back to the room's entry, the twinstick and the ship where
            they are) *)
@@ -560,12 +568,19 @@ let expand_actor ctx (dline : int) (a : actor) =
          | Some _ -> err dline "hurt … respawn: this controller's is respawn %s (the others not yet)" can);
         let safe = rt (match opt_of hw "safe", opt_of a.aopts "safe" with
           | Some e, _ | None, Some e -> int_of dline e | None, None -> ctx.safe_d) in
-        pr "    hurt:\n        if safe > 0: return\n%s" (sound_of "hurt" "        ");
+        (* dying n (the ship): gone n frames (no input, not drawn, not
+           hurt), then the respawn: safe, on respawn: *)
+        let dying = match opt_of hw "dying" with Some e -> Some (rt (int_of dline e)) | None -> None in
+        pr "    hurt:\n        if safe > 0%s: return\n%s" (if dying <> None then " or dying_t > 0" else "") (sound_of "hurt" "        ");
         (match ctx.lives with
          | Some _ -> pr "        lose life\n"
          | None -> ());
         reset ();
-        pr "        safe = %d\n%s" safe (on_text "hurt" "        ")
+        (match dying with
+         | Some n ->
+           pr "        dying_t = %d\n%s" n (on_text "hurt" "        ");
+           pr "    proc respawn_():\n        safe = %d\n%s" safe (on_text "respawn" "        ")
+         | None -> pr "        safe = %d\n%s" safe (on_text "hurt" "        "))
       end in
     let extra_tables = ref "" in
     let ctrl_blink = match line "hurt" with
@@ -924,25 +939,40 @@ let expand_actor ctx (dline : int) (a : actor) =
       if ax then pr "        if mx > 0: dx = P_SPEED\n        elif mx < 0: dx = -P_SPEED\n";
       if ay then pr "        if my > 0: dy = P_SPEED\n        elif my < 0: dy = -P_SPEED\n";
       pr "%s%s" (if ax then clamp_text "x" "dx" x0 x1 bx bw else "") (if ay then clamp_text "y" "dy" y0 y1 by bh else "");
-      let fires = match line "fire" with
-        | Some (_, t, l) ->
+      (* fire lines (one or more: the guns, each with its while C, the
+         power-up's second gun): one reload, the same every and button *)
+      let fire_ls = List.filter_map (fun (k, t, l) -> if k = "fire" then Some (t, l) else None) a.alines in
+      let guns = List.map (fun (t, l) ->
           let shot, every, _, speed, (fx, fy), snd, (dir, button) = fire_clause (t, l) in
           (match List.find_opt (fun (k, _) -> k = "dirs") (words l [] (List.tl t)) with
            | Some _ -> err l "a ship's fire: dir up, down, left or right (not dirs)"
            | None -> ());
+          let rec after_while = function
+            | TName "while" :: c -> if c = [] then err l "fire … while C" else Some (toks_src c)
+            | _ :: r -> after_while r
+            | [] -> None in
+          let cond = after_while t in
           let vx, vy = match dir with
             | Some "down" -> 0., speed | Some "left" -> -. speed, 0. | Some "right" -> speed, 0. | _ -> 0., -. speed in
+          shot, every, (fx, fy), snd, button, (vx, vy), cond, l) fire_ls in
+      let fires = match guns with
+        | [] -> false
+        | (_, every, _, snd, button, _, _, _) :: _ ->
+          List.iter (fun (_, e, _, _, b, _, _, l) ->
+              if e <> every || b <> button then err l "a ship's fire lines: the same every and button (one reload)") guns;
           let off v n = if n >= 0 then Printf.sprintf "int(%s) + %d" v n else Printf.sprintf "int(%s) - %d" v (- n) in
-          pr {|    proc shoot_():
-        if reload > 0: reload -= 1
-        if reload == 0 and held %s:
-            if spawn %s(x = ufix(%s), y = ufix(%s), vx = %.6f, vy = %.6f) >= 0:
-                reload = %d
-%s|} button shot (off "x" fx) (off "y" fy) vx vy every
+          pr "    proc shoot_():\n        if reload > 0: reload -= 1\n        if reload == 0 and held %s:\n            let __f: bool = false\n" button;
+          List.iter (fun (shot, _, (fx, fy), _, _, (vx, vy), cond, _) ->
+              let ind = match cond with Some c -> pr "            if %s:\n" c; "                " | None -> "            " in
+              pr "%sif spawn %s(x = ufix(%s), y = ufix(%s), vx = %.6f, vy = %.6f) >= 0: __f = true\n"
+                ind shot (off "x" fx) (off "y" fy) vx vy) guns;
+          pr "            if __f:\n                reload = %d\n%s" every
             (match snd with Some s -> Printf.sprintf "                sound %s\n" s | None -> "");
-          true
-        | None -> false in
-      pr "    proc control():\n        if safe > 0: safe -= 1\n        walk_(move.x, move.y)\n%s        look_()\n"
+          true in
+      let ship_dying = match line "hurt" with
+        | Some (_, t, l) -> opt_of (words l [ "entry" ] t) "dying" <> None | None -> false in
+      pr "    proc control():\n%s        if safe > 0: safe -= 1\n        walk_(move.x, move.y)\n%s        look_()\n"
+        (if ship_dying then "        if dying_t > 0:\n            dying_t -= 1\n            if dying_t == 0: respawn_()\n            return\n" else "")
         (if fires then "        shoot_()\n" else "");
       if not (has_method "update") then pr "    update:\n        control()\n";
       hurt_text (fun () -> pr "        dx = 0\n        dy = 0\n")
@@ -1162,8 +1192,10 @@ let expand_actor ctx (dline : int) (a : actor) =
          collisions, then die; knock: pushed instead of the moves *)
       let indent t = String.concat "\n" (List.map (fun l -> if l = "" then l else "    " ^ l) (String.split_on_char '\n' t)) in
       (* safe counts down wherever the library's hurt can set it: a hurt
-         line, or hp > 1 (8 frames by default) *)
-      let sets_safe = pool && not (has_method "hurt")
+         line, or hp > 1 (8 frames by default); a pool's slot or a single
+         actor without a controller (a boss: it stayed safe after its
+         first hit), the controllers count it in their control() *)
+      let sets_safe = not ctrl && not (has_method "hurt")
                       && (line "hurt" <> None || (match hp_n with Some n -> n > 1 | None -> false)) in
       let after = (if sets_safe then "        if safe > 0: safe -= 1\n" else "")
                   ^ (if dying_n <> None then "        if dying_t > 0:\n            dying_t -= 1\n            if dying_t == 0: die()\n            return\n" else "") in
@@ -1225,7 +1257,9 @@ let expand_actor ctx (dline : int) (a : actor) =
            | Some { e = Field ({ e = Name b; _ }, m); _ } -> pr "        sound %s.%s\n" b m
            | Some _ -> err dline "hurt … sound S" | None -> ());
           if hp_n <> None then begin
-            pr "        hp -= 1\n        if hp != 0:\n";
+            (* on hurt: at every hit taken, hp already down (a boss's flash
+               and its point a hit), before the die at 0 *)
+            pr "        hp -= 1\n%s        if hp != 0:\n" (on_text "hurt" "        ");
             if safe > 0 then pr "            safe = %d\n" safe;
             (match knock with
              | Some (v, n) ->

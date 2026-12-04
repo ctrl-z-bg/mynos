@@ -3763,3 +3763,12 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-04** — Zeta: `on die:` on the actors (LIBRARY L21: after the
   points, where the actor is), a hud entry's value any expression and
   `while C` (L18: a boss's bar, blank once C is false; hudwhile.zt).
+- **2026-12-04** — Zeta: shooter.zt, msxdsl's shooter kit (shooter_y) in
+  the vocabulary on the MSX1, MSX2, ZX 48K and 128K (a package example):
+  waves on the map's scroller with squads, the ship's fire lines with
+  `while` and `hurt dying` / `on respawn:` (L14), scripts for the
+  enemies, an Aim, `on die:` for the power-up, the boss's bar `while`.
+  Fixed: a single actor with `hp` stayed safe after its first hit and
+  never ran `on hurt:` (JOURNAL-apps); `hp CONST`; a draw's frame
+  computed once. MSX1 40.2 kT a frame on average, 56.5 at worst
+  (msxdsl's 30.6 and 43.8: the codegen, mynos-3rsx.51.4).
