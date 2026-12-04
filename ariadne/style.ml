@@ -3842,6 +3842,32 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
       Hashtbl.iter (Hashtbl.replace table) t; Hashtbl.iter (Hashtbl.replace pseudos) p;
       kept_n := !kept_n + k; computed_n := !computed_n + c; touched := List.rev_append tl !touched) parts;
   ph "parts";
+  (* animations and transitions of elements not displayed now, cancelled
+     (CSS Animations 1 §3: display: none on an element or an ancestor ends
+     them; shown again, they start anew): the walk does not enter a
+     display: none subtree, so nothing else ends them, and the window
+     restyled and painted for them some 20 times a second (YouTube's
+     hidden loading spinner, four animations). Those of scripts
+     (element.animate) are theirs to end *)
+  if Hashtbl.length running > 0 then begin
+    let rec connected (x : Dom.node) = match x.parent with
+      | Some p -> connected p
+      | None -> x == doc || (match x.host with Some h -> connected h | None -> false) in
+    let shown (n : Dom.node) = connected n && (match Hashtbl.find_opt table n.id with
+        | Some st -> st.display <> None_ | None -> false) in
+    let gone = Hashtbl.fold (fun _ n acc -> if shown n then acc else n :: acc) running [] in
+    if gone <> [] then
+      Mutex.protect anim_lock (fun () ->
+          List.iter (fun (n : Dom.node) ->
+              Hashtbl.remove anim_starts n.id; Hashtbl.remove anim_info n.id;
+              Hashtbl.remove trans_running n.id; Hashtbl.remove trans_seen n.id;
+              if Hashtbl.length css_holds > 0 then
+                Hashtbl.filter_map_inplace (fun (id, _, _) h -> if id = n.id then None else Some h) css_holds;
+              if Hashtbl.length anim_phases > 0 then
+                Hashtbl.filter_map_inplace (fun (id, _, _) v -> if id = n.id then None else Some v) anim_phases;
+              if not (Hashtbl.mem script_anims n.id) then Hashtbl.remove running n.id) gone;
+          anim_state_n := Hashtbl.length anim_starts + Hashtbl.length trans_seen + Hashtbl.length trans_running)
+  end;
   last_counts := (!kept_n, !computed_n);
   last_parts := List.length parts;
   let rules = List.fold_left (fun a (sh : sheet) -> a + List.length sh.rules) 0 sheets in

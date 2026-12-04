@@ -274,6 +274,23 @@ let sources () =
     (match Style.interpolate (Css.parse_values "RGBA(255,255,255,0)") (Css.parse_values "rgba(202,205,207,0.1)") 0.5 with
      | Some v -> (match Style.color ~current:0 v with Some c -> Argb.alpha c <= 14 | None -> false)
      | None -> false);
+  (* an animation whose element is no longer displayed (an ancestor's
+     display: none): ended, not run for nothing (CSS Animations 1 §3);
+     displayed again, it runs anew *)
+  (let doc = Html.parse {|<div id=w><i id=s class=spin>x</i></div>|} in
+   let css = Style.number (Style.parse_sheet_unnumbered "@keyframes k{from{opacity:0}to{opacity:1}} .spin{animation:k 1s infinite}") in
+   let w = ref doc in Dom.iter (fun n -> if Dom.attr n "id" = Some "w" then w := n) doc;
+   let set_style v = Dom.set_attrs !w ((if v = "" then [] else [ { Dom.name = "style"; value = v; ans = Dom.attr_ns_of_uri None } ]) @ [ { Dom.name = "id"; value = "w"; ans = Dom.attr_ns_of_uri None } ]) in
+   ignore (Style.compute ~width:800 ~height:600 [ css ] doc);
+   let running () = List.length (Style.running_animations doc) in
+   let r0 = running () in
+   set_style "display:none";
+   ignore (Style.compute ~width:800 ~height:600 [ css ] doc);
+   let r1 = running () in
+   set_style "";
+   ignore (Style.compute ~width:800 ~height:600 [ css ] doc);
+   let r2 = running () in
+   check "style: an animation under display: none ended, displayed again it runs" (r0 = 1 && r1 = 0 && r2 = 1));
   (* a sheet parsed rule by rule (its rules' parses kept): as parsed whole *)
   (let unit i = Printf.sprintf {|.r%d { color: red; content: "} {" } /* } { */
      @media (min-width: %dpx) { .m%d { margin: 1px } .n%d::before { content: '{' } }
