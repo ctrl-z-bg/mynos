@@ -469,8 +469,9 @@ While a client is connected, the top bar says REMOTE. One client at a
 time: a new one takes the place of the one before. Only the pixels that changed travel (a window drawn again the same
 sends nothing), uncompressed; a client that draws the cursor itself
 (TigerVNC, Remmina do) moves the pointer at once, without waiting for
-MyNOS's screen. In QEMU, `VIRTIO=1 tools/run-demo.sh` is far faster:
-QEMU's NE2000 carries about 0.75 MB a second, virtio forty times that.
+MyNOS's screen. In QEMU, `tools/run-demo.sh` gives MyNOS virtio's
+network card, which carries forty times what QEMU's NE2000 does (about
+0.75 MB a second; `VIRTIO=0` gives the NE2000).
 VNC's own password is not used (SSH's login stands for it), so a client
 that insists on one (macOS's Screen Sharing) does not connect yet.
 `screenshot` (chapter 13) saves the screen as a picture instead.
@@ -478,11 +479,11 @@ that insists on one (macOS's Screen Sharing) does not connect yet.
 **Trying it in QEMU, step by step.** On the host, with MyNOS built
 (`tools/build-all.sh`) and TigerVNC (`vncviewer`) or Remmina installed:
 
-1. Start MyNOS with virtio's network card (the NE2000 is slow for
-   pictures) and this terminal as a console:
+1. Start MyNOS with this terminal as a console (and virtio's network
+   card, the default: the NE2000 is slow for pictures):
 
    ```
-   $ VIRTIO=1 SERIAL=1 tools/run-demo.sh
+   $ SERIAL=1 tools/run-demo.sh
    ```
 
 2. *The quick way, for QEMU only: no SSH.* In MyNOS, let QEMU's host in
@@ -557,7 +558,7 @@ LAN, with the Pi's address: `ssh -L 5900:127.0.0.1:5900 alice@PI`, then
 **If something is wrong.** `vncd -v` prints each client and why it went;
 "refused: this machine only" means a direct connection without `-a` (use
 SSH, or `-a`). The window shows the screen but the pointer lags: the
-NE2000 (use `VIRTIO=1`) or SSH's speed. No window at all: is `gui`
+NE2000 (`VIRTIO=0` chose it) or SSH's speed. No window at all: is `gui`
 running? vncd waits for the session before it answers.
 
 ## 10.17 Step 5: leaving the session

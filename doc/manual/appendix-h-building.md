@@ -207,10 +207,16 @@ again with an empty disk, delete it and build. It is not in git (`*.img`).
 
 ## H.6 Running
 
+**virtio by default.** `tools/run-demo.sh` gives MyNOS virtio's disk
+and network card (since 2026-12-04 on the i386 too); `VIRTIO=0` gives
+the PC's IDE disk and NE2000, which under KVM are slow: each word a PIO
+write moves is a trip to QEMU, so the disk writes about 0.65 MB a second
+(virtio: 43), and network packets arrive hundreds of milliseconds late.
+`tools/run-qemu.sh` keeps IDE and NE2000 unless `VIRTIO` is set: the
+test suite's i386 lanes run their drivers.
+
 **Other architectures.** `ARCH=x86_64 tools/run-demo.sh` runs the
-x86-64 build, with four processors (`SMP=N` for another number) and
-virtio's disk and network card (`VIRTIO=0` for the PC's IDE disk and
-NE2000, on which network packets arrive hundreds of milliseconds late);
+x86-64 build, with four processors (`SMP=N` for another number);
 `ARCH=aarch64 tools/run-demo.sh` the AArch64 one, four processors too,
 on QEMU's `virt`
 machine, with virtio's disk, network card, keyboard, tablet and GPU.

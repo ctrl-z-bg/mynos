@@ -9,7 +9,8 @@ How the network is built is told in chapter 19 and appendix E.
 
 ## 9.1 Before you start
 
-In QEMU, MyNOS has an NE2000 network card on QEMU's **user network**: a
+In QEMU, MyNOS has a network card (virtio's; with `VIRTIO=0`, an
+NE2000) on QEMU's **user network**: a
 small private network that QEMU builds inside itself, with a router, a
 name server and a way out to the real network of your computer.
 
@@ -17,7 +18,7 @@ name server and a way out to the real network of your computer.
    ┌──────────────────────── QEMU ─────────────────────────┐
    │                                                       │
    │   MyNOS  10.0.2.15 ──────── 10.0.2.2  the router ─────┼──► your computer,
-   │   (netd: NE2000,            10.0.2.3  the name server │    and the Internet
+   │   (netd: virtio,            10.0.2.3  the name server │    and the Internet
    │    lwIP, TLS)                                         │
    └───────────────────────────────────────────────────────┘
 ```

@@ -3847,3 +3847,11 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   (mynos-ro7). With 100 files beside it in /disk's root, 1 MB written
   under KVM on the IDE disk: 0.35 to 0.67 MB/s (the rest is PIO under
   KVM: each word a trip to QEMU, mynos-5v0).
+- **2026-12-04** — virtio by default on the i386 too: `tools/run-demo.sh`
+  (`VIRTIO=0` for the IDE disk and the NE2000) and the release's
+  `run-mynos.sh` (`--pc-devices`), as on x86-64 (mynos-ro7, mynos-5v0).
+  bench's `/disk: 1 MB written` under KVM: 0.65 MB/s on the IDE disk,
+  43 on virtio's; with v1.x's fatfs fix merged, the same with 100 files
+  in /disk's root (11 before on virtio). `run-qemu.sh` and the suite's
+  i386 lanes keep IDE and NE2000. The manual (5, 9.1, 10, H.6) and
+  doc/decisions/virtio.md say so.
