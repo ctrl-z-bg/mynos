@@ -187,12 +187,12 @@ let cors_check ~origin ~with_creds (a : Loader.answer) = cors_check_headers ~ori
    credentials mode (include: withCredentials), Last-Event-ID when it
    reconnects; another origin's answer read only if the CORS check lets
    it (head: -1) *)
-let event_stream_for ~page ~log url creds last_id ~head ~write =
+let event_stream_for ~(mine : string option) ~page ~log url creds last_id ~head ~write =
   (match Url.scheme_of url with
    | Some ("http" | "https" | "data") -> ()
    | Some s when Url.scheme_of page = Some s && (s = "about" || s = "file") -> ()
    | _ -> failwith ("not a URL a page may fetch: " ^ url));
-  let mine = origin page and theirs = origin url in
+  let mine = match mine with Some m -> m | None -> origin page and theirs = origin url in
   let same = mine = theirs || Url.scheme_of url = Some "data" in
   let with_creds = creds = "include" in
   let headers = (if same then [] else [ "Origin", mine ]) @ (if last_id = "" then [] else [ "Last-Event-ID", last_id ]) in
@@ -215,8 +215,8 @@ let safelisted_response = [ "cache-control"; "content-language"; "content-length
 
 let () = Dom_api.user_agent := (Loader.user_agent, Loader.machine)
 
-let rec fetch_for ?ah ~page ~log = function
-  | [ meth; url; headers; has_body; body; mode ] -> fetch_for ?ah ~page ~log [ meth; url; headers; has_body; body; mode; "" ]
+let rec fetch_for ?ah ?mine ~page ~log = function
+  | [ meth; url; headers; has_body; body; mode ] -> fetch_for ?ah ?mine ~page ~log [ meth; url; headers; has_body; body; mode; "" ]
   (* raw: the body's bytes, each a code point 0-255 (the script decodes
      them: Fetch's UTF-8, XHR's charset, an ArrayBuffer's bytes) *)
   | [ meth; url; headers; has_body; body; mode; raw ] ->
@@ -237,7 +237,9 @@ let rec fetch_for ?ah ~page ~log = function
       | [ m ] -> (m, "same-origin", false, None)
       | [] -> ("cors", "same-origin", false, None) in
     let with_creds = creds = "include" in
-    let mine = origin page and theirs = origin url in
+    (* (mine: the document's origin, an opaque one's "null": a sandboxed
+       document's without allow-same-origin) *)
+    let mine = match mine with Some m -> m | None -> origin page and theirs = origin url in
     (* the schemes a page's request may have: HTTP(S)'s, data:; a local
        page's (about:, file:) its own scheme's; any other a network error *)
     (match Url.scheme_of url, Url.scheme_of page with
@@ -1242,7 +1244,7 @@ let realm_session ~(parent : session) ~url ~width ~height doc =
   t.claim_port <- claim_port s;
   t.storage <- storage_for parent.origin;
   t.spawn <- Loader.spawn "dom task"; t.sleep <- Thread.delay;
-  t.event_stream <- event_stream_for ~page:url ~log:parent.log;
+  t.event_stream <- event_stream_for ~mine:(Some parent.origin) ~page:url ~log:parent.log;
   t.set_realm_cx <- set_realm_cx;
   t.prelude <- prelude_texts;
   Mutex.protect lock (fun () -> Hashtbl.replace live sid s);
@@ -1273,7 +1275,7 @@ let rec spawn_worker owner url code =
         let t = Dom_api.create ~fetch:(fetch_for ~ah ~page:url ~log:owner.log) ~prefetch:(prefetch_for ah ~page:url)
             ~ready:(ready_for ah ~page:url) ~clock:Unix.gettimeofday (Html.parse "") in
         t.spawn <- Loader.spawn "dom task"; t.sleep <- Thread.delay;
-        t.event_stream <- event_stream_for ~page:url ~log:owner.log;
+        t.event_stream <- event_stream_for ~mine:None ~page:url ~log:owner.log;
         t.websocket <- Websocket.call ~origin:(origin url);
         Media_element.wire t ~page:url;
         t.prefetch_module <- prefetch_module_for ah ~page:url;
@@ -1329,7 +1331,7 @@ and close_later w ~first =
   Loader.spawn "worker close" (fun () -> Mutex.protect dom_lock (fun () -> if not w.closed then (first (); close w)))
 
 (* the page's scripts run; [fetch] gives a script's text by its URL *)
-let run ?progress ?(framed = false) ?parent ?(around = fun f -> f ()) ?(shown = fun () -> ()) ?(on_session = fun _ -> ())
+let run ?progress ?(framed = false) ?parent ?(sandbox = []) ?(around = fun f -> f ()) ?(shown = fun () -> ()) ?(on_session = fun _ -> ())
     ?(scroll_of = fun _ -> (0, 0))
     ?parser ?(parsed = fun () -> ()) ~(log : string -> unit) ~url ~base ~width ~height ~(fetch : string -> string option)
     ?(cookies_get = fun _ -> "") ?(cookies_set = fun _ _ -> ()) ~(sheets : unit -> Style.sheet list) (doc : Dom.node) =
@@ -1342,27 +1344,31 @@ let run ?progress ?(framed = false) ?parent ?(around = fun f -> f ()) ?(shown = 
     if !tried then !made
     else begin
       tried := true;
-      if not enabled then None
+      (* (a sandboxed document without allow-scripts: scripting disabled) *)
+      if not enabled || List.mem "scripts" sandbox then None
       else match Js.connect () with
     | exception _ -> trace "scripts: no jsd"; None
     | js ->
       let name = Lazy.force service in
       let ah = { pre = Hashtbl.create 8; pre_lock = Mutex.create (); progress } in
-      let t = Dom_api.create ~cookies:((fun () -> cookies_get url), cookies_set url) ~fetch:(fetch_for ~ah ~page:url ~log)
+      (* a same-origin frame (its parent's origin, an about:blank's or a
+         srcdoc's too): a realm in its parent's runtime, the HTML Standard's
+         similar-origin window agent, so that each reaches the other's
+         window; else a context of its own. A sandboxed document without
+         allow-same-origin: an opaque origin, "null", no one's *)
+      let my_origin = match parent with
+        | _ when List.mem "origin" sandbox -> "null"
+        | Some ((ps : session), _) when url = "about:blank" || url = "about:srcdoc" -> ps.origin
+        | _ -> origin url in
+      let t = Dom_api.create ~cookies:((fun () -> cookies_get url), cookies_set url) ~fetch:(fetch_for ~ah ~mine:my_origin ~page:url ~log)
           ~prefetch:(prefetch_for ah ~page:url) ~ready:(ready_for ah ~page:url) ~clock:Unix.gettimeofday doc in
-      t.websocket <- Websocket.call ~origin:(origin url);
+      t.websocket <- Websocket.call ~origin:my_origin;
       Media_element.wire t ~page:url;
       t.prefetch_module <- prefetch_module_for ah ~page:url;
       Websocket.log := log;
       let sid = Mutex.protect lock (fun () -> incr next_sid; Hashtbl.replace sessions !next_sid t;
                                      Option.iter (Hashtbl.replace progresses !next_sid) ah.progress; !next_sid) in
-      (* a same-origin frame (its parent's origin, an about:blank's or a
-         srcdoc's too): a realm in its parent's runtime, the HTML Standard's
-         similar-origin window agent, so that each reaches the other's
-         window; else a context of its own *)
-      let my_origin = match parent with
-        | Some ((ps : session), _) when url = "about:blank" || url = "about:srcdoc" -> ps.origin
-        | _ -> origin url in
+      t.sandbox <- sandbox;
       let shared = match parent with
         | Some ((ps : session), _) ->
           (not ps.closed) && ps.cx.Js.id >= 0 && ps.origin = my_origin
@@ -1451,7 +1457,7 @@ let run ?progress ?(framed = false) ?parent ?(around = fun f -> f ()) ?(shown = 
       t.claim_port <- claim_port s;
       t.storage <- storage_for (origin url);
       t.spawn <- Loader.spawn "dom task"; t.sleep <- Thread.delay;
-      t.event_stream <- event_stream_for ~page:url ~log:log;
+      t.event_stream <- event_stream_for ~mine:(Some my_origin) ~page:url ~log:log;
       t.set_realm_cx <- set_realm_cx;
       t.prelude <- prelude_texts;
       on_session s;

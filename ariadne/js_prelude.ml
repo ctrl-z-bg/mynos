@@ -155,6 +155,10 @@ let source = {js|
     if (changes && mediaHook) mediaHook(op, a);
     return r;
   };
+  // the document's active sandboxing flags (the HTML Standard's, an
+  // iframe's sandbox attribute's: Dom_api.sandbox_flags), fixed for its life
+  let sandboxFlags = null;
+  const sandboxed = f => (sandboxFlags || (sandboxFlags = D("sandboxFlags"))).includes(f);
   // (one object a node, for all the realms of a runtime: a same-origin
   // frame's realm is given its maker's map before its prelude runs; a node
   // made by the page and moved into the frame, its listeners and its
@@ -784,7 +788,10 @@ let source = {js|
           ev.__passive = defaultPassive(ev.type, n);
           if (typeof on === "function") {
             try { if (on.call(n, ev) === false) ev.preventDefault(); } catch (e) { ev.__threw = true; console.error(String(e) + (e && e.stack ? "\n" + e.stack : "")); }
-          } else if (n.nodeType === 1 && typeof n.getAttribute === "function") {
+          } else if (n.nodeType === 1 && typeof n.getAttribute === "function" && !sandboxed("scripts")) {
+            // (a content attribute's: none in a document whose scripting is
+            // disabled, a sandboxed one's without allow-scripts, though its
+            // parent's script dispatches the event)
             const code = n.getAttribute("on" + ev.type);
             if (code) {
               try { if (new RealFunction("event", code).call(n, ev) === false) ev.preventDefault(); }
@@ -1055,6 +1062,13 @@ let source = {js|
     }
   }
   slotted(MessageEvent, ["data", "origin", "lastEventId", "source", "ports"]);
+  // a message delivered (postMessage's): its data as sent, undefined too
+  // (the constructor's dictionary makes an undefined member null)
+  const messageEvent = init => {
+    const e = new MessageEvent("message", init);
+    if (init.data === undefined) e.__s.data = undefined;
+    return e;
+  };
 
   // ---- scripts put in the page by scripts (the HTML Standard): an inline
   // one runs as it is put in; one with a src is fetched from then (Ariadne
@@ -1859,7 +1873,9 @@ let source = {js|
     get visibilityState() { return "visible"; }
     get hidden() { return false; }
     get currentScript() { return g.__currentScript || null; }
-    get cookie() { return D("cookie")[0]; } set cookie(v) { D("setCookie", str(v)); }
+    // (an opaque origin's document: a SecurityError)
+    get cookie() { if (sandboxed("origin")) throw new g.DOMException("cookie: an opaque origin's document", "SecurityError"); return D("cookie")[0]; }
+    set cookie(v) { if (sandboxed("origin")) throw new g.DOMException("cookie: an opaque origin's document", "SecurityError"); D("setCookie", str(v)); }
     get referrer() { return ""; }
     get defaultView() { return g; }
     // a document with no browsing context (another than the window's) has none
@@ -2125,6 +2141,8 @@ let source = {js|
   // form itself; from submit(): no events, no validation)
   function submitForm(form, submitter, fromSubmitMethod) {
     if (!form.isConnected || form.__constructing) return;
+    // (a sandboxed document without allow-forms: none, before its events)
+    if (sandboxed("forms")) return;
     if (!fromSubmitMethod) {
       if (form.__firing) return;
       form.__firing = true;
@@ -2863,7 +2881,7 @@ let source = {js|
   g.Worker = Worker;
   g.__workerMessage = function (id, json) {
     const w = workers.get(id);
-    if (w) { const { data, ports } = unwrap(json); w.dispatchEvent(new MessageEvent("message", { data, ports })); }
+    if (w) { const { data, ports } = unwrap(json); w.dispatchEvent(messageEvent({ data, ports })); }
   };
   g.__workerError = function (id, message) {
     const w = workers.get(id);
@@ -2903,7 +2921,7 @@ let source = {js|
     };
     g.__message = function (json) {
       const { data, ports } = unwrap(json);
-      g.dispatchEvent(new MessageEvent("message", { data, ports }));
+      g.dispatchEvent(messageEvent({ data, ports }));
     };
     // (WebIDL: the global's prototype DedicatedWorkerGlobalScope's, then
     // WorkerGlobalScope's, then EventTarget's; neither constructible. A
@@ -5104,7 +5122,7 @@ let source = {js|
       if (b.length >= 4 && typeof g.__realm === "function") return made(b);
       return proxyFor("frame:" + this.__h);
     } },
-    contentDocument: { configurable: true, get() { const w = this.contentWindow; return w && w.__ctxId !== undefined && w.document ? w.document : null; } } });
+    contentDocument: { configurable: true, get() { const w = this.contentWindow; return w && !crossOriginWindows.has(w) && w.__ctxId !== undefined && w.document ? w.document : null; } } });
   const field = [["name", "s"], ["disabled", "b"], ["autocomplete", "s"], ["required", "b"], ["readOnly", "b", "readonly"],
     ["placeholder", "s"]];
   const input = iface("HTMLInputElement", ["INPUT"], field.concat([["accept", "s"], ["alt", "s"], ["src", "u"],
@@ -8910,14 +8928,27 @@ let source = {js|
   let preludeTexts = null;
   const prelude = () => preludeTexts || (preludeTexts = D("preludeSource"));
   // the HTML Standard's cross-origin members: window, self, frames (it),
-  // parent, top, opener, closed, length, postMessage, focus, blur, close.
-  // One proxy a target ("parent", "top", "frame:" an iframe's handle,
-  // "opened"), so that w === w.parent compares as it should
-  const proxies = new Map();
+  // parent, top, opener, closed, length, postMessage, focus, blur, close,
+  // location (its href set, replace(): a navigation the window carries
+  // out, as the navigable's sandboxing allows); any other a SecurityError
+  // (then and the well-known symbols: undefined). One proxy a target
+  // ("parent", "top", "frame:" an iframe's handle, "opened"), so that
+  // w === w.parent compares as it should
+  const proxies = new Map(), crossOriginWindows = new WeakSet();
+  const crossOriginKeys = new Set(["window", "self", "location", "close", "closed", "focus", "blur", "frames", "length",
+    "top", "opener", "parent", "postMessage"]);
   function proxyFor(target) {
-    let w = proxies.get(target);
-    if (w) return w;
-    w = {
+    let p = proxies.get(target);
+    if (p) return p;
+    const go = u => {
+      let url;
+      try { url = new URL(String(u), baseUrl()).href; } catch (e) { throw new g.DOMException("location: '" + u + "' is not a URL", "SyntaxError"); }
+      D("navigateTarget", target, url);
+    };
+    const loc = Object.freeze({ set href(u) { go(u); }, replace(u) { go(u); } });
+    const w = {
+      get location() { return loc; },
+      set location(u) { go(u); },
       postMessage(data, targetOrigin, transfer) {
         const opts = targetOrigin && typeof targetOrigin === "object" ? targetOrigin : null;
         const o = opts ? opts.targetOrigin : targetOrigin;
@@ -8929,12 +8960,28 @@ let source = {js|
       get opener() { return null; },
       // the top's parent is itself; a frame of this window: this window;
       // the parent's parent: the top (Ariadne's frames nest once, mostly)
-      get top() { return target.startsWith("frame:") ? g.top : target === "opened" ? w : proxyFor("top"); },
-      get parent() { return target.startsWith("frame:") ? g : target === "opened" ? w : proxyFor("top"); },
+      get top() { return target.startsWith("frame:") ? g.top : target === "opened" ? p : proxyFor("top"); },
+      get parent() { return target.startsWith("frame:") ? g : target === "opened" ? p : proxyFor("top"); },
     };
-    w.window = w.self = w.frames = w;
-    proxies.set(target, w);
-    return w;
+    p = new Proxy(w, {
+      get(t, k) {
+        if (typeof k === "symbol" || k === "then") return undefined;
+        if (k === "window" || k === "self" || k === "frames") return p;
+        if (crossOriginKeys.has(k)) return t[k];
+        throw new g.DOMException("Blocked a frame from accessing a cross-origin frame's " + k, "SecurityError");
+      },
+      set(t, k, v) {
+        if (k === "location") { go(v); return true; }
+        throw new g.DOMException("Blocked a frame from setting a cross-origin frame's " + String(k), "SecurityError");
+      },
+      getPrototypeOf() { return null; },
+      setPrototypeOf(t, v) { return v === null; },
+      defineProperty(t, k) { throw new g.DOMException("Blocked a frame from defining a cross-origin frame's " + String(k), "SecurityError"); },
+      deleteProperty(t, k) { throw new g.DOMException("Blocked a frame from deleting a cross-origin frame's " + String(k), "SecurityError"); },
+    });
+    proxies.set(target, p);
+    crossOriginWindows.add(p);
+    return p;
   }
   const windowProxy = proxyFor;
   // MessageChannel (the HTML Standard): two entangled ports in this
@@ -8972,7 +9019,7 @@ let source = {js|
         for (const m of q) {
           if (this.__closed) break;
           // its listeners, and onmessage (dispatchEvent calls it)
-          this.dispatchEvent(new MessageEvent("message", { data: m.data, ports: m.ports }));
+          this.dispatchEvent(messageEvent({ data: m.data, ports: m.ports }));
         }
       }, 0);
     }
@@ -9007,7 +9054,8 @@ let source = {js|
     const buffers = (list || []).filter(b => b instanceof ArrayBuffer);
     for (const b of buffers) if (b.detached === true) throw new g.DOMException("postMessage: a detached ArrayBuffer", "DataCloneError");
     let json;
-    try { json = JSON.stringify({ d: data === undefined ? null : data, p: ports }); }
+    // (undefined: a mark, JSON having none; structured cloning keeps it)
+    try { json = JSON.stringify(data === undefined ? { u: 1, p: ports } : { d: data, p: ports }); }
     catch (e) { throw new g.DOMException("postMessage: the data cannot be cloned", "DataCloneError"); }
     // (its transferred ArrayBuffers are the sender's no longer: detached)
     for (const b of buffers) { try { if (typeof b.transfer === "function") b.transfer(); } catch (e) {} }
@@ -9023,7 +9071,7 @@ let source = {js|
       D("portClaim", gid);
       return port;
     });
-    return { data: m.d, ports };
+    return { data: m.u ? undefined : m.d, ports };
   }
   // a message for one of this context's ports
   g.__portMessage = function (gid, json) {
@@ -9723,7 +9771,7 @@ let source = {js|
     try { copy = g.structuredClone(data, { transfer: bufs }); }
     catch (e) { throw new g.DOMException("postMessage: the data cannot be cloned", "DataCloneError"); }
     for (const b of bufs) { try { if (!b.detached && typeof b.transfer === "function") b.transfer(); } catch (e) {} }
-    g.setTimeout(() => g.dispatchEvent(new MessageEvent("message", { data: copy, origin: callerOrigin, source: caller, ports })), 0);
+    g.setTimeout(() => g.dispatchEvent(messageEvent({ data: copy, origin: callerOrigin, source: caller, ports })), 0);
   };
   // a message from another frame: [source] "parent", "top", or
   // "frame:" + the iframe's handle here
@@ -9736,7 +9784,7 @@ let source = {js|
       const el = wrap(source.slice(6), 1, "IFRAME");
       src = el.contentWindow;
     }
-    g.dispatchEvent(new MessageEvent("message", { data, origin, source: src, ports }));
+    g.dispatchEvent(messageEvent({ data, origin, source: src, ports }));
   };
 
   // constraint validation (the HTML Standard's): each control's validity,
@@ -10199,7 +10247,7 @@ let source = {js|
       if (this.__closed) throw new g.DOMException("BroadcastChannel: closed", "InvalidStateError");
       const json = envelope(data, []);
       for (const c of channels) if (c !== this && c.name === this.name && !c.__closed)
-        g.setTimeout(() => { if (!c.__closed) c.dispatchEvent(new MessageEvent("message", { data: unwrap(json).data, origin: g.location.origin })); }, 0);
+        g.setTimeout(() => { if (!c.__closed) c.dispatchEvent(messageEvent({ data: unwrap(json).data, origin: g.location.origin })); }, 0);
       D("postMessage", "bc:" + this.name, json, "*");
     }
     close() { this.__closed = true; channels.delete(this); }
@@ -10207,7 +10255,7 @@ let source = {js|
   g.BroadcastChannel = BroadcastChannel;
   g.__broadcast = function (name, json, origin) {
     for (const c of channels) if (c.name === name && !c.__closed)
-      c.dispatchEvent(new MessageEvent("message", { data: unwrap(json).data, origin }));
+      c.dispatchEvent(messageEvent({ data: unwrap(json).data, origin }));
   };
 
   // the legacy constructors (named constructors): Image, Option, Audio
@@ -10515,7 +10563,9 @@ let source = {js|
     characterSet: { configurable: true, get() { return "UTF-8"; } },
     charset: { configurable: true, get() { return "UTF-8"; } },
     inputEncoding: { configurable: true, get() { return "UTF-8"; } },
-    domain: { configurable: true, get() { return g.location.hostname; }, set(v) {} },
+    // (an opaque origin's: ""; set, in a sandboxed document: refused)
+    domain: { configurable: true, get() { return sandboxed("origin") ? "" : g.location.hostname; },
+      set(v) { if (sandboxed("document-domain")) throw new g.DOMException("document.domain: a sandboxed document", "SecurityError"); } },
     lastModified: { configurable: true, get() {
       const d = new Date(), p = n => String(n).padStart(2, "0");
       return p(d.getMonth() + 1) + "/" + p(d.getDate()) + "/" + d.getFullYear() + " " + p(d.getHours()) + ":" + p(d.getMinutes()) + ":" + p(d.getSeconds());
@@ -13587,7 +13637,7 @@ let source = {js|
   const bodyCompiled = new Map();
   function bodyHandler(type) {
     const d = g.document, b = d && d.body;
-    if (!b || !(b.localName === "body" || b.localName === "frameset")) return null;
+    if (!b || !(b.localName === "body" || b.localName === "frameset") || sandboxed("scripts")) return null;
     const code = b.getAttribute("on" + type);
     if (code === null) return null;
     const key = type + "\u0000" + code;
@@ -13799,7 +13849,7 @@ let source = {js|
         // first frame of that name, only if its document is same origin
         // with this window: a real window of this runtime, not a proxy)
         const f = one(D("namedFrame", g.document.__h, n));
-        if (f) { const w = f.contentWindow; if (w && w.__ctxId !== undefined) return w; }
+        if (f) { const w = f.contentWindow; if (w && !crossOriginWindows.has(w) && w.__ctxId !== undefined) return w; }
         const r = nodesOf(D("namedGet", g.document.__h, n));
         return r.length === 0 ? undefined : r.length === 1 ? r[0] : collection(HTMLCollection, () => r, false);
       }, set(v) {
@@ -13997,9 +14047,17 @@ let source = {js|
   const session = (() => { const m = new Map(); return { get: k => m.has(k) ? m.get(k) : null, set: (k, v) => m.set(k, v),
     remove: k => m.delete(k), clear: () => m.clear(), keys: () => [...m.keys()] }; })();
   g.Storage = Storage;
-  g.localStorage = storageProxy(new Storage(local));
-  g.sessionStorage = storageProxy(new Storage(session));
-  g.alert = m => console.log("alert: " + m);
+  // (an opaque origin's, a sandboxed document's without allow-same-origin:
+  // no storage, a SecurityError)
+  for (const [k, v] of [["localStorage", local], ["sessionStorage", session]]) {
+    const store = storageProxy(new Storage(v));
+    Object.defineProperty(g, k, { configurable: true, enumerable: true, get() {
+      if (sandboxed("origin")) throw new g.DOMException(k + ": an opaque origin's document", "SecurityError");
+      return store; } });
+  }
+  // (alert, confirm, prompt: nothing shown; a sandboxed document's without
+  // allow-modals, not even logged)
+  g.alert = m => { if (!sandboxed("modals")) console.log("alert: " + m); };
   g.confirm = () => false; g.prompt = () => null;
   g.scrollTo = g.scroll = function (x, y) {
     // (options: what is not given stays)
@@ -14520,7 +14578,7 @@ let source = {js|
     g.__navigateForm = function (u, formData, userInitiated, sourceElement, load) {
       return navigateTo(u, { how: "auto", formData, userInitiated, sourceElement, load });
     };
-    g.origin = here.origin;
+    g.origin = sandboxed("origin") ? "null" : here.origin;
     // (Secure Contexts: a potentially trustworthy origin: https, wss,
     // file, loopback hosts, about:'s (the creator's), or one the user
     // set as trustworthy, ARIADNE_TRUSTWORTHY)
