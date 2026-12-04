@@ -3793,3 +3793,11 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   behind the ring (racer.zt too, in zeta 0.6): a screen's enter (not
   `keep`) hides it now (LIBRARY L7; JOURNAL-apps). Scenarios "over" in
   shooter.zt and racer.zt.
+- **2026-12-04** — Zeta: the arithmetic battery (mynos-3rsx.51.4, before
+  any optimization): tests/zeta/arith/make.py writes
+  tests/zeta/games/arith/ (u8, i8, u16, i16, fix, ufix: every operator and
+  comparison on tables of values and with constants; mixed types; casts),
+  the expected values SPEC A3's, run on the MSX1, MSX2, ZX 48K and 128K.
+  One bug: a signed 16-bit value shifted right by a constant of 16 or more
+  gave 0, not its sign (fixed); SPEC A3 now states the shifts and the
+  fixed point's products.

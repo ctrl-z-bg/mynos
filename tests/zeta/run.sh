@@ -18,6 +18,9 @@
 #   play recorded by msx --record);
 #   "# expect sound: yes" (or none): on the Spectrum, whether any frame
 #   made a sound (run_zx's SOUND);
+# - games/arith/*.zt: the arithmetic of SPEC A3 (each one written by
+#   tests/zeta/arith/make.py, the expected values computed there): run as
+#   the games, "arith done fails 0";
 # - mml: Zeta's MML compiler against msxdsl's on mml/cases.txt (the
 #   expected bytes made on the host by mml/make.sh);
 # - roundtrip: every Z80 instruction through packages/retro's disassembler

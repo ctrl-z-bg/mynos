@@ -3663,3 +3663,26 @@ scenario "over" in both games (the lives poked to 1).
 is left, by the library that set it; and a game's scenarios should go
 round its whole flow once on every machine, game over and title again.
 
+## 2026-12-04 — Zeta: an arithmetic battery before optimizing (mynos-3rsx.51.4)
+
+**Symptom.** None seen: the battery was written first, as the owner
+asked, so that the code generator's optimizations have something to
+break against. It found one wrong result on every machine: an `i16`
+shifted right by a constant of 16 or 17 gave 0 for a negative value.
+**Diagnosis.** gen.ml's bin16 for `>>` by a constant ≥ 16 emitted `ld
+hl,0` whatever the sign; bin8 already gave the sign (`rla; sbc a,a`).
+**Cause.** The 16-bit shortcut written for the unsigned case only.
+**Fix.** The sign byte into H and L for a signed `>>`. The battery:
+tests/zeta/arith/make.py computes every expected value with whole
+numbers and SPEC A3's rules (the left operand's type, wrapped; `//`, `%`
+rounding down; fix * fix the middle bits rounded down; casts from fix
+rounding down) and writes a game per type, plus mixed types and casts:
+the operands of two variables read from ROM tables (every pair of eleven
+values a type), and a variable with constants (the powers of two and
+the constants of two bits of the multiply's shortcuts, divisions by
+constants). A mutation (two expected values changed) was caught on all
+four machines.
+**Lesson.** The rest passed at once: the generator was right in the
+cases its shortcuts cover; the battery's value is from now on, each
+optimization run against it.
+

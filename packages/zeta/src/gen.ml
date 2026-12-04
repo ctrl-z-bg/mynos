@@ -556,7 +556,10 @@ and bin16 op t a b =
       else if signed t then (emit "sra h"; emit "rr l")
       else (emit "srl h"; emit "rr l") in
     (match b.k with
-     | K n when n >= 16 -> emit "ld hl,0"
+     | K n when n >= 16 ->
+       (* a signed value shifted right by 16 or more: its sign (-1 or 0) *)
+       if op = ">>" && signed t then (gen16 a; emit "ld a,h"; emit "rla"; emit "sbc a,a"; emit "ld h,a"; emit "ld l,a")
+       else emit "ld hl,0"
      | K n -> gen16 a; for _ = 1 to n do step () done
      | _ ->
        let l = fresh () and s = fresh () in

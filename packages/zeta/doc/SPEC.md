@@ -210,6 +210,15 @@ music on the AY. With `zx48` among the targets one more line is enough
   game, the compiler generates the correction; with divisors that are
   powers of two they cost a shift (**zt today:** on unsigned values only; a
   signed one calls the division routine).
+- **Shifts:** `<<` wraps; `>>` of a signed value is arithmetic (it rounds
+  down), by the type's width or more its sign (−1 or 0), of an unsigned
+  one 0. **Fixed point:** `fix * fix` is the middle 16 bits of the
+  product, rounded down (`ufix * ufix` likewise); `fix * n`, `fix // n`
+  with an integer n multiply and divide the raw value (rounded down).
+  Every rule of this section is checked on every machine by
+  tests/zeta/games/arith/ (tests/zeta/arith/make.py: each type's
+  operators and comparisons on tables of values and with constants,
+  mixed types, casts; mynos-3rsx.51.4).
 - **`round` at build time:** rounds half away from zero. **zt today:**
   halves to even, as Python's (below).
 - **Casts:** `u8(e)`, `i16(e)`, `fix(e)`, `ufix(e)`; from `fix` to an
