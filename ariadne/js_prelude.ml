@@ -901,6 +901,15 @@ let source = {js|
     const d = t && t.nodeType === 1 && t.ownerDocument;
     return !!d && (t === d.documentElement || t === d.body);
   }
+  // an object's slots (an event's target, phase...): what its attributes
+  // read, and what Ariadne's own steps write (a page's own property of
+  // that name on it is the page's: ShadyDOM's currentTarget getter, put on
+  // a focus event while its listeners run)
+  const slotsOf = o => {
+    let s = o[$s];
+    if (s === undefined) { s = {}; Object.defineProperty(o, $s, { value: s, configurable: true }); }
+    return s;
+  };
   class EventTarget {
     addEventListener(type, callback, options) {
       if (typeof callback !== "function" && !(callback && typeof callback.handleEvent === "function")) return;
@@ -928,11 +937,14 @@ let source = {js|
       if (ev[$dispatching]) throw new g.DOMException("dispatchEvent: the event is being dispatched", "InvalidStateError");
       ev[$dispatching] = true;
       ev[$trusted] = !!ev[$byUser];
+      // (its target, currentTarget and phase: its slots, as the DOM
+      // Standard's dispatch sets them, not through its attributes)
+      const st = slotsOf(ev);
       const target = this;
       // an element's resource fetched (loaded, or an error status): its
       // Resource Timing entry, first
       if ((ev.type === "load" || ev.type === "error") && g[$perfElementLoad] && isNodeObject(this)) g[$perfElementLoad](this, ev.type === "error");
-      ev.target = target;
+      st.target = target;
       // the path: each node's parent as the DOM Standard gets it (a slotted
       // node's slot, a shadow root's host unless the event stays in its
       // tree, the document's window but for load events)
@@ -955,9 +967,9 @@ let source = {js|
       g[$currentEvent] = ev;
       const invoke = (n, phase) => {
         const at = atTarget(n);
-        ev.currentTarget = n;
-        ev.target = seen(n);
-        ev.eventPhase = at ? 2 : phase;
+        st.currentTarget = n;
+        st.target = seen(n);
+        st.eventPhase = at ? 2 : phase;
         const l = n[$listeners] && n[$listeners][ev.type];
         if (l) for (const x of l.slice()) {
           if (x.removed) continue;
@@ -1002,11 +1014,11 @@ let source = {js|
       ev[$dispatching] = false;
       g[$currentEvent] = outer;
       // a target in a shadow tree is not told after (the Standard's clearTargets)
-      ev.target = tRoot instanceof ShadowRoot ? null : target;
-      ev.eventPhase = 0; ev.currentTarget = null; ev[$path] = null;
+      st.target = tRoot instanceof ShadowRoot ? null : target;
+      st.eventPhase = 0; st.currentTarget = null; ev[$path] = null;
       ev[$stopped] = false; ev[$stopNow] = false;
-      if (act) { if (!ev.defaultPrevented) activate(act, ev, actState); else canceledActivation(act, actState); }
-      return !ev.defaultPrevented;
+      if (act) { if (!st.defaultPrevented) activate(act, ev, actState); else canceledActivation(act, actState); }
+      return !st.defaultPrevented;
     }
   }
 
@@ -1017,7 +1029,7 @@ let source = {js|
   const slotted = (C, names) => {
     for (const k of names) Object.defineProperty(C.prototype, k, { configurable: true, enumerable: true,
       get() { const s = this[$s]; if (s === undefined) throw new TypeError("Illegal invocation"); return s[k]; },
-      set(v) { let s = this[$s]; if (s === undefined) { s = {}; Object.defineProperty(this, $s, { value: s, configurable: true }); } s[k] = v; } });
+      set(v) { slotsOf(this)[k] = v; } });
   };
   // list interfaces (DOMRectList, FileList, PluginArray...): indexed,
   // length, item(i), iterable; not constructible by scripts; [make] makes one
@@ -1070,7 +1082,7 @@ let source = {js|
     set returnValue(v) { if (!v) this.preventDefault(); }
     get cancelBubble() { return !!this[$stopped]; }
     set cancelBubble(v) { if (v) this[$stopped] = true; }
-    preventDefault() { if (this.cancelable && !this[$passive]) this.defaultPrevented = true; }
+    preventDefault() { const s = slotsOf(this); if (s.cancelable && !this[$passive]) s.defaultPrevented = true; }
     stopPropagation() { this[$stopped] = true; }
     stopImmediatePropagation() { this[$stopped] = true; this[$stopNow] = true; }
     // the path, less what the current target may not see (closed shadow trees)
