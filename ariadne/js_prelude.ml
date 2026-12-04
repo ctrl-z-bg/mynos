@@ -150,7 +150,11 @@ let source = {js|
     // custom elements' reactions, before the call returns (CEReactions)
     if (ceRec) ceAttrAfter(ceRec);
     if (selBefore === false && selApplies(typed)) typed.__sel = { s: 0, e: 0, d: "none" };
-    if (changes && ceAfter) ceAfter();
+    // (the custom elements' observer has the child lists alone: after a
+    // change of attributes, text or values it has nothing; asked anyway it
+    // was a call each, 6 000-10 000 a 10 s on YouTube's loading. The
+    // parser's insertions are taken at its checkpoints, __beginScript's)
+    if (structural && ceAfter) ceAfter();
     if (changes && slotCheck) slotCheck();
     if (changes && mediaHook) mediaHook(op, a);
     return r;
@@ -11774,13 +11778,10 @@ let source = {js|
     needNode(n, "replaceChild"); needNode(o, "replaceChild");
     const sc = scriptsOf(n); D("replaceChild", this.__h, n.__h, o.__h); inserted(sc); return o;
   }
-  treeRoot = (n, composed) => {
-    for (;;) {
-      for (let p = parentOf(n); p; p = parentOf(p)) n = p;
-      // composed: through shadow roots to their hosts' trees
-      if (composed && n instanceof ShadowRoot) n = n.host; else return n;
-    }
-  };
+  // (its root in one call, Ariadne's walk; composed: through shadow roots
+  // to their hosts' trees. A call a level was most of a page's DOM calls,
+  // isConnected's: YouTube's loading; remembered as parentOf's are)
+  treeRoot = (n, composed) => cachedTree(n, composed ? "R" : "r", () => one(D("root", n.__h, composed ? "1" : "0")));
   Object.assign(Node.prototype, {
     getRootNode(options) { return treeRoot(this, !!(options && options.composed)); },
     hasChildNodes() { return firstOf(this) !== null; },
