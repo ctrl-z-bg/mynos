@@ -3900,18 +3900,23 @@ let source = {js|
   }
 
   // Request (the Fetch Standard): its method (normalized; forbidden ones
-  // refused), URL, headers (guarded), body's bytes, modes
+  // refused), URL, headers (guarded), body's bytes, modes. One made from
+  // another takes that one's request (its slots), never what its
+  // properties say: a page's getters on it change nothing (YouTube's
+  // check of fetch: a data: URL's Request, its url, method and body
+  // getters saying a POST to its player API)
   class Request {
     constructor(input, init = {}) {
       init = init || {};
       const from = input instanceof Request ? input : null;
+      const fs = from ? from.__s : null;
       let url;
-      if (from) url = from.url;
+      if (from) url = fs.url;
       else {
         try { url = new URL(String(input), baseUrl()).href; } catch (e) { throw new TypeError("Request: '" + input + "' is not a URL"); }
         if (/^[a-z]+:\/\/[^\/]*@/i.test(url) && new URL(url).username) throw new TypeError("Request: a URL with credentials");
       }
-      let method = init.method !== undefined ? String(init.method) : from ? from.method : "GET";
+      let method = init.method !== undefined ? String(init.method) : from ? fs.method : "GET";
       if (!tokenRe.test(method)) throw new TypeError("Request: '" + method + "' is not a method");
       if (["CONNECT", "TRACE", "TRACK"].includes(method.toUpperCase())) throw new TypeError("Request: the method " + method + " is forbidden");
       if (["DELETE", "GET", "HEAD", "OPTIONS", "POST", "PUT"].includes(method.toUpperCase())) method = method.toUpperCase();
@@ -3919,9 +3924,9 @@ let source = {js|
       for (const [k, d] of [["mode", "cors"], ["credentials", "same-origin"], ["cache", "default"], ["redirect", "follow"],
                             ["referrer", "about:client"], ["referrerPolicy", ""], ["integrity", ""], ["keepalive", false],
                             ["priority", "auto"], ["duplex", "half"]])
-        this[k] = init[k] !== undefined ? init[k] : from ? from[k] : d;
+        this[k] = init[k] !== undefined ? init[k] : from ? fs[k] : d;
       if (this.mode === "navigate") throw new TypeError("Request: the mode navigate");
-      this.__headers = guarded(init.headers !== undefined ? init.headers : from ? from.headers : undefined,
+      this.__headers = guarded(init.headers !== undefined ? init.headers : from ? from.__headers : undefined,
                                this.mode === "no-cors" ? "request-no-cors" : "request");
       this.__bytes = null; this.__used = false;
       const body = init.body !== undefined ? init.body : null;
@@ -3935,14 +3940,16 @@ let source = {js|
         if (from.__used) throw new TypeError("Request: its body is read already");
         this.__bytes = from.__bytes;
       }
-      this.__signal = init.signal || (from ? from.signal : new AbortController().signal);
+      this.__signal = init.signal || (from && from.__signal) || new AbortController().signal;
     }
     get headers() { return this.__headers; }
     clone() {
       if (this.__used) throw new TypeError("Request.clone: its body is read already");
+      // (its request copied: its slots, not its own properties)
       const r = Object.create(Request.prototype);
-      Object.defineProperty(r, "__s", { value: Object.assign({}, this.__s) });
-      return Object.assign(r, this, { __headers: guarded(this.__headers, this.__headers.__guard), __used: false });
+      Object.defineProperty(r, "__s", { value: Object.assign({}, this.__s), configurable: true });
+      return Object.assign(r, { __headers: guarded(this.__headers, this.__headers.__guard), __bytes: this.__bytes,
+                                __used: false, __signal: this.__signal });
     }
     // (the Fetch Standard's: a script's request has no destination; not a
     // history or reload navigation)
