@@ -103,12 +103,20 @@ let poll () =
         (match Wifi.call w Wifi.Enabled with
          | e -> locked (fun () -> st.enabled <- e)
          | exception _ -> ());
+        Mynos.sleep 2.0;
+        loop w in
+      loop (Wifi.connect ())));
+  (* netd's card, in a domain of its own: netd holds a request until it
+     has an address (on the Wi-Fi, a network joined), and the Wi-Fi's
+     status must go on meanwhile *)
+  ignore (Domain.spawn (fun () ->
+      let rec loop () =
         (match Net.call (Net.connect ()) Net.Interface with
          | card, _ -> locked (fun () -> st.card <- card)
          | exception _ -> ());
         Mynos.sleep 2.0;
-        loop w in
-      loop (Wifi.connect ())))
+        loop () in
+      loop ()))
 
 (* a name cut to n cells (at a character's start), "~" where it was cut *)
 let fit n s =
