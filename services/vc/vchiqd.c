@@ -22,12 +22,19 @@
  * mailbox's VCHIQ_INIT, a doorbell register to wake it. MyNOS is the
  * "slave" side, the firmware the "master" (as Linux is).
  *
- * Stage 1 (this one): the handshake. The slots allocated (below the
+ * Stage 1: the handshake. The slots allocated (below the
  * VideoCore's 1 GB window, its bus address 0xC0000000 + physical), slot
  * zero filled in, the firmware given its address, its side waited for, a
  * CONNECT sent and its CONNECT waited for: each step logged. Then it
  * stays: the firmware writes into the slots from then on, so their memory
  * must never be freed (the process's end would free it).
+ *
+ * Stage 2 (this one): the firmware's mmal service opened (VCHIQ's OPEN,
+ * its OPENACK), and asked MMAL's version (GET_VERSION, a DATA message
+ * between the two services' ports): MMAL answers. Every message is copied
+ * out as it is read, so a slot of the firmware's goes back to it (its
+ * recycle queue, its recycle event) once read to its end; a slot of ours
+ * is taken only once the firmware gave it back.
  *
  * Written from the protocol, as Linux's vchiq_core.c and vchiq_arm.c
  * (dual BSD-3-Clause / GPL-2.0) implement it: the shared structures'
@@ -59,12 +66,23 @@
 
 #define MSG_PADDING     0
 #define MSG_CONNECT     1
+#define MSG_OPEN        2
+#define MSG_OPENACK     3
+#define MSG_CLOSE       4
+#define MSG_DATA        5
 #define TYPE_SHIFT      24
 #define MAKE_MSG(t, s, d) ((t) << TYPE_SHIFT | (s) << 12 | (d))
 
 #define FW_VCHIQ_INIT   0x00048010    /* the mailbox's tag: the slots' bus address */
 #define BUS_ALIAS       0xC0000000u   /* the VideoCore's view of the first GB */
 #define BELL2           0x848         /* (in the page of 0x...B000) the VideoCore's doorbell */
+
+#define FOURCC(a, b, c, d) ((a) << 24 | (b) << 16 | (c) << 8 | (d))   /* VCHIQ's */
+#define MMAL_MAGIC      ('m' | 'm' << 8 | 'a' << 16 | 'l' << 24)       /* MMAL's */
+#define MMAL_VERSION    15
+#define MMAL_VERSION_MIN 10
+#define MMAL_GET_VERSION 3
+#define MY_PORT         1             /* our mmal service's port */
 
 struct event { int armed, fired, unused; };
 struct shared {
@@ -122,43 +140,118 @@ static void signal_master(struct event * e)
   bells[BELL2 / 4] = 0;
 }
 
-/* a message of ours (no data: CONNECT), at our tx_pos, in our slots */
+/* a message of ours, at our tx_pos, in our slots: padding to a slot's end
+   if it does not fit; a new slot only once the firmware gave it back (our
+   slot_queue, up to its slot_queue_recycle): 0, or -1 if none came in 2 s */
 static int tx_pos;
-static void send_message(int msgid)
+static int send_message(int msgid, const void * data, unsigned int size)
 {
-  int qi = (tx_pos / SLOT_SIZE) & (SLOTS_PER_SIDE - 1);
-  struct header * h = (struct header *)(slot(zero->slave.slot_queue[qi]) + (tx_pos & (SLOT_SIZE - 1)));
+  unsigned int stride = (sizeof(struct header) + size + 7) & ~7u;
+  struct header * h;
+  int qi, t;
+  if (stride > SLOT_SIZE) return -1;
+  if (SLOT_SIZE - (tx_pos & (SLOT_SIZE - 1)) < (int)stride) {
+    struct header * pad;
+    qi = (tx_pos / SLOT_SIZE) & (SLOTS_PER_SIDE - 1);
+    pad = (struct header *)(slot(zero->slave.slot_queue[qi]) + (tx_pos & (SLOT_SIZE - 1)));
+    pad->msgid = MAKE_MSG(MSG_PADDING, 0, 0);
+    pad->size = SLOT_SIZE - (tx_pos & (SLOT_SIZE - 1)) - sizeof *pad;
+    clean(pad, sizeof *pad);
+    tx_pos += SLOT_SIZE - (tx_pos & (SLOT_SIZE - 1));
+  }
+  qi = tx_pos / SLOT_SIZE;
+  if ((tx_pos & (SLOT_SIZE - 1)) == 0) {
+    for (t = 0; ; t++) {
+      fresh(&zero->slave.slot_queue_recycle, sizeof(int));
+      if (qi < zero->slave.slot_queue_recycle) break;
+      if (t == 200) { mynos_log("vchiqd: no slot back from the VideoCore\n"); return -1; }
+      mynos_sleep(10000);
+    }
+    fresh(&zero->slave.slot_queue[qi & (SLOTS_PER_SIDE - 1)], sizeof(int));
+  }
+  h = (struct header *)(slot(zero->slave.slot_queue[qi & (SLOTS_PER_SIDE - 1)]) + (tx_pos & (SLOT_SIZE - 1)));
+  if (size) memcpy(h + 1, data, size);
+  h->size = size;
   h->msgid = msgid;
-  h->size = 0;
-  clean(h, sizeof *h);
-  tx_pos += sizeof *h;                /* (a stride: the header, 8 bytes) */
+  clean(h, sizeof *h + size);
+  tx_pos += stride;
+  fresh(&zero->slave.tx_pos, sizeof(int));
   zero->slave.tx_pos = tx_pos;
-  clean(&zero->slave.tx_pos, sizeof zero->slave.tx_pos);
+  clean(&zero->slave.tx_pos, sizeof(int));
   signal_master(&zero->master.trigger);
+  return 0;
 }
 
-/* the master's messages, from rx_pos on: the type of each logged; 1 when a
-   CONNECT came */
+/* a slot of the firmware's, read to its end: back to it */
+static void recycle(int s)
+{
+  int r;
+  fresh(&zero->master, sizeof zero->master);
+  r = zero->master.slot_queue_recycle;
+  zero->master.slot_queue[r & (SLOTS_PER_SIDE - 1)] = s;
+  clean(&zero->master.slot_queue[r & (SLOTS_PER_SIDE - 1)], sizeof(int));
+  zero->master.slot_queue_recycle = r + 1;
+  clean(&zero->master.slot_queue_recycle, sizeof(int));
+  signal_master(&zero->master.recycle);
+}
+
+/* what came: the handshake's CONNECT, our service's OPENACK (its port,
+   its version), a DATA message for it (its first bytes kept) */
+static int connected, mmal_port = -1, mmal_version, got_data;
+static unsigned char data_in[512];
+static unsigned int data_len;
+
+static void handle(struct header * h)
+{
+  int type = (unsigned int)h->msgid >> TYPE_SHIFT, src = (h->msgid >> 12) & 0xFFF, dst = h->msgid & 0xFFF;
+  if (type == MSG_PADDING) return;
+  if (type == MSG_CONNECT) { connected = 1; return; }
+  if (type == MSG_OPENACK && dst == MY_PORT) {
+    mmal_port = src;
+    if (h->size >= 2) { fresh(h + 1, 2); mmal_version = *(short *)(h + 1); }
+    return;
+  }
+  if (type == MSG_DATA && dst == MY_PORT) {
+    data_len = h->size < sizeof data_in ? h->size : sizeof data_in;
+    fresh(h + 1, data_len);
+    memcpy(data_in, h + 1, data_len);
+    got_data = 1;
+    return;
+  }
+  mynos_log("vchiqd: the VideoCore's message %d (%d bytes, ports %d to %d)\n", type, h->size, src, dst);
+}
+
+/* the master's messages, from rx_pos on, each handled; a slot read to its
+   end, recycled */
 static int rx_pos;
 static int receive(void)
 {
-  int connected = 0, end;
+  int end;
   fresh(&zero->master, sizeof zero->master);
   end = zero->master.tx_pos;
-  while (rx_pos < end) {
-    int qi = (rx_pos / SLOT_SIZE) & (SLOTS_PER_SIDE - 1), s = zero->master.slot_queue[qi], type;
+  while (rx_pos != end) {
+    int qi = (rx_pos / SLOT_SIZE) & (SLOTS_PER_SIDE - 1), s = zero->master.slot_queue[qi];
     struct header * h;
     if (s <= 0 || s >= MAX_SLOTS) { mynos_log("vchiqd: the VideoCore's slot %d at %d: not a slot\n", s, rx_pos); return -1; }
     h = (struct header *)(slot(s) + (rx_pos & (SLOT_SIZE - 1)));
     fresh(h, sizeof *h);
-    type = (unsigned int)h->msgid >> TYPE_SHIFT;
-    if (type != MSG_PADDING)
-      mynos_log("vchiqd: the VideoCore's message %d (%d bytes, ports %d to %d)\n", type, h->size,
-                (h->msgid >> 12) & 0xFFF, h->msgid & 0xFFF);
-    if (type == MSG_CONNECT) connected = 1;
-    rx_pos += (int)((sizeof *h + h->size + sizeof *h - 1) & ~(sizeof *h - 1));
+    handle(h);
+    rx_pos += (int)((sizeof *h + h->size + 7) & ~7u);
+    if ((rx_pos & (SLOT_SIZE - 1)) == 0) recycle(s);
   }
-  return connected;
+  return 0;
+}
+
+/* the firmware's messages read until *flag is set: 1, or 0 after 2 s */
+static int wait_for(int * flag)
+{
+  int t;
+  for (t = 0; t < 200; t++) {
+    if (receive() < 0) return 0;
+    if (*flag) return 1;
+    mynos_sleep(10000);
+  }
+  return 0;
 }
 
 /* the VideoCore's doorbells: a Pi 4's or 400's, else a Pi 3's (the
@@ -241,13 +334,36 @@ int main(void)
   else {
     mynos_log("vchiqd: the VideoCore's side: slots %d to %d, sync %d\n",
               zero->master.slot_first, zero->master.slot_last, zero->master.slot_sync);
-    int r = 0;
-    send_message(MAKE_MSG(MSG_CONNECT, 0, 0));
-    for (t = 0; t < 200 && r == 0; t++) {
-      if ((r = receive()) == 0) mynos_sleep(10000);
+    send_message(MAKE_MSG(MSG_CONNECT, 0, 0), NULL, 0);
+    if (!wait_for(&connected)) mynos_log("vchiqd: no CONNECT from the VideoCore in 2 s\n");
+    else {
+      int got_ack = 0;
+      struct { int fourcc, client_id; short version, version_min; } open =
+        { FOURCC('m', 'm', 'a', 'l'), 0, MMAL_VERSION, MMAL_VERSION_MIN };
+      mynos_log("vchiqd: connected to the VideoCore\n");
+      /* the mmal service */
+      send_message(MAKE_MSG(MSG_OPEN, MY_PORT, 0), &open, sizeof open);
+      for (t = 0; t < 200 && mmal_port < 0; t++) { receive(); if (mmal_port < 0) mynos_sleep(10000); }
+      got_ack = mmal_port >= 0;
+      if (!got_ack) mynos_log("vchiqd: the mmal service did not open in 2 s\n");
+      else {
+        struct { unsigned int magic, type, control_service, context, status, padding; unsigned int u[4]; } m;
+        mynos_log("vchiqd: the mmal service opened (its port %d, VCHIQ version %d)\n", mmal_port, mmal_version);
+        memset(&m, 0, sizeof m);
+        m.magic = MMAL_MAGIC;
+        m.type = MMAL_GET_VERSION;
+        m.context = 1;
+        send_message(MAKE_MSG(MSG_DATA, MY_PORT, mmal_port), &m, sizeof m);
+        if (!wait_for(&got_data)) mynos_log("vchiqd: MMAL did not answer in 2 s\n");
+        else {
+          unsigned int * r = (unsigned int *)data_in;
+          if (data_len >= 40 && r[0] == MMAL_MAGIC && r[1] == MMAL_GET_VERSION)
+            mynos_log("vchiqd: MMAL %u.%u (at least %u)\n", r[7], r[8], r[9]);
+          else mynos_log("vchiqd: MMAL answered %u bytes, type %u, status %u\n", data_len,
+                         data_len >= 8 ? r[1] : 0, data_len >= 20 ? r[4] : 0);
+        }
+      }
     }
-    if (r > 0) mynos_log("vchiqd: connected to the VideoCore\n");
-    else if (r == 0) mynos_log("vchiqd: no CONNECT from the VideoCore in 2 s\n");
   }
   /* the firmware has the slots: never freed */
   for (;;) mynos_sleep(3600UL * 1000000UL);

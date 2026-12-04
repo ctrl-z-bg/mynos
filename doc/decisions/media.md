@@ -624,7 +624,12 @@ exists, as of 2026-12-02:
      side waited for, a CONNECT sent (the doorbell, BELL2) and its
      CONNECT received. On a Pi 400: connected. The slots stay the
      firmware's: `vchiqd` never ends once it gave them.
-  2. the firmware's `mmal` service opened (VCHIQ's OPEN, OPENACK);
+  2. **the firmware's `mmal` service opened (done):** VCHIQ's OPEN
+     (fourcc `mmal`, versions 15 and 10), its OPENACK; then MMAL's
+     GET_VERSION as a DATA message between the two ports. A slot of the
+     firmware's goes back to it once read (its recycle queue and event),
+     one of ours is taken once given back. On a Pi 400: the service
+     opened, MMAL 16.1 answered;
   3. MMAL's `ril.video_decode`: H.264 in, pictures out (VCHIQ's bulk
      transfers), a test file first;
   4. a decoder service (`decode/1`) mediad uses for H.264 when there is
