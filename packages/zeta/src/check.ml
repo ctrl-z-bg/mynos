@@ -92,7 +92,7 @@ and st =
   | SAsm of (string * ex) list * string option * string * proc
   | SCmd of cmd
   | SResume of int                      (* a script's resume point k *)
-  | SDispatch of ex * int               (* a script's start: to resume point pc (1..n), 0 falls through *)
+  | SDispatch of ex * int               (* a script's start: pc 255 (done) returns, 1..n to resume point pc, 0 falls through *)
 
 and cmd =
   | Screen of string                    (* "tiles" "text" *)
@@ -4973,7 +4973,7 @@ let check (decls : Syntax.decl list) : game =
           cur_script := None;
           let sv = mk (V self) U8 in
           let pcx = mk (Ix (pc, sv)) U8 in
-          p.body <- [ SIf (mk (Cmp ("==", pcx, mk (K 255) U8)) Bool, [ SReturn None ], []); SDispatch (pcx, ctx.s_k) ]
+          p.body <- [ SDispatch (pcx, ctx.s_k) ]
                     @ b @ [ SSetIx (pc, sv, mk (K 255) U8) ];
           typed := p :: !typed) info.ascripts) !actor_decls;
   (* a scroller's auto steps from the scenes' update: a game of main

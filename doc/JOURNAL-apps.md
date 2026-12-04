@@ -3858,3 +3858,32 @@ the same). shooter.zt 35.4 → 34.8 kT, skyraid 24.5 → 23.9, robotron
 −0.26 kT.
 **Lesson.** Evaluating out of order is safe when the moved value calls
 nothing: the others are reads; say so in the guard, not in a comment.
+
+## 2026-12-04 — Zeta against msxdsl's code: a log that cost a register (mynos-3rsx.51.4)
+
+**Symptom.** shooter.zt 34.8 kT a frame, msxdsl's shooter_y (profiled
+with the same input) 32.0. The runtime was the first suspect.
+**Diagnosis.** The runtime is not it: rt_vcopy 2910 T against 2915, the
+BIOS 2474 against 2474, rt_dl_out 1650 against 1621 (Zeta's runtime is
+msxdsl's). The gap is in the enemies' code (script, update, drawing:
+~9.3 kT against ~8.1). Side by side: msxdsl keeps the slot in C in
+Foe's script, Zeta read it from RAM (13 T an access); its fields are laid
+out on several pages at one offset, so that L = slot serves many of them
+(`ld l,c / ld h,P`); its script dispatch is a jump table. Zeta's
+heuristic had chosen self in C for the script (a gain of 444) and dropped
+it for one line: `log "gone {}"`, whose `call rt_dbg_str` may write C. A
+log is in the debug builds only, the ones the tests and the measures
+run: the game without --debug had self in C, the measure did not.
+**Fix.** gen.ml: a log's calls save BC around them when self is in C,
+not counted against it (the debug build decides as the release does);
+SDispatch reads pc once (`cp 255 / ret z`, the done test was a second
+read, check.ml no longer emits it apart), its jumps through jp_ (made
+jr when near); jump threading before the relaxation: a jump to a local
+label whose first instruction is an unconditional jump goes to that
+one's target (`jp z,.r7` to `.r7: jr .z74`). The jump table: with 7
+resume points it costs about what the chain does on average (58 T
+against 14 T a point), not taken. shooter.zt 34.8 → 34.0 kT.
+**Lesson.** Measure the same thing as the comparison: a debug-only line
+changed a register choice, so the measured build was not the game. And
+before optimizing the runtime, profile the reference: the same routines
+cost the same.

@@ -3865,3 +3865,12 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   `ld a,(hl) / ld r,a` before a load of A as `ld r,(hl)`. Mean T a frame,
   MSX1: shooter 35406 → 34776, skyraid 24545 → 23892, robotron 34014 →
   33752, shooter_x 35922 → 35675, racer 27820 → 27652. 305 ok.
+- **2026-12-04** — Zeta codegen against msxdsl's own (mynos-3rsx.51.4):
+  msxdsl's shooter_y profiled with the same input (32.0 kT; the runtime's
+  vcopy, BIOS and display list cost the same in both: the gap is in the
+  generated code). A log's calls save BC when self is in C (the debug
+  build kept Foe's script off C for its `log`, the game without --debug
+  not); a script's done test and its dispatch read pc once (`cp 255 /
+  ret z`); jump threading (a jump to a label whose first instruction is
+  a jump goes to that one's target), the dispatch's jumps through it.
+  shooter 34776 → 34026 (MSX1), shooter_x 35675 → 35527. 305 ok.

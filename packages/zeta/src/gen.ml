@@ -983,11 +983,10 @@ and stmt = function
   | SCmd c -> command c
   | SResume k -> label (Printf.sprintf ".r%d" k)
   | SDispatch (pc, n) ->
-    (* pc 0 falls through to the start, k jumps to resume point k *)
-    if n > 0 then begin
-      gen8 pc;
-      for k = 1 to n do emit "dec a"; emit "jp z,.r%d" k done
-    end
+    (* pc read once: 255 (the script done) returns, 0 falls through to the
+       start, k jumps to resume point k *)
+    gen8 pc; emit "cp 255"; emit "ret z";
+    for k = 1 to n do emit "dec a"; jp_ "z" (Printf.sprintf ".r%d" k) done
 
 and for_loop marked s lo hi step incl body =
     let top = fresh () and next = fresh () and out = fresh () in
@@ -1121,14 +1120,20 @@ and command = function
   | Cls -> use "rt_txt_clear"; di (); emit "call rt_txt_clear"; ei ()
   | Logs [] -> ()                    (* a log without --debug: nothing *)
   | Logs parts ->
+    (* a method's self kept in C: BC saved around each of the log's calls
+       (a debug build's only: not counted against self in C, so that the
+       game without --debug is the one measured) *)
+    let dcall r =
+      if !self_in_c <> None then (emit "push bc"; emit "call %s ;@safe" r; emit "pop bc ;@safe")
+      else emit "call %s" r in
     List.iter (function
-        | Either.Left l -> use "rt_dbg_str"; emit "ld hl,%s" l; emit "call rt_dbg_str"
+        | Either.Left l -> use "rt_dbg_str"; emit "ld hl,%s" l; dcall "rt_dbg_str"
         | Either.Right v ->
           gen v;
           if not (wide v.t) then (if signed v.t then (emit "ld l,a"; emit "rla"; emit "sbc a,a"; emit "ld h,a") else (emit "ld l,a"; emit "ld h,0"));
           let r = if signed v.t then "zt_dbg_sdec" else "zt_dbg_dec" in
-          use r; emit "call %s" r) parts;
-    use "zt_dbg_nl"; emit "call zt_dbg_nl"
+          use r; dcall r) parts;
+    use "zt_dbg_nl"; dcall "zt_dbg_nl"
   | WaitFrame ->
     if !in_irq then fail "wait frame in the interrupt";
     if !line_wait then begin
@@ -2208,6 +2213,31 @@ let build (g : game) =
       end else
       fail "the assembly fails at its line %d (%s): %s" line
         (match List.nth_opt lines (line - 1) with Some l -> String.trim l | None -> "?") m in
+  (* a jump to a local label whose first instruction is a jump always
+     goes straight to that one's target (jump threading: .r7: jr .z76) *)
+  let () =
+    let alias = Hashtbl.create 64 in
+    let pending = ref [] and scope = ref "" in
+    List.iter (fun l ->
+        let t = String.trim l in
+        if t = "" || t.[0] = ';' then ()
+        else if String.ends_with ~suffix:":" t && not (String.contains t ' ') then begin
+          let name = String.sub t 0 (String.length t - 1) in
+          if name.[0] = '.' then (if not (String.starts_with ~prefix:".zj" name) then pending := name :: !pending)
+          else (scope := name; pending := [])
+        end else begin
+          (if String.starts_with ~prefix:"@@J" t then
+             match Hashtbl.find_opt jumps (int_of_string (String.sub t 3 (String.length t - 3))) with
+             | Some ("", target, _, pl) when target.[0] = '.' && pl = !scope ->
+               List.iter (fun n -> Hashtbl.replace alias (pl, n) target) !pending
+             | _ -> ());
+          pending := []
+        end) (String.split_on_char '\n' template);
+    let rec final pl t n = match Hashtbl.find_opt alias (pl, t) with
+      | Some t' when n < 8 && t' <> t -> final pl t' (n + 1)
+      | _ -> t in
+    Hashtbl.filter_map_inplace (fun _ ((cc, target, short, pl) as j) ->
+        if target <> "" && target.[0] = '.' then Some (cc, final pl target 0, short, pl) else Some j) jumps in
   (* jr where the target is near: assemble, shorten, again until nothing
      changes (shortening a jump only brings the others' targets nearer) *)
   (* (the sizes checked once the jumps are short: a bank full with the
