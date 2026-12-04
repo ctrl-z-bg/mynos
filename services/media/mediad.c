@@ -308,6 +308,17 @@ static void close_ring(struct session * s)
   s->silent = 0;
 }
 
+/* a video's pictures: shown, dropped, the time they cost (media.md,
+   Testing); [how]: ended, or closed (a page left, a YouTube Short
+   looping until the next replaces it, which never ends) */
+static void log_video(struct session * s, const char * how)
+{
+  if (s->vshown || s->vdropped)
+    mynos_log("mediad: video %s %dx%d to %dx%d: %lld pictures shown, %lld dropped; decoded in %lld ms, "
+              "converted in %lld ms (%s)\n", vcodec_name(s->m.vcodec), s->m.vwidth, s->m.vheight, s->vw, s->vh,
+              s->vshown, s->vdropped, s->vdecode_us / 1000, s->vconvert_us / 1000, how);
+}
+
 /* the end of a session's playing: ended or failed; wait answered */
 static void finish(struct session * s, int state)
 {
@@ -318,10 +329,7 @@ static void finish(struct session * s, int state)
     /* the decoding's cost, against the time it plays (media.md, Testing) */
     mynos_log("mediad: %s %s, %d Hz: %lld ms decoded in %lld ms\n", s->m.fmt->name,
               s->m.codec ? s->m.codec : "?", s->m.rate, s->final_ms, s->decode_us / 1000);
-    if (s->vthread_on)
-      mynos_log("mediad: video %s %dx%d to %dx%d: %lld pictures shown, %lld dropped; decoded in %lld ms, "
-                "converted in %lld ms\n", vcodec_name(s->m.vcodec), s->m.vwidth, s->m.vheight, s->vw, s->vh,
-                s->vshown, s->vdropped, s->vdecode_us / 1000, s->vconvert_us / 1000);
+    if (s->vthread_on) log_video(s, "ended");
   }
   close_ring(s);
   s->state = state;
@@ -336,6 +344,7 @@ static void video_stop(struct session * s);
 static void drop(struct session * s)
 {
   video_stop(s);
+  if (s->state != S_ENDED) log_video(s, "closed");
   if (s->waiter >= 0) {
     s->m.error = "the session was closed";
     finish(s, S_FAILED);
