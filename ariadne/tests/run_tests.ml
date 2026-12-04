@@ -694,6 +694,31 @@ let sources () =
        | Some (i, p, q) -> Printf.printf "line %d: %s (incremental) vs %s (whole)\n" i p q | None -> ());
    let dirty = match c.Layout.c_dirty with Some d -> Hashtbl.length d | None -> -1 in
    check "layout: pictures arriving, a sized img's ancestors clean" (x = y && dirty = 7));
+  (* a web font arriving after the first layout, used by a ::before alone
+     (an icon font's glyph: Divi's menu bar, ETmodules' 'a'): its element
+     laid out again, as a whole layout with the font (mynos-b1y9) *)
+  (let html = {|<style>@font-face{font-family:Icons;src:url(http://x.example/icons.ttf) format("truetype")}
+     body{font:16px sans-serif} .m::before{content:"WWWW";font-family:Icons}</style>
+     <div><div><p>x <span class=m>y</span> z</p></div></div><div style="height:5px"></div>|} in
+   let doc = Html.parse html in
+   let sheets = List.concat_map (function
+       | Style.Inline_sheet (t, media) -> [ Style.parse_sheet ?media t ]
+       | _ -> []) (Style.sources doc) in
+   let st = Style.compute ~width:800 ~height:600 sheets doc in
+   let c = Layout.new_cache () in
+   let before = Layout.dump (Layout.layout ~cache:c ~width:800 ~height:600 st doc) in
+   let mono = List.find_map (fun d ->
+       let p = Filename.concat d "LiberationMono-Regular.ttf" in
+       if Sys.file_exists p then Some (In_channel.with_open_bin p In_channel.input_all) else None) (Fonts.dirs ()) in
+   match mono with
+   | None -> check "layout: LiberationMono-Regular.ttf found (a web font arriving)" false
+   | Some data ->
+     Fonts.fetched "http://x.example/icons.ttf" data;
+     let inc = Layout.dump (Layout.layout ~cache:c ~changed:(Hashtbl.create 1) ~width:800 ~height:600 st doc) in
+     let whole = Layout.dump (Layout.layout ~width:800 ~height:600 st doc) in
+     if inc <> whole then (match first_difference inc whole with
+         | Some (i, p, q) -> Printf.printf "line %d: %s (incremental) vs %s (whole)\n" i p q | None -> ());
+     check "layout: a web font arriving for a ::before alone, its element laid out again" (before <> whole && inc = whole));
   (* an SVG <use>: clean while what it refers to is; laid out again when
      that changes (its path's colour), as a whole layout *)
   (let doc = Html.parse {|<svg style="display:none"><symbol id=i viewBox="0 0 10 10"><path id=p d="M0 0H10V10z" fill="red"/></symbol></svg>

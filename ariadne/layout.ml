@@ -4668,10 +4668,14 @@ let prepare_cache c ~image ~width ~height (styles : Style.styles) (doc : Dom.nod
              Hashtbl.replace looked src changed;
              changed && not (sized n))
         | None -> false) in
-  (* an element's font: a web font that arrived since changes it (its
-     text measured anew) *)
+  (* an element's font, and its ::before's and ::after's (their text is
+     in its lines: an icon font's glyph, Divi's menu bar's ETmodules 'a'):
+     a web font that arrived since changes one (its text measured anew) *)
   let refont (n : Dom.node) st = timed "prepare_fonts" @@ fun () ->
-    let k = (Metrics.font st).Fonts.key in
+    let pseudo which = match Style.pseudo styles n which with
+      | Some (ps, _) -> " " ^ which ^ ":" ^ (Metrics.font ps).Fonts.key
+      | None -> "" in
+    let k = (Metrics.font st).Fonts.key ^ pseudo "before" ^ pseudo "after" in
     let was = Hashtbl.find_opt c.c_font_keys n.id in
     Hashtbl.replace c.c_font_keys n.id k;
     was <> None && was <> Some k in
