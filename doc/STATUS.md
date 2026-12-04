@@ -15,7 +15,7 @@ found along the way, bug by bug, is in `doc/JOURNAL.md` (shared with
 ports, SMP, the Raspberry Pis) and `doc/JOURNAL-apps.md` (the
 applications, from `main`).
 
-Last updated: 2026-12-03
+Last updated: 2026-12-04
 
 ---
 
@@ -3772,3 +3772,16 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   never ran `on hurt:` (JOURNAL-apps); `hp CONST`; a draw's frame
   computed once. MSX1 40.2 kT a frame on average, 56.5 at worst
   (msxdsl's 30.6 and 43.8: the codegen, mynos-3rsx.51.4).
+- **2026-12-04** — Zeta: shooter_x.zt, msxdsl's shooter kit's horizontal
+  game (shooter_x) on the MSX1, MSX2, ZX 48K and 128K (a package example):
+  the same game as shooter.zt, written once in tests/zeta/games/shooter/
+  game.zt (`use "shooter"`, the enemies in along / across coordinates as
+  the kit's), each axis its art, scroller, ship and numbers. New forms:
+  `sprite … turn [N]` (SPEC B2), the ship's `world W` (a solid tile under
+  its box hurts it) and `bounds (x0, y0)..(x1, y1)` (L14), `bounds kill
+  on W` (L22), `Scroller smooth … clash fg` (L6), waves on axis x (L23).
+  Fixed: `auto` and the waves ran on the screens too (the title), now
+  the scenes only; the smooth scroller's tile pairs from pattern 128 drew
+  over the tiles declared after the map's (the hud's), now at the top of
+  the patterns (JOURNAL-apps). MSX1 39.6 kT a frame on average, 51.9 at
+  worst (msxdsl's 27.2 median, 49.0 worst).

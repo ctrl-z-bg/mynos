@@ -932,9 +932,21 @@ let expand_actor ctx (dline : int) (a : actor) =
         | Some { e = Name "y"; _ } -> false, true
         | Some { e = Int 8; _ } | None -> true, true
         | Some _ -> err dline "ship … dirs 8, dirs x or dirs y" in
-      (match bounds_l with
-       | Some (_, [ TName "clamp" ], _) | None -> ()
-       | Some (_, _, l) -> err l "a ship's bounds: clamp (to the arena)");
+      (* bounds [clamp] (x0, y0)..(x1, y1): a box of its own (the
+         horizontal shooter's ship on the left of the screen, its shots
+         and the enemies' in the arena) *)
+      let x0, y0, x1, y1 = match bounds_l with
+        | Some (_, [ TName "clamp" ], _) | None -> x0, y0, x1, y1
+        | Some (_, (TName "clamp" :: (TOp "(" :: _ as t) | (TOp "(" :: _ as t)), l) ->
+          let st = { toks = t; no = l } in
+          (match (range st).e with
+           | Range ({ e = List [ a; b ]; _ }, { e = List [ c; d ]; _ }, false) when at_end st ->
+             let x0 = int_of l a and y0 = int_of l b and x1 = int_of l c and y1 = int_of l d in
+             if not (0 <= x0 && x0 < x1 && x1 <= 256 && 0 <= y0 && y0 < y1 && y1 <= 192) then
+               err l "bounds (x0, y0)..(x1, y1): inside the screen, 0..256 by 0..192";
+             x0, y0, x1, y1
+           | _ -> err l "a ship's bounds: clamp (to the arena), or (x0, y0)..(x1, y1)")
+        | Some (_, _, l) -> err l "a ship's bounds: clamp (to the arena), or (x0, y0)..(x1, y1)" in
       pr "    proc walk_(mx: i8, my: i8):\n        dx = 0\n        dy = 0\n";
       if ax then pr "        if mx > 0: dx = P_SPEED\n        elif mx < 0: dx = -P_SPEED\n";
       if ay then pr "        if my > 0: dy = P_SPEED\n        elif my < 0: dy = -P_SPEED\n";
@@ -971,9 +983,19 @@ let expand_actor ctx (dline : int) (a : actor) =
           true in
       let ship_dying = match line "hurt" with
         | Some (_, t, l) -> opt_of (words l [ "entry" ] t) "dying" <> None | None -> false in
-      pr "    proc control():\n%s        if safe > 0: safe -= 1\n        walk_(move.x, move.y)\n%s        look_()\n"
+      (* world W (a scroller, a world): a solid tile under one of its
+         box's corners, not while safe, is a hit (the cave's walls) *)
+      let walls = match opt_of a.aopts "world" with
+        | Some { e = Name w; _ } ->
+          let bx, by, bw, bh = hb in
+          let c cx cy = Printf.sprintf "%s.flags_at(__px + %d, __py + %d)" w cx cy in
+          Printf.sprintf "        if safe == 0:\n            let __px: u8 = u8(x)\n            let __py: u8 = u8(y)\n            if (%s | %s | %s | %s) & 1 != 0:\n                hurt()\n%s"
+            (c bx by) (c (bx + bw - 1) by) (c bx (by + bh - 1)) (c (bx + bw - 1) (by + bh - 1))
+            (if ship_dying then "                return\n" else "")
+        | _ -> "" in
+      pr "    proc control():\n%s        if safe > 0: safe -= 1\n        walk_(move.x, move.y)\n%s%s        look_()\n"
         (if ship_dying then "        if dying_t > 0:\n            dying_t -= 1\n            if dying_t == 0: respawn_()\n            return\n" else "")
-        (if fires then "        shoot_()\n" else "");
+        walls (if fires then "        shoot_()\n" else "");
       if not (has_method "update") then pr "    update:\n        control()\n";
       hurt_text (fun () -> pr "        dx = 0\n        dy = 0\n")
     end else if racer then begin
@@ -1146,12 +1168,23 @@ let expand_actor ctx (dline : int) (a : actor) =
          sprite's 16 x 16 with sprite), against the arena or the screen *)
       let bk = match bounds_l with
         | Some (_, mode :: rest, l) ->
+          (* on W: the world whose solid tiles kill too (a shot's, without
+             making it a body as world W does) *)
+          let rest, w = match List.rev rest with
+            | TName ww :: TName "on" :: r ->
+              if mode <> TName "kill" then err l "bounds … on W: bounds kill's";
+              List.rev r, ww
+            | _ -> rest, w in
           let bx, by, bw, bh = match rest with
             | [] -> hb | [ TName "sprite" ] -> (0, 0, 16, 16) | _ -> err l "bounds kill | clamp | bounce [sprite]" in
           (match mode with
            | TName "kill" ->
-             Printf.sprintf "        if u16(%s) + %d < %d or u16(%s) + %d > %d or u16(%s) + %d < %d or u16(%s) + %d > %d: kill\n"
-               (px "x") bx x0 (px "x") (bx + bw) x1 (px "y") by y0 (px "y") (by + bh) y1
+             (* with a world (world W, the game's, or on W): a solid tile
+                under the box's centre kills too (a shot against the cave) *)
+             let wall = if w = "" then ""
+               else Printf.sprintf " or %s.flags_at(%s + %d, %s + %d) & 1 != 0" w (px "x") (bx + bw / 2) (px "y") (by + bh / 2) in
+             Printf.sprintf "        if u16(%s) + %d < %d or u16(%s) + %d > %d or u16(%s) + %d < %d or u16(%s) + %d > %d%s: kill\n"
+               (px "x") bx x0 (px "x") (bx + bw) x1 (px "y") by y0 (px "y") (by + bh) y1 wall
            | TName (("clamp" | "bounce") as m) ->
              let lo v b lim = max 0 (lim - b) and hi v b sz lim = lim - b - sz in
              let one v b sz l0 l1 back =
@@ -2966,7 +2999,17 @@ let waves_text decls k line toks (lines : (tok list * int) list) =
       | _ -> false) decls in
   p "proc %s():\n    %s = 0\n    %s = %d\n" (w "reset") (w "i") (w "on") (if is_road then 0 else 1);
   if any_squad then p "    for __s in 0..%d: %s[__s] = 0\n" squads (w "sn");
-  let ycalc = if key = "at" then Printf.sprintf "%s.row_y(%s.at())" road road
+  (* .y (where the record's row is on the screen): only when a line reads
+     it (a scroller on axis x has no row_y) *)
+  let rec reads_y prev = function
+    | TOp "." :: TName "y" :: _ when (match prev with Some (TName _ | TOp (")" | "]")) -> false | _ -> true) -> true
+    | x :: r -> reads_y (Some x) r
+    | [] -> false in
+  let reads_y = reads_y None in
+  let uses_y = List.exists (fun (_, _, st, sq, _) ->
+      reads_y st || (match sq with Some (g, n) -> reads_y g || reads_y n | None -> false)) kinds in
+  let ycalc = if not uses_y then "0"
+    else if key = "at" then Printf.sprintf "%s.row_y(%s.at())" road road
     else Printf.sprintf "%s.row_y(%s[__k])" road (w "row") in
   let threshold = match at, key with
     | _, "at" -> road ^ ".progress()"
@@ -2981,7 +3024,8 @@ let waves_text decls k line toks (lines : (tok list * int) list) =
     p "                %s[__s] = %s[__s]\n                %s[__s] -= 1\n" (w "st") (w "sg") (w "sn");
     p "                let __k: u16 = %s[__s]\n                let __i: u8 = %s[__s]\n                %s[__s] += 1\n"
       (w "sk") (w "si") (w "si");
-    p "                let __last: bool = %s[__s] == 0\n                let __y: u8 = %s\n" (w "sn") ycalc;
+    p "                let __last: bool = %s[__s] == 0\n" (w "sn");
+    if uses_y then p "                let __y: u8 = %s\n" ycalc;
     let first = ref true in
     List.iter (fun (_, i, st, sq, _) -> match sq with
         | Some _ ->
@@ -2998,7 +3042,8 @@ let waves_text decls k line toks (lines : (tok list * int) list) =
     p "        if __f == 255 and (%s): return\n"
       (String.concat " or " (List.map (fun i -> Printf.sprintf "%s[__k] == %d" (w "k") i) sq_ids))
   end;
-  p "        %s += 1\n        let __y: u8 = %s\n" (w "i") ycalc;
+  p "        %s += 1\n" (w "i");
+  if uses_y then p "        let __y: u8 = %s\n" ycalc;
   List.iteri (fun j (_, i, st, sq, _) ->
       let kw = if j = 0 then "if" else "elif" in
       match sq with

@@ -732,6 +732,7 @@ sprite hero_s = png "hero.png" size 16 mirror          # frames from left to rig
 sprite hero_s = txt "hero.txt" size 16 mirror color light_green   # art in text
 sprite car_s = txt "car.txt" palette {'R': medium_red, 'K': black} layers 2   # colours in text
 sprite boss_s = png "boss.png" figure (32, 32) layers 2 # MSX2
+sprite ship_s = txt "ship.txt" palette {'W': white} turn     # drawn pointing up, shown pointing right
 sprite (slime, archer, bat) = png "sprites/{}.png" size 16        # by position; not yet
 sprites spr = png "sprites/*.png" size 16               # a bank: spr.hero, spr.grunt; not yet
 sprites keep Hero, Boss                                 # never flickering (MSX1: 4 per line); not yet (zt has draw … first)
@@ -743,6 +744,12 @@ sprites clash                                           # ZX: the sprite's colou
   character its colour, the art then taken as a png's: `layers 2`
   (2026-12-03, racer.zt's car: red, then the windows and wheels). A frame smaller than `size` is completed with `.` on
   the right and at the bottom.
+- **`turn [N]`** (a txt's, 2026-12-04): each frame N quarter turns
+  clockwise (1 without N): what was drawn pointing up points right
+  (msxdsl's `art.turn`; shooter_x.zt shows shooter.zt's art turned). A
+  figure drawn as its quarters turns each quarter: the game draws them in
+  their new places (the top left one is the bottom left turned). A png
+  turned: **Not yet**.
 - **A bank** (a single name for many files, or for the entries of an
   `.afb`, §B3) is a namespace like a tile sheet: `spr.hero` does not
   clash with the singleton `hero`. **Built so far:** the `.afb` banks.

@@ -3284,9 +3284,10 @@ let load_map line (w : Syntax.world) =
    horizontal neighbours (a, b) of the map, P of them, and for each shift
    s of the steps the pattern of a's pixels from column s * 8 / steps
    followed by b's, its 8x1 rows two colours (a's background if it is
-   there, else the commonest; a third colour an error naming the pair);
-   the map one column narrower, of pair numbers from 128 *)
-and smooth_map line (ts : tileset) cells h (flags : int array) w steps =
+   there, else the commonest; a third colour an error naming the pair,
+   or with clash fg painted with the commonest other: msxdsl's
+   clash="fg"); the map one column narrower, of pair numbers, the pairs at the top of the patterns (256 - steps * P to 255) *)
+and smooth_map ?(fg_clash = false) line (ts : tileset) cells h (flags : int array) w steps =
   let index = Hashtbl.create 64 and pairs = ref [] and np = ref 0 in
   let pmap = Array.make ((w - 1) * h) 0 in
   for r = 0 to h - 1 do
@@ -3295,7 +3296,7 @@ and smooth_map line (ts : tileset) cells h (flags : int array) w steps =
       let p = match Hashtbl.find_opt index k with
         | Some p -> p
         | None -> let p = !np in Hashtbl.replace index k p; pairs := k :: !pairs; incr np; p in
-      pmap.(r * (w - 1) + c) <- 128 + p
+      pmap.(r * (w - 1) + c) <- p
     done
   done;
   let pairs = Array.of_list (List.rev !pairs) and np = !np in
@@ -3305,6 +3306,10 @@ and smooth_map line (ts : tileset) cells h (flags : int array) w steps =
       (match fits with st :: _ -> Printf.sprintf "steps %d (%d patterns)" st (np * st)
                      | [] -> "fewer distinct tile pairs (fewer kinds of tiles side by side)")
   end;
+  (* the pairs at the top of the patterns (pb .. 255), the other tiles
+     from 128 up below them (a hud's) *)
+  let pb = 256 - np * steps in
+  Array.iteri (fun i p -> pmap.(i) <- pb + p) pmap;
   let pat = Array.of_list ts.ts_pat and col = Array.of_list ts.ts_col in
   let pixel t x y =
     let t = t - 128 in
@@ -3326,8 +3331,8 @@ and smooth_map line (ts : tileset) cells h (flags : int array) w steps =
             else fst (List.hd (List.sort (fun (c1, n1) (c2, n2) -> if n1 <> n2 then compare n2 n1 else compare c1 c2) all)) in
           let others = List.sort (fun (c1, n1) (c2, n2) -> if n1 <> n2 then compare n2 n1 else compare c1 c2)
               (List.filter (fun (c, _) -> c <> bg) all) in
-          if List.length others > 1 then
-            err line "Scroller smooth: tiles %d and %d side by side need %d colours in pixel row %d at a %d-pixel shift (two a row of 8)"
+          if List.length others > 1 && not fg_clash then
+            err line "Scroller smooth: tiles %d and %d side by side need %d colours in pixel row %d at a %d-pixel shift (two a row of 8): give the pair matching row colours, or clash fg"
               (a - 128) (b - 128) (List.length all) y sh;
           let fg = match others with (c, _) :: _ -> c | [] -> if afg <> bg then afg else bg in
           let bits = Array.fold_left (fun (acc, x) c -> ((if c <> bg then acc lor (0x80 lsr x) else acc), x + 1)) (0, 0) pix |> fst in
@@ -3335,8 +3340,8 @@ and smooth_map line (ts : tileset) cells h (flags : int array) w steps =
         done) pairs
   done;
   let fl = Array.copy flags in
-  Array.iteri (fun p (a, _) -> fl.(128 + p) <- flags.(a)) pairs;
-  { ts with ts_pat = List.rev !pats; ts_col = List.rev !cols }, pmap, fl, w - 1, Some (steps, np)
+  Array.iteri (fun p (a, _) -> fl.(pb + p) <- flags.(a)) pairs;
+  { ts with ts_pat = List.rev !pats; ts_col = List.rev !cols; ts_base = pb }, pmap, fl, w - 1, Some (steps, np)
 
 (* a scroller's data: the flags on a page (zw_flags, as a world's), the
    tiles' patterns and colours (zw_tiles loads them), the map, the rows
@@ -4112,8 +4117,25 @@ let check (decls : Syntax.decl list) : game =
         let size = match opt "size" with Some v -> int_of line v | None -> 16 in
         if size <> 16 then err line "sprites are 16 x 16 for now";
         let colour = match opt "color" with Some v -> int_of line v | None -> 15 in
-        List.iter (fun (k, _) -> if not (List.mem k [ "size"; "color"; "mirror"; "layers"; "width"; "count"; "row"; "shared"; "overlap"; "figure" ]) then
+        List.iter (fun (k, _) -> if not (List.mem k [ "size"; "color"; "mirror"; "layers"; "width"; "count"; "row"; "shared"; "overlap"; "figure"; "turn" ]) then
                       err line "sprite … %s: not yet" k) opts;
+        (* turn [N]: each frame N quarter turns clockwise (what pointed up
+           points right: msxdsl's art.turn), a txt's *)
+        let turns = match List.assoc_opt "turn" opts with
+          | Some None -> 1
+          | Some (Some e) -> let n = int_of line (eval [] e) in
+            if n < 1 || n > 3 then err line "sprite … turn N: 1 to 3 quarter turns"; n
+          | None -> 0 in
+        (match src with
+         | File ("png", _) when turns > 0 -> err line "sprite … turn: a txt's for now (a png drawn turned)"
+         | _ -> ());
+        let turn frames =
+          let once rows =
+            let rows = List.map (fun r -> r ^ String.make (max 0 (size - String.length r)) '.')
+                (rows @ List.init (max 0 (size - List.length rows)) (fun _ -> "")) in
+            let a = Array.of_list rows in
+            List.init size (fun y -> String.init size (fun x -> a.(size - 1 - x).[y])) in
+          List.map (fun f -> let r = ref f in for _ = 1 to turns do r := once !r done; !r) frames in
         let mirrored = List.mem_assoc "mirror" opts in
         let ints k = Option.map (int_of line) (opt k) in
         (* figure (w, h): frames of w x h in 16 x 16 quarters (msxdsl's figure=) *)
@@ -4125,7 +4147,7 @@ let check (decls : Syntax.decl list) : game =
           | File ("png", path) -> Some (path, Pic.read_png path (read_rel line path))
           | File ("txt", path) when txt_pal <> [] ->
             if List.mem_assoc "color" opts then err line "sprite = txt … palette {…}: the colours are the palette's, not color";
-            let frames = art_frames line (String.split_on_char '\n' (read_rel line path)) in
+            let frames = turn (art_frames line (String.split_on_char '\n' (read_rel line path))) in
             let nf = List.length frames in
             let im = { Pic.w = size * nf; h = size; rgb = Array.make (size * size * nf) 0; alpha = Array.make (size * size * nf) 0 } in
             List.iteri (fun f rows ->
@@ -4180,7 +4202,7 @@ let check (decls : Syntax.decl list) : game =
             (try String.split_on_char '\n' (In_channel.with_open_bin path In_channel.input_all)
              with Sys_error m -> err line "%s" m)
           | File (k, _) -> err line "sprite = %s: only txt for now" k in
-        let frames = art_frames line rows in
+        let frames = turn (art_frames line rows) in
         let all = if mirrored then
             frames @ List.map (List.map (fun r ->
                 let r = r ^ String.make (max 0 (size - String.length r)) '.' in
@@ -4791,12 +4813,19 @@ let check (decls : Syntax.decl list) : game =
         | _ -> 4 in
       if not smooth && List.mem_assoc "steps" opts then err line "steps N: a Scroller smooth's";
       (* Scroller smooth (LIBRARY L6, msxdsl's Tilemap.smooth_scroll): the
-         map becomes its pairs of neighbours, pattern 128 + s * P + p is
+         map becomes its pairs of neighbours, pattern 256 - steps * P + s * P + p is
          pair p shifted by s * 8 / steps pixels, the flags of a pair those
          of its left tile *)
       let ts, cells, flags, width, smooth_info =
         if not smooth then ts, cells, flags, width, None
-        else smooth_map line ts cells h flags width steps in
+        else begin
+          let fg_clash = match List.assoc_opt "clash" opts with
+            | Some (Some { Syntax.e = Name "fg"; _ }) -> true
+            | None -> false
+            | _ -> err line "Scroller smooth … clash fg (a pair's third colour painted with the other's)" in
+          smooth_map ~fg_clash line ts cells h flags width steps
+        end in
+      if not smooth && List.mem_assoc "clash" opts then err line "clash fg: a Scroller smooth's";
       let axis_x = smooth || match List.assoc_opt "axis" opts with
         | Some (Some { Syntax.e = Name "x"; _ }) -> true
         | Some (Some { Syntax.e = Name "y"; _ }) | None -> false
@@ -4805,7 +4834,7 @@ let check (decls : Syntax.decl list) : game =
       if not axis_x && width <> 32 then err line "%s: a vertical scroller's map is 32 wide (%d)" m width;
       let num k d = match List.assoc_opt k opts with
         | Some (Some e) -> int_of line (eval [] e) | Some None -> err line "%s: a number" k | None -> d in
-      List.iter (fun (k, _) -> if not (List.mem k [ "rows"; "top"; "bottom"; "chunk"; "axis"; "frames"; "auto"; "every"; "follow"; "margin"; "max"; "steps"; "bank"; "show_rows"; "tiles"; "length"; "buf" ])
+      List.iter (fun (k, _) -> if not (List.mem k [ "rows"; "top"; "bottom"; "chunk"; "axis"; "frames"; "auto"; "every"; "follow"; "margin"; "max"; "steps"; "clash"; "bank"; "show_rows"; "tiles"; "length"; "buf" ])
                                   || (hw && (k = "chunk" || k = "frames")) || (not axis_x && k = "frames") then
                     err line "%s … %s: not yet (rows, top, bottom%s are)" cls k (if hw then "" else ", chunk, axis, frames")) opts;
       let top = num "top" 1 and bottom = num "bottom" 0 in
@@ -5096,7 +5125,15 @@ let check (decls : Syntax.decl list) : game =
           let c = mk (Cmp ("==", v zt_scene, mk (K (x.sc_index + 1)) U8)) Bool in
           match acc with None -> Some c | Some a -> Some (mk (Log ("or", a, c)) Bool)) None xs |> Option.get, body, []) ] in
     let hud_enter = if no_world_hud then in_scenes (lib_calls zenter [ "__hud_reset" ]) else [] in
-    zenter.body <- offs @ clears @ lib_calls zenter !Lib.enter_procs @ dispatch (fun x -> x.sc_enter) @ hud_enter;
+    (* the scenes only (not the screens, the title, a game over kept over
+       the play): the waves (their cursor reset at a scene's start), a
+       scroller's auto; without screens no test *)
+    let only_scenes body =
+      if body <> [] && List.exists (fun x -> x.sc_decl.screen_) !scenes then in_scenes body else body in
+    let is_waves n = String.starts_with ~prefix:"__waves" n in
+    let enter_w, enter_o = List.partition is_waves !Lib.enter_procs in
+    zenter.body <- offs @ clears @ lib_calls zenter enter_o @ only_scenes (lib_calls zenter enter_w)
+                   @ dispatch (fun x -> x.sc_enter) @ hud_enter;
     zenter.calls <- zenter.calls @ calls_of (fun x -> x.sc_enter);
     let updates = List.filter_map (fun (_, a) ->
         match List.assoc_opt "update" a.amethods with
@@ -5219,10 +5256,11 @@ let check (decls : Syntax.decl list) : game =
        p.calls <- calls_of (fun x -> x.sc_over);
        helpers := p :: !helpers
      | None -> ());
-    let lib_frame = lib_calls zupdate !Lib.frame_procs in
+    let frame_w, frame_o = List.partition is_waves !Lib.frame_procs in
+    let lib_frame = lib_calls zupdate frame_o @ only_scenes (lib_calls zupdate frame_w) in
     (* and updated in the screens drawn over a scene (screen … keep, L18) *)
     let hud_frame = if no_world_hud then in_scenes ~keep:true (lib_calls zupdate [ "__hud" ]) else [] in
-    zupdate.body <- over_t @ autos @ dispatch (fun x -> x.sc_update) @ lib_frame @ hud_frame @ updates @ world_steps @ dispatch (fun x -> x.sc_timers);
+    zupdate.body <- over_t @ only_scenes autos @ dispatch (fun x -> x.sc_update) @ lib_frame @ hud_frame @ updates @ world_steps @ dispatch (fun x -> x.sc_timers);
     zupdate.calls <- zupdate.calls @ calls_of (fun x -> x.sc_update) @ calls_of (fun x -> x.sc_timers);
     helpers := zenter :: zupdate :: !helpers
   end;
@@ -5236,6 +5274,17 @@ let check (decls : Syntax.decl list) : game =
   (* Scroller cells on the MSX2: the second name table at 0x3C00, over the
      sprite patterns past the first 128 (8x8; screen 4's sprite tables
      are at 0x1C00, the MSX1's second table) *)
+  (* a Scroller smooth's pairs at the top of the patterns: the other tiles
+     below them (its own map's sheet is not loaded, only its pairs) *)
+  List.iter (fun s -> match s.s_smooth with
+      | Some _ ->
+        let pb = s.s_tiles.ts_base in
+        List.iter (fun (n, t) ->
+            let e = t.ts_base + List.length t.ts_pat / 8 in
+            if t.ts_names <> s.s_tiles.ts_names && e > pb then
+              err 0 "tiles %s (patterns %d to %d) and the Scroller smooth's tile pairs (%d to 255) overlap: fewer tiles, or fewer pairs (steps, kinds of tiles side by side)"
+                n t.ts_base (e - 1) pb) !tilesets
+      | None -> ()) !scrollers;
   if !build_target = "msx2" && List.exists (fun s -> not s.s_hw) !scrollers && !next_pattern > 128 then
     err 0 "Scroller cells on the MSX2: the sprites use %d patterns of 8x8, at most 128 (the second name table is at 0x3C00)" !next_pattern;
   (* the first scene: the flow's (LIBRARY L20), else the first declared *)

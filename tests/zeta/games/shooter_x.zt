@@ -1,0 +1,120 @@
+# shooter_x.zt: the horizontal shoot'em up of msxdsl's shooter kit
+# (shooter_x): the same game as shooter.zt (shooter/game.zt, by use),
+# turned a quarter, through a cave whose walls destroy the ship. The forms
+# of the axis: a Scroller smooth on the MSX (2 pixels a step, on the
+# cave's pre-shifted tile pairs), cells on axis x on the Spectrum; the
+# sprites drawn for the vertical game turned (sprite … turn); the ship's
+# world (world view: a solid tile under its box hits it), a box of its
+# own (bounds), its shots stopped by the rock (bounds kill on view).
+# The title, SPACE, fire held, up and down: the first squads.
+# frames: 1300
+# input: 200:SPACE 210: 300:SPACE+UP 330:SPACE 600:SPACE+DOWN 640:SPACE
+# expect log: squad 0 at 4
+# expect log: squad 0 at 14
+# expect log: squad 1 at 24
+# expect log: killed 0
+# scenario: cave
+# Straight up into the cave's ceiling: the crash.
+# frames: 600
+# input: 200:SPACE 210: 300:UP
+# expect log: ship hit lives 2
+# scenario: boss
+# Up and down under fire through the cave to its end (lives and, once it
+# is there, the boss's hit points poked): the warning, the boss, its
+# blast, STAGE CLEAR, the second loop.
+# on: msx
+# frames: 4300
+# poke: 400:g_lives:250
+# poke: 3700:f_Boss_hp:2
+# input: 200:SPACE 210: 300:SPACE+UP 324:SPACE 360:SPACE+DOWN 384:SPACE 420:SPACE+UP 444:SPACE 480:SPACE+DOWN 504:SPACE 540:SPACE+UP 564:SPACE 600:SPACE+DOWN 624:SPACE 660:SPACE+UP 684:SPACE 720:SPACE+DOWN 744:SPACE 780:SPACE+UP 804:SPACE 840:SPACE+DOWN 864:SPACE 900:SPACE+UP 924:SPACE 960:SPACE+DOWN 984:SPACE 1020:SPACE+UP 1044:SPACE 1080:SPACE+DOWN 1104:SPACE 1140:SPACE+UP 1164:SPACE 1200:SPACE+DOWN 1224:SPACE 1260:SPACE+UP 1284:SPACE 1320:SPACE+DOWN 1344:SPACE 1380:SPACE+UP 1404:SPACE 1440:SPACE+DOWN 1464:SPACE 1500:SPACE+UP 1524:SPACE 1560:SPACE+DOWN 1584:SPACE 1620:SPACE+UP 1644:SPACE 1680:SPACE+DOWN 1704:SPACE 1740:SPACE+UP 1764:SPACE 1800:SPACE+DOWN 1824:SPACE 1860:SPACE+UP 1884:SPACE 1920:SPACE+DOWN 1944:SPACE 1980:SPACE+UP 2004:SPACE 2040:SPACE+DOWN 2064:SPACE 2100:SPACE+UP 2124:SPACE 2160:SPACE+DOWN 2184:SPACE 2220:SPACE+UP 2244:SPACE 2280:SPACE+DOWN 2304:SPACE 2340:SPACE+UP 2364:SPACE 2400:SPACE+DOWN 2424:SPACE 2460:SPACE+UP 2484:SPACE 2520:SPACE+DOWN 2544:SPACE 2580:SPACE+UP 2604:SPACE 2640:SPACE+DOWN 2664:SPACE 2700:SPACE+UP 2724:SPACE 2760:SPACE+DOWN 2784:SPACE 2820:SPACE+UP 2844:SPACE 2880:SPACE+DOWN 2904:SPACE 2940:SPACE+UP 2964:SPACE 3000:SPACE+DOWN 3024:SPACE 3060:SPACE+UP 3084:SPACE 3120:SPACE+DOWN 3144:SPACE 3180:SPACE+UP 3204:SPACE 3240:SPACE+DOWN 3264:SPACE 3300:SPACE+UP 3324:SPACE 3360:SPACE+DOWN 3384:SPACE 3420:SPACE+UP 3444:SPACE 3480:SPACE+DOWN 3504:SPACE 3540:SPACE+UP 3564:SPACE 3600:SPACE+DOWN 3624:SPACE 3660:SPACE+UP 3684:SPACE 3720:SPACE+DOWN 3744:SPACE 3780:SPACE+UP 3804:SPACE 3840:SPACE+DOWN 3864:SPACE 3900:SPACE+UP 3924:SPACE 3960:SPACE+DOWN 3984:SPACE 4020:SPACE+UP 4044:SPACE 4080:SPACE+DOWN 4104:SPACE 4140:SPACE+UP 4164:SPACE 4200:SPACE+DOWN 4224:SPACE 4260:SPACE+UP 4284:SPACE 4320:SPACE+DOWN 4344:SPACE
+# expect log: warning at
+# expect log: boss
+# expect log: clear score
+# expect log: stage 1
+# scenario: cost
+# on: msx
+# frames: 900
+# input: 200:SPACE 210: 300:SPACE+UP 330:SPACE 600:SPACE+DOWN 640:SPACE
+# cost: 300
+# scenario: title
+# frames: 190
+# expect screen: TOP 020000
+
+game "Shooter X" for msx1, msx2, zx48, zx128
+
+use "shooter"                   # the game itself, for both axes (shooter/game.zt)
+
+music none on zx48
+
+# ---------------------------------------------------------------- the art
+when zx:                        # two colours a cell: the crystal's rock base cyan
+    tiles cave_t = txt "shooter/cave_zx.txt" names "e rock ceil floor crystal" \
+        palette {'.': black, 'r': dark_yellow, 'c': cyan}
+else:
+    tiles cave_t = txt "shooter/cave.txt" names "e rock ceil floor crystal" \
+        palette {'.': black, 'r': dark_yellow, 'c': cyan}
+
+map cave = txt "shooter/cave_map.txt" tiles cave_t:
+    '.': e
+    '#': rock solid
+    'c': ceil solid
+    'f': floor solid
+    '*': crystal solid
+
+# the sprites of the vertical game, turned: what pointed up points right
+sprites clash
+when msx:
+    sprite ship_s = txt "shooter/ship.txt" palette {'W': white, 'R': light_red} layers 2 turn
+when zx:
+    sprite ship_s = txt "shooter/ship.txt" palette {'W': white, 'R': light_red} turn
+sprite shot_s = txt "shooter/shot.txt" color light_yellow turn
+sprite foes_s = txt "shooter/foes.txt" palette {'C': cyan, 'W': white, 'R': light_red, 'M': magenta, 'Y': light_yellow} turn
+sprite bullet_s = txt "shooter/bullet.txt" color white
+sprite boom_s = txt "shooter/boom.txt" palette {'Y': light_yellow, 'O': dark_red}
+sprite item_s = txt "shooter/item.txt" palette {'G': medium_green, 'W': white} turn
+sprite boss_s = txt "shooter/boss.txt" palette {'R': dark_red, 'M': magenta, 'W': light_red} turn
+
+# ---------------------------------------------------------------- the axis
+const AXIS_X = true             # from the right (shooter/game.zt)
+const TITLE = "SHOOTER X"
+const A_OUT = 248               # how far in a foe leaves (the screen's left)
+const GUN_STOP = 64
+const DIVE_AT = 72
+const BOSS_STOP = 88
+const BOSS_C = 84
+const C_LO = 40                 # the enemies' range across (down the screen)
+const C_HI = 152
+const SHIP_X = 32
+const SHIP_Y = 96
+const ITEM_VX = -0.5            # the power-up drifts left with the cave
+const ITEM_VY = 0.0
+const SPREAD_D = 14             # the spread: directions 14, 16, 18 (left)
+const BOSS_Q0 = 2               # the boss turned: its bottom left quarter at (0, 0)
+const BOSS_Q1 = 0
+const BOSS_Q2 = 3
+const BOSS_Q3 = 1
+
+arena (0, 8)..(256, 192)        # the shots and the bullets: the screen under the HUD row
+
+# the cave: 2 pixels every 4 frames (a tile every 16); the Spectrum a tile
+# every 16 frames
+when msx:
+    object view = Scroller smooth(cave, steps 4, top 1, frames 4, clash fg, auto 1)
+when zx:
+    object view = Scroller cells(cave, axis x, top 1, frames 16, auto 1)
+
+# ---------------------------------------------------------------- the ship
+actor Ship ship speed 1.75 hitbox (5, 5, 6, 6) body (3, 4, 12, 8) world view sprite ship_s:
+    bounds (3, 12)..(215, 188)  # x 0..200, y 8..176: the left of the screen
+    fire Shot every 7 dir right speed 6 from (6, 0) sound shot_s while power == 0
+    fire Shot every 7 dir right speed 6 from (6, -5) sound shot_s while power == 1
+    fire Shot every 7 dir right speed 6 from (6, 5) sound shot_s while power == 1
+    hurt dying 90 safe 120 blink 4 sound die_s priority 4
+    on hurt: spawn Boom(x = u8(ship.x), y = u8(ship.y)); clear Bullet; power = 0; log "ship hit lives {}", lives
+    on respawn: ship.x = ufix(SHIP_X); ship.y = ufix(SHIP_Y)
+
+actor Shot max 4 hitbox (6, 6, 10, 4) sprite shot_s:
+    moves straight
+    bounds kill on view         # the screen's edge, or the cave's rock
+    strikes Foe once
+    strikes Boss once

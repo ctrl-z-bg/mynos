@@ -1,23 +1,24 @@
-# msxdsl's shooter kit's waves (level.WAVES): at, the tiles scrolled; x where
-# they enter (24 + 192 * across% / 100); n of them, gap frames apart
-at,kind,x,n,gap
-4,flyer,81,5,12
-14,flyer,158,5,12
-24,diver,62,3,20
-32,gunner,120,1,1
-40,flyer,120,5,10
-50,diver,177,3,20
-58,flyer,72,5,10
-66,gunner,72,1,1
-68,gunner,168,1,1
-78,flyer,168,6,10
-88,diver,120,4,16
-98,flyer,100,6,10
-108,gunner,120,2,40
-118,diver,81,4,16
-128,flyer,139,6,10
-138,gunner,62,1,1
-140,gunner,177,1,1
-150,flyer,91,6,10
-160,diver,158,5,14
-170,flyer,120,6,10
+# msxdsl's shooter kit's waves (level.WAVES), for both axes: at, the tiles
+# scrolled; across, where they enter (% of the enemies' range across, 0
+# the left or the top); n of them, gap frames apart
+at,kind,across,n,gap
+4,flyer,30,5,12
+14,flyer,70,5,12
+24,diver,20,3,20
+32,gunner,50,1,1
+40,flyer,50,5,10
+50,diver,80,3,20
+58,flyer,25,5,10
+66,gunner,25,1,1
+68,gunner,75,1,1
+78,flyer,75,6,10
+88,diver,50,4,16
+98,flyer,40,6,10
+108,gunner,50,2,40
+118,diver,30,4,16
+128,flyer,60,6,10
+138,gunner,20,1,1
+140,gunner,80,1,1
+150,flyer,35,6,10
+160,diver,70,5,14
+170,flyer,50,6,10

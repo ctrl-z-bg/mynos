@@ -3614,3 +3614,28 @@ the controllers' did).
 **Lesson.** A form built for pools (Robotron's, Castle's) was used by a
 single actor for the first time: the vocabulary's combinations need a
 test each (a boss is a single actor with hp).
+
+## 2026-12-04 — Zeta: a horizontal shooter's hud drawn with the cave (mynos-3rsx.51.6)
+
+**Symptom.** In shooter_x.zt on the MSX the hud's row showed pieces of
+rock and a crystal where the boss's bar and the lives' icons go; on the
+Spectrum the hud was right. And the title scenario found no "TOP" on
+the screen: on the Spectrum the log said "squad 0 at 4" before SPACE.
+**Diagnosis.** Two causes. The hud's tiles were at patterns 133..142, and
+the Scroller smooth wrote its pre-shifted pairs from pattern 128 over
+them: the cave's sheet (5 tiles at 128) is never loaded as it is, only
+its pairs (P × steps of them), so the tiles declared after it overlap.
+The title: the scroller's `auto` stepped on the title screen (the smooth
+one flips its name tables, the title went), and the waves ran there too
+(their cursor reset at every screen's enter).
+**Cause.** Tiles placed one sheet after the other from 128 assumed every
+sheet is loaded as declared, which a smooth map's is not; `auto` and the
+library's frame procedures were added to every scene and screen alike,
+and the vertical shooter passed by chance (a cell scroller before its
+start does not move the screen).
+**Fix.** The pairs at the top of the patterns (256 − steps × P .. 255),
+an error if another sheet reaches them; `auto` and the waves in the
+scenes only (not the screens).
+**Lesson.** A test that looks only at the logs passes with a broken hud:
+the screenshots of each new game are worth a look on every machine.
+

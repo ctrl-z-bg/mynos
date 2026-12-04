@@ -1118,6 +1118,12 @@ let rec decl ?(at = 0) src =
         match peek st with
         | None | Some (TOp ":") -> List.rev acc
         | Some (TName ("mirror" | "shared" | "overlap" as w)) -> advance st; options ((w, None) :: acc)
+        (* turn [N]: N quarter turns clockwise (1 without N) *)
+        | Some (TName "turn") ->
+          advance st;
+          (match peek st with
+           | Some (TInt _) -> let e = expr st in options (("turn", Some e) :: acc)
+           | _ -> options (("turn", None) :: acc))
         | Some (TName w) -> advance st; let e = expr st in options ((w, Some e) :: acc)
         | Some t -> err no "%s is not expected here" (show t) in
       let opts = options [] in

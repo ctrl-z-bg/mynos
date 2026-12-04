@@ -469,7 +469,7 @@ the map as high as the view and 32 or more columns wide (`txt` or
 default); `start`, `show(left)`, `step(dx)`, `left`, `world_x`, `shift`,
 `col_tile`, `tile_at`, `flags_at`, `span_v`, `span_h`, `progress()`,
 `remaining()`, `at_end()`, `WIDTH` (tests/zeta/games/hscroll.zt). `auto
-d [every n]` (in a game with scenes: before the scene's update; `view.stop`,
+d [every n]` (in a game with scenes: before the scene's update, in the scenes only, not the screens; `view.stop`,
 `view.go`, `view.moved` the step's result) and `follow A, margin (m0, m1)`
 (vertical: right after A's behaviour a step toward the margins, A moved
 by the view's real step: a row on the cells, a pixel on the hardware;
@@ -516,6 +516,7 @@ object cave = Scroller smooth(cave_map, steps 4, top 1, frames 4)
 | Argument | Default | Meaning |
 |---|---|---|
 | `steps N` | 4 | 2, 4 or 8: pixels per step = 8/N |
+| `clash fg` | | a pair's row that needs a third colour painted with the commonest other (msxdsl's `clash="fg"`); without it an error naming the pair |
 | `frames`, `chunk`, `top`, `bottom`, legend | | as in L5 (x axis) |
 
 The compiler generates the map's tile pairs (beyond 256 patterns: an
@@ -528,7 +529,12 @@ steps N, top T, frames F)`, the members of axis x (L5) and `sub`,
 `STEPS`; the pairs from pattern 128 (more than 128 patterns: an error
 that counts them and names the steps that fit), msxdsl's colour rule for
 a pair's rows (a's background kept, a third colour an error);
-tests/zeta/games/smooth.zt.
+tests/zeta/games/smooth.zt. Built too (2026-12-04, msxdsl's shooter_x):
+`clash fg`; the pairs at the **top** of the patterns (256 − steps × P to
+255), the other tiles (a hud's) from 128 below them, an error if they
+meet (the pairs from 128 drew the shooter's boss bar and lives over
+with the cave); `auto` (L5) and the waves on it (L23,
+tests/zeta/games/shooter_x.zt).
 
 ## L7. `Scroller hardware` (MSX2 only)
 
@@ -958,7 +964,7 @@ A every N [on B] [dir d] [speed v] [from (dx, dy)] [sound S]` while B
 one shot at a time); `hurt [safe n] [blink b] [sound S [priority p]]`
 takes a life with `rules: lives`, respawn `here`; `on hurt: …` after it.
 The states: `stand`, `walk` while moving (`anims`). **Not yet:** `accel`,
-`on view`, `fire … on fire2`, the states `left`, `right`, `up`, `down`.
+`fire … on fire2`, the states `left`, `right`, `up`, `down`.
 
 **Built** (2026-12-04, msxdsl's shooter kit): **several `fire` lines**,
 the guns, each with its `while C` (the power-up's second set: `fire Shot
@@ -970,11 +976,22 @@ drawn, not hurt; the field `dying_t`), then the respawn: `safe n`, then
 = ufix(120); ship.y = ufix(160)`). tests/zeta/games/guns.zt,
 shooter.zt.
 
+**Built** (2026-12-04, msxdsl's shooter_x): **`world W`** (the spec's
+`on view`; W a scroller or a world): a `solid` tile under one of the
+four corners of its box (`body (x, y, w, h)` if given, else the hitbox;
+the cave's walls: `body (3, 4, 12, 8)` against the hitbox (5, 5, 6, 6) of
+the bullets), not while `safe`, calls its `hurt` (4 × `flags_at`, ~1 kT
+on the smooth scroller; nothing while safe); **`bounds (x0, y0)..(x1,
+y1)`**: a box of its own instead of the arena (the horizontal shooter's
+ship on the left of the screen, its shots and the enemies' bullets in
+the arena). tests/zeta/games/shooter_x.zt.
+
 | Parameter | Unit | Default | Meaning |
 |---|---|---|---|
 | `speed v` | px/frame | 1.5 | 8 directions, without inertia |
 | `accel a` | px/frame² | 0 (no inertia) | with a > 0: dx, dy tend to ±speed by a per frame |
-| `bounds` | | the `arena`, or the screen minus the HUD | clamp |
+| `bounds [clamp] [(x0, y0)..(x1, y1)]` | | the `arena`, or the screen minus the HUD | clamp, to its own box if given |
+| `world W` | | | a `solid` tile under its box hurts it |
 | `fire Shot every N …` | frames | dir up, from (w/2 − Shot.w/2, −Shot.h) | §L11; `fire Bomb every N on fire2 …` for the second button |
 
 - **Fields:** `x, y: ufix`, `dx, dy: fix`, `reload` (u8). **States:**
@@ -1533,6 +1550,13 @@ tile`, `moves shuttle`, `fall`, `path`, `chase … dirs`, `wander …
 sine`, `kill offscreen`, the `wy`, `OFF`, `GONE` and `keep` of `scrolls
 with view` (`scrolls with VIEW` is built).
 
+**Built** (2026-12-04, msxdsl's shooter_x): **`bounds kill on W`**: a
+`solid` tile of W (a scroller, a world) under the box's centre kills it
+too, one `flags_at` a frame (the shots against the cave's rock); an actor
+with a world (`world W`, the game's) reads its own without `on`. `on W`
+names the world without making the actor a body, as `world W` does.
+tests/zeta/games/shooter_x.zt.
+
 ### `scrolls with view [keep]`
 
 The actor has `wy: u16` (`wx` horizontally), its world row; `y`, the
@@ -1668,8 +1692,15 @@ first) and `.last` true for the last (msxdsl's power-up on a squad's
 last); `waves … squads S` (1 to 8, 4 by default): at most S squads at
 once, a record whose line is a squad's waits for a free one (msxdsl's
 shooter: `squads 1`, a wave after the previous one), the others go on.
-tests/zeta/games/waves.zt (MSX1, ZX 48K). **Not yet:** `rows down`
-(Caves's shaft), `on view cols` (axis x), `on tile T`.
+tests/zeta/games/waves.zt (MSX1, ZX 48K). Built too (2026-12-04,
+msxdsl's shooter_x): on a scroller of axis x (cells, smooth) keyed by
+`at` (`view.progress()`, the columns travelled; `.y` there is not, a
+line that reads it an error of row_y); the waves run in the **scenes**
+only, not in the screens (a title, a game over kept over the play: the
+shooter's squads came on its title), as `auto` (L5).
+tests/zeta/games/shooter_x.zt. **Not yet:** `rows down` (Caves's
+shaft), records keyed by a map column on axis x (`row` there), `on tile
+T`.
 
 ```
 waves WAVES on view rows [up | down]:     # or: on view cols, on road rows
