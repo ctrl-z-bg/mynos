@@ -27,6 +27,7 @@ type simple =
   | Where of complex list
   | Has of (combinator * complex) list
   | Empty | Link | Checked | Disabled | Enabled | Defined | Focus | Focus_within | Focus_visible
+  | Hover                     (* the element under the pointer or its ancestor (Nodes.hovered) *)
   | Popover_open
   | Modal                     (* a dialog shown modal (Nodes.dialog_modal) *)
   | Fullscreen                (* an element fullscreen (Nodes.fullscreen) *)
@@ -153,7 +154,8 @@ and pseudo_class = function
   | "focus" -> Focus | "focus-within" -> Focus_within | "focus-visible" -> Focus_visible
   | "scope" -> Root
   | "host" -> Host None
-  | "hover" | "active" | "visited" | "target"
+  | "hover" -> Hover
+  | "active" | "visited" | "target"
   | "target-within" | "placeholder-shown" | "autofill" | "invalid" | "valid" | "user-invalid"
   | "user-valid" | "required" | "optional" | "read-only" | "read-write" | "indeterminate" -> Never
   | "popover-open" -> Popover_open
@@ -248,6 +250,24 @@ let rec uses_has (c : complex) =
       | Has _ -> true
       | Not l | Is l | Where l | Nth_child (_, _, Some l, _) -> List.exists uses_has l
       | _ -> false)) c.comps
+
+(* where :hover sits in a selector (the elements a change of the hovered
+   element may restyle): 1 its subject, 2 before a descendant or child
+   combinator (the subtree), 4 before a sibling combinator (later
+   siblings); within :is(), :not(), :has()...: anywhere (7); 0 none *)
+let rec hover_in (c : complex) = Array.exists (List.exists hover_simple) c.comps
+and hover_simple = function
+  | Hover -> true
+  | Not l | Is l | Where l | Nth_child (_, _, Some l, _) -> List.exists hover_in l
+  | Has l -> List.exists (fun (_, c) -> hover_in c) l
+  | _ -> false
+let hover_where (c : complex) =
+  let n = Array.length c.comps and w = ref 0 in
+  Array.iteri (fun i comp ->
+      if List.exists (function Hover -> true | _ -> false) comp then
+        w := !w lor (if i = n - 1 then 1 else match c.combs.(i) with Descendant | Child -> 2 | Next | Subsequent -> 4);
+      if List.exists (function Hover -> false | x -> hover_simple x) comp then w := !w lor 7) c.comps;
+  !w
 
 (* the features a selector reads (classes "c:", ids "i:", attribute
    names "a:"), each with where it sits: 1 its subject (the element
@@ -393,6 +413,7 @@ let rec simple_matches (n : Dom.node) s =
         match (root n).kind with Dom.Document _ -> true | _ -> Nodes.is_shadow_root (root n))
   | Fullscreen -> Nodes.is_fullscreen n
   | Focus_within -> Nodes.focus_within n
+  | Hover -> Nodes.is_hovered n
   (* :focus-visible: a focused text control (a pointer's focus elsewhere shows no ring) *)
   | Focus_visible ->
     Nodes.is_focused n && (Dom.is_html n "textarea" || (Dom.is_html n "input"

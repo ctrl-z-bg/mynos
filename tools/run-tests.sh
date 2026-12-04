@@ -1877,7 +1877,9 @@ s7_packages() {
     tools/type-keys.py "$mon7" 'pkg install orpheus\n'
     waitfor "pkg: orpheus 0.3 installed" 120
     tools/type-keys.py "$mon7" 'pkg install ariadne\n'
-    waitfor "pkg: ariadne 0.1 installed" 120
+    # (WAIT_ARIADNE: longer, for a package of another word size, which
+    # pkg compiles here: mynos-nqm5)
+    waitfor "pkg: ariadne 0.1 installed" "${WAIT_ARIADNE:-120}"
     ariadne_checks='ariadne --check-images; ariadne --check-js; ARIADNE_AUTOPLAY=1 ariadne --check-media; '
 
     # mediad's decoding, by mediatool, the same code (services/media): on

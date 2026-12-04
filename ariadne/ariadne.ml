@@ -86,6 +86,7 @@ type loaded = {
   mutable load_waits : string;
   mutable relaid : bool;                          (* laid out anew since its scripts were told (their observers) *)
   anim_dirt : (int, Dom.node) Hashtbl.t;          (* elements whose CSS animations run: restyled at the next frame *)
+  hover_dirt : (int, Dom.node) Hashtbl.t;         (* elements whose :hover changed: their subtrees restyled at the next frame *)
   mutable anim_last : float;                      (* when they were last *)
   el_scroll : (int, int * int) Hashtbl.t;         (* its scroll containers' offsets (left, top), by element *)
   scrolled : (int, unit) Hashtbl.t;               (* ... changed since the last layout *)
@@ -151,6 +152,10 @@ let now = Unix.gettimeofday
 (* ARIADNE_DEBUG: what takes time (the page's stages, the pictures, slow
    frames), in the kernel log, in ms since the start *)
 let debug = Sys.getenv_opt "ARIADNE_DEBUG" <> None
+let trace_class = Sys.getenv_opt "ARIADNE_TRACE_CLASS"
+let contains s k =
+  let n = String.length s and m = String.length k in
+  let rec go i = i + m <= n && (String.sub s i m = k || go (i + 1)) in go 0
 let t_start = now ()
 (* a message's data: URLs, as their type and size (an inline svg's are long) *)
 let short_data m =
@@ -489,7 +494,7 @@ let load ?post ?html ?base_url ?framed ?parent ?(sandbox = []) ?early ?committed
   let title_of () = match Dom.find (fun n -> Dom.is_html n "title") doc with
     | Some t -> String.trim (Text.collapse (Dom.text_content t)) | None -> "" in
   let l = { response; doc; base; sandbox; sheets; css; title = title_of (); laid = None; last = None; styled = None;
-            pics = Hashtbl.create 16; started = Hashtbl.create 16; ended = Hashtbl.create 16; imgs = Hashtbl.create 16; lazy_imgs = Hashtbl.create 4; lazy_index = None; load_waits = ""; relaid = false; anim_dirt = Hashtbl.create 8; anim_last = 0.; el_scroll = Hashtbl.create 4; scrolled = Hashtbl.create 4; scroll_gen = 0; imgs_version = -1; links = Hashtbl.create 8; links_version = -1; links_ins = -1; reported = Hashtbl.create 16; hurried = Hashtbl.create 16;
+            pics = Hashtbl.create 16; started = Hashtbl.create 16; ended = Hashtbl.create 16; imgs = Hashtbl.create 16; lazy_imgs = Hashtbl.create 4; lazy_index = None; load_waits = ""; relaid = false; anim_dirt = Hashtbl.create 8; hover_dirt = Hashtbl.create 8; anim_last = 0.; el_scroll = Hashtbl.create 4; scrolled = Hashtbl.create 4; scroll_gen = 0; imgs_version = -1; links = Hashtbl.create 8; links_version = -1; links_ins = -1; reported = Hashtbl.create 16; hurried = Hashtbl.create 16;
             sized = 0; laid_sized = 0; console = ""; session = None; js = None; scripts_done = false; attached = false;
             frames_version = -1; frames_scanned = false; load_sent = false; window_loaded = false;
             closed = false; frames = Hashtbl.create 2; t_relayout = 0.; t_changed = 0.; font_gen = 0; restyle = false; restyled_since = false; changed_since = None; unchanged_since = true; relaying = false; sharing = false; lcache = Layout.new_cache (); progress; settled = false; lh = 0;
@@ -686,6 +691,41 @@ let anim_tick l ~top ~view_h =
     if ns <> [] then (l.restyle <- true; l.laid <- None)
   | _ -> ()
 
+(* the element under the pointer, [n] (Selectors 4, :hover: it and its
+   ancestors in the flat tree), in a page's document: if another, those
+   whose :hover changed restyled (the sheets' rules with :hover say how:
+   the topmost of each changed chain with its subtree; their later
+   siblings too where :hover is before + or ~; none without such rules) *)
+let set_hover (l : loaded) (n : Dom.node option) =
+  let old = Nodes.hovered_in l.doc in
+  let same = match old, n with Some a, Some b -> a == b | None, None -> true | _ -> false in
+  if not same then begin
+    Nodes.set_hovered l.doc n;
+    let where = Style.sheets_hover l.sheets in
+    if where <> 0 then begin
+      let chain (x : Dom.node) =
+        let rec up acc (x : Dom.node) =
+          let acc = match x.kind with Element _ -> x :: acc | _ -> acc in
+          match x.parent, x.host with
+          | Some p, _ -> up acc p
+          | None, Some h when (match h.shadow with Some s -> s == x | None -> false) -> up acc h
+          | _ -> List.rev acc in
+        up [] x in
+      let ca = Option.fold ~none:[] ~some:chain old and cb = Option.fold ~none:[] ~some:chain n in
+      let flipped_a = List.filter (fun x -> not (List.memq x cb)) ca
+      and flipped_b = List.filter (fun x -> not (List.memq x ca)) cb in
+      let mark (x : Dom.node) = Hashtbl.replace l.hover_dirt x.id x in
+      List.iter (fun fl -> match List.rev fl with top :: _ -> mark top | [] -> ()) [ flipped_a; flipped_b ];
+      if where land 4 <> 0 then
+        List.iter (fun (x : Dom.node) ->
+            let rec later (s : Dom.node option) = match s with
+              | Some s -> (match s.kind with Element _ -> mark s | _ -> ()); later s.next
+              | None -> () in
+            later x.next) (flipped_a @ flipped_b);
+      if flipped_a <> [] || flipped_b <> [] then (l.restyle <- true; l.laid <- None)
+    end
+  end
+
 let style_check = Sys.getenv_opt "ARIADNE_STYLE_CHECK" <> None
 
 let restyle_at l ~width ~height =
@@ -722,6 +762,19 @@ let restyle_at l ~width ~height =
                 let roots = Hashtbl.create 8 in add roots; Some (roots, Hashtbl.create 1, Hashtbl.create 1)
               | None -> None in
             Hashtbl.reset l.anim_dirt; d
+          end in
+        (* (the elements whose :hover changed: their subtrees, as a
+           script's changes, selectors matched again) *)
+        let dirt =
+          if Hashtbl.length l.hover_dirt = 0 then dirt
+          else begin
+            let add roots = Hashtbl.iter (fun id n -> Hashtbl.replace roots id n) l.hover_dirt in
+            let d = match dirt with
+              | Some (roots, checks, changes) -> add roots; Some (roots, checks, changes)
+              | None when l.session = None && not l.sharing ->
+                let roots = Hashtbl.create 8 in add roots; Some (roots, Hashtbl.create 1, Hashtbl.create 1)
+              | None -> None in
+            Hashtbl.reset l.hover_dirt; d
           end in
         (* (the scripts' changes, even when the styles were dropped for
            another reason, a sheet arrived) *)
@@ -764,13 +817,22 @@ let restyle_at l ~width ~height =
         (* (the tree's changes all among the scripts': theirs, and the
            parser's while they share its layout, Treebuilder.watch) *)
         let tracked = l.session <> None || l.sharing in
+        (* (ARIADNE_STYLE_CHECK: both cascades at one instant, the
+           animations' clock held: their values are of the moment, a
+           later one's not comparable; restored after the check) *)
+        let held = if style_check && prev <> None then begin
+            let saved = !Style.clock and t = !Style.clock () in
+            Style.clock := (fun () -> t); Some saved
+          end else None in
         let s = Style.compute ?prev ~animated ?targets ~tracked ~width ~height l.sheets l.doc in l.styled <- Some (width, s);
         let tc1 = now () in
         (* ARIADNE_STYLE_CHECK: a restyle of the changes alone checked
            against one of all (the elements whose styles differ, named) *)
         if style_check && prev <> None then begin
           let counts = !Style.last_counts in
+          let restore = Style.snapshot_anim () in
           let all = Style.compute ~width ~height l.sheets l.doc in
+          restore ();
           Style.last_counts := counts;
           let bad = ref [] and n = ref 0 and animated = ref 0 in
           (* (an element animated or in transition: its value is of the
@@ -779,7 +841,10 @@ let restyle_at l ~width ~height =
           List.iter (fun (x : Dom.node) -> Hashtbl.replace running x.id ()) (Style.running_animations l.doc);
           Dom.iter (fun d -> match Style.get s d, Style.get all d with
               | a, b when (try a = b with Invalid_argument _ -> true) -> ()
-              | _ when Hashtbl.mem running d.id -> incr animated
+              (* (or under one: what it inherits is of the moment too) *)
+              | _ when Hashtbl.mem running d.id
+                       || (let rec up (x : Dom.node) = match x.parent with
+                           | Some p -> Hashtbl.mem running p.id || up p | None -> false in up d) -> incr animated
               | a, b ->
                 incr n;
                 if List.length !bad < 5 then begin
@@ -799,13 +864,46 @@ let restyle_at l ~width ~height =
                       let ins (st : Style.t) = String.concat " " (Array.to_list (Array.map (function
                           | Style.Auto -> "auto" | Style.Len (p, c) -> Printf.sprintf "%g+%g%%" p c) st.inset)) in
                       let names (st : Style.t) = String.concat "," (List.map fst st.extra) in
-                      Printf.sprintf "; inset %s vs %s; extra %s vs %s" (ins a) (ins b) (names a) (names b)
+                      let anc_running = let rec up (x : Dom.node) = match x.parent with
+                          | Some p -> Hashtbl.mem running p.id || up p | None -> false in up d in
+                      Printf.sprintf "; inset %s vs %s; extra %s vs %s; bg %s vs %s; color %06x/%d vs %06x/%d; t_props %s; running %b, an ancestor %b; class %s"
+                        (ins a) (ins b) (names a) (names b) (Argb.to_hex a.background) (Argb.to_hex b.background)
+                        a.color a.color_a b.color b.color_a (String.concat "," a.t_props) (Hashtbl.mem running d.id) anc_running
+                        (Option.value (Dom.attr d "class") ~default:"")
+                      ^ (let seen = Option.value (Hashtbl.find_opt Style.trans_seen d.id) ~default:[]
+                         and run = Option.value (Hashtbl.find_opt Style.trans_running d.id) ~default:[] in
+                         Printf.sprintf "; now %.3f; seen bg %s; running %s"
+                           (!Style.clock ())
+                           (match List.assoc_opt "background-color" seen with Some v -> Css.to_string v | None -> "-")
+                           (String.concat " | " (List.map (fun (p, f, t, st, du, _) ->
+                                Printf.sprintf "%s %s->%s @%.3f %.2fs" p (Css.to_string f) (Css.to_string t) st du) run)))
                     | _ -> "" in
                   bad := Printf.sprintf "%s#%s [%s%s]" (path d 4) (Option.value (Dom.attr d "id") ~default:"") fields ext :: !bad
                 end) l.doc;
           trace "style check: %s%s" (if !n = 0 then "the same" else Printf.sprintf "%d elements differ (%s)" !n (String.concat ", " (List.rev !bad)))
             (if !animated > 0 then Printf.sprintf " (%d animated, not compared)" !animated else "")
         end;
+        Option.iter (fun saved -> Style.clock := saved) held;
+        (* (ARIADNE_TRACE_CLASS=SUBSTRING: the elements of such a class at
+           each restyle, their background before and after, whether the
+           changes named them; a debugging aid) *)
+        (match trace_class with
+         | Some k ->
+           Dom.iter (fun d ->
+               match Dom.attr d "class" with
+               | Some c when contains c k ->
+                 let bg st = match Option.bind st (fun st -> Style.get st d) with
+                   | Some (x : Style.t) -> Argb.to_hex x.background | None -> "-" in
+                   let named = match dirt with
+                     | Some (r, ch, chg) ->
+                       String.concat "" [ (if Hashtbl.mem r d.id then "root " else ""); (if Hashtbl.mem ch d.id then "check " else "");
+                                          (if Hashtbl.mem chg d.id then "attrs " else "") ]
+                     | None -> "all" in
+                   trace "trace class %s#%d: bg %s -> %s (%s) animated %b running %b clock %.3f" k d.id
+                     (bg (Option.map snd before)) (bg (Some s)) named (Hashtbl.mem animated d.id)
+                     (Hashtbl.mem Style.trans_running d.id) (!Style.clock ())
+               | _ -> ()) l.doc
+         | None -> ());
         if prev <> None && only_free && snd !Style.last_counts = 0 then unchanged := true;
         if debug then trace "cascade: computed in %.0f ms (%d kept, %d computed; %s)" ((now () -. tc0) *. 1000.)
             (fst !Style.last_counts) (snd !Style.last_counts) !Style.last_skip;
@@ -2402,7 +2500,14 @@ let page_wide l =
              | _ -> Option.bind (List.find_opt (fun c -> Dom.is_html c "body") (Dom.children root)) of_ in
            (match viewport with Some st -> st.Style.overflow_clip && not st.scroll_x | None -> false)
          | _ -> false in
-       let w = if clipped then 0 else Array.fold_left (fun m (h : Layout.hit) -> max m (h.hx + h.hw)) 0 p.Layout.hits in
+       (* (each box within its clip: content an overflow: hidden or clip
+          ancestor cuts off is no part of the scrollable area, CSS
+          Overflow 3; a slider's slides beside it made a page scroll
+          sideways, bsk.edu) *)
+       let right (h : Layout.hit) = match h.hclip with
+         | Some (_, _, x1, _) -> min (h.hx + h.hw) x1
+         | None -> h.hx + h.hw in
+       let w = if clipped then 0 else Array.fold_left (fun m (h : Layout.hit) -> max m (right h)) 0 p.Layout.hits in
        wide_of := Some (p, w); w)
 let no_paint_cache = Sys.getenv_opt "ARIADNE_NO_PAINT_CACHE" <> None
 let same_key a b = List.length a = List.length b && List.for_all2 ( == ) a b
@@ -2700,6 +2805,16 @@ let window first =
                  | _ -> ());
                 true);
             Printf.bprintf over "# page %d wide, %d elements with a box\n" pw !seen;
+            (* (and what makes it scroll sideways: the box farthest right,
+               within its clip, as page_wide counts) *)
+            (match Array.fold_left (fun acc (h : Layout.hit) ->
+                 let r = match h.hclip with Some (_, _, x1, _) -> min (h.hx + h.hw) x1 | None -> h.hx + h.hw in
+                 match acc with Some (r0, _) when r0 >= r -> acc | _ -> Some (r, h)) None p.Layout.hits with
+             | Some (r, h) ->
+               Printf.bprintf over "# sideways extent %d (page_wide %d): %s at %d,%d %dx%d, clip %s\n" r (page_wide !cur.shown)
+                 (name h.hnode) h.hx h.hy h.hw h.hh
+                 (match h.hclip with Some (a, b, c, d) -> Printf.sprintf "%d,%d-%d,%d" a b c d | None -> "none")
+             | None -> ());
             (* then the tree: each element, its display and its box (none
                shown inside a display: none), shadow trees too *)
             let tree = Buffer.create 4096 in
@@ -4140,10 +4255,29 @@ incr frames_painted;
          (inherited); pointer, the hand; text, the I-beam; any other the
          arrow (the only shapes the display has); auto, the user agent's:
          over a link the hand, over a text field the I-beam *)
-      let cursor = match hit_at ui.Gui.mx ui.Gui.my, st.shown.styled with
-        | Some n, Some (_, styles) when st.popup = None ->
-          Option.fold ~none:"auto" ~some:(fun (s : Style.t) -> s.cursor) (Style.get styles n)
-        | _ -> "auto" in
+      (* :hover (Selectors 4): the element under the pointer, the page's
+         and, over a frame, the frame's (the others': none); no popup open *)
+      (let over = if st.popup = None then hit_at ui.Gui.mx ui.Gui.my else None in
+       set_hover st.shown over;
+       let under = match frame_at ui.Gui.mx ui.Gui.my with
+         | Some (_, _, _, _, _, c, cp, cox, coy) when over <> None ->
+           set_hover c (Layout.element_at () cp ~x:(ui.Gui.mx - cox) ~y:(ui.Gui.my - coy)); Some c
+         | _ -> None in
+       List.iter (fun (_, _, _, _, _, c, _, _, _) -> if (match under with Some u -> u != c | None -> true) then set_hover c None) !frames_drawn);
+      (* (over a frame: the element under it in the frame's document, by
+         that document's styles: consent dialogs in frames, Google's) *)
+      let cursor_of styles n = Option.fold ~none:"auto" ~some:(fun (s : Style.t) -> s.cursor) (Style.get styles n) in
+      let cursor =
+        if st.popup <> None then "auto"
+        else match frame_at ui.Gui.mx ui.Gui.my with
+          | Some (_, _, _, _, _, c, cp, cox, coy) ->
+            (match Layout.element_at () cp ~x:(ui.Gui.mx - cox) ~y:(ui.Gui.my - coy), c.styled with
+             | Some n, Some (_, styles) -> cursor_of styles n
+             | _ -> "auto")
+          | None ->
+            (match hit_at ui.Gui.mx ui.Gui.my, st.shown.styled with
+             | Some n, Some (_, styles) -> cursor_of styles n
+             | _ -> "auto") in
       (match cursor with
        | "pointer" -> ui.Gui.pointer <- Display.Hand
        | "text" | "vertical-text" -> ui.Gui.pointer <- Display.Text
