@@ -1170,6 +1170,27 @@ decoding thread, the conversion to a 1280x720 window:
 - The libraries' objects depend on services/media/Makefile: a change of
   flags or lists rebuilds them (stale objects kept the plain C's
   configuration once).
+- **The conversion in SSE2 and NEON** (`vpicture_rgb`): the rows blended
+  in 16-bit sums, one 32-bit load per pixel giving a sample and its
+  right neighbour, the matrix in multiply-adds (32-bit coefficients in
+  two halves, exact), the clamps by saturating packs; bit-exact with
+  the plain C (19440 pictures). To 1280x720: 4.3 -> 2.4 ms (x86-64),
+  7.9 -> 3.1 (i386), 24 -> 14 (the Pi).
+- **XSAVE** (mynos-gyzz.18): the kernel turns it on where the processor
+  has it, and keeps each thread's AVX (and AVX-512) registers; programs
+  see OSXSAVE and use AVX2: in MyNOS with the host's CPU, dav1d's AVX2
+  takes AV1 1080p from 60 to 160 fps. The test machines' CPU models
+  (qemu64, qemu32) have no AVX: `CPU=host` runs the lanes with it.
+- **AVX2 in the conversion** (mynos-gyzz.19, 2026-12-04): per block of 8
+  columns, when its samples lie within 16 (scales down to about a half),
+  two loads and two permutes (vpermd) replace the 8 per-pixel loads,
+  which took most of the time. In MyNOS (x86-64, host CPU): 2.5-2.9 ->
+  1.7-2.1 ms a picture to 1280x720, every checksum equal.
+- **Around it** (mynos-gyzz.19): libmynos's memcpy and memmove in AVX2
+  or SSE2 for every x86 program (small copies 3-4x faster than musl's);
+  imaged's JPEG (stb_image) and WebP (libwebp) decoders with their SIMD
+  on every architecture (bit-exact; JPEG 1.55x, WebP on i386 1.64x);
+  displayd's pixel loops vectorized.
 
 ## Testing
 
