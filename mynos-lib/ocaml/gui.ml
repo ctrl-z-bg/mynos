@@ -487,7 +487,14 @@ let last_press_time = ref 0.
 let tick_asked = ref None
 let set_tick t = tick_asked := t
 
-let run ?(title = "") ?tick:(tick0 = 0.) ?resizable ?unsaved w h state frame =
+(* a window drawn in a buffer of its own (run ~back:true): each frame
+   copied to the window's pixels, which displayd shows, under this lock,
+   then present_hook (the same lock held): another domain may draw in the
+   window's pixels between frames, under it (Ariadne's videos) *)
+let present_lock = Mutex.create ()
+let present_hook : (Display.window -> unit) ref = ref (fun _ -> ())
+
+let run ?(title = "") ?tick:(tick0 = 0.) ?resizable ?unsaved ?(back = false) w h state frame =
   let tick () = match !tick_asked with Some t -> t | None -> tick0 in
   let window =
     try Display.window ~title w h with
@@ -499,7 +506,9 @@ let run ?(title = "") ?tick:(tick0 = 0.) ?resizable ?unsaved w h state frame =
       exit 2
     | Mynos.Error _ ->
       prerr_endline "no display service (displayd)"; exit 2 in
-  let ui = { window; g = window.Display.pixels; mx = -1; my = -1; buttons = 0;
+  let pixels_of (win : Display.window) =
+    if back then Gfx.create win.pixels.Gfx.width win.pixels.Gfx.height else win.pixels in
+  let ui = { window; g = pixels_of window; mx = -1; my = -1; buttons = 0;
              clicked = false; press = (-1, -1); presses = 0; clicks = 0; keys = []; focused = true; tick = false;
              field = -1; wheel = 0; released = []; held = []; pointer = Display.Arrow } in
   (* the shape displayd shows: told only when a frame wants another *)
@@ -552,6 +561,10 @@ let run ?(title = "") ?tick:(tick0 = 0.) ?resizable ?unsaved w h state frame =
         shown_pointer := ui.pointer;
         try Display.set_pointer ui.window ui.pointer with Ipc.Remote_error _ | Mynos.Error _ -> ()
       end;
+      if back then
+        Mutex.protect present_lock (fun () ->
+            Gfx.blit ui.g 0 0 ui.window.pixels 0 0 (width ui) (height ui);
+            !present_hook ui.window);
       match Display.damage ui.window with
       | exception (Ipc.Remote_error _ | Mynos.Error _) -> ()
       | () ->
@@ -603,7 +616,7 @@ let run ?(title = "") ?tick:(tick0 = 0.) ?resizable ?unsaved w h state frame =
        | Display.Resize (nw, nh) ->
          (* the user's size: new pixels, drawn at once *)
          (match Display.resize ui.window nw nh with
-          | win -> ui.window <- win; ui.g <- win.Display.pixels
+          | win -> ui.window <- win; ui.g <- pixels_of win
           | exception (Ipc.Remote_error _ | Mynos.Error _) -> ());
          loop state
        | Display.Scan _ -> loop state             (* raw keys: not asked for *)
