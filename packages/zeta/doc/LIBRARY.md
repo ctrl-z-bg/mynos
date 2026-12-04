@@ -389,8 +389,9 @@ All the scrollers (L5–L7) and `Road` (L8) have these things in common.
 
 | What | Semantics |
 |---|---|
-| collision | with a legend (by tile name: only flags and `spawn`, D11) or `flags {T.rock: solid, …}`: `flags_at`, `span_v`, `span_h` in screen pixels, on the view of the **next** frame. In the frame in which `step` gives 1, the actors fixed to the ground move with the scenery and the tiles under them are already the new ones. **Not yet:** `spawn` in a scroller's legend, `flags {T.rock: solid, …}` |
+| collision | with a legend (by tile name: only flags and `spawn`, D11) or `flags {T.rock: solid, …}`: `flags_at`, `span_v`, `span_h` in screen pixels, on the view of the **next** frame. In the frame in which `step` gives 1, the actors fixed to the ground move with the scenery and the tiles under them are already the new ones. **Not yet:** `spawn` in a scroller's legend. **Built** (2026-12-03) on the sheet: `tiles T = txt … names "grass tree …" flags {tree: solid \| rough, grass: rough}` (png too): the library's flags, and the game's own (bits 5, 6, 7 in the order they first appear) |
 | progress | `progress() -> u16` (tiles travelled towards the end after `start`: upwards or to the right), `remaining()`, `at_end()`; a few tens of T (msxdsl-u9x) |
+| course | `length` (the map's rows), `shown_top()` (the first map row of the view shown; `atop` the next frame's, a row on from a step's completion: the actors that `scrolls with` the view move with the one shown); with `waves` on it, a Road's `at()`, `row_at(y)`, `row_y(t)` (§L8, §L23). Built 2026-12-04 |
 | `start` / `start(pos)` | the first view (vertical: the bottom of the map; horizontal: column 0; with `checkpoints`, that of the first one); resets `progress` and brings the `waves` cursor to the first record in the direction of the `waves` (`down`: the first with `row` ≥ the top). **zt today:** with `checkpoints` too, `start` shows the map's bottom. **Not yet:** `start(pos)` (`show(top)` instead), the `waves` cursor |
 | `auto d [every n]` | `step(d)` at step 4b every n frames, until `at_end`; `view.stop`, `view.go` (D17). **Built so far:** in a game with scenes; in a game without scenes **not yet** |
 | `follow A margin (m0, m1) [max n]` | the view keeps A's y (or x) between m0 and m1 pixels, at most n pixels per frame (default: one step; one row on the cell scrollers). It runs at step 5a right after A's behaviour, and moves A by the view's real step; the other actors are converted at 5a′ (D17, D59). On axis x **not yet** |
@@ -468,7 +469,7 @@ the map as high as the view and 32 or more columns wide (`txt` or
 default); `start`, `show(left)`, `step(dx)`, `left`, `world_x`, `shift`,
 `col_tile`, `tile_at`, `flags_at`, `span_v`, `span_h`, `progress()`,
 `remaining()`, `at_end()`, `WIDTH` (tests/zeta/games/hscroll.zt). `auto
-d [every n]` (in a game with scenes: before the scene's update; `view.stop`,
+d [every n]` (in a game with scenes: before the scene's update, in the scenes only, not the screens; `view.stop`,
 `view.go`, `view.moved` the step's result) and `follow A, margin (m0, m1)`
 (vertical: right after A's behaviour a step toward the margins, A moved
 by the view's real step: a row on the cells, a pixel on the hardware;
@@ -515,6 +516,7 @@ object cave = Scroller smooth(cave_map, steps 4, top 1, frames 4)
 | Argument | Default | Meaning |
 |---|---|---|
 | `steps N` | 4 | 2, 4 or 8: pixels per step = 8/N |
+| `clash fg` | | a pair's row that needs a third colour painted with the commonest other (msxdsl's `clash="fg"`); without it an error naming the pair |
 | `frames`, `chunk`, `top`, `bottom`, legend | | as in L5 (x axis) |
 
 The compiler generates the map's tile pairs (beyond 256 patterns: an
@@ -527,7 +529,12 @@ steps N, top T, frames F)`, the members of axis x (L5) and `sub`,
 `STEPS`; the pairs from pattern 128 (more than 128 patterns: an error
 that counts them and names the steps that fit), msxdsl's colour rule for
 a pair's rows (a's background kept, a third colour an error);
-tests/zeta/games/smooth.zt.
+tests/zeta/games/smooth.zt. Built too (2026-12-04, msxdsl's shooter_x):
+`clash fg`; the pairs at the **top** of the patterns (256 − steps × P to
+255), the other tiles (a hud's) from 128 below them, an error if they
+meet (the pairs from 128 drew the shooter's boss bar and lives over
+with the cave); `auto` (L5) and the waves on it (L23,
+tests/zeta/games/shooter_x.zt).
 
 ## L7. `Scroller hardware` (MSX2 only)
 
@@ -589,6 +596,15 @@ object view = Scroller hardware(level, rows 22, top 1, bottom 1, auto -1)
   coordinates: the flush adds the frame's scroll.
 - The example of §B5 `Scroller hardware(level, rows 23, split 168)` is to
   be read `rows 21, bottom 3`: `SPLIT` is derived (D16).
+- **A screen's enter** (2026-12-04): a `screen` that is not `keep` (a
+  title) hides the scroller if it is shown (`hide`: the normal table, no
+  scroll, the split off; msxdsl's title calls `unscroll()`); its scene's
+  `start` or `show` turns it on again. A scene and a `screen … keep` (a
+  game over drawn over the play) leave it as it is: their `text` below
+  the HUD's rows goes into the normal table, not shown there (the
+  shooter's GAME OVER is in its HUD row; skyraid's Over writes into the
+  ring with `view.text`). Before, racer.zt's and shooter.zt's titles
+  stayed hidden behind the ring after a game over on the MSX2.
 
 ## L8. `Road`
 
@@ -603,10 +619,36 @@ VRAM. `road.tiles()` loads T's patterns and colours (one pattern bank;
 `row_tile` are the game's (run.zt writes `road_fill` in asm). Not built:
 `Road(list of rows)`, a road on the cell scroller.
 
+**Built** (2026-12-03, for msxdsl's racer kit): `object R = Road(make_row,
+tiles T, length N, buf B, rows, top, bottom [, chunk C])` on every
+machine: the MSX2's hardware scroller (as above; `chunk` dropped), the
+cell scroller elsewhere (L5: the MSX1, the Spectrums), its rows made into
+a RAM ring of 64 rows (2 KB: each row written twice, 32 apart, so that
+any 32 rows from a row lie in a row and the fill copies them as a map's),
+the row coming in made as a step begins, the view's rows at `start` and
+`show`; `chunk C` sets the fill's frames for a row (a row in
+⌈32 · rows / C⌉ frames, 8 pixels: chunk 214 for 20 rows, 8/3 pixels a
+frame at most). The course, for both: **`R.push(v)`** moves the road on
+by v pixels (the fractions carried; on the cells a step of the fill each
+8/frames pixels, more is not carried over), its result and **`R.pushed`**
+the pixels the scenery came down this frame (8 on the cells as a row's
+table is complete, n on the hardware); every actor `scrolls with R` is
+moved down by them; **`R.row_at(y)`** the course row under screen line y,
+**`R.row_y(t)`** the screen line of course row t's top (course row t is
+map row length − 1 − t: 0 the map's bottom, where the race starts);
+**`R.fill(x, n, t)`** sets n cells of the row's buf from x to tile t
+(an LDIR, 21 T a cell: racer.zt's make_row from 8 kT to under 1.5).
+On the Spectrums a step draws at most 3 rows of the next view a frame
+(the 128K on its second screen, ~9 kT a row, its ring in bank 7 above
+that screen; the 48K redraws the cells that changed at once): `chunk`
+is set so, the road at most 8 pixels in ⌈rows / 3⌉ frames (and the
+128K's swap, a frame of its own): racer.zt's about 1 pixel a frame,
+the MSX's 2.67, its frames overrun 8% of the time on the 128K (the
+swaps with much traffic), 2 in each step on the 48K.
+tests/zeta/games/road.zt (all four machines).
+
 A vertical scroller whose rows are generated when they enter the view, in
-a ring of 32 rows in RAM (1 KB): the Road Fighter road. `Road(…)` as written
-here: **not yet**. **zt today:** a road is `Scroller hardware(make_row, tiles T,
-length N, buf B, …)` (above).
+a ring of 32 rows in RAM (1 KB): the Road Fighter road.
 
 ```
 object road = Road(track, tiles road_t, top 1)                  # rows from the build
@@ -931,13 +973,34 @@ A every N [on B] [dir d] [speed v] [from (dx, dy)] [sound S]` while B
 one shot at a time); `hurt [safe n] [blink b] [sound S [priority p]]`
 takes a life with `rules: lives`, respawn `here`; `on hurt: …` after it.
 The states: `stand`, `walk` while moving (`anims`). **Not yet:** `accel`,
-`on view`, `fire … on fire2`, the states `left`, `right`, `up`, `down`.
+`fire … on fire2`, the states `left`, `right`, `up`, `down`.
+
+**Built** (2026-12-04, msxdsl's shooter kit): **several `fire` lines**,
+the guns, each with its `while C` (the power-up's second set: `fire Shot
+… from (0, -10) while power == 0`, two more `while power == 1`), one
+reload for all (the same `every` and button), the sound once a volley;
+**`hurt dying n`**: the ship gone n frames after the hit (no input, not
+drawn, not hurt; the field `dying_t`), then the respawn: `safe n`, then
+**`on respawn: …`** (msxdsl's new ship at its start: `on respawn: ship.x
+= ufix(120); ship.y = ufix(160)`). tests/zeta/games/guns.zt,
+shooter.zt.
+
+**Built** (2026-12-04, msxdsl's shooter_x): **`world W`** (the spec's
+`on view`; W a scroller or a world): a `solid` tile under one of the
+four corners of its box (`body (x, y, w, h)` if given, else the hitbox;
+the cave's walls: `body (3, 4, 12, 8)` against the hitbox (5, 5, 6, 6) of
+the bullets), not while `safe`, calls its `hurt` (4 × `flags_at`, ~1 kT
+on the smooth scroller; nothing while safe); **`bounds (x0, y0)..(x1,
+y1)`**: a box of its own instead of the arena (the horizontal shooter's
+ship on the left of the screen, its shots and the enemies' bullets in
+the arena). tests/zeta/games/shooter_x.zt.
 
 | Parameter | Unit | Default | Meaning |
 |---|---|---|---|
 | `speed v` | px/frame | 1.5 | 8 directions, without inertia |
 | `accel a` | px/frame² | 0 (no inertia) | with a > 0: dx, dy tend to ±speed by a per frame |
-| `bounds` | | the `arena`, or the screen minus the HUD | clamp |
+| `bounds [clamp] [(x0, y0)..(x1, y1)]` | | the `arena`, or the screen minus the HUD | clamp, to its own box if given |
+| `world W` | | | a `solid` tile under its box hurts it |
 | `fire Shot every N …` | frames | dir up, from (w/2 − Shot.w/2, −Shot.h) | §L11; `fire Bomb every N on fire2 …` for the second button |
 
 - **Fields:** `x, y: ufix`, `dx, dy: fix`, `reload` (u8). **States:**
@@ -983,7 +1046,37 @@ zx48 (the sprites in software).
 
 ## L16. `racer`
 
-**Not yet** (zt has no `racer` controller).
+```
+actor Car racer top 2.0 accel 0.03125 band 1.25 brake 0.0625 drag 0.015625 steer 1.5 at 150 sprite car_s:
+    anims stand 0, walk 0, hurt [1, 2, 3, 0] every 4      # hurt: the spin
+    rough slow speed 0.75                                  # on the tiles with flag slow
+    gas while fuel > 0
+    crash dying 60 safe 90 sound wreck_s                   # a solid tile: a life, the wreck
+    hurt knock 1.0 for 40 slow 0.5 sound bump_s            # harms, strikes: the bump
+    on crash: spawn Boom(x = u8(car.x), y = 150)
+    on respawn: car.x = ufix(mid_x(road.row_at(158)))
+    on hurt: spill()
+```
+
+**Built** (2026-12-03, msxdsl's racer kit) on a `Road` (L8; `road R`,
+by default the game's only one): the car stays at screen line `at y`
+and pushes the road (`R.push(v)`) at its speed v; LEFT and RIGHT steer
+(`steer`), within the arena on its box; up or fire the gas (`gas while
+C`: only with C true), `accel` below `band` and `accel_hi` (a/2) above,
+down the brake, `drag` without, `ease` above the ground's top (`top`, or
+`rough F speed v` on the tiles with flag F); the flags at the box's four
+corners (the road's sheet's `flags {…}`). **`crash`**: a solid tile under
+the box, not while `safe`: a life (with `rules: lives`), v = 0, `sound`,
+then `on crash:`; with `dying n` the wreck: n frames gone (not drawn, no
+input, the road still, no crash nor bump; the field `dying_t` counts
+them down: a can's `hits Car` tests it), then the respawn: v = 0, `safe
+n` (rules' by default), `on respawn:` (msxdsl's wreck and new_car;
+without `dying` the respawn comes at once). **`hurt`** (a `harms`
+or `strikes` that touches it): the bump, not a life: `knock v for n`
+spins it round n frames (no steering, drifting away from who hit it at
+v, the state `hurt` for its `anims`), `slow s` caps v, then `on hurt:`.
+Fields `v` (fix), `dx`, `vx`, `knock_t`, `safe` (and `dying_t`). **Not
+yet:** `ground from TABLE`, the states `left`, `right`, `stop`, `dist`.
 
 The car stays at a fixed y of the screen and pushes the road.
 
@@ -1000,7 +1093,7 @@ The car stays at a fixed y of the screen and pushes the road.
 | `rough F speed v` | | | on the tiles with flag F the maximum is v |
 | `road R` | the only `Road` | | the road it pushes |
 | `at y` | px | 150 | the screen row of the car |
-| `crash hurt \| die` | | `hurt` | what a `solid` tile does |
+| `crash [dying n] [safe n] [sound S]` | frames | | what a `solid` tile does: a life; `dying`, the wreck's frames before the respawn |
 
 - **Fields:** `v: fix` (speed), `dist: u16` (pixels travelled), `sub`.
 - **`control`:** (1) input, no steering during `knock_t` (the skid); (2)
@@ -1115,19 +1208,20 @@ the cell (or the pixel, x even, on bitmaps) at the top left. The rows
 must be those that the world or the scroller leaves to the HUD, or it is
 an error that names them. In the entries `at c` is the column in the
 first row, `at (c, r)` row r. **Not yet:** `top n`, `bottom n` (with n),
-`at (x, y)`, the overlap error and `at (c, r)`.
+`at (x, y)`, the overlap error. **Built** (2026-12-03): `at (c, r)` on
+the entries (r rows under the hud's row: a second row of the HUD).
 
 ### Entries
 
 | Entry | Draws | Options |
 |---|---|---|
 | `"TEXT" at c` | once, on entering the scene or the room. **Built** (2026-12-03), without `color C` | `color C` |
-| `EXPR at c` | a number | `digits n` (`score`/`best`: those of `rules`; u8: 3; u16: 5); `zeros` / `spaces` (default `zeros` for all, as msxdsl's `Hud.score`; D27, revised); `suffix "0"`, drawn once (score in tens). **Built so far:** EXPR a plain variable. **zt today:** the default is 5 digits. **Not yet:** `spaces`, `suffix`. |
+| `EXPR at c` | a number | `digits n` (`score`/`best`: those of `rules`; u8: 3; u16: 5); `zeros` / `spaces` (default `zeros` for all, as msxdsl's `Hud.score`; D27, revised); `suffix "0"`, drawn once (score in tens). **Built** (2026-12-04): EXPR any expression (`boss.hp`). **zt today:** the default is 5 digits. **Not yet:** `spaces`, `suffix`. |
 | `tile T.n at c` | a tile, once | |
 | `EXPR at c icon T [max n] [empty T2]` | min(v, n) icons, then `empty` (default: blank) up to n (n = 5, as `Hud.lives`) | `lives at 26 icon T.heart max 5`; `lives - 1` allowed. **Built so far:** EXPR a plain variable. **Not yet:** `empty`. |
-| `EXPR at c bar n of MAX [tiles A..=B \| tiles [t0, …, tk]]` | n cells filled in proportion; with `tiles` a cell has k levels (`[empty, full]`: 1) | default: 5 levels (0, 2, 4, 6, 8 px) added by the compiler to the HUD's font. **Not yet.** |
-| `… while COND` | the entry is drawn only with COND true; when it becomes false it is erased once | **Not yet.** |
-| `say at c [per_frame n]` | the place of the messages | n = 4. **Not yet.** |
+| `EXPR at c bar n of MAX [tiles A..=B \| tiles [t0, …, tk]]` | n cells filled in proportion; with `tiles` a cell has k levels (`[empty, full]`: 1) | default: 5 levels (0, 2, 4, 6, 8 px) added by the compiler to the HUD's font. **Built** (2026-12-03): `tiles [t0, …, tk]`; not the default levels, not `tiles A..=B` |
+| `… while COND` | the entry is drawn only with COND true; when it becomes false it is erased once | **Built** (2026-12-04): on the numbers, the icons and the bars; drawn again when COND turns true (tests/zeta/games/hudwhile.zt) |
+| `say at c [per_frame n]` | the place of the messages | n = 4. **Built** (2026-12-03): `say at c [width w]` (w: to the row's end), the text written at once (not `per_frame`) |
 
 ### Semantics in a frame (step 4e)
 
@@ -1140,7 +1234,9 @@ first row, `at (c, r)` row r. **Not yet:** `top n`, `bottom n` (with n),
   frame, only those that differ from the cache. After N frames (360 if
   missing) it writes spaces. A new `say` replaces the one in progress.
   Cost: 1.08 kT for 4 letters, 72 T at rest (m). The text is cut at the
-  end of the row. **Not yet.**
+  end of the row. **Built** (2026-12-03): a constant text, centred in the
+  entry's width and written at once (wider: an error); N a vocabulary
+  time (rescaled at 50 Hz).
 - **End of a `say`:** the entries the message covered are redrawn (one
   per frame, like the others). **Not yet.**
 - **Full redraw:** at every entry into the scene and every change of room
@@ -1255,6 +1351,11 @@ hurt [safe n] [blink b] [knock v for n] [respawn entry|here|start|checkpoint] [d
 | `sound S` | | at every hit taken |
 | `out SCENE` | that of `rules` | **Not yet.** |
 
+**`on die: S; S …`** (an actor line, built 2026-12-04): the statements
+run in the library's `die`, after the `score`, before the `effect` and
+the `kill`, where the actor is (msxdsl's power-up dropped by a squad's
+last: `on die: if drop: spawn Item(x = x, y = y)`); not on a `die quiet`.
+
 **`on hurt: S; S …`** (an actor line, built 2026-12-03): the statements
 run after the library's `hurt` has taken the hit (not while `safe`), the
 life already lost: `on hurt: clear Bomb` (the arcade cannon: the bombs
@@ -1310,6 +1411,12 @@ src)` calls the library's. `super.hurt` and a redefined `respawn:`:
 | `on A hits B: …` (scene) | for each overlapping pair, `a` and `b` are the slots. **Not yet.** | same |
 
 An actor killed at step 5b still shows this frame's sprite (D6).
+
+**Built** (2026-12-04): `hp CONST` (a constant's name: `hp BOSS_HP`);
+`on hurt:` on an actor with `hp`, at every hit taken (hp already down,
+before the `die` at 0: a boss's flash and its point a hit); `safe`
+counts down on a single actor without a controller too (a boss stayed
+safe for ever after its first hit: only a pool's counted).
 
 **Built** (2026-11-30, without a world, all machines): `hp N` (a field
 reset at the spawn), `score N` (added to the game's `score` variable),
@@ -1452,6 +1559,13 @@ tile`, `moves shuttle`, `fall`, `path`, `chase … dirs`, `wander …
 sine`, `kill offscreen`, the `wy`, `OFF`, `GONE` and `keep` of `scrolls
 with view` (`scrolls with VIEW` is built).
 
+**Built** (2026-12-04, msxdsl's shooter_x): **`bounds kill on W`**: a
+`solid` tile of W (a scroller, a world) under the box's centre kills it
+too, one `flags_at` a frame (the shots against the cave's rock); an actor
+with a world (`world W`, the game's) reads its own without `on`. `on W`
+names the world without making the actor a body, as `world W` does.
+tests/zeta/games/shooter_x.zt.
+
 ### `scrolls with view [keep]`
 
 The actor has `wy: u16` (`wx` horizontally), its world row; `y`, the
@@ -1560,7 +1674,42 @@ rows, a Galaxian convoy), **built** 2026-12-03 from msxdsl's arcade kit:
 
 ### `waves`
 
-**Not yet:** zt does not build `waves`.
+**Built** (2026-12-03, on a `Road`, L8): `waves T on R [at Y]:` with
+lines `KIND -> STATEMENT`. T is a build-time table of records with `row`
+(a course row: 0 the road's start, where its map ends) and `kind` (a
+name): a `const` of them, or `csv "f.csv"`. The records sorted by row;
+each one's line runs (one record a frame) when its row comes in at the
+top of R's view, or with `at Y` when it reaches screen line Y (the
+checkpoints under the car); in the line `.f` is the record's field f
+(the numbers, as u16) and `.y` its row's screen line (the top). Kinds
+without a line are left out; a scene's start sets the cursor back to the
+first record, and it moves on once R is pushed (`R.push`). racer.zt:
+the traffic, the cans, the checkpoints and the finish.
+
+**Built** (2026-12-04, for msxdsl's shooter kit) on any vertical
+scroller too (`waves T on view`, its map's rows the course: `view.at()`,
+`view.row_at(y)`, `view.row_y(t)` as a Road's, `view.length` the map's
+rows; the cursor runs from the scene's start, as the view moves by
+`auto`, `follow` or the game's steps). **The key:** a record's `row`
+(the course row, 0 the map's bottom: when it comes in at the top), or,
+when the table has `at` and no `row`, `at` (the tiles the view has
+travelled, `view.progress()`: msxdsl's shooter waves; `.y` then the
+view's top line). **Squads:** `KIND -> STATEMENT every G count N` (G
+and N may read the record: `.gap`, `.n`) runs the statement N times, G
+frames apart, the first at once; in it `.i` is the spawn's index (0 the
+first) and `.last` true for the last (msxdsl's power-up on a squad's
+last); `waves … squads S` (1 to 8, 4 by default): at most S squads at
+once, a record whose line is a squad's waits for a free one (msxdsl's
+shooter: `squads 1`, a wave after the previous one), the others go on.
+tests/zeta/games/waves.zt (MSX1, ZX 48K). Built too (2026-12-04,
+msxdsl's shooter_x): on a scroller of axis x (cells, smooth) keyed by
+`at` (`view.progress()`, the columns travelled; `.y` there is not, a
+line that reads it an error of row_y); the waves run in the **scenes**
+only, not in the screens (a title, a game over kept over the play: the
+shooter's squads came on its title), as `auto` (L5).
+tests/zeta/games/shooter_x.zt. **Not yet:** `rows down` (Caves's
+shaft), records keyed by a map column on axis x (`row` there), `on tile
+T`.
 
 ```
 waves WAVES on view rows [up | down]:     # or: on view cols, on road rows

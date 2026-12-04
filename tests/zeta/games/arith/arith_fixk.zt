@@ -1,0 +1,1156 @@
+# arith_fixk.zt: fix's arithmetic and comparisons with constants (tests/zeta/arith/make.py writes it: do not edit; the
+# expected values are SPEC A3's, computed by the generator). 118 cases.
+# frames: 400
+# expect log: arith done fails 0
+
+game "Arith fix k" for msx1, msx2, zx48, zx128
+
+var fails: u16 = 0
+
+proc fail(c: u16, k: u16):
+    log "fail {} {}", c, k
+    fails += 1
+
+var gb: u8 = 0
+const V_FIX: rom fix[] = [(-128.0), (-100.5), (-2.25), (-1.0), (-0.5), (-0.00390625), 0.0, 0.00390625, 0.5, 1.0, 1.75, 3.0, 100.25, 127.99609375]
+const K10: rom fix[] = [(-128.0), (-100.5), (-2.25), (-1.0), (-0.5), (-0.00390625), 0.0, 0.00390625, 0.5, 1.0, 1.75, 3.0, 100.25, 127.99609375]
+const K11: rom fix[] = [(-127.99609375), (-100.49609375), (-2.24609375), (-0.99609375), (-0.49609375), 0.0, 0.00390625, 0.0078125, 0.50390625, 1.00390625, 1.75390625, 3.00390625, 100.25390625, (-128.0)]
+const K12: rom fix[] = [(-127.5), (-100.0), (-1.75), (-0.5), 0.0, 0.49609375, 0.5, 0.50390625, 1.0, 1.5, 2.25, 3.5, 100.75, (-127.50390625)]
+const K13: rom fix[] = [(-127.0), (-99.5), (-1.25), 0.0, 0.5, 0.99609375, 1.0, 1.00390625, 1.5, 2.0, 2.75, 4.0, 101.25, (-127.00390625)]
+const K14: rom fix[] = [(-125.0), (-97.5), 0.75, 2.0, 2.5, 2.99609375, 3.0, 3.00390625, 3.5, 4.0, 4.75, 6.0, 103.25, (-125.00390625)]
+const K15: rom fix[] = [127.0, (-101.5), (-3.25), (-2.0), (-1.5), (-1.00390625), (-1.0), (-0.99609375), (-0.5), 0.0, 0.75, 2.0, 99.25, 126.99609375]
+const K16: rom fix[] = [(-128.0), (-100.5), (-2.25), (-1.0), (-0.5), (-0.00390625), 0.0, 0.00390625, 0.5, 1.0, 1.75, 3.0, 100.25, 127.99609375]
+const K17: rom fix[] = [127.99609375, (-100.50390625), (-2.25390625), (-1.00390625), (-0.50390625), (-0.0078125), (-0.00390625), 0.0, 0.49609375, 0.99609375, 1.74609375, 2.99609375, 100.24609375, 127.9921875]
+const K18: rom fix[] = [127.5, (-101.0), (-2.75), (-1.5), (-1.0), (-0.50390625), (-0.5), (-0.49609375), 0.0, 0.5, 1.25, 2.5, 99.75, 127.49609375]
+const K19: rom fix[] = [127.0, (-101.5), (-3.25), (-2.0), (-1.5), (-1.00390625), (-1.0), (-0.99609375), (-0.5), 0.0, 0.75, 2.0, 99.25, 126.99609375]
+const K20: rom fix[] = [125.0, (-103.5), (-5.25), (-4.0), (-3.5), (-3.00390625), (-3.0), (-2.99609375), (-2.5), (-2.0), (-1.25), 0.0, 97.25, 124.99609375]
+const K21: rom fix[] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+const K22: rom fix[] = [(-32.0), (-25.125), (-0.5625), (-0.25), (-0.125), (-0.00390625), 0.0, 0.0, 0.125, 0.25, 0.4375, 0.75, 25.0625, 31.99609375]
+const K23: rom fix[] = [(-64.0), (-50.25), (-1.125), (-0.5), (-0.25), (-0.00390625), 0.0, 0.0, 0.25, 0.5, 0.875, 1.5, 50.125, 63.99609375]
+const K24: rom fix[] = [(-128.0), (-100.5), (-2.25), (-1.0), (-0.5), (-0.00390625), 0.0, 0.00390625, 0.5, 1.0, 1.75, 3.0, 100.25, 127.99609375]
+const K25: rom fix[] = [0.0, 55.0, (-4.5), (-2.0), (-1.0), (-0.0078125), 0.0, 0.0078125, 1.0, 2.0, 3.5, 6.0, (-55.5), (-0.0078125)]
+const K26: rom fix[] = [0.0, 110.0, (-9.0), (-4.0), (-2.0), (-0.015625), 0.0, 0.015625, 2.0, 4.0, 7.0, 12.0, (-111.0), (-0.015625)]
+const K27: rom fix[] = [64.0, 105.25, (-3.375), (-1.5), (-0.75), (-0.0078125), 0.0, 0.00390625, 0.75, 1.5, 2.625, 4.5, (-105.625), (-64.0078125)]
+const K28: rom fix[] = [(-64.0), 4.75, (-5.625), (-2.5), (-1.25), (-0.01171875), 0.0, 0.0078125, 1.25, 2.5, 4.375, 7.5, (-5.375), 63.98828125]
+const K29: rom fix[] = [0.0, (-66.0), 31.0, (-100.0), (-50.0), (-0.390625), 0.0, 0.390625, 50.0, 100.0, (-81.0), 44.0, 41.0, (-0.390625)]
+const K30: rom fix[] = [(-128.0), 100.5, 2.25, 1.0, 0.5, 0.00390625, 0.0, (-0.00390625), (-0.5), (-1.0), (-1.75), (-3.0), (-100.25), (-127.99609375)]
+const K31: rom fix[] = [0.0, (-55.0), 4.5, 2.0, 1.0, 0.0078125, 0.0, (-0.0078125), (-1.0), (-2.0), (-3.5), (-6.0), 55.5, 0.0078125]
+const W32: rom u8[] = [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2]
+const W33: rom u8[] = [1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2]
+const W34: rom u8[] = [1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2]
+const W35: rom u8[] = [1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2]
+const W36: rom u8[] = [1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2]
+const W37: rom u8[] = [1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2]
+const W38: rom u8[] = [1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2]
+const W39: rom u8[] = [1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2]
+const W40: rom u8[] = [1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2]
+const W41: rom u8[] = [1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2]
+const W42: rom u8[] = [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2]
+const W43: rom u8[] = [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2]
+const W44: rom u8[] = [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2]
+const W45: rom u8[] = [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2]
+const W46: rom u8[] = [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2]
+const W47: rom u8[] = [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2]
+const W48: rom u8[] = [1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2]
+const W49: rom u8[] = [1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2]
+const W50: rom u8[] = [1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2]
+const W51: rom u8[] = [1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2]
+const W52: rom u8[] = [1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2]
+const W53: rom u8[] = [1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2]
+const W54: rom u8[] = [1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2]
+const W55: rom u8[] = [1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2]
+const W56: rom u8[] = [1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2]
+const W57: rom u8[] = [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2]
+const W58: rom u8[] = [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2]
+const W59: rom u8[] = [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2]
+const W60: rom u8[] = [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2]
+const W61: rom u8[] = [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2]
+const W62: rom u8[] = [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2]
+const W63: rom u8[] = [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+const W64: rom u8[] = [2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+const W65: rom u8[] = [2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+const W66: rom u8[] = [2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+const W67: rom u8[] = [2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+const W68: rom u8[] = [2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+const W69: rom u8[] = [2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+const W70: rom u8[] = [2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1]
+const W71: rom u8[] = [2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1]
+const W72: rom u8[] = [2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1]
+const W73: rom u8[] = [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1]
+const W74: rom u8[] = [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1]
+const W75: rom u8[] = [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1]
+const W76: rom u8[] = [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1]
+const W77: rom u8[] = [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1]
+const W78: rom u8[] = [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1]
+const W79: rom u8[] = [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2]
+const W80: rom u8[] = [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+const W81: rom u8[] = [2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+const W82: rom u8[] = [2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+const W83: rom u8[] = [2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+const W84: rom u8[] = [2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+const W85: rom u8[] = [2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+const W86: rom u8[] = [2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1]
+const W87: rom u8[] = [2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1]
+const W88: rom u8[] = [2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1]
+const W89: rom u8[] = [2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1]
+const W90: rom u8[] = [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1]
+const W91: rom u8[] = [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1]
+const W92: rom u8[] = [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1]
+const W93: rom u8[] = [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1]
+const W94: rom u8[] = [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1]
+const W95: rom u8[] = [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1]
+const W96: rom u8[] = [1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2]
+const W97: rom u8[] = [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2]
+const W98: rom u8[] = [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2]
+const W99: rom u8[] = [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2]
+const W100: rom u8[] = [2, 2, 2, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2]
+const W101: rom u8[] = [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2]
+const W102: rom u8[] = [2, 2, 2, 2, 2, 2, 1, 2, 2, 2, 2, 2, 2, 2]
+const W103: rom u8[] = [2, 2, 2, 2, 2, 2, 2, 1, 2, 2, 2, 2, 2, 2]
+const W104: rom u8[] = [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2]
+const W105: rom u8[] = [2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 2, 2, 2, 2]
+const W106: rom u8[] = [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2]
+const W107: rom u8[] = [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2]
+const W108: rom u8[] = [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2]
+const W109: rom u8[] = [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2]
+const W110: rom u8[] = [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2]
+const W111: rom u8[] = [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1]
+const W112: rom u8[] = [2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+const W113: rom u8[] = [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+const W114: rom u8[] = [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+const W115: rom u8[] = [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+const W116: rom u8[] = [1, 1, 1, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+const W117: rom u8[] = [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+const W118: rom u8[] = [1, 1, 1, 1, 1, 1, 2, 1, 1, 1, 1, 1, 1, 1]
+const W119: rom u8[] = [1, 1, 1, 1, 1, 1, 1, 2, 1, 1, 1, 1, 1, 1]
+const W120: rom u8[] = [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+const W121: rom u8[] = [1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 1, 1, 1, 1]
+const W122: rom u8[] = [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+const W123: rom u8[] = [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+const W124: rom u8[] = [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+const W125: rom u8[] = [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+const W126: rom u8[] = [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+const W127: rom u8[] = [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2]
+
+proc k10():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        let r: fix = a + 0.0
+        if r != K10[k]: fail(10, k)
+
+proc k11():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        let r: fix = a + 0.00390625
+        if r != K11[k]: fail(11, k)
+
+proc k12():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        let r: fix = a + 0.5
+        if r != K12[k]: fail(12, k)
+
+proc k13():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        let r: fix = a + 1.0
+        if r != K13[k]: fail(13, k)
+
+proc k14():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        let r: fix = a + 3.0
+        if r != K14[k]: fail(14, k)
+
+proc k15():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        let r: fix = a + (-1.0)
+        if r != K15[k]: fail(15, k)
+
+proc k16():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        let r: fix = a - 0.0
+        if r != K16[k]: fail(16, k)
+
+proc k17():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        let r: fix = a - 0.00390625
+        if r != K17[k]: fail(17, k)
+
+proc k18():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        let r: fix = a - 0.5
+        if r != K18[k]: fail(18, k)
+
+proc k19():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        let r: fix = a - 1.0
+        if r != K19[k]: fail(19, k)
+
+proc k20():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        let r: fix = a - 3.0
+        if r != K20[k]: fail(20, k)
+
+proc k21():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        let r: fix = a * 0.0
+        if r != K21[k]: fail(21, k)
+
+proc k22():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        let r: fix = a * 0.25
+        if r != K22[k]: fail(22, k)
+
+proc k23():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        let r: fix = a * 0.5
+        if r != K23[k]: fail(23, k)
+
+proc k24():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        let r: fix = a * 1.0
+        if r != K24[k]: fail(24, k)
+
+proc k25():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        let r: fix = a * 2.0
+        if r != K25[k]: fail(25, k)
+
+proc k26():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        let r: fix = a * 4.0
+        if r != K26[k]: fail(26, k)
+
+proc k27():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        let r: fix = a * 1.5
+        if r != K27[k]: fail(27, k)
+
+proc k28():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        let r: fix = a * 2.5
+        if r != K28[k]: fail(28, k)
+
+proc k29():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        let r: fix = a * 100.0
+        if r != K29[k]: fail(29, k)
+
+proc k30():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        let r: fix = a * (-1.0)
+        if r != K30[k]: fail(30, k)
+
+proc k31():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        let r: fix = a * (-2.0)
+        if r != K31[k]: fail(31, k)
+
+proc q32():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a < (-128.0): gb = 1
+        if not (a < (-128.0)): gb += 2
+        if gb != W32[k]: fail(32, k)
+
+proc q33():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a < (-127.99609375): gb = 1
+        if not (a < (-127.99609375)): gb += 2
+        if gb != W33[k]: fail(33, k)
+
+proc q34():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a < (-18.00390625): gb = 1
+        if not (a < (-18.00390625)): gb += 2
+        if gb != W34[k]: fail(34, k)
+
+proc q35():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a < (-18.0): gb = 1
+        if not (a < (-18.0)): gb += 2
+        if gb != W35[k]: fail(35, k)
+
+proc q36():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a < (-1.0): gb = 1
+        if not (a < (-1.0)): gb += 2
+        if gb != W36[k]: fail(36, k)
+
+proc q37():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a < (-0.99609375): gb = 1
+        if not (a < (-0.99609375)): gb += 2
+        if gb != W37[k]: fail(37, k)
+
+proc q38():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a < 0.0: gb = 1
+        if not (a < 0.0): gb += 2
+        if gb != W38[k]: fail(38, k)
+
+proc q39():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a < 0.00390625: gb = 1
+        if not (a < 0.00390625): gb += 2
+        if gb != W39[k]: fail(39, k)
+
+proc q40():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a < 0.99609375: gb = 1
+        if not (a < 0.99609375): gb += 2
+        if gb != W40[k]: fail(40, k)
+
+proc q41():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a < 1.0: gb = 1
+        if not (a < 1.0): gb += 2
+        if gb != W41[k]: fail(41, k)
+
+proc q42():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a < 1.00390625: gb = 1
+        if not (a < 1.00390625): gb += 2
+        if gb != W42[k]: fail(42, k)
+
+proc q43():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a < 18.0: gb = 1
+        if not (a < 18.0): gb += 2
+        if gb != W43[k]: fail(43, k)
+
+proc q44():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a < 18.99609375: gb = 1
+        if not (a < 18.99609375): gb += 2
+        if gb != W44[k]: fail(44, k)
+
+proc q45():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a < 127.0: gb = 1
+        if not (a < 127.0): gb += 2
+        if gb != W45[k]: fail(45, k)
+
+proc q46():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a < 127.9921875: gb = 1
+        if not (a < 127.9921875): gb += 2
+        if gb != W46[k]: fail(46, k)
+
+proc q47():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a < 127.99609375: gb = 1
+        if not (a < 127.99609375): gb += 2
+        if gb != W47[k]: fail(47, k)
+
+proc q48():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a <= (-128.0): gb = 1
+        if not (a <= (-128.0)): gb += 2
+        if gb != W48[k]: fail(48, k)
+
+proc q49():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a <= (-127.99609375): gb = 1
+        if not (a <= (-127.99609375)): gb += 2
+        if gb != W49[k]: fail(49, k)
+
+proc q50():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a <= (-18.00390625): gb = 1
+        if not (a <= (-18.00390625)): gb += 2
+        if gb != W50[k]: fail(50, k)
+
+proc q51():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a <= (-18.0): gb = 1
+        if not (a <= (-18.0)): gb += 2
+        if gb != W51[k]: fail(51, k)
+
+proc q52():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a <= (-1.0): gb = 1
+        if not (a <= (-1.0)): gb += 2
+        if gb != W52[k]: fail(52, k)
+
+proc q53():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a <= (-0.99609375): gb = 1
+        if not (a <= (-0.99609375)): gb += 2
+        if gb != W53[k]: fail(53, k)
+
+proc q54():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a <= 0.0: gb = 1
+        if not (a <= 0.0): gb += 2
+        if gb != W54[k]: fail(54, k)
+
+proc q55():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a <= 0.00390625: gb = 1
+        if not (a <= 0.00390625): gb += 2
+        if gb != W55[k]: fail(55, k)
+
+proc q56():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a <= 0.99609375: gb = 1
+        if not (a <= 0.99609375): gb += 2
+        if gb != W56[k]: fail(56, k)
+
+proc q57():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a <= 1.0: gb = 1
+        if not (a <= 1.0): gb += 2
+        if gb != W57[k]: fail(57, k)
+
+proc q58():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a <= 1.00390625: gb = 1
+        if not (a <= 1.00390625): gb += 2
+        if gb != W58[k]: fail(58, k)
+
+proc q59():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a <= 18.0: gb = 1
+        if not (a <= 18.0): gb += 2
+        if gb != W59[k]: fail(59, k)
+
+proc q60():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a <= 18.99609375: gb = 1
+        if not (a <= 18.99609375): gb += 2
+        if gb != W60[k]: fail(60, k)
+
+proc q61():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a <= 127.0: gb = 1
+        if not (a <= 127.0): gb += 2
+        if gb != W61[k]: fail(61, k)
+
+proc q62():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a <= 127.9921875: gb = 1
+        if not (a <= 127.9921875): gb += 2
+        if gb != W62[k]: fail(62, k)
+
+proc q63():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a <= 127.99609375: gb = 1
+        if not (a <= 127.99609375): gb += 2
+        if gb != W63[k]: fail(63, k)
+
+proc q64():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a > (-128.0): gb = 1
+        if not (a > (-128.0)): gb += 2
+        if gb != W64[k]: fail(64, k)
+
+proc q65():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a > (-127.99609375): gb = 1
+        if not (a > (-127.99609375)): gb += 2
+        if gb != W65[k]: fail(65, k)
+
+proc q66():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a > (-18.00390625): gb = 1
+        if not (a > (-18.00390625)): gb += 2
+        if gb != W66[k]: fail(66, k)
+
+proc q67():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a > (-18.0): gb = 1
+        if not (a > (-18.0)): gb += 2
+        if gb != W67[k]: fail(67, k)
+
+proc q68():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a > (-1.0): gb = 1
+        if not (a > (-1.0)): gb += 2
+        if gb != W68[k]: fail(68, k)
+
+proc q69():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a > (-0.99609375): gb = 1
+        if not (a > (-0.99609375)): gb += 2
+        if gb != W69[k]: fail(69, k)
+
+proc q70():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a > 0.0: gb = 1
+        if not (a > 0.0): gb += 2
+        if gb != W70[k]: fail(70, k)
+
+proc q71():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a > 0.00390625: gb = 1
+        if not (a > 0.00390625): gb += 2
+        if gb != W71[k]: fail(71, k)
+
+proc q72():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a > 0.99609375: gb = 1
+        if not (a > 0.99609375): gb += 2
+        if gb != W72[k]: fail(72, k)
+
+proc q73():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a > 1.0: gb = 1
+        if not (a > 1.0): gb += 2
+        if gb != W73[k]: fail(73, k)
+
+proc q74():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a > 1.00390625: gb = 1
+        if not (a > 1.00390625): gb += 2
+        if gb != W74[k]: fail(74, k)
+
+proc q75():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a > 18.0: gb = 1
+        if not (a > 18.0): gb += 2
+        if gb != W75[k]: fail(75, k)
+
+proc q76():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a > 18.99609375: gb = 1
+        if not (a > 18.99609375): gb += 2
+        if gb != W76[k]: fail(76, k)
+
+proc q77():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a > 127.0: gb = 1
+        if not (a > 127.0): gb += 2
+        if gb != W77[k]: fail(77, k)
+
+proc q78():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a > 127.9921875: gb = 1
+        if not (a > 127.9921875): gb += 2
+        if gb != W78[k]: fail(78, k)
+
+proc q79():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a > 127.99609375: gb = 1
+        if not (a > 127.99609375): gb += 2
+        if gb != W79[k]: fail(79, k)
+
+proc q80():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a >= (-128.0): gb = 1
+        if not (a >= (-128.0)): gb += 2
+        if gb != W80[k]: fail(80, k)
+
+proc q81():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a >= (-127.99609375): gb = 1
+        if not (a >= (-127.99609375)): gb += 2
+        if gb != W81[k]: fail(81, k)
+
+proc q82():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a >= (-18.00390625): gb = 1
+        if not (a >= (-18.00390625)): gb += 2
+        if gb != W82[k]: fail(82, k)
+
+proc q83():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a >= (-18.0): gb = 1
+        if not (a >= (-18.0)): gb += 2
+        if gb != W83[k]: fail(83, k)
+
+proc q84():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a >= (-1.0): gb = 1
+        if not (a >= (-1.0)): gb += 2
+        if gb != W84[k]: fail(84, k)
+
+proc q85():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a >= (-0.99609375): gb = 1
+        if not (a >= (-0.99609375)): gb += 2
+        if gb != W85[k]: fail(85, k)
+
+proc q86():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a >= 0.0: gb = 1
+        if not (a >= 0.0): gb += 2
+        if gb != W86[k]: fail(86, k)
+
+proc q87():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a >= 0.00390625: gb = 1
+        if not (a >= 0.00390625): gb += 2
+        if gb != W87[k]: fail(87, k)
+
+proc q88():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a >= 0.99609375: gb = 1
+        if not (a >= 0.99609375): gb += 2
+        if gb != W88[k]: fail(88, k)
+
+proc q89():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a >= 1.0: gb = 1
+        if not (a >= 1.0): gb += 2
+        if gb != W89[k]: fail(89, k)
+
+proc q90():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a >= 1.00390625: gb = 1
+        if not (a >= 1.00390625): gb += 2
+        if gb != W90[k]: fail(90, k)
+
+proc q91():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a >= 18.0: gb = 1
+        if not (a >= 18.0): gb += 2
+        if gb != W91[k]: fail(91, k)
+
+proc q92():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a >= 18.99609375: gb = 1
+        if not (a >= 18.99609375): gb += 2
+        if gb != W92[k]: fail(92, k)
+
+proc q93():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a >= 127.0: gb = 1
+        if not (a >= 127.0): gb += 2
+        if gb != W93[k]: fail(93, k)
+
+proc q94():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a >= 127.9921875: gb = 1
+        if not (a >= 127.9921875): gb += 2
+        if gb != W94[k]: fail(94, k)
+
+proc q95():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a >= 127.99609375: gb = 1
+        if not (a >= 127.99609375): gb += 2
+        if gb != W95[k]: fail(95, k)
+
+proc q96():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a == (-128.0): gb = 1
+        if not (a == (-128.0)): gb += 2
+        if gb != W96[k]: fail(96, k)
+
+proc q97():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a == (-127.99609375): gb = 1
+        if not (a == (-127.99609375)): gb += 2
+        if gb != W97[k]: fail(97, k)
+
+proc q98():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a == (-18.00390625): gb = 1
+        if not (a == (-18.00390625)): gb += 2
+        if gb != W98[k]: fail(98, k)
+
+proc q99():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a == (-18.0): gb = 1
+        if not (a == (-18.0)): gb += 2
+        if gb != W99[k]: fail(99, k)
+
+proc q100():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a == (-1.0): gb = 1
+        if not (a == (-1.0)): gb += 2
+        if gb != W100[k]: fail(100, k)
+
+proc q101():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a == (-0.99609375): gb = 1
+        if not (a == (-0.99609375)): gb += 2
+        if gb != W101[k]: fail(101, k)
+
+proc q102():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a == 0.0: gb = 1
+        if not (a == 0.0): gb += 2
+        if gb != W102[k]: fail(102, k)
+
+proc q103():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a == 0.00390625: gb = 1
+        if not (a == 0.00390625): gb += 2
+        if gb != W103[k]: fail(103, k)
+
+proc q104():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a == 0.99609375: gb = 1
+        if not (a == 0.99609375): gb += 2
+        if gb != W104[k]: fail(104, k)
+
+proc q105():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a == 1.0: gb = 1
+        if not (a == 1.0): gb += 2
+        if gb != W105[k]: fail(105, k)
+
+proc q106():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a == 1.00390625: gb = 1
+        if not (a == 1.00390625): gb += 2
+        if gb != W106[k]: fail(106, k)
+
+proc q107():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a == 18.0: gb = 1
+        if not (a == 18.0): gb += 2
+        if gb != W107[k]: fail(107, k)
+
+proc q108():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a == 18.99609375: gb = 1
+        if not (a == 18.99609375): gb += 2
+        if gb != W108[k]: fail(108, k)
+
+proc q109():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a == 127.0: gb = 1
+        if not (a == 127.0): gb += 2
+        if gb != W109[k]: fail(109, k)
+
+proc q110():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a == 127.9921875: gb = 1
+        if not (a == 127.9921875): gb += 2
+        if gb != W110[k]: fail(110, k)
+
+proc q111():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a == 127.99609375: gb = 1
+        if not (a == 127.99609375): gb += 2
+        if gb != W111[k]: fail(111, k)
+
+proc q112():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a != (-128.0): gb = 1
+        if not (a != (-128.0)): gb += 2
+        if gb != W112[k]: fail(112, k)
+
+proc q113():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a != (-127.99609375): gb = 1
+        if not (a != (-127.99609375)): gb += 2
+        if gb != W113[k]: fail(113, k)
+
+proc q114():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a != (-18.00390625): gb = 1
+        if not (a != (-18.00390625)): gb += 2
+        if gb != W114[k]: fail(114, k)
+
+proc q115():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a != (-18.0): gb = 1
+        if not (a != (-18.0)): gb += 2
+        if gb != W115[k]: fail(115, k)
+
+proc q116():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a != (-1.0): gb = 1
+        if not (a != (-1.0)): gb += 2
+        if gb != W116[k]: fail(116, k)
+
+proc q117():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a != (-0.99609375): gb = 1
+        if not (a != (-0.99609375)): gb += 2
+        if gb != W117[k]: fail(117, k)
+
+proc q118():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a != 0.0: gb = 1
+        if not (a != 0.0): gb += 2
+        if gb != W118[k]: fail(118, k)
+
+proc q119():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a != 0.00390625: gb = 1
+        if not (a != 0.00390625): gb += 2
+        if gb != W119[k]: fail(119, k)
+
+proc q120():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a != 0.99609375: gb = 1
+        if not (a != 0.99609375): gb += 2
+        if gb != W120[k]: fail(120, k)
+
+proc q121():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a != 1.0: gb = 1
+        if not (a != 1.0): gb += 2
+        if gb != W121[k]: fail(121, k)
+
+proc q122():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a != 1.00390625: gb = 1
+        if not (a != 1.00390625): gb += 2
+        if gb != W122[k]: fail(122, k)
+
+proc q123():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a != 18.0: gb = 1
+        if not (a != 18.0): gb += 2
+        if gb != W123[k]: fail(123, k)
+
+proc q124():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a != 18.99609375: gb = 1
+        if not (a != 18.99609375): gb += 2
+        if gb != W124[k]: fail(124, k)
+
+proc q125():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a != 127.0: gb = 1
+        if not (a != 127.0): gb += 2
+        if gb != W125[k]: fail(125, k)
+
+proc q126():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a != 127.9921875: gb = 1
+        if not (a != 127.9921875): gb += 2
+        if gb != W126[k]: fail(126, k)
+
+proc q127():
+    for k in 0..14:
+        let a: fix = V_FIX[k]
+        gb = 0
+        if a != 127.99609375: gb = 1
+        if not (a != 127.99609375): gb += 2
+        if gb != W127[k]: fail(127, k)
+
+main:
+    k10()
+    k11()
+    k12()
+    k13()
+    k14()
+    k15()
+    k16()
+    k17()
+    k18()
+    k19()
+    k20()
+    k21()
+    k22()
+    k23()
+    k24()
+    k25()
+    k26()
+    k27()
+    k28()
+    k29()
+    k30()
+    k31()
+    q32()
+    q33()
+    q34()
+    q35()
+    q36()
+    q37()
+    q38()
+    q39()
+    q40()
+    q41()
+    q42()
+    q43()
+    q44()
+    q45()
+    q46()
+    q47()
+    q48()
+    q49()
+    q50()
+    q51()
+    q52()
+    q53()
+    q54()
+    q55()
+    q56()
+    q57()
+    q58()
+    q59()
+    q60()
+    q61()
+    q62()
+    q63()
+    q64()
+    q65()
+    q66()
+    q67()
+    q68()
+    q69()
+    q70()
+    q71()
+    q72()
+    q73()
+    q74()
+    q75()
+    q76()
+    q77()
+    q78()
+    q79()
+    q80()
+    q81()
+    q82()
+    q83()
+    q84()
+    q85()
+    q86()
+    q87()
+    q88()
+    q89()
+    q90()
+    q91()
+    q92()
+    q93()
+    q94()
+    q95()
+    q96()
+    q97()
+    q98()
+    q99()
+    q100()
+    q101()
+    q102()
+    q103()
+    q104()
+    q105()
+    q106()
+    q107()
+    q108()
+    q109()
+    q110()
+    q111()
+    q112()
+    q113()
+    q114()
+    q115()
+    q116()
+    q117()
+    q118()
+    q119()
+    q120()
+    q121()
+    q122()
+    q123()
+    q124()
+    q125()
+    q126()
+    q127()
+    log "arith done fails {}", fails
+    loop:
+        wait frame

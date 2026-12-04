@@ -2,7 +2,9 @@
    "How the examples are tests"): a ```basic block and the ```output
    block after it, a ```session block. ⟨Esc⟩ presses Esc once what comes
    before it has been written; ⟨type Ada⟩ types Ada and Enter; ⟨key q⟩
-   (or ⟨key left⟩...) presses a key for INKEY$. RND gives the same
+   (or ⟨key left⟩...) presses a key for INKEY$; ⟨hold left⟩ and
+   ⟨release left⟩ (the arrows, space) hold a key down and let it go, for
+   STICK and STRIG, one at each time they ask. RND gives the same
    numbers in every run (a seed of the tests').
 
    basic --test FILE.md... (and tests/basic/host.sh on the host): the
@@ -14,6 +16,7 @@ type event =
   | Esc
   | Type of string                      (* typed for an INPUT *)
   | Key of string                       (* pressed for INKEY$, as INKEY$ gives it *)
+  | Hold of int * bool                  (* an arrow or space held down (true) or let go: STICK, STRIG *)
 
 module Str_find = struct
   let find s w =
@@ -29,6 +32,12 @@ let key_of name =
   | "left" -> "\029" | "right" -> "\028" | "up" -> "\030" | "down" -> "\031"
   | "enter" -> "\r" | "backspace" -> "\b" | "space" -> " "
   | _ -> name
+
+(* ⟨hold …⟩, ⟨release …⟩: the key's bit in Interp.host's held *)
+let held_bit name =
+  match String.lowercase_ascii name with
+  | "up" -> 1 | "right" -> 2 | "down" -> 4 | "left" -> 8 | "space" -> 16
+  | _ -> failwith ("doctest: no key to hold " ^ name)
 
 (* "Name? ⟨type Ada⟩" -> Expect "Name? ", Type "Ada"; ⟨Esc⟩, ⟨key q⟩ *)
 let events_of_line ~session line =
@@ -50,11 +59,13 @@ let events_of_line ~session line =
         if inside = "Esc" then go after (Esc :: acc) (text_before || i > 0)
         else if starts "type " then go after (Type (cut inside 5) :: acc) false
         else if starts "key " then go after (Key (key_of (cut inside 4)) :: acc) (text_before || i > 0)
+        else if starts "hold " then go after (Hold (held_bit (cut inside 5), true) :: acc) (text_before || i > 0)
+        else if starts "release " then go after (Hold (held_bit (cut inside 8), false) :: acc) (text_before || i > 0)
         else go after (Expect (opening ^ inside ^ closing) :: acc) true
       | _ ->
         (match acc with
          | Type _ :: _ when s = "" -> List.rev acc
-         | (Esc | Key _) :: _ when s = "" -> List.rev (if text_before then Expect "\n" :: acc else acc)
+         | (Esc | Key _ | Hold _) :: _ when s = "" -> List.rev (if text_before then Expect "\n" :: acc else acc)
          | _ -> List.rev (Expect (s ^ "\n") :: acc)) in
     go line [] false
   end
@@ -64,7 +75,7 @@ let transcript events =
   String.concat "" (List.map (function
       | Expect s -> s
       | Command c -> "> " ^ c ^ "\n"
-      | Esc | Key _ -> ""
+      | Esc | Key _ | Hold _ -> ""
       | Type w -> w ^ "\n") events)
 
 let rstrip s =
@@ -237,6 +248,7 @@ let run_example ?(model = true) ?(system = no_system) ?(sleep = fun _ -> Domain.
   (* a screen of the test's own, the window's colours: the drawing
      statements run as in the window, POINT, XSIZE and HIT read it (what
      PRINT writes goes to the test's text, not to it) *)
+  let held = ref 0 in                  (* the keys held down: ⟨hold …⟩ *)
   let screen = Screen.create (Screen.parse_font !font_text) (Screen.parse_palette !palette_text) in
   let host = {
     Interp.print;
@@ -264,6 +276,12 @@ let run_example ?(model = true) ?(system = no_system) ?(sleep = fun _ -> Domain.
         match next_event () with
         | Some (Key k) when ready_for_event () -> take_event (); k
         | _ -> "");
+    held = (fun () ->
+        (match next_event () with
+         | Some (Hold (b, down)) when ready_for_event () ->
+           take_event (); held := if down then !held lor b else !held land lnot b
+         | _ -> ());
+        !held);
     timer = (fun () -> !clock);
     ask = (fun _system q _timeout ->
         if model then ("echo: " ^ q, 10 + String.length q)
@@ -367,7 +385,7 @@ let later ~inside e = e.mynos && not inside
 
 let quiet_host = {
   Interp.print = ignore; column = (fun () -> 0); input = (fun () -> None); poll = (fun () -> false);
-  on_break = ignore; command = (fun _ _ -> ()); point = (fun _ _ -> -1); inkey = (fun () -> "");
+  on_break = ignore; command = (fun _ _ -> ()); point = (fun _ _ -> -1); inkey = (fun () -> ""); held = (fun () -> 0);
   timer = (fun () -> 0.);
   ask = (fun _ _ _ -> ("", 0)); http = fake_http; request_safe = (fun _ _ -> true);
   call = (fun _ _ _ _ -> "null"); confirm = (fun _ -> 'N'); services = (fun () -> "");

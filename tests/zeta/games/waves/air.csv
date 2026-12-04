@@ -1,0 +1,5 @@
+# waves.zt's squads: at (the tiles travelled), kind, x, how many, frames apart
+at,kind,x,n,gap
+2,flyer,40,3,10
+3,flyer,100,2,10
+5,mark,0,1,1

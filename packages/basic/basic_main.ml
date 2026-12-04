@@ -32,7 +32,7 @@ let data_file name =
 
 (* the manual (the package's manual/), for HELP *)
 let manual_dir () =
-  match List.find_opt (fun d -> Sys.file_exists (Filename.concat d "manual/13-statements.md")) (data_dirs ()) with
+  match List.find_opt (fun d -> Sys.file_exists (Filename.concat d "manual/14-statements.md")) (data_dirs ()) with
   | Some d -> Filename.concat d "manual"
   | None -> ""
 
@@ -61,6 +61,7 @@ let console_host () =
         | _ -> raise (Value.Error (k ^ " needs the window")));
     point = (fun _ _ -> -1);
     inkey = (fun () -> "");
+    held = (fun () -> 0);
     timer = Mynos.uptime;
     ask = (fun _ _ _ -> ("", 0)); http = (fun _ _ _ _ _ -> (0, "", ""));
     request_safe = (fun _ _ -> true); call = (fun _ _ _ _ -> "null");
@@ -179,6 +180,7 @@ let window ?(full = false) file =
     command = Window.command w;
     point = Window.point w;
     inkey = (fun () -> Window.inkey w);
+    held = (fun () -> Window.held w);
     timer = Mynos.uptime;
     ask = (fun _ _ _ -> ("", 0)); http = (fun _ _ _ _ _ -> (0, "", ""));
     request_safe = (fun _ _ -> true); call = (fun _ _ _ _ -> "null");
@@ -207,20 +209,20 @@ let window ?(full = false) file =
   (try Sys.mkdir "/disk/basic" 0o755 with _ -> ());
   r.Repl.dir <- (if Sys.file_exists "/disk/basic" then "/disk/basic" else "/disk");
   boot ~full w;
-  (match file with
-   | Some f ->
-     (try
-        Repl.set_program r (Repl.read_file f);
-        Screen.print s ("RUN\n");
-        Repl.run_program r;
-        Repl.ready r
-      with
-      | Interp.Basic_error (m, loc) | Interp.Compile_error (m, loc) -> Repl.error r m loc; Repl.ready r
-      | Value.Error m | Number.Error m -> Repl.error r m None; Repl.ready r
-      | Repl.Abandon | Repl.Line_stopped -> Repl.ready r
-      | Window.Closed -> Window.close w; exit 0)
-   | None -> ());
-  (try Repl.main r with Window.Closed -> ());
+  (try
+     match file with
+     | Some f ->
+       (* run as RUN typed at Ready. runs it: what is typed at its stops
+          (SYSTEM, RUN, STEP BACK) is the Ready.'s, then Ready. *)
+       (match Repl.set_program r (Repl.read_file f) with
+        | () ->
+          Screen.print s "RUN\n";
+          Repl.again r (fun () -> Repl.run_program r)
+        | exception (Value.Error m | Number.Error m | Sys_error m) -> Repl.error r m None; Repl.ready r; Repl.main r)
+     | None -> Repl.main r
+   with
+   | Window.Closed -> ()
+   | Repl.Line_stopped -> (try Repl.ready r; Repl.main r with Window.Closed -> ()));
   Window.close w;
   exit 0
 

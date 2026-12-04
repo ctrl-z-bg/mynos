@@ -252,7 +252,10 @@ let () =
          | Some a when Array.length a > 0 && pc >= fst a.(0) -> Printf.sprintf "%s@%d" (owner a pc) b
          | _ -> owner syms pc)
       | _ -> owner syms pc in
+    (* PROFWORST=1 (with PROF): the worst frame's own routines too *)
+    let worst = ref (-1, Hashtbl.create 1) in
     let costs = List.init n (fun _ ->
+        let hf = Hashtbl.create 64 in
         let last = ref (Msx.cycles m) and idle = ref 0 and halted = ref (Z80.halted z) and lpc = ref (-1) in
         ignore (Msx.run_checked m ~check:(fun pc ->
             let c = Msx.cycles m in
@@ -260,10 +263,13 @@ let () =
             else (match prof with
                 | Some (syms, h) when !lpc >= 0 ->
                   let o = if !lpc < 0x4000 then "(bios)" else owner syms !lpc in
-                  Hashtbl.replace h o ((try Hashtbl.find h o with Not_found -> 0) + (c - !last))
+                  Hashtbl.replace h o ((try Hashtbl.find h o with Not_found -> 0) + (c - !last));
+                  Hashtbl.replace hf o ((try Hashtbl.find hf o with Not_found -> 0) + (c - !last))
                 | _ -> ());
             last := c; lpc := pc; halted := Z80.halted z; false));
-        59736 - !idle) in
+        let cost = 59736 - !idle in
+        if cost > fst !worst then worst := (cost, hf);
+        cost) in
     let sorted = List.sort compare costs in
     (* the mean: C-BIOS scans the keyboard in some frames' interrupts, a
        step a median can land on *)
@@ -271,7 +277,10 @@ let () =
     (match prof with
      | Some (_, h) ->
        Hashtbl.fold (fun k v acc -> (v, k) :: acc) h [] |> List.sort compare |> List.rev
-       |> List.iter (fun (v, k) -> Printf.printf "prof: %-24s %8d T a frame\n" k (v / n))
+       |> List.iter (fun (v, k) -> Printf.printf "prof: %-24s %8d T a frame\n" k (v / n));
+       if Sys.getenv_opt "PROFWORST" <> None then
+         Hashtbl.fold (fun k v acc -> (v, k) :: acc) (snd !worst) [] |> List.sort compare |> List.rev
+         |> List.iter (fun (v, k) -> Printf.printf "worst: %-24s %8d T\n" k v)
      | None -> ());
     if Sys.getenv_opt "COSTS" <> None then
       Printf.printf "costs: %s\n" (String.concat " " (List.map string_of_int costs))

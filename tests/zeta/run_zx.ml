@@ -102,20 +102,29 @@ let () =
           while !lo < !hi do let mid = (!lo + !hi + 1) / 2 in if fst table.(mid) <= pc then lo := mid else hi := mid - 1 done;
           snd table.(!lo) end end in
     let profiling = env "PROF" <> "" in
+    (* PROFWORST=1: the worst frame's own routines too *)
+    let worst = ref (-1, Hashtbl.create 1) in
     let costs = List.init n (fun _ ->
+        let hf = Hashtbl.create 64 in
         let last = ref (Spectrum.cycles m) and idle = ref 0 and halted = ref (Z80.halted z) and lpc = ref (-1) in
         ignore (Spectrum.run_checked m ~check:(fun pc ->
             let c = Spectrum.cycles m in
             if !halted then idle := !idle + (c - !last)
             else if profiling && !lpc >= 0 then begin
-              let o = owner !lpc in Hashtbl.replace prof o ((try Hashtbl.find prof o with Not_found -> 0) + c - !last) end;
+              let o = owner !lpc in Hashtbl.replace prof o ((try Hashtbl.find prof o with Not_found -> 0) + c - !last);
+              Hashtbl.replace hf o ((try Hashtbl.find hf o with Not_found -> 0) + c - !last) end;
             last := c; lpc := pc; halted := Z80.halted z; false));
         Buffer.add_string dbg (Spectrum.debug_output m);
-        (if Sys.getenv_opt "MODEL" = Some "128" then 70908 else 69888) - !idle) in
+        let cost = (if Sys.getenv_opt "MODEL" = Some "128" then 70908 else 69888) - !idle in
+        if cost > fst !worst then worst := (cost, hf);
+        cost) in
     let sorted = List.sort compare costs in
     Printf.printf "cost: mean %d T, worst %d T, over %d frames\n" (List.fold_left ( + ) 0 costs / n) (List.nth sorted (n - 1)) n;
     Hashtbl.fold (fun k v acc -> (v, k) :: acc) prof [] |> List.sort compare |> List.rev
     |> List.iter (fun (v, k) -> Printf.printf "prof: %-24s %8d T a frame\n" k (v / n));
+    if Sys.getenv_opt "PROFWORST" <> None then
+      Hashtbl.fold (fun k v acc -> (v, k) :: acc) (snd !worst) [] |> List.sort compare |> List.rev
+      |> List.iter (fun (v, k) -> Printf.printf "worst: %-24s %8d T\n" k v);
     if Sys.getenv_opt "COSTS" <> None then
       Printf.printf "costs: %s\n" (String.concat " " (List.map string_of_int costs))
   end;

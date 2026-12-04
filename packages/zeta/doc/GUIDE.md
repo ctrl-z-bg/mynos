@@ -17,7 +17,9 @@ writing or changing a game; the rest is in this folder:
   waves from a CSV, ayFX sounds, MML files, tile sheets, Aim) and
   `arcade.zt` (an invaders game: a formation of aliens drawn with tiles,
   a ship that fires, bombs emitted, the HUD of a game without a world)
-  are whole games; `twin.zt` (a
+  and `racer.zt` (a road race: a Road made row by row, the racer
+  controller, the traffic from a CSV with `waves`, the HUD's fuel bar
+  and messages) are whole games; `twin.zt` (a
   twinstick hero, `controls:`, an arena), `hello.zt`,
   `counter.zt`, `pool.zt`, `scenes.zt`, `scripts.zt`, `tables.zt` show one
   thing each.

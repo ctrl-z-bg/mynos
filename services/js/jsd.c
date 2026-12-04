@@ -60,6 +60,10 @@ struct rtstate {
   int users;
   struct dentry * dcache;                /* DCACHE entries, or NULL */
   int dcache_n;
+  /* __private's names: one private symbol a name, the same in every
+     context of the runtime (a page's realms pass objects between them) */
+  struct pname { char * name; JSValue sym; } * pnames;
+  int pnames_n, pnames_cap;
 };
 
 struct context {
@@ -113,8 +117,8 @@ static long long now_us(void)
    again (Google's ads on radio24: 5600 walks, 19 s in one timer;
    mynos-3a9g.81) ---- */
 static const char * const reads[] = {
-  "body", "documentElement", "head", "ownerDocument", "parent", "children", "next", "prev",
-  "computed", "box", "viewport", "pageHeight", "offsetParent", "getAttr", "getAttrNS", "attrNames",
+  "body", "documentElement", "head", "ownerDocument", "parent", "root", "children", "next", "prev",
+  "computed", "box", "boxes", "viewport", "pageHeight", "offsetParent", "getAttr", "getAttrNS", "attrNames",
   "query", "queryAll", "closest", "matches", "byTag", "byClass", "byId", "shadowRootOf",
   "domVersion", "cssParseDecls", "cssParseValue", "cssParseSheet", "cssParseRule", "cssMediaList", NULL
 };
@@ -537,6 +541,60 @@ static JSValue html_dda(JSContext * cx, JSValueConst this_val, int argc, JSValue
   return JS_DupValue(cx, argv[0]);
 }
 
+/* __private(name): the runtime's private symbol for [name] (QuickJS's
+   private names, those of a class's #fields): a key no script can list or
+   reach without the symbol (Object.keys, getOwnPropertyNames, ownKeys, for
+   in, assign and spread pass it over), for the fields Ariadne's prelude
+   keeps on the objects it makes (WebIDL: a platform object has no own
+   properties but its unforgeable ones), as an engine keeps its own */
+static JSValue private_name(JSContext * cx, JSValueConst this_val, int argc, JSValueConst * argv)
+{
+  struct rtstate * rs = ((struct context *)JS_GetContextOpaque(cx))->rs;
+  const char * name;
+  int i;
+  JSValue sym;
+  (void)this_val;
+  if (argc < 1 || !(name = JS_ToCString(cx, argv[0]))) return JS_EXCEPTION;
+  for (i = 0; i < rs->pnames_n; i++)
+    if (strcmp(rs->pnames[i].name, name) == 0) { JS_FreeCString(cx, name); return JS_DupValue(cx, rs->pnames[i].sym); }
+  if (rs->pnames_n == rs->pnames_cap) {
+    int cap = rs->pnames_cap ? 2 * rs->pnames_cap : 512;
+    struct pname * t = realloc(rs->pnames, cap * sizeof *t);
+    if (!t) { JS_FreeCString(cx, name); return JS_ThrowOutOfMemory(cx); }
+    rs->pnames = t; rs->pnames_cap = cap;
+  }
+  sym = JS_NewPrivateSymbol(cx, name);
+  if (JS_IsException(sym) || !(rs->pnames[rs->pnames_n].name = strdup(name))) {
+    JS_FreeCString(cx, name); JS_FreeValue(cx, sym); return JS_ThrowOutOfMemory(cx);
+  }
+  JS_FreeCString(cx, name);
+  rs->pnames[rs->pnames_n++].sym = JS_DupValue(cx, sym);
+  return sym;
+}
+
+/* __privateKeys(o): o's own properties keyed by __private's names (for the
+   prelude's assign and defineProperties, which carry them over) */
+static JSValue private_keys(JSContext * cx, JSValueConst this_val, int argc, JSValueConst * argv)
+{
+  struct rtstate * rs = ((struct context *)JS_GetContextOpaque(cx))->rs;
+  JSPropertyEnum * tab;
+  uint32_t len, i, n = 0;
+  int j;
+  JSValue a;
+  (void)this_val;
+  if (argc < 1 || !JS_IsObject(argv[0])) return JS_NewArray(cx);
+  if (JS_GetOwnPropertyNames(cx, &tab, &len, argv[0], JS_GPN_PRIVATE_MASK)) return JS_EXCEPTION;
+  a = JS_NewArray(cx);
+  for (i = 0; i < len; i++) {
+    JSValue k = JS_AtomToValue(cx, tab[i].atom);
+    for (j = 0; j < rs->pnames_n; j++)
+      if (JS_VALUE_GET_PTR(rs->pnames[j].sym) == JS_VALUE_GET_PTR(k)) break;
+    if (j < rs->pnames_n) JS_SetPropertyUint32(cx, a, n++, k); else JS_FreeValue(cx, k);
+  }
+  JS_FreePropertyEnum(cx, tab, len);
+  return a;
+}
+
 static JSValue random_bytes(JSContext * cx, JSValueConst this_val, int argc, JSValueConst * argv) {
   static unsigned char buf[65536];
   int32_t n = 0;
@@ -949,6 +1007,8 @@ static int new_context(int owner, const char * dom, unsigned int dom_len, struct
   JS_SetPropertyStr(c->cx, console, "error", JS_NewCFunctionMagic(c->cx, console_print, "error", 1, JS_CFUNC_generic_magic, 2));
   JS_SetPropertyStr(c->cx, global, "console", console);
   JS_SetPropertyStr(c->cx, global, "__random", JS_NewCFunction(c->cx, random_bytes, "__random", 1));
+  JS_SetPropertyStr(c->cx, global, "__private", JS_NewCFunction(c->cx, private_name, "__private", 1));
+  JS_SetPropertyStr(c->cx, global, "__privateKeys", JS_NewCFunction(c->cx, private_keys, "__privateKeys", 1));
   JS_SetPropertyStr(c->cx, global, "__htmlDDA", JS_NewCFunction(c->cx, html_dda, "__htmlDDA", 1));
   JS_SetPropertyStr(c->cx, global, "__crypto", JS_NewCFunction(c->cx, webcrypto_call, "__crypto", 1));
   JS_SetPropertyStr(c->cx, global, "__audio", JS_NewCFunction(c->cx, audio_call, "__audio", 3));
@@ -1006,7 +1066,12 @@ static void free_context(struct context * c)
   if (c->mse) audio_forget(c->id, "mse/1");
   JS_FreeContext(c->cx);
   /* the runtime with its last context */
-  if (--rs->users == 0) { JS_FreeRuntime(c->rt); dcache_clear(rs); free(rs->dcache); free(rs); }
+  if (--rs->users == 0) {
+    int i;
+    for (i = 0; i < rs->pnames_n; i++) { JS_FreeValueRT(c->rt, rs->pnames[i].sym); free(rs->pnames[i].name); }
+    free(rs->pnames);
+    JS_FreeRuntime(c->rt); dcache_clear(rs); free(rs->dcache); free(rs);
+  }
   free(c->out);
   memset(c, 0, sizeof *c);
 }

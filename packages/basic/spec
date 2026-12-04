@@ -1,6 +1,6 @@
 # The package basic (tools/pkg-build.sh): MyNOS BASIC (doc/decisions/basic.md)
 NAME=basic
-VERSION=1.0
+VERSION=1.1
 DESCRIPTION='MyNOS BASIC: a home computer of 2026 in a window, Ready. and a screen editor, exact numbers, lists and dictionaries, graphics and sound'
 CATEGORY=programming
 LICENSE='MIT; the manual and the decision: CC-BY-4.0'
@@ -10,6 +10,6 @@ SOURCES='number.mli number.ml value.ml lexer.ml ast.ml parser.ml mml.ml interp.m
 RUN=basic
 # the palette and the font; the decision's examples, the tests and the
 # manual (packages/basic/doc), which basic --test runs in MyNOS (lane g),
-# with its LICENSE (CC BY 4.0, as doc/'s)
-EXTRA="packages/basic/font.txt packages/basic/palette.txt doc/decisions/basic.md:tests/basic.md tests/basic/language.md:tests/language.md tests/basic/measure.bas:tests/measure.bas $(for f in packages/basic/doc/*.md; do printf '%s:manual/%s ' "$f" "${f#packages/basic/doc/}"; done)packages/basic/doc/LICENSE:manual/LICENSE"
+# with its LICENSE (CC BY 4.0, as doc/'s); the games (packages/basic/games)
+EXTRA="packages/basic/font.txt packages/basic/palette.txt doc/decisions/basic.md:tests/basic.md tests/basic/language.md:tests/language.md tests/basic/measure.bas:tests/measure.bas $(for f in packages/basic/doc/*.md; do printf '%s:manual/%s ' "$f" "${f#packages/basic/doc/}"; done)packages/basic/doc/LICENSE:manual/LICENSE $(for f in packages/basic/games/*.bas; do printf '%s:games/%s ' "$f" "${f#packages/basic/games/}"; done)"
 DOC=packages/basic/README.md

@@ -44,5 +44,20 @@ if [ -d "$out/mynos-lib" ]; then
 fi
 cd "$root"
 "$out/screen-test"
+# the games in the manual (chapter 13) are the package's: Swarm whole,
+# Maze's functions as they are in maze.bas
+ch=packages/basic/doc/13-arcade.md
+awk '/^```basic$/ {n++; next} /^```/ {n = n == 1 ? 1.5 : n; next} n == 1' "$ch" > "$out/swarm.bas"
+cmp -s "$out/swarm.bas" packages/basic/games/swarm.bas ||
+    { echo "FAIL $ch: Swarm's listing is not packages/basic/games/swarm.bas"; exit 1; }
+for f in $(sed -n '/^## How a spark chooses/,$ s/^FUNCTION \([A-Z]*\)(.*/\1/p' "$ch"); do
+    for src in "$ch" packages/basic/games/maze.bas; do
+        awk -v f="$f" '$0 ~ "^FUNCTION " f "\\(" {on = 1} on {print} on && /^END FUNCTION$/ {exit}' "$src"
+    done > "$out/fn.txt"
+    half=$(($(wc -l < "$out/fn.txt") / 2))
+    [ "$(head -n $half "$out/fn.txt")" = "$(tail -n $half "$out/fn.txt")" ] ||
+        { echo "FAIL $ch: FUNCTION $f is not maze.bas's"; exit 1; }
+done
+echo "games in the manual: ok"
 [ $# -eq 0 ] && set -- doc/decisions/basic.md tests/basic/language.md packages/basic/doc
 exec "$out/basic-test" "$@"

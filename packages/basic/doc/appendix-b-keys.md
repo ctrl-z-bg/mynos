@@ -41,6 +41,15 @@
 | Backspace | `CHR$(8)` |
 | other keys | `""` |
 
+## What STICK and STRIG see
+
+The keys held down, not typed: `STICK(0)` the arrows, as the MSX's
+joystick (8 1 2 above, 7 0 3 in the middle, 6 5 4 below; two opposite
+arrows cancel), `STRIG(0)` space. They read the keyboard of the
+machine's window; while it is not in front, nothing is held. The keys
+typed while a program reads them are forgotten when it stops: a game's
+arrows and spaces do not end up at `Ready.`.
+
 ## The characters
 
 The font is MyNOS BASIC's own, 8 × 8 dots, its letters in 5 × 7 with a

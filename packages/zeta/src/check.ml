@@ -831,6 +831,9 @@ let zs_auto_off = hidden "zs_auto_off" U8   (* view.stop: auto paused *)
 let zs_moved = hidden "zs_moved" U8         (* the last automatic step's result *)
 let zs_autot = hidden "zs_autot" U8
 let zs_carry_i = hidden "zs_carry_i" U8
+(* a draw's frame computed once, when its pattern and its colour (or its
+   layers) both read it *)
+let zt_draw_f = hidden "zt_draw_f" U8
 let scrollers : scroller list ref = ref []
 let is_scroller n = List.exists (fun s -> s.s_name = n) !scrollers
 
@@ -867,6 +870,19 @@ let csv_names line f =
    nothing (a source for every machine may carry it) *)
 let reduce_ok _line opts = List.mem_assoc "reduce" opts
 
+(* flags {name: solid | rough, …}: each tile's flags by its name (Lib's
+   flag_bits: the game's own flags bits 5-7, in the order they appear) *)
+let flags_named line names opts =
+  match List.assoc_opt "flags" opts with
+  | Some (Some { Syntax.e = Dict kv; _ }) ->
+    let _, named = Lib.flag_bits line kv in
+    let a = Array.make (List.length names) 0 in
+    List.iter (fun (n, v) -> match List.find_index (( = ) n) names with
+        | Some i -> a.(i) <- v
+        | None -> err line "flags {%s: …}: the sheet has no tile %s" n n) named;
+    Some a
+  | _ -> None
+
 let load_tiles_png line path opts =
   let opt k = match List.assoc_opt k opts with Some (Some e) -> Some (eval [] e) | _ -> None in
   List.iter (fun (k, _) -> if not (List.mem k [ "names"; "bg"; "count"; "dedupe"; "at"; "reduce"; "palette"; "flags" ]) then err line "tiles = png … %s?" k) opts;
@@ -894,7 +910,8 @@ let load_tiles_png line path opts =
       Some (Array.of_list (List.map (fun l ->
           let vs = String.split_on_char ',' l in
           match int_of_string_opt (String.trim (List.nth vs col)) with Some v -> v | None -> err line "%s: flags %s" f l) (List.tl rows)))
-    | Some _ -> err line "tiles … flags csv \"FILE\""
+    | Some (Some { Syntax.e = Dict _; _ }) -> None          (* by name: below *)
+    | Some _ -> err line "tiles … flags csv \"FILE\", or flags {name: flag | flag, …}"
     | None -> None in
   (* dedupe (msxdsl's): equal cells (pattern and colours) are one tile;
      the map gives each cell's *)
@@ -918,6 +935,7 @@ let load_tiles_png line path opts =
     | None -> List.init n (Printf.sprintf "t%d") in
   if List.length names > n then err line "%d names for %d tiles" (List.length names) n;
   let names = names @ List.init (n - List.length names) (fun i -> Printf.sprintf "t%d" (List.length names + i)) in
+  let flags_csv = match flags_csv with Some f -> Some f | None -> flags_named line names opts in
   { ts_names = names; ts_pat = pat; ts_col = col; ts_map = map; ts_w = im.w / 8; ts_h = im.h / 8; ts_base = tile_base;
     ts_reduce = reduce_ok line opts; ts_flags = flags_csv }
 
@@ -948,9 +966,11 @@ let load_tiles line kind path opts =
         let row = match List.nth_opt rows r with Some x -> x | None -> "" in
         let row = row ^ String.make (max 0 (8 - String.length row)) '.' in
         let chars = List.sort_uniq compare (List.init 8 (fun i -> row.[i])) in
+        (* a row of one colour is all paper (the ink black): on the
+           Spectrum a sprite ORs its pixels with the ink, and shows on it *)
         let ink, paper = match chars with
           | [ c ] when c = '.' -> c, c
-          | [ c ] -> c, '.'
+          | [ c ] -> '.', c
           | [ a; b ] -> if a = '.' then b, a else if b = '.' then a, b else a, b
           | _ -> err line "a tile row has %d colours: the TMS9918 has two a row of 8" (List.length chars) in
         let bits = List.fold_left (fun acc i -> (acc lsl 1) lor (if row.[i] = ink && ink <> paper then 1 else 0)) 0 (List.init 8 Fun.id) in
@@ -959,7 +979,7 @@ let load_tiles line kind path opts =
       done) frames;
   let n = List.length frames in
   { ts_names = names; ts_pat = List.rev !pat; ts_col = List.rev !col; ts_map = List.init n Fun.id; ts_w = n; ts_h = 1;
-    ts_base = tile_base; ts_reduce = reduce_ok line opts; ts_flags = None }
+    ts_base = tile_base; ts_reduce = reduce_ok line opts; ts_flags = flags_named line names opts }
   end
 
 (* ---------------------------------------------------------------- typing procedures *)
@@ -973,6 +993,9 @@ type scope = {
 }
 
 let mk k t = { k; t }
+
+(* the declared type of a scalar const (const C: ufix = …) *)
+let const_types : (string, ty) Hashtbl.t = Hashtbl.create 32
 
 let rec const_of line want v =
   match v with
@@ -1001,12 +1024,24 @@ let common line a b =
   | _ -> err line "a %s and a %s cannot be compared: cast one side" (show_ty a) (show_ty b)
 
 let convert line t e =
+  (* a constant into t as the cast would make it in the game (wrapped) *)
+  let wrap n = match t with
+    | U8 -> n land 0xFF | I8 -> ((n land 0xFF) lxor 0x80) - 0x80
+    | U16 | UFix -> n land 0xFFFF | I16 | Fix -> ((n land 0xFFFF) lxor 0x8000) - 0x8000
+    | _ -> n in
+  let num = function U8 | I8 | U16 | I16 -> true | _ -> false in
   if e.t = t then e
   else match e.k with
     | K n when not (is_fix t) && not (is_fix e.t) ->
       let lo, hi = range t in
       if n < lo || n > hi then err line "%d does not fit a %s" n (show_ty t);
       mk (K n) t
+    (* folded at build time (ufix(208) a constant 0xD000, not a cast in
+       the game): an integer to 8.8, 8.8 to an integer rounding down, fix
+       and ufix the same raw bits *)
+    | K n when is_fix t && num e.t -> mk (K (wrap (n * 256))) t
+    | K n when num t && is_fix e.t -> mk (K (wrap (n asr 8))) t
+    | K n when is_fix t && is_fix e.t -> mk (K (wrap n)) t
     | _ -> mk (Cast e) t
 
 let rec is_const_expr (e : Syntax.expr) (sc : scope) =
@@ -1241,6 +1276,11 @@ let zx_tiles (ts : tileset) =
 
 let rec elab sc want (e : Syntax.expr) : ex =
   let line = e.at in
+  (* a typed const where nothing asks for a type: its own (u8(C) with
+     const C: ufix = 200.5; it was taken as a fix, which cannot hold it) *)
+  let want = match want, e.e with
+    | None, Name n when Hashtbl.mem const_types n && not (List.mem_assoc n sc.vars) -> Some (Hashtbl.find const_types n)
+    | _ -> want in
   if is_const_expr e sc then const_of line want (eval sc.cenv e)
   else match e.e with
     | Name n ->
@@ -1528,7 +1568,17 @@ and call sc want line f args =
        let t = match f with
          | "int" -> (match x.t with Fix -> I8 | UFix -> U8 | t -> t)
          | n -> ty_of line (TyName n) in
-       mk (Cast x) t
+       (* a constant cast at build time, as the game would (wrapped, 8.8
+          to an integer rounding down) *)
+       let num = function U8 | I8 | U16 | I16 | Fix | UFix -> true | _ -> false in
+       (match x.k with
+        | K n when num t && num x.t && x.t <> t ->
+          let n = if is_fix x.t && not (is_fix t) then n asr 8 else if is_fix t && not (is_fix x.t) then n * 256 else n in
+          let n = match t with
+            | U8 -> n land 0xFF | I8 -> ((n land 0xFF) lxor 0x80) - 0x80
+            | U16 | UFix -> n land 0xFFFF | _ -> ((n land 0xFFFF) lxor 0x8000) - 0x8000 in
+          mk (K n) t
+        | _ -> mk (Cast x) t)
      | _ -> err line "%s(x)" f)
   | "rand" ->
     (match pos args with
@@ -1641,8 +1691,15 @@ and scroller_call sc line v m args =
   | "stop", [] -> rt "zs_auto_stop" [] Void
   | "go", [] -> rt "zs_auto_go" [] Void
   | "moved", [] -> mk (V zs_moved) U8
+  (* the map's rows (a road's length): the course's rows, LIBRARY L8 *)
+  | "length", [] -> mk (K s.s_h) U16
   | m, _ when s.s_hw -> hw_call sc line s v m pos
   | m, _ when s.s_x -> hx_call sc line s v m pos
+  | ("start" | "show" | "step"), _ when s.s_row <> None && (let p, _, _, _ = Option.get s.s_row in not (List.mem p sc.proc.calls)) ->
+    (* a road on the cells: start, show and step call its row proc *)
+    let p, _, _, _ = Option.get s.s_row in
+    sc.proc.calls <- p :: sc.proc.calls;
+    scroller_call sc line v m args
   | "start", [] -> rt "zs_start" [] Void
   | "show", [ t ] -> rt "zs_show" [ "hl", convert line U16 (elab sc (Some U16) t) ] Void
   | "step", [ d ] -> rt "zs_step" [ "a", convert line I8 (elab sc (Some I8) d) ] U8
@@ -1655,6 +1712,7 @@ and scroller_call sc line v m args =
   | "remaining", [] -> rt "zs_remaining" [] U16
   | "top", [] -> rt "zs_remaining" [] U16
   | "atop", [] -> rt "zs_atop_get" [] U16
+  | "shown_top", [] -> rt "zs_top_get" [] U16
   | "at_end", [] -> mk (Cmp ("!=", rt "zs_at_end" [] U8, mk (K 0) U8)) Bool
   | "ROWS", [] -> mk (K s.s_rows) U8
   | "TOP", [] -> mk (K s.s_top) U8
@@ -2709,6 +2767,24 @@ and stmt sc (st : Syntax.stmt) : st list =
     let s = match lookup sc line n with `Rom s -> s | _ -> err line "%s is not a song" n in
     music_play n s
   | Cmd ("music", _, _) -> err line "music SONG, or music stop"
+  | Cmd ("say", [ { e = Str txt; _ } ], opts) ->
+    (* say "TEXT" [for N] (LIBRARY L18): centred in the hud's say entry,
+       spaces after N frames (360; a vocabulary time, rescaled at 50 Hz) *)
+    let x, y, w = match lib_const "__SAY_X", lib_const "__SAY_Y", lib_const "__SAY_W" with
+      | Some (VInt x), Some (VInt y), Some (VInt w) -> x, y, w
+      | _ -> err line "say: the hud has no say entry (hud …: say at c)" in
+    if String.length txt > w then err line "say \"%s\": wider than the say entry (%d)" txt w;
+    let pad = (w - String.length txt) / 2 in
+    let shown = String.make pad ' ' ^ txt ^ String.make (w - pad - String.length txt) ' ' in
+    let n = match List.assoc_opt "for" opts with
+      | Some (Some e) -> Lib.rt (int_of line (eval sc.cenv e))
+      | Some None -> err line "say \"…\" for N"
+      | None -> Lib.rt 360 in
+    List.iter (fun (k, _) -> if k <> "for" then err line "say \"TEXT\" [for N]: not %s" k) opts;
+    let e x = { Syntax.e = x; at = line } in
+    stmt sc { st with s = Cmd ("text", [ e (Int x); e (Int y); e (Str shown) ], []) }
+    @ stmt sc { st with s = Assign (e (Name "__say_t"), e (Int n)) }
+  | Cmd ("say", _, _) -> err line "say \"TEXT\" [for N]"
   | Cmd ("music tempo", _, _) when !no_music || not (mml_songs ()) -> []
   | Cmd ("music tempo", [ d ], []) ->
     (* the MML player's tempo plus d (signed): msxdsl's music.tempo *)
@@ -2738,6 +2814,16 @@ and stmt sc (st : Syntax.stmt) : st list =
         Some (mk (Ifx (cond sc fl, mk (B ("+", f, mk (K sh.frames) U8)) U8, f)) U8)
       | Some _ when not sh.mirrored -> err line "draw … flip: %s is not mirror" name
       | _ -> frame in
+    (* the frame read more than once (a colour table, layers): once, into
+       zt_draw_f *)
+    let uniform = List.for_all (( = ) sh.colour) sh.colours in
+    let simple e = match e.k with K _ | V _ -> true | _ -> false in
+    let pre, shown, frame = match shown with
+      | Some f when not (simple f) && (sh.layers > 1 || (not uniform && not (List.mem_assoc "color" opts))) ->
+        let v = mk (V zt_draw_f) U8 in
+        (* without a flip the colour's frame is the one shown *)
+        [ SSet (zt_draw_f, f) ], Some v, (if shown == frame then Some v else frame)
+      | _ -> [], shown, frame in
     (* a sprite a layer: plane (shown * layers + k), its colour that of
        the frame's plane (a table when the frames differ) *)
     let plane f k =
@@ -2746,7 +2832,6 @@ and stmt sc (st : Syntax.stmt) : st list =
     let pattern k = match shown with
       | None -> mk (K (sh.base + 4 * k)) U8
       | Some f -> mk (B ("+", mk (B ("*", plane f k, mk (K 4) U8)) U8, mk (K sh.base) U8)) U8 in
-    let uniform = List.for_all (( = ) sh.colour) sh.colours in
     let colour k = match List.assoc_opt "color" opts with
       | Some (Some c) -> u8 c
       | _ when uniform -> mk (K sh.colour) U8
@@ -2801,7 +2886,7 @@ and stmt sc (st : Syntax.stmt) : st list =
            SCmd (DrawFixed (base + k * a.amax, (if a.single then None else Some slot), px, py, pattern k, colour k)))
      | None ->
        uses_dl := true;
-       List.init sh.layers (fun k -> SCmd (Draw (px, py, pattern k, colour k))))
+       pre @ List.init sh.layers (fun k -> SCmd (Draw (px, py, pattern k, colour k))))
   | Cmd ("place", [ { e = Name an; _ }; n; region; away ], fields) ->
     (* place A count n random in R [away (x, y, r)] [(f e, …)] (LIBRARY
        L23): n spawns, each at a random place of R (the sprite's 16 x 16
@@ -3229,9 +3314,10 @@ let load_map line (w : Syntax.world) =
    horizontal neighbours (a, b) of the map, P of them, and for each shift
    s of the steps the pattern of a's pixels from column s * 8 / steps
    followed by b's, its 8x1 rows two colours (a's background if it is
-   there, else the commonest; a third colour an error naming the pair);
-   the map one column narrower, of pair numbers from 128 *)
-and smooth_map line (ts : tileset) cells h (flags : int array) w steps =
+   there, else the commonest; a third colour an error naming the pair,
+   or with clash fg painted with the commonest other: msxdsl's
+   clash="fg"); the map one column narrower, of pair numbers, the pairs at the top of the patterns (256 - steps * P to 255) *)
+and smooth_map ?(fg_clash = false) line (ts : tileset) cells h (flags : int array) w steps =
   let index = Hashtbl.create 64 and pairs = ref [] and np = ref 0 in
   let pmap = Array.make ((w - 1) * h) 0 in
   for r = 0 to h - 1 do
@@ -3240,7 +3326,7 @@ and smooth_map line (ts : tileset) cells h (flags : int array) w steps =
       let p = match Hashtbl.find_opt index k with
         | Some p -> p
         | None -> let p = !np in Hashtbl.replace index k p; pairs := k :: !pairs; incr np; p in
-      pmap.(r * (w - 1) + c) <- 128 + p
+      pmap.(r * (w - 1) + c) <- p
     done
   done;
   let pairs = Array.of_list (List.rev !pairs) and np = !np in
@@ -3250,6 +3336,10 @@ and smooth_map line (ts : tileset) cells h (flags : int array) w steps =
       (match fits with st :: _ -> Printf.sprintf "steps %d (%d patterns)" st (np * st)
                      | [] -> "fewer distinct tile pairs (fewer kinds of tiles side by side)")
   end;
+  (* the pairs at the top of the patterns (pb .. 255), the other tiles
+     from 128 up below them (a hud's) *)
+  let pb = 256 - np * steps in
+  Array.iteri (fun i p -> pmap.(i) <- pb + p) pmap;
   let pat = Array.of_list ts.ts_pat and col = Array.of_list ts.ts_col in
   let pixel t x y =
     let t = t - 128 in
@@ -3271,8 +3361,8 @@ and smooth_map line (ts : tileset) cells h (flags : int array) w steps =
             else fst (List.hd (List.sort (fun (c1, n1) (c2, n2) -> if n1 <> n2 then compare n2 n1 else compare c1 c2) all)) in
           let others = List.sort (fun (c1, n1) (c2, n2) -> if n1 <> n2 then compare n2 n1 else compare c1 c2)
               (List.filter (fun (c, _) -> c <> bg) all) in
-          if List.length others > 1 then
-            err line "Scroller smooth: tiles %d and %d side by side need %d colours in pixel row %d at a %d-pixel shift (two a row of 8)"
+          if List.length others > 1 && not fg_clash then
+            err line "Scroller smooth: tiles %d and %d side by side need %d colours in pixel row %d at a %d-pixel shift (two a row of 8): give the pair matching row colours, or clash fg"
               (a - 128) (b - 128) (List.length all) y sh;
           let fg = match others with (c, _) :: _ -> c | [] -> if afg <> bg then afg else bg in
           let bits = Array.fold_left (fun (acc, x) c -> ((if c <> bg then acc lor (0x80 lsr x) else acc), x + 1)) (0, 0) pix |> fst in
@@ -3280,8 +3370,8 @@ and smooth_map line (ts : tileset) cells h (flags : int array) w steps =
         done) pairs
   done;
   let fl = Array.copy flags in
-  Array.iteri (fun p (a, _) -> fl.(128 + p) <- flags.(a)) pairs;
-  { ts with ts_pat = List.rev !pats; ts_col = List.rev !cols }, pmap, fl, w - 1, Some (steps, np)
+  Array.iteri (fun p (a, _) -> fl.(pb + p) <- flags.(a)) pairs;
+  { ts with ts_pat = List.rev !pats; ts_col = List.rev !cols; ts_base = pb }, pmap, fl, w - 1, Some (steps, np)
 
 (* a scroller's data: the flags on a page (zw_flags, as a world's), the
    tiles' patterns and colours (zw_tiles loads them), the map, the rows
@@ -3306,9 +3396,12 @@ let scroller_rom (s : scroller) =
     Printf.bprintf b "zw_tile_len equ %d\n" (List.length s.s_tiles.ts_pat)
   end;
   (match s.s_row with
-   | Some (p, a, buf, _) ->
+   | Some (p, a, buf, _) when s.s_hw ->
      (* a road: no map; the row proc, its argument, the buffer it fills *)
      Printf.bprintf b "zh_rowproc equ p_%s\nzh_rowarg equ %s\nzh_buf equ %s\nzs_map equ 0\n" p a buf
+   | Some (p, a, buf, _) ->
+     (* a road on the cells: the map is the RAM ring its rows go into *)
+     Printf.bprintf b "zr_rowproc equ p_%s\nzr_rowarg equ %s\nzr_buf equ %s\nzs_map equ zs_ring\n" p a buf
    | None ->
      (* (the road's names, in the routines' branches for a road) *)
      if s.s_hw then Buffer.add_string b "zh_rowproc equ 0\nzh_rowarg equ 0\nzh_buf equ 0\n";
@@ -3325,6 +3418,8 @@ let rec scroller_equates (s : scroller) =
   let hud = List.filter (fun r -> r < s.s_top || r >= s.s_top + s.s_rows) (List.init 24 Fun.id) in
   [ "ZS_ROW0", s.s_top; "ZS_ROWS", s.s_rows; "ZS_VIEW", 32 * s.s_rows; "ZS_CHUNK", s.s_chunk;
     "ZS_LAST", s.s_h - s.s_rows; "ZS_HUDN", List.length hud;
+    (* a road on the cells: its rows made into a RAM ring (LIBRARY L8) *)
+    "ZS_ROAD", (if s.s_row <> None && not s.s_hw then 1 else 0);
     (* the Spectrum's redraw is the world's (zw_rows, zw_tiles) *)
     "ZW_TOP8", 8 * s.s_top; "ZW_H8", 8 * s.s_rows; "ZW_SIZE", 32 * s.s_rows; "ZW_NT", List.length s.s_tiles.ts_names;
     "ZW_TBASE", s.s_tiles.ts_base;
@@ -3859,7 +3954,7 @@ let auto_pack (symbols : (string * int) list) =
   auto_assign := Some tbl
 
 let check (decls : Syntax.decl list) : game =
-  Hashtbl.reset globals;
+  Hashtbl.reset globals; Hashtbl.reset const_types;
   strings := [];
   uses_ticks := false;
   sheets := []; sprite_bytes := []; next_pattern := 0; sprite_groups := [];
@@ -3993,7 +4088,7 @@ let check (decls : Syntax.decl list) : game =
               banked := (b, s.label) :: !banked
             | None -> ());
            ignore v
-         | _ -> define n (GConst (v, ref None, ref false)) line)
+         | ct -> Hashtbl.replace const_types n ct; define n (GConst (v, ref None, ref false)) line)
       | Const _ -> err line "a typed const is one name and one value"
       | Var (n, t, _, _) ->
         let t = ty_of line t in
@@ -4005,8 +4100,16 @@ let check (decls : Syntax.decl list) : game =
         define p.name (GProc { pr with inline = p.inline; budget = p.budget; pbank = Option.value p.bank ~default:0 }) line
       | Sprite (n, opts, src) -> (try
         if List.mem_assoc n !sheets then err line "a second sprite %s" n;
-        (* palette P: the colours of an MSX2 palette (its 0..255 RGB) *)
+        (* palette P: the colours of an MSX2 palette (its 0..255 RGB); a
+           txt's palette {'c': colour, …}: its characters' colours, the
+           art then a picture as a png's (several colours, layers) *)
+        let txt_pal = match List.assoc_opt "palette" opts with
+          | Some (Some { Syntax.e = Dict kv; _ }) ->
+            List.map (fun (k, v) -> (match eval [] k with VInt c -> Char.chr c | _ -> err line "palette {'c': colour}"),
+                                    int_of line (eval [] v)) kv
+          | _ -> [] in
         let custom = match List.assoc_opt "palette" opts with
+          | Some (Some { Syntax.e = Dict _; _ }) -> None
           | Some (Some { Syntax.e = Name "sprite8"; _ }) ->
             (* screen 8's 16 fixed sprite colours (msxdsl's SPRITE8, as
                openMSX shows them) *)
@@ -4044,8 +4147,25 @@ let check (decls : Syntax.decl list) : game =
         let size = match opt "size" with Some v -> int_of line v | None -> 16 in
         if size <> 16 then err line "sprites are 16 x 16 for now";
         let colour = match opt "color" with Some v -> int_of line v | None -> 15 in
-        List.iter (fun (k, _) -> if not (List.mem k [ "size"; "color"; "mirror"; "layers"; "width"; "count"; "row"; "shared"; "overlap"; "figure" ]) then
+        List.iter (fun (k, _) -> if not (List.mem k [ "size"; "color"; "mirror"; "layers"; "width"; "count"; "row"; "shared"; "overlap"; "figure"; "turn" ]) then
                       err line "sprite … %s: not yet" k) opts;
+        (* turn [N]: each frame N quarter turns clockwise (what pointed up
+           points right: msxdsl's art.turn), a txt's *)
+        let turns = match List.assoc_opt "turn" opts with
+          | Some None -> 1
+          | Some (Some e) -> let n = int_of line (eval [] e) in
+            if n < 1 || n > 3 then err line "sprite … turn N: 1 to 3 quarter turns"; n
+          | None -> 0 in
+        (match src with
+         | File ("png", _) when turns > 0 -> err line "sprite … turn: a txt's for now (a png drawn turned)"
+         | _ -> ());
+        let turn frames =
+          let once rows =
+            let rows = List.map (fun r -> r ^ String.make (max 0 (size - String.length r)) '.')
+                (rows @ List.init (max 0 (size - List.length rows)) (fun _ -> "")) in
+            let a = Array.of_list rows in
+            List.init size (fun y -> String.init size (fun x -> a.(size - 1 - x).[y])) in
+          List.map (fun f -> let r = ref f in for _ = 1 to turns do r := once !r done; !r) frames in
         let mirrored = List.mem_assoc "mirror" opts in
         let ints k = Option.map (int_of line) (opt k) in
         (* figure (w, h): frames of w x h in 16 x 16 quarters (msxdsl's figure=) *)
@@ -4053,10 +4173,30 @@ let check (decls : Syntax.decl list) : game =
           | Some (VList [ a; b ]) -> Some (int_of line a, int_of line b)
           | Some _ -> err line "sprite … figure (w, h)"
           | None -> None in
-        (match src with
-         | File ("png", path) ->
+        let picture = match src with
+          | File ("png", path) -> Some (path, Pic.read_png path (read_rel line path))
+          | File ("txt", path) when txt_pal <> [] ->
+            if List.mem_assoc "color" opts then err line "sprite = txt … palette {…}: the colours are the palette's, not color";
+            let frames = turn (art_frames line (String.split_on_char '\n' (read_rel line path))) in
+            let nf = List.length frames in
+            let im = { Pic.w = size * nf; h = size; rgb = Array.make (size * size * nf) 0; alpha = Array.make (size * size * nf) 0 } in
+            List.iteri (fun f rows ->
+                if List.length rows > size then err line "a frame is %d rows, a sprite %d" (List.length rows) size;
+                List.iteri (fun y r ->
+                    if String.length r > size then err line "a frame row is %d wide, a sprite %d" (String.length r) size;
+                    String.iteri (fun x c -> if c <> '.' then begin
+                        let k = match List.assoc_opt c txt_pal with
+                          | Some k when k >= 1 && k <= 15 -> k
+                          | Some _ -> err line "palette {'%c': …}: a colour 1 to 15" c
+                          | None -> err line "the colour of '%c' is not in the palette" c in
+                        let r, g, b = Pic.palette.(k) and i = y * im.w + f * size + x in
+                        im.rgb.(i) <- (r lsl 16) lor (g lsl 8) lor b;
+                        im.alpha.(i) <- 255 end) r) rows) frames;
+            Some (path, im)
+          | _ -> None in
+        (match picture with
+         | Some (path, im) ->
            let layers = Option.value (ints "layers") ~default:1 in
-           let im = Pic.read_png path (read_rel line path) in
            (* row r: the sheet's r-th row of frames only *)
            let im = match ints "row" with
              | Some r ->
@@ -4083,7 +4223,8 @@ let check (decls : Syntax.decl list) : game =
                                      quarters = (match figure with Some (w, h) -> (w / 16) * (h / 16) | None -> 1);
                                      fig_nx = (match figure with Some (w, _) -> w / 16 | None -> 1) }) :: !sheets;
            raise_notrace Exit
-         | _ -> ());
+         | None -> ());
+        if List.mem_assoc "layers" opts then err line "sprite … layers: a png's, or a txt's with palette {…}";
         let rows = match src with
           | Art rows -> rows
           | File ("txt", path) ->
@@ -4091,7 +4232,7 @@ let check (decls : Syntax.decl list) : game =
             (try String.split_on_char '\n' (In_channel.with_open_bin path In_channel.input_all)
              with Sys_error m -> err line "%s" m)
           | File (k, _) -> err line "sprite = %s: only txt for now" k in
-        let frames = art_frames line rows in
+        let frames = turn (art_frames line rows) in
         let all = if mirrored then
             frames @ List.map (List.map (fun r ->
                 let r = r ^ String.make (max 0 (size - String.length r)) '.' in
@@ -4669,7 +4810,8 @@ let check (decls : Syntax.decl list) : game =
         | Some (GProc p, _) -> Some p | _ -> None in
       let ts, cells, h, flags, width, s_row = match road with
         | Some p ->
-          if not hw then err line "%s(%s, …): a road is a Scroller hardware's" cls m;
+          if smooth then err line "Scroller smooth(%s, …): a road is a Scroller cells' or hardware's" m;
+          if List.mem_assoc "axis" opts then err line "a road scrolls vertically (no axis)";
           let ts = match List.assoc_opt "tiles" opts with
             | Some (Some { Syntax.e = Name t; _ }) -> (match List.assoc_opt t !tilesets with
                 | Some ts -> ts | None -> err line "%s is not tiles" t)
@@ -4701,12 +4843,19 @@ let check (decls : Syntax.decl list) : game =
         | _ -> 4 in
       if not smooth && List.mem_assoc "steps" opts then err line "steps N: a Scroller smooth's";
       (* Scroller smooth (LIBRARY L6, msxdsl's Tilemap.smooth_scroll): the
-         map becomes its pairs of neighbours, pattern 128 + s * P + p is
+         map becomes its pairs of neighbours, pattern 256 - steps * P + s * P + p is
          pair p shifted by s * 8 / steps pixels, the flags of a pair those
          of its left tile *)
       let ts, cells, flags, width, smooth_info =
         if not smooth then ts, cells, flags, width, None
-        else smooth_map line ts cells h flags width steps in
+        else begin
+          let fg_clash = match List.assoc_opt "clash" opts with
+            | Some (Some { Syntax.e = Name "fg"; _ }) -> true
+            | None -> false
+            | _ -> err line "Scroller smooth … clash fg (a pair's third colour painted with the other's)" in
+          smooth_map ~fg_clash line ts cells h flags width steps
+        end in
+      if not smooth && List.mem_assoc "clash" opts then err line "clash fg: a Scroller smooth's";
       let axis_x = smooth || match List.assoc_opt "axis" opts with
         | Some (Some { Syntax.e = Name "x"; _ }) -> true
         | Some (Some { Syntax.e = Name "y"; _ }) | None -> false
@@ -4715,7 +4864,7 @@ let check (decls : Syntax.decl list) : game =
       if not axis_x && width <> 32 then err line "%s: a vertical scroller's map is 32 wide (%d)" m width;
       let num k d = match List.assoc_opt k opts with
         | Some (Some e) -> int_of line (eval [] e) | Some None -> err line "%s: a number" k | None -> d in
-      List.iter (fun (k, _) -> if not (List.mem k [ "rows"; "top"; "bottom"; "chunk"; "axis"; "frames"; "auto"; "every"; "follow"; "margin"; "max"; "steps"; "bank"; "show_rows"; "tiles"; "length"; "buf" ])
+      List.iter (fun (k, _) -> if not (List.mem k [ "rows"; "top"; "bottom"; "chunk"; "axis"; "frames"; "auto"; "every"; "follow"; "margin"; "max"; "steps"; "clash"; "bank"; "show_rows"; "tiles"; "length"; "buf" ])
                                   || (hw && (k = "chunk" || k = "frames")) || (not axis_x && k = "frames") then
                     err line "%s … %s: not yet (rows, top, bottom%s are)" cls k (if hw then "" else ", chunk, axis, frames")) opts;
       let top = num "top" 1 and bottom = num "bottom" 0 in
@@ -4723,6 +4872,8 @@ let check (decls : Syntax.decl list) : game =
       if axis_x && rows <> h then err line "axis x: the map is as high as the view (%d rows, the map %d)" rows h;
       if rows < 1 || top < 0 || top + rows > 24 then err line "%d rows from row %d: the screen has 24" rows top;
       if h < rows then err line "the map has %d rows, the view %d" h rows;
+      (* a road on the cells: the view and the row coming in in the ring's 32 *)
+      if s_row <> None && not hw && rows > 30 then err line "a road on the cells: 30 rows at most in the view (%d)" rows;
       (* screen 4's sprite colours and attributes are at 0x1C00-0x1E7F,
          where the MSX1's second name table goes *)
       if hw && top + rows + bottom <> 24 then err line "Scroller hardware: top %d + rows %d + bottom %d is not 24" top rows bottom;
@@ -5004,7 +5155,27 @@ let check (decls : Syntax.decl list) : game =
           let c = mk (Cmp ("==", v zt_scene, mk (K (x.sc_index + 1)) U8)) Bool in
           match acc with None -> Some c | Some a -> Some (mk (Log ("or", a, c)) Bool)) None xs |> Option.get, body, []) ] in
     let hud_enter = if no_world_hud then in_scenes (lib_calls zenter [ "__hud_reset" ]) else [] in
-    zenter.body <- offs @ clears @ lib_calls zenter !Lib.enter_procs @ dispatch (fun x -> x.sc_enter) @ hud_enter;
+    (* the scenes only (not the screens, the title, a game over kept over
+       the play): the waves (their cursor reset at a scene's start), a
+       scroller's auto; without screens no test *)
+    let only_scenes body =
+      if body <> [] && List.exists (fun x -> x.sc_decl.screen_) !scenes then in_scenes body else body in
+    let is_waves n = String.starts_with ~prefix:"__waves" n in
+    let enter_w, enter_o = List.partition is_waves !Lib.enter_procs in
+    (* a screen's enter (not keep: a title, not a game over drawn over the
+       play): a hardware scroller shown is hidden, the normal table back
+       (msxdsl's title calls view.hide; a scene keeps it, as skyraid's
+       Over writes into the ring) *)
+    let leaves = match List.filter (fun x -> x.sc_decl.screen_ && not x.sc_decl.keep) !scenes,
+                       List.filter (fun s -> s.s_hw) !scrollers with
+      | [], _ | _, [] -> []
+      | xs, hws ->
+        let c = List.fold_left (fun acc x ->
+            let c = mk (Cmp ("==", v zt_scene, mk (K (x.sc_index + 1)) U8)) Bool in
+            match acc with None -> Some c | Some a -> Some (mk (Log ("or", a, c)) Bool)) None xs |> Option.get in
+        [ SIf (c, List.map (fun s -> SExpr (mk (Rt (spre s "zh_leave", [])) Void)) hws, []) ] in
+    zenter.body <- offs @ leaves @ clears @ lib_calls zenter enter_o @ only_scenes (lib_calls zenter enter_w)
+                   @ dispatch (fun x -> x.sc_enter) @ hud_enter;
     zenter.calls <- zenter.calls @ calls_of (fun x -> x.sc_enter);
     let updates = List.filter_map (fun (_, a) ->
         match List.assoc_opt "update" a.amethods with
@@ -5127,10 +5298,11 @@ let check (decls : Syntax.decl list) : game =
        p.calls <- calls_of (fun x -> x.sc_over);
        helpers := p :: !helpers
      | None -> ());
-    let lib_frame = lib_calls zupdate !Lib.frame_procs in
+    let frame_w, frame_o = List.partition is_waves !Lib.frame_procs in
+    let lib_frame = lib_calls zupdate frame_o @ only_scenes (lib_calls zupdate frame_w) in
     (* and updated in the screens drawn over a scene (screen … keep, L18) *)
     let hud_frame = if no_world_hud then in_scenes ~keep:true (lib_calls zupdate [ "__hud" ]) else [] in
-    zupdate.body <- over_t @ autos @ dispatch (fun x -> x.sc_update) @ lib_frame @ hud_frame @ updates @ world_steps @ dispatch (fun x -> x.sc_timers);
+    zupdate.body <- over_t @ only_scenes autos @ dispatch (fun x -> x.sc_update) @ lib_frame @ hud_frame @ updates @ world_steps @ dispatch (fun x -> x.sc_timers);
     zupdate.calls <- zupdate.calls @ calls_of (fun x -> x.sc_update) @ calls_of (fun x -> x.sc_timers);
     helpers := zenter :: zupdate :: !helpers
   end;
@@ -5144,6 +5316,17 @@ let check (decls : Syntax.decl list) : game =
   (* Scroller cells on the MSX2: the second name table at 0x3C00, over the
      sprite patterns past the first 128 (8x8; screen 4's sprite tables
      are at 0x1C00, the MSX1's second table) *)
+  (* a Scroller smooth's pairs at the top of the patterns: the other tiles
+     below them (its own map's sheet is not loaded, only its pairs) *)
+  List.iter (fun s -> match s.s_smooth with
+      | Some _ ->
+        let pb = s.s_tiles.ts_base in
+        List.iter (fun (n, t) ->
+            let e = t.ts_base + List.length t.ts_pat / 8 in
+            if t.ts_names <> s.s_tiles.ts_names && e > pb then
+              err 0 "tiles %s (patterns %d to %d) and the Scroller smooth's tile pairs (%d to 255) overlap: fewer tiles, or fewer pairs (steps, kinds of tiles side by side)"
+                n t.ts_base (e - 1) pb) !tilesets
+      | None -> ()) !scrollers;
   if !build_target = "msx2" && List.exists (fun s -> not s.s_hw) !scrollers && !next_pattern > 128 then
     err 0 "Scroller cells on the MSX2: the sprites use %d patterns of 8x8, at most 128 (the second name table is at 0x3C00)" !next_pattern;
   (* the first scene: the flow's (LIBRARY L20), else the first declared *)
@@ -5224,6 +5407,7 @@ let check (decls : Syntax.decl list) : game =
   let globals_l = globals_l @ (if !scenes <> [] || !uses_freeze then [ zt_scene; zt_next; zt_timer; zt_frozen ] else [])
                   @ (if !uses_over_t then [ zt_over_t ] else []) in
   let globals_l = globals_l @ (if !scrollers <> [] then [ zs_auto_off; zs_moved; zs_autot; zs_carry_i ] else []) in
+  let globals_l = globals_l @ [ zt_draw_f ] in
   let globals_l = globals_l @ List.concat_map (fun (_, im) -> [ im.im_page; im.im_y ]) !images in
   let globals_l = globals_l @ (if !canvas <> None then [ zc_front; zc_back; zc_posted ] else []) in
   let globals_l = globals_l @ List.concat_map (fun x -> List.map fst x.sc_vars) !scenes in

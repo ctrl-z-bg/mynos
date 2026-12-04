@@ -1,4 +1,4 @@
-# 13. Statements and commands
+# 14. Statements and commands
 
 In alphabetical order. In the forms, `[ ]` marks what may be left out,
 `…` what may be repeated; `n`, `x`, `c` are numbers (`c` a colour from 0

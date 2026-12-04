@@ -30,5 +30,7 @@ third parties' LICENSE files in the packages that have them).
 BASIC's manual (packages/basic/doc; manual/ in the package) and its
 decision (doc/decisions/basic.md; tests/basic.md in the package) are
 documentation, as doc/'s: CC BY 4.0, their examples of code also MIT
-(packages/basic/doc/LICENSE, ../doc/LICENSE).
+(packages/basic/doc/LICENSE, ../doc/LICENSE). So is Zeta's
+documentation (packages/zeta/doc; doc/ in the package): CC BY 4.0, its
+examples of code also MIT (packages/zeta/doc/LICENSE).
 ../COPYING says what has which license.
