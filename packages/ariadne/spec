@@ -1,6 +1,6 @@
 # The package ariadne (tools/pkg-build.sh): Ariadne, MyNOS's web browser
 # (doc/decisions/browser.md, BROWSER-TODO.md). Its sources are ariadne/,
-# with the files its make generates (encoding_data.ml, entities_data.ml,
+# with the files its make generates (argb.ml, sha1.ml, encoding_data.ml, entities_data.ml,
 # brotli_data.ml, pages.ml): pkg-build.sh runs after tools/build-all.sh.
 # It uses MyNOS's services jsd (JavaScript), imaged (pictures), compd
 # (compression) and fontd (web fonts), which stay in the system.
@@ -11,12 +11,9 @@ LICENSE=MIT
 LIBRARIES=threads
 # (this tree's primitives: it draws pictures with Picture, after 1.0.1)
 PRIMITIVES=tree
-# (64-bit MyNOS only, for now: its colours, 32-bit ARGB, and its hashes'
-# 32-bit words are OCaml ints, 31 bits on the i386; mynos-67if)
-WORD_SIZE=64
 SRC=ariadne
 # in the order its Makefile links them
-SOURCES='par.ml url.ml request.ml encoding_data.ml encoding.ml entities_data.ml tokenizer.mli
+SOURCES='argb.mli argb.ml sha1.mli sha1.ml par.ml url.ml request.ml encoding_data.ml encoding.ml entities_data.ml tokenizer.mli
   tokenizer.ml dom.mli dom.ml nodes.ml xml.ml treebuilder.ml html.mli
   html.ml text.mli text.ml css.ml css_data.ml cssgrammar.ml selector.ml
   style.ml ttf.ml inflate.ml brotli_data.ml brotli.ml woff2.ml fonts.ml

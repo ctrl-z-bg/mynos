@@ -78,8 +78,8 @@ end
 (* ---- the display list ---- *)
 
 type item =
-  | Fill of { x : int; y : int; w : int; h : int; color : int }
-  | Text of { x : int; y : int; s : string; color : int; font : Fonts.font }
+  | Fill of { x : int; y : int; w : int; h : int; color : Argb.t }
+  | Text of { x : int; y : int; s : string; color : Argb.t; font : Fonts.font }
       (** [y]: the baseline *)
   | Image of { x : int; y : int; w : int; h : int; src : string; clip : (int * int * int * int) option; op : int }
       (** a picture (its src attribute as written) drawn w x h; [clip]: x0,
@@ -105,8 +105,8 @@ type item =
           moved as the scroll makes it stick ({!scrolled}); [mask]: its
           items seen only where these are drawn (background-clip: text:
           a box's background, its text drawn white, in the same place) *)
-  | Round of { x : int; y : int; w : int; h : int; r : float array; hole : rrect option; color : int;
-               sides : int array option; clip : (int * int * int * int) option }
+  | Round of { x : int; y : int; w : int; h : int; r : float array; hole : rrect option; color : Argb.t;
+               sides : Argb.t array option; clip : (int * int * int * int) option }
       (** a rounded box filled (border-radius: a background's colour), or
           the ring between it and [hole] (a border); [r]: the corners'
           radii, top left (x, y), top right, bottom right, bottom left;
@@ -327,19 +327,19 @@ type out = {
   caller : out option;                                (* a worker's copy (ahead): the measures and intrinsics read through to its caller's *)
 }
 
-let rgb c = c land 0xFFFFFF
+let rgb = Argb.rgb
 (* a background's colour for a Fill: opaque, its RGB (as every Fill has
    it); translucent (rgba(0,0,0,.05)), its alpha kept (0xAARRGGBB), which
    the painter blends *)
-let bg_color c = if c lsr 24 >= 255 then c land 0xFFFFFF else c
-let visible_color c = c lsr 24 <> 0
+let bg_color c = if Argb.alpha c >= 255 then Argb.of_rgb (Argb.rgb c) else c
+let visible_color c = Argb.alpha c <> 0
 
 (* a text's colour as its Text item has it: its fill (-webkit-text-fill-
    color) or its color, with the alpha (a byte of 0: opaque, as a Fill's;
    1: transparent, not drawn, but there for a background-clip: text's mask) *)
 let text_color (st : Style.t) =
-  let c, a = if st.text_fill >= 0 then (st.text_fill land 0xFFFFFF, (st.text_fill lsr 24) land 255) else (st.color, st.color_a) in
-  if a >= 255 then c else (max 1 a lsl 24) lor c
+  let c, a = if not (Argb.is_none st.text_fill) then (Argb.rgb st.text_fill, Argb.alpha st.text_fill) else (st.color, st.color_a) in
+  if a >= 255 then Argb.of_rgb c else Argb.make (max 1 a) c
 
 let px (l : length) ~of_ = match l with
   | Auto -> 0
@@ -387,16 +387,16 @@ let with_op o it =
   if o.op >= 255 then it
   else
     let mul c =
-      let a0 = (c lsr 24) land 255 in
+      let a0 = Argb.alpha c in
       let a = (if a0 = 0 then 255 else a0) * o.op / 255 in
-      if a >= 255 then c land 0xFFFFFF else (max 1 a lsl 24) lor (c land 0xFFFFFF) in
+      if a >= 255 then Argb.of_rgb (Argb.rgb c) else Argb.make (max 1 a) (Argb.rgb c) in
     match it with
     | Fill f -> Fill { f with color = mul f.color }
     | Text t -> Text { t with color = mul t.color }
     | Image i -> Image { i with op = i.op * o.op / 255 }
     | Bg b -> Bg { b with op = b.op * o.op / 255 }
     | Gradient g -> Gradient { g with op = g.op * o.op / 255 }
-    | Round r -> Round { r with color = mul r.color; sides = Option.map (Array.map (fun c -> if c < 0 then c else mul c)) r.sides }
+    | Round r -> Round { r with color = mul r.color; sides = Option.map (Array.map (fun c -> if Argb.is_none c then c else mul c)) r.sides }
     | Control _ | Frame _ | Group _ -> it
 
 (* an item within the clip (overflow's): cut to it, or None outside *)
@@ -466,7 +466,7 @@ let emit o it =
 let set_slot o i it =
   Buf.set o.items_ i (match clipped o (with_op o it) with
       | Some it -> it
-      | None -> Fill { x = 0; y = 0; w = 0; h = 0; color = 0 })
+      | None -> Fill { x = 0; y = 0; w = 0; h = 0; color = Argb.transparent })
 
 
 let add_link o l =
@@ -976,7 +976,7 @@ type atom_kind =
   | Float of Dom.node                                                    (* a float met in a line *)
   | Abs of Dom.node                                                      (* where its static position is *)
 
-type atom = { kind : atom_kind; st : Style.t; font : Fonts.font; link : (string * Dom.node) option; bg : int;
+type atom = { kind : atom_kind; st : Style.t; font : Fonts.font; link : (string * Dom.node) option; bg : Argb.t;
               dy : int;   (* raised (negative) or lowered by vertical-align: an atomic box's, its parent's baseline's *)
               pfont : Fonts.font;   (* its parent inline box's font (an atomic box's vertical-align: text-top, middle...) *)
               owner : Dom.node option;   (* the element it is of: a text's parent, an atomic element *)
@@ -1001,7 +1001,7 @@ type piece =
   | P_float of Dom.node * Style.t
   | P_abs of Dom.node * Style.t
   | P_atom of atom
-  | P_text of string * Style.t * (string * Dom.node) option * int * int * Dom.node option * Dom.node option
+  | P_text of string * Style.t * (string * Dom.node) option * Argb.t * int * Dom.node option * Dom.node option
       (* (its text node, last: None for generated content) *)
   | P_space of int * Style.t
 
@@ -1234,8 +1234,8 @@ let paint_border o (st : Style.t) ~bx ~y ~bw ~h ~radii =
   let b i = int_of_float (border st i) in
   if st.visible && not st.transparent && o.dry = 0 then begin
     (* a border's colour: currentcolor (-1), or 0xAARRGGBB; transparent ones are not drawn *)
-    let c i = if st.border_color.(i) < 0 then st.color else rgb st.border_color.(i) in
-    let shown i = b i > 0 && (st.border_color.(i) < 0 || visible_color st.border_color.(i)) in
+    let c i = Argb.of_rgb (if Argb.is_none st.border_color.(i) then st.color else rgb st.border_color.(i)) in
+    let shown i = b i > 0 && (Argb.is_none st.border_color.(i) || visible_color st.border_color.(i)) in
     (* (rounded: a ring, each side its colour) *)
     let ring = match radii with
       | Some r when List.exists shown [ 0; 1; 2; 3 ] ->
@@ -1244,8 +1244,8 @@ let paint_border o (st : Style.t) ~bx ~y ~bw ~h ~radii =
         let hole = { rx = bx + bl; ry = y + bt; rw = max 0 (bw - bl - br); rh = max 0 (h - bt - bb);
                      rr = inner_radii r ~t:bt ~r:br ~b:bb ~l:bl } in
         let first = c (List.find shown [ 0; 1; 2; 3 ]) in
-        let sides = Array.init 4 (fun i -> if shown i then c i else -1) in
-        let one = Array.for_all (fun x -> x = -1 || x = first) sides in
+        let sides = Array.init 4 (fun i -> if shown i then c i else Argb.none) in
+        let one = Array.for_all (fun x -> Argb.is_none x || Argb.equal x first) sides in
         emit o (Round { x = bx; y; w = bw; h; r; hole = Some hole; color = first;
                         sides = (if one then None else Some sides); clip = None });
         true
@@ -1576,7 +1576,7 @@ and pieces_ o (container : Dom.node) ~cw ~depth =
       let boxed = positioned ps || ps.float_ <> "none"
                   || ((block_level ps.display || inline_box ps.display) && depth < max_depth) in
       if not boxed then
-        add (P_text (text, ps, top_link (), (match !bgs with b :: _ -> b | [] -> 0), dy (), Some n, None))
+        add (P_text (text, ps, top_link (), (match !bgs with b :: _ -> b | [] -> Argb.transparent), dy (), Some n, None))
       else begin
         let b = Dom.generated_box n which text in
         Hashtbl.replace o.styles.Style.table b.id ps;
@@ -1584,7 +1584,7 @@ and pieces_ o (container : Dom.node) ~cw ~depth =
         else if ps.float_ <> "none" then add (P_float (b, ps))
         else if block_level ps.display then add (P_block (b, ps))
         else add (P_atom { kind = Ibox { node = b; bw = 0; bh = 0; ml = 0; mr = 0; bl = -1 }; st = ps; font = Metrics.font ps;
-                           link = top_link (); bg = 0; dy = dy (); pfont = pfont (); owner = Some n; src = None })
+                           link = top_link (); bg = Argb.transparent; dy = dy (); pfont = pfont (); owner = Some n; src = None })
       end
     | None -> () in
   let enter (n : Dom.node) =
@@ -1593,7 +1593,7 @@ and pieces_ o (container : Dom.node) ~cw ~depth =
       | Text { data } ->
         (match Option.bind n.parent (fun p -> Style.get o.styles p) with
          | Some st when st.display <> None_ ->
-           add (P_text (data, st, top_link (), (match !bgs with b :: _ -> b | [] -> 0), dy (), n.parent, Some n))
+           add (P_text (data, st, top_link (), (match !bgs with b :: _ -> b | [] -> Argb.transparent), dy (), n.parent, Some n))
          | _ -> ());
         false
       | Element _ ->
@@ -1603,29 +1603,29 @@ and pieces_ o (container : Dom.node) ~cw ~depth =
            if st.display = None_ || st.clipped || st.display = Table_column then false
            else if positioned st then (add (P_abs (n, st)); false)
            else if st.float_ <> "none" then (add (P_float (n, st)); false)
-           else if Dom.is_html n "br" then (add (P_atom { kind = Break; st; font = Metrics.font st; link = None; bg = 0; dy = 0; pfont = Metrics.font st; owner = None; src = None }); false)
+           else if Dom.is_html n "br" then (add (P_atom { kind = Break; st; font = Metrics.font st; link = None; bg = Argb.transparent; dy = 0; pfont = Metrics.font st; owner = None; src = None }); false)
            else if block_level st.display && depth < max_depth then (add (P_block (n, st)); false)
            (* a button: its content laid out as any (an inline-block's;
               HTML's rendering), not a control's label *)
            else if Dom.is_html n "button" && inline_box st.display && depth < max_depth then begin
              add (P_atom { kind = Ibox { node = n; bw = 0; bh = 0; ml = 0; mr = 0; bl = -1 }; st; font = Metrics.font st;
-                           link = top_link (); bg = 0; dy = dy (); pfont = pfont (); owner = Some n; src = None });
+                           link = top_link (); bg = Argb.transparent; dy = dy (); pfont = pfont (); owner = Some n; src = None });
              false
            end
            else if is_atomic n then begin
              (match atomic o n st ~cw with
-              | Some kind -> add (P_atom { kind = with_insets st ~cw kind; st; font = Metrics.font st; link = top_link (); bg = 0; dy = dy ();
+              | Some kind -> add (P_atom { kind = with_insets st ~cw kind; st; font = Metrics.font st; link = top_link (); bg = Argb.transparent; dy = dy ();
                                            pfont = pfont (); owner = Some n; src = None })
               | None -> ());
              false
            end else if inline_box st.display && depth < max_depth then begin
              add (P_atom { kind = Ibox { node = n; bw = 0; bh = 0; ml = 0; mr = 0; bl = -1 }; st; font = Metrics.font st;
-                           link = top_link (); bg = 0; dy = dy (); pfont = pfont (); owner = Some n; src = None });
+                           link = top_link (); bg = Argb.transparent; dy = dy (); pfont = pfont (); owner = Some n; src = None });
              false
            end else begin
              let href = if Dom.is_html n "a" then Dom.attr n "href" else None in
              links := (match href with Some h -> Some (h, n) | None -> top_link ()) :: !links;
-             bgs := (if visible_color st.background then st.background else (match !bgs with b :: _ -> b | [] -> 0)) :: !bgs;
+             bgs := (if visible_color st.background then st.background else (match !bgs with b :: _ -> b | [] -> Argb.transparent)) :: !bgs;
              (* (CSS 2.1 10.8.1: its baseline moved from its parent's; one
                 aligned with the line box's top or bottom: as baseline) *)
              let f = Metrics.font st and pf = pfont () in
@@ -1673,9 +1673,9 @@ let atoms_of pieces =
   let add a = out := a :: !out in
   List.iter (function
       | P_atom a -> add a; prev_space := (a.kind = Break)
-      | P_space (w, st) -> add { kind = Box { ins = no_ins; w; h = 0; label = ""; frame = false; img = None; ctl = None; nested = None }; st; font = Metrics.font st; link = None; bg = 0; dy = 0; pfont = Metrics.font st; owner = None; src = None }
-      | P_float (n, st) -> add { kind = Float n; st; font = Metrics.font st; link = None; bg = 0; dy = 0; pfont = Metrics.font st; owner = None; src = None }
-      | P_abs (n, st) -> add { kind = Abs n; st; font = Metrics.font st; link = None; bg = 0; dy = 0; pfont = Metrics.font st; owner = None; src = None }
+      | P_space (w, st) -> add { kind = Box { ins = no_ins; w; h = 0; label = ""; frame = false; img = None; ctl = None; nested = None }; st; font = Metrics.font st; link = None; bg = Argb.transparent; dy = 0; pfont = Metrics.font st; owner = None; src = None }
+      | P_float (n, st) -> add { kind = Float n; st; font = Metrics.font st; link = None; bg = Argb.transparent; dy = 0; pfont = Metrics.font st; owner = None; src = None }
+      | P_abs (n, st) -> add { kind = Abs n; st; font = Metrics.font st; link = None; bg = Argb.transparent; dy = 0; pfont = Metrics.font st; owner = None; src = None }
       | P_block _ -> ()
       | P_text (data, st, link, bg, dy, owner, tnode) ->
         let font = Metrics.font st in
@@ -2573,17 +2573,17 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
   let backdrop_slot = Buf.length o.items_ in
   let has_backdrop = o.dry = 0 && Nodes.is_fullscreen n
                      && (match n.parent with Some p -> (match p.kind with Dom.Document _ -> false | _ -> true) | None -> false) in
-  if has_backdrop then slot (Fill { x = 0; y = 0; w = 0; h = 0; color = 0 });
+  if has_backdrop then slot (Fill { x = 0; y = 0; w = 0; h = 0; color = Argb.transparent });
   (* border-image's gradient (a band, widened by its outset), under all *)
   let band_slot = Buf.length o.items_ in
   let has_band = paints && st.border_image <> None in
-  if has_band then slot (Fill { x = 0; y = 0; w = 0; h = 0; color = 0 });
+  if has_band then slot (Fill { x = 0; y = 0; w = 0; h = 0; color = Argb.transparent });
   let bg_slot = Buf.length o.items_ in
-  if has_bg then slot (Fill { x = 0; y = 0; w = 0; h = 0; color = 0 });
+  if has_bg then slot (Fill { x = 0; y = 0; w = 0; h = 0; color = Argb.transparent });
   (* a gradient background *)
   let grad_slot = Buf.length o.items_ in
   let has_grad = paints && not st.masked && st.bg.gradient <> None && st.bg.image = None in
-  if has_grad then slot (Fill { x = 0; y = 0; w = 0; h = 0; color = 0 });
+  if has_grad then slot (Fill { x = 0; y = 0; w = 0; h = 0; color = Argb.transparent });
   (* its background picture, or its mask (the background's colour through
      the picture's alpha): after the colour, before the content *)
   let picture = match st.masked, st.mask.image, st.bg.image with
@@ -2592,7 +2592,7 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
     | _ -> None in
   let picture = if st.visible && not st.transparent && o.dry = 0 then picture else None in
   let pic_slot = Buf.length o.items_ in
-  if picture <> None then slot (Fill { x = 0; y = 0; w = 0; h = 0; color = 0 });
+  if picture <> None then slot (Fill { x = 0; y = 0; w = 0; h = 0; color = Argb.transparent });
   let first_item = Buf.length o.items_ in
   let own_bfc = establishes_bfc st in
   let bfc' = if own_bfc then { floats = [] } else bfc in
@@ -2749,7 +2749,7 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
        it has borders of its own *)
     let bordered = border st 0 +. border st 1 +. border st 2 +. border st 3 > 0. || st.border_declared in
     if not button && not bordered && Forms.kind n <> Forms.Radio && bw > 0 && h > 0 then begin
-      let c = 0x767676 in
+      let c = Argb.of_rgb 0x767676 in
       emit o (Fill { x = bx; y; w = bw; h = 1; color = c });
       emit o (Fill { x = bx; y = y + h - 1; w = bw; h = 1; color = c });
       emit o (Fill { x = bx; y; w = 1; h; color = c });
@@ -2761,7 +2761,7 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
   (* border-radius: the box's rounded corners (CSS Backgrounds 3) *)
   let radii = if o.dry = 0 then radii_of st ~w:bw ~h else None in
   let outer = Option.map (fun rr -> { rx = bx; ry = y; rw = bw; rh = h; rr }) radii in
-  if has_backdrop then set_slot o backdrop_slot (Fill { x = bx; y; w = bw; h; color = 0x000000 });
+  if has_backdrop then set_slot o backdrop_slot (Fill { x = bx; y; w = bw; h; color = Argb.of_rgb 0x000000 });
   if has_bg then set_slot o bg_slot (match radii with
       | Some r -> Round { x = bx; y; w = bw; h; r; hole = None; color = bg_color st.background; sides = None; clip = None }
       | None -> Fill { x = bx; y; w = bw; h; color = bg_color st.background });
@@ -2816,13 +2816,13 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
     if bgs <> [] then begin
       let texts = Buf.create () in
       let rec gather dx dy (it : item) = match it with
-        | Text t -> Buf.add_last texts (Text { t with x = t.x + dx; y = t.y + dy; color = 0xFFFFFF })
+        | Text t -> Buf.add_last texts (Text { t with x = t.x + dx; y = t.y + dy; color = Argb.of_rgb 0xFFFFFF })
         | Group { m; items; mask = None; _ }
           when m.(0) = 1. && m.(1) = 0. && m.(2) = 0. && m.(3) = 1. && Float.is_integer m.(4) && Float.is_integer m.(5) ->
           Array.iter (gather (dx + int_of_float m.(4)) (dy + int_of_float m.(5))) items
         | _ -> () in
       for i = first_item to Buf.length o.items_ - 1 do gather 0 0 (Buf.get o.items_ i) done;
-      List.iter (fun i -> set_slot o i (Fill { x = 0; y = 0; w = 0; h = 0; color = 0 })) slots;
+      List.iter (fun i -> set_slot o i (Fill { x = 0; y = 0; w = 0; h = 0; color = Argb.transparent })) slots;
       set_slot o (List.hd slots)
         (Group { m = [| 1.; 0.; 0.; 1.; 0.; 0. |]; items = Array.of_list bgs; gx = bx; gy = y; gw = bw; gh = h;
                  clip = o.clip; round = None; sticky = None; mask = Some (Buf.to_array texts) })
@@ -3118,7 +3118,7 @@ and inline_layout o ~bfc (container : Style.t) atoms ~x ~y ~w ~depth =
          | _ -> ());
         if st.visible && not st.transparent then begin
           o.op <- op_of st;
-          if a.bg <> 0 && aw > 0 then
+          if not (Argb.equal a.bg Argb.transparent) && aw > 0 then
             emit o (Fill { x = !cx; y = ty - f.ascent - 1; w = aw; h = f.ascent + f.descent + 2; color = bg_color a.bg });
           (match a.kind with
            | Word s -> emit o (Text { x = !cx; y = ty; s; color = text_color st; font = f })
@@ -3164,7 +3164,7 @@ and inline_layout o ~bfc (container : Style.t) atoms ~x ~y ~w ~depth =
                 emit o (Frame { x = !cx + b; y = by + b; w = bw - 2 * b; h = bh - 2 * b; node; clip = None })
               | _ -> ());
              if frame && bw > 0 && bh > 0 then begin
-               let c = if ctl <> None then 0x767676 else 0xA0A8B0 in
+               let c = Argb.of_rgb (if ctl <> None then 0x767676 else 0xA0A8B0) in
                emit o (Fill { x = !cx; y = by; w = bw; h = 1; color = c });
                emit o (Fill { x = !cx; y = by + bh - 1; w = bw; h = 1; color = c });
                emit o (Fill { x = !cx; y = by; w = 1; h = bh; color = c });
@@ -3175,7 +3175,7 @@ and inline_layout o ~bfc (container : Style.t) atoms ~x ~y ~w ~depth =
                let shown = match List.rev (List.filter (fun (_, w) -> w <= bw - 8) (Fonts.prefix_widths f label)) with
                  | (p, _) :: _ -> p | [] -> "" in
                emit o (Text { x = !cx + 4; y = by + (bh + f.ascent - f.descent) / 2; s = shown;
-                              color = 0x50585F; font = f })
+                              color = Argb.of_rgb 0x50585F; font = f })
              end
            | Ibox { node; bw; bh; ml; _ } ->
              let bv = button_valign a in
@@ -3194,9 +3194,9 @@ and inline_layout o ~bfc (container : Style.t) atoms ~x ~y ~w ~depth =
           (match a.kind with
            | Word _ | Space when aw > 0 ->
              let t = max 1 (f.size / 14) in
-             if st.underline then emit o (Fill { x = !cx; y = ty + max 1 (f.descent / 3); w = aw; h = t; color = st.color });
-             if st.line_through then emit o (Fill { x = !cx; y = ty - f.ascent * 3 / 10; w = aw; h = t; color = st.color });
-             if st.overline then emit o (Fill { x = !cx; y = ty - f.ascent; w = aw; h = t; color = st.color })
+             if st.underline then emit o (Fill { x = !cx; y = ty + max 1 (f.descent / 3); w = aw; h = t; color = Argb.of_rgb st.color });
+             if st.line_through then emit o (Fill { x = !cx; y = ty - f.ascent * 3 / 10; w = aw; h = t; color = Argb.of_rgb st.color });
+             if st.overline then emit o (Fill { x = !cx; y = ty - f.ascent; w = aw; h = t; color = Argb.of_rgb st.color })
            | _ -> ())
         end;
         (match a.link with
@@ -3289,7 +3289,7 @@ and item_intrinsic o it =
     let m = hframe cst ~cw:0 ~margins:true - hframe cst ~cw:0 ~margins:false in
     (a + m, b + m)
   | Txt (data, st) ->
-    let atoms = atoms_of [ P_text (data, st, None, 0, 0, None, None) ] in
+    let atoms = atoms_of [ P_text (data, st, None, Argb.transparent, 0, None, None) ] in
     (List.fold_left (fun m a -> max m (atom_width a)) 0 atoms,
      List.fold_left (fun s a -> s + atom_width a) 0 atoms)
 
@@ -3311,7 +3311,7 @@ and lay_item o it ~ix ~iy ~bw ?bh ~depth () =
     ignore (block o ~force_w:bw ?force_h:bh ~bfc:{ floats = [] } c { cst with margin = zero_margins }
               ~x:ix ~y:iy ~cw:bw ~depth:(depth + 1))
   | Txt (data, tst) ->
-    ignore (inline_layout o ~bfc:{ floats = [] } tst (atoms_of [ P_text (data, tst, None, 0, 0, None, None) ]) ~x:ix ~y:iy ~w:bw ~depth)
+    ignore (inline_layout o ~bfc:{ floats = [] } tst (atoms_of [ P_text (data, tst, None, Argb.transparent, 0, None, None) ]) ~x:ix ~y:iy ~w:bw ~depth)
   end else if o.item_bl then begin
     (* (measuring an inline flex, grid or table: the item's line boxes'
        baselines, as measured, where it is: its container's first) *)
@@ -3321,7 +3321,7 @@ and lay_item o it ~ix ~iy ~bw ?bh ~depth () =
       if f >= 0 && o.firstbl < 0 then o.firstbl <- iy + f;
       if l >= 0 then o.lastbl <- iy + l
     | Txt (data, tst) ->
-      ignore (inline_layout o ~bfc:{ floats = [] } tst (atoms_of [ P_text (data, tst, None, 0, 0, None, None) ]) ~x:ix ~y:iy ~w:bw ~depth)
+      ignore (inline_layout o ~bfc:{ floats = [] } tst (atoms_of [ P_text (data, tst, None, Argb.transparent, 0, None, None) ]) ~x:ix ~y:iy ~w:bw ~depth)
   end
 
 and item_height ?natural o it ~bw ~depth =
@@ -3330,7 +3330,7 @@ and item_height ?natural o it ~bw ~depth =
   | Txt (data, tst) ->
     o.dry <- o.dry + 1;
     let fb0 = o.firstbl and lb0 = o.lastbl in
-    let y' = inline_layout o ~bfc:{ floats = [] } tst (atoms_of [ P_text (data, tst, None, 0, 0, None, None) ]) ~x:0 ~y:0 ~w:bw ~depth in
+    let y' = inline_layout o ~bfc:{ floats = [] } tst (atoms_of [ P_text (data, tst, None, Argb.transparent, 0, None, None) ]) ~x:0 ~y:0 ~w:bw ~depth in
     o.dry <- o.dry - 1;
     o.firstbl <- fb0; o.lastbl <- lb0;
     y'
@@ -4473,7 +4473,7 @@ and table_ o (n : Dom.node) (st : Style.t) ~x ~y ~cw ~depth =
     Array.iteri (fun i r -> match r with
         | Some (_, (rst : Style.t)) when visible_color rst.background && rst.visible && not rst.transparent ->
           emit o (Fill { x = x + sp; y = row_y.(i); w = col_x.(ncols) - x - 2 * sp; h = heights.(i);
-                         color = rgb rst.background })
+                         color = Argb.of_rgb (rgb rst.background) })
         | _ -> ()) row_nodes;
     List.iter (fun (c, cst, r, col, rs, w, h) ->
         if r < nrows then begin
@@ -4758,11 +4758,11 @@ let dump p =
   let b = Buffer.create 4096 in
   Array.iter (function
       | Fill { x; y; w; h; color } ->
-        Printf.bprintf b "fill %d,%d %dx%d #%06x%s\n" x y w h (color land 0xFFFFFF)
-          (if color lsr 24 = 0 then "" else Printf.sprintf "/%02x" (color lsr 24))
+        Printf.bprintf b "fill %d,%d %dx%d #%06x%s\n" x y w h (Argb.rgb color)
+          (if Argb.alpha color = 0 then "" else Printf.sprintf "/%02x" (Argb.alpha color))
       | Text { x; y; s; color; font } ->
-        Printf.bprintf b "text %d,%d %s #%06x%s %s\n" x y font.key (color land 0xFFFFFF)
-          (if color lsr 24 = 0 then "" else Printf.sprintf "/%02x" (color lsr 24)) s
+        Printf.bprintf b "text %d,%d %s #%06x%s %s\n" x y font.key (Argb.rgb color)
+          (if Argb.alpha color = 0 then "" else Printf.sprintf "/%02x" (Argb.alpha color)) s
       | Image { x; y; w; h; src; op; _ } ->
         (* a data: URL (an inline svg's): its type and length *)
         let src = if String.starts_with ~prefix:"data:" src then
@@ -4777,7 +4777,7 @@ let dump p =
           (match sh.mark with `Check -> " [x]" | `Dot -> " (o)" | `None -> "")
       | Gradient { x; y; w; h; g; op; _ } ->
         Printf.bprintf b "gradient %d,%d %dx%d %.0fdeg %s%s\n" x y w h g.angle
-          (String.concat " " (List.map (fun (c, p) -> Printf.sprintf "#%08x%s" c (match p with
+          (String.concat " " (List.map (fun (c, p) -> Printf.sprintf "#%s%s" (Argb.to_hex c) (match p with
                | Some (Style.Len (a, q)) -> Printf.sprintf "@%g+%g%%" a q | _ -> "")) g.stops)) (op_note op)
       | Frame { x; y; w; h; node; _ } ->
         Printf.bprintf b "frame %d,%d %dx%d %s\n" x y w h
@@ -4793,9 +4793,9 @@ let dump p =
         Printf.bprintf b "round %d,%d %dx%d r(%s)%s #%06x%s\n" x y w h
           (String.concat "," (Array.to_list (Array.map (Printf.sprintf "%g") r)))
           (match hole with Some hh -> Printf.sprintf " hole %d,%d %dx%d" hh.rx hh.ry hh.rw hh.rh | None -> "")
-          (color land 0xFFFFFF)
+          (Argb.rgb color)
           (match sides with
-           | Some a -> " sides " ^ String.concat "," (Array.to_list (Array.map (fun c -> if c < 0 then "-" else Printf.sprintf "#%06x" (c land 0xFFFFFF)) a))
+           | Some a -> " sides " ^ String.concat "," (Array.to_list (Array.map (fun c -> if Argb.is_none c then "-" else Printf.sprintf "#%06x" (Argb.rgb c)) a))
            | None -> "")) p.items;
   Array.iter (fun l -> Printf.bprintf b "link %d,%d %dx%d %s\n" l.lx l.ly l.lw l.lh l.href) p.links;
   Printf.bprintf b "height %d\n" p.height;
@@ -5089,9 +5089,10 @@ let bands ~x ~y ~w ~h (g : Style.gradient) =
       done;
       let p k = Option.get pos.(k) in
       let mix c1 c2 t =
-        let ch sh = let a = (c1 lsr sh) land 255 and b = (c2 lsr sh) land 255 in
-          (a + int_of_float (Float.round (float (b - a) *. t))) land 255 in
-        (ch 24 lsl 24) lor (ch 16 lsl 16) lor (ch 8 lsl 8) lor ch 0 in
+        let lerp a b = (a + int_of_float (Float.round (float (b - a) *. t))) land 255 in
+        let r1 = Argb.rgb c1 and r2 = Argb.rgb c2 in
+        let ch sh = lerp ((r1 lsr sh) land 255) ((r2 lsr sh) land 255) in
+        Argb.make (lerp (Argb.alpha c1) (Argb.alpha c2)) ((ch 16 lsl 16) lor (ch 8 lsl 8) lor ch 0) in
       (* spans along the axis, from its start: (from, to, colour) *)
       let spans = ref [] in
       let add a b c =
@@ -5101,7 +5102,7 @@ let bands ~x ~y ~w ~h (g : Style.gradient) =
       for k = 0 to n - 2 do
         let a = p k and b = p (k + 1) in
         if b > a then begin
-          if cols.(k) = cols.(k + 1) then add a b cols.(k)
+          if Argb.equal cols.(k) cols.(k + 1) then add a b cols.(k)
           else begin
             let m = max 1 (min 96 (int_of_float ((b -. a) /. 3.))) in
             for q = 0 to m - 1 do
