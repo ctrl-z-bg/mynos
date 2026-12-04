@@ -4088,8 +4088,14 @@ incr frames_painted;
                     if x1 > x0 && y1 > y0 then Ok (vid, ring, box, (x0, y0, x1 - x0, y1 - y0)) else Error vid) ids in
             let set ls covering =
               if debug then
-                trace "video domain: %d layers%s" (List.length ls)
-                  (String.concat "" (List.map (fun l -> Printf.sprintf " [%d,%d %dx%d]" l.lx l.ly l.lw l.lh) ls));
+                trace "video domain: %d layers%s; drawn %s%s" (List.length ls)
+                  (String.concat "" (List.map (fun l -> Printf.sprintf " [%d,%d %dx%d]" l.lx l.ly l.lw l.lh) ls))
+                  (match !videos_drawn with
+                   | [] -> "none"
+                   | d -> String.concat " " (List.map (fun (v, _, straight, (bx, by, bw, bh), (x, y, w, h)) ->
+                       Printf.sprintf "#%d%s box %d,%d %dx%d part %d,%d %dx%d" v (if straight then "" else " (through a transform)")
+                         bx by bw bh x y w h) d))
+                  (if st.popup <> None then "; a list open" else "");
               Atomic.set vlayers ls;
               vd_covering := covering && ls <> [];
               if ls <> [] then start_video_domain () in
