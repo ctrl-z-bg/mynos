@@ -3858,3 +3858,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   (MSX2): shooter 37884 → 35406 (39157 → 36679), shooter_x 37810 →
   35922, twin 13662 → 13099, arcade 16026 → 15353, robotron 35392 →
   34014, pool 14078 → 13625, racer ~29.0 k → 27820. 305 ok.
+- **2026-12-04** — Zeta codegen (mynos-3rsx.51.4, Codex's advice 3): a
+  draw with one value that is not light (a colour read from a table):
+  that one made first into its register, the light ones into theirs (A,
+  H, L only), none on the stack (79 T → 16 a sprite); the peephole's
+  `ld a,(hl) / ld r,a` before a load of A as `ld r,(hl)`. Mean T a frame,
+  MSX1: shooter 35406 → 34776, skyraid 24545 → 23892, robotron 34014 →
+  33752, shooter_x 35922 → 35675, racer 27820 → 27652. 305 ok.

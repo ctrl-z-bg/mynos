@@ -3836,3 +3836,25 @@ needs cases on actors first. And a packer that works from a measure must
 count what depends on where a thing lands (an alignment's padding) at its
 worst: shrinking code moved things and turned a slack of 24 bytes into an
 overflow.
+
+## 2026-12-04 — Zeta: a sprite's four values without the stack (mynos-3rsx.51.4)
+
+**Symptom.** Foe's drawing in shooter.zt, 3.3 kT a frame, pushed three
+of its display-list entry's values (`push af` three times) and popped
+them into B, C, D after the colour: 79 T a sprite to move four bytes.
+**Diagnosis.** The draw command had two ways: all four values light
+(made in A with H and L only), straight into the list; else each one
+pushed while the next was made. A colour from a sprite's colour table
+(`ld e,a / ld d,0 / add hl,de`) uses DE, so every coloured sprite took
+the stack.
+**Fix.** gen.ml `Draw`: when one value only is not light and calls
+nothing (calls_out: no procedure, no runtime routine; rand only changes
+its seed), it is made first into its register (y into B, x into C, the
+pattern into D, the colour into E), then the light ones into theirs:
+B, C, D and E kept, 16 T. Not with a loop's counter in a register, nor
+with self in C (their own ways). The peephole: `ld a,(hl) / ld r,a`
+followed by a load of A is `ld r,(hl)` (one byte and 4 T less, the flags
+the same). shooter.zt 35.4 → 34.8 kT, skyraid 24.5 → 23.9, robotron
+−0.26 kT.
+**Lesson.** Evaluating out of order is safe when the moved value calls
+nothing: the others are reads; say so in the guard, not in a comment.

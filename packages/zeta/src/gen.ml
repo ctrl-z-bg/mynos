@@ -255,6 +255,16 @@ let rec has_call e =
   | U (_, a) | Not a | Cast a -> has_call a
   | Ifx (c, a, b) -> has_call c || has_call a || has_call b
 
+(* a value whose code may write memory: a procedure's call, a runtime
+   routine's (rand only changes its seed) *)
+let rec calls_out e =
+  match e.k with
+  | Callp _ | Rt _ -> true
+  | K _ | KStr _ | V _ | Ticks | Rand None -> false
+  | Rand (Some a) | Ix (_, a) | U (_, a) | Not a | Cast a -> calls_out a
+  | B (_, a, b) | Cmp (_, a, b) | Log (_, a, b) -> calls_out a || calls_out b
+  | Ifx (c, a, b) -> calls_out c || calls_out a || calls_out b
+
 let is_pow2 n = n > 0 && n land (n - 1) = 0
 let log2 n = let rec go k m = if m = 1 then k else go (k + 1) (m lsr 1) in go 0 n
 
@@ -1201,6 +1211,23 @@ and command = function
       emit "ld de,4"; emit "add hl,de"; emit "ld (rv_dl_ptr),hl"; emit "jr %s" done_;
       label full; emit "ld hl,8"; emit "add hl,sp"; emit "ld sp,hl";
       label done_
+    end else if !in_reg = [] && List.length (List.filter (fun v -> not (light v)) [ y; x; pat; col ]) = 1
+                && List.for_all (fun v -> light v || not (calls_out v)) [ y; x; pat; col ] then begin
+      (* one value that is not light (a colour from a table): made first,
+         into its register, then the light ones into theirs (only A, H, L
+         used: B, C, D, E kept), none on the stack. The order changes only
+         reads: the value made first calls nothing *)
+      let one (v, r) =
+        gen8 v;
+        if r = "b" then (emit "dec a"; emit "cp 208"; emit "jr nz,%s" ok; emit "inc a"; label ok);
+        emit "ld %s,a" r in
+      let vs = [ y, "b"; x, "c"; pat, "d"; col, "e" ] in
+      List.iter one (List.filter (fun (v, _) -> not (light v)) vs);
+      List.iter one (List.filter (fun (v, _) -> light v) vs);
+      emit "ld hl,(rv_dl_ptr)"; emit "ld a,(rv_dl_end)"; emit "cp l"; emit "jr z,%s" full;
+      emit "ld (hl),b"; emit "inc hl"; emit "ld (hl),c"; emit "inc hl"; emit "ld (hl),d"; emit "inc hl";
+      emit "ld (hl),e"; emit "inc hl"; emit "ld (rv_dl_ptr),hl";
+      label full
     end else begin
     gen8 y; emit "dec a"; emit "cp 208"; emit "jr nz,%s" ok; emit "inc a"; label ok; emit "push af";
     gen8 x; emit "push af";
@@ -1275,6 +1302,14 @@ let render code =
   (* ld (x),a then ld a,(x): the second goes; push then pop of the same:
      both go; a jump to the next line goes *)
   let rec peep = function
+    (* ld a,(hl) / ld r,a, then A loaded again: ld r,(hl) (A's value lost
+       at once, the flags untouched by both) *)
+    | a :: b :: c :: rest
+      when String.trim a = "ld a,(hl)"
+           && List.mem (String.trim b) [ "ld b,a"; "ld c,a"; "ld d,a"; "ld e,a" ]
+           && (let tc = String.trim c in String.starts_with ~prefix:"ld a," tc && tc <> "ld a,a"
+                                          && not (String.starts_with ~prefix:"ld a,(hl" tc)) ->
+      peep (("    ld " ^ String.sub (String.trim b) 3 1 ^ ",(hl)") :: c :: rest)
     | a :: b :: rest ->
       let ta = String.trim a and tb = String.trim b in
       let store_load =
