@@ -41,9 +41,18 @@
 #define DIRECT_MAP       0xFFFF800000000000UL
 
 /* the devices' registers (real physical addresses), mapped as device
-   memory through TTBR1 (smp.c's GIC, the UART): DEVICE(pa) */
+   memory through TTBR1 (smp.c's GIC, the UART): DEVICE(pa). The address
+   passes through an empty asm, so that each access is a plain ldr or str
+   on it: an optimizing compiler (-O2, mynos-gyzz.20) folds a loop's
+   address into the access (str w2, [x0], #4: writeback; or ldp, stp),
+   which a hypervisor cannot emulate on a register it traps (KVM stopped
+   the machine at the GIC's first loop), as Linux's readl and writel */
 #define DEVICE_MAP       0xFFFFFF8000000000UL
-#define DEVICE(PA)       ((volatile void *)(DEVICE_MAP + (paddr_t)(PA)))
+static inline volatile void * device_address(unsigned long a) {
+  __asm__ ("" : "+r"(a));
+  return (volatile void *)a;
+}
+#define DEVICE(PA)       device_address(DEVICE_MAP + (paddr_t)(PA))
 
 /* where threads' kernel stacks are made (threads.c): the kernel's
    gigabyte, which every space shares (a context switch changes the space

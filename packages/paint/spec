@@ -2,6 +2,7 @@
 NAME=paint
 VERSION=1.1
 DESCRIPTION='Drawing with the mouse, in a window: pencil, brush, shapes, fill; pictures saved as PNG, opened from PNG, BMP, PPM'
+CATEGORY=multimedia
 LICENSE=MIT
 SRC=packages/paint
 SOURCES='../view/image.ml ../view/inflate.ml ../view/png.ml ../view/pnm.ml paint.ml'

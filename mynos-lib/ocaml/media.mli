@@ -25,6 +25,27 @@ type _ request =
   | Close : int -> unit request
   | Seek : int * int -> int request
       (** [(session, time in ms)]: the byte offset to feed from next *)
+  | Live : int -> unit request
+      (** a live stream: a window of its bytes held; no seek *)
+  | Route : int * int -> unit request
+      (** [(session, node)]: its sound into a Web Audio node (0: soundd) *)
+  | Vinfo : int -> (string * int * int) request
+      (** its video: codec ("" none), width, height *)
+  | Vring : int * int * int * int -> unit request
+  | Mse_attach : int * int -> unit request
+      (** [(session, width, height, slots)]: its pictures into the ring
+          (a shared message after the request) *)
+  | Room : int * int -> (int * int) request
+      (** [(session, length)]: [(offset, room)], where mediad wants the
+          media's bytes next and how many it takes now (0: full, or all
+          fed); length: the media's (-1 not known) *)
+  | Feed_at : int * int * string -> (int * int) request
+      (** [(session, offset, bytes)]: kept if at the offset wanted (else
+          dropped); [(offset, room)] as [Room] *)
+  | Tags : int -> (string * string * string) request
+      (** its title, artist and album ("" none) *)
+  | Spectrum : int -> string request
+      (** the sound heard now: 32 bands, a byte each *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
 
@@ -51,10 +72,58 @@ val open_session : ?media:t -> ?hint:string -> unit -> session
     mediad sniffs it from its bytes). *)
 
 val feed : session -> string -> unit
-(** The media's next bytes. *)
+(** The media's next bytes (all of them held: 64 MB at most). *)
+
+val room : session -> length:int -> int * int
+(** [(offset, room)]: where mediad wants the media's bytes next, and how
+    many it takes now (0: full, or all fed); [length] the media's (-1 if
+    not known). A client that asks feeds with {!feed_at}: mediad then
+    holds only a window of a long media, the bytes well behind its
+    readers dropped, and wants bytes elsewhere when a seek or an index
+    needs them (doc/decisions/media.md, choice 13). *)
+
+val feed_at : session -> int -> string -> int * int
+(** [feed_at s offset bytes]: the media's bytes at [offset], kept if it
+    is where they are wanted (else dropped); then as {!room}. *)
+
+val follow : session -> in_channel -> length:int -> stop:(unit -> bool) -> unit
+(** A file fed as mediad wants it: from the offsets it says (the file
+    read from there), as much as it takes, asking again a moment later
+    when it is full or all is fed, until [stop ()] (asked then). *)
 
 val end_of_data : session -> unit
 (** All its bytes have been fed. *)
+
+val route : session -> int -> unit
+(** [route s node]: the media's sound into the Web Audio graph, through
+    webaudio/1's MediaElementAudioSourceNode [node] (0: to soundd again).
+    The session's owner (Ariadne) routes it, for a page's script. *)
+
+val vinfo : session -> string * int * int
+(** Its video, once its headers are read: the codec ("" none: no video),
+    the picture's width and height. *)
+
+val vring : session -> Gfx.t -> width:int -> height:int -> slots:int -> unit
+(** Its pictures, scaled to [width] x [height], into a ring shared with
+    mediad: a {!Gfx.t} of width [width] and [vring_rows width + slots *
+    height] rows. Its first rows are a header of 24-bit words (word [i]
+    the pixel [(i mod width, i / width)]): 0 the sequence number of the
+    picture shown, 1 its slot, 2 and 3 its time in ms (low 24 bits,
+    high), 4 the pictures shown, 5 dropped, 6 and 7 the picture's own
+    size; slot [k] from row [vring_rows width + k * height]. mediad shows
+    each picture at its time. *)
+
+val vring_rows : int -> int
+
+val mse_attach : session -> int -> unit
+(** The session plays MediaSource [source] (a page's, made through mse/1
+    by its script: Media Source Extensions), instead of bytes fed. *)
+(** The header's rows in a ring of that width. *)
+
+val live : session -> unit
+(** The media is a live stream (internet radio: its length not known, no
+    Range): mediad holds only a window of its bytes, dropping those
+    decoded, so that it plays for hours; it does not seek. *)
 
 type info = {
   container : string;            (** ["mp3"], ["ogg"], ["webm"], ["mp4"], ... *)
@@ -66,6 +135,19 @@ type info = {
 
 val info : session -> info option
 (** Its format, once its headers have been read. *)
+
+type tags = { title : string; artist : string; album : string }
+
+val tags : session -> tags
+(** Its tags, once its headers are read, as its file says them (ID3v2,
+    Vorbis comments in Ogg, Opus and FLAC, MP4's ilst, Matroska's Tags,
+    WAV's INFO), in UTF-8; [""] for those it has not. *)
+
+val spectrum : session -> string
+(** The sound heard now, its frequencies (a visualizer's): 32 bands,
+    log-spaced from 40 Hz to 16 kHz, a byte each (0: -72 dB or less, 255:
+    full scale), from the 2048 frames before the card's place. The first
+    call starts mediad keeping them: zeros until it has. *)
 
 val play : session -> unit
 val pause : session -> unit

@@ -53,7 +53,8 @@ static void report(const char * what, double cycles) {
   printf("bench: %-34s %10.0f cycles %9.2f us\n", what, cycles, cycles / mhz);
 }
 
-/* ---- a system call: getpid, raw (int 0x80, 20) ---- */
+/* ---- a system call: getpid, raw (i386: int 0x80, 20; x86-64: syscall,
+   39; AArch64: svc, 172) ---- */
 static double one_syscall(void) {
   int i, n = 20000;
   unsigned long long t = rdtsc();
@@ -62,6 +63,9 @@ static double one_syscall(void) {
     register long x8 __asm__("x8") = 172;          /* getpid */
     register long x0 __asm__("x0");
     __asm__ volatile ("svc #0" : "=r"(x0) : "r"(x8) : "memory");
+#elif defined(__x86_64__)
+    long r = 39;
+    __asm__ volatile ("syscall" : "+a"(r) : : "rcx", "r11", "memory");
 #else
     long r = 20;
     __asm__ volatile ("int $0x80" : "+a"(r) : : "memory");

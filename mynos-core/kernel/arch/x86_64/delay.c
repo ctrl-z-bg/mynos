@@ -105,10 +105,12 @@ static unsigned long delay_count = 1;
  * calibration without it losing its finesse afterwards.
  */
 
-void __delay(unsigned long loops)
+/* (each turn kept by an empty asm, and never inlined: an empty loop is
+   no work to an optimizing compiler, which drops it; mynos-gyzz.20) */
+__attribute__((noinline)) void __delay(unsigned long loops)
 {
     unsigned long c;
-    for(c=0;c<loops;c++);
+    for(c=0;c<loops;c++) __asm__ volatile ("");
 }
 
 void delay(unsigned long milliseconds)

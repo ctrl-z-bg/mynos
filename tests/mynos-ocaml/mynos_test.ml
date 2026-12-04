@@ -266,6 +266,11 @@ let () =
   ok &&& check "http: URLs"
     (Http.parse_url "https://example.com/a?b" = (true, "example.com", 443, "/a?b")
      && Http.parse_url "http://10.0.2.2:8080" = (false, "10.0.2.2", 8080, "/")
+     (* the fragment never goes to the server; the authority ends at ? or # *)
+     && Http.parse_url "https://mail.example/u/0/log#inbox" = (true, "mail.example", 443, "/u/0/log")
+     && Http.parse_url "https://h.example/a?b=1#c/d" = (true, "h.example", 443, "/a?b=1")
+     && Http.parse_url "https://h.example?q=1" = (true, "h.example", 443, "/?q=1")
+     && Http.parse_url "https://h.example:8443#x" = (true, "h.example", 8443, "/")
      && (match Http.parse_url "ftp://x" with _ -> false | exception Http.Error _ -> true));
   ok &&& check "http: a chunked answer"
     (let r = Http.parse_response

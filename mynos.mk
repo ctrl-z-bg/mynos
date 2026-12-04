@@ -12,3 +12,7 @@ MYNOS_LDFLAGS ?= -static -Wl,-Ttext-segment=0x40000000 -Wl,-z,noseparate-code \
 # functions, taken from libmynos instead of the C library
 MYNOS_LDFLAGS += -Wl,-u,__stdio_read -Wl,-u,__stdio_write \
                  -Wl,-u,__stdout_write -Wl,-u,__stdio_seek -Wl,-u,__stdio_close
+
+# memcpy and memmove from libmynos on x86 (mynos-lib/src/memcpy.c: SSE2,
+# AVX2), instead of the C library's
+MYNOS_LDFLAGS += -Wl,-u,memcpy -Wl,-u,memmove

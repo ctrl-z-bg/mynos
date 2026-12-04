@@ -58,9 +58,12 @@ services/image/picture
 system/mediad
 services/media/mediad
 services/media/mediatool
+services/media/watest
 services/media/obj/
 services/media/host/
 system/jsd
+system/compd
+system/fontd
 services/js/jsd
 system/vblkd
 services/virtio/vblkd
@@ -99,6 +102,8 @@ llm.env
 
 # Ariadne: generated OCaml (the test pages, their expected texts, the named
 # character references) and the test runner's copy of Json
+ariadne/argb.ml
+ariadne/sha1.ml
 ariadne/pages.ml
 ariadne/expected.ml
 ariadne/expected_layout.ml
@@ -107,6 +112,8 @@ ariadne/encoding_data.ml
 ariadne/brotli_data.ml
 ariadne/tests/json.ml
 ariadne/tests/json.mli
+# Orpheus's core, built on the host (make -C orpheus test)
+orpheus/host/
 
 tests/emu/zxspectrum.byte
 tests/emu/emutest.byte
@@ -124,3 +131,4 @@ tests/emu/emutest_msx.byte
 tests/msx/_*/
 tests/nettools/_*/
 tests/zeta/_*/
+tests/smp/heap

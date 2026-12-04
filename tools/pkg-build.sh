@@ -12,7 +12,8 @@
 #        tools/build-all.sh builds them into tmp/packages)
 #
 # A spec (shell assignments) names: NAME, VERSION, DESCRIPTION, LICENSE;
-# LIBRARIES (graphics unix threads str num); SRC, the directory of the
+# CATEGORY, one of packages/categories's (mynos-944j: in the index only,
+# never in package.json, so that the archives stay as they were); LIBRARIES (graphics unix threads str num); SRC, the directory of the
 # sources, and SOURCES, in the order to compile them: its program,
 # NAME.byte (without SOURCES: a package of data); COMMANDS, if the
 # program is several commands: pkg makes each a script that runs the
@@ -29,7 +30,13 @@
 # a package whose code needs 63-bit integers (Ariadne's 32-bit colours
 # and hashes): not built where OCaml's int has 31 bits (the i386), and
 # marked so ("word_size": 64) in its package.json and the index, where a
-# pkg on a 32-bit MyNOS leaves it out.
+# pkg on a 32-bit MyNOS leaves it out. VARIANTS (argb.ml sha1.ml):
+# sources with a file for each word size, SRC/argb_32.ml and
+# SRC/argb_64.ml, both in src/ beside the one compiled here (argb.ml, the
+# build's); "variants" and "word_size" (its bytecode's, this OCaml's) in
+# its package.json and the index: a pkg of another word size compiles the
+# sources, each variant its own word size's (mynos-nqm5), an older one on
+# the i386 leaves it out (Ariadne's).
 #
 # OUTDIR/docs/NAME.md is a package's DOC, for the repository's page; a
 # package with pictures (SRC/images, made by tools/pkg-shots.sh) has a
@@ -68,12 +75,19 @@ jlist() {
     sep=
     for x in $1; do printf '%s"%s"' "$sep" "$(json "$x")"; sep=', '; done
 }
+# the categories (packages/categories): the index's "categories", and
+# each spec's CATEGORY one of them
+categories=$(sed -e 's/#.*//' -e '/^[[:space:]]*$/d' packages/categories)
+cjson=$(printf '%s\n' "$categories" | while read -r n t; do
+    printf '    {"name": "%s", "title": "%s"},\n' "$(json "$n")" "$(json "$t")"; done | sed '$ s/,$//')
 
 entries=
 for spec in packages/*/spec; do
     NAME= VERSION= DESCRIPTION= LICENSE= LIBRARIES= SRC= SOURCES= EXTRA=
-    COMMANDS= DEPENDS= RUN= DOC= PRIMITIVES= WORD_SIZE=
+    COMMANDS= DEPENDS= RUN= DOC= PRIMITIVES= WORD_SIZE= VARIANTS= CATEGORY=
     . "./$spec"
+    printf '%s\n' "$categories" | cut -d' ' -f1 | grep -qxF "$CATEGORY" ||
+        { echo "pkg-build: $NAME: CATEGORY '$CATEGORY' is not in packages/categories" >&2; exit 1; }
     if [ -n "$WORD_SIZE" ] && [ "$(ocamlc -config-var word_size)" -lt "$WORD_SIZE" ]; then
         echo "pkg-build: $NAME: needs a $WORD_SIZE-bit OCaml, not built here"
         continue
@@ -82,6 +96,10 @@ for spec in packages/*/spec; do
     rm -rf "$d"; mkdir -p "$d/src"
     # a source may be another package's (../view/png.ml): kept by its name
     for f in $SOURCES; do cp "$SRC/$f" "$d/src/"; done
+    for v in $VARIANTS; do cp "$SRC/${v%.ml}_32.ml" "$SRC/${v%.ml}_64.ml" "$d/src/"; done
+    # (the word size: its bytecode's, with variants; the least it needs, else)
+    ws=$WORD_SIZE
+    [ -n "$VARIANTS" ] && ws=$(ocamlc -config-var word_size)
     names_only=$(for f in $SOURCES; do basename "$f"; done | tr '\n' ' ')
     for f in $EXTRA; do
         case $f in
@@ -160,7 +178,7 @@ $pjson
   "libraries": [$(jlist "$LIBRARIES")],
   "commands": [$(jlist "$COMMANDS")],
   "depends": [$(jlist "$DEPENDS")],
-  "run": [$run],$( [ -n "$DOC" ] && printf '\n  "doc": "README.md",' )$( [ -n "$WORD_SIZE" ] && printf '\n  "word_size": %s,' "$WORD_SIZE" )
+  "run": [$run],$( [ -n "$DOC" ] && printf '\n  "doc": "README.md",' )$( [ -n "$ws" ] && printf '\n  "word_size": %s,' "$ws" )$( [ -n "$VARIANTS" ] && printf '\n  "variants": [%s],' "$(jlist "$VARIANTS")" )
   "mynos": "$(json "$mynos")"
 }
 JSON
@@ -192,14 +210,17 @@ JSON
     hash=$(b2sum -l 256 "$out/packages/.building.tar" | cut -d' ' -f1)
     tar=packages/$NAME-$VERSION-$(printf '%s' "$hash" | cut -c1-12).tar
     mv "$out/packages/.building.tar" "$out/$tar"
-    entry=$(printf '    {"name": "%s", "version": "%s", "description": "%s",\n     "license": "%s", "archive": "%s", "size": %s,\n     "blake2b-256": "%s", "mynos": "%s",\n     "depends": [%s], "programs": [%s]%s}' \
+    entry=$(printf '    {"name": "%s", "version": "%s", "description": "%s",\n     "license": "%s", "archive": "%s", "size": %s,\n     "blake2b-256": "%s", "mynos": "%s", "category": "%s",\n     "depends": [%s], "programs": [%s]%s}' \
         "$(json "$NAME")" "$(json "$VERSION")" "$(json "$DESCRIPTION")" \
-        "$(json "$LICENSE")" "$tar" "$size" "$hash" "$(json "$pkg_mynos")" \
+        "$(json "$LICENSE")" "$tar" "$size" "$hash" "$(json "$pkg_mynos")" "$(json "$CATEGORY")" \
         "$(jlist "$DEPENDS")" "$(jlist "${COMMANDS:-$names}")" \
-        "$( [ -n "$WORD_SIZE" ] && printf ', "word_size": %s' "$WORD_SIZE" )")
+        "$( [ -n "$ws" ] && printf ', "word_size": %s' "$ws" )$( [ -n "$VARIANTS" ] && printf ', "variants": [%s]' "$(jlist "$VARIANTS")" )")
     entries=${entries:+$entries,
 }$entry
     echo "pkg-build: $tar, $size bytes"
 done
 rm -rf "$stage" "$prev"
-printf '{\n  "format": 1,\n  "packages": [\n%s\n  ]\n}\n' "$entries" > "$out/index.json"
+# (the categories before the packages: tools/pkg-build-native.sh takes
+# the packages' lines from "packages": [ to the next "  ]")
+printf '{\n  "format": 1,\n  "categories": [\n%s\n  ],\n  "packages": [\n%s\n  ]\n}\n' \
+    "$cjson" "$entries" > "$out/index.json"

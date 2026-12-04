@@ -21,7 +21,7 @@ a=$k/arch/aarch64
 version=$(cat /mynos/build/aarch64/VERSION 2>/dev/null || cat /mynos/VERSION 2>/dev/null || echo unknown)
 CC=aarch64-linux-gnu-gcc
 CFLAGS0="-DMYNOS -nostdinc -Wall -fno-stack-protector -fno-pie -g -mgeneral-regs-only \
-  -ffreestanding -O0 -fno-common -mno-outline-atomics -fsigned-char \
+  -ffreestanding ${KERNEL_OPT:--O2} -fno-strict-aliasing -fno-delete-null-pointer-checks -fno-common -mno-outline-atomics -fsigned-char \
   -I$k -I$a -I/mynos/mynos-lib/include -DMYNOS_VERSION=\"$version\""
 build() {   # build OUT ELF RAM_BASE [CFLAGS]
 out=$1 elf=$2 ram=$3

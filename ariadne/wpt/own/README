@@ -1,0 +1,14 @@
+Ariadne's own testharness.js tests, where web-platform-tests have none
+at hand: run as WPT's, from a WPT checkout they are copied into (their
+Python handlers, wptserve's, run there).
+
+  cp -r ariadne/wpt/own WPT_ROOT/ariadne-own
+  echo /ariadne-own/eventsource/es.html > LIST
+  ariadne/wpt/run.sh WPT_ROOT LIST OUT
+
+eventsource/   EventSource (the HTML Standard's server-sent events): a
+               stream's fields and line ends, events as they come,
+               reconnection with Last-Event-ID, failures, CORS
+
+style-load/    a style sheet's load event (<style>, <link>): its element's
+               own changes give one, the CSSOM's insertRule, deleteRule none

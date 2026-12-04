@@ -90,8 +90,11 @@ static inline pte_t pte_hw(pte_t v)
   v |= PTE_PAGE | PTE_AF;
   if (v & (1UL << 59))                              /* PF_DEVICE */
     v = (v & ~(7UL << 2)) | ARCH_DEVICE_ATTR(v) | PTE_PXN | PTE_UXN;
-  else
+  else {
     v |= PTE_SH_INNER | ARCH_RAM_BIT;
+    if (v & (1UL << 62))                            /* PF_UNCACHED */
+      v = (v & ~(7UL << 2)) | PTE_ATTR_NC;
+  }
   if (v & (1UL << 55)) v &= ~PTE_AP_RO;             /* PF_READWRITE */
   else v |= PTE_AP_RO;
   if (v & (1UL << 6)) v |= PTE_NG | PTE_PXN;        /* PF_USER */

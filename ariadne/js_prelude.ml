@@ -38,6 +38,22 @@ let source = {js|
   // frame's realm shares its parent's): live collections' caches are kept
   // against it
   let clock = { n: 0 };
+  // ... and the tree's structure's: one more at each change of a node's
+  // parent, children or siblings (not an attribute's, a text's data, a
+  // form control's state). A node's parent, siblings and children, and the
+  // collections that only the structure makes (children, by tag name), are
+  // kept against it: a script that sets attributes as it walks the tree
+  // (classList, setAttribute, textContent of a text, frameworks' updates)
+  // read them anew at each step, all of children's for one child, 2 ms
+  // each on a list of 2000 (mynos-3a9g.89)
+  let treeClock = { n: 0 };
+  const flatOps = new Set(["setAttr", "setAttrNS", "removeAttr", "removeAttrNS", "replaceData", "setData",
+                           "setValue", "setChecked", "setSelected", "formReset"]);
+  const cachedTree = (n, key, f) => {
+    let c = n.__tc;
+    if (!c || c.at !== treeClock.n) { c = { at: treeClock.n }; Object.defineProperty(n, "__tc", { value: c, writable: true, configurable: true }); }
+    return key in c ? c[key] : (c[key] = f());
+  };
   // a node's reads, kept until the tree changes (every change goes through
   // D, which moves the clock): its parent, siblings, text, attributes
   const cached = (n, key, f) => {
@@ -49,11 +65,11 @@ let source = {js|
   // it so, never through the node's public properties, which a page or a
   // polyfill may override (ShadyDOM's shady roots: a fragment whose
   // prototype it changed, childNodes and the rest its own)
-  const parentOf = n => cached(n, "p", () => one(D("parent", n.__h)));
-  const nextOf = n => cached(n, "n", () => one(D("next", n.__h)));
-  const prevOf = n => cached(n, "v", () => one(D("prev", n.__h)));
-  const kidsOf = n => n.__cn || (n.__cn = liveList(NodeList, () => D("children", n.__h)));
-  const elKidsOf = n => n.__ch || (n.__ch = liveList(HTMLCollection, () => D("elements", n.__h)));
+  const parentOf = n => cachedTree(n, "p", () => one(D("parent", n.__h)));
+  const nextOf = n => cachedTree(n, "n", () => one(D("next", n.__h)));
+  const prevOf = n => cachedTree(n, "v", () => one(D("prev", n.__h)));
+  const kidsOf = n => n.__cn || (n.__cn = liveTreeList(NodeList, () => D("children", n.__h)));
+  const elKidsOf = n => n.__ch || (n.__ch = liveTreeList(HTMLCollection, () => D("elements", n.__h)));
   const firstOf = n => kidsOf(n).item(0);
   const elNext = n => { for (n = nextOf(n); n && n.nodeType !== 1; n = nextOf(n)); return n; };
   const elPrev = n => { for (n = prevOf(n); n && n.nodeType !== 1; n = prevOf(n)); return n; };
@@ -65,9 +81,50 @@ let source = {js|
   // (the window's named properties, defined as a change may add them: set
   // below, with them)
   let namesAdded = null;
+  // CSSOM's changes to an element's sheet (insertRule, deleteRule, a rule's
+  // text), sent to Ariadne at once: before any other call to the tree (one
+  // that may see the styles) or at the next microtask; a sheet's whole text
+  // was sent at each change, its rules serialized and parsed again (bsky.app:
+  // thousands of insertRule, 18 s of its scripts, mynos-3a9g.89)
+  // (a sheet's top-level rules inserted and deleted: those changes alone,
+  // Ariadne keeping its rules' texts (sheetRules, then sheetOps), its new
+  // rules alone parsed; any other change, the rules' texts all again.
+  // bsky.app's 456 KB sheet sent and cut into its rules again at each:
+  // 70 ms, 11 s a minute)
+  const pendingSheets = new Map();
+  let sheetFlushQueued = false;
+  const parseOps = new Set(["cssParseRule", "cssParseDecls", "cssParseValue", "cssParseSheet", "cssMediaList"]);
+  const flushSheets = () => {
+    sheetFlushQueued = false;
+    if (!pendingSheets.size) return;
+    const l = [...pendingSheets];
+    pendingSheets.clear();
+    // (what was read before, styles and boxes, not kept)
+    clock.n++;
+    for (const [sh, ops] of l) {
+      if (!sh.__owner) continue;
+      try {
+        if (ops && sh.__synced) {
+          const a = [];
+          for (const o of ops) if (o.t !== undefined) a.push("i", String(o.i), o.t); else a.push("d", String(o.i));
+          if (raw("sheetOps", g.__sid, sh.__owner.__h, sh.__base, ...a)[0] === "1") continue;
+        }
+        if (sh.__disabled) { sh.__synced = false; raw("setSheetText", g.__sid, sh.__owner.__h, sh.__base, ""); }
+        else { raw("sheetRules", g.__sid, sh.__owner.__h, sh.__base, ...sh.__rules.map(r => r.cssText)); sh.__synced = true; }
+      } catch (e) {}
+    }
+  };
+  // [op]: {i, t} a rule's text inserted at i, {i} the rule at i deleted;
+  // none: another change
+  const sheetChanged = (sh, op) => {
+    if (!pendingSheets.has(sh)) pendingSheets.set(sh, op ? [op] : null);
+    else { const l = pendingSheets.get(sh); if (l && op) l.push(op); else pendingSheets.set(sh, null); }
+    if (!sheetFlushQueued) { sheetFlushQueued = true; Promise.resolve().then(flushSheets); }
+  };
   const D = (op, ...a) => {
-    const changes = mutating.has(op);
-    if (changes) { clock.n++; if (observing) queueNotify(); }
+    if (pendingSheets.size && !parseOps.has(op)) flushSheets();
+    const changes = mutating.has(op), structural = changes && !flatOps.has(op);
+    if (changes) { clock.n++; if (structural) treeClock.n++; if (observing) queueNotify(); }
     // a custom element's observed attribute: its value before (its reaction after)
     const ceRec = ceAttrBefore && attrOps.has(op) ? ceAttrBefore(op, a) : null;
     // an input's type: a selection again from the start, when its new type
@@ -85,7 +142,7 @@ let source = {js|
       throw e;
     }
     // (and after it: what was read meanwhile, before the change, is not kept)
-    finally { if (changes) clock.n++; }
+    finally { if (changes) clock.n++; if (structural) treeClock.n++; }
     // the names it may have added to the window's: there as the call returns
     // (the HTML Standard's named properties are live: a script reads an
     // iframe by name right after inserting it)
@@ -98,6 +155,10 @@ let source = {js|
     if (changes && mediaHook) mediaHook(op, a);
     return r;
   };
+  // the document's active sandboxing flags (the HTML Standard's, an
+  // iframe's sandbox attribute's: Dom_api.sandbox_flags), fixed for its life
+  let sandboxFlags = null;
+  const sandboxed = f => (sandboxFlags || (sandboxFlags = D("sandboxFlags"))).includes(f);
   // (one object a node, for all the realms of a runtime: a same-origin
   // frame's realm is given its maker's map before its prelude runs; a node
   // made by the page and moved into the frame, its listeners and its
@@ -171,6 +232,10 @@ let source = {js|
   function isNodeObject(n) {
     return n !== null && typeof n === "object" && (typeof n.__h === "string" || (n.nodeType === 2 && "__local" in n));
   }
+  // an Element of any realm (WebIDL's check is the platform object's
+  // interface, not this realm's prototype: a frame's element given to its
+  // parent's getComputedStyle, or the other way round)
+  const isElementObject = n => isNodeObject(n) && typeof n.__h === "string" && n.nodeType === 1;
   function wrap(h, type, name) {
     let o = objects.get(h);
     if (o) return o;
@@ -180,7 +245,8 @@ let source = {js|
     internal = true;
     try { o = make(h, type, name, ns); } finally { internal = false; }
     objects.set(h, o);
-    if (type === 1 && mediaWrapped && (name === "AUDIO" || name === "VIDEO" || name === "audio" || name === "video")) mediaWrapped(o);
+    if (type === 1 && mediaWrapped && (name === "AUDIO" || name === "VIDEO" || name === "audio" || name === "video"
+                                       || name === "TRACK" || name === "track")) mediaWrapped(o);
     return o;
   }
   function make(h, type, name, ns) {
@@ -372,6 +438,7 @@ let source = {js|
     // live: asked again after the tree changed; "always": at each use (a
     // state that is not the tree's, as options' selectedness)
     Object.defineProperty(t, "__items", { value: live === "always" ? get
+      : live === "tree" ? () => { if (cache === null || at !== treeClock.n) { cache = get(); at = treeClock.n; } return cache; }
       : live ? () => { if (cache === null || at !== clock.n) { cache = get(); at = clock.n; } return cache; }
       : () => cache || (cache = get()) });
     return new Proxy(t, C === HTMLCollection ? collectionHandler : nodeListHandler);
@@ -385,6 +452,8 @@ let source = {js|
   function list(r, kind) { const a = nodesOf(r); return collection(kind || NodeList, () => a, false); }
   const elementsOf = r => list(r, HTMLCollection);
   const liveList = (kind, f) => collection(kind, () => nodesOf(f()), true);
+  // (one the structure alone makes: kept against treeClock)
+  const liveTreeList = (kind, f) => collection(kind, () => nodesOf(f()), "tree");
   function one(r) { return r.length >= 3 ? wrap(r[0], r[1], r[2]) : null; }
   // a scroll container's offsets set (null: kept); its scroll event, in a
   // task, if they changed (CSSOM View)
@@ -412,6 +481,9 @@ let source = {js|
     return sum;
   }
   function boxOf(el) { const r = D("box", el.__h); return r.length ? r.map(Number) : null; }
+  // (the box as laid out, before transforms: CSSOM View's offset and
+  // client sizes and offsets; getBoundingClientRect's is boxOf's)
+  function laidBoxOf(el) { const b = boxOf(el); return b && b.length > 8 ? b.slice(8, 12).concat(b.slice(4, 8)) : b; }
   // the scroll and the window's size (no layout); the page's height only
   // when asked (it needs one)
   function view() {
@@ -625,6 +697,17 @@ let source = {js|
   // ---- events (the DOM Standard): listeners with their options, a path
   // from the target up to the window, the capture phase down it, the
   // target, then bubbling up; stopping, cancelling ----
+  // the DOM Standard's default passive value: a touchstart, touchmove,
+  // wheel or mousewheel listener on the window, a document, its document
+  // element or its body, passive unless it says (its preventDefault() not
+  // stopping the scroll)
+  const passiveTypes = new Set(["touchstart", "touchmove", "wheel", "mousewheel"]);
+  function defaultPassive(type, t) {
+    if (!passiveTypes.has(String(type))) return false;
+    if (t === g || (t && t.nodeType === 9)) return true;
+    const d = t && t.nodeType === 1 && t.ownerDocument;
+    return !!d && (t === d.documentElement || t === d.body);
+  }
   class EventTarget {
     addEventListener(type, callback, options) {
       if (typeof callback !== "function" && !(callback && typeof callback.handleEvent === "function")) return;
@@ -634,7 +717,8 @@ let source = {js|
       const l = this.__listeners || (this.__listeners = {});
       const list = l[type] || (l[type] = []);
       if (list.some(x => x.f === callback && x.capture === capture)) return;
-      const entry = { f: callback, capture, once: !!o.once, passive: !!o.passive, removed: false };
+      const passive = o.passive === undefined ? defaultPassive(type, this) : !!o.passive;
+      const entry = { f: callback, capture, once: !!o.once, passive, removed: false };
       list.push(entry);
       if (signal) signal.addEventListener("abort", () => this.removeEventListener(type, callback, { capture }));
     }
@@ -700,15 +784,21 @@ let source = {js|
           // the window's: <body>'s (or <frameset>'s) content attribute too
           // (the HTML Standard's Window-reflecting body element event handlers)
           if (n === g && typeof on !== "function" && windowReflecting.has(ev.type)) on = bodyHandler(ev.type);
+          // (an event handler is a listener too: its passive, the default)
+          ev.__passive = defaultPassive(ev.type, n);
           if (typeof on === "function") {
             try { if (on.call(n, ev) === false) ev.preventDefault(); } catch (e) { ev.__threw = true; console.error(String(e) + (e && e.stack ? "\n" + e.stack : "")); }
-          } else if (n.nodeType === 1 && typeof n.getAttribute === "function") {
+          } else if (n.nodeType === 1 && typeof n.getAttribute === "function" && !sandboxed("scripts")) {
+            // (a content attribute's: none in a document whose scripting is
+            // disabled, a sandboxed one's without allow-scripts, though its
+            // parent's script dispatches the event)
             const code = n.getAttribute("on" + ev.type);
             if (code) {
               try { if (new RealFunction("event", code).call(n, ev) === false) ev.preventDefault(); }
               catch (e) { console.error(String(e) + (e && e.stack ? "\n" + e.stack : "")); }
             }
           }
+          ev.__passive = false;
         }
       };
       // capture: from the window down to the target (the target's capture
@@ -972,6 +1062,13 @@ let source = {js|
     }
   }
   slotted(MessageEvent, ["data", "origin", "lastEventId", "source", "ports"]);
+  // a message delivered (postMessage's): its data as sent, undefined too
+  // (the constructor's dictionary makes an undefined member null)
+  const messageEvent = init => {
+    const e = new MessageEvent("message", init);
+    if (init.data === undefined) e.__s.data = undefined;
+    return e;
+  };
 
   // ---- scripts put in the page by scripts (the HTML Standard): an inline
   // one runs as it is put in; one with a src is fetched from then (Ariadne
@@ -1264,7 +1361,7 @@ let source = {js|
     if (url) s.dispatchEvent(new Event("load"));
   }
   g.__runModuleScript = function (h, url) {
-    clock.n++;
+    clock.n++; treeClock.n++;
     if (mutationObservers.length) notifyObservers();
     ceAfterMutation();
     runModuleScript(one(D("node", h)), url);
@@ -1285,7 +1382,7 @@ let source = {js|
   g.__parseEnded = function () {
     // (the parser changed the tree since its last script: the reads kept
     // and the window's names made again, observers told)
-    clock.n++;
+    clock.n++; treeClock.n++;
     if (mutationObservers.length) notifyObservers();
     ceAfterMutation();
     g.__refreshNames();
@@ -1295,7 +1392,7 @@ let source = {js|
   g.__beginScript = function (h) {
     // the parser changed the tree meanwhile; then the microtask checkpoint
     // before a parser's script: observers told of its insertions
-    clock.n++;
+    clock.n++; treeClock.n++;
     if (mutationObservers.length) notifyObservers();
     ceAfterMutation();
     // (media elements the parser put in: their resource selection, whose
@@ -1403,6 +1500,15 @@ let source = {js|
     || (p.startsWith("-webkit-") && webkitAliases.has(p.slice(8)));
   const normProperty = p => { p = String(p); return p.startsWith("--") ? p : p.toLowerCase(); };
   const camel = p => p.replace(/-([a-z])/g, (m, c) => c.toUpperCase());
+  // a declaration block's parse (CSSOM's parse a CSS declaration block):
+  // a later declaration of a property replaces the earlier, at the end,
+  // unless the earlier is important and the later not (as the cascade
+  // would order them)
+  const addDecl = (out, d) => {
+    const j = out.findIndex(x => x.name === d.name);
+    if (j >= 0) { if (out[j].important && !d.important) return; out.splice(j, 1); }
+    out.push(d);
+  };
   class CSSStyleDeclaration {
     constructor() { if (!internal) throw new TypeError("Illegal constructor"); }
     // its declarations: [{ name, value, important }]
@@ -1411,12 +1517,7 @@ let source = {js|
       if (this.__el) {
         const r = D("cssParseDecls", this.__el.getAttribute("style") || "");
         const out = [];
-        for (let i = 0; i + 2 < r.length; i += 3) {
-          const d = { name: r[i], value: r[i + 1], important: r[i + 2] === "1" };
-          const j = out.findIndex(x => x.name === d.name);
-          if (j >= 0) out.splice(j, 1);
-          out.push(d);
-        }
+        for (let i = 0; i + 2 < r.length; i += 3) addDecl(out, { name: r[i], value: r[i + 1], important: r[i + 2] === "1" });
         return out;
       }
       return this.__list || (this.__list = []);
@@ -1430,12 +1531,7 @@ let source = {js|
     set cssText(v) {
       this.__writable();
       const r = D("cssParseDecls", v === null ? "" : String(v)), out = [];
-      for (let i = 0; i + 2 < r.length; i += 3) {
-        const d = { name: r[i], value: r[i + 1], important: r[i + 2] === "1" };
-        const j = out.findIndex(x => x.name === d.name);
-        if (j >= 0) out.splice(j, 1);
-        out.push(d);
-      }
+      for (let i = 0; i + 2 < r.length; i += 3) addDecl(out, { name: r[i], value: r[i + 1], important: r[i + 2] === "1" });
       this.__write(out);
     }
     get length() { return this.__computed ? computedNames().length : this.__decls().length; }
@@ -1662,35 +1758,35 @@ let source = {js|
     }
     getClientRects() { return makeRectList(boxOf(this) ? [this.getBoundingClientRect()] : []); }
     get offsetParent() { return one(D("offsetParent", this.__h)); }
-    get offsetWidth() { const b = boxOf(this); return b ? b[2] : 0; }
-    get offsetHeight() { const b = boxOf(this); return b ? b[3] : 0; }
+    get offsetWidth() { const b = laidBoxOf(this); return b ? b[2] : 0; }
+    get offsetHeight() { const b = laidBoxOf(this); return b ? b[3] : 0; }
     // (CSSOM View: relative to the offsetParent's padding edge; to the
     // initial containing block's origin when it is null or the body)
     // (as laid out, not as scrolled: the scroll containers' offsets from
     // its parent up to its offsetParent added back)
     get offsetLeft() {
-      const b = boxOf(this); if (!b) return 0;
+      const b = laidBoxOf(this); if (!b) return 0;
       const p = this.offsetParent;
       const x = b[0] + scrolledBetween(this, p, 0);
       if (!p || p === g.document.body) return x;
-      const pb = boxOf(p);
+      const pb = laidBoxOf(p);
       return x - (pb ? pb[0] + pb[7] : 0);
     }
     get offsetTop() {
-      const b = boxOf(this); if (!b) return 0;
+      const b = laidBoxOf(this); if (!b) return 0;
       const p = this.offsetParent;
       const y = b[1] + scrolledBetween(this, p, 1);
       if (!p || p === g.document.body) return y;
-      const pb = boxOf(p);
+      const pb = laidBoxOf(p);
       return y - (pb ? pb[1] + pb[4] : 0);
     }
     get clientWidth() {
       if (this === g.document.documentElement) return view().w;
-      const b = boxOf(this); return b ? b[2] - b[5] - b[7] : 0;
+      const b = laidBoxOf(this); return b ? b[2] - b[5] - b[7] : 0;
     }
     get clientHeight() {
       if (this === g.document.documentElement) return view().h;
-      const b = boxOf(this); return b ? b[3] - b[4] - b[6] : 0;
+      const b = laidBoxOf(this); return b ? b[3] - b[4] - b[6] : 0;
     }
     get clientTop() { const b = boxOf(this); return b ? b[4] : 0; }
     get clientLeft() { const b = boxOf(this); return b ? b[7] : 0; }
@@ -1777,7 +1873,9 @@ let source = {js|
     get visibilityState() { return "visible"; }
     get hidden() { return false; }
     get currentScript() { return g.__currentScript || null; }
-    get cookie() { return D("cookie")[0]; } set cookie(v) { D("setCookie", str(v)); }
+    // (an opaque origin's document: a SecurityError)
+    get cookie() { if (sandboxed("origin")) throw new g.DOMException("cookie: an opaque origin's document", "SecurityError"); return D("cookie")[0]; }
+    set cookie(v) { if (sandboxed("origin")) throw new g.DOMException("cookie: an opaque origin's document", "SecurityError"); D("setCookie", str(v)); }
     get referrer() { return ""; }
     get defaultView() { return g; }
     // a document with no browsing context (another than the window's) has none
@@ -2043,6 +2141,8 @@ let source = {js|
   // form itself; from submit(): no events, no validation)
   function submitForm(form, submitter, fromSubmitMethod) {
     if (!form.isConnected || form.__constructing) return;
+    // (a sandboxed document without allow-forms: none, before its events)
+    if (sandboxed("forms")) return;
     if (!fromSubmitMethod) {
       if (form.__firing) return;
       form.__firing = true;
@@ -2097,7 +2197,15 @@ let source = {js|
     } else if (scheme === "data") { if (method === "get") mutateAction(); }
     else if (scheme === "javascript") { g.setTimeout(() => { g.location.href = url; }, 0); return; }
     else if (scheme !== "file" && scheme !== "about") return;
-    D("submitNav", form.__h, submitter === form ? "" : submitter.__h, method, url, ctype, body);
+    const send = () => D("submitNav", form.__h, submitter === form ? "" : submitter.__h, method, url, ctype, body);
+    // (this document's own browsing context: navigate fired at its
+    // navigation first, a POST's entries its formData; another's: sent)
+    const target = (own("target") || (doc.querySelector("base[target]") || { getAttribute: () => "" }).getAttribute("target") || "").trim().toLowerCase();
+    if ((target === "" || target === "_self") && typeof g.__navigateForm === "function" && doc === g.document) {
+      let fd = null;
+      if (method === "post") { fd = new FormData(); fd.__list = list; }
+      g.__navigateForm(new URL(url), fd, !fromSubmitMethod, submitter === form ? null : submitter, send);
+    } else send();
   }
   // the window's: a submit button the user activated; Enter in a field
   g.__submitFrom = function (h) {
@@ -2190,6 +2298,7 @@ let source = {js|
       // and data: URLs; another origin's: followed)
       if (el.hasAttribute("download") && downloadHyperlink(href, el.getAttribute("download"))) return;
       if (target === "_blank" || (target && target !== "_self" && target !== "_parent" && target !== "_top")) g.open(href, target);
+      else if ((target === "" || target === "_self") && typeof g.__navigateLink === "function" && el.ownerDocument === g.document) g.__navigateLink(href, el, ev.isTrusted);
       else g.location.href = href;
     } else if (ln === "summary") { const d = el.parentNode; d.open = !d.open; }
   }
@@ -2740,12 +2849,15 @@ let source = {js|
   g.FileReader = FileReader;
   if (g.URL) {
     g.URL.createObjectURL = function (b) {
+      if (!(g.Blob && b instanceof g.Blob) && !(g.MediaSource && b instanceof g.MediaSource))
+        throw new TypeError("createObjectURL: not a Blob or a MediaSource");
       const u = "blob:" + (g.location && g.location.origin && g.location.origin !== "null" ? g.location.origin : "null")
         + "/" + g.crypto.randomUUID();
+      if (g.__mseRegister && g.__mseRegister(u, b)) return u;
       blobs.set(u, b);
       return u;
     };
-    g.URL.revokeObjectURL = function (u) { blobs.delete(String(u)); };
+    g.URL.revokeObjectURL = function (u) { blobs.delete(String(u)); if (g.__mseRevoke) g.__mseRevoke(String(u)); };
   }
 
   // Worker (the HTML Standard's dedicated workers): its script in a
@@ -2769,7 +2881,7 @@ let source = {js|
   g.Worker = Worker;
   g.__workerMessage = function (id, json) {
     const w = workers.get(id);
-    if (w) { const { data, ports } = unwrap(json); w.dispatchEvent(new MessageEvent("message", { data, ports })); }
+    if (w) { const { data, ports } = unwrap(json); w.dispatchEvent(messageEvent({ data, ports })); }
   };
   g.__workerError = function (id, message) {
     const w = workers.get(id);
@@ -2809,7 +2921,7 @@ let source = {js|
     };
     g.__message = function (json) {
       const { data, ports } = unwrap(json);
-      g.dispatchEvent(new MessageEvent("message", { data, ports }));
+      g.dispatchEvent(messageEvent({ data, ports }));
     };
     // (WebIDL: the global's prototype DedicatedWorkerGlobalScope's, then
     // WorkerGlobalScope's, then EventTarget's; neither constructible. A
@@ -3788,18 +3900,23 @@ let source = {js|
   }
 
   // Request (the Fetch Standard): its method (normalized; forbidden ones
-  // refused), URL, headers (guarded), body's bytes, modes
+  // refused), URL, headers (guarded), body's bytes, modes. One made from
+  // another takes that one's request (its slots), never what its
+  // properties say: a page's getters on it change nothing (YouTube's
+  // check of fetch: a data: URL's Request, its url, method and body
+  // getters saying a POST to its player API)
   class Request {
     constructor(input, init = {}) {
       init = init || {};
       const from = input instanceof Request ? input : null;
+      const fs = from ? from.__s : null;
       let url;
-      if (from) url = from.url;
+      if (from) url = fs.url;
       else {
         try { url = new URL(String(input), baseUrl()).href; } catch (e) { throw new TypeError("Request: '" + input + "' is not a URL"); }
         if (/^[a-z]+:\/\/[^\/]*@/i.test(url) && new URL(url).username) throw new TypeError("Request: a URL with credentials");
       }
-      let method = init.method !== undefined ? String(init.method) : from ? from.method : "GET";
+      let method = init.method !== undefined ? String(init.method) : from ? fs.method : "GET";
       if (!tokenRe.test(method)) throw new TypeError("Request: '" + method + "' is not a method");
       if (["CONNECT", "TRACE", "TRACK"].includes(method.toUpperCase())) throw new TypeError("Request: the method " + method + " is forbidden");
       if (["DELETE", "GET", "HEAD", "OPTIONS", "POST", "PUT"].includes(method.toUpperCase())) method = method.toUpperCase();
@@ -3807,9 +3924,9 @@ let source = {js|
       for (const [k, d] of [["mode", "cors"], ["credentials", "same-origin"], ["cache", "default"], ["redirect", "follow"],
                             ["referrer", "about:client"], ["referrerPolicy", ""], ["integrity", ""], ["keepalive", false],
                             ["priority", "auto"], ["duplex", "half"]])
-        this[k] = init[k] !== undefined ? init[k] : from ? from[k] : d;
+        this[k] = init[k] !== undefined ? init[k] : from ? fs[k] : d;
       if (this.mode === "navigate") throw new TypeError("Request: the mode navigate");
-      this.__headers = guarded(init.headers !== undefined ? init.headers : from ? from.headers : undefined,
+      this.__headers = guarded(init.headers !== undefined ? init.headers : from ? from.__headers : undefined,
                                this.mode === "no-cors" ? "request-no-cors" : "request");
       this.__bytes = null; this.__used = false;
       const body = init.body !== undefined ? init.body : null;
@@ -3823,14 +3940,16 @@ let source = {js|
         if (from.__used) throw new TypeError("Request: its body is read already");
         this.__bytes = from.__bytes;
       }
-      this.__signal = init.signal || (from ? from.signal : new AbortController().signal);
+      this.__signal = init.signal || (from && from.__signal) || new AbortController().signal;
     }
     get headers() { return this.__headers; }
     clone() {
       if (this.__used) throw new TypeError("Request.clone: its body is read already");
+      // (its request copied: its slots, not its own properties)
       const r = Object.create(Request.prototype);
-      Object.defineProperty(r, "__s", { value: Object.assign({}, this.__s) });
-      return Object.assign(r, this, { __headers: guarded(this.__headers, this.__headers.__guard), __used: false });
+      Object.defineProperty(r, "__s", { value: Object.assign({}, this.__s), configurable: true });
+      return Object.assign(r, { __headers: guarded(this.__headers, this.__headers.__guard), __bytes: this.__bytes,
+                                __used: false, __signal: this.__signal });
     }
     // (the Fetch Standard's: a script's request has no destination; not a
     // history or reload navigation)
@@ -4365,6 +4484,9 @@ let source = {js|
       return q.promise;
     }
   }
+  // (the default reader's read, as it is before WebIDL's brand checks
+  // wrap it: a BYOB reader reads through it, its this not a default reader)
+  const defaultReaderRead = ReadableStreamDefaultReader.prototype.read;
   class ReadableStreamBYOBReader extends ReadableStreamGenericReader {
     constructor(s) {
       super();
@@ -4384,7 +4506,7 @@ let source = {js|
         if (n < src.length) s.__controller.__queue.unshift({ chunk: src.subarray(n), size: src.length - n });
         return { value: new view.constructor(view.buffer, view.byteOffset, n / (view.BYTES_PER_ELEMENT || 1)), done: false };
       };
-      return ReadableStreamDefaultReader.prototype.read.call(this).then(r => r.done ? { value: new view.constructor(view.buffer, view.byteOffset, 0), done: true } : take(r.value));
+      return defaultReaderRead.call(this).then(r => r.done ? { value: new view.constructor(view.buffer, view.byteOffset, 0), done: true } : take(r.value));
     }
   }
 
@@ -4797,6 +4919,7 @@ let source = {js|
   // the page laid out anew (Ariadne calls it): the observers look again,
   // as at each of the Standard's rendering updates
   g.__relaid = function () {
+    if (g.__flushAutofocus) g.__flushAutofocus();
     if (!observers.size) return;
     for (const o of [...observers]) o.__check();
   };
@@ -4932,7 +5055,7 @@ let source = {js|
       set(v) { this.__async = !!v; this.toggleAttribute("async", !!v); } } });
   ifaces.HTMLScriptElement.supports = t => t === "classic";
   const imgSize = (img, v) => {
-    const b = boxOf(img);
+    const b = laidBoxOf(img);
     if (b) {
       const cs = typeof g.getComputedStyle === "function" ? g.getComputedStyle(img) : null;
       const pad = k => cs ? parseFloat(cs[k]) || 0 : 0;
@@ -4973,6 +5096,15 @@ let source = {js|
     } } });
   iface("HTMLIFrameElement", ["IFRAME"], [["src", "u"], ["srcdoc", "s"], ["name", "s"], ["allow", "s"],
     ["allowFullscreen", "b", "allowfullscreen"], ["width", "s"], ["height", "s"], ["loading", "s"], ref]);
+  // sandbox (the HTML Standard's: a DOMTokenList of the attribute, its
+  // supported tokens the allow-* keywords. Ariadne does not restrict a
+  // sandboxed frame yet (mynos-3a9g.78): each permission is as if given)
+  const sandboxTokens = ["allow-downloads", "allow-forms", "allow-modals", "allow-orientation-lock", "allow-pointer-lock",
+    "allow-popups", "allow-popups-to-escape-sandbox", "allow-presentation", "allow-same-origin", "allow-scripts",
+    "allow-top-navigation", "allow-top-navigation-by-user-activation", "allow-top-navigation-to-custom-protocols"];
+  Object.defineProperty(ifaces.HTMLIFrameElement.prototype, "sandbox", { configurable: true, enumerable: true,
+    get() { return tokenList(this, "sandbox", sandboxTokens); },
+    set(v) { this.sandbox.value = v; } });
   Object.defineProperties(ifaces.HTMLIFrameElement.prototype, {
     // a same-origin frame with no document asked for: its initial
     // about:blank document's realm, made now in this runtime (its real
@@ -5000,7 +5132,7 @@ let source = {js|
       if (b.length >= 4 && typeof g.__realm === "function") return made(b);
       return proxyFor("frame:" + this.__h);
     } },
-    contentDocument: { configurable: true, get() { const w = this.contentWindow; return w && w.__ctxId !== undefined && w.document ? w.document : null; } } });
+    contentDocument: { configurable: true, get() { const w = this.contentWindow; return w && !crossOriginWindows.has(w) && w.__ctxId !== undefined && w.document ? w.document : null; } } });
   const field = [["name", "s"], ["disabled", "b"], ["autocomplete", "s"], ["required", "b"], ["readOnly", "b", "readonly"],
     ["placeholder", "s"]];
   const input = iface("HTMLInputElement", ["INPUT"], field.concat([["accept", "s"], ["alt", "s"], ["src", "u"],
@@ -5125,9 +5257,75 @@ let source = {js|
   iface("HTMLTitleElement", ["TITLE"]);
   Object.defineProperty(ifaces.HTMLTitleElement.prototype, "text", { configurable: true,
     get() { return this.textContent; }, set(v) { this.textContent = v; } });
-  const makeTextTrackList = listInterface("TextTrackList", { getTrackById() { return null; } });
-  const makeAudioTrackList = listInterface("AudioTrackList", { getTrackById() { return null; } });
-  const makeVideoTrackList = listInterface("VideoTrackList", { getTrackById() { return null; } });
+  // AudioTrackList and VideoTrackList: event targets (addtrack,
+  // removetrack, change), indexed, made here
+  const trackListKey = {};
+  const trackListClass = name => {
+    const C = ({ [name]: class extends EventTarget {
+      constructor(key) { if (key !== trackListKey) throw new TypeError("Illegal constructor"); super(); Object.defineProperty(this, "__items", { value: [] }); }
+      get length() { return this.__items.length; }
+      getTrackById(id) { id = String(id); return this.__items.find(t => t.id === id) || null; }
+      [Symbol.iterator]() { return this.__items[Symbol.iterator](); }
+    } })[name];
+    Object.defineProperty(C.prototype, Symbol.toStringTag, { configurable: true, value: name });
+    for (const h of ["change", "addtrack", "removetrack"])
+      Object.defineProperty(C.prototype, "on" + h, { configurable: true, enumerable: true,
+        get() { return (this.__on && this.__on[h]) || null; },
+        set(v) { (this.__on || (this.__on = {}))[h] = typeof v === "function" ? v : null; } });
+    g[name] = C;
+    return items => {
+      const l = new C(trackListKey);
+      for (const t of items) { l.__items.push(t); Object.defineProperty(l, l.__items.length - 1, { value: t, enumerable: true, configurable: true }); }
+      return l;
+    };
+  };
+  const makeAudioTrackList = trackListClass("AudioTrackList");
+  const makeVideoTrackList = trackListClass("VideoTrackList");
+  Object.defineProperty(g.VideoTrackList.prototype, "selectedIndex", { configurable: true, enumerable: true,
+    get() { return this.__items.findIndex(t => t.__on === true); } });
+  // a resource's audio and video tracks (4.8.11.10): mediad plays the
+  // first of each, so a list holds one or none; each element's lists are
+  // its own ([SameObject]), their track made again with each resource
+  const AudioTrack = opaqueInterface("AudioTrack"), VideoTrack = opaqueInterface("VideoTrack");
+  const VideoPlaybackQuality = opaqueInterface("VideoPlaybackQuality");
+  // (a track's own properties, __p: a MediaSource's tracks', its
+  // initialization segment's; its SourceBuffer, __sb)
+  for (const [C, flag] of [[AudioTrack, "enabled"], [VideoTrack, "selected"]]) {
+    const ro = (k, v) => ({ configurable: true, enumerable: true, get() { return this.__p && this.__p[k] !== undefined ? this.__p[k] : v; } });
+    Object.defineProperties(C.prototype, { id: ro("id", ""), kind: ro("kind", "main"), label: ro("label", ""), language: ro("language", ""),
+      sourceBuffer: { configurable: true, enumerable: true, get() { return this.__sb || null; } },
+      [flag]: { configurable: true, enumerable: true, get() { return this.__on; },
+        set(v) {
+          v = !!v;
+          if (this.__on === v) return;
+          // (a video selected: the others of its list not; a change at the
+          // lists it is in)
+          if (flag === "selected" && v && this.__lists) for (const l of this.__lists) for (const t of l.__items) if (t !== this) t.__on = false;
+          this.__on = v;
+          if (this.__lists) for (const l of this.__lists) g.setTimeout(() => l.dispatchEvent(new Event("change")), 0);
+          // (a MediaSource's: its SourceBuffers' activity, MSE's "changes
+          // to selected/enabled track state")
+          if (this.__lists) {
+            const sbs = new Set();
+            for (const l of this.__lists) for (const t of l.__items) if (t.__sb) sbs.add(t.__sb);
+            for (const sb of sbs) mseActiveUpdate(sb);
+          }
+        } } });
+  }
+  const mediaTrackList = (s, key, make, C, has) => {
+    const list = s[key] || (s[key] = make([]));
+    const items = list.__items;
+    if (has !== (items.length === 1)) {
+      if (items.length) { delete list[0]; items.length = 0; }
+      if (has) {
+        const t = Object.create(C.prototype);
+        Object.defineProperty(t, "__on", { value: true, writable: true });
+        items.push(t);
+        Object.defineProperty(list, 0, { value: t, enumerable: true, configurable: true });
+      }
+    }
+    return list;
+  };
   const media = iface("HTMLMediaElement", [], [["src", "u"], ["autoplay", "b"], ["loop", "b"], ["controls", "b"],
     ["defaultMuted", "b", "muted"], ["preload", "s"], co]);
   // ---- media elements: the HTML Standard's (4.8.11). The resource is
@@ -5172,7 +5370,8 @@ let source = {js|
     autoplayOk: true, promises: [], tasks: new Set(), gen: 0, res: null, timer: 0, ended: false,
     played: [], playFrom: null, total: -1, fed: 0, fedFrom: 0, fromTime: 0, loaded: false, lastProgress: 0,
     lastBytes: 0, lastProgressBytes: 0, stalled: false, lastUpdate: 0, seekGen: 0, waitNone: null, srcSeen: false,
-    pointer: null, waitSource: null, mode: null, connected: false, everPlayed: false, held: false }, configurable: true }), el.__media);
+    pointer: null, waitSource: null, mode: null, connected: false, everPlayed: false, held: false,
+    vw: 0, vh: 0, showPoster: true }, configurable: true }), el.__media);
   const mfire = (el, type) => { el.dispatchEvent(new Event(type)); mediaShow(el); };
   // its state, for its native controls (the window draws them)
   const mediaShow = (el) => {
@@ -5188,6 +5387,7 @@ let source = {js|
     if (action === "toggle") { if (el.paused) el.play().catch(() => {}); else el.pause(); }
     else if (action === "mute") el.muted = !el.muted;
     else if (action === "seek" && isFinite(el.duration)) el.currentTime = frac * el.duration;
+    else if (action === "fullscreen" && el.localName === "video") g.__fsToggle(el);
     mediaShow(el);
   };
   // a media element task (its own task source: load() drops those queued)
@@ -5262,8 +5462,14 @@ let source = {js|
     return 0;
   };
   const mediaDropRes = (s) => {
+    // (its video's size forgotten: the default object size again)
+    const el = mediaWithRes.get(s);
+    if (el && (s.vw || s.vh)) { s.vw = s.vh = 0; try { D("mediaVideo", el.__h, "0", "0"); } catch (e) {} }
+    s.hasAudio = false;
     if (s.res !== null) { try { MR("mediaDrop", s.res); } catch (e) {} s.res = null; mediaWithRes.delete(s); }
     if (s.timer) { g.clearTimeout(s.timer); s.timer = 0; }
+    // (a MediaSource attached: detached)
+    if (s.msrc) mseDetach(s);
   };
   const mediaMarches = (el, s) => {
     // (the played ranges: from where it started playing to now)
@@ -5273,6 +5479,9 @@ let source = {js|
   const mediaLoad = (el) => {
     const s = mediaOf(el);
     s.gen++; s.waitNone = null; s.waitSource = null;
+    s.showPoster = true; s.ttLast = undefined;
+    // (its cues active no more: nothing shown while it loads)
+    if (s.ttList && s.ttList.__items.length) ttMarch(el, false, true);
     // the queued tasks: their play promises settled now, the rest dropped
     for (const t of s.tasks) { t.done = true; if (t.promises && t.promises.length) t.settle(); }
     s.tasks.clear();
@@ -5415,8 +5624,13 @@ let source = {js|
   };
   const mediaFetch = (el, url, hint, fail) => {
     const s = mediaOf(el), gen = s.gen;
-    // preload=none: suspended until it is played or seeks
-    if (mediaPreload(el) === "none" && !el.hasAttribute("autoplay") && s.paused && s.waitNone === null) {
+    // (a MediaSource's object URL: attached, nothing fetched)
+    const ms = mseUrls.get(String(url)) || (s.mseCapture && s.mseCapture[0] === String(url) ? s.mseCapture[1] : undefined);
+    if (ms) { mseAttach(el, ms, fail); return; }
+    // preload=none: suspended until it is played or seeks (a blob: URL,
+    // nothing to fetch from the network, not: as browsers, its error now)
+    if (mediaPreload(el) === "none" && !el.hasAttribute("autoplay") && s.paused && s.waitNone === null
+        && !/^blob:/i.test(String(url))) {
       s.network = 1;
       mediaTask(el, () => mfire(el, "suspend"));
       mediaDelay(el, false);
@@ -5427,12 +5641,14 @@ let source = {js|
     let cred = "1";
     const co = el.getAttribute("crossorigin");
     try { if (co !== null && co.toLowerCase() !== "use-credentials" && new URL(url).origin !== g.location.origin) cred = "0"; } catch (e) {}
-    const r = MR("mediaOpen", url, hint, cred, el.localName === "video" ? "1" : "0");
+    // (a video's node: the window draws its pictures in its box)
+    const r = el.localName === "video" ? MR("mediaOpen", url, hint, cred, "1", el.__h) : MR("mediaOpen", url, hint, cred, "0");
     if (r[0] === "") { fail(r[1]); return; }
     s.res = r[0]; s.fail = fail;
     mediaWithRes.set(s, el); s.connected = el.isConnected;
     s.lastBytes = Date.now(); s.stalled = false;
     mediaApplyVolume(el);
+    if (s.route) MR("mediaRoute", s.res, String(s.route));
     if (!s.paused) MR("mediaPlay", s.res);
     mediaPolling(el);
   };
@@ -5492,9 +5708,21 @@ let source = {js|
         s.fromTime = s.total > 0 && isFinite(s.duration) ? s.duration * s.fedFrom / s.total : 0;
       }
       else if (k === "bytes") { s.fed = +r[i + 1]; s.lastBytes = now; s.stalled = false; i += 2; }
+      else if (k === "video") {
+        // a video's own size (before its metadata's events: videoWidth
+        // known at loadedmetadata); a change later fires resize
+        const w = +r[i + 1], h = +r[i + 2]; i += 3;
+        if (w !== s.vw || h !== s.vh) {
+          const later = s.ready > 0;
+          s.vw = w; s.vh = h;
+          try { D("mediaVideo", el.__h, String(w), String(h)); } catch (e) {}
+          if (later) mediaTask(el, () => mfire(el, "resize"));
+        }
+      }
       else if (k === "meta") {
-        const ms = +r[i + 1]; i += 6;
-        if (s.ready === 0) {
+        const ms = +r[i + 1]; s.hasAudio = r[i + 3] !== ""; i += 6;
+        // (a MediaSource's readiness its SourceBuffers')
+        if (s.ready === 0 && !s.msrc) {
           s.duration = ms < 0 ? Infinity : ms / 1000;
           mediaReady(el, s, 1);
           if (s.defaultStart > 0) { const t = s.defaultStart; s.defaultStart = 0; mediaSeekTo(el, t); }
@@ -5510,7 +5738,7 @@ let source = {js|
       } else if (k === "duration") {
         // (learned later: an Ogg's, from its last page)
         const d = +r[i + 1] / 1000; i += 2;
-        if (s.ready > 0 && d !== s.duration) { s.duration = d; mediaTask(el, () => mfire(el, "durationchange")); }
+        if (s.ready > 0 && d !== s.duration && !s.msrc) { s.duration = d; mediaTask(el, () => mfire(el, "durationchange")); }
       } else if (k === "loaded") {
         i += 1; s.loaded = true;
         // (progress while it loads; then idle, and suspend)
@@ -5540,14 +5768,18 @@ let source = {js|
         if (st === 3 && !s.seeking && !s.ended && s.ready > 0) mediaEnded(el, s);
       } else i++;
     }
+    // (a MediaSource's: its readiness as its position moves)
+    if (s.msrc) mseUpdateReady(el);
     // progress (every 350 ms or so while bytes come), stalled (none for 3 s)
-    if (s.network === 2 && s.fed !== s.lastProgressBytes && now - s.lastProgress >= 350) {
+    if (s.network === 2 && !s.msrc && s.fed !== s.lastProgressBytes && now - s.lastProgress >= 350) {
       s.lastProgress = now; s.lastProgressBytes = s.fed;
       mediaTask(el, () => mfire(el, "progress"));
     }
-    if (s.network === 2 && !s.held && !s.stalled && now - s.lastBytes > 3000) { s.stalled = true; mediaTask(el, () => mfire(el, "stalled")); }
+    if (s.network === 2 && !s.msrc && !s.held && !s.stalled && now - s.lastBytes > 3000) { s.stalled = true; mediaTask(el, () => mfire(el, "stalled")); }
+    // (the current position moved: time marches on, normal playback)
+    if (!s.showPoster && !s.seeking && s.ttList && s.ttList.__items.length) ttMarch(el, !s.paused);
     // timeupdate while it plays (every 250 ms)
-    if (!s.paused && !s.seeking && now - s.lastUpdate >= 250) { s.lastUpdate = now; mediaTask(el, () => mfire(el, "timeupdate")); }
+    if (!s.paused && !s.seeking && s.ready >= 3 && now - s.lastUpdate >= 250) { s.lastUpdate = now; mediaTask(el, () => mfire(el, "timeupdate")); }
     // taken out of the document: paused
     if (s.connected && !el.isConnected) {
       s.connected = false;
@@ -5566,6 +5798,7 @@ let source = {js|
   const mediaEnded = (el, s) => {
     if (el.hasAttribute("loop")) { mediaSeekTo(el, 0); if (!s.paused && s.res !== null) MR("mediaPlay", s.res); return; }
     s.ended = true;
+    if (isFinite(s.duration) && s.duration > 0) s.time = s.official = s.duration;
     mediaMarches(el, s);
     mediaTask(el, () => {
       mfire(el, "timeupdate");
@@ -5583,6 +5816,7 @@ let source = {js|
     if (s.ready === 0) return;
     s.seekGen++;
     s.seeking = true;
+    s.showPoster = false;
     if (isFinite(s.duration) && t > s.duration) t = s.duration;
     if (t < 0) t = 0;
     // (no seekable range: a stream of unknown length)
@@ -5598,10 +5832,13 @@ let source = {js|
     mediaPolling(el);
   };
   const mediaSeekDone = (el, s) => {
+    // (a MediaSource's: once its media at the new place is buffered)
+    if (s.msrc && !mseHas(el, s.official)) return;
     const gen = s.seekGen;
     Promise.resolve().then(() => {
       if (s.seekGen !== gen || !s.seeking) return;
       s.seeking = false;
+      if (s.ttList && s.ttList.__items.length) ttMarch(el, false);
       mediaTask(el, () => { mfire(el, "timeupdate"); mfire(el, "seeked"); });
     });
   };
@@ -5612,6 +5849,8 @@ let source = {js|
     if (s.ended || (isFinite(s.duration) && s.official >= s.duration && s.ready > 0)) { s.ended = false; mediaSeekTo(el, 0); }
     if (s.paused) {
       s.paused = false; s.everPlayed = true;
+      // (the show poster flag: off, time marches on)
+      if (s.showPoster) { s.showPoster = false; if (s.ttList && s.ttList.__items.length) ttMarch(el, false); }
       s.playFrom = s.time;
       mediaTask(el, () => mfire(el, "play"));
       if (s.ready <= 2) mediaTask(el, () => mfire(el, "waiting"));
@@ -5652,8 +5891,7 @@ let source = {js|
       mediaInternalPause(this);
     },
     fastSeek(t) { mediaSeekTo(this, Number(t), true); },
-    getStartDate() { return new Date(NaN); },
-    addTextTrack() { throw new g.DOMException("addTextTrack: no text tracks here", "NotSupportedError"); } });
+    getStartDate() { return new Date(NaN); } });
   Object.defineProperties(media.prototype, {
     paused: { configurable: true, enumerable: true, get() { return mediaOf(this).paused; } },
     // (ended playback: at its end, forwards, not looping)
@@ -5667,6 +5905,11 @@ let source = {js|
     readyState: { configurable: true, enumerable: true, get() { return mediaOf(this).ready; } },
     buffered: { configurable: true, enumerable: true, get() {
       const s = mediaOf(this);
+      if (s.msrc) {
+        const r = mseBuffered(this), key = JSON.stringify(r);
+        if (s.bufKey !== key) { s.bufKey = key; s.bufObj = timeRanges(r); }
+        return s.bufObj;
+      }
       if (s.ready === 0) return timeRanges([]);
       if (s.loaded && s.fedFrom === 0) return timeRanges([[0, s.duration]]);
       if (!(s.total > 0 && isFinite(s.duration))) return timeRanges([]);
@@ -5677,6 +5920,18 @@ let source = {js|
       return timeRanges(l); } },
     seekable: { configurable: true, enumerable: true, get() {
       const s = mediaOf(this);
+      // (a MediaSource's: to its duration; infinite: its live range, or
+      // what is buffered)
+      if (s.msrc) {
+        const M = s.msrc.__m, d = M.duration;
+        if (isNaN(d)) return timeRanges([]);
+        if (d === Infinity) {
+          const b = mseBuffered(this);
+          if (M.live) return timeRanges([[Math.min(M.live[0], b.length ? b[0][0] : M.live[0]), Math.max(M.live[1], b.length ? b[b.length - 1][1] : M.live[1])]]);
+          return timeRanges(b.length ? [[0, b[b.length - 1][1]]] : []);
+        }
+        return timeRanges([[0, d]]);
+      }
       return timeRanges(s.ready > 0 && isFinite(s.duration) ? [[0, s.duration]] : []); } },
     duration: { configurable: true, enumerable: true, get() { return mediaOf(this).duration; } },
     currentTime: { configurable: true, enumerable: true, get() {
@@ -5716,17 +5971,1128 @@ let source = {js|
     crossOrigin: { configurable: true, enumerable: true, get() {
       const v = this.getAttribute("crossorigin"); return v === null ? null : v.toLowerCase() === "use-credentials" ? "use-credentials" : "anonymous"; },
       set(v) { if (v === null) this.removeAttribute("crossorigin"); else this.setAttribute("crossorigin", v); } },
-    textTracks: { configurable: true, enumerable: true, get() { return makeTextTrackList([]); } },
-    audioTracks: { configurable: true, enumerable: true, get() { return makeAudioTrackList([]); } },
-    videoTracks: { configurable: true, enumerable: true, get() { return makeVideoTrackList([]); } } });
+    audioTracks: { configurable: true, enumerable: true, get() {
+      const s = mediaOf(this);
+      if (s.msrc) return s.msAlist;
+      return mediaTrackList(s, "alist", makeAudioTrackList, AudioTrack, s.ready > 0 && s.hasAudio); } },
+    videoTracks: { configurable: true, enumerable: true, get() {
+      const s = mediaOf(this);
+      if (s.msrc) return s.msVlist;
+      return mediaTrackList(s, "vlist", makeVideoTrackList, VideoTrack, this.localName === "video" && s.ready > 0 && s.vw > 0); } } });
+  // ---- text tracks (the HTML Standard's 4.8.11.11, WebVTT's API): a
+  // media element's list of text tracks (its track elements', in tree
+  // order, then addTextTrack's), TextTrack, its cues (TextTrackCueList,
+  // in text track cue order), VTTCue, VTTRegion, TrackEvent; a track
+  // element's resource fetched and parsed (Ariadne's Webvtt: vttParse),
+  // the automatic track selection, "time marches on" (enter, exit,
+  // cuechange; activeCues), a cue's text as HTML (vttCueText). A video's
+  // showing captions and subtitles: their active cues told to the window
+  // (videoCues), which draws them over its picture ----
+  const ttKinds = ["subtitles", "captions", "descriptions", "chapters", "metadata"];
+  // (an EventTarget's on<event> property)
+  const onProp = (C, h) => Object.defineProperty(C.prototype, "on" + h, { configurable: true, enumerable: true,
+    get() { return (this.__on && this.__on[h]) || null; },
+    set(v) { (this.__on || (this.__on = {}))[h] = typeof v === "function" ? v : null; } });
+  // a live indexed list: its items as own properties again
+  const syncIndexed = (o, items) => {
+    const old = o.__n || 0;
+    for (let i = items.length; i < old; i++) delete o[i];
+    items.forEach((v, i) => Object.defineProperty(o, i, { value: v, enumerable: true, configurable: true }));
+    Object.defineProperty(o, "__n", { value: items.length, configurable: true, writable: true });
+  };
+  class TrackEvent extends Event {
+    constructor(type, init) {
+      super(type, init);
+      const t = init && init.track !== undefined ? init.track : null;
+      if (t !== null && !(t instanceof TextTrack) && !(t instanceof AudioTrack) && !(t instanceof VideoTrack))
+        throw new TypeError("TrackEvent: track is not a track");
+      Object.defineProperty(this, "__track", { value: t });
+    }
+    get track() { return this.__track; }
+  }
+  g.TrackEvent = TrackEvent;
+  const TextTrackCueList = ({ TextTrackCueList: function () { throw new TypeError("Illegal constructor"); } }).TextTrackCueList;
+  Object.defineProperties(TextTrackCueList.prototype, {
+    length: { configurable: true, enumerable: true, get() { return this.__items.length; } },
+    getCueById: { configurable: true, enumerable: true, writable: true, value(id) {
+      id = String(id);
+      return id === "" ? null : this.__items.find(c => c.__c.id === id) || null; } },
+    [Symbol.iterator]: { configurable: true, writable: true, value() { return this.__items[Symbol.iterator](); } },
+    [Symbol.toStringTag]: { configurable: true, value: "TextTrackCueList" } });
+  g.TextTrackCueList = TextTrackCueList;
+  // (its indices the cues', not to be set: a legacy platform object's)
+  const cueIndex = k => typeof k === "string" && /^(0|[1-9][0-9]*)$/.test(k) && +k < 4294967295;
+  const cueListTraps = {
+    get(t, k, r) { return cueIndex(k) ? t.__items[+k] : Reflect.get(t, k, r); },
+    set(t, k, v, r) { return cueIndex(k) ? false : Reflect.set(t, k, v, r); },
+    has(t, k) { return cueIndex(k) ? +k < t.__items.length : Reflect.has(t, k); },
+    defineProperty(t, k, d) { return cueIndex(k) ? false : Reflect.defineProperty(t, k, d); },
+    deleteProperty(t, k) { return cueIndex(k) ? !(+k < t.__items.length) : Reflect.deleteProperty(t, k); },
+    getOwnPropertyDescriptor(t, k) {
+      if (!cueIndex(k)) return Reflect.getOwnPropertyDescriptor(t, k);
+      return +k < t.__items.length ? { value: t.__items[+k], writable: false, enumerable: true, configurable: true } : undefined;
+    },
+    ownKeys(t) { return [...t.__items.keys()].map(String).concat(Reflect.ownKeys(t)); } };
+  const newCueList = () => {
+    const o = Object.create(TextTrackCueList.prototype);
+    Object.defineProperty(o, "__items", { value: [], configurable: true, writable: true });
+    return new Proxy(o, cueListTraps);
+  };
+  const setCueList = (o, items) => { o.__items = items; };
+  class TextTrackList extends EventTarget {
+    constructor(key) { if (key !== ttKey) throw new TypeError("Illegal constructor"); super(); Object.defineProperty(this, "__items", { value: [] }); }
+    get length() { return this.__items.length; }
+    getTrackById(id) { id = String(id); return this.__items.find(t => t.id === id) || null; }
+    [Symbol.iterator]() { return this.__items[Symbol.iterator](); }
+  }
+  Object.defineProperty(TextTrackList.prototype, Symbol.toStringTag, { configurable: true, value: "TextTrackList" });
+  for (const h of ["change", "addtrack", "removetrack"]) onProp(TextTrackList, h);
+  g.TextTrackList = TextTrackList;
+  const ttKey = {};
+  // a text track's state (the Standard's): kind, label, language, mode,
+  // readiness (0 not loaded, 1 loading, 2 loaded, 3 failed), its cues
+  class TextTrack extends EventTarget {
+    constructor(key, init) {
+      if (key !== ttKey) throw new TypeError("Illegal constructor");
+      super();
+      Object.defineProperty(this, "__t", { value: Object.assign({ kind: "subtitles", label: "", language: "", mode: "disabled",
+        readiness: 0, cues: [], cueList: newCueList(), activeList: newCueList(), el: null, media: null, gen: 0,
+        running: false, region: [] }, init) });
+    }
+    get kind() { const T = this.__t; if (T.el) return trackKind(T.el); return T.kind; }
+    get label() { const T = this.__t; return T.el ? T.el.getAttribute("label") || "" : T.label; }
+    get language() { const T = this.__t; return T.el ? T.el.getAttribute("srclang") || "" : T.language; }
+    get id() { const T = this.__t; return T.el ? T.el.getAttribute("id") || "" : ""; }
+    get inBandMetadataTrackDispatchType() { return ""; }
+    get mode() { return this.__t.mode; }
+    set mode(v) {
+      v = String(v);
+      if (!["disabled", "hidden", "showing"].includes(v)) return;
+      ttSetMode(this, v);
+    }
+    get cues() { const T = this.__t; return T.mode === "disabled" ? null : T.cueList; }
+    get activeCues() { const T = this.__t; return T.mode === "disabled" ? null : T.activeList; }
+    addCue(cue) {
+      if (!(cue instanceof TextTrackCue)) throw new TypeError("addCue: not a TextTrackCue");
+      const c = cue.__c;
+      if (c.track) ttRemove(c.track, cue);
+      c.track = this;
+      c.order = ++ttCueSeq;
+      this.__t.cues.push(cue);
+      ttSort(this);
+      ttCuesChanged(this);
+    }
+    removeCue(cue) {
+      if (!(cue instanceof TextTrackCue)) throw new TypeError("removeCue: not a TextTrackCue");
+      if (!this.__t.cues.includes(cue)) throw new g.DOMException("removeCue: the cue is not this track's", "NotFoundError");
+      ttRemove(this, cue);
+      ttCuesChanged(this);
+    }
+  }
+  onProp(TextTrack, "cuechange");
+  g.TextTrack = TextTrack;
+  let ttCueSeq = 0;
+  // text track cue order: start time, then end time (later first), then
+  // the order they were added in
+  const ttSort = t => {
+    t.__t.cues.sort((a, b) => a.__c.start - b.__c.start || b.__c.end - a.__c.end || a.__c.order - b.__c.order);
+    setCueList(t.__t.cueList, t.__t.cues.slice());
+  };
+  const ttRemove = (t, cue) => {
+    const T = t.__t, i = T.cues.indexOf(cue);
+    if (i >= 0) T.cues.splice(i, 1);
+    cue.__c.track = null; cue.__c.active = false;
+    setCueList(T.cueList, T.cues.slice());
+  };
+  // (its cues changed: time marches on, as a task, if its element shows
+  // what it plays, not its poster)
+  const ttCuesChanged = t => {
+    const m = t.__t.media;
+    if (!m) return;
+    // (playing or seeked: the active cues at once, their events queued)
+    if (!mediaOf(m).showPoster) ttMarch(m, false); else ttSoon(m);
+  };
+  const ttSoon = m => {
+    const s = mediaOf(m);
+    if (s.ttSoon) return;
+    s.ttSoon = true;
+    g.setTimeout(() => { s.ttSoon = false; if (!s.showPoster) ttMarch(m, false); else ttDisplay(m); }, 0);
+  };
+  const ttSetMode = (t, v) => {
+    const T = t.__t;
+    if (T.mode === v) return;
+    T.mode = v;
+    if (v === "disabled") for (const c of T.cues) c.__c.active = false;
+    if (T.mode === "disabled") setCueList(T.activeList, []);
+    const m = T.media;
+    if (m) {
+      const s = mediaOf(m);
+      if (!s.ttChange) {
+        s.ttChange = true;
+        g.setTimeout(() => { s.ttChange = false; ttListOf(m).dispatchEvent(uaEvent(new Event("change"))); }, 0);
+      }
+      ttSoon(m);
+    }
+    // (a track element's, not loaded: its resource now)
+    if (T.el && v !== "disabled" && T.readiness === 0) trackStart(T.el);
+  };
+  // a media element's list (its TextTrackList: the same object always)
+  const ttListOf = m => { const s = mediaOf(m); return s.ttList || (s.ttList = new TextTrackList(ttKey)); };
+  const ttTracks = m => ttListOf(m).__items;
+  const ttListSync = m => syncIndexed(ttListOf(m), ttTracks(m));
+  const ttAdd = (m, t) => {
+    const items = ttTracks(m);
+    if (items.includes(t)) return;
+    t.__t.media = m;
+    if (t.__t.el) {
+      // (track elements' first, in tree order)
+      let i = 0;
+      while (i < items.length && items[i].__t.el
+             && (items[i].__t.el.compareDocumentPosition(t.__t.el) & 4)) i++;
+      items.splice(i, 0, t);
+    } else items.push(t);
+    ttListSync(m);
+    // (in tasks of their own: a load of the element does not drop them)
+    g.setTimeout(() => ttListOf(m).dispatchEvent(uaEvent(new TrackEvent("addtrack", { track: t }))), 0);
+  };
+  const ttDrop = (m, t) => {
+    const items = ttTracks(m), i = items.indexOf(t);
+    if (i < 0) return;
+    items.splice(i, 1);
+    t.__t.media = null;
+    for (const c of t.__t.cues) c.__c.active = false;
+    ttListSync(m);
+    g.setTimeout(() => ttListOf(m).dispatchEvent(uaEvent(new TrackEvent("removetrack", { track: t }))), 0);
+    ttSoon(m);
+  };
+  // honor user preferences for automatic text track selection: the
+  // first default subtitles or captions track shown (no preferences
+  // here); default chapters and metadata tracks hidden
+  const ttAutoSelect = m => {
+    const s = mediaOf(m);
+    if (s.ttSelected) return;
+    const tracks = ttTracks(m);
+    const cands = tracks.filter(t => t.kind === "subtitles" || t.kind === "captions");
+    if (cands.length && !cands.some(t => t.__t.mode === "showing")) {
+      const d = cands.find(t => t.__t.el && t.__t.el.hasAttribute("default") && t.__t.mode === "disabled");
+      if (d) ttSetMode(d, "showing");
+    }
+    for (const t of tracks)
+      if ((t.kind === "chapters" || t.kind === "metadata") && t.__t.el && t.__t.el.hasAttribute("default") && t.__t.mode === "disabled")
+        ttSetMode(t, "hidden");
+    s.ttSelected = true;
+  };
+  // ---- the track element
+  const trackKind = el => {
+    const v = el.getAttribute("kind");
+    if (v === null) return "subtitles";
+    const l = v.toLowerCase();
+    return ttKinds.includes(l) ? l : "metadata";
+  };
+  const trackEls = new Set();
+  const trackOf = el => el.__track || (Object.defineProperty(el, "__track", { value: new TextTrack(ttKey, { el }) }), el.__track);
+  // its parent a media element (or no more): its track in that list
+  const trackSync = el => {
+    const t = trackOf(el), T = t.__t, p = el.parentNode;
+    const m = isMediaElement(p) ? p : null;
+    if (m === T.media) return;
+    if (T.media) ttDrop(T.media, t);
+    if (m) {
+      ttAdd(m, t);
+      g.setTimeout(() => ttAutoSelect(m), 0);
+      if (T.mode !== "disabled" && T.readiness === 0) trackStart(el);
+    }
+  };
+  // the track processing model: its resource fetched (CORS as its media
+  // element says), parsed, its cues added; load or error at the element
+  const trackStart = el => {
+    const t = trackOf(el), T = t.__t;
+    if (T.running) return;
+    if (!isMediaElement(el.parentNode)) return;
+    T.running = true;
+    const gen = ++T.gen;
+    Promise.resolve().then(() => {
+      if (gen !== T.gen) return;
+      T.readiness = 1;
+      const m = el.parentNode;
+      const cors = isMediaElement(m) ? m.getAttribute("crossorigin") : null;
+      const src = el.getAttribute("src");
+      let url = null;
+      if (src !== null && src !== "") { try { url = new URL(src, baseUrl()).href; } catch (e) {} }
+      T.url = url;
+      const done = (ok, parsed) => {
+        const fin = () => {
+          if (gen !== T.gen) return;
+          if (ok) { ttLoaded(t, parsed); T.readiness = 2; }
+          else T.readiness = 3;
+          T.running = false;
+          el.dispatchEvent(new Event(ok ? "load" : "error"));
+        };
+        g.setTimeout(fin, 0);
+      };
+      if (url === null) { done(false); return; }
+      const mode = cors === null ? "same-origin|same-origin"
+        : cors.toLowerCase() === "use-credentials" ? "cors|include" : "cors|same-origin";
+      T.cancel = requestAsync("GET", url, null, null, mode, (err, r) => {
+        if (gen !== T.gen) return;
+        if (err || !r || r.status < 200 || r.status > 299) { done(false); return; }
+        let parsed;
+        try {
+          // (UTF-8; a byte order mark kept: the parser takes one off)
+          const text = typeof r.body === "string" ? r.body : new TextDecoder("utf-8", { ignoreBOM: true }).decode(r.body);
+          parsed = D("vttParse", text);
+        } catch (e) { done(false); return; }
+        done(parsed[0] !== "X", parsed);
+      });
+    });
+  };
+  // a parsed file's regions and cues, into the track
+  const ttLoaded = (t, r) => {
+    const regions = [];
+    for (let i = 0; i < r.length;) {
+      if (r[i] === "R") {
+        const g2 = new VTTRegion();
+        const R = g2.__r;
+        Object.assign(R, { id: r[i + 2], width: +r[i + 3], lines: +r[i + 4], rax: +r[i + 5], ray: +r[i + 6],
+                           vax: +r[i + 7], vay: +r[i + 8], scroll: r[i + 9] });
+        regions.push(g2);
+        i += 10;
+      } else if (r[i] === "S") i += 2;
+      else if (r[i] === "C") {
+        const cue = new VTTCue(+r[i + 2], +r[i + 3], r[i + 4]);
+        const c = cue.__c;
+        c.id = r[i + 1];
+        const ri = +r[i + 5];
+        c.region = ri >= 0 ? regions[ri] || null : null;
+        c.vertical = r[i + 6]; c.snap = r[i + 7] === "1";
+        c.line = r[i + 8] === "auto" ? "auto" : +r[i + 8]; c.lineAlign = r[i + 9];
+        c.position = r[i + 10] === "auto" ? "auto" : +r[i + 10]; c.positionAlign = r[i + 11];
+        c.size = +r[i + 12]; c.align = r[i + 13];
+        c.track = t; c.order = ++ttCueSeq;
+        t.__t.cues.push(cue);
+        i += 14;
+      } else i++;
+    }
+    ttSort(t);
+    ttCuesChanged(t);
+  };
+  iface("HTMLTrackElement", ["TRACK"], [["src", "u"], ["srclang", "s"], ["label", "s"], ["default", "b"],
+    ["kind", "e", null, [ttKinds, "subtitles", "metadata"]]]);
+  Object.defineProperties(ifaces.HTMLTrackElement.prototype, {
+    readyState: { configurable: true, enumerable: true, get() { return trackOf(this).__t.readiness; } },
+    track: { configurable: true, enumerable: true, get() { trackEls.add(this); return trackOf(this); } } });
+  Object.entries({ NONE: 0, LOADING: 1, LOADED: 2, ERROR: 3 }).forEach(([k, v]) => {
+    Object.defineProperty(ifaces.HTMLTrackElement, k, { value: v, enumerable: true });
+    Object.defineProperty(ifaces.HTMLTrackElement.prototype, k, { value: v, enumerable: true }); });
+  // its attributes changed: src (its cues emptied, its resource again if
+  // shown or hidden)
+  const trackAttr = (el, name) => {
+    if (name !== "src") return;
+    const t = trackOf(el), T = t.__t;
+    // (the same URL again: nothing to do)
+    const v = el.getAttribute("src");
+    let url = null;
+    if (v !== null && v !== "") { try { url = new URL(v, baseUrl()).href; } catch (e) {} }
+    if (T.url !== undefined && url === T.url && url !== null) return;
+    T.gen++; T.running = false;
+    if (T.cancel) { try { T.cancel(); } catch (e) {} T.cancel = null; }
+    for (const c of T.cues) { c.__c.track = null; c.__c.active = false; }
+    T.cues = [];
+    setCueList(T.cueList, []);
+    if (T.media) ttSoon(T.media);
+    if (T.mode !== "disabled") trackStart(el);
+  };
+  // ---- cues
+  const TextTrackCue = ({ TextTrackCue: function () { throw new TypeError("Illegal constructor"); } }).TextTrackCue;
+  Object.setPrototypeOf(TextTrackCue.prototype, EventTarget.prototype);
+  Object.setPrototypeOf(TextTrackCue, EventTarget);
+  Object.defineProperty(TextTrackCue.prototype, Symbol.toStringTag, { configurable: true, value: "TextTrackCue" });
+  const finite = (v, what) => { v = Number(v); if (!isFinite(v)) throw new TypeError(what + ": not a finite number"); return v; };
+  // (an end time: +Infinity, a cue to the end; not NaN nor -Infinity)
+  const endT = (v, what) => { v = Number(v); if (isNaN(v) || v === -Infinity) throw new TypeError(what + ": not a time"); return v; };
+  // (a cue's time changed: its place in its track's order, time marches on)
+  const cueMoved = cue => { const t = cue.__c.track; if (t) { ttSort(t); ttCuesChanged(t); } };
+  Object.defineProperties(TextTrackCue.prototype, {
+    track: { configurable: true, enumerable: true, get() { return this.__c.track; } },
+    id: { configurable: true, enumerable: true, get() { return this.__c.id; }, set(v) { this.__c.id = String(v); } },
+    startTime: { configurable: true, enumerable: true, get() { return this.__c.start; },
+      set(v) { v = finite(v, "startTime"); if (v !== this.__c.start) { this.__c.start = v; cueMoved(this); } } },
+    // (unrestricted: Infinity, a cue to the end)
+    endTime: { configurable: true, enumerable: true, get() { return this.__c.end; },
+      set(v) { v = endT(v, "endTime"); if (v !== this.__c.end) { this.__c.end = v; cueMoved(this); } } },
+    pauseOnExit: { configurable: true, enumerable: true, get() { return this.__c.pause; }, set(v) { this.__c.pause = !!v; } } });
+  onProp(TextTrackCue, "enter"); onProp(TextTrackCue, "exit");
+  g.TextTrackCue = TextTrackCue;
+  class VTTCue extends TextTrackCue {
+    constructor(startTime, endTime, text) {
+      if (arguments.length < 3) throw new TypeError("VTTCue: 3 arguments needed");
+      const start = finite(startTime, "VTTCue"), end = endT(endTime, "VTTCue");
+      const self = Reflect.construct(EventTarget, [], new.target || VTTCue);
+      Object.defineProperty(self, "__c", { value: { track: null, id: "", start, end, pause: false, text: String(text),
+        region: null, vertical: "", snap: true, line: "auto", lineAlign: "start", position: "auto",
+        positionAlign: "auto", size: 100, align: "center", active: false, order: 0 } });
+      return self;
+    }
+    getCueAsHTML() {
+      const doc = g.document, frag = doc.createDocumentFragment();
+      const r = D("vttCueText", this.__c.text, "");
+      const stack = [frag];
+      for (let i = 0; i < r.length;) {
+        const top = stack[stack.length - 1];
+        if (r[i] === "T") { top.appendChild(doc.createTextNode(r[i + 1])); i += 2; }
+        else if (r[i] === "P") { top.appendChild(doc.createProcessingInstruction("timestamp", r[i + 1])); i += 2; }
+        else if (r[i] === "E") {
+          const tag = r[i + 1], classes = r[i + 2], ann = r[i + 3], lang = r[i + 4];
+          const name = { c: "span", v: "span", lang: "span" }[tag] || tag;
+          const e = doc.createElementNS(XHTML_NS, name);
+          if (classes) e.setAttribute("class", classes);
+          if (tag === "v") e.setAttribute("title", ann);
+          if (tag === "lang") e.setAttribute("lang", lang);
+          top.appendChild(e); stack.push(e);
+          i += 5;
+        } else { stack.pop(); i++; }
+      }
+      return frag;
+    }
+  }
+  const enumProp = (C, prop, key, values) => Object.defineProperty(C.prototype, prop, { configurable: true, enumerable: true,
+    get() { return this[key][prop]; },
+    set(v) { v = String(v); if (values.includes(v) && this[key][prop] !== v) { this[key][prop] = v; if (key === "__c") ttCuesChanged2(this); } } });
+  const ttCuesChanged2 = cue => { const t = cue.__c.track; if (t && t.__t.media) ttSoon(t.__t.media); };
+  const pct = (v, what) => {
+    v = finite(v, what);
+    if (v < 0 || v > 100) throw new g.DOMException(what + ": not between 0 and 100", "IndexSizeError");
+    return v;
+  };
+  Object.defineProperties(VTTCue.prototype, {
+    region: { configurable: true, enumerable: true, get() { return this.__c.region; },
+      set(v) { if (v !== null && !(v instanceof VTTRegion)) throw new TypeError("region: not a VTTRegion"); this.__c.region = v; } },
+    snapToLines: { configurable: true, enumerable: true, get() { return this.__c.snap; },
+      set(v) { this.__c.snap = !!v; ttCuesChanged2(this); } },
+    line: { configurable: true, enumerable: true, get() { return this.__c.line; },
+      set(v) { this.__c.line = v === "auto" ? "auto" : finite(v, "line"); ttCuesChanged2(this); } },
+    position: { configurable: true, enumerable: true, get() { return this.__c.position; },
+      set(v) { this.__c.position = v === "auto" ? "auto" : pct(v, "position"); ttCuesChanged2(this); } },
+    size: { configurable: true, enumerable: true, get() { return this.__c.size; },
+      set(v) { this.__c.size = pct(v, "size"); ttCuesChanged2(this); } },
+    text: { configurable: true, enumerable: true, get() { return this.__c.text; },
+      set(v) { this.__c.text = String(v); ttCuesChanged2(this); } } });
+  enumProp(VTTCue, "vertical", "__c", ["", "rl", "lr"]);
+  enumProp(VTTCue, "lineAlign", "__c", ["start", "center", "end"]);
+  enumProp(VTTCue, "positionAlign", "__c", ["line-left", "center", "line-right", "auto"]);
+  enumProp(VTTCue, "align", "__c", ["start", "center", "end", "left", "right"]);
+  g.VTTCue = VTTCue;
+  class VTTRegion {
+    constructor() {
+      Object.defineProperty(this, "__r", { value: { id: "", width: 100, lines: 3, rax: 0, ray: 100, vax: 0, vay: 100, scroll: "" } });
+    }
+    get id() { return this.__r.id; }
+    set id(v) { this.__r.id = String(v); }
+    get width() { return this.__r.width; }
+    set width(v) { this.__r.width = pct(v, "width"); }
+    get lines() { return this.__r.lines; }
+    set lines(v) { this.__r.lines = Number(v) >>> 0; }
+    get regionAnchorX() { return this.__r.rax; }
+    set regionAnchorX(v) { this.__r.rax = pct(v, "regionAnchorX"); }
+    get regionAnchorY() { return this.__r.ray; }
+    set regionAnchorY(v) { this.__r.ray = pct(v, "regionAnchorY"); }
+    get viewportAnchorX() { return this.__r.vax; }
+    set viewportAnchorX(v) { this.__r.vax = pct(v, "viewportAnchorX"); }
+    get viewportAnchorY() { return this.__r.vay; }
+    set viewportAnchorY(v) { this.__r.vay = pct(v, "viewportAnchorY"); }
+  }
+  enumProp(VTTRegion, "scroll", "__r", ["", "up"]);
+  g.VTTRegion = VTTRegion;
+  // ---- time marches on (the Standard's, 4.8.11.8): the cues of the
+  // shown and hidden tracks at the current position active, the others
+  // not; enter and exit (and the cues passed over in normal playback),
+  // in time order, then cuechange at each track changed (and at its
+  // track element); pause-on-exit
+  // (none: no cue current, the element loading again: nothing shown)
+  const ttMarch = (m, normal, none) => {
+    const s = mediaOf(m);
+    const now = s.ready === 0 ? s.defaultStart : s.official;
+    const last = s.ttLast === undefined ? now : s.ttLast;
+    s.ttLast = now;
+    // (normal playback: forwards, a poll's step; a jump, a seek's)
+    if (normal && !(now >= last && now - last < 1)) normal = false;
+    const tracks = ttTracks(m).filter(t => t.__t.mode !== "disabled");
+    const current = [], other = [];
+    for (const t of tracks)
+      for (const c of t.__t.cues) (!none && c.__c.start <= now && c.__c.end > now ? current : other).push(c);
+    // (a cue's end before its start: its start, as browsers take it)
+    const endOf = c => Math.max(c.__c.start, c.__c.end);
+    const missed = normal ? other.filter(c => c.__c.start >= last && endOf(c) <= now) : [];
+    if (current.every(c => c.__c.active) && other.every(c => !c.__c.active) && missed.length === 0) { ttDisplay(m); return; }
+    if (normal && other.some(c => c.__c.active && c.__c.pause)) mediaInternalPause(m);
+    const events = [];
+    for (const c of missed) events.push([c.__c.start, "enter", c]);
+    for (const c of other) if (c.__c.active || missed.includes(c)) events.push([endOf(c), "exit", c]);
+    for (const c of current) if (!c.__c.active) events.push([c.__c.start, "enter", c]);
+    const order = c => c.__c;
+    events.sort((a, b) => a[0] - b[0]
+      || order(a[2]).start - order(b[2]).start || order(b[2]).end - order(a[2]).end || order(a[2]).order - order(b[2]).order
+      || (a[1] === "enter" ? 0 : 1) - (b[1] === "enter" ? 0 : 1));
+    for (const [, type, c] of events) mediaTask(m, () => c.dispatchEvent(uaEvent(new Event(type))));
+    const affected = [];
+    for (const [, , c] of events) if (c.__c.track && !affected.includes(c.__c.track)) affected.push(c.__c.track);
+    for (const t of ttTracks(m)) if (affected.includes(t))
+      mediaTask(m, () => {
+        t.dispatchEvent(uaEvent(new Event("cuechange")));
+        if (t.__t.el) t.__t.el.dispatchEvent(uaEvent(new Event("cuechange")));
+      });
+    for (const c of current) c.__c.active = true;
+    for (const c of other) c.__c.active = false;
+    for (const t of tracks) setCueList(t.__t.activeList, t.__t.cues.filter(c => c.__c.active));
+    ttDisplay(m);
+  };
+  // a video's captions and subtitles shown: their active cues' text (as
+  // plain lines: ruby's text and timestamps left out) and settings, for
+  // the window to draw over the picture
+  const ttDisplay = m => {
+    if (m.localName !== "video") return;
+    const s = mediaOf(m);
+    const out = [];
+    for (const t of ttTracks(m)) {
+      const T = t.__t;
+      if (T.mode !== "showing" || !(t.kind === "subtitles" || t.kind === "captions")) continue;
+      for (const c of T.cues) {
+        const C = c.__c;
+        if (!C.active || !(c instanceof VTTCue)) continue;
+        if (C.plain === undefined || C.plainOf !== C.text) {
+          const r = D("vttCueText", C.text, "");
+          let text = "", skip = 0;
+          for (let i = 0; i < r.length;) {
+            if (r[i] === "T") { if (!skip) text += r[i + 1]; i += 2; }
+            else if (r[i] === "P") i += 2;
+            else if (r[i] === "E") { if (skip || r[i + 1] === "rt") skip++; i += 5; }
+            else { if (skip) skip--; i++; }
+          }
+          C.plain = text; C.plainOf = C.text;
+        }
+        out.push(C.plain, String(C.line), C.snap ? "1" : "0", C.lineAlign, String(C.position), C.positionAlign,
+                 String(C.size), C.align, C.vertical);
+      }
+    }
+    const key = out.join("\u0001");
+    if (key === (s.ttShown || "")) return;
+    s.ttShown = key;
+    try { D("videoCues", m.__h, ...out); } catch (e) {}
+  };
+  Object.assign(media.prototype, {
+    addTextTrack(kind, label, language) {
+      if (arguments.length < 1) throw new TypeError("addTextTrack: a kind needed");
+      kind = String(kind);
+      if (!ttKinds.includes(kind)) throw new TypeError("addTextTrack: " + kind + " is not a text track kind");
+      const t = new TextTrack(ttKey, { kind, label: label === undefined ? "" : String(label),
+                                       language: language === undefined ? "" : String(language), mode: "hidden", readiness: 2 });
+      ttAdd(this, t);
+      return t;
+    } });
+  Object.defineProperty(media.prototype, "textTracks", { configurable: true, enumerable: true, get() { return ttListOf(this); } });
+  // ---- Media Source Extensions (W3C, V2: doc/decisions/media.md,
+  // choice 7): MediaSource, SourceBuffer, SourceBufferList. The byte
+  // streams and their track buffers are mediad's (mse/1: __mse, the bytes
+  // straight from here); the objects' states, events and exceptions are
+  // here, as the specification's algorithms say. A media element given a
+  // MediaSource's object URL attaches it (its session plays from the
+  // track buffers); its readyState, buffered, seekable and duration follow
+  // the SourceBuffers ----
+  const MS = (op, nums, blobs) => g.__mse(op, nums || [], blobs || []);
+  const mseKey = {};
+  const mseUrls = new Map();               // object URL -> MediaSource
+  const msTask = f => g.setTimeout(f, 0);
+  const msFire = (t, type) => t.dispatchEvent(uaEvent(new Event(type)));
+  // (a type a SourceBuffer takes: WebM or MP4, its codecs named, each
+  // one the container carries (no video in an audio type), mediad's)
+  // (relaxed: addSourceBuffer's and changeType's, a WebM without its
+  // codecs taken as browsers do; isTypeSupported wants them)
+  const mseTypeOk = (type, relaxed) => {
+    type = String(type);
+    const m = /^\s*(video|audio)\/(webm|mp4|mpeg|aac)\s*(;.*)?$/i.exec(type);
+    if (!m) return false;
+    // (MPEG audio and ADTS: audio, their one codec)
+    const raw = /^(mpeg|aac)$/i.test(m[2]);
+    if (raw && m[1].toLowerCase() !== "audio") return false;
+    // (their byte stream formats name no codecs: a codecs parameter is invalid)
+    if (raw && /;\s*codecs\s*=/i.test(m[3] || "")) return false;
+    // (a container without parameters: its usual codecs, as browsers answer)
+    if (m[3] === undefined && (relaxed || m[2].toLowerCase() !== "webm")) { try { return D("mediaCanPlay", type)[0] !== ""; } catch (e) { return false; } }
+    const c = /;\s*codecs\s*=\s*(?:"([^"]*)"|([^;]*))/i.exec(m[3] || "");
+    if (!c) return false;
+    const list = (c[1] !== undefined ? c[1] : c[2]).split(",").map(x => x.trim());
+    if (!list.length || list.some(x => x === "")) return false;
+    const webm = m[2].toLowerCase() === "webm", audio = m[1].toLowerCase() === "audio";
+    const video = x => /^(vp8|vp8\.0|vp9|vp9\.0|vp0[89]\..+|av01\..+|avc[13]\..+)$/.test(x);
+    const ok = x => raw ? (m[2].toLowerCase() === "mpeg" ? /^(mp3|mp4a\.6[9B]|mp4a\.40\.34)$/.test(x) : /^mp4a\.40\.(2|5|29)$/.test(x))
+      : webm ? /^(opus|vorbis|vp8|vp8\.0|vp9|vp9\.0|vp09\..+|av01\..+)$/.test(x)
+      : /^(mp4a\.40\.(2|5|29)|mp4a\.6[6-9]|mp4a\.6B|mp3|opus|Opus|avc[13]\..+|vp0[89]\..+|av01\..+)$/.test(x);
+    if (list.some(x => !ok(x) || (audio && video(x)))) return false;
+    try { return D("mediaCanPlay", type)[0] === "probably"; } catch (e) { return false; }
+  };
+  // a SourceBuffer in activeSourceBuffers while one of its tracks is
+  // enabled or selected (addsourcebuffer, removesourcebuffer)
+  const mseActiveUpdate = sb => {
+    const S = sb.__s, M = S.ms.__m;
+    if (S.removed || !S.firstInit) return;
+    const on = sb.audioTracks.__items.some(t => t.__on === true) || sb.videoTracks.__items.some(t => t.__on === true);
+    const i = M.active.__items.indexOf(sb);
+    if (on && i < 0) {
+      M.active.__items.push(sb);
+      M.active.__items.sort((a, b) => M.sbs.__items.indexOf(a) - M.sbs.__items.indexOf(b));
+      syncIndexed(M.active, M.active.__items);
+      msTask(() => msFire(M.active, "addsourcebuffer"));
+    } else if (!on && i >= 0) {
+      M.active.__items.splice(i, 1);
+      syncIndexed(M.active, M.active.__items);
+      msTask(() => msFire(M.active, "removesourcebuffer"));
+    }
+  };
+  const mseGenerates = type => /^\s*audio\/(mpeg|aac)\s*(;|$)/i.test(type);
+  const rangesOf = blob => {
+    const d = new Float64Array(blob), l = [];
+    for (let i = 0; i + 1 < d.length; i += 2) l.push([d[i], d[i + 1]]);
+    return l;
+  };
+  const intersectRanges = (a, b) => {
+    const r = [];
+    let i = 0, j = 0;
+    while (i < a.length && j < b.length) {
+      const lo = Math.max(a[i][0], b[j][0]), hi = Math.min(a[i][1], b[j][1]);
+      if (lo < hi) r.push([lo, hi]);
+      if (a[i][1] < b[j][1]) i++; else j++;
+    }
+    return r;
+  };
+  class SourceBufferList extends EventTarget {
+    constructor(key) { if (key !== mseKey) throw new TypeError("Illegal constructor"); super(); Object.defineProperty(this, "__items", { value: [] }); }
+    get length() { return this.__items.length; }
+    [Symbol.iterator]() { return this.__items[Symbol.iterator](); }
+  }
+  for (const h of ["addsourcebuffer", "removesourcebuffer"]) onProp(SourceBufferList, h);
+  const sblAdd = (l, sb) => { l.__items.push(sb); syncIndexed(l, l.__items); msTask(() => msFire(l, "addsourcebuffer")); };
+  const sblRemove = (l, sb) => {
+    const i = l.__items.indexOf(sb);
+    if (i < 0) return false;
+    l.__items.splice(i, 1); syncIndexed(l, l.__items);
+    msTask(() => msFire(l, "removesourcebuffer"));
+    return true;
+  };
+  g.SourceBufferList = SourceBufferList;
+  class MediaSource extends EventTarget {
+    constructor() {
+      super();
+      const id = MS("msNew")[0][0];
+      Object.defineProperty(this, "__m", { value: { id, readyState: "closed", duration: NaN, el: null,
+        sbs: new SourceBufferList(mseKey), active: new SourceBufferList(mseKey), live: null } });
+    }
+    static isTypeSupported(type) { return mseTypeOk(type); }
+    static get canConstructInDedicatedWorker() { return false; }
+    get sourceBuffers() { return this.__m.sbs; }
+    get activeSourceBuffers() { return this.__m.active; }
+    get readyState() { return this.__m.readyState; }
+    get duration() { return this.__m.readyState === "closed" ? NaN : this.__m.duration; }
+    set duration(v) {
+      v = Number(v);
+      if (isNaN(v) || v < 0) throw new TypeError("duration: not a time");
+      const M = this.__m;
+      if (M.readyState !== "open") throw new g.DOMException("duration: the MediaSource is not open", "InvalidStateError");
+      if (M.sbs.__items.some(sb => sb.__s.updating)) throw new g.DOMException("duration: a SourceBuffer is updating", "InvalidStateError");
+      msDurationChange(this, v);
+    }
+    addSourceBuffer(type) {
+      type = String(type);
+      if (type === "") throw new TypeError("addSourceBuffer: an empty type");
+      if (!mseTypeOk(type, true)) throw new g.DOMException("addSourceBuffer: " + type + " is not supported", "NotSupportedError");
+      const M = this.__m;
+      if (M.readyState !== "open") throw new g.DOMException("addSourceBuffer: the MediaSource is not open", "InvalidStateError");
+      let r;
+      try { r = MS("sbAdd", [M.id], [new TextEncoder().encode(type)]); }
+      catch (e) {
+        const m = String(e && e.message || e);
+        throw new g.DOMException(m, /^QuotaExceededError/.test(m) ? "QuotaExceededError" : "NotSupportedError");
+      }
+      const sb = Reflect.construct(EventTarget, [], SourceBuffer);
+      // (the generate timestamps flag: MPEG audio's and ADTS's; their mode sequence)
+      const generate = mseGenerates(type);
+      Object.defineProperty(sb, "__s", { value: { id: r[0][0], ms: this, updating: false, mode: generate ? "sequence" : "segments", ts: 0, generate,
+        winStart: 0, winEnd: Infinity, removed: false, firstInit: false, parsingMedia: false, pending: 0,
+        audio: [], video: [], ranges: [] } });
+      sblAdd(M.sbs, sb);
+      return sb;
+    }
+    removeSourceBuffer(sb) {
+      const M = this.__m;
+      if (!(sb instanceof SourceBuffer)) throw new TypeError("removeSourceBuffer: not a SourceBuffer");
+      if (!M.sbs.__items.includes(sb)) throw new g.DOMException("removeSourceBuffer: not this MediaSource's", "NotFoundError");
+      const S = sb.__s;
+      if (S.updating) {
+        S.pending++;                        // (the append's task dropped)
+        S.updating = false;
+        msTask(() => { msFire(sb, "abort"); msFire(sb, "updateend"); });
+      }
+      mseTracksRemove(sb, M.el ? mediaOf(M.el) : null);
+      sblRemove(M.active, sb);
+      sblRemove(M.sbs, sb);
+      S.removed = true;
+      try { MS("sbRemove", [S.id]); } catch (e) {}
+      if (M.el) mseUpdateReady(M.el);
+    }
+    endOfStream(error) {
+      const M = this.__m;
+      if (error !== undefined && error !== "network" && error !== "decode") throw new TypeError("endOfStream: network or decode");
+      if (M.readyState !== "open") throw new g.DOMException("endOfStream: the MediaSource is not open", "InvalidStateError");
+      if (M.sbs.__items.some(sb => sb.__s.updating)) throw new g.DOMException("endOfStream: a SourceBuffer is updating", "InvalidStateError");
+      msEndOfStream(this, error);
+    }
+    setLiveSeekableRange(start, end) {
+      const M = this.__m;
+      if (M.readyState !== "open") throw new g.DOMException("setLiveSeekableRange: the MediaSource is not open", "InvalidStateError");
+      start = Number(start); end = Number(end);
+      if (!(start >= 0) || !(start <= end)) throw new TypeError("setLiveSeekableRange: a bad range");
+      M.live = [start, end];
+    }
+    clearLiveSeekableRange() {
+      const M = this.__m;
+      if (M.readyState !== "open") throw new g.DOMException("clearLiveSeekableRange: the MediaSource is not open", "InvalidStateError");
+      M.live = null;
+    }
+  }
+  for (const h of ["sourceopen", "sourceended", "sourceclose"]) onProp(MediaSource, h);
+  g.MediaSource = MediaSource;
+  // (ended, a change: open again, sourceopen)
+  const msReopen = ms => {
+    const M = ms.__m;
+    if (M.readyState !== "ended") return;
+    M.readyState = "open";
+    try { MS("msEnded", [M.id, 0]); } catch (e) {}
+    msTask(() => msFire(ms, "sourceopen"));
+  };
+  // the highest end time of the SourceBuffers' ranges
+  // (the track buffers' ranges', each track's own: not the intersection)
+  const msHighest = ms => {
+    let hi = 0;
+    for (const sb of ms.__m.sbs.__items) {
+      let e = NaN;
+      try { e = MS("sbEnd", [sb.__s.id])[0][0]; } catch (x) {}
+      if (e > hi && isFinite(e)) hi = e;
+    }
+    return hi;
+  };
+  // the duration change algorithm
+  const msDurationChange = (ms, v) => {
+    const M = ms.__m;
+    if (M.duration === v) return;
+    // (not below the start of the last frame buffered)
+    for (const sb of M.sbs.__items) {
+      let hi = NaN;
+      try { hi = MS("sbHighest", [sb.__s.id])[0][0]; } catch (e) {}
+      if (v < hi) throw new g.DOMException("duration: less than the start of a frame buffered", "InvalidStateError");
+    }
+    if (v < msHighest(ms)) v = msHighest(ms);
+    M.duration = v;
+    try { MS("msDuration", [M.id, v]); } catch (e) {}
+    if (M.el) {
+      const s = mediaOf(M.el);
+      s.duration = v;
+      if (s.ready > 0) mediaTask(M.el, () => mfire(M.el, "durationchange"));
+      if (s.ready > 0 && v < s.official) mediaSeekTo(M.el, v);
+    }
+  };
+  // the end of stream algorithm
+  const msEndOfStream = (ms, error) => {
+    const M = ms.__m;
+    M.readyState = "ended";
+    msTask(() => msFire(ms, "sourceended"));
+    if (error === undefined) {
+      const hi = msHighest(ms);
+      try { msDurationChange(ms, hi); } catch (e) {}
+      try { MS("msEnded", [M.id, 1]); } catch (e) {}
+      if (M.el) mseUpdateReady(M.el);
+      return;
+    }
+    if (!M.el) return;
+    const el = M.el, s = mediaOf(el);
+    if (s.ready === 0) { if (s.fail) s.fail(error === "network" ? "a network error (endOfStream)" : "a decode error (endOfStream)"); return; }
+    s.error = newMediaError(error === "network" ? 2 : 3, "endOfStream(\"" + error + "\")");
+    mediaTask(el, () => mfire(el, "error"));
+  };
+  class SourceBuffer extends EventTarget {
+    constructor() { throw new TypeError("Illegal constructor"); }
+    get mode() { return this.__s.mode; }
+    set mode(v) {
+      v = String(v);
+      if (v !== "segments" && v !== "sequence") return;
+      const S = this.__s;
+      if (S.removed) throw new g.DOMException("mode: removed from its MediaSource", "InvalidStateError");
+      if (S.updating) throw new g.DOMException("mode: updating", "InvalidStateError");
+      if (S.generate && v === "segments") throw new TypeError("mode: segments, for a byte stream without timestamps");
+      msReopen(S.ms);
+      if (S.parsingMedia) throw new g.DOMException("mode: a media segment is being parsed", "InvalidStateError");
+      S.mode = v;
+      try { MS("sbMode", [S.id, v === "sequence" ? 1 : 0, NaN]); } catch (e) {}
+    }
+    get updating() { return this.__s.updating; }
+    get buffered() {
+      const S = this.__s;
+      if (S.removed) throw new g.DOMException("buffered: removed from its MediaSource", "InvalidStateError");
+      try { S.ranges = rangesOf(MS("sbBuffered", [S.id])[1][0]); } catch (e) {}
+      // (the same object while its ranges stay the same)
+      const key = JSON.stringify(S.ranges);
+      if (S.bufKey !== key) { S.bufKey = key; S.bufObj = timeRanges(S.ranges); }
+      return S.bufObj;
+    }
+    get timestampOffset() { return this.__s.ts; }
+    set timestampOffset(v) {
+      v = Number(v);
+      if (!isFinite(v)) throw new TypeError("timestampOffset: not a finite number");
+      const S = this.__s;
+      if (S.removed) throw new g.DOMException("timestampOffset: removed from its MediaSource", "InvalidStateError");
+      if (S.updating) throw new g.DOMException("timestampOffset: updating", "InvalidStateError");
+      msReopen(S.ms);
+      if (S.parsingMedia) throw new g.DOMException("timestampOffset: a media segment is being parsed", "InvalidStateError");
+      S.ts = v;
+      // (sequence: the next coded frame group's start)
+      if (S.mode === "sequence") try { MS("sbMode", [S.id, 1, v]); } catch (e) {}
+    }
+    get appendWindowStart() { return this.__s.winStart; }
+    set appendWindowStart(v) {
+      v = Number(v);
+      if (!isFinite(v)) throw new TypeError("appendWindowStart: not a finite number");
+      const S = this.__s;
+      if (S.removed) throw new g.DOMException("appendWindowStart: removed from its MediaSource", "InvalidStateError");
+      if (S.updating) throw new g.DOMException("appendWindowStart: updating", "InvalidStateError");
+      if (v < 0 || v >= S.winEnd) throw new TypeError("appendWindowStart: out of range");
+      S.winStart = v;
+    }
+    get appendWindowEnd() { return this.__s.winEnd; }
+    set appendWindowEnd(v) {
+      v = Number(v);
+      const S = this.__s;
+      if (S.removed) throw new g.DOMException("appendWindowEnd: removed from its MediaSource", "InvalidStateError");
+      if (S.updating) throw new g.DOMException("appendWindowEnd: updating", "InvalidStateError");
+      if (isNaN(v)) throw new TypeError("appendWindowEnd: NaN");
+      if (v <= S.winStart) throw new TypeError("appendWindowEnd: not after appendWindowStart");
+      S.winEnd = v;
+    }
+    get audioTracks() { const S = this.__s; return S.alist || (S.alist = makeAudioTrackList([])); }
+    get videoTracks() { const S = this.__s; return S.vlist || (S.vlist = makeVideoTrackList([])); }
+    get textTracks() { const S = this.__s; return S.tlist || (S.tlist = new TextTrackList(ttKey)); }
+    appendBuffer(data) {
+      const sb = this, S = sb.__s;
+      let bytes;
+      // (a detached buffer: no bytes, as WebIDL has it)
+      if (data instanceof ArrayBuffer || (typeof SharedArrayBuffer === "function" && data instanceof SharedArrayBuffer)) bytes = data.detached === true ? new Uint8Array(0) : new Uint8Array(data);
+      else if (ArrayBuffer.isView(data)) bytes = data.buffer.detached === true ? new Uint8Array(0) : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+      else throw new TypeError("appendBuffer: not a BufferSource");
+      // the prepare append algorithm
+      if (S.removed) throw new g.DOMException("appendBuffer: removed from its MediaSource", "InvalidStateError");
+      if (S.updating) throw new g.DOMException("appendBuffer: updating", "InvalidStateError");
+      const M = S.ms.__m;
+      if (M.el && mediaOf(M.el).error) throw new g.DOMException("appendBuffer: the media element has an error", "InvalidStateError");
+      msReopen(S.ms);
+      const now = M.el ? M.el.currentTime : 0;
+      let room = 1;
+      try { room = MS("sbEvict", [S.id, now, bytes.length])[0][0]; } catch (e) {}
+      if (!room) throw new g.DOMException("appendBuffer: the SourceBuffer is full", "QuotaExceededError");
+      bytes = bytes.slice();
+      S.updating = true;
+      const ticket = ++S.pending;
+      msTask(() => msFire(sb, "updatestart"));
+      // the buffer append algorithm (in a task: the segment parser loop)
+      msTask(() => {
+        if (ticket !== S.pending || S.removed) return;
+        let r;
+        try { r = MS("sbAppend", [S.id, S.ts, S.winStart, S.winEnd, S.mode === "sequence" ? 1 : 0], [bytes]); }
+        catch (e) { r = [[0, 0, S.ts, 0, NaN, NaN, NaN], [new ArrayBuffer(0), new TextEncoder().encode(String(e && e.message || e)).buffer]]; }
+        const [n, b] = r;
+        if (n[1]) S.ts = n[2];
+        S.parsingMedia = !!n[7];
+        S.ranges = rangesOf(b[0]);
+        const desc = new TextDecoder().decode(b[1] || new ArrayBuffer(0));
+        if (!n[0]) { sbAppendError(sb, desc); return; }
+        if (n[3] > 0) sbInitReceived(sb, desc, n[4]);
+        // (frames past the duration: the duration grows)
+        // (none before the first initialization segment: the duration NaN)
+        if (!isNaN(n[5]) && !isNaN(M.duration) && n[5] > M.duration) { try { msDurationChange(S.ms, n[5]); } catch (e) {} }
+        // (the element's metadata and current data first: their events
+        // queued before update and updateend, as the buffer append
+        // algorithm has them; enough data, and a seek's end, after, as
+        // browsers' pipelines tell them)
+        if (M.el) mseUpdateReady(M.el, true);
+        S.updating = false;
+        msTask(() => { msFire(sb, "update"); msFire(sb, "updateend"); if (M.el) mseUpdateReady(M.el); });
+      });
+    }
+    abort() {
+      const S = this.__s;
+      if (S.removed) throw new g.DOMException("abort: removed from its MediaSource", "InvalidStateError");
+      if (S.ms.__m.readyState !== "open") throw new g.DOMException("abort: the MediaSource is not open", "InvalidStateError");
+      if (S.removing) throw new g.DOMException("abort: a removal is running", "InvalidStateError");
+      if (S.updating) {
+        S.pending++;
+        S.updating = false;
+        msTask(() => { msFire(this, "abort"); msFire(this, "updateend"); });
+      }
+      try { MS("sbAbort", [S.id, S.mode === "sequence" ? 1 : 0]); } catch (e) {}
+      S.winStart = 0;
+      S.winEnd = Infinity;
+    }
+    changeType(type) {
+      type = String(type);
+      const S = this.__s;
+      if (type === "") throw new TypeError("changeType: an empty type");
+      if (S.removed) throw new g.DOMException("changeType: removed from its MediaSource", "InvalidStateError");
+      if (S.updating) throw new g.DOMException("changeType: updating", "InvalidStateError");
+      if (!mseTypeOk(type, true)) throw new g.DOMException("changeType: " + type + " is not supported", "NotSupportedError");
+      msReopen(S.ms);
+      try { MS("sbChangeType", [S.id], [new TextEncoder().encode(type)]); }
+      catch (e) { throw new g.DOMException("changeType: " + type + " is not supported", "NotSupportedError"); }
+      // (the generate timestamps flag, the new type's; set: mode sequence)
+      S.generate = mseGenerates(type);
+      if (S.generate) S.mode = "sequence";
+    }
+    remove(start, end) {
+      const sb = this, S = sb.__s;
+      start = Number(start); end = Number(end);
+      if (S.removed) throw new g.DOMException("remove: removed from its MediaSource", "InvalidStateError");
+      if (S.updating) throw new g.DOMException("remove: updating", "InvalidStateError");
+      const M = S.ms.__m;
+      if (isNaN(M.duration)) throw new TypeError("remove: the duration is NaN");
+      if (isNaN(start) || start < 0 || start > M.duration) throw new TypeError("remove: a bad start");
+      if (isNaN(end) || end <= start) throw new TypeError("remove: a bad end");
+      msReopen(S.ms);
+      S.updating = true; S.removing = true;
+      const ticket = ++S.pending;
+      msTask(() => msFire(sb, "updatestart"));
+      msTask(() => {
+        if (ticket !== S.pending || S.removed) { S.removing = false; return; }
+        try { S.ranges = rangesOf(MS("sbRemoveRange", [S.id, start, end])[1][0]); } catch (e) {}
+        S.updating = false; S.removing = false;
+        msFire(sb, "update");
+        msFire(sb, "updateend");
+        if (M.el) mseUpdateReady(M.el);
+      });
+    }
+  }
+  for (const h of ["updatestart", "update", "updateend", "error", "abort"]) onProp(SourceBuffer, h);
+  g.SourceBuffer = SourceBuffer;
+  // the append error algorithm: the parser reset (mediad's), error and
+  // updateend, then the end of stream with a decode error
+  const sbAppendError = (sb, why) => {
+    const S = sb.__s;
+    S.updating = false;
+    msFire(sb, "error");
+    msFire(sb, "updateend");
+    if (S.ms.__m.readyState === "open") msEndOfStream(S.ms, "decode");
+  };
+  // the initialization segment received: the duration (if NaN), the
+  // SourceBuffer active, its tracks; the element's metadata once every
+  // SourceBuffer has had its first
+  const sbInitReceived = (sb, desc, duration) => {
+    const S = sb.__s, M = S.ms.__m;
+    // (one it does not say: positive Infinity; not before the frames the
+    // same append has buffered after it)
+    if (isNaN(M.duration)) {
+      let d = isNaN(duration) ? Infinity : duration;
+      const hi = msHighest(S.ms);
+      if (d < hi) d = hi;
+      try { msDurationChange(S.ms, d); } catch (e) {}
+    }
+    if (!S.firstInit) {
+      S.firstInit = true;
+      for (const t of desc.split(";")) { const [k] = t.split(","); if (k === "a") S.audio.push(t); else if (k === "v") S.video.push(t); }
+      mseTracksAdd(sb, desc);
+      if (!M.active.__items.includes(sb)) {
+        // (in sourceBuffers' order)
+        M.active.__items.push(sb);
+        M.active.__items.sort((a, b) => M.sbs.__items.indexOf(a) - M.sbs.__items.indexOf(b));
+        syncIndexed(M.active, M.active.__items);
+        msTask(() => msFire(M.active, "addsourcebuffer"));
+      }
+    }
+    if (M.el) {
+      const s = mediaOf(M.el);
+      if (S.audio.length) s.hasAudio = true;
+      if (s.ready === 0 && M.sbs.__items.every(x => x.__s.firstInit)) {
+        s.duration = M.duration;
+
+        try { MS("msReady", [M.id]); } catch (e) {}   // (mediad's session: its tracks now)
+        mediaReady(M.el, s, 1);
+      }
+    }
+  };
+  // a SourceBuffer's tracks (its first initialization segment's): in its
+  // lists and its element's, addtrack at each; the first audio track
+  // enabled, the first video track selected (none before)
+  const mseTracksAdd = (sb, desc) => {
+    const S = sb.__s, M = S.ms.__m, s = M.el ? mediaOf(M.el) : null;
+    for (const t of desc.split(";")) {
+      const [k, id, lang] = t.split(",");
+      if (k !== "a" && k !== "v") continue;
+      const audio = k === "a";
+      const tr = Object.create((audio ? AudioTrack : VideoTrack).prototype);
+      Object.defineProperty(tr, "__p", { value: { id: String(id), kind: "main", label: "", language: !lang || lang === "und" ? "" : lang } });
+      const sbList = audio ? sb.audioTracks : sb.videoTracks;
+      const lists = [sbList];
+      if (s) lists.push(audio ? s.msAlist : s.msVlist);
+      const others = s ? (audio ? s.msAlist : s.msVlist).__items : sbList.__items;
+      Object.defineProperty(tr, "__on", { value: !others.some(x => x.__on === true), writable: true });
+      Object.defineProperty(tr, "__sb", { value: sb, writable: true });
+      Object.defineProperty(tr, "__lists", { value: lists, writable: true });
+      for (const l of lists) {
+        l.__items.push(tr);
+        Object.defineProperty(l, l.__items.length - 1, { value: tr, enumerable: true, configurable: true });
+        msTask(() => l.dispatchEvent(uaEvent(new TrackEvent("addtrack", { track: tr }))));
+      }
+    }
+  };
+  // a SourceBuffer's tracks out of the lists (removed, detached):
+  // removetrack, and change where one enabled or selected went
+  const mseTracksRemove = (sb, s) => {
+    for (const sbList of [sb.audioTracks, sb.videoTracks]) {
+      for (const tr of sbList.__items.slice()) {
+        for (const l of tr.__lists || [sbList]) {
+          const i = l.__items.indexOf(tr);
+          if (i < 0) continue;
+          l.__items.splice(i, 1);
+          delete l[l.__items.length];
+          l.__items.forEach((v, j) => Object.defineProperty(l, j, { value: v, enumerable: true, configurable: true }));
+          msTask(() => l.dispatchEvent(uaEvent(new TrackEvent("removetrack", { track: tr }))));
+          if (l !== sbList && tr.__on === true) msTask(() => l.dispatchEvent(uaEvent(new Event("change"))));
+        }
+        tr.__sb = null;
+        tr.__lists = null;
+      }
+    }
+  };
+  // the element's buffered: its active SourceBuffers' intersection (ended:
+  // each one's last range to the highest end)
+  const mseBuffered = el => {
+    const M = mediaOf(el).msrc.__m;
+    const sbs = M.active.__items;
+    if (!sbs.length) return [];
+    const hi = msHighest(mediaOf(el).msrc);
+    let acc = null;
+    for (const sb of sbs) {
+      void sb.buffered;                     // (its ranges as mediad has them now)
+      const r = sb.__s.ranges.map(x => x.slice());
+      if (M.readyState === "ended" && r.length) r[r.length - 1][1] = Math.max(r[r.length - 1][1], hi);
+      acc = acc === null ? r : intersectRanges(acc, r);
+    }
+    return acc || [];
+  };
+  // the element's readyState from what is buffered at its position: none
+  // (HAVE_METADATA, waiting while it plays), up to the position, a little
+  // after it, or two seconds or the end (HAVE_ENOUGH_DATA)
+  const mseUpdateReady = (el, early) => {
+    const s = mediaOf(el);
+    if (!s.msrc || s.ready === 0) return;
+    const M = s.msrc.__m, pos = s.seeking ? s.official : (s.ready === 0 ? 0 : s.official);
+    const r = mseRangeAt(el, pos);
+    let to = 1;
+    if (r) {
+      const ahead = r[1] - pos;
+      const atEnd = M.readyState === "ended" && r[1] >= msHighest(s.msrc) - 0.0005;
+      to = atEnd || ahead >= 2 ? 4 : ahead > 0.05 ? 3 : 2;
+      if (early && to > 2) to = Math.max(2, s.ready);
+    }
+    // (a seek whose place is buffered now: it ends (seeked) before the
+    // readiness climbs (canplay, playing))
+    if (s.seeking && r && !early && to > s.ready) {
+      mediaSeekDone(el, s);
+      Promise.resolve().then(() => { if (!s.seeking) mseUpdateReady(el); });
+      return;
+    }
+    if (to < s.ready) {
+      const was = s.ready;
+      s.ready = to;
+      if (was >= 3 && to < 3 && !s.paused) mediaTask(el, () => { mfire(el, "timeupdate"); mfire(el, "waiting"); });
+    } else if (to > s.ready) mediaReady(el, s, to);
+    if (s.seeking && r && !early) mediaSeekDone(el, s);
+  };
+  // attaching (MSE 2.4.1): open, sourceopen; the element's session
+  // attached to the MediaSource
+  const mseAttach = (el, ms, fail) => {
+    const M = ms.__m, s = mediaOf(el);
+    // (detached a moment ago: attached again after its sourceclose)
+    if (M.closing) { const gen = s.gen; msTask(() => { if (s.gen === gen) mseAttach(el, ms, fail); }); return; }
+    if (M.readyState !== "closed") { fail("the MediaSource is attached already"); return; }
+    let r;
+    try { r = MR("mediaOpenMse", String(M.id), el.localName === "video" ? "1" : "0", el.__h); }
+    catch (e) { fail(String(e && e.message || e)); return; }
+    if (!r[0]) { fail("no media service"); return; }
+    s.res = r[0]; s.fail = fail; s.msrc = ms;
+    s.msAlist = makeAudioTrackList([]); s.msVlist = makeVideoTrackList([]);
+    M.el = el;
+    M.readyState = "open";
+    mediaWithRes.set(s, el); s.connected = el.isConnected;
+    s.lastBytes = Date.now(); s.stalled = false;
+    mediaApplyVolume(el);
+    if (s.route) MR("mediaRoute", s.res, String(s.route));
+    if (!s.paused) MR("mediaPlay", s.res);
+    mediaDelay(el, false);
+    msTask(() => msFire(ms, "sourceopen"));
+    mediaPolling(el);
+  };
+  // detaching (MSE 2.4.2): closed, its SourceBuffers removed, sourceclose
+  const mseDetach = s => {
+    const ms = s.msrc;
+    if (!ms) return;
+    s.msrc = null;
+    const M = ms.__m;
+    M.el = null;
+    M.readyState = "closed";
+    M.duration = NaN;
+    for (const sb of M.active.__items.slice()) sblRemove(M.active, sb);
+    for (const sb of M.sbs.__items.slice()) {
+      mseTracksRemove(sb, s);
+      sblRemove(M.sbs, sb);
+      sb.__s.removed = true;
+      try { MS("sbRemove", [sb.__s.id]); } catch (e) {}
+    }
+    M.closing = true;
+    msTask(() => { M.closing = false; msFire(ms, "sourceclose"); });
+  };
+  // (an object URL of a MediaSource: URL.createObjectURL's)
+  g.__mseRegister = (u, b) => { if (!(b instanceof MediaSource)) return false; mseUrls.set(u, b); return true; };
+  g.__mseRevoke = u => mseUrls.delete(u);
+  // (the range at t; a range starting a moment after t, that one, as
+  // browsers have it (their fudge room): a tenth of a second, or before a
+  // first range that starts within a second of 0 (a stream's start: its
+  // first frames a moment after it))
+  const mseRangeAt = (el, t) => {
+    const l = mseBuffered(el);
+    return l.find(x => x[0] <= t + 0.0005 && t < x[1] + 0.0005)
+      || l.find((x, i) => t >= 0 && t < x[0] && (x[0] - t <= 0.1 || (i === 0 && x[0] < 1)));
+  };
+  const mseHas = (el, t) => mseRangeAt(el, t) !== undefined;
   // a src set (a script's, the parser's: once the element has its object),
   // a source put in: the algorithms above
+  // (for the Web Audio API's MediaElementAudioSourceNode: the element's
+  // sound into its node, mediad's, now and for each resource after)
+  g.__mediaRoute = (el, node) => {
+    const s = mediaOf(el);
+    s.route = node;
+    if (s.res !== null) MR("mediaRoute", s.res, String(node));
+  };
   mediaHook = (op, a) => {
     if (attrOps.has(op)) {
       const el = objects.get(a[0]);
+      if (el && trackEls.has(el)) {
+        const name = String(op.endsWith("NS") ? a[2] : a[1]).toLowerCase();
+        if (!op.endsWith("NS") || a[1] === "" || a[1] === null) trackAttr(el, name);
+        return;
+      }
       if (!isMediaElement(el)) return;
       const ns = op.endsWith("NS") ? a[1] : "", name = String(op.endsWith("NS") ? a[2] : a[1]).toLowerCase();
-      if ((op === "setAttr" || op === "setAttrNS") && ns === "" && name === "src") { mediaOf(el).srcSeen = true; mediaLoad(el); }
+      if ((op === "setAttr" || op === "setAttrNS") && ns === "" && name === "src") {
+        const s = mediaOf(el);
+        // (a MediaSource's object URL: the MediaSource as the URL is parsed
+        // now, revoked or not by the time it loads)
+        try { const u = new URL(el.getAttribute("src"), baseUrl()).href; s.mseCapture = [u, mseUrls.get(u)]; } catch (e) { s.mseCapture = null; }
+        s.srcSeen = true; mediaLoad(el);
+      }
       return;
     }
     // removed from a document: at the stable state, still out of it, paused
@@ -5738,6 +7104,10 @@ let source = {js|
           Promise.resolve().then(() => { if (!el.isConnected) mediaInternalPause(el); });
         }
     }
+    // (track elements moved: in their media element's list, or out)
+    if (trackEls.size && (op === "insert" || op === "remove" || op === "removeChild" || op === "replaceChild"
+                          || op === "replaceAll" || op === "setHtml" || op === "insertHtml"))
+      for (const t of trackEls) trackSync(t);
     if (op === "insert" || op === "replaceChild" || op === "replaceAll" || op === "setHtml" || op === "insertHtml") {
       const p = objects.get(a[0]);
       if (isMediaElement(p)) mediaSourceIn(p);
@@ -5747,6 +7117,8 @@ let source = {js|
   // media elements made without a script's src (the parser's, innerHTML's):
   // their src, else their sources
   mediaWrapped = (el) => {
+    // (a track element: known, its parent looked at)
+    if (el.localName === "track" && el.namespaceURI === XHTML_NS) { trackEls.add(el); trackSync(el); return; }
     if (!isMediaElement(el)) return;
     const s = mediaOf(el);
     if (!s.srcSeen && el.hasAttributeNS(null, "src")) { s.srcSeen = true; mediaLoad(el); }
@@ -5754,13 +7126,31 @@ let source = {js|
   mediaScan = (root) => {
     const r = root || g.document;
     if (!r || !r.__h) return;
-    for (const el of nodesOf(D("queryAll", r.__h, "audio, video"))) {
+    for (const el of nodesOf(D("queryAll", r.__h, "audio, video, track"))) {
       mediaWrapped(el);
+      if (el.localName === "track") continue;
       const s = mediaOf(el);
       if (s.network === 0 && !el.hasAttributeNS(null, "src")) mediaSourceIn(el);
     }
   };
-  iface("HTMLVideoElement", ["VIDEO"], [["poster", "u"], ["playsInline", "b", "playsinline"], ["width", "n"], ["height", "n"]], media);
+  iface("HTMLVideoElement", ["VIDEO"], [["poster", "u"], ["playsInline", "b", "playsinline"], ["width", "n"], ["height", "n"],
+    ["loading", "e", null, [["lazy", "eager"], "eager", "eager"]]], media);
+  // its video's own size (0 before its metadata: the Standard's 4.8.9)
+  Object.defineProperties(ifaces.HTMLVideoElement.prototype, {
+    videoWidth: { configurable: true, enumerable: true, get() { const s = mediaOf(this); return s.ready === 0 ? 0 : s.vw; } },
+    videoHeight: { configurable: true, enumerable: true, get() { const s = mediaOf(this); return s.ready === 0 ? 0 : s.vh; } },
+    // (Media Playback Quality: the pictures mediad has shown and dropped)
+    getVideoPlaybackQuality: { configurable: true, enumerable: true, writable: true, value() {
+      const s = mediaOf(this);
+      let r = ["0", "0"];
+      if (s.res !== null) { try { r = MR("mediaQuality", s.res); } catch (e) {} }
+      const q = Object.create(VideoPlaybackQuality.prototype);
+      const ro = v => ({ value: v, enumerable: true });
+      Object.defineProperties(q, { creationTime: ro(g.performance ? g.performance.now() : 0),
+        totalVideoFrames: ro(+r[0] + +r[1]), droppedVideoFrames: ro(+r[1]), corruptedVideoFrames: ro(0) });
+      return q;
+    } },
+  });
   iface("HTMLAudioElement", ["AUDIO"], null, media);
   iface("HTMLSourceElement", ["SOURCE"], [["src", "u"], ["type", "s"], ["srcset", "s"], ["sizes", "s"], ["media", "s"]]);
   iface("HTMLCanvasElement", ["CANVAS"], [["width", "n", null, 300], ["height", "n", null, 150]]);
@@ -7543,18 +8933,32 @@ let source = {js|
   // structured clone's plain values); Ariadne carries it
   Object.defineProperty(g, "__nodeObject", { configurable: true, value: h => one(D("node", String(h))) });
   Object.defineProperty(g, "__clock", { configurable: true, get() { return clock; } });
+  Object.defineProperty(g, "__treeClock", { configurable: true, get() { return treeClock; } });
   // the prelude's texts (Ariadne's), for a new realm to run; asked once
   let preludeTexts = null;
   const prelude = () => preludeTexts || (preludeTexts = D("preludeSource"));
   // the HTML Standard's cross-origin members: window, self, frames (it),
-  // parent, top, opener, closed, length, postMessage, focus, blur, close.
-  // One proxy a target ("parent", "top", "frame:" an iframe's handle,
-  // "opened"), so that w === w.parent compares as it should
-  const proxies = new Map();
+  // parent, top, opener, closed, length, postMessage, focus, blur, close,
+  // location (its href set, replace(): a navigation the window carries
+  // out, as the navigable's sandboxing allows); any other a SecurityError
+  // (then and the well-known symbols: undefined). One proxy a target
+  // ("parent", "top", "frame:" an iframe's handle, "opened"), so that
+  // w === w.parent compares as it should
+  const proxies = new Map(), crossOriginWindows = new WeakSet();
+  const crossOriginKeys = new Set(["window", "self", "location", "close", "closed", "focus", "blur", "frames", "length",
+    "top", "opener", "parent", "postMessage"]);
   function proxyFor(target) {
-    let w = proxies.get(target);
-    if (w) return w;
-    w = {
+    let p = proxies.get(target);
+    if (p) return p;
+    const go = u => {
+      let url;
+      try { url = new URL(String(u), baseUrl()).href; } catch (e) { throw new g.DOMException("location: '" + u + "' is not a URL", "SyntaxError"); }
+      D("navigateTarget", target, url);
+    };
+    const loc = Object.freeze({ set href(u) { go(u); }, replace(u) { go(u); } });
+    const w = {
+      get location() { return loc; },
+      set location(u) { go(u); },
       postMessage(data, targetOrigin, transfer) {
         const opts = targetOrigin && typeof targetOrigin === "object" ? targetOrigin : null;
         const o = opts ? opts.targetOrigin : targetOrigin;
@@ -7566,12 +8970,28 @@ let source = {js|
       get opener() { return null; },
       // the top's parent is itself; a frame of this window: this window;
       // the parent's parent: the top (Ariadne's frames nest once, mostly)
-      get top() { return target.startsWith("frame:") ? g.top : target === "opened" ? w : proxyFor("top"); },
-      get parent() { return target.startsWith("frame:") ? g : target === "opened" ? w : proxyFor("top"); },
+      get top() { return target.startsWith("frame:") ? g.top : target === "opened" ? p : proxyFor("top"); },
+      get parent() { return target.startsWith("frame:") ? g : target === "opened" ? p : proxyFor("top"); },
     };
-    w.window = w.self = w.frames = w;
-    proxies.set(target, w);
-    return w;
+    p = new Proxy(w, {
+      get(t, k) {
+        if (typeof k === "symbol" || k === "then") return undefined;
+        if (k === "window" || k === "self" || k === "frames") return p;
+        if (crossOriginKeys.has(k)) return t[k];
+        throw new g.DOMException("Blocked a frame from accessing a cross-origin frame's " + k, "SecurityError");
+      },
+      set(t, k, v) {
+        if (k === "location") { go(v); return true; }
+        throw new g.DOMException("Blocked a frame from setting a cross-origin frame's " + String(k), "SecurityError");
+      },
+      getPrototypeOf() { return null; },
+      setPrototypeOf(t, v) { return v === null; },
+      defineProperty(t, k) { throw new g.DOMException("Blocked a frame from defining a cross-origin frame's " + String(k), "SecurityError"); },
+      deleteProperty(t, k) { throw new g.DOMException("Blocked a frame from deleting a cross-origin frame's " + String(k), "SecurityError"); },
+    });
+    proxies.set(target, p);
+    crossOriginWindows.add(p);
+    return p;
   }
   const windowProxy = proxyFor;
   // MessageChannel (the HTML Standard): two entangled ports in this
@@ -7609,7 +9029,7 @@ let source = {js|
         for (const m of q) {
           if (this.__closed) break;
           // its listeners, and onmessage (dispatchEvent calls it)
-          this.dispatchEvent(new MessageEvent("message", { data: m.data, ports: m.ports }));
+          this.dispatchEvent(messageEvent({ data: m.data, ports: m.ports }));
         }
       }, 0);
     }
@@ -7641,9 +9061,14 @@ let source = {js|
       portsById.delete(portId(p));
       p.__closed = true;
     }
+    const buffers = (list || []).filter(b => b instanceof ArrayBuffer);
+    for (const b of buffers) if (b.detached === true) throw new g.DOMException("postMessage: a detached ArrayBuffer", "DataCloneError");
     let json;
-    try { json = JSON.stringify({ d: data === undefined ? null : data, p: ports }); }
+    // (undefined: a mark, JSON having none; structured cloning keeps it)
+    try { json = JSON.stringify(data === undefined ? { u: 1, p: ports } : { d: data, p: ports }); }
     catch (e) { throw new g.DOMException("postMessage: the data cannot be cloned", "DataCloneError"); }
+    // (its transferred ArrayBuffers are the sender's no longer: detached)
+    for (const b of buffers) { try { if (typeof b.transfer === "function") b.transfer(); } catch (e) {} }
     return json;
   }
   // a message from another context: its data, and its ports (made here)
@@ -7656,7 +9081,7 @@ let source = {js|
       D("portClaim", gid);
       return port;
     });
-    return { data: m.d, ports };
+    return { data: m.u ? undefined : m.d, ports };
   }
   // a message for one of this context's ports
   g.__portMessage = function (gid, json) {
@@ -7778,11 +9203,144 @@ let source = {js|
       get() { return this["__on" + t] || null; },
       set(f) { Object.defineProperty(this, "__on" + t, { value: typeof f === "function" || (typeof f === "object" && f !== null) ? f : null, writable: true, configurable: true }); } });
   g.WebSocket = WebSocket;
+  // ---- EventSource (the HTML Standard's server-sent events, 9.2): its
+  // request kept open, its stream parsed as it comes (9.2.6: lines ended
+  // by CRLF, LF or CR, also across pieces; fields event, data, id, retry;
+  // comments), a message event at each blank line; the connection
+  // reestablished when it ends or fails on the network (after the retry
+  // the server set, else 3 s; Last-Event-ID), failed for good on a
+  // status other than 200, a type other than text/event-stream, CORS ----
+  class EventSource extends EventTarget {
+    constructor(url, init = {}) {
+      super();
+      if (arguments.length < 1) throw new TypeError("EventSource: 1 argument needed");
+      let u;
+      try { u = new URL(String(url), g.document ? g.document.baseURI : g.location.href); }
+      catch (e) { throw new g.DOMException("EventSource: '" + url + "' is not a URL", "SyntaxError"); }
+      const creds = !!(init && init.withCredentials);
+      Object.defineProperty(this, "__e", { value: { url: u.href, origin: u.origin, creds, state: 0, retry: 3000,
+        id: null, timer: 0, wait: 10, line: "", cr: false, data: "", type: "", lastId: "" }, configurable: true });
+      this.__connect();
+    }
+    __connect() {
+      const e = this.__e;
+      e.line = ""; e.cr = false; e.data = ""; e.type = "";
+      e.id = D("esOpen", e.url, e.creds ? "include" : "same-origin", e.lastId)[0];
+      e.wait = 10;
+      e.timer = g.setTimeout(() => this.__poll(), 0);
+    }
+    __poll() {
+      const e = this.__e;
+      e.timer = 0;
+      if (e.state === 2) return;
+      const r = D("esPoll", e.id);
+      for (let i = 0; i < r.length && e.state !== 2;) {
+        const k = r[i];
+        if (k === "open") {
+          const status = +r[i + 1], ok = r[i + 2] === "1"; i += 3;
+          // (announce the connection; else fail it: no reconnection)
+          if (ok) { e.state = 1; this.dispatchEvent(new Event("open")); }
+          else { this.__fail(); return; }
+        } else if (k === "data") { this.__parse(r[i + 1]); i += 2; }
+        else if (k === "end") {
+          i += 2;
+          // (the end of the stream, or a network error: what was not
+          // dispatched dropped; reestablished)
+          e.line = ""; e.data = ""; e.type = "";
+          this.__reestablish();
+          return;
+        } else i++;
+      }
+      if (e.state !== 2) { e.wait = r.length ? 10 : Math.min(100, e.wait + 10); e.timer = g.setTimeout(() => this.__poll(), e.wait); }
+    }
+    __fail() {
+      const e = this.__e;
+      if (e.state === 2) return;
+      e.state = 2;
+      if (e.id !== null) { D("esClose", e.id); e.id = null; }
+      this.dispatchEvent(new Event("error"));
+    }
+    __reestablish() {
+      const e = this.__e;
+      if (e.state === 2) return;
+      e.id = null;
+      e.state = 0;
+      this.dispatchEvent(new Event("error"));
+      if (e.state === 2) return;
+      e.timer = g.setTimeout(() => { e.timer = 0; if (e.state === 0) this.__connect(); }, e.retry);
+    }
+    // a piece of the stream: its whole lines processed, the rest kept
+    __parse(text) {
+      const e = this.__e;
+      let i = 0;
+      // (a CR ended the last piece: an LF first in this one is its CRLF's)
+      if (e.cr && text[0] === "\n") i = 1;
+      e.cr = false;
+      let start = i;
+      for (; i < text.length; i++) {
+        const c = text[i];
+        if (c === "\n" || c === "\r") {
+          this.__line(e.line + text.slice(start, i));
+          e.line = "";
+          if (e.state === 2) return;
+          if (c === "\r") { if (i + 1 < text.length) { if (text[i + 1] === "\n") i++; } else e.cr = true; }
+          start = i + 1;
+        }
+      }
+      e.line += text.slice(start);
+    }
+    __line(line) {
+      const e = this.__e;
+      if (line === "") { this.__dispatch(); return; }
+      if (line[0] === ":") return;
+      const colon = line.indexOf(":");
+      let field = line, value = "";
+      if (colon >= 0) { field = line.slice(0, colon); value = line.slice(colon + 1); if (value[0] === " ") value = value.slice(1); }
+      if (field === "event") e.type = value;
+      else if (field === "data") e.data += value + "\n";
+      else if (field === "id") { if (!value.includes("\0")) e.lastId = value; }
+      else if (field === "retry") { if (/^[0-9]+$/.test(value)) e.retry = parseInt(value, 10); }
+    }
+    __dispatch() {
+      const e = this.__e;
+      if (e.data === "") { e.type = ""; return; }
+      const data = e.data.endsWith("\n") ? e.data.slice(0, -1) : e.data;
+      const type = e.type || "message";
+      e.data = ""; e.type = "";
+      this.dispatchEvent(new MessageEvent(type, { data, origin: e.origin, lastEventId: e.lastId }));
+    }
+    get url() { return this.__e.url; }
+    get withCredentials() { return this.__e.creds; }
+    get readyState() { return this.__e.state; }
+    close() {
+      const e = this.__e;
+      if (e.timer) { g.clearTimeout(e.timer); e.timer = 0; }
+      if (e.id !== null) { D("esClose", e.id); e.id = null; }
+      e.state = 2;
+    }
+  }
+  for (const [k, v] of [["CONNECTING", 0], ["OPEN", 1], ["CLOSED", 2]]) {
+    Object.defineProperty(EventSource, k, { value: v, enumerable: true });
+    Object.defineProperty(EventSource.prototype, k, { value: v, enumerable: true });
+  }
+  for (const t of ["open", "message", "error"])
+    Object.defineProperty(EventSource.prototype, "on" + t, { configurable: true, enumerable: true,
+      get() { return this["__on" + t] || null; },
+      set(f) { Object.defineProperty(this, "__on" + t, { value: typeof f === "function" || (typeof f === "object" && f !== null) ? f : null, writable: true, configurable: true }); } });
+  g.EventSource = EventSource;
   // structuredClone (the HTML Standard's): plain values, objects, arrays,
   // Date, RegExp, Map, Set, ArrayBuffer and typed arrays, Blob, Error;
-  // cycles kept; functions and DOM nodes refused (DataCloneError)
-  g.structuredClone = function (value) {
-    const seen = new Map();
+  // cycles kept; functions and DOM nodes refused (DataCloneError). Its
+  // transfer's ArrayBuffers move to the copy (the originals detached)
+  g.structuredClone = function (value, options) {
+    const seen = new Map(), moved = new Set();
+    const list = options !== undefined && options !== null && options.transfer !== undefined ? [...options.transfer] : [];
+    for (const t of list) {
+      if (!(t instanceof ArrayBuffer)) continue;
+      if (moved.has(t)) throw new g.DOMException("structuredClone: an ArrayBuffer transferred twice", "DataCloneError");
+      if (t.detached === true) throw new g.DOMException("structuredClone: a detached ArrayBuffer", "DataCloneError");
+      moved.add(t);
+    }
     const clone = v => {
       if (v === null || typeof v !== "object") {
         if (typeof v === "function" || typeof v === "symbol") throw new g.DOMException("structuredClone: " + typeof v + " cannot be cloned", "DataCloneError");
@@ -7793,7 +9351,11 @@ let source = {js|
       if (v instanceof Date) r = new Date(v.getTime());
       else if (v instanceof RegExp) r = new RegExp(v.source, v.flags);
       else if (v instanceof ArrayBuffer) r = v.slice(0);
-      else if (ArrayBuffer.isView(v)) r = new v.constructor(v.buffer.slice(v.byteOffset, v.byteOffset + v.byteLength));
+      else if (ArrayBuffer.isView(v)) {
+        const b = v.buffer, off = v.byteOffset, n = v instanceof DataView ? v.byteLength : v.length;
+        if (moved.has(b)) { const nb = clone(b); r = { view: v, b: nb, off, n }; seen.set(v, r); return r; }
+        r = new v.constructor(b.slice(off, off + v.byteLength));
+      }
       else if (v instanceof Map) { r = new Map(); seen.set(v, r); for (const [k, x] of v) r.set(clone(k), clone(x)); return r; }
       else if (v instanceof Set) { r = new Set(); seen.set(v, r); for (const x of v) r.add(clone(x)); return r; }
       else if (v instanceof Blob) { r = v.slice(0, v.size, v.type); }
@@ -7812,7 +9374,36 @@ let source = {js|
       seen.set(v, r);
       return r;
     };
-    return clone(value);
+    if (moved.size === 0) return clone(value);
+    // (the moved ArrayBuffers stand in as placeholders, then move, the
+    // views over them made on their new buffers)
+    const holders = new Map();
+    for (const b of moved) holders.set(b, { moved: b });
+    for (const [b, h] of holders) seen.set(b, h);
+    const out = clone(value);
+    const now = new Map();
+    for (const [b, h] of holders) now.set(h, typeof b.transfer === "function" ? b.transfer() : b.slice(0));
+    const fix = new Map();
+    const resolve = x => {
+      if (x === null || typeof x !== "object") return x;
+      if (now.has(x)) return now.get(x);
+      if (x.view !== undefined && x.b !== undefined && now.has(x.b)) {
+        if (!fix.has(x)) fix.set(x, new x.view.constructor(now.get(x.b), x.off, x.n));
+        return fix.get(x);
+      }
+      return x;
+    };
+    const walk = (x, done) => {
+      if (x === null || typeof x !== "object" || done.has(x)) return;
+      done.add(x);
+      if (x instanceof Map) { for (const [k, y] of [...x]) { x.delete(k); x.set(resolve(k), resolve(y)); walk(resolve(y), done); } return; }
+      if (x instanceof Set) { for (const y of [...x]) { if (resolve(y) !== y) { x.delete(y); x.add(resolve(y)); } walk(resolve(y), done); } return; }
+      if (ArrayBuffer.isView(x) || x instanceof ArrayBuffer) return;
+      for (const k of Object.keys(x)) { x[k] = resolve(x[k]); walk(x[k], done); }
+    };
+    const top = resolve(out);
+    walk(top, new Set());
+    return top;
   };
   // requestIdleCallback: soon, its deadline generous (Ariadne's timers
   // run between frames anyway)
@@ -8182,10 +9773,15 @@ let source = {js|
     const list = transfer === undefined || transfer === null ? [] : Array.from(transfer);
     // (a port may be another realm's: told by its class's name)
     const ports = list.filter(p => p && p.constructor && p.constructor.name === "MessagePort");
+    // (its ArrayBuffers transferred: moved to the copy, the originals
+    // detached, those the data does not hold too)
+    const bufs = list.filter(b => b instanceof ArrayBuffer);
+    for (const b of bufs) if (b.detached === true) throw new g.DOMException("postMessage: a detached ArrayBuffer", "DataCloneError");
     let copy;
-    try { copy = g.structuredClone(data); }
+    try { copy = g.structuredClone(data, { transfer: bufs }); }
     catch (e) { throw new g.DOMException("postMessage: the data cannot be cloned", "DataCloneError"); }
-    g.setTimeout(() => g.dispatchEvent(new MessageEvent("message", { data: copy, origin: callerOrigin, source: caller, ports })), 0);
+    for (const b of bufs) { try { if (!b.detached && typeof b.transfer === "function") b.transfer(); } catch (e) {} }
+    g.setTimeout(() => g.dispatchEvent(messageEvent({ data: copy, origin: callerOrigin, source: caller, ports })), 0);
   };
   // a message from another frame: [source] "parent", "top", or
   // "frame:" + the iframe's handle here
@@ -8198,7 +9794,7 @@ let source = {js|
       const el = wrap(source.slice(6), 1, "IFRAME");
       src = el.contentWindow;
     }
-    g.dispatchEvent(new MessageEvent("message", { data, origin, source: src, ports }));
+    g.dispatchEvent(messageEvent({ data, origin, source: src, ports }));
   };
 
   // constraint validation (the HTML Standard's): each control's validity,
@@ -8661,7 +10257,7 @@ let source = {js|
       if (this.__closed) throw new g.DOMException("BroadcastChannel: closed", "InvalidStateError");
       const json = envelope(data, []);
       for (const c of channels) if (c !== this && c.name === this.name && !c.__closed)
-        g.setTimeout(() => { if (!c.__closed) c.dispatchEvent(new MessageEvent("message", { data: unwrap(json).data, origin: g.location.origin })); }, 0);
+        g.setTimeout(() => { if (!c.__closed) c.dispatchEvent(messageEvent({ data: unwrap(json).data, origin: g.location.origin })); }, 0);
       D("postMessage", "bc:" + this.name, json, "*");
     }
     close() { this.__closed = true; channels.delete(this); }
@@ -8669,7 +10265,7 @@ let source = {js|
   g.BroadcastChannel = BroadcastChannel;
   g.__broadcast = function (name, json, origin) {
     for (const c of channels) if (c.name === name && !c.__closed)
-      c.dispatchEvent(new MessageEvent("message", { data: unwrap(json).data, origin }));
+      c.dispatchEvent(messageEvent({ data: unwrap(json).data, origin }));
   };
 
   // the legacy constructors (named constructors): Image, Option, Audio
@@ -8977,7 +10573,9 @@ let source = {js|
     characterSet: { configurable: true, get() { return "UTF-8"; } },
     charset: { configurable: true, get() { return "UTF-8"; } },
     inputEncoding: { configurable: true, get() { return "UTF-8"; } },
-    domain: { configurable: true, get() { return g.location.hostname; }, set(v) {} },
+    // (an opaque origin's: ""; set, in a sandboxed document: refused)
+    domain: { configurable: true, get() { return sandboxed("origin") ? "" : g.location.hostname; },
+      set(v) { if (sandboxed("document-domain")) throw new g.DOMException("document.domain: a sandboxed document", "SecurityError"); } },
     lastModified: { configurable: true, get() {
       const d = new Date(), p = n => String(n).padStart(2, "0");
       return p(d.getMonth() + 1) + "/" + p(d.getDate()) + "/" + d.getFullYear() + " " + p(d.getHours()) + ":" + p(d.getMinutes()) + ":" + p(d.getSeconds());
@@ -9365,7 +10963,7 @@ let source = {js|
         return;
       }
       if (arguments.length < 2) throw new TypeError("KeyframeEffect: 2 arguments needed");
-      if (target !== null && !(target instanceof Element)) throw new TypeError("KeyframeEffect: not an element");
+      if (target !== null && !isElementObject(target)) throw new TypeError("KeyframeEffect: not an element");
       const timing = timingFrom(typeof options === "number" ? { duration: options } : options);
       const comp = options && typeof options === "object" && options.composite !== undefined ? String(options.composite) : "replace";
       if (!["replace", "add", "accumulate"].includes(comp)) throw new TypeError("composite: " + comp);
@@ -9379,7 +10977,7 @@ let source = {js|
     }
     get target() { return this.__target; }
     set target(t) {
-      if (t !== null && !(t instanceof Element)) throw new TypeError("target: not an element");
+      if (t !== null && !isElementObject(t)) throw new TypeError("target: not an element");
       const old = this.__target;
       this.__target = t;
       if (old) animSync(old);
@@ -9789,10 +11387,28 @@ let source = {js|
     return id;
   };
   g.cancelAnimationFrame = id => { const i = rafs.findIndex(r => r.id === id); if (i >= 0) rafs.splice(i, 1); };
+  // a frame wanted without a callback (the fullscreen steps, a resize)
+  g.__wantFrame = () => { if (!rafTimer) rafTimer = g.setTimeout(runFrame, 16); };
+  // the viewport resized (the window's): the resize steps, at the next frame
+  let resizePending = false;
+  g.__resized = () => { resizePending = true; g.__wantFrame(); };
   function runFrame() {
     rafTimer = 0;
     frameStable = false;
+    // (the rendering's update: autofocus candidates flushed before the
+    // animations and the frame's callbacks)
+    if (g.__flushAutofocus) g.__flushAutofocus();
     animFrame();
+    // (the fullscreen requests' and exits' steps, their promises settled;
+    // with events to fire, the rest in a task of its own, after those
+    // promises' reactions: the resize steps, the fullscreen steps' events,
+    // then the callbacks, which their handlers may add to)
+    const events = g.__fsJobs ? g.__fsJobs() : false;
+    if (events || resizePending) g.setTimeout(frameRest, 0); else frameRest();
+  }
+  function frameRest() {
+    if (resizePending) { resizePending = false; const ev = new Event("resize"); ev.__byUser = true; g.dispatchEvent(ev); }
+    if (g.__fsEvents) g.__fsEvents();
     const t = timelineNow(), list = rafs.splice(0);
     frameHeld++;
     try {
@@ -10257,7 +11873,19 @@ let source = {js|
   // Document: an HTML document or an XML one, the page's or another
   Object.defineProperties(Document.prototype, {
     documentElement: { configurable: true, get() { return one(D("documentElement", this.__h)); } },
-    body: { configurable: true, get() { return one(D("body", this.__h)); } },
+    body: { configurable: true, get() { return one(D("body", this.__h)); },
+      // (the HTML Standard's setter: a body or frameset element, in place
+      // of the body, else appended to the document element)
+      set(v) {
+        if (!(v instanceof Element) || v.namespaceURI !== XHTML_NS || (v.localName !== "body" && v.localName !== "frameset"))
+          throw new g.DOMException("body: not a body or frameset element", "HierarchyRequestError");
+        const cur = this.body;
+        if (v === cur) return;
+        if (cur) { cur.parentNode.replaceChild(v, cur); return; }
+        const de = this.documentElement;
+        if (!de) throw new g.DOMException("body: no document element", "HierarchyRequestError");
+        de.appendChild(v);
+      } },
     head: { configurable: true, get() { return one(D("head", this.__h)); } },
     title: { configurable: true, get() { return D("title", this.__h)[0]; }, set(v) { D("setTitle", this.__h, String(v)); } },
     URL: { configurable: true, get() { return this === g.document ? g.location.href : (this.__url || "about:blank"); } },
@@ -10272,8 +11900,8 @@ let source = {js|
   // in lower case in an HTML document)
   function byTagName(root, qname) {
     qname = String(qname);
-    if (qname === "*") return liveList(HTMLCollection, () => D("byTag", root.__h, "*"));
-    return liveList(HTMLCollection, () => D("byTagName", root.__h, qname));
+    if (qname === "*") return liveTreeList(HTMLCollection, () => D("byTag", root.__h, "*"));
+    return liveTreeList(HTMLCollection, () => D("byTagName", root.__h, qname));
   }
   Object.assign(Document.prototype, {
     getElementById(id) { return one(D("byId", this.__h, String(id))); },
@@ -10859,8 +12487,8 @@ let source = {js|
     },
     hasAttribute(q) { return D("getAttr", this.__h, String(q)).length > 0; },
     hasAttributeNS(ns, local) { return D("getAttrNS", this.__h, nullable(ns) ?? "", String(local)).length > 0; },
-    hasAttributes() { return D("attrNames", this.__h).length > 0; },
-    getAttributeNames() { return D("attrNames", this.__h); },
+    hasAttributes() { return attrNamesOf(this).length > 0; },
+    getAttributeNames() { return attrNamesOf(this).slice(); },
     toggleAttribute(q, force) {
       q = String(q);
       if (!validAttrLocal(q)) throw new g.DOMException("'" + q + "' is not a valid attribute name", "InvalidCharacterError");
@@ -10884,7 +12512,7 @@ let source = {js|
     getElementsByTagNameNS(ns, local) { ns = nullable(ns) ?? ""; local = String(local); return liveList(HTMLCollection, () => D("byTagNameNS", this.__h, ns, local)); },
     // the Attr objects: one for each attribute, while it is there
     __attrs() {
-      const r = D("attrList", this.__h), out = [];
+      const r = attrListOf(this), out = [];
       const cache = this.__attrCache || (this.__attrCache = new Map());
       for (let i = 0; i + 3 < r.length; i += 4) {
         const key = r[i] + "\u0000" + r[i + 2];
@@ -10976,10 +12604,20 @@ let source = {js|
     }
   }
   g.Attr = Attr;
+  // an element's attributes' names and list, kept while nothing was
+  // written (clock): a loop over el.attributes asked for both at each
+  // step, length and item(i), Repubblica's ad script 480 000 times a minute
+  function attrCacheOf(el) {
+    let c = el.__ac;
+    if (!c || c.at !== clock.n) { c = { at: clock.n, names: null, list: null }; Object.defineProperty(el, "__ac", { value: c, writable: true, configurable: true }); }
+    return c;
+  }
+  function attrNamesOf(el) { const c = attrCacheOf(el); return c.names || (c.names = D("attrNames", el.__h)); }
+  function attrListOf(el) { const c = attrCacheOf(el); return c.list || (c.list = D("attrList", el.__h)); }
   // NamedNodeMap: an element's attributes, live (indexes, names)
   class NamedNodeMap {
     constructor() { if (!internal) throw new TypeError("Illegal constructor"); }
-    get length() { return D("attrNames", this.__el.__h).length; }
+    get length() { return attrNamesOf(this.__el).length; }
     item(i) { return this.__el.__attrs()[u32(i)] || null; }
     getNamedItem(q) { return this.__el.getAttributeNode(q); }
     getNamedItemNS(ns, local) { return this.__el.getAttributeNodeNS(ns, local); }
@@ -11019,7 +12657,7 @@ let source = {js|
       ownKeys(t) {
         const n = t.length, keys = [];
         for (let i = 0; i < n; i++) keys.push(String(i));
-        for (const q of D("attrNames", t.__el.__h)) if (!keys.includes(q)) keys.push(q);
+        for (const q of attrNamesOf(t.__el)) if (!keys.includes(q)) keys.push(q);
         return keys;
       },
       getOwnPropertyDescriptor(t, k) {
@@ -11049,18 +12687,33 @@ let source = {js|
   class MediaList {
     constructor() { if (!internal) throw new TypeError("Illegal constructor"); }
     get mediaText() { return this.__list.join(", "); }
-    set mediaText(v) { this.__list = String(v ?? "").split(",").map(x => x.trim().replace(/\s+/g, " ")).filter(Boolean); this.__changed && this.__changed(); }
+    set mediaText(v) { this.__list = D("cssMediaList", String(v ?? "")); this.__changed && this.__changed(); }
     get length() { return this.__list.length; }
     item(i) { return this.__list[i >>> 0] ?? null; }
-    appendMedium(m) { m = String(m).trim(); if (m && !this.__list.includes(m)) { this.__list.push(m); this.__changed && this.__changed(); } }
+    // (CSSOM: the medium parsed as one query, an invalid one "not all";
+    // appended unless an equal one is there; deleted: all equal to it)
+    appendMedium(m) {
+      if (!arguments.length) throw new TypeError("appendMedium: a medium is required");
+      const q = D("cssMediaList", String(m));
+      if (q.length !== 1 || this.__list.includes(q[0])) return;
+      this.__list.push(q[0]); this.__changed && this.__changed();
+    }
     deleteMedium(m) {
-      const i = this.__list.indexOf(String(m).trim());
-      if (i < 0) throw new g.DOMException("no medium " + m, "NotFoundError");
-      this.__list.splice(i, 1); this.__changed && this.__changed();
+      if (!arguments.length) throw new TypeError("deleteMedium: a medium is required");
+      const q = D("cssMediaList", String(m));
+      const kept = q.length === 1 ? this.__list.filter(x => x !== q[0]) : this.__list;
+      if (kept.length === this.__list.length) throw new g.DOMException("no medium " + m, "NotFoundError");
+      this.__list = kept; this.__changed && this.__changed();
     }
     toString() { return this.mediaText; }
   }
-  const mediaList = (text, changed) => { const m = inst(MediaList); m.__list = []; m.mediaText = text; m.__changed = changed; return m; };
+  const mediaList = (text, changed) => {
+    const m = inst(MediaList);
+    for (const k of ["__list", "__changed"]) Object.defineProperty(m, k, { value: undefined, writable: true, configurable: true });
+    Object.defineProperty(m, "__items", { value: () => m.__list });
+    m.__list = D("cssMediaList", String(text ?? "")); m.__changed = changed;
+    return new Proxy(m, nodeListHandler);
+  };
   class CSSRuleList {
     constructor() { if (!internal) throw new TypeError("Illegal constructor"); }
     get length() { return this.__items().length; }
@@ -11096,6 +12749,7 @@ let source = {js|
   class CSSMediaRule extends CSSConditionRule {
     get type() { return 4; }
     get media() { return this.__media || (this.__media = mediaList(this.__cond, () => { this.__cond = this.__media.mediaText; changed(this); })); }
+    set media(v) { this.media.mediaText = v; }
     get conditionText() { return this.media.mediaText; }
     get cssText() { return blockText("@media " + this.media.mediaText, this.__rules); }
   }
@@ -11135,6 +12789,7 @@ let source = {js|
     get type() { return 6; }
     get selectorText() { return this.__cond; } set selectorText(v) { this.__cond = String(v).trim(); changed(this); }
     get style() { return this.__style; }
+    set style(v) { this.__style.cssText = v; }
     get cssText() { const d = this.__style.cssText; return "@page" + (this.__cond ? " " + this.__cond : "") + " {" + (d ? " " + d : "") + " }"; }
   }
   class CSSFontFaceRule extends CSSRule {
@@ -11163,14 +12818,39 @@ let source = {js|
     findRule(key) { return this.__rules.find(r => r.keyText === String(key)) || null; }
     get cssText() { return blockText("@keyframes " + this.__cond, this.__rules); }
   }
+  // (CSSOM's serialize a string: in double quotes, " and \ escaped, the
+  // control characters as code points)
+  const cssString = s => '"' + String(s).replace(/[\0-\x1f\x7f"\\]/g, c =>
+    c === '"' || c === "\\" ? "\\" + c : c === "\0" ? "\ufffd" : "\\" + c.charCodeAt(0).toString(16) + " ") + '"';
+  // an @import (CSS Cascade 5's: url, layer, supports(), media), its sheet
+  // made when first asked for: one per rule, though two import one URL;
+  // none if its supports() does not hold (not fetched)
   class CSSImportRule extends CSSRule {
     get type() { return 3; }
-    get href() { const m = /^(?:url\(\s*)?["']?([^"')\s]*)["']?\)?/.exec(this.__cond); return m ? m[1] : ""; }
-    get media() { return this.__media || (this.__media = mediaList(this.__cond.replace(/^(url\([^)]*\)|"[^"]*"|'[^']*')\s*/, ""), () => changed(this))); }
-    get styleSheet() { return null; }
-    get layerName() { return null; }
-    get supportsText() { return null; }
-    get cssText() { const m = this.media.mediaText; return "@import url(\"" + this.href + "\")" + (m ? " " + m : "") + ";"; }
+    get href() { return this.__href; }
+    get media() { return this.__media || (this.__media = mediaList(this.__mediaText, () => changed(this))); }
+    set media(v) { this.media.mediaText = v; }
+    get layerName() { return this.__layer; }
+    get supportsText() { return this.__supportsText; }
+    get styleSheet() {
+      if (!this.__supportsOk) return null;
+      if (this.__child) return this.__child;
+      const s = inst(CSSStyleSheet), parent = this.__sheet;
+      s.__ownerRule = this; s.__docs = new Set();
+      let u = null;
+      try { u = new URL(this.__href, (parent && parent.__href) || g.document.baseURI); } catch (e) {}
+      s.__href = u ? u.href : this.__href;
+      // (a data: URL's sheet is clean, Fetch's basic response; another origin's not)
+      s.__clean = !u || u.protocol === "data:" || u.origin === g.location.origin;
+      s.__importUrl = s.__href;
+      s.__media = this.media;
+      return (this.__child = s);
+    }
+    get cssText() {
+      const m = this.media.mediaText, l = this.__layer, su = this.__supportsText;
+      return "@import url(" + cssString(this.__href) + ")" + (l === null ? "" : l ? " layer(" + l + ")" : " layer")
+        + (su === null ? "" : " supports(" + su + ")") + (m ? " " + m : "") + ";";
+    }
   }
   class CSSNamespaceRule extends CSSRule {
     get type() { return 10; }
@@ -11190,7 +12870,10 @@ let source = {js|
     if (!C) return null;
     const r = inst(C);
     r.__sheet = sheet; r.__parent = parent || null; r.__cond = j.cond || ""; r.__sel = j.sel || "";
-    if (j.decls) r.__style = declarationBlock({ __list: j.decls.map(([name, value, important]) => ({ name, value, important })),
+    if (j.t === "import") {
+      r.__href = j.href; r.__layer = j.layer; r.__supportsText = j.supports; r.__supportsOk = j.supportsOk; r.__mediaText = j.media;
+    }
+    if (j.decls) r.__style = declarationBlock({ __list: j.decls.reduce((out, [name, value, important]) => (addDecl(out, { name, value, important }), out), []),
                                                 __changed: () => changed(r), __rule: r });
     if (j.rules) r.__rules = j.rules.map(x => makeRule(x, sheet, r)).filter(Boolean);
     else if (C.prototype instanceof CSSGroupingRule) r.__rules = [];
@@ -11207,12 +12890,24 @@ let source = {js|
     if (sheet && sheet.__constructed && j.t === "import") throw new g.DOMException("@import in a constructed sheet", "SyntaxError");
     if (!top && (j.t === "import" || j.t === "namespace")) throw new g.DOMException("@" + j.t + " only at the top", "HierarchyRequestError");
     // @import and @namespace before the others (the hierarchy's constraints)
-    const kinds = owner.__rules.map(r => r instanceof CSSImportRule ? 0 : r instanceof CSSNamespaceRule ? 1 : 2);
+    const kindOf = r => r instanceof CSSImportRule ? 0 : r instanceof CSSNamespaceRule ? 1 : 2;
     const k = j.t === "import" ? 0 : j.t === "namespace" ? 1 : 2;
-    if (kinds.slice(0, index).some(x => x > k) || kinds.slice(index).some(x => x < k))
-      throw new g.DOMException("a rule out of place", "HierarchyRequestError");
+    if (k === 2) {
+      // (another rule: only not before the leading @import and @namespace
+      // ones, found from the start; the kinds of all the rules made at each
+      // insertRule were quadratic in their number)
+      let lead = 0;
+      while (lead < owner.__rules.length && kindOf(owner.__rules[lead]) < 2) lead++;
+      if (index < lead) throw new g.DOMException("a rule out of place", "HierarchyRequestError");
+    } else {
+      const kinds = owner.__rules.map(kindOf);
+      if (kinds.slice(0, index).some(x => x > k) || kinds.slice(index).some(x => x < k))
+        throw new g.DOMException("a rule out of place", "HierarchyRequestError");
+    }
     owner.__rules.splice(index, 0, makeRule(j, sheet, top ? null : owner));
-    changed(owner.__rules[index]);
+    const r = owner.__rules[index];
+    if (top && r && r.__sheet === owner) owner.__changed({ i: index, t: r.cssText });
+    else changed(r);
     return index;
   }
   function deleteFrom(owner, index) {
@@ -11220,17 +12915,21 @@ let source = {js|
     if (index >= owner.__rules.length) throw new g.DOMException("the index is past the rules", "IndexSizeError");
     const [r] = owner.__rules.splice(index, 1);
     r.__parent = null;
-    if (owner.__sheet || owner instanceof CSSStyleSheet) (owner.__sheet || owner).__changed();
+    if (owner instanceof CSSStyleSheet) owner.__changed({ i: index });
+    else if (owner.__sheet) owner.__sheet.__changed();
     r.__sheet = null;
   }
   class StyleSheet {
     constructor() { if (!internal && !(this instanceof CSSStyleSheet)) throw new TypeError("Illegal constructor"); }
     get type() { return "text/css"; }
     get href() { return this.__href || null; }
-    get ownerNode() { return this.__owner || null; }
-    get parentStyleSheet() { return null; }
+    // (its element removed: the sheet removed, CSSOM's remove a CSS style sheet)
+    get ownerNode() { const o = this.__owner; return o && o.isConnected && o.__sheet === this ? o : null; }
+    // (an @import's sheet: the sheet of its rule, until the rule is removed)
+    get parentStyleSheet() { const r = this.__ownerRule; return r && r.__sheet || null; }
     get title() { const o = this.__owner; return o && o.getAttribute("title") || null; }
     get media() { return this.__media || (this.__media = mediaList((this.__owner && this.__owner.getAttribute("media")) || this.__mediaText || "", () => {})); }
+    set media(v) { this.media.mediaText = v; }
     get disabled() { return !!this.__disabled; }
     set disabled(v) { this.__disabled = !!v; this.__changed(); }
   }
@@ -11243,7 +12942,7 @@ let source = {js|
       this.__mediaText = typeof options.media === "string" ? options.media : options.media ? String(options.media.mediaText || "") : "";
       this.__docs = new Set();
     }
-    get ownerRule() { return null; }
+    get ownerRule() { const r = this.__ownerRule; return r && r.__sheet ? r : null; }
     __origin() {
       // a sheet of another origin: its rules hidden (CSSOM's origin-clean flag)
       if (this.__href && !this.__clean) throw new g.DOMException("the sheet is another origin's", "SecurityError");
@@ -11267,9 +12966,9 @@ let source = {js|
     }
     get __text() { return this.__disabled ? "" : this.__rules.map(r => r.cssText).join("\n"); }
     // its text to the cascade: its element's sheet, or the documents' adopting it
-    __changed() {
+    __changed(op) {
       if (this.__constructed) { for (const d of this.__docs) d.__syncAdopted(); return; }
-      if (this.__owner) D("setSheetText", this.__owner.__h, this.__base, this.__text);
+      if (this.__owner) sheetChanged(this, op);
     }
   }
   // an element's sheet: a <style>'s, made again when its text changes; a
@@ -11290,19 +12989,37 @@ let source = {js|
     if (el.__sheet && el.__sheet.__base === base) return el.__sheet;
     let text = base;
     if (isLink) { const r = D("sheetText", el.__h); if (!r.length) { return null; } text = r[0]; }
-    if (el.__sheet) D("clearSheetText", el.__h);
+    if (el.__sheet) { el.__sheet.__synced = false; D("clearSheetText", el.__h); }
     const s = inst(CSSStyleSheet);
     s.__owner = el; s.__base = base; s.__docs = new Set();
     if (isLink) {
       let u = null;
       try { u = new URL(base, el.ownerDocument.baseURI); } catch (e) {}
       s.__href = u ? u.href : base;
-      s.__clean = !u || u.origin === g.location.origin || el.hasAttribute("crossorigin");
+      // (a data: URL's: Fetch's answer a basic one, as the document's own
+      // origin's; its rules readable)
+      s.__clean = !u || u.origin === g.location.origin || u.protocol === "data:" || el.hasAttribute("crossorigin");
     }
-    s.__rules = parseRules(text, s, null);
+    s.__unparsed = text;
     el.__sheet = s;
     return s;
   }
+  // (an element's sheet's rules parsed when first asked for, by cssRules,
+  // a rule's insertion or deletion, its text: reading el.sheet or
+  // document.styleSheets alone, as pages do to find a sheet by its href,
+  // parses nothing: Amazon's results, 1.8 s of sheets parsed for nothing)
+  Object.defineProperty(CSSStyleSheet.prototype, "__rules", { configurable: true,
+    get() {
+      // (an @import's sheet: its text once fetched, the window's)
+      if (this.__importUrl !== undefined && this.__parsed === undefined && this.__unparsed === undefined) {
+        const r = D("importText", this.__importUrl);
+        if (!r.length) return [];
+        this.__unparsed = r[0];
+      }
+      if (this.__unparsed !== undefined) { const t = this.__unparsed; this.__unparsed = undefined; this.__parsed = parseRules(t, this, null); }
+      return this.__parsed;
+    },
+    set(v) { this.__unparsed = undefined; this.__parsed = v; } });
   for (const k of ["HTMLStyleElement", "HTMLLinkElement"])
     if (ifaces[k]) Object.defineProperty(ifaces[k].prototype, "sheet", { configurable: true, get() { return elementSheet(this); } });
   // StyleSheetList: the document's sheets, in tree order, live
@@ -11312,19 +13029,83 @@ let source = {js|
     item(i) { return this.__items()[i >>> 0] ?? null; }
     [Symbol.iterator]() { return this.__items().values(); }
   }
+  // document.all (the HTML Standard's HTMLAllCollection): the document's
+  // elements in tree order, by index, or by id or name (one element, or
+  // an HTMLCollection of those), callable (its legacy caller); with
+  // [[IsHTMLDDA]] (jsd's __htmlDDA): typeof "undefined", falsy, == null,
+  // as browsers' (a page's !v && v !== document.all: YouTube's Polymer
+  // Resin, its search results hidden). Without that slot, none (a truthy
+  // document.all is old IE's to scripts)
+  class HTMLAllCollection {
+    constructor() { if (!internal) throw new TypeError("Illegal constructor"); }
+    get length() { return this.__els().length; }
+    item(nameOrIndex) {
+      if (nameOrIndex === undefined) return null;
+      const k = String(nameOrIndex), els = this.__els();
+      // (an array index: the element there)
+      if (/^(0|[1-9][0-9]*)$/.test(k) && +k < 4294967295) return els[+k] ?? null;
+      return this.namedItem(k);
+    }
+    namedItem(name) {
+      name = String(name);
+      if (name === "") return null;
+      const named = () => this.__els().filter(e => e.id === name || (allNamedTags.has(e.localName) && e.namespaceURI === XHTML_NS && e.getAttribute("name") === name));
+      const l = named();
+      return l.length === 0 ? null : l.length === 1 ? l[0] : collection(HTMLCollection, named, true);
+    }
+    [Symbol.iterator]() { return this.__els().values(); }
+  }
+  const allNamedTags = new Set(["a", "button", "embed", "form", "frame", "frameset", "iframe", "img", "input", "map", "meta", "object", "select", "textarea"]);
+  const allCollections = new WeakMap();
+  const allCollectionOf = doc => {
+    const known = allCollections.get(doc);
+    if (known) return known;
+    const els = () => [...doc.getElementsByTagName("*")];
+    const target = function () {};
+    // (a function's own length and name: not the collection's)
+    delete target.length; delete target.name;
+    Object.setPrototypeOf(target, HTMLAllCollection.prototype);
+    Object.defineProperty(target, "__els", { value: els });
+    const isIndex = k => typeof k === "string" && /^(0|[1-9][0-9]*)$/.test(k);
+    const p = new Proxy(target, {
+      get(t, k, r) {
+        if (isIndex(k)) return els()[+k];
+        if (typeof k === "string" && !(k in t)) { const v = HTMLAllCollection.prototype.namedItem.call(r, k); return v === null ? undefined : v; }
+        return Reflect.get(t, k, r);
+      },
+      has(t, k) { return isIndex(k) ? +k < els().length : (k in t) || (typeof k === "string" && HTMLAllCollection.prototype.namedItem.call(p, k) !== null); },
+      apply(t, self, args) { return args.length ? HTMLAllCollection.prototype.item.call(p, args[0]) : null; },
+    });
+    g.__htmlDDA(p);
+    allCollections.set(doc, p);
+    return p;
+  };
+  if (typeof g.__htmlDDA === "function") {
+    Object.defineProperty(Document.prototype, "all", { configurable: true, enumerable: true, get() { return allCollectionOf(this); } });
+    g.HTMLAllCollection = HTMLAllCollection;
+  }
   Object.defineProperty(Document.prototype, "styleSheets", { configurable: true, get() {
     if (this.__sheets) return this.__sheets;
     const t = inst(StyleSheetList), doc = this;
     // (the elements, and the sheets they have, kept while the tree does
     // not change: a script polling styleSheets for its link's sheet, as
     // require-css does every 10 ms, asks again only for the sheets not
-    // in yet; a link's arrives without a change)
+    // in yet; a link's arrives without a change). Asked at each length
+    // and item: jsd remembers both calls below within a run, until the
+    // run writes (a loop over sheets and rules, as Google's ads make,
+    // walks the tree once, not twice per sheet: mynos-3a9g.81)
     let cache = null;
     Object.defineProperty(t, "__items", { value: () => {
-      const v = D("domVersion")[0], els = [...doc.querySelectorAll("style, link")];
-      // (the parser's additions do not count as changes: the list compared too)
-      if (!cache || cache.v !== v || cache.els.length !== els.length || cache.els.some((e, i) => e !== els[i]))
-        cache = { v, els, known: new Map() };
+      // (the tree walked again only once it changed: a script's change or
+      // the parser's addition; a page reading styleSheets thousands of
+      // times a second, as radio24.it's, walked 7700 nodes each time)
+      const v = D("domVersion")[0];
+      if (!cache || cache.v !== v) {
+        const els = [...doc.querySelectorAll("style, link")];
+        if (!cache || cache.els.length !== els.length || cache.els.some((e, i) => e !== els[i]))
+          cache = { v, els, known: new Map() };
+        else cache.v = v;
+      }
       const out = [];
       for (const e of cache.els) {
         let s = cache.known.get(e);
@@ -11866,7 +13647,7 @@ let source = {js|
   const bodyCompiled = new Map();
   function bodyHandler(type) {
     const d = g.document, b = d && d.body;
-    if (!b || !(b.localName === "body" || b.localName === "frameset")) return null;
+    if (!b || !(b.localName === "body" || b.localName === "frameset") || sandboxed("scripts")) return null;
     const code = b.getAttribute("on" + type);
     if (code === null) return null;
     const key = type + "\u0000" + code;
@@ -11902,9 +13683,13 @@ let source = {js|
     lock() { return Promise.reject(new g.DOMException("screen.orientation.lock: not here", "NotSupportedError")); }
     unlock() {}
   }
+  // (CSSOM View: the screen's size, the display's as the window knows it
+  // (else the viewport's); its available area the same, the system's bars
+  // not known to Ariadne)
+  const screenInfo = () => D("screenInfo").map(Number);
   class Screen extends EventTarget {
-    get width() { return view().w; } get height() { return view().h; }
-    get availWidth() { return view().w; } get availHeight() { return view().h; }
+    get width() { return screenInfo()[0] || view().w; } get height() { return screenInfo()[1] || view().h; }
+    get availWidth() { return screenInfo()[0] || view().w; } get availHeight() { return screenInfo()[1] || view().h; }
     get availLeft() { return 0; } get availTop() { return 0; }
     get colorDepth() { return 24; } get pixelDepth() { return 24; }
     get orientation() { return this.__o || (this.__o = new ScreenOrientation()); }
@@ -11957,7 +13742,12 @@ let source = {js|
     const el = d.__focused && d.__focused.isConnected ? d.__focused : d.body;
     if (el) try { D("setFocus", d.__h, el.__h); } catch (e) {}
   };
-  Object.assign(g, { stop() {}, blur() {}, close() {}, moveTo() {}, moveBy() {}, resizeTo() {}, resizeBy() {},
+  Object.assign(g, { stop() {
+      // (stop document loading: the navigation this page asked for, not
+      // begun yet, dropped; the Navigation API's ongoing one aborted)
+      D("stopNavigation");
+      if (typeof g.__abortNavigation === "function") g.__abortNavigation();
+    }, blur() {}, close() {}, moveTo() {}, moveBy() {}, resizeTo() {}, resizeBy() {},
                      print() {}, captureEvents() {}, releaseEvents() {} });
 
   class ResizeObserver { constructor() {} observe() {} unobserve() {} disconnect() {} }
@@ -12073,7 +13863,7 @@ let source = {js|
         // first frame of that name, only if its document is same origin
         // with this window: a real window of this runtime, not a proxy)
         const f = one(D("namedFrame", g.document.__h, n));
-        if (f) { const w = f.contentWindow; if (w && w.__ctxId !== undefined) return w; }
+        if (f) { const w = f.contentWindow; if (w && !crossOriginWindows.has(w) && w.__ctxId !== undefined) return w; }
         const r = nodesOf(D("namedGet", g.document.__h, n));
         return r.length === 0 ? undefined : r.length === 1 ? r[0] : collection(HTMLCollection, () => r, false);
       }, set(v) {
@@ -12120,7 +13910,10 @@ let source = {js|
   // gives (appCodeName, appName, appVersion, product, productSub; vendor
   // may be ""), the language, the platform, no plugins; sendBeacon: a POST
   // sent after this run, its answer unread
-  const ua = "Mozilla/5.0 (MyNOS; rv:128.0) Ariadne/0.1";   // (loader.ml's user_agent)
+  // (Ariadne's User-Agent, its requests': loader.ml's user_agent; the
+  // processor, uname's)
+  let uaInfo = null;
+  const uaOf = () => uaInfo || (uaInfo = D("userAgent"));
   // navigator.clipboard (the Clipboard API's text): written at any time,
   // read only during the user's activation
   const asyncClipboard = Object.freeze({
@@ -12136,15 +13929,18 @@ let source = {js|
   });
   class Navigator {
     get clipboard() { return asyncClipboard; }
-    get userAgent() { return ua; }
+    get userAgent() { return uaOf()[0]; }
     get appCodeName() { return "Mozilla"; }
     get appName() { return "Netscape"; }
-    get appVersion() { return ua.slice("Mozilla/".length); }
+    // (the HTML Standard's navigator compatibility mode: Gecko's, as the
+    // User-Agent's tokens say: appVersion, productSub, oscpu)
+    get appVersion() { return "5.0 (X11)"; }
     get product() { return "Gecko"; }
-    get productSub() { return "20030107"; }
+    get productSub() { return "20100101"; }
     get vendor() { return ""; }
     get vendorSub() { return ""; }
-    get platform() { return "MyNOS"; }
+    get platform() { return "MyNOS " + uaOf()[1]; }
+    get oscpu() { return "MyNOS " + uaOf()[1]; }
     get language() { return "en"; }
     get languages() { return ["en"]; }
     get cookieEnabled() { return true; }
@@ -12155,6 +13951,9 @@ let source = {js|
     get pdfViewerEnabled() { return false; }
     get doNotTrack() { return null; }
     // the user's activation (the HTML Standard's): clicked ever, and lately
+    // Media Capabilities (W3C): decoding, as mediad does it (in software:
+    // smooth up to 480p at 30 frames a second, not power efficient)
+    get mediaCapabilities() { return mediaCaps || (mediaCaps = Object.create(MediaCapabilitiesI.prototype)); }
     get userActivation() {
       const a = D("activation");
       const u = Object.create(UserActivationI.prototype);
@@ -12172,16 +13971,60 @@ let source = {js|
     }
   }
   g.Navigator = Navigator;
+  let mediaCaps = null;
+  const MediaCapabilitiesI = opaqueInterface("MediaCapabilities");
+  // (a valid media MIME type with one codec at most: video/, audio/)
+  const mcType = (t, kind) => {
+    const m = /^\s*([a-z]+)\/([a-z0-9.+-]+)\s*(;.*)?$/i.exec(String(t));
+    if (!m || m[1].toLowerCase() !== kind) return null;
+    const c = /;\s*codecs\s*=\s*(?:"([^"]*)"|([^;]*))/i.exec(m[3] || "");
+    if (c && (c[1] !== undefined ? c[1] : c[2]).split(",").length > 1) return null;
+    return m;
+  };
+  Object.assign(MediaCapabilitiesI.prototype, {
+    decodingInfo(config) {
+      return new Promise((resolve, reject) => {
+        const bad = m => reject(new TypeError("decodingInfo: " + m));
+        if (!config || typeof config !== "object") return bad("not a configuration");
+        if (!["file", "media-source", "webrtc"].includes(config.type)) return bad("its type");
+        if (!config.video && !config.audio) return bad("neither audio nor video");
+        let supported = true, smooth = true;
+        const playable = t => {
+          if (config.type === "media-source") return MediaSource.isTypeSupported(t);
+          try { return D("mediaCanPlay", t)[0] !== ""; } catch (e) { return false; }
+        };
+        if (config.video) {
+          const v = config.video;
+          if (!mcType(v.contentType, "video")) return bad("the video's contentType");
+          for (const k of ["width", "height", "bitrate"]) if (!(Number(v[k]) > 0) && v[k] !== 0) return bad("the video's " + k);
+          const fps = Number(v.framerate);
+          if (!(fps > 0) || !isFinite(fps)) return bad("the video's framerate");
+          if (!playable(v.contentType)) supported = false;
+          if (Number(v.width) * Number(v.height) * fps > 854 * 480 * 30) smooth = false;
+        }
+        if (config.audio) {
+          if (!mcType(config.audio.contentType, "audio")) return bad("the audio's contentType");
+          if (!playable(config.audio.contentType)) supported = false;
+        }
+        resolve({ supported, smooth: supported && smooth, powerEfficient: false, configuration: config });
+      });
+    },
+    encodingInfo(config) {
+      return Promise.resolve({ supported: false, smooth: false, powerEfficient: false, configuration: config });
+    } });
   g.navigator = new Navigator();
   g.clientInformation = g.navigator;
   g.devicePixelRatio = 1;
-  for (const [k, f] of [["innerWidth", v => v.w], ["innerHeight", v => v.h], ["outerWidth", v => v.w],
-                        ["outerHeight", v => v.h], ["scrollX", v => v.sx], ["scrollY", v => v.sy],
+  // (CSSOM View: outerWidth, outerHeight the browser window's, its tabs
+  // and toolbar with the viewport; the window's own size, else the
+  // viewport's)
+  for (const [k, f] of [["innerWidth", v => v.w], ["innerHeight", v => v.h], ["outerWidth", v => screenInfo()[2] || v.w],
+                        ["outerHeight", v => screenInfo()[3] || v.h], ["scrollX", v => v.sx], ["scrollY", v => v.sy],
                         ["pageXOffset", v => v.sx], ["pageYOffset", v => v.sy]])
     Object.defineProperty(g, k, { get: () => f(view()), configurable: true });
   // getComputedStyle: the cascade's computed values (the browser's)
   g.getComputedStyle = function (el, pseudo) {
-    if (!(el instanceof Element)) throw new TypeError("getComputedStyle: not an Element");
+    if (!isElementObject(el)) throw new TypeError("getComputedStyle: not an Element");
     return declarationBlock({ __computed: el, __readonly: true });
   };
   g.CSSStyleDeclaration = CSSStyleDeclaration;
@@ -12221,9 +14064,17 @@ let source = {js|
   const session = (() => { const m = new Map(); return { get: k => m.has(k) ? m.get(k) : null, set: (k, v) => m.set(k, v),
     remove: k => m.delete(k), clear: () => m.clear(), keys: () => [...m.keys()] }; })();
   g.Storage = Storage;
-  g.localStorage = storageProxy(new Storage(local));
-  g.sessionStorage = storageProxy(new Storage(session));
-  g.alert = m => console.log("alert: " + m);
+  // (an opaque origin's, a sandboxed document's without allow-same-origin:
+  // no storage, a SecurityError)
+  for (const [k, v] of [["localStorage", local], ["sessionStorage", session]]) {
+    const store = storageProxy(new Storage(v));
+    Object.defineProperty(g, k, { configurable: true, enumerable: true, get() {
+      if (sandboxed("origin")) throw new g.DOMException(k + ": an opaque origin's document", "SecurityError");
+      return store; } });
+  }
+  // (alert, confirm, prompt: nothing shown; a sandboxed document's without
+  // allow-modals, not even logged)
+  g.alert = m => { if (!sandboxed("modals")) console.log("alert: " + m); };
   g.confirm = () => false; g.prompt = () => null;
   g.scrollTo = g.scroll = function (x, y) {
     // (options: what is not given stays)
@@ -12250,18 +14101,299 @@ let source = {js|
         g.parent = p; g.top = p.top;
         // one agent: one tree clock (the live collections' caches)
         if (p.__clock) clock = p.__clock;
+        if (p.__treeClock) treeClock = p.__treeClock;
         Object.defineProperty(g, "frameElement", { configurable: true, get() { return frameHandle ? p.__nodeObject(frameHandle) : null; } });
       } else {
         g.parent = proxyFor("parent"); g.top = proxyFor("top");
         g.frameElement = null;
       }
     }
-    // Location (the HTML Standard): its URL, and navigating: Ariadne goes
-    // there after this run (navigation is asynchronous); a change of the
-    // fragment alone stays in the page (a scroll, hashchange)
+    // ---- navigating (the HTML Standard's 7.4): the document's session
+    // history entries, shared by History and the Navigation API (7.2.6):
+    // each its URL, its classic history state, its navigation API state,
+    // its key and id. A navigation fires navigate at window.navigation
+    // first (cancelable, interceptable: a same-origin one made
+    // same-document by its handlers); a change of the fragment alone, a
+    // pushState or replaceState, a traversal among these entries stay in
+    // the page; another URL Ariadne loads (after this run) ----
     let here = new URL(url);
-    const navigate = (to, replace) => {
-      const u = new URL(String(to), (g.document && g.document.baseURI) || here.href);
+    const uuid = () => g.crypto && g.crypto.randomUUID ? g.crypto.randomUUID()
+      : Math.random().toString(16).slice(2) + Date.now().toString(16);
+    const newEntry = (u, state, navState, key) => ({ url: u.href, state, navState, key: key || uuid(), id: uuid(), obj: null, gone: false });
+    const entries = [newEntry(here, null, undefined)];
+    let at = 0;
+    const sameOrigin = u => u.origin === here.origin || (here.origin === "null" && u.href.split("#")[0] === here.href.split("#")[0]);
+    // (StructuredSerializeForStorage: a copy kept; the caller's errors its own)
+    const serialize = v => v === undefined ? undefined : g.structuredClone(v);
+    const deferred = () => { let res, rej; const p = new Promise((a, b) => { res = a; rej = b; }); p.catch(() => {}); return { p, res, rej }; };
+
+    class NavigationHistoryEntry extends EventTarget {
+      constructor() { super(); if (!internal) throw new TypeError("Illegal constructor"); }
+      get url() { return this.__e.url; }
+      get key() { return this.__e.gone ? "" : this.__e.key; }
+      get id() { return this.__e.gone ? "" : this.__e.id; }
+      get index() { return entries.indexOf(this.__e); }
+      get sameDocument() { return entries.includes(this.__e); }
+      getState() { const s = this.__e.navState; return s === undefined ? undefined : g.structuredClone(s); }
+    }
+    const entryObj = e => {
+      if (e.obj) return e.obj;
+      internal = true;
+      try { e.obj = new NavigationHistoryEntry(); } finally { internal = false; }
+      Object.defineProperty(e.obj, "__e", { value: e });
+      return e.obj;
+    };
+    // entries gone (forward ones a push cut off, one replaced): disposed
+    const dispose = list => {
+      for (const e of list) {
+        e.gone = true;
+        if (e.obj) { const ev = new Event("dispose"); ev.__byUser = true; e.obj.dispatchEvent(ev); }
+      }
+    };
+    class NavigationDestination {
+      constructor() { if (!internal) throw new TypeError("Illegal constructor"); }
+      get url() { return this.__d.url; }
+      get key() { return this.__d.key; }
+      get id() { return this.__d.id; }
+      get index() { return this.__d.index; }
+      get sameDocument() { return this.__d.sameDocument; }
+      getState() { const s = this.__d.navState; return s === undefined ? undefined : g.structuredClone(s); }
+    }
+    const destinationOf = d => {
+      internal = true;
+      let o; try { o = new NavigationDestination(); } finally { internal = false; }
+      Object.defineProperty(o, "__d", { value: d });
+      return o;
+    };
+    class NavigateEvent extends Event {
+      constructor(type, init) {
+        super(type, init);
+        if (!init || init.navigationType === undefined || init.destination === undefined)
+          throw new TypeError("NavigateEvent: navigationType and destination are needed");
+        if (!["push", "replace", "reload", "traverse"].includes(init.navigationType))
+          throw new TypeError("NavigateEvent: no such navigationType");
+        if (!(init.destination instanceof NavigationDestination)) throw new TypeError("NavigateEvent: destination is not a NavigationDestination");
+        Object.defineProperty(this, "__n", { value: {
+          navigationType: init.navigationType, destination: init.destination, canIntercept: !!init.canIntercept,
+          userInitiated: !!init.userInitiated, hashChange: !!init.hashChange,
+          signal: init.signal || new g.AbortController().signal, formData: init.formData ?? null,
+          downloadRequest: init.downloadRequest ?? null, info: init.info, hasUAVisualTransition: !!init.hasUAVisualTransition,
+          sourceElement: init.sourceElement ?? null, handlers: [], precommit: [], intercepted: false, focusReset: null,
+          scrollMode: null, scrolled: false, committed: false } });
+      }
+      get navigationType() { return this.__n.navigationType; }
+      get destination() { return this.__n.destination; }
+      get canIntercept() { return this.__n.canIntercept; }
+      get userInitiated() { return this.__n.userInitiated; }
+      get hashChange() { return this.__n.hashChange; }
+      get signal() { return this.__n.signal; }
+      get formData() { return this.__n.formData; }
+      get downloadRequest() { return this.__n.downloadRequest; }
+      get info() { return this.__n.info; }
+      get hasUAVisualTransition() { return this.__n.hasUAVisualTransition; }
+      get sourceElement() { return this.__n.sourceElement; }
+      intercept(options = {}) {
+        const n = this.__n;
+        if (!this.isTrusted) throw new g.DOMException("intercept: not the browser's navigate event", "SecurityError");
+        if (!n.canIntercept) throw new g.DOMException("intercept: this navigation cannot be intercepted", "SecurityError");
+        if (!this.__dispatching) throw new g.DOMException("intercept: not while the event is dispatched", "InvalidStateError");
+        if (this.defaultPrevented) throw new g.DOMException("intercept: the navigation was canceled", "InvalidStateError");
+        n.intercepted = true;
+        if (options.handler !== undefined) {
+          if (typeof options.handler !== "function") throw new TypeError("intercept: handler is not a function");
+          n.handlers.push(options.handler);
+        }
+        if (options.precommitHandler !== undefined) {
+          if (typeof options.precommitHandler !== "function") throw new TypeError("intercept: precommitHandler is not a function");
+          if (!this.cancelable) throw new g.DOMException("intercept: a precommitHandler on a navigation that cannot be canceled", "InvalidStateError");
+          n.precommit.push(options.precommitHandler);
+        }
+        if (options.focusReset !== undefined) n.focusReset = String(options.focusReset);
+        if (options.scroll !== undefined) n.scrollMode = String(options.scroll);
+      }
+      scroll() {
+        const n = this.__n;
+        if (!n.intercepted || !n.committed) throw new g.DOMException("scroll: not an intercepted, committed navigation", "InvalidStateError");
+        if (n.scrolled) throw new g.DOMException("scroll: already scrolled", "InvalidStateError");
+        scrollFor(n);
+      }
+    }
+    // (after an intercepted navigation: to the destination's fragment, or
+    // the top for push and replace, as a load would; a traversal or a
+    // reload: where it was, so nothing)
+    const scrollFor = n => {
+      n.scrolled = true;
+      if (n.navigationType === "traverse" || n.navigationType === "reload") return;
+      scrollToFragment(new URL(n.destination.url));
+    };
+    const scrollToFragment = u => {
+      if (!g.document) return;
+      const id = u.hash ? decodeURIComponent(u.hash.slice(1)) : "";
+      const el = id && (g.document.getElementById(id) || g.document.querySelector("a[name=\"" + id.replace(/"/g, "") + "\"]"));
+      if (el) el.scrollIntoView(); else if (id === "" || id.toLowerCase() === "top") g.scrollTo(0, 0);
+    };
+    const NavigationCurrentEntryChangeEvent = (() => {
+      class NavigationCurrentEntryChangeEvent extends Event {
+        constructor(type, init) {
+          super(type, init);
+          if (!init || init.from === undefined) throw new TypeError("NavigationCurrentEntryChangeEvent: from is needed");
+          this.__navigationType = init.navigationType ?? null; this.__from = init.from;
+        }
+        get navigationType() { return this.__navigationType; }
+        get from() { return this.__from; }
+      }
+      return NavigationCurrentEntryChangeEvent;
+    })();
+    class NavigationTransition {
+      constructor() { if (!internal) throw new TypeError("Illegal constructor"); }
+      get navigationType() { return this.__t.type; }
+      get from() { return this.__t.from; }
+      get finished() { return this.__t.finished.p; }
+      get committed() { return this.__t.committed.p; }
+    }
+    class NavigationActivation {
+      constructor() { if (!internal) throw new TypeError("Illegal constructor"); }
+      get from() { return null; }
+      get entry() { return entryObj(entries[at]); }
+      get navigationType() {
+        const t = navMarks.type || "navigate";
+        return t === "reload" ? "reload" : t === "back_forward" ? "traverse" : "push";
+      }
+    }
+    // the ongoing navigation: its navigate event, its promises (an API
+    // method's), aborted by the next
+    let ongoing = null, transition = null;
+    const fireAt = (target, ev) => { ev.__byUser = true; return target.dispatchEvent(ev); };
+    const abortOngoing = (reason) => {
+      const o = ongoing;
+      if (!o) return;
+      ongoing = null;
+      if (!o.controller.signal.aborted) o.controller.abort(reason);
+      // (aborted while its navigate event is dispatched: the event canceled)
+      if (o.dispatching && o.ev && o.ev.cancelable) o.ev.defaultPrevented = true;
+      if (transition === o.transition) transition = null;
+      const err = reason instanceof Error || (reason && reason.name) ? reason : new g.DOMException("the navigation was aborted", "AbortError");
+      fireAt(navigation, new ErrorEvent("navigateerror", { error: err, message: String(err && err.message || err) }));
+      if (o.tracker) { o.tracker.committed.rej(err); o.tracker.finished.rej(err); }
+      if (o.transition) o.transition.__t.finished.rej(err);
+    };
+    // a navigation's promises, for navigate() and the others
+    const newTracker = () => ({ committed: deferred(), finished: deferred() });
+    const resultOf = tr => ({ committed: tr.committed.p, finished: tr.finished.p });
+    const doneResult = e => { const tr = newTracker(); tr.committed.res(e); tr.finished.res(e); return resultOf(tr); };
+    // fire navigate (7.2.6.11): "abort" (canceled), "intercept" (made
+    // same-document: commit() run, its handlers then), "continue" (the
+    // caller goes on: same-document, it commits and calls finish)
+    function fireNavigate(o) {
+      abortOngoing(new g.DOMException("a new navigation began", "AbortError"));
+      const u = o.url, sameDoc = !!o.sameDocument;
+      const rewritable = sameOrigin(u) && !(u.protocol !== here.protocol);
+      const canIntercept = rewritable && (o.type !== "traverse" || sameDoc);
+      const cancelable = o.type !== "traverse" || sameDoc;
+      const hashChange = sameDoc && o.type !== "traverse" && u.href.split("#")[0] === here.href.split("#")[0] && u.hash !== here.hash && u.href.includes("#");
+      const controller = new g.AbortController();
+      const destination = destinationOf(o.destination || { url: u.href, key: "", id: "", index: -1, sameDocument: sameDoc, navState: o.navState });
+      const ev = new NavigateEvent("navigate", { cancelable, canIntercept, navigationType: o.type, destination,
+        userInitiated: !!o.userInitiated, hashChange, signal: controller.signal, formData: o.formData || null,
+        info: o.info, sourceElement: o.sourceElement || null });
+      const n = ev.__n;
+      const tracker = o.tracker || null;
+      // (the ongoing navigation from its event's dispatch on: a stop() or a
+      // new navigation in a handler aborts it)
+      const me = { controller, tracker, transition: null, ev, dispatching: true };
+      ongoing = me;
+      const go = fireAt(navigation, ev);
+      me.dispatching = false;
+      if (ongoing !== me) return "abort";
+      ongoing = null;
+      if (!go) {
+        controller.abort(new g.DOMException("the navigation was canceled", "AbortError"));
+        const err = new g.DOMException("the navigation was canceled", "AbortError");
+        fireAt(navigation, new ErrorEvent("navigateerror", { error: err, message: err.message }));
+        if (tracker) { tracker.committed.rej(err); tracker.finished.rej(err); }
+        return "abort";
+      }
+      const from = entryObj(entries[at]);
+      const t = { type: o.type, from, finished: deferred(), committed: deferred() };
+      internal = true;
+      let tr; try { tr = new NavigationTransition(); } finally { internal = false; }
+      Object.defineProperty(tr, "__t", { value: t });
+      me.transition = tr;
+      if (n.intercepted) {
+        ongoing = me; transition = tr;
+        const commit = () => {
+          if (ongoing !== me) return;
+          o.commit();
+          n.committed = true;
+          t.committed.res(entryObj(entries[at]));
+          if (tracker) tracker.committed.res(entryObj(entries[at]));
+        };
+        const run = () => {
+          if (ongoing !== me) return;
+          const ps = n.handlers.map(h => { try { return Promise.resolve(h.call(ev)); } catch (e) { return Promise.reject(e); } });
+          Promise.all(ps).then(() => {
+            if (ongoing !== me) return;
+            ongoing = null;
+            if (!n.scrolled && n.scrollMode !== "manual") scrollFor(n);
+            fireAt(navigation, new Event("navigatesuccess"));
+            t.finished.res(); if (transition === tr) transition = null;
+            if (tracker) tracker.finished.res(entryObj(entries[at]));
+          }, err => {
+            if (ongoing !== me) return;
+            ongoing = null;
+            fireAt(navigation, new ErrorEvent("navigateerror", { error: err, message: String(err && err.message || err) }));
+            t.finished.rej(err); if (transition === tr) transition = null;
+            if (tracker) tracker.finished.rej(err);
+          });
+        };
+        if (n.precommit.length) {
+          const ps = n.precommit.map(h => { try { return Promise.resolve(h.call(ev, { redirect() {} })); } catch (e) { return Promise.reject(e); } });
+          Promise.all(ps).then(() => { commit(); run(); }, err => abortOngoing(err));
+        } else { commit(); run(); }
+        return "intercept";
+      }
+      // (not intercepted: same-document, the caller commits now; the
+      // navigation then succeeds at once; another document's: ongoing
+      // until this one goes, a stop() or a new navigation aborting it)
+      if (!sameDoc) { me.transition = null; ongoing = me; }
+      if (sameDoc) {
+        o.commit();
+        t.committed.res(entryObj(entries[at]));
+        if (tracker) tracker.committed.res(entryObj(entries[at]));
+        fireAt(navigation, new Event("navigatesuccess"));
+        t.finished.res();
+        if (tracker) tracker.finished.res(entryObj(entries[at]));
+      }
+      return "continue";
+    }
+    // the current entry changed (a push, a replace, a traversal): the
+    // event, from the entry before
+    const entryChanged = (type, from) =>
+      fireAt(navigation, new NavigationCurrentEntryChangeEvent("currententrychange", { navigationType: type, from }));
+    // the URL and history update steps (pushState, replaceState, a
+    // fragment, an intercepted navigation): a new entry pushed, or this
+    // one replaced (its key kept, a new id)
+    const updateEntry = (u, { push, state, navState, type, keepState }) => {
+      const cur = entries[at], from = entryObj(cur);
+      const ns = navState !== undefined ? navState : cur.navState;
+      if (push) {
+        dispose(entries.splice(at + 1));
+        entries.push(newEntry(u, keepState ? cur.state : state, ns));
+        at = entries.length - 1;
+      } else {
+        const e = newEntry(u, keepState ? cur.state : state, ns, cur.key);
+        entries[at] = e;
+        dispose([cur]);
+      }
+      here = u;
+      D("urlChanged", here.href);
+      entryChanged(type, from);
+    };
+    // navigate to [u] (7.4.2): [how] push or replace; [userInitiated],
+    // [sourceElement], [info], [navState], [formData]; the cross-document
+    // way: [load] (else location's: Ariadne loads it, replace or not)
+    function navigateTo(u, o = {}) {
+      const tracker = o.tracker || newTracker();
       // a javascript: URL (the HTML Standard's): its script, percent-decoded,
       // run in this page as a task; a string it gives, the page's new
       // document; no navigation otherwise
@@ -12274,26 +14406,48 @@ let source = {js|
           try { r = (0, g.eval)(src); } catch (e) { g.reportError(e); return; }
           if (typeof r === "string" && g.document) { g.document.open(); g.document.write(r); g.document.close(); }
         }, 0);
-        return;
+        return resultOf(tracker);
       }
-      const same = u.href.split("#")[0] === here.href.split("#")[0];
-      if (same && u.href.includes("#")) {
+      // (auto: replace for this same URL, a GET's; push otherwise)
+      const push = o.how === "push" || (o.how === "auto" && (u.href !== here.href || !!o.formData));
+      // a fragment of this document's URL: same-document (7.4.2.3.3)
+      const fragment = !o.formData && u.href.split("#")[0] === here.href.split("#")[0] && u.href.includes("#") && o.how !== "reload";
+      if (fragment) {
         const old = here.href;
-        here = u;
-        const id = decodeURIComponent(u.hash.slice(1));
-        const el = id && (g.document.getElementById(id) || g.document.querySelector("a[name=\"" + id.replace(/"/g, "") + "\"]"));
-        if (el) el.scrollIntoView(); else if (id === "" || id === "top") g.scrollTo(0, 0);
-        const e = new Event("hashchange"); e.oldURL = old; e.newURL = u.href;
-        g.setTimeout(() => g.dispatchEvent(e), 0);
-        return;
+        const r = fireNavigate({ type: push ? "push" : "replace", url: u, sameDocument: true, userInitiated: o.userInitiated,
+          sourceElement: o.sourceElement, info: o.info, navState: o.navState, tracker,
+          commit: () => updateEntry(u, { push, state: null, navState: o.navState, type: push ? "push" : "replace" }) });
+        if (r === "abort") return resultOf(tracker);
+        scrollToFragment(u);
+        // (hashchange a task after, when the fragment changed)
+        if (old.split("#")[1] !== u.href.split("#")[1] || !old.includes("#") !== !u.href.includes("#")) {
+          const e = new HashChangeEvent("hashchange", { oldURL: old, newURL: u.href });
+          g.setTimeout(() => fireAt(g, e), 0);
+        }
+        return resultOf(tracker);
       }
-      D("navigate", u.href, replace ? "1" : "0");
-    };
+      const type = o.how === "reload" ? "reload" : push ? "push" : "replace";
+      const r = fireNavigate({ type, url: u, sameDocument: false, userInitiated: o.userInitiated, sourceElement: o.sourceElement,
+        info: o.info, navState: o.navState !== undefined ? o.navState : (type === "reload" ? entries[at].navState : undefined),
+        formData: o.formData, tracker,
+        // (intercepted: the URL and history update steps instead, a reload
+        // replacing this entry with itself)
+        commit: () => updateEntry(u, { push: type === "push", state: null, navState: o.navState, type,
+          keepState: type === "reload" }) });
+      if (r === "continue") {
+        if (o.load) o.load();
+        else D("navigate", u.href, type === "push" ? "0" : "1");
+      }
+      return resultOf(tracker);
+    }
+    const resolveUrl = to => new URL(String(to), (g.document && g.document.baseURI) || here.href);
+    // (location's: its navigations, not the user's)
+    const navigate = (to, replace) => navigateTo(resolveUrl(to), { how: replace ? "replace" : "auto" });
     class Location {
       get href() { return here.href; } set href(v) { navigate(v, false); }
       assign(v) { navigate(v, false); }
       replace(v) { navigate(v, true); }
-      reload() { D("navigate", here.href, "1"); }
+      reload() { navigateTo(here, { how: "reload" }); }
       toString() { return here.href; }
       get origin() { return here.origin; }
       get ancestorOrigins() { return []; }
@@ -12306,19 +14460,32 @@ let source = {js|
     Object.defineProperty(g, "location", { configurable: true, enumerable: true,
       get() { return loc; }, set(v) { navigate(v, false); } });
     g.Location = Location;
-    // History (the HTML Standard's session history, this document's
-    // entries): pushState and replaceState change the URL and the state
-    // without loading; back, forward, go move among them (popstate)
-    const entries = [{ url: here.href, state: null }];
-    let at = 0;
-    const sameOrigin = u => u.origin === here.origin || (here.origin === "null" && u.href.split("#")[0] === here.href.split("#")[0]);
+    // History (7.2.5): pushState and replaceState change the URL and the
+    // state without loading (a navigate event first, which may cancel
+    // them); back, forward, go traverse among the entries (popstate)
     const setEntry = (url, state, push) => {
-      const u = url === undefined || url === null ? here : new URL(String(url), here.href);
+      const u = url === undefined || url === null ? here : new URL(String(url), (g.document && g.document.baseURI) || here.href);
       if (!sameOrigin(u)) throw new g.DOMException("history: another origin's URL", "SecurityError");
       const clone = state === undefined ? null : g.structuredClone(state);
-      if (push) { entries.splice(at + 1); entries.push({ url: u.href, state: clone }); at = entries.length - 1; }
-      else entries[at] = { url: u.href, state: clone };
-      here = u;
+      fireNavigate({ type: push ? "push" : "replace", url: u, sameDocument: true,
+        commit: () => updateEntry(u, { push, state: clone, type: push ? "push" : "replace" }) });
+    };
+    // a traversal to entries[to] (7.4.6): navigate (cancelable, these
+    // being same-document), then the entry current, popstate, hashchange
+    const traverseTo = (to, tracker) => {
+      const target = entries[to], cur = entries[at];
+      const dest = { url: target.url, key: target.key, id: target.id, index: to, sameDocument: true, navState: target.navState };
+      const r = fireNavigate({ type: "traverse", url: new URL(target.url), sameDocument: true, destination: dest, tracker,
+        info: tracker && tracker.info,
+        commit: () => {
+          const from = entryObj(cur), old = here.href;
+          at = to; here = new URL(target.url);
+          D("urlChanged", here.href);
+          entryChanged("traverse", from);
+          fireAt(g, new PopStateEvent("popstate", { state: target.state }));
+          if (old.split("#")[1] !== target.url.split("#")[1]) fireAt(g, new HashChangeEvent("hashchange", { oldURL: old, newURL: target.url }));
+        } });
+      return r;
     };
     class History {
       get length() { return entries.length; }
@@ -12331,17 +14498,104 @@ let source = {js|
         if (n === 0) { loc.reload(); return; }
         const to = at + n;
         if (to < 0 || to >= entries.length) return;
-        g.setTimeout(() => {
-          at = to; here = new URL(entries[at].url);
-          g.dispatchEvent(Object.assign(new Event("popstate"), { state: entries[at].state }));
-        }, 0);
+        g.setTimeout(() => traverseTo(to, null), 0);
       }
       back() { this.go(-1); }
       forward() { this.go(1); }
     }
     g.History = History;
     g.history = new History();
-    g.origin = here.origin;
+    // window.navigation (the Navigation API, 7.2.6)
+    class Navigation extends EventTarget {
+      constructor() { super(); if (!internal) throw new TypeError("Illegal constructor"); }
+      entries() { return entries.map(entryObj); }
+      get currentEntry() { return entryObj(entries[at]); }
+      updateCurrentEntry(options) {
+        if (!options || !("state" in options)) throw new TypeError("updateCurrentEntry: a state is needed");
+        const s = serialize(options.state);
+        const cur = entries[at];
+        cur.navState = s;
+        entryChanged(null, entryObj(cur));
+      }
+      get transition() { return transition; }
+      get activation() {
+        if (!this.__activation) { internal = true; try { this.__activation = new NavigationActivation(); } finally { internal = false; } }
+        return this.__activation;
+      }
+      get canGoBack() { return at > 0; }
+      get canGoForward() { return at < entries.length - 1; }
+      navigate(url, options = {}) {
+        let u;
+        try { u = resolveUrl(url); } catch (e) { return resultOf((tr => (tr.committed.rej(e = new g.DOMException("navigate: not a URL", "SyntaxError")), tr.finished.rej(e), tr))(newTracker())); }
+        const how = options.history === undefined ? "auto" : String(options.history);
+        if (!["auto", "push", "replace"].includes(how)) throw new TypeError("navigate: history is auto, push or replace");
+        if (how === "push" && u.protocol === "javascript:")
+          return resultOf((tr => { const e = new g.DOMException("navigate: push to a javascript: URL", "NotSupportedError"); tr.committed.rej(e); tr.finished.rej(e); return tr; })(newTracker()));
+        let navState;
+        try { navState = serialize(options.state); }
+        catch (e) { const tr = newTracker(); tr.committed.rej(e); tr.finished.rej(e); return resultOf(tr); }
+        // (auto: push, but replace for this same URL)
+        const replace = how === "replace" || (how === "auto" && u.href === here.href);
+        return navigateTo(u, { how: replace ? "replace" : "push", info: options.info, navState });
+      }
+      reload(options = {}) {
+        let navState;
+        if ("state" in options) {
+          try { navState = serialize(options.state); }
+          catch (e) { const tr = newTracker(); tr.committed.rej(e); tr.finished.rej(e); return resultOf(tr); }
+        }
+        return navigateTo(here, { how: "reload", info: options.info, navState });
+      }
+      traverseTo(key, options = {}) {
+        key = String(key);
+        const to = entries.findIndex(e => e.key === key);
+        if (to < 0) return resultOf((tr => { const e = new g.DOMException("traverseTo: no entry with that key", "InvalidStateError"); tr.committed.rej(e); tr.finished.rej(e); return tr; })(newTracker()));
+        if (to === at) return doneResult(entryObj(entries[at]));
+        const tr = newTracker(); tr.info = options.info;
+        // (a task, as history.go's)
+        g.setTimeout(() => traverseTo(to, tr), 0);
+        return resultOf(tr);
+      }
+      back(options = {}) {
+        if (at === 0) return resultOf((tr => { const e = new g.DOMException("back: no entry before", "InvalidStateError"); tr.committed.rej(e); tr.finished.rej(e); return tr; })(newTracker()));
+        return this.traverseTo(entries[at - 1].key, options);
+      }
+      forward(options = {}) {
+        if (at >= entries.length - 1) return resultOf((tr => { const e = new g.DOMException("forward: no entry after", "InvalidStateError"); tr.committed.rej(e); tr.finished.rej(e); return tr; })(newTracker()));
+        return this.traverseTo(entries[at + 1].key, options);
+      }
+    }
+    for (const t of ["navigate", "navigatesuccess", "navigateerror", "currententrychange"])
+      Object.defineProperty(Navigation.prototype, "on" + t, { configurable: true, enumerable: true,
+        get() { return this["__on" + t] || null; },
+        set(f) { Object.defineProperty(this, "__on" + t, { value: typeof f === "function" || (typeof f === "object" && f !== null) ? f : null, writable: true, configurable: true }); } });
+    Object.defineProperty(NavigationHistoryEntry.prototype, "ondispose", { configurable: true, enumerable: true,
+      get() { return this.__ondispose || null; },
+      set(f) { Object.defineProperty(this, "__ondispose", { value: typeof f === "function" || (typeof f === "object" && f !== null) ? f : null, writable: true, configurable: true }); } });
+    internal = true;
+    let navigation; try { navigation = new Navigation(); } finally { internal = false; }
+    Object.defineProperty(g, "navigation", { configurable: true, enumerable: true, get() { return navigation; } });
+    Object.assign(g, { Navigation, NavigationHistoryEntry, NavigationDestination, NavigateEvent, NavigationTransition,
+      NavigationActivation, NavigationCurrentEntryChangeEvent });
+    // (the window's: a hyperlink the user followed in this page's own
+    // browsing context, a form it submitted: the navigate algorithm here)
+    g.__abortNavigation = () => abortOngoing(new g.DOMException("the navigation was stopped", "AbortError"));
+    g.__followHyperlink = function (href, sourceH) {
+      let u;
+      try { u = resolveUrl(href); } catch (e) { return; }
+      const src = sourceH ? one(D("node", sourceH)) : null;
+      navigateTo(u, { how: "auto", userInitiated: true, sourceElement: src });
+    };
+    // (a script's click on a link: its activation behavior, the same)
+    g.__navigateLink = (href, el, user) => {
+      let u;
+      try { u = resolveUrl(href); } catch (e) { return; }
+      navigateTo(u, { how: "auto", userInitiated: !!user, sourceElement: el });
+    };
+    g.__navigateForm = function (u, formData, userInitiated, sourceElement, load) {
+      return navigateTo(u, { how: "auto", formData, userInitiated, sourceElement, load });
+    };
+    g.origin = sandboxed("origin") ? "null" : here.origin;
     // (Secure Contexts: a potentially trustworthy origin: https, wss,
     // file, loopback hosts, about:'s (the creator's), or one the user
     // set as trustworthy, ARIADNE_TRUSTWORTHY)
@@ -12353,9 +14607,188 @@ let source = {js|
     if (!g.isSecureContext) { delete Crypto.prototype.subtle; delete g.SubtleCrypto; delete g.CryptoKey; }
     cspCheck();
     g.document = one(D("document"));
+    // (its permission to be fullscreen, as its iframe says now)
+    if (g.__fsSnapshot) g.__fsSnapshot();
     // the page's own scripts: Ariadne runs them
+    // (the platform's functions built-in from here: the page's own are not)
+    brandNodeInterfaces();
+    brandOtherInterfaces();
+    markBuiltins();
+    // (a developer's script first, ARIADNE_PRESCRIPT)
+    // (a developer's, not the page's: its CSP's script-src not applied to it, as a browser's devtools)
+    { const p = D("prescript"); if (p.length) try { (0, realEval)(p[0]); } catch (e) { g.console.error("prescript: " + e); } }
     markStarted(g.document);
   };
+  // the platform's functions as built-in function objects (WebIDL: its
+  // operations, attributes' getters and setters, interface objects are
+  // built-in function objects; ECMAScript's Function.prototype.toString
+  // gives a built-in's NativeFunction text, not its source): those the
+  // prelude made, reachable from the global object, its interfaces'
+  // prototypes and namespaces, written as the engine writes its own
+  const builtins = new WeakSet();
+  const sourceText = Function.prototype.toString;
+  const nativeText = (() => {
+    // (the engine's own form, from one of its built-ins: Math.max's)
+    const t = sourceText.call(Math.max);
+    const i = t.indexOf("max");
+    return i < 0 ? (n => "function " + n + "() {\n    [native code]\n}") : (n => t.slice(0, i) + n + t.slice(i + 3));
+  })();
+  function toString() {
+    if (typeof this === "function" && builtins.has(this)) return nativeText(typeof this.name === "string" ? this.name : "");
+    return sourceText.call(this);
+  }
+  Object.defineProperty(Function.prototype, "toString", { value: toString, writable: true, configurable: true, enumerable: false });
+  builtins.add(toString);
+  // WebIDL's brand checks (3.7.6, 3.7.7): an operation or attribute of a
+  // node interface called on an object that is not one of its platform
+  // objects (a plain object, Object.create(Element.prototype), a Text
+  // given to an Element's member) throws a TypeError; one returning a
+  // promise rejects. Google's sign-in checks it: without them it refused
+  // Ariadne ("This browser or app may not be secure"), as it did other
+  // engines on QuickJS (nordstjernen #174, after Ladybird #928). The
+  // interface of another realm (a frame's) by its name
+  let brandsDone = false;
+  function brandNodeInterfaces() {
+    if (brandsDone) return;
+    brandsDone = true;
+    const promising = new Set(["decode", "play", "requestFullscreen", "exitFullscreen", "hasStorageAccess", "requestStorageAccess",
+                               "requestPointerLock", "setSinkId", "setMediaKeys", "getAnimations_promise"]);
+    const sameInterface = (o, name) => {
+      for (let p = Object.getPrototypeOf(o); p; p = Object.getPrototypeOf(p))
+        if (Object.prototype.hasOwnProperty.call(p, "constructor") && p.constructor && p.constructor.name === name) return true;
+      return false;
+    };
+    const illegal = () => new TypeError("Illegal invocation");
+    for (const k of Object.getOwnPropertyNames(g)) {
+      let C;
+      try { C = g[k]; } catch (e) { continue; }
+      if (typeof C !== "function" || !C.prototype || (C !== Node && !(C.prototype instanceof Node))) continue;
+      const P = C.prototype, name = C.name;
+      // (its own fields alone: a getter read here would be this check's again)
+      const ok = o => o !== null && typeof o === "object"
+                      && (typeof Object.getOwnPropertyDescriptor(o, "__h")?.value === "string" || Object.prototype.hasOwnProperty.call(o, "__local"))
+                      && (o instanceof C || sameInterface(o, name));
+      for (const key of Reflect.ownKeys(P)) {
+        // (nodeType, nodeName: read-only, Ariadne's own construction sets them)
+        if (key === "constructor" || key === "nodeType" || key === "nodeName" || (typeof key === "string" && key.startsWith("__"))) continue;
+        const d = Object.getOwnPropertyDescriptor(P, key);
+        if (!d || !d.configurable) continue;
+        const label = typeof key === "symbol" ? "" : key;
+        if (typeof d.value === "function") {
+          const f = d.value;
+          const w = promising.has(label)
+            ? { [label]: function (...a) { if (!ok(this)) return Promise.reject(illegal()); return f.apply(this, a); } }[label]
+            : { [label]: function (...a) { if (!ok(this)) throw illegal(); return f.apply(this, a); } }[label];
+          Object.defineProperty(w, "length", { value: f.length, configurable: true });
+          Object.defineProperty(P, key, { ...d, value: w });
+        } else if (d.get || d.set) {
+          const gt = d.get, st = d.set;
+          const nd = { ...d };
+          if (gt) { nd.get = { [label]: function () { if (!ok(this)) throw illegal(); return gt.call(this); } }[label];
+                    Object.defineProperty(nd.get, "name", { value: "get " + label, configurable: true }); }
+          if (st) { nd.set = { [label]: function (v) { if (!ok(this)) throw illegal(); return st.call(this, v); } }[label];
+                    Object.defineProperty(nd.set, "name", { value: "set " + label, configurable: true }); }
+          Object.defineProperty(P, key, nd);
+        }
+      }
+    }
+  }
+  // the other platform interfaces' brand checks (WebIDL 3.7.6, 3.7.7): an
+  // operation or attribute called on an object that is not of its
+  // interface throws (a promise's rejects); the interfaces whose objects
+  // are the window's own (navigator, screen, history...): those objects
+  // alone, not one made from their prototype. Google's sign-in calls
+  // Navigator's webdriver getter on the window, plugins and mimeTypes on
+  // a plain object (Chrome: "Illegal invocation"), seeing a navigator
+  // patched by automation otherwise. EventTarget and Window: not here
+  // (the global object is theirs)
+  let otherBrandsDone = false;
+  function brandOtherInterfaces() {
+    if (otherBrandsDone) return;
+    otherBrandsDone = true;
+    const illegal = () => new TypeError("Illegal invocation");
+    const sameInterface = (o, name) => {
+      for (let p = Object.getPrototypeOf(o); p; p = Object.getPrototypeOf(p))
+        if (Object.prototype.hasOwnProperty.call(p, "constructor") && p.constructor && p.constructor.name === name) return true;
+      return false;
+    };
+    const skip = new Set(["EventTarget", "Window", "Node"]);
+    // (Storage's objects: proxies, their getters called on what they wrap.
+    // The window's own objects as they are at the call: a page set up
+    // again in this realm, its location and history new)
+    const singleInterfaces = new Map([["Navigator", ["navigator"]], ["Screen", ["screen"]], ["History", ["history"]],
+      ["Location", ["location"]], ["Performance", ["performance"]], ["VisualViewport", ["visualViewport"]], ["Crypto", ["crypto"]],
+      ["CustomElementRegistry", ["customElements"]],
+      ["BarProp", ["locationbar", "menubar", "personalbar", "scrollbars", "statusbar", "toolbar"]]]);
+    for (const k of Object.getOwnPropertyNames(g)) {
+      if (!/^[A-Z]/.test(k) || skip.has(k)) continue;
+      let C;
+      try { C = g[k]; } catch (e) { continue; }
+      if (typeof C !== "function" || !C.prototype || C.prototype === Object.prototype) continue;
+      if (C.prototype instanceof Node || g instanceof C) continue;
+      let src = "";
+      try { src = sourceText.call(C); } catch (e) { continue; }
+      if (src.includes("[native code]")) continue;
+      // (an interface whose objects are the window's own: those alone, as
+      // the window has them now; another realm's by the interface's name)
+      const props = singleInterfaces.get(k);
+      const name = C.name, P = C.prototype;
+      const isOwn = o => { for (const p of props) { let v; try { v = g[p]; } catch (e) { continue; } if (v === o) return true; } return false; };
+      const ok = o => o !== null && (typeof o === "object" || typeof o === "function")
+                      && (props ? isOwn(o) || (!(o instanceof C) && sameInterface(o, name)) : (o instanceof C || sameInterface(o, name)));
+      for (const key of Reflect.ownKeys(P)) {
+        if (key === "constructor" || (typeof key === "string" && key.startsWith("__"))) continue;
+        const d = Object.getOwnPropertyDescriptor(P, key);
+        if (!d || !d.configurable) continue;
+        const label = typeof key === "symbol" ? "" : key;
+        if (typeof d.value === "function") {
+          const f = d.value;
+          const w = { [label]: function (...a) { if (!ok(this)) throw illegal(); return f.apply(this, a); } }[label];
+          Object.defineProperty(w, "length", { value: f.length, configurable: true });
+          Object.defineProperty(P, key, { ...d, value: w });
+        } else if (d.get || d.set) {
+          const gt = d.get, st = d.set, nd = { ...d };
+          if (gt) { nd.get = { [label]: function () { if (!ok(this)) throw illegal(); return gt.call(this); } }[label];
+                    Object.defineProperty(nd.get, "name", { value: "get " + label, configurable: true }); }
+          if (st) { nd.set = { [label]: function (v) { if (!ok(this)) throw illegal(); return st.call(this, v); } }[label];
+                    Object.defineProperty(nd.set, "name", { value: "set " + label, configurable: true }); }
+          Object.defineProperty(P, key, nd);
+        }
+      }
+    }
+  }
+  function markBuiltins() {
+    const seen = new WeakSet();
+    const visit = (o, depth) => {
+      if (o === null || (typeof o !== "object" && typeof o !== "function") || seen.has(o) || depth > 3) return;
+      seen.add(o);
+      if (typeof o === "function") builtins.add(o);
+      let keys;
+      try { keys = Reflect.ownKeys(o); } catch (e) { return; }
+      for (const k of keys) {
+        if (typeof k === "string" && k.startsWith("__")) continue;
+        let d;
+        try { d = Reflect.getOwnPropertyDescriptor(o, k); } catch (e) { continue; }
+        if (!d) continue;
+        // (WebIDL 3.7: an operation's function is named by its identifier,
+        // an attribute's getter "get" and its name, its setter "set" and
+        // its name: one the prelude made anonymous, named so; fetch's
+        // text "function fetch() { [native code] }", as browsers')
+        const named = (f, prefix) => { if (typeof k === "string" && f.name === "") try { Object.defineProperty(f, "name", { value: prefix + k, configurable: true }); } catch (e) {} };
+        if (d.get) { builtins.add(d.get); named(d.get, "get "); }
+        if (d.set) { builtins.add(d.set); named(d.set, "set "); }
+        if (typeof d.value === "function") {
+          builtins.add(d.value);
+          named(d.value, "");
+          // (an interface object: its prototype's members, its statics)
+          if (depth < 3) { visit(d.value, depth + 1); if (d.value.prototype) visit(d.value.prototype, depth + 1); }
+        } else if (d.value && typeof d.value === "object" && depth < 2 && !(d.value instanceof g.Node)) visit(d.value, depth + 1);
+      }
+      const p = Object.getPrototypeOf(o);
+      if (p && p !== Object.prototype && p !== Function.prototype) visit(p, depth + 1);
+    };
+    visit(g, 0);
+  }
   // an event from the user (Ariadne): whether its default action stays
   // an event from the user (or Ariadne: an iframe's load): trusted, of its
   // kind; a click a PointerEvent at its place in the viewport
@@ -12532,6 +14965,34 @@ let source = {js|
   // (modal: the layout's state, which a removal from the document ends:
   // the removing steps, Nodes)
   const isModal = d => { try { return d.matches(":modal"); } catch (e) { return false; } };
+  // the HTML Standard's autofocus (6.6.3: flush autofocus candidates, as
+  // the rendering is updated): the first [autofocus] element focusable (or
+  // its focus delegate) is focused, once; not if something is focused
+  // already or the URL's fragment targets an element. A candidate that
+  // cannot be focused is dropped (removed from the candidates)
+  let autofocusDone = false;
+  const autofocusDropped = new WeakSet();
+  g.__flushAutofocus = () => {
+    if (autofocusDone) return;
+    const doc = g.document;
+    if (!doc || !doc.documentElement) return;
+    let candidates;
+    try { candidates = nodesOf(D("autofocusCandidates", doc.__h)).filter(el => !autofocusDropped.has(el)); }
+    catch (e) { return; }
+    if (!candidates.length) return;
+    const focused = doc.__focused && doc.__focused.isConnected && doc.__focused !== doc.body ? doc.__focused : null;
+    let target = null;
+    try {
+      const frag = decodeURIComponent((g.location.hash || "").slice(1));
+      if (frag) target = doc.getElementById(frag) || doc.getElementsByName(frag)[0] || null;
+    } catch (e) {}
+    if (focused || target) { autofocusDone = true; return; }
+    for (const el of candidates) {
+      autofocusDropped.add(el);
+      const t = focusable(el) ? el : focusDelegateOf(el);
+      if (t && focusable(t)) { autofocusDone = true; focusUpdate(doc, t); return; }
+    }
+  };
   const setModal = (d, on) => {
     d.__modal = on;
     try { D("dialogModal", d.__h, on ? "1" : "0"); } catch (e) {}
@@ -12660,6 +15121,282 @@ let source = {js|
     const top = openDialogs[openDialogs.length - 1];
     if (d === top || closedByState(top) !== "any") return;
     requestCloseDialog(top, null);
+  };
+  // ---- the Fullscreen API (the Fullscreen Standard): requestFullscreen(),
+  // exitFullscreen(), fullscreenElement, fullscreenEnabled; their steps in
+  // the next animation frame, the fullscreenchange and fullscreenerror
+  // events there (the fullscreen steps), before its callbacks. A
+  // document's fullscreen elements: fs.stack, in top-layer order (the top
+  // layer approximated as the dialog's: the UA sheet's :fullscreen rule,
+  // its highest z-index; :fullscreen the layout's, Nodes.fullscreen). The
+  // window has the whole screen while the top document has one. A
+  // same-origin frame's request fullscreens its iframe in its parent too
+  // (one runtime: the parent's window is real); a cross-origin frame may
+  // not (not yet: fullscreenEnabled false) ----
+  const fs = { stack: [], pending: [], jobs: [], iframeFlag: new WeakSet() };
+  g.__fs = fs;
+  const fsParent = () => {
+    if (g.parent === g) return null;
+    try { const p = g.parent.__fs; return p && g.frameElement ? p : null; } catch (e) { return null; }
+  };
+  // (fully active: this realm's document, its frame not navigated away:
+  // a realm left has no DOM any more)
+  const fsFullyActive = doc => {
+    if (!doc || doc !== g.document) return false;
+    try { D("activation"); return true; } catch (e) { return false; }
+  };
+  // (the removing steps, done when next seen: an element taken out of its
+  // document leaves the top layer, the fullscreen element's exit then;
+  // one moved, out and in again, has lost its flag: the layout's,
+  // Nodes.fullscreen, which a removal clears at once)
+  const fsFlagged = e => { try { return e.matches(":fullscreen"); } catch (x) { return false; } };
+  const fsGone = e => !e.isConnected || e.ownerDocument !== g.document || !fsFlagged(e);
+  const fsPrune = () => {
+    const gone = fs.stack.filter(fsGone);
+    for (const e of gone) {
+      if (!fs.stack.includes(e)) continue;
+      if (fs.stack[fs.stack.length - 1] === e) fsExit(g.document, null);
+      else fsUnfullscreen(e);
+    }
+  };
+  fs.element = () => { fsPrune(); return fs.stack.length ? fs.stack[fs.stack.length - 1] : null; };
+  const fsSet = (el, on) => { try { D("fullscreen", el.__h, on ? "1" : "0"); } catch (e) {} };
+  const fsUnfullscreen = el => {
+    const i = fs.stack.indexOf(el);
+    if (i < 0) return;
+    fs.stack.splice(i, 1);
+    fs.iframeFlag.delete(el);
+    fsSet(el, false);
+  };
+  fs.unfullscreen = fsUnfullscreen;
+  fs.unfullscreenAll = () => { for (const e of fs.stack.slice()) fsUnfullscreen(e); };
+  // fullscreen an element: the auto popovers it is not in hidden, its
+  // fullscreen flag, the top of the top layer
+  fs.within = (el, iframe) => {
+    for (const p of openPopovers.slice().reverse())
+      if (popoverState(p) === "auto" && !shadowIncludingContains(p, el)) hidePopover(p, true);
+    const i = fs.stack.indexOf(el);
+    if (i >= 0) fs.stack.splice(i, 1);
+    fs.stack.push(el);
+    if (iframe) fs.iframeFlag.add(el);
+    fsSet(el, true);
+  };
+  fs.queue = (type, el) => { fs.pending.push([type, el]); g.__wantFrame(); };
+  fs.later = f => { fs.jobs.push(f); g.__wantFrame(); };
+  // the next frame's: the requests' and exits' steps (whether there are
+  // events to fire), then the fullscreen steps (each pending event at its
+  // element, if still in this document, else at the document)
+  g.__fsJobs = () => {
+    for (const f of fs.jobs.splice(0)) f();
+    fsPrune();
+    return fs.pending.length > 0;
+  };
+  g.__fsEvents = () => {
+    for (const [type, el] of fs.pending.splice(0)) {
+      const target = el.isConnected && el.ownerDocument === g.document ? el : g.document;
+      target.dispatchEvent(uaEvent(new Event(type, { bubbles: true, composed: true })));
+    }
+    // (while fullscreen: frames go on, to see an element removed)
+    if (fs.stack.length) g.__wantFrame();
+  };
+  // allowed to use "fullscreen" (Permissions Policy, as the document was
+  // made: its iframe's attributes then; the default allowlist 'self'):
+  // the top document; a same-origin frame's unless its iframe's
+  // allow="fullscreen 'none'", if its parent's is (a cross-origin frame:
+  // its iframe not seen here, not yet)
+  let fsPolicy = null;
+  g.__fsSnapshot = () => {
+    fsPolicy = (() => {
+      if (g.parent === g) return true;
+      const f = g.frameElement;
+      if (!f) return false;
+      let ok = true;
+      const rule = (f.getAttribute("allow") || "").split(";").map(s => s.trim().split(/\s+/)).find(a => a[0] === "fullscreen");
+      if (rule) ok = !(rule.length > 1 && rule.slice(1).every(o => o === "'none'"));
+      try { return ok && g.parent.document.fullscreenEnabled; } catch (e) { return false; }
+    })();
+  };
+  const fsAllowed = () => { if (fsPolicy === null) g.__fsSnapshot(); return fsPolicy; };
+  const HTML_NS = "http://www.w3.org/1999/xhtml";
+  // the fullscreen element ready check
+  const fsReady = el =>
+    (el.namespaceURI === HTML_NS || (el.namespaceURI === "http://www.w3.org/2000/svg" && el.localName === "svg")
+     || (el.namespaceURI === "http://www.w3.org/1998/Math/MathML" && el.localName === "math"))
+    && !(el.namespaceURI === HTML_NS && el.localName === "dialog")
+    && fsFullyActive(el.ownerDocument) && el.isConnected && fsAllowed()
+    && !(el.namespaceURI === HTML_NS && isShowing(el));
+  const transientActivation = () => { try { return D("activation")[1] === "1"; } catch (e) { return false; } };
+  const fsRequest = (el, options, byUA) => {
+    let doc = null;
+    try { doc = el.ownerDocument; } catch (e) {}
+    if (options !== undefined && options !== null && typeof options !== "object" && typeof options !== "function")
+      return Promise.reject(new TypeError("requestFullscreen: the options are not a dictionary"));
+    if (options && options.navigationUI !== undefined && !["auto", "show", "hide"].includes(String(options.navigationUI)))
+      return Promise.reject(new TypeError("requestFullscreen: navigationUI is not auto, show or hide"));
+    if (!fsFullyActive(doc)) return Promise.reject(new TypeError("requestFullscreen: the document is not fully active"));
+    const error = !fsReady(el) || !(byUA || transientActivation());
+    if (!error && !byUA) { try { D("consumeActivation"); } catch (e) {} }
+    return new Promise((resolve, reject) => {
+      const fail = () => {
+        fs.queue("fullscreenerror", el);
+        reject(new TypeError("requestFullscreen: refused (not allowed, not in the document, or not after the user's act)"));
+      };
+      // (refused: in a task of its own, its promise's reactions before
+      // the event)
+      if (error) { g.setTimeout(fail, 0); return; }
+      fs.later(() => {
+        if (el.ownerDocument !== doc || !fsReady(el)) { g.setTimeout(fail, 0); return; }
+        if (fs.element() !== el) { fs.within(el, el.localName === "iframe"); fs.queue("fullscreenchange", el); }
+        // (its iframe in the parent, and so on up: fullscreen there too)
+        const p = fsParent();
+        if (p) p.container(g.frameElement);
+        resolve(undefined);
+      });
+    });
+  };
+  fs.container = el => {
+    if (fs.element() !== el) { fs.within(el, false); fs.queue("fullscreenchange", el); }
+    const p = fsParent();
+    if (p) p.container(g.frameElement);
+  };
+  // the documents to unfullscreen: this, and up while each is a simple
+  // fullscreen document (one fullscreen element) whose iframe was not
+  // itself asked for
+  const fsCollect = () => {
+    const docs = [fs];
+    for (let w = g;;) {
+      const last = docs[docs.length - 1];
+      if (last.stack.length !== 1) break;
+      let p = null, f = null;
+      try { p = w.parent !== w ? w.parent.__fs : null; f = w.frameElement; } catch (e) {}
+      if (!p || !f || p.iframeFlag.has(f)) break;
+      docs.push(p);
+      w = w.parent;
+    }
+    return docs;
+  };
+  // the same-origin frames' documents in this one with a fullscreen element
+  const fsDescendants = (win) => {
+    const out = [];
+    for (const f of win.document.querySelectorAll("iframe")) {
+      try {
+        const w = f.contentWindow, s = w && w.__fs;
+        if (s && s.element()) out.push(s);
+        if (w && w.document) out.push(...fsDescendants(w));
+      } catch (e) {}
+    }
+    return out;
+  };
+  fs.descendants = () => fsDescendants(g);
+  // exit fullscreen (resolve: its promise's, or null)
+  const fsExit = (doc, settle) => {
+    const top = fs.stack[fs.stack.length - 1];
+    if (top && fsGone(top)) { fs.queue("fullscreenchange", top); fsUnfullscreen(top); }
+    // (the top document's last one: the whole screen left, every document
+    // fully exited)
+    const docs = fsCollect();
+    let topFs = docs[docs.length - 1];
+    const resize = (() => { try { return g.top.__fs === topFs && topFs.stack.length <= 1; } catch (e) { return false; } })();
+    fs.later(() => {
+      if (!fs.stack.length) { if (settle) settle(); return; }
+      const exitDocs = fsCollect();
+      const desc = fs.descendants();
+      for (const d of exitDocs) {
+        const e = d.element();
+        if (!e) continue;
+        d.queue("fullscreenchange", e);
+        if (resize) d.unfullscreenAll(); else d.unfullscreen(e);
+      }
+      for (const d of desc) {
+        const e = d.element();
+        if (e) { d.queue("fullscreenchange", e); d.unfullscreenAll(); }
+      }
+      if (settle) settle();
+    });
+  };
+  fs.fullyExit = () => {
+    // fully exit fullscreen: all but the fullscreen element, then its exit
+    const e = fs.element();
+    if (!e) return;
+    for (const x of fs.stack.slice()) if (x !== e) fsUnfullscreen(x);
+    fsExit(g.document, null);
+  };
+  // the user's exit (Escape, the window's): the top document's
+  g.__fsUserExit = () => { fs.fullyExit(); };
+  g.__fsActive = () => (fs.element() ? "1" : "0");
+  Element.prototype.requestFullscreen = function (options) { return fsRequest(this, options, false); };
+  // (the native controls' button: the user's own act)
+  g.__fsToggle = el => {
+    if (fs.element() === el) fs.fullyExit();
+    else fsRequest(el, undefined, true).catch(() => {});
+  };
+  Object.defineProperties(Document.prototype, {
+    fullscreenEnabled: { configurable: true, enumerable: true, get() { return fsFullyActive(this) && fsAllowed(); } },
+    fullscreen: { configurable: true, enumerable: true, get() { return this.fullscreenElement !== null; } },
+    exitFullscreen: { configurable: true, enumerable: true, writable: true, value: function exitFullscreen() {
+      if (!fsFullyActive(this) || !fs.element()) return Promise.reject(new TypeError("exitFullscreen: no fullscreen element"));
+      return new Promise(resolve => fsExit(this, () => resolve(undefined)));
+    } } });
+  // DocumentOrShadowRoot's fullscreenElement: the document's, retargeted
+  // to this tree (a shadow host for an element in its shadow tree)
+  const fsElementFor = scope => {
+    if (scope.nodeType === 9 && !fsFullyActive(scope)) return null;
+    if (scope.nodeType === 11 && !(scope.host && scope.host.isConnected)) return null;
+    let c = fs.element();
+    while (c) {
+      const r = c.getRootNode();
+      if (r === scope) return c;
+      if (r && r.nodeType === 11 && r.host) c = r.host; else return null;
+    }
+    return null;
+  };
+  Object.defineProperty(Document.prototype, "fullscreenElement", { configurable: true, enumerable: true,
+    get() { return fsElementFor(this); } });
+  if (g.ShadowRoot) Object.defineProperty(g.ShadowRoot.prototype, "fullscreenElement", { configurable: true, enumerable: true,
+    get() { return fsElementFor(this); } });
+  for (const h of ["fullscreenchange", "fullscreenerror"])
+    Object.defineProperty(Element.prototype, "on" + h, { configurable: true, enumerable: true,
+      get() { return (this.__on && this.__on[h]) || null; },
+      set(v) { (this.__on || (this.__on = {}))[h] = typeof v === "function" ? v : null; } });
+  // WebDriver's Element Click for WPT's testdriver.js (its vendor file,
+  // the runner's: ARIADNE_TESTDRIVER only): the user's press, release and
+  // click at (x, y) on the element, their user activation
+  g.__ariadneTestDriver = () => { try { return D("testDriver")[0] === "1"; } catch (e) { return false; } };
+  // (the activation notification, the HTML Standard's: the element's
+  // window, its ancestors' and its same-origin descendants', those this
+  // runtime has)
+  const activateDown = w => {
+    for (const f of w.document.querySelectorAll("iframe")) {
+      try {
+        const c = f.contentWindow;
+        // (a window of this runtime: same-origin; another's is a proxy)
+        if (c && c !== w && typeof c.__ariadneActivateOne === "function") { c.__ariadneActivateOne(); activateDown(c); }
+      } catch (e) {}
+    }
+  };
+  g.__ariadneActivateOne = () => { try { D("testActivate"); } catch (e) {} };
+  g.__ariadneActivate = () => {
+    g.__ariadneActivateOne();
+    for (let w = g; ;) {
+      let p = null;
+      try { p = w.parent !== w ? w.parent : null; if (p) p.__ariadneActivateOne(); } catch (e) { p = null; }
+      if (!p) break;
+      w = p;
+    }
+    try { activateDown(g); } catch (e) {}
+  };
+  g.__ariadneClick = (el, x, y) => {
+    if (!g.__ariadneTestDriver()) throw new Error("not the test runner's");
+    const w = el.ownerDocument && el.ownerDocument.defaultView;
+    ((w && w.__ariadneActivate) || g.__ariadneActivate)();
+    const base = { bubbles: true, cancelable: true, composed: true, view: g, clientX: x, clientY: y, screenX: x, screenY: y,
+                   button: 0, detail: 1, pointerId: 1, pointerType: "mouse", isPrimary: true };
+    const fire = ev => { ev.__byUser = true; return el.dispatchEvent(ev); };
+    fire(new PointerEvent("pointerdown", { ...base, buttons: 1 }));
+    fire(new MouseEvent("mousedown", { ...base, buttons: 1 }));
+    fire(new PointerEvent("pointerup", { ...base, buttons: 0 }));
+    fire(new MouseEvent("mouseup", { ...base, buttons: 0 }));
+    fire(new PointerEvent("click", { ...base, buttons: 0 }));
   };
   g.__event = function (h, type, name, what, x, y) {
     g.__refreshNames();
@@ -13223,7 +15960,9 @@ let source = {js|
     for (const [h, type, name, ok] of list) {
       const ev = new Event(ok ? "load" : "error");
       ev.__byUser = true;
-      wrap(h, type, name).dispatchEvent(ev);
+      const el = wrap(h, type, name);
+      el.__loadSettled = true;
+      el.dispatchEvent(ev);
     }
   };
   // the document's readiness (the HTML Standard's "the end"): interactive
@@ -13305,10 +16044,12 @@ let source = {js|
     navMarks.dclStart = perfNow();
     g.document.dispatchEvent(new Event("DOMContentLoaded", { bubbles: true }));
     navMarks.dclEnd = perfNow();
-    // the load event: now, unless iframes or imgs still loading delay it
-    // (the HTML Standard's "delay the load event": Ariadne calls
-    // __windowLoad once they are in)
+    // the load event: now, unless iframes, imgs or style sheets (a link's,
+    // a <style>'s imports) still loading delay it (the HTML Standard's
+    // "delay the load event": Ariadne calls __windowLoad once they are in)
     if (g.document.querySelector("iframe")) return;
+    for (const e of g.document.querySelectorAll("link[href], style"))
+      if (!e.__loadSettled && (e.localName === "style" || /(^|\s)stylesheet(\s|$)/i.test(e.getAttribute("rel") || ""))) return;
     for (const i of g.document.images)
       if ((i.hasAttribute("src") || i.hasAttribute("srcset")) && String(i.getAttribute("loading")).toLowerCase() !== "lazy"
           && !lazyOnce.has(i.__h) && !i.complete) return;
@@ -14375,6 +17116,10 @@ let url_polyfill = {js|
   // a scalar value string: lone surrogates made U+FFFD (WebIDL's USVString)
   function usv(s) {
     s = String(s);
+    // (native: lone surrogates to U+FFFD; the loop below made a new string
+    // a character at a time for every URL parsed)
+    if (typeof s.toWellFormed === "function") return s.toWellFormed();
+    if (!/[\uD800-\uDFFF]/.test(s)) return s;
     let out = "";
     for (let i = 0; i < s.length; i++) {
       const c = s.charCodeAt(i);
@@ -14963,10 +17708,23 @@ let url_polyfill = {js|
     u.path = u.path.replace(/ +$/, "");
   }
   // ---- URL ----
+  // (a URL and base parsed before: its record again, a copy, as the
+  // setters change a URL's own; pages parse the same ones over and over,
+  // the parse in JavaScript: 0.5 to 1 s of a page's scripts a minute)
+  const parseCache = new Map();
+  const cloneRecord = r => ({ ...r, path: Array.isArray(r.path) ? r.path.slice() : r.path,
+                              host: Array.isArray(r.host) ? r.host.slice() : r.host });
   function parseOrNull(url, base) {
-    let b = null;
-    if (base !== undefined) { b = basicParse(usv(base), null); if (!b) return null; }
-    return basicParse(usv(url), b);
+    const su = usv(url), sb = base === undefined ? undefined : usv(base);
+    const k = (sb === undefined ? "-" : sb.length + ":" + sb) + "|" + su;
+    const hit = parseCache.get(k);
+    if (hit !== undefined) return hit === null ? null : cloneRecord(hit);
+    let b = null, r = null;
+    if (sb !== undefined) b = basicParse(sb, null);
+    if (sb === undefined || b) r = basicParse(su, b);
+    if (parseCache.size >= 4000) parseCache.clear();
+    parseCache.set(k, r ? cloneRecord(r) : null);
+    return r;
   }
   class URL {
     constructor(url, base) {

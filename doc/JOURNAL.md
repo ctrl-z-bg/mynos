@@ -4226,3 +4226,28 @@ containers: a permission error that root cannot explain is worth an
 packets are what a stack sends belongs inside that stack's process when
 one exists: the boundary is the configuration, not every packet.
 
+
+## 2026-12-04 — Two branches, one request number: WireGuard's 17 and HTTP/2's 17
+
+**Symptom.** Merging `next` into `wireguard` conflicted in `netd.c` and
+`net.ml`: on `next`, HTTP/2 (mynos-3a9g.97) had made net/1's requests 17
+`connect_h2` and 18 `alpn`; on `wireguard`, 17 to 19 were `wg_up`,
+`wg_show`, `wg_down`. Both branches had taken the next free number of
+`main`'s protocol.
+
+**Diagnosis.** Nothing checks a number across branches; only the merge
+shows it. And `netd`'s description (`wire_reply_description`) numbers
+its requests by their place in the table, not by a number of their own:
+`next` had left `connect_h2` and `alpn` out of the description, which was
+right while they were the last; a request after them would have been
+described under the wrong number.
+
+**Fix.** WireGuard's requests are 19 to 21, after HTTP/2's; `connect_h2`
+and `alpn` are in the description now, in `netd.c`'s table and in
+`net.ml`'s, so that `wg_up` is described as 19. The branch has `next`
+merged in, and goes into `next`, not `main`.
+
+**Lesson.** A new request of a shared protocol is a number other
+branches may take as well: look at `next`'s `net.ml` (and the other
+open branches) before choosing one. A description numbered by position
+must describe every request, the last ones included.

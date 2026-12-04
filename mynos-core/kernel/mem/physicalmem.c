@@ -181,5 +181,6 @@ uint32_t pmem_findAFreePhysicalPage() {
   }
 
   KPANIC("KERNEL ERROR IN __find_first_free_physical_page");
+  return 0;                                   /* (never: KPANIC halts) */
 }
 

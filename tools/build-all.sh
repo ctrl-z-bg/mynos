@@ -50,6 +50,7 @@
 #   tests/ramdisk/ramdisk.dsk        RAM disk image for memrofs
 #   fetch/fetch.byte                 HTTP and HTTPS from the command line
 #   ariadne/ariadne.byte             Ariadne, the browser (doc/decisions/browser.md): the package ariadne
+#   orpheus/orpheus.byte             Orpheus, the media player (doc/decisions/media.md): the package orpheus
 #   log/log.byte                     the kernel's log
 #   play/play.byte                   sound: media files, tones (mediad, soundd)
 #   services/media/mediad            media: MP3, Vorbis, Opus, FLAC, AAC, WAV
@@ -144,16 +145,17 @@ make -C services/js
 make -C services/sd
 make -C services/usb
 make -C services/wifi
+make -C services/vc
 make -C gui
 make -C graphics
 make -C tests/net
 make -C shell
-# (Ariadne: 64-bit only, for now: its colours and hashes need more than
-# the 31 bits of an OCaml int on the i386; mynos-67if)
-if [ "$(ocamlc -config-var word_size)" = 64 ]; then
+# (Ariadne on every processor: its 32-bit colours and words in the
+# representation of the word size of the compiler, ariadne/argb.mli;
+# mynos-67if)
 make -C ariadne
 make -C tests/ariadne
-fi
+make -C orpheus
 make -C pkg
 make -C system
 tools/build-examples.sh

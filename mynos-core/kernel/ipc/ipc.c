@@ -41,7 +41,7 @@ int32_t __OS_ipc_send(int32_t c, void * start, uint32_t size,
 		      uint32_t flags) {
   uint32_t spage, tpage;  // start and terminal pages
   int32_t destpage;
-  vaddr_t destpageaddr;
+  vaddr_t destpageaddr = 0;   /* (set where it is used: -O2 cannot tell) */
   msg_t * msg;
   vaddr_t uintstart = (vaddr_t)start;
   unichannel_t * channel;
@@ -75,7 +75,10 @@ int32_t __OS_ipc_send(int32_t c, void * start, uint32_t size,
     destpage =  __OS_mapPagesTo(channel->receiver, spage, tpage - spage + 1,
 				flags);
     if (destpage < 0) return destpage;
-    destpageaddr = destpage << 12;
+    /* (widened before the shift: a page at or above 2 GB, the receiver's
+       heap grown that far, overflowed the int, its address sign-extended
+       to 0xFFFFFFFF8...: the receiver killed reading it) */
+    destpageaddr = (vaddr_t)destpage << 12;
   }
 
   TRACE(TRACE_SEND, CURRPID, channel->receiver, TRACE_CHANNEL(c), size, 0,

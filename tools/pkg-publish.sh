@@ -86,6 +86,7 @@ python3 - "$clone" "$src/index.json" "$native" "$assets" <<'PY' > "$clone/.index
 import json, os, sys
 clone, index1, native, assets = sys.argv[1:5]
 packages = json.load(open(index1))["packages"]
+categories = json.load(open(index1)).get("categories", [])
 old = os.path.join(clone, "index-2.json")
 natives = ([p for p in json.load(open(old))["packages"] if p.get("kind") == "native"]
            if os.path.exists(old) else [])
@@ -96,7 +97,16 @@ if native:
             a["url"] = assets + os.path.basename(a["url"])
     names = {p["name"] for p in new}
     natives = [p for p in natives if p["name"] not in names] + new
-json.dump({"format": 2, "packages": packages + natives}, sys.stdout, indent=1)
+# a native package kept from the previous index-2.json, made before the
+# categories (mynos-944j): its spec's (ports/NAME/package) CATEGORY
+for p in natives:
+    if "category" not in p:
+        spec = os.path.join("ports", p["name"], "package")
+        for l in open(spec) if os.path.exists(spec) else []:
+            if l.startswith("CATEGORY="):
+                p["category"] = l.split("=", 1)[1].strip().strip("'\"")
+json.dump({"format": 2, "categories": categories, "packages": packages + natives},
+          sys.stdout, indent=1)
 print()
 PY
 nat=$(python3 -c 'import json, sys

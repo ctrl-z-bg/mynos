@@ -28,6 +28,7 @@
 #define VIRTIO_BLOCK  2
 #define VIRTIO_GPU   16
 #define VIRTIO_INPUT 18
+#define VIRTIO_SOUND 25
 
 /* features every driver here takes (bit 32: virtio 1.x) */
 #define VIRTIO_F_VERSION_1 (1ULL << 32)

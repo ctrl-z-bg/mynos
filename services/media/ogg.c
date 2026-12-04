@@ -16,6 +16,10 @@
  * the exact length (RFC 7845, 4.4), so the encoder's padding at the end
  * is not played: read as that page arrives, and looked for at the file's
  * end when all its bytes are there before (for the duration).
+ *
+ * A live stream (internet radio, Icecast) is a chain of them (RFC 3533,
+ * 4): each song a logical stream of its own, its headers again; at the
+ * end of one the next is read on, at the same rate and channels.
  */
 
 #include <stdlib.h>
@@ -40,6 +44,15 @@ struct ogg {
      granule) */
   int seeking;
   long long prev_gran;
+  int relinking;               /* a live chain's next link: its headers */
+  /* a long file (choice 13): its length read at its end, the reading
+     resumed after (probing); a seek's search, by its pages' granules
+     (seek_frame, the range [lo, hi), the place tried) */
+  int probing;
+  size_t resume;
+  long long seek_frame;
+  size_t lo, hi, try_at;
+  int tries;
 };
 
 /* a page's header at b: its stream, its granule position (-1: no packet
@@ -83,12 +96,23 @@ static int page(struct media * m, struct ogg * g, ogg_page * og)
   }
 }
 
-/* once all the bytes are in: the last page of the stream, whose granule
+/* the bytes held that end at the file's end (its length known, or all
+   fed): at most 1 MB of them */
+static const unsigned char * tail(const struct source * src, size_t * n)
+{
+  size_t end = src->eof_known ? src->eof : src->next, k;
+  const unsigned char * b;
+  for (k = end < (1u << 20) ? end : (1u << 20); k >= 27; k /= 2)
+    if ((b = source_at(src, end - k, k)) != NULL) { *n = k; return b; }
+  return NULL;
+}
+
+/* the last page of the stream, once the file's end is held: its granule
    position counts its frames (Opus's with the pre-skip) */
 static void length(struct media * m, struct ogg * g)
 {
-  size_t len = source_avail(m->src, 0), at;
-  const unsigned char * b = source_at(m->src, 0, len);
+  size_t len = 0, at;
+  const unsigned char * b = tail(m->src, &len);
   g->lengthed = 1;
   if (!b || len < 27) return;
   for (at = len - 27 + 1; at-- > 0; ) {
@@ -110,7 +134,7 @@ static void length(struct media * m, struct ogg * g)
 static void page_in(struct media * m, struct ogg * g, ogg_page * og)
 {
   if (ogg_stream_pagein(&g->os, og) < 0) return;  /* another stream's */
-  if (ogg_page_eos(og) && g->kind) {
+  if (ogg_page_eos(og) && g->kind && !m->src->live) {
     long long granule = ogg_page_granulepos(og);
     if (g->kind == CODEC_OPUS) granule -= g->c.preskip;
     if (granule >= 0) m->duration = m->limit = granule;
@@ -159,6 +183,11 @@ static int ogg_open(struct media * m)
         g->headers = 1;
         continue;
       }
+      /* (the comment header: its tags) */
+      if (g->kind == CODEC_VORBIS && op.bytes > 7 && !memcmp(op.packet, "\x03vorbis", 7))
+        media_tag_comments(m, op.packet + 7, (size_t)op.bytes - 7);
+      else if (g->kind == CODEC_OPUS && op.bytes > 8 && !memcmp(op.packet, "OpusTags", 8))
+        media_tag_comments(m, op.packet + 8, (size_t)op.bytes - 8);
       if (g->kind == CODEC_VORBIS) {
         if (codec_vorbis_header(m, &g->c, op.packet, (size_t)op.bytes, g->headers == 2) != MEDIA_OK) return MEDIA_ERROR;
         if (++g->headers == 3) goto ready;
@@ -180,7 +209,8 @@ ready:
   m->channels = g->c.channels;
   m->codec = g->c.name;
   m->skip = g->c.preskip;
-  if (m->src->ended) length(m, g);
+  if (m->src->ended && !m->src->live) length(m, g);
+  g->seek_frame = -1;
   return MEDIA_OK;
 }
 
@@ -190,12 +220,48 @@ static int ogg_decode(struct media * m)
   ogg_page og;
   ogg_packet op;
   int r;
-  if (!g->lengthed && m->src->ended) length(m, g);
+  if (!g->lengthed && !m->src->live) {
+    size_t n;
+    if (m->src->ended && !g->probing) length(m, g);
+    /* (a file whose end is not in: read there first, then on from here) */
+    else if (m->src->jumps && m->src->eof_known) {
+      if (!g->probing) {
+        g->probing = 1;
+        g->resume = g->at;
+        source_want(m->src, m->src->eof > 65536 ? m->src->eof - 65536 : 0);
+      }
+      if (!tail(m->src, &n) || n < (m->src->eof < 65536 ? m->src->eof : 65536)) return MEDIA_MORE;
+      length(m, g);
+      g->probing = 0;
+      source_want(m->src, g->resume);
+    }
+  }
+  source_keep(m->src, 0, g->at);
+  if (g->relinking) {
+    int rate = m->rate, channels = m->channels;
+    if ((r = ogg_open(m)) != MEDIA_OK) return r;
+    g->relinking = 0;
+    if (m->rate != rate || m->channels != channels)
+      return media_fail(m, "a live Ogg stream changed its rate or channels");
+  }
   for (;;) {
     r = ogg_stream_packetout(&g->os, &op);
     if (r > 0) return g->c.decode(m, &g->c, op.packet, (size_t)op.bytes);
     if (r < 0) continue;                        /* a gap */
-    if (ogg_stream_eos(&g->os)) return MEDIA_END;
+    if (ogg_stream_eos(&g->os)) {
+      if (!m->src->live) return MEDIA_END;
+      /* (its bytes ended there, none in libogg's either: the end) */
+      if (m->src->ended && source_avail(m->src, g->at) == 0 && g->oy.fill == g->oy.returned) return MEDIA_END;
+      /* the chain's next link: its headers read as for the first */
+      if (g->c.close) g->c.close(&g->c);
+      memset(&g->c, 0, sizeof g->c);
+      ogg_stream_clear(&g->os);
+      g->stream = 0;
+      g->kind = 0;
+      g->headers = 0;
+      g->relinking = 1;
+      return ogg_decode(m);
+    }
     r = page(m, g, &og);
     if (r != MEDIA_OK) return r;
     if (g->seeking && ogg_page_serialno(&og) == g->serial) {
@@ -209,19 +275,14 @@ static int ogg_decode(struct media * m)
   }
 }
 
-/* the pages held, from the start: the last of the stream that ends
-   before the frame (Opus: its pre-roll too, RFC 7845 4.6) primes the
-   decoder; none, the first page of sound. Once the bytes past the
-   frame have come */
-static int ogg_seek(struct media * m, long long frame, size_t * need)
+/* the pages held from start: the first of the stream with a granule
+   (*data), the last that ends before want less roll (*found); *past: one
+   past want seen. Its end: where the bytes held stop */
+static size_t scan(struct media * m, struct ogg * g, size_t start, long long want, long long roll,
+                   size_t * found, size_t * data, int * past)
 {
-  struct ogg * g = m->st;
-  long long pre = g->kind == CODEC_OPUS ? g->c.preskip : 0;
-  long long want = frame + pre, roll = g->kind == CODEC_OPUS ? 3840 : 0;
-  size_t len = source_avail(m->src, 0), at = 0, found = (size_t)-1, data = (size_t)-1;
-  const unsigned char * b = source_at(m->src, 0, len);
-  int past = 0;
-  (void)need;
+  size_t len = source_avail(m->src, start), at = 0;
+  const unsigned char * b = source_at(m->src, start, len);
   while (b && at + 27 <= len) {
     size_t n;
     int segs, i;
@@ -232,25 +293,92 @@ static int ogg_seek(struct media * m, long long frame, size_t * need)
     for (n = 27 + (size_t)segs, i = 0; i < segs; i++) n += b[at + 27 + i];
     if (at + n > len) break;
     if (serial_of(b + at) == g->serial && (gran = granule_of(b + at)) != 0) {
-      if (data == (size_t)-1) data = at;        /* the first page of sound */
-      if (gran > want) { past = 1; break; }
-      if (gran > 0 && gran <= want - roll) found = at;
+      if (*data == (size_t)-1) *data = start + at;
+      if (gran > want) { *past = 1; break; }
+      if (gran > 0 && gran <= want - roll) *found = start + at;
     }
     at += n;
   }
-  if (!past && !m->src->ended) return MEDIA_MORE;
-  if (data == (size_t)-1) return m->src->ended ? MEDIA_OK : MEDIA_MORE;
+  return start + at;
+}
+
+/* the decoder primed from the page at found (none: the first of sound,
+   at data, as at the start) */
+static int place(struct media * m, struct ogg * g, size_t found, size_t data, long long pre)
+{
   ogg_sync_reset(&g->oy);
   ogg_stream_reset(&g->os);
   if (g->c.reset) g->c.reset(&g->c);
   g->prev_gran = -1;
+  g->seek_frame = -1;
   if (found != (size_t)-1) { g->at = found; g->seeking = 1; }
-  else {                                        /* from the first: as at the start */
+  else {
     g->at = data;
     g->seeking = 0;
     media_at(m, -pre);
   }
+  source_want(m->src, g->at);
   return MEDIA_OK;
+}
+
+/* the pages held, from the start: the last of the stream that ends
+   before the frame (Opus: its pre-roll too, RFC 7845 4.6) primes the
+   decoder; none, the first page of sound. Once the bytes past the
+   frame have come. A long file, its start gone (choice 13): its pages
+   searched by halves of the range, by their granules, then from the
+   range's start as above */
+static int ogg_seek(struct media * m, long long frame, size_t * need)
+{
+  struct ogg * g = m->st;
+  struct source * src = m->src;
+  long long pre = g->kind == CODEC_OPUS ? g->c.preskip : 0;
+  long long want = frame + pre, roll = g->kind == CODEC_OPUS ? 3840 : 0;
+  size_t found = (size_t)-1, data = (size_t)-1, avail;
+  int past = 0;
+  (void)need;
+  if (!src->jumps || !src->eof_known || source_at(src, 0, src->eof)) {
+    scan(m, g, 0, want, roll, &found, &data, &past);
+    if (!past && !src->ended) return MEDIA_MORE;
+    if (data == (size_t)-1) return src->ended ? MEDIA_OK : MEDIA_MORE;
+    return place(m, g, found, data, pre);
+  }
+  g->probing = 0;
+  if (g->seek_frame != frame) {
+    g->seek_frame = frame;
+    g->lo = 0;
+    g->hi = src->eof;
+    g->tries = 0;
+    g->try_at = m->duration > 0 ? (size_t)((double)src->eof * ((double)frame / (double)m->duration)) : src->eof / 2;
+  }
+  /* (near enough: from the range's start, its pages read in order) */
+  if (g->hi - g->lo <= (512u << 10) || g->tries >= 16) {
+    source_want(src, g->lo);
+    avail = source_avail(src, g->lo);
+    if (avail < g->hi - g->lo + 65536 && g->lo + avail < src->eof) return MEDIA_MORE;
+    scan(m, g, g->lo, want, roll, &found, &data, &past);
+    if (found == (size_t)-1 && data == (size_t)-1) found = g->lo;
+    return place(m, g, found, data, pre);
+  }
+  /* (a page there: its granule halves the range) */
+  if (g->try_at <= g->lo || g->try_at >= g->hi) g->try_at = g->lo + (g->hi - g->lo) / 2;
+  source_want(src, g->try_at);
+  avail = source_avail(src, g->try_at);
+  if (avail < 65536 && g->try_at + avail < src->eof) return MEDIA_MORE;
+  {
+    const unsigned char * b = source_at(src, g->try_at, avail);
+    size_t at;
+    long long gran = -1;
+    for (at = 0; b && at + 27 <= avail; at++) {
+      if (memcmp(b + at, "OggS", 4) || b[at + 4] != 0 || serial_of(b + at) != g->serial) continue;
+      if ((gran = granule_of(b + at)) > 0) break;
+    }
+    g->tries++;
+    if (gran <= 0) g->hi = g->try_at;              /* (none past it: the end) */
+    else if (gran > want - roll) g->hi = g->try_at;
+    else g->lo = g->try_at;
+    g->try_at = g->lo + (g->hi - g->lo) / 2;
+  }
+  return MEDIA_MORE;
 }
 
 static void ogg_close(struct media * m)

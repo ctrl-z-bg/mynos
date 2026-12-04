@@ -128,16 +128,21 @@ long _mynos_syscall_ramdisk(uint32_t what) {
    zeroed, mapped into the caller, for a device that reads and writes
    memory by itself (virtio's queues and buffers): their address, and in
    *phys their physical address, which the driver gives the device.
+   MYNOS_DMA_UNCACHED in npages: mapped non-cacheable (a device that does
+   not see the processor's caches and shares structures with it, written
+   by both: a Pi's VideoCore); elsewhere than on AArch64, as usual.
    Drivers only (the io privilege). The process's mapping is the pages'
    only reference: they are freed when it ends. */
 long _mynos_syscall_dmaAlloc(uint32_t npages, paddr_t * phys) {
   paddr_t p;
   void * a;
+  int uncached = (npages & MYNOS_DMA_UNCACHED) != 0;
+  npages &= ~(uint32_t)MYNOS_DMA_UNCACHED;
   if (!(processTable[currProcess]->privileges & MYNOS_PRIV_IO))
     return MYNOS_ERR_DENY;
   if (npages == 0 || npages > 4096 || !__mem_userArea(phys, sizeof *phys))
     return MYNOS_ERR_INVALID;
-  a = __OS_allocDma(npages, &p);
+  a = __OS_allocDma(npages, &p, uncached);
   if (a == NULL) return MYNOS_ERR_FULL;
   if (copy_to_user(phys, &p, sizeof p) < 0) return MYNOS_ERR_INVALID;
   return (long)a;
@@ -172,7 +177,7 @@ int32_t _mynos_syscall_setTimer(ulong32_t usec) {
 int _mynos_syscall_enableIrq(ushort16_t n) {
   if (!__OS_irq_valid(n)) return MYNOS_ERR_INVALID;
   if (!__OS_irq_owns(n, CURRPID)) return MYNOS_ERR_DENY;
-  enable_irq(n);
+  __OS_irq_enable(n, CURRPID);         /* (a shared line: once all have) */
   return 0;
 }
 

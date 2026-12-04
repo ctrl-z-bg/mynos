@@ -13,7 +13,7 @@ out=/mynos/build/x86_64/kernel
 mkdir -p "$out"
 version=$(cat /mynos/VERSION 2>/dev/null || echo unknown)
 CFLAGS="-DMYNOS -nostdinc -Wall -fno-stack-protector -fno-pie -g -mgeneral-regs-only \
-  -m64 -mno-red-zone -mcmodel=small -ffreestanding -O0 \
+  -m64 -mno-red-zone -mcmodel=small -ffreestanding ${KERNEL_OPT:--O2} -fno-strict-aliasing -fno-delete-null-pointer-checks \
   -I$k -I$k/arch/x86_64 -I/mynos/mynos-lib/include -DMYNOS_VERSION=\"$version\""
 objs=
 fails=

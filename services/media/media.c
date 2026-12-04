@@ -22,49 +22,392 @@
 #include <ctype.h>
 #include "media.h"
 
-/* ---- the bytes ---- */
+/* ---- the bytes (choice 13: a few stretches, the readers' window) ---- */
 
 const unsigned char * source_at(const struct source * s, size_t off, size_t n)
 {
-  if (off < s->base || off - s->base > s->len || s->len - (off - s->base) < n) return NULL;
-  return s->buf + (off - s->base);
+  int i;
+  /* (the readers' place, for a live stream's window: the source is the
+     media's own, const here only for the readers' sake) */
+  if (s->live && off > s->hi) ((struct source *)s)->hi = off;
+  for (i = 0; i < s->nx; i++) {
+    const struct extent * e = &s->x[i];
+    if (off >= e->base && off - e->base <= e->len && e->len - (off - e->base) >= n) return e->buf + (off - e->base);
+  }
+  return NULL;
 }
 
 size_t source_avail(const struct source * s, size_t off)
 {
-  if (off < s->base || off - s->base > s->len) return 0;
-  return s->len - (off - s->base);
+  size_t best = 0;
+  int i;
+  for (i = 0; i < s->nx; i++) {
+    const struct extent * e = &s->x[i];
+    if (off >= e->base && off - e->base <= e->len && e->len - (off - e->base) > best) best = e->len - (off - e->base);
+  }
+  return best;
+}
+
+size_t source_room(const struct source * s);
+
+int source_needs(const struct source * s, size_t off)
+{
+  int i;
+  if (off == s->next || (s->ended && off >= s->next)) return 0;
+  /* (a little past what is fed, and room for the bytes up to it: on its
+     way, fed in order) */
+  if (s->jumps && off > s->next && off - s->next < SOURCE_AHEAD / 2 && off - s->next < source_room(s)) return 0;
+  for (i = 0; i < s->nx; i++)
+    if (off >= s->x[i].base && off - s->x[i].base < s->x[i].len) return 0;
+  return 1;
+}
+
+size_t source_held(const struct source * s)
+{
+  size_t t = 0;
+  int i;
+  for (i = 0; i < s->nx; i++) t += s->x[i].len;
+  return t;
+}
+
+/* the lowest offset the readers still need (SIZE_MAX: none says) */
+static size_t keep_lo(const struct source * s)
+{
+  size_t lo = (size_t)-1;
+  int r;
+  for (r = 0; r < SOURCE_READERS; r++) if ((s->kept >> r & 1) && s->keep[r] < lo) lo = s->keep[r];
+  return lo;
+}
+
+static void drop_extent(struct source * s, int i)
+{
+  free(s->x[i].buf);
+  memmove(&s->x[i], &s->x[i + 1], (size_t)(s->nx - i - 1) * sizeof s->x[0]);
+  s->nx--;
+  if (s->cur > i) s->cur--;
+  else if (s->cur == i) s->cur = s->nx ? 0 : 0;
+}
+
+/* the fed stretch's bytes well behind the readers, dropped (once they
+   make a MB: a move of what is left) */
+static void trim(struct source * s)
+{
+  struct extent * e;
+  size_t lo, drop;
+  if (!s->jumps || !s->kept || s->live || !s->nx) return;
+  lo = keep_lo(s);
+  e = &s->x[s->cur];
+  if (lo == (size_t)-1 || lo < e->base + SOURCE_BEHIND) return;
+  drop = lo - SOURCE_BEHIND - e->base;
+  if (drop > e->len) drop = e->len;
+  if (drop < (1u << 20)) return;
+  memmove(e->buf, e->buf + drop, e->len - drop);
+  e->base += drop;
+  e->len -= drop;
+}
+
+/* room for n more: the other stretches dropped, those farthest from the
+   readers first (none a reader needs: what they copied they keep) */
+static int make_room(struct source * s, size_t n)
+{
+  size_t lo = keep_lo(s);
+  while (source_held(s) + n > MEDIA_MAX_BYTES && s->nx > 1) {
+    int i, far = -1;
+    size_t d = 0;
+    for (i = 0; i < s->nx; i++) {
+      size_t dist;
+      if (i == s->cur) continue;
+      dist = lo == (size_t)-1 ? (size_t)-1 - s->x[i].base
+           : s->x[i].base > lo ? s->x[i].base - lo : lo - s->x[i].base;
+      if (far < 0 || dist >= d) { far = i; d = dist; }
+    }
+    if (far < 0) break;
+    drop_extent(s, far);
+  }
+  return source_held(s) + n > MEDIA_MAX_BYTES ? -1 : 0;
+}
+
+/* a live stream's bytes the readers are done with, dropped (once they
+   make a MB, a move of what is left a minute or so of radio apart) */
+static void live_window(struct source * s)
+{
+  struct extent * e = &s->x[s->cur];
+  size_t keep_from = s->hi > LIVE_KEEP ? s->hi - LIVE_KEEP : 0, drop;
+  if (keep_from <= e->base) return;
+  drop = keep_from - e->base;
+  if (drop > e->len) drop = e->len;
+  if (drop < (1u << 20)) return;
+  memmove(e->buf, e->buf + drop, e->len - drop);
+  e->base += drop;
+  e->len -= drop;
 }
 
 int source_feed(struct source * s, const void * p, size_t n)
 {
-  if (n > MEDIA_MAX_BYTES - s->len) return -1;
-  if (s->len + n > s->cap) {
-    size_t cap = s->cap ? s->cap : 65536;
-    unsigned char * b;
-    while (cap < s->len + n) cap *= 2;
-    if (cap > MEDIA_MAX_BYTES) cap = MEDIA_MAX_BYTES;
-    b = realloc(s->buf, cap);
-    if (!b) return -1;
-    s->buf = b;
-    s->cap = cap;
+  struct extent * e;
+  int i;
+  if (!s->nx) {                                  /* (the first bytes: a stretch from next) */
+    memset(&s->x[0], 0, sizeof s->x[0]);
+    s->x[0].base = s->next;
+    s->nx = 1;
+    s->cur = 0;
   }
-  memcpy(s->buf + s->len, p, n);
-  s->len += n;
+  e = &s->x[s->cur];
+  if (s->live) {
+    size_t read_to;
+    live_window(s);
+    read_to = s->hi > e->base ? s->hi - e->base : 0;
+    if (read_to > e->len) read_to = e->len;
+    if (e->len - read_to + n > LIVE_AHEAD) { s->skipped += n; return 0; }
+  }
+  else {
+    trim(s);
+    if (make_room(s, n) < 0) return -1;
+    e = &s->x[s->cur];
+  }
+  if (e->len + n > e->cap) {
+    size_t cap = e->cap ? e->cap : 65536;
+    unsigned char * b;
+    while (cap < e->len + n) cap *= 2;
+    if (cap > MEDIA_MAX_BYTES) cap = MEDIA_MAX_BYTES;
+    if (cap < e->len + n) return -1;
+    b = realloc(e->buf, cap);
+    if (!b) return -1;
+    e->buf = b;
+    e->cap = cap;
+  }
+  memcpy(e->buf + e->len, p, n);
+  e->len += n;
+  s->next += n;
+  /* (reaching a stretch held after it: the two one, fed on from its end) */
+  for (i = 0; i < s->nx; i++) {
+    struct extent * o = &s->x[i];
+    if (i == s->cur || o->base > s->next || o->base < e->base || o->base + o->len <= s->next) continue;
+    {
+      size_t more = o->base + o->len - s->next;
+      if (e->len + more > e->cap) {
+        unsigned char * b = realloc(e->buf, e->len + more);
+        if (!b) break;
+        e->buf = b;
+        e->cap = e->len + more;
+      }
+      memcpy(e->buf + e->len, o->buf + (s->next - o->base), more);
+      e->len += more;
+      s->next += more;
+      drop_extent(s, i);
+      e = &s->x[s->cur];
+      if (s->eof_known && s->next >= s->eof) s->ended = 1;
+      break;
+    }
+  }
   return 0;
+}
+
+size_t source_room(const struct source * s)
+{
+  size_t lim, other = 0, ahead;
+  int i;
+  if (s->ended) return 0;
+  if (s->live) return LIVE_AHEAD;
+  for (i = 0; i < s->nx; i++) if (i != s->cur) other += s->x[i].len;
+  /* (the other stretches go when room is wanted) */
+  lim = source_held(s) - other;
+  lim = lim < MEDIA_MAX_BYTES ? MEDIA_MAX_BYTES - lim : 0;
+  if (s->jumps && s->kept && s->nx) {
+    const struct extent * e = &s->x[s->cur];
+    size_t lo = keep_lo(s);
+    ahead = lo != (size_t)-1 && lo >= e->base && lo <= s->next ? s->next - lo : lo > s->next ? 0 : e->len;
+    ahead = ahead < SOURCE_AHEAD ? SOURCE_AHEAD - ahead : 0;
+    if (ahead < lim) lim = ahead;
+  }
+  return lim;
+}
+
+void source_end(struct source * s)
+{
+  s->ended = 1;
+  s->eof_known = 1;
+  s->eof = s->next;
+}
+
+void source_length(struct source * s, size_t len)
+{
+  s->eof_known = 1;
+  s->eof = len;
+  if (s->next >= len) s->ended = 1;
 }
 
 void source_restart(struct source * s, size_t off)
 {
-  s->base = off;
-  s->len = 0;
-  s->ended = 0;
+  int i;
+  s->hi = off;
+  for (i = 0; i < s->nx; i++)
+    if (off >= s->x[i].base && off - s->x[i].base <= s->x[i].len) {
+      s->cur = i;
+      s->next = s->x[i].base + s->x[i].len;
+      s->ended = s->eof_known && s->next >= s->eof;
+      return;
+    }
+  if (s->nx == SOURCE_EXTENTS) {                 /* (the stretch farthest from off goes) */
+    int far = 0;
+    size_t d = 0;
+    for (i = 0; i < s->nx; i++) {
+      size_t dist = s->x[i].base > off ? s->x[i].base - off : off - s->x[i].base;
+      if (dist >= d) { far = i; d = dist; }
+    }
+    drop_extent(s, far);
+  }
+  memset(&s->x[s->nx], 0, sizeof s->x[0]);
+  s->x[s->nx].base = off;
+  s->cur = s->nx++;
+  s->next = off;
+  s->ended = s->eof_known && off >= s->eof;
+}
+
+void source_keep(struct source * s, int r, size_t off)
+{
+  if (r < 0 || r >= SOURCE_READERS) return;
+  s->kept |= 1u << r;
+  s->keep[r] = off;
+}
+
+void source_unkeep(struct source * s, int r)
+{
+  if (r >= 0 && r < SOURCE_READERS) s->keep[r] = (size_t)-1;
+}
+
+int source_want(struct source * s, size_t off)
+{
+  if (!s->jumps || !source_needs(s, off)) return 0;
+  source_restart(s, off);
+  return 1;
+}
+
+int source_want_range(struct source * s, size_t off, size_t n)
+{
+  if (source_at(s, off, n)) return 0;
+  return source_want(s, off + source_avail(s, off));
 }
 
 void source_free(struct source * s)
 {
-  free(s->buf);
+  int i;
+  for (i = 0; i < s->nx; i++) free(s->x[i].buf);
   memset(s, 0, sizeof *s);
+}
+
+/* ---- tags (Orpheus 2) ---- */
+
+void media_tag(struct media * m, int which, const char * s, size_t n)
+{
+  char * t;
+  if (which < 0 || which > 2 || m->tag[which]) return;
+  while (n && (s[n - 1] == 0 || s[n - 1] == ' ')) n--;   /* (a terminator, padding) */
+  if (!n || n > 1024) return;
+  if (!(t = malloc(n + 1))) return;
+  memcpy(t, s, n);
+  t[n] = 0;
+  m->tag[which] = t;
+}
+
+/* a code point's UTF-8 into o (its length) */
+static size_t utf8(unsigned int c, char * o)
+{
+  if (c < 0x80) { o[0] = (char)c; return 1; }
+  if (c < 0x800) { o[0] = (char)(0xC0 | c >> 6); o[1] = (char)(0x80 | (c & 63)); return 2; }
+  if (c < 0x10000) { o[0] = (char)(0xE0 | c >> 12); o[1] = (char)(0x80 | (c >> 6 & 63)); o[2] = (char)(0x80 | (c & 63)); return 3; }
+  o[0] = (char)(0xF0 | c >> 18); o[1] = (char)(0x80 | (c >> 12 & 63)); o[2] = (char)(0x80 | (c >> 6 & 63)); o[3] = (char)(0x80 | (c & 63));
+  return 4;
+}
+
+void media_tag_id3(struct media * m, int which, const unsigned char * b, size_t n)
+{
+  char out[1024 * 4];
+  size_t o = 0, i;
+  int enc, be = 1;
+  if (n < 2) return;
+  enc = b[0]; b++; n--;
+  if (enc == 3 || enc > 3) { media_tag(m, which, (const char *)b, n); return; }
+  if (enc == 0) {                               /* Latin-1 */
+    for (i = 0; i < n && b[i] && o + 4 < sizeof out; i++) o += utf8(b[i], out + o);
+  } else {                                      /* UTF-16, its BOM (1), or big-endian (2) */
+    i = 0;
+    if (enc == 1 && n >= 2) {
+      if (b[0] == 0xFF && b[1] == 0xFE) { be = 0; i = 2; }
+      else if (b[0] == 0xFE && b[1] == 0xFF) i = 2;
+    }
+    for (; i + 1 < n && o + 4 < sizeof out; i += 2) {
+      unsigned int c = be ? (unsigned)b[i] << 8 | b[i + 1] : (unsigned)b[i + 1] << 8 | b[i];
+      if (c == 0) break;
+      if (c >= 0xD800 && c < 0xDC00 && i + 3 < n) {
+        unsigned int d = be ? (unsigned)b[i + 2] << 8 | b[i + 3] : (unsigned)b[i + 3] << 8 | b[i + 2];
+        if (d >= 0xDC00 && d < 0xE000) { c = 0x10000 + ((c - 0xD800) << 10) + (d - 0xDC00); i += 2; }
+      }
+      o += utf8(c, out + o);
+    }
+  }
+  media_tag(m, which, out, o);
+}
+
+void media_tag_id3v2(struct media * m, const unsigned char * b, size_t n)
+{
+  int v;
+  size_t size, at = 10;
+  if (n < 10 || memcmp(b, "ID3", 3)) return;
+  v = b[3];
+  size = (size_t)(b[6] & 0x7F) << 21 | (size_t)(b[7] & 0x7F) << 14 | (size_t)(b[8] & 0x7F) << 7 | (b[9] & 0x7F);
+  if (size + 10 < n) n = size + 10;
+  if ((b[5] & 0x40) && v >= 3 && n > 14) {      /* (an extended header: past it) */
+    size_t x = v == 4 ? ((size_t)(b[10] & 0x7F) << 21 | (size_t)(b[11] & 0x7F) << 14 | (size_t)(b[12] & 0x7F) << 7 | (b[13] & 0x7F))
+                      : ((size_t)b[10] << 24 | (size_t)b[11] << 16 | (size_t)b[12] << 8 | b[13]) + 4;
+    at += x;
+  }
+  while (at + (v == 2 ? 6 : 10) <= n) {
+    const unsigned char * f = b + at;
+    size_t fs, h = v == 2 ? 6 : 10;
+    int which = -1;
+    if (f[0] == 0) break;                       /* (the padding) */
+    if (v == 2) fs = (size_t)f[3] << 16 | (size_t)f[4] << 8 | f[5];
+    else if (v == 4) fs = (size_t)(f[4] & 0x7F) << 21 | (size_t)(f[5] & 0x7F) << 14 | (size_t)(f[6] & 0x7F) << 7 | (f[7] & 0x7F);
+    else fs = (size_t)f[4] << 24 | (size_t)f[5] << 16 | (size_t)f[6] << 8 | f[7];
+    if (fs > n - at - h) break;
+    if (v == 2) {
+      if (!memcmp(f, "TT2", 3)) which = TAG_TITLE;
+      else if (!memcmp(f, "TP1", 3)) which = TAG_ARTIST;
+      else if (!memcmp(f, "TAL", 3)) which = TAG_ALBUM;
+    } else {
+      if (!memcmp(f, "TIT2", 4)) which = TAG_TITLE;
+      else if (!memcmp(f, "TPE1", 4)) which = TAG_ARTIST;
+      else if (!memcmp(f, "TALB", 4)) which = TAG_ALBUM;
+    }
+    if (which >= 0) media_tag_id3(m, which, f + h, fs);
+    at += h + fs;
+  }
+}
+
+static unsigned int tag_le32(const unsigned char * p) { return (unsigned)p[0] | (unsigned)p[1] << 8 | (unsigned)p[2] << 16 | (unsigned)p[3] << 24; }
+
+void media_tag_comments(struct media * m, const unsigned char * b, size_t n)
+{
+  size_t at, len;
+  unsigned int count, i;
+  if (n < 8) return;
+  len = tag_le32(b);
+  if (len > n - 8) return;
+  at = 4 + len;
+  count = tag_le32(b + at);
+  at += 4;
+  for (i = 0; i < count && at + 4 <= n; i++) {
+    const char * c;
+    len = tag_le32(b + at);
+    at += 4;
+    if (len > n - at) return;
+    c = (const char *)b + at;
+    if (len > 6 && !strncasecmp(c, "TITLE=", 6)) media_tag(m, TAG_TITLE, c + 6, len - 6);
+    else if (len > 7 && !strncasecmp(c, "ARTIST=", 7)) media_tag(m, TAG_ARTIST, c + 7, len - 7);
+    else if (len > 6 && !strncasecmp(c, "ALBUM=", 6)) media_tag(m, TAG_ALBUM, c + 6, len - 6);
+    at += len;
+  }
 }
 
 /* ---- the format: the MIME Sniffing Standard, 6.2 ---- */
@@ -223,16 +566,43 @@ const struct format * media_sniff(const struct source * s, const char * hint, in
 
 /* ---- canPlayType ---- */
 
-static int codec_known(const struct format * f, const char * c, size_t n)
+/* a video codec (RFC 6381's strings, the codecs' own: WebM's and ISO
+   BMFF's) vcodec.c decodes: VP8, VP9 (profiles 0 and 1, 8-bit), AV1
+   (Main, 8-bit), H.264 in MP4 (MEDIA_PATENTED) */
+static int video_known(const char * c, int mp4)
+{
+  int prof = -1, level = 0, depth = 8, n;
+  char tier[8];
+  if (!strcmp(c, "vp8") || !strcmp(c, "vp8.0") || !strcmp(c, "vp9") || !strcmp(c, "vp9.0")) return 1;
+  if (!strncmp(c, "vp08.", 5)) return 1;
+  if (!strncmp(c, "vp09.", 5)) {
+    n = sscanf(c + 5, "%d.%d.%d", &prof, &level, &depth);
+    return n >= 3 && (prof == 0 || prof == 1) && depth == 8;
+  }
+  if (!strncmp(c, "av01.", 5)) {
+    n = sscanf(c + 5, "%d.%7[^.].%d", &prof, tier, &depth);
+    return n >= 2 && prof == 0 && depth == 8;
+  }
+#if MEDIA_PATENTED
+  if (mp4 && (!strncmp(c, "avc1.", 5) || !strncmp(c, "avc3.", 5) || !strcmp(c, "avc1") || !strcmp(c, "avc3"))) return 1;
+#endif
+  (void)mp4;
+  return 0;
+}
+
+static int codec_known(const struct format * f, const char * c, size_t n, int video)
 {
   char buf[32];
   if (n == 0 || n >= sizeof buf) return 0;
   memcpy(buf, c, n);
   buf[n] = 0;
+  /* (a video type's video codecs: WebM's and MP4's) */
+  if (video && (f == &format_mp4 || f == &format_mkv) && video_known(buf, f == &format_mp4)) return 1;
   if (f == &format_mp4)
     return !strcasecmp(buf, "mp4a.40.2") || !strcasecmp(buf, "mp4a.40.5") ||
       !strcasecmp(buf, "mp4a.40.29") || !strcasecmp(buf, "mp4a.40.1") || !strcasecmp(buf, "mp4a.40") ||
       !strcasecmp(buf, "mp4a.69") || !strcasecmp(buf, "mp4a.6B") || !strcasecmp(buf, "mp4a.40.34") ||
+      !strcasecmp(buf, "mp4a.66") || !strcasecmp(buf, "mp4a.67") || !strcasecmp(buf, "mp4a.68") ||
       !strcmp(buf, "mp3") || !strcmp(buf, "opus") || !strcasecmp(buf, "Opus");
   if (f == &format_mkv) return !strcmp(buf, "opus") || !strcmp(buf, "vorbis");
   if (f == &format_ogg) return !strcmp(buf, "opus") || !strcmp(buf, "vorbis") || !strcmp(buf, "flac");
@@ -265,7 +635,7 @@ const char * media_can_play(const char * type)
       if (c + n > end) n = (size_t)(end - c);
       while (n && (*c == ' ' || *c == '\t')) { c++; n--; }
       while (n && (c[n - 1] == ' ' || c[n - 1] == '\t')) n--;
-      if (!codec_known(f, c, n)) return "";
+      if (!codec_known(f, c, n, !strncasecmp(type, "video/", 6))) return "";
       q += strcspn(q, ",\"");
       if (*q == ',') q++;
       else break;
@@ -329,9 +699,28 @@ static int take_skip(struct media * m, int * frames)
     m->skip -= drop;
   }
   *frames -= drop;
-  if (m->limit >= 0 && m->decoded + *frames > m->limit)
+  /* (a live stream has no end: a length its first headers say, an MP3's
+     Xing frame count, is not its) */
+  if (m->limit >= 0 && !m->src->live && m->decoded + *frames > m->limit)
     *frames = m->decoded >= m->limit ? 0 : (int)(m->limit - m->decoded);
   return drop;
+}
+
+/* the frames to the tap, in WAV's order */
+static void tap(struct media * m, const float * f, int frames, int channels, int order)
+{
+  float buf[256 * 8];
+  int map[8], i, j, c, done;
+  if (order == 0 || channels < 3 || channels > 8) { m->tap(m->tap_arg, f, frames, channels); return; }
+  for (j = 0; j < channels; j++)               /* WAV's place j: the order's channel */
+    for (map[j] = j, c = 0; c < channels; c++)
+      if (roles[order][channels][c] == roles[0][channels][j]) { map[j] = c; break; }
+  for (done = 0; done < frames; done += 256) {
+    int n = frames - done < 256 ? frames - done : 256;
+    for (i = 0; i < n; i++)
+      for (j = 0; j < channels; j++) buf[i * channels + j] = f[(size_t)(done + i) * channels + map[j]];
+    m->tap(m->tap_arg, buf, n, channels);
+  }
 }
 
 void media_emit_float(struct media * m, const float * f, int frames, int channels, int order)
@@ -341,6 +730,7 @@ void media_emit_float(struct media * m, const float * f, int frames, int channel
   drop = take_skip(m, &frames);
   f += (size_t)drop * channels;
   if (frames > media_room(m)) frames = media_room(m);
+  if (m->tap) tap(m, f, frames, channels, order);
   out = m->pcm + 2 * m->pcm_len;
   for (i = 0; i < frames; i++, f += channels) {
     float l = 0, r = 0;
@@ -364,7 +754,7 @@ void media_emit_s16(struct media * m, const short * s, int frames, int channels,
   float buf[512 * 8];
   int drop = take_skip(m, &frames), done = 0;
   s += (size_t)drop * channels;
-  if (channels == 2) {
+  if (channels == 2 && !m->tap) {           /* (the tap: through the floats) */
     if (frames > media_room(m)) frames = media_room(m);
     memcpy(m->pcm + 2 * m->pcm_len, s, (size_t)frames * 4);
     m->pcm_len += frames;
@@ -402,7 +792,8 @@ int media_open(struct media * m, const char * hint)
   if (r == MEDIA_OK) {
     m->opened = 1;
     m->skip0 = m->skip;
-    if (m->rate < 1 || m->channels < 1) return media_fail(m, "a track without a rate or channels");
+    if (m->codec && (m->rate < 1 || m->channels < 1)) return media_fail(m, "a track without a rate or channels");
+    if (!m->codec && !m->vcodec) return media_fail(m, "no track mediad plays");
   }
   else if (r == MEDIA_MORE && m->src->ended) return media_fail(m, "the media ends in its headers");
   return r;
@@ -455,7 +846,9 @@ int media_seek(struct media * m, long long frame, int jump, size_t * need)
 
 void media_close(struct media * m)
 {
+  int i;
   if (m->fmt && m->fmt->close) m->fmt->close(m);
   m->fmt = NULL;
   m->st = NULL;
+  for (i = 0; i < 3; i++) { free(m->tag[i]); m->tag[i] = NULL; }
 }

@@ -25,6 +25,7 @@
 #include <string.h>
 #include <time.h>
 #include <sys/random.h>
+#include <unistd.h>
 #include <mynos.h>
 #include <mynos_wire.h>
 #include "../../third_party/quickjs-ng/quickjs.h"
@@ -70,6 +71,9 @@ struct context {
   size_t out_len, out_cap;
   char dom[64];                          /* the DOM's service (the browser's), or "" */
   int dom_svc;                           /* ... its entry in doms[] (-1: none) */
+  int audio;                             /* it called __audio (mediad's
+                                            objects to forget with it) */
+  int mse;                               /* it called __mse (likewise) */
   /* promises rejected with no handler yet (the HTML Standard's "about to
      be notified rejected promises"): told after the run's jobs */
   JSValue unhandled[32][2];              /* the promise, the reason */
@@ -101,11 +105,18 @@ static long long now_us(void)
    frames' realms: one's write empties it for all); emptied at each run's
    start (the browser's changes, the user's, come between runs) and at any
    call not in [reads]: only operations that answer from the tree, its
-   styles and its layout, with no effect ---- */
+   styles and its layout, with no effect. Also the tree's version (only
+   the run's own writes change it, and they empty this) and CSS's parsers
+   (their answer is their text's): the prelude's document.styleSheets
+   asks for the version at each length and item, so each access emptied
+   this, and its querySelectorAll("style, link") walked the whole tree
+   again (Google's ads on radio24: 5600 walks, 19 s in one timer;
+   mynos-3a9g.81) ---- */
 static const char * const reads[] = {
   "body", "documentElement", "head", "ownerDocument", "parent", "children", "next", "prev",
   "computed", "box", "viewport", "pageHeight", "offsetParent", "getAttr", "getAttrNS", "attrNames",
-  "query", "queryAll", "closest", "matches", "byTag", "byClass", "byId", "shadowRootOf", NULL
+  "query", "queryAll", "closest", "matches", "byTag", "byClass", "byId", "shadowRootOf",
+  "domVersion", "cssParseDecls", "cssParseValue", "cssParseSheet", "cssParseRule", "cssMediaList", NULL
 };
 static int is_read(const char * op, size_t n)
 {
@@ -322,10 +333,117 @@ static JSValue console_print(JSContext * cx, JSValueConst this, int argc, JSValu
   return JS_UNDEFINED;
 }
 
+/* ---- the profiler (mynos-3a9g.89): while /disk/jsd-profile exists, at
+   each interrupt poll (every 10 000 steps of the interpreter) the time
+   since the last one, less what the DOM's calls waited, goes to the
+   function running (self) and to each one on the stack (inclusive);
+   the runs by kind (their label: timers, loads, a script's URL...) with
+   their DOM calls. Every 10 s the most of each, in the kernel's log ---- */
+#define PROF_FUNCS 4096
+#define PROF_KINDS 32
+#define PROF_DEPTH 48
+struct pfunc { void * key; char name[120]; long long self_us, incl_us; long samples; };
+static struct pfunc * pfuncs;
+static int prof_on = 0;
+static long long prof_last, prof_dom_last, prof_told;
+struct pkind { char label[48]; long runs, dom_calls, cached; long long us, dom_us; };
+static struct pkind pkinds[PROF_KINDS];
+
+static struct pfunc * prof_func(JSContext * cx, void * key, JSAtom name, JSAtom file, int line)
+{
+  unsigned int i = ((unsigned long)key >> 4) & (PROF_FUNCS - 1), j;
+  for (j = 0; j < PROF_FUNCS; j++, i = (i + 1) & (PROF_FUNCS - 1)) {
+    if (pfuncs[i].key == key) return &pfuncs[i];
+    if (!pfuncs[i].key) {
+      const char * n = name != JS_ATOM_NULL ? JS_AtomToCString(cx, name) : NULL;
+      const char * f = file != JS_ATOM_NULL ? JS_AtomToCString(cx, file) : NULL;
+      const char * fb = f ? strrchr(f, '/') : NULL;
+      snprintf(pfuncs[i].name, sizeof pfuncs[i].name, "%s %s:%d", n && *n ? n : "(anonymous)",
+               fb ? fb + 1 : (f ? f : "?"), line);
+      if (n) JS_FreeCString(cx, n);
+      if (f) JS_FreeCString(cx, f);
+      pfuncs[i].key = key;
+      return &pfuncs[i];
+    }
+  }
+  return NULL;
+}
+
+static void prof_sample(JSContext * cx)
+{
+  void * keys[PROF_DEPTH];
+  JSAtom names[PROF_DEPTH], files[PROF_DEPTH];
+  int lines[PROF_DEPTH], n, i, k;
+  long long t = now_us(), d = (t - prof_last) - (dom_us - prof_dom_last);
+  prof_last = t; prof_dom_last = dom_us;
+  if (d <= 0) return;
+  n = JS_StackFunctions(cx, keys, names, files, lines, PROF_DEPTH);
+  for (i = 0; i < n; i++) {
+    struct pfunc * p;
+    for (k = 0; k < i && keys[k] != keys[i]; k++) ;
+    if (k < i) continue;                 /* (recursion: once) */
+    if (!(p = prof_func(cx, keys[i], names[i], files[i], lines[i]))) continue;
+    p->incl_us += d;
+    if (i == 0) { p->self_us += d; p->samples++; }
+  }
+}
+
+static void prof_run(const char * fname, long long us)
+{
+  const char * label = (!strncmp(fname, "http", 4) || !strncmp(fname, "file", 4) || !strncmp(fname, "data", 4))
+                       ? "(a script's URL)" : fname;
+  int i;
+  for (i = 0; i < PROF_KINDS; i++)
+    if (!pkinds[i].label[0] || !strcmp(pkinds[i].label, label)) break;
+  if (i == PROF_KINDS) i = PROF_KINDS - 1;
+  if (!pkinds[i].label[0]) snprintf(pkinds[i].label, sizeof pkinds[i].label, "%s", label);
+  pkinds[i].runs++; pkinds[i].us += us; pkinds[i].dom_calls += dom_calls; pkinds[i].dom_us += dom_us;
+  pkinds[i].cached += dom_cached;
+}
+
+static int by_self(const void * a, const void * b)
+{
+  long long x = ((const struct pfunc *)a)->self_us, y = ((const struct pfunc *)b)->self_us;
+  return x < y ? 1 : x > y ? -1 : 0;
+}
+static int by_incl(const void * a, const void * b)
+{
+  long long x = ((const struct pfunc *)a)->incl_us, y = ((const struct pfunc *)b)->incl_us;
+  return x < y ? 1 : x > y ? -1 : 0;
+}
+
+/* every 10 s: told (if on), emptied; on or off as /disk/jsd-profile is */
+static void prof_tick(void)
+{
+  long long t = now_us();
+  int i;
+  if (t - prof_told < 10000000LL) return;
+  prof_told = t;
+  if (prof_on && pfuncs) {
+    long long all = 0;
+    for (i = 0; i < PROF_KINDS && pkinds[i].label[0]; i++) all += pkinds[i].us;
+    mynos_log("jsd profile: %lld ms in runs over 10 s\n", all / 1000);
+    for (i = 0; i < PROF_KINDS && pkinds[i].label[0]; i++)
+      mynos_log("jsd profile: runs %s: %ld, %lld ms; %ld DOM calls, %lld ms waited, %ld remembered\n", pkinds[i].label,
+                pkinds[i].runs, pkinds[i].us / 1000, pkinds[i].dom_calls, pkinds[i].dom_us / 1000, pkinds[i].cached);
+    qsort(pfuncs, PROF_FUNCS, sizeof *pfuncs, by_self);
+    for (i = 0; i < 15 && pfuncs[i].self_us > 0; i++)
+      mynos_log("jsd profile: self %lld ms (%ld): %s\n", pfuncs[i].self_us / 1000, pfuncs[i].samples, pfuncs[i].name);
+    qsort(pfuncs, PROF_FUNCS, sizeof *pfuncs, by_incl);
+    for (i = 0; i < 15 && pfuncs[i].incl_us > 0; i++)
+      mynos_log("jsd profile: inclusive %lld ms: %s\n", pfuncs[i].incl_us / 1000, pfuncs[i].name);
+  }
+  if (pfuncs) memset(pfuncs, 0, PROF_FUNCS * sizeof *pfuncs);
+  memset(pkinds, 0, sizeof pkinds);
+  prof_on = access("/disk/jsd-profile", F_OK) == 0;
+  if (prof_on && !pfuncs) pfuncs = calloc(PROF_FUNCS, sizeof *pfuncs);
+  if (!pfuncs) prof_on = 0;
+}
+
 static int interrupt(JSContext * cx, void * opaque)
 {
   struct rtstate * rs = opaque;
-  (void)cx;
+  if (prof_on) prof_sample(cx);
   return rs->deadline > 0 && now_ms() > rs->deadline;
 }
 
@@ -409,6 +527,16 @@ static JSValue microtask_checkpoint(JSContext * cx, JSValueConst this_val, int a
 
 /* __random(n): n random bytes (at most 65536), the kernel's (getrandom),
    as an ArrayBuffer: crypto.getRandomValues's source */
+/* __htmlDDA(obj): obj given the [[IsHTMLDDA]] internal slot (ECMAScript's
+   Annex B: typeof "undefined", falsy, == null): the HTML Standard's
+   document.all, which the prelude makes */
+static JSValue html_dda(JSContext * cx, JSValueConst this_val, int argc, JSValueConst * argv) {
+  (void)this_val;
+  if (argc < 1 || !JS_IsObject(argv[0])) return JS_ThrowTypeError(cx, "__htmlDDA: an object");
+  JS_SetIsHTMLDDA(cx, argv[0]);
+  return JS_DupValue(cx, argv[0]);
+}
+
 static JSValue random_bytes(JSContext * cx, JSValueConst this_val, int argc, JSValueConst * argv) {
   static unsigned char buf[65536];
   int32_t n = 0;
@@ -422,6 +550,133 @@ static JSValue random_bytes(JSContext * cx, JSValueConst this_val, int argc, JSV
     got += (size_t)r;
   }
   return JS_NewArrayBufferCopy(cx, buf, (size_t)n);
+}
+
+/* __audio(op, numbers, blobs): the Web Audio API's graph, at mediad
+   (protocol webaudio/1: one request, call (op:S, group:I, numbers:L<F>,
+   blobs:L<S>) -> (numbers:L<F>, blobs:L<S>); doc/decisions/media.md,
+   choice 8), its group the context's id (its objects forgotten with it). The blobs: ArrayBuffers or typed arrays, their bytes as they
+   are (Float32 samples); the answer [numbers, blobs], its blobs
+   ArrayBuffers; an Error thrown (a plain one: QuickJS-ng's InternalError
+   is uncatchable). The time waited does not count against the run's, as
+   the DOM's */
+
+#define AUDIO_WAIT_MS 120000
+static int media_port = -1;             /* (mediad's port, once looked up) */
+
+static JSValue objects_call(JSContext * cx, int argc, JSValueConst * argv, const char * protocol);
+
+static JSValue audio_call(JSContext * cx, JSValueConst this, int argc, JSValueConst * argv)
+{
+  (void)this;
+  return objects_call(cx, argc, argv, "webaudio/1");
+}
+
+/* __mse(op, numbers, blobs): Media Source Extensions' objects at mediad
+   (protocol mse/1, as webaudio/1: a MediaSource, its SourceBuffers, the
+   bytes appended as they are) */
+static JSValue mse_call(JSContext * cx, JSValueConst this, int argc, JSValueConst * argv)
+{
+  (void)this;
+  return objects_call(cx, argc, argv, "mse/1");
+}
+
+static JSValue objects_call(JSContext * cx, int argc, JSValueConst * argv, const char * protocol)
+{
+  struct context * c = JS_GetContextOpaque(cx);
+  wire_writer w;
+  wire_reader r;
+  mynos_msg_t * msg = NULL;
+  const char * op;
+  uint32_t i, nn = 0, nb = 0;
+  int ch = -1;
+  long t0;
+  JSValue res, nums, blobs;
+  if (argc < 3) return JS_ThrowTypeError(cx, "__audio: op, numbers, blobs");
+  if (!(op = JS_ToCString(cx, argv[0]))) return JS_EXCEPTION;
+  wire_writer_init(&w);
+  wire_put_cstring(&w, protocol);
+  wire_put_int(&w, 0);
+  wire_put_cstring(&w, op);
+  JS_FreeCString(cx, op);
+  wire_put_int(&w, c->id);
+  if (protocol[0] == 'w') c->audio = 1; else c->mse = 1;
+  {
+    JSValue len = JS_GetPropertyStr(cx, argv[1], "length");
+    JS_ToUint32(cx, &nn, len);
+    JS_FreeValue(cx, len);
+    len = JS_GetPropertyStr(cx, argv[2], "length");
+    JS_ToUint32(cx, &nb, len);
+    JS_FreeValue(cx, len);
+  }
+  wire_put_int(&w, nn);
+  for (i = 0; i < nn; i++) {
+    double d = 0;
+    JSValue v = JS_GetPropertyUint32(cx, argv[1], i);
+    if (JS_ToFloat64(cx, &d, v) < 0) { JS_FreeValue(cx, v); wire_writer_free(&w); return JS_EXCEPTION; }
+    JS_FreeValue(cx, v);
+    wire_put_float(&w, d);
+  }
+  wire_put_int(&w, nb);
+  for (i = 0; i < nb; i++) {
+    JSValue v = JS_GetPropertyUint32(cx, argv[2], i);
+    size_t off = 0, len = 0, size = 0, bpe = 0;
+    uint8_t * p = JS_GetArrayBuffer(cx, &size, v);
+    if (p) len = size;
+    else {
+      JSValue buf;
+      JS_FreeValue(cx, JS_GetException(cx));     /* (not an ArrayBuffer: a view?) */
+      buf = JS_GetTypedArrayBuffer(cx, v, &off, &len, &bpe);
+      if (JS_IsException(buf)) { JS_FreeValue(cx, v); wire_writer_free(&w); return JS_EXCEPTION; }
+      p = JS_GetArrayBuffer(cx, &size, buf);
+      JS_FreeValue(cx, buf);
+      if (!p) { JS_FreeValue(cx, v); wire_writer_free(&w); return JS_EXCEPTION; }
+      p += off;
+    }
+    wire_put_string(&w, p, (unsigned int)len);
+    JS_FreeValue(cx, v);
+  }
+  if (w.error) { wire_writer_free(&w); return JS_ThrowPlainError(cx, "__audio: out of memory"); }
+  t0 = now_ms();
+  if (media_port >= 0) ch = mynos_connectToPort(media_port);
+  if (ch < 0) {
+    media_port = mynos_registryLookUp("media");
+    if (media_port < 0 || (ch = mynos_connectToPort(media_port)) < 0) {
+      media_port = -1;
+      wire_writer_free(&w);
+      return JS_ThrowPlainError(cx, "no media service");
+    }
+  }
+  i = mynos_send(ch, w.buf, w.len, 0) < 0 || mynos_recv(ch, &msg, 0, AUDIO_WAIT_MS) < 0;
+  mynos_freeChannel(ch);
+  wire_writer_free(&w);
+  if (c->rs && c->rs->deadline > 0) c->rs->deadline += now_ms() - t0;
+  if (i) return JS_ThrowPlainError(cx, "the media service did not answer");
+  wire_reader_init(&r, msg->start, msg->size);
+  if (wire_get_int(&r) != 0) {
+    unsigned int n;
+    const char * m = wire_get_string(&r, &n);
+    JSValue e = r.error ? JS_ThrowPlainError(cx, "the media service failed")
+                        : JS_ThrowPlainError(cx, "%.*s", (int)n, m);
+    mynos_freeMsg(&msg);
+    return e;
+  }
+  res = JS_NewArray(cx);
+  nums = JS_NewArray(cx);
+  blobs = JS_NewArray(cx);
+  nn = (uint32_t)wire_get_int(&r);
+  for (i = 0; i < nn && !r.error; i++) JS_SetPropertyUint32(cx, nums, i, JS_NewFloat64(cx, wire_get_float(&r)));
+  nb = (uint32_t)wire_get_int(&r);
+  for (i = 0; i < nb && !r.error; i++) {
+    unsigned int n;
+    const char * b = wire_get_string(&r, &n);
+    if (r.error) break;
+    JS_SetPropertyUint32(cx, blobs, i, JS_NewArrayBufferCopy(cx, (const uint8_t *)b, n));
+  }
+  mynos_freeMsg(&msg);
+  JS_SetPropertyUint32(cx, res, 0, nums);
+  JS_SetPropertyUint32(cx, res, 1, blobs);
+  return res;
 }
 
 /* __dom(op, ...args): the DOM's operation [op], at the browser's service
@@ -694,7 +949,10 @@ static int new_context(int owner, const char * dom, unsigned int dom_len, struct
   JS_SetPropertyStr(c->cx, console, "error", JS_NewCFunctionMagic(c->cx, console_print, "error", 1, JS_CFUNC_generic_magic, 2));
   JS_SetPropertyStr(c->cx, global, "console", console);
   JS_SetPropertyStr(c->cx, global, "__random", JS_NewCFunction(c->cx, random_bytes, "__random", 1));
+  JS_SetPropertyStr(c->cx, global, "__htmlDDA", JS_NewCFunction(c->cx, html_dda, "__htmlDDA", 1));
   JS_SetPropertyStr(c->cx, global, "__crypto", JS_NewCFunction(c->cx, webcrypto_call, "__crypto", 1));
+  JS_SetPropertyStr(c->cx, global, "__audio", JS_NewCFunction(c->cx, audio_call, "__audio", 3));
+  JS_SetPropertyStr(c->cx, global, "__mse", JS_NewCFunction(c->cx, mse_call, "__mse", 3));
   JS_SetPropertyStr(c->cx, global, "__evalScript", JS_NewCFunction(c->cx, jscache_eval_js, "__evalScript", 2));
   JS_SetPropertyStr(c->cx, global, "__microtaskCheckpoint", JS_NewCFunction(c->cx, microtask_checkpoint, "__microtaskCheckpoint", 0));
   if (dom_len > 0 && dom_len < sizeof c->dom) {
@@ -717,6 +975,26 @@ static int new_context(int owner, const char * dom, unsigned int dom_len, struct
   return i;
 }
 
+/* the Web Audio (or MSE) objects of context id, at mediad, freed (it
+   goes) */
+static void audio_forget(int id, const char * protocol)
+{
+  wire_writer w;
+  mynos_msg_t * msg = NULL;
+  int ch = media_port >= 0 ? mynos_connectToPort(media_port) : -1;
+  if (ch < 0) return;
+  wire_writer_init(&w);
+  wire_put_cstring(&w, protocol);
+  wire_put_int(&w, 0);
+  wire_put_cstring(&w, "forget");
+  wire_put_int(&w, id);
+  wire_put_int(&w, 0);
+  wire_put_int(&w, 0);
+  if (!w.error && mynos_send(ch, w.buf, w.len, 0) >= 0 && mynos_recv(ch, &msg, 0, 5000) >= 0) mynos_freeMsg(&msg);
+  mynos_freeChannel(ch);
+  wire_writer_free(&w);
+}
+
 static void free_context(struct context * c)
 {
   struct rtstate * rs = c->rs;
@@ -724,6 +1002,8 @@ static void free_context(struct context * c)
   c->n_unhandled = 0;
   if (rs->running == c) rs->running = NULL;
   if (c->dom[0]) dom_release(c->dom_svc);
+  if (c->audio) audio_forget(c->id, "webaudio/1");
+  if (c->mse) audio_forget(c->id, "mse/1");
   JS_FreeContext(c->cx);
   /* the runtime with its last context */
   if (--rs->users == 0) { JS_FreeRuntime(c->rt); dcache_clear(rs); free(rs->dcache); free(rs); }
@@ -928,6 +1208,8 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     c->rs->running = c;
     long long run0 = now_us();
     dom_calls = dom_lookups = dom_cached = 0; dom_us = lookup_us = 0;
+    prof_tick();
+    prof_last = run0; prof_dom_last = 0;
     dcache_clear(c->rs);
     /* (a big script's bytecode from the cache, or kept there) */
     v = jscache_eval(c->cx, src, clen, nlen ? fname : "<eval>");
@@ -967,6 +1249,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     c->rs->running = NULL;
     {
       long long run = now_us() - run0;
+      if (prof_on) prof_run(fname, run);
       if (run > 1000000)
         mynos_log("jsd: a run of %lld ms (%s): %ld DOM calls, %lld ms waiting for them (%ld lookups, %lld ms); %ld reads remembered\n",
                   run / 1000, fname, dom_calls, dom_us / 1000, dom_lookups, lookup_us / 1000, dom_cached);

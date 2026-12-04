@@ -84,12 +84,29 @@ wants the Wi-Fi.
    serves `wifi` and `wifirx` (wifi/1), netd's `wifinet.c` uses them
    when the cable has no link.*
 5. `wifi/1` and a `wifi` command: scan, join, status; the networks
-   remembered in `/disk/wifi.env`.
+   remembered in `/disk/wifi.env`. *Written (mynos-xfq8, 2026-12-04;
+   the owner: "a wifi connection client, both in text and graphical,
+   like NetworkManager... part of the base system, not a package, since
+   we need the network to install packages"): wifid's `wifictl` (5 scan,
+   6 join, 7 disconnect, done by its main thread, so that netd's frames
+   on `wifi` never wait for them), the module `Wifi`, `sh`'s built-in
+   `wifi`, and the Wi-Fi window (`wifi_window`, from the top bar's
+   network panel); one network remembered, the one joined last; netd
+   follows wifid's link, and asks DHCP again on a new network. Open
+   networks are joined too (their link is the connection). Then the
+   owner: "a wifi disable in the gui version, so that if ethernet is
+   connected later, it is picked up": wifi/1's 8 (on, off: ENABLED=0
+   in `/disk/wifi.env`), `wifi on`/`off`, the window's Turn off/on; netd,
+   on the Wi-Fi while it is not connected, asks the GENET's PHY for a
+   link every second and takes the cable when it comes (back to the
+   Wi-Fi: at the next start). Not tried on a board yet.*
 
 ## Open
 
 - **netd and two networks**: netd has one interface; the Wi-Fi is its
-  card when the cable has no link at netd's start (decided at step 4).
+  card when the cable has no link at netd's start (decided at step 4);
+  a cable plugged in later is taken while the Wi-Fi is not connected
+  (step 5), never the other way round within a run.
   Both at once (two lwIP interfaces): later, if wanted.
 - **How frames reach netd**: over IPC, from wifid (decided at step 4):
   simpler to bring up, the firmware's 600 KB out of netd, a frame per

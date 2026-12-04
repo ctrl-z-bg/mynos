@@ -22,14 +22,18 @@ let need c n = if c.p + n > c.lim then fail "woff2: data ends early"
 let u8 c = need c 1; let v = Char.code c.d.[c.p] in c.p <- c.p + 1; v
 let u16 c = let a = u8 c in let b = u8 c in (a lsl 8) lor b
 let s16 c = let v = u16 c in if v >= 0x8000 then v - 0x10000 else v
-let u32 c = let a = u16 c in let b = u16 c in (a lsl 16) lor b
+(* (more than an int holds on a 32-bit OCaml, 2^30 and up: refused there,
+   no WOFF2 field so large being valid; mynos-67if) *)
+let u32 c = let a = u16 c in let b = u16 c in
+  if a > max_int lsr 16 then fail "woff2: a 32-bit field too large here" else (a lsl 16) lor b
 let base128 c =
   let v = ref 0 and fin = ref false and k = ref 0 in
   while not !fin do
     if !k = 5 then fail "woff2: UIntBase128 too long";
     let b = u8 c in
     if !k = 0 && b = 0x80 then fail "woff2: UIntBase128 with a leading zero";
-    if !v land 0xFE000000 <> 0 then fail "woff2: UIntBase128 overflow";
+    (* (past 32 bits; on a 32-bit OCaml, past its int: mynos-67if) *)
+    if !v lsr 25 <> 0 || !v > max_int lsr 7 then fail "woff2: UIntBase128 overflow";
     v := (!v lsl 7) lor (b land 0x7f);
     if b land 0x80 = 0 then fin := true;
     incr k
@@ -198,22 +202,28 @@ let sfnt flavor tables =
   let tables = List.sort (fun (a, _) (b, _) -> compare a b) tables in
   let n = List.length tables in
   let b = Buffer.create 65536 in
-  put32 b flavor;
+  Buffer.add_string b flavor;
   let rec lg x k = if x >= 2 then lg (x / 2) (k + 1) else k in
   let sel = lg n 0 in
   put16 b n; put16 b (16 lsl sel); put16 b sel; put16 b (n * 16 - (16 lsl sel));
   let pad l = (l + 3) land lnot 3 in
+  (* the sum of its 32-bit words, modulo 2^32, as its two 16-bit halves
+     (an int of a 32-bit OCaml holds 31 bits: mynos-67if); the low
+     halves' carries into the high one every 8192 words, before a sum of
+     them could pass 2^30 *)
   let checksum s =
-    let sum = ref 0 in
+    let hi = ref 0 and lo = ref 0 in
     let s = s ^ String.make (pad (String.length s) - String.length s) '\000' in
     for k = 0 to String.length s / 4 - 1 do
-      let w = (Char.code s.[4 * k] lsl 24) lor (Char.code s.[4 * k + 1] lsl 16) lor (Char.code s.[4 * k + 2] lsl 8) lor Char.code s.[4 * k + 3] in
-      sum := (!sum + w) land 0xFFFFFFFF
+      hi := !hi + ((Char.code s.[4 * k] lsl 8) lor Char.code s.[4 * k + 1]);
+      lo := !lo + ((Char.code s.[4 * k + 2] lsl 8) lor Char.code s.[4 * k + 3]);
+      if k land 8191 = 8191 then (hi := (!hi + !lo lsr 16) land 0xFFFF; lo := !lo land 0xFFFF)
     done;
-    !sum in
+    ((!hi + !lo lsr 16) land 0xFFFF, !lo land 0xFFFF) in
   let off = ref (12 + 16 * n) in
   List.iter (fun (tag, data) ->
-      Buffer.add_string b tag; put32 b (checksum data); put32 b !off; put32 b (String.length data);
+      let sh, sl = checksum data in
+      Buffer.add_string b tag; put16 b sh; put16 b sl; put32 b !off; put32 b (String.length data);
       off := !off + pad (String.length data)) tables;
   List.iter (fun (_, data) ->
       Buffer.add_string b data;
@@ -224,8 +234,10 @@ let to_sfnt (d : string) =
   let c = cur d in
   if String.length d < 48 || String.sub d 0 4 <> "wOF2" then fail "woff2: not WOFF2";
   c.p <- 4;
-  let flavor = u32 c in
-  if flavor = 0x74746366 then fail "woff2: a font collection";
+  (* (its four bytes: 0x74746366, "ttcf", a collection) *)
+  let flavor = String.sub d 4 4 in
+  c.p <- 8;
+  if flavor = "ttcf" then fail "woff2: a font collection";
   ignore (u32 c);                                       (* length *)
   let num_tables = u16 c in
   ignore (u16 c); ignore (u32 c);

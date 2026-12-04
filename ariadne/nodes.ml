@@ -128,17 +128,72 @@ let is_popover_open (n : Dom.node) = Hashtbl.mem popover_open n.id
    matches); the prelude's showModal and close set it *)
 let dialog_modal : (int, unit) Hashtbl.t = Hashtbl.create 4
 let is_modal (n : Dom.node) = Hashtbl.mem dialog_modal n.id
+(* elements fullscreen (the Fullscreen Standard's fullscreen flag, which
+   :fullscreen matches); the prelude's requestFullscreen and exit set it.
+   The window has the whole screen while its page's document has one *)
+let fullscreen : (int, Dom.node) Hashtbl.t = Hashtbl.create 4
+let is_fullscreen (n : Dom.node) = Hashtbl.mem fullscreen n.id
+
+(* the HTML Standard's autofocus candidates (6.6.3): an element with the
+   autofocus attribute inserted into a document is taken out of the
+   candidates and appended (they are in the order they were inserted in,
+   a re-inserted one last); by document, the newest first *)
+let autofocus_candidates : (int, Dom.node list) Hashtbl.t = Hashtbl.create 4
+let () = Dom.on_insert := fun child ->
+    let rec root (n : Dom.node) = match n.parent with Some p -> root p | None -> n in
+    let r = root child in
+    match r.kind with
+    | Dom.Document _ ->
+      let rec go (x : Dom.node) =
+        (match x.kind with
+         | Dom.Element _ when Dom.attr x "autofocus" <> None ->
+           let l = Option.value (Hashtbl.find_opt autofocus_candidates r.id) ~default:[] in
+           Hashtbl.replace autofocus_candidates r.id (x :: List.filter (fun y -> y != x) l)
+         | _ -> ());
+        let rec kids = function Some (c : Dom.node) -> go c; kids c.next | None -> () in
+        kids x.first_child in
+      go child
+    | _ -> ()
 
 (* a dialog's removing steps (HTML 4.11.4): one taken out of its document
    is not modal any more (re-inserted: an ordinary one, open) *)
 let () = Dom.on_remove := fun n ->
-    if Hashtbl.length dialog_modal > 0 then begin
+    if Hashtbl.length dialog_modal > 0 || Hashtbl.length fullscreen > 0 then begin
+      (* (one fullscreen taken out: the top layer left at once; the
+         prelude's removing steps, its events, when it next looks) *)
       let rec go (x : Dom.node) =
         Hashtbl.remove dialog_modal x.id;
+        Hashtbl.remove fullscreen x.id;
         let rec kids = function Some (c : Dom.node) -> go c; kids c.next | None -> () in
         kids x.first_child in
       go n
     end
+
+(* [n] is [x] or one of its ancestors in the flat tree (through shadow
+   hosts) *)
+let flat_inclusive_ancestor (n : Dom.node) (x : Dom.node) =
+  let rec up (x : Dom.node) = x == n || (match x.parent, x.host with
+      | Some p, _ -> up p
+      | None, Some h when (match h.shadow with Some s -> s == x | None -> false) -> up h
+      | _ -> false) in
+  up x
+
+(* ---- the element under the pointer (Selectors 4, :hover): each
+   document's, as the window found it last (none: the pointer elsewhere);
+   it and its ancestors in the flat tree match :hover. An immutable list
+   swapped whole: the cascade's worker domains read it ---- *)
+let hovered : (int * Dom.node) list Atomic.t = Atomic.make []
+
+let hovered_in (d : Dom.node) = List.assoc_opt d.id (Atomic.get hovered)
+
+let set_hovered (d : Dom.node) (n : Dom.node option) =
+  let rest = List.filter (fun (i, _) -> i <> d.id) (Atomic.get hovered) in
+  Atomic.set hovered (match n with Some n -> (d.id, n) :: rest | None -> rest)
+
+let is_hovered (n : Dom.node) =
+  match Dom.node_document n with
+  | Some d -> (match List.assoc_opt d.id (Atomic.get hovered) with Some h -> flat_inclusive_ancestor n h | None -> false)
+  | None -> false
 
 (* the focused element is it or in it (the flat tree: through shadow hosts) *)
 let focus_within (n : Dom.node) =
@@ -223,6 +278,18 @@ type record = {
 let registered : (int, registration list) Hashtbl.t = Hashtbl.create 16   (* by node id *)
 let watched : (int, Dom.node) Hashtbl.t = Hashtbl.create 16               (* the nodes with registrations *)
 let queues : (int, record list) Hashtbl.t = Hashtbl.create 8              (* by observer: its records, the last first *)
+(* by observer: the nodes it has registrations on (some perhaps gone since:
+   looked at, nothing found). Notifying cleared its transient ones from
+   every watched node, for each observer: Repubblica's 186 observers, 338
+   nodes, 35 ms a notification *)
+let reg_nodes : (int, Dom.node list) Hashtbl.t = Hashtbl.create 8
+let note_reg ob (n : Dom.node) =
+  Hashtbl.replace reg_nodes ob (n :: Option.value (Hashtbl.find_opt reg_nodes ob) ~default:[])
+(* (each node once) *)
+let reg_nodes_of ob =
+  let seen = Hashtbl.create 16 in
+  List.filter (fun (n : Dom.node) -> if Hashtbl.mem seen n.id then false else (Hashtbl.replace seen n.id (); true))
+    (Option.value (Hashtbl.find_opt reg_nodes ob) ~default:[])
 let mo_lock = Mutex.create ()
 (* any observer at all (the parser's insertions queue records then) *)
 let observing () = Hashtbl.length registered > 0
@@ -286,7 +353,8 @@ let add_transients (node : Dom.node) (parent : Dom.node) =
         let rec up ~crossed (n : Dom.node) =
           List.iter (fun r ->
               if r.options.subtree && r.source = None && (r.options.shadow_including || not crossed) then
-                set_regs node (regs node @ [ { observer = r.observer; options = r.options; source = Some (n, r.options) } ]))
+                (set_regs node (regs node @ [ { observer = r.observer; options = r.options; source = Some (n, r.options) } ]);
+                 note_reg r.observer node))
             (regs n);
           match n.parent, host_of_shadow n with
           | Some p, _ -> up ~crossed p
@@ -301,11 +369,11 @@ let mo_observe ob (target : Dom.node) options =
   Mutex.protect mo_lock (fun () ->
       let l = regs target in
       if List.exists (fun r -> r.observer = ob && r.source = None) l then begin
-        Hashtbl.iter (fun _ (n : Dom.node) ->
+        List.iter (fun (n : Dom.node) ->
             set_regs n (List.filter (fun r -> not (r.observer = ob && (match r.source with Some (s, _) -> s == target | None -> false))) (regs n)))
-          (Hashtbl.copy watched);
+          (reg_nodes_of ob);
         set_regs target (List.map (fun r -> if r.observer = ob && r.source = None then { r with options } else r) (regs target))
-      end else set_regs target (l @ [ { observer = ob; options; source = None } ]))
+      end else (set_regs target (l @ [ { observer = ob; options; source = None } ]); note_reg ob target))
 
 let mo_new =
   let next = ref 0 in
@@ -314,7 +382,8 @@ let mo_new =
 (* disconnect(): off every node, its records dropped *)
 let mo_disconnect ob =
   Mutex.protect mo_lock (fun () ->
-      Hashtbl.iter (fun _ (n : Dom.node) -> set_regs n (List.filter (fun r -> r.observer <> ob) (regs n))) (Hashtbl.copy watched);
+      List.iter (fun (n : Dom.node) -> set_regs n (List.filter (fun r -> r.observer <> ob) (regs n))) (reg_nodes_of ob);
+      Hashtbl.remove reg_nodes ob;
       if Hashtbl.mem queues ob then Hashtbl.replace queues ob [])
 
 (* takeRecords(): its records, in order, the queue emptied *)
@@ -327,8 +396,10 @@ let mo_take ob =
 (* notifying: the observer's transient registrations go, then its records *)
 let mo_notify ob =
   Mutex.protect mo_lock (fun () ->
-      Hashtbl.iter (fun _ (n : Dom.node) -> set_regs n (List.filter (fun r -> not (r.observer = ob && r.source <> None)) (regs n)))
-        (Hashtbl.copy watched));
+      let nodes = reg_nodes_of ob in
+      List.iter (fun (n : Dom.node) -> set_regs n (List.filter (fun r -> not (r.observer = ob && r.source <> None)) (regs n))) nodes;
+      (* (the nodes it still has registrations on: its targets) *)
+      Hashtbl.replace reg_nodes ob (List.filter (fun n -> List.exists (fun r -> r.observer = ob) (regs n)) nodes));
   mo_take ob
 
 (* ---- §5 live ranges: their boundary points, kept here so that the
@@ -735,6 +806,7 @@ let rec replace_data (n : Dom.node) offset count data =
 
 (* character data replaced: its record *)
 and set_data (n : Dom.node) data =
+  Dom.mutated ();
   match n.kind with
   | Text r -> queue_record ~old:r.data "characterData" n; r.data <- data
   | Comment r -> queue_record ~old:r.data "characterData" n; r.data <- data

@@ -27,6 +27,10 @@ type _ request =
   | Poll : (int * int) list * int -> int list request
   | Interface : (string * int) request
   | Shutdown : int -> unit request
+  | Connect_h2 : string * int -> int request
+      (* a TLS connection offering HTTP/2 (ALPN h2, then http/1.1) *)
+  | Alpn : int -> string request
+      (* a TLS socket's protocol, as its server chose it (ALPN): "h2", "http/1.1", "" none *)
   | Wg_up : string -> unit request
   | Wg_show : string request
   | Wg_down : unit request
@@ -116,18 +120,26 @@ module Protocol = struct
         "Send no more on a TCP socket: the peer gets the end after the data \
          already sent; recv goes on until its end. Not on TLS."
         socket Wire.unit;
-      request 17 "wg_up"
+      request 17 "connect_h2"
+        "connect_tls, its handshake offering HTTP/2 first (ALPN: h2, then \
+         http/1.1): its socket; alpn says which the server chose."
+        Wire.(pair (field "host" string) port) Wire.int;
+      request 18 "alpn"
+        "A TLS socket's application protocol, as its server chose it (RFC \
+         7301): h2, http/1.1, or empty (none, or not TLS)."
+        socket Wire.string;
+      request 19 "wg_up"
         "Set up the WireGuard interface wg0 from a configuration in \
          wg-quick's format ([Interface] PrivateKey, Address, ListenPort; \
          [Peer] PublicKey, Endpoint as ADDRESS:PORT, AllowedIPs, \
          PresharedKey, PersistentKeepalive), in place of the one it had."
         Wire.(field "config" string) Wire.unit;
-      request ~safe:true 18 "wg_show"
+      request ~safe:true 20 "wg_show"
         "wg0 as wg show tells it: its public key and port, each peer's \
          endpoint, allowed IPs, latest handshake and transfer; empty when \
          it is down."
         Wire.unit Wire.string;
-      request 19 "wg_down"
+      request 21 "wg_down"
         "Take wg0 down: its keys and sessions are forgotten."
         Wire.unit Wire.unit ]
   type 'a r = 'a request
@@ -155,9 +167,11 @@ module Protocol = struct
     | Poll (l, t) -> case 14; Wire.write w poll_args (l, t)
     | Interface -> case 15
     | Shutdown s -> case 16; int s
-    | Wg_up c -> case 17; str c
-    | Wg_show -> case 18
-    | Wg_down -> case 19
+    | Connect_h2 (h, p) -> case 17; str h; int p
+    | Alpn s -> case 18; int s
+    | Wg_up c -> case 19; str c
+    | Wg_show -> case 20
+    | Wg_down -> case 21
 
   let read_request r =
     let str () = Wire.read r Wire.string and int () = Wire.read r Wire.int in
@@ -181,9 +195,11 @@ module Protocol = struct
     | 14 -> let l, t = Wire.read r poll_args in Request (Poll (l, t))
     | 15 -> Request Interface
     | 16 -> Request (Shutdown (int ()))
-    | 17 -> Request (Wg_up (str ()))
-    | 18 -> Request Wg_show
-    | 19 -> Request Wg_down
+    | 17 -> let h = str () in Request (Connect_h2 (h, int ()))
+    | 18 -> Request (Alpn (int ()))
+    | 19 -> Request (Wg_up (str ()))
+    | 20 -> Request Wg_show
+    | 21 -> Request Wg_down
     | n -> raise (Wire.Error (Printf.sprintf "net: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -204,6 +220,8 @@ module Protocol = struct
     | Poll _ -> Wire.(list int)
     | Interface -> Wire.(pair string int)
     | Shutdown _ -> Wire.unit
+    | Connect_h2 _ -> Wire.int
+    | Alpn _ -> Wire.string
     | Wg_up _ -> Wire.unit
     | Wg_show -> Wire.string
     | Wg_down -> Wire.unit

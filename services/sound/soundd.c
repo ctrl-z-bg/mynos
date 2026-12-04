@@ -11,9 +11,11 @@
 
 /*
  * soundd: the sound server (mynos-7jn), in C, a driver (the io
- * privilege: "driver soundd" in init.rc). It drives a Sound Blaster 16
- * at 0x220 (QEMU's -device sb16, v86's), or on a Raspberry Pi 4 or 400
- * the HDMI's sound (hdmi.c, btq.12), and mixes what programs play.
+ * privilege: "driver soundd" in init.rc). It drives a virtio sound card
+ * (vsnd.c: QEMU's virtio-sound-pci, on every architecture), or a Sound
+ * Blaster 16 at 0x220 (QEMU's -device sb16, v86's), or on a Raspberry
+ * Pi 4 or 400 the HDMI's sound (hdmi.c, btq.12), and mixes what programs
+ * play.
  *
  * The card reads its samples from the kernel's DMA area (mynos_dmaArea:
  * 64 KB of RAM below 16 MB, chosen at boot), by 16-bit auto-init DMA on
@@ -41,6 +43,11 @@
  * a thread that looks every 10 ms which one it plays; after two silent
  * buffers it stops refilling them (the DMA goes on, playing silence).
  *
+ * On a virtio card, VSND_PERIODS periods of VSND_FRAMES are offered at
+ * a time; each the card gives back (played) is mixed again and offered.
+ * After 20 s of silence the stream stops (its periods kept), and starts
+ * again with the next sound.
+ *
  * Threads: requests (the main one), the card's interrupts (HDMI: the
  * DMA's watcher); one lock.
  */
@@ -54,6 +61,7 @@
 #include <mynos_wire.h>
 #include <mynos_sound.h>
 #include "hdmi.h"
+#include "vsnd.h"
 
 #define SERVICE  "sound"
 #define PROTOCOL "sound/1"
@@ -75,6 +83,7 @@
 #define BLOCK 8192                 /* bytes: 2048 frames, 46 ms */
 #define FRAMES (BLOCK / 4)
 #define MAXSTREAM 8
+#define LAGMAX 8                   /* buffers mixed ahead of the card, at most */
 #define MAXTONE 4
 /* 20 s of silence: pause. Not less: under QEMU with a real audio
    backend (PipeWire...) each pause and resume opens and closes the
@@ -148,9 +157,10 @@ struct stream {
   unsigned int wait_level;         /* a shared stream's wait: answered at or below */
   unsigned int frac, step;         /* the mix's place between q[head] and the next
                                       (1/65536 of a frame), and its step a card's frame */
-  /* its frames taken by the mix: all, before the last mix, and before the
-     one before (the half the card plays now began there) */
-  unsigned long long taken, taken1, taken0;
+  /* its frames taken by the mix: all, and before each of the last mixes
+     (before[0]: the last one's; the buffer the card plays now began at
+     before[lag - 1]) */
+  unsigned long long taken, before[LAGMAX];
   int waiting;                     /* a write's channel that waits, or -1 */
   int closer;                      /* close's channel, answered when played, or -1 */
   char * rest;                     /* what that write could not queue yet */
@@ -170,6 +180,11 @@ static unsigned long area_phys;
 static int playing = 0, started = 0, half = 0, idle = 0;
 static unsigned long blocks = 0;
 static int hdmi;                     /* the output is HDMI's (hdmi.c) */
+static int vsnd;                     /* the output is a virtio card's (vsnd.c) */
+static int vsnd_free[VSND_PERIODS], vsnd_nfree;  /* its periods not offered */
+static int lag = 2;                  /* buffers mixed, the one the card plays the
+                                        oldest: two halves (SB16, HDMI), or the
+                                        virtio card's periods */
 static long half_began;              /* when the card began the half it plays (ms) */
 
 static long now_ms(void)
@@ -285,8 +300,8 @@ static int mix_into(short * out, int frames)
   for (i = 0; i < MAXSTREAM; i++) {
     struct stream * s = &streams[i];
     if (!s->used) continue;
-    s->taken0 = s->taken1;
-    s->taken1 = s->taken;
+    memmove(s->before + 1, s->before, (LAGMAX - 1) * sizeof s->before[0]);
+    s->before[0] = s->taken;
     if (s->shm) {                                  /* the ring, as the program left it */
       s->count = (int)shared_held(s);
       s->head = (int)(s->hdr->read % (unsigned int)s->cap);
@@ -342,7 +357,7 @@ static int mix_into(short * out, int frames)
     struct stream * s = &streams[i];
     if (!s->used) continue;
     if (s->shm)
-      __atomic_store_n(&s->hdr->read, s->hdr->read + (unsigned int)(s->taken - s->taken1),
+      __atomic_store_n(&s->hdr->read, s->hdr->read + (unsigned int)(s->taken - s->before[0]),
                        __ATOMIC_RELEASE);
     feed(s);
     if (s->closing && held(s) == 0 && s->waiting < 0) drop(s);
@@ -363,13 +378,13 @@ static int mix(int h)
    (the card's pace is its rate) */
 static unsigned long long played(struct stream * s)
 {
-  unsigned long long in_half = s->taken1 - s->taken0, more;
+  unsigned long long began = s->before[lag - 1], in_half = s->before[lag - 2] - began, more;
   long t;
   if (!playing) return s->taken;              /* paused: after silence, all heard */
   t = now_ms() - half_began;
   if (t < 0) t = 0;
   more = (unsigned long long)t * (unsigned long long)s->rate / 1000;
-  return s->taken0 + (more < in_half ? more : in_half);
+  return began + (more < in_half ? more : in_half);
 }
 
 /* something to play: the card starts, or resumes */
@@ -378,6 +393,19 @@ static void play(void)
   if (playing) return;
   idle = 0;
   if (hdmi) { playing = 1; return; }            /* its watcher mixes again */
+  if (vsnd) {
+    /* its periods not offered: mixed and offered; the stream (stopped
+       after silence, or never started) starts, those it kept first */
+    while (vsnd_nfree > 0) {
+      int p = vsnd_free[--vsnd_nfree];
+      mix_into(vsnd_period(p), VSND_FRAMES);
+      vsnd_offer(p);
+    }
+    vsnd_start();
+    half_began = now_ms();
+    playing = 1;
+    return;
+  }
   if (!started) {
     half = 0;
     mix(0);
@@ -450,6 +478,32 @@ static void * hdmi_thread(void * arg)
   return NULL;
 }
 
+/* a virtio card: each period it gives back (played) mixed again and
+   offered; after 20 s of silence the stream stops, its periods kept */
+static void * vsnd_thread(void * arg)
+{
+  int sem = (int)(long)arg, p;
+  for (;;) {
+    if (mynos_P(sem) < 0) return NULL;
+    pthread_mutex_lock(&lock);
+    vsnd_ack();
+    while ((p = vsnd_played()) >= 0) {
+      half_began = now_ms();
+      if (!playing) { vsnd_free[vsnd_nfree++] = p; continue; }
+      if (mix_into(vsnd_period(p), VSND_FRAMES)) idle = 0;
+      else if (++idle >= IDLE_BLOCKS * FRAMES / VSND_FRAMES) {
+        vsnd_free[vsnd_nfree++] = p;
+        vsnd_stop();
+        playing = 0;
+        continue;
+      }
+      vsnd_offer(p);
+    }
+    pthread_mutex_unlock(&lock);
+  }
+  return NULL;
+}
+
 /* ---- requests ---- */
 
 static const wire_request_doc requests[] = {
@@ -488,8 +542,8 @@ static void describe(int ch)
   wire_writer w;
   wire_writer_init(&w);
   wire_reply_description(&w, PROTOCOL,
-    "Sound (soundd, in C): streams of samples mixed and played by a Sound Blaster 16 "
-    "(or HDMI, on a Raspberry Pi 4), tones, the volume.",
+    "Sound (soundd, in C): streams of samples mixed and played by a virtio sound card, "
+    "a Sound Blaster 16 (or HDMI, on a Raspberry Pi 4), tones, the volume.",
     requests, sizeof requests / sizeof requests[0]);
   send_reply(ch, &w);
 }
@@ -560,7 +614,8 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     s->vol = 100;
     s->step = (unsigned int)(((unsigned long long)rate << 16) / RATE);
     s->frac = 0;
-    s->taken = s->taken1 = s->taken0 = 0;
+    s->taken = 0;
+    memset(s->before, 0, sizeof s->before);
     s->head = s->count = 0;
     s->waiting = -1;
     s->closer = -1;
@@ -668,7 +723,8 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     s->closing = 0;
     s->paused = 0;
     s->count = 0;
-    s->taken = s->taken1 = s->taken0 = 0;
+    s->taken = 0;
+    memset(s->before, 0, sizeof s->before);
     s->rate = rate;
     s->cap = frames;
     pthread_mutex_unlock(&lock);
@@ -721,10 +777,28 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
 
 int main(void)
 {
-  int major, minor, sem, port;
+  int major, minor, sem, port, irq, i;
   pthread_t t;
   char what[160];
 
+  /* a virtio sound card, if there is one (VIRTIO=1, AArch64's virt) */
+  switch (vsnd_open(what, sizeof what, &irq)) {
+  case 1:
+    sem = mynos_driverRegister("virtio-snd", irq | MYNOS_IRQ_PCI, NULL, NULL);
+    if (sem < 0) {
+      mynos_log("soundd: no IRQ %d for the virtio sound card (%d): no sound\n", irq, sem);
+      return 0;
+    }
+    mynos_enableIrq(irq);
+    vsnd = 1;
+    lag = VSND_PERIODS;
+    for (i = 0; i < VSND_PERIODS; i++) vsnd_free[vsnd_nfree++] = i;
+    pthread_create(&t, NULL, vsnd_thread, (void *)(long)sem);
+    goto serve;
+  case -1:
+    mynos_log("soundd: the virtio sound card refused 44100 Hz, 16-bit stereo: trying others\n");
+    break;
+  }
   switch (hdmi_open(what, sizeof what)) {
   case 1:
     hdmi = 1;

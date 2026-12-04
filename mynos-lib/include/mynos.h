@@ -36,8 +36,10 @@
    given at spawn, at most the parent's own */
 #define MYNOS_PRIV_IO 1        /* port I/O and IRQs: drivers */
 /* with driverRegister's irq: a PCI line, level-triggered, which drivers
-   may share; the kernel masks it at each interrupt, and the driver
-   unmasks it with enableIrq once it has talked to its device */
+   may share; the kernel masks it at each interrupt, and each driver
+   acknowledges with enableIrq once it has talked to its device: the line
+   is unmasked when all have. So a driver on such a line always waits
+   for its interrupts (a thread of its own), even between requests */
 #define MYNOS_IRQ_PCI 0x100
 /* processInfo's result: the privileges, and this bit while it runs */
 #define MYNOS_PROC_ALIVE 0x100
@@ -282,6 +284,12 @@ void * mynos_dmaArea(unsigned long * phys);
    address, its physical address in *phys; NULL if there is no such
    piece. Drivers only. Freed when the process ends. */
 void * mynos_dmaAlloc(int npages, unsigned long * phys);
+/* in npages: the pages mapped uncached, for a device that does not see the
+   processor's caches and writes the same structures as the driver (a
+   Pi's VideoCore: VCHIQ's slots); without it, the driver keeps the caches
+   right by hand (dc cvac, dc civac). AArch64's only: elsewhere ignored
+   (x86's DMA is coherent) */
+#define MYNOS_DMA_UNCACHED 0x10000
 /* the same, from an ELF image in memory */
 int mynos_spawnImage(void * elf, unsigned int len, char ** argv, char ** envp);
 

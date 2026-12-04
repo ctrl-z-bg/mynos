@@ -32,18 +32,20 @@ let target (n : Dom.node) =
   match href n with
   | Some h when String.length h > 1 && h.[0] = '#' ->
     let id = String.sub h 1 (String.length h - 1) in
-    Dom.find (fun x -> Dom.attr x "id" = Some id) (root n)
+    (* (by the tree's index of ids: each <use> searched the whole
+       document, at each layout of its SVG) *)
+    Dom_api.by_id (root n) id
   | _ -> None
 
 (* a paint as SVG writes it; currentColor: [color] (the colour in this
    tree: the use's, through a <use>) *)
 let paint ~color (p : Style.paint) = match p with
   | Style.Paint_none -> "none"
-  | Paint_color c -> hex c
+  | Paint_color c -> hex (Argb.rgb c)
   | Paint_current -> hex color
 
 let opacity_attrs name (p : Style.paint) = match p with
-  | Style.Paint_color c when c lsr 24 < 255 -> Printf.sprintf " %s-opacity=\"%.3f\"" name (float (c lsr 24) /. 255.)
+  | Style.Paint_color c when Argb.alpha c < 255 -> Printf.sprintf " %s-opacity=\"%.3f\"" name (float (Argb.alpha c) /. 255.)
   | _ -> ""
 
 (* the painting properties: written where the element sets them (or all,

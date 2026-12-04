@@ -15,7 +15,7 @@ found along the way, bug by bug, is in `doc/JOURNAL.md` (shared with
 ports, SMP, the Raspberry Pis) and `doc/JOURNAL-apps.md` (the
 applications, from `main`).
 
-Last updated: 2026-12-03
+Last updated: 2026-12-04
 
 ---
 
@@ -3760,9 +3760,32 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   (`wg.c`: Noise IKpsk2 with mbedTLS's X25519 and ChaCha20-Poly1305,
   BLAKE2s of our own, the paper's timers, cookies answered), configured
   by wg-quick's file through net/1's `wg_up`/`wg_show`/`wg_down`
-  (17-19); `wg` in nettools 1.4 (up, down, show, genkey, pubkey).
+  (19-21: next's HTTP/2 took 17 and 18); `wg` in nettools 1.4 (up,
+  down, show, genkey, pubkey).
   Against Linux's wg and wireguard-go (`tools/wg-linux-test.sh`,
   `tools/containers/wg`): both handshakes, ping and TCP both ways, a 3
   MB file intact, the 120 s rekey. The suite's `sec_wg` (lane c)
   against `tools/wg-peer.py`. Manual 9.11 (When something does not
   work is 9.12 now).
+- **2026-12-04** — A Wi-Fi client in the base system (mynos-xfq8, the
+  owner's: "like NetworkManager... not a package, since we need the
+  network to install packages"): `sh`'s built-in `wifi` (`scan`,
+  `connect NAME [PASSPHRASE]`, `disconnect`, the state), the Wi-Fi window
+  (`wifi_window`, from the top bar's network panel: **Wi-Fi
+  networks...** on the Wi-Fi; a scan, a network chosen, its passphrase
+  shown as `*`, Connect), the module `Wifi`. wifid's new service
+  `wifictl` (wifi/1's 5 scan, 6 join, 7 disconnect, done by its main
+  thread; the network joined written in `/disk/wifi.env`; open networks
+  joined too); netd follows wifid's link and asks DHCP again on a new
+  network; `Gui.text_field ~secret`. Tried in QEMU against
+  `tests/wifi/fakewifi.ml` (a stand-in for wifid); not yet on a Pi.
+- **2026-12-04** — The Wi-Fi turned off, and a cable plugged in later
+  taken (mynos-xfq8, the owner's: "a wifi disable in the gui version, so
+  that if ethernet is connected later, it is picked up"): wifi/1's 8
+  (on, off; `ENABLED=0` in `/disk/wifi.env`), `wifi on`/`wifi off`, the
+  Wi-Fi window's Turn off/Turn on (its button in the network panel on a
+  Pi with a Wi-Fi also when the cable is the network). netd, on the
+  Wi-Fi while it is not connected, asks the GENET's PHY for a link every
+  second (`genet_check_link`: the speed agreed given to the UniMAC) and
+  takes the cable when it comes: its MAC address, its interrupt, DHCP.
+  Back to the Wi-Fi: at the next start. Not tried on a board yet.

@@ -889,7 +889,8 @@ reply from 10.0.2.2: time 0 ms
 **Syntax**
 
 ```
-pkg list [-i]
+pkg list [-i | -c CATEGORY]
+pkg categories
 pkg search WORD
 pkg info NAME
 pkg install [-s] NAME...
@@ -905,7 +906,11 @@ pkg boot
 **Description** Reads the index of the packages' repository
 (`ctrl-z-bg/mynos-packages` on GitHub, or the one `MYNOS_PKG_URL`, or
 else the first line of `/disk/pkg/url`, names) and keeps a copy in `/disk/pkg/index.json`; `update` reads it
-again. `install` downloads a package's archive, checks its size and
+again. `install` downloads a package's archive (on the console or a
+Terminal, a bar shows how much has come: not when the output goes to a
+file; for the Packages window, given `MYNOS_PKG_PROGRESS=FILE`, `pkg`
+writes `NAME RECEIVED TOTAL` into `FILE` as it comes, and removes it at
+the end), checks its size and
 BLAKE2b hash against the index, unpacks it in `/disk/pkg/NAME` and puts
 its program in `/disk/bin`, on `PATH`: the bytecode it holds if this
 MyNOS can run it, otherwise (or with `-s`) the program compiled from its
@@ -927,7 +932,12 @@ Raspberry Pis): `pkg` takes the native one where there is one.
 version built again, another archive); `boot`, run by `init`, upgrades
 when `/disk/pkg/autoupgrade` is there (`PKG=local tools/run-demo.sh`,
 appendix H.9); `search`
-looks in names and descriptions. `list` marks the installed
+looks in names, descriptions and categories. Each package has a
+category, of a list the index gives (productivity, internet, multimedia,
+games, emulators, programming, system, documentation, demos; a category
+may have no package yet): `categories` lists them, each with its
+packages, `list -c CATEGORY` the packages of one (its name or title),
+and `info` says a package's. `list` marks the installed
 packages, with their version when it is older than the index's;
 `list -i` lists the installed packages only, from `/disk`, without the
 network. `optimize` compiles an installed package's programs to native
@@ -1400,6 +1410,71 @@ mynos:/$ which ls fetch
 ls: built in
 /fetch.byte
 ```
+
+---
+
+### WIFI
+
+**Purpose** A Raspberry Pi's Wi-Fi: its state, the networks in range,
+joining one, leaving it.
+
+**Syntax** `wifi [scan | connect NAME [PASSPHRASE] | disconnect | on | off]`
+
+**Type** Built in.
+
+**Description** Alone, whether the Wi-Fi is connected, to which network
+and with what signal. `scan` lists the networks in range (about ten
+seconds), the strongest first, `*` before the one connected. `connect`
+joins a network: WPA2 with its passphrase (8 to 63 characters), an open
+one without; it leaves the current one first, waits up to fifteen
+seconds, and says why when it fails (the passphrase not accepted, no
+such network in range). A network joined is remembered in
+`/disk/wifi.env` and joined again at the next start; netd asks for an
+address on it by DHCP (`ifconfig`). `disconnect` leaves it (it stays
+remembered). `off` turns the Wi-Fi off: no network joined, scans
+refused, until `on`, which joins the network remembered again; it is
+remembered across starts (`ENABLED=0` in `/disk/wifi.env`). While the
+Wi-Fi is not connected (off, left, out of range), a cable plugged into a
+Pi 4 or 400 is taken within a second: netd goes on with the Ethernet
+until the next start. The requests go to wifid (protocol `wifi/1`, module
+`Wifi`); on a machine without a Wi-Fi that MyNOS drives (a PC, QEMU)
+the command says so. Quote a name or passphrase with spaces.
+
+**Example**
+
+```
+mynos:/$ wifi scan
+scanning...
+  NAME                               SIGNAL   CH  SECURITY
+  home                              -48 dBm    6  WPA2
+  cafe                              -71 dBm   11  open
+mynos:/$ wifi connect home 'my passphrase'
+connecting to home...
+connected to home (remembered in /disk/wifi.env); the address comes by DHCP (ifconfig)
+mynos:/$ wifi
+connected to home (-48 dBm)
+```
+
+**See also** WIFI_WINDOW, IFCONFIG; chapter 9, 9.2.
+
+---
+
+### WIFI_WINDOW
+
+**Purpose** The Wi-Fi in a window: the networks in range, joining one.
+
+**Syntax** `wifi_window`
+
+**Type** Program (`/wifi_window.byte`), graphical; the top bar's network
+panel's **Wi-Fi networks...** on a Raspberry Pi's Wi-Fi.
+
+**Description** Scans when it opens and on **Scan**; a network chosen,
+its passphrase (shown as `*`, **Show** shows it) and **Connect** (or
+Enter); **Disconnect**; **Turn off** and **Turn on**. As `wifi`, whose
+requests it makes. On a Pi whose network is the cable, the panel's
+button is there too: the window says so.
+
+**See also** WIFI; chapter 10.
 
 ## 13.4 Files of the RAM disk that are not commands
 

@@ -1,0 +1,88 @@
+<!doctype html>
+<title>EventSource (Ariadne's own)</title>
+<script src="/resources/testharness.js"></script>
+<script src="/resources/testharnessreport.js"></script>
+<script>
+test(() => {
+  assert_equals(EventSource.CONNECTING, 0); assert_equals(EventSource.OPEN, 1); assert_equals(EventSource.CLOSED, 2);
+  const s = new EventSource("es.py?mode=basic", { withCredentials: true });
+  assert_equals(s.readyState, 0);
+  assert_true(s.withCredentials);
+  assert_equals(s.url, new URL("es.py?mode=basic", location.href).href);
+  s.close();
+  assert_equals(s.readyState, 2);
+  assert_throws_dom("SyntaxError", () => new EventSource("http://[bad"));
+}, "the interface: constants, readyState, url, withCredentials, close");
+
+async_test(t => {
+  const s = new EventSource("es.py?mode=basic");
+  const got = [];
+  let opened = false;
+  s.onopen = t.step_func(() => { opened = true; assert_equals(s.readyState, 1); });
+  s.onmessage = t.step_func(e => got.push(["message", e.data, e.lastEventId]));
+  s.addEventListener("ping", t.step_func(e => got.push(["ping", e.data, e.lastEventId, e.origin])));
+  s.onerror = t.step_func(() => {
+    s.close();
+    assert_true(opened, "open first");
+    assert_array_equals(got[0], ["message", "a", ""]);
+    assert_array_equals(got[1], ["ping", "b\nc", "7", location.origin]);
+    assert_array_equals(got[2], ["message", "d", "7"]);
+    assert_array_equals(got[3], ["message", "e\n", "7"]);
+    assert_array_equals(got[4], ["message", "fé", "7"]);
+    assert_equals(got.length, 5, "the unfinished event not dispatched");
+    t.done();
+  });
+}, "a stream: a BOM, fields, comments, CRLF and CR line ends, UTF-8, an event's type and id, the last event unfinished");
+
+async_test(t => {
+  const s = new EventSource("es.py?mode=lastid");
+  const got = [];
+  let errors = 0;
+  s.onmessage = t.step_func(e => {
+    got.push(e.data + "/" + e.lastEventId);
+    if (got.length === 2) {
+      s.close();
+      assert_array_equals(got, ["first/seven", "again seven/seven"]);
+      assert_equals(errors, 1);
+      t.done();
+    }
+  });
+  s.onerror = t.step_func(() => { errors++; assert_equals(s.readyState, 0, "reconnecting"); });
+}, "reconnected after the stream ends, with Last-Event-ID, after retry");
+
+async_test(t => {
+  const s = new EventSource("es.py?mode=badtype");
+  s.onopen = t.unreached_func("not opened");
+  s.onerror = t.step_func_done(() => assert_equals(s.readyState, 2, "failed, not reconnecting"));
+}, "a type other than text/event-stream: the connection failed");
+
+async_test(t => {
+  const s = new EventSource("es.py?mode=status");
+  s.onerror = t.step_func_done(() => assert_equals(s.readyState, 2));
+}, "a 204: the connection failed");
+
+async_test(t => {
+  const s = new EventSource("es.py?mode=slow");
+  const got = [];
+  s.onmessage = t.step_func(e => {
+    got.push(e.data);
+    assert_equals(s.readyState, 1, "open while the stream goes on");
+    if (got.length === 2) { s.close(); assert_array_equals(got, ["one", "two"]); t.done(); }
+  });
+  s.onerror = t.unreached_func("no error: the stream is still open");
+}, "a stream's events as they come, the connection kept open (a line in two pieces)");
+
+async_test(t => {
+  const other = location.protocol + "//www." + location.host;
+  const s = new EventSource(other + "/ariadne-probe/es.py?mode=cors&allow=" + encodeURIComponent(location.origin));
+  s.onmessage = t.step_func_done(e => { s.close(); assert_equals(e.data, "hi " + location.origin); assert_equals(e.origin, other); });
+  s.onerror = t.unreached_func("allowed by CORS");
+}, "another origin's stream, allowed (Origin sent)");
+
+async_test(t => {
+  const other = location.protocol + "//www." + location.host;
+  const s = new EventSource(other + "/ariadne-probe/es.py?mode=cors");
+  s.onmessage = t.unreached_func("not readable");
+  s.onerror = t.step_func_done(() => assert_equals(s.readyState, 2));
+}, "another origin's stream without Access-Control-Allow-Origin: failed");
+</script>

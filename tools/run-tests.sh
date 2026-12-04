@@ -36,6 +36,14 @@ case ${ARCH:-i386} in
     aarch64) pc= disk_drv=vblkd slow=2 ;;    # (emulated: some waits doubled)
     *)       pc=yes disk_drv=ata slow=1 ;;
 esac
+# the sound card (run-qemu.sh's choice): virtio on AArch64, and on the
+# x86-64 with VIRTIO; the Sound Blaster 16 else
+vsound=
+case ${ARCH:-i386} in
+    aarch64) vsound=yes ;;
+    x86_64) [ -n "${VIRTIO:-}" ] && vsound=yes ;;
+esac
+[ -n "${SOUNDCARD:-}" ] && { vsound=; [ "$SOUNDCARD" = virtio ] && vsound=yes; }
 # AArch64: a Raspberry Pi 3 too (lane j), if its kernel is built
 raspi=
 [ "${ARCH:-i386}" = aarch64 ] && [ -f build/aarch64/kernel8.img ] && raspi=yes
@@ -1559,13 +1567,14 @@ w.writeframes(bytes(int(128 + 100 * math.sin(2 * math.pi * 440 * i / 11025)) for
 w = wave.open(sys.argv[1], "wb"); w.setnchannels(2); w.setsampwidth(2); w.setframerate(44100)
 w.writeframes(b"".join(struct.pack("<hh", v, v) for v in (int(12000 * math.sin(2 * math.pi * 880 * i / 44100)) for i in range(17640)))); w.close()' \
             "tests/fat/run-a880$p7.wav"
-        tools/in-container.sh dev sh -c "mcopy -i $img tests/fat/run-llm$p7.env ::/llm.env && mcopy -i $img tests/fat/run-utf8$p7.txt ::/utf8.txt && mcopy -i $img tests/greeter/greeter.byte ::/greeter.byte && mcopy -i $img tests/stdio/stdio ::/stdio-test && mcopy -i $img tests/sound/ringtest ::/ringtest && mcopy -i $img tests/zmachine/czech.z5 ::/czech.z5 && mcopy -i $img tests/fat/run-a440$p7.wav ::/a440.wav && mcopy -i $img tests/fat/run-a880$p7.wav ::/a880.wav && mmd -i $img ::/media && mcopy -i $img tests/media/tone-* ::/media/ && mcopy -i $img services/media/obj/mediatool ::/mediatool && mmd -i $img ::/web && mcopy -i $img tests/greeter/greeter.byte ::/web/greeter.byte && mcopy -i $img tests/fat/run-llm$p7.env ::/web/llm.env"
+        tools/in-container.sh dev sh -c "mcopy -i $img tests/fat/run-llm$p7.env ::/llm.env && mcopy -i $img tests/fat/run-utf8$p7.txt ::/utf8.txt && mcopy -i $img tests/greeter/greeter.byte ::/greeter.byte && mcopy -i $img tests/stdio/stdio ::/stdio-test && mcopy -i $img tests/sound/ringtest ::/ringtest && mcopy -i $img tests/zmachine/czech.z5 ::/czech.z5 && mcopy -i $img tests/fat/run-a440$p7.wav ::/a440.wav && mcopy -i $img tests/fat/run-a880$p7.wav ::/a880.wav && mmd -i $img ::/media && mcopy -i $img tests/media/tone-* tests/media/video-* tests/media/mse-* tests/media/tags.* ::/media/ && mcopy -i $img services/media/obj/mediatool ::/mediatool && mcopy -i $img services/media/obj/watest ::/watest && mcopy -i $img services/media/obj/vtest ::/vtest && mmd -i $img ::/web && mcopy -i $img tests/greeter/greeter.byte ::/web/greeter.byte && mcopy -i $img tests/fat/run-llm$p7.env ::/web/llm.env"
         rm -f tests/fat/run-utf8$p7.txt tests/fat/run-a440$p7.wav tests/fat/run-a880$p7.wav tests/fat/run-llm$p7.env
     fi
     tools/net-peer.py llm $llm_port & llm7_pid=$!
     # the packages' repository (tools/pkg-build.sh), served by the host
     tools/net-peer.py files $files_port tmp/packages & files7_pid=$!
-    # a Sound Blaster 16, recorded into a WAV file (mynos-7jn)
+    # the sound card (a Sound Blaster 16, or virtio's), recorded into a WAV
+    # file (mynos-7jn)
     NET=1 HTTP=$http_port DISK=$([ -f $img ] && echo $img) \
     SOUND="wav:$wav" MEM=256 tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
@@ -1624,8 +1633,11 @@ sys.stdout.buffer.write(bytes(cells))' > "$1"
     # 0.4 s at 660 Hz through a shared ring, 0.3 s at 1320 Hz, then half a
     # second of each media file through mediad (tests/media: MP3 500 Hz,
     # Vorbis 560, Opus 620, FLAC 740, AAC 800, Opus in WebM 1000; windows
-    # of 0.1 s, their zero crossings)
-    python3 - "$wav" <<'PY' && sound_ok=yes
+    # of 0.1 s, their zero crossings), a second of a video's sound (vtest:
+    # 1250 Hz); and a page's Web Audio (ariadne
+    # --check-media: an effect at 1100 Hz twice, a beep at 1500 Hz; not on
+    # the i386, which has no Ariadne)
+    python3 - "$wav" "${ARCH:-i386}" <<'PY' && sound_ok=yes
 import sys, struct
 # (read by hand: QEMU, stopped, leaves the RIFF and data sizes at 0,
 # which Python 3.14's wave refuses)
@@ -1640,10 +1652,19 @@ for i in range(0, len(s) - step, step):
     if max(abs(v) for v in seg) > 1000:
         hz.append(sum(1 for a, b in zip(seg, seg[1:]) if (a < 0) != (b < 0)) / 2 / 0.1)
 low = sum(1 for f in hz if 430 <= f <= 450); mid = sum(1 for f in hz if 870 <= f <= 890)
-ring = sum(1 for f in hz if 650 <= f <= 670); high = sum(1 for f in hz if 1300 <= f <= 1340)
+ring = sum(1 for f in hz if 650 <= f <= 670)
+# (the 0.3 s tone in windows of 0.05 s: in 0.1 s ones, its sound and
+# its neighbours' could share all but one, mynos-0khr)
+step2 = rate // 20; high = 0
+for i in range(0, len(s) - step2, step2):
+    seg = s[i:i + step2]
+    if max(abs(v) for v in seg) > 1000 and 1300 <= sum(1 for a, b in zip(seg, seg[1:]) if (a < 0) != (b < 0)) / 2 / 0.05 <= 1340:
+        high += 1
+high = high // 2 + (high % 2)
 # (within 3%: QEMU's recording of an emulated card wanders by about 2%
 # under TCG, soundd's own tone too; the tones stay apart)
-media = {f0: sum(1 for f in hz if abs(f - f0) <= f0 * 0.03) for f0 in (500, 560, 620, 740, 800, 1000)}
+tones = (500, 560, 620, 740, 800, 1000, 1250) + ((1100, 1500) if sys.argv[2] != "i386" else ())
+media = {f0: sum(1 for f in hz if abs(f - f0) <= f0 * 0.03) for f0 in tones}
 missing = [f0 for f0, n in media.items() if n < 3]
 if missing: print("sound: no %s Hz in the recording" % missing, file=sys.stderr)
 sys.exit(0 if low >= 3 and mid >= 2 and ring >= 2 and high >= 2 and not missing else 1)
@@ -1851,6 +1872,9 @@ s7_agent() {
     # MyNOS reaches its own address (lwIP's loopback), and httpd refuses
     # the .env files from inside too
     shcmd 'fetch -i http://10.0.2.15/llm.env' 20
+    # the wifi command (mynos-xfq8): no Wi-Fi here, said so; the status
+    # after it is 1 (no Wi-Fi), and its usage is given (2)
+    shcmd 'wifi scan; echo wifi-$?; wifi frob; echo wifi-$?' 10
 }
 s7_packages() {
     step 7.5-packages
@@ -1882,6 +1906,8 @@ s7_packages() {
     tools/type-keys.py "$mon7" 'pkg install utils calc\n'
     waitfor "pkg: calc 1.0 installed" 90
     shcmd "echo zeta > /tmp/s; echo alpha >> /tmp/s; sort /tmp/s | head -n 1 | grep -n alpha; calc '2^100' '1/3 + 1/6'" 30
+    # the categories (mynos-944j): one named by its title, its packages
+    shcmd 'pkg list -c Productivity' 20
     # MyNOS BASIC (mynos-pa14.2): a line on standard output, and the
     # examples of its decision and of tests/basic run as tests in MyNOS
     tools/type-keys.py "$mon7" 'pkg install basic\n'
@@ -1924,19 +1950,21 @@ s7_packages() {
     # file converted and played, a tone; the recording is checked below
     waitfor "Directions: north" 90; sleep 2
     # Ariadne, a package since 2026-11-29 (packages/ariadne): installed,
-    # then its checks of imaged, compd, fontd, jsd and mediad; 64-bit
-    # MyNOS only (mynos-67if): on the i386 pkg leaves it out
+    # then its checks of imaged, compd, fontd, jsd and mediad, on every
+    # architecture (the i386's since mynos-67if). Orpheus, the
+    # media player (packages/orpheus), on every architecture: its --check
+    # plays a video and a FLAC file through mediad, without a window
+    tools/type-keys.py "$mon7" 'pkg install orpheus\n'
+    waitfor "pkg: orpheus 0.3 installed" 120
     tools/type-keys.py "$mon7" 'pkg install ariadne\n'
-    if [ "${ARCH:-i386}" = i386 ]; then
-        waitfor "pkg: ariadne: no such package" 60
-        ariadne_checks=
-    else
-        waitfor "pkg: ariadne 0.1 installed" 120
-        ariadne_checks='ariadne --check-images; ariadne --check-js; ariadne --check-media; '
-    fi
+    # (WAIT_ARIADNE: longer, for a package of another word size, which
+    # pkg compiles here: mynos-nqm5)
+    waitfor "pkg: ariadne 0.1 installed" "${WAIT_ARIADNE:-120}"
+    ariadne_checks='ariadne --check-images; ariadne --check-js; ARIADNE_AUTOPLAY=1 ariadne --check-media; '
+
     # mediad's decoding, by mediatool, the same code (services/media): on
     # every architecture, AArch64's virt too, which has no sound card
-    shcmd "$ariadne_checks"'/disk/mediatool /disk/media/tone-500.mp3; /disk/mediatool /disk/media/tone-560.ogg; /disk/mediatool /disk/media/tone-620.opus; /disk/mediatool /disk/media/tone-740.flac; /disk/mediatool /disk/media/tone-800.m4a; /disk/mediatool /disk/media/tone-1000.webm; play check; play /disk/a440.wav; play /disk/a880.wav; /disk/ringtest; play -t 1320 300; play /disk/media/tone-500.mp3; play /disk/media/tone-560.ogg; play /disk/media/tone-620.opus; play /disk/media/tone-740.flac; play /disk/media/tone-800.m4a; play /disk/media/tone-1000.webm' 90
+    shcmd "$ariadne_checks"'orpheus --check /disk/media/video-vp9.webm; orpheus --check /disk/media/tone-740.flac; orpheus --check /disk/media/tags.mp3; /disk/mediatool /disk/media/tags.mp3; /disk/mediatool /disk/media/tags.ogg; /disk/mediatool /disk/media/tags.opus; /disk/mediatool /disk/media/tags.flac; /disk/mediatool /disk/media/tags.m4a; /disk/mediatool /disk/media/tags.webm; /disk/mediatool /disk/media/tags.wav; /disk/mediatool /disk/media/tone-500.mp3; /disk/mediatool /disk/media/tone-560.ogg; /disk/mediatool /disk/media/tone-620.opus; /disk/mediatool /disk/media/tone-740.flac; /disk/mediatool /disk/media/tone-800.m4a; /disk/mediatool /disk/media/tone-1000.webm; MEDIATOOL_LIVE=1 /disk/mediatool /disk/media/tone-chain.ogg; /disk/mediatool /disk/media/video-vp9.webm; /disk/mediatool /disk/media/video-vp8.webm; /disk/mediatool /disk/media/video-av1.webm; /disk/mediatool /disk/media/video-h264.mp4; /disk/mediatool /disk/media/mse-h264.mp4; /disk/mediatool --mse video/webm /disk/media/mse-vp9.webm audio/webm /disk/media/mse-opus.webm; /disk/mediatool --mse video/mp4 /disk/media/mse-h264.mp4 audio/mp4 /disk/media/mse-aac.mp4; /disk/mediatool --mse video/mp4 /disk/media/mse-av1.mp4 audio/mp4 /disk/media/mse-opus.mp4; /disk/watest; /disk/vtest /disk/media/video-vp9.webm; play check; play /disk/a440.wav; play /disk/a880.wav; /disk/ringtest; play -t 1320 300; play /disk/media/tone-500.mp3; play /disk/media/tone-560.ogg; play /disk/media/tone-620.opus; play /disk/media/tone-740.flac; play /disk/media/tone-800.m4a; play /disk/media/tone-1000.webm' 90
     sleep 1        # (the card's last samples into the WAV before QEMU quits:
                    # under load the tone's end was cut, mynos-cea)
     waitfor "Directions: north, south" 60
@@ -2197,6 +2225,10 @@ if [ -f system/ramdisk.dsk ]; then
     expect "stdio: isatty(1) 1"                        # a terminal...
     expect "stdio: isatty(1) 0"                        # ... or a file
     expect "stdio: read [into-a-file]"                 # all of stdout in the file
+    expect "sh: wifi: no Wi-Fi on this machine"         # no wifid on a PC, nor on virt
+    expect "wifi-1"                                    # ... its status
+    expect "sh: usage: wifi [scan"                     # a wrong subcommand...
+    expect "wifi-2"                                    # ... its status
     expect "case-kept"                                 # mv to other letters
     expect "spaced-content"                            # Tab quoted a name
     expect "after-ctrlc"                               # Ctrl-C swallows nothing
@@ -2212,12 +2244,14 @@ if [ -f system/ramdisk.dsk ]; then
     expect "configuration: greetings from the package" # its configuration
     expect "pkghello: its service ran"                 # its service
     expect "bytes, gzip"                               # pkg info
+    expect "category: System"                          # ... its category
     expect "start /disk/pkg/pkghello/bin/pkghello --service"
     reject "pkghello: unexpected argument"             # #!!: no script path
     expect "pkg: utils 1.3 installed (its bytecode): grep wc head tail sort uniq find du df hexdump tree clip top htop"
     expect "1:alpha"                                  # sort | head | grep
     expect "1267650600228229401496703205376"          # calc
     expect "1/2 = 0.5"
+    expect "calc       1.0      installed    A calculator"   # pkg list -c
     expect "422550200076076467165567735125.3333333333…"   # basic -e
     expect "echo: from basic"                          # ASK$, through llmd
     expect "fetched TRUE"                              # HTTP$, --allow
@@ -2259,16 +2293,29 @@ if [ -f system/ramdisk.dsk ]; then
     expect "stdio: mmap MAP_SHARED: the change written to the file ok"  # C's mmap of a file
     expect "pkg: gavml 1.3 installed"                 # GavML (GAV)...
     expect "gavml.byte: no graphical session"         # ... its pictures read first
-    if [ "${ARCH:-i386}" = i386 ]; then
-    expect "pkg: ariadne: no such package"             # Ariadne: 64-bit only, left out (mynos-67if)
-    else
     expect "pkg: ariadne 0.1 installed"                # Ariadne, a package
     expect "ariadne: imaged: all checks passed"        # pictures: imaged, from Ariadne
     expect "ariadne: compd: all checks passed"         # compression: compd, from Ariadne
     expect "ariadne: fontd: all checks passed"         # fonts: fontd, from Ariadne
     expect "ariadne: jsd: all checks passed"           # JavaScript: jsd, from Ariadne
     expect "ariadne: media: all checks passed"         # <audio>: mediad, from Ariadne
-    fi
+    # Orpheus, the media player (mynos-gyzz.9): a package, its --check
+    # through mediad: a video's format, its first picture in the ring, its end
+    expect "pkg: orpheus 0.3 installed"
+    expect "orpheus: video-vp9.webm: opus 48000 Hz, 2 channels, 1.01 s"
+    expect "orpheus: video vp9 160x120"
+    expect "orpheus: a picture shown (160x120)"
+    expect "orpheus: ended at 1.0 s"
+    expect "orpheus: tone-740.flac: flac 44100 Hz, 2 channels, 0.50 s"
+    # Orpheus 4: the spectrum heard (media/1 spectrum): 740 Hz in band 15
+    expect "orpheus: spectrum: the loudest band 15 of 32"
+    expect "orpheus: ended at 0.5 s"
+    # tags (Orpheus 2): each format's title, artist, album (UTF-16 in
+    # ID3v2.3, UTF-8 elsewhere), and Orpheus's, through media/1's tags
+    expect "orpheus: Orfeo ed Euridice by Gluck à Vienne, from Opere"
+    for f in mp3 ogg flac mp4 webm wav; do
+    expect "tags: $f: Orfeo ed Euridice / Gluck à Vienne / Opere"
+    done
     # media (mynos-gyzz.2): mediad answers, and decodes each file to its
     # length and its tone, sound card or not (mediatool, the same code)
     expect "play: mediad describes media/1 as media.ml does"
@@ -2280,15 +2327,48 @@ if [ -f system/ramdisk.dsk ]; then
     expect_media "flac flac 44100 Hz 2 ch, duration 22050, decoded 22050" 740
     expect_media "mp4 aac 44100 Hz 2 ch, duration 22050, decoded 22050" 800
     expect_media "webm opus 48000 Hz 2 ch, duration 24384, decoded 24000" 1000
-    if [ -n "$pc" ]; then                            # no sound card on virt
-    expect "soundd: Sound Blaster 16 (DSP 4.05)"
+    # a live stream (A3): an Ogg chain played through its three links
+    expect_media "ogg vorbis 44100 Hz 2 ch, duration -1, decoded 66240" 550
+    # Web Audio's engine (A4): its graphs checked in MyNOS (watest)
+    expect "watest: all 8 checks passed"
+    # video (V1): VP9, VP8, AV1 and H.264 (MP4, reordered) decoded, each run of colour at its time
+    # (mediatool); mediad shows a video's pictures in step with its sound
+    # (vtest: through a ring, as Ariadne's)
+    expect "video: vp9 160x120: red@0ms green@250ms blue@500ms white@750ms"
+    expect "video: vp8 160x120: red@0ms green@250ms blue@500ms white@750ms"
+    expect "video: av1 160x120: red@0ms green@250ms blue@500ms white@750ms"
+    expect "video: h264 160x120: red@0ms green@250ms blue@500ms white@750ms"
+    # a fragmented MP4 file (MSE's kind) played as a file: through mse.c
+    expect "mp4 - 1000 Hz 2 ch, duration 1166, decoded 0, tone 0 Hz"
+    # Media Source Extensions (V2): each stream appended to a SourceBuffer
+    # (mse.c), its ranges, then played from the track buffers
+    expect "mse: mse-vp9.webm: tracks v,1,und,160,120; buffered 0.000-1.000; v 12 frames (2 key)"
+    expect "mse: mse-opus.webm: tracks a,1,und,0,0; buffered 0.000-1.008; a 51 frames (51 key)"
+    expect "mse: mse-h264.mp4: tracks v,1,und,160,120; buffered 0.167-1.167; v 12 frames (3 key)"
+    expect "mse: mse-aac.mp4: tracks a,1,und,0,0; buffered 0.000-1.021; a 48 frames (48 key)"
+    expect "mse: mse-av1.mp4: tracks v,1,und,160,120; buffered 0.000-1.000; v 12 frames (3 key)"
+    expect "mse: sound: opus 48000 Hz, 1020 ms"
+    expect "mse: sound: aac 48000 Hz, 1002 ms"
+    expect "video: h264 160x120: red@166ms green@416ms blue@666ms white@916ms"
+    expect "mse: SourceBuffer 2, removed from 0.5 s on: 0.000-0.512"
+    expect "vtest: a picture before play"             # (paused, its first picture shown)
+    expect "vtest: the picture kept in a new ring"    # (paused, a ring of a resized box)
+    expect "vtest: in step"
+    if [ -n "$pc" ] || [ -n "$vsound" ]; then        # (a Pi's: none yet)
+    if [ -n "$vsound" ]; then
+        expect "soundd: virtio sound (stream 0 of"
+    else
+        expect "soundd: Sound Blaster 16 (DSP 4.05)"
+    fi
     expect "play: soundd describes sound/1 as sound.ml does"
     expect "play: a stream's position follows the card"
     expect "ringtest: 19200 frames through a shared ring, played"
+    played="WAV files (11025 and 44100 Hz), a shared ring (48000 Hz), a tone, MP3, Vorbis, Opus, FLAC, AAC and WebM files (mediad), a video's sound"
+    [ "${ARCH:-i386}" = i386 ] || played="$played, and a page's Web Audio"
     if [ -n "$sound_ok" ]; then
-        echo "ok    sound: WAV files (11025 and 44100 Hz), a shared ring (48000 Hz), a tone, and MP3, Vorbis, Opus, FLAC, AAC and WebM files (mediad), as the card played them"
+        echo "ok    sound: $played, as the card played them"
     else
-        echo "FAIL  sound: WAV files (11025 and 44100 Hz), a shared ring (48000 Hz), a tone, and MP3, Vorbis, Opus, FLAC, AAC and WebM files (mediad), as the card played them"; fail=1
+        echo "FAIL  sound: $played, as the card played them"; fail=1
     fi
     else expect "soundd: no Sound Blaster at 0x220: no sound"; fi
     if [ -n "$httpd_private" ]; then

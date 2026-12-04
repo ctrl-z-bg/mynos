@@ -50,10 +50,10 @@ an interface as `wifid` does. It is in `netd` instead
   otherwise run inside `ip4_input` (the card's packet), and lwIP keeps
   the packet being received in globals (`ip_data`).
 - **The configuration** is wg-quick's file (`/disk/wg0.conf`), sent
-  whole to `netd` (`Net.Wg_up`, request 17), which parses it and
+  whole to `netd` (`Net.Wg_up`, request 19), which parses it and
   answers with the line of a mistake. The command `wg` (nettools)
   resolves the `Endpoint` names first: `netd` resolves nothing in it.
-  `wg show` (`Net.Wg_show`, 18) is `wg show`'s text; `wg down` (19).
+  `wg show` (`Net.Wg_show`, 20) is `wg show`'s text; `wg down` (21).
   A configuration that fails leaves the one that runs as it was.
 - **Limits**: 16 peers, 8 `AllowedIPs` each, IPv4 only (IPv6 entries
   are skipped), an MTU of 1420. `netd` never sends cookies (it is

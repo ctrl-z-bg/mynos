@@ -293,7 +293,7 @@ let utf8_offset s k =
    non-ASCII character (as browsers: dots and slashes end a word) *)
 let word_char c = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c = '_' || Char.code c >= 0x80
 
-let text_field ?(select_on_focus = false) ui id x y w value =
+let text_field ?(select_on_focus = false) ?(secret = false) ui id x y w value =
   let h = 22 in
   let inside (px, py) = px >= x && py >= y && px < x + w && py < y + h in
   if inside (ui.mx, ui.my) && not (blocked ()) then ui.pointer <- Display.Text;
@@ -382,6 +382,7 @@ let text_field ?(select_on_focus = false) ui id x y w value =
            Ctrl-X cuts it (else the field) *)
         | "\022" ->
           (match String.split_on_char '\n' (Clipboard.get ()) with l :: _ -> insert l | [] -> v)
+        | "\003" | "\024" when secret -> v          (* (a secret is not copied) *)
         | "\003" -> (match selection () with
             | Some (a, b) -> Clipboard.set (String.sub v a (b - a))
             | None -> Clipboard.set v); v
@@ -412,7 +413,9 @@ let text_field ?(select_on_focus = false) ui id x y w value =
    | _ -> ());
   let a = utf8_offset value first in
   let b = utf8_offset value (first + room) in
-  ignore (Gfx.text ui.g (x + 6) (y + 3) (String.sub value a (b - a)) foreground);
+  let shown = String.sub value a (b - a) in
+  let shown = if secret then String.make (Gfx.cells shown) '*' else shown in
+  ignore (Gfx.text ui.g (x + 6) (y + 3) shown foreground);
   if focused && (anchor = None || anchor = Some cur) then
     Gfx.fill ui.g (x + 6 + (at - first) * Gfx.char_w) (y + 4) 2 14 accent;
   value
@@ -483,7 +486,19 @@ exception Quit
 
 let last_press_time = ref 0.
 
-let run ?(title = "") ?(tick = 0.) ?resizable ?unsaved w h state frame =
+(* the tick a frame asked for (set_tick: a video playing), else run's *)
+let tick_asked = ref None
+let set_tick t = tick_asked := t
+
+(* a window drawn in a buffer of its own (run ~back:true): each frame
+   copied to the window's pixels, which displayd shows, under this lock,
+   then present_hook (the same lock held): another domain may draw in the
+   window's pixels between frames, under it (Ariadne's videos) *)
+let present_lock = Mutex.create ()
+let present_hook : (Display.window -> unit) ref = ref (fun _ -> ())
+
+let run ?(title = "") ?tick:(tick0 = 0.) ?resizable ?unsaved ?(back = false) w h state frame =
+  let tick () = match !tick_asked with Some t -> t | None -> tick0 in
   let window =
     try Display.window ~title w h with
     | Ipc.Remote_error (_, m) | Failure m ->
@@ -494,7 +509,9 @@ let run ?(title = "") ?(tick = 0.) ?resizable ?unsaved w h state frame =
       exit 2
     | Mynos.Error _ ->
       prerr_endline "no display service (displayd)"; exit 2 in
-  let ui = { window; g = window.Display.pixels; mx = -1; my = -1; buttons = 0;
+  let pixels_of (win : Display.window) =
+    if back then Gfx.create win.pixels.Gfx.width win.pixels.Gfx.height else win.pixels in
+  let ui = { window; g = pixels_of window; mx = -1; my = -1; buttons = 0;
              clicked = false; press = (-1, -1); presses = 0; clicks = 0; keys = []; focused = true; tick = false;
              field = -1; wheel = 0; released = []; held = []; pointer = Display.Arrow } in
   (* the shape displayd shows: told only when a frame wants another *)
@@ -508,7 +525,7 @@ let run ?(title = "") ?(tick = 0.) ?resizable ?unsaved w h state frame =
   (* ticks keep their pace: the wait for the next one is what is left until
      it is due, not a whole period after every event (moving the mouse over
      a window stopped its animation) *)
-  let next_tick = ref (Mynos.uptime () +. tick) in
+  let next_tick = ref (Mynos.uptime () +. tick ()) in
   (* the close box with changes not saved: a question over the window,
      which takes the clicks meanwhile (a modal, as the file picker) *)
   let closing = ref false in
@@ -531,9 +548,9 @@ let run ?(title = "") ?(tick = 0.) ?resizable ?unsaved w h state frame =
         close) in
   let first_broken = ref 0. and last_broken = ref neg_infinity in
   let rec loop state =
-    if tick > 0. && Mynos.uptime () >= !next_tick then begin
+    if tick () > 0. && Mynos.uptime () >= !next_tick then begin
       ui.tick <- true;
-      next_tick := Mynos.uptime () +. tick
+      next_tick := Mynos.uptime () +. tick ()
     end;
     Gfx.fill ui.g 0 0 (width ui) (height ui) background;
     pieces := [];
@@ -547,6 +564,10 @@ let run ?(title = "") ?(tick = 0.) ?resizable ?unsaved w h state frame =
         shown_pointer := ui.pointer;
         try Display.set_pointer ui.window ui.pointer with Ipc.Remote_error _ | Mynos.Error _ -> ()
       end;
+      if back then
+        Mutex.protect present_lock (fun () ->
+            Gfx.blit ui.g 0 0 ui.window.pixels 0 0 (width ui) (height ui);
+            !present_hook ui.window);
       match Display.damage ui.window with
       | exception (Ipc.Remote_error _ | Mynos.Error _) -> ()
       | () ->
@@ -556,7 +577,9 @@ let run ?(title = "") ?(tick = 0.) ?resizable ?unsaved w h state frame =
       let changed = ui.clicked || ui.keys <> [] in
       ui.clicked <- false; ui.keys <- []; ui.tick <- false; ui.wheel <- 0; ui.released <- [];
       if changed then loop state else
-      let timeout = if tick > 0. then max 0.001 (!next_tick -. Mynos.uptime ()) else tick in
+      (* (a faster tick asked: due sooner) *)
+      if tick () > 0. && !next_tick -. Mynos.uptime () > tick () then next_tick := Mynos.uptime () +. tick ();
+      let timeout = if tick () > 0. then max 0.001 (!next_tick -. Mynos.uptime ()) else tick () in
       (match Display.next_event ~timeout ui.window with
        | Display.Close ->
          (match unsaved with
@@ -585,7 +608,7 @@ let run ?(title = "") ?(tick = 0.) ?resizable ?unsaved w h state frame =
          ui.held <- List.filter (( <> ) k) ui.held;
          loop state
        | Display.Tick ->
-         ui.tick <- true; next_tick := Mynos.uptime () +. tick; loop state
+         ui.tick <- true; next_tick := Mynos.uptime () +. tick (); loop state
        | Display.Focus f ->
          (* the keys held go with the focus: their releases come to
             another window *)
@@ -596,7 +619,7 @@ let run ?(title = "") ?(tick = 0.) ?resizable ?unsaved w h state frame =
        | Display.Resize (nw, nh) ->
          (* the user's size: new pixels, drawn at once *)
          (match Display.resize ui.window nw nh with
-          | win -> ui.window <- win; ui.g <- win.Display.pixels
+          | win -> ui.window <- win; ui.g <- pixels_of win
           | exception (Ipc.Remote_error _ | Mynos.Error _) -> ());
          loop state
        | Display.Scan _ -> loop state             (* raw keys: not asked for *)

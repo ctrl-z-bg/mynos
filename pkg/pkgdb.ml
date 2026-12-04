@@ -25,6 +25,30 @@ let base () =
 let read path = In_channel.with_open_bin path In_channel.input_all
 let write path s = Out_channel.with_open_bin path (fun oc -> output_string oc s)
 
+(* {1 A download's progress} (mynos-iltn)
+
+   pkg install, given MYNOS_PKG_PROGRESS=FILE (the Packages window does),
+   writes into FILE "NAME RECEIVED TOTAL" as an archive comes, and
+   removes it when the download ends. *)
+
+let progress_env = "MYNOS_PKG_PROGRESS"
+
+(* the package being downloaded, the bytes received, the total (0: not
+   known); None if no download is going on, or FILE is being written *)
+let read_progress file =
+  match String.split_on_char ' ' (String.trim (read file)) with
+  | [ name; got; total ] ->
+    (match int_of_string_opt got, int_of_string_opt total with
+     | Some g, Some t when name <> "" -> Some (name, g, t)
+     | _ -> None)
+  | _ -> None
+  | exception Sys_error _ -> None
+
+let size_text n =
+  if n < 1024 then Printf.sprintf "%d B" n
+  else if n < 1024 * 1024 then Printf.sprintf "%d KB" ((n + 512) / 1024)
+  else Printf.sprintf "%.1f MB" (float n /. 1048576.)
+
 (* {1 The index} *)
 
 type entry = {
@@ -41,6 +65,7 @@ type entry = {
   programs : string list; (* its commands; none: a package of data *)
   native : bool;          (* programs for this processor (ELF), not bytecode *)
   compression : string;   (* "none", or "gzip": a .tar.gz *)
+  category : string;      (* one of the index's categories; "": none said *)
 }
 
 (* the processor this MyNOS runs on: "i386", "x86_64", "aarch64" *)
@@ -71,7 +96,7 @@ let entries text =
         let base = { name = s "name"; version = s "version"; description = s "description";
                      license = so "license"; archive = ""; size = 0; hash = ""; mynos = so "mynos";
                      depends = strings "depends" p; programs = strings "programs" p;
-                     native = false; compression = "none" } in
+                     native = false; compression = "none"; category = so "category" } in
         match member "kind" p with
         | String "native" when format = 2 ->
           (match (match member "archives" p with
@@ -84,9 +109,10 @@ let entries text =
                                   | Null -> "none" | c -> to_string_value c) }
            | _ -> None)
         (* (bytecode that needs a wider int than this MyNOS's: left out,
-           as a native package with no archive here; Ariadne's, 64) *)
+           as a native package with no archive here; unless its sources
+           have variants for each word size: then compiled here) *)
         | Null | String "bytecode" when (match member "word_size" p with
-            | Null -> false | w -> to_int w > Sys.word_size) -> None
+            | Null -> false | w -> to_int w > Sys.word_size) && strings "variants" p = [] -> None
         | Null | String "bytecode" ->
           Some { base with archive = s "archive"; size = member "size" p |> to_int;
                            hash = s "blake2b-256" }
@@ -95,6 +121,55 @@ let entries text =
     let natives = List.filter_map (fun e -> if e.native then Some e.name else None) es in
     List.filter (fun e -> e.native || not (List.mem e.name natives)) es
   with Json.Error m -> fail "index: %s" m
+
+(* {1 Categories} (mynos-944j)
+
+   The index's "categories": the list, in its order, each a name (a
+   package's "category") and a title; a category may have no package yet.
+   An index without them (before mynos-944j) has none; a package's
+   category the list lacks is a category of its own, titled after its
+   name; a package without one is in Other. MyNOS 1.0's pkg reads
+   neither: the index's format is still 1 (or 2). *)
+
+type category = { id : string; title : string }
+
+let other = { id = "other"; title = "Other" }
+
+let declared text =
+  try
+    let open Json in
+    match member "categories" (of_string text) with
+    | Array l -> List.filter_map (fun c ->
+        match member "name" c, member "title" c with
+        | String id, String title when id <> "" -> Some { id; title }
+        | String id, _ when id <> "" -> Some { id; title = String.capitalize_ascii id }
+        | _ -> None) l
+    | _ -> []
+  with Json.Error _ -> []
+
+(* the categories of an index's text and its entries *)
+let categories text es =
+  let cs = declared text in
+  let extra = List.sort_uniq compare (List.filter_map (fun e ->
+      if e.category = "" || e.category = other.id
+         || List.exists (fun c -> c.id = e.category) cs then None
+      else Some e.category) es) in
+  cs @ List.map (fun id -> { id; title = String.capitalize_ascii id }) extra
+
+(* items by category, in the list's order, every category there (an
+   empty one too); those of no category in it last, in Other *)
+let group cs category_of items =
+  let known c = List.exists (fun k -> k.id = c) cs in
+  List.map (fun c -> (c, List.filter (fun x -> category_of x = c.id) items)) cs
+  @ (match List.filter (fun x -> not (known (category_of x))) items with
+      | [] -> []
+      | xs -> [ (other, xs) ])
+
+(* a category named by its name or its title, in any case *)
+let find_category cs word =
+  let w = String.lowercase_ascii word in
+  List.find_opt (fun c -> String.lowercase_ascii c.id = w || String.lowercase_ascii c.title = w)
+    (cs @ [ other ])
 
 (* the installed version, and how it was installed *)
 let installed name =
@@ -122,6 +197,11 @@ let installed_hash name =
 (* the copy of the index on /disk, if there is one *)
 let cached_index () =
   try entries (read index_file) with Fail _ | Sys_error _ -> []
+
+(* its categories *)
+let cached_categories () =
+  try let text = read index_file in categories text (entries text)
+  with Fail _ | Sys_error _ -> []
 
 (* the packages installed, by name *)
 let installed_names () =
@@ -154,6 +234,13 @@ type manifest = {
   services : string list;
   (* its services: "PROGRAM ARGS" lines (PROGRAM in the package), started
      by init at each boot (/disk/pkg/services/NAME.rc), never as drivers *)
+  word_size : int option;
+  (* "word_size": with variants, its bytecode's OCaml's (32, 64); without,
+     the least it needs *)
+  variants : string list;
+  (* sources with one file for each word size (argb.ml: src/argb_32.ml and
+     src/argb_64.ml): on a MyNOS of another word size than its bytecode's,
+     its sources are compiled, each of these its own word size's (mynos-nqm5) *)
 }
 
 (* "programs", or (the first packages) one "program" and its "sources" *)
@@ -191,7 +278,9 @@ let manifest_of text =
                                    member "file" b |> to_string_value,
                                    strings "args" b,
                                    member "script" b = Bool true)) (to_list l));
-    config = pairs "config" "file" "to"; services = strings "services" v }
+    config = pairs "config" "file" "to"; services = strings "services" v;
+    word_size = (match member "word_size" v with Null -> None | w -> Some (to_int w));
+    variants = strings "variants" v }
 
 (* an installed package's manifest; a native one's "run" names a program
    of the package: its path made absolute *)

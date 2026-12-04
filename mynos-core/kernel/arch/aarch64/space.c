@@ -276,6 +276,9 @@ process_descriptor_t * spawnProcess(process_descriptor_t * desc,
       off += n;
     }
   }
+  /* the copied code seen by the instruction fetches (mynos-npau) */
+  for (va = base & ~0xFFFUL; va < fileEnd; va += PAGE_SIZE)
+    arch_sync_icache(PHYS_TO_VIRT(PTE_FRAME(*arch_pte_in(top, va))), PAGE_SIZE);
 
   /* the user stack: allocated on use, but its top page, which holds the
      initial stack */

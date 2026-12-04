@@ -1,0 +1,1082 @@
+/*
+  MyNOS
+  Copyright (C) 2026
+  MyNOS team
+
+  This program is free software; you can redistribute it and/or modify
+  it under the terms of the GNU General Public License as published by
+  the Free Software Foundation; either version 2 of the License, or
+  (at your option) any later version.
+*/
+
+/*
+ * vcodec.c: the video decoders behind vcodec.h. VP8 and VP9: libvpx
+ * (third_party/libvpx, its plain C code), each packet a frame (a VP9
+ * superframe's hidden frames give no picture), pictures in the order of
+ * the packets: a picture's time is its packet's. 8-bit 4:2:0, 4:2:2,
+ * 4:4:0 and 4:4:4 (VP9's profiles 0 and 1); not the high bit depths.
+ * AV1: dav1d (third_party/dav1d, its plain C code, 8-bit pictures), a
+ * frame's delay of one: each packet's picture out after it, in order; a
+ * picture's time is its packet's (dav1d carries it). H.264: openh264's
+ * decoder (third_party/openh264, C++ without a C++ library: cxxrt.cpp),
+ * its packets length-prefixed NAL units (avcC's) made Annex B's, the
+ * SPS and PPS of avcC first; its pictures in their display order (it
+ * reorders), each with its packet's time. Its colours as browsers take
+ * them when a stream does not say: BT.709 from 720 lines up, else BT.601.
+ * MEDIA_PATENTED=0 leaves it out (choice 9).
+ */
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <pthread.h>
+#include "media.h"
+#include "vcodec.h"
+#include "vpx/vpx_decoder.h"
+#include "vpx/vp8dx.h"
+#include "dav1d/dav1d.h"
+#if MEDIA_PATENTED
+#include <stdbool.h>
+#include "codec_api.h"
+#endif
+
+struct vdec {
+  int codec, threads;
+  vpx_codec_ctx_t vpx;
+  vpx_codec_iter_t iter;
+  long long pts;                /* the last packet's */
+  Dav1dContext * dav1d;
+  Dav1dPicture pic;             /* the last given out (held until the next) */
+  int held;
+  Dav1dPicture q[16];           /* (frame threads) pictures taken out to send more, not given out yet */
+  int qn;
+#if MEDIA_PATENTED
+  ISVCDecoder * h264;
+  unsigned char * ps;           /* avcC's SPS and PPS, as Annex B */
+  size_t ps_len;
+  int ps_sent, nal_len;         /* sent since the start; a length's bytes */
+  unsigned char * annexb;       /* a packet made Annex B's */
+  size_t annexb_cap;
+  unsigned char * dst[3];       /* the picture decoded, if have */
+  SBufferInfo info;
+  int have, flushing;
+#endif
+};
+
+static const unsigned char grey[1] = { 128 };
+
+const char * vcodec_name(int codec)
+{
+  switch (codec) {
+  case VCODEC_VP8: return "vp8";
+  case VCODEC_VP9: return "vp9";
+  case VCODEC_AV1: return "av1";
+  case VCODEC_H264: return "h264";
+  default: return "none";
+  }
+}
+
+static int vpx_start(struct vdec * d, const char ** err)
+{
+  vpx_codec_dec_cfg_t cfg;
+  memset(&cfg, 0, sizeof cfg);
+  cfg.threads = (unsigned int)d->threads;
+  if (vpx_codec_dec_init(&d->vpx, d->codec == VCODEC_VP8 ? vpx_codec_vp8_dx() : vpx_codec_vp9_dx(), &cfg, 0) != VPX_CODEC_OK) {
+    *err = "libvpx refused the decoder";
+    return -1;
+  }
+  d->iter = NULL;
+  return 0;
+}
+
+static int dav1d_start(struct vdec * d, const char ** err)
+{
+  Dav1dSettings s;
+  dav1d_default_settings(&s);
+  s.n_threads = d->threads;
+  /* one thread: a picture out for each packet in; more: frames decoded
+     in parallel (dav1d's own delay, about the threads' square root), the
+     pictures it hands back meanwhile kept in order (q) */
+  s.max_frame_delay = d->threads > 1 ? 0 : 1;
+  s.logger.callback = NULL;
+  if (dav1d_open(&d->dav1d, &s) < 0) { *err = "dav1d refused the decoder"; return -1; }
+  return 0;
+}
+
+static void dav1d_release(struct vdec * d)
+{
+  if (d->held) { dav1d_picture_unref(&d->pic); d->held = 0; }
+}
+
+static void dav1d_drop_queue(struct vdec * d)
+{
+  while (d->qn > 0) dav1d_picture_unref(&d->q[--d->qn]);
+}
+
+#if MEDIA_PATENTED
+/* avcC (ISO/IEC 14496-15, 5.3.3.1): the length fields' size, the SPS
+   and PPS, as Annex B (each after a start code) */
+static int avcc(struct vdec * d, const unsigned char * c, size_t n)
+{
+  size_t at = 6, cap = n * 2 + 16;
+  int i, k, count;
+  d->nal_len = 4;
+  if (!c || n < 7) return 0;                    /* (none: Annex B in its packets, avc3) */
+  d->nal_len = (c[4] & 3) + 1;
+  if (!(d->ps = malloc(cap))) return -1;
+  for (k = 0; k < 2; k++) {                     /* the SPSs, then the PPSs */
+    if (at >= n) break;
+    count = k == 0 ? c[5] & 31 : c[at++];
+    for (i = 0; i < count && at + 2 <= n; i++) {
+      size_t l = (size_t)c[at] << 8 | c[at + 1];
+      at += 2;
+      if (at + l > n || d->ps_len + 4 + l > cap) return 0;
+      memcpy(d->ps + d->ps_len, "\0\0\0\1", 4);
+      memcpy(d->ps + d->ps_len + 4, c + at, l);
+      d->ps_len += 4 + l;
+      at += l;
+    }
+  }
+  return 0;
+}
+
+static int h264_start(struct vdec * d, const char ** err)
+{
+  SDecodingParam p;
+  if (WelsCreateDecoder(&d->h264) != 0 || !d->h264) { *err = "openh264 refused the decoder"; return -1; }
+  memset(&p, 0, sizeof p);
+  p.sVideoProperty.eVideoBsType = VIDEO_BITSTREAM_AVC;
+  p.eEcActiveIdc = ERROR_CON_DISABLE;          /* (a picture with a part missing: none) */
+  if ((*d->h264)->Initialize(d->h264, &p) != 0) {
+    WelsDestroyDecoder(d->h264);
+    d->h264 = NULL;
+    *err = "openh264 refused the decoder";
+    return -1;
+  }
+  d->ps_sent = 0;
+  d->have = 0;
+  return 0;
+}
+
+static void h264_stop(struct vdec * d)
+{
+  if (!d->h264) return;
+  (*d->h264)->Uninitialize(d->h264);
+  WelsDestroyDecoder(d->h264);
+  d->h264 = NULL;
+}
+
+static int h264_send(struct vdec * d, const unsigned char * p, size_t n, long long pts, const char ** err)
+{
+  size_t at = 0, out = 0, need = n + 4 * (n / 2 + 1) + (d->ps_sent ? 0 : d->ps_len);
+  if (need > d->annexb_cap) {
+    unsigned char * b = realloc(d->annexb, need);
+    if (!b) { *err = "mediad: out of memory"; return -1; }
+    d->annexb = b;
+    d->annexb_cap = need;
+  }
+  if (!d->ps_sent && d->ps_len) { memcpy(d->annexb, d->ps, d->ps_len); out = d->ps_len; }
+  d->ps_sent = 1;
+  /* each NAL unit after a start code (its length's place) */
+  while (at + (size_t)d->nal_len <= n) {
+    size_t l = 0;
+    int i;
+    for (i = 0; i < d->nal_len; i++) l = l << 8 | p[at + i];
+    at += (size_t)d->nal_len;
+    if (l > n - at) { *err = "an H.264 packet's NAL unit cut short"; return -1; }
+    memcpy(d->annexb + out, "\0\0\0\1", 4);
+    memcpy(d->annexb + out + 4, p + at, l);
+    out += 4 + l;
+    at += l;
+  }
+  memset(&d->info, 0, sizeof d->info);
+  d->info.uiInBsTimeStamp = (unsigned long long)pts;
+  d->dst[0] = d->dst[1] = d->dst[2] = NULL;
+  {
+    int rv = (*d->h264)->DecodeFrameNoDelay(d->h264, d->annexb, (int)out, d->dst, &d->info);
+    if (rv != 0 && d->info.iBufferStatus != 1) {
+      *err = "openh264: a packet not decoded";
+      return -1;
+    }
+  }
+  d->have = d->info.iBufferStatus == 1;
+  return 0;
+}
+
+static int h264_receive(struct vdec * d, struct vpicture * pic)
+{
+  if (!d->have && d->flushing) {                /* (the pictures it holds back to reorder) */
+    memset(&d->info, 0, sizeof d->info);
+    d->dst[0] = d->dst[1] = d->dst[2] = NULL;
+    (*d->h264)->FlushFrame(d->h264, d->dst, &d->info);
+    d->have = d->info.iBufferStatus == 1;
+    if (!d->have) d->flushing = 0;
+  }
+  if (!d->have) return 0;
+  d->have = 0;
+  pic->plane[0] = d->dst[0];
+  pic->plane[1] = d->dst[1];
+  pic->plane[2] = d->dst[2];
+  pic->stride[0] = d->info.UsrData.sSystemBuffer.iStride[0];
+  pic->stride[1] = pic->stride[2] = d->info.UsrData.sSystemBuffer.iStride[1];
+  pic->width = d->info.UsrData.sSystemBuffer.iWidth;
+  pic->height = d->info.UsrData.sSystemBuffer.iHeight;
+  pic->xs = pic->ys = 1;                        /* (4:2:0: openh264's only) */
+  pic->bt709 = pic->height >= 720;
+  pic->full_range = 0;
+  pic->pts = (long long)d->info.uiOutYuvTimeStamp;
+  return pic->plane[0] && pic->plane[1] && pic->plane[2];
+}
+#endif
+
+struct vdec * vdec_open(int codec, const unsigned char * config, size_t len, int threads, const char ** err)
+{
+  struct vdec * d;
+  int r;
+  /* (VP8, VP9: no configuration; AV1's sequence header comes again in
+     its key frames) */
+  if (codec != VCODEC_VP8 && codec != VCODEC_VP9 && codec != VCODEC_AV1 && (codec != VCODEC_H264 || !MEDIA_PATENTED)) {
+    *err = codec == VCODEC_H264 ? "H.264 is left out of this mediad (MEDIA_PATENTED=0)" : "a video codec mediad does not decode";
+    return NULL;
+  }
+  if (!(d = calloc(1, sizeof *d))) { *err = "mediad: out of memory"; return NULL; }
+  d->codec = codec;
+  d->threads = threads < 1 ? 1 : threads;
+  if (codec == VCODEC_AV1) r = dav1d_start(d, err);
+#if MEDIA_PATENTED
+  else if (codec == VCODEC_H264) r = avcc(d, config, len) < 0 ? (*err = "mediad: out of memory", -1) : h264_start(d, err);
+#endif
+  else r = vpx_start(d, err);
+  (void)config; (void)len;
+  if (r < 0) { vdec_close(d); return NULL; }
+  return d;
+}
+
+static int av1_send(struct vdec * d, const unsigned char * p, size_t n, long long pts, const char ** err)
+{
+  Dav1dData data;
+  unsigned char * b;
+  int r;
+  memset(&data, 0, sizeof data);
+  if (!(b = dav1d_data_create(&data, n))) { *err = "mediad: out of memory"; return -1; }
+  memcpy(b, p, n);
+  data.m.timestamp = pts;
+  /* (all of it taken: a picture the decoder must hand back first is kept
+     for vdec_receive, in its order; only beyond the queue's room is one
+     not shown) */
+  while (data.sz > 0) {
+    r = dav1d_send_data(d->dav1d, &data);
+    if (r == DAV1D_ERR(EAGAIN)) {
+      Dav1dPicture pic;
+      memset(&pic, 0, sizeof pic);
+      if (dav1d_get_picture(d->dav1d, &pic) == 0) {
+        if (d->qn < (int)(sizeof d->q / sizeof d->q[0])) d->q[d->qn++] = pic;
+        else dav1d_picture_unref(&pic);
+      }
+      continue;
+    }
+    if (r < 0) { dav1d_data_unref(&data); *err = "dav1d: a corrupt packet"; return -1; }
+  }
+  return 0;
+}
+
+int vdec_send(struct vdec * d, const unsigned char * p, size_t n, long long pts, const char ** err)
+{
+  if (d->codec == VCODEC_AV1) return av1_send(d, p, n, pts, err);
+#if MEDIA_PATENTED
+  if (d->codec == VCODEC_H264) return h264_send(d, p, n, pts, err);
+#endif
+  d->iter = NULL;
+  d->pts = pts;
+  if (vpx_codec_decode(&d->vpx, p, (unsigned int)n, NULL, 0) != VPX_CODEC_OK) {
+    const char * e = vpx_codec_error_detail(&d->vpx);
+    *err = e ? e : vpx_codec_error(&d->vpx);
+    return -1;
+  }
+  return 0;
+}
+
+static int av1_receive(struct vdec * d, struct vpicture * pic)
+{
+  const Dav1dSequenceHeader * seq;
+  dav1d_release(d);
+  memset(&d->pic, 0, sizeof d->pic);
+  if (d->qn > 0) {                              /* (the pictures kept while sending: first) */
+    d->pic = d->q[0];
+    memmove(d->q, d->q + 1, (size_t)--d->qn * sizeof d->q[0]);
+  }
+  else if (dav1d_get_picture(d->dav1d, &d->pic) < 0) return 0;
+  d->held = 1;
+  if (d->pic.p.bpc != 8) return 0;              /* (built for 8 bits only) */
+  seq = d->pic.seq_hdr;
+  pic->plane[0] = d->pic.data[0];
+  pic->stride[0] = (int)d->pic.stride[0];
+  pic->width = d->pic.p.w;
+  pic->height = d->pic.p.h;
+  if (d->pic.p.layout == DAV1D_PIXEL_LAYOUT_I400) {   /* (monochrome: grey chroma) */
+    pic->plane[1] = pic->plane[2] = grey;
+    pic->stride[1] = pic->stride[2] = 0;
+    pic->xs = pic->ys = 15;
+  }
+  else {
+    pic->plane[1] = d->pic.data[1];
+    pic->plane[2] = d->pic.data[2];
+    pic->stride[1] = pic->stride[2] = (int)d->pic.stride[1];
+    pic->xs = d->pic.p.layout != DAV1D_PIXEL_LAYOUT_I444;
+    pic->ys = d->pic.p.layout == DAV1D_PIXEL_LAYOUT_I420;
+  }
+  pic->bt709 = seq && seq->mtrx == DAV1D_MC_BT709;
+  pic->full_range = seq && seq->color_range;
+  pic->pts = d->pic.m.timestamp;
+  return 1;
+}
+
+int vdec_receive(struct vdec * d, struct vpicture * pic)
+{
+  vpx_image_t * img;
+  if (d->codec == VCODEC_AV1) return av1_receive(d, pic);
+#if MEDIA_PATENTED
+  if (d->codec == VCODEC_H264) return h264_receive(d, pic);
+#endif
+  img = vpx_codec_get_frame(&d->vpx, &d->iter);
+  if (!img) return 0;
+  if (img->fmt & VPX_IMG_FMT_HIGHBITDEPTH) return 0;   /* (not built with them) */
+  pic->plane[0] = img->planes[VPX_PLANE_Y];
+  pic->plane[1] = img->planes[VPX_PLANE_U];
+  pic->plane[2] = img->planes[VPX_PLANE_V];
+  pic->stride[0] = img->stride[VPX_PLANE_Y];
+  pic->stride[1] = img->stride[VPX_PLANE_U];
+  pic->stride[2] = img->stride[VPX_PLANE_V];
+  pic->width = (int)img->d_w;
+  pic->height = (int)img->d_h;
+  pic->xs = (int)img->x_chroma_shift;
+  pic->ys = (int)img->y_chroma_shift;
+  pic->bt709 = img->cs == VPX_CS_BT_709;
+  pic->full_range = img->range == VPX_CR_FULL_RANGE;
+  pic->pts = d->pts;
+  return 1;
+}
+
+void vdec_flush(struct vdec * d)
+{
+#if MEDIA_PATENTED
+  if (d->codec == VCODEC_H264 && d->h264) d->flushing = 1;
+#endif
+  (void)d;
+}
+
+void vdec_reset(struct vdec * d)
+{
+  const char * err;
+  if (d->codec == VCODEC_AV1) { dav1d_release(d); dav1d_drop_queue(d); dav1d_flush(d->dav1d); return; }
+#if MEDIA_PATENTED
+  if (d->codec == VCODEC_H264) { h264_stop(d); if (h264_start(d, &err) < 0) d->h264 = NULL; return; }
+#endif
+  vpx_codec_destroy(&d->vpx);
+  if (vpx_start(d, &err) < 0) memset(&d->vpx, 0, sizeof d->vpx);
+}
+
+void vdec_close(struct vdec * d)
+{
+  if (!d) return;
+  if (d->codec == VCODEC_AV1) { dav1d_release(d); dav1d_drop_queue(d); if (d->dav1d) dav1d_close(&d->dav1d); }
+#if MEDIA_PATENTED
+  else if (d->codec == VCODEC_H264) { h264_stop(d); free(d->ps); free(d->annexb); }
+#endif
+  else vpx_codec_destroy(&d->vpx);
+  free(d);
+}
+
+/* ---- YUV to RGB, scaled ---- */
+
+/* a plane's sample at (x, y) in 16.16 fixed point, bilinear; the
+   plane's w x h */
+static inline int sample(const unsigned char * p, int stride, int w, int h, int fx, int fy)
+{
+  int x = fx >> 16, y = fy >> 16, ax = (fx >> 8) & 255, ay = (fy >> 8) & 255;
+  int x1 = x + 1 < w ? x + 1 : w - 1, y1 = y + 1 < h ? y + 1 : h - 1;
+  const unsigned char * r0 = p + (size_t)y * stride, * r1 = p + (size_t)y1 * stride;
+  int top = r0[x] * (256 - ax) + r0[x1] * ax, bot = r1[x] * (256 - ax) + r1[x1] * ax;
+  return (top * (256 - ay) + bot * ay + 32768) >> 16;
+}
+
+static inline unsigned int clamp8(int v) { return v < 0 ? 0 : v > 255 ? 255 : (unsigned int)v; }
+
+/* (V3) the same arithmetic as sample()'s, its places and weights found
+   once: each column's (luma's and chroma's) for the picture, each row's
+   for the row; the loop reads arrays, no bounds to check */
+struct col { int x0, x1, ax, cx0, cx1, cax; };
+
+/* the plain C (a processor without SSE2 or NEON) */
+static void rgb_c(const struct vpicture * pic, unsigned int * out, int w, int h, int pitch, int j0, int j1)
+{
+  /* the matrix (ITU-R BT.601 or BT.709), in 16.16, for Y' 16-235 and
+     Cb Cr 16-240 (the studio's range) or 0-255 (full) */
+  int ky, kr, kgu, kgv, kb, y0;
+  int cw = (pic->width + (1 << pic->xs) - 1) >> pic->xs, ch = (pic->height + (1 << pic->ys) - 1) >> pic->ys;
+  int sx, sy, i, j;
+  struct col * cols;
+  if (w < 1 || h < 1 || pic->width < 1 || pic->height < 1) return;
+  if (pic->full_range) {
+    ky = 65536; y0 = 0;
+    if (pic->bt709) { kr = 103206; kgu = -12276; kgv = -30679; kb = 121609; }
+    else { kr = 91881; kgu = -22554; kgv = -46802; kb = 116130; }
+  }
+  else {
+    ky = 76309; y0 = 16;
+    if (pic->bt709) { kr = 117489; kgu = -13975; kgv = -34925; kb = 138438; }
+    else { kr = 104597; kgu = -25675; kgv = -53279; kb = 132201; }
+  }
+  /* (each output pixel's centre mapped into the picture) */
+  sx = (int)(((long long)pic->width << 16) / w);
+  sy = (int)(((long long)pic->height << 16) / h);
+  /* (each row's work in passes over arrays, which compilers vectorize:
+     the two source rows blended (vl, vu, vv: whole rows), then each
+     column's blend (ys, us, vs), then the matrix) */
+  {
+    size_t nw = (size_t)w, need = nw * sizeof *cols + (size_t)(pic->width + 2 * cw) * sizeof(int) + 3 * nw * sizeof(int);
+    char * mem = malloc(need);
+    int * vl, * vu, * vv, * ys, * us, * vs;
+    if (!mem) return;
+    cols = (struct col *)mem;
+    vl = (int *)(cols + w); vu = vl + pic->width; vv = vu + cw;
+    ys = vv + cw; us = ys + w; vs = us + w;
+    for (i = 0; i < w; i++) {
+      int fx = (i * sx) + sx / 2 - 32768, cfx;
+      if (fx < 0) fx = 0;
+      cfx = ((fx + 32768) >> pic->xs) - 32768;
+      if (cfx < 0) cfx = 0;
+      cols[i].x0 = fx >> 16;
+      cols[i].ax = (fx >> 8) & 255;
+      cols[i].x1 = cols[i].x0 + 1 < pic->width ? cols[i].x0 + 1 : pic->width - 1;
+      cols[i].cx0 = cfx >> 16;
+      cols[i].cax = (cfx >> 8) & 255;
+      cols[i].cx1 = cols[i].cx0 + 1 < cw ? cols[i].cx0 + 1 : cw - 1;
+    }
+    for (j = j0; j < j1; j++) {
+      int fy = (j * sy) + sy / 2 - 32768, cfy, ly, lay, lby, cy, cay, cby;
+      const unsigned char * l0, * l1, * u0, * u1, * v0, * v1;
+      unsigned int * o = out + (size_t)j * pitch;
+      if (fy < 0) fy = 0;
+      cfy = ((fy + 32768) >> pic->ys) - 32768;
+      if (cfy < 0) cfy = 0;
+      ly = fy >> 16; lay = (fy >> 8) & 255; lby = 256 - lay;
+      cy = cfy >> 16; cay = (cfy >> 8) & 255; cby = 256 - cay;
+      l0 = pic->plane[0] + (size_t)ly * pic->stride[0];
+      l1 = pic->plane[0] + (size_t)(ly + 1 < pic->height ? ly + 1 : pic->height - 1) * pic->stride[0];
+      u0 = pic->plane[1] + (size_t)cy * pic->stride[1];
+      u1 = pic->plane[1] + (size_t)(cy + 1 < ch ? cy + 1 : ch - 1) * pic->stride[1];
+      v0 = pic->plane[2] + (size_t)cy * pic->stride[2];
+      v1 = pic->plane[2] + (size_t)(cy + 1 < ch ? cy + 1 : ch - 1) * pic->stride[2];
+      /* the rows blended (the same sums as sample()'s, regrouped) */
+      for (i = 0; i < pic->width; i++) vl[i] = l0[i] * lby + l1[i] * lay;
+      for (i = 0; i < cw; i++) { vu[i] = u0[i] * cby + u1[i] * cay; vv[i] = v0[i] * cby + v1[i] * cay; }
+      /* each column's */
+      for (i = 0; i < w; i++) {
+        const struct col * c = &cols[i];
+        int ax = c->ax, bx = 256 - ax, cax = c->cax, cbx = 256 - cax;
+        ys[i] = (vl[c->x0] * bx + vl[c->x1] * ax + 32768) >> 16;
+        us[i] = ((vu[c->cx0] * cbx + vu[c->cx1] * cax + 32768) >> 16) - 128;
+        vs[i] = ((vv[c->cx0] * cbx + vv[c->cx1] * cax + 32768) >> 16) - 128;
+      }
+      /* the matrix */
+      for (i = 0; i < w; i++) {
+        int Y = (ys[i] - y0) * ky, U = us[i], V = vs[i];
+        int r = (Y + kr * V + 32768) >> 16, g = (Y + kgu * U + kgv * V + 32768) >> 16, b = (Y + kb * U + 32768) >> 16;
+        r = r < 0 ? 0 : r > 255 ? 255 : r;
+        g = g < 0 ? 0 : g > 255 ? 255 : g;
+        b = b < 0 ? 0 : b > 255 ? 255 : b;
+        o[i] = (unsigned int)(r << 16 | g << 8 | b);
+      }
+    }
+    free(mem);
+  }
+}
+
+/* (V3) the same sums in SIMD where the processor has it (SSE2, AVX2,
+   NEON), each output picture bit-exact with rgb_c()'s (a test bench
+   compared them: 19440 pictures, sizes and scales, 4:2:0, 4:2:2, 4:4:4,
+   both matrices and ranges).
+
+   Per picture: each column's places (its luma and chroma sample at the
+   left) and weights (256 - a, a: two 16-bit halves of a word). Per row:
+   the two source rows blended into 16-bit sums (at most 255 * 256), one
+   more at the end, a copy of the last (the right neighbour of the last
+   sample is itself, as sample()'s); then per pixel one 32-bit load gives
+   a sample and its right neighbour, and the matrix.
+
+   With AVX2 (mynos-gyzz.19), those loads, the most of the time, become
+   per block of 8 columns two loads and two permutes: where the block's
+   samples lie within 16 (any scale down to about a half), a table per
+   picture says where each column's pair is. Measured, a picture to
+   1280x720: 1.71 -> 1.21 ms (a Ryzen 7 5800X; SSE2 -> AVX2). */
+
+#include <stdint.h>
+
+#if defined(__x86_64__) || defined(__i386__)
+#include <immintrin.h>
+#include <cpuid.h>
+#define CONV_SSE2 1
+#endif
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#define CONV_NEON 1
+#endif
+
+#if CONV_SSE2 || CONV_NEON
+struct conv {
+  int w, ky, kr, kgu, kgv, kb, y0;
+  const int * x0, * cx0;          /* each column's left samples */
+  const uint32_t * wl, * wc;      /* their weights: (256 - a) | a << 16 */
+  uint16_t * vl, * vu, * vv;      /* the row's blended samples */
+  /* (AVX2) per block of 8 columns, its samples within a window of 16:
+     where the window starts, each column's pair (a dword) in it, which
+     of the two loads (the window, or one sample on) has it */
+  const int * lbase, * cbase;
+  const int32_t * lperm, * cperm, * lodd, * codd;
+};
+
+static inline uint32_t pair(const uint16_t * p) { uint32_t v; memcpy(&v, p, 4); return v; }
+
+static inline unsigned int px_c(const struct conv * c, int i, int flip)
+{
+  uint32_t l = pair(c->vl + c->x0[i]) ^ (uint32_t)(flip | flip << 16);
+  uint32_t u = pair(c->vu + c->cx0[i]) ^ (uint32_t)(flip | flip << 16);
+  uint32_t v = pair(c->vv + c->cx0[i]) ^ (uint32_t)(flip | flip << 16);
+  uint32_t wl = c->wl[i], wc = c->wc[i];
+  int ys = ((int)(l & 0xffff) * (int)(wl & 0xffff) + (int)(l >> 16) * (int)(wl >> 16) + 32768) >> 16;
+  int U = (((int)(u & 0xffff) * (int)(wc & 0xffff) + (int)(u >> 16) * (int)(wc >> 16) + 32768) >> 16) - 128;
+  int V = (((int)(v & 0xffff) * (int)(wc & 0xffff) + (int)(v >> 16) * (int)(wc >> 16) + 32768) >> 16) - 128;
+  int Y = (ys - c->y0) * c->ky;
+  int r = (Y + c->kr * V + 32768) >> 16, g = (Y + c->kgu * U + c->kgv * V + 32768) >> 16, b = (Y + c->kb * U + 32768) >> 16;
+  r = r < 0 ? 0 : r > 255 ? 255 : r;
+  g = g < 0 ? 0 : g > 255 ? 255 : g;
+  b = b < 0 ? 0 : b > 255 ? 255 : b;
+  return (unsigned int)(r << 16 | g << 8 | b);
+}
+
+#if CONV_SSE2
+#if defined(__i386__)
+#define SSE2_FN __attribute__((target("sse2")))
+#else
+#define SSE2_FN
+#endif
+
+SSE2_FN static void blend_sse2(uint16_t * d, const unsigned char * a, const unsigned char * b, int n, int k)
+{
+  __m128i ka = _mm_set1_epi16((short)(256 - k)), kb = _mm_set1_epi16((short)k), z = _mm_setzero_si128();
+  __m128i flip = _mm_set1_epi16((short)0x8000);
+  int i = 0;
+  for (; i + 16 <= n; i += 16) {
+    __m128i x = _mm_loadu_si128((const __m128i *)(a + i)), y = _mm_loadu_si128((const __m128i *)(b + i));
+    __m128i lo = _mm_add_epi16(_mm_mullo_epi16(_mm_unpacklo_epi8(x, z), ka), _mm_mullo_epi16(_mm_unpacklo_epi8(y, z), kb));
+    __m128i hi = _mm_add_epi16(_mm_mullo_epi16(_mm_unpackhi_epi8(x, z), ka), _mm_mullo_epi16(_mm_unpackhi_epi8(y, z), kb));
+    _mm_storeu_si128((__m128i *)(d + i), _mm_xor_si128(lo, flip));
+    _mm_storeu_si128((__m128i *)(d + i + 8), _mm_xor_si128(hi, flip));
+  }
+  for (; i < n; i++) d[i] = (uint16_t)((a[i] * (256 - k) + b[i] * k) ^ 0x8000);
+  d[n] = d[n - 1];
+}
+
+/* a 32-bit coefficient as two 16-bit halves: k = h * 32768 + l, l in
+   0..32767: a product's sum exact in 32 bits from two multiply-adds */
+#define KL(k) ((short)((k) & 0x7fff))
+#define KH(k) ((short)((k) >> 15))
+
+SSE2_FN static inline __m128i gather4(const uint16_t * p, const int * x)
+{
+  return _mm_set_epi32((int)pair(p + x[3]), (int)pair(p + x[2]), (int)pair(p + x[1]), (int)pair(p + x[0]));
+}
+
+/* (lo + hi * 32768 + 32768) >> 16 */
+SSE2_FN static inline __m128i fix(__m128i lo, __m128i hi)
+{
+  return _mm_srai_epi32(_mm_add_epi32(_mm_add_epi32(lo, _mm_slli_epi32(hi, 15)), _mm_set1_epi32(32768)), 16);
+}
+
+SSE2_FN static void row_sse2_from(const struct conv * c, unsigned int * o, int i)
+{
+  const __m128i off = _mm_set1_epi32(8388608 + 32768), c128 = _mm_set1_epi32(128), y0 = _mm_set1_epi32(c->y0);
+  const __m128i z = _mm_setzero_si128();
+  const __m128i kr_l = _mm_set_epi16(KL(c->kr), KL(c->ky), KL(c->kr), KL(c->ky), KL(c->kr), KL(c->ky), KL(c->kr), KL(c->ky));
+  const __m128i kr_h = _mm_set_epi16(KH(c->kr), KH(c->ky), KH(c->kr), KH(c->ky), KH(c->kr), KH(c->ky), KH(c->kr), KH(c->ky));
+  const __m128i kb_l = _mm_set_epi16(KL(c->kb), KL(c->ky), KL(c->kb), KL(c->ky), KL(c->kb), KL(c->ky), KL(c->kb), KL(c->ky));
+  const __m128i kb_h = _mm_set_epi16(KH(c->kb), KH(c->ky), KH(c->kb), KH(c->ky), KH(c->kb), KH(c->ky), KH(c->kb), KH(c->ky));
+  const __m128i kg_l = _mm_set_epi16(KL(c->kgu), KL(c->ky), KL(c->kgu), KL(c->ky), KL(c->kgu), KL(c->ky), KL(c->kgu), KL(c->ky));
+  const __m128i kg_h = _mm_set_epi16(KH(c->kgu), KH(c->ky), KH(c->kgu), KH(c->ky), KH(c->kgu), KH(c->ky), KH(c->kgu), KH(c->ky));
+  const __m128i kv_l = _mm_set_epi16(0, KL(c->kgv), 0, KL(c->kgv), 0, KL(c->kgv), 0, KL(c->kgv));
+  const __m128i kv_h = _mm_set_epi16(0, KH(c->kgv), 0, KH(c->kgv), 0, KH(c->kgv), 0, KH(c->kgv));
+  for (; i + 8 <= c->w; i += 8) {
+    __m128i ys[2], us[2], vs[2], Y16, U16, V16, r[2], g[2], b[2], R, G, B, bg, rz;
+    int h;
+    for (h = 0; h < 2; h++) {
+      const int * x0 = c->x0 + i + 4 * h, * cx0 = c->cx0 + i + 4 * h;
+      __m128i wl = _mm_loadu_si128((const __m128i *)(c->wl + i + 4 * h));
+      __m128i wc = _mm_loadu_si128((const __m128i *)(c->wc + i + 4 * h));
+      ys[h] = _mm_sub_epi32(_mm_srai_epi32(_mm_add_epi32(_mm_madd_epi16(gather4(c->vl, x0), wl), off), 16), y0);
+      us[h] = _mm_sub_epi32(_mm_srai_epi32(_mm_add_epi32(_mm_madd_epi16(gather4(c->vu, cx0), wc), off), 16), c128);
+      vs[h] = _mm_sub_epi32(_mm_srai_epi32(_mm_add_epi32(_mm_madd_epi16(gather4(c->vv, cx0), wc), off), 16), c128);
+    }
+    Y16 = _mm_packs_epi32(ys[0], ys[1]);
+    U16 = _mm_packs_epi32(us[0], us[1]);
+    V16 = _mm_packs_epi32(vs[0], vs[1]);
+    {
+      __m128i yv[2] = { _mm_unpacklo_epi16(Y16, V16), _mm_unpackhi_epi16(Y16, V16) };
+      __m128i yu[2] = { _mm_unpacklo_epi16(Y16, U16), _mm_unpackhi_epi16(Y16, U16) };
+      __m128i v0[2] = { _mm_unpacklo_epi16(V16, z), _mm_unpackhi_epi16(V16, z) };
+      for (h = 0; h < 2; h++) {
+        r[h] = fix(_mm_madd_epi16(yv[h], kr_l), _mm_madd_epi16(yv[h], kr_h));
+        b[h] = fix(_mm_madd_epi16(yu[h], kb_l), _mm_madd_epi16(yu[h], kb_h));
+        g[h] = fix(_mm_add_epi32(_mm_madd_epi16(yu[h], kg_l), _mm_madd_epi16(v0[h], kv_l)),
+                   _mm_add_epi32(_mm_madd_epi16(yu[h], kg_h), _mm_madd_epi16(v0[h], kv_h)));
+      }
+    }
+    /* clamped to 0..255 by the saturating packs, then B G R 0 */
+    R = _mm_packus_epi16(_mm_packs_epi32(r[0], r[1]), z);
+    G = _mm_packus_epi16(_mm_packs_epi32(g[0], g[1]), z);
+    B = _mm_packus_epi16(_mm_packs_epi32(b[0], b[1]), z);
+    bg = _mm_unpacklo_epi8(B, G);
+    rz = _mm_unpacklo_epi8(R, z);
+    _mm_storeu_si128((__m128i *)(o + i), _mm_unpacklo_epi16(bg, rz));
+    _mm_storeu_si128((__m128i *)(o + i + 4), _mm_unpackhi_epi16(bg, rz));
+  }
+  for (; i < c->w; i++) o[i] = px_c(c, i, 0x8000);
+}
+
+SSE2_FN static void row_sse2(const struct conv * c, unsigned int * o) { row_sse2_from(c, o, 0); }
+
+#if defined(__i386__)
+static int has_sse2(void)
+{
+  static int known = -1;
+  if (known < 0) {
+    unsigned int a, b, cc, d;
+    __asm__ volatile ("cpuid" : "=a"(a), "=b"(b), "=c"(cc), "=d"(d) : "a"(1));
+    known = (d >> 26) & 1;
+  }
+  return known;
+}
+#else
+static int has_sse2(void) { return 1; }
+#endif
+
+/* AVX2: the processor's, and the kernel's XSAVE keeping it (OSXSAVE,
+   XCR0's SSE and AVX) */
+static int has_avx2(void)
+{
+  static int known = -1;
+  if (known < 0) {
+    unsigned int a, b, cc, d, x;
+    known = 0;
+    if (has_sse2() && __get_cpuid_max(0, 0) >= 7) {
+      __cpuid(1, a, b, cc, d);
+      if (((cc >> 27) & 1) && ((cc >> 28) & 1)) {
+        __asm__ volatile ("xgetbv" : "=a"(x), "=d"(d) : "c"(0));
+        __cpuid_count(7, 0, a, b, cc, d);
+        known = (x & 6) == 6 && ((b >> 5) & 1);
+      }
+    }
+  }
+  return known;
+}
+#define AVX2_FN __attribute__((target("avx2")))
+
+AVX2_FN static void blend_avx2(uint16_t * d, const unsigned char * a, const unsigned char * b, int n, int k)
+{
+  __m256i ka = _mm256_set1_epi16((short)(256 - k)), kb = _mm256_set1_epi16((short)k);
+  __m256i flip = _mm256_set1_epi16((short)0x8000);
+  int i = 0;
+  for (; i + 16 <= n; i += 16) {
+    __m256i x = _mm256_cvtepu8_epi16(_mm_loadu_si128((const __m128i *)(a + i)));
+    __m256i y = _mm256_cvtepu8_epi16(_mm_loadu_si128((const __m128i *)(b + i)));
+    __m256i s = _mm256_add_epi16(_mm256_mullo_epi16(x, ka), _mm256_mullo_epi16(y, kb));
+    _mm256_storeu_si256((__m256i *)(d + i), _mm256_xor_si256(s, flip));
+  }
+  for (; i < n; i++) d[i] = (uint16_t)((a[i] * (256 - k) + b[i] * k) ^ 0x8000);
+  d[n] = d[n - 1];
+}
+
+AVX2_FN static inline __m256i gather8(const uint16_t * p, const int * x)
+{
+  return _mm256_set_epi32((int)pair(p + x[7]), (int)pair(p + x[6]), (int)pair(p + x[5]), (int)pair(p + x[4]),
+                          (int)pair(p + x[3]), (int)pair(p + x[2]), (int)pair(p + x[1]), (int)pair(p + x[0]));
+}
+
+AVX2_FN static inline __m256i fix8(__m256i lo, __m256i hi)
+{
+  return _mm256_srai_epi32(_mm256_add_epi32(_mm256_add_epi32(lo, _mm256_slli_epi32(hi, 15)), _mm256_set1_epi32(32768)), 16);
+}
+
+/* a block's 8 pairs: the window and the window one sample on, each
+   column's dword taken from the one where its pair is aligned */
+AVX2_FN static inline __m256i pairs8(const uint16_t * p, int base, const int32_t * perm, const int32_t * odd)
+{
+  __m256i ix = _mm256_loadu_si256((const __m256i *)perm);
+  __m256i a = _mm256_permutevar8x32_epi32(_mm256_loadu_si256((const __m256i *)(p + base)), ix);
+  __m256i b = _mm256_permutevar8x32_epi32(_mm256_loadu_si256((const __m256i *)(p + base + 1)), ix);
+  return _mm256_blendv_epi8(a, b, _mm256_loadu_si256((const __m256i *)odd));
+}
+
+#define K2(a, b) _mm256_set_epi16(a, b, a, b, a, b, a, b, a, b, a, b, a, b, a, b)
+
+/* 16 pixels a step: the SSE2 row's sums on both halves; its packs and
+   unpacks, lane by lane, leave pixels 0-7 in one store, 8-15 in the next */
+AVX2_FN static void row_avx2(const struct conv * c, unsigned int * o)
+{
+  const __m256i off = _mm256_set1_epi32(8388608 + 32768), c128 = _mm256_set1_epi32(128), y0 = _mm256_set1_epi32(c->y0);
+  const __m256i z = _mm256_setzero_si256();
+  const __m256i kr_l = K2(KL(c->kr), KL(c->ky)), kr_h = K2(KH(c->kr), KH(c->ky));
+  const __m256i kb_l = K2(KL(c->kb), KL(c->ky)), kb_h = K2(KH(c->kb), KH(c->ky));
+  const __m256i kg_l = K2(KL(c->kgu), KL(c->ky)), kg_h = K2(KH(c->kgu), KH(c->ky));
+  const __m256i kv_l = K2(0, KL(c->kgv)), kv_h = K2(0, KH(c->kgv));
+  int i = 0;
+  for (; i + 16 <= c->w; i += 16) {
+    __m256i ys[2], us[2], vs[2], Y16, U16, V16, r[2], g[2], b[2], R, G, B, bg, rz;
+    int h;
+    for (h = 0; h < 2; h++) {
+      const int * x0 = c->x0 + i + 8 * h, * cx0 = c->cx0 + i + 8 * h;
+      __m256i wl = _mm256_loadu_si256((const __m256i *)(c->wl + i + 8 * h));
+      __m256i wc = _mm256_loadu_si256((const __m256i *)(c->wc + i + 8 * h));
+      ys[h] = _mm256_sub_epi32(_mm256_srai_epi32(_mm256_add_epi32(_mm256_madd_epi16(gather8(c->vl, x0), wl), off), 16), y0);
+      us[h] = _mm256_sub_epi32(_mm256_srai_epi32(_mm256_add_epi32(_mm256_madd_epi16(gather8(c->vu, cx0), wc), off), 16), c128);
+      vs[h] = _mm256_sub_epi32(_mm256_srai_epi32(_mm256_add_epi32(_mm256_madd_epi16(gather8(c->vv, cx0), wc), off), 16), c128);
+    }
+    Y16 = _mm256_packs_epi32(ys[0], ys[1]);
+    U16 = _mm256_packs_epi32(us[0], us[1]);
+    V16 = _mm256_packs_epi32(vs[0], vs[1]);
+    {
+      __m256i yv[2] = { _mm256_unpacklo_epi16(Y16, V16), _mm256_unpackhi_epi16(Y16, V16) };
+      __m256i yu[2] = { _mm256_unpacklo_epi16(Y16, U16), _mm256_unpackhi_epi16(Y16, U16) };
+      __m256i v0[2] = { _mm256_unpacklo_epi16(V16, z), _mm256_unpackhi_epi16(V16, z) };
+      for (h = 0; h < 2; h++) {
+        r[h] = fix8(_mm256_madd_epi16(yv[h], kr_l), _mm256_madd_epi16(yv[h], kr_h));
+        b[h] = fix8(_mm256_madd_epi16(yu[h], kb_l), _mm256_madd_epi16(yu[h], kb_h));
+        g[h] = fix8(_mm256_add_epi32(_mm256_madd_epi16(yu[h], kg_l), _mm256_madd_epi16(v0[h], kv_l)),
+                    _mm256_add_epi32(_mm256_madd_epi16(yu[h], kg_h), _mm256_madd_epi16(v0[h], kv_h)));
+      }
+    }
+    R = _mm256_packus_epi16(_mm256_packs_epi32(r[0], r[1]), z);
+    G = _mm256_packus_epi16(_mm256_packs_epi32(g[0], g[1]), z);
+    B = _mm256_packus_epi16(_mm256_packs_epi32(b[0], b[1]), z);
+    bg = _mm256_unpacklo_epi8(B, G);
+    rz = _mm256_unpacklo_epi8(R, z);
+    _mm256_storeu_si256((__m256i *)(o + i), _mm256_unpacklo_epi16(bg, rz));
+    _mm256_storeu_si256((__m256i *)(o + i + 8), _mm256_unpackhi_epi16(bg, rz));
+  }
+  if (i < c->w) row_sse2_from(c, o, i);
+}
+
+AVX2_FN static void row_avx2p(const struct conv * c, unsigned int * o)
+{
+  const __m256i off = _mm256_set1_epi32(8388608 + 32768), c128 = _mm256_set1_epi32(128), y0 = _mm256_set1_epi32(c->y0);
+  const __m256i z = _mm256_setzero_si256();
+  const __m256i kr_l = K2(KL(c->kr), KL(c->ky)), kr_h = K2(KH(c->kr), KH(c->ky));
+  const __m256i kb_l = K2(KL(c->kb), KL(c->ky)), kb_h = K2(KH(c->kb), KH(c->ky));
+  const __m256i kg_l = K2(KL(c->kgu), KL(c->ky)), kg_h = K2(KH(c->kgu), KH(c->ky));
+  const __m256i kv_l = K2(0, KL(c->kgv)), kv_h = K2(0, KH(c->kgv));
+  int i = 0;
+  for (; i + 16 <= c->w; i += 16) {
+    __m256i ys[2], us[2], vs[2], Y16, U16, V16, r[2], g[2], b[2], R, G, B, bg, rz;
+    int h;
+    for (h = 0; h < 2; h++) {
+      int blk = i / 8 + h;
+      __m256i wl = _mm256_loadu_si256((const __m256i *)(c->wl + i + 8 * h));
+      __m256i wc = _mm256_loadu_si256((const __m256i *)(c->wc + i + 8 * h));
+      ys[h] = _mm256_sub_epi32(_mm256_srai_epi32(_mm256_add_epi32(_mm256_madd_epi16(pairs8(c->vl, c->lbase[blk], c->lperm + 8 * blk, c->lodd + 8 * blk), wl), off), 16), y0);
+      us[h] = _mm256_sub_epi32(_mm256_srai_epi32(_mm256_add_epi32(_mm256_madd_epi16(pairs8(c->vu, c->cbase[blk], c->cperm + 8 * blk, c->codd + 8 * blk), wc), off), 16), c128);
+      vs[h] = _mm256_sub_epi32(_mm256_srai_epi32(_mm256_add_epi32(_mm256_madd_epi16(pairs8(c->vv, c->cbase[blk], c->cperm + 8 * blk, c->codd + 8 * blk), wc), off), 16), c128);
+    }
+    Y16 = _mm256_packs_epi32(ys[0], ys[1]);
+    U16 = _mm256_packs_epi32(us[0], us[1]);
+    V16 = _mm256_packs_epi32(vs[0], vs[1]);
+    {
+      __m256i yv[2] = { _mm256_unpacklo_epi16(Y16, V16), _mm256_unpackhi_epi16(Y16, V16) };
+      __m256i yu[2] = { _mm256_unpacklo_epi16(Y16, U16), _mm256_unpackhi_epi16(Y16, U16) };
+      __m256i v0[2] = { _mm256_unpacklo_epi16(V16, z), _mm256_unpackhi_epi16(V16, z) };
+      for (h = 0; h < 2; h++) {
+        r[h] = fix8(_mm256_madd_epi16(yv[h], kr_l), _mm256_madd_epi16(yv[h], kr_h));
+        b[h] = fix8(_mm256_madd_epi16(yu[h], kb_l), _mm256_madd_epi16(yu[h], kb_h));
+        g[h] = fix8(_mm256_add_epi32(_mm256_madd_epi16(yu[h], kg_l), _mm256_madd_epi16(v0[h], kv_l)),
+                    _mm256_add_epi32(_mm256_madd_epi16(yu[h], kg_h), _mm256_madd_epi16(v0[h], kv_h)));
+      }
+    }
+    R = _mm256_packus_epi16(_mm256_packs_epi32(r[0], r[1]), z);
+    G = _mm256_packus_epi16(_mm256_packs_epi32(g[0], g[1]), z);
+    B = _mm256_packus_epi16(_mm256_packs_epi32(b[0], b[1]), z);
+    bg = _mm256_unpacklo_epi8(B, G);
+    rz = _mm256_unpacklo_epi8(R, z);
+    _mm256_storeu_si256((__m256i *)(o + i), _mm256_unpacklo_epi16(bg, rz));
+    _mm256_storeu_si256((__m256i *)(o + i + 8), _mm256_unpackhi_epi16(bg, rz));
+  }
+  if (i < c->w) row_sse2_from(c, o, i);
+}
+#endif
+
+#if CONV_NEON
+static void blend_neon(uint16_t * d, const unsigned char * a, const unsigned char * b, int n, int k)
+{
+  /* (256 - k) may be 256: the products in 16 bits from the 16-bit weights */
+  int i = 0;
+  uint16x8_t wa = vdupq_n_u16((uint16_t)(256 - k)), wb = vdupq_n_u16((uint16_t)k);
+  for (; i + 16 <= n; i += 16) {
+    uint8x16_t x = vld1q_u8(a + i), y = vld1q_u8(b + i);
+    uint16x8_t lo = vmlaq_u16(vmulq_u16(vmovl_u8(vget_low_u8(x)), wa), vmovl_u8(vget_low_u8(y)), wb);
+    uint16x8_t hi = vmlaq_u16(vmulq_u16(vmovl_u8(vget_high_u8(x)), wa), vmovl_u8(vget_high_u8(y)), wb);
+    vst1q_u16(d + i, lo);
+    vst1q_u16(d + i + 8, hi);
+  }
+  for (; i < n; i++) d[i] = (uint16_t)(a[i] * (256 - k) + b[i] * k);
+  d[n] = d[n - 1];
+}
+
+static inline uint16x4x2_t gather4n(const uint16_t * p, const int * x)
+{
+  uint32x4_t v = vdupq_n_u32(0);
+  v = vsetq_lane_u32(pair(p + x[0]), v, 0);
+  v = vsetq_lane_u32(pair(p + x[1]), v, 1);
+  v = vsetq_lane_u32(pair(p + x[2]), v, 2);
+  v = vsetq_lane_u32(pair(p + x[3]), v, 3);
+  {
+    uint16x8_t h = vreinterpretq_u16_u32(v);
+    uint16x4x2_t r = vuzp_u16(vget_low_u16(h), vget_high_u16(h));
+    return r;   /* val[0]: the samples, val[1]: their right neighbours */
+  }
+}
+
+static inline int32x4_t hblend(uint16x4x2_t s, uint16x4x2_t w)
+{
+  uint32x4_t t = vmlal_u16(vmull_u16(s.val[0], w.val[0]), s.val[1], w.val[1]);
+  return vreinterpretq_s32_u32(vshrq_n_u32(vaddq_u32(t, vdupq_n_u32(32768)), 16));
+}
+
+static void row_neon(const struct conv * c, unsigned int * o)
+{
+  const int32x4_t y0 = vdupq_n_s32(c->y0), c128 = vdupq_n_s32(128), half = vdupq_n_s32(32768);
+  int i = 0;
+  for (; i + 8 <= c->w; i += 8) {
+    int16x4_t R4[2], G4[2], B4[2];
+    uint8x8x4_t px;
+    int h;
+    for (h = 0; h < 2; h++) {
+      const int * x0 = c->x0 + i + 4 * h, * cx0 = c->cx0 + i + 4 * h;
+      uint16x8_t wl8 = vreinterpretq_u16_u32(vld1q_u32(c->wl + i + 4 * h));
+      uint16x8_t wc8 = vreinterpretq_u16_u32(vld1q_u32(c->wc + i + 4 * h));
+      uint16x4x2_t wl = vuzp_u16(vget_low_u16(wl8), vget_high_u16(wl8));
+      uint16x4x2_t wc = vuzp_u16(vget_low_u16(wc8), vget_high_u16(wc8));
+      int32x4_t Y = vmulq_n_s32(vsubq_s32(hblend(gather4n(c->vl, x0), wl), y0), c->ky);
+      int32x4_t U = vsubq_s32(hblend(gather4n(c->vu, cx0), wc), c128);
+      int32x4_t V = vsubq_s32(hblend(gather4n(c->vv, cx0), wc), c128);
+      int32x4_t r = vshrq_n_s32(vaddq_s32(vmlaq_n_s32(Y, V, c->kr), half), 16);
+      int32x4_t g = vshrq_n_s32(vaddq_s32(vmlaq_n_s32(vmlaq_n_s32(Y, U, c->kgu), V, c->kgv), half), 16);
+      int32x4_t b = vshrq_n_s32(vaddq_s32(vmlaq_n_s32(Y, U, c->kb), half), 16);
+      R4[h] = vqmovn_s32(r); G4[h] = vqmovn_s32(g); B4[h] = vqmovn_s32(b);
+    }
+    px.val[0] = vqmovun_s16(vcombine_s16(B4[0], B4[1]));
+    px.val[1] = vqmovun_s16(vcombine_s16(G4[0], G4[1]));
+    px.val[2] = vqmovun_s16(vcombine_s16(R4[0], R4[1]));
+    px.val[3] = vdup_n_u8(0);
+    vst4_u8((uint8_t *)(o + i), px);
+  }
+  for (; i < c->w; i++) o[i] = px_c(c, i, 0);
+}
+#endif
+
+static void rgb_simd(const struct vpicture * pic, unsigned int * out, int w, int h, int pitch, int j0, int j1)
+{
+  int cw = (pic->width + (1 << pic->xs) - 1) >> pic->xs, ch = (pic->height + (1 << pic->ys) - 1) >> pic->ys;
+  int sx, sy, i, j, flip = 0;
+  struct conv c;
+  int * x0, * cx0;
+  uint32_t * wl, * wc;
+  char * mem, * tab = NULL;
+#if CONV_SSE2
+  int avx2 = has_avx2();
+  void (*row)(const struct conv *, unsigned int *) = avx2 ? row_avx2 : row_sse2;
+  flip = 0x8000;
+#else
+  void (*row)(const struct conv *, unsigned int *) = row_neon;
+#endif
+  (void)flip;
+  c.w = w;
+  if (pic->full_range) {
+    c.ky = 65536; c.y0 = 0;
+    if (pic->bt709) { c.kr = 103206; c.kgu = -12276; c.kgv = -30679; c.kb = 121609; }
+    else { c.kr = 91881; c.kgu = -22554; c.kgv = -46802; c.kb = 116130; }
+  }
+  else {
+    c.ky = 76309; c.y0 = 16;
+    if (pic->bt709) { c.kr = 117489; c.kgu = -13975; c.kgv = -34925; c.kb = 138438; }
+    else { c.kr = 104597; c.kgu = -25675; c.kgv = -53279; c.kb = 132201; }
+  }
+  sx = (int)(((long long)pic->width << 16) / w);
+  sy = (int)(((long long)pic->height << 16) / h);
+  {
+    size_t nw = (size_t)w;
+    size_t need = nw * (2 * sizeof(int) + 2 * sizeof(uint32_t)) + ((size_t)pic->width + 2 * (size_t)cw + 3) * sizeof(uint16_t) + 64;
+    mem = malloc(need);
+    if (!mem) return;
+    wl = (uint32_t *)mem; wc = wl + w;
+    x0 = (int *)(wc + w); cx0 = x0 + w;
+    c.vl = (uint16_t *)(cx0 + w); c.vu = c.vl + pic->width + 1; c.vv = c.vu + cw + 1;
+  }
+  for (i = 0; i < w; i++) {
+    int fx = (i * sx) + sx / 2 - 32768, cfx, ax, cax;
+    if (fx < 0) fx = 0;
+    cfx = ((fx + 32768) >> pic->xs) - 32768;
+    if (cfx < 0) cfx = 0;
+    x0[i] = fx >> 16; ax = (fx >> 8) & 255;
+    cx0[i] = cfx >> 16; cax = (cfx >> 8) & 255;
+    wl[i] = (uint32_t)(256 - ax) | (uint32_t)ax << 16;
+    wc[i] = (uint32_t)(256 - cax) | (uint32_t)cax << 16;
+  }
+  c.x0 = x0; c.cx0 = cx0; c.wl = wl; c.wc = wc;
+#if CONV_SSE2
+  /* (AVX2) the blocks' tables; a block whose samples spread wider than
+     16 (a picture shrunk to less than about a half): the loads */
+  if (avx2 && (tab = malloc((size_t)(w / 8 + 1) * 2 * (1 + 16) * sizeof(int32_t)))) {
+    int nb = w / 8, bk, ok = 1;
+    int * lb = (int *)tab, * cb = lb + nb + 1;
+    int32_t * lp = (int32_t *)(cb + nb + 1), * lo = lp + 8 * nb, * cp = lo + 8 * nb, * co = cp + 8 * nb;
+    for (bk = 0; bk < nb && ok; bk++) {
+      int q;
+      lb[bk] = x0[8 * bk]; cb[bk] = cx0[8 * bk];
+      for (q = 0; q < 8; q++) {
+        int ol = x0[8 * bk + q] - lb[bk], oc = cx0[8 * bk + q] - cb[bk];
+        if (ol > 15 || oc > 15) { ok = 0; break; }
+        lp[8 * bk + q] = ol >> 1; lo[8 * bk + q] = ol & 1 ? -1 : 0;
+        cp[8 * bk + q] = oc >> 1; co[8 * bk + q] = oc & 1 ? -1 : 0;
+      }
+    }
+    if (ok) {
+      c.lbase = lb; c.cbase = cb; c.lperm = lp; c.lodd = lo; c.cperm = cp; c.codd = co;
+      row = row_avx2p;
+    }
+  }
+#endif
+  for (j = j0; j < j1; j++) {
+    int fy = (j * sy) + sy / 2 - 32768, cfy, ly, lay, cy, cay;
+    const unsigned char * l0, * l1, * u0, * u1, * v0, * v1;
+    if (fy < 0) fy = 0;
+    cfy = ((fy + 32768) >> pic->ys) - 32768;
+    if (cfy < 0) cfy = 0;
+    ly = fy >> 16; lay = (fy >> 8) & 255;
+    cy = cfy >> 16; cay = (cfy >> 8) & 255;
+    l0 = pic->plane[0] + (size_t)ly * pic->stride[0];
+    l1 = pic->plane[0] + (size_t)(ly + 1 < pic->height ? ly + 1 : pic->height - 1) * pic->stride[0];
+    u0 = pic->plane[1] + (size_t)cy * pic->stride[1];
+    u1 = pic->plane[1] + (size_t)(cy + 1 < ch ? cy + 1 : ch - 1) * pic->stride[1];
+    v0 = pic->plane[2] + (size_t)cy * pic->stride[2];
+    v1 = pic->plane[2] + (size_t)(cy + 1 < ch ? cy + 1 : ch - 1) * pic->stride[2];
+#if CONV_SSE2
+    if (avx2) {
+      blend_avx2(c.vl, l0, l1, pic->width, lay);
+      blend_avx2(c.vu, u0, u1, cw, cay);
+      blend_avx2(c.vv, v0, v1, cw, cay);
+    } else {
+      blend_sse2(c.vl, l0, l1, pic->width, lay);
+      blend_sse2(c.vu, u0, u1, cw, cay);
+      blend_sse2(c.vv, v0, v1, cw, cay);
+    }
+#else
+    blend_neon(c.vl, l0, l1, pic->width, lay);
+    blend_neon(c.vu, u0, u1, cw, cay);
+    blend_neon(c.vv, v0, v1, cw, cay);
+#endif
+    row(&c, out + (size_t)j * pitch);
+  }
+  free(tab);
+  free(mem);
+}
+#endif
+
+/* the rows j0 to j1 (excluded) of the picture converted to w x h */
+static void rgb_rows(const struct vpicture * pic, unsigned int * out, int w, int h, int pitch, int j0, int j1)
+{
+  if (w < 1 || h < 1 || pic->width < 1 || pic->height < 1 || j0 >= j1) return;
+#if CONV_SSE2
+  if (has_sse2()) { rgb_simd(pic, out, w, h, pitch, j0, j1); return; }
+#elif CONV_NEON
+  rgb_simd(pic, out, w, h, pitch, j0, j1); return;
+#endif
+  rgb_c(pic, out, w, h, pitch, j0, j1);
+}
+
+void vpicture_rgb(const struct vpicture * pic, unsigned int * out, int w, int h, int pitch)
+{
+  rgb_rows(pic, out, w, h, pitch, 0, h);
+}
+
+/* the processors (the decoders' threads, the conversion's bands): 1 to 8 */
+int vcodec_cpus(void)
+{
+  static int n;
+  if (!n) {
+    long c = sysconf(_SC_NPROCESSORS_ONLN);
+    n = c < 1 ? 1 : c > 8 ? 8 : (int)c;
+  }
+  return n;
+}
+
+/* the conversion in bands of rows, one a thread (mynos-gyzz: a Short's
+   1080x1920 to a window took 13 ms of the 33 a picture has, on a Pi):
+   the caller converts the first band, workers (started once, kept) the
+   others; the same pixels as vpicture_rgb's */
+static struct {
+  pthread_mutex_t m;
+  pthread_cond_t go, done;
+  int workers, gen, left, bands;
+  const struct vpicture * pic;
+  unsigned int * out;
+  int w, h, pitch;
+} pool = { PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, PTHREAD_COND_INITIALIZER, 0, 0, 0, 0, NULL, NULL, 0, 0, 0 };
+
+static void * band_worker(void * a)
+{
+  int me = (int)(long)a, seen = 0;
+  pthread_mutex_lock(&pool.m);
+  for (;;) {
+    while (pool.gen == seen) pthread_cond_wait(&pool.go, &pool.m);
+    seen = pool.gen;
+    if (me < pool.bands) {
+      const struct vpicture * pic = pool.pic;
+      unsigned int * out = pool.out;
+      int w = pool.w, h = pool.h, pitch = pool.pitch, b = pool.bands;
+      pthread_mutex_unlock(&pool.m);
+      rgb_rows(pic, out, w, h, pitch, (int)((long long)h * me / b), (int)((long long)h * (me + 1) / b));
+      pthread_mutex_lock(&pool.m);
+      if (--pool.left == 0) pthread_cond_signal(&pool.done);
+    }
+  }
+  return NULL;
+}
+
+void vpicture_rgb_par(const struct vpicture * pic, unsigned int * out, int w, int h, int pitch, int threads)
+{
+  static pthread_mutex_t one = PTHREAD_MUTEX_INITIALIZER;   /* (one picture at a time in the pool) */
+  int bands = threads, gen;
+  if (bands > h / 16) bands = h / 16;           /* (a small window: not worth it) */
+  if (bands > 8) bands = 8;
+  if (bands < 2) { vpicture_rgb(pic, out, w, h, pitch); return; }
+  pthread_mutex_lock(&one);
+  pthread_mutex_lock(&pool.m);
+  while (pool.workers < bands - 1) {
+    pthread_t t;
+    if (pthread_create(&t, NULL, band_worker, (void *)(long)(pool.workers + 1)) != 0) break;
+    pthread_detach(t);
+    pool.workers++;
+  }
+  if (bands > pool.workers + 1) bands = pool.workers + 1;
+  pool.pic = pic; pool.out = out; pool.w = w; pool.h = h; pool.pitch = pitch;
+  pool.bands = bands;
+  pool.left = bands - 1;
+  gen = ++pool.gen;
+  (void)gen;
+  pthread_cond_broadcast(&pool.go);
+  pthread_mutex_unlock(&pool.m);
+  rgb_rows(pic, out, w, h, pitch, 0, (int)((long long)h / bands));
+  pthread_mutex_lock(&pool.m);
+  while (pool.left > 0) pthread_cond_wait(&pool.done, &pool.m);
+  pthread_mutex_unlock(&pool.m);
+  pthread_mutex_unlock(&one);
+}

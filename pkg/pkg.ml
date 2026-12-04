@@ -2,11 +2,15 @@
 
      pkg list                  the packages of the index, and which are installed
      pkg list -i               the installed packages only (without the network)
-     pkg search WORD           the packages whose name or description has WORD
+     pkg list -c CATEGORY      the packages of a category
+     pkg categories            the categories, each with its packages
+     pkg search WORD           the packages whose name, description or
+                               category has WORD
      pkg info NAME             a package's description, version, licence, size
-     pkg install [-s] NAME...  download, check, install in /disk/pkg/NAME, with
-                               the packages it needs; its programs go to
-                               /disk/bin, on sh's PATH
+     pkg install [-s] NAME...  download (a bar shows the progress), check,
+                               install in /disk/pkg/NAME, with the packages
+                               it needs; its programs go to /disk/bin, on
+                               sh's PATH
      pkg remove NAME...        uninstall
      pkg optimize NAME...      compile an installed package's programs to
                                native code here (/disk/ocaml's ocamlopt:
@@ -70,11 +74,70 @@ let rec rm_rf p =
 
 (* {1 The network} *)
 
-let download url =
-  match Http.get ~timeout:60000 url with
-  | { Http.status = 200; body; _ } -> body
-  | r -> fail "%s: %d %s" url r.Http.status r.reason
-  | exception Http.Error m -> fail "%s: %s" url m
+(* A download's progress, as the body comes (mynos-iltn): on a console
+   (pkg's output not redirected: no MYNOS_STDOUT), a bar redrawn in
+   place, "\r" taking it back to its line's start; for the Packages
+   window, "NAME RECEIVED TOTAL" in the file MYNOS_PKG_PROGRESS names,
+   removed when the download ends. *)
+let progress_file () =
+  match Sys.getenv_opt progress_env with Some f when f <> "" -> Some f | _ -> None
+
+let on_console () =
+  not !quiet && (match Sys.getenv_opt "MYNOS_STDOUT" with Some s -> s = "" | None -> true)
+
+let bar_cells = 30
+
+let progress_line got total =
+  let total = max total got in
+  let filled = if total = 0 then bar_cells else got * bar_cells / total in
+  (* the sizes padded: a shorter line ("1.3 MB" after "1012 KB") leaves
+     nothing of the longer one *)
+  Printf.sprintf "\r  [%s%s] %3d%%  %-20s"
+    (String.make filled '=') (String.make (bar_cells - filled) ' ')
+    (if total = 0 then 100 else got * 100 / total)
+    (size_text got ^ " of " ^ size_text total)
+
+(* [url]'s body; with [progress] (a name, the size expected), its
+   progress shown as it comes *)
+let download ?progress url =
+  let file = progress_file () and console = on_console () in
+  let shown = ref (-1) and drawn = ref false in
+  let report name total got =
+    let total' = max total got in
+    let step = if total' = 0 then 100 else got * 100 / total' in
+    if step <> !shown then begin
+      shown := step;
+      if console then begin
+        print_string (progress_line got total); flush stdout; drawn := true
+      end;
+      Option.iter (fun f ->
+          try write f (Printf.sprintf "%s %d %d\n" name got total) with Sys_error _ -> ())
+        file
+    end in
+  let buf = Buffer.create (match progress with Some (_, n) -> max n 4096 | None -> 65536) in
+  let stream status hs =
+    match progress with
+    | Some (name, size) when status = 200 ->
+      (* the size the index says, else the server's *)
+      let total = if size > 0 then size else
+          match List.assoc_opt "content-length" hs with
+          | Some l -> Option.value ~default:0 (int_of_string_opt (String.trim l))
+          | None -> 0 in
+      report name total 0;
+      Some (fun data -> Buffer.add_string buf data; report name total (Buffer.length buf))
+    | _ -> None in
+  let finish () =
+    if !drawn then (print_string "\n"; flush stdout);
+    Option.iter (fun f ->
+        if progress <> None && Sys.file_exists f then
+          try Sys.remove f with Sys_error _ -> ()) file in
+  Fun.protect ~finally:finish (fun () ->
+      match Http.request ~timeout:60000 ~stream url with
+      | { Http.status = 200; truncated = true; _ } when progress <> None ->
+        fail "%s: the connection ended after %d bytes" url (Buffer.length buf)
+      | { Http.status = 200; body; _ } -> if progress <> None then Buffer.contents buf else body
+      | r -> fail "%s: %d %s" url r.Http.status r.reason
+      | exception Http.Error m -> fail "%s: %s" url m)
 
 (* index-2.json (format 2: native packages too), else index.json (format
    1, what MyNOS 1.0's pkg reads) *)
@@ -163,19 +226,29 @@ let magic path =
       In_channel.seek ic (Int64.of_int (len - 12));
       really_input_string ic 12)
 
-let compatible program =
+(* why this MyNOS cannot run a program's bytecode, if it cannot: another
+   bytecode format, or primitives its runtime lacks (a program built on a
+   newer MyNOS) *)
+let incompatible program =
   match trailer program with
-  | None -> false
+  | None -> Some "not bytecode"
   | Some (m, sections) ->
-    m = magic "/ocamlc.byte"
-    && (match List.assoc_opt "PRIM" sections with
-        | None -> true
-        | Some prim ->
-          let have = Hashtbl.create 1024 in
-          List.iter (fun p -> Hashtbl.replace have p ())
-            (String.split_on_char '\n' (read "/primitives"));
-          List.for_all (fun p -> p = "" || Hashtbl.mem have p)
-            (String.split_on_char '\000' prim))
+    if m <> magic "/ocamlc.byte" then Some "another bytecode format"
+    else match List.assoc_opt "PRIM" sections with
+      | None -> None
+      | Some prim ->
+        let have = Hashtbl.create 1024 in
+        List.iter (fun p -> Hashtbl.replace have p ())
+          (String.split_on_char '\n' (read "/primitives"));
+        match List.filter (fun p -> p <> "" && not (Hashtbl.mem have p))
+                (String.split_on_char '\000' prim) with
+        | [] -> None
+        | missing ->
+          let n = List.length missing in
+          Some (Printf.sprintf "%d primitive%s this runtime lacks: %s%s" n
+                  (if n = 1 then "" else "s")
+                  (String.concat ", " (List.filteri (fun i _ -> i < 3) missing))
+                  (if n > 3 then ", ..." else ""))
 
 (* {1 Compiling from the sources} *)
 
@@ -189,6 +262,15 @@ let libraries names =
         | "graphics" -> [ "graphics.cma" ]
         | l -> fail "unknown library %s" l in
       acc @ List.filter (fun c -> not (List.mem c acc)) cmas) [] names
+
+(* the sources with a file for each word size (a package's "variants"):
+   this MyNOS's put in place, NAME_32.ml or NAME_64.ml as NAME.ml *)
+let choose_variants dir variants =
+  List.iter (fun v ->
+      let f = Printf.sprintf "%s_%d%s" (Filename.remove_extension v) Sys.word_size (Filename.extension v) in
+      match read (Filename.concat dir f) with
+      | text -> write (Filename.concat dir v) text
+      | exception Sys_error _ -> fail "%s: no %s among its sources" v f) variants
 
 let compile dir sources libs target =
   let env = Array.of_list (
@@ -276,6 +358,7 @@ let optimize name =
   if m.native_kind then fail "%s: its programs are native code already" name;
   if m.progs = [] then fail "%s: a package of data, nothing to compile" name;
   let dir = Filename.concat root name in
+  choose_variants (Filename.concat dir "src") m.variants;
   List.iter (fun p ->
       say "pkg: %s: compiling %d files to native code (this takes a while)\n%!"
         (Filename.remove_extension p.file) (List.length p.sources);
@@ -386,7 +469,7 @@ let rec install ~source ?(chain = []) name =
   let url = if String.starts_with ~prefix:"http://" e.archive
             || String.starts_with ~prefix:"https://" e.archive then e.archive
     else base () ^ e.archive in
-  let data = download url in
+  let data = download ~progress:(e.name, e.size) url in
   if String.length data <> e.size then
     fail "%s: %d bytes, the index says %d" e.archive (String.length data) e.size;
   if Digest.BLAKE256.(to_hex (string data)) <> e.hash then
@@ -414,13 +497,28 @@ let rec install ~source ?(chain = []) name =
       if Filename.basename p.file <> p.file then fail "%s: a bad program name" name;
       let target = Filename.concat bin p.file in
       let bytecode = Filename.concat dir p.file in
-      if not source && Sys.file_exists bytecode && compatible bytecode then begin
+      let refused = if source || not (Sys.file_exists bytecode) then None
+        else match m.word_size with
+          (* (bytecode of another word size, the sources having a file for
+             each: compiled here, this one's) *)
+          | Some w when m.variants <> [] && w <> Sys.word_size ->
+            Some (Printf.sprintf "built for a %d-bit OCaml" w)
+          | _ -> incompatible bytecode in
+      if not source && Sys.file_exists bytecode && refused = None then begin
         write target (read bytecode);
         `Bytecode
       end else begin
         say "pkg: %s: compiling %s\n%!" (Filename.remove_extension p.file)
           (String.concat " " p.sources);
-        compile (Filename.concat dir "src") p.sources m.libraries target;
+        choose_variants (Filename.concat dir "src") m.variants;
+        (try compile (Filename.concat dir "src") p.sources m.libraries target
+         with Fail _ when refused <> None ->
+           (* neither runs here: the package was made for a newer MyNOS *)
+           fail "%s %s needs a newer MyNOS: it was built on MyNOS %s, this is \
+                 %s (its bytecode: %s; its sources do not compile against \
+                 this system's libraries either); update MyNOS"
+             name e.version e.mynos (Mynos.version ())
+             (Option.get refused));
         `Compiled
       end) m.progs in
   (* each command: a script that runs the program (which tells the
@@ -491,6 +589,35 @@ let boot () =
     go 10
   end
 
+(* the categories, as the index (read first, if there is no copy) has them *)
+let index_categories () =
+  ignore (index ());
+  categories (read index_file) (index ())
+
+(* a category's name, its number of packages, their names, wrapped at 80
+   columns under the names' column *)
+let categories_cmd () =
+  if index_categories () = [] then
+    say_line "pkg: this index has no categories (one made before them: pkg update reads it again)"
+  else
+  List.iter (fun (c, es) ->
+      let head = Printf.sprintf "%-14s %3d  " c.id (List.length es) in
+      let pad = String.make (String.length head) ' ' in
+      let names = if es = [] then [ "(no package yet)" ]
+        else List.sort compare (List.map (fun e -> e.name) es) in
+      let line, lines = List.fold_left (fun (line, lines) n ->
+          if line <> "" && String.length head + String.length line + 1 + String.length n > 79
+          then (n, line :: lines)
+          else ((if line = "" then n else line ^ " " ^ n), lines)) ("", []) names in
+      List.iteri (fun i l -> say "%s%s\n" (if i = 0 then head else pad) l)
+        (List.rev (line :: lines)))
+    (group (index_categories ()) (fun e -> e.category) (index ()))
+
+let category_of word =
+  match find_category (index_categories ()) word with
+  | Some c -> c
+  | None -> fail "%s: no such category (pkg categories lists them)" word
+
 let search word =
   let w = String.lowercase_ascii word in
   let has s =
@@ -498,18 +625,32 @@ let search word =
     let n = String.length w in
     let rec go i = i + n <= String.length s && (String.sub s i n = w || go (i + 1)) in
     go 0 in
-  match List.filter (fun e -> has e.name || has e.description) (index ()) with
+  let cs = index_categories () in
+  let title e = match List.find_opt (fun c -> c.id = e.category) cs with
+    | Some c -> c.id ^ " " ^ c.title | None -> e.category in
+  match List.filter (fun e -> has e.name || has e.description || has (title e)) (index ()) with
   | [] -> say "pkg: no package about %s\n" word
   | es -> List.iter (fun e -> say "%-10s %-8s %s\n" e.name e.version e.description) es
 
-let list () =
+let list ?category () =
+  let es = match category with
+    | None -> index ()
+    | Some word ->
+      let c = category_of word in
+      let cs = index_categories () in
+      (* Other: the packages of no category the list has *)
+      let es = List.assoc c.id (List.map (fun (k, es) -> (k.id, es))
+                               (group cs (fun e -> e.category) (index ()))
+                             @ [ (c.id, []) ]) in
+      if es = [] then say "pkg: no package in %s yet\n" c.title;
+      es in
   List.iter (fun e ->
       let mark = match installed e.name with
         | Some (v, _) when v = e.version -> "installed"
         | Some (v, _) -> "installed " ^ v
         | None -> "" in
       say "%-10s %-8s %-12s %s\n" e.name e.version mark e.description)
-    (index ())
+    es
 
 (* the packages installed, from /disk/pkg alone; the index, if a copy is
    there, tells which have a newer version *)
@@ -530,6 +671,9 @@ let info name =
   say "%s %s\n%s\nlicence: %s\narchive: %s, %d bytes%s\nbuilt on MyNOS %s\n"
     e.name e.version e.description e.license e.archive e.size
     (if e.compression = "none" then "" else ", " ^ e.compression) e.mynos;
+  (match List.find_opt (fun c -> c.id = e.category) (index_categories ()) with
+   | Some c -> say "category: %s\n" c.title
+   | None -> ());
   if e.native then say "native code for %s\n" (machine ());
   if e.programs <> [] then say "commands: %s\n" (String.concat " " e.programs);
   if e.depends <> [] then say "needs: %s\n" (String.concat " " e.depends);
@@ -541,7 +685,7 @@ let info name =
   | None -> say_line "not installed"
 
 let usage () =
-  prerr_endline "usage: pkg list [-i] | search WORD | info NAME | install [-s] NAME... | remove NAME... | optimize [-u] NAME... | update | upgrade";
+  prerr_endline "usage: pkg list [-i | -c CATEGORY] | categories | search WORD | info NAME | install [-s] NAME... | remove NAME... | optimize [-u] NAME... | update | upgrade";
   exit 2
 
 let () =
@@ -550,6 +694,8 @@ let () =
     match List.tl (Array.to_list Sys.argv) with
     | [ "list" ] -> list ()
     | [ "list"; "-i" ] -> list_installed ()
+    | [ "list"; "-c"; c ] -> list ~category:c ()
+    | [ "categories" ] -> categories_cmd ()
     | [ "info"; name ] -> info name
     | "install" :: "-s" :: names -> each (install ~source:true) names
     | "install" :: names -> each (install ~source:false) names

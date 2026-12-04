@@ -89,7 +89,7 @@ val scroll_to : ui -> int -> int -> unit
 (** The box [id], scrolled to its end at the next frame (a log, a
     conversation). *)
 
-val text_field : ?select_on_focus:bool -> ui -> int -> int -> int -> int -> string -> string
+val text_field : ?select_on_focus:bool -> ?secret:bool -> ui -> int -> int -> int -> int -> string -> string
 (** [text_field ui id x y width value]: an editable line; [id] tells the
     fields of a window apart (a press gives the keys to one, and puts the
     cursor there; dragging selects; a double click selects a word, a
@@ -100,7 +100,8 @@ val text_field : ?select_on_focus:bool -> ui -> int -> int -> int -> int -> stri
     Delete replace or take away the selection; Ctrl-U (all gone), Ctrl-C
     and Ctrl-X (the selection, else the field), Ctrl-V (the clipboard,
     over the selection). A value the program changes puts the cursor at
-    its end. *)
+    its end. With [~secret:true] (a passphrase) each character shows as
+    [*], and Ctrl-C and Ctrl-X copy nothing. *)
 
 val list_item : ui -> int -> int -> int -> selected:bool -> string -> bool
 (** [list_item ui x y width ~selected label]: a row of a list; [true] when
@@ -152,7 +153,7 @@ val file_picker : ui -> int -> picked option
 exception Quit
 
 val run : ?title:string -> ?tick:float -> ?resizable:int * int -> ?unsaved:(unit -> bool) ->
-  int -> int -> 'a -> (ui -> 'a -> 'a) -> unit
+  ?back:bool -> int -> int -> 'a -> (ui -> 'a -> 'a) -> unit
 (** [run width height state frame]: a window, drawn by [frame] at every
     event (and every [tick] seconds, if given), until it is closed (its
     close box, or [frame] raising {!Quit}). Outside the graphical session
@@ -161,6 +162,18 @@ val run : ?title:string -> ?tick:float -> ?resizable:int * int -> ?unsaved:(unit
     to maximize): [frame] then lays out by {!width} and {!height}. With
     [~unsaved], its close box asks "Close without saving?" while
     [unsaved ()] is true. *)
+
+val present_lock : Mutex.t
+val present_hook : (Display.window -> unit) ref
+(** With [run ~back:true] a frame is drawn in a buffer of its own, then
+    copied to the window's pixels (displayd's) under [present_lock], and
+    [!present_hook] called, the lock still held. Another domain may draw
+    in the window's pixels between frames, under the lock, and tell
+    displayd itself ({!Display.damage}): Ariadne's videos. *)
+
+val set_tick : float option -> unit
+(** [Some t]: {!run}'s frames every [t] seconds from now on (a video
+    playing); [None]: its own tick again. *)
 
 val width : ui -> int
 val height : ui -> int

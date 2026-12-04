@@ -1,0 +1,15 @@
+# The packages' categories (mynos-944j): NAME Title, in the order pkg
+# categories and the Packages window show them. A spec's CATEGORY is one
+# of these NAMEs (tools/pkg-build.sh and tools/pkg-build-native.sh check
+# it). The index carries this list ("categories"), not only the packages'
+# own: a category may have no package yet, and a new one asks for no new
+# MyNOS, only the index published again.
+productivity Productivity
+internet Internet
+multimedia Multimedia
+games Games
+emulators Emulators
+programming Programming
+system System
+documentation Documentation
+demos Demos

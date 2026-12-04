@@ -2,6 +2,7 @@
 NAME=basic
 VERSION=1.1
 DESCRIPTION='MyNOS BASIC: a home computer of 2026 in a window, Ready. and a screen editor, exact numbers, lists and dictionaries, graphics and sound'
+CATEGORY=programming
 LICENSE='MIT; the manual and the decision: CC-BY-4.0'
 LIBRARIES='num threads'
 SRC=packages/basic

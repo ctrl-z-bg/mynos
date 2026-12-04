@@ -30,6 +30,15 @@ type node = {
 }
 
 let next_id = ref 0
+(* the tree's changes, by anyone (scripts, the parser): a count that moves
+   at each insertion, removal, text replaced or appended, shadow root
+   attached, slot assignment changed. The layout's cache looks at the
+   nodes' shapes only when it moved (an animation's frames: it did not;
+   mynos-3a9g.83) *)
+let mutations = Atomic.make 0
+let mutated () = Atomic.incr mutations
+(* an id attribute's changes (getElementById's index) *)
+let id_changes = Atomic.make 0
 
 let make kind =
   incr next_id;
@@ -56,7 +65,7 @@ let rec originating n = if n.id >= 0 then n else match n.parent with Some p -> o
 let doctype ?(public_id = "") ?(system_id = "") name =
   make (Doctype { name; public_id; system_id })
 let set_content t f = t.content <- Some f; f.host <- Some t
-let set_shadow e r = e.shadow <- Some r; r.host <- Some e
+let set_shadow e r = e.shadow <- Some r; r.host <- Some e; mutated ()
 let set_content_target t f = t.content <- Some f
 
 let html_ns = "http://www.w3.org/1999/xhtml"
@@ -118,8 +127,13 @@ let remove n =
    | Some p ->
      !on_remove n;
      (match n.prev with Some s -> s.next <- n.next | None -> p.first_child <- n.next);
-     (match n.next with Some s -> s.prev <- n.prev | None -> p.last_child <- n.prev));
+     (match n.next with Some s -> s.prev <- n.prev | None -> p.last_child <- n.prev);
+     mutated ());
   n.parent <- None; n.prev <- None; n.next <- None
+
+(* told of a node inserted (its subtree with it): the HTML Standard's
+   insertion steps that the page's state needs (Nodes: autofocus) *)
+let on_insert : (node -> unit) ref = ref (fun _ -> ())
 
 let insert_before parent child reference =
   remove child;
@@ -128,7 +142,7 @@ let insert_before parent child reference =
   (let d = node_document parent in
    let same = match child.owner, d with Some a, Some b -> a == b | None, None -> true | _ -> false in
    if not same && Option.is_some d then set_owner_tree child d);
-  match reference with
+  (match reference with
   | None ->
     child.prev <- parent.last_child;
     (match parent.last_child with Some l -> l.next <- Some child | None -> parent.first_child <- Some child);
@@ -137,11 +151,26 @@ let insert_before parent child reference =
     child.next <- Some r;
     child.prev <- r.prev;
     (match r.prev with Some p -> p.next <- Some child | None -> parent.first_child <- Some child);
-    r.prev <- Some child
+    r.prev <- Some child);
+  mutated ();
+  !on_insert child
 
 let append parent child = insert_before parent child None
 
-let set_attrs n a = match n.kind with Element e -> e.attrs <- a; n.cls <- None | _ -> ()
+(* one more at each change of an element's attributes (a query's result
+   kept while neither these nor the tree's mutations change: Dom_api) *)
+let attr_changes = Atomic.make 0
+let set_attrs n a = match n.kind with
+  | Element e ->
+    (* (slot, a slot's name: which slot an element is assigned to; a
+       <link>'s or <style>'s: which style sheets the document has) *)
+    let v l k = List.find_map (fun (x : attr) -> if x.name = k then Some x.value else None) l in
+    if v e.attrs "slot" <> v a "slot" || v e.attrs "name" <> v a "name"
+       || ((e.name = "link" || e.name = "style") && e.attrs != a) then mutated ();
+    if v e.attrs "id" <> v a "id" then Atomic.incr id_changes;
+    if e.attrs != a then Atomic.incr attr_changes;
+    e.attrs <- a; n.cls <- None
+  | _ -> ()
 let scripted : (int, unit) Hashtbl.t = Hashtbl.create 4
 let set_quirks n q = match n.kind with Document d -> d.quirks <- q | _ -> ()
 let content_type n = match n.kind with Document d -> d.ctype | _ -> ""

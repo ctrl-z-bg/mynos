@@ -185,6 +185,54 @@ CAMLprim value caml_gfx_blit_byte(value * argv, int argn)
 		       argv[6], argv[7]);
 }
 
+/* ---- a video's picture with the page around it (Ariadne's video
+   domain): [b] and [w] are the page's pixels in a rectangle, painted
+   with the video's box black and white; a picture [v] is then shown
+   there as b + (w - b) * v / 255, per channel, what painting the page
+   with that picture would give (blending is linear in what is under
+   it: the page's items over the video, its rounded corners, its clips).
+   [src]'s pixels from (sx, sy) on, [dst]'s at (dx, dy), w x h; the
+   runtime released meanwhile (another domain may collect) ---- */
+
+CAMLprim value caml_gfx_video_compose(value dst, value vdx, value vdy, value b, value wh,
+                                      value src, value vsx, value vsy, value vw, value vh)
+{
+  int dx = Long_val(vdx), dy = Long_val(vdy), sx = Long_val(vsx), sy = Long_val(vsy);
+  int w = Long_val(vw), h = Long_val(vh), r, i;
+  int dw = BW(dst), dh = BH(dst), sw = BW(src), sh = BH(src);
+  unsigned int * d = PIX(dst), * s = PIX(src), * pb = PIX(b), * pw = PIX(wh);
+  int lw = BW(b);                      /* (the layers' rows: the rectangle's width) */
+  if (w > lw || w > BW(wh) || h > BH(b) || h > BH(wh)) return Val_unit;
+  if (dx < 0 || dy < 0 || sx < 0 || sy < 0 || dx + w > dw || dy + h > dh || sx + w > sw || sy + h > sh)
+    return Val_unit;                   /* (the caller's rectangles are inside) */
+  if (w <= 0 || h <= 0) return Val_unit;
+  caml_enter_blocking_section();
+  for (r = 0; r < h; r++) {
+    unsigned int * o = d + (size_t)(dy + r) * dw + dx;
+    const unsigned int * v = s + (size_t)(sy + r) * sw + sx;
+    const unsigned int * lb = pb + (size_t)r * lw, * lwh = pw + (size_t)r * lw;
+    for (i = 0; i < w; i++) {
+      unsigned int bb = lb[i], ww = lwh[i], vv = v[i], out = 0;
+      int k;
+      for (k = 0; k < 24; k += 8) {
+        int cb = (bb >> k) & 255, cw = (ww >> k) & 255, cv = (vv >> k) & 255;
+        int t = cb * 255 + (cw - cb) * cv + 128;
+        out |= (unsigned int)((t + (t >> 8)) >> 8) << k;
+      }
+      o[i] = out;
+    }
+  }
+  caml_leave_blocking_section();
+  return Val_unit;
+}
+
+CAMLprim value caml_gfx_video_compose_byte(value * argv, int argn)
+{
+  (void)argn;
+  return caml_gfx_video_compose(argv[0], argv[1], argv[2], argv[3], argv[4], argv[5],
+                                argv[6], argv[7], argv[8], argv[9]);
+}
+
 /* ---- masks: an image as ink of one colour (Gfx.draw_mask) ---- */
 
 /* the mask is a string of grey levels, w x h, 0 the ink and 255 the paper;

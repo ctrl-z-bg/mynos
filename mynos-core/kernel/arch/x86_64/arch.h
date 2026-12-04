@@ -99,6 +99,12 @@ static inline void arch_flush_page_local(unsigned long laddr) {
   __asm__ volatile ("invlpg (%0)" : : "r"(laddr) : "memory");
 }
 
+/* code the kernel wrote into a page (a program loaded, a copy-on-write
+   copy), seen by the instruction fetches: x86's caches are coherent */
+static inline void arch_sync_icache(void * kva, unsigned long len) { (void)kva; (void)len; }
+/* (x86's DMA is coherent: nothing to clean before an uncached mapping) */
+static inline void arch_dma_uncached(unsigned long phys, unsigned long len) { (void)phys; (void)len; }
+
 static inline void arch_write_protect_kernel(void) {
   unsigned long cr0;
   __asm__ volatile ("movq %%cr0, %0" : "=r"(cr0));
@@ -118,8 +124,6 @@ static inline void arch_load_task_register(unsigned short selector) {
    a copy of the parent's entry frame (arch/x86_64/space.c): nothing to
    do in fork's own frame */
 #define ARCH_FORK_SAVE_REGISTERS(t) arch_fork_child(t)
-#define ARCH_FORK_SWITCH(t)         do { } while (0)
-#define ARCH_FORK_CHILD_RESUME(t)   do { } while (0)
 void arch_fork_child(void * t);
 
 /* ---- the FPU ---- */
