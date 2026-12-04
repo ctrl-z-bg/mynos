@@ -139,6 +139,9 @@ if [ "${ARCH:-i386}" = aarch64 ]; then
     VIRTIO=1 rom=,romfile=     # (no network boot ROM: no firmware)
     [ "$(uname -m)" = aarch64 ] || KVM=
     case ${MACHINE:-virt} in raspi*) NET= audio= ;; esac   # (a Pi's network, its sound: not yet)
+    # (QEMU's Pis are emulated only: no KVM, on an AArch64 host either;
+    # with it lane j failed there, whatever the kernel)
+    case ${MACHINE:-virt} in raspi*) KVM= ;; esac
     n=0
     for a; do [ "$a" = -serial ] && n=$((n + 1)); done
     drop=$((n >= 2)) skip= prev=
