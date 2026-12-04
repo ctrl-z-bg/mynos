@@ -16914,6 +16914,10 @@ let url_polyfill = {js|
   // a scalar value string: lone surrogates made U+FFFD (WebIDL's USVString)
   function usv(s) {
     s = String(s);
+    // (native: lone surrogates to U+FFFD; the loop below made a new string
+    // a character at a time for every URL parsed)
+    if (typeof s.toWellFormed === "function") return s.toWellFormed();
+    if (!/[\uD800-\uDFFF]/.test(s)) return s;
     let out = "";
     for (let i = 0; i < s.length; i++) {
       const c = s.charCodeAt(i);
@@ -17502,10 +17506,23 @@ let url_polyfill = {js|
     u.path = u.path.replace(/ +$/, "");
   }
   // ---- URL ----
+  // (a URL and base parsed before: its record again, a copy, as the
+  // setters change a URL's own; pages parse the same ones over and over,
+  // the parse in JavaScript: 0.5 to 1 s of a page's scripts a minute)
+  const parseCache = new Map();
+  const cloneRecord = r => ({ ...r, path: Array.isArray(r.path) ? r.path.slice() : r.path,
+                              host: Array.isArray(r.host) ? r.host.slice() : r.host });
   function parseOrNull(url, base) {
-    let b = null;
-    if (base !== undefined) { b = basicParse(usv(base), null); if (!b) return null; }
-    return basicParse(usv(url), b);
+    const su = usv(url), sb = base === undefined ? undefined : usv(base);
+    const k = (sb === undefined ? "-" : sb.length + ":" + sb) + "|" + su;
+    const hit = parseCache.get(k);
+    if (hit !== undefined) return hit === null ? null : cloneRecord(hit);
+    let b = null, r = null;
+    if (sb !== undefined) b = basicParse(sb, null);
+    if (sb === undefined || b) r = basicParse(su, b);
+    if (parseCache.size >= 4000) parseCache.clear();
+    parseCache.set(k, r ? cloneRecord(r) : null);
+    return r;
   }
   class URL {
     constructor(url, base) {
