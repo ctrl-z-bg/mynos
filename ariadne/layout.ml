@@ -4616,8 +4616,7 @@ let prepare_cache c ~image ~width ~height (styles : Style.styles) (doc : Dom.nod
     | Dom.Element _ ->
       let same_style = match Style.get prev n, Style.get styles n with
         | Some a, Some b ->
-          let eq = a == b || (try a = b with Invalid_argument _ -> false)
-                   || (a.custom != b.custom && (try a = { b with custom = a.custom } with Invalid_argument _ -> false)) in
+          let eq = Style.equal_but_custom a b in
           if not eq && prof_on then dirty_note ("style " ^ first_unequal_field a b);
           eq
         | None, None -> true
@@ -4678,8 +4677,7 @@ let prepare_cache c ~image ~width ~height (styles : Style.styles) (doc : Dom.nod
              (* (custom properties apart: the layout reads none, their
                 values are in the others, var() substituted; a variable a
                 script set on the root changes every element's) *)
-             let eq = a == b || (try a = b with Invalid_argument _ -> false)
-                      || (a.custom != b.custom && (try a = { b with custom = a.custom } with Invalid_argument _ -> false)) in
+             let eq = Style.equal_but_custom a b in
              if not eq && prof_on then dirty_note ("style " ^ first_unequal_field a b);
              eq
            | None, None -> true

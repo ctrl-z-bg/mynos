@@ -114,6 +114,10 @@ type t = {
   mutable pointer_events : bool;      (* pointer-events: auto (true), none: what hit testing finds *)
   mutable list_style : string;
   mutable custom : cv list Smap.t;
+  (* (how it was made: the parent's map, then the element's own custom
+     declarations added, the last first; for [equal]) *)
+  mutable custom_from : cv list Smap.t;
+  mutable custom_own : (string * cv list) list;
   mutable extra : (string * cv list) list;   (* the properties not modelled here: their values (CSSOM's computed values) *)
   (* M5: floats, positioning, overflow *)
   mutable clear : string;
@@ -204,6 +208,26 @@ type t = {
   mutable caption_bottom : bool;      (* caption-side: bottom *)
 }
 
+(* two styles the same but for their custom properties (the layout reads
+   none: their values are in the others, var() substituted) *)
+let equal_but_custom (a : t) (b : t) =
+  a == b
+  || (try { a with custom = Smap.empty; custom_from = Smap.empty; custom_own = [] }
+          = { b with custom = Smap.empty; custom_from = Smap.empty; custom_own = [] }
+      with Invalid_argument _ -> false)
+
+(* two styles the same; their custom properties by how they were made
+   when they can be: a page declares hundreds, every element inherits
+   them (YouTube's root 1600), and an element declaring one more has a map
+   of its own, which compared whole was a restyle's rechecks' time (0.4 ms
+   each) *)
+let equal (a : t) (b : t) =
+  a == b
+  || (equal_but_custom a b
+      && (a.custom == b.custom
+          || (a.custom_from == b.custom_from && (try a.custom_own = b.custom_own with Invalid_argument _ -> false))
+          || (try Smap.equal ( = ) a.custom b.custom with Invalid_argument _ -> false)))
+
 let initial () = {
   display = Inline; position = Static; float_ = "none"; color = 0x000000; color_a = 255; text_fill = -1;
   bg_clip_text = false; legacy_box = false; box_vertical = false; line_clamp = 0; background = 0;
@@ -214,7 +238,7 @@ let initial () = {
   border_width = Array.make 4 3.; border_style = Array.make 4 false; border_color = Array.make 4 (-1); border_declared = false;
   width = Auto; height = Auto; min_width = Auto; max_width = Auto;
   min_height = Auto; max_height = Auto; border_box = false; visible = true; pointer_events = true;
-  list_style = "disc"; custom = Smap.empty;
+  list_style = "disc"; custom = Smap.empty; custom_from = Smap.empty; custom_own = [];
   clear = "none"; inset = Array.make 4 Auto; overflow_clip = false; overflow_bfc = false; scroll_x = false; scroll_y = false;
   clipped = false; vertical_align = "baseline"; va_len = Len (0., 0.);
   flex_direction = "row"; flex_wrap = false; justify = "normal"; align_items = "normal";
@@ -253,7 +277,7 @@ let inherit_from p =
   s.italic <- p.italic; s.font_family <- p.font_family; s.line_height <- p.line_height;
   s.text_align <- p.text_align; s.legacy_align <- p.legacy_align; s.text_indent <- p.text_indent; s.white_space <- p.white_space;
   s.transform <- p.transform; s.visible <- p.visible; s.pointer_events <- p.pointer_events; s.list_style <- p.list_style;
-  s.custom <- p.custom; s.scope <- p.scope;
+  s.custom <- p.custom; s.custom_from <- p.custom; s.scope <- p.scope;
   s.border_spacing <- p.border_spacing;
   s.border_collapse <- p.border_collapse;
   s.transparent <- p.transparent;
@@ -2534,6 +2558,10 @@ type styles = {
      layout's look for what changed: theirs alone, Layout.prepare_cache);
      None: not known (made whole, or too many) *)
   touched : (int * Dom.node list) option;
+  (* (the elements styled by the last walk of the whole tree: the table
+     grows past them by the elements removed since, which a walk of the
+     changes alone does not see) *)
+  full_n : int;
 }
 let styles_gen = Atomic.make 0
 
@@ -2915,7 +2943,7 @@ let sheet_targets ?(styles : styles option) (was : sheet list) (now : sheet list
      by looking a little ahead; the parts one has and the other not, their
      rules' subjects. Their rules all hashed and compared took 60 ms with
      bsky.app's 20 000 *)
-  let by_parts (a : sheet) (b : sheet) =
+  let rec by_parts (a : sheet) (b : sheet) =
     let pa = Array.of_list a.parts and pb = Array.of_list b.parts in
     let na = Array.length pa and nb = Array.length pb in
     let changed = ref [] and n = ref 0 and ok = ref true in
@@ -2938,12 +2966,14 @@ let sheet_targets ?(styles : styles option) (was : sheet list) (now : sheet list
       end;
       if !n > 4000 then (ok := false; why "too many rules changed")
     done;
-    !ok && List.for_all (fun (p : sheet) ->
-        if p.imports <> [] || p.faces <> [] then (why "@import or @font-face"; false)
-        else if p.keyframes <> [] && not (keyframes_unused [] p.keyframes) then (why "@keyframes an element runs"; false)
-        else List.for_all (fun r -> match subject_key r with
-            | Some k -> Hashtbl.replace keys k (); true
-            | None -> why ("a rule for " ^ describe r); false) p.rules) !changed in
+    !ok && List.for_all whole !changed
+  (* a sheet (or a part of one) there in one list alone: its rules' subjects *)
+  and whole (p : sheet) =
+    if p.imports <> [] || p.faces <> [] then (why "@import or @font-face"; false)
+    else if p.keyframes <> [] && not (keyframes_unused [] p.keyframes) then (why "@keyframes an element runs"; false)
+    else List.for_all (fun r -> match subject_key r with
+        | Some k -> Hashtbl.replace keys k (); true
+        | None -> why ("a rule for " ^ describe r); false) p.rules in
   let diff (a : sheet) (b : sheet) =
     if a == b then true
     else if a.parts <> [] && b.parts <> [] then by_parts a b
@@ -2967,13 +2997,29 @@ let sheet_targets ?(styles : styles option) (was : sheet list) (now : sheet list
       Hashtbl.iter (fun _ (r, _) -> add r) counts;
       !ok
     end in
-  try
-    if List.length was <> List.length now then
-      (why (Printf.sprintf "%d sheets, were %d" (List.length now) (List.length was)); None)
-    else if List.for_all2 diff was now then Some keys else None
+  (* the two lists in order, by identity: a sheet one has and the other
+     not (a <link>'s arrived, a <style> a script added or took out: the
+     whole page restyled at each, Repubblica's eight a minute, 0.6 s
+     each), its rules' subjects; two that differ where each list has one
+     the other has not, compared (a sheet's text changed) *)
+  let rec align was now =
+    match was, now with
+    | [], [] -> true
+    | [], b :: rest -> whole_sheet b && align [] rest
+    | a :: rest, [] -> whole_sheet a && align rest []
+    | a :: ra, b :: rb when a == b -> align ra rb
+    | a :: ra, b :: rb ->
+      let a_later = List.memq a rb and b_later = List.memq b ra in
+      if a_later && not b_later then whole_sheet b && align was rb
+      else if b_later && not a_later then whole_sheet a && align ra now
+      else if not a_later && not b_later then diff a b && align ra rb
+      else (why "sheets reordered"; false)
+  and whole_sheet (p : sheet) =
+    if List.compare_length_with p.rules 4000 > 0 then (why "too many rules changed"; false) else whole p in
+  try if align was now then Some keys else None
   with Invalid_argument m -> why m; None
 
-let compute ?prev ?animated ?targets ~width ~height sheets (doc : Dom.node) =
+let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (doc : Dom.node) =
   let ph_t = ref (!prof_clock ()) in
   phases := [];
   let ph n = let t = !prof_clock () in phases := (n, (t -. !ph_t) *. 1000.) :: !phases; ph_t := t in
@@ -2997,6 +3043,8 @@ let compute ?prev ?animated ?targets ~width ~height sheets (doc : Dom.node) =
   let p_scope_n = ref 0 and p_scope_t = ref 0. and p_extras_n = ref 0 and p_extras_t = ref 0. in
   p_tests := 0;
   let p_match = ref 0. and p_cascade = ref 0. and p_decls = ref 0 in
+  let p_recheck_w = ref 0. and p_w0 = Gc.minor_words () in
+  let p_recheck_n = ref 0 and p_recheck_t = ref 0. and p_pseudo_t = ref 0. in
   let has_pseudo = pix.any <> [] || Hashtbl.length pix.by_id > 0 || Hashtbl.length pix.by_class > 0
                    || Hashtbl.length pix.by_tag > 0 in
   let table = Hashtbl.create 4096 and pseudos = Hashtbl.create 256 in
@@ -3099,13 +3147,23 @@ let compute ?prev ?animated ?targets ~width ~height sheets (doc : Dom.node) =
      each frame of a running animation on a page of 6500 elements, for
      one restyled (mynos-3a9g.83) *)
   ph "changes";
+  (* the clean subtrees skipped, their styles copied: the tree as it was,
+     or [tracked], its changes all in the scripts' (Dom_api's dirt, the
+     parser's insertions with them): the walk of all of it keeps the same
+     styles (it looks at no element the changes do not name, but for new
+     ones: those are dirty below), and drops the removed elements', which
+     a skipping walk leaves in the copied table: a walk of all of it when
+     they are a quarter of it (a page's churn: Repubblica restyled its
+     3400 elements 470 times a minute for one changed, 17 ms each) *)
   let skip = match prev with
-    | Some ((ps : styles), _, _) -> ps.stamp = stamp && Hashtbl.length Nodes.shadows = 0
+    | Some ((ps : styles), _, _) ->
+      Hashtbl.length Nodes.shadows = 0
+      && (ps.stamp = stamp || (tracked && Hashtbl.length ps.table <= ps.full_n + ps.full_n / 4 + 256))
     | None -> false in
   last_skip := (match prev with
       | None -> "no last styles"
       | Some ((ps : styles), _, _) ->
-        if skip then "skipped clean subtrees"
+        if skip then (if ps.stamp = stamp then "skipped clean subtrees" else Printf.sprintf "skipped clean subtrees; the tree changed (%d changes)" (stamp - ps.stamp))
         else if ps.stamp <> stamp then Printf.sprintf "the tree changed (%d changes)" (stamp - ps.stamp)
         else Printf.sprintf "%d shadow trees" (Hashtbl.length Nodes.shadows));
   let hot : (int, unit) Hashtbl.t = Hashtbl.create 64 in
@@ -3120,7 +3178,7 @@ let compute ?prev ?animated ?targets ~width ~height sheets (doc : Dom.node) =
     | Some ((ps : styles), _, _) when skip -> (Hashtbl.copy ps.table, Hashtbl.copy ps.pseudos)
     | _ -> (table, pseudos) in
   ph "copy";
-  let same_style (a : t) (b : t) = try a = b with _ -> false in
+  let same_style = equal in
   let root_style = initial () in
   root_style.scope <- doc.id;
   (* the sheets' @keyframes, by name (a later one wins) *)
@@ -3141,7 +3199,7 @@ let compute ?prev ?animated ?targets ~width ~height sheets (doc : Dom.node) =
       (* custom properties first, then font-size, then the rest *)
       List.iter (fun d ->
           if String.length d.name > 2 && String.sub d.name 0 2 = "--" then
-            s.custom <- Smap.add d.name d.value s.custom) decls;
+            (s.custom <- Smap.add d.name d.value s.custom; s.custom_own <- (d.name, d.value) :: s.custom_own)) decls;
       let value d =
         if has_var d.value then substitute s.custom 0 d.value else Some d.value in
       let keyword v = match List.filter (fun c -> c <> Tok Whitespace) v with
@@ -3563,7 +3621,10 @@ let compute ?prev ?animated ?targets ~width ~height sheets (doc : Dom.node) =
       forked := Some n;
       false
     | Element _ ->
-      let is_dirty = match prev with Some (_, roots, _) -> Hashtbl.mem roots n.id | None -> false in
+      (* (an element new since: its subtree's styles all made) *)
+      let is_dirty = match prev with
+        | Some ((ps : styles), roots, _) -> Hashtbl.mem roots n.id || not (Hashtbl.mem ps.table n.id)
+        | None -> false in
       (* a targeted subtree: its elements of the rules' subjects' keys *)
       let tg = Option.value (Hashtbl.find_opt targeted n.id) ~default:[] in
       active := (tg <> [], tg) :: !active;
@@ -3581,10 +3642,17 @@ let compute ?prev ?animated ?targets ~width ~height sheets (doc : Dom.node) =
                 | Some ((ps : styles), _, _) ->
                   (match Hashtbl.find_opt ps.table n.id with
                    | Some old ->
+                     let qr = if !profiling then !prof_clock () else 0. in
+                     let w0 = if !profiling then Gc.minor_words () else 0. in
                      let parent = List.hd !stack in
                      let decls = scoped_decls n @ declarations_for ~filter (index_for n) n in
                      let is_root = match n.parent with Some { kind = Document _; _ } -> true | _ -> false in
-                     not (same_style old (cascade ~is_root parent decls))
+                     let r = not (same_style old (cascade ~is_root parent decls)) in
+                     if !profiling then begin
+                       incr p_recheck_n; p_recheck_t := !p_recheck_t +. (!prof_clock () -. qr);
+                       p_recheck_w := !p_recheck_w +. (Gc.minor_words () -. w0)
+                     end;
+                     r
                    | None -> true)
                 | None -> false)) in
       marks := is_dirty :: !marks;
@@ -3635,6 +3703,7 @@ let compute ?prev ?animated ?targets ~width ~height sheets (doc : Dom.node) =
               true) ~leave:(fun _ -> ())
       end;
       (* its ::before and ::after *)
+      let qp = if prof then !prof_clock () else 0. in
       if has_pseudo && s.display <> None_ then
         List.iter (fun which ->
             match declarations_for ~filter ~pseudo:which pix n with
@@ -3644,6 +3713,7 @@ let compute ?prev ?animated ?targets ~width ~height sheets (doc : Dom.node) =
               match Option.bind ps.content (content_text n) with
               | Some text when ps.display <> None_ -> Hashtbl.replace pseudos (n.id, which) (ps, text)
               | _ -> ()) [ "before"; "after" ];
+      if prof then p_pseudo_t := !p_pseudo_t +. (!prof_clock () -. qp);
       stack := s :: !stack;
       filter_add filter n 1;
       s.display <> None_
@@ -3684,15 +3754,20 @@ let compute ?prev ?animated ?targets ~width ~height sheets (doc : Dom.node) =
   let rules = List.fold_left (fun a (sh : sheet) -> a + List.length sh.rules) 0 sheets in
   last_profile := Printf.sprintf "indexes %.0f ms; shadow trees' indexes %d, %.0f ms; their :host/::slotted %d, %.0f ms; \
                                   %d rules, %d for any element; %d selector tests; matching %.0f ms, \
-                                  values %.0f ms (%d declarations); all %.0f ms"
+                                  values %.0f ms (%d declarations); rechecked %d, %.0f ms; pseudo-elements %.0f ms; \
+                                  all %.0f ms; words %.0fk (rechecks %.0fk)"
       (p_index *. 1000.) !p_scope_n (!p_scope_t *. 1000.) !p_extras_n (!p_extras_t *. 1000.)
       rules (List.length ix.any) !p_tests (!p_match *. 1000.) (!p_cascade *. 1000.) !p_decls
-      ((!prof_clock () -. p_t0) *. 1000.);
+      !p_recheck_n (!p_recheck_t *. 1000.) (!p_pseudo_t *. 1000.)
+      ((!prof_clock () -. p_t0) *. 1000.) ((Gc.minor_words () -. p_w0) /. 1000.) (!p_recheck_w /. 1000.);
   ph "end";
   let touched = match prev with
     | Some ((ps : styles), _, _) when !computed_n <= 2000 -> Some (ps.gen, !touched)
     | _ -> None in
-  { table; pseudos; root = root_style; stamp; gen = 1 + Atomic.fetch_and_add styles_gen 1; touched }
+  let full_n = match prev with
+    | Some ((ps : styles), _, _) when skip -> ps.full_n
+    | _ -> Hashtbl.length table in
+  { table; pseudos; root = root_style; stamp; gen = 1 + Atomic.fetch_and_add styles_gen 1; touched; full_n }
 
 (* ---- the style sheets of a document: <style> and <link rel=stylesheet> ---- *)
 

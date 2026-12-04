@@ -384,33 +384,75 @@ let outer_html (n : Dom.node) =
    most [selectors_kept] (the oldest go when full: a list that grows is a
    new text each time) *)
 let selectors_kept = 256
-let parsed_selectors : (string, Selector.complex list) Hashtbl.t = Hashtbl.create 64
+
+(* whether an element matches a selector list: a long one indexed by its
+   selectors' subjects (an id, a class, a type, an attribute's name, as
+   the cascade's rules are), an element tried against those its own may
+   match alone (the custom elements' reactions asked each node a page put
+   in for all its element names, YouTube's hundreds, each tried; a page's
+   hundreds of attribute selectors, Repubblica's) *)
+let matcher (sels : Selector.complex list) : Dom.node -> bool =
+  if List.compare_length_with sels 8 <= 0 then Selector.any sels
+  else begin
+    let any = ref [] and by_id = Hashtbl.create 16 and by_class = Hashtbl.create 16
+    and by_tag = Hashtbl.create 16 and by_attr = Hashtbl.create 16 in
+    let add t k c = Hashtbl.replace t k (c :: Option.value (Hashtbl.find_opt t k) ~default:[]) in
+    List.iter (fun (c : Selector.complex) ->
+        match Selector.key c with
+        | Selector.K_id i -> add by_id i c
+        | K_class k -> add by_class k c
+        | K_tag t -> add by_tag t c
+        | K_any ->
+          let last = c.comps.(Array.length c.comps - 1) in
+          match List.find_map (function Selector.Attr (a, _, _, _) -> Some a | _ -> None) last with
+          | Some a -> add by_attr a c
+          | None -> any := c :: !any) (List.rev sels);
+    let any = !any in
+    let test l n = List.exists (fun c -> Selector.matches c n) l in
+    let bucket t k n = match Hashtbl.find_opt t k with Some l -> test l n | None -> false in
+    let attrs = Hashtbl.length by_attr > 0 in
+    fun n ->
+      test any n
+      || (match n.Dom.kind with
+          | Dom.Element { name; _ } -> bucket by_tag (String.lowercase_ascii name) n
+          | _ -> false)
+      || (Hashtbl.length by_id > 0 && match Dom.attr n "id" with Some i -> bucket by_id i n | None -> false)
+      || (Hashtbl.length by_class > 0 && List.exists (fun k -> bucket by_class k n) (Dom.classes n))
+      || (attrs && List.exists (fun (a : Dom.attr) -> bucket by_attr (String.lowercase_ascii a.name) n) (Dom.attrs n))
+  end
+
+let parsed_selectors : (string, Selector.complex list * (Dom.node -> bool) Lazy.t) Hashtbl.t = Hashtbl.create 64
 let parsed_order = Queue.create ()
 let parsed_lock = Mutex.create ()
-let selectors s =
+let parsed s =
   match Mutex.protect parsed_lock (fun () -> Hashtbl.find_opt parsed_selectors s) with
-  | Some l -> l
+  | Some p -> p
   | None ->
     match Selector.parse_list (Css.parse_values s) with
     | Some l ->
+      let p = (l, lazy (matcher l)) in
       Mutex.protect parsed_lock (fun () ->
-          if not (Hashtbl.mem parsed_selectors s) then begin
+          match Hashtbl.find_opt parsed_selectors s with
+          | Some p -> p
+          | None ->
             if Hashtbl.length parsed_selectors >= selectors_kept then
               Hashtbl.remove parsed_selectors (Queue.pop parsed_order);
-            Hashtbl.replace parsed_selectors s l;
-            Queue.push s parsed_order
-          end);
-      l
+            Hashtbl.replace parsed_selectors s p;
+            Queue.push s parsed_order;
+            p)
     | None -> fail "SyntaxError: '%s' is not a valid selector" s
+let selectors s = fst (parsed s)
+(* (forced under the lock: two threads' calls may ask at once) *)
+let matcher_of s = let _, m = parsed s in Mutex.protect parsed_lock (fun () -> Lazy.force m)
 
 (* the elements under [root] (not it) that match, in document order; the
    first only, with [first] *)
-let query ?(first = false) root sels =
+let query ?(first = false) root (m : Dom.node -> bool) =
   let out = ref [] and found = ref false in
   Dom.walk root ~leave:ignore ~enter:(fun n ->
       if !found then false
       else begin
-        if n != root && (match n.kind with Element _ -> true | _ -> false) && Selector.any sels n then begin
+        if n != root && (match n.kind with Element _ -> true | _ -> false) && m n then begin
           out := n :: !out;
           if first then found := true
         end;
@@ -421,10 +463,10 @@ let query ?(first = false) root sels =
 (* the shadow-including descendant elements of root that match, in
    shadow-including tree order (DOM 4.2.2: a host's shadow tree just after
    the host, before its children) *)
-let query_deep root sels =
+let query_deep root (m : Dom.node -> bool) =
   let out = ref [] in
   let rec go r = Dom.walk r ~leave:ignore ~enter:(fun n ->
-      if n != root && (match n.kind with Element _ -> true | _ -> false) && Selector.any sels n then out := n :: !out;
+      if n != root && (match n.kind with Element _ -> true | _ -> false) && m n then out := n :: !out;
       (match n.shadow with Some s -> go s | None -> ());
       true) in
   go root;
@@ -983,7 +1025,7 @@ let call_ t op (args : string list) : string list =
   | ("query" | "queryAll"), [ root; sel ] ->
     let run () =
       let r = node t root in
-      many (timed_query t.clock op r sel (fun () -> selectors sel) (fun l -> query ~first:(op = "query") r l)) in
+      many (timed_query t.clock op r sel (fun () -> matcher_of sel) (fun m -> query ~first:(op = "query") r m)) in
     (* (a query asked again, nothing changed since: its answer kept.
        Repubblica's querySelector("base[href]"), no <base>, the whole
        document walked: 471 times a minute, 1.6 ms each) *)
@@ -998,10 +1040,10 @@ let call_ t op (args : string list) : string list =
     end
   (* (the shadow-including descendants that match, in shadow-including
      tree order: the custom element upgrades') *)
-  | "queryAllDeep", [ root; sel ] -> many (query_deep (node t root) (selectors sel))
+  | "queryAllDeep", [ root; sel ] -> many (query_deep (node t root) (matcher_of sel))
   | "byTag", [ root; tag ] ->
     let tag = String.lowercase_ascii tag in
-    many (query (node t root) (selectors (if tag = "*" then "*" else tag)))
+    many (query (node t root) (matcher_of (if tag = "*" then "*" else tag)))
   | "byClass", [ root; cls ] ->
     let names = List.filter (fun c -> c <> "") (String.split_on_char ' ' cls) in
     let out = ref [] in
@@ -1010,7 +1052,7 @@ let call_ t op (args : string list) : string list =
           out := n :: !out;
         true);
     many (List.rev !out)
-  | "matches", [ n; sel ] -> [ if Selector.any (selectors sel) (node t n) then "1" else "0" ]
+  | "matches", [ n; sel ] -> [ if matcher_of sel (node t n) then "1" else "0" ]
   | "closest", [ n; sel ] ->
     let sels = selectors sel in
     let rec up (x : Dom.node) =
@@ -1803,6 +1845,19 @@ let mark_dirt ?old t op args =
      | Some p, Some c -> recheck_children t p; if elem c then Hashtbl.replace t.dirt c.id c
      | Some p, None -> recheck_children t p
      | _ -> t.dirt_all <- true)
+  (* (a text's own data: its parent rechecked, as setData's; a <style>'s
+     text changing its sheet is the restyle's to see, Style.sheet_targets) *)
+  | "setText", _ when (match arg 0 with Some { kind = Dom.Text _ | Dom.Comment _ | Dom.Pi _; _ } -> true | _ -> false) ->
+    (match arg 0 with Some { parent = Some p; _ } -> recheck_children t p | _ -> ())
+  (* document.title: its <title> again (and its parent's children, as the
+     element may be new), not all *)
+  | "setTitle", _ ->
+    (match arg 0 with
+     | Some d ->
+       (match Dom.find (fun n -> Dom.is_html n "title") d with
+        | Some ({ parent = Some p; _ } as ti) -> recheck_children t p; Hashtbl.replace t.dirt ti.id ti
+        | _ -> ())
+     | None -> t.dirt_all <- true)
   | ("removeChild" | "setHtml" | "setText" | "replaceAll" | "normalize"), _ ->
     (match arg 0 with Some p -> recheck_children t p | None -> t.dirt_all <- true)
   (* insertAdjacentHTML: its new nodes marked by the operation; the parent

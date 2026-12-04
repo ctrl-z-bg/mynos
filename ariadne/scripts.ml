@@ -399,8 +399,8 @@ let laid_out s =
   | Some (v, page, idx, styles) when v = s.dom.version && s.laid_fresh = fresh && s.laid_ins = ins -> (page, idx, styles)
   | _ ->
     (* (laid out again: the tree changed, or a picture's size, a font arrived) *)
-    let page, styles = s.layout () in
-    let idx = Layout.index page in
+    let page, styles = Layout.timed "scripts' layout" s.layout in
+    let idx = Layout.timed "index" (fun () -> Layout.index page) in
     s.laid <- Some (s.dom.version, page, idx, styles);
     s.laid_fresh <- fresh; s.laid_ins <- ins;
     (page, idx, styles)
@@ -448,7 +448,7 @@ let geometry_of s : Dom_api.geometry =
     | Style.Len (p, q) -> px (p +. q *. float (Lazy.force of_) /. 100.) | Auto -> "auto" in
   let box n =
     let _, idx, styles = laid_out s in
-    match Layout.element_box idx n with
+    match Layout.timed "element_box" (fun () -> Layout.element_box idx n) with
     | Some r ->
       let b = match Style.get styles n with
         | Some st -> Array.map int_of_float st.border_width |> fun a ->

@@ -217,7 +217,31 @@ let sources () =
        "a rule matching none", base ^ " .zz{color:blue}", Some true;
        "@keyframes none runs", base ^ " @keyframes spin{from{opacity:0}to{opacity:1}}", Some true;
        "a ::before rule: all", base ^ " p::before{content:'-'}", None;
-       "a rule for any element: all", base ^ " *{color:blue}", None ]);
+       "a rule for any element: all", base ^ " *{color:blue}", None ];
+   (* a sheet added or taken out (a <link> arrived, a <style> a script
+      added), another kept, one edited at the same time *)
+   let lists ?(memo = false) was now =
+     let parse x = Style.number (Style.parse_sheet_unnumbered ~memo x) in
+     let tbl = Hashtbl.create 4 in
+     let get x = match Hashtbl.find_opt tbl x with Some s -> s | None -> let s = parse x in Hashtbl.replace tbl x s; s in
+     let a = List.map get was and b = List.map get now in
+     let s0 = Style.compute ~width:800 ~height:600 a doc in
+     match Style.sheet_targets ~styles:s0 a b with
+     | None -> None
+     | Some t ->
+       let e () = Hashtbl.create 1 in
+       let s1 = Style.compute ~prev:(s0, e (), e (), e ()) ~targets:t ~width:800 ~height:600 b doc in
+       Some (all_equal s1 (Style.compute ~width:800 ~height:600 b doc)) in
+   let other = ".e{color:green} i{margin:2px}" in
+   List.iter (fun (what, was, now, expect) ->
+       check ("style: sheets changed, " ^ what) (lists was now = expect);
+       check ("style: sheets changed, by their rules' parts, " ^ what) (lists ~memo:true was now = expect))
+     [ "one added last", [ base ], [ base; other ], Some true;
+       "one added first", [ base ], [ other; base ], Some true;
+       "one taken out", [ other; base ], [ base ], Some true;
+       "one added, another edited", [ base; ".c{color:blue}" ], [ base; ".c{color:red}"; other ], Some true;
+       "one added for any element: all", [ base ], [ base; "*{color:blue}" ], None;
+       "reordered: all", [ base; other ], [ other; base ], None ]);
   (* a sheet parsed rule by rule (its rules' parses kept): as parsed whole *)
   (let unit i = Printf.sprintf {|.r%d { color: red; content: "} {" } /* } { */
      @media (min-width: %dpx) { .m%d { margin: 1px } .n%d::before { content: '{' } }
@@ -707,6 +731,23 @@ let forms () =
 
 (* the DOM's operations for scripts (M6) *)
 let dom_api () =
+  (* a long selector list, indexed by its subjects: an element matches as
+     it matches the list tried whole (mynos-3a9g.89) *)
+  (let doc = Html.parse {|<div id=a class="x y" data-k=1><p>one</p><p class=x title=t>two</p><span lang=en>s</span>
+     <x-foo><x-bar data-v="q"></x-bar></x-foo><svg viewBox="0 0 1 1"><foreignObject><b>f</b></foreignObject><linearGradient/></svg></div>|} in
+   let sels = String.concat ", " [ "x-foo"; "x-bar[data-v=q]"; "#a"; ".y p"; "p.x"; "[title]"; "[viewbox]"; "foreignobject";
+                                    "lineargradient"; "div > span"; ":not(p)"; "span:first-child"; "[lang|=en]"; "b"; "#zz"; ".nope" ] in
+   let sels_no_any = String.concat ", " [ "x-foo"; "x-bar[data-v=q]"; "#a"; ".y p"; "p.x"; "[title]"; "[viewbox]"; "foreignobject";
+                                          "lineargradient"; "div > span"; "[lang|=en]"; "b"; "#zz"; ".nope" ] in
+   List.iter (fun (what, sel) ->
+       let l = Option.get (Selector.parse_list (Css.parse_values sel)) in
+       let m = Dom_api.matcher l in
+       let ok = ref true and n = ref 0 in
+       Dom.iter (fun e -> match e.kind with
+           | Dom.Element _ -> if m e <> Selector.any l e then ok := false; if m e then incr n
+           | _ -> ()) doc;
+       check ("dom api: a long selector list indexed, as tried whole, " ^ what) (!ok && !n > 5))
+     [ ("some for any element", sels); ("each with a subject's key", sels_no_any) ]);
   let doc = Html.parse {|<div id="a" class="x y"><p>one</p><p class="x">two &amp; three</p></div>|} in
   let t = Dom_api.create doc in
   let call op args = Dom_api.call t op args in
