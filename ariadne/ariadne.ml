@@ -2526,6 +2526,18 @@ let page_wide l =
        let w = if clipped then 0 else Array.fold_left (fun m (h : Layout.hit) -> max m (right h)) 0 p.Layout.hits in
        wide_of := Some (p, w); w)
 let no_paint_cache = Sys.getenv_opt "ARIADNE_NO_PAINT_CACHE" <> None
+(* (ARIADNE_DEBUG: the page's top-level items' painting, by kind: count,
+   wall-clock ms, a group's with what it holds; told every 10 s) *)
+let paint_kinds : (string, int ref * float ref) Hashtbl.t = Hashtbl.create 16
+let paint_timed depth k f =
+  if not debug || depth > 0 then f ()
+  else begin
+    let t0 = Unix.gettimeofday () in
+    Fun.protect f ~finally:(fun () ->
+        let c, t = match Hashtbl.find_opt paint_kinds k with
+          | Some p -> p | None -> let p = (ref 0, ref 0.) in Hashtbl.replace paint_kinds k p; p in
+        incr c; t := !t +. (Unix.gettimeofday () -. t0))
+  end
 let same_key a b = List.length a = List.length b && List.for_all2 ( == ) a b
 (* (ARIADNE_DEBUG: the window's frames, painted or copied, and its time in
    them, told every 10 s) *)
@@ -3383,7 +3395,12 @@ let window first =
       let rec paint_items ?target ?items l (page : Layout.page) ~ox ~oy ~vy0 ~vy1 ~depth =
       (* (on another surface: a transformed group's, drawn first as laid out) *)
       let g = Option.value target ~default:g in
-      Array.iter (fun (it : Layout.item) ->
+      (* (ARIADNE_DEBUG: each kind's painting timed, the layout parts' trace) *)
+      let kind : Layout.item -> string = function
+        | Fill _ -> "paint fill" | Text _ -> "paint text" | Image _ -> "paint image" | Bg _ -> "paint bg"
+        | Control _ -> "paint control" | Gradient _ -> "paint gradient" | Frame _ -> "paint frame"
+        | Group { mask = Some _; _ } -> "paint masked" | Group _ -> "paint group" | Round _ -> "paint round" in
+      Array.iter (fun (it : Layout.item) -> paint_timed depth (kind it) @@ fun () ->
           match it with
           | Group { m; items; gx; gy; gw; gh; clip; mask = Some texts; _ }
             when m.(0) = 1. && m.(1) = 0. && m.(2) = 0. && m.(3) = 1. ->
@@ -3683,7 +3700,37 @@ let window first =
                 [ (sx + ci a.(0), sy, rr.rw - ci a.(0) - ci a.(2), top);
                   (sx, sy + top, rr.rw, rr.rh - top - bot);
                   (sx + ci a.(6), sy + rr.rh - bot, rr.rw - ci a.(6) - ci a.(4), bot) ];
-              List.iter (fun rect -> within rect resample)
+              (* its corners: drawn straight too, then each pixel put
+                 back between what was there and what was drawn, by how
+                 much of it the rounded box covers (what the resampling
+                 gave, untransformed: the colour times the coverage over
+                 the rest; two surfaces, the items drawn twice, a corner
+                 took 1 ms: YouTube's player's buttons, 2 s in 10) *)
+              let corner ax ay bx' by' =
+                let w = bx' - ax and h = by' - ay in
+                let dp = dst.Gfx.pixels and dw = dst.Gfx.width in
+                let saved = Array.make (w * h) 0l in
+                for j = 0 to h - 1 do
+                  for i = 0 to w - 1 do saved.(j * w + i) <- Bigarray.Array1.unsafe_get dp ((ay + j) * dw + ax + i) done
+                done;
+                Gfx.with_clip ax ay w h (fun () ->
+                    paint_items ~target:dst ~items l page ~ox:tx ~oy:ty ~vy0:ay ~vy1:by' ~depth:(depth + 1));
+                for j = 0 to h - 1 do
+                  for i = 0 to w - 1 do
+                    let k = int_of_float (256. *. Layout.rr_cover rr (float (ax + i - tx) +. 0.5) (float (ay + j - ty) +. 0.5)) in
+                    if k < 256 then begin
+                      let di = (ay + j) * dw + ax + i in
+                      let o = Int32.to_int saved.(j * w + i) land 0xFFFFFF in
+                      if k <= 0 then Bigarray.Array1.unsafe_set dp di (Int32.of_int o)
+                      else begin
+                        let n = Int32.to_int (Bigarray.Array1.unsafe_get dp di) land 0xFFFFFF in
+                        let mix sh = ((((n lsr sh) land 255) * k + ((o lsr sh) land 255) * (256 - k)) lsr 8) lsl sh in
+                        Bigarray.Array1.unsafe_set dp di (Int32.of_int (mix 16 lor mix 8 lor mix 0))
+                      end
+                    end
+                  done
+                done in
+              List.iter (fun rect -> within rect corner)
                 [ (sx, sy, ci a.(0), top); (sx + rr.rw - ci a.(2), sy, ci a.(2), top);
                   (sx, sy + rr.rh - bot, ci a.(6), bot); (sx + rr.rw - ci a.(4), sy + rr.rh - bot, ci a.(4), bot) ]
             | None when whole ->
@@ -3701,6 +3748,8 @@ let window first =
          items on two surfaces of their own, then each pixel sampled back
          through the transform; cut to its rounded box, if any *)
       and resample_group l page ~dst ~inv ~items ~gx ~gy ~gw ~gh ~round ~depth x0 y0 x1 y1 =
+        paint_timed 0 (Printf.sprintf "resample %s%s" (if round <> None then "round " else "")
+                         (if (x1 - x0) * (y1 - y0) < 1000 then "small" else if (x1 - x0) * (y1 - y0) < 20000 then "medium" else "large")) @@ fun () ->
         let x0 = ref x0 and y0 = ref y0 and x1 = ref x1 and y1 = ref y1 in
         begin
             (* the source wanted, a pixel around it for the filter *)
@@ -4706,6 +4755,12 @@ incr frames_painted;
         (match Layout.take_window_profile () with
          | "" -> ()
          | p -> trace "layout parts: %s" p);
+        if Hashtbl.length paint_kinds > 0 then begin
+          let l = Hashtbl.fold (fun k (c, t) acc -> (k, !c, !t) :: acc) paint_kinds [] in
+          Hashtbl.reset paint_kinds;
+          trace "painting by kind: %s" (String.concat ", " (List.map (fun (k, c, t) -> Printf.sprintf "%s %d (%.0f ms)" k c (t *. 1000.))
+                                                                (List.sort (fun (_, _, a) (_, _, b) -> compare b a) l)))
+        end;
         (match Dom_api.take_sel_totals () with
          | [] -> ()
          | l ->
