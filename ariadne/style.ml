@@ -3842,6 +3842,52 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
       Hashtbl.iter (Hashtbl.replace table) t; Hashtbl.iter (Hashtbl.replace pseudos) p;
       kept_n := !kept_n + k; computed_n := !computed_n + c; touched := List.rev_append tl !touched) parts;
   ph "parts";
+  (* animations and transitions of elements not displayed now, cancelled
+     (CSS Animations 1 §3: display: none on an element or an ancestor ends
+     its animations; shown again, they start anew): the walk does not
+     enter a display: none subtree, so nothing else ends them, and the
+     window restyled and painted for them some 20 times a second (YouTube's
+     hidden loading spinner, four animations). An element with no style
+     now (under a display: none, or out of the document): its transitions'
+     state too. One display: none itself keeps its display's transition
+     alone (display transitioned from none, allow-discrete: CSS
+     Transitions 2; its other properties' end, none start).
+     Those of scripts (element.animate) are theirs to end *)
+  if Hashtbl.length running > 0 then begin
+    let rec connected (x : Dom.node) = match x.parent with
+      | Some p -> connected p
+      | None -> x == doc || (match x.host with Some h -> connected h | None -> false) in
+    let state (n : Dom.node) =
+      if not (connected n) then `Gone
+      else match Hashtbl.find_opt table n.id with
+        | Some st when st.display <> None_ -> `Shown
+        | Some _ -> `None_itself
+        | None -> `Gone in
+    let ended = Hashtbl.fold (fun _ n acc -> match state n with `Shown -> acc | st -> (n, st) :: acc) running [] in
+    if ended <> [] then
+      Mutex.protect anim_lock (fun () ->
+          List.iter (fun ((n : Dom.node), st) ->
+              Hashtbl.remove anim_starts n.id; Hashtbl.remove anim_info n.id;
+              if Hashtbl.length css_holds > 0 then
+                Hashtbl.filter_map_inplace (fun (id, _, _) h -> if id = n.id then None else Some h) css_holds;
+              if Hashtbl.length anim_phases > 0 then
+                Hashtbl.filter_map_inplace (fun (id, _, _) v -> if id = n.id then None else Some v) anim_phases;
+              if st = `Gone then (Hashtbl.remove trans_running n.id; Hashtbl.remove trans_seen n.id)
+              else begin
+                (* (display: none itself: display's own transition alone) *)
+                let keep l = List.filter (fun x -> fst x = "display") l in
+                let keep_r l = List.filter (fun (p, _, _, _, _, _) -> p = "display") l in
+                (match Hashtbl.find_opt trans_seen n.id with
+                 | Some l -> (match keep l with [] -> Hashtbl.remove trans_seen n.id | l -> Hashtbl.replace trans_seen n.id l)
+                 | None -> ());
+                (match Hashtbl.find_opt trans_running n.id with
+                 | Some l -> (match keep_r l with [] -> Hashtbl.remove trans_running n.id | l -> Hashtbl.replace trans_running n.id l)
+                 | None -> ())
+              end;
+              if not (Hashtbl.mem script_anims n.id) && not (Hashtbl.mem trans_running n.id) then
+                Hashtbl.remove running n.id) ended;
+          anim_state_n := Hashtbl.length anim_starts + Hashtbl.length trans_seen + Hashtbl.length trans_running)
+  end;
   last_counts := (!kept_n, !computed_n);
   last_parts := List.length parts;
   let rules = List.fold_left (fun a (sh : sheet) -> a + List.length sh.rules) 0 sheets in

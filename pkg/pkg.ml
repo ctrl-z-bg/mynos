@@ -4,9 +4,10 @@
      pkg list -i               the installed packages only (without the network)
      pkg search WORD           the packages whose name or description has WORD
      pkg info NAME             a package's description, version, licence, size
-     pkg install [-s] NAME...  download, check, install in /disk/pkg/NAME, with
-                               the packages it needs; its programs go to
-                               /disk/bin, on sh's PATH
+     pkg install [-s] NAME...  download (a bar shows the progress), check,
+                               install in /disk/pkg/NAME, with the packages
+                               it needs; its programs go to /disk/bin, on
+                               sh's PATH
      pkg remove NAME...        uninstall
      pkg optimize NAME...      compile an installed package's programs to
                                native code here (/disk/ocaml's ocamlopt:
@@ -70,11 +71,70 @@ let rec rm_rf p =
 
 (* {1 The network} *)
 
-let download url =
-  match Http.get ~timeout:60000 url with
-  | { Http.status = 200; body; _ } -> body
-  | r -> fail "%s: %d %s" url r.Http.status r.reason
-  | exception Http.Error m -> fail "%s: %s" url m
+(* A download's progress, as the body comes (mynos-iltn): on a console
+   (pkg's output not redirected: no MYNOS_STDOUT), a bar redrawn in
+   place, "\r" taking it back to its line's start; for the Packages
+   window, "NAME RECEIVED TOTAL" in the file MYNOS_PKG_PROGRESS names,
+   removed when the download ends. *)
+let progress_file () =
+  match Sys.getenv_opt progress_env with Some f when f <> "" -> Some f | _ -> None
+
+let on_console () =
+  not !quiet && (match Sys.getenv_opt "MYNOS_STDOUT" with Some s -> s = "" | None -> true)
+
+let bar_cells = 30
+
+let progress_line got total =
+  let total = max total got in
+  let filled = if total = 0 then bar_cells else got * bar_cells / total in
+  (* the sizes padded: a shorter line ("1.3 MB" after "1012 KB") leaves
+     nothing of the longer one *)
+  Printf.sprintf "\r  [%s%s] %3d%%  %-20s"
+    (String.make filled '=') (String.make (bar_cells - filled) ' ')
+    (if total = 0 then 100 else got * 100 / total)
+    (size_text got ^ " of " ^ size_text total)
+
+(* [url]'s body; with [progress] (a name, the size expected), its
+   progress shown as it comes *)
+let download ?progress url =
+  let file = progress_file () and console = on_console () in
+  let shown = ref (-1) and drawn = ref false in
+  let report name total got =
+    let total' = max total got in
+    let step = if total' = 0 then 100 else got * 100 / total' in
+    if step <> !shown then begin
+      shown := step;
+      if console then begin
+        print_string (progress_line got total); flush stdout; drawn := true
+      end;
+      Option.iter (fun f ->
+          try write f (Printf.sprintf "%s %d %d\n" name got total) with Sys_error _ -> ())
+        file
+    end in
+  let buf = Buffer.create (match progress with Some (_, n) -> max n 4096 | None -> 65536) in
+  let stream status hs =
+    match progress with
+    | Some (name, size) when status = 200 ->
+      (* the size the index says, else the server's *)
+      let total = if size > 0 then size else
+          match List.assoc_opt "content-length" hs with
+          | Some l -> Option.value ~default:0 (int_of_string_opt (String.trim l))
+          | None -> 0 in
+      report name total 0;
+      Some (fun data -> Buffer.add_string buf data; report name total (Buffer.length buf))
+    | _ -> None in
+  let finish () =
+    if !drawn then (print_string "\n"; flush stdout);
+    Option.iter (fun f ->
+        if progress <> None && Sys.file_exists f then
+          try Sys.remove f with Sys_error _ -> ()) file in
+  Fun.protect ~finally:finish (fun () ->
+      match Http.request ~timeout:60000 ~stream url with
+      | { Http.status = 200; truncated = true; _ } when progress <> None ->
+        fail "%s: the connection ended after %d bytes" url (Buffer.length buf)
+      | { Http.status = 200; body; _ } -> if progress <> None then Buffer.contents buf else body
+      | r -> fail "%s: %d %s" url r.Http.status r.reason
+      | exception Http.Error m -> fail "%s: %s" url m)
 
 (* index-2.json (format 2: native packages too), else index.json (format
    1, what MyNOS 1.0's pkg reads) *)
@@ -406,7 +466,7 @@ let rec install ~source ?(chain = []) name =
   let url = if String.starts_with ~prefix:"http://" e.archive
             || String.starts_with ~prefix:"https://" e.archive then e.archive
     else base () ^ e.archive in
-  let data = download url in
+  let data = download ~progress:(e.name, e.size) url in
   if String.length data <> e.size then
     fail "%s: %d bytes, the index says %d" e.archive (String.length data) e.size;
   if Digest.BLAKE256.(to_hex (string data)) <> e.hash then
