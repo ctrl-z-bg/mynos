@@ -9,7 +9,8 @@
    redirections < > >>; pipes | (run one after the other, through a file
    in /tmp); * and ? in file names; comments with #. Built in: cd, pwd,
    echo, cat, ls, cp, mv, rm, mkdir, rmdir, touch, export, unset, env,
-   which, source (.), free, clear, help, exit; ask REQUEST (a language
+   which, source (.), free, clear, help, exit; wifi (a Raspberry Pi's
+   Wi-Fi: its networks, joining one); ask REQUEST (a language
    model proposes a command, run once confirmed). Other commands are searched
    in PATH (also as NAME.opt, a program compiled native by pkg optimize,
    then NAME.byte): bytecode runs on ocamlrun; a file whose
@@ -394,7 +395,7 @@ let rec run_program ?(background = false) file args c =
 let builtins = [ "cd"; "pwd"; "echo"; "cat"; "ls"; "cp"; "mv"; "rm"; "mkdir";
                  "rmdir"; "touch"; "export"; "unset"; "env"; "which"; "source";
                  "free"; "ps"; "kill"; "clear"; "help"; "exit"; "true"; "false"; "ocaml";
-                 "ifconfig"; "ping"; "host"; "ask"; "keymap"; "version"; "nproc" ]
+                 "ifconfig"; "ping"; "host"; "wifi"; "ask"; "keymap"; "version"; "nproc" ]
 
 (* every command: built-ins, and the programs of PATH (NAME.byte and
    NAME.opt as NAME, and files without an extension) *)
@@ -455,7 +456,8 @@ let help out =
     "MyNOS sh. Built in: cd pwd echo cat ls [-l] [-a] cp mv rm mkdir rmdir touch\n\
      export unset env which source free nproc ps kill clear help exit version;\n\
      PROGRAM & runs it in the background ($! its pid); kill PID|SERVICE;\n\
-     network: ifconfig, ping HOST [COUNT], host NAME.\n\
+     network: ifconfig, ping HOST [COUNT], host NAME;\n\
+     wifi [scan|connect NAME [PASSPHRASE]|disconnect|on|off]: a Pi's Wi-Fi.\n\
      Programs: edit FILE, ocamlc, kilo, hello, ocaml (the OCaml toplevel),\n\
      trace COMMAND (record what the system does meanwhile), llm QUESTION,\n\
      agent TASK (a language model does it with tools, asking first)...\n\
@@ -487,6 +489,86 @@ let is_address s =
   | _ -> false
 
 let resolve n host = if is_address host then host else Net.call n (Net.Resolve host)
+
+(* ---- wifi: a Raspberry Pi's Wi-Fi (wifid, Wifi; mynos-xfq8) ----
+
+     wifi                              connected or not, to which network
+     wifi scan                         the networks in range
+     wifi connect NAME [PASSPHRASE]    join one (WPA2; open without a
+                                       passphrase), remembered in
+                                       /disk/wifi.env for the next start
+     wifi disconnect                   leave it
+     wifi off, wifi on                 the Wi-Fi turned off (nothing joined:
+                                       a cable plugged in is taken), or on
+                                       (the network remembered joined) *)
+
+let wifi_usage = "usage: wifi [scan | connect NAME [PASSPHRASE] | disconnect | on | off]"
+
+let wifi out args =
+  let run w = match args with
+    | [] when not (Wifi.call w Wifi.Enabled) ->
+      output_string out "off (wifi on turns it on)\n"; 0
+    | [ "off" ] ->
+      ignore (Wifi.call w (Wifi.Enable false));
+      output_string out "the Wi-Fi is off; a cable plugged in is used\n"; 0
+    | [ "on" ] ->
+      Printf.fprintf out "turning the Wi-Fi on...\n%!";
+      ignore (Wifi.call w (Wifi.Enable true));
+      (match Wifi.call w Wifi.Status with
+       | true, ssid -> Printf.fprintf out "on, connected to %s\n" ssid
+       | false, _ -> output_string out "on, not connected (wifi scan, wifi connect NAME PASSPHRASE)\n");
+      0
+    | [] ->
+      (match Wifi.call w Wifi.Status with
+       | true, ssid ->
+         let s = Wifi.call w Wifi.Signal in
+         Printf.fprintf out "connected to %s%s\n" ssid
+           (if s <> 0 then Printf.sprintf " (%d dBm)" s else "")
+       | false, "" -> output_string out "not connected (wifi scan, wifi connect NAME PASSPHRASE)\n"
+       | false, ssid -> Printf.fprintf out "not connected (%s: joining, or out of range)\n" ssid);
+      0
+    | [ "scan" ] ->
+      Printf.fprintf out "scanning...\n%!";
+      (match Wifi.call w Wifi.Scan with
+       | [] -> output_string out "no networks in range\n"
+       | l ->
+         let current = match Wifi.call w Wifi.Status with true, s -> s | false, _ -> "" in
+         Printf.fprintf out "  %-32s %8s %4s  %s\n" "NAME" "SIGNAL" "CH" "SECURITY";
+         List.iter (fun (n : Wifi.network) ->
+             Printf.fprintf out "%s %-32s %4d dBm %4d  %s\n"
+               (if n.ssid = current then "*" else " ") n.ssid n.signal n.channel
+               (match n.security with
+                | Wifi.Other -> "other (not WPA2: cannot join)"
+                | s -> Wifi.security_name s))
+           l);
+      0
+    | "connect" :: ssid :: ([] | [ _ ] as rest) ->
+      let pass = match rest with [ p ] -> p | _ -> "" in
+      if pass <> "" && (String.length pass < 8 || String.length pass > 63) then begin
+        error "wifi: a WPA2 passphrase is 8 to 63 characters"; 2
+      end else begin
+        Printf.fprintf out "connecting to %s...\n%!" ssid;
+        Wifi.call w (Wifi.Join (ssid, pass));
+        Printf.fprintf out "connected to %s (remembered in /disk/wifi.env); \
+                           the address comes by DHCP (ifconfig)\n" ssid;
+        0
+      end
+    | [ "disconnect" ] ->
+      Wifi.call w Wifi.Disconnect;
+      output_string out "disconnected\n";
+      0
+    | _ -> error "%s" wifi_usage; 2 in
+  match args with
+  | [] | [ "scan" ] | [ "disconnect" ] | [ "on" ] | [ "off" ] | "connect" :: _ :: ([] | [ _ ]) ->
+    (match Wifi.connect () with
+     | exception Mynos.Error _ ->
+       error "wifi: no Wi-Fi on this machine (wifid runs on a Raspberry Pi 4, 400 or CM4)"; 1
+  | w ->
+       (try run w with
+        | Ipc.Remote_error (_, m) -> error "wifi: %s" m; 1
+        | Ipc.Protocol_error m -> error "wifi: %s" m; 1
+        | Mynos.Error _ -> error "wifi: wifid is not answering"; 1))
+  | _ -> error "%s" wifi_usage; 2
 
 (* ---- ask: a request in natural language, a command proposed by a
    language model (llmd, doc/decisions/llm.md), run only once the user
@@ -527,7 +609,8 @@ let ask_context () =
      no arithmetic, no if/for/while, no functions, no command substitution.";
     "Built in: cd pwd echo cat ls (ls -l: sizes) cp mv rm mkdir rmdir touch \
      export unset env which source free nproc clear help exit true false; \
-     ifconfig, ping HOST [COUNT], host NAME (DNS). Programs: fetch [-i] [-o \
+     ifconfig, ping HOST [COUNT], host NAME (DNS), wifi [scan | connect NAME \
+     [PASSPHRASE] | disconnect | on | off] (a Raspberry Pi's Wi-Fi). Programs: fetch [-i] [-o \
      FILE] [-H 'Name: value'] [-d DATA] URL (HTTP and HTTPS); llm QUESTION \
      (a language model); trace COMMAND; edit FILE and kilo FILE (editors); \
      pkg list|info|install|remove|update (packages: demos and programs from \
@@ -722,6 +805,7 @@ let rec builtin name args c out =
    | "host", [ name ] ->
      ok := with_net (fun n -> Printf.fprintf out "%s has address %s\n" name
                         (Net.call n (Net.Resolve name)))
+   | "wifi", _ -> ok := wifi out args
    | "clear", _ -> output_string out "\027[H\027[2J"
    | "help", _ -> help out
    | "keymap", [] ->
@@ -757,7 +841,7 @@ let rec builtin name args c out =
 and is_builtin = function
   | "cd" | "pwd" | "echo" | "cat" | "ls" | "cp" | "mv" | "rm" | "mkdir" | "rmdir"
   | "touch" | "export" | "unset" | "env" | "which" | "source" | "." | "free" | "ps" | "kill"
-  | "clear" | "help" | "exit" | "true" | "false" | "ifconfig" | "ping" | "host"
+  | "clear" | "help" | "exit" | "true" | "false" | "ifconfig" | "ping" | "host" | "wifi"
   | "ask" | "keymap" | "version" | "nproc" -> true
   | _ -> false
 

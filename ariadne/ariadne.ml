@@ -2285,6 +2285,70 @@ let damage_check = Sys.getenv_opt "ARIADNE_DAMAGE_CHECK" <> None
    cut to what was seen): a new picture alone repaints just them *)
 let video_rects : (int * int * int * int) list ref = ref []
 
+(* ---- the video domain (mynos-gyzz): a video drawn 1:1 in the window is
+   shown by a domain of its own, each picture as mediad shows it,
+   whatever the page's scripts and painting do meanwhile (a Short on a Pi
+   was choppy: the window's loop drew the pictures between them). The
+   page in the video's rectangle is painted twice, its box filled black
+   (lb) and white (lwh): a picture v is then lb + (lwh - lb) * v / 255
+   (video_compose, gfx_stubs.c), the page's items over it, its rounded corners
+   and clips included (blending is linear in what is under it). The
+   window is drawn in a buffer of its own (Gui.run ~back), copied to
+   displayd's pixels under Gui.present_lock, where the domain composes,
+   under the same lock, and tells displayd the rectangle.
+   ARIADNE_VIDEO_DOMAIN=0: the window's loop draws them, as before. ---- *)
+let video_domain =
+  Sys.getenv_opt "ARIADNE_VIDEO_DOMAIN" <> Some "0"
+  && (match Sys.getenv_opt "MYNOS_DISPLAY" with None | Some "" | Some "display" -> true | Some _ -> false)
+type vlayer = { lid : int; ring : Gfx.t; bx : int; by : int; bw : int; bh : int;
+                lx : int; ly : int; lw : int; lh : int; lb : Gfx.t; lwh : Gfx.t; mutable seq : int }
+let vlayers : vlayer list Atomic.t = Atomic.make []
+let vwindow : Display.window option Atomic.t = Atomic.make None
+let video_shown_by_domain = Atomic.make 0
+(* painting the layers: a video's box filled with this colour *)
+let video_fill : int option ref = ref None
+(* the videos the last painting drew: id, ring, box, the part drawn, and
+   whether straight in the window (else on a transformed group's surface) *)
+let videos_drawn : (int * Gfx.t * bool * (int * int * int * int) * (int * int * int * int)) list ref = ref []
+(* the picture mediad shows now, composed into the window's pixels; its rectangle *)
+(* (the runtime's, this tree's on: not in mynos.cma's Gfx, which packages
+   built for MyNOS 1.0.1 link against its primitives) *)
+external video_compose : Gfx.t -> int -> int -> Gfx.t -> Gfx.t -> Gfx.t -> int -> int -> int -> int -> unit
+  = "caml_gfx_video_compose_byte" "caml_gfx_video_compose"
+let compose_layer (win : Display.window) l =
+  let seq, slot = Media_element.shown l.ring in
+  if seq > 0 && slot >= 0 && slot < Media_element.ring_slots then begin
+    video_compose win.Display.pixels l.lx l.ly l.lb l.lwh l.ring (l.lx - l.bx)
+      (Media.vring_rows l.bw + slot * l.bh + (l.ly - l.by)) l.lw l.lh;
+    l.seq <- seq;
+    Some (l.lx, l.ly, l.lw, l.lh)
+  end else None
+(* every video the last painting drew has its layers: the domain shows
+   their pictures, a new one paints nothing in the window's loop *)
+let vd_covering = ref false
+let video_domain_started = ref false
+let start_video_domain () =
+  if not !video_domain_started then begin
+    video_domain_started := true;
+    Gui.present_hook := (fun win -> List.iter (fun l -> ignore (compose_layer win l)) (Atomic.get vlayers));
+    Mynos.log "ariadne: the video domain shows the videos' pictures\n";
+    ignore (Domain.spawn (fun () ->
+        let rec loop () =
+          (match Atomic.get vwindow with
+           | Some win ->
+             let fresh = List.filter (fun l -> fst (Media_element.shown l.ring) <> l.seq) (Atomic.get vlayers) in
+             if fresh <> [] then begin
+               let rects = Mutex.protect Gui.present_lock (fun () -> List.filter_map (compose_layer win) fresh) in
+               List.iter (fun (x, y, w, h) ->
+                   Atomic.incr video_shown_by_domain;
+                   try Display.damage ~x ~y ~w ~h win with Ipc.Remote_error _ | Mynos.Error _ -> ()) rects
+             end
+           | None -> ());
+          Mynos.sleep 0.004;
+          loop () in
+        try loop () with e -> Mynos.log (Printf.sprintf "ariadne: the video domain stopped: %s\n" (Printexc.to_string e))))
+  end
+
 (* text selected on the page shown: from and to in reading order (page
    coordinates), what painting and copying read; a word is in it if it is
    on a line between them, on the first line from the first point on, on
@@ -2579,7 +2643,7 @@ let window first =
   let guarded f ui st = try f ui st with
     | Gui.Quit -> raise Gui.Quit
     | e -> Mynos.log (Printf.sprintf "ariadne: a frame failed: %s\n" (Printexc.to_string e)); st in
-  Gui.run ~title:"Ariadne" ~tick:0.1 ~resizable:(400, 300) 900 640 st0 @@ guarded (fun ui _ ->
+  Gui.run ~title:"Ariadne" ~tick:0.1 ~resizable:(400, 300) ~back:video_domain 900 640 st0 @@ guarded (fun ui _ ->
       (* the page's tree, unless its scripts have it now: then the page as
          last laid out, and nothing done to the tree this frame *)
       let locked = Mutex.try_lock Scripts.dom_lock in
@@ -2887,7 +2951,8 @@ let window first =
       mark "before anim";
       anim_tick st.shown ~top:!offset ~view_h:box_h;
       (* (a video playing: its pictures drawn as mediad shows them) *)
-      Gui.set_tick (if Media_element.videos_playing () then Some 0.02 else None);
+      Gui.set_tick (if Media_element.videos_playing () then Some (if !vd_covering then 0.1 else 0.02) else None);
+      if video_domain then Atomic.set vwindow (Some ui.Gui.window);
       mark "anim";
       refresh st.shown ~locked;
       mark "refresh";
@@ -3177,6 +3242,7 @@ let window first =
       (* a page's items, its origin on the screen at (ox, oy), drawn where
          they are within the band vy0..vy1; an iframe's document drawn in
          its box (a page of its own: paint_frame) *)
+      let window_g = g in
       let rec paint_items ?target ?items l (page : Layout.page) ~ox ~oy ~vy0 ~vy1 ~depth =
       (* (on another surface: a transformed group's, drawn first as laid out) *)
       let g = Option.value target ~default:g in
@@ -3239,11 +3305,14 @@ let window first =
             let yy = oy + y in
             if yy + h > vy0 && yy < vy1 && op > 0 && w > 0 && h > 0 then begin
               incr drawn;
-              (let x0 = ox + x and y0 = max yy vy0 and x1 = ox + x + w and y1 = min (yy + h) vy1 in
-               let x0, y0, x1, y1 = match Gfx.clip () with
-                 | Some (cx, cy, cw, ch) -> (max x0 cx, max y0 cy, min x1 (cx + cw), min y1 (cy + ch))
-                 | None -> (x0, y0, x1, y1) in
-               if x1 > x0 && y1 > y0 then video_rects := (x0, y0, x1 - x0, y1 - y0) :: !video_rects);
+              let drawn_part =
+                let x0 = ox + x and y0 = max yy vy0 and x1 = ox + x + w and y1 = min (yy + h) vy1 in
+                let x0, y0, x1, y1 = match Gfx.clip () with
+                  | Some (cx, cy, cw, ch) -> (max x0 cx, max y0 cy, min x1 (cx + cw), min y1 (cy + ch))
+                  | None -> (x0, y0, x1, y1) in
+                let x0 = max x0 0 and y0 = max y0 0 and x1 = min x1 g.Gfx.width and y1 = min y1 g.Gfx.height in
+                if x1 > x0 && y1 > y0 then Some (x0, y0, x1 - x0, y1 - y0) else None in
+              Option.iter (fun r -> video_rects := r :: !video_rects) drawn_part;
               let rest = String.sub src 6 (String.length src - 6) in
               let id, poster = match String.index_opt rest '\n' with
                 | Some i -> (String.sub rest 0 i, Some (String.sub rest (i + 1) (String.length rest - i - 1)))
@@ -3253,14 +3322,20 @@ let window first =
                   let x0 = max x0 x and y0 = max y0 y and x1 = min x1 (x + w) and y1 = min y1 (y + h) in
                   if x1 > x0 && y1 > y0 then Gfx.with_clip (ox + x0) (oy + y0) (x1 - x0) (y1 - y0) draw
                 | None -> draw () in
-              let shown = match Option.bind (Option.bind (int_of_string_opt id) Dom_api.video_res) (fun res -> Media_element.video_ring res ~w ~h) with
-                | Some ring ->
+              let ring = Option.bind (Option.bind (int_of_string_opt id) Dom_api.video_res) (fun res -> Media_element.video_ring res ~w ~h) in
+              (match !video_fill, ring, int_of_string_opt id, drawn_part with
+               | None, Some r, Some vid, Some part ->
+                 videos_drawn := (vid, r, g == window_g, (ox + x, yy, w, h), part) :: !videos_drawn
+               | _ -> ());
+              let shown = match !video_fill, ring with
+                | Some c, _ -> clipped (fun () -> Gfx.fill g (ox + x) yy w h c); true
+                | None, Some ring ->
                   let seq, slot = Media_element.shown ring in
                   if seq > 0 && slot >= 0 && slot < Media_element.ring_slots then begin
                     clipped (fun () -> Gfx.blit ring 0 (Media.vring_rows w + slot * h) g (ox + x) yy w h);
                     true
                   end else false
-                | None -> false in
+                | None, None -> false in
               (* (its poster until its first picture) *)
               (match poster with
                | Some p when not shown ->
@@ -3736,7 +3811,7 @@ let window first =
                     :: Obj.repr (version l) :: Obj.repr (st.popup = None) :: frames in
           (* (the videos' pictures apart: a new one alone, only their boxes
              painted again, over the page kept) *)
-          let key = Obj.repr (Media_element.video_seq ()) :: key in
+          let key = Obj.repr (if !vd_covering then 0 else Media_element.video_seq ()) :: key in
           (* (a focused field's caret needs the painting; the frames' lives
              too while the tree is held, for a copy of the last frame) *)
           let keepable = st.focus = None && st.popup = None && not no_paint_cache in
@@ -3764,7 +3839,9 @@ let window first =
           let clip_box (x, y, w, h) =
             let ax = max box_x x and ay = max box_y y and bx = min (box_x + box_w) (x + w) and by = min (box_y + box_h) (y + h) in
             if bx > ax && by > ay then Some (ax, ay, bx - ax, by - ay) else None in
+          let vd_paint : [ `Kept | `Whole | `Part of (int * int * int * int) list ] ref = ref `Kept in
           let draw_whole () =
+            vd_paint := `Whole; videos_drawn := [];
             frame_mode := `Draw;
             Fun.protect ~finally:(fun () -> frame_mode := `All) (fun () ->
                 paint_items l page ~ox:page_x ~oy:top ~vy0:box_y ~vy1:(box_y + box_h) ~depth:0) in
@@ -3772,7 +3849,7 @@ let window first =
            | Some (buf, k), _ when copyable && not !kept_incomplete && same_key k key ->
              incr frames_kept;
              Gfx.blit buf 0 0 g box_x box_y box_w box_h
-           | Some (buf, k), Some old when keepable && not !kept_incomplete && !video_rects = [] && base_same k
+           | Some (buf, k), Some old when keepable && not !kept_incomplete && (!video_rects = [] || !vd_covering) && base_same k
                                          && not (frame_in_group page.items) ->
              let tp0 = now () in
              (* the frames' lives, all, as a painting runs them *)
@@ -3801,6 +3878,7 @@ let window first =
              (match rects with
               | Some rects when area <= box_w * box_h / 4 ->
                 incr frames_damaged;
+                vd_paint := `Part rects; videos_drawn := [];
                 Gfx.blit buf 0 0 g box_x box_y box_w box_h;
                 frame_mode := `Draw;
                 Fun.protect ~finally:(fun () -> frame_mode := `All) (fun () ->
@@ -3841,6 +3919,7 @@ incr frames_painted;
              to_keep := Some key; to_keep_page := Some page
            | _ ->
 incr frames_painted;
+             vd_paint := `Whole; videos_drawn := [];
              frames_drawn := [];
              Hashtbl.reset frames_prepared;
              video_rects := [];
@@ -3852,6 +3931,77 @@ incr frames_painted;
              (* kept once Gui.scroll has returned: its clip (the window's
                 coordinates) would cut the copy (the buffer's) *)
              to_keep := Some key; to_keep_page := Some page);
+          (* the video domain's layers: made again for the videos a whole
+             painting drew, or those a partial one touched (one moved, or
+             one drawn only through a transform: none, the loop draws them) *)
+          if video_domain then begin
+            let make (vid, ring, (bx, by, bw, bh), (lx, ly, lw, lh)) =
+              let paint c =
+                video_fill := Some c;
+                Fun.protect ~finally:(fun () -> video_fill := None; frame_mode := `All) (fun () ->
+                    frame_mode := `Draw;
+                    Gfx.with_clip lx ly lw lh (fun () ->
+                        Gfx.fill g lx ly lw lh page.background;
+                        paint_items l page ~ox:page_x ~oy:top ~vy0:ly ~vy1:(ly + lh) ~depth:0));
+                let b = Gfx.create lw lh in
+                (* (unclipped: a blit cuts its destination to the clip in
+                   force, the page's box's, in the window's coordinates) *)
+                Gfx.without_clip (fun () -> Gfx.blit g lx ly b 0 0 lw lh);
+                b in
+              (* (the frame's own painting there kept: the poster, before a picture) *)
+              let own = Gfx.create lw lh in
+              Gfx.without_clip (fun () -> Gfx.blit g lx ly own 0 0 lw lh);
+              let lb = paint 0x000000 in
+              let lwh = paint 0xFFFFFF in
+              Gfx.without_clip (fun () -> Gfx.blit own 0 0 g lx ly lw lh);
+              { lid = vid; ring; bx; by; bw; bh; lx; ly; lw; lh; lb; lwh; seq = -1 } in
+            (* each video once: its box, the bounds of its parts drawn straight *)
+            let videos () =
+              let ids = List.sort_uniq compare (List.map (fun (v, _, _, _, _) -> v) !videos_drawn) in
+              List.map (fun vid ->
+                  let mine = List.filter (fun (v, _, _, _, _) -> v = vid) !videos_drawn in
+                  let straight = List.filter (fun (_, _, d, _, _) -> d) mine in
+                  match straight with
+                  | [] -> Error vid
+                  | (_, ring, _, box, _) :: _ ->
+                    let x0 = List.fold_left (fun a (_, _, _, _, (x, _, _, _)) -> min a x) max_int straight
+                    and y0 = List.fold_left (fun a (_, _, _, _, (_, y, _, _)) -> min a y) max_int straight
+                    and x1 = List.fold_left (fun a (_, _, _, _, (x, _, w, _)) -> max a (x + w)) min_int straight
+                    and y1 = List.fold_left (fun a (_, _, _, _, (_, y, _, h)) -> max a (y + h)) min_int straight in
+                    let bx, by, bw, bh = box in
+                    let x0 = max x0 bx and y0 = max y0 by and x1 = min x1 (bx + bw) and y1 = min y1 (by + bh) in
+                    if x1 > x0 && y1 > y0 then Ok (vid, ring, box, (x0, y0, x1 - x0, y1 - y0)) else Error vid) ids in
+            let set ls covering =
+              if debug then
+                trace "video domain: %d layers%s" (List.length ls)
+                  (String.concat "" (List.map (fun l -> Printf.sprintf " [%d,%d %dx%d]" l.lx l.ly l.lw l.lh) ls));
+              Atomic.set vlayers ls;
+              vd_covering := covering && ls <> [];
+              if ls <> [] then start_video_domain () in
+            (match !vd_paint with
+             | _ when st.popup <> None -> set [] false   (* (a list open over the page: the loop draws) *)
+             | `Kept -> ()
+             | `Whole ->
+               let vs = videos () in
+               if List.exists Result.is_error vs then set [] false
+               else set (List.map make (List.filter_map Result.to_option vs)) true
+             | `Part rects ->
+               let old = Atomic.get vlayers in
+               let vs = videos () in
+               let fits = function
+                 | Ok (vid, ring, (bx, by, bw, bh), _) ->
+                   List.exists (fun lr -> lr.lid = vid && lr.ring == ring && lr.bx = bx && lr.by = by && lr.bw = bw && lr.bh = bh) old
+                 | Error _ -> false in
+               if not (List.for_all fits vs) then begin
+                 (* (a video moved, or another: a whole painting next) *)
+                 set [] false;
+                 to_keep := None
+               end else begin
+                 let touches lr = List.exists (fun (x, y, w, h) ->
+                     x < lr.lx + lr.lw && lr.lx < x + w && y < lr.ly + lr.lh && lr.ly < y + h) rects in
+                 set (List.map (fun lr -> if touches lr then make (lr.lid, lr.ring, (lr.bx, lr.by, lr.bw, lr.bh), (lr.lx, lr.ly, lr.lw, lr.lh)) else lr) old) true
+               end)
+          end;
           (* the caret of the editing host the keys go to (its page's or
              frame's layout's box for the selection's position), over the
              page, cut to the page's or the frame's box *)
