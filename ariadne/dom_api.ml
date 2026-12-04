@@ -1195,7 +1195,7 @@ let call_ t op (args : string list) : string list =
   (* a CSS colour (a canvas's styles): red, green, blue, alpha (0-255) *)
   | "cssColor", [ c ] ->
     (match Style.color ~current:0 (Css.parse_values c) with
-     | Some v -> List.map string_of_int [ (v lsr 16) land 255; (v lsr 8) land 255; v land 255; (v lsr 24) land 255 ]
+     | Some c -> let v = Argb.rgb c in List.map string_of_int [ (v lsr 16) land 255; (v lsr 8) land 255; v land 255; Argb.alpha c ]
      | None -> [])
   | "canvasText", [ family; weight; italic; size; s; mask ] -> canvas_text t family weight italic size s mask
   (* Web Animations: an element's script animations, all of them, in

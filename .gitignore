@@ -102,6 +102,8 @@ llm.env
 
 # Ariadne: generated OCaml (the test pages, their expected texts, the named
 # character references) and the test runner's copy of Json
+ariadne/argb.ml
+ariadne/sha1.ml
 ariadne/pages.ml
 ariadne/expected.ml
 ariadne/expected_layout.ml

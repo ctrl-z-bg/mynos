@@ -41,10 +41,10 @@ type line_height = Lh_normal | Lh_px of float | Lh_factor of float
    its stops: a colour (0xAARRGGBB) and where (along the gradient: a
    length or percentage; None: spread between its neighbours); conic and
    radial ones as one colour, their stops' average *)
-type gradient = { angle : float; stops : (int * length option) list }
+type gradient = { angle : float; stops : (Argb.t * length option) list }
 
 (* SVG's paint: fill, stroke *)
-type paint = Paint_none | Paint_color of int | Paint_current
+type paint = Paint_none | Paint_color of Argb.t | Paint_current
 
 type layer_size = Size_auto | Cover | Contain | Size of length * length   (* Auto: from the ratio *)
 type layer = {
@@ -73,12 +73,12 @@ type t = {
   mutable float_ : string;
   mutable color : int;                (* 0xRRGGBB *)
   mutable color_a : int;              (* its alpha, 0 to 255 (color: transparent, 0) *)
-  mutable text_fill : int;            (* -webkit-text-fill-color, 0xAARRGGBB (AA 255: opaque); -1: currentcolor *)
+  mutable text_fill : Argb.t;         (* -webkit-text-fill-color, 0xAARRGGBB (AA 255: opaque); -1: currentcolor *)
   mutable bg_clip_text : bool;        (* background-clip: text (the background seen through the box's text) *)
   mutable legacy_box : bool;          (* display: -webkit-box or -webkit-inline-box (a flex container whose direction is its orient's) *)
   mutable box_vertical : bool;        (* -webkit-box-orient: vertical or block-axis *)
   mutable line_clamp : int;           (* line-clamp, -webkit-line-clamp: its lines at most (0: none) *)
-  mutable background : int;           (* 0xAARRGGBB; alpha 0: transparent *)
+  mutable background : Argb.t;        (* 0xAARRGGBB; alpha 0: transparent *)
   mutable font_size : float;
   mutable font_weight : int;
   mutable italic : bool;
@@ -100,7 +100,7 @@ type t = {
   mutable border_width : float array;
   mutable border_style : bool array;  (* a visible style (not none or hidden) *)
   mutable border_declared : bool;     (* the page's sheets or style attribute set its border (a form control: no native frame then) *)
-  mutable border_color : int array;   (* -1: currentcolor *)
+  mutable border_color : Argb.t array;   (* -1 (Argb.none): currentcolor *)
   mutable width : length;
   mutable height : length;
   mutable width_kw : string;          (* width: fit-content ("fit"), min-content ("min"), max-content ("max"), else "" (width Auto then) *)
@@ -210,13 +210,13 @@ type t = {
 }
 
 let initial () = {
-  display = Inline; position = Static; float_ = "none"; color = 0x000000; color_a = 255; text_fill = -1;
-  bg_clip_text = false; legacy_box = false; box_vertical = false; line_clamp = 0; background = 0;
+  display = Inline; position = Static; float_ = "none"; color = 0x000000; color_a = 255; text_fill = Argb.none;
+  bg_clip_text = false; legacy_box = false; box_vertical = false; line_clamp = 0; background = Argb.transparent;
   font_size = 16.; font_weight = 400; italic = false; font_family = "serif";
   line_height = Lh_normal; text_align = Left; legacy_align = None; text_indent = Len (0., 0.); white_space = Normal;
   underline = false; line_through = false; overline = false; transform = No_transform;
   margin = Array.make 4 (Len (0., 0.)); padding = Array.make 4 (Len (0., 0.));
-  border_width = Array.make 4 3.; border_style = Array.make 4 false; border_color = Array.make 4 (-1); border_declared = false;
+  border_width = Array.make 4 3.; border_style = Array.make 4 false; border_color = Array.make 4 Argb.none; border_declared = false;
   width = Auto; height = Auto; min_width = Auto; max_width = Auto;
   min_height = Auto; max_height = Auto; border_box = false; visible = true; pointer_events = true;
   list_style = "disc"; custom = Smap.empty; custom_from = Smap.empty; custom_own = [];
@@ -235,7 +235,7 @@ let initial () = {
   t_props = [ "all" ]; t_durs = [ 0. ]; t_delays = [ 0. ]; t_timings = [ [ Tok (Ident "ease") ] ];
   content = None; caption_bottom = false; bg = new_layer (); mask = new_layer (); tfm = [];
   tf_translate = None; tf_rotate = None; tf_scale = None; torigin = (Len (0., 50.), Len (0., 50.)); radii = None;
-  fill = Paint_color 0xFF000000; stroke = Paint_none; stroke_width = Len (1., 0.); svg_set = 0;
+  fill = Paint_color (Argb.opaque 0); stroke = Paint_none; stroke_width = Len (1., 0.); svg_set = 0;
   border_image = None; border_fill = false; border_outset = Array.make 4 (Len (0., 0.)); extra = [] }
 
 (* each property's initial value and whether it inherits (webref's) *)
@@ -358,7 +358,7 @@ let named_colors = [
   "buttonborder", 0x767676; "field", 0xFFFFFF; "fieldtext", 0x000000; "graytext", 0x808080;
   "highlight", 0x3399FF; "highlighttext", 0xFFFFFF; "mark", 0xFFFF00; "marktext", 0x000000 ]
 
-let opaque rgb = 0xFF000000 lor rgb
+let opaque = Argb.opaque
 let clamp lo hi v = if v < lo then lo else if v > hi then hi else v
 
 (* the numbers of rgb() and hsl(), with commas or not, and "/ alpha" *)
@@ -383,11 +383,11 @@ let hsl_to_rgb h s l =
   (c (hue (h +. 1. /. 3.)) lsl 16) lor (c (hue h) lsl 8) lor c (hue (h -. 1. /. 3.))
 
 (* a colour, as 0xAARRGGBB; [current] for currentcolor *)
-let rec color ~current (v : cv list) : int option =
+let rec color ~current (v : cv list) : Argb.t option =
   match List.filter (fun c -> c <> Tok Whitespace) v with
   | [ Tok (Ident name) ] ->
     (match String.lowercase_ascii name with
-     | "transparent" -> Some 0
+     | "transparent" -> Some Argb.transparent
      | "currentcolor" -> Some (opaque current)
      | n -> Option.map opaque (List.assoc_opt n named_colors))
   | [ Tok (Hash (h, _)) ] ->
@@ -396,10 +396,10 @@ let rec color ~current (v : cv list) : int option =
     (match String.length h with
      | 3 -> Option.map opaque (hex (d 0 ^ d 1 ^ d 2))
      | 4 -> (match hex (d 0 ^ d 1 ^ d 2), hex (d 3) with
-         | Some rgb, Some a -> Some ((a lsl 24) lor rgb) | _ -> None)
+         | Some rgb, Some a -> Some (Argb.make a rgb) | _ -> None)
      | 6 -> Option.map opaque (hex h)
      | 8 -> (match hex (String.sub h 0 6), hex (String.sub h 6 2) with
-         | Some rgb, Some a -> Some ((a lsl 24) lor rgb) | _ -> None)
+         | Some rgb, Some a -> Some (Argb.make a rgb) | _ -> None)
      | _ -> None)
   | [ Func (("rgb" | "rgba"), args) ] ->
     let ch = function `N v -> clamp 0 255 (int_of_float (Float.round v))
@@ -408,7 +408,7 @@ let rec color ~current (v : cv list) : int option =
                        | `P p -> clamp 0 255 (int_of_float (Float.round (p *. 2.55))) in
     (match numbers args with
      | [ r; g; b ] -> Some (opaque ((ch r lsl 16) lor (ch g lsl 8) lor ch b))
-     | [ r; g; b; a ] -> Some ((alpha a lsl 24) lor (ch r lsl 16) lor (ch g lsl 8) lor ch b)
+     | [ r; g; b; a ] -> Some (Argb.make (alpha a) ((ch r lsl 16) lor (ch g lsl 8) lor ch b))
      | _ -> None)
   | [ Func (("hsl" | "hsla"), args) ] ->
     let v = function `N v | `P v -> v in
@@ -416,7 +416,7 @@ let rec color ~current (v : cv list) : int option =
      | [ h; s; l ] -> Some (opaque (hsl_to_rgb (v h) (v s) (v l)))
      | [ h; s; l; a ] ->
        let a = match a with `N a -> a | `P p -> p /. 100. in
-       Some ((clamp 0 255 (int_of_float (a *. 255.)) lsl 24) lor hsl_to_rgb (v h) (v s) (v l))
+       Some (Argb.make (clamp 0 255 (int_of_float (a *. 255.))) (hsl_to_rgb (v h) (v s) (v l)))
      | _ -> None)
   | [ Func ("light-dark", args) ] ->
     (* a light theme: the first *)
@@ -811,8 +811,9 @@ let gradient_of ~current (c : cv) =
      | _ when f = "conic-gradient" || f = "radial-gradient" || f = "repeating-radial-gradient"
               || f = "repeating-conic-gradient" ->
        let n = List.length stops in
-       let avg sh = List.fold_left (fun a (c, _) -> a + ((c lsr sh) land 255)) 0 stops / n in
-       Some { angle = 180.; stops = [ ((avg 24 lsl 24) lor (avg 16 lsl 16) lor (avg 8 lsl 8) lor avg 0, None) ] }
+       let avg f = List.fold_left (fun a (c, _) -> a + f c) 0 stops / n in
+       let ch sh c = (Argb.rgb c lsr sh) land 255 in
+       Some { angle = 180.; stops = [ (Argb.make (avg Argb.alpha) ((avg (ch 16) lsl 16) lor (avg (ch 8) lsl 8) lor avg (ch 0)), None) ] }
      | _ -> Some { angle; stops })
   | _ -> None
 
@@ -983,7 +984,8 @@ let timing_of (v : cv list) : (float -> float) option =
 (* a colour's channels, its alpha 0 to 255 (0xAARRGGBB, an alpha byte of
    0 an opaque colour's, 0 transparent) *)
 let rgba_of c =
-  let a = if c = 0 then 0 else (let a = c lsr 24 in if a = 0 then 255 else a) in
+  let a = if Argb.equal c Argb.transparent then 0 else (let a = Argb.alpha c in if a = 0 then 255 else a) in
+  let c = Argb.rgb c in
   (float ((c lsr 16) land 255), float ((c lsr 8) land 255), float (c land 255), float a)
 
 let color_cv (r, g, b, a) =
@@ -1203,12 +1205,12 @@ let rec apply ctx (s : t) (parent : t) name (v : cv list) =
        the parent's) *)
     if ident v = Some "currentcolor" then (s.color <- parent.color; s.color_a <- parent.color_a)
     else
-      Option.iter (fun c -> s.color <- c land 0xFFFFFF; s.color_a <- (c lsr 24) land 255; s.svg_set <- s.svg_set lor 8)
+      Option.iter (fun c -> s.color <- Argb.rgb c; s.color_a <- Argb.alpha c; s.svg_set <- s.svg_set lor 8)
         (color ~current:parent.color v)
   (* the text's fill (CSS Text: its glyphs' colour, color's unless set):
      inherited *)
   | "-webkit-text-fill-color" ->
-    if ident v = Some "currentcolor" then s.text_fill <- -1
+    if ident v = Some "currentcolor" then s.text_fill <- Argb.none
     else Option.iter (fun c -> s.text_fill <- c) (color ~current:s.color v)
   (* background-clip (CSS Backgrounds 4): the first layer's; text, the
      background seen only through the box's text (the others: its border box) *)
@@ -1229,7 +1231,7 @@ let rec apply ctx (s : t) (parent : t) name (v : cv list) =
      | _ -> Option.iter (fun l -> s.stroke_width <- l; s.svg_set <- s.svg_set lor 4) (length ctx v))
   | "background-color" -> Option.iter (fun c -> s.background <- c) (color ~current:s.color v)
   | "background" ->
-    s.background <- 0;
+    s.background <- Argb.transparent;
     s.bg_clip_text <- List.mem "text" (idents (first_layer v));
     List.iter (fun p -> match color ~current:s.color p with Some c -> s.background <- c | None -> ()) (parts v);
     s.bg <- new_layer ();
