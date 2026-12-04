@@ -28,6 +28,11 @@ type geometry = {
   media : string -> bool;                           (* a media query, as the viewport is (matchMedia) *)
 }
 
+(* the screen's size and the browser window's (CSSOM View: screen.width,
+   outerWidth...), as the window knows them: screen width, height, window
+   width, height; 0: not known (the viewport's then) *)
+let window_info : (int * int * int * int) Atomic.t = Atomic.make (0, 0, 0, 0)
+
 (* (ARIADNE_DEBUG) the rules inserted into sheets, and those a sheet had already *)
 let sheet_debug = ref (Sys.getenv_opt "ARIADNE_DEBUG" <> None)
 let sheet_ins = ref 0 and sheet_dup = ref 0
@@ -1722,6 +1727,7 @@ let call_ t op (args : string list) : string list =
     t.set_scroll (node t n) (Option.value (int_of_string_opt x) ~default:0) (Option.value (int_of_string_opt y) ~default:0); []
   | "viewport", [] ->
     let sx, sy, w, h = t.geometry.viewport () in List.map string_of_int [ sx; sy; w; h ]
+  | "screenInfo", [] -> let sw, sh, ow, oh = Atomic.get window_info in List.map string_of_int [ sw; sh; ow; oh ]
   | "offsetParent", [ n ] -> opt (t.geometry.offset_parent (node t n))
   | "computed", [ n; prop ] ->
     (* (a custom property's name as it is: they are case-sensitive) *)

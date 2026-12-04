@@ -728,6 +728,9 @@ let set_hover (l : loaded) (n : Dom.node option) =
 
 let style_check = Sys.getenv_opt "ARIADNE_STYLE_CHECK" <> None
 
+(* the screen's size, displayd's (Display.Info), once known *)
+let screen_size : (int * int) option ref = ref None
+
 let restyle_at l ~width ~height =
   view_height l height;
   let changed = ref None and unchanged = ref false in
@@ -2899,6 +2902,12 @@ let window first =
           | None -> ())
        | _ -> ());
       let g = ui.Gui.g and width = Gui.width ui and height = Gui.height ui in
+      (* the screen's size (asked once) and the window's, for the pages
+         (CSSOM View's screen and outer sizes) *)
+      (let sw, sh = match !screen_size with
+          | Some s -> s
+          | None -> let s = (try Display.call ui.Gui.window.Display.display Display.Info with _ -> (0, 0)) in screen_size := Some s; s in
+       Atomic.set Dom_api.window_info (sw, sh, width, height));
       (* a page arrived: shown, if it is the one asked for last *)
       (* navigations that became downloads: over (the page shown stays) *)
       (let became = Mutex.protect lock (fun () -> let b = !became_downloads in became_downloads := []; b) in

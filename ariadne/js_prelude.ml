@@ -13680,9 +13680,13 @@ let source = {js|
     lock() { return Promise.reject(new g.DOMException("screen.orientation.lock: not here", "NotSupportedError")); }
     unlock() {}
   }
+  // (CSSOM View: the screen's size, the display's as the window knows it
+  // (else the viewport's); its available area the same, the system's bars
+  // not known to Ariadne)
+  const screenInfo = () => D("screenInfo").map(Number);
   class Screen extends EventTarget {
-    get width() { return view().w; } get height() { return view().h; }
-    get availWidth() { return view().w; } get availHeight() { return view().h; }
+    get width() { return screenInfo()[0] || view().w; } get height() { return screenInfo()[1] || view().h; }
+    get availWidth() { return screenInfo()[0] || view().w; } get availHeight() { return screenInfo()[1] || view().h; }
     get availLeft() { return 0; } get availTop() { return 0; }
     get colorDepth() { return 24; } get pixelDepth() { return 24; }
     get orientation() { return this.__o || (this.__o = new ScreenOrientation()); }
@@ -14008,8 +14012,11 @@ let source = {js|
   g.navigator = new Navigator();
   g.clientInformation = g.navigator;
   g.devicePixelRatio = 1;
-  for (const [k, f] of [["innerWidth", v => v.w], ["innerHeight", v => v.h], ["outerWidth", v => v.w],
-                        ["outerHeight", v => v.h], ["scrollX", v => v.sx], ["scrollY", v => v.sy],
+  // (CSSOM View: outerWidth, outerHeight the browser window's, its tabs
+  // and toolbar with the viewport; the window's own size, else the
+  // viewport's)
+  for (const [k, f] of [["innerWidth", v => v.w], ["innerHeight", v => v.h], ["outerWidth", v => screenInfo()[2] || v.w],
+                        ["outerHeight", v => screenInfo()[3] || v.h], ["scrollX", v => v.sx], ["scrollY", v => v.sy],
                         ["pageXOffset", v => v.sx], ["pageYOffset", v => v.sy]])
     Object.defineProperty(g, k, { get: () => f(view()), configurable: true });
   // getComputedStyle: the cascade's computed values (the browser's)
