@@ -24,7 +24,12 @@
 # Never the developer's system/disk.img (it holds llm.env): /disk starts
 # empty but for these files.
 #
-# Usage: [SIZE_MB=N] [VERBOSE=1] [TOOLCHAIN=0] tools/make-sd-raspi.sh [OUT]
+# Usage: [SIZE_MB=N] [VERBOSE=1] [TOOLCHAIN=0] [PKGS="name..."] tools/make-sd-raspi.sh [OUT]
+# PKGS: packages installed on the card already, as pkg install would
+#   (/disk/pkg/NAME with its "installed" record, its programs in /disk/bin),
+#   from the tree's build (tmp/packages: tools/build-aarch64.sh), those
+#   not published yet too (Ariadne); bytecode packages with programs and
+#   commands only (no services, no native ones).
 # OCaml's native compiler for MyNOS goes in /disk/ocaml (about 35 MB:
 # pkg optimize, the Packages window's Optimize), built or brought up to
 # date first by tools/build-toolchain-mynos.sh (15 minutes and two
@@ -163,6 +168,43 @@ with open(out, 'wb') as f:
 PY
 mt mkfs.fat -F 32 -n MYNOS --offset 2048 "$out" $(((size_mb - 1) * 1024)) >/dev/null
 img="$out@@1M"
+# PKGS: their files made ready in $w/pkgs (pkg/NAME/..., bin/...)
+pkgs_ready=
+if [ -n "${PKGS:-}" ]; then
+    rm -rf "$w/pkgs"; mkdir -p "$w/pkgs"
+    python3 - "$tree/tmp/packages" "$w/pkgs" $PKGS <<'PY' || exit 1
+import json, os, sys, tarfile
+src, out, names = sys.argv[1], sys.argv[2], sys.argv[3:]
+index = {e["name"]: e for e in json.load(open(os.path.join(src, "index.json")))["packages"]}
+for n in names:
+    e = index.get(n)
+    if not e:
+        sys.exit("make-sd-raspi.sh: PKGS: %s is not in %s/index.json" % (n, src))
+    d = os.path.join(out, "pkg", n)
+    os.makedirs(d)
+    with tarfile.open(os.path.join(src, e["archive"])) as t:
+        t.extractall(d, filter="data")
+    m = json.load(open(os.path.join(d, "package.json")))
+    if m.get("native") or m.get("services"):
+        sys.exit("make-sd-raspi.sh: PKGS: %s has services or is native: pkg install it on the Pi" % n)
+    for dep in m.get("depends", []):
+        if dep not in names:
+            sys.exit("make-sd-raspi.sh: PKGS: %s needs %s: name it too" % (n, dep))
+    os.makedirs(os.path.join(out, "bin"), exist_ok=True)
+    progs = [p["program"] for p in m.get("programs", [])]
+    for p in progs:
+        with open(os.path.join(d, p), "rb") as f, open(os.path.join(out, "bin", p), "wb") as g:
+            g.write(f.read())
+    line = "/disk/bin/" + progs[0] if progs else None
+    for c in m.get("commands", []):
+        if line:
+            open(os.path.join(out, "bin", c), "w").write("#!%s\n" % line)
+    how = "its bytecode" if progs else "data"
+    open(os.path.join(d, "installed"), "w").write("%s\n%s\n%s\n" % (e["version"], how, e["blake2b-256"]))
+    print("make-sd-raspi.sh: %s %s installed on the card" % (n, e["version"]), file=sys.stderr)
+PY
+    pkgs_ready=yes
+fi
 mt mmd -i "$img" ::/overlays
 mt mmd -i "$img" ::/wifi
 for f in $wifi_files; do mt mcopy -i "$img" "$wifi/$f" "::/wifi/$f"; done
@@ -170,4 +212,5 @@ for f in $files; do mt mcopy -i "$img" "$fw/$f" "::/$f"; done
 mt mcopy -i "$img" "$tree/build/aarch64/kernel8.img" ::/kernel8.img
 mt mcopy -i "$img" "$w/mynos.mod" "$w/config.txt" "$w/README.TXT" ::/
 [ -z "$toolchain" ] || mt mcopy -s -i "$img" "$toolchain" ::/ocaml
+[ -z "$pkgs_ready" ] || mt mcopy -s -i "$img" "$w/pkgs/pkg" "$w/pkgs/bin" ::/
 echo "make-sd-raspi.sh: $out ($(du -h --apparent-size "$out" | cut -f1)): firmware $FW_TAG, $(cat "$tree/VERSION")"
