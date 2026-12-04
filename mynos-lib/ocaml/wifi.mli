@@ -10,10 +10,10 @@
       Wifi.call w Wifi.Status;;                   (* (true, "home") *)
     ]}
 
-    wifid serves [Scan], [Join] and [Disconnect] on ["wifictl"], one at
-    a time, apart from netd's frames (on ["wifi"] and ["wifirx"]), since
-    a scan takes 10 s and a join up to 15; [Status] and [Signal] on
-    ["wifi"], answered meanwhile. A machine without a Wi-Fi (a PC, QEMU) has
+    wifid serves [Scan], [Join], [Disconnect] and [Enable] on
+    ["wifictl"], one at a time, apart from netd's frames (on ["wifi"] and
+    ["wifirx"]), since a scan takes 10 s and a join up to 15; [Status],
+    [Signal] and [Enabled] on ["wifi"], answered meanwhile. A machine without a Wi-Fi (a PC, QEMU) has
     no wifid: {!connect} raises {!Mynos.Error}. *)
 
 type security =
@@ -46,6 +46,14 @@ type _ request =
           address on it. *)
   | Disconnect : unit request
       (** the network left (it stays remembered) *)
+  | Enabled : bool request
+      (** the Wi-Fi is on (not turned off) *)
+  | Enable : bool -> bool request
+      (** the Wi-Fi turned on ([true]: the network remembered joined
+          again, up to 15 s) or off ([false]: the network left, nothing
+          joined, scans refused, until it is turned on; the radio stays
+          powered); remembered in [/disk/wifi.env] ([ENABLED=0]). Off,
+          netd takes a cable plugged in meanwhile. Its state after. *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
 

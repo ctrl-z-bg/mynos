@@ -189,11 +189,13 @@ static int mdio_write(int reg, int val)
   return mdio_wait();
 }
 
+static int phy_speed(int * full);
+
 /* reset, autonegotiation (10 to 1000, both duplexes); the speed (0 10,
    1 100, 2 1000) and duplex agreed, -1 with no link after 5 s */
 static int phy_start(int * full)
 {
-  int i, bmsr = 0, lpa, adv, stat1000;
+  int i, bmsr = 0;
   if (mdio_write(0, 0x8000) < 0) return -1;              /* BMCR: reset */
   for (i = 0; i < 50 && (mdio_read(0) & 0x8000); i++) udelay(10000);
   mdio_write(4, 0x01E1);                                  /* 10 and 100, both, 802.3 */
@@ -206,6 +208,13 @@ static int phy_start(int * full)
     if (bmsr >= 0 && (bmsr & 0x24) == 0x24) break;        /* negotiated, link */
   }
   if (bmsr < 0 || (bmsr & 0x24) != 0x24) return -1;
+  return phy_speed(full);
+}
+
+/* the speed and duplex the autonegotiation agreed */
+static int phy_speed(int * full)
+{
+  int lpa, adv, stat1000;
   stat1000 = mdio_read(10);
   if (stat1000 >= 0 && (stat1000 & 0x0800)) { *full = 1; return 2; }
   if (stat1000 >= 0 && (stat1000 & 0x0400)) { *full = 0; return 2; }
@@ -416,6 +425,31 @@ int genet_link(void)
   return has_link;
 }
 
+/* the link asked of the PHY again (a cable plugged in after the start:
+   mynos-xfq8): the PHY negotiates by itself; a link that came, its speed
+   and duplex given to the UniMAC */
+int genet_check_link(void)
+{
+  int bmsr, speed, full = 1;
+  unsigned int cmd;
+  if (!regs) return 0;
+  mdio_read(1);                             /* (the link bit latches low) */
+  bmsr = mdio_read(1);
+  if (bmsr < 0 || (bmsr & 0x24) != 0x24) {
+    if (has_link) mynos_log("netd: GENET: link down\n");
+    has_link = 0;
+    return 0;
+  }
+  if (has_link) return 1;
+  speed = phy_speed(&full);
+  cmd = R(UMAC_CMD) & ~(3u << CMD_SPEED_SHIFT | CMD_HD_EN);
+  R(UMAC_CMD) = cmd | (unsigned int)speed << CMD_SPEED_SHIFT | (full ? 0 : CMD_HD_EN);
+  has_link = 1;
+  mynos_log("netd: GENET: link up, %d Mb/s, %s duplex\n",
+            speed == 2 ? 1000 : speed == 1 ? 100 : 10, full ? "full" : "half");
+  return 1;
+}
+
 void genet_ack(void)
 {
   R(INTRL2_0 + CPU_CLEAR) = R(INTRL2_0 + CPU_STAT) & ~R(INTRL2_0 + CPU_MASK_STATUS);
@@ -426,6 +460,7 @@ void genet_ack(void)
 
 int genet_init(unsigned char mac[6], int * irq) { (void)mac; (void)irq; return -1; }
 int genet_link(void) { return 0; }
+int genet_check_link(void) { return 0; }
 int genet_send(const void * frame, unsigned int len) { (void)frame; (void)len; return -1; }
 int genet_recv(void * buf) { (void)buf; return 0; }
 void genet_ack(void) { }

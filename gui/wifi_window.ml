@@ -1,10 +1,11 @@
 (* Wi-Fi: the networks in range, and joining one (mynos-xfq8), from the
    top bar's network panel. A Raspberry Pi's Wi-Fi, through wifid (module
    Wifi): a scan when the window opens and on Scan; a network chosen, its
-   passphrase (WPA2) and Connect; Disconnect. What takes seconds (a scan
-   10, a join up to 15) runs in a domain of its own, and the window goes
-   on drawing; the status is asked every 2 s, also in a domain. The
-   command is wifi (sh). *)
+   passphrase (WPA2) and Connect; Disconnect; Turn off (nothing joined:
+   netd takes a cable plugged in meanwhile) and Turn on. What takes
+   seconds (a scan 10, a join up to 15) runs in a domain of its own, and
+   the window goes on drawing; the status (wifid's, and netd's card) is
+   asked every 2 s, also in a domain. The command is wifi (sh). *)
 
 let width = 460
 let height = 470
@@ -22,12 +23,14 @@ type state = {
   mutable pass : string;
   mutable show : bool;                  (* the passphrase shown *)
   mutable no_wifi : bool;
+  mutable enabled : bool;               (* the Wi-Fi not turned off *)
+  mutable card : string;                (* netd's: "wifi", "genet"... ("" unknown) *)
 }
 
 let st = {
   networks = []; scanned = false; busy = ""; message = ""; failed = false;
   connected = false; ssid = ""; signal = 0; chosen = None; pass = ""; show = false;
-  no_wifi = false }
+  no_wifi = false; enabled = true; card = "" }
 
 (* st is shared with the domains: always under lock *)
 let lock = Mutex.create ()
@@ -75,12 +78,33 @@ let disconnect () =
       locked (fun () -> st.connected <- false);
       "Disconnected.")
 
+let power on =
+  start (if on then "Turning the Wi-Fi on..." else "Turning the Wi-Fi off...") (fun w ->
+      let now = Wifi.call w (Wifi.Enable on) in
+      locked (fun () ->
+          st.enabled <- now;
+          if not now then begin
+            st.connected <- false; st.networks <- []; st.scanned <- false; st.chosen <- None
+          end);
+      (* on: the networks in range again *)
+      if now then begin
+        let l = try Wifi.call w Wifi.Scan with _ -> [] in
+        locked (fun () -> st.networks <- l; st.scanned <- true)
+      end;
+      if now then "" else "The Wi-Fi is off.")
+
 (* the status, every 2 s *)
 let poll () =
   ignore (Domain.spawn (fun () ->
       let rec loop w =
         (match Wifi.call w Wifi.Status, Wifi.call w Wifi.Signal with
          | (c, s), sg -> locked (fun () -> st.connected <- c; st.ssid <- s; st.signal <- sg)
+         | exception _ -> ());
+        (match Wifi.call w Wifi.Enabled with
+         | e -> locked (fun () -> st.enabled <- e)
+         | exception _ -> ());
+        (match Net.call (Net.connect ()) Net.Interface with
+         | card, _ -> locked (fun () -> st.card <- card)
          | exception _ -> ());
         Mynos.sleep 2.0;
         loop w in
@@ -106,7 +130,10 @@ let draw_bars g x y lit colour =
 
 let () =
   (match Wifi.connect () with
-   | _ -> poll (); locked scan
+   | w ->
+     st.enabled <- (try Wifi.call w Wifi.Enabled with _ -> true);
+     poll ();
+     if st.enabled then locked scan
    | exception Mynos.Error _ -> st.no_wifi <- true);
   Gui.run ~title:"Wi-Fi" ~tick:0.5 width height () (fun ui () ->
       let g = ui.Gui.g in
@@ -121,7 +148,8 @@ let () =
           else begin
             (* the state *)
             let line =
-              if st.connected then
+              if not st.enabled then "Off"
+              else if st.connected then
                 Printf.sprintf "Connected to %s%s" st.ssid
                   (if st.signal <> 0 then Printf.sprintf " (%d dBm)" st.signal else "")
               else if st.ssid <> "" then Printf.sprintf "Not connected (%s)" st.ssid
@@ -129,9 +157,24 @@ let () =
             Gfx.fill g 16 46 8 8 (if st.connected then 0x3FA45A else 0xE06C6C);
             Gui.label ui 32 40 line;
             (* the buttons *)
-            if Gui.button ui 16 70 100 "Scan" && st.busy = "" then scan ();
-            if st.connected && Gui.button ui 124 70 120 "Disconnect" && st.busy = "" then
-              disconnect ();
+            if st.enabled && Gui.button ui 16 70 100 "Scan" && st.busy = "" then scan ();
+            if st.enabled && st.connected && Gui.button ui 124 70 120 "Disconnect"
+               && st.busy = "" then disconnect ();
+            if Gui.button ui (width - 16 - 110) 70 110
+                (if st.enabled then "Turn off" else "Turn on") && st.busy = "" then
+              power (not st.enabled);
+            (* netd's card: the cable, plugged in while the Wi-Fi was not
+               connected, is the network now *)
+            let cable = st.card <> "" && st.card <> "wifi" in
+            if not st.enabled then begin
+              let h = Gui.paragraph ~colour:Gui.muted ui 16 112 (width - 32)
+                  "The Wi-Fi is off: no network is joined, none is looked for. \
+                   A cable plugged in is used (within a second). Turn on joins \
+                   the network remembered again." in
+              if cable then
+                ignore (Gui.paragraph ui 16 (112 + h + 12) (width - 32)
+                          "The network goes through the cable now.")
+            end else begin
             (* the networks *)
             Gui.label ~colour:Gui.muted ui 16 106
               (if st.scanned || st.networks <> [] then "Networks in range" else "");
@@ -158,6 +201,10 @@ let () =
             (* the network chosen: its passphrase, Connect *)
             let y = list_y + list_h + 14 in
             (match st.chosen with
+             | None when cable ->
+               ignore (Gui.paragraph ~colour:Gui.muted ui 16 y (width - 32)
+                         "The network goes through the cable now: the Wi-Fi is used \
+                          again when MyNOS starts without one.")
              | None ->
                if st.networks <> [] then
                  Gui.label ~colour:Gui.muted ui 16 y "Choose a network to connect to it."
@@ -190,7 +237,8 @@ let () =
                       st.message <- "A WPA2 passphrase is 8 to 63 characters.";
                       st.failed <- true
                     end
-                  end));
+                  end))
+            end;
             (* what runs, or how it went *)
             let my = height - 44 in
             if st.busy <> "" then Gui.label ~colour:Gui.muted ui 16 my st.busy

@@ -12,6 +12,8 @@ type _ request =
   | Scan : network list request
   | Join : string * string -> unit request
   | Disconnect : unit request
+  | Enabled : bool request
+  | Enable : bool -> bool request
 
 let security_of_int = function 0 -> Open | 2 -> Wpa2 | _ -> Other
 let int_of_security = function Open -> 0 | Wpa2 -> 2 | Other -> 1
@@ -23,6 +25,8 @@ let network_codec =
              { ssid; channel; signal; security = security_of_int s })
           (pair (pair (field "ssid" string) (field "channel" int))
              (pair (field "signal" int) (field "security" int))))
+
+let on_codec = Wire.(conv (fun b -> if b then 1 else 0) (fun v -> v <> 0) int)
 
 let status_codec =
   Wire.(conv (fun (c, s) -> ((if c then 1 else 0), s)) (fun (c, s) -> (c <> 0, s))
@@ -48,7 +52,11 @@ module Protocol = struct
         "Join a network with its passphrase (empty: an open one), leaving \
          the current one; remembered for the next start."
         Wire.(pair (field "ssid" string) (field "passphrase" string)) Wire.unit;
-      request 7 "disconnect" "Leave the network." Wire.unit Wire.unit ]
+      request 7 "disconnect" "Leave the network." Wire.unit Wire.unit;
+      request 8 "power"
+        "The Wi-Fi turned on (1: the network remembered joined again) or \
+         off (0: left, nothing joined until on), or asked (-1): on (1) or \
+         off (0)." Wire.(field "on" int) Wire.int ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -61,6 +69,8 @@ module Protocol = struct
     | Scan -> case 5
     | Join (s, p) -> case 6; Wire.write w Wire.string s; Wire.write w Wire.string p
     | Disconnect -> case 7
+    | Enabled -> case 8; Wire.write w Wire.int (-1)
+    | Enable on -> case 8; Wire.write w Wire.int (if on then 1 else 0)
 
   let read_request r =
     match Wire.read r Wire.int with
@@ -69,6 +79,7 @@ module Protocol = struct
     | 5 -> Request Scan
     | 6 -> let s = Wire.read r Wire.string in Request (Join (s, Wire.read r Wire.string))
     | 7 -> Request Disconnect
+    | 8 -> (match Wire.read r Wire.int with -1 -> Request Enabled | v -> Request (Enable (v <> 0)))
     | n -> raise (Wire.Error (Printf.sprintf "wifi: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -77,6 +88,8 @@ module Protocol = struct
     | Scan -> Wire.list network_codec
     | Join _ -> Wire.unit
     | Disconnect -> Wire.unit
+    | Enabled -> on_codec
+    | Enable _ -> on_codec
 end
 
 module I = Ipc.Make (Protocol)
@@ -89,8 +102,8 @@ let connect () = { ctl = I.connect "wifictl"; quick = I.connect "wifi" }
 
 let call (type a) t (r : a request) : a =
   match r with
-  | Status | Signal -> I.call t.quick r
-  | Scan | Join _ | Disconnect -> I.call t.ctl r
+  | Status | Signal | Enabled -> I.call t.quick r
+  | Scan | Join _ | Disconnect | Enable _ -> I.call t.ctl r
 
 let security_name = function Open -> "open" | Wpa2 -> "WPA2" | Other -> "other"
 

@@ -12,8 +12,9 @@
 /*
  * netd: the network service. The TCP/IP stack is lwIP (third_party/lwip),
  * the card a virtio one (vnet.c), a Raspberry Pi 4's GENET (genet.c), its
- * Wi-Fi when no cable has a link (wifinet.c: wifid's frames over IPC) or
- * an NE2000 (ne2k.c), all in this process: a frame is a function
+ * Wi-Fi when no cable has a link at the start (wifinet.c: wifid's frames
+ * over IPC; a cable plugged in later is taken while the Wi-Fi is not
+ * connected) or an NE2000 (ne2k.c), all in this process: a frame is a function
  * call, not an IPC exchange. Programs talk to it over typed IPC, protocol
  * "net/1" (mynos-lib/ocaml/net.mli, which is its definition: the case
  * numbers below follow it).
@@ -335,6 +336,44 @@ static void check_wifi(void) {
   } else if (!up && seen)
     netif_set_link_down(&netif);
   seen = up;
+}
+
+/* the GENET found at the start without a cable's link, the Wi-Fi taken
+   instead: its MAC address and interrupt line, for later */
+static int genet_ok, genet_irq;
+static unsigned char genet_mac[6];
+static void * irq_thread(void * arg);
+
+/* lwIP's thread: on the Wi-Fi, while it is not connected (turned off,
+   left, out of range: mynos-xfq8), the cable's link asked every second;
+   a link: the GENET from now on (its MAC address, its interrupt), DHCP
+   asked again. (Back to the Wi-Fi: at the next start.) */
+static void check_cable(void) {
+  static u32_t last;
+  pthread_t t;
+  int n, sem;
+  if (card != WIFI || !genet_ok || wifi_link(&n) == 1 || sys_now() - last < 1000) return;
+  last = sys_now();
+  if (!genet_check_link()) return;
+  card = GENET;
+  memcpy(mac, genet_mac, 6);
+  memcpy(netif.hwaddr, genet_mac, 6);
+  etharp_cleanup_netif(&netif);
+  netif_set_link_up(&netif);
+  mynos_log("netd: a cable's link: the Ethernet (GENET) from now on, %02x:%02x:%02x:%02x:%02x:%02x\n",
+            mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+  sem = mynos_driverRegister("genet", genet_irq | MYNOS_IRQ_PCI, NULL, NULL);
+  if (sem < 0)
+    mynos_log("netd: no IRQ %d (%d): polling every %d ms\n", genet_irq, sem, WAKE_MS);
+  else {
+    mynos_enableIrq(genet_irq);
+    pthread_create(&t, NULL, irq_thread, (void *)(intptr_t)sem);
+  }
+  if (!fixed_on) {
+    new_network = 1;
+    netif_set_addr(&netif, IP4_ADDR_ANY4, IP4_ADDR_ANY4, IP4_ADDR_ANY4);
+    dhcp_start(&netif);
+  }
 }
 
 /* lwIP's thread: the fixed address, if it changed */
@@ -1548,9 +1587,11 @@ int main(void) {
     card = VIRTIO;
     mynos_log("netd: virtio card, IRQ %d, %02x:%02x:%02x:%02x:%02x:%02x\n",
               irq, mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
-  } else if (genet_init(mac, &irq) == 0 &&
+  } else if ((genet_ok = genet_init(genet_mac, &genet_irq) == 0) &&
              (genet_link() || !(mynos_piDevices() & MYNOS_PI_WIFI))) {
     card = GENET;
+    memcpy(mac, genet_mac, 6);
+    irq = genet_irq;
     mynos_log("netd: GENET, %02x:%02x:%02x:%02x:%02x:%02x\n",
               mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
   } else if (registered && wifi_init(mac, 30, card_wake) == 0) {
@@ -1628,6 +1669,7 @@ int main(void) {
     sys_check_timeouts();
     apply_fixed();
     check_wifi();
+    check_cable();
     check_address();
     ping_timeouts();
     socket_timeouts();

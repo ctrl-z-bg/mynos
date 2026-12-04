@@ -77,6 +77,13 @@ connected to home (remembered in /disk/wifi.env); the address comes by DHCP (ifc
 In the graphical session, the top bar's network panel has a **Wi-Fi
 networks...** button for the same, in a window.
 
+netd chooses its card at the start: the cable if it has a link, else the
+Wi-Fi. A cable plugged in later is taken while the Wi-Fi is not
+connected: `wifi off` (or the window's **Turn off**) and, within a
+second, the network goes through the cable, with an address by DHCP.
+`wifi on` joins the Wi-Fi's network again; netd goes back to the Wi-Fi
+at the next start without a cable.
+
 ## 9.3 Step 2: is it there? — `ping`
 
 `ping HOST` sends a small packet (ICMP echo) to a machine and waits up to

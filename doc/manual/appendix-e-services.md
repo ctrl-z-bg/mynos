@@ -702,10 +702,14 @@ frames: 5 scan (the networks in range, the strongest first, each name
 once: name, channel, signal in dBm, security 0 open, 1 other, 2 WPA2),
 6 join (a name and a passphrase, empty for an open network: the current
 network left first; up to 15 s, an error saying why it failed; joined,
-it is written in `/disk/wifi.env`), 7 disconnect; 2 and 4 as on `wifi`.
-Its main thread does them, one at a time. netd asks `wifi`'s status
-every second: it follows the link, and asks DHCP again when the Wi-Fi
-connects to a network.
+it is written in `/disk/wifi.env`), 7 disconnect, 8 on (1: the network
+remembered joined again) or off (0: left, nothing joined, scans refused;
+`ENABLED=0` in `/disk/wifi.env`), its state back; 2, 4 and 8 with -1
+(asked) as on `wifi`. Its main thread does them, one at a time. netd
+asks `wifi`'s status every second: it follows the link, and asks DHCP
+again when the Wi-Fi connects to a network; while the Wi-Fi is not
+connected it asks the GENET's PHY for a link every second, and a cable
+plugged in becomes its card (its MAC address, its interrupt, DHCP).
 
 ## E.15 soundd: sound
 

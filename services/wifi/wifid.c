@@ -772,8 +772,10 @@ static void scan(int log)
 }
 
 /* /disk/wifi.env: SSID=, PASSPHRASE=, COUNTRY= (each line's value to its
-   end, as written) */
+   end, as written); ENABLED=0: the Wi-Fi turned off (wifi off, the Wi-Fi
+   window: no network joined, scans refused; the radio stays powered) */
 static char env_ssid[33], env_pass[65], env_country[3];
+static int enabled = 1;
 /* the network being joined or joined (wifi/1's status): "" none */
 static char cur_ssid[33];
 
@@ -790,6 +792,7 @@ static void read_env(void)
     if (!strcmp(line, "SSID")) snprintf(env_ssid, sizeof env_ssid, "%s", v);
     else if (!strcmp(line, "PASSPHRASE")) snprintf(env_pass, sizeof env_pass, "%s", v);
     else if (!strcmp(line, "COUNTRY")) snprintf(env_country, sizeof env_country, "%s", v);
+    else if (!strcmp(line, "ENABLED")) enabled = strcmp(v, "0") != 0;
   }
   fclose(f);
 }
@@ -801,6 +804,7 @@ static void write_env(void)
   if (!f) { mynos_log("wifid: /disk/wifi.env not written\n"); return; }
   fprintf(f, "SSID=%s\nPASSPHRASE=%s\n", env_ssid, env_pass);
   if (env_country[0]) fprintf(f, "COUNTRY=%s\n", env_country);
+  if (!enabled) fprintf(f, "ENABLED=0\n");
   fclose(f);
 }
 
@@ -913,9 +917,11 @@ static void leave(void)
    first, one line a name: its name, channel, signal in dBm, security 0
    open, 1 another than WPA2, 2 WPA2), 6 join (a name and a passphrase,
    "" an open network: left, the other network; joined, it is
-   remembered in /disk/wifi.env), 7 disconnect; and 2 and 4 as on
-   "wifi". The main thread does them (an operation handed over under
-   qlock), one at a time. */
+   remembered in /disk/wifi.env), 7 disconnect, 8 the Wi-Fi turned on
+   (1: the network remembered joined again) or off (0: left, nothing
+   joined until on; ENABLED=0 in /disk/wifi.env), its state back; and 2,
+   4 and 8 with -1 (asked) as on "wifi". The main thread does them (an
+   operation handed over under qlock), one at a time. */
 
 #define QLEN   64
 #define QFRAME 1600
@@ -929,7 +935,7 @@ static int ctl_port = -1;               /* "wifictl"'s */
 
 /* the operation handed to the main thread (under qlock): its kind, its
    arguments, its result (0, or -1 and why) */
-enum { OP_NONE, OP_SCAN, OP_JOIN, OP_LEAVE };
+enum { OP_NONE, OP_SCAN, OP_JOIN, OP_LEAVE, OP_OFF, OP_ON };
 static int op, op_result;
 static char op_ssid[33], op_pass[65], op_error[96];
 static pthread_cond_t op_done = PTHREAD_COND_INITIALIZER;
@@ -1007,6 +1013,11 @@ static void serve(wire_reader * r, wire_writer * w)
     wire_reply_ok(w);
     wire_put_int(w, CONNECTED());
     wire_put_cstring(w, cur_ssid);
+  } else if (k == 8) {                  /* (-1: asked; turning it on or off: wifictl's) */
+    long long v = wire_get_int(r);
+    if (r->error || v != -1) { wire_reply_error(w, "invalid: wifi/1's 8 turns it on or off on wifictl"); return; }
+    wire_reply_ok(w);
+    wire_put_int(w, enabled);
   } else if (k == 4) {
     int v;
     pthread_mutex_lock(&qlock);
@@ -1072,14 +1083,24 @@ static int valid_text(const char * s, unsigned int n, unsigned int lo, unsigned 
   return 1;
 }
 
-/* "wifictl"'s requests: 5 scan, 6 join, 7 disconnect; the others as on
-   "wifi" */
+/* "wifictl"'s requests: 5 scan, 6 join, 7 disconnect, 8 on (1) or off
+   (0), or asked (-1); the others as on "wifi" */
 static void serve_ctl(wire_reader * r, wire_writer * w)
 {
   wire_reader peek = *r;
-  long long k = wire_get_int(&peek);
+  long long k = wire_get_int(&peek), v;
   char err[96];
-  if (peek.error || k < 5 || k > 7) { serve(r, w); return; }
+  if (peek.error || k < 5 || k > 8) { serve(r, w); return; }
+  if (k == 8) {
+    wire_reader arg = peek;
+    v = wire_get_int(&arg);
+    if (arg.error || v == -1) { serve(r, w); return; }
+    if (v != 0 && v != 1) { wire_reply_error(w, "invalid: 1 on, 0 off, -1 asked"); return; }
+    operate(v ? OP_ON : OP_OFF, NULL, NULL, err, sizeof err);
+    wire_reply_ok(w);
+    wire_put_int(w, enabled);
+    return;
+  }
   *r = peek;
   if (k == 5) {
     int i, j, n = 0;
@@ -1170,7 +1191,28 @@ static void do_operation(void)
   memcpy(pass, op_pass, sizeof pass);
   pthread_mutex_unlock(&qlock);
   if (what == OP_NONE) return;
-  if (what == OP_SCAN) scan(0);
+  if ((what == OP_SCAN || what == OP_JOIN) && !enabled) {
+    r = -1;
+    snprintf(err, sizeof err, "the Wi-Fi is off (wifi on)");
+  } else if (what == OP_ON) {
+    if (!enabled) {                     /* on: the network remembered joined again */
+      enabled = 1;
+      write_env();
+      mynos_log("wifid: the Wi-Fi turned on\n");
+      if (env_ssid[0] && join(env_ssid, env_pass, err, sizeof err) < 0) mynos_log("wifid: %s\n", err);
+      err[0] = 0;
+    }
+  } else if (what == OP_OFF) {
+    leave();
+    pthread_mutex_lock(&qlock);
+    cur_rssi = 0;
+    pthread_mutex_unlock(&qlock);
+    if (enabled) {
+      enabled = 0;
+      write_env();
+      mynos_log("wifid: the Wi-Fi turned off\n");
+    }
+  } else if (what == OP_SCAN) scan(0);
   else {
     leave();
     pthread_mutex_lock(&qlock);
@@ -1374,13 +1416,17 @@ int main(void)
     if (set_int(C_UP, 1) < 0) { mynos_log("wifid: the radio not up\n"); return 0; }
   }
   start_services();
-  scan(1);
-  if (env_ssid[0]) {
-    char err[96];
-    if (join(env_ssid, env_pass, err, sizeof err) < 0) mynos_log("wifid: %s\n", err);
-  } else
-    mynos_log("wifid: no network to join (wifi connect NAME PASSPHRASE, or /disk/wifi.env: "
-              "SSID=, PASSPHRASE=, COUNTRY=)\n");
+  if (!enabled)
+    mynos_log("wifid: the Wi-Fi is off (/disk/wifi.env's ENABLED=0; wifi on)\n");
+  else {
+    scan(1);
+    if (env_ssid[0]) {
+      char err[96];
+      if (join(env_ssid, env_pass, err, sizeof err) < 0) mynos_log("wifid: %s\n", err);
+    } else
+      mynos_log("wifid: no network to join (wifi connect NAME PASSPHRASE, or /disk/wifi.env: "
+                "SSID=, PASSPHRASE=, COUNTRY=)\n");
+  }
   service_loop();
   return 0;
 }

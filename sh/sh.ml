@@ -457,7 +457,7 @@ let help out =
      export unset env which source free nproc ps kill clear help exit version;\n\
      PROGRAM & runs it in the background ($! its pid); kill PID|SERVICE;\n\
      network: ifconfig, ping HOST [COUNT], host NAME;\n\
-     wifi [scan | connect NAME [PASSPHRASE] | disconnect] (a Pi's Wi-Fi).\n\
+     wifi [scan|connect NAME [PASSPHRASE]|disconnect|on|off]: a Pi's Wi-Fi.\n\
      Programs: edit FILE, ocamlc, kilo, hello, ocaml (the OCaml toplevel),\n\
      trace COMMAND (record what the system does meanwhile), llm QUESTION,\n\
      agent TASK (a language model does it with tools, asking first)...\n\
@@ -497,12 +497,27 @@ let resolve n host = if is_address host then host else Net.call n (Net.Resolve h
      wifi connect NAME [PASSPHRASE]    join one (WPA2; open without a
                                        passphrase), remembered in
                                        /disk/wifi.env for the next start
-     wifi disconnect                   leave it *)
+     wifi disconnect                   leave it
+     wifi off, wifi on                 the Wi-Fi turned off (nothing joined:
+                                       a cable plugged in is taken), or on
+                                       (the network remembered joined) *)
 
-let wifi_usage = "usage: wifi [scan | connect NAME [PASSPHRASE] | disconnect]"
+let wifi_usage = "usage: wifi [scan | connect NAME [PASSPHRASE] | disconnect | on | off]"
 
 let wifi out args =
   let run w = match args with
+    | [] when not (Wifi.call w Wifi.Enabled) ->
+      output_string out "off (wifi on turns it on)\n"; 0
+    | [ "off" ] ->
+      ignore (Wifi.call w (Wifi.Enable false));
+      output_string out "the Wi-Fi is off; a cable plugged in is used\n"; 0
+    | [ "on" ] ->
+      Printf.fprintf out "turning the Wi-Fi on...\n%!";
+      ignore (Wifi.call w (Wifi.Enable true));
+      (match Wifi.call w Wifi.Status with
+       | true, ssid -> Printf.fprintf out "on, connected to %s\n" ssid
+       | false, _ -> output_string out "on, not connected (wifi scan, wifi connect NAME PASSPHRASE)\n");
+      0
     | [] ->
       (match Wifi.call w Wifi.Status with
        | true, ssid ->
@@ -544,7 +559,7 @@ let wifi out args =
       0
     | _ -> error "%s" wifi_usage; 2 in
   match args with
-  | [] | [ "scan" ] | [ "disconnect" ] | "connect" :: _ :: ([] | [ _ ]) ->
+  | [] | [ "scan" ] | [ "disconnect" ] | [ "on" ] | [ "off" ] | "connect" :: _ :: ([] | [ _ ]) ->
     (match Wifi.connect () with
      | exception Mynos.Error _ ->
        error "wifi: no Wi-Fi on this machine (wifid runs on a Raspberry Pi 4, 400 or CM4)"; 1
@@ -595,7 +610,7 @@ let ask_context () =
     "Built in: cd pwd echo cat ls (ls -l: sizes) cp mv rm mkdir rmdir touch \
      export unset env which source free nproc clear help exit true false; \
      ifconfig, ping HOST [COUNT], host NAME (DNS), wifi [scan | connect NAME \
-     [PASSPHRASE] | disconnect] (a Raspberry Pi's Wi-Fi). Programs: fetch [-i] [-o \
+     [PASSPHRASE] | disconnect | on | off] (a Raspberry Pi's Wi-Fi). Programs: fetch [-i] [-o \
      FILE] [-H 'Name: value'] [-d DATA] URL (HTTP and HTTPS); llm QUESTION \
      (a language model); trace COMMAND; edit FILE and kilo FILE (editors); \
      pkg list|info|install|remove|update (packages: demos and programs from \

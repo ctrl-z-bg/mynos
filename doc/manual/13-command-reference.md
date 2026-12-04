@@ -1408,7 +1408,7 @@ ls: built in
 **Purpose** A Raspberry Pi's Wi-Fi: its state, the networks in range,
 joining one, leaving it.
 
-**Syntax** `wifi [scan | connect NAME [PASSPHRASE] | disconnect]`
+**Syntax** `wifi [scan | connect NAME [PASSPHRASE] | disconnect | on | off]`
 
 **Type** Built in.
 
@@ -1421,7 +1421,12 @@ seconds, and says why when it fails (the passphrase not accepted, no
 such network in range). A network joined is remembered in
 `/disk/wifi.env` and joined again at the next start; netd asks for an
 address on it by DHCP (`ifconfig`). `disconnect` leaves it (it stays
-remembered). The requests go to wifid (protocol `wifi/1`, module
+remembered). `off` turns the Wi-Fi off: no network joined, scans
+refused, until `on`, which joins the network remembered again; it is
+remembered across starts (`ENABLED=0` in `/disk/wifi.env`). While the
+Wi-Fi is not connected (off, left, out of range), a cable plugged into a
+Pi 4 or 400 is taken within a second: netd goes on with the Ethernet
+until the next start. The requests go to wifid (protocol `wifi/1`, module
 `Wifi`); on a machine without a Wi-Fi that MyNOS drives (a PC, QEMU)
 the command says so. Quote a name or passphrase with spaces.
 
@@ -1455,7 +1460,9 @@ panel's **Wi-Fi networks...** on a Raspberry Pi's Wi-Fi.
 
 **Description** Scans when it opens and on **Scan**; a network chosen,
 its passphrase (shown as `*`, **Show** shows it) and **Connect** (or
-Enter); **Disconnect**. As `wifi`, whose requests it makes.
+Enter); **Disconnect**; **Turn off** and **Turn on**. As `wifi`, whose
+requests it makes. On a Pi whose network is the cable, the panel's
+button is there too: the window says so.
 
 **See also** WIFI; chapter 10.
 

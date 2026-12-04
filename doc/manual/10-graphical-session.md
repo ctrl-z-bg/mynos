@@ -67,7 +67,9 @@ gateway, DNS server and MAC address. displayd asks netd (and wifid)
 every five seconds, and whether the Internet answers (a name resolved)
 every thirty, and at once when the panel opens. On the Wi-Fi the panel
 ends with **Wi-Fi networks...**: a window (`wifi_window`) that lists the
-networks in range and joins one, its passphrase typed there; the
+networks in range and joins one, its passphrase typed there, and turns
+the Wi-Fi off (a cable plugged in is then used) or on; the button is
+there on a Pi with a Wi-Fi also when the cable is the network. The
 command `wifi` does the same at the console.
 
 **Someone reading the screen.** While a program reads the screen as a

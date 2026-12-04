@@ -3707,3 +3707,13 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   joined too); netd follows wifid's link and asks DHCP again on a new
   network; `Gui.text_field ~secret`. Tried in QEMU against
   `tests/wifi/fakewifi.ml` (a stand-in for wifid); not yet on a Pi.
+- **2026-12-04** — The Wi-Fi turned off, and a cable plugged in later
+  taken (mynos-xfq8, the owner's: "a wifi disable in the gui version, so
+  that if ethernet is connected later, it is picked up"): wifi/1's 8
+  (on, off; `ENABLED=0` in `/disk/wifi.env`), `wifi on`/`wifi off`, the
+  Wi-Fi window's Turn off/Turn on (its button in the network panel on a
+  Pi with a Wi-Fi also when the cable is the network). netd, on the
+  Wi-Fi while it is not connected, asks the GENET's PHY for a link every
+  second (`genet_check_link`: the speed agreed given to the UniMAC) and
+  takes the cable when it comes: its MAC address, its interrupt, DHCP.
+  Back to the Wi-Fi: at the next start. Not tried on a board yet.

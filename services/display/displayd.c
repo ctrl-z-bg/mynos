@@ -629,6 +629,7 @@ struct netinfo {
   int link;
   char mac[20], addr[16], mask[16], gw[16], dns[48];
   int wifi_up, rssi;                     /* rssi: dBm, 0 unknown */
+  int wifi_here;                         /* wifid serves wifictl (a Pi's Wi-Fi) */
   char ssid[33];
   int internet;                          /* 1 answers, 0 not, -1 not asked yet */
 };
@@ -736,9 +737,11 @@ static int net_qemu(void)
 {
   return !strcmp(net.addr, "10.0.2.15") && !strcmp(net.gw, "10.0.2.2");
 }
+/* the button: on a Pi with a Wi-Fi, also when the cable is the network
+   (to turn the Wi-Fi on again, mynos-xfq8) */
 static int net_wifi(void)
 {
-  return net.service && !strcmp(net.card, "wifi");
+  return net.service && (net.wifi_here || !strcmp(net.card, "wifi"));
 }
 static int net_rows(void)
 {
@@ -975,6 +978,7 @@ static void * net_thread(void * arg)
       if (r.error) { n.card[0] = 0; n.link = 1; }
       mynos_freeMsg(&m);
     }
+    n.wifi_here = mynos_registryLookUp((char *)"wifictl") >= 0;
     if (n.service && !strcmp(n.card, "wifi")) {
       if (ask_case("wifi", "wifi/1", 2, NULL, 2000, &m, &r) == 0) {   /* status */
         n.wifi_up = (int)wire_get_int(&r);
