@@ -637,8 +637,14 @@ static int net_open = 0, net_refresh = 0;
 #define NET_W 28
 #define NET_X ((volume_level >= 0 ? VOL_X : W - 8 * 8 - 24) - NET_W)
 #define NP_W 312
-#define NP_H 220                         /* at most (8 rows): the area redrawn */
-#define NP_HEIGHT (72 + 18 * net_rows())  /* its own: net_rows() */
+#define NP_H 254                         /* at most (8 rows, the button): the area redrawn */
+#define NP_HEIGHT (72 + 18 * net_rows() + (net_wifi() ? NP_BTN_H + 10 : 0))  /* its own */
+/* the Wi-Fi's button, at the panel's foot: the Wi-Fi window (mynos-xfq8) */
+#define NP_BTN_W 176
+#define NP_BTN_H 24
+#define NP_BTN_X (NP_X + 12)
+#define NP_BTN_Y (TOP + NP_HEIGHT - NP_BTN_H - 12)
+static int net_wifi(void);
 #define NP_X (NET_X + NET_W - NP_W > 0 ? NET_X + NET_W - NP_W : 0)
 static int viewers_open(void);           /* 0 none, 1 viewed, 2 with input */
 #define REM_W (viewers_open() ? 72 : 0)    /* SHARED / REMOTE, left of the network */
@@ -730,6 +736,10 @@ static int net_qemu(void)
 {
   return !strcmp(net.addr, "10.0.2.15") && !strcmp(net.gw, "10.0.2.2");
 }
+static int net_wifi(void)
+{
+  return net.service && !strcmp(net.card, "wifi");
+}
 static int net_rows(void)
 {
   if (!net.service) return 0;
@@ -781,6 +791,10 @@ static void draw_net(void)
   for (int i = 0; i < k; i++, y += 18) {
     text(x, y, rows[i][0], 9, 0x6A7580, 0);
     text(x + 80, y, rows[i][1], (NP_W - 104) / 8, C_MENU_TEXT, 0);
+  }
+  if (net_wifi()) {                    /* the networks in range, joining one */
+    fill(NP_BTN_X, NP_BTN_Y, NP_BTN_X + NP_BTN_W, NP_BTN_Y + NP_BTN_H, C_TITLE_ON);
+    text(NP_BTN_X + 12, NP_BTN_Y + 4, "Wi-Fi networks...", 20, 0xFFFFFF, 1);
   }
 }
 
@@ -1832,6 +1846,13 @@ static void pointer_to(int x, int y, int buttons)
   /* the network's panel: a click on the icon opens it (and asks the
      network again at once), a click elsewhere closes it */
   if ((changed & 1) && (buttons & 1) && net_open) {
+    if (net_wifi() && x >= NP_BTN_X && x < NP_BTN_X + NP_BTN_W && y >= NP_BTN_Y &&
+        y < NP_BTN_Y + NP_BTN_H) {                 /* Wi-Fi networks...: its window */
+      net_open = 0;
+      NET_CHANGED();
+      spawn_program("/wifi_window.byte");
+      return;
+    }
     if (x >= NP_X && x < NP_X + NP_W && y >= TOP && y < TOP + NP_HEIGHT) return;
     net_open = 0;
     NET_CHANGED();

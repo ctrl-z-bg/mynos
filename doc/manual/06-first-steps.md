@@ -83,6 +83,7 @@ A command is either **built into** `sh` or a **program**: a file that
 | `ps`, `kill PID` or `kill SERVICE` | processes (6.10) |
 | `keymap [us\|it]` | the keyboard layout (6.4) |
 | `ifconfig`, `ping HOST [COUNT]`, `host NAME` | the network (chapter 9) |
+| `wifi [scan \| connect NAME [PASSPHRASE] \| disconnect]` | a Raspberry Pi's Wi-Fi (chapter 9) |
 | `ask REQUEST` | a command proposed by a language model (chapter 12) |
 | `clear` | clear the screen |
 | `true`, `false` | succeed, fail |

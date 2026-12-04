@@ -483,6 +483,7 @@ static int dcmd(unsigned int cmd, int set, const void * data, int len, void * re
 #define C_SET_INFRA   20
 #define C_SET_AUTH    22
 #define C_SET_SSID    26
+#define C_DISASSOC    52
 #define C_SET_WSEC    134
 #define C_SET_WPA_AUTH 165
 #define C_GET_RSSI    127
@@ -543,6 +544,13 @@ static unsigned int be32(const unsigned char * p)
 struct bss { unsigned char bssid[6], ssid[33]; int channel, rssi, secured, group; };
 static struct bss bsses[48];
 static int nbss, scan_done, link_up, keyed, joined;
+/* the last join's outcome: E_SET_SSID's status (-1 none yet), the reason
+   of the last deauthentication or disassociation (0 none) */
+static int ssid_status = -1, last_reason;
+/* the network joined is WPA2's: connected once its keys are installed;
+   an open one, once its link is up */
+static int need_keys;
+#define CONNECTED() (link_up && (keyed || !need_keys))
 
 static void scan_result(const unsigned char * d, int n)
 {
@@ -607,6 +615,7 @@ static void on_event(const unsigned char * p, int len)
     break;
   case E_SET_SSID:
     joined = status == 0;
+    ssid_status = (int)status;
     mynos_log("wifid: join %s (status %u)\n", status == 0 ? "done" : "failed", status);
     break;
   case E_LINK:
@@ -619,6 +628,7 @@ static void on_event(const unsigned char * p, int len)
     break;
   case E_DEAUTH: case E_DEAUTH_IND: case E_DISASSOC: case E_DISASSOC_IND:
     mynos_log("wifid: [%lds] disconnected (event %u, reason %u)\n", secs(), type, reason);
+    last_reason = (int)reason;
     break;
   case E_AUTH: case E_ASSOC:
     if (status) mynos_log("wifid: %s failed (status %u, reason %u)\n",
@@ -691,7 +701,10 @@ static void handle_eapol(void)
   }
 }
 
-/* the events, for ms milliseconds (or until *flag) */
+static void send_queued(void);
+
+/* the events, for ms milliseconds (or until *flag); netd's frames sent
+   meanwhile (a scan while connected) */
 static void poll_events(int ms, int * flag)
 {
   unsigned char dummy[4];
@@ -699,6 +712,7 @@ static void poll_events(int ms, int * flag)
   for (i = 0; i < ms / 10 && !(flag && *flag); i++) {
     handle_frames(-1, dummy, 0, &st);
     if (neapol) handle_eapol();
+    send_queued();
     mynos_sleep(10000);
   }
 }
@@ -730,7 +744,7 @@ static void clm_load(const unsigned char * d, long n)
     mynos_log("wifid: the CLM loaded (%ld bytes)\n", n);
 }
 
-static void scan(void)
+static void scan(int log)
 {
   unsigned char p[76];
   int i, j;
@@ -751,7 +765,7 @@ static void scan(void)
       struct bss t = bsses[j]; bsses[j] = bsses[j - 1]; bsses[j - 1] = t;
     }
   mynos_log("wifid: %d networks%s\n", nbss, scan_done ? "" : " (the scan did not end)");
-  for (i = 0; i < nbss; i++)
+  for (i = 0; log && i < nbss; i++)
     mynos_log("wifid:   %-32s channel %3d, %4d dBm, %s\n",
               bsses[i].ssid[0] ? (char *)bsses[i].ssid : "(hidden)", bsses[i].channel,
               bsses[i].rssi, bsses[i].secured == 2 ? "WPA2" : bsses[i].secured ? "secured" : "open");
@@ -760,6 +774,8 @@ static void scan(void)
 /* /disk/wifi.env: SSID=, PASSPHRASE=, COUNTRY= (each line's value to its
    end, as written) */
 static char env_ssid[33], env_pass[65], env_country[3];
+/* the network being joined or joined (wifi/1's status): "" none */
+static char cur_ssid[33];
 
 static void read_env(void)
 {
@@ -778,6 +794,16 @@ static void read_env(void)
   fclose(f);
 }
 
+/* the network joined, remembered for the next start (wifi/1's join) */
+static void write_env(void)
+{
+  FILE * f = fopen("/disk/wifi.env", "w");
+  if (!f) { mynos_log("wifid: /disk/wifi.env not written\n"); return; }
+  fprintf(f, "SSID=%s\nPASSPHRASE=%s\n", env_ssid, env_pass);
+  if (env_country[0]) fprintf(f, "COUNTRY=%s\n", env_country);
+  fclose(f);
+}
+
 static void set_country(const char * cc)
 {
   unsigned char b[12];
@@ -791,11 +817,11 @@ static void set_country(const char * cc)
 /* WPA2-PSK with AES: the handshake on the host (wpa.c: the firmware has
    no supplicant, "sup_wpa" unsupported), our RSN element given to the
    firmware for the association */
-static void join(const char * ssid, const char * pass)
+static int join(const char * ssid, const char * pass, char * err, int errlen)
 {
-  unsigned char s[36];
+  unsigned char s[36], dummy[4];
   const unsigned char * rsn;
-  int n = (int)strlen(ssid), i, group = 4, rl;
+  int n = (int)strlen(ssid), i, group = 4, rl, st;
   if (*pass) {
     for (i = 0; i < nbss; i++)
       if (!strcmp((char *)bsses[i].ssid, ssid) && bsses[i].group) { group = bsses[i].group; break; }
@@ -815,13 +841,62 @@ static void join(const char * ssid, const char * pass)
   put32(s, (unsigned int)n);
   memcpy(s + 4, ssid, (size_t)n);
   mynos_log("wifid: joining \"%s\" (%s)\n", ssid, *pass ? "WPA2" : "open");
-  if (dcmd(C_SET_SSID, 1, s, sizeof s, s, 0) < 0) return;
-  poll_events(15000, *pass ? &keyed : &link_up);
-  if (*pass ? keyed : link_up) mynos_log("wifid: connected to \"%s\"\n", ssid);
-  else mynos_log("wifid: not connected to \"%s\" (in 15 s)\n", ssid);
+  snprintf(cur_ssid, sizeof cur_ssid, "%s", ssid);
+  ssid_status = -1;
+  last_reason = 0;
+  if (dcmd(C_SET_SSID, 1, s, sizeof s, s, 0) < 0) {
+    snprintf(err, (size_t)errlen, "the chip refused to join");
+    return -1;
+  }
+  /* 15 s, or until connected, or the firmware says the join failed */
+  need_keys = *pass != 0;
+  for (i = 0; i < 1500 && !CONNECTED() && ssid_status <= 0; i++) {
+    handle_frames(-1, dummy, 0, &st);
+    if (neapol) handle_eapol();
+    mynos_sleep(10000);
+  }
+  if (CONNECTED()) {
+    mynos_log("wifid: connected to \"%s\"\n", ssid);
+    return 0;
+  }
+  mynos_log("wifid: not connected to \"%s\" (join status %d, reason %d)\n", ssid,
+            ssid_status, last_reason);
+  /* brcmfmac's statuses: 1 failed, 2 timeout, 3 no networks; reasons
+     (802.11): 2 a stale authentication, 14 a bad MIC, 15 the 4-way
+     handshake timed out, 23 IEEE 802.1X failed */
+  if (ssid_status == 3) snprintf(err, (size_t)errlen, "no network \"%s\" in range", ssid);
+  else if (*pass && (link_up || last_reason == 2 || last_reason == 14 || last_reason == 15 ||
+                     last_reason == 23))
+    snprintf(err, (size_t)errlen, "the passphrase was not accepted");
+  else if (!*pass && ssid_status > 0)
+    snprintf(err, (size_t)errlen, "\"%s\" refused (a passphrase needed?)", ssid);
+  else snprintf(err, (size_t)errlen, "not connected to \"%s\" in 15 s", ssid);
+  return -1;
 }
 
-/* ---- the service: wifi/1, for netd (doc/decisions/wifi.md) ----
+/* the network left (WLC_DISASSOC, its reason 3: leaving), the link's
+   event waited for (2 s at most), so that it is not taken for the next
+   network's */
+static void leave(void)
+{
+  unsigned char b[12], dummy[4];
+  int i, st;
+  if (link_up || joined || keyed) {
+    memset(b, 0, sizeof b);
+    put32(b, 3);
+    if (dcmd(C_DISASSOC, 1, b, sizeof b, b, 0) >= 0)
+      for (i = 0; i < 200 && link_up; i++) {
+        handle_frames(-1, dummy, 0, &st);
+        mynos_sleep(10000);
+      }
+    mynos_log("wifid: left \"%s\"\n", cur_ssid);
+  }
+  link_up = keyed = joined = 0;
+  neapol = 0;
+  cur_ssid[0] = 0;
+}
+
+/* ---- the service: wifi/1, for netd and the wifi command (doc/decisions/wifi.md) ----
 
    Two services, each served by a thread of its own, so that a waiting
    receive never holds a send up: "wifi" (0 our MAC address, 1 send an
@@ -830,7 +905,17 @@ static void join(const char * ssid, const char * pass)
    max_ms, each as a 16-bit length and its bytes); "wifi"'s 4, the
    signal (the access point's RSSI in dBm, 0 unknown: the top bar's
    network icon, mynos-7l5y). Only the main thread touches the SDIO:
-   frames go through two queues, and it reads the RSSI every 10 s. */
+   frames go through two queues, and it reads the RSSI every 10 s.
+
+   A third service, "wifictl", for the wifi command and the Wi-Fi window
+   (mynos-xfq8): the requests that take seconds, which would hold netd's
+   frames up on "wifi": 5 scan (the networks in range, the strongest
+   first, one line a name: its name, channel, signal in dBm, security 0
+   open, 1 another than WPA2, 2 WPA2), 6 join (a name and a passphrase,
+   "" an open network: left, the other network; joined, it is
+   remembered in /disk/wifi.env), 7 disconnect; and 2 and 4 as on
+   "wifi". The main thread does them (an operation handed over under
+   qlock), one at a time. */
 
 #define QLEN   64
 #define QFRAME 1600
@@ -840,6 +925,14 @@ static pthread_mutex_t qlock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t rx_ready = PTHREAD_COND_INITIALIZER, work = PTHREAD_COND_INITIALIZER;
 static int rx_attached;                 /* netd asked: frames are kept */
 static int cur_rssi;                    /* dBm, 0 unknown (under qlock) */
+static int ctl_port = -1;               /* "wifictl"'s */
+
+/* the operation handed to the main thread (under qlock): its kind, its
+   arguments, its result (0, or -1 and why) */
+enum { OP_NONE, OP_SCAN, OP_JOIN, OP_LEAVE };
+static int op, op_result;
+static char op_ssid[33], op_pass[65], op_error[96];
+static pthread_cond_t op_done = PTHREAD_COND_INITIALIZER;
 
 static int fq_put(struct fq * q, const unsigned char * d, int n)
 {
@@ -870,6 +963,20 @@ static void rx_frame(const unsigned char * eth, int n)
   pthread_mutex_unlock(&qlock);
 }
 
+/* netd's frames, queued, to the chip (dropped while not connected) */
+static void send_queued(void)
+{
+  static unsigned char f[QFRAME];
+  int n;
+  for (;;) {
+    pthread_mutex_lock(&qlock);
+    n = fq_get(&txq, f);
+    pthread_mutex_unlock(&qlock);
+    if (n < 0) break;
+    if (CONNECTED()) send_data(f, n);
+  }
+}
+
 static void deadline(struct timespec * t, int ms)
 {
   clock_gettime(CLOCK_REALTIME, t);
@@ -898,8 +1005,8 @@ static void serve(wire_reader * r, wire_writer * w)
     else wire_reply_ok(w);
   } else if (k == 2) {
     wire_reply_ok(w);
-    wire_put_int(w, link_up && keyed);
-    wire_put_cstring(w, env_ssid);
+    wire_put_int(w, CONNECTED());
+    wire_put_cstring(w, cur_ssid);
   } else if (k == 4) {
     int v;
     pthread_mutex_lock(&qlock);
@@ -930,6 +1037,93 @@ static void serve(wire_reader * r, wire_writer * w)
     wire_reply_error(w, "invalid: wifi speaks wifi/1");
 }
 
+/* an operation for the main thread, waited for (a minute at most: a
+   scan takes 10 s, a join 15, after the start's own); 0, or -1 and why */
+static int operate(int what, const char * ssid, const char * pass, char * err, int errlen)
+{
+  struct timespec t;
+  int r;
+  pthread_mutex_lock(&qlock);
+  while (op != OP_NONE) pthread_cond_wait(&op_done, &qlock);
+  op = what;
+  snprintf(op_ssid, sizeof op_ssid, "%s", ssid ? ssid : "");
+  snprintf(op_pass, sizeof op_pass, "%s", pass ? pass : "");
+  op_error[0] = 0;
+  pthread_cond_signal(&work);
+  deadline(&t, 60000);
+  while (op == what && pthread_cond_timedwait(&op_done, &qlock, &t) == 0) ;
+  if (op == what) { r = -1; snprintf(err, (size_t)errlen, "the Wi-Fi did not answer"); }
+  else { r = op_result; snprintf(err, (size_t)errlen, "%s", op_error); }
+  pthread_mutex_unlock(&qlock);
+  return r;
+}
+
+/* a name for a network: 1 to 32 bytes, no control characters (it is a
+   line of /disk/wifi.env); a WPA2 passphrase: 8 to 63 printable ASCII
+   characters, or none */
+static int valid_text(const char * s, unsigned int n, unsigned int lo, unsigned int hi, int ascii)
+{
+  unsigned int i;
+  if (n < lo || n > hi) return 0;
+  for (i = 0; i < n; i++) {
+    unsigned char c = (unsigned char)s[i];
+    if (c < 32 || c == 127 || (ascii && c > 126)) return 0;
+  }
+  return 1;
+}
+
+/* "wifictl"'s requests: 5 scan, 6 join, 7 disconnect; the others as on
+   "wifi" */
+static void serve_ctl(wire_reader * r, wire_writer * w)
+{
+  wire_reader peek = *r;
+  long long k = wire_get_int(&peek);
+  char err[96];
+  if (peek.error || k < 5 || k > 7) { serve(r, w); return; }
+  *r = peek;
+  if (k == 5) {
+    int i, j, n = 0;
+    static int keep[48];
+    if (operate(OP_SCAN, NULL, NULL, err, sizeof err) < 0) { wire_reply_error(w, err); return; }
+    pthread_mutex_lock(&qlock);           /* (no other scan: this thread asks them) */
+    for (i = 0; i < nbss; i++) {          /* named ones, each name once: its strongest */
+      if (!bsses[i].ssid[0]) continue;
+      for (j = 0; j < n; j++) if (!strcmp((char *)bsses[keep[j]].ssid, (char *)bsses[i].ssid)) break;
+      if (j == n) keep[n++] = i;
+    }
+    wire_reply_ok(w);
+    wire_put_int(w, n);
+    for (j = 0; j < n; j++) {
+      struct bss * x = &bsses[keep[j]];
+      wire_put_cstring(w, (char *)x->ssid);
+      wire_put_int(w, x->channel);
+      wire_put_int(w, x->rssi);
+      wire_put_int(w, x->secured);
+    }
+    pthread_mutex_unlock(&qlock);
+  } else if (k == 6) {
+    unsigned int sn, pn;
+    char ssid[33], pass[65];
+    const char * sp = wire_get_string(r, &sn), * pp = wire_get_string(r, &pn);
+    if (r->error || !valid_text(sp, sn, 1, 32, 0)) {
+      wire_reply_error(w, "invalid: a network's name is 1 to 32 bytes");
+      return;
+    }
+    if (pn && !valid_text(pp, pn, 8, 63, 1)) {
+      wire_reply_error(w, "invalid: a WPA2 passphrase is 8 to 63 characters");
+      return;
+    }
+    memcpy(ssid, sp, sn); ssid[sn] = 0;
+    memcpy(pass, pp, pn); pass[pn] = 0;
+    if (operate(OP_JOIN, ssid, pass, err, sizeof err) < 0) wire_reply_error(w, err);
+    else wire_reply_ok(w);
+    memset(pass, 0, sizeof pass);
+  } else {
+    if (operate(OP_LEAVE, NULL, NULL, err, sizeof err) < 0) wire_reply_error(w, err);
+    else wire_reply_ok(w);
+  }
+}
+
 static void * listener(void * arg)
 {
   int port = (int)(long)arg;
@@ -943,6 +1137,7 @@ static void * listener(void * arg)
     wire_reader_init(&r, m->start, m->size);
     wire_writer_init(&w);
     if (wire_check_protocol(&r, "wifi/1") != 0) wire_reply_error(&w, "invalid: wifi speaks wifi/1");
+    else if (port == ctl_port) serve_ctl(&r, &w);
     else serve(&r, &w);
     if (!w.error) mynos_send(ch, w.buf, w.len, 0);
     wire_writer_free(&w);
@@ -959,15 +1154,54 @@ static void start_services(void)
   if (p1 < 0 || p2 < 0) { mynos_log("wifid: cannot register (%d, %d)\n", p1, p2); return; }
   pthread_create(&t, NULL, listener, (void *)(long)p1);
   pthread_create(&t, NULL, listener, (void *)(long)p2);
+  ctl_port = mynos_registryRegister("wifictl");
+  if (ctl_port < 0) mynos_log("wifid: cannot register wifictl (%d)\n", ctl_port);
+  else pthread_create(&t, NULL, listener, (void *)(long)ctl_port);
 }
 
-/* the main thread from now on: the chip's frames, the frames to send */
+/* the operation handed over, done by the main thread */
+static void do_operation(void)
+{
+  int what, r = 0;
+  char ssid[33], pass[65], err[96] = "";
+  pthread_mutex_lock(&qlock);
+  what = op;
+  memcpy(ssid, op_ssid, sizeof ssid);
+  memcpy(pass, op_pass, sizeof pass);
+  pthread_mutex_unlock(&qlock);
+  if (what == OP_NONE) return;
+  if (what == OP_SCAN) scan(0);
+  else {
+    leave();
+    pthread_mutex_lock(&qlock);
+    cur_rssi = 0;
+    pthread_mutex_unlock(&qlock);
+    if (what == OP_JOIN) {
+      r = join(ssid, pass, err, sizeof err);
+      if (r == 0 && (strcmp(env_ssid, ssid) || strcmp(env_pass, pass))) {
+        snprintf(env_ssid, sizeof env_ssid, "%s", ssid);
+        snprintf(env_pass, sizeof env_pass, "%s", pass);
+        write_env();
+      }
+    }
+  }
+  memset(pass, 0, sizeof pass);
+  pthread_mutex_lock(&qlock);
+  memset(op_pass, 0, sizeof op_pass);
+  op_result = r;
+  snprintf(op_error, sizeof op_error, "%s", err);
+  op = OP_NONE;
+  pthread_cond_broadcast(&op_done);
+  pthread_mutex_unlock(&qlock);
+}
+
+/* the main thread from now on: the chip's frames, the frames to send,
+   the operations asked on "wifictl" */
 static void service_loop(void)
 {
-  static unsigned char f[QFRAME];
   unsigned char dummy[4];
   struct timespec t;
-  int n, st;
+  int st;
   long last_rssi = 0;
   int rssi_ok = 1;
   for (;;) {
@@ -975,7 +1209,7 @@ static void service_loop(void)
     /* the signal, every 10 s while connected (WLC_GET_RSSI: a station's
        is its access point's, the argument's address left empty); not
        asked again if the firmware refuses it */
-    if (keyed && rssi_ok && secs() - last_rssi >= 10) {
+    if (CONNECTED() && rssi_ok && secs() - last_rssi >= 10) {
       unsigned char arg[12], out[4];
       int v = 0;
       last_rssi = secs();
@@ -987,16 +1221,11 @@ static void service_loop(void)
       pthread_mutex_unlock(&qlock);
     }
     if (neapol) handle_eapol();
-    for (;;) {
-      pthread_mutex_lock(&qlock);
-      n = fq_get(&txq, f);
-      pthread_mutex_unlock(&qlock);
-      if (n < 0) break;
-      if (keyed) send_data(f, n);
-    }
+    send_queued();
+    do_operation();
     deadline(&t, 5);
     pthread_mutex_lock(&qlock);
-    if (!txq.n) pthread_cond_timedwait(&work, &qlock, &t);
+    if (!txq.n && op == OP_NONE) pthread_cond_timedwait(&work, &qlock, &t);
     pthread_mutex_unlock(&qlock);
   }
 }
@@ -1145,9 +1374,13 @@ int main(void)
     if (set_int(C_UP, 1) < 0) { mynos_log("wifid: the radio not up\n"); return 0; }
   }
   start_services();
-  scan();
-  if (env_ssid[0]) join(env_ssid, env_pass);
-  else mynos_log("wifid: no network to join (/disk/wifi.env: SSID=, PASSPHRASE=, COUNTRY=)\n");
+  scan(1);
+  if (env_ssid[0]) {
+    char err[96];
+    if (join(env_ssid, env_pass, err, sizeof err) < 0) mynos_log("wifid: %s\n", err);
+  } else
+    mynos_log("wifid: no network to join (wifi connect NAME PASSPHRASE, or /disk/wifi.env: "
+              "SSID=, PASSPHRASE=, COUNTRY=)\n");
   service_loop();
   return 0;
 }

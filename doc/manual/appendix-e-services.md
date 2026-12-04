@@ -696,7 +696,16 @@ once. Its service `wifi` (protocol wifi/1, for netd): 0 its MAC address,
 1 a frame sent, 2 the status (connected, the network's name), 4 the
 signal (the access point's RSSI in dBm, read from the chip every 10 s;
 0 unknown: the top bar's network icon); `wifirx`: 3 the frames
-received.
+received. `wifictl`, for the `wifi` command and the Wi-Fi window (module
+`Wifi`; mynos-xfq8), the requests that take seconds, apart from netd's
+frames: 5 scan (the networks in range, the strongest first, each name
+once: name, channel, signal in dBm, security 0 open, 1 other, 2 WPA2),
+6 join (a name and a passphrase, empty for an open network: the current
+network left first; up to 15 s, an error saying why it failed; joined,
+it is written in `/disk/wifi.env`), 7 disconnect; 2 and 4 as on `wifi`.
+Its main thread does them, one at a time. netd asks `wifi`'s status
+every second: it follows the link, and asks DHCP again when the Wi-Fi
+connects to a network.
 
 ## E.15 soundd: sound
 

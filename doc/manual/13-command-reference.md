@@ -1401,6 +1401,64 @@ ls: built in
 /fetch.byte
 ```
 
+---
+
+### WIFI
+
+**Purpose** A Raspberry Pi's Wi-Fi: its state, the networks in range,
+joining one, leaving it.
+
+**Syntax** `wifi [scan | connect NAME [PASSPHRASE] | disconnect]`
+
+**Type** Built in.
+
+**Description** Alone, whether the Wi-Fi is connected, to which network
+and with what signal. `scan` lists the networks in range (about ten
+seconds), the strongest first, `*` before the one connected. `connect`
+joins a network: WPA2 with its passphrase (8 to 63 characters), an open
+one without; it leaves the current one first, waits up to fifteen
+seconds, and says why when it fails (the passphrase not accepted, no
+such network in range). A network joined is remembered in
+`/disk/wifi.env` and joined again at the next start; netd asks for an
+address on it by DHCP (`ifconfig`). `disconnect` leaves it (it stays
+remembered). The requests go to wifid (protocol `wifi/1`, module
+`Wifi`); on a machine without a Wi-Fi that MyNOS drives (a PC, QEMU)
+the command says so. Quote a name or passphrase with spaces.
+
+**Example**
+
+```
+mynos:/$ wifi scan
+scanning...
+  NAME                               SIGNAL   CH  SECURITY
+  home                              -48 dBm    6  WPA2
+  cafe                              -71 dBm   11  open
+mynos:/$ wifi connect home 'my passphrase'
+connecting to home...
+connected to home (remembered in /disk/wifi.env); the address comes by DHCP (ifconfig)
+mynos:/$ wifi
+connected to home (-48 dBm)
+```
+
+**See also** WIFI_WINDOW, IFCONFIG; chapter 9, 9.2.
+
+---
+
+### WIFI_WINDOW
+
+**Purpose** The Wi-Fi in a window: the networks in range, joining one.
+
+**Syntax** `wifi_window`
+
+**Type** Program (`/wifi_window.byte`), graphical; the top bar's network
+panel's **Wi-Fi networks...** on a Raspberry Pi's Wi-Fi.
+
+**Description** Scans when it opens and on **Scan**; a network chosen,
+its passphrase (shown as `*`, **Show** shows it) and **Connect** (or
+Enter); **Disconnect**. As `wifi`, whose requests it makes.
+
+**See also** WIFI; chapter 10.
+
 ## 13.4 Files of the RAM disk that are not commands
 
 `PATH` includes `/`, so every program of the RAM disk can be typed by

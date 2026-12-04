@@ -65,7 +65,10 @@ panel: the state in words, the card, the network (the Wi-Fi's name and
 its signal in dBm; QEMU's user network as such), the address, netmask,
 gateway, DNS server and MAC address. displayd asks netd (and wifid)
 every five seconds, and whether the Internet answers (a name resolved)
-every thirty, and at once when the panel opens.
+every thirty, and at once when the panel opens. On the Wi-Fi the panel
+ends with **Wi-Fi networks...**: a window (`wifi_window`) that lists the
+networks in range and joins one, its passphrase typed there; the
+command `wifi` does the same at the console.
 
 **Someone reading the screen.** While a program reads the screen as a
 viewer (`screenshot`, a VNC server), the top bar shows SHARED, left of

@@ -223,10 +223,12 @@ static void poll_card(void) {
 /* the address: by DHCP, else QEMU's user network's after DHCP_WAIT */
 static int ready = 0;
 static u32_t started;
+static int new_network = 0;   /* the Wi-Fi joined another: its address logged */
 
 static void status_changed(struct netif * n) {
-  if (!ip4_addr_isany_val(*netif_ip4_addr(n)) && !ready) {
+  if (!ip4_addr_isany_val(*netif_ip4_addr(n)) && (!ready || new_network)) {
     ready = 1;
+    new_network = 0;
     mynos_log("netd: address %s\n", ip4addr_ntoa(netif_ip4_addr(n)));
   }
 }
@@ -305,6 +307,34 @@ static void * address_reader(void * arg) {
     mynos_sleep(2000000);
   }
   return NULL;
+}
+
+/* lwIP's thread: the Wi-Fi's link as wifid says it (wifinet.c), followed;
+   connected again, or to another network (the wifi command, mynos-xfq8):
+   DHCP asked again, the old address dropped. Not at its first word: the
+   DHCP that netd's start began goes on */
+static void check_wifi(void) {
+  static int seen = -1, network;
+  int n, up;
+  if (card != WIFI || (up = wifi_link(&n)) < 0) return;
+  if (seen < 0) {
+    seen = up;
+    network = n;
+    if (!up) netif_set_link_down(&netif);
+    return;
+  }
+  if (up && n != network) {
+    network = n;
+    netif_set_link_up(&netif);
+    if (!fixed_on) {
+      new_network = 1;
+      netif_set_addr(&netif, IP4_ADDR_ANY4, IP4_ADDR_ANY4, IP4_ADDR_ANY4);
+      dhcp_start(&netif);
+      mynos_log("netd: the Wi-Fi connected: DHCP\n");
+    }
+  } else if (!up && seen)
+    netif_set_link_down(&netif);
+  seen = up;
 }
 
 /* lwIP's thread: the fixed address, if it changed */
@@ -1597,6 +1627,7 @@ int main(void) {
     netif_poll_all();                     /* to our own address, to 127.0.0.1 */
     sys_check_timeouts();
     apply_fixed();
+    check_wifi();
     check_address();
     ping_timeouts();
     socket_timeouts();

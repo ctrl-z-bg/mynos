@@ -1794,6 +1794,9 @@ s7_agent() {
     # MyNOS reaches its own address (lwIP's loopback), and httpd refuses
     # the .env files from inside too
     shcmd 'fetch -i http://10.0.2.15/llm.env' 20
+    # the wifi command (mynos-xfq8): no Wi-Fi here, said so; the status
+    # after it is 1 (no Wi-Fi), and its usage is given (2)
+    shcmd 'wifi scan; echo wifi-$?; wifi frob; echo wifi-$?' 10
 }
 s7_packages() {
     step 7.5-packages
@@ -2144,6 +2147,10 @@ if [ -f system/ramdisk.dsk ]; then
     expect "stdio: isatty(1) 1"                        # a terminal...
     expect "stdio: isatty(1) 0"                        # ... or a file
     expect "stdio: read [into-a-file]"                 # all of stdout in the file
+    expect "sh: wifi: no Wi-Fi on this machine"         # no wifid on a PC, nor on virt
+    expect "wifi-1"                                    # ... its status
+    expect "sh: usage: wifi [scan"                     # a wrong subcommand...
+    expect "wifi-2"                                    # ... its status
     expect "case-kept"                                 # mv to other letters
     expect "spaced-content"                            # Tab quoted a name
     expect "after-ctrlc"                               # Ctrl-C swallows nothing
