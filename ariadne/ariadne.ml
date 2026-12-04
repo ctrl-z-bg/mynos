@@ -555,7 +555,7 @@ let load ?post ?html ?base_url ?framed ?parent ?(sandbox = []) ?early ?committed
   let fetch_script u =
     match get u with
     | r when Loader.ok r -> Some (snd (Encoding.to_utf8 ?transport:(Encoding.charset_of_content_type r.content_type) r.body))
-    | _ -> None in
+    | r -> trace "script %s: %s" u r.status; None in
   (* its frames' about:blank realms, from its first script on *)
   let on_session ss =
     l.js <- Some ss;
