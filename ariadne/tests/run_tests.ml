@@ -185,6 +185,16 @@ let sources () =
        | _ -> ()) doc;
    if !bad <> [] then prerr_endline ("unequal: " ^ String.concat ", " !bad);
    check "style: a cascade made anew, its styles equal" (!bad = []));
+  (* two styles compared without their custom properties (the layout's),
+     and with them (the cascade's) *)
+  (let a = Style.initial () and b = Style.initial () in
+   (* (as the cascade makes one: the parent's map, its own declarations added) *)
+   b.custom <- Style.Smap.add "--x" [] b.custom; b.custom_own <- [ ("--x", []) ];
+   let c = Style.initial () in c.font_size <- 17.;
+   let d = Style.initial () in d.margin.(2) <- Style.Len (1., 0.);
+   check "style: equal but for custom properties" (Style.equal_but_custom a b && not (Style.equal a b));
+   check "style: a field differing, not equal" (not (Style.equal_but_custom a c) && not (Style.equal_but_custom a d)
+                                                 && Style.equal a (Style.initial ())));
   (* a sheet's rules inserted or removed (a script's insertRule): the
      elements their subjects may be rechecked, the others' styles kept;
      the same as a cascade of all (Style.sheet_targets, mynos-3a9g.89) *)

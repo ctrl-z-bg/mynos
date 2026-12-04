@@ -209,26 +209,6 @@ type t = {
   mutable caption_bottom : bool;      (* caption-side: bottom *)
 }
 
-(* two styles the same but for their custom properties (the layout reads
-   none: their values are in the others, var() substituted) *)
-let equal_but_custom (a : t) (b : t) =
-  a == b
-  || (try { a with custom = Smap.empty; custom_from = Smap.empty; custom_own = [] }
-          = { b with custom = Smap.empty; custom_from = Smap.empty; custom_own = [] }
-      with Invalid_argument _ -> false)
-
-(* two styles the same; their custom properties by how they were made
-   when they can be: a page declares hundreds, every element inherits
-   them (YouTube's root 1600), and an element declaring one more has a map
-   of its own, which compared whole was a restyle's rechecks' time (0.4 ms
-   each) *)
-let equal (a : t) (b : t) =
-  a == b
-  || (equal_but_custom a b
-      && (a.custom == b.custom
-          || (a.custom_from == b.custom_from && (try a.custom_own = b.custom_own with Invalid_argument _ -> false))
-          || (try Smap.equal ( = ) a.custom b.custom with Invalid_argument _ -> false)))
-
 let initial () = {
   display = Inline; position = Static; float_ = "none"; color = 0x000000; color_a = 255; text_fill = -1;
   bg_clip_text = false; legacy_box = false; box_vertical = false; line_clamp = 0; background = 0;
@@ -288,6 +268,31 @@ let inherit_from p =
   (* text decorations are drawn through descendants: inherited here *)
   s.underline <- p.underline; s.line_through <- p.line_through; s.overline <- p.overline;
   s
+
+(* two styles the same but for their custom properties (the layout reads
+   none: their values are in the others, var() substituted). By [compare],
+   which, unlike [=], passes over a value both share (the inherited
+   custom properties, the parent's arrays): YouTube's 1600 custom
+   properties compared at each element were a restyle's rechecks' time;
+   a copy only when theirs are not the same, those of [b] put in [a]'s *)
+let equal_but_custom (a : t) (b : t) =
+  a == b
+  || (try
+        if a.custom == b.custom && a.custom_from == b.custom_from && a.custom_own == b.custom_own then compare a b = 0
+        else compare { a with custom = b.custom; custom_from = b.custom_from; custom_own = b.custom_own } b = 0
+      with Invalid_argument _ -> false)
+
+(* two styles the same; their custom properties by how they were made
+   when they can be: a page declares hundreds, every element inherits
+   them (YouTube's root 1600), and an element declaring one more has a map
+   of its own, which compared whole was a restyle's rechecks' time (0.4 ms
+   each) *)
+let equal (a : t) (b : t) =
+  a == b
+  || (equal_but_custom a b
+      && (a.custom == b.custom
+          || (a.custom_from == b.custom_from && (try a.custom_own = b.custom_own with Invalid_argument _ -> false))
+          || (try Smap.equal ( = ) a.custom b.custom with Invalid_argument _ -> false)))
 
 let copy s = { s with margin = Array.copy s.margin; padding = Array.copy s.padding;
                       border_width = Array.copy s.border_width; border_style = Array.copy s.border_style;
