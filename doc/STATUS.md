@@ -3760,3 +3760,6 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   by `row` (a course row) or `at` (the tiles travelled), squads `every G
   count N` with `.i` and `.last`, `squads S`; the scroller's `length`
   and `shown_top()` (L4). tests/zeta/games/waves.zt.
+- **2026-12-04** — Zeta: `on die:` on the actors (LIBRARY L21: after the
+  points, where the actor is), a hud entry's value any expression and
+  `while C` (L18: a boss's bar, blank once C is false; hudwhile.zt).

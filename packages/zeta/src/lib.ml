@@ -415,9 +415,9 @@ let expand_actor ctx (dline : int) (a : actor) =
   (* on step: …, on hurt: …: the statements after the library's step and hurt *)
   let on_ls = List.filter_map (fun (k, t, l) -> if k = "on" then Some (t, l) else None) a.alines in
   List.iter (fun (t, l) -> match t with
-      | TName ("step" | "hurt") :: TOp ":" :: _ :: _ -> ()
+      | TName ("step" | "hurt" | "die") :: TOp ":" :: _ :: _ -> ()
       | TName ("crash" | "respawn") :: TOp ":" :: _ :: _ when racer -> ()
-      | _ -> err l "on step: STATEMENT, on hurt: STATEMENT%s (statements split by ;)" (if racer then ", on crash: STATEMENT, on respawn: STATEMENT" else "")) on_ls;
+      | _ -> err l "on step: STATEMENT, on hurt: STATEMENT, on die: STATEMENT%s (statements split by ;)" (if racer then ", on crash: STATEMENT, on respawn: STATEMENT" else "")) on_ls;
   List.iter (fun k -> match line k with
       | Some (_, _, l) when not racer -> err l "%s …: a racer's (actor %s racer …)" k a.aname
       | _ -> ()) [ "rough"; "gas"; "crash" ];
@@ -1253,6 +1253,9 @@ let expand_actor ctx (dline : int) (a : actor) =
         if not (has_method "die") then begin
           pr "    proc die():\n";
           (match score_e with Some e -> pr "        score += %s\n" e | None -> ());
+          (* on die: the statements before it goes, where it is (a
+             power-up dropped), not on a die quiet *)
+          pr "%s" (on_text "die" "        ");
           pr "        die_quiet()\n"
         end;
         if not (has_method "die_quiet") then begin
@@ -3247,16 +3250,30 @@ let expand ?(target = "msx1") (decls : decl list) =
             let x, y = at_pos l (expr st) in
             finish st;
             Printf.bprintf reset "    tile %d, %d, %s\n" x y (tile_no l e)
-          | TName v :: TName "at" :: rest ->
+          | (TName _ :: _) as toks when List.mem (TName "at") toks ->
+            (* VALUE at x: a name or an expression (boss.hp) before at *)
+            let rec upto acc = function
+              | TName "at" :: r -> List.rev acc, r
+              | x :: r -> upto (x :: acc) r
+              | [] -> List.rev acc, [] in
+            let vt, rest = upto [] toks in
+            let v = toks_src vt in
+            let shadow = if List.length vt = 1 then shadow else Printf.sprintf "__hud_v%d" i in
             let st = { toks = rest; no = l } in
             let x, row = at_pos l (expr st) in
             let ws = words l [ "zeros" ] st.toks in
             (* (LIBRARY L18's suffix, spaces, while, icon … empty, the
                bar's default levels: not built) *)
-            List.iter (fun (k, _) -> if not (List.mem k [ "zeros"; "digits"; "icon"; "max"; "bar"; "of"; "tiles" ]) then
-                          err l "hud … %s at %d … %s: not yet (digits n, zeros, icon T.name max n, bar n of MAX tiles [t0, …] are)" v x k) ws;
+            List.iter (fun (k, _) -> if not (List.mem k [ "zeros"; "digits"; "icon"; "max"; "bar"; "of"; "tiles"; "while" ]) then
+                          err l "hud … %s at %d … %s: not yet (digits n, zeros, icon T.name max n, bar n of MAX tiles [t0, …], while C are)" v x k) ws;
             Printf.bprintf vs "var %s: u16 = 0\n" shadow;
             Printf.bprintf reset "    %s = u16(%s) + 1\n" shadow v;
+            (* while C: drawn while C holds, its cells blank once it does
+               not (a boss's bar) *)
+            let cond = match opt_of ws "while" with Some e -> Some (src_of e) | None -> None in
+            let on = Printf.sprintf "__hud_on%d" i in
+            let step0 = step in
+            let step = Buffer.create 256 in
             Printf.bprintf step "    if u16(%s) != %s:\n        %s = u16(%s)\n" v shadow shadow v;
             (match opt_of ws "icon", opt_of ws "bar" with
              | Some icon, _ ->
@@ -3286,6 +3303,23 @@ let expand ?(target = "msx1") (decls : decl list) =
                  Printf.bprintf step "        text %d, %d, \"%s\"\n        number %d, %d, %s digits 5\n"
                    x row (String.make (dg - 5) '0') (x + dg - 5) row v
                else Printf.bprintf step "        number %d, %d, %s digits %d\n" x row v dg)
+            ;
+            let width = match opt_of ws "icon", opt_of ws "bar" with
+              | Some _, _ -> (match opt_of ws "max" with Some n -> int_of l n | None -> 5)
+              | None, Some n -> int_of l n
+              | None, None -> (match opt_of ws "digits" with Some n -> int_of l n
+                                                       | None -> (match Hashtbl.find_opt digits v with Some n -> n | None -> 5)) in
+            (match cond with
+             | None -> Buffer.add_buffer step0 step
+             | Some c ->
+               Printf.bprintf vs "var %s: u8 = 2\n" on;
+               Printf.bprintf reset "    %s = 2\n" on;
+               (* the entry's lines one level in, under if C (a change of C
+                  draws it again) *)
+               let body = Buffer.contents step in
+               let body = String.concat "\n" (List.map (fun ln -> if ln = "" then ln else "    " ^ ln) (String.split_on_char '\n' body)) in
+               Printf.bprintf step0 "    if %s:\n        if %s != 1: %s = u16(%s) + 1\n        %s = 1\n%s" c on shadow v on body;
+               Printf.bprintf step0 "    elif %s != 0:\n        %s = 0\n        for i in 0..%d: tile %d + i, %d, 32\n" on on width x row)
           | _ -> err l "hud: \"TEXT\" at x, tile T.name at x, VALUE at x [digits n] [zeros] [icon T.name max n] [bar n of MAX tiles […]], say at x [width w]") hud;
       parse_text (Printf.sprintf "%sproc __hud_reset():\n%s    pass\nproc __hud():\n%s    pass\n"
                     (Buffer.contents vs) (Buffer.contents reset) (Buffer.contents step))

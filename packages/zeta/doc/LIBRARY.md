@@ -1180,11 +1180,11 @@ the entries (r rows under the hud's row: a second row of the HUD).
 | Entry | Draws | Options |
 |---|---|---|
 | `"TEXT" at c` | once, on entering the scene or the room. **Built** (2026-12-03), without `color C` | `color C` |
-| `EXPR at c` | a number | `digits n` (`score`/`best`: those of `rules`; u8: 3; u16: 5); `zeros` / `spaces` (default `zeros` for all, as msxdsl's `Hud.score`; D27, revised); `suffix "0"`, drawn once (score in tens). **Built so far:** EXPR a plain variable. **zt today:** the default is 5 digits. **Not yet:** `spaces`, `suffix`. |
+| `EXPR at c` | a number | `digits n` (`score`/`best`: those of `rules`; u8: 3; u16: 5); `zeros` / `spaces` (default `zeros` for all, as msxdsl's `Hud.score`; D27, revised); `suffix "0"`, drawn once (score in tens). **Built** (2026-12-04): EXPR any expression (`boss.hp`). **zt today:** the default is 5 digits. **Not yet:** `spaces`, `suffix`. |
 | `tile T.n at c` | a tile, once | |
 | `EXPR at c icon T [max n] [empty T2]` | min(v, n) icons, then `empty` (default: blank) up to n (n = 5, as `Hud.lives`) | `lives at 26 icon T.heart max 5`; `lives - 1` allowed. **Built so far:** EXPR a plain variable. **Not yet:** `empty`. |
 | `EXPR at c bar n of MAX [tiles A..=B \| tiles [t0, …, tk]]` | n cells filled in proportion; with `tiles` a cell has k levels (`[empty, full]`: 1) | default: 5 levels (0, 2, 4, 6, 8 px) added by the compiler to the HUD's font. **Built** (2026-12-03): `tiles [t0, …, tk]`; not the default levels, not `tiles A..=B` |
-| `… while COND` | the entry is drawn only with COND true; when it becomes false it is erased once | **Not yet.** |
+| `… while COND` | the entry is drawn only with COND true; when it becomes false it is erased once | **Built** (2026-12-04): on the numbers, the icons and the bars; drawn again when COND turns true (tests/zeta/games/hudwhile.zt) |
 | `say at c [per_frame n]` | the place of the messages | n = 4. **Built** (2026-12-03): `say at c [width w]` (w: to the row's end), the text written at once (not `per_frame`) |
 
 ### Semantics in a frame (step 4e)
@@ -1314,6 +1314,11 @@ hurt [safe n] [blink b] [knock v for n] [respawn entry|here|start|checkpoint] [d
 | `dying n` | 0 | `dead` state for n frames, still and without collisions, before respawn or `kill` |
 | `sound S` | | at every hit taken |
 | `out SCENE` | that of `rules` | **Not yet.** |
+
+**`on die: S; S …`** (an actor line, built 2026-12-04): the statements
+run in the library's `die`, after the `score`, before the `effect` and
+the `kill`, where the actor is (msxdsl's power-up dropped by a squad's
+last: `on die: if drop: spawn Item(x = x, y = y)`); not on a `die quiet`.
 
 **`on hurt: S; S …`** (an actor line, built 2026-12-03): the statements
 run after the library's `hurt` has taken the hit (not while `safe`), the

@@ -1,0 +1,33 @@
+# hudwhile.zt: a hud entry's while C (LIBRARY L18): drawn while C holds
+# (a boss's hit points), its cells blank once it does not; an expression
+# before at (boss.hp), not only a name. The first scenario ends while the
+# boss is there; in the second it has gone, an X written after the
+# cells: the row reads "HP", four blanks, "X".
+# frames: 250
+# expect screen: HP 07
+# scenario: gone
+# frames: 700
+# expect screen: HP    X
+
+game "HudWhile" for msx1, zx48
+
+actor Boss:
+    hp: u8
+    update:
+        pass
+
+hud top:
+    "HP" at 0
+    boss.hp at 3 digits 2 while boss.alive
+
+var t: u16 = 0
+
+scene Play:
+    enter:
+        cls
+    update:
+        t += 1
+        if t == 20: spawn Boss(hp = 7)
+        if t == 400:
+            boss.kill()
+        if t == 420: text 6, 0, "X"
