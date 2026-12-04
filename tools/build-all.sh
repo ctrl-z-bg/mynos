@@ -145,6 +145,7 @@ make -C services/js
 make -C services/sd
 make -C services/usb
 make -C services/wifi
+make -C services/vc
 make -C gui
 make -C graphics
 make -C tests/net
