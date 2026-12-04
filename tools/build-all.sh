@@ -150,7 +150,8 @@ make -C graphics
 make -C tests/net
 make -C shell
 # (Ariadne on every processor: its 32-bit colours and words in the
-# compiler's word size's representation, ariadne/argb.mli; mynos-67if)
+# representation of the word size of the compiler, ariadne/argb.mli;
+# mynos-67if)
 make -C ariadne
 make -C tests/ariadne
 make -C orpheus

@@ -85,7 +85,7 @@ style.cmo: argb.cmo par.cmo css.cmo cssgrammar.cmo selector.cmo dom.cmi nodes.cm
 fonts.cmo: ttf.cmo inflate.cmo woff2.cmo style.cmo
 forms.cmo: dom.cmi nodes.cmo text.cmo url.cmo
 webvtt.cmo: entities_data.cmo
-dom_api.cmo: webvtt.cmo dom.cmi nodes.cmo xml.cmo cssgrammar.cmo style.cmo html.cmi selector.cmo css.cmo forms.cmo text.cmo
+dom_api.cmo: webvtt.cmo dom.cmi nodes.cmo xml.cmo cssgrammar.cmo style.cmo html.cmi selector.cmo css.cmo forms.cmo text.cmo ttf.cmo fonts.cmo
 svg.cmo: style.cmo dom.cmi dom_api.cmo
 layout.cmo: par.cmo style.cmo fonts.cmo forms.cmo svg.cmo dom.cmi nodes.cmo dom_api.cmo
 
