@@ -3842,6 +3842,19 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   twin 14598 → 13662, arcade 16618 → 16026, robotron 36460 → 35392,
   balls 18729 → 18359, pool 14406 → 14078, racer and skyraid the same
   (their time in the runtime). msxdsl's shooter: 30.6.
+- **2026-12-04** — fatfs: a file's write updates its directory entry by
+  writing the one sector that holds it, not the whole directory
+  (mynos-ro7). With 100 files beside it in /disk's root, 1 MB written
+  under KVM on the IDE disk: 0.35 to 0.67 MB/s (the rest is PIO under
+  KVM: each word a trip to QEMU, mynos-5v0).
+- **2026-12-04** — virtio by default on the i386 too: `tools/run-demo.sh`
+  (`VIRTIO=0` for the IDE disk and the NE2000) and the release's
+  `run-mynos.sh` (`--pc-devices`), as on x86-64 (mynos-ro7, mynos-5v0).
+  bench's `/disk: 1 MB written` under KVM: 0.65 MB/s on the IDE disk,
+  43 on virtio's; with v1.x's fatfs fix merged, the same with 100 files
+  in /disk's root (11 before on virtio). `run-qemu.sh` and the suite's
+  i386 lanes keep IDE and NE2000. The manual (5, 9.1, 10, H.6) and
+  doc/decisions/virtio.md say so.
 - **2026-12-04** — Zeta codegen, second round (mynos-3rsx.51.4; the
   three best of Codex's advice, read-only on the listing and the
   profile): a singleton's fields at their addresses in the hit helpers

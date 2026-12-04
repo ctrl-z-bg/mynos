@@ -18,6 +18,9 @@
 #   --reset-disk  start /disk again, empty (disk.img is replaced)
 #   --udp PORT    this machine's UDP port PORT forwarded to MyNOS's (GavML's
 #                 network game: --udp 7145)
+#   --pc-devices  the PC's IDE disk and NE2000 network card instead of
+#                 virtio's (far slower under KVM: the disk writes 0.65 MB/s
+#                 against 43)
 #   --display UI  QEMU's window: sdl (the default with sound, when this
 #                 QEMU has it: with gtk and a sound card QEMU's window
 #                 could freeze), gtk, or another of qemu -display help
@@ -29,7 +32,7 @@ set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 cd "$here"
 
-serial= net=1 http=8080 http_given= mem=2048 reset= kvm=1 sound=1 ui= udp=
+serial= net=1 http=8080 http_given= mem=2048 reset= kvm=1 sound=1 ui= udp= pc=
 while [ $# -gt 0 ]; do
     case "$1" in
         --serial) serial=1 ;;
@@ -41,8 +44,9 @@ while [ $# -gt 0 ]; do
         --no-sound) sound= ;;
         --display) shift; ui=${1:?--display needs a name} ;;
         --udp) shift; udp=${1:?--udp needs a port} ;;
+        --pc-devices) pc=1 ;;
         --) shift; break ;;
-        -h|--help) sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "run-mynos.sh: unknown option $1 (--help)" >&2; exit 2 ;;
     esac
     shift
@@ -98,8 +102,15 @@ if [ -n "$net" ]; then
         fwd="$fwd,hostfwd=udp::$udp-:$udp"
         echo "run-mynos.sh: UDP port $udp of this machine goes to MyNOS's" >&2
     fi
-    netopts="-netdev user,id=n0$fwd -device ne2k_isa,netdev=n0,iobase=0x300,irq=9"
+    if [ -n "$pc" ]; then card=ne2k_isa,netdev=n0,iobase=0x300,irq=9
+    else card=virtio-net-pci,netdev=n0; fi
+    netopts="-netdev user,id=n0$fwd -device $card"
 fi
+
+# the disk: virtio's (vblkd), or the PC's first IDE disk (ata), which
+# under KVM writes some 60 times slower (mynos-ro7)
+if [ -n "$pc" ]; then diskopts="-drive file=disk.img,format=raw,if=ide,index=0"
+else diskopts="-drive file=disk.img,format=raw,if=none,id=vd -device virtio-blk-pci,drive=vd"; fi
 
 # KVM: the host's processor runs MyNOS's, far faster than emulating it
 accel=
@@ -150,5 +161,4 @@ esac
 # shellcheck disable=SC2086
 exec qemu-system-i386 -boot d -cdrom mynos.iso -m "$mem" \
     -cpu qemu32,+rdrand,+rdseed $accel $audio \
-    -drive file=disk.img,format=raw,if=ide,index=0 \
-    $netopts "$@"
+    $diskopts $netopts "$@"
