@@ -633,14 +633,22 @@ exists, as of 2026-12-02:
   3. MMAL's `ril.video_decode`: 3a and 3b done (the component created,
      its two ports read, its input set to H.264 and its output to I420,
      the component and both ports enabled: every status 0 on a Pi 400);
-     3c, the buffers through VCHIQ's bulk transfers, a test file decoded;
+     3c done: the buffers through VCHIQ's bulk transfers (page lists;
+     at most 4 outstanding each way, the firmware's queue; every length a
+     whole number of words, or the firmware aborts it), three output
+     buffers (one, as recommended, stalled the decoder on B-frames). On a
+     Pi 400: a 1280x720 High-profile stream with B-frames, all 60
+     pictures. They match ffmpeg's within 1 (the chroma rounds by 1 in
+     about 0.1% of its bytes): a test compares within 1, not checksums;
   4. a decoder service (`decode/1`) mediad uses for H.264 when there is
      one;
   5. Ariadne offering YouTube H.264 on a Pi with the decoder.
-  The slots are MyNOS's DMA memory, which the processor caches: each
-  line written is cleaned, each line of the firmware's invalidated before
-  it is read (the one line both sides write holds the firmware's debug
-  counters). The decoder's buffers will want DMA memory mapped uncached.
+  The slots and the page lists are DMA memory mapped uncached
+  (`MYNOS_DMA_UNCACHED`, dmaAlloc's option; AArch64's only, x86's DMA
+  being coherent): both sides write the same cache lines, and a cached
+  line written back could put the firmware's older values back. The
+  pictures' buffers stay cached, kept right by hand (cleaned before the
+  firmware reads, invalidated before we do).
 
 ### 12. Orpheus: the media player (the owner's, 2026-12-03)
 

@@ -34,6 +34,9 @@
 /* no hardware access and dirty bits on ARMv8.0: kept by software (the
    pager's clock; a page that may be written counts as written) */
 #define PF_ACCESSED        (1UL << 60)
+/* RAM mapped non-cacheable (dmaAlloc's MYNOS_DMA_UNCACHED): memory a
+   device shares without seeing the caches (a Pi's VideoCore) */
+#define PF_UNCACHED        (1UL << 62)
 #define PF_DIRTY           (1UL << 61)
 /* a page of a region given to the external pager (pager.c): not valid,
    its token in bits 12-31 */

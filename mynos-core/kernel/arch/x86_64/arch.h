@@ -102,6 +102,8 @@ static inline void arch_flush_page_local(unsigned long laddr) {
 /* code the kernel wrote into a page (a program loaded, a copy-on-write
    copy), seen by the instruction fetches: x86's caches are coherent */
 static inline void arch_sync_icache(void * kva, unsigned long len) { (void)kva; (void)len; }
+/* (x86's DMA is coherent: nothing to clean before an uncached mapping) */
+static inline void arch_dma_uncached(unsigned long phys, unsigned long len) { (void)phys; (void)len; }
 
 static inline void arch_write_protect_kernel(void) {
   unsigned long cr0;

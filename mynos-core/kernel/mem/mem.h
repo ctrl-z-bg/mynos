@@ -50,8 +50,10 @@
 #define PF_ACCESSED        0x20     /* set by the processor at a use */
 #define PF_DIRTY           0x40     /* set by the processor at a write */
 #define PF_NOTPRESENT      0x0
-/* x86's entries carry no device or memory type for mapPhysical */
+/* x86's entries carry no device or memory type for mapPhysical, nor an
+   uncached RAM's (its DMA is coherent) */
 #define PF_DEVICE          0x0
+#define PF_UNCACHED        0x0
 #endif
 
 /* this is used to allocate kernel pages in user space */
@@ -92,7 +94,7 @@ void * __OS_mapPhysical(paddr_t phys, uint32_t npages);
 #define DMA_AREA_SIZE 0x10000
 extern uint32_t __dma_area;
 void * __OS_mapDmaArea(void);
-void * __OS_allocDma(uint32_t npages, paddr_t * phys);
+void * __OS_allocDma(uint32_t npages, paddr_t * phys, int uncached);
 void * __OS_askPagesFrom(void * pageaddr, unsigned int npages,
 			 int alloc_now, pte_t flags);
 

@@ -284,6 +284,12 @@ void * mynos_dmaArea(unsigned long * phys);
    address, its physical address in *phys; NULL if there is no such
    piece. Drivers only. Freed when the process ends. */
 void * mynos_dmaAlloc(int npages, unsigned long * phys);
+/* in npages: the pages mapped uncached, for a device that does not see the
+   processor's caches and writes the same structures as the driver (a
+   Pi's VideoCore: VCHIQ's slots); without it, the driver keeps the caches
+   right by hand (dc cvac, dc civac). AArch64's only: elsewhere ignored
+   (x86's DMA is coherent) */
+#define MYNOS_DMA_UNCACHED 0x10000
 /* the same, from an ELF image in memory */
 int mynos_spawnImage(void * elf, unsigned int len, char ** argv, char ** envp);
 
