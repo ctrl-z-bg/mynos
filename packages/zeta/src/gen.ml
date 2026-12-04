@@ -395,8 +395,9 @@ and neg16 () = emit "xor a"; emit "sub l"; emit "ld l,a"; emit "sbc a,a"; emit "
 and elem s = match s.sty with Arr (t, _) | Rom (t, _) -> t | t -> t
 
 (* HL = a column's element: the index in A, then its page *)
-and col_addr s i =
-  let c = Option.get (column s) in
+and col_addr ?(hi = false) s i =
+  (* hi: the high bytes' plane, a page further (ld h,P+1, not inc h) *)
+  let c = Option.get (column s) + if hi then 256 else 0 in
   let i = simp i in
   (match i.k with
    | K n -> emit "ld hl,%d" (c + (n land 0xFF))
@@ -409,6 +410,29 @@ and col_addr s i =
      if c land 0xFF <> 0 then emit "add a,%d" (c land 0xFF);
      emit "ld l,a");
   emit "ld h,%d" (c lsr 8))
+
+(* A = a wide value's high byte (a fix's whole part), L = its low byte:
+   a column's field read on one plane only *)
+and hi8 e =
+  match (simp e).k with
+  | Ix (s, { k = K i; _ }) when column s <> None -> emit "ld a,(0x%04X)" (Option.get (column s) + i + 256)
+  | Ix (s, i) when column s <> None && not (wide i.t) && simple i -> col_addr ~hi:true s i; emit "ld a,(hl)"
+  | _ -> gen16 e; emit "ld a,h"
+
+and lo8 e =
+  match (simp e).k with
+  | Ix (s, { k = K i; _ }) when column s <> None -> emit "ld a,(0x%04X)" (Option.get (column s) + i)
+  | Ix (s, i) when column s <> None && not (wide i.t) && simple i -> col_addr s i; emit "ld a,(hl)"
+  | _ -> gen16 e; emit "ld a,l"
+
+(* DE = a wide value (HL lost): a column's field read into it, a
+   constant loaded, else through HL *)
+and de16 e =
+  match (simp e).k with
+  | K n -> emit "ld de,%d" (n land 0xFFFF)
+  | Ix (s, i) when column s <> None && not (wide i.t) && simple i && (match i.k with K _ -> false | _ -> true) ->
+    col_addr s i; emit "ld e,(hl)"; emit "inc h"; emit "ld d,(hl)"
+  | _ -> gen16 e; emit "ex de,hl"
 
 (* HL = the element's address *)
 and addr_of s i =
@@ -440,12 +464,8 @@ and cast t x =
     else (emit "ld l,a"; emit "ld h,0")
   | 2, 1 ->
     (match x.k with
-     | Ix (s, i) when column s <> None && not (wide i.t) && simple i ->
-       (* one plane of a column: the high bytes (a fix's whole part) or the low *)
-       col_addr s i; if is_fix from then emit "inc h"; emit "ld a,(hl)"
-     | _ ->
-       gen16 x;
-       if is_fix from then emit "ld a,h" else emit "ld a,l")
+     (* one plane of a column: the high bytes (a fix's whole part) or the low *)
+     | _ -> if is_fix from then hi8 x else lo8 x)
   | _ -> fail "cannot convert a %s to a %s" (show_ty from) (show_ty t)
 
 (* A = a OP b; [b] put in B (or used at once when it is a constant) *)
@@ -502,9 +522,9 @@ and bin16 op t a b =
   let both () =
     match b.k with
     | V s -> gen16 a; emit "ld de,(%s)" s.label
-    | _ when simple a -> gen16 b; emit "ex de,hl"; gen16 a
+    | _ when simple a -> de16 b; gen16 a
     | _ when simple b -> gen16 a; emit "ex de,hl"; gen16 b; emit "ex de,hl"
-    | _ -> gen16 a; emit "push hl"; gen16 b; emit "ex de,hl"; emit "pop hl" in
+    | _ -> gen16 a; emit "push hl"; de16 b; emit "pop hl" in
   let bytes name =
     (match b.k with K n -> gen16 a; emit "ld de,%d" (n land 0xFFFF) | _ -> both ());
     emit "ld a,l"; emit "%s e" name; emit "ld l,a"; emit "ld a,h"; emit "%s d" name; emit "ld h,a" in
@@ -595,9 +615,9 @@ and compare a b =
     (match b.k with
      | K n -> gen16 a; emit "ld de,%d" (n land 0xFFFF)
      | V s -> gen16 a; emit "ld de,(%s)" s.label
-     | _ when simple a -> gen16 b; emit "ex de,hl"; gen16 a
+     | _ when simple a -> de16 b; gen16 a
      | _ when simple b -> gen16 a; emit "ex de,hl"; gen16 b; emit "ex de,hl"
-     | _ -> gen16 a; emit "push hl"; gen16 b; emit "ex de,hl"; emit "pop hl");
+     | _ -> gen16 a; emit "push hl"; de16 b; emit "pop hl");
     if signed t then (emit "ld a,h"; emit "xor 0x80"; emit "ld h,a"; emit "ld a,d"; emit "xor 0x80"; emit "ld d,a");
     emit "or a"; emit "sbc hl,de"
   end
@@ -616,8 +636,15 @@ and zero_ok op a =
    true, for false) as lists of conditions, or None for the general way *)
 and zero_cmp op a =
   let s = signed a.t in
-  let test_z () = if wide a.t then (gen16 a; emit "ld a,h"; emit "or l") else (gen8 a; emit "or a") in
-  let test_s () = if wide a.t then (gen16 a; emit "bit 7,h") else (gen8 a; emit "or a") in
+  let test_z () =
+    if wide a.t then
+      (match (simp a).k with
+       | Ix (s, i) when column s <> None && not (wide i.t) && simple i && (match i.k with K _ -> false | _ -> true) ->
+         (* a column's field: its two planes or'ed *)
+         col_addr s i; emit "ld a,(hl)"; emit "inc h"; emit "or (hl)"
+       | _ -> gen16 a; emit "ld a,h"; emit "or l")
+    else (gen8 a; emit "or a") in
+  let test_s () = if wide a.t then (hi8 a; emit "bit 7,a") else (gen8 a; emit "or a") in
   let neg = if wide a.t then "nz" else "m" and pos = if wide a.t then "z" else "p" in
   match op with
   | "==" -> test_z (); Some (`Any [ "z" ], `Any [ "nz" ])
@@ -644,7 +671,7 @@ and hi_cmp op a b =
   match op, b.k with
   | ("<" | ">="), K n when wide a.t && n land 0xFF = 0 ->
     let flip = signed a.t in
-    gen16 a; emit "ld a,h";
+    hi8 a;
     if flip then emit "xor 0x80";
     emit "cp %d" ((((n lsr 8) land 0xFF) lxor (if flip then 0x80 else 0)) land 0xFF);
     true
@@ -834,6 +861,25 @@ let attempt f ok =
     Hashtbl.reset jumps; Hashtbl.iter (Hashtbl.replace jumps) js; false
   end
 
+(* s[i] = s[i] ± b behind casts that keep the bits (fix and ufix, i16
+   and u16, i8 and u8: SPEC A3, the raw value kept), as the movement's
+   x = ufix(fix(x) + vx): the same sum written as s[i] ± b, for the
+   in-place change; None when there is no cast to drop or no such sum *)
+let in_place s i v =
+  let rec raw e = match e.k with
+    | Cast x when size x.t = size e.t && is_fix x.t = is_fix e.t -> raw x
+    | _ -> e in
+  let rv = raw v in
+  match rv.k with
+  | B ((("+" | "-") as op), a, b) ->
+    let ra = raw a in
+    (match ra.k with
+     | Ix (s', i') when s'.label = s.label && i' = i && (rv != v || ra != a)
+                       && size b.t = size (elem s) && size ra.t = size (elem s) && simple b ->
+       Some { k = B (op, ra, b); t = ra.t }
+     | _ -> None)
+  | _ -> None
+
 let rec stmts l = List.iter stmt l
 
 and stmt = function
@@ -842,6 +888,9 @@ and stmt = function
     let c = Option.get (column s) + k in
     if wide v.t then (gen16 v; emit "ld a,l"; emit "ld (0x%04X),a" c; emit "ld a,h"; emit "ld (0x%04X),a" (c + 256))
     else (gen8 v; emit "ld (0x%04X),a" c)
+  | SSetIx (s, i, v) when column s <> None && not (wide i.t) && simple i && in_place s i v <> None ->
+    (* x = ufix(fix(x) + vx): the casts keep the bits, the field changed in place *)
+    stmt (SSetIx (s, i, Option.get (in_place s i v)))
   | SSetIx (s, i, { k = B ((("+" | "-") as op), { k = Ix (s', i'); _ }, b); _ })
     when s.label = s'.label && i = i' && column s <> None && not (wide i.t) && simple i && simple b ->
     (* a field changed in place: one address, add (adc) on its planes *)
@@ -851,7 +900,7 @@ and stmt = function
        | K n -> col_addr s i;
          emit "ld a,(hl)"; emit "%s a,%d" lo (n land 0xFF); emit "ld (hl),a";
          emit "inc h"; emit "ld a,(hl)"; emit "%s a,%d" hi ((n lsr 8) land 0xFF); emit "ld (hl),a"
-       | _ -> gen16 b; emit "ex de,hl"; col_addr s i;
+       | _ -> de16 b; col_addr s i;
          emit "ld a,(hl)"; emit "%s a,e" lo; emit "ld (hl),a";
          emit "inc h"; emit "ld a,(hl)"; emit "%s a,d" hi; emit "ld (hl),a")
     end else begin
@@ -865,7 +914,7 @@ and stmt = function
     (match v.k with
      | K n when not (wide v.t) -> col_addr s i; emit "ld (hl),%d" (n land 0xFF)
      | _ ->
-       if wide v.t then (gen16 v; emit "ex de,hl"; col_addr s i; emit "ld (hl),e"; emit "inc h"; emit "ld (hl),d")
+       if wide v.t then (de16 v; col_addr s i; emit "ld (hl),e"; emit "inc h"; emit "ld (hl),d")
        else (gen8 v; emit "ld e,a"; col_addr s i; emit "ld (hl),e"))
   | SSetIx (s, i, v) when column s <> None && not (wide i.t) ->
     if wide v.t then (gen16 v; emit "push hl"; col_addr s i; emit "pop de"; emit "ld (hl),e"; emit "inc h"; emit "ld (hl),d")
@@ -1245,6 +1294,9 @@ let render code =
               && (String.starts_with ~prefix:"and " ta || String.starts_with ~prefix:"or " ta
                   || String.starts_with ~prefix:"xor " ta) then peep (a :: rest)
       else if (ta = "ld a,h" && tb = "ld h,a") || (ta = "ld a,l" && tb = "ld l,a") then peep (a :: rest)
+      (* ld r,a then ld a,r: A holds r already (a method's ld c,a, then
+         its self read) *)
+      else if List.exists (fun r -> ta = "ld " ^ r ^ ",a" && tb = "ld a," ^ r) [ "b"; "c"; "d"; "e"; "h"; "l" ] then peep (a :: rest)
       else a :: peep (b :: rest)
     | l -> l in
   (* a load of A from a memory cell that A holds already goes: A known to
@@ -1308,7 +1360,7 @@ let render code =
       let rest = match rest with x :: r when String.trim x = "inc h" -> r | r -> r in
       (match rest with
        | x :: _ -> let t = String.trim x in
-         t = "ld a,(hl)" || t = "inc (hl)" || t = "dec (hl)"
+         t = "ld a,(hl)" || t = "inc (hl)" || t = "dec (hl)" || t = "ld e,(hl)" || t = "ld d,(hl)"
          || (String.starts_with ~prefix:"ld (hl)," t && t <> "ld (hl),a")
        | [] -> false)
     | [] -> false in

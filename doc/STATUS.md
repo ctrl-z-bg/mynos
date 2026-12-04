@@ -3842,3 +3842,19 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   twin 14598 → 13662, arcade 16618 → 16026, robotron 36460 → 35392,
   balls 18729 → 18359, pool 14406 → 14078, racer and skyraid the same
   (their time in the runtime). msxdsl's shooter: 30.6.
+- **2026-12-04** — Zeta codegen, second round (mynos-3rsx.51.4; the
+  three best of Codex's advice, read-only on the listing and the
+  profile): a singleton's fields at their addresses in the hit helpers
+  and its update called without a loop, a target of one slot tested
+  alive before its box; a field changed in place behind casts that keep
+  the bits (`x = ufix(fix(x) + vx)`, the vocabulary's movement); a
+  wide field read into DE, on its high plane only (`ld h,P+1`), its
+  zero test on both planes or'ed; `ld r,a / ld a,r` loses its second
+  line. The battery has actors' fields (arith_actor, a singleton's;
+  arith_actorp, a pool's), two mutations of the new paths caught on all
+  four machines. Fixed: bank auto counted a page-aligned table's padding
+  as measured alone (LANDFALL's world flags; bank 9 81 bytes over once
+  the code shrank): a group with one counts 255. Mean T a frame, MSX1
+  (MSX2): shooter 37884 → 35406 (39157 → 36679), shooter_x 37810 →
+  35922, twin 13662 → 13099, arcade 16026 → 15353, robotron 35392 →
+  34014, pool 14078 → 13625, racer ~29.0 k → 27820. 305 ok.

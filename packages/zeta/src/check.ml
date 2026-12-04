@@ -1143,8 +1143,13 @@ let hit_proc a b =
        the axis are bytes (msxdsl's aabb, wrap-safe: a box across the
        screen's edge, y 254 and 12 high, also covers 0..9; LANDFALL's
        ground targets coming in at the top), else modulo 2^16 *)
-    let ax = pixel (fx a) (mk (V self) U8) and ay = pixel (fy a) (mk (V self) U8) in
-    let bx = pixel (fx b) (mk (V j) U8) and by = pixel (fy b) (mk (V j) U8) in
+    (* a singleton's slot is 0: its fields at their addresses; a target of
+       one slot (not the striker's kind) tested without the loop *)
+    let one = b.amax = 1 && a.an <> b.an in
+    let sa = if a.single then mk (K 0) U8 else mk (V self) U8 in
+    let sb = if one then mk (K 0) U8 else mk (V j) U8 in
+    let ax = pixel (fx a) sa and ay = pixel (fy a) sa in
+    let bx = pixel (fx b) sb and by = pixel (fy b) sb in
     let ty pa pb n = if wide pa.t || wide pb.t || n > 255 then U16 else U8 in
     let tx = ty ax bx (w + pw - 1) and tyy = ty ay by (h + ph - 1) in
     let lx = fresh_sym name "lx" tx and ly = fresh_sym name "ly" tyy in
@@ -1155,17 +1160,18 @@ let hit_proc a b =
     let inside s0 t v n = lt (mk (B ("-", conv t v, mk (V s0) t)) t) (mk (K n) t) in
     let overlap = inside lx tx bx (w + pw - 1) &&& inside ly tyy by (h + ph - 1) in
     ignore lt; ignore add;
-    let live = mk (Cmp ("!=", mk (Ix (b.alive, mk (V j) U8)) U8, mk (K 0) U8)) Bool in
+    let live = mk (Cmp ("!=", mk (Ix (b.alive, sb)) U8, mk (K 0) U8)) Bool in
     let live = if a.an = b.an then live &&& mk (Cmp ("!=", mk (V j) U8, mk (V self) U8)) Bool else live in
-    let body = [ start lx tx ax (pw - ox) px; start ly tyy ay (ph - oy) py ]
-               @ (if b.amax = 1 && a.an <> b.an then
-                    (* a singleton: its one slot, without the loop *)
-                    [ SSet (j, mk (K 0) U8); SIf (live &&& overlap, [ SReturn (Some (mk (K 0) I8)) ], []) ]
-                  else
-                    [ SFor (j, mk (K 0) U8, mk (K b.amax) (if b.amax > 255 then U16 else U8), 1, false,
-                            [ SIf (live &&& overlap, [ SReturn (Some (mk (Cast (mk (V j) U8)) I8)) ], []) ]) ])
+    let starts = [ start lx tx ax (pw - ox) px; start ly tyy ay (ph - oy) py ] in
+    let body = (if one then
+                  (* its one slot: whether it lives first, the boxes after *)
+                  [ SIf (live, starts @ [ SIf (overlap, [ SReturn (Some (mk (K 0) I8)) ], []) ], []) ]
+                else
+                  starts @
+                  [ SFor (j, mk (K 0) U8, mk (K b.amax) (if b.amax > 255 then U16 else U8), 1, false,
+                          [ SIf (live &&& overlap, [ SReturn (Some (mk (Cast (mk (V j) U8)) I8)) ], []) ]) ])
                @ [ SReturn (Some (mk (K (-1)) I8)) ] in
-    let p = new_helper name I8 [ self ] [ j; lx; ly ] body in
+    let p = new_helper name I8 [ self ] ((if one then [] else [ j ]) @ [ lx; ly ]) body in
     (* in the actor's bank: its methods call it directly *)
     p.pbank <- actor_bank a;
     a.ahits <- (b.an, p) :: a.ahits; p
@@ -3832,7 +3838,9 @@ let auto_pack (symbols : (string * int) list) =
       | _ -> Hashtbl.replace gpin g b) !pins;
   let groups = List.sort_uniq compare (List.map find vbanks) in
   let members g = List.filter (fun v -> find v = g) vbanks in
-  let size g = List.fold_left (fun a v -> a + used v) 0 (members g) in
+  (* a group with a page-aligned table (a world's flags): its padding
+     measured where it stood alone, up to 255 bytes where it lands *)
+  let size g = List.fold_left (fun a v -> a + used v + (if List.mem v !auto_aligned then 255 else 0)) 0 (members g) in
   let gname g = String.concat ", " (List.map name (members g)) in
   let free = Array.init nb (fun b -> if not (List.mem b banks) then 0 else cap - used b - (if List.mem b !auto_aligned then 255 else 0)) in
   let tbl = Hashtbl.create 16 in
@@ -5184,12 +5192,17 @@ let check (decls : Syntax.decl list) : game =
           Some None
         | Some up ->
           let i = fresh_sym "zt_update" ("upd_" ^ a.an) U8 in
-          zupdate.locals <- zupdate.locals @ [ i ];
+          if a.amax > 1 then zupdate.locals <- zupdate.locals @ [ i ];
           zupdate.calls <- up.pname :: zupdate.calls;
           let vi = mk (V i) U8 in
           (* each live slot's update; frozen, its still (the test once
-             a pool, not once a slot) *)
-          let over p = SFor (i, mk (K 0) U8, mk (K a.amax) (if a.amax > 255 then U16 else U8), 1, false,
+             a pool, not once a slot); one slot (a singleton): its test
+             and its call, without the loop *)
+          let over p =
+            if a.amax = 1 then
+              SIf (mk (Cmp ("!=", mk (Ix (a.alive, mk (K 0) U8)) U8, mk (K 0) U8)) Bool,
+                   [ SExpr (mk (Callp (p, [ mk (K 0) U8 ])) Void) ], [])
+            else SFor (i, mk (K 0) U8, mk (K a.amax) (if a.amax > 255 then U16 else U8), 1, false,
                              [ SIf (mk (Cmp ("!=", mk (Ix (a.alive, vi)) U8, mk (K 0) U8)) Bool,
                                     [ SExpr (mk (Callp (p, [ vi ])) Void) ], []) ]) in
           (match List.assoc_opt "still" a.amethods with

@@ -12,6 +12,11 @@ to an integer rounds down). Two kinds of case:
     code for two variables), every pair of the type's values;
   - constants: a variable and a constant (the generator's shortcuts:
     powers of two, constants of two bits, divisions by a constant).
+  - actors' fields (arith_actor: a singleton's, its slot a constant;
+    arith_actorp: a pool's 3 slots): changed in place, behind casts that
+    keep the bits (x = ufix(fix(x) + vx)), copied, compared with 0 and
+    with constants of a low byte 0, read as a byte (the generator's own
+    paths for a field, which the tables of ROM do not reach).
 A wrong result logs "fail CASE K" (K the pair's index, or 0) and counts;
 the end logs "arith done fails N": the scenario wants N = 0.
 """
@@ -374,6 +379,88 @@ def mixed():
     return g
 
 
+TWIN = {"u8": "i8", "i8": "u8", "u16": "i16", "i16": "u16", "fix": "ufix", "ufix": "fix"}
+
+
+def actors(pool):
+    """The arithmetic on actors' fields (the generator's own paths for a
+    field: changed in place, read on one plane, a singleton's at its
+    address): run by a singleton S (its slot a constant: arith_actor) or by
+    each slot of a pool P of 3 (its slot in a register or in RAM:
+    arith_actorp; one game would not fit 32 KB)."""
+    g = Game("arith_actorp" if pool else "arith_actor", "Arith actor" + (" pool" if pool else ""))
+    g.decls.append("var gb: u8 = 0")
+    types = ["u8", "i8", "u16", "i16", "fix", "ufix"]
+    body = []          # (proc name, lines) of an actor's methods
+    for t in types:
+        tw = TWIN[t]
+        vals = VALUES[t][::2] if len(VALUES[t]) > 9 else VALUES[t]
+        pairs = [(a, b) for a in vals for b in vals]
+        n = len(pairs)
+        T = t.upper()
+        g.table("FA_" + T, t, [a for a, _ in pairs])
+        g.table("FB_" + T, tw, [wrap(b, tw) for _, b in pairs])   # the same bits, the twin's type
+        g.table("FV_" + T, t, vals)
+        a, b, c = "a_" + t, "b_" + t, "c_" + t
+        load = ["for k in 0..%d:" % n, "    %s = FA_%s[k]" % (a, T), "    %s = FB_%s[k]" % (b, T),
+                "    %s = %s(%s)" % (c, t, b)]
+
+        def case(what, line, want, k_n=n, pre=None):
+            cn, _ = g.new_case(what)
+            g.table("FR%d" % cn, t, want)
+            body.append(("f%d" % cn, (pre or load) + ["    " + line, "    if %s != FR%d[k]: fail(%d, k)" % (a, cn, cn)]))
+        # in place behind casts that keep the bits (x = ufix(fix(x) + vx))
+        case("%s = %s(%s(%s) + %s)" % (a, t, tw, a, b), "%s = %s(%s(%s) + %s)" % (a, t, tw, a, b),
+             [wrap(x + y, t) for x, y in pairs])
+        case("%s = %s(%s(%s) - %s)" % (a, t, tw, a, b), "%s = %s(%s(%s) - %s)" % (a, t, tw, a, b),
+             [wrap(x - y, t) for x, y in pairs])
+        case("+= field", "%s += %s" % (a, c), [wrap(x + y, t) for x, y in pairs])
+        case("-= field", "%s -= %s" % (a, c), [wrap(x - y, t) for x, y in pairs])
+        for k in ([1, 256, 768] if t in ("fix", "ufix") else [1, 3, 200 if BITS[t] == 16 else 100]):
+            case("+ const", "%s = %s + %s" % (a, a, lit(k, t)), [wrap(x + k, t) for x, _ in pairs])
+            case("- const", "%s = %s - %s" % (a, a, lit(k, t)), [wrap(x - k, t) for x, _ in pairs])
+        case("copy", "%s = %s" % (a, c), [wrap(y, t) for _, y in pairs])
+        # a local and a field (the field read into DE)
+        case("local + field", "let h: %s = FA_%s[k]\n        %s = h + %s" % (t, T, a, c), [wrap(x + y, t) for x, y in pairs])
+        case("local - field", "let h: %s = FA_%s[k]\n        %s = h - %s" % (t, T, a, c), [wrap(x - y, t) for x, y in pairs])
+        # comparisons of a field: with 0, with constants of a low byte 0
+        one = ["for k in 0..%d:" % len(vals), "    %s = FV_%s[k]" % (a, T)]
+        ops = ["==", "!="] + (["<", ">="] if SIGNED[t] else [">", "<="])
+        ks = [0]
+        if BITS[t] == 16:
+            lo, hi = (-32768, 32767) if SIGNED[t] else (0, 65535)
+            ks += [k for k in (256, 0x1200, 0x7F00, -256, -0x1200, 0xC000) if lo <= k <= hi]
+        for k in ks:
+            for op in (ops if k == 0 else ["<", ">="]):
+                cn, _ = g.new_case("%s %s" % (op, k))
+                g.table("FW%d" % cn, "u8", [1 if cmp(op, x, k) else 2 for x in vals])
+                body.append(("f%d" % cn, one + [
+                    "    gb = 0",
+                    "    if %s %s %s: gb = 1" % (a, op, lit(k, t)),
+                    "    if not (%s %s %s): gb += 2" % (a, op, lit(k, t)),
+                    "    if gb != FW%d[k]: fail(%d, k)" % (cn, cn)]))
+        # a wide field as a byte: a fix's whole part, an integer's low byte
+        if BITS[t] == 16:
+            for to in ("u8", "i8"):
+                cn, _ = g.new_case("%s(%s)" % (to, a))
+                g.table("FC%d" % cn, to, [wrap(x >> 8 if t in ("fix", "ufix") else x, to) for x in vals])
+                body.append(("f%d" % cn, one + [
+                    "    let r: %s = %s(%s)" % (to, to, a),
+                    "    if r != FC%d[k]: fail(%d, k)" % (cn, cn)]))
+    fields = "".join("    a_%s: %s\n    b_%s: %s\n    c_%s: %s\n" % (t, t, t, TWIN[t], t, t) for t in types)
+    procs = "".join("    proc %s():\n%s" % (name, "".join("        " + l.replace("\n", "\n    ") + "\n" for l in lines))
+                    for name, lines in body)
+    calls = "".join("        %s()\n" % name for name, _ in body)
+    if pool:
+        g.decls.append("\nactor P max 3:\n%s\n%s    update:\n%s" % (fields, procs, calls))
+        g.procs.append("proc run():\n    spawn P()\n    spawn P()\n    spawn P()\n    update all P\n")
+    else:
+        g.decls.append("\nactor S:\n%s\n%s    update:\n%s" % (fields, procs, calls))
+        g.procs.append("proc run():\n    spawn S()\n    update all S\n")
+    g.calls.append("run")
+    return g
+
+
 def main():
     os.makedirs(OUT, exist_ok=True)
     for t in ("u8", "i8", "u16", "i16", "fix", "ufix"):
@@ -382,6 +469,9 @@ def main():
         gk.write(header(gk.name, "%s's arithmetic and comparisons with constants" % t, gk.case - g.case))
     g = mixed()
     g.write(header(g.name, "mixed types, their comparisons, casts", g.case))
+    for pool in (False, True):
+        g = actors(pool)
+        g.write(header(g.name, "the arithmetic on %s fields" % ("a pool's (3 slots)" if pool else "a singleton's"), g.case))
 
 
 if __name__ == "__main__":

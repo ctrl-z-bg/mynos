@@ -3792,3 +3792,47 @@ The rest of the gap to msxdsl is in the layout (a field a page with the
 slot in L would make an address one `ld h,P`, the "H = field, L = actor"
 of the Z80's struct-of-arrays) and in the runtime's share.
 
+
+## 2026-12-04 — Zeta: the second optimizations, and bank auto's padding (mynos-3rsx.51.4)
+
+**Symptom.** shooter.zt 37.9 kT a frame on the MSX1 after the first
+round. Codex, asked for advice (read-only, the listing and the profile),
+ranked eight changes; the owner chose three: singletons, the in-place
+update behind casts, a field read where it is wanted. Once made, the
+suite failed only LANDFALL on the MSX2: "bank 9 is full: 81 bytes over",
+though every procedure of it was smaller (−1010 bytes in all).
+**Diagnosis.** The code: a singleton's slot is 0, yet its hit helpers
+built each address from it (`xor a / add a,178 / ld l,a / ld h,194`, 42 T
+a read, not `ld a,(0xC2B2)` 13) and its update ran a loop of one; the
+vocabulary's `x = ufix(fix(x) + vx)` missed the in-place sum (`add` and
+`adc` on the field's planes) because of its casts, though fix and ufix
+have the same bits; a 16-bit field went through HL to DE (`ex de,hl`)
+and was read whole for its high byte. The bank: bank auto measures each
+group alone, then packs; a group with a page-aligned table (the world's
+flags, `ds (256 - ($ & 255)) & 255`) was measured with its padding where
+it stood alone. With the code smaller the groups moved, LANDFALL's caves
+landed in bank 9 with 24 bytes to spare by the measure, and the padding
+there was 105 bytes more.
+**Cause.** For the bank: the 255 bytes of a possible padding were kept
+for the fixed banks only, not for the groups that carry one.
+**Fix.** check.ml: hit_proc reads a singleton's fields at their
+addresses (its slot K 0), tests a one-slot target alive before computing
+its box; the updates call a one-slot actor's method without the loop.
+gen.ml: `in_place` drops the casts that keep the bits (same size, both
+fixed point or neither) to find `s[i] = s[i] ± b`; `de16` loads a field
+(or a constant) into DE; `hi8` / `lo8` read one plane (`ld h,P+1`, no
+`inc h`); a wide field's zero test or's its planes; the peephole drops
+`ld a,r` after `ld r,a`. auto_pack counts 255 more for a group with an
+aligned table. The battery got actors' fields (arith_actor,
+arith_actorp: in place, behind casts, copies, zero and high-byte
+comparisons, casts to a byte), and two mutations of the new paths (the
+in-place sum's sign, the high plane's page) failed on all four machines.
+Mean T a frame, MSX1: shooter 37884 → 35406 (−6.5 %), shooter_x 37810 →
+35922, twin −4 %, arcade −4 %, robotron −4 %, pool −3 %, racer 29.0 k →
+27.8 k.
+**Lesson.** The battery's tables of ROM never reach a field's own paths
+(columns, planes, a singleton's addresses): an optimization of those
+needs cases on actors first. And a packer that works from a measure must
+count what depends on where a thing lands (an alignment's padding) at its
+worst: shrinking code moved things and turned a slack of 24 bytes into an
+overflow.
