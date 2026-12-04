@@ -3097,7 +3097,9 @@ let sheet_targets ?(styles : styles option) (was : sheet list) (now : sheet list
   try if align was now then Some keys else None
   with Invalid_argument m -> why m; None
 
+let last_recheck_diffs : string list ref = ref []
 let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (doc : Dom.node) =
+  last_recheck_diffs := [];
   let ph_t = ref (!prof_clock ()) in
   phases := [];
   let ph n = let t = !prof_clock () in phases := (n, (t -. !ph_t) *. 1000.) :: !phases; ph_t := t in
@@ -3270,7 +3272,7 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
   let root_fs = ref 16. in
   (* the parents' styles, as the walk goes down *)
   (* a style from its parent's and the declarations that apply *)
-  let rec cascade ?node ~is_root parent decls =
+  let rec cascade ?node ?(item = node <> None) ~is_root parent decls =
       let s = inherit_from parent in
       let ctx0 = { vw = float width; vh = float height; root_fs = !root_fs; fs = parent.font_size;
                    parent_fs = parent.font_size } in
@@ -3359,7 +3361,7 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
          inline span, a flex item: a block, its overflow clipped, its
          lines its own: GitHub's latest commit's message) *)
       (match parent.display with
-       | Flex | Inline_flex | Grid | Inline_grid when not is_root && node <> None ->
+       | Flex | Inline_flex | Grid | Inline_grid when not is_root && item ->
          s.display <- (match s.display with
              | Inline | Inline_block -> Block
              | Inline_flex -> Flex
@@ -3740,7 +3742,21 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
                      let parent = List.hd !stack in
                      let decls = scoped_decls n @ declarations_for ~filter (index_for n) n in
                      let is_root = match n.parent with Some { kind = Document _; _ } -> true | _ -> false in
-                     let r = not (same_style old (cascade ~is_root parent decls)) in
+                     (* (blockified as the walk's own cascade is: a flex
+                        item's style else differed from its kept one at each
+                        recheck, its subtree all made again; YouTube's
+                        page, 700 elements, at each change :has() rechecks) *)
+                     let fresh = cascade ~item:true ~is_root parent decls in
+                     let r = not (same_style old fresh) in
+                     (* (ARIADNE_DEBUG: those found changed, and where: a few) *)
+                     if r && List.length !last_recheck_diffs < 6 then begin
+                       let ra = Obj.repr old and rb = Obj.repr fresh in
+                       let rec first i = if i >= Obj.size ra then -1
+                         else if (try Obj.field ra i = Obj.field rb i with Invalid_argument _ -> true) then first (i + 1) else i in
+                       last_recheck_diffs := Printf.sprintf "%s.%s field %d" (Dom.name n)
+                           (match Dom.attr n "class" with Some c -> String.sub c 0 (min 30 (String.length c)) | None -> "")
+                           (first 0) :: !last_recheck_diffs
+                     end;
                      if !profiling then begin
                        incr p_recheck_n; p_recheck_t := !p_recheck_t +. (!prof_clock () -. qr);
                        p_recheck_w := !p_recheck_w +. (Gc.minor_words () -. w0)
