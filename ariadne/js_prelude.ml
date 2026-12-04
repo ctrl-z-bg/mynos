@@ -14713,9 +14713,13 @@ let source = {js|
       return false;
     };
     const skip = new Set(["EventTarget", "Window", "Node"]);
-    // (Storage's objects: proxies, their getters called on what they wrap)
-    const singleInterfaces = new Set(["Navigator", "Screen", "History", "Location", "Performance", "VisualViewport", "Crypto",
-                                      "CustomElementRegistry", "BarProp"]);
+    // (Storage's objects: proxies, their getters called on what they wrap.
+    // The window's own objects as they are at the call: a page set up
+    // again in this realm, its location and history new)
+    const singleInterfaces = new Map([["Navigator", ["navigator"]], ["Screen", ["screen"]], ["History", ["history"]],
+      ["Location", ["location"]], ["Performance", ["performance"]], ["VisualViewport", ["visualViewport"]], ["Crypto", ["crypto"]],
+      ["CustomElementRegistry", ["customElements"]],
+      ["BarProp", ["locationbar", "menubar", "personalbar", "scrollbars", "statusbar", "toolbar"]]]);
     for (const k of Object.getOwnPropertyNames(g)) {
       if (!/^[A-Z]/.test(k) || skip.has(k)) continue;
       let C;
@@ -14725,13 +14729,13 @@ let source = {js|
       let src = "";
       try { src = sourceText.call(C); } catch (e) { continue; }
       if (src.includes("[native code]")) continue;
-      // (an interface whose objects are the window's own: those alone)
-      const own = singleInterfaces.has(k) ? Object.getOwnPropertyNames(g).map(n => { try { return g[n]; } catch (e) { return null; } })
-        .filter(v => v !== null && typeof v === "object" && Object.getPrototypeOf(v) === C.prototype) : [];
-      const singles = own.length ? new WeakSet(own) : null;
+      // (an interface whose objects are the window's own: those alone, as
+      // the window has them now; another realm's by the interface's name)
+      const props = singleInterfaces.get(k);
       const name = C.name, P = C.prototype;
+      const isOwn = o => { for (const p of props) { let v; try { v = g[p]; } catch (e) { continue; } if (v === o) return true; } return false; };
       const ok = o => o !== null && (typeof o === "object" || typeof o === "function")
-                      && (singles ? singles.has(o) || (!(o instanceof C) && sameInterface(o, name)) : (o instanceof C || sameInterface(o, name)));
+                      && (props ? isOwn(o) || (!(o instanceof C) && sameInterface(o, name)) : (o instanceof C || sameInterface(o, name)));
       for (const key of Reflect.ownKeys(P)) {
         if (key === "constructor" || (typeof key === "string" && key.startsWith("__"))) continue;
         const d = Object.getOwnPropertyDescriptor(P, key);
