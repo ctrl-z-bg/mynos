@@ -34,6 +34,24 @@ check("events: capture down, then bubbling up", () => {
   return seen.join(", ") === "capture tree, target 2, bubble tree" || seen.join(", ");
 });
 check("an event from a script is not trusted", () => { const e = new Event("x"); $("p2").dispatchEvent(e); return e.isTrusted === false; });
+check("WebIDL: a node, a response, a URL have no own properties but a page's", () => {
+  const t = document.createTextNode("t"), d = document.createElement("div"), p = document.createElement("p");
+  p.mine = 1;
+  const own = [document.body, $("p1"), t, d, new Response("x"), new URL("https://a.example/"), new Event("x")]
+    .map(o => Reflect.ownKeys(o).filter(k => k !== "isTrusted").length).join("");
+  return (own === "0000000" && Reflect.ownKeys(p).join() === "mine") || own;
+});
+check("WebIDL: nodeType and nodeName, Node.prototype's getters (brand-checked)", () => {
+  const d = Object.getOwnPropertyDescriptor(Node.prototype, "nodeType");
+  let threw = false; try { d.get.call({}); } catch (e) { threw = e instanceof TypeError; }
+  return !!d && typeof d.get === "function" && !Object.prototype.hasOwnProperty.call($("p1"), "nodeName")
+    && $("p1").nodeType === 1 && $("p1").nodeName === "P" && document.createAttribute("x").nodeType === 2
+    && document.createAttribute("x").nodeName === "x" && threw;
+});
+check("a form's control named __q, its named property", () => {
+  const f = document.createElement("form"); f.innerHTML = '<input name="__q">';
+  return f.__q === f.firstChild;
+});
 check("DOMMatrix: rotate(90deg) maps (1, 0) to (0, 1)", () => {
   const p = new DOMMatrix("rotate(90deg)").transformPoint(new DOMPoint(1, 0));
   return Math.abs(p.x) < 1e-9 && Math.abs(p.y - 1) < 1e-9;
