@@ -139,6 +139,20 @@ static inline void arch_flush_page_local(unsigned long laddr) {
    caches_clean_inval_pou: CTR_EL0's IDC and DIC say when either is not
    needed; an instruction cache not PIPT (L1Ip) is invalidated whole,
    since a line may be cached under another address of the frame */
+/* RAM about to be mapped uncached (dmaAlloc's MYNOS_DMA_UNCACHED): its
+   lines in the caches, through the kernel's own cached view of it, cleaned
+   and invalidated (a dirty one written back later would overwrite what the
+   device wrote), as Linux does before such a mapping */
+static inline void arch_dma_uncached_va(void * kva, unsigned long len) {
+  unsigned long a, start = (unsigned long)kva, end = start + len;
+  __asm__ volatile ("dsb sy" : : : "memory");
+  for (a = start & ~63UL; a < end; a += 64) __asm__ volatile ("dc civac, %0" : : "r"(a) : "memory");
+  __asm__ volatile ("dsb sy" : : : "memory");
+}
+
+/* (the kernel's view of physical P: paging.h's, where it is used) */
+#define arch_dma_uncached(P, N) arch_dma_uncached_va(PHYS_TO_VIRT(P), (N))
+
 static inline void arch_sync_icache(void * kva, unsigned long len) {
   unsigned long ctr, a, line, start = (unsigned long)kva, end = start + len;
   __asm__ volatile ("mrs %0, ctr_el0" : "=r"(ctr));
