@@ -2402,7 +2402,14 @@ let page_wide l =
              | _ -> Option.bind (List.find_opt (fun c -> Dom.is_html c "body") (Dom.children root)) of_ in
            (match viewport with Some st -> st.Style.overflow_clip && not st.scroll_x | None -> false)
          | _ -> false in
-       let w = if clipped then 0 else Array.fold_left (fun m (h : Layout.hit) -> max m (h.hx + h.hw)) 0 p.Layout.hits in
+       (* (each box within its clip: content an overflow: hidden or clip
+          ancestor cuts off is no part of the scrollable area, CSS
+          Overflow 3; a slider's slides beside it made a page scroll
+          sideways, bsk.edu) *)
+       let right (h : Layout.hit) = match h.hclip with
+         | Some (_, _, x1, _) -> min (h.hx + h.hw) x1
+         | None -> h.hx + h.hw in
+       let w = if clipped then 0 else Array.fold_left (fun m (h : Layout.hit) -> max m (right h)) 0 p.Layout.hits in
        wide_of := Some (p, w); w)
 let no_paint_cache = Sys.getenv_opt "ARIADNE_NO_PAINT_CACHE" <> None
 let same_key a b = List.length a = List.length b && List.for_all2 ( == ) a b
@@ -2700,6 +2707,16 @@ let window first =
                  | _ -> ());
                 true);
             Printf.bprintf over "# page %d wide, %d elements with a box\n" pw !seen;
+            (* (and what makes it scroll sideways: the box farthest right,
+               within its clip, as page_wide counts) *)
+            (match Array.fold_left (fun acc (h : Layout.hit) ->
+                 let r = match h.hclip with Some (_, _, x1, _) -> min (h.hx + h.hw) x1 | None -> h.hx + h.hw in
+                 match acc with Some (r0, _) when r0 >= r -> acc | _ -> Some (r, h)) None p.Layout.hits with
+             | Some (r, h) ->
+               Printf.bprintf over "# sideways extent %d (page_wide %d): %s at %d,%d %dx%d, clip %s\n" r (page_wide !cur.shown)
+                 (name h.hnode) h.hx h.hy h.hw h.hh
+                 (match h.hclip with Some (a, b, c, d) -> Printf.sprintf "%d,%d-%d,%d" a b c d | None -> "none")
+             | None -> ());
             (* then the tree: each element, its display and its box (none
                shown inside a display: none), shadow trees too *)
             let tree = Buffer.create 4096 in

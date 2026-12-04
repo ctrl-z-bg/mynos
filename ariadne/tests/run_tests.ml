@@ -468,6 +468,24 @@ let sources () =
    check "layout: an inline box's translucent background keeps its alpha"
      (List.exists (fun c -> Argb.alpha c > 0 && Argb.alpha c < 255 && Argb.rgb c = 0) fills
       && not (List.exists (Argb.equal Argb.transparent) fills)));
+  (* a border-box narrower than its padding: as wide as its padding (CSS
+     Sizing 3), placed by its right inset with that width (bsk.edu's
+     slider arrow, past the page's right edge) *)
+  (let doc = Html.parse {|<body style="margin:0"><div style="position:relative;width:200px;height:100px"><div id=a style="position:absolute;right:-35px;top:0;width:30px;height:30px;padding:30px;box-sizing:border-box"></div></div>|} in
+   let st = Style.compute ~width:800 ~height:600 [] doc in
+   let idx = Layout.index (Layout.layout ~width:800 ~height:600 st doc) in
+   let a = ref None in
+   Dom.iter (fun n -> if Dom.attr n "id" = Some "a" then a := Layout.element_box idx n) doc;
+   check "layout: a border-box narrower than its padding, placed by its right inset"
+     (match !a with Some r -> r.rx = 175 && r.rw = 60 | None -> false));
+  (* a transformed box inside an overflow: hidden one: its box for the
+     pointer (and the page's sideways scroll) cut by that clip *)
+  (let doc = Html.parse {|<body style="margin:0"><div style="overflow:hidden;width:100px;height:50px"><div id=t style="width:500px;height:50px;transform:translateX(-10px)">x</div></div>|} in
+   let st = Style.compute ~width:800 ~height:600 [] doc in
+   let page = Layout.layout ~width:800 ~height:600 st doc in
+   let clipped = Array.exists (fun (h : Layout.hit) ->
+       Dom.attr h.hnode "id" = Some "t" && (match h.hclip with Some (_, _, x1, _) -> x1 <= 100 | None -> false)) page.hits in
+   check "layout: a transformed box's pointer box within its ancestors' clip" clipped);
   (* a flex row whose height max-height clamps: its items stretched to the
      clamped height, not its height property's (CSS 2.1 10.7, Flexbox 9.4):
      YouTube's player box *)
