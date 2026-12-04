@@ -70,12 +70,21 @@ a rendering proxy, Ladybird, Servo and an OCaml browser.
 6. **Speed is measured from the start.** A fixed set of pages, timed in
    MyNOS under KVM at every milestone: parsing, cascade, layout and
    painting separately.
-7. **64-bit MyNOS only, for now** (the owner's, 2026-12-01). Colours are
-   32-bit ARGB and the hashes (SHA-1, WOFF2's checksum) use 32-bit words,
-   all in OCaml ints, which have 31 bits on the i386. The build makes
-   Ariadne only where OCaml's word size is 64 (x86-64, aarch64), its
-   package says `WORD_SIZE=64`, and a 32-bit `pkg` leaves it out. A port
-   to the i386 comes later (mynos-67if).
+7. **Every processor, the 64-bit ones unchanged** (the owner's,
+   2026-12-01: 64-bit only at first; 2026-12-04: the i386 too, without
+   slowing the 64-bit ones; mynos-67if). Colours are 32-bit ARGB and the
+   WebSocket handshake's SHA-1 uses 32-bit words: more than an OCaml int
+   holds on the i386 (31 bits). Their representation is the compiler's
+   word size's, chosen at build time (`argb_64.ml` or `argb_32.ml` copied
+   to `argb.ml`, `sha1_64.ml` or `sha1_32.ml` to `sha1.ml`): an int on a
+   64-bit OCaml, the code as it was; an Int64 (colours: an Int32's -1
+   would be opaque white) or Int32 (SHA-1) on the i386. The code shares
+   one abstract type, `Argb.t`, which the type checker keeps every colour
+   in. WOFF2's 32-bit fields are read in plain ints that fit both (its
+   checksum in two 16-bit halves). Left as they are on the i386: a font's
+   kerning pairs whose left glyphs are 32768 apart share a key (Fontd's
+   `left lsl 16 lor right`); a script's CharacterData offset of 2^30 or
+   more is an error there, not clamped.
 
 ## Milestones
 

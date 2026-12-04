@@ -41,11 +41,11 @@ let target (n : Dom.node) =
    tree: the use's, through a <use>) *)
 let paint ~color (p : Style.paint) = match p with
   | Style.Paint_none -> "none"
-  | Paint_color c -> hex c
+  | Paint_color c -> hex (Argb.rgb c)
   | Paint_current -> hex color
 
 let opacity_attrs name (p : Style.paint) = match p with
-  | Style.Paint_color c when c lsr 24 < 255 -> Printf.sprintf " %s-opacity=\"%.3f\"" name (float (c lsr 24) /. 255.)
+  | Style.Paint_color c when Argb.alpha c < 255 -> Printf.sprintf " %s-opacity=\"%.3f\"" name (float (Argb.alpha c) /. 255.)
   | _ -> ""
 
 (* the painting properties: written where the element sets them (or all,
