@@ -36,8 +36,10 @@
    given at spawn, at most the parent's own */
 #define MYNOS_PRIV_IO 1        /* port I/O and IRQs: drivers */
 /* with driverRegister's irq: a PCI line, level-triggered, which drivers
-   may share; the kernel masks it at each interrupt, and the driver
-   unmasks it with enableIrq once it has talked to its device */
+   may share; the kernel masks it at each interrupt, and each driver
+   acknowledges with enableIrq once it has talked to its device: the line
+   is unmasked when all have. So a driver on such a line always waits
+   for its interrupts (a thread of its own), even between requests */
 #define MYNOS_IRQ_PCI 0x100
 /* processInfo's result: the privileges, and this bit while it runs */
 #define MYNOS_PROC_ALIVE 0x100

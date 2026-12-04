@@ -162,6 +162,10 @@ val run : ?title:string -> ?tick:float -> ?resizable:int * int -> ?unsaved:(unit
     [~unsaved], its close box asks "Close without saving?" while
     [unsaved ()] is true. *)
 
+val set_tick : float option -> unit
+(** [Some t]: {!run}'s frames every [t] seconds from now on (a video
+    playing); [None]: its own tick again. *)
+
 val width : ui -> int
 val height : ui -> int
 (** The window's size now. *)

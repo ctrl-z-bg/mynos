@@ -45,6 +45,10 @@ static int skip_id3(struct media * m, size_t * off)
     if (!b) return m->src->ended ? MEDIA_OK : MEDIA_MORE;
     n = id3_size(b);
     if (!n) return MEDIA_OK;
+    /* (its tags: once it is all in, unless it is long (a cover's
+       picture): then what is in) */
+    if (!source_at(m->src, *off, n) && n <= (1u << 20) && !m->src->ended) return MEDIA_MORE;
+    media_tag_id3v2(m, source_at(m->src, *off, source_avail(m->src, *off)), n < source_avail(m->src, *off) ? n : source_avail(m->src, *off));
     *off += n;
   }
 }
@@ -87,6 +91,21 @@ static int wav_open(struct media * m)
       w->align = (int)le16(b + 12);
       w->bits = (int)le16(b + 14);
       if (w->tag == 0xFFFE && size >= 40) w->tag = (int)le16(b + 24);   /* WAVE_FORMAT_EXTENSIBLE */
+    }
+    else if (!memcmp(b, "LIST", 4) && size >= 4 && size < (1u << 20)) {
+      /* its tags: INFO's INAM, IART, IPRD */
+      if (!(b = source_at(m->src, off + 8, size))) return MEDIA_MORE;
+      if (!memcmp(b, "INFO", 4)) {
+        size_t at = 4;
+        while (at + 8 <= size) {
+          unsigned int l = le32(b + at + 4);
+          if (l > size - at - 8) break;
+          if (!memcmp(b + at, "INAM", 4)) media_tag(m, TAG_TITLE, (const char *)b + at + 8, l);
+          else if (!memcmp(b + at, "IART", 4)) media_tag(m, TAG_ARTIST, (const char *)b + at + 8, l);
+          else if (!memcmp(b + at, "IPRD", 4)) media_tag(m, TAG_ALBUM, (const char *)b + at + 8, l);
+          at += 8 + l + (l & 1);
+        }
+      }
     }
     else if (!memcmp(b, "data", 4)) {
       if (!w->tag) return media_fail(m, "a WAVE file whose data comes before its fmt");
@@ -131,9 +150,11 @@ static float mulaw(unsigned char u)
 static int wav_decode(struct media * m)
 {
   struct wav * w = m->st;
-  size_t avail = source_avail(m->src, w->at), frames, i;
+  size_t avail, frames, i;
   const unsigned char * b;
   int c, bytes = w->bits / 8;
+  source_keep(m->src, 0, w->at);                /* (the bytes before: done with) */
+  avail = source_avail(m->src, w->at);
   if (w->end != (size_t)-1 && avail > w->end - w->at) avail = w->end - w->at;
   frames = avail / (size_t)w->align;
   if (frames > 1024) frames = 1024;
@@ -164,7 +185,7 @@ static int wav_decode(struct media * m)
    the client fetches from it */
 static int needs(const struct media * m, size_t off)
 {
-  return off < m->src->base || (off > m->src->base + m->src->len && !m->src->ended);
+  return source_needs(m->src, off);
 }
 
 static int wav_seek(struct media * m, long long frame, size_t * need)
@@ -277,7 +298,9 @@ static int mp3_open(struct media * m)
 static int mp3_decode(struct media * m)
 {
   struct mp3 * s = m->st;
-  size_t avail = source_avail(m->src, s->at);
+  size_t avail;
+  source_keep(m->src, 0, s->at);
+  avail = source_avail(m->src, s->at);
   mp3dec_frame_info_t info;
   int frames;
   if (avail < MP3_AHEAD && !m->src->ended) return MEDIA_MORE;
@@ -313,10 +336,10 @@ static int mp3_seek(struct media * m, long long frame, size_t * need)
 {
   struct mp3 * s = m->st;
   long long k = (frame + m->skip0) / s->samples - MP3_PRIME, i = 0;
-  size_t at = s->first, held = m->src->base + m->src->len, est;
+  size_t at = s->first, held = m->src->next, est;
   const unsigned char * b;
   if (k < 0) k = 0;
-  if (at >= m->src->base) {
+  if (source_at(m->src, at, 1)) {
     while (i < k && (b = source_at(m->src, at, 4)) != NULL) {
       size_t n = media_mp3_frame(b, 4);
       if (n) { at += n; i++; }
@@ -336,8 +359,8 @@ static int mp3_seek(struct media * m, long long frame, size_t * need)
   else if ((b = source_at(m->src, s->first, 4)) != NULL && media_mp3_frame(b, 4))
     est = s->first + (size_t)k * media_mp3_frame(b, 4);
   else return MEDIA_MORE;
-  if (est >= m->src->base && est <= held) { mp3_place(s, est, k); return MEDIA_OK; }
-  if (est > held && est - held < NEAR && s->first >= m->src->base) return MEDIA_MORE;
+  if (!source_needs(m->src, est)) { mp3_place(s, est, k); return MEDIA_OK; }
+  if (est > held && est - held < NEAR && source_at(m->src, s->first, 1)) return MEDIA_MORE;
   mp3_place(s, est, k);
   *need = est;
   return MEDIA_OK;
@@ -415,10 +438,11 @@ static int adts_decode(struct media * m)
 {
   struct adts * s = m->st;
   NeAACDecFrameInfo info;
-  const unsigned char * b = source_at(m->src, s->at, 7);
+  const unsigned char * b;
   short * pcm;
   size_t n;
-  if (!b) return m->src->ended ? MEDIA_END : MEDIA_MORE;
+  source_keep(m->src, 0, s->at);
+  if (!(b = source_at(m->src, s->at, 7))) return m->src->ended ? MEDIA_END : MEDIA_MORE;
   if (!(n = adts_frame(b)) || n < 7) {
     s->at++;                                    /* lost: find the next frame */
     return MEDIA_OK;
@@ -436,14 +460,24 @@ static int adts_decode(struct media * m)
 }
 
 /* through the bytes held: the frames' headers counted from the first;
-   past them, once they have come (no index says where) */
+   past them, once they have come (no index says where); the first gone
+   (a long file's window), estimated from the bytes a frame averages so
+   far and fetched from there, the next frame's header found */
 static int adts_seek(struct media * m, long long frame, size_t * need)
 {
   struct adts * s = m->st;
   size_t at = s->first, n;
   long long pos = 0;
   const unsigned char * b;
-  (void)need;
+  if (!source_at(m->src, s->first, 7) && s->pos > 0 && s->at > s->first) {
+    size_t est = s->first + (size_t)((double)frame / (double)s->pos * (double)(s->at - s->first));
+    s->at = est;
+    s->pos = frame;
+    NeAACDecPostSeekReset(s->h, 0);
+    media_at(m, frame);
+    if (source_needs(m->src, est)) *need = est;
+    return MEDIA_OK;
+  }
   /* two frames before: FAAD2 keeps the first back, the second overlaps */
   while ((b = source_at(m->src, at, 7)) != NULL) {
     long long len;
@@ -481,29 +515,56 @@ const struct format format_adts = { "adts", adts_open, adts_decode, adts_close, 
 /* dr_flac reads as it needs: this much ahead of it, unless the stream
    has ended (a FLAC frame is far smaller) */
 #define FLAC_AHEAD (256 << 10)
+/* the stream's head kept: "fLaC", STREAMINFO's block header and its 34 bytes */
+#define FLAC_HEAD 42
 
 struct flac {
   drflac * d;
   struct source * src;
-  size_t at;                   /* dr_flac's read position */
+  size_t at;                   /* dr_flac's read position (in its stream) */
+  /* a long file's seek (choice 13): dr_flac reopened on its head, then
+     the file from a frame on (virt: its offset vbase) */
+  unsigned char head[FLAC_HEAD];
+  int has_head, virt;
+  size_t vbase, first;         /* first: the first frame's offset in the file */
+  unsigned int minblock;
+  long long total;
+  long long seek_frame;        /* a seek searching: its frame, its place, its tries */
+  size_t seek_at;
+  int tries;
   float buf[4096 * 8];
 };
+
+/* a place in dr_flac's stream: the file's offset (the head's: none) */
+static size_t flac_file(const struct flac * f, size_t at)
+{
+  if (!f->virt) return at;
+  return at < FLAC_HEAD ? f->vbase : f->vbase + (at - FLAC_HEAD);
+}
 
 static size_t flac_read(void * u, void * out, size_t n)
 {
   struct flac * f = u;
-  size_t avail = source_avail(f->src, f->at);
+  size_t done = 0, avail;
+  if (f->virt && f->at < FLAC_HEAD) {
+    done = FLAC_HEAD - f->at < n ? FLAC_HEAD - f->at : n;
+    memcpy(out, f->head + f->at, done);
+    f->at += done;
+    n -= done;
+  }
+  avail = source_avail(f->src, flac_file(f, f->at));
   if (n > avail) n = avail;
-  memcpy(out, source_at(f->src, f->at, n), n);
+  if (n) memcpy((unsigned char *)out + done, source_at(f->src, flac_file(f, f->at), n), n);
   f->at += n;
-  return n;
+  return done + n;
 }
 
 static drflac_bool32 flac_seek(void * u, int offset, drflac_seek_origin origin)
 {
   struct flac * f = u;
   long long to = origin == DRFLAC_SEEK_SET ? offset : origin == DRFLAC_SEEK_CUR ? (long long)f->at + offset : -1;
-  if (to < 0 || (size_t)to > f->src->base + f->src->len) return DRFLAC_FALSE;
+  if (to < 0) return DRFLAC_FALSE;
+  if (!(f->virt && to <= FLAC_HEAD) && !source_at(f->src, flac_file(f, (size_t)to), 0)) return DRFLAC_FALSE;
   f->at = (size_t)to;
   return DRFLAC_TRUE;
 }
@@ -517,10 +578,12 @@ static drflac_bool32 flac_tell(void * u, drflac_int64 * cursor)
 static int flac_open(struct media * m)
 {
   struct flac * f = m->st;
+  const unsigned char * h;
   if (!f) {
     f = m->st = calloc(1, sizeof *f);
     if (!f) return media_fail(m, "mediad: out of memory");
     f->src = m->src;
+    f->seek_frame = -1;
   }
   if (source_avail(m->src, 0) < FLAC_AHEAD && !m->src->ended) return MEDIA_MORE;
   f->at = 0;
@@ -531,6 +594,26 @@ static int flac_open(struct media * m)
   m->channels = f->d->channels;
   m->codec = "flac";
   if (f->d->totalPCMFrameCount) m->duration = (long long)f->d->totalPCMFrameCount;
+  /* its tags: the VORBIS_COMMENT block among its metadata blocks */
+  if ((h = source_at(m->src, 0, 4)) && !memcmp(h, "fLaC", 4)) {
+    size_t at = 4;
+    const unsigned char * bh;
+    while ((bh = source_at(m->src, at, 4)) != NULL) {
+      size_t len = (size_t)bh[1] << 16 | (size_t)bh[2] << 8 | bh[3];
+      if ((bh[0] & 0x7F) == 4 && (h = source_at(m->src, at + 4, len))) media_tag_comments(m, h, len);
+      if (bh[0] & 0x80) break;
+      at += 4 + len;
+    }
+  }
+  /* (its head, the last metadata block then: a reopening's) */
+  if ((h = source_at(m->src, 0, FLAC_HEAD)) && !memcmp(h, "fLaC", 4) && (h[4] & 0x7F) == 0) {
+    memcpy(f->head, h, FLAC_HEAD);
+    f->head[4] |= 0x80;
+    f->has_head = 1;
+    f->minblock = (unsigned int)h[8] << 8 | h[9];
+  }
+  f->first = (size_t)f->d->firstFLACFramePosInBytes;
+  f->total = (long long)f->d->totalPCMFrameCount;
   return MEDIA_OK;
 }
 
@@ -538,23 +621,109 @@ static int flac_decode(struct media * m)
 {
   struct flac * f = m->st;
   drflac_uint64 n;
-  if (source_avail(m->src, f->at) < FLAC_AHEAD && !m->src->ended) return MEDIA_MORE;
+  size_t at = flac_file(f, f->at);
+  source_keep(m->src, 0, at);
+  if (source_avail(m->src, at) < FLAC_AHEAD && !m->src->ended) return MEDIA_MORE;
   n = drflac_read_pcm_frames_f32(f->d, 4096, f->buf);
   if (n == 0) return MEDIA_END;
   media_emit_float(m, f->buf, (int)n, m->channels, ORDER_WAV);
   return MEDIA_OK;
 }
 
-/* dr_flac's own seek (its seek table, else its search), which reads
-   anywhere in the file: once all of it has come */
+/* a frame's header at b (RFC 9639, 9.1): its first sample's number, its
+   header's CRC-8 right; else -1 */
+static long long flac_frame_sample(const unsigned char * b, size_t n, unsigned int minblock)
+{
+  unsigned long long v;
+  size_t i, len, h;
+  unsigned int crc = 0, bs, sr, k;
+  if (n < 16 || b[0] != 0xFF || (b[1] & 0xFE) != 0xF8) return -1;
+  bs = b[2] >> 4; sr = b[2] & 15;
+  if (bs == 0 || sr == 15 || (b[3] >> 4) > 10 || ((b[3] >> 1) & 7) == 3 || (b[3] & 1)) return -1;
+  /* the number (UTF-8's coding, up to 7 bytes) */
+  if (b[4] < 0x80) { v = b[4]; len = 1; }
+  else {
+    for (len = 2; len <= 7 && (b[4] & (0x80 >> len)); len++) {}
+    if (len > 7 || (b[4] & 0x40) == 0) return -1;
+    v = b[4] & (0x7F >> len);
+    for (i = 1; i < len; i++) { if ((b[4 + i] & 0xC0) != 0x80) return -1; v = v << 6 | (b[4 + i] & 0x3F); }
+  }
+  h = 4 + len + (bs == 6 ? 1 : bs == 7 ? 2 : 0) + (sr == 12 ? 1 : sr == 13 || sr == 14 ? 2 : 0);
+  if (h + 1 > n) return -1;
+  for (i = 0; i < h; i++) {
+    crc ^= b[i];
+    for (k = 0; k < 8; k++) crc = (crc & 0x80) ? ((crc << 1) ^ 0x07) & 0xFF : (crc << 1) & 0xFF;
+  }
+  if (crc != b[h]) return -1;
+  return (b[1] & 1) ? (long long)v : (long long)v * (minblock ? minblock : 4096);
+}
+
+/* dr_flac's own seek (its seek table, else its search, reading anywhere
+   in the file) once all of it is held; a long file's (its window, choice
+   13): a place estimated from its length, a frame's header found there,
+   a few tries nearer, then dr_flac reopened from that frame */
 static int flac_seek_to(struct media * m, long long frame, size_t * need)
 {
   struct flac * f = m->st;
+  struct source * src = m->src;
+  size_t span, want, avail, i;
+  const unsigned char * b;
   (void)need;
-  if (!m->src->ended) return MEDIA_MORE;
-  if (!drflac_seek_to_pcm_frame(f->d, (drflac_uint64)frame)) return media_fail(m, "a FLAC seek dr_flac could not do");
-  media_at(m, frame);
-  return MEDIA_OK;
+  if (!src->jumps || (src->ended && src->eof_known && source_at(src, 0, src->eof))) {
+    if (!src->ended) return MEDIA_MORE;
+    if (f->virt) {                               /* (back to the file's own stream) */
+      drflac_close(f->d);
+      f->virt = 0;
+      f->at = 0;
+      if (!(f->d = drflac_open(flac_read, flac_seek, flac_tell, f, NULL))) return media_fail(m, "a FLAC stream dr_flac does not read");
+    }
+    if (!drflac_seek_to_pcm_frame(f->d, (drflac_uint64)frame)) return media_fail(m, "a FLAC seek dr_flac could not do");
+    media_at(m, frame);
+    return MEDIA_OK;
+  }
+  if (!f->has_head || f->total <= 0 || !src->eof_known || src->eof <= f->first) return MEDIA_MORE;
+  span = src->eof - f->first;
+  if (f->seek_frame != frame) {
+    long long back = (long long)(65536);
+    f->seek_frame = frame;
+    f->tries = 0;
+    want = f->first + (size_t)((double)frame / (double)f->total * (double)span);
+    f->seek_at = (long long)want - back > (long long)f->first ? want - (size_t)back : f->first;
+  }
+  /* (its bytes there: 64 KB, or to the end) */
+  want = 65536;
+  if (f->seek_at + want > src->eof) want = src->eof - f->seek_at;
+  source_want(src, f->seek_at);
+  avail = source_avail(src, f->seek_at);
+  if (avail < want) return MEDIA_MORE;
+  b = source_at(src, f->seek_at, avail);
+  for (i = 0; i + 16 <= avail; i++) {
+    long long sample = flac_frame_sample(b + i, avail - i, f->minblock);
+    long long rate = m->rate > 0 ? m->rate : 44100;
+    if (sample < 0) continue;
+    /* (past the frame, or far before it: nearer, a few times) */
+    if (f->tries < 6 && (sample > frame || frame - sample > 10 * rate)) {
+      double per = (double)span / (double)f->total;
+      long long move = (long long)((double)(frame - sample) * per) - 65536;
+      long long to = (long long)(f->seek_at + i) + move;
+      f->tries++;
+      f->seek_at = to < (long long)f->first ? f->first : (size_t)to;
+      if (f->seek_at >= src->eof) f->seek_at = f->first;
+      return MEDIA_MORE;
+    }
+    drflac_close(f->d);
+    f->virt = 1;
+    f->vbase = f->seek_at + i;
+    f->at = 0;
+    f->seek_frame = -1;
+    if (!(f->d = drflac_open(flac_read, flac_seek, flac_tell, f, NULL))) return media_fail(m, "a FLAC stream dr_flac does not reopen");
+    media_at(m, sample);
+    return MEDIA_OK;
+  }
+  /* (no frame in them: on) */
+  if (f->seek_at + avail >= src->eof) return media_fail(m, "no FLAC frame found for a seek");
+  f->seek_at += avail > 16 ? avail - 16 : 1;
+  return MEDIA_MORE;
 }
 
 static void flac_close(struct media * m)

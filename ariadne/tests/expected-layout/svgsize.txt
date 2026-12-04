@@ -28,12 +28,12 @@ text 273,49 serif 16 #000000 300
 text 301,49 serif 16 #000000 x
 text 313,49 serif 16 #000000 150.
 image 0,68 100x50 data:image/svg+xml (278 bytes)
-fill 0,125 10x36 #eeeeee
-text 0,140 serif 16 #000000 [
-image 5,135 10x5 data:image/svg+xml (274 bytes)
-text 0,158 serif 16 #000000 ]
-fill 14,121 40x40 #dddddd
-image 22,129 24x24 data:image/svg+xml (282 bytes)
-image 0,164 300x150 data:image/svg+xml (254 bytes)
-image 0,317 100x50 data:image/svg+xml (278 bytes)
-height 367
+fill 0,121 10x36 #eeeeee
+text 0,136 serif 16 #000000 [
+image 5,131 10x5 data:image/svg+xml (274 bytes)
+text 0,154 serif 16 #000000 ]
+fill 14,122 40x40 #dddddd
+image 22,130 24x24 data:image/svg+xml (282 bytes)
+image 0,162 300x150 data:image/svg+xml (254 bytes)
+image 0,315 100x50 data:image/svg+xml (278 bytes)
+height 365

@@ -65,6 +65,9 @@ let fetch_headers ~dest ?referrer ?(user = false) ?mode url =
     | Document -> "document" | Iframe -> "iframe" | Image -> "image" | Style -> "style" | Script -> "script"
     | Font -> "font" | Audio -> "audio" | Video -> "video" | Empty -> "empty" in
   [ "Accept", accept; "Accept-Language", accept_language ]
+  (* (a navigation: Upgrade Insecure Requests' header, as Fetch's main
+     fetch adds it to a navigation request) *)
+  @ (if navigating then [ "Upgrade-Insecure-Requests", "1" ] else [])
   @ (match referer ~referrer url with Some r -> [ "Referer", r ] | None -> [])
   @ (if Url.scheme_of url = Some "https" then
        [ "Sec-Fetch-Dest", dest_name; "Sec-Fetch-Mode", mode; "Sec-Fetch-Site", site ]

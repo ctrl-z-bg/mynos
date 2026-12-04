@@ -33,6 +33,9 @@ fi
 # the image's architecture: dev-x86_64 is amd64, the others i386
 case $name in *x86_64*|*aarch64*|test|dosbox) platform=linux/amd64 ;; *) platform=linux/386 ;; esac
 
+# (KERNEL_OPT, the kernel's optimization, -O2 by default: KERNEL_OPT=-O0
+# builds it as before mynos-gyzz.20, if ever needed)
 exec podman run --rm $tty --platform $platform \
+    ${KERNEL_OPT:+-e KERNEL_OPT="$KERNEL_OPT"} \
     -v "$root:/mynos:Z" -w /mynos \
     "mynos-$name" "$@"

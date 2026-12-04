@@ -1,0 +1,10 @@
+Noto Emoji (Google Fonts, https://github.com/google/fonts, ofl/notoemoji),
+NotoEmoji[wght].ttf renamed NotoEmoji.ttf, unchanged: the monochrome
+emoji, outlines in a variable font (its weight axis: its default instance
+is drawn; the variations, gvar, are not read). Its licence: OFL.txt (SIL
+Open Font License 1.1).
+
+Ariadne's second fallback face (ariadne/fonts.ml): a character neither
+the chosen font nor DejaVu Sans has a glyph for (the emoji past U+1F000:
+pins, bags, faces...) is drawn with Noto Emoji's, in the text's colour.
+On MyNOS's RAM disk with the other fonts (system/Makefile).

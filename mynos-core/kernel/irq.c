@@ -59,6 +59,14 @@
 static int irqSem[NIRQ][NSHARE];
 static int irqOwner[NIRQ][NSHARE];     /* pid, or -1 */
 static int irqLevel[NIRQ];             /* registered as a PCI line */
+/* a level-triggered line's drivers told of its last interrupt that have
+   not acknowledged it yet (enableIrq), one bit per slot: the line stays
+   masked until all have. Unmasked when the first had, a device another
+   driver had not yet talked to still held it up, and the interrupt came
+   back at once, to all of them, for as long as that driver took: for
+   ever if it was not listening (vblkd between its requests kept netd
+   spinning on IRQ 11, mynos-5klw) */
+static uint32_t irqUnacked[NIRQ];
 static uint32_t irqCount[NIRQ];
 
 static int irq_owned(int n) {
@@ -81,6 +89,7 @@ static void irq_dispatch(int n) {
     if (irqOwner[n][k] >= 0) {
       TRACE(TRACE_IRQ, irqOwner[n][k], CURRPID, -1, 0, n, NULL, 0);
       __OS_sem_V(irqSem[n][k]);
+      if (irqLevel[n]) irqUnacked[n] |= 1u << k;
       any = 1;
     }
   if (!any) {                          /* nobody wants it */
@@ -105,6 +114,7 @@ void __OS_initExternalIRQs() {
   for (i = 0; i < NIRQ; i++) {
     for (k = 0; k < NSHARE; k++) irqOwner[i][k] = -1;
     irqLevel[i] = 0;
+    irqUnacked[i] = 0;
     if (handlers[i])
       set_vector(handlers[i], (i < 8 ? M_VEC : S_VEC - 8) + i, D_PRESENT + D_INT);
   }
@@ -127,8 +137,10 @@ int __OS_irq_owns(uint32_t irq, int pid) {
    privilege; the semaphore the kernel V's at each interrupt is returned,
    and belongs to the driver. With MYNOS_IRQ_PCI the line is a PCI one,
    level-triggered: shared by up to NSHARE such drivers, and masked at
-   each interrupt until a driver unmasks it (enableIrq), having talked to
-   its device. Without it (ISA), a line has one driver. */
+   each interrupt until every driver told of it has acknowledged
+   (enableIrq), having talked to its device: each must always be waiting
+   for its interrupts (a thread of its own). Without it (ISA), a line has
+   one driver. */
 int __OS_driverRegister(char * name, uint32_t irq,
 			uint32_t * io, uint32_t * mem) {
   int sem, k, free = -1, live = 0;
@@ -150,17 +162,18 @@ int __OS_driverRegister(char * name, uint32_t irq,
   if (free < 0 || (live > 0 && irqOwner[irq][free] != CURRPID &&
 		    !(pci && irqLevel[irq])))
     return MYNOS_ERR_BUSY;
-  if (live == 0) irqLevel[irq] = pci;
+  if (live == 0) { irqLevel[irq] = pci; irqUnacked[irq] = 0; }
   if ((sem = __OS_sem_allocateSemaphore(0)) < 0) return sem;
   if (irqOwner[irq][free] >= 0) __OS_sem_freeSemaphore(irqSem[irq][free]);
   __OS_sem_setOwner(sem, CURRPID);
   irqSem[irq][free] = sem;
   irqOwner[irq][free] = CURRPID;
+  irqUnacked[irq] &= ~(1u << free);    /* (its new semaphore was told nothing) */
   return sem;
 }
 
 /* a process ended: its interrupts are nobody's; a line nobody holds any
-   more is masked */
+   more is masked, one that waited only for its acknowledgement unmasked */
 void __OS_irq_processEnded(int pid) {
   int i, k;
   for (i = 0; i < NIRQ; i++)
@@ -168,8 +181,25 @@ void __OS_irq_processEnded(int pid) {
       if (irqOwner[i][k] == pid) {
 	__OS_sem_freeSemaphore(irqSem[i][k]);
 	irqOwner[i][k] = -1;
-	if (!irq_owned(i)) disable_irq(i);
+	if (!irq_owned(i)) { irqUnacked[i] = 0; disable_irq(i); }
+	else if (irqUnacked[i] & (1u << k)) {
+	  irqUnacked[i] &= ~(1u << k);
+	  if (irqUnacked[i] == 0) enable_irq(i);
+	}
       }
+}
+
+/* enableIrq (100) for a driver holding the line: a level-triggered line
+   is unmasked once all the drivers told of its interrupt have asked
+   (the caller's acknowledgement noted); another line at once */
+void __OS_irq_enable(uint32_t irq, int pid) {
+  int k;
+  if (irqLevel[irq]) {
+    for (k = 0; k < NSHARE; k++)
+      if (irqOwner[irq][k] == pid) irqUnacked[irq] &= ~(1u << k);
+    if (irqUnacked[irq]) return;
+  }
+  enable_irq(irq);
 }
 
 uint32_t __OS_irq_count(int n) {

@@ -96,6 +96,10 @@ static inline void arch_flush_page(unsigned long laddr) {
 static inline void arch_flush_page_local(unsigned long laddr) {
   arch_flush_page(laddr);
 }
+
+/* code the kernel wrote into a page (a program loaded, a copy-on-write
+   copy), seen by the instruction fetches: x86's caches are coherent */
+static inline void arch_sync_icache(void * kva, unsigned long len) { (void)kva; (void)len; }
 /* a page of another address space: one processor, which holds none of it
    (a switch of CR3 flushed it) */
 static inline void arch_flush_page_in(unsigned long space, unsigned long laddr) {
@@ -118,43 +122,11 @@ static inline void arch_load_task_register(unsigned short selector) {
 
 /* ---- fork (linux_syscalls.c): the child is the parent's registers ---- */
 
-/* the registers into the child's thread [t], except eip and esp */
-#define ARCH_FORK_SAVE_REGISTERS(t) do {                     \
-    __asm__ volatile ("movl %%eax, %0" : "=m"((t)->eax));    \
-    __asm__ volatile ("movl %%ebx, %0" : "=m"((t)->ebx));    \
-    __asm__ volatile ("movl %%ecx, %0" : "=m"((t)->ecx));    \
-    __asm__ volatile ("movl %%edx, %0" : "=m"((t)->edx));    \
-    __asm__ volatile ("movl %%esi, %0" : "=m"((t)->esi));    \
-    __asm__ volatile ("movl %%edi, %0" : "=m"((t)->edi));    \
-    __asm__ volatile ("movl %%ebp, %0" : "=m"((t)->ebp));    \
-    __asm__ volatile ("movw %%cs, %0" : "=m"((t)->cs));      \
-    __asm__ volatile ("movw %%ds, %0" : "=m"((t)->ds));      \
-    __asm__ volatile ("movw %%es, %0" : "=m"((t)->es));      \
-    __asm__ volatile ("movw %%fs, %0" : "=m"((t)->fs));      \
-    __asm__ volatile ("movw %%gs, %0" : "=m"((t)->gs));      \
-    __asm__ volatile ("movw %%ss, %0" : "=m"((t)->ss));      \
-    (t)->esp0 = currThread->esp0;    /* its kernel stack's top */ \
-  } while (0)
-
-/* the child resumes here, in the parent's frame: its eip is the label
-   after the call to the scheduler, its esp this frame's */
-#define ARCH_FORK_SWITCH(t)                                  \
-  __asm__ volatile ("movl $1f, %0\n\t"                       \
-                    "movl %%esp, %1\n\t"                     \
-                    "call sched\n\t"                          \
-                    "1:\t"                                     \
-                    : "=m"((t)->eip), "=m"((t)->esp) :)
-
-/* the child, back: it did not come through switchTo's segment pops, so
-   %gs still caches the previous thread's descriptor; reloaded, its TLS
-   (set_thread_area, copied from the parent) is in effect */
-#define ARCH_FORK_CHILD_RESUME(t) do {                                  \
-    if ((t)->tls_base || (t)->tls_limit)                                \
-      __asm__ volatile ("movw %w0, %%gs" : : "r"((GDT_TLS_INDEX << 3) | 3)); \
-    else                                                                \
-      __asm__ volatile ("movw %w0, %%gs" : : "r"(GDT_USER_DATA_SEL + 3)); \
-    __asm__ volatile ("movl %0, %%ebp" : : "m"((t)->ebp));              \
-  } while (0)
+/* the child's first thread [t] (a copy of the caller's tss): it starts in
+   startForkedChild, returning from fork with 0 (thread.c; mynos-gyzz.20:
+   it resumed in the middle of fork's C, right only at -O0) */
+#define ARCH_FORK_SAVE_REGISTERS(t) arch_fork_child(t)
+void arch_fork_child(void * t);
 
 /* an entry's saved registers, as the page fault handler gets them: where
    the interrupted instruction's address is, in words */

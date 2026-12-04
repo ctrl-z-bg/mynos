@@ -392,7 +392,19 @@ unsigned long raspi_ram_size(void)
 #define GPPUDCLK0   0x98
 #define UART0       (PERI + 0x201000)
 
-static void delay_cycles(int n) { while (n-- > 0) __asm__ volatile ("nop"); }
+/* a wait of [us] microseconds, by the generic timer (mynos-gyzz.20: it
+   was 150 turns of a loop, which -O2 runs in about 150 cycles of the
+   ARM: 0.1 us, where the GPIO's pulls want 150 of its own 250 MHz
+   clock's, 0.6 us; Linux waits 1 us) */
+static void delay_us(unsigned us)
+{
+  uint64_t f, t0, t1;
+  __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(f));
+  if (!f) f = 54000000;                     /* (the Pi 4's; the Pi 3's: 19.2 MHz) */
+  __asm__ volatile("isb; mrs %0, cntpct_el0" : "=r"(t0));
+  do __asm__ volatile("isb; mrs %0, cntpct_el0" : "=r"(t1));
+  while (t1 - t0 <= f / 1000000 * us);
+}
 
 void raspi_uart_init(void)
 {
@@ -404,9 +416,9 @@ void raspi_uart_init(void)
   R(GPIO + GPFSEL1) = sel;
   if (!raspi_pi4) {                         /* (the BCM2711's pulls are elsewhere: */
     R(GPIO + GPPUD) = 0;                    /* the firmware's are kept) */
-    delay_cycles(150);                      /* no pull-up or down */
+    delay_us(1);                            /* no pull-up or down */
     R(GPIO + GPPUDCLK0) = (1u << 14) | (1u << 15);
-    delay_cycles(150);
+    delay_us(1);
     R(GPIO + GPPUDCLK0) = 0;
   }
   R(UART0 + 0x44) = 0x7FF;                  /* ICR: everything cleared */

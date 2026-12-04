@@ -141,11 +141,17 @@ void startClonedThread();
 int32_t _linux_syscall_clone(uint32_t flags, uint32_t stack, int32_t * ptid,
 			     struct user_desc * tls, int32_t * ctid,
 			     uint32_t ebp) {
-  /* the caller's iret frame is above the six registers the system call
-     entry pushed (our arguments): eip, cs, eflags, esp, ss */
-  uint32_t * frame = (uint32_t *)&flags + 6;
+  /* the caller's iret frame is above the twelve words the system call
+     entry pushed: our six arguments, then the six registers it saved
+     (entry.c): eip, cs, eflags, esp, ss */
+  uint32_t * frame = (uint32_t *)&flags;
   clone_stack_t * cs;
   tss_t * tss;
+
+  /* (the pointer hidden from the compiler: indexing past an argument is
+     outside the C language, and -O2 may assume it never happens) */
+  __asm__ ("" : "+r"(frame));
+  frame += 12;
 
   /* only threads: fork is its own call */
   if ((flags & (CLONE_VM | CLONE_THREAD)) != (CLONE_VM | CLONE_THREAD))
@@ -220,3 +226,49 @@ int _linux_syscall_set_thread_area(struct user_desc * u_info) {
   return 0;
 }
 
+
+/* ---- fork's child (linux_syscalls.c) ---- */
+
+/* fork's arguments, as the system call entry pushed them (entry.c): above
+   them the six registers it saved, then the iret frame */
+uint32_t * i386_fork_frame;
+
+void startForkedChild(void);
+
+/* the child's first thread (a copy of the caller's tss): its kernel stack
+   is at the caller's address, in its own space, and a copy of the
+   caller's (arch_space_fork); its top, the caller's trap frame. It starts
+   in startForkedChild, there: back to the process with the registers of
+   the call, and 0 */
+void arch_fork_child(void * v) {
+  tss_t * t = v;
+  t->esp0 = currThread->esp0;
+  t->esp = (uint32_t)(i386_fork_frame + 6);
+  t->eip = (uint32_t)startForkedChild;
+}
+
+/* its segment registers: the switch did not pop them (it jumped to
+   startForkedChild), so they are the previous thread's; %gs its TLS, as
+   tls_load set the GDT's slot */
+void forkedChildSegments(void) {
+  uint32_t data = GDT_USER_DATA_SEL + 3;
+  __asm__ volatile ("movw %w0, %%ds; movw %w0, %%es; movw %w0, %%fs" : : "r"(data));
+  if (currThread->tls_base || currThread->tls_limit)
+    __asm__ volatile ("movw %w0, %%gs" : : "r"((GDT_TLS_INDEX << 3) | 3));
+  else
+    __asm__ volatile ("movw %w0, %%gs" : : "r"(data));
+}
+
+__asm__ (".pushsection .text\n"
+         ".globl startForkedChild\n"
+         "startForkedChild:\n"
+         "  call forkedChildSegments\n"
+         "  xorl %eax, %eax\n"           /* fork returns 0 in the child */
+         "  popl %ebx\n"
+         "  popl %ecx\n"
+         "  popl %edx\n"
+         "  popl %esi\n"
+         "  popl %edi\n"
+         "  popl %ebp\n"
+         "  iret\n"
+         ".popsection\n");

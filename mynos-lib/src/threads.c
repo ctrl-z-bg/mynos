@@ -69,6 +69,10 @@ int mynos_threadCreate(void * (*start_routine)(void *),
 		       void * arg, void * stack, unsigned int flags) {
   int ret;
   __mynos_native_threads = 1;
+  /* the stack aligned as the i386 System V ABI wants it at a function's
+     entry, (esp + 4) a multiple of 16, as on the other architectures:
+     SSE code keeps its 16-byte values there (gcc's, the decoders') */
+  stack = (void *)(((unsigned long)stack & ~15UL) - 12);
   /* set the argument for the thread function */
   stack -= sizeof(void*);
   *(unsigned int *)(stack) = (unsigned int)arg;

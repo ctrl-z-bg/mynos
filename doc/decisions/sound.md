@@ -103,6 +103,14 @@ Linux's vc4 driver and Circle's HDMI sound device):
   RAM on). Otherwise `soundd` says so and ends; elsewhere (not a Pi 4)
   `mapPhysical` refuses the addresses and it tries its Sound Blaster.
 
+### A virtio sound card (media.md's A5)
+
+On QEMU's AArch64 `virt` and, with `VIRTIO=1`, the x86-64, the card is
+`virtio-sound-pci` (`vsnd.c`): soundd tries it first, then HDMI, then
+the Sound Blaster. The same mix at 44100 Hz, in periods of 1024 frames,
+four offered to the card at a time; a stream's position counts from the
+oldest of them.
+
 ## Not now
 
 The Game Boy's sound in camlboy (CAMLBOY does not emulate it); a shared

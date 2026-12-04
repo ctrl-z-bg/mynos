@@ -1,0 +1,27 @@
+dav1d 1.5.5 (https://code.videolan.org/videolan/dav1d, tag 1.5.5, commit
+6c7bee6): the AV1 decoder library, its plain C code. src/ holds its
+top-level sources and headers (meson's libdav1d_sources and
+libdav1d_tmpl_sources, the *_tmpl.c compiled once with BITDEPTH 8), not
+the architectures' directories (arm, x86, loongarch, ppc, riscv: their
+assembly and its C glue); include/ its public headers (dav1d/) and
+common/. config.h is meson's, written by hand for an assembly-free,
+8-bit build, the same on every architecture (no ARCH_*: the generic
+code); include/vcs_version.h says the version. Unchanged otherwise. Not
+its tools, tests, examples and build files. VideoLAN and the dav1d
+authors' (THANKS.md), under the BSD 2-clause licence (LICENSE). Built by
+services/media/Makefile; mediad decodes AV1 video with it
+(services/media/vcodec.c; doc/decisions/media.md, choice 2).
+
+On the x86-64 (2026-12-03, the owner's V3): its assembly too, for 8-bit
+pictures: src/x86 (the 8-bit .asm files meson lists, their C glue
+cpu.c and headers), src/ext/x86/x86inc.asm, x86_64/config.asm (meson's
+for x86-64 ELF, by hand); config.h turns ARCH_X86_64 and HAVE_ASM on when
+the build gives DAV1D_ASM (services/media/Makefile, on the x86-64 only).
+SSE2 to AVX-512, chosen at run time; pictures bit-exact with the C code.
+
+On AArch64 (the same day): its arm/64 NEON assembly (8-bit; not the
+dot-product, i8mm and SVE variants), src/arm's cpu.c and headers; config.h
+turns ARCH_AARCH64 on with DAV1D_ASM. Pictures bit-exact.
+
+On i386 (the same day): the same src/x86 files (their 32-bit parts: SSE2
+to SSSE3), x86_32/config.asm (ARCH_X86_32, nasm -f elf32). Bit-exact.

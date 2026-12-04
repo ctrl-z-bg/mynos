@@ -24,7 +24,7 @@ CC = gcc
 SRC     =       $(wildcard *.c)
 OFILES  =       $(SRC:%.c=%.o)
 
-CFLAGS = -I../../../../mynos-lib/include -I..
+CFLAGS = -O2 -I../../../../mynos-lib/include -I..
 LDFLAGS =
 
 DEPEND = Makefile.depend

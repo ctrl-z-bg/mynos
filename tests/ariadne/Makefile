@@ -8,7 +8,7 @@ STRIP ?= strip
 ARIADNE = ../../ariadne
 OCAMLC = ocamlc -use-prims ../../mynos-runtime/primitives -I $(ARIADNE)
 CORE = $(addprefix $(ARIADNE)/, par.cmo url.cmo request.cmo encoding_data.cmo encoding.cmo entities_data.cmo tokenizer.cmo dom.cmo nodes.cmo xml.cmo \
-	treebuilder.cmo html.cmo text.cmo css.cmo css_data.cmo cssgrammar.cmo selector.cmo style.cmo ttf.cmo inflate.cmo brotli_data.cmo brotli.cmo woff2.cmo fonts.cmo forms.cmo cookies.cmo httpcache.cmo dom_api.cmo svg.cmo layout.cmo pages.cmo expected.cmo expected_layout.cmo)
+	treebuilder.cmo html.cmo text.cmo css.cmo css_data.cmo cssgrammar.cmo selector.cmo style.cmo ttf.cmo inflate.cmo brotli_data.cmo brotli.cmo woff2.cmo fonts.cmo forms.cmo cookies.cmo httpcache.cmo webvtt.cmo dom_api.cmo svg.cmo layout.cmo pages.cmo expected.cmo expected_layout.cmo)
 
 all: ramdisk.dsk
 
@@ -23,8 +23,10 @@ init.byte: $(ARIADNE)/tests/run_tests.ml $(CORE) ../../mynos-runtime/primitives
 ocamlrun: ../../mynos-runtime/ocamlrun
 	$(STRIP) -o $@ $<
 
-# the fonts too: the layout's checks measure text with them
-FONTS = $(wildcard ../../third_party/liberation-fonts/*.ttf)
+# the fonts too: the layout's checks measure text with them, and the
+# fallback faces (DejaVu Sans, Noto Emoji) for the emoji check
+FONTS = $(wildcard ../../third_party/liberation-fonts/*.ttf) ../../third_party/dejavu-fonts/DejaVuSans.ttf \
+	../../third_party/noto-emoji/NotoEmoji.ttf
 
 ramdisk.dsk: init.byte ocamlrun $(FONTS)
 	../../services/fs/memrofs/tool/createDisk init.byte ocamlrun $(FONTS) >/dev/null

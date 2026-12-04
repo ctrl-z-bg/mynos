@@ -58,9 +58,12 @@ services/image/picture
 system/mediad
 services/media/mediad
 services/media/mediatool
+services/media/watest
 services/media/obj/
 services/media/host/
 system/jsd
+system/compd
+system/fontd
 services/js/jsd
 system/vblkd
 services/virtio/vblkd
@@ -107,6 +110,8 @@ ariadne/encoding_data.ml
 ariadne/brotli_data.ml
 ariadne/tests/json.ml
 ariadne/tests/json.mli
+# Orpheus's core, built on the host (make -C orpheus test)
+orpheus/host/
 
 tests/emu/zxspectrum.byte
 tests/emu/emutest.byte
@@ -124,3 +129,4 @@ tests/emu/emutest_msx.byte
 tests/msx/_*/
 tests/nettools/_*/
 tests/zeta/_*/
+tests/smp/heap

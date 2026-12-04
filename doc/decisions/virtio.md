@@ -3,7 +3,8 @@
 - **Issues:** mynos-btq.2, in the version 2 line (mynos-btq)
 - **Date:** 2026-11-24
 - **Status:** accepted by the owner (C, virtio 1.x); done: the disk,
-  the network, the keyboard, the tablet or mouse, and the screen.
+  the network, the keyboard, the tablet or mouse, the screen, and the
+  sound card.
 
 ## Why
 
@@ -31,7 +32,11 @@ drivers written once on i386 are the drivers of every port.
   address; the driver's mapping is their only reference, so they are
   freed when it ends. PCI interrupt lines, registered with
   `MYNOS_IRQ_PCI`: level-triggered, shared by up to four drivers, masked
-  at each interrupt until a driver unmasks them (appendix A.7). ISA
+  at each interrupt until every driver told of it has acknowledged
+  (`enableIrq`), so each driver always waits for its interrupts, in a
+  thread of its own (appendix A.7; until 2026-12 the first to acknowledge
+  unmasked the line, and a driver that was not listening kept it up:
+  mynos-5klw). ISA
   lines keep their old rules (one driver, never masked by the kernel).
 - **`libmynos`'s transport** (`mynos-lib/src/virtio.c`,
   `mynos_virtio.h`): the PCI configuration space (ports `0xCF8`/`0xCFC`
@@ -62,6 +67,11 @@ drivers written once on i386 are the drivers of every port.
   that changes. The text console is VGA's, so a machine with only a
   virtio GPU shows the graphical session and nothing before it; the
   serial port has the boot.
+
+- **virtio-sound** in `soundd` (`services/sound/vsnd.c`, media.md's A5):
+  an output stream at 44100 Hz, 16-bit stereo, its periods offered on
+  the txq and mixed again as the card gives them back. `run-qemu.sh`
+  adds it on AArch64 and, with `VIRTIO=1`, on the x86-64.
 
 ## Next
 

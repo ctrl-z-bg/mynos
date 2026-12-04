@@ -163,19 +163,29 @@ let magic path =
       In_channel.seek ic (Int64.of_int (len - 12));
       really_input_string ic 12)
 
-let compatible program =
+(* why this MyNOS cannot run a program's bytecode, if it cannot: another
+   bytecode format, or primitives its runtime lacks (a program built on a
+   newer MyNOS) *)
+let incompatible program =
   match trailer program with
-  | None -> false
+  | None -> Some "not bytecode"
   | Some (m, sections) ->
-    m = magic "/ocamlc.byte"
-    && (match List.assoc_opt "PRIM" sections with
-        | None -> true
-        | Some prim ->
-          let have = Hashtbl.create 1024 in
-          List.iter (fun p -> Hashtbl.replace have p ())
-            (String.split_on_char '\n' (read "/primitives"));
-          List.for_all (fun p -> p = "" || Hashtbl.mem have p)
-            (String.split_on_char '\000' prim))
+    if m <> magic "/ocamlc.byte" then Some "another bytecode format"
+    else match List.assoc_opt "PRIM" sections with
+      | None -> None
+      | Some prim ->
+        let have = Hashtbl.create 1024 in
+        List.iter (fun p -> Hashtbl.replace have p ())
+          (String.split_on_char '\n' (read "/primitives"));
+        match List.filter (fun p -> p <> "" && not (Hashtbl.mem have p))
+                (String.split_on_char '\000' prim) with
+        | [] -> None
+        | missing ->
+          let n = List.length missing in
+          Some (Printf.sprintf "%d primitive%s this runtime lacks: %s%s" n
+                  (if n = 1 then "" else "s")
+                  (String.concat ", " (List.filteri (fun i _ -> i < 3) missing))
+                  (if n > 3 then ", ..." else ""))
 
 (* {1 Compiling from the sources} *)
 
@@ -414,13 +424,22 @@ let rec install ~source ?(chain = []) name =
       if Filename.basename p.file <> p.file then fail "%s: a bad program name" name;
       let target = Filename.concat bin p.file in
       let bytecode = Filename.concat dir p.file in
-      if not source && Sys.file_exists bytecode && compatible bytecode then begin
+      let refused = if source || not (Sys.file_exists bytecode) then None
+        else incompatible bytecode in
+      if not source && Sys.file_exists bytecode && refused = None then begin
         write target (read bytecode);
         `Bytecode
       end else begin
         say "pkg: %s: compiling %s\n%!" (Filename.remove_extension p.file)
           (String.concat " " p.sources);
-        compile (Filename.concat dir "src") p.sources m.libraries target;
+        (try compile (Filename.concat dir "src") p.sources m.libraries target
+         with Fail _ when refused <> None ->
+           (* neither runs here: the package was made for a newer MyNOS *)
+           fail "%s %s needs a newer MyNOS: it was built on MyNOS %s, this is \
+                 %s (its bytecode: %s; its sources do not compile against \
+                 this system's libraries either); update MyNOS"
+             name e.version e.mynos (Mynos.version ())
+             (Option.get refused));
         `Compiled
       end) m.progs in
   (* each command: a script that runs the program (which tells the

@@ -10,8 +10,12 @@
    as it is now) *)
 type geometry = {
   box : Dom.node -> (int * int * int * int * int array) option;
-      (* the border box on the page, and the borders' widths (top, right,
-         bottom, left); None: no box (display: none) *)
+      (* the border box on the page (transformed: its bounds), and the
+         borders' widths (top, right, bottom, left); None: no box
+         (display: none) *)
+  laid_box : Dom.node -> (int * int * int * int) option;
+      (* the border box as laid out, before transforms (CSSOM View's
+         offset and client sizes); None: the same as box's *)
   viewport : unit -> int * int * int * int;         (* scroll x, y; width, height (no layout) *)
   page_height : unit -> int;                        (* the page's height (a layout) *)
   scroll_info : Dom.node -> int list;               (* a scroll container's: left, top, scrollWidth, scrollHeight, its padding box's width, height; [] *)
@@ -24,16 +28,37 @@ type geometry = {
   media : string -> bool;                           (* a media query, as the viewport is (matchMedia) *)
 }
 
+(* (ARIADNE_DEBUG) the rules inserted into sheets, and those a sheet had already *)
+let sheet_debug = ref (Sys.getenv_opt "ARIADNE_DEBUG" <> None)
+let sheet_ins = ref 0 and sheet_dup = ref 0
+let slow_call_log : (string -> unit) ref = ref prerr_endline
 let no_geometry = {
-  box = (fun _ -> None); viewport = (fun () -> (0, 0, 0, 0)); page_height = (fun () -> 0); scroll_info = (fun _ -> []); offset_parent = (fun _ -> None);
+  box = (fun _ -> None); laid_box = (fun _ -> None); viewport = (fun () -> (0, 0, 0, 0)); page_height = (fun () -> 0); scroll_info = (fun _ -> []); offset_parent = (fun _ -> None);
   computed = (fun _ _ -> ""); scroll_to = (fun _ _ -> ());
   element_at = (fun _ _ -> None); caret_at = (fun _ _ -> None); caret_rect = (fun _ _ -> None); media = (fun _ -> false);
 }
+
+(* an EventSource's connection: what came, for the script to take
+   (esPoll); closed by the script (esClose): the request ended at its next
+   piece *)
+type event_source = { es_lock : Mutex.t; mutable es_items : string list; mutable es_closed : bool;
+                      es_dec : Encoding.decoder; mutable es_bom : bool }
+
+(* the browser's User-Agent and the processor (Loader's, set by Scripts:
+   Loader comes after this module) *)
+let user_agent = ref ("Mozilla/5.0", "x86_64")
 
 type t = {
   doc : Dom.node;
   mutable geometry : geometry;
   mutable version : int;                           (* one more at each change: a layout's freshness *)
+  (* querySelector(All)'s results, by root and selector, while the tree and
+     the attributes are as they were (qstamp: Dom.mutations,
+     Dom.attr_changes); selectors without a pseudo-class or element (a
+     state's: :hover, :checked) *)
+  qcache : (string, string list) Hashtbl.t;
+  mutable qstamp : int * int;
+  mutable parsed : int;                            (* one more at each node the parser inserts *)
   cookies : (unit -> string) * (string -> unit);   (* document.cookie: read, set (the Loader's jar) *)
   fetch : string list -> string list;              (* a request: the browser's (fetch, XMLHttpRequest) *)
   fetches : (int, string list option ref) Hashtbl.t;   (* requests started: their answers when in *)
@@ -59,8 +84,10 @@ type t = {
   mutable set_scroll : Dom.node -> int -> int -> unit;   (* a scroll container's offsets set (the window's) *)   (* an img's: complete (1/0), natural width, height, its current URL (the window's) *)
   images_watched : (int, Dom.node) Hashtbl.t;   (* imgs given a src out of the document (new Image()): fetched too *)
   mutable navigation : (string * bool) option;  (* a script asked to go to a URL (replacing this page or not) *)
+  mutable target_navs : (string * string) list;  (* ... another navigable to go to one (a cross-origin window's location): its target ("frame:" a handle, "parent", "top"), the URL; the last first *)
   mutable opened : string list;              (* window.open's URLs, the last first: tabs to open *)
   mutable activation : float;                (* the user's last click (a time): what lets a page open a tab *)
+  mutable sandbox : string list;             (* its document's active sandboxing flags (sandbox_flags) *)
   clock : unit -> float;
   mutable start_worker : string -> string -> string;   (* a Worker: its URL, its code if given (a blob's): its id *)
   mutable end_worker : string -> unit;                 (* terminate(), or the worker's close() ("self") *)
@@ -71,6 +98,13 @@ type t = {
   mutable frame_realm : Dom.node -> string list;
   mutable frame_window : Dom.node -> string list;
   mutable sheet_text : Dom.node -> string option;      (* a <link>'s sheet as fetched *)
+  mutable import_text : string -> string option;      (* an @import's sheet as fetched, by its URL *)
+  mutable url_now : string option;                    (* the document's URL changed in place (pushState, a fragment): the window's to show *)
+  mutable event_stream : string -> string -> string -> head:(int -> string -> bool) -> write:(string -> unit) -> unit;
+      (* an EventSource's request: URL, credentials mode, last event ID;
+         [head status content-type] (-1: refused by CORS; false: not
+         read), then [write] each piece; Failure: a network error *)
+  event_sources : (int, event_source) Hashtbl.t;
   mutable focus_request : Dom.node option option;      (* a script focused an element (None: blurred): the window's keys follow *)
   mutable ignore_writes : int;                         (* the ignore-destructive-writes counter: an external script runs *)
   (* what the scripts changed since the last cascade: elements whose
@@ -104,16 +138,65 @@ let set_doc_csp (doc : Dom.node) l =
       if Hashtbl.length doc_csp > 64 then Hashtbl.reset doc_csp;
       if l <> [] then Hashtbl.replace doc_csp doc.Dom.id l)
 
+(* each document's session (the scripts that run in it): a change a
+   script makes to another session's document (a same-origin frame's, its
+   parent's) is that document's to restyle and lay out again *)
+let owners : (int, t) Hashtbl.t = Hashtbl.create 8
+let owners_lock = Mutex.create ()
+let owner_of t (n : Dom.node) =
+  let rec root (n : Dom.node) = match n.parent, n.host with
+    | Some p, _ -> root p
+    | None, Some h -> root h
+    | None, None -> n in
+  let r = root n in
+  if r == t.doc then t
+  else match Mutex.protect owners_lock (fun () -> Hashtbl.find_opt owners r.Dom.id) with
+    | Some u when u != t && not u.gone && u.doc == r -> u
+    | _ -> t
+
+(* the HTML Standard's "parse a sandboxing directive": an iframe's sandbox
+   attribute (or a CSP sandbox directive) as the flags it sets, each named
+   for its flag ("scripts": the sandboxed scripts browsing context flag);
+   its tokens ASCII case-insensitive, each allow- token lifting its flags *)
+let sandbox_flags value =
+  let tokens = String.split_on_char ' ' (String.map (function '\t' | '\n' | '\012' | '\r' -> ' ' | c -> c) value)
+               |> List.filter (( <> ) "") |> List.map String.lowercase_ascii in
+  let has t = List.mem t tokens in
+  List.filter_map (fun (flag, lifted_by) -> if List.exists has lifted_by then None else Some flag)
+    [ ("navigation", []);
+      ("auxiliary-navigation", [ "allow-popups" ]);
+      ("top-navigation", [ "allow-top-navigation" ]);
+      ("top-navigation-user", [ "allow-top-navigation"; "allow-top-navigation-by-user-activation" ]);
+      ("plugins", []);
+      ("origin", [ "allow-same-origin" ]);
+      ("forms", [ "allow-forms" ]);
+      ("pointer-lock", [ "allow-pointer-lock" ]);
+      ("scripts", [ "allow-scripts" ]);
+      ("automatic-features", [ "allow-scripts" ]);
+      ("document-domain", []);
+      ("propagates", [ "allow-popups-to-escape-sandbox" ]);
+      ("modals", [ "allow-modals" ]);
+      ("orientation-lock", [ "allow-orientation-lock" ]);
+      ("presentation", [ "allow-presentation" ]);
+      ("downloads", [ "allow-downloads" ]);
+      ("custom-protocols", [ "allow-top-navigation-to-custom-protocols"; "allow-popups"; "allow-top-navigation"; "allow-top-navigation-by-user-activation" ]);
+      ("storage-access", [ "allow-storage-access-by-user-activation" ]) ]
+
+(* two flag sets in one (a frame's: its iframe's and its parent's) *)
+let sandbox_union a b = a @ List.filter (fun f -> not (List.mem f a)) b
+
 let create ?(cookies = ((fun () -> ""), ignore)) ?(fetch = fun _ -> failwith "NetworkError: no network here")
     ?(prefetch = ignore) ?(ready = fun _ -> true) ?(clock = fun () -> 0.) doc =
-  let t = { doc; cookies; fetch; fetches = Hashtbl.create 4; spawn = (fun f -> f ()); gone = false; sleep = ignore; prefetch; prefetch_module = ignore; caret = None; caret_range = None; sel_segments = []; clipboard_read = (fun () -> ""); clipboard_write = ignore; ready; nodes = Hashtbl.create 256; runtime_nodes = Hashtbl.create 256; downloads_asked = []; changed = false; image_state = (fun _ -> [ "1"; "0"; "0" ]); image_pixels = (fun _ -> []); decode_picture = (fun _ -> []); canvases = Hashtbl.create 2; set_scroll = (fun _ _ _ -> ()); images_watched = Hashtbl.create 4; geometry = no_geometry; version = 0; loading_restyled = false;
-            navigation = None; outbox = []; opened = []; activation = neg_infinity; clock;
+  let t = { doc; cookies; fetch; fetches = Hashtbl.create 4; spawn = (fun f -> f ()); gone = false; sleep = ignore; prefetch; prefetch_module = ignore; caret = None; caret_range = None; sel_segments = []; clipboard_read = (fun () -> ""); clipboard_write = ignore; ready; nodes = Hashtbl.create 256; runtime_nodes = Hashtbl.create 256; downloads_asked = []; changed = false; image_state = (fun _ -> [ "1"; "0"; "0" ]); image_pixels = (fun _ -> []); decode_picture = (fun _ -> []); canvases = Hashtbl.create 2; set_scroll = (fun _ _ _ -> ()); images_watched = Hashtbl.create 4; geometry = no_geometry; version = 0; qcache = Hashtbl.create 64; qstamp = (-1, -1); parsed = 0; loading_restyled = false;
+            navigation = None; target_navs = []; outbox = []; opened = []; activation = neg_infinity; sandbox = []; clock;
             start_worker = (fun _ _ -> failwith "no workers here"); end_worker = ignore; claim_port = ignore;
             ever_active = false; storage = (fun _ -> []); submit_request = None;
             websocket = (fun _ _ -> failwith "NetworkError: no WebSockets here");
             media = (fun op _ -> match op with "mediaCanPlay" -> [ "" ] | "mediaAutoplay" -> [ "0" ] | _ -> [ ""; "no media here" ]); media_end = ignore;
-            frame_realm = (fun _ -> []); frame_window = (fun _ -> []); sheet_text = (fun _ -> None); focus_request = None; ignore_writes = 0; dirt = Hashtbl.create 16; check = Hashtbl.create 16; attr_changes = Hashtbl.create 16; dirt_all = false; set_realm_cx = (fun _ _ -> ()); prelude = (fun () -> []) } in
+            frame_realm = (fun _ -> []); frame_window = (fun _ -> []); sheet_text = (fun _ -> None); import_text = (fun _ -> None); url_now = None;
+            event_stream = (fun _ _ _ ~head:_ ~write:_ -> failwith "no event streams"); event_sources = Hashtbl.create 1; focus_request = None; ignore_writes = 0; dirt = Hashtbl.create 16; check = Hashtbl.create 16; attr_changes = Hashtbl.create 16; dirt_all = false; set_realm_cx = (fun _ _ -> ()); prelude = (fun () -> []) } in
   Hashtbl.replace t.nodes doc.Dom.id doc;
+  Mutex.protect owners_lock (fun () -> Hashtbl.replace owners doc.Dom.id t);
   t
 
 (* every handle given out in a runtime's sessions: a same-origin frame's
@@ -149,9 +232,28 @@ let canvas_gen = ref 0
    element's state (by its node's id: paused, current time, duration in
    seconds, nan unknown; muted), told by the prelude as it changes;
    [media_gen] one more each time (canvas_lock) *)
+(* a video's cues to draw (its showing captions and subtitles' active
+   cues, the prelude's): their text, as plain lines, and settings *)
+type cue_shown = { c_text : string; c_line : float option; c_snap : bool; c_line_align : string;
+                   c_position : float option; c_position_align : string; c_size : float; c_align : string;
+                   c_vertical : string }
+let video_cues : (int, cue_shown list) Hashtbl.t = Hashtbl.create 4
 type media_shown = { m_paused : bool; m_time : float; m_duration : float; m_muted : bool }
 let media_shown : (int, media_shown) Hashtbl.t = Hashtbl.create 4
 let media_gen = ref 0
+(* videos (V1), by node id: the element's resource (Media_element's id)
+   and its video's own size (0 x 0: not known), for the layout and the
+   window (canvas_lock) *)
+type video = { v_res : string; mutable v_w : int; mutable v_h : int }
+let videos : (int, video) Hashtbl.t = Hashtbl.create 4
+let video_size id =
+  Mutex.protect canvas_lock (fun () ->
+      match Hashtbl.find_opt videos id with Some v when v.v_w > 0 && v.v_h > 0 -> Some (v.v_w, v.v_h) | _ -> None)
+let video_res id = Mutex.protect canvas_lock (fun () -> Option.map (fun v -> v.v_res) (Hashtbl.find_opt videos id))
+
+(* WPT's runner (ARIADNE_TESTDRIVER=1): its testdriver's clicks give the
+   user's activation (the prelude's __ariadneClick) *)
+let test_driver = Sys.getenv_opt "ARIADNE_TESTDRIVER" = Some "1"
 
 (* an element's script animations, as the prelude lists them: each its
    delay, end delay, fill, iteration start, iterations, duration (ms),
@@ -315,33 +417,75 @@ let outer_html (n : Dom.node) =
    most [selectors_kept] (the oldest go when full: a list that grows is a
    new text each time) *)
 let selectors_kept = 256
-let parsed_selectors : (string, Selector.complex list) Hashtbl.t = Hashtbl.create 64
+
+(* whether an element matches a selector list: a long one indexed by its
+   selectors' subjects (an id, a class, a type, an attribute's name, as
+   the cascade's rules are), an element tried against those its own may
+   match alone (the custom elements' reactions asked each node a page put
+   in for all its element names, YouTube's hundreds, each tried; a page's
+   hundreds of attribute selectors, Repubblica's) *)
+let matcher (sels : Selector.complex list) : Dom.node -> bool =
+  if List.compare_length_with sels 8 <= 0 then Selector.any sels
+  else begin
+    let any = ref [] and by_id = Hashtbl.create 16 and by_class = Hashtbl.create 16
+    and by_tag = Hashtbl.create 16 and by_attr = Hashtbl.create 16 in
+    let add t k c = Hashtbl.replace t k (c :: Option.value (Hashtbl.find_opt t k) ~default:[]) in
+    List.iter (fun (c : Selector.complex) ->
+        match Selector.key c with
+        | Selector.K_id i -> add by_id i c
+        | K_class k -> add by_class k c
+        | K_tag t -> add by_tag t c
+        | K_any ->
+          let last = c.comps.(Array.length c.comps - 1) in
+          match List.find_map (function Selector.Attr (a, _, _, _) -> Some a | _ -> None) last with
+          | Some a -> add by_attr a c
+          | None -> any := c :: !any) (List.rev sels);
+    let any = !any in
+    let test l n = List.exists (fun c -> Selector.matches c n) l in
+    let bucket t k n = match Hashtbl.find_opt t k with Some l -> test l n | None -> false in
+    let attrs = Hashtbl.length by_attr > 0 in
+    fun n ->
+      test any n
+      || (match n.Dom.kind with
+          | Dom.Element { name; _ } -> bucket by_tag (String.lowercase_ascii name) n
+          | _ -> false)
+      || (Hashtbl.length by_id > 0 && match Dom.attr n "id" with Some i -> bucket by_id i n | None -> false)
+      || (Hashtbl.length by_class > 0 && List.exists (fun k -> bucket by_class k n) (Dom.classes n))
+      || (attrs && List.exists (fun (a : Dom.attr) -> bucket by_attr (String.lowercase_ascii a.name) n) (Dom.attrs n))
+  end
+
+let parsed_selectors : (string, Selector.complex list * (Dom.node -> bool) Lazy.t) Hashtbl.t = Hashtbl.create 64
 let parsed_order = Queue.create ()
 let parsed_lock = Mutex.create ()
-let selectors s =
+let parsed s =
   match Mutex.protect parsed_lock (fun () -> Hashtbl.find_opt parsed_selectors s) with
-  | Some l -> l
+  | Some p -> p
   | None ->
     match Selector.parse_list (Css.parse_values s) with
     | Some l ->
+      let p = (l, lazy (matcher l)) in
       Mutex.protect parsed_lock (fun () ->
-          if not (Hashtbl.mem parsed_selectors s) then begin
+          match Hashtbl.find_opt parsed_selectors s with
+          | Some p -> p
+          | None ->
             if Hashtbl.length parsed_selectors >= selectors_kept then
               Hashtbl.remove parsed_selectors (Queue.pop parsed_order);
-            Hashtbl.replace parsed_selectors s l;
-            Queue.push s parsed_order
-          end);
-      l
+            Hashtbl.replace parsed_selectors s p;
+            Queue.push s parsed_order;
+            p)
     | None -> fail "SyntaxError: '%s' is not a valid selector" s
+let selectors s = fst (parsed s)
+(* (forced under the lock: two threads' calls may ask at once) *)
+let matcher_of s = let _, m = parsed s in Mutex.protect parsed_lock (fun () -> Lazy.force m)
 
 (* the elements under [root] (not it) that match, in document order; the
    first only, with [first] *)
-let query ?(first = false) root sels =
+let query ?(first = false) root (m : Dom.node -> bool) =
   let out = ref [] and found = ref false in
   Dom.walk root ~leave:ignore ~enter:(fun n ->
       if !found then false
       else begin
-        if n != root && (match n.kind with Element _ -> true | _ -> false) && Selector.any sels n then begin
+        if n != root && (match n.kind with Element _ -> true | _ -> false) && m n then begin
           out := n :: !out;
           if first then found := true
         end;
@@ -352,10 +496,10 @@ let query ?(first = false) root sels =
 (* the shadow-including descendant elements of root that match, in
    shadow-including tree order (DOM 4.2.2: a host's shadow tree just after
    the host, before its children) *)
-let query_deep root sels =
+let query_deep root (m : Dom.node -> bool) =
   let out = ref [] in
   let rec go r = Dom.walk r ~leave:ignore ~enter:(fun n ->
-      if n != root && (match n.kind with Element _ -> true | _ -> false) && Selector.any sels n then out := n :: !out;
+      if n != root && (match n.kind with Element _ -> true | _ -> false) && m n then out := n :: !out;
       (match n.shadow with Some s -> go s | None -> ());
       true) in
   go root;
@@ -482,7 +626,27 @@ let prelude_text cvs =
       else Buffer.add_char b c) s;
   String.trim (Buffer.contents b)
 
-let rec sheet_json (rules : Css.rule list) =
+(* a valid media query serialized (CSSOM's serialize a media query): its
+   types and keywords in lower case, a feature as (name: value), a range
+   or a general-enclosed as written (whitespace collapsed) *)
+let rec media_query_text (q : Css.cv list) =
+  let toks = List.filter (fun c -> c <> Css.Tok Css.Whitespace) q in
+  String.concat " " (List.map (function
+      | Css.Tok (Css.Ident i) -> String.lowercase_ascii i
+      | Css.Block ('(', inner) ->
+        (match List.filter (fun c -> c <> Css.Tok Css.Whitespace) inner with
+         | [ Css.Tok (Css.Ident f) ] -> "(" ^ String.lowercase_ascii f ^ ")"
+         | Css.Tok (Css.Ident f) :: Css.Tok Css.Colon :: _ ->
+           let rec value = function Css.Tok Css.Colon :: r -> r | _ :: r -> value r | [] -> [] in
+           "(" ^ String.lowercase_ascii f ^ ": " ^ prelude_text (value inner) ^ ")"
+         | t when List.exists (function Css.Block ('(', _) | Css.Func _ -> true | _ -> false) t -> "(" ^ media_query_text inner ^ ")"
+         | _ -> "(" ^ prelude_text inner ^ ")")
+      | c -> prelude_text [ c ]) toks)
+
+(* (a sheet's rules: [top], those of the sheet itself, where @import and
+   @namespace may be, Style.top_rules; else a rule's, where they may not) *)
+let rec sheet_json ?(top = true) (rules : Css.rule list) =
+  let rules = if top then Style.top_rules rules else Style.nested_rules rules in
   let decls ?(check = true) (ds : Css.decl list) =
     "[" ^ String.concat "," (List.filter_map (fun (d : Css.decl) ->
         if check && not (Cssgrammar.valid d.name d.value) then None
@@ -495,14 +659,21 @@ let rec sheet_json (rules : Css.rule list) =
       | Css.At { name; prelude; block } ->
         let name = String.lowercase_ascii name in
         let cond = json_string (prelude_text prelude) in
-        let inner () = match block with Some b -> sheet_json (Css.block_rules b) | None -> "[]" in
+        let inner () = match block with Some b -> sheet_json ~top:false (Css.block_rules b) | None -> "[]" in
         let block_decls ?check () = match block with Some b -> decls ?check (Css.declarations b) | None -> "[]" in
         match name with
         | "media" | "supports" | "container" | "scope" | "document" | "-moz-document" | "starting-style" ->
           Some (obj [ ("t", json_string name); ("cond", cond); ("rules", inner ()) ])
         | "layer" when block <> None -> Some (obj [ ("t", json_string "layer"); ("cond", cond); ("rules", inner ()) ])
         | "layer" -> Some (obj [ ("t", json_string "layer-stmt"); ("cond", cond) ])
-        | "import" -> Some (obj [ ("t", json_string "import"); ("cond", cond) ])
+        | "import" ->
+          (* (its parts: CSSImportRule's href, layerName, supportsText, media) *)
+          Option.map (fun (i : Style.import_prelude) ->
+              let opt f = function Some x -> json_string (f x) | None -> "null" in
+              obj [ ("t", json_string "import"); ("cond", cond); ("href", json_string i.i_url);
+                    ("layer", opt Fun.id i.i_layer); ("supports", opt prelude_text i.i_supports);
+                    ("supportsOk", string_of_bool (Style.import_supported i)); ("media", json_string (prelude_text i.i_media)) ])
+            (Style.import_prelude prelude)
         | "namespace" -> Some (obj [ ("t", json_string "namespace"); ("cond", cond) ])
         | "font-face" | "page" | "property" | "counter-style" | "font-palette-values" | "view-transition" ->
           Some (obj [ ("t", json_string name); ("cond", cond); ("decls", block_decls ~check:false ()) ])
@@ -576,6 +747,41 @@ let byte_of_utf16 s u =
   done;
   min !i n
 
+(* getElementById: by root (a document, a shadow root, a fragment), the
+   first element of each id in tree order, made from a walk; it stands
+   while the tree and the ids have not changed. A lookup after a change
+   searches as before (stopping at the first) and makes the index only
+   at the second lookup with no change between: a script that inserts and
+   looks up in turn walks no more than before. A search of the whole
+   tree took 0.5 ms a call (mynos-3a9g.89) *)
+let ids_by_root : (int, (int * int) * int ref * (string, Dom.node) Hashtbl.t option ref) Hashtbl.t = Hashtbl.create 4
+let ids_lock = Mutex.create ()
+let by_id (root : Dom.node) id =
+  let stamp = (Atomic.get Dom.mutations, Atomic.get Dom.id_changes) in
+  let search () = Dom.find (fun n -> n != root && (match n.kind with Dom.Element _ -> true | _ -> false) && Dom.attr n "id" = Some id) root in
+  let st, lookups, index = Mutex.protect ids_lock (fun () ->
+      match Hashtbl.find_opt ids_by_root root.id with
+      | Some ((s, l, _) as e) when s = stamp -> ignore l; e
+      | _ ->
+        if Hashtbl.length ids_by_root > 32 then Hashtbl.reset ids_by_root;
+        let e = (stamp, ref 0, ref None) in Hashtbl.replace ids_by_root root.id e; e) in
+  ignore st;
+  match !index with
+  | Some tbl -> Hashtbl.find_opt tbl id
+  | None ->
+    incr lookups;
+    if !lookups < 2 then search ()
+    else begin
+      let tbl = Hashtbl.create 256 in
+      Dom.iter (fun n -> if n != root then match n.kind with
+          | Dom.Element _ -> (match Dom.attr n "id" with
+              | Some i when i <> "" && not (Hashtbl.mem tbl i) -> Hashtbl.replace tbl i n
+              | _ -> ())
+          | _ -> ()) root;
+      index := Some tbl;
+      Hashtbl.find_opt tbl id
+    end
+
 let call_ t op (args : string list) : string list =
   let h n = [ handle t n; type_tag n; node_name n ] in
   let opt = function Some n -> h n | None -> [] in
@@ -628,11 +834,13 @@ let call_ t op (args : string list) : string list =
   | "body", [ d ] -> opt (body_of (node t d))
   | "head", [ d ] -> opt (head_of (node t d))
   (* the tree's version: one more at each change (the prelude's caches) *)
-  | "domVersion", [] -> [ string_of_int t.version ]
+  (* (the tree's changes, a script's or the parser's: document.styleSheets
+     walks the tree again only after one) *)
+  | "domVersion", [] -> [ string_of_int t.version ^ "." ^ string_of_int t.parsed ]
   | "byId", [ root; id ] ->
     let root = node t root in
     if id = "" then []
-    else opt (Dom.find (fun n -> n != root && is_element n && Dom.attr n "id" = Some id) root)
+    else opt (by_id root id)
   | "byTagName", [ root; q ] ->
     (* the Standard's "list of elements with qualified name": HTML
        elements in an HTML document by its lower case *)
@@ -789,7 +997,7 @@ let call_ t op (args : string list) : string list =
     List.iter (fun k ->
         let l = Hashtbl.find Nodes.manual k in
         Hashtbl.replace Nodes.manual k (List.filter (fun x -> not (List.exists (fun y -> y == x) nodes)) l)) keys;
-    Hashtbl.replace Nodes.manual s.id nodes; changed (); []
+    Hashtbl.replace Nodes.manual s.id nodes; Dom.mutated (); changed (); []
   | "replaceAll", [ p; c ] ->
     let p = node t p and c = node t c in
     Nodes.ensure_pre_insert_validity c p None [];
@@ -847,18 +1055,28 @@ let call_ t op (args : string list) : string list =
   | "replaceChild", [ p; nw; old ] ->
     let r = Nodes.replace (node t old) (node t nw) (node t p) in changed (); h r
   | "removeChild", [ p; c ] -> let r = Nodes.pre_remove (node t c) (node t p) in changed (); h r
-  | "query", [ root; sel ] ->
-    let r = node t root in
-    many (timed_query t.clock "query" r sel (fun () -> selectors sel) (fun l -> query ~first:true r l))
-  | "queryAll", [ root; sel ] ->
-    let r = node t root in
-    many (timed_query t.clock "queryAll" r sel (fun () -> selectors sel) (fun l -> query r l))
+  | ("query" | "queryAll"), [ root; sel ] ->
+    let run () =
+      let r = node t root in
+      many (timed_query t.clock op r sel (fun () -> matcher_of sel) (fun m -> query ~first:(op = "query") r m)) in
+    (* (a query asked again, nothing changed since: its answer kept.
+       Repubblica's querySelector("base[href]"), no <base>, the whole
+       document walked: 471 times a minute, 1.6 ms each) *)
+    if String.contains sel ':' then run ()
+    else begin
+      let stamp = (Atomic.get Dom.mutations, Atomic.get Dom.attr_changes) in
+      if t.qstamp <> stamp then (Hashtbl.reset t.qcache; t.qstamp <- stamp);
+      let k = op ^ "\000" ^ root ^ "\000" ^ sel in
+      match Hashtbl.find_opt t.qcache k with
+      | Some r -> r
+      | None -> let r = run () in if Hashtbl.length t.qcache < 512 then Hashtbl.replace t.qcache k r; r
+    end
   (* (the shadow-including descendants that match, in shadow-including
      tree order: the custom element upgrades') *)
-  | "queryAllDeep", [ root; sel ] -> many (query_deep (node t root) (selectors sel))
+  | "queryAllDeep", [ root; sel ] -> many (query_deep (node t root) (matcher_of sel))
   | "byTag", [ root; tag ] ->
     let tag = String.lowercase_ascii tag in
-    many (query (node t root) (selectors (if tag = "*" then "*" else tag)))
+    many (query (node t root) (matcher_of (if tag = "*" then "*" else tag)))
   | "byClass", [ root; cls ] ->
     let names = List.filter (fun c -> c <> "") (String.split_on_char ' ' cls) in
     let out = ref [] in
@@ -867,7 +1085,7 @@ let call_ t op (args : string list) : string list =
           out := n :: !out;
         true);
     many (List.rev !out)
-  | "matches", [ n; sel ] -> [ if Selector.any (selectors sel) (node t n) then "1" else "0" ]
+  | "matches", [ n; sel ] -> [ if matcher_of sel (node t n) then "1" else "0" ]
   | "closest", [ n; sel ] ->
     let sels = selectors sel in
     let rec up (x : Dom.node) =
@@ -914,9 +1132,62 @@ let call_ t op (args : string list) : string list =
         Hashtbl.replace media_shown e.Dom.id { m_paused = paused = "1"; m_time = f time; m_duration = f duration; m_muted = muted = "1" };
         incr media_gen);
     []
+  (* a video's cues to draw, nine strings each (the prelude's ttDisplay) *)
+  | "videoCues", n :: items ->
+    let e = node t n in
+    let num s = float_of_string_opt s in
+    let rec cues = function
+      | text :: line :: snap :: la :: pos :: pa :: size :: align :: vertical :: rest ->
+        { c_text = text; c_line = num line; c_snap = snap = "1"; c_line_align = la; c_position = num pos;
+          c_position_align = pa; c_size = Option.value (num size) ~default:100.; c_align = align; c_vertical = vertical }
+        :: cues rest
+      | _ -> [] in
+    let l = cues items in
+    Mutex.protect canvas_lock (fun () ->
+        if l = [] then Hashtbl.remove video_cues e.Dom.id else Hashtbl.replace video_cues e.Dom.id l;
+        incr media_gen);
+    []
+  (* a video's resource: its node's, for the window *)
+  | "mediaOpen", [ url; hint; cred; video; n ] ->
+    let e = node t n in
+    let r = t.media "mediaOpen" [ url; hint; cred; video ] in
+    (match r with
+     | [ id ] when id <> "" ->
+       Mutex.protect canvas_lock (fun () -> Hashtbl.replace videos e.Dom.id { v_res = id; v_w = 0; v_h = 0 }; incr media_gen)
+     | _ -> ());
+    r
+  (* a MediaSource's resource (V2): a video's, its node's *)
+  | "mediaOpenMse", [ source; video; n ] ->
+    let e = node t n in
+    let r = t.media "mediaOpenMse" [ source; video ] in
+    (match r with
+     | [ id ] when id <> "" && video = "1" ->
+       Mutex.protect canvas_lock (fun () -> Hashtbl.replace videos e.Dom.id { v_res = id; v_w = 0; v_h = 0 }; incr media_gen)
+     | _ -> ());
+    r
+  (* its video's own size: the layout's *)
+  | "mediaVideo", [ n; w; h ] ->
+    let e = node t n in
+    Mutex.protect canvas_lock (fun () ->
+        match Hashtbl.find_opt videos e.Dom.id with
+        | Some v -> v.v_w <- int_of_string w; v.v_h <- int_of_string h; incr media_gen
+        | None -> ());
+    changed (); []
   (* media elements' resources (Media_element's, set by Scripts) *)
   | ("mediaCanPlay" | "mediaOpen" | "mediaPlay" | "mediaPause" | "mediaVolume" | "mediaSeek" | "mediaPoll"
-    | "mediaDrop" | "mediaHold" | "mediaAutoplay") as op, args -> t.media op args
+    | "mediaDrop" | "mediaHold" | "mediaAutoplay" | "mediaRoute" | "mediaQuality") as op, args -> t.media op args
+  (* the User-Agent (navigator.userAgent: the requests' own) and the
+     processor (navigator.platform, oscpu) *)
+  | "userAgent", [] -> let u, m = !user_agent in [ u; m ]
+  | "urlChanged", [ u ] -> t.url_now <- Some u; []
+  (* window.stop(): a navigation asked for and not begun, dropped *)
+  | "stopNavigation", [] -> t.navigation <- None; t.submit_request <- None; []
+  (* (ARIADNE_PRESCRIPT: a file's script run in each page before its own,
+     as a developer's: what to watch from the start) *)
+  | "prescript", [] ->
+    (match Sys.getenv_opt "ARIADNE_PRESCRIPT" with
+     | Some f when f <> "" -> (try [ In_channel.with_open_bin f In_channel.input_all ] with _ -> [])
+     | _ -> [])
   | "trustworthy", [ origin ] ->
     (match Sys.getenv_opt "ARIADNE_TRUSTWORTHY" with
      | Some l when List.mem origin (List.map String.trim (String.split_on_char ',' l)) -> [ "1" ]
@@ -1099,9 +1370,18 @@ let call_ t op (args : string list) : string list =
   | "moTake", [ ob ] -> records (Nodes.mo_take (int_of_string ob))
   | "moNotify", obs ->
     (* each observer's records, after its id and their count *)
-    List.concat_map (fun ob ->
+    let t0 = t.clock () and tn = ref 0. and nr = ref 0 in
+    let out = List.concat_map (fun ob ->
+        let a = t.clock () in
         let r = Nodes.mo_notify (int_of_string ob) in
-        if r = [] then [] else ob :: string_of_int (List.length r) :: records r) obs
+        tn := !tn +. (t.clock () -. a);
+        nr := !nr + List.length r;
+        if r = [] then [] else ob :: string_of_int (List.length r) :: records r) obs in
+    let dt = t.clock () -. t0 in
+    if !sheet_debug && dt > 0.01 then
+      !slow_call_log (Printf.sprintf "moNotify: %.0f ms, %d observers, %d records, %d nodes watched; notify %.0f ms, records %.0f ms"
+                        (dt *. 1000.) (List.length obs) !nr (Hashtbl.length Nodes.watched) (!tn *. 1000.) ((dt -. !tn) *. 1000.));
+    out
   | "value", [ n ] -> [ Forms.value (node t n) ]
   | "setValue", [ n; v ] -> Forms.set_value (node t n) v; []
   | "checked", [ n ] -> [ if Forms.checked (node t n) then "1" else "0" ]
@@ -1218,15 +1498,67 @@ let call_ t op (args : string list) : string list =
     let v = Css.parse_values text in
     if Cssgrammar.valid prop v then [ Cssgrammar.serialize v ] else []
   | "cssParseSheet", [ text ] -> [ sheet_json (Css.parse_stylesheet text) ]
+  (* a media query list (CSSOM's mediaText, Media Queries 4): its queries,
+     an invalid one as "not all"; none if the text is empty *)
+  | "cssMediaList", [ text ] ->
+    let v = Css.parse_values text in
+    if v = [] then [] else List.map (fun q -> if Style.media_query_valid q then media_query_text q else "not all") (Style.split_commas v)
   | "cssParseRule", [ text ] ->
     (* insertRule's: one rule, nothing else *)
     (match Css.parse_stylesheet text with
      | [ r ] -> [ sheet_json [ r ] ]
      | _ -> raise (Nodes.Dom_error ("SyntaxError", "not one rule")))
   | "setSheetText", [ n; was; now ] ->
-    Mutex.protect Style.overrides_lock (fun () -> Hashtbl.replace Style.overrides (node t n).id (was, now)); changed (); []
+    let id = (node t n).id in
+    Mutex.protect Style.overrides_lock (fun () ->
+        Hashtbl.remove Style.override_rules id; Hashtbl.replace Style.overrides id (was, now));
+    Dom.mutated (); changed (); []
   | "clearSheetText", [ n ] ->
-    Mutex.protect Style.overrides_lock (fun () -> Hashtbl.remove Style.overrides (node t n).id); changed (); []
+    let id = (node t n).id in
+    Mutex.protect Style.overrides_lock (fun () -> Hashtbl.remove Style.overrides id; Hashtbl.remove Style.override_rules id);
+    Dom.mutated (); changed (); []
+  (* a sheet's top-level rules' texts (the CSSOM's: its text theirs, one a
+     line), then their insertions and deletions ("i", index, text; "d",
+     index): its new rules alone parsed (Style.scripted_rules). "0": not
+     applied (another text since, an index out of range): all of them sent *)
+  | "sheetRules", n :: was :: rules ->
+    let id = (node t n).id and a = Array.of_list rules in
+    Mutex.protect Style.overrides_lock (fun () ->
+        Hashtbl.replace Style.override_rules id a; Hashtbl.replace Style.overrides id (was, String.concat "\n" rules));
+    Dom.mutated (); changed (); []
+  | "sheetOps", n :: was :: ops ->
+    let id = (node t n).id in
+    let applied = Mutex.protect Style.overrides_lock (fun () ->
+        match Hashtbl.find_opt Style.overrides id, Hashtbl.find_opt Style.override_rules id with
+        | Some (w, _), Some a when w = was ->
+          let rec go a = function
+            | "i" :: i :: text :: rest ->
+              let i = int_of_string i in
+              if !sheet_debug then begin
+                incr sheet_ins;
+                if Array.exists (fun x -> x = text) a then begin
+                  incr sheet_dup;
+                  if !sheet_dup mod 500 = 1 then
+                    !slow_call_log @@ Printf.sprintf "sheet ops: a rule inserted again (%d rules, at %d of them): %s"
+                      (Array.length a) i (if String.length text > 160 then String.sub text 0 160 else text)
+                end
+              end;
+              if i < 0 || i > Array.length a then None
+              else go (Array.concat [ Array.sub a 0 i; [| text |]; Array.sub a i (Array.length a - i) ]) rest
+            | "d" :: i :: rest ->
+              let i = int_of_string i in
+              if i < 0 || i >= Array.length a then None
+              else go (Array.append (Array.sub a 0 i) (Array.sub a (i + 1) (Array.length a - i - 1))) rest
+            | [] -> Some a
+            | _ -> None in
+          (match (try go a ops with Failure _ -> None) with
+           | Some a ->
+             Hashtbl.replace Style.override_rules id a;
+             Hashtbl.replace Style.overrides id (was, String.concat "\n" (Array.to_list a));
+             true
+           | None -> false)
+        | _ -> false) in
+    if applied then (Dom.mutated (); changed (); [ "1" ]) else [ "0" ]
   (* a popover shown or hidden (the prelude's showPopover, hidePopover):
      the state :popover-open matches *)
   | "popoverOpen", [ n; v ] ->
@@ -1235,13 +1567,84 @@ let call_ t op (args : string list) : string list =
     changed (); []
   (* a dialog shown modal or closed (the prelude's showModal, close):
      the state :modal matches *)
+  (* a document's autofocus candidates, in order, those still in it *)
+  | "autofocusCandidates", [ d ] ->
+    let doc = node t d in
+    let rec connected (n : Dom.node) = match n.parent with Some p -> connected p | None -> n == doc in
+    many (List.rev (List.filter connected
+                      (Option.value (Hashtbl.find_opt Nodes.autofocus_candidates doc.id) ~default:[])))
   | "dialogModal", [ n; v ] ->
     let e = node t n in
     if v = "1" then Hashtbl.replace Nodes.dialog_modal e.id () else Hashtbl.remove Nodes.dialog_modal e.id;
     changed (); []
+  (* an element fullscreen or not (the prelude's Fullscreen API) *)
+  | "fullscreen", [ n; v ] ->
+    let e = node t n in
+    if v = "1" then Hashtbl.replace Nodes.fullscreen e.id e else Hashtbl.remove Nodes.fullscreen e.id;
+    changed (); []
+  (* WebVTT (the prelude's text tracks): a file's regions, style sheets
+     and cues; a cue's text's tree (Webvtt) *)
+  | "vttParse", [ text ] -> Webvtt.file_flat text
+  | "vttCueText", [ text; lang ] -> Webvtt.cue_text_flat ~lang text
+  (* the user's activation consumed (requestFullscreen) *)
+  | "consumeActivation", [] -> t.activation <- neg_infinity; []
+  (* WPT's testdriver (its click: the user's act), the runner's only *)
+  | "testDriver", [] -> [ (if test_driver then "1" else "0") ]
+  | "testActivate", [] ->
+    if test_driver then (t.activation <- t.clock (); t.ever_active <- true); []
   | "setAdopted", d :: texts ->
-    Mutex.protect Style.overrides_lock (fun () -> Hashtbl.replace Style.adopted (node t d).id texts); changed (); []
+    Mutex.protect Style.overrides_lock (fun () -> Hashtbl.replace Style.adopted (node t d).id texts); Dom.mutated (); changed (); []
   | "sheetText", [ n ] -> (match t.sheet_text (node t n) with Some s -> [ s ] | None -> [])
+  | "importText", [ u ] -> (match t.import_text u with Some s -> [ s ] | None -> [])
+  (* an EventSource's connection (the HTML Standard's 9.2): its number;
+     then what came, in order (esPoll): "open" status ok, "data" text
+     (UTF-8 decoded as it comes, a first BOM dropped), "end" error ("": the
+     server ended it) *)
+  | "esOpen", [ url; creds; last_id ] ->
+    let id = Hashtbl.length t.event_sources + 1 + Random.int 1_000_000 in
+    let es = { es_lock = Mutex.create (); es_items = []; es_closed = false;
+               es_dec = Encoding.decoder Encoding.Utf8; es_bom = false } in
+    Hashtbl.replace t.event_sources id es;
+    let push l = Mutex.protect es.es_lock (fun () -> es.es_items <- List.rev_append l es.es_items) in
+    let closed () = Mutex.protect es.es_lock (fun () -> es.es_closed) in
+    let decode ~flush bytes =
+      let b = Buffer.create (String.length bytes) in
+      Encoding.run es.es_dec ~flush b bytes;
+      let out = Buffer.contents b in
+      let out = if not es.es_bom && String.length out >= 3 && String.sub out 0 3 = "\xEF\xBB\xBF" then String.sub out 3 (String.length out - 3) else out in
+      if out <> "" then es.es_bom <- true;
+      out in
+    t.spawn (fun () ->
+        let ended = try
+            t.event_stream url creds last_id
+              ~head:(fun status ctype ->
+                  let essence = String.lowercase_ascii (String.trim (List.hd (String.split_on_char ';' ctype))) in
+                  let ok = status = 200 && essence = "text/event-stream" in
+                  push [ "open"; string_of_int status; (if ok then "1" else "") ];
+                  ok && not (closed ()))
+              ~write:(fun bytes ->
+                  if closed () then raise Exit;
+                  let s = decode ~flush:false bytes in
+                  if s <> "" then push [ "data"; s ]);
+            (match decode ~flush:true "" with "" -> () | s -> push [ "data"; s ]);
+            ""
+          with Exit -> "" | Failure m -> m | e -> Printexc.to_string e in
+        push [ "end"; ended ]);
+    [ string_of_int id ]
+  | "esPoll", [ id ] ->
+    (match Hashtbl.find_opt t.event_sources (int_of_string id) with
+     | Some es ->
+       let items = Mutex.protect es.es_lock (fun () -> let l = es.es_items in es.es_items <- []; List.rev l) in
+       (* (its end taken: forgotten) *)
+       let rec ended = function [] -> false | [ "end"; _ ] -> true | _ :: r -> ended r in
+       if ended items then Hashtbl.remove t.event_sources (int_of_string id);
+       items
+     | None -> [ "end"; "" ])
+  | "esClose", [ id ] ->
+    (match Hashtbl.find_opt t.event_sources (int_of_string id) with
+     | Some es -> Mutex.protect es.es_lock (fun () -> es.es_closed <- true); Hashtbl.remove t.event_sources (int_of_string id)
+     | None -> ());
+    []
   | "cssSupports", [ cond ] -> [ (if Style.supports (Css.parse_values cond) then "1" else "0") ]
   | "cssSupports", [ prop; value ] ->
     [ (if Style.supports [ Css.Block ('(', Css.parse_values (prop ^ ": " ^ value)) ] then "1" else "0") ]
@@ -1307,7 +1710,11 @@ let call_ t op (args : string list) : string list =
      | None -> [ "!"; "no such request" ])
   | "box", [ n ] ->
     (match t.geometry.box (node t n) with
-     | Some (x, y, w, h, b) -> List.map string_of_int ([ x; y; w; h ] @ Array.to_list b)
+     | Some (x, y, w, h, b) ->
+       (* (then the laid out box, if a transform changes it) *)
+       let laid = match t.geometry.laid_box (node t n) with
+         | Some (lx, ly, lw, lh) when (lx, ly, lw, lh) <> (x, y, w, h) -> [ lx; ly; lw; lh ] | _ -> [] in
+       List.map string_of_int ([ x; y; w; h ] @ Array.to_list b @ laid)
      | None -> [])
   | "pageHeight", [] -> [ string_of_int (t.geometry.page_height ()) ]
   | "scrollInfo", [ n ] -> List.map string_of_int (t.geometry.scroll_info (node t n))
@@ -1316,18 +1723,24 @@ let call_ t op (args : string list) : string list =
   | "viewport", [] ->
     let sx, sy, w, h = t.geometry.viewport () in List.map string_of_int [ sx; sy; w; h ]
   | "offsetParent", [ n ] -> opt (t.geometry.offset_parent (node t n))
-  | "computed", [ n; prop ] -> [ t.geometry.computed (node t n) (String.lowercase_ascii prop) ]
+  | "computed", [ n; prop ] ->
+    (* (a custom property's name as it is: they are case-sensitive) *)
+    [ t.geometry.computed (node t n) (if String.starts_with ~prefix:"--" prop then prop else String.lowercase_ascii prop) ]
   | "scrollTo", [ x; y ] ->
     t.geometry.scroll_to (Option.value (int_of_string_opt x) ~default:0) (Option.value (int_of_string_opt y) ~default:0); []
   | "resourceTiming", [ url ] -> !resource_timing url
   | "navigate", [ url; replace ] -> t.navigation <- Some (url, replace = "1"); []
+  | "navigateTarget", [ target; url ] -> if List.length t.target_navs < 20 then t.target_navs <- (target, url) :: t.target_navs; []
   (* the HTML Standard's "download the hyperlink": a URL, or a blob's bytes *)
+  | ("download" | "saveDownload"), _ when List.mem "downloads" t.sandbox -> []
   | "download", [ url; name ] -> t.downloads_asked <- t.downloads_asked @ [ (url, name, None) ]; []
   | "saveDownload", [ url; name; data ] -> t.downloads_asked <- t.downloads_asked @ [ (url, name, Some (bytes_of data)) ]; []
   (* a tab opened: only within 5 s of the user's click, which it uses up
      (the HTML Standard's transient activation: popups' blocker) *)
   | "open", [ url ] ->
-    if t.clock () -. t.activation < 5. then (t.activation <- neg_infinity; t.opened <- url :: t.opened; [ "1" ])
+    (* (a sandboxed document: no auxiliary navigable, without allow-popups) *)
+    if List.mem "auxiliary-navigation" t.sandbox then [ "0" ]
+    else if t.clock () -. t.activation < 5. then (t.activation <- neg_infinity; t.opened <- url :: t.opened; [ "1" ])
     else [ "0" ]
   | "postMessage", [ target; data; origin ] ->
     if List.length t.outbox < 200 then t.outbox <- (target, data, origin) :: t.outbox; []
@@ -1387,6 +1800,8 @@ let call_ t op (args : string list) : string list =
   (* the HTML Standard's form submission, its navigation (the prelude did
      the rest): GET to the URL made, or POST of the body (bytes, as the
      wire's code points) *)
+  | "sandboxFlags", [] -> t.sandbox
+  | "submitNav", _ when List.mem "forms" t.sandbox -> []
   | "submitNav", [ f; submitter; meth; url; ctype; body ] ->
     let req = if meth = "post" then Forms.Post (url, (ctype, bytes_of body)) else Forms.Get url in
     t.submit_request <- Some (node t f, (if submitter = "" then None else Some (node t submitter)), req); []
@@ -1437,6 +1852,10 @@ let mark_dirt ?old t op args =
     | ("insert" | "replaceChild" | "replaceAll"), _ -> false
     | _, Some n -> not (connected n)
     | _, None -> false in
+  (* (another session's document: its dirt, its version, not this one's) *)
+  let t = match arg 0 with
+    | Some n -> let u = owner_of t n in if u != t then (u.changed <- true; u.version <- u.version + 1); u
+    | None -> t in
   let was_all = t.dirt_all in
   if not detached then begin
   (match op, args with
@@ -1465,6 +1884,19 @@ let mark_dirt ?old t op args =
      | Some p, Some c -> recheck_children t p; if elem c then Hashtbl.replace t.dirt c.id c
      | Some p, None -> recheck_children t p
      | _ -> t.dirt_all <- true)
+  (* (a text's own data: its parent rechecked, as setData's; a <style>'s
+     text changing its sheet is the restyle's to see, Style.sheet_targets) *)
+  | "setText", _ when (match arg 0 with Some { kind = Dom.Text _ | Dom.Comment _ | Dom.Pi _; _ } -> true | _ -> false) ->
+    (match arg 0 with Some { parent = Some p; _ } -> recheck_children t p | _ -> ())
+  (* document.title: its <title> again (and its parent's children, as the
+     element may be new), not all *)
+  | "setTitle", _ ->
+    (match arg 0 with
+     | Some d ->
+       (match Dom.find (fun n -> Dom.is_html n "title") d with
+        | Some ({ parent = Some p; _ } as ti) -> recheck_children t p; Hashtbl.replace t.dirt ti.id ti
+        | _ -> ())
+     | None -> t.dirt_all <- true)
   | ("removeChild" | "setHtml" | "setText" | "replaceAll" | "normalize"), _ ->
     (match arg 0 with Some p -> recheck_children t p | None -> t.dirt_all <- true)
   (* insertAdjacentHTML: its new nodes marked by the operation; the parent
@@ -1488,9 +1920,22 @@ let mark_dirt ?old t op args =
     (match arg 0 with Some n -> Hashtbl.replace t.dirt n.id n | None -> t.dirt_all <- true)
   | ("setData" | "replaceData" | "splitText" | "appendData"), _ ->
     (match arg 0 with Some { parent = Some p; _ } -> recheck_children t p | _ -> t.dirt_all <- true)
+  (* a sheet's text a script changed (CSSOM): no element's; the restyle
+     compares the sheets (Style.sheet_targets), all restyled if it must *)
+  | ("setSheetText" | "clearSheetText" | "sheetRules" | "sheetOps"), _ -> ()
   | _ -> t.dirt_all <- true);
   if t.dirt_all && not was_all then all_by := op
   end
+
+(* a parser's insertion (Treebuilder.watch), as a script's: the node's
+   subtree, its parent and siblings rechecked (a parent rechecked already:
+   its new child alone, the others are) *)
+let parsed_insert t (p : Dom.node) (c : Dom.node) =
+  t.parsed <- t.parsed + 1;
+  (match c.kind with Dom.Element _ -> Hashtbl.replace t.dirt c.id c | _ -> ());
+  if Hashtbl.mem t.check p.id then
+    (match c.kind with Dom.Element _ -> Hashtbl.replace t.check c.id c | _ -> ())
+  else recheck_children t p
 
 (* the cascade's: the elements to restyle (None: all), now forgotten *)
 (* changes not yet taken (take_dirt): the tree is not as last restyled *)
@@ -1554,6 +1999,10 @@ let call_measured t op args =
    (ARIADNE_DEBUG: a slow script's trace says where its time went) *)
 let profiling = Sys.getenv_opt "ARIADNE_DEBUG" <> None
 let op_times : (string, int * float) Hashtbl.t = Hashtbl.create 64
+(* the same, over all runs until taken (ARIADNE_DEBUG: every 10 s) *)
+let op_totals : (string, int * float) Hashtbl.t = Hashtbl.create 64
+(* (and the selector queries' by their selector: which ones cost) *)
+let sel_totals : (string, int * float) Hashtbl.t = Hashtbl.create 64
 let op_lock = Mutex.create ()
 (* ARIADNE_SLOW_CALLS=MS: a call slower than MS ms told ([slow_call_log]),
    with each thread's processor time meanwhile, the most first: in this
@@ -1566,7 +2015,6 @@ let slow_calls_ms =
   | Some s -> Option.value (float_of_string_opt s) ~default:100.
   | None -> -1.
 let thread_times : (unit -> (int * string * int) list) ref = ref (fun () -> [])
-let slow_call_log : (string -> unit) ref = ref prerr_endline
 let call_timed t op args =
   let s0 = !thread_times () and t0 = t.clock () in
   Fun.protect (fun () -> call_measured t op args) ~finally:(fun () ->
@@ -1597,8 +2045,28 @@ let call t op args =
                              op (d *. 1000.) ((Sys.time () -. c0) *. 1000.));
         Mutex.protect op_lock (fun () ->
             let n, s = Option.value (Hashtbl.find_opt op_times op) ~default:(0, 0.) in
-            Hashtbl.replace op_times op (n + 1, s +. d)))
+            Hashtbl.replace op_times op (n + 1, s +. d);
+            let n, s = Option.value (Hashtbl.find_opt op_totals op) ~default:(0, 0.) in
+            Hashtbl.replace op_totals op (n + 1, s +. d);
+            (match op, args with
+             | ("query" | "queryAll" | "matches" | "closest"), _ :: sel :: _ when Hashtbl.length sel_totals < 2000 ->
+               let k = op ^ " " ^ (if String.length sel > 80 then String.sub sel 0 80 else sel) in
+               let n, s = Option.value (Hashtbl.find_opt sel_totals k) ~default:(0, 0.) in
+               Hashtbl.replace sel_totals k (n + 1, s +. d)
+             | _ -> ())))
   end
+(* the totals since the last call, the costliest first *)
+let take_sel_totals () =
+  Mutex.protect op_lock (fun () ->
+      let l = List.of_seq (Hashtbl.to_seq sel_totals) in
+      Hashtbl.reset sel_totals;
+      List.sort (fun (_, (_, a)) (_, (_, b)) -> compare b a) l)
+let take_op_totals () =
+  Mutex.protect op_lock (fun () ->
+      let l = List.of_seq (Hashtbl.to_seq op_totals) in
+      Hashtbl.reset op_totals;
+      List.sort (fun (_, (_, a)) (_, (_, b)) -> compare b a) l)
+
 (* the counts since the last call, the costliest first *)
 let take_op_times () =
   Mutex.protect op_lock (fun () ->

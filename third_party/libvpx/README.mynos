@@ -1,0 +1,36 @@
+libvpx 1.17.0 (https://chromium.googlesource.com/webm/libvpx, tag v1.17.0,
+commit 6df3ec34557879fff673706f4a1d9fbd0f3a6f0e): the VP8 and VP9
+decoders only, their plain C code. sources.txt lists the 81 files that
+its configure (--target=generic-gnu --disable-vp8-encoder
+--disable-vp9-encoder --disable-examples --disable-tools --disable-docs
+--disable-unit-tests --disable-webm-io --disable-libyuv --disable-postproc
+--disable-vp9-postproc --size-limit=8192x8192) compiles; the headers of
+vp8/, vp9/, vpx/, vpx_dsp/, vpx_mem/, vpx_ports/, vpx_scale/ and
+vpx_util/ but the SIMD ones (x86, arm, mips, ppc, loongarch, riscv);
+config/ holds what that configure generated (vpx_config.h, the rtcd
+headers, vpx_version.h). Unchanged. Not the encoders, the SIMD and
+assembly code, the tools, tests and build files. The WebM project
+authors' (AUTHORS), under a BSD licence (LICENSE) with Google's patent
+grant (PATENTS). Built by services/media/Makefile; mediad decodes VP8 and
+VP9 video with it (doc/decisions/media.md, choice 2).
+
+On the x86-64 (2026-12-03, the owner's V3: "no wasted cycles"), its SIMD
+code too: config/x86_64/ holds what its configure generated for
+--target=x86_64-linux-gcc --as=nasm with the same options (vpx_config.h
+and .asm, the rtcd headers with run-time CPU detection: SSE2 to AVX-512);
+sources-x86_64.txt lists that configure's C files (sources.txt's and the
+x86 ones: *_sse2.c with -msse2, *_ssse3.c, *_avx2.c), asm-x86_64.txt its
+assembly (nasm -f elf64); the x86 directories' .asm include files and
+third_party/x86inc (its own copy of x86inc.asm, with its LICENSE) are
+copied from the same tag, unchanged. Pictures are bit-exact with the
+plain C build's.
+
+On AArch64 (the same day), its NEON: config/arm64/ from its configure for
+--target=arm64-linux-gcc with the same options and no run-time detection
+(the NEON dot product, i8mm and SVE disabled: MyNOS cannot tell whether a
+CPU has them); sources-arm64.txt lists its C files (the arm/neon
+intrinsics among them). Pictures bit-exact with the plain C build's.
+
+On i386 (the same day): config/x86/ from its configure for
+--target=x86-linux-gcc --as=nasm (run-time detection), sources-x86.txt and
+asm-x86.txt; vpx_ports/emms_mmx.c (-mmmx). Bit-exact.
