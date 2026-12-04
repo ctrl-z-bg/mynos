@@ -761,7 +761,10 @@ let restyle_at l ~width ~height =
         l.restyle <- false;
         l.sheets <- sheets;
         let tc0 = now () in
-        let s = Style.compute ?prev ~animated ?targets ~width ~height l.sheets l.doc in l.styled <- Some (width, s);
+        (* (the tree's changes all among the scripts': theirs, and the
+           parser's while they share its layout, Treebuilder.watch) *)
+        let tracked = l.session <> None || l.sharing in
+        let s = Style.compute ?prev ~animated ?targets ~tracked ~width ~height l.sheets l.doc in l.styled <- Some (width, s);
         let tc1 = now () in
         (* ARIADNE_STYLE_CHECK: a restyle of the changes alone checked
            against one of all (the elements whose styles differ, named) *)
@@ -806,6 +809,7 @@ let restyle_at l ~width ~height =
         if prev <> None && only_free && snd !Style.last_counts = 0 then unchanged := true;
         if debug then trace "cascade: computed in %.0f ms (%d kept, %d computed; %s)" ((now () -. tc0) *. 1000.)
             (fst !Style.last_counts) (snd !Style.last_counts) !Style.last_skip;
+        if debug && !Style.profiling then trace "cascade profile: %s" !Style.last_profile;
         (* (a restyle of 3 ms or more: where its time went) *)
         if debug && now () -. ts0 >= 0.003 then
           trace "restyle phases: sheets %.1f, before %.1f, compute %.1f (%s), after %.1f ms"
@@ -837,7 +841,7 @@ let rec layout_at l ~width ~height =
      | None, Some s when l.sharing && Dom_api.has_dirt s.Scripts.dom -> l.restyle <- true
      | _ -> ());
     let t0 = now () in
-    let styles = restyle_at l ~width ~height in
+    let styles = Layout.timed "restyle" (fun () -> restyle_at l ~width ~height) in
     (* the scripts' changes restyled nothing, and touched no attribute a
        layout reads, nor the tree: the last layout stands; the nodes they
        changed (None: anything may have) *)
@@ -862,7 +866,8 @@ let rec layout_at l ~width ~height =
     Hashtbl.reset l.scrolled;
     let scroll_of id = Option.value (Hashtbl.find_opt l.el_scroll id) ~default:(0, 0) in
     let cpu0 = Sys.time () in
-    let p = Layout.layout ~cache:l.lcache ?changed:!changed ~scroll_of ~image:(pic_size l) ~width ~height styles l.doc in
+    let p = Layout.timed "layout" (fun () ->
+        Layout.layout ~cache:l.lcache ?changed:!changed ~scroll_of ~image:(pic_size l) ~width ~height styles l.doc) in
     let cpu = Sys.time () -. cpu0 in
     let real, dry, meas = Layout.take_stats () in
     let replayed = !Layout.stats_replayed and dry_replayed = !Layout.stats_dry_replayed in
@@ -1695,7 +1700,7 @@ let share_layout l (s : Scripts.session) ~size ~before =
      made again with them (its window's waits up to a second) *)
   s.fresh <- (fun () -> Mutex.protect pics_lock (fun () -> l.sized) + 1_000_000 * l.scroll_gen);
   s.layout <- (fun () ->
-      before ();
+      Layout.timed "share before" before;
       if s.dom.version <> !seen then (seen := s.dom.version; l.laid <- None; l.restyle <- true);
       if Mutex.protect pics_lock (fun () -> l.sized) <> l.laid_sized then l.laid <- None;
       let width, height = size () in
