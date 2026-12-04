@@ -415,6 +415,56 @@ let sources () =
    let w = match Layout.element_box (Layout.index page) q with Some r -> r.Layout.rw | None -> -1 in
    if not (bb && w = 405) then Printf.printf "search field: border_box %b width %d\n" bb w;
    check "style: box-sizing: inherit on a field, from its form's universal rule" (bb && w = 405));
+  (* a flex item blockified (CSS Display 2.7): an inline span with
+     overflow: hidden, text-overflow: ellipsis, nowrap: its lines cut at
+     its end edge, "…" there (GitHub's latest commit's message, drawn over
+     the commit's hash) *)
+  (let doc = Html.parse {|<body style="margin:0;font-size:16px"><div style="display:flex;width:400px"><div style="display:inline-flex;min-width:0;max-width:200px"><span id=m style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:7px"><a href="/a">Merge pull request</a> <a href="/b">#15410</a> <a href="/c">from someone/some-long-branch-name</a></span></div><span id=h>1d0d2bf</span></div>|} in
+   let st = Style.compute ~width:800 ~height:600 [] doc in
+   let page = Layout.layout ~width:800 ~height:600 st doc in
+   let el id = Option.get (Dom.find (fun n -> Dom.attr n "id" = Some id) doc) in
+   let disp = match Style.get st (el "m") with Some s -> s.Style.display = Style.Block | None -> false in
+   let texts = Array.to_list page.items |> List.filter_map (function Layout.Text { x; s; font; _ } -> Some (x, s, x + Fonts.width font s) | _ -> None) in
+   let ell = List.exists (fun (_, s, _) -> s = "\u{2026}") texts in
+   let hx = match Layout.element_box (Layout.index page) (el "h") with Some r -> r.Layout.rx | None -> -1 in
+   let over = List.filter (fun (_, s, r) -> s <> "1d0d2bf" && r > 200) texts in
+   if not (disp && ell && over = [] && hx >= 200) then
+     List.iter (fun (x, s, r) -> Printf.printf "ellipsis test: text %d-%d %S\n" x r s) texts;
+   check "layout: a flex item blockified; text-overflow: ellipsis at its end edge" (disp && ell && over = [] && hx >= 200));
+  (* line-clamp (CSS Overflow 4): a vertical -webkit-box with
+     -webkit-line-clamp: 2, a paragraph of five lines: two lines drawn, the
+     second ending with "…", the box two lines tall; the unprefixed
+     line-clamp on a block the same; -webkit-line-clamp on a plain block:
+     nothing clamped (the Compatibility Standard's) *)
+  (let doc = Html.parse {|<body style="margin:0;font-size:16px;line-height:20px"><div id=a style="display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;width:200px">one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen</div><div id=b style="line-clamp:2;width:200px">one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen</div><div id=c style="-webkit-line-clamp:2;width:200px">one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen</div>|} in
+   let st = Style.compute ~width:800 ~height:600 [] doc in
+   let page = Layout.layout ~width:800 ~height:600 st doc in
+   let el id = Option.get (Dom.find (fun n -> Dom.attr n "id" = Some id) doc) in
+   let box id = Option.get (Layout.element_box (Layout.index page) (el id)) in
+   let a = box "a" and b = box "b" and c = box "c" in
+   let texts_in (r : Layout.rect) = Array.to_list page.items |> List.filter_map (function
+       | Layout.Text { y; s; _ } when y > r.Layout.ry && y <= r.ry + r.rh -> Some (y, s) | _ -> None) in
+   let lines r = List.sort_uniq compare (List.map fst (texts_in r)) in
+   let ends_ell r = List.exists (fun (_, s) -> s = "\u{2026}") (texts_in r) in
+   let ok = a.rh = 40 && List.length (lines a) = 2 && ends_ell a && b.rh = 40 && List.length (lines b) = 2 && ends_ell b && c.rh > 40 in
+   if not ok then Printf.printf "line-clamp: a %d (%d lines) b %d (%d lines) c %d\n" a.rh (List.length (lines a)) b.rh (List.length (lines b)) c.rh;
+   check "layout: line-clamp: its lines, the last ending with an ellipsis" ok);
+  (* :hover (Selectors 4): the element under the pointer and its
+     ancestors; rules on it, on its descendants (.card:hover .t) and its
+     later siblings (:hover + x) (Google's buttons: cursor: pointer only
+     under :hover, the arrow shown over them) *)
+  (let doc = Html.parse {|<style>button:hover{cursor:pointer}.card:hover .t{color:#ff0000}.card:hover+p{color:#00ff00}</style><div class=card id=card><button id=b><span id=s>Next</span></button><span class=t id=t>title</span></div><p id=p>after</p>|} in
+   let sheets = List.concat_map (function Style.Inline_sheet (t, media) -> [ Style.parse_sheet ?media t ] | _ -> []) (Style.sources doc) in
+   let el id = Option.get (Dom.find (fun n -> Dom.attr n "id" = Some id) doc) in
+   let get st id = Option.get (Style.get st (el id)) in
+   let st0 = Style.compute ~width:800 ~height:600 sheets doc in
+   Nodes.set_hovered doc (Some (el "s"));
+   let st1 = Style.compute ~width:800 ~height:600 sheets doc in
+   Nodes.set_hovered doc None;
+   let ok = (get st0 "b").Style.cursor = "auto" && (get st1 "b").cursor = "pointer" && (get st1 "s").cursor = "pointer"
+            && (get st0 "t").color <> 0xff0000 && (get st1 "t").color = 0xff0000 && (get st1 "p").color = 0x00ff00
+            && Selector.hover_where (List.hd (List.hd sheets).Style.rules).sel = 1 in
+   check "style: :hover, the element under the pointer and its ancestors" ok);
   (* cursor (CSS UI 4): inherited; its keyword after any images; a
      descendant's own over it (YouTube's consent buttons: cursor: pointer,
      the arrow shown over them) *)
