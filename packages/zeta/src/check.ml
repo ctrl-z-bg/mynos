@@ -1658,6 +1658,8 @@ and scroller_call sc line v m args =
   | "stop", [] -> rt "zs_auto_stop" [] Void
   | "go", [] -> rt "zs_auto_go" [] Void
   | "moved", [] -> mk (V zs_moved) U8
+  (* the map's rows (a road's length): the course's rows, LIBRARY L8 *)
+  | "length", [] -> mk (K s.s_h) U16
   | m, _ when s.s_hw -> hw_call sc line s v m pos
   | m, _ when s.s_x -> hx_call sc line s v m pos
   | ("start" | "show" | "step"), _ when s.s_row <> None && (let p, _, _, _ = Option.get s.s_row in not (List.mem p sc.proc.calls)) ->
@@ -1677,6 +1679,7 @@ and scroller_call sc line v m args =
   | "remaining", [] -> rt "zs_remaining" [] U16
   | "top", [] -> rt "zs_remaining" [] U16
   | "atop", [] -> rt "zs_atop_get" [] U16
+  | "shown_top", [] -> rt "zs_top_get" [] U16
   | "at_end", [] -> mk (Cmp ("!=", rt "zs_at_end" [] U8, mk (K 0) U8)) Bool
   | "ROWS", [] -> mk (K s.s_rows) U8
   | "TOP", [] -> mk (K s.s_top) U8

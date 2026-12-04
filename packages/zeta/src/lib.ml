@@ -2734,9 +2734,10 @@ let formation_text decls line (f : actor) =
    R moved by them), R.row_at(y) the course row under screen line y and
    R.row_y(t) the screen line of course row t's top (course row t is map
    row length - 1 - t: 0 the map's bottom, where the road starts) *)
-let road_text ?(ons = []) decls hw line n opts =
+let road_text ?(ons = []) ?(shown = false) decls hw line n opts =
   let num k d = match opt_of opts k with Some e -> int_of line e | None -> d in
-  let len = match opt_of opts "length" with Some e -> src_of e | None -> err line "%s = Road(…, length N)" n in
+  (* a road's length, or a map scroller's rows (its member length) *)
+  let len = match opt_of opts "length" with Some e -> src_of e | None -> n ^ ".length" in
   let top = num "top" 1 and bottom = num "bottom" 0 in
   let rows = num "rows" (24 - top - bottom) and chunk = num "chunk" 92 in
   let calls = (32 * rows + chunk - 1) / chunk in
@@ -2752,7 +2753,11 @@ let road_text ?(ons = []) decls hw line n opts =
   let b = Buffer.create 1024 in
   let p fmt = Printf.bprintf b fmt in
   p "var %s: fix = 0\nvar %s: u8 = 0\n" (v "acc") (v "pushed");
-  p "proc %s() -> u16:\n    return %s\n" (v "wy") (if hw then n ^ ".world_y" else n ^ ".atop * 8");
+  (* the view's world line: a road's the next frame's (its push carries
+     its actors as the step completes), a map scroller's the one shown
+     (the actors that scroll with it move as it is shown) *)
+  p "proc %s() -> u16:\n    return %s\n" (v "wy")
+    (if hw then n ^ ".world_y" else if shown then n ^ ".shown_top() * 8" else n ^ ".atop * 8");
   p "proc %s(y: u8) -> u16:\n    return (%s) - 1 - ((%s() + u16(y) - %d) >> 3)\n" (v "row_at") len (v "wy") (8 * top);
   p "proc %s(t: u16) -> u8:\n    return u8(((%s) - 1 - t) * 8 - %s()) + %d\n" (v "row_y") len (v "wy") (8 * top);
   (* R.at(): the course row at the view's first line (what comes in) *)
@@ -2817,55 +2822,155 @@ let road_text ?(ons = []) decls hw line n opts =
    .f and .y the row's screen line (its top); the kinds without a line are
    left out; a scene's start sets the cursor back to the first, and it
    moves while R is pushed *)
-let waves_text k line toks (lines : (tok list * int) list) =
-  let usage = "waves TABLE on ROAD [at Y]: then KIND -> STATEMENT lines" in
+let waves_text decls k line toks (lines : (tok list * int) list) =
+  let usage = "waves TABLE on R [at Y] [squads N]: then KIND -> STATEMENT [every G count N] lines" in
+  (* squads N: at most N squads at once (4), a record whose line is a
+     squad's waits for a free one *)
+  let toks, squads = match List.rev toks with
+    | TInt n :: TName "squads" :: r -> if n < 1 || n > 8 then err line "squads 1 to 8" else List.rev r, n
+    | _ -> toks, 4 in
   (* at Y: when the row reaches screen line Y (the car's line), not as it
      comes in at the view's top *)
   let toks, at = match toks with
     | [ a; b; c; TName "at"; TInt y ] -> [ a; b; c ], Some y
     | _ -> toks, None in
-  let tbl, road = match toks with
-    | [ TName t; TName "on"; TName r ] -> t, r
+  let src = match List.nth_opt !files (line / line_span) with Some f -> f | None -> !file in
+  let tbl, road, csv = match toks with
+    | [ TName t; TName "on"; TName r ] -> t, r, None
     | [ TStr f; TName "on"; TName r ] ->
       (* the file beside the game's file that declares the waves (the
          library's text is read as "<library>") *)
-      let src = match List.nth_opt !files (line / line_span) with Some f -> f | None -> !file in
       let f = if Filename.is_relative f then Filename.concat (Filename.dirname src) f else f in
-      Printf.sprintf "csv %S" f, r
+      Printf.sprintf "csv %S" f, r, Some f
     | _ -> err line "%s" usage in
+  (* the records' key: row (a course row, 0 the map's bottom: when it comes
+     in at the top) or at (the tiles travelled, the scroller's progress:
+     msxdsl's shooter waves) *)
+  let fields_of_csv f =
+    match In_channel.with_open_bin f In_channel.input_lines
+          |> List.find_opt (fun l -> String.trim l <> "" && (String.trim l).[0] <> '#') with
+    | Some h -> List.map String.trim (String.split_on_char ',' h)
+    | None -> []
+    | exception Sys_error _ -> [] in
+  let fields_of_const t =
+    List.find_map (fun d -> match d.d with
+        | Const ([ n ], Some (TyArr (TyName r, _)), _) when n = t ->
+          List.find_map (fun d -> match d.d with
+              | Block ("type", TName r' :: TOp ":" :: rest, _) when r' = r ->
+                let rec names acc = function
+                  | TName f :: TOp ":" :: r -> names (f :: acc) r
+                  | _ :: r -> names acc r
+                  | [] -> List.rev acc in
+                Some (names [] rest)
+              | _ -> None) decls
+        | _ -> None) decls |> Option.value ~default:[] in
+  let has_at = List.mem "at" (match csv with Some f -> fields_of_csv f | None -> fields_of_const tbl)
+               && not (List.mem "row" (match csv with Some f -> fields_of_csv f | None -> fields_of_const tbl)) in
+  let key = if has_at then "at" else "row" in
+  if has_at && at <> None then err line "waves … at Y: the records' row, not at";
   let w x = Printf.sprintf "__waves%d_%s" k x in
+  (* KIND -> STATEMENT [every G count N]: a squad of N, G frames apart *)
   let kinds = List.mapi (fun i (t, l) -> match t with
-      | TName kind :: TOp "->" :: (_ :: _ as st) -> kind, i, st, l
+      | TName kind :: TOp "->" :: (_ :: _ as st) ->
+        let rec split acc = function
+          | TName "every" :: r ->
+            let rec cnt g = function
+              | TName "count" :: (_ :: _ as n) -> Some (List.rev g, n)
+              | x :: r -> cnt (x :: g) r
+              | [] -> None in
+            (match cnt [] r with
+             | Some (g, n) when g <> [] -> List.rev acc, Some (g, n)
+             | _ -> split (TName "every" :: acc) r)
+          | x :: r -> split (x :: acc) r
+          | [] -> List.rev acc, None in
+        let st, sq = split [] st in
+        kind, i, st, sq, l
       | _ -> err l "%s" usage) lines in
-  (* the fields the lines read (.f), .y aside *)
-  let rec fields acc = function
-    | TOp "." :: TName f :: r -> fields (if f = "y" || List.mem f acc then acc else acc @ [ f ]) r
-    | _ :: r -> fields acc r
+  let any_squad = List.exists (fun (_, _, _, sq, _) -> sq <> None) kinds in
+  (* the fields the lines read (.f), .y, .i, .last aside *)
+  let own = [ "y"; "i"; "last" ] in
+  (* .f where a value starts (not after a name, ) or ]: view.progress is
+     a member, not a field) *)
+  let rec fields prev acc = function
+    | TOp "." :: TName f :: r when (match prev with Some (TName _ | TOp (")" | "]")) -> false | _ -> true) ->
+      fields (Some (TName f)) (if List.mem f own || List.mem f acc then acc else acc @ [ f ]) r
+    | x :: r -> fields (Some x) acc r
     | [] -> acc in
-  let fs = List.fold_left (fun acc (_, _, st, _) -> fields acc st) [] kinds in
+  let fs = List.fold_left (fun acc (_, _, st, sq, _) ->
+      let acc = fields None acc st in
+      match sq with Some (g, n) -> fields None (fields None acc g) n | None -> acc) [] kinds in
   (* .f where a value starts (not after a name, ) or ]): the record's *)
   let rec subst prev = function
     | TOp "." :: TName f :: r when (match prev with Some (TName _ | TOp (")" | "]")) -> false | _ -> true) ->
-      let t = if f = "y" then [ TName "__y" ] else [ TName (w f); TOp "["; TName "__k"; TOp "]" ] in
+      let t = match f with
+        | "y" -> [ TName "__y" ] | "i" -> [ TName "__i" ] | "last" -> [ TName "__last" ]
+        | _ -> [ TName (w f); TOp "["; TName "__k"; TOp "]" ] in
       t @ subst (Some (TOp "]")) r
     | x :: r -> x :: subst (Some x) r
     | [] -> [] in
   let b = Buffer.create 2048 in
   let p fmt = Printf.bprintf b fmt in
-  p "const %s = sorted(%s, \"row\")\n" (w "t") tbl;
+  p "const %s = sorted(%s, \"%s\")\n" (w "t") tbl key;
   p "fn %s(k: str) -> int:\n" (w "kind");
-  List.iter (fun (kind, i, _, _) -> p "    if k == %S: return %d\n" kind (i + 1)) kinds;
+  List.iter (fun (kind, i, _, _, _) -> p "    if k == %S: return %d\n" kind (i + 1)) kinds;
   p "    return 0\n";
-  p "const %s: rom u16[] = [r.row for r in %s] + [65535]\n" (w "row") (w "t");
+  p "const %s: rom u16[] = [r.%s for r in %s] + [65535]\n" (w "row") key (w "t");
   p "const %s: rom u8[] = [%s(r.kind) for r in %s] + [0]\n" (w "k") (w "kind") (w "t");
   List.iter (fun f -> p "const %s: rom u16[] = [r.%s for r in %s] + [0]\n" (w f) f (w "t")) fs;
   p "var %s: u16 = 0\nvar %s: u8 = 0\n" (w "i") (w "on");
-  p "proc %s():\n    %s = 0\n    %s = 0\n" (w "reset") (w "i") (w "on");
-  p "proc %s():\n    if %s == 0: return\n    if %s[%s] <= %s:\n" (w "frame") (w "on") (w "row") (w "i")
-    (match at with Some y -> Printf.sprintf "%s.row_at(%d)" road y | None -> road ^ ".at()");
-  p "        let __k: u16 = %s\n        %s += 1\n        let __y: u8 = %s.row_y(%s[__k])\n" (w "i") (w "i") road (w "row");
-  List.iteri (fun j (_, i, st, _) ->
-      p "        %s %s[__k] == %d: %s\n" (if j = 0 then "if" else "elif") (w "k") (i + 1) (toks_src (subst None st))) kinds;
+  if any_squad then
+    p "var %s: u8[%d]\nvar %s: u8[%d]\nvar %s: u8[%d]\nvar %s: u8[%d]\nvar %s: u8[%d]\nvar %s: u16[%d]\n"
+      (w "sn") squads (w "st") squads (w "sg") squads (w "si") squads (w "sl") squads (w "sk") squads;
+  (* on a road the cursor moves once it is pushed; on another scroller
+     from the scene's start *)
+  let is_road = List.exists (fun d -> match d.d with
+      | Object (n, ("Scroller cells" | "Scroller hardware"), m, _) when n = road ->
+        List.exists (fun d -> match d.d with Proc pr -> pr.name = m | _ -> false) decls
+      | _ -> false) decls in
+  p "proc %s():\n    %s = 0\n    %s = %d\n" (w "reset") (w "i") (w "on") (if is_road then 0 else 1);
+  if any_squad then p "    for __s in 0..%d: %s[__s] = 0\n" squads (w "sn");
+  let ycalc = if key = "at" then Printf.sprintf "%s.row_y(%s.at())" road road
+    else Printf.sprintf "%s.row_y(%s[__k])" road (w "row") in
+  let threshold = match at, key with
+    | _, "at" -> road ^ ".progress()"
+    | Some y, _ -> Printf.sprintf "%s.row_at(%d)" road y
+    | None, _ -> road ^ ".at()" in
+  p "proc %s():\n    if %s == 0: return\n" (w "frame") (w "on");
+  (* the squads: a spawn each G frames, the first at once (before the
+     record due, which may wait for a free squad) *)
+  if any_squad then begin
+    p "    for __s in 0..%d:\n        if %s[__s] != 0:\n            %s[__s] -= 1\n            if %s[__s] == 0:\n"
+      squads (w "sn") (w "st") (w "st");
+    p "                %s[__s] = %s[__s]\n                %s[__s] -= 1\n" (w "st") (w "sg") (w "sn");
+    p "                let __k: u16 = %s[__s]\n                let __i: u8 = %s[__s]\n                %s[__s] += 1\n"
+      (w "sk") (w "si") (w "si");
+    p "                let __last: bool = %s[__s] == 0\n                let __y: u8 = %s\n" (w "sn") ycalc;
+    let first = ref true in
+    List.iter (fun (_, i, st, sq, _) -> match sq with
+        | Some _ ->
+          p "                %s %s[__s] == %d: %s\n" (if !first then "if" else "elif") (w "sl") (i + 1) (toks_src (subst None st));
+          first := false
+        | None -> ()) kinds
+  end;
+  (* the record due: its line (a squad's needs a free slot) *)
+  p "    if %s[%s] <= %s:\n        let __k: u16 = %s\n" (w "row") (w "i") threshold (w "i");
+  if any_squad then begin
+    p "        let __f: u8 = 255\n";
+    p "        for __s in 0..%d:\n            if %s[__s] == 0: __f = u8(__s)\n" squads (w "sn");
+    let sq_ids = List.filter_map (fun (_, i, _, sq, _) -> if sq <> None then Some (i + 1) else None) kinds in
+    p "        if __f == 255 and (%s): return\n"
+      (String.concat " or " (List.map (fun i -> Printf.sprintf "%s[__k] == %d" (w "k") i) sq_ids))
+  end;
+  p "        %s += 1\n        let __y: u8 = %s\n" (w "i") ycalc;
+  List.iteri (fun j (_, i, st, sq, _) ->
+      let kw = if j = 0 then "if" else "elif" in
+      match sq with
+      | None -> p "        %s %s[__k] == %d: %s\n" kw (w "k") (i + 1) (toks_src (subst None st))
+      | Some (g, n) ->
+        p "        %s %s[__k] == %d:\n" kw (w "k") (i + 1);
+        p "            %s[__f] = u8(%s)\n            %s[__f] = u8(%s)\n" (w "sn") (toks_src (subst None n)) (w "sg") (toks_src (subst None g));
+        p "            %s[__f] = 1\n            %s[__f] = 0\n            %s[__f] = %d\n            %s[__f] = __k\n"
+          (w "st") (w "si") (w "sl") (i + 1) (w "sk")) kinds;
   enter_procs := !enter_procs @ [ w "reset" ];
   frame_procs := !frame_procs @ [ w "frame" ];
   road, w "on", parse_text (Buffer.contents b)
@@ -2922,7 +3027,7 @@ let expand ?(target = "msx1") (decls : decl list) =
   frame_procs := [];
   (* waves T on R: their procedures, and the switch R's push turns on *)
   let waves = List.filter_map (fun d -> match d.d with Block ("waves", t, ls) -> Some (d, t, ls) | _ -> None) decls
-              |> List.mapi (fun k (d, t, ls) -> d.dline, waves_text k d.dline t ls) in
+              |> List.mapi (fun k (d, t, ls) -> d.dline, waves_text decls k d.dline t ls) in
   (* a formation's members: the field phase (0, 1), flipped at each step *)
   let members = List.filter_map (fun d -> match d.d with
       | Actor f when List.mem_assoc "__formation" f.aopts ->
@@ -3196,6 +3301,13 @@ let expand ?(target = "msx1") (decls : decl list) =
         (* a road: its course's procedures after it *)
         let ons = List.filter_map (fun (_, (r, o, _)) -> if r = n then Some o else None) waves in
         d :: road_text ~ons decls (cls = "Scroller hardware") d.dline n opts
+      | Object (n, (("Scroller cells" | "Scroller hardware") as cls), m, opts)
+        when (match opt_of opts "axis" with Some { e = Name "x"; _ } -> false | _ -> true)
+             && List.exists (fun (_, (r, _, _)) -> r = n) waves ->
+        (* a map's vertical scroller with waves on it: the course's
+           procedures too (at, row_at, row_y; the rows its map's) *)
+        ignore m;
+        d :: road_text ~shown:true decls (cls = "Scroller hardware") d.dline n opts
       | Block ("waves", _, _) ->
         (match List.assoc_opt d.dline waves with Some (_, _, ds) -> ds | None -> [])
       | Object (n, "Aim", _, opts) -> parse_text (aim_text d.dline n opts)

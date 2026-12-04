@@ -3755,3 +3755,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   a frame on average (was 53.9), the 128K 45.1 (was 54.6), its frames
   overrun 8% of the time (was half); the road at about 1 pixel a frame.
   run_zx's PROFWORST=1.
+- **2026-12-04** — Zeta, the shooter port begun (mynos-3rsx.51.6):
+  `waves T on view` on any vertical scroller (LIBRARY L23), records keyed
+  by `row` (a course row) or `at` (the tiles travelled), squads `every G
+  count N` with `.i` and `.last`, `squads S`; the scroller's `length`
+  and `shown_top()` (L4). tests/zeta/games/waves.zt.

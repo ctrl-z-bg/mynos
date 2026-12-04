@@ -391,6 +391,7 @@ All the scrollers (L5–L7) and `Road` (L8) have these things in common.
 |---|---|
 | collision | with a legend (by tile name: only flags and `spawn`, D11) or `flags {T.rock: solid, …}`: `flags_at`, `span_v`, `span_h` in screen pixels, on the view of the **next** frame. In the frame in which `step` gives 1, the actors fixed to the ground move with the scenery and the tiles under them are already the new ones. **Not yet:** `spawn` in a scroller's legend. **Built** (2026-12-03) on the sheet: `tiles T = txt … names "grass tree …" flags {tree: solid \| rough, grass: rough}` (png too): the library's flags, and the game's own (bits 5, 6, 7 in the order they first appear) |
 | progress | `progress() -> u16` (tiles travelled towards the end after `start`: upwards or to the right), `remaining()`, `at_end()`; a few tens of T (msxdsl-u9x) |
+| course | `length` (the map's rows), `shown_top()` (the first map row of the view shown; `atop` the next frame's, a row on from a step's completion: the actors that `scrolls with` the view move with the one shown); with `waves` on it, a Road's `at()`, `row_at(y)`, `row_y(t)` (§L8, §L23). Built 2026-12-04 |
 | `start` / `start(pos)` | the first view (vertical: the bottom of the map; horizontal: column 0; with `checkpoints`, that of the first one); resets `progress` and brings the `waves` cursor to the first record in the direction of the `waves` (`down`: the first with `row` ≥ the top). **zt today:** with `checkpoints` too, `start` shows the map's bottom. **Not yet:** `start(pos)` (`show(top)` instead), the `waves` cursor |
 | `auto d [every n]` | `step(d)` at step 4b every n frames, until `at_end`; `view.stop`, `view.go` (D17). **Built so far:** in a game with scenes; in a game without scenes **not yet** |
 | `follow A margin (m0, m1) [max n]` | the view keeps A's y (or x) between m0 and m1 pixels, at most n pixels per frame (default: one step; one row on the cell scrollers). It runs at step 5a right after A's behaviour, and moves A by the view's real step; the other actors are converted at 5a′ (D17, D59). On axis x **not yet** |
@@ -1629,9 +1630,25 @@ checkpoints under the car); in the line `.f` is the record's field f
 (the numbers, as u16) and `.y` its row's screen line (the top). Kinds
 without a line are left out; a scene's start sets the cursor back to the
 first record, and it moves on once R is pushed (`R.push`). racer.zt:
-the traffic, the cans, the checkpoints and the finish. **Not yet:** the
-forms below (`on view rows up | down`, squads `every g count n`, `on tile
-T`, a scroller's `auto` or `follow` moving the cursor).
+the traffic, the cans, the checkpoints and the finish.
+
+**Built** (2026-12-04, for msxdsl's shooter kit) on any vertical
+scroller too (`waves T on view`, its map's rows the course: `view.at()`,
+`view.row_at(y)`, `view.row_y(t)` as a Road's, `view.length` the map's
+rows; the cursor runs from the scene's start, as the view moves by
+`auto`, `follow` or the game's steps). **The key:** a record's `row`
+(the course row, 0 the map's bottom: when it comes in at the top), or,
+when the table has `at` and no `row`, `at` (the tiles the view has
+travelled, `view.progress()`: msxdsl's shooter waves; `.y` then the
+view's top line). **Squads:** `KIND -> STATEMENT every G count N` (G
+and N may read the record: `.gap`, `.n`) runs the statement N times, G
+frames apart, the first at once; in it `.i` is the spawn's index (0 the
+first) and `.last` true for the last (msxdsl's power-up on a squad's
+last); `waves … squads S` (1 to 8, 4 by default): at most S squads at
+once, a record whose line is a squad's waits for a free one (msxdsl's
+shooter: `squads 1`, a wave after the previous one), the others go on.
+tests/zeta/games/waves.zt (MSX1, ZX 48K). **Not yet:** `rows down`
+(Caves's shaft), `on view cols` (axis x), `on tile T`.
 
 ```
 waves WAVES on view rows [up | down]:     # or: on view cols, on road rows

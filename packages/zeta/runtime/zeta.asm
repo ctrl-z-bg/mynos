@@ -1307,6 +1307,15 @@ zs_atop_get:
     ld hl,(zs_atop)
     ret
 
+;@@ zs_top_get
+;@deps zs_vars
+; HL = the first map row of the view shown (zs_atop is the next frame's:
+; a row on from the step's completion; the actors that scroll with the
+; view move with this one)
+zs_top_get:
+    ld hl,(zs_top)
+    ret
+
 ;@@ zs_at_end
 ;@deps zs_vars
 ; A = 1 if the view is at the map's top and no step is pending, else 0
