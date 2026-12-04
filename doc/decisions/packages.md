@@ -125,3 +125,39 @@ doc/decisions/ocaml-native.md). Agreed with the applications' session:
   checks `Sys.backend_type`.
 - The Packages window: Optimize, or Bytecode to go back; Run starts the
   `.opt` when there is one (`Gui.spawn` runs an ELF itself).
+
+## Categories (2026-12-04, mynos-944j)
+
+Asked: categories for the packages, at least one for productivity,
+which had no package then. Chosen:
+
+- **One category per package**, from a declared list,
+  `packages/categories` (name and title, in the order shown):
+  productivity, internet, multimedia, games, emulators, programming,
+  system, documentation, demos. The list is declared rather than taken
+  from the packages, so that a category can be there before its first
+  package (productivity, at first, only for calc).
+- **In the index only**: a spec's `CATEGORY` becomes the entry's
+  `"category"`, and the list the index's `"categories"`, before its
+  `"packages"`. Never in `package.json`: the archive would change, its
+  hash with it, and `pkg upgrade` would install every package again.
+  The formats stay 1 and 2: the pkgs already out (MyNOS 1.0's on
+  `v1.x`, and the newer) read the fields they know by name and pass the
+  others by. A new category needs no new MyNOS, only the index
+  published again; a package whose category the list lacks shows it
+  titled after its name; one without a category is in Other.
+- `tools/pkg-build.sh` and `pkg-build-native.sh` refuse a spec without
+  a category of the list; `tools/pkg-publish.sh` gives a native package
+  kept from the previous `index-2.json` its spec's category.
+- `pkg categories` lists them, with their packages (an empty one too);
+  `pkg list -c CATEGORY`, one category's (its name or title, in any
+  case); `pkg info` says it; `pkg search` matches it. `pkg list` is as
+  it was (tests and the manual quote it).
+- The Packages window: the list under the categories' headings, each
+  closed or opened by a click, an empty one greyed ("none yet"); the
+  category beside the package's name and version. The Applications
+  window: the installed applications under their categories' titles
+  (those that have some), from the copy of the index on `/disk`.
+- Rejected: **tags** (several per package): a list under headings, and a
+  filter for `pkg`, want one place for each package; **a fixed list in
+  Pkgdb**: a new category would have waited for a new MyNOS.

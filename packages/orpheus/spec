@@ -6,6 +6,7 @@
 NAME=orpheus
 VERSION=0.3
 DESCRIPTION='Orpheus, the media player: music (MP3, Ogg, Opus, FLAC, AAC, WAV) and video (WebM, MP4: VP8, VP9, AV1, H.264) in a window, files of any length; title, artist and album; a folder or an M3U playlist, the next one at the end'
+CATEGORY=multimedia
 LICENSE=MIT
 LIBRARIES=threads
 # (this tree's primitives: a video's ring, Media.vring, after 1.0.1)

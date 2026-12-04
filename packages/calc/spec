@@ -2,6 +2,7 @@
 NAME=calc
 VERSION=1.0
 DESCRIPTION='A calculator of exact numbers: integers without limit (2^200, 50!), fractions (1/3 + 1/6 = 1/2), factors, decimals to any length'
+CATEGORY=productivity
 LICENSE=MIT
 LIBRARIES=num
 SRC=packages/calc

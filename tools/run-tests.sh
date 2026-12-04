@@ -1828,6 +1828,8 @@ s7_packages() {
     tools/type-keys.py "$mon7" 'pkg install utils calc\n'
     waitfor "pkg: calc 1.0 installed" 90
     shcmd "echo zeta > /tmp/s; echo alpha >> /tmp/s; sort /tmp/s | head -n 1 | grep -n alpha; calc '2^100' '1/3 + 1/6'" 30
+    # the categories (mynos-944j): one named by its title, its packages
+    shcmd 'pkg list -c Productivity' 20
     # MyNOS BASIC (mynos-pa14.2): a line on standard output, and the
     # examples of its decision and of tests/basic run as tests in MyNOS
     tools/type-keys.py "$mon7" 'pkg install basic\n'
@@ -2164,12 +2166,14 @@ if [ -f system/ramdisk.dsk ]; then
     expect "configuration: greetings from the package" # its configuration
     expect "pkghello: its service ran"                 # its service
     expect "bytes, gzip"                               # pkg info
+    expect "category: System"                          # ... its category
     expect "start /disk/pkg/pkghello/bin/pkghello --service"
     reject "pkghello: unexpected argument"             # #!!: no script path
     expect "pkg: utils 1.3 installed (its bytecode): grep wc head tail sort uniq find du df hexdump tree clip top htop"
     expect "1:alpha"                                  # sort | head | grep
     expect "1267650600228229401496703205376"          # calc
     expect "1/2 = 0.5"
+    expect "calc       1.0      installed    A calculator"   # pkg list -c
     expect "422550200076076467165567735125.3333333333…"   # basic -e
     expect "echo: from basic"                          # ASK$, through llmd
     expect "fetched TRUE"                              # HTTP$, --allow

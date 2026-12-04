@@ -2,6 +2,7 @@
 NAME=view
 VERSION=1.0
 DESCRIPTION='An image viewer, in a window: PNG, BMP, PPM, PGM, PBM; zoom, and the other images of the folder'
+CATEGORY=multimedia
 LICENSE=MIT
 SRC=packages/view
 SOURCES='image.ml inflate.ml png.ml pnm.ml view.ml'

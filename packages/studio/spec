@@ -3,6 +3,7 @@
 NAME=studio
 VERSION=1.6
 DESCRIPTION='MyNOS Studio: an editor for OCaml in MyNOS, a service itself (ide/1) that its agent uses; build and run inside MyNOS, completion from the running services, run under the event recorder, services of your own'
+CATEGORY=programming
 LICENSE=MIT
 SRC=packages/studio
 SOURCES='ide_proto.ml build.ml runner.ml complete.ml watch.ml template.ml studio.ml'

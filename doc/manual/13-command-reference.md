@@ -889,7 +889,8 @@ reply from 10.0.2.2: time 0 ms
 **Syntax**
 
 ```
-pkg list [-i]
+pkg list [-i | -c CATEGORY]
+pkg categories
 pkg search WORD
 pkg info NAME
 pkg install [-s] NAME...
@@ -931,7 +932,12 @@ Raspberry Pis): `pkg` takes the native one where there is one.
 version built again, another archive); `boot`, run by `init`, upgrades
 when `/disk/pkg/autoupgrade` is there (`PKG=local tools/run-demo.sh`,
 appendix H.9); `search`
-looks in names and descriptions. `list` marks the installed
+looks in names, descriptions and categories. Each package has a
+category, of a list the index gives (productivity, internet, multimedia,
+games, emulators, programming, system, documentation, demos; a category
+may have no package yet): `categories` lists them, each with its
+packages, `list -c CATEGORY` the packages of one (its name or title),
+and `info` says a package's. `list` marks the installed
 packages, with their version when it is older than the index's;
 `list -i` lists the installed packages only, from `/disk`, without the
 network. `optimize` compiles an installed package's programs to native

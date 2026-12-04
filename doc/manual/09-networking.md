@@ -367,7 +367,9 @@ https://github.com/ctrl-z-bg/mynos-packages.
 | `pkg install -s NAME...` | the same, compiled from its sources |
 | `pkg remove NAME...` | remove the program and its files |
 | `pkg optimize NAME...` | compile an installed package to native code, here (a Raspberry Pi with the compiler on its card, an x86-64 MyNOS with it on its disk: chapter 13, PKG); `-u` back to its bytecode |
-| `pkg search WORD` | the packages whose name or description has the word |
+| `pkg categories` | the categories (productivity, internet, multimedia, games, emulators, programming, system, documentation, demos), each with its packages |
+| `pkg list -c CATEGORY` | the packages of one category |
+| `pkg search WORD` | the packages whose name, description or category has the word |
 | `pkg update` | read the index again |
 | `pkg upgrade` | read it, and install the newer versions of the installed packages |
 
