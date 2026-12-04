@@ -1129,20 +1129,34 @@ let transform_origin ctx (v : cv list) =
   | _ -> None
 
 let rec apply ctx (s : t) (parent : t) name (v : cv list) =
+  (* a CSS-wide keyword (CSS Cascade 4, 7.3), on any property with an
+     initial value: the parent's computed value, as its extra keeps it (a
+     property declared on it or inherited by it), or the initial value
+     (one no ancestor declared); the cascade's, an animation's keyframe's,
+     a transition's. One with none Ariadne knows (font-family's, the user
+     agent's), the cascade's own reset's, else not applied: never taken
+     for a value of the property's *)
+  let keyword = match List.filter (fun c -> c <> Tok Whitespace) v with
+    | [ Tok (Ident k) ] -> (match String.lowercase_ascii k with
+        | ("inherit" | "initial" | "unset" | "revert" | "revert-layer") as k -> Some k | _ -> None)
+    | _ -> None in
+  let v = match keyword, Hashtbl.find_opt (Lazy.force prop_info) name with
+    | Some k, Some (init, inh) when init <> "" ->
+      let from_parent = k = "inherit" || (k <> "initial" && inh) in
+      (match from_parent, List.assoc_opt name parent.extra with
+       | true, Some pv -> Some pv
+       | _ -> Some (Css.parse_values init))
+    | Some _, _ -> None
+    | None, _ -> Some v in
+  match v with None -> () | Some v ->
   let len f = match length ctx v with Some l -> f l | None -> () in
   (* (a longhand's value kept as it is, for getComputedStyle: the
      properties not modelled are answered from it) *)
   (match Hashtbl.find_opt (Lazy.force prop_info) name with
-   | Some (init, inh) when init <> "" ->
-     (* (CSS-wide keywords resolved, a length in pixels: computed values) *)
+   | Some (init, _) when init <> "" ->
+     (* (CSS-wide keywords resolved above, a length in pixels: computed
+        values) *)
      (match List.filter (fun c -> c <> Tok Whitespace) v with
-      | [ Tok (Ident k) ] when (match String.lowercase_ascii k with "inherit" | "initial" | "unset" | "revert" | "revert-layer" -> true | _ -> false) ->
-        let k = String.lowercase_ascii k in
-        let from_parent = k = "inherit" || (k <> "initial" && inh) in
-        s.extra <- List.remove_assoc name s.extra;
-        (match from_parent, List.assoc_opt name parent.extra with
-         | true, Some pv -> s.extra <- (name, pv) :: s.extra
-         | _ -> ())
       | [ Tok (Dimension (_, u)) ] as v1 when String.lowercase_ascii u <> "px" ->
         let v = match length ctx v1 with
           | Some (Len (px, pc)) when pc = 0. -> [ Tok (Dimension (px, "px")) ]
@@ -3149,7 +3163,7 @@ let compute ?prev ?animated ?targets ~width ~height sheets (doc : Dom.node) =
         | [ Tok (Ident k) ] -> (match String.lowercase_ascii k with
             | ("inherit" | "initial" | "unset" | "revert" | "revert-layer") as k -> Some k | _ -> None)
         | _ -> None in
-      let reset d k =
+      let reset ?(ctx = ctx0) d k =
         (* inherit: the parent's value; initial, unset: a fresh style's *)
         let src = match k with "inherit" -> parent | _ -> initial () in
         let src = match k with
@@ -3174,6 +3188,7 @@ let compute ?prev ?animated ?targets ~width ~height sheets (doc : Dom.node) =
           s.masked <- src.masked; s.mask <- copy_layer src.mask
         | "font-size" -> s.font_size <- src.font_size
         | "font-weight" -> s.font_weight <- src.font_weight
+        | "font-family" -> s.font_family <- src.font_family
         | "font-style" -> s.italic <- src.italic
         | "line-height" -> s.line_height <- src.line_height
         | "text-align" -> s.text_align <- src.text_align; s.legacy_align <- src.legacy_align
@@ -3195,7 +3210,8 @@ let compute ?prev ?animated ?targets ~width ~height sheets (doc : Dom.node) =
         | "z-index" -> s.z_index <- src.z_index
         | "overflow" -> s.overflow_clip <- src.overflow_clip; s.overflow_bfc <- src.overflow_bfc;
           s.scroll_x <- src.scroll_x; s.scroll_y <- src.scroll_y; s.scrollable_y <- src.scrollable_y
-        | _ -> () in
+        (* any other property: apply's (the keyword resolved there) *)
+        | name -> apply ctx s parent name [ Tok (Ident k) ] in
       List.iter (fun d ->
           if d.name = "font-size" || d.name = "font" then
             match keyword d.value with
@@ -3206,7 +3222,7 @@ let compute ?prev ?animated ?targets ~width ~height sheets (doc : Dom.node) =
       List.iter (fun d ->
           if d.name <> "font-size" && d.name <> "font" && not (String.length d.name > 2 && String.sub d.name 0 2 = "--") then
             match keyword d.value with
-            | Some k -> reset d k
+            | Some k -> reset ~ctx d k
             | None -> Option.iter (fun v -> apply ctx s parent d.name v) (value d)) decls;
       (* its animations' values, over its declarations (not !important ones) *)
       (match node with

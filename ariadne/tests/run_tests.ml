@@ -336,6 +336,22 @@ let sources () =
        | Layout.Control { x; y; w; h; pt; pb; _ } -> Printf.printf "field control %d,%d %dx%d pad %d %d\n" x y w h pt pb
        | _ -> ()) items;
    check "layout: a text field's background over its border box, its text's room its padding box" (bg && ctl));
+  (* the CSS-wide keywords on a property of no list of Ariadne's own
+     (box-sizing, min-height): inherit, the parent's computed value down a
+     chain; initial, the property's initial value (Google's sign-in:
+     html border-box, *{box-sizing:inherit}, its card width:100% with 32px
+     padding, 64px wider than the window, its columns wrapped) *)
+  (let doc = Html.parse {|<style>html{box-sizing:border-box}*,:after,:before{box-sizing:inherit}body{margin:0}#c{width:100%;padding:0 32px;height:10px;background:#f00}#d{box-sizing:content-box}#g{min-height:50px}#g{min-height:initial}#h{font-family:Foo}#i{font-family:Bar}#i{font-family:inherit}</style><div id=c></div><div id=d><p id=e></p></div><div id=g></div><div id=h><p id=i>x</p></div>|} in
+   let sheets = List.concat_map (function Style.Inline_sheet (t, media) -> [ Style.parse_sheet ?media t ] | _ -> []) (Style.sources doc) in
+   let st = Style.compute ~width:800 ~height:600 sheets doc in
+   let page = Layout.layout ~width:800 ~height:600 st doc in
+   let el id = Option.get (Dom.find (fun n -> Dom.attr n "id" = Some id) doc) in
+   let bb id = match Style.get st (el id) with Some s -> s.Style.border_box | None -> false in
+   let fill = Array.exists (function Layout.Fill { x = 0; w = 800; h = 10; color = 0xff0000; _ } -> true | _ -> false) page.items in
+   let mh = match Style.get st (el "g") with Some s -> s.Style.min_height = Style.Auto | None -> false in
+   let ff = match Style.get st (el "i") with Some s -> s.Style.font_family = "Foo" | None -> false in
+   check "style: the CSS-wide keywords on every property (box-sizing: inherit; min-height: initial)"
+     (bb "c" && not (bb "d") && not (bb "e") && fill && mh && ff));
   (* an image's max-height: 100% in an inline (a picture): of its containing
      block's height, the block container's (Google's doodle: 500x200 in a
      150px box, drawn over the search box) *)
