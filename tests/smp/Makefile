@@ -2,7 +2,7 @@
 # kcount and smpwork: the kernel's counters around bench's system measures (mynos-23lz)
 include ../../mynos.mk
 CC = $(MYNOS_CC)
-CFLAGS = -Wall -I../../mynos-lib/include
+CFLAGS = -Wall -O2 -I../../mynos-lib/include
 LDFLAGS = -lpthread -L../../mynos-lib/lib/ -lmynos $(MYNOS_LDFLAGS)
 OCAMLC = ocamlc -use-prims ../../mynos-runtime/primitives -I ../../mynos-lib/ocaml \
 	-I +unix -I +threads -noautolink

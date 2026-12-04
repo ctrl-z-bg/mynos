@@ -11,7 +11,7 @@
 
 include ../../mynos.mk
 CC = $(MYNOS_CC)
-CFLAGS = -DMYNOS -Wall -I../include
+CFLAGS = -DMYNOS -Wall -O2 -I../include
 LD = ld
 MAKE	= make
 
@@ -28,4 +28,4 @@ clean:
 
 # memcpy and memmove (mynos-gyzz.19): optimized, and the compiler must not
 # turn their loops into calls to themselves
-memcpy.o: CFLAGS += -O2 -fno-builtin -fno-tree-loop-distribute-patterns
+memcpy.o: CFLAGS += -fno-builtin -fno-tree-loop-distribute-patterns

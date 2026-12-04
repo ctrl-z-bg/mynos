@@ -122,10 +122,7 @@ __asm__ (".pushsection .text\n" \
 	 "   pushl %ecx\n"
 	 "   pushl %ebx\n"
 	 "   call __OS_ipc_send     \n"\
-	 "   popl %ebx\n"
-	 "   popl %ecx\n"
-	 "   popl %edx\n"\
-	 "   popl %esi\n"
+	 "   addl $16, %esp\n"\
 	 "   jmp .exit_mynos_syscall\n"\
 	 ".mynos_recv:\n"\
 	 "   pushl %edi\n"
@@ -134,41 +131,37 @@ __asm__ (".pushsection .text\n" \
 	 "   pushl %ecx\n"
 	 "   pushl %ebx\n"
 	 "   call __OS_ipc_recv\n"\
-	 "   popl %ebx\n"
-	 "   popl %ecx\n"
-	 "   popl %edx\n"
-	 "   popl %esi\n"
-	 "   popl %edi\n"
+	 "   addl $20, %esp\n"\
 	 "   jmp .exit_mynos_syscall\n"\
 	 ".mynos_freeChannel:\n"\
 	 "   pushl %ebx\n"
 	 "   call __OS_ipc_freeChannel\n"\
-	 "   popl %ebx\n"
+	 "   addl $4, %esp\n"\
 	 "   jmp .exit_mynos_syscall\n"\
 	 ".mynos_P:\n"\
 	 "   pushl %ebx\n"
 	 "   call __OS_sem_userP  \n"\
-	 "   popl %ebx\n"
+	 "   addl $4, %esp\n"\
 	 "   jmp .exit_mynos_syscall\n"\
 	 ".mynos_tryP:\n"\
 	 "   pushl %ebx\n"
 	 "   call __OS_sem_userTryP  \n"\
-	 "   popl %ebx\n"
+	 "   addl $4, %esp\n"\
 	 "   jmp .exit_mynos_syscall\n"\
 	 ".mynos_V:\n"\
 	 "   pushl %ebx\n"
 	 "   call __OS_sem_userV  \n"\
-	 "   popl %ebx\n"
+	 "   addl $4, %esp\n"\
 	 "   jmp .exit_mynos_syscall\n"\
 	 ".mynos_semInit:\n"\
 	 "   pushl %ebx\n"
 	 "   call __OS_sem_allocateUserSemaphore\n"\
-	 "   popl %ebx\n"
+	 "   addl $4, %esp\n"\
 	 "   jmp .exit_mynos_syscall\n"\
 	 ".mynos_semFree:\n"\
 	 "   pushl %ebx\n"
 	 "   call __OS_sem_userFree\n"\
-	 "   popl %ebx\n"
+	 "   addl $4, %esp\n"\
 	 "   jmp .exit_mynos_syscall\n"\
 	 ".mynos_driverRegister:\n"\
 	 "   pushl %esi\n"
@@ -176,81 +169,75 @@ __asm__ (".pushsection .text\n" \
 	 "   pushl %ecx\n"
 	 "   pushl %ebx\n"
 	 "   call __OS_driverRegister     \n"\
-	 "   popl %ebx\n"
-	 "   popl %ecx\n"
-	 "   popl %edx\n"\
-	 "   popl %esi\n"
+	 "   addl $16, %esp\n"\
 	 "   jmp .exit_mynos_syscall\n"\
 	 ".mynos_serviceRegister:\n"\
 	 "   pushl %ebx\n"
 	 "   call __OS_service_registerService\n"\
-	 "   popl %ebx\n"
+	 "   addl $4, %esp\n"\
 	 "   jmp .exit_mynos_syscall\n"\
 	 ".mynos_clientRegister:\n"\
 	 "   pushl %ebx\n"
 	 "   call __OS_service_registerClient\n"\
-	 "   popl %ebx\n"
+	 "   addl $4, %esp\n"\
 	 "   jmp .exit_mynos_syscall\n"\
 	 ".mynos_allocatePort:\n"\
 	 "   pushl %ebx\n"
 	 "   call __OS_port_allocPort\n"\
-	 "   popl %ebx\n"
+	 "   addl $4, %esp\n"\
 	 "   jmp .exit_mynos_syscall\n"\
 	 ".mynos_allocatePortP:\n"\
 	 "   pushl %ecx\n"
 	 "   pushl %ebx\n"
 	 "   call __OS_port_allocPortP\n"\
-	 "   popl %ebx\n"
-	 "   popl %ecx\n"
+	 "   addl $8, %esp\n"\
 	 "   jmp .exit_mynos_syscall\n"\
 	 ".mynos_connectToPort:\n"\
 	 "   pushl %ebx\n"
 	 "   call __OS_port_connectToPort\n"\
-	 "   popl %ebx\n"
+	 "   addl $4, %esp\n"\
 	 "   jmp .exit_mynos_syscall\n"\
 	 ".mynos_listenPort:\n"\
 	 "   pushl %ebx\n"
 	 "   call __OS_port_listenPort\n"\
-	 "   popl %ebx\n"
+	 "   addl $4, %esp\n"\
 	 "   jmp .exit_mynos_syscall\n"\
 	 ".mynos_freePort:\n"\
 	 "   pushl %ebx\n"
 	 "   call __OS_port_freePort\n"\
-	 "   popl %ebx\n"
+	 "   addl $4, %esp\n"\
 	 "   jmp .exit_mynos_syscall\n"\
 	 ".mynos_changePortOwner:\n"\
 	 "   pushl %ecx\n"
 	 "   pushl %ebx\n"
 	 "   call __OS_port_changeOwner\n"\
-	 "   popl %ebx\n"
-	 "   popl %ecx\n"
+	 "   addl $8, %esp\n"\
 	 "   jmp .exit_mynos_syscall\n"\
 	 ".mynos_channelPeer:\n"\
 	 "   pushl %ebx\n"\
 	 "   call _mynos_syscall_channelPeer\n"\
-	 "   popl  %ebx\n"\
+	 "   addl $4, %esp\n"\
 	 "   jmp .exit_mynos_syscall\n"\
 	 ".mynos_mapPhysical:\n"\
 	 "   pushl %ecx\n"\
 	 "   pushl %ebx\n"\
 	 "   call _mynos_syscall_mapPhysical\n"\
-	 "   popl  %ebx\n"\
-	 "   popl  %ecx\n"\
+	 "   addl $8, %esp\n"\
 	 "   jmp .exit_mynos_syscall\n"\
 	 ".mynos_dmaArea:\n"\
 	 "   pushl %ebx\n"\
 	 "   call _mynos_syscall_dmaArea\n"\
-	 "   popl  %ebx\n"\
+	 "   addl $4, %esp\n"\
 	 "   jmp .exit_mynos_syscall\n"\
 	 ".mynos_ramdisk:\n"\
 	 "   pushl %ebx\n"\
 	 "   call _mynos_syscall_ramdisk\n"\
-	 "   popl  %ebx\n"\
+	 "   addl $4, %esp\n"\
 	 "   jmp .exit_mynos_syscall\n"\
 	 ".mynos_processInfo:\n"\
 	 "   pushl %ebx\n"\
 	 "   call _mynos_syscall_processInfo\n"\
-	 "   popl  %ebx\n"\
+	 "   addl $4, %esp\n"\
 	 "   jmp .exit_mynos_syscall\n"\
 	 ".mynos_spawn:\n"\
 	 "   pushl %edi\n"\
@@ -259,11 +246,7 @@ __asm__ (".pushsection .text\n" \
 	 "   pushl %ecx\n"
 	 "   pushl %ebx\n"
 	 "   call _mynos_syscall_spawn\n"\
-	 "   popl %ebx\n"
-	 "   popl %ecx\n"
-	 "   popl %edx\n"\
-	 "   popl %esi\n"
-	 "   popl %edi\n"\
+	 "   addl $20, %esp\n"\
 	 "   jmp .exit_mynos_syscall\n"\
 	 ".mynos_kill:\n"\
 	 "   pushl %ebx\n"\
@@ -341,32 +324,29 @@ __asm__ (".pushsection .text\n" \
 	 "   pushl %ecx\n"
 	 "   pushl %ebx\n"
 	 "   call _mynos_syscall_log\n"\
-	 "   popl %ebx\n"
-	 "   popl %ecx\n"
+	 "   addl $8, %esp\n"\
 	 "   jmp .exit_mynos_syscall\n"\
 	 ".mynos_enableIrq:\n"\
 	 "   pushw %bx\n"
 	 "   call _mynos_syscall_enableIrq\n"\
-	 "   popw %bx\n"
+	 "   addl $2, %esp\n"\
 	 "   jmp .exit_mynos_syscall\n"\
 	 ".mynos_disableIrq:\n"\
 	 "   pushw %bx\n"
 	 "   call _mynos_syscall_disableIrq\n"\
-	 "   popw %bx\n"
+	 "   addl $2, %esp\n"\
 	 "   jmp .exit_mynos_syscall\n"\
 	 ".mynos_createThread:\n"\
 	 "   pushl %edx\n"
 	 "   pushl %ecx\n"
 	 "   pushl %ebx\n"
 	 "   call __OS_threadCreate\n"\
-	 "   popl %ebx\n"
-	 "   popl %ecx\n"
-	 "   popl %edx\n"
+	 "   addl $12, %esp\n"\
 	 "   jmp .exit_mynos_syscall\n"\
 	 ".mynos_exitThread:\n"\
 	 "   pushl %ebx\n"
 	 "   call __OS_threadExit\n"\
-	 "   popl %ebx\n"
+	 "   addl $4, %esp\n"\
 	 "   jmp .exit_mynos_syscall\n"\
 	 ".mynos_selfThread:\n"\
 	 "   call __OS_threadSelf\n"\
@@ -374,12 +354,12 @@ __asm__ (".pushsection .text\n" \
 	 ".mynos_setTimer:\n"\
 	 "   pushl %ebx\n"\
 	 "   call _mynos_syscall_setTimer\n"\
-	 "   popl  %ebx\n"\
+	 "   addl $4, %esp\n"\
 	 "   jmp .exit_mynos_syscall\n"\
 	 ".mynos_stats:\n"\
 	 "   pushl %ebx\n"\
 	 "   call __OS_fillStats\n"\
-	 "   popl  %ebx\n"\
+	 "   addl $4, %esp\n"\
 	 "   jmp .exit_mynos_syscall\n"\
 	 ".exit_mynos_syscall:\n"\
 	 "   popl %ecx\n"\
@@ -395,6 +375,15 @@ __asm__ (".pushsection .text\n" \
 	 ".globl _linux_syscalls_trap_TRAP\n"\
 	 "_linux_syscalls_trap_TRAP:\n"\
 	 "   cld\n"  /* the caller may have DF = 1: the kernel's C needs 0 */\
+	 /* the caller's registers, saved: the iret restores them from here */\
+	 "   pushl %ebp\n"\
+	 "   pushl %edi\n"\
+	 "   pushl %esi\n"\
+	 "   pushl %edx\n"\
+	 "   pushl %ecx\n"\
+	 "   pushl %ebx\n"\
+	 /* and a copy, the handler's arguments: C may write over its
+	    arguments (-O2 does, mynos-gyzz.20), never over the saved ones */\
 	 "   pushl %ebp\n"\
 	 "   pushl %edi\n"\
 	 "   pushl %esi\n"\
@@ -542,6 +531,7 @@ __asm__ (".pushsection .text\n" \
 	 "   call _linux_syscall_sched_getaffinity\n"\
 	 "   jmp .exit_linux_syscall\n"\
 	 ".linux_fork:\n"\
+	 "   movl %esp, i386_fork_frame\n"  /* (the child returns through it) */\
 	 "   call _linux_syscall_fork\n"\
 	 "   jmp .exit_linux_syscall\n"\
 	 ".linux_read:\n"\
@@ -661,6 +651,7 @@ __asm__ (".pushsection .text\n" \
 	 "   call _linux_syscall_getuid\n"\
 	 "   jmp .exit_linux_syscall\n"\
 	 ".exit_linux_syscall:\n"\
+	 "   addl $24, %esp\n"\
 	 "   popl %ebx\n"\
 	 "   popl %ecx\n"\
 	 "   popl %edx\n"\

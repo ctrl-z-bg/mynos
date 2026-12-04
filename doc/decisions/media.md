@@ -1191,6 +1191,19 @@ decoding thread, the conversion to a 1280x720 window:
   imaged's JPEG (stb_image) and WebP (libwebp) decoders with their SIMD
   on every architecture (bit-exact; JPEG 1.55x, WebP on i386 1.64x);
   displayd's pixel loops vectorized.
+- **The kernel at -O2** (mynos-gyzz.20, 2026-12-04): the kernel,
+  libmynos and the services and tests that had no optimization were
+  built at -O0. Now -O2 (the kernel with -fno-strict-aliasing
+  -fno-delete-null-pointer-checks, as Linux); `KERNEL_OPT=-O0` builds
+  the kernel as before. Measured (tests/bench, KVM): IPC round trip
+  -20% (x86) to -36% (Pi), a switch between threads -23% (i386) to -41%
+  (Pi), a system call -32% (x86-64) to -56% (Pi). What -O0 had hidden,
+  fixed: i386's task switch (one asm routine), its fork (the child
+  starts on a frame of its own, as on x86-64 and AArch64), its system
+  call entry (C gets a copy of the registers, never the saved ones);
+  the x86 delay loop (no longer dropped); AArch64's device registers
+  (plain ldr and str, which KVM can emulate: DEVICE()); the Pi 3's GPIO
+  wait (1 us by the timer, not 150 turns of a loop).
 
 ## Testing
 

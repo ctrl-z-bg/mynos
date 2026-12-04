@@ -122,8 +122,6 @@ static inline void arch_load_task_register(unsigned short selector) {
    a copy of the parent's entry frame (arch/x86_64/space.c): nothing to
    do in fork's own frame */
 #define ARCH_FORK_SAVE_REGISTERS(t) arch_fork_child(t)
-#define ARCH_FORK_SWITCH(t)         do { } while (0)
-#define ARCH_FORK_CHILD_RESUME(t)   do { } while (0)
 void arch_fork_child(void * t);
 
 /* ---- the FPU ---- */
