@@ -4484,6 +4484,9 @@ let source = {js|
       return q.promise;
     }
   }
+  // (the default reader's read, as it is before WebIDL's brand checks
+  // wrap it: a BYOB reader reads through it, its this not a default reader)
+  const defaultReaderRead = ReadableStreamDefaultReader.prototype.read;
   class ReadableStreamBYOBReader extends ReadableStreamGenericReader {
     constructor(s) {
       super();
@@ -4503,7 +4506,7 @@ let source = {js|
         if (n < src.length) s.__controller.__queue.unshift({ chunk: src.subarray(n), size: src.length - n });
         return { value: new view.constructor(view.buffer, view.byteOffset, n / (view.BYTES_PER_ELEMENT || 1)), done: false };
       };
-      return ReadableStreamDefaultReader.prototype.read.call(this).then(r => r.done ? { value: new view.constructor(view.buffer, view.byteOffset, 0), done: true } : take(r.value));
+      return defaultReaderRead.call(this).then(r => r.done ? { value: new view.constructor(view.buffer, view.byteOffset, 0), done: true } : take(r.value));
     }
   }
 
@@ -14608,6 +14611,8 @@ let source = {js|
     if (g.__fsSnapshot) g.__fsSnapshot();
     // the page's own scripts: Ariadne runs them
     // (the platform's functions built-in from here: the page's own are not)
+    brandNodeInterfaces();
+    brandOtherInterfaces();
     markBuiltins();
     // (a developer's script first, ARIADNE_PRESCRIPT)
     // (a developer's, not the page's: its CSP's script-src not applied to it, as a browser's devtools)
@@ -14634,6 +14639,120 @@ let source = {js|
   }
   Object.defineProperty(Function.prototype, "toString", { value: toString, writable: true, configurable: true, enumerable: false });
   builtins.add(toString);
+  // WebIDL's brand checks (3.7.6, 3.7.7): an operation or attribute of a
+  // node interface called on an object that is not one of its platform
+  // objects (a plain object, Object.create(Element.prototype), a Text
+  // given to an Element's member) throws a TypeError; one returning a
+  // promise rejects. Google's sign-in checks it: without them it refused
+  // Ariadne ("This browser or app may not be secure"), as it did other
+  // engines on QuickJS (nordstjernen #174, after Ladybird #928). The
+  // interface of another realm (a frame's) by its name
+  let brandsDone = false;
+  function brandNodeInterfaces() {
+    if (brandsDone) return;
+    brandsDone = true;
+    const promising = new Set(["decode", "play", "requestFullscreen", "exitFullscreen", "hasStorageAccess", "requestStorageAccess",
+                               "requestPointerLock", "setSinkId", "setMediaKeys", "getAnimations_promise"]);
+    const sameInterface = (o, name) => {
+      for (let p = Object.getPrototypeOf(o); p; p = Object.getPrototypeOf(p))
+        if (Object.prototype.hasOwnProperty.call(p, "constructor") && p.constructor && p.constructor.name === name) return true;
+      return false;
+    };
+    const illegal = () => new TypeError("Illegal invocation");
+    for (const k of Object.getOwnPropertyNames(g)) {
+      let C;
+      try { C = g[k]; } catch (e) { continue; }
+      if (typeof C !== "function" || !C.prototype || (C !== Node && !(C.prototype instanceof Node))) continue;
+      const P = C.prototype, name = C.name;
+      // (its own fields alone: a getter read here would be this check's again)
+      const ok = o => o !== null && typeof o === "object"
+                      && (typeof Object.getOwnPropertyDescriptor(o, "__h")?.value === "string" || Object.prototype.hasOwnProperty.call(o, "__local"))
+                      && (o instanceof C || sameInterface(o, name));
+      for (const key of Reflect.ownKeys(P)) {
+        // (nodeType, nodeName: read-only, Ariadne's own construction sets them)
+        if (key === "constructor" || key === "nodeType" || key === "nodeName" || (typeof key === "string" && key.startsWith("__"))) continue;
+        const d = Object.getOwnPropertyDescriptor(P, key);
+        if (!d || !d.configurable) continue;
+        const label = typeof key === "symbol" ? "" : key;
+        if (typeof d.value === "function") {
+          const f = d.value;
+          const w = promising.has(label)
+            ? { [label]: function (...a) { if (!ok(this)) return Promise.reject(illegal()); return f.apply(this, a); } }[label]
+            : { [label]: function (...a) { if (!ok(this)) throw illegal(); return f.apply(this, a); } }[label];
+          Object.defineProperty(w, "length", { value: f.length, configurable: true });
+          Object.defineProperty(P, key, { ...d, value: w });
+        } else if (d.get || d.set) {
+          const gt = d.get, st = d.set;
+          const nd = { ...d };
+          if (gt) { nd.get = { [label]: function () { if (!ok(this)) throw illegal(); return gt.call(this); } }[label];
+                    Object.defineProperty(nd.get, "name", { value: "get " + label, configurable: true }); }
+          if (st) { nd.set = { [label]: function (v) { if (!ok(this)) throw illegal(); return st.call(this, v); } }[label];
+                    Object.defineProperty(nd.set, "name", { value: "set " + label, configurable: true }); }
+          Object.defineProperty(P, key, nd);
+        }
+      }
+    }
+  }
+  // the other platform interfaces' brand checks (WebIDL 3.7.6, 3.7.7): an
+  // operation or attribute called on an object that is not of its
+  // interface throws (a promise's rejects); the interfaces whose objects
+  // are the window's own (navigator, screen, history...): those objects
+  // alone, not one made from their prototype. Google's sign-in calls
+  // Navigator's webdriver getter on the window, plugins and mimeTypes on
+  // a plain object (Chrome: "Illegal invocation"), seeing a navigator
+  // patched by automation otherwise. EventTarget and Window: not here
+  // (the global object is theirs)
+  let otherBrandsDone = false;
+  function brandOtherInterfaces() {
+    if (otherBrandsDone) return;
+    otherBrandsDone = true;
+    const illegal = () => new TypeError("Illegal invocation");
+    const sameInterface = (o, name) => {
+      for (let p = Object.getPrototypeOf(o); p; p = Object.getPrototypeOf(p))
+        if (Object.prototype.hasOwnProperty.call(p, "constructor") && p.constructor && p.constructor.name === name) return true;
+      return false;
+    };
+    const skip = new Set(["EventTarget", "Window", "Node"]);
+    // (Storage's objects: proxies, their getters called on what they wrap)
+    const singleInterfaces = new Set(["Navigator", "Screen", "History", "Location", "Performance", "VisualViewport", "Crypto",
+                                      "CustomElementRegistry", "BarProp"]);
+    for (const k of Object.getOwnPropertyNames(g)) {
+      if (!/^[A-Z]/.test(k) || skip.has(k)) continue;
+      let C;
+      try { C = g[k]; } catch (e) { continue; }
+      if (typeof C !== "function" || !C.prototype || C.prototype === Object.prototype) continue;
+      if (C.prototype instanceof Node || g instanceof C) continue;
+      let src = "";
+      try { src = sourceText.call(C); } catch (e) { continue; }
+      if (src.includes("[native code]")) continue;
+      // (an interface whose objects are the window's own: those alone)
+      const own = singleInterfaces.has(k) ? Object.getOwnPropertyNames(g).map(n => { try { return g[n]; } catch (e) { return null; } })
+        .filter(v => v !== null && typeof v === "object" && Object.getPrototypeOf(v) === C.prototype) : [];
+      const singles = own.length ? new WeakSet(own) : null;
+      const name = C.name, P = C.prototype;
+      const ok = o => o !== null && (typeof o === "object" || typeof o === "function")
+                      && (singles ? singles.has(o) || (!(o instanceof C) && sameInterface(o, name)) : (o instanceof C || sameInterface(o, name)));
+      for (const key of Reflect.ownKeys(P)) {
+        if (key === "constructor" || (typeof key === "string" && key.startsWith("__"))) continue;
+        const d = Object.getOwnPropertyDescriptor(P, key);
+        if (!d || !d.configurable) continue;
+        const label = typeof key === "symbol" ? "" : key;
+        if (typeof d.value === "function") {
+          const f = d.value;
+          const w = { [label]: function (...a) { if (!ok(this)) throw illegal(); return f.apply(this, a); } }[label];
+          Object.defineProperty(w, "length", { value: f.length, configurable: true });
+          Object.defineProperty(P, key, { ...d, value: w });
+        } else if (d.get || d.set) {
+          const gt = d.get, st = d.set, nd = { ...d };
+          if (gt) { nd.get = { [label]: function () { if (!ok(this)) throw illegal(); return gt.call(this); } }[label];
+                    Object.defineProperty(nd.get, "name", { value: "get " + label, configurable: true }); }
+          if (st) { nd.set = { [label]: function (v) { if (!ok(this)) throw illegal(); return st.call(this, v); } }[label];
+                    Object.defineProperty(nd.set, "name", { value: "set " + label, configurable: true }); }
+          Object.defineProperty(P, key, nd);
+        }
+      }
+    }
+  }
   function markBuiltins() {
     const seen = new WeakSet();
     const visit = (o, depth) => {
