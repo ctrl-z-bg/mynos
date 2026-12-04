@@ -152,6 +152,10 @@ let now = Unix.gettimeofday
 (* ARIADNE_DEBUG: what takes time (the page's stages, the pictures, slow
    frames), in the kernel log, in ms since the start *)
 let debug = Sys.getenv_opt "ARIADNE_DEBUG" <> None
+let trace_class = Sys.getenv_opt "ARIADNE_TRACE_CLASS"
+let contains s k =
+  let n = String.length s and m = String.length k in
+  let rec go i = i + m <= n && (String.sub s i m = k || go (i + 1)) in go 0
 let t_start = now ()
 (* a message's data: URLs, as their type and size (an inline svg's are long) *)
 let short_data m =
@@ -813,13 +817,22 @@ let restyle_at l ~width ~height =
         (* (the tree's changes all among the scripts': theirs, and the
            parser's while they share its layout, Treebuilder.watch) *)
         let tracked = l.session <> None || l.sharing in
+        (* (ARIADNE_STYLE_CHECK: both cascades at one instant, the
+           animations' clock held: their values are of the moment, a
+           later one's not comparable; restored after the check) *)
+        let held = if style_check && prev <> None then begin
+            let saved = !Style.clock and t = !Style.clock () in
+            Style.clock := (fun () -> t); Some saved
+          end else None in
         let s = Style.compute ?prev ~animated ?targets ~tracked ~width ~height l.sheets l.doc in l.styled <- Some (width, s);
         let tc1 = now () in
         (* ARIADNE_STYLE_CHECK: a restyle of the changes alone checked
            against one of all (the elements whose styles differ, named) *)
         if style_check && prev <> None then begin
           let counts = !Style.last_counts in
+          let restore = Style.snapshot_anim () in
           let all = Style.compute ~width ~height l.sheets l.doc in
+          restore ();
           Style.last_counts := counts;
           let bad = ref [] and n = ref 0 and animated = ref 0 in
           (* (an element animated or in transition: its value is of the
@@ -828,7 +841,10 @@ let restyle_at l ~width ~height =
           List.iter (fun (x : Dom.node) -> Hashtbl.replace running x.id ()) (Style.running_animations l.doc);
           Dom.iter (fun d -> match Style.get s d, Style.get all d with
               | a, b when (try a = b with Invalid_argument _ -> true) -> ()
-              | _ when Hashtbl.mem running d.id -> incr animated
+              (* (or under one: what it inherits is of the moment too) *)
+              | _ when Hashtbl.mem running d.id
+                       || (let rec up (x : Dom.node) = match x.parent with
+                           | Some p -> Hashtbl.mem running p.id || up p | None -> false in up d) -> incr animated
               | a, b ->
                 incr n;
                 if List.length !bad < 5 then begin
@@ -848,13 +864,46 @@ let restyle_at l ~width ~height =
                       let ins (st : Style.t) = String.concat " " (Array.to_list (Array.map (function
                           | Style.Auto -> "auto" | Style.Len (p, c) -> Printf.sprintf "%g+%g%%" p c) st.inset)) in
                       let names (st : Style.t) = String.concat "," (List.map fst st.extra) in
-                      Printf.sprintf "; inset %s vs %s; extra %s vs %s" (ins a) (ins b) (names a) (names b)
+                      let anc_running = let rec up (x : Dom.node) = match x.parent with
+                          | Some p -> Hashtbl.mem running p.id || up p | None -> false in up d in
+                      Printf.sprintf "; inset %s vs %s; extra %s vs %s; bg %s vs %s; color %06x/%d vs %06x/%d; t_props %s; running %b, an ancestor %b; class %s"
+                        (ins a) (ins b) (names a) (names b) (Argb.to_hex a.background) (Argb.to_hex b.background)
+                        a.color a.color_a b.color b.color_a (String.concat "," a.t_props) (Hashtbl.mem running d.id) anc_running
+                        (Option.value (Dom.attr d "class") ~default:"")
+                      ^ (let seen = Option.value (Hashtbl.find_opt Style.trans_seen d.id) ~default:[]
+                         and run = Option.value (Hashtbl.find_opt Style.trans_running d.id) ~default:[] in
+                         Printf.sprintf "; now %.3f; seen bg %s; running %s"
+                           (!Style.clock ())
+                           (match List.assoc_opt "background-color" seen with Some v -> Css.to_string v | None -> "-")
+                           (String.concat " | " (List.map (fun (p, f, t, st, du, _) ->
+                                Printf.sprintf "%s %s->%s @%.3f %.2fs" p (Css.to_string f) (Css.to_string t) st du) run)))
                     | _ -> "" in
                   bad := Printf.sprintf "%s#%s [%s%s]" (path d 4) (Option.value (Dom.attr d "id") ~default:"") fields ext :: !bad
                 end) l.doc;
           trace "style check: %s%s" (if !n = 0 then "the same" else Printf.sprintf "%d elements differ (%s)" !n (String.concat ", " (List.rev !bad)))
             (if !animated > 0 then Printf.sprintf " (%d animated, not compared)" !animated else "")
         end;
+        Option.iter (fun saved -> Style.clock := saved) held;
+        (* (ARIADNE_TRACE_CLASS=SUBSTRING: the elements of such a class at
+           each restyle, their background before and after, whether the
+           changes named them; a debugging aid) *)
+        (match trace_class with
+         | Some k ->
+           Dom.iter (fun d ->
+               match Dom.attr d "class" with
+               | Some c when contains c k ->
+                 let bg st = match Option.bind st (fun st -> Style.get st d) with
+                   | Some (x : Style.t) -> Argb.to_hex x.background | None -> "-" in
+                   let named = match dirt with
+                     | Some (r, ch, chg) ->
+                       String.concat "" [ (if Hashtbl.mem r d.id then "root " else ""); (if Hashtbl.mem ch d.id then "check " else "");
+                                          (if Hashtbl.mem chg d.id then "attrs " else "") ]
+                     | None -> "all" in
+                   trace "trace class %s#%d: bg %s -> %s (%s) animated %b running %b clock %.3f" k d.id
+                     (bg (Option.map snd before)) (bg (Some s)) named (Hashtbl.mem animated d.id)
+                     (Hashtbl.mem Style.trans_running d.id) (!Style.clock ())
+               | _ -> ()) l.doc
+         | None -> ());
         if prev <> None && only_free && snd !Style.last_counts = 0 then unchanged := true;
         if debug then trace "cascade: computed in %.0f ms (%d kept, %d computed; %s)" ((now () -. tc0) *. 1000.)
             (fst !Style.last_counts) (snd !Style.last_counts) !Style.last_skip;

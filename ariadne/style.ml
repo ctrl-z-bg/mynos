@@ -984,10 +984,12 @@ let timing_of (v : cv list) : (float -> float) option =
      | _ -> None)
   | _ -> None
 
-(* a colour's channels, its alpha 0 to 255 (0xAARRGGBB, an alpha byte of
-   0 an opaque colour's, 0 transparent) *)
+(* a colour's channels, its alpha 0 to 255, as [color] parses it (an
+   opaque one's alpha byte 255: 0 is transparent, rgba(255,255,255,0)'s;
+   taking a byte of 0 for opaque made a transition from a transparent
+   white start opaque, and its alpha 0.55 halfway to 0.1: bsk.edu's tabs) *)
 let rgba_of c =
-  let a = if Argb.equal c Argb.transparent then 0 else (let a = Argb.alpha c in if a = 0 then 255 else a) in
+  let a = Argb.alpha c in
   let c = Argb.rgb c in
   (float ((c lsr 16) land 255), float ((c lsr 8) land 255), float (c land 255), float a)
 
@@ -2814,6 +2816,27 @@ let css_holds : (int * string * int, css_hold) Hashtbl.t = Hashtbl.create 8
 let anim_info : (int, (string * int * float * float * float * string * string * string) list) Hashtbl.t = Hashtbl.create 16
 (* each document's @keyframes as its last cascade had them (getKeyframes) *)
 let doc_keyframes : (int, (string, keyframes) Hashtbl.t) Hashtbl.t = Hashtbl.create 4
+
+(* the animations' and transitions' state, saved: a function that puts it
+   back (ARIADNE_STYLE_CHECK's second cascade, of all, which would else
+   advance and end transitions the window's own styles never saw end) *)
+let snapshot_anim () =
+  Mutex.protect anim_lock (fun () ->
+      let copy t = Hashtbl.copy t in
+      let starts = copy anim_starts and phases = copy anim_phases and seen = copy trans_seen
+      and running = copy trans_running and holds = copy css_holds and info = copy anim_info
+      and scripts = copy script_anims and kf = copy doc_keyframes and n = !anim_state_n
+      and events = Queue.copy anim_events
+      and anim = Hashtbl.fold (fun k v acc -> (k, Hashtbl.copy v) :: acc) animating [] in
+      fun () ->
+        Mutex.protect anim_lock (fun () ->
+            let put t c = Hashtbl.reset t; Hashtbl.iter (Hashtbl.replace t) c in
+            put anim_starts starts; put anim_phases phases; put trans_seen seen; put trans_running running;
+            put css_holds holds; put anim_info info; put script_anims scripts; put doc_keyframes kf;
+            anim_state_n := n;
+            Queue.clear anim_events; Queue.transfer (Queue.copy events) anim_events;
+            Hashtbl.reset animating;
+            List.iter (fun (k, v) -> Hashtbl.replace animating k v) anim))
 let script_n = ref 0
 
 (* an animation's place in its effect (Web Animations 1, 4.8-4.11): its
