@@ -386,6 +386,28 @@ let sources () =
    let ff = match Style.get st (el "i") with Some s -> s.Style.font_family = "Foo" | None -> false in
    check "style: the CSS-wide keywords on every property (box-sizing: inherit; min-height: initial)"
      (bb "c" && not (bb "d") && not (bb "e") && fill && mh && ff));
+  (* box-sizing: inherit on a text field, its form border-box (by a
+     universal rule the field's own rule overrides): border-box; width
+     100% of its form (Repubblica's hidden menu: its search box 59px
+     wider than the form, out of the menu over the page) *)
+  (let doc = Html.parse {|<style>body{margin:0}.nav *{-webkit-box-sizing:border-box;box-sizing:border-box}.nav__search input[type=search]{padding:6px 12px;padding-right:45px;border:1px solid #000;width:100%;display:block;-webkit-box-sizing:inherit;box-sizing:inherit}</style><div class=nav style="width:405px"><form class=nav__search><input id=q type=search></form></div>|} in
+   let sheets = List.concat_map (function Style.Inline_sheet (t, media) -> [ Style.parse_sheet ?media t ] | _ -> []) (Style.sources doc) in
+   let st = Style.compute ~width:800 ~height:600 sheets doc in
+   let page = Layout.layout ~width:800 ~height:600 st doc in
+   let q = Option.get (Dom.find (fun n -> Dom.attr n "id" = Some "q") doc) in
+   let bb = match Style.get st q with Some s -> s.Style.border_box | None -> false in
+   let w = match Layout.element_box (Layout.index page) q with Some r -> r.Layout.rw | None -> -1 in
+   if not (bb && w = 405) then Printf.printf "search field: border_box %b width %d\n" bb w;
+   check "style: box-sizing: inherit on a field, from its form's universal rule" (bb && w = 405));
+  (* cursor (CSS UI 4): inherited; its keyword after any images; a
+     descendant's own over it (YouTube's consent buttons: cursor: pointer,
+     the arrow shown over them) *)
+  (let doc = Html.parse {|<style>button{cursor:url(hand.cur) 4 4,pointer}#d{cursor:default}</style><button id=b><span id=s>Accept</span></button><div id=d><button id=e>x</button></div><p id=p>t</p>|} in
+   let sheets = List.concat_map (function Style.Inline_sheet (t, media) -> [ Style.parse_sheet ?media t ] | _ -> []) (Style.sources doc) in
+   let st = Style.compute ~width:800 ~height:600 sheets doc in
+   let cur id = match Style.get st (Option.get (Dom.find (fun n -> Dom.attr n "id" = Some id) doc)) with Some s -> s.Style.cursor | None -> "?" in
+   check "style: cursor, inherited, its keyword after its images"
+     (cur "b" = "pointer" && cur "s" = "pointer" && cur "d" = "default" && cur "e" = "pointer" && cur "p" = "auto"));
   (* an image's max-height: 100% in an inline (a picture): of its containing
      block's height, the block container's (Google's doodle: 500x200 in a
      150px box, drawn over the search box) *)

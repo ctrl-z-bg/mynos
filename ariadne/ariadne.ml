@@ -3986,13 +3986,26 @@ incr frames_painted;
          st.hover <- Option.map (fun (k : Layout.link) -> Url.resolve c.base k.href)
              (link_in cp (ui.Gui.mx - cox) (ui.Gui.my - coy))
        | None -> ());
-      if st.hover <> None then ui.Gui.pointer <- Display.Hand;
-      (match control_at ui.Gui.mx ui.Gui.my with
-       | Some (node, _, _, _, _, _) when st.popup = None ->
-         (match Forms.kind node with
-          | Forms.Field _ | Forms.Area -> ui.Gui.pointer <- Display.Text
+      (* the pointer (CSS UI 4, 8.1): the cursor of the element under it
+         (inherited); pointer, the hand; text, the I-beam; any other the
+         arrow (the only shapes the display has); auto, the user agent's:
+         over a link the hand, over a text field the I-beam *)
+      let cursor = match hit_at ui.Gui.mx ui.Gui.my, st.shown.styled with
+        | Some n, Some (_, styles) when st.popup = None ->
+          Option.fold ~none:"auto" ~some:(fun (s : Style.t) -> s.cursor) (Style.get styles n)
+        | _ -> "auto" in
+      (match cursor with
+       | "pointer" -> ui.Gui.pointer <- Display.Hand
+       | "text" | "vertical-text" -> ui.Gui.pointer <- Display.Text
+       | "auto" ->
+         if st.hover <> None then ui.Gui.pointer <- Display.Hand;
+         (match control_at ui.Gui.mx ui.Gui.my with
+          | Some (node, _, _, _, _, _) when st.popup = None ->
+            (match Forms.kind node with
+             | Forms.Field _ | Forms.Area -> ui.Gui.pointer <- Display.Text
+             | _ -> ())
           | _ -> ())
-       | _ -> ());
+       | _ -> ui.Gui.pointer <- Display.Arrow);
       if List.mem "\027" ui.Gui.keys then st.popup <- None;
       (* a click: an event for the scripts at what is under it (the
          innermost element with a box there: Layout.element_at); its

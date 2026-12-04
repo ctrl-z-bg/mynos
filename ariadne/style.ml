@@ -112,6 +112,7 @@ type t = {
   mutable border_box : bool;
   mutable visible : bool;
   mutable pointer_events : bool;      (* pointer-events: auto (true), none: what hit testing finds *)
+  mutable cursor : string;            (* cursor (CSS UI 4): its keyword, after any images (auto) *)
   mutable list_style : string;
   mutable custom : cv list Smap.t;
   (* (how it was made: the parent's map, then the element's own custom
@@ -218,7 +219,7 @@ let initial () = {
   margin = Array.make 4 (Len (0., 0.)); padding = Array.make 4 (Len (0., 0.));
   border_width = Array.make 4 3.; border_style = Array.make 4 false; border_color = Array.make 4 (-1); border_declared = false;
   width = Auto; height = Auto; min_width = Auto; max_width = Auto;
-  min_height = Auto; max_height = Auto; border_box = false; visible = true; pointer_events = true;
+  min_height = Auto; max_height = Auto; border_box = false; visible = true; pointer_events = true; cursor = "auto";
   list_style = "disc"; custom = Smap.empty; custom_from = Smap.empty; custom_own = [];
   clear = "none"; inset = Array.make 4 Auto; overflow_clip = false; overflow_bfc = false; scroll_x = false; scroll_y = false; scrollable_y = false;
   clipped = false; vertical_align = "baseline"; va_len = Len (0., 0.);
@@ -257,7 +258,7 @@ let inherit_from p =
   s.color <- p.color; s.color_a <- p.color_a; s.text_fill <- p.text_fill; s.font_size <- p.font_size; s.font_weight <- p.font_weight;
   s.italic <- p.italic; s.font_family <- p.font_family; s.line_height <- p.line_height;
   s.text_align <- p.text_align; s.legacy_align <- p.legacy_align; s.text_indent <- p.text_indent; s.white_space <- p.white_space;
-  s.transform <- p.transform; s.visible <- p.visible; s.pointer_events <- p.pointer_events; s.list_style <- p.list_style;
+  s.transform <- p.transform; s.visible <- p.visible; s.pointer_events <- p.pointer_events; s.cursor <- p.cursor; s.list_style <- p.list_style;
   s.custom <- p.custom; s.custom_from <- p.custom; s.scope <- p.scope;
   s.border_spacing <- p.border_spacing;
   s.border_collapse <- p.border_collapse;
@@ -1412,6 +1413,10 @@ let rec apply ctx (s : t) (parent : t) name (v : cv list) =
   (* (CSS UI 4; SVG's values all but none hit as auto does here) *)
   | "pointer-events" ->
     (match ident v with Some "none" -> s.pointer_events <- false | Some _ -> s.pointer_events <- true | None -> ())
+  (* cursor (CSS UI 4, 8.1): images (none drawn) then a keyword, the one
+     shown *)
+  | "cursor" ->
+    (match List.rev (idents v) with k :: _ -> s.cursor <- String.lowercase_ascii k | [] -> ())
   | "list-style-type" -> Option.iter (fun t -> s.list_style <- t) (ident v)
   | "clear" -> Option.iter (fun c -> s.clear <- c) (ident v)
   | "top" | "right" | "bottom" | "left" -> len (fun l -> s.inset.(side_index name) <- l)
@@ -1837,7 +1842,7 @@ let applied = [
   "place-items"; "position"; "right"; "row-gap"; "stroke"; "stroke-width"; "text-align"; "text-decoration";
   "text-decoration-line"; "text-indent"; "text-transform"; "text-wrap"; "text-wrap-mode"; "top"; "transform";
   "translate"; "rotate"; "scale"; "transform-origin"; "border-radius"; "border-top-left-radius";
-  "border-top-right-radius"; "border-bottom-right-radius"; "border-bottom-left-radius"; "vertical-align"; "visibility"; "pointer-events"; "white-space"; "white-space-collapse"; "width" ]
+  "border-top-right-radius"; "border-bottom-right-radius"; "border-bottom-left-radius"; "vertical-align"; "visibility"; "pointer-events"; "cursor"; "white-space"; "white-space-collapse"; "width" ]
 let known = applied
 
 (* ---- media queries ---- *)

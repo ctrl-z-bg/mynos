@@ -1539,7 +1539,14 @@ let replaced o (n : Dom.node) (st : Style.t) ~cw =
      || (Forms.kind n <> Forms.Not_control && not (Dom.is_html n "button")) then
     match atomic o n st ~cw with
     | Some (Box { w; h; nested = Some (_, b); _ }) when not st.border_box -> Some (w - 2 * b, h - 2 * b, None)
-    | Some (Box { w; h; img; _ }) -> Some (w, h, img)
+    | Some (Box { w; h; img; _ }) ->
+      (* (its content box, the block's to frame: box-sizing: border-box
+         and a size given, that size its border box, as with_insets
+         takes it; its padding and border within it, CSS Sizing 3, 4.4) *)
+      let bdr i = int_of_float (border st i) and pad i = max 0 (px st.padding.(i) ~of_:cw) in
+      let w = if st.border_box && not (is_auto st.width) then max 0 (w - bdr 1 - bdr 3 - pad 1 - pad 3) else w
+      and h = if st.border_box && not (is_auto st.height) then max 0 (h - bdr 0 - bdr 2 - pad 0 - pad 2) else h in
+      Some (w, h, img)
     | _ -> None
   else None
 
