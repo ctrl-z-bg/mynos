@@ -78,6 +78,7 @@ type t = {
   mutable legacy_box : bool;          (* display: -webkit-box or -webkit-inline-box (a flex container whose direction is its orient's) *)
   mutable box_vertical : bool;        (* -webkit-box-orient: vertical or block-axis *)
   mutable line_clamp : int;           (* line-clamp, -webkit-line-clamp: its lines at most (0: none) *)
+  mutable clamp_std : bool;           (* the unprefixed line-clamp set it (any block container's), not -webkit-'s *)
   mutable background : Argb.t;        (* 0xAARRGGBB; alpha 0: transparent *)
   mutable font_size : float;
   mutable font_weight : int;
@@ -113,6 +114,7 @@ type t = {
   mutable visible : bool;
   mutable pointer_events : bool;      (* pointer-events: auto (true), none: what hit testing finds *)
   mutable cursor : string;            (* cursor (CSS UI 4): its keyword, after any images (auto) *)
+  mutable text_overflow : string option;  (* text-overflow (CSS Overflow 3): the end edge's marker ("…" for ellipsis); None: clip *)
   mutable list_style : string;
   mutable custom : cv list Smap.t;
   (* (how it was made: the parent's map, then the element's own custom
@@ -212,14 +214,14 @@ type t = {
 
 let initial () = {
   display = Inline; position = Static; float_ = "none"; color = 0x000000; color_a = 255; text_fill = Argb.none;
-  bg_clip_text = false; legacy_box = false; box_vertical = false; line_clamp = 0; background = Argb.transparent;
+  bg_clip_text = false; legacy_box = false; box_vertical = false; line_clamp = 0; clamp_std = false; background = Argb.transparent;
   font_size = 16.; font_weight = 400; italic = false; font_family = "serif";
   line_height = Lh_normal; text_align = Left; legacy_align = None; text_indent = Len (0., 0.); white_space = Normal;
   underline = false; line_through = false; overline = false; transform = No_transform;
   margin = Array.make 4 (Len (0., 0.)); padding = Array.make 4 (Len (0., 0.));
   border_width = Array.make 4 3.; border_style = Array.make 4 false; border_color = Array.make 4 Argb.none; border_declared = false;
   width = Auto; height = Auto; min_width = Auto; max_width = Auto;
-  min_height = Auto; max_height = Auto; border_box = false; visible = true; pointer_events = true; cursor = "auto";
+  min_height = Auto; max_height = Auto; border_box = false; visible = true; pointer_events = true; cursor = "auto"; text_overflow = None;
   list_style = "disc"; custom = Smap.empty; custom_from = Smap.empty; custom_own = [];
   clear = "none"; inset = Array.make 4 Auto; overflow_clip = false; overflow_bfc = false; scroll_x = false; scroll_y = false; scrollable_y = false;
   clipped = false; vertical_align = "baseline"; va_len = Len (0., 0.);
@@ -1419,6 +1421,17 @@ let rec apply ctx (s : t) (parent : t) name (v : cv list) =
      shown *)
   | "cursor" ->
     (match List.rev (idents v) with k :: _ -> s.cursor <- String.lowercase_ascii k | [] -> ())
+  (* text-overflow (CSS Overflow 3, 3.2): one value, the end edge's; two,
+     the line's left then right (the end's, left to right, the second):
+     ellipsis, a string, or clip (fade: clipped) *)
+  | "text-overflow" ->
+    let marker = function
+      | Tok (Ident i) when String.lowercase_ascii i = "ellipsis" -> Some "\u{2026}"
+      | Tok (String t) -> Some t
+      | _ -> None in
+    (match List.filter (fun c -> c <> Tok Whitespace) v with
+     | [ a ] | [ _; a ] -> s.text_overflow <- marker a
+     | _ -> ())
   | "list-style-type" -> Option.iter (fun t -> s.list_style <- t) (ident v)
   | "clear" -> Option.iter (fun c -> s.clear <- c) (ident v)
   | "top" | "right" | "bottom" | "left" -> len (fun l -> s.inset.(side_index name) <- l)
@@ -1433,7 +1446,7 @@ let rec apply ctx (s : t) (parent : t) name (v : cv list) =
      vertical -webkit-box): the box as tall as its first lines *)
   | "line-clamp" | "-webkit-line-clamp" ->
     (match List.filter (fun c -> c <> Tok Whitespace) v with
-     | [ Tok (Number (n, true)) ] when n >= 1. -> s.line_clamp <- int_of_float n
+     | [ Tok (Number (n, true)) ] when n >= 1. -> s.line_clamp <- int_of_float n; s.clamp_std <- name = "line-clamp"
      | [ Tok (Ident "none") ] -> s.line_clamp <- 0
      | _ -> ())
   | "-webkit-box-orient" ->
@@ -1844,7 +1857,7 @@ let applied = [
   "place-items"; "position"; "right"; "row-gap"; "stroke"; "stroke-width"; "text-align"; "text-decoration";
   "text-decoration-line"; "text-indent"; "text-transform"; "text-wrap"; "text-wrap-mode"; "top"; "transform";
   "translate"; "rotate"; "scale"; "transform-origin"; "border-radius"; "border-top-left-radius";
-  "border-top-right-radius"; "border-bottom-right-radius"; "border-bottom-left-radius"; "vertical-align"; "visibility"; "pointer-events"; "cursor"; "white-space"; "white-space-collapse"; "width" ]
+  "border-top-right-radius"; "border-bottom-right-radius"; "border-bottom-left-radius"; "vertical-align"; "visibility"; "pointer-events"; "cursor"; "text-overflow"; "white-space"; "white-space-collapse"; "width" ]
 let known = applied
 
 (* ---- media queries ---- *)
@@ -2889,6 +2902,21 @@ let last_skip = ref ""
 (* the last cascade's phases and their times (ms), in reverse (prof_clock) *)
 let phases : (string * float) list ref = ref []
 
+(* where these sheets' rules have :hover (Selector.hover_where, all
+   theirs or'ed): asked as the hovered element changes; kept for the same
+   sheets *)
+let hover_memo : (sheet list * int) option ref = ref None
+let hover_lock = Mutex.create ()
+let sheets_hover sheets =
+  let same a b = List.length a = List.length b && List.for_all2 ( == ) a b in
+  match Mutex.protect hover_lock (fun () -> !hover_memo) with
+  | Some (s, v) when same s sheets -> v
+  | _ ->
+    let v = List.fold_left (fun acc (s : sheet) ->
+        List.fold_left (fun acc (r : rule) -> acc lor Selector.hover_where r.sel) acc s.rules) 0 sheets in
+    Mutex.protect hover_lock (fun () -> hover_memo := Some (sheets, v));
+    v
+
 (* whether these sheets have a rule with :has(): asked at each restyle, a
    walk of all their rules (5500 on radio24, 1 ms); kept for the same
    sheets *)
@@ -3246,7 +3274,7 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
         match d.name with
         | "display" -> s.display <- src.display; s.legacy_box <- src.legacy_box
         | "-webkit-box-orient" -> s.box_vertical <- src.box_vertical
-        | "line-clamp" | "-webkit-line-clamp" -> s.line_clamp <- src.line_clamp
+        | "line-clamp" | "-webkit-line-clamp" -> s.line_clamp <- src.line_clamp; s.clamp_std <- src.clamp_std
         | "color" -> s.color <- src.color; s.color_a <- src.color_a
         | "-webkit-text-fill-color" -> s.text_fill <- src.text_fill
         | "background-clip" | "-webkit-background-clip" -> s.bg_clip_text <- src.bg_clip_text
@@ -3303,6 +3331,19 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
       (* (a legacy box: its direction its orient's, flex-direction not
          applying to it) *)
       if s.legacy_box then s.flex_direction <- (if s.box_vertical then "column" else "row");
+      (* CSS Display 3, 2.7: a flex or grid container's children, its
+         items, blockified: their display's block-level equivalent (an
+         inline span, a flex item: a block, its overflow clipped, its
+         lines its own: GitHub's latest commit's message) *)
+      (match parent.display with
+       | Flex | Inline_flex | Grid | Inline_grid when not is_root && node <> None ->
+         s.display <- (match s.display with
+             | Inline | Inline_block -> Block
+             | Inline_flex -> Flex
+             | Inline_grid -> Grid
+             | Table_row | Table_cell | Table_group | Table_caption | Table_column -> Block
+             | d -> d)
+       | _ -> ());
       s
   (* CSS Animations 3: an element's animations at the clock's time *)
   and animate (n : Dom.node) s parent ctx decls =

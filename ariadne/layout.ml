@@ -279,6 +279,12 @@ type recorded = {
   r_oprefix : int list; r_oseq : int; mutable r_otop : int;
 }
 
+(* a line-clamp box (CSS Overflow 4, 5: line-clamp, max-lines with
+   block-ellipsis and continue: discard): its lines at most [cmax]; those
+   laid out in it so far; the [cmax]th's bottom (-1: not reached); its
+   style (the ellipsis') *)
+type clamp = { cmax : int; mutable ccount : int; mutable cbottom : int; cst : Style.t }
+
 type out = {
   items_ : item Buf.t;
   links_ : link Buf.t;
@@ -289,6 +295,7 @@ type out = {
   vw : int;
   vh : int;
   mutable dry : int;                                  (* > 0: measuring, nothing emitted *)
+  mutable clamp : clamp option;                       (* the line-clamp box being laid out (CSS Overflow 4): its lines counted *)
   mutable firstbl : int;                              (* the first and last in-flow line boxes' baselines (y) in the box *)
   mutable lastbl : int;                               (* being laid out; -1: none yet (block's result: fbl, lbl) *)
   mutable item_bl : bool;                             (* measuring: flex and grid items' baselines too (an inline flex's...) *)
@@ -457,9 +464,12 @@ let rec compare_okeys (a : int list) (b : int list) = match a, b with
 let add_item o it zk =
   Buf.add_last o.items_ it; Buf.add_last o.zkeys_ zk; Buf.add_last o.okeys_ (next_okey o)
 
+(* (past a line-clamp box's last line: its content discarded) *)
+let clamp_passed o = match o.clamp with Some c -> c.ccount > c.cmax | None -> false
+
 let emit o it =
   let it = with_op o it in
-  if o.dry = 0 then Option.iter (fun it -> add_item o it o.zkey) (clipped o it)
+  if o.dry = 0 && not (clamp_passed o) then Option.iter (fun it -> add_item o it o.zkey) (clipped o it)
 
 (* (a slot kept for a box's background, set once its height is known: cut
    by the clip as emitted items are) *)
@@ -2671,8 +2681,17 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
      grid resolves them against) *)
   let cbh0 = o.cbh in
   o.cbh <- (match st.display with Table | Grid | Inline_grid -> None | _ -> definite_h);
+  (* a line-clamp box (CSS Overflow 4: line-clamp on a block container;
+     -webkit-line-clamp on a vertical -webkit-box, the Compatibility
+     Standard's): its lines counted as its content is laid out *)
+  let clamp0 = o.clamp in
+  let is_clamp = st.line_clamp > 0
+                 && ((st.legacy_box && st.box_vertical)
+                     || (st.clamp_std && (match st.display with Block | List_item | Inline_block | Table_cell | Table_caption -> true | _ -> false))) in
+  let my_clamp = if is_clamp && o.dry = 0 then Some { cmax = st.line_clamp; ccount = 0; cbottom = -1; cst = st } else None in
+  if my_clamp <> None then o.clamp <- my_clamp;
   let content_h, esc_top, esc_bottom =
-    Fun.protect ~finally:(fun () -> o.cbh <- cbh0) (fun () ->
+    Fun.protect ~finally:(fun () -> o.cbh <- cbh0; o.clamp <- clamp0) (fun () ->
     (* a picture or a form control: no content laid out (a select's options) *)
     if repl <> None then (0, 0, 0) else
     match st.display with
@@ -2696,8 +2715,9 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
      legacy line-clamp): an auto height, its first lines' only (their
      line height each); the rest cut where it hides its overflow
      (radio24.it's cards, a third line of title over the summary) *)
-  let content_h = match definite_h with
-    | None when st.line_clamp > 0 && st.legacy_box && st.box_vertical ->
+  let content_h = match definite_h, my_clamp with
+    | None, Some { cbottom; _ } when cbottom >= 0 -> min content_h (cbottom - cy)
+    | None, _ when is_clamp ->
       min content_h (st.line_clamp * Metrics.line_height st)
     | _ -> content_h in
   (* (max-height, then min-height: the stronger, CSS 2.1 10.7) *)
@@ -3035,6 +3055,45 @@ and inline_layout o ~bfc (container : Style.t) atoms ~x ~y ~w ~depth =
     let lw = r - l in
     let width = List.fold_left (fun acc a -> acc + atom_width a) 0 line in
     let indent = if !first_line then px container.text_indent ~of_:w else 0 in
+    (* a line cut to end with [mk] in [mst]'s font and colour (beside it,
+       the characters and atomic boxes that fit; a word cut at its longest
+       prefix that fits) *)
+    let ellipsized line mk (mst : Style.t) =
+      match line with
+      | [] -> (line, width)
+      | first :: _ ->
+        let mf = Metrics.font mst in
+        let room = lw - indent - Fonts.width mf mk in
+        let rec keep acc used = function
+          | [] -> (List.rev acc, used)
+          | a :: rest ->
+            let aw = atom_width a in
+            if used + aw <= room then keep (a :: acc) (used + aw) rest
+            else match a.kind with
+              | Word s when room - used > 0 ->
+                (match List.rev (List.filter (fun (_, pw) -> pw <= room - used) (Fonts.prefix_widths a.font s)) with
+                 | (p, pw) :: _ when p <> "" -> (List.rev ({ a with kind = Word p } :: acc), used + pw)
+                 | _ -> (List.rev acc, used))
+              | _ -> (List.rev acc, used) in
+        let kept, used = keep [] 0 line in
+        let mark = { first with kind = Word mk; st = mst; font = mf; pfont = mf; dy = 0; owner = None; src = None;
+                                link = None; bg = Argb.transparent } in
+        (kept @ [ mark ], used + Fonts.width mf mk) in
+    (* a line-clamp box's lines counted (laid out, not measured): its last
+       one ending with an ellipsis if more follows it (block-ellipsis:
+       auto), those after it discarded (continue: discard) *)
+    let clamp_state = match o.clamp with
+      | Some c when o.dry = 0 ->
+        c.ccount <- c.ccount + 1;
+        if c.ccount > c.cmax then `Discard else if c.ccount = c.cmax && wrapped then `Last c else `Keep
+      | _ -> `Keep in
+    (* text-overflow (CSS Overflow 3, 3.2): a line past the end edge of a
+       block container whose overflow is not visible: cut, its marker at
+       the end in the container's font and colour *)
+    let line, width = match clamp_state, container.text_overflow with
+      | `Last c, _ -> ellipsized line "\u{2026}" c.cst
+      | _, Some mk when container.overflow_clip && indent + width > lw -> ellipsized line mk container
+      | _ -> (line, width) in
     (* above and below the baseline: each text's ascent and descent with its
        half of the leading; boxes sit on the baseline; the strut is the
        container's own *)
@@ -3107,6 +3166,7 @@ and inline_layout o ~bfc (container : Style.t) atoms ~x ~y ~w ~depth =
       | `Up up -> baseline - up
       | `Top -> line_y
       | `Bottom -> line_y + lh - bh in
+    if clamp_state <> `Discard then
     List.iter (fun a ->
         let aw = atom_width a + share a in
         let st = a.st in
@@ -3218,11 +3278,12 @@ and inline_layout o ~bfc (container : Style.t) atoms ~x ~y ~w ~depth =
         cx := !cx + aw) line;
     (* (a line box with content: the box's first and last baselines; one
        an inline-block in it laid out may have set, the line's after) *)
-    if List.exists (fun a -> match a.kind with Word _ | Box _ | Ibox _ -> true | _ -> false) line then begin
+    if clamp_state <> `Discard && List.exists (fun a -> match a.kind with Word _ | Box _ | Ibox _ -> true | _ -> false) line then begin
       if fb_line < 0 then o.firstbl <- baseline else o.firstbl <- fb_line;
       o.lastbl <- baseline
     end;
     y := !y + lh;
+    (match o.clamp with Some c when o.dry = 0 && c.ccount = c.cmax -> c.cbottom <- !y | _ -> ());
     first_line := false in
   let line = ref [] and lx = ref 0 in
   let avail () = let l, r = edges () in r - l - (if !first_line then px container.text_indent ~of_:w else 0) in
@@ -4838,7 +4899,7 @@ let rec layout ?(image = fun _ -> None) ?cache ?changed ?(scroll_of = fun _ -> (
     | None -> (Hashtbl.create 1024, Hashtbl.create 1024, Hashtbl.create 1, None) in
   let o = { items_ = Buf.create (); links_ = Buf.create (); hits_ = Buf.create (); frags_ = Buf.create ();
             anchors_ = []; styles;
-            vw = width; vh = height; dry = 0; firstbl = -1; lastbl = -1; item_bl = false; clip = None; cbh = Some height; op = 255; measures;
+            vw = width; vh = height; dry = 0; clamp = None; firstbl = -1; lastbl = -1; item_bl = false; clip = None; cbh = Some height; op = 255; measures;
             intrinsics; abs = [ ref [] ]; image; unsized_ = []; grids_ = []; grid_names = ([], 0, [], 0); caller = None;
             replay; dirty; recorded_ = Hashtbl.create (if cache = None then 1 else 256); scroll_of; scrollers_ = [];
             zkey = []; zctx = []; zkeys_ = Buf.create (); oprefix = []; oseq = 0; okeys_ = Buf.create (); item_keys = Hashtbl.create 64 } in
