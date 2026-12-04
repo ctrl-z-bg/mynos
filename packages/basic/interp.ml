@@ -56,6 +56,9 @@ type host = {
   command : string -> Value.t list -> unit;
   point : int -> int -> int;
   inkey : unit -> string;
+  held : unit -> int;
+      (** the keys held down now (STICK, STRIG): 1 up, 2 right, 4 down,
+          8 left, 16 space *)
   timer : unit -> float;                (* seconds, from the machine's start *)
   (* the things of 2026: each waits, with Esc (Interrupted) and its
      timeout heard, and raises Value.Error with the message to show *)
@@ -191,6 +194,7 @@ type event =
   | J_inkey of string * int             (* the same key (or none) n times *)
   | J_timer of float * int
   | J_play of bool * int                (* PLAY(n)'s answers, the same n times *)
+  | J_held of int * int                 (* the keys held down (STICK, STRIG), the same n times *)
   | J_answer of string * (string, string) result * string * loc option
       (** an ASK$, HTTP$ or CALL: its key, its result, what it was, where *)
   | J_interrupted                       (* Esc while waiting for one *)
@@ -284,7 +288,7 @@ let is_text_name n = String.ends_with ~suffix:"$" n
 let arity = function
   | "PI" | "INKEY$" | "TIMER" | "ERR$" | "ERL" | "PARENT" | "TASK" -> (0, 0)
   | "RECEIVE" | "LINK" -> (0, 1)
-  | "PLAY" | "HIT" -> (1, 1)
+  | "PLAY" | "HIT" | "STICK" | "STRIG" -> (1, 1)
   | "XSIZE" | "YSIZE" -> (0, 0)
   | "SPAWN" -> (1, max_int)
   | "ASK$" -> (1, 2)
@@ -858,7 +862,7 @@ let make_dim sizes text =
   if List.fold_left (fun acc n -> if n > 0 then acc * n else acc) 1 sizes > Value.max_elements
   || List.exists (fun n -> n > Value.max_elements) sizes then Value.too_large ();
   let rec build = function
-    | [] -> if text then Value.Str "" else Value.Num Number.zero
+    | [] -> if text then Value.Str "" else Value.Num (Number.of_int 0)
     | n :: rest ->
       if n < 0 then failf "DIM of %d elements" n;
       Value.new_list (Array.init n (fun _ -> build rest)) in
@@ -946,6 +950,34 @@ let get_play m k =
      | j -> m.journal <- J_play (p, 1) :: j);
     p
   end
+
+(* the keys held down (STICK, STRIG), asked at every frame: as TIMER *)
+let get_held m =
+  if going_back m && m.back_pos < Array.length m.back then begin
+    match m.back.(m.back_pos) with
+    | J_held (b, n) ->
+      if n > 1 then m.back.(m.back_pos) <- J_held (b, n - 1) else m.back_pos <- m.back_pos + 1;
+      (match m.journal with
+       | J_held (b', c) :: rest when b' = b -> m.journal <- J_held (b, c + 1) :: rest
+       | j -> m.journal <- J_held (b, 1) :: j);
+      b
+    | _ -> diverged ()
+  end else begin
+    let b = m.host.held () in
+    (match m.journal with
+     | J_held (b', c) :: rest when b' = b -> m.journal <- J_held (b, c + 1) :: rest
+     | j -> m.journal <- J_held (b, 1) :: j);
+    b
+  end
+
+(* STICK(0): the arrows held, as the MSX's joystick: 0 none, 1 up, then
+   clockwise to 8 up and left; opposite arrows cancel *)
+let stick_of b =
+  let v = (if b land 1 <> 0 then -1 else 0) + (if b land 4 <> 0 then 1 else 0)
+  and h = (if b land 8 <> 0 then -1 else 0) + (if b land 2 <> 0 then 1 else 0) in
+  match v, h with
+  | 0, 0 -> 0 | -1, 0 -> 1 | -1, 1 -> 2 | 0, 1 -> 3 | 1, 1 -> 4
+  | 1, 0 -> 5 | 1, -1 -> 6 | 0, -1 -> 7 | _ -> 8
 
 (* an answer from outside (ASK$, HTTP$, CALL): [live] asks, and raises
    Value.Error with the message to show, or Interrupted *)
@@ -1053,6 +1085,7 @@ let locked (h : host) =
     command = (fun k a -> w (fun () -> h.command k a));
     point = (fun x y -> w (fun () -> h.point x y));
     inkey = (fun () -> w h.inkey);
+    held = (fun () -> w h.held);
     playing = (fun k -> w (fun () -> h.playing k));
     query = (fun k a -> w (fun () -> h.query k a));
     ask = (fun s q t -> w (fun () -> h.ask s q t));
@@ -1396,6 +1429,17 @@ and builtin m f name args =
     let y = Number.to_int_round (num (arg 1)) in
     Value.Num (Number.of_int (m.host.point x y))
   | "INKEY$" -> if m.task_id > 0 then fail "Only the program reads the keys"; Value.Str (get_inkey m)
+  | "STICK" | "STRIG" ->
+    (* 0 the keyboard (the arrows, space); 1 and 2 the MSX's joystick
+       ports, with nothing plugged in *)
+    let k = int_arg name (arg 0) in
+    if k < 0 || k > (if name = "STICK" then 2 else 4) then failf "Out of domain in %s" name;
+    if m.task_id > 0 then fail "Only the program reads the keys";
+    if k <> 0 then (if name = "STICK" then Value.Num (Number.of_int 0) else Value.Bool false)
+    else begin
+      let b = get_held m in
+      if name = "STICK" then Value.Num (Number.of_int (stick_of b)) else Value.Bool (b land 16 <> 0)
+    end
   | "ASK$" ->
     let q = str (arg 0) in
     let timeout = if n = 2 then Number.to_float (num (arg 1)) else 60. in

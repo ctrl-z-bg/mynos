@@ -15,13 +15,17 @@
  * its samples from the sample table (a plain file, moov before or after
  * mdat) or from the movie fragments (moof, as Media Source Extensions and
  * DASH send them). The edit list's start and length drop the encoder's
- * priming and padding.
+ * priming and padding. The first video track that is H.264, AV1, VP9 or
+ * VP8 is read by a walk of its own sample table (V1: its samples' times
+ * from stts and ctts, less its edit list's start; its key frames from
+ * stss), a plain file's; not yet a fragmented one's.
  */
 
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include "media.h"
+#include "mse.h"
 
 static unsigned int u16(const unsigned char * p) { return p[0] << 8 | p[1]; }
 static unsigned int u32(const unsigned char * p) { return (unsigned int)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3]; }
@@ -52,6 +56,13 @@ struct mp4 {
   unsigned long long frag_at[FRAG_SAMPLES];
   unsigned int frag_size[FRAG_SAMPLES];
   int frag_n, frag_i;
+  /* a video track's (V1): its composition offsets, its sync samples, the
+     edit list's start (its ticks); the video's walk (its own struct, the
+     same moov) */
+  const unsigned char * ctts, * stss;
+  unsigned int ctts_n, stss_n, ctts_v1;
+  long long edit_start, duration_us;
+  struct mp4 * v;
 };
 
 /* a box in [b, b + n): 1 (*type, *body its contents, *len their bytes,
@@ -251,6 +262,121 @@ static int trak(struct media * m, struct mp4 * f, const unsigned char * b, unsig
   return 1;
 }
 
+/* the sample table of a track's stbl into f (its sizes, chunks, times):
+   0, or -1 (failed) */
+static int sample_table(struct media * m, struct mp4 * f, const unsigned char * stbl, unsigned long long sl)
+{
+  const unsigned char * p;
+  unsigned long long l;
+  if ((p = child(stbl, sl, T('s','t','s','z'), &l)) && l >= 12) {
+    f->fixed_size = u32(p + 4);
+    f->samples = u32(p + 8);
+    if (!f->fixed_size && (l - 12) / 4 < f->samples) return media_fail(m, "an MP4 stsz cut short"), -1;
+    f->stsz = p + 12;
+  }
+  else if ((p = child(stbl, sl, T('s','t','z','2'), &l)) && l >= 12) {
+    f->stz2_bits = p[7];
+    f->samples = u32(p + 8);
+    if ((f->stz2_bits != 4 && f->stz2_bits != 8 && f->stz2_bits != 16) ||
+        (l - 12) * 8 / (unsigned)f->stz2_bits < f->samples)
+      return media_fail(m, "an MP4 stz2 mediad does not read"), -1;
+    f->stz2 = p + 12;
+  }
+  if ((p = child(stbl, sl, T('s','t','c','o'), &l)) && l >= 8) {
+    f->chunks = u32(p + 4);
+    if ((l - 8) / 4 < f->chunks) return media_fail(m, "an MP4 stco cut short"), -1;
+    f->stco = p + 8;
+  }
+  else if ((p = child(stbl, sl, T('c','o','6','4'), &l)) && l >= 8) {
+    f->chunks = u32(p + 4);
+    if ((l - 8) / 8 < f->chunks) return media_fail(m, "an MP4 co64 cut short"), -1;
+    f->stco = p + 8;
+    f->co64 = 1;
+  }
+  if ((p = child(stbl, sl, T('s','t','t','s'), &l)) && l >= 8) {
+    f->stts_n = u32(p + 4);
+    if ((l - 8) / 8 < f->stts_n) return media_fail(m, "an MP4 stts cut short"), -1;
+    f->stts = p + 8;
+  }
+  if ((p = child(stbl, sl, T('s','t','s','c'), &l)) && l >= 8) {
+    f->stsc_n = u32(p + 4);
+    if ((l - 8) / 12 < f->stsc_n) return media_fail(m, "an MP4 stsc cut short"), -1;
+    f->stsc = p + 8;
+  }
+  return 0;
+}
+
+/* a video track (V1): the first that is H.264, AV1, VP9 or VP8, its
+   walk in f->v. 1 (taken), 0 (not one), -1 (failed) */
+static int vtrak(struct media * m, struct mp4 * f, const unsigned char * b, unsigned long long n)
+{
+  const unsigned char * mdia, * minf, * stbl, * p, * entry, * cfg = NULL;
+  unsigned long long l, ml, sl, el, cl = 0;
+  unsigned int type;
+  int kind;
+  struct mp4 * v;
+  if (!(mdia = child(b, n, T('m','d','i','a'), &ml))) return 0;
+  if (!(p = child(mdia, ml, T('h','d','l','r'), &l)) || l < 12 || u32(p + 8) != T('v','i','d','e')) return 0;
+  if (!(minf = child(mdia, ml, T('m','i','n','f'), &l))) return 0;
+  if (!(stbl = child(minf, l, T('s','t','b','l'), &sl))) return 0;
+  if (!(p = child(stbl, sl, T('s','t','s','d'), &l)) || l < 8 || u32(p + 4) < 1) return 0;
+  if (!box(p + 8, l - 8, &type, &entry, &el) || el < 78) return 0;
+  /* the VisualSampleEntry (78 bytes), then its boxes */
+  if (type == T('a','v','c','1') || type == T('a','v','c','3')) { kind = VCODEC_H264; cfg = child(entry + 78, el - 78, T('a','v','c','C'), &cl); }
+  else if (type == T('a','v','0','1')) { kind = VCODEC_AV1; cfg = child(entry + 78, el - 78, T('a','v','1','C'), &cl); }
+  else if (type == T('v','p','0','9')) kind = VCODEC_VP9;
+  else if (type == T('v','p','0','8')) kind = VCODEC_VP8;
+  else return 0;
+  if (kind == VCODEC_H264 && !cfg) return media_fail(m, "an MP4 H.264 track without its avcC"), -1;
+  if (!(v = f->v = calloc(1, sizeof *v))) return media_fail(m, "mediad: out of memory"), -1;
+  if ((p = child(b, n, T('t','k','h','d'), &l)) && l >= 24) v->track_id = u32(p + (p[0] == 1 ? 20 : 12));
+  if ((p = child(mdia, ml, T('m','d','h','d'), &l)) && l >= 24) v->scale = u32(p + (p[0] == 1 ? 20 : 12));
+  if ((p = child(mdia, ml, T('m','d','h','d'), &l)) && l >= 24 && v->scale) {
+    unsigned long long d = p[0] == 1 && l >= 32 ? u64(p + 24) : u32(p + 16);
+    if (d && d != (p[0] == 1 ? ~0ull : 0xFFFFFFFFull)) v->edit_start = -(long long)d;   /* (its duration: below) */
+  }
+  if (sample_table(m, v, stbl, sl) < 0) return -1;
+  if ((p = child(stbl, sl, T('c','t','t','s'), &l)) && l >= 8) {
+    v->ctts_n = u32(p + 4);
+    v->ctts_v1 = p[0] == 1;
+    if ((l - 8) / 8 < v->ctts_n) v->ctts_n = (unsigned int)((l - 8) / 8);
+    v->ctts = p + 8;
+  }
+  if ((p = child(stbl, sl, T('s','t','s','s'), &l)) && l >= 8) {
+    v->stss_n = u32(p + 4);
+    if ((l - 8) / 4 < v->stss_n) v->stss_n = (unsigned int)((l - 8) / 4);
+    v->stss = p + 8;
+  }
+  /* (the media's duration, for a video without sound: kept as a
+     negative edit_start until the edit list says the start) */
+  {
+    long long dur = -v->edit_start;
+    v->edit_start = 0;
+    unsigned long long xl;
+    if ((p = child(b, n, T('e','d','t','s'), &l)) && (p = child(p, l, T('e','l','s','t'), &xl)) && xl >= 8) {
+      unsigned int count = u32(p + 4), i, w = p[0] == 1 ? 8 : 4;
+      const unsigned char * q = p + 8;
+      for (i = 0; i < count && (unsigned long long)(q - p) + 2 * w + 4 <= xl; i++, q += 2 * w + 4) {
+        long long start = w == 8 ? (long long)u64(q + 8) : (int)u32(q + 4);
+        if (start < 0) continue;
+        v->edit_start = start;
+        break;
+      }
+    }
+    m->vcodec = kind;
+    m->vwidth = (int)u16(entry + 24);
+    m->vheight = (int)u16(entry + 26);
+    /* (the configuration: avcC's, av1C's, after their box's header) */
+    m->vconfig = cfg;
+    m->vconfig_len = (size_t)cl;
+    if (kind != VCODEC_H264 && kind != VCODEC_AV1) { m->vconfig = NULL; m->vconfig_len = 0; }
+    v->duration_us = dur > 0 && v->scale ? dur * 1000000 / v->scale : -1;
+  }
+  v->sample = v->in_chunk = v->chunk_samples = 0;
+  v->chunk = (unsigned int)-1;
+  return 1;
+}
+
 static int moov(struct media * m, struct mp4 * f, const unsigned char * b, unsigned long long n)
 {
   const unsigned char * p = b, * body;
@@ -259,6 +385,21 @@ static int moov(struct media * m, struct mp4 * f, const unsigned char * b, unsig
   if ((body = child(b, n, T('m','v','h','d'), &l)) && l >= 20)
     f->movie_scale = u32(body + (body[0] == 1 ? 20 : 12));
   f->fragmented = child(b, n, T('m','v','e','x'), &l) != NULL;
+  /* (the video's first: the sound's track ends the walk) */
+  {
+    const unsigned char * q = b, * qb;
+    unsigned long long ql = n, tl;
+    unsigned int t;
+    while (!f->fragmented && box(q, ql, &t, &qb, &tl)) {
+      if (t == T('t','r','a','k')) {
+        int r = vtrak(m, f, qb, tl);
+        if (r < 0) return MEDIA_ERROR;
+        if (r > 0) break;
+      }
+      ql -= (unsigned long long)(qb - q) + tl;
+      q = qb + tl;
+    }
+  }
   while (box(p, left, &type, &body, &l)) {
     if (type == T('t','r','a','k')) {
       int r;
@@ -285,7 +426,10 @@ static int moov(struct media * m, struct mp4 * f, const unsigned char * b, unsig
     left -= (unsigned long long)(body - p) + l;
     p = body + l;
   }
-  return media_fail(m, "no AAC, MP3 or Opus track in the MP4 file");
+  m->skip = 0;
+  m->limit = m->duration = -1;
+  if (f->v) return MEDIA_OK;                     /* (a video without sound) */
+  return media_fail(m, "no AAC, MP3 or Opus track, nor H.264, AV1, VP9 or VP8, in the MP4 file");
 }
 
 /* a moof's samples of our track, at moof (its offset in the file) */
@@ -352,6 +496,9 @@ static int top(struct media * m, struct mp4 * f, unsigned int * type, size_t * d
   const unsigned char * b = source_at(m->src, f->at, 16);
   unsigned long long size;
   size_t h = 8;
+  /* (past an mdat to a moov after it, choice 13: the moov's bytes fed
+     next, the mdat's later) */
+  if (!b && source_want(m->src, f->at)) return MEDIA_MORE;
   if (!b) {
     size_t a = source_avail(m->src, f->at);
     if (!m->src->ended) return MEDIA_MORE;
@@ -376,6 +523,27 @@ static int top(struct media * m, struct mp4 * f, unsigned int * type, size_t * d
   return MEDIA_OK;
 }
 
+static void mp4_close(struct media * m);
+
+/* its tags (Orpheus 2): moov's udta's meta's ilst, ©nam, ©ART, ©alb
+   (each a data box: its type, its locale, its UTF-8 text) */
+static void ilst_tags(struct media * m, const unsigned char * moov, unsigned long long n)
+{
+  const unsigned char * udta, * meta, * ilst, * p, * body;
+  unsigned long long l, ml, il, left, bl;
+  unsigned int type;
+  if (!(udta = child(moov, n, T('u','d','t','a'), &l)) || !(meta = child(udta, l, T('m','e','t','a'), &ml)) || ml < 4) return;
+  if (!(ilst = child(meta + 4, ml - 4, T('i','l','s','t'), &il))) return;
+  for (p = ilst, left = il; box(p, left, &type, &body, &bl); left -= (unsigned long long)(body - p) + bl, p = body + bl) {
+    int which = type == T(0xA9,'n','a','m') ? TAG_TITLE : type == T(0xA9,'A','R','T') ? TAG_ARTIST
+              : type == T(0xA9,'a','l','b') ? TAG_ALBUM : -1;
+    const unsigned char * d;
+    unsigned long long dl;
+    if (which >= 0 && (d = child(body, bl, T('d','a','t','a'), &dl)) && dl > 8)
+      media_tag(m, which, (const char *)d + 8, (size_t)(dl - 8));
+  }
+}
+
 static int mp4_open(struct media * m)
 {
   struct mp4 * f = m->st;
@@ -396,11 +564,31 @@ static int mp4_open(struct media * m)
       f->moov = malloc((size_t)len ? (size_t)len : 1);
       if (!f->moov) return media_fail(m, "mediad: out of memory");
       memcpy(f->moov, b, (size_t)len);
+      ilst_tags(m, f->moov, len);
+      /* (fragmented: played through mse.c, whose fragments' reader has
+         every track's times, key frames and configurations; from the
+         file's first byte) */
+      {
+        unsigned long long xl;
+        const char * err = NULL;
+        if (child(f->moov, len, T('m','v','e','x'), &xl)) {
+          mp4_close(m);
+          if (mse_file(m, &err) < 0) return media_fail(m, err);
+          return m->fmt->open(m);
+        }
+      }
       if ((r = moov(m, f, f->moov, len)) != MEDIA_OK) return r;
       break;
     }
     if (len == UINT64_MAX) return media_fail(m, "an MP4 file whose mdat runs to an end not reached, before its moov");
     f->at = data + (size_t)len;
+  }
+  if (!f->c.decode) {                            /* (a video without sound: its
+                                                   timeline in ms, a "frame" each) */
+    m->rate = 1000;
+    if (f->v && f->v->duration_us > 0) m->duration = f->v->duration_us / 1000;
+    if (f->fragmented) f->at = f->frag_start = data + (size_t)len;
+    return MEDIA_OK;
   }
   m->rate = f->c.rate;
   m->channels = f->c.channels;
@@ -470,6 +658,15 @@ static void place(struct mp4 * f, unsigned int i)
   f->sample = f->samples;                       /* past the end */
 }
 
+/* where a plain file's walk reads next (its next chunk's start, past
+   its chunk's end), for the source's window */
+static size_t next_at(const struct mp4 * f)
+{
+  unsigned int c = f->chunk + 1;
+  if (f->in_chunk < f->chunk_samples || !f->stco || c >= f->chunks) return (size_t)f->chunk_at;
+  return (size_t)(f->co64 ? u64(f->stco + 8 * c) : u32(f->stco + 4 * c));
+}
+
 /* a plain file's next sample: its place, or 0 (none left) */
 static int next_sample(struct mp4 * f, unsigned long long * at, unsigned int * size)
 {
@@ -497,12 +694,15 @@ static int mp4_decode(struct media * m)
   unsigned long long at;
   unsigned int size;
   const unsigned char * b;
+  if (!f->c.decode) return MEDIA_END;           /* (no sound) */
   if (!f->fragmented) {
     unsigned int s = f->sample, c = f->chunk, i = f->in_chunk, cs = f->chunk_samples, si = f->stsc_i;
     unsigned long long ca = f->chunk_at;
-    if (!next_sample(f, &at, &size)) return MEDIA_END;
+    source_keep(m->src, 0, next_at(f));
+    if (!next_sample(f, &at, &size)) { source_unkeep(m->src, 0); return MEDIA_END; }
     if (!(b = source_at(m->src, (size_t)at, size))) {
-      if (m->src->ended) return MEDIA_END;
+      int jumped = source_want_range(m->src, (size_t)at, size);  /* (elsewhere: fed from there) */
+      if (m->src->ended && !jumped) return MEDIA_END;
       /* not there yet: the same sample next time */
       f->sample = s; f->chunk = c; f->in_chunk = i; f->chunk_samples = cs; f->stsc_i = si; f->chunk_at = ca;
       return MEDIA_MORE;
@@ -535,9 +735,13 @@ static int mp4_decode(struct media * m)
 /* a plain file: the sample before the frame (its pre-roll: Opus's 80
    ms, two of AAC's, three of MP3's) from the sample table; its bytes
    fetched if not held. Fragments: from the first, as at the start */
+static void vseek(struct media * m, struct mp4 * v, long long frame);
+
 static int mp4_seek(struct media * m, long long frame, size_t * need)
 {
   struct mp4 * f = m->st;
+  if (f->v) vseek(m, f->v, frame);
+  if (!f->c.decode) return MEDIA_OK;
   if (f->c.reset) f->c.reset(&f->c);
   if (f->fragmented) {
     f->at = f->frag_start;
@@ -559,9 +763,73 @@ static int mp4_seek(struct media * m, long long frame, size_t * need)
     place(f, s);
     if (f->sample < f->samples) {
       size_t off = (size_t)f->chunk_at;
-      if (off < m->src->base || (off > m->src->base + m->src->len && !m->src->ended)) *need = off;
+      if (source_needs(m->src, off)) *need = off;
     }
   }
+  return MEDIA_OK;
+}
+
+/* ---- the video's walk (V1) ---- */
+
+/* sample i's composition offset (ctts), in ticks */
+static long long comp_offset(const struct mp4 * v, unsigned int i)
+{
+  unsigned int e;
+  for (e = 0; e < v->ctts_n; e++) {
+    unsigned int count = u32(v->ctts + 8 * e);
+    if (i < count) return v->ctts_v1 ? (long long)(int)u32(v->ctts + 8 * e + 4) : (long long)u32(v->ctts + 8 * e + 4);
+    i -= count;
+  }
+  return 0;
+}
+
+/* whether sample i (from 0) is a sync sample (no stss: all are) */
+static int sync_sample(const struct mp4 * v, unsigned int i)
+{
+  unsigned int lo = 0, hi = v->stss_n;
+  if (!v->stss) return 1;
+  while (lo < hi) {
+    unsigned int mid = lo + (hi - lo) / 2, x = u32(v->stss + 4 * mid) - 1;
+    if (x == i) return 1;
+    if (x < i) lo = mid + 1; else hi = mid;
+  }
+  return 0;
+}
+
+/* the walk placed at the sync sample at or before the frame's time */
+static void vseek(struct media * m, struct mp4 * v, long long frame)
+{
+  long long want;
+  unsigned int lo = 0, hi = v->samples, s;
+  if (!v->scale || !v->samples || !m->rate) return;
+  want = frame * v->scale / m->rate + v->edit_start;
+  while (lo + 1 < hi) {
+    unsigned int mid = lo + (hi - lo) / 2;
+    if (sample_time(v, mid) <= want) lo = mid; else hi = mid;
+  }
+  for (s = lo; s > 0 && !sync_sample(v, s); s--) ;
+  place(v, s);
+}
+
+static int mp4_video(struct media * m, struct vpacket * pk)
+{
+  struct mp4 * f = m->st, * v = f ? f->v : NULL;
+  unsigned long long at;
+  unsigned int size, s, c, i, cs, si;
+  unsigned long long ca;
+  if (!v || f->fragmented) return MEDIA_END;    /* (a fragmented file's: mse.c's) */
+  s = v->sample; c = v->chunk; i = v->in_chunk; cs = v->chunk_samples; si = v->stsc_i; ca = v->chunk_at;
+  source_keep(m->src, 1, next_at(v));
+  if (!next_sample(v, &at, &size)) { source_unkeep(m->src, 1); return MEDIA_END; }
+  if (!(pk->data = source_at(m->src, (size_t)at, size))) {
+    int jumped = source_want_range(m->src, (size_t)at, size);
+    if (m->src->ended && !jumped) return MEDIA_END;
+    v->sample = s; v->chunk = c; v->in_chunk = i; v->chunk_samples = cs; v->stsc_i = si; v->chunk_at = ca;
+    return MEDIA_MORE;
+  }
+  pk->len = size;
+  pk->pts = v->scale ? (sample_time(v, s) + comp_offset(v, s) - v->edit_start) * 1000000 / (long long)v->scale : 0;
+  pk->key = sync_sample(v, s);
   return MEDIA_OK;
 }
 
@@ -570,8 +838,9 @@ static void mp4_close(struct media * m)
   struct mp4 * f = m->st;
   if (!f) return;
   if (f->c.close) f->c.close(&f->c);
+  free(f->v);
   free(f->moov);
   free(f);
 }
 
-const struct format format_mp4 = { "mp4", mp4_open, mp4_decode, mp4_close, mp4_seek };
+const struct format format_mp4 = { "mp4", mp4_open, mp4_decode, mp4_close, mp4_seek, mp4_video };

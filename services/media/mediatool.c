@@ -16,6 +16,7 @@
  * says:
  *
  *   mediatool FILE [OUT.wav [PIECE [SEEK_MS [AFTER_MS]]]]
+ *   (MEDIATOOL_LIVE set: fed as a live stream, its window's bytes told)
  *
  * With SEEK_MS, once AFTER_MS of the media have been decoded (0: at the
  * start), a seek to SEEK_MS (media_seek, as mediad's seek): the WAV holds
@@ -25,15 +26,23 @@
  *
  * prints the format, codec, rate, channels, duration, the frames decoded
  * and the tone heard (the left channel's zero crossings: the test files
- * are tones). For mediad's tests (tests/media) and fuzzing, on the host,
+ * are tones). A video's track is decoded after (vcodec.c): its codec, its
+ * size, the pictures decoded, and the colours they show (the test videos'
+ * are solid colours: each run of one, its first picture's time); with
+ * MEDIATOOL_FRAME=N:FILE.ppm the Nth picture written as a PPM.
+ * For mediad's tests (tests/media) and fuzzing, on the host,
  * and in MyNOS (obj/mediatool), where its decoding is mediad's on each
  * architecture, sound card or not (tools/run-tests.sh, lane g).
  */
 
+#include <math.h>
 #include <stdio.h>
+#include <time.h>
 #include <stdlib.h>
 #include <string.h>
 #include "media.h"
+#include "mse.h"
+#include "vcodec.h"
 
 static void put32(unsigned char * p, unsigned int v)
 {
@@ -66,6 +75,238 @@ static const char * hint(const char * name)
   return "";
 }
 
+static long long tool_us(void)
+{
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return (long long)t.tv_sec * 1000000 + t.tv_nsec / 1000;
+}
+
+/* the colour's name, of the test videos' */
+static const char * colour(unsigned int c)
+{
+  static const struct { unsigned int rgb; const char * name; } k[] = {
+    { 0xFF0000, "red" }, { 0x00FF00, "green" }, { 0x0000FF, "blue" }, { 0xFFFFFF, "white" },
+    { 0x000000, "black" }, { 0xFFFF00, "yellow" }, { 0x00FFFF, "cyan" }, { 0xFF00FF, "magenta" },
+  };
+  int i, best = 0, bd = 1 << 30;
+  for (i = 0; i < (int)(sizeof k / sizeof k[0]); i++) {
+    int dr = (int)(c >> 16) - (int)(k[i].rgb >> 16), dg = (int)(c >> 8 & 255) - (int)(k[i].rgb >> 8 & 255),
+        db = (int)(c & 255) - (int)(k[i].rgb & 255), d = dr * dr + dg * dg + db * db;
+    if (d < bd) { bd = d; best = i; }
+  }
+  return bd < 40 * 40 * 3 ? k[best].name : "other";
+}
+
+/* the next piece fed, as a client of mediad's does (choice 13): from
+   where the source wants it (a jump: the file read from there), as much
+   as it takes; the end told at the file's end. 0, 1 (full: none fed),
+   -1 (refused) */
+static size_t most_held;
+static int feed_more(struct source * src, const unsigned char * file, long size, long * fed, long piece)
+{
+  size_t room = source_room(src), n;
+  if (src->ended) return 0;
+  if (!src->live && (long)src->next != *fed) *fed = (long)src->next;
+  n = (size_t)(size - *fed < piece ? size - *fed : piece);
+  if (n > room) n = room;
+  if (n == 0) {
+    if (*fed >= size) { source_end(src); return 0; }
+    return 1;
+  }
+  if (source_feed(src, file + *fed, n) < 0) return -1;
+  *fed += (long)n;
+  if (*fed >= size) source_end(src);
+  if (source_held(src) > most_held) most_held = source_held(src);
+  return 0;
+}
+
+/* the media's video decoded (all its bytes fed by then, or fed here):
+   0, or 1 on an error */
+static int video(struct media * m, struct source * src, const unsigned char * file, long size, long * fed)
+{
+  struct vdec * d;
+  struct vpacket p;
+  struct vpicture pic;
+  const char * err = NULL, * run = NULL, * want = getenv("MEDIATOOL_FRAME");
+  long long pictures = 0, packets = 0, keys = 0, last_pts = -1;
+  int r, w = 0, h = 0, runs = 0, bad = 0;
+  long frame_n = want ? atol(want) : -1;
+  /* MEDIATOOL_TIME=WxH: the decoding timed, and each picture converted
+     to WxH as mediad does for a window (V3's measures) */
+  const char * tm = getenv("MEDIATOOL_TIME");
+  int tw = 0, th = 0;
+  long long dec_us = 0, conv_us = 0, t0;
+  unsigned long long sum = 0;
+  unsigned int * tbuf = NULL;
+  if (tm && sscanf(tm, "%dx%d", &tw, &th) == 2 && tw > 0 && th > 0) tbuf = malloc((size_t)tw * th * 4);
+  if (!(d = vdec_open(m->vcodec, m->vconfig, m->vconfig_len, 1, &err))) {
+    printf("video: %s: %s\n", vcodec_name(m->vcodec), err);
+    return 1;
+  }
+  printf("video: %s %dx%d:", vcodec_name(m->vcodec), m->vwidth, m->vheight);
+  for (;;) {
+    r = m->fmt->video(m, &p);
+    if (r == MEDIA_MORE) {
+      int f = src->ended ? 0 : feed_more(src, file, size, fed, 1 << 20);
+      if (f < 0) { bad = 1; break; }
+      if (f > 0) { printf(" [full, the video waiting]"); bad = 1; break; }
+      continue;
+    }
+    if (r != MEDIA_OK) {
+      if (r == MEDIA_ERROR) bad = 1;
+      vdec_flush(d);                             /* (the last pictures held back) */
+      p.data = NULL;
+    }
+    else packets++;
+    if (r != MEDIA_OK) goto out;
+    keys += p.key;
+    t0 = tool_us();
+    if (vdec_send(d, p.data, p.len, p.pts, &err) < 0) { printf(" [%s]", err); bad = 1; continue; }
+    dec_us += tool_us() - t0;
+  out:
+    for (;;) {
+      t0 = tool_us();
+      if (!vdec_receive(d, &pic)) { dec_us += tool_us() - t0; break; }
+      dec_us += tool_us() - t0;
+      if (tbuf) {
+        int k;
+        t0 = tool_us(); vpicture_rgb(&pic, tbuf, tw, th, tw); conv_us += tool_us() - t0;
+        for (k = 0; k < tw * th; k++) sum = sum * 31 + tbuf[k];   /* (the pictures' checksum) */
+      }
+      if (pic.pts < last_pts) bad = 1;           /* (in their order, H.264's reordered) */
+      last_pts = pic.pts;
+      unsigned int px[16 * 16];
+      const char * c;
+      vpicture_rgb(&pic, px, 16, 16, 16);
+      c = colour(px[8 * 16 + 8]);
+      if (c != run) { printf(" %s@%lldms", c, pic.pts / 1000); run = c; runs++; }
+      w = pic.width; h = pic.height;
+      if (pictures == frame_n && strchr(want, ':')) {
+        FILE * f = fopen(strchr(want, ':') + 1, "wb");
+        unsigned int * rgb = malloc((size_t)w * h * 4);
+        if (f && rgb) {
+          int i;
+          vpicture_rgb(&pic, rgb, w, h, w);
+          fprintf(f, "P6\n%d %d\n255\n", w, h);
+          for (i = 0; i < w * h; i++) { fputc((int)(rgb[i] >> 16), f); fputc((int)(rgb[i] >> 8 & 255), f); fputc((int)(rgb[i] & 255), f); }
+        }
+        if (f) fclose(f);
+        free(rgb);
+      }
+      pictures++;
+    }
+    if (r != MEDIA_OK) break;
+  }
+  printf("\nvideo: %lld packets (%lld key), %lld pictures %dx%d, %d runs%s%s\n", packets, keys, pictures, w, h, runs,
+         m->error ? ": " : "", m->error ? m->error : "");
+  if (tbuf && pictures > 0)
+    printf("time: %s %dx%d: decoded in %lld ms (%.1f a second), converted to %dx%d in %lld ms (%.2f ms a picture), sum %016llx\n",
+           vcodec_name(m->vcodec), w, h, dec_us / 1000, pictures * 1e6 / (dec_us ? dec_us : 1), tw, th, conv_us / 1000,
+           conv_us / 1000.0 / pictures, sum);
+  free(tbuf);
+  vdec_close(d);
+  return bad || r == MEDIA_ERROR;
+}
+
+/* --mse TYPE FILE ...: each file appended to a SourceBuffer of its type
+   (mse.c, as a page's MediaSource would), in pieces; then removed from
+   its middle on: each one's tracks, buffered ranges, frames */
+static void out_free(struct wa_out * o)
+{
+  int i;
+  for (i = 0; i < o->nb; i++) free(o->b[i]);
+  o->nb = 0;
+}
+
+static void ranges_print(const struct wa_out * o, int blob)
+{
+  const double * d = (const double *)o->b[blob];
+  unsigned int i, k = o->blen[blob] / (2 * sizeof *d);
+  if (!k) printf(" (none)");
+  for (i = 0; i < k; i++) printf(" %.3f-%.3f", d[2 * i], d[2 * i + 1]);
+}
+
+static int mse_mode(int argc, char ** argv)
+{
+  struct wa_args a;
+  struct wa_out o;
+  double nums[8];
+  const char * blobs[1];
+  unsigned int blen[1];
+  int ms, i, bad = 0, sbs[8], nsb = 0;
+  long piece = 65536, fed = 0;
+  static struct media m;
+  const char * err = NULL;
+  memset(&o, 0, sizeof o);
+  a.n = nums; a.b = blobs; a.blen = blen;
+  a.nn = 0; a.nb = 0;
+  if (mse_call(1, 1, "msNew", &a, &o) < 0) { printf("mse: %s\n", o.error); return 1; }
+  ms = (int)o.n[0];
+  for (i = 2; i + 1 < argc && nsb < 8; i += 2) {
+    FILE * f = fopen(argv[i + 1], "rb");
+    const char * name = strrchr(argv[i + 1], '/') ? strrchr(argv[i + 1], '/') + 1 : argv[i + 1];
+    unsigned char * file;
+    long size, at;
+    int sb, j;
+    if (!f) { perror(argv[i + 1]); return 1; }
+    fseek(f, 0, SEEK_END); size = ftell(f); fseek(f, 0, SEEK_SET);
+    file = malloc((size_t)size + 1);
+    if (!file || fread(file, 1, (size_t)size, f) != (size_t)size) { perror(argv[i + 1]); return 1; }
+    fclose(f);
+    nums[0] = ms; a.nn = 1;
+    blobs[0] = argv[i]; blen[0] = (unsigned int)strlen(argv[i]); a.nb = 1;
+    if (mse_call(1, 1, "sbAdd", &a, &o) < 0) { printf("mse: %s: %s\n", name, o.error); bad = 1; free(file); continue; }
+    sb = sbs[nsb++] = (int)o.n[0];
+    for (at = 0; at < size; at += piece) {
+      nums[0] = sb; nums[1] = 0; nums[2] = 0; nums[3] = HUGE_VAL; nums[4] = 0; a.nn = 5;
+      blobs[0] = (const char *)file + at; blen[0] = (unsigned int)(size - at < piece ? size - at : piece); a.nb = 1;
+      out_free(&o);
+      if (mse_call(1, 1, "sbAppend", &a, &o) < 0) { printf("mse: %s\n", o.error); return 1; }
+      if (!o.n[0]) { printf("mse: %s: %.*s\n", name, (int)o.blen[1], o.b[1]); bad = 1; break; }
+    }
+    printf("mse: %s: tracks %.*s; buffered", name, (int)o.blen[1], o.b[1]);
+    ranges_print(&o, 0);
+    out_free(&o);
+    nums[0] = sb; a.nn = 1; a.nb = 0;
+    mse_call(1, 1, "sbStats", &a, &o);
+    for (j = 0; j + 3 < o.nn; j += 4) printf("; %c %d frames (%d key)", (int)o.n[j], (int)o.n[j + 1], (int)o.n[j + 2]);
+    printf("\n");
+    free(file);
+  }
+  /* played from its track buffers (as a session attached plays it): the
+     sound's frames, the video's colours */
+  nums[0] = ms; nums[1] = 1; a.nn = 2; a.nb = 0;
+  mse_call(1, 1, "msEnded", &a, &o);
+  mse_call(1, 1, "msReady", &a, &o);
+  if (mse_attach(&m, ms, &err) < 0 || media_open(&m, "") != MEDIA_OK) {
+    printf("mse: not played: %s\n", err ? err : m.error ? m.error : "?");
+    return 1;
+  }
+  if (m.codec) {
+    long long frames = 0;
+    int r;
+    while ((r = media_decode(&m)) == MEDIA_OK) { frames += m.pcm_len - m.pcm_at; m.pcm_at = m.pcm_len; }
+    printf("mse: sound: %s %d Hz, %lld ms%s%s\n", m.codec, m.rate, frames * 1000 / m.rate,
+           r == MEDIA_ERROR ? ": " : "", r == MEDIA_ERROR ? m.error : "");
+    if (r == MEDIA_ERROR) bad = 1;
+  }
+  if (m.vcodec) bad |= video(&m, m.src, NULL, 0, &fed);
+  media_close(&m);
+  /* each one removed from 0.5 s on */
+  for (i = 0; i < nsb; i++) {
+    out_free(&o);
+    nums[0] = sbs[i]; nums[1] = 0.5; nums[2] = HUGE_VAL; a.nn = 3; a.nb = 0;
+    if (mse_call(1, 1, "sbRemoveRange", &a, &o) == 0) {
+      printf("mse: SourceBuffer %d, removed from 0.5 s on:", i + 1);
+      ranges_print(&o, 0);
+      printf("\n");
+    }
+  }
+  out_free(&o);
+  return bad;
+}
+
 int main(int argc, char ** argv)
 {
   static struct media m;
@@ -76,7 +317,9 @@ int main(int argc, char ** argv)
   unsigned int bytes = 0;
   long long crossings = 0, seek_ms = argc > 4 ? atoll(argv[4]) : -1, after_ms = argc > 5 ? atoll(argv[5]) : 0;
   long long first = -1;
+  size_t most = 0;
   int r, last = 0, seeking = seek_ms >= 0;
+  if (argc > 1 && !strcmp(argv[1], "--mse")) return mse_mode(argc, argv);
   if (argc < 2 || piece < 1) {
     fprintf(stderr, "usage: mediatool FILE [OUT.wav [PIECE [SEEK_MS [AFTER_MS]]]]\n");
     return 2;
@@ -90,6 +333,12 @@ int main(int argc, char ** argv)
   fclose(in);
   memset(&src, 0, sizeof src);
   m.src = &src;
+  /* MEDIATOOL_LIVE set: fed as a live stream (mediad's live request):
+     its window, and the most bytes it held, said at the end */
+  src.live = getenv("MEDIATOOL_LIVE") != NULL;
+  /* (a client that follows the source, as play and Orpheus are: its
+     window, its jumps; a live stream's own) */
+  if (!src.live) { src.jumps = 1; source_length(&src, (size_t)size); }
   if (argc > 2) {
     if (!(out = fopen(argv[2], "wb"))) { perror(argv[2]); return 1; }
     wav_header(out, 0, 0);
@@ -131,13 +380,20 @@ int main(int argc, char ** argv)
     }
     if (r == MEDIA_END || r == MEDIA_ERROR) break;
     if (r == MEDIA_MORE) {
-      long n = size - fed < piece ? size - fed : piece;
-      if (n > 0 && source_feed(&src, file + fed, (size_t)n) < 0) { fprintf(stderr, "mediatool: too large\n"); return 1; }
-      fed += n;
-      if (fed >= size) src.ended = 1;
+      int f = feed_more(&src, file, size, &fed, piece);
+      if (f < 0) { fprintf(stderr, "mediatool: too large\n"); return 1; }
+      if (f > 0) { fprintf(stderr, "mediatool: full, and the decoder waiting\n"); return 1; }
+      if (source_held(&src) > most) most = source_held(&src);
     }
   }
+  if (src.live) printf("live: at most %zu KB held, %llu KB skipped\n", most >> 10, src.skipped >> 10);
+  /* MEDIATOOL_HELD set: the most bytes held (a long media's window) */
+  if (getenv("MEDIATOOL_HELD")) printf("held: at most %zu MB\n", (most > most_held ? most : most_held) >> 20);
   if (out) { wav_header(out, m.rate, bytes); fclose(out); }
+  if (m.opened && m.vcodec && m.fmt->video && video(&m, &src, file, size, &fed)) r = MEDIA_ERROR;
+  /* its tags, if it has some (Orpheus 2) */
+  if (m.tag[0] || m.tag[1] || m.tag[2])
+    printf("tags: %s: %s / %s / %s\n", m.fmt ? m.fmt->name : "-", m.tag[0] ? m.tag[0] : "-", m.tag[1] ? m.tag[1] : "-", m.tag[2] ? m.tag[2] : "-");
   printf("%s %s %d Hz %d ch, duration %lld, decoded %lld, tone %lld Hz%s%s\n", m.fmt ? m.fmt->name : "-",
          m.codec ? m.codec : "-", m.rate, m.channels, m.duration, m.decoded,
          bytes ? (crossings * m.rate / 2 + bytes / 8) / (bytes / 4) : 0LL,

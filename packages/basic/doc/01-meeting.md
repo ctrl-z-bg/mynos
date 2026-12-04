@@ -174,7 +174,7 @@ answer.
 
 The machine knows its own manual: `HELP` and the name of a statement,
 a command or a function writes what this manual's reference says of it
-(chapters 13 and 14), on the lines of the screen.
+(chapters 14 and 15), on the lines of the screen.
 
 ```session
 > HELP WAIT

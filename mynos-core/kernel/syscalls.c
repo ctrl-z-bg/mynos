@@ -172,7 +172,7 @@ int32_t _mynos_syscall_setTimer(ulong32_t usec) {
 int _mynos_syscall_enableIrq(ushort16_t n) {
   if (!__OS_irq_valid(n)) return MYNOS_ERR_INVALID;
   if (!__OS_irq_owns(n, CURRPID)) return MYNOS_ERR_DENY;
-  enable_irq(n);
+  __OS_irq_enable(n, CURRPID);         /* (a shared line: once all have) */
   return 0;
 }
 

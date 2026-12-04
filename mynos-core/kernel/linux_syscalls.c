@@ -630,26 +630,11 @@ int _linux_syscall_fork() {
 
   processTable[PSLOT(new_pid)]->ptsMirror = (void*)mirrorPhys;
   
-  /* copy the registers, except eip and esp */
+  /* the child's thread: a frame that returns from fork with 0 (the
+     architecture's: arch/ARCH; it never comes back here) */
   ARCH_FORK_SAVE_REGISTERS(mirror);
 
-  ret = new_pid;
-  mirror->justForked = 1;
-  
-  /* copy eip and esp and call the scheduler */
-  ARCH_FORK_SWITCH(mirror);
-
-  /* this process was just forked, restore some register */
-  if (currThread->justForked) {
-    currThread->justForked = 0;
-    /* the child did not come back through switchTo's segment pops: %gs
-       still caches the previous thread's descriptor. Reload it, so that its
-       TLS (set_thread_area, copied from the parent) is in effect. */
-    ARCH_FORK_CHILD_RESUME(currThread);
-  }
-
-  // back from a task switch...
-  return ret;
+  return new_pid;
 }
 
 static tss_t * copyThread(process_descriptor_t * ddest,

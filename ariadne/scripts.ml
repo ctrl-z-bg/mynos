@@ -38,6 +38,7 @@ let enabled = Sys.getenv_opt "ARIADNE_NOJS" = None
    kernel's log *)
 let () =
   Style.prof_clock := Unix.gettimeofday;
+  Layout.phase_clock := Unix.gettimeofday;
   Style.profiling := Dom_api.slow_calls_ms >= 0.;
   Dom_api.thread_times := (fun () ->
       try List.map (fun (x : Thread_info.t) -> (x.tid, x.name, x.cpu_ms)) (Thread_info.of_process (Mynos.getpid ()))
@@ -174,12 +175,36 @@ let header_list a name =
 
 (* the CORS check: the answer lets [origin] read it (credentials: only a
    named origin, and Access-Control-Allow-Credentials: true) *)
-let cors_check ~origin ~with_creds (a : Loader.answer) =
-  match List.assoc_opt "access-control-allow-origin" a.a_headers with
+let cors_check_headers ~origin ~with_creds headers =
+  match List.assoc_opt "access-control-allow-origin" headers with
   | Some o ->
     let o = String.trim o in
-    (o = "*" && not with_creds) || (o = origin && (not with_creds || List.assoc_opt "access-control-allow-credentials" a.a_headers = Some "true"))
+    (o = "*" && not with_creds) || (o = origin && (not with_creds || List.assoc_opt "access-control-allow-credentials" headers = Some "true"))
   | None -> false
+let cors_check ~origin ~with_creds (a : Loader.answer) = cors_check_headers ~origin ~with_creds a.a_headers
+
+(* an EventSource's request (the HTML Standard's 9.2.2): cors mode, its
+   credentials mode (include: withCredentials), Last-Event-ID when it
+   reconnects; another origin's answer read only if the CORS check lets
+   it (head: -1) *)
+let event_stream_for ~(mine : string option) ~page ~log url creds last_id ~head ~write =
+  (match Url.scheme_of url with
+   | Some ("http" | "https" | "data") -> ()
+   | Some s when Url.scheme_of page = Some s && (s = "about" || s = "file") -> ()
+   | _ -> failwith ("not a URL a page may fetch: " ^ url));
+  let mine = match mine with Some m -> m | None -> origin page and theirs = origin url in
+  let same = mine = theirs || Url.scheme_of url = Some "data" in
+  let with_creds = creds = "include" in
+  let headers = (if same then [] else [ "Origin", mine ]) @ (if last_id = "" then [] else [ "Last-Event-ID", last_id ]) in
+  log (Printf.sprintf "event stream %s%s" url (if last_id = "" then "" else " (Last-Event-ID " ^ last_id ^ ")"));
+  try
+    Loader.event_stream ~credentials:(same || with_creds) ~referrer:page ~headers url ~write
+      ~head:(fun status hs ->
+          if not same && not (cors_check_headers ~origin:mine ~with_creds hs) then begin
+            log (Printf.sprintf "event stream %s: not allowed (Access-Control-Allow-Origin)" url);
+            ignore (head (-1) ""); false
+          end else head status (Option.value (List.assoc_opt "content-type" hs) ~default:""))
+  with Loader.Stream_error m -> failwith m
 
 (* the CORS-preflight cache: (origin, URL, credentials) -> its methods and
    header names, until when *)
@@ -188,8 +213,10 @@ let preflight_lock = Mutex.create ()
 
 let safelisted_response = [ "cache-control"; "content-language"; "content-length"; "content-type"; "expires"; "last-modified"; "pragma" ]
 
-let rec fetch_for ?ah ~page ~log = function
-  | [ meth; url; headers; has_body; body; mode ] -> fetch_for ?ah ~page ~log [ meth; url; headers; has_body; body; mode; "" ]
+let () = Dom_api.user_agent := (Loader.user_agent, Loader.machine)
+
+let rec fetch_for ?ah ?mine ~page ~log = function
+  | [ meth; url; headers; has_body; body; mode ] -> fetch_for ?ah ?mine ~page ~log [ meth; url; headers; has_body; body; mode; "" ]
   (* raw: the body's bytes, each a code point 0-255 (the script decodes
      them: Fetch's UTF-8, XHR's charset, an ArrayBuffer's bytes) *)
   | [ meth; url; headers; has_body; body; mode; raw ] ->
@@ -210,7 +237,9 @@ let rec fetch_for ?ah ~page ~log = function
       | [ m ] -> (m, "same-origin", false, None)
       | [] -> ("cors", "same-origin", false, None) in
     let with_creds = creds = "include" in
-    let mine = origin page and theirs = origin url in
+    (* (mine: the document's origin, an opaque one's "null": a sandboxed
+       document's without allow-same-origin) *)
+    let mine = match mine with Some m -> m | None -> origin page and theirs = origin url in
     (* the schemes a page's request may have: HTTP(S)'s, data:; a local
        page's (about:, file:) its own scheme's; any other a network error *)
     (match Url.scheme_of url, Url.scheme_of page with
@@ -372,8 +401,8 @@ let laid_out s =
   | Some (v, page, idx, styles) when v = s.dom.version && s.laid_fresh = fresh && s.laid_ins = ins -> (page, idx, styles)
   | _ ->
     (* (laid out again: the tree changed, or a picture's size, a font arrived) *)
-    let page, styles = s.layout () in
-    let idx = Layout.index page in
+    let page, styles = Layout.timed "scripts' layout" s.layout in
+    let idx = Layout.timed "index" (fun () -> Layout.index page) in
     s.laid <- Some (s.dom.version, page, idx, styles);
     s.laid_fresh <- fresh; s.laid_ins <- ins;
     (page, idx, styles)
@@ -421,7 +450,7 @@ let geometry_of s : Dom_api.geometry =
     | Style.Len (p, q) -> px (p +. q *. float (Lazy.force of_) /. 100.) | Auto -> "auto" in
   let box n =
     let _, idx, styles = laid_out s in
-    match Layout.element_box idx n with
+    match Layout.timed "element_box" (fun () -> Layout.element_box idx n) with
     | Some r ->
       let b = match Style.get styles n with
         | Some st -> Array.map int_of_float st.border_width |> fun a ->
@@ -442,7 +471,9 @@ let geometry_of s : Dom_api.geometry =
     match List.assoc_opt n.id page.Layout.scrollers with
     | Some sc -> [ sc.sleft; sc.stop; sc.sext_w; sc.sext_h; sc.spw; sc.sph ]
     | None ->
-      match Hashtbl.find_opt idx.Layout.blocks n.id, Style.get styles n with
+      (* (as laid out: before transforms) *)
+      let block id = match Hashtbl.find_opt idx.Layout.ublocks id with Some r -> Some r | None -> Hashtbl.find_opt idx.Layout.blocks id in
+      match block n.id, Style.get styles n with
       | Some r, Some st ->
         let bw i = if st.border_style.(i) then int_of_float st.border_width.(i) else 0 in
         let px0 = r.rx + bw 3 and py0 = r.ry + bw 0 in
@@ -451,7 +482,7 @@ let geometry_of s : Dom_api.geometry =
         let pad i = Layout.px st.padding.(i) ~of_:pw in
         Nodes.flat_walk n ~leave:ignore ~enter:(fun (x : Dom.node) ->
             if x != n then
-              (match Layout.element_box idx x with
+              (match Layout.element_box ~laid:true idx x with
                | Some b ->
                  right := max !right (b.rx + b.rw - px0); bottom := max !bottom (b.ry + b.rh - py0);
                  (* (an in-flow child: the end padding after it, its
@@ -487,7 +518,7 @@ let geometry_of s : Dom_api.geometry =
     (* the styles alone, but for what the layout resolves (width, height,
        percentages of the containing block's width) *)
     let styles = styled_now s in
-    let box n = let _, idx, _ = laid_out s in Layout.element_box idx n in
+    let box n = let _, idx, _ = laid_out s in Layout.element_box ~laid:true idx n in
     match Style.get styles n with
     | None -> ""
     | Some st ->
@@ -543,8 +574,19 @@ let geometry_of s : Dom_api.geometry =
         (match find st.margin (String.sub p 7 (String.length p - 7)) with Some l -> len l ~of_:w_ | None -> "")
       | p when String.length p > 8 && String.sub p 0 8 = "padding-" ->
         (match find st.padding (String.sub p 8 (String.length p - 8)) with Some l -> len l ~of_:w_ | None -> "")
-      | p when String.length p > 7 && String.sub p 0 7 = "border-" && String.ends_with ~suffix:"-width" p ->
-        (match find st.border_width (String.sub p 7 (String.length p - 13)) with Some f -> px f | None -> "")
+      (* a border's width: 0 when its style is none or hidden (CSS
+         Backgrounds 3); border-width, the four sides as CSSOM writes them
+         (it was a String.sub of a negative length) *)
+      | "border-width" ->
+        let v = Array.init 4 (fun i -> px (Style.border st i)) in
+        if v.(1) = v.(3) then
+          if v.(0) = v.(2) then (if v.(0) = v.(1) then v.(0) else v.(0) ^ " " ^ v.(1))
+          else String.concat " " [ v.(0); v.(1); v.(2) ]
+        else String.concat " " (Array.to_list v)
+      | p when String.length p > 13 && String.sub p 0 7 = "border-" && String.ends_with ~suffix:"-width" p ->
+        (match String.sub p 7 (String.length p - 13) with
+         | "top" -> px (Style.border st 0) | "right" -> px (Style.border st 1)
+         | "bottom" -> px (Style.border st 2) | "left" -> px (Style.border st 3) | _ -> "")
       (* CSSOM's resolved value of the inset properties: a positioned box's
          used value (CSS Positioned Layout 3: a percentage of its containing
          block's width, left and right, or height, top and bottom; a
@@ -642,6 +684,12 @@ let geometry_of s : Dom_api.geometry =
         (match (if prop = "min-width" then st.min_width else st.min_height) with Style.Auto -> "auto" | l -> len l ~of_:w_)
       | "max-width" | "max-height" ->
         (match (if prop = "max-width" then st.max_width else st.max_height) with Style.Auto -> "none" | l -> len l ~of_:w_)
+      (* a custom property: its value, var()s substituted (one that cannot
+         be: the guaranteed-invalid value, ""); none: "" (CSS Variables 1) *)
+      | p when String.length p > 2 && String.sub p 0 2 = "--" ->
+        (match Style.Smap.find_opt p st.custom with
+         | Some v -> (match Style.substitute st.custom 0 v with Some v -> String.trim (Css.to_string v) | None -> "")
+         | None -> "")
       (* the others: as cascaded (or animated), else the initial value *)
       | p ->
         (match List.assoc_opt p st.extra with
@@ -668,7 +716,10 @@ let geometry_of s : Dom_api.geometry =
     Option.map (fun (x, y, h) -> (x - sx, y - sy, h)) (Layout.caret_rect page n b) in
   (* a media query as the viewport is: the cascade's own test *)
   let media q = let w, h = s.view in Style.media_ok ~width:w ~height:h (Css.parse_values q) in
-  { box; viewport; page_height; scroll_info; offset_parent; computed; scroll_to; element_at; caret_at; caret_rect; media }
+  let laid_box n =
+    let _, idx, _ = laid_out s in
+    Option.map (fun (r : Layout.rect) -> (r.rx, r.ry, r.rw, r.rh)) (Layout.element_box ~laid:true idx n) in
+  { box; laid_box; viewport; page_height; scroll_info; offset_parent; computed; scroll_to; element_at; caret_at; caret_rect; media }
 
 (* localStorage (the HTML Standard's): an origin's, every page of it sees
    it while Ariadne runs; keys in the order they were set *)
@@ -940,6 +991,17 @@ let media_control s (n : Dom.node) action frac =
             (Printf.sprintf "__mediaControl(%s, %S, %g)" (js_string (Dom_api.handle s.dom n)) action frac));
   refresh_group s
 
+(* the user's exit from full screen (Escape): the page's document fully
+   exited (the prelude's Fullscreen API) *)
+let fullscreen_exit s =
+  ignore (eval s ~name:"fullscreen" "__fsUserExit()");
+  refresh_group s
+
+(* the viewport resized (the window, full screen): the resize steps *)
+let resized s =
+  ignore (eval s ~name:"resize" "__resized()");
+  refresh_group s
+
 let target_args s (n : Dom.node option) = match n with
   | Some n -> Printf.sprintf "%S, %S, %S" (Dom_api.handle s.dom n) (Dom_api.type_tag n) (Dom_api.node_name n)
   | None -> "\"\", \"\", \"\""
@@ -1145,7 +1207,7 @@ let rec close s =
 let workers_made = ref 0
 
 (* the prelude's texts, which a parent's script runs in a new realm *)
-let prelude_texts () = [ Js_prelude.url_polyfill; Js_prelude.source ]
+let prelude_texts () = [ Js_prelude.url_polyfill; Js_prelude.source; Js_webaudio.source ]
 
 (* a realm's context, told by its parent's script *)
 let set_realm_cx sid id =
@@ -1182,6 +1244,7 @@ let realm_session ~(parent : session) ~url ~width ~height doc =
   t.claim_port <- claim_port s;
   t.storage <- storage_for parent.origin;
   t.spawn <- Loader.spawn "dom task"; t.sleep <- Thread.delay;
+  t.event_stream <- event_stream_for ~mine:(Some parent.origin) ~page:url ~log:parent.log;
   t.set_realm_cx <- set_realm_cx;
   t.prelude <- prelude_texts;
   Mutex.protect lock (fun () -> Hashtbl.replace live sid s);
@@ -1212,6 +1275,7 @@ let rec spawn_worker owner url code =
         let t = Dom_api.create ~fetch:(fetch_for ~ah ~page:url ~log:owner.log) ~prefetch:(prefetch_for ah ~page:url)
             ~ready:(ready_for ah ~page:url) ~clock:Unix.gettimeofday (Html.parse "") in
         t.spawn <- Loader.spawn "dom task"; t.sleep <- Thread.delay;
+        t.event_stream <- event_stream_for ~mine:None ~page:url ~log:owner.log;
         t.websocket <- Websocket.call ~origin:(origin url);
         Media_element.wire t ~page:url;
         t.prefetch_module <- prefetch_module_for ah ~page:url;
@@ -1267,7 +1331,7 @@ and close_later w ~first =
   Loader.spawn "worker close" (fun () -> Mutex.protect dom_lock (fun () -> if not w.closed then (first (); close w)))
 
 (* the page's scripts run; [fetch] gives a script's text by its URL *)
-let run ?progress ?(framed = false) ?parent ?(around = fun f -> f ()) ?(shown = fun () -> ()) ?(on_session = fun _ -> ())
+let run ?progress ?(framed = false) ?parent ?(sandbox = []) ?(around = fun f -> f ()) ?(shown = fun () -> ()) ?(on_session = fun _ -> ())
     ?(scroll_of = fun _ -> (0, 0))
     ?parser ?(parsed = fun () -> ()) ~(log : string -> unit) ~url ~base ~width ~height ~(fetch : string -> string option)
     ?(cookies_get = fun _ -> "") ?(cookies_set = fun _ _ -> ()) ~(sheets : unit -> Style.sheet list) (doc : Dom.node) =
@@ -1280,27 +1344,31 @@ let run ?progress ?(framed = false) ?parent ?(around = fun f -> f ()) ?(shown = 
     if !tried then !made
     else begin
       tried := true;
-      if not enabled then None
+      (* (a sandboxed document without allow-scripts: scripting disabled) *)
+      if not enabled || List.mem "scripts" sandbox then None
       else match Js.connect () with
     | exception _ -> trace "scripts: no jsd"; None
     | js ->
       let name = Lazy.force service in
       let ah = { pre = Hashtbl.create 8; pre_lock = Mutex.create (); progress } in
-      let t = Dom_api.create ~cookies:((fun () -> cookies_get url), cookies_set url) ~fetch:(fetch_for ~ah ~page:url ~log)
+      (* a same-origin frame (its parent's origin, an about:blank's or a
+         srcdoc's too): a realm in its parent's runtime, the HTML Standard's
+         similar-origin window agent, so that each reaches the other's
+         window; else a context of its own. A sandboxed document without
+         allow-same-origin: an opaque origin, "null", no one's *)
+      let my_origin = match parent with
+        | _ when List.mem "origin" sandbox -> "null"
+        | Some ((ps : session), _) when url = "about:blank" || url = "about:srcdoc" -> ps.origin
+        | _ -> origin url in
+      let t = Dom_api.create ~cookies:((fun () -> cookies_get url), cookies_set url) ~fetch:(fetch_for ~ah ~mine:my_origin ~page:url ~log)
           ~prefetch:(prefetch_for ah ~page:url) ~ready:(ready_for ah ~page:url) ~clock:Unix.gettimeofday doc in
-      t.websocket <- Websocket.call ~origin:(origin url);
+      t.websocket <- Websocket.call ~origin:my_origin;
       Media_element.wire t ~page:url;
       t.prefetch_module <- prefetch_module_for ah ~page:url;
       Websocket.log := log;
       let sid = Mutex.protect lock (fun () -> incr next_sid; Hashtbl.replace sessions !next_sid t;
                                      Option.iter (Hashtbl.replace progresses !next_sid) ah.progress; !next_sid) in
-      (* a same-origin frame (its parent's origin, an about:blank's or a
-         srcdoc's too): a realm in its parent's runtime, the HTML Standard's
-         similar-origin window agent, so that each reaches the other's
-         window; else a context of its own *)
-      let my_origin = match parent with
-        | Some ((ps : session), _) when url = "about:blank" || url = "about:srcdoc" -> ps.origin
-        | _ -> origin url in
+      t.sandbox <- sandbox;
       let shared = match parent with
         | Some ((ps : session), _) ->
           (not ps.closed) && ps.cx.Js.id >= 0 && ps.origin = my_origin
@@ -1389,6 +1457,7 @@ let run ?progress ?(framed = false) ?parent ?(around = fun f -> f ()) ?(shown = 
       t.claim_port <- claim_port s;
       t.storage <- storage_for (origin url);
       t.spawn <- Loader.spawn "dom task"; t.sleep <- Thread.delay;
+      t.event_stream <- event_stream_for ~mine:(Some my_origin) ~page:url ~log:log;
       t.set_realm_cx <- set_realm_cx;
       t.prelude <- prelude_texts;
       on_session s;
@@ -1398,6 +1467,7 @@ let run ?progress ?(framed = false) ?parent ?(around = fun f -> f ()) ?(shown = 
         around (fun () -> match eval s ~name code with Some r when not r.ok -> incr failed | _ -> ()) in
       run_one ~name:"url.js" Js_prelude.url_polyfill;
       run_one ~name:"prelude.js" Js_prelude.source;
+      run_one ~name:"webaudio.js" Js_webaudio.source;
       let quote x = "\"" ^ String.concat "\\\"" (String.split_on_char '"' x) ^ "\"" in
       (* (a frame's browsing context name: its iframe's name, as the HTML
          Standard creates its navigable; window.name gives it) *)

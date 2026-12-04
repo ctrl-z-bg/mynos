@@ -420,6 +420,30 @@ static void * tid_thread(void * a) {
   return NULL;
 }
 
+/* fork from a thread other than the first (mynos-gyzz.21): the child
+   runs, has one thread, the caller's copy, and makes threads of its own
+   (on the i386 the caller's kernel stack is in the process's space,
+   copied with it) */
+static void * noop_thread(void * a) { return a; }
+static void * fork_thread(void * a) {
+  pid_t c;
+  int st = 0;
+  (void)a;
+  if ((c = fork()) == 0) {
+    unsigned int ps[6];
+    pthread_t t2;
+    void * r = NULL;
+    int n = mynos_procstat(getpid(), ps) == 0 ? (int)ps[4] : -1;
+    int ok = n == 1 && mynos_threadSelf() == getpid() &&
+             (int)linux_syscall0(NR_gettid) == getpid();
+    ok = ok && pthread_create(&t2, NULL, noop_thread, (void *)7) == 0 &&
+         pthread_join(t2, &r) == 0 && r == (void *)7;
+    _exit(ok ? 0 : 1);
+  }
+  if (c < 0 || waitpid(c, &st, 0) != c) return NULL;
+  return WIFEXITED(st) && WEXITSTATUS(st) == 0 ? (void *)1 : NULL;
+}
+
 static void thread_id_checks(void) {
   pthread_t t;
   unsigned int ps[6];
@@ -441,6 +465,13 @@ static void thread_id_checks(void) {
   waitpid(c, &st, 0);
   check("fork: the child has one thread, the caller's",
         WIFEXITED(st) && WEXITSTATUS(st) == 0);
+  {
+    pthread_t f;
+    void * r = NULL;
+    check("fork from another thread: the child runs, alone, and makes threads",
+          pthread_create(&f, NULL, fork_thread, NULL) == 0 &&
+          pthread_join(f, &r) == 0 && r != NULL);
+  }
   mynos_V(tid_sem);
   pthread_join(t, NULL);
   mynos_freeSem(tid_sem);

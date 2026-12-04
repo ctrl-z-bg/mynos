@@ -6,129 +6,131 @@ own entry.
 
 ## BASIC's words
 
-- `ABS` — [10](10-games.md), **[14](14-functions.md)**
-- `APPEND` — [6](06-structures.md), [7](07-procedures.md), **[13](13-statements.md)**
-- `APPROX` — [3](03-numbers.md), **[14](14-functions.md)**
-- `ASC` — [4](04-text.md), [10](10-games.md), **[14](14-functions.md)**
-- `ASK$` — [2](02-programs.md), [11](11-2026.md), **[14](14-functions.md)**
-- `ATN` — **[14](14-functions.md)**
-- `BEEP` — [9](09-sound.md), **[13](13-statements.md)**
-- `BITAND` — **[14](14-functions.md)**
-- `BITOR` — **[14](14-functions.md)**
-- `BITXOR` — **[14](14-functions.md)**
-- `BORDER` — [8](08-graphics.md), [10](10-games.md), **[13](13-statements.md)**
-- `BREAK` — [2](02-programs.md), **[13](13-statements.md)**
-- `CALL` — [11](11-2026.md), **[13](13-statements.md)**
-- `CHR$` — [4](04-text.md), [10](10-games.md), [12](12-two-players.md), **[14](14-functions.md)**
-- `CIRCLE` — [8](08-graphics.md), [9](09-sound.md), [10](10-games.md), **[13](13-statements.md)**
-- `CLEAR` — **[13](13-statements.md)**
-- `CLOSE` — [3](03-numbers.md), **[14](14-functions.md)**
-- `CLS` — [1](01-meeting.md), [8](08-graphics.md), [9](09-sound.md), [10](10-games.md), [12](12-two-players.md), **[13](13-statements.md)**
-- `COLOR` — [8](08-graphics.md), **[13](13-statements.md)**
-- `CONT` — [2](02-programs.md), [7](07-procedures.md), [11](11-2026.md), **[13](13-statements.md)**
-- `COS` — [8](08-graphics.md), **[14](14-functions.md)**
-- `DATA` — [5](05-flow.md), **[13](13-statements.md)**
-- `DESCRIBE` — [11](11-2026.md), **[13](13-statements.md)**
-- `DIGITS` — [3](03-numbers.md), **[13](13-statements.md)**
-- `DIM` — [6](06-structures.md), **[13](13-statements.md)**
-- `DIR` — [2](02-programs.md), [11](11-2026.md), **[13](13-statements.md)**
-- `EDIT` — [2](02-programs.md), [10](10-games.md), [12](12-two-players.md), **[13](13-statements.md)**
-- `END` — [2](02-programs.md), [5](05-flow.md), [7](07-procedures.md), [10](10-games.md), [11](11-2026.md), [12](12-two-players.md), **[13](13-statements.md)**
-- `ERL` — [11](11-2026.md), **[14](14-functions.md)**
-- `ERR$` — [11](11-2026.md), **[14](14-functions.md)**
-- `EXACT` — [3](03-numbers.md), **[14](14-functions.md)**
-- `EXIT` — [5](05-flow.md), [7](07-procedures.md), **[13](13-statements.md)**
-- `EXP` — **[14](14-functions.md)**
-- `EXPLAIN` — [11](11-2026.md), **[13](13-statements.md)**
-- `FIX` — [3](03-numbers.md), **[14](14-functions.md)**
-- `FOR … NEXT` — [1](01-meeting.md), [2](02-programs.md), [3](03-numbers.md), [5](05-flow.md), [6](06-structures.md), [7](07-procedures.md), [8](08-graphics.md), [9](09-sound.md), [10](10-games.md), [12](12-two-players.md), **[13](13-statements.md)**
-- `FOR EACH … NEXT` — [6](06-structures.md), [12](12-two-players.md), **[13](13-statements.md)**
-- `FRAC$` — [3](03-numbers.md), [11](11-2026.md), **[14](14-functions.md)**
-- `FRAME` — [8](08-graphics.md), [12](12-two-players.md), **[13](13-statements.md)**
-- `FUNCTION … END FUNCTION` — [7](07-procedures.md), [11](11-2026.md), [12](12-two-players.md), **[13](13-statements.md)**
-- `GLOBAL` — [7](07-procedures.md), **[13](13-statements.md)**
-- `GOSUB` — [2](02-programs.md), [5](05-flow.md), [7](07-procedures.md), **[13](13-statements.md)**
-- `GOTO` — [2](02-programs.md), [5](05-flow.md), [7](07-procedures.md), **[13](13-statements.md)**
-- `HAS` — [6](06-structures.md), **[14](14-functions.md)**
-- `HELP` — [1](01-meeting.md), **[13](13-statements.md)**
-- `HIT` — [8](08-graphics.md), [12](12-two-players.md), **[14](14-functions.md)**
-- `HTTP$` — [11](11-2026.md), **[14](14-functions.md)**
-- `IF` — [5](05-flow.md), [7](07-procedures.md), [8](08-graphics.md), [10](10-games.md), [11](11-2026.md), [12](12-two-players.md), **[13](13-statements.md)**
-- `INKEY$` — [10](10-games.md), [12](12-two-players.md), **[14](14-functions.md)**
-- `INPUT` — [2](02-programs.md), [4](04-text.md), [8](08-graphics.md), [10](10-games.md), [11](11-2026.md), [12](12-two-players.md), **[13](13-statements.md)**
-- `INSTR` — [4](04-text.md), **[14](14-functions.md)**
-- `INT` — [3](03-numbers.md), [8](08-graphics.md), **[14](14-functions.md)**
-- `JSON` — [6](06-structures.md), [11](11-2026.md), **[14](14-functions.md)**
-- `JSON$` — [6](06-structures.md), **[14](14-functions.md)**
-- `KEYS` — [6](06-structures.md), **[14](14-functions.md)**
-- `LEFT$` — [4](04-text.md), **[14](14-functions.md)**
-- `LEN` — [1](01-meeting.md), [4](04-text.md), [6](06-structures.md), **[14](14-functions.md)**
-- `LET` — **[13](13-statements.md)**
-- `LIMIT` — [11](11-2026.md), **[13](13-statements.md)**
-- `LINE` — [7](07-procedures.md), [8](08-graphics.md), **[13](13-statements.md)**
-- `LINK` — [11](11-2026.md), [12](12-two-players.md), **[14](14-functions.md)**
-- `LIST` — [2](02-programs.md), **[13](13-statements.md)**
-- `LISTING` — [11](11-2026.md), **[13](13-statements.md)**
-- `LOAD` — [2](02-programs.md), [11](11-2026.md), **[13](13-statements.md)**
-- `LOCATE` — [8](08-graphics.md), [10](10-games.md), [12](12-two-players.md), **[13](13-statements.md)**
-- `LOG` — **[14](14-functions.md)**
-- `LOWER$` — [4](04-text.md), **[14](14-functions.md)**
-- `MID$` — [4](04-text.md), **[14](14-functions.md)**
-- `NEW` — [2](02-programs.md), [11](11-2026.md), **[13](13-statements.md)**
-- `ON` — [5](05-flow.md), [11](11-2026.md), **[13](13-statements.md)**
-- `PAINT` — [8](08-graphics.md), **[13](13-statements.md)**
-- `PALETTE` — [8](08-graphics.md), **[13](13-statements.md)**
-- `PARENT` — [7](07-procedures.md), **[14](14-functions.md)**
-- `PI` — [3](03-numbers.md), [8](08-graphics.md), **[14](14-functions.md)**
-- `PLAY` — [9](09-sound.md), [10](10-games.md), [12](12-two-players.md), **[13](13-statements.md)**
-- `POINT` — [7](07-procedures.md), [8](08-graphics.md), [9](09-sound.md), **[14](14-functions.md)**
-- `PRESET` — [8](08-graphics.md), **[13](13-statements.md)**
-- `PRINT` — [1](01-meeting.md), [2](02-programs.md), [3](03-numbers.md), [4](04-text.md), [5](05-flow.md), [6](06-structures.md), [7](07-procedures.md), [8](08-graphics.md), [9](09-sound.md), [10](10-games.md), [11](11-2026.md), [12](12-two-players.md), **[13](13-statements.md)**
-- `PSET` — [8](08-graphics.md), [12](12-two-players.md), **[13](13-statements.md)**
-- `PUT SPRITE` — [8](08-graphics.md), [12](12-two-players.md), **[13](13-statements.md)**
-- `RAISE` — [11](11-2026.md), **[13](13-statements.md)**
-- `RANDOMIZE` — [3](03-numbers.md), **[13](13-statements.md)**
-- `READ` — [5](05-flow.md), **[13](13-statements.md)**
-- `RECEIVE` — [7](07-procedures.md), [11](11-2026.md), [12](12-two-players.md), **[14](14-functions.md)**
-- `RECT` — [8](08-graphics.md), [10](10-games.md), **[13](13-statements.md)**
-- `REM, '` — [11](11-2026.md), **[13](13-statements.md)**
-- `REMOVE` — [6](06-structures.md), **[13](13-statements.md)**
-- `RENUM` — [2](02-programs.md), **[13](13-statements.md)**
-- `REPLAY` — [11](11-2026.md), **[13](13-statements.md)**
-- `RESTORE` — [5](05-flow.md), **[13](13-statements.md)**
-- `RETURN` — [5](05-flow.md), [7](07-procedures.md), [11](11-2026.md), [12](12-two-players.md), **[13](13-statements.md)**
-- `RIGHT$` — [4](04-text.md), **[14](14-functions.md)**
-- `RND` — [2](02-programs.md), [3](03-numbers.md), [10](10-games.md), [11](11-2026.md), **[14](14-functions.md)**
-- `ROUND` — [3](03-numbers.md), [6](06-structures.md), **[14](14-functions.md)**
-- `RUN` — [2](02-programs.md), [8](08-graphics.md), [11](11-2026.md), [12](12-two-players.md), **[13](13-statements.md)**
-- `SAVE` — [2](02-programs.md), **[13](13-statements.md)**
-- `SCREEN` — [8](08-graphics.md), **[13](13-statements.md)**
-- `SEND` — [7](07-procedures.md), [11](11-2026.md), [12](12-two-players.md), **[13](13-statements.md)**
-- `SERVICES` — [11](11-2026.md), **[13](13-statements.md)**
-- `SGN` — **[14](14-functions.md)**
-- `SHARE` — [11](11-2026.md), **[13](13-statements.md)**
-- `SIN` — [3](03-numbers.md), [8](08-graphics.md), **[14](14-functions.md)**
-- `SOUND` — [9](09-sound.md), [10](10-games.md), **[13](13-statements.md)**
-- `SPAWN` — [7](07-procedures.md), **[13](13-statements.md)**
-- `SPRITE` — [8](08-graphics.md), [12](12-two-players.md), **[13](13-statements.md)**
-- `SQR` — [3](03-numbers.md), **[14](14-functions.md)**
-- `STEP` — [2](02-programs.md), [5](05-flow.md), [9](09-sound.md), [10](10-games.md), **[13](13-statements.md)**
-- `STOP` — [2](02-programs.md), **[13](13-statements.md)**
-- `STR$` — [4](04-text.md), **[14](14-functions.md)**
-- `STRING$` — [4](04-text.md), [7](07-procedures.md), **[14](14-functions.md)**
-- `SUB … END SUB` — [7](07-procedures.md), **[13](13-statements.md)**
-- `SYSTEM` — [1](01-meeting.md), **[13](13-statements.md)**
-- `TAN` — **[14](14-functions.md)**
-- `TASK` — **[14](14-functions.md)**
-- `TIMER` — [10](10-games.md), **[14](14-functions.md)**
-- `TRACE` — [11](11-2026.md), **[13](13-statements.md)**
-- `TRY … CATCH … END TRY` — [11](11-2026.md), [12](12-two-players.md), **[13](13-statements.md)**
-- `UPPER$` — [4](04-text.md), [6](06-structures.md), [7](07-procedures.md), [11](11-2026.md), **[14](14-functions.md)**
-- `VAL` — [4](04-text.md), **[14](14-functions.md)**
-- `WAIT` — [1](01-meeting.md), [8](08-graphics.md), [9](09-sound.md), [10](10-games.md), **[13](13-statements.md)**
-- `WHILE … END WHILE` — [5](05-flow.md), [7](07-procedures.md), [9](09-sound.md), [10](10-games.md), [12](12-two-players.md), **[13](13-statements.md)**
-- `XSIZE` — [8](08-graphics.md), **[14](14-functions.md)**
-- `YSIZE` — [8](08-graphics.md), **[14](14-functions.md)**
+- `ABS` — [10](10-games.md), **[15](15-functions.md)**
+- `APPEND` — [6](06-structures.md), [7](07-procedures.md), [13](13-arcade.md), **[14](14-statements.md)**
+- `APPROX` — [3](03-numbers.md), **[15](15-functions.md)**
+- `ASC` — [4](04-text.md), [10](10-games.md), **[15](15-functions.md)**
+- `ASK$` — [2](02-programs.md), [11](11-2026.md), **[15](15-functions.md)**
+- `ATN` — **[15](15-functions.md)**
+- `BEEP` — [9](09-sound.md), **[14](14-statements.md)**
+- `BITAND` — **[15](15-functions.md)**
+- `BITOR` — **[15](15-functions.md)**
+- `BITXOR` — **[15](15-functions.md)**
+- `BORDER` — [8](08-graphics.md), [10](10-games.md), [13](13-arcade.md), **[14](14-statements.md)**
+- `BREAK` — [2](02-programs.md), **[14](14-statements.md)**
+- `CALL` — [11](11-2026.md), **[14](14-statements.md)**
+- `CHR$` — [4](04-text.md), [10](10-games.md), [12](12-two-players.md), **[15](15-functions.md)**
+- `CIRCLE` — [8](08-graphics.md), [9](09-sound.md), [10](10-games.md), **[14](14-statements.md)**
+- `CLEAR` — **[14](14-statements.md)**
+- `CLOSE` — [3](03-numbers.md), **[15](15-functions.md)**
+- `CLS` — [1](01-meeting.md), [8](08-graphics.md), [9](09-sound.md), [10](10-games.md), [12](12-two-players.md), [13](13-arcade.md), **[14](14-statements.md)**
+- `COLOR` — [8](08-graphics.md), [13](13-arcade.md), **[14](14-statements.md)**
+- `CONT` — [2](02-programs.md), [7](07-procedures.md), [11](11-2026.md), **[14](14-statements.md)**
+- `COS` — [8](08-graphics.md), **[15](15-functions.md)**
+- `DATA` — [5](05-flow.md), [13](13-arcade.md), **[14](14-statements.md)**
+- `DESCRIBE` — [11](11-2026.md), **[14](14-statements.md)**
+- `DIGITS` — [3](03-numbers.md), **[14](14-statements.md)**
+- `DIM` — [6](06-structures.md), [13](13-arcade.md), **[14](14-statements.md)**
+- `DIR` — [2](02-programs.md), [11](11-2026.md), **[14](14-statements.md)**
+- `EDIT` — [2](02-programs.md), [10](10-games.md), [12](12-two-players.md), **[14](14-statements.md)**
+- `END` — [2](02-programs.md), [5](05-flow.md), [7](07-procedures.md), [10](10-games.md), [11](11-2026.md), [12](12-two-players.md), [13](13-arcade.md), **[14](14-statements.md)**
+- `ERL` — [11](11-2026.md), **[15](15-functions.md)**
+- `ERR$` — [11](11-2026.md), **[15](15-functions.md)**
+- `EXACT` — [3](03-numbers.md), **[15](15-functions.md)**
+- `EXIT` — [5](05-flow.md), [7](07-procedures.md), **[14](14-statements.md)**
+- `EXP` — **[15](15-functions.md)**
+- `EXPLAIN` — [11](11-2026.md), **[14](14-statements.md)**
+- `FIX` — [3](03-numbers.md), **[15](15-functions.md)**
+- `FOR … NEXT` — [1](01-meeting.md), [2](02-programs.md), [3](03-numbers.md), [5](05-flow.md), [6](06-structures.md), [7](07-procedures.md), [8](08-graphics.md), [9](09-sound.md), [10](10-games.md), [12](12-two-players.md), [13](13-arcade.md), **[14](14-statements.md)**
+- `FOR EACH … NEXT` — [6](06-structures.md), [12](12-two-players.md), [13](13-arcade.md), **[14](14-statements.md)**
+- `FRAC$` — [3](03-numbers.md), [11](11-2026.md), **[15](15-functions.md)**
+- `FRAME` — [8](08-graphics.md), [10](10-games.md), [12](12-two-players.md), [13](13-arcade.md), **[14](14-statements.md)**
+- `FUNCTION … END FUNCTION` — [7](07-procedures.md), [11](11-2026.md), [12](12-two-players.md), [13](13-arcade.md), **[14](14-statements.md)**
+- `GLOBAL` — [7](07-procedures.md), [13](13-arcade.md), **[14](14-statements.md)**
+- `GOSUB` — [2](02-programs.md), [5](05-flow.md), [7](07-procedures.md), **[14](14-statements.md)**
+- `GOTO` — [2](02-programs.md), [5](05-flow.md), [7](07-procedures.md), **[14](14-statements.md)**
+- `HAS` — [6](06-structures.md), **[15](15-functions.md)**
+- `HELP` — [1](01-meeting.md), **[14](14-statements.md)**
+- `HIT` — [8](08-graphics.md), [12](12-two-players.md), [13](13-arcade.md), **[15](15-functions.md)**
+- `HTTP$` — [11](11-2026.md), **[15](15-functions.md)**
+- `IF` — [5](05-flow.md), [7](07-procedures.md), [8](08-graphics.md), [10](10-games.md), [11](11-2026.md), [12](12-two-players.md), [13](13-arcade.md), **[14](14-statements.md)**
+- `INKEY$` — [10](10-games.md), [12](12-two-players.md), **[15](15-functions.md)**
+- `INPUT` — [2](02-programs.md), [4](04-text.md), [8](08-graphics.md), [10](10-games.md), [11](11-2026.md), [12](12-two-players.md), **[14](14-statements.md)**
+- `INSTR` — [4](04-text.md), [13](13-arcade.md), **[15](15-functions.md)**
+- `INT` — [3](03-numbers.md), [8](08-graphics.md), **[15](15-functions.md)**
+- `JSON` — [6](06-structures.md), [11](11-2026.md), **[15](15-functions.md)**
+- `JSON$` — [6](06-structures.md), **[15](15-functions.md)**
+- `KEYS` — [6](06-structures.md), **[15](15-functions.md)**
+- `LEFT$` — [4](04-text.md), **[15](15-functions.md)**
+- `LEN` — [1](01-meeting.md), [4](04-text.md), [6](06-structures.md), [13](13-arcade.md), **[15](15-functions.md)**
+- `LET` — **[14](14-statements.md)**
+- `LIMIT` — [11](11-2026.md), **[14](14-statements.md)**
+- `LINE` — [7](07-procedures.md), [8](08-graphics.md), [13](13-arcade.md), **[14](14-statements.md)**
+- `LINK` — [11](11-2026.md), [12](12-two-players.md), **[15](15-functions.md)**
+- `LIST` — [2](02-programs.md), [13](13-arcade.md), **[14](14-statements.md)**
+- `LISTING` — [11](11-2026.md), **[14](14-statements.md)**
+- `LOAD` — [2](02-programs.md), [11](11-2026.md), **[14](14-statements.md)**
+- `LOCATE` — [8](08-graphics.md), [10](10-games.md), [12](12-two-players.md), [13](13-arcade.md), **[14](14-statements.md)**
+- `LOG` — **[15](15-functions.md)**
+- `LOWER$` — [4](04-text.md), **[15](15-functions.md)**
+- `MID$` — [4](04-text.md), [13](13-arcade.md), **[15](15-functions.md)**
+- `NEW` — [2](02-programs.md), [11](11-2026.md), **[14](14-statements.md)**
+- `ON` — [5](05-flow.md), [11](11-2026.md), **[14](14-statements.md)**
+- `PAINT` — [8](08-graphics.md), **[14](14-statements.md)**
+- `PALETTE` — [8](08-graphics.md), **[14](14-statements.md)**
+- `PARENT` — [7](07-procedures.md), **[15](15-functions.md)**
+- `PI` — [3](03-numbers.md), [8](08-graphics.md), **[15](15-functions.md)**
+- `PLAY` — [9](09-sound.md), [10](10-games.md), [12](12-two-players.md), [13](13-arcade.md), **[14](14-statements.md)**
+- `POINT` — [7](07-procedures.md), [8](08-graphics.md), [9](09-sound.md), [13](13-arcade.md), **[15](15-functions.md)**
+- `PRESET` — [8](08-graphics.md), [13](13-arcade.md), **[14](14-statements.md)**
+- `PRINT` — [1](01-meeting.md), [2](02-programs.md), [3](03-numbers.md), [4](04-text.md), [5](05-flow.md), [6](06-structures.md), [7](07-procedures.md), [8](08-graphics.md), [9](09-sound.md), [10](10-games.md), [11](11-2026.md), [12](12-two-players.md), [13](13-arcade.md), **[14](14-statements.md)**
+- `PSET` — [8](08-graphics.md), [12](12-two-players.md), [13](13-arcade.md), **[14](14-statements.md)**
+- `PUT SPRITE` — [8](08-graphics.md), [12](12-two-players.md), [13](13-arcade.md), **[14](14-statements.md)**
+- `RAISE` — [11](11-2026.md), **[14](14-statements.md)**
+- `RANDOMIZE` — [3](03-numbers.md), **[14](14-statements.md)**
+- `READ` — [5](05-flow.md), [13](13-arcade.md), **[14](14-statements.md)**
+- `RECEIVE` — [7](07-procedures.md), [11](11-2026.md), [12](12-two-players.md), **[15](15-functions.md)**
+- `RECT` — [8](08-graphics.md), [10](10-games.md), [13](13-arcade.md), **[14](14-statements.md)**
+- `REM, '` — [11](11-2026.md), **[14](14-statements.md)**
+- `REMOVE` — [6](06-structures.md), **[14](14-statements.md)**
+- `RENUM` — [2](02-programs.md), **[14](14-statements.md)**
+- `REPLAY` — [11](11-2026.md), **[14](14-statements.md)**
+- `RESTORE` — [5](05-flow.md), **[14](14-statements.md)**
+- `RETURN` — [5](05-flow.md), [7](07-procedures.md), [11](11-2026.md), [12](12-two-players.md), [13](13-arcade.md), **[14](14-statements.md)**
+- `RIGHT$` — [4](04-text.md), [13](13-arcade.md), **[15](15-functions.md)**
+- `RND` — [2](02-programs.md), [3](03-numbers.md), [10](10-games.md), [11](11-2026.md), [13](13-arcade.md), **[15](15-functions.md)**
+- `ROUND` — [3](03-numbers.md), [6](06-structures.md), **[15](15-functions.md)**
+- `RUN` — [2](02-programs.md), [8](08-graphics.md), [11](11-2026.md), [12](12-two-players.md), [13](13-arcade.md), **[14](14-statements.md)**
+- `SAVE` — [2](02-programs.md), **[14](14-statements.md)**
+- `SCREEN` — [8](08-graphics.md), [13](13-arcade.md), **[14](14-statements.md)**
+- `SEND` — [7](07-procedures.md), [11](11-2026.md), [12](12-two-players.md), **[14](14-statements.md)**
+- `SERVICES` — [11](11-2026.md), **[14](14-statements.md)**
+- `SGN` — **[15](15-functions.md)**
+- `SHARE` — [11](11-2026.md), **[14](14-statements.md)**
+- `SIN` — [3](03-numbers.md), [8](08-graphics.md), **[15](15-functions.md)**
+- `SOUND` — [9](09-sound.md), [10](10-games.md), **[14](14-statements.md)**
+- `SPAWN` — [7](07-procedures.md), **[14](14-statements.md)**
+- `SPRITE` — [8](08-graphics.md), [12](12-two-players.md), [13](13-arcade.md), **[14](14-statements.md)**
+- `SQR` — [3](03-numbers.md), **[15](15-functions.md)**
+- `STEP` — [2](02-programs.md), [5](05-flow.md), [9](09-sound.md), [10](10-games.md), **[14](14-statements.md)**
+- `STICK` — [10](10-games.md), [13](13-arcade.md), **[15](15-functions.md)**
+- `STOP` — [2](02-programs.md), **[14](14-statements.md)**
+- `STR$` — [4](04-text.md), [13](13-arcade.md), **[15](15-functions.md)**
+- `STRIG` — [10](10-games.md), [13](13-arcade.md), **[15](15-functions.md)**
+- `STRING$` — [4](04-text.md), [7](07-procedures.md), **[15](15-functions.md)**
+- `SUB … END SUB` — [7](07-procedures.md), [13](13-arcade.md), **[14](14-statements.md)**
+- `SYSTEM` — [1](01-meeting.md), **[14](14-statements.md)**
+- `TAN` — **[15](15-functions.md)**
+- `TASK` — **[15](15-functions.md)**
+- `TIMER` — [10](10-games.md), **[15](15-functions.md)**
+- `TRACE` — [11](11-2026.md), **[14](14-statements.md)**
+- `TRY … CATCH … END TRY` — [11](11-2026.md), [12](12-two-players.md), **[14](14-statements.md)**
+- `UPPER$` — [4](04-text.md), [6](06-structures.md), [7](07-procedures.md), [11](11-2026.md), **[15](15-functions.md)**
+- `VAL` — [4](04-text.md), **[15](15-functions.md)**
+- `WAIT` — [1](01-meeting.md), [8](08-graphics.md), [9](09-sound.md), [10](10-games.md), **[14](14-statements.md)**
+- `WHILE … END WHILE` — [5](05-flow.md), [7](07-procedures.md), [9](09-sound.md), [10](10-games.md), [12](12-two-players.md), [13](13-arcade.md), **[14](14-statements.md)**
+- `XSIZE` — [8](08-graphics.md), **[15](15-functions.md)**
+- `YSIZE` — [8](08-graphics.md), **[15](15-functions.md)**
 
 ## Topics
 
@@ -161,12 +163,15 @@ own entry.
 - Going through a list: FOR EACH — [6](06-structures.md)
 - GOSUB and RETURN — [5](05-flow.md)
 - GOTO and labels — [5](05-flow.md)
+- How a spark chooses — [13](13-arcade.md)
 - How fractions are written — [3](03-numbers.md)
 - How it works — [12](12-two-players.md)
+- How Swarm works — [13](13-arcade.md)
 - IF — [5](05-flow.md)
 - Joining and cutting — [4](04-text.md)
 - JSON — [6](06-structures.md)
 - Keeping programs — [2](02-programs.md)
+- Keys held down — [10](10-games.md)
 - Keys, time and a game — [10](10-games.md)
 - Leaving — [1](01-meeting.md)
 - Letters and codes — [4](04-text.md)
@@ -174,6 +179,9 @@ own entry.
 - Lists — [6](06-structures.md)
 - Lists and dictionaries — [6](06-structures.md)
 - Make it yours — [12](12-two-players.md)
+- Make it yours — [13](13-arcade.md)
+- Make it yours — [13](13-arcade.md)
+- Maze: a maze written as text — [13](13-arcade.md)
 - Meeting the machine — [1](01-meeting.md)
 - Music: PLAY — [9](09-sound.md)
 - MyNOS's services: SERVICES, DESCRIBE, CALL — [11](11-2026.md)
@@ -194,6 +202,7 @@ own entry.
 - Sprites — [8](08-graphics.md)
 - Stopping — [1](01-meeting.md)
 - SUB — [7](07-procedures.md)
+- Swarm — [13](13-arcade.md)
 - Switching on — [1](01-meeting.md)
 - Text — [4](04-text.md)
 - Text in colour — [8](08-graphics.md)
@@ -208,6 +217,7 @@ own entry.
 - The whole screen — [1](01-meeting.md)
 - Three voices — [9](09-sound.md)
 - Time — [10](10-games.md)
+- Two games from the arcades — [13](13-arcade.md)
 - Two machines: LINK — [11](11-2026.md)
 - Two screens, one game — [12](12-two-players.md)
 - Values, not shared — [6](06-structures.md)

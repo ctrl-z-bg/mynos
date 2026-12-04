@@ -1049,3 +1049,40 @@ PRINT "ok"
 ```output
 ok
 ```
+
+## STICK and STRIG: the keys held down
+
+The eight directions (up and left, then right too: left and right cancel,
+up is left; then up let go: nothing), the joysticks'
+ports empty, the domain, and only the program reads them.
+
+```basic
+FOR t = 1 TO 10
+  PRINT STICK(0);
+NEXT
+PRINT
+PRINT STICK(1); STICK(2); STRIG(1); STRIG(4)
+TRY
+  PRINT STICK(3)
+CATCH
+  PRINT ERR$
+END TRY
+TRY
+  PRINT STRIG(5)
+CATCH
+  PRINT ERR$
+END TRY
+SUB PEEK
+  s = STICK(0)
+END SUB
+t = SPAWN PEEK()
+x = RECEIVE
+```
+```output
+⟨hold up⟩⟨hold right⟩⟨release up⟩⟨hold down⟩⟨release right⟩⟨hold left⟩⟨release down⟩⟨hold up⟩⟨hold right⟩⟨release up⟩1234567810
+00FALSEFALSE
+Out of domain in STICK
+Out of domain in STRIG
+Only the program reads the keys at line 17 (task 1)
+```
+

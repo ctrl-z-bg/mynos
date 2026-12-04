@@ -50,6 +50,7 @@
 #   tests/ramdisk/ramdisk.dsk        RAM disk image for memrofs
 #   fetch/fetch.byte                 HTTP and HTTPS from the command line
 #   ariadne/ariadne.byte             Ariadne, the browser (doc/decisions/browser.md): the package ariadne
+#   orpheus/orpheus.byte             Orpheus, the media player (doc/decisions/media.md): the package orpheus
 #   log/log.byte                     the kernel's log
 #   play/play.byte                   sound: media files, tones (mediad, soundd)
 #   services/media/mediad            media: MP3, Vorbis, Opus, FLAC, AAC, WAV
@@ -154,6 +155,7 @@ if [ "$(ocamlc -config-var word_size)" = 64 ]; then
 make -C ariadne
 make -C tests/ariadne
 fi
+make -C orpheus
 make -C pkg
 make -C system
 tools/build-examples.sh

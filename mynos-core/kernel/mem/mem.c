@@ -460,6 +460,9 @@ paddr_t __mem_copyPageToCOWSpace(vaddr_t addr) {
     void * dest = arch_cow_window(&frame);
     if (dest == NULL) __mem_outOfMemory(addr);
     kmemcpy(dest, (void *)(addr & ~(vaddr_t)(PAGE_SIZE - 1)), PAGE_SIZE);
+    /* the page may hold code (a program's last page of it, beside its
+       data): seen by the instruction fetches (mynos-npau; ARM) */
+    arch_sync_icache(dest, PAGE_SIZE);
     return frame;
 }
 

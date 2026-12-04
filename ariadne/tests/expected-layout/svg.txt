@@ -15,32 +15,32 @@ text 104,162 serif 16 #1a5fb4 text's
 text 141,162 serif 16 #1a5fb4 colour:
 image 190,138 24x24 data:image/svg+xml (318 bytes)
 text 218,162 serif 16 #1a5fb4 (blue).
-text 8,213 serif 16 #000000 From
-text 47,213 serif 16 #000000 a
-text 58,213 serif 16 #000000 sprite:
+text 8,201 serif 16 #000000 From
+text 47,201 serif 16 #000000 a
+text 58,201 serif 16 #000000 sprite:
 image 102,181 32x32 data:image/svg+xml (314 bytes)
-text 138,213 serif 16 #000000 a
-text 149,213 serif 16 #000000 star,
-text 179,213 serif 16 #000000 sized
-text 216,213 serif 16 #000000 by
-text 236,213 serif 16 #000000 CSS;
-image 273,193 20x20 data:image/svg+xml (330 bytes)
-text 297,213 serif 16 #000000 a
-text 308,213 serif 16 #000000 blue
-text 340,213 serif 16 #000000 ring.
-image 9,233 200x40 data:image/svg+xml (338 bytes)
-fill 8,232 202x1 #999999
-fill 8,273 202x1 #999999
-fill 8,232 1x42 #999999
-fill 209,232 1x42 #999999
-text 8,305 serif 16 #000000 A
-text 24,305 serif 16 #000000 block
-text 64,305 serif 16 #000000 200
-text 92,305 serif 16 #000000 wide,
-text 131,305 serif 16 #000000 its
-text 150,305 serif 16 #000000 height
-text 194,305 serif 16 #000000 from
-text 229,305 serif 16 #000000 the
-text 253,305 serif 16 #000000 viewBox
-text 315,305 serif 16 #000000 (40).
-height 324
+text 138,201 serif 16 #000000 a
+text 149,201 serif 16 #000000 star,
+text 179,201 serif 16 #000000 sized
+text 216,201 serif 16 #000000 by
+text 236,201 serif 16 #000000 CSS;
+image 273,181 20x20 data:image/svg+xml (330 bytes)
+text 297,201 serif 16 #000000 a
+text 308,201 serif 16 #000000 blue
+text 340,201 serif 16 #000000 ring.
+image 9,230 200x40 data:image/svg+xml (338 bytes)
+fill 8,229 202x1 #999999
+fill 8,270 202x1 #999999
+fill 8,229 1x42 #999999
+fill 209,229 1x42 #999999
+text 8,302 serif 16 #000000 A
+text 24,302 serif 16 #000000 block
+text 64,302 serif 16 #000000 200
+text 92,302 serif 16 #000000 wide,
+text 131,302 serif 16 #000000 its
+text 150,302 serif 16 #000000 height
+text 194,302 serif 16 #000000 from
+text 229,302 serif 16 #000000 the
+text 253,302 serif 16 #000000 viewBox
+text 315,302 serif 16 #000000 (40).
+height 321

@@ -130,6 +130,36 @@ static inline void arch_flush_page_local(unsigned long laddr) {
                     : : "r"(laddr >> 12) : "memory");
 }
 
+/* code the kernel wrote into a page (a program loaded, a copy-on-write
+   copy), seen by the instruction fetches (mynos-npau). ARM's instruction
+   cache is not coherent with the data writes (a Cortex-A72's): the data
+   cleaned to the point of unification, then the instruction cache's
+   lines of the page invalidated, else a processor may run what the frame
+   held before (zeros: "undefined instruction"). As Linux's
+   caches_clean_inval_pou: CTR_EL0's IDC and DIC say when either is not
+   needed; an instruction cache not PIPT (L1Ip) is invalidated whole,
+   since a line may be cached under another address of the frame */
+static inline void arch_sync_icache(void * kva, unsigned long len) {
+  unsigned long ctr, a, line, start = (unsigned long)kva, end = start + len;
+  __asm__ volatile ("mrs %0, ctr_el0" : "=r"(ctr));
+  if (!((ctr >> 28) & 1)) {                    /* IDC 0: clean to PoU */
+    line = 4UL << ((ctr >> 16) & 15);
+    for (a = start & ~(line - 1); a < end; a += line)
+      __asm__ volatile ("dc cvau, %0" : : "r"(a) : "memory");
+  }
+  __asm__ volatile ("dsb ish" : : : "memory");
+  if (!((ctr >> 29) & 1)) {                    /* DIC 0: invalidate */
+    if (((ctr >> 14) & 3) == 3) {              /* PIPT: by address */
+      line = 4UL << (ctr & 15);
+      for (a = start & ~(line - 1); a < end; a += line)
+        __asm__ volatile ("ic ivau, %0" : : "r"(a) : "memory");
+    } else
+      __asm__ volatile ("ic ialluis" : : : "memory");
+    __asm__ volatile ("dsb ish" : : : "memory");
+  }
+  __asm__ volatile ("isb" : : : "memory");
+}
+
 /* the kernel's writes respect read-only pages always on ARM (AP[2]
    applies at EL1 too) */
 static inline void arch_write_protect_kernel(void) { }
@@ -142,8 +172,6 @@ static inline void arch_load_task_register(unsigned short selector) { (void)sele
 
 /* ---- fork (linux_syscalls.c), as on x86-64 ---- */
 #define ARCH_FORK_SAVE_REGISTERS(t) arch_fork_child(t)
-#define ARCH_FORK_SWITCH(t)         do { } while (0)
-#define ARCH_FORK_CHILD_RESUME(t)   do { } while (0)
 void arch_fork_child(void * t);
 
 /* ---- the FPU: nothing to reset (fpu_init keeps a clean state) ---- */

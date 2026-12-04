@@ -296,10 +296,25 @@ let insertion_place ?override p =
    (Scripts' layout while a page loads, mynos-ea9s) *)
 let document_insertions = Atomic.make 0
 
+(* ... told, for a document watched (by its id): the parent and the node
+   inserted, for a restyle of them alone (a page shown while it loads,
+   its styles the window's) *)
+let watchers : (int, Dom.node -> Dom.node -> unit) Hashtbl.t = Hashtbl.create 4
+let watchers_lock = Mutex.create ()
+let watch (doc : Dom.node) f = Mutex.protect watchers_lock (fun () -> Hashtbl.replace watchers doc.id f)
+let unwatch (doc : Dom.node) = Mutex.protect watchers_lock (fun () -> Hashtbl.remove watchers doc.id)
+
 let insert_at (parent, before) (n : Dom.node) =
   Dom.insert_before parent n before;
   (let rec top (x : Dom.node) = match x.parent with Some p -> top p | None -> x in
-   match (top parent).kind with Dom.Document _ -> Atomic.incr document_insertions | _ -> ());
+   let d = top parent in
+   match d.kind with
+   | Dom.Document _ ->
+     Atomic.incr document_insertions;
+     (match Mutex.protect watchers_lock (fun () -> Hashtbl.find_opt watchers d.id) with
+      | Some f -> f parent n
+      | None -> ())
+   | _ -> ());
   if Nodes.observing () then Nodes.queue_record ~added:[ n ] ?prev:n.prev ?next:n.next "childList" parent
 
 let listed_names = [ "button"; "fieldset"; "input"; "object"; "output"; "select"; "textarea" ]
@@ -342,6 +357,7 @@ let insert_chars p s =
       | Some ({ kind = Text t; _ } as tn) ->
         let old = t.data in
         t.data <- t.data ^ s;
+        Dom.mutated ();
         if Nodes.observing () then Nodes.queue_record ~old "characterData" tn
       | _ -> insert_at (parent, before) (Dom.text s)
   end

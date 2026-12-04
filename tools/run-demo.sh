@@ -119,8 +119,8 @@ if [ -n "$NET" ] && [ -z "${HTTP+set}" ]; then
     else echo "run-demo.sh: port 8080 is busy, no web server forwarding" >&2
     fi
 fi
-# sound: a Sound Blaster 16, through the host's audio, by a backend this
-# QEMU has
+# sound: the sound card (run-qemu.sh's: a Sound Blaster 16, or a virtio
+# one), through the host's audio, by a backend this QEMU has
 if [ -z "${SOUND+set}" ]; then
     backends=$(qemu-system-i386 -audiodev help 2>/dev/null)
     has() { printf '%s\n' "$backends" | grep -qx "$1"; }

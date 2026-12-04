@@ -18,14 +18,14 @@ EXPECTED_LAYOUT = $(sort $(wildcard tests/expected-layout/*.txt))
 # the engine's core: no input or output (the plan's rule 5), so it is
 # built and checked on the host too
 CORE = par.cmo url.cmo request.cmo encoding_data.cmo encoding.cmo entities_data.cmo tokenizer.cmo dom.cmo nodes.cmo xml.cmo treebuilder.cmo \
-	html.cmo text.cmo css.cmo css_data.cmo cssgrammar.cmo selector.cmo style.cmo ttf.cmo inflate.cmo brotli_data.cmo brotli.cmo woff2.cmo fonts.cmo forms.cmo cookies.cmo httpcache.cmo dom_api.cmo svg.cmo layout.cmo pages.cmo
+	html.cmo text.cmo css.cmo css_data.cmo cssgrammar.cmo selector.cmo style.cmo ttf.cmo inflate.cmo brotli_data.cmo brotli.cmo woff2.cmo fonts.cmo forms.cmo cookies.cmo httpcache.cmo webvtt.cmo dom_api.cmo svg.cmo layout.cmo pages.cmo
 
 all: ariadne.byte
 
 core: $(CORE) expected.cmo expected_layout.cmo
 
-ariadne.byte: $(CORE) loader.ml websocket.ml media_element.ml check_images.ml check_js.ml js_prelude.ml scripts.ml ariadne.ml $(MYNOS)
-	$(OCAMLC) mynos.cma unix.cma threads.cma -o $@ $(CORE) loader.ml websocket.ml media_element.ml check_images.ml check_js.ml js_prelude.ml scripts.ml ariadne.ml
+ariadne.byte: $(CORE) loader.ml websocket.ml media_element.ml check_images.ml check_js.ml js_prelude.ml js_webaudio.ml scripts.ml ariadne.ml $(MYNOS)
+	$(OCAMLC) mynos.cma unix.cma threads.cma -o $@ $(CORE) loader.ml websocket.ml media_element.ml check_images.ml check_js.ml js_prelude.ml js_webaudio.ml scripts.ml ariadne.ml
 
 # generated at every make, replaced only when they change (so that a file
 # copied back with an older date, as rsync does, still counts): the test
@@ -74,9 +74,10 @@ selector.cmo: css.cmo dom.cmi nodes.cmo
 style.cmo: par.cmo css.cmo cssgrammar.cmo selector.cmo dom.cmi nodes.cmo
 fonts.cmo: ttf.cmo inflate.cmo style.cmo
 forms.cmo: dom.cmi nodes.cmo text.cmo url.cmo
-dom_api.cmo: dom.cmi nodes.cmo xml.cmo cssgrammar.cmo style.cmo html.cmi selector.cmo css.cmo forms.cmo text.cmo
-svg.cmo: style.cmo dom.cmi
-layout.cmo: par.cmo style.cmo fonts.cmo forms.cmo svg.cmo dom.cmi nodes.cmo
+webvtt.cmo: entities_data.cmo
+dom_api.cmo: webvtt.cmo dom.cmi nodes.cmo xml.cmo cssgrammar.cmo style.cmo html.cmi selector.cmo css.cmo forms.cmo text.cmo
+svg.cmo: style.cmo dom.cmi dom_api.cmo
+layout.cmo: par.cmo style.cmo fonts.cmo forms.cmo svg.cmo dom.cmi nodes.cmo dom_api.cmo
 
 # the checks, on the host's ocamlrun: the core's (tests/run_tests.ml), and
 # html5lib-tests (tests/html5lib.ml, with a copy of MyNOS's Json)
@@ -102,6 +103,14 @@ tests/render.byte: $(CORE) tests/render.ml
 # the stages timed on saved pages: ocamlrun tests/bench.byte FILE...
 tests/bench.byte: $(CORE) tests/bench.ml
 	ocamlc -I . -I +unix -o $@ unix.cma $(CORE) tests/bench.ml
+
+# a CSS animation's frames timed (restyle, relayout): ocamlrun tests/anim_bench.byte FILE [FRAMES]
+tests/anim_bench.byte: $(CORE) tests/anim_bench.ml
+	ocamlc -I . -I +unix -o $@ unix.cma $(CORE) tests/anim_bench.ml
+
+# a sheet a script grows, parsed again at each change: ocamlrun tests/sheet_bench.byte [RULES]
+tests/sheet_bench.byte: $(CORE) tests/sheet_bench.ml
+	ocamlc -I . -I +unix -o $@ unix.cma $(CORE) tests/sheet_bench.ml
 
 # the stages in several domains at once (mynos-3a9g.70): ocamlrun tests/parbench.byte DIR...
 tests/parbench.byte: $(CORE) tests/parbench.ml $(MYNOS)

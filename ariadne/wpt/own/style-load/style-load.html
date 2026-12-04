@@ -1,0 +1,69 @@
+<!doctype html>
+<title>A style sheet's load event: its element's own changes, not its CSSOM's (Ariadne's own)</title>
+<script src="/resources/testharness.js"></script>
+<script src="/resources/testharnessreport.js"></script>
+<div id=box class=x></div>
+<script>
+// The HTML Standard: a <style>'s sheet is made anew ("update a style
+// block") when the element is inserted, its children or its media and type
+// change; then its load event. A rule inserted or deleted through the
+// CSSOM changes the same sheet: no new one, no load event (an animation
+// library inserting its @keyframes from its <style>'s onload did so again
+// at each, in Ariadne: mynos-3a9g.89).
+const settle = () => new Promise(r => step_timeout(r, 600)).then(() => getComputedStyle(document.getElementById("box")).color);
+
+promise_test(async () => {
+  const s = document.createElement("style");
+  let loads = 0;
+  s.onload = () => {
+    loads++;
+    s.sheet.insertRule("@keyframes k" + loads + " { from { opacity: 0 } to { opacity: 1 } }", 0);
+    s.sheet.insertRule(".x { color: rgb(0, 128, 0) }", s.sheet.cssRules.length);
+  };
+  document.head.appendChild(s);
+  await settle();
+  s.sheet.insertRule(".y { color: red }", 0);
+  s.sheet.deleteRule(0);
+  getComputedStyle(document.getElementById("box")).color;
+  await settle();
+  await settle();
+  assert_equals(loads, 1, "one load event");
+  assert_equals(s.sheet.cssRules.length, 2, "the rules its onload inserted, once");
+  assert_equals(getComputedStyle(document.getElementById("box")).color, "rgb(0, 128, 0)");
+}, "a <style>'s rules inserted from its onload: no other load event");
+
+promise_test(async () => {
+  const s = document.createElement("style");
+  s.textContent = ".z { color: blue }";
+  let loads = 0;
+  s.onload = () => loads++;
+  document.head.appendChild(s);
+  await settle();
+  assert_equals(loads, 1, "loaded once inserted");
+  const first = s.sheet;
+  first.insertRule(".w { color: blue }", 0);
+  await settle();
+  assert_equals(loads, 1, "the CSSOM's change: none");
+  s.textContent = ".v { color: blue }";
+  await settle();
+  assert_equals(loads, 2, "its own text changed: a new sheet, loaded");
+  assert_not_equals(s.sheet, first);
+  assert_equals(s.sheet.cssRules.length, 1);
+}, "a <style>'s own text changed: another load event, another sheet");
+
+promise_test(async () => {
+  const l = document.createElement("link");
+  l.rel = "stylesheet";
+  l.href = "data:text/css,.q%7Bcolor:blue%7D";
+  let loads = 0;
+  l.onload = () => loads++;
+  document.head.appendChild(l);
+  await settle();
+  assert_equals(loads, 1, "the link's sheet loaded");
+  l.sheet.insertRule(".r { color: blue }", 0);
+  l.sheet.deleteRule(1);
+  await settle();
+  await settle();
+  assert_equals(loads, 1, "its CSSOM's changes: no other load event");
+}, "a <link>'s sheet changed by the CSSOM: no other load event");
+</script>

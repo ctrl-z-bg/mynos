@@ -3727,6 +3727,31 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   tests/zeta/run.sh checks every runtime file is in the package.
   Published (mynos-packages 2347b2d, zeta 0.6 from 88e9491), after
   every example's scenarios passed in a MyNOS VM on each machine.
+- **2026-12-03** — BASIC: `STICK(n)` and `STRIG(n)`, the keys held down
+  as the MSX's joystick (mynos-pa14.10; window's `Key`/`Key_up`, the
+  journal's `J_held` for going back, ⟨hold⟩/⟨release⟩ in the tests);
+  an Esc taken by `INKEY$`'s look at the window is no longer lost; the
+  keys typed while a program reads `STICK` are forgotten at the next line
+  typed. Two games in the package (mynos-pa14.11),
+  `/disk/pkg/basic/games/swarm.bas` (a swarm shooter, 30 sprites) and
+  `maze.bas` (a maze with four chasers): 50 frames a second in QEMU with
+  KVM. Not yet in the manual (the owner: first see how they come out).
+- **2026-12-03** — BASIC: `basic FILE.bas` (and `--full FILE.bas`) runs
+  the program as `RUN` at `Ready.` does: `SYSTEM`, `RUN` or `STEP BACK`
+  typed at one of its stops no longer kill the program (`Repl.Quit`
+  uncaught: the graphical session left on, the shell behind it).
+- **2026-12-03** — BASIC's manual: chapter 13, "Two games from the
+  arcades" (Swarm's listing whole, a game of it as its test; Maze's
+  maze as text and how a spark chooses, with the game's own functions);
+  the reference is now chapters 14 to 16 (`HELP` reads
+  `14-statements.md`, `15-functions.md`); `tests/basic/host.sh` checks
+  the listings against `packages/basic/games`. The first Esc "lost" in
+  the automated tries was QEMU's: `sendkey` with a hold time keeps the
+  last event queued until the next `sendkey` (MyNOS's clock and keys
+  were right; journal).
+- **2026-12-03** — basic 1.1 published (mynos-packages): `STICK` and
+  `STRIG`, the two games in `/disk/pkg/basic/games`, the manual's
+  chapter 13, `basic FILE.bas` and `SYSTEM` at a stop.
 - **2026-12-03** — Zeta, the racer polished as msxdsl's (mynos-3rsx.51.3):
   `crash dying n` and `on respawn:` (LIBRARY L16: the wreck, n frames
   gone, the road still, then the car again at a stop, blinking); a txt
