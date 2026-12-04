@@ -401,7 +401,9 @@ installed, with buttons:
 
 The window does not do the work itself: each button runs `pkg`, the
 command of chapter 9, as a process of its own, and shows its output
-under the buttons as it comes. The window keeps answering meanwhile, and
+under the buttons as it comes; while a package's archive is downloaded
+(the packages it needs too, each in turn), a bar fills there, with the
+package's name and how much of it has arrived. The window keeps answering meanwhile, and
 the result is the same as at `sh`: the programs go to `/disk/bin`, where
 a Terminal finds them by name. The first time, when there is no copy of
 the index on the disk yet, the window reads it by itself.

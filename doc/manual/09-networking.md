@@ -338,8 +338,13 @@ windtree   1.0                   A tree in the wind: a fractal tree under ...
 ...
 mynos:/$ pkg install 2048
 pkg: 2048 1.0: downloading 440320 bytes
+  [==============================] 100%  430 KB of 430 KB
 pkg: 2048 1.0 installed (its bytecode): 2048
 ```
+
+While the archive comes, the bar below the first line fills, redrawn in
+place, with how much has arrived; when `pkg`'s output goes to a file
+(`pkg install 2048 > /tmp/out`) there is no bar, only the lines.
 
 The program goes to `/disk/bin`, which is on `sh`'s `PATH`: from a
 Terminal window of the graphical session, `2048` starts the game. The
