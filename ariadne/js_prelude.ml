@@ -12427,8 +12427,8 @@ let source = {js|
     },
     hasAttribute(q) { return D("getAttr", this.__h, String(q)).length > 0; },
     hasAttributeNS(ns, local) { return D("getAttrNS", this.__h, nullable(ns) ?? "", String(local)).length > 0; },
-    hasAttributes() { return D("attrNames", this.__h).length > 0; },
-    getAttributeNames() { return D("attrNames", this.__h); },
+    hasAttributes() { return attrNamesOf(this).length > 0; },
+    getAttributeNames() { return attrNamesOf(this).slice(); },
     toggleAttribute(q, force) {
       q = String(q);
       if (!validAttrLocal(q)) throw new g.DOMException("'" + q + "' is not a valid attribute name", "InvalidCharacterError");
@@ -12452,7 +12452,7 @@ let source = {js|
     getElementsByTagNameNS(ns, local) { ns = nullable(ns) ?? ""; local = String(local); return liveList(HTMLCollection, () => D("byTagNameNS", this.__h, ns, local)); },
     // the Attr objects: one for each attribute, while it is there
     __attrs() {
-      const r = D("attrList", this.__h), out = [];
+      const r = attrListOf(this), out = [];
       const cache = this.__attrCache || (this.__attrCache = new Map());
       for (let i = 0; i + 3 < r.length; i += 4) {
         const key = r[i] + "\u0000" + r[i + 2];
@@ -12544,10 +12544,20 @@ let source = {js|
     }
   }
   g.Attr = Attr;
+  // an element's attributes' names and list, kept while nothing was
+  // written (clock): a loop over el.attributes asked for both at each
+  // step, length and item(i), Repubblica's ad script 480 000 times a minute
+  function attrCacheOf(el) {
+    let c = el.__ac;
+    if (!c || c.at !== clock.n) { c = { at: clock.n, names: null, list: null }; Object.defineProperty(el, "__ac", { value: c, writable: true, configurable: true }); }
+    return c;
+  }
+  function attrNamesOf(el) { const c = attrCacheOf(el); return c.names || (c.names = D("attrNames", el.__h)); }
+  function attrListOf(el) { const c = attrCacheOf(el); return c.list || (c.list = D("attrList", el.__h)); }
   // NamedNodeMap: an element's attributes, live (indexes, names)
   class NamedNodeMap {
     constructor() { if (!internal) throw new TypeError("Illegal constructor"); }
-    get length() { return D("attrNames", this.__el.__h).length; }
+    get length() { return attrNamesOf(this.__el).length; }
     item(i) { return this.__el.__attrs()[u32(i)] || null; }
     getNamedItem(q) { return this.__el.getAttributeNode(q); }
     getNamedItemNS(ns, local) { return this.__el.getAttributeNodeNS(ns, local); }
@@ -12587,7 +12597,7 @@ let source = {js|
       ownKeys(t) {
         const n = t.length, keys = [];
         for (let i = 0; i < n; i++) keys.push(String(i));
-        for (const q of D("attrNames", t.__el.__h)) if (!keys.includes(q)) keys.push(q);
+        for (const q of attrNamesOf(t.__el)) if (!keys.includes(q)) keys.push(q);
         return keys;
       },
       getOwnPropertyDescriptor(t, k) {
@@ -16904,6 +16914,10 @@ let url_polyfill = {js|
   // a scalar value string: lone surrogates made U+FFFD (WebIDL's USVString)
   function usv(s) {
     s = String(s);
+    // (native: lone surrogates to U+FFFD; the loop below made a new string
+    // a character at a time for every URL parsed)
+    if (typeof s.toWellFormed === "function") return s.toWellFormed();
+    if (!/[\uD800-\uDFFF]/.test(s)) return s;
     let out = "";
     for (let i = 0; i < s.length; i++) {
       const c = s.charCodeAt(i);
@@ -17492,10 +17506,23 @@ let url_polyfill = {js|
     u.path = u.path.replace(/ +$/, "");
   }
   // ---- URL ----
+  // (a URL and base parsed before: its record again, a copy, as the
+  // setters change a URL's own; pages parse the same ones over and over,
+  // the parse in JavaScript: 0.5 to 1 s of a page's scripts a minute)
+  const parseCache = new Map();
+  const cloneRecord = r => ({ ...r, path: Array.isArray(r.path) ? r.path.slice() : r.path,
+                              host: Array.isArray(r.host) ? r.host.slice() : r.host });
   function parseOrNull(url, base) {
-    let b = null;
-    if (base !== undefined) { b = basicParse(usv(base), null); if (!b) return null; }
-    return basicParse(usv(url), b);
+    const su = usv(url), sb = base === undefined ? undefined : usv(base);
+    const k = (sb === undefined ? "-" : sb.length + ":" + sb) + "|" + su;
+    const hit = parseCache.get(k);
+    if (hit !== undefined) return hit === null ? null : cloneRecord(hit);
+    let b = null, r = null;
+    if (sb !== undefined) b = basicParse(sb, null);
+    if (sb === undefined || b) r = basicParse(su, b);
+    if (parseCache.size >= 4000) parseCache.clear();
+    parseCache.set(k, r ? cloneRecord(r) : null);
+    return r;
   }
   class URL {
     constructor(url, base) {
