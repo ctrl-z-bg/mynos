@@ -514,6 +514,7 @@ let query_deep root (m : Dom.node -> bool) =
    selector, its root and where that root's tree hangs, the nodes under
    it, the matches (mynos-9d65: YouTube's selector lists took 20-46 ms) *)
 let debug_queries = Sys.getenv_opt "ARIADNE_DEBUG" <> None
+let style_diffs_told = ref 0
 let slow_query_log : (string -> unit) ref = ref prerr_endline
 let describe_root (n : Dom.node) =
   let rec top (n : Dom.node) = match n.parent with Some p -> top p | None -> n in
@@ -1114,6 +1115,18 @@ let call_ t op (args : string list) : string list =
        its element's style each frame, unchanged, laid the page out again
        each time: madebyigor.com) *)
     let same = Dom.attr e k = Some v in
+    (* (ARIADNE_DEBUG: a style attribute set anew, where the old and the
+       new first differ, a few a run: what a script's style writes change) *)
+    if debug_queries && not same && k = "style" && !style_diffs_told < 3000 then begin
+      incr style_diffs_told;
+      let o = Option.value (Dom.attr e k) ~default:"(none)" in
+      let n = String.length o and m = String.length v in
+      let rec first i = if i < n && i < m && o.[i] = v.[i] then first (i + 1) else i in
+      let i = first 0 in
+      let cut s = let a = max 0 (i - 20) in String.sub s a (min 70 (String.length s - a)) in
+      !slow_query_log (Printf.sprintf "style set: %s.%s at %d of %d/%d: %S -> %S" (node_name e)
+                         (Option.value (Dom.attr e "class") ~default:"") i n m (cut o) (cut v))
+    end;
     Nodes.set_attribute e k v;
     if not same then changed ();
     (* an img's source: fetched even out of the document (the HTML

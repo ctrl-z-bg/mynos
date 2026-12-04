@@ -910,6 +910,19 @@ let restyle_at l ~width ~height =
         if prev <> None && only_free && snd !Style.last_counts = 0 then unchanged := true;
         if debug then trace "cascade: computed in %.0f ms (%d kept, %d computed; %s)" ((now () -. tc0) *. 1000.)
             (fst !Style.last_counts) (snd !Style.last_counts) !Style.last_skip;
+        (* (a large one: its roots, their subtrees' sizes, the rest's) *)
+        if debug && snd !Style.last_counts > 300 then
+          (match dirt with
+           | Some (roots, checks, changes) ->
+             let size (n : Dom.node) = let c = ref 0 in Dom.iter (fun _ -> incr c) n; !c in
+             let name (n : Dom.node) = Dom.name n ^ "." ^ (match Dom.attr n "class" with Some c -> String.sub c 0 (min 30 (String.length c)) | None -> "") in
+             trace "cascade: large: roots %s; %d checks, %d attribute changes (%s); animated %d; has %b; rechecked changed: %s"
+               (String.concat ", " (Hashtbl.fold (fun _ n acc -> Printf.sprintf "%s [%d]" (name n) (size n) :: acc) roots []))
+               (Hashtbl.length checks) (Hashtbl.length changes)
+               (String.concat ", " (Hashtbl.fold (fun _ ((n : Dom.node), l) acc ->
+                    Printf.sprintf "%s %s" (name n) (String.concat "," (List.map fst l)) :: acc) changes []))
+               (Hashtbl.length animated) (Style.sheets_use_has (List.rev l.sheets)) (String.concat "; " !Style.last_recheck_diffs)
+           | None -> ());
         if debug && !Style.profiling then trace "cascade profile: %s" !Style.last_profile;
         (* (a restyle of 3 ms or more: where its time went) *)
         if debug && now () -. ts0 >= 0.003 then
@@ -4097,8 +4110,14 @@ incr frames_painted;
                     if x1 > x0 && y1 > y0 then Ok (vid, ring, box, (x0, y0, x1 - x0, y1 - y0)) else Error vid) ids in
             let set ls covering =
               if debug then
-                trace "video domain: %d layers%s" (List.length ls)
-                  (String.concat "" (List.map (fun l -> Printf.sprintf " [%d,%d %dx%d]" l.lx l.ly l.lw l.lh) ls));
+                trace "video domain: %d layers%s; drawn %s%s" (List.length ls)
+                  (String.concat "" (List.map (fun l -> Printf.sprintf " [%d,%d %dx%d]" l.lx l.ly l.lw l.lh) ls))
+                  (match !videos_drawn with
+                   | [] -> "none"
+                   | d -> String.concat " " (List.map (fun (v, _, straight, (bx, by, bw, bh), (x, y, w, h)) ->
+                       Printf.sprintf "#%d%s box %d,%d %dx%d part %d,%d %dx%d" v (if straight then "" else " (through a transform)")
+                         bx by bw bh x y w h) d))
+                  (if st.popup <> None then "; a list open" else "");
               Atomic.set vlayers ls;
               vd_covering := covering && ls <> [];
               if ls <> [] then start_video_domain () in

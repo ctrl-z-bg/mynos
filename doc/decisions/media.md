@@ -606,6 +606,40 @@ exists, as of 2026-12-02:
 4. A short report with each path's cost and gain, for the owner to
    choose from.
 
+**As found (2026-12-04):**
+
+- **virtio-media:** QEMU's master (11.2.0-rc3) has `vhost-user-media-pci`
+  and the shared memory it needs; rust-vmm's `vhost-device-media` is in
+  its main branch (its `v4l2-proxy` back end hands a host's V4L2 device
+  to the guest: on a Pi host, `bcm2835-codec-decode`). It serves MyNOS
+  as a virtual machine only (the host decodes), not a native Pi; the
+  owner waits for a QEMU with it in Ubuntu's packages.
+- **The Pi 4 and 400, natively: the owner's choice.** The Pi's hardware
+  decodes H.264 and HEVC only, not VP9 or AV1: YouTube must be offered
+  H.264 for it to help. The driver, `vchiqd` (services/vc), in stages:
+  1. **VCHIQ's handshake (done):** its slots in DMA memory below the
+     VideoCore's 1 GB window (bus address 0xC0000000 + physical), slot
+     zero as Linux's (`vchiq_core.c`, the layout byte for byte), the
+     firmware given them (the mailbox's VCHIQ_INIT, tag 0x48010), its
+     side waited for, a CONNECT sent (the doorbell, BELL2) and its
+     CONNECT received. On a Pi 400: connected. The slots stay the
+     firmware's: `vchiqd` never ends once it gave them.
+  2. **the firmware's `mmal` service opened (done):** VCHIQ's OPEN
+     (fourcc `mmal`, versions 15 and 10), its OPENACK; then MMAL's
+     GET_VERSION as a DATA message between the two ports. A slot of the
+     firmware's goes back to it once read (its recycle queue and event),
+     one of ours is taken once given back. On a Pi 400: the service
+     opened, MMAL 16.1 answered;
+  3. MMAL's `ril.video_decode`: H.264 in, pictures out (VCHIQ's bulk
+     transfers), a test file first;
+  4. a decoder service (`decode/1`) mediad uses for H.264 when there is
+     one;
+  5. Ariadne offering YouTube H.264 on a Pi with the decoder.
+  The slots are MyNOS's DMA memory, which the processor caches: each
+  line written is cleaned, each line of the firmware's invalidated before
+  it is read (the one line both sides write holds the firmware's debug
+  counters). The decoder's buffers will want DMA memory mapped uncached.
+
 ### 12. Orpheus: the media player (the owner's, 2026-12-03)
 
 MyNOS's media player, for the files on its disks: music first, and the

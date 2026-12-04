@@ -3097,7 +3097,9 @@ let sheet_targets ?(styles : styles option) (was : sheet list) (now : sheet list
   try if align was now then Some keys else None
   with Invalid_argument m -> why m; None
 
+let last_recheck_diffs : string list ref = ref []
 let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (doc : Dom.node) =
+  last_recheck_diffs := [];
   let ph_t = ref (!prof_clock ()) in
   phases := [];
   let ph n = let t = !prof_clock () in phases := (n, (t -. !ph_t) *. 1000.) :: !phases; ph_t := t in
@@ -3270,7 +3272,7 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
   let root_fs = ref 16. in
   (* the parents' styles, as the walk goes down *)
   (* a style from its parent's and the declarations that apply *)
-  let rec cascade ?node ~is_root parent decls =
+  let rec cascade ?node ?(item = node <> None) ~is_root parent decls =
       let s = inherit_from parent in
       let ctx0 = { vw = float width; vh = float height; root_fs = !root_fs; fs = parent.font_size;
                    parent_fs = parent.font_size } in
@@ -3359,7 +3361,7 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
          inline span, a flex item: a block, its overflow clipped, its
          lines its own: GitHub's latest commit's message) *)
       (match parent.display with
-       | Flex | Inline_flex | Grid | Inline_grid when not is_root && node <> None ->
+       | Flex | Inline_flex | Grid | Inline_grid when not is_root && item ->
          s.display <- (match s.display with
              | Inline | Inline_block -> Block
              | Inline_flex -> Flex
@@ -3740,7 +3742,21 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
                      let parent = List.hd !stack in
                      let decls = scoped_decls n @ declarations_for ~filter (index_for n) n in
                      let is_root = match n.parent with Some { kind = Document _; _ } -> true | _ -> false in
-                     let r = not (same_style old (cascade ~is_root parent decls)) in
+                     (* (blockified as the walk's own cascade is: a flex
+                        item's style else differed from its kept one at each
+                        recheck, its subtree all made again; YouTube's
+                        page, 700 elements, at each change :has() rechecks) *)
+                     let fresh = cascade ~item:true ~is_root parent decls in
+                     let r = not (same_style old fresh) in
+                     (* (ARIADNE_DEBUG: those found changed, and where: a few) *)
+                     if r && List.length !last_recheck_diffs < 6 then begin
+                       let ra = Obj.repr old and rb = Obj.repr fresh in
+                       let rec first i = if i >= Obj.size ra then -1
+                         else if (try Obj.field ra i = Obj.field rb i with Invalid_argument _ -> true) then first (i + 1) else i in
+                       last_recheck_diffs := Printf.sprintf "%s.%s field %d" (Dom.name n)
+                           (match Dom.attr n "class" with Some c -> String.sub c 0 (min 30 (String.length c)) | None -> "")
+                           (first 0) :: !last_recheck_diffs
+                     end;
                      if !profiling then begin
                        incr p_recheck_n; p_recheck_t := !p_recheck_t +. (!prof_clock () -. qr);
                        p_recheck_w := !p_recheck_w +. (Gc.minor_words () -. w0)
@@ -3842,6 +3858,52 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
       Hashtbl.iter (Hashtbl.replace table) t; Hashtbl.iter (Hashtbl.replace pseudos) p;
       kept_n := !kept_n + k; computed_n := !computed_n + c; touched := List.rev_append tl !touched) parts;
   ph "parts";
+  (* animations and transitions of elements not displayed now, cancelled
+     (CSS Animations 1 §3: display: none on an element or an ancestor ends
+     its animations; shown again, they start anew): the walk does not
+     enter a display: none subtree, so nothing else ends them, and the
+     window restyled and painted for them some 20 times a second (YouTube's
+     hidden loading spinner, four animations). An element with no style
+     now (under a display: none, or out of the document): its transitions'
+     state too. One display: none itself keeps its display's transition
+     alone (display transitioned from none, allow-discrete: CSS
+     Transitions 2; its other properties' end, none start).
+     Those of scripts (element.animate) are theirs to end *)
+  if Hashtbl.length running > 0 then begin
+    let rec connected (x : Dom.node) = match x.parent with
+      | Some p -> connected p
+      | None -> x == doc || (match x.host with Some h -> connected h | None -> false) in
+    let state (n : Dom.node) =
+      if not (connected n) then `Gone
+      else match Hashtbl.find_opt table n.id with
+        | Some st when st.display <> None_ -> `Shown
+        | Some _ -> `None_itself
+        | None -> `Gone in
+    let ended = Hashtbl.fold (fun _ n acc -> match state n with `Shown -> acc | st -> (n, st) :: acc) running [] in
+    if ended <> [] then
+      Mutex.protect anim_lock (fun () ->
+          List.iter (fun ((n : Dom.node), st) ->
+              Hashtbl.remove anim_starts n.id; Hashtbl.remove anim_info n.id;
+              if Hashtbl.length css_holds > 0 then
+                Hashtbl.filter_map_inplace (fun (id, _, _) h -> if id = n.id then None else Some h) css_holds;
+              if Hashtbl.length anim_phases > 0 then
+                Hashtbl.filter_map_inplace (fun (id, _, _) v -> if id = n.id then None else Some v) anim_phases;
+              if st = `Gone then (Hashtbl.remove trans_running n.id; Hashtbl.remove trans_seen n.id)
+              else begin
+                (* (display: none itself: display's own transition alone) *)
+                let keep l = List.filter (fun x -> fst x = "display") l in
+                let keep_r l = List.filter (fun (p, _, _, _, _, _) -> p = "display") l in
+                (match Hashtbl.find_opt trans_seen n.id with
+                 | Some l -> (match keep l with [] -> Hashtbl.remove trans_seen n.id | l -> Hashtbl.replace trans_seen n.id l)
+                 | None -> ());
+                (match Hashtbl.find_opt trans_running n.id with
+                 | Some l -> (match keep_r l with [] -> Hashtbl.remove trans_running n.id | l -> Hashtbl.replace trans_running n.id l)
+                 | None -> ())
+              end;
+              if not (Hashtbl.mem script_anims n.id) && not (Hashtbl.mem trans_running n.id) then
+                Hashtbl.remove running n.id) ended;
+          anim_state_n := Hashtbl.length anim_starts + Hashtbl.length trans_seen + Hashtbl.length trans_running)
+  end;
   last_counts := (!kept_n, !computed_n);
   last_parts := List.length parts;
   let rules = List.fold_left (fun a (sh : sheet) -> a + List.length sh.rules) 0 sheets in
