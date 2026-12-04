@@ -56,5 +56,9 @@ const char * vcodec_name(int codec);
 /* a picture to pixels (0xRRGGBB), scaled to w x h (bilinear), a row
    every `pitch` pixels */
 void vpicture_rgb(const struct vpicture * pic, unsigned int * out, int w, int h, int pitch);
+/* the same, in bands of rows on up to [threads] threads (a pool kept) */
+void vpicture_rgb_par(const struct vpicture * pic, unsigned int * out, int w, int h, int pitch, int threads);
+/* the processors online, 1 to 8: the decoders' threads, the bands */
+int vcodec_cpus(void);
 
 #endif

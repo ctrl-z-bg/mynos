@@ -30,6 +30,8 @@
  * size, the pictures decoded, and the colours they show (the test videos'
  * are solid colours: each run of one, its first picture's time); with
  * MEDIATOOL_FRAME=N:FILE.ppm the Nth picture written as a PPM.
+ * MEDIATOOL_THREADS=N the video decoder's threads, and the conversion's
+ *   bands (mediad's: the processors, vcodec_cpus()).
  * For mediad's tests (tests/media) and fuzzing, on the host,
  * and in MyNOS (obj/mediatool), where its decoding is mediad's on each
  * architecture, sound card or not (tools/run-tests.sh, lane g).
@@ -140,7 +142,10 @@ static int video(struct media * m, struct source * src, const unsigned char * fi
   unsigned long long sum = 0;
   unsigned int * tbuf = NULL;
   if (tm && sscanf(tm, "%dx%d", &tw, &th) == 2 && tw > 0 && th > 0) tbuf = malloc((size_t)tw * th * 4);
-  if (!(d = vdec_open(m->vcodec, m->vconfig, m->vconfig_len, 1, &err))) {
+  /* MEDIATOOL_THREADS=N: the decoder's threads (1 by default) */
+  const char * nt = getenv("MEDIATOOL_THREADS");
+  int threads = nt && atoi(nt) > 0 ? atoi(nt) : 1;
+  if (!(d = vdec_open(m->vcodec, m->vconfig, m->vconfig_len, threads, &err))) {
     printf("video: %s: %s\n", vcodec_name(m->vcodec), err);
     return 1;
   }
@@ -171,7 +176,7 @@ static int video(struct media * m, struct source * src, const unsigned char * fi
       dec_us += tool_us() - t0;
       if (tbuf) {
         int k;
-        t0 = tool_us(); vpicture_rgb(&pic, tbuf, tw, th, tw); conv_us += tool_us() - t0;
+        t0 = tool_us(); vpicture_rgb_par(&pic, tbuf, tw, th, tw, threads); conv_us += tool_us() - t0;
         for (k = 0; k < tw * th; k++) sum = sum * 31 + tbuf[k];   /* (the pictures' checksum) */
       }
       if (pic.pts < last_pts) bad = 1;           /* (in their order, H.264's reordered) */
