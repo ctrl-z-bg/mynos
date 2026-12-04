@@ -295,6 +295,31 @@ let equal (a : t) (b : t) =
           || (a.custom_from == b.custom_from && (try a.custom_own = b.custom_own with Invalid_argument _ -> false))
           || (try Smap.equal ( = ) a.custom b.custom with Invalid_argument _ -> false)))
 
+(* the properties a child's style reads from its parent only through an
+   explicit inherit (not inherited, and the cascade's reset of modelled
+   fields knows none of them): transforms, the box's offsets, animations,
+   transitions *)
+let child_blind_prop name =
+  List.mem name [ "transform"; "transform-origin"; "translate"; "rotate"; "scale"; "top"; "right"; "bottom"; "left" ]
+  || String.starts_with ~prefix:"inset" name || String.starts_with ~prefix:"animation" name
+  || String.starts_with ~prefix:"transition" name
+
+(* two styles the same for their children, unless one declares inherit
+   for one of those properties (the caller's to rule out): equal but for
+   them. An element's style attribute changing only them (a slider's track
+   moved, bsk.edu's 200 elements restyled at each step) leaves its
+   subtree's styles as they were *)
+let children_same (a : t) (b : t) =
+  a == b
+  || (let fa = List.filter (fun (n, _) -> not (child_blind_prop n)) a.extra
+      and fb = List.filter (fun (n, _) -> not (child_blind_prop n)) b.extra in
+      equal { a with extra = fa }
+        { b with extra = fb; tfm = a.tfm; tf_translate = a.tf_translate; tf_rotate = a.tf_rotate; tf_scale = a.tf_scale;
+                 torigin = a.torigin; inset = a.inset;
+                 a_names = a.a_names; a_durs = a.a_durs; a_delays = a.a_delays; a_iters = a.a_iters;
+                 a_dirs = a.a_dirs; a_fills = a.a_fills; a_timings = a.a_timings; a_paused = a.a_paused;
+                 t_props = a.t_props; t_durs = a.t_durs; t_delays = a.t_delays; t_timings = a.t_timings })
+
 let copy s = { s with margin = Array.copy s.margin; padding = Array.copy s.padding;
                       border_width = Array.copy s.border_width; border_style = Array.copy s.border_style;
                       border_color = Array.copy s.border_color }
@@ -3046,6 +3071,27 @@ let sheet_targets ?(styles : styles option) (was : sheet list) (now : sheet list
   try if align was now then Some keys else None
   with Invalid_argument m -> why m; None
 
+(* whether a sheet declares inherit for one of child_blind_prop's (then a
+   parent's change of them may reach a child: children_same is not
+   enough); by sheet, kept *)
+let mentions_inherit v =
+  let v = String.lowercase_ascii v in
+  let n = String.length v in
+  let rec go i = i + 7 <= n && (String.sub v i 7 = "inherit" || go (i + 1)) in
+  go 0
+let blind_inherits : (sheet * bool) list ref = ref []
+let blind_lock = Mutex.create ()
+let sheet_inherits_blind (sh : sheet) =
+  match Mutex.protect blind_lock (fun () -> List.assq_opt sh !blind_inherits) with
+  | Some b -> b
+  | None ->
+    let is_inherit v = match List.filter (fun c -> c <> Tok Whitespace) v with
+      | [ Tok (Ident k) ] -> String.lowercase_ascii k = "inherit" | _ -> false in
+    let b = List.exists (fun r -> List.exists (fun (d : decl) -> child_blind_prop d.name && is_inherit d.value) r.decls) sh.rules in
+    Mutex.protect blind_lock (fun () ->
+        blind_inherits := (sh, b) :: List.filteri (fun i _ -> i < 63) !blind_inherits);
+    b
+
 let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (doc : Dom.node) =
   let ph_t = ref (!prof_clock ()) in
   phases := [];
@@ -3082,6 +3128,9 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
   let has = prev <> None && sheets_use_has sheets in
   ph "has";
   let recheck : (int, Dom.node) Hashtbl.t = Hashtbl.create 64 in
+  (* elements whose style attribute changed: their own style again; their
+     subtree's too unless the change is none a child reads (children_same) *)
+  let inline_roots : (int, Dom.node) Hashtbl.t = Hashtbl.create 8 in
   (* subtrees where elements of some keys (class, id, type) are rechecked *)
   let targeted : (int, (string, unit) Hashtbl.t list) Hashtbl.t = Hashtbl.create 16 in
   let targeted_nodes : (int, Dom.node) Hashtbl.t = Hashtbl.create 16 in
@@ -3112,6 +3161,7 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
                   let a = tokens old and b = tokens now in
                   List.map (fun c -> "c:" ^ c) (List.filter (fun c -> not (List.mem c b)) a @ List.filter (fun c -> not (List.mem c a)) b)
                 | "id" -> List.filter_map (Option.map (fun i -> "i:" ^ i)) [ old; now ]
+                | "style" -> Hashtbl.replace inline_roots e.id e; [ "a:style" ]
                 | n -> [ "a:" ^ n ] in
               List.iter (fun k ->
                   match Hashtbl.find_opt feats k with
@@ -3158,7 +3208,8 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
          end) roots
    | _ -> ());
   match prev with
-  | Some ((ps : styles), roots, _) when Hashtbl.length roots = 0 && Hashtbl.length recheck = 0 && Hashtbl.length targeted = 0 ->
+  | Some ((ps : styles), roots, _) when Hashtbl.length roots = 0 && Hashtbl.length recheck = 0 && Hashtbl.length targeted = 0
+                                        && Hashtbl.length inline_roots = 0 ->
     (* changes no rule reads (a script's data- attribute...): the styles
        as they were, without a walk of the tree *)
     last_counts := (Hashtbl.length ps.table, 0);
@@ -3199,6 +3250,7 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
       if not (Hashtbl.mem hot n.id) then (Hashtbl.replace hot n.id (); Option.iter mark n.parent) in
     (match prev with Some (_, roots, _) -> Hashtbl.iter (fun _ n -> mark n) roots | None -> ());
     Hashtbl.iter (fun _ n -> mark n) recheck;
+    Hashtbl.iter (fun _ n -> mark n) inline_roots;
     Hashtbl.iter (fun _ n -> mark n) targeted_nodes
   end;
   let table, pseudos = match prev with
@@ -3654,6 +3706,31 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
       let is_dirty = match prev with
         | Some ((ps : styles), roots, _) -> Hashtbl.mem roots n.id || not (Hashtbl.mem ps.table n.id)
         | None -> false in
+      (* its style attribute changed: its style made (once: its transitions
+         start then), and whether its children see a change *)
+      let inline_s = match prev with
+        | Some ((ps : styles), _, _) when not is_dirty && !dirty_depth = 0 && Hashtbl.mem inline_roots n.id ->
+          (match Hashtbl.find_opt ps.table n.id with
+           | Some old ->
+             let decls = scoped_decls n @ declarations_for ~filter (index_for n) n in
+             let is_root = match n.parent with Some { kind = Document _; _ } -> true | _ -> false in
+             let s = cascade ~node:n ~is_root (List.hd !stack) decls in
+             if s.display = Contents && Nodes.is_fullscreen n then s.display <- Block;
+             (* (no rule nor style attribute under it inherits what
+                changed: an explicit inherit of a transform, an offset...) *)
+             let inherits_blind () =
+               List.exists sheet_inherits_blind sheets
+               || (let found = ref false in
+                   Dom.walk n ~leave:ignore ~enter:(fun x ->
+                       (if x != n then match Dom.attr x "style" with
+                          | Some v when mentions_inherit v -> found := true
+                          | _ -> ());
+                       not !found);
+                   !found) in
+             Some (s, children_same old s && not (inherits_blind ()))
+           | None -> None)
+        | _ -> None in
+      let is_dirty = is_dirty || (match inline_s with Some (_, same) -> not same | None -> false) in
       (* a targeted subtree: its elements of the rules' subjects' keys *)
       let tg = Option.value (Hashtbl.find_opt targeted n.id) ~default:[] in
       active := (tg <> [], tg) :: !active;
@@ -3689,6 +3766,23 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
       let kept = match prev with
         | Some ((ps : styles), _, _) when !dirty_depth = 0 -> Hashtbl.find_opt ps.table n.id
         | _ -> None in
+      begin match inline_s, kept with
+      | Some (s, true), Some _ ->
+        (* its own style anew, its subtree's and pseudo-elements' (which
+           inherit what did not change) as they were *)
+        incr computed_n;
+        if !computed_n <= 2000 then touched := n :: !touched;
+        Hashtbl.replace table n.id s;
+        (match prev with
+         | Some (ps, _, _) ->
+           List.iter (fun w -> Option.iter (Hashtbl.replace pseudos (n.id, w)) (Hashtbl.find_opt ps.pseudos (n.id, w)))
+             [ "before"; "after" ]
+         | None -> ());
+        (match n.parent with Some { kind = Document _; _ } -> root_fs := s.font_size | _ -> ());
+        stack := s :: !stack;
+        filter_add filter n 1;
+        s.display <> None_
+      | _ ->
       begin match kept with
       | Some s ->
         (* not changed: its style, its pseudo-elements' as they were *)
@@ -3709,13 +3803,18 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
       let parent = List.hd !stack in
       let prof = !profiling in
       let q0 = if prof then !prof_clock () else 0. in
-      let decls = scoped_decls n @ declarations_for ~filter (index_for n) n in
-      let q1 = if prof then !prof_clock () else 0. in
-      let is_root = match n.parent with Some { kind = Document _; _ } -> true | _ -> false in
-      let s = cascade ~node:n ~is_root parent decls in
-      (* (in the top layer, a fullscreen element: blockified, contents a
-         block's; CSS Position 4) *)
-      if s.display = Contents && Nodes.is_fullscreen n then s.display <- Block;
+      (* (made already: its style attribute's change, which its children see) *)
+      let decls, s = match inline_s with
+        | Some (s, _) -> ([], s)
+        | None ->
+          let decls = scoped_decls n @ declarations_for ~filter (index_for n) n in
+          let is_root = match n.parent with Some { kind = Document _; _ } -> true | _ -> false in
+          let s = cascade ~node:n ~is_root parent decls in
+          (* (in the top layer, a fullscreen element: blockified, contents a
+             block's; CSS Position 4) *)
+          if s.display = Contents && Nodes.is_fullscreen n then s.display <- Block;
+          (decls, s) in
+      let q1 = q0 in
       if prof then begin
         let q2 = !prof_clock () in
         p_match := !p_match +. (q1 -. q0); p_cascade := !p_cascade +. (q2 -. q1);
@@ -3746,6 +3845,7 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
       stack := s :: !stack;
       filter_add filter n 1;
       s.display <> None_
+      end
       end
     | Document _ | Fragment -> true
     | _ -> false in

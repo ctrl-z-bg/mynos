@@ -1859,9 +1859,16 @@ let mark_dirt ?old t op args =
   let was_all = t.dirt_all in
   if not detached then begin
   (match op, args with
-  (* the style attribute: its element's subtree (no selector reads it) *)
+  (* the style attribute: its element's own style again, its subtree's
+     too unless the change is one no child reads (Style.children_same),
+     and as [style] selectors read it: an attribute's change *)
   | ("setAttr" | "removeAttr" | "toggleAttr"), _ :: "style" :: _ ->
-    (match arg 0 with Some n when elem n -> Hashtbl.replace t.dirt n.id n | _ -> t.dirt_all <- true)
+    (match arg 0 with
+     | Some n when elem n ->
+       let prev = match Hashtbl.find_opt t.attr_changes n.id with Some (_, l) -> l | None -> [] in
+       if not (List.mem_assoc "style" prev) then
+         Hashtbl.replace t.attr_changes n.id (n, ("style", Option.join old) :: prev)
+     | _ -> t.dirt_all <- true)
   (* a script's animations: its element's subtree, as its style attribute *)
   | ("animSet" | "cssAnimCtl"), _ ->
     (match arg 0 with Some n when elem n -> Hashtbl.replace t.dirt n.id n | _ -> t.dirt_all <- true)

@@ -252,21 +252,30 @@ let rec uses_has (c : complex) =
 (* the features a selector reads (classes "c:", ids "i:", attribute
    names "a:"), each with where it sits: 1 its subject (the element
    itself), 2 before a descendant or child combinator (its subtree), 4
-   before a sibling combinator (its later siblings); in :is(), :not(),
-   :has()...: anywhere (7) *)
-let features (c : complex) (add : string -> int -> unit) =
+   before a sibling combinator (its later siblings). In :is(), :where(),
+   :not(): an argument's last compound where the
+   pseudo-class sits, its others by their own combinators (an ancestor's,
+   a sibling's of the element it matches: that element in their subtree,
+   or among their later siblings' subtrees); in :has(), :nth-child(of):
+   anywhere (7). (All
+   of :is()'s at 7 made a WordPress page's html :where([style^=border-
+   width]) restyle every later sibling of an element whose style a
+   script set: bsk.edu's slider) *)
+let rec features_at (c : complex) w0 (add : string -> int -> unit) =
   let n = Array.length c.comps in
   Array.iteri (fun i comp ->
-      let where = if i = n - 1 then 1 else (match c.combs.(i) with Descendant | Child -> 2 | Next | Subsequent -> 4) in
+      let where = if i = n - 1 then w0 else (match c.combs.(i) with Descendant | Child -> 2 | Next | Subsequent -> 4) in
       let rec simple w = function
         | Class k -> add ("c:" ^ k) w
         | Id k -> add ("i:" ^ k) w
         | Attr (name, _, _, _) -> add ("a:" ^ name) w
-        | Not l | Is l | Where l | Nth_child (_, _, Some l, _) ->
-          List.iter (fun (c : complex) -> Array.iter (List.iter (simple 7)) c.comps) l
+        | Not l | Is l | Where l -> List.iter (fun (c : complex) -> features_at c w add) l
+        (* (:nth-child(of S): a sibling's S moves the others' places) *)
+        | Nth_child (_, _, Some l, _) -> List.iter (fun (c : complex) -> Array.iter (List.iter (simple 7)) c.comps) l
         | Has l -> List.iter (fun (_, (c : complex)) -> Array.iter (List.iter (simple 7)) c.comps) l
         | _ -> () in
       List.iter (simple where) comp) c.comps
+let features (c : complex) (add : string -> int -> unit) = features_at c 1 add
 
 (* what a selector's subject needs: a class, an id, a type (any of
    them: enough to rule an element out); None: it may be any element *)

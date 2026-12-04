@@ -268,6 +268,80 @@ let sources () =
        "one added, another edited", [ base; ".c{color:blue}" ], [ base; ".c{color:red}"; other ], Some true;
        "one added for any element: all", [ base ], [ base; "*{color:blue}" ], None;
        "reordered: all", [ base; other ], [ other; base ], None ]);
+  (* a style attribute changed (a script's el.style): the element's style
+     again, its subtree's kept when the change is one no child reads (a
+     transform, an offset), made again when it is (an inherited colour);
+     the same as a cascade of all either way (mynos-3a9g.89) *)
+  (let doc = Html.parse {|<div id=t class=t style="transform: translateX(0px)"><p class=c>a<span>b</span></p><p>c</p></div><i>x</i>|} in
+   let css = Style.number (Style.parse_sheet_unnumbered ".t p{margin:1px} .c{padding:2px} span{color:green}") in
+   let t = Dom_api.create doc in
+   let call op args = Dom_api.call t op args in
+   let d = List.hd (call "document" []) in
+   let el = List.hd (call "byId" [ d; "t" ]) in
+   let all_equal (s1 : Style.styles) (s2 : Style.styles) =
+     let ok = ref true in
+     Dom.iter (fun n -> match Style.get s1 n, Style.get s2 n with
+         | Some x, Some y -> if not (Style.equal x y) then ok := false
+         | None, None -> ()
+         | _ -> ok := false) doc;
+     !ok in
+   let st = ref (Style.compute ~width:800 ~height:600 [ css ] doc) in
+   ignore (Dom_api.take_dirt t);
+   let step what style ~kept =
+     ignore (call "setAttr" [ el; "style"; style ]);
+     match Dom_api.take_dirt t with
+     | None -> check ("style: a style attribute changed, " ^ what ^ ": not all") false
+     | Some (roots, checks, changes) ->
+       let s1 = Style.compute ~prev:(!st, roots, checks, changes) ~width:800 ~height:600 [ css ] doc in
+       let computed = snd !Style.last_counts in
+       check ("style: a style attribute changed, " ^ what)
+         (all_equal s1 (Style.compute ~width:800 ~height:600 [ css ] doc) && (if kept then computed = 1 else computed > 1));
+       st := s1 in
+   step "a transform: its subtree kept" "transform: translateX(-100px)" ~kept:true;
+   step "an offset and a transition: kept" "transform: translateX(-200px); left: 5px; transition: transform 1s" ~kept:true;
+   step "an inherited colour: made again" "transform: translateX(-200px); color: red" ~kept:false;
+   step "back to a transform" "transform: translateX(0px); color: red" ~kept:true;
+   (* a child that inherits an offset explicitly (its style attribute):
+      the subtree made again *)
+   let p = List.hd (call "byClass" [ d; "c" ]) in
+   ignore (call "setAttr" [ p; "style"; "left: inherit" ]);
+   (match Dom_api.take_dirt t with
+    | Some (roots, checks, changes) -> st := Style.compute ~prev:(!st, roots, checks, changes) ~width:800 ~height:600 [ css ] doc
+    | None -> ());
+   step "an offset a child inherits: made again" "transform: translateX(0px); color: red; left: 9px" ~kept:false);
+  (* attributes read in :is(), :where(), :not(): their changes restyle
+     what the selectors' positions say, the same as a cascade of all *)
+  (let doc = Html.parse {|<div id=top class=a><section id=y><p class=b>b</p></section><i id=z>z</i><p id=c class=c>c</p>
+     <div id=w><p>w</p></div><span id=x>x</span><em id=s>s</em><em id=s2>t</em></div>|} in
+   let css = Style.number (Style.parse_sheet_unnumbered
+       ":where([data-x]){color:red} .a :is([data-y] .b){margin:1px} :is([data-z] + .c){padding:1px} \
+        div:not([data-w]) > p{color:blue} html :where([style^=border-width]){border-style:solid} \
+        em:not([data-v]) ~ em{margin:2px}") in
+   let t = Dom_api.create doc in
+   let call op args = Dom_api.call t op args in
+   let d = List.hd (call "document" []) in
+   let h id = List.hd (call "byId" [ d; id ]) in
+   let all_equal (s1 : Style.styles) (s2 : Style.styles) =
+     let ok = ref true in
+     Dom.iter (fun n -> match Style.get s1 n, Style.get s2 n with
+         | Some x, Some y -> if not (Style.equal x y) then ok := false
+         | None, None -> ()
+         | _ -> ok := false) doc;
+     !ok in
+   let st = ref (Style.compute ~width:800 ~height:600 [ css ] doc) in
+   ignore (Dom_api.take_dirt t);
+   List.iter (fun (what, id, name, v) ->
+       ignore (call "setAttr" [ h id; name; v ]);
+       match Dom_api.take_dirt t with
+       | None -> check ("style: an attribute in :is() changed, " ^ what ^ ": not all") false
+       | Some (roots, checks, changes) ->
+         let s1 = Style.compute ~prev:(!st, roots, checks, changes) ~width:800 ~height:600 [ css ] doc in
+         check ("style: an attribute in :is() changed, " ^ what) (all_equal s1 (Style.compute ~width:800 ~height:600 [ css ] doc));
+         st := s1)
+     [ ("the element's own", "x", "data-x", "1"); ("an ancestor's in :is()", "y", "data-y", "1");
+       ("a sibling's in :is()", "z", "data-z", "1"); ("a parent's in :not()", "w", "data-w", "1");
+       ("a style attribute in :where()", "x", "style", "border-width: 2px");
+       ("a sibling's in :not() before ~", "s", "data-v", "1") ]);
   (* a sheet parsed rule by rule (its rules' parses kept): as parsed whole *)
   (let unit i = Printf.sprintf {|.r%d { color: red; content: "} {" } /* } { */
      @media (min-width: %dpx) { .m%d { margin: 1px } .n%d::before { content: '{' } }
@@ -468,6 +542,24 @@ let sources () =
    check "layout: an inline box's translucent background keeps its alpha"
      (List.exists (fun c -> Argb.alpha c > 0 && Argb.alpha c < 255 && Argb.rgb c = 0) fills
       && not (List.exists (Argb.equal Argb.transparent) fills)));
+  (* a border-box narrower than its padding: as wide as its padding (CSS
+     Sizing 3), placed by its right inset with that width (bsk.edu's
+     slider arrow, past the page's right edge) *)
+  (let doc = Html.parse {|<body style="margin:0"><div style="position:relative;width:200px;height:100px"><div id=a style="position:absolute;right:-35px;top:0;width:30px;height:30px;padding:30px;box-sizing:border-box"></div></div>|} in
+   let st = Style.compute ~width:800 ~height:600 [] doc in
+   let idx = Layout.index (Layout.layout ~width:800 ~height:600 st doc) in
+   let a = ref None in
+   Dom.iter (fun n -> if Dom.attr n "id" = Some "a" then a := Layout.element_box idx n) doc;
+   check "layout: a border-box narrower than its padding, placed by its right inset"
+     (match !a with Some r -> r.rx = 175 && r.rw = 60 | None -> false));
+  (* a transformed box inside an overflow: hidden one: its box for the
+     pointer (and the page's sideways scroll) cut by that clip *)
+  (let doc = Html.parse {|<body style="margin:0"><div style="overflow:hidden;width:100px;height:50px"><div id=t style="width:500px;height:50px;transform:translateX(-10px)">x</div></div>|} in
+   let st = Style.compute ~width:800 ~height:600 [] doc in
+   let page = Layout.layout ~width:800 ~height:600 st doc in
+   let clipped = Array.exists (fun (h : Layout.hit) ->
+       Dom.attr h.hnode "id" = Some "t" && (match h.hclip with Some (_, _, x1, _) -> x1 <= 100 | None -> false)) page.hits in
+   check "layout: a transformed box's pointer box within its ancestors' clip" clipped);
   (* a flex row whose height max-height clamps: its items stretched to the
      clamped height, not its height property's (CSS 2.1 10.7, Flexbox 9.4):
      YouTube's player box *)
