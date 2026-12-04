@@ -784,8 +784,16 @@ let group o m (st : Style.t) ~bx ~by ~bw ~bh ~clip =
     end;
     let remap get set len from =
       for i = from to len - 1 do set i (get i) done in
-    let map_clip = Option.map (fun (a, b, c, d) ->
-        let x, y, w, h = map_rect full a b (c - a) (d - b) in (x, y, x + w, y + h)) in
+    (* (its boxes' own clips, transformed, within the ancestors' [clip],
+       which the group has: a transformed slider's track in an overflow:
+       hidden box, clicks past its edges and the page's sideways scroll
+       took it whole, bsk.edu) *)
+    let map_clip c =
+      let own = Option.map (fun (a, b, c, d) ->
+          let x, y, w, h = map_rect full a b (c - a) (d - b) in (x, y, x + w, y + h)) c in
+      match own, clip with
+      | None, c | c, None -> c
+      | Some (a0, b0, a1, b1), Some (c0, d0, c1, d1) -> Some (max a0 c0, max b0 d0, min a1 c1, min b1 d1) in
     (* (the laid out box kept, the first transform's: an inner one's under
        an outer one keeps its own) *)
     let laid h = match h.hu with Some _ -> h.hu | None -> Some (h.hx, h.hy, h.hw, h.hh) in
@@ -1795,7 +1803,12 @@ let ratio_width (st : Style.t) ~cw =
 let clamp_width (st : Style.t) ~cw bw =
   let to_border l = let v = px l ~of_:cw in if st.border_box then v else v + hframe st ~cw ~margins:false in
   let bw = match st.max_width with Auto -> bw | l -> min bw (to_border l) in
-  match st.min_width with Auto -> bw | l -> max bw (to_border l)
+  let bw = match st.min_width with Auto -> bw | l -> max bw (to_border l) in
+  (* (never narrower than its padding and borders: a border-box width
+     less than them makes the content's 0, CSS Sizing 3; an absolute box
+     placed by its right inset as 30 px wide and drawn 60, its padding,
+     bsk.edu's slider arrow, a page scrolling sideways) *)
+  if st.border_box then max bw (hframe st ~cw ~margins:false) else bw
 
 
 
