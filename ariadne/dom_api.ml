@@ -788,6 +788,16 @@ let by_id (root : Dom.node) id =
       Hashtbl.find_opt tbl id
     end
 
+(* an element's box, for "box" and "boxes": x, y, width, height, its
+   border widths, then the laid out box, if a transform changes it *)
+let box_of t n =
+  match t.geometry.box (node t n) with
+  | Some (x, y, w, h, b) ->
+    let laid = match t.geometry.laid_box (node t n) with
+      | Some (lx, ly, lw, lh) when (lx, ly, lw, lh) <> (x, y, w, h) -> [ lx; ly; lw; lh ] | _ -> [] in
+    List.map string_of_int ([ x; y; w; h ] @ Array.to_list b @ laid)
+  | None -> []
+
 let call_ t op (args : string list) : string list =
   let h n = [ handle t n; type_tag n; node_name n ] in
   let opt = function Some n -> h n | None -> [] in
@@ -1726,14 +1736,11 @@ let call_ t op (args : string list) : string list =
      | Some { contents = Some r } -> Hashtbl.remove t.fetches (int_of_string id); r
      | Some _ -> []
      | None -> [ "!"; "no such request" ])
-  | "box", [ n ] ->
-    (match t.geometry.box (node t n) with
-     | Some (x, y, w, h, b) ->
-       (* (then the laid out box, if a transform changes it) *)
-       let laid = match t.geometry.laid_box (node t n) with
-         | Some (lx, ly, lw, lh) when (lx, ly, lw, lh) <> (x, y, w, h) -> [ lx; ly; lw; lh ] | _ -> [] in
-       List.map string_of_int ([ x; y; w; h ] @ Array.to_list b @ laid)
-     | None -> [])
+  | "box", [ n ] -> box_of t n
+  (* several elements' boxes in one call, each its length first (an
+     IntersectionObserver's targets: a round trip each was 2000 a second
+     on YouTube's watch page) *)
+  | "boxes", ns -> List.concat_map (fun n -> let b = box_of t n in string_of_int (List.length b) :: b) ns
   | "pageHeight", [] -> [ string_of_int (t.geometry.page_height ()) ]
   | "scrollInfo", [ n ] -> List.map string_of_int (t.geometry.scroll_info (node t n))
   | "setScroll", [ n; x; y ] ->

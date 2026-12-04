@@ -481,6 +481,18 @@ let source = {js|
     return sum;
   }
   function boxOf(el) { const r = D("box", el.__h); return r.length ? r.map(Number) : null; }
+  // several elements' boxes, one call (each as boxOf's)
+  function boxesOf(els) {
+    if (els.length === 0) return [];
+    if (els.length === 1) return [boxOf(els[0])];
+    const r = D("boxes", ...els.map(el => el.__h)), out = [];
+    for (let i = 0; i < r.length; ) {
+      const n = Number(r[i]);
+      out.push(n ? r.slice(i + 1, i + 1 + n).map(Number) : null);
+      i += 1 + n;
+    }
+    return out;
+  }
   // (the box as laid out, before transforms: CSSOM View's offset and
   // client sizes and offsets; getBoundingClientRect's is boxOf's)
   function laidBoxOf(el) { const b = boxOf(el); return b && b.length > 8 ? b.slice(8, 12).concat(b.slice(4, 8)) : b; }
@@ -2899,7 +2911,8 @@ let source = {js|
                      "localStorage", "sessionStorage", "getComputedStyle", "scrollTo", "scrollBy", "scroll", "innerWidth",
                      "innerHeight", "outerWidth", "outerHeight", "scrollX", "scrollY", "pageXOffset", "pageYOffset",
                      "screen", "devicePixelRatio", "matchMedia", "requestAnimationFrame", "cancelAnimationFrame",
-                     "IntersectionObserver", "ResizeObserver", "MutationObserver", "Image", "Option", "Audio", "DOMParser"])
+                     "IntersectionObserver", "IntersectionObserverEntry", "ResizeObserver", "MutationObserver", "Image", "Option",
+                     "Audio", "DOMParser"])
       { try { delete g[k]; } catch (e) {} }
     const u = new URL(url);
     const loc = { get href() { return u.href; }, get origin() { return u.origin; }, get protocol() { return u.protocol; },
@@ -4871,6 +4884,38 @@ let source = {js|
   // it changes as the page scrolls (Ariadne calls __scrolled). Thresholds:
   // the crossing of 0 (in view or not)
   const observers = new Set();
+  // Intersection Observer, 3.2: IntersectionObserverEntry, what an
+  // observer reports: its attributes its prototype's (as an interface's),
+  // read-only, a brand check each. (The w3c polyfill, which YouTube loads,
+  // takes the native observer for one only if this interface is there,
+  // with intersectionRatio on its prototype; else it puts its own in its
+  // place, which polls each target's ancestors' styles and boxes: some
+  // 10 000 DOM calls a second while a video plays)
+  const ioEntries = new WeakMap();
+  const ioRect = r => r == null ? null : DOMRectReadOnly.fromRect(r);
+  class IntersectionObserverEntry {
+    constructor(init) {
+      if (init === null || typeof init !== "object")
+        throw new TypeError("IntersectionObserverEntry: an IntersectionObserverEntryInit is required");
+      for (const k of ["time", "rootBounds", "boundingClientRect", "intersectionRect", "isIntersecting", "intersectionRatio", "target"])
+        if (init[k] === undefined) throw new TypeError("IntersectionObserverEntry: " + k + " is required");
+      ioEntries.set(this, {
+        time: Number(init.time), rootBounds: ioRect(init.rootBounds),
+        boundingClientRect: ioRect(init.boundingClientRect), intersectionRect: ioRect(init.intersectionRect),
+        isIntersecting: !!init.isIntersecting, intersectionRatio: Number(init.intersectionRatio), target: init.target });
+    }
+  }
+  for (const k of ["time", "rootBounds", "boundingClientRect", "intersectionRect", "isIntersecting", "intersectionRatio", "target"]) {
+    const get = { [k]: function () {
+      const d = ioEntries.get(this);
+      if (!d) throw new TypeError("Illegal invocation");
+      return d[k];
+    } }[k];
+    Object.defineProperty(get, "name", { value: "get " + k, configurable: true });
+    Object.defineProperty(IntersectionObserverEntry.prototype, k, { get, enumerable: true, configurable: true });
+  }
+  Object.defineProperty(IntersectionObserverEntry.prototype, Symbol.toStringTag,
+                        { value: "IntersectionObserverEntry", configurable: true });
   class IntersectionObserver {
     constructor(cb, opts) {
       this.__cb = cb; this.__targets = new Map(); this.root = null;
@@ -4892,9 +4937,12 @@ let source = {js|
       const v = view(), m = this.__margin;
       const top = v.sy - m.t, bottom = v.sy + v.h + m.b, left = v.sx - m.l, right = v.sx + v.w + m.r;
       const entries = [];
-      for (const el of els || [...this.__targets.keys()]) {
-        if (!this.__targets.has(el)) continue;
-        const b = boxOf(el);
+      const targets = (els || [...this.__targets.keys()]).filter(el => this.__targets.has(el));
+      // (their boxes in one call: a call each was most of a page's DOM
+      // calls, YouTube's watch page's)
+      const boxes = boxesOf(targets);
+      for (let i = 0; i < targets.length; i++) {
+        const el = targets[i], b = boxes[i];
         let ratio = 0, inter = false;
         if (b) {
           const iw = Math.min(b[0] + b[2], right) - Math.max(b[0], left);
@@ -4905,9 +4953,11 @@ let source = {js|
         if (this.__targets.get(el) !== inter) {
           this.__targets.set(el, inter);
           const r = b ? new DOMRect(b[0] - v.sx, b[1] - v.sy, b[2], b[3]) : new DOMRect(0, 0, 0, 0);
-          entries.push({ target: el, isIntersecting: inter, intersectionRatio: ratio, time: Date.now(),
-                         boundingClientRect: r, intersectionRect: inter ? r : new DOMRect(0, 0, 0, 0),
-                         rootBounds: new DOMRect(0, 0, v.w, v.h) });
+          entries.push(new IntersectionObserverEntry({
+            target: el, isIntersecting: inter, intersectionRatio: ratio,
+            time: g.performance ? g.performance.now() : Date.now(),
+            boundingClientRect: r, intersectionRect: inter ? r : new DOMRect(0, 0, 0, 0),
+            rootBounds: new DOMRect(0, 0, v.w, v.h) }));
         }
       }
       if (entries.length) {
@@ -13826,7 +13876,7 @@ let source = {js|
     takeRecords() { const r = D("moTake", this.__id); return readRecords(r, 0, Infinity)[0]; }
   }
   g.MutationRecord = MutationRecord;
-  g.IntersectionObserver = IntersectionObserver; g.ResizeObserver = ResizeObserver; g.MutationObserver = MutationObserver;
+  g.IntersectionObserver = IntersectionObserver; g.IntersectionObserverEntry = IntersectionObserverEntry; g.ResizeObserver = ResizeObserver; g.MutationObserver = MutationObserver;
   g.Headers = Headers; g.Response = Response; g.XMLHttpRequest = XMLHttpRequest;
   g.URLSearchParams = URLSearchParams; g.FormData = FormData; g.AbortController = AbortController; g.AbortSignal = AbortSignal;
 
