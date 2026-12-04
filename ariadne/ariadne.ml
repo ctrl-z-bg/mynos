@@ -907,6 +907,19 @@ let restyle_at l ~width ~height =
         if prev <> None && only_free && snd !Style.last_counts = 0 then unchanged := true;
         if debug then trace "cascade: computed in %.0f ms (%d kept, %d computed; %s)" ((now () -. tc0) *. 1000.)
             (fst !Style.last_counts) (snd !Style.last_counts) !Style.last_skip;
+        (* (a large one: its roots, their subtrees' sizes, the rest's) *)
+        if debug && snd !Style.last_counts > 300 then
+          (match dirt with
+           | Some (roots, checks, changes) ->
+             let size (n : Dom.node) = let c = ref 0 in Dom.iter (fun _ -> incr c) n; !c in
+             let name (n : Dom.node) = Dom.name n ^ "." ^ (match Dom.attr n "class" with Some c -> String.sub c 0 (min 30 (String.length c)) | None -> "") in
+             trace "cascade: large: roots %s; %d checks, %d attribute changes (%s); animated %d; has %b; rechecked changed: %s"
+               (String.concat ", " (Hashtbl.fold (fun _ n acc -> Printf.sprintf "%s [%d]" (name n) (size n) :: acc) roots []))
+               (Hashtbl.length checks) (Hashtbl.length changes)
+               (String.concat ", " (Hashtbl.fold (fun _ ((n : Dom.node), l) acc ->
+                    Printf.sprintf "%s %s" (name n) (String.concat "," (List.map fst l)) :: acc) changes []))
+               (Hashtbl.length animated) (Style.sheets_use_has (List.rev l.sheets)) (String.concat "; " !Style.last_recheck_diffs)
+           | None -> ());
         if debug && !Style.profiling then trace "cascade profile: %s" !Style.last_profile;
         (* (a restyle of 3 ms or more: where its time went) *)
         if debug && now () -. ts0 >= 0.003 then

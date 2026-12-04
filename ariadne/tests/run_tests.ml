@@ -291,6 +291,29 @@ let sources () =
    ignore (Style.compute ~width:800 ~height:600 [ css ] doc);
    let r2 = running () in
    check "style: an animation under display: none ended, displayed again it runs" (r0 = 1 && r1 = 0 && r2 = 1));
+  (* a flex item rechecked (:has() rechecks a change's ancestors): its
+     style as the walk makes it, blockified, so the same as kept: its
+     subtree not made again (YouTube's watch page, 700 elements at each
+     change of its progress bar) *)
+  (let doc = Html.parse {|<div id=f style="display:flex"><x-item id=i><p>a</p><p>b</p><p>c</p><p>d</p><span id=s>s</span></x-item></div>|} in
+   let css = Style.number (Style.parse_sheet_unnumbered "div:has(.never){margin:3px} span.on{margin:1px} p{padding:1px}") in
+   let t = Dom_api.create doc in
+   let call op args = Dom_api.call t op args in
+   let d = List.hd (call "document" []) in
+   let st = Style.compute ~width:800 ~height:600 [ css ] doc in
+   ignore (Dom_api.take_dirt t);
+   ignore (call "setAttr" [ List.hd (call "byId" [ d; "s" ]); "class"; "on" ]);
+   match Dom_api.take_dirt t with
+   | Some (roots, checks, changes) ->
+     let s1 = Style.compute ~prev:(st, roots, checks, changes) ~width:800 ~height:600 [ css ] doc in
+     let computed = snd !Style.last_counts in
+     let full = Style.compute ~width:800 ~height:600 [ css ] doc in
+     let same = ref true in
+     Dom.iter (fun n -> match Style.get s1 n, Style.get full n with
+         | Some a, Some b -> if not (Style.equal a b) then same := false
+         | None, None -> () | _ -> same := false) doc;
+     check "style: a flex item rechecked, blockified as kept: its subtree not restyled" (!same && computed < 5)
+   | None -> check "style: a flex item rechecked: not all" false);
   (* a sheet parsed rule by rule (its rules' parses kept): as parsed whole *)
   (let unit i = Printf.sprintf {|.r%d { color: red; content: "} {" } /* } { */
      @media (min-width: %dpx) { .m%d { margin: 1px } .n%d::before { content: '{' } }
