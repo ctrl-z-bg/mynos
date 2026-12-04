@@ -14603,7 +14603,8 @@ let source = {js|
     // (the platform's functions built-in from here: the page's own are not)
     markBuiltins();
     // (a developer's script first, ARIADNE_PRESCRIPT)
-    { const p = D("prescript"); if (p.length) try { (0, g.eval)(p[0]); } catch (e) { g.console.error("prescript: " + e); } }
+    // (a developer's, not the page's: its CSP's script-src not applied to it, as a browser's devtools)
+    { const p = D("prescript"); if (p.length) try { (0, realEval)(p[0]); } catch (e) { g.console.error("prescript: " + e); } }
     markStarted(g.document);
   };
   // the platform's functions as built-in function objects (WebIDL: its
@@ -14639,10 +14640,16 @@ let source = {js|
         let d;
         try { d = Reflect.getOwnPropertyDescriptor(o, k); } catch (e) { continue; }
         if (!d) continue;
-        if (d.get) builtins.add(d.get);
-        if (d.set) builtins.add(d.set);
+        // (WebIDL 3.7: an operation's function is named by its identifier,
+        // an attribute's getter "get" and its name, its setter "set" and
+        // its name: one the prelude made anonymous, named so; fetch's
+        // text "function fetch() { [native code] }", as browsers')
+        const named = (f, prefix) => { if (typeof k === "string" && f.name === "") try { Object.defineProperty(f, "name", { value: prefix + k, configurable: true }); } catch (e) {} };
+        if (d.get) { builtins.add(d.get); named(d.get, "get "); }
+        if (d.set) { builtins.add(d.set); named(d.set, "set "); }
         if (typeof d.value === "function") {
           builtins.add(d.value);
+          named(d.value, "");
           // (an interface object: its prototype's members, its statics)
           if (depth < 3) { visit(d.value, depth + 1); if (d.value.prototype) visit(d.value.prototype, depth + 1); }
         } else if (d.value && typeof d.value === "object" && depth < 2 && !(d.value instanceof g.Node)) visit(d.value, depth + 1);
