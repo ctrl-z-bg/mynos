@@ -35,7 +35,9 @@ Options (./run-mynos.sh --help):
   --no-sound     no sound card (by default one, through the host's audio)
   --udp PORT     this machine's UDP port forwarded to MyNOS's (GavML's
                  network game: --udp 7145)
-  --display UI   QEMU's window: sdl by default with sound (QEMU's gtk
+  --pc-devices   the PC's IDE disk and NE2000 network card instead of
+                 virtio's (far slower under KVM)
+  --display UI  QEMU's window: sdl by default with sound (QEMU's gtk
                  window could freeze while the card played), or gtk...
   --reset-disk   start /disk again, empty
   -- OPTIONS     passed to QEMU (e.g. -- -display none, with --serial)

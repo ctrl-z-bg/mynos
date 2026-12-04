@@ -1,0 +1,334 @@
+# racer.zt: a top-down road race (msxdsl's racer kit, written in Zeta's
+# vocabulary): the road winds down the screen, you overtake the traffic
+# (some cars swerve at you), pick up fuel cans before the tank runs dry,
+# pass two checkpoints and cross the finish line. A bump into a car spins
+# you round, the grass slows you down, a tree costs a car. LEFT and RIGHT
+# steer, UP or SPACE is the gas, DOWN brakes. The forms: Road (its rows
+# made as they come in), racer, waves, scrolls with, harms, hud (bar,
+# icons, say), rules (counter, lives, best), screens.
+# The title, SPACE, the gas held: bumps (fuel spilt), a tree, the first
+# checkpoint, the tank dry (no cans taken).
+# on: msx
+# frames: 2400
+# input: 200:SPACE 210: 300:UP
+# expect log: checkpoint score 15
+# expect screen: OUT OF FUEL
+# expect log: crash lives 2
+# expect log: respawn
+# scenario: over
+# The last car wrecked (the lives poked): the title again (the MSX2's
+# road, a hardware scroller, hidden as the title starts).
+# on: msx
+# frames: 2400
+# poke: 400:g_lives:1
+# input: 200:SPACE 210: 300:UP 600:UP+LEFT 800:UP
+# expect log: crash lives 0
+# expect screen: TOP 001000
+# scenario: title
+# The record on the title: TOP and the hundreds of points, then a 0.
+# frames: 190
+# expect screen: TOP 001000
+# scenario: cost
+# The frames of the race (the road at 2 pixels a frame, the traffic).
+# on: msx
+# frames: 600
+# input: 200:SPACE 210: 300:UP
+# cost: 300
+# expect screen: 000000
+# scenario: zx
+# The Spectrum's road: 3 rows of the next view a frame at most (a frame
+# not overrun), 8 pixels in 8 frames; the gas held, the first checkpoint.
+# on: zx
+# frames: 2400
+# input: 30:SPACE 40: 100:UP
+# expect log: checkpoint score 50
+# scenario: zx wreck
+# Steering into the trees: a wreck, the car again at a stop, three times,
+# then the title.
+# on: zx
+# frames: 2400
+# input: 30:SPACE 40: 100:UP 400:UP+LEFT 600:UP
+# expect log: crash lives 2
+# expect log: respawn
+# expect log: crash lives 0
+# expect screen: TOP 001000
+# scenario: zx cost
+# on: zx
+# frames: 400
+# input: 30:SPACE 40: 100:UP
+# cost: 300
+# expect screen: 000000
+
+game "Racer" for msx1, msx2, zx48, zx128
+
+music none on zx48
+
+# ---------------------------------------------------------------- the art
+tiles road_t = txt "racer/road.txt" names "grass grass2 asphalt curb_r curb_w lane tree bush check finish" \
+    palette {'g': medium_green, 'x': light_green, 'a': gray, 'r': medium_red, 'w': white, 't': dark_green, 'b': dark_yellow, 'k': black, 'y': light_yellow} \
+    flags {grass: slow, grass2: slow, bush: slow, tree: solid | slow} reduce
+tiles hud_t = txt "racer/hud.txt" names "life pump bar0 bar1 bar2 bar3 bar4 bar5 bar6 bar7 bar8" palette {'X': light_red}
+
+sprites clash                   # the Spectrum: a sprite's colour into its cells
+# the car, up then the spin: on the MSX two sprites (red, then the
+# others in the second colour); on the Spectrum one ink, the windows holes
+when msx:
+    sprite car_s = txt "racer/car.txt" palette {'R': medium_red, 'W': white, 'K': black} layers 2
+when zx:
+    sprite car_s = txt "racer/car_zx.txt" color medium_red
+sprite traffic_s = txt "racer/traffic.txt" color light_blue
+sprite can_s = txt "racer/can.txt" color light_red
+sprite boom_s = txt "racer/boom.txt" color light_yellow
+
+song race_m = mml a: "T160 O4 L8 V11 [G4GAB4G4 >C4C<BA4G4 F4FGA4F4 G2R4D4]2 [E4EFG4E4 F4FGA4F4 G4GAB4>C4< D2R4<B4>]2" b: "O2 L8 V9 [GG>G<G GG>G<G CC>C<C CC>C<C FF>F<F FF>F<F GG>G<G GG>G<G]3 [CC>C<C FF>F<F]2 [GG>G<G DD>D<D]2"
+song title_m = mml a: "T130 O4 L8 V12 G>D<G>D<B>D<G>D< A>E<A>E<>C<E>C<E< F>C<F>C<A>C<F>C< G2B2" b: "O2 L2 V10 G>G<A>A<F>F<G>G<"
+song finish_m = mml a: "T150 O4 L16 V13 CEG>CEG>C4< R8 <<DF+A>DF+A>D4< R8 EG+B>EG+B>E2" b: "O3 L8 V11 C4G4 D4A4 E4B4 E2" once
+song over_m = mml a: "T90 O4 L4 V12 E<B>C8<A8 G+2 R4" b: "O2 L2 V10 A E A R" once
+
+sfx bump_s = tone volume [15, 14, 12, 10, 8, 6, 4, 2, 0] period [20, 20, 20, 20, 20, 20, 20, 20, 20] noise
+sfx wreck_s = tone volume [15, 15, 15, 15, 15, 15, 15, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0] period [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30] noise
+sfx fuel_s = tone volume [13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 10, 7, 4, 0] period [254, 226, 201, 190, 169, 151, 127, 113, 100, 95, 85, 75, 75, 75, 75, 75]
+sfx check_s = tone volume [14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 10, 6, 2] period [107, 107, 107, 90, 90, 90, 71, 71, 71, 53, 53, 53, 53, 53, 53]
+sfx low_s = tone volume [12, 12, 12, 0, 0, 0, 12, 12, 12, 0] period [60, 60, 60, 60, 60, 60, 60, 60, 60, 60]
+
+# ---------------------------------------------------------------- the course
+const W = 14                    # tiles of asphalt on a wide stretch
+const N = 9                     # ... on a narrow one
+# rows, the road's left edge (tiles), its width: each segment bends the
+# road row by row from where the previous one ended
+const TRACK = [[32, 9, W], [28, 4, W], [24, 4, W], [32, 12, W], [24, 12, W], [16, 14, N], [40, 14, N],
+               [36, 5, N], [20, 5, N], [24, 9, W], [30, 9, W], [26, 15, W], [26, 4, W], [26, 12, W],
+               [24, 12, W], [20, 11, N], [30, 18, N], [30, 18, N], [36, 8, N], [24, 9, W], [32, 9, W],
+               [24, 3, W], [24, 14, W], [40, 9, W]]
+const CHECKS = [220, 450]       # course rows of the checkpoint lines
+const VIEW_ROWS = 22
+const AFTER = 48                # rows of road past the finish line
+
+fn course() -> list:
+    let left = [TRACK[0][1]]
+    let width = [TRACK[0][2]]
+    for s in TRACK:
+        let l0 = left[-1]
+        let w0 = width[-1]
+        let r = 1
+        while r <= s[0]:
+            let a = l0 + (s[1] - l0) * r / s[0]
+            let b = l0 + w0 + (s[1] + s[2] - l0 - w0) * r / s[0]
+            left = append(left, round(a))
+            width = append(width, round(b) - round(a))
+            r += 1
+    let finish = len(left) - 1
+    let k = 0
+    while k < AFTER + VIEW_ROWS + 2:
+        left = append(left, left[-1])
+        width = append(width, width[-1])
+        k += 1
+    return [left, width, finish]
+const COURSE = course()
+const FINISH = COURSE[2]
+const LENGTH = len(COURSE[0])
+# per course row: the width, | 64 on a checkpoint's row, | 128 on the finish's
+fn wm() -> list:
+    let out = []
+    let t = 0
+    for w in COURSE[1]:
+        let m = 0
+        if t == CHECKS[0] or t == CHECKS[1]: m = 64
+        if t == FINISH: m = 128
+        out = append(out, w + m)
+        t += 1
+    return out
+const LEFT: rom u8[] = COURSE[0]
+const WM: rom u8[] = wm()
+
+var road_buf: u8[32]
+object road = Road(make_row, tiles road_t, length LENGTH, buf road_buf, rows 22, top 2, bottom 0, chunk 235)
+
+# map row y: grass, the asphalt, its curbs and lane dashes (or a checkpoint,
+# the finish line), a tree or a bush beside the road now and then
+proc make_row(y: u16):
+    let t: u16 = LENGTH - 1 - y
+    let x: u8 = LEFT[t]
+    let w: u8 = WM[t] & 31
+    let m: u8 = WM[t] >> 6
+    let h: u8 = u8(t) * 37 + u8(t >> 8)
+    let g: u8 = road_t.grass
+    if h & 16 != 0: g = road_t.grass2
+    road.fill(0, 32, g)
+    let a: u8 = road_t.asphalt
+    if m == 1: a = road_t.check
+    elif m == 2: a = road_t.finish
+    road.fill(x, w, a)
+    if m == 0 and u8(t) & 4 != 0:
+        let k: u8 = 4
+        while k < w - 1:
+            road_buf[x + k] = road_t.lane
+            k += 4
+    let c: u8 = road_t.curb_w
+    if u8(t) & 2 != 0: c = road_t.curb_r
+    road_buf[x - 1] = c
+    road_buf[x + w] = c
+    if h & 7 == 1: road_buf[(h >> 4) % (x - 2)] = road_t.tree
+    elif h & 7 == 4: road_buf[x + w + 2 + (h >> 4) % (30 - x - w)] = road_t.tree
+    elif h & 15 == 9: road_buf[x + w + 2 + (h >> 3) % (30 - x - w)] = road_t.bush
+
+# the screen x of a 16-pixel car off pixels in from the road's left edge
+# at course row t (kept on the asphalt where the road is narrower)
+proc lane_x(t: u16, off: u8) -> u8:
+    let lim: u8 = (WM[t] & 31) * 8 - 16
+    let o: u8 = off
+    if o > lim: o = lim
+    return LEFT[t] * 8 + o
+
+# the middle of the road at course row t, for a 16-pixel car
+proc mid_x(t: u16) -> u8:
+    return LEFT[t] * 8 + (WM[t] & 31) * 4 - 8
+
+# ---------------------------------------------------------------- the rules
+const FUEL = 48
+const CAR_Y = 150               # the car's screen line
+const TRAFFIC_SPEED = 1.0
+const CRASH_FUEL = 2
+
+rules:
+    score best top = 100
+    lives 3 out Over after 60
+    counter fuel max 48
+
+hud top:
+    score at 0 digits 5; "0" at 5
+    lives at 7 icon hud_t.life max 3
+    tile hud_t.pump at 11; fuel at 12 bar 6 of FUEL tiles [hud_t.bar0, hud_t.bar1, hud_t.bar2, hud_t.bar3, hud_t.bar4, hud_t.bar5, hud_t.bar6, hud_t.bar7, hud_t.bar8]
+    speed at 19 digits 3; "KM" at 22
+    to_go at 25 digits 3; "0M" at 28
+    say at (9, 1) width 13
+
+var speed: u16 = 0              # the HUD's: the car's speed in "km/h"
+var to_go: u16 = 0              # rows to the finish (tens of metres)
+var finished: u8 = 0            # frames since the finish line (0: racing)
+var race_t: u16 = 0             # frames since the start (the READY wait)
+
+# ---------------------------------------------------------------- the actors
+actor Car racer top 2.0 accel 0.03125 band 1.25 brake 0.0625 drag 0.015625 steer 1.5 at 150 hitbox (3, 1, 10, 14) sprite car_s:
+    anims stand 0, walk 0, hurt [1, 2, 3, 0] every 4
+    rough slow speed 0.75
+    gas while fuel > 0 and race_t > 90 and finished == 0
+    crash dying 60 safe 90 sound wreck_s priority 4
+    hurt knock 1.0 for 40 slow 0.5 sound bump_s priority 2
+    on crash: log "crash lives {}", lives; spawn Boom(x = u8(car.x), y = CAR_Y)
+    on respawn: log "respawn"; car.x = ufix(mid_x(road.row_at(CAR_Y + 8)))
+    on hurt: spill()
+
+# the traffic: down the screen with the road, slower than you; a weaver
+# drifts towards you
+actor Traffic max 5 hitbox (4, 1, 8, 14) sprite traffic_s scrolls with road:
+    off: u8
+    kind: u8                    # 0 a car, 1 a weaver
+    moves straight
+    harms Car
+    draw frame 0
+    update:
+        act_()
+        let py: u8 = u8(y)
+        if py >= 192:           # below the road (overtaken: points) or above it
+            if py < 224: score += 5
+            kill
+        if kind == 1 and py > 48 and py < CAR_Y - 16 and u8(ticks) & 1 != 0:
+            if u8(car.x) > u8(x) + 2 and off < 200: off += 1
+            elif u8(car.x) + 2 < u8(x) and off > 0: off -= 1
+        x = ufix(lane_x(road.row_at(py + 8), off))
+        look_()
+
+actor Can max 2 hitbox (3, 3, 10, 10) sprite can_s scrolls with road:
+    off: u8
+    update:
+        let py: u8 = u8(y)
+        if py >= 192: kill
+        x = ufix(lane_x(road.row_at(py + 8), off))
+        if car.dying_t == 0 and hits Car:
+            if fuel + 16 > FUEL: fuel = FUEL
+            else: fuel += 16
+            score += 50
+            sound fuel_s priority 3
+            kill
+        draw
+
+effect Boom max 1 sprite boom_s anim [0, 1] every 4 loop life 40
+
+# the course's spawns, as their rows come in at the top
+waves "racer/spawns.csv" on road:
+    car -> spawn Traffic(y = .y - 8, off = u8(.off), kind = 0, vy = -TRAFFIC_SPEED)
+    weaver -> spawn Traffic(y = .y - 8, off = u8(.off), kind = 1, vy = -TRAFFIC_SPEED)
+    can -> spawn Can(y = .y - 8, off = u8(.off))
+
+# the checkpoints and the finish, as the car passes them
+waves "racer/marks.csv" on road at 158:
+    check -> checkpoint()
+    finish -> finish_line()
+
+# a bump spills some fuel
+proc spill():
+    log "bump fuel {}", fuel
+    if fuel > CRASH_FUEL: fuel -= CRASH_FUEL
+    else: fuel = 0
+
+proc checkpoint():
+    log "checkpoint score {}", score
+    score += 100
+    say "CHECKPOINT!" for 120
+    sound check_s priority 3
+
+proc finish_line():
+    log "finish fuel {}", fuel
+    finished = 1
+    score += u16(fuel) * 10
+    say "FINISH!" for 240
+    music finish_m
+
+# ---------------------------------------------------------------- the screens
+screen Title music title_m:
+    text center 5, "RACER"
+    text 9, 8, "TOP"
+    number 13, 8, top digits 5
+    text 18, 8, "0"
+    text 4, 15, "LEFT/RIGHT      STEER"
+    text 4, 16, "UP/SPACE        GAS"
+    text 4, 17, "DOWN            BRAKE"
+    text 4, 19, "FUEL: TAKE THE CANS"
+    blink 10, 11, "PUSH SPACE" every 16
+    on fire:
+        new game
+        go Play
+
+scene Play music race_m:
+    enter:
+        cls
+        finished = 0
+        race_t = 0
+        fuel = FUEL
+        road.start()
+        spawn Car(x = mid_x(road.row_at(CAR_Y + 8)), y = CAR_Y)
+        say "READY" for 90
+    update:
+        race_t += 1
+        speed = u16(int(car.v * 16.0)) * 6
+        let t: u16 = road.row_at(CAR_Y + 8)
+        to_go = 0
+        if t < FINISH: to_go = FINISH - t
+        if finished > 0:
+            finished += 1
+            if finished == 240: done
+        elif fuel == 0 and car.v == 0 and car.dying_t == 0:
+            say "OUT OF FUEL" for 240
+            over
+    # the fuel runs down while the car moves; a beep when it is low
+    every 45 while car.v > 0 and finished == 0:
+        if fuel > 0:
+            fuel -= 1
+            if fuel < 8: sound low_s priority 1
+
+flow Title -> Play -> Title
+
+screen Over keep music over_m:
+    text center 1, "  GAME OVER  "
+    after 240 or fire after 60: go Title

@@ -15,7 +15,7 @@ found along the way, bug by bug, is in `doc/JOURNAL.md` (shared with
 ports, SMP, the Raspberry Pis) and `doc/JOURNAL-apps.md` (the
 applications, from `main`).
 
-Last updated: 2026-12-03
+Last updated: 2026-12-04
 
 ---
 
@@ -3694,7 +3694,167 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   screen (bars, a table that scrolls, sorts, the tree, search, filter,
   end a process), on the console, in a terminal and through ssh; `top`
   and `htop` share `Procs`, and `top`'s load now counts all the
-  processors (it said 0% busy on four, JOURNAL-apps).
+  processors (it said 0% busy on four, JOURNAL-apps). Published
+  (mynos-packages 27a3427, utils 1.3 from 4ea9567).
+- **2026-12-03** — Zeta 0.6, the racer port begun (mynos-3rsx.51.3; the
+  owner: every machine, zx48 included; all the forms first). The `Road`
+  of LIBRARY L8 on every machine: on the MSX1 and the Spectrums the cell
+  scroller with its rows made by the game's proc into a RAM ring;
+  `R.push(v)`, `R.pushed`, `R.row_at(y)`, `R.row_y(t)`, the actors that
+  `scrolls with R` carried; tiles' `flags {name: solid | rough}`
+  (tests/zeta/games/road.zt). Fixed: a road's sheet loaded with the
+  length of its own tables (the copy wiped the font and the name tables).
+- **2026-12-03** — Zeta 0.6, the racer port (mynos-3rsx.51.3): the
+  `racer` controller (LIBRARY L16: the car pushes its road, rough
+  ground, gas while C, crash a life, hurt the bump's spin), `waves T on
+  R [at Y]` (L23: a course's spawns from a CSV as their rows come in),
+  the hud's `bar n of MAX tiles […]`, `say at` and `say "…" for N`, `at
+  (c, r)` (L18). tests/zeta/games/drive.zt (the forms) and racer.zt
+  (msxdsl's racer kit, on the MSX1, MSX2, ZX 48K and 128K; a package
+  example). MSX1 31 kT a frame on average while driving, 57 at worst
+  (msxdsl: 30 and 48); the Spectrum ~55 kT, frames at 70 (the view
+  redrawn at each row: the road at speed slows the game). Fixed: a
+  tile's row of one colour is paper (a Spectrum sprite ORed on the ink
+  showed nothing on the asphalt); the hud's sheets loaded at the start.
+- **2026-12-03** — Zeta's documentation (packages/zeta/doc: SPEC,
+  LIBRARY, GUIDE, IDEAS) is CC BY 4.0, as doc/ and BASIC's manual (the
+  owner's): packages/zeta/doc/LICENSE (doc/LICENSE in the package), the
+  lines in packages/LICENSE, COPYING and doc/decisions/licenses.md, the
+  spec's LICENSE; the compiler, the runtime and the examples stay MIT.
+- **2026-12-03** — zeta 0.6 (mynos-3rsx.51.3): the package's runtime
+  has the scrollers' three files (hwscroll, hscroll, bwscroll), missing
+  since 0.5 (in MyNOS no game with a scroller was built: JOURNAL-apps);
+  tests/zeta/run.sh checks every runtime file is in the package.
+  Published (mynos-packages 2347b2d, zeta 0.6 from 88e9491), after
+  every example's scenarios passed in a MyNOS VM on each machine.
+- **2026-12-03** — BASIC: `STICK(n)` and `STRIG(n)`, the keys held down
+  as the MSX's joystick (mynos-pa14.10; window's `Key`/`Key_up`, the
+  journal's `J_held` for going back, ⟨hold⟩/⟨release⟩ in the tests);
+  an Esc taken by `INKEY$`'s look at the window is no longer lost; the
+  keys typed while a program reads `STICK` are forgotten at the next line
+  typed. Two games in the package (mynos-pa14.11),
+  `/disk/pkg/basic/games/swarm.bas` (a swarm shooter, 30 sprites) and
+  `maze.bas` (a maze with four chasers): 50 frames a second in QEMU with
+  KVM. Not yet in the manual (the owner: first see how they come out).
+- **2026-12-03** — BASIC: `basic FILE.bas` (and `--full FILE.bas`) runs
+  the program as `RUN` at `Ready.` does: `SYSTEM`, `RUN` or `STEP BACK`
+  typed at one of its stops no longer kill the program (`Repl.Quit`
+  uncaught: the graphical session left on, the shell behind it).
+- **2026-12-03** — BASIC's manual: chapter 13, "Two games from the
+  arcades" (Swarm's listing whole, a game of it as its test; Maze's
+  maze as text and how a spark chooses, with the game's own functions);
+  the reference is now chapters 14 to 16 (`HELP` reads
+  `14-statements.md`, `15-functions.md`); `tests/basic/host.sh` checks
+  the listings against `packages/basic/games`. The first Esc "lost" in
+  the automated tries was QEMU's: `sendkey` with a hold time keeps the
+  last event queued until the next `sendkey` (MyNOS's clock and keys
+  were right; journal).
+- **2026-12-03** — basic 1.1 published (mynos-packages): `STICK` and
+  `STRIG`, the two games in `/disk/pkg/basic/games`, the manual's
+  chapter 13, `basic FILE.bas` and `SYSTEM` at a stop.
+- **2026-12-03** — Zeta, the racer polished as msxdsl's (mynos-3rsx.51.3):
+  `crash dying n` and `on respawn:` (LIBRARY L16: the wreck, n frames
+  gone, the road still, then the car again at a stop, blinking); a txt
+  sprite with `palette {'c': colour}` and `layers 2` (SPEC B2: the car
+  red with black wheels and windows on the MSX1, a colour a line on the
+  MSX2; one ink on the Spectrum); the title's TOP record.
+  tests/zeta/run.sh also checks every file of a packaged example's
+  directory is in the package.
+- **2026-12-03** — Zeta, the racer's worst frame (mynos-3rsx.51.3):
+  `R.fill(x, n, t)` (LIBRARY L8, an LDIR: make_row from 8 kT to under
+  1.5), a fix times a power of 2 and an integer times a constant of two
+  bits as shifts (to be checked again in mynos-3rsx.51.4, the codegen's
+  arithmetic tests); run_rom's PROFWORST=1, the worst frame's routines.
+  MSX1 29.0 kT a frame on average, 50.4 at worst (msxdsl 30 and 48; were
+  31.9 and 57.8); MSX2 28.8 and 47.9.
+- **2026-12-03** — tests/zeta/run.sh in parallel (mynos-3rsx.51.5): each
+  game on each machine in a directory of its own (tests/zeta/game.sh),
+  its scenarios at once, JOBS units at once, the longest first; 4.5
+  minutes instead of 30, the same results. ONLY=NAME runs in `_t_NAME`,
+  beside a whole run.
+- **2026-12-03** — Zeta, the racer on the Spectrums (mynos-3rsx.51.3): a
+  Road's step draws at most 3 rows of the next view a frame (LIBRARY L8);
+  the 128K on its second screen again (its road's ring in bank 7 above
+  that screen; zt gives up the 8 sprite positions before the second
+  screen, SPEC); the swap's frame of its own. racer.zt: the 48K 39.0 kT
+  a frame on average (was 53.9), the 128K 45.1 (was 54.6), its frames
+  overrun 8% of the time (was half); the road at about 1 pixel a frame.
+  run_zx's PROFWORST=1.
+- **2026-12-04** — Zeta, the shooter port begun (mynos-3rsx.51.6):
+  `waves T on view` on any vertical scroller (LIBRARY L23), records keyed
+  by `row` (a course row) or `at` (the tiles travelled), squads `every G
+  count N` with `.i` and `.last`, `squads S`; the scroller's `length`
+  and `shown_top()` (L4). tests/zeta/games/waves.zt.
+- **2026-12-04** — Zeta: `on die:` on the actors (LIBRARY L21: after the
+  points, where the actor is), a hud entry's value any expression and
+  `while C` (L18: a boss's bar, blank once C is false; hudwhile.zt).
+- **2026-12-04** — Zeta: shooter.zt, msxdsl's shooter kit (shooter_y) in
+  the vocabulary on the MSX1, MSX2, ZX 48K and 128K (a package example):
+  waves on the map's scroller with squads, the ship's fire lines with
+  `while` and `hurt dying` / `on respawn:` (L14), scripts for the
+  enemies, an Aim, `on die:` for the power-up, the boss's bar `while`.
+  Fixed: a single actor with `hp` stayed safe after its first hit and
+  never ran `on hurt:` (JOURNAL-apps); `hp CONST`; a draw's frame
+  computed once. MSX1 40.2 kT a frame on average, 56.5 at worst
+  (msxdsl's 30.6 and 43.8: the codegen, mynos-3rsx.51.4).
+- **2026-12-04** — Zeta: shooter_x.zt, msxdsl's shooter kit's horizontal
+  game (shooter_x) on the MSX1, MSX2, ZX 48K and 128K (a package example):
+  the same game as shooter.zt, written once in tests/zeta/games/shooter/
+  game.zt (`use "shooter"`, the enemies in along / across coordinates as
+  the kit's), each axis its art, scroller, ship and numbers. New forms:
+  `sprite … turn [N]` (SPEC B2), the ship's `world W` (a solid tile under
+  its box hurts it) and `bounds (x0, y0)..(x1, y1)` (L14), `bounds kill
+  on W` (L22), `Scroller smooth … clash fg` (L6), waves on axis x (L23).
+  Fixed: `auto` and the waves ran on the screens too (the title), now
+  the scenes only; the smooth scroller's tile pairs from pattern 128 drew
+  over the tiles declared after the map's (the hud's), now at the top of
+  the patterns (JOURNAL-apps). MSX1 39.6 kT a frame on average, 51.9 at
+  worst (msxdsl's 27.2 median, 49.0 worst).
+- **2026-12-04** — Zeta: shooter.zt on the MSX2 with the hardware scroller
+  (R#23, a pixel a frame, the HUD row held by the split), as msxdsl's
+  shooter_y_msx2: `when msx2: object view = Scroller hardware(…)`, the
+  rest of the game unchanged. Fixed: a hardware scroller stayed shown
+  after its scene, so on the MSX2 the title after a game over was hidden
+  behind the ring (racer.zt too, in zeta 0.6): a screen's enter (not
+  `keep`) hides it now (LIBRARY L7; JOURNAL-apps). Scenarios "over" in
+  shooter.zt and racer.zt.
+- **2026-12-04** — Zeta: the arithmetic battery (mynos-3rsx.51.4, before
+  any optimization): tests/zeta/arith/make.py writes
+  tests/zeta/games/arith/ (u8, i8, u16, i16, fix, ufix: every operator and
+  comparison on tables of values and with constants; mixed types; casts),
+  the expected values SPEC A3's, run on the MSX1, MSX2, ZX 48K and 128K.
+  One bug: a signed 16-bit value shifted right by a constant of 16 or more
+  gave 0, not its sign (fixed); SPEC A3 now states the shifts and the
+  fixed point's products.
+- **2026-12-04** — Zeta: the first measured optimizations (mynos-3rsx.51.4),
+  each run against the arithmetic battery (now also with constants on
+  every left value, comparisons with constants at their boundaries,
+  `u8(a >> n) & m`, casts of constants; a game a type for the variables,
+  arith_Tk for the constants). `bounds kill` tests only what can be true,
+  in 8 bits; a method's self kept in C across calls and draws when the
+  count says it pays; casts of constants made by the build (`ufix(208)`
+  a constant); `a > K` as `a >= K + 1`; a 16-bit `<`/`>=` with a constant
+  whose low byte is 0 on the high bytes; `u8(x >> n) & m` on the low byte
+  (an animation's frame); a field's address L kept when it is already
+  there (a peephole). Fixed: a typed scalar const lost its type out of a
+  context (`u8(C)`, C a ufix of 200.5: an error). Mean T a frame, MSX1
+  (MSX2): shooter 40297 → 37884 (41569 → 39157), shooter_x 39601 → 37810,
+  twin 14598 → 13662, arcade 16618 → 16026, robotron 36460 → 35392,
+  balls 18729 → 18359, pool 14406 → 14078, racer and skyraid the same
+  (their time in the runtime). msxdsl's shooter: 30.6.
+- **2026-12-04** — fatfs: a file's write updates its directory entry by
+  writing the one sector that holds it, not the whole directory
+  (mynos-ro7). With 100 files beside it in /disk's root, 1 MB written
+  under KVM on the IDE disk: 0.35 to 0.67 MB/s (the rest is PIO under
+  KVM: each word a trip to QEMU, mynos-5v0).
+- **2026-12-04** — virtio by default on the i386 too: `tools/run-demo.sh`
+  (`VIRTIO=0` for the IDE disk and the NE2000) and the release's
+  `run-mynos.sh` (`--pc-devices`), as on x86-64 (mynos-ro7, mynos-5v0).
+  bench's `/disk: 1 MB written` under KVM: 0.65 MB/s on the IDE disk,
+  43 on virtio's; with v1.x's fatfs fix merged, the same with 100 files
+  in /disk's root (11 before on virtio). `run-qemu.sh` and the suite's
+  i386 lanes keep IDE and NE2000. The manual (5, 9.1, 10, H.6) and
+  doc/decisions/virtio.md say so.
 - **2026-12-04** — A Wi-Fi client in the base system (mynos-xfq8, the
   owner's: "like NetworkManager... not a package, since we need the
   network to install packages"): `sh`'s built-in `wifi` (`scan`,

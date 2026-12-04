@@ -2211,6 +2211,12 @@ zs_vars:
 ; the view from map row zs_top: into zw_room, its changed cells drawn
 zs_draw:
     ld hl,(zs_top)
+;@if CROAD
+    ld a,l
+    and 31
+    ld l,a
+    ld h,0
+;@endif
     add hl,hl
     add hl,hl
     add hl,hl
@@ -2228,8 +2234,16 @@ zs_draw:
 ;@if SCROLL2
 ;@deps zs2_sync
 ;@endif
+;@if CROAD
+;@deps zs_gen_view
+;@endif
 ; HL = a row of the map: the view from it, drawn
 zs_show:
+;@if CROAD
+    push hl
+    call zs_gen_view
+    pop hl
+;@endif
     ld (zs_top),hl
     ld (zs_atop),hl
     ld (zs_from),hl
@@ -2254,6 +2268,9 @@ zs_start:
 ;@deps zs_vars zs_draw
 ;@if SCROLL2
 ;@deps zs2_begin zs2_rows zs2_swap
+;@endif
+;@if CROAD
+;@deps zs_gen_next
 ;@endif
 ; A = the direction (-1 up the map, +1 down, 0 none): A = 2 the view
 ; moved a row (redrawn now), 1 the step complete (the MSX's table behind
@@ -2282,6 +2299,10 @@ zs_step:
 ;@endif
     pop bc
     ld b,2
+;@if SCROLL2
+    ld a,b                  ; the swap's frame (~35 kT): the next step
+    ret                     ; begins at the next call
+;@endif
 .moving:
     ld a,c
     or a
@@ -2307,6 +2328,12 @@ zs_step:
     cp c
     jr z,.fill
 .begin:
+;@if CROAD
+    push bc
+    ld a,c
+    call zs_gen_next
+    pop bc
+;@endif
     ld a,c
     ld (zs_dir),a
     ld hl,0
@@ -3123,6 +3150,12 @@ zs2_begin:
     ld d,a
     ld hl,(zs_top)
     add hl,de
+;@if CROAD
+    ld a,l
+    and 31
+    ld l,a
+    ld h,0
+;@endif
     add hl,hl
     add hl,hl
     add hl,hl

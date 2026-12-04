@@ -3523,3 +3523,272 @@ tree, its help, q.
 **Lesson.** Two programs that show the same numbers should share the
 code that takes them: the formula fixed in one (sysmonitor, at SMP)
 stayed wrong in the other for two weeks.
+## 2026-12-03 — Zeta: the racer kit in the vocabulary (mynos-3rsx.51.3)
+
+**What.** msxdsl's racer kit (a Road Fighter-like race) ported as forms
+of the LIBRARY, the owner's choices: every machine, the zx48 included,
+and all the forms before the game. Built: `Road(make_row, …)` on every
+machine (L8: the MSX2's hardware scroller, the cell scroller elsewhere),
+`R.push`, `R.pushed`, `R.row_at`, `R.row_y`, `scrolls with R`; the
+`racer` controller (L16); `waves T on R [at Y]` (L23); the hud's `bar`,
+`say`, `at (c, r)` (L18); tiles' `flags {name: …}` (L4). Each with its
+test (road.zt, drive.zt), then racer.zt.
+
+**Symptom 1.** The road on the MSX1 showed C-BIOS's error text in the
+HUD rows, the font invisible; on the MSX2 "STACK ERROR".
+**Cause.** `zw_tiles` and `zh_tiles` took the patterns' length as
+`zw_tile_col - zw_tile_pat`, the two tables side by side as a map's are;
+a road names its sheet's own tables, apart: the copy ran over the VRAM.
+**Fix.** A road's load takes `zw_tile_len`; the hardware one loads from
+its sheet's first tile.
+
+**Symptom 2.** On the Spectrum the car was not there.
+**Cause.** A tile's row of one colour was made all ink; a Spectrum
+sprite is ORed onto the ink: on the asphalt it set bits already set.
+**Fix.** A row of one colour is paper, the ink black (the MSX's look
+unchanged).
+
+**Symptom 3.** "READY" stayed on the screen.
+**Cause.** The hud's reset, after the scene's `enter:`, zeroed the
+message's frames the `enter:` had just set.
+**Fix.** They are zeroed as a scene starts, before its `enter:`.
+
+**Lesson.** A test of my own run while the suite ran in the background
+deleted the suite's directory under it: the rule (one tests/zeta/run.sh
+at a time) holds for my own runs too.
+
+## 2026-12-03 — zeta 0.6 in MyNOS: a racer for the MSX2 not built (mynos-3rsx.51.3)
+
+**Symptom.** Before publishing zeta 0.6, `zt test racer.zt` in a MyNOS
+VM (the package installed): the MSX1's scenarios ok, then "racer.zt:
+the runtime has no routine zh_world_y_get". On the host the suite said
+ok on all four machines.
+**Diagnosis.** The MSX2's road is the hardware scroller,
+runtime/hwscroll.asm. The package's runtime/ had no hwscroll.asm, nor
+hscroll.asm or bwscroll.asm.
+**Cause.** packages/zeta/spec's EXTRA lists each file of the runtime by
+name; the scrollers' three, added with Sky Raid (679cf0c) and the
+bitmap worlds (48f0f50), were never listed. zt on the host reads the
+runtime from the tree, so nothing failed there; zeta 0.5, published,
+builds no game with a scroller in MyNOS.
+**Fix.** The three in EXTRA; tests/zeta/run.sh checks first that every
+file of packages/zeta/runtime is in EXTRA.
+**Lesson.** A package's files are a list made by hand: a test against
+the tree is not a test of the package. Try the package in MyNOS before
+publishing, each example on each of its machines.
+
+## 2026-12-03 — BASIC's games: STICK, an Esc lost, and a game's keys at Ready.
+
+**Symptom.** Trying the two new games (`packages/basic/games`) in QEMU:
+after Esc, `Ready.` came out as `Re d .` with the cursor on it, and
+`SYSTEM` typed next became `ReSYSTEM`.
+
+**Diagnosis.** The arrows and spaces of a game read with `STICK` and
+`STRIG` also go into the queue of keys typed (`INKEY$`'s), which the
+game never empties; at `Ready.` the window replays them as typed ahead
+(a feature, for a program that ends while one types): the arrows moved
+the cursor, the spaces blanked letters. Looking at it, a second fault:
+`INKEY$` (and `STICK`) took the window's events with `poll`, which
+returns whether Esc was pressed, and ignored that answer: an Esc read
+there was lost, and only a second one stopped the program.
+
+**Fix.** The window keeps Esc (`w.esc`) until the program's own poll
+takes it (`pump` reads the events, `poll` answers); after a program read
+`STICK` or `STRIG`, the keys typed meanwhile are dropped at the next line
+typed.
+
+**Lesson.** A host function that drains an event queue must not drop
+what it does not use; and a new way to read the keyboard changes what is
+left in the old one's queue.
+
+**Measured.** With KVM both games keep 50 frames a second: Swarm with 30
+sprites and `HIT` every frame, Maze with four chasers choosing at each
+crossing.
+
+## 2026-12-03 — basic --full FILE.bas: SYSTEM after Esc left the desktop on
+
+**Symptom.** The owner: `basic --full /disk/pkg/basic/games/maze.bas`
+from the text shell, Esc, `SYSTEM`: MyNOS's desktop, and no keys. With
+`basic --full` alone, `SYSTEM` went back to the shell.
+
+**Diagnosis.** The serial console: `Fatal error: exception Repl.Quit`.
+After Esc the program's stop has its own `Ready.`, nested inside the
+run; `SYSTEM` there raises `Repl.Quit`, which `Repl.main` catches, but
+the branch of `basic_main.ml` that runs a file called `run_program`
+itself and caught only errors. `basic` died without `Window.close`: the
+session it had started was never stopped, and the shell, behind it,
+got the keys unseen. `RUN` or `STEP BACK` typed there (`Restart`,
+`Go_back`) would have done the same.
+
+**Fix.** The file is run through `Repl.again`, the way `RUN` typed at
+`Ready.` runs: its stops' commands are handled as anywhere else.
+
+**Lesson.** Two ways into the same loop drift apart: the second one
+should call the first's code, not copy part of it.
+
+## 2026-12-03 — The first Esc "lost" in Maze: QEMU's sendkey, not MyNOS
+
+**Symptom.** In the automated tries of Maze (QEMU's monitor, `sendkey`
+with hold times for the arrows), the first Esc did not stop the game;
+the second did. Programs typed by hand, with arrows held and Esc after,
+stopped at the first.
+
+**Diagnosis.** The window's events, logged on the serial console: both
+Escs reached BASIC 20 ms apart. One level down, displayd's reads from
+the console (logged too, for the try): both arrived together, each with
+its release. The guest's clock was right throughout: every hold lasted
+in MyNOS exactly what `sendkey` asked, and a `TIMER` loop kept time with
+the host. But each key's press reached MyNOS as late as the previous
+key's hold: QEMU queues the events of a `sendkey` with a hold time, and
+the last one stayed in its queue until the next `sendkey` came.
+
+**Fix.** None in MyNOS. The tries send a key, or wait, after the Esc
+they look at; the real keyboard (the owner's, in QEMU's window) is not
+concerned.
+
+**Lesson.** Before suspecting the guest, check the guest's own clock
+against the host's: the arrows' hold times, exact in MyNOS, said the
+delay was before it.
+
+## 2026-12-03 — tests/zeta/run.sh in parallel (mynos-3rsx.51.5)
+
+**Symptom.** The Zeta suite took about 30 minutes, one game, machine and
+scenario after another on one of 16 cores; every check of a change to
+the compiler waited for it. A game run alone (ONLY=NAME) while the suite
+ran deleted the suite's directory (`_t`), the rule "never two at once".
+**Diagnosis.** By game the run took 8 minutes, castle alone 458 s; by
+game and machine 7, castle on the MSX2 409 s; with the scenarios too at
+once 5, landfall on the MSX2 last because it started 120th of 126 (its
+build alone a minute).
+**Fix.** tests/zeta/game.sh runs one game on one machine in a directory
+of its own, its scenarios at once; run.sh builds the tools once, runs
+the units JOBS at once (the cores), the longest of the last whole run
+first (tests/zeta/_times/units.txt), and prints their lines in the
+order of before. ONLY=NAME works in `_t_NAME`. 4 min 27 s, the same ok
+lines and the same costs as the sequential run, twice in a row.
+**Lesson.** The time of a parallel run is its longest unit: split
+until no unit dominates, then start the long ones first.
+
+## 2026-12-04 — Zeta: a boss that could not be hurt (mynos-3rsx.51.6)
+
+**Symptom.** In shooter.zt (msxdsl's shooter kit) the boss took the
+shots and never lost a point: 5000 frames under fire, its bar full.
+**Diagnosis.** Its `hurt` returned at once: `safe` was not 0. A log of
+it showed safe stuck; with it counting, `on hurt:` (the flash, a point a
+hit) still never ran.
+**Cause.** Two gaps of the library's combat for a single actor with
+`hp` and no controller: `safe` (set to 8 by a hit when hp > 1) counted
+down only in a pool's slots (the controllers count it in their
+control()), so the first hit left it safe for ever; and the `hurt`
+generated for an actor with `hp` did not run its `on hurt:` lines (only
+the controllers' did).
+**Fix.** `safe` counts down in every actor without a controller;
+`on hurt:` runs at each hit taken, hp already down, before the die.
+**Lesson.** A form built for pools (Robotron's, Castle's) was used by a
+single actor for the first time: the vocabulary's combinations need a
+test each (a boss is a single actor with hp).
+
+## 2026-12-04 — Zeta: a horizontal shooter's hud drawn with the cave (mynos-3rsx.51.6)
+
+**Symptom.** In shooter_x.zt on the MSX the hud's row showed pieces of
+rock and a crystal where the boss's bar and the lives' icons go; on the
+Spectrum the hud was right. And the title scenario found no "TOP" on
+the screen: on the Spectrum the log said "squad 0 at 4" before SPACE.
+**Diagnosis.** Two causes. The hud's tiles were at patterns 133..142, and
+the Scroller smooth wrote its pre-shifted pairs from pattern 128 over
+them: the cave's sheet (5 tiles at 128) is never loaded as it is, only
+its pairs (P × steps of them), so the tiles declared after it overlap.
+The title: the scroller's `auto` stepped on the title screen (the smooth
+one flips its name tables, the title went), and the waves ran there too
+(their cursor reset at every screen's enter).
+**Cause.** Tiles placed one sheet after the other from 128 assumed every
+sheet is loaded as declared, which a smooth map's is not; `auto` and the
+library's frame procedures were added to every scene and screen alike,
+and the vertical shooter passed by chance (a cell scroller before its
+start does not move the screen).
+**Fix.** The pairs at the top of the patterns (256 − steps × P .. 255),
+an error if another sheet reaches them; `auto` and the waves in the
+scenes only (not the screens).
+**Lesson.** A test that looks only at the logs passes with a broken hud:
+the screenshots of each new game are worth a look on every machine.
+
+## 2026-12-04 — Zeta: the MSX2's title hidden after a game over (mynos-3rsx.51.6)
+
+**Symptom.** shooter.zt on the MSX2 with the hardware scroller: after the
+last ship the screen showed the sea and nothing else, GAME OVER and then
+the title never appeared; the scenarios passed, as none went past a game
+over on the MSX2. racer.zt (zeta 0.6, a Road on the hardware scroller)
+did the same: its build with the compiler before the fix showed the
+road where the title should be.
+**Diagnosis.** The texts were written (the logs, the frame counter went
+on) into the normal name table, while R#2 still pointed at the
+scroller's ring and the line interrupt went on splitting the screen.
+**Cause.** Nothing turned the hardware scroller off when its scene was
+left: msxdsl's title calls `unscroll()` itself, skyraid.zt (the
+low-level port) its own `view.hide()`; the vocabulary's screens did not.
+The cell scrollers hide the problem, their tables being the normal ones.
+**Fix.** At the enter of a screen that is not `keep` a shown hardware
+scroller is hidden (zh_leave: `hide` if active); scenes and kept screens
+keep it (skyraid's Over writes into the ring). The shooter's GAME OVER
+went into its HUD row (the rows under it are the ring's there). A
+scenario "over" in both games (the lives poked to 1).
+**Lesson.** A state a scene sets (a mode, a split) must be undone when it
+is left, by the library that set it; and a game's scenarios should go
+round its whole flow once on every machine, game over and title again.
+
+## 2026-12-04 — Zeta: an arithmetic battery before optimizing (mynos-3rsx.51.4)
+
+**Symptom.** None seen: the battery was written first, as the owner
+asked, so that the code generator's optimizations have something to
+break against. It found one wrong result on every machine: an `i16`
+shifted right by a constant of 16 or 17 gave 0 for a negative value.
+**Diagnosis.** gen.ml's bin16 for `>>` by a constant ≥ 16 emitted `ld
+hl,0` whatever the sign; bin8 already gave the sign (`rla; sbc a,a`).
+**Cause.** The 16-bit shortcut written for the unsigned case only.
+**Fix.** The sign byte into H and L for a signed `>>`. The battery:
+tests/zeta/arith/make.py computes every expected value with whole
+numbers and SPEC A3's rules (the left operand's type, wrapped; `//`, `%`
+rounding down; fix * fix the middle bits rounded down; casts from fix
+rounding down) and writes a game per type, plus mixed types and casts:
+the operands of two variables read from ROM tables (every pair of eleven
+values a type), and a variable with constants (the powers of two and
+the constants of two bits of the multiply's shortcuts, divisions by
+constants). A mutation (two expected values changed) was caught on all
+four machines.
+**Lesson.** The rest passed at once: the generator was right in the
+cases its shortcuts cover; the battery's value is from now on, each
+optimization run against it.
+
+## 2026-12-04 — Zeta: the first optimizations, measured (mynos-3rsx.51.4)
+
+**Symptom.** shooter.zt 40.3 kT a frame on the MSX1, msxdsl's 30.6; the
+profile (PROF): Foe's script 4.0 kT, its drawing 3.5, the shots' moves
+and bounds 3.2, their hits 3.2.
+**Diagnosis.** The code generated for the actors: `bounds kill` as four
+16-bit comparisons (`u16(x) + 6 < 5`, two never true); each field's
+address made again from self in RAM (`ld a,(self) / add a,N / ld l,a /
+ld h,P`, 31 T) because one call in a method was enough to give up self
+in C; `ufix(208)` a cast made in the game; `a > K` two jumps; `u8(ticks
+>> 3) & 1` a 16-bit shift.
+**Fix.** One at a time, each measured on the same play (the same score at
+its end) and run against the battery: bounds in 8 bits, its possible
+tests only (−1.6 kT); self in C with BC saved around the calls, when a
+count of the accesses against the calls and draws says it pays (the
+first try, always, was worse: −0.1 kT in the end); constant casts folded
+(−0.2); `>` / `<=` with K as `>=` / `<` with K + 1 and the high bytes
+only against a K with a low byte 0 (−0.15); the masked shift on the low
+byte (−0.15); a field's L kept in the peephole (−0.1). shooter.zt 37.9
+kT, −6 %; twin −6 %, arcade −4 %, robotron −3 %. The battery found one
+more bug on the way, not in the generator: a typed const (`const C: ufix
+= 200.5`) was a bare literal out of a context, so `u8(C)` failed (200.5
+does not fit a fix); it keeps its type there now.
+**Lesson.** A generator's shortcut can lose: self in C saved 9 T an
+access and cost 21 a call and ~60 a draw, so the first version made
+Foe's drawing slower; decide per method with a count, then measure. And
+on a machine whose frames overrun (balls on the ZX 48K) a faster loop
+shows a higher cost a frame: it does more rounds in a frame (the main
+loop +6.6 %, the update a round −4 %); compare the work a round there.
+The rest of the gap to msxdsl is in the layout (a field a page with the
+slot in L would make an address one `ld h,P`, the "H = field, L = actor"
+of the Z80's struct-of-arrays) and in the runtime's share.
+

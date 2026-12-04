@@ -1,0 +1,45 @@
+# guns.zt: a ship's fire lines (LIBRARY L14): one or more, each with its
+# while C, one reload for all: with power 0 the nose gun, with power 1
+# the two wing guns (msxdsl's shooter: one shot, two once powered up);
+# the shots log where they are born (a pool of 8: with 4 the first gun
+# would take the only slot a reload frees).
+# frames: 300
+# keys: 10:SPACE
+# input: 10:SPACE
+# expect log: shot 123 power 0
+# expect log: shot 118 power 1
+# expect log: shot 128 power 1
+
+game "Guns" for msx1, zx48
+
+sprite ship_s color white:
+    XXXXXXXX
+sprite shot_s color white:
+    XX
+    XX
+
+var power: u8 = 0
+var t: u16 = 0
+
+actor Ship ship speed 1 hitbox (0, 0, 8, 1) sprite ship_s:
+    fire Shot every 8 dir up speed 4 from (3, -4) while power == 0
+    fire Shot every 8 dir up speed 4 from (-2, -4) while power == 1
+    fire Shot every 8 dir up speed 4 from (8, -4) while power == 1
+
+actor Shot max 8 hitbox (0, 0, 2, 2) sprite shot_s:
+    born: bool
+    moves straight
+    bounds kill
+    update:
+        if not born:
+            born = true
+            log "shot {} power {}", u8(x), power
+        act_()
+        look_()
+
+scene Play:
+    enter:
+        spawn Ship(x = 120, y = 160)
+    update:
+        t += 1
+        if t == 60: power = 1

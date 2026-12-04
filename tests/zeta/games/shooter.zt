@@ -1,0 +1,138 @@
+# shooter.zt: a vertically scrolling shoot'em up (msxdsl's shooter kit,
+# shooter_y, written in Zeta's vocabulary): fly over the sea, shoot the
+# squads of flyers, the divers and the gunners, pick up the power-up,
+# survive the aimed bullets, destroy the boss at the end; the level then
+# loops, a little faster. The cursors move in 8 directions, SPACE fires
+# (held: a shot every 7 frames). The forms: a map's Scroller with auto,
+# waves on it keyed by at (the tiles travelled) with squads, the ship
+# with two sets of guns (fire … while) and hurt dying, scripts for the
+# enemies' patterns, an Aim for the aimed bullets, hp, score, on die (the
+# power-up), the hud's bar while the boss is alive, extra life, effects.
+# The game is shooter/game.zt (shared with shooter_x.zt, the horizontal
+# one); this file is its axis: the sea, the sprites, the ship, the shots.
+# The title, SPACE, fire held: the first squads, the ship hit.
+# frames: 1500
+# input: 200:SPACE 210: 300:SPACE+LEFT 420:SPACE+RIGHT 600:SPACE
+# expect log: squad 0 at 4
+# expect log: squad 0 at 14
+# expect log: squad 1 at 24
+# expect log: squad 2 at 32
+# expect log: killed 0
+# scenario: boss
+# Weaving left and right under fire to the map's end (lives and, once it
+# is there, the boss's hit points poked): the warning, the boss, its
+# blast, STAGE CLEAR, the second loop.
+# on: msx
+# frames: 3200
+# poke: 400:g_lives:250
+# poke: 2300:f_Boss_hp:2
+# input: 200:SPACE 210: 300:SPACE+LEFT 400:SPACE+RIGHT 520:SPACE+LEFT 640:SPACE+RIGHT 760:SPACE+LEFT 880:SPACE+RIGHT 1000:SPACE+LEFT 1120:SPACE+RIGHT 1240:SPACE+LEFT 1360:SPACE+RIGHT 1480:SPACE+LEFT 1600:SPACE+RIGHT 1720:SPACE+LEFT 1840:SPACE+RIGHT 1960:SPACE+LEFT 2080:SPACE+RIGHT 2200:SPACE+LEFT 2320:SPACE+RIGHT 2440:SPACE+LEFT 2560:SPACE+RIGHT 2680:SPACE+LEFT 2800:SPACE+RIGHT 2920:SPACE+LEFT 3040:SPACE+RIGHT 3160:SPACE+LEFT
+# expect log: warning at 193
+# expect log: boss
+# expect log: clear score
+# expect log: stage 1
+# scenario: over
+# The last ship lost (the lives poked), GAME OVER over the play, then the
+# title again (on the MSX2 the hardware scroller hidden as it starts).
+# on: msx
+# frames: 3500
+# poke: 400:g_lives:1
+# input: 200:SPACE 210: 300:SPACE+LEFT 420:SPACE+RIGHT 600:SPACE
+# expect log: ship hit lives 0
+# expect screen: TOP 020000
+# scenario: title
+# frames: 190
+# expect screen: TOP 020000
+# scenario: cost
+# on: msx
+# frames: 900
+# input: 200:SPACE 210: 300:SPACE+LEFT 420:SPACE+RIGHT 600:SPACE
+# cost: 300
+
+game "Shooter" for msx1, msx2, zx48, zx128
+
+use "shooter"                   # the game itself, for both axes (shooter/game.zt)
+
+music none on zx48
+
+# ---------------------------------------------------------------- the art
+when zx:                        # two colours a cell: the beaches without tree specks
+    tiles sea_t = txt "shooter/sea_zx.txt" names "sea sea2 land trees road roof wall rim_n rim_s rim_w rim_e rim_nw rim_ne rim_sw rim_se" \
+        palette {'.': dark_blue, 'w': light_blue, 'g': medium_green, 't': dark_green, 'y': light_yellow, 'r': gray, 'h': dark_red, 's': gray, 'k': black}
+else:
+    tiles sea_t = txt "shooter/sea.txt" names "sea sea2 land trees road roof wall rim_n rim_s rim_w rim_e rim_nw rim_ne rim_sw rim_se" \
+        palette {'.': dark_blue, 'w': light_blue, 'g': medium_green, 't': dark_green, 'y': light_yellow, 'r': gray, 'h': dark_red, 's': gray, 'k': black}
+
+map sea = txt "shooter/sea_map.txt" tiles sea_t:
+    '.': sea
+    ',': sea2
+    'g': land
+    'T': trees
+    '=': road
+    'R': roof
+    'W': wall
+    'n': rim_n
+    's': rim_s
+    'w': rim_w
+    'e': rim_e
+    '1': rim_nw
+    '2': rim_ne
+    '3': rim_sw
+    '4': rim_se
+
+sprites clash                   # the Spectrum: a sprite's colour into its cells
+when msx:
+    sprite ship_s = txt "shooter/ship.txt" palette {'W': white, 'R': light_red} layers 2
+when zx:
+    sprite ship_s = txt "shooter/ship.txt" palette {'W': white, 'R': light_red}
+sprite shot_s = txt "shooter/shot.txt" color light_yellow
+sprite foes_s = txt "shooter/foes.txt" palette {'C': cyan, 'W': white, 'R': light_red, 'M': magenta, 'Y': light_yellow}
+sprite bullet_s = txt "shooter/bullet.txt" color white
+sprite boom_s = txt "shooter/boom.txt" palette {'Y': light_yellow, 'O': dark_red}
+sprite item_s = txt "shooter/item.txt" palette {'G': medium_green, 'W': white}
+sprite boss_s = txt "shooter/boss.txt" palette {'R': dark_red, 'M': magenta, 'W': light_red}
+
+# ---------------------------------------------------------------- the axis
+const AXIS_X = false            # down the screen (shooter/game.zt)
+const TITLE = "SHOOTER"
+const A_OUT = 208               # how far in a foe leaves (the screen's bottom)
+const GUN_STOP = 48             # where a gunner stops
+const DIVE_AT = 56              # where a diver stops before its dive
+const BOSS_STOP = 72
+const BOSS_C = 112
+const C_LO = 24                 # the enemies' range across
+const C_HI = 216
+const SHIP_X = 120
+const SHIP_Y = 160
+const ITEM_VX = 0.0             # the power-up drifts down with the sea
+const ITEM_VY = 0.5
+const SPREAD_D = 6              # the spread: directions 6, 8, 10 (down)
+const BOSS_Q0 = 0
+const BOSS_Q1 = 1
+const BOSS_Q2 = 2
+const BOSS_Q3 = 3
+
+arena (5, 21)..(251, 187)       # the ship's box stays in it (x 0..240, y 16..176)
+
+# the sea a row every 8 frames: the MSX2 a pixel a frame with R#23 (the
+# hud's row held by the line interrupt), the others a row's table filled
+# 92 bytes a frame, then shown
+when msx2:
+    object view = Scroller hardware(sea, rows 23, top 1, auto -1)
+else:
+    object view = Scroller cells(sea, rows 23, top 1, chunk 92, auto -1)
+
+# ---------------------------------------------------------------- the ship
+actor Ship ship speed 1.75 hitbox (5, 5, 6, 6) sprite ship_s:
+    fire Shot every 7 dir up speed 6 from (0, -10) sound shot_s while power == 0
+    fire Shot every 7 dir up speed 6 from (-5, -10) sound shot_s while power == 1
+    fire Shot every 7 dir up speed 6 from (5, -10) sound shot_s while power == 1
+    hurt dying 90 safe 120 blink 4 sound die_s priority 4
+    on hurt: spawn Boom(x = u8(ship.x), y = u8(ship.y)); clear Bullet; power = 0; log "ship hit lives {}", lives
+    on respawn: ship.x = ufix(SHIP_X); ship.y = ufix(SHIP_Y)
+
+actor Shot max 4 hitbox (6, 0, 4, 10) sprite shot_s:
+    moves straight
+    bounds kill
+    strikes Foe once
+    strikes Boss once

@@ -1,0 +1,53 @@
+# waves.zt: waves on a map's scroller (LIBRARY L23): records keyed by at
+# (the tiles the view has travelled, msxdsl's shooter waves) start as the
+# scroll reaches them; a line's every G count N sends a squad, its first
+# at once, .i its index and .last true for its last; squads 1: a record
+# waits while a squad is sent. Records keyed by row (a course row, 0 the
+# map's bottom) start as their row comes in at the top, .y its screen
+# line; a pad put there scrolls with the view and stays on its row.
+# frames: 600
+# expect log: flyer x 40 i 0 last 0 p 2
+# expect log: flyer x 40 i 2 last 1 p 4
+# expect log: flyer x 100 i 0 last 0 p 4
+# expect log: flyer x 100 i 1 last 1 p 6
+# expect log: mark p 5
+# expect log: pad y 8 row 30
+# expect log: pad on row 30 y 144
+
+game "Waves" for msx1, zx48
+
+tiles cave_t = txt "scroll_tiles.txt" names "empty rock gem" palette {'.': black, 'G': gray, 'L': light_green}
+
+map cave = txt "scroll_map.txt" tiles cave_t:
+    '.': empty
+    '#': rock solid
+    '*': gem
+
+object view = Scroller cells(cave, rows 23, top 1, chunk 92, auto -1)
+
+actor Pad scrolls with view:
+    update:
+        pass
+
+proc flyer(x: u8, i: u8, last: bool):
+    log "flyer x {} i {} last {} p {}", x, i, last, view.progress()
+
+waves "waves/air.csv" on view squads 1:
+    flyer -> flyer(u8(.x), u8(.i), .last) every .gap count .n
+    mark -> log "mark p {}", view.progress()
+
+waves "waves/ground.csv" on view:
+    pad -> spawn Pad(x = .x, y = .y)
+
+var t: u16 = 0
+var logged: bool = false
+
+scene Play:
+    enter:
+        view.start
+    update:
+        t += 1
+        if pad.alive and not logged:
+            logged = true
+            log "pad y {} row {}", pad.y, view.row_at(pad.y)
+        if t == 300 and pad.alive: log "pad on row {} y {}", view.row_at(pad.y), pad.y

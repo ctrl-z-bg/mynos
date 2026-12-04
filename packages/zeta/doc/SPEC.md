@@ -210,6 +210,15 @@ music on the AY. With `zx48` among the targets one more line is enough
   game, the compiler generates the correction; with divisors that are
   powers of two they cost a shift (**zt today:** on unsigned values only; a
   signed one calls the division routine).
+- **Shifts:** `<<` wraps; `>>` of a signed value is arithmetic (it rounds
+  down), by the type's width or more its sign (−1 or 0), of an unsigned
+  one 0. **Fixed point:** `fix * fix` is the middle 16 bits of the
+  product, rounded down (`ufix * ufix` likewise); `fix * n`, `fix // n`
+  with an integer n multiply and divide the raw value (rounded down).
+  Every rule of this section is checked on every machine by
+  tests/zeta/games/arith/ (tests/zeta/arith/make.py: each type's
+  operators and comparisons on tables of values and with constants,
+  mixed types, casts; mynos-3rsx.51.4).
 - **`round` at build time:** rounds half away from zero. **zt today:**
   halves to even, as Python's (below).
 - **Casts:** `u8(e)`, `i16(e)`, `fix(e)`, `ufix(e)`; from `fix` to an
@@ -238,6 +247,13 @@ assert len(WAVES) <= 32, "too many waves"       # not yet
 fn bonus(k: int) -> int: return 100 * (k + 1)
 ```
 
+- **A typed scalar const** (`const TOP_SPEED: ufix = 200.5`) keeps its
+  type where nothing asks for one (`u8(TOP_SPEED)`, a `let` without a
+  type); where the context asks for one it takes that one, as a literal
+  does (2026-12-04: before, it was a literal everywhere, and 200.5 out of
+  any context a fix, which cannot hold it). A cast of a constant is made
+  by the build, with the game's rules (wrapped; 8.8 to an integer
+  rounding down): `ufix(208)` is the constant 0xD000.
 - **Build types:** `int` (unbounded), `float`, `string`, `bool`, tuples,
   `list[T]`, dictionaries (`{k: v}`), records, `T?`, anonymous functions
   (`fn x: x * 2`). **Built so far:** `int` (63 bits, not unbounded),
@@ -730,7 +746,9 @@ image), not the scene's.
 ```
 sprite hero_s = png "hero.png" size 16 mirror          # frames from left to right
 sprite hero_s = txt "hero.txt" size 16 mirror color light_green   # art in text
+sprite car_s = txt "car.txt" palette {'R': medium_red, 'K': black} layers 2   # colours in text
 sprite boss_s = png "boss.png" figure (32, 32) layers 2 # MSX2
+sprite ship_s = txt "ship.txt" palette {'W': white} turn     # drawn pointing up, shown pointing right
 sprite (slime, archer, bat) = png "sprites/{}.png" size 16        # by position; not yet
 sprites spr = png "sprites/*.png" size 16               # a bank: spr.hero, spr.grunt; not yet
 sprites keep Hero, Boss                                 # never flickering (MSX1: 4 per line); not yet (zt has draw … first)
@@ -738,8 +756,16 @@ sprites clash                                           # ZX: the sprite's colou
 ```
 
 - **`txt`:** as for the tiles; `.` is transparent, every other character
-  is the `color C`. A frame smaller than `size` is completed with `.` on
+  is the `color C`; or, with `palette {'c': colour, …}` (no `color`), each
+  character its colour, the art then taken as a png's: `layers 2`
+  (2026-12-03, racer.zt's car: red, then the windows and wheels). A frame smaller than `size` is completed with `.` on
   the right and at the bottom.
+- **`turn [N]`** (a txt's, 2026-12-04): each frame N quarter turns
+  clockwise (1 without N): what was drawn pointing up points right
+  (msxdsl's `art.turn`; shooter_x.zt shows shooter.zt's art turned). A
+  figure drawn as its quarters turns each quarter: the game draws them in
+  their new places (the top left one is the bottom left turned). A png
+  turned: **Not yet**.
 - **A bank** (a single name for many files, or for the entries of an
   `.afb`, §B3) is a namespace like a tile sheet: `spr.hero` does not
   clash with the singleton `hero`. **Built so far:** the `.afb` banks.
@@ -1041,7 +1067,11 @@ The full signatures are in the annex.
   pre-shifted sprites go in 0x8000–0xBFFF, or in a bank with a copy per
   frame (`--report` says which). **zt today:** they are in the program,
   with the code; the bank: **Not yet** (`--report` says only when they
-  are in 4 positions).
+  are in 4 positions). When the code of a 128K game with a world or a
+  scroller does not fit under 0xC000 beside the second screen (bank 7),
+  zt builds it again with the sprites in 4 positions, then, if that is
+  not enough, without the second screen and in 8 again (2026-12-03:
+  the smooth scroll before the odd x).
 
 **Built** (v0.5, 2026-11-30): `game "…" for msx2 megarom N` (64, 128,
 256, 512 KB, ASCII16): the first 32 KB are the home (banks 0 and 1, at

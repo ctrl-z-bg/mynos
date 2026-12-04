@@ -171,3 +171,8 @@ Its tests, `tests/zeta/run.sh`, in the dev container:
   sjasmplus are), the 42 programs of msxdsl's examples: the same bytes and
   symbols as sjasmplus, every one. The largest, 15,000 lines, assembles
   in 0.4 s in bytecode.
+
+License: MIT (the text is LICENSE), the runtime's part from msxdsl MIT
+too (`runtime/LICENSE.msxdsl`), the examples MIT (`examples/LICENSE`).
+The documentation (`doc/`) is CC BY 4.0, as MyNOS's (`doc/LICENSE`),
+its examples of code also MIT.

@@ -53,8 +53,12 @@ drivers written once on i386 are the drivers of every port.
   transmits (16 buffers, reused as the card gives them back); a header
   of 12 bytes, all zero, before each frame (no offloads). `netd` takes a
   virtio card if it finds one, else the NE2000.
-- **`VIRTIO=1`** for `tools/run-qemu.sh` and `tools/run-demo.sh`: `DISK`
-  and `NET` become virtio devices.
+- **`VIRTIO=1`** for `tools/run-qemu.sh`: `DISK` and `NET` become virtio
+  devices. `tools/run-demo.sh` and the release's `run-mynos.sh` give them
+  by default, on the i386 too since 2026-12-04 (`VIRTIO=0`,
+  `--pc-devices`: IDE and NE2000): under KVM the IDE disk wrote 0.65 MB/s
+  against virtio's 43 (mynos-ro7, mynos-5v0). `run-qemu.sh` and the
+  suite's i386 lanes keep IDE and NE2000, whose drivers they test.
 
 - **virtio-input**: a keyboard in `consoled` (Linux's key codes turned
   into the PC's scan codes, so that layouts and line editing are the
