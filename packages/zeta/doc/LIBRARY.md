@@ -596,6 +596,15 @@ object view = Scroller hardware(level, rows 22, top 1, bottom 1, auto -1)
   coordinates: the flush adds the frame's scroll.
 - The example of §B5 `Scroller hardware(level, rows 23, split 168)` is to
   be read `rows 21, bottom 3`: `SPLIT` is derived (D16).
+- **A screen's enter** (2026-12-04): a `screen` that is not `keep` (a
+  title) hides the scroller if it is shown (`hide`: the normal table, no
+  scroll, the split off; msxdsl's title calls `unscroll()`); its scene's
+  `start` or `show` turns it on again. A scene and a `screen … keep` (a
+  game over drawn over the play) leave it as it is: their `text` below
+  the HUD's rows goes into the normal table, not shown there (the
+  shooter's GAME OVER is in its HUD row; skyraid's Over writes into the
+  ring with `view.text`). Before, racer.zt's and shooter.zt's titles
+  stayed hidden behind the ring after a game over on the MSX2.
 
 ## L8. `Road`
 

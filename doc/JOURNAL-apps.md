@@ -3639,3 +3639,27 @@ scenes only (not the screens).
 **Lesson.** A test that looks only at the logs passes with a broken hud:
 the screenshots of each new game are worth a look on every machine.
 
+## 2026-12-04 — Zeta: the MSX2's title hidden after a game over (mynos-3rsx.51.6)
+
+**Symptom.** shooter.zt on the MSX2 with the hardware scroller: after the
+last ship the screen showed the sea and nothing else, GAME OVER and then
+the title never appeared; the scenarios passed, as none went past a game
+over on the MSX2. racer.zt (zeta 0.6, a Road on the hardware scroller)
+did the same: its build with the compiler before the fix showed the
+road where the title should be.
+**Diagnosis.** The texts were written (the logs, the frame counter went
+on) into the normal name table, while R#2 still pointed at the
+scroller's ring and the line interrupt went on splitting the screen.
+**Cause.** Nothing turned the hardware scroller off when its scene was
+left: msxdsl's title calls `unscroll()` itself, skyraid.zt (the
+low-level port) its own `view.hide()`; the vocabulary's screens did not.
+The cell scrollers hide the problem, their tables being the normal ones.
+**Fix.** At the enter of a screen that is not `keep` a shown hardware
+scroller is hidden (zh_leave: `hide` if active); scenes and kept screens
+keep it (skyraid's Over writes into the ring). The shooter's GAME OVER
+went into its HUD row (the rows under it are the ring's there). A
+scenario "over" in both games (the lives poked to 1).
+**Lesson.** A state a scene sets (a mode, a split) must be undone when it
+is left, by the library that set it; and a game's scenarios should go
+round its whole flow once on every machine, game over and title again.
+

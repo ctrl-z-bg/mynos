@@ -15,6 +15,15 @@
 # expect screen: OUT OF FUEL
 # expect log: crash lives 2
 # expect log: respawn
+# scenario: over
+# The last car wrecked (the lives poked): the title again (the MSX2's
+# road, a hardware scroller, hidden as the title starts).
+# on: msx
+# frames: 2400
+# poke: 400:g_lives:1
+# input: 200:SPACE 210: 300:UP 600:UP+LEFT 800:UP
+# expect log: crash lives 0
+# expect screen: TOP 001000
 # scenario: title
 # The record on the title: TOP and the hundreds of points, then a 0.
 # frames: 190

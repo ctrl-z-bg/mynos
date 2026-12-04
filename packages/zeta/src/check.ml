@@ -5132,7 +5132,19 @@ let check (decls : Syntax.decl list) : game =
       if body <> [] && List.exists (fun x -> x.sc_decl.screen_) !scenes then in_scenes body else body in
     let is_waves n = String.starts_with ~prefix:"__waves" n in
     let enter_w, enter_o = List.partition is_waves !Lib.enter_procs in
-    zenter.body <- offs @ clears @ lib_calls zenter enter_o @ only_scenes (lib_calls zenter enter_w)
+    (* a screen's enter (not keep: a title, not a game over drawn over the
+       play): a hardware scroller shown is hidden, the normal table back
+       (msxdsl's title calls view.hide; a scene keeps it, as skyraid's
+       Over writes into the ring) *)
+    let leaves = match List.filter (fun x -> x.sc_decl.screen_ && not x.sc_decl.keep) !scenes,
+                       List.filter (fun s -> s.s_hw) !scrollers with
+      | [], _ | _, [] -> []
+      | xs, hws ->
+        let c = List.fold_left (fun acc x ->
+            let c = mk (Cmp ("==", v zt_scene, mk (K (x.sc_index + 1)) U8)) Bool in
+            match acc with None -> Some c | Some a -> Some (mk (Log ("or", a, c)) Bool)) None xs |> Option.get in
+        [ SIf (c, List.map (fun s -> SExpr (mk (Rt (spre s "zh_leave", [])) Void)) hws, []) ] in
+    zenter.body <- offs @ leaves @ clears @ lib_calls zenter enter_o @ only_scenes (lib_calls zenter enter_w)
                    @ dispatch (fun x -> x.sc_enter) @ hud_enter;
     zenter.calls <- zenter.calls @ calls_of (fun x -> x.sc_enter);
     let updates = List.filter_map (fun (_, a) ->

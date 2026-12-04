@@ -31,6 +31,15 @@
 # expect log: boss
 # expect log: clear score
 # expect log: stage 1
+# scenario: over
+# The last ship lost (the lives poked), GAME OVER over the play, then the
+# title again (on the MSX2 the hardware scroller hidden as it starts).
+# on: msx
+# frames: 3500
+# poke: 400:g_lives:1
+# input: 200:SPACE 210: 300:SPACE+LEFT 420:SPACE+RIGHT 600:SPACE
+# expect log: ship hit lives 0
+# expect screen: TOP 020000
 # scenario: title
 # frames: 190
 # expect screen: TOP 020000
@@ -105,7 +114,13 @@ const BOSS_Q3 = 3
 
 arena (5, 21)..(251, 187)       # the ship's box stays in it (x 0..240, y 16..176)
 
-object view = Scroller cells(sea, rows 23, top 1, chunk 92, auto -1)
+# the sea a row every 8 frames: the MSX2 a pixel a frame with R#23 (the
+# hud's row held by the line interrupt), the others a row's table filled
+# 92 bytes a frame, then shown
+when msx2:
+    object view = Scroller hardware(sea, rows 23, top 1, auto -1)
+else:
+    object view = Scroller cells(sea, rows 23, top 1, chunk 92, auto -1)
 
 # ---------------------------------------------------------------- the ship
 actor Ship ship speed 1.75 hitbox (5, 5, 6, 6) sprite ship_s:

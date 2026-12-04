@@ -289,6 +289,8 @@ proc boss_update():
 
 flow Title -> Play -> Title
 
+# over the play, in the hud's row past the boss's bar (on the MSX2 the
+# rows under it are the scroller's ring)
 screen Over keep music over_m:
-    text center 1, "  GAME OVER  "
+    text 15, 0, "GAME OVER"
     after 240 or fire after 60: go Title

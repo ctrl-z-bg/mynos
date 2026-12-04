@@ -3785,3 +3785,11 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   over the tiles declared after the map's (the hud's), now at the top of
   the patterns (JOURNAL-apps). MSX1 39.6 kT a frame on average, 51.9 at
   worst (msxdsl's 27.2 median, 49.0 worst).
+- **2026-12-04** — Zeta: shooter.zt on the MSX2 with the hardware scroller
+  (R#23, a pixel a frame, the HUD row held by the split), as msxdsl's
+  shooter_y_msx2: `when msx2: object view = Scroller hardware(…)`, the
+  rest of the game unchanged. Fixed: a hardware scroller stayed shown
+  after its scene, so on the MSX2 the title after a game over was hidden
+  behind the ring (racer.zt too, in zeta 0.6): a screen's enter (not
+  `keep`) hides it now (LIBRARY L7; JOURNAL-apps). Scenarios "over" in
+  shooter.zt and racer.zt.
