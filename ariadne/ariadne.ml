@@ -3198,14 +3198,14 @@ let window first =
             let yy = oy + y in
             if yy + h > vy0 && yy < vy1 && w > 0 && h > 0 then begin
               incr drawn;
-              let a = (color lsr 24) land 255 in
-              if a = 0 || a = 255 then Gfx.fill g (ox + x) yy w h (color land 0xFFFFFF)
+              let a = Argb.alpha color in
+              if a = 0 || a = 255 then Gfx.fill g (ox + x) yy w h (Argb.rgb color)
               else begin
                 (* translucent: blended, over what it covers on the screen *)
                 let x0 = max (ox + x) 0 and x1 = min (ox + x + w) g.Gfx.width
                 and y0 = max yy (max vy0 0) and y1 = min (yy + h) (min vy1 g.Gfx.height) in
                 if x1 > x0 && y1 > y0 then
-                  Gfx.draw_mask ~opacity:a g x0 y0 (full_mask (x1 - x0) (y1 - y0)) (color land 0xFFFFFF)
+                  Gfx.draw_mask ~opacity:a g x0 y0 (full_mask (x1 - x0) (y1 - y0)) (Argb.rgb color)
               end
             end
           | Text { x; y; s; color; font } ->
@@ -3221,7 +3221,7 @@ let window first =
                    Gfx.fill g (ox + x) (yy - font.ascent) (w + Fonts.width font " ") (font.ascent + font.descent) 0xB3D7FF
                | _ -> ());
               (* (a translucent one's alpha in its top byte: opacity) *)
-              let a = (color lsr 24) land 255 and color = color land 0xFFFFFF in
+              let a = Argb.alpha color and color = Argb.rgb color in
               let opacity = if a = 0 then 255 else a in
               (* (an alpha of 1: a transparent text's, not drawn) *)
               if a <> 1 then
@@ -3362,15 +3362,15 @@ let window first =
               List.iter (fun (bx, by, bw, bh, c) ->
                   let x0 = max bx cx0 and y0 = max by cy0 in
                   let x1 = min (bx + bw) cx1 and y1 = min (by + bh) cy1 in
-                  if x1 > x0 && y1 > y0 && c lsr 24 <> 0 then begin
+                  if x1 > x0 && y1 > y0 && Argb.alpha c <> 0 then begin
                     (* a stop's alpha times the box's opacity *)
-                    let a = ((c lsr 24) land 255) * op / 255 in
-                    if a >= 255 then Gfx.fill g (ox + x0) (oy + y0) (x1 - x0) (y1 - y0) (c land 0xFFFFFF)
+                    let a = Argb.alpha c * op / 255 in
+                    if a >= 255 then Gfx.fill g (ox + x0) (oy + y0) (x1 - x0) (y1 - y0) (Argb.rgb c)
                     else if a > 0 then begin
                       let sx0 = max (ox + x0) 0 and sx1 = min (ox + x1) g.Gfx.width
                       and sy0 = max (oy + y0) (max vy0 0) and sy1 = min (oy + y1) (min vy1 g.Gfx.height) in
                       if sx1 > sx0 && sy1 > sy0 then
-                        Gfx.draw_mask ~opacity:a g sx0 sy0 (full_mask (sx1 - sx0) (sy1 - sy0)) (c land 0xFFFFFF)
+                        Gfx.draw_mask ~opacity:a g sx0 sy0 (full_mask (sx1 - sx0) (sy1 - sy0)) (Argb.rgb c)
                     end
                   end)
                 (Layout.bands ~x ~y ~w ~h gr)
@@ -3560,7 +3560,7 @@ let window first =
          of each the shape covers (the outer less the hole) *)
       and paint_round g ~ox ~oy ~vy0 ~vy1 (rr : Layout.rrect) hole color sides clip =
         (* a colour's alpha (0 in its top byte: opaque) and rgb; a side's *)
-        let alpha_of c = if c < 0 then 0 else let a = (c lsr 24) land 255 in if a = 0 then 255 else a in
+        let alpha_of c = if Argb.is_none c then 0 else let a = Argb.alpha c in if a = 0 then 255 else a in
         let side i = match sides with Some a -> a.(i) | None -> color in
         let x0 = ref (max (ox + rr.rx) 0) and y0 = ref (max (oy + rr.ry) (max vy0 0))
         and x1 = ref (min (ox + rr.rx + rr.rw) g.Gfx.width) and y1 = ref (min (oy + rr.ry + rr.rh) (min vy1 g.Gfx.height)) in
@@ -3571,7 +3571,7 @@ let window first =
         if x1 > x0 && y1 > y0 then begin
           let fill ?(c = color) ax ay bx' by' =
             let ax = max ax x0 and ay = max ay y0 and bx' = min bx' x1 and by' = min by' y1 in
-            let alpha = alpha_of c and rgb = c land 0xFFFFFF in
+            let alpha = alpha_of c and rgb = Argb.rgb c in
             if bx' > ax && by' > ay && alpha > 0 then
               if alpha >= 255 then Gfx.fill g ax ay (bx' - ax) (by' - ay) rgb
               else Gfx.draw_mask ~opacity:alpha g ax ay (full_mask (bx' - ax) (by' - ay)) rgb in
@@ -3615,7 +3615,7 @@ let window first =
                 let c = Layout.rr_cover page_rr fx fy
                         -. (match page_hole with Some h -> Layout.rr_cover h fx fy | None -> 0.) in
                 let col = if sides = None then color else side (side_at q fx fy) in
-                let alpha = alpha_of col and rgb = col land 0xFFFFFF in
+                let alpha = alpha_of col and rgb = Argb.rgb col in
                 let k = int_of_float (c *. float alpha) in
                 if k > 0 then begin
                   let i = y * dw + x in

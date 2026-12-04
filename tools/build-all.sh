@@ -149,12 +149,10 @@ make -C gui
 make -C graphics
 make -C tests/net
 make -C shell
-# (Ariadne: 64-bit only, for now: its colours and hashes need more than
-# the 31 bits of an OCaml int on the i386; mynos-67if)
-if [ "$(ocamlc -config-var word_size)" = 64 ]; then
+# (Ariadne on every processor: its 32-bit colours and words in the
+# compiler's word size's representation, ariadne/argb.mli; mynos-67if)
 make -C ariadne
 make -C tests/ariadne
-fi
 make -C orpheus
 make -C pkg
 make -C system

@@ -427,10 +427,11 @@ let styled_now s =
   | _, None -> let _, _, styles = laid_out s in styles
 
 let css_color c =
-  if c lsr 24 = 255 then
+  let a = Argb.alpha c and c = Argb.rgb c in
+  if a = 255 then
     Printf.sprintf "rgb(%d, %d, %d)" ((c lsr 16) land 255) ((c lsr 8) land 255) (c land 255)
   else Printf.sprintf "rgba(%d, %d, %d, %g)" ((c lsr 16) land 255) ((c lsr 8) land 255) (c land 255)
-      (float (c lsr 24) /. 255.)
+      (float a /. 255.)
 
 let display_name = function
   | Style.None_ -> "none" | Contents -> "contents" | Block -> "block" | Inline -> "inline"
@@ -552,7 +553,7 @@ let geometry_of s : Dom_api.geometry =
       | "transition-duration" -> String.concat ", " (List.map (Printf.sprintf "%gs") st.t_durs)
       | "transition-delay" -> String.concat ", " (List.map (Printf.sprintf "%gs") st.t_delays)
       | "transition-timing-function" -> String.concat ", " (List.map Css.to_string st.t_timings)
-      | "color" -> css_color (0xFF000000 lor st.color)
+      | "color" -> css_color (Argb.opaque st.color)
       | "background-color" -> css_color st.background
       | "font-size" -> px st.font_size
       | "font-weight" -> string_of_int st.font_weight

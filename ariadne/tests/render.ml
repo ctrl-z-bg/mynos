@@ -87,13 +87,13 @@ let () =
     Array.iter (function
         | Layout.Fill { x; y; w = fw; h = fh; color } ->
           (* (a translucent background's alpha kept: blended) *)
-          let a = (color lsr 24) land 255 in
-          if a = 0 || a = 255 then fill x y fw fh (color land 0xFFFFFF)
+          let a = Argb.alpha color and color = Argb.rgb color in
+          if a = 0 || a = 255 then fill x y fw fh color
           else for j = max 0 y to min (h - 1) (y + fh - 1) do
-              for i = max 0 x to min (w - 1) (x + fw - 1) do put i j (color land 0xFFFFFF) a done done
+              for i = max 0 x to min (w - 1) (x + fw - 1) do put i j color a done done
         | Layout.Text { x; y; s; color; font } ->
           (* (a translucent one's alpha in its top byte: opacity) *)
-          let ta = (color lsr 24) land 255 and color = color land 0xFFFFFF in
+          let ta = Argb.alpha color and color = Argb.rgb color in
           let ta = if ta = 0 then 255 else ta in
           List.iter (fun (dx, dy, (b : Ttf.bitmap)) ->
               for j = 0 to b.height - 1 do
@@ -147,10 +147,10 @@ let () =
           let cx0, cy0, cx1, cy1 = Option.value clip ~default:(min_int, min_int, max_int, max_int) in
           List.iter (fun (bx, by, bw, bh, c) ->
               let x0 = max bx cx0 and y0 = max by cy0 and x1 = min (bx + bw) cx1 and y1 = min (by + bh) cy1 in
-              let a = ((c lsr 24) land 255) * op / 255 in
+              let a = Argb.alpha c * op / 255 in
               if x1 > x0 && y1 > y0 && a > 0 then
                 for j = max 0 y0 to min (h - 1) (y1 - 1) do
-                  for i = max 0 x0 to min (w - 1) (x1 - 1) do put i j (c land 0xFFFFFF) a done done)
+                  for i = max 0 x0 to min (w - 1) (x1 - 1) do put i j (Argb.rgb c) a done done)
             (Layout.bands ~x ~y ~w:gw ~h:gh gr)
         | Layout.Bg { x; y; w = bw; h = bh; layer; tint; clip; op } ->
           (match layer.image with

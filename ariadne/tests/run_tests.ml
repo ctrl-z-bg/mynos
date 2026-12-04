@@ -185,6 +185,22 @@ let sources () =
        | _ -> ()) doc;
    if !bad <> [] then prerr_endline ("unequal: " ^ String.concat ", " !bad);
    check "style: a cascade made anew, its styles equal" (!bad = []));
+  (* the processor's representations (mynos-67if): the same values on a
+     32-bit OCaml as on a 64-bit one *)
+  (let hex s = String.concat "" (List.map (fun c -> Printf.sprintf "%02x" (Char.code c)) (List.of_seq (String.to_seq s))) in
+   check "sha1: FIPS 180-4's examples"
+     (hex (Sha1.sha1 "abc") = "a9993e364706816aba3e25717850c26c9cd0d89d"
+      && hex (Sha1.sha1 "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq") = "84983e441c3bd26ebaae4aa1f95129e5e54670f1"
+      && hex (Sha1.sha1 "") = "da39a3ee5e6b4b0d3255bfef95601890afd80709");
+   check "sha1: RFC 6455's Sec-WebSocket-Accept"
+     (Svg.base64 (Sha1.sha1 ("dGhlIHNhbXBsZSBub25jZQ==" ^ "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")) = "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=");
+   let c = Argb.make 0x80 0x123456 in
+   check "argb: 32 bits and none apart"
+     (Argb.alpha c = 0x80 && Argb.rgb c = 0x123456 && Argb.to_hex c = "80123456"
+      && Argb.alpha (Argb.opaque 0xFFFFFF) = 255 && Argb.rgb (Argb.opaque 0xFFFFFF) = 0xFFFFFF
+      && not (Argb.equal Argb.none (Argb.opaque 0xFFFFFF)) && Argb.is_none Argb.none
+      && not (Argb.is_none (Argb.opaque 0xFFFFFF)) && Argb.alpha (Argb.of_rgb 0xABCDEF) = 0
+      && compare (Argb.make 0xFF 0) (Argb.make 0x7F 0) <> 0));
   (* two styles compared without their custom properties (the layout's),
      and with them (the cascade's) *)
   (let a = Style.initial () and b = Style.initial () in
@@ -352,9 +368,9 @@ let sources () =
    let ok = match find page.items with
      | [ (bg, m) ] ->
        Array.exists (function Layout.Gradient _ -> true | _ -> false) bg
-       && Array.exists (function Layout.Text { s = "Real"; color = 0xFFFFFF; _ } -> true | _ -> false) m
+       && Array.exists (function Layout.Text { s = "Real"; color; _ } when Argb.equal color (Argb.of_rgb 0xFFFFFF) -> true | _ -> false) m
      | _ -> false in
-   let drawn = Array.exists (function Layout.Text { color; _ } -> (color lsr 24) land 255 <> 1 | _ -> false) page.items in
+   let drawn = Array.exists (function Layout.Text { color; _ } -> Argb.alpha color <> 1 | _ -> false) page.items in
    check "layout: background-clip: text, the background a group masked by the text; transparent text not drawn" (ok && not drawn));
   (* a text field, border: none, border-box, height 42 with 16px padding:
      its background over its border box, its text's room its padding box
@@ -363,10 +379,10 @@ let sources () =
    let st = Style.compute ~width:800 ~height:600 [] doc in
    let page = Layout.layout ~width:800 ~height:600 st doc in
    let items = Array.to_list page.items in
-   let bg = List.exists (function Layout.Fill { x = 0; y = 0; w = 300; h = 42; color = 0xffffff } -> true | _ -> false) items in
+   let bg = List.exists (function Layout.Fill { x = 0; y = 0; w = 300; h = 42; color } when Argb.equal color (Argb.of_rgb 0xffffff) -> true | _ -> false) items in
    let ctl = List.exists (function Layout.Control { x = 10; y = 16; w = 280; h = 10; pt = 16; pb = 16; _ } -> true | _ -> false) items in
    if not (bg && ctl) then List.iter (function
-       | Layout.Fill { x; y; w; h; color } -> Printf.printf "field fill %d,%d %dx%d %06x\n" x y w h color
+       | Layout.Fill { x; y; w; h; color } -> Printf.printf "field fill %d,%d %dx%d %s\n" x y w h (Argb.to_hex color)
        | Layout.Control { x; y; w; h; pt; pb; _ } -> Printf.printf "field control %d,%d %dx%d pad %d %d\n" x y w h pt pb
        | _ -> ()) items;
    check "layout: a text field's background over its border box, its text's room its padding box" (bg && ctl));
@@ -412,7 +428,8 @@ let sources () =
    let page = Layout.layout ~width:800 ~height:600 st doc in
    let fills = Array.to_list page.items |> List.filter_map (function Layout.Fill { color; w; _ } when w > 0 -> Some color | _ -> None) in
    check "layout: an inline box's translucent background keeps its alpha"
-     (List.exists (fun c -> c lsr 24 > 0 && c lsr 24 < 255 && c land 0xFFFFFF = 0) fills && not (List.mem 0 fills)));
+     (List.exists (fun c -> Argb.alpha c > 0 && Argb.alpha c < 255 && Argb.rgb c = 0) fills
+      && not (List.exists (Argb.equal Argb.transparent) fills)));
   (* a flex row whose height max-height clamps: its items stretched to the
      clamped height, not its height property's (CSS 2.1 10.7, Flexbox 9.4):
      YouTube's player box *)
@@ -1039,7 +1056,7 @@ let generated () =
   (* a form control's native frame: unless the page styles its border
      (border: none, Google's outlined fields; a border of its own drawn) *)
   let fills html color = let _, page = laid (base ^ html) in
-    Array.fold_left (fun n it -> match it with Layout.Fill f when f.color = color -> n + 1 | _ -> n) 0 page.Layout.items in
+    Array.fold_left (fun n it -> match it with Layout.Fill f when Argb.equal f.color (Argb.of_rgb color) -> n + 1 | _ -> n) 0 page.Layout.items in
   check "form controls: the native frame, unless the page styles the border"
     (fills "<input>" 0x767676 >= 4 && fills "<input style='border:none'>" 0x767676 = 0
      && fills "<input style='border:2px solid red'>" 0xFF0000 >= 4 && fills "<input style='border:2px solid red'>" 0x767676 = 0
@@ -1053,7 +1070,7 @@ let generated () =
                           ^ "<div id=o style='position:absolute;inset:0;background:#fff'></div>"
                           ^ "<div id=c style='position:relative'><h1 id=h>Sign in</h1></div></div>") in
     let first p = let r = ref (-1) in Array.iteri (fun i it -> if !r < 0 && p it then r := i) page.Layout.items; !r in
-    let overlay = first (function Layout.Fill f -> f.color = 0xFFFFFF && f.w > 50 | _ -> false)
+    let overlay = first (function Layout.Fill f -> Argb.equal f.color (Argb.of_rgb 0xFFFFFF) && f.w > 50 | _ -> false)
     and text = first (function Layout.Text t -> t.s = "Sign" | _ -> false) in
     overlay >= 0 && text > overlay
     && (match Layout.element_at (Layout.index page) page ~x:10 ~y:40 with Some n -> n == by_id doc "h" | None -> false) in
@@ -1064,10 +1081,10 @@ let generated () =
   let visible html =
     let _, page = laid (base ^ "<div style='overflow:hidden;width:100px;height:50px'>" ^ html ^ "</div>") in
     Array.fold_left (fun (a, b) it -> match it with
-        | Layout.Fill f when f.color = 0xFF0000 -> (min a f.x, max b (f.x + f.w))
+        | Layout.Fill f when Argb.equal f.color (Argb.of_rgb 0xFF0000) -> (min a f.x, max b (f.x + f.w))
         | Layout.Group { m; items; _ } ->
           Array.fold_left (fun (a, b) it -> match it with
-              | Layout.Fill f when f.color = 0xFF0000 -> (min a (f.x + int_of_float m.(4)), max b (f.x + f.w + int_of_float m.(4)))
+              | Layout.Fill f when Argb.equal f.color (Argb.of_rgb 0xFF0000) -> (min a (f.x + int_of_float m.(4)), max b (f.x + f.w + int_of_float m.(4)))
               | _ -> (a, b)) (a, b) items
         | _ -> (a, b)) (max_int, min_int) page.Layout.items in
   let red = "<div style='width:300px;height:20px;background:#f00'></div>" in
