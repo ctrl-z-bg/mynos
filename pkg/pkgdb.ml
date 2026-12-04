@@ -84,9 +84,10 @@ let entries text =
                                   | Null -> "none" | c -> to_string_value c) }
            | _ -> None)
         (* (bytecode that needs a wider int than this MyNOS's: left out,
-           as a native package with no archive here; Ariadne's, 64) *)
+           as a native package with no archive here; unless its sources
+           have variants for each word size: then compiled here) *)
         | Null | String "bytecode" when (match member "word_size" p with
-            | Null -> false | w -> to_int w > Sys.word_size) -> None
+            | Null -> false | w -> to_int w > Sys.word_size) && strings "variants" p = [] -> None
         | Null | String "bytecode" ->
           Some { base with archive = s "archive"; size = member "size" p |> to_int;
                            hash = s "blake2b-256" }
@@ -154,6 +155,13 @@ type manifest = {
   services : string list;
   (* its services: "PROGRAM ARGS" lines (PROGRAM in the package), started
      by init at each boot (/disk/pkg/services/NAME.rc), never as drivers *)
+  word_size : int option;
+  (* "word_size": with variants, its bytecode's OCaml's (32, 64); without,
+     the least it needs *)
+  variants : string list;
+  (* sources with one file for each word size (argb.ml: src/argb_32.ml and
+     src/argb_64.ml): on a MyNOS of another word size than its bytecode's,
+     its sources are compiled, each of these its own word size's (mynos-nqm5) *)
 }
 
 (* "programs", or (the first packages) one "program" and its "sources" *)
@@ -191,7 +199,9 @@ let manifest_of text =
                                    member "file" b |> to_string_value,
                                    strings "args" b,
                                    member "script" b = Bool true)) (to_list l));
-    config = pairs "config" "file" "to"; services = strings "services" v }
+    config = pairs "config" "file" "to"; services = strings "services" v;
+    word_size = (match member "word_size" v with Null -> None | w -> Some (to_int w));
+    variants = strings "variants" v }
 
 (* an installed package's manifest; a native one's "run" names a program
    of the package: its path made absolute *)

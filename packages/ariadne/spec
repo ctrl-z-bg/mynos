@@ -11,6 +11,9 @@ LICENSE=MIT
 LIBRARIES=threads
 # (this tree's primitives: it draws pictures with Picture, after 1.0.1)
 PRIMITIVES=tree
+# (colours and SHA-1: a file for each word size, argb.mli; a pkg of
+# another word size than this bytecode's compiles the sources: mynos-nqm5)
+VARIANTS='argb.ml sha1.ml'
 SRC=ariadne
 # in the order its Makefile links them
 SOURCES='argb.mli argb.ml sha1.mli sha1.ml par.ml url.ml request.ml encoding_data.ml encoding.ml entities_data.ml tokenizer.mli

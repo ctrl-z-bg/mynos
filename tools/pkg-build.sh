@@ -29,7 +29,13 @@
 # a package whose code needs 63-bit integers (Ariadne's 32-bit colours
 # and hashes): not built where OCaml's int has 31 bits (the i386), and
 # marked so ("word_size": 64) in its package.json and the index, where a
-# pkg on a 32-bit MyNOS leaves it out.
+# pkg on a 32-bit MyNOS leaves it out. VARIANTS (argb.ml sha1.ml):
+# sources with a file for each word size, SRC/argb_32.ml and
+# SRC/argb_64.ml, both in src/ beside the one compiled here (argb.ml, the
+# build's); "variants" and "word_size" (its bytecode's, this OCaml's) in
+# its package.json and the index: a pkg of another word size compiles the
+# sources, each variant its own word size's (mynos-nqm5), an older one on
+# the i386 leaves it out (Ariadne's).
 #
 # OUTDIR/docs/NAME.md is a package's DOC, for the repository's page; a
 # package with pictures (SRC/images, made by tools/pkg-shots.sh) has a
@@ -72,7 +78,7 @@ jlist() {
 entries=
 for spec in packages/*/spec; do
     NAME= VERSION= DESCRIPTION= LICENSE= LIBRARIES= SRC= SOURCES= EXTRA=
-    COMMANDS= DEPENDS= RUN= DOC= PRIMITIVES= WORD_SIZE=
+    COMMANDS= DEPENDS= RUN= DOC= PRIMITIVES= WORD_SIZE= VARIANTS=
     . "./$spec"
     if [ -n "$WORD_SIZE" ] && [ "$(ocamlc -config-var word_size)" -lt "$WORD_SIZE" ]; then
         echo "pkg-build: $NAME: needs a $WORD_SIZE-bit OCaml, not built here"
@@ -82,6 +88,10 @@ for spec in packages/*/spec; do
     rm -rf "$d"; mkdir -p "$d/src"
     # a source may be another package's (../view/png.ml): kept by its name
     for f in $SOURCES; do cp "$SRC/$f" "$d/src/"; done
+    for v in $VARIANTS; do cp "$SRC/${v%.ml}_32.ml" "$SRC/${v%.ml}_64.ml" "$d/src/"; done
+    # (the word size: its bytecode's, with variants; the least it needs, else)
+    ws=$WORD_SIZE
+    [ -n "$VARIANTS" ] && ws=$(ocamlc -config-var word_size)
     names_only=$(for f in $SOURCES; do basename "$f"; done | tr '\n' ' ')
     for f in $EXTRA; do
         case $f in
@@ -160,7 +170,7 @@ $pjson
   "libraries": [$(jlist "$LIBRARIES")],
   "commands": [$(jlist "$COMMANDS")],
   "depends": [$(jlist "$DEPENDS")],
-  "run": [$run],$( [ -n "$DOC" ] && printf '\n  "doc": "README.md",' )$( [ -n "$WORD_SIZE" ] && printf '\n  "word_size": %s,' "$WORD_SIZE" )
+  "run": [$run],$( [ -n "$DOC" ] && printf '\n  "doc": "README.md",' )$( [ -n "$ws" ] && printf '\n  "word_size": %s,' "$ws" )$( [ -n "$VARIANTS" ] && printf '\n  "variants": [%s],' "$(jlist "$VARIANTS")" )
   "mynos": "$(json "$mynos")"
 }
 JSON
@@ -196,7 +206,7 @@ JSON
         "$(json "$NAME")" "$(json "$VERSION")" "$(json "$DESCRIPTION")" \
         "$(json "$LICENSE")" "$tar" "$size" "$hash" "$(json "$pkg_mynos")" \
         "$(jlist "$DEPENDS")" "$(jlist "${COMMANDS:-$names}")" \
-        "$( [ -n "$WORD_SIZE" ] && printf ', "word_size": %s' "$WORD_SIZE" )")
+        "$( [ -n "$ws" ] && printf ', "word_size": %s' "$ws" )$( [ -n "$VARIANTS" ] && printf ', "variants": [%s]' "$(jlist "$VARIANTS")" )")
     entries=${entries:+$entries,
 }$entry
     echo "pkg-build: $tar, $size bytes"
