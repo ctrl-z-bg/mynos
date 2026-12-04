@@ -2995,8 +2995,10 @@ let sheet_targets ?(styles : styles option) (was : sheet list) (now : sheet list
     done;
     !ok && List.for_all whole !changed
   (* a sheet (or a part of one) there in one list alone: its rules' subjects *)
+  (* (@font-face: no element's style changes, the layout picks the faces:
+     a script's sheet of them restyled all, YouTube's player's) *)
   and whole (p : sheet) =
-    if p.imports <> [] || p.faces <> [] then (why "@import or @font-face"; false)
+    if p.imports <> [] then (why "@import"; false)
     else if p.keyframes <> [] && not (keyframes_unused [] p.keyframes) then (why "@keyframes an element runs"; false)
     else List.for_all (fun r -> match subject_key r with
         | Some k -> Hashtbl.replace keys k (); true
@@ -3004,8 +3006,7 @@ let sheet_targets ?(styles : styles option) (was : sheet list) (now : sheet list
   let diff (a : sheet) (b : sheet) =
     if a == b then true
     else if a.parts <> [] && b.parts <> [] then by_parts a b
-    else if not (a.imports = b.imports && a.faces = b.faces) then
-      (why (if a.imports <> b.imports then "@import" else "@font-face"); false)
+    else if a.imports <> b.imports then (why "@import"; false)
     else if a.keyframes <> b.keyframes && not (keyframes_unused a.keyframes b.keyframes) then
       (why "@keyframes an element runs"; false)
     else begin
@@ -3112,6 +3113,9 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
                   let a = tokens old and b = tokens now in
                   List.map (fun c -> "c:" ^ c) (List.filter (fun c -> not (List.mem c b)) a @ List.filter (fun c -> not (List.mem c a)) b)
                 | "id" -> List.filter_map (Option.map (fun i -> "i:" ^ i)) [ old; now ]
+                (* (the focus moved: ":focus", ":focus-within",
+                   ":focus-visible", as Dom_api's setFocus names them) *)
+                | n when String.length n > 1 && n.[0] = ':' -> [ "p" ^ n ]
                 | n -> [ "a:" ^ n ] in
               List.iter (fun k ->
                   match Hashtbl.find_opt feats k with

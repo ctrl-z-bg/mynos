@@ -250,7 +250,8 @@ let rec uses_has (c : complex) =
       | _ -> false)) c.comps
 
 (* the features a selector reads (classes "c:", ids "i:", attribute
-   names "a:"), each with where it sits: 1 its subject (the element
+   names "a:", the focus's pseudo-classes "p:focus", "p:focus-within",
+   "p:focus-visible"), each with where it sits: 1 its subject (the element
    itself), 2 before a descendant or child combinator (its subtree), 4
    before a sibling combinator (its later siblings); in :is(), :not(),
    :has()...: anywhere (7) *)
@@ -262,6 +263,9 @@ let features (c : complex) (add : string -> int -> unit) =
         | Class k -> add ("c:" ^ k) w
         | Id k -> add ("i:" ^ k) w
         | Attr (name, _, _, _) -> add ("a:" ^ name) w
+        | Focus -> add "p:focus" w
+        | Focus_within -> add "p:focus-within" w
+        | Focus_visible -> add "p:focus-visible" w
         | Not l | Is l | Where l | Nth_child (_, _, Some l, _) ->
           List.iter (fun (c : complex) -> Array.iter (List.iter (simple 7)) c.comps) l
         | Has l -> List.iter (fun (_, (c : complex)) -> Array.iter (List.iter (simple 7)) c.comps) l

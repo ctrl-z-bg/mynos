@@ -2142,8 +2142,11 @@ let refresh l ~locked =
                       && Mutex.protect pics_lock (fun () -> l.sized) <> l.laid_sized ->
      l.t_relayout <- now (); l.laid <- None
    | _ -> ());
+  (* (a sheet arrived: restyled, the sheets compared, Style.sheet_targets:
+     its rules' subjects, not all; YouTube's player's 4500 rules restyled
+     the whole page) *)
   if locked && Mutex.protect sheets_lock (fun () -> let a = l.css.arrived in l.css.arrived <- false; a)
-  then (l.laid <- None; l.styled <- None);
+  then (l.laid <- None; l.restyle <- true);
   match l.session with
   | Some s when locked && s.Scripts.dom.changed && now () -. l.t_changed >= 1. ->
     ignore (Scripts.changed s);

@@ -267,7 +267,36 @@ let sources () =
        "one taken out", [ other; base ], [ base ], Some true;
        "one added, another edited", [ base; ".c{color:blue}" ], [ base; ".c{color:red}"; other ], Some true;
        "one added for any element: all", [ base ], [ base; "*{color:blue}" ], None;
-       "reordered: all", [ base; other ], [ other; base ], None ]);
+       "reordered: all", [ base; other ], [ other; base ], None;
+       "one added with @font-face", [ base ], [ base; "@font-face{font-family:F;src:url(f.woff2)} .e{font-family:F}" ], Some true ]);
+  (* the focus moved (a script's focus()): the elements its pseudo-classes
+     may change restyled, the same as a cascade of all (mynos-3a9g.89) *)
+  (let doc = Html.parse {|<div id=w class=w><p class=b>x</p><input id=i><label id=l>l</label></div><div class=o><input id=j><span class=s>s</span></div>|} in
+   let css = Style.number (Style.parse_sheet_unnumbered ".w:focus-within .b{color:red} input:focus{margin:3px} input:focus + label{color:blue} .o:focus-within{padding:2px} :focus-visible{outline-width:1px}") in
+   let t = Dom_api.create doc in
+   let call op args = Dom_api.call t op args in
+   let d = List.hd (call "document" []) in
+   let h id = List.hd (call "byId" [ d; id ]) in
+   let all_equal (s1 : Style.styles) (s2 : Style.styles) =
+     let ok = ref true in
+     Dom.iter (fun n -> match Style.get s1 n, Style.get s2 n with
+         | Some x, Some y -> if not (Style.equal x y) then ok := false
+         | None, None -> ()
+         | _ -> ok := false) doc;
+     !ok in
+   let st = ref (Style.compute ~width:800 ~height:600 [ css ] doc) in
+   ignore (Dom_api.take_dirt t);
+   let step what target =
+     ignore (call "setFocus" [ d; target ]);
+     match Dom_api.take_dirt t with
+     | None -> check ("style: the focus moved, " ^ what ^ ": not all") false
+     | Some (roots, checks, changes) ->
+       let s1 = Style.compute ~prev:(!st, roots, checks, changes) ~width:800 ~height:600 [ css ] doc in
+       check ("style: the focus moved, " ^ what) (all_equal s1 (Style.compute ~width:800 ~height:600 [ css ] doc));
+       st := s1 in
+   step "to an input" (h "i");
+   step "to another" (h "j");
+   step "away" "");
   (* a sheet parsed rule by rule (its rules' parses kept): as parsed whole *)
   (let unit i = Printf.sprintf {|.r%d { color: red; content: "} {" } /* } { */
      @media (min-width: %dpx) { .m%d { margin: 1px } .n%d::before { content: '{' } }

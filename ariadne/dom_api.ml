@@ -1468,8 +1468,29 @@ let call_ t op (args : string list) : string list =
   (* a document's focused element (a script's focus steps): "" none *)
   | "setFocus", [ d; n ] ->
     let d = node t d in
+    let before = Hashtbl.find_opt Nodes.focused d.id in
     if n = "" then (Hashtbl.remove Nodes.focused d.id; t.focus_request <- Some None)
     else (let n = node t n in Hashtbl.replace Nodes.focused d.id n; t.focus_request <- Some (Some n));
+    (* the cascade's: the elements whose focus states changed, as
+       pseudo-attributes the rules' :focus, :focus-within and
+       :focus-visible read (Style asks where), not all: the one that had
+       it and the one that has it, and their ancestors (a shadow tree's
+       host among them) *)
+    let after = Hashtbl.find_opt Nodes.focused d.id in
+    let t = owner_of t d in
+    let note (x : Dom.node) name =
+      match x.kind with
+      | Dom.Element _ ->
+        let prev = match Hashtbl.find_opt t.attr_changes x.id with Some (_, l) -> l | None -> [] in
+        if not (List.mem_assoc name prev) then Hashtbl.replace t.attr_changes x.id (x, (name, None) :: prev)
+      | _ -> () in
+    let rec up (x : Dom.node) =
+      match (match x.parent with Some p -> Some p | None -> x.host) with
+      | Some p -> note p ":focus-within"; note p ":focus"; up p
+      | None -> () in
+    if not (Option.equal ( == ) before after) then
+      List.iter (Option.iter (fun x -> note x ":focus"; note x ":focus-visible"; note x ":focus-within"; up x))
+        [ before; after ];
     changed (); []
   | "setSelected", [ o; v ] -> Forms.set_selected (node t o) (v = "1"); changed (); []
   | "formReset", [ f ] -> List.iter Forms.reset_control (Forms.controls (node t f)); changed (); []
@@ -1923,6 +1944,8 @@ let mark_dirt ?old t op args =
   (* a sheet's text a script changed (CSSOM): no element's; the restyle
      compares the sheets (Style.sheet_targets), all restyled if it must *)
   | ("setSheetText" | "clearSheetText" | "sheetRules" | "sheetOps"), _ -> ()
+  (* the focus: its elements noted by the operation (attr_changes) *)
+  | "setFocus", _ -> ()
   | _ -> t.dirt_all <- true);
   if t.dirt_all && not was_all then all_by := op
   end
