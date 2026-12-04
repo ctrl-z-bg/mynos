@@ -6,6 +6,7 @@
 NAME=scummvm
 VERSION=2026.4.0
 DESCRIPTION='ScummVM 2026.4.0: the adventure games of LucasArts, Revolution, Sierra... with the game files you have (Beneath a Steel Sky, Flight of the Amazon Queen, Lure of the Temptress are free); type scummvm'
+CATEGORY=emulators
 LICENSE=GPL-3.0-or-later
 ARCHS='i386 x86_64 aarch64'
 FILES='build/scummvm-$ARCH/stage/scummvm/scummvm:bin/scummvm build/scummvm-$ARCH/stage/scummvm/data/drascula.dat:data/drascula.dat build/scummvm-$ARCH/stage/scummvm/data/lure.dat:data/lure.dat build/scummvm-$ARCH/stage/scummvm/data/queen.tbl:data/queen.tbl build/scummvm-$ARCH/stage/scummvm/data/sky.cpt:data/sky.cpt'

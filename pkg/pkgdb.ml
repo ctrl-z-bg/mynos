@@ -65,6 +65,7 @@ type entry = {
   programs : string list; (* its commands; none: a package of data *)
   native : bool;          (* programs for this processor (ELF), not bytecode *)
   compression : string;   (* "none", or "gzip": a .tar.gz *)
+  category : string;      (* one of the index's categories; "": none said *)
 }
 
 (* the processor this MyNOS runs on: "i386", "x86_64", "aarch64" *)
@@ -95,7 +96,7 @@ let entries text =
         let base = { name = s "name"; version = s "version"; description = s "description";
                      license = so "license"; archive = ""; size = 0; hash = ""; mynos = so "mynos";
                      depends = strings "depends" p; programs = strings "programs" p;
-                     native = false; compression = "none" } in
+                     native = false; compression = "none"; category = so "category" } in
         match member "kind" p with
         | String "native" when format = 2 ->
           (match (match member "archives" p with
@@ -120,6 +121,55 @@ let entries text =
     let natives = List.filter_map (fun e -> if e.native then Some e.name else None) es in
     List.filter (fun e -> e.native || not (List.mem e.name natives)) es
   with Json.Error m -> fail "index: %s" m
+
+(* {1 Categories} (mynos-944j)
+
+   The index's "categories": the list, in its order, each a name (a
+   package's "category") and a title; a category may have no package yet.
+   An index without them (before mynos-944j) has none; a package's
+   category the list lacks is a category of its own, titled after its
+   name; a package without one is in Other. MyNOS 1.0's pkg reads
+   neither: the index's format is still 1 (or 2). *)
+
+type category = { id : string; title : string }
+
+let other = { id = "other"; title = "Other" }
+
+let declared text =
+  try
+    let open Json in
+    match member "categories" (of_string text) with
+    | Array l -> List.filter_map (fun c ->
+        match member "name" c, member "title" c with
+        | String id, String title when id <> "" -> Some { id; title }
+        | String id, _ when id <> "" -> Some { id; title = String.capitalize_ascii id }
+        | _ -> None) l
+    | _ -> []
+  with Json.Error _ -> []
+
+(* the categories of an index's text and its entries *)
+let categories text es =
+  let cs = declared text in
+  let extra = List.sort_uniq compare (List.filter_map (fun e ->
+      if e.category = "" || e.category = other.id
+         || List.exists (fun c -> c.id = e.category) cs then None
+      else Some e.category) es) in
+  cs @ List.map (fun id -> { id; title = String.capitalize_ascii id }) extra
+
+(* items by category, in the list's order, every category there (an
+   empty one too); those of no category in it last, in Other *)
+let group cs category_of items =
+  let known c = List.exists (fun k -> k.id = c) cs in
+  List.map (fun c -> (c, List.filter (fun x -> category_of x = c.id) items)) cs
+  @ (match List.filter (fun x -> not (known (category_of x))) items with
+      | [] -> []
+      | xs -> [ (other, xs) ])
+
+(* a category named by its name or its title, in any case *)
+let find_category cs word =
+  let w = String.lowercase_ascii word in
+  List.find_opt (fun c -> String.lowercase_ascii c.id = w || String.lowercase_ascii c.title = w)
+    (cs @ [ other ])
 
 (* the installed version, and how it was installed *)
 let installed name =
@@ -147,6 +197,11 @@ let installed_hash name =
 (* the copy of the index on /disk, if there is one *)
 let cached_index () =
   try entries (read index_file) with Fail _ | Sys_error _ -> []
+
+(* its categories *)
+let cached_categories () =
+  try let text = read index_file in categories text (entries text)
+  with Fail _ | Sys_error _ -> []
 
 (* the packages installed, by name *)
 let installed_names () =

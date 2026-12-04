@@ -4,6 +4,7 @@
 NAME=dosbox
 VERSION=0.74-3
 DESCRIPTION='DOSBox 0.74-3, a PC with DOS in a window: games and programs of the eighties and nineties, the Sound Blaster heard; C: is /disk/dos; type dosbox'
+CATEGORY=emulators
 LICENSE=GPL-2.0-or-later
 ARCHS='i386 x86_64 aarch64'
 FILES='build/dosbox-$ARCH/stage/dosbox.elf:bin/dosbox ports/dosbox/files/dosbox.conf:dosbox.conf ports/dosbox/files/dos-readme.txt:dos-readme.txt'

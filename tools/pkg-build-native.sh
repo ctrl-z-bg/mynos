@@ -15,7 +15,7 @@
 # gives the release's URL).
 #
 # A spec (shell assignments) names: NAME, VERSION, DESCRIPTION, LICENSE;
-# ARCHS, the processors to build for (i386 x86_64 aarch64; without it, the
+# CATEGORY, one of packages/categories's (in the index only); ARCHS, the processors to build for (i386 x86_64 aarch64; without it, the
 # one of the first binary, from its ELF header); FILES, the package's
 # files, SOURCE:PATH ($ARCH in SOURCE stands for the processor:
 # build/dosbox-$ARCH/stage/dosbox.elf:bin/dosbox); BINARIES, its commands,
@@ -58,11 +58,16 @@ elf_arch() {
 }
 
 rm -f "$out"/native/*.tar.gz
+categories=$(sed -e 's/#.*//' -e '/^[[:space:]]*$/d' packages/categories)
+cjson=$(printf '%s\n' "$categories" | while read -r n t; do
+    printf '    {"name": "%s", "title": "%s"},\n' "$(json "$n")" "$(json "$t")"; done | sed '$ s/,$//')
 entries=
 for spec in "$@"; do
     NAME= VERSION= DESCRIPTION= LICENSE= ARCHS= FILES= BINARIES= RUN= CONFIG=
-    SERVICES= DEPENDS= DOC= SOURCE= SCRIPT_COMMANDS=
+    SERVICES= DEPENDS= DOC= SOURCE= SCRIPT_COMMANDS= CATEGORY=
     . "./$spec"
+    printf '%s\n' "$categories" | cut -d' ' -f1 | grep -qxF "$CATEGORY" ||
+        { echo "pkg-build-native: $NAME: CATEGORY '$CATEGORY' is not in packages/categories" >&2; exit 1; }
     if [ -z "$ARCHS" ]; then
         set -- $BINARIES; first=${1:-}; first=${first#*:}; first=${first%%:*}
         for f in $FILES; do
@@ -139,9 +144,9 @@ JSON
         rm -rf "$d"
     done
     [ -z "$archives" ] && continue
-    entry=$(printf '    {"name": "%s", "version": "%s", "description": "%s",\n     "license": "%s", "kind": "native", "mynos": "%s",\n     "depends": [%s], "programs": [%s],\n     "archives": {\n%s\n     }}' \
+    entry=$(printf '    {"name": "%s", "version": "%s", "description": "%s",\n     "license": "%s", "kind": "native", "mynos": "%s", "category": "%s",\n     "depends": [%s], "programs": [%s],\n     "archives": {\n%s\n     }}' \
         "$(json "$NAME")" "$(json "$VERSION")" "$(json "$DESCRIPTION")" "$(json "$LICENSE")" \
-        "$(json "$mynos")" "$(jlist "$DEPENDS")" "$(jlist "$commands")" "$archives")
+        "$(json "$mynos")" "$(json "$CATEGORY")" "$(jlist "$DEPENDS")" "$(jlist "$commands")" "$archives")
     entries=${entries:+$entries,
 }$entry
 done
@@ -154,4 +159,5 @@ bytecode=
     bytecode=$(sed -n '/"packages": \[/,/^  \]/p' "$out/index.json" | sed '1d;$d')
 sep=
 [ -n "$bytecode" ] && [ -n "$entries" ] && sep=,
-printf '{\n  "format": 2,\n  "packages": [\n%s%s\n%s\n  ]\n}\n' "$bytecode" "$sep" "$entries" > "$out/index-2.json"
+printf '{\n  "format": 2,\n  "categories": [\n%s\n  ],\n  "packages": [\n%s%s\n%s\n  ]\n}\n' \
+    "$cjson" "$bytecode" "$sep" "$entries" > "$out/index-2.json"

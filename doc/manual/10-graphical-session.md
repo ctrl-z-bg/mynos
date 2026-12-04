@@ -384,8 +384,11 @@ step. Chapter 11, 11.6.
 
 The menu's **Packages** shows the packages of chapter 9 (9.8): demos and
 programs that are not on the RAM disk, to install from the web. The list
-on the left has every package of the index, `installed` beside those on
-your disk (`newer` when the index has a newer version). On the right,
+on the left has every package of the index, under the categories'
+headings (Productivity, Internet, Games...: a click on a heading hides or
+shows its packages; a category with no package yet is greyed), with
+`installed` beside those on your disk (`newer` when the index has a
+newer version). On the right,
 the chosen one: its description, licence, size, the MyNOS it was built
 on, the packages it needs and the commands it brings, and whether it is
 installed, with buttons:
@@ -412,7 +415,8 @@ To use another repository, write its address in the file
 `/disk/pkg/url` (one line): the window and `pkg` both read it.
 
 The menu's **Applications** lists the installed packages that open a
-window, each with its description: a click starts it. Among the
+window, under their categories, each with its description: a click
+starts it. Among the
 packages, `studio` is an IDE for OCaml inside MyNOS (MyNOS Studio: build
 and run, completion from the running services, an agent that edits
 through Studio's own protocol); its page is on the packages' repository.

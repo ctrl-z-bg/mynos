@@ -3,6 +3,7 @@
 NAME=camlboy
 VERSION=1.4
 DESCRIPTION='A Game Boy, in a window and as a service (emu/1: camlboy<pid>): CAMLBOY, the emulator in OCaml by linoscope; full speed under KVM or on a PC, a third of it in QEMU without KVM; a game with it (camlboy tobutobugirl)'
+CATEGORY=emulators
 LICENSE='MIT; the game: MIT and CC-BY-4.0'
 LIBRARIES=threads
 SRC=third_party/camlboy/src

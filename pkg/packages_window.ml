@@ -4,7 +4,9 @@
    for what changes them: Update index, Install, Remove, Optimize (native
    code, where the card has the compiler) and back. The window keeps
    drawing while pkg works, and shows pkg's output as it comes, and a
-   bar while it downloads (the file MYNOS_PKG_PROGRESS names). An
+   bar while it downloads (the file MYNOS_PKG_PROGRESS names). The list
+   is under the index's categories (mynos-944j), each heading closed or
+   opened by a click, one with no package yet greyed. An
    installed package is started from here, or by its name in a Terminal. *)
 
 open Pkgdb
@@ -26,6 +28,8 @@ type state = {
        [installed], for the same reason *)
   mutable natives : (string * (bool * bool)) list;
     (* name, (has programs, compiled native): read with [installed] *)
+  mutable cats : category list;     (* the index's; none: a list without headings *)
+  mutable closed : string list;     (* the categories whose packages are hidden *)
   mutable selected : string;        (* a package's name *)
   mutable job : job option;
   mutable output : string list;     (* the last job's lines *)
@@ -36,6 +40,7 @@ type state = {
 
 let reload st =
   st.index <- cached_index ();
+  st.cats <- cached_categories ();
   st.installed <- List.filter_map (fun n -> Option.map (fun i -> (n, i)) (installed n))
       (installed_names ());
   st.runs <- List.map (fun (n, _) ->
@@ -54,12 +59,51 @@ let program p =
   | Some b when Sys.file_exists (b ^ ".opt") -> b ^ ".opt"
   | _ -> f
 
-(* the rows: the index's packages, then the installed ones it lacks *)
-let rows st =
+(* the packages: the index's, then the installed ones it lacks *)
+let packages st =
   List.map (fun e -> (e.name, Some e)) st.index
   @ List.filter_map (fun n ->
       if List.exists (fun e -> e.name = n) st.index then None else Some (n, None))
     (List.map fst st.installed)
+
+(* the list's rows: each category's heading, its packages below unless it
+   is closed (an installed package the index lacks: in Other); an index
+   without categories, the packages alone *)
+type row = Heading of category * int | Package of string * entry option
+
+let rows st =
+  if st.cats = [] then List.map (fun (n, e) -> Package (n, e)) (packages st)
+  else
+    List.concat_map (fun (c, ps) ->
+        Heading (c, List.length ps)
+        :: (if List.mem c.id st.closed then []
+            else List.map (fun (n, e) -> Package (n, e))
+                (List.sort (fun (a, _) (b, _) -> compare a b) ps)))
+      (group st.cats (fun (_, e) -> match e with Some e -> e.category | None -> "")
+         (packages st))
+
+(* a heading's mark: pointing right when closed, down when open *)
+let triangle g x y closed colour =
+  if closed then for i = 0 to 4 do Gfx.fill g (x + i) (y + i) 1 (9 - 2 * i) colour done
+  else for i = 0 to 4 do Gfx.fill g (x + i) (y + 2 + i) (9 - 2 * i) 1 colour done
+
+(* a category's heading: a click closes or opens it; with no package, greyed *)
+let heading ui st c n x y w =
+  let g = ui.Gui.g in
+  let h = 22 in
+  let empty = n = 0 in
+  let over = not empty && Gui.hovered ui x y w h in
+  if over then Gfx.fill g x y w h 0xDCE6EF;
+  let closed = List.mem c.id st.closed in
+  if not empty then triangle g (x + 6) (y + 6) closed Gui.muted;
+  Gui.label ~bold:true ~colour:(if empty then 0xA7B0B9 else Gui.foreground) ui (x + 20) (y + 3)
+    c.title;
+  let right = if empty then "none yet" else string_of_int n in
+  Gui.label ~colour:(if empty then 0xA7B0B9 else Gui.muted) ui
+    (x + w - Gfx.char_w * String.length right - 6) (y + 3) right;
+  let px, py = ui.Gui.press in
+  if ui.Gui.clicked && over && px >= x && py >= y && px < x + w && py < y + h then
+    st.closed <- (if closed then List.filter (( <> ) c.id) st.closed else c.id :: st.closed)
 
 let lines_of file =
   try List.filter (( <> ) "") (String.split_on_char '\n' (read file))
@@ -119,7 +163,7 @@ let poll st =
 let details ui st x =
   let w = Gui.width ui - x - 12 in
   let busy = st.job <> None in
-  match List.assoc_opt st.selected (rows st) with
+  match List.assoc_opt st.selected (packages st) with
   | None ->
     let text =
       if st.index = [] && st.installed = [] then
@@ -132,6 +176,14 @@ let details ui st x =
     let inst = List.assoc_opt name st.installed in
     let title = match e with Some e -> name ^ " " ^ e.version | None -> name in
     Gui.label ~bold:true ui x 16 title;
+    (* its category, beside *)
+    (match e with
+     | Some e ->
+       (match List.find_opt (fun c -> c.id = e.category) st.cats with
+        | Some c ->
+          Gui.label ~colour:Gui.muted ui (x + Gfx.char_w * (String.length title + 2)) 16 c.title
+        | None -> ())
+     | None -> ());
     let h, rows = match e with
       | None ->
         Gui.paragraph ~colour:Gui.muted ui x 40 w
@@ -192,8 +244,8 @@ let details ui st x =
     y + 40
 
 let () =
-  let st = { index = []; installed = []; runs = []; natives = []; selected = ""; job = None; output = [];
-             verdict = None; download = None } in
+  let st = { index = []; installed = []; runs = []; natives = []; cats = []; closed = [];
+             selected = ""; job = None; output = []; verdict = None; download = None } in
   reload st;
   if not (Sys.file_exists index_file) then start st "Reading the index" [ "update" ];
   Gui.run ~title:"Packages" ~tick:0.25 ~resizable:(560, 380) width height st (fun ui st ->
@@ -205,11 +257,19 @@ let () =
       Gfx.fill g 0 0 side height 0xE6EBF0;
       Gui.label ~bold:true ui 12 10 "Packages";
       let rs = rows st in
-      if st.selected = "" then (match rs with (n, _) :: _ -> st.selected <- n | [] -> ());
+      (* at first, the first package shown *)
+      if st.selected = "" then
+        Option.iter (fun n -> st.selected <- n)
+          (List.find_map (function Package (n, _) -> Some n | Heading _ -> None) rs);
+      (* under headings, the packages a little to the right *)
+      let indent = if st.cats = [] then 0 else 12 in
       Gui.scroll ~colour:0xE6EBF0 ui 1 4 34 (side - 8) (height - 90) (fun top ->
-          List.iteri (fun i (name, e) ->
+          List.iteri (fun i r ->
               let y = top + i * 24 in
-              if Gui.list_item ui 4 y (side - 16) ~selected:(name = st.selected) name
+              match r with
+              | Heading (c, n) -> heading ui st c n 4 y (side - 16)
+              | Package (name, e) ->
+              if Gui.list_item ui (4 + indent) y (side - 16 - indent) ~selected:(name = st.selected) name
               && name <> st.selected then begin
                 st.selected <- name;
                 (* the last job's output belongs to the package it was for *)

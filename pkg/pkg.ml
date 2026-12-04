@@ -2,7 +2,10 @@
 
      pkg list                  the packages of the index, and which are installed
      pkg list -i               the installed packages only (without the network)
-     pkg search WORD           the packages whose name or description has WORD
+     pkg list -c CATEGORY      the packages of a category
+     pkg categories            the categories, each with its packages
+     pkg search WORD           the packages whose name, description or
+                               category has WORD
      pkg info NAME             a package's description, version, licence, size
      pkg install [-s] NAME...  download (a bar shows the progress), check,
                                install in /disk/pkg/NAME, with the packages
@@ -586,6 +589,35 @@ let boot () =
     go 10
   end
 
+(* the categories, as the index (read first, if there is no copy) has them *)
+let index_categories () =
+  ignore (index ());
+  categories (read index_file) (index ())
+
+(* a category's name, its number of packages, their names, wrapped at 80
+   columns under the names' column *)
+let categories_cmd () =
+  if index_categories () = [] then
+    say_line "pkg: this index has no categories (one made before them: pkg update reads it again)"
+  else
+  List.iter (fun (c, es) ->
+      let head = Printf.sprintf "%-14s %3d  " c.id (List.length es) in
+      let pad = String.make (String.length head) ' ' in
+      let names = if es = [] then [ "(no package yet)" ]
+        else List.sort compare (List.map (fun e -> e.name) es) in
+      let line, lines = List.fold_left (fun (line, lines) n ->
+          if line <> "" && String.length head + String.length line + 1 + String.length n > 79
+          then (n, line :: lines)
+          else ((if line = "" then n else line ^ " " ^ n), lines)) ("", []) names in
+      List.iteri (fun i l -> say "%s%s\n" (if i = 0 then head else pad) l)
+        (List.rev (line :: lines)))
+    (group (index_categories ()) (fun e -> e.category) (index ()))
+
+let category_of word =
+  match find_category (index_categories ()) word with
+  | Some c -> c
+  | None -> fail "%s: no such category (pkg categories lists them)" word
+
 let search word =
   let w = String.lowercase_ascii word in
   let has s =
@@ -593,18 +625,32 @@ let search word =
     let n = String.length w in
     let rec go i = i + n <= String.length s && (String.sub s i n = w || go (i + 1)) in
     go 0 in
-  match List.filter (fun e -> has e.name || has e.description) (index ()) with
+  let cs = index_categories () in
+  let title e = match List.find_opt (fun c -> c.id = e.category) cs with
+    | Some c -> c.id ^ " " ^ c.title | None -> e.category in
+  match List.filter (fun e -> has e.name || has e.description || has (title e)) (index ()) with
   | [] -> say "pkg: no package about %s\n" word
   | es -> List.iter (fun e -> say "%-10s %-8s %s\n" e.name e.version e.description) es
 
-let list () =
+let list ?category () =
+  let es = match category with
+    | None -> index ()
+    | Some word ->
+      let c = category_of word in
+      let cs = index_categories () in
+      (* Other: the packages of no category the list has *)
+      let es = List.assoc c.id (List.map (fun (k, es) -> (k.id, es))
+                               (group cs (fun e -> e.category) (index ()))
+                             @ [ (c.id, []) ]) in
+      if es = [] then say "pkg: no package in %s yet\n" c.title;
+      es in
   List.iter (fun e ->
       let mark = match installed e.name with
         | Some (v, _) when v = e.version -> "installed"
         | Some (v, _) -> "installed " ^ v
         | None -> "" in
       say "%-10s %-8s %-12s %s\n" e.name e.version mark e.description)
-    (index ())
+    es
 
 (* the packages installed, from /disk/pkg alone; the index, if a copy is
    there, tells which have a newer version *)
@@ -625,6 +671,9 @@ let info name =
   say "%s %s\n%s\nlicence: %s\narchive: %s, %d bytes%s\nbuilt on MyNOS %s\n"
     e.name e.version e.description e.license e.archive e.size
     (if e.compression = "none" then "" else ", " ^ e.compression) e.mynos;
+  (match List.find_opt (fun c -> c.id = e.category) (index_categories ()) with
+   | Some c -> say "category: %s\n" c.title
+   | None -> ());
   if e.native then say "native code for %s\n" (machine ());
   if e.programs <> [] then say "commands: %s\n" (String.concat " " e.programs);
   if e.depends <> [] then say "needs: %s\n" (String.concat " " e.depends);
@@ -636,7 +685,7 @@ let info name =
   | None -> say_line "not installed"
 
 let usage () =
-  prerr_endline "usage: pkg list [-i] | search WORD | info NAME | install [-s] NAME... | remove NAME... | optimize [-u] NAME... | update | upgrade";
+  prerr_endline "usage: pkg list [-i | -c CATEGORY] | categories | search WORD | info NAME | install [-s] NAME... | remove NAME... | optimize [-u] NAME... | update | upgrade";
   exit 2
 
 let () =
@@ -645,6 +694,8 @@ let () =
     match List.tl (Array.to_list Sys.argv) with
     | [ "list" ] -> list ()
     | [ "list"; "-i" ] -> list_installed ()
+    | [ "list"; "-c"; c ] -> list ~category:c ()
+    | [ "categories" ] -> categories_cmd ()
     | [ "info"; name ] -> info name
     | "install" :: "-s" :: names -> each (install ~source:true) names
     | "install" :: names -> each (install ~source:false) names
