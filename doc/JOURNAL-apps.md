@@ -4188,3 +4188,21 @@ busy frames: its two recorded runs were found again.
 **Lesson.** A search over savestates is only as good as the states: test
 a save/load round trip with something else played in between, not just
 save-then-load; and verify every found run by replaying it from scratch.
+
+## 2026-12-05 — Archipelago: MSX2 sprites that cost a frame (mynos-3rsx.53.2)
+
+**Symptom.** The MSX2 game overran its frame about one in eight in busy
+stretches; one frame in the profile spent 13.6 kT in rt_spr2_dirty,
+another 14.4 kT later.
+**Diagnosis.** Sprite mode 2 keeps a table of 16 line colours per
+hardware sprite; the flush rewrites a slot's table when the sprite shown
+there changes. `draw first` on the player makes the MSX2's flush rotate
+the list every frame (the MSX1's multiplexing), so every slot changed
+every frame. Without it the list keeps its order, but an actor that goes
+shifts all the ones after it by its sprites: a shot dying ahead of the
+planes moved every plane piece one slot on.
+**Fix.** No `draw first` (the player, declared first, is first anyway);
+the one-sprite actors (shots, bullets) declared last, where a shift lands
+each on a sprite of the same colours. 3 full frames in 600.
+**Lesson.** On the MSX2 the order of the display list is a cost: put what
+comes and goes often, and looks alike, at its end.

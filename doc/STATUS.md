@@ -4012,3 +4012,17 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   rock (4 kT a frame through the stage's bank); the platformer's two
   recorded runs found again for the new timing. The title shows the
   first boss's tiles under the name.
+- **2026-12-05** — Archipelago, the MSX2's new game, begun (mynos-3rsx.53.2,
+  tests/zeta/games/archipelago.zt): a vertical shooter over islands in
+  screen 5, Kenney's Pixel Shmup (CC0) in a palette of 15 of the V9938's
+  512 colours (archipelago/convert.py), the bitmap world scrolled by
+  R#23, a hud strip of Kenney's digits under it, each stage's light a
+  palette (day, dusk, night), planes of 32 x 16 in two layers through the
+  display list, ground units carried by the scroll, bosses of 72 x 52
+  drawn into the scrolled page by the VDP, Jan125's music on the SCC.
+  Zeta: figures on pools (figpool.zt), `world none`, `vdp.read`/`write`
+  past 16 KB on the MSX2, BitmapScroll in screen 5; fixed: an image
+  loaded from a bank needed code banks to declare rv_bank. The run with
+  lives poked plays the three stages and bosses; its busy frames: 3 full
+  of 600 (the one-sprite actors declared last: a shot that goes no longer
+  shifts every plane's colour table).

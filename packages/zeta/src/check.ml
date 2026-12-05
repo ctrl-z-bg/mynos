@@ -2972,7 +2972,7 @@ and stmt sc (st : Syntax.stmt) : st list =
       (match List.rev !actors with
        | (n, _) :: _ when n = a.an -> ()
        | _ -> err line "draw … first: only the first actor declared (%s is not)" a.an);
-      keep_bytes := max !keep_bytes (4 * sh.layers)
+      keep_bytes := max !keep_bytes (4 * sh.layers * sh.quarters)
     end;
     let slot = self_ex sc line in
     let ox = match List.assoc_opt "ox" opts with Some (Some o) -> Some (u8 o) | _ -> None in
@@ -3004,6 +3004,32 @@ and stmt sc (st : Syntax.stmt) : st list =
        fixed_top := max !fixed_top (base + sh.layers * a.amax);
        List.init sh.layers (fun k ->
            SCmd (DrawFixed (base + k * a.amax, (if a.single then None else Some slot), px, py, pattern k, colour k)))
+     | None when sh.quarters > 1 ->
+       (* a figure without fixed sprites (a pool's enemy): its quarters
+          through the multiplexer, as many sprites as pieces; piece
+          (frame * Q * L + q * L + k) *)
+       uses_dl := true;
+       let q = sh.quarters and l = sh.layers in
+       let piece_ix qi k = match shown with
+         | None -> mk (K (qi * l + k)) U8
+         | Some f -> mk (B ("+", mk (B ("*", f, mk (K (q * l)) U8)) U8, mk (K (qi * l + k)) U8)) U8 in
+       let col_of e = match List.assoc_opt "color" opts with
+         | Some (Some c) -> u8 c
+         | _ when uniform -> mk (K sh.colour) U8
+         | _ ->
+           let tname = "__" ^ name ^ "_cols" in
+           let t = match Hashtbl.find_opt globals tname with
+             | Some (GRom t, _) -> t
+             | _ ->
+               let t = { sname = tname; label = "t_" ^ tname; sty = Rom (U8, List.length sh.colours); owner = "";
+                         init = None; rom = List.map (fun c -> VInt c) sh.colours } in
+               Hashtbl.replace globals tname (GRom t, line); t in
+           mk (Ix (t, e)) U8 in
+       let off v d = if d = 0 then v else mk (B ("+", v, mk (K d) U8)) U8 in
+       pre @ List.concat (List.init q (fun qi -> List.init l (fun k ->
+           let e = piece_ix qi k in
+           SCmd (Draw (off px (16 * (qi mod sh.fig_nx)), off py (16 * (qi / sh.fig_nx)),
+                       mk (B ("+", mk (B ("*", e, mk (K 4) U8)) U8, mk (K sh.base) U8)) U8, col_of e)))))
      | None ->
        uses_dl := true;
        pre @ List.init sh.layers (fun k -> SCmd (Draw (px, py, pattern k, colour k))))

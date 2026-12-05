@@ -1,0 +1,35 @@
+# figpool.zt: a figure (sprite … figure (w, h): frames of 32 x 16 in 16 x
+# 16 pieces, two layers) on a pool's actors, through the display list:
+# each actor 4 sprites (2 pieces x 2 layers) at x and x + 16, the frame's
+# patterns; the first actor (draw first) ahead of the rotation. Read back
+# from the sprite attribute table (screen 5: 0x7600, vdp.read with R#14):
+# y - 1 (the VDP's), x, pattern.
+# frames: 400
+# expect log: sat 99 40 0 99 40 4 99 56 8 99 56 12
+# expect log: pool 59 120 16 59 120 20 59 136 24 59 136 28
+
+game "FigPool" for msx2
+
+palette pal = pal "archipelago/palette.pal"
+sprite lead_s = png "archipelago/player.png" size 16 layers 2 figure (32, 16) palette pal
+sprite wing_s = png "archipelago/planes.png" size 16 layers 2 figure (32, 16) palette pal
+
+actor Lead hitbox (0, 0, 32, 16) sprite lead_s:
+    draw first
+
+actor Wing max 3 hitbox (0, 0, 32, 16) sprite wing_s:
+    kind: u8
+    draw frame kind
+
+proc sat(i: u8) -> u8:
+    return vdp.read(0x7600 + u16(i))
+
+scene Play:
+    enter:
+        screen bitmap16
+        palette pal
+        spawn Lead(x = ufix(40), y = ufix(100))
+        spawn Wing(x = ufix(120), y = ufix(60), kind = 0)
+    after 10:
+        log "sat {} {} {} {} {} {} {} {} {} {} {} {}", sat(0), sat(1), sat(2), sat(4), sat(5), sat(6), sat(8), sat(9), sat(10), sat(12), sat(13), sat(14)
+        log "pool {} {} {} {} {} {} {} {} {} {} {} {}", sat(16), sat(17), sat(18), sat(20), sat(21), sat(22), sat(24), sat(25), sat(26), sat(28), sat(29), sat(30)

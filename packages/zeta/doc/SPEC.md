@@ -358,6 +358,13 @@ inline proc near(a: u8, b: u8) -> bool: return dist(a, b) < 8   # zt today: inli
   (msxdsl's figure=): frames of 32 x 32, each cut into its 16 x 16
   quarters (their shared colours a quarter's over the frames); a single
   actor with `slot N` draws quarter q of layer k on sprite N + q + k · Q.
+  Built too (2026-12-05, Archipelago): a figure on any actor without
+  `slot` (a pool's): its pieces through the display list, piece (frame ·
+  Q · L + q · L + k) at (x + 16 (q mod nx), y + 16 (q / nx)); figures of
+  any size in 16 x 16 pieces (32 x 16: two across);
+  tests/zeta/games/figpool.zt. In sprite mode 2 the display list keeps
+  its order (a rotation, as `draw first`'s, rewrites the colour tables
+  of the slots every frame: 13 kT for Archipelago's planes).
   `palette sprite8`: screen 8's 16 fixed sprite colours (msxdsl's
   SPRITE8).
 - **Fixed sprites (v0.5):** `actor A … slot N` (msxdsl's `sprite_base`):

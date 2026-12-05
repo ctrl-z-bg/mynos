@@ -481,6 +481,7 @@ let expand_actor ctx (dline : int) (a : actor) =
     (* world W: the object its body reads (a world, a BitmapWorld, a
        scroller: span_v, span_h, flags_at); else the game's world *)
     let w = match opt_of a.aopts "world", ctx.world with
+      | Some { e = Name "none"; _ }, _ -> ""            (* world none: no world under it (a plane over a BitmapScroll) *)
       | Some { e = Name w; _ }, _ -> w
       | Some _, _ -> err dline "%s … world W: an object's name" a.aname
       | None, Some w -> w
@@ -1199,7 +1200,7 @@ let expand_actor ctx (dline : int) (a : actor) =
       (* world W (a scroller, a world): a solid tile under one of its
          box's corners, not while safe, is a hit (the cave's walls) *)
       let walls = match opt_of a.aopts "world" with
-        | Some { e = Name w; _ } ->
+        | Some { e = Name w; _ } when w <> "none" ->
           let bx, by, bw, bh = hb in
           let c cx cy = Printf.sprintf "%s.flags_at(__px + %d, __py + %d)" w cx cy in
           Printf.sprintf "        if safe == 0:\n            let __px: u8 = u8(x)\n            let __py: u8 = u8(y)\n            if (%s | %s | %s | %s) & 1 != 0:\n                hurt()\n%s"

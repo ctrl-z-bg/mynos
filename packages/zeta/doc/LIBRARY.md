@@ -373,7 +373,9 @@ rows of 16 cells, row 0 the top; `scroll_to(y)`, `step(dy)` (one HMMM of
 the row ahead), `flags_at`, `tile_at`, `vram_y`, `refresh(px, py, w, h)`,
 `world_y`, `LASTPX`, `VIEW`, `HEIGHT`; the HUD strip under the view shown
 by the line interrupt from hud_page's lines hud_y.. (R#2, R#23 in the
-blanking before line VIEW). Not built: a strip above, no strip, mode 5,
+blanking before line VIEW). Built too (2026-12-05, Archipelago): screen
+5 (`screen bitmap16`, the cells an image of a palette): the same
+routines. Not built: a strip above, no strip,
 the `auto` scroll, the legend's actions.
 
 A vertically scrolling bitmap world. The page of 256 lines is a ring of
@@ -1652,7 +1654,9 @@ with view` (`scrolls with VIEW` is built).
 too, one `flags_at` a frame (the shots against the cave's rock); an actor
 with a world (`world W`, the game's) reads its own without `on`. `on W`
 names the world without making the actor a body, as `world W` does.
-tests/zeta/games/shooter_x.zt.
+tests/zeta/games/shooter_x.zt. **`world none`** (2026-12-05): an actor of a game with a world that
+is not on it (the game's world is every actor's by default): a plane
+over a BitmapScroll, its shots (Archipelago).
 
 ### `scrolls with view [keep]`
 
@@ -1897,7 +1901,7 @@ alternative (§A10).
 |---|---|
 | `vdp.reg(n, v)` | writes R#n (and the BIOS's copy) |
 | `vdp.status(n) -> u8` | S#n (MSX1: only 0) |
-| `vdp.write(a, v)`, `vdp.read(a) -> u8` | one byte of VRAM |
+| `vdp.write(a, v)`, `vdp.read(a) -> u8` | one byte of VRAM (MSX2: the first 64 KB, R#14 set for the address and back to 0; 2026-12-05) |
 | `vdp.fill(a, v, n)` | 31 T per byte (MSX2: 19 T) |
 | `vdp.copy(src, a [, offset o] [, n k] [, page p])` | ROM/RAM → VRAM, 29 T per byte (MSX2: 18 T). **zt today:** `vdp.copy(T, a [, n [, from]])`, positional, from a ROM table. |
 | `vdp.copy3(src, a, …)` | the same in the three banks of screen 2. **Not yet.** |

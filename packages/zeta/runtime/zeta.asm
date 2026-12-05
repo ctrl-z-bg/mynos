@@ -1454,22 +1454,56 @@ zt_vreg:
     ret
 
 ;@@ zt_vpoke
-;@deps rt_vpoke
-; VRAM[HL] = E
+;@deps rt_vpoke zt_r14_hl
+; VRAM[HL] = E (the MSX2: R#14 for the address's top bits, then 0 again)
 zt_vpoke:
     di
+;@if MSX2
+    call zt_r14_hl
     call rt_vpoke
+    xor a
+    out (VDP_CTRL),a
+    ld a,0x8E
+    out (VDP_CTRL),a
+;@else
+    call rt_vpoke
+;@endif
     ei
     ret
 
 ;@@ zt_vpeek
-;@deps rt_vpeek
-; A = VRAM[HL]
+;@deps rt_vpeek zt_r14_hl
+; A = VRAM[HL] (the MSX2: R#14 for the address's top bits, then 0 again)
 zt_vpeek:
     di
+;@if MSX2
+    call zt_r14_hl
     call rt_vpeek
+    push af
+    xor a
+    out (VDP_CTRL),a
+    ld a,0x8E
+    out (VDP_CTRL),a
+    pop af
+;@else
+    call rt_vpeek
+;@endif
     ei
     ret
+
+;@@ zt_r14_hl
+;@if MSX2
+; R#14 = HL >> 14 (the VRAM's 16 KB block: the address's bits 14 and 15)
+zt_r14_hl:
+    ld a,h
+    rlca
+    rlca
+    and 3
+    out (VDP_CTRL),a
+    ld a,0x8E
+    out (VDP_CTRL),a
+    ret
+;@endif
 
 ;@@ zt_hmmv_col
 ; vdp.cmd.fill's colour: A = c -> the HMMV byte for the screen (8: c; else
