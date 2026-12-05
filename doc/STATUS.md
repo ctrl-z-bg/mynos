@@ -3923,3 +3923,18 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   A plain 300 x 200 picture: 240 000 bytes of pixels, under 3 000 as
   PNG. Ariadne's imaged checks (x86-64; the i386 when Ariadne's i386 comes
   from `next`) have seven more.
+- **2026-12-05** — The agent sees (mynos-hhmr.4, branch `agents`): for a
+  profile whose model takes pictures (`Llm.Models`), `read_file` on a
+  PNG, JPEG, GIF or WebP gives the picture itself, an `Image` after the
+  tool's result, no larger than 1568 pixels on a side (`Images.recode`;
+  as it is when imaged is missing and it is small), and a new tool,
+  `screenshot`, the graphical session's screen (`Agent.screenshot`:
+  display/1's viewer, `Images.encode`). Another model gets a line saying
+  what the picture is. `screenshot` (the program) writes PNGs compressed
+  by imaged, its own stored ones without it. `Agent` and `Voice` follow
+  `Display` and `Images` in `mynos.cma`. Tests: the network test's agent
+  reads a PNG through both APIs (the `agent` command, not `Agent` in the
+  test: its 90 pages more left the 32 MB machine too few for the agent
+  runs before); the viewer test checks both screenshots. Suites: i386
+  and x86-64 passed (x86-64's lane d once failed a timeline check of the
+  recordings window, then passed twice).

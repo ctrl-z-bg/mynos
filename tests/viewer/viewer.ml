@@ -152,6 +152,18 @@ let () =
   let code = match Mynos.wait (Mynos.spawn "ocamlrun" [| "ocamlrun"; "/screenshot.byte"; "/disk/shot.png" |]) with
     | Mynos.Exited n -> n | _ -> 255 in
   check "screenshot: written" (code = 0 && Sys.file_exists "/disk/shot.png");
+  (* compressed by imaged (mynos-hhmr.3), and the agent's own (mynos-hhmr.4):
+     a PNG of the whole screen *)
+  let shot = In_channel.with_open_bin "/disk/shot.png" In_channel.input_all in
+  check "screenshot: a compressed PNG of the screen"
+    (match Images.size shot with
+     | w, h -> w = c.width && h = c.height && String.length shot < w * h
+     | exception e -> Mynos.log ("viewer: " ^ Printexc.to_string e ^ "\n"); false);
+  check "the agent's screenshot: the screen, as a PNG"
+    (match Agent.screenshot () with
+     | png, w, h -> Llm.image_type png = Some "image/png" && Images.size png = (w, h)
+                    && w = c.width && h = c.height
+     | exception e -> Mynos.log ("viewer: " ^ Printexc.to_string e ^ "\n"); false);
   Display.destroy win;
   Display.call d Display.Stop;
   Mynos.log (Printf.sprintf "viewer: done %d failed\n" !fails)

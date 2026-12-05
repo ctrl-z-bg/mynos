@@ -4309,3 +4309,26 @@ as removed; after, only the file really removed.
 a list kept on disk between runs must carry its order with it, `LC_ALL=C`
 on every side. A delete driven by a set difference needs that most: its
 mistakes remove files instead of keeping stale ones.
+
+## 2026-12-05 — A screen's fourth byte is not an alpha
+
+**Symptom.** None seen: caught while writing the agent's `screenshot`
+tool (mynos-hhmr.4), which hands display/1's frame to imaged's new PNG
+encoder.
+
+**Diagnosis.** `Display.frame` gives 32-bit little-endian pixels,
+`0xRRGGBB`: in memory blue, green, red, and a fourth byte nobody sets.
+`Gfx.image` and imaged read the same four bytes as blue, green, red,
+*alpha*. The screenshot program never noticed: its own PNG writer keeps
+three bytes and drops the fourth. Given to `Images.encode` as they come,
+the screen would have been a PNG with alpha (whatever the fourth byte
+held: where it is 0, a transparent picture), and as JPEG a white one, since
+the encoder lays transparent pixels on white.
+
+**Fix.** The agent's `screenshot` and the `screenshot` program set every
+fourth byte to 255 before encoding. The viewer test decodes both
+screenshots and compares their size with the screen's.
+
+**Lesson.** Two layouts that share their first three bytes look like one
+format. Where pixels cross from one module to another, say what the
+fourth byte is, and set it.
