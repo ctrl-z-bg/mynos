@@ -377,10 +377,12 @@ type session = {
   mutable scroll : int * int;              (* the window's: x, y *)
   mutable view : int * int;                (* the viewport's width, height *)
   mutable want_scroll : (int * int) option;   (* asked by a script (scrollTo) *)
+  mutable scroll_moved : bool;             (* ... its scroll position set at once: its scroll event to come *)
   mutable shown : bool;                    (* the window has told its scroll once (that is not a scroll) *)
   mutable closed : bool;
   workers : (string, session option) Hashtbl.t;   (* its workers, by id (None: starting) *)
   origin : string;                                (* its document's (BroadcastChannel's reach) *)
+  tab : int;                                      (* its top-level traversable (Ariadne's tab): its sessionStorage's *)
   mutable owner : (session * string) option;     (* a worker's: its page's session, its id there *)
   mutable realm_of : int;   (* a same-origin frame's: its parent's context, whose runtime it shares; else -1 *)
   mutable posted : (unit -> unit) list;   (* the window's calls, the last first: run by its thread (post) *)
@@ -699,7 +701,14 @@ let geometry_of s : Dom_api.geometry =
            match Hashtbl.find_opt (Lazy.force Style.prop_info) p with
            | Some (init, _) when init <> "" -> init
            | _ -> "") in
-  let scroll_to x y = s.want_scroll <- Some (max 0 x, max 0 y) in
+  (* (CSSOM View's instant scroll: the position at once, within the page
+     (scrollY reads it), the window's view and the scroll event after) *)
+  let scroll_to x y =
+    let page, _, _ = laid_out s in
+    let _, vh = s.view in
+    let x = max 0 x and y = max 0 (min y (page.Layout.height - vh)) in
+    if s.scroll <> (x, y) then (s.scroll <- (x, y); s.scroll_moved <- true);
+    s.want_scroll <- Some (x, y) in
   (* the element at a point of the viewport: the layout's hit test *)
   let element_at x y =
     let page, _, _ = laid_out s in
@@ -722,22 +731,52 @@ let geometry_of s : Dom_api.geometry =
     Option.map (fun (r : Layout.rect) -> (r.rx, r.ry, r.rw, r.rh)) (Layout.element_box ~laid:true idx n) in
   { box; laid_box; viewport; page_height; scroll_info; offset_parent; computed; scroll_to; element_at; caret_at; caret_rect; media }
 
-(* localStorage (the HTML Standard's): an origin's, every page of it sees
-   it while Ariadne runs; keys in the order they were set *)
-let storages : (string, (string, string) Hashtbl.t * string list ref) Hashtbl.t = Hashtbl.create 8
+(* Web Storage (the HTML Standard's): localStorage an origin's, every page
+   of it sees it while Ariadne runs; sessionStorage an origin's in a tab
+   (its top-level traversable), its frames' and its pages' as it navigates;
+   keys in the order they were set. A change (a value set to another, an
+   item removed, a clear of a non-empty area) queued for the other windows
+   of the area as a storage event (the changer's outbox: "storage:local"
+   or "storage:session"; key, old value, new value, the changer's URL) *)
+type area = (string, string) Hashtbl.t * string list ref
+let storage_quota = 5 * 1024 * 1024
+let local_areas : (string, area) Hashtbl.t = Hashtbl.create 8
+let session_areas : (int * string, area) Hashtbl.t = Hashtbl.create 8
 
-let storage_for origin args =
+let storage_for (dom : Dom_api.t) ~kind (areas : ('k, area) Hashtbl.t) (key : 'k) args =
+  let changed k old nw url =
+    let j = function Some v -> Dom_api.json_string v | None -> "null" in
+    if List.length dom.outbox < 200 then
+      dom.outbox <- ("storage:" ^ kind, Printf.sprintf "[%s, %s, %s, %s]" (j k) (j old) (j nw) (Dom_api.json_string url), "") :: dom.outbox in
   Mutex.protect lock (fun () ->
-      let tbl, order = match Hashtbl.find_opt storages origin with
+      let tbl, order = match Hashtbl.find_opt areas key with
         | Some x -> x
-        | None -> let x = (Hashtbl.create 16, ref []) in Hashtbl.replace storages origin x; x in
+        | None -> let x = (Hashtbl.create 16, ref []) in Hashtbl.replace areas key x; x in
       match args with
       | [ "get"; k ] -> (match Hashtbl.find_opt tbl k with Some v -> [ v ] | None -> [])
-      | [ "set"; k; v ] ->
-        if not (Hashtbl.mem tbl k) then order := !order @ [ k ];
-        Hashtbl.replace tbl k v; []
-      | [ "remove"; k ] -> Hashtbl.remove tbl k; order := List.filter (( <> ) k) !order; []
-      | [ "clear" ] -> Hashtbl.reset tbl; order := []; []
+      | "set" :: k :: v :: url ->
+        let old = Hashtbl.find_opt tbl k in
+        (* (a quota of 5 MiB an area, its keys' and values' bytes: past it
+           a QuotaExceededError, the area as it was) *)
+        let used = Hashtbl.fold (fun k v a -> a + String.length k + String.length v) tbl 0
+                   - (match old with Some o -> String.length k + String.length o | None -> 0) in
+        if used + String.length k + String.length v > storage_quota then [ "quota" ]
+        else begin
+          if not (Hashtbl.mem tbl k) then order := !order @ [ k ];
+          Hashtbl.replace tbl k v;
+          if old <> Some v then changed (Some k) old (Some v) (String.concat "" url); []
+        end
+      | "remove" :: k :: url ->
+        (match Hashtbl.find_opt tbl k with
+         | Some old ->
+           Hashtbl.remove tbl k; order := List.filter (( <> ) k) !order;
+           changed (Some k) (Some old) None (String.concat "" url)
+         | None -> ()); []
+      | "clear" :: url ->
+        if Hashtbl.length tbl > 0 then begin
+          Hashtbl.reset tbl; order := [];
+          changed None None None (String.concat "" url)
+        end; []
       | [ "keys" ] -> !order
       | _ -> failwith "storage: its arguments")
 
@@ -896,9 +935,9 @@ let relaid s =
 
 (* the window scrolled: the scripts' observers and scroll events *)
 let scrolled_to s (x, y) =
-  if not s.shown then (s.shown <- true; s.scroll <- (x, y))
-  else if s.scroll <> (x, y) then begin
-    s.scroll <- (x, y);
+  if not s.shown then (s.shown <- true; s.scroll <- (x, y); s.scroll_moved <- false)
+  else if s.scroll <> (x, y) || s.scroll_moved then begin
+    s.scroll <- (x, y); s.scroll_moved <- false;
     let t0 = Unix.gettimeofday () in
     ignore (eval s ~name:"scroll" ~entry:"__scrolled" "[]");
     refresh_pending s;
@@ -1114,6 +1153,24 @@ let ports : (string, session) Hashtbl.t = Hashtbl.create 16
 let claim_port s gid = Mutex.protect lock (fun () -> Hashtbl.replace ports gid s)
 
 let route s =
+  (* storage events: to every other window of the area (localStorage: of
+     the origin; sessionStorage: of the origin in the tab); none for an
+     opaque origin's (no other is its origin) *)
+  if List.exists (fun (t, _, _) -> String.starts_with ~prefix:"storage:" t) s.dom.outbox then begin
+    let changes, rest = List.partition (fun (t, _, _) -> String.starts_with ~prefix:"storage:" t) s.dom.outbox in
+    s.dom.outbox <- rest;
+    if s.origin <> "null" then begin
+      let others kind = Mutex.protect lock (fun () ->
+          Hashtbl.fold (fun _ o acc ->
+              if o != s && not o.closed && Option.is_none o.owner && o.origin = s.origin && (kind = "local" || o.tab = s.tab)
+              then o :: acc else acc) live []) in
+      List.iter (fun (t, data, _) ->
+          let kind = String.sub t 8 (String.length t - 8) in
+          List.iter (fun o ->
+              ignore (eval o ~name:"storage" ~entry:"__storageEvent" (Printf.sprintf "[%s, %s]" (js_string kind) data));
+              refresh_pending o) (others kind)) (List.rev changes)
+    end
+  end;
   (* BroadcastChannel: to every other context of the same origin *)
   if List.exists (fun (t, _, _) -> String.starts_with ~prefix:"bc:" t) s.dom.outbox then begin
     let bcs, rest = List.partition (fun (t, _, _) -> String.starts_with ~prefix:"bc:" t) s.dom.outbox in
@@ -1241,11 +1298,12 @@ let realm_session ~(parent : session) ~url ~width ~height doc =
     (Layout.layout ~width ~height styles doc, styles) in
   (* no context until the parent's script tells it: -1, never destroyed *)
   let s = { cx = { parent.cx with Js.id = -1 }; dom = t; sid; pending = 0; log = parent.log; out = Buffer.create 64; layout; laid = None; laid_scrolled = None;
-            scroll = (0, 0); view = (width, height); want_scroll = None; shown = false; closed = false;
-            workers = Hashtbl.create 1; owner = None; origin = parent.origin; realm_of = parent.cx.Js.id; posted = []; styles = None; fresh = (fun () -> 0); laid_fresh = 0; laid_ins = -1 } in
+            scroll = (0, 0); view = (width, height); want_scroll = None; scroll_moved = false; shown = false; closed = false;
+            workers = Hashtbl.create 1; owner = None; origin = parent.origin; tab = parent.tab; realm_of = parent.cx.Js.id; posted = []; styles = None; fresh = (fun () -> 0); laid_fresh = 0; laid_ins = -1 } in
   t.geometry <- geometry_of s;
   t.claim_port <- claim_port s;
-  t.storage <- storage_for parent.origin;
+  t.storage <- storage_for t ~kind:"local" local_areas parent.origin;
+  t.session_storage <- storage_for t ~kind:"session" session_areas (parent.tab, parent.origin);
   t.spawn <- Loader.spawn "dom task"; t.sleep <- Thread.delay;
   t.event_stream <- event_stream_for ~mine:(Some parent.origin) ~page:url ~log:parent.log;
   t.set_realm_cx <- set_realm_cx;
@@ -1286,8 +1344,8 @@ let rec spawn_worker owner url code =
                                      Option.iter (Hashtbl.replace progresses !next_sid) ah.progress; !next_sid) in
         let cx = Js.create ~js ~dom:(Lazy.force service) () in
         let w = { cx; dom = t; sid; pending = 0; log = owner.log; out = Buffer.create 64; layout = owner.layout;
-                  laid = None; laid_scrolled = None; scroll = (0, 0); view = (0, 0); want_scroll = None; shown = true; closed = false;
-                  workers = Hashtbl.create 1; owner = Some (owner, id); origin = origin url; realm_of = -1; posted = []; styles = None; fresh = (fun () -> 0); laid_fresh = 0; laid_ins = -1 } in
+                  laid = None; laid_scrolled = None; scroll = (0, 0); view = (0, 0); want_scroll = None; scroll_moved = false; shown = true; closed = false;
+                  workers = Hashtbl.create 1; owner = Some (owner, id); origin = origin url; tab = owner.tab; realm_of = -1; posted = []; styles = None; fresh = (fun () -> 0); laid_fresh = 0; laid_ins = -1 } in
         t.start_worker <- spawn_worker w;
         t.end_worker <- end_worker w;
         t.claim_port <- claim_port w;
@@ -1334,7 +1392,7 @@ and close_later w ~first =
   Loader.spawn "worker close" (fun () -> Mutex.protect dom_lock (fun () -> if not w.closed then (first (); close w)))
 
 (* the page's scripts run; [fetch] gives a script's text by its URL *)
-let run ?progress ?(framed = false) ?parent ?(agent = fun _ -> None) ?(sandbox = []) ?(around = fun f -> f ()) ?(shown = fun () -> ()) ?(on_session = fun _ -> ())
+let run ?progress ?(framed = false) ?(tab = 0) ?parent ?(agent = fun _ -> None) ?(sandbox = []) ?(around = fun f -> f ()) ?(shown = fun () -> ()) ?(on_session = fun _ -> ())
     ?(scroll_of = fun _ -> (0, 0))
     ?parser ?(parsed = fun () -> ()) ~(log : string -> unit) ~url ~base ~width ~height ~(fetch : string -> string option)
     ?(cookies_get = fun _ -> "") ?(cookies_set = fun _ _ -> ()) ~(sheets : unit -> Style.sheet list) (doc : Dom.node) =
@@ -1458,15 +1516,16 @@ let run ?progress ?(framed = false) ?parent ?(agent = fun _ -> None) ?(sandbox =
                                     ((Unix.gettimeofday () -. l0) *. 1000.));
         (page, styles) in
       let s = { cx; dom = t; sid; pending = 0; log; out = Buffer.create 256; layout; laid = None; laid_scrolled = None;
-                scroll = (0, 0); view = (width, height); want_scroll = None; shown = false; closed = false;
-                workers = Hashtbl.create 2; owner = None; origin = my_origin; realm_of; posted = []; styles = Some restyle;
+                scroll = (0, 0); view = (width, height); want_scroll = None; scroll_moved = false; shown = false; closed = false;
+                workers = Hashtbl.create 2; owner = None; origin = my_origin; tab; realm_of; posted = []; styles = Some restyle;
                 fresh = (fun () -> 0); laid_fresh = 0; laid_ins = -1 } in
       self := Some s;
       Mutex.protect lock (fun () -> Hashtbl.replace live sid s);
       t.start_worker <- spawn_worker s;
       t.end_worker <- end_worker s;
       t.claim_port <- claim_port s;
-      t.storage <- storage_for (origin url);
+      t.storage <- storage_for t ~kind:"local" local_areas (origin url);
+      t.session_storage <- storage_for t ~kind:"session" session_areas (tab, my_origin);
       t.spawn <- Loader.spawn "dom task"; t.sleep <- Thread.delay;
       t.event_stream <- event_stream_for ~mine:(Some my_origin) ~page:url ~log:log;
       t.set_realm_cx <- set_realm_cx;
@@ -1476,6 +1535,13 @@ let run ?progress ?(framed = false) ?parent ?(agent = fun _ -> None) ?(sandbox =
       (* each run [around]: the tree held, when the page is shown already *)
       let run_one ~name ?entry code =
         around (fun () -> match eval ?entry s ~name code with Some r when not r.ok -> incr failed | _ -> ()) in
+      (* (a realm of another page's runtime, its parent's or its agent's:
+         that page's node objects, one object a node in the agent, as
+         realms made from a script have them) *)
+      (let host = if realm_of >= 0 then realm_of else match agent with Some a -> a.cx.Js.id | None -> -1 in
+       if host >= 0 then
+         run_one ~name:"realm.js" (Printf.sprintf
+           "(() => { const k = __private(\"__sharedObjects\"), w = globalThis[__private(\"__realmGlobal\")](%d);             if (w && w[k]) Object.defineProperty(globalThis, k, { value: w[k], configurable: true, writable: true, enumerable: false }); })()" host));
       run_one ~name:"url.js" Js_prelude.url_polyfill;
       run_one ~name:"prelude.js" Js_prelude.source;
       run_one ~name:"webaudio.js" Js_webaudio.source;

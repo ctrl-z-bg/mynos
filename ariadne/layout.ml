@@ -1351,7 +1351,13 @@ let atomic o (n : Dom.node) (st : Style.t) ~cw : atom_kind option =
       if src <> None && (natural <> None || sized) then Box { ins = no_ins; w; h; label = ""; frame = false; img = src; ctl = None; nested = None }
       else Box { ins = no_ins; w; h; label = alt; frame = true; img = None; ctl = None; nested = None } in
     (match st.width, st.height, ratio with
-     | Auto, Auto, None -> if alt = "" then None else Some (Word ("[" ^ alt ^ "]"))
+     (* (no size known: its alt text; else, a picture to come (a src),
+        an empty replaced box where it is, 0 x 0, which scripts and lazy
+        loading find (getBoundingClientRect, scrollIntoView); else none) *)
+     | Auto, Auto, None ->
+       if alt <> "" then Some (Word ("[" ^ alt ^ "]"))
+       else if src <> None then Some (Box { ins = no_ins; w = 0; h = 0; label = ""; frame = false; img = None; ctl = None; nested = None })
+       else None
      | w, Auto, Some r when not (is_auto w) ->
        let w = max minw (clamp_w (px w ~of_:cw)) in
        Some (box w (clamp_h (int_of_float (float w *. r))))
@@ -3177,9 +3183,11 @@ and inline_layout o ~bfc (container : Style.t) atoms ~x ~y ~w ~depth =
         let rdx, rdy = match a.kind with
           | Box _ when st.position = Relative -> rel_offsets o st ~cw:w
           | _ -> (0, 0) in
-        (* its box, for scripts and clicks: the font's height, or the box's *)
+        (* its box, for scripts and clicks: the font's height, or the box's
+           (a replaced one's even empty, 0 x 0: where it is still counts,
+           a picture to come's, for scripts and lazy loading) *)
         (match a.owner with
-         | Some owner when o.dry = 0 && aw > 0 ->
+         | Some owner when o.dry = 0 && (aw > 0 || (match a.kind with Box _ -> true | _ -> false)) ->
            let fy, fh = match a.kind with
              | Box { h = bh; _ } -> (top_of a ~bh ~up0:(box_above a) + rdy, bh)
              | _ -> (ty - f.ascent, f.ascent + f.descent) in

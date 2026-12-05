@@ -30,6 +30,17 @@ let site_of_host h =
     if String.length tld = 2 && List.mem sld [ "co"; "com"; "org"; "net"; "gov"; "ac"; "edu"; "ne"; "or"; "go"; "gob"; "nic" ]
     then last 3 else last 2
 
+(* the HTML Standard's "is a registrable domain suffix of or is equal to"
+   (document.domain): [value] the host itself, or a domain of it no shorter
+   than its registrable domain (a public suffix is not one); not for an IP
+   address *)
+let registrable_suffix ~value ~host =
+  let v = String.lowercase_ascii value and h = String.lowercase_ascii host in
+  let ip x = String.contains x ':'
+             || List.for_all (fun l -> l <> "" && String.for_all (fun c -> c >= '0' && c <= '9') l) (String.split_on_char '.' x) in
+  v <> "" && (v = h || (not (ip v) && not (ip h) && String.ends_with ~suffix:("." ^ v) h
+                        && (let site = site_of_host h in v = site || String.ends_with ~suffix:("." ^ site) v)))
+
 (* Referrer Policy's default, strict-origin-when-cross-origin: the whole
    URL (no fragment) to its origin, the origin elsewhere, nothing from
    https to http *)

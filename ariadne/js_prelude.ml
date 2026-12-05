@@ -184,7 +184,7 @@ let source = {js|
   // (the entries Ariadne and jsd call, Js.run's and call_global's, and
   // jsd's own functions: the window's under these names, not a page's)
   const $afterScripts = privateName("__afterScripts"), $animationEvent = privateName("__animationEvent"),
-    $beginScript = privateName("__beginScript"), $broadcast = privateName("__broadcast"),
+    $beginScript = privateName("__beginScript"), $broadcast = privateName("__broadcast"), $storageEvent = privateName("__storageEvent"), $quota = privateName("__quota"), $docOrigin = privateName("__docOrigin"), $requested = privateName("__requested"),
     $callerCtx = privateName("__callerCtx"), $crypto = privateName("__crypto"), $ctxId = privateName("__ctxId"),
     $dom = privateName("__dom"), $downloadHyperlink = privateName("__downloadHyperlink"),
     $elementScrolled = privateName("__elementScrolled"), $endScript = privateName("__endScript"),
@@ -1098,8 +1098,9 @@ let source = {js|
   const UserActivationI = opaqueInterface("UserActivation");
   const DOMStringMapI = opaqueInterface("DOMStringMap");
   class Event {
-    constructor(type, init) {
-      if (type === undefined) throw new TypeError("Event: a type is needed");
+    // (WebIDL: its type required, a missing one a TypeError; length 1)
+    constructor(type, init = undefined) {
+      if (arguments.length < 1) throw new TypeError("Event: a type is needed");
       init = init || {};
       Object.defineProperty(this, $isEvent, { value: true, configurable: true });
       this.type = String(type); this.bubbles = !!init.bubbles; this.cancelable = !!init.cancelable;
@@ -1233,7 +1234,8 @@ let source = {js|
     : typeof d === "number" ? Number : null);
   const simpleEvent = (name, fields) => {
     const C = ({ [name]: class extends Event {
-      constructor(type, init) {
+      constructor(type, init = undefined) {
+        if (arguments.length < 1) throw new TypeError(name + ": a type is needed");
         super(type, init);
         for (const [k, d, conv] of fields) { const v = initOf(init, k, d), c = memberOf(d, conv); this[k] = c ? c(v) : v; }
       }
@@ -1249,6 +1251,16 @@ let source = {js|
   const ProgressEvent = simpleEvent("ProgressEvent", [["lengthComputable", false], ["loaded", 0], ["total", 0]]);
   const ErrorEvent = simpleEvent("ErrorEvent", [["message", ""], ["filename", ""], ["lineno", 0], ["colno", 0], ["error", null]]);
   const StorageEvent = simpleEvent("StorageEvent", [["key", null], ["oldValue", null], ["newValue", null], ["url", ""], ["storageArea", null]]);
+  // (the HTML Standard's legacy initializer)
+  Object.defineProperty(StorageEvent.prototype, "initStorageEvent", { configurable: true, enumerable: true, writable: true,
+    value: function initStorageEvent(type, bubbles = false, cancelable = false, key = null, oldValue = null, newValue = null, url = "", storageArea = null) {
+      if (arguments.length < 1) throw new TypeError("initStorageEvent: a type is needed");
+      if (this[$dispatching]) return;
+      if (storageArea !== null && !(storageArea instanceof g.Storage)) throw new TypeError("initStorageEvent: storageArea is not a Storage");
+      this.initEvent(type, bubbles, cancelable);
+      const s = slotsOf(this), str = v => v === null ? null : String(v);
+      s.key = str(key); s.oldValue = str(oldValue); s.newValue = str(newValue); s.url = String(url); s.storageArea = storageArea;
+    } });
   const ToggleEvent = simpleEvent("ToggleEvent", [["oldState", ""], ["newState", ""], ["source", null, v => {
     if (v === null || v === undefined) return null;
     if (!(isNodeObject(v) && v.nodeType === 1)) throw new TypeError("ToggleEvent: source is not an Element");
@@ -2644,6 +2656,29 @@ let source = {js|
       }
     };
   }
+  // QuotaExceededError (WebIDL): a DOMException of that name, with the
+  // quota and the amount requested, if known (null: not given; either
+  // negative, or requested under quota, a RangeError)
+  class QuotaExceededError extends g.DOMException {
+    constructor(message = "", options = {}) {
+      super(message, "QuotaExceededError");
+      options = options === null || options === undefined ? {} : options;
+      const num = (v, k) => {
+        if (v === undefined) return null;
+        const n = Number(v);
+        if (!Number.isFinite(n)) throw new TypeError("QuotaExceededError: " + k + " is not a finite number");
+        if (n < 0) throw new RangeError("QuotaExceededError: " + k + " is negative");
+        return n;
+      };
+      const quota = num(options.quota, "quota"), requested = num(options.requested, "requested");
+      if (quota !== null && requested !== null && requested < quota) throw new RangeError("QuotaExceededError: requested is under quota");
+      Object.defineProperty(this, $quota, { value: quota, configurable: true });
+      Object.defineProperty(this, $requested, { value: requested, configurable: true });
+    }
+    get quota() { return this[$quota] === undefined ? null : this[$quota]; }
+    get requested() { return this[$requested] === undefined ? null : this[$requested]; }
+  }
+  g.QuotaExceededError = QuotaExceededError;
   // TextEncoder, TextDecoder (the Encoding Standard): UTF-8, and decoding
   // UTF-16 and windows-1252 too
   class TextEncoder {
@@ -3205,7 +3240,7 @@ let source = {js|
       if (!intArrays.some(t => a instanceof t))
         throw new g.DOMException("getRandomValues: an integer array is needed", "TypeMismatchError");
       if (a.byteLength > 65536)
-        throw new g.DOMException("getRandomValues: at most 65536 bytes", "QuotaExceededError");
+        throw new QuotaExceededError("getRandomValues: at most 65536 bytes", { quota: 65536, requested: a.byteLength });
       new Uint8Array(a.buffer, a.byteOffset, a.byteLength).set(new Uint8Array(g[$random](a.byteLength)));
       return a;
     }
@@ -6889,7 +6924,7 @@ let source = {js|
       try { r = MS("sbAdd", [M.id], [new TextEncoder().encode(type)]); }
       catch (e) {
         const m = String(e && e.message || e);
-        throw new g.DOMException(m, /^QuotaExceededError/.test(m) ? "QuotaExceededError" : "NotSupportedError");
+        throw /^QuotaExceededError/.test(m) ? new QuotaExceededError(m) : new g.DOMException(m, "NotSupportedError");
       }
       const sb = Reflect.construct(EventTarget, [], SourceBuffer);
       // (the generate timestamps flag: MPEG audio's and ADTS's; their mode sequence)
@@ -7073,7 +7108,7 @@ let source = {js|
       const now = M.el ? M.el.currentTime : 0;
       let room = 1;
       try { room = MS("sbEvict", [S.id, now, bytes.length])[0][0]; } catch (e) {}
-      if (!room) throw new g.DOMException("appendBuffer: the SourceBuffer is full", "QuotaExceededError");
+      if (!room) throw new QuotaExceededError("appendBuffer: the SourceBuffer is full");
       bytes = bytes.slice();
       S.updating = true;
       const ticket = ++S.pending;
@@ -10956,13 +10991,28 @@ let source = {js|
   }
   const fonts = new FontFaceSet();
   // Document's other members (the DOM's, HTML's, CSSOM View's)
+  // (an opaque origin: a data: URL's, a file's, a sandboxed one's)
+  const opaqueOrigin = () => String(g[$docOrigin] || "null") === "null";
+  const originHost = () => { try { return new URL(g[$docOrigin]).hostname; } catch (e) { return ""; } };
   Object.defineProperties(Document.prototype, {
     characterSet: { configurable: true, get() { return "UTF-8"; } },
     charset: { configurable: true, get() { return "UTF-8"; } },
     inputEncoding: { configurable: true, get() { return "UTF-8"; } },
-    // (an opaque origin's: ""; set, in a sandboxed document: refused)
-    domain: { configurable: true, get() { return sandboxed("origin") ? "" : g.location.hostname; },
-      set(v) { if (sandboxed("document-domain")) throw new g.DOMException("document.domain: a sandboxed document", "SecurityError"); } },
+    // document.domain (the HTML Standard's): its origin's effective domain
+    // (an opaque origin's: ""). Set: refused without a browsing context,
+    // in a sandboxed document, for an opaque origin, for a value that is
+    // not the host or a registrable domain suffix of it; else nothing, an
+    // origin-keyed agent cluster's (Ariadne's agents are origin-keyed, as
+    // Chrome's and Firefox's: originAgentCluster true)
+    domain: { configurable: true, get() { return sandboxed("origin") || opaqueOrigin() ? "" : originHost(); },
+      set(v) {
+        const no = why => new g.DOMException("document.domain: " + why, "SecurityError");
+        if (this !== g.document) throw no("a document without a browsing context");
+        if (sandboxed("document-domain")) throw no("a sandboxed document");
+        if (sandboxed("origin") || opaqueOrigin()) throw no("an opaque origin's document");
+        if (D("domainSuffix", String(v), originHost())[0] !== "1")
+          throw no("'" + String(v) + "' is not a registrable domain suffix of '" + originHost() + "'");
+      } },
     lastModified: { configurable: true, get() {
       const d = new Date(), p = n => String(n).padStart(2, "0");
       return p(d.getMonth() + 1) + "/" + p(d.getDate()) + "/" + d.getFullYear() + " " + p(d.getHours()) + ":" + p(d.getMinutes()) + ":" + p(d.getSeconds());
@@ -14114,7 +14164,7 @@ let source = {js|
   for (const b of ["locationbar", "menubar", "personalbar", "scrollbars", "statusbar", "toolbar"]) g[b] = new BarProp();
   Object.defineProperty(g, "length", { configurable: true, enumerable: true, get() { return g.document ? g.document.getElementsByTagName("iframe").length : 0; } });
   if (g.name === undefined) g.name = "";
-  Object.assign(g, { screenX: 0, screenY: 0, screenLeft: 0, screenTop: 0, status: "", originAgentCluster: false });
+  Object.assign(g, { screenX: 0, screenY: 0, screenLeft: 0, screenTop: 0, status: "", originAgentCluster: true });
   if (!("frameElement" in g)) g.frameElement = null;
   // window.focus() (the HTML Standard's): its document focused, its focused
   // element again (else its body, the viewport's stand-in), which tells the
@@ -14285,9 +14335,11 @@ let source = {js|
       // (a text node, a comment: no names)
       const o = objects.get(h);
       if (o && o.nodeType !== 1 && o.nodeType !== 11) return;
-      for (const n of D("namedProps", h)) defineNamed(n);
+      // (an iframe in it: the window's indexed properties again)
+      const r = D("namedProps", h, "frames");
+      if (r[0] === "1") refreshIndexed();
+      for (let i = 1; i < r.length; i++) defineNamed(r[i]);
     };
-    if (op === "insert" || op === "replaceChild" || op === "setHtml" || op === "insertHtml" || op === "replaceAll") refreshIndexed();
     if (op === "insert" || op === "replaceChild") within(a[1]);
     else if (op === "setHtml") within(a[0]);
     else if ((op === "setAttr" || op === "setAttrNS") && /^(id|name)$/.test(String(op === "setAttr" ? a[1] : a[2]))) within(a[0]);
@@ -14438,39 +14490,83 @@ let source = {js|
   g.MediaQueryList = MediaQueryList;
   g.matchMedia = q => new MediaQueryList(q);
   // Storage (the HTML Standard's): localStorage the origin's (Ariadne
-  // keeps it for every page of the origin), sessionStorage this page's;
-  // its items as properties too (localStorage.theme)
+  // keeps it for every page of the origin), sessionStorage the origin's in
+  // this tab (its frames', its pages' as it navigates); its items as
+  // properties too (localStorage.theme). A change: a storage event at the
+  // area's other windows (Ariadne's; the changer's URL given)
+  // (WebIDL: each operation's arguments required, a missing one a
+  // TypeError; key's an unsigned long, ToUint32's)
+  const needs = (n, args, what) => { if (args.length < n) throw new TypeError("Storage." + what + ": " + n + " argument(s) needed"); };
   class Storage {
-    constructor(back) { Object.defineProperty(this, $b, { value: back, configurable: true }); }
+    constructor() { throw new TypeError("Illegal constructor"); }
     get length() { return this[$b].keys().length; }
-    key(i) { const k = this[$b].keys(); return i >= 0 && i < k.length ? k[i] : null; }
-    getItem(k) { return this[$b].get(String(k)); }
-    setItem(k, v) { this[$b].set(String(k), String(v)); }
-    removeItem(k) { this[$b].remove(String(k)); }
+    key(i) { needs(1, arguments, "key"); const k = this[$b].keys(), n = Number(i) >>> 0; return n < k.length ? k[n] : null; }
+    getItem(k) { needs(1, arguments, "getItem"); return this[$b].get(String(k)); }
+    setItem(k, v) {
+      needs(2, arguments, "setItem");
+      if (this[$b].set(String(k), String(v))[0] === "quota")
+        throw new QuotaExceededError("setItem: the storage area is full");
+    }
+    removeItem(k) { needs(1, arguments, "removeItem"); this[$b].remove(String(k)); }
     clear() { this[$b].clear(); }
   }
-  const storageProxy = st => new Proxy(st, {
-    get(t, k) { if (typeof k !== "string" || k in t) return Reflect.get(t, k, t); const v = t.getItem(k); return v === null ? undefined : v; },
-    set(t, k, v) { if (typeof k !== "string" || k in t) return Reflect.set(t, k, v, t); t.setItem(k, v); return true; },
-    deleteProperty(t, k) { if (typeof k === "string" && !(k in t)) t.removeItem(k); return true; },
-    has(t, k) { return k in t || (typeof k === "string" && t.getItem(k) !== null); },
-    ownKeys(t) { return t[$b].keys(); },
-    getOwnPropertyDescriptor(t, k) { const v = typeof k === "string" ? t.getItem(k) : null; return v === null ? undefined : { value: v, writable: true, enumerable: true, configurable: true }; },
-  });
-  const local = { get: k => { const r = D("storage", "get", k); return r.length ? r[0] : null; },
-                  set: (k, v) => D("storage", "set", k, v), remove: k => D("storage", "remove", k),
-                  clear: () => D("storage", "clear"), keys: () => D("storage", "keys") };
-  const session = (() => { const m = new Map(); return { get: k => m.has(k) ? m.get(k) : null, set: (k, v) => m.set(k, v),
-    remove: k => m.delete(k), clear: () => m.clear(), keys: () => [...m.keys()] }; })();
+  Object.defineProperty(Storage.prototype, Symbol.toStringTag, { configurable: true, value: "Storage" });
+  // its items as named properties (WebIDL's legacy platform object, a
+  // named getter, setter and deleter): an item's name visible unless the
+  // object or its prototype chain has a property of that name; a string
+  // set on it always an item (the named setter), a define with a value too
+  const storageProxy = back => {
+    const st = Object.create(Storage.prototype);
+    Object.defineProperty(st, $b, { value: back, configurable: true });
+    const visible = k => typeof k === "string" && !Object.prototype.hasOwnProperty.call(st, k)
+      && !(k in Object.getPrototypeOf(st)) && back.get(k) !== null;
+    let p;
+    p = new Proxy(st, {
+      get(t, k, r) { if (visible(k)) return back.get(k); return Reflect.get(t, k, r === p ? t : r); },
+      set(t, k, v, r) {
+        if (r === p && typeof k === "string") { Storage.prototype.setItem.call(t, k, v); return true; }
+        return Reflect.set(t, k, v, r === p ? t : r);
+      },
+      has(t, k) { return visible(k) || Reflect.has(t, k); },
+      getOwnPropertyDescriptor(t, k) {
+        if (visible(k)) return { value: back.get(k), writable: true, enumerable: true, configurable: true };
+        return Reflect.getOwnPropertyDescriptor(t, k);
+      },
+      defineProperty(t, k, d) {
+        if (typeof k === "string" && !Object.prototype.hasOwnProperty.call(t, k)) {
+          if (!("value" in d) || "get" in d || "set" in d) return false;
+          Storage.prototype.setItem.call(t, k, d.value);
+          return true;
+        }
+        return Reflect.defineProperty(t, k, d);
+      },
+      deleteProperty(t, k) { if (visible(k)) { back.remove(k); return true; } return Reflect.deleteProperty(t, k); },
+      ownKeys(t) { return back.keys().filter(visible).concat(Reflect.ownKeys(t)); },
+    });
+    return p;
+  };
+  const area = op => ({ get: k => { const r = D(op, "get", k); return r.length ? r[0] : null; },
+    set: (k, v) => D(op, "set", k, v, String(g.location.href)), remove: k => D(op, "remove", k, String(g.location.href)),
+    clear: () => D(op, "clear", String(g.location.href)), keys: () => D(op, "keys") });
+  const local = area("storage"), session = area("sessionStorage");
   g.Storage = Storage;
   // (an opaque origin's, a sandboxed document's without allow-same-origin:
   // no storage, a SecurityError)
+  const stores = {};
   for (const [k, v] of [["localStorage", local], ["sessionStorage", session]]) {
-    const store = storageProxy(new Storage(v));
+    const store = stores[k] = storageProxy(v);
     Object.defineProperty(g, k, { configurable: true, enumerable: true, get() {
       if (sandboxed("origin")) throw new g.DOMException(k + ": an opaque origin's document", "SecurityError");
       return store; } });
   }
+  // another window's change of an area this window has: a storage event
+  // (the browser's: trusted), its storageArea this window's Storage
+  g[$storageEvent] = function (kind, [key, oldValue, newValue, url]) {
+    const ev = new StorageEvent("storage", { key, oldValue, newValue, url,
+      storageArea: stores[kind === "local" ? "localStorage" : "sessionStorage"] });
+    ev[$byUser] = true;
+    g.dispatchEvent(ev);
+  };
   // (alert, confirm, prompt: nothing shown; a sandboxed document's without
   // allow-modals, not even logged)
   g.alert = m => { if (!sandboxed("modals")) console.log("alert: " + m); };
@@ -14492,6 +14588,7 @@ let source = {js|
     // a frame's window.name: its browsing context's name, its iframe's name
     // when its navigable was made (the HTML Standard)
     if (framed && typeof frameName === "string") g.name = frameName;
+    let creator = null;   // a same-origin parent's window (an about:blank's, a srcdoc's origin)
     // in a frame: its parent and the top, a same-origin parent's real
     // window (a realm of this runtime), else proxies; its iframe element,
     // the parent's, if it may see it
@@ -14499,6 +14596,7 @@ let source = {js|
       const p = parentCtx >= 0 && typeof g[$realmGlobal] === "function" ? g[$realmGlobal](parentCtx) : undefined;
       if (p) {
         g.parent = p; g.top = p.top;
+        creator = p;
         if (p[$windowProxies]) [proxies, crossOriginWindows] = p[$windowProxies];
         // one agent: one tree clock (the live collections' caches)
         if (p[$clock]) clock = p[$clock];
@@ -15015,7 +15113,12 @@ let source = {js|
     g[$navigateForm] = function (u, formData, userInitiated, sourceElement, load) {
       return navigateTo(u, { how: "auto", formData, userInitiated, sourceElement, load });
     };
-    g.origin = sandboxed("origin") ? "null" : here.origin;
+    // (the document's origin: its URL's; an about:blank's or a srcdoc's,
+    // its creator's, the parent's)
+    const docOrigin = sandboxed("origin") ? "null"
+      : here.protocol === "about:" && creator && creator[$docOrigin] ? creator[$docOrigin] : here.origin;
+    Object.defineProperty(g, $docOrigin, { value: docOrigin, configurable: true });
+    g.origin = docOrigin;
     // (Secure Contexts: a potentially trustworthy origin: https, wss,
     // file, loopback hosts, about:'s (the creator's), or one the user
     // set as trustworthy, ARIADNE_TRUSTWORTHY)
