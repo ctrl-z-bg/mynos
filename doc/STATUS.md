@@ -3954,3 +3954,9 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   frame, 59.7 kT: the kit types it a chunk a frame). Fixed on the way: screen 5 text wrote character codes into
   the bitmap; the harness's MSX2 offset when one build's frame counter
   skips 1 (the INITs' difference then).
+- **2026-12-05** — Zeta: adventure.zt's MSX2 sprites as the kit's MSX2
+  game's: sprite mode 2 a colour a line from the art's colours (the
+  hero two layers: hair, skin, eyes, tunic, boots), the enemies' sheets
+  `shared` (one colour block for their frames); in the first room 18.96
+  kT a frame against the kit's 19.00 (no change in Zeta: its txt
+  sprites with a palette already did this on the MSX2).

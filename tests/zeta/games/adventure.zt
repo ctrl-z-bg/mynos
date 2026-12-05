@@ -96,18 +96,33 @@ else:
         palette {'L': light_red, 'Y': light_yellow}
 
 sprites clash                   # the Spectrum: a sprite's colour into its cells
-when zx:
-    sprite hero_s = txt "adventure/hero.txt" palette {'H': light_red, 'S': light_red, 'K': light_red, 'T': light_red, 'B': light_red} mirror
+when msx2:
+    # sprite mode 2: a colour a line, the art's colours (the kit's MSX2
+    # game: HERO_INK, INK); the hero two layers (two colours a line);
+    # shared: a sheet's frames one colour block (an animation step
+    # rewrites no colour slot)
+    sprite hero_s = txt "adventure/hero.txt" palette {'H': dark_yellow, 'S': light_red, 'T': light_blue, 'B': dark_red, 'K': black} layers 2 mirror
+    sprite sword_s = txt "adventure/sword.txt" palette {'w': white} mirror shared
+    sprite slime_s = txt "adventure/slime.txt" palette {'c': cyan, 'w': white, 'k': black} shared
+    sprite bat_s = txt "adventure/bat.txt" palette {'m': magenta, 'w': white} shared
+    sprite knight_s = txt "adventure/knight.txt" palette {'w': white, 'k': black} shared
+    sprite fire_s = txt "adventure/fire.txt" palette {'L': light_red, 'Y': light_yellow}
+    sprite item_s = txt "adventure/items.txt" palette {'Y': light_yellow, 'L': light_red}
+    sprite puff_s = txt "adventure/puff.txt" palette {'w': white} shared
+    sprite boss_s = txt "adventure/boss.txt" palette {'r': dark_red, 'Y': light_yellow, 'k': black, 'w': white}
 else:
-    sprite hero_s = txt "adventure/hero.txt" palette {'H': light_red, 'S': light_red, 'K': light_red, 'T': light_blue, 'B': light_blue} layers 2 mirror
-sprite sword_s = txt "adventure/sword.txt" color white mirror
-sprite slime_s = txt "adventure/slime.txt" color cyan
-sprite bat_s = txt "adventure/bat.txt" color magenta
-sprite knight_s = txt "adventure/knight.txt" color white
-sprite fire_s = txt "adventure/fire.txt" color light_red
-sprite item_s = txt "adventure/items.txt" palette {'Y': light_yellow, 'L': light_red}
-sprite puff_s = txt "adventure/puff.txt" color white
-sprite boss_s = txt "adventure/boss.txt" color dark_red
+    when zx:
+        sprite hero_s = txt "adventure/hero.txt" palette {'H': light_red, 'S': light_red, 'K': light_red, 'T': light_red, 'B': light_red} mirror
+    else:
+        sprite hero_s = txt "adventure/hero.txt" palette {'H': light_red, 'S': light_red, 'K': light_red, 'T': light_blue, 'B': light_blue} layers 2 mirror
+    sprite sword_s = txt "adventure/sword.txt" color white mirror
+    sprite slime_s = txt "adventure/slime.txt" color cyan
+    sprite bat_s = txt "adventure/bat.txt" color magenta
+    sprite knight_s = txt "adventure/knight.txt" color white
+    sprite fire_s = txt "adventure/fire.txt" color light_red
+    sprite item_s = txt "adventure/items.txt" palette {'Y': light_yellow, 'L': light_red}
+    sprite puff_s = txt "adventure/puff.txt" color white
+    sprite boss_s = txt "adventure/boss.txt" color dark_red
 
 # ---------------------------------------------------------------- the sound (the kit's tunes.py)
 music none on zx48
