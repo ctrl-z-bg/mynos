@@ -12,6 +12,7 @@
                                  an HTTPS server with that certificate:
                                  answers each request with "METHOD PATH
                                  BODY-IN-CAPITALS", chunked (until killed)
+  net-peer.py telegram PORT      a fake of Telegram's Bot API (telegramd's tests)
   net-peer.py llm PORT           a fake language model provider over HTTP
                                  (llmd's tests, doc/decisions/llm.md): both
                                  Claude's Messages API (POST /v1/messages)
@@ -398,6 +399,75 @@ def llm(port):
                 pass
 
 
+def telegram(port):
+    """a fake of Telegram's Bot API, for telegramd (mynos-hhmr.8), token
+    "test-token": getUpdates (long polling, at most 3 s here), sendMessage,
+    editMessageText, answerCallbackQuery, setMyCommands. The test drives it:
+    POST /control/update queues an update (its update_id given here), GET
+    /control/calls the methods called so far, with their JSON"""
+    import http.server
+    import threading
+    lock = threading.Condition()
+    updates, calls = [], []
+    next_id = [100]
+    message_id = [1000]
+
+    class Bot(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def answer(self, status, obj):
+            out = json.dumps(obj).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(out)))
+            self.end_headers()
+            self.wfile.write(out)
+
+        def do_GET(self):
+            if self.path == "/control/calls":
+                with lock:
+                    self.answer(200, calls)
+            else:
+                self.answer(404, {"ok": False, "description": "Not Found"})
+
+        def do_POST(self):
+            n = int(self.headers.get("Content-Length", "0"))
+            body = json.loads(self.rfile.read(n) or b"{}")
+            if self.path == "/control/update":
+                with lock:
+                    next_id[0] += 1
+                    body["update_id"] = next_id[0]
+                    updates.append(body)
+                    lock.notify_all()
+                return self.answer(200, {"ok": True})
+            prefix = "/bottest-token/"
+            if not self.path.startswith(prefix):
+                return self.answer(401, {"ok": False, "description": "Unauthorized"})
+            method = self.path[len(prefix):]
+            if method == "getUpdates":
+                offset = body.get("offset", 0)
+                with lock:
+                    lock.wait_for(lambda: any(u["update_id"] >= offset for u in updates),
+                                  timeout=min(3, body.get("timeout", 0)))
+                    result = [u for u in updates if u["update_id"] >= offset]
+                return self.answer(200, {"ok": True, "result": result})
+            with lock:
+                calls.append({"method": method, "body": body})
+            if method == "sendMessage":
+                if not isinstance(body.get("chat_id"), (int, float)):
+                    return self.answer(400, {"ok": False, "description": "chat_id: a number"})
+                with lock:
+                    message_id[0] += 1
+                    calls[-1]["message_id"] = message_id[0]
+                    return self.answer(200, {"ok": True, "result": {"message_id": message_id[0]}})
+            if method in ("editMessageText", "answerCallbackQuery", "setMyCommands"):
+                return self.answer(200, {"ok": True, "result": True})
+            return self.answer(404, {"ok": False, "description": "Not Found: method " + method})
+
+    http.server.ThreadingHTTPServer(("127.0.0.1", port), Bot).serve_forever()
+
+
 def files(port, root):
     import functools
     import http.server
@@ -507,6 +577,8 @@ if __name__ == "__main__":
         udpecho(int(sys.argv[2]))
     elif sys.argv[1] == "llm":
         llm(int(sys.argv[2]))
+    elif sys.argv[1] == "telegram":
+        telegram(int(sys.argv[2]))
     elif sys.argv[1] == "files":
         files(int(sys.argv[2]), sys.argv[3])
     elif sys.argv[1] == "dhcp":

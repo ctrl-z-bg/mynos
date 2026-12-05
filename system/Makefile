@@ -64,7 +64,7 @@ FILES = ../init/init.byte ../init/shutdown.byte init.rc ocamlrun consoled kilo n
 	../gui/mynos-logo.pgm ../gui/mynos-logo-2x.pgm \
 	../trace/trace.byte ../fetch/fetch.byte ../llm/llm.byte ../agent/agent.byte \
 	../log/log.byte ../gui/log_window.byte ../play/play.byte ../screenshot/screenshot.byte ../vncd/vncd.byte ../httpd/screen.html \
-	../services/llm/llmd.byte ../services/approvals/approvalsd.byte ../services/approvals/approve.byte \
+	../services/llm/llmd.byte ../services/approvals/approvalsd.byte ../services/approvals/approve.byte ../services/telegram/telegramd.byte \
 	../third_party/ca-certificates/cacert.pem \
 	../services/tmpfs/tmpfs.byte ../services/clipboard/clipboard.byte ../services/pager/pagerd.byte ../services/pager/mapcat.byte ../services/ata/ata.byte \
 	../services/fatfs/fatfs.byte ../editor/edit.byte ../sh/sh.byte \

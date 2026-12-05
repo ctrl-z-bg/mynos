@@ -1443,6 +1443,7 @@ if [ -f tests/net/ramdisk.dsk ]; then
     tools/net-peer.py https 47444 $tls/untrusted.pem $tls/untrusted.key & https2_pid=$!
     tools/net-peer.py https 47445 $tls/wrongname.pem $tls/wrongname.key & https3_pid=$!
     tools/net-peer.py llm 47090 & llm_pid=$!
+    tools/net-peer.py telegram 47096 & tg_pid=$!
     # 48 MB, not run-qemu.sh's 32: llmd's pictures and the agent's (next's
     # HTTP/2 and Wi-Fi in the library too) took llmd out of 32 (mynos-hhmr)
     MEM=48 NET=1 HTTP=47080 timeout $((${WAIT_NET:-40} + 20)) tools/run-qemu.sh "$ocamlrun" \
@@ -1461,7 +1462,7 @@ if [ -f tests/net/ramdisk.dsk ]; then
     while [ $i -lt 15 ] && [ ! -s "$tmp/fetched" ] && kill -0 $fetch_pid 2>/dev/null; do
         sleep 1; i=$((i + 1))
     done
-    kill $qemu $echo_pid $udp_pid $fetch_pid $https_pid $https2_pid $https3_pid $llm_pid 2>/dev/null || true
+    kill $qemu $echo_pid $udp_pid $fetch_pid $https_pid $https2_pid $https3_pid $llm_pid $tg_pid 2>/dev/null || true
     wait $qemu 2>/dev/null || true
     cat "$logn" >> "$part"
     grep -q "hello from a server in MyNOS" "$tmp/fetched" 2>/dev/null && net_fetched=yes

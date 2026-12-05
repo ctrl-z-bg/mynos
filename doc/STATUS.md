@@ -270,7 +270,10 @@ All services are linked statically against `libmynos` and placed at
   service: approvalsd (approvals/1, module `Approvals`; started by init),
   `agent -a SERVICE`, `approve`, the Approvals window, httpd's
   `/approvals` (with a key), on this machine or another's through the
-  bridge; an answer's note goes to the model (mynos-hhmr.7). The distributed agents' decisions:
+  bridge; an answer's note goes to the model (mynos-hhmr.7). The
+  Telegram bot, telegramd (started by init; `/disk/telegram.env`): the
+  questions on a phone, with buttons and notes, `/status`, telegram/1
+  (mynos-hhmr.8). The distributed agents' decisions:
   `doc/decisions/agents.md`. The `llm` command (`llm -l`, `llm -p
   PROFILE -v QUESTION`). `ask REQUEST` in `sh`: the model proposes a
   command line (tool `propose_command`), `sh` runs it once the user says
@@ -4020,3 +4023,15 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   recording's step (the Tour's too) scrolls its processes into view; a
   driver's wires drawn only while its box shows. Fifteen services
   (approvalsd) had made the boxes too narrow for their OCaml tag.
+- **2026-12-05** — The Telegram bot (mynos-hhmr.8, branch `agents`):
+  telegramd (OCaml, threads; started by init, ends at once without a
+  token) pairs with one chat by a code (`/start CODE`), then sends it
+  approvals/1's questions with Allow, Deny, Allow the task; `y`, `n` or
+  `a` and a note answer (the question replied to, or the only one
+  waiting); `/status`, `/pending`, `/help`; telegram/1 and `telegramd
+  send TEXT`. Long polling, no port opened; the token kept out of the
+  log; `telegram.env` ignored by git, copied by `run-demo.sh`
+  (`telegram.env.example`). Tried by the owner from his phone; the
+  network test drives it against a fake Bot API (`net-peer.py
+  telegram`): pairing, a click, a reply with a note, a plain answer,
+  another chat ignored, `/status`, a message from another program.

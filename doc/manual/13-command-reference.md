@@ -168,6 +168,22 @@ AGENT, IPC; chapter 12, 12.6.
 
 ---
 
+### TELEGRAMD
+
+**Purpose** MyNOS's Telegram bot: the agents' questions on a phone, and
+messages to it. **Syntax** `telegramd [CONFIG]`; `telegramd send TEXT...`.
+**Type** Program (`/telegramd.byte`), a service started by `init`.
+
+**Description** Reads `/disk/telegram.env` (`TELEGRAM_TOKEN`, from
+@BotFather; without it, it ends at once). Unpaired, it writes a code to
+the log and to `/disk/telegram.code`: `/start CODE` to the bot pairs the
+chat. The approvals' questions come with buttons; `y`, `n` or `a` and a
+note answer with the note. `/status`, `/pending`, `/help`. `send TEXT`
+writes to the phone through the running bot (the service `telegram`).
+**See also** APPROVE; chapter 12, 12.6.
+
+---
+
 ### APPS
 
 **Purpose** The Applications window: the installed packages that open a
