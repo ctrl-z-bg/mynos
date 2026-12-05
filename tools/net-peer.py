@@ -186,6 +186,39 @@ def last_text(blocks):
     return "".join(b["text"] for b in blocks if b.get("type") == "text")
 
 
+IMAGE_TYPES = ("image/png", "image/jpeg", "image/gif", "image/webp")
+
+
+def image_bytes(media, data):
+    """a picture's bytes from its Base64, checked; " [TYPE N]" says it"""
+    import base64
+    need(media in IMAGE_TYPES, "image media type %r" % media)
+    try:
+        raw = base64.b64decode(data, validate=True)
+    except ValueError:
+        raise Bad(400, "invalid_request_error", "image data: not Base64")
+    need(raw, "image data: empty")
+    return " [%s %d]" % (media, len(raw))
+
+
+def anthropic_image(b):
+    src = b.get("source", {})
+    need(src.get("type") == "base64", "image source: base64")
+    return image_bytes(src.get("media_type"), src.get("data", ""))
+
+
+def result_text(content):
+    """a tool_result's content: a string, or text and image blocks"""
+    if isinstance(content, str):
+        return content
+    need(isinstance(content, list), "tool_result content: a string or a list")
+    out = ""
+    for b in content:
+        need(b.get("type") in ("text", "image"), "tool_result block %r" % b.get("type"))
+        out += b["text"] if b["type"] == "text" else anthropic_image(b)
+    return out
+
+
 def anthropic(headers, req):
     """Claude's Messages API: a text that echoes the last user text (and
     the system prompt); with tools, a call of the first one (each
@@ -211,8 +244,13 @@ def anthropic(headers, req):
         need(isinstance(m.get("content"), list), "content: a list of blocks")
         for b in m["content"]:
             t = b.get("type")
-            need(t in ("text", "tool_use", "tool_result", "thinking"),
+            need(t in ("text", "tool_use", "tool_result", "thinking", "image"),
                  "unknown block type %r" % t)
+            if t == "image":
+                need(m["role"] == "user", "images in user messages only")
+                anthropic_image(b)
+            if t == "tool_result":
+                result_text(b.get("content"))
             if t == "text":
                 need(b.get("text"), "text blocks must be non-empty")
             if t == "tool_use":
@@ -229,7 +267,9 @@ def anthropic(headers, req):
              "thinking blocks must be passed back unchanged")
         uses = [b["id"] for b in before if b["type"] == "tool_use"]
         need(results[0]["tool_use_id"] in uses, "tool_result for an unknown tool_use")
-        content = [{"type": "text", "text": "tool said: " + results[0]["content"]}]
+        content = [{"type": "text", "text": "tool said: " + result_text(results[0]["content"])
+                    + "".join(anthropic_image(b) for b in last["content"]
+                              if b["type"] == "image")}]
         stop = "end_turn"
     elif req.get("tools"):
         tool, text = pick(req["tools"], last_text(last["content"]), lambda t: t["name"])
@@ -238,7 +278,8 @@ def anthropic(headers, req):
                     "input": fill(tool["input_schema"], text)}]
         stop = "tool_use"
     else:
-        text = "echo: " + last_text(last["content"])
+        text = "echo: " + last_text(last["content"]) + "".join(
+            anthropic_image(b) for b in last["content"] if b["type"] == "image")
         if req.get("system"):
             text += " (system: %s)" % req["system"]
         content = [{"type": "text", "text": text}]
@@ -246,6 +287,13 @@ def anthropic(headers, req):
     return {"id": "msg_1", "type": "message", "role": "assistant",
             "model": req["model"], "content": content, "stop_reason": stop,
             "usage": {"input_tokens": 11, "output_tokens": 7}}
+
+
+def openai_image(part):
+    url = part.get("image_url", {}).get("url", "")
+    need(url.startswith("data:") and ";base64," in url, "image_url: a data URL")
+    media, _, data = url[5:].partition(";base64,")
+    return image_bytes(media, data)
 
 
 def openai(headers, req):
@@ -265,6 +313,11 @@ def openai(headers, req):
             prev = [x for x in msgs[:i] if x["role"] != "tool"][-1]
             need(any(c["id"] == m["tool_call_id"] for c in prev.get("tool_calls", [])),
                  "a tool message must answer the assistant's tool_calls")
+        if m["role"] == "user" and isinstance(m.get("content"), list):
+            for part in m["content"]:
+                need(part.get("type") in ("text", "image_url"), "part %r" % part.get("type"))
+                if part["type"] == "image_url":
+                    openai_image(part)
         if m["role"] == "assistant":
             for c in m.get("tool_calls", []):
                 need(c.get("type") == "function", "tool_calls: functions")
@@ -274,8 +327,20 @@ def openai(headers, req):
         need(t["function"]["parameters"].get("type") == "object", "parameters: object")
     last = msgs[-1]
     message = {"role": "assistant", "content": None}
-    if last["role"] == "tool":
+    # pictures after tool results: a user message of parts, the tool's
+    if (last["role"] == "user" and isinstance(last["content"], list)
+            and len(msgs) > 1 and msgs[-2]["role"] == "tool"):
+        message["content"] = "tool said: " + msgs[-2]["content"] + "".join(
+            openai_image(part) if part["type"] == "image_url" else ""
+            for part in last["content"])
+        finish = "stop"
+    elif last["role"] == "tool":
         message["content"] = "tool said: " + last["content"]
+        finish = "stop"
+    elif isinstance(last["content"], list):
+        message["content"] = "echo: " + "".join(
+            part["text"] if part["type"] == "text" else openai_image(part)
+            for part in last["content"])
         finish = "stop"
     elif req.get("tools"):
         tool, text = pick(req["tools"], last["content"], lambda t: t["function"]["name"])

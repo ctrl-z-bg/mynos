@@ -15,6 +15,21 @@
     configured: ..."]. A provider's error (a bad key, a rate limit) is the
     call's {!Ipc.Remote_error}. *)
 
+type profile = {
+  name : string;
+  api : string;        (** ["anthropic"] or ["openai"] *)
+  model : string;
+  images : bool;       (** its model takes images ({!Image} blocks) *)
+  tools : bool;        (** its model calls tools *)
+  context : int;       (** its context window, in tokens; 0: not said *)
+  max_tokens : int;    (** the longest answer it is asked for *)
+  price_in : float;    (** the price of a million tokens in; 0.: not said *)
+  price_out : float;   (** and out, in the configuration's currency *)
+}
+(** A profile, and what its model can do, as [/disk/llm.env] says
+    (doc/decisions/llm.md). Defined before [tool] and [chat], whose
+    [name] and [max_tokens] stay the labels' default meaning. *)
+
 type block =
   | Text of string
   | Tool_call of { id : string; name : string; input : string }
@@ -24,6 +39,13 @@ type block =
   | Opaque of string
       (** a block of the provider's own (Claude's thinking), as JSON: give
           it back unchanged in the next request of a conversation *)
+  | Image of { media : string; data : string }
+      (** a picture, in a [User] message: [media] its type
+          (["image/png"], ["image/jpeg"], ["image/gif"] or ["image/webp"]),
+          [data] its bytes. Right after a [Tool_result] it belongs to that
+          result (a tool that answers with a picture). Only a profile whose
+          model takes images ({!Models}) gets it: llmd refuses it for the
+          others rather than drop it. *)
 
 type role = User | Assistant
 
@@ -62,6 +84,8 @@ type _ request =
   | Profiles : (string * string * string) list request
       (** [(name, api, model)] of each profile, the default first *)
   | Chat : chat -> answer request
+  | Models : profile list request
+      (** the profiles with what their models can do, the default first *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
 
@@ -80,6 +104,14 @@ val user : string -> message
 
 val text : answer -> string
 (** The [Text] blocks of an answer, joined. *)
+
+val image_type : string -> string option
+(** The type of a picture's bytes, from their first bytes:
+    [Some "image/png"], ["image/jpeg"], ["image/gif"], ["image/webp"], or
+    [None]. *)
+
+val cost : profile -> answer -> float
+(** What an answer cost, from the profile's prices (0. if not said). *)
 
 val ask : ?profile:string -> ?system:string -> t -> string -> string
 (** One question, one answer's text. *)

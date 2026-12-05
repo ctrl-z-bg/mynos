@@ -4205,3 +4205,156 @@ uses virtio's disk.
 
 **Lesson.** A measure on an empty disk hides what grows with the disk:
 measure again with the directories a real one has.
+
+## 2026-12-05 — Pictures for the models, without a new protocol
+
+**Symptom.** Not a bug: the first piece of the distributed agents
+(mynos-hhmr) needs a model to see a picture (a robot's camera, a
+screenshot), and a program to know which model can. llm/1 carried text,
+tool calls and results, and the providers' own blocks; `Profiles` said
+a name, an API and a model.
+
+**Diagnosis.** Three ways to widen a typed protocol, with different
+costs for what is already installed. A program carries its own copy of
+`Llm` (packages link `mynos.cma` in): a case appended to a variant is
+read by the new side and never sent to the old one unless it uses it; a
+field added to a reply's record changes the bytes every old client
+reads; a new request is new to everyone and breaks no one. And the two
+APIs differ where pictures meet tools: Claude's `tool_result` takes a
+list of text and image blocks, Chat Completions' `tool` messages take
+text only.
+
+**Fix.** `Image { media; data }`, case 4 of the blocks; `Models`, a new
+request (2, safe), instead of a wider `Profiles`; a tool's pictures are
+the `Image` blocks right after its `Tool_result`, so `Tool_result`'s
+codec stays. llmd puts them inside the result for Claude, and in a user
+message after the tool's for Chat Completions, with a line naming the
+call. What a model can do is said in `llm.env` (`_IMAGES`, `_TOOLS`,
+`_CONTEXT`, `_PRICE_IN`, `_PRICE_OUT`); a picture or tools for a model
+that cannot take them is refused with the line to change, never dropped.
+In `Llm`, the new record `profile` is defined before `tool` and `chat`,
+which share its labels `name` and `max_tokens`: OCaml takes the last
+definition as a label's default, so code that wrote `t.Llm.name` for a
+tool without a type annotation keeps compiling.
+
+**Lesson.** Before changing a protocol's type, ask who carries an old
+copy of it: here every package. Append cases, add requests, keep the
+replies' records as they are; and when two backends differ, let the
+protocol say the meaning (a tool's picture) and the adapter the shape.
+
+## 2026-12-05 — llmd grew 40 KB a request: five minor heaps, touched page by page
+
+**Symptom.** With the pictures' checks (mynos-hhmr.1), thirteen more
+requests to llmd in the network test, the agent's checks at the end
+failed: `process 10 (llmd) killed: out of memory, the largest (1017
+pages)`, in the test's machine of 32 MB. The old test passed with the
+new llmd.
+
+**Diagnosis.** A probe in the test (llmd's resident pages, from
+`Mynos.process_stats`, every 20 requests) showed llmd growing in a
+straight line: from 496 pages to 1592 after 120 requests, about 9 pages
+a request, with main's llmd as with the new one; 3 pages for a request
+that never leaves llmd (`Profiles`, an unknown profile), 9 for one that
+goes to the provider. A leak, it seemed. But `Gc.quick_stat` inside llmd
+said otherwise: the major heap had not moved (87 247 words), and in 160
+requests there had been one minor collection.
+
+**Cause.** OCaml 5 gives each domain a minor heap of its own, 256k words
+by default: 1 MB on the i386. MyNOS maps a process's pages when they are
+first touched, so a minor heap costs nothing until the allocations walk
+through it, a page at a time, until its first collection. llmd has five
+domains (the one that accepts, four workers): 5 MB to fill, about a
+sixth of the test machine, before the first page is reused. The growth
+was the minor heaps being reached, not memory lost; it would have
+stopped, but past what the machine had.
+
+**Fix.** Each of llmd's domains sets its minor heap to 32k words (128
+KB) at its start (`Gc.set`, which in OCaml 5 is the calling domain's).
+The same probe then stopped at about 810 pages; the network test passes
+with all its checks. An answer takes seconds: more minor collections
+cost nothing that shows.
+
+**Lesson.** A process that grows in a straight line is not always
+leaking: ask its allocator what it holds before looking for what it
+lost. And on a small machine, count what each domain costs before it has
+done anything: OCaml 5's defaults are a desktop's. Other services with
+several domains (httpd) carry the same five megabytes in waiting.
+
+## 2026-12-05 — The x86-64 build lost http.ml: two locales, one comm
+
+**Symptom.** `tools/build-x86_64.sh` on the next worktree, after a merge
+of main: `make: *** No rule to make target 'http.ml', needed by
+'http.cmo'`. The file was tracked, in the checkout, and missing from
+`build/x86_64/tree`; so were ten more: `http.mli`,
+`services/image/Makefile`, libvpx's `AUTHORS`, `LICENSE`, `PATENTS`,
+`README.mynos`, its `vpx/internal/` headers, `x86.h`, dav1d's `THANKS.md`.
+
+**Diagnosis.** The script copies what git tracks into the tree, then
+deletes what was tracked at the last copy and is no longer:
+`comm -23 .tracked .tracked.new`, both lists made by `sort`. `comm`
+needs its two inputs in the same order. The missing files are exactly
+the ones whose place differs between C's collation and en_US's: `.`
+before `2` in C (`http.ml`, `http2.ml`), after it in en_US, which skips
+punctuation; capitals before small letters in C (`Makefile`,
+`LICENSE`), mixed in en_US. One copy had been made in C's locale (a
+shell without `LANG`), the next in en_US's: `comm` walked two orders,
+called files "only in the old list", and the loop deleted them.
+
+**Fix.** Both lists sorted with `LC_ALL=C`, the old list sorted again
+before `comm` (a tree whose `.tracked` an older run wrote), `comm` in C
+too. Reproduced on five names: before, `http.ml` and `Makefile` came out
+as removed; after, only the file really removed.
+
+**Lesson.** `sort` and `comm` (and `join`, `uniq`) depend on the locale;
+a list kept on disk between runs must carry its order with it, `LC_ALL=C`
+on every side. A delete driven by a set difference needs that most: its
+mistakes remove files instead of keeping stale ones.
+
+## 2026-12-05 — A screen's fourth byte is not an alpha
+
+**Symptom.** None seen: caught while writing the agent's `screenshot`
+tool (mynos-hhmr.4), which hands display/1's frame to imaged's new PNG
+encoder.
+
+**Diagnosis.** `Display.frame` gives 32-bit little-endian pixels,
+`0xRRGGBB`: in memory blue, green, red, and a fourth byte nobody sets.
+`Gfx.image` and imaged read the same four bytes as blue, green, red,
+*alpha*. The screenshot program never noticed: its own PNG writer keeps
+three bytes and drops the fourth. Given to `Images.encode` as they come,
+the screen would have been a PNG with alpha (whatever the fourth byte
+held: where it is 0, a transparent picture), and as JPEG a white one, since
+the encoder lays transparent pixels on white.
+
+**Fix.** The agent's `screenshot` and the `screenshot` program set every
+fourth byte to 255 before encoding. The viewer test decodes both
+screenshots and compares their size with the screen's.
+
+**Lesson.** Two layouts that share their first three bytes look like one
+format. Where pixels cross from one module to another, say what the
+fourth byte is, and set it.
+
+## 2026-12-05 — The network test's 32 MB: enough on main, not on next
+
+**Symptom.** next's full suite, after main (the agent sees:
+mynos-hhmr.4) was merged in: `net: agent: with -y, Chat Completions
+FAIL`, then every agent check after it (`agent: no language model
+service (llmd)`), and lane f's `agent-local` with them. On main the same
+checks passed.
+
+**Diagnosis.** The log, just before: `process 10 (llmd) killed: out of
+memory, the largest (892 pages)`. The network boot (`sec_net`) runs
+with run-qemu.sh's default, 32 MB, and loads a RAM disk with the test,
+llmd, netd, the agent's programs. mynos-2e had already found llmd's five
+minor heaps of 1 MB filling this machine (now 128 KB each). next's
+library carries more than main's (HTTP/2, HPACK, the Wi-Fi's module,
+linked into llmd and the agent), and the new checks pass pictures
+through llmd: together they cross 32 MB. Lane e alone with `MEM=48`:
+all the network and agent checks pass.
+
+**Fix.** `sec_net` boots with `MEM=48`. The checks are about the network
+and the agent, not about a small machine (MyNOS's own default is 2048 MB).
+
+**Lesson.** A test machine sized at the edge breaks on the branch that
+adds the most, not on the one that made the change: run the merge's
+suite before pushing it, and give a test's machine room unless its
+smallness is what it tests.

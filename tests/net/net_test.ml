@@ -168,15 +168,15 @@ let () =
     (List.for_all refused [ "\255"; "\010net/2\000"; "\010net/1\040";
                             "\010net/1\002\200" ]);
   ok &&& check "and netd goes on" ((Net.call n Net.Config).address = c.address);
-  (* language models (doc/decisions/llm.md): llmd with three profiles on
-     the host's fake provider (tools/net-peer.py llm 47090), one per API
-     and one with a wrong key *)
+  (* language models (doc/decisions/llm.md): llmd with four profiles on
+     the host's fake provider (tools/net-peer.py llm 47090), one per API,
+     one with a wrong key, one of text only (no images, no tools) *)
   ignore (Mynos.spawn "ocamlrun" [| "ocamlrun"; "llmd.byte"; "/llm-test.env" |]);
   let l = Llm.connect () in
   ok &&& check "llm: the profiles, the default first"
     (match Llm.call l Llm.Profiles with
      | ps -> ps = [ ("claude", "anthropic", "fake-claude"); ("local", "openai", "fake-local");
-                    ("bad_key", "anthropic", "fake-claude") ]
+                    ("bad_key", "anthropic", "fake-claude"); ("text", "openai", "fake-text") ]
      | exception e -> print_endline (error e); false);
   let asks profile =
     match Llm.ask ~profile ~system:"be brief" l "hello" with
@@ -185,7 +185,7 @@ let () =
   ok &&& check "llm: a question (Claude's API)" (asks "");
   ok &&& check "llm: a question (Chat Completions)" (asks "local");
   (* a tool loop: the model calls the tool, gets its result, answers *)
-  let tool_loop profile =
+  let tool_loop ?(image = "") profile =
     let tool = { Llm.name = "shout"; description = "Says a text in capitals";
                  schema = {|{"type":"object","properties":{"text":{"type":"string"}},"required":["text"]}|} } in
     let c = { Llm.chat with profile; tools = [ tool ]; messages = [ Llm.user "quiet" ] } in
@@ -196,16 +196,77 @@ let () =
             let text = Json.(member "text" (of_string input) |> to_string_value) in
             Some (Llm.Tool_result { id; content = String.uppercase_ascii text; error = false })
           | _ -> None) content in
+      (* a tool that answers with a picture too: an Image after its result *)
+      let results =
+        if image = "" then results
+        else results @ [ Llm.Image { media = "image/png"; data = image } ] in
       let c = { c with messages = c.messages @ [ { Llm.role = Assistant; content };
                                                  { role = User; content = results } ] } in
       (match Llm.call l (Llm.Chat c) with
-       | a2 -> a2.stop = End && Llm.text a2 = "tool said: QUIET"
+       | a2 -> a2.stop = End
+               && Llm.text a2 = (if image = "" then "tool said: QUIET"
+                                 else Printf.sprintf "tool said: QUIET [image/png %d]"
+                                     (String.length image))
                && a1.input_tokens > 0 && a1.model <> ""
        | exception e -> print_endline ("net: " ^ error e); false)
     | _ -> print_endline "net: no tool call"; false
     | exception e -> print_endline ("net: " ^ error e); false in
   ok &&& check "llm: a tool loop (Claude's API)" (tool_loop "claude");
   ok &&& check "llm: a tool loop (Chat Completions)" (tool_loop "local");
+  (* what the models can do, and pictures (mynos-hhmr.1, .2) *)
+  ok &&& check "llm: the models, what they can do"
+    (match Llm.call l Llm.Models with
+     | ms ->
+       List.map (fun (m : Llm.profile) ->
+           (m.name, m.images, m.tools, m.context, m.max_tokens, m.price_in, m.price_out)) ms
+       = [ ("claude", true, true, 200000, 16000, 5., 25.);
+           ("local", true, true, 0, 16000, 0., 0.);
+           ("bad_key", true, true, 0, 16000, 0., 0.);
+           ("text", false, false, 0, 16000, 0., 0.) ]
+     | exception e -> print_endline (error e); false);
+  ok &&& check "llm: what an answer cost"
+    (match Llm.call l Llm.Models, Llm.call l (Llm.Chat { Llm.chat with messages = [ Llm.user "hi" ] }) with
+     | claude :: _, a ->
+       (* the fake's usage: 11 in, 7 out *)
+       Float.abs (Llm.cost claude a -. (11. *. 5. +. 7. *. 25.) /. 1e6) < 1e-12
+     | _ -> false
+     | exception e -> print_endline (error e); false);
+  let png = "\137PNG\r\n\026\nnot a real one" in
+  ok &&& check "llm: a picture's type from its bytes"
+    (Llm.image_type png = Some "image/png" && Llm.image_type "\255\216\255\224" = Some "image/jpeg"
+     && Llm.image_type "GIF89a." = Some "image/gif"
+     && Llm.image_type "RIFF\000\000\000\000WEBPVP8 " = Some "image/webp"
+     && Llm.image_type "hello" = None);
+  let look ?(media = "image/png") profile =
+    Llm.call l (Llm.Chat { Llm.chat with profile;
+                           messages = [ { Llm.role = User;
+                                          content = [ Text "look"; Image { media; data = png } ] } ] }) in
+  let sees profile =
+    match look profile with
+    | a -> Llm.text a = Printf.sprintf "echo: look [image/png %d]" (String.length png)
+    | exception e -> print_endline ("net: " ^ error e); false in
+  ok &&& check "llm: a picture (Claude's API)" (sees "claude");
+  ok &&& check "llm: a picture (Chat Completions)" (sees "local");
+  ok &&& check "llm: a tool's picture (Claude's API)" (tool_loop ~image:png "claude");
+  ok &&& check "llm: a tool's picture (Chat Completions)" (tool_loop ~image:png "local");
+  let refused_with f expected =
+    match f () with
+    | _ -> false
+    | exception Ipc.Remote_error (_, m) ->
+      if m <> expected then print_endline ("net: " ^ m); m = expected in
+  ok &&& check "llm: a picture refused to a model of text"
+    (refused_with (fun () -> look "text")
+       "profile text: its model does not take images (LLM_TEXT_IMAGES)");
+  ok &&& check "llm: a picture of an unknown type refused"
+    (refused_with (fun () -> look ~media:"image/bmp" "claude")
+       "an image of type \"image/bmp\": png, jpeg, gif or webp only");
+  ok &&& check "llm: tools refused to a model without them"
+    (refused_with (fun () ->
+         let tool = { Llm.name = "shout"; description = "Says a text in capitals";
+                      schema = {|{"type":"object","properties":{}}|} } in
+         Llm.call l (Llm.Chat { Llm.chat with profile = "text"; tools = [ tool ];
+                                              messages = [ Llm.user "quiet" ] }))
+       "profile text: its model does not call tools (LLM_TEXT_TOOLS)");
   ok &&& check "llm: a provider's error is the call's"
     (match Llm.ask ~profile:"bad_key" l "hello" with
      | _ -> false
@@ -234,8 +295,8 @@ let () =
     | out -> print_endline ("net: " ^ name ^ " " ^ input ^ " -> " ^ out); Ok out
     | exception (Ipc.Remote_error (_, m) | Failure m) -> Error m
     | exception e -> Error (error e) in
-  ok &&& check "tools: 19 requests of 2 services, as tools"
-    (List.length tools = 19
+  ok &&& check "tools: 20 requests of 2 services, as tools"
+    (List.length tools = 20
      && (Tools.find tools "net_ping").tool.Llm.schema
         = {|{"type":"object","properties":{"address":{"type":"string"},"timeout_ms":{"type":"integer"}},"required":["address","timeout_ms"]}|});
   ok &&& check "tools: net_config from JSON"
@@ -298,4 +359,31 @@ let () =
      | exception e -> print_endline (error e); false);
   ok &&& check "agent: a command refused is not run"
     (agent [| "-p"; "claude"; "echo agent-$NOT_RUN" |] "/ask-no.txt" = Mynos.Exited 0);
+  (* pictures for the agent (mynos-hhmr.4): read_file on a PNG gives the
+     model the picture itself, after the tool's result. No imaged here: the
+     small picture goes as it is. The fake model calls the tool the task
+     names, and quotes the result and the pictures it got. *)
+  let pic = "\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR\x00\x00\x00\x04\x00\x00\x00\x02\x08\x06\x00\x00\x00\x7f\xa8\x7d\x63\x00\x00\x00\x28IDAT\x78\xda\x05\xc1\x31\x01\x80\x20\x00\x00\xc1\x13\x37\x76\x56\x4a\x58\xc9\x22\xb6\xa3\xd5\x7b\x27\x92\x28\x18\xea\x9b\x6b\x3b\xef\xe3\x1a\x77\x3f\xd2\xda\x0b\x1d\x1e\xa1\x7f\xbe\x00\x00\x00\x00IEND\xae\x42\x60\x82" in
+  Out_channel.with_open_bin "/tmp/pic.png" (fun oc -> output_string oc pic);
+  let contains s sub =
+    let n = String.length sub in
+    let rec go i = i + n <= String.length s && (String.sub s i n = sub || go (i + 1)) in
+    go 0 in
+  (* the agent command, its output into a file (the test does not link
+     Agent: in the 32 MB of this machine, its 90 pages more left too few
+     for the agent runs before) *)
+  let sees_picture profile =
+    let out = "/tmp/agent-pic-" ^ profile ^ ".out" in
+    let code =
+      match Mynos.spawn ~env:[| "MYNOS_STDIN=/ask-no.txt"; "MYNOS_STDOUT=>>" ^ out; "PATH=/" |]
+              "ocamlrun" [| "ocamlrun"; "agent.byte"; "-p"; profile;
+                            {|[read_file] {"path": "/tmp/pic.png"}|} |] with
+      | pid -> Mynos.wait pid
+      | exception e -> print_endline (error e); Mynos.Exited 99 in
+    let t = try In_channel.with_open_bin out In_channel.input_all with Sys_error _ -> "" in
+    print_string t;
+    code = Mynos.Exited 0 && contains t "/tmp/pic.png: a picture"
+    && contains t (Printf.sprintf "[image/png %d]" (String.length pic)) in
+  ok &&& check "agent: read_file gives a picture (Claude's API)" (sees_picture "claude");
+  ok &&& check "agent: read_file gives a picture (Chat Completions)" (sees_picture "local");
   print_endline (if !ok then "net: all checks passed" else "net: FAIL")

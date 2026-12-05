@@ -3792,3 +3792,98 @@ The rest of the gap to msxdsl is in the layout (a field a page with the
 slot in L would make an address one `ld h,P`, the "H = field, L = actor"
 of the Z80's struct-of-arrays) and in the runtime's share.
 
+
+## 2026-12-04 — Zeta: the second optimizations, and bank auto's padding (mynos-3rsx.51.4)
+
+**Symptom.** shooter.zt 37.9 kT a frame on the MSX1 after the first
+round. Codex, asked for advice (read-only, the listing and the profile),
+ranked eight changes; the owner chose three: singletons, the in-place
+update behind casts, a field read where it is wanted. Once made, the
+suite failed only LANDFALL on the MSX2: "bank 9 is full: 81 bytes over",
+though every procedure of it was smaller (−1010 bytes in all).
+**Diagnosis.** The code: a singleton's slot is 0, yet its hit helpers
+built each address from it (`xor a / add a,178 / ld l,a / ld h,194`, 42 T
+a read, not `ld a,(0xC2B2)` 13) and its update ran a loop of one; the
+vocabulary's `x = ufix(fix(x) + vx)` missed the in-place sum (`add` and
+`adc` on the field's planes) because of its casts, though fix and ufix
+have the same bits; a 16-bit field went through HL to DE (`ex de,hl`)
+and was read whole for its high byte. The bank: bank auto measures each
+group alone, then packs; a group with a page-aligned table (the world's
+flags, `ds (256 - ($ & 255)) & 255`) was measured with its padding where
+it stood alone. With the code smaller the groups moved, LANDFALL's caves
+landed in bank 9 with 24 bytes to spare by the measure, and the padding
+there was 105 bytes more.
+**Cause.** For the bank: the 255 bytes of a possible padding were kept
+for the fixed banks only, not for the groups that carry one.
+**Fix.** check.ml: hit_proc reads a singleton's fields at their
+addresses (its slot K 0), tests a one-slot target alive before computing
+its box; the updates call a one-slot actor's method without the loop.
+gen.ml: `in_place` drops the casts that keep the bits (same size, both
+fixed point or neither) to find `s[i] = s[i] ± b`; `de16` loads a field
+(or a constant) into DE; `hi8` / `lo8` read one plane (`ld h,P+1`, no
+`inc h`); a wide field's zero test or's its planes; the peephole drops
+`ld a,r` after `ld r,a`. auto_pack counts 255 more for a group with an
+aligned table. The battery got actors' fields (arith_actor,
+arith_actorp: in place, behind casts, copies, zero and high-byte
+comparisons, casts to a byte), and two mutations of the new paths (the
+in-place sum's sign, the high plane's page) failed on all four machines.
+Mean T a frame, MSX1: shooter 37884 → 35406 (−6.5 %), shooter_x 37810 →
+35922, twin −4 %, arcade −4 %, robotron −4 %, pool −3 %, racer 29.0 k →
+27.8 k.
+**Lesson.** The battery's tables of ROM never reach a field's own paths
+(columns, planes, a singleton's addresses): an optimization of those
+needs cases on actors first. And a packer that works from a measure must
+count what depends on where a thing lands (an alignment's padding) at its
+worst: shrinking code moved things and turned a slack of 24 bytes into an
+overflow.
+
+## 2026-12-04 — Zeta: a sprite's four values without the stack (mynos-3rsx.51.4)
+
+**Symptom.** Foe's drawing in shooter.zt, 3.3 kT a frame, pushed three
+of its display-list entry's values (`push af` three times) and popped
+them into B, C, D after the colour: 79 T a sprite to move four bytes.
+**Diagnosis.** The draw command had two ways: all four values light
+(made in A with H and L only), straight into the list; else each one
+pushed while the next was made. A colour from a sprite's colour table
+(`ld e,a / ld d,0 / add hl,de`) uses DE, so every coloured sprite took
+the stack.
+**Fix.** gen.ml `Draw`: when one value only is not light and calls
+nothing (calls_out: no procedure, no runtime routine; rand only changes
+its seed), it is made first into its register (y into B, x into C, the
+pattern into D, the colour into E), then the light ones into theirs:
+B, C, D and E kept, 16 T. Not with a loop's counter in a register, nor
+with self in C (their own ways). The peephole: `ld a,(hl) / ld r,a`
+followed by a load of A is `ld r,(hl)` (one byte and 4 T less, the flags
+the same). shooter.zt 35.4 → 34.8 kT, skyraid 24.5 → 23.9, robotron
+−0.26 kT.
+**Lesson.** Evaluating out of order is safe when the moved value calls
+nothing: the others are reads; say so in the guard, not in a comment.
+
+## 2026-12-04 — Zeta against msxdsl's code: a log that cost a register (mynos-3rsx.51.4)
+
+**Symptom.** shooter.zt 34.8 kT a frame, msxdsl's shooter_y (profiled
+with the same input) 32.0. The runtime was the first suspect.
+**Diagnosis.** The runtime is not it: rt_vcopy 2910 T against 2915, the
+BIOS 2474 against 2474, rt_dl_out 1650 against 1621 (Zeta's runtime is
+msxdsl's). The gap is in the enemies' code (script, update, drawing:
+~9.3 kT against ~8.1). Side by side: msxdsl keeps the slot in C in
+Foe's script, Zeta read it from RAM (13 T an access); its fields are laid
+out on several pages at one offset, so that L = slot serves many of them
+(`ld l,c / ld h,P`); its script dispatch is a jump table. Zeta's
+heuristic had chosen self in C for the script (a gain of 444) and dropped
+it for one line: `log "gone {}"`, whose `call rt_dbg_str` may write C. A
+log is in the debug builds only, the ones the tests and the measures
+run: the game without --debug had self in C, the measure did not.
+**Fix.** gen.ml: a log's calls save BC around them when self is in C,
+not counted against it (the debug build decides as the release does);
+SDispatch reads pc once (`cp 255 / ret z`, the done test was a second
+read, check.ml no longer emits it apart), its jumps through jp_ (made
+jr when near); jump threading before the relaxation: a jump to a local
+label whose first instruction is an unconditional jump goes to that
+one's target (`jp z,.r7` to `.r7: jr .z74`). The jump table: with 7
+resume points it costs about what the chain does on average (58 T
+against 14 T a point), not taken. shooter.zt 34.8 → 34.0 kT.
+**Lesson.** Measure the same thing as the comparison: a debug-only line
+changed a register choice, so the measured build was not the game. And
+before optimizing the runtime, profile the reference: the same routines
+cost the same.
