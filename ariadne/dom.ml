@@ -61,8 +61,11 @@ let touch_opt = function Some n -> touch n | None -> ()
 (* the nodes changed since the last time, or None: all *)
 let journal_take () =
   Mutex.protect journal_lock (fun () ->
-      let r = if !journal_all then None else Some (Hashtbl.fold (fun _ n l -> n :: l) journal []) in
-      journal_all := false; Hashtbl.reset journal; r)
+      if not !journal_all && Hashtbl.length journal = 0 then Some []
+      else begin
+        let r = if !journal_all then None else Some (Hashtbl.fold (fun _ n l -> n :: l) journal []) in
+        journal_all := false; Hashtbl.reset journal; r
+      end)
 let set_handed n = n.handed <- true
 (* an id attribute's changes (getElementById's index) *)
 let id_changes = Atomic.make 0

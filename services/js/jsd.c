@@ -961,22 +961,10 @@ static JSValue dom_call(JSContext * cx, JSValueConst this, int argc, JSValueCons
     }
     nargc++;
   }
-  wire_writer_init(&w);
-  wire_put_cstring(&w, DOM_PROTOCOL);
-  wire_put_int(&w, mode != COPY_OFF ? 1 : 0);   /* (a copy: callChanges, the changes with the answer) */
-  for (i = 0; i < argc; i++) {
-    size_t n;
-    const char * s = JS_ToCStringLen(cx, &n, argv[i]);
-    if (!s) { wire_writer_free(&w); return JS_EXCEPTION; }
-    if (i == 1) wire_put_int(&w, argc - 1);          /* the arguments: a list */
-    wire_put_string(&w, s, (unsigned int)n);
-    JS_FreeCString(cx, s);
-  }
-  if (argc == 1) wire_put_int(&w, 0);
 #define FREE_NARGS() do { while (nargc > 0) JS_FreeCString(cx, nargs[--nargc]); } while (0)
-  if (w.error) { wire_writer_free(&w); FREE_NARGS(); return JS_ThrowInternalError(cx, "the DOM's service is not there"); }
   /* on: a node's read answered from the copy, if it can (a run started
-     since the browser last told its changes: asked first) */
+     since the browser last told its changes: asked first), before any
+     request is made */
   if (node_op && mode == COPY_ON) {
     wire_writer a;
     const char * op;
@@ -989,14 +977,28 @@ static JSValue dom_call(JSContext * cx, JSValueConst this, int argc, JSValueCons
     if (op) JS_FreeCString(cx, op);
     if (got) {
       JSValue v = dom_reply(cx, a.buf, a.len, NULL);
-      wire_writer_free(&a); wire_writer_free(&w); FREE_NARGS();
+      wire_writer_free(&a); FREE_NARGS();
       copy_hits++; dom_cached++;
       return v;
     }
     wire_writer_free(&a);
   }
+  wire_writer_init(&w);
+  wire_put_cstring(&w, DOM_PROTOCOL);
+  wire_put_int(&w, mode != COPY_OFF ? 1 : 0);   /* (a copy: callChanges, the changes with the answer) */
+  for (i = 0; i < argc; i++) {
+    size_t n;
+    const char * s = JS_ToCStringLen(cx, &n, argv[i]);
+    if (!s) { wire_writer_free(&w); FREE_NARGS(); return JS_EXCEPTION; }
+    if (i == 1) wire_put_int(&w, argc - 1);          /* the arguments: a list */
+    wire_put_string(&w, s, (unsigned int)n);
+    JS_FreeCString(cx, s);
+  }
+  if (argc == 1) wire_put_int(&w, 0);
+  if (w.error) { wire_writer_free(&w); FREE_NARGS(); return JS_ThrowInternalError(cx, "the DOM's service is not there"); }
   /* a read remembered in this run: answered from there; any other call
      forgets them (a node's read, with a copy on: neither) */
+  if (node_op && mode == COPY_ON) ;
   else if (!read) dcache_clear(c->rs);
   else {
     struct dentry * e = dcache_find(c->rs, w.buf, w.len);
