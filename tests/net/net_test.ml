@@ -525,10 +525,10 @@ let () =
        listed && early = None && got = Some (Approvals.All, "the note") && gone
        && Approvals.call ap Approvals.Pending = []);
   (* the Telegram bot (mynos-hhmr.8), against the host's fake Bot API
-     (tools/net-peer.py telegram 47095): the pairing's code, a question with
+     (tools/net-peer.py telegram 47096): the pairing's code, a question with
      buttons and a click, a reply with a note, another chat ignored,
      /status, a message from another program *)
-  let tg = "http://10.0.2.2:47095" in
+  let tg = "http://10.0.2.2:47096" in
   Out_channel.with_open_bin "/tmp/telegram.env" (fun oc ->
       output_string oc ("TELEGRAM_TOKEN=test-token\nTELEGRAM_URL=" ^ tg ^ "\n"));
   ignore (Mynos.spawn "ocamlrun" [| "ocamlrun"; "telegramd.byte"; "/tmp/telegram.env" |]);
