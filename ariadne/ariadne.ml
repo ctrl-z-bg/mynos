@@ -4581,7 +4581,7 @@ incr frames_painted;
                              && (match Url.scheme_of target with Some ("javascript" | "mailto" | "tel") -> false | _ -> true) in
            (match Url.strip_fragment target, st.shown.session with
             | _, Some s when own_context ->
-              ignore (Scripts.eval s ~name:"follow" (Printf.sprintf "__followHyperlink(%s, %S)" (Scripts.js_string target) (Dom_api.handle s.dom a)));
+              ignore (Scripts.eval s ~name:"follow" ~entry:"__followHyperlink" (Printf.sprintf "[%s, %S]" (Scripts.js_string target) (Dom_api.handle s.dom a)));
               Scripts.refresh_pending s
             | (t, Some f), _ when t = here ->
               st.address <- target;
@@ -4600,7 +4600,7 @@ incr frames_painted;
                      (match st.shown.session with
                       | Some s ->
                         ignore (Scripts.eval s ~name:"download"
-                                  (Printf.sprintf "__downloadHyperlink(%s, %s)" (Scripts.js_string target) (Scripts.js_string name)));
+                                  ~entry:"__downloadHyperlink" (Printf.sprintf "[%s, %s]" (Scripts.js_string target) (Scripts.js_string name)));
                         true
                       | None -> false)
                    | Some "data" -> download_link target name None; true

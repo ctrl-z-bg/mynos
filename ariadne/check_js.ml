@@ -46,9 +46,19 @@ let run () =
   check "an endless recursion: a RangeError" (r.ok && r.value = "RangeError");
   let r = Js.eval b "2 + 2" in
   check "and the context goes on after it" (r.ok && r.value = "4");
-  let r = Js.eval b {|const x = new Uint8Array(__random(32)), y = new Uint8Array(__random(32));
+  let r = Js.eval b {|const rnd = globalThis[__private("__random")];
+    const x = new Uint8Array(rnd(32)), y = new Uint8Array(rnd(32));
     x.length === 32 && x.some(v => v !== 0) && x.join() !== y.join()|} in
   check "random bytes, the kernel's" (r.ok && r.value = "true");
+  (* jsd's own functions and a context's entries: private names, none
+     on the global a script lists but __private's two *)
+  let r = Js.eval b {|Object.getOwnPropertyNames(globalThis).filter(k => k.startsWith("__")).sort().join()|} in
+  check "no __ globals but __private, __privateKeys" (r.ok && r.value = "__private,__privateKeys");
+  ignore (Js.eval b {|globalThis[__private("__probe")] = (a, s) => a + s.length|});
+  let r = Js.run b "__probe" {|[40, "ab"]|} in
+  check "an entry called (Js.run)" (r.ok && r.value = "42");
+  let r = Js.run b "__nothing" "[]" in
+  check "an entry not there: an exception" (not r.ok);
   let r = Js.eval b "Promise.reject(new Error('nobody took it')); 1" in
   check "a rejection no one handles: told" (r.ok && String.length r.console > 0
                                              && (let m = "Uncaught (in promise)" in

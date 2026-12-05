@@ -21,6 +21,10 @@ type _ request =
   | Destroy : int -> unit request
   | Realm : int -> int request
       (** a context in another's runtime: their objects pass between them *)
+  | Call : int * string * string -> (bool * string * string) request
+      (** [(context, entry, args)]: the context's entry (its global's
+          property of that private name) called with the arguments the
+          array literal [args] makes; as [Eval] *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
 
@@ -46,6 +50,12 @@ type result = {
 
 val eval : ?name:string -> context -> string -> result
 (** Run a script in the context ([name]: its file, for the stack). *)
+
+val run : context -> string -> string -> result
+(** [run c entry args]: the entry [entry] (a function the context's
+    scripts put on its global under [__private(entry)], a name no other
+    script sees) called with the arguments the array literal [args]
+    makes (["[1, \"a\"]"]); its name, the stack's file. *)
 
 val destroy : context -> unit
 

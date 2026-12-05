@@ -476,12 +476,14 @@ static void rejection(JSContext * cx, JSValueConst promise, JSValueConst reason,
     }
 }
 
+static JSValue get_private(JSContext * cx, struct rtstate * rs, JSValueConst o, const char * name);
+
 /* the rejections left unhandled: __unhandledRejection(promise, reason)
    (the browser's: the unhandledrejection event), else the console */
 static void tell_rejections(struct context * c)
 {
   JSValue global = JS_GetGlobalObject(c->cx);
-  JSValue hook = JS_GetPropertyStr(c->cx, global, "__unhandledRejection");
+  JSValue hook = get_private(c->cx, c->rs, global, "__unhandledRejection");
   int i, n = c->n_unhandled;
   c->n_unhandled = 0;
   for (i = 0; i < n; i++) {
@@ -547,29 +549,65 @@ static JSValue html_dda(JSContext * cx, JSValueConst this_val, int argc, JSValue
    in, assign and spread pass it over), for the fields Ariadne's prelude
    keeps on the objects it makes (WebIDL: a platform object has no own
    properties but its unforgeable ones), as an engine keeps its own */
+/* the runtime's private symbol for [name] (a new value), made if [make]
+   and it has none (JS_UNDEFINED if not; JS_EXCEPTION: no memory) */
+static JSValue pname(JSContext * cx, struct rtstate * rs, const char * name, int make)
+{
+  int i;
+  JSValue sym;
+  for (i = 0; i < rs->pnames_n; i++)
+    if (strcmp(rs->pnames[i].name, name) == 0) return JS_DupValue(cx, rs->pnames[i].sym);
+  if (!make) return JS_UNDEFINED;
+  if (rs->pnames_n == rs->pnames_cap) {
+    int cap = rs->pnames_cap ? 2 * rs->pnames_cap : 512;
+    struct pname * t = realloc(rs->pnames, cap * sizeof *t);
+    if (!t) return JS_ThrowOutOfMemory(cx);
+    rs->pnames = t; rs->pnames_cap = cap;
+  }
+  sym = JS_NewPrivateSymbol(cx, name);
+  if (JS_IsException(sym)) return sym;
+  if (!(rs->pnames[rs->pnames_n].name = strdup(name))) { JS_FreeValue(cx, sym); return JS_ThrowOutOfMemory(cx); }
+  rs->pnames[rs->pnames_n++].sym = JS_DupValue(cx, sym);
+  return sym;
+}
+
 static JSValue private_name(JSContext * cx, JSValueConst this_val, int argc, JSValueConst * argv)
 {
   struct rtstate * rs = ((struct context *)JS_GetContextOpaque(cx))->rs;
   const char * name;
-  int i;
   JSValue sym;
   (void)this_val;
   if (argc < 1 || !(name = JS_ToCString(cx, argv[0]))) return JS_EXCEPTION;
-  for (i = 0; i < rs->pnames_n; i++)
-    if (strcmp(rs->pnames[i].name, name) == 0) { JS_FreeCString(cx, name); return JS_DupValue(cx, rs->pnames[i].sym); }
-  if (rs->pnames_n == rs->pnames_cap) {
-    int cap = rs->pnames_cap ? 2 * rs->pnames_cap : 512;
-    struct pname * t = realloc(rs->pnames, cap * sizeof *t);
-    if (!t) { JS_FreeCString(cx, name); return JS_ThrowOutOfMemory(cx); }
-    rs->pnames = t; rs->pnames_cap = cap;
-  }
-  sym = JS_NewPrivateSymbol(cx, name);
-  if (JS_IsException(sym) || !(rs->pnames[rs->pnames_n].name = strdup(name))) {
-    JS_FreeCString(cx, name); JS_FreeValue(cx, sym); return JS_ThrowOutOfMemory(cx);
-  }
+  sym = pname(cx, rs, name, 1);
   JS_FreeCString(cx, name);
-  rs->pnames[rs->pnames_n++].sym = JS_DupValue(cx, sym);
   return sym;
+}
+
+/* o[the private name [name]] = v (v given); 0, or -1 */
+static int set_private(JSContext * cx, struct rtstate * rs, JSValueConst o, const char * name, JSValue v)
+{
+  JSValue sym = pname(cx, rs, name, 1);
+  JSAtom a;
+  int r;
+  if (JS_IsException(sym)) { JS_FreeValue(cx, v); return -1; }
+  a = JS_ValueToAtom(cx, sym);
+  JS_FreeValue(cx, sym);
+  r = JS_SetProperty(cx, o, a, v);
+  JS_FreeAtom(cx, a);
+  return r < 0 ? -1 : 0;
+}
+
+/* o[the private name [name]] (a new value; undefined if there is none) */
+static JSValue get_private(JSContext * cx, struct rtstate * rs, JSValueConst o, const char * name)
+{
+  JSValue sym = pname(cx, rs, name, 0), v;
+  JSAtom a;
+  if (JS_IsUndefined(sym) || JS_IsException(sym)) return sym;
+  a = JS_ValueToAtom(cx, sym);
+  JS_FreeValue(cx, sym);
+  v = JS_GetProperty(cx, o, a);
+  JS_FreeAtom(cx, a);
+  return v;
 }
 
 /* __privateKeys(o): o's own properties keyed by __private's names (for the
@@ -863,10 +901,12 @@ static JSValue caller_ctx(JSContext * cx, JSValueConst this, int argc, JSValueCo
    __fetchModule, through the DOM's service); QuickJS links and runs them,
    each module once a context (its module map) ---- */
 
-/* the global function [fn] of the context, called */
+/* the context's entry [fn] (its global's property of the private name
+   fn: the prelude's, which no page sees), called */
 static JSValue call_global(JSContext * cx, const char * fn, int argc, JSValueConst * argv)
 {
-  JSValue global = JS_GetGlobalObject(cx), f = JS_GetPropertyStr(cx, global, fn), r;
+  struct rtstate * rs = ((struct context *)JS_GetContextOpaque(cx))->rs;
+  JSValue global = JS_GetGlobalObject(cx), f = get_private(cx, rs, global, fn), r;
   if (!JS_IsFunction(cx, f)) r = JS_ThrowReferenceError(cx, "%s is not defined", fn);
   else r = JS_Call(cx, f, global, argc, argv);
   JS_FreeValue(cx, f);
@@ -1006,30 +1046,30 @@ static int new_context(int owner, const char * dom, unsigned int dom_len, struct
   JS_SetPropertyStr(c->cx, console, "warn", JS_NewCFunctionMagic(c->cx, console_print, "warn", 1, JS_CFUNC_generic_magic, 1));
   JS_SetPropertyStr(c->cx, console, "error", JS_NewCFunctionMagic(c->cx, console_print, "error", 1, JS_CFUNC_generic_magic, 2));
   JS_SetPropertyStr(c->cx, global, "console", console);
-  JS_SetPropertyStr(c->cx, global, "__random", JS_NewCFunction(c->cx, random_bytes, "__random", 1));
+  set_private(c->cx, c->rs, global, "__random", JS_NewCFunction(c->cx, random_bytes, "__random", 1));
   JS_SetPropertyStr(c->cx, global, "__private", JS_NewCFunction(c->cx, private_name, "__private", 1));
   JS_SetPropertyStr(c->cx, global, "__privateKeys", JS_NewCFunction(c->cx, private_keys, "__privateKeys", 1));
-  JS_SetPropertyStr(c->cx, global, "__htmlDDA", JS_NewCFunction(c->cx, html_dda, "__htmlDDA", 1));
-  JS_SetPropertyStr(c->cx, global, "__crypto", JS_NewCFunction(c->cx, webcrypto_call, "__crypto", 1));
-  JS_SetPropertyStr(c->cx, global, "__audio", JS_NewCFunction(c->cx, audio_call, "__audio", 3));
-  JS_SetPropertyStr(c->cx, global, "__mse", JS_NewCFunction(c->cx, mse_call, "__mse", 3));
-  JS_SetPropertyStr(c->cx, global, "__evalScript", JS_NewCFunction(c->cx, jscache_eval_js, "__evalScript", 2));
-  JS_SetPropertyStr(c->cx, global, "__microtaskCheckpoint", JS_NewCFunction(c->cx, microtask_checkpoint, "__microtaskCheckpoint", 0));
+  set_private(c->cx, c->rs, global, "__htmlDDA", JS_NewCFunction(c->cx, html_dda, "__htmlDDA", 1));
+  set_private(c->cx, c->rs, global, "__crypto", JS_NewCFunction(c->cx, webcrypto_call, "__crypto", 1));
+  set_private(c->cx, c->rs, global, "__audio", JS_NewCFunction(c->cx, audio_call, "__audio", 3));
+  set_private(c->cx, c->rs, global, "__mse", JS_NewCFunction(c->cx, mse_call, "__mse", 3));
+  set_private(c->cx, c->rs, global, "__evalScript", JS_NewCFunction(c->cx, jscache_eval_js, "__evalScript", 2));
+  set_private(c->cx, c->rs, global, "__microtaskCheckpoint", JS_NewCFunction(c->cx, microtask_checkpoint, "__microtaskCheckpoint", 0));
   if (dom_len > 0 && dom_len < sizeof c->dom) {
     memcpy(c->dom, dom, dom_len);
     c->dom[dom_len] = 0;
-    JS_SetPropertyStr(c->cx, global, "__dom", JS_NewCFunction(c->cx, dom_call, "__dom", 1));
-    JS_SetPropertyStr(c->cx, global, "__realm", JS_NewCFunction(c->cx, new_realm, "__realm", 0));
-    JS_SetPropertyStr(c->cx, global, "__realmGlobal", JS_NewCFunction(c->cx, realm_global, "__realmGlobal", 1));
-    JS_SetPropertyStr(c->cx, global, "__callerCtx", JS_NewCFunction(c->cx, caller_ctx, "__callerCtx", 1));
-    JS_SetPropertyStr(c->cx, global, "__runModule", JS_NewCFunction(c->cx, run_module, "__runModule", 3));
+    set_private(c->cx, c->rs, global, "__dom", JS_NewCFunction(c->cx, dom_call, "__dom", 1));
+    set_private(c->cx, c->rs, global, "__realm", JS_NewCFunction(c->cx, new_realm, "__realm", 0));
+    set_private(c->cx, c->rs, global, "__realmGlobal", JS_NewCFunction(c->cx, realm_global, "__realmGlobal", 1));
+    set_private(c->cx, c->rs, global, "__callerCtx", JS_NewCFunction(c->cx, caller_ctx, "__callerCtx", 1));
+    set_private(c->cx, c->rs, global, "__runModule", JS_NewCFunction(c->cx, run_module, "__runModule", 3));
   }
   /* its DOM's service, shared with the other contexts of that browser
      (no entry left: __dom says the service is not there) */
   c->dom_svc = c->dom[0] ? dom_use(c->dom) : -1;
   c->used = 1;
   c->id = next_id++;
-  JS_SetPropertyStr(c->cx, global, "__ctxId", JS_NewInt32(c->cx, c->id));
+  set_private(c->cx, c->rs, global, "__ctxId", JS_NewInt32(c->cx, c->id));
   JS_FreeValue(c->cx, global);
   c->owner = owner;
   return i;
@@ -1117,7 +1157,7 @@ static JSValue new_realm(JSContext * cx, JSValueConst this, int argc, JSValueCon
   i = new_context(parent->owner, parent->dom, (unsigned int)strlen(parent->dom), parent);
   if (i < 0) return JS_ThrowInternalError(cx, "jsd: no more contexts");
   g = JS_GetGlobalObject(ctxs[i].cx);
-  JS_SetPropertyStr(ctxs[i].cx, g, "__ctxId", JS_NewInt32(ctxs[i].cx, ctxs[i].id));
+  set_private(ctxs[i].cx, ctxs[i].rs, g, "__ctxId", JS_NewInt32(ctxs[i].cx, ctxs[i].id));
   return g;
 }
 
@@ -1203,6 +1243,9 @@ static const wire_request_doc requests[] = {
   { 0, "realm", "context:I", "context:I",
     "A context in another's runtime (a realm of the same agent: a same-origin frame's, for Ariadne): "
     "their objects pass between them (__realmGlobal(id), in each). Its number." },
+  { 0, "call", "(context:I,entry:S,args:S)", "(ok:B,value:S,console:S)",
+    "Call the context's entry (its global's property of the private name entry, __private's: one no "
+    "script of a page sees) with the arguments the array literal args makes; replied as eval." },
 };
 
 static void describe(int ch)
@@ -1213,6 +1256,119 @@ static void describe(int ch)
     "JavaScript (jsd, in C: QuickJS-ng): contexts of their own, code run in them, console; "
     "for Ariadne and any program.",
     requests, sizeof requests / sizeof requests[0]);
+  send_reply(ch, &w);
+}
+
+/* the context's entry [entry] (the private name the prelude gives it)
+   called with the arguments the array literal [args] makes (Ariadne's
+   calls into the page's scripts: __event, __runTimers...; no name a page
+   sees) */
+static JSValue call_entry(struct context * c, const char * entry, const char * args, unsigned int alen, const char * fname)
+{
+  JSContext * cx = c->cx;
+  JSValue global = JS_GetGlobalObject(cx), f = get_private(cx, c->rs, global, entry), a, r;
+  JSValue argv[16];
+  int64_t n = 0, i;
+  if (JS_IsException(f)) { JS_FreeValue(cx, global); return f; }
+  if (!JS_IsFunction(cx, f)) {
+    JS_FreeValue(cx, f); JS_FreeValue(cx, global);
+    return JS_ThrowReferenceError(cx, "%s is not defined", entry);
+  }
+  a = JS_Eval(cx, args, alen, fname, JS_EVAL_TYPE_GLOBAL);
+  if (!JS_IsException(a) && (!JS_IsArray(a) || JS_GetLength(cx, a, &n) < 0 || n > 16)) {
+    JS_FreeValue(cx, a);
+    a = JS_ThrowTypeError(cx, "jsd: call %s: its arguments, an array of 16 at most", entry);
+  }
+  if (JS_IsException(a)) { JS_FreeValue(cx, f); JS_FreeValue(cx, global); return a; }
+  for (i = 0; i < n; i++) argv[i] = JS_GetPropertyInt64(cx, a, i);
+  r = JS_Call(cx, f, global, (int)n, argv);
+  for (i = 0; i < n; i++) JS_FreeValue(cx, argv[i]);
+  JS_FreeValue(cx, a); JS_FreeValue(cx, f); JS_FreeValue(cx, global);
+  return r;
+}
+
+/* a run: [code] (a script) evaluated, or the context's entry [entry]
+   (call_entry) called with the arguments [code] gives; its jobs, its
+   rejections; its result and console replied */
+static void run_request(int ch, struct context * c, const char * code, unsigned int clen, const char * entry,
+                        const char * name, unsigned int nlen)
+{
+  char * src, fname[128];
+  JSValue v;
+  wire_writer w;
+  /* JS_Eval wants the source ended by a 0 */
+  src = malloc(clen + 1);
+  if (!src) { reply_error(ch, "jsd: out of memory"); return; }
+  memcpy(src, code, clen);
+  src[clen] = 0;
+  if (nlen >= sizeof fname) nlen = sizeof fname - 1;
+  memcpy(fname, name, nlen);
+  fname[nlen] = 0;
+  c->out_len = 0;
+  c->rs->deadline = now_ms() + RUN_MS;
+  c->rs->running = c;
+  long long run0 = now_us();
+  dom_calls = dom_lookups = dom_cached = 0; dom_us = lookup_us = 0;
+  prof_tick();
+  prof_last = run0; prof_dom_last = 0;
+  dcache_clear(c->rs);
+  /* (a big script's bytecode from the cache, or kept there) */
+  v = entry ? call_entry(c, entry, src, clen, nlen ? fname : "<call>") : jscache_eval(c->cx, src, clen, nlen ? fname : "<eval>");
+  /* then the jobs it queued: promises' callbacks, async functions (their
+     exceptions go to the console) */
+  {
+    JSContext * jc;
+    int k;
+    for (;;) {
+      /* (a long chain of jobs, a real app's start under QEMU: each its
+         time, the run as a whole bounded) */
+      long t = now_ms(), cap = run0 / 1000 + RUN_CAP_MS;
+      if (c->rs->deadline > 0 && c->rs->deadline < t + JOB_MS) c->rs->deadline = t + JOB_MS < cap ? t + JOB_MS : cap;
+      if ((k = JS_ExecutePendingJob(c->rt, &jc)) == 0) break;
+      if (k < 0) {
+        JSValue e = JS_GetException(jc);
+        const char * m = JS_ToCString(jc, e);
+        out_add(c, "error: (in a promise) ", 22);
+        if (m) { out_add(c, m, strlen(m)); JS_FreeCString(jc, m); }
+        out_add(c, "\n", 1);
+        JS_FreeValue(jc, e);
+      }
+    }
+    /* then the rejections no handler took, in this runtime's realms (their
+       event may queue jobs) */
+    {
+      int j, told = 0;
+      for (j = 0; j < MAXCTX; j++)
+        if (ctxs[j].used && ctxs[j].rs == c->rs && ctxs[j].n_unhandled > 0) { tell_rejections(&ctxs[j]); told = 1; }
+      if (told) {
+        while ((k = JS_ExecutePendingJob(c->rt, &jc)) > 0) ;
+        if (k < 0) JS_FreeValue(jc, JS_GetException(jc));
+      }
+    }
+  }
+  c->rs->deadline = 0;
+  c->rs->running = NULL;
+  {
+    long long run = now_us() - run0;
+    if (prof_on) prof_run(fname, run);
+    if (run > 1000000)
+      mynos_log("jsd: a run of %lld ms (%s): %ld DOM calls, %lld ms waiting for them (%ld lookups, %lld ms); %ld reads remembered\n",
+                run / 1000, fname, dom_calls, dom_us / 1000, dom_lookups, lookup_us / 1000, dom_cached);
+  }
+  free(src);
+  wire_writer_init(&w);
+  wire_reply_ok(&w);
+  if (JS_IsException(v)) {
+    JSValue e = JS_GetException(c->cx);
+    wire_put_bool(&w, 0);
+    put_exception(&w, c->cx, e);
+    JS_FreeValue(c->cx, e);
+  } else {
+    wire_put_bool(&w, 1);
+    put_value(&w, c->cx, v);
+  }
+  JS_FreeValue(c->cx, v);
+  wire_put_string(&w, c->out ? c->out : "", (unsigned int)c->out_len);
   send_reply(ch, &w);
 }
 
@@ -1255,85 +1411,23 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     unsigned int clen, nlen;
     const char * code = wire_get_string(&r, &clen);
     const char * name = wire_get_string(&r, &nlen);
-    char * src, fname[128];
-    JSValue v;
-    wire_writer w;
     END();
     if (!(c = owned(ch, cid, caller))) return;
-    /* JS_Eval wants the source ended by a 0 */
-    src = malloc(clen + 1);
-    if (!src) { reply_error(ch, "jsd: out of memory"); return; }
-    memcpy(src, code, clen);
-    src[clen] = 0;
-    if (nlen >= sizeof fname) nlen = sizeof fname - 1;
-    memcpy(fname, name, nlen);
-    fname[nlen] = 0;
-    c->out_len = 0;
-    c->rs->deadline = now_ms() + RUN_MS;
-    c->rs->running = c;
-    long long run0 = now_us();
-    dom_calls = dom_lookups = dom_cached = 0; dom_us = lookup_us = 0;
-    prof_tick();
-    prof_last = run0; prof_dom_last = 0;
-    dcache_clear(c->rs);
-    /* (a big script's bytecode from the cache, or kept there) */
-    v = jscache_eval(c->cx, src, clen, nlen ? fname : "<eval>");
-    /* then the jobs it queued: promises' callbacks, async functions (their
-       exceptions go to the console) */
-    {
-      JSContext * jc;
-      int k;
-      for (;;) {
-        /* (a long chain of jobs, a real app's start under QEMU: each its
-           time, the run as a whole bounded) */
-        long t = now_ms(), cap = run0 / 1000 + RUN_CAP_MS;
-        if (c->rs->deadline > 0 && c->rs->deadline < t + JOB_MS) c->rs->deadline = t + JOB_MS < cap ? t + JOB_MS : cap;
-        if ((k = JS_ExecutePendingJob(c->rt, &jc)) == 0) break;
-        if (k < 0) {
-          JSValue e = JS_GetException(jc);
-          const char * m = JS_ToCString(jc, e);
-          out_add(c, "error: (in a promise) ", 22);
-          if (m) { out_add(c, m, strlen(m)); JS_FreeCString(jc, m); }
-          out_add(c, "\n", 1);
-          JS_FreeValue(jc, e);
-        }
-      }
-      /* then the rejections no handler took, in this runtime's realms (their
-         event may queue jobs) */
-      {
-        int j, told = 0;
-        for (j = 0; j < MAXCTX; j++)
-          if (ctxs[j].used && ctxs[j].rs == c->rs && ctxs[j].n_unhandled > 0) { tell_rejections(&ctxs[j]); told = 1; }
-        if (told) {
-          while ((k = JS_ExecutePendingJob(c->rt, &jc)) > 0) ;
-          if (k < 0) JS_FreeValue(jc, JS_GetException(jc));
-        }
-      }
-    }
-    c->rs->deadline = 0;
-    c->rs->running = NULL;
-    {
-      long long run = now_us() - run0;
-      if (prof_on) prof_run(fname, run);
-      if (run > 1000000)
-        mynos_log("jsd: a run of %lld ms (%s): %ld DOM calls, %lld ms waiting for them (%ld lookups, %lld ms); %ld reads remembered\n",
-                  run / 1000, fname, dom_calls, dom_us / 1000, dom_lookups, lookup_us / 1000, dom_cached);
-    }
-    free(src);
-    wire_writer_init(&w);
-    wire_reply_ok(&w);
-    if (JS_IsException(v)) {
-      JSValue e = JS_GetException(c->cx);
-      wire_put_bool(&w, 0);
-      put_exception(&w, c->cx, e);
-      JS_FreeValue(c->cx, e);
-    } else {
-      wire_put_bool(&w, 1);
-      put_value(&w, c->cx, v);
-    }
-    JS_FreeValue(c->cx, v);
-    wire_put_string(&w, c->out ? c->out : "", (unsigned int)c->out_len);
-    send_reply(ch, &w);
+    run_request(ch, c, code, clen, NULL, name, nlen);
+    break;
+  }
+  case 4: {                                        /* call */
+    int cid = wire_get_int(&r);
+    unsigned int elen, alen;
+    const char * e = wire_get_string(&r, &elen);
+    const char * args = wire_get_string(&r, &alen);
+    char entry[64];
+    END();
+    if (!(c = owned(ch, cid, caller))) return;
+    if (elen >= sizeof entry) { reply_error(ch, "jsd: call: an entry's name too long"); return; }
+    memcpy(entry, e, elen);
+    entry[elen] = 0;
+    run_request(ch, c, args, alen, entry, entry, elen);
     break;
   }
   case 3: {                                        /* realm */
