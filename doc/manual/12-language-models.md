@@ -231,11 +231,11 @@ more.
 *Figure 12-1. The agent asks before it writes a file.*
 
 
-**From elsewhere.** The questions can wait at a service instead of the
-console, and be answered from another terminal or another machine:
+**From elsewhere.** The questions can wait at a service, approvalsd
+(started by `init`), instead of the console, and be answered from another
+terminal, a window, a phone, or another machine:
 
 ```
-mynos:/$ approvalsd.byte &
 mynos:/$ agent -a approvals Delete /disk/old.txt
 ```
 
@@ -246,11 +246,27 @@ once the Pi's service is imported through the IPC bridge, chapter 9):
 mynos:/$ approve
 1	agent (pid 31)	run: rm /disk/old.txt
 	task: Delete /disk/old.txt
-mynos:/$ approve 1 y
+mynos:/$ approve 1 y but keep a copy in /tmp
 ```
 
-`approve -w` shows each question as it comes and reads `y`, `n` or `a`
-from the keyboard. A question whose agent has ended goes away by itself.
+The words after the answer are **a note**: it goes to the model with the
+tool's result, so that a person steers the agent without stopping it
+("yes, but keep a copy", "no: write it in /tmp instead"). `approve -w`
+shows each question as it comes and reads a line: `y`, `n` or `a`, and a
+note after it. A question whose agent has ended goes away by itself.
+
+- **The Approvals window** (`approvals.byte`, from a terminal of the
+  graphical session; `approvals.byte pc/approvals` for another machine's):
+  the questions with Allow, Deny and Allow the task, and a field for the
+  note.
+- **The agent window** puts its questions at approvalsd too: its own
+  buttons answer them, or any of these places, whichever comes first.
+- **A page** of `httpd`, `/approvals`, for a phone or another computer:
+  the same list and buttons, a field for the note. It is off until
+  `/disk/approvals.key` holds a key of 12 characters or more; the page
+  asks for it once and keeps it in a cookie. Whoever has the key can say
+  yes to an agent: use it over WireGuard, an SSH tunnel, or a network you
+  trust (it is plain HTTP).
 ## 12.7 What the agent can use
 
 **Its own tools:**

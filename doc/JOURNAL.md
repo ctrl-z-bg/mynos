@@ -4395,3 +4395,41 @@ a moment later.
 racing the worker it measures blamed the wrong change. And in a service
 that carries other people's data, count the copies of one request: each
 layer that builds a string "just once" adds one.
+
+## 2026-12-05 — A person's answer, seen by the recorder, and two pixel checks
+
+**Symptom.** With approvalsd started by init and the agent window posting
+its questions there (mynos-hhmr.7), the graphical session's check failed
+on the i386 and on x86-64 alike: "a mark clicked: its step, wider", then,
+once that was mended, "OCaml tags (services)".
+
+**Diagnosis.** The first is the recordings window. The test counts the
+pixels of the servers' boxes in the whole recording (g8) and in the step
+a click on its first mark shows (g10), and asks for three times more in
+the second. The window's first version asked approvalsd for the answer
+every 0.3 s: the recording filled with small calls. Made a single call
+that waits, it failed the same: the whole recording now held one dark
+box 3.5 s long, approvalsd serving the agent window while a person had
+not yet clicked, and it outweighed the step's boxes. Without approvalsd
+the check passed. The zoom itself was the same in both (the step's
+first two marks 12 to 15 pixels apart before the click, 716 to 726
+after). The second is the System window: fifteen services instead of
+fourteen made their boxes narrower than 52 pixels, the width the "ML"
+tag of an OCaml box needed (22 pixels, and 30 kept for the names), and
+the orange tags the test counts disappeared, the legend's promise ("ML in
+a narrow box") with them.
+
+**Fix.** The agent window waits for an answer from elsewhere with one
+call in a domain of its own, which approvalsd lets go when the question
+is withdrawn (answered by the window's own buttons): three calls in a
+recording, not one every 0.3 s. The test measures the zoom where it
+shows, on the marks' row: the first step at least ten times wider after
+the click. A narrow box keeps 22 pixels for the names beside its tag, not
+30. Both suites passed; the same check had failed once on x86-64 before
+(mynos-5mhm), with the boxes' count again.
+
+**Lesson.** A recording that shows a person's wait is telling the truth;
+a check that reads one quantity (pixels of boxes) as another (how wide a
+step is drawn) breaks when the truth changes. Measure the thing named.
+And a layout tuned to fourteen of something fails at fifteen without a
+word: count the widths a row can come to.

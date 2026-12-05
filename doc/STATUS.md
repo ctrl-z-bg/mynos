@@ -267,9 +267,10 @@ All services are linked statically against `libmynos` and placed at
   limits per profile and in all (`LLM_<NAME>_DAY_TOKENS`, `_DAY_COST`,
   `LLM_DAY_COST`), counted in `/disk/llm.usage`; `Usage`, `llm -u`
   (mynos-hhmr.5). A task's budget (`agent -b`, `-c`). Confirmations as a
-  service: approvalsd (approvals/1, module `Approvals`), `agent -a
-  SERVICE`, `approve`, on this machine or another's through the bridge
-  (mynos-hhmr.7). The distributed agents' decisions:
+  service: approvalsd (approvals/1, module `Approvals`; started by init),
+  `agent -a SERVICE`, `approve`, the Approvals window, httpd's
+  `/approvals` (with a key), on this machine or another's through the
+  bridge; an answer's note goes to the model (mynos-hhmr.7). The distributed agents' decisions:
   `doc/decisions/agents.md`. The `llm` command (`llm -l`, `llm -p
   PROFILE -v QUESTION`). `ask REQUEST` in `sh`: the model proposes a
   command line (tool `propose_command`), `sh` runs it once the user says
@@ -4001,3 +4002,15 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   network test: a yes that runs, a no that does not, an answer too late
   refused. The decisions of the epic, from today's proposal and the
   owner's answers, in `doc/decisions/agents.md`.
+- **2026-12-05** — Confirmations completed (mynos-hhmr.7, branch
+  `agents`): an answer carries a note for the model ("yes, but…": the
+  agent appends it to the tool's result; `Agent.Noted`); approvals/1's
+  `post`, `result`, `withdraw`, with which the agent window posts its
+  questions and takes the first answer, its buttons' or another place's;
+  the Approvals window (`approvals.byte`); httpd's `/approvals`, a page
+  with the list, buttons and a note, off until `/disk/approvals.key`
+  holds a key, then a cookie (HttpOnly, SameSite=Strict), its forms from
+  this server only; approvalsd started by init. Tests: the network
+  test's note through to the model, post/result/withdraw; the seventh
+  boot's page from the host (the key, a wrong one, the cookie, the list,
+  an unknown question, another site's form).

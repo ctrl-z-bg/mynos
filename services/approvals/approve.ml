@@ -2,15 +2,17 @@
    protocol approvals/1; mynos-hhmr.7).
 
      approve                      what waits for an answer
-     approve ID y|n|a             an answer: yes, no, all (yes to the rest
-                                  of that task)
+     approve ID y|n|a [NOTE...]   an answer: yes, no, all (yes to the rest
+                                  of that task), and a note for the agent
+                                  ("y but leave the .ml files")
      approve -w                   each question as it comes, answered here
-                                  with a key (y, n, a; Ctrl-C ends)
+                                  with a line: y, n or a, a note after it
+                                  (Ctrl-C ends)
      approve -s SERVICE ...       another approvals service: a machine's,
                                   through the IPC bridge (pc/approvals) *)
 
 let usage () =
-  prerr_endline "usage: approve [-s SERVICE] [ID y|n|a | -w]";
+  prerr_endline "usage: approve [-s SERVICE] [ID y|n|a [NOTE...] | -w]";
   exit 2
 
 let show (p : Approvals.pending) =
@@ -35,9 +37,9 @@ let () =
       (match Approvals.call ap Approvals.Pending with
        | [] -> print_endline "nothing waits for an answer"
        | ps -> List.iter show ps)
-    | [ id; w ] ->
+    | id :: w :: note ->
       (match int_of_string_opt id, of_word (String.lowercase_ascii w) with
-       | Some id, Some a -> Approvals.call ap (Approvals.Answer (id, a))
+       | Some id, Some a -> Approvals.call ap (Approvals.Answer (id, a, String.concat " " note))
        | _ -> usage ())
     | [ "-w" ] ->
       let last = ref 0 in
@@ -45,12 +47,16 @@ let () =
         List.iter (fun (p : Approvals.pending) ->
             last := max !last p.id;
             show p;
-            print_string "\tallow? [y/N/a] "; flush stdout;
-            let a = match In_channel.input_line stdin with
-              | Some l -> Option.value (of_word (String.lowercase_ascii (String.trim l)))
-                            ~default:Approvals.No
+            print_string "\tallow? [y/N/a, then a note if any] "; flush stdout;
+            let a, note = match In_channel.input_line stdin with
+              | Some l ->
+                let l = String.trim l in
+                let w, note = match String.index_opt l ' ' with
+                  | Some i -> String.sub l 0 i, String.trim (String.sub l i (String.length l - i))
+                  | None -> l, "" in
+                (Option.value (of_word (String.lowercase_ascii w)) ~default:Approvals.No, note)
               | None -> exit 0 in
-            (try Approvals.call ap (Approvals.Answer (p.id, a));
+            (try Approvals.call ap (Approvals.Answer (p.id, a, note));
                Printf.printf "\t%s\n%!" (Approvals.answer_name a)
              with Ipc.Remote_error (_, m) -> Printf.printf "\t%s\n%!" m))
           (Approvals.call ap (Approvals.Wait (!last, 60.)))

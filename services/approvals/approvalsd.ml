@@ -16,11 +16,11 @@ let log fmt = Printf.ksprintf (fun s -> Mynos.log ("approvalsd: " ^ s ^ "\n")) f
 type waiting = {
   p : Approvals.pending;
   pid : int;                                 (* the asker's process, 0: not known *)
-  mutable answer : Approvals.answer option;
+  mutable answer : Approvals.reply option;
 }
 
 let lock = Mutex.create ()
-let table : waiting list ref = ref []       (* oldest first *)
+let table : waiting list ref = ref []       (* oldest first; answered ones until taken *)
 let next_id = ref 1
 
 let with_lock f = Mutex.protect lock f
@@ -36,7 +36,7 @@ let pending () =
       table := List.filter (fun w -> not (gone w)) !table;
       List.map (fun w -> w.p) (List.filter (fun w -> w.answer = None) !table))
 
-let ask (caller : Ipc.caller) asker task action timeout =
+let post (caller : Ipc.caller) asker task action =
   let w = with_lock (fun () ->
       let w = { p = { Approvals.id = !next_id; asker; task; action; since = Mynos.time () };
                 pid = caller.Ipc.pid; answer = None } in
@@ -44,16 +44,34 @@ let ask (caller : Ipc.caller) asker task action timeout =
       table := !table @ [ w ];
       w) in
   log "%d: %s asks: %s" w.p.id asker action;
-  let deadline = if timeout > 0. then Mynos.uptime () +. timeout else infinity in
-  let rec wait () =
-    match with_lock (fun () -> w.answer) with
-    | Some a -> Some a
-    | None when Mynos.uptime () >= deadline || gone w -> None
-    | None -> Thread.delay 0.1; wait () in
-  let a = wait () in
-  with_lock (fun () -> table := List.filter (fun x -> x != w) !table);
-  log "%d: %s" w.p.id (match a with Some a -> Approvals.answer_name a | None -> "no answer");
-  a
+  w.p.id
+
+let find id = List.find_opt (fun w -> w.p.Approvals.id = id) !table
+let drop w = table := List.filter (fun x -> x != w) !table
+
+(* the answer to question [id], waiting at most [timeout] seconds (0.:
+   as long as it takes); taken from the table once given *)
+let result id timeout =
+  match with_lock (fun () -> find id) with
+  | None -> failwith (Printf.sprintf "no question %d (answered and taken, withdrawn, or never asked)" id)
+  | Some w ->
+    let deadline = if timeout > 0. then Mynos.uptime () +. timeout else infinity in
+    let rec wait () =
+      match with_lock (fun () -> w.answer) with
+      | Some a -> with_lock (fun () -> drop w); Some a
+      | None when gone w -> with_lock (fun () -> drop w); None
+      (* withdrawn by its asker: whoever waited for it is let go *)
+      | None when not (with_lock (fun () -> List.memq w !table)) -> None
+      | None when Mynos.uptime () >= deadline -> None
+      | None -> Thread.delay 0.1; wait () in
+    wait ()
+
+let ask caller asker task action timeout =
+  let id = post caller asker task action in
+  let r = result id timeout in
+  (* given up: not left in the list *)
+  if r = None then with_lock (fun () -> Option.iter drop (find id));
+  r
 
 let rec wait_new after timeout =
   match List.filter (fun (p : Approvals.pending) -> p.id > after) (pending ()) with
@@ -61,11 +79,15 @@ let rec wait_new after timeout =
     Thread.delay 0.1; wait_new after (timeout -. 0.1)
   | ps -> ps
 
-let answer id a =
+let answer id a note =
   with_lock (fun () ->
-      match List.find_opt (fun w -> w.p.Approvals.id = id && w.answer = None) !table with
-      | Some w -> w.answer <- Some a
-      | None -> failwith (Printf.sprintf "no question %d waits (answered, given up, or never asked)" id))
+      match find id with
+      | Some w when w.answer = None ->
+        w.answer <- Some (a, note);
+        log "%d: %s%s" id (Approvals.answer_name a) (if note = "" then "" else ": " ^ note)
+      | _ -> failwith (Printf.sprintf "no question %d waits (answered, given up, or never asked)" id))
+
+let withdraw id = with_lock (fun () -> Option.iter drop (find id))
 
 let () =
   log "service approvals";
@@ -75,4 +97,7 @@ let () =
           | Approvals.Ask (asker, task, action, timeout) -> ask caller asker task action timeout
           | Approvals.Pending -> pending ()
           | Approvals.Wait (after, timeout) -> wait_new after (Float.min timeout 300.)
-          | Approvals.Answer (id, a) -> answer id a }
+          | Approvals.Answer (id, a, note) -> answer id a note
+          | Approvals.Post (asker, task, action) -> post caller asker task action
+          | Approvals.Result (id, timeout) -> result id timeout
+          | Approvals.Withdraw id -> withdraw id }

@@ -3,13 +3,18 @@
 
 type answer = Yes | No | All
 
+type reply = answer * string
+
 type pending = { id : int; asker : string; task : string; action : string; since : float }
 
 type _ request =
-  | Ask : string * string * string * float -> answer option request
+  | Ask : string * string * string * float -> reply option request
   | Pending : pending list request
   | Wait : int * float -> pending list request
-  | Answer : int * answer -> unit request
+  | Answer : int * answer * string -> unit request
+  | Post : string * string * string -> int request
+  | Result : int * float -> reply option request
+  | Withdraw : int -> unit request
 
 let answer_codec =
   Wire.(variant [
@@ -24,11 +29,15 @@ let pending_codec =
           (pair (pair (field "id" int) (field "asker" string))
              (triple (field "task" string) (field "action" string) (field "since" float))))
 
+let reply_codec = Wire.(option (pair answer_codec (field "note" string)))
+let post_args = Wire.(triple (field "asker" string) (field "task" string) (field "action" string))
+let result_args = Wire.(pair (field "id" int) (field "timeout" float))
+
 let ask_args =
   Wire.(pair (triple (field "asker" string) (field "task" string) (field "action" string))
           (field "timeout" float))
 let wait_args = Wire.(pair (field "id" int) (field "timeout" float))
-let answer_args = Wire.(pair (field "id" int) (field "answer" answer_codec))
+let answer_args = Wire.(triple (field "id" int) (field "answer" answer_codec) (field "note" string))
 
 module Protocol = struct
   let id = "approvals/1"
@@ -39,16 +48,23 @@ module Protocol = struct
       request 0 "ask"
         "Asks a person (asker, what task, what action) and waits for the answer, at most \
          timeout seconds (0: as long as it takes); none if none came."
-        ask_args (Wire.option answer_codec);
+        ask_args reply_codec;
       request ~safe:true 1 "pending" "What waits for an answer, oldest first."
         Wire.unit (Wire.list pending_codec);
       request ~safe:true 2 "wait"
         "What waits with an id above id, as soon as there is some, or nothing after \
          timeout seconds."
         wait_args (Wire.list pending_codec);
-      request 3 "answer" "A person's answer (yes, no, all: yes to the rest of the task) \
-                          to a request that waits."
-        answer_args Wire.unit ]
+      request 3 "answer" "A person's answer (yes, no, all: yes to the rest of the task), \
+                          with a note for the asker (or nothing), to a question that waits."
+        answer_args Wire.unit;
+      request 4 "post" "A question asked without waiting: its id (then result)."
+        post_args Wire.int;
+      request 5 "result"
+        "The answer to a question posted, as soon as it comes, or none after timeout \
+         seconds; the question is gone once answered."
+        result_args reply_codec;
+      request 6 "withdraw" "A question posted, taken back." Wire.(field "id" int) Wire.unit ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -58,21 +74,30 @@ module Protocol = struct
     | Ask (a, t, x, s) -> Wire.write w Wire.int 0; Wire.write w ask_args ((a, t, x), s)
     | Pending -> Wire.write w Wire.int 1
     | Wait (i, s) -> Wire.write w Wire.int 2; Wire.write w wait_args (i, s)
-    | Answer (i, a) -> Wire.write w Wire.int 3; Wire.write w answer_args (i, a)
+    | Answer (i, a, n) -> Wire.write w Wire.int 3; Wire.write w answer_args (i, a, n)
+    | Post (a, t, x) -> Wire.write w Wire.int 4; Wire.write w post_args (a, t, x)
+    | Result (i, s) -> Wire.write w Wire.int 5; Wire.write w result_args (i, s)
+    | Withdraw i -> Wire.write w Wire.int 6; Wire.write w Wire.int i
 
   let read_request r =
     match Wire.read r Wire.int with
     | 0 -> let (a, t, x), s = Wire.read r ask_args in Request (Ask (a, t, x, s))
     | 1 -> Request Pending
     | 2 -> let i, s = Wire.read r wait_args in Request (Wait (i, s))
-    | 3 -> let i, a = Wire.read r answer_args in Request (Answer (i, a))
+    | 3 -> let i, a, n = Wire.read r answer_args in Request (Answer (i, a, n))
+    | 4 -> let a, t, x = Wire.read r post_args in Request (Post (a, t, x))
+    | 5 -> let i, s = Wire.read r result_args in Request (Result (i, s))
+    | 6 -> Request (Withdraw (Wire.read r Wire.int))
     | n -> raise (Wire.Error (Printf.sprintf "approvals: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
-    | Ask _ -> Wire.option answer_codec
+    | Ask _ -> reply_codec
     | Pending -> Wire.list pending_codec
     | Wait _ -> Wire.list pending_codec
     | Answer _ -> Wire.unit
+    | Post _ -> Wire.int
+    | Result _ -> reply_codec
+    | Withdraw _ -> Wire.unit
 end
 
 module I = Ipc.Make (Protocol)

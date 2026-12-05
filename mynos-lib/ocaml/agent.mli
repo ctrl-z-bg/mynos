@@ -22,7 +22,14 @@ type event =
   | Result of { text : string; error : bool }   (** a tool's result *)
   | Note of string                 (** the recording, a stop *)
 
-type answer = Yes | No | All       (** [All]: yes, and to everything after *)
+type answer =
+  | Yes
+  | No
+  | All                            (** yes, and to everything after *)
+  | Noted of answer * string
+      (** an answer with a person's note, given to the model with the
+          tool's result: "yes, but leave the .ml files", "no: write it in
+          /tmp instead" (approvals/1, mynos-hhmr.7) *)
 
 type t
 (** A session: the model, the tools, the conversation so far. *)

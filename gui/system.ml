@@ -529,7 +529,10 @@ let () =
                row of many services, its short form: ML, C) *)
             let label = if n.lang = "OCaml" && w <= 90 then "ML" else n.lang in
             let tag_w = if label = "" then 0 else 8 * String.length label + 6 in
-            if label <> "" && w >= tag_w + 30 then begin
+            (* room for the names' first letters beside it: less in a
+               narrow box, so that a row of fifteen services still says
+               which are OCaml (approvalsd made it fifteen) *)
+            if label <> "" && w >= tag_w + (if w <= 90 then 22 else 30) then begin
               let tx = x + w - tag_w - 3 and ty = y + h - 18 in
               Gfx.fill g tx ty tag_w 15 (if n.lang = "OCaml" then 0xE8762C else 0x5A6670);
               ignore (Gfx.text g (tx + 3) (ty - 1) label 0xFFFFFF)

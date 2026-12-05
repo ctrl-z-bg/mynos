@@ -73,21 +73,27 @@ machine by name. Agents talking to agents is one more typed service.
 - **The owner's limits** (.5): per profile and in all, a day, in llmd;
   `Usage`, `llm -u`. llmd's memory with large pictures measured and cut.
 - **A task's budget** (.6): `agent -b TOKENS`, `-c COST`.
-- **Confirmations as a service** (.7, first step): approvals/1, served
-  by approvalsd. An agent started with `-a SERVICE` (or
+- **Confirmations as a service** (.7): approvals/1, served by
+  approvalsd, started by init. An agent started with `-a SERVICE` (or
   `MYNOS_APPROVALS`) asks it instead of the console and waits; a person
   answers with `approve` (the list, `approve ID y|n|a`, `approve -w` to
   answer as they come), on this machine or on another through the
   bridge (`agent -a pc/approvals` on a Pi, `approve` on the PC). A
-  question whose asker has ended is dropped. The asker says who it is
+  question whose asker has ended is dropped. An answer may carry a note,
+  given to the model with the tool's result: "yes, but…", "no: do this
+  instead". `post`, `result` and `withdraw` let a program ask without
+  waiting and answer itself: the agent window posts its questions and
+  takes the first answer, its own buttons' or another place's. The
+  Approvals window (`approvals.byte`) and a page of httpd, `/approvals`
+  (off until `/disk/approvals.key` holds a key; then a cookie, its forms
+  from this server only) answer them too. The asker says who it is
   (`agent (pid 14) on pi400`, from `/disk/ipc/name`): across machines
   this is its word until the bridge names remote callers (mynos-3vfk.4).
 
 ## Next, as proposed
 
-- The window, a page of httpd and the Telegram bot (.8) answering
-  approvals/1; "yes, but": an answer with a note that goes back to the
-  agent.
+- The Telegram bot (.8) answering approvals/1, with notifications and
+  commands.
 - `agentd` and `agent/1`: the agent of a machine as a service, with the
   symmetric requests above; a task handed to another machine's agent.
 - The board, a task's tree and log; the recorder across machines (a
