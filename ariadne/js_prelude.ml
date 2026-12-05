@@ -354,7 +354,7 @@ let source = {js|
     // the names it may have added to the window's: there as the call returns
     // (the HTML Standard's named properties are live: a script reads an
     // iframe by name right after inserting it)
-    if (changes && namesAdded) { try { namesAdded(op, a); } catch (e) {} }
+    if (changes && namesAdded) { try { namesAdded(op, a, r); } catch (e) {} }
     // custom elements' reactions, before the call returns (CEReactions)
     if (ceRec) ceAttrAfter(ceRec);
     if (selBefore === false && selApplies(typed)) typed[$sel] = { s: 0, e: 0, d: "none" };
@@ -1401,6 +1401,9 @@ let source = {js|
     if (n.nodeType === 1 || n.nodeType === 11) return nodesOf(D("queryAll", n[$h], "script"));
     return [];
   }
+  // an insertion's scripts, as Ariadne's insert with "s" answers (their
+  // count, then theirs; the window's names after them: namesAdded's)
+  const insertedScripts = r => nodesOf(r.slice(1, 1 + 3 * +r[0]));
   function inserted(scripts) {
     const todo = scripts.filter(s => !s[$started]);
     if (todo.length && todo[0].isConnected) todo.forEach(runScript);
@@ -12155,7 +12158,7 @@ let source = {js|
   function nodeInsert(c, ref) {
     needNode(c, "insertBefore");
     if (ref !== null && ref !== undefined) needNode(ref, "insertBefore");
-    const sc = scriptsOf(c); D("insert", this[$h], c[$h], ref ? ref[$h] : ""); inserted(sc); return c;
+    inserted(insertedScripts(D("insert", this[$h], c[$h], ref ? ref[$h] : "", "s"))); return c;
   }
   function nodeReplace(n, o) {
     needNode(n, "replaceChild"); needNode(o, "replaceChild");
@@ -12170,7 +12173,7 @@ let source = {js|
     hasChildNodes() { return firstOf(this) !== null; },
     appendChild(c) {
       needNode(c, "appendChild");
-      const sc = scriptsOf(c); D("insert", this[$h], c[$h], ""); inserted(sc); return c;
+      inserted(insertedScripts(D("insert", this[$h], c[$h], "", "s"))); return c;
     },
     insertBefore(c, ref) { return nodeInsert.call(this, c, ref); },
     replaceChild(n, o) { return nodeReplace.call(this, n, o); },
@@ -13686,7 +13689,10 @@ let source = {js|
       const r = D("moTake", ceObserver);
       const [recs] = readRecords(r, 0, Infinity);
       if (!recs.length) break;
-      const sel = [...definitions.values()].map(d => d.localName).join(", ");
+      // (the definitions' names as one selector, made again only after a
+      // definition: YouTube's hundreds, joined at each change of the tree)
+      if (ceSel === null) ceSel = [...definitions.values()].map(d => d.localName).join(", ");
+      const sel = ceSel;
       const each = (n, f) => {
         if (n.nodeType === 1 && (n[$ceState] !== undefined || definitions.has(n.localName) || n[$is])) f(n);
         if (sel && (n.nodeType === 1 || n.nodeType === 11)) for (const e of nodesOf(D("queryAllDeep", n[$h], sel))) f(e);
@@ -13706,7 +13712,7 @@ let source = {js|
       } });
     } } finally { ceBusy = false; }
   }
-  let ceBusy = false;
+  let ceBusy = false, ceSel = null;
   class CustomElementRegistry {
     constructor() { if (!internal) throw new TypeError("Illegal constructor"); }
     define(name, ctor, options = {}) {
@@ -13747,7 +13753,7 @@ let source = {js|
           }
         def = { name, localName, ctor, observed, callbacks, formAssociated, stack: [] };
       } finally { defining = false; }
-      definitions.set(name, def); byConstructor.set(ctor, def); byPrototype.set(ctor.prototype, def);
+      definitions.set(name, def); byConstructor.set(ctor, def); byPrototype.set(ctor.prototype, def); ceSel = null;
       // the reactions start: the document's insertions and removals watched
       // (in shadow trees too: "x", the insertion and removal steps' shadow-including descendants)
       if (ceObserver === null) { ceObserver = D("moNew")[0]; D("moObserve", ceObserver, g.document[$h], "csx", "-"); ceAfter = ceAfterMutation; }
@@ -14329,8 +14335,10 @@ let source = {js|
   // a change's names, at once: those of what it inserted, or of the element
   // whose id, name or content it set (a name it took away goes at the next
   // refresh, before the next script, timer or event)
-  namesAdded = (op, a) => {
+  namesAdded = (op, a, r) => {
     if (!g.document) return;
+    // (an insertion's with "s": the names in its answer, after its scripts)
+    if (op === "insert" && a.length > 3) { for (const n of r.slice(1 + 3 * +r[0])) defineNamed(n); return; }
     const within = h => {
       // (a text node, a comment: no names)
       const o = objects.get(h);
@@ -15184,15 +15192,22 @@ let source = {js|
       return false;
     };
     const illegal = () => new TypeError("Illegal invocation");
+    // a platform node: its own handle (a string; ImageData's own $h is its
+    // height) or an Attr's local name, which it keeps once given: the
+    // objects found so, remembered (the check ran at each getter and
+    // method of every node, a descriptor made each time: a third of jsd's
+    // own time in a page's DOM loops; mynos-3a9g.89.1)
+    const branded = new WeakSet();
+    const platform = o => branded.has(o)
+      || ((typeof Object.getOwnPropertyDescriptor(o, $h)?.value === "string" || Object.prototype.hasOwnProperty.call(o, $local))
+          && (branded.add(o), true));
     for (const k of Object.getOwnPropertyNames(g)) {
       let C;
       try { C = g[k]; } catch (e) { continue; }
       if (typeof C !== "function" || !C.prototype || (C !== Node && !(C.prototype instanceof Node))) continue;
       const P = C.prototype, name = C.name;
       // (its own fields alone: a getter read here would be this check's again)
-      const ok = o => o !== null && typeof o === "object"
-                      && (typeof Object.getOwnPropertyDescriptor(o, $h)?.value === "string" || Object.prototype.hasOwnProperty.call(o, $local))
-                      && (o instanceof C || sameInterface(o, name));
+      const ok = o => o !== null && typeof o === "object" && platform(o) && (o instanceof C || sameInterface(o, name));
       for (const key of Reflect.ownKeys(P)) {
         if (key === "constructor") continue;
         const d = Object.getOwnPropertyDescriptor(P, key);
@@ -18264,7 +18279,9 @@ let url_polyfill = {js|
     const hit = parseCache.get(k);
     if (hit !== undefined) return hit === null ? null : cloneRecord(hit);
     let b = null, r = null;
-    if (sb !== undefined) b = basicParse(sb, null);
+    // (the base, the document's mostly: its record from the cache too, a
+    // miss being a URL not seen, YouTube's pings, the base the same)
+    if (sb !== undefined) b = parseOrNull(sb);
     if (sb === undefined || b) r = basicParse(su, b);
     if (parseCache.size >= 4000) parseCache.clear();
     parseCache.set(k, r ? cloneRecord(r) : null);

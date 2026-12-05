@@ -805,7 +805,7 @@ let box_of t n =
     List.map string_of_int ([ x; y; w; h ] @ Array.to_list b @ laid)
   | None -> []
 
-let call_ t op (args : string list) : string list =
+let rec call_ t op (args : string list) : string list =
   let h n = [ handle t n; type_tag n; node_name n ] in
   let opt = function Some n -> h n | None -> [] in
   let many l = List.concat_map h l in
@@ -1403,6 +1403,19 @@ let call_ t op (args : string list) : string list =
     let before = if before = "" then None else Some (node t before) in
     ignore (Nodes.pre_insert (node t c) (node t p) before);
     changed (); []
+  (* appendChild's, insertBefore's in one call (three were: a page's
+     element insertions, YouTube's, made 3 round trips each): the scripts
+     the node brings, asked before (the prelude's scriptsOf: an HTML
+     script itself, else those in its subtree), their count first; then
+     the names it adds to the window's, asked after (namedProps) *)
+  | "insert", [ p; c; before; "s" ] ->
+    let cn = node t c in
+    let ty = node_type cn in
+    let scripts = if ty = 1 && node_name cn = "SCRIPT" then h cn
+      else if ty = 1 || ty = 11 then call_ t "queryAll" [ c; "script" ] else [] in
+    ignore (call_ t "insert" [ p; c; before ]);
+    let names = if ty = 1 || ty = 11 then call_ t "namedProps" [ c ] else [] in
+    string_of_int (List.length scripts / 3) :: scripts @ names
   | "remove", [ n ] -> Nodes.remove (node t n); changed (); []
   (* ---- mutation observers (§4.3): options as flags (c a d s A D: childList,
      attributes, characterData, subtree, attributeOldValue,
@@ -2028,10 +2041,15 @@ let call_measured t op args =
       | ("setAttr" | "removeAttr" | "toggleAttr"), n :: name :: _ when name <> "style" ->
         (match node t n with e -> Some (Dom.attr e (String.lowercase_ascii name)) | exception _ -> None)
       | _ -> None in
-    let key = match op, args with
-      | "setAttr", [ n; k; v ] ->
+    (* (the trace's key, made only for a change; an attribute's: whether
+       its value was the same, as it was before the call) *)
+    let same = match op, args with
+      | "setAttr", [ n; k; v ] -> (match node t n with e -> Dom.attr e k = Some v | exception _ -> false)
+      | _ -> false in
+    let key () = match op, args with
+      | "setAttr", [ n; k; _ ] ->
         (match node t n with
-         | e -> Printf.sprintf "setAttr %s.%s%s" (node_name e) k (if Dom.attr e k = Some v then " (same)" else "")
+         | e -> Printf.sprintf "setAttr %s.%s%s" (node_name e) k (if same then " (same)" else "")
          | exception _ -> op)
       | "removeChild", [ _; c ] -> (match node t c with e -> "removeChild " ^ node_name e | exception _ -> op)
       | _ -> op in
@@ -2040,6 +2058,7 @@ let call_measured t op args =
     (* (the operations that changed the tree, counted: the trace's) *)
     if t.version <> v0 then
       Mutex.protect changes_lock (fun () ->
+          let key = key () in
           Hashtbl.replace changes_by_op key (1 + Option.value (Hashtbl.find_opt changes_by_op key) ~default:0));
     Option.iter (fun (e, ty, old_mode, old_value) ->
         if Forms.type_of e <> ty then Forms.type_changed e ~old_mode ~old_value) input;
