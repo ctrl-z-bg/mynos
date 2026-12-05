@@ -1888,6 +1888,15 @@ and rom_table line (e : Syntax.expr) = match e.e with
    (taken: not born again), after the rooms' bits *)
 and once_mark (a : actor_info) slot =
   match List.assoc_opt "__once" a.afields, !worlds with
+  | Some f, [] ->
+    (* a BitmapWorld of rooms (lib's): its once_take *)
+    (match List.find_map (fun (w, _) -> match Hashtbl.find_opt globals ("__" ^ w ^ "_once_take") with
+         | Some (GProc p, _) -> Some p | _ -> None) !Lib.bitmap_rooms with
+     | Some p ->
+       let id = mk (Ix (f, slot)) U8 in
+       [ SIf (mk (Cmp ("!=", id, mk (K 255) U8)) Bool,
+              [ SExpr (mk (Callp (p, [ id ])) Void); SSetIx (f, slot, mk (K 255) U8) ], []) ]
+     | None -> [])
   | Some f, (_, w) :: _ ->
     let id = mk (Ix (f, slot)) U8 in
     let at = mk (B ("+", mk (K (4 * w.w_h * w.w_cols * w.w_rows)) U16, mk (Cast (mk (B (">>", id, mk (K 3) U8)) U8)) U16)) U16 in
@@ -2219,7 +2228,8 @@ let run_loop sc line first =
       if not (List.mem p.pname sc.proc.calls) then sc.proc.calls <- p.pname :: sc.proc.calls;
       [ SExpr (mk (Callp (p, [])) Void) ]
     | _ -> [] in
-  (if !screen_set then [] else [ SCmd (Screen "tiles") ])
+  (* (a world of rooms drawn in screen 5: its screen from the start) *)
+  (if !screen_set then [] else [ SCmd (Screen (if !Lib.bitmap_rooms <> [] then "bitmap16" else "tiles")) ])
   @ boot
   @ [ SSet (zt_next, mk (K (first.sc_index + 1)) U8);
     SLoop ([ SCmd WaitFrame ]
@@ -2609,6 +2619,10 @@ and stmt sc (st : Syntax.stmt) : st list =
     (match e.e with
      | Call _ | Spawn _ -> [ SExpr (elab sc None e) ]
      | Field ({ e = Name w; _ }, _) when List.mem_assoc w !worlds || is_scroller w -> [ SExpr (elab sc None e) ]
+     (* an object's procedure without arguments, without brackets
+        (level.start of a BitmapWorld of rooms) *)
+     | Field ({ e = Name o; _ }, m) when (match Hashtbl.find_opt globals (Printf.sprintf "__%s_%s" o m) with
+         | Some (GProc p, _) -> p.params = [] | _ -> false) -> [ SExpr (elab sc None e) ]
      | _ -> err line "this value is computed and dropped: assign it or call something")
   | Local (n, t, e) ->
     let t = Option.map (ty_of line) t in
@@ -4769,7 +4783,8 @@ let check (decls : Syntax.decl list) : game =
         if kind <> "png" then err line "image %s = png \"FILE\" cells (w, h) palette P" n;
         if !build_target <> "msx2" then err line "image %s: the MSX2's bitmap screens (this build is for %s)" n !build_target;
         let opt k = match List.assoc_opt k opts with Some (Some e) -> Some e | _ -> None in
-        List.iter (fun (k, _) -> if not (List.mem k [ "cells"; "palette"; "count"; "mode"; "opaque" ]) then err line "image … %s?" k) opts;
+        (* (names "a b …": a world's legend's cells, read by lib) *)
+        List.iter (fun (k, _) -> if not (List.mem k [ "cells"; "palette"; "count"; "mode"; "opaque"; "names" ]) then err line "image … %s?" k) opts;
         (* mode 8 (screen 8): a GRB332 byte a pixel, no palette (msxdsl's
            grb332: green and red the nearest of 8 levels, blue of 4; 0 the
            transparent colour, so black is 1 unless the picture is opaque) *)
@@ -5642,9 +5657,20 @@ let check (decls : Syntax.decl list) : game =
           (* max n: up to n steps a frame, each while A is out of the margins *)
           Some (an, (once [ SSet (zs_moved, step_of s 0) ] :: List.init (mx - 1) (fun _ -> once [])) @ reach)) !scrollers in
     let named_updates = List.map2 (fun (n, _) u -> n, u) (List.filter (fun (_, a) -> List.mem_assoc "update" a.amethods) (List.rev !actors)) updates in
+    (* a BitmapWorld of rooms (lib's): its hero's step after the hero's
+       behaviour; no actor while a room is drawn (its phase DRAWING, 2) *)
+    let bproc nm = match Hashtbl.find_opt globals nm with Some (GProc p, _) -> Some p | _ -> None in
+    let hero_steps = hero_steps @ List.filter_map (fun (w, h) ->
+        match bproc ("__" ^ w ^ "_hero_step") with
+        | Some p -> zupdate.calls <- p.pname :: zupdate.calls; Some (h, SExpr (mk (Callp (p, [])) Void))
+        | None -> None) !Lib.bitmap_rooms in
     let updates = List.concat_map (fun (n, u) ->
         Option.to_list u @ (match List.assoc_opt n follows with Some f -> f | None -> [])
         @ List.filter_map (fun (h, st) -> if h = n then Some st else None) hero_steps) named_updates in
+    let updates = List.fold_left (fun acc (w, _) ->
+        match Hashtbl.find_opt globals ("__" ^ w ^ "_phase") with
+        | Some (GVar ph, _) when acc <> [] -> [ SIf (mk (Cmp ("!=", mk (V ph) U8, mk (K 2) U8)) Bool, acc, []) ]
+        | _ -> acc) updates !Lib.bitmap_rooms in
     List.iter (fun (n, _) -> if not (List.mem_assoc n named_updates) then err 0 "follow %s: it has no behaviour to follow" n) follows;
     (* lives … out S after k: the frames left, then go S *)
     let over_t = if not !uses_over_t then [] else

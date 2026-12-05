@@ -55,6 +55,9 @@ let wave_counters : string list ref = ref []
    every frame after the scene's update (a formation's march) *)
 let enter_procs : string list ref = ref []
 let frame_procs : string list ref = ref []
+(* the BitmapWorlds of rooms (world … cells IMG), known before the actors
+   are expanded (their topdown hero's input off while a room fades out) *)
+let bitmap_room_names : string list ref = ref []
 
 (* a line's words, after its keyword: `jump sound S`, `moves wave vx -1.0
    period 64 …`: the options as name, value; flags without a value *)
@@ -990,12 +993,17 @@ let expand_actor ctx (dline : int) (a : actor) =
       let knock = match opt_of hw "knock", opt_of hw "for" with
         | Some v, Some n -> Some (int_of_float (Float.round (rv (num_f dline v))), rt (int_of dline n))
         | None, None -> None | _ -> err dline "hurt … knock v for n" in
+      (* on a BitmapWorld of rooms no input while the room fades out (its
+         phase LEAVING, 1: msxdsl's adventure kit) *)
+      let steer = if List.mem w !bitmap_room_names
+        then Printf.sprintf "steer_(move.x if %s.phase != 1 else 0, move.y if %s.phase != 1 else 0)" w w
+        else "steer_(move.x, move.y)" in
       pr "    proc control():\n        if safe > 0: safe -= 1\n";
       (* knocked: the push's velocity, then still at its end (its last
          step does not carry it across a room's edge) *)
       (match knock with
-       | Some _ -> pr "        if knock_t == 0: steer_(move.x, move.y)\n        move_()\n        if knock_t > 0:\n            knock_t -= 1\n            if knock_t == 0:\n                vx = 0\n                vy = 0\n"
-       | None -> pr "        steer_(move.x, move.y)\n        move_()\n");
+       | Some _ -> pr "        if knock_t == 0: %s\n        move_()\n        if knock_t > 0:\n            knock_t -= 1\n            if knock_t == 0:\n                vx = 0\n                vy = 0\n" steer
+       | None -> pr "        %s\n        move_()\n" steer);
       pr "        look_()\n";
       if not (has_method "update") then pr "    update:
         control()
@@ -1660,74 +1668,23 @@ let csv_rows line path =
   |> List.filter (fun l -> l <> "" && l.[0] <> '#')
   |> List.map (fun l -> List.map String.trim (String.split_on_char ',' l))
 
-let bitmap_world_text pal_files line n opts =
+(* the BitmapWorld's procedures (both forms): the map (16 x rh cells a
+   room, rooms in order), the cells' flags, the front's constants (extra)
+   and its spawn procedure (spawn, with @ for the world's prefix) *)
+let bitmap_core pal_files line n opts ~data ~flags ~names ~rh ~cols ~nrooms ~extra ~spawn =
   let get k = match List.assoc_opt k opts with Some (Some e) -> Some e | _ -> None in
-  List.iter (fun (k, _) -> if not (List.mem k [ "rooms"; "cells"; "flags"; "palette"; "top"; "bottom"; "page"; "fade";
-                                                "spawns"; "pools"; "lines"; "canvas";
-                                                "fade_out"; "fade_in"; "cells_per_frame"; "bank" ]) then
-                err line "BitmapWorld(%s …): not yet" k) opts;
-  let str k = match get k with Some { e = Str s; _ } -> Some s | Some _ -> err line "BitmapWorld(%s \"FILE\")" k | None -> None in
   let nm k = match get k with Some { e = Name s; _ } -> s | _ -> err line "BitmapWorld(%s NAME)" k in
   let num k d = match get k with Some e -> int_of line e | None -> d in
-  let rooms = match str "rooms" with Some f -> f | None -> err line "BitmapWorld(rooms \"f.csv\")" in
   let img = nm "cells" and pal = nm "palette" in
-  let top = num "top" 0 and bottom = num "bottom" 0 and page = num "page" 0 and fade = num "fade" 8 in
-  let lines = num "lines" 212 in
-  let rh = (lines - top - bottom) / 16 in
-  (* cells_per_frame (a, b): a at 60 Hz (b, at 50, not yet told apart) *)
+  let top = num "top" 0 and page = num "page" 0 and fade = num "fade" 8 in
   let cpf = match get "cells_per_frame" with
     | Some e -> (match ints_of line e with [ a; _ ] | [ a ] -> a | _ -> err line "cells_per_frame (a, b)")
     | None -> 12 in
-  (* fade_out F, fade_in F: fade(A, B, fade) tables (their first palette
-     A, skipped: msxdsl's fade_to); else made from the palette *)
   let fade_tab k = match get k with
     | Some { e = Name f; _ } -> Some f
     | Some _ -> err line "BitmapWorld(%s F): a fade(A, B, n) table" k
     | None -> None in
   let fo = fade_tab "fade_out" and fi_t = fade_tab "fade_in" in
-  let grid = List.map (fun r -> List.map (fun v -> match int_of_string_opt v with Some k -> k
-                                                                                 | None -> err line "%s: %s is not a cell" rooms v) r)
-      (csv_rows line rooms) in
-  let gh = List.length grid and gw = match grid with r :: _ -> List.length r | [] -> err line "%s: no rows" rooms in
-  if gw mod 16 <> 0 || rh < 1 || gh mod rh <> 0 then err line "%s: %d x %d cells: rooms of 16 x %d side by side" rooms gw gh rh;
-  let g = Array.of_list (List.map Array.of_list grid) in
-  let cols = gw / 16 and nrooms = (gw / 16) * (gh / rh) in
-  let data = List.concat (List.init nrooms (fun r ->
-      let rx = r mod cols and ry = r / cols in
-      List.concat (List.init rh (fun y -> List.init 16 (fun x -> g.(ry * rh + y).(rx * 16 + x)))))) in
-  (* the flags (and the cells' names: W.name is a cell's number) *)
-  let flags, names = match str "flags" with
-    | Some f ->
-      (match csv_rows line f with
-       | head :: rows ->
-         let ci k = match List.find_index (( = ) k) head with Some i -> i | None -> err line "%s: no column %s" f k in
-         let c = ci "cell" and fl = ci "flags" in
-         let nmi = List.find_index (( = ) "name") head in
-         let fs = List.map (fun r -> int_of_string (List.nth r c), int_of_string (List.nth r fl)) rows in
-         let mx = List.fold_left (fun m (k, _) -> max m k) 0 fs in
-         Array.to_list (Array.init (mx + 1) (fun k -> match List.assoc_opt k fs with Some v -> v | None -> 0)),
-         (match nmi with Some i -> List.map (fun r -> List.nth r i, int_of_string (List.nth r c)) rows | None -> [])
-       | [] -> err line "%s: no lines" f)
-    | None -> [ 0 ], [] in
-  (* the spawns: room, kind, x, y; a kind is a pool (Slime for slime) or
-     the hero (W.hero_room, hero_x, hero_y) *)
-  let pools = match get "pools" with
-    | Some { e = List l; _ } -> List.map (fun (e : expr) -> match e.e with Name p -> p | _ -> err line "pools [A, B]") l
-    | Some _ -> err line "pools [A, B]" | None -> [] in
-  let spawns = match str "spawns" with
-    | Some f -> (match csv_rows line f with
-        | _ :: rows -> List.map (fun r -> match r with
-            | room :: kind :: x :: y :: _ -> int_of_string room, kind, int_of_string x, int_of_string y
-            | _ -> err line "%s: room,kind,x,y" f) rows
-        | [] -> [])
-    | None -> [] in
-  (* a kind without a pool (the hero, a boss): its first spawn as constants *)
-  let singles = List.fold_left (fun acc (r, k, x, y) ->
-      if List.exists (fun p -> String.lowercase_ascii p = k) pools || List.mem_assoc k acc then acc
-      else acc @ [ k, (r, x, y) ]) [] spawns in
-  let sp = List.filter_map (fun (r, k, x, y) ->
-      match List.find_index (fun p -> String.lowercase_ascii p = k) pools with
-      | Some i -> Some (r, i, x, y) | None -> None) spawns in
   let b = Buffer.create 8192 in
   let pr fmt = Printf.bprintf b fmt in
   let p = "__" ^ n ^ "_" in
@@ -1738,16 +1695,9 @@ let bitmap_world_text pal_files line n opts =
   pr "const %sCOLS = %d\nconst %sROWS = %d\nconst %sSIZE = %d\nconst %sTOP = %d\nconst %sNROOMS = %d\n" p cols p rh p (16 * rh) p top p nrooms;
   pr "const %sROOM_TOP = %d\nconst %sROOM_BOTTOM = %d\nconst %sCPF = %d\n" p top p (top + 16 * rh) p cpf;
   pr "const %sLEAVING = 1\nconst %sDRAWING = 2\nconst %sENTERING = 3\nconst %sFADE = %d\n" p p p p fade;
-  List.iter (fun (k, (r, x, y)) -> pr "const %s%s_room = %d\nconst %s%s_x = %d\nconst %s%s_y = %d\n" p k r p k x p k y) singles;
-  if sp <> [] then begin
-    let col f = ints (List.map f sp) in
-    pr "const %ssp_room: rom u8[] = [%s]\n" p (col (fun (r, _, _, _) -> r));
-    pr "const %ssp_kind: rom u8[] = [%s]\n" p (col (fun (_, k, _, _) -> k));
-    pr "const %ssp_x: rom u8[] = [%s]\n" p (col (fun (_, _, x, _) -> x));
-    pr "const %ssp_y: rom u8[] = [%s]\n" p (col (fun (_, _, _, y) -> y))
-  end;
   List.iter (fun v -> pr "var %s%s: u8 = 0\n" p v) [ "cur"; "rx"; "ry"; "phase"; "loaded"; "nrx"; "nry"; "rcell"; "rpass"; "fi";
                                                      "entry_x"; "entry_y" ];
+  pr "%s" extra;
   (* the pages: its own, or a Canvas's (canvas C: the boss's flips) *)
   let canvas = match get "canvas" with Some { e = Name c; _ } -> Some c | Some _ -> err line "canvas C" | None -> None in
   if canvas = None then pr "var %sfront: u8 = %d\nvar %sback: u8 = %d\n" p page p (page + 1);
@@ -1777,15 +1727,9 @@ let bitmap_world_text pal_files line n opts =
         ld de,{&@room}
         ld bc,{@SIZE}
         ldir
-proc @spawn():
 |});
-  if pools <> [] then pr "    clear %s\n" (String.concat ", " pools);
-  if sp <> [] then begin
-    pr "    for i in 0..%d:\n        if %ssp_room[i] == %scur:\n            let k: u8 = %ssp_kind[i]\n" (List.length sp) p p p;
-    List.iteri (fun i pool ->
-        pr "            %s k == %d: spawn %s(x = ufix(%ssp_x[i]), y = ufix(%ssp_y[i]))\n" (if i = 0 then "if" else "elif") i pool p p) pools
-  end;
-  pr "    pass\n";
+  (* the room's spawns (the front's: a CSV's pools, a legend's) *)
+  pr "%s" (tpl spawn);
   pr "%s" (tpl {|proc @flags_at(px: u8, py: u8) -> u8:
     # the flags of the cell under (px, py), 0 outside the room (msxdsl's,
     # ~150 T: the collisions call it most)
@@ -2036,6 +1980,379 @@ proc @change_room(rx: u8, ry: u8):
         else if String.starts_with ~prefix:("const " ^ p ^ "map:") l then l ^ bk
         else l)
     |> String.concat "\n"
+
+let bitmap_world_text pal_files line n opts =
+  let get k = match List.assoc_opt k opts with Some (Some e) -> Some e | _ -> None in
+  List.iter (fun (k, _) -> if not (List.mem k [ "rooms"; "cells"; "flags"; "palette"; "top"; "bottom"; "page"; "fade";
+                                                "spawns"; "pools"; "lines"; "canvas";
+                                                "fade_out"; "fade_in"; "cells_per_frame"; "bank" ]) then
+                err line "BitmapWorld(%s …): not yet" k) opts;
+  let str k = match get k with Some { e = Str s; _ } -> Some s | Some _ -> err line "BitmapWorld(%s \"FILE\")" k | None -> None in
+  let nm k = match get k with Some { e = Name s; _ } -> s | _ -> err line "BitmapWorld(%s NAME)" k in
+  let num k d = match get k with Some e -> int_of line e | None -> d in
+  let rooms = match str "rooms" with Some f -> f | None -> err line "BitmapWorld(rooms \"f.csv\")" in
+  let img = nm "cells" and pal = nm "palette" in
+  let top = num "top" 0 and bottom = num "bottom" 0 and page = num "page" 0 and fade = num "fade" 8 in
+  let lines = num "lines" 212 in
+  let rh = (lines - top - bottom) / 16 in
+  (* cells_per_frame (a, b): a at 60 Hz (b, at 50, not yet told apart) *)
+  let cpf = match get "cells_per_frame" with
+    | Some e -> (match ints_of line e with [ a; _ ] | [ a ] -> a | _ -> err line "cells_per_frame (a, b)")
+    | None -> 12 in
+  (* fade_out F, fade_in F: fade(A, B, fade) tables (their first palette
+     A, skipped: msxdsl's fade_to); else made from the palette *)
+  let fade_tab k = match get k with
+    | Some { e = Name f; _ } -> Some f
+    | Some _ -> err line "BitmapWorld(%s F): a fade(A, B, n) table" k
+    | None -> None in
+  let fo = fade_tab "fade_out" and fi_t = fade_tab "fade_in" in
+  let grid = List.map (fun r -> List.map (fun v -> match int_of_string_opt v with Some k -> k
+                                                                                 | None -> err line "%s: %s is not a cell" rooms v) r)
+      (csv_rows line rooms) in
+  let gh = List.length grid and gw = match grid with r :: _ -> List.length r | [] -> err line "%s: no rows" rooms in
+  if gw mod 16 <> 0 || rh < 1 || gh mod rh <> 0 then err line "%s: %d x %d cells: rooms of 16 x %d side by side" rooms gw gh rh;
+  let g = Array.of_list (List.map Array.of_list grid) in
+  let cols = gw / 16 and nrooms = (gw / 16) * (gh / rh) in
+  let data = List.concat (List.init nrooms (fun r ->
+      let rx = r mod cols and ry = r / cols in
+      List.concat (List.init rh (fun y -> List.init 16 (fun x -> g.(ry * rh + y).(rx * 16 + x)))))) in
+  (* the flags (and the cells' names: W.name is a cell's number) *)
+  let flags, names = match str "flags" with
+    | Some f ->
+      (match csv_rows line f with
+       | head :: rows ->
+         let ci k = match List.find_index (( = ) k) head with Some i -> i | None -> err line "%s: no column %s" f k in
+         let c = ci "cell" and fl = ci "flags" in
+         let nmi = List.find_index (( = ) "name") head in
+         let fs = List.map (fun r -> int_of_string (List.nth r c), int_of_string (List.nth r fl)) rows in
+         let mx = List.fold_left (fun m (k, _) -> max m k) 0 fs in
+         Array.to_list (Array.init (mx + 1) (fun k -> match List.assoc_opt k fs with Some v -> v | None -> 0)),
+         (match nmi with Some i -> List.map (fun r -> List.nth r i, int_of_string (List.nth r c)) rows | None -> [])
+       | [] -> err line "%s: no lines" f)
+    | None -> [ 0 ], [] in
+  (* the spawns: room, kind, x, y; a kind is a pool (Slime for slime) or
+     the hero (W.hero_room, hero_x, hero_y) *)
+  let pools = match get "pools" with
+    | Some { e = List l; _ } -> List.map (fun (e : expr) -> match e.e with Name p -> p | _ -> err line "pools [A, B]") l
+    | Some _ -> err line "pools [A, B]" | None -> [] in
+  let spawns = match str "spawns" with
+    | Some f -> (match csv_rows line f with
+        | _ :: rows -> List.map (fun r -> match r with
+            | room :: kind :: x :: y :: _ -> int_of_string room, kind, int_of_string x, int_of_string y
+            | _ -> err line "%s: room,kind,x,y" f) rows
+        | [] -> [])
+    | None -> [] in
+  (* a kind without a pool (the hero, a boss): its first spawn as constants *)
+  let singles = List.fold_left (fun acc (r, k, x, y) ->
+      if List.exists (fun p -> String.lowercase_ascii p = k) pools || List.mem_assoc k acc then acc
+      else acc @ [ k, (r, x, y) ]) [] spawns in
+  let sp = List.filter_map (fun (r, k, x, y) ->
+      match List.find_index (fun p -> String.lowercase_ascii p = k) pools with
+      | Some i -> Some (r, i, x, y) | None -> None) spawns in
+  let p = "__" ^ n ^ "_" in
+  let ints l = String.concat ", " (List.map string_of_int l) in
+  let ex = Buffer.create 256 in
+  List.iter (fun (k, (r, x, y)) -> Printf.bprintf ex "const %s%s_room = %d\nconst %s%s_x = %d\nconst %s%s_y = %d\n" p k r p k x p k y) singles;
+  if sp <> [] then begin
+    let col f = ints (List.map f sp) in
+    Printf.bprintf ex "const %ssp_room: rom u8[] = [%s]\n" p (col (fun (r, _, _, _) -> r));
+    Printf.bprintf ex "const %ssp_kind: rom u8[] = [%s]\n" p (col (fun (_, k, _, _) -> k));
+    Printf.bprintf ex "const %ssp_x: rom u8[] = [%s]\n" p (col (fun (_, _, x, _) -> x));
+    Printf.bprintf ex "const %ssp_y: rom u8[] = [%s]\n" p (col (fun (_, _, _, y) -> y))
+  end;
+  let sb = Buffer.create 256 in
+  Printf.bprintf sb "proc @spawn():\n";
+  if pools <> [] then Printf.bprintf sb "    clear %s\n" (String.concat ", " pools);
+  if sp <> [] then begin
+    Printf.bprintf sb "    for i in 0..%d:\n        if @sp_room[i] == @cur:\n            let k: u8 = @sp_kind[i]\n" (List.length sp);
+    List.iteri (fun i pool ->
+        Printf.bprintf sb "            %s k == %d: spawn %s(x = ufix(@sp_x[i]), y = ufix(@sp_y[i]))\n" (if i = 0 then "if" else "elif") i pool) pools
+  end;
+  Printf.bprintf sb "    pass\n";
+  bitmap_core pal_files line n opts ~data ~flags ~names ~rh ~cols ~nrooms ~extra:(Buffer.contents ex) ~spawn:(Buffer.contents sb)
+
+(* BitmapWorld rooms in the world's own form (LIBRARY L2, D1): `world W =
+   rooms "f.txt" cells IMG [top T] [lines L] [bottom B] [fade N] …` and a
+   legend by character, as a world of tiles: the same map file (16 x ROWS
+   characters a room), the same flags and actions (pickup, key, door,
+   switch, exit, hazard), the same spawns (on a tile, with fields, once),
+   the cells remembered; the room change by the hero's edges, through the
+   fades (msxdsl's change_room / room_step, the adventure kit's MSX2
+   game). The worlds made so, their heroes: check runs the hero's step
+   after its behaviour and no actor while a room is drawn *)
+let bitmap_rooms : (string * string) list ref = ref []
+
+let bitmap_rooms_text pal_files decls line (w : world) =
+  let n = w.wname and opts = w.wopts in
+  let get k = match List.assoc_opt k opts with Some (Some e) -> Some e | _ -> None in
+  let num k d = match get k with Some e -> int_of line e | None -> d in
+  List.iter (fun (k, _) -> if not (List.mem k [ "cells"; "top"; "bottom"; "lines"; "fade"; "palette"; "page"; "cells_per_frame";
+                                                "fade_out"; "fade_in" ]) then
+                err line "world … cells … %s: not yet" k) opts;
+  let img = match get "cells" with Some { e = Name s; _ } -> s | _ -> err line "world … cells IMG" in
+  (* the image: its cells' names (names "a b …") and its palette *)
+  let iopts = match List.find_map (fun d -> match d.d with
+      | Asset ("image", i, _, _, o) when i = img -> Some o | _ -> None) decls with
+    | Some o -> o | None -> err line "%s is not an image" img in
+  let cnames = match opt_of iopts "names" with
+    | Some { e = Str s; _ } -> List.filter (( <> ) "") (String.split_on_char ' ' s)
+    | _ -> err line "image %s … names \"a b …\": the world's legend names its cells" img in
+  let opts = if get "palette" <> None then opts else match opt_of iopts "palette" with
+      | Some e -> opts @ [ "palette", Some e ] | None -> err line "world … cells %s: a palette (the image's, or palette P)" img in
+  let top = num "top" 0 and bottom = num "bottom" 0 and lines = num "lines" 212 in
+  let rh = (lines - top - bottom) / 16 in
+  if rh < 1 then err line "world … cells: %d lines from %d, %d under: no room" lines top bottom;
+  let kind t = match List.find_index (( = ) t) cnames with Some i -> i | None -> err line "%s is not a cell of %s" t img in
+  let nk = List.length cnames in
+  let empty = match List.find_index (( = ) "empty") cnames with Some i -> i | None -> 0 in
+  (* the flags (LIBRARY L0, L17) and the actions, by cell kind *)
+  let flags = Array.make nk 0 and gflags = ref [] and actions = ref [] in
+  let gbit f = match List.assoc_opt f !gflags with
+    | Some b -> b
+    | None -> let used = List.length !gflags in
+      if used = 3 then err line "%s: the game has three flags of its own at most (bits 5..7)" f;
+      let b = 32 lsl used in gflags := !gflags @ [ f, b ]; b in
+  let lib_flags = [ "solid", 1; "ladder", 2; "hazard", 4; "pickup", 8; "platform", 16 ] in
+  let strip_comma = function TOp "," :: r -> r | r -> r in
+  let tile_line l k toks =
+    let set b = flags.(k) <- flags.(k) lor b in
+    let rec go = function
+      | [] -> ()
+      | TName "pickup" :: r -> set 8; actions := (k, `Pickup r, l) :: !actions
+      | TName "key" :: TName c :: r -> set 8; set (gbit "key"); actions := (k, `Key (c, strip_comma r), l) :: !actions
+      | TName "door" :: r ->
+        set 1; set (gbit "door");
+        let c, r = match r with TName "opens" :: TName "with" :: TName c :: r -> Some c, r | r -> None, r in
+        actions := (k, `Door (c, strip_comma r), l) :: !actions
+      | TName "switch" :: r ->
+        let b, r = match r with TName "becomes" :: TName t :: r -> Some (kind t), r | r -> None, r in
+        actions := (k, `Switch (b, strip_comma r), l) :: !actions
+      | TName "exit" :: r ->
+        set (gbit "exit");
+        let rec split acc = function TOp ":" :: s -> List.rev acc, s | t :: s -> split (t :: acc) s | [] -> err l "exit [if C]: STATEMENT" in
+        let c, st = split [] r in
+        let c = match c with TName "if" :: c -> c | [] -> [] | _ -> err l "exit [if C]: STATEMENT" in
+        actions := (k, `Exit (c, st), l) :: !actions
+      | TName f :: r when List.mem_assoc f lib_flags -> set (List.assoc f lib_flags); go r
+      | TName (("say" | "on" | "spawn") as x) :: _ -> err l "%s (a cell's action): not yet" x
+      | TName f :: r -> set (gbit f); go r
+      | t :: _ -> err l "%s: a flag, or pickup, key C, door, switch, exit" (show t) in
+    go toks in
+  let actor_decl a = List.find_map (fun d -> match d.d with Actor x when x.aname = a -> Some x | _ -> None) decls in
+  let legend = List.map (fun (c, toks, l) ->
+      let rec at_spawn acc = function TName "spawn" :: r -> Some (List.rev acc, r) | t :: r -> at_spawn (t :: acc) r | [] -> None in
+      let cell_of = function
+        | [] -> empty
+        | TName t :: rest -> let k = kind t in tile_line l k rest; k
+        | _ -> err l "'c': a cell and its flags" in
+      match at_spawn [] toks with
+      | Some (tp, sp) ->
+        let k = cell_of tp in
+        let a, rest = match sp with TName a :: r -> a, r | _ -> err l "spawn A" in
+        if actor_decl a = None then err l "spawn %s: not an actor" a;
+        let rec fields acc = function
+          | TOp ")" :: r -> List.rev acc, r
+          | TOp "," :: r -> fields acc r
+          | TName f :: TOp "=" :: r ->
+            let rec upto acc' = function (TOp ("," | ")") :: _) as r -> List.rev acc', r | t :: r -> upto (t :: acc') r | [] -> err l "spawn %s(…" a in
+            let e, r = upto [] r in fields ((f, toks_src e) :: acc) r
+          | _ -> err l "spawn %s(field = value, …)" a in
+        let fs, rest = match rest with TOp "(" :: r -> fields [] r | r -> [], r in
+        let once = match rest with [] -> false | [ TName "once" ] -> true | _ -> err l "spawn A [(f = v, …)] [once]" in
+        (Char.chr c, k, Some (a, fs, once))
+      | None -> (Char.chr c, cell_of toks, None)) w.legend in
+  (* the rooms: rows of rooms side by side (a space between), blank lines
+     between the rows of rooms; 16 characters a room's line *)
+  let path = if Filename.is_relative w.wfile then Filename.concat (Filename.dirname !file) w.wfile else w.wfile in
+  let text = try In_channel.with_open_bin path In_channel.input_all with Sys_error m -> err line "%s" m in
+  let blocks = List.fold_left (fun acc l ->
+      if String.trim l = "" then (match acc with [] :: _ -> acc | _ -> [] :: acc)
+      else match acc with b :: rest -> (l :: b) :: rest | [] -> [ [ l ] ]) [ [] ] (String.split_on_char '\n' text)
+               |> List.filter (( <> ) []) |> List.rev_map List.rev in
+  let grid = List.map (fun b ->
+      if List.length b <> rh then err line "%s: a row of rooms has %d lines, a room %d (lines, top, bottom)" w.wfile (List.length b) rh;
+      let cols = List.map (fun l -> List.filter (( <> ) "") (String.split_on_char ' ' l)) b in
+      List.init (List.length (List.hd cols)) (fun k -> List.map (fun r -> match List.nth_opt r k with
+          | Some s when String.length s = 16 -> s
+          | Some s -> err line "%s: a room's line is %d characters, not 16" w.wfile (String.length s)
+          | None -> err line "%s: the rooms of a row have different widths" w.wfile) cols)) blocks in
+  let cols = List.length (List.hd grid) and nrows = List.length grid in
+  let nrooms = cols * nrows in
+  let rooms = Array.make nrooms [||] and spawns = Array.make nrooms [] and nonce = ref 0 and hero = ref None in
+  let ctrl a = match actor_decl a with Some x -> List.mem_assoc "topdown" x.aopts || List.mem_assoc "platformer" x.aopts | None -> false in
+  List.iteri (fun ry row -> List.iteri (fun rx room ->
+      let r = ry * cols + rx in
+      let cells = Array.make (16 * rh) empty in
+      List.iteri (fun y l -> String.iteri (fun x ch ->
+          match List.find_opt (fun (c, _, _) -> c = ch) legend with
+          | Some (_, k, sp) ->
+            cells.(y * 16 + x) <- k;
+            (match sp with
+             | Some (a, fs, once) ->
+               let single = match actor_decl a with Some d -> d.amax = None | None -> false in
+               if single && ctrl a && !hero = None then hero := Some (a, r, x * 16, top + y * 16)
+               else begin
+                 let id = if once then (incr nonce; Some (!nonce - 1)) else None in
+                 spawns.(r) <- spawns.(r) @ [ a, x * 16, top + y * 16, fs, id ]
+               end
+             | None -> ())
+          | None -> err line "'%c' in room (%d, %d) is not in the legend" ch rx ry) l) room;
+      rooms.(r) <- cells) row) grid;
+  let hero_a, hr, hx, hy = match !hero with Some h -> h | None -> err line "world %s: no hero (a single actor with a controller spawned by the legend)" n in
+  let hd = Option.get (actor_decl hero_a) in
+  if not (List.mem_assoc "topdown" hd.aopts) then err line "world … cells: a topdown hero (%s), for now" hero_a;
+  let hv = String.uncapitalize_ascii hero_a in
+  let box k d = match opt_of hd.aopts k with
+    | Some e -> (match ints_of line e with [ a; b; c; d ] -> a, b, c, d | _ -> err line "%s (x, y, w, h)" k) | None -> d in
+  let bx, by, bw, bh = box "hitbox" (0, 0, 16, 16) and fx, fy, fw, fh = box "feet" (2, 6, 12, 10) in
+  let knock = List.exists (fun (k, t, _) -> k = "hurt" && List.mem (TName "knock") t) hd.alines in
+  (* what a taken cell becomes: the empty cell, a switch's T *)
+  let after = Array.make nk empty in
+  List.iter (fun (k, a, _) -> match a with `Switch (Some b, _) -> after.(k) <- b | _ -> ()) !actions;
+  (* the doors: door-flag cells joined across the rooms' edges *)
+  let dbit = match List.assoc_opt "door" !gflags with Some b -> b | None -> 0 in
+  let is_door r c = r >= 0 && r < nrooms && c >= 0 && c < 16 * rh && dbit <> 0 && flags.(rooms.(r).(c)) land dbit <> 0 in
+  let doors =
+    let seen = Hashtbl.create 64 and groups = ref [] in
+    let next r c =
+      let row = c / 16 and col = c mod 16 and rx = r mod cols and ry = r / cols in
+      (if col > 0 then [ r, c - 1 ] else if rx > 0 then [ r - 1, c + 15 ] else [])
+      @ (if col < 15 then [ r, c + 1 ] else if rx < cols - 1 then [ r + 1, c - 15 ] else [])
+      @ (if row > 0 then [ r, c - 16 ] else if ry > 0 then [ r - cols, c + 16 * (rh - 1) ] else [])
+      @ (if row < rh - 1 then [ r, c + 16 ] else if ry < nrows - 1 then [ r + cols, c - 16 * (rh - 1) ] else []) in
+    Array.iteri (fun r cells -> Array.iteri (fun c _ ->
+        if is_door r c && not (Hashtbl.mem seen (r, c)) then begin
+          let g = ref [] in
+          let rec visit (r, c) =
+            if is_door r c && not (Hashtbl.mem seen (r, c)) then begin
+              Hashtbl.add seen (r, c) (); g := (r, c) :: !g; List.iter visit (next r c) end in
+          visit (r, c); groups := List.sort compare !g :: !groups
+        end) cells) rooms;
+    List.rev !groups in
+  let ndoor = List.length (List.concat doors) in
+  if ndoor > 255 then err line "%d door cells: 255 at most" ndoor;
+  let rb = (16 * rh + 7) / 8 in
+  let ntaken = nrooms * rb + (!nonce + 7) / 8 in
+  let ints l = String.concat ", " (List.map string_of_int l) in
+  let data = List.concat_map Array.to_list (Array.to_list rooms) in
+  let names = List.mapi (fun i c -> c, i) cnames in
+  (* the constants and the variables of this form *)
+  let ex = Buffer.create 2048 in
+  let e fmt = Printf.bprintf ex fmt in
+  let p = "__" ^ n ^ "_" in
+  e "const %safter: rom u8[] = [%s]\n" p (ints (Array.to_list after));
+  e "const %srbase: rom u16[] = [%s]\n" p (ints (List.init nrooms (fun r -> r * rb)));
+  e "const %sONCE = %d\nconst %sTAKEN = %d\nvar %staken: u8[%d]\nvar %sexit_by: u8 = 255\nvar %son: u8 = 0\nvar %simg: u8 = 0\n"
+    p (nrooms * rb) p ntaken p ntaken p p p;
+  if doors <> [] then begin
+    let ents = List.concat (List.mapi (fun g cs -> List.map (fun (r, c) -> r, c, g) cs) doors) in
+    e "const %sdoor_room: rom u8[] = [%s]\n" p (ints (List.map (fun (r, _, _) -> r) ents));
+    e "const %sdoor_k: rom u8[] = [%s]\n" p (ints (List.map (fun (_, c, _) -> c) ents));
+    e "const %sdoor_of: rom u8[] = [%s]\n" p (ints (List.map (fun (_, _, g) -> g) ents));
+    e "const %sdoor_first: rom u8[] = [%s]\n" p
+      (ints (List.rev (List.fold_left (fun acc cs -> (List.hd acc + List.length cs) :: acc) [ 0 ] doors)))
+  end;
+  (* the spawn at a room's loading: the others gone, the taken cells
+     patched, the room's spawns (once: not if taken), the hero at the edge
+     it came in by, on room *)
+  let others = List.filter_map (fun d -> match d.d with Actor x when x.aname <> hero_a -> Some x.aname | _ -> None) decls in
+  let sb = Buffer.create 2048 in
+  let s fmt = Printf.bprintf sb fmt in
+  s "proc @spawn():\n";
+  if others <> [] then s "    clear %s\n" (String.concat ", " others);
+  s "    let base: u16 = @rbase[@cur]\n    for b in 0..%d:\n        let m: u8 = @taken[base + b]\n        if m != 0:\n            for q in 0..8:\n                if m & 1 != 0:\n                    let k: u8 = b * 8 + q\n                    if k < @SIZE: @room[k] = @after[@room[k]]\n                m = m >> 1\n" rb;
+  Array.iteri (fun r sp -> if sp <> [] then begin
+      s "    if @cur == %d:\n" r;
+      List.iter (fun (a, x, y, fs, id) ->
+          let args = String.concat "" (List.map (fun (f, v) -> Printf.sprintf ", %s = %s" f v) fs) in
+          match id with
+          | Some i -> s "        if @taken[@ONCE + %d] & %d == 0: spawn %s(x = %d, y = %d%s, __once = %d)\n" (i / 8) (1 lsl (i land 7)) a x y args i
+          | None -> s "        spawn %s(x = %d, y = %d%s)\n" a x y args) sp
+    end) spawns;
+  s "    if @exit_by == 3: %s.x = %d.0\n    elif @exit_by == 2: %s.x = %d.0\n    elif @exit_by == 1: %s.y = %d.0\n    elif @exit_by == 0: %s.y = %d.0\n"
+    hv 236 hv 4 hv 170 hv (top + 4);
+  if knock then s "    %s.knock_t = 0\n" hv;
+  s "    @entry_x = int(%s.x)\n    @entry_y = int(%s.y)\n" hv hv;
+  (match List.find_opt (fun (nm, _, _) -> nm = "on room") w.named with
+   | Some (_, t, _) -> s "    %s\n" (toks_src t)
+   | None -> ());
+  s "    pass\n";
+  (* the world's procedures: the core's, then this form's *)
+  let core = bitmap_core pal_files line n opts ~data ~flags:(Array.to_list flags) ~names ~rh ~cols ~nrooms
+      ~extra:(Buffer.contents ex) ~spawn:(Buffer.contents sb) in
+  (* an effect: score N, COUNTER + N, sound S [priority P], or a statement *)
+  let effects ind toks =
+    let rec split acc cur = function
+      | [] -> List.rev (if cur = [] then acc else List.rev cur :: acc)
+      | TOp "," :: r -> split (List.rev cur :: acc) [] r
+      | t :: r -> split acc (t :: cur) r in
+    String.concat "" (List.map (fun t ->
+        let st = match t with
+          | TName "score" :: r -> "score += " ^ toks_src r
+          | TName c :: TOp ("+" | "-" as o) :: r -> Printf.sprintf "%s %s= %s" c o (toks_src r)
+          | _ -> toks_src t in
+        ind ^ st ^ "\n") (split [] [] toks)) in
+  let b = Buffer.create 4096 in
+  let pr fmt = Printf.bprintf b fmt in
+  pr "proc @forget():\n    for i in 0..@TAKEN: @taken[i] = 0\n";
+  pr "proc @cell(px: u8, py: u8) -> u8:\n    if py < @TOP or py >= @TOP + @ROWS * 16: return 255\n    return ((py - @TOP) & 0xF0) + (px >> 4)\n";
+  pr "proc @take(k: u8):\n    @taken[@rbase[@cur] + (k >> 3)] |= 1 << (k & 7)\n    @set_tile_at((k & 15) << 4, (k & 0xF0) + @TOP, @after[@room[k]])\n";
+  pr "proc @open(k: u8):\n";
+  if doors = [] then pr "    pass\n"
+  else
+    pr "    let g: u8 = 255\n    for i in 0..%d:\n        if @door_room[i] == @cur and @door_k[i] == k:\n            g = @door_of[i]\n            break\n    if g == 255: return\n    let j: u8 = @door_first[g]\n    while j < @door_first[g + 1]:\n        let r: u8 = @door_room[j]\n        let c: u8 = @door_k[j]\n        @taken[@rbase[r] + (c >> 3)] |= 1 << (c & 7)\n        if r == @cur: @set_tile_at((c & 15) << 4, (c & 0xF0) + @TOP, @after[@room[c]])\n        j += 1\n" ndoor;
+  pr "proc @once_take(id: u8):\n    @taken[@ONCE + (id >> 3)] |= 1 << (id & 7)\n";
+  pr "proc @leave(e: u8):\n    @exit_by = e\n    if e == 3: @change_room(@rx - 1, @ry)\n    elif e == 2: @change_room(@rx + 1, @ry)\n    elif e == 1: @change_room(@rx, @ry - 1)\n    else: @change_room(@rx, @ry + 1)\n";
+  (* the hero's step (L13): its edges, the cell under its centre, the cell
+     that refused its step, a hazard *)
+  pr "proc @hero_step():\n    if @on == 0 or @phase != 0 or not %s.alive: return\n    let x: u8 = int(%s.x)\n    let y: u8 = int(%s.y)\n" hv hv hv;
+  let ind = if knock then (pr "    if %s.knock_t == 0:\n" hv; "        ") else "    " in
+  pr "%sif %s.vx < 0 and x < 2:\n%s    @leave(3)\n%s    return\n" ind hv ind ind;
+  pr "%sif %s.vx > 0 and x > 238:\n%s    @leave(2)\n%s    return\n" ind hv ind ind;
+  pr "%sif %s.vy < 0 and y < @TOP + 2:\n%s    @leave(1)\n%s    return\n" ind hv ind ind;
+  pr "%sif %s.vy > 0 and y > 174:\n%s    @leave(0)\n%s    return\n" ind hv ind ind;
+  pr "    let cx: u8 = x + %d\n    let cy: u8 = y + %d\n    let k: u8 = @cell(cx, cy)\n    if k != 255:\n        let t: u8 = @room[k]\n" (bx + bw / 2) (by + bh / 2);
+  List.iter (fun (k, a, _) -> match a with
+      | `Pickup fx -> pr "        if t == %d:\n            @take(k)\n%s" k (effects "            " fx)
+      | `Key (c, fx) -> pr "        if t == %d:\n            @take(k)\n            %s += 1\n%s" k c (effects "            " fx)
+      | `Switch (_, fx) when flags.(k) land 1 = 0 -> pr "        if t == %d:\n            @take(k)\n%s" k (effects "            " fx)
+      | `Exit (c, st) -> pr "        if t == %d%s:\n            %s\n" k (if c = [] then "" else " and (" ^ toks_src c ^ ")") (toks_src st)
+      | _ -> ()) (List.rev !actions);
+  pr "        pass\n";
+  let bumps = List.filter (fun (k, a, _) -> match a with `Door (Some _, _) -> true | `Switch _ -> flags.(k) land 1 <> 0 | _ -> false) (List.rev !actions) in
+  if bumps <> [] then begin
+    pr "    if %s.blocked != 0%s:\n" hv (if knock then Printf.sprintf " and %s.knock_t == 0" hv else "");
+    pr "        let px: u8 = x + %d\n        let py: u8 = y + %d\n" (fx + fw / 2) (fy + fh / 2);
+    pr "        if %s.blocked & 1 != 0:\n            px = x + %d\n            if %s.vx > 0: px = x + %d\n" hv (fx - 1) hv (fx + fw);
+    pr "        else:\n            py = y + %d\n            if %s.vy > 0: py = y + %d\n" (fy - 1) hv (fy + fh);
+    pr "        let kb: u8 = @cell(px, py)\n        if kb != 255:\n            let tb: u8 = @room[kb]\n";
+    let ndk = List.length (List.filter (fun (_, a, _) -> match a with `Door _ -> true | _ -> false) bumps) in
+    List.iter (fun (k, a, _) -> match a with
+        | `Door (Some c, fx) ->
+          let this = if ndk = 1 then Printf.sprintf "@flg[tb] & %d != 0" dbit else Printf.sprintf "tb == %d" k in
+          pr "            if %s and %s > 0:\n                %s -= 1\n                @open(kb)\n%s" this c c (effects "                " fx)
+        | `Switch (_, fx) -> pr "            if tb == %d:\n                @take(kb)\n%s" k (effects "                " fx)
+        | _ -> ()) bumps;
+    pr "            pass\n"
+  end;
+  if Array.exists (fun f -> f land 4 <> 0) flags then
+    pr "    if (@flags_at(cx, cy) | @flags_at(cx, y + %d)) & 4 != 0:\n        hit_x = cx\n        hit_y = cy\n        %s.hurt()\n" (by + bh - 1) hv;
+  (* start: the sheet loaded once, the rooms forgotten, the hero from the
+     map, the first room through a fade in (the palette black first) *)
+  pr "proc @start():\n    if @img == 0:\n        %s.load(2, 0)\n        @img = 1\n    @forget()\n    @exit_by = 255\n    @on = 1\n    clear %s\n    spawn %s(x = %d, y = %d)\n" img hero_a hero_a hx hy;
+  pr "    vdp.palette_table(%s, %s + u16(@FADE - 1) * 32)\n" (match get "fade_out" with Some { e = Name f; _ } -> f | _ -> p ^ "fout")
+    (if get "fade_out" <> None then "32" else "0");
+  pr "    @change_room(%d, %d)\n    @fi = @FADE\n" (hr mod cols) (hr / cols);
+  pr "proc @stop():\n    @on = 0\n    @phase = 0\n";
+  pr "proc @frame():\n    if @room_step(): pass\n";
+  enter_procs := !enter_procs @ [ p ^ "stop" ];
+  frame_procs := !frame_procs @ [ p ^ "frame" ];
+  bitmap_rooms := !bitmap_rooms @ [ n, hero_a ];
+  let tail = Buffer.contents b in
+  let rec replace s = match String.index_opt s '@' with
+    | Some i -> String.sub s 0 i ^ p ^ replace (String.sub s (i + 1) (String.length s - i - 1))
+    | None -> s in
+  core ^ replace tail
 
 (* BitmapWorld scroll (LIBRARY L3, the MSX2): msxdsl's BitmapWorld(rows,
    cells, scroll="y", bottom=n) written in Zeta: map rows of 16 cells
@@ -3384,6 +3701,7 @@ let expand ?(target = "msx1") (decls : decl list) =
       | _ -> d) decls in
   enter_procs := [];
   frame_procs := [];
+  bitmap_rooms := [];
   (* waves T on R: their procedures, and the switch R's push turns on *)
   let waves = List.filter_map (fun d -> match d.d with Block ("waves", t, ls) -> Some (d, t, ls) | _ -> None) decls
               |> List.mapi (fun k (d, t, ls) -> d.dline, waves_text decls k d.dline t ls) in
@@ -3392,6 +3710,22 @@ let expand ?(target = "msx1") (decls : decl list) =
       | Actor f when List.mem_assoc "__formation" f.aopts ->
         (match opt_of f.aopts "of" with Some { e = Name a; _ } -> Some a | _ -> None)
       | _ -> None) decls in
+  (* the actors a BitmapWorld's legend spawns once: their spawn's index
+     (a world of tiles: check adds it) *)
+  bitmap_room_names := List.filter_map (fun d -> match d.d with
+      | World w when List.mem_assoc "cells" w.wopts -> Some w.wname | _ -> None) decls;
+  let onces = List.concat_map (fun d -> match d.d with
+      | World w when List.mem_assoc "cells" w.wopts ->
+        List.filter_map (fun (_, toks, _) ->
+            let rec find = function
+              | TName "spawn" :: TName a :: r -> if List.mem (TName "once") r then Some a else None
+              | _ :: r -> find r | [] -> None in
+            find toks) w.legend
+      | _ -> []) decls in
+  let decls = List.map (fun d -> match d.d with
+      | Actor x when List.mem x.aname onces && not (List.exists (fun (f, _, _) -> f = "__once") x.fields) ->
+        { d with d = Actor { x with fields = x.fields @ [ "__once", TyName "u8", Some { e = Int 255; at = d.dline } ] } }
+      | _ -> d) decls in
   let decls = List.map (fun d -> match d.d with
       | Actor x when List.mem x.aname members && not (List.exists (fun (f, _, _) -> f = "phase") x.fields) ->
         { d with d = Actor { x with fields = x.fields @ [ "phase", TyName "u8", None ] } }
@@ -3742,6 +4076,7 @@ let expand ?(target = "msx1") (decls : decl list) =
         d :: parse_text (map_spawns_text decls d.dline n m top)
       | Object (n, "Aim", _, opts) -> parse_text (aim_text d.dline n opts)
       | Object (n, "BitmapWorld", _, opts) -> parse_text (bitmap_world_text pal_files d.dline n opts)
+      | World w when List.mem_assoc "cells" w.wopts -> parse_text (bitmap_rooms_text pal_files decls d.dline w)
       | Object (n, "BitmapScroll", _, opts) -> parse_text (bitmap_scroll_text d.dline n opts)
       | Object (n, "BitmapHud", _, opts) -> parse_text (bitmap_hud_text d.dline n opts)
       | Object (n, "HudLayer", _, opts) -> parse_text (hud_layer_text d.dline n opts)

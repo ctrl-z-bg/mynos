@@ -280,6 +280,23 @@ actions (pickups, exits), `on room`, `remember`, `cells_per_frame` at 50
 Hz (a, the 60 Hz count, on both), `double` off, `mode 8`
 (tests/zeta/games/bworld.zt).
 
+**Built** too (2026-12-05, msxdsl's adventure kit's MSX2 game,
+mynos-3rsx.51.10): the world's own form, `world W = rooms "f.txt" cells
+IMG [top T] [lines L] [bottom B] [fade N] [palette P] …` with a legend
+by character, as a world of tiles (the same rooms file: 16 characters a
+room, ROWS lines; the image's `names "a b …"` name its cells): the flags,
+`pickup`, `key C`, `door opens with C` (whole, across the rooms' edges),
+`switch [becomes T]`, `exit`, `hazard`, the spawns on a cell with fields
+and `once`, the cells remembered (a bit each), `on room`; `start` (the
+sheet loaded at page 2 once, the hero from the map, the first room
+through a fade in), the hero's edges (the topdown's exit margin) into
+`change_room` (fade out: the hero's input off; the room loaded, the
+taken cells patched, its spawns, the hero at the opposite edge; drawn
+with the actors still; fade in); the game's screen is screen 5 from the
+start. The same members as Ixtal's form. Written by lib.ml in Zeta over
+the same core as Ixtal's. Only a topdown hero for now
+(tests/zeta/games/broomsd.zt).
+
 Rooms of 16×16 cells from an `image` sheet, drawn with HMMM, with palette
 fades.
 
