@@ -133,6 +133,7 @@ type t = {
   mutable prelude : unit -> string list;               (* the prelude's texts, for a realm to run *)
   mutable ever_active : bool;                          (* the user has clicked in it (navigator.userActivation) *)
   mutable storage : string list -> string list;        (* localStorage: the origin's, kept by Ariadne *)
+  mutable session_storage : string list -> string list;   (* sessionStorage: the origin's in the tab, kept by Ariadne *)
   mutable submit_request : (Dom.node * Dom.node option * Forms.request) option;   (* a form sent: where (the scripts' submission algorithm made the request) *)
   (* form.submit() (no submit event) or requestSubmit() (one): the form, the submitter *)
   mutable outbox : (string * string * string) list;
@@ -201,7 +202,7 @@ let create ?(cookies = ((fun () -> ""), ignore)) ?(fetch = fun _ -> failwith "Ne
   let t = { doc; cookies; fetch; fetches = Hashtbl.create 4; spawn = (fun f -> f ()); gone = false; sleep = ignore; prefetch; prefetch_module = ignore; caret = None; caret_range = None; sel_segments = []; clipboard_read = (fun () -> ""); clipboard_write = ignore; ready; nodes = Hashtbl.create 256; runtime_nodes = Hashtbl.create 256; downloads_asked = []; changed = false; image_state = (fun _ -> [ "1"; "0"; "0" ]); image_pixels = (fun _ -> []); decode_picture = (fun _ -> []); canvases = Hashtbl.create 2; set_scroll = (fun _ _ _ -> ()); images_watched = Hashtbl.create 4; geometry = no_geometry; version = 0; qcache = Hashtbl.create 64; qstamp = (-1, -1); parsed = 0; loading_restyled = false;
             navigation = None; target_navs = []; outbox = []; opened = []; activation = neg_infinity; sandbox = []; clock;
             start_worker = (fun _ _ -> failwith "no workers here"); end_worker = ignore; claim_port = ignore;
-            ever_active = false; storage = (fun _ -> []); submit_request = None;
+            ever_active = false; storage = (fun _ -> []); session_storage = (fun _ -> []); submit_request = None;
             websocket = (fun _ _ -> failwith "NetworkError: no WebSockets here");
             media = (fun op _ -> match op with "mediaCanPlay" -> [ "" ] | "mediaAutoplay" -> [ "0" ] | _ -> [ ""; "no media here" ]); media_end = ignore;
             frame_realm = (fun _ -> []); frame_window = (fun _ -> []); window_step = (fun _ _ -> []); sheet_text = (fun _ -> None); import_text = (fun _ -> None); url_now = None;
@@ -962,12 +963,16 @@ let call_ t op (args : string list) : string list =
      names of the document's child navigables first (its iframes' and
      frames' names: Ariadne's target names, as a link's target finds
      them), then the names of embed, form, img, object, then ids *)
-  | "namedProps", [ d ] ->
-    let seen = Hashtbl.create 64 and out = ref [] in
+  (* (with "frames": first whether the subtree has an iframe, "1" or "0",
+     for the window's indexed properties) *)
+  | "namedProps", (d :: ([] | [ "frames" ] as frames)) ->
+    let seen = Hashtbl.create 64 and out = ref [] and has_frame = ref false in
     let add v = if v <> "" && not (Hashtbl.mem seen v) then (Hashtbl.replace seen v (); out := v :: !out) in
     Dom.iter (fun n ->
-        if is_element n && Dom.ns n = Some Dom.Html && List.mem (Dom.name n) [ "iframe"; "frame" ] then
-          Option.iter add (Dom.attr n "name")) (node t d);
+        if is_element n && Dom.ns n = Some Dom.Html && List.mem (Dom.name n) [ "iframe"; "frame" ] then begin
+          if Dom.name n = "iframe" then has_frame := true;
+          Option.iter add (Dom.attr n "name")
+        end) (node t d);
     Dom.iter (fun n ->
         if is_element n then begin
           (match Dom.ns n, Dom.attr n "name" with
@@ -975,7 +980,7 @@ let call_ t op (args : string list) : string list =
            | _ -> ());
           Option.iter add (Dom.attr n "id")
         end) (node t d);
-    List.rev !out
+    (if frames = [] then [] else [ (if !has_frame then "1" else "0") ]) @ List.rev !out
   (* a named property that is a child navigable's target name: its
      iframe (or frame), the first in tree order; its window is the
      property's value (the prelude's contentWindow) *)
@@ -1159,8 +1164,10 @@ let call_ t op (args : string list) : string list =
     let k = String.lowercase_ascii k in
     if (k = "src" || k = "srcset") && Dom.is_html e "img" then Hashtbl.replace t.images_watched e.id e;
     []
-  | "imageState", [ n ] -> t.image_state (node t n)
-  | "imagePixels", [ n ] -> t.image_pixels (node t n)
+  (* (an img's state, its pixels: its document's page's, which fetched its
+     picture, the asking realm's or another of its agent) *)
+  | "imageState", [ n ] -> let n = node t n in (owner_of t n).image_state n
+  | "imagePixels", [ n ] -> let n = node t n in (owner_of t n).image_pixels n
   | "decodePicture", [ data ] -> t.decode_picture (bytes_of data)
   (* an origin the user set as potentially trustworthy (Secure Contexts
      lets a user agent be told so): ARIADNE_TRUSTWORTHY, origins
@@ -1839,6 +1846,8 @@ let call_ t op (args : string list) : string list =
   | "activation", [] ->
     [ (if t.ever_active then "1" else "0"); (if t.clock () -. t.activation < 5. then "1" else "0") ]
   | "storage", args -> t.storage args
+  | "sessionStorage", args -> t.session_storage args
+  | "domainSuffix", [ value; host ] -> [ if Request.registrable_suffix ~value ~host then "1" else "0" ]
   (* the HTML Standard's form submission, its navigation (the prelude did
      the rest): GET to the URL made, or POST of the body (bytes, as the
      wire's code points) *)

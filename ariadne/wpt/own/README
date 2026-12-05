@@ -17,3 +17,8 @@ windowproxy/   a cross-origin window (the HTML Standard's WindowProxy and
                Location): its child navigables by index and by target
                name, its own keys, length, parent and top; a sibling
                frame's messages, their source and origin
+
+document-domain/
+               document.domain in an origin-keyed agent cluster: the
+               getter, the setter's checks (a SecurityError) and its no
+               effect; window.originAgentCluster

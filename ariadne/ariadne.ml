@@ -76,6 +76,7 @@ type loaded = {
   mutable title : string;
   mutable laid : (int * Layout.page) option;      (* for a width *)
   mutable last : Layout.page option;              (* the last laid out: painted while scripts have the tree *)
+  mutable last_version : int;                     (* ... its scripts' tree's version then (-1: none) *)
   mutable styled : (int * Style.styles) option;   (* for a width *)
   pics : (string, pic option) Hashtbl.t;          (* under pics_lock *)
   started : (string, unit) Hashtbl.t;             (* fetches begun (pics_lock) *)
@@ -112,6 +113,7 @@ type loaded = {
   mutable closed : bool;
   frames : (int, frame) Hashtbl.t;     (* its iframes' documents, by element (the window's thread) *)
   mutable up : frame option;           (* a frame's page: the frame (its navigable); None: the tab's top *)
+  tab : int;                           (* its tab's number (its top-level traversable: sessionStorage's) *)
   mutable t_relayout : float;          (* when laid out again for pictures' sizes *)
   mutable t_changed : float;           (* ... for its scripts' changes *)
   mutable font_gen : int;              (* the web fonts it was laid out with *)
@@ -421,7 +423,7 @@ let preload_scan text =
 let fetch_width = ref 878
 and fetch_height = ref 600
 
-let load ?post ?html ?base_url ?framed ?frame ?parent ?agent ?(sandbox = []) ?early ?committed ?(progress = Loader.new_progress ()) ?on_download ?referrer ?user url =
+let load ?post ?html ?base_url ?framed ?frame ?(tab = 0) ?parent ?agent ?(sandbox = []) ?early ?committed ?(progress = Loader.new_progress ()) ?on_download ?referrer ?user url =
   let t0 = now () in
   (* [html]: a document given (an iframe's srcdoc, about:blank) *)
   let response = match html with
@@ -504,7 +506,7 @@ let load ?post ?html ?base_url ?framed ?frame ?parent ?agent ?(sandbox = []) ?ea
             pics = Hashtbl.create 16; started = Hashtbl.create 16; ended = Hashtbl.create 16; imgs = Hashtbl.create 16; lazy_imgs = Hashtbl.create 4; lazy_index = None; load_waits = ""; relaid = false; anim_dirt = Hashtbl.create 8; hover_dirt = Hashtbl.create 8; anim_last = 0.; el_scroll = Hashtbl.create 4; scrolled = Hashtbl.create 4; scroll_gen = 0; imgs_version = -1; links = Hashtbl.create 8; links_version = -1; links_ins = -1; reported = Hashtbl.create 16; hurried = Hashtbl.create 16;
             sized = 0; laid_sized = 0; console = ""; session = None; js = None; scripts_done = false; attached = false;
             frames_version = -1; frames_scanned = false; load_sent = false; window_loaded = false;
-            closed = false; frames = Hashtbl.create 2; up = frame; t_relayout = 0.; t_changed = 0.; font_gen = 0; restyle = false; restyled_since = false; changed_since = None; unchanged_since = true; relaying = false; sharing = false; lcache = Layout.new_cache (); progress; settled = false; lh = 0;
+            closed = false; frames = Hashtbl.create 2; up = frame; tab; last_version = -1; t_relayout = 0.; t_changed = 0.; font_gen = 0; restyle = false; restyled_since = false; changed_since = None; unchanged_since = true; relaying = false; sharing = false; lcache = Layout.new_cache (); progress; settled = false; lh = 0;
             times = [ "load", ms t0 t1; "decode", ms t1 t2; "parse", ms t2 t3; "css", ms t3 t4 ] } in
   Option.iter (fun f -> f.newest <- Some l) frame;
   (* [early]: the page given to the window now, parsed and styled, before
@@ -599,7 +601,7 @@ let load ?post ?html ?base_url ?framed ?frame ?parent ?agent ?(sandbox = []) ?ea
   let doc_url = match Url.strip_fragment response.url, Url.strip_fragment (Url.of_typed url) with
     | (_, None), (_, Some f) when html = None -> response.url ^ "#" ^ f
     | _ -> response.url in
-  let scripts = Scripts.run ~progress ?framed ?parent ?agent ~sandbox ?parser ~parsed ~around ~shown:show ~on_session ~scroll_of ~log:(fun m -> trace "%s" m) ~url:doc_url ~base ~width:!fetch_width ~height:!fetch_height
+  let scripts = Scripts.run ~progress ?framed ~tab ?parent ?agent ~sandbox ?parser ~parsed ~around ~shown:show ~on_session ~scroll_of ~log:(fun m -> trace "%s" m) ~url:doc_url ~base ~width:!fetch_width ~height:!fetch_height
       ~fetch:fetch_script ~cookies_get:Loader.script_cookies ~cookies_set:Loader.script_set_cookie
       (* (the parser's own sheets, the preload scanner's, waited for: the
          HTML Standard's script-blocking style sheets, a script seeing the
@@ -950,6 +952,9 @@ let restyle_at l ~width ~height =
         end;
         styles
 
+(* its scripts' tree's version (-1: none): what a layout is of *)
+let tree_version l = match l.session, l.js with Some s, _ | None, Some s -> s.Scripts.dom.version | None, None -> -1
+
 let rec layout_at l ~width ~height =
   view_height l height;
   match l.laid with
@@ -975,6 +980,8 @@ let rec layout_at l ~width ~height =
     match !unchanged, l.last with
     | true, Some p ->
       if debug then trace "laid out: the last layout stands (changed by: %s)" (Dom_api.take_changes ());
+      (* (the layout of the tree as it is now) *)
+      l.last_version <- tree_version l;
       l.laid <- Some (width, p); p
     | _ ->
     l.laid_sized <- Mutex.protect pics_lock (fun () -> l.sized);
@@ -1012,6 +1019,7 @@ let rec layout_at l ~width ~height =
     end;
     l.laid <- Some (width, p);
     l.last <- Some p;
+    l.last_version <- tree_version l;
     l.relaid <- true;
     p
 
@@ -1123,11 +1131,16 @@ let enqueue ?(first = false) job =
     for _ = 1 to 3 do Loader.spawn "images" worker done
   end
 
-(* a page's pictures, fetched: those of its img elements, in order *)
+(* a page's pictures, fetched: those of its img elements, in order; a
+   loading=lazy one's not (scripts on: the HTML Standard's lazy loading,
+   images_tick's once it comes near the viewport) *)
 let fetch_pictures l =
   let n = ref 0 in
+  let deferred node =
+    (match l.js with Some s -> not (List.mem "scripts" s.Scripts.dom.sandbox) | None -> false)
+    && (match Dom.attr node "loading" with Some v -> String.lowercase_ascii v = "lazy" | None -> false) in
   Dom.walk ~leave:ignore l.doc ~enter:(fun node ->
-      (if Dom.is_html node "img" && !n < max_pics then
+      (if Dom.is_html node "img" && !n < max_pics && not (deferred node) then
          match Layout.img_source ~vw:!fetch_width ~vh:!fetch_height node with
          | Some src ->
            let u = resolve_pic l src in
@@ -1263,6 +1276,7 @@ let time url =
 (* ---- the window ---- *)
 
 type st = {
+  tab_id : int;                                      (* its number (its pages' sessionStorage) *)
   mutable shown : loaded;
   mutable address : string;
   mutable loading : (string * int) option;          (* a load running: its number *)
@@ -1437,10 +1451,10 @@ let start_frame f =
         find (top f.fpage) in
       let sandbox = frame_sandbox f in
       let c = match src with
-        | Src u -> load ~framed:true ~frame:f ?parent ~agent ~sandbox ~early ~progress:f.fpage.progress ~referrer:f.fpage.response.url u
-        | Srcdoc h -> load ~framed:true ~frame:f ?parent ~agent ~sandbox ~early ~html:h ~base_url:f.fbase "about:srcdoc"
-        | Blank -> load ~framed:true ~frame:f ?parent ~agent ~sandbox ~early ~html:"" ~base_url:f.fbase "about:blank"
-        | Post (u, body) -> load ~framed:true ~frame:f ?parent ~agent ~sandbox ~early ~progress:f.fpage.progress ~post:body ~referrer:f.fpage.response.url u in
+        | Src u -> load ~framed:true ~frame:f ~tab:f.fpage.tab ?parent ~agent ~sandbox ~early ~progress:f.fpage.progress ~referrer:f.fpage.response.url u
+        | Srcdoc h -> load ~framed:true ~frame:f ~tab:f.fpage.tab ?parent ~agent ~sandbox ~early ~html:h ~base_url:f.fbase "about:srcdoc"
+        | Blank -> load ~framed:true ~frame:f ~tab:f.fpage.tab ?parent ~agent ~sandbox ~early ~html:"" ~base_url:f.fbase "about:blank"
+        | Post (u, body) -> load ~framed:true ~frame:f ~tab:f.fpage.tab ?parent ~agent ~sandbox ~early ~progress:f.fpage.progress ~post:body ~referrer:f.fpage.response.url u in
       if c.closed then Option.iter Scripts.close c.session) ())
 
 (* a page's origin, serialized: its URL's ("https://host[:port]") for
@@ -1500,7 +1514,7 @@ let realm_frame l (ps : Scripts.session) (node : Dom.node) =
     if List.mem "origin" sandbox then [] else begin
     let old = Mutex.protect frames_lock (fun () -> f.gen <- f.gen + 1; let c = f.child in f.child <- None; c) in
     Option.iter close_page old;
-    let c = load ~framed:true ~frame:f ~sandbox ~html:"" ~base_url:l.base "about:blank" in
+    let c = load ~framed:true ~frame:f ~tab:l.tab ~sandbox ~html:"" ~base_url:l.base "about:blank" in
     let s = Scripts.realm_session ~parent:ps ~url:"about:blank" ~width:f.fw ~height:f.fh c.doc in
     s.Scripts.dom.sandbox <- sandbox;
     c.session <- Some s; c.js <- Some s;
@@ -1724,6 +1738,7 @@ let images_tick l =
        never. Not waited for by the load event *)
     let is_lazy (node : Dom.node) =
       (match Dom.attr node "loading" with Some v -> String.lowercase_ascii v = "lazy" | None -> false)
+      && not (List.mem "scripts" s.Scripts.dom.sandbox)   (* (scripting disabled: the Standard's "will lazy load", false) *)
       && in_document l node in
     (* (from the last layout the window made, and the scroll it gave: never
        a layout here, which the window's frame would wait for) *)
@@ -1733,7 +1748,11 @@ let images_tick l =
         (match l.lazy_index with
          | Some (q, idx) when q == p -> Some idx
          | _ -> let idx = Layout.index p in l.lazy_index <- Some (p, idx); Some idx) in
+    (* (only from a layout of the tree as it is: the Standard decides at
+       "update the rendering", after the scripts' changes, an img a script
+       hid at once never rendered) *)
     let near (node : Dom.node) =
+      l.last_version = s.Scripts.dom.version &&
       match Option.bind (index ()) (fun idx -> Layout.element_box idx node) with
       | None -> false
       | Some r ->
@@ -1765,6 +1784,10 @@ let images_tick l =
     end;
     (* lazy ones come near (a scroll, a layout) *)
     if Hashtbl.length l.lazy_imgs > 0 then begin
+      (* (one moved to another document, by that document's scripts: its
+         own lazy loading there, not this page's) *)
+      let moved = Hashtbl.fold (fun id (n, _) acc -> if in_document l n then acc else id :: acc) l.lazy_imgs [] in
+      List.iter (Hashtbl.remove l.lazy_imgs) moved;
       let come = Hashtbl.fold (fun _ (n, u) acc -> if near n then (n, u) :: acc else acc) l.lazy_imgs [] in
       List.iter (fun (n, u) -> request n u) come
     end;
@@ -1774,7 +1797,9 @@ let images_tick l =
           let over, ok = if r.iurl = "" then (true, false) else Mutex.protect pics_lock (fun () ->
               (Hashtbl.mem l.ended r.iurl, match Hashtbl.find_opt l.pics r.iurl with Some (Some _) -> true | _ -> false)) in
           if over then (r.isettled <- true; settled := (r.inode, ok) :: !settled)
-          else if in_document l r.inode then waiting := true
+          (* (a loading=lazy one never delays the load event, asked for or
+             not: the HTML Standard's "delay load event", scripts on) *)
+          else if in_document l r.inode && not (is_lazy r.inode) then waiting := true
         end) l.imgs;
     (* a watched img settled: no longer watched (asked again if its src changes) *)
     List.iter (fun ((n : Dom.node), _) -> Hashtbl.remove s.dom.images_watched n.id) !settled;
@@ -2712,8 +2737,9 @@ let window first =
   (* the page's width in the window's first size (900, as below): the
      first page is laid out once, at the width it is shown *)
   let page_width = ref (900 - 8 - 14) in
-  let page_height = ref (640 - 28 - 44 - 24) in    (* the view's (vh), as last drawn *)
-  let new_tab () = { shown = load "about:start"; address = ""; loading = None; back = []; forward = [];
+  let page_height = ref (640 - 28 - 44 - 24) in
+  let tab_count = ref 0 in    (* the view's (vh), as last drawn *)
+  let new_tab () = { tab_id = (incr tab_count; !tab_count); shown = load "about:start"; address = ""; loading = None; back = []; forward = [];
                      want_scroll = None; arrival_scroll = None; fetching = Loader.new_progress (); hover = None; focus = None; popup = None; scroll = 0; hscroll = 0; sel = None } in
   (* the tabs, in their order; the one shown *)
   let became_downloads = ref [] in        (* navigations (their numbers) that became downloads (lock) *)
@@ -2735,7 +2761,7 @@ let window first =
            the width the window has now), before its scripts; an answer
            that is a download: saved, the page shown staying *)
         try
-          ignore (load ?post ~progress ~on_download ?referrer ?user url
+          ignore (load ?post ~tab:st.tab_id ~progress ~on_download ?referrer ?user url
                     ~committed:(fun () ->
                         (* the navigation commits (the HTML Standard: the
                            old document unloaded): the page it leaves runs
@@ -4051,6 +4077,11 @@ let window first =
                 let cp = if locked then Some (layout_at c ~width:w ~height:h) else c.last in
                 match cp with
                 | Some cp when x1 > x0 && y1 > y0 ->
+                  (* (its scripts' scroll: scrollTo, scrollIntoView) *)
+                  (match c.session with
+                   | Some s when locked ->
+                     (match s.Scripts.want_scroll with Some (_, y) -> s.want_scroll <- None; f.fscroll <- y | None -> ())
+                   | _ -> ());
                   f.fscroll <- max 0 (min f.fscroll (cp.height - h));
                   (match c.session with
                    | Some s when locked -> s.Scripts.view <- (w, h); Scripts.scrolled_to s (0, f.fscroll)
