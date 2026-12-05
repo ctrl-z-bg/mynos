@@ -58,6 +58,13 @@ bring it in with `fetch -o` (chapter 9).
 | `LLM_<NAME>_TOOLS` | `yes` or `no`: the model calls tools (`yes` by default) |
 | `LLM_<NAME>_CONTEXT` | its context window, in tokens (for programs that ask; not said by default) |
 | `LLM_<NAME>_PRICE_IN`, `_PRICE_OUT` | the price of a million tokens in and out, in a currency of your choice (for programs that count costs) |
+| `LLM_<NAME>_DAY_TOKENS` | the most tokens (in and out) the profile may use a day, UTC; then its requests are refused (no limit by default) |
+| `LLM_<NAME>_DAY_COST` | the most it may cost a day, from its prices |
+| `LLM_DAY_COST` | the most all the profiles together may cost a day |
+
+`llm -u` shows what each profile used today and its limits. llmd counts
+in `/disk/llm.usage`, so a restart does not reset the day; an answer
+that starts below a limit may end a little above it.
 
 `API` and `MODEL` are required; a profile without them makes every
 request fail with a message naming the line that is wrong.
@@ -97,6 +104,7 @@ computer a proxy that adds it, point `URL` at it
 ```
 llm [-p PROFILE] [-s SYSTEM] [-v] QUESTION...
 llm -l
+llm -u
 ```
 
 **List the profiles** first, to check the file:

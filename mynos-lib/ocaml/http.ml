@@ -209,7 +209,9 @@ let request_once ?net ?meth ?(headers = []) ?body ?(timeout = 30000) ?max_body ?
   let meth = match meth, body with
     | Some m, _ -> m | None, Some _ -> "POST" | None, None -> "GET" in
   let has h = List.exists (fun (k, _) -> lower k = h) headers in
-  let b = Buffer.create 256 in
+  (* the head and the body: a large body (a picture for a model) copied
+     once, not again at each doubling *)
+  let b = Buffer.create (1024 + match body with Some d -> String.length d | None -> 0) in
   Printf.bprintf b "%s %s HTTP/1.1\r\n" meth path;
   let default = (if tls && port = 443 || not tls && port = 80 then host
                  else Printf.sprintf "%s:%d" host port) in

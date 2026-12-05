@@ -171,12 +171,13 @@ let () =
   (* language models (doc/decisions/llm.md): llmd with four profiles on
      the host's fake provider (tools/net-peer.py llm 47090), one per API,
      one with a wrong key, one of text only (no images, no tools) *)
-  ignore (Mynos.spawn "ocamlrun" [| "ocamlrun"; "llmd.byte"; "/llm-test.env" |]);
+  let llmd_pid = Mynos.spawn "ocamlrun" [| "ocamlrun"; "llmd.byte"; "/llm-test.env" |] in
   let l = Llm.connect () in
   ok &&& check "llm: the profiles, the default first"
     (match Llm.call l Llm.Profiles with
      | ps -> ps = [ ("claude", "anthropic", "fake-claude"); ("local", "openai", "fake-local");
-                    ("bad_key", "anthropic", "fake-claude"); ("text", "openai", "fake-text") ]
+                    ("bad_key", "anthropic", "fake-claude"); ("text", "openai", "fake-text");
+                    ("small", "openai", "fake-small"); ("dear", "anthropic", "fake-claude") ]
      | exception e -> print_endline (error e); false);
   let asks profile =
     match Llm.ask ~profile ~system:"be brief" l "hello" with
@@ -222,7 +223,9 @@ let () =
        = [ ("claude", true, true, 200000, 16000, 5., 25.);
            ("local", true, true, 0, 16000, 0., 0.);
            ("bad_key", true, true, 0, 16000, 0., 0.);
-           ("text", false, false, 0, 16000, 0., 0.) ]
+           ("text", false, false, 0, 16000, 0., 0.);
+           ("small", false, true, 0, 16000, 0., 0.);
+           ("dear", true, true, 0, 16000, 5., 25.) ]
      | exception e -> print_endline (error e); false);
   ok &&& check "llm: what an answer cost"
     (match Llm.call l Llm.Models, Llm.call l (Llm.Chat { Llm.chat with messages = [ Llm.user "hi" ] }) with
@@ -249,6 +252,22 @@ let () =
   ok &&& check "llm: a picture (Chat Completions)" (sees "local");
   ok &&& check "llm: a tool's picture (Claude's API)" (tool_loop ~image:png "claude");
   ok &&& check "llm: a tool's picture (Chat Completions)" (tool_loop ~image:png "local");
+  (* a large picture (llmd held some 9 bytes for each of its bytes while
+     it asked: JOURNAL, 2026-12-05), and the memory given back after *)
+  ok &&& check "llm: a picture of 500 KB, and llmd's memory given back"
+    (let pages () = (Mynos.process_stats llmd_pid).resident in
+     let before = pages () in
+     let data = "\137PNG\r\n\026\n" ^ String.init (500 * 1024) (fun i -> Char.chr ((i * 7919) land 255)) in
+     match Llm.call l (Llm.Chat { Llm.chat with
+                                  messages = [ { Llm.role = User;
+                                                 content = [ Text "look"; Image { media = "image/png"; data } ] } ] }) with
+     | a ->
+       let rec settle n = let p = pages () in
+         if p < before + 150 || n = 0 then p else (Mynos.sleep 0.5; settle (n - 1)) in
+       let after = settle 8 in
+       Printf.printf "net: llmd %d pages before, %d after\n%!" before after;
+       Llm.text a = Printf.sprintf "echo: look [image/png %d]" (String.length data) && after < before + 150
+     | exception e -> print_endline ("net: " ^ error e); false);
   let refused_with f expected =
     match f () with
     | _ -> false
@@ -267,6 +286,33 @@ let () =
          Llm.call l (Llm.Chat { Llm.chat with profile = "text"; tools = [ tool ];
                                               messages = [ Llm.user "quiet" ] }))
        "profile text: its model does not call tools (LLM_TEXT_TOOLS)");
+  (* daily limits (mynos-hhmr.5): the fake's usage is 13 + 5 tokens a
+     Chat Completions answer, 11 + 7 a Messages one *)
+  let asked profile = match Llm.ask ~profile l "hello" with
+    | _ -> Ok ()
+    | exception Ipc.Remote_error (_, m) -> Error m in
+  ok &&& check "llm: a profile's tokens a day (30: two answers, then refused)"
+    (let a = asked "small" in let b = asked "small" in let c = asked "small" in
+     (match c with Error m -> print_endline ("net: " ^ m) | Ok () -> ());
+     a = Ok () && b = Ok ()
+     && c = Error "profile small: today's limit of 30 tokens reached (36 used; LLM_SMALL_DAY_TOKENS)");
+  ok &&& check "llm: a profile's cost a day (0.0001: one answer, then refused)"
+    (let a = asked "dear" in let b = asked "dear" in
+     (match b with Error m -> print_endline ("net: " ^ m) | Ok () -> ());
+     a = Ok ()
+     && b = Error "profile dear: today's limit of 0.0001 reached (0.00023 spent; LLM_DEAR_DAY_COST)");
+  ok &&& check "llm: today's usage, and the limits"
+    (match Llm.call l Llm.Usage with
+     | all :: lines ->
+       let find n = List.find (fun (u : Llm.usage) -> u.u_profile = n) lines in
+       let small = find "small" and dear = find "dear" in
+       all.u_profile = "" && all.limit_cost = 1000. && all.day = int_of_float (Mynos.time () /. 86400.)
+       && all.tokens_in >= small.tokens_in + dear.tokens_in
+       && (small.tokens_in, small.tokens_out, small.limit_tokens) = (26, 10, 30)
+       && (dear.tokens_in, dear.tokens_out, dear.limit_cost) = (11, 7, 0.0001)
+       && Float.abs (dear.spent -. 0.00023) < 1e-12
+     | [] -> false
+     | exception e -> print_endline (error e); false);
   ok &&& check "llm: a provider's error is the call's"
     (match Llm.ask ~profile:"bad_key" l "hello" with
      | _ -> false
@@ -295,8 +341,8 @@ let () =
     | out -> print_endline ("net: " ^ name ^ " " ^ input ^ " -> " ^ out); Ok out
     | exception (Ipc.Remote_error (_, m) | Failure m) -> Error m
     | exception e -> Error (error e) in
-  ok &&& check "tools: 20 requests of 2 services, as tools"
-    (List.length tools = 20
+  ok &&& check "tools: 21 requests of 2 services, as tools"
+    (List.length tools = 21
      && (Tools.find tools "net_ping").tool.Llm.schema
         = {|{"type":"object","properties":{"address":{"type":"string"},"timeout_ms":{"type":"integer"}},"required":["address","timeout_ms"]}|});
   ok &&& check "tools: net_config from JSON"

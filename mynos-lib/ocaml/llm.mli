@@ -30,6 +30,19 @@ type profile = {
     (doc/decisions/llm.md). Defined before [tool] and [chat], whose
     [name] and [max_tokens] stay the labels' default meaning. *)
 
+type usage = {
+  u_profile : string;     (** [""]: all the profiles *)
+  day : int;              (** days since 1970, UTC *)
+  tokens_in : int;
+  tokens_out : int;
+  spent : float;          (** from the profiles' prices *)
+  limit_tokens : int;     (** in and out together, a day; 0: none *)
+  limit_cost : float;     (** a day; 0.: none *)
+}
+(** A day's use of a profile, as llmd counts it in [/disk/llm.usage], and
+    the limits [/disk/llm.env] sets ([LLM_<NAME>_DAY_TOKENS],
+    [LLM_<NAME>_DAY_COST], [LLM_DAY_COST]): a request past one is refused. *)
+
 type block =
   | Text of string
   | Tool_call of { id : string; name : string; input : string }
@@ -86,6 +99,9 @@ type _ request =
   | Chat : chat -> answer request
   | Models : profile list request
       (** the profiles with what their models can do, the default first *)
+  | Usage : usage list request
+      (** what each profile has used today (UTC), and its limits; the
+          first line, of profile [""], is all of them together *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
 

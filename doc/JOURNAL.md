@@ -4358,3 +4358,40 @@ and the agent, not about a small machine (MyNOS's own default is 2048 MB).
 adds the most, not on the one that made the change: run the merge's
 suite before pushing it, and give a test's machine room unless its
 smallness is what it tests.
+
+## 2026-12-05 — A picture of a megabyte cost llmd seventeen
+
+**Symptom.** None in the tests, whose pictures were of 22 and 97 bytes.
+The session `next` advised measuring llmd's peak with a large one, after
+its network test ran out of memory in 32 MB.
+
+**Diagnosis.** A probe in the network test asked llmd about pictures of
+100 KB, 500 KB, 1 MB and 2 MB, and read llmd's resident pages after
+each: 538 at the start, 955, 2281, 4300, then killed out of memory at
+2 MB (in 48 MB). Some 15 bytes held for each byte of a picture, and
+never given back. A `Gc.compact` after large requests seemed to change
+nothing; a tighter `space_overhead` (40) changed nothing either.
+
+**Cause.** Copies, each a fresh allocation the size of the picture or a
+third larger: the message received, the picture decoded from it, its
+Base64 as a string, the JSON text, built by escaping into a buffer that
+doubles as it grows (each doubling a copy), the HTTP request, in another
+buffer that started at 256 bytes and doubled, then its contents, then
+the network's message. Large blocks live outside OCaml's minor heap and
+are freed only by a major collection; the pages they took stayed with
+the process. And the compaction did work: the probe had read the pages
+right after the answer, before the worker had compacted. A second later,
+590 pages.
+
+**Fix.** The JSON gets a mark where a picture goes, and the body is made
+once, at its exact size, with each picture's Base64 written straight
+into it (`body_of`); `Http.request_once` sizes its buffer for the body.
+About 9 bytes for each of a picture's: 2 780 pages during 1 MB. After a
+request of more than 64 KB, llmd compacts (`Gc.compact`) and the pages go
+back. The network test sends a picture of 500 KB and checks llmd's pages
+a moment later.
+
+**Lesson.** Read a measure at the moment it means something: a probe
+racing the worker it measures blamed the wrong change. And in a service
+that carries other people's data, count the copies of one request: each
+layer that builds a string "just once" adds one.
