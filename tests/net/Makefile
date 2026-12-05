@@ -45,6 +45,9 @@ agent.byte: ../../agent/agent.byte
 tmpfs.byte: ../../services/tmpfs/tmpfs.byte
 	cp $< $@
 
+approvalsd.byte: ../../services/approvals/approvalsd.byte
+	cp $< $@
+
 ask-yes.txt:
 	echo y > $@
 
@@ -52,7 +55,7 @@ ask-no.txt:
 	echo n > $@
 
 FILES = init.byte net_child.byte ocamlrun netd cacert.pem llmd.byte llm-test.env \
-	sh.byte ask-yes.txt ask-no.txt agent.byte tmpfs.byte sockets
+	sh.byte ask-yes.txt ask-no.txt agent.byte tmpfs.byte sockets approvalsd.byte
 
 ramdisk.dsk: $(FILES)
 	../../services/fs/memrofs/tool/createDisk $(FILES) >/dev/null

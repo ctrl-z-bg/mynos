@@ -432,4 +432,78 @@ let () =
     && contains t (Printf.sprintf "[image/png %d]" (String.length pic)) in
   ok &&& check "agent: read_file gives a picture (Claude's API)" (sees_picture "claude");
   ok &&& check "agent: read_file gives a picture (Chat Completions)" (sees_picture "local");
+  (* a task's budget (mynos-hhmr.6): the fake's first answer, a tool call,
+     costs 11 + 7 tokens, (11 x 5 + 7 x 25) / 10^6 at claude's prices; past
+     the budget its tool is not run *)
+  let agent_out name args =
+    let out = "/tmp/agent-" ^ name ^ ".out" in
+    let code =
+      match Mynos.spawn ~env:[| "MYNOS_STDIN=/ask-yes.txt"; "MYNOS_STDOUT=>>" ^ out;
+                                "MYNOS_STDERR=>>" ^ out; "PATH=/" |]
+              "ocamlrun" (Array.append [| "ocamlrun"; "agent.byte" |] args) with
+      | pid -> Mynos.wait pid
+      | exception e -> print_endline (error e); Mynos.Exited 99 in
+    let t = try In_channel.with_open_bin out In_channel.input_all with Sys_error _ -> "" in
+    print_string t; (code, t) in
+  ok &&& check "agent: a task's budget of tokens, reached"
+    (let code, t = agent_out "budget" [| "-p"; "claude"; "-b"; "10"; "echo budget-$NOT_RUN" |] in
+     code = Mynos.Exited 1
+     && contains t "stopped: the task's budget of 10 tokens reached (18 used)"
+     && not (contains t "  run:"));
+  ok &&& check "agent: a task's budget of money, reached"
+    (let code, t = agent_out "cost" [| "-p"; "claude"; "-c"; "0.0001"; "echo cost-$NOT_RUN" |] in
+     code = Mynos.Exited 1 && contains t "stopped: the task's budget of 0.0001 reached (0.00023 spent)");
+  ok &&& check "agent: a budget of money needs the profile's prices"
+    (let code, t = agent_out "noprice" [| "-p"; "local"; "-c"; "1"; "echo x" |] in
+     code = Mynos.Exited 1 && contains t "a budget in money needs the profile's prices");
+  (* confirmations as a service (mynos-hhmr.7): the agent asks approvalsd,
+     the test answers as a person would, with Approvals *)
+  ignore (Mynos.spawn "ocamlrun" [| "ocamlrun"; "approvalsd.byte" |]);
+  let ap = let rec go n = match Approvals.connect () with
+      | c -> Some c
+      | exception Mynos.Error _ when n > 0 -> Mynos.sleep 0.2; go (n - 1)
+      | exception _ -> None in go 25 in
+  let asked name command =
+    let out = "/tmp/agent-" ^ name ^ ".out" in
+    let pid = Mynos.spawn ~env:[| "MYNOS_STDIN=/ask-no.txt"; "MYNOS_STDOUT=>>" ^ out;
+                                  "MYNOS_STDERR=>>" ^ out; "PATH=/" |]
+        "ocamlrun" [| "ocamlrun"; "agent.byte"; "-p"; "claude"; "-a"; "approvals"; command |] in
+    (pid, out) in
+  let question ap =
+    let rec go n = match Approvals.call ap Approvals.Pending with
+      | p :: _ -> Some p
+      | [] when n > 0 -> Mynos.sleep 0.2; go (n - 1)
+      | [] -> None in go 100 in
+  let finished (pid, out) =
+    let code = Mynos.wait pid in
+    let t = try In_channel.with_open_bin out In_channel.input_all with Sys_error _ -> "" in
+    print_string t; (code, t) in
+  ok &&& check "approvals: the agent asks, a yes, it runs"
+    (match ap with
+     | None -> print_endline "net: no approvals service"; false
+     | Some ap ->
+       let run = asked "approved" "X=ok; echo approved-$X" in
+       match question ap with
+       | None -> print_endline "net: no question"; false
+       | Some p ->
+         Approvals.call ap (Approvals.Answer (p.id, Approvals.Yes));
+         let code, t = finished run in
+         p.action = "run: X=ok; echo approved-$X"
+         && String.starts_with ~prefix:"agent (pid " p.asker
+         && p.task = "X=ok; echo approved-$X"
+         && code = Mynos.Exited 0 && contains t "approved-ok");
+  ok &&& check "approvals: a no, it does not run; an answer too late refused"
+    (match ap with
+     | None -> false
+     | Some ap ->
+       let run = asked "refused" "Y=ok; echo refused-$Y" in
+       match question ap with
+       | None -> print_endline "net: no question"; false
+       | Some p ->
+         Approvals.call ap (Approvals.Answer (p.id, Approvals.No));
+         let _, t = finished run in
+         contains t "The user did not allow this command." && not (contains t "refused-ok")
+         && Approvals.call ap Approvals.Pending = []
+         && (match Approvals.call ap (Approvals.Answer (p.id, Approvals.Yes)) with
+             | () -> false | exception Ipc.Remote_error _ -> true));
   print_endline (if !ok then "net: all checks passed" else "net: FAIL")
