@@ -294,6 +294,41 @@ and a way for a program to know which model takes them.
   22]`); the network test asks with a picture and with a tool's, per
   API, and is refused for a profile of text.
 
+## The owner's limits (2026-12-05, mynos-hhmr.5)
+
+What a machine's owner lends to the others when llmd is shared (the
+distributed agents' pool, mynos-hhmr): a ceiling, per profile and in
+all, that no caller can raise.
+
+- **Per day, UTC**: `LLM_<NAME>_DAY_TOKENS` (in and out together),
+  `LLM_<NAME>_DAY_COST` (from the profile's prices), `LLM_DAY_COST` (all
+  the profiles' cost). A request is refused once a limit is reached, with
+  the line that sets it; an answer that starts below may end above, by
+  one answer: llmd cannot know an answer's size before it comes.
+- **Counted in `llm.usage`**, beside the configuration (`DAY PROFILE IN
+  OUT` lines), written after every answer: a restart does not give the
+  day back. On a read-only disk (the tests' RAM disk), in memory only.
+  Tokens are kept, not money: the cost is worked out with the prices of
+  now.
+- **`Usage`** (request 3, safe): today's lines, all the profiles first;
+  `llm -u`.
+- **Per caller, later**: a limit per machine or per task needs to know
+  who asks across the bridge (mynos-3vfk.4); the agent's own budget per
+  task is mynos-hhmr.6.
+
+**A picture's memory.** Measured with the network test's probe (a
+picture of 100 KB to 2 MB, llmd's resident pages): llmd held some 15
+bytes for each of a picture's while it asked, and kept them after. Its
+copies: the message received, the decoded string, the Base64 as a
+string, the JSON escaped into a growing buffer, the HTTP request in
+another, the network's message. The Base64 is now written once, straight
+into the body, where the JSON has a mark for it, and `Http` sizes its
+buffer for the body: about 9 bytes for each. After a request of more
+than 64 KB llmd compacts its heap (`Gc.compact`), and gives the pages
+back: 2 780 pages during a picture of 1 MB, 590 a second after. A picture
+of 2 MB still does not fit the 48 MB test machine; the agent makes
+pictures smaller first (`Images.recode`, at most 1568 pixels a side).
+
 ## Not now
 
 - **Streaming**, documents.

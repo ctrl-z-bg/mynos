@@ -263,7 +263,10 @@ All services are linked statically against `libmynos` and placed at
   others; `Models` lists images, tools, context and prices per profile
   (mynos-hhmr.1, .2). The picture service, imaged, encodes PNG and JPEG
   (stb_image_write): `Images.encode` (pixels) and `Images.recode` (a
-  picture made smaller), for what goes to a model (mynos-hhmr.3). The `llm` command (`llm -l`, `llm -p
+  picture made smaller), for what goes to a model (mynos-hhmr.3). Daily
+  limits per profile and in all (`LLM_<NAME>_DAY_TOKENS`, `_DAY_COST`,
+  `LLM_DAY_COST`), counted in `/disk/llm.usage`; `Usage`, `llm -u`
+  (mynos-hhmr.5). The `llm` command (`llm -l`, `llm -p
   PROFILE -v QUESTION`). `ask REQUEST` in `sh`: the model proposes a
   command line (tool `propose_command`), `sh` runs it once the user says
   yes. Protocols describe themselves: `Wire` codecs carry shapes,
@@ -3965,3 +3968,14 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   merged, llmd was killed out of memory (3.5 MB, the largest process)
   during the agent's checks, and every agent check after failed; with 48
   MB all pass. On main it still fitted, barely (JOURNAL).
+- **2026-12-05** — llmd's daily limits (mynos-hhmr.5, branch `agents`):
+  per profile, tokens and cost (`LLM_<NAME>_DAY_TOKENS`, `_DAY_COST`),
+  and all the profiles' cost (`LLM_DAY_COST`), per UTC day, counted in
+  `llm.usage` beside the configuration; a request past a limit is
+  refused with the line that sets it. `Usage` (request 3), `llm -u`.
+  Measured on the way (next's advice): a picture took some 15 bytes of
+  llmd for each of its own, never given back; now about 9 (the Base64
+  written once into the body, `Http`'s buffer sized for it) and given
+  back after a request of more than 64 KB (`Gc.compact`: 2 780 pages
+  during 1 MB, 590 after). The network test: two limits reached, today's
+  usage, a picture of 500 KB and llmd's memory after (JOURNAL).

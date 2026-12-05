@@ -658,13 +658,15 @@ show that an ordinary C program for a Unix terminal runs on MyNOS.
 ```
 llm [-p PROFILE] [-s SYSTEM] [-v] QUESTION...
 llm -l
+llm -u
 ```
 
 **Type** Program (`/llm.byte`).
 
 **Description** Prints the model's answer. `-p` chooses a profile of
 `/disk/llm.env`, `-s` gives a system prompt (one word: quote it), `-v`
-adds the model's name and the tokens used, `-l` lists the profiles.
+adds the model's name and the tokens used, `-l` lists the profiles,
+`-u` what each profile used today (UTC) and its daily limits.
 Without a question, it is read from the input.
 
 **Examples**
