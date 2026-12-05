@@ -316,6 +316,10 @@ hold configuration and keys: they are not sent, nor listed.
 whose client reaches `vncd` through a WebSocket of `httpd`'s (chapter
 10.16), for whoever may write here, and for MyNOS itself.
 
+`/approvals` is not a file either: the questions agents ask before they
+change things, answered from a browser, once `/disk/approvals.key` holds
+a key (chapter 12, 12.6).
+
 > **THE MyNOS FACTOR — The network is a program you can watch.**
 > In MyNOS the TCP/IP stack and the card's driver are one ordinary
 > process, `netd`. Type `trace ping 10.0.2.2 1` and the recording shows

@@ -22,7 +22,14 @@ type event =
   | Result of { text : string; error : bool }   (** a tool's result *)
   | Note of string                 (** the recording, a stop *)
 
-type answer = Yes | No | All       (** [All]: yes, and to everything after *)
+type answer =
+  | Yes
+  | No
+  | All                            (** yes, and to everything after *)
+  | Noted of answer * string
+      (** an answer with a person's note, given to the model with the
+          tool's result: "yes, but leave the .ml files", "no: write it in
+          /tmp instead" (approvals/1, mynos-hhmr.7) *)
 
 type t
 (** A session: the model, the tools, the conversation so far. *)
@@ -42,14 +49,19 @@ val string_schema : (string * string) list -> string
 val create :
   ?profile:string -> ?services:string list -> ?max_turns:int -> ?trace_file:string ->
   ?yes_to_all:bool -> ?warn:(string -> unit) ->
-  ?system:string -> ?record:bool -> ?extra:extra list -> ?machine:string -> unit -> t
+  ?system:string -> ?record:bool -> ?extra:extra list -> ?machine:string ->
+  ?max_tokens:int -> ?max_cost:float -> unit -> t
 (** [services]: the typed services it may use (["net"]); [max_turns]: model
     calls per task (20); [trace_file]: [/tmp/agent.trc]. [system]: the
     model's instructions, in place of the agent's; [record]: each task
     under the event recorder (true); [extra]: tools of the program's (see
     module {!Voice}); [machine]: the processor, for its instructions
-    ({!Machine.name}; else only 32 or 64 bits). @raise Failure without the
-    language model service. *)
+    ({!Machine.name}; else only 32 or 64 bits). [max_tokens], [max_cost]:
+    a task's budget, its model calls' tokens (in and out) and their cost
+    from the profile's prices ({!Llm.Models}; 0: none): once one is
+    reached the task stops, the tools of the last answer not run.
+    @raise Failure without the language model service, or with a budget in
+    money for a profile without prices. *)
 
 val run : t -> emit:(event -> unit) -> confirm:(string -> answer) -> string -> int
 (** [run a ~emit ~confirm task]: carries the task out, in the conversation

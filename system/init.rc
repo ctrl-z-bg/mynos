@@ -43,3 +43,7 @@ start mediad
 # the handshake, logged; mynos-rjgz): last, so that the other programs keep
 # their pids; elsewhere it ends at once
 driver vchiqd
+# confirmations (approvalsd: what agents ask before they change things,
+# answered with approve, the Approvals window, from another machine;
+# doc/decisions/agents.md): last, so that the other programs keep their pids
+start approvalsd.byte

@@ -184,7 +184,7 @@ let source = {js|
   // (the entries Ariadne and jsd call, Js.run's and call_global's, and
   // jsd's own functions: the window's under these names, not a page's)
   const $afterScripts = privateName("__afterScripts"), $animationEvent = privateName("__animationEvent"),
-    $beginScript = privateName("__beginScript"), $broadcast = privateName("__broadcast"), $storageEvent = privateName("__storageEvent"), $quota = privateName("__quota"), $docOrigin = privateName("__docOrigin"), $historyOps = privateName("__historyOps"), $locationOps = privateName("__locationOps"), $requested = privateName("__requested"),
+    $beginScript = privateName("__beginScript"), $broadcast = privateName("__broadcast"), $storageEvent = privateName("__storageEvent"), $quota = privateName("__quota"), $docOrigin = privateName("__docOrigin"), $locationOps = privateName("__locationOps"), $requested = privateName("__requested"),
     $callerCtx = privateName("__callerCtx"), $crypto = privateName("__crypto"), $ctxId = privateName("__ctxId"),
     $dom = privateName("__dom"), $downloadHyperlink = privateName("__downloadHyperlink"),
     $elementScrolled = privateName("__elementScrolled"), $endScript = privateName("__endScript"),
@@ -199,7 +199,7 @@ let source = {js|
     $mse = privateName("__mse"), $parseEnded = privateName("__parseEnded"),
     $pendingTimers = privateName("__pendingTimers"), $perfCss = privateName("__perfCss"),
     $pointer = privateName("__pointer"), $portMessage = privateName("__portMessage"),
-    $random = privateName("__random"), $realm = privateName("__realm"), $realmGlobal = privateName("__realmGlobal"),
+    $random = privateName("__random"), $realm = privateName("__realm"), $historyOps = privateName("__historyOps"), $realmGlobal = privateName("__realmGlobal"),
     $relaid = privateName("__relaid"), $resized = privateName("__resized"),
     $resolveModule = privateName("__resolveModule"), $runModule = privateName("__runModule"),
     $runModuleScript = privateName("__runModuleScript"), $runTimers = privateName("__runTimers"),
@@ -2072,30 +2072,65 @@ let source = {js|
       if (this === g.document.documentElement || this === g.document.body) { g.scrollTo(v, view().sy); return; }
       elementScroll(this, +v, null);
     }
-    // CSSOM View's scrollIntoView (the viewport): true or block "start", false
-    // or "end", "center", "nearest" (only what it takes to show it)
+    // CSSOM View's scrollIntoView: true or block "start", false or "end",
+    // "center", "nearest" (only what it takes to show it); inline
+    // "nearest" unless said
     scrollIntoView(arg) {
-      const block = arg === false ? "end" : arg && typeof arg === "object" && arg.block ? String(arg.block) : "start";
-      scrollToShow(this, block);
+      const o = arg && typeof arg === "object" ? arg : null;
+      const block = arg === false ? "end" : o && o.block ? String(o.block) : "start";
+      const inline = o && o.inline ? String(o.inline) : "nearest";
+      scrollToShow(this, block, inline);
     }
   }
 
-  function scrollToShow(el, block) {
+  // the scroll that shows [s, s + n) in a scrollport [p, p + size), as
+  // [align] has it (CSSOM View's "scroll an element into view"): the
+  // change of offset; "if-needed" (WebKit's scrollIntoViewIfNeeded):
+  // centred, if not wholly there
+  function alignDelta(align, s, n, p, size) {
+    const e = s + n, pe = p + size;
+    if (align === "start") return s - p;
+    if (align === "end") return e - pe;
+    if (align === "center") return s + n / 2 - (p + size / 2);
+    const inside = s >= p && e <= pe;
+    if (align === "if-needed") return inside ? 0 : s + n / 2 - (p + size / 2);
+    // nearest
+    if (inside || (s <= p && e >= pe)) return 0;
+    return (s < p) === (n <= size) ? s - p : e - pe;
+  }
+  // (the box an element's in, the flat tree's: its slot, its parent, a
+  // shadow root's host)
+  const flatParent = e => e.assignedSlot || e.parentElement
+    || (e.parentNode && e.parentNode.nodeType === 11 && e.parentNode.host) || null;
+  // each scrolling box the element is in, innermost first, then the
+  // viewport's, unless a box fixed to the viewport holds it (the
+  // viewport's scroll moves it not)
+  function scrollToShow(el, block, inline = "nearest") {
+    if (!boxOf(el)) return;
+    const root = g.document.documentElement, body = g.document.body;
+    let fixed = false;
+    for (let a = el; a && a !== root && a !== body; a = flatParent(a)) {
+      if (a !== el) {
+        const i = D("scrollInfo", a[$h]);
+        if (i.length) {
+          const b = boxOf(el), ab = boxOf(a);
+          if (b && ab) {
+            const pw = Number(i[4]), ph = Number(i[5]);
+            const dx = alignDelta(inline, b[0], b[2], ab[0] + ab[7], pw);
+            const dy = alignDelta(block, b[1], b[3], ab[1] + ab[4], ph);
+            if (dx || dy) elementScroll(a, Number(i[0]) + dx, Number(i[1]) + dy);
+          }
+        }
+      }
+      if (g.getComputedStyle(a).position === "fixed") { fixed = true; break; }
+    }
+    if (fixed) return;
     const b = boxOf(el);
     if (!b) return;
-    const v = view(), top = b[1], h = b[3], bottom = top + h;
-    let y;
-    if (block === "if-needed") {
-      if (top >= v.sy && bottom <= v.sy + v.h) return;
-      y = top + (h - v.h) / 2;
-    } else if (block === "end") y = bottom - v.h;
-    else if (block === "center") y = top + (h - v.h) / 2;
-    else if (block === "nearest") {
-      if (top >= v.sy && bottom <= v.sy + v.h) return;
-      if (h > v.h) { if (top <= v.sy && bottom >= v.sy + v.h) return; y = top < v.sy ? bottom - v.h : top; }
-      else y = top < v.sy ? top : bottom - v.h;
-    } else y = top;
-    g.scrollTo(v.sx, Math.max(0, Math.round(y)));
+    const v = view();
+    const x = v.sx + alignDelta(inline, b[0], b[2], v.sx, v.w);
+    const y = v.sy + alignDelta(block, b[1], b[3], v.sy, v.h);
+    if (x !== v.sx || y !== v.sy) g.scrollTo(Math.max(0, Math.round(x)), Math.max(0, Math.round(y)));
   }
   // Document: the page's (g.document), or another (new Document(),
   // DOMImplementation's); its members the DOM Standard's core's below
@@ -4167,9 +4202,19 @@ let source = {js|
     get ok() { return this[$status] >= 200 && this[$status] <= 299; }
     get statusText() { return this[$statusText]; }
     get headers() { return this[$headers]; }
+    // (the body teed: each its own stream of the same bytes, this one's
+    // stream, if made, locked as the tee's and a new one given (YouTube's
+    // watch data: read from a clone, after a chunk of this one read and
+    // cancelled; one stream shared, its second reader refused: "You're
+    // offline"); unusable, read or locked, it throws)
     clone() {
-      if (this[$used]) throw new TypeError("Response.clone: the body is read already");
-      return makeResponse(assignAll({}, this, { [$headers]: guarded(this[$headers], this[$headers][$guard]), [$used]: false }));
+      if (this[$used] || (this[$stream] && this[$stream].locked)) throw new TypeError("Response.clone: the body is read already");
+      if (this[$stream]) {
+        this[$stream].getReader();
+        this[$stream] = undefined;
+        Object.defineProperty(this, $used, { configurable: true, writable: true, value: false });
+      }
+      return makeResponse(assignAll({}, this, { [$headers]: guarded(this[$headers], this[$headers][$guard]), [$used]: false, [$stream]: undefined }));
     }
   }
   defineBody(Response);
@@ -15029,37 +15074,35 @@ let source = {js|
         } });
       return r;
     };
-    // (its methods act on the History object they are called on, its
-    // window's session history: WebIDL's, a method of another realm's
-    // History.prototype too; YouTube calls pristine ones, an about:blank
-    // frame's, on its own window's history; another this, a TypeError)
+    // (a History's members act on its own window's session history, the
+    // object they are called on: another window's, a frame's taken to
+    // call on this one's (YouTube's, from an about:blank frame), included)
     const historyOps = {
       length: () => entries.length,
       state: () => entries[at].state,
-      setEntry,
+      set: (url, state, push) => setEntry(url, state, push),
       go: n => {
         n = Math.trunc(Number(n) || 0);
         if (n === 0) { loc.reload(); return; }
         const to = at + n;
         if (to < 0 || to >= entries.length) return;
         g.setTimeout(() => traverseTo(to, null), 0);
-      },
-    };
-    const opsOf = h => {
+      } };
+    const historyOf = h => {
       const o = h !== null && (typeof h === "object" || typeof h === "function") ? h[$historyOps] : undefined;
-      if (!o) throw new TypeError("History: Illegal invocation");
+      if (!o) throw new TypeError("Illegal invocation");
       return o;
     };
     class History {
       constructor() { if (!internal) throw new TypeError("Illegal constructor"); }
-      get length() { return opsOf(this).length(); }
-      get state() { return opsOf(this).state(); }
-      get scrollRestoration() { opsOf(this); return "auto"; } set scrollRestoration(v) { opsOf(this); }
-      pushState(state, title, url) { opsOf(this).setEntry(url, state, true); }
-      replaceState(state, title, url) { opsOf(this).setEntry(url, state, false); }
-      go(n) { opsOf(this).go(n); }
-      back() { opsOf(this).go(-1); }
-      forward() { opsOf(this).go(1); }
+      get length() { return historyOf(this).length(); }
+      get state() { return historyOf(this).state(); }
+      get scrollRestoration() { historyOf(this); return "auto"; } set scrollRestoration(v) { historyOf(this); }
+      pushState(state, title, url) { historyOf(this).set(url, state, true); }
+      replaceState(state, title, url) { historyOf(this).set(url, state, false); }
+      go(n) { historyOf(this).go(n); }
+      back() { historyOf(this).go(-1); }
+      forward() { historyOf(this).go(1); }
     }
     g.History = History;
     internal = true;

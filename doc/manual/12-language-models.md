@@ -58,6 +58,13 @@ bring it in with `fetch -o` (chapter 9).
 | `LLM_<NAME>_TOOLS` | `yes` or `no`: the model calls tools (`yes` by default) |
 | `LLM_<NAME>_CONTEXT` | its context window, in tokens (for programs that ask; not said by default) |
 | `LLM_<NAME>_PRICE_IN`, `_PRICE_OUT` | the price of a million tokens in and out, in a currency of your choice (for programs that count costs) |
+| `LLM_<NAME>_DAY_TOKENS` | the most tokens (in and out) the profile may use a day, UTC; then its requests are refused (no limit by default) |
+| `LLM_<NAME>_DAY_COST` | the most it may cost a day, from its prices |
+| `LLM_DAY_COST` | the most all the profiles together may cost a day |
+
+`llm -u` shows what each profile used today and its limits. llmd counts
+in `/disk/llm.usage`, so a restart does not reset the day; an answer
+that starts below a limit may end a little above it.
 
 `API` and `MODEL` are required; a profile without them makes every
 request fail with a message naming the line that is wrong.
@@ -97,6 +104,7 @@ computer a proxy that adds it, point `URL` at it
 ```
 llm [-p PROFILE] [-s SYSTEM] [-v] QUESTION...
 llm -l
+llm -u
 ```
 
 **List the profiles** first, to check the file:
@@ -157,7 +165,7 @@ a file, the answer is read as a line from it.
 ## 12.5 Step 4: a task — `agent`
 
 ```
-agent [-p PROFILE] [-s SERVICE,...] [-y] [-n TURNS] [-t FILE] TASK...
+agent [-p PROFILE] [-s SERVICE,...] [-y] [-n TURNS] [-b TOKENS] [-c COST] [-a APPROVALS] [-t FILE] TASK...
 ```
 
 `agent TASK` gives the task to the model **with tools**: it can look at
@@ -190,6 +198,9 @@ unindented lines are the model's words.
 | `-s SERVICE,...` | the typed services whose requests it may use (`net` by default; 12.7) |
 | `-y` | no confirmations: everything is allowed. Careful |
 | `-n TURNS` | at most so many calls to the model (20 by default) |
+| `-b TOKENS` | a budget for the task: once its model calls have used so many tokens (in and out), it stops, the tools of the last answer not run |
+| `-c COST` | the same in money, from the profile's prices (`LLM_<NAME>_PRICE_IN`, `_PRICE_OUT`: without them, refused) |
+| `-a APPROVALS` | its questions go to an approvals service, answered with `approve` (12.6) |
 | `-t FILE` | where to save the recording (`/tmp/agent.trc` by default; 12.9) |
 
 ## 12.6 Confirmations
@@ -219,6 +230,43 @@ more.
 
 *Figure 12-1. The agent asks before it writes a file.*
 
+
+**From elsewhere.** The questions can wait at a service, approvalsd
+(started by `init`), instead of the console, and be answered from another
+terminal, a window, a phone, or another machine:
+
+```
+mynos:/$ agent -a approvals Delete /disk/old.txt
+```
+
+and, in another terminal (or on the PC, with `approve -s pc/approvals`
+once the Pi's service is imported through the IPC bridge, chapter 9):
+
+```
+mynos:/$ approve
+1	agent (pid 31)	run: rm /disk/old.txt
+	task: Delete /disk/old.txt
+mynos:/$ approve 1 y but keep a copy in /tmp
+```
+
+The words after the answer are **a note**: it goes to the model with the
+tool's result, so that a person steers the agent without stopping it
+("yes, but keep a copy", "no: write it in /tmp instead"). `approve -w`
+shows each question as it comes and reads a line: `y`, `n` or `a`, and a
+note after it. A question whose agent has ended goes away by itself.
+
+- **The Approvals window** (`approvals.byte`, from a terminal of the
+  graphical session; `approvals.byte pc/approvals` for another machine's):
+  the questions with Allow, Deny and Allow the task, and a field for the
+  note.
+- **The agent window** puts its questions at approvalsd too: its own
+  buttons answer them, or any of these places, whichever comes first.
+- **A page** of `httpd`, `/approvals`, for a phone or another computer:
+  the same list and buttons, a field for the note. It is off until
+  `/disk/approvals.key` holds a key of 12 characters or more; the page
+  asks for it once and keeps it in a cookie. Whoever has the key can say
+  yes to an agent: use it over WireGuard, an SSH tunnel, or a network you
+  trust (it is plain HTTP).
 ## 12.7 What the agent can use
 
 **Its own tools:**

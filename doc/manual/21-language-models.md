@@ -152,6 +152,12 @@ its model does not take images (LLM_TEXT_IMAGES)`), and tools for one
 without, rather than drop them in silence. `Llm.cost p a` is what the
 answer `a` cost, from `p`'s prices.
 
+The owner of the machine can set daily limits per profile (tokens, cost)
+and for all of them (chapter 12); a request past one fails with a message
+that names the line. The request `Usage` says where each profile stands
+today: its tokens, its cost, its limits, and first a line for all of
+them together (`u_profile = ""`).
+
 ## 21.4 Tools
 
 A **tool** is something the model may ask the program to do. The program
@@ -305,7 +311,9 @@ A real model answers in words, after the same tool call.
 `write_file`, `list_directory`; `screenshot` for a model that sees: then
 `read_file` and `screenshot` put an `Image` after their result, made
 smaller by `Images.recode`), those the installed packages add, and
-the requests of the typed services it is given, through `Tools`. A program gives it two functions: `emit`,
+the requests of the typed services it is given, through `Tools`.
+`Agent.create ~max_tokens ~max_cost` gives each task a budget: past it,
+the task stops (a `Note`). A program gives it two functions: `emit`,
 told what happens, and `confirm`, asked before anything that changes
 things (a command, a write, a program, an unsafe request):
 
@@ -389,6 +397,10 @@ The network test (`tests/net/net_test.ml`) does exactly this.
 ## 21.9 Known limits
 
 - No streaming: an answer comes whole, after the model has finished.
+- A picture takes memory in llmd while it is asked about: some nine
+  bytes for each of its own (its message, the Base64 written once into
+  the request's body, the HTTP request, the network's message), given
+  back after the answer. Make it smaller first (below).
 - Pictures go to the model as they are given: a provider refuses one
   too large (Claude's: 5 MB) and counts a large one's tokens (about
   width x height / 750). `Images.recode ~max_side:1568 \`Jpeg data` (the

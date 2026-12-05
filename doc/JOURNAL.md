@@ -4358,3 +4358,81 @@ and the agent, not about a small machine (MyNOS's own default is 2048 MB).
 adds the most, not on the one that made the change: run the merge's
 suite before pushing it, and give a test's machine room unless its
 smallness is what it tests.
+
+## 2026-12-05 — A picture of a megabyte cost llmd seventeen
+
+**Symptom.** None in the tests, whose pictures were of 22 and 97 bytes.
+The session `next` advised measuring llmd's peak with a large one, after
+its network test ran out of memory in 32 MB.
+
+**Diagnosis.** A probe in the network test asked llmd about pictures of
+100 KB, 500 KB, 1 MB and 2 MB, and read llmd's resident pages after
+each: 538 at the start, 955, 2281, 4300, then killed out of memory at
+2 MB (in 48 MB). Some 15 bytes held for each byte of a picture, and
+never given back. A `Gc.compact` after large requests seemed to change
+nothing; a tighter `space_overhead` (40) changed nothing either.
+
+**Cause.** Copies, each a fresh allocation the size of the picture or a
+third larger: the message received, the picture decoded from it, its
+Base64 as a string, the JSON text, built by escaping into a buffer that
+doubles as it grows (each doubling a copy), the HTTP request, in another
+buffer that started at 256 bytes and doubled, then its contents, then
+the network's message. Large blocks live outside OCaml's minor heap and
+are freed only by a major collection; the pages they took stayed with
+the process. And the compaction did work: the probe had read the pages
+right after the answer, before the worker had compacted. A second later,
+590 pages.
+
+**Fix.** The JSON gets a mark where a picture goes, and the body is made
+once, at its exact size, with each picture's Base64 written straight
+into it (`body_of`); `Http.request_once` sizes its buffer for the body.
+About 9 bytes for each of a picture's: 2 780 pages during 1 MB. After a
+request of more than 64 KB, llmd compacts (`Gc.compact`) and the pages go
+back. The network test sends a picture of 500 KB and checks llmd's pages
+a moment later.
+
+**Lesson.** Read a measure at the moment it means something: a probe
+racing the worker it measures blamed the wrong change. And in a service
+that carries other people's data, count the copies of one request: each
+layer that builds a string "just once" adds one.
+
+## 2026-12-05 — A person's answer, seen by the recorder, and two pixel checks
+
+**Symptom.** With approvalsd started by init and the agent window posting
+its questions there (mynos-hhmr.7), the graphical session's check failed
+on the i386 and on x86-64 alike: "a mark clicked: its step, wider", then,
+once that was mended, "OCaml tags (services)".
+
+**Diagnosis.** The first is the recordings window. The test counts the
+pixels of the servers' boxes in the whole recording (g8) and in the step
+a click on its first mark shows (g10), and asks for three times more in
+the second. The window's first version asked approvalsd for the answer
+every 0.3 s: the recording filled with small calls. Made a single call
+that waits, it failed the same: the whole recording now held one dark
+box 3.5 s long, approvalsd serving the agent window while a person had
+not yet clicked, and it outweighed the step's boxes. Without approvalsd
+the check passed. The zoom itself was the same in both (the step's
+first two marks 12 to 15 pixels apart before the click, 716 to 726
+after). The second is the System window: fifteen services instead of
+fourteen made their boxes narrower than 52 pixels, the width the "ML"
+tag of an OCaml box needed (22 pixels, and 30 kept for the names), and
+the orange tags the test counts disappeared, the legend's promise ("ML in
+a narrow box") with them.
+
+**Fix.** The agent window waits for an answer from elsewhere with one
+call in a domain of its own, which approvalsd lets go when the question
+is withdrawn (answered by the window's own buttons): three calls in a
+recording, not one every 0.3 s. The test measures the zoom where it
+shows, on the marks' row: the first step at least ten times wider after
+the click. The System window's boxes are never narrower than 104 pixels
+now: a row with more than fit scrolls sideways (the wheel; an arrow at
+the end with more; a recording's step scrolls its processes into view),
+as the owner proposed, instead of boxes too narrow for what they say.
+Both suites passed; the same check had failed once on x86-64 before
+(mynos-5mhm), with the boxes' count again.
+
+**Lesson.** A recording that shows a person's wait is telling the truth;
+a check that reads one quantity (pixels of boxes) as another (how wide a
+step is drawn) breaks when the truth changes. Measure the thing named.
+And a layout tuned to fourteen of something fails at fifteen without a
+word: count the widths a row can come to.

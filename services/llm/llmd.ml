@@ -33,6 +33,8 @@ type profile = {
   context : int;                (* tokens; 0: not said *)
   price_in : float;             (* a million tokens; 0.: not said *)
   price_out : float;
+  day_tokens : int;             (* a day, in and out; 0: no limit *)
+  day_cost : float;             (* a day; 0.: no limit *)
 }
 
 (* NAME=value lines: "#" comments, "export " allowed, values in quotes or
@@ -81,7 +83,7 @@ let parse_env text =
   List.rev !vars
 
 let fields = [ "API"; "MODEL"; "KEY"; "URL"; "MAX_TOKENS"; "EFFORT"; "FALLBACKS";
-               "IMAGES"; "TOOLS"; "CONTEXT"; "PRICE_IN"; "PRICE_OUT" ]
+               "IMAGES"; "TOOLS"; "CONTEXT"; "PRICE_IN"; "PRICE_OUT"; "DAY_TOKENS"; "DAY_COST" ]
 
 (* the profiles, the default first *)
 let profiles_of vars =
@@ -134,7 +136,9 @@ let profiles_of vars =
       images = yes_no "IMAGES" (api = "anthropic"); tools = yes_no "TOOLS" true;
       context = number "CONTEXT" int_of_string_opt 0;
       price_in = number "PRICE_IN" float_of_string_opt 0.;
-      price_out = number "PRICE_OUT" float_of_string_opt 0. } in
+      price_out = number "PRICE_OUT" float_of_string_opt 0.;
+      day_tokens = number "DAY_TOKENS" int_of_string_opt 0;
+      day_cost = number "DAY_COST" float_of_string_opt 0. } in
   let all = List.rev_map profile !names in
   let default = String.lowercase_ascii
       (Option.value (List.assoc_opt "LLM_DEFAULT" vars) ~default:"") in
@@ -146,12 +150,107 @@ let no_config () =
   failwith ("no model configured: write " ^ config_path
             ^ " (see llm.env.example in MyNOS's sources)")
 
-let load () =
+(* the profiles, and LLM_DAY_COST: all of them together, a day *)
+let load_all () =
   match In_channel.with_open_bin config_path In_channel.input_all with
   | exception Sys_error _ -> no_config ()
-  | text -> match profiles_of (parse_env text) with
+  | text ->
+    let vars = parse_env text in
+    match profiles_of vars with
     | [] -> no_config ()
-    | ps -> ps
+    | ps ->
+      let total = match List.assoc_opt "LLM_DAY_COST" vars with
+        | None | Some "" -> 0.
+        | Some v -> match float_of_string_opt v with
+          | Some f when f >= 0. -> f
+          | _ -> failwith (Printf.sprintf "%s: LLM_DAY_COST is not a number: %S" config_path v) in
+      (ps, total)
+
+let load () = fst (load_all ())
+
+(* --- what was used today: the owner's limits (mynos-hhmr.5) --- *)
+
+(* tokens in and out per profile, for the day [!day] (days since 1970,
+   UTC), kept in llm.usage beside the configuration ("DAY PROFILE IN
+   OUT" lines), so that a restart does not forget them; if it cannot be
+   written (a read-only disk), in memory only *)
+let usage_path = Filename.concat (Filename.dirname config_path) "llm.usage"
+let usage_lock = Mutex.create ()
+let usage : (string, int * int) Hashtbl.t = Hashtbl.create 8
+let day = ref (-1)
+let today () = int_of_float (Mynos.time () /. 86400.)
+
+(* with usage_lock held: the table for today, read from the file the
+   first time and when the day changes *)
+let current () =
+  let d = today () in
+  if d <> !day then begin
+    day := d;
+    Hashtbl.reset usage;
+    (try
+       In_channel.with_open_bin usage_path In_channel.input_all
+       |> String.split_on_char '\n'
+       |> List.iter (fun line ->
+           match String.split_on_char ' ' (String.trim line) with
+           | [ ld; name; i; o ] when int_of_string_opt ld = Some d ->
+             (match int_of_string_opt i, int_of_string_opt o with
+              | Some i, Some o -> Hashtbl.replace usage name (i, o)
+              | _ -> ())
+           | _ -> ())
+     with Sys_error _ -> ())
+  end;
+  d
+
+let used name = Option.value (Hashtbl.find_opt usage name) ~default:(0, 0)
+
+let cost_of p (i, o) = (float i *. p.price_in +. float o *. p.price_out) /. 1e6
+
+(* refused when a limit is reached: the profile's tokens or cost, or all
+   the profiles' cost; an answer that starts below a limit may end above
+   it, by one answer *)
+let check_limits p ps total =
+  Mutex.protect usage_lock (fun () ->
+      ignore (current ());
+      let i, o = used p.name in
+      let up = String.uppercase_ascii p.name in
+      if p.day_tokens > 0 && i + o >= p.day_tokens then
+        failwith (Printf.sprintf "profile %s: today's limit of %d tokens reached (%d used; \
+                                  LLM_%s_DAY_TOKENS)" p.name p.day_tokens (i + o) up);
+      let c = cost_of p (i, o) in
+      if p.day_cost > 0. && c >= p.day_cost then
+        failwith (Printf.sprintf "profile %s: today's limit of %g reached (%g spent; \
+                                  LLM_%s_DAY_COST)" p.name p.day_cost c up);
+      let all = List.fold_left (fun acc q -> acc +. cost_of q (used q.name)) 0. ps in
+      if total > 0. && all >= total then
+        failwith (Printf.sprintf "today's limit of %g for all the profiles reached (%g spent; \
+                                  LLM_DAY_COST)" total all))
+
+let count p (a : Llm.answer) =
+  Mutex.protect usage_lock (fun () ->
+      let d = current () in
+      let i, o = used p.name in
+      Hashtbl.replace usage p.name (i + a.input_tokens, o + a.output_tokens);
+      let lines = Hashtbl.fold (fun name (i, o) acc ->
+          Printf.sprintf "%d %s %d %d\n" d name i o :: acc) usage [] in
+      try Out_channel.with_open_bin usage_path (fun oc ->
+          List.iter (output_string oc) (List.sort compare lines))
+      with Sys_error _ -> ())
+
+let usage_report () =
+  let ps, total = load_all () in
+  Mutex.protect usage_lock (fun () ->
+      let d = current () in
+      let line (p : profile) =
+        let i, o = used p.name in
+        { Llm.u_profile = p.name; day = d; tokens_in = i; tokens_out = o;
+          spent = cost_of p (i, o); limit_tokens = p.day_tokens; limit_cost = p.day_cost } in
+      let lines = List.map line ps in
+      let sum f = List.fold_left (fun acc (u : Llm.usage) -> acc + f u) 0 lines in
+      { Llm.u_profile = ""; day = d; tokens_in = sum (fun u -> u.tokens_in);
+        tokens_out = sum (fun u -> u.tokens_out);
+        spent = List.fold_left (fun acc (u : Llm.usage) -> acc +. u.spent) 0. lines;
+        limit_tokens = 0; limit_cost = total }
+      :: lines)
 
 (* --- JSON helpers --- *)
 
@@ -170,22 +269,64 @@ let json_input s =
     | v -> v
     | exception Json.Error _ -> failwith ("a tool call's input is not JSON: " ^ s)
 
-(* RFC 4648's Base64, with padding: pictures travel in it in both APIs *)
-let base64 s =
+(* RFC 4648's Base64, with padding: pictures travel in it in both APIs.
+   Written straight into the request's body: a picture of a megabyte held
+   once as Base64, not as a string, then escaped into the JSON, then copied
+   (llmd held 15 bytes for each of a picture's: JOURNAL, 2026-12-05) *)
+let base64_length n = (n + 2) / 3 * 4
+
+let base64_into dst pos s =
   let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/" in
   let n = String.length s in
-  let b = Buffer.create ((n + 2) / 3 * 4) in
-  let byte i = if i < n then Char.code s.[i] else 0 in
-  let rec go i =
+  let byte i = if i < n then Char.code (String.unsafe_get s i) else 0 in
+  let rec go i o =
     if i < n then begin
       let v = (byte i lsl 16) lor (byte (i + 1) lsl 8) lor byte (i + 2) in
-      Buffer.add_char b alphabet.[(v lsr 18) land 63];
-      Buffer.add_char b alphabet.[(v lsr 12) land 63];
-      Buffer.add_char b (if i + 1 < n then alphabet.[(v lsr 6) land 63] else '=');
-      Buffer.add_char b (if i + 2 < n then alphabet.[v land 63] else '=');
-      go (i + 3)
+      Bytes.unsafe_set dst o alphabet.[(v lsr 18) land 63];
+      Bytes.unsafe_set dst (o + 1) alphabet.[(v lsr 12) land 63];
+      Bytes.unsafe_set dst (o + 2) (if i + 1 < n then alphabet.[(v lsr 6) land 63] else '=');
+      Bytes.unsafe_set dst (o + 3) (if i + 2 < n then alphabet.[v land 63] else '=');
+      go (i + 3) (o + 4)
     end in
-  go 0; Buffer.contents b
+  go 0 pos
+
+(* the pictures of a request: in the JSON, a mark for each; in the body,
+   their Base64 where the marks were *)
+type pictures = { mutable list : string list }
+
+let mark k = Printf.sprintf "@@mynos-picture-%d@@" k
+
+let picture ps data =
+  ps.list <- data :: ps.list;
+  mark (List.length ps.list - 1)
+
+let body_of ps json =
+  let text = Json.to_string json in
+  let datas = Array.of_list (List.rev ps.list) in
+  if datas = [||] then text
+  else begin
+    let marks = Array.mapi (fun k _ -> mark k) datas in
+    let size = Array.fold_left (fun acc d -> acc + base64_length (String.length d)) 0 datas
+               + String.length text
+               - Array.fold_left (fun acc m -> acc + String.length m) 0 marks in
+    let dst = Bytes.create size in
+    (* the text between the marks, in order, and each picture's Base64 *)
+    let rec go from o k =
+      if k = Array.length marks then
+        Bytes.blit_string text from dst o (String.length text - from)
+      else
+        let m = marks.(k) in
+        let rec find i =
+          if i + String.length m > String.length text then failwith "a picture's mark lost"
+          else if String.sub text i (String.length m) = m then i else find (i + 1) in
+        let at = find from in
+        Bytes.blit_string text from dst o (at - from);
+        let o = o + (at - from) in
+        base64_into dst o datas.(k);
+        go (at + String.length m) (o + base64_length (String.length datas.(k))) (k + 1) in
+    go 0 0 0;
+    Bytes.unsafe_to_string dst
+  end
 
 (* a User message's blocks, the pictures that follow a tool result given to
    it: (block, the pictures it carries) *)
@@ -201,12 +342,12 @@ let with_images blocks =
     | b :: rest -> go ((b, []) :: acc) rest in
   go [] blocks
 
-let post p ~headers body =
+let post p ~headers ?(pictures = { list = [] }) body =
   let url = p.url ^ (if p.api = "anthropic" then "/messages" else "/chat/completions") in
   let r =
     try Http.request ~meth:"POST" ~timeout:300000
           ~headers:(("content-type", "application/json") :: headers)
-          ~body:(Json.to_string body) url
+          ~body:(body_of pictures body) url
     with Http.Error m -> failwith (Printf.sprintf "%s: %s" p.name m) in
   let json = try Some (Json.of_string r.Http.body) with Json.Error _ -> None in
   if r.status <> 200 then begin
@@ -229,11 +370,12 @@ let post p ~headers body =
 (* --- Claude's Messages API --- *)
 
 let anthropic p (c : Llm.chat) : Llm.answer =
+  let pictures = { list = [] } in
   let image (media, data) =
     Json.Object [ "type", String "image";
                   "source", Object [ "type", String "base64";
                                      "media_type", String media;
-                                     "data", String (base64 data) ] ] in
+                                     "data", String (picture pictures data) ] ] in
   let block = function
     | Llm.Text "", _ -> None
     | Llm.Text s, _ -> Some (Json.Object [ "type", String "text"; "text", String s ])
@@ -275,7 +417,7 @@ let anthropic p (c : Llm.chat) : Llm.answer =
       [ "anthropic-version", "2026-10-21" ];
       (if p.fallbacks = "" then []
        else [ "anthropic-beta", "server-side-fallback-2026-07-01" ]) ] in
-  let j = post p ~headers body in
+  let j = post p ~headers ~pictures body in
   let content = List.map (fun b ->
       match str (field "type" b) with
       | "text" -> Llm.Text (str (field "text" b))
@@ -302,6 +444,7 @@ let anthropic p (c : Llm.chat) : Llm.answer =
 (* --- the Chat Completions API (OpenAI, vLLM, Ollama...) --- *)
 
 let openai p (c : Llm.chat) : Llm.answer =
+  let pictures = { list = [] } in
   let texts blocks =
     String.concat "" (List.filter_map (function Llm.Text s -> Some s | _ -> None) blocks) in
   let message (m : Llm.message) =
@@ -320,7 +463,7 @@ let openai p (c : Llm.chat) : Llm.answer =
       let image (media, data) =
         Json.Object [ "type", String "image_url";
                       "image_url", Object [ "url", String ("data:" ^ media ^ ";base64,"
-                                                           ^ base64 data) ] ] in
+                                                           ^ picture pictures data) ] ] in
       let part s = Json.Object [ "type", String "text"; "text", String s ] in
       let parts = List.concat_map (function
           | Llm.Tool_result { id; _ }, (_ :: _ as imgs) ->
@@ -364,7 +507,7 @@ let openai p (c : Llm.chat) : Llm.answer =
       (if c.tools = [] then [] else [ "tools", Array (List.map tool c.tools) ]);
       [ limit, Number (float max_tokens) ] ]) in
   let headers = if p.key = "" then [] else [ "authorization", "Bearer " ^ p.key ] in
-  let j = post p ~headers body in
+  let j = post p ~headers ~pictures body in
   let choice = match list (field "choices" j) with
     | c :: _ -> c | [] -> failwith (p.name ^ ": an answer without choices") in
   let m = field "message" choice in
@@ -393,7 +536,7 @@ let openai p (c : Llm.chat) : Llm.answer =
 (* --- the service --- *)
 
 let chat (c : Llm.chat) =
-  let ps = load () in
+  let ps, total = load_all () in
   let p = match c.profile with
     | "" -> List.hd ps
     | name ->
@@ -418,7 +561,10 @@ let chat (c : Llm.chat) =
   if c.tools <> [] && not p.tools then
     failwith (Printf.sprintf "profile %s: its model does not call tools (LLM_%s_TOOLS)"
                 p.name (String.uppercase_ascii p.name));
-  if p.api = "anthropic" then anthropic p c else openai p c
+  check_limits p ps total;
+  let a = if p.api = "anthropic" then anthropic p c else openai p c in
+  count p a;
+  a
 
 let handler = { Llm.handle = fun (type a) _caller (r : a Llm.request) : a ->
     match r with
@@ -429,7 +575,8 @@ let handler = { Llm.handle = fun (type a) _caller (r : a Llm.request) : a ->
           { Llm.name = p.name; api = p.api; model = p.model; images = p.images;
             tools = p.tools; context = p.context; max_tokens = p.max_tokens;
             price_in = p.price_in; price_out = p.price_out })
-        (load ()) }
+        (load ())
+    | Llm.Usage -> usage_report () }
 
 (* connections are served by a few domains at once: the main domain
    accepts them and queues them for the workers (as httpd) *)
@@ -438,9 +585,10 @@ let queue = Queue.create ()
 let lock = Mutex.create ()
 let nonempty = Condition.create ()
 
+(* serves one request: whether it was large *)
 let serve ch =
   match Mynos.recv ~timeout:5.0 ch with
-  | exception Mynos.Error _ -> ()
+  | exception Mynos.Error _ -> false
   | msg ->
     let caller =
       match Mynos.channel_peer ch with
@@ -449,7 +597,8 @@ let serve ch =
         match Mynos.process_info pid with
         | Some i -> { Ipc.pid; io = i.Mynos.io }
         | None -> { Ipc.pid; io = false } in
-    (try Mynos.send ch (Llm.answer ~caller handler msg) with Mynos.Error _ -> ())
+    (try Mynos.send ch (Llm.answer ~caller handler msg) with Mynos.Error _ -> ());
+    String.length msg > 65536
 
 (* Each domain has a minor heap of its own, 256k words by default (1 MB on
    the i386), its pages given as they are first touched: five domains made
@@ -465,8 +614,12 @@ let worker () =
     while Queue.is_empty queue do Condition.wait nonempty lock done;
     let ch = Queue.pop queue in
     Mutex.unlock lock;
-    serve ch;
-    (try Mynos.free_channel ch with Mynos.Error _ -> ())
+    let large = serve ch in
+    (try Mynos.free_channel ch with Mynos.Error _ -> ());
+    (* a request with pictures held megabytes (its message, the Base64,
+       the JSON, the HTTP request): given back at once, not kept as heap
+       for the next one (doc/JOURNAL.md, 2026-12-05) *)
+    if large then Gc.compact ()
   done
 
 let () =

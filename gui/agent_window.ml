@@ -91,15 +91,50 @@ let start st session task =
             | Note n -> Note n);
         Mutex.unlock lock in
       let confirm what =
+        (* with approvalsd running (mynos-hhmr.7), the question is also
+           posted there: answered by these buttons, or by approve, the
+           Approvals window, another machine, whichever comes first *)
+        let posted =
+          match Approvals.connect () with
+          | ap ->
+            (match Approvals.call ap (Approvals.Post (Printf.sprintf "agent window (pid %d)"
+                                                         (Mynos.getpid ()), task, what)) with
+             | id -> Some (ap, id)
+             | exception _ -> None)
+          | exception _ -> None in
         Mutex.lock lock;
         let answer = ref None in
         st.pending <- Some (what, answer);
+        Mutex.unlock lock;
+        (* an answer from elsewhere: one call that waits for it (not asked
+           again and again: the task's recording would fill with them) *)
+        let elsewhere = Option.map (fun (_, id) -> Domain.spawn (fun () ->
+            match Approvals.call (Approvals.connect ()) (Approvals.Result (id, 0.)) with
+            | Some (a, note) ->
+              let a = match a with
+                | Approvals.Yes -> Agent.Yes | Approvals.No -> Agent.No | Approvals.All -> Agent.All in
+              Mutex.lock lock;
+              if !answer = None then begin
+                answer := Some (if note = "" then a else Agent.Noted (a, note));
+                Condition.broadcast answered
+              end;
+              Mutex.unlock lock
+            | None | exception _ -> ())) posted in
+        Mutex.lock lock;
         while !answer = None do Condition.wait answered lock done;
+        Mutex.unlock lock;
+        (* answered here: taken back from the others, which lets the call
+           above go *)
+        Option.iter (fun (ap, id) -> try Approvals.call ap (Approvals.Withdraw id) with _ -> ()) posted;
+        Option.iter Domain.join elsewhere;
+        Mutex.lock lock;
         st.pending <- None;
-        (match !answer with
-         | Some Agent.No -> add st (Note ("denied: " ^ what))
-         | Some Agent.All -> add st (Action what); add st (Note "(allowed, and all after)")
-         | _ -> add st (Action what));
+        let rec shown = function
+          | Agent.No -> add st (Note ("denied: " ^ what))
+          | Agent.All -> add st (Action what); add st (Note "(allowed, and all after)")
+          | Agent.Noted (a, note) -> shown a; add st (Note ("the note: " ^ note))
+          | Agent.Yes -> add st (Action what) in
+        shown (Option.get !answer);
         Mutex.unlock lock;
         Option.get !answer in
       (match Agent.run session ~emit ~confirm task with

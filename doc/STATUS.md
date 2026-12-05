@@ -263,7 +263,15 @@ All services are linked statically against `libmynos` and placed at
   others; `Models` lists images, tools, context and prices per profile
   (mynos-hhmr.1, .2). The picture service, imaged, encodes PNG and JPEG
   (stb_image_write): `Images.encode` (pixels) and `Images.recode` (a
-  picture made smaller), for what goes to a model (mynos-hhmr.3). The `llm` command (`llm -l`, `llm -p
+  picture made smaller), for what goes to a model (mynos-hhmr.3). Daily
+  limits per profile and in all (`LLM_<NAME>_DAY_TOKENS`, `_DAY_COST`,
+  `LLM_DAY_COST`), counted in `/disk/llm.usage`; `Usage`, `llm -u`
+  (mynos-hhmr.5). A task's budget (`agent -b`, `-c`). Confirmations as a
+  service: approvalsd (approvals/1, module `Approvals`; started by init),
+  `agent -a SERVICE`, `approve`, the Approvals window, httpd's
+  `/approvals` (with a key), on this machine or another's through the
+  bridge; an answer's note goes to the model (mynos-hhmr.7). The distributed agents' decisions:
+  `doc/decisions/agents.md`. The `llm` command (`llm -l`, `llm -p
   PROFILE -v QUESTION`). `ask REQUEST` in `sh`: the model proposes a
   command line (tool `propose_command`), `sh` runs it once the user says
   yes. Protocols describe themselves: `Wire` codecs carry shapes,
@@ -560,7 +568,7 @@ last commit that still builds with that toolchain `legacy-last`.
 | — | `services/ata/ata.ml` | The disk is polled (PIO: the driver copies every word anyway, and QEMU completes commands at once); IRQ 14 is free for it. |
 | — | `sh/sh.ml`, `mynos-lib/src/fileio.c` | Pipes run their commands one after the other (through a file), not concurrently. |
 | — | `gui/terminal.ml`, `mynos-lib/src/fileio.c` | Terminal windows get what programs `write`, C stdio included. One size, 80 x 25. |
-| — | `agent/`, `services/llm/` | The agent has no token budget (only `-n` model calls); answers are not streamed. |
+| — | `agent/`, `services/llm/` | Answers are not streamed. Budgets: a task's (`agent -b`, `-c`) and the owner's daily limits in llmd, none per caller across machines yet (mynos-3vfk.4); the agent window sets no budget. |
 
 ### Not started
 
@@ -3965,3 +3973,50 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   merged, llmd was killed out of memory (3.5 MB, the largest process)
   during the agent's checks, and every agent check after failed; with 48
   MB all pass. On main it still fitted, barely (JOURNAL).
+- **2026-12-05** — llmd's daily limits (mynos-hhmr.5, branch `agents`):
+  per profile, tokens and cost (`LLM_<NAME>_DAY_TOKENS`, `_DAY_COST`),
+  and all the profiles' cost (`LLM_DAY_COST`), per UTC day, counted in
+  `llm.usage` beside the configuration; a request past a limit is
+  refused with the line that sets it. `Usage` (request 3), `llm -u`.
+  Measured on the way (next's advice): a picture took some 15 bytes of
+  llmd for each of its own, never given back; now about 9 (the Base64
+  written once into the body, `Http`'s buffer sized for it) and given
+  back after a request of more than 64 KB (`Gc.compact`: 2 780 pages
+  during 1 MB, 590 after). The network test: two limits reached, today's
+  usage, a picture of 500 KB and llmd's memory after (JOURNAL).
+- **2026-12-05** — A task's budget for the agent (mynos-hhmr.6, branch
+  `agents`): `Agent.create ~max_tokens ~max_cost`, `agent -b TOKENS` and
+  `-c COST` (from the profile's prices, `Llm.Models`; refused without
+  them). Once the task's model calls reach it, the task stops with a
+  `Note`, the tools of the last answer not run. Closes the known limit
+  "the agent has no token budget". The network test: both budgets
+  reached, and one of money refused for a profile without prices.
+- **2026-12-05** — Confirmations as a service (mynos-hhmr.7, first
+  step; branch `agents`): approvalsd serves approvals/1 (module
+  `Approvals`: `Ask`, waiting for a person; `Pending`; `Wait` for what
+  comes; `Answer`), a thread per connection; a question whose asker
+  ended is dropped. `agent -a SERVICE` (or `MYNOS_APPROVALS`) asks it
+  instead of the console; `approve` lists, answers (`ID y|n|a`), or
+  answers as questions come (`-w`); `-s pc/approvals` across the IPC
+  bridge. Both on the system RAM disk, approvalsd started by hand. The
+  network test: a yes that runs, a no that does not, an answer too late
+  refused. The decisions of the epic, from today's proposal and the
+  owner's answers, in `doc/decisions/agents.md`.
+- **2026-12-05** — Confirmations completed (mynos-hhmr.7, branch
+  `agents`): an answer carries a note for the model ("yes, but…": the
+  agent appends it to the tool's result; `Agent.Noted`); approvals/1's
+  `post`, `result`, `withdraw`, with which the agent window posts its
+  questions and takes the first answer, its buttons' or another place's;
+  the Approvals window (`approvals.byte`); httpd's `/approvals`, a page
+  with the list, buttons and a note, off until `/disk/approvals.key`
+  holds a key, then a cookie (HttpOnly, SameSite=Strict), its forms from
+  this server only; approvalsd started by init. Tests: the network
+  test's note through to the model, post/result/withdraw; the seventh
+  boot's page from the host (the key, a wrong one, the cookie, the list,
+  an unknown question, another site's form).
+- **2026-12-05** — The System window's rows scroll sideways (the owner's
+  idea): boxes no narrower than 104 pixels, a row with more than fit
+  scrolls with the wheel over it, an arrow at an end with more, and a
+  recording's step (the Tour's too) scrolls its processes into view; a
+  driver's wires drawn only while its box shows. Fifteen services
+  (approvalsd) had made the boxes too narrow for their OCaml tag.

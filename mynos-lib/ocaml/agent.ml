@@ -9,7 +9,7 @@ type event =
   | Result of { text : string; error : bool }
   | Note of string
 
-type answer = Yes | No | All
+type answer = Yes | No | All | Noted of answer * string
 
 (* ---- the agent's own tools ---- *)
 
@@ -482,6 +482,9 @@ type t = {
   max_turns : int;
   trace_file : string;
   sees : bool;                 (* its model takes pictures (Llm.Models) *)
+  model : Llm.profile option;  (* its profile, for the prices *)
+  max_tokens : int;            (* a task's budget: 0, none *)
+  max_cost : float;
   mutable yes_to_all : bool;
   mutable messages : Llm.message list;
   mutable tokens_in : int;
@@ -490,7 +493,7 @@ type t = {
 
 let create ?(profile = "") ?(services = [ "net" ]) ?(max_turns = 20)
     ?(trace_file = "/tmp/agent.trc") ?(yes_to_all = false) ?(warn = prerr_endline)
-    ?system ?(record = true) ?(extra = []) ?machine () =
+    ?system ?(record = true) ?(extra = []) ?machine ?(max_tokens = 0) ?(max_cost = 0.) () =
   let llm = try Llm.connect () with Mynos.Error _ ->
     failwith "no language model service (llmd)" in
   let service_tools = List.concat_map (fun s ->
@@ -501,15 +504,20 @@ let create ?(profile = "") ?(services = [ "net" ]) ?(max_turns = 20)
   let package_tools = package_tools ~warn () in
   (* whether the profile's model takes pictures: an llmd of before
      Models (mynos-hhmr.2) does not say, and gets none *)
-  let sees =
+  let model =
     match Llm.call llm Llm.Models with
-    | [] -> false
+    | [] -> None
     | default :: _ as ms ->
       (match List.find_opt (fun (m : Llm.profile) -> m.name = String.lowercase_ascii profile) ms with
-       | Some m -> m.images
-       | None -> profile = "" && default.images)
-    | exception _ -> false in
-  { llm; profile; services; service_tools; package_tools; extra; record; sees;
+       | Some m -> Some m
+       | None -> if profile = "" then Some default else None)
+    | exception _ -> None in
+  let sees = match model with Some m -> m.images | None -> false in
+  if max_cost > 0. && (match model with
+      | Some m -> m.price_in = 0. && m.price_out = 0. | None -> true) then
+    failwith "a budget in money needs the profile's prices (LLM_<NAME>_PRICE_IN, _PRICE_OUT)";
+  { llm; profile; services; service_tools; package_tools; extra; record; sees; model;
+    max_tokens; max_cost;
     tools = List.map (fun t -> t.tool) extra @ own_tools
             @ (if sees then [ screenshot_tool ] else [])
             @ List.map (fun t -> t.ptool) package_tools
@@ -527,12 +535,17 @@ let forget a = a.messages <- []
 
 let run a ~emit ~confirm task =
   (* what changes things: asked, unless yes to all *)
+  (* a person's note on the last answer, for the model *)
+  let note = ref "" in
   let confirm what =
     if a.yes_to_all then (emit (Action what); true)
-    else match confirm what with
-      | Yes -> true
-      | All -> a.yes_to_all <- true; true
-      | No -> false in
+    else
+      let rec decide = function
+        | Yes -> true
+        | All -> a.yes_to_all <- true; true
+        | No -> false
+        | Noted (x, n) -> note := n; decide x in
+      decide (confirm what) in
   (* the recorder, read after every step so that its buffer does not fill *)
   let raw = Buffer.create 65536 in
   let recording =
@@ -543,6 +556,16 @@ let run a ~emit ~confirm task =
       emit (Note "not recorded: another program is recording"); false
     | exception _ -> false in
   let drain () = if recording then Buffer.add_string raw (Tracer.read ()) in
+  (* the task's budget (mynos-hhmr.6): what its model calls cost so far *)
+  let used_tokens = ref 0 and used_cost = ref 0. in
+  let over () =
+    if a.max_tokens > 0 && !used_tokens >= a.max_tokens then
+      Some (Printf.sprintf "stopped: the task's budget of %d tokens reached (%d used)"
+              a.max_tokens !used_tokens)
+    else if a.max_cost > 0. && !used_cost >= a.max_cost then
+      Some (Printf.sprintf "stopped: the task's budget of %g reached (%g spent)"
+              a.max_cost !used_cost)
+    else None in
   let rec turn n messages =
     if n > a.max_turns then begin
       emit (Note (Printf.sprintf "stopped after %d model calls" a.max_turns));
@@ -558,13 +581,18 @@ let run a ~emit ~confirm task =
         drain ();
         a.tokens_in <- a.tokens_in + r.input_tokens;
         a.tokens_out <- a.tokens_out + r.output_tokens;
+        used_tokens := !used_tokens + r.input_tokens + r.output_tokens;
+        (match a.model with Some m -> used_cost := !used_cost +. Llm.cost m r | None -> ());
         (match Llm.text r with "" -> () | t -> emit (Said (String.trim t)));
         let calls = List.filter_map (function
             | Llm.Tool_call { id; name; input } -> Some (id, name, input)
             | _ -> None) r.content in
         let messages = messages @ [ { Llm.role = Assistant; content = r.content } ] in
-        match r.stop, calls with
-        | Llm.Tool_use, _ :: _ ->
+        match r.stop, calls, over () with
+        | Llm.Tool_use, _ :: _, Some why ->
+          (* the tools it asked for are not run: the budget is spent *)
+          emit (Note why); (messages, 1)
+        | Llm.Tool_use, _ :: _, None ->
           let results = List.concat_map (fun (id, name, input) ->
               if recording then begin
                 (* the tool and the start of its input: what the step is *)
@@ -574,9 +602,13 @@ let run a ~emit ~confirm task =
                 let arg = String.map (fun c -> if c < ' ' then ' ' else c) arg in
                 Tracer.mark (name ^ (if arg = "" then "" else ": " ^ arg))
               end;
+              note := "";
               let content, error, pictures =
                 execute ~emit ~confirm ~sees:a.sees ~package_tools:a.package_tools ~extra:a.extra
                   a.service_tools name input in
+              let content =
+                if !note = "" then content
+                else content ^ "\nThe user's note on this: " ^ !note in
               drain ();
               emit (Result { text = content; error });
               (* a tool's pictures right after its result (llm.mli) *)
@@ -584,8 +616,8 @@ let run a ~emit ~confirm task =
               :: List.map (fun (media, data) -> Llm.Image { media; data }) pictures)
               calls in
           turn (n + 1) (messages @ [ { Llm.role = User; content = results } ])
-        | Llm.Max_tokens, _ -> emit (Note "the answer was cut (max_tokens)"); (messages, 1)
-        | Llm.Refusal, _ -> emit (Note "the model declined"); (messages, 1)
+        | Llm.Max_tokens, _, _ -> emit (Note "the answer was cut (max_tokens)"); (messages, 1)
+        | Llm.Refusal, _, _ -> emit (Note "the model declined"); (messages, 1)
         | _ -> (messages, 0)
     end in
   emit (Task task);

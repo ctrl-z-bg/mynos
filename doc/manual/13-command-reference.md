@@ -97,7 +97,7 @@ tools, asking before it changes anything.
 **Syntax**
 
 ```
-agent [-p PROFILE] [-s SERVICE,...] [-y] [-n TURNS] [-t FILE] TASK...
+agent [-p PROFILE] [-s SERVICE,...] [-y] [-n TURNS] [-b TOKENS] [-c COST] [-a APPROVALS] [-t FILE] TASK...
 ```
 
 **Type** Program (`/agent.byte`).
@@ -107,7 +107,11 @@ tools (commands, files, OCaml programs) and the requests of the typed
 services named by `-s` (`net` by default). Each action that changes
 something is shown with `Do it? [y/N/a]`: `y` yes, `a` yes to all, any
 other key no. `-p` chooses the model profile, `-y` answers yes to
-everything, `-n` limits the calls to the model (20), `-t` names the
+everything, `-n` limits the calls to the model (20), `-b` and `-c` give
+the task a budget of tokens (in and out) or of money (from the profile's
+prices: it needs them), past which it stops, `-a` sends its questions to
+an approvals service instead of the console (APPROVE; also
+`MYNOS_APPROVALS`), `-t` names the
 recording's file (`/tmp/agent.trc`). Ends with the tokens used. Status 0
 once the model has answered, 1 if it stopped (an error, a refusal, too
 many calls), 2 for a bad command line. Needs a configured model.
@@ -139,6 +143,28 @@ Outside the session it says so and ends with status 2, like every
 graphical program.
 
 **See also** AGENT, GUI; chapter 12, 12.8.
+
+---
+
+### APPROVALSD, APPROVE, APPROVALS
+
+**Purpose** Confirmations as a service: what agents ask before they
+change things, answered by a person from elsewhere. **Syntax**
+`approve [-s SERVICE] [ID y|n|a [NOTE...] | -w]`; `approvals [SERVICE]`.
+**Type** Programs (`/approvalsd.byte`, a service started by `init`;
+`/approve.byte`; `/approvals.byte`, a window).
+
+**Description** `approvalsd` serves approvals/1 as `approvals`. An agent
+started with `agent -a approvals` asks it, and waits. `approve` lists
+what waits; `approve ID y` answers yes, `n` no, `a` yes to the rest of
+that task, and the words after it are a note for the agent's model;
+`approve -w` shows each question as it comes and reads the answer (and a
+note) from the keyboard. `approvals` is the same in a window, with
+buttons. `httpd` serves them as a page, `/approvals`, once
+`/disk/approvals.key` holds a key. `-s` names another service: another
+machine's, imported through the IPC bridge (`approve -s pc/approvals`,
+or `agent -a pc/approvals` on the machine that asks). **See also**
+AGENT, IPC; chapter 12, 12.6.
 
 ---
 
@@ -658,13 +684,15 @@ show that an ordinary C program for a Unix terminal runs on MyNOS.
 ```
 llm [-p PROFILE] [-s SYSTEM] [-v] QUESTION...
 llm -l
+llm -u
 ```
 
 **Type** Program (`/llm.byte`).
 
 **Description** Prints the model's answer. `-p` chooses a profile of
 `/disk/llm.env`, `-s` gives a system prompt (one word: quote it), `-v`
-adds the model's name and the tokens used, `-l` lists the profiles.
+adds the model's name and the tokens used, `-l` lists the profiles,
+`-u` what each profile used today (UTC) and its daily limits.
 Without a question, it is read from the input.
 
 **Examples**
@@ -1488,6 +1516,6 @@ hand:
 | `ata`, `consoled`, `displayd`, `netd`, `soundd` | drivers, started by `init` with the `io` privilege; started from `sh` they have none: `ata` says so and stops, the others are ended at their first access to the hardware (status 139) |
 | `pagerd` | the external pager, a driver too (B.14) |
 | `fatfs`, `tmpfs`, `clipboard`, `llmd` | services, started by `init` and restarted by it (chapter 11, 11.7) |
-| `httpd` | the web server, started by `init`; `httpd [-w] [DIR [PORT]] &` starts another, on another port; it receives files too (`curl -T`) (chapter 9, 9.7); `/screen` shows the graphical session's screen in a browser, through `vncd` (chapter 10.16) |
+| `httpd` | the web server, started by `init`; `httpd [-w] [DIR [PORT]] &` starts another, on another port; it receives files too (`curl -T`) (chapter 9, 9.7); `/screen` shows the graphical session's screen in a browser, through `vncd` (chapter 10.16); `/approvals`, the agents' questions (chapter 12.6) |
 | `ocamlrun` | the OCaml runtime, which `sh` uses to run every `.byte` program |
 | `primitives`, `runtime-launch-info` | data files for `ocamlc`, not programs: `sh` does not offer them as commands |

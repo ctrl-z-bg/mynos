@@ -171,12 +171,13 @@ let () =
   (* language models (doc/decisions/llm.md): llmd with four profiles on
      the host's fake provider (tools/net-peer.py llm 47090), one per API,
      one with a wrong key, one of text only (no images, no tools) *)
-  ignore (Mynos.spawn "ocamlrun" [| "ocamlrun"; "llmd.byte"; "/llm-test.env" |]);
+  let llmd_pid = Mynos.spawn "ocamlrun" [| "ocamlrun"; "llmd.byte"; "/llm-test.env" |] in
   let l = Llm.connect () in
   ok &&& check "llm: the profiles, the default first"
     (match Llm.call l Llm.Profiles with
      | ps -> ps = [ ("claude", "anthropic", "fake-claude"); ("local", "openai", "fake-local");
-                    ("bad_key", "anthropic", "fake-claude"); ("text", "openai", "fake-text") ]
+                    ("bad_key", "anthropic", "fake-claude"); ("text", "openai", "fake-text");
+                    ("small", "openai", "fake-small"); ("dear", "anthropic", "fake-claude") ]
      | exception e -> print_endline (error e); false);
   let asks profile =
     match Llm.ask ~profile ~system:"be brief" l "hello" with
@@ -222,7 +223,9 @@ let () =
        = [ ("claude", true, true, 200000, 16000, 5., 25.);
            ("local", true, true, 0, 16000, 0., 0.);
            ("bad_key", true, true, 0, 16000, 0., 0.);
-           ("text", false, false, 0, 16000, 0., 0.) ]
+           ("text", false, false, 0, 16000, 0., 0.);
+           ("small", false, true, 0, 16000, 0., 0.);
+           ("dear", true, true, 0, 16000, 5., 25.) ]
      | exception e -> print_endline (error e); false);
   ok &&& check "llm: what an answer cost"
     (match Llm.call l Llm.Models, Llm.call l (Llm.Chat { Llm.chat with messages = [ Llm.user "hi" ] }) with
@@ -249,6 +252,22 @@ let () =
   ok &&& check "llm: a picture (Chat Completions)" (sees "local");
   ok &&& check "llm: a tool's picture (Claude's API)" (tool_loop ~image:png "claude");
   ok &&& check "llm: a tool's picture (Chat Completions)" (tool_loop ~image:png "local");
+  (* a large picture (llmd held some 9 bytes for each of its bytes while
+     it asked: JOURNAL, 2026-12-05), and the memory given back after *)
+  ok &&& check "llm: a picture of 500 KB, and llmd's memory given back"
+    (let pages () = (Mynos.process_stats llmd_pid).resident in
+     let before = pages () in
+     let data = "\137PNG\r\n\026\n" ^ String.init (500 * 1024) (fun i -> Char.chr ((i * 7919) land 255)) in
+     match Llm.call l (Llm.Chat { Llm.chat with
+                                  messages = [ { Llm.role = User;
+                                                 content = [ Text "look"; Image { media = "image/png"; data } ] } ] }) with
+     | a ->
+       let rec settle n = let p = pages () in
+         if p < before + 150 || n = 0 then p else (Mynos.sleep 0.5; settle (n - 1)) in
+       let after = settle 8 in
+       Printf.printf "net: llmd %d pages before, %d after\n%!" before after;
+       Llm.text a = Printf.sprintf "echo: look [image/png %d]" (String.length data) && after < before + 150
+     | exception e -> print_endline ("net: " ^ error e); false);
   let refused_with f expected =
     match f () with
     | _ -> false
@@ -267,6 +286,33 @@ let () =
          Llm.call l (Llm.Chat { Llm.chat with profile = "text"; tools = [ tool ];
                                               messages = [ Llm.user "quiet" ] }))
        "profile text: its model does not call tools (LLM_TEXT_TOOLS)");
+  (* daily limits (mynos-hhmr.5): the fake's usage is 13 + 5 tokens a
+     Chat Completions answer, 11 + 7 a Messages one *)
+  let asked profile = match Llm.ask ~profile l "hello" with
+    | _ -> Ok ()
+    | exception Ipc.Remote_error (_, m) -> Error m in
+  ok &&& check "llm: a profile's tokens a day (30: two answers, then refused)"
+    (let a = asked "small" in let b = asked "small" in let c = asked "small" in
+     (match c with Error m -> print_endline ("net: " ^ m) | Ok () -> ());
+     a = Ok () && b = Ok ()
+     && c = Error "profile small: today's limit of 30 tokens reached (36 used; LLM_SMALL_DAY_TOKENS)");
+  ok &&& check "llm: a profile's cost a day (0.0001: one answer, then refused)"
+    (let a = asked "dear" in let b = asked "dear" in
+     (match b with Error m -> print_endline ("net: " ^ m) | Ok () -> ());
+     a = Ok ()
+     && b = Error "profile dear: today's limit of 0.0001 reached (0.00023 spent; LLM_DEAR_DAY_COST)");
+  ok &&& check "llm: today's usage, and the limits"
+    (match Llm.call l Llm.Usage with
+     | all :: lines ->
+       let find n = List.find (fun (u : Llm.usage) -> u.u_profile = n) lines in
+       let small = find "small" and dear = find "dear" in
+       all.u_profile = "" && all.limit_cost = 1000. && all.day = int_of_float (Mynos.time () /. 86400.)
+       && all.tokens_in >= small.tokens_in + dear.tokens_in
+       && (small.tokens_in, small.tokens_out, small.limit_tokens) = (26, 10, 30)
+       && (dear.tokens_in, dear.tokens_out, dear.limit_cost) = (11, 7, 0.0001)
+       && Float.abs (dear.spent -. 0.00023) < 1e-12
+     | [] -> false
+     | exception e -> print_endline (error e); false);
   ok &&& check "llm: a provider's error is the call's"
     (match Llm.ask ~profile:"bad_key" l "hello" with
      | _ -> false
@@ -295,8 +341,8 @@ let () =
     | out -> print_endline ("net: " ^ name ^ " " ^ input ^ " -> " ^ out); Ok out
     | exception (Ipc.Remote_error (_, m) | Failure m) -> Error m
     | exception e -> Error (error e) in
-  ok &&& check "tools: 20 requests of 2 services, as tools"
-    (List.length tools = 20
+  ok &&& check "tools: 21 requests of 2 services, as tools"
+    (List.length tools = 21
      && (Tools.find tools "net_ping").tool.Llm.schema
         = {|{"type":"object","properties":{"address":{"type":"string"},"timeout_ms":{"type":"integer"}},"required":["address","timeout_ms"]}|});
   ok &&& check "tools: net_config from JSON"
@@ -386,4 +432,96 @@ let () =
     && contains t (Printf.sprintf "[image/png %d]" (String.length pic)) in
   ok &&& check "agent: read_file gives a picture (Claude's API)" (sees_picture "claude");
   ok &&& check "agent: read_file gives a picture (Chat Completions)" (sees_picture "local");
+  (* a task's budget (mynos-hhmr.6): the fake's first answer, a tool call,
+     costs 11 + 7 tokens, (11 x 5 + 7 x 25) / 10^6 at claude's prices; past
+     the budget its tool is not run *)
+  let agent_out name args =
+    let out = "/tmp/agent-" ^ name ^ ".out" in
+    let code =
+      match Mynos.spawn ~env:[| "MYNOS_STDIN=/ask-yes.txt"; "MYNOS_STDOUT=>>" ^ out;
+                                "MYNOS_STDERR=>>" ^ out; "PATH=/" |]
+              "ocamlrun" (Array.append [| "ocamlrun"; "agent.byte" |] args) with
+      | pid -> Mynos.wait pid
+      | exception e -> print_endline (error e); Mynos.Exited 99 in
+    let t = try In_channel.with_open_bin out In_channel.input_all with Sys_error _ -> "" in
+    print_string t; (code, t) in
+  ok &&& check "agent: a task's budget of tokens, reached"
+    (let code, t = agent_out "budget" [| "-p"; "claude"; "-b"; "10"; "echo budget-$NOT_RUN" |] in
+     code = Mynos.Exited 1
+     && contains t "stopped: the task's budget of 10 tokens reached (18 used)"
+     && not (contains t "  run:"));
+  ok &&& check "agent: a task's budget of money, reached"
+    (let code, t = agent_out "cost" [| "-p"; "claude"; "-c"; "0.0001"; "echo cost-$NOT_RUN" |] in
+     code = Mynos.Exited 1 && contains t "stopped: the task's budget of 0.0001 reached (0.00023 spent)");
+  ok &&& check "agent: a budget of money needs the profile's prices"
+    (let code, t = agent_out "noprice" [| "-p"; "local"; "-c"; "1"; "echo x" |] in
+     code = Mynos.Exited 1 && contains t "a budget in money needs the profile's prices");
+  (* confirmations as a service (mynos-hhmr.7): the agent asks approvalsd,
+     the test answers as a person would, with Approvals *)
+  ignore (Mynos.spawn "ocamlrun" [| "ocamlrun"; "approvalsd.byte" |]);
+  let ap = let rec go n = match Approvals.connect () with
+      | c -> Some c
+      | exception Mynos.Error _ when n > 0 -> Mynos.sleep 0.2; go (n - 1)
+      | exception _ -> None in go 25 in
+  let asked name command =
+    let out = "/tmp/agent-" ^ name ^ ".out" in
+    let pid = Mynos.spawn ~env:[| "MYNOS_STDIN=/ask-no.txt"; "MYNOS_STDOUT=>>" ^ out;
+                                  "MYNOS_STDERR=>>" ^ out; "PATH=/" |]
+        "ocamlrun" [| "ocamlrun"; "agent.byte"; "-p"; "claude"; "-a"; "approvals"; command |] in
+    (pid, out) in
+  let question ap =
+    let rec go n = match Approvals.call ap Approvals.Pending with
+      | p :: _ -> Some p
+      | [] when n > 0 -> Mynos.sleep 0.2; go (n - 1)
+      | [] -> None in go 100 in
+  let finished (pid, out) =
+    let code = Mynos.wait pid in
+    let t = try In_channel.with_open_bin out In_channel.input_all with Sys_error _ -> "" in
+    print_string t; (code, t) in
+  ok &&& check "approvals: the agent asks, a yes, it runs"
+    (match ap with
+     | None -> print_endline "net: no approvals service"; false
+     | Some ap ->
+       let run = asked "approved" "X=ok; echo approved-$X" in
+       match question ap with
+       | None -> print_endline "net: no question"; false
+       | Some p ->
+         Approvals.call ap (Approvals.Answer (p.id, Approvals.Yes, "and say it twice"));
+         let code, t = finished run in
+         p.action = "run: X=ok; echo approved-$X"
+         && String.starts_with ~prefix:"agent (pid " p.asker
+         && p.task = "X=ok; echo approved-$X"
+         && code = Mynos.Exited 0 && contains t "approved-ok"
+         (* the note, to the model with the tool's result: the fake quotes it *)
+         && contains t "The user's note on this: and say it twice");
+  ok &&& check "approvals: a no, it does not run; an answer too late refused"
+    (match ap with
+     | None -> false
+     | Some ap ->
+       let run = asked "refused" "Y=ok; echo refused-$Y" in
+       match question ap with
+       | None -> print_endline "net: no question"; false
+       | Some p ->
+         Approvals.call ap (Approvals.Answer (p.id, Approvals.No, ""));
+         let _, t = finished run in
+         contains t "The user did not allow this command." && not (contains t "refused-ok")
+         && Approvals.call ap Approvals.Pending = []
+         && (match Approvals.call ap (Approvals.Answer (p.id, Approvals.Yes, "")) with
+             | () -> false | exception Ipc.Remote_error _ -> true));
+  ok &&& check "approvals: posted, answered elsewhere, its result; withdrawn"
+    (match ap with
+     | None -> false
+     | Some ap ->
+       let id = Approvals.call ap (Approvals.Post ("the test", "a task", "an action")) in
+       let listed = List.exists (fun (p : Approvals.pending) -> p.id = id && p.asker = "the test")
+           (Approvals.call ap Approvals.Pending) in
+       let early = Approvals.call ap (Approvals.Result (id, 0.2)) in
+       Approvals.call ap (Approvals.Answer (id, Approvals.All, "the note"));
+       let got = Approvals.call ap (Approvals.Result (id, 5.)) in
+       let gone = (match Approvals.call ap (Approvals.Result (id, 0.)) with
+           | _ -> false | exception Ipc.Remote_error _ -> true) in
+       let id2 = Approvals.call ap (Approvals.Post ("the test", "a task", "another")) in
+       Approvals.call ap (Approvals.Withdraw id2);
+       listed && early = None && got = Some (Approvals.All, "the note") && gone
+       && Approvals.call ap Approvals.Pending = []);
   print_endline (if !ok then "net: all checks passed" else "net: FAIL")

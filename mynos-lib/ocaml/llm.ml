@@ -15,6 +15,16 @@ type profile = {
   price_out : float;
 }
 
+type usage = {
+  u_profile : string;
+  day : int;
+  tokens_in : int;
+  tokens_out : int;
+  spent : float;
+  limit_tokens : int;
+  limit_cost : float;
+}
+
 type block =
   | Text of string
   | Tool_call of { id : string; name : string; input : string }
@@ -50,6 +60,18 @@ type _ request =
   | Profiles : (string * string * string) list request
   | Chat : chat -> answer request
   | Models : profile list request
+  | Usage : usage list request
+
+let usage_codec =
+  Wire.(conv
+          (fun (u : usage) ->
+             ((u.u_profile, u.day), (u.tokens_in, u.tokens_out, u.spent),
+              (u.limit_tokens, u.limit_cost)))
+          (fun ((u_profile, day), (tokens_in, tokens_out, spent), (limit_tokens, limit_cost)) ->
+             { u_profile; day; tokens_in; tokens_out; spent; limit_tokens; limit_cost })
+          (triple (pair (field "profile" string) (field "day" int))
+             (triple (field "tokens_in" int) (field "tokens_out" int) (field "spent" float))
+             (pair (field "limit_tokens" int) (field "limit_cost" float))))
 
 let block_codec =
   Wire.(variant [
@@ -135,7 +157,11 @@ module Protocol = struct
       request ~safe:true 2 "models"
         "The profiles with what their models can do (images, tools, context, \
          prices), the default first."
-        Wire.unit (Wire.list profile_codec) ]
+        Wire.unit (Wire.list profile_codec);
+      request ~safe:true 3 "usage"
+        "What each profile has used today (UTC: tokens in and out, the cost from its \
+         prices) and its daily limits; first, all the profiles together."
+        Wire.unit (Wire.list usage_codec) ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -145,18 +171,21 @@ module Protocol = struct
     | Profiles -> Wire.write w Wire.int 0
     | Chat c -> Wire.write w Wire.int 1; Wire.write w chat_codec c
     | Models -> Wire.write w Wire.int 2
+    | Usage -> Wire.write w Wire.int 3
 
   let read_request r =
     match Wire.read r Wire.int with
     | 0 -> Request Profiles
     | 1 -> Request (Chat (Wire.read r chat_codec))
     | 2 -> Request Models
+    | 3 -> Request Usage
     | n -> raise (Wire.Error (Printf.sprintf "llm: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
     | Profiles -> Wire.(list (triple string string string))
     | Chat _ -> answer_codec
     | Models -> Wire.list profile_codec
+    | Usage -> Wire.list usage_codec
 end
 
 module I = Ipc.Make (Protocol)

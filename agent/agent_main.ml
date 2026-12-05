@@ -6,6 +6,12 @@
      agent -s net,llm ...       the typed services it may use (net)
      agent -y ...               no confirmations (careful)
      agent -n TURNS ...         at most so many model calls (20)
+     agent -b TOKENS ...        a budget of tokens (in and out) for the task
+     agent -c COST ...          a budget of money, from the profile's prices
+     agent -a SERVICE ...       confirmations asked of an approvals service
+                                (approvalsd; pc/approvals: another
+                                machine's), answered with approve; also
+                                MYNOS_APPROVALS=SERVICE
      agent -t FILE ...          the recording's file (/tmp/agent.trc)
 
    Tools: commands, files, OCaml programs (run_ocaml: type-checked, then
@@ -16,7 +22,7 @@
    shows what the agent, the model service and every other process did. *)
 
 let usage () =
-  prerr_endline "usage: agent [-p PROFILE] [-s SERVICE,...] [-y] [-n TURNS] [-t FILE] TASK...";
+  prerr_endline "usage: agent [-p PROFILE] [-s SERVICE,...] [-y] [-n TURNS] [-b TOKENS] [-c COST] [-a APPROVALS] [-t FILE] TASK...";
   exit 2
 
 let say s = print_endline s; flush stdout
@@ -50,7 +56,9 @@ let emit = function
 
 let () =
   let profile = ref "" and services = ref [ "net" ] and yes = ref false
-  and max_turns = ref 20 and trace_file = ref "/tmp/agent.trc" in
+  and max_turns = ref 20 and trace_file = ref "/tmp/agent.trc"
+  and max_tokens = ref 0 and max_cost = ref 0.
+  and approvals = ref (Option.value (Sys.getenv_opt "MYNOS_APPROVALS") ~default:"") in
   let rec args = function
     | "-p" :: p :: rest -> profile := p; args rest
     | "-s" :: s :: rest ->
@@ -59,6 +67,13 @@ let () =
     | "-n" :: n :: rest ->
       (match int_of_string_opt n with Some n when n > 0 -> max_turns := n | _ -> usage ());
       args rest
+    | "-b" :: n :: rest ->
+      (match int_of_string_opt n with Some n when n > 0 -> max_tokens := n | _ -> usage ());
+      args rest
+    | "-c" :: c :: rest ->
+      (match float_of_string_opt c with Some c when c > 0. -> max_cost := c | _ -> usage ());
+      args rest
+    | "-a" :: s :: rest -> approvals := s; args rest
     | "-t" :: f :: rest -> trace_file := f; args rest
     | w :: _ when String.length w > 1 && w.[0] = '-' -> usage ()
     | words -> words in
@@ -66,9 +81,35 @@ let () =
   if String.trim task = "" then usage ();
   match Agent.create ~profile:!profile ~services:!services ~max_turns:!max_turns
           ~trace_file:!trace_file ~yes_to_all:!yes ~machine:(Machine.name ())
+          ~max_tokens:!max_tokens ~max_cost:!max_cost
           ~warn:(fun m -> prerr_endline ("agent: " ^ m)) () with
   | exception Failure m -> prerr_endline ("agent: " ^ m); exit 1
   | a ->
+    let confirm =
+      if !approvals = "" then confirm
+      else begin
+        (* asked of approvalsd (mynos-hhmr.7): this machine's name, as the
+           IPC bridge announces it, and this process *)
+        let machine =
+          match In_channel.with_open_bin "/disk/ipc/name" In_channel.input_all with
+          | n when String.trim n <> "" -> " on " ^ String.trim n
+          | _ | exception Sys_error _ -> "" in
+        let asker = Printf.sprintf "agent (pid %d)%s" (Mynos.getpid ()) machine in
+        match Approvals.connect ~service:!approvals () with
+        | exception Mynos.Error _ ->
+          prerr_endline ("agent: no approvals service " ^ !approvals); exit 1
+        | ap ->
+          fun what ->
+            say ("  " ^ what ^ "\n  asked of " ^ !approvals ^ "...");
+            let noted a note =
+              if note = "" then a else (say ("  the note: " ^ note); Agent.Noted (a, note)) in
+            match Approvals.call ap (Approvals.Ask (asker, task, what, 0.)) with
+            | Some (Approvals.Yes, note) -> say "  yes"; noted Agent.Yes note
+            | Some (Approvals.All, note) -> say "  all"; noted Agent.All note
+            | Some (Approvals.No, note) -> say "  no"; noted Agent.No note
+            | None -> say "  no (no answer)"; Agent.No
+            | exception (Ipc.Remote_error _ | Mynos.Error _) -> say "  no (no answer)"; Agent.No
+      end in
     let code = Agent.run a ~emit ~confirm task in
     let i, o = Agent.tokens a in
     say (Printf.sprintf "agent: %d tokens in, %d out" i o);
