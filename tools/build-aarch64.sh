@@ -12,10 +12,13 @@ mkdir -p "$tree"
 (cd "$root" && git ls-files -z) | (cd "$root" && rsync -a --from0 --files-from=- ./ "$tree/")
 # files tracked at the last copy and no longer (renamed, removed): gone
 # from the tree too, else a check that reads a directory (BASIC's
-# manual index) finds them. $tree/.tracked: the last copy's list
-(cd "$root" && git ls-files) | sort > "$tree/.tracked.new"
+# manual index) finds them. $tree/.tracked: the last copy's list. Both
+# lists in one order, C's: comm on lists sorted by two locales took
+# http.ml, beside http2.ml, and Makefiles for removed files, and deleted them
+(cd "$root" && git ls-files) | LC_ALL=C sort > "$tree/.tracked.new"
 if [ -f "$tree/.tracked" ]; then
-    comm -23 "$tree/.tracked" "$tree/.tracked.new" |
+    LC_ALL=C sort -o "$tree/.tracked" "$tree/.tracked"
+    LC_ALL=C comm -23 "$tree/.tracked" "$tree/.tracked.new" |
         while IFS= read -r f; do rm -f -- "$tree/$f"; done
 fi
 mv "$tree/.tracked.new" "$tree/.tracked"

@@ -3906,3 +3906,9 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   only). Found on the way: llmd's five domains each had a minor heap of
   1 MB, filled page by page, about 5 MB before any reuse; now 128 KB each
   (JOURNAL). Decision: doc/decisions/llm.md; manual 12, 21, E.13.
+- **2026-12-05** — `build-x86_64.sh` and `build-aarch64.sh` deleted
+  tracked sources from their trees (`build/*/tree`): the list of the
+  last copy and the new one compared by `comm` in two orders (one
+  written in C's locale, one in en_US's), so `http.ml` (beside
+  `http2.ml`), Makefiles, LICENSE and AUTHORS files looked removed. Both
+  lists now in C's order, the old one sorted again (JOURNAL).

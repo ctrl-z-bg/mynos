@@ -4279,3 +4279,33 @@ leaking: ask its allocator what it holds before looking for what it
 lost. And on a small machine, count what each domain costs before it has
 done anything: OCaml 5's defaults are a desktop's. Other services with
 several domains (httpd) carry the same five megabytes in waiting.
+
+## 2026-12-05 — The x86-64 build lost http.ml: two locales, one comm
+
+**Symptom.** `tools/build-x86_64.sh` on the next worktree, after a merge
+of main: `make: *** No rule to make target 'http.ml', needed by
+'http.cmo'`. The file was tracked, in the checkout, and missing from
+`build/x86_64/tree`; so were ten more: `http.mli`,
+`services/image/Makefile`, libvpx's `AUTHORS`, `LICENSE`, `PATENTS`,
+`README.mynos`, its `vpx/internal/` headers, `x86.h`, dav1d's `THANKS.md`.
+
+**Diagnosis.** The script copies what git tracks into the tree, then
+deletes what was tracked at the last copy and is no longer:
+`comm -23 .tracked .tracked.new`, both lists made by `sort`. `comm`
+needs its two inputs in the same order. The missing files are exactly
+the ones whose place differs between C's collation and en_US's: `.`
+before `2` in C (`http.ml`, `http2.ml`), after it in en_US, which skips
+punctuation; capitals before small letters in C (`Makefile`,
+`LICENSE`), mixed in en_US. One copy had been made in C's locale (a
+shell without `LANG`), the next in en_US's: `comm` walked two orders,
+called files "only in the old list", and the loop deleted them.
+
+**Fix.** Both lists sorted with `LC_ALL=C`, the old list sorted again
+before `comm` (a tree whose `.tracked` an older run wrote), `comm` in C
+too. Reproduced on five names: before, `http.ml` and `Makefile` came out
+as removed; after, only the file really removed.
+
+**Lesson.** `sort` and `comm` (and `join`, `uniq`) depend on the locale;
+a list kept on disk between runs must carry its order with it, `LC_ALL=C`
+on every side. A delete driven by a set difference needs that most: its
+mistakes remove files instead of keeping stale ones.
