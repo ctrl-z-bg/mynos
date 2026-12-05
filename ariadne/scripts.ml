@@ -7,7 +7,10 @@
    meanwhile (the page is not shown yet), so no lock is needed on it.
    ARIADNE_NOJS (set to anything) turns scripts off. *)
 
-type _ request = Call : string * string list -> string list request
+type _ request =
+  | Call : string * string list -> string list request
+  | Call_changes : string * string list -> (string list * string list) request
+  | Copy : (string * string list) request
 
 let call_args = Wire.(pair (field "op" string) (field "args" (list string)))
 
@@ -17,22 +20,45 @@ module Protocol = struct
   let requests = Ipc.[
       request 0 "call" "A DOM operation (Dom_api: document, query, getAttr, insert...) and its arguments: \
                         its answer (nodes as handle, type, name triples)."
-        call_args Wire.(list string) ]
+        call_args Wire.(list string);
+      request 1 "callChanges" "A call, its answer with the nodes changed since the last time (Dom.journal_take: \
+                               their handles, or \"all\"): jsd's copy of the tree (ARIADNE_DOM_COPY)."
+        call_args Wire.(pair (field "answer" (list string)) (field "changed" (list string)));
+      request 2 "copy" "Whether jsd keeps a copy of the tree (ARIADNE_DOM_COPY: off, check, on), and the \
+                        nodes changed since the last time; from the first, they are noted."
+        Wire.unit Wire.(pair (field "mode" string) (field "changed" (list string))) ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
   let write_request (type a) w (r : a request) =
-    match r with Call (op, args) -> Wire.write w Wire.int 0; Wire.write w call_args (op, args)
+    match r with
+    | Call (op, args) -> Wire.write w Wire.int 0; Wire.write w call_args (op, args)
+    | Call_changes (op, args) -> Wire.write w Wire.int 1; Wire.write w call_args (op, args)
+    | Copy -> Wire.write w Wire.int 2; Wire.write w Wire.unit ()
   let read_request r =
     match Wire.read r Wire.int with
     | 0 -> let op, args = Wire.read r call_args in Request (Call (op, args))
+    | 1 -> let op, args = Wire.read r call_args in Request (Call_changes (op, args))
+    | 2 -> Wire.read r Wire.unit; Request Copy
     | n -> raise (Wire.Error (Printf.sprintf "dom: unknown request %d" n))
-  let reply : type a. a request -> a Wire.t = function Call _ -> Wire.(list string)
+  let reply : type a. a request -> a Wire.t = function
+    | Call _ -> Wire.(list string)
+    | Call_changes _ -> Wire.(pair (list string) (list string))
+    | Copy -> Wire.(pair string (list string))
 end
 
 module S = Ipc.Make (Protocol)
 
 let enabled = Sys.getenv_opt "ARIADNE_NOJS" = None
+
+(* ARIADNE_DOM_COPY: whether jsd keeps a copy of the tree, answering
+   from it the calls that read one node's links and attributes (parent,
+   next, children, getAttr...; mynos-3a9g.89.1): off (the default: every
+   call comes here), check (each still comes here, jsd compares its
+   copy's answer and logs any difference), on *)
+let dom_copy = match Sys.getenv_opt "ARIADNE_DOM_COPY" with
+  | Some ("check" | "on" as m) -> m
+  | _ -> "off"
 
 (* ARIADNE_SLOW_CALLS (Dom_api): the threads' processor time, in the
    kernel's log *)
@@ -64,14 +90,22 @@ let progresses : (int, Loader.progress) Hashtbl.t = Hashtbl.create 8
 let next_sid = ref 0
 let service = lazy (
   let name = Printf.sprintf "ariadne-dom.%d" (Mynos.getpid ()) in
+  let call op = function
+    | sid :: args ->
+      (match Mutex.protect lock (fun () -> Hashtbl.find_opt sessions (int_of_string sid)) with
+       | Some t -> Dom_api.call t op args
+       | None -> failwith "no such page"
+       | exception Failure _ -> failwith "no such page")
+    | [] -> failwith "no page" in
   let handler = { S.handle = fun (type a) _caller (r : a request) : a ->
       match r with
-      | Call (op, sid :: args) ->
-        (match Mutex.protect lock (fun () -> Hashtbl.find_opt sessions (int_of_string sid)) with
-         | Some t -> Dom_api.call t op args
-         | None -> failwith "no such page"
-         | exception Failure _ -> failwith "no such page")
-      | Call (_, []) -> failwith "no page" } in
+      | Call (op, args) -> call op args
+      (* (the changes taken after the call: a call that fails leaves
+         them for the next) *)
+      | Call_changes (op, args) -> let a = call op args in (a, Dom.journal_take ())
+      | Copy ->
+        if dom_copy = "off" then ("off", [])
+        else (Atomic.set Dom.journal_on true; (dom_copy, Dom.journal_take ())) } in
   (* jsd's calls come as a session (one channel, kept: mynos-85zk.4) *)
   ignore (Thread.create (fun () -> Loader.name_thread "dom/1 listen";
       S.serve_sessions ~spawn:(Loader.spawn "dom/1 session") name handler) ());

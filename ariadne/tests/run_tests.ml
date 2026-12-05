@@ -959,6 +959,75 @@ let forms () =
      = Forms.Post ("https://a.org/post", ("application/x-www-form-urlencoded", "a=b&btn=v")))
 
 (* the DOM's operations for scripts (M6) *)
+(* jsd's copy of the tree (Dom.journal_*, ARIADNE_DOM_COPY): a model of
+   jsd's, every node read's answer kept until its node is told changed;
+   after writes of every kind (insertions, removals, attributes, markup,
+   text, shadow roots, adoption into an XML document: its elements' names
+   as they are), each answer kept the same as the call's now *)
+let dom_copy () =
+  let doc = Html.parse {|<div id=a class=x><p id=p1>one</p><p id=p2 title=t>two<b>b</b></p><span>s</span></div><ul id=u><li>1</li><li class=c>2</li><li>3</li></ul><section id=s><i>i</i></section>|} in
+  let t = Dom_api.create doc in
+  let call op args = Dom_api.call t op args in
+  let d = List.hd (call "document" []) in
+  let x = List.hd (call "parseDocument" [ {|<r xmlns="http://www.w3.org/1999/xhtml"><q/></r>|}; "application/xml" ]) in
+  let xroot = List.hd (call "documentElement" [ x ]) in
+  Atomic.set Dom.journal_on true;
+  ignore (Dom.journal_take ());
+  let seen : (string, unit) Hashtbl.t = Hashtbl.create 64 in
+  let rec learn = function h :: _ :: _ :: rest -> Hashtbl.replace seen h (); learn rest | _ -> () in
+  learn (call "queryAll" [ d; "*" ]); learn (call "children" [ d ]); Hashtbl.replace seen d (); Hashtbl.replace seen xroot ();
+  let node_reads n = [ "parent", [ n ]; "next", [ n ]; "prev", [ n ]; "children", [ n ]; "elements", [ n ];
+                       "attrNames", [ n ]; "getAttr", [ n; "id" ]; "getAttr", [ n; "title" ]; "getAttr", [ n; "CLASS" ];
+                       "ownerDocument", [ n ]; "shadowRootOf", [ n ]; "info", [ n ]; "elementNs", [ n ] ] in
+  let gives_nodes op = List.mem op [ "parent"; "next"; "prev"; "children"; "elements"; "ownerDocument"; "shadowRootOf" ] in
+  let kept : (string * string list, string list) Hashtbl.t = Hashtbl.create 256 in
+  let ask op args = try call op args with Failure m -> [ "failure: " ^ m ] in
+  let fill () =
+    List.iter (fun n -> List.iter (fun (op, args) ->
+        if not (Hashtbl.mem kept (op, args)) then begin
+          let a = ask op args in
+          Hashtbl.replace kept (op, args) a;
+          if gives_nodes op then learn a
+        end) (node_reads n)) (Hashtbl.fold (fun n () l -> n :: l) seen []) in
+  let forget () = match Dom.journal_take () with
+    | [ "all" ] -> Hashtbl.reset kept
+    | ids -> List.iter (fun id -> Hashtbl.filter_map_inplace (fun (_, args) a -> if List.hd args = id then None else Some a) kept) ids in
+  let bad = ref [] in
+  let verify step = Hashtbl.iter (fun (op, args) a ->
+      if ask op args <> a then bad := Printf.sprintf "%s: %s %s" step op (String.concat "," args) :: !bad) kept in
+  Random.init 11;
+  let pick () = let l = Hashtbl.fold (fun n () l -> n :: l) seen [] in List.nth l (Random.int (List.length l)) in
+  let elements () = List.filter (fun n -> match call "info" [ n ] with "1" :: _ -> true | _ -> false) (Hashtbl.fold (fun n () l -> n :: l) seen []) in
+  let pick_el () = let l = elements () in List.nth l (Random.int (List.length l)) in
+  fill ();
+  for i = 1 to 400 do
+    let step = match Random.int 12 with
+      | 0 -> let p = pick_el () and c = pick () in (try ignore (call "insert" [ p; c; "" ]) with Failure _ -> ()); "append"
+      | 1 -> let p = pick_el () in
+        let before = match call "children" [ p ] with h :: _ -> h | [] -> "" in
+        (try ignore (call "insert" [ p; pick (); before ]) with Failure _ -> ()); "insert first"
+      | 2 -> (try ignore (call "remove" [ pick () ]) with Failure _ -> ()); "remove"
+      | 3 -> ignore (call "setAttr" [ pick_el (); "title"; string_of_int i ]); "setAttr"
+      | 4 -> ignore (call "removeAttr" [ pick_el (); "title" ]); "removeAttr"
+      | 5 -> let e = pick_el () in (try ignore (call "setHtml" [ e; "<b title=q>x</b><i>y</i>" ]) with Failure _ -> ());
+        learn (call "children" [ e ]); "setHtml"
+      | 6 -> let e = pick_el () in (try ignore (call "insertHtml" [ e; "afterend"; "<em id=e>z</em>" ]) with Failure _ -> ()); "insertHtml"
+      | 7 -> (try learn (call "attachShadow" [ pick_el (); "open"; "0"; "named"; "0"; "0" ]) with Failure _ -> ()); "attachShadow"
+      | 8 -> let c = pick () in (try ignore (call "insert" [ xroot; c; "" ]) with Failure _ -> ()); "into the XML document"
+      | 9 -> let e = pick_el () in (try ignore (call "setText" [ e; "t" ]) with Failure _ -> ()); "setText"
+      | 10 -> ignore (call "setAttr" [ pick_el (); "id"; "n" ^ string_of_int i ]); "setAttr id"
+      | _ -> let e = pick_el () in
+        (match call "children" [ e ] with
+         | c :: _ :: _ :: c2 :: _ -> (try ignore (call "replaceChild" [ e; c2; c ]) with Failure _ -> ())
+         | _ -> ()); "replaceChild" in
+    forget ();
+    verify (Printf.sprintf "%d %s" i step);
+    fill ()
+  done;
+  Atomic.set Dom.journal_on false;
+  List.iter prerr_endline (List.filteri (fun i _ -> i < 10) (List.rev !bad));
+  check (Printf.sprintf "dom copy: every answer kept as the call's after 400 writes (%d kept)" (Hashtbl.length kept)) (!bad = [])
+
 let dom_api () =
   (* a long selector list, indexed by its subjects: an element matches as
      it matches the list tried whole (mynos-3a9g.89) *)
@@ -1377,6 +1446,7 @@ let () =
     sources ();
     forms ();
     dom_api ();
+    dom_copy ();
     xml ();
     cookies ();
     svg ();

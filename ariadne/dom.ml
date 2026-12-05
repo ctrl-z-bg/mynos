@@ -37,6 +37,31 @@ let next_id = ref 0
    mynos-3a9g.83) *)
 let mutations = Atomic.make 0
 let mutated () = Atomic.incr mutations
+
+(* jsd's copy of the tree (Scripts: ARIADNE_DOM_COPY; jsd keeps the
+   answers of the operations that read one node's links, attributes and
+   node document, and forgets those of the nodes told here): the nodes
+   whose parent, siblings, children, attributes, shadow root or node
+   document changed since jsd last asked, by anyone (scripts, the
+   parser). Kept only once jsd asked for them; past [journal_max] nodes,
+   "all" (jsd forgets its whole copy) *)
+let journal_on = Atomic.make false
+let journal_lock = Mutex.create ()
+let journal : (int, unit) Hashtbl.t = Hashtbl.create 64
+let journal_all = ref false
+let journal_max = 8192
+let touch n =
+  if Atomic.get journal_on then
+    Mutex.protect journal_lock (fun () ->
+        if not !journal_all then
+          if Hashtbl.length journal >= journal_max then (journal_all := true; Hashtbl.reset journal)
+          else Hashtbl.replace journal n.id ())
+let touch_opt = function Some n -> touch n | None -> ()
+(* the nodes changed since the last time (their ids), or [ "all" ] *)
+let journal_take () =
+  Mutex.protect journal_lock (fun () ->
+      let r = if !journal_all then [ "all" ] else Hashtbl.fold (fun id () l -> string_of_int id :: l) journal [] in
+      journal_all := false; Hashtbl.reset journal; r)
 (* an id attribute's changes (getElementById's index) *)
 let id_changes = Atomic.make 0
 
@@ -65,7 +90,7 @@ let rec originating n = if n.id >= 0 then n else match n.parent with Some p -> o
 let doctype ?(public_id = "") ?(system_id = "") name =
   make (Doctype { name; public_id; system_id })
 let set_content t f = t.content <- Some f; f.host <- Some t
-let set_shadow e r = e.shadow <- Some r; r.host <- Some e; mutated ()
+let set_shadow e r = touch e; touch r; e.shadow <- Some r; r.host <- Some e; mutated ()
 let set_content_target t f = t.content <- Some f
 
 let html_ns = "http://www.w3.org/1999/xhtml"
@@ -106,7 +131,11 @@ let node_document n = match n.kind with Document _ -> Some n | _ -> n.owner
 
 (* the DOM Standard's adopt, its last step: [n] and its descendants'
    node document [d] *)
-let set_owner n d = match n.kind with Document _ -> () | _ -> n.owner <- d
+let set_owner n d = match n.kind with
+  | Document _ -> ()
+  | _ ->
+    (match n.owner, d with Some a, Some b when a == b -> () | None, None -> () | _ -> touch n);
+    n.owner <- d
 
 (* the DOM Standard's adopt, its last step: [root] and its descendants'
    node document [d] (tail calls only, as walk below) *)
@@ -126,6 +155,7 @@ let remove n =
    | None -> ()
    | Some p ->
      !on_remove n;
+     touch n; touch p; touch_opt n.prev; touch_opt n.next;
      (match n.prev with Some s -> s.next <- n.next | None -> p.first_child <- n.next);
      (match n.next with Some s -> s.prev <- n.prev | None -> p.last_child <- n.prev);
      mutated ());
@@ -137,6 +167,8 @@ let on_insert : (node -> unit) ref = ref (fun _ -> ())
 
 let insert_before parent child reference =
   remove child;
+  touch child; touch parent;
+  (match reference with None -> touch_opt parent.last_child | Some r -> touch r; touch_opt r.prev);
   child.parent <- Some parent;
   (* into the parent's document (the DOM's insert adopts it) *)
   (let d = node_document parent in
@@ -168,7 +200,7 @@ let set_attrs n a = match n.kind with
     if v e.attrs "slot" <> v a "slot" || v e.attrs "name" <> v a "name"
        || ((e.name = "link" || e.name = "style") && e.attrs != a) then mutated ();
     if v e.attrs "id" <> v a "id" then Atomic.incr id_changes;
-    if e.attrs != a then Atomic.incr attr_changes;
+    if e.attrs != a then (Atomic.incr attr_changes; touch n);
     e.attrs <- a; n.cls <- None
   | _ -> ()
 let scripted : (int, unit) Hashtbl.t = Hashtbl.create 4

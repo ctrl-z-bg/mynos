@@ -91,6 +91,17 @@ val set_shadow : node -> node -> unit
 val mutations : int Atomic.t
 val mutated : unit -> unit
 
+(** jsd's copy of the tree (Scripts, ARIADNE_DOM_COPY): once [journal_on],
+    the nodes whose parent, siblings, children, attributes, shadow root or
+    node document changed (by anyone: scripts, the parser) are noted here;
+    [journal_take] gives them (their ids, or [ "all" ] past
+    [journal_max]) and forgets them. [touch] notes one, for a change made
+    outside this module. *)
+val journal_on : bool Atomic.t
+val journal_max : int
+val touch : node -> unit
+val journal_take : unit -> string list
+
 (** An id attribute's changes (set, changed, removed): a count. *)
 val id_changes : int Atomic.t
 val attr_changes : int Atomic.t
