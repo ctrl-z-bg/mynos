@@ -4010,4 +4010,5 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   under one frame: the smooth scroller's fill unrolled (42 to ~31 T a
   byte, every smooth scroller), the shots no longer tested against the
   rock (4 kT a frame through the stage's bank); the platformer's two
-  recorded runs found again for the new timing.
+  recorded runs found again for the new timing. The title shows the
+  first boss's tiles under the name.

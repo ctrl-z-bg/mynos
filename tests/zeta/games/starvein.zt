@@ -363,15 +363,21 @@ proc squad(kind: u8, across: u8, i: u8, last: bool):
     spawn Foe(kind = k, c0 = c, c = ufix(c), x = ufix(0), y = ufix(200), v = FOE_V[lap], hp = HP_OF[k], drop = last)
 
 # ---------------------------------------------------------------- the screens
+# the title: the first boss (its tiles, block 0 of its sheet) under the name
 screen Title music title_m:
-    text center 5, "STARVEIN"
-    text 9, 8, "TOP"
-    number 13, 8, top digits 5
-    text 18, 8, "0"
-    text 5, 15, "CURSORS/STICK  MOVE"
-    text 5, 16, "SPACE/TRIGGER  FIRE"
-    text center 21, "MSX1 SCC 2026"
-    blink 10, 11, "PUSH SPACE" every 16
+    text center 2, "STARVEIN"
+    text 9, 13, "TOP"
+    number 13, 13, top digits 5
+    text 18, 13, "0"
+    text 5, 18, "CURSORS/STICK  MOVE"
+    text 5, 19, "SPACE/TRIGGER  FIRE"
+    text center 22, "MSX1 SCC 2026"
+    blink 11, 15, "PUSH SPACE" every 16
+    enter:
+        __Warden_cells.load()
+        for j in 0..7:
+            for i in 0..6:
+                tile 13 + i, 4 + j, __Warden_cells.cells[4 + j * 6 + i]
     on fire:
         new game
         stage = 0
