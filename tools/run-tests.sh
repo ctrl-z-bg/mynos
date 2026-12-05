@@ -1433,7 +1433,9 @@ if [ -f tests/net/ramdisk.dsk ]; then
     tools/net-peer.py https 47444 $tls/untrusted.pem $tls/untrusted.key & https2_pid=$!
     tools/net-peer.py https 47445 $tls/wrongname.pem $tls/wrongname.key & https3_pid=$!
     tools/net-peer.py llm 47090 & llm_pid=$!
-    NET=1 HTTP=47080 timeout $((${WAIT_NET:-40} + 20)) tools/run-qemu.sh "$ocamlrun" \
+    # 48 MB, not run-qemu.sh's 32: llmd's pictures and the agent's (next's
+    # HTTP/2 and Wi-Fi in the library too) took llmd out of 32 (mynos-hhmr)
+    MEM=48 NET=1 HTTP=47080 timeout $((${WAIT_NET:-40} + 20)) tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         tests/net/ramdisk.dsk \
         -- -display none -serial null -serial "file:$logn" &

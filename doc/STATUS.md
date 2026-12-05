@@ -3960,3 +3960,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   runs before); the viewer test checks both screenshots. Suites: i386
   and x86-64 passed (x86-64's lane d once failed a timeline check of the
   recordings window, then passed twice).
+- **2026-12-05** — The suite's network boot (`sec_net`) runs with 48 MB,
+  not 32: on next, with main's pictures for the models (mynos-hhmr.4)
+  merged, llmd was killed out of memory (3.5 MB, the largest process)
+  during the agent's checks, and every agent check after failed; with 48
+  MB all pass. On main it still fitted, barely (JOURNAL).
