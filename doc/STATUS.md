@@ -4026,3 +4026,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   lives poked plays the three stages and bosses; its busy frames: 3 full
   of 600 (the one-sprite actors declared last: a shot that goes no longer
   shifts every plane's colour table).
+- **2026-12-06** — Archipelago's run is now played: the three stages and
+  their bosses with no life lost and no poke (the beam search, each state
+  in a fresh machine, replayed from the start); its frames less the
+  harness's offset for an MSX2-only game (81: the origin is the same ROM's
+  start on the MSX1).
