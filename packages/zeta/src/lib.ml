@@ -124,47 +124,54 @@ let parse_anims no toks =
         err no "%s: the states are %s" s (String.concat ", " (List.map fst (states @ pool_states @ fine_states)));
       let frames = ints_of no (expr st) in
       let every = if is_name st "every" then (advance st; int_of no (expr st)) else 1 in
+      (* facing K (§L11, the topdown's and the twinstick's): frame + K·f,
+         f = down 0, up 1, side 2 (left: the mirrored side, else 3) *)
+      let facing = if is_name st "facing" then (advance st; int_of no (expr st)) else 0 in
       if is_op st "," then advance st;
-      go ((s, (frames, every)) :: acc)
+      go ((s, (frames, every, facing)) :: acc)
     end in
   go []
 
 (* each state's frames: its entry, or its parent's (hang: climb's first) *)
 let resolve ?(pools = false) anims =
   let get s = List.assoc_opt s anims in
-  let stand () = match get "stand" with Some a -> a | None -> [ 0 ], 1 in
+  let stand () = match get "stand" with Some a -> a | None -> [ 0 ], 1, 0 in
   List.map (fun (s, n) ->
       let a = match s, get s with
         | _, Some a -> a
-        | "hang", None -> (match get "climb" with Some (f :: _, _) -> [ f ], 1 | _ -> [ 0 ], 1)
+        | "hang", None -> (match get "climb" with Some (f :: _, _, k) -> [ f ], 1, k | _ -> [ 0 ], 1, 0)
         | ("climb" | "air" | "walk" | "hurt"), None -> stand ()
         | "dead", None -> (match get "hurt" with Some a -> a | None -> stand ())
-        | _ -> [ 0 ], 1 in
+        | _ -> [ 0 ], 1, 0 in
       n, s, a) (states @ (if pools then pool_states else [])
                 @ List.filter (fun (s, _) -> List.mem_assoc s anims) fine_states)
 
 (* the look method: the state chosen by [choose], its frame, the drawing *)
-let look_text ?(pools = false) actor anims ~choose ~draw =
+let look_text ?(pools = false) ?(mirror = true) actor anims ~choose ~draw =
   let b = Buffer.create 1024 in
   let p fmt = Printf.bprintf b fmt in
   let consts = Buffer.create 256 in
   p "    proc pose_():\n";
   p "        let st: u8 = 0\n";
+  (* the facing's offset (anims … facing K): down 0, up 1, side 2 *)
+  if List.exists (fun (_, (_, _, k)) -> k <> 0) anims then
+    p "        let fc: u8 = facing\n%s" (if mirror then "        if fc == 3: fc = 2\n" else "");
   List.iter (fun l -> p "        %s\n" l) choose;
   p "        if st != state:\n            state = st\n            anim_t = 0\n            anim_i = 0\n";
   let first = ref true in
-  List.iter (fun (n, s, (frames, every)) ->
+  List.iter (fun (n, s, (frames, every, k)) ->
       let kw = if !first then "if" else "elif" in
       first := false;
       p "        %s state == %d:\n" kw n;
-      match frames with
-      | [ f ] -> p "            look = %d\n" f
-      | _ ->
-        let tbl = Printf.sprintf "__%s_%s" actor s in
-        Printf.bprintf consts "const %s: rom u8[] = [%s]\n" tbl (String.concat ", " (List.map string_of_int frames));
-        p "            anim_t += 1\n            if anim_t >= %d:\n                anim_t = 0\n                anim_i += 1\n" every;
-        p "                if anim_i >= %d: anim_i = 0\n" (List.length frames);
-        p "            look = %s[anim_i]\n" tbl) (resolve ~pools anims);
+      (match frames with
+       | [ f ] -> p "            look = %d\n" f
+       | _ ->
+         let tbl = Printf.sprintf "__%s_%s" actor s in
+         Printf.bprintf consts "const %s: rom u8[] = [%s]\n" tbl (String.concat ", " (List.map string_of_int frames));
+         p "            anim_t += 1\n            if anim_t >= %d:\n                anim_t = 0\n                anim_i += 1\n" every;
+         p "                if anim_i >= %d: anim_i = 0\n" (List.length frames);
+         p "            look = %s[anim_i]\n" tbl);
+      if k <> 0 then p "            look += %d * fc\n" k) (resolve ~pools anims);
   p "    proc look_():\n        pose_()\n";
   List.iter (fun l -> p "        %s\n" l) draw;
   Buffer.contents consts, Buffer.contents b
@@ -451,7 +458,7 @@ let expand_actor ctx (dline : int) (a : actor) =
     err dline "%s: a respawn: method on a controller's actor: not yet (its hurt does the respawn)" a.aname;
   (* a controller's hurt takes a life: hp is a pool's (LIBRARY L21) *)
   (match line "hp" with
-   | Some (_, _, l) when ctrl -> err l "hp on a controller's actor: not yet (its hurt takes a life)"
+   | Some (_, _, l) when ctrl && not topdown -> err l "hp on a controller's actor: not yet (its hurt takes a life)"
    | _ -> ());
   let stomped = List.exists (fun (_, a', _, _, _) -> a' = a.aname) ctx.stomps in
   let combat = List.exists (fun k -> line k <> None) [ "hp"; "score"; "die"; "strikes"; "life"; "on" ]
@@ -479,7 +486,7 @@ let expand_actor ctx (dline : int) (a : actor) =
       | Some (_, t, l), _ -> parse_anims l t
       | None, Some e ->
         let every = match opt_of a.aopts "every" with Some n -> int_of dline n | None -> 1 in
-        [ "stand", (ints_of dline e, every) ]
+        [ "stand", (ints_of dline e, every, 0) ]
       | None, None -> [] in
     (* the controllers' looks have no hurt, dead states (LIBRARY L11) *)
     if ctrl && not racer then
@@ -534,7 +541,7 @@ let expand_actor ctx (dline : int) (a : actor) =
          @ (if wander then [ "wt", "u8" ] else [])
          @ (match life_n with Some n -> [ "life_t", Printf.sprintf "u8 = %d" n ] | None -> [])
          @ (match hp_n with Some _ -> [ "hp", Printf.sprintf "u8 = %s" hp_src ] | None -> [])
-         @ (if knock <> None then [ "knock_t", "u8" ] else [])
+         @ (if knock <> None || (topdown && (match line "hurt" with Some (_, t, _) -> List.mem (TName "knock") t | None -> false)) then [ "knock_t", "u8" ] else [])
          @ (if platformer && line "rides" <> None then [ "ride", "u8 = 255"; "ride_k", "u8" ] else [])
          @ (if dying_n <> None || crash_dying then [ "dying_t", "u8" ] else [])
          @ (if cells <> None then [ "__cx", "u8 = 255"; "__cy", "u8 = 255"; "__cf", "u8 = 255" ] else [])
@@ -568,7 +575,8 @@ let expand_actor ctx (dline : int) (a : actor) =
         let hw = match line "hurt" with
           | Some (_, t, l) -> words l [ "entry" ] t | None -> [] in
         (* (blink: the header's blink is the one read, LIBRARY L21) *)
-        List.iter (fun (k, _) -> if not (List.mem k [ "sound"; "priority"; "safe"; "blink"; "respawn"; "entry"; "dying" ]) then
+        List.iter (fun (k, _) -> if not (List.mem k [ "sound"; "priority"; "safe"; "blink"; "respawn"; "entry"; "dying" ]
+                                         || (topdown && List.mem k [ "knock"; "for" ])) then
                       err dline "hurt … %s: not yet" k) hw;
         if List.mem_assoc "dying" hw && not ship then err dline "hurt … dying n: the ship's (the other controllers' not yet)";
         (* respawn: what the controller does (the platformer and topdown
@@ -632,9 +640,9 @@ let expand_actor ctx (dline : int) (a : actor) =
         look_text a.aname anims
           ~choose:([ "if on_ladder:"; "    st = 4"; "    if vy != 0: st = 3" ] @ air @ ground)
           ~draw
-      else if twin || ship then look_text a.aname anims ~choose:[ "if dx != 0 or dy != 0: st = 1" ] ~draw
+      else if twin || ship then look_text ~mirror:mirrored a.aname anims ~choose:[ "if dx != 0 or dy != 0: st = 1" ] ~draw
       else if racer then look_text ~pools:true a.aname anims ~choose:[ "if knock_t > 0: st = 5"; "elif v != 0: st = 1" ] ~draw
-      else if topdown then look_text a.aname anims ~choose:[ "if vx != 0 or vy != 0: st = 1" ] ~draw
+      else if topdown then look_text ~mirror:mirrored a.aname anims ~choose:[ "if vx != 0 or vy != 0: st = 1" ] ~draw
       else if pool && (knock <> None || dying_n <> None || hint "safe" <> None) && anims <> [] then
         look_text ~pools:true a.aname anims ~draw
           ~choose:((if dying_n <> None then [ "if dying_t > 0: st = 6"; "elif safe > 0: st = 5" ] else [ "if safe > 0: st = 5" ]))
@@ -938,6 +946,8 @@ let expand_actor ctx (dline : int) (a : actor) =
       let fx, fy, fw, fh = match opt_of a.aopts "feet" with
         | Some e -> (match ints_of dline e with [ x; y; w'; h ] -> x, y, w', h | _ -> err dline "feet (x, y, w, h)")
         | None -> 2, 6, 12, 10 in
+      (* the feet box, for the world's bumps (the cell that refused a step) *)
+      List.iter (fun (n, v) -> const n { e = Int v; at = dline }) [ "P_FX", fx; "P_FY", fy; "P_FW", fw; "P_FH", fh ];
       (match opt_of a.aopts "dirs" with
        | Some e when int_of dline e <> 8 -> err dline "topdown dirs %d: 8 for now" (int_of dline e)
        | _ -> ());
@@ -972,15 +982,25 @@ let expand_actor ctx (dline : int) (a : actor) =
             if vy > 0: py = int(ny) + %d
             if int(ny) <= %d and %s.span_h(left, left + %d, py) & %d == 0: y = ny
             else: blocked |= 2
-    proc control():
-        if safe > 0: safe -= 1
-        steer_(move.x, move.y)
-        move_()
-        look_()
 |} fy fx (fx + fw - 1) w (fh - 1) block fx fy (fy + fh - 1) (min 176 (192 - (fy + fh))) w (fw - 1) block;
+      (* hurt … knock v for n (§L21): pushed away from who hit it (hit_x,
+         hit_y) on the dominant axis, n frames without input (nor a change
+         of room: the world's step); hp N: a hit a point, at 0 die *)
+      let hw = match line "hurt" with Some (_, t, l) -> words l [ "entry" ] t | None -> [] in
+      let knock = match opt_of hw "knock", opt_of hw "for" with
+        | Some v, Some n -> Some (int_of_float (Float.round (rv (num_f dline v))), rt (int_of dline n))
+        | None, None -> None | _ -> err dline "hurt … knock v for n" in
+      pr "    proc control():\n        if safe > 0: safe -= 1\n";
+      (* knocked: the push's velocity, then still at its end (its last
+         step does not carry it across a room's edge) *)
+      (match knock with
+       | Some _ -> pr "        if knock_t == 0: steer_(move.x, move.y)\n        move_()\n        if knock_t > 0:\n            knock_t -= 1\n            if knock_t == 0:\n                vx = 0\n                vy = 0\n"
+       | None -> pr "        steer_(move.x, move.y)\n        move_()\n");
+      pr "        look_()\n";
       if not (has_method "update") then pr "    update:
         control()
 ";
+      if (hp_n = None && knock = None) || has_method "hurt" then
       hurt_text (fun () ->
           pr "        x = ufix(%s.entry_x)
         y = ufix(%s.entry_y)
@@ -988,6 +1008,45 @@ let expand_actor ctx (dline : int) (a : actor) =
           pr "        vx = 0
         vy = 0
 ")
+      else begin
+        let safe = rt (match opt_of hw "safe", opt_of a.aopts "safe" with
+          | Some e, _ | None, Some e -> int_of dline e | None, None -> ctx.safe_d) in
+        pr "    hurt:\n        if safe > 0: return\n%s" (sound_of "hurt" "        ");
+        if hp_n <> None then pr "        hp -= 1\n";
+        pr "%s" (on_text "hurt" "        ");
+        if hp_n <> None then pr "        if hp == 0:\n            die()\n            return\n"
+        else (match ctx.lives with Some _ -> pr "        lose life\n" | None -> ());
+        pr "        safe = %d\n" safe;
+        (match knock with
+         | Some (v, n) ->
+           pr {|        let __kx: u8 = int(x)
+        let __ky: u8 = int(y)
+        let __dx: u8 = __kx - hit_x
+        if hit_x > __kx: __dx = hit_x - __kx
+        let __dy: u8 = __ky - hit_y
+        if hit_y > __ky: __dy = hit_y - __ky
+        vx = 0
+        vy = 0
+        if __dx >= __dy:
+            if __kx >= hit_x: vx = %d
+            else: vx = -%d
+        elif __ky >= hit_y: vy = %d
+        else: vy = -%d
+        knock_t = %d
+|} v v v v n
+         | None -> ());
+        (* die (hp at 0): on die:, then with rules lives a life lost and
+           back at the room's entry, hp full; else gone *)
+        if not (has_method "die") then begin
+          pr "    proc die():\n%s" (on_text "die" "        ");
+          (match ctx.lives with
+           | Some _ ->
+             pr "        lose life\n        x = ufix(%s.entry_x)\n        y = ufix(%s.entry_y)\n        vx = 0\n        vy = 0\n        safe = %d\n" w w safe;
+             if hp_n <> None then pr "        hp = %s\n" hp_src;
+             if knock <> None then pr "        knock_t = 0\n"
+           | None -> pr "        kill\n")
+        end
+      end
     end else if twin then begin
       (* twinstick (§L15): 8 directions at speed, clamped to the arena;
          the shots in the aim's direction, or the facing's while the lock
@@ -3508,7 +3567,8 @@ let expand ?(target = "msx1") (decls : decl list) =
   let ctx = { world; mirrored; lives = !lives; arena; fired; sticks; buttons; stomps; boxes; vscroll; xsmooth; views; safe_d = !safe_d; blink_d = !blink_d; formed = members; roads } in
   (* hit_x, hit_y: where the one that hits is, for hurt's knock (§L21's src) *)
   let hit_vars = if List.exists (fun d -> match d.d with
-      | Actor a -> List.exists (fun (k, _, _) -> k = "strikes" || k = "harms") a.alines | _ -> false) decls
+      | Actor a -> List.exists (fun (k, t, _) -> k = "strikes" || k = "harms" || k = "stomps"
+                                              || (k = "hurt" && List.mem (TName "knock") t)) a.alines | _ -> false) decls
     then parse_text "var hit_x: u8 = 0\nvar hit_y: u8 = 0\n" else [] in
   (* the Aims declared: fire … at uses one that has its dirs and speed *)
   let aims = ref (List.filter_map (fun d -> match d.d with

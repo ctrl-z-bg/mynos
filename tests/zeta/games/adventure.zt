@@ -1,0 +1,452 @@
+# adventure.zt: a top-down action adventure (msxdsl's adventure kit,
+# kits/adventure/template, its MSX1 game, written in Zeta's vocabulary):
+# walk from room to room, slash slimes, bats and knights with the sword,
+# find the keys (one lies about, one is in a chest), open the locked
+# doors, defeat the boss and take its crown. The cursors walk in eight
+# directions, SPACE (or M) swings the sword the way the hero faces. The
+# forms: a world of 16x16 blocks (tiles … block 16, a character a block),
+# its legend's chest (switch becomes chest_open, keys + 1), its doors
+# (door opens with keys: a door across two rooms opens whole), its
+# spawns on a tile with fields and once (the items, the boss: not born
+# again once taken), the topdown hero with hp (hearts), hurt safe …
+# knock … for … and anims … facing; scripts with move to; Aim; the hud's
+# icons, digits and the boss's bar. The art, the world and the tunes are
+# the kit's (adventure/, converted from its art.py and maps/world.txt).
+# The whole quest, as a player would (a run found by a search with
+# savestates, as the kit's find_run.py finds its own: segments of 12
+# frames, eight ways, standing or a sword stroke, the runs that lose a
+# heart dropped): the key, a chest (a second key), the boss's door, the
+# boss, the crown: 920 points (10 + 100 + 500 + 10, and 100 a heart
+# left). The MSX2's search found the same run.
+# on: msx
+# frames: 1300
+# input: 300:SPACE 304: 314:UP+RIGHT 338:DOWN+RIGHT 350:RIGHT 374:DOWN+RIGHT 386:RIGHT 470:DOWN+RIGHT 494:RIGHT 506:DOWN+RIGHT 518:RIGHT 542:UP+RIGHT 554:UP 566:UP+LEFT 578:DOWN+RIGHT 614:UP+RIGHT 626:RIGHT 638:UP+RIGHT 686:RIGHT 698:UP+RIGHT 710:RIGHT 734:UP+RIGHT 758:RIGHT 770:UP+RIGHT 794:UP 830:SPACE 834: 854:SPACE 858: 890:SPACE 894: 914:SPACE 918: 950:SPACE 954: 962:UP+RIGHT 974:LEFT+SPACE 978:LEFT 986:UP 998: 1010:LEFT+SPACE 1014:LEFT 1022:DOWN 1034:LEFT+SPACE 1038:LEFT 1046:UP+LEFT 1058:
+# expect log: victory score 920
+# scenario: start
+# The first room, the HUD: three hearts, no key, the score.
+# frames: 600
+# keys: 300:SPACE
+# expect log: play
+# expect screen: 0       SCORE 00000
+# scenario: over
+# A heart left (poked): the slimes and the knight take it, GAME OVER.
+# on: msx
+# frames: 1000
+# input: 300:SPACE 304: 340:RIGHT 380:DOWN+RIGHT 420:RIGHT 460:UP+RIGHT 500:RIGHT
+# poke: 400:f_Hero_hp:1
+# expect log: over
+# scenario: title
+# frames: 290
+# expect screen: ADVENTURE
+# scenario: cost
+# on: msx
+# frames: 500
+# input: 300:SPACE 304: 340:RIGHT 400:UP+RIGHT 440:RIGHT
+# cost: 140
+
+game "Adventure" for msx1, msx2, zx48, zx128
+
+controls:
+    stick move = cursors, joy 1
+    button fire = key space, joy 1 a
+    button fire2 = key m, joy 1 b
+
+# ---------------------------------------------------------------- the numbers (the kit's params.py)
+const HERO_SPEED = 1.25         # pixels a frame, in 8 directions
+const HEARTS = 3                # hearts at the start (and at most)
+const SWORD_FRAMES = 12         # frames a sword stroke lasts (the hero stands still)
+const SLIME_SPEED = 0.5
+const BAT_SPEED = 1.25
+const KNIGHT_SPEED = 0.75
+const KNIGHT_HP = 3
+const KNOCK = 2.0
+const BOSS_HP = 8
+const BOSS_SPEED = 1.0
+const TOP = 16                  # the rooms from screen line 16 (under the HUD)
+const DOWN = 0                  # the topdown's facings
+const UP = 1
+const RIGHT = 2
+const LEFT = 3
+
+# ---------------------------------------------------------------- the art
+tiles blocks_t = txt "adventure/blocks.txt" names "floor grass wall tree water door chest chest_open" block 16 reduce \
+    palette {'.': black, 's': gray, 'g': medium_green, 'G': dark_green, 'R': medium_red, 'b': dark_blue, 'B': light_blue, 'y': dark_yellow, 'Y': light_yellow}
+tiles hud_t = txt "adventure/hud.txt" names "heart key bar0 bar1 bar2 bar3 bar4 bar5 bar6 bar7 bar8" \
+    palette {'L': light_red, 'Y': light_yellow}
+
+sprites clash                   # the Spectrum: a sprite's colour into its cells
+when zx:
+    sprite hero_s = txt "adventure/hero.txt" palette {'H': light_red, 'S': light_red, 'K': light_red, 'T': light_red, 'B': light_red} mirror
+else:
+    sprite hero_s = txt "adventure/hero.txt" palette {'H': light_red, 'S': light_red, 'K': light_red, 'T': light_blue, 'B': light_blue} layers 2 mirror
+sprite sword_s = txt "adventure/sword.txt" color white mirror
+sprite slime_s = txt "adventure/slime.txt" color cyan
+sprite bat_s = txt "adventure/bat.txt" color magenta
+sprite knight_s = txt "adventure/knight.txt" color white
+sprite fire_s = txt "adventure/fire.txt" color light_red
+sprite item_s = txt "adventure/items.txt" palette {'Y': light_yellow, 'L': light_red}
+sprite puff_s = txt "adventure/puff.txt" color white
+sprite boss_s = txt "adventure/boss.txt" color dark_red
+
+# ---------------------------------------------------------------- the sound (the kit's tunes.py)
+music none on zx48
+song title_m = mml a: "T110 O4 L8 V12 D4F4A4>D4< C4E4G4>C4< <B-4>D4F4B-4 A2R2" b: "O2 L2 V10 D A C G <B- >F A R"
+song field_m = mml a: "T132 O4 L8 V11 [D4.EF4.GA4G4F4E4 D4.EF4.GA2R2 C4.DE4.FG4F4E4D4 C2<A2>D2R2]2" \
+    b: "O3 L4 V9 [DADA DADA CGCG CGCG <B->F<B->F <B->F<B->F A>E<A>E DADA]2"
+song boss_m = mml a: "T160 O3 L16 V13 [D>D<D>D<C>C<C>C< <B->B-<B->B-<A>A<A>A]4" b: "O2 L4 V11 [D C <B- A>]4"
+song win_m = mml a: "T140 O4 L8 V13 DF+A>D4<A>D2< R4 EG+B>E4<B>E2" b: "O3 L2 V11 D A E B" once
+song over_m = mml a: "T80 O4 L4 V12 A F D <A2> R4" b: "O2 L2 V10 D <A> D R" once
+
+sfx slash_s = tone volume [12, 10, 7, 4] period [4, 6, 8, 10] noise
+sfx hit_s = tone volume [14, 12, 9, 6, 3] period [150, 200, 250, 300, 350]
+sfx kill_s = tone volume [15, 14, 12, 10, 8, 6, 4, 2] period [10, 14, 18, 22, 26, 30, 31, 31] noise
+sfx hurt_s = tone volume [15, 14, 13, 11, 9, 7, 5, 3] period [12, 20, 12, 20, 12, 20, 12, 20] noise
+sfx key_s = tone volume [14, 14, 14, 14, 14, 14, 14, 14, 14, 10, 6, 3] period [90, 90, 90, 72, 72, 72, 60, 60, 60, 45, 45, 45]
+sfx door_s = tone volume [15, 14, 13, 12, 10, 8, 6, 4] period [25, 28, 31, 31, 31, 31, 31, 31] noise
+sfx chest_s = tone volume [13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 10, 7, 4, 0] period [254, 226, 201, 190, 169, 151, 127, 113, 100, 95, 85, 75, 75, 75, 75, 75]
+sfx heart_s = tone volume [14, 14, 12, 10, 8, 4] period [60, 60, 45, 45, 45, 45]
+sfx fire_s = tone volume [13, 12, 10, 8, 6, 4, 2] period [300, 280, 260, 240, 220, 200, 180]
+
+# ---------------------------------------------------------------- the rules
+rules:
+    score digits 5
+
+var keys: u8 = 0 per game
+
+# where the sword is (from the hero), its frame, by facing (down, up, right, left)
+const SWORD_X: rom u8[] = [0, 0, 13, 256 - 13]
+const SWORD_Y: rom u8[] = [13, 256 - 13, 2, 2]
+const SWORD_F: rom u8[] = [1, 0, 2, 2]
+const BOSS_TX: rom u8[] = [40, 184, 112, 48, 176, 112]     # where the boss stops
+const BOSS_TY: rom u8[] = [40, 48, 72, 120, 112, 40]
+object aim = Aim(dirs 8, speeds [1.5])
+
+# ---------------------------------------------------------------- the world (the kit's maps/world.txt)
+# a character a 16x16 block, 3 x 2 rooms of 16 x 11; a spawn's letter
+# stands on its left neighbour's floor (the kit's rule): its grass
+# variant in capitals (S, N, K, H, &)
+world level = rooms "adventure/world.txt" tiles blocks_t top 2:
+    '.': floor
+    ',': grass
+    '#': wall solid
+    'T': tree solid
+    '~': water solid
+    '+': door door opens with keys, sound door_s priority 3
+    'c': chest solid switch becomes chest_open, keys + 1, score 100, sound chest_s priority 3
+    's': floor spawn Slime
+    'S': grass spawn Slime
+    'b': floor spawn Bat
+    'n': floor spawn Knight
+    'N': grass spawn Knight
+    'M': floor spawn Boss once
+    'K': grass spawn Item(kind = 0) once
+    'H': grass spawn Item(kind = 1) once
+    '&': grass spawn Hero
+    on room: if boss.alive: music boss_m
+
+hud top:
+    hero.hp at 1 icon hud_t.heart max 3
+    tile hud_t.key at 10; keys at 11 digits 1
+    "SCORE" at 19; score at 25
+    boss.hp at (12, 1) bar 1 of BOSS_HP tiles [hud_t.bar0, hud_t.bar1, hud_t.bar2, hud_t.bar3, hud_t.bar4, hud_t.bar5, hud_t.bar6, hud_t.bar7, hud_t.bar8] while boss.alive
+
+# ---------------------------------------------------------------- the hero
+actor Hero topdown speed 1.25 hitbox (3, 4, 10, 11) sprite hero_s:
+    anims stand 0 facing 2, walk [0, 1] every 8 facing 2
+    hp 3
+    hurt safe 90 knock 2.0 for 10 sound hurt_s priority 4
+    on hurt: atk = 0
+    on die: go Over
+    atk: u8                     # sword frames left
+
+    update:
+        if atk > 0 and knock_t == 0:
+            atk -= 1            # a stroke: standing still
+            vx = 0
+            vy = 0
+            if safe > 0: safe -= 1
+            look_()
+        else:
+            control()
+            if knock_t == 0 and (pressed fire or pressed fire2):
+                atk = SWORD_FRAMES
+                spawn Sword()
+                sound slash_s priority 1
+
+actor Sword hitbox (1, 1, 14, 14) sprite sword_s:
+    x: ufix
+    y: ufix
+    t: u8
+    update:
+        t += 1
+        if t > SWORD_FRAMES - 2 or hero.knock_t > 0: kill
+        let d: u8 = hero.facing
+        x = ufix(u8(int(hero.x) + SWORD_X[d]))
+        y = ufix(u8(int(hero.y) + SWORD_Y[d]))
+        let s = hit Slime
+        if s >= 0:
+            poof(Slime[s].x, Slime[s].y)
+            Slime[s].kill()
+            score += 10
+        let b = hit Bat
+        if b >= 0:
+            poof(Bat[b].x, Bat[b].y)
+            Bat[b].kill()
+            score += 20
+        let k = hit Knight
+        if k >= 0 and Knight[k].stun == 0:
+            Knight[k].stun = 20
+            Knight[k].hp -= 1
+            sound hit_s priority 2
+            if Knight[k].hp == 0:
+                poof(Knight[k].x, Knight[k].y)
+                Knight[k].kill()
+                score += 50
+        if boss.alive and boss.stun == 0 and hits Boss:
+            boss.stun = 30
+            boss.hp -= 1
+            sound hit_s priority 3
+            if boss.hp == 0: boss_down()
+        draw frame SWORD_F[d] flip d == LEFT
+
+# ---------------------------------------------------------------- the enemies
+actor Slime max 4 topdown speed 0.5 hitbox (2, 6, 12, 8) sprite slime_s:
+    k: u8                       # a direction (a facing)
+    mv: u8                      # frames left to move
+    script wander:
+        wait rand(32)
+        loop:
+            k = rand() & 3
+            mv = 16 + rand(48)
+            until mv == 0
+            wait 16 + rand(48)
+    update:
+        step wander
+        if mv > 0:
+            mv -= 1
+            let v: fix = SLIME_SPEED
+            if k & 1 != 0: v = -SLIME_SPEED     # down, right +; up, left -
+            if k >= RIGHT:
+                vx = v
+                vy = 0
+            else:
+                vx = 0
+                vy = v
+            move_()
+            if blocked != 0: mv = 0
+        draw frame (ticks >> 4) & 1 if mv > 0 else 0
+        if hits Hero:
+            hit_x = int(x)
+            hit_y = int(y) + 2
+            hero.hurt()
+
+actor Bat max 3 hitbox (2, 4, 12, 8) sprite bat_s anim [0, 1] every 8:
+    x: ufix
+    y: ufix
+    home_x: ufix
+    home_y: ufix
+    script swoop:
+        loop:
+            wait 50 + rand(64)
+            move to (hero.x, hero.y) speed 1.25 max 90
+            move to (home_x, home_y) speed 1.25 max 150
+    update:
+        step swoop
+        look_()
+        if hits Hero:
+            hit_x = int(x)
+            hit_y = int(y)
+            hero.hurt()
+
+actor Knight max 3 topdown speed 0.75 hitbox (2, 2, 12, 13) sprite knight_s:
+    hp: u8 = KNIGHT_HP
+    stun: u8
+    t: u8
+    update:
+        t += 1
+        if stun > 0:
+            stun -= 1                   # pushed back by the sword
+            vx = -KNOCK
+            if x > hero.x: vx = KNOCK
+            vy = 0
+            if stun < 12: vx = 0
+        elif t & 31 == 0:               # every half second: walk at the hero
+            let hx: i16 = i16(int(hero.x)) - int(x)
+            let hy: i16 = i16(int(hero.y)) - int(y)
+            let ax: i16 = hx
+            if ax < 0: ax = -ax
+            let ay: i16 = hy
+            if ay < 0: ay = -ay
+            vx = 0
+            vy = 0
+            if ax > ay:
+                vx = -KNIGHT_SPEED
+                if hx > 0: vx = KNIGHT_SPEED
+            else:
+                vy = -KNIGHT_SPEED
+                if hy > 0: vy = KNIGHT_SPEED
+        move_()
+        if stun & 2 == 0: draw frame (t >> 4) & 1
+        if hits Hero:
+            hit_x = int(x)
+            hit_y = int(y)
+            hero.hurt()
+
+actor Boss hitbox (4, 4, 24, 24) sprite boss_s:
+    # 32x32 (four sprites): stops here and there, fires three fireballs at
+    # the hero, then charges at him
+    x: ufix
+    y: ufix
+    tx: ufix
+    ty: ufix
+    hp: u8 = BOSS_HP
+    stun: u8
+    script fight:
+        wait 60
+        loop:
+            repeat 3:
+                let r: u8 = rand(6)
+                tx = ufix(BOSS_TX[r])
+                ty = ufix(BOSS_TY[r])
+                move to (tx, ty) speed 1.0 max 150
+                repeat 3:
+                    fire()
+                    wait 16
+            let hx: u8 = int(hero.x) - 8
+            if int(hero.x) < 24: hx = 16
+            if hx > 208: hx = 208
+            let hy: u8 = int(hero.y) - 8
+            if int(hero.y) < TOP + 24: hy = TOP + 16
+            if hy > 144: hy = 144
+            tx = ufix(hx)
+            ty = ufix(hy)
+            wait 24
+            move to (tx, ty) speed 2.0 max 60
+            wait 30
+    update:
+        if stun > 0: stun -= 1
+        else: step fight
+        if stun & 2 == 0:
+            draw frame 0
+            draw frame 1 ox 16
+            draw frame 2 oy 16
+            draw frame 3 ox 16 oy 16
+        if hits Hero:
+            hit_x = int(x) + 8
+            hit_y = int(y) + 8
+            hero.hurt()
+
+proc fire():
+    # a fireball from the boss's mouth towards the hero (8 directions)
+    let sx: u8 = int(boss.x) + 8
+    let sy: u8 = int(boss.y) + 16
+    let d: u8 = aim.toward(sx, sy, int(hero.x), int(hero.y))
+    spawn Shot(x = ufix(sx), y = ufix(sy), vx = aim.vx[d], vy = aim.vy[d])
+    sound fire_s
+
+proc boss_down():
+    poof(boss.x + 8.0, boss.y + 8.0)
+    spawn Item(x = boss.x + 8.0, y = boss.y + 8.0, kind = 2)      # the crown
+    boss.kill()
+    clear Shot
+    score += 500
+    music field_m
+
+actor Shot max 4 hitbox (5, 5, 6, 6) sprite fire_s:
+    x: ufix
+    y: ufix
+    vx: fix
+    vy: fix
+    update:
+        x += vx
+        y += vy
+        if int(x) > 236 or int(y) > 180 or int(x) < 4 or int(y) < TOP: kill
+        draw
+        if hits Hero:
+            hit_x = int(x)
+            hit_y = int(y)
+            hero.hurt()
+            kill
+
+actor Item max 3 hitbox (3, 3, 10, 10) sprite item_s:
+    # a key (kind 0), a heart (1) or the crown (2): walk over it
+    x: ufix
+    y: ufix
+    kind: u8
+    update:
+        if hits Hero:
+            if kind == 0:
+                keys += 1
+                sound key_s priority 3
+            elif kind == 1:
+                if hero.hp < HEARTS: hero.hp += 1
+                sound heart_s priority 3
+            else: go Victory
+            score += 10
+            kill
+        draw frame kind oy (ticks >> 4) & 1
+
+actor Puff max 3 sprite puff_s:
+    x: ufix
+    y: ufix
+    t: u8
+    update:
+        t += 1
+        if t == 16: kill
+        draw frame t >> 3
+
+proc poof(px: ufix, py: ufix):
+    spawn Puff(x = px, y = py)
+    sound kill_s priority 2
+
+# ---------------------------------------------------------------- the scenes
+scene Title music title_m:
+    var t: u8
+    enter:
+        cls
+        text 11, 6, "ADVENTURE"
+        text 4, 10, "FIND THE KEYS, OPEN THE"
+        text 4, 11, "DOORS, TAKE THE CROWN."
+        text 4, 16, "CURSORS/STICK   WALK"
+        text 4, 17, "SPACE/TRIGGER   SWORD"
+        t = 0
+    update:
+        t += 1
+        if t & 31 == 0: text 11, 13, "PUSH SPACE"
+        elif t & 31 == 20: text 11, 13, "          "
+        if pressed fire:
+            seed(t)
+            new game
+            go Play
+
+scene Play music field_m:
+    enter:
+        cls
+        level.start
+        log "play"
+
+scene Over music over_m:
+    var t: u8
+    enter:
+        cls
+        text 11, 11, "GAME OVER"
+        log "over"
+        t = 0
+    update:
+        t += 1
+        if t == 240 or t > 60 and pressed fire: go Title
+
+scene Victory music win_m:
+    var t: u8
+    enter:
+        score += u16(hero.hp) * 100
+        cls
+        text 12, 8, "VICTORY!"
+        text 6, 11, "THE CROWN IS YOURS."
+        text 10, 14, "SCORE"
+        number 16, 14, score digits 5
+        log "victory score {}", score
+        t = 0
+    update:
+        if t < 255: t += 1
+        if t > 120 and pressed fire: go Title

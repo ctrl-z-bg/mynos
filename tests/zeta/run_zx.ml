@@ -48,14 +48,17 @@ let () =
   let wav = Buffer.create (if env "WAV" <> "" then 1 lsl 20 else 0) in
   let sound = env "SOUND" <> "" || env "WAV" <> "" and loud = ref 0 in
   if sound then Spectrum.set_audio m true;
-  for f = 1 to frames do
+  (* the keys of INPUT at frame f (in the measured frames too) *)
+  let apply_input f =
     List.iter (fun (at, k) ->
         if at = f then begin
           let ks = if k = "" then [] else List.concat_map fst (Keyboard.parse k) in
           List.iter (fun x -> if not (List.mem x ks) then Spectrum.press m x false) !held;
           List.iter (fun x -> Spectrum.press m x true) ks;
           held := ks
-        end) input;
+        end) input in
+  for f = 1 to frames do
+    apply_input f;
     List.iter (fun (at, k) -> if at = f then Spectrum.queue_keys m (Keyboard.parse k)) keys;
     List.iter (fun (at, a, v) -> if at = f then Spectrum.poke m Emu_proto.Cpu a v) pokes;
     ignore (Spectrum.run_fast m);
@@ -104,7 +107,9 @@ let () =
     let profiling = env "PROF" <> "" in
     (* PROFWORST=1: the worst frame's own routines too *)
     let worst = ref (-1, Hashtbl.create 1) in
-    let costs = List.init n (fun _ ->
+    let costs = List.init n (fun i ->
+        (* a recorded play goes on in the measured frames *)
+        apply_input (frames + 1 + i);
         let hf = Hashtbl.create 64 in
         let last = ref (Spectrum.cycles m) and idle = ref 0 and halted = ref (Z80.halted z) and lpc = ref (-1) in
         ignore (Spectrum.run_checked m ~check:(fun pc ->

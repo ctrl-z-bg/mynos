@@ -1606,7 +1606,7 @@ let build (g : game) =
   if g.bank7 && code_banks then fail "code banks with ula.draw_to or a Canvas of 2 pages: both want the 16 KB at 0xC000";
   if shadow && code_banks then fail "code banks and a world on the 128K: the world keeps bank 7 at 0xC000 (put the banked procedures in a game without a world)";
   let lib = if zx () then library (String.uppercase_ascii !target)
-        ([ "ZX" ] @ (if g.extra_rom <> "" || Hashtbl.mem used "zt_tiles_load" then [ "TILES" ] else []) @ (if g.clash then [ "CLASH" ] else [])
+        ([ "ZX" ] @ (if List.mem_assoc "ZW_AFTER" g.equates then [ "WAFTER" ] else []) @ (if g.extra_rom <> "" || Hashtbl.mem used "zt_tiles_load" then [ "TILES" ] else []) @ (if g.clash then [ "CLASH" ] else [])
          @ (if shadow then [ "SHADOW" ] else []) @ (if scroll then [ "SCROLL" ] else [])
          @ (if scroll2 then [ "SCROLL2" ] else [])
          @ (if List.mem ("ZS_ROAD", 1) g.equates then [ "CROAD" ] else [])
@@ -1616,6 +1616,7 @@ let build (g : game) =
     else library (String.uppercase_ascii !target)
         ((if List.mem_assoc "ZSX_SMOOTH" g.equates then [ "SMOOTH" ] else [])
          @ (if List.mem_assoc "ZS_ONEBANK" g.equates then [ "ONEBANK" ] else [])
+         @ (if List.mem_assoc "ZW_AFTER" g.equates then [ "WAFTER" ] else [])
          (* screen 8: its sprite tables and mode changes (SC78), the
             multi-mode text (SC678); text on a bitmap page (TBX) *)
          @ (if g.sc8 then [ "SC78"; "SC678" ] else [])

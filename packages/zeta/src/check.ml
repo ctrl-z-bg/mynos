@@ -655,6 +655,8 @@ type tileset = {
   ts_base : int;                        (* the first tile's number (at N; 128 the first) *)
   ts_reduce : bool;                     (* reduce: two colours a cell on the Spectrum, the others as the ink *)
   ts_flags : int array option;          (* flags csv: each tile's flags (msxdsl's Legend.from_csv) *)
+  ts_block : int;                       (* 1, or 2 (block 16: a name is a 16x16 block, its four
+                                           tiles top left, top right, bottom left, bottom right) *)
 }
 let tilesets : (string * tileset) list ref = ref []
 
@@ -768,6 +770,7 @@ type action =
   | AKey of string * Syntax.tok list            (* the counter, the effects *)
   | ADoor of string option * Syntax.tok list    (* opens with COUNTER, the effects *)
   | AExit of Syntax.tok list * Syntax.tok list  (* if C, the statement *)
+  | ASwitch of int option * Syntax.tok list     (* becomes T (a tile, or a block's first), the effects *)
 
 type world_info = {
   w_name : string;
@@ -784,6 +787,12 @@ type world_info = {
   w_anims : (int * int list * int) list;   (* a tile, its frames (tile numbers), frames a step *)
   w_onroom : (Syntax.tok list * int) option;   (* on room: a statement, after a room's spawns *)
   w_empty : int;
+  w_after : int array;                  (* a tile taken becomes w_after.(tile): the empty tile,
+                                           a block's quarter of the empty block, a switch's T *)
+  w_block : int;                        (* 1, or 2: a world of 16x16 blocks *)
+  w_once : int;                         (* the spawns once: their taken bits after the rooms' *)
+  w_doors : (int * int) list list;      (* the doors: each its cells (room, cell), the door
+                                           tiles connected, across the rooms' edges too *)
   w_hero : string option;               (* the actor '@' places: room changes follow it *)
   w_room : sym; w_taken : sym; w_cur : sym; w_rx : sym; w_ry : sym;
   w_scene : sym;                        (* the scene that started it: its update steps it *)
@@ -941,7 +950,7 @@ let load_tiles_png line path opts =
   let names = names @ List.init (n - List.length names) (fun i -> Printf.sprintf "t%d" (List.length names + i)) in
   let flags_csv = match flags_csv with Some f -> Some f | None -> flags_named line names opts in
   { ts_names = names; ts_pat = pat; ts_col = col; ts_map = map; ts_w = im.w / 8; ts_h = im.h / 8; ts_base = tile_base;
-    ts_reduce = reduce_ok line opts; ts_flags = flags_csv }
+    ts_reduce = reduce_ok line opts; ts_flags = flags_csv; ts_block = 1 }
 
 let load_tiles line kind path opts =
   if kind = "png" then load_tiles_png line path opts else begin
@@ -950,11 +959,26 @@ let load_tiles line kind path opts =
   List.iter (fun k -> if List.mem_assoc k opts then err line "tiles = txt … %s: not yet (png tiles take dedupe)" k) [ "paper"; "dedupe"; "mirror" ];
   let rows = String.split_on_char '\n' (read_rel line path) in
   let frames = art_frames line rows in
+  (* block 16 (msxdsl's World blocks): a frame is a 16x16 block, its four
+     tiles top left, top right, bottom left, bottom right; a name names
+     the block, its tiles NAME, NAME/1, NAME/2, NAME/3 *)
+  let block = match List.assoc_opt "block" opts with
+    | Some (Some e) -> (match int_of line (eval [] e) with 8 -> 1 | 16 -> 2 | b -> err line "tiles … block %d: 8 or 16" b)
+    | Some None -> err line "tiles … block 16"
+    | None -> 1 in
   let names = match List.assoc_opt "names" opts with
     | Some (Some { Syntax.e = Str n; _ }) -> List.filter (( <> ) "") (String.split_on_char ' ' n)
     | Some _ -> err line "names \"a b c\""
     | None -> List.mapi (fun i _ -> Printf.sprintf "t%d" i) frames in
-  if List.length names <> List.length frames then err line "%d names for %d tiles" (List.length names) (List.length frames);
+  if List.length names <> List.length frames then err line "%d names for %d %s" (List.length names) (List.length frames) (if block = 2 then "blocks" else "tiles");
+  let frames, names =
+    if block = 1 then frames, names
+    else
+      List.concat_map (fun f ->
+          if List.length f > 16 || List.exists (fun r -> String.length r > 16) f then err line "a block is 16 x 16";
+          let row r = match List.nth_opt f r with Some x -> x ^ String.make (max 0 (16 - String.length x)) '.' | None -> String.make 16 '.' in
+          List.map (fun (r0, c0) -> List.init 8 (fun r -> String.sub (row (r0 + r)) c0 8)) [ (0, 0); (0, 8); (8, 0); (8, 8) ]) frames,
+      List.concat_map (fun n -> [ n; n ^ "/1"; n ^ "/2"; n ^ "/3" ]) names in
   let palette = match List.assoc_opt "palette" opts with
     | Some (Some { Syntax.e = Dict kv; _ }) ->
       List.map (fun (k, v) -> (match eval [] k with VInt c -> Char.chr c | _ -> err line "palette {'c': colour}"),
@@ -983,7 +1007,7 @@ let load_tiles line kind path opts =
       done) frames;
   let n = List.length frames in
   { ts_names = names; ts_pat = List.rev !pat; ts_col = List.rev !col; ts_map = List.init n Fun.id; ts_w = n; ts_h = 1;
-    ts_base = tile_base; ts_reduce = reduce_ok line opts; ts_flags = flags_named line names opts }
+    ts_base = tile_base; ts_reduce = reduce_ok line opts; ts_flags = flags_named line names opts; ts_block = block }
   end
 
 (* ---------------------------------------------------------------- typing procedures *)
@@ -1860,6 +1884,19 @@ and rom_table line (e : Syntax.expr) = match e.e with
    SPRITE_PATTERNS *)
 (* a killed actor with fixed sprites (slot N): its sprites hidden, a layer
    each (msxdsl's kill: hide_lines) *)
+(* a slot born by a world's `spawn A once` killed: its spawn's bit set
+   (taken: not born again), after the rooms' bits *)
+and once_mark (a : actor_info) slot =
+  match List.assoc_opt "__once" a.afields, !worlds with
+  | Some f, (_, w) :: _ ->
+    let id = mk (Ix (f, slot)) U8 in
+    let at = mk (B ("+", mk (K (4 * w.w_h * w.w_cols * w.w_rows)) U16, mk (Cast (mk (B (">>", id, mk (K 3) U8)) U8)) U16)) U16 in
+    let bit = mk (B ("<<", mk (K 1) U8, mk (B ("&", id, mk (K 7) U8)) U8)) U8 in
+    [ SIf (mk (Cmp ("!=", id, mk (K 255) U8)) Bool,
+           [ SSetIx (w.w_taken, at, mk (B ("|", mk (Ix (w.w_taken, at)) U8, bit)) U8);
+             SSetIx (f, slot, mk (K 255) U8) ], []) ]
+  | _ -> []
+
 and hide_fixed a slot =
   match a.aslot with
   | None -> []
@@ -2378,7 +2415,8 @@ and stmt sc (st : Syntax.stmt) : st list =
     @ (if !worlds <> [] then [ SExpr (mk (Rt ("zw_forget", [])) Void) ] else [])
   | Kill ->
     let a = match sc.actor with Some a -> a | None -> err line "kill: only in an actor's method" in
-    erase_cells sc line a (self_ex sc line)
+    once_mark a (self_ex sc line)
+    @ erase_cells sc line a (self_ex sc line)
     @ [ SSetIx (a.alive, self_ex sc line, mk (K 0) U8) ] @ hide_fixed a (self_ex sc line)
     @ [ SReturn (if sc.proc.ret = Void then None else Some (mk (K 0) sc.proc.ret)) ]
   | Expr { e = Call ({ e = Field ({ e = Name i; _ }, (("load" | "draw" | "draw_t") as m)); _ }, _); _ }
@@ -2566,7 +2604,7 @@ and stmt sc (st : Syntax.stmt) : st list =
           [ 0; 1; 2 ]) [ "pat", "PATTERNS"; "col", "COLORS" ]
   | Expr { e = Call ({ e = Field (obj, "kill"); _ }, []); _ } ->
     let a, slot = slot_of sc line obj in
-    erase_cells sc line a slot @ [ SSetIx (a.alive, slot, mk (K 0) U8) ] @ hide_fixed a slot
+    once_mark a slot @ erase_cells sc line a slot @ [ SSetIx (a.alive, slot, mk (K 0) U8) ] @ hide_fixed a slot
   | Expr e ->
     (match e.e with
      | Call _ | Spawn _ -> [ SExpr (elab sc None e) ]
@@ -3085,7 +3123,7 @@ let game_bit line gflags f =
     if used = 3 then err line "%s: the game has three flags of its own at most (bits 5..7)" f;
     let b = 32 lsl used in gflags := !gflags @ [ f, b ]; b
 
-let tile_line line (flags : int array) gflags n toks =
+let tile_line ?tile_no line (flags : int array) gflags n toks =
   let gbit = game_bit line gflags in
   let set b = flags.(n) <- flags.(n) lor b in
   let rec go = function
@@ -3109,12 +3147,22 @@ let tile_line line (flags : int array) gflags n toks =
       let c, st = split [] r in
       let c = match c with Syntax.TName "if" :: c -> c | [] -> [] | _ -> err line "exit [if C]: STATEMENT" in
       Some (AExit (c, st))
+    (* switch [becomes T] [, effects]: at the bump (a solid tile) or the
+       touch, the tile (a block: its four) becomes T, remembered; then the
+       effects (msxdsl's adventure kit's chest: a key inside) *)
+    | Syntax.TName "switch" :: r ->
+      let tn = match tile_no with Some f -> f | None -> err line "switch: a world's tile's action" in
+      let b, r = match r with
+        | Syntax.TName "becomes" :: Syntax.TName t :: r -> Some (tn t), r
+        | Syntax.TName "opens" :: _ -> err line "switch opens doors: not yet (switch [becomes T] [, effects] is)"
+        | r -> None, r in
+      Some (ASwitch (b, match r with Syntax.TOp "," :: r -> r | r -> r))
     | Syntax.TName f :: r when List.mem_assoc f tile_flags -> set (List.assoc f tile_flags); go r
-    (* LIBRARY L17's other actions (switch, say, on touch/bump) and a
-       spawn outside a world's legend: not built (they would become the
-       game's flags, silently) *)
-    | Syntax.TName (("switch" | "say" | "on" | "spawn") as w) :: _ ->
-      err line "%s (a tile's action): not yet (pickup, key C, door, exit, hazard and the flags are)" w
+    (* LIBRARY L17's other actions (say, on touch/bump) and a spawn
+       outside a world's legend: not built (they would become the game's
+       flags, silently) *)
+    | Syntax.TName (("say" | "on" | "spawn") as w) :: _ ->
+      err line "%s (a tile's action): not yet (pickup, key C, door, switch, exit, hazard and the flags are)" w
     | Syntax.TName f :: r -> set (gbit f); go r
     | t :: _ -> err line "%s: a flag, or pickup, key C, door, exit" (Syntax.show t) in
   go toks
@@ -3134,9 +3182,19 @@ let load_world line (w : Syntax.world) =
   let tile_no n = match List.find_index (( = ) n) ts.ts_names with
     | Some i -> tile_base + i | None -> err line "%s is not a tile of the world's tiles" n in
   let flags = Array.make 256 0 and gflags = ref tile_flags and actions = ref [] in
-  let rooms = ref [] and spawns = ref [] and hero = ref None and anims = ref [] in
+  let rooms = ref [] and spawns = ref [] and hero = ref None and anims = ref [] and nonce = ref 0 in
+  (* the world's hero (L1: the singleton with a controller): the first
+     single actor spawned that has one (a platformer's on_ground, a
+     topdown's facing), else the first single one *)
+  let ctrl_of ai = List.mem_assoc "on_ground" ai.afields || List.mem_assoc "facing" ai.afields in
   let note_hero a l = match actor_named a with
-    | Some ai -> if ai.single && !hero = None then hero := Some a
+    | Some ai ->
+      if ai.single then
+        (match !hero with
+         | None -> hero := Some a
+         | Some h -> (match actor_named h with
+             | Some hi when not (ctrl_of hi) && ctrl_of ai -> hero := Some a
+             | _ -> ()))
     | None -> err l "%s is not an actor" a in
   let h, w_cols, w_rows, empty =
     match w.wkind with
@@ -3147,25 +3205,75 @@ let load_world line (w : Syntax.world) =
           if String.trim l = "" then (match acc with [] :: _ -> acc | _ -> [] :: acc)
           else match acc with b :: rest -> (l :: b) :: rest | [] -> [ [ l ] ]) [ [] ] lines
                    |> List.filter (( <> ) []) |> List.rev_map List.rev in
-      let h = match blocks with b :: _ -> List.length b | [] -> err line "%s has no room" w.wfile in
+      (* a world of blocks (tiles … block 16): a character a 16x16 block,
+         2 x 2 cells; the rooms 16 characters wide *)
+      let bk = ts.ts_block in
+      let rw = 32 / bk in
+      let lh = match blocks with b :: _ -> List.length b | [] -> err line "%s has no room" w.wfile in
+      let h = lh * bk in
       if h + top > 24 then err line "%d rows of room and %d on top: more than 24" h top;
       let grid = List.map (fun b ->
-          if List.length b <> h then err line "the rows of rooms have %d and %d lines" h (List.length b);
+          if List.length b <> lh then err line "the rows of rooms have %d and %d lines" lh (List.length b);
           let cols = List.map (fun l -> List.filter (( <> ) "") (String.split_on_char ' ' l)) b in
           let n = List.length (List.hd cols) in
           List.init n (fun k -> List.map (fun r -> match List.nth_opt r k with
-              | Some s when String.length s = 32 -> s
-              | Some s -> err line "a room's line is %d characters, not 32" (String.length s)
+              | Some s when String.length s = rw -> s
+              | Some s -> err line "a room's line is %d characters, not %d" (String.length s) rw
               | None -> err line "the rooms of a row have different widths") cols)) blocks in
       let w_cols = List.length (List.hd grid) and w_rows = List.length grid in
       let empty = if List.mem "empty" ts.ts_names then tile_no "empty" else tile_base in
+      (* 'c': [T [flags]] spawn A [(f = v, …)] [once]: A born there at
+         each entry into the room, on tile T (the empty tile without one),
+         its fields given; once: not again once a slot born there is
+         killed (taken, as a pickup: an item, a boss) *)
+      let rec at_spawn acc = function
+        | Syntax.TName "spawn" :: r -> Some (List.rev acc, r)
+        | t :: r -> at_spawn (t :: acc) r
+        | [] -> None in
+      let spawn_of l = function
+        | Syntax.TName a :: r ->
+          let ai = match actor_named a with Some ai -> ai | None -> err l "spawn %s: not an actor" a in
+          let rec fields acc = function
+            | Syntax.TOp ")" :: r -> List.rev acc, r
+            | Syntax.TOp "," :: r -> fields acc r
+            | Syntax.TName f :: Syntax.TOp "=" :: r ->
+              let rec upto d acc' = function
+                | (Syntax.TOp ("," | ")") :: _) as r when d = 0 -> List.rev acc', r
+                | (Syntax.TOp "(" as t) :: r -> upto (d + 1) (t :: acc') r
+                | (Syntax.TOp ")" as t) :: r -> upto (d - 1) (t :: acc') r
+                | t :: r -> upto d (t :: acc') r
+                | [] -> err l "spawn %s(%s = …: no closing bracket" a f in
+              let e, r = upto 0 [] r in
+              if not (List.mem_assoc f ai.afields) then err l "spawn %s(%s = …): %s has no field %s" a f a f;
+              fields ((f, int_of l (eval [] (Syntax.expr { Syntax.toks = e; no = l }))) :: acc) r
+            | _ -> err l "spawn %s(field = value, …)" a in
+          let fs, r = match r with Syntax.TOp "(" :: r -> fields [] r | r -> [], r in
+          let once = match r with [] -> false | [ Syntax.TName "once" ] -> true | _ -> err l "spawn A [(f = v, …)] [once]" in
+          a, fs, once
+        | _ -> err l "spawn A" in
       let legend = List.map (fun (c, toks, l) ->
+          match at_spawn [] toks with
+          | Some (tp, sp) ->
+            let n = match tp with
+              | [] -> empty
+              | Syntax.TName t :: rest ->
+                let n = tile_no t in
+                (match tile_line ~tile_no l flags gflags n rest with
+                 | Some _ -> err l "'%c': a tile with an action and a spawn: not yet" (Char.chr c) | None -> ());
+                for q = 1 to bk * bk - 1 do flags.(n + q) <- flags.(n) done;
+                n
+              | _ -> err l "'c': [T [flags]] spawn A" in
+            let a, fs, once = spawn_of l sp in
+            (Char.chr c, `Spawn (a, fs, once, n), l)
+          | None ->
           match toks with
-          | [ Syntax.TName "spawn"; Syntax.TName a ] -> (Char.chr c, `Spawn a, l)
-          | Syntax.TName "spawn" :: Syntax.TName _ :: _ -> err l "'%c': spawn A (fields …): not yet (spawn A is)" (Char.chr c)
           | Syntax.TName t :: rest ->
             let n = tile_no t in
-            (match tile_line l flags gflags n rest with Some a -> actions := (n, a, l) :: !actions | None -> ());
+            (match tile_line ~tile_no l flags gflags n rest with
+             | Some a -> actions := (n, a, l) :: !actions
+             | None -> ());
+            (* a block: its four tiles the flags of its first *)
+            for q = 1 to bk * bk - 1 do flags.(n + q) <- flags.(n) done;
             (Char.chr c, `Tile n, l)
           | _ -> err l "'c': a tile and its flags, or spawn Actor") w.legend in
       List.iteri (fun ry row ->
@@ -3173,11 +3281,16 @@ let load_world line (w : Syntax.world) =
               let idx = ry * w_cols + rx in
               let cells = Array.make (32 * h) empty in
               let sp = ref [] in
+              let put r c n = if bk = 1 then cells.(r * 32 + c) <- n
+                else List.iteri (fun q (dr, dc) -> cells.((2 * r + dr) * 32 + 2 * c + dc) <- n + q) [ (0, 0); (0, 1); (1, 0); (1, 1) ] in
               List.iteri (fun r line_ ->
                   String.iteri (fun c ch ->
                       match List.find_opt (fun (k, _, _) -> k = ch) legend with
-                      | Some (_, `Tile n, _) -> cells.(r * 32 + c) <- n
-                      | Some (_, `Spawn a, l) -> note_hero a l; sp := (a, c * 8, (top + r) * 8, []) :: !sp
+                      | Some (_, `Tile n, _) -> put r c n
+                      | Some (_, `Spawn (a, fs, once, n), l) ->
+                        note_hero a l; put r c n;
+                        let fs = if once then (incr nonce; fs @ [ "__once", !nonce - 1 ]) else fs in
+                        sp := (a, c * 8 * bk, (top + r * bk) * 8, fs) :: !sp
                       | None -> err line "'%c' in room (%d, %d) is not in the legend" ch rx ry) line_) room;
               rooms := cells :: !rooms;
               spawns := (idx, List.rev !sp) :: !spawns) row) grid;
@@ -3200,7 +3313,7 @@ let load_world line (w : Syntax.world) =
       List.iter (fun (n, toks, l) ->
           if n <> "on room" then
           let t = tile_no n in
-          match tile_line l flags gflags t toks with Some a -> actions := (t, a, l) :: !actions | None -> ()) w.named;
+          match tile_line ~tile_no l flags gflags t toks with Some a -> actions := (t, a, l) :: !actions | None -> ()) w.named;
       for ry = 0 to w_rows - 1 do
         for rx = 0 to w_cols - 1 do
           rooms := Array.init (32 * h) (fun i -> tile_base + m.cells.((ry * h + i / 32) * m.width + rx * 32 + i mod 32)) :: !rooms
@@ -3219,13 +3332,54 @@ let load_world line (w : Syntax.world) =
       h, w_cols, w_rows, tile_base
     | k -> err line "world … = rooms %s: txt (the default) or tiled" k in
   let wsym n t = { sname = n; label = n; sty = t; owner = ""; init = None; rom = [] } in
+  (* what a taken tile becomes: the empty tile; in a world of blocks the
+     same quarter of the empty block *)
+  let nt = List.length ts.ts_names in
+  let after = Array.init 256 (fun t ->
+      if ts.ts_block = 2 && t >= tile_base && t < tile_base + nt then empty + (t - tile_base) mod 4 else empty) in
+  let bq = ts.ts_block * ts.ts_block in
+  List.iter (fun (n, a, _) -> match a with
+      | ASwitch (Some b, _) -> for q = 0 to bq - 1 do after.(n + q) <- b + q done
+      | _ -> ()) !actions;
+  (* the doors: the cells of door tiles, joined to their neighbours (in
+     the room, and across its edges into the next rooms), a door each
+     group: it opens whole (msxdsl's adventure kit's doors) *)
+  (* (the door flag: a door of two tiles, castle's door_t over door_b,
+     the action on one, the flag on both) *)
+  let dbit = match List.assoc_opt "door" !gflags with Some b -> b | None -> 0 in
+  let is_door = Array.init 256 (fun t -> dbit <> 0 && flags.(t) land dbit <> 0) in
+  let rooms_a = Array.of_list (List.rev !rooms) in
+  let doors =
+    let seen = Hashtbl.create 64 and groups = ref [] in
+    let door r c = r >= 0 && r < Array.length rooms_a && c >= 0 && c < 32 * h && is_door.(rooms_a.(r).(c)) in
+    let next r c = (* the neighbours: (room, cell) *)
+      let row = c / 32 and col = c mod 32 and rx = r mod w_cols and ry = r / w_cols in
+      (if col > 0 then [ r, c - 1 ] else if rx > 0 then [ r - 1, c + 31 ] else [])
+      @ (if col < 31 then [ r, c + 1 ] else if rx < w_cols - 1 then [ r + 1, c - 31 ] else [])
+      @ (if row > 0 then [ r, c - 32 ] else if ry > 0 then [ r - w_cols, c + 32 * (h - 1) ] else [])
+      @ (if row < h - 1 then [ r, c + 32 ] else if ry < w_rows - 1 then [ r + w_cols, c - 32 * (h - 1) ] else []) in
+    Array.iteri (fun r cells -> Array.iteri (fun c _ ->
+        if door r c && not (Hashtbl.mem seen (r, c)) then begin
+          let g = ref [] in
+          let rec visit (r, c) =
+            if door r c && not (Hashtbl.mem seen (r, c)) then begin
+              Hashtbl.add seen (r, c) (); g := (r, c) :: !g; List.iter visit (next r c) end in
+          visit (r, c);
+          groups := List.sort compare !g :: !groups
+        end) cells) rooms_a;
+    List.rev !groups in
+  if List.length (List.concat doors) > 255 then err line "%d door cells: 255 at most" (List.length (List.concat doors));
   { w_name = w.wname; w_cols; w_rows; w_h = h; w_top = top; w_tiles = ts; w_rooms = List.rev !rooms;
     w_flags = flags; w_spawns = List.sort compare !spawns |> List.map (fun (i, sp) -> i, sp);
     w_actions = List.rev !actions; w_gflags = !gflags; w_anims = !anims; w_empty = empty; w_hero = !hero;
+    w_after = after; w_block = ts.ts_block; w_doors = doors; w_once = !nonce;
     w_onroom = List.find_map (fun (n, t, l) -> if n = "on room" then Some (t, l) else None) w.named;
-    w_room = wsym "zw_room" (Arr (U8, 32 * h)); w_taken = wsym "zw_taken" (Arr (U8, w_cols * w_rows * 4 * h));
+    w_room = wsym "zw_room" (Arr (U8, 32 * h)); w_taken = wsym "zw_taken" (Arr (U8, w_cols * w_rows * 4 * h + 2 * ((!nonce + 15) / 16)));
     w_cur = wsym "zw_cur" U8; w_rx = wsym "zw_rx" U8; w_ry = wsym "zw_ry" U8; w_scene = wsym "zw_scene" U8;
     w_ex = wsym "zw_entry_x" U8; w_ey = wsym "zw_entry_y" U8 }
+
+(* a world whose taken tiles do not all become the empty tile *)
+let world_after (w : world_info) = Array.exists (fun t -> t <> w.w_empty) w.w_after
 
 (* the world's data for the assembler *)
 let world_rom (w : world_info) =
@@ -3234,6 +3388,8 @@ let world_rom (w : world_info) =
                            Buffer.add_string b (string_of_int v)) l; Buffer.add_char b '\n' in
   (* the flags on a page of their own: ld h,zw_flags >> 8 / ld l,tile *)
   Buffer.add_string b "    ds (256 - ($ & 255)) & 255\nzw_flags:\n"; db (Array.to_list w.w_flags);
+  (* what a taken tile becomes, on the next page (zw_load, take) *)
+  if world_after w then begin Buffer.add_string b "zw_after:\n"; db (Array.to_list w.w_after) end;
   if String.length !build_target >= 2 && String.sub !build_target 0 2 = "zx" then begin
     (* the Spectrum: the patterns (zw_tiles puts them in the glyph
        pages), an attribute a tile *)
@@ -3565,12 +3721,71 @@ let world_bodies (w : world_info) =
     | None -> [] in
   (* take: the cell (row * 32 + column) empty, and remembered *)
   let cell = List.hd take.params in
-  take.body <- [
-    SExpr (mk (Rt ("zw_set_cell", [ "hl", v cell; "a", k w.w_empty U8 ])) Void);
-    (let at = mk (B ("+", mk (B ("*", mk (Cast (v w.w_cur)) U16, k (4 * w.w_h) U16)) U16,
-                     mk (B (">>", v cell, k 3 U8)) U16)) U16 in
-     let bit = mk (B ("<<", k 1 U8, mk (Cast (mk (B ("&", v cell, k 7 U16)) U16)) U8)) U8 in
-     SSetIx (w.w_taken, at, mk (B ("|", mk (Ix (w.w_taken, at)) U8, bit)) U8)) ];
+  (* the tile it becomes: the empty one, or w_after's (blocks, switches) *)
+  let after_sym = { sname = "zw_after"; label = "zw_after"; sty = Rom (U8, 256); owner = ""; init = None; rom = [] } in
+  let flags_sym = { sname = "zw_flags"; label = "zw_flags"; sty = Rom (U8, 256); owner = ""; init = None; rom = [] } in
+  (* each room's first byte in zw_taken (a table: no multiplication) *)
+  let rbase = { sname = "__zw_room_taken"; label = "t___zw_room_taken"; sty = Rom (U16, w.w_cols * w.w_rows); owner = ""; init = None;
+                rom = List.init (w.w_cols * w.w_rows) (fun r -> VInt (r * 4 * w.w_h)) } in
+  Hashtbl.replace globals rbase.sname (GRom rbase, 0);
+  let tat = fresh_sym take.pname "at" U16 in
+  take.locals <- take.locals @ [ tat ];
+  let take_cell c =
+    let becomes = if world_after w then mk (Ix (after_sym, mk (Ix (w.w_room, c)) U8)) U8 else k w.w_empty U8 in
+    [ SExpr (mk (Rt ("zw_set_cell", [ "hl", c; "a", becomes ])) Void);
+      SSet (tat, mk (B ("+", mk (Ix (rbase, v w.w_cur)) U16, mk (B (">>", c, k 3 U8)) U16)) U16);
+      (let bit = mk (B ("<<", k 1 U8, mk (Cast (mk (B ("&", c, k 7 U16)) U16)) U8)) U8 in
+       SSetIx (w.w_taken, v tat, mk (B ("|", mk (Ix (w.w_taken, v tat)) U8, bit)) U8)) ] in
+  (* in a world of blocks the cell's block: its four cells *)
+  take.body <- (if w.w_block = 1 then take_cell (v cell)
+                else begin
+                  (* the block's cells: b0, b0 + 1, b0 + 32, b0 + 33 (a loop:
+                     the four unrolled cost 0.4 KB) *)
+                  let b0 = fresh_sym take.pname "b0" U16 and q = fresh_sym take.pname "q" U8 in
+                  take.locals <- take.locals @ [ b0; q ];
+                  [ SSet (b0, mk (B ("&", v cell, k 0xFFDE U16)) U16);
+                    SFor (q, k 0 U8, k 4 U8, 1, false,
+                          take_cell (v b0)
+                          @ [ SSet (b0, mk (B ("+", v b0, k 1 U16)) U16);
+                              SIf (mk (Cmp ("==", v q, k 1 U8)) Bool, [ SSet (b0, mk (B ("+", v b0, k 30 U16)) U16) ], []) ]) ]
+                end);
+  (* open(cell): the door whose cell that is in this room, whole (its
+     cells in the other rooms remembered taken, this room's drawn): the
+     doors' cells in ROM by door, the room, the cell, the door, each
+     door's first entry *)
+  let opn = pr "open" in
+  (if w.w_doors <> [] then begin
+     let ents = List.concat (List.mapi (fun g cs -> List.map (fun (r, c) -> r, c, g) cs) w.w_doors) in
+     let rom n t l =
+       let s = { sname = n; label = "t_" ^ n; sty = Rom (t, List.length l); owner = ""; init = None; rom = List.map (fun x -> VInt x) l } in
+       Hashtbl.replace globals n (GRom s, 0); s in
+     let dr = rom "__zw_door_room" U8 (List.map (fun (r, _, _) -> r) ents)
+     and dc = rom "__zw_door_cell" U16 (List.map (fun (_, c, _) -> c) ents)
+     and dg = rom "__zw_door_of" U8 (List.map (fun (_, _, g) -> g) ents)
+     and df = rom "__zw_door_first" U8 (List.rev (List.fold_left (fun acc cs -> (List.hd acc + List.length cs) :: acc) [ 0 ] w.w_doors)) in
+     let cell = List.hd opn.params in
+     let i = fresh_sym opn.pname "i" U8 and g = fresh_sym opn.pname "g" U8 and r = fresh_sym opn.pname "r" U8
+     and c = fresh_sym opn.pname "c" U16 and at = fresh_sym opn.pname "at" U16 in
+     opn.locals <- [ i; g; r; c; at ];
+     let n = List.length ents in
+     opn.body <- [
+       SSet (g, k 255 U8);
+       SFor (i, k 0 U8, k n (if n > 255 then U16 else U8), 1, false,
+             [ SIf (mk (Log ("and", mk (Cmp ("==", mk (Ix (dr, v i)) U8, v w.w_cur)) Bool,
+                             mk (Cmp ("==", mk (Ix (dc, v i)) U16, v cell)) Bool)) Bool,
+                    [ SSet (g, mk (Ix (dg, v i)) U8); SBreak ], []) ]);
+       SIf (mk (Cmp ("==", v g, k 255 U8)) Bool, [ SReturn None ], []);
+       SFor (i, mk (Ix (df, v g)) U8, mk (Ix (df, mk (B ("+", v g, k 1 U8)) U8)) U8, 1, false,
+             [ SSet (r, mk (Ix (dr, v i)) U8); SSet (c, mk (Ix (dc, v i)) U16);
+               (* its room's first byte from the table (no multiplication) *)
+               SSet (at, mk (B ("+", mk (Ix (rbase, v r)) U16, mk (B (">>", v c, k 3 U8)) U16)) U16);
+               (let bit = mk (B ("<<", k 1 U8, mk (Cast (mk (B ("&", v c, k 7 U16)) U16)) U8)) U8 in
+                SSetIx (w.w_taken, v at, mk (B ("|", mk (Ix (w.w_taken, v at)) U8, bit)) U8));
+               SIf (mk (Cmp ("==", v r, v w.w_cur)) Bool,
+                    [ SExpr (mk (Rt ("zw_set_cell", [ "hl", v c; "a",
+                                                      (if world_after w then mk (Ix (after_sym, mk (Ix (w.w_room, v c)) U8)) U8
+                                                       else k w.w_empty U8) ])) Void) ], []) ]) ]
+   end);
   (* clear_column(px, flag): every cell of the column with the flag taken *)
   let cpx = List.nth clear_col.params 0 and cflag = List.nth clear_col.params 1 in
   let row = fresh_sym clear_col.pname "row" U8 in
@@ -3623,7 +3838,12 @@ let world_bodies (w : world_info) =
             let home = List.filter_map (fun (f, n) -> if List.mem_assoc f ai.afields && not (List.mem_assoc f ps) then Some (Named (f, num n)) else None)
                 [ "home_x", x; "home_y", y ] in
             let e = spawn_call sc 0 ai (Named ("x", num x) :: Named ("y", num y) :: home @ List.map (fun (f, n) -> Named (f, num n)) ps) in
-            let st = SExpr e in
+            (* once: not if its bit is set (a slot born there was killed) *)
+            let st = match List.assoc_opt "__once" ps with
+              | Some id ->
+                let at = k (4 * w.w_h * w.w_cols * w.w_rows + id / 8) U16 in
+                SIf (mk (Cmp ("==", mk (B ("&", mk (Ix (w.w_taken, at)) U8, k (1 lsl (id land 7)) U8)) U8, k 0 U8)) Bool, [ SExpr e ], [])
+              | None -> SExpr e in
             if Some a = w.w_hero then SIf (mk (Cmp ("!=", v (List.hd show.params), k 0 U8)) Bool, [ st ], []) else st) sp in
         Some (SIf (mk (Cmp ("==", v cur, k r U8)) Bool, spawns, []))) w.w_spawns in
   let onroom = match w.w_onroom with
@@ -3669,7 +3889,28 @@ let world_bodies (w : world_info) =
         let pix e t = if is_fix t then mk (K (e * 256)) t else mk (K e) t in
         let xt = match field "x" with Some s -> elem_ty s | None -> U8 in
         let yt = match field "y" with Some s -> elem_ty s | None -> U8 in
-        let edges =
+        (* the topdown (§L13): its move stops it at x 0..240, y ..176
+           (msxdsl's max_x, max_y): it leaves within the exit margin (2,
+           msxdsl's adventure kit's edge()), going that way, and enters 2
+           pixels inside the next room's margin *)
+        let td = field "blocked" <> None && field "facing" <> None in
+        let m = 2 in
+        let edges_td () =
+          let vx = get "vx" and vy = get "vy" in
+          [ SSet (x, px "x"); SSet (c, px "y");
+            SIf (mk (Log ("and", mk (Cmp ("<", vx, k 0 vx.t)) Bool, mk (Cmp ("<", v x, k m U8)) Bool)) Bool,
+                 room 255 0 (set "x" (pix (240 - m - 2) xt)), []);
+            SIf (mk (Log ("and", mk (Cmp (">", vx, k 0 vx.t)) Bool, mk (Cmp (">", v x, k (240 - m) U8)) Bool)) Bool,
+                 room 1 0 (set "x" (pix (m + 2) xt)), []);
+            SIf (mk (Log ("and", mk (Cmp ("<", vy, k 0 vy.t)) Bool, mk (Cmp ("<", v c, k (w.w_top * 8 + m) U8)) Bool)) Bool,
+                 room 0 255 (set "y" (pix (176 - m - 4) yt)), []);
+            SIf (mk (Log ("and", mk (Cmp (">", vy, k 0 vy.t)) Bool, mk (Cmp (">", v c, k (176 - m) U8)) Bool)) Bool,
+                 room 0 1 (set "y" (pix (w.w_top * 8 + m + 2) yt)), []) ] in
+        (* a hit never changes room (Ixtal's lesson, §L13): not while knocked *)
+        let unknocked l = match field "knock_t" with
+          | Some kt when l <> [] -> [ SIf (mk (Cmp ("==", mk (Ix (kt, s0)) U8, k 0 U8)) Bool, l, []) ]
+          | _ -> l in
+        let edges = if td then unknocked (edges_td ()) else
           (match field "vx" with
            | Some vxs ->
              let vx = mk (Ix (vxs, s0)) (elem_ty vxs) in
@@ -3713,8 +3954,12 @@ let world_bodies (w : world_info) =
               | _ -> stmts sc (Syntax.simple_stmt st !Syntax.src_ref 0)) (split [] [] fx) in
         let counter l c = { Syntax.e = Name c; at = l } in
         calls wedges [ take; clear_col ];
+        let bq = w.w_block * w.w_block in
+        (* the tile, or a block's four: t - tile < 4 *)
+        let is_tile e tile = if bq = 1 then mk (Cmp ("==", e, k tile U8)) Bool
+          else mk (Cmp ("<", mk (B ("-", e, k tile U8)) U8, k bq U8)) Bool in
         let touch = List.filter_map (fun (tile, a, l) ->
-            let here b = Some (SIf (mk (Cmp ("==", v t, k tile U8)) Bool, b, [])) in
+            let here b = Some (SIf (is_tile (v t) tile, b, [])) in
             match a with
             | APickup fx -> here (call take [ cellv ] :: effects l fx)
             | AKey (cn, fx) ->
@@ -3723,22 +3968,67 @@ let world_bodies (w : world_info) =
               let body = effects l st in
               here (if cnd = [] then body
                     else let c = Syntax.expr { Syntax.toks = cnd; no = l } in [ SIf (cond sc c, body, []) ])
-            | ADoor _ -> None) w.w_actions in
+            | ASwitch (_, fx) when w.w_flags.(tile) land 1 = 0 -> here (call take [ cellv ] :: effects l fx)
+            | ADoor _ | ASwitch _ -> None) w.w_actions in
         (* a door bumped (§L17): the column of door tiles beyond the blocked side *)
-        let bumps = List.concat_map (fun (_, a, l) ->
-            match a, field "blocked_left", field "blocked_right" with
-            | ADoor (Some cn, fx), Some bl, Some br ->
-              let door = List.assoc "door" w.w_gflags in
+        (* the cell of a pixel (pxe, pye): row * 32 + column *)
+        let cell_of pxe pye = mk (B ("+", mk (B ("*", mk (Cast (mk (B (">>", mk (B ("-", pye, k (w.w_top * 8) U8)) U8, k 3 U8)) U8)) U16, k 32 U16)) U16,
+                                     mk (Cast (mk (B (">>", pxe, k 3 U8)) U8)) U16)) U16 in
+        calls wedges [ opn ];
+        (* the action on a bumped tile bt at (bxv, cy'): a door opens whole
+           with its counter, a switch becomes its tile *)
+        let ndoors = List.length (List.filter (fun (_, a, _) -> match a with ADoor _ -> true | _ -> false) w.w_actions) in
+        let dbit = match List.assoc_opt "door" w.w_gflags with Some b -> b | None -> 0 in
+        let bump_on bt pxe pye =
+          List.filter_map (fun (tile, a, l) ->
+              match a with
+              | ADoor (Some cn, fx) ->
+                (* one kind of door: any tile with the door flag (a door of
+                   two tiles, the action on one); else the action's tile *)
+                let this = if ndoors = 1 then mk (Cmp ("!=", mk (B ("&", mk (Ix (flags_sym, bt)) U8, k dbit U8)) U8, k 0 U8)) Bool
+                  else is_tile bt tile in
+                Some (SIf (mk (Log ("and", this,
+                                    cond sc { Syntax.e = Compare (counter l cn, [ ">", { Syntax.e = Int 0; at = l } ]); at = l })) Bool,
+                           [ call opn [ cell_of pxe pye ] ]
+                           @ stmt sc { Syntax.s = Aug ("-", counter l cn, { Syntax.e = Int 1; at = l }); line = l }
+                           @ effects l fx, []))
+              | ASwitch (_, fx) when w.w_flags.(tile) land 1 <> 0 ->
+                Some (SIf (is_tile bt tile, call take [ cell_of pxe pye ] :: effects l fx, []))
+              | _ -> None) w.w_actions in
+        let has_bumps = List.exists (fun (tile, a, _) -> match a with
+            | ADoor (Some _, _) -> true | ASwitch _ -> w.w_flags.(tile) land 1 <> 0 | _ -> false) w.w_actions in
+        let bumps =
+          if not has_bumps then []
+          else match field "blocked_left", field "blocked_right", field "blocked" with
+            | Some bl, Some br, _ when not td ->
+              (* the platformer: the cell beyond the blocked side, at the centre's height *)
               let side b dx = SIf (mk (Cmp ("!=", mk (Ix (b, s0)) U8, k 0 U8)) Bool,
-                                   [ SSet (x, mk (B ("+", px "x", k dx U8)) U8);
-                                     SIf (mk (Log ("and", mk (Cmp ("!=", mk (B ("&", mk (Rt ("zw_flags_at", [ "a", v x; "l", cy ])) U8, k door U8)) U8, k 0 U8)) Bool,
-                                                   cond sc { Syntax.e = Compare (counter l cn, [ ">", { Syntax.e = Int 0; at = l } ]); at = l })) Bool,
-                                          [ call clear_col [ v x; k door U8 ] ]
-                                          @ stmt sc { Syntax.s = Aug ("-", counter l cn, { Syntax.e = Int 1; at = l }); line = l }
-                                          @ effects l fx, []) ], []) in
+                                   SSet (x, mk (B ("+", px "x", k dx U8)) U8)
+                                   :: bump_on (mk (Rt ("zw_tile_at", [ "a", v x; "l", cy ])) U8) (v x) cy, []) in
               [ side br (bx + bw); side bl ((bx - 1) land 255) ]
-            | ADoor (Some _, _), _, _ -> err l "door opens with C: the hero (%s) has no blocked_left / blocked_right (a platformer has)" h.an
-            | _ -> []) w.w_actions in
+            | _, _, Some bk when td ->
+              (* the topdown (§L13 step 3): the cell beyond the feet box's
+                 side that refused the step (x first), at its middle *)
+              let cst n = match List.assoc_opt n h.acenv with Some { contents = VInt i } -> i | _ -> err 0 "%s: no %s" h.an n in
+              let fx = cst "P_FX" and fy = cst "P_FY" and fw = cst "P_FW" and fh = cst "P_FH" in
+              let vx = get "vx" and vy = get "vy" and blk = mk (Ix (bk, s0)) U8 in
+              let pyv = fresh_sym wedges.pname "py" U8 in
+              wedges.locals <- wedges.locals @ [ pyv ];
+              let probe = mk (Rt ("zw_tile_at", [ "a", v x; "l", v pyv ])) U8 in
+              [ SIf (mk (Cmp ("!=", mk (B ("&", blk, k 1 U8)) U8, k 0 U8)) Bool,
+                     [ SSet (x, mk (B ("+", px "x", k (fx - 1) U8)) U8);
+                       SIf (mk (Cmp (">", vx, k 0 vx.t)) Bool, [ SSet (x, mk (B ("+", px "x", k (fx + fw) U8)) U8) ], []);
+                       SSet (pyv, mk (B ("+", px "y", k (fy + fh / 2) U8)) U8) ],
+                     [ SIf (mk (Cmp ("!=", mk (B ("&", blk, k 2 U8)) U8, k 0 U8)) Bool,
+                            [ SSet (x, mk (B ("+", px "x", k (fx + fw / 2) U8)) U8);
+                              SSet (pyv, mk (B ("+", px "y", k (fy - 1) U8)) U8);
+                              SIf (mk (Cmp (">", vy, k 0 vy.t)) Bool, [ SSet (pyv, mk (B ("+", px "y", k (fy + fh) U8)) U8) ], []) ],
+                            [ SSet (pyv, k 0 U8) ]) ]);
+                SIf (mk (Cmp ("!=", v pyv, k 0 U8)) Bool,
+                     SSet (t, probe) :: bump_on (v t) (v x) (v pyv), []) ] |> unknocked
+            | _ -> List.iter (fun (_, a, l) -> match a with
+                | ADoor (Some _, _) | ASwitch _ -> err l "a door or a switch bumped: the hero (%s) is a platformer or a topdown" h.an
+                | _ -> ()) w.w_actions; [] in
         let hazard =
           (* the hero's hazard: if it has one, else its hurt (given the
              tile's x, the origin of the hit, when it takes one), else kill *)
@@ -4010,6 +4300,15 @@ let check (decls : Syntax.decl list) : game =
   no_music := List.exists (fun (d : Syntax.decl) -> match d.d with Block ("nomusic", _, _) -> true | _ -> false) decls;
   let world_decls = ref [] and map_decls = ref [] and object_decls = ref [] in
   let actor_decls = ref [] in
+  (* the actors a world's legend spawns once ('k': floor spawn Item(…) once) *)
+  let once_actors = List.concat_map (fun (d : Syntax.decl) -> match d.d with
+      | World w -> List.filter_map (fun (_, toks, _) ->
+          let rec find = function
+            | Syntax.TName "spawn" :: Syntax.TName a :: r -> if List.mem (Syntax.TName "once") r then Some a else None
+            | _ :: r -> find r
+            | [] -> None in
+          find toks) w.legend
+      | _ -> []) decls in
   let title = ref "" and targets = ref [] and rom_size = ref 32 in
   megarom := 0; banked := []; audio := []; audio_not := []; audio_bank := 0; audio_labels := []; tile_tables := []; group_banks := []; bank_fill := []; screen_set := false; ula_bank_used := false; world_tiles_by_game := false; hero_step_by_game := false; bank7 := false; zx_canvas_pages := 0; sc8 := false; tbtext := false;
   let mains = ref [] and handlers = ref [] in
@@ -4332,6 +4631,9 @@ let check (decls : Syntax.decl list) : game =
                 if List.exists (fun (n, _, _) -> n = f) declared then
                   (if String.starts_with ~prefix:"__" f then None else err l "%s: the script's let is also a field of %s" f a.aname)
                 else Some (f, (match t with Syntax.TyName "__x" -> xy "x" | Syntax.TyName "__y" -> xy "y" | t -> ty_of l t), None)) flds) scr in
+        (* spawned `once` by a world's legend: the spawn's index, its taken
+           bit set when the slot is killed (255: not such a spawn) *)
+        let declared = if List.mem a.aname once_actors then declared @ [ "__once", U8, Some { Syntax.e = Int 255; at = line } ] else declared in
         let fields =
           (if List.exists (fun (f, _, _) -> f = "x") declared then [] else [ "x", U8, None ])
           @ (if List.exists (fun (f, _, _) -> f = "y") declared then [] else [ "y", U8, None ])
@@ -4823,6 +5125,8 @@ let check (decls : Syntax.decl list) : game =
       ignore (mkp "start"); ignore (mkp "step"); ignore (mkp "animate"); ignore (mkp "edges"); ignore (mkp "late");
       let take = mkp "take" in
       take.params <- [ { sname = "cell"; label = Printf.sprintf "a_%s__take_cell" w.wname; sty = U16; owner = take.pname; init = None; rom = [] } ];
+      let op = mkp "open" in
+      op.params <- [ { sname = "cell"; label = Printf.sprintf "a_%s__open_cell" w.wname; sty = U16; owner = op.pname; init = None; rom = [] } ];
       let cc = mkp "clear_column" in
       cc.params <- [ { sname = "px"; label = Printf.sprintf "a_%s__cc_px" w.wname; sty = U8; owner = cc.pname; init = None; rom = [] };
                      { sname = "flag"; label = Printf.sprintf "a_%s__cc_flag" w.wname; sty = U8; owner = cc.pname; init = None; rom = [] } ];
@@ -5531,5 +5835,6 @@ let check (decls : Syntax.decl list) : game =
     equates = zbw @ List.concat_map (fun s -> if s.s_pfx = "" then scroller_equates s
                                 else List.map (fun (n, v) -> rename_b n, v) (hw_equates s)) !scrollers @ List.concat_map (fun (_, w) ->
         [ "ZW_TOP8", w.w_top * 8; "ZW_H8", w.w_h * 8; "ZW_SIZE", 32 * w.w_h; "ZW_TB", 4 * w.w_h; "ZW_EMPTY", w.w_empty; "ZW_TBASE", 128;
-          "ZW_TAKEN", 4 * w.w_h * w.w_cols * w.w_rows; "ZW_NT", List.length w.w_tiles.ts_names ]) !worlds;
+          "ZW_TAKEN", 4 * w.w_h * w.w_cols * w.w_rows + 2 * ((w.w_once + 15) / 16); "ZW_NT", List.length w.w_tiles.ts_names ]
+        @ (if world_after w then [ "ZW_AFTER", 1 ] else [])) !worlds;
     clash = !sprite_mode = "clash" }

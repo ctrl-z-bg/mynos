@@ -363,8 +363,8 @@ zw_set_cell:
 
 ;@@ zw_load
 ; A = the room's number: its cells from the ROM (in runs) into zw_room,
-; the pickups taken there back to the empty tile (a byte of zw_taken at a time: most
-; are 0)
+; the pickups taken there back to the empty tile, or (WAFTER) to what
+; zw_after gives each (a byte of zw_taken at a time: most are 0)
 zw_load:
     ld (zw_cur),a
     ld l,a
@@ -454,12 +454,18 @@ zw_load:
     add hl,hl
     ld de,zw_room
     add hl,de
-    ld a,c
     ld b,8
 .bit:
-    rrca
+    rrc c
     jr nc,.no
+;@if WAFTER
+    ld e,(hl)               ; what the tile becomes (zw_after: blocks, switches)
+    ld d,zw_after >> 8
+    ld a,(de)
+    ld (hl),a
+;@else
     ld (hl),ZW_EMPTY
+;@endif
 .no:
     inc hl
     djnz .bit

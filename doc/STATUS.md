@@ -3920,3 +3920,22 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   on msx2 with its own recorded run (the MSX1's drifts by the frames
   each machine loses). Fixed on the way: the HUD rows' copy between the
   two tables (zs_copy_hud) went to 0x1C00/0x38xx on the MSX2.
+- **2026-12-05** — Zeta: msxdsl's adventure kit ported (mynos-3rsx.51.9;
+  the owner's choice: the tile world on every machine, the MSX2's
+  screen 5 variant is mynos-3rsx.51.10). The forms first, each with its
+  test on msx1, msx2, zx48, zx128: worlds of 16x16 blocks (`tiles …
+  block 16`, blocks.zt), the topdown's bumps, `switch becomes T` (the
+  chest) and doors that open whole across two rooms (doors.zt), legend
+  spawns on a tile with fields and `once` (once.zt), the topdown's exit
+  margin, `hp`, `hurt … knock v for n` (knock.zt), `anims … facing K`
+  (facing.zt). Then tests/zeta/games/adventure.zt (its art, world and
+  tunes converted from the kit): the whole quest by a recorded run found
+  by a beam search with savestates (the kit's find_run.py's ranking), the
+  same run on msx1 and msx2; a game over, the title, the HUD on all four.
+  MSX1 in play 16.6 kT a frame over the run (worst 53.5 kT, a door's
+  opening); in the first room 18.0 kT against the kit's 17.1. Fixed on
+  the way: the topdown never left a room by its left or bottom edge; the
+  world's hero was the map's first singleton (the boss); a 128K program
+  past the memory with the second screen failed instead of being built
+  without it; run_rom and run_zx dropped INPUT in the frames a cost
+  measures.

@@ -3971,3 +3971,69 @@ MSX2 build.
 both ends: every writer of what it borrows, and the way back. And a
 recorded run is a property of one machine too, not only of one
 implementation: frames lost to a slow load shift it.
+
+## 2026-12-05 — Zeta: the adventure kit's forms (mynos-3rsx.51.9)
+
+**Symptom.** msxdsl's adventure kit (a top-down Zelda-like) needs what
+Zeta's worlds did not have: rooms of 16x16 blocks, chests and locked
+doors that the hero bumps into, doors that sit on the edge of two rooms
+and open together, keys, hearts and a boss that are sprites but must not
+come back once taken, a topdown hero with hearts, knock-back and frames
+by facing. Writing the tests turned up three older faults: the topdown
+never left a room by its left or bottom edge; the world's hero was the
+first singleton the map spawned (the kit's boss, in an earlier room);
+on the 128K a program past the memory failed instead of being built
+again without the second screen.
+**Diagnosis.** The topdown's move stops it at x 0..240 and y ..176
+(msxdsl's max_x, max_y), but the world's step changed room only past
+the screen's edges (the platformer's rule): unreachable on two sides;
+topdown.zt only tried the right edge. The hero: load_world took the
+first single actor of the legend. The 128K: zt builds again on the
+ASSERT that the code ends below 0xC000, but a bigger program failed in
+the assembly first (a word out of range), which only the 48K's step
+(the sprites in 4 positions) caught. On the way, two of my own: the
+topdown hero has blocked_left / blocked_right too (the body's fields),
+so the bump code took the platformer's branch; and a knock's last frame
+left its velocity, which the world's step read as walking out of the
+room. Castle's door (two tiles, the action on the top one) stopped
+opening when the doors became groups of the action's tiles.
+**Fix.** `tiles … block 16` (a name a block of four tiles) and a world
+over them (a character a block); a table zw_after (what a taken tile
+becomes: an empty block's quarter, a switch's T), only in the games
+that need it; `switch [becomes T]`; the doors as groups of door-flag
+cells joined across the rooms' edges, computed by the compiler, opened
+by a world procedure `open`; the topdown's bumps (the cell beyond the
+side that refused the step); `spawn A(f = v) once` with a hidden field
+and taken bits after the rooms'; the topdown's exit margin (2), `hp`,
+`hurt … knock v for n` (no room change while knocked, still at its
+end), `anims … facing K`; the hero is the singleton with a controller;
+a 128K program past the memory with the second screen is treated as
+past 0xC000. `take` on a block loops over its four cells (unrolled it
+cost 0.4 KB, which the Spectrum needed).
+**Lesson.** A controller's limits and the world's rules must be tested
+on every side, not the one the first game used. And a group defined by
+an action misses the tiles that only carry the flag: define it by the
+flag, which is what the runtime sees.
+
+## 2026-12-05 — Zeta: the adventure kit ported (mynos-3rsx.51.9)
+
+**Symptom.** Two measurements of different inputs gave the same cost to
+the T-state (16908, worst 41217); later, the whole recorded run showed
+a frame of 59.7 kT (a lost frame) when the hero opened the boss's door.
+**Diagnosis.** run_rom (and run_zx) applied INPUT only in the frames
+before the measured ones: in the measured N frames the keys stayed as
+they were, so any measure with inputs inside the window measured
+something else (the platformer's had every input before its window:
+right). The door: `open` computed each cell's taken byte as room × 88
+with the general 16-bit multiplication, twice a cell (a read, a write),
+35 kT for the boss's 16 cells and the 24 of the other door.
+**Fix.** The inputs go on in the measured frames. The world keeps a
+table of each room's first taken byte (no multiplication, in `take`
+too); a door's opening is 25.6 kT, in budget. Two tables a cell were
+faster still, but did not fit the 128K (100 bytes free). The recorded
+run had to be searched again: the door's frame no longer overran, and
+every later frame moved.
+**Lesson.** A measuring tool must replay the whole scenario it
+measures; a constant result across different inputs is a sign that it
+does not. And a recorded run depends on the frames the game loses:
+making a slow frame fast breaks the run as surely as changing the game.

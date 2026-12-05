@@ -106,14 +106,17 @@ let () =
       Out_channel.with_open_bin name (fun oc ->
           output_string oc (Png.to_string ~width ~height:(Array.length px / width) px))
     | _ -> () in
-  for f = 1 to frames + offset do
+  (* the keys of INPUT at frame f (in the measured frames too) *)
+  let apply_input f =
     List.iter (fun (at, k) ->
         if at + offset = f then begin
           let ks = if k = "" then [] else List.concat_map fst (Msx_keys.parse k) in
           List.iter (fun x -> if not (List.mem x ks) then Msx.press m x false) !held;
           List.iter (fun x -> Msx.press m x true) ks;
           held := ks
-        end) input;
+        end) input in
+  for f = 1 to frames + offset do
+    apply_input f;
     List.iter (fun (at, k) -> if at + offset = f then Msx.queue_keys m (Msx_keys.parse k)) keys;
     List.iter (fun (at, a, v) -> if at + offset = f then Msx.poke m Emu_proto.Cpu a v) pokes;
     (* HITS=FILE.sym:l1,l2,…: the frames where those labels run (two ROMs'
@@ -254,7 +257,9 @@ let () =
       | _ -> owner syms pc in
     (* PROFWORST=1 (with PROF): the worst frame's own routines too *)
     let worst = ref (-1, Hashtbl.create 1) in
-    let costs = List.init n (fun _ ->
+    let costs = List.init n (fun i ->
+        (* a recorded play goes on in the measured frames *)
+        apply_input (frames + offset + 1 + i);
         let hf = Hashtbl.create 64 in
         let last = ref (Msx.cycles m) and idle = ref 0 and halted = ref (Z80.halted z) and lpc = ref (-1) in
         ignore (Msx.run_checked m ~check:(fun pc ->

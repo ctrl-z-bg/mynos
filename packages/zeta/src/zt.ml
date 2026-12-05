@@ -214,14 +214,16 @@ let compile ?(target = "msx1") src =
        then without the second screen (the 48K's room change, its redraw
        at each step), the sprites in 8 again; a Spectrum's code past the
        memory: again, the sprites in 4 *)
+    let full m = has m "the memory is full" || has m "out of range (-32768 to 65535)" in
     let rec attempt () =
       try go () with
-      | Gen.Error m when !Gen.shadow_ok && has m Gen.shadow_full && not !Gen.half_shifts ->
+      (* (a 128K's code past the memory with the second screen: as past
+         0xC000, the assembly failing before its ASSERT) *)
+      | Gen.Error m when !Gen.shadow_ok && (has m Gen.shadow_full || (target = "zx128" && full m)) && not !Gen.half_shifts ->
         Gen.half_shifts := true; attempt ()
-      | Gen.Error m when !Gen.shadow_ok && has m Gen.shadow_full ->
+      | Gen.Error m when !Gen.shadow_ok && (has m Gen.shadow_full || (target = "zx128" && full m)) ->
         Gen.shadow_ok := false; Gen.half_shifts := false; attempt ()
-      | Gen.Error m when String.starts_with ~prefix:"zx" target && not !Gen.half_shifts
-                        && (has m "the memory is full" || has m "out of range (-32768 to 65535)") ->
+      | Gen.Error m when String.starts_with ~prefix:"zx" target && not !Gen.half_shifts && full m ->
         Gen.half_shifts := true; attempt () in
     attempt ()
   with

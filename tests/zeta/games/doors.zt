@@ -1,0 +1,64 @@
+# doors.zt: the topdown's bumps (LIBRARY L13 step 3, L17) on a world
+# of blocks (msxdsl's adventure kit): walking into a solid tile with an
+# action, the cell beyond the feet box's side that refused the step acts.
+# A chest (`switch becomes chest_open, keys + 1`): bumped going up, it
+# becomes the open chest (its four tiles), a key. A door (`door opens
+# with keys`) two blocks high on the edge of two rooms, its halves in
+# both: bumped going right with the key, it opens whole, the other
+# room's half too (remembered there), and the hero walks through.
+# frames: 760
+# keys: 300:UP:45 350:DOWN:30 385:RIGHT:300
+# expect log: chest keys 1 tiles 144 147 solid 1
+# expect log: door keys 0 here 128 131
+# expect log: room 1 door 128 131
+
+game "Doors" for msx1, msx2, zx48, zx128
+
+tiles dt = txt "doors_tiles.txt" names "empty wall door chest chest_open" block 16 \
+    palette {'.': black, 'R': dark_red, 'y': dark_yellow, 'Y': light_yellow}
+
+var keys: u8 = 0
+
+world level = rooms "doors_rooms.txt" tiles dt top 2:
+    '.': empty
+    '#': wall solid
+    '+': door door opens with keys
+    'c': chest solid switch becomes chest_open, keys + 1
+    'o': chest_open solid
+    '@': spawn Hero
+
+sprite dot color white:
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+
+actor Hero topdown speed 1 sprite dot:
+    walk: u8
+
+scene Play:
+    var was: u8
+    enter:
+        level.start
+    update:
+        if keys == 1 and was == 0:
+            was = 1
+            log "chest keys {} tiles {} {} solid {}", keys, level.tile_at(80, 48), level.tile_at(88, 56), level.flags_at(80, 48) & 1
+        if keys == 0 and was == 1:
+            was = 2
+            log "door keys {} here {} {}", keys, level.tile_at(240, 80), level.tile_at(248, 104)
+        if level.cur == 1 and was == 2:
+            was = 3
+            log "room {} door {} {}", level.cur, level.tile_at(0, 80), level.tile_at(8, 104)
