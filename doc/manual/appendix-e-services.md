@@ -198,6 +198,7 @@ a service too: one of its domains serves **power/1** (E.17).
 | `display` | `services/display/displayd.c` | C | io | `driver` | display/1 |
 | `sound` | `services/sound/soundd.c` | C | io | `driver` | sound/1 |
 | `llm` | `services/llm/llmd.ml` | OCaml | — | `start` | llm/1 |
+| `approvals` | `services/approvals/approvalsd.ml` | OCaml | — | by hand | approvals/1: an agent's questions, answered by a person (`approve`) |
 | — | `httpd/httpd.ml` | OCaml | — | `start` | a client of net/1 |
 | — | `pkg/pkg.ml` (`pkg boot`) | OCaml | — | `start` | runs once: upgrades packages if asked (H.9) |
 | — | `sh/sh.ml` | OCaml | — | `respawn` | a client |

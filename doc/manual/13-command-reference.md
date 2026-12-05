@@ -97,7 +97,7 @@ tools, asking before it changes anything.
 **Syntax**
 
 ```
-agent [-p PROFILE] [-s SERVICE,...] [-y] [-n TURNS] [-b TOKENS] [-c COST] [-t FILE] TASK...
+agent [-p PROFILE] [-s SERVICE,...] [-y] [-n TURNS] [-b TOKENS] [-c COST] [-a APPROVALS] [-t FILE] TASK...
 ```
 
 **Type** Program (`/agent.byte`).
@@ -109,7 +109,9 @@ something is shown with `Do it? [y/N/a]`: `y` yes, `a` yes to all, any
 other key no. `-p` chooses the model profile, `-y` answers yes to
 everything, `-n` limits the calls to the model (20), `-b` and `-c` give
 the task a budget of tokens (in and out) or of money (from the profile's
-prices: it needs them), past which it stops, `-t` names the
+prices: it needs them), past which it stops, `-a` sends its questions to
+an approvals service instead of the console (APPROVE; also
+`MYNOS_APPROVALS`), `-t` names the
 recording's file (`/tmp/agent.trc`). Ends with the tokens used. Status 0
 once the model has answered, 1 if it stopped (an error, a refusal, too
 many calls), 2 for a bad command line. Needs a configured model.
@@ -141,6 +143,24 @@ Outside the session it says so and ends with status 2, like every
 graphical program.
 
 **See also** AGENT, GUI; chapter 12, 12.8.
+
+---
+
+### APPROVALSD, APPROVE
+
+**Purpose** Confirmations as a service: what agents ask before they
+change things, answered by a person from elsewhere. **Syntax**
+`approvalsd &`; `approve [-s SERVICE] [ID y|n|a | -w]`. **Type**
+Programs (`/approvalsd.byte`, a service, started by hand; `/approve.byte`).
+
+**Description** `approvalsd` serves approvals/1 as `approvals`. An agent
+started with `agent -a approvals` asks it, and waits. `approve` lists
+what waits; `approve ID y` answers yes, `n` no, `a` yes to the rest of
+that task; `approve -w` shows each question as it comes and reads the
+answer from the keyboard. `-s` names another service: another
+machine's, imported through the IPC bridge (`approve -s pc/approvals`,
+or `agent -a pc/approvals` on the machine that asks). **See also**
+AGENT, IPC; chapter 12, 12.6.
 
 ---
 

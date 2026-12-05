@@ -165,7 +165,7 @@ a file, the answer is read as a line from it.
 ## 12.5 Step 4: a task — `agent`
 
 ```
-agent [-p PROFILE] [-s SERVICE,...] [-y] [-n TURNS] [-b TOKENS] [-c COST] [-t FILE] TASK...
+agent [-p PROFILE] [-s SERVICE,...] [-y] [-n TURNS] [-b TOKENS] [-c COST] [-a APPROVALS] [-t FILE] TASK...
 ```
 
 `agent TASK` gives the task to the model **with tools**: it can look at
@@ -200,6 +200,7 @@ unindented lines are the model's words.
 | `-n TURNS` | at most so many calls to the model (20 by default) |
 | `-b TOKENS` | a budget for the task: once its model calls have used so many tokens (in and out), it stops, the tools of the last answer not run |
 | `-c COST` | the same in money, from the profile's prices (`LLM_<NAME>_PRICE_IN`, `_PRICE_OUT`: without them, refused) |
+| `-a APPROVALS` | its questions go to an approvals service, answered with `approve` (12.6) |
 | `-t FILE` | where to save the recording (`/tmp/agent.trc` by default; 12.9) |
 
 ## 12.6 Confirmations
@@ -229,6 +230,27 @@ more.
 
 *Figure 12-1. The agent asks before it writes a file.*
 
+
+**From elsewhere.** The questions can wait at a service instead of the
+console, and be answered from another terminal or another machine:
+
+```
+mynos:/$ approvalsd.byte &
+mynos:/$ agent -a approvals Delete /disk/old.txt
+```
+
+and, in another terminal (or on the PC, with `approve -s pc/approvals`
+once the Pi's service is imported through the IPC bridge, chapter 9):
+
+```
+mynos:/$ approve
+1	agent (pid 31)	run: rm /disk/old.txt
+	task: Delete /disk/old.txt
+mynos:/$ approve 1 y
+```
+
+`approve -w` shows each question as it comes and reads `y`, `n` or `a`
+from the keyboard. A question whose agent has ended goes away by itself.
 ## 12.7 What the agent can use
 
 **Its own tools:**

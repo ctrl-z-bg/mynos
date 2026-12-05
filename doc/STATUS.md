@@ -266,7 +266,11 @@ All services are linked statically against `libmynos` and placed at
   picture made smaller), for what goes to a model (mynos-hhmr.3). Daily
   limits per profile and in all (`LLM_<NAME>_DAY_TOKENS`, `_DAY_COST`,
   `LLM_DAY_COST`), counted in `/disk/llm.usage`; `Usage`, `llm -u`
-  (mynos-hhmr.5). The `llm` command (`llm -l`, `llm -p
+  (mynos-hhmr.5). A task's budget (`agent -b`, `-c`). Confirmations as a
+  service: approvalsd (approvals/1, module `Approvals`), `agent -a
+  SERVICE`, `approve`, on this machine or another's through the bridge
+  (mynos-hhmr.7). The distributed agents' decisions:
+  `doc/decisions/agents.md`. The `llm` command (`llm -l`, `llm -p
   PROFILE -v QUESTION`). `ask REQUEST` in `sh`: the model proposes a
   command line (tool `propose_command`), `sh` runs it once the user says
   yes. Protocols describe themselves: `Wire` codecs carry shapes,
@@ -3964,3 +3968,14 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   `Note`, the tools of the last answer not run. Closes the known limit
   "the agent has no token budget". The network test: both budgets
   reached, and one of money refused for a profile without prices.
+- **2026-12-05** — Confirmations as a service (mynos-hhmr.7, first
+  step; branch `agents`): approvalsd serves approvals/1 (module
+  `Approvals`: `Ask`, waiting for a person; `Pending`; `Wait` for what
+  comes; `Answer`), a thread per connection; a question whose asker
+  ended is dropped. `agent -a SERVICE` (or `MYNOS_APPROVALS`) asks it
+  instead of the console; `approve` lists, answers (`ID y|n|a`), or
+  answers as questions come (`-w`); `-s pc/approvals` across the IPC
+  bridge. Both on the system RAM disk, approvalsd started by hand. The
+  network test: a yes that runs, a no that does not, an answer too late
+  refused. The decisions of the epic, from today's proposal and the
+  owner's answers, in `doc/decisions/agents.md`.

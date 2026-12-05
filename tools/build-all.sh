@@ -133,6 +133,7 @@ make -C play
 make -C screenshot
 make -C vncd
 make -C services/llm
+make -C services/approvals
 make -C llm
 make -C agent
 make -C services/display
