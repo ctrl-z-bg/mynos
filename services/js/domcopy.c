@@ -11,36 +11,41 @@
 
 /*
  * jsd's copy of a browser's tree: see domcopy.h. Two tables, open
- * addressing, never an entry removed (a full one is emptied): the answers
- * by their request's bytes, each with its node and the node's generation
- * when it came; the nodes' generations, one more each time the browser
- * says a node changed. An answer is good while its node's generation is
- * the one it came with: a change costs one increment, whatever the
- * answers about the node.
+ * addressing, growing: the nodes' states by handle; the nodes given to
+ * each page (its session and the handle, a key). The answers are
+ * Ariadne's (Dom_api's operations, ariadne/dom_api.ml), made from the
+ * states: check mode (ARIADNE_DOM_COPY=check) compares them.
  */
 
 #include <stdlib.h>
 #include <string.h>
 #include "domcopy.h"
 
-#define ANSWERS 16384                    /* entries (a power of 2); half full: emptied */
-#define GENS 65536                       /* likewise (emptied: the answers too) */
+struct str { const char * s; unsigned int n; };
 
-struct answer { char * key; unsigned int klen; char * val; unsigned int vlen; long node; unsigned int gen; };
-struct gen { long node; unsigned int gen; int used; };
-
-struct domcopy {
-  struct answer * answers;
-  int answers_n;
-  struct gen * gens;
-  int gens_n;
+/* a node's state (Dom_api.copy_record): after "n", 15 strings (handle,
+   type, name, nodeType, parent, previous, next, first child, last child,
+   shadow root, node document, lower-case attribute names, elementNs's
+   three), the attributes' count, then 4 strings each (name, namespace,
+   local name, value). Its strings in one block */
+#define FIXED 15
+struct rec {
+  long id, parent, prev, next, first, last, shadow, owner;   /* 0: none */
+  struct str sid, tag, name, ntype, ns, prefix, local;
+  int lower, nattrs;
+  struct str * attrs;
+  char * blob;
 };
 
-/* the operations whose answer is one node's: its links (parent, siblings,
-   children; the nodes in an answer are handle, type, name: a name changes
-   only with the node document, which tells the node), its attributes, its
-   node document, its shadow root; its type and name. Their first argument
-   is the node */
+#define MAX_RECS (1 << 20)               /* states kept, at most (then all forgotten) */
+
+struct domcopy {
+  struct rec ** recs;                    /* by handle */
+  int recs_cap, recs_n;
+  unsigned long long * given;            /* page << 40 | handle, + 1 (0: empty) */
+  int given_cap, given_n;
+};
+
 static const char * const node_ops[] = {
   "parent", "next", "prev", "children", "elements", "getAttr", "getAttrNS", "attrNames",
   "ownerDocument", "shadowRootOf", "info", "elementNs", NULL
@@ -53,16 +58,9 @@ int domcopy_node_op(const char * op, size_t n)
   return 0;
 }
 
-static unsigned int hash(const char * k, unsigned int n)
+static unsigned int mix(unsigned long long x)
 {
-  unsigned int h = 2166136261u, i;
-  for (i = 0; i < n; i++) h = (h ^ (unsigned char)k[i]) * 16777619u;
-  return h;
-}
-
-static unsigned int nhash(long node)
-{
-  unsigned long x = (unsigned long)node * 0x9e3779b97f4a7c15ul;
+  x *= 0x9e3779b97f4a7c15ull;
   return (unsigned int)(x >> 32);
 }
 
@@ -70,99 +68,248 @@ struct domcopy * domcopy_new(void)
 {
   struct domcopy * d = calloc(1, sizeof *d);
   if (!d) return NULL;
-  d->answers = calloc(ANSWERS, sizeof *d->answers);
-  d->gens = calloc(GENS, sizeof *d->gens);
-  if (!d->answers || !d->gens) { free(d->answers); free(d->gens); free(d); return NULL; }
+  d->recs_cap = 4096; d->given_cap = 4096;
+  d->recs = calloc(d->recs_cap, sizeof *d->recs);
+  d->given = calloc(d->given_cap, sizeof *d->given);
+  if (!d->recs || !d->given) { free(d->recs); free(d->given); free(d); return NULL; }
   return d;
 }
 
-static void answers_clear(struct domcopy * d)
+static void rec_free(struct rec * r)
 {
-  int i;
-  if (d->answers_n == 0) return;
-  for (i = 0; i < ANSWERS; i++)
-    if (d->answers[i].key) { free(d->answers[i].key); free(d->answers[i].val); d->answers[i].key = NULL; }
-  d->answers_n = 0;
+  if (!r) return;
+  free(r->attrs); free(r->blob); free(r);
 }
 
 void domcopy_reset(struct domcopy * d)
 {
+  int i;
   if (!d) return;
-  answers_clear(d);
-  if (d->gens_n) { memset(d->gens, 0, GENS * sizeof *d->gens); d->gens_n = 0; }
+  for (i = 0; i < d->recs_cap; i++) if (d->recs[i]) { rec_free(d->recs[i]); d->recs[i] = NULL; }
+  d->recs_n = 0;
 }
 
 void domcopy_free(struct domcopy * d)
 {
   if (!d) return;
-  answers_clear(d);
-  free(d->answers); free(d->gens); free(d);
+  domcopy_reset(d);
+  free(d->recs); free(d->given); free(d);
 }
 
-int domcopy_size(const struct domcopy * d) { return d ? d->answers_n : 0; }
+int domcopy_size(const struct domcopy * d) { return d ? d->recs_n : 0; }
+int domcopy_given_count(const struct domcopy * d) { return d ? d->given_n : 0; }
 
-/* the node's generation (0: never changed) */
-static unsigned int gen_of(struct domcopy * d, long node)
-{
-  unsigned int i, j;
-  for (j = 0, i = nhash(node) & (GENS - 1); j < GENS && d->gens[i].used; j++, i = (i + 1) & (GENS - 1))
-    if (d->gens[i].node == node) return d->gens[i].gen;
-  return 0;
-}
+/* ---- the states, by handle ---- */
 
-void domcopy_changed(struct domcopy * d, long node)
+static struct rec * get(struct domcopy * d, long id)
 {
-  unsigned int i;
-  if (!d) return;
-  for (i = nhash(node) & (GENS - 1); d->gens[i].used; i = (i + 1) & (GENS - 1))
-    if (d->gens[i].node == node) { d->gens[i].gen++; return; }
-  /* a node not changed before: generation 1 (its answers, with 0, stale);
-     the table half full: everything forgotten (no stale answer kept) */
-  if (d->gens_n >= GENS / 2) { domcopy_reset(d); return; }
-  d->gens[i].used = 1; d->gens[i].node = node; d->gens[i].gen = 1;
-  d->gens_n++;
-}
-
-static struct answer * find(struct domcopy * d, const char * key, unsigned int klen)
-{
-  unsigned int i, j;
-  for (j = 0, i = hash(key, klen) & (ANSWERS - 1); j < ANSWERS && d->answers[i].key; j++, i = (i + 1) & (ANSWERS - 1))
-    if (d->answers[i].klen == klen && !memcmp(d->answers[i].key, key, klen)) return &d->answers[i];
+  unsigned int m = d->recs_cap - 1, i;
+  for (i = mix(id) & m; d->recs[i]; i = (i + 1) & m)
+    if (d->recs[i]->id == id) return d->recs[i];
   return NULL;
 }
 
-int domcopy_find(struct domcopy * d, const char * key, unsigned int klen, long node,
-                 const char ** val, unsigned int * vlen)
+static void put_rec(struct domcopy * d, struct rec * r)
 {
-  struct answer * a;
-  if (!d || !(a = find(d, key, klen)) || a->node != node || a->gen != gen_of(d, node)) return 0;
-  *val = a->val; *vlen = a->vlen;
+  unsigned int m, i;
+  if (d->recs_n + 1 > d->recs_cap / 2) {
+    /* (grown: the table twice as big, the states put again) */
+    struct rec ** old = d->recs;
+    int cap = d->recs_cap, j;
+    if (d->recs_n >= MAX_RECS) { domcopy_reset(d); }
+    else {
+      struct rec ** t = calloc(cap * 2, sizeof *t);
+      if (!t) { rec_free(r); return; }
+      d->recs = t; d->recs_cap = cap * 2;
+      m = d->recs_cap - 1;
+      for (j = 0; j < cap; j++)
+        if (old[j]) { for (i = mix(old[j]->id) & m; d->recs[i]; i = (i + 1) & m) ; d->recs[i] = old[j]; }
+      free(old);
+    }
+  }
+  m = d->recs_cap - 1;
+  for (i = mix(r->id) & m; d->recs[i]; i = (i + 1) & m)
+    if (d->recs[i]->id == r->id) { rec_free(d->recs[i]); d->recs[i] = r; return; }
+  d->recs[i] = r;
+  d->recs_n++;
+}
+
+/* a handle ("": none, 0) */
+static long num(struct str s)
+{
+  long v = 0;
+  unsigned int i;
+  for (i = 0; i < s.n; i++) {
+    if (s.s[i] < '0' || s.s[i] > '9') return -1;
+    v = v * 10 + (s.s[i] - '0');
+  }
+  return v;
+}
+
+int domcopy_record(struct domcopy * d, wire_reader * r)
+{
+  struct str f[FIXED], * a = NULL;
+  long long count, k;
+  size_t total = 0;
+  struct rec * x;
+  char * p;
+  int i;
+  for (i = 0; i < FIXED; i++) {
+    f[i].s = wire_get_string(r, &f[i].n);
+    if (r->error) return -1;
+    total += f[i].n;
+  }
+  {
+    struct str c;
+    c.s = wire_get_string(r, &c.n);
+    if (r->error || (count = num(c)) < 0 || count > 100000) return -1;
+  }
+  if (count > 0 && !(a = malloc(4 * count * sizeof *a))) return -1;
+  for (k = 0; k < 4 * count; k++) {
+    a[k].s = wire_get_string(r, &a[k].n);
+    if (r->error) { free(a); return -1; }
+    total += a[k].n;
+  }
+  if (!d) { free(a); return FIXED + 1 + 4 * (int)count; }
+  if (!(x = calloc(1, sizeof *x)) || !(x->blob = malloc(total ? total : 1))) { free(x); free(a); return -1; }
+  /* (the strings copied into the block, pointing there) */
+  p = x->blob;
+  for (i = 0; i < FIXED; i++) { memcpy(p, f[i].s, f[i].n); f[i].s = p; p += f[i].n; }
+  for (k = 0; k < 4 * count; k++) { memcpy(p, a[k].s, a[k].n); a[k].s = p; p += a[k].n; }
+  x->sid = f[0]; x->tag = f[1]; x->name = f[2]; x->ntype = f[3];
+  x->id = num(f[0]); x->parent = num(f[4]); x->prev = num(f[5]); x->next = num(f[6]);
+  x->first = num(f[7]); x->last = num(f[8]); x->shadow = num(f[9]); x->owner = num(f[10]);
+  x->lower = f[11].n == 1 && f[11].s[0] == '1';
+  x->ns = f[12]; x->prefix = f[13]; x->local = f[14];
+  x->nattrs = (int)count; x->attrs = a;
+  if (x->id <= 0 || x->parent < 0 || x->prev < 0 || x->next < 0 || x->first < 0 || x->last < 0
+      || x->shadow < 0 || x->owner < 0) { rec_free(x); return -1; }
+  put_rec(d, x);
+  return FIXED + 1 + 4 * (int)count;
+}
+
+/* ---- the nodes given to each page ---- */
+
+static unsigned long long gkey(long page, long node)
+{
+  return ((unsigned long long)page << 40 | (unsigned long long)node) + 1;
+}
+
+static int given(struct domcopy * d, long page, long node)
+{
+  unsigned long long k = gkey(page, node);
+  unsigned int m = d->given_cap - 1, i;
+  for (i = mix(k) & m; d->given[i]; i = (i + 1) & m) if (d->given[i] == k) return 1;
+  return 0;
+}
+
+void domcopy_given(struct domcopy * d, long page, long node)
+{
+  unsigned long long k;
+  unsigned int m, i;
+  if (!d || page < 0 || node <= 0) return;
+  k = gkey(page, node);
+  if (d->given_n + 1 > d->given_cap / 2) {
+    unsigned long long * old = d->given, * t;
+    int cap = d->given_cap, j;
+    if (!(t = calloc(cap * 2, sizeof *t))) return;   /* (not noted: answered by the browser) */
+    d->given = t; d->given_cap = cap * 2;
+    m = d->given_cap - 1;
+    for (j = 0; j < cap; j++)
+      if (old[j]) { for (i = mix(old[j]) & m; d->given[i]; i = (i + 1) & m) ; d->given[i] = old[j]; }
+    free(old);
+  }
+  m = d->given_cap - 1;
+  for (i = mix(k) & m; d->given[i]; i = (i + 1) & m) if (d->given[i] == k) return;
+  d->given[i] = k;
+  d->given_n++;
+}
+
+/* ---- answers ---- */
+
+struct out { struct str * v; int n, cap, failed; };
+
+static void add(struct out * o, struct str s)
+{
+  if (o->failed) return;
+  if (o->n == o->cap) {
+    int cap = o->cap ? 2 * o->cap : 16;
+    struct str * t = realloc(o->v, cap * sizeof *t);
+    if (!t) { o->failed = 1; return; }
+    o->v = t; o->cap = cap;
+  }
+  o->v[o->n++] = s;
+}
+
+/* a node as Ariadne's answers have it (handle, type, name), if the copy
+   has it and the page was given it */
+static int add_node(struct domcopy * d, struct out * o, long page, long id)
+{
+  struct rec * x = get(d, id);
+  if (!x || !given(d, page, id)) return 0;
+  add(o, x->sid); add(o, x->tag); add(o, x->name);
   return 1;
 }
 
-void domcopy_add(struct domcopy * d, const char * key, unsigned int klen, long node,
-                 const char * val, unsigned int vlen)
+static int eq(struct str a, const char * s, size_t n) { return a.n == n && !memcmp(a.s, s, n); }
+static int is_element(const struct rec * x) { return x->ntype.n == 1 && x->ntype.s[0] == '1'; }
+
+int domcopy_answer(struct domcopy * d, long page, const char * op, size_t opn,
+                   int argc, const char * const * args, const size_t * argl, wire_writer * w)
 {
-  struct answer * a;
-  char * v;
-  unsigned int i;
-  if (!d) return;
-  if (!(v = malloc(vlen ? vlen : 1))) return;
-  memcpy(v, val, vlen);
-  /* (the same request again, its answer stale: replaced) */
-  if ((a = find(d, key, klen))) {
-    free(a->val);
-    a->val = v; a->vlen = vlen; a->node = node; a->gen = gen_of(d, node);
-    return;
+  struct out o = { NULL, 0, 0, 0 };
+  struct rec * x;
+  long id;
+  int ok = 1, i;
+  struct str s0 = { args && argc > 0 ? args[0] : "", argc > 0 ? (unsigned int)argl[0] : 0 };
+#define OP(name) (opn == sizeof name - 1 && !memcmp(op, name, opn))
+  if (!d || argc < 1 || (id = num(s0)) <= 0 || !(x = get(d, id)) || !given(d, page, id)) return 0;
+  if ((OP("parent") || OP("next") || OP("prev")) && argc == 1) {
+    long l = OP("parent") ? x->parent : OP("next") ? x->next : x->prev;
+    ok = l == 0 || add_node(d, &o, page, l);
+  } else if ((OP("children") || OP("elements")) && argc == 1) {
+    long c = x->first;
+    int els = OP("elements"), steps = 0;
+    while (ok && c) {
+      struct rec * y = get(d, c);
+      /* (a child not known, or not this node's as the copy has it: the browser's) */
+      if (!y || y->parent != id || !given(d, page, c) || ++steps > 1000000) { ok = 0; break; }
+      if (!els || is_element(y)) { add(&o, y->sid); add(&o, y->tag); add(&o, y->name); }
+      c = y->next;
+    }
+  } else if (OP("getAttr") && argc == 2) {
+    /* (an HTML element's in an HTML document: its name in lower case) */
+    char small[64], * q = argl[1] <= sizeof small ? small : malloc(argl[1] ? argl[1] : 1);
+    size_t n = argl[1];
+    if (!q) return 0;
+    memcpy(q, args[1], n);
+    if (x->lower) for (i = 0; i < (int)n; i++) if (q[i] >= 'A' && q[i] <= 'Z') q[i] += 'a' - 'A';
+    for (i = 0; i < x->nattrs; i++)
+      if (eq(x->attrs[4 * i], q, n)) { add(&o, x->attrs[4 * i + 3]); break; }
+    if (q != small) free(q);
+  } else if (OP("getAttrNS") && argc == 3) {
+    for (i = 0; i < x->nattrs; i++)
+      if (eq(x->attrs[4 * i + 1], args[1], argl[1]) && eq(x->attrs[4 * i + 2], args[2], argl[2])) {
+        add(&o, x->attrs[4 * i + 3]); break;
+      }
+  } else if (OP("attrNames") && argc == 1) {
+    for (i = 0; i < x->nattrs; i++) add(&o, x->attrs[4 * i]);
+  } else if (OP("ownerDocument") && argc == 1) {
+    /* (a document's: none; a node without one: the page's document, the browser's) */
+    if (!eq(x->ntype, "9", 1)) ok = x->owner != 0 && add_node(d, &o, page, x->owner);
+  } else if (OP("shadowRootOf") && argc == 1) {
+    ok = x->shadow == 0 || add_node(d, &o, page, x->shadow);
+  } else if (OP("info") && argc == 1) {
+    add(&o, x->ntype); add(&o, x->name);
+  } else if (OP("elementNs") && argc == 1) {
+    if (is_element(x)) { add(&o, x->ns); add(&o, x->prefix); add(&o, x->local); }
+  } else ok = 0;
+#undef OP
+  if (ok && !o.failed) {
+    wire_reply_ok(w);
+    wire_put_int(w, o.n);
+    for (i = 0; i < o.n; i++) wire_put_string(w, o.v[i].s, o.v[i].n);
   }
-  if (d->answers_n >= ANSWERS / 2) answers_clear(d);
-  {
-    char * k = malloc(klen);
-    if (!k) { free(v); return; }
-    memcpy(k, key, klen);
-    for (i = hash(key, klen) & (ANSWERS - 1); d->answers[i].key; i = (i + 1) & (ANSWERS - 1)) ;
-    d->answers[i].key = k; d->answers[i].klen = klen; d->answers[i].val = v; d->answers[i].vlen = vlen;
-    d->answers[i].node = node; d->answers[i].gen = gen_of(d, node);
-    d->answers_n++;
-  }
+  free(o.v);
+  return ok && !o.failed && !w->error;
 }

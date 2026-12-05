@@ -27,6 +27,7 @@ type node = {
   mutable owner : node option;        (* its node document (a document's: None) *)
   mutable host : node option;         (* a template's contents: the template; a shadow root: its host *)
   mutable shadow : node option;       (* a shadow host: its shadow root *)
+  mutable handed : bool;              (* given to a page's scripts (jsd's copy: its changes told with its state) *)
 }
 
 let next_id = ref 0
@@ -38,37 +39,38 @@ let next_id = ref 0
 let mutations = Atomic.make 0
 let mutated () = Atomic.incr mutations
 
-(* jsd's copy of the tree (Scripts: ARIADNE_DOM_COPY; jsd keeps the
-   answers of the operations that read one node's links, attributes and
-   node document, and forgets those of the nodes told here): the nodes
-   whose parent, siblings, children, attributes, shadow root or node
-   document changed since jsd last asked, by anyone (scripts, the
-   parser). Kept only once jsd asked for them; past [journal_max] nodes,
-   "all" (jsd forgets its whole copy) *)
+(* jsd's copy of the tree (Scripts: ARIADNE_DOM_COPY; Dom_api.copy_*:
+   jsd keeps the state of the nodes given to the pages' scripts, their
+   links, attributes, node document, and answers the operations that read
+   one node from it): the nodes whose parent, siblings, children,
+   attributes, shadow root or node document changed since jsd last asked,
+   by anyone (scripts, the parser). Kept only once jsd asked for them;
+   past [journal_max] nodes, all (jsd forgets its whole copy) *)
 let journal_on = Atomic.make false
 let journal_lock = Mutex.create ()
-let journal : (int, unit) Hashtbl.t = Hashtbl.create 64
+let journal : (int, node) Hashtbl.t = Hashtbl.create 64
 let journal_all = ref false
-let journal_max = 8192
+let journal_max = 16384
 let touch n =
   if Atomic.get journal_on then
     Mutex.protect journal_lock (fun () ->
         if not !journal_all then
           if Hashtbl.length journal >= journal_max then (journal_all := true; Hashtbl.reset journal)
-          else Hashtbl.replace journal n.id ())
+          else Hashtbl.replace journal n.id n)
 let touch_opt = function Some n -> touch n | None -> ()
-(* the nodes changed since the last time (their ids), or [ "all" ] *)
+(* the nodes changed since the last time, or None: all *)
 let journal_take () =
   Mutex.protect journal_lock (fun () ->
-      let r = if !journal_all then [ "all" ] else Hashtbl.fold (fun id () l -> string_of_int id :: l) journal [] in
+      let r = if !journal_all then None else Some (Hashtbl.fold (fun _ n l -> n :: l) journal []) in
       journal_all := false; Hashtbl.reset journal; r)
+let set_handed n = n.handed <- true
 (* an id attribute's changes (getElementById's index) *)
 let id_changes = Atomic.make 0
 
 let make kind =
   incr next_id;
   { id = !next_id; kind; parent = None; first_child = None; last_child = None;
-    prev = None; next = None; content = None; cls = None; owner = None; host = None; shadow = None }
+    prev = None; next = None; content = None; cls = None; owner = None; host = None; shadow = None; handed = false }
 
 let document ?(ctype = "text/html") () = make (Document { quirks = No_quirks; ctype })
 let fragment () = make Fragment
@@ -82,7 +84,8 @@ let pi target data = make (Pi { target; data })
 let generated_box e which data =
   let k = if which = "before" then 0 else 1 in
   let node id kind parent = { id; kind; parent; first_child = None; last_child = None; prev = None; next = None;
-                              content = None; cls = None; owner = e.owner; host = None; shadow = None } in
+                              content = None; cls = None; owner = e.owner; host = None; shadow = None;
+                              handed = false } in
   let b = node (-(4 * e.id + k)) (Element { name = "::" ^ which; ns = Html; prefix = ""; attrs = [] }) (Some e) in
   let t = node (-(4 * e.id + 2 + k)) (Text { data; cdata = false }) (Some b) in
   b.first_child <- Some t; b.last_child <- Some t; b

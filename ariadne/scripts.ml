@@ -21,11 +21,12 @@ module Protocol = struct
       request 0 "call" "A DOM operation (Dom_api: document, query, getAttr, insert...) and its arguments: \
                         its answer (nodes as handle, type, name triples)."
         call_args Wire.(list string);
-      request 1 "callChanges" "A call, its answer with the nodes changed since the last time (Dom.journal_take: \
-                               their handles, or \"all\"): jsd's copy of the tree (ARIADNE_DOM_COPY)."
+      request 1 "callChanges" "A call, its answer with what jsd's copy of the tree (ARIADNE_DOM_COPY) needs: \
+                               the nodes given to the page since (\"h\", a handle), the states of the nodes \
+                               changed (Dom_api.copy_record), or \"all\"."
         call_args Wire.(pair (field "answer" (list string)) (field "changed" (list string)));
       request 2 "copy" "Whether jsd keeps a copy of the tree (ARIADNE_DOM_COPY: off, check, on), and the \
-                        nodes changed since the last time; from the first, they are noted."
+                        states of the nodes changed since the last time; from the first, they are noted."
         Wire.unit Wire.(pair (field "mode" string) (field "changed" (list string))) ]
   type 'a r = 'a request
   type 'a request = 'a r
@@ -90,22 +91,27 @@ let progresses : (int, Loader.progress) Hashtbl.t = Hashtbl.create 8
 let next_sid = ref 0
 let service = lazy (
   let name = Printf.sprintf "ariadne-dom.%d" (Mynos.getpid ()) in
-  let call op = function
+  let page = function
     | sid :: args ->
       (match Mutex.protect lock (fun () -> Hashtbl.find_opt sessions (int_of_string sid)) with
-       | Some t -> Dom_api.call t op args
+       | Some t -> (t, args)
        | None -> failwith "no such page"
        | exception Failure _ -> failwith "no such page")
     | [] -> failwith "no page" in
   let handler = { S.handle = fun (type a) _caller (r : a request) : a ->
       match r with
-      | Call (op, args) -> call op args
-      (* (the changes taken after the call: a call that fails leaves
-         them for the next) *)
-      | Call_changes (op, args) -> let a = call op args in (a, Dom.journal_take ())
+      | Call (op, args) -> let t, args = page args in Dom_api.call t op args
+      (* (jsd's copy: the changes taken after the call, a call that fails
+         leaves them for the next; a node's read it could not answer, its
+         nodes told for the next) *)
+      | Call_changes (op, args) ->
+        let t, args = page args in
+        let a = Dom_api.call t op args in
+        Dom_api.copy_learn t op args a;
+        (a, Dom_api.copy_changes t)
       | Copy ->
         if dom_copy = "off" then ("off", [])
-        else (Atomic.set Dom.journal_on true; (dom_copy, Dom.journal_take ())) } in
+        else (Atomic.set Dom.journal_on true; (dom_copy, Dom_api.copy_journal ())) } in
   (* jsd's calls come as a session (one channel, kept: mynos-85zk.4) *)
   ignore (Thread.create (fun () -> Loader.name_thread "dom/1 listen";
       S.serve_sessions ~spawn:(Loader.spawn "dom/1 session") name handler) ());

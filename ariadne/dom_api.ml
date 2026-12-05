@@ -130,6 +130,7 @@ type t = {
   mutable submit_request : (Dom.node * Dom.node option * Forms.request) option;   (* a form sent: where (the scripts' submission algorithm made the request) *)
   (* form.submit() (no submit event) or requestSubmit() (one): the form, the submitter *)
   mutable outbox : (string * string * string) list;
+  mutable handed_new : int list;   (* nodes given to this page's scripts since jsd's copy last heard (copy_changes) *)
   (* messages posted to other frames, the last first: to ("parent", "top",
      "frame:" ^ an iframe's handle), the data (JSON), the target origin *)
 }
@@ -193,7 +194,7 @@ let sandbox_union a b = a @ List.filter (fun f -> not (List.mem f a)) b
 let create ?(cookies = ((fun () -> ""), ignore)) ?(fetch = fun _ -> failwith "NetworkError: no network here")
     ?(prefetch = ignore) ?(ready = fun _ -> true) ?(clock = fun () -> 0.) doc =
   let t = { doc; cookies; fetch; fetches = Hashtbl.create 4; spawn = (fun f -> f ()); gone = false; sleep = ignore; prefetch; prefetch_module = ignore; caret = None; caret_range = None; sel_segments = []; clipboard_read = (fun () -> ""); clipboard_write = ignore; ready; nodes = Hashtbl.create 256; runtime_nodes = Hashtbl.create 256; downloads_asked = []; changed = false; image_state = (fun _ -> [ "1"; "0"; "0" ]); image_pixels = (fun _ -> []); decode_picture = (fun _ -> []); canvases = Hashtbl.create 2; set_scroll = (fun _ _ _ -> ()); images_watched = Hashtbl.create 4; geometry = no_geometry; version = 0; qcache = Hashtbl.create 64; qstamp = (-1, -1); parsed = 0; loading_restyled = false;
-            navigation = None; target_navs = []; outbox = []; opened = []; activation = neg_infinity; sandbox = []; clock;
+            navigation = None; target_navs = []; outbox = []; handed_new = []; opened = []; activation = neg_infinity; sandbox = []; clock;
             start_worker = (fun _ _ -> failwith "no workers here"); end_worker = ignore; claim_port = ignore;
             ever_active = false; storage = (fun _ -> []); submit_request = None;
             websocket = (fun _ _ -> failwith "NetworkError: no WebSockets here");
@@ -210,9 +211,18 @@ let create ?(cookies = ((fun () -> ""), ignore)) ?(fetch = fun _ -> failwith "Ne
    every session ever would keep every page) *)
 let all_lock = Mutex.create ()
 
+(* jsd's copy of the tree (copy_* below): the nodes given to a page's
+   scripts, told to jsd with the page's next answer (copy_lock) *)
+let copy_lock = Mutex.create ()
+let copy_handed t (n : Dom.node) =
+  Dom.set_handed n; Dom.touch n;
+  Mutex.protect copy_lock (fun () -> t.handed_new <- n.id :: t.handed_new)
+
 let handle t (n : Dom.node) =
+  let fresh = not (Hashtbl.mem t.nodes n.id) in
   Hashtbl.replace t.nodes n.id n;
   Mutex.protect all_lock (fun () -> Hashtbl.replace t.runtime_nodes n.id n);
+  if fresh && Atomic.get Dom.journal_on then copy_handed t n;
   string_of_int n.id
 
 let node t s =
@@ -2090,6 +2100,62 @@ let call t op args =
                Hashtbl.replace sel_totals k (n + 1, s +. d)
              | _ -> ())))
   end
+(* ---- jsd's copy of the tree (ARIADNE_DOM_COPY; Scripts' dom/1 requests
+   callChanges and copy; services/js/domcopy.c): the state of the nodes
+   given to the pages' scripts, which jsd keeps and answers the
+   operations below from (copy_ops: one node's links, attributes, node
+   document, type and name), each node's again when it changes ---- *)
+
+let copy_ops = [ "parent"; "next"; "prev"; "children"; "elements"; "getAttr"; "getAttrNS"; "attrNames";
+                 "ownerDocument"; "shadowRootOf"; "info"; "elementNs" ]
+(* (those whose answer is nodes: handle, type, name each) *)
+let copy_node_answers = [ "parent"; "next"; "prev"; "children"; "elements"; "ownerDocument"; "shadowRootOf" ]
+
+(* a node's state: "n", its handle, type (type_tag), name, nodeType;
+   parent, previous and next sibling, first and last child, shadow root,
+   node document (handles, "" for none; a document's: ""); "1" if its
+   attributes are named in lower case (an HTML element in an HTML
+   document: attr_qname), elementNs's answer (or three ""); its
+   attributes' count, then each one's name, namespace ("": none), local
+   name, value *)
+let copy_record (n : Dom.node) =
+  let id = function Some (m : Dom.node) -> string_of_int m.id | None -> "" in
+  let attrs = Dom.attrs n in
+  let ens = match n.kind with
+    | Element { name; ns; prefix; _ } -> [ (match Dom.ns_uri ns with Some u -> "1" ^ u | None -> "0"); prefix; name ]
+    | _ -> [ ""; ""; "" ] in
+  let lower = match n.kind with Element { ns = Dom.Html; _ } when Nodes.in_html_document n -> "1" | _ -> "0" in
+  [ "n"; string_of_int n.id; type_tag n; node_name n; string_of_int (node_type n);
+    id n.parent; id n.prev; id n.next; id n.first_child; id n.last_child; id n.shadow;
+    (match n.kind with Document _ -> "" | _ -> id (Dom.node_document n)); lower ]
+  @ ens @ (string_of_int (List.length attrs)
+           :: List.concat_map (fun (a : Dom.attr) ->
+               [ a.name; Option.value (Dom.attr_ns_uri a.ans) ~default:""; Dom.attr_local a; a.value ]) attrs)
+
+(* the nodes changed since the last time: the states of those given to
+   scripts (jsd has no other), or "all" *)
+let copy_journal () =
+  match Dom.journal_take () with
+  | None -> [ "all" ]
+  | Some l -> List.concat_map (fun (n : Dom.node) -> if n.handed then copy_record n else []) l
+
+(* after a call of [t]'s: the nodes given to it since ("h", a handle,
+   each), and those changed *)
+let copy_changes t =
+  let h = Mutex.protect copy_lock (fun () -> let l = t.handed_new in t.handed_new <- []; l) in
+  List.concat_map (fun id -> [ "h"; string_of_int id ]) h @ copy_journal ()
+
+(* a call jsd's copy could not answer (copy_ops): its node and the nodes
+   of its answer told (their states, and as [t]'s), for the next *)
+let copy_learn t op args answer =
+  if Atomic.get Dom.journal_on && List.mem op copy_ops then begin
+    let tell s = match node t s with n -> copy_handed t n | exception Failure _ -> () in
+    (match args with n :: _ -> tell n | [] -> ());
+    if List.mem op copy_node_answers then
+      let rec each = function h :: _ :: _ :: rest -> tell h; each rest | _ -> () in
+      each answer
+  end
+
 (* the totals since the last call, the costliest first *)
 let take_sel_totals () =
   Mutex.protect op_lock (fun () ->

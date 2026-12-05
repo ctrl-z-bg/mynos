@@ -49,6 +49,8 @@ type node = private {
   (** its node document (the DOM's), which inserting it sets; a document's: None *)
   mutable host : node option;      (** a template's contents: the template; a shadow root: its host *)
   mutable shadow : node option;    (** a shadow host: its shadow root (a fragment whose host it is) *)
+  mutable handed : bool;
+  (** given to a page's scripts (Dom_api.handle): jsd's copy has its state *)
 }
 
 (** {1 Making nodes} *)
@@ -91,16 +93,17 @@ val set_shadow : node -> node -> unit
 val mutations : int Atomic.t
 val mutated : unit -> unit
 
-(** jsd's copy of the tree (Scripts, ARIADNE_DOM_COPY): once [journal_on],
-    the nodes whose parent, siblings, children, attributes, shadow root or
-    node document changed (by anyone: scripts, the parser) are noted here;
-    [journal_take] gives them (their ids, or [ "all" ] past
-    [journal_max]) and forgets them. [touch] notes one, for a change made
-    outside this module. *)
+(** jsd's copy of the tree (Scripts, ARIADNE_DOM_COPY; Dom_api's copy functions):
+    once [journal_on], the nodes whose parent, siblings, children,
+    attributes, shadow root or node document changed (by anyone: scripts,
+    the parser) are noted here; [journal_take] gives them (None: all,
+    past [journal_max]) and forgets them. [touch] notes one, for a change
+    made outside this module, or to have its state told. *)
 val journal_on : bool Atomic.t
 val journal_max : int
 val touch : node -> unit
-val journal_take : unit -> string list
+val journal_take : unit -> node list option
+val set_handed : node -> unit
 
 (** An id attribute's changes (set, changed, removed): a count. *)
 val id_changes : int Atomic.t

@@ -287,28 +287,41 @@ static int dom_exchange(struct domsvc * d, const char * buf, unsigned int len, m
 
 /* what the copy did (every 10 s in the kernel's log, while one is kept):
    node reads asked of the browser, answered from the copy, those check
-   mode found there (and the browser's answer different), the changes
+   mode could answer (and the browser's answer different), the states
    told, "all" told, the requests for them */
 static long copy_asked, copy_hits, copy_would, copy_differ, copy_changes, copy_alls, copy_asks;
 static long long copy_told;
 #define COPY_DIFFER_LOGGED 8             /* differences logged, at most, every 10 s */
 static int copy_differ_logged;
 
-/* the changes the browser told (a list of node handles, or "all") */
-static void copy_journal(struct domsvc * d, wire_reader * r)
+/* what the browser told (a list: "all", the states forgotten; "h" and a
+   handle, a node given to the page [page]; "n" and a node's state,
+   domcopy_record); its strings' count read here. Malformed: the states
+   forgotten (r->error) */
+static void copy_journal(struct domsvc * d, wire_reader * r, long page)
 {
-  long long n = wire_get_int(r), k;
-  for (k = 0; k < n && !r->error; k++) {
+  long long n = wire_get_int(r), k = 0;
+  while (k < n && !r->error) {
     unsigned int len;
     const char * s = wire_get_string(r, &len);
-    char b[24];
+    k++;
     if (r->error) break;
-    if (len == 3 && !memcmp(s, "all", 3)) { domcopy_reset(d->copy); copy_alls++; continue; }
-    if (len == 0 || len >= sizeof b) continue;
-    memcpy(b, s, len); b[len] = 0;
-    domcopy_changed(d->copy, strtol(b, NULL, 10));
-    copy_changes++;
+    if (len == 3 && !memcmp(s, "all", 3)) { domcopy_reset(d->copy); copy_alls++; }
+    else if (len == 1 && s[0] == 'h') {
+      const char * h = wire_get_string(r, &len);
+      char b[24];
+      k++;
+      if (r->error || len == 0 || len >= sizeof b) { r->error = 1; break; }
+      memcpy(b, h, len); b[len] = 0;
+      domcopy_given(d->copy, page, strtol(b, NULL, 10));
+    } else if (len == 1 && s[0] == 'n') {
+      int m = domcopy_record(d->copy, r);
+      if (m < 0) { r->error = 1; break; }
+      k += m;
+      copy_changes++;
+    } else { r->error = 1; break; }
   }
+  if (k != n) r->error = 1;
 }
 
 /* dom/1's copy (request 2): the browser's mode (the first time: the copy
@@ -344,7 +357,7 @@ static void copy_ask(struct domsvc * d)
       if (d->copy_mode != COPY_OFF)
         mynos_log("jsd: %s keeps a copy of its tree here (%.*s)\n", d->name, (int)n, m);
     }
-    if (d->copy) copy_journal(d, &r);
+    if (d->copy) copy_journal(d, &r, -1);
     if (r.error) domcopy_reset(d->copy);
   }
   mynos_freeMsg(&msg);
@@ -375,11 +388,12 @@ static void copy_tick(void)
   if (t - copy_told < 10000000LL) return;
   copy_told = t;
   if (copy_asked || copy_hits || copy_asks) {
-    int i, kept = 0;
-    for (i = 0; i < MAXDOM; i++) if (doms[i].users) kept += domcopy_size(doms[i].copy);
+    int i, kept = 0, gave = 0;
+    for (i = 0; i < MAXDOM; i++) if (doms[i].users) { kept += domcopy_size(doms[i].copy); gave += domcopy_given_count(doms[i].copy); }
     mynos_log("jsd: DOM copy over 10 s: %ld node reads asked of the browser, %ld answered from the copy; "
-              "check: %ld found there, %ld of them different; %ld changes told, %ld \"all\", %ld asks; %d answers kept\n",
-              copy_asked, copy_hits, copy_would, copy_differ, copy_changes, copy_alls, copy_asks, kept);
+              "check: %ld it could answer, %ld of them different; %ld states told, %ld \"all\", %ld asks; "
+              "%d states kept, %d nodes given\n",
+              copy_asked, copy_hits, copy_would, copy_differ, copy_changes, copy_alls, copy_asks, kept, gave);
   }
   copy_asked = copy_hits = copy_would = copy_differ = copy_changes = copy_alls = copy_asks = 0;
   copy_differ_logged = 0;
@@ -906,7 +920,10 @@ static JSValue dom_call(JSContext * cx, JSValueConst this, int argc, JSValueCons
   wire_reader r;
   mynos_msg_t * msg;
   int i, read, mode = COPY_OFF, node_op = 0;
-  long node = -1;
+  long page = -1;
+  const char * nargs[4];                 /* a node's read: its arguments after the page's */
+  size_t nargl[4];
+  int nargc = 0;
   char * check = NULL;                   /* check mode: the copy's answer, to compare */
   unsigned int check_len = 0;
   (void)this;
@@ -923,16 +940,26 @@ static JSValue dom_call(JSContext * cx, JSValueConst this, int argc, JSValueCons
     const char * op = JS_ToCStringLen(cx, &n, argv[0]);
     if (!op) return JS_EXCEPTION;
     read = dcache_on && is_read(op, n);
-    node_op = mode != COPY_OFF && argc >= 3 && domcopy_node_op(op, n);
+    node_op = mode != COPY_OFF && argc >= 3 && argc <= 2 + 4 && domcopy_node_op(op, n);
     JS_FreeCString(cx, op);
   }
-  if (node_op) {
+  /* (the page: the first argument, its session; the nodes it is given
+     come with any answer) */
+  if (mode != COPY_OFF && argc >= 2) {
     char * e;
-    const char * s = JS_ToCString(cx, argv[2]);
+    const char * s = JS_ToCString(cx, argv[1]);
     if (!s) return JS_EXCEPTION;
-    node = strtol(s, &e, 10);
-    if (*s == 0 || *e) node_op = 0;
+    page = strtol(s, &e, 10);
+    if (*s == 0 || *e) page = -1;
     JS_FreeCString(cx, s);
+  }
+  if (page < 0) node_op = 0;
+  for (i = 2; node_op && i < argc; i++) {
+    if (!(nargs[nargc] = JS_ToCStringLen(cx, &nargl[nargc], argv[i]))) {
+      while (nargc > 0) JS_FreeCString(cx, nargs[--nargc]);
+      return JS_EXCEPTION;
+    }
+    nargc++;
   }
   wire_writer_init(&w);
   wire_put_cstring(&w, DOM_PROTOCOL);
@@ -946,18 +973,27 @@ static JSValue dom_call(JSContext * cx, JSValueConst this, int argc, JSValueCons
     JS_FreeCString(cx, s);
   }
   if (argc == 1) wire_put_int(&w, 0);
-  if (w.error) { wire_writer_free(&w); return JS_ThrowInternalError(cx, "the DOM's service is not there"); }
-  /* on: a node's read answered from the copy, if its node has not changed
-     (a run started since the browser last told its changes: asked first) */
+#define FREE_NARGS() do { while (nargc > 0) JS_FreeCString(cx, nargs[--nargc]); } while (0)
+  if (w.error) { wire_writer_free(&w); FREE_NARGS(); return JS_ThrowInternalError(cx, "the DOM's service is not there"); }
+  /* on: a node's read answered from the copy, if it can (a run started
+     since the browser last told its changes: asked first) */
   if (node_op && mode == COPY_ON) {
-    const char * v;
-    unsigned int vn;
+    wire_writer a;
+    const char * op;
+    size_t on;
+    int got;
     if (d->stale) copy_ask(d);
-    if (domcopy_find(d->copy, w.buf, w.len, node, &v, &vn)) {
-      wire_writer_free(&w);
+    wire_writer_init(&a);
+    op = JS_ToCStringLen(cx, &on, argv[0]);
+    got = op && domcopy_answer(d->copy, page, op, on, nargc, nargs, nargl, &a);
+    if (op) JS_FreeCString(cx, op);
+    if (got) {
+      JSValue v = dom_reply(cx, a.buf, a.len, NULL);
+      wire_writer_free(&a); wire_writer_free(&w); FREE_NARGS();
       copy_hits++; dom_cached++;
-      return dom_reply(cx, v, vn, NULL);
+      return v;
     }
+    wire_writer_free(&a);
   }
   /* a read remembered in this run: answered from there; any other call
      forgets them (a node's read, with a copy on: neither) */
@@ -972,13 +1008,20 @@ static JSValue dom_call(JSContext * cx, JSValueConst this, int argc, JSValueCons
   }
   /* check: the copy's answer, if it has one, compared with the browser's */
   if (node_op && mode == COPY_CHECK) {
-    const char * v;
-    unsigned int vn;
+    wire_writer a;
+    const char * op;
+    size_t on;
     if (d->stale) copy_ask(d);
-    if (domcopy_find(d->copy, w.buf, w.len, node, &v, &vn) && (check = malloc(vn ? vn : 1))) {
-      memcpy(check, v, vn); check_len = vn;
+    wire_writer_init(&a);
+    op = JS_ToCStringLen(cx, &on, argv[0]);
+    if (op && domcopy_answer(d->copy, page, op, on, nargc, nargs, nargl, &a) && (check = malloc(a.len ? a.len : 1))) {
+      memcpy(check, a.buf, a.len); check_len = a.len;
     }
+    if (op) JS_FreeCString(cx, op);
+    wire_writer_free(&a);
   }
+  FREE_NARGS();
+#undef FREE_NARGS
   /* the time waited for the browser does not count against the run's */
   long t0 = now_ms();
   long long u0 = now_us();
@@ -1017,7 +1060,7 @@ static JSValue dom_call(JSContext * cx, JSValueConst this, int argc, JSValueCons
       unsigned int alen;
       for (k = 0; k < n && !r.error; k++) { unsigned int sl; wire_get_string(&r, &sl); }
       alen = r.pos;
-      if (d->copy && !r.error) copy_journal(d, &r);
+      if (d->copy && !r.error) copy_journal(d, &r, page);
       if (r.error) domcopy_reset(d->copy);
       else if (node_op) {
         copy_asked++;
@@ -1033,11 +1076,10 @@ static JSValue dom_call(JSContext * cx, JSValueConst this, int argc, JSValueCons
               if (o) JS_FreeCString(cx, o);
               answer_text(check, check_len, a, sizeof a);
               answer_text(msg->start, alen, b, sizeof b);
-              mynos_log("jsd: DOM copy differs: %s of %ld: the copy's %s, the browser's %s\n", op, node, a, b);
+              mynos_log("jsd: DOM copy differs: %s (page %ld): the copy's %s, the browser's %s\n", op, page, a, b);
             }
           }
         }
-        domcopy_add(d->copy, w.buf, w.len, node, msg->start, alen);
       }
     }
   }
