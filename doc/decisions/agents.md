@@ -102,10 +102,28 @@ machine by name. Agents talking to agents is one more typed service.
   owner from his phone on 2026-12-05: the pairing, a click that let an
   agent run a command, a note that reached its model.
 
+- **A machine's agent as a service** (.9): agentd, protocol agent/1
+  (module `Agents`): `card` (its name, processor, models and whether
+  they see, tasks running, free memory), `delegate` (a task: its id),
+  `events` (from the nth, waiting), `status`, `tasks`, `cancel`. What
+  holds, whoever asks: a budget (tokens or money) or the task is refused;
+  only local programs and machines whose keys the bridge proved
+  (mynos-3vfk.4) give tasks; the actions of a task are confirmed by the
+  owner of the machine that runs it (its approvalsd: approve, the window,
+  the page, Telegram), and only a local caller may give one
+  pre-authorized; a task lives while its asker follows it (`events` or
+  `status` within its lease), else it is cancelled, its question
+  withdrawn. `agent -d` gives an agent two tools, `peers` (the agents it
+  can reach: this machine's, and each `MACHINE/agent` imported) and
+  `delegate` (a task to one of them, followed to its end): the model
+  decides how to share the work out, the coordinator a behaviour of the
+  model, not a part of the system. Not yet: the symmetric requests (tell,
+  offer, accept) on which emergent distributions will be tried; llmd sees
+  a delegated task as agentd's, a local caller (its machine's limit holds
+  through the task's budget).
+
 ## Next, as proposed
 
-- `agentd` and `agent/1`: the agent of a machine as a service, with the
-  symmetric requests above; a task handed to another machine's agent.
 - The board, a task's tree and log; the recorder across machines (a
   task's id carried by `ipcd`, recordings merged for Perfetto); a
   window that shows the network's tasks, costs and questions, and a

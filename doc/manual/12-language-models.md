@@ -166,7 +166,7 @@ a file, the answer is read as a line from it.
 ## 12.5 Step 4: a task — `agent`
 
 ```
-agent [-p PROFILE] [-s SERVICE,...] [-y] [-n TURNS] [-b TOKENS] [-c COST] [-a APPROVALS] [-t FILE] TASK...
+agent [-p PROFILE] [-s SERVICE,...] [-y] [-n TURNS] [-b TOKENS] [-c COST] [-a APPROVALS] [-d] [-t FILE] TASK...
 ```
 
 `agent TASK` gives the task to the model **with tools**: it can look at
@@ -202,6 +202,7 @@ unindented lines are the model's words.
 | `-b TOKENS` | a budget for the task: once its model calls have used so many tokens (in and out), it stops, the tools of the last answer not run |
 | `-c COST` | the same in money, from the profile's prices (`LLM_<NAME>_PRICE_IN`, `_PRICE_OUT`: without them, refused) |
 | `-a APPROVALS` | its questions go to an approvals service, answered with `approve` (12.6) |
+| `-d` | it may hand work to other agents: tools `peers` and `delegate` (12.10) |
 | `-t FILE` | where to save the recording (`/tmp/agent.trc` by default; 12.9) |
 
 ## 12.6 Confirmations
@@ -432,3 +433,34 @@ the system's picture.
 If another program is recording when a task starts, the agent works
 without recording and says `not recorded: another program is
 recording`.
+
+## 12.10 Agents that work together — `agentd`, `agent -d`
+
+A machine's agent can be a service: `agentd.byte &` registers `agent`
+(protocol agent/1). Another program, or another machine through the IPC
+bridge (`ipc import pi400 agent`, chapter 9.10), hands it a task; it runs
+there, with that machine's tools and model.
+
+```
+mynos:/$ agentd.byte &
+mynos:/$ agent -d -b 30000 Ask the Pi how much space its disk has left
+```
+
+With `-d` the agent has two tools more: `peers`, the agents it can reach
+(this machine's, `here`, and each machine's imported), with what each
+offers (its processor, its models, its tasks, its free memory); and
+`delegate`, a task given to one of them and followed to its end. The
+model decides what to hand over and to whom.
+
+What holds, whoever asks:
+
+- **a budget**: a task without one (tokens or money) is refused;
+- **who may ask**: this machine's programs, and the machines whose keys
+  the bridge proved (9.10);
+- **who confirms**: what changes things on a machine is confirmed by
+  that machine's owner, through its approvalsd (12.6: `approve`, the
+  window, the page, Telegram); only this machine's programs may give a
+  task pre-authorized;
+- **a lease**: a task lives while its asker follows it; if nobody asks
+  about it for its lease (a minute by default), it stops, and its
+  question goes away.

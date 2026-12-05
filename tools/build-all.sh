@@ -138,6 +138,7 @@ make -C vncd
 make -C services/llm
 make -C services/approvals
 make -C services/telegram
+make -C services/agentd
 make -C llm
 make -C agent
 make -C services/display

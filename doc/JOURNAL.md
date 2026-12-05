@@ -4500,3 +4500,34 @@ for want of an API. The longest field that a name ends with wins now.
 must be proved to the program that acts on it, or passed on by a channel
 that program trusts. And names built by suffix collide as soon as one
 suffix ends another.
+
+## 2026-12-06 — "cannot start ocamlrun: invalid", for want of memory
+
+**Symptom.** On x86-64 only, the network test's last agentd check
+failed: the task handed over by `agent -d` ended "done", but its command
+had not run: `cannot start ocamlrun: invalid`. The four tasks before had
+run theirs; the same check passed on the i386.
+
+**Diagnosis.** agentd runs each task in a thread, and the first guess was
+that spawning from a thread failed at 64 bits. A probe in the test
+spawned from the main thread, from another, with and without an
+environment: all three started. A second probe read the memory before
+the fifth task: 1 502 free pages (6 MB) in the 48 MB machine, agentd
+holding 845. Then `agent -d` itself started, and agentd's task asked
+libmynos to spawn `ocamlrun`.
+
+**Cause.** libmynos's spawn reads the whole program into memory before
+it hands it to the kernel, and reports a read that comes short as
+`MYNOS_ERR_INVALID`, the same error as a name not found. At 64 bits the
+programs are native and larger; the read came short of memory, and said
+"invalid".
+
+**Fix.** The network test's machine has 64 MB at 64 bits (48 on the
+i386, where it fits). The error's word stays libmynos's for now: noted
+here, so that "invalid" from spawn is read as "it could not be read"
+too.
+
+**Lesson.** A probe that rules out the first guess is worth more than a
+second guess: the thread was innocent. And an error that names the
+wrong cause sends one looking in the wrong place: a short read is not an
+invalid name.
