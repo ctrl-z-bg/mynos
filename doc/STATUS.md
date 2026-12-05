@@ -15,7 +15,7 @@ found along the way, bug by bug, is in `doc/JOURNAL.md` (shared with
 ports, SMP, the Raspberry Pis) and `doc/JOURNAL-apps.md` (the
 applications, from `main`).
 
-Last updated: 2026-12-04
+Last updated: 2026-12-05
 
 ---
 
@@ -249,14 +249,19 @@ All services are linked statically against `libmynos` and placed at
   installed packages that open a window, and starts them (mynos-r33).
 - **Language models** (2026, `doc/decisions/llm.md`, mynos-wsd): `llmd`
   (`services/llm/llmd.ml`, OCaml, no privilege) serves "llm/1" (module
-  `Llm`: `Profiles`, `Chat` with tools; `Llm.ask`) with 4 worker domains.
+  `Llm`: `Profiles`, `Chat` with tools and pictures, `Models`: what each
+  profile's model can do; `Llm.ask`) with 4 worker domains.
   Optional: its configuration is `/disk/llm.env`, a `.env` file of
   profiles (`llm.env.example`; `tools/run-demo.sh` copies the host's
   `llm.env` into the disk), read at every request; without it, calls fail
   with "no model configured". Two adapters: `anthropic` (Claude's Messages
   API) and `openai` (Chat Completions: OpenAI, vLLM, Ollama...). Tool
   calls and results are translated; a provider's own blocks (Claude's
-  thinking) travel back as `Opaque`. The `llm` command (`llm -l`, `llm -p
+  thinking) travel back as `Opaque`. Pictures (`Image`, PNG, JPEG, GIF,
+  WebP; after a tool's result, that result's) go to the models that take
+  them (`LLM_<NAME>_IMAGES`, by default Claude's), and are refused for the
+  others; `Models` lists images, tools, context and prices per profile
+  (mynos-hhmr.1, .2). The `llm` command (`llm -l`, `llm -p
   PROFILE -v QUESTION`). `ask REQUEST` in `sh`: the model proposes a
   command line (tool `propose_command`), `sh` runs it once the user says
   yes. Protocols describe themselves: `Wire` codecs carry shapes,
@@ -3887,3 +3892,17 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   ret z`); jump threading (a jump to a label whose first instruction is
   a jump goes to that one's target), the dispatch's jumps through it.
   shooter 34776 → 34026 (MSX1), shooter_x 35675 → 35527. 305 ok.
+- **2026-12-05** — Pictures and what models can do, in llm/1 (epic
+  mynos-hhmr, the distributed agents: mynos-hhmr.1, .2; branch `agents`).
+  `Image { media; data }` among the blocks (after a `Tool_result`, its
+  picture), sent inside the tool result to Claude's API and in a user
+  message after the tool's to Chat Completions; `Models`, a new safe
+  request: per profile, images, tools, context, `max_tokens`, prices,
+  from `LLM_<NAME>_IMAGES`, `_TOOLS`, `_CONTEXT`, `_PRICE_IN`,
+  `_PRICE_OUT` (Claude's models see by default); `Llm.image_type`,
+  `Llm.cost`. A picture or tools for a model that cannot take them is
+  refused, never dropped. The fake provider checks the pictures in both
+  APIs; the network test has 11 checks more (a fourth profile, of text
+  only). Found on the way: llmd's five domains each had a minor heap of
+  1 MB, filled page by page, about 5 MB before any reuse; now 128 KB each
+  (JOURNAL). Decision: doc/decisions/llm.md; manual 12, 21, E.13.

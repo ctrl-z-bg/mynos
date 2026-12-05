@@ -28,6 +28,11 @@ type profile = {
   max_tokens : int;
   effort : string;              (* "": the model's default *)
   fallbacks : string;           (* "": none *)
+  images : bool;                (* its model takes images *)
+  tools : bool;                 (* its model calls tools *)
+  context : int;                (* tokens; 0: not said *)
+  price_in : float;             (* a million tokens; 0.: not said *)
+  price_out : float;
 }
 
 (* NAME=value lines: "#" comments, "export " allowed, values in quotes or
@@ -75,7 +80,8 @@ let parse_env text =
     (String.split_on_char '\n' text);
   List.rev !vars
 
-let fields = [ "API"; "MODEL"; "KEY"; "URL"; "MAX_TOKENS"; "EFFORT"; "FALLBACKS" ]
+let fields = [ "API"; "MODEL"; "KEY"; "URL"; "MAX_TOKENS"; "EFFORT"; "FALLBACKS";
+               "IMAGES"; "TOOLS"; "CONTEXT"; "PRICE_IN"; "PRICE_OUT" ]
 
 (* the profiles, the default first *)
 let profiles_of vars =
@@ -108,8 +114,27 @@ let profiles_of vars =
       then String.sub url 0 (String.length url - 1) else url in
     let max_tokens = match int_of_string_opt (get name "MAX_TOKENS") with
       | Some n when n > 0 -> n | _ -> 16000 in
+    let yes_no f default =
+      match String.lowercase_ascii (get name f) with
+      | "" -> default
+      | "yes" | "true" | "1" -> true
+      | "no" | "false" | "0" -> false
+      | v -> failwith (Printf.sprintf "%s: LLM_%s_%s must be yes or no, not %S"
+                         config_path name f v) in
+    let number f of_string zero =
+      match get name f with
+      | "" -> zero
+      | v -> match of_string v with
+        | Some n when n >= zero -> n
+        | _ -> failwith (Printf.sprintf "%s: LLM_%s_%s is not a number: %S"
+                           config_path name f v) in
+    (* Claude's models all take images; of the others, only those said to *)
     { name = String.lowercase_ascii name; api; model; key = get name "KEY"; url;
-      max_tokens; effort = get name "EFFORT"; fallbacks = get name "FALLBACKS" } in
+      max_tokens; effort = get name "EFFORT"; fallbacks = get name "FALLBACKS";
+      images = yes_no "IMAGES" (api = "anthropic"); tools = yes_no "TOOLS" true;
+      context = number "CONTEXT" int_of_string_opt 0;
+      price_in = number "PRICE_IN" float_of_string_opt 0.;
+      price_out = number "PRICE_OUT" float_of_string_opt 0. } in
   let all = List.rev_map profile !names in
   let default = String.lowercase_ascii
       (Option.value (List.assoc_opt "LLM_DEFAULT" vars) ~default:"") in
@@ -145,6 +170,37 @@ let json_input s =
     | v -> v
     | exception Json.Error _ -> failwith ("a tool call's input is not JSON: " ^ s)
 
+(* RFC 4648's Base64, with padding: pictures travel in it in both APIs *)
+let base64 s =
+  let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/" in
+  let n = String.length s in
+  let b = Buffer.create ((n + 2) / 3 * 4) in
+  let byte i = if i < n then Char.code s.[i] else 0 in
+  let rec go i =
+    if i < n then begin
+      let v = (byte i lsl 16) lor (byte (i + 1) lsl 8) lor byte (i + 2) in
+      Buffer.add_char b alphabet.[(v lsr 18) land 63];
+      Buffer.add_char b alphabet.[(v lsr 12) land 63];
+      Buffer.add_char b (if i + 1 < n then alphabet.[(v lsr 6) land 63] else '=');
+      Buffer.add_char b (if i + 2 < n then alphabet.[v land 63] else '=');
+      go (i + 3)
+    end in
+  go 0; Buffer.contents b
+
+(* a User message's blocks, the pictures that follow a tool result given to
+   it: (block, the pictures it carries) *)
+let with_images blocks =
+  let rec go acc = function
+    | [] -> List.rev acc
+    | (Llm.Tool_result _ as r) :: rest ->
+      let rec take imgs = function
+        | Llm.Image { media; data } :: rest -> take ((media, data) :: imgs) rest
+        | rest -> List.rev imgs, rest in
+      let imgs, rest = take [] rest in
+      go ((r, imgs) :: acc) rest
+    | b :: rest -> go ((b, []) :: acc) rest in
+  go [] blocks
+
 let post p ~headers body =
   let url = p.url ^ (if p.api = "anthropic" then "/messages" else "/chat/completions") in
   let r =
@@ -173,19 +229,31 @@ let post p ~headers body =
 (* --- Claude's Messages API --- *)
 
 let anthropic p (c : Llm.chat) : Llm.answer =
+  let image (media, data) =
+    Json.Object [ "type", String "image";
+                  "source", Object [ "type", String "base64";
+                                     "media_type", String media;
+                                     "data", String (base64 data) ] ] in
   let block = function
-    | Llm.Text "" -> None
-    | Llm.Text s -> Some (Json.Object [ "type", String "text"; "text", String s ])
-    | Tool_call { id; name; input } ->
+    | Llm.Text "", _ -> None
+    | Llm.Text s, _ -> Some (Json.Object [ "type", String "text"; "text", String s ])
+    | Tool_call { id; name; input }, _ ->
       Some (Json.Object [ "type", String "tool_use"; "id", String id;
                           "name", String name; "input", json_input input ])
-    | Tool_result { id; content; error } ->
+    | Tool_result { id; content; error }, imgs ->
+      (* with pictures, the result is a list of blocks: its text, then them *)
+      let content =
+        if imgs = [] then Json.String content
+        else Array ((if content = "" then []
+                     else [ Json.Object [ "type", String "text"; "text", String content ] ])
+                    @ List.map image imgs) in
       Some (Json.Object [ "type", String "tool_result"; "tool_use_id", String id;
-                          "content", String content; "is_error", Bool error ])
-    | Opaque j -> Some (Json.of_string j) in
+                          "content", content; "is_error", Bool error ])
+    | Opaque j, _ -> Some (Json.of_string j)
+    | Image { media; data }, _ -> Some (image (media, data)) in
   let message (m : Llm.message) =
     Json.Object [ "role", String (if m.role = Assistant then "assistant" else "user");
-                  "content", Array (List.filter_map block m.content) ] in
+                  "content", Array (List.filter_map block (with_images m.content)) ] in
   let tool (t : Llm.tool) =
     Json.Object [ "name", String t.name; "description", String t.description;
                   "input_schema", Json.of_string t.schema ] in
@@ -239,16 +307,34 @@ let openai p (c : Llm.chat) : Llm.answer =
   let message (m : Llm.message) =
     match m.role with
     | User ->
+      let blocks = with_images m.content in
       (* tool results first: they answer the assistant message before *)
       let results = List.filter_map (function
-          | Llm.Tool_result { id; content; error } ->
+          | Llm.Tool_result { id; content; error }, _ ->
             Some (Json.Object [ "role", String "tool"; "tool_call_id", String id;
                                 "content", String (if error then "error: " ^ content
                                                    else content) ])
-          | _ -> None) m.content in
-      results @ (match texts m.content with
-          | "" -> []
-          | t -> [ Json.Object [ "role", String "user"; "content", String t ] ])
+          | _ -> None) blocks in
+      (* a tool message is text only: pictures go in the user message after
+         them, a tool's said to be its *)
+      let image (media, data) =
+        Json.Object [ "type", String "image_url";
+                      "image_url", Object [ "url", String ("data:" ^ media ^ ";base64,"
+                                                           ^ base64 data) ] ] in
+      let part s = Json.Object [ "type", String "text"; "text", String s ] in
+      let parts = List.concat_map (function
+          | Llm.Tool_result { id; _ }, (_ :: _ as imgs) ->
+            part ("The picture(s) of the tool call " ^ id ^ ":") :: List.map image imgs
+          | Llm.Text s, _ when s <> "" -> [ part s ]
+          | Llm.Image { media; data }, _ -> [ image (media, data) ]
+          | _ -> []) blocks in
+      let has_image = List.exists (function
+          | Llm.Image _, _ -> true | Llm.Tool_result _, _ :: _ -> true | _ -> false) blocks in
+      results @ (if has_image then
+                   [ Json.Object [ "role", String "user"; "content", Array parts ] ]
+                 else match texts m.content with
+                   | "" -> []
+                   | t -> [ Json.Object [ "role", String "user"; "content", String t ] ])
     | Assistant ->
       let calls = List.filter_map (function
           | Llm.Tool_call { id; name; input } ->
@@ -316,12 +402,34 @@ let chat (c : Llm.chat) =
       | None ->
         failwith (Printf.sprintf "no profile %S (there are: %s)" name
                     (String.concat ", " (List.map (fun p -> p.name) ps))) in
+  (* pictures: only to a model that takes them, of a type both APIs know;
+     never dropped in silence *)
+  List.iter (fun (m : Llm.message) ->
+      List.iter (function
+          | Llm.Image { media; _ } ->
+            if not p.images then
+              failwith (Printf.sprintf
+                          "profile %s: its model does not take images (LLM_%s_IMAGES)"
+                          p.name (String.uppercase_ascii p.name));
+            if not (List.mem media [ "image/png"; "image/jpeg"; "image/gif"; "image/webp" ])
+            then failwith (Printf.sprintf
+                             "an image of type %S: png, jpeg, gif or webp only" media)
+          | _ -> ()) m.content) c.messages;
+  if c.tools <> [] && not p.tools then
+    failwith (Printf.sprintf "profile %s: its model does not call tools (LLM_%s_TOOLS)"
+                p.name (String.uppercase_ascii p.name));
   if p.api = "anthropic" then anthropic p c else openai p c
 
 let handler = { Llm.handle = fun (type a) _caller (r : a Llm.request) : a ->
     match r with
     | Llm.Profiles -> List.map (fun p -> (p.name, p.api, p.model)) (load ())
-    | Llm.Chat c -> chat c }
+    | Llm.Chat c -> chat c
+    | Llm.Models ->
+      List.map (fun p ->
+          { Llm.name = p.name; api = p.api; model = p.model; images = p.images;
+            tools = p.tools; context = p.context; max_tokens = p.max_tokens;
+            price_in = p.price_in; price_out = p.price_out })
+        (load ()) }
 
 (* connections are served by a few domains at once: the main domain
    accepts them and queues them for the workers (as httpd) *)
@@ -343,7 +451,15 @@ let serve ch =
         | None -> { Ipc.pid; io = false } in
     (try Mynos.send ch (Llm.answer ~caller handler msg) with Mynos.Error _ -> ())
 
+(* Each domain has a minor heap of its own, 256k words by default (1 MB on
+   the i386), its pages given as they are first touched: five domains made
+   llmd grow by some 40 KB a request until it held 5 MB, a sixth of the
+   test machines' memory, for answers that take seconds anyway. 32k words
+   each (doc/JOURNAL.md, 2026-12-05). *)
+let small_minor_heap () = Gc.set { (Gc.get ()) with minor_heap_size = 32768 }
+
 let worker () =
+  small_minor_heap ();
   while true do
     Mutex.lock lock;
     while Queue.is_empty queue do Condition.wait nonempty lock done;
@@ -354,6 +470,7 @@ let worker () =
   done
 
 let () =
+  small_minor_heap ();
   let port = Mynos.register "llm" in
   (match load () with
    | ps -> log "%d profile(s) in %s: %s" (List.length ps) config_path

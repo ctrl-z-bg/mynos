@@ -245,10 +245,45 @@ command prints them and reads a key, the window draws them and waits
 for a button. A session keeps its conversation: the next task is a
 follow-up ("and now...").
 
+## Pictures, and what a model can do (2026-12-05, mynos-hhmr.1, .2)
+
+The first step of the distributed agents (epic mynos-hhmr: a robot's
+camera, a screenshot, a photo given to a model) needs pictures in llm/1,
+and a way for a program to know which model takes them.
+
+- **A block `Image { media; data }`**, case 4 of the blocks, appended:
+  the protocol stays `llm/1`, and a program built against the old `Llm`
+  still speaks it (only a reply with a picture would be new to it, and
+  models answer in text). PNG, JPEG, GIF, WebP, the types both APIs take;
+  `Llm.image_type` tells them from the first bytes.
+- **A tool's pictures**: an `Image` right after a `Tool_result` is that
+  result's, not a new case of `Tool_result` (whose content is a string:
+  changing it would change its codec). Claude's API takes it inside the
+  `tool_result`, as a list of blocks; Chat Completions' tool messages are
+  text only, so llmd puts the pictures in a user message after the
+  tool's, introduced by a line naming the call.
+- **`Models`** (request 2, safe): each profile with what its model can
+  do: images, tools, context, `max_tokens`, prices in and out. A new
+  request rather than a wider `Profiles`, whose reply's type would have
+  changed for every installed program. The configuration says it
+  (`LLM_<NAME>_IMAGES`, `_TOOLS`, `_CONTEXT`, `_PRICE_IN`, `_PRICE_OUT`):
+  the APIs do not tell it reliably, and Ollama's models differ one from
+  another. By default Claude's models see (all of them do), the others
+  do not, and every model calls tools. `Llm.cost` turns an answer's
+  tokens into a price.
+- **Refused, never dropped**: a picture for a profile that does not see,
+  a type other than the four, tools for a model without them: the call's
+  error says which line of the configuration decides. A model that
+  silently lost its picture would answer about nothing.
+- Tests: the fake provider checks the pictures' shapes in both APIs (the
+  Base64, the type, where they are) and says what it got (`[image/png
+  22]`); the network test asks with a picture and with a tool's, per
+  API, and is refused for a profile of text.
+
 ## Not now
 
-- **Streaming**, images, documents.
-- **Costs**: `answer` reports tokens, and `agent` their sum; no budget
-  yet beyond the number of model calls.
+- **Streaming**, documents.
+- **Costs**: `answer` reports tokens, `Models` prices, and `agent` their
+  sum; no budget yet beyond the number of model calls (mynos-hhmr).
 - **Who may ask**: every process may use `llmd`. With users, a profile can
   be restricted to some.
