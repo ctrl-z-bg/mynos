@@ -341,8 +341,10 @@ as a timeline or as a list. Chapter 11 explains it.
 
 The menu's **System** draws MyNOS as it is at this moment: the hardware
 at the bottom, the kernel, then the drivers, the services and the
-programs, one box per process (figure 10-7). A recording can be replayed
-on it, message by message. Chapter 11 explains it.
+programs, one box per process (figure 10-7). A row with more boxes than
+fit scrolls sideways: the wheel over it, an arrow at the end with more.
+A recording can be replayed on it, message by message, each step's
+processes brought into view. Chapter 11 explains it.
 
 ![Figure 10-7. The System window](../screenshots/system.png)
 

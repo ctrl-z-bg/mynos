@@ -3992,3 +3992,9 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   test's note through to the model, post/result/withdraw; the seventh
   boot's page from the host (the key, a wrong one, the cookie, the list,
   an unknown question, another site's form).
+- **2026-12-05** — The System window's rows scroll sideways (the owner's
+  idea): boxes no narrower than 104 pixels, a row with more than fit
+  scrolls with the wheel over it, an arrow at an end with more, and a
+  recording's step (the Tour's too) scrolls its processes into view; a
+  driver's wires drawn only while its box shows. Fifteen services
+  (approvalsd) had made the boxes too narrow for their OCaml tag.
