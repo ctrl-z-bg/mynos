@@ -1806,6 +1806,10 @@ s7_packages() {
     # 2048 removed
     # (the list's end waited for, not one of its lines: typed while it was
     # still printing, pkg install lost its first letter)
+    # the index read from /stale/ (net-peer.py: 2048's archive under a name
+    # the repository no longer has, as a Pi's after a republish): pkg
+    # install reads the index again on the 404 and installs from it
+    shcmd "MYNOS_PKG_URL=http://10.0.2.2:$files_port/stale; pkg update" 30
     shcmd "MYNOS_PKG_URL=http://10.0.2.2:$files_port; pkg list" 30
     tools/type-keys.py "$mon7" 'pkg install 2048\n'
     waitfor "pkg: 2048 1.0 installed" 60
@@ -2156,6 +2160,7 @@ if [ -f system/ramdisk.dsk ]; then
     expect "after-ctrlc"                               # Ctrl-C swallows nothing
     expect "server: MyNOS httpd"                       # our own address...
     expect "404 Not Found"                             # ... and no llm.env
+    expect "pkg: packages/2048-1.0-000000000000.tar: not on the server, the index is older: reading it again"
     expect "pkg: 2048 1.0 installed (its bytecode): 2048"   # packages
     expect "pkg: windtree 1.0 installed (compiled from its sources): windtree"
     expect "/disk/bin/windtree.byte"

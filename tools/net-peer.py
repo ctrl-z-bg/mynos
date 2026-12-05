@@ -349,6 +349,26 @@ def files(port, root):
                     self.send_header("Content-Length", "0")
                     self.end_headers()
                     return
+            # an index older than the repository's (pkg's 404 recovery):
+            # 2048's archive under a name the repository no longer has
+            if self.path in ("/stale/index.json", "/stale/index-2.json"):
+                import os
+                try:
+                    with open(os.path.join(root, self.path[len("/stale/"):])) as f:
+                        index = json.load(f)
+                except OSError:
+                    self.send_error(404)
+                    return
+                for e in index["packages"]:
+                    if e["name"] == "2048" and "archive" in e:
+                        e["archive"] = "packages/2048-1.0-000000000000.tar"
+                body = json.dumps(index).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             super().do_GET()
 
     handler = functools.partial(Quiet, directory=root)

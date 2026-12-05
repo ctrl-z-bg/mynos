@@ -97,8 +97,12 @@ let progress_line got total =
     (if total = 0 then 100 else got * 100 / total)
     (size_text got ^ " of " ^ size_text total)
 
+(* an archive the server no longer has (404): the index read is older
+   than the server's, whose archives keep one generation *)
+exception Gone
+
 (* [url]'s body; with [progress] (a name, the size expected), its
-   progress shown as it comes *)
+   progress shown as it comes; an archive missing, Gone *)
 let download ?progress url =
   let file = progress_file () and console = on_console () in
   let shown = ref (-1) and drawn = ref false in
@@ -136,6 +140,7 @@ let download ?progress url =
       | { Http.status = 200; truncated = true; _ } when progress <> None ->
         fail "%s: the connection ended after %d bytes" url (Buffer.length buf)
       | { Http.status = 200; body; _ } -> if progress <> None then Buffer.contents buf else body
+      | { Http.status = 404; _ } when progress <> None -> raise Gone
       | r -> fail "%s: %d %s" url r.Http.status r.reason
       | exception Http.Error m -> fail "%s: %s" url m)
 
@@ -465,11 +470,19 @@ let rec install ~source ?(chain = []) name =
       | _ ->
         say "pkg: %s needs %s\n%!" name d;
         install ~source ~chain:(name :: chain) d) e.depends;
-  say "pkg: %s %s: downloading %d bytes\n%!" e.name e.version e.size;
-  let url = if String.starts_with ~prefix:"http://" e.archive
-            || String.starts_with ~prefix:"https://" e.archive then e.archive
-    else base () ^ e.archive in
-  let data = download ~progress:(e.name, e.size) url in
+  let get e =
+    say "pkg: %s %s: downloading %d bytes\n%!" e.name e.version e.size;
+    let url = if String.starts_with ~prefix:"http://" e.archive
+              || String.starts_with ~prefix:"https://" e.archive then e.archive
+      else base () ^ e.archive in
+    download ~progress:(e.name, e.size) url in
+  (* the index older than the server's: read again, once *)
+  let e, data = try e, get e with Gone ->
+    say "pkg: %s: not on the server, the index is older: reading it again\n%!" e.archive;
+    update ();
+    let e' = find name in
+    if e'.archive = e.archive then fail "%s: not on the server (404)" e.archive;
+    (try e', get e' with Gone -> fail "%s: not on the server (404)" e'.archive) in
   if String.length data <> e.size then
     fail "%s: %d bytes, the index says %d" e.archive (String.length data) e.size;
   if Digest.BLAKE256.(to_hex (string data)) <> e.hash then
