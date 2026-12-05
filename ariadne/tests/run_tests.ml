@@ -366,6 +366,21 @@ let sources () =
    let c = Option.get (Layout.element_box idx (Option.get (Dom.find (fun n -> Dom.attr n "id" = Some "c") doc))) in
    if c.rh <> 40 then Printf.printf "clamped box %d high\n" c.rh;
    check "layout: -webkit-line-clamp: 2, the box two lines high" (c.rh = 40));
+  (* an inline-block not painted, or no longer: opacity 0 and a later
+     rule's 1 (the one that wins: painted), visibility: hidden (not
+     painted, laid out all the same, CSS 2 11.2): its contents laid out,
+     their boxes there (Google's settings dialog: its contents without
+     boxes, the dialog an empty strip under a transparent overlay that
+     took every click on the page) *)
+  (let doc = Html.parse {|<body style="margin:0"><div id=a class="d on" style="display:inline-block"><div id=ac style="width:200px;height:50px"></div></div><div class=h><div id=b style="display:inline-block"><div id=bc style="width:200px;height:50px"></div></div></div>|} in
+   let sheet = Style.parse_sheet ".d { opacity: 0 } .d.on { opacity: 1 } .h { visibility: hidden }" in
+   let st = Style.compute ~width:800 ~height:600 [ sheet ] doc in
+   let idx = Layout.index (Layout.layout ~width:800 ~height:600 st doc) in
+   let box id = Layout.element_box idx (Option.get (Dom.find (fun n -> Dom.attr n "id" = Some id) doc)) in
+   let size id = match box id with Some r -> (r.rw, r.rh) | None -> (-1, -1) in
+   List.iter (fun id -> let w, h = size id in if h < 50 then Printf.printf "%s: %dx%d\n" id w h) [ "a"; "ac"; "b"; "bc" ];
+   check "layout: inline-blocks at opacity 0 then 1, hidden: contents laid out"
+     (size "ac" = (200, 50) && size "bc" = (200, 50) && snd (size "a") >= 50 && snd (size "b") >= 50));
   (* a button that is a flex item, taller than its content: the content
      centred (HTML's anonymous button content box) *)
   (let doc = Html.parse {|<body style="margin:0"><div style="display:flex"><button style="height:36px;padding:0 8px;border:0;display:inline-block"><div id=l style="height:20px">AI Mode</div></button></div>|} in

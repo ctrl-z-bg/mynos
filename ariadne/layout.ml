@@ -3189,9 +3189,13 @@ and inline_layout o ~bfc (container : Style.t) atoms ~x ~y ~w ~depth =
              | _ -> None in
            Buf.add_last o.frags_ { hx = !cx + rdx; hy = fy; hw = aw; hh = fh; hnode = owner; hpe = a.st.pointer_events && a.st.visible; hz = o.zkey; ho = o.oprefix @ [ o.oseq ]; htext; hclip = o.clip; hstick = 0; hu = None }
          | _ -> ());
-        if st.visible && not st.transparent then begin
+        (* (an inline-block not painted, hidden or transparent: laid out
+           all the same, its contents' boxes there for scripts and a
+           visible descendant painted, as CSS 2's visibility says) *)
+        let paints = st.visible && not st.transparent in
+        if paints || (match a.kind with Ibox _ -> true | _ -> false) then begin
           o.op <- op_of st;
-          if not (Argb.equal a.bg Argb.transparent) && aw > 0 then
+          if paints && not (Argb.equal a.bg Argb.transparent) && aw > 0 then
             emit o (Fill { x = !cx; y = ty - f.ascent - 1; w = aw; h = f.ascent + f.descent + 2; color = bg_color a.bg });
           (match a.kind with
            | Word s -> emit o (Text { x = !cx; y = ty; s; color = text_color st; font = f })

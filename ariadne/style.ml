@@ -1636,7 +1636,7 @@ let rec apply ctx (s : t) (parent : t) name (v : cv list) =
      | None -> if auto_kw then (s.aspect <- 0.; s.aspect_auto <- false))
   | "opacity" ->
     (* (CSS Color 4: a number or a percentage, clamped to 0..1) *)
-    let set a = s.own_opacity <- Float.min 1. (Float.max 0. a); if a <= 0.01 then s.transparent <- true in
+    let set a = s.own_opacity <- Float.min 1. (Float.max 0. a) in
     (match List.filter (fun c -> c <> Tok Whitespace) v with
      | [ Tok (Number (a, _)) ] -> set a
      | [ Tok (Percentage a) ] -> set (a /. 100.)
@@ -3353,6 +3353,9 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
        | None -> ());
       (* the opacity it is painted with: its own, within its ancestors' *)
       s.opacity <- s.opacity *. s.own_opacity;
+      (* nothing of it painted: its opacity (the one that won: a rule's 0
+         and a later one's 1, the box shown), or an ancestor's, 0 *)
+      s.transparent <- parent.transparent || s.own_opacity <= 0.01;
       (* (a legacy box: its direction its orient's, flex-direction not
          applying to it) *)
       if s.legacy_box then s.flex_direction <- (if s.box_vertical then "column" else "row");
