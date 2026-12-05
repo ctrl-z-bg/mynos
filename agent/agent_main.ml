@@ -6,6 +6,8 @@
      agent -s net,llm ...       the typed services it may use (net)
      agent -y ...               no confirmations (careful)
      agent -n TURNS ...         at most so many model calls (20)
+     agent -b TOKENS ...        a budget of tokens (in and out) for the task
+     agent -c COST ...          a budget of money, from the profile's prices
      agent -t FILE ...          the recording's file (/tmp/agent.trc)
 
    Tools: commands, files, OCaml programs (run_ocaml: type-checked, then
@@ -16,7 +18,7 @@
    shows what the agent, the model service and every other process did. *)
 
 let usage () =
-  prerr_endline "usage: agent [-p PROFILE] [-s SERVICE,...] [-y] [-n TURNS] [-t FILE] TASK...";
+  prerr_endline "usage: agent [-p PROFILE] [-s SERVICE,...] [-y] [-n TURNS] [-b TOKENS] [-c COST] [-t FILE] TASK...";
   exit 2
 
 let say s = print_endline s; flush stdout
@@ -50,7 +52,8 @@ let emit = function
 
 let () =
   let profile = ref "" and services = ref [ "net" ] and yes = ref false
-  and max_turns = ref 20 and trace_file = ref "/tmp/agent.trc" in
+  and max_turns = ref 20 and trace_file = ref "/tmp/agent.trc"
+  and max_tokens = ref 0 and max_cost = ref 0. in
   let rec args = function
     | "-p" :: p :: rest -> profile := p; args rest
     | "-s" :: s :: rest ->
@@ -59,6 +62,12 @@ let () =
     | "-n" :: n :: rest ->
       (match int_of_string_opt n with Some n when n > 0 -> max_turns := n | _ -> usage ());
       args rest
+    | "-b" :: n :: rest ->
+      (match int_of_string_opt n with Some n when n > 0 -> max_tokens := n | _ -> usage ());
+      args rest
+    | "-c" :: c :: rest ->
+      (match float_of_string_opt c with Some c when c > 0. -> max_cost := c | _ -> usage ());
+      args rest
     | "-t" :: f :: rest -> trace_file := f; args rest
     | w :: _ when String.length w > 1 && w.[0] = '-' -> usage ()
     | words -> words in
@@ -66,6 +75,7 @@ let () =
   if String.trim task = "" then usage ();
   match Agent.create ~profile:!profile ~services:!services ~max_turns:!max_turns
           ~trace_file:!trace_file ~yes_to_all:!yes ~machine:(Machine.name ())
+          ~max_tokens:!max_tokens ~max_cost:!max_cost
           ~warn:(fun m -> prerr_endline ("agent: " ^ m)) () with
   | exception Failure m -> prerr_endline ("agent: " ^ m); exit 1
   | a ->

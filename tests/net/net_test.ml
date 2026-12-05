@@ -432,4 +432,28 @@ let () =
     && contains t (Printf.sprintf "[image/png %d]" (String.length pic)) in
   ok &&& check "agent: read_file gives a picture (Claude's API)" (sees_picture "claude");
   ok &&& check "agent: read_file gives a picture (Chat Completions)" (sees_picture "local");
+  (* a task's budget (mynos-hhmr.6): the fake's first answer, a tool call,
+     costs 11 + 7 tokens, (11 x 5 + 7 x 25) / 10^6 at claude's prices; past
+     the budget its tool is not run *)
+  let agent_out name args =
+    let out = "/tmp/agent-" ^ name ^ ".out" in
+    let code =
+      match Mynos.spawn ~env:[| "MYNOS_STDIN=/ask-yes.txt"; "MYNOS_STDOUT=>>" ^ out;
+                                "MYNOS_STDERR=>>" ^ out; "PATH=/" |]
+              "ocamlrun" (Array.append [| "ocamlrun"; "agent.byte" |] args) with
+      | pid -> Mynos.wait pid
+      | exception e -> print_endline (error e); Mynos.Exited 99 in
+    let t = try In_channel.with_open_bin out In_channel.input_all with Sys_error _ -> "" in
+    print_string t; (code, t) in
+  ok &&& check "agent: a task's budget of tokens, reached"
+    (let code, t = agent_out "budget" [| "-p"; "claude"; "-b"; "10"; "echo budget-$NOT_RUN" |] in
+     code = Mynos.Exited 1
+     && contains t "stopped: the task's budget of 10 tokens reached (18 used)"
+     && not (contains t "  run:"));
+  ok &&& check "agent: a task's budget of money, reached"
+    (let code, t = agent_out "cost" [| "-p"; "claude"; "-c"; "0.0001"; "echo cost-$NOT_RUN" |] in
+     code = Mynos.Exited 1 && contains t "stopped: the task's budget of 0.0001 reached (0.00023 spent)");
+  ok &&& check "agent: a budget of money needs the profile's prices"
+    (let code, t = agent_out "noprice" [| "-p"; "local"; "-c"; "1"; "echo x" |] in
+     code = Mynos.Exited 1 && contains t "a budget in money needs the profile's prices");
   print_endline (if !ok then "net: all checks passed" else "net: FAIL")

@@ -332,7 +332,9 @@ pictures smaller first (`Images.recode`, at most 1568 pixels a side).
 ## Not now
 
 - **Streaming**, documents.
-- **Costs**: `answer` reports tokens, `Models` prices, and `agent` their
-  sum; no budget yet beyond the number of model calls (mynos-hhmr).
+- **Costs**: `answer` reports tokens, `Models` prices, `Usage` the day's;
+  llmd's daily limits are the owner's (mynos-hhmr.5), a task's budget the
+  agent's (`-b`, `-c`, mynos-hhmr.6); none yet per caller across machines
+  (mynos-3vfk.4).
 - **Who may ask**: every process may use `llmd`. With users, a profile can
   be restricted to some.

@@ -97,7 +97,7 @@ tools, asking before it changes anything.
 **Syntax**
 
 ```
-agent [-p PROFILE] [-s SERVICE,...] [-y] [-n TURNS] [-t FILE] TASK...
+agent [-p PROFILE] [-s SERVICE,...] [-y] [-n TURNS] [-b TOKENS] [-c COST] [-t FILE] TASK...
 ```
 
 **Type** Program (`/agent.byte`).
@@ -107,7 +107,9 @@ tools (commands, files, OCaml programs) and the requests of the typed
 services named by `-s` (`net` by default). Each action that changes
 something is shown with `Do it? [y/N/a]`: `y` yes, `a` yes to all, any
 other key no. `-p` chooses the model profile, `-y` answers yes to
-everything, `-n` limits the calls to the model (20), `-t` names the
+everything, `-n` limits the calls to the model (20), `-b` and `-c` give
+the task a budget of tokens (in and out) or of money (from the profile's
+prices: it needs them), past which it stops, `-t` names the
 recording's file (`/tmp/agent.trc`). Ends with the tokens used. Status 0
 once the model has answered, 1 if it stopped (an error, a refusal, too
 many calls), 2 for a bad command line. Needs a configured model.

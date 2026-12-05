@@ -563,7 +563,7 @@ last commit that still builds with that toolchain `legacy-last`.
 | — | `services/ata/ata.ml` | The disk is polled (PIO: the driver copies every word anyway, and QEMU completes commands at once); IRQ 14 is free for it. |
 | — | `sh/sh.ml`, `mynos-lib/src/fileio.c` | Pipes run their commands one after the other (through a file), not concurrently. |
 | — | `gui/terminal.ml`, `mynos-lib/src/fileio.c` | Terminal windows get what programs `write`, C stdio included. One size, 80 x 25. |
-| — | `agent/`, `services/llm/` | The agent has no token budget (only `-n` model calls); answers are not streamed. |
+| — | `agent/`, `services/llm/` | Answers are not streamed. Budgets: a task's (`agent -b`, `-c`) and the owner's daily limits in llmd, none per caller across machines yet (mynos-3vfk.4); the agent window sets no budget. |
 
 ### Not started
 
@@ -3957,3 +3957,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   back after a request of more than 64 KB (`Gc.compact`: 2 780 pages
   during 1 MB, 590 after). The network test: two limits reached, today's
   usage, a picture of 500 KB and llmd's memory after (JOURNAL).
+- **2026-12-05** — A task's budget for the agent (mynos-hhmr.6, branch
+  `agents`): `Agent.create ~max_tokens ~max_cost`, `agent -b TOKENS` and
+  `-c COST` (from the profile's prices, `Llm.Models`; refused without
+  them). Once the task's model calls reach it, the task stops with a
+  `Note`, the tools of the last answer not run. Closes the known limit
+  "the agent has no token budget". The network test: both budgets
+  reached, and one of money refused for a profile without prices.

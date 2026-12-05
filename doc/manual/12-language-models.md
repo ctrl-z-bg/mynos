@@ -165,7 +165,7 @@ a file, the answer is read as a line from it.
 ## 12.5 Step 4: a task — `agent`
 
 ```
-agent [-p PROFILE] [-s SERVICE,...] [-y] [-n TURNS] [-t FILE] TASK...
+agent [-p PROFILE] [-s SERVICE,...] [-y] [-n TURNS] [-b TOKENS] [-c COST] [-t FILE] TASK...
 ```
 
 `agent TASK` gives the task to the model **with tools**: it can look at
@@ -198,6 +198,8 @@ unindented lines are the model's words.
 | `-s SERVICE,...` | the typed services whose requests it may use (`net` by default; 12.7) |
 | `-y` | no confirmations: everything is allowed. Careful |
 | `-n TURNS` | at most so many calls to the model (20 by default) |
+| `-b TOKENS` | a budget for the task: once its model calls have used so many tokens (in and out), it stops, the tools of the last answer not run |
+| `-c COST` | the same in money, from the profile's prices (`LLM_<NAME>_PRICE_IN`, `_PRICE_OUT`: without them, refused) |
 | `-t FILE` | where to save the recording (`/tmp/agent.trc` by default; 12.9) |
 
 ## 12.6 Confirmations
