@@ -96,7 +96,7 @@ tools.cmo: tools.ml tools.cmi
 agent.cmi: agent.mli llm.cmi tools.cmi
 	$(OCAMLC) -c agent.mli
 
-agent.cmo: agent.ml agent.cmi tracer.cmi
+agent.cmo: agent.ml agent.cmi tracer.cmi display.cmi images.cmi
 	$(OCAMLC) -c agent.ml
 
 voice.cmi: voice.mli agent.cmi
@@ -213,7 +213,7 @@ tracer.cmi: tracer.mli
 tracer.cmo: tracer.ml tracer.cmi
 	$(OCAMLC) -c tracer.ml
 
-MODULES = mynos.cmo machine.cmo thread_info.cmo gzip.cmo wire.cmo ipc.cmo block.cmo fs.cmo console.cmo registry.cmo net.cmo wifi.cmo json.cmo hpack.cmo http2.cmo http.cmo llm.cmo tools.cmo tracer.cmo agent.cmo voice.cmo gfx.cmo picture.cmo display.cmo clipboard.cmo gui.cmo textarea.cmo power.cmo sound.cmo media.cmo images.cmo comp.cmo fontd.cmo js.cmo pager.cmo
+MODULES = mynos.cmo machine.cmo thread_info.cmo gzip.cmo wire.cmo ipc.cmo block.cmo fs.cmo console.cmo registry.cmo net.cmo wifi.cmo json.cmo hpack.cmo http2.cmo http.cmo llm.cmo tools.cmo tracer.cmo gfx.cmo picture.cmo display.cmo clipboard.cmo gui.cmo textarea.cmo power.cmo sound.cmo media.cmo images.cmo agent.cmo voice.cmo comp.cmo fontd.cmo js.cmo pager.cmo
 
 # every module but Mynos uses Mynos: a change in mynos.mli recompiles them
 $(filter-out mynos.cmo,$(MODULES)) $(filter-out mynos.cmi,$(MODULES:.cmo=.cmi)): mynos.cmi

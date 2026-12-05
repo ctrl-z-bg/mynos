@@ -359,4 +359,31 @@ let () =
      | exception e -> print_endline (error e); false);
   ok &&& check "agent: a command refused is not run"
     (agent [| "-p"; "claude"; "echo agent-$NOT_RUN" |] "/ask-no.txt" = Mynos.Exited 0);
+  (* pictures for the agent (mynos-hhmr.4): read_file on a PNG gives the
+     model the picture itself, after the tool's result. No imaged here: the
+     small picture goes as it is. The fake model calls the tool the task
+     names, and quotes the result and the pictures it got. *)
+  let pic = "\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR\x00\x00\x00\x04\x00\x00\x00\x02\x08\x06\x00\x00\x00\x7f\xa8\x7d\x63\x00\x00\x00\x28IDAT\x78\xda\x05\xc1\x31\x01\x80\x20\x00\x00\xc1\x13\x37\x76\x56\x4a\x58\xc9\x22\xb6\xa3\xd5\x7b\x27\x92\x28\x18\xea\x9b\x6b\x3b\xef\xe3\x1a\x77\x3f\xd2\xda\x0b\x1d\x1e\xa1\x7f\xbe\x00\x00\x00\x00IEND\xae\x42\x60\x82" in
+  Out_channel.with_open_bin "/tmp/pic.png" (fun oc -> output_string oc pic);
+  let contains s sub =
+    let n = String.length sub in
+    let rec go i = i + n <= String.length s && (String.sub s i n = sub || go (i + 1)) in
+    go 0 in
+  (* the agent command, its output into a file (the test does not link
+     Agent: in the 32 MB of this machine, its 90 pages more left too few
+     for the agent runs before) *)
+  let sees_picture profile =
+    let out = "/tmp/agent-pic-" ^ profile ^ ".out" in
+    let code =
+      match Mynos.spawn ~env:[| "MYNOS_STDIN=/ask-no.txt"; "MYNOS_STDOUT=>>" ^ out; "PATH=/" |]
+              "ocamlrun" [| "ocamlrun"; "agent.byte"; "-p"; profile;
+                            {|[read_file] {"path": "/tmp/pic.png"}|} |] with
+      | pid -> Mynos.wait pid
+      | exception e -> print_endline (error e); Mynos.Exited 99 in
+    let t = try In_channel.with_open_bin out In_channel.input_all with Sys_error _ -> "" in
+    print_string t;
+    code = Mynos.Exited 0 && contains t "/tmp/pic.png: a picture"
+    && contains t (Printf.sprintf "[image/png %d]" (String.length pic)) in
+  ok &&& check "agent: read_file gives a picture (Claude's API)" (sees_picture "claude");
+  ok &&& check "agent: read_file gives a picture (Chat Completions)" (sees_picture "local");
   print_endline (if !ok then "net: all checks passed" else "net: FAIL")

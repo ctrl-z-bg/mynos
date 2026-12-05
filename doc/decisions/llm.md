@@ -208,7 +208,12 @@ with no tool call (or after 20 model calls, `-n`). Its tools:
 - its own: `run_command` (one line of `sh`, run by a new `sh -c` with its
   input from an empty file and its output, and its programs' output,
   into a file of `/tmp`, sent back with the exit status), `read_file`,
-  `write_file`, `list_directory`;
+  `write_file`, `list_directory`; for a model that takes pictures (its
+  profile's `images`, from `Models`), `read_file` on a PNG, JPEG, GIF or
+  WebP gives the picture itself (an `Image` after the result, no larger
+  than 1568 pixels on a side: `Images.recode`, or as it is without
+  imaged when it is small), and `screenshot` the graphical session's
+  screen (display/1's viewer, `Images.encode`) (mynos-hhmr.4);
 - OCaml (mynos-vdj): `run_ocaml` compiles a program with `ocamlc` inside
   MyNOS, against its libraries (`Mynos`, `Net`, `Http`, `Json`, `Llm`,
   `Tools`...). The type checker speaks first: a program that does not

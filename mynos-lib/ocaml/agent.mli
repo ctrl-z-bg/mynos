@@ -4,7 +4,9 @@
 
     Its tools: [run_command] (a line of sh), [run_ocaml] (a program,
     type-checked by ocamlc against MyNOS's libraries before it runs),
-    [ocaml_signature], [read_file], [write_file], [list_directory], and
+    [ocaml_signature], [read_file], [write_file], [list_directory]
+    ([read_file] on a picture, and [screenshot], give a model that takes
+    pictures the picture itself: {!Llm.Models}), and
     every request of the typed services given, from their descriptions
     (module {!Tools}), and the tools of the installed packages
     ([/disk/pkg/NAME/tool.json]: a command whose words take the tool's
@@ -63,6 +65,11 @@ val ocamlc_libraries : string -> string list
     their modules ([Unix], [Thread], [Str], [Num] or [Big_int],
     [Graphics]). The run_ocaml and build_ocaml tools and {!Shell.compile}
     use it. *)
+
+val screenshot : unit -> string * int * int
+(** The graphical session's screen as a PNG (display/1's viewer, encoded by
+    imaged), with its width and height: the agent's [screenshot] tool.
+    @raise Failure without a display or a graphical session. *)
 
 val tokens : t -> int * int
 (** In and out, since the session started. *)

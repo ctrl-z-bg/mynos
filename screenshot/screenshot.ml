@@ -4,8 +4,9 @@
 
      screenshot [-d SECONDS] [FILE]       (FILE: /tmp/screen.png)
 
-   The PNG is not compressed (its deflate's stored blocks): 2.3 MB for
-   1024x768. *)
+   The PNG is compressed by the picture service, imaged (Images.encode,
+   mynos-hhmr.3); without it, this file's own PNG, not compressed (its
+   deflate's stored blocks): 2.3 MB for 1024x768. *)
 
 (* CRC and Adler are 32 bits: Int32 (an int is 31 bits on the i386), as
    packages/retro/png.ml *)
@@ -98,5 +99,13 @@ let () =
     end;
     let pixels = Display.frame v 0 0 c.width c.height in
     Display.screen_close v;
-    Out_channel.with_open_bin !file (fun oc -> output_string oc (png c.width c.height pixels));
+    (* imaged's PNG: 0xRRGGBB little endian is blue, green, red and a byte
+       that is not an alpha, made opaque *)
+    let encoded () =
+      let px = Bytes.of_string pixels in
+      for i = 0 to c.width * c.height - 1 do Bytes.unsafe_set px (4 * i + 3) '\255' done;
+      Images.encode `Png { Gfx.image_width = c.width; image_height = c.height;
+                           bgra = Bytes.unsafe_to_string px } in
+    let data = try encoded () with Mynos.Error _ | Ipc.Remote_error _ -> png c.width c.height pixels in
+    Out_channel.with_open_bin !file (fun oc -> output_string oc data);
     Printf.printf "%s: %dx%d\n" !file c.width c.height

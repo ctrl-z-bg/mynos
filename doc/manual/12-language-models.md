@@ -226,7 +226,8 @@ more.
 | Tool | What it does | Asks first |
 |---|---|---|
 | `run_command` | one line of `sh`, in a new shell; its output and exit status come back | yes |
-| `read_file` | a file's contents | no |
+| `read_file` | a file's contents; a picture (PNG, JPEG, GIF, WebP) as the picture itself, for a model that sees | no |
+| `screenshot` | the graphical session's screen as a picture (only for a model that sees) | no |
 | `write_file` | writes (or replaces) a file | yes |
 | `list_directory` | a directory's entries, with sizes | no |
 | `ocaml_signature` | a module's interface, as the toplevel shows it (`Net`, `Gui`, `List`...) | no |
@@ -234,7 +235,12 @@ more.
 | `build_ocaml` | compiles a program into a `.byte` file, without running it (a window, a service) | yes |
 
 Each `run_command` starts a new `sh`: a `cd` does not carry over to the
-next one. A program that keeps running (a window, a service) is built
+next one. A model sees pictures if its profile says so
+(`LLM_<NAME>_IMAGES`, 12.2; Claude's models do by default): then
+`read_file` gives it a photo or a screenshot itself, made smaller if it is
+larger than 1568 pixels on a side, and `screenshot` lets it look at what
+a window it started shows. For another model, a picture is a line saying
+what it is. A program that keeps running (a window, a service) is built
 with `build_ocaml` and started with `run_command "PROGRAM &"`.
 
 **The packages' tools.** An installed package can add a tool of its own

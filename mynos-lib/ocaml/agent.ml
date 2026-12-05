@@ -63,7 +63,10 @@ let own_tools = [
                    Mynos, Net, Http, Json, Llm, Ipc, Wire, Tools, Block, Gfx, \
                    Display, Gui, Graphics, Str, Num, List...";
     schema = string_schema [ "module", "the module's name, such as Net" ] };
-  { name = "read_file"; description = "The contents of a file.";
+  { name = "read_file";
+    description = "The contents of a file. A picture (PNG, JPEG, GIF, WebP) comes as \
+                   the picture itself, made smaller if it is large, when the model \
+                   takes pictures.";
     schema = string_schema [ "path", "the file's path" ] };
   { name = "write_file";
     description = "Write a file (created, or replaced): the user confirms it first.";
@@ -221,6 +224,60 @@ let build_ocaml ~emit ~confirm code output =
     end
   end
 
+(* ---- pictures, for a model that takes them (mynos-hhmr.4) ---- *)
+
+(* Claude's API takes pictures up to 5 MB (Base64 adds a third) and makes
+   those larger than 1568 pixels on a side smaller itself: sent smaller
+   from here, they cost fewer tokens and less time on the bridge *)
+let max_side = 1568
+let max_picture = 3_750_000
+
+(* a picture's bytes, as a model gets them: (media, data, width, height);
+   made smaller by the picture service (imaged) when they are large, as
+   they are when it is not there and they are small enough *)
+let for_model media data =
+  let small (w, h) = w <= max_side && h <= max_side && String.length data <= max_picture in
+  match Images.size data with
+  | (w, h) when small (w, h) -> (media, data, w, h)
+  | _ ->
+    let png = media = "image/png" in
+    let w, h, d = Images.recode ~max_side (if png then `Png else `Jpeg) data in
+    if png && String.length d > max_picture then
+      let w, h, d = Images.recode ~max_side `Jpeg data in ("image/jpeg", d, w, h)
+    else ((if png then "image/png" else "image/jpeg"), d, w, h)
+  | exception (Mynos.Error _ | Ipc.Remote_error _) ->
+    if String.length data <= max_picture then (media, data, 0, 0)
+    else failwith (Printf.sprintf "a picture of %d bytes, too large for the model, and no \
+                                   picture service (imaged) to make it smaller"
+                     (String.length data))
+
+let describe_picture what media data w h =
+  Printf.sprintf "%s: a picture%s (%s, %d bytes), attached after this result."
+    what (if w > 0 then Printf.sprintf ", %d x %d" w h else "") media (String.length data)
+
+(* the screen of the graphical session, as a PNG: (data, width, height) *)
+let screenshot () =
+  match Display.screen_open () with
+  | exception (Mynos.Error _ | Failure _) -> failwith "no display service"
+  | v ->
+    Fun.protect ~finally:(fun () -> Display.screen_close v) (fun () ->
+        let c = Display.changes ~timeout:(-1.) v in
+        if not c.active then failwith "no graphical session (start it with gui)";
+        (* 0xRRGGBB, little endian: blue, green, red and a byte that is not
+           an alpha: made opaque *)
+        let px = Bytes.of_string (Display.frame v 0 0 c.width c.height) in
+        for i = 0 to c.width * c.height - 1 do Bytes.unsafe_set px (4 * i + 3) '\255' done;
+        let img = { Gfx.image_width = c.width; image_height = c.height;
+                    bgra = Bytes.unsafe_to_string px } in
+        (Images.encode `Png img, c.width, c.height))
+
+let screenshot_tool =
+  { Llm.name = "screenshot";
+    description = "The screen of the graphical session as it is now, as a picture: \
+                   the windows, what they show, the top bar. To see what a program \
+                   you started draws.";
+    schema = string_schema [] }
+
 let list_directory path =
   let names = List.sort compare (Array.to_list (Sys.readdir path)) in
   String.concat "\n" (List.map (fun n ->
@@ -290,8 +347,9 @@ type extra = {
   run : emit:(event -> unit) -> confirm:(string -> bool) -> string -> string * bool;
 }
 
-(* a tool call: (result, is an error) *)
-let execute ~emit ~confirm ?(package_tools = []) ?(extra = []) service_tools name input =
+(* a tool call: (result, is an error); the pictures it gives, for a model
+   that takes them ([sees]), into [pictures] *)
+let execute ~emit ~confirm ~sees ~pictures ?(package_tools = []) ?(extra = []) service_tools name input =
   match List.find_opt (fun t -> t.tool.Llm.name = name) extra with
   | Some t -> t.run ~emit ~confirm input
   | None ->
@@ -312,7 +370,22 @@ let execute ~emit ~confirm ?(package_tools = []) ?(extra = []) service_tools nam
   | "read_file" ->
     let p = arg input "path" in
     emit (Action ("read " ^ p));
-    (clip (In_channel.with_open_bin p In_channel.input_all), false)
+    let data = In_channel.with_open_bin p In_channel.input_all in
+    (match Llm.image_type data with
+     | Some media when sees ->
+       let media, d, w, h = for_model media data in
+       pictures := [ (media, d) ];
+       (describe_picture p media d w h, false)
+     | Some media ->
+       (Printf.sprintf "%s: a picture (%s, %d bytes); this model does not take pictures."
+          p media (String.length data), false)
+     | None -> (clip data, false))
+  | "screenshot" when sees ->
+    emit (Action "screenshot");
+    let data, w, h = screenshot () in
+    let media, d, _, _ = for_model "image/png" data in
+    pictures := [ (media, d) ];
+    (describe_picture "the screen" media d w h, false)
   | "write_file" ->
     let p = arg input "path" and content = arg input "content" in
     if confirm (Printf.sprintf "write %s (%d bytes)" p (String.length content)) then begin
@@ -332,12 +405,13 @@ let execute ~emit ~confirm ?(package_tools = []) ?(extra = []) service_tools nam
         (clip (Tools.call t input), false)
       end else ("The user did not allow this request.", true)
 
-let execute ~emit ~confirm ?package_tools ?extra service_tools name input =
-  match execute ~emit ~confirm ?package_tools ?extra service_tools name input with
-  | r -> r
-  | exception (Failure m | Sys_error m | Invalid_argument m) -> (m, true)
-  | exception Ipc.Remote_error (s, m) -> (s ^ ": " ^ m, true)
-  | exception Mynos.Error (f, code) -> (f ^ ": " ^ Mynos.error_name code, true)
+let execute ~emit ~confirm ~sees ?package_tools ?extra service_tools name input =
+  let pictures = ref [] in
+  match execute ~emit ~confirm ~sees ~pictures ?package_tools ?extra service_tools name input with
+  | text, error -> (text, error, !pictures)
+  | exception (Failure m | Sys_error m | Invalid_argument m) -> (m, true, [])
+  | exception Ipc.Remote_error (s, m) -> (s ^ ": " ^ m, true, [])
+  | exception Mynos.Error (f, code) -> (f ^ ": " ^ Mynos.error_name code, true, [])
 
 (* ---- the model's context ---- *)
 
@@ -407,6 +481,7 @@ type t = {
   system : string;
   max_turns : int;
   trace_file : string;
+  sees : bool;                 (* its model takes pictures (Llm.Models) *)
   mutable yes_to_all : bool;
   mutable messages : Llm.message list;
   mutable tokens_in : int;
@@ -424,8 +499,20 @@ let create ?(profile = "") ?(services = [ "net" ]) ?(max_turns = 20)
       | exception e -> warn (Printf.sprintf "service %s: %s" s (Printexc.to_string e)); [])
       services in
   let package_tools = package_tools ~warn () in
-  { llm; profile; services; service_tools; package_tools; extra; record;
-    tools = List.map (fun t -> t.tool) extra @ own_tools @ List.map (fun t -> t.ptool) package_tools
+  (* whether the profile's model takes pictures: an llmd of before
+     Models (mynos-hhmr.2) does not say, and gets none *)
+  let sees =
+    match Llm.call llm Llm.Models with
+    | [] -> false
+    | default :: _ as ms ->
+      (match List.find_opt (fun (m : Llm.profile) -> m.name = String.lowercase_ascii profile) ms with
+       | Some m -> m.images
+       | None -> profile = "" && default.images)
+    | exception _ -> false in
+  { llm; profile; services; service_tools; package_tools; extra; record; sees;
+    tools = List.map (fun t -> t.tool) extra @ own_tools
+            @ (if sees then [ screenshot_tool ] else [])
+            @ List.map (fun t -> t.ptool) package_tools
             @ List.map (fun t -> t.Tools.tool) service_tools;
     system = (match system with Some s -> s | None -> system_prompt ?machine services)
              ^ (if package_tools = [] then "" else
@@ -478,7 +565,7 @@ let run a ~emit ~confirm task =
         let messages = messages @ [ { Llm.role = Assistant; content = r.content } ] in
         match r.stop, calls with
         | Llm.Tool_use, _ :: _ ->
-          let results = List.map (fun (id, name, input) ->
+          let results = List.concat_map (fun (id, name, input) ->
               if recording then begin
                 (* the tool and the start of its input: what the step is *)
                 let arg = match Json.of_string input with
@@ -487,11 +574,14 @@ let run a ~emit ~confirm task =
                 let arg = String.map (fun c -> if c < ' ' then ' ' else c) arg in
                 Tracer.mark (name ^ (if arg = "" then "" else ": " ^ arg))
               end;
-              let content, error = execute ~emit ~confirm ~package_tools:a.package_tools ~extra:a.extra
+              let content, error, pictures =
+                execute ~emit ~confirm ~sees:a.sees ~package_tools:a.package_tools ~extra:a.extra
                   a.service_tools name input in
               drain ();
               emit (Result { text = content; error });
-              Llm.Tool_result { id; content; error })
+              (* a tool's pictures right after its result (llm.mli) *)
+              Llm.Tool_result { id; content; error }
+              :: List.map (fun (media, data) -> Llm.Image { media; data }) pictures)
               calls in
           turn (n + 1) (messages @ [ { Llm.role = User; content = results } ])
         | Llm.Max_tokens, _ -> emit (Note "the answer was cut (max_tokens)"); (messages, 1)

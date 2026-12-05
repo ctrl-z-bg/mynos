@@ -302,7 +302,9 @@ A real model answers in words, after the same tool call.
 `agent` command and the agent window use it. Its tools are its own
 (`run_command`, a line of `sh`; `run_ocaml`, a program type-checked by
 `ocamlc` before it runs; `build_ocaml`; `ocaml_signature`; `read_file`,
-`write_file`, `list_directory`), those the installed packages add, and
+`write_file`, `list_directory`; `screenshot` for a model that sees: then
+`read_file` and `screenshot` put an `Image` after their result, made
+smaller by `Images.recode`), those the installed packages add, and
 the requests of the typed services it is given, through `Tools`. A program gives it two functions: `emit`,
 told what happens, and `confirm`, asked before anything that changes
 things (a command, a write, a program, an unsafe request):
