@@ -102,6 +102,12 @@ type t = {
   mutable media_end : unit -> unit;                            (* the page gone: its media end *)
   mutable frame_realm : Dom.node -> string list;
   mutable frame_window : Dom.node -> string list;
+  (* the HTML Standard's windows of the tab, for a cross-origin window's
+     proxy: a window ("self", "parent", "top", "frame:" a handle, "nav:" a
+     navigable's number) and a step from it ("" itself, "parent", "top",
+     "child:" an index, "name:" a target name, "length"); a window as its
+     navigable's id and its context ("-1": none), [] none *)
+  mutable window_step : string -> string -> string list;
   mutable sheet_text : Dom.node -> string option;      (* a <link>'s sheet as fetched *)
   mutable import_text : string -> string option;      (* an @import's sheet as fetched, by its URL *)
   mutable url_now : string option;                    (* the document's URL changed in place (pushState, a fragment): the window's to show *)
@@ -198,7 +204,7 @@ let create ?(cookies = ((fun () -> ""), ignore)) ?(fetch = fun _ -> failwith "Ne
             ever_active = false; storage = (fun _ -> []); submit_request = None;
             websocket = (fun _ _ -> failwith "NetworkError: no WebSockets here");
             media = (fun op _ -> match op with "mediaCanPlay" -> [ "" ] | "mediaAutoplay" -> [ "0" ] | _ -> [ ""; "no media here" ]); media_end = ignore;
-            frame_realm = (fun _ -> []); frame_window = (fun _ -> []); sheet_text = (fun _ -> None); import_text = (fun _ -> None); url_now = None;
+            frame_realm = (fun _ -> []); frame_window = (fun _ -> []); window_step = (fun _ _ -> []); sheet_text = (fun _ -> None); import_text = (fun _ -> None); url_now = None;
             event_stream = (fun _ _ _ ~head:_ ~write:_ -> failwith "no event streams"); event_sources = Hashtbl.create 1; focus_request = None; ignore_writes = 0; dirt = Hashtbl.create 16; check = Hashtbl.create 16; attr_changes = Hashtbl.create 16; dirt_all = false; set_realm_cx = (fun _ _ -> ()); prelude = (fun () -> []) } in
   Hashtbl.replace t.nodes doc.Dom.id doc;
   Mutex.protect owners_lock (fun () -> Hashtbl.replace owners doc.Dom.id t);
@@ -1786,6 +1792,7 @@ let call_ t op (args : string list) : string list =
   | "portClaim", [ gid ] -> t.claim_port gid; []
   | "frameRealm", [ n ] -> t.frame_realm (node t n)
   | "frameWindow", [ n ] -> t.frame_window (node t n)
+  | "window", [ w; step ] -> t.window_step w step
   | "node", [ n ] -> h (node t n)
   | "frameRealmCx", [ sid; id ] -> t.set_realm_cx sid id; []
   | "preludeSource", [] -> t.prelude ()

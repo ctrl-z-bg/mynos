@@ -1,0 +1,40 @@
+<!doctype html>
+<script>
+const results = [];
+const t = (name, f) => { try { const r = f(); results.push([name, r === true, String(r)]); } catch (e) { results.push([name, false, e.name + ": " + e.message]); } };
+const security = f => { try { f(); return "no exception"; } catch (e) { return e.name === "SecurityError" || e.name; } };
+const parentOrigin = location.protocol + "//" + location.hostname.replace(/^www1\./, "") + ":" + location.port;
+t("parent.length: its child navigables", () => parent.length === 2 || parent.length);
+t("parent[1]: this window", () => parent[1] === window);
+t("parent[0]: another window", () => typeof parent[0] === "object" && parent[0] !== null && parent[0] !== window);
+t("parent[0] === parent.frames[0]", () => parent[0] === parent.frames[0]);
+t("parent.brain: the named child whose document is its parent's origin", () => parent.brain === parent[0]);
+t("parent.asker: not exposed (its document another origin than its parent)", () => security(() => parent.asker));
+t("parent[2]: a SecurityError", () => security(() => parent[2]));
+t("parent.document: a SecurityError", () => security(() => parent.document));
+t("'brain' in parent", () => "brain" in parent);
+t("'then' in parent, parent.then undefined", () => "then" in parent && parent.then === undefined);
+t("Object.keys(parent): its indices", () => JSON.stringify(Object.keys(parent)) === '["0","1"]' || JSON.stringify(Object.keys(parent)));
+t("Object.getOwnPropertyNames(parent)", () => { const k = Object.getOwnPropertyNames(parent).join(); return k === "0,1,window,self,location,close,closed,focus,blur,frames,length,top,opener,parent,postMessage,then" || k; });
+t("parent's own 0: enumerable, not writable, configurable", () => { const d = Object.getOwnPropertyDescriptor(parent, 0); return (d.value === parent[0] && d.enumerable && !d.writable && d.configurable) || JSON.stringify(d); });
+t("parent's own brain: not enumerable", () => { const d = Object.getOwnPropertyDescriptor(parent, "brain"); return (d.value === parent[0] && !d.enumerable) || JSON.stringify(d); });
+t("parent[0].parent === parent", () => parent[0].parent === parent);
+t("parent[0].top === top", () => parent[0].top === top);
+t("parent === top", () => parent === top);
+t("parent[0].length: none", () => parent[0].length === 0 || parent[0].length);
+t("parent[0].location.href = ...: setting only", () => security(() => parent[0].location.href));
+let answered = false;
+addEventListener("message", e => {
+  if (answered || !e.data || !("echo" in e.data)) return;
+  answered = true;
+  t("the sibling's answer: its data", () => e.data.echo === "ping" || e.data.echo);
+  t("the sibling's answer: its source parent[0]", () => e.source === parent[0]);
+  t("the sibling's answer: its origin the parent's", () => e.origin === parentOrigin || e.origin);
+  t("in the sibling, the message's source: parent[1] there", () => e.data.sourceIsParents1 === true);
+  t("in the sibling, the message's origin: this one's", () => e.data.origin === location.origin || e.data.origin);
+  parent.postMessage({ results }, "*");
+});
+// (the sibling's listener may not be there yet)
+const ping = () => { if (!answered) { parent.brain.postMessage("ping", "*"); setTimeout(ping, 300); } };
+ping();
+</script>

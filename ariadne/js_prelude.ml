@@ -151,7 +151,7 @@ let source = {js|
     $scriptFrames = privateName("__scriptFrames"), $scripts = privateName("__scripts"), $sel = privateName("__sel"),
     $selected = privateName("__selected"), $self = privateName("__self"), $sending = privateName("__sending"),
     $seq = privateName("__seq"), $set = privateName("__set"), $setCurrent = privateName("__setCurrent"),
-    $shadow = privateName("__shadow"), $sharedObjects = privateName("__sharedObjects"),
+    $shadow = privateName("__shadow"), $sharedObjects = privateName("__sharedObjects"), $windowProxies = privateName("__windowProxies"), $incumbentD = privateName("__incumbentD"),
     $sheet = privateName("__sheet"), $sheets = privateName("__sheets"), $si = privateName("__si"),
     $signal = privateName("__signal"), $size = privateName("__size"), $skip = privateName("__skip"),
     $sorted = privateName("__sorted"), $source = privateName("__source"), $spaced = privateName("__spaced"),
@@ -9216,63 +9216,156 @@ let source = {js|
   // the prelude's texts (Ariadne's), for a new realm to run; asked once
   let preludeTexts = null;
   const prelude = () => preludeTexts || (preludeTexts = D("preludeSource"));
-  // the HTML Standard's cross-origin members: window, self, frames (it),
-  // parent, top, opener, closed, length, postMessage, focus, blur, close,
-  // location (its href set, replace(): a navigation the window carries
-  // out, as the navigable's sandboxing allows); any other a SecurityError
-  // (then and the well-known symbols: undefined). One proxy a target
-  // ("parent", "top", "frame:" an iframe's handle, "opened"), so that
-  // w === w.parent compares as it should
-  const proxies = new Map(), crossOriginWindows = new WeakSet();
+  // the HTML Standard's cross-origin WindowProxy: a window of another
+  // agent (another runtime's) as a proxy, one a navigable (Ariadne's id
+  // for it: "top", "nav:" a number; "parent", "top", "frame:" an iframe's
+  // handle, "opened" named so until Ariadne knows it), so that w ===
+  // w.parent compares as it should. Its [[GetOwnProperty]]: its child
+  // navigables by index, the cross-origin members (window, self, frames,
+  // location: its href set, replace(), a navigation the window carries
+  // out, as the navigable's sandboxing allows; close, closed, focus, blur,
+  // length, top, opener, parent, postMessage), the target names of its
+  // children whose documents are its origin's; "then" and three symbols
+  // undefined; any other a SecurityError
+  // (one proxy a navigable for the whole agent: the map of those Ariadne
+  // names, "top" and "nav:", shared by the realms of this runtime, as
+  // their parent's; the others, named from here, this realm's)
+  let proxies = new Map(), crossOriginWindows = new WeakSet();
+  const localProxies = new Map();
+  Object.defineProperty(g, $windowProxies, { configurable: true, get() { return [proxies, crossOriginWindows]; } });
   const crossOriginKeys = new Set(["window", "self", "location", "close", "closed", "focus", "blur", "frames", "length",
     "top", "opener", "parent", "postMessage"]);
+  const crossOriginMethods = new Set(["close", "focus", "blur", "postMessage"]);
+  const crossOriginFallback = ["then", Symbol.toStringTag, Symbol.hasInstance, Symbol.isConcatSpreadable];
+  const wellKnownSymbols = new Set(Object.getOwnPropertyNames(Symbol).map(k => Symbol[k]).filter(v => typeof v === "symbol"));
+  const isArrayIndex = k => typeof k === "string" && /^(0|[1-9][0-9]*)$/.test(k) && +k < 4294967295;
+  // a window Ariadne names ([its navigable's id, its context]): a realm of
+  // this runtime (a same-origin frame's) the window itself, else the proxy
+  // of that navigable; null: none
+  const windowOf = r => {
+    if (!r || r.length < 2) return null;
+    const w = +r[1] >= 0 && typeof g[$realmGlobal] === "function" ? g[$realmGlobal](+r[1]) : undefined;
+    return w || proxyFor(r[0]);
+  };
   function proxyFor(target) {
-    let p = proxies.get(target);
+    const named = target === "top" || target.startsWith("nav:");
+    if (!named && target !== "opened") {
+      const r = D("window", target, "");
+      if (r.length >= 2) return windowOf(r);
+    }
+    const map = named ? proxies : localProxies;
+    let p = map.get(target);
     if (p) return p;
+    // (a navigation, a message: asked by the calling realm, the HTML
+    // Standard's incumbent and source document; the proxy may be another
+    // realm's of this agent)
+    const byCaller = (...a) => {
+      if (named && typeof g[$callerCtx] === "function" && typeof g[$realmGlobal] === "function") {
+        for (let n = 1; n < 12; n++) {
+          const id = g[$callerCtx](n);
+          if (id < 0) break;
+          if (id !== g[$ctxId]) {
+            const cg = g[$realmGlobal](id);
+            if (cg && typeof cg[$incumbentD] === "function") return cg[$incumbentD](...a);
+            break;
+          }
+        }
+      }
+      return D(...a);
+    };
     const go = u => {
       let url;
       try { url = new URL(String(u), baseUrl()).href; } catch (e) { throw new g.DOMException("location: '" + u + "' is not a URL", "SyntaxError"); }
-      D("navigateTarget", target, url);
+      byCaller("navigateTarget", target, url);
     };
-    const loc = Object.freeze({ set href(u) { go(u); }, replace(u) { go(u); } });
+    const step = s => target === "opened" ? [] : D("window", target, s);
+    const blocked = (what, k) => new g.DOMException("Blocked a frame from " + what + " a cross-origin frame's " + String(k), "SecurityError");
+    // its Location, as cross-origin (CrossOriginProperties: href, set
+    // only; replace)
+    const replace = function replace(u) { go(u); };
+    const locOwn = k => {
+      if (k === "href") return { get: undefined, set: go, enumerable: false, configurable: true };
+      if (k === "replace") return { value: replace, writable: false, enumerable: false, configurable: true };
+      if (crossOriginFallback.includes(k)) return { value: undefined, writable: false, enumerable: false, configurable: true };
+      if (typeof k === "symbol" && !wellKnownSymbols.has(k)) return undefined;
+      throw blocked("accessing", "location." + String(k));
+    };
+    const loc = new Proxy({}, {
+      get(t, k) { const d = locOwn(k); if (!d) return undefined; if ("value" in d) return d.value; throw blocked("accessing", "location." + String(k)); },
+      set(t, k, v) { if (k === "href") { go(v); return true; } throw blocked("setting", "location." + String(k)); },
+      has(t, k) { return locOwn(k) !== undefined; },
+      getOwnPropertyDescriptor(t, k) { return locOwn(k); },
+      ownKeys() { return ["href", "replace"].concat(crossOriginFallback); },
+      getPrototypeOf() { return null; },
+      setPrototypeOf(t, v) { return v === null; },
+      defineProperty(t, k) { throw blocked("defining", "location." + String(k)); },
+      deleteProperty(t, k) { throw blocked("deleting", "location." + String(k)); },
+    });
     const w = {
       get location() { return loc; },
       set location(u) { go(u); },
       postMessage(data, targetOrigin, transfer) {
         const opts = targetOrigin && typeof targetOrigin === "object" ? targetOrigin : null;
         const o = opts ? opts.targetOrigin : targetOrigin;
-        D("postMessage", target, envelope(data, opts ? opts.transfer : transfer), o === undefined ? "/" : String(o));
+        byCaller("postMessage", target, envelope(data, opts ? opts.transfer : transfer), o === undefined ? "/" : String(o));
       },
       focus() {}, blur() {}, close() {},
       get closed() { return false; },
-      get length() { return 0; },
+      get length() { return +(step("length")[0] || 0); },
       get opener() { return null; },
-      // the top's parent is itself; a frame of this window: this window;
-      // the parent's parent: the top (Ariadne's frames nest once, mostly)
-      get top() { return target.startsWith("frame:") ? g.top : target === "opened" ? p : proxyFor("top"); },
-      get parent() { return target.startsWith("frame:") ? g : target === "opened" ? p : proxyFor("top"); },
+      get top() { return windowOf(step("top")) || (target === "opened" ? p : proxyFor("top")); },
+      get parent() { return windowOf(step("parent")) || (target === "opened" ? p : proxyFor("top")); },
+    };
+    // (undefined: a symbol of Ariadne's own, not the page's to ask)
+    const own = k => {
+      if (isArrayIndex(k)) {
+        const c = windowOf(step("child:" + k));
+        if (!c) throw blocked("accessing", k);
+        return { value: c, writable: false, enumerable: true, configurable: true };
+      }
+      if (typeof k === "string" && crossOriginKeys.has(k)) {
+        if (crossOriginMethods.has(k)) return { value: w[k], writable: false, enumerable: false, configurable: true };
+        if (k === "location") return { get: () => loc, set: go, enumerable: false, configurable: true };
+        return { get: () => k === "window" || k === "self" || k === "frames" ? p : w[k], set: undefined, enumerable: false, configurable: true };
+      }
+      if (crossOriginFallback.includes(k)) return { value: undefined, writable: false, enumerable: false, configurable: true };
+      if (typeof k === "symbol" && !wellKnownSymbols.has(k)) return undefined;
+      if (typeof k === "string") {
+        const c = windowOf(step("name:" + k));
+        if (c) return { value: c, writable: false, enumerable: false, configurable: true };
+      }
+      throw blocked("accessing", k);
     };
     p = new Proxy(w, {
       get(t, k) {
-        if (typeof k === "symbol" || k === "then") return undefined;
-        if (k === "window" || k === "self" || k === "frames") return p;
-        if (crossOriginKeys.has(k)) return t[k];
-        throw new g.DOMException("Blocked a frame from accessing a cross-origin frame's " + k, "SecurityError");
+        const d = own(k);
+        if (!d) return undefined;
+        if ("value" in d) return d.value;
+        if (!d.get) throw blocked("accessing", k);
+        return d.get();
       },
       set(t, k, v) {
         if (k === "location") { go(v); return true; }
-        throw new g.DOMException("Blocked a frame from setting a cross-origin frame's " + String(k), "SecurityError");
+        throw blocked("setting", k);
+      },
+      has(t, k) { return own(k) !== undefined; },
+      getOwnPropertyDescriptor(t, k) { return own(k); },
+      ownKeys() {
+        const n = +(step("length")[0] || 0), keys = [];
+        for (let i = 0; i < n; i++) keys.push(String(i));
+        return keys.concat([...crossOriginKeys], crossOriginFallback);
       },
       getPrototypeOf() { return null; },
       setPrototypeOf(t, v) { return v === null; },
-      defineProperty(t, k) { throw new g.DOMException("Blocked a frame from defining a cross-origin frame's " + String(k), "SecurityError"); },
-      deleteProperty(t, k) { throw new g.DOMException("Blocked a frame from deleting a cross-origin frame's " + String(k), "SecurityError"); },
+      defineProperty(t, k) { throw blocked("defining", k); },
+      deleteProperty(t, k) { throw blocked("deleting", k); },
     });
-    proxies.set(target, p);
+    map.set(target, p);
     crossOriginWindows.add(p);
     return p;
   }
   const windowProxy = proxyFor;
+  Object.defineProperty(g, $incumbentD, { configurable: true, value: (...a) => D(...a) });
   // MessageChannel (the HTML Standard): two entangled ports in this
   // context; a message reaches the other port soon (a task), once it is
   // started (start(), or setting onmessage); ports are not carried to
@@ -10083,17 +10176,11 @@ let source = {js|
     for (const b of bufs) { try { if (!b.detached && typeof b.transfer === "function") b.transfer(); } catch (e) {} }
     g.setTimeout(() => g.dispatchEvent(messageEvent({ data: copy, origin: callerOrigin, source: caller, ports })), 0);
   };
-  // a message from another frame: [source] "parent", "top", or
-  // "frame:" + the iframe's handle here
+  // a message from another window of the tab: [source] its navigable, as
+  // Ariadne names it ("top", "nav:" a number): that window here
   g[$message] = function (json, origin, source) {
     const { data, ports } = unwrap(json);
-    let src = null;
-    if (source === "parent") src = g.parent;
-    else if (source === "top") src = g.top;
-    else if (source.startsWith("frame:")) {
-      const el = wrap(source.slice(6), 1, "IFRAME");
-      src = el.contentWindow;
-    }
+    const src = source === "parent" ? g.parent : windowOf(D("window", source, ""));
     g.dispatchEvent(messageEvent({ data, origin, source: src, ports }));
   };
 
@@ -14167,9 +14254,24 @@ let source = {js|
       } });
       namedNow.add(n);
   };
+  // the window's indexed properties (the HTML Standard's WindowProxy
+  // [[GetOwnProperty]]): its document's child navigables' windows, in tree
+  // order (enumerable, not writable: an assignment does nothing)
+  let indexedNow = 0;
+  const refreshIndexed = () => {
+    const frames = g.document.getElementsByTagName("iframe"), n = frames.length;
+    for (let i = n; i < indexedNow; i++) delete g[i];
+    for (let i = indexedNow; i < n; i++)
+      Object.defineProperty(g, i, { configurable: true, enumerable: true, get() {
+        const f = g.document && g.document.getElementsByTagName("iframe")[i];
+        return f ? f.contentWindow || undefined : undefined;
+      } });
+    indexedNow = n;
+  };
   g[$refreshNames] = function () {
     if (namesAt === clock.n || !g.document) return;
     namesAt = clock.n;
+    refreshIndexed();
     const names = new Set(D("namedProps", g.document[$h]));
     for (const n of namedNow) if (!names.has(n)) { delete windowProps[n]; namedNow.delete(n); }
     for (const n of names) defineNamed(n);
@@ -14185,6 +14287,7 @@ let source = {js|
       if (o && o.nodeType !== 1 && o.nodeType !== 11) return;
       for (const n of D("namedProps", h)) defineNamed(n);
     };
+    if (op === "insert" || op === "replaceChild" || op === "setHtml" || op === "insertHtml" || op === "replaceAll") refreshIndexed();
     if (op === "insert" || op === "replaceChild") within(a[1]);
     else if (op === "setHtml") within(a[0]);
     else if ((op === "setAttr" || op === "setAttrNS") && /^(id|name)$/.test(String(op === "setAttr" ? a[1] : a[2]))) within(a[0]);
@@ -14383,7 +14486,7 @@ let source = {js|
   };
   g[$readyState] = "loading";
 
-  g[$init] = function (url, width, height, sid, framed, parentCtx, frameHandle, frameName) {
+  g[$init] = function (url, width, height, sid, framed, parentCtx, frameHandle, frameName, agentCtx) {
     forgetPrivate();
     g[$sid] = String(sid);
     // a frame's window.name: its browsing context's name, its iframe's name
@@ -14396,12 +14499,32 @@ let source = {js|
       const p = parentCtx >= 0 && typeof g[$realmGlobal] === "function" ? g[$realmGlobal](parentCtx) : undefined;
       if (p) {
         g.parent = p; g.top = p.top;
+        if (p[$windowProxies]) [proxies, crossOriginWindows] = p[$windowProxies];
         // one agent: one tree clock (the live collections' caches)
         if (p[$clock]) clock = p[$clock];
         if (p[$treeClock]) treeClock = p[$treeClock];
         Object.defineProperty(g, "frameElement", { configurable: true, get() { return frameHandle ? p[$nodeObject](frameHandle) : null; } });
       } else {
-        g.parent = proxyFor("parent"); g.top = proxyFor("top");
+        // (a realm in the runtime of a page of its origin, not its
+        // parent's: that agent's proxies and clocks)
+        const a = agentCtx >= 0 && typeof g[$realmGlobal] === "function" ? g[$realmGlobal](agentCtx) : undefined;
+        if (a) {
+          if (a[$windowProxies]) [proxies, crossOriginWindows] = a[$windowProxies];
+          if (a[$clock]) clock = a[$clock];
+          if (a[$treeClock]) treeClock = a[$treeClock];
+        }
+        // (its navigable's parent and top, as Ariadne names them: asked
+        // until it knows them)
+        for (const k of ["parent", "top"]) {
+          let w = null;
+          Object.defineProperty(g, k, { configurable: true, enumerable: true,
+            get() {
+              if (w) return w;
+              const r = D("window", "self", k);
+              return r.length >= 2 ? (w = windowOf(r)) : proxyFor(k);
+            },
+            set(v) { Object.defineProperty(g, k, { value: v, writable: true, enumerable: true, configurable: true }); } });
+        }
         g.frameElement = null;
       }
     }

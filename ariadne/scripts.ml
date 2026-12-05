@@ -1334,7 +1334,7 @@ and close_later w ~first =
   Loader.spawn "worker close" (fun () -> Mutex.protect dom_lock (fun () -> if not w.closed then (first (); close w)))
 
 (* the page's scripts run; [fetch] gives a script's text by its URL *)
-let run ?progress ?(framed = false) ?parent ?(sandbox = []) ?(around = fun f -> f ()) ?(shown = fun () -> ()) ?(on_session = fun _ -> ())
+let run ?progress ?(framed = false) ?parent ?(agent = fun _ -> None) ?(sandbox = []) ?(around = fun f -> f ()) ?(shown = fun () -> ()) ?(on_session = fun _ -> ())
     ?(scroll_of = fun _ -> (0, 0))
     ?parser ?(parsed = fun () -> ()) ~(log : string -> unit) ~url ~base ~width ~height ~(fetch : string -> string option)
     ?(cookies_get = fun _ -> "") ?(cookies_set = fun _ _ -> ()) ~(sheets : unit -> Style.sheet list) (doc : Dom.node) =
@@ -1372,15 +1372,23 @@ let run ?progress ?(framed = false) ?parent ?(sandbox = []) ?(around = fun f -> 
       let sid = Mutex.protect lock (fun () -> incr next_sid; Hashtbl.replace sessions !next_sid t;
                                      Option.iter (Hashtbl.replace progresses !next_sid) ah.progress; !next_sid) in
       t.sandbox <- sandbox;
-      let shared = match parent with
-        | Some ((ps : session), _) ->
-          (not ps.closed) && ps.cx.Js.id >= 0 && ps.origin = my_origin
-          && (String.starts_with ~prefix:"http://" my_origin || String.starts_with ~prefix:"https://" my_origin)
-        | None -> false in
-      let cx, realm_of, frame_h = match parent with
-        | Some (ps, el) when shared ->
+      let joins (ps : session) =
+        (not ps.closed) && ps.cx.Js.id >= 0 && ps.origin = my_origin
+        && (String.starts_with ~prefix:"http://" my_origin || String.starts_with ~prefix:"https://" my_origin) in
+      let shared = match parent with Some (ps, _) -> joins ps | None -> false in
+      (* a frame whose parent is another origin's: a realm in the runtime of
+         a page of the tab of its own origin, if one runs (the agent of
+         same-origin windows: Gmail's Chat frames, siblings, call each
+         other), its parent's window a proxy still *)
+      let agent = if shared || not framed then None else Option.bind (agent my_origin) (fun a -> if joins a then Some a else None) in
+      let cx, realm_of, frame_h = match parent, agent with
+        | Some (ps, el), _ when shared ->
           (match Js.realm ps.cx with
            | cx -> t.runtime_nodes <- ps.dom.runtime_nodes; (cx, ps.cx.Js.id, Dom_api.handle ps.dom el)
+           | exception _ -> (Js.create ~js ~dom:name (), -1, ""))
+        | _, Some a ->
+          (match Js.realm a.cx with
+           | cx -> t.runtime_nodes <- a.dom.runtime_nodes; trace "scripts: in the agent of %s" a.origin; (cx, -1, "")
            | exception _ -> (Js.create ~js ~dom:name (), -1, ""))
         | _ -> (Js.create ~js ~dom:name (), -1, "") in
       (* while loading: a layout of its own (no picture sizes yet); the
@@ -1475,8 +1483,9 @@ let run ?progress ?(framed = false) ?parent ?(sandbox = []) ?(around = fun f -> 
       (* (a frame's browsing context name: its iframe's name, as the HTML
          Standard creates its navigable; window.name gives it) *)
       let frame_name = match parent with Some (_, el) -> Option.value (Dom.attr el "name") ~default:"" | None -> "" in
-      run_one ~name:"init" ~entry:"__init" (Printf.sprintf "[%s, %d, %d, %d, %b, %d, %s, %s]" (quote url) width height sid framed
-                              realm_of (quote frame_h) (js_string frame_name));
+      let agent_cx = match agent with Some a when realm_of < 0 -> a.cx.Js.id | _ -> -1 in
+      run_one ~name:"init" ~entry:"__init" (Printf.sprintf "[%s, %d, %d, %d, %b, %d, %s, %s, %d]" (quote url) width height sid framed
+                              realm_of (quote frame_h) (js_string frame_name) agent_cx);
       (* a developer's probe (ARIADNE_DEBUG): /disk/ariadne-probe.js, run
          before the page's scripts (it may wrap the APIs they use) *)
       (if Sys.getenv_opt "ARIADNE_DEBUG" <> None then
