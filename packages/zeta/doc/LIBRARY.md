@@ -546,6 +546,7 @@ object cave = Scroller smooth(cave_map, steps 4, top 1, frames 4)
 | `steps N` | 4 | 2, 4 or 8: pixels per step = 8/N |
 | `clash fg` | | a pair's row that needs a third colour painted with the commonest other (msxdsl's `clash="fg"`); without it an error naming the pair |
 | `parallax T / d` | | the far layer: tile T (d 2, 4 or 8; `parallax T` is `/ 2`) moves at 1/d of the scroll |
+| `stages (M2, …)` | | more stages: maps as large as the first, each with its own tiles; with `bank N` (stage k in bank N + k) |
 | `frames`, `chunk`, `top`, `bottom`, legend | | as in L5 (x axis) |
 
 The compiler generates the map's tile pairs (beyond 256 patterns: an
@@ -573,6 +574,19 @@ patterns shown is written again, rolled by (world_x / d) mod 8 pixels
 single bank, ~1.1 kT a step); T beside another tile is its background, so
 the far layer shows only among T's (stars, a far wall: sparse art, whose
 edges then need no care). tests/zeta/games/parallax.zt.
+
+**Built** (2026-12-05, mynos-3rsx.53.1.6): `stages (M2, …)` with `bank
+N`, a game's levels on one scroller. Each stage's map is as wide and as
+high as the first's and has its own tiles, flags, pairs (as many as the
+stage with the most: the others repeat their first) and far tile (its
+pair first in every stage); each stage's data lie the same in its bank
+(N, N + 1 …: its labels renamed and asserted at the first's addresses).
+The scroller's routines are in page 1, and the trampolines that call
+them map the stage's bank (rv_sbank); `view.stage(k)` (0 the first)
+chooses it, then `view.start` loads its tiles and shows it; `view.STAGES`.
+tests/zeta/games/stages.zt. Fixed on the way: a smooth map's pairs read
+their tiles as if the tiles began at pattern 128 (a map on a second
+`tiles` drew the first's).
 
 ## L7. `Scroller hardware` (MSX2 only)
 

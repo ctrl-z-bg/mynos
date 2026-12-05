@@ -134,6 +134,7 @@ type game = {
   scroll_b : bool;                      (* a second Scroller hardware: its runtime renamed (rename_b) *)
   sbank_b : int;                        (* its bank, or 0 *)
   extra_rom_b : string;                 (* its data, renamed *)
+  stage_roms : (int * string) list;     (* Scroller smooth … stages: each stage's bank, its data (labels _sK) *)
   zt_splits : string list;              (* the line interrupt's splits, when more than one: zt_splits calls them *)
   bank7 : bool;                         (* the 128K: bank 7 kept at 0xC000 (ula.draw_to, Canvas pages 2) *)
   sc8 : bool;                           (* screen bitmap256 (screen 8) in the program *)
@@ -827,6 +828,7 @@ type scroller = {
   s_follow : (string * int * int * int) option;   (* follow A margin (m0, m1) max n *)
   s_smooth : (int * int) option;        (* Scroller smooth: steps, the map's tile pairs *)
   s_far : (int * int * int list) option; (* parallax T / d: the far pair's pattern (block 0), log2 d, its 8 rolls *)
+  s_stages : scroller list;             (* stages (M2, …): the other stages, laid out as this one, in banks s_bank + 1 … *)
   s_bank : int;                         (* bank N: the map, the flags and the routines there *)
   s_show_rows : int;                    (* show_rows N: show() writes N rows a frame (0: all at once) *)
   s_pfx : string;                       (* "" the first scroller, "b" a second (Scroller hardware): its runtime renamed *)
@@ -1869,6 +1871,8 @@ and hx_call sc line s v m pos =
   | "shift", [] -> rt "zsx_shift_get" [] I8
   | "phase_x", [] -> if s.s_smooth = None then mk (K 0) U8 else rt "zsx_phase_get" [] U8
   | "sub", [] -> rt "zsx_sub_get" [] U8
+  | "stage", [ k ] when s.s_stages <> [] -> rt "zs_stage" [ "a", u8 k ] Void
+  | "STAGES", [] -> mk (K (1 + List.length s.s_stages)) U8
   | "STEPS", [] -> mk (K (match (List.hd !scrollers).s_smooth with Some (st, _) -> st | None -> 1)) U8
   | "col_tile", [ x; y ] -> rt "zsx_col_tile" [ "d", u8 x; "e", u8 y ] U8
   | "tile_at", [ x; y ] -> rt "zsx_tile_at" [ "a", u8 x; "l", u8 y ] U8
@@ -3560,8 +3564,10 @@ let load_map line (w : Syntax.world) =
    moves it at runtime, at 1/d of the speed: its 8 rolls returned), T's
    pixels beside another tile its background (only the far tile's own
    cells show the far layer) *)
-and smooth_map ?(fg_clash = false) ?far line (ts : tileset) cells h (flags : int array) w steps =
+and smooth_map ?(fg_clash = false) ?far ?(pad = 0) line (ts : tileset) cells h (flags : int array) w steps =
   let index = Hashtbl.create 64 and pairs = ref [] and np = ref 0 in
+  (* the far tile's pair first (stages: the same pattern in every stage) *)
+  (match far with Some (t, _) -> Hashtbl.replace index (t, t) 0; pairs := [ (t, t) ]; np := 1 | None -> ());
   let pmap = Array.make ((w - 1) * h) 0 in
   for r = 0 to h - 1 do
     for c = 0 to w - 2 do
@@ -3572,6 +3578,12 @@ and smooth_map ?(fg_clash = false) ?far line (ts : tileset) cells h (flags : int
       pmap.(r * (w - 1) + c) <- p
     done
   done;
+  (* stages: as many pairs as the stage with the most (the others' copies of their first) *)
+  if pad > !np then begin
+    let first = List.nth (List.rev !pairs) 0 in
+    for _ = !np + 1 to pad do pairs := first :: !pairs done;
+    np := pad
+  end;
   let pairs = Array.of_list (List.rev !pairs) and np = !np in
   if 128 + np * steps > 256 then begin
     let fits = List.filter (fun st -> st < steps && 128 + np * st <= 256) [ 8; 4; 2 ] in
@@ -3584,28 +3596,30 @@ and smooth_map ?(fg_clash = false) ?far line (ts : tileset) cells h (flags : int
   let pb = 256 - np * steps in
   Array.iteri (fun i p -> pmap.(i) <- pb + p) pmap;
   let pat = Array.of_list ts.ts_pat and col = Array.of_list ts.ts_col in
+  (* (the map's cells are its tiles' numbers: from the tiles' base) *)
+  let tb = ts.ts_base in
   let pixel t x y =
-    let t = t - 128 in
+    let t = t - tb in
     let bits = pat.(t * 8 + y) and c = col.(t * 8 + y) in
     if bits land (0x80 lsr x) <> 0 then c lsr 4 else c land 15 in
   let ft = match far with Some (t, _) -> t | None -> -1 in
-  let roll t r y = let b = pat.((t - 128) * 8 + y) in ((b lsl r) lor (b lsr (8 - r))) land 0xFF in
+  let roll t r y = let b = pat.((t - tb) * 8 + y) in ((b lsl r) lor (b lsr (8 - r))) land 0xFF in
   (* the far tile beside another: its background *)
-  let pixel_in (a, b) t x y = if t = ft && a <> b then col.((t - 128) * 8 + y) land 15 else pixel t x y in
+  let pixel_in (a, b) t x y = if t = ft && a <> b then col.((t - tb) * 8 + y) land 15 else pixel t x y in
   let px = 8 / steps in
   let pats = ref [] and cols = ref [] in
   for st = 0 to steps - 1 do
     let sh = st * px in
     Array.iter (fun (a, b) ->
         if a = ft && b = ft then
-          for y = 0 to 7 do pats := roll ft sh y :: !pats; cols := col.((ft - 128) * 8 + y) :: !cols done
+          for y = 0 to 7 do pats := roll ft sh y :: !pats; cols := col.((ft - tb) * 8 + y) :: !cols done
         else
         let pixel t x y = pixel_in (a, b) t x y in
         for y = 0 to 7 do
           let pix = Array.init 8 (fun x -> if x + sh < 8 then pixel a (x + sh) y else pixel b (x + sh - 8) y) in
           let hist = Hashtbl.create 4 in
           Array.iter (fun c -> Hashtbl.replace hist c (1 + try Hashtbl.find hist c with Not_found -> 0)) pix;
-          let ac = col.((a - 128) * 8 + y) in
+          let ac = col.((a - tb) * 8 + y) in
           let abg = ac land 15 and afg = ac lsr 4 in
           let all = Hashtbl.fold (fun c n acc -> (c, n) :: acc) hist [] in
           let bg = if Hashtbl.mem hist abg then abg
@@ -3614,7 +3628,7 @@ and smooth_map ?(fg_clash = false) ?far line (ts : tileset) cells h (flags : int
               (List.filter (fun (c, _) -> c <> bg) all) in
           if List.length others > 1 && not fg_clash then
             err line "Scroller smooth: tiles %d and %d side by side need %d colours in pixel row %d at a %d-pixel shift (two a row of 8): give the pair matching row colours, or clash fg"
-              (a - 128) (b - 128) (List.length all) y sh;
+              (a - tb) (b - tb) (List.length all) y sh;
           let fg = match others with (c, _) :: _ -> c | [] -> if afg <> bg then afg else bg in
           let bits = Array.fold_left (fun (acc, x) c -> ((if c <> bg then acc lor (0x80 lsr x) else acc), x + 1)) (0, 0) pix |> fst in
           pats := bits :: !pats; cols := ((fg lsl 4) lor bg) :: !cols
@@ -3628,8 +3642,30 @@ and smooth_map ?(fg_clash = false) ?far line (ts : tileset) cells h (flags : int
       let pf = match Hashtbl.find_opt index (t, t) with
         | Some p -> p
         | None -> err line "Scroller smooth … parallax: the far tile never beside itself in the map" in
+      if not (Array.exists (fun p -> p = pb + pf) pmap) then
+        err line "Scroller smooth … parallax: the far tile never beside itself in the map";
       Some (pb + pf, k, List.concat (List.init 8 (fun r -> List.init 8 (fun y -> roll t r y)))) in
   { ts with ts_pat = List.rev !pats; ts_col = List.rev !cols; ts_base = pb }, pmap, fl, w - 1, Some (steps, np), far_info
+
+(* a stage's data (Scroller smooth … stages): its labels renamed L_sK,
+   each asserted where the first stage's L is (the same layout in the
+   stage's bank), its equ the first's (else an error) *)
+and stage_text k first text =
+  let equs t = List.filter (fun l -> let w = String.split_on_char ' ' (String.trim l) in List.length w >= 3 && List.nth w 1 = "equ")
+      (String.split_on_char '\n' t) in
+  if equs first <> equs text then err 0 "stage %d's scroller data differ from the first's in their constants (%s)" k
+      (String.concat "; " (List.filter (fun l -> not (List.mem l (equs first))) (equs text)));
+  let labels = ref [] in
+  let body = List.filter_map (fun l ->
+      if List.mem l (equs text) then None
+      else match String.index_opt l ':' with
+        | Some i when i > 0 && l.[0] <> ' ' && String.for_all (fun c -> c = '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) (String.sub l 0 i) ->
+          let lb = String.sub l 0 i in
+          labels := lb :: !labels;
+          Some (Printf.sprintf "%s_s%d%s" lb k (String.sub l i (String.length l - i)))
+        | _ -> Some l) (String.split_on_char '\n' text) in
+  String.concat "\n" body ^ "\n"
+  ^ String.concat "" (List.rev_map (fun lb -> Printf.sprintf "    ASSERT %s_s%d = %s, \"stage %d's %s is not where the first stage's is\"\n" lb k lb k lb) !labels)
 
 (* a scroller's data: the flags on a page (zw_flags, as a world's), the
    tiles' patterns and colours (zw_tiles loads them), the map, the rows
@@ -3702,6 +3738,7 @@ let rec scroller_equates (s : scroller) =
       | Some (steps, p) -> [ "ZSX_SMOOTH", 1; "ZSX_P", p; "ZSX_SMAX", steps - 1; "ZSX_PX", 8 / steps ]
       | None -> [])
   @ (match s.s_far with Some (p, k, _) -> [ "ZSX_FAR", 1; "ZSX_FARP", p; "ZSX_FARK", k ] | None -> [])
+  @ (if s.s_stages <> [] then [ "ZS_SBANK", s.s_bank; "ZS_STAGES", 1 + List.length s.s_stages ] else [])
 
 (* Scroller hardware's constants (msxdsl's HWScroller.msx_consts): the
    ring at 0x5800 (VRAM page 1), the split lines, the padding before the
@@ -5368,6 +5405,8 @@ let check (decls : Syntax.decl list) : game =
          pair p shifted by s * 8 / steps pixels, the flags of a pair those
          of its left tile *)
       if not smooth && List.mem_assoc "parallax" opts then err line "parallax T / d: a Scroller smooth's";
+      if not smooth && List.mem_assoc "stages" opts then err line "stages (M2, …): a Scroller smooth's";
+      let stage_built = ref [] in
       let ts, cells, flags, width, smooth_info, far_info =
         if not smooth then ts, cells, flags, width, None, None
         else begin
@@ -5385,10 +5424,42 @@ let check (decls : Syntax.decl list) : game =
                 | _ -> err line "parallax T / d: a tile's name, and 2, 4 or 8" in
               let k = match d with 2 -> 1 | 4 -> 2 | 8 -> 3 | _ -> err line "parallax %s / %d: 2, 4 or 8" t d in
               (match List.find_index (( = ) t) ts.ts_names with
-               | Some i -> Some (128 + i, k)
+               | Some i -> Some (ts.ts_base + i, k)
                | None -> err line "parallax %s: no such tile (%s)" t (String.concat ", " ts.ts_names))
             | Some None -> err line "parallax T / d: the far tile" in
-          let ts, cells, flags, width, si, fi = smooth_map ~fg_clash ?far line ts cells h flags width steps in
+          (* stages (M2, …) (mynos-3rsx.53.1.6): maps as wide and high as
+             this one, each its own pairs, as many (the most of any), the
+             far tile's pair first: their data lie the same in their banks *)
+          let stage_maps = match List.assoc_opt "stages" opts with
+            | None -> []
+            | Some (Some { Syntax.e = List l; _ }) -> List.map (function { Syntax.e = Name n; _ } -> n | _ -> err line "stages (M2, M3, …): maps") l
+            | Some (Some { Syntax.e = Name n; _ }) -> [ n ]
+            | _ -> err line "stages (M2, M3, …): maps" in
+          let stage_loaded = List.map (fun sm ->
+              let mw, ml = match List.find_opt ((fun ((w : Syntax.world), _) -> w.wname = sm)) !map_decls with
+                | Some x -> x | None -> err line "stages … %s: not a map" sm in
+              let sts, scells, sh, sflags, swidth = load_map ml mw in
+              if sh <> h || swidth <> width then
+                err line "stages … %s: %d x %d, the first map %d x %d (a stage's map is as large as the first's)" sm swidth sh width h;
+              let sfar = match far with
+                | None -> None
+                | Some (_, k) -> (match List.assoc_opt "parallax" opts with
+                    | Some (Some { e = (Name t | Binop ("/", { e = Name t; _ }, _)); _ }) ->
+                      (match List.find_index (( = ) t) sts.ts_names with
+                       | Some i -> Some (sts.ts_base + i, k)
+                       | None -> err line "stages … %s: its tiles have no %s (the far tile)" sm t)
+                    | _ -> None) in
+              sts, scells, sflags, sfar) stage_maps in
+          let np_of (ts, cells, flags, far) =
+            let _, _, _, _, si, _ = smooth_map ~fg_clash ?far line ts cells h flags width steps in
+            match si with Some (_, p) -> p | None -> 0 in
+          let pad = if stage_loaded = [] then 0
+            else List.fold_left (fun m x -> max m (np_of x)) (np_of (ts, cells, flags, far)) stage_loaded in
+          let w0 = width in
+          let ts, cells, flags, width, si, fi = smooth_map ~fg_clash ?far ~pad line ts cells h flags width steps in
+          stage_built := List.map (fun (sts, scells, sflags, sfar) ->
+              let a, b, c, _, _, f = smooth_map ~fg_clash ?far:sfar ~pad line sts scells h sflags w0 steps in
+              (a, b, c, f)) stage_loaded;
           ts, cells, flags, width, si, fi
         end in
       if not smooth && List.mem_assoc "clash" opts then err line "clash fg: a Scroller smooth's";
@@ -5400,7 +5471,7 @@ let check (decls : Syntax.decl list) : game =
       if not axis_x && width <> 32 then err line "%s: a vertical scroller's map is 32 wide (%d)" m width;
       let num k d = match List.assoc_opt k opts with
         | Some (Some e) -> int_of line (eval [] e) | Some None -> err line "%s: a number" k | None -> d in
-      List.iter (fun (k, _) -> if not (List.mem k [ "rows"; "top"; "bottom"; "chunk"; "axis"; "frames"; "auto"; "every"; "follow"; "margin"; "max"; "steps"; "clash"; "parallax"; "bank"; "show_rows"; "tiles"; "length"; "buf" ])
+      List.iter (fun (k, _) -> if not (List.mem k [ "rows"; "top"; "bottom"; "chunk"; "axis"; "frames"; "auto"; "every"; "follow"; "margin"; "max"; "steps"; "clash"; "parallax"; "stages"; "bank"; "show_rows"; "tiles"; "length"; "buf" ])
                                   || (hw && (k = "chunk" || k = "frames")) || (not axis_x && k = "frames") then
                     err line "%s … %s: not yet (rows, top, bottom%s are)" cls k (if hw then "" else ", chunk, axis, frames")) opts;
       let top = num "top" 1 and bottom = num "bottom" 0 in
@@ -5425,6 +5496,7 @@ let check (decls : Syntax.decl list) : game =
       if axis_x && width * rows > 65535 then err line "axis x: the map is larger than 64 KB";
       scrollers := !scrollers @ [ { s_name = n; s_cells = cells; s_h = h; s_rows = rows; s_top = top; s_chunk = chunk;
                        s_tiles = ts; s_flags = flags; s_hw = hw; s_x = axis_x; s_w = width; s_rpf = rpf; s_smooth = smooth_info; s_far = far_info;
+                       s_stages = [];
                        s_show_rows = (let v = num "show_rows" 0 in
                                       if v < 0 || v > 255 then err line "show_rows 0 to 255"; if v >= rows + 2 then 0 else v);
                        s_bank = (match List.assoc_opt "bank" opts with
@@ -5461,7 +5533,16 @@ let check (decls : Syntax.decl list) : game =
                            | Some _ -> err line "follow ACTOR margin (m0, m1)"
                            | None -> None);
                        s_pfx = (if !scrollers = [] then "" else "b");
-                       s_row } ]) (List.rev !object_decls);
+                       s_row } ];
+      (* the stages: the first's record, their map, tiles, flags, far layer *)
+      if !stage_built <> [] then begin
+        let s0 = List.nth !scrollers (List.length !scrollers - 1) in
+        if s0.s_bank = 0 then err line "stages (…): the stages are in MegaROM banks (bank N: the first stage's, N + 1 … the others')";
+        List.iteri (fun k _ -> check_bank line (Printf.sprintf "object %s's stage %d" n (k + 2)) (s0.s_bank + k + 1)) !stage_built;
+        let st = List.map (fun (ts, cells, flags, far) -> { s0 with s_tiles = ts; s_cells = cells; s_flags = flags; s_far = far }) !stage_built in
+        if List.exists (fun x -> (x.s_far = None) <> (s0.s_far = None)) st then err line "stages: the far layer in every stage or in none";
+        scrollers := List.map (fun x -> if x == s0 then { s0 with s_stages = st } else x) !scrollers
+      end) (List.rev !object_decls);
   (* the procedures' signatures *)
   Hashtbl.iter (fun _ (d, line) ->
       match d with
@@ -6043,6 +6124,9 @@ let check (decls : Syntax.decl list) : game =
     scroll_b = List.exists (fun s -> s.s_pfx <> "") !scrollers;
     sbank_b = (match List.find_opt (fun s -> s.s_pfx <> "") !scrollers with Some s -> s.s_bank | None -> 0);
     extra_rom_b = (match List.find_opt (fun s -> s.s_pfx <> "") !scrollers with Some s -> rename_b (scroller_rom s) | None -> "");
+    stage_roms = (match List.find_opt (fun s -> s.s_pfx = "") !scrollers with
+        | Some s when s.s_stages <> [] -> List.mapi (fun k x -> s.s_bank + k + 1, stage_text (k + 2) (scroller_rom s) (scroller_rom x)) s.s_stages
+        | _ -> []);
     spr2 = !spr2_blocks;
     equates = zbw @ List.concat_map (fun s -> if s.s_pfx = "" then scroller_equates s
                                 else List.map (fun (n, v) -> rename_b n, v) (hw_equates s)) !scrollers @ List.concat_map (fun (_, w) ->

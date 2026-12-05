@@ -1598,6 +1598,7 @@ let build (g : game) =
   if !audio_bank > 0 && zx () && (Hashtbl.mem used "zx_ula_shadow" || Hashtbl.mem used "zx_ula_bank") then
     fail "ula.shadow and ula.bank with the audio bank (bank auto on the songs): both write port 0x7FFD (not yet together)";
   if code_banks || !audio_bank > 0 then use "zt_bank_vars";
+  if g.stage_roms <> [] then use "zs_stage_vars";
   let hook = g.uses_ticks || g.vblank <> None in
   (match g.line_irq with Some (_, r) -> use r; use "rt_v9938_sync"; use "rt_v9938_vars" | None -> ());
   (* the controls of a controls: block: the routine that reads them *)
@@ -1780,6 +1781,8 @@ let build (g : game) =
   (* the fixed sprites' shadow SAT (after the zeros): every one hidden *)
   if g.fixed_top > 0 then pr "    ld hl,rv_sat\n    ld b,32\n    ld de,4\n.zsat:\n    ld (hl),SPR_HIDE\n    add hl,de\n    djnz .zsat\n";
   if Hashtbl.mem rt_ram "rv_txtpos" && not (zx ()) then pr "    ld hl,(NAMBAS)\n    ld (rv_txtpos),hl\n";
+  (* stages: the first's bank *)
+  if g.stage_roms <> [] then pr "    ld a,%d\n    ld (rv_sbank),a\n" g.sbank;
   if g.uses_dl then pr "    call rt_dl_reset\n";
   if List.exists (fun r -> r.rname = "zx_glinit") routines then pr "    call zx_glinit\n";
   (* the line interrupt (msxdsl's @proc(line=N), SPEC §8): on H.KEYI;
@@ -1843,7 +1846,14 @@ let build (g : game) =
   (* the 128K's banks at 0xC000: code's, the audio's *)
   let zx_bank_list bank_texts = List.sort_uniq Stdlib.compare (List.map fst bank_texts @ (if !audio_bank > 0 then [ !audio_bank ] else [])) in
   let audio_rts = if !audio_bank > 0 then List.filter audio_family (List.map (fun r -> r.rname) routines) else [] in
+  (* stages (Scroller smooth … stages): the scroller's routines in page 1,
+     its data in the stage's bank (rv_sbank) mapped in page 2 *)
+  let stages = g.stage_roms <> [] in
+  let stage_family r =
+    stages && (List.exists (fun p -> String.starts_with ~prefix:p r) [ "zs_"; "zsx_" ] || r = "zw_tiles" || r = "zw_rows")
+    && not (String.ends_with ~suffix:"_vars" r) in
   let pinned = if g.megarom > 0 then [ "zt_img_load_b"; "rt_img_load_di" ]
+                                      @ List.filter stage_family (List.map (fun r -> r.rname) routines)
                                       (* the SCC's flush maps the SCC over page 2 *)
                                       @ (if g.scc then [ "rt_scc_flush" ] else [])
                                       @ (if g.sprite_group_banks <> [] then [ "zt_spr_load_b"; "zt_spr_load"; "rt_vcopy" ] else [])
@@ -1888,8 +1898,14 @@ let build (g : game) =
     else begin
       let b = match Hashtbl.find_opt bank_code g.sbank with
         | Some b -> b | None -> let b = Buffer.create 4096 in Hashtbl.replace bank_code g.sbank b; b in
-      List.iter (fun r -> if scroll_family r.rname then Printf.bprintf b ";@@ %s (bank %d)\n%s\n" r.rname g.sbank r.text) routines;
+      if not stages then
+        List.iter (fun r -> if scroll_family r.rname then Printf.bprintf b ";@@ %s (bank %d)\n%s\n" r.rname g.sbank r.text) routines;
       if g.extra_rom <> "" then Printf.bprintf b "; ---- the scroller's data\n%s" g.extra_rom;
+      (* the other stages' data, each in its bank *)
+      List.iter (fun (sb, text) ->
+          let b = match Hashtbl.find_opt bank_code sb with
+            | Some b -> b | None -> let b = Buffer.create 4096 in Hashtbl.replace bank_code sb b; b in
+          Printf.bprintf b "; ---- the scroller's stage in bank %d\n%s" sb text) g.stage_roms;
       banked_labels @ List.filter_map (fun r -> if scroll_family r.rname then Some (r.rname, g.sbank) else None) routines
     end in
   let banked_labels =
@@ -1974,7 +1990,9 @@ let build (g : game) =
     let map = if zx () then "    ld (rv_bank),a\n    or 0x10\n    push bc\n    ld bc,0x7FFD\n    out (c),a\n    pop bc\n"
       else "    ld (rv_bank),a\n" ^ p2 in
     Hashtbl.iter (fun tr (b, target) ->
-        pr "%s:\n    ex af,af'\n    ld a,(rv_bank)\n    push af\n    ld a,%d\n%s    ex af,af'\n    call %s\n    ex af,af'\n    pop af\n%s    ex af,af'\n    ret\n" tr b map target map) tramps;
+        (* a stage's routine: the stage's bank, rv_sbank *)
+        let load = if stages && b = g.sbank then "ld a,(rv_sbank)" else Printf.sprintf "ld a,%d" b in
+        pr "%s:\n    ex af,af'\n    ld a,(rv_bank)\n    push af\n    %s\n%s    ex af,af'\n    call %s\n    ex af,af'\n    pop af\n%s    ex af,af'\n    ret\n" tr load map target map) tramps;
     pr "; ---- strings (page 1)\npage1_data:\n";
     List.iter (fun (l, s) -> pr "%s:\n    db %s\n" l (string_db s)) g.strings;
     print_tables ();
@@ -2084,7 +2102,7 @@ let build (g : game) =
   pr "; ---- runtime\n";
   (* the home's routines: their calls into a banked scroller's through
      trampolines *)
-  List.iter (fun r -> if not (List.mem r.rname pinned) && not (scroll_family r.rname) && not (scroll_family_b r.rname) then
+  List.iter (fun r -> if not (List.mem r.rname pinned) && (stages || not (scroll_family r.rname)) && not (scroll_family_b r.rname) then
                 pr ";@@ %s\n%s\n" r.rname (if g.sbank > 0 || g.sbank_b > 0 then rewrite 0 r.text else r.text)) routines;
   if List.exists (fun r -> r.rname = "zx_flip") routines then
     pr "zx_scr_tab:\n%s    dw 0\n" (String.concat "" (List.map (fun e -> "    dw " ^ e ^ "\n") (scr_table routines)));
@@ -2236,9 +2254,13 @@ let build (g : game) =
         | exception Zasm.Error (_, l2, m2) ->
           fail "the tables do not fit in page 1 (and then line %d: %s: %s)" l2
             (match List.nth_opt (String.split_on_char '\n' free) (l2 - 1) with Some l -> String.trim l | None -> "?") m2
-      end else
+      end else begin
+      (* ZT_FAILASM=FILE: the source that failed, to read *)
+      (match Sys.getenv_opt "ZT_FAILASM" with
+       | Some f -> Out_channel.with_open_bin f (fun oc -> output_string oc (String.concat "\n" lines))
+       | None -> ());
       fail "the assembly fails at its line %d (%s): %s" line
-        (match List.nth_opt lines (line - 1) with Some l -> String.trim l | None -> "?") m in
+        (match List.nth_opt lines (line - 1) with Some l -> String.trim l | None -> "?") m end in
   (* a jump to a local label whose first instruction is a jump always
      goes straight to that one's target (jump threading: .r7: jr .z76) *)
   let () =

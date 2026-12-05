@@ -1,0 +1,57 @@
+# stages.zt: a Scroller smooth's stages (LIBRARY L6, stages (M2, …)): two
+# maps as large, each its own tiles, pairs and flags, the first stage's
+# data in bank 3, the second's in bank 4, laid out the same; the
+# scroller's routines in page 1 (the trampolines map the stage's bank,
+# rv_sbank). Stage 1 (hscroll_map: a wall at column 40), then
+# view.stage(1) and start: stage 2's map (a wall at column 20, stars),
+# its flags and its tiles' patterns (a star's dot, top left, where the
+# first stage is empty); scrolled to its end.
+# frames: 900
+# expect log: stage 0 wall 1 at20 0 far 0
+# expect log: stage 1 wall 0 at20 1 far 128
+# expect log: end 1 left 31 sub 3
+
+game "Stages" for msx1, msx2 megarom 128
+
+tiles cave_t = txt "scroll_tiles.txt" names "empty rock gem" palette {'.': black, 'G': gray, 'L': light_green}
+tiles sky_t = txt "parallax_tiles.txt" names "star rock gem" palette {'.': black, 'W': white, 'G': gray, 'L': light_green}
+
+map cave = txt "hscroll_map.txt" tiles cave_t:
+    '.': empty
+    '#': rock solid
+    '*': gem
+
+map sky = txt "stages_map2.txt" tiles sky_t:
+    '.': star
+    '#': rock solid
+    '*': gem
+
+object view = Scroller smooth(cave, steps 4, top 1, frames 4, clash fg, stages (sky), bank 3)
+
+when msx1:
+    const NT1 = 0x1C00
+when msx2:
+    const NT1 = 0x0800
+
+var done: u8 = 0
+
+proc far_row() -> u8:
+    let nt: u16 = 0x1800
+    if view.front != 0:
+        nt = NT1
+    let name: u8 = vdp.read(nt + 32 * 2 + 5)
+    return vdp.read(u16(name) * 8)
+
+main:
+    screen tiles
+    view.start
+    log "stage 0 wall {} at20 {} far {}", view.flags_at(4, 8 + 22 * 8), view.flags_at(20 * 8 + 4, 8 + 15 * 8), far_row()
+    view.stage(1)
+    view.start
+    log "stage 1 wall {} at20 {} far {}", view.flags_at(4, 8 + 5 * 8), view.flags_at(20 * 8 + 4, 8 + 15 * 8), far_row()
+    loop:
+        wait frame
+        view.step(1)
+        if done == 0 and view.at_end():
+            log "end {} left {} sub {}", view.STAGES - 1, view.left, view.sub
+            done = 1

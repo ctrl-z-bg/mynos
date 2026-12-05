@@ -3977,3 +3977,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   down s pixels at a time through a sheet of its frames shifted at build
   time (deduped tiles, at T's numbers), drawn a row at a time by
   zt_cells_rect, blanking only the cells it leaves (bigcells.zt).
+- **2026-12-05** — Zeta: a Scroller smooth's stages (mynos-3rsx.53.1.6):
+  `stages (M2, …)` with `bank N`, each stage's map, tiles, pairs, flags
+  and far tile in its own bank laid out as the first's, the scroller's
+  routines in page 1 and their trampolines mapping the stage's bank;
+  `view.stage(k)` (stages.zt). Fixed: a smooth map on a second `tiles`
+  took the first's patterns; zt writes the failing assembly to
+  $ZT_FAILASM.

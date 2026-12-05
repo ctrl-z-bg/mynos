@@ -226,6 +226,20 @@ zsx_far:
     ret
 ;@endif
 
+;@@ zs_stage_vars
+;@ram rv_sbank 1
+; Scroller smooth … stages: the bank of the stage played (its data there;
+; the trampolines to the scroller's routines map it)
+zs_stage_vars:
+
+;@@ zs_stage
+;@deps zs_stage_vars
+; view.stage(k): stage k (0 the first) from now on (then start or show)
+zs_stage:
+    add a,ZS_SBANK
+    ld (rv_sbank),a
+    ret
+
 ;@@ zsx_begin
 ;@deps zsx_show zw_tiles
 ; the tiles loaded, the view at the map's first column

@@ -4115,3 +4115,27 @@ the edges need no care.
 **Lesson.** On a machine without the feature, pick the art that makes
 the cheap version look right: a parallax of stars costs 24 bytes a step,
 a parallax of a full wall would cost every pair.
+
+## 2026-12-05 — Zeta: tile bosses and a scroller's stages (mynos-3rsx.53.1.4, 53.1.6)
+
+**Symptom.** The cave shooter's bosses are big (tens of cells) and its
+levels each have their own cave; Zeta's cells actors were up to 16 cells
+moving a cell at a time, and a Scroller smooth had one map. Building the
+stages, a second map drew with the first map's tiles' patterns, and the
+stages' data would not lie at the same addresses.
+**Diagnosis.** smooth_map read a tile's pixels at (number - 128): right
+only for the first `tiles` of a game. The stages' layout: the second
+map's width was the first's after its pairs were made (one column
+fewer).
+**Fix.** A big cells actor's sheet is made at build time, its frames
+shifted down a few pixels at a time (a pixel row moves with its
+colours: no clash), the same tiles once, at the source tiles' numbers;
+a routine writes it a row at a time and blanks only the cells it
+leaves. The stages: one layout for every stage (pairs padded, the far
+pair first), each stage's data in its bank with labels renamed and
+asserted at the first's addresses; the routines in page 1, the
+trampolines mapping the stage's bank. Pairs read their tiles from their
+own base. zt writes the failing source to $ZT_FAILASM.
+**Lesson.** Assert the layout you rely on: the assembler's ASSERTs
+pointed at the one table that moved, and the dumped source showed why
+in one count.
