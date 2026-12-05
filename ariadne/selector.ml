@@ -34,6 +34,7 @@ type simple =
   | Host of complex list option            (* :host, :host(S): the shadow host, as its tree's rules see it *)
   | Never                                  (* :hover, :focus...: no state yet *)
   | Anchor                                 (* :has's subject, while it is matched *)
+  | Scope                                  (* :scope: the scoping root (querySelector's, matches' element), else :root *)
   | Pseudo_element of string
 
 and combinator = Descendant | Child | Next | Subsequent
@@ -152,7 +153,7 @@ and pseudo_class = function
   | "disabled" -> Disabled | "enabled" -> Enabled
   | "defined" -> Defined
   | "focus" -> Focus | "focus-within" -> Focus_within | "focus-visible" -> Focus_visible
-  | "scope" -> Root
+  | "scope" -> Scope
   | "host" -> Host None
   | "hover" -> Hover
   | "active" | "visited" | "target"
@@ -330,6 +331,13 @@ let rec next_element (n : Dom.node) =
 (* :has()'s element, while its relative selectors are tried: each
    domain's own (a cascade's subtrees in several, Par) *)
 let anchor_key : Dom.node option ref Domain.DLS.key = Domain.DLS.new_key (fun () -> ref None)
+(* the scoping root of a query (:scope), while it runs *)
+let scope_key : Dom.node option ref Domain.DLS.key = Domain.DLS.new_key (fun () -> ref None)
+let with_scope (root : Dom.node) f =
+  let r = Domain.DLS.get scope_key in
+  let saved = !r in
+  r := Some root;
+  Fun.protect ~finally:(fun () -> r := saved) f
 
 (* the position (1-based) among the element siblings that satisfy [p] *)
 let index ~from_end p (n : Dom.node) =
@@ -373,6 +381,12 @@ let rec simple_matches (n : Dom.node) s =
        | Suffix -> v <> "" && String.ends_with ~suffix:v actual
        | Substring -> v <> "" && (let rec find i = i + lv <= la && (String.sub actual i lv = v || find (i + 1)) in find 0))
   | Root -> (match n.parent with Some { kind = Document _; _ } -> true | _ -> false)
+  (* (Selectors 4: the scoping root, the element querySelectorAll, matches
+     or closest was called on; none (a style sheet's): the root) *)
+  | Scope ->
+    (match !(Domain.DLS.get scope_key) with
+     | Some r -> r == n
+     | None -> (match n.parent with Some { kind = Document _; _ } -> true | _ -> false))
   | First_child -> prev_element n = None
   | Last_child -> next_element n = None
   | Only_child -> prev_element n = None && next_element n = None

@@ -79,6 +79,9 @@ let color_of styles ~ctx (n : Dom.node) =
   | Some st when st.svg_set land 8 <> 0 -> st.color
   | _ -> ctx
 
+(* (whether a node has element children) *)
+let has_elements (n : Dom.node) = List.exists (fun (c : Dom.node) -> match c.kind with Element _ -> true | _ -> false) (Dom.children n)
+
 (* the children of [n], serialized (uses can chain: at most 8 deep) *)
 let rec children styles ~color ~depth b (n : Dom.node) =
   List.iter (fun c -> node styles ~color ~depth b c) (Dom.children n)
@@ -101,12 +104,23 @@ and node styles ~color ~depth b (c : Dom.node) =
        Buffer.add_string b "</g>"
      | None -> ())
   | Element { name = ("script" | "style" | "title" | "desc" | "foreignObject" | "symbol"); _ } -> ()
+  (* (display: none: not drawn, nor its content; a shape hidden
+     (visibility: hidden), not drawn) *)
+  | Element _ when (match Style.get styles c with
+      | Some st -> st.display = Style.None_ || (not st.visible && not (has_elements c))
+      | None -> false) -> ()
   | Element { name; _ } ->
     let color = color_of styles ~ctx:color c in
     let st = Style.get styles c in
-    Printf.bprintf b "<%s%s%s>" name
+    (* (its own opacity, the cascade's: CSS's, a class's or its style's,
+       which NanoSVG multiplies into what it and its content paint) *)
+    let opacity = match st with
+      | Some st when st.own_opacity < 1. -> Printf.sprintf " opacity=\"%.3f\"" (Float.max 0. st.own_opacity)
+      | _ -> "" in
+    Printf.bprintf b "<%s%s%s%s>" name
       (match st with Some st -> paint_attrs ~color st | None -> "")
-      (attrs_text ~color ~styled:(st <> None) c ~skip:[]);
+      opacity
+      (attrs_text ~color ~styled:(st <> None) c ~skip:(if opacity <> "" then [ "opacity" ] else []));
     children styles ~color ~depth b c;
     Printf.bprintf b "</%s>" name
   | Text { data } -> Buffer.add_string b (escape data)

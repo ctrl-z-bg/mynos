@@ -3384,8 +3384,11 @@ and abs_children o (n : Dom.node) ~x ~y =
       | Some cst when positioned cst && cst.display <> None_ && not cst.clipped -> register_abs o c cst ~x ~y
       | _ -> ()) (Nodes.flat_children n)
 
-(* an item laid out at (ix, iy), its border box bw wide (and bh high) *)
-and lay_item o it ~ix ~iy ~bw ?bh ~depth () =
+(* an item laid out at (ix, iy), its border box bw wide (and bh high);
+   [cbw]: its containing block's width, what its percentages are of (a
+   flex item's: its container's content box, CSS Flexbox 4.2; a picture
+   item's size so not taken twice); else its own width *)
+and lay_item o it ~ix ~iy ~bw ?bh ?cbw ~depth () =
   (* (measuring, its container: the item's size is all that counts, and
      its container has it; laid out again here, each level of nested
      measuring would double the work: Amazon's results, 46000 dry boxes
@@ -3395,7 +3398,7 @@ and lay_item o it ~ix ~iy ~bw ?bh ~depth () =
   match it with
   | Item (c, cst) ->
     ignore (block o ~force_w:bw ?force_h:bh ~bfc:{ floats = [] } c { cst with margin = zero_margins }
-              ~x:ix ~y:iy ~cw:bw ~depth:(depth + 1))
+              ~x:ix ~y:iy ~cw:(Option.value cbw ~default:bw) ~depth:(depth + 1))
   | Txt (data, tst) ->
     ignore (inline_layout o ~bfc:{ floats = [] } tst (atoms_of [ P_text (data, tst, None, Argb.transparent, 0, None, None) ]) ~x:ix ~y:iy ~w:bw ~depth)
   end else if o.item_bl then begin
@@ -3746,10 +3749,10 @@ and flex_ o (n : Dom.node) (st : Style.t) ~x ~y ~cw ~ch ~depth =
       let m0 = r m and m1 = r (m +. i.target) and c0 = r c and c1 = r (c +. i.cross) in
       if column then
         lay_item o i.fit ~ix:(x + int_of_float c0) ~iy:(y + int_of_float m0) ~bw:(int_of_float (c1 -. c0))
-          ~bh:(int_of_float (m1 -. m0)) ~depth ()
+          ~bh:(int_of_float (m1 -. m0)) ~cbw:cw ~depth ()
       else
         lay_item o i.fit ~ix:(x + int_of_float m0) ~iy:(y + int_of_float c0) ~bw:(int_of_float (m1 -. m0))
-          ?bh:(if i.stretched then Some (int_of_float (c1 -. c0)) else None) ~depth ()) fitems;
+          ?bh:(if i.stretched then Some (int_of_float (c1 -. c0)) else None) ~cbw:cw ~depth ()) fitems;
   let height = int_of_float (r (if column then container_main else container_cross)) in
   List.iter (fun (c : Dom.node) -> match Style.get o.styles c with
       | Some cst when positioned cst && cst.display <> None_ && not cst.clipped ->

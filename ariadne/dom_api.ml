@@ -1085,7 +1085,8 @@ let rec call_ t op (args : string list) : string list =
   | ("query" | "queryAll"), [ root; sel ] ->
     let run () =
       let r = node t root in
-      many (timed_query t.clock op r sel (fun () -> matcher_of sel) (fun m -> query ~first:(op = "query") r m)) in
+      many (Selector.with_scope r (fun () ->
+          timed_query t.clock op r sel (fun () -> matcher_of sel) (fun m -> query ~first:(op = "query") r m))) in
     (* (a query asked again, nothing changed since: its answer kept.
        Repubblica's querySelector("base[href]"), no <base>, the whole
        document walked: 471 times a minute, 1.6 ms each) *)
@@ -1112,13 +1113,14 @@ let rec call_ t op (args : string list) : string list =
           out := n :: !out;
         true);
     many (List.rev !out)
-  | "matches", [ n; sel ] -> [ if matcher_of sel (node t n) then "1" else "0" ]
+  (* (the element itself the scoping root, :scope) *)
+  | "matches", [ n; sel ] -> let n = node t n in [ if Selector.with_scope n (fun () -> matcher_of sel n) then "1" else "0" ]
   | "closest", [ n; sel ] ->
-    let sels = selectors sel in
+    let sels = selectors sel and n = node t n in
     let rec up (x : Dom.node) =
       if is_element x && Selector.any sels x then Some x
       else match x.parent with Some p -> up p | None -> None in
-    opt (up (node t n))
+    opt (Selector.with_scope n (fun () -> up n))
   | "info", [ n ] -> let n = node t n in [ string_of_int (node_type n); node_name n ]
   | "parent", [ n ] -> opt (node t n).parent
   (* DOM 4.4, getRootNode: its tree's root, through shadow roots to their
