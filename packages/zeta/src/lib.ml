@@ -2082,8 +2082,24 @@ let bitmap_world_text pal_files line n opts =
    after its behaviour and no actor while a room is drawn *)
 let bitmap_rooms : (string * string) list ref = ref []
 
+(* a world drawn in screen 5: `cells IMG`, or `tiles T` where T is an
+   image (the MSX2's declaration of the same name: one world for every
+   machine, top and bottom in rows of 8 pixels then) *)
+let is_bitmap_rooms decls (w : world) =
+  List.mem_assoc "cells" w.wopts
+  || (match opt_of w.wopts "tiles" with
+      | Some { e = Name t; _ } -> List.exists (fun d -> match d.d with Asset ("image", i, _, _, _) -> i = t | _ -> false) decls
+      | _ -> false)
+
 let bitmap_rooms_text pal_files decls line (w : world) =
-  let n = w.wname and opts = w.wopts in
+  let n = w.wname in
+  (* tiles T (an image): cells T, top and bottom in rows of 8 lines, 192 lines *)
+  let rows8 = not (List.mem_assoc "cells" w.wopts) in
+  let opts = if not rows8 then w.wopts else
+      List.map (fun (k, v) -> match k, v with
+          | "tiles", v -> "cells", v
+          | ("top" | "bottom"), Some e -> k, Some { e with e = Int (8 * int_of line e) }
+          | _ -> k, v) w.wopts @ [ "lines", Some { e = Int 192; at = line } ] in
   let get k = match List.assoc_opt k opts with Some (Some e) -> Some e | _ -> None in
   let num k d = match get k with Some e -> int_of line e | None -> d in
   List.iter (fun (k, _) -> if not (List.mem k [ "cells"; "top"; "bottom"; "lines"; "fade"; "palette"; "page"; "cells_per_frame";
@@ -2302,7 +2318,8 @@ let bitmap_rooms_text pal_files decls line (w : world) =
   else
     pr "    let g: u8 = 255\n    for i in 0..%d:\n        if @door_room[i] == @cur and @door_k[i] == k:\n            g = @door_of[i]\n            break\n    if g == 255: return\n    let j: u8 = @door_first[g]\n    while j < @door_first[g + 1]:\n        let r: u8 = @door_room[j]\n        let c: u8 = @door_k[j]\n        @taken[@rbase[r] + (c >> 3)] |= 1 << (c & 7)\n        if r == @cur: @set_tile_at((c & 15) << 4, (c & 0xF0) + @TOP, @after[@room[c]])\n        j += 1\n" ndoor;
   pr "proc @once_take(id: u8):\n    @taken[@ONCE + (id >> 3)] |= 1 << (id & 7)\n";
-  pr "proc @leave(e: u8):\n    @exit_by = e\n    if e == 3: @change_room(@rx - 1, @ry)\n    elif e == 2: @change_room(@rx + 1, @ry)\n    elif e == 1: @change_room(@rx, @ry - 1)\n    else: @change_room(@rx, @ry + 1)\n";
+  (* one page drawn (the front: no soft sprites here) *)
+  pr "proc @leave(e: u8):\n    @exit_by = e\n    if e == 3: @change_room(@rx - 1, @ry)\n    elif e == 2: @change_room(@rx + 1, @ry)\n    elif e == 1: @change_room(@rx, @ry - 1)\n    else: @change_room(@rx, @ry + 1)\n    @pages = 1\n";
   (* the hero's step (L13): its edges, the cell under its centre, the cell
      that refused its step, a hazard *)
   pr "proc @hero_step():\n    if @on == 0 or @phase != 0 or not %s.alive: return\n    let x: u8 = int(%s.x)\n    let y: u8 = int(%s.y)\n" hv hv hv;
@@ -2342,9 +2359,13 @@ let bitmap_rooms_text pal_files decls line (w : world) =
   pr "proc @start():\n    if @img == 0:\n        %s.load(2, 0)\n        @img = 1\n    @forget()\n    @exit_by = 255\n    @on = 1\n    clear %s\n    spawn %s(x = %d, y = %d)\n" img hero_a hero_a hx hy;
   pr "    vdp.palette_table(%s, %s + u16(@FADE - 1) * 32)\n" (match get "fade_out" with Some { e = Name f; _ } -> f | _ -> p ^ "fout")
     (if get "fade_out" <> None then "32" else "0");
-  pr "    @change_room(%d, %d)\n    @fi = @FADE\n" (hr mod cols) (hr / cols);
+  pr "    @change_room(%d, %d)\n    @fi = @FADE\n    @pages = 1\n%s" (hr mod cols) (hr / cols)
+    (if List.exists (fun d -> match d.d with Block ("hud", _, _) -> true | _ -> false) decls then "    __hud_reset()\n" else "");
   pr "proc @stop():\n    @on = 0\n    @phase = 0\n";
-  pr "proc @frame():\n    if @room_step(): pass\n";
+  (* the hud (L18): drawn by the world's start, updated by its frame, as a
+     world of tiles' (not in the other scenes) *)
+  let has_hud = List.exists (fun d -> match d.d with Block ("hud", _, _) -> true | _ -> false) decls in
+  pr "proc @frame():\n    if @room_step(): pass\n%s" (if has_hud then "    if @on != 0: __hud()\n" else "");
   enter_procs := !enter_procs @ [ p ^ "stop" ];
   frame_procs := !frame_procs @ [ p ^ "frame" ];
   bitmap_rooms := !bitmap_rooms @ [ n, hero_a ];
@@ -3713,9 +3734,9 @@ let expand ?(target = "msx1") (decls : decl list) =
   (* the actors a BitmapWorld's legend spawns once: their spawn's index
      (a world of tiles: check adds it) *)
   bitmap_room_names := List.filter_map (fun d -> match d.d with
-      | World w when List.mem_assoc "cells" w.wopts -> Some w.wname | _ -> None) decls;
+      | World w when is_bitmap_rooms decls w -> Some w.wname | _ -> None) decls;
   let onces = List.concat_map (fun d -> match d.d with
-      | World w when List.mem_assoc "cells" w.wopts ->
+      | World w when is_bitmap_rooms decls w ->
         List.filter_map (fun (_, toks, _) ->
             let rec find = function
               | TName "spawn" :: TName a :: r -> if List.mem (TName "once") r then Some a else None
@@ -3921,11 +3942,23 @@ let expand ?(target = "msx1") (decls : decl list) =
          | Some { e = Str s; _ } -> Some (n, List.filter (( <> ) "") (String.split_on_char ' ' s))
          | _ -> Some (n, []))
       | _ -> None) decls in
+  (* (and an image's cells by name: the hud on a screen 5 world) *)
+  let himages = List.filter_map (fun d -> match d.d with
+      | Asset ("image", n, _, _, opts) ->
+        (match opt_of opts "names" with
+         | Some { e = Str s; _ } -> Some (n, List.filter (( <> ) "") (String.split_on_char ' ' s))
+         | _ -> None)
+      | _ -> None) decls in
+  let used_image = ref None in
+  let tiles = tiles @ himages in
   (* a tile: T.name, written as it is (the check numbers it), or a number *)
   let tile_no l = function
     | { e = Field ({ e = Name t; _ }, n); _ } ->
       (match List.assoc_opt t tiles with
-       | Some names -> if not (List.mem n names) then err l "%s has no tile %s" t n; t ^ "." ^ n
+       | Some names ->
+         if not (List.mem n names) then err l "%s has no tile %s" t n;
+         if List.mem_assoc t himages then used_image := Some t;
+         t ^ "." ^ n
        | None -> err l "%s is not tiles" t)
     | e -> string_of_int (int_of l e) in
   let hud = List.concat_map (fun d -> match d.d with
@@ -4046,8 +4079,25 @@ let expand ?(target = "msx1") (decls : decl list) =
                Printf.bprintf step0 "    if %s:\n        if %s != 1: %s = u16(%s) + 1\n        %s = 1\n%s" c on shadow v on body;
                Printf.bprintf step0 "    elif %s != 0:\n        %s = 0\n        for i in 0..%d: tile %d + i, %d, 32\n" on on width x row)
           | _ -> err l "hud: \"TEXT\" at x, tile T.name at x, VALUE at x [digits n] [zeros] [icon T.name max n] [bar n of MAX tiles […]], say at x [width w]") hud;
-      parse_text (Printf.sprintf "%sproc __hud_reset():\n%s    pass\nproc __hud():\n%s    pass\n"
-                    (Buffer.contents vs) (Buffer.contents reset) (Buffer.contents step))
+      (* on a world of rooms in screen 5 (L2) a cell is an image's: drawn
+         (HMMM, page 0), a blank filled black (32: the tiles' space) *)
+      let cellify t =
+        if !bitmap_room_names = [] then t
+        else String.concat "\n" (List.map (fun ln ->
+            let n = String.length ln in
+            let at = match String.index_opt ln 't' with
+              | Some i when i + 5 <= n && String.sub ln i 5 = "tile " && (String.trim (String.sub ln 0 i) = ""
+                                                                          || (i >= 2 && String.sub ln (i - 2) 2 = ": ")) -> Some i
+              | _ -> (let rec find i = if i + 7 > n then None else if String.sub ln i 7 = ": tile " then Some (i + 2) else find (i + 1) in find 0) in
+            match at with
+            | Some i -> String.sub ln 0 i ^ "__hud_cell(" ^ String.sub ln (i + 5) (n - i - 5) ^ ")"
+            | None -> ln) (String.split_on_char '\n' t)) in
+      let cell_proc = if !bitmap_room_names = [] then "" else
+          (match !used_image with
+           | Some img -> Printf.sprintf "proc __hud_cell(x: u8, y: u8, t: u8):\n    if t == 32: vdp.cmd.fill(x * 8, y * 8, 8, 8, 1, 0)\n    else: %s.draw(t, x * 8, y * 8, 0)\n" img
+           | None -> "proc __hud_cell(x: u8, y: u8, t: u8):\n    vdp.cmd.fill(x * 8, y * 8, 8, 8, 1, 0)\n") in
+      parse_text (Printf.sprintf "%s%sproc __hud_reset():\n%s    pass\nproc __hud():\n%s    pass\n"
+                    (Buffer.contents vs) cell_proc (cellify (Buffer.contents reset)) (cellify (Buffer.contents step)))
     end in
   let out = List.concat_map (fun d ->
       match d.d with
@@ -4076,7 +4126,7 @@ let expand ?(target = "msx1") (decls : decl list) =
         d :: parse_text (map_spawns_text decls d.dline n m top)
       | Object (n, "Aim", _, opts) -> parse_text (aim_text d.dline n opts)
       | Object (n, "BitmapWorld", _, opts) -> parse_text (bitmap_world_text pal_files d.dline n opts)
-      | World w when List.mem_assoc "cells" w.wopts -> parse_text (bitmap_rooms_text pal_files decls d.dline w)
+      | World w when is_bitmap_rooms decls w -> parse_text (bitmap_rooms_text pal_files decls d.dline w)
       | Object (n, "BitmapScroll", _, opts) -> parse_text (bitmap_scroll_text d.dline n opts)
       | Object (n, "BitmapHud", _, opts) -> parse_text (bitmap_hud_text d.dline n opts)
       | Object (n, "HudLayer", _, opts) -> parse_text (hud_layer_text d.dline n opts)
@@ -4124,5 +4174,9 @@ let expand ?(target = "msx1") (decls : decl list) =
           | World w -> (match opt_of w.wopts "tiles" with Some { e = Name t'; _ } -> t' = t | _ -> false)
           | _ -> false) decls))) in
   let boot = if cell_sheets = [] then [] else
-      parse_text ("proc __lib_boot():\n" ^ String.concat "" (List.map (fun t -> Printf.sprintf "    %s.load()\n" t) cell_sheets)) in
+      (* (an image, a screen 5 hud's icons: in page 2, under the world's
+         sheet, from line 240) *)
+      parse_text ("proc __lib_boot():\n" ^ String.concat "" (List.map (fun t ->
+          if List.mem_assoc t himages then Printf.sprintf "    %s.load(2, 240)\n" t
+          else Printf.sprintf "    %s.load()\n" t) cell_sheets)) in
   after_game out @ hud_decls @ fire_aims @ boot

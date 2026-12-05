@@ -26,6 +26,7 @@ let () =
           int_of_string_opt (List.nth (List.filter (( <> ) "") (String.split_on_char ' ' (String.sub l (i + 1) (String.length l - i - 1)))) 1)
         | _ -> None)
     with _ -> None in
+  (* (the INIT's frame, and the frame the counter reaches 1, if it does) *)
   let start two rom sym =
     let m = machine two in
     ignore (Msx.load m rom);
@@ -42,13 +43,17 @@ let () =
       (* then the frame its counter, cleared by the game, reaches 1 *)
       let is v = Msx.peek m Emu_proto.Cpu a = v && Msx.peek m Emu_proto.Cpu (a + 1) = 0 in
       let rec until v f = if f > f0 + 2000 || is v then f else (ignore (Msx.run_fast m); until v (f + 1)) in
-      until 1 (until 0 f0)
-    | None -> f0 in
+      let f1 = until 1 (until 0 f0) in
+      f0, (if f1 <= f0 + 2000 then Some f1 else None)
+    | None -> f0, None in
+  (* both counters seen at 1: their difference; else the INITs' (a build
+     whose counter skips 1, a slow first frame: 0, then 2) *)
+  let diff (a0, a1) (b0, b1) = match a1, b1 with Some x, Some y -> x - y | _ -> a0 - b0 in
   let offset =
     if not msx2 then 0
     else match Option.map (String.split_on_char ' ') (Sys.getenv_opt "REF") with
-      | Some [ r; s ] -> start true rom (Sys.getenv_opt "SYM") - start false r (Some s)
-      | _ -> start true rom None - start false rom None in
+      | Some [ r; s ] -> diff (start true rom (Sys.getenv_opt "SYM")) (start false r (Some s))
+      | _ -> diff (start true rom None) (start false rom None) in
   if Sys.getenv_opt "OFFSET" <> None then Printf.printf "offset %d\n" offset;
   print_endline ("loaded: " ^ Msx.load m rom);
   Msx.set_vram_check m true;

@@ -676,15 +676,21 @@ is accepted and ignored (the block is a statement, not a value).
 
 - **Default colours:** white on black, black border, on all machines.
 - **`center`** is the column (32 − len) // 2, rounded down; on bitmaps the
-  centre in pixels. On bitmaps: **Not yet** (**zt today:** there `text`
-  writes the characters' codes into the bitmap as into a name table, and
-  `center` is the column; `vdp.print` draws text on a bitmap).
+  centre in pixels. On bitmaps: **Not yet** (**zt today:** `center` is
+  the column; `vdp.print` draws text on a bitmap). **Built** (2026-12-05):
+  in a program that uses screen 5 (`screen bitmap16`, a world of rooms
+  in screen 5) `text`, `tile`, `number` and `cls` draw the BIOS font's
+  glyphs in screen 5 (8x8 cells; `cls` the draw page by HMMV) and in the
+  other modes go on to the name table (until then they wrote the codes
+  into the bitmap as into a name table).
 - **`cycle`** runs at step 4d in all the scenes that show those tiles.
   **Not yet.**
 
 **Maps and cell images:** `map M = csv "f.csv" | txt "f.txt"` (a grid of
 characters or numbers, with `legend`), `image I = png "f.png" cells (w,
-h)` (a sheet of cells for the bitmap worlds, MSX2).
+h) [names "a b …"]` (a sheet of cells for the bitmap worlds, MSX2; with
+`names`, `I.name` is a cell's number and a world's legend names its
+cells; 2026-12-05).
 
 **Tiles** are values, not numbers. The compiler assigns the patterns;
 `T.name` is the number of a tile by name (`T["glyph 0"]` for a name with

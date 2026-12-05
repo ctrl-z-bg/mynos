@@ -17,16 +17,29 @@
 # frames, eight ways, standing or a sword stroke, the runs that lose a
 # heart dropped): the key, a chest (a second key), the boss's door, the
 # boss, the crown: 920 points (10 + 100 + 500 + 10, and 100 a heart
-# left). The MSX2's search found the same run.
-# on: msx
+# left).
+# on: msx1
 # frames: 1300
 # input: 300:SPACE 304: 314:UP+RIGHT 338:DOWN+RIGHT 350:RIGHT 374:DOWN+RIGHT 386:RIGHT 470:DOWN+RIGHT 494:RIGHT 506:DOWN+RIGHT 518:RIGHT 542:UP+RIGHT 554:UP 566:UP+LEFT 578:DOWN+RIGHT 614:UP+RIGHT 626:RIGHT 638:UP+RIGHT 686:RIGHT 698:UP+RIGHT 710:RIGHT 734:UP+RIGHT 758:RIGHT 770:UP+RIGHT 794:UP 830:SPACE 834: 854:SPACE 858: 890:SPACE 894: 914:SPACE 918: 950:SPACE 954: 962:UP+RIGHT 974:LEFT+SPACE 978:LEFT 986:UP 998: 1010:LEFT+SPACE 1014:LEFT 1022:DOWN 1034:LEFT+SPACE 1038:LEFT 1046:UP+LEFT 1058:
 # expect log: victory score 920
+# scenario: run2
+# The same on the MSX2, its rooms in screen 5 (drawn by the VDP behind
+# the palette's fades: a room change takes ~33 frames, the actors still
+# while it is drawn): its own run, found by the same search.
+# on: msx2
+# frames: 1354
+# input: 300:SPACE 304: 314:UP+RIGHT 326:RIGHT 386:DOWN+RIGHT 398:RIGHT 482: 494:RIGHT 506:DOWN+RIGHT 542:RIGHT 578:UP+RIGHT 590:UP+LEFT 614:DOWN+RIGHT 650:RIGHT 662:UP+RIGHT 722:RIGHT 734: 746:RIGHT 758:UP+RIGHT 770:RIGHT 794:UP+RIGHT 842:UP 854: 866:UP+LEFT 878:UP+RIGHT 890:UP 902:UP+RIGHT 914:UP+SPACE 918:UP 926:UP+RIGHT 938:LEFT+SPACE 942:LEFT 950: 974:SPACE 978: 998:SPACE 1002: 1034:SPACE 1038: 1058:SPACE 1062: 1094:SPACE 1098: 1106:UP 1118:LEFT+SPACE 1122:LEFT 1154:
+# expect log: victory score 920
 # scenario: start
-# The first room, the HUD: three hearts, no key, the score.
+# The first room, the HUD: three hearts, no key, the score (the
+# Spectrum's and the MSX1's text; the MSX2's in the bitmap).
 # frames: 600
 # keys: 300:SPACE
 # expect log: play
+# scenario: hud
+# on: msx1 zx48 zx128
+# frames: 600
+# keys: 300:SPACE
 # expect screen: 0       SCORE 00000
 # scenario: over
 # A heart left (poked): the slimes and the knight take it, GAME OVER.
@@ -37,7 +50,7 @@
 # expect log: over
 # scenario: title
 # frames: 290
-# expect screen: ADVENTURE
+# expect log: title
 # scenario: cost
 # on: msx
 # frames: 500
@@ -69,10 +82,18 @@ const RIGHT = 2
 const LEFT = 3
 
 # ---------------------------------------------------------------- the art
-tiles blocks_t = txt "adventure/blocks.txt" names "floor grass wall tree water door chest chest_open" block 16 reduce \
-    palette {'.': black, 's': gray, 'g': medium_green, 'G': dark_green, 'R': medium_red, 'b': dark_blue, 'B': light_blue, 'y': dark_yellow, 'Y': light_yellow}
-tiles hud_t = txt "adventure/hud.txt" names "heart key bar0 bar1 bar2 bar3 bar4 bar5 bar6 bar7 bar8" \
-    palette {'L': light_red, 'Y': light_yellow}
+# the MSX2: screen 5 (the kit's other game), the blocks and the HUD's
+# icons images of its palette, the world drawn by the VDP; the others:
+# tiles (16x16 blocks of four)
+when msx2:
+    palette pal = pal "adventure/palette.pal"
+    image blocks_t = png "adventure/blocks.png" cells (16, 16) palette pal names "floor grass wall tree water door chest chest_open"
+    image hud_t = png "adventure/hud.png" cells (8, 8) palette pal names "heart key bar0 bar1 bar2 bar3 bar4 bar5 bar6 bar7 bar8"
+else:
+    tiles blocks_t = txt "adventure/blocks.txt" names "floor grass wall tree water door chest chest_open" block 16 reduce \
+        palette {'.': black, 's': gray, 'g': medium_green, 'G': dark_green, 'R': medium_red, 'b': dark_blue, 'B': light_blue, 'y': dark_yellow, 'Y': light_yellow}
+    tiles hud_t = txt "adventure/hud.txt" names "heart key bar0 bar1 bar2 bar3 bar4 bar5 bar6 bar7 bar8" \
+        palette {'L': light_red, 'Y': light_yellow}
 
 sprites clash                   # the Spectrum: a sprite's colour into its cells
 when zx:
@@ -404,6 +425,7 @@ scene Title music title_m:
     var t: u8
     enter:
         cls
+        log "title"
         text 11, 6, "ADVENTURE"
         text 4, 10, "FIND THE KEYS, OPEN THE"
         text 4, 11, "DOORS, TAKE THE CROWN."

@@ -223,6 +223,11 @@ let rec light e =
 
 (* what the game has: sprites to load at screen, input to read at wait frame *)
 let has_sprites = ref false
+(* screen 5 in the program: the text commands through rt_t5_* *)
+let s5 = ref false
+let t5r r = if !s5 then (match r with
+    | "rt_txt_at" -> "rt_t5_at" | "rt_txt_puts" -> "rt_t5_puts" | "rt_txt_putc" -> "rt_t5_putc"
+    | "rt_txt_clear" -> "rt_t5_clear" | r -> r) else r
 let global_sprites = ref false
 let has_input = ref false
 let custom_input = ref false       (* a controls: block: zt_input_poll is the game's *)
@@ -1078,13 +1083,23 @@ and command = function
       ei ()
     end
   | Text (x, y, s) ->
-    use "rt_txt_at"; use "rt_txt_puts";
+    (* (a program in screen 5: the glyphs drawn there, rt_t5_*, which in
+       the other modes go on to the name table's routines) *)
+    let at_r = t5r "rt_txt_at" and puts = t5r "rt_txt_puts" in
+    use at_r; use puts;
     (match s.k with
-     | KStr _ -> at x y; di (); emit "call rt_txt_at"; gen16 s; emit "call rt_txt_puts"; ei ()
-     | _ -> gen16 s; emit "push hl"; at x y; di (); emit "call rt_txt_at"; emit "pop hl"; emit "call rt_txt_puts"; ei ())
+     | KStr _ -> at x y; di (); emit "call %s" at_r; gen16 s; emit "call %s" puts; ei ()
+     | _ -> gen16 s; emit "push hl"; at x y; di (); emit "call %s" at_r; emit "pop hl"; emit "call %s" puts; ei ())
   | Put (x, y, t) ->
-    use "rt_txt_at"; use "rt_txt_putc";
-    gen8 t; emit "push af"; at x y; di (); emit "call rt_txt_at"; emit "pop af"; emit "call rt_txt_putc"; ei ()
+    let at_r = t5r "rt_txt_at" and putc = t5r "rt_txt_putc" in
+    use at_r; use putc;
+    gen8 t; emit "push af"; at x y; di (); emit "call %s" at_r; emit "pop af"; emit "call %s" putc; ei ()
+  | Number (x, y, v, digits) when !s5 ->
+    use "rt_t5_at"; use "rt_t5_num";
+    gen v;
+    if not (wide v.t) then (if signed v.t then (emit "ld l,a"; emit "rla"; emit "sbc a,a"; emit "ld h,a") else (emit "ld l,a"; emit "ld h,0"));
+    emit "push hl"; at x y; di (); emit "call rt_t5_at"; emit "pop hl";
+    emit "ld c,%d" digits; emit "call rt_t5_num"; ei ()
   | Number (x, y, v, digits) ->
     use "rt_txt_at"; use "rt_txt_num";
     gen v;
@@ -1117,7 +1132,7 @@ and command = function
     gen8 paper; emit "ld (BAKCLR),a";
     (match border with Some b -> gen8 b; emit "ld (BDRCLR),a" | None -> ());
     emit "call CHGCLR"
-  | Cls -> use "rt_txt_clear"; di (); emit "call rt_txt_clear"; ei ()
+  | Cls -> let r = t5r "rt_txt_clear" in use r; di (); emit "call %s" r; ei ()
   | Logs [] -> ()                    (* a log without --debug: nothing *)
   | Logs parts ->
     (* a method's self kept in C: BC saved around each of the log's calls
@@ -1452,6 +1467,7 @@ let build (g : game) =
   Buffer.clear buf; Hashtbl.reset used; counter := 0; loops := []; asm_blocks := 0;
   (* sprites: the size set by screen; the global patterns copied there,
      a group's by sprites.load *)
+  s5 := g.uses_s5 && !target = "msx2";
   has_sprites := g.sprite_bytes <> [] || g.sprite_groups <> []; global_sprites := g.sprite_bytes <> []; has_input := g.uses_input; custom_input := g.uses_input && g.controls;
   if g.uses_dl then (use "rt_dl_reset"; use "rt_dl_vars");
   let reachable =

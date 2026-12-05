@@ -158,6 +158,7 @@ type game = {
   spr2 : int list list;                 (* the MSX2's sprite colour blocks *)
   equates : (string * int) list;
   clash : bool;                         (* sprites clash (ZX) *)
+  uses_s5 : bool;                       (* screen 5 (bitmap16): text, tile, number and cls draw glyphs there *)
 }
 
 (* ---------------------------------------------------------------- the environment *)
@@ -589,6 +590,7 @@ let lib_const n = match Hashtbl.find_opt globals n with
   | Some (GConst _, _) -> Some (eval [] { Syntax.e = Name n; at = 0 })
   | _ -> None
 let uses_freeze = ref false
+let uses_s5 = ref false                (* screen bitmap16 somewhere *)
 let per_game : (sym * value option) list ref = ref []
 (* the songs and the effects (ROM tables) *)
 let songs : string list ref = ref []
@@ -673,7 +675,8 @@ let pal_bytes (p : (int * int * int) array) =
 type image_info = { im_w : int; im_h : int; im_count : int; im_lines : int;
                     im_mode : int;                      (* 5 (4 bits a pixel) or 8 (a GRB332 byte) *)
                     im_chunks : (int * int * int * string * int) list; (* load: the first 128-byte line, how many, the byte offset in its table, the table's label, its bank *)
-                    im_page : sym; im_y : sym; mutable im_bank : int }
+                    im_page : sym; im_y : sym; mutable im_bank : int;
+                    im_names : string list }    (* names "a b …": IMG.name is a cell's number *)
 (* bank auto (SPEC B9): its measuring build's banks start at auto_base *)
 let auto_base = 32
 let auto_top = ref 0                                       (* the measuring build: its banks up to here *)
@@ -1377,6 +1380,10 @@ let rec elab sc want (e : Syntax.expr) : ex =
     | Call ({ e = Field ({ e = Name i; _ }, m); _ }, args) when List.mem_assoc i !images && not (List.mem_assoc i sc.vars) ->
       image_call sc line i m args
     | Field ({ e = Name i; _ }, m) when List.mem_assoc i !images && not (List.mem_assoc i sc.vars)
+                                       && List.mem m (List.assoc i !images).im_names ->
+      (* a cell by its name (names "a b …"): its number *)
+      mk (K (Option.get (List.find_index (( = ) m) (List.assoc i !images).im_names))) U8
+    | Field ({ e = Name i; _ }, m) when List.mem_assoc i !images && not (List.mem_assoc i sc.vars)
                                        && not (Hashtbl.mem globals (i ^ "." ^ m)) ->
       image_call sc line i m []
     | Field ({ e = Name t; _ }, m) when List.mem_assoc t !tilesets && not (List.mem_assoc t sc.vars) ->
@@ -1886,13 +1893,14 @@ and rom_table line (e : Syntax.expr) = match e.e with
    each (msxdsl's kill: hide_lines) *)
 (* a slot born by a world's `spawn A once` killed: its spawn's bit set
    (taken: not born again), after the rooms' bits *)
-and once_mark (a : actor_info) slot =
+and once_mark ?sc (a : actor_info) slot =
   match List.assoc_opt "__once" a.afields, !worlds with
   | Some f, [] ->
     (* a BitmapWorld of rooms (lib's): its once_take *)
     (match List.find_map (fun (w, _) -> match Hashtbl.find_opt globals ("__" ^ w ^ "_once_take") with
          | Some (GProc p, _) -> Some p | _ -> None) !Lib.bitmap_rooms with
      | Some p ->
+       (match sc with Some sc when not (List.mem p.pname sc.proc.calls) -> sc.proc.calls <- p.pname :: sc.proc.calls | _ -> ());
        let id = mk (Ix (f, slot)) U8 in
        [ SIf (mk (Cmp ("!=", id, mk (K 255) U8)) Bool,
               [ SExpr (mk (Callp (p, [ id ])) Void); SSetIx (f, slot, mk (K 255) U8) ], []) ]
@@ -2425,7 +2433,7 @@ and stmt sc (st : Syntax.stmt) : st list =
     @ (if !worlds <> [] then [ SExpr (mk (Rt ("zw_forget", [])) Void) ] else [])
   | Kill ->
     let a = match sc.actor with Some a -> a | None -> err line "kill: only in an actor's method" in
-    once_mark a (self_ex sc line)
+    once_mark ~sc a (self_ex sc line)
     @ erase_cells sc line a (self_ex sc line)
     @ [ SSetIx (a.alive, self_ex sc line, mk (K 0) U8) ] @ hide_fixed a (self_ex sc line)
     @ [ SReturn (if sc.proc.ret = Void then None else Some (mk (K 0) sc.proc.ret)) ]
@@ -2614,7 +2622,7 @@ and stmt sc (st : Syntax.stmt) : st list =
           [ 0; 1; 2 ]) [ "pat", "PATTERNS"; "col", "COLORS" ]
   | Expr { e = Call ({ e = Field (obj, "kill"); _ }, []); _ } ->
     let a, slot = slot_of sc line obj in
-    once_mark a slot @ erase_cells sc line a slot @ [ SSetIx (a.alive, slot, mk (K 0) U8) ] @ hide_fixed a slot
+    once_mark ~sc a slot @ erase_cells sc line a slot @ [ SSetIx (a.alive, slot, mk (K 0) U8) ] @ hide_fixed a slot
   | Expr e ->
     (match e.e with
      | Call _ | Spawn _ -> [ SExpr (elab sc None e) ]
@@ -3063,7 +3071,7 @@ and command sc line c args opts =
     screen_set := true; Screen "tiles_nofont"
   | "screen", [ { e = Name "bitmap16"; _ } ] ->
     if !build_target <> "msx2" then err line "screen bitmap16: the MSX2's screen 5 (this build is for %s)" !build_target;
-    screen_set := true;
+    screen_set := true; uses_s5 := true;
     Screen "bitmap16"
   | "screen", [ { e = Name "bitmap256"; _ } ] ->
     if !build_target <> "msx2" then err line "screen bitmap256: the MSX2's screen 8 (this build is for %s)" !build_target;
@@ -4306,7 +4314,7 @@ let check (decls : Syntax.decl list) : game =
   strings := [];
   uses_ticks := false;
   sheets := []; sprite_bytes := []; next_pattern := 0; sprite_groups := [];
-  actors := []; helpers := []; Hashtbl.reset pools; uses_input := false; uses_dl := false; fixed_top := 0; Controls.reset (); uses_freeze := false;
+  actors := []; helpers := []; Hashtbl.reset pools; uses_input := false; uses_dl := false; fixed_top := 0; Controls.reset (); uses_freeze := false; uses_s5 := false;
   scenes := []; per_game := []; Hashtbl.reset helper_by_name; flow := None; uses_over_t := false; songs := []; pt3s := []; sfxs := []; beeps := []; afxs := [];
   Mml.psg_clock := (if !build_target = "zx128" then 3546900. else 3579545.);
   Mml.cpu_clock := (if !build_target = "zx128" then 3546900 else 3_500_000); Hashtbl.reset spawn_variants; Hashtbl.reset count_procs; every_syms := []; keep_bytes := 0; Hashtbl.reset movers;
@@ -4778,7 +4786,7 @@ let check (decls : Syntax.decl list) : game =
                                                         rom = List.map (fun b -> VInt b) l }) line in
         rom "data" U8 (List.rev !data); rom "cells" U16 (List.rev !offs);
         images := (n, { im_w = cw; im_h = ch; im_count = count; im_lines = ch; im_mode = 0; im_chunks = [];
-                        im_page = hidden (n ^ "_page") U8; im_y = hidden (n ^ "_y") U8; im_bank = 0 }) :: !images
+                        im_page = hidden (n ^ "_page") U8; im_y = hidden (n ^ "_y") U8; im_bank = 0; im_names = [] }) :: !images
       | Asset ("image", n, kind, path, opts) ->
         if kind <> "png" then err line "image %s = png \"FILE\" cells (w, h) palette P" n;
         if !build_target <> "msx2" then err line "image %s: the MSX2's bitmap screens (this build is for %s)" n !build_target;
@@ -4885,7 +4893,10 @@ let check (decls : Syntax.decl list) : game =
         rom "cx" (List.rev !cx); rom "cy" (List.rev !cy);
         let bank = match chunks with (_, _, _, _, b) :: _ -> b | [] -> 0 in
         images := (n, { im_w = cw; im_h = ch; im_count = count; im_lines = lines; im_mode = mode; im_chunks = chunks;
-                        im_page = hidden (n ^ "_page") U8; im_y = hidden (n ^ "_y") U8; im_bank = bank }) :: !images
+                        im_page = hidden (n ^ "_page") U8; im_y = hidden (n ^ "_y") U8; im_bank = bank;
+                        im_names = (match opt "names" with
+                            | Some { e = Str s; _ } -> List.filter (( <> ) "") (String.split_on_char ' ' s)
+                            | Some _ -> err line "image … names \"a b …\"" | None -> []) }) :: !images
       | Asset (kw, _, _, _, _) -> err line "%s: not yet" kw
       | Tiles (n, kind, path, opts) ->
         if List.mem_assoc n !tilesets then err line "a second tiles %s" n;
@@ -5510,7 +5521,7 @@ let check (decls : Syntax.decl list) : game =
           | _ -> None) names in
     (* the hud of a game without a world: drawn at a scene's enter (not a
        screen's), a step each frame in the scenes and the keep screens *)
-    let no_world_hud = !worlds = [] && Hashtbl.mem globals "__hud" in
+    let no_world_hud = !worlds = [] && !Lib.bitmap_rooms = [] && Hashtbl.mem globals "__hud" in
     let in_scenes ?(keep = false) body = match List.filter (fun x -> not x.sc_decl.screen_ || (keep && x.sc_decl.keep)) !scenes with
       | [] -> []
       | xs -> [ SIf (List.fold_left (fun acc x ->
@@ -5863,4 +5874,4 @@ let check (decls : Syntax.decl list) : game =
         [ "ZW_TOP8", w.w_top * 8; "ZW_H8", w.w_h * 8; "ZW_SIZE", 32 * w.w_h; "ZW_TB", 4 * w.w_h; "ZW_EMPTY", w.w_empty; "ZW_TBASE", 128;
           "ZW_TAKEN", 4 * w.w_h * w.w_cols * w.w_rows + 2 * ((w.w_once + 15) / 16); "ZW_NT", List.length w.w_tiles.ts_names ]
         @ (if world_after w then [ "ZW_AFTER", 1 ] else [])) !worlds;
-    clash = !sprite_mode = "clash" }
+    clash = !sprite_mode = "clash"; uses_s5 = !uses_s5 || !Lib.bitmap_rooms <> [] }

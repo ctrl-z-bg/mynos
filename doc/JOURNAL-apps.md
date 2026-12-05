@@ -4037,3 +4037,37 @@ every later frame moved.
 measures; a constant result across different inputs is a sign that it
 does not. And a recorded run depends on the frames the game loses:
 making a slow frame fast breaks the run as surely as changing the game.
+
+## 2026-12-05 — Zeta: the adventure kit's MSX2 game in screen 5 (mynos-3rsx.51.10)
+
+**Symptom.** The kit's MSX2 game draws its rooms in screen 5 (a
+BitmapWorld: VDP-drawn 16x16 cells, palette fades). Zeta's BitmapWorld
+had another form (`object W = BitmapWorld(rooms "f.csv" …)`, Ixtal's)
+and none of the legend's actions. Once the world was written, the MSX2
+build showed a black title with a dotted green line on top, and the
+harness never pressed SPACE (its MSX2 scenarios saw nothing).
+**Diagnosis.** `text`, `tile`, `number` and `cls` always called the name
+table's routines: in screen 5 they wrote the characters' codes into the
+first lines of the bitmap (the green dots: 0x20 is a green pixel and a
+black one). The runtime had screen 5 glyph routines (rt_t5_*: they go on
+to the name table's in the other modes), used only by `vdp.print`. The
+harness: it shifts an MSX2 scenario's frames by the difference between
+the frames where each build's frame counter reaches 1; the MSX1 build's
+counter went from 0 to 2 in its first frame (a slow start-up), so it
+never "reached 1" and the offset came out as -1919.
+**Fix.** lib.ml writes a world of rooms in screen 5 from the world's own
+declaration and legend (the same rooms file and actions as a world of
+tiles: doors whole across rooms, switches, spawns with fields and once,
+the cells remembered), over the core it now shares with Ixtal's form;
+the hero's edges change room through the fades, its input off while the
+room fades out, no actor while it is drawn. `tiles T` naming an image
+makes the same declaration this world on the MSX2. The hud draws image
+cells by name. A program in screen 5 sends the text commands through
+rt_t5_*. The harness takes the counters' difference only when both
+builds show 1, else the INITs' (what it did by accident when neither
+did: Robotron's case, which a first try, "1 or more", broke).
+**Lesson.** A command that compiles on every screen must be tested on
+every screen: `text` "worked" on screen 5 for months because nothing
+looked at a screen 5 picture with text in it. And a harness that waits
+for an exact value of a counter waits for ever when a slow frame skips
+it; its fallback was right by accident, so the fix had to keep it.

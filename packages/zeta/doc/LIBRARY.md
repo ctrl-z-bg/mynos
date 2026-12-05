@@ -295,7 +295,11 @@ taken cells patched, its spawns, the hero at the opposite edge; drawn
 with the actors still; fade in); the game's screen is screen 5 from the
 start. The same members as Ixtal's form. Written by lib.ml in Zeta over
 the same core as Ixtal's. Only a topdown hero for now
-(tests/zeta/games/broomsd.zt).
+(tests/zeta/games/broomsd.zt). One declaration for every machine: `world
+W = rooms "f.txt" tiles T top N` where T is an image on the MSX2 (`when
+msx2: image T = png … names …`, tiles elsewhere) is this world, its `top`
+and `bottom` in rows of 8 lines, 192 lines (adventure.zt). Its `hud top:`
+is drawn in the bitmap (L18).
 
 Rooms of 16×16 cells from an `image` sheet, drawn with HMMM, with palette
 fades.
@@ -1235,7 +1239,10 @@ A game `hud` belongs to every `scene` without a `hud` in its body, and
 stays (updated) in the `screen … keep`s. The texts use the `font` of the
 scene or of the game (§L26), otherwise the machine's.
 **Built so far:** with a `world` its start draws it and its late step
-updates it; without one (2026-12-03) it is drawn after the `enter:` of
+updates it (a world of rooms in screen 5 too: 2026-12-05, its cells an
+image's by name, drawn with HMMM into page 0, its numbers and texts
+with the screen 5 glyphs, a blank cell filled black; the image loaded at
+page 2, line 240); without one (2026-12-03) it is drawn after the `enter:` of
 every `scene` (not of a `screen`) and updated each frame, after the
 scene's `update:`, in the scenes and in the `screen … keep`s (the
 GAME OVER over the last frame shows the lives at 0).

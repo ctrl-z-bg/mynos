@@ -3939,3 +3939,18 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   past the memory with the second screen failed instead of being built
   without it; run_rom and run_zx dropped INPUT in the frames a cost
   measures.
+- **2026-12-05** — Zeta: the adventure kit's MSX2 game in screen 5
+  (mynos-3rsx.51.10). A BitmapWorld of rooms in the world's own form and
+  legend (`world W = rooms "f.txt" cells IMG`, or `tiles T` naming an
+  image: one declaration for every machine): the legend's actions, the
+  doors whole across rooms, spawns with fields and once, the cells
+  remembered, the hero's edges through the fades (broomsd.zt); the core
+  shared with Ixtal's form. The hud in screen 5 (image cells by name,
+  `IMG.name`), `text`/`tile`/`number`/`cls` drawing glyphs in screen 5.
+  adventure.zt on the MSX2 is now the kit's MSX2 game (rooms drawn by the
+  VDP, palette fades), the whole quest by its own recorded run; in the
+  first room 19.3 kT a frame against the kit's 19.0, over the run 18.1
+  kT (worst 42.2 kT, the score's glyphs; the victory's text, all in one
+  frame, 59.7 kT: the kit types it a chunk a frame). Fixed on the way: screen 5 text wrote character codes into
+  the bitmap; the harness's MSX2 offset when one build's frame counter
+  skips 1 (the INITs' difference then).
