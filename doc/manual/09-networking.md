@@ -498,6 +498,13 @@ are refused with `read_only`. While it exports something, `ipcd`
 announces the machine on the local network every ten seconds: its name
 and its key (sshd's, `/disk/ssh/ssh_host_ed25519_key`), signed.
 
+A line may end with machines' names: `approvals full pc` exports
+approvals to the machine `pc` only; another gets `not_allowed`. Each
+machine proves its key to the other's `ipcd` when it connects, so the
+services there know who calls: the machine, and the program on it (a
+service sees it in `Ipc.caller`; `llmd` counts each machine's use and can
+limit it, `LLM_<NAME>_REMOTE_DAY_COST`; `approvalsd` names it).
+
 **Finding it, and trusting it.** On the other machine, start `ipcd` and
 look:
 
@@ -621,3 +628,4 @@ tcp:127.0.0.1:2222-:22`; on the other, `/disk/ipc/peers` says `a
 | `ipc: no key: make one with ssh-keygen` | a machine written by hand: `ipcd` logs in with `/disk/ssh/id_ed25519` |
 | `not_found: fatfs is not exported` | the other machine's `/disk/ipc/exports` does not name the service |
 | `read_only: fatfs is exported read-only; ...` | the other machine lets the service be read only |
+| `not_allowed: approvals is not exported to this machine` | the other machine's exports line names other machines (9.10) |

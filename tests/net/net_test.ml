@@ -598,6 +598,10 @@ let () =
      until 40 (fun () -> List.find_opt (fun (t, _) -> String.starts_with ~prefix:"MyNOS, up" t)
                   (sent_to 42)) <> None
      && sent_to 99 = []);
+  (* the remote caller (mynos-3vfk.4), a bridge played here: llmd's
+     limit for another machine, its use apart; approvalsd naming it *)
+  ok &&& check "fakebridge: llmd and approvalsd see another machine"
+    (Mynos.wait (Mynos.spawn "ocamlrun" [| "ocamlrun"; "fakebridge.byte" |]) = Mynos.Exited 0);
   ok &&& check "telegram: a message from another program (telegram/1)"
     (Mynos.wait (Mynos.spawn "ocamlrun" [| "ocamlrun"; "telegramd.byte"; "send"; "hello-from-the-test" |])
      = Mynos.Exited 0

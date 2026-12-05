@@ -3,9 +3,72 @@
 exception Remote_error of string * string
 exception Protocol_error of string
 
-type caller = { pid : int; io : bool }
+type remote = { machine : string; key : string; rpid : int; program : string }
 
-let nobody = { pid = -1; io = false }
+type caller = { pid : int; io : bool; remote : remote option Lazy.t }
+
+let nobody = { pid = -1; io = false; remote = lazy None }
+
+let remote c = try Lazy.force c.remote with _ -> None
+
+(* ---- a caller from another machine (mynos-3vfk.4): its calls come
+   through the IPC bridge, ipcd, which knows, for each channel it opened
+   to a service here, the machine (its key verified) and the program
+   there. A service asks it, through the name "ipc-caller" (protocol
+   caller/1, Caller_protocol below), when the kernel says the caller is
+   the process that registered that name. Written by hand here: Make,
+   below, uses it. ---- *)
+
+let caller_protocol = "caller/1"
+
+let remote_codec =
+  Wire.(conv (fun r -> ((r.machine, r.key), (r.rpid, r.program)))
+          (fun ((machine, key), (rpid, program)) -> { machine; key; rpid; program })
+          (pair (pair (field "machine" string) (field "key" string))
+             (pair (field "pid" int) (field "program" string))))
+
+(* the bridge's pid, asked of the registry at most every 2 s *)
+let bridge = Atomic.make (-1, neg_infinity)
+
+let bridge_pid () =
+  let pid, at = Atomic.get bridge in
+  let now = Mynos.uptime () in
+  if now -. at < 2. then pid
+  else begin
+    let pid = match List.find_opt (fun (n, _, _) -> n = "ipc-caller") (Mynos.registered ()) with
+      | Some (_, _, owner) -> owner
+      | None -> -1
+      | exception _ -> -1 in
+    Atomic.set bridge (pid, now);
+    pid
+  end
+
+(* [ch]: the service's end of the caller's channel; the bridge's end is
+   the next id (the kernel's: the listener's end even, the connector's
+   odd, doc/decisions/identity-and-permissions.md) *)
+let who ch =
+  match Mynos.connect (Mynos.lookup "ipc-caller") with
+  | exception Mynos.Error _ -> None
+  | c ->
+    Fun.protect ~finally:(fun () -> try Mynos.free_channel c with Mynos.Error _ -> ()) (fun () ->
+        let w = Wire.writer () in
+        Wire.write w Wire.string caller_protocol;
+        Wire.write w Wire.int 0;
+        Wire.write w Wire.int ch;
+        Mynos.send c (Wire.contents w);
+        let r = Wire.reader (Mynos.recv ~timeout:10.0 c) in
+        match Wire.read r Wire.int with
+        | 0 -> Wire.read r (Wire.option remote_codec)
+        | _ -> None)
+
+let bridged c = c.pid >= 0 && c.pid = bridge_pid ()
+
+let caller_of_channel ch =
+  match Mynos.channel_peer ch with
+  | exception Mynos.Error _ -> nobody
+  | pid ->
+    let io = match Mynos.process_info pid with Some i -> i.Mynos.io | None -> false in
+    { pid; io; remote = lazy (if pid >= 0 && pid = bridge_pid () then who ch else None) }
 
 type request_doc = {
   case : int;
@@ -164,11 +227,7 @@ module Make (P : PROTOCOL) = struct
       (try
          (* a client that connects and sends nothing must not stop us *)
          let msg = Mynos.recv ~timeout:1.0 ch in
-         let caller =
-           let pid = Mynos.channel_peer ch in
-           match Mynos.process_info pid with
-           | Some i -> { pid; io = i.Mynos.io }
-           | None -> { pid; io = false } in
+         let caller = caller_of_channel ch in
          Mynos.send ch (answer ~caller h msg)
        with Mynos.Error (fn, code) ->
          Mynos.log (Printf.sprintf "%s: %s: %s" P.id fn (Mynos.error_name code)));
@@ -190,13 +249,7 @@ module Make (P : PROTOCOL) = struct
      the client frees its end. A client that makes one call and frees, as
      [call] does, is a session of one call. *)
   let session h ch =
-    let caller =
-      match Mynos.channel_peer ch with
-      | pid ->
-        (match Mynos.process_info pid with
-         | Some i -> { pid; io = i.Mynos.io }
-         | None -> { pid; io = false })
-      | exception Mynos.Error _ -> nobody in
+    let caller = caller_of_channel ch in
     let rec loop () =
       match Mynos.recv ch with
       | msg ->
@@ -254,4 +307,28 @@ module Make (P : PROTOCOL) = struct
       (* (no reply, or not in time: the channel goes, so that a late reply
          is never read as the next call's) *)
       close_session s; raise e
+end
+
+(* caller/1, as the bridge serves it (ipcd, the name "ipc-caller"); its
+   bytes are those [who] writes by hand above *)
+type _ caller_request = Who : int -> remote option caller_request
+
+module Caller_protocol = struct
+  let id = caller_protocol
+  let summary = "The IPC bridge (ipcd): who, on another machine, is behind a channel it \
+                 opened to a service here."
+  let requests = [
+    request ~safe:true 0 "who"
+      "The caller behind the bridge's channel whose other end is this one (the \
+       service's): its machine, the machine's key (verified), its pid and program there."
+      Wire.(field "channel" int) (Wire.option remote_codec) ]
+  type 'a request = 'a caller_request
+  type packed = Request : 'a request -> packed
+  let write_request (type a) w (r : a request) =
+    match r with Who ch -> Wire.write w Wire.int 0; Wire.write w Wire.int ch
+  let read_request r =
+    match Wire.read r Wire.int with
+    | 0 -> Request (Who (Wire.read r Wire.int))
+    | n -> raise (Wire.Error (Printf.sprintf "caller: unknown request %d" n))
+  let reply : type a. a request -> a Wire.t = function Who _ -> Wire.option remote_codec
 end

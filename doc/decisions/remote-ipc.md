@@ -195,8 +195,8 @@ Phase 2: a window of B's program on A's screen, checked with a viewer.
 - Phase 1 touches no service and not the kernel: `ipcd`, the `ipc`
   command, a subsystem in nettools, the registry's name length.
 - Phase 2 adds display/1's translation to the bridge only.
-- Phase 3 may need the registry's or the kernel's help to name a remote
-  caller (an open point).
+- Phase 3 needed neither the registry nor the kernel: the bridge proves
+  machines' keys itself, and services ask it (Phase 3, as built).
 
 ## Decided (the owner, 2026-12-01)
 
@@ -316,3 +316,51 @@ Phase 2: a window of B's program on A's screen, checked with a viewer.
   window gone when B's program ended.
 - Not done: the pointer's shape, the clipboard, and speed: a full
   640 x 480 change is 1.2 MB, about a second over SSH in bytecode.
+
+## Phase 3, as built (2026-12-05, mynos-3vfk.4)
+
+**Who calls.** A service saw every call through the bridge as the
+exporting ipcd's. Now it can ask who is behind it: the machine, by the
+key it proved, and the program there.
+
+- **The machine proves its key to ipcd itself**, not through sshd: the
+  exporting ipcd, which receives sshd's forwarded channels from
+  127.0.0.1, could not know which key had logged in. After its hello it
+  sends a challenge: 32 random bytes and its own key (frame 7). The
+  importing ipcd signs `"mynos-ipc-who/1" ^ nonce ^ the exporter's key`
+  with its machine's key (frame 8), and only if that key is the one its
+  peers file has for that machine: a proof given to one machine is worth
+  nothing to another. The exporter accepts a key of its peers file whose
+  signature holds, and names the link by that peer's name. It does not
+  depend on SSH: it will hold over WireGuard too.
+- **The program**: after each open the importer says the pid and the
+  program's name there (frame 9). The machine is proved; the program is
+  that machine's word.
+- **Older ipcd** ignore frames 7 to 9 either way: their links work, and
+  have no identity.
+- **A service asks the bridge**, under the name `ipc-caller` (protocol
+  caller/1, `Ipc.Caller_protocol`): `Who ch`, `ch` the service's end of
+  the caller's channel; the bridge's end is `ch + 1` (the kernel's ids,
+  doc/decisions/identity-and-permissions.md). `Ipc.caller` has a field
+  `remote`, lazy: asked only when a service looks (`Ipc.remote`), so
+  that the others pay nothing; `Ipc.bridged` says a call came through
+  the bridge, proved or not. Who `ipc-caller` is, the registry says (its
+  owner, asked at most every 2 s). The proof may come after a program's
+  first request: the bridge waits for it a few seconds before it answers
+  that it has none.
+- **What services do with it**, first:
+  - exports per machine: `/disk/ipc/exports` lines `SERVICE MODE
+    [MACHINE...]`; with machines, only those (as their keys proved) may
+    call it; others get `not_allowed`;
+  - llmd counts another machine's use apart (`PROFILE@MACHINE` in
+    `Usage` and `llm -u`) and holds it to `LLM_<NAME>_REMOTE_DAY_COST`
+    a day each, within the profile's own limits;
+  - approvalsd writes beside an asker the machine as its key proved it,
+    or that none was proved.
+- **Tests**: lane h's `sec_ipc_pair`: `tests/ipc/whotest.ml`, A's service
+  `whoami` sees B, B's key, B's pid and program; A's approvalsd names B;
+  A's `clipboard`, exported to a machine c, refused to B. The network
+  test plays a bridge on one machine (`tests/net/fakebridge.ml`): llmd's
+  limit for pi400, its use apart, approvalsd naming it.
+- **Not yet**: permissions by machine in other services (fatfs's files),
+  and a remote caller's own identity beyond its machine (users).

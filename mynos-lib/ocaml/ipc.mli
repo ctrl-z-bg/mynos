@@ -25,13 +25,38 @@ exception Remote_error of string * string
 exception Protocol_error of string
 (** The service's reply was malformed. *)
 
-type caller = { pid : int; io : bool }
+type remote = {
+  machine : string;   (** its name, as this machine's peers file has it *)
+  key : string;       (** the fingerprint of its key, verified by the bridge *)
+  rpid : int;         (** the calling program's pid there *)
+  program : string;   (** and its name *)
+}
+(** A caller on another machine, through the IPC bridge (ipcd;
+    doc/decisions/remote-ipc.md, phase 3). *)
+
+type caller = { pid : int; io : bool; remote : remote option Lazy.t }
 (** Who sent a request: its pid (pids are not reused, so it names one
     process) and whether it has the [io] privilege
-    (doc/decisions/identity-and-permissions.md). *)
+    (doc/decisions/identity-and-permissions.md). A request that came
+    through the IPC bridge has the bridge's pid; [remote] says who is
+    behind it: asked of the bridge when forced ({!remote}), so that a
+    service that does not look pays nothing. [None]: a local caller, or a
+    machine whose bridge proved no key (an older ipcd). *)
 
 val nobody : caller
-(** A caller for tests: pid -1, no privilege. *)
+(** A caller for tests: pid -1, no privilege, local. *)
+
+val remote : caller -> remote option
+(** [Lazy.force c.remote], [None] if the bridge cannot be asked. *)
+
+val bridged : caller -> bool
+(** The request came through the IPC bridge: from another machine,
+    whether or not it proved which ({!remote}). *)
+
+val caller_of_channel : int -> caller
+(** The caller at the other end of a service's channel, as {!Make}'s
+    servers find it (for a service that receives its messages itself). *)
+
 
 (** {2 Descriptions}
 
@@ -177,3 +202,9 @@ module Make (P : PROTOCOL) : sig
   val read_reply : string -> 'a P.request -> 'a
   (** As [call] reads it; [Remote_error]'s service name is [""]. *)
 end
+
+type _ caller_request = Who : int -> remote option caller_request
+
+module Caller_protocol : PROTOCOL with type 'a request = 'a caller_request
+(** caller/1, which the bridge serves as ["ipc-caller"]: [Who ch], the
+    caller behind the bridge's channel whose service end is [ch]. *)
