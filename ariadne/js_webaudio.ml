@@ -10,8 +10,13 @@ let source = {js|
 (function () {
   "use strict";
   const g = globalThis;
-  if (typeof g.__audio !== "function" || typeof g.EventTarget !== "function") return;
-  const A = (op, nums, blobs) => g.__audio(op, nums || [], blobs || []);
+  // jsd's functions and the prelude's, by their private names (__private:
+  // the window's until __init, which runs after this)
+  if (typeof g.__private !== "function") return;
+  const $audio = g.__private("__audio"), $dom = g.__private("__dom"), $sid = g.__private("__sid"),
+    $mediaRoute = g.__private("__mediaRoute");
+  if (typeof g[$audio] !== "function" || typeof g.EventTarget !== "function") return;
+  const A = (op, nums, blobs) => g[$audio](op, nums || [], blobs || []);
   const DE = (m, n) => new g.DOMException(m, n);
   const S = new WeakMap();                 // an object's state
   const st = o => S.get(o);
@@ -1003,7 +1008,7 @@ let source = {js|
       const s = makeNode(this, ctx, K.mediasrc, 0, { nin: 0 }, null);
       s.el = el;
       routed.add(el);
-      g.__mediaRoute(el, s.id);
+      g[$mediaRoute](el, s.id);
     }
     get mediaElement() { return st(this).el; }
   }
@@ -1331,7 +1336,7 @@ let source = {js|
   let autoplay = null;
   const allowed = () => {
     try { if (g.navigator.userActivation.hasBeenActive) return true; } catch (e) {}
-    if (autoplay === null) { try { autoplay = g.__dom("mediaAutoplay", g.__sid)[0] === "1"; } catch (e) { autoplay = false; } }
+    if (autoplay === null) { try { autoplay = g[$dom]("mediaAutoplay", g[$sid])[0] === "1"; } catch (e) { autoplay = false; } }
     return autoplay;
   };
 

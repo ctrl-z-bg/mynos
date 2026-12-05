@@ -14,10 +14,11 @@ let source = {js|
   // __private: QuickJS's private symbols, one a name for every realm of the
   // page), which a page's scripts neither list nor reach, as an engine
   // keeps its own (WebIDL: a platform object has no own properties but its
-  // unforgeable ones); __private and __privateKeys then taken from the
-  // page's window
+  // unforgeable ones); __private and __privateKeys taken from the page's
+  // window by __init (and a worker's by __initWorker), once webaudio.js has
+  // taken them too, before any of the page's scripts
   const newPrivate = globalThis.__private, privateKeys = globalThis.__privateKeys;
-  delete globalThis.__private; delete globalThis.__privateKeys;
+  const forgetPrivate = () => { delete globalThis.__private; delete globalThis.__privateKeys; };
   const privateNames = new Map();
   const privateName = k => { let s = privateNames.get(k); if (s === undefined) privateNames.set(k, s = newPrivate(k)); return s; };
   const $abort = privateName("__abort"), $abortAlg = privateName("__abortAlg"),
@@ -180,6 +181,32 @@ let source = {js|
     $writeAlg = privateName("__writeAlg"), $writeReqs = privateName("__writeReqs"),
     $writer = privateName("__writer"), $xfer = privateName("__xfer");
 
+  // (the entries Ariadne and jsd call, Js.run's and call_global's, and
+  // jsd's own functions: the window's under these names, not a page's)
+  const $afterScripts = privateName("__afterScripts"), $animationEvent = privateName("__animationEvent"),
+    $beginScript = privateName("__beginScript"), $broadcast = privateName("__broadcast"),
+    $callerCtx = privateName("__callerCtx"), $crypto = privateName("__crypto"), $ctxId = privateName("__ctxId"),
+    $dom = privateName("__dom"), $downloadHyperlink = privateName("__downloadHyperlink"),
+    $elementScrolled = privateName("__elementScrolled"), $endScript = privateName("__endScript"),
+    $evalScript = privateName("__evalScript"), $event = privateName("__event"),
+    $fetchModule = privateName("__fetchModule"), $focusTo = privateName("__focusTo"),
+    $followHyperlink = privateName("__followHyperlink"), $fsUserExit = privateName("__fsUserExit"),
+    $htmlDDA = privateName("__htmlDDA"), $implicitSubmit = privateName("__implicitSubmit"),
+    $importMapScript = privateName("__importMapScript"), $importMeta = privateName("__importMeta"),
+    $initWorker = privateName("__initWorker"), $inputEvent = privateName("__inputEvent"),
+    $loadsDone = privateName("__loadsDone"), $mediaControl = privateName("__mediaControl"),
+    $mediaRoute = privateName("__mediaRoute"), $microtaskCheckpoint = privateName("__microtaskCheckpoint"),
+    $mse = privateName("__mse"), $parseEnded = privateName("__parseEnded"),
+    $pendingTimers = privateName("__pendingTimers"), $perfCss = privateName("__perfCss"),
+    $pointer = privateName("__pointer"), $portMessage = privateName("__portMessage"),
+    $random = privateName("__random"), $realm = privateName("__realm"), $realmGlobal = privateName("__realmGlobal"),
+    $relaid = privateName("__relaid"), $resized = privateName("__resized"),
+    $resolveModule = privateName("__resolveModule"), $runModule = privateName("__runModule"),
+    $runModuleScript = privateName("__runModuleScript"), $runTimers = privateName("__runTimers"),
+    $scrolled = privateName("__scrolled"), $sid = privateName("__sid"), $submitFrom = privateName("__submitFrom"),
+    $unhandledRejection = privateName("__unhandledRejection"), $wheel = privateName("__wheel"),
+    $windowLoad = privateName("__windowLoad"), $workerError = privateName("__workerError"),
+    $workerMessage = privateName("__workerMessage");
   // Object.assign and Object.defineProperties, the private names' too
   const assignAll = (t, ...ss) => {
     for (const s of ss) if (s !== null && s !== undefined) { Object.assign(t, s); for (const k of privateKeys(s)) t[k] = s[k]; }
@@ -196,7 +223,7 @@ let source = {js|
   // the engine's eval and Function, for the prelude's own use (a page's
   // Content Security Policy may take the page's away)
   const realEval = globalThis.eval, RealFunction = Function;
-  const raw = globalThis.__dom;
+  const raw = globalThis[$dom];
   // the page's session first; the DOM's errors thrown as the DOMExceptions
   // they are ("DOMException:Name:message", or "Name: message")
   const exceptionNames = new Set(["IndexSizeError", "HierarchyRequestError", "WrongDocumentError", "InvalidCharacterError",
@@ -288,10 +315,10 @@ let source = {js|
         if (ops && sh[$synced]) {
           const a = [];
           for (const o of ops) if (o.t !== undefined) a.push("i", String(o.i), o.t); else a.push("d", String(o.i));
-          if (raw("sheetOps", g.__sid, sh[$owner][$h], sh[$base], ...a)[0] === "1") continue;
+          if (raw("sheetOps", g[$sid], sh[$owner][$h], sh[$base], ...a)[0] === "1") continue;
         }
-        if (sh[$disabled]) { sh[$synced] = false; raw("setSheetText", g.__sid, sh[$owner][$h], sh[$base], ""); }
-        else { raw("sheetRules", g.__sid, sh[$owner][$h], sh[$base], ...sh[$rules].map(r => r.cssText)); sh[$synced] = true; }
+        if (sh[$disabled]) { sh[$synced] = false; raw("setSheetText", g[$sid], sh[$owner][$h], sh[$base], ""); }
+        else { raw("sheetRules", g[$sid], sh[$owner][$h], sh[$base], ...sh[$rules].map(r => r.cssText)); sh[$synced] = true; }
       } catch (e) {}
     }
   };
@@ -315,7 +342,7 @@ let source = {js|
         && String(typed.getAttribute("loading")).toLowerCase() === "lazy") lazyOnce.add(a[0]);
     const selBefore = typed && typed.localName === "input" ? selApplies(typed) : null;
     let r;
-    try { r = raw(op, g.__sid, ...a); }
+    try { r = raw(op, g[$sid], ...a); }
     catch (e) {
       const m = e && typeof e.message === "string" ? e.message : "";
       const k = /^DOMException:(\w+):([\s\S]*)$/.exec(m) || /^(\w+): ([\s\S]*)$/.exec(m);
@@ -653,7 +680,7 @@ let source = {js|
       g.setTimeout(() => el.dispatchEvent(new Event("scroll")), 0);
   }
   // the user scrolled one (Ariadne): its scroll event
-  g.__elementScrolled = function (h, type, name) { wrap(h, type, name).dispatchEvent(new Event("scroll")); };
+  g[$elementScrolled] = function (h, type, name) { wrap(h, type, name).dispatchEvent(new Event("scroll")); };
   // the offsets ([axis] 0: left, 1: top) of the scroll containers from an
   // element's parent up to [upto] (the root's not counted)
   function scrolledBetween(el, upto, axis) {
@@ -1296,7 +1323,7 @@ let source = {js|
       g[$refreshNames]();
       // (run as a script, the HTML Standard's classic script: its global
       // declarations the realm's; its bytecode from jsd's cache when met before)
-      try { if (typeof __evalScript === "function") __evalScript(code, src || (g.location ? g.location.href : "inline")); else (0, realEval)(code); }
+      try { if (typeof g[$evalScript] === "function") g[$evalScript](code, src || (g.location ? g.location.href : "inline")); else (0, realEval)(code); }
       catch (e) { console.error("script " + (src || "inline") + ": " + String(e) + (e && e.stack ? "\n" + e.stack : "")); }
       g[$currentScript] = before;
     }
@@ -1330,7 +1357,7 @@ let source = {js|
     if (s[$started]) return;
     s[$started] = true;
     const type = (s.getAttribute("type") || "").trim().toLowerCase();
-    if (type === "importmap") { g.__importMapScript(s[$h]); return; }
+    if (type === "importmap") { g[$importMapScript](s[$h]); return; }
     if (type === "module") {
       // a module script a script put in: as soon as it can (in order, if
       // not async)
@@ -1457,7 +1484,7 @@ let source = {js|
     }
     return null;
   }
-  g.__resolveModule = function (spec, base) {
+  g[$resolveModule] = function (spec, base) {
     const ref = String(base).replace(inlineMark, "");
     const asURL = urlLike(spec, ref), normalized = asURL !== null ? asURL : spec;
     for (const [scope, entries] of importMap.scopes)
@@ -1481,13 +1508,13 @@ let source = {js|
     let m, n = 0;
     while ((m = importRe.exec(code)) !== null && n < 64) {
       let u;
-      try { u = g.__resolveModule(m[2], url); } catch (e) { continue; }
+      try { u = g[$resolveModule](m[2], url); } catch (e) { continue; }
       if (typeof u !== "string" || !/^https?:/.test(u) || modulesAsked.has(u)) continue;
       modulesAsked.add(u); n++;
       try { D("prefetchModule", u); } catch (e) {}
     }
   };
-  g.__fetchModule = function (url) {
+  g[$fetchModule] = function (url) {
     modulesAsked.add(String(url));
     const r = request("GET", url, null, null, "cors");
     if (!(r.status >= 200 && r.status < 300)) throw new TypeError("module " + url + ": " + r.status + " " + r.statusText);
@@ -1497,9 +1524,9 @@ let source = {js|
     prefetchImports(r.body, String(url));
     return r.body;
   };
-  g.__importMeta = function (meta, url) {
+  g[$importMeta] = function (meta, url) {
     meta.url = url;
-    meta.resolve = spec => g.__resolveModule(String(spec), url);
+    meta.resolve = spec => g[$resolveModule](String(spec), url);
   };
   // an import map's text, parsed (its keys and addresses normalized), then
   // merged into the window's (what it has already stays)
@@ -1539,7 +1566,7 @@ let source = {js|
     }
     importMap.scopes.sort((a, b) => a[0] < b[0] ? 1 : a[0] > b[0] ? -1 : 0);
   }
-  g.__importMapScript = function (h) {
+  g[$importMapScript] = function (h) {
     const s = one(D("node", h));
     s[$started] = true;
     if (s.hasAttribute("src")) { g.setTimeout(() => s.dispatchEvent(new Event("error")), 0); return; }
@@ -1552,7 +1579,7 @@ let source = {js|
     s[$started] = true;
     let code, name, metaUrl;
     if (url) {
-      try { code = g.__fetchModule(url); }
+      try { code = g[$fetchModule](url); }
       catch (e) { console.warn(String(e && e.message || e)); s.dispatchEvent(new Event("error")); return; }
       name = metaUrl = url;
     } else {
@@ -1563,13 +1590,13 @@ let source = {js|
     const before = g[$currentScript];
     g[$currentScript] = null;
     try {
-      const p = g.__runModule(code, name, metaUrl);
+      const p = g[$runModule](code, name, metaUrl);
       if (p && typeof p.then === "function") p.then(null, e => g.reportError(e));
     } catch (e) { g.reportError(e); }
     finally { g[$currentScript] = before; }
     if (url) s.dispatchEvent(new Event("load"));
   }
-  g.__runModuleScript = function (h, url) {
+  g[$runModuleScript] = function (h, url) {
     clock.n++; treeClock.n++;
     if (mutationObservers.length) notifyObservers();
     ceAfterMutation();
@@ -1579,7 +1606,7 @@ let source = {js|
   // the parse ended (Ariadne): interactive, while defer scripts run
   // a CSS animation's event on its element (CSS Animations 3), as the
   // window's restyle met it
-  g.__animationEvent = function (h, type, name, elapsed) {
+  g[$animationEvent] = function (h, type, name, elapsed) {
     const el = one(D("node", h));
     if (!el) return;
     // (a transition's: a TransitionEvent, its propertyName the property)
@@ -1588,7 +1615,7 @@ let source = {js|
     else
       el.dispatchEvent(new g.AnimationEvent(type, { bubbles: true, cancelable: false, animationName: name, elapsedTime: elapsed }));
   };
-  g.__parseEnded = function () {
+  g[$parseEnded] = function () {
     // (the parser changed the tree since its last script: the reads kept
     // and the window's names made again, observers told)
     clock.n++; treeClock.n++;
@@ -1598,7 +1625,7 @@ let source = {js|
     if (mediaScan) mediaScan(null);
     if (g[$readyState] === "loading") g[$readyState] = "interactive";
   };
-  g.__beginScript = function (h) {
+  g[$beginScript] = function (h) {
     // the parser changed the tree meanwhile; then the microtask checkpoint
     // before a parser's script: observers told of its insertions
     clock.n++; treeClock.n++;
@@ -1612,7 +1639,7 @@ let source = {js|
     g[$currentScript] = s;
     g[$refreshNames]();
   };
-  g.__endScript = function (h, ev) {
+  g[$endScript] = function (h, ev) {
     g[$currentScript] = null;
     if (ev) one(D("node", h)).dispatchEvent(new Event(ev));
   };
@@ -2132,8 +2159,8 @@ let source = {js|
   // (a 10 ms one whose callback takes 150 ms) runs back to back but lets
   // the other timers, due meanwhile, have their turn, as in browsers.
   let until = 0, advanced = 0;
-  g.__pendingTimers = () => timers.length;
-  g.__runTimers = function (ms) {
+  g[$pendingTimers] = () => timers.length;
+  g[$runTimers] = function (ms) {
     if (g[$refreshNames]) g[$refreshNames]();
     if (ms > 0) { const more = Math.max(0, ms - advanced); advanced = 0; until = Math.max(until, now) + more; }
     else if (until < now) until = now;
@@ -2151,7 +2178,7 @@ let source = {js|
       catch (e) { console.error(String(e) + (e && e.stack ? "\n" + e.stack : "")); }
       // (each callback a task: the microtask checkpoint after it, before
       // the next one, as HTML's event loop has it)
-      if (typeof g.__microtaskCheckpoint === "function") g.__microtaskCheckpoint();
+      if (typeof g[$microtaskCheckpoint] === "function") g[$microtaskCheckpoint]();
       const spent = Date.now() - t0;
       if (spent > 0) {
         now += spent; advanced += spent;
@@ -2421,12 +2448,12 @@ let source = {js|
     } else send();
   }
   // the window's: a submit button the user activated; Enter in a field
-  g.__submitFrom = function (h) {
+  g[$submitFrom] = function (h) {
     const b = one(D("node", h));
     const f = b && b.form;
     if (f && !b.matches(":disabled")) submitForm(f, b, false);
   };
-  g.__implicitSubmit = function (h) {
+  g[$implicitSubmit] = function (h) {
     const field = one(D("node", h)), f = field && field.form;
     if (!f) return;
     // its default button (the first submit button), clicked; none: the form
@@ -2483,7 +2510,7 @@ let source = {js|
     if (u.protocol === "data:" || u.origin === g.location.origin) { D("download", u.href, name || ""); return true; }
     return false;
   }
-  g.__downloadHyperlink = (href, name) => downloadHyperlink(href, name);
+  g[$downloadHyperlink] = (href, name) => downloadHyperlink(href, name);
   function activate(el, ev, s) {
     const ln = el.localName;
     if (ln === "input") {
@@ -3092,11 +3119,11 @@ let source = {js|
     terminate() { D("workerEnd", this[$id]); workers.delete(this[$id]); }
   }
   g.Worker = Worker;
-  g.__workerMessage = function (id, json) {
+  g[$workerMessage] = function (id, json) {
     const w = workers.get(id);
     if (w) { const { data, ports } = unwrap(json); w.dispatchEvent(messageEvent({ data, ports })); }
   };
-  g.__workerError = function (id, message) {
+  g[$workerError] = function (id, message) {
     const w = workers.get(id);
     if (!w) return;
     const e = new Event("error", { cancelable: true });
@@ -3106,8 +3133,9 @@ let source = {js|
   // in a worker: the global a worker's (the WorkerGlobalScope: self, its
   // location, postMessage to its page, importScripts, close; no window, no
   // document)
-  g.__initWorker = function (url, sid) {
-    g.__sid = String(sid);
+  g[$initWorker] = function (url, sid) {
+    forgetPrivate();
+    g[$sid] = String(sid);
     for (const k of ["window", "document", "parent", "top", "frames", "frameElement", "alert", "confirm", "prompt", "open",
                      "localStorage", "sessionStorage", "getComputedStyle", "scrollTo", "scrollBy", "scroll", "innerWidth",
                      "innerHeight", "outerWidth", "outerHeight", "scrollX", "scrollY", "pageXOffset", "pageYOffset",
@@ -3133,7 +3161,7 @@ let source = {js|
         (0, realEval)(r.body);
       }
     };
-    g.__message = function (json) {
+    g[$message] = function (json) {
       const { data, ports } = unwrap(json);
       g.dispatchEvent(messageEvent({ data, ports }));
     };
@@ -3178,11 +3206,11 @@ let source = {js|
         throw new g.DOMException("getRandomValues: an integer array is needed", "TypeMismatchError");
       if (a.byteLength > 65536)
         throw new g.DOMException("getRandomValues: at most 65536 bytes", "QuotaExceededError");
-      new Uint8Array(a.buffer, a.byteOffset, a.byteLength).set(new Uint8Array(__random(a.byteLength)));
+      new Uint8Array(a.buffer, a.byteOffset, a.byteLength).set(new Uint8Array(g[$random](a.byteLength)));
       return a;
     }
     randomUUID() {
-      const b = new Uint8Array(__random(16));
+      const b = new Uint8Array(g[$random](16));
       b[6] = (b[6] & 0x0f) | 0x40; b[8] = (b[8] & 0x3f) | 0x80;   // version 4, RFC 4122's variant
       const h = [...b].map(x => x.toString(16).padStart(2, "0")).join("");
       return h.slice(0, 8) + "-" + h.slice(8, 12) + "-" + h.slice(12, 16) + "-" + h.slice(16, 20) + "-" + h.slice(20);
@@ -3201,7 +3229,7 @@ let source = {js|
   const wcErr = (name, msg) => new g.DOMException(msg, name);
   // a failure of jsd's: its message names the DOMException
   const wcCall = (...a) => {
-    try { return __crypto(...a); }
+    try { return g[$crypto](...a); }
     catch (e) {
       const m = /^(\w+Error): (.*)$/.exec(e && e.message || "");
       throw m ? wcErr(m[1], m[2]) : e;
@@ -3434,14 +3462,14 @@ let source = {js|
     if (isAes(n)) {
       checkUsages(usages, aesUsages(n));
       if (![128, 192, 256].includes(a.length)) throw wcErr("OperationError", "an AES key is 128, 192 or 256 bits");
-      return makeKey("secret", extractable, { name: n, length: a.length }, usages, { raw: u8(__random(a.length / 8)) });
+      return makeKey("secret", extractable, { name: n, length: a.length }, usages, { raw: u8(g[$random](a.length / 8)) });
     }
     if (n === "HMAC") {
       checkUsages(usages, ["sign", "verify"]);
       let len = a.length;
       if (len === undefined) len = hashBits[a.hash.name];
       else if (len === 0) throw wcErr("OperationError", "an HMAC key of 0 bits");
-      const raw = u8(__random(Math.ceil(len / 8)));
+      const raw = u8(g[$random](Math.ceil(len / 8)));
       if (len % 8) raw[raw.length - 1] &= 0xff << (8 - len % 8);
       return makeKey("secret", extractable, { name: n, hash: a.hash, length: len }, usages, { raw });
     }
@@ -3459,7 +3487,7 @@ let source = {js|
     }
     if (n === "Ed25519") {
       checkUsages(usages, ["sign", "verify"]);
-      const d = u8(__random(32)), Q = u8(wcCall("ed_public", d)), alg = { name: n };
+      const d = u8(g[$random](32)), Q = u8(wcCall("ed_public", d)), alg = { name: n };
       return { publicKey: makeKey("public", true, alg, usages.filter(u => u === "verify"), { crv: n, Q }),
                privateKey: makeKey("private", extractable, alg, usages.filter(u => u === "sign"), { crv: n, d, Q }) };
     }
@@ -5169,14 +5197,14 @@ let source = {js|
   }
   // the page laid out anew (Ariadne calls it): the observers look again,
   // as at each of the Standard's rendering updates
-  g.__relaid = function () {
+  g[$relaid] = function () {
     if (g[$flushAutofocus]) g[$flushAutofocus]();
     if (!observers.size) return;
     for (const o of [...observers]) o[$check]();
   };
   // the page scrolled: the observers, and scroll events (the document's,
   // bubbling to the window)
-  g.__scrolled = function () {
+  g[$scrolled] = function () {
     for (const o of [...observers]) o[$check]();
     if (g.document) g.document.dispatchEvent(new Event("scroll", { bubbles: true }));
   };
@@ -5369,21 +5397,21 @@ let source = {js|
       // a realm made now: its prelude, its init (the frame's page's, or a
       // fresh iframe's initial about:blank)
       const made = ([sid, url, w, h]) => {
-        const cw = g.__realm();
+        const cw = g[$realm]();
         Object.defineProperty(cw, $sharedObjects, { value: objects, configurable: true, writable: true, enumerable: false });
         for (const src of prelude()) cw.eval(src);
-        cw.__init(url, +w, +h, +sid, true, g.__ctxId, this[$h], this.getAttribute("name") || "");
-        D("frameRealmCx", sid, String(cw.__ctxId));
+        cw[$init](url, +w, +h, +sid, true, g[$ctxId], this[$h], this.getAttribute("name") || "");
+        D("frameRealmCx", sid, String(cw[$ctxId]));
         return cw;
       };
       const r = D("frameWindow", this[$h]);
-      if (r[0] === "ctx" && typeof g.__realmGlobal === "function") { const w = g.__realmGlobal(+r[1]); if (w) return w; }
-      if (r[0] === "new" && typeof g.__realm === "function") return made(r.slice(1));
+      if (r[0] === "ctx" && typeof g[$realmGlobal] === "function") { const w = g[$realmGlobal](+r[1]); if (w) return w; }
+      if (r[0] === "new" && typeof g[$realm] === "function") return made(r.slice(1));
       const b = D("frameRealm", this[$h]);
-      if (b.length >= 4 && typeof g.__realm === "function") return made(b);
+      if (b.length >= 4 && typeof g[$realm] === "function") return made(b);
       return proxyFor("frame:" + this[$h]);
     } },
-    contentDocument: { configurable: true, get() { const w = this.contentWindow; return w && !crossOriginWindows.has(w) && w.__ctxId !== undefined && w.document ? w.document : null; } } });
+    contentDocument: { configurable: true, get() { const w = this.contentWindow; return w && !crossOriginWindows.has(w) && w[$ctxId] !== undefined && w.document ? w.document : null; } } });
   const field = [["name", "s"], ["disabled", "b"], ["autocomplete", "s"], ["required", "b"], ["readOnly", "b", "readonly"],
     ["placeholder", "s"]];
   const input = iface("HTMLInputElement", ["INPUT"], field.concat([["accept", "s"], ["alt", "s"], ["src", "u"],
@@ -5632,7 +5660,7 @@ let source = {js|
             mediaMuted(el) ? "1" : "0"); } catch (e) {}
   };
   // a click on its controls (the window's): its own steps, as the user's
-  g.__mediaControl = function (h, action, frac) {
+  g[$mediaControl] = function (h, action, frac) {
     const el = one(D("node", h));
     if (!isMediaElement(el)) return;
     if (action === "toggle") { if (el.paused) el.play().catch(() => {}); else el.pause(); }
@@ -5659,7 +5687,7 @@ let source = {js|
   const mediaDelay = (el, on) => {
     if (on) { mediaDelaying.add(el); return; }
     if (!mediaDelaying.delete(el) || mediaDelaying.size > 0 || !mediaLoadWanted) return;
-    g.setTimeout(() => { if (mediaDelaying.size === 0 && mediaLoadWanted) { mediaLoadWanted = false; g.__windowLoad(); } }, 0);
+    g.setTimeout(() => { if (mediaDelaying.size === 0 && mediaLoadWanted) { mediaLoadWanted = false; g[$windowLoad](); } }, 0);
   };
   // (the load event a task too: after the media tasks queued before it,
   // once: those queued later, by a playing element's polls, come after it)
@@ -5668,7 +5696,7 @@ let source = {js|
     if (mediaDelaying.size > 0) return (mediaLoadWanted = true);
     if (mediaQueued > 0 && !mediaLoadQueued) {
       mediaLoadQueued = true;
-      g.setTimeout(() => g.__windowLoad(), 0);
+      g.setTimeout(() => g[$windowLoad](), 0);
       return true;
     }
     return false;
@@ -6749,7 +6777,7 @@ let source = {js|
   // MediaSource's object URL attaches it (its session plays from the
   // track buffers); its readyState, buffered, seekable and duration follow
   // the SourceBuffers ----
-  const MS = (op, nums, blobs) => g.__mse(op, nums || [], blobs || []);
+  const MS = (op, nums, blobs) => g[$mse](op, nums || [], blobs || []);
   const mseKey = {};
   const mseUrls = new Map();               // object URL -> MediaSource
   const msTask = f => g.setTimeout(f, 0);
@@ -7322,7 +7350,7 @@ let source = {js|
   // a source put in: the algorithms above
   // (for the Web Audio API's MediaElementAudioSourceNode: the element's
   // sound into its node, mediad's, now and for each resource after)
-  g.__mediaRoute = (el, node) => {
+  g[$mediaRoute] = (el, node) => {
     const s = mediaOf(el);
     s.route = node;
     if (s.res !== null) MR("mediaRoute", s.res, String(node));
@@ -9253,7 +9281,7 @@ let source = {js|
   // [__remote], the partner's global id: its messages go through Ariadne
   const portsById = new Map();
   let portSeq = 0;
-  const portId = p => p[$gid] || (p[$gid] = (g.__sid || "0") + "." + (++portSeq));
+  const portId = p => p[$gid] || (p[$gid] = (g[$sid] || "0") + "." + (++portSeq));
   class MessagePort extends EventTarget {
     constructor() { super(); this[$other] = null; this[$remote] = null; this[$started] = false; this[$queue] = []; this[$onmessage] = null; this[$closed] = false; }
     get onmessage() { return this[$onmessage]; }
@@ -9335,7 +9363,7 @@ let source = {js|
     return { data: m.u ? undefined : m.d, ports };
   }
   // a message for one of this context's ports
-  g.__portMessage = function (gid, json) {
+  g[$portMessage] = function (gid, json) {
     const port = portsById.get(gid);
     if (!port || port[$closed]) return;
     const { data, ports } = unwrap(json);
@@ -9358,7 +9386,7 @@ let source = {js|
     constructor(type, init) { super(type, init); this.promise = init && init.promise; this.reason = init && init.reason; }
   }
   g.PromiseRejectionEvent = PromiseRejectionEvent;
-  g.__unhandledRejection = function (promise, reason) {
+  g[$unhandledRejection] = function (promise, reason) {
     const e = new PromiseRejectionEvent("unhandledrejection", { cancelable: true, promise, reason });
     if (g.dispatchEvent(e))
       console.error("Uncaught (in promise) " + String(reason) + (reason && reason.stack ? "\n" + reason.stack : ""));
@@ -9907,7 +9935,7 @@ let source = {js|
       loaderEntry(url, el.localName === "image" ? "img" : el.localName);
     };
     // resources the page's sheets fetched (Ariadne's: backgrounds, fonts)
-    g.__perfCss = urls => { for (const u of urls) loaderEntry(u, "css"); };
+    g[$perfCss] = urls => { for (const u of urls) loaderEntry(u, "css"); };
     function loaderEntry(url, initiator) {
       if (!url || /^(data|blob|about|javascript):/.test(String(url))) return;
       // its times, from Ariadne's loader (ms ago, as the clocks differ);
@@ -10029,9 +10057,9 @@ let source = {js|
     transfer = opts ? opts.transfer : transfer;
     target = target === undefined ? "/" : String(target);
     let caller = g;
-    if (typeof g.__callerCtx === "function" && typeof g.__realmGlobal === "function") {
-      const id = g.__callerCtx(1);
-      if (id >= 0 && id !== g.__ctxId) caller = g.__realmGlobal(id) || g;
+    if (typeof g[$callerCtx] === "function" && typeof g[$realmGlobal] === "function") {
+      const id = g[$callerCtx](1);
+      if (id >= 0 && id !== g[$ctxId]) caller = g[$realmGlobal](id) || g;
     }
     const callerOrigin = caller.location.origin;
     if (target !== "*") {
@@ -10057,7 +10085,7 @@ let source = {js|
   };
   // a message from another frame: [source] "parent", "top", or
   // "frame:" + the iframe's handle here
-  g.__message = function (json, origin, source) {
+  g[$message] = function (json, origin, source) {
     const { data, ports } = unwrap(json);
     let src = null;
     if (source === "parent") src = g.parent;
@@ -10535,7 +10563,7 @@ let source = {js|
     close() { this[$closed] = true; channels.delete(this); }
   }
   g.BroadcastChannel = BroadcastChannel;
-  g.__broadcast = function (name, json, origin) {
+  g[$broadcast] = function (name, json, origin) {
     for (const c of channels) if (c.name === name && !c[$closed])
       c.dispatchEvent(messageEvent({ data: unwrap(json).data, origin }));
   };
@@ -11663,7 +11691,7 @@ let source = {js|
   g[$wantFrame] = () => { if (!rafTimer) rafTimer = g.setTimeout(runFrame, 16); };
   // the viewport resized (the window's): the resize steps, at the next frame
   let resizePending = false;
-  g.__resized = () => { resizePending = true; g[$wantFrame](); };
+  g[$resized] = () => { resizePending = true; g[$wantFrame](); };
   function runFrame() {
     rafTimer = 0;
     frameStable = false;
@@ -13344,11 +13372,11 @@ let source = {js|
       has(t, k) { return isIndex(k) ? +k < els().length : (k in t) || (typeof k === "string" && HTMLAllCollection.prototype.namedItem.call(p, k) !== null); },
       apply(t, self, args) { return args.length ? HTMLAllCollection.prototype.item.call(p, args[0]) : null; },
     });
-    g.__htmlDDA(p);
+    g[$htmlDDA](p);
     allCollections.set(doc, p);
     return p;
   };
-  if (typeof g.__htmlDDA === "function") {
+  if (typeof g[$htmlDDA] === "function") {
     Object.defineProperty(Document.prototype, "all", { configurable: true, enumerable: true, get() { return allCollectionOf(this); } });
     g.HTMLAllCollection = HTMLAllCollection;
   }
@@ -13881,7 +13909,7 @@ let source = {js|
   // shadow-including inclusive ancestor focused (a host that delegates
   // focus: its first focusable descendant); none: the viewport (the
   // focused element blurred)
-  g.__focusTo = function (h) {
+  g[$focusTo] = function (h) {
     let el = h ? one(D("node", h)) : null;
     while (el && !focusable(el)) {
       const d = delegate(el);
@@ -14131,7 +14159,7 @@ let source = {js|
         // first frame of that name, only if its document is same origin
         // with this window: a real window of this runtime, not a proxy)
         const f = one(D("namedFrame", g.document[$h], n));
-        if (f) { const w = f.contentWindow; if (w && !crossOriginWindows.has(w) && w.__ctxId !== undefined) return w; }
+        if (f) { const w = f.contentWindow; if (w && !crossOriginWindows.has(w) && w[$ctxId] !== undefined) return w; }
         const r = nodesOf(D("namedGet", g.document[$h], n));
         return r.length === 0 ? undefined : r.length === 1 ? r[0] : collection(HTMLCollection, () => r, false);
       }, set(v) {
@@ -14355,8 +14383,9 @@ let source = {js|
   };
   g[$readyState] = "loading";
 
-  g.__init = function (url, width, height, sid, framed, parentCtx, frameHandle, frameName) {
-    g.__sid = String(sid);
+  g[$init] = function (url, width, height, sid, framed, parentCtx, frameHandle, frameName) {
+    forgetPrivate();
+    g[$sid] = String(sid);
     // a frame's window.name: its browsing context's name, its iframe's name
     // when its navigable was made (the HTML Standard)
     if (framed && typeof frameName === "string") g.name = frameName;
@@ -14364,7 +14393,7 @@ let source = {js|
     // window (a realm of this runtime), else proxies; its iframe element,
     // the parent's, if it may see it
     if (framed) {
-      const p = parentCtx >= 0 && typeof g.__realmGlobal === "function" ? g.__realmGlobal(parentCtx) : undefined;
+      const p = parentCtx >= 0 && typeof g[$realmGlobal] === "function" ? g[$realmGlobal](parentCtx) : undefined;
       if (p) {
         g.parent = p; g.top = p.top;
         // one agent: one tree clock (the live collections' caches)
@@ -14848,7 +14877,7 @@ let source = {js|
     // (the window's: a hyperlink the user followed in this page's own
     // browsing context, a form it submitted: the navigate algorithm here)
     g[$abortNavigation] = () => abortOngoing(new g.DOMException("the navigation was stopped", "AbortError"));
-    g.__followHyperlink = function (href, sourceH) {
+    g[$followHyperlink] = function (href, sourceH) {
       let u;
       try { u = resolveUrl(href); } catch (e) { return; }
       const src = sourceH ? one(D("node", sourceH)) : null;
@@ -14877,6 +14906,8 @@ let source = {js|
     g.document = one(D("document"));
     // (its permission to be fullscreen, as its iframe says now)
     if (g[$fsSnapshot]) g[$fsSnapshot]();
+    // (WPT's runner's hooks, when Ariadne is the runner's)
+    installTestDriver();
     // the page's own scripts: Ariadne runs them
     // (the platform's functions built-in from here: the page's own are not)
     brandNodeInterfaces();
@@ -15589,7 +15620,7 @@ let source = {js|
     fsExit(g.document, null);
   };
   // the user's exit (Escape, the window's): the top document's
-  g.__fsUserExit = () => { fs.fullyExit(); };
+  g[$fsUserExit] = () => { fs.fullyExit(); };
   g[$fsActive] = () => (fs.element() ? "1" : "0");
   Element.prototype.requestFullscreen = function (options) { return fsRequest(this, options, false); };
   // (the native controls' button: the user's own act)
@@ -15627,8 +15658,16 @@ let source = {js|
       set(v) { (this[$on] || (this[$on] = {}))[h] = typeof v === "function" ? v : null; } });
   // WebDriver's Element Click for WPT's testdriver.js (its vendor file,
   // the runner's: ARIADNE_TESTDRIVER only): the user's press, release and
-  // click at (x, y) on the element, their user activation
-  g.__ariadneTestDriver = () => { try { return D("testDriver")[0] === "1"; } catch (e) { return false; } };
+  // click at (x, y) on the element, their user activation. (On the
+  // window only when Ariadne is the runner's, put there by __init, the
+  // page's DOM there: a page sees neither)
+  const installTestDriver = () => {
+    let on = false;
+    try { on = D("testDriver")[0] === "1"; } catch (e) {}
+    if (!on) return;
+    g.__ariadneTestDriver = () => true;
+    g.__ariadneClick = testClick;
+  };
   // (the activation notification, the HTML Standard's: the element's
   // window, its ancestors' and its same-origin descendants', those this
   // runtime has)
@@ -15652,8 +15691,7 @@ let source = {js|
     }
     try { activateDown(g); } catch (e) {}
   };
-  g.__ariadneClick = (el, x, y) => {
-    if (!g.__ariadneTestDriver()) throw new Error("not the test runner's");
+  const testClick = (el, x, y) => {
     const w = el.ownerDocument && el.ownerDocument.defaultView;
     ((w && w[$ariadneActivate]) || g[$ariadneActivate])();
     const base = { bubbles: true, cancelable: true, composed: true, view: g, clientX: x, clientY: y, screenX: x, screenY: y,
@@ -15665,7 +15703,7 @@ let source = {js|
     fire(new MouseEvent("mouseup", { ...base, buttons: 0 }));
     fire(new PointerEvent("click", { ...base, buttons: 0 }));
   };
-  g.__event = function (h, type, name, what, x, y) {
+  g[$event] = function (h, type, name, what, x, y) {
     g[$refreshNames]();
     const n = wrap(h, type, name);
     let ev;
@@ -15696,7 +15734,7 @@ let source = {js|
   // the user's edit of a text control (Input Events 2, UI Events): before
   // it, beforeinput (cancelable: canceled, no edit), after it, input; each
   // with its inputType and data (null for a deletion or a line break)
-  g.__inputEvent = function (h, type, name, before, inputType, data) {
+  g[$inputEvent] = function (h, type, name, before, inputType, data) {
     g[$refreshNames]();
     const n = wrap(h, type, name);
     if (!before) n[$userEdited] = true;
@@ -16107,7 +16145,7 @@ let source = {js|
   // kind: down, up, move; h: what is under the pointer ("" none); x, y:
   // in the viewport; button (0 main, 1 middle, 2 secondary), buttons (the
   // ones held, a bit each), detail (the click count), mods (s c a m)
-  g.__pointer = function (kind, h, type, name, x, y, button, buttons, detail, mods) {
+  g[$pointer] = function (kind, h, type, name, x, y, button, buttons, detail, mods) {
     g[$refreshNames]();
     const hit = h ? wrap(h, type, name) : null;
     // (a press: open auto popovers it is not inside close, the light dismiss)
@@ -16175,7 +16213,7 @@ let source = {js|
     hasPointerCapture(id) { return +id === 1 && pointer.capture === this; },
   });
   // the wheel (UI Events 5): its event before the scroll, which it may stop
-  g.__wheel = function (h, type, name, x, y, dx, dy, mods) {
+  g[$wheel] = function (h, type, name, x, y, dx, dy, mods) {
     g[$refreshNames]();
     const hit = h ? wrap(h, type, name) : null;
     const target = hit || g.document.body || g.document.documentElement;
@@ -16188,7 +16226,7 @@ let source = {js|
   };
   // a key (UI Events 6): keydown (then keypress for a character, unless the
   // keydown was prevented), or keyup, at the focused element (else the body)
-  g.__key = function (kind, key, code, keyCode, mods, repeat) {
+  g[$key] = function (kind, key, code, keyCode, mods, repeat) {
     g[$refreshNames]();
     const d = g.document;
     // (the focused element itself, in its shadow tree: the event's
@@ -16215,14 +16253,14 @@ let source = {js|
   // (after each of the window's calls into the scripts that may move the
   // selection, its caret told again: a range the page moved itself, or the
   // text edited around it, CKEditor's paste; once editing was used)
-  for (const k of ["__runTimers", "__pointer", "__key", "__event", "__wheel"]) {
+  for (const k of [$runTimers, $pointer, $key, $event, $wheel]) {
     const f = g[k];
     if (typeof f !== "function") continue;
     g[k] = function (...a) { try { return f.apply(this, a); } finally { if (editingUsed) tellCaret(); } };
   }
   // resources in (or not): their elements' load or error events (trusted,
   // not bubbling; imgs' pictures, links' sheets), [h, type, name, ok] each
-  g.__loadsDone = function (list) {
+  g[$loadsDone] = function (list) {
     g[$refreshNames]();
     for (const [h, type, name, ok] of list) {
       const ev = new Event(ok ? "load" : "error");
@@ -16301,7 +16339,7 @@ let source = {js|
       }
     };
   }
-  g.__afterScripts = function () {
+  g[$afterScripts] = function () {
     cspCheck();
     navMarks.domInteractive = perfNow();
     g[$readyState] = "interactive";
@@ -16320,10 +16358,10 @@ let source = {js|
     for (const i of g.document.images)
       if ((i.hasAttribute("src") || i.hasAttribute("srcset")) && String(i.getAttribute("loading")).toLowerCase() !== "lazy"
           && !lazyOnce.has(i[$h]) && !i.complete) return;
-    g.__windowLoad();
+    g[$windowLoad]();
   };
   let windowLoaded = false;
-  g.__windowLoad = function () {
+  g[$windowLoad] = function () {
     if (windowLoaded) return;
     // (media elements selecting a resource: once they are done)
     if (g[$mediaHoldsLoad] && g[$mediaHoldsLoad]()) return;
@@ -16721,7 +16759,7 @@ let source = {js|
   }
   // the jobs the listeners queued, run while the transaction is active
   // (HTML's microtask checkpoint, after a callback)
-  const checkpoint = () => { if (typeof g.__microtaskCheckpoint === "function") g.__microtaskCheckpoint(); };
+  const checkpoint = () => { if (typeof g[$microtaskCheckpoint] === "function") g[$microtaskCheckpoint](); };
   // an event at a request, its transaction active meanwhile (not once
   // committing: commit()'s); a listener's exception: the transaction aborted
   function fireActive(t, req, ev) {

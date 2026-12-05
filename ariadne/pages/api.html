@@ -48,6 +48,10 @@ check("WebIDL: nodeType and nodeName, Node.prototype's getters (brand-checked)",
     && $("p1").nodeType === 1 && $("p1").nodeName === "P" && document.createAttribute("x").nodeType === 2
     && document.createAttribute("x").nodeName === "x" && threw;
 });
+check("the window: no __ names of Ariadne's or jsd's (its entries, private names)", () => {
+  const l = Object.getOwnPropertyNames(window).filter(k => k.startsWith("__"));
+  return l.length === 0 || l.join();
+});
 check("a form's control named __q, its named property", () => {
   const f = document.createElement("form"); f.innerHTML = '<input name="__q">';
   return f.__q === f.firstChild;
