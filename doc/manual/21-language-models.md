@@ -387,9 +387,11 @@ The network test (`tests/net/net_test.ml`) does exactly this.
 ## 21.9 Known limits
 
 - No streaming: an answer comes whole, after the model has finished.
-- Pictures go to the model as they are: nothing in MyNOS makes them
-  smaller yet (mynos-hhmr.3), and a provider refuses one too large
-  (Claude's: 5 MB).
+- Pictures go to the model as they are given: a provider refuses one
+  too large (Claude's: 5 MB) and counts a large one's tokens (about
+  width x height / 750). `Images.recode ~max_side:1568 \`Jpeg data` (the
+  picture service, imaged) makes one smaller first; `Images.encode`
+  turns a `Gfx.image` (a screenshot's pixels) into PNG or JPEG.
 - `Tools` maps strings as JSON strings: binary data (a disk sector) does
   not suit a model's tools.
 - Descriptions are asked by name, and only of typed services

@@ -275,6 +275,15 @@ and a way for a program to know which model takes them.
   a type other than the four, tools for a model without them: the call's
   error says which line of the configuration decides. A model that
   silently lost its picture would answer about nothing.
+- **Pictures made smaller** (mynos-hhmr.3): the picture service, imaged
+  (C), encodes too, with stb_image_write beside its stb_image: `encode`
+  (pixels to PNG or JPEG) and `recode` (a picture no larger than a side,
+  encoded again), requests 2 and 3 of `image/1` (`Images.encode`,
+  `Images.recode`). In imaged rather than in OCaml: a deflate and a JPEG
+  encoder are there in one header, they run as fast as C where pictures
+  are large, and a picture from outside is decoded in a process of its
+  own. The PNG writers of before (`packages/retro/png.ml`, screenshot's)
+  store their blocks uncompressed: 2.3 MB for a screen of 1024 x 768.
 - Tests: the fake provider checks the pictures' shapes in both APIs (the
   Base64, the type, where they are) and says what it got (`[image/png
   22]`); the network test asks with a picture and with a tool's, per

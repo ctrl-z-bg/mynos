@@ -261,7 +261,9 @@ All services are linked statically against `libmynos` and placed at
   WebP; after a tool's result, that result's) go to the models that take
   them (`LLM_<NAME>_IMAGES`, by default Claude's), and are refused for the
   others; `Models` lists images, tools, context and prices per profile
-  (mynos-hhmr.1, .2). The `llm` command (`llm -l`, `llm -p
+  (mynos-hhmr.1, .2). The picture service, imaged, encodes PNG and JPEG
+  (stb_image_write): `Images.encode` (pixels) and `Images.recode` (a
+  picture made smaller), for what goes to a model (mynos-hhmr.3). The `llm` command (`llm -l`, `llm -p
   PROFILE -v QUESTION`). `ask REQUEST` in `sh`: the model proposes a
   command line (tool `propose_command`), `sh` runs it once the user says
   yes. Protocols describe themselves: `Wire` codecs carry shapes,
@@ -3934,3 +3936,12 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   written in C's locale, one in en_US's), so `http.ml` (beside
   `http2.ml`), Makefiles, LICENSE and AUTHORS files looked removed. Both
   lists now in C's order, the old one sorted again (JOURNAL).
+- **2026-12-05** — imaged encodes (mynos-hhmr.3, branch `agents`):
+  `image/1`'s `encode` (pixels to PNG or JPEG) and `recode` (a picture no
+  larger than a side, encoded again), with stb_image_write v1.19
+  (`third_party/stb`, public domain or MIT, as stb_image) in
+  `services/image/encode.c`; PNG at level 9 and RGB when opaque, JPEG
+  with the transparent laid on white. `Images.encode`, `Images.recode`.
+  A plain 300 x 200 picture: 240 000 bytes of pixels, under 3 000 as
+  PNG. Ariadne's imaged checks (x86-64; the i386 when Ariadne's i386 comes
+  from `next`) have seven more.
