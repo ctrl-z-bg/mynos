@@ -1,6 +1,7 @@
 # imaged: the picture service (JPEG, PNG, GIF, BMP with stb_image, ICO and CUR, SVG with
-# NanoSVG, WebP with libwebp's decoder; doc/decisions/browser.md, M4), and picture, its decoding as a
-# command for the host's tools (built with the host's cc: make picture).
+# NanoSVG, WebP with libwebp's decoder; PNG and JPEG encoded with stb_image_write;
+# doc/decisions/browser.md, M4), and picture, its decoding as a command for the host's
+# tools (built with the host's cc: make picture).
 # Built by tools/build-all.sh.
 
 include ../../mynos.mk
@@ -42,9 +43,13 @@ picture.o: picture.c picture.h ../../third_party/stb/stb_image.h ../../third_par
 jpeg_sse2.o: jpeg_sse2.c ../../third_party/stb/stb_image.h Makefile
 	$(CC) $(CFLAGS) -msse2 -Wno-unused-function -c jpeg_sse2.c -o $@
 
-imaged: imaged.c picture.o $(WEBP_OBJ) $(JPEG_OBJ) ../../mynos-lib/lib/libmynos.a
+# stb_image_write (third_party/stb), for PNG and JPEG (mynos-hhmr.3)
+encode.o: encode.c encode.h ../../third_party/stb/stb_image_write.h
+	$(CC) $(CFLAGS) -Wno-unused-function -c encode.c -o $@
+
+imaged: imaged.c picture.o encode.o $(WEBP_OBJ) $(JPEG_OBJ) ../../mynos-lib/lib/libmynos.a
 	$(CC) $(CFLAGS) -c imaged.c -o imaged.o
-	$(CC) imaged.o picture.o $(WEBP_OBJ) $(JPEG_OBJ) -o $@ -lm $(LDFLAGS)
+	$(CC) imaged.o picture.o encode.o $(WEBP_OBJ) $(JPEG_OBJ) -o $@ -lm $(LDFLAGS)
 
 # the host's: for ariadne/tests/render.ml
 picture: picture_tool.c picture.c picture.h $(WEBP_SRC)

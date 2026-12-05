@@ -4,6 +4,11 @@ domain or under the MIT licence (the choice is the user's: see the end of
 the file). MyNOS's picture service, imaged (services/image), decodes JPEG
 (baseline and progressive), PNG, GIF and BMP with it.
 
+stb_image_write.h, v1.19, from the same commit, unchanged: Sean
+Barrett's image writer, public domain or MIT as above. imaged encodes PNG
+(level 9) and JPEG with it, into memory (services/image/encode.c), for the
+pictures sent to language models (mynos-hhmr.3).
+
 stb_truetype.h, v1.28, from the same commit, unchanged: Sean Barrett's
 TrueType and OpenType (CFF) reader and rasterizer, public domain or MIT
 as above. MyNOS's font service, fontd (services/font), reads fonts' tables
