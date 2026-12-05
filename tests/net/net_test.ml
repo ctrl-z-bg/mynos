@@ -598,6 +598,73 @@ let () =
      until 40 (fun () -> List.find_opt (fun (t, _) -> String.starts_with ~prefix:"MyNOS, up" t)
                   (sent_to 42)) <> None
      && sent_to 99 = []);
+  (* agentd (mynos-hhmr.9): this machine's agent as a service *)
+  ignore (Mynos.spawn "ocamlrun" [| "ocamlrun"; "agentd.byte" |]);
+  let ag = until 40 (fun () -> match Agents.connect () with c -> Some c | exception _ -> None) in
+  let task ?(pre = false) ?(lease = 30.) goal =
+    { Agents.goal; profile = "claude"; max_tokens = 5000; max_cost = 0.; pre_authorized = pre; lease } in
+  let rec follow ag id n acc =
+    match Agents.call ag (Agents.Events (id, n, 10.)) with
+    | evs, Agents.Running when n < 200 -> follow ag id (n + List.length evs) (acc @ evs)
+    | evs, st -> (st, acc @ evs) in
+  let said evs = String.concat "\n" (List.filter_map (function
+      | Agents.Said s | Agents.Note s -> Some s | Agents.Result (s, _) -> Some s | _ -> None) evs) in
+  ok &&& check "agentd: its card; a task without a budget refused"
+    (match ag with
+     | None -> print_endline "net: no agentd"; false
+     | Some ag ->
+       let c = Agents.call ag Agents.Card in
+       List.mem_assoc "claude" c.profiles
+       && (match Agents.call ag (Agents.Delegate { (task "x") with max_tokens = 0 }) with
+           | _ -> false | exception Ipc.Remote_error (_, m) -> contains m "needs a budget"));
+  ok &&& check "agentd: a task pre-authorized, carried out"
+    (match ag with
+     | None -> false
+     | Some ag ->
+       let id = Agents.call ag (Agents.Delegate (task ~pre:true "X=ok; echo delegated-$X")) in
+       let st, evs = follow ag id 0 [] in
+       print_endline ("net: " ^ said evs);
+       st = Agents.Done && contains (said evs) "delegated-ok");
+  let owner_answers a note =
+    match ap with
+    | None -> None
+    | Some ap ->
+      until 60 (fun () -> match List.find_opt (fun (p : Approvals.pending) ->
+          String.starts_with ~prefix:"agentd task" p.asker) (Approvals.call ap Approvals.Pending) with
+        | Some p -> Approvals.call ap (Approvals.Answer (p.id, a, note)); Some p
+        | None -> None) in
+  ok &&& check "agentd: its action asked of the owner; a no, not run"
+    (match ag with
+     | None -> false
+     | Some ag ->
+       let id = Agents.call ag (Agents.Delegate (task "Y=ok; echo owner-$Y")) in
+       let asked = owner_answers Approvals.No "not on this machine" in
+       let st, evs = follow ag id 0 [] in
+       asked <> None && st = Agents.Done && not (contains (said evs) "owner-ok")
+       && contains (said evs) "not on this machine");
+  ok &&& check "agentd: a lease run out, a task cancelled; their questions withdrawn"
+    (match ag, ap with
+     | Some ag, Some apc ->
+       let id1 = Agents.call ag (Agents.Delegate (task ~lease:3. "echo lease")) in
+       let id2 = Agents.call ag (Agents.Delegate (task "echo cancel")) in
+       Mynos.sleep 1.;
+       Agents.call ag (Agents.Cancel id2);
+       Mynos.sleep 9.;
+       let s1 = Agents.call ag (Agents.Status id1) and s2 = Agents.call ag (Agents.Status id2) in
+       let left = List.filter (fun (p : Approvals.pending) ->
+           String.starts_with ~prefix:"agentd task" p.asker) (Approvals.call apc Approvals.Pending) in
+       s1.state = Agents.Cancelled && s2.state = Agents.Cancelled && left = []
+     | _ -> false);
+  ok &&& check "agentd: an agent hands a task over (agent -d, delegate)"
+    (let out = "/tmp/agent-delegate.out" in
+     let pid = Mynos.spawn ~env:[| "MYNOS_STDIN=/ask-yes.txt"; "MYNOS_STDOUT=>>" ^ out; "PATH=/" |]
+         "ocamlrun" [| "ocamlrun"; "agent.byte"; "-p"; "claude"; "-y"; "-d";
+                       {|[delegate] {"machine": "here", "task": "Z=ok; echo handed-$Z", "budget": "5000"}|} |] in
+     let asked = owner_answers Approvals.Yes "" in
+     let code = Mynos.wait pid in
+     let t = try In_channel.with_open_bin out In_channel.input_all with Sys_error _ -> "" in
+     print_string t;
+     asked <> None && code = Mynos.Exited 0 && contains t "here finished" && contains t "handed-ok");
   (* the remote caller (mynos-3vfk.4), a bridge played here: llmd's
      limit for another machine, its use apart; approvalsd naming it *)
   ok &&& check "fakebridge: llmd and approvalsd see another machine"

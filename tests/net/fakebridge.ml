@@ -60,4 +60,19 @@ let () =
      check "approvals: the machine named, as its key proved it"
        (match p with Some p -> contains p.asker "from pi400 (agent on it, its key verified)" | None -> false)
        (fun () -> match p with Some p -> p.asker | None -> "not listed"));
+  (* agentd (mynos-hhmr.9): a task from another machine, never
+     pre-authorized; its asker named *)
+  (match Agents.connect () with
+   | exception e -> check "agentd: another machine's tasks" false (fun () -> message e)
+   | ag ->
+     let t = { Agents.goal = "echo from-pi400"; profile = "claude"; max_tokens = 1000;
+               max_cost = 0.; pre_authorized = true; lease = 30. } in
+     let refused = match Agents.call ag (Agents.Delegate t) with
+       | _ -> false
+       | exception Ipc.Remote_error (_, m) -> String.starts_with ~prefix:"not_allowed" m in
+     let id = Agents.call ag (Agents.Delegate { t with pre_authorized = false }) in
+     let s = Agents.call ag (Agents.Status id) in
+     Agents.call ag (Agents.Cancel id);
+     check "agentd: from another machine, pre-authorized refused; named" (refused && s.asker = "pi400 (agent)")
+       (fun () -> Printf.sprintf "refused %b, asker %s" refused s.asker));
   exit (if !failed = 0 then 0 else 1)

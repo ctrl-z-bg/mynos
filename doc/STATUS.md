@@ -4051,3 +4051,17 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   The network test may take 90 s (`WAIT_NET`), not 40: x86-64's run of
   its grown checks was cut short. Suites: i386 271 ok; x86-64 lane e
   passed again with it.
+- **2026-12-06** — A machine's agent as a service (mynos-hhmr.9, branch
+  `agents`): agentd (agent/1, module `Agents`): card, delegate, events,
+  status, tasks, cancel. A budget required; local programs and proved
+  machines only; the actions confirmed by the running machine's owner
+  (its approvalsd), pre-authorized from a local caller only; a lease
+  renewed by following the task, else cancelled and its question
+  withdrawn. `agent -d`: tools `peers` and `delegate`, the model sharing
+  the work out. The network test: the card, a budget required, a task
+  carried out, a question the owner refuses, a lease run out, a cancel,
+  an agent handing a task over; the fake bridge: a remote task never
+  pre-authorized, its asker named. The network test's machine has 64 MB
+  at 64 bits (JOURNAL: spawn's "invalid" was a read short of memory).
+  Suites: i386 271 ok; x86-64 all but the net test, then lane e passed
+  with 64 MB.

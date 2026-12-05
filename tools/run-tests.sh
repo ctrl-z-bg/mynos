@@ -1458,7 +1458,11 @@ if [ -f tests/net/ramdisk.dsk ]; then
     # 90 s at most (waited for only as long as it runs): its checks grew
     # with llmd's pictures, the agent's, approvals, Telegram and a fake
     # bridge, and x86-64's run passed 40 (mynos-3vfk.4)
-    MEM=48 NET=1 HTTP=47080 timeout $((${WAIT_NET:-90} + 20)) tools/run-qemu.sh "$ocamlrun" \
+    # 64 MB at 64 bits: native programs, read whole by spawn before they
+    # start, left agentd's fifth task 6 MB, too few to start a command
+    # (mynos-hhmr.9)
+    net_mem=48; [ "${ARCH:-i386}" = i386 ] || net_mem=64
+    MEM=$net_mem NET=1 HTTP=47080 timeout $((${WAIT_NET:-90} + 20)) tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         tests/net/ramdisk.dsk \
         -- -display none -serial null -serial "file:$logn" &
