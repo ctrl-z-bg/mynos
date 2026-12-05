@@ -4139,3 +4139,27 @@ own base. zt writes the failing source to $ZT_FAILASM.
 **Lesson.** Assert the layout you rely on: the assembler's ASSERTs
 pointed at the one table that moved, and the dumped source showed why
 in one count.
+
+## 2026-12-05 — Starvein: the asset packs' art, and page 1 full (mynos-3rsx.53.1.5)
+
+**Symptom.** The MSX1's new game first had art drawn by scripts; the
+owner asked for free asset packs. With the packs' bosses (48 x 48) and
+seven SCC songs the build stopped: "the tables do not fit in page 1:
+2055 bytes over", the songs the largest tables.
+**Diagnosis.** With code in banks (the scroller's stages) the ROM's
+tables go in page 1, which every bank sees; an SCC song could not go in
+the audio bank (`bank auto` was the AY's only). The art: shaded 24-bit
+pixel art does not survive a plain nearest-colour mapping on the
+TMS9918, which wants two colours a row of 8 pixels in a tile; fixed
+luminance thresholds flattened the caves' rock into one tone.
+**Fix.** `bank auto` on SCC songs: the songs, the waves and the effects
+in the audio bank, the player called through that bank's trampolines
+(rt_scc in the audio routines' family), the flush mapping it back.
+starvein/convert.py turns the packs' pictures (kept in src/, credited in
+CREDITS.md) into MSX1 pictures: each piece's shades in thirds of its own
+range, mapped to a stage's three colours, rows of 8 pixels brought to
+two colours; the bosses' sheets (58 to 79 shifted tiles) over the
+font's lower case, which the game never writes.
+**Lesson.** Measure an asset against the machine before drawing the
+game around it: the bosses' tile counts decided where their patterns
+could live, and the conversion's thresholds had to be the piece's own.

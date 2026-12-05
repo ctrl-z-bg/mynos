@@ -1,0 +1,7 @@
+; jan125_death.mid, converted by midi2mml.py (see CREDITS.md): a lead, b a second part, c bass, d and e drums
+loop: no
+A: T50 @0 V13 R1R1R1R1
+B: @3 V10 R1R1R1R1
+C: @1 V12 O1G#1 O2C#1 O1G#1 O1F#1
+D: @4 V12 R1R1R1R1
+E: @4 V8 R1R1R1R1

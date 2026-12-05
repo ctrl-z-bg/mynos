@@ -241,7 +241,7 @@ let line_wait = ref false
    page 1, called through za_ wrappers that map the bank around them *)
 let audio_bank = ref 0
 let audio_family r =
-  List.exists (fun p -> String.starts_with ~prefix:p r) [ "rt_music"; "rt_mus_"; "rt_afx"; "rt_sfx"; "rt_snd"; "rt_pt3" ]
+  List.exists (fun p -> String.starts_with ~prefix:p r) [ "rt_music"; "rt_mus_"; "rt_afx"; "rt_sfx"; "rt_snd"; "rt_pt3"; "rt_scc" ]
 let audio_calls : (string, unit) Hashtbl.t = Hashtbl.create 8
 let di () = if not !in_irq then emit "di"
 let ei () = if not !in_irq then emit "ei"

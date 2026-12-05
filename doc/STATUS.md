@@ -3984,3 +3984,22 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   `view.stage(k)` (stages.zt). Fixed: a smooth map on a second `tiles`
   took the first's patterns; zt writes the failing assembly to
   $ZT_FAILASM.
+- **2026-12-05** — Starvein, the MSX1's new game (mynos-3rsx.53.1.5,
+  tests/zeta/games/starvein.zt, among the package's examples): a cave
+  shooter on a 256 KB Konami SCC MegaROM. Its art comes from free asset
+  packs (owner's decision: Master484's ships, ansimuz's Warped Caves,
+  mieki256's shmup objects; starvein/CREDITS.md), made MSX1 pictures by
+  starvein/convert.py (the TMS9918's colours, two a row of 8 pixels);
+  the songs, the waves and the effects in the audio bank (`bank auto`
+  on SCC songs, new). Three stages, each with its
+  own cave, colours and song, every cave in its own bank (the scroller's
+  stages); a parallax star field at a quarter of the scroll; three
+  bosses of tiles (48 x 48, moving 4 pixels at a time, leaving the stars
+  behind them: `cells_blank`; their sheets over the font's lower case);
+  seven SCC songs of five channels (title, three stages, boss, clear,
+  game over): Jan125's space shooter MIDIs made MML by
+  starvein/midi2mml.py (the doubled parts once, lead, second part, bass,
+  drums on a noise wave, repeated bars as [ … ]n), the effects on the
+  PSG. Its run scenario plays the three stages and their bosses (lives
+  poked); 42.4 kT a frame on average, 55.6 at worst (the MSX1's frame:
+  59.7).

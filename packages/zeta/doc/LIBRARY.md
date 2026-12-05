@@ -1555,7 +1555,10 @@ effects.
   byte) when the cell, the frame or the shift changes, and blanks only
   the cells the actor leaves; the name table shown (a scroller's too).
   The shift's rows keep their colours (a pixel row moves with its
-  colours): no clash. tests/zeta/games/bigcells.zt.
+  colours): no clash. tests/zeta/games/bigcells.zt. `cells_blank(c, r)`
+  (2026-12-05): what such an actor leaves behind is the name at column
+  c, row r now, not the blank (a stopped scroller's far field:
+  Starvein's bosses leave the stars).
 
 ### `life n`, `kill offscreen`
 

@@ -1586,13 +1586,45 @@ zw_busy:
     ld a,(zw_pending)
     ret
 
+;@@ zt_cells_blank
+;@deps zt_cells_rect
+; cells_blank(c, r): the name a big cells actor leaves behind = the one at
+; column D, row E of the name table now (a scroller's far field, stopped)
+zt_cells_blank:
+    ld l,e
+    ld h,0
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    ld e,d
+    ld d,0
+    add hl,de
+    ld de,(NAMBAS)
+    add hl,de
+    di
+    ld a,l
+    out (VDP_CTRL),a
+    ld a,h
+    and 0x3F
+    out (VDP_CTRL),a
+    nop
+    nop
+    in a,(VDP_DATA)
+    ei
+    ld (rv_cr_blank),a
+    ret
+
 ;@@ zt_cells_rect
 ;@ram rv_cr 8
+;@ram rv_cr_blank 1 32
 ; a big cells actor (LIBRARY L22, cells T size (w, h) smooth s): HL = its
 ; shifted sheet's table (w, rows, the block's bytes (2), then the blocks,
 ; rows of w tile numbers), A = the block (the frame and the shift), D, E =
 ; the column and row now, B, C = before (B 255: none; D 255: erase only).
-; The old cells outside the new rectangle blank (32), then the new rows,
+; The old cells outside the new rectangle blank (rv_cr_blank: 32, or
+; cells_blank's), then the new rows,
 ; one address set-up each; rows past 23 and columns past 31 left out.
 ; rv_cr: +0 the block, +2 row, +3 column, +4 old row, +5 old column, +6 w,
 ; +7 rows
@@ -1742,7 +1774,7 @@ zt_cells_rect:
     ld d,a
 .k1:
     call .at
-    ld a,32
+    ld a,(rv_cr_blank)
 .k2:
     out (VDP_DATA),a
     nop

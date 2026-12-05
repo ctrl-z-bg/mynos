@@ -667,6 +667,7 @@ type tileset = {
                                            tiles top left, top right, bottom left, bottom right) *)
 }
 let tilesets : (string * tileset) list ref = ref []
+let tiles_at : string list ref = ref []     (* the tiles placed by at N (or shifted sheets): may share numbers *)
 
 (* MSX2 palettes (SPEC B6): 16 entries of R, G, B 0..7, and of 0..255 (the
    file's, to match an image's pixels) *)
@@ -1634,6 +1635,11 @@ and call sc want line f args =
           mk (K n) t
         | _ -> mk (Cast x) t)
      | _ -> err line "%s(x)" f)
+  | "cells_blank" ->
+    (* cells_blank(c, r) (LIBRARY L22): what a big cells actor leaves is the name at (c, r) now *)
+    (match pos args with
+     | [ c; r ] -> mk (Rt ("zt_cells_blank", [ "d", convert line U8 (elab sc (Some U8) c); "e", convert line U8 (elab sc (Some U8) r) ])) Void
+     | _ -> err line "cells_blank(c, r)")
   | "__cells_rect" ->
     (* a big cells actor's drawing (lib.ml, LIBRARY L22): runtime's zt_cells_rect *)
     (match pos args with
@@ -4400,7 +4406,7 @@ let check (decls : Syntax.decl list) : game =
   scenes := []; per_game := []; Hashtbl.reset helper_by_name; flow := None; uses_over_t := false; songs := []; scc_songs := []; waves := []; Mml.wave_max := -1; pt3s := []; sfxs := []; beeps := []; afxs := [];
   Mml.psg_clock := (if !build_target = "zx128" then 3546900. else 3579545.);
   Mml.cpu_clock := (if !build_target = "zx128" then 3546900 else 3_500_000); Hashtbl.reset spawn_variants; Hashtbl.reset count_procs; every_syms := []; keep_bytes := 0; Hashtbl.reset movers;
-  tilesets := []; palettes := []; images := []; canvas := None; worlds := []; scrollers := []; spr2_blocks := []; Hashtbl.reset world_procs; sprite_mode := "mono";
+  tilesets := []; tiles_at := []; palettes := []; images := []; canvas := None; worlds := []; scrollers := []; spr2_blocks := []; Hashtbl.reset world_procs; sprite_mode := "mono";
   no_music := List.exists (fun (d : Syntax.decl) -> match d.d with Block ("nomusic", _, _) -> true | _ -> false) decls;
   let world_decls = ref [] and map_decls = ref [] and object_decls = ref [] in
   let actor_decls = ref [] in
@@ -5040,7 +5046,9 @@ let check (decls : Syntax.decl list) : game =
         let base = match List.assoc_opt "at" opts, shift with
           | Some (Some e), _ -> int_of line (eval [] e)
           | _, Some (_, _, _, _, b) ->
-            List.iter (fun (m, t) -> if m <> path && t.ts_base + List.length t.ts_pat / 8 > b && b + count > t.ts_base then
+            (* (tiles placed with at N, and other shifted sheets, share
+               their numbers on purpose: loaded when they are drawn) *)
+            List.iter (fun (m, t) -> if m <> path && not (List.mem m !tiles_at) && t.ts_base + List.length t.ts_pat / 8 > b && b + count > t.ts_base then
                           err line "tiles %s = shift %s: its %d tiles from %d meet tiles %s (put %s after the others)" n path count b m path) !tilesets;
             b
           | _ -> List.fold_left (fun m (_, t) -> max m (t.ts_base + List.length t.ts_pat / 8)) tile_base !tilesets in
@@ -5058,6 +5066,7 @@ let check (decls : Syntax.decl list) : game =
          | Some b -> List.iter (fun nm -> let l = Printf.sprintf "t_%s_%s" n nm in
                                   banked := (b, l) :: !banked; tile_tables := (l, b) :: !tile_tables) [ "pat"; "col"; "map" ]
          | None -> ());
+        if List.mem_assoc "at" opts || shift <> None then tiles_at := n :: !tiles_at;
         tilesets := (n, ts) :: !tilesets
       | World w -> world_decls := (w, line) :: !world_decls
       | Map w -> map_decls := (w, line) :: !map_decls
@@ -5162,7 +5171,7 @@ let check (decls : Syntax.decl list) : game =
       | Song (n, parts, opts) when List.mem_assoc "scc" opts ->
         (* the SCC's five channels (runtime/scc.asm): a Konami SCC cartridge's *)
         let opt k = List.assoc_opt k opts in
-        List.iter (fun (k, _) -> if not (List.mem k [ "once"; "volume"; "scc" ]) then err line "song … scc … %s: not yet" k) opts;
+        List.iter (fun (k, _) -> if not (List.mem k [ "once"; "volume"; "scc"; "bank" ]) then err line "song … scc … %s: not yet" k) opts;
         if not !scc then err line "song %s = scc: the SCC is a Konami SCC cartridge's (game … megarom N scc)" n;
         let volume = match opt "volume" with Some (Some e) -> Some (int_of line (eval [] e)) | _ -> None in
         let channels, loop = match List.assoc_opt 'f' parts with
@@ -5180,6 +5189,7 @@ let check (decls : Syntax.decl list) : game =
         let s = { sname = n; label = "t_" ^ n; sty = Rom (U8, List.length bytes); owner = ""; init = None;
                   rom = List.map (fun b -> VInt b) bytes } in
         define n (GRom s) line;
+        to_audio line n opts [ s ];
         songs := n :: !songs;
         scc_songs := n :: !scc_songs
       | Song (n, parts, opts) ->
@@ -6060,6 +6070,23 @@ let check (decls : Syntax.decl list) : game =
   let globals_l = globals_l @ (if String.starts_with ~prefix:"zx" !build_target then
                                  List.map (fun s -> { sname = "zw_room"; label = "zw_room"; sty = Arr (U8, 32 * s.s_rows);
                                                       owner = ""; init = None; rom = [] }) !scrollers else []) in
+  (* the SCC's waves (runtime/scc.asm): 32 bytes each, then a decay each;
+     a square when the program has none *)
+  if !scc_songs <> [] then begin
+    if !waves = [] then waves := [ ("square", List.init 32 (fun i -> if i < 16 then 112 else -112), 0) ];
+    if !Mml.wave_max >= List.length !waves then
+      err 0 "an SCC song plays @%d: the program has %d wave%s (@0 the first)" !Mml.wave_max (List.length !waves)
+        (if List.length !waves = 1 then "" else "s");
+    let tbl name l = Hashtbl.replace globals name (GRom { sname = name; label = "t_" ^ name; sty = Rom (U8, List.length l); owner = "";
+                                                           init = None; rom = List.map (fun v -> VInt (v land 0xFF)) l }, 0) in
+    tbl "__scc_waves" (List.concat_map (fun (_, l, _) -> l) !waves);
+    tbl "__scc_decay" (List.map (fun (_, _, d) -> d) !waves);
+    (* the songs in the audio bank: the waves there too (the player and
+       the flush read them with the audio bank in page 2) *)
+    if List.exists (fun n -> List.exists (fun ((x : sym), _) -> x.sname = n) !audio) !scc_songs then
+      List.iter (fun n -> match Hashtbl.find globals n with
+          | GRom x, _ -> audio := (x, 0) :: !audio | _ -> ()) [ "__scc_waves"; "__scc_decay" ]
+  end;
   (* the audio bank: every song and effect, or none (the players read one
      bank); the first with room, after the images (SPEC B3, B9) *)
   (match !audio, !audio_not with
@@ -6082,18 +6109,6 @@ let check (decls : Syntax.decl list) : game =
        List.iter (fun s -> banked := (b, s.label) :: !banked) syms;
        audio_bank := b
      end);
-  (* the SCC's waves (runtime/scc.asm): 32 bytes each, then a decay each;
-     a square when the program has none *)
-  if !scc_songs <> [] then begin
-    if !waves = [] then waves := [ ("square", List.init 32 (fun i -> if i < 16 then 112 else -112), 0) ];
-    if !Mml.wave_max >= List.length !waves then
-      err 0 "an SCC song plays @%d: the program has %d wave%s (@0 the first)" !Mml.wave_max (List.length !waves)
-        (if List.length !waves = 1 then "" else "s");
-    let tbl name l = Hashtbl.replace globals name (GRom { sname = name; label = "t_" ^ name; sty = Rom (U8, List.length l); owner = "";
-                                                           init = None; rom = List.map (fun v -> VInt (v land 0xFF)) l }, 0) in
-    tbl "__scc_waves" (List.concat_map (fun (_, l, _) -> l) !waves);
-    tbl "__scc_decay" (List.map (fun (_, _, d) -> d) !waves)
-  end;
   let tables = Hashtbl.fold (fun _ (d, _) acc -> match d with GRom s -> s :: acc | _ -> acc) globals [] in
   let banked_syms = List.filter_map (fun (b, l) -> Option.map (fun s -> b, s) (List.find_opt (fun s -> s.label = l) tables)) !banked in
   let tables = List.filter (fun s -> not (List.mem_assoc s.label (List.map (fun (b, l) -> l, b) !banked))) tables in

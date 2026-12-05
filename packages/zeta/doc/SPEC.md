@@ -883,8 +883,11 @@ sfx crash = beep noise frames 8 [ms 3]
   effects stay on the PSG (`sound`). runtime/scc.asm: the player writes a
   shadow of the registers, and rt_scc_flush, in page 1, maps the SCC
   (bank 0x3F at 0x9000) to write the waves and the periods that changed,
-  the volumes and the channels on, then page 2's bank back. Not yet: an
-  SCC song in the audio bank (`bank auto`). tests/zeta/games/scc.zt (the
+  the volumes and the channels on, then page 2's bank back. `bank auto` on an
+  SCC song (2026-12-05): the songs, the waves and the effects in the
+  audio bank, as the AY's (the player, in page 1, called through the
+  audio bank's trampolines; the flush maps that bank back).
+  tests/zeta/games/scc.zt (the
   emulator's SCC registers, `# expect scc: …`).
 - **`period`** is in units of the MSX's AY (1.7897725 MHz): on the 128K
   the compiler rescales it for its clock (1.7734 MHz), so the pitch stays.
