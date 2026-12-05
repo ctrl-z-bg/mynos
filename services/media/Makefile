@@ -194,7 +194,7 @@ $(1)/decoders.o: decoders.c Makefile
 	$(2) $(LIBFLAGS) $(INCLUDES) -c $$< -o $$@
 $(1)/%.o: %.c $(HEADERS) Makefile
 	@mkdir -p $(1)
-	$(2) $(CFLAGS) $(INCLUDES) -c $$< -o $$@
+	$(2) $(CFLAGS) $(if $(filter obj,$(1)),-DMEDIA_MYNOS) $(INCLUDES) -c $$< -o $$@
 endef
 $(eval $(call LIBRARIES,obj,$(CC),$(CXX_MYNOS)))
 $(eval $(call LIBRARIES,host,cc,$(CXX_HOST)))

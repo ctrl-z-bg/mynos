@@ -23,6 +23,11 @@
  * SPS and PPS of avcC first; its pictures in their display order (it
  * reorders), each with its packet's time. Its colours as browsers take
  * them when a stream does not say: BT.709 from 720 lines up, else BT.601.
+ * On a Raspberry Pi, H.264 goes to the VideoCore's decoder when vchiqd
+ * offers it (decode/1, up to 1920x1088, one session at a time; MyNOS's
+ * mediad only, not the host's mediatool): the same Annex B packets, the
+ * pictures in a ring of slots shared with vchiqd; openh264 otherwise, or
+ * once vchiqd is gone (MEDIA_HW=0: openh264 always).
  * MEDIA_PATENTED=0 leaves it out (choice 9).
  */
 
@@ -39,6 +44,14 @@
 #if MEDIA_PATENTED
 #include <stdbool.h>
 #include "codec_api.h"
+#endif
+#if MEDIA_PATENTED && defined(MEDIA_MYNOS)
+#define MEDIA_HW 1
+#include <mynos.h>
+#include <mynos_registry.h>
+#include <mynos_wire.h>
+#else
+#define MEDIA_HW 0
 #endif
 
 struct vdec {
@@ -61,6 +74,13 @@ struct vdec {
   unsigned char * dst[3];       /* the picture decoded, if have */
   SBufferInfo info;
   int have, flushing;
+#endif
+#if MEDIA_HW
+  int hw, hw_ch;                /* the VideoCore's (vchiqd's decode/1), its channel */
+  unsigned char * hw_mem, * hw_ring;
+  size_t hw_slot;               /* a slot's bytes */
+  long long hw_pts, hw_step;    /* the last picture's time, the step between two */
+  char hw_err[160];
 #endif
 };
 
@@ -167,7 +187,9 @@ static void h264_stop(struct vdec * d)
   d->h264 = NULL;
 }
 
-static int h264_send(struct vdec * d, const unsigned char * p, size_t n, long long pts, const char ** err)
+/* a packet made Annex B's in d->annexb (avcC's SPS and PPS before the
+   first): its bytes, or -1 */
+static long h264_annexb(struct vdec * d, const unsigned char * p, size_t n, const char ** err)
 {
   size_t at = 0, out = 0, need = n + 4 * (n / 2 + 1) + (d->ps_sent ? 0 : d->ps_len);
   if (need > d->annexb_cap) {
@@ -190,11 +212,20 @@ static int h264_send(struct vdec * d, const unsigned char * p, size_t n, long lo
     out += 4 + l;
     at += l;
   }
+  return (long)out;
+}
+
+static int h264_send(struct vdec * d, const unsigned char * p, size_t n, long long pts, const char ** err)
+{
+  long out = h264_annexb(d, p, n, err);
+  if (out < 0) return -1;
   memset(&d->info, 0, sizeof d->info);
   d->info.uiInBsTimeStamp = (unsigned long long)pts;
   d->dst[0] = d->dst[1] = d->dst[2] = NULL;
   {
-    int rv = (*d->h264)->DecodeFrameNoDelay(d->h264, d->annexb, (int)out, d->dst, &d->info);
+    int rv;
+    if (!d->h264) { *err = "openh264: no decoder"; return -1; }
+    rv = (*d->h264)->DecodeFrameNoDelay(d->h264, d->annexb, (int)out, d->dst, &d->info);
     if (rv != 0 && d->info.iBufferStatus != 1) {
       *err = "openh264: a packet not decoded";
       return -1;
@@ -230,7 +261,199 @@ static int h264_receive(struct vdec * d, struct vpicture * pic)
 }
 #endif
 
-struct vdec * vdec_open(int codec, const unsigned char * config, size_t len, int threads, const char ** err)
+#if MEDIA_HW
+/* ---- H.264 on the VideoCore: vchiqd's decode/1 ---- */
+
+#define HW_SERVICE "decode/1"
+#define HW_SLOTS   4
+
+/* a request (its kind, then w's arguments), its reply read into r (*m:
+   the caller frees it): 0, or -1 with *err (the channel broken: hw_gone
+   then); with ring, that memory shared after the request */
+static int hw_call(struct vdec * d, int kind, wire_writer * a, wire_reader * r, mynos_msg_t ** m,
+                   const void * ring, size_t ring_len, const char ** err)
+{
+  wire_writer w;
+  int bad;
+  *m = NULL;
+  wire_writer_init(&w);
+  wire_put_cstring(&w, HW_SERVICE);
+  wire_put_int(&w, kind);
+  if (a && a->len) {
+    if (w.len + a->len > w.cap) {
+      char * b = realloc(w.buf, w.len + a->len);
+      if (!b) w.error = 1; else { w.buf = b; w.cap = w.len + a->len; }
+    }
+    if (!w.error) { memcpy(w.buf + w.len, a->buf, a->len); w.len += a->len; }
+  }
+  bad = w.error || (a && a->error);
+  if (!bad && (mynos_send(d->hw_ch, w.buf, w.len, 0) < 0 ||
+               (ring && mynos_send(d->hw_ch, (void *)ring, (unsigned int)ring_len, MYNOS_IPC_SHARED) < 0) ||
+               mynos_recv(d->hw_ch, m, 0, 5000) < 0)) {
+    wire_writer_free(&w);
+    *m = NULL;
+    *err = "the VideoCore's decoder is gone";
+    return -2;
+  }
+  wire_writer_free(&w);
+  if (bad) { *err = "mediad: out of memory"; return -1; }
+  wire_reader_init(r, (*m)->start, (*m)->size);
+  if (wire_get_int(r) != 0) {
+    wire_get_cstring(r, d->hw_err, sizeof d->hw_err);
+    *err = d->hw_err;
+    mynos_freeMsg(m);
+    return -1;
+  }
+  return 0;
+}
+
+static void hw_close(struct vdec * d)
+{
+  wire_reader r;
+  mynos_msg_t * m;
+  const char * err;
+  if (!d->hw) return;
+  if (hw_call(d, 6, NULL, &r, &m, NULL, 0, &err) == 0) mynos_freeMsg(&m);
+  mynos_freeChannel(d->hw_ch);
+  free(d->hw_mem);
+  d->hw = 0;
+  d->hw_mem = d->hw_ring = NULL;
+}
+
+/* the VideoCore's decoder, if vchiqd offers it for w x h: 0, or -1
+   (openh264 then) */
+static int hw_open(struct vdec * d, int w, int h)
+{
+  const char * e = getenv("MEDIA_HW"), * err;
+  wire_writer a;
+  wire_reader r;
+  mynos_msg_t * m;
+  long long slot;
+  size_t len;
+  int port, rc;
+  if ((e && !strcmp(e, "0")) || w <= 0 || h <= 0 || w > 1920 || h > 1088) return -1;
+  if ((port = mynos_registryLookUp(HW_SERVICE)) < 0) return -1;     /* (not a Pi: no vchiqd) */
+  if ((d->hw_ch = mynos_connectToPort(port)) < 0) return -1;
+  d->hw = 1;
+  wire_writer_init(&a);
+  wire_put_int(&a, w);
+  wire_put_int(&a, h);
+  rc = hw_call(d, 0, &a, &r, &m, NULL, 0, &err);
+  wire_writer_free(&a);
+  if (rc < 0) {
+    mynos_log("mediad: H.264 %dx%d in software: %s\n", w, h, err);
+    mynos_freeChannel(d->hw_ch);
+    d->hw = 0;
+    return -1;
+  }
+  slot = wire_get_int(&r);
+  mynos_freeMsg(&m);
+  if (slot <= 0 || slot > (64 << 20)) { hw_close(d); return -1; }
+  /* the ring: whole pages of its own (the pages are what is shared) */
+  d->hw_slot = (size_t)slot;
+  len = ((size_t)HW_SLOTS * d->hw_slot + 4095) & ~(size_t)4095;
+  if (!(d->hw_mem = malloc(len + 4096))) { hw_close(d); return -1; }
+  d->hw_ring = (unsigned char *)(((unsigned long)d->hw_mem + 4095) & ~4095UL);
+  wire_writer_init(&a);
+  wire_put_int(&a, HW_SLOTS);
+  rc = hw_call(d, 1, &a, &r, &m, d->hw_ring, len, &err);
+  wire_writer_free(&a);
+  if (rc < 0) { mynos_log("mediad: H.264 in software: %s\n", err); hw_close(d); return -1; }
+  mynos_freeMsg(&m);
+  d->hw_pts = -1;
+  d->hw_step = 33333;
+  mynos_log("mediad: H.264 %dx%d on the VideoCore\n", w, h);
+  return 0;
+}
+
+/* vchiqd gone: openh264 from the next key frame */
+static void hw_lost(struct vdec * d)
+{
+  const char * err;
+  mynos_log("mediad: the VideoCore's decoder is gone: H.264 in software\n");
+  mynos_freeChannel(d->hw_ch);
+  free(d->hw_mem);
+  d->hw = 0;
+  d->hw_mem = d->hw_ring = NULL;
+  d->ps_sent = 0;
+  if (h264_start(d, &err) < 0) d->h264 = NULL;
+}
+
+static int hw_send(struct vdec * d, const unsigned char * p, size_t n, long long pts, const char ** err)
+{
+  long out = h264_annexb(d, p, n, err);
+  wire_writer a;
+  wire_reader r;
+  mynos_msg_t * m;
+  int rc;
+  if (out < 0) return -1;
+  wire_writer_init(&a);
+  wire_put_int(&a, pts);
+  wire_put_string(&a, d->annexb, (unsigned int)out);
+  rc = hw_call(d, 2, &a, &r, &m, NULL, 0, err);
+  wire_writer_free(&a);
+  if (rc == -2) { hw_lost(d); return -1; }
+  if (rc < 0) return -1;
+  mynos_freeMsg(&m);
+  return 0;
+}
+
+static int hw_receive(struct vdec * d, struct vpicture * pic)
+{
+  wire_writer a;
+  wire_reader r;
+  mynos_msg_t * m;
+  const char * err;
+  long long v[10];
+  int rc, i;
+  wire_writer_init(&a);
+  wire_put_bool(&a, d->flushing);
+  rc = hw_call(d, 3, &a, &r, &m, NULL, 0, &err);
+  wire_writer_free(&a);
+  if (rc == -2) { hw_lost(d); return 0; }
+  if (rc < 0) return 0;
+  if (!wire_get_bool(&r)) {
+    mynos_freeMsg(&m);
+    d->flushing = 0;                            /* (flushing: all out) */
+    return 0;
+  }
+  for (i = 0; i < 10; i++) v[i] = wire_get_int(&r);
+  mynos_freeMsg(&m);
+  if (r.error || v[0] < 0 || v[0] >= HW_SLOTS || v[2] <= 0 || v[3] <= 0) return 0;
+  for (i = 4; i < 7; i++) if (v[i] < 0 || (size_t)v[i] >= d->hw_slot) return 0;
+  pic->plane[0] = d->hw_ring + (size_t)v[0] * d->hw_slot + v[4];
+  pic->plane[1] = d->hw_ring + (size_t)v[0] * d->hw_slot + v[5];
+  pic->plane[2] = d->hw_ring + (size_t)v[0] * d->hw_slot + v[6];
+  pic->stride[0] = (int)v[7];
+  pic->stride[1] = (int)v[8];
+  pic->stride[2] = (int)v[9];
+  pic->width = (int)v[2];
+  pic->height = (int)v[3];
+  pic->xs = pic->ys = 1;
+  pic->bt709 = pic->height >= 720;
+  pic->full_range = 0;
+  /* (a picture without a time, the decoder's: a step after the last) */
+  if (v[1] == (long long)(1ULL << 63)) v[1] = d->hw_pts >= 0 ? d->hw_pts + d->hw_step : 0;
+  else if (d->hw_pts >= 0 && v[1] > d->hw_pts && v[1] - d->hw_pts < 1000000) d->hw_step = v[1] - d->hw_pts;
+  d->hw_pts = v[1];
+  pic->pts = v[1];
+  return 1;
+}
+
+static void hw_simple(struct vdec * d, int kind)
+{
+  wire_reader r;
+  mynos_msg_t * m;
+  const char * err;
+  int rc = hw_call(d, kind, NULL, &r, &m, NULL, 0, &err);
+  if (rc == -2) { hw_lost(d); return; }
+  if (rc == 0) mynos_freeMsg(&m);
+  else mynos_log("mediad: the VideoCore's decoder: %s\n", err);
+}
+#endif
+
+struct vdec * vdec_open(int codec, const unsigned char * config, size_t len, int width, int height, int threads,
+                        const char ** err)
 {
   struct vdec * d;
   int r;
@@ -245,10 +468,16 @@ struct vdec * vdec_open(int codec, const unsigned char * config, size_t len, int
   d->threads = threads < 1 ? 1 : threads;
   if (codec == VCODEC_AV1) r = dav1d_start(d, err);
 #if MEDIA_PATENTED
-  else if (codec == VCODEC_H264) r = avcc(d, config, len) < 0 ? (*err = "mediad: out of memory", -1) : h264_start(d, err);
+  else if (codec == VCODEC_H264) {
+    if (avcc(d, config, len) < 0) { *err = "mediad: out of memory"; r = -1; }
+#if MEDIA_HW
+    else if (hw_open(d, width, height) == 0) r = 0;
+#endif
+    else r = h264_start(d, err);
+  }
 #endif
   else r = vpx_start(d, err);
-  (void)config; (void)len;
+  (void)config; (void)len; (void)width; (void)height;
   if (r < 0) { vdec_close(d); return NULL; }
   return d;
 }
@@ -285,6 +514,9 @@ int vdec_send(struct vdec * d, const unsigned char * p, size_t n, long long pts,
 {
   if (d->codec == VCODEC_AV1) return av1_send(d, p, n, pts, err);
 #if MEDIA_PATENTED
+#if MEDIA_HW
+  if (d->codec == VCODEC_H264 && d->hw) return hw_send(d, p, n, pts, err);
+#endif
   if (d->codec == VCODEC_H264) return h264_send(d, p, n, pts, err);
 #endif
   d->iter = NULL;
@@ -336,8 +568,11 @@ int vdec_receive(struct vdec * d, struct vpicture * pic)
 {
   vpx_image_t * img;
   if (d->codec == VCODEC_AV1) return av1_receive(d, pic);
+#if MEDIA_HW
+  if (d->codec == VCODEC_H264 && d->hw) return hw_receive(d, pic);
+#endif
 #if MEDIA_PATENTED
-  if (d->codec == VCODEC_H264) return h264_receive(d, pic);
+  if (d->codec == VCODEC_H264) return d->h264 ? h264_receive(d, pic) : 0;
 #endif
   img = vpx_codec_get_frame(&d->vpx, &d->iter);
   if (!img) return 0;
@@ -360,6 +595,9 @@ int vdec_receive(struct vdec * d, struct vpicture * pic)
 
 void vdec_flush(struct vdec * d)
 {
+#if MEDIA_HW
+  if (d->codec == VCODEC_H264 && d->hw) { hw_simple(d, 4); if (d->hw) d->flushing = 1; return; }
+#endif
 #if MEDIA_PATENTED
   if (d->codec == VCODEC_H264 && d->h264) d->flushing = 1;
 #endif
@@ -370,6 +608,9 @@ void vdec_reset(struct vdec * d)
 {
   const char * err;
   if (d->codec == VCODEC_AV1) { dav1d_release(d); dav1d_drop_queue(d); dav1d_flush(d->dav1d); return; }
+#if MEDIA_HW
+  if (d->codec == VCODEC_H264 && d->hw) { d->flushing = 0; d->ps_sent = 0; d->hw_pts = -1; hw_simple(d, 5); return; }
+#endif
 #if MEDIA_PATENTED
   if (d->codec == VCODEC_H264) { h264_stop(d); if (h264_start(d, &err) < 0) d->h264 = NULL; return; }
 #endif
@@ -377,12 +618,27 @@ void vdec_reset(struct vdec * d)
   if (vpx_start(d, &err) < 0) memset(&d->vpx, 0, sizeof d->vpx);
 }
 
+const char * vdec_name(const struct vdec * d)
+{
+#if MEDIA_HW
+  if (d && d->codec == VCODEC_H264 && d->hw) return "h264 (the VideoCore's)";
+#endif
+  return d ? vcodec_name(d->codec) : "";
+}
+
 void vdec_close(struct vdec * d)
 {
   if (!d) return;
   if (d->codec == VCODEC_AV1) { dav1d_release(d); dav1d_drop_queue(d); if (d->dav1d) dav1d_close(&d->dav1d); }
 #if MEDIA_PATENTED
-  else if (d->codec == VCODEC_H264) { h264_stop(d); free(d->ps); free(d->annexb); }
+  else if (d->codec == VCODEC_H264) {
+#if MEDIA_HW
+    hw_close(d);
+#endif
+    h264_stop(d);
+    free(d->ps);
+    free(d->annexb);
+  }
 #endif
   else vpx_codec_destroy(&d->vpx);
   free(d);
