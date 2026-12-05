@@ -111,6 +111,7 @@ type loaded = {
   mutable attached : bool;             (* ... and the window has their session *)
   mutable closed : bool;
   frames : (int, frame) Hashtbl.t;     (* its iframes' documents, by element (the window's thread) *)
+  mutable up : frame option;           (* a frame's page: the frame (its navigable); None: the tab's top *)
   mutable t_relayout : float;          (* when laid out again for pictures' sizes *)
   mutable t_changed : float;           (* ... for its scripts' changes *)
   mutable font_gen : int;              (* the web fonts it was laid out with *)
@@ -132,6 +133,8 @@ type loaded = {
 (* an iframe's browsing context: the page it holds, loaded in a thread of
    its own; navigated by its links and scripts *)
 and frame = {
+  nav : int;                           (* its navigable's number, for scripts' windows ("nav:" n): one for its life *)
+  mutable newest : loaded option;      (* the page last made for it, shown or not yet (its head's scripts running) *)
   mutable asked : source;              (* what its attributes say: a change loads it again *)
   mutable current : source;            (* what it shows (navigated since) *)
   fbase : string;                      (* its parent's base: a srcdoc's *)
@@ -146,6 +149,8 @@ and frame = {
 and source = Src of string | Srcdoc of string | Blank | Post of string * (string * string)   (* a form's POST: url, its content type and body *)
 
 let frames_lock = Mutex.create ()
+let navs = Atomic.make 0
+let new_nav () = 1 + Atomic.fetch_and_add navs 1
 
 let now = Unix.gettimeofday
 
@@ -348,6 +353,7 @@ let image_pixels_ref : (loaded -> Dom.node -> string list) ref = ref (fun _ _ ->
 let decode_picture_ref : (string -> string list) ref = ref (fun _ -> [])
 let set_scroll_ref : (loaded -> Dom.node -> int -> int -> unit) ref = ref (fun _ _ _ _ -> ())
 let frame_window_ref : (loaded -> Scripts.session -> Dom.node -> string list) ref = ref (fun _ _ _ -> [])
+let window_step_ref : (loaded -> string -> string -> string list) ref = ref (fun _ _ _ -> [])
 (* the scripts the keys go to: those of the page or frame the focus is in,
    as the user's presses and the scripts' focus() moved it (an editor in a
    frame: CryptPad's pad, two frames deep) *)
@@ -364,6 +370,7 @@ let hook_session l (ss : Scripts.session) =
   ss.Scripts.fresh <- (fun () -> 1_000_000 * l.scroll_gen);
   ss.Scripts.dom.frame_realm <- realm_frame_ref.contents l ss;
   ss.Scripts.dom.frame_window <- frame_window_ref.contents l ss;
+  ss.Scripts.dom.window_step <- window_step_ref.contents l;
   ss.Scripts.dom.sheet_text <- (fun n ->
       match Dom.attr n "href" with
       | Some h -> Mutex.protect sheets_lock (fun () -> Hashtbl.find_opt css_texts (Url.resolve l.css.sheet_base h))
@@ -414,7 +421,7 @@ let preload_scan text =
 let fetch_width = ref 878
 and fetch_height = ref 600
 
-let load ?post ?html ?base_url ?framed ?parent ?(sandbox = []) ?early ?committed ?(progress = Loader.new_progress ()) ?on_download ?referrer ?user url =
+let load ?post ?html ?base_url ?framed ?frame ?parent ?agent ?(sandbox = []) ?early ?committed ?(progress = Loader.new_progress ()) ?on_download ?referrer ?user url =
   let t0 = now () in
   (* [html]: a document given (an iframe's srcdoc, about:blank) *)
   let response = match html with
@@ -497,8 +504,9 @@ let load ?post ?html ?base_url ?framed ?parent ?(sandbox = []) ?early ?committed
             pics = Hashtbl.create 16; started = Hashtbl.create 16; ended = Hashtbl.create 16; imgs = Hashtbl.create 16; lazy_imgs = Hashtbl.create 4; lazy_index = None; load_waits = ""; relaid = false; anim_dirt = Hashtbl.create 8; hover_dirt = Hashtbl.create 8; anim_last = 0.; el_scroll = Hashtbl.create 4; scrolled = Hashtbl.create 4; scroll_gen = 0; imgs_version = -1; links = Hashtbl.create 8; links_version = -1; links_ins = -1; reported = Hashtbl.create 16; hurried = Hashtbl.create 16;
             sized = 0; laid_sized = 0; console = ""; session = None; js = None; scripts_done = false; attached = false;
             frames_version = -1; frames_scanned = false; load_sent = false; window_loaded = false;
-            closed = false; frames = Hashtbl.create 2; t_relayout = 0.; t_changed = 0.; font_gen = 0; restyle = false; restyled_since = false; changed_since = None; unchanged_since = true; relaying = false; sharing = false; lcache = Layout.new_cache (); progress; settled = false; lh = 0;
+            closed = false; frames = Hashtbl.create 2; up = frame; t_relayout = 0.; t_changed = 0.; font_gen = 0; restyle = false; restyled_since = false; changed_since = None; unchanged_since = true; relaying = false; sharing = false; lcache = Layout.new_cache (); progress; settled = false; lh = 0;
             times = [ "load", ms t0 t1; "decode", ms t1 t2; "parse", ms t2 t3; "css", ms t3 t4 ] } in
+  Option.iter (fun f -> f.newest <- Some l) frame;
   (* [early]: the page given to the window now, parsed and styled, before
      its scripts (browsers show what they have while scripts load and
      run); they then run with the tree held, a script at a time *)
@@ -591,7 +599,7 @@ let load ?post ?html ?base_url ?framed ?parent ?(sandbox = []) ?early ?committed
   let doc_url = match Url.strip_fragment response.url, Url.strip_fragment (Url.of_typed url) with
     | (_, None), (_, Some f) when html = None -> response.url ^ "#" ^ f
     | _ -> response.url in
-  let scripts = Scripts.run ~progress ?framed ?parent ~sandbox ?parser ~parsed ~around ~shown:show ~on_session ~scroll_of ~log:(fun m -> trace "%s" m) ~url:doc_url ~base ~width:!fetch_width ~height:!fetch_height
+  let scripts = Scripts.run ~progress ?framed ?parent ?agent ~sandbox ?parser ~parsed ~around ~shown:show ~on_session ~scroll_of ~log:(fun m -> trace "%s" m) ~url:doc_url ~base ~width:!fetch_width ~height:!fetch_height
       ~fetch:fetch_script ~cookies_get:Loader.script_cookies ~cookies_set:Loader.script_set_cookie
       (* (the parser's own sheets, the preload scanner's, waited for: the
          HTML Standard's script-blocking style sheets, a script seeing the
@@ -1408,15 +1416,31 @@ let start_frame f =
       (* shown once parsed and styled, before its scripts *)
       let early c =
         let keep = Mutex.protect frames_lock (fun () ->
-            if f.gen = gen then (f.child <- Some c; true) else false) in
+            if f.gen = gen then (f.child <- Some c; c.up <- Some f; true) else false) in
         if not keep then c.closed <- true in
       let parent = Option.map (fun ps -> (ps, f.felement)) f.fpage.js in
+      (* (a running page of the tab of an origin: the agent a frame of it
+         joins, its parent another origin's) *)
+      let agent o =
+        let rec top l = match l.up with Some u -> top u.fpage | None -> l in
+        let rec find l =
+          match l.js with
+          | Some s when s.Scripts.origin = o && not s.closed && l.response.url <> "about:blank" -> Some s
+          | _ ->
+            Hashtbl.fold (fun _ g acc -> match acc with
+                | Some _ -> acc
+                | None when g == f -> None
+                | None ->
+                  match Mutex.protect frames_lock (fun () -> g.child), g.newest with
+                  | Some c, _ | None, Some c -> find c
+                  | None, None -> None) l.frames None in
+        find (top f.fpage) in
       let sandbox = frame_sandbox f in
       let c = match src with
-        | Src u -> load ~framed:true ?parent ~sandbox ~early ~progress:f.fpage.progress ~referrer:f.fpage.response.url u
-        | Srcdoc h -> load ~framed:true ?parent ~sandbox ~early ~html:h ~base_url:f.fbase "about:srcdoc"
-        | Blank -> load ~framed:true ?parent ~sandbox ~early ~html:"" ~base_url:f.fbase "about:blank"
-        | Post (u, body) -> load ~framed:true ?parent ~sandbox ~early ~progress:f.fpage.progress ~post:body ~referrer:f.fpage.response.url u in
+        | Src u -> load ~framed:true ~frame:f ?parent ~agent ~sandbox ~early ~progress:f.fpage.progress ~referrer:f.fpage.response.url u
+        | Srcdoc h -> load ~framed:true ~frame:f ?parent ~agent ~sandbox ~early ~html:h ~base_url:f.fbase "about:srcdoc"
+        | Blank -> load ~framed:true ~frame:f ?parent ~agent ~sandbox ~early ~html:"" ~base_url:f.fbase "about:blank"
+        | Post (u, body) -> load ~framed:true ~frame:f ?parent ~agent ~sandbox ~early ~progress:f.fpage.progress ~post:body ~referrer:f.fpage.response.url u in
       if c.closed then Option.iter Scripts.close c.session) ())
 
 (* a page's origin, serialized: its URL's ("https://host[:port]") for
@@ -1429,9 +1453,6 @@ let origin_of l =
   | Some ("http" | "https") -> fst (Url.split u)
   | _ -> "null"
 
-(* messages between a page and a frame of it (each a context of its own):
-   the page's to the frame, the frame's to the page ("parent") or to the
-   top; each delivered only where its target origin allows *)
 (* an origin as the HTML Standard serializes it: a URL's scheme, host and
    port, the scheme's default port left out ("https://a.org:443" is
    "https://a.org") *)
@@ -1442,33 +1463,6 @@ let serialized_origin u =
   | Some "https" -> drop ":443"
   | Some "http" -> drop ":80"
   | _ -> o
-
-let route_messages ~top l (node : Dom.node) c =
-  let allowed target_origin receiver =
-    let ok = target_origin = "*" || target_origin = "/" || serialized_origin target_origin = origin_of receiver in
-    if not ok then trace "message dropped: for %s, the receiver is %s" target_origin (origin_of receiver);
-    ok in
-  match l.session, c.session with
-  | Some ps, Some cs ->
-    let h = Dom_api.handle ps.Scripts.dom node in
-    let down, rest = List.partition (fun (t, _, _) -> t = "frame:" ^ h) ps.dom.outbox in
-    ps.dom.outbox <- rest;
-    List.iter (fun (_, data, o) ->
-        if allowed o c then begin
-          trace "message to the frame %s: %s" c.response.url data;
-          Scripts.message cs ~data ~origin:(origin_of l) ~source:"parent"
-        end) (List.rev down);
-    let up, rest = List.partition (fun (t, _, _) -> t = "parent" || t = "top") cs.dom.outbox in
-    cs.dom.outbox <- rest;
-    List.iter (fun (t, data, o) ->
-        let receiver = if t = "top" then top else l in
-        let source = if receiver == l then "frame:" ^ h else "none" in
-        match receiver.session with
-        | Some rs when allowed o receiver ->
-          trace "message from the frame %s: %s" c.response.url data;
-          Scripts.message rs ~data ~origin:(origin_of c) ~source
-        | _ -> ()) (List.rev up)
-  | _ -> ()
 
 (* an iframe with no document asked for (no src, no srcdoc): its initial
    about:blank document, made at once when its parent's script reaches
@@ -1497,7 +1491,7 @@ let realm_frame l (ps : Scripts.session) (node : Dom.node) =
     let f = match Hashtbl.find_opt l.frames node.Dom.id with
       | Some f -> f
       | None ->
-        let f = { asked = Blank; current = Blank; fbase = l.base; gen = 0; child = None; started = false;
+        let f = { nav = new_nav (); newest = None; asked = Blank; current = Blank; fbase = l.base; gen = 0; child = None; started = false;
                   fscroll = 0; fw = 300; fh = 150; fpage = l; felement = node } in
         Hashtbl.replace l.frames node.Dom.id f; f in
     (* (sandboxed without allow-same-origin: an opaque origin's, not a
@@ -1506,12 +1500,12 @@ let realm_frame l (ps : Scripts.session) (node : Dom.node) =
     if List.mem "origin" sandbox then [] else begin
     let old = Mutex.protect frames_lock (fun () -> f.gen <- f.gen + 1; let c = f.child in f.child <- None; c) in
     Option.iter close_page old;
-    let c = load ~framed:true ~sandbox ~html:"" ~base_url:l.base "about:blank" in
+    let c = load ~framed:true ~frame:f ~sandbox ~html:"" ~base_url:l.base "about:blank" in
     let s = Scripts.realm_session ~parent:ps ~url:"about:blank" ~width:f.fw ~height:f.fh c.doc in
     s.Scripts.dom.sandbox <- sandbox;
     c.session <- Some s; c.js <- Some s;
     hook_session c s;
-    Mutex.protect frames_lock (fun () -> f.child <- Some c);
+    Mutex.protect frames_lock (fun () -> f.child <- Some c; c.up <- Some f);
     f.started <- false;
     [ string_of_int s.Scripts.sid; "about:blank"; string_of_int f.fw; string_of_int f.fh ]
     end
@@ -1546,6 +1540,117 @@ let frame_window l (ps : Scripts.session) (node : Dom.node) =
 
 let () = frame_window_ref := frame_window
 
+(* the HTML Standard's windows of a tab, for a page's scripts (a
+   cross-origin window's proxy, a message's source): the top's, or a
+   frame's (its navigable: its window stays one while it navigates) *)
+type nav = Top_nav of loaded | Frame_nav of frame
+let child_of f = Mutex.protect frames_lock (fun () -> f.child)
+let rec top_page l = match l.up with Some f -> top_page f.fpage | None -> l
+let nav_of_page l = match l.up with Some f -> Frame_nav f | None -> Top_nav l
+(* (a frame's page: the one shown, else the one loading, its head's
+   scripts running before the window was given it) *)
+let page_of_nav = function
+  | Top_nav l -> Some l
+  | Frame_nav f ->
+    match child_of f with
+    | Some c -> Some c
+    | None -> (match f.newest with Some c when not c.closed -> Some c | _ -> None)
+let nav_id = function Top_nav _ -> "top" | Frame_nav f -> "nav:" ^ string_of_int f.nav
+(* a frame of the tab, by its number, or by its iframe (a node's handle) *)
+let rec find_frame l p =
+  Hashtbl.fold (fun _ f acc -> match acc with
+      | Some _ -> acc
+      | None -> if p f then Some f else Option.bind (child_of f) (fun c -> find_frame c p)) l.frames None
+(* a document's document-tree child navigables, in tree order: its
+   iframes' (None: one not met yet, no navigable of Ariadne's) *)
+let child_navs l =
+  let out = ref [] in
+  Dom.iter (fun n -> if Dom.is_html n "iframe" then out := Hashtbl.find_opt l.frames n.Dom.id :: !out) l.doc;
+  List.rev !out
+
+let pref p x = String.starts_with ~prefix:p x
+let after p x = String.sub x (String.length p) (String.length x - String.length p)
+(* a window, as a page's script names it: "self", "parent", "top", "frame:"
+   an iframe's handle (its node's number), "nav:" a navigable's number *)
+let resolve_window l w =
+  let top = top_page l in
+  match w with
+  | "self" -> Some (nav_of_page l)
+  | "top" -> Some (Top_nav top)
+  | "parent" -> Some (match l.up with Some f -> nav_of_page f.fpage | None -> Top_nav l)
+  | _ when pref "nav:" w ->
+    Option.map (fun f -> Frame_nav f) (find_frame top (fun f -> string_of_int f.nav = after "nav:" w))
+  | _ when pref "frame:" w ->
+    Option.map (fun f -> Frame_nav f) (find_frame top (fun f -> string_of_int f.felement.Dom.id = after "frame:" w))
+  | _ -> None
+let window_target w = w = "parent" || w = "top" || pref "frame:" w || pref "nav:" w
+
+let window_step l w step =
+  let top = top_page l in
+  let start = resolve_window l w in
+  let answer n =
+    let ctx = match page_of_nav n with
+      | Some { js = Some s; _ } when not s.Scripts.closed && s.cx.Js.id >= 0 -> string_of_int s.cx.Js.id
+      | _ -> "-1" in
+    [ nav_id n; ctx ] in
+  match start with
+  | None -> []
+  | Some n ->
+    match step with
+    | "" -> answer n
+    | "top" -> answer (Top_nav top)
+    | "parent" -> answer (match n with Frame_nav f -> nav_of_page f.fpage | Top_nav _ -> n)
+    | "length" ->
+      (match page_of_nav n with Some p -> [ string_of_int (List.length (child_navs p)) ] | None -> [ "0" ])
+    | _ when pref "child:" step ->
+      (match page_of_nav n, int_of_string_opt (after "child:" step) with
+       | Some p, Some i when i >= 0 ->
+         (match List.nth_opt (child_navs p) i with Some (Some f) -> answer (Frame_nav f) | _ -> [])
+       | _ -> [])
+    | _ when pref "name:" step ->
+      (* the document-tree child navigable target name property set: the
+         first child navigable of that target name (its iframe's name),
+         only if its active document is same origin with this window's *)
+      let name = after "name:" step in
+      (match page_of_nav n with
+       | Some p ->
+         (match List.find_opt (function Some f -> Dom.attr f.felement "name" = Some name | None -> false) (child_navs p) with
+          | Some (Some f) ->
+            let same = match page_of_nav (Frame_nav f) with Some c -> origin_of c = origin_of p | None -> true in
+            if same && origin_of p <> "null" then answer (Frame_nav f) else []
+          | _ -> [])
+       | None -> [])
+    | _ -> []
+
+let () = window_step_ref := window_step
+
+(* messages between the windows of a tab (each page a context of its own,
+   or a realm of its parent's): a page's to another window it named
+   (resolve_window), delivered where its target origin allows; its source
+   the sender's window (its navigable's id) *)
+let route_windows top =
+  let allowed target_origin receiver =
+    let ok = target_origin = "*" || target_origin = "/" || serialized_origin target_origin = origin_of receiver in
+    if not ok then trace "message dropped: for %s, the receiver is %s" target_origin (origin_of receiver);
+    ok in
+  let rec pages l acc = Hashtbl.fold (fun _ f acc -> match child_of f with Some c -> pages c acc | None -> acc) l.frames (l :: acc) in
+  List.iter (fun l ->
+      match l.session with
+      | Some ss when List.exists (fun (t, _, _) -> window_target t) ss.Scripts.dom.outbox ->
+        let mine, rest = List.partition (fun (t, _, _) -> window_target t) ss.dom.outbox in
+        ss.dom.outbox <- rest;
+        let source = nav_id (nav_of_page l) in
+        List.iter (fun (t, data, o) ->
+            match Option.bind (resolve_window l t) page_of_nav with
+            | Some r when allowed o r ->
+              (match r.session with
+               | Some rs when not rs.Scripts.closed ->
+                 trace "message from %s to %s: %s" l.response.url r.response.url data;
+                 Scripts.message rs ~data ~origin:(origin_of l) ~source
+               | _ -> ())
+            | _ -> ()) (List.rev mine)
+      | _ -> ()) (pages top [])
+
 (* an iframe's frame (the tree held): made, and loaded, when first met;
    loaded again when its attributes ask for something else *)
 let frame_of l (node : Dom.node) =
@@ -1555,7 +1660,7 @@ let frame_of l (node : Dom.node) =
     if f.asked <> asked then (f.asked <- asked; f.current <- asked; start_frame f);
     f
   | None ->
-    let f = { asked; current = asked; fbase = l.base; gen = 0; child = None; started = false;
+    let f = { nav = new_nav (); newest = None; asked; current = asked; fbase = l.base; gen = 0; child = None; started = false;
               fscroll = 0; fw = 300; fh = 150; fpage = l; felement = node } in
     Hashtbl.replace l.frames node.Dom.id f;
     start_frame f;
@@ -2117,6 +2222,9 @@ let rec page_of_doc l (doc : Dom.node) =
 
 let rec frames_tick ?top l =
   let top = Option.value top ~default:l in
+  (* (messages between the tab's windows: whether their frames are drawn
+     or not: display none, off the view, no size) *)
+  if l == top then route_windows top;
   let v = match l.session with Some s -> s.Scripts.dom.version | None -> 0 in
   if v <> l.frames_version || not l.frames_scanned then begin
     l.frames_version <- v; l.frames_scanned <- true;
@@ -2133,10 +2241,13 @@ let rec frames_tick ?top l =
   (match l.session with
    | Some ps when ps.Scripts.dom.target_navs <> [] ->
      let navs = List.rev ps.dom.target_navs in
-     ps.dom.target_navs <- List.filter (fun (t, _) -> not (String.starts_with ~prefix:"frame:" t)) ps.dom.target_navs;
+     let down t = pref "frame:" t || pref "nav:" t in
+     ps.dom.target_navs <- List.filter (fun (t, _) -> not (down t)) ps.dom.target_navs;
      List.iter (fun (t, u) ->
-         Hashtbl.iter (fun _ f ->
-             if t = "frame:" ^ Dom_api.handle ps.dom f.felement then (f.current <- Src u; start_frame f)) l.frames) navs
+         if down t then
+           match find_frame l (fun f -> t = "frame:" ^ string_of_int f.felement.Dom.id || t = "nav:" ^ string_of_int f.nav) with
+           | Some f -> f.current <- Src u; start_frame f
+           | None -> ()) navs
    | _ -> ());
   let all_loaded = ref true in
   Hashtbl.iter (fun _ f ->
@@ -2159,9 +2270,6 @@ let rec frames_tick ?top l =
            the event loop) *)
         if c.attached then anim_tick c ~top:f.fscroll ~view_h:(max 1 f.fh);
         frames_tick ~top c;
-        (* (messages between the page and the frame: whether the frame is
-           drawn or not: display none, off the view, no size) *)
-        route_messages ~top l f.felement c;
         (* its window's load first, then its iframe's, in the parent's page *)
         if c.window_loaded && not c.load_sent then begin
           c.load_sent <- true;
@@ -3916,14 +4024,13 @@ let window first =
            | Some c ->
              if locked && not f.started then (f.started <- true; fetch_pictures c);
              refresh c ~locked;
-             if locked then route_messages ~top:st.shown l node c;
              (* the frame's scripts navigating its parent or the top
                 through their cross-origin window's location (as its
                 sandboxing allows; its parent's navigating it: frames_tick) *)
              (match c.session with
               | Some cs when locked && cs.Scripts.dom.target_navs <> [] ->
                 let navs = List.rev cs.dom.target_navs in
-                cs.dom.target_navs <- [];
+                cs.dom.target_navs <- List.filter (fun (t, _) -> t <> "top" && t <> "parent") cs.dom.target_navs;
                 let user = cs.dom.clock () -. cs.dom.activation < 5. in
                 List.iter (fun (t, u) -> match t with
                     | "top" -> navigate_to ~frame:f ~user "_top" (`Get u)

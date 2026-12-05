@@ -12,3 +12,8 @@ eventsource/   EventSource (the HTML Standard's server-sent events): a
 
 style-load/    a style sheet's load event (<style>, <link>): its element's
                own changes give one, the CSSOM's insertRule, deleteRule none
+
+windowproxy/   a cross-origin window (the HTML Standard's WindowProxy and
+               Location): its child navigables by index and by target
+               name, its own keys, length, parent and top; a sibling
+               frame's messages, their source and origin
