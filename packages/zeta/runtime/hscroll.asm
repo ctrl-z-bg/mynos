@@ -30,7 +30,8 @@ zsx_vars:
 ;@@ zsx_fill
 ;@deps zsx_vars
 ; B = rows: from the map at offset zs_src to the VRAM at zs_dst (29 T a
-; byte, one address set-up)
+; byte, one address set-up; a smooth map's ~31, its row unrolled by 8:
+; 42 before, 2026-12-05)
 zsx_fill:
     ld hl,(zs_dst)
     di
@@ -48,8 +49,37 @@ zsx_fill:
     ld a,(zsx_off)
     ld e,a
     ld c,VDP_DATA
-.r: ld b,32
-.c: ld a,(hl)
+.r: ld b,4                  ; 8 bytes a loop: 29 T between outs (30 at the loop)
+.c:
+    ld a,(hl)
+    add a,e
+    out (c),a
+    inc hl
+    ld a,(hl)
+    add a,e
+    out (c),a
+    inc hl
+    ld a,(hl)
+    add a,e
+    out (c),a
+    inc hl
+    ld a,(hl)
+    add a,e
+    out (c),a
+    inc hl
+    ld a,(hl)
+    add a,e
+    out (c),a
+    inc hl
+    ld a,(hl)
+    add a,e
+    out (c),a
+    inc hl
+    ld a,(hl)
+    add a,e
+    out (c),a
+    inc hl
+    ld a,(hl)
     add a,e
     out (c),a
     inc hl

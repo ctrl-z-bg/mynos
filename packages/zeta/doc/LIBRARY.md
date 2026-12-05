@@ -550,7 +550,8 @@ object cave = Scroller smooth(cave_map, steps 4, top 1, frames 4)
 | `frames`, `chunk`, `top`, `bottom`, legend | | as in L5 (x axis) |
 
 The compiler generates the map's tile pairs (beyond 256 patterns: an
-error that counts them). 8.3 kT per frame with `frames 4` (m); `sub`
+error that counts them). 8.3 kT per frame with `frames 4` (m; ~6 since
+2026-12-05: the row's fill unrolled by 8, 31 T a byte for 42); `sub`
 (0..steps−1) is the phase; API of L5; the flags of a pair are those of the
 left tile. On ZX it does not exist: the error proposes `Scroller cells`.
 

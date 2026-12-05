@@ -4163,3 +4163,28 @@ font's lower case, which the game never writes.
 **Lesson.** Measure an asset against the machine before drawing the
 game around it: the bosses' tile counts decided where their patterns
 could live, and the conversion's thresholds had to be the piece's own.
+
+## 2026-12-05 — Starvein's recorded run, and a state that leaks (mynos-3rsx.53.1.5, mynos-kwex)
+
+**Symptom.** A beam search over Starvein's moves (states saved and loaded,
+as the adventure's and the platformer's) found runs through the three
+stages and bosses, but the same input replayed from the start lost lives
+in the third stage and never killed its boss.
+**Diagnosis.** Two faults. The search compared the lives with the three
+at the start, so after the extra lives a lost one passed unseen. And
+the replay left the search's states at one segment (a RAM hash kept for
+each move pointed at it): saving a state, playing another candidate on
+the same machine and loading the state back does not give the machine
+the state had: the RAM then differs from a straight run at frame 5235
+(first in the C-BIOS work area); a state loaded into a fresh machine
+gives the same RAM for 12600 frames. Something of packages/msx's machine
+is not in its .state (mynos-kwex).
+**Fix.** The searches (Starvein's, the platformer's) load each state into
+a fresh machine, check the lives segment by segment, and replay the run
+from the start at the end, comparing each segment's RAM hash. Starvein's
+run: the three stages and bosses, no life lost, 5458 points. The smooth
+scroller's fill, made faster (its row unrolled), moved the platformer's
+busy frames: its two recorded runs were found again.
+**Lesson.** A search over savestates is only as good as the states: test
+a save/load round trip with something else played in between, not just
+save-then-load; and verify every found run by replaying it from scratch.

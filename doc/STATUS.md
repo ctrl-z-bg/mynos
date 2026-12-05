@@ -4003,3 +4003,11 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   PSG. Its run scenario plays the three stages and their bosses (lives
   poked); 42.4 kT a frame on average, 55.6 at worst (the MSX1's frame:
   59.7).
+- **2026-12-05** — Starvein's run is now played: the three stages and
+  bosses with no life lost and no poke (a beam search with backtracking,
+  each state in a fresh machine, the run checked by a replay from the
+  start: packages/msx's states leak, mynos-kwex). The busy frames brought
+  under one frame: the smooth scroller's fill unrolled (42 to ~31 T a
+  byte, every smooth scroller), the shots no longer tested against the
+  rock (4 kT a frame through the stage's bank); the platformer's two
+  recorded runs found again for the new timing.
