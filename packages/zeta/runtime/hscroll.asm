@@ -116,8 +116,16 @@ zsx_aim:
 
 ;@@ zsx_show
 ;@deps zsx_vars zsx_fill zsx_aim zs_names
+;@if ONEBANK
+;@deps zs_onebank
+;@endif
 ; HL = a map column: the view from it, in the first name table, shown
 zsx_show:
+;@if ONEBANK
+    push hl
+    call zs_onebank
+    pop hl
+;@endif
 ;@if SMOOTH
     xor a
     ld (zsx_sub),a

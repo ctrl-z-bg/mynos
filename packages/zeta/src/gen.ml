@@ -1615,6 +1615,7 @@ let build (g : game) =
          @ (if world || scroll then [] else [ "KEEP" ]))
     else library (String.uppercase_ascii !target)
         ((if List.mem_assoc "ZSX_SMOOTH" g.equates then [ "SMOOTH" ] else [])
+         @ (if List.mem_assoc "ZS_ONEBANK" g.equates then [ "ONEBANK" ] else [])
          (* screen 8: its sprite tables and mode changes (SC78), the
             multi-mode text (SC678); text on a bitmap page (TBX) *)
          @ (if g.sc8 then [ "SC78"; "SC678" ] else [])

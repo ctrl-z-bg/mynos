@@ -719,9 +719,9 @@ zs_gen_next:
 
 ;@@ zs_names
 ; A = 0: the name table at 0x1800 shown, else the one at ZS_NT1 (R#2,
-; its copy, NAMBAS): 0x1C00 on the MSX1, 0x3C00 on the MSX2 (screen 4's
-; sprite tables are at 0x1C00: the second table goes after the sprites'
-; first 128 patterns)
+; its copy, NAMBAS): 0x1C00 on the MSX1, 0x0800 on the MSX2 (screen 4's
+; sprite tables are at 0x1C00: the second table goes into the second
+; pattern bank, the screen in one bank while the view is shown, zs_onebank)
 zs_names:
     or a
     ld hl,0x1800
@@ -740,13 +740,114 @@ zs_names:
     ei
     ret
 
+;@@ zs_onebank
+;@deps rt_wrvdp
+; MSX2 (screen 4) with a Scroller cells: one pattern bank for the whole
+; screen (R#3/R#4 masks, msxdsl's), the three thirds drawn with bank 0's
+; patterns and colours: bank 1's 2 KB of patterns (0x0800) are free for
+; the second name table (ZS_NT1); rt_vcopy3 leaves them alone meanwhile
+zs_onebank:
+    ld a,(RG3SAV)
+    and 0x9F
+    ld b,a
+    ld c,3
+    call rt_wrvdp
+    ld a,(RG4SAV)
+    and 0xFC
+    ld b,a
+    ld c,4
+    jp rt_wrvdp
+
+;@@ zs_leave
+;@deps zs_vars zs_names rt_wrvdp
+; MSX2, the scene changing in one pattern bank (zs_onebank): the table
+; shown copied to 0x1800 and shown there, bank 0's patterns into bank 1
+; (over the second name table), then the three banks back (R#3/R#4): the
+; next scene finds screen 4 as before the view's start (~170 kT, at a
+; change of scene only)
+zs_leave:
+    ld a,(RG4SAV)
+    and 3
+    ret nz                  ; three banks: nothing to do
+    ld a,(zs_front)
+    or a
+    jr z,.banks
+    ld hl,ZS_NT1
+    ld de,0x1800
+    ld b,768 / 32
+    call .copy
+    xor a
+    ld (zs_front),a
+    call zs_names
+.banks:
+    ld hl,0x0000
+    ld de,0x0800
+    ld b,2048 / 32
+    call .copy
+    ld a,(RG3SAV)
+    or 0x60
+    ld b,a
+    ld c,3
+    call rt_wrvdp
+    ld a,(RG4SAV)
+    or 0x03
+    ld b,a
+    ld c,4
+    jp rt_wrvdp
+; VRAM HL to VRAM DE, B blocks of 32 bytes (through zs_buf)
+.copy:
+    push bc
+    di
+    ld a,l
+    out (VDP_CTRL),a
+    ld a,h
+    and 0x3F
+    out (VDP_CTRL),a
+    push hl
+    ld hl,zs_buf
+    ld b,32
+.rd:
+    in a,(VDP_DATA)
+    ld (hl),a
+    inc hl
+    djnz .rd
+    ld a,e
+    out (VDP_CTRL),a
+    ld a,d
+    and 0x3F
+    or 0x40
+    out (VDP_CTRL),a
+    ld hl,zs_buf
+    ld bc,32 * 256 + VDP_DATA
+.wr:
+    outi
+    jp nz,.wr
+    ei
+    pop hl
+    ld bc,32
+    add hl,bc
+    ex de,hl
+    add hl,bc
+    ex de,hl
+    pop bc
+    djnz .copy
+    ret
+
 ;@@ zs_show
 ;@deps zs_vars zs_names rt_vcopy
+;@if ONEBANK
+;@deps zs_onebank
+;@endif
 ;@if CROAD
 ;@deps zs_gen_view
 ;@endif
 ; HL = a row of the map: the view from it, in the first name table, shown
 zs_show:
+;@if ONEBANK
+    push hl
+    call zs_onebank
+    pop hl
+;@endif
 ;@if CROAD
     push hl
     call zs_gen_view
@@ -831,7 +932,7 @@ zs_copy_hud:
     djnz .rd
     pop hl
     ld a,h
-    xor 0x04
+    xor (0x1800 ^ ZS_NT1) >> 8
     ld d,a
     ld e,l
     ld hl,zs_buf
@@ -1404,6 +1505,16 @@ zt_vfill:
 zt_vcopy:
     di
     call rt_vcopy
+    ei
+    ret
+
+;@@ zt_vcopy3
+;@deps rt_vcopy3
+; HL = a ROM table, DE = a VRAM address in bank 0, BC = how many bytes:
+; into the three banks (T.load in one pattern bank: rt_vcopy3's)
+zt_vcopy3:
+    di
+    call rt_vcopy3
     ei
     ret
 

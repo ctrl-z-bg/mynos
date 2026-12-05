@@ -835,6 +835,10 @@ let zs_carry_i = hidden "zs_carry_i" U8
    layers) both read it *)
 let zt_draw_f = hidden "zt_draw_f" U8
 let scrollers : scroller list ref = ref []
+(* a Scroller cells (or smooth) on the MSX2: its second name table in the
+   second pattern bank, the screen in one bank while it is shown (zs_onebank,
+   zs_leave at a change of scene, rt_vcopy3 leaving bank 1 alone) *)
+let onebank () = !build_target = "msx2" && List.exists (fun s -> not s.s_hw) !scrollers
 let is_scroller n = List.exists (fun s -> s.s_name = n) !scrollers
 
 let buildable = [ "msx1"; "msx2"; "zx48"; "zx128" ]
@@ -2185,7 +2189,8 @@ let run_loop sc line first =
            @ (if !worlds <> [] then [ SExpr (mk (Rt ("zw_present", [])) Void) ] else [])
            @ (if !uses_dl then [ SCmd FlushSprites ] else [])
            @ [ SIf (mk (Cmp ("!=", v zt_next, mk (K 0) U8)) Bool,
-                    best @ [ SSet (zt_scene, v zt_next); SSet (zt_next, mk (K 0) U8); SSet (zt_timer, mk (K 0) U16); SSet (zt_frozen, mk (K 0) U8);
+                    (if onebank () then [ SExpr (mk (Rt ("zs_leave", [])) Void) ] else [])
+                    @ best @ [ SSet (zt_scene, v zt_next); SSet (zt_next, mk (K 0) U8); SSet (zt_timer, mk (K 0) U16); SSet (zt_frozen, mk (K 0) U8);
                       SExpr (mk (Callp (enter, [])) Void) ],
                     [ SSet (zt_timer, mk (B ("+", v zt_timer, mk (K 1) U16)) U16);
                       SExpr (mk (Callp (update, [])) Void) ]) ]) ]
@@ -2542,6 +2547,17 @@ and stmt sc (st : Syntax.stmt) : st list =
                                           "c", mk (K ts.ts_base) U8; "b", mk (K (List.length attrs)) U8 ])) Void) ]
     end else
     let e x = { Syntax.e = x; at } in
+    (* one pattern bank (a Scroller cells on the MSX2): rt_vcopy3, which
+       leaves the second name table's bank alone *)
+    if onebank () then
+      List.map (fun (tbl, area) ->
+          let s = match Hashtbl.find_opt globals (t ^ "." ^ tbl) with
+            | Some (GRom s, _) -> s | _ -> err line "%s.%s: no table" t tbl in
+          let n = match s.sty with Rom (_, n) -> n | _ -> 0 in
+          SExpr (mk (Rt ("zt_vcopy3", [ "hl", mk (KStr s.label) U16; "de", mk (K (area + ts.ts_base * 8)) U16;
+                                        "bc", mk (K n) U16 ])) Void))
+        [ "pat", 0; "col", 0x2000 ]
+    else
     List.concat_map (fun (tbl, area) ->
         List.concat_map (fun k ->
             [ SExpr (vdp_call sc line "copy"
@@ -3445,7 +3461,10 @@ let rec scroller_equates (s : scroller) =
     (* the Spectrum's redraw is the world's (zw_rows, zw_tiles) *)
     "ZW_TOP8", 8 * s.s_top; "ZW_H8", 8 * s.s_rows; "ZW_SIZE", 32 * s.s_rows; "ZW_NT", List.length s.s_tiles.ts_names;
     "ZW_TBASE", s.s_tiles.ts_base;
-    "ZS_NT1", (if !build_target = "msx2" then 0x3C00 else 0x1C00);
+    (* the second name table: on the MSX2 (screen 4's sprite tables at
+       0x1C00) in the second pattern bank, the screen in one bank while
+       the view is shown (zs_onebank, msxdsl's) *)
+    "ZS_NT1", (if !build_target = "msx2" then 0x0800 else 0x1C00);
     (* the 128K's second screen: the rows drawn on the hidden screen each
        frame of a step (the frames: the MSX's chunks) *)
     "ZS2_K", (let frames = if s.s_x then (s.s_rows + s.s_rpf - 1) / s.s_rpf
@@ -3453,6 +3472,7 @@ let rec scroller_equates (s : scroller) =
     (* a row of the next view to the next one, in the map: down 32, along x a map's width *)
     "ZS2_STRIDE", (if s.s_x then s.s_w else 32) ]
   @ (if s.s_hw then hw_equates s else [])
+  @ (if onebank () then [ "ZS_ONEBANK", 1 ] else [])
   @ (if s.s_x then [ "ZSX_W", s.s_w; "ZSX_SKIP", s.s_w - 32; "ZSX_LAST", s.s_w - 32; "ZSX_RPF", s.s_rpf;
                      "ZSX_ROWS", s.s_rows; "ZSX_OFS0", 32 * s.s_top; "ZSX_W1", s.s_w - 1; "ZSX_TOP8", 8 * s.s_top;
                      "ZSX_H8", 8 * s.s_rows; "ZSX_H8M1", 8 * s.s_rows - 1 ] else [])
@@ -5353,9 +5373,6 @@ let check (decls : Syntax.decl list) : game =
   List.iter (fun (_, (wi : world_info)) -> world_bodies wi) !worlds;
   if !bank7 && !ula_bank_used then
     err 0 "ula.bank with ula.draw_to or a Canvas of 2 pages: they keep bank 7 at 0xC000";
-  (* Scroller cells on the MSX2: the second name table at 0x3C00, over the
-     sprite patterns past the first 128 (8x8; screen 4's sprite tables
-     are at 0x1C00, the MSX1's second table) *)
   (* a Scroller smooth's pairs at the top of the patterns: the other tiles
      below them (its own map's sheet is not loaded, only its pairs) *)
   List.iter (fun s -> match s.s_smooth with
@@ -5367,8 +5384,6 @@ let check (decls : Syntax.decl list) : game =
               err 0 "tiles %s (patterns %d to %d) and the Scroller smooth's tile pairs (%d to 255) overlap: fewer tiles, or fewer pairs (steps, kinds of tiles side by side)"
                 n t.ts_base (e - 1) pb) !tilesets
       | None -> ()) !scrollers;
-  if !build_target = "msx2" && List.exists (fun s -> not s.s_hw) !scrollers && !next_pattern > 128 then
-    err 0 "Scroller cells on the MSX2: the sprites use %d patterns of 8x8, at most 128 (the second name table is at 0x3C00)" !next_pattern;
   (* the first scene: the flow's (LIBRARY L20), else the first declared *)
   let first = match !flow with
     | Some (f :: _, _, l) ->

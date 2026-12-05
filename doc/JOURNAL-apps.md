@@ -3939,3 +3939,35 @@ by the hero's world x, the dead dropped), 74 segments to the flag.
 **Lesson.** A library's generated code must use names a game cannot
 take. And a recorded input is a property of one implementation: port
 the search that made it, not the input.
+
+## 2026-12-05 — Zeta: the scroller's second name table on the MSX2 (mynos-3rsx.51.8)
+
+**Symptom.** platformer.zt did not build for the MSX2: "Scroller cells
+on the MSX2: the sprites use 140 patterns of 8x8, at most 128". Once it
+built, its recorded run (the MSX1's, shifted by the MSX2's later boot)
+stopped at the last staircase, short of the flag.
+**Diagnosis.** Screen 4 keeps the sprite colours and attributes at
+0x1C00-0x1E7F, where the MSX1's second name table goes; it had moved to
+0x3C00, over the sprite patterns past 128. msxdsl's kits put it at
+0x0800 instead, in the second pattern bank, and switch the screen to
+one pattern bank (R#3 & 0x9F, R#4 & 0xFC: every third drawn with bank
+0's patterns and colours). Two things then write bank 1 while it is a
+name table: every copy into the three banks (tile loads, the font,
+animated tiles, `T.load`), and the next scene, which expects three
+banks. Reading the code for the copies turned up an older bug: the HUD
+rows' copy between the tables flipped bit 10 of the address (0x18 ^
+0x04), right for 0x1800/0x1C00 only; on the MSX2 it wrote the sprite
+colours and patterns. The run: a trace of both builds frame by frame
+showed the MSX1 losing a frame at the scene's enter (its slower tile
+load) and other frames elsewhere; the MSX2 does not lose the same ones.
+**Fix.** ZS_NT1 = 0x0800 on the MSX2; zs_onebank at the view's show;
+rt_vcopy3, under ONEBANK, copies a pattern into banks 0 and 2 only
+while the screen is in one bank; zs_leave, at a change of scene, moves
+the table shown to 0x1800, copies bank 0's patterns into bank 1 and
+puts the three banks back; the HUD copy flips (0x1800 ^ ZS_NT1) >> 8.
+The MSX2 scenario has its own run, found by the same search on the
+MSX2 build.
+**Lesson.** A trick that borrows VRAM (a bank as a name table) needs
+both ends: every writer of what it borrows, and the way back. And a
+recorded run is a property of one machine too, not only of one
+implementation: frames lost to a slow load shift it.

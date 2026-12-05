@@ -15,7 +15,7 @@ found along the way, bug by bug, is in `doc/JOURNAL.md` (shared with
 ports, SMP, the Raspberry Pis) and `doc/JOURNAL-apps.md` (the
 applications, from `main`).
 
-Last updated: 2026-12-04
+Last updated: 2026-12-05
 
 ---
 
@@ -3909,3 +3909,14 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   way: a character literal '[' or '(' in a legend opened a bracket (the
   line joined to the next), `draw ox d` without a sheet, the library's
   locals named top against a game's `best top`.
+- **2026-12-05** — Zeta: the cell and smooth Scrollers on the MSX2
+  (mynos-3rsx.51.8, the owner's choice of msxdsl's way): the second name
+  table at 0x0800, in the second pattern bank, the screen in one pattern
+  bank (R#3/R#4 masks) from the view's start; rt_vcopy3 (tile loads,
+  the font, animated tiles, `T.load`) leaves bank 1 alone meanwhile; at
+  a change of scene zs_leave moves the table shown to 0x1800, copies
+  bank 0's patterns into bank 1 and puts the three banks back. Every
+  sprite pattern free (the 128-pattern error removed): platformer.zt
+  on msx2 with its own recorded run (the MSX1's drifts by the frames
+  each machine loses). Fixed on the way: the HUD rows' copy between the
+  two tables (zs_copy_hud) went to 0x1C00/0x38xx on the MSX2.

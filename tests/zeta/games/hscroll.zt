@@ -1,5 +1,5 @@
 # hscroll.zt: Scroller cells on axis x (LIBRARY L5, msxdsl's HScroller);
-# the MSX2 with its second name table at 0x3C00, the Spectrum redrawing
+# the MSX2 with its second name table at 0x0800, the Spectrum redrawing
 # the view at each swap:
 # a map of 64 columns seen through 32, right a column each
 # time the name table behind is complete (3 rows a frame: 8 frames a

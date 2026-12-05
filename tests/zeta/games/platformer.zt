@@ -14,11 +14,20 @@
 # savestates, as msxdsl's find_run.py: segments of 12 frames, the hero's
 # progress kept): the walkers stomped, the coins, the lift, the flag, the
 # clock counted, then the next stage.
-# on: msx
+# on: msx1
 # frames: 1750
 # input: 300:SPACE 304: 430:RIGHT 454:RIGHT+M 538:RIGHT+M+SPACE 550:RIGHT+M 598:RIGHT+M+SPACE 610:RIGHT+M 622:RIGHT 634:RIGHT+M 646:RIGHT+SPACE 658:RIGHT+M 682:RIGHT 694:RIGHT+M+SPACE 706:RIGHT+M 754:RIGHT 766:RIGHT+M+SPACE 778:RIGHT 802:RIGHT+M 814:RIGHT+M+SPACE 826:RIGHT+M 874:SPACE 886:RIGHT 898:RIGHT+M 910:RIGHT+M+SPACE 922:RIGHT+M 958:RIGHT 970:RIGHT+M 994:RIGHT+M+SPACE 1006:RIGHT+M 1030:SPACE 1042:RIGHT+M 1102:RIGHT+M+SPACE 1114:RIGHT+M 1186:RIGHT+M+SPACE 1198:SPACE 1210:RIGHT+M 1222:RIGHT 1234:RIGHT+M+SPACE 1246:RIGHT+M 1306:RIGHT+SPACE 1318:
 # expect log: flag at 94 score 61
 # expect log: clear score 811
+# scenario: run2
+# The same on the MSX2 (its scroller in one pattern bank, every sprite
+# pattern free): its own run, found by the same search on its build (the
+# MSX1's drifts: each machine loses frames at other places).
+# on: msx2
+# frames: 1750
+# input: 300:SPACE 304: 430:RIGHT 454:RIGHT+M 538:SPACE 550:RIGHT+M 610:RIGHT+M+SPACE 622:RIGHT+M 658:RIGHT+SPACE 670:RIGHT 706:RIGHT+M 718:RIGHT+M+SPACE 730:RIGHT 742:RIGHT+M 790:RIGHT+M+SPACE 802:RIGHT 814:RIGHT+M 826:RIGHT 838:RIGHT+M+SPACE 850:RIGHT+M 898:SPACE 910:RIGHT+M 922:RIGHT 934:RIGHT+SPACE 946:RIGHT 958:RIGHT+M 970:RIGHT 982:RIGHT+M 1018:RIGHT+M+SPACE 1030:RIGHT+M 1054:RIGHT+M+SPACE 1066:RIGHT+M 1138:SPACE 1150:RIGHT 1174:RIGHT+M 1222:RIGHT+M+SPACE 1234:SPACE 1246:RIGHT+M 1270:RIGHT+M+SPACE 1282:RIGHT+M 1342:RIGHT+SPACE 1354:
+# expect log: flag at 101 score 67
+# expect log: clear score 817
 # scenario: death
 # RIGHT held: the first walker, a life (the intro again: x 2).
 # frames: 900
@@ -40,7 +49,7 @@
 # input: 300:SPACE 304: 440:RIGHT
 # cost: 300
 
-game "Platformer" for msx1, zx48, zx128
+game "Platformer" for msx1, msx2, zx48, zx128
 
 controls:
     stick move = cursors, joy 1

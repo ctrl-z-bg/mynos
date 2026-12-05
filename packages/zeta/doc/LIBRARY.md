@@ -483,8 +483,12 @@ after `follow`'s step with the followed actor's feet, `view.restart`,
 `view.check_x`, `view.check_y`; checkp.zt), axis x on the Spectrum
 (hscroll.asm's machine, the view redrawn from the map's columns at the
 swap as the vertical's) and the cells on the MSX2 (both axes: the second
-name table at 0x3C00, over the sprite patterns past the first 128 of
-8x8; hscroll.zt and scroll.zt run on msx2), `bank N` on the MSX's
+name table at 0x0800, in the second pattern bank, the screen in one
+pattern bank while the view is shown, msxdsl's: every sprite pattern
+free, bank 0's patterns and colours on the three thirds, so `ink …
+third N` then shows the first third's; at a change of scene the three
+banks come back, 2026-12-05,
+platformer.zt; hscroll.zt and scroll.zt run on msx2), `bank N` on the MSX's
 MegaROM (the map, the flags and the routines that read them in bank N,
 through trampolines; hwbank.zt), the smooth maps (L6). On the Spectrum
 `bank N` is the MSX's MegaROM bank and is ignored: the map stays in the
