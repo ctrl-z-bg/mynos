@@ -1632,6 +1632,14 @@ and call sc want line f args =
           mk (K n) t
         | _ -> mk (Cast x) t)
      | _ -> err line "%s(x)" f)
+  | "__cells_rect" ->
+    (* a big cells actor's drawing (lib.ml, LIBRARY L22): runtime's zt_cells_rect *)
+    (match pos args with
+     | [ { e = Name t; _ }; f; x; y; cx; cy ] ->
+       let u8 v = convert line U8 (elab sc (Some U8) v) in
+       mk (Rt ("zt_cells_rect", [ "hl", mk (KStr (Printf.sprintf "t_%s_cells" t)) U16; "a", u8 f; "d", u8 x; "e", u8 y;
+                                  "b", u8 cx; "c", u8 cy ])) Void
+     | _ -> err line "__cells_rect(T, f, x, y, cx, cy)")
   | "rand" ->
     (match pos args with
      | [] -> mk (Rand None) U8
@@ -4950,11 +4958,54 @@ let check (decls : Syntax.decl list) : game =
           | Some None -> err line "tiles … bank N"
           | None -> None in
         let opts = List.remove_assoc "bank" opts in
-        let ts = load_tiles line kind path opts in
+        (* shift T size (w, h) step s (a cells actor's smooth y, LIBRARY
+           L22): T's frames of w x h tiles moved down 0, s, 2s … pixels,
+           each w x (h + 1) tiles, the same tiles once; its table T.cells:
+           w, the rows, a block's bytes (2), then the blocks' tile numbers;
+           at T's own numbers (T itself never loaded) *)
+        let shift = if kind <> "shift" then None else begin
+            let src = match List.assoc_opt path !tilesets with
+              | Some t -> t | None -> err line "tiles %s = shift %s: no tiles %s declared before" n path path in
+            let w, h = match List.assoc_opt "size" opts with
+              | Some (Some { e = List [ a; b ]; _ }) -> int_of line (eval [] a), int_of line (eval [] b)
+              | _ -> err line "shift T size (w, h) step s" in
+            let st = match List.assoc_opt "step" opts with Some (Some e) -> int_of line (eval [] e) | _ -> 2 in
+            if not (List.mem st [ 1; 2; 4; 8 ]) then err line "shift … step %d: 1, 2, 4 or 8 pixels" st;
+            if w < 1 || h < 1 || w > 32 || h > 23 then err line "shift … size (%d, %d): up to 32 x 23 cells" w h;
+            let nt = List.length src.ts_pat / 8 in
+            if nt mod (w * h) <> 0 then err line "tiles %s = shift %s: %d tiles, not frames of %d x %d" n path nt w h;
+            let pat = Array.of_list src.ts_pat and col = Array.of_list src.ts_col in
+            let index = Hashtbl.create 64 and tl = ref [] and nu = ref 0 and blocks = ref [] in
+            for f = 0 to nt / (w * h) - 1 do
+              for k = 0 to 8 / st - 1 do
+                for j = 0 to h do
+                  for i = 0 to w - 1 do
+                    let rows = List.init 8 (fun y ->
+                        let yy = j * 8 + y - k * st in
+                        if yy < 0 || yy >= 8 * h then (0, 0)
+                        else let t = f * w * h + (yy / 8) * w + i in (pat.(t * 8 + yy mod 8), col.(t * 8 + yy mod 8))) in
+                    let id = match Hashtbl.find_opt index rows with
+                      | Some id -> id
+                      | None -> let id = !nu in Hashtbl.replace index rows id; tl := rows :: !tl; incr nu; id in
+                    blocks := id :: !blocks
+                  done
+                done
+              done
+            done;
+            let tiles = List.rev !tl in
+            Some ({ src with ts_names = []; ts_pat = List.concat_map (List.map fst) tiles; ts_col = List.concat_map (List.map snd) tiles;
+                             ts_map = []; ts_w = w; ts_h = h + 1; ts_flags = None; ts_block = 1 },
+                  w, h + 1, List.rev !blocks, src.ts_base)
+          end in
+        let ts = match shift with Some (t, _, _, _, _) -> t | None -> load_tiles line kind path opts in
         let count = List.length ts.ts_pat / 8 in
         (* at N, or after the tiles declared before (128 the first) *)
-        let base = match List.assoc_opt "at" opts with
-          | Some (Some e) -> int_of line (eval [] e)
+        let base = match List.assoc_opt "at" opts, shift with
+          | Some (Some e), _ -> int_of line (eval [] e)
+          | _, Some (_, _, _, _, b) ->
+            List.iter (fun (m, t) -> if m <> path && t.ts_base + List.length t.ts_pat / 8 > b && b + count > t.ts_base then
+                          err line "tiles %s = shift %s: its %d tiles from %d meet tiles %s (put %s after the others)" n path count b m path) !tilesets;
+            b
           | _ -> List.fold_left (fun m (_, t) -> max m (t.ts_base + List.length t.ts_pat / 8)) tile_base !tilesets in
         if base < 0 || base + count > 256 then err line "tiles %s: %d tiles from %d pass 255" n count base;
         let ts = { ts with ts_base = base } in
@@ -4962,6 +5013,10 @@ let check (decls : Syntax.decl list) : game =
                                                      sty = Rom (U8, List.length l); owner = ""; init = None;
                                                      rom = List.map (fun b -> VInt b) l }) line in
         rom "pat" ts.ts_pat; rom "col" ts.ts_col; rom "map" (List.map (fun i -> base + i) ts.ts_map);
+        (match shift with
+         | Some (_, w, rows, blocks, _) ->
+           rom "cells" ([ w; rows; (w * rows) land 0xFF; (w * rows) lsr 8 ] @ List.map (fun i -> base + i) blocks)
+         | None -> ());
         (match tbank with
          | Some b -> List.iter (fun nm -> let l = Printf.sprintf "t_%s_%s" n nm in
                                   banked := (b, l) :: !banked; tile_tables := (l, b) :: !tile_tables) [ "pat"; "col"; "map" ]

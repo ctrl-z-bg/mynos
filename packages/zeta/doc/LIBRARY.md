@@ -1530,6 +1530,18 @@ effects.
   when nothing changed, ~1 kT (s) a redraw. **Built** (2026-12-03); the
   erase writes the blank (32), not the world's tiles underneath (**Not
   yet**, as `recolor T`).
+- **`cells T size (w, h) smooth s`** (s 1, 2, 4 or 8; **Built**
+  2026-12-05, mynos-3rsx.53.1.4): a big actor of tiles (up to 32 × 23
+  cells: a boss) that moves down s pixels at a time. The compiler makes a
+  sheet of T's frames shifted down 0, s, 2s … pixels, each w × (h + 1)
+  tiles, the same tile once (`tiles N = shift "T" size (w, h) step s`,
+  at T's own numbers: T itself is not loaded, and the sheet must not meet
+  the tiles declared after T); x stays a cell's. The drawing
+  (zt_cells_rect) writes a row at a time (one address set-up, 32 T a
+  byte) when the cell, the frame or the shift changes, and blanks only
+  the cells the actor leaves; the name table shown (a scroller's too).
+  The shift's rows keep their colours (a pixel row moves with its
+  colours): no clash. tests/zeta/games/bigcells.zt.
 
 ### `life n`, `kill offscreen`
 

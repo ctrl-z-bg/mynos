@@ -3972,3 +3972,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   the SCC's registers to the tests (`# expect scc: …`, scc.zt). Parallax
   on Scroller smooth (53.1.3): `parallax T / d`, the far tile's own pair
   rolled at 1/d of the scroll (parallax.zt).
+- **2026-12-05** — Zeta: tile bosses (mynos-3rsx.53.1.4): `cells T size
+  (w, h) smooth s`, a big actor of tiles (up to 32 × 23 cells) moving
+  down s pixels at a time through a sheet of its frames shifted at build
+  time (deduped tiles, at T's numbers), drawn a row at a time by
+  zt_cells_rect, blanking only the cells it leaves (bigcells.zt).

@@ -422,13 +422,22 @@ let expand_actor ctx (dline : int) (a : actor) =
   let cells = match opt_of a.aopts "cells" with
     | Some { e = Name t; _ } ->
       if opt_of a.aopts "sprite" <> None then err dline "%s: cells or sprite, not both" a.aname;
+      let big = opt_of a.aopts "smooth" <> None in
       let w, h = match opt_of a.aopts "size" with
-        | Some e -> (match ints_of dline e with [ w; h ] when w >= 1 && h >= 1 && w * h <= 16 -> w, h
-                                               | _ -> err dline "cells T size (w, h): 1 to 16 cells")
+        | Some e -> (match ints_of dline e with
+            | [ w; h ] when w >= 1 && h >= 1 && (w * h <= 16 || (big && w <= 32 && h <= 23)) -> w, h
+            | _ -> err dline (if big then "cells T size (w, h) smooth s: up to 32 x 23 cells" else "cells T size (w, h): 1 to 16 cells (more with smooth s)"))
         | None -> 2, 2 in
       Some (t, w, h)
     | Some _ -> err dline "cells T: a sheet of tiles"
     | None -> if opt_of a.aopts "size" <> None then err dline "size (w, h): a cells actor's" else None in
+  (* cells T … smooth s: moved down s pixels at a time (a sheet of T's
+     frames shifted, tiles shift; drawn by zt_cells_rect) *)
+  let smooth_cells = match opt_of a.aopts "smooth", cells with
+    | None, _ -> None
+    | Some _, None -> err dline "smooth s: a cells actor's (cells T size (w, h) smooth s)"
+    | Some e, Some _ -> let v = int_of dline e in
+      if not (List.mem v [ 1; 2; 4; 8 ]) then err dline "cells … smooth %d: 1, 2, 4 or 8 pixels" v; Some v in
   (* the draw [options] line (D54): the implicit drawing's options *)
   let draw_l = line "draw" in
   let emits = List.filter_map (fun (k, t, l) -> if k = "emits" then Some (emit_clause (t, l)) else None) a.alines in
@@ -759,8 +768,20 @@ let expand_actor ctx (dline : int) (a : actor) =
        fall (x >> 3, y >> 3), frame F's tiles (F · w · h on, row by row),
        when the cell or the frame changes; the cells it left erased (32,
        the blank); cells_erase_ at kill and clear *)
-    (match cells with
-     | Some (t, cw, ch) ->
+    (match cells, smooth_cells with
+     | Some (t, cw, ch), Some st ->
+       (* the shifted sheet: frame F's block F * (8 / st) + the shift *)
+       let sheet = Printf.sprintf "__%s_cells" a.aname in
+       extra_tables := !extra_tables ^ Printf.sprintf "tiles %s = shift \"%s\" size (%d, %d) step %d\n" sheet t cw ch st;
+       let k = match st with 1 -> 0 | 2 -> 1 | 4 -> 2 | _ -> 3 in
+       pr "    proc cells_():\n        let __x: u8 = %s >> 3\n        let __y: u8 = %s >> 3\n        let __f: u8 = (%s) * %d + ((%s & 7) >> %d)\n"
+         (px "x") (px "y") cells_frame (8 / st) (px "y") k;
+       pr "        if __x == __cx and __y == __cy and __f == __cf: return\n";
+       pr "        __cells_rect(%s, __f, __x, __y, __cx, __cy)\n" sheet;
+       pr "        __cx = __x\n        __cy = __y\n        __cf = __f\n";
+       pr "    proc cells_erase_():\n        if __cx != 255:\n";
+       pr "            __cells_rect(%s, 0, 255, 255, __cx, __cy)\n            __cx = 255\n" sheet
+     | Some (t, cw, ch), None ->
        let cs = List.concat (List.init ch (fun j -> List.init cw (fun i -> i, j))) in
        let plus v n = if n = 0 then v else Printf.sprintf "%s + %d" v n in
        pr "    proc cells_():\n        let __x: u8 = %s >> 3\n        let __y: u8 = %s >> 3\n        let __f: u8 = %s\n"
@@ -776,7 +797,7 @@ let expand_actor ctx (dline : int) (a : actor) =
        pr "    proc cells_erase_():\n        if __cx != 255:\n";
        List.iter (fun (i, j) -> pr "            tile %s, %s, 32\n" (plus "__cx" i) (plus "__cy" j)) cs;
        pr "            __cx = 255\n"
-     | None -> ());
+     | _ -> ());
     if platformer then begin
       const "P_SPEED" (fixe dline (rv (pf "speed" 1.5)));
       let jump = rv (pf "jump" (-3.75)) in
@@ -1582,7 +1603,7 @@ let expand_actor ctx (dline : int) (a : actor) =
     let taken = List.map (fun (m : proc) -> m.name) a.methods in
     let lib_keys = [ "platformer"; "topdown"; "feet"; "blocking"; "dirs"; "twinstick"; "ship"; "racer"; "road"; "top"; "accel"; "accel_hi"; "band";
                      "brake"; "drag"; "ease"; "steer"; "run"; "friction"; "skid"; "edges"; "at"; "body"; "speed"; "jump"; "cut"; "gravity"; "fall"; "climb"; "coyote"; "safe"; "blink";
-                     "anim"; "every"; "body"; "cells"; "size" ] in
+                     "anim"; "every"; "body"; "cells"; "size"; "smooth" ] in
     ({ a with fields = a.fields @ la.fields;
               aconsts = a.aconsts @ List.rev !consts;
               methods = a.methods @ List.filter (fun (m : proc) -> not (List.mem m.name taken)) la.methods;
@@ -4159,7 +4180,9 @@ let expand ?(target = "msx1") (decls : decl list) =
   (* the start-up: the tiles of the actors drawn with cells, loaded once
      (LIBRARY L22; SPEC B1's loading at a scene's enter is not built) *)
   let cell_sheets = List.sort_uniq compare (List.filter_map (fun d -> match d.d with
-      | Actor x -> (match opt_of x.aopts "cells" with Some { e = Name t; _ } -> Some t | _ -> None)
+      | Actor x -> (match opt_of x.aopts "cells" with
+          | Some { e = Name _; _ } when opt_of x.aopts "smooth" <> None -> Some (Printf.sprintf "__%s_cells" x.aname)
+          | Some { e = Name t; _ } -> Some t | _ -> None)
       | _ -> None) decls
       (* and the sheets the hud's entries draw (tile, icon, bar), not a
          world's or a road's (their start loads them) *)

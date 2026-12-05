@@ -1585,3 +1585,196 @@ zt_bank_vars:
 zw_busy:
     ld a,(zw_pending)
     ret
+
+;@@ zt_cells_rect
+;@ram rv_cr 8
+; a big cells actor (LIBRARY L22, cells T size (w, h) smooth s): HL = its
+; shifted sheet's table (w, rows, the block's bytes (2), then the blocks,
+; rows of w tile numbers), A = the block (the frame and the shift), D, E =
+; the column and row now, B, C = before (B 255: none; D 255: erase only).
+; The old cells outside the new rectangle blank (32), then the new rows,
+; one address set-up each; rows past 23 and columns past 31 left out.
+; rv_cr: +0 the block, +2 row, +3 column, +4 old row, +5 old column, +6 w,
+; +7 rows
+zt_cells_rect:
+    ld (rv_cr+2),de         ; +2 E (row), +3 D (column)
+    ld (rv_cr+4),bc         ; +4 C, +5 B
+    ld c,a                  ; C = the block
+    ld a,(hl)
+    ld (rv_cr+6),a
+    inc hl
+    ld a,(hl)
+    ld (rv_cr+7),a
+    inc hl
+    ld e,(hl)
+    inc hl
+    ld d,(hl)               ; DE = a block's bytes
+    inc hl
+    inc c
+    jr .b1
+.b0:
+    add hl,de
+.b1:
+    dec c
+    jr nz,.b0
+    ld (rv_cr),hl
+; ---- the old rectangle's cells outside the new one: blank
+    ld a,(rv_cr+5)
+    inc a
+    jr z,.draw
+    ld a,(rv_cr+7)
+    ld b,a                  ; B = rows
+    ld a,(rv_cr+4)
+    ld c,a                  ; C = the old row
+.erow:
+    push bc
+    ld a,(rv_cr+2)
+    ld e,a
+    ld a,c
+    sub e                   ; the old row - the new first row
+    ld e,a
+    ld a,(rv_cr+7)
+    ld d,a
+    ld a,e
+    cp d
+    jr c,.epart             ; among the new rows
+    ld a,(rv_cr+5)
+    ld e,a
+    ld a,(rv_cr+6)
+    ld d,a
+    call .blank             ; the whole old row
+    jr .enext
+.epart:
+    ld a,(rv_cr+5)
+    ld e,a                  ; E = the old column
+    ld a,(rv_cr+3)
+    sub e                   ; the new column - the old
+    jr z,.enext
+    jr c,.eleft
+    ld d,a                  ; moved right: the old columns before the new
+    ld a,(rv_cr+6)
+    cp d
+    jr nc,.er
+    ld d,a
+.er:
+    call .blank
+    jr .enext
+.eleft:
+    neg                     ; moved left by A: the old columns past the new
+    ld d,a
+    ld a,(rv_cr+6)
+    cp d
+    jr c,.ea
+    ld a,e
+    ld hl,rv_cr+6
+    add a,(hl)
+    sub d
+    ld e,a
+    call .blank
+    jr .enext
+.ea:
+    ld d,a                  ; all of them
+    call .blank
+.enext:
+    pop bc
+    inc c
+    djnz .erow
+; ---- the new rows
+.draw:
+    ld hl,(rv_cr)
+    ld a,(rv_cr+7)
+    ld b,a
+    ld a,(rv_cr+2)
+    ld c,a                  ; C = the row
+.drow:
+    push bc
+    push hl
+    ld a,c
+    cp 24
+    jr nc,.dskip
+    ld a,(rv_cr+3)
+    ld e,a
+    cp 32
+    jr nc,.dskip
+    ld a,32
+    sub e
+    ld d,a                  ; the room to the right edge
+    ld a,(rv_cr+6)
+    cp d
+    jr c,.d1
+    ld a,d
+.d1:
+    ld d,a                  ; D = the columns written
+    call .at
+    pop hl
+    push hl
+    ld b,d
+    ld c,VDP_DATA
+.d2:
+    outi
+    nop
+    jr nz,.d2
+    ei
+.dskip:
+    pop hl
+    ld a,(rv_cr+6)
+    add a,l
+    ld l,a
+    adc a,h
+    sub l
+    ld h,a                  ; the next row's tiles
+    pop bc
+    inc c
+    djnz .drow
+    ret
+; ---- D blanks at row C, column E (clipped)
+.blank:
+    ld a,c
+    cp 24
+    ret nc
+    ld a,e
+    cp 32
+    ret nc
+    ld a,32
+    sub e
+    cp d
+    jr nc,.k1
+    ld d,a
+.k1:
+    call .at
+    ld a,32
+.k2:
+    out (VDP_DATA),a
+    nop
+    dec d
+    jr nz,.k2
+    ei
+    ret
+; ---- the name table's cell (column E, row C) for writing, interrupts
+; off (HL, A lost)
+.at:
+    ld l,c
+    ld h,0
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    ld a,l
+    add a,e
+    ld l,a
+    jr nc,.a1
+    inc h
+.a1:
+    push de
+    ld de,(NAMBAS)
+    add hl,de
+    pop de
+    di
+    ld a,l
+    out (VDP_CTRL),a
+    ld a,h
+    and 0x3F
+    or 0x40
+    out (VDP_CTRL),a
+    ret
