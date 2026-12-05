@@ -4205,3 +4205,77 @@ uses virtio's disk.
 
 **Lesson.** A measure on an empty disk hides what grows with the disk:
 measure again with the directories a real one has.
+
+## 2026-12-05 — Pictures for the models, without a new protocol
+
+**Symptom.** Not a bug: the first piece of the distributed agents
+(mynos-hhmr) needs a model to see a picture (a robot's camera, a
+screenshot), and a program to know which model can. llm/1 carried text,
+tool calls and results, and the providers' own blocks; `Profiles` said
+a name, an API and a model.
+
+**Diagnosis.** Three ways to widen a typed protocol, with different
+costs for what is already installed. A program carries its own copy of
+`Llm` (packages link `mynos.cma` in): a case appended to a variant is
+read by the new side and never sent to the old one unless it uses it; a
+field added to a reply's record changes the bytes every old client
+reads; a new request is new to everyone and breaks no one. And the two
+APIs differ where pictures meet tools: Claude's `tool_result` takes a
+list of text and image blocks, Chat Completions' `tool` messages take
+text only.
+
+**Fix.** `Image { media; data }`, case 4 of the blocks; `Models`, a new
+request (2, safe), instead of a wider `Profiles`; a tool's pictures are
+the `Image` blocks right after its `Tool_result`, so `Tool_result`'s
+codec stays. llmd puts them inside the result for Claude, and in a user
+message after the tool's for Chat Completions, with a line naming the
+call. What a model can do is said in `llm.env` (`_IMAGES`, `_TOOLS`,
+`_CONTEXT`, `_PRICE_IN`, `_PRICE_OUT`); a picture or tools for a model
+that cannot take them is refused with the line to change, never dropped.
+In `Llm`, the new record `profile` is defined before `tool` and `chat`,
+which share its labels `name` and `max_tokens`: OCaml takes the last
+definition as a label's default, so code that wrote `t.Llm.name` for a
+tool without a type annotation keeps compiling.
+
+**Lesson.** Before changing a protocol's type, ask who carries an old
+copy of it: here every package. Append cases, add requests, keep the
+replies' records as they are; and when two backends differ, let the
+protocol say the meaning (a tool's picture) and the adapter the shape.
+
+## 2026-12-05 — llmd grew 40 KB a request: five minor heaps, touched page by page
+
+**Symptom.** With the pictures' checks (mynos-hhmr.1), thirteen more
+requests to llmd in the network test, the agent's checks at the end
+failed: `process 10 (llmd) killed: out of memory, the largest (1017
+pages)`, in the test's machine of 32 MB. The old test passed with the
+new llmd.
+
+**Diagnosis.** A probe in the test (llmd's resident pages, from
+`Mynos.process_stats`, every 20 requests) showed llmd growing in a
+straight line: from 496 pages to 1592 after 120 requests, about 9 pages
+a request, with main's llmd as with the new one; 3 pages for a request
+that never leaves llmd (`Profiles`, an unknown profile), 9 for one that
+goes to the provider. A leak, it seemed. But `Gc.quick_stat` inside llmd
+said otherwise: the major heap had not moved (87 247 words), and in 160
+requests there had been one minor collection.
+
+**Cause.** OCaml 5 gives each domain a minor heap of its own, 256k words
+by default: 1 MB on the i386. MyNOS maps a process's pages when they are
+first touched, so a minor heap costs nothing until the allocations walk
+through it, a page at a time, until its first collection. llmd has five
+domains (the one that accepts, four workers): 5 MB to fill, about a
+sixth of the test machine, before the first page is reused. The growth
+was the minor heaps being reached, not memory lost; it would have
+stopped, but past what the machine had.
+
+**Fix.** Each of llmd's domains sets its minor heap to 32k words (128
+KB) at its start (`Gc.set`, which in OCaml 5 is the calling domain's).
+The same probe then stopped at about 810 pages; the network test passes
+with all its checks. An answer takes seconds: more minor collections
+cost nothing that shows.
+
+**Lesson.** A process that grows in a straight line is not always
+leaking: ask its allocator what it holds before looking for what it
+lost. And on a small machine, count what each domain costs before it has
+done anything: OCaml 5's defaults are a desktop's. Other services with
+several domains (httpd) carry the same five megabytes in waiting.

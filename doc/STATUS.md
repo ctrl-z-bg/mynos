@@ -15,7 +15,7 @@ found along the way, bug by bug, is in `doc/JOURNAL.md` (shared with
 ports, SMP, the Raspberry Pis) and `doc/JOURNAL-apps.md` (the
 applications, from `main`).
 
-Last updated: 2026-12-04
+Last updated: 2026-12-05
 
 ---
 
@@ -249,14 +249,19 @@ All services are linked statically against `libmynos` and placed at
   installed packages that open a window, and starts them (mynos-r33).
 - **Language models** (2026, `doc/decisions/llm.md`, mynos-wsd): `llmd`
   (`services/llm/llmd.ml`, OCaml, no privilege) serves "llm/1" (module
-  `Llm`: `Profiles`, `Chat` with tools; `Llm.ask`) with 4 worker domains.
+  `Llm`: `Profiles`, `Chat` with tools and pictures, `Models`: what each
+  profile's model can do; `Llm.ask`) with 4 worker domains.
   Optional: its configuration is `/disk/llm.env`, a `.env` file of
   profiles (`llm.env.example`; `tools/run-demo.sh` copies the host's
   `llm.env` into the disk), read at every request; without it, calls fail
   with "no model configured". Two adapters: `anthropic` (Claude's Messages
   API) and `openai` (Chat Completions: OpenAI, vLLM, Ollama...). Tool
   calls and results are translated; a provider's own blocks (Claude's
-  thinking) travel back as `Opaque`. The `llm` command (`llm -l`, `llm -p
+  thinking) travel back as `Opaque`. Pictures (`Image`, PNG, JPEG, GIF,
+  WebP; after a tool's result, that result's) go to the models that take
+  them (`LLM_<NAME>_IMAGES`, by default Claude's), and are refused for the
+  others; `Models` lists images, tools, context and prices per profile
+  (mynos-hhmr.1, .2). The `llm` command (`llm -l`, `llm -p
   PROFILE -v QUESTION`). `ask REQUEST` in `sh`: the model proposes a
   command line (tool `propose_command`), `sh` runs it once the user says
   yes. Protocols describe themselves: `Wire` codecs carry shapes,
@@ -3877,3 +3882,49 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   second (`genet_check_link`: the speed agreed given to the UniMAC) and
   takes the cable when it comes: its MAC address, its interrupt, DHCP.
   Back to the Wi-Fi: at the next start. Not tried on a board yet.
+- **2026-12-04** — Zeta codegen, second round (mynos-3rsx.51.4; the
+  three best of Codex's advice, read-only on the listing and the
+  profile): a singleton's fields at their addresses in the hit helpers
+  and its update called without a loop, a target of one slot tested
+  alive before its box; a field changed in place behind casts that keep
+  the bits (`x = ufix(fix(x) + vx)`, the vocabulary's movement); a
+  wide field read into DE, on its high plane only (`ld h,P+1`), its
+  zero test on both planes or'ed; `ld r,a / ld a,r` loses its second
+  line. The battery has actors' fields (arith_actor, a singleton's;
+  arith_actorp, a pool's), two mutations of the new paths caught on all
+  four machines. Fixed: bank auto counted a page-aligned table's padding
+  as measured alone (LANDFALL's world flags; bank 9 81 bytes over once
+  the code shrank): a group with one counts 255. Mean T a frame, MSX1
+  (MSX2): shooter 37884 → 35406 (39157 → 36679), shooter_x 37810 →
+  35922, twin 13662 → 13099, arcade 16026 → 15353, robotron 35392 →
+  34014, pool 14078 → 13625, racer ~29.0 k → 27820. 305 ok.
+- **2026-12-04** — Zeta codegen (mynos-3rsx.51.4, Codex's advice 3): a
+  draw with one value that is not light (a colour read from a table):
+  that one made first into its register, the light ones into theirs (A,
+  H, L only), none on the stack (79 T → 16 a sprite); the peephole's
+  `ld a,(hl) / ld r,a` before a load of A as `ld r,(hl)`. Mean T a frame,
+  MSX1: shooter 35406 → 34776, skyraid 24545 → 23892, robotron 34014 →
+  33752, shooter_x 35922 → 35675, racer 27820 → 27652. 305 ok.
+- **2026-12-04** — Zeta codegen against msxdsl's own (mynos-3rsx.51.4):
+  msxdsl's shooter_y profiled with the same input (32.0 kT; the runtime's
+  vcopy, BIOS and display list cost the same in both: the gap is in the
+  generated code). A log's calls save BC when self is in C (the debug
+  build kept Foe's script off C for its `log`, the game without --debug
+  not); a script's done test and its dispatch read pc once (`cp 255 /
+  ret z`); jump threading (a jump to a label whose first instruction is
+  a jump goes to that one's target), the dispatch's jumps through it.
+  shooter 34776 → 34026 (MSX1), shooter_x 35675 → 35527. 305 ok.
+- **2026-12-05** — Pictures and what models can do, in llm/1 (epic
+  mynos-hhmr, the distributed agents: mynos-hhmr.1, .2; branch `agents`).
+  `Image { media; data }` among the blocks (after a `Tool_result`, its
+  picture), sent inside the tool result to Claude's API and in a user
+  message after the tool's to Chat Completions; `Models`, a new safe
+  request: per profile, images, tools, context, `max_tokens`, prices,
+  from `LLM_<NAME>_IMAGES`, `_TOOLS`, `_CONTEXT`, `_PRICE_IN`,
+  `_PRICE_OUT` (Claude's models see by default); `Llm.image_type`,
+  `Llm.cost`. A picture or tools for a model that cannot take them is
+  refused, never dropped. The fake provider checks the pictures in both
+  APIs; the network test has 11 checks more (a fourth profile, of text
+  only). Found on the way: llmd's five domains each had a minor heap of
+  1 MB, filled page by page, about 5 MB before any reuse; now 128 KB each
+  (JOURNAL). Decision: doc/decisions/llm.md; manual 12, 21, E.13.

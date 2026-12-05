@@ -54,6 +54,10 @@ bring it in with `fetch -o` (chapter 9).
 | `LLM_<NAME>_MAX_TOKENS` | the longest answer, in tokens (16000 by default) |
 | `LLM_<NAME>_EFFORT` | `anthropic` only: `low`, `medium`, `high`, `xhigh` or `max`, how much the model thinks |
 | `LLM_<NAME>_FALLBACKS` | `anthropic` only: `default` lets the API answer with another model when this one declines |
+| `LLM_<NAME>_IMAGES` | `yes` or `no`: the model takes pictures (by default `yes` for `anthropic`, `no` for `openai`) |
+| `LLM_<NAME>_TOOLS` | `yes` or `no`: the model calls tools (`yes` by default) |
+| `LLM_<NAME>_CONTEXT` | its context window, in tokens (for programs that ask; not said by default) |
+| `LLM_<NAME>_PRICE_IN`, `_PRICE_OUT` | the price of a million tokens in and out, in a currency of your choice (for programs that count costs) |
 
 `API` and `MODEL` are required; a profile without them makes every
 request fail with a message naming the line that is wrong.

@@ -81,8 +81,8 @@ type chat = {
 
 `Llm.chat` is an empty one to fill with `{ Llm.chat with ... }`. A
 message is a role, `User` or `Assistant`, and a list of blocks: `Text`,
-`Tool_call`, `Tool_result`, or `Opaque`, a block of the provider's own
-(Claude's thinking) kept as JSON. `Llm.user s` is a user message of one
+`Tool_call`, `Tool_result`, `Opaque`, a block of the provider's own
+(Claude's thinking) kept as JSON, or `Image`, a picture (below). `Llm.user s` is a user message of one
 text. The reply is an `answer`:
 
 | Field | |
@@ -107,6 +107,50 @@ print_endline (Llm.text b)
 
 Give back the answer's `content` whole, `Opaque` blocks included: the
 provider may refuse a conversation in which they are missing or changed.
+
+### Pictures, and what a model can do
+
+A user message may carry pictures: `Image { media; data }`, the
+picture's type (`"image/png"`, `"image/jpeg"`, `"image/gif"` or
+`"image/webp"`) and its bytes, as read from a file. `Llm.image_type`
+tells the type from the first bytes:
+
+```ocaml
+let data = In_channel.with_open_bin "/disk/photo.jpg" In_channel.input_all in
+match Llm.image_type data with
+| None -> print_endline "not a picture"
+| Some media ->
+  let m = { Llm.role = User;
+            content = [ Text "What is in this picture?"; Image { media; data } ] } in
+  print_endline (Llm.text (Llm.call l (Llm.Chat { Llm.chat with messages = [ m ] })))
+```
+
+An `Image` right after a `Tool_result` belongs to that result: a tool
+that answers with a picture (a camera, a screenshot) puts it there.
+`llmd` sends it the way each API wants it: inside the tool result for
+Claude's, in a user message after the tool's for Chat Completions, whose
+tool messages carry text only.
+
+Not every model sees. The request `Models` lists the profiles with what
+their models can do, as `/disk/llm.env` says (chapter 12):
+
+```ocaml
+type profile = {
+  name : string; api : string; model : string;
+  images : bool;       (* it takes pictures *)
+  tools : bool;        (* it calls tools *)
+  context : int;       (* its context window; 0: not said *)
+  max_tokens : int;    (* the longest answer *)
+  price_in : float;    (* a million tokens in; 0.: not said *)
+  price_out : float;   (* and out *)
+}
+```
+
+A program chooses a profile that sees before sending a picture; `llmd`
+refuses a picture for a model that does not take them (`profile text:
+its model does not take images (LLM_TEXT_IMAGES)`), and tools for one
+without, rather than drop them in silence. `Llm.cost p a` is what the
+answer `a` cost, from `p`'s prices.
 
 ## 21.4 Tools
 
@@ -343,6 +387,9 @@ The network test (`tests/net/net_test.ml`) does exactly this.
 ## 21.9 Known limits
 
 - No streaming: an answer comes whole, after the model has finished.
+- Pictures go to the model as they are: nothing in MyNOS makes them
+  smaller yet (mynos-hhmr.3), and a provider refuses one too large
+  (Claude's: 5 MB).
 - `Tools` maps strings as JSON strings: binary data (a disk sector) does
   not suit a model's tools.
 - Descriptions are asked by name, and only of typed services

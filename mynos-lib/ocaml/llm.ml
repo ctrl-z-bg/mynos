@@ -1,11 +1,26 @@
 (* Language models over typed IPC: see llm.mli. The service is llmd
    (services/llm/llmd.ml). *)
 
+(* before tool and chat: their name and max_tokens stay the labels'
+   default meaning *)
+type profile = {
+  name : string;
+  api : string;
+  model : string;
+  images : bool;
+  tools : bool;
+  context : int;
+  max_tokens : int;
+  price_in : float;
+  price_out : float;
+}
+
 type block =
   | Text of string
   | Tool_call of { id : string; name : string; input : string }
   | Tool_result of { id : string; content : string; error : bool }
   | Opaque of string
+  | Image of { media : string; data : string }
 
 type role = User | Assistant
 
@@ -34,6 +49,7 @@ type answer = {
 type _ request =
   | Profiles : (string * string * string) list request
   | Chat : chat -> answer request
+  | Models : profile list request
 
 let block_codec =
   Wire.(variant [
@@ -47,7 +63,24 @@ let block_codec =
         (fun (id, content, error) -> Tool_result { id; content; error })
         (function Tool_result { id; content; error } -> Some (id, content, error)
                 | _ -> None);
-      case ~name:"opaque" 3 string (fun s -> Opaque s) (function Opaque s -> Some s | _ -> None) ])
+      case ~name:"opaque" 3 string (fun s -> Opaque s) (function Opaque s -> Some s | _ -> None);
+      case ~name:"image" 4 (pair (field "media" string) (field "data" string))
+        (fun (media, data) -> Image { media; data })
+        (function Image { media; data } -> Some (media, data) | _ -> None) ])
+
+let profile_codec =
+  Wire.(conv
+          (fun (p : profile) ->
+             ((p.name, p.api, p.model), (p.images, p.tools, p.context),
+              (p.max_tokens, p.price_in, p.price_out)))
+          (fun ((name, api, model), (images, tools, context),
+                (max_tokens, price_in, price_out)) ->
+             { name; api; model; images; tools; context; max_tokens; price_in;
+               price_out })
+          (triple (triple (field "name" string) (field "api" string) (field "model" string))
+             (triple (field "images" bool) (field "tools" bool) (field "context" int))
+             (triple (field "max_tokens" int) (field "price_in" float)
+                (field "price_out" float))))
 
 let message_codec =
   Wire.(conv (fun m -> (m.role = Assistant, m.content))
@@ -98,7 +131,11 @@ module Protocol = struct
         Wire.unit
         Wire.(list (triple (field "name" string) (field "api" string) (field "model" string)));
       request 1 "chat" "A conversation with a model: its answer."
-        chat_codec answer_codec ]
+        chat_codec answer_codec;
+      request ~safe:true 2 "models"
+        "The profiles with what their models can do (images, tools, context, \
+         prices), the default first."
+        Wire.unit (Wire.list profile_codec) ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -107,16 +144,19 @@ module Protocol = struct
     match r with
     | Profiles -> Wire.write w Wire.int 0
     | Chat c -> Wire.write w Wire.int 1; Wire.write w chat_codec c
+    | Models -> Wire.write w Wire.int 2
 
   let read_request r =
     match Wire.read r Wire.int with
     | 0 -> Request Profiles
     | 1 -> Request (Chat (Wire.read r chat_codec))
+    | 2 -> Request Models
     | n -> raise (Wire.Error (Printf.sprintf "llm: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
     | Profiles -> Wire.(list (triple string string string))
     | Chat _ -> answer_codec
+    | Models -> Wire.list profile_codec
 end
 
 module I = Ipc.Make (Protocol)
@@ -138,6 +178,18 @@ let user s = { role = User; content = [ Text s ] }
 
 let text (a : answer) =
   String.concat "" (List.filter_map (function Text s -> Some s | _ -> None) a.content)
+
+let image_type s =
+  let starts p = String.length s >= String.length p && String.sub s 0 (String.length p) = p in
+  if starts "\x89PNG\r\n\x1a\n" then Some "image/png"
+  else if starts "\xff\xd8\xff" then Some "image/jpeg"
+  else if starts "GIF87a" || starts "GIF89a" then Some "image/gif"
+  else if String.length s >= 12 && starts "RIFF" && String.sub s 8 4 = "WEBP"
+  then Some "image/webp"
+  else None
+
+let cost (p : profile) (a : answer) =
+  (float a.input_tokens *. p.price_in +. float a.output_tokens *. p.price_out) /. 1e6
 
 let ask ?(profile = "") ?(system = "") l q =
   text (call l (Chat { chat with profile; system; messages = [ user q ] }))
