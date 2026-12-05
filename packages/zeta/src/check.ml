@@ -129,6 +129,7 @@ type game = {
   targets : string list;
   rom_size : int;                       (* 16 or 32 KB *)
   megarom : int;                        (* an ASCII16 MegaROM's KB, or 0 *)
+  scc : bool;                           (* megarom N scc: a Konami SCC MegaROM (8 KB banks), the SCC there *)
   sbank : int;                          (* the scroller's bank (its map, flags, routines), or 0 *)
   scroll_b : bool;                      (* a second Scroller hardware: its runtime renamed (rename_b) *)
   sbank_b : int;                        (* its bank, or 0 *)
@@ -594,6 +595,10 @@ let uses_s5 = ref false                (* screen bitmap16 somewhere *)
 let per_game : (sym * value option) list ref = ref []
 (* the songs and the effects (ROM tables) *)
 let songs : string list ref = ref []
+let scc_songs : string list ref = ref []    (* the songs on the SCC (song … = scc) *)
+(* the SCC's waves (wave W = …), in their order (@k the k-th): name, the
+   32 samples, the decay (frames a volume step, 0 none) *)
+let waves : (string * int list * int) list ref = ref []
 let sfxs : string list ref = ref []
 let beeps : string list ref = ref []     (* the sfxs on the beeper (ZX) *)
 let afxs : string list ref = ref []      (* the sfxs of an ayFX bank *)
@@ -690,6 +695,7 @@ let auto_refs : (int * string * int list * (int * string) list * bool) list ref 
 let auto_aligned : int list ref = ref []
 (* megarom N: its size in KB (0: a plain ROM); the tables in its banks *)
 let megarom = ref 0
+let scc = ref false
 let banked : (int * string) list ref = ref []         (* bank, a table's label *)
 (* the audio bank: the songs and effects with bank auto (their tables, a
    declaration's line), the others (name, line), the bank chosen *)
@@ -820,6 +826,7 @@ type scroller = {
   s_auto : (int * int) option;          (* auto d every n: step(d) each n frames *)
   s_follow : (string * int * int * int) option;   (* follow A margin (m0, m1) max n *)
   s_smooth : (int * int) option;        (* Scroller smooth: steps, the map's tile pairs *)
+  s_far : (int * int * int list) option; (* parallax T / d: the far pair's pattern (block 0), log2 d, its 8 rolls *)
   s_bank : int;                         (* bank N: the map, the flags and the routines there *)
   s_show_rows : int;                    (* show_rows N: show() writes N rows a frame (0: all at once) *)
   s_pfx : string;                       (* "" the first scroller, "b" a second (Scroller hardware): its runtime renamed *)
@@ -2175,18 +2182,26 @@ let new_local sc line name t =
 
 (* music S: an MML song (the other player stopped) or a PT3 module *)
 let pt3s : (string * (string * string * int)) list ref = ref []
-let mml_songs () = List.exists (fun n -> not (List.mem_assoc n !pt3s)) !songs
+let mml_songs () = List.exists (fun n -> not (List.mem_assoc n !pt3s) && not (List.mem n !scc_songs)) !songs
+let scc_stop () = if !scc_songs <> [] then [ SExpr (mk (Rt ("rt_scc_stop", [])) Void) ] else []
 let music_stop () =
   (if mml_songs () then [ SExpr (mk (Rt ("rt_music_stop", [])) Void) ] else [])
   @ (if !pt3s <> [] then [ SExpr (mk (Rt ("rt_pt3_stop", [])) Void) ] else [])
+  @ scc_stop ()
 let music_play n (s : sym) =
   match List.assoc_opt n !pt3s with
+  | _ when List.mem n !scc_songs ->
+    (if mml_songs () then [ SExpr (mk (Rt ("rt_music_stop", [])) Void) ] else [])
+    @ (if !pt3s <> [] then [ SExpr (mk (Rt ("rt_pt3_stop", [])) Void) ] else [])
+    @ [ SExpr (mk (Rt ("rt_scc_play", [ "hl", mk (KStr s.label) U16 ])) Void) ]
   | Some (nt, vt, flags) ->
     (if mml_songs () then [ SExpr (mk (Rt ("rt_music_stop", [])) Void) ] else [])
+    @ scc_stop ()
     @ [ SExpr (mk (Rt ("rt_pt3_play", [ "hl", mk (KStr s.label) U16; "de", mk (KStr nt) U16; "bc", mk (KStr vt) U16;
                                          "a", mk (K flags) U8 ])) Void) ]
   | None ->
     (if !pt3s <> [] then [ SExpr (mk (Rt ("rt_pt3_stop", [])) Void) ] else [])
+    @ scc_stop ()
     @ [ SExpr (mk (Rt ("rt_music_play", [ "hl", mk (KStr s.label) U16 ])) Void) ]
 
 (* a scene's music (SPEC §A8, AMB §L19): music S plays S as the scene
@@ -2872,7 +2887,7 @@ and stmt sc (st : Syntax.stmt) : st list =
     stmt sc { st with s = Cmd ("text", [ e (Int x); e (Int y); e (Str shown) ], []) }
     @ stmt sc { st with s = Assign (e (Name "__say_t"), e (Int n)) }
   | Cmd ("say", _, _) -> err line "say \"TEXT\" [for N]"
-  | Cmd ("music tempo", _, _) when !no_music || not (mml_songs ()) -> []
+  | Cmd ("music tempo", _, _) when !no_music || (not (mml_songs ()) && !scc_songs = []) -> []
   | Cmd ("music tempo", [ d ], []) ->
     (* the MML player's tempo plus d (signed): msxdsl's music.tempo *)
     [ SExpr (mk (Rt ("rt_music_tempo", [ "a", convert line I8 (elab sc (Some I8) d) ])) Void) ]
@@ -3532,8 +3547,12 @@ let load_map line (w : Syntax.world) =
    followed by b's, its 8x1 rows two colours (a's background if it is
    there, else the commonest; a third colour an error naming the pair,
    or with clash fg painted with the commonest other: msxdsl's
-   clash="fg"); the map one column narrower, of pair numbers, the pairs at the top of the patterns (256 - steps * P to 255) *)
-and smooth_map ?(fg_clash = false) line (ts : tileset) cells h (flags : int array) w steps =
+   clash="fg"); the map one column narrower, of pair numbers, the pairs at the top of the patterns (256 - steps * P to 255).
+   far (parallax T / d): T's pair with itself is T rolled (the scroll
+   moves it at runtime, at 1/d of the speed: its 8 rolls returned), T's
+   pixels beside another tile its background (only the far tile's own
+   cells show the far layer) *)
+and smooth_map ?(fg_clash = false) ?far line (ts : tileset) cells h (flags : int array) w steps =
   let index = Hashtbl.create 64 and pairs = ref [] and np = ref 0 in
   let pmap = Array.make ((w - 1) * h) 0 in
   for r = 0 to h - 1 do
@@ -3561,11 +3580,19 @@ and smooth_map ?(fg_clash = false) line (ts : tileset) cells h (flags : int arra
     let t = t - 128 in
     let bits = pat.(t * 8 + y) and c = col.(t * 8 + y) in
     if bits land (0x80 lsr x) <> 0 then c lsr 4 else c land 15 in
+  let ft = match far with Some (t, _) -> t | None -> -1 in
+  let roll t r y = let b = pat.((t - 128) * 8 + y) in ((b lsl r) lor (b lsr (8 - r))) land 0xFF in
+  (* the far tile beside another: its background *)
+  let pixel_in (a, b) t x y = if t = ft && a <> b then col.((t - 128) * 8 + y) land 15 else pixel t x y in
   let px = 8 / steps in
   let pats = ref [] and cols = ref [] in
   for st = 0 to steps - 1 do
     let sh = st * px in
     Array.iter (fun (a, b) ->
+        if a = ft && b = ft then
+          for y = 0 to 7 do pats := roll ft sh y :: !pats; cols := col.((ft - 128) * 8 + y) :: !cols done
+        else
+        let pixel t x y = pixel_in (a, b) t x y in
         for y = 0 to 7 do
           let pix = Array.init 8 (fun x -> if x + sh < 8 then pixel a (x + sh) y else pixel b (x + sh - 8) y) in
           let hist = Hashtbl.create 4 in
@@ -3587,7 +3614,14 @@ and smooth_map ?(fg_clash = false) line (ts : tileset) cells h (flags : int arra
   done;
   let fl = Array.copy flags in
   Array.iteri (fun p (a, _) -> fl.(pb + p) <- flags.(a)) pairs;
-  { ts with ts_pat = List.rev !pats; ts_col = List.rev !cols; ts_base = pb }, pmap, fl, w - 1, Some (steps, np)
+  let far_info = match far with
+    | None -> None
+    | Some (t, k) ->
+      let pf = match Hashtbl.find_opt index (t, t) with
+        | Some p -> p
+        | None -> err line "Scroller smooth … parallax: the far tile never beside itself in the map" in
+      Some (pb + pf, k, List.concat (List.init 8 (fun r -> List.init 8 (fun y -> roll t r y)))) in
+  { ts with ts_pat = List.rev !pats; ts_col = List.rev !cols; ts_base = pb }, pmap, fl, w - 1, Some (steps, np), far_info
 
 (* a scroller's data: the flags on a page (zw_flags, as a world's), the
    tiles' patterns and colours (zw_tiles loads them), the map, the rows
@@ -3609,7 +3643,9 @@ let scroller_rom (s : scroller) =
      | None ->
        Buffer.add_string b "zw_tile_pat:\n"; db s.s_tiles.ts_pat;
        Buffer.add_string b "zw_tile_col:\n"; db s.s_tiles.ts_col);
-    Printf.bprintf b "zw_tile_len equ %d\n" (List.length s.s_tiles.ts_pat)
+    Printf.bprintf b "zw_tile_len equ %d\n" (List.length s.s_tiles.ts_pat);
+    (* parallax: the far tile's 8 rolls (zsx_far) *)
+    (match s.s_far with Some (_, _, l) -> Buffer.add_string b "zsx_far_t:\n"; db l | None -> ())
   end;
   (match s.s_row with
    | Some (p, a, buf, _) when s.s_hw ->
@@ -3657,6 +3693,7 @@ let rec scroller_equates (s : scroller) =
   @ (match s.s_smooth with
       | Some (steps, p) -> [ "ZSX_SMOOTH", 1; "ZSX_P", p; "ZSX_SMAX", steps - 1; "ZSX_PX", 8 / steps ]
       | None -> [])
+  @ (match s.s_far with Some (p, k, _) -> [ "ZSX_FAR", 1; "ZSX_FARP", p; "ZSX_FARK", k ] | None -> [])
 
 (* Scroller hardware's constants (msxdsl's HWScroller.msx_consts): the
    ring at 0x5800 (VRAM page 1), the split lines, the padding before the
@@ -4315,7 +4352,7 @@ let check (decls : Syntax.decl list) : game =
   uses_ticks := false;
   sheets := []; sprite_bytes := []; next_pattern := 0; sprite_groups := [];
   actors := []; helpers := []; Hashtbl.reset pools; uses_input := false; uses_dl := false; fixed_top := 0; Controls.reset (); uses_freeze := false; uses_s5 := false;
-  scenes := []; per_game := []; Hashtbl.reset helper_by_name; flow := None; uses_over_t := false; songs := []; pt3s := []; sfxs := []; beeps := []; afxs := [];
+  scenes := []; per_game := []; Hashtbl.reset helper_by_name; flow := None; uses_over_t := false; songs := []; scc_songs := []; waves := []; Mml.wave_max := -1; pt3s := []; sfxs := []; beeps := []; afxs := [];
   Mml.psg_clock := (if !build_target = "zx128" then 3546900. else 3579545.);
   Mml.cpu_clock := (if !build_target = "zx128" then 3546900 else 3_500_000); Hashtbl.reset spawn_variants; Hashtbl.reset count_procs; every_syms := []; keep_bytes := 0; Hashtbl.reset movers;
   tilesets := []; palettes := []; images := []; canvas := None; worlds := []; scrollers := []; spr2_blocks := []; Hashtbl.reset world_procs; sprite_mode := "mono";
@@ -4332,7 +4369,7 @@ let check (decls : Syntax.decl list) : game =
           find toks) w.legend
       | _ -> []) decls in
   let title = ref "" and targets = ref [] and rom_size = ref 32 in
-  megarom := 0; banked := []; audio := []; audio_not := []; audio_bank := 0; audio_labels := []; tile_tables := []; group_banks := []; bank_fill := []; screen_set := false; ula_bank_used := false; world_tiles_by_game := false; hero_step_by_game := false; bank7 := false; zx_canvas_pages := 0; sc8 := false; tbtext := false;
+  megarom := 0; scc := false; banked := []; audio := []; audio_not := []; audio_bank := 0; audio_labels := []; tile_tables := []; group_banks := []; bank_fill := []; screen_set := false; ula_bank_used := false; world_tiles_by_game := false; hero_step_by_game := false; bank7 := false; zx_canvas_pages := 0; sc8 := false; tbtext := false;
   let mains = ref [] and handlers = ref [] in
   let define name d line =
     (match Hashtbl.find_opt globals name with
@@ -4418,7 +4455,12 @@ let check (decls : Syntax.decl list) : game =
               if not (List.mem n [ 64; 128; 256; 512 ]) then err line "megarom %d: 64, 128, 256 or 512 (KB)" n;
               (* the MSX's: a ZX build of the same game ignores it *)
               if not (String.starts_with ~prefix:"zx" !build_target) then megarom := n
-            | o, _ -> err line "%s: not a game option (rom16, rom32, megarom N)" o) opts
+            | "scc", None ->
+              (* megarom N scc: Konami's SCC MegaROM (8 KB banks, Zeta's
+                 16 KB bank b their 2b and 2b + 1), the SCC in it *)
+              if not (List.mem_assoc "megarom" opts) then err line "scc: a MegaROM's (megarom N scc)";
+              if not (String.starts_with ~prefix:"zx" !build_target) then scc := true
+            | o, _ -> err line "%s: not a game option (rom16, rom32, megarom N, scc)" o) opts
       | Const (names, None, values) ->
         List.iter2 (fun n v -> define n (GConst (v, ref None, ref false)) line) names values
       | Const ([ n ], Some (TyRom (TyArr (TyName r, len))), [ v ]) when Hashtbl.mem records r ->
@@ -4998,6 +5040,56 @@ let check (decls : Syntax.decl list) : game =
         to_audio line n opts [ s; grom ntn; grom vtn ];
         songs := n :: !songs;
         pt3s := (n, ("t_" ^ ntn, "t_" ^ vtn, ver lor (if List.mem_assoc "once" opts then 0 else 0x80))) :: !pt3s
+      | Wave (n, shape, opts) ->
+        (* an SCC waveform: 32 samples (-128..127) or a shape's name *)
+        List.iter (fun (k, _) -> if k <> "decay" then err line "wave %s … %s: wave W = SAMPLES [decay N]" n k) opts;
+        let decay = match List.assoc_opt "decay" opts with
+          | Some (Some e) -> let d = int_of line (eval [] e) in
+            if d < 0 || d > 255 then err line "wave %s decay %d: 0..255 (frames a volume step)" n d; d
+          | _ -> 0 in
+        let pi = 4. *. atan 1. in
+        let samples = match shape.e with
+          | Name "saw" -> List.init 32 (fun i -> i * 8 - 128)
+          | Name "square" -> List.init 32 (fun i -> if i < 16 then 112 else -112)
+          | Name "pulse" -> List.init 32 (fun i -> if i < 8 then 112 else -112)
+          | Name "narrow" -> List.init 32 (fun i -> if i < 4 then 112 else -112)
+          | Name "triangle" -> List.init 32 (fun i -> if i < 16 then i * 16 - 128 else 383 - i * 16)
+          | Name "sine" -> List.init 32 (fun i -> Mml.fround (120. *. sin (2. *. pi *. float i /. 32.)))
+          | Name "organ" -> List.init 32 (fun i -> let x = 2. *. pi *. float i /. 32. in
+                                           Mml.fround (64. *. sin x +. 40. *. sin (2. *. x) +. 24. *. sin (3. *. x)))
+          | Name w when not (List.mem_assoc w (List.map (fun (a, _, _) -> a, ()) !waves)) ->
+            err line "wave %s = %s: 32 samples, or saw, square, pulse, narrow, triangle, sine, organ" n w
+          | Name w -> let _, l, _ = List.find (fun (a, _, _) -> a = w) !waves in l
+          | _ ->
+            let l = List.map (fun v -> match v with VInt i -> i | _ -> err line "wave %s: numbers" n) (match eval [] shape with VList l -> l | _ -> err line "wave %s = [32 samples] or a shape's name" n) in
+            if List.length l <> 32 then err line "wave %s: %d samples, 32 wanted" n (List.length l);
+            List.iter (fun v -> if v < -128 || v > 127 then err line "wave %s: a sample %d out of -128..127" n v) l;
+            l in
+        if List.exists (fun (a, _, _) -> a = n) !waves then err line "wave %s: twice" n;
+        waves := !waves @ [ (n, samples, decay) ]
+      | Song (n, parts, opts) when List.mem_assoc "scc" opts ->
+        (* the SCC's five channels (runtime/scc.asm): a Konami SCC cartridge's *)
+        let opt k = List.assoc_opt k opts in
+        List.iter (fun (k, _) -> if not (List.mem k [ "once"; "volume"; "scc" ]) then err line "song … scc … %s: not yet" k) opts;
+        if not !scc then err line "song %s = scc: the SCC is a Konami SCC cartridge's (game … megarom N scc)" n;
+        let volume = match opt "volume" with Some (Some e) -> Some (int_of line (eval [] e)) | _ -> None in
+        let channels, loop = match List.assoc_opt 'f' parts with
+          | Some f ->
+            let path = if Filename.is_relative f then Filename.concat (Filename.dirname !Syntax.file) f else f in
+            let text = try In_channel.with_open_bin path In_channel.input_all
+              with Sys_error _ -> err line "song %s: %s: no such file" n f in
+            let chans, hloop = try Mml.parse_file ~scc:true f text with Mml.Error m -> err line "%s" m in
+            chans, (if opt "once" <> None then false else Option.value hloop ~default:true)
+          | None ->
+            let ch c = match List.assoc_opt c parts with Some t -> t | None -> "" in
+            [ ch 'a'; ch 'b'; ch 'c'; ch 'd'; ch 'e' ], opt "once" = None in
+        let bytes, _ = try Mml.compile_song ~scc:true ~loop ?volume channels
+          with Mml.Error m -> err line "%s: %s" n m in
+        let s = { sname = n; label = "t_" ^ n; sty = Rom (U8, List.length bytes); owner = ""; init = None;
+                  rom = List.map (fun b -> VInt b) bytes } in
+        define n (GRom s) line;
+        songs := n :: !songs;
+        scc_songs := n :: !scc_songs
       | Song (n, parts, opts) ->
         let opt k = List.assoc_opt k opts in
         List.iter (fun (k, _) -> if not (List.mem k [ "once"; "volume"; "bank" ]) then err line "song … %s: not yet" k) opts;
@@ -5220,14 +5312,29 @@ let check (decls : Syntax.decl list) : game =
          map becomes its pairs of neighbours, pattern 256 - steps * P + s * P + p is
          pair p shifted by s * 8 / steps pixels, the flags of a pair those
          of its left tile *)
-      let ts, cells, flags, width, smooth_info =
-        if not smooth then ts, cells, flags, width, None
+      if not smooth && List.mem_assoc "parallax" opts then err line "parallax T / d: a Scroller smooth's";
+      let ts, cells, flags, width, smooth_info, far_info =
+        if not smooth then ts, cells, flags, width, None, None
         else begin
           let fg_clash = match List.assoc_opt "clash" opts with
             | Some (Some { Syntax.e = Name "fg"; _ }) -> true
             | None -> false
             | _ -> err line "Scroller smooth … clash fg (a pair's third colour painted with the other's)" in
-          smooth_map ~fg_clash line ts cells h flags width steps
+          (* parallax T / d (2, 4 or 8): the far tile T, at 1/d of the speed *)
+          let far = match List.assoc_opt "parallax" opts with
+            | None -> None
+            | Some (Some e) ->
+              let t, d = match e.e with
+                | Name t -> t, 2
+                | Binop ("/", { e = Name t; _ }, { e = Int d; _ }) -> t, d
+                | _ -> err line "parallax T / d: a tile's name, and 2, 4 or 8" in
+              let k = match d with 2 -> 1 | 4 -> 2 | 8 -> 3 | _ -> err line "parallax %s / %d: 2, 4 or 8" t d in
+              (match List.find_index (( = ) t) ts.ts_names with
+               | Some i -> Some (128 + i, k)
+               | None -> err line "parallax %s: no such tile (%s)" t (String.concat ", " ts.ts_names))
+            | Some None -> err line "parallax T / d: the far tile" in
+          let ts, cells, flags, width, si, fi = smooth_map ~fg_clash ?far line ts cells h flags width steps in
+          ts, cells, flags, width, si, fi
         end in
       if not smooth && List.mem_assoc "clash" opts then err line "clash fg: a Scroller smooth's";
       let axis_x = smooth || match List.assoc_opt "axis" opts with
@@ -5238,7 +5345,7 @@ let check (decls : Syntax.decl list) : game =
       if not axis_x && width <> 32 then err line "%s: a vertical scroller's map is 32 wide (%d)" m width;
       let num k d = match List.assoc_opt k opts with
         | Some (Some e) -> int_of line (eval [] e) | Some None -> err line "%s: a number" k | None -> d in
-      List.iter (fun (k, _) -> if not (List.mem k [ "rows"; "top"; "bottom"; "chunk"; "axis"; "frames"; "auto"; "every"; "follow"; "margin"; "max"; "steps"; "clash"; "bank"; "show_rows"; "tiles"; "length"; "buf" ])
+      List.iter (fun (k, _) -> if not (List.mem k [ "rows"; "top"; "bottom"; "chunk"; "axis"; "frames"; "auto"; "every"; "follow"; "margin"; "max"; "steps"; "clash"; "parallax"; "bank"; "show_rows"; "tiles"; "length"; "buf" ])
                                   || (hw && (k = "chunk" || k = "frames")) || (not axis_x && k = "frames") then
                     err line "%s … %s: not yet (rows, top, bottom%s are)" cls k (if hw then "" else ", chunk, axis, frames")) opts;
       let top = num "top" 1 and bottom = num "bottom" 0 in
@@ -5262,7 +5369,7 @@ let check (decls : Syntax.decl list) : game =
         | _ -> (chunk + 31) / 32 in
       if axis_x && width * rows > 65535 then err line "axis x: the map is larger than 64 KB";
       scrollers := !scrollers @ [ { s_name = n; s_cells = cells; s_h = h; s_rows = rows; s_top = top; s_chunk = chunk;
-                       s_tiles = ts; s_flags = flags; s_hw = hw; s_x = axis_x; s_w = width; s_rpf = rpf; s_smooth = smooth_info;
+                       s_tiles = ts; s_flags = flags; s_hw = hw; s_x = axis_x; s_w = width; s_rpf = rpf; s_smooth = smooth_info; s_far = far_info;
                        s_show_rows = (let v = num "show_rows" 0 in
                                       if v < 0 || v > 255 then err line "show_rows 0 to 255"; if v >= rows + 2 then 0 else v);
                        s_bank = (match List.assoc_opt "bank" opts with
@@ -5751,6 +5858,7 @@ let check (decls : Syntax.decl list) : game =
     | _ -> assert false in
   (* the players in the frame interrupt, music first (msxdsl's hook) *)
   let players = (if mml_songs () then [ SExpr (mk (Rt ("rt_music_update", [])) Void) ] else [])
+                @ (if !scc_songs <> [] then [ SExpr (mk (Rt ("rt_scc_update", [])) Void) ] else [])
                 @ (if !pt3s <> [] then [ SExpr (mk (Rt ("rt_pt3_update", [])) Void) ] else [])
                 @ (if List.exists (fun n -> not (List.mem n !beeps) && not (List.mem n !afxs)) !sfxs then [ SExpr (mk (Rt ("rt_sfx_update", [])) Void) ] else [])
                 @ (if !afxs <> [] then [ SExpr (mk (Rt ("rt_afx_update", [])) Void) ] else [])
@@ -5838,11 +5946,23 @@ let check (decls : Syntax.decl list) : game =
        List.iter (fun s -> banked := (b, s.label) :: !banked) syms;
        audio_bank := b
      end);
+  (* the SCC's waves (runtime/scc.asm): 32 bytes each, then a decay each;
+     a square when the program has none *)
+  if !scc_songs <> [] then begin
+    if !waves = [] then waves := [ ("square", List.init 32 (fun i -> if i < 16 then 112 else -112), 0) ];
+    if !Mml.wave_max >= List.length !waves then
+      err 0 "an SCC song plays @%d: the program has %d wave%s (@0 the first)" !Mml.wave_max (List.length !waves)
+        (if List.length !waves = 1 then "" else "s");
+    let tbl name l = Hashtbl.replace globals name (GRom { sname = name; label = "t_" ^ name; sty = Rom (U8, List.length l); owner = "";
+                                                           init = None; rom = List.map (fun v -> VInt (v land 0xFF)) l }, 0) in
+    tbl "__scc_waves" (List.concat_map (fun (_, l, _) -> l) !waves);
+    tbl "__scc_decay" (List.map (fun (_, _, d) -> d) !waves)
+  end;
   let tables = Hashtbl.fold (fun _ (d, _) acc -> match d with GRom s -> s :: acc | _ -> acc) globals [] in
   let banked_syms = List.filter_map (fun (b, l) -> Option.map (fun s -> b, s) (List.find_opt (fun s -> s.label = l) tables)) !banked in
   let tables = List.filter (fun s -> not (List.mem_assoc s.label (List.map (fun (b, l) -> l, b) !banked))) tables in
   let by_name l = List.sort (fun a b -> compare a.sname b.sname) l in
-  { title = !title; targets = !targets; rom_size = !rom_size * 1024; megarom = !megarom; banked = banked_syms; audio_bank = !audio_bank; audio_tables = !audio_labels;
+  { title = !title; targets = !targets; rom_size = !rom_size * 1024; megarom = !megarom; scc = !scc; banked = banked_syms; audio_bank = !audio_bank; audio_tables = !audio_labels;
     sbank = (match !scrollers with s :: _ -> s.s_bank | [] -> 0);
     fixed_top = !fixed_top;
     bank7 = !bank7; sc8 = !sc8; tbtext = !tbtext;

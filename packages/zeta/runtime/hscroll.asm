@@ -119,6 +119,9 @@ zsx_aim:
 ;@if ONEBANK
 ;@deps zs_onebank
 ;@endif
+;@if FAR
+;@deps zsx_far
+;@endif
 ; HL = a map column: the view from it, in the first name table, shown
 zsx_show:
 ;@if ONEBANK
@@ -140,6 +143,10 @@ zsx_show:
     add hl,hl
     add hl,hl
     ld (zsx_world_x),hl
+;@if FAR
+    xor a                   ; the far layer at world_x, block 0
+    call zsx_far
+;@endif
     pop hl
     call zsx_aim
     xor a
@@ -152,6 +159,73 @@ zsx_show:
     ld b,ZSX_ROWS
     jp zsx_fill
 
+;@@ zsx_far
+;@deps zsx_vars
+;@if FAR
+; parallax (Scroller smooth … parallax T / d): HL = world_x, A = the block
+; shown (zsx_off: sub * P). The far tile's pair with itself in that block
+; (pattern ZSX_FARP + A) rolled by (world_x >> ZSX_FARK) & 7: its 8 rows
+; from zsx_far_t, in the three thirds (one with a single bank: the second
+; name table is in the others). ~1.1 kT.
+zsx_far:
+    ld e,a
+    ld b,ZSX_FARK
+    inc b
+    jr .k1
+.k0:
+    srl h
+    rr l
+.k1:
+    djnz .k0
+    ld a,l
+    and 7
+    add a,a
+    add a,a
+    add a,a
+    ld c,a                  ; C = the roll's rows in zsx_far_t
+    ld a,e
+    add a,ZSX_FARP
+    ld l,a
+    ld h,0
+    add hl,hl
+    add hl,hl
+    add hl,hl               ; HL = the pattern in the first third
+;@if ONEBANK
+    ld d,1
+;@else
+    ld d,3
+;@endif
+.third:
+    di
+    ld a,l
+    out (VDP_CTRL),a
+    ld a,h
+    or 0x40
+    out (VDP_CTRL),a
+    push hl
+    ld hl,zsx_far_t
+    ld a,c
+    add a,l
+    ld l,a
+    adc a,h
+    sub l
+    ld h,a
+    ld b,8
+.r:
+    ld a,(hl)
+    out (VDP_DATA),a
+    inc hl
+    djnz .r
+    ei
+    pop hl
+    ld a,h
+    add a,8                 ; the next third (+ 0x800)
+    ld h,a
+    dec d
+    jr nz,.third
+    ret
+;@endif
+
 ;@@ zsx_begin
 ;@deps zsx_show zw_tiles
 ; the tiles loaded, the view at the map's first column
@@ -162,6 +236,9 @@ zsx_begin:
 
 ;@@ zsx_step
 ;@deps zsx_vars zsx_fill zsx_aim zs_names zs_copy_hud
+;@if FAR
+;@deps zsx_far
+;@endif
 ; A = dx (+1 right in the map, the terrain moves left; -1 left; 0 holds),
 ; first thing in a frame: A = 2 the view moved a column (the tables
 ; swapped), 1 the table behind complete (what is fixed to the ground
@@ -195,6 +272,10 @@ zsx_step:
     djnz .wx
 ;@endif
     ld (zsx_world_x),hl
+;@if FAR
+    ld a,(zsx_off)          ; the far layer of the block now shown
+    call zsx_far
+;@endif
     xor a
     ld (zs_state),a
     pop bc

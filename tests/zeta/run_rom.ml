@@ -120,6 +120,7 @@ let () =
           List.iter (fun x -> Msx.press m x true) ks;
           held := ks
         end) input in
+  let scc_last = ref None in
   for f = 1 to frames + offset do
     apply_input f;
     List.iter (fun (at, k) -> if at + offset = f then Msx.queue_keys m (Msx_keys.parse k)) keys;
@@ -149,6 +150,17 @@ let () =
         ((r.(1) land 15) lsl 8 lor r.(0)) ((r.(3) land 15) lsl 8 lor r.(2)) ((r.(5) land 15) lsl 8 lor r.(4))
         (r.(6) land 31) (r.(7) land 63) (r.(8) land 15) (r.(9) land 15) (r.(10) land 15)
     end;
+    (* a Konami SCC cartridge: the SCC's registers when they change (the
+       periods, the volumes, the channels on, samples 0 and 8 of each
+       wave), the frame last: "# expect scc: per …" *)
+    (match Msx.scc_registers m with
+     | Some r when Some r <> !scc_last ->
+       scc_last := Some r;
+       Printf.printf "scc: per %s vol %s on %02X w %s (frame %d)\n"
+         (String.concat " " (List.init 5 (fun c -> Printf.sprintf "%03X" r.(c))))
+         (String.concat " " (List.init 5 (fun c -> Printf.sprintf "%X" r.(5 + c)))) r.(10)
+         (String.concat " " (List.init 4 (fun w -> Printf.sprintf "%d,%d" r.(11 + 32 * w) r.(11 + 32 * w + 8)))) f
+     | _ -> ());
     (* SAT=a..b: the sprite attribute table's first entries (y, x, pattern)
        after each frame of that range: two ROMs' positions compared *)
     (match Sys.getenv_opt "SAT" with

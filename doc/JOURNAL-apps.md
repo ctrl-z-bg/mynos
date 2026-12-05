@@ -4071,3 +4071,47 @@ every screen: `text` "worked" on screen 5 for months because nothing
 looked at a screen 5 picture with text in it. And a harness that waits
 for an exact value of a counter waits for ever when a slow frame skips
 it; its fallback was right by accident, so the fix had to keep it.
+
+## 2026-12-05 — Zeta: the SCC, its MegaROM and its music (mynos-3rsx.53.1.1, 53.1.2)
+
+**Symptom.** The MSX1's new game (the most the machine can do) wants
+Konami's SCC: five channels of wavetable sound. The emulator had the
+chip and the cartridge; Zeta made only ASCII16 MegaROMs, and the SCC is
+on another cartridge, Konami's SCC mapper.
+**Diagnosis.** Konami SCC has four 8 KB banks (written at 0x5000,
+0x7000, 0x9000, 0xB000) where ASCII16 has two of 16 KB; and the SCC
+answers at 0x9800 only while bank 0x3F is at 0x8000, that is over the
+lower half of page 2, where Zeta's banked code, the audio bank and the
+home's second half live.
+**Fix.** `megarom N scc` keeps Zeta's 16 KB banks: bank b is the 8 KB
+banks 2b and 2b + 1, a map two writes (34 T for 13, A lost), made in the
+one place gen.ml writes it and the two loaders that map a bank by
+themselves; the boot writes bank 1 too, so that a mapper told by its
+writes (openMSX's, fMSX's, ours) finds Konami SCC. The player writes a
+shadow of the SCC's registers in RAM while it reads the song with page
+2's bank in; rt_scc_flush, pinned in page 1, maps the SCC, writes the
+waves that changed (each through a 32-byte buffer, read before the
+SCC goes in), the periods that changed (a note's), the volumes and the
+channels on, then rv_bank's
+half back: so the flush works from the frame interrupt whatever bank
+the program was in, and from the audio bank's trampolines too.
+**Lesson.** When a chip's registers sit in the address space that code
+and data use, keep everything but the last copy away from the window:
+a shadow and a short flush in fixed memory make the window's opening
+one place to get right.
+
+## 2026-12-05 — Zeta: parallax on the pre-shifted scroller (mynos-3rsx.53.1.3)
+
+**Symptom.** The cave shooter wants a far layer moving slower than the
+cave, on the MSX1, whose only scroll is the pre-shifted tile pairs.
+**Diagnosis.** A pair's pattern is fixed per step (block of patterns);
+the far layer's offset is another, slower number. Every pair holding the
+far tile would need rewriting each step: too many patterns.
+**Fix.** Only the far tile beside itself shows the far layer: its pair's
+pattern, in the block now shown, is written again at each step rolled by
+(world_x / d) mod 8 (8 rolls a table, 24 bytes a step, ~1.1 kT); beside
+another tile the far tile is its background. With sparse art (stars)
+the edges need no care.
+**Lesson.** On a machine without the feature, pick the art that makes
+the cheap version look right: a parallax of stars costs 24 bytes a step,
+a parallax of a full wall would cost every pair.

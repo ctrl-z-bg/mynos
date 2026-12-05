@@ -263,6 +263,7 @@ and ddesc =
   | World of world
   | Block of string * tok list * (tok list * int) list   (* rules:, hud top: — the library reads them *)
   | Song of string * (char * string) list * (string * expr option) list   (* mml a: "…", once, volume n *)
+  | Wave of string * expr * (string * expr option) list  (* wave W = [32 samples] | saw … [decay n] *)
   | Sfx of string * (string * expr option) list          (* tone volume […] period […] noise *)
   | When of string list * decl list * decl list          (* when zx48: … else: … *)
   | Use of string                                        (* use "../common": its folder's files *)
@@ -1294,13 +1295,26 @@ let rec decl ?(at = 0) src =
         | TName w :: r -> (w, None) :: opts r
         | t :: _ -> err no "%s is not expected here" (show t) in
       mk (Song (n, [ ('p', f) ], opts rest))
-    | TName "song" :: TName n :: TOp "=" :: TName "mml" :: rest ->
-      (* song NAME = mml a: "…" b: "…" c: "…" [once] [volume n] *)
+    | TName "wave" :: TName n :: TOp "=" :: rest ->
+      (* wave NAME = [32 samples, -128..127] | saw | square | … [decay n]:
+         an SCC waveform (runtime/scc.asm), `@k` in an SCC song's MML *)
       let st = { toks = rest; no } in
+      let shape = expr st in
+      let rec opts acc =
+        match peek st with
+        | None -> List.rev acc
+        | Some (TName w) -> advance st; let e = expr st in opts ((w, Some e) :: acc)
+        | Some t -> err no "%s is not expected in a wave" (show t) in
+      mk (Wave (n, shape, opts []))
+    | TName "song" :: TName n :: TOp "=" :: TName ("mml" | "scc" as kind) :: rest ->
+      (* song NAME = mml a: "…" b: "…" c: "…" [once] [volume n]; scc: the
+         SCC's five channels, a to e *)
+      let st = { toks = rest; no } in
+      let scc = kind = "scc" in
       let rec parts acc opts =
         match peek st with
-        | None -> List.rev acc, List.rev opts
-        | Some (TName (("a" | "b" | "c") as c)) ->
+        | None -> List.rev acc, (if scc then [ ("scc", None) ] else []) @ List.rev opts
+        | Some (TName (("a" | "b" | "c" | "d" | "e") as c)) when scc || c < "d" ->
           advance st; expect st ":";
           (match next st with
            | TStr t -> parts ((c.[0], t) :: acc) opts

@@ -10,7 +10,11 @@
    Stream: 0x00-0x0F p  note (period high, then low); 0x80-0x8F volume;
    0x90 rest; 0x91 hold; 0x92 d length; 0x93 n repeat; 0x94 repeat end;
    0x95 loop; 0x96 stop; 0x97 t tempo; 0x98 release. The image: three
-   little-endian offsets, then the streams. *)
+   little-endian offsets, then the streams.
+
+   An SCC song (compile_song ~scc:true, runtime/scc.asm): five channels
+   (a to e), the SCC's periods (its clock over 32 (p + 1)), and `@n`:
+   0x9A n, the n-th wave (the program's `wave`s, in their order). *)
 
 exception Error of string
 
@@ -24,6 +28,7 @@ let cpu_clock = ref 3_500_000
 
 let op_vol = 0x80 and op_rest = 0x90 and op_hold = 0x91 and op_len = 0x92 and op_rep = 0x93
 and op_endrep = 0x94 and op_loop = 0x95 and op_stop = 0x96 and op_tempo = 0x97 and op_release = 0x98
+and op_wave = 0x9A
 let release_min = 6
 
 (* exact fractions *)
@@ -52,6 +57,11 @@ let period_of pitch =
   let f = 440.0 *. (2.0 ** (float_of_int (pitch - 57) /. 12.0)) in
   max 1 (min 4095 (fround (!psg_clock /. 32. /. f)))
 
+(* the SCC's: a channel steps through its 32 samples at 3,579,545 / (p + 1) *)
+let scc_period_of pitch =
+  let f = 440.0 *. (2.0 ** (float_of_int (pitch - 57) /. 12.0)) in
+  max 9 (min 4095 (fround (3579545. /. 32. /. f) - 1))
+
 (* an AY period of the MSX (SPEC §B3) for the machine built: the same pitch *)
 let rescale p = if !psg_clock = 3579545. then p else max 1 (min 4095 (fround (float_of_int p *. !psg_clock /. 3579545.)))
 
@@ -64,6 +74,7 @@ type item =
   | Len of int * int
   | Tempo of int
   | Vol of int
+  | Wave of int
   | Rep of item list * int
 
 let semi = function 'C' -> Some 0 | 'D' -> Some 2 | 'E' -> Some 4 | 'F' -> Some 5
@@ -116,6 +127,7 @@ let parse ch text =
          | 'L' -> (match num 1 64 "length" with None -> fail "L needs a number" | Some k -> out := Len (k, dots ()) :: !out)
          | 'T' -> (match num 32 255 "tempo" with None -> fail "T needs a number" | Some k -> out := Tempo k :: !out)
          | 'V' -> (match num 0 15 "volume" with None -> fail "V needs a number" | Some k -> out := Vol k :: !out)
+         | '@' -> (match num 0 255 "wave" with None -> fail "@ needs a wave's number" | Some k -> out := Wave k :: !out)
          | '&' ->
            (match !out with
             | (Note (_, _, _, t) | Nabs (_, _, t)) :: _ -> t := true
@@ -134,6 +146,9 @@ let parse ch text =
 
 (* ---------------------------------------------------------------- compiler *)
 
+(* the highest `@k` an SCC song named (the program checks its waves) *)
+let wave_max = ref (-1)
+
 type chan = {
   ch : char;
   mutable octave : int;
@@ -143,6 +158,7 @@ type chan = {
   mutable t : int * int;
   mutable tick : int;
   mutable pending : (int option * int * bool) option;
+  period : int -> int;
 }
 
 let dur c ln dots =
@@ -173,7 +189,7 @@ let flush c =
         let t = ref ticks in
         while !t > 0 do let k = min !t 255 in t := !t - k; setlen c k; push c [ op_rest ] done
       | Some p ->
-        let per = period_of p in
+        let per = c.period p in
         if not tie && release_min <= ticks && ticks <= 256 then begin
           setlen c (ticks - 1); push c [ per lsr 8; per land 0xFF; op_release ]
         end else begin
@@ -209,7 +225,7 @@ let loopable c body =
       | Up -> incr oct_
       | Len (k, d) -> dl := (k, d)
       | Rep (b, k) -> for _ = 1 to k do walk b done
-      | Tempo _ | Vol _ -> ()) l in
+      | Tempo _ | Vol _ | Wave _ -> ()) l in
   walk body;
   !ok && !oct_ = c.octave && !dl = c.deflen && snd c.t = 1
 
@@ -229,6 +245,7 @@ let rec run c ?(top = true) items =
       | Len (k, d) -> c.deflen <- (k, d)
       | Tempo k -> emit c [ op_tempo; k ]
       | Vol k -> emit c [ op_vol lor k ]
+      | Wave k -> wave_max := max !wave_max k; emit c [ op_wave; k ]
       | Rep (body, k) ->
         if top && k > 1 && loopable c body then repeat c body k
         else for _ = 1 to k do run c ~top:false body done) items
@@ -258,14 +275,18 @@ and repeat c body k =
   c.tick <- c.tick + body_ticks * (k - 1)
 
 (* the song's image and each channel's length in ticks *)
-let compile_song ?(loop = true) ?volume (channels : string list) =
-  let channels = channels @ List.init (max 0 (3 - List.length channels)) (fun _ -> "") in
-  if List.length channels <> 3 then err "a song has at most 3 channels (a, b, c)";
+let compile_song ?(loop = true) ?volume ?(scc = false) (channels : string list) =
+  let nch = if scc then 5 else 3 in
+  let channels = channels @ List.init (max 0 (nch - List.length channels)) (fun _ -> "") in
+  if List.length channels <> nch then
+    err (if scc then "an SCC song has at most 5 channels (a to e)" else "a song has at most 3 channels (a, b, c)");
   let res = List.mapi (fun i text ->
-      let ch = "abc".[i] in
+      let ch = "abcde".[i] in
       let items = parse ch text in
+      let rec has_wave l = List.exists (function Wave _ -> true | Rep (b, _) -> has_wave b | _ -> false) l in
+      if not scc && has_wave items then err "MML channel %c: `@` (a wave) is an SCC song's (song … = scc)" ch;
       let c = { ch; octave = 4; deflen = (4, 0); out = Dynarray.create (); cur_len = None; t = (0, 1); tick = 0;
-                pending = None } in
+                pending = None; period = (if scc then scc_period_of else period_of) } in
       (match volume with Some v -> push c [ op_vol lor v ] | None -> ());
       run c items;
       flush c;
@@ -274,10 +295,10 @@ let compile_song ?(loop = true) ?volume (channels : string list) =
   if loop then begin
     let sounding = List.sort_uniq compare (List.filter (( <> ) 0) (List.map snd res)) in
     if List.length sounding > 1 then
-      err "looping song: channels have different lengths (a %d, b %d, c %d ticks, 24 a quarter): pad with rests or say once"
-        (snd (List.nth res 0)) (snd (List.nth res 1)) (snd (List.nth res 2))
+      err "looping song: channels have different lengths (%s ticks, 24 a quarter): pad with rests or say once"
+        (String.concat ", " (List.mapi (fun i (_, t) -> Printf.sprintf "%c %d" "abcde".[i] t) res))
   end;
-  let data = Dynarray.of_list [ 0; 0; 0; 0; 0; 0 ] in
+  let data = Dynarray.of_list (List.init (2 * nch) (fun _ -> 0)) in
   List.iteri (fun i (s, _) ->
       let off = Dynarray.length data in
       Dynarray.set data (2 * i) (off land 0xFF); Dynarray.set data (2 * i + 1) (off lsr 8);
@@ -333,8 +354,8 @@ let beep_of_tone ~noise (vol : int list) (per : int list) =
    `;` comments, `A: <mml>`, `B:`, `C:` append to that channel (over
    several lines too, any case), blank lines ignored, an optional header
    `loop: yes|no`. The three channels' texts, and the header's loop *)
-let parse_file name text =
-  let chans = Array.make 3 [] and loop = ref None in
+let parse_file ?(scc = false) name text =
+  let chans = Array.make (if scc then 5 else 3) [] and loop = ref None in
   List.iteri (fun i raw ->
       let n = i + 1 in
       let line = String.trim (match String.index_opt raw ';' with Some k -> String.sub raw 0 k | None -> raw) in
@@ -345,6 +366,7 @@ let parse_file name text =
           | None -> "", "" in
         match key with
         | "a" | "b" | "c" -> let c = Char.code key.[0] - Char.code 'a' in chans.(c) <- body :: chans.(c)
+        | "d" | "e" when scc -> let c = Char.code key.[0] - Char.code 'a' in chans.(c) <- body :: chans.(c)
         | "loop" ->
           (match String.lowercase_ascii body with
            | "yes" | "true" | "1" -> loop := Some true

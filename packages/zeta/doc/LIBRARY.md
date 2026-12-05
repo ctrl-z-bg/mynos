@@ -545,6 +545,7 @@ object cave = Scroller smooth(cave_map, steps 4, top 1, frames 4)
 |---|---|---|
 | `steps N` | 4 | 2, 4 or 8: pixels per step = 8/N |
 | `clash fg` | | a pair's row that needs a third colour painted with the commonest other (msxdsl's `clash="fg"`); without it an error naming the pair |
+| `parallax T / d` | | the far layer: tile T (d 2, 4 or 8; `parallax T` is `/ 2`) moves at 1/d of the scroll |
 | `frames`, `chunk`, `top`, `bottom`, legend | | as in L5 (x axis) |
 
 The compiler generates the map's tile pairs (beyond 256 patterns: an
@@ -563,6 +564,15 @@ tests/zeta/games/smooth.zt. Built too (2026-12-04, msxdsl's shooter_x):
 meet (the pairs from 128 drew the shooter's boss bar and lives over
 with the cave); `auto` (L5) and the waves on it (L23,
 tests/zeta/games/shooter_x.zt).
+
+**Built** (2026-12-05, mynos-3rsx.53.1.3): `parallax T / d`, the far
+layer. T beside itself is a pair of its own, whose pattern is T rolled:
+at each step (and at `start`/`show`) the pair's pattern in the block of
+patterns shown is written again, rolled by (world_x / d) mod 8 pixels
+(its 8 rolls a table, 8 bytes in each of the three banks, one with a
+single bank, ~1.1 kT a step); T beside another tile is its background, so
+the far layer shows only among T's (stars, a far wall: sparse art, whose
+edges then need no care). tests/zeta/games/parallax.zt.
 
 ## L7. `Scroller hardware` (MSX2 only)
 

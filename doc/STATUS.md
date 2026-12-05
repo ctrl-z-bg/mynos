@@ -3960,3 +3960,15 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   `shared` (one colour block for their frames); in the first room 18.96
   kT a frame against the kit's 19.00 (no change in Zeta: its txt
   sprites with a palette already did this on the MSX2).
+- **2026-12-05** — Zeta, the four new games (epic mynos-3rsx.53: one
+  game a machine, the most it can do), the MSX1's cave shooter begun
+  (mynos-3rsx.53.1): its forms first. A Konami SCC MegaROM (`game …
+  megarom N scc`, 53.1.1): Zeta's 16 KB banks as the cartridge's 8 KB
+  pairs, every map of page 2 two writes (sccbank.zt). SCC music (53.1.2):
+  `wave W = SHAPE|[32 samples] [decay N]`, `song S = scc a: … e: …` (or a
+  file of A: to E:), MML with `@k` for the wave, runtime/scc.asm (a
+  shadow of the registers flushed from page 1 with the SCC mapped over
+  page 2), the effects left on the PSG; packages/msx's emulator gives
+  the SCC's registers to the tests (`# expect scc: …`, scc.zt). Parallax
+  on Scroller smooth (53.1.3): `parallax T / d`, the far tile's own pair
+  rolled at 1/d of the scroll (parallax.zt).

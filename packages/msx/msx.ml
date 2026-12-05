@@ -421,6 +421,11 @@ let screen_text t =
   done;
   Buffer.contents b
 
+let scc_registers t =
+  match t.cart with
+  | Some c when Cartridge.kind c = Cartridge.Konami_scc -> Some (Scc.registers t.scc)
+  | _ -> None
+
 let set_audio t on = Ay8910.set_on t.psg on; Scc.set_on t.scc on
 
 (* the PSG's samples, and the SCC's added to them when it plays *)

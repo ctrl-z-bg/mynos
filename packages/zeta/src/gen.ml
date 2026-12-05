@@ -1631,6 +1631,8 @@ let build (g : game) =
          @ (if world || scroll then [] else [ "KEEP" ]))
     else library (String.uppercase_ascii !target)
         ((if List.mem_assoc "ZSX_SMOOTH" g.equates then [ "SMOOTH" ] else [])
+         @ (if g.scc then [ "SCC" ] else [])
+         @ (if List.mem_assoc "ZSX_FAR" g.equates then [ "FAR" ] else [])
          @ (if List.mem_assoc "ZS_ONEBANK" g.equates then [ "ONEBANK" ] else [])
          @ (if List.mem_assoc "ZW_AFTER" g.equates then [ "WAFTER" ] else [])
          (* screen 8: its sprite tables and mode changes (SC78), the
@@ -1761,8 +1763,12 @@ let build (g : game) =
   pr "\n    org 0x4000\nrom_header:\n    db \"AB\"\n    dw rt_boot\n    dw 0,0,0\n    ds 6,0\nrt_boot:\n    di\n    ld sp,0x%04X\n" stack;
   if g.rom_size > 0x4000 && not (zx ()) then
     pr "    ; page 2 (0x8000-0xBFFF) from the cartridge's slot\n    call RSLREG\n    rrca\n    rrca\n    and 3\n    ld c,a\n    ld b,0\n    ld hl,EXPTBL\n    add hl,bc\n    ld a,(hl)\n    and 0x80\n    or c\n    ld c,a\n    inc hl\n    inc hl\n    inc hl\n    inc hl\n    ld a,(hl)\n    and 0x0C\n    or c\n    ld h,0x80\n    call ENASLT\n    di\n";
-  (* an ASCII16 MegaROM: bank 1 in page 2 (the home's second half) *)
-  if g.megarom > 0 then pr "    ld a,1\n    ld (0x77FF),a\n";
+  (* a MegaROM's bank in page 2, A = Zeta's 16 KB bank (A lost): ASCII16's
+     one write; Konami SCC's 8 KB banks 2A at 0x8000, 2A + 1 at 0xA000 *)
+  let p2 = if g.scc then "    add a,a\n    ld (0x9000),a\n    inc a\n    ld (0xB000),a\n" else "    ld (0x77FF),a\n" in
+  (* an ASCII16 MegaROM: bank 1 in page 2 (the home's second half); the
+     SCC's are there from the start, written again (a mapper told by its writes) *)
+  if g.megarom > 0 then pr "    ld a,1\n%s" p2;
   if columns_end > ram0 then
     pr "    ld hl,0x%04X\n    ld de,0x%04X\n    ld bc,%d\n    ld (hl),0\n    ldir\n" ram0 (ram0 + 1) (columns_end - ram0 - 1);
   if init_bytes <> [] then pr "    ld hl,ram_init_data\n    ld de,0x%04X\n    ld bc,%d\n    ldir\n" ram_base (List.length init_bytes);
@@ -1799,16 +1805,16 @@ let build (g : game) =
     pr "; the frame interrupt (H.TIMI): the frame counter, the handler\nrt_isr:\n    push af\n    ld hl,(sys_frame)\n    inc hl\n    ld (sys_frame),hl\n";
     (* code banks: the home's bank 1 in page 2 while the handler runs *)
     (* (rv_bank too: a wrapper the handler calls maps back what it finds there) *)
-    if code_banks || !audio_bank > 0 then pr "    ld a,(rv_bank)\n    push af\n    ld a,1\n    ld (rv_bank),a\n    ld (0x77FF),a\n";
+    if code_banks || !audio_bank > 0 then pr "    ld a,(rv_bank)\n    push af\n    ld a,1\n    ld (rv_bank),a\n%s" p2;
     (match g.vblank with Some v -> pr "    call %s\n" v.plabel | None -> ());
-    if code_banks || !audio_bank > 0 then pr "    pop af\n    ld (rv_bank),a\n    ld (0x77FF),a\n";
+    if code_banks || !audio_bank > 0 then pr "    pop af\n    ld (rv_bank),a\n%s" p2;
     pr "    pop af\n    ret\n\n"
   end;
   (match g.line_irq with
    | Some (_, r) ->
      (* S#1 read (it clears FH), R#15 back to 0 before the BIOS reads S#0;
         the routine when FH was set *)
-     pr "; the line interrupt (H.KEYI)\nrt_keyi:\n    ld a,1\n    out (VDP_CTRL),a\n    ld a,0x8F\n    out (VDP_CTRL),a\n    in a,(VDP_CTRL)\n    ld b,a\n    xor a\n    out (VDP_CTRL),a\n    ld a,0x8F\n    out (VDP_CTRL),a\n    ld a,b\n    rrca\n    ret nc\n%s" (if code_banks || !audio_bank > 0 then Printf.sprintf "    ld a,(rv_bank)\n    push af\n    ld a,1\n    ld (rv_bank),a\n    ld (0x77FF),a\n    call %s\n    pop af\n    ld (rv_bank),a\n    ld (0x77FF),a\n    ret\n\n" r else Printf.sprintf "    jp %s\n\n" r)
+     pr "; the line interrupt (H.KEYI)\nrt_keyi:\n    ld a,1\n    out (VDP_CTRL),a\n    ld a,0x8F\n    out (VDP_CTRL),a\n    in a,(VDP_CTRL)\n    ld b,a\n    xor a\n    out (VDP_CTRL),a\n    ld a,0x8F\n    out (VDP_CTRL),a\n    ld a,b\n    rrca\n    ret nc\n%s" (if code_banks || !audio_bank > 0 then Printf.sprintf "    ld a,(rv_bank)\n    push af\n    ld a,1\n    ld (rv_bank),a\n%s    call %s\n    pop af\n    ld (rv_bank),a\n%s    ret\n\n" p2 r p2 else Printf.sprintf "    jp %s\n\n" r)
    | None -> ());
   (* a MegaROM: the routines that map a bank in page 2 (and what they
      call while it is in) stay in page 1, before the code *)
@@ -1838,6 +1844,8 @@ let build (g : game) =
   let zx_bank_list bank_texts = List.sort_uniq Stdlib.compare (List.map fst bank_texts @ (if !audio_bank > 0 then [ !audio_bank ] else [])) in
   let audio_rts = if !audio_bank > 0 then List.filter audio_family (List.map (fun r -> r.rname) routines) else [] in
   let pinned = if g.megarom > 0 then [ "zt_img_load_b"; "rt_img_load_di" ]
+                                      (* the SCC's flush maps the SCC over page 2 *)
+                                      @ (if g.scc then [ "rt_scc_flush" ] else [])
                                       @ (if g.sprite_group_banks <> [] then [ "zt_spr_load_b"; "zt_spr_load"; "rt_vcopy" ] else [])
                                       @ audio_rts
     else audio_rts in
@@ -1857,7 +1865,7 @@ let build (g : game) =
   if !audio_bank > 0 then
     Hashtbl.iter (fun r () ->
         let map = if zx () then "    ld (rv_bank),a\n    or 0x10\n    push bc\n    ld bc,0x7FFD\n    out (c),a\n    pop bc\n"
-          else "    ld (rv_bank),a\n    ld (0x77FF),a\n" in
+          else "    ld (rv_bank),a\n" ^ p2 in
         pr "za_%s:\n    ex af,af'\n    ld a,(rv_bank)\n    push af\n    ld a,%d\n%s    ex af,af'\n    call %s\n    ex af,af'\n    pop af\n%s    ex af,af'\n    ret\n" r !audio_bank map r map)
       audio_calls;
   (* code banks: a call (or jp) to a proc of another bank, or from a bank
@@ -1964,7 +1972,7 @@ let build (g : game) =
     (* the trampolines; the ROM's tables and strings in page 1, seen
        from every bank *)
     let map = if zx () then "    ld (rv_bank),a\n    or 0x10\n    push bc\n    ld bc,0x7FFD\n    out (c),a\n    pop bc\n"
-      else "    ld (rv_bank),a\n    ld (0x77FF),a\n" in
+      else "    ld (rv_bank),a\n" ^ p2 in
     Hashtbl.iter (fun tr (b, target) ->
         pr "%s:\n    ex af,af'\n    ld a,(rv_bank)\n    push af\n    ld a,%d\n%s    ex af,af'\n    call %s\n    ex af,af'\n    pop af\n%s    ex af,af'\n    ret\n" tr b map target map) tramps;
     pr "; ---- strings (page 1)\npage1_data:\n";

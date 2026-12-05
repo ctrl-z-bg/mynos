@@ -612,7 +612,8 @@ game "Castle" for msx1 megarom 128
 - **Targets:** `msx1`, `msx2`, `zx48`, `zx128`. `zt build` produces one
   output per target; `--target` chooses one.
 - **Formats:**
-  - MSX: 16 or 32 KB ROM, or ASCII16 MegaROM with `megarom N`.
+  - MSX: 16 or 32 KB ROM, or ASCII16 MegaROM with `megarom N`, or
+    Konami SCC MegaROM with `megarom N scc` (§B9).
   - ZX: `.tap` and `.z80`. A ZX game larger than the memory is split into
     `part`s, loaded from the tape one at a time (§B9). `.tap` and `part`s:
     **Not yet** (zt writes a `.z80`).
@@ -861,6 +862,30 @@ sfx crash = beep noise frames 8 [ms 3]
   period, one with the noise only a noise step). The bytes are
   msxdsl's (tests/zeta/mml: files.out, afb.out). Not built: `sfx (a, b)
   = afb` by position, `.afx` files (`pt3` is built since: above).
+- **Built** (2026-12-05, mynos-3rsx.53.1.2): the SCC's music, on a
+  Konami SCC MegaROM (`game … megarom N scc`, §B9):
+
+  ```
+  wave lead = saw decay 3          # saw, square, pulse, narrow, triangle, sine, organ
+  wave bell = [0, 24, …]           # or its 32 samples, -128..127
+  song stage1 = scc a: "@0 T150 O5 …" b: "@1 …" c: "…" d: "…" e: "…" [once] [volume n]
+  song stage2 = scc "stage2.mml"   # A: to E: lines, as an MML file's
+  ```
+
+  Five channels, a to e, in MSX BASIC's MML as the AY's songs, with `@k`:
+  the k-th `wave` declared (from 0; every channel starts on wave 0); a
+  wave's `decay N` lowers the volume a step every N frames from each
+  note's start (0, the default: held). The periods are the SCC's (its
+  clock over 32 (p + 1)); channels d and e share one wave (the SCC's
+  fifth plays the fourth's: the last `@` of either wins). `music S`,
+  `music stop`, `music tempo d` as for the AY's songs (one song plays at
+  a time: an SCC song stops the AY's, and the other way round); the
+  effects stay on the PSG (`sound`). runtime/scc.asm: the player writes a
+  shadow of the registers, and rt_scc_flush, in page 1, maps the SCC
+  (bank 0x3F at 0x9000) to write the waves and the periods that changed,
+  the volumes and the channels on, then page 2's bank back. Not yet: an
+  SCC song in the audio bank (`bank auto`). tests/zeta/games/scc.zt (the
+  emulator's SCC registers, `# expect scc: …`).
 - **`period`** is in units of the MSX's AY (1.7897725 MHz): on the 128K
   the compiler rescales it for its clock (1.7734 MHz), so the pitch stays.
   With `noise`, `period` is the noise period (R6, 0..31).
@@ -1021,7 +1046,7 @@ The full signatures are in the annex.
 
 | Machine | Memory |
 |---|---|
-| MSX | ROM from 0x4000; RAM from 0xC000; ASCII16 MegaROM (bank 0 fixed, banks at 0x8000) |
+| MSX | ROM from 0x4000; RAM from 0xC000; ASCII16 MegaROM (bank 0 fixed, banks at 0x8000), or Konami SCC (`scc`: the same banks of 16 KB, each two of the cartridge's 8 KB) |
 | ZX 48K | code from 0x8000; large buffers in 0x5B00–0x7FFF |
 | ZX 128K | in addition, banks at 0xC000; shadow screen in bank 7 |
 
@@ -1098,6 +1123,16 @@ with N among 1, 3, 4, 6, 7, the banks at 0xC000 (port 0x7FFD), the home's
 bank 0, the snapshot holding each bank; not with a world (it keeps bank
 7 there). The audio bank: §B3. (The emulator takes a 64 KB file for a plain ROM: a MegaROM
 is 128 KB at least to be recognised.)
+
+**Built** (2026-12-05, mynos-3rsx.53.1.1): `game "…" for msx1 megarom N
+scc`, Konami's SCC MegaROM (the cartridge with the sound chip, §B3): Zeta's
+banks are the same 16 KB banks, bank b the cartridge's 8 KB banks 2b at
+0x8000 (written at 0x9000) and 2b + 1 at 0xA000 (written at 0xB000); a map
+is two writes where ASCII16's is one (34 T for 13, A lost); every map of
+page 2 (the boot's, the interrupts', the trampolines', `I.load`'s,
+`sprites.load`'s) the same way; the boot writes bank 1 too, so that a
+mapper told by its writes (openMSX, fMSX, packages/msx) finds Konami SCC
+(tests/zeta/games/sccbank.zt: banks 3, 4 and the last, 15).
 
 `part NAME:` (ZX) splits the game into parts loaded from the tape one at a
 time. Each part has its own scenes; `load part NAME` loads it and enters
