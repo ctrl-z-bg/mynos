@@ -92,6 +92,7 @@ system/kilo
 
 # Language model keys (llm.env.example is the reference)
 llm.env
+telegram.env
 
 # scratch files of the owner, never committed
 /tmp/
