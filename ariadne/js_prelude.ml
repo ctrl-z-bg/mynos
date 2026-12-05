@@ -184,7 +184,7 @@ let source = {js|
   // (the entries Ariadne and jsd call, Js.run's and call_global's, and
   // jsd's own functions: the window's under these names, not a page's)
   const $afterScripts = privateName("__afterScripts"), $animationEvent = privateName("__animationEvent"),
-    $beginScript = privateName("__beginScript"), $broadcast = privateName("__broadcast"), $storageEvent = privateName("__storageEvent"), $quota = privateName("__quota"), $docOrigin = privateName("__docOrigin"), $requested = privateName("__requested"),
+    $beginScript = privateName("__beginScript"), $broadcast = privateName("__broadcast"), $storageEvent = privateName("__storageEvent"), $quota = privateName("__quota"), $docOrigin = privateName("__docOrigin"), $historyOps = privateName("__historyOps"), $locationOps = privateName("__locationOps"), $requested = privateName("__requested"),
     $callerCtx = privateName("__callerCtx"), $crypto = privateName("__crypto"), $ctxId = privateName("__ctxId"),
     $dom = privateName("__dom"), $downloadHyperlink = privateName("__downloadHyperlink"),
     $elementScrolled = privateName("__elementScrolled"), $endScript = privateName("__endScript"),
@@ -14969,20 +14969,36 @@ let source = {js|
     const resolveUrl = to => new URL(String(to), (g.document && g.document.baseURI) || here.href);
     // (location's: its navigations, not the user's)
     const navigate = (to, replace) => navigateTo(resolveUrl(to), { how: replace ? "replace" : "auto" });
+    // (as History's: its members act on the Location they are called on,
+    // its window's document's URL and navigations, another realm's too)
+    const locationOps = {
+      here: () => here,
+      navigate,
+      reload: () => navigateTo(here, { how: "reload" }),
+    };
+    const locOf = l => {
+      const o = l !== null && (typeof l === "object" || typeof l === "function") ? l[$locationOps] : undefined;
+      if (!o) throw new TypeError("Location: Illegal invocation");
+      return o;
+    };
     class Location {
-      get href() { return here.href; } set href(v) { navigate(v, false); }
-      assign(v) { navigate(v, false); }
-      replace(v) { navigate(v, true); }
-      reload() { navigateTo(here, { how: "reload" }); }
-      toString() { return here.href; }
-      get origin() { return here.origin; }
-      get ancestorOrigins() { return []; }
+      constructor() { if (!internal) throw new TypeError("Illegal constructor"); }
+      get href() { return locOf(this).here().href; } set href(v) { locOf(this).navigate(v, false); }
+      assign(v) { locOf(this).navigate(v, false); }
+      replace(v) { locOf(this).navigate(v, true); }
+      reload() { locOf(this).reload(); }
+      toString() { return locOf(this).here().href; }
+      get origin() { return locOf(this).here().origin; }
+      get ancestorOrigins() { locOf(this); return []; }
     }
     for (const k of ["protocol", "host", "hostname", "port", "pathname", "search", "hash"])
       Object.defineProperty(Location.prototype, k, { enumerable: true, configurable: true,
-        get() { return here[k]; },
-        set(v) { const u = new URL(here.href); u[k] = v; navigate(u.href, false); } });
+        get() { return locOf(this).here()[k]; },
+        set(v) { const o = locOf(this), u = new URL(o.here().href); u[k] = v; o.navigate(u.href, false); } });
+    internal = true;
     const loc = new Location();
+    internal = false;
+    Object.defineProperty(loc, $locationOps, { value: locationOps });
     Object.defineProperty(g, "location", { configurable: true, enumerable: true,
       get() { return loc; }, set(v) { navigate(v, false); } });
     g.Location = Location;
@@ -15013,24 +15029,43 @@ let source = {js|
         } });
       return r;
     };
-    class History {
-      get length() { return entries.length; }
-      get state() { return entries[at].state; }
-      get scrollRestoration() { return "auto"; } set scrollRestoration(v) {}
-      pushState(state, title, url) { setEntry(url, state, true); }
-      replaceState(state, title, url) { setEntry(url, state, false); }
-      go(n) {
+    // (its methods act on the History object they are called on, its
+    // window's session history: WebIDL's, a method of another realm's
+    // History.prototype too; YouTube calls pristine ones, an about:blank
+    // frame's, on its own window's history; another this, a TypeError)
+    const historyOps = {
+      length: () => entries.length,
+      state: () => entries[at].state,
+      setEntry,
+      go: n => {
         n = Math.trunc(Number(n) || 0);
         if (n === 0) { loc.reload(); return; }
         const to = at + n;
         if (to < 0 || to >= entries.length) return;
         g.setTimeout(() => traverseTo(to, null), 0);
-      }
-      back() { this.go(-1); }
-      forward() { this.go(1); }
+      },
+    };
+    const opsOf = h => {
+      const o = h !== null && (typeof h === "object" || typeof h === "function") ? h[$historyOps] : undefined;
+      if (!o) throw new TypeError("History: Illegal invocation");
+      return o;
+    };
+    class History {
+      constructor() { if (!internal) throw new TypeError("Illegal constructor"); }
+      get length() { return opsOf(this).length(); }
+      get state() { return opsOf(this).state(); }
+      get scrollRestoration() { opsOf(this); return "auto"; } set scrollRestoration(v) { opsOf(this); }
+      pushState(state, title, url) { opsOf(this).setEntry(url, state, true); }
+      replaceState(state, title, url) { opsOf(this).setEntry(url, state, false); }
+      go(n) { opsOf(this).go(n); }
+      back() { opsOf(this).go(-1); }
+      forward() { opsOf(this).go(1); }
     }
     g.History = History;
+    internal = true;
     g.history = new History();
+    internal = false;
+    Object.defineProperty(g.history, $historyOps, { value: historyOps });
     // window.navigation (the Navigation API, 7.2.6)
     class Navigation extends EventTarget {
       constructor() { super(); if (!internal) throw new TypeError("Illegal constructor"); }

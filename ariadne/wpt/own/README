@@ -22,3 +22,7 @@ document-domain/
                document.domain in an origin-keyed agent cluster: the
                getter, the setter's checks (a SecurityError) and its no
                effect; window.originAgentCluster
+
+history/       History's and Location's members act on the object they
+               are called on (another realm's methods, an about:blank
+               frame's, on this window's history: YouTube's Shorts)
