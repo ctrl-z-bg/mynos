@@ -4436,3 +4436,34 @@ a check that reads one quantity (pixels of boxes) as another (how wide a
 step is drawn) breaks when the truth changes. Measure the thing named.
 And a layout tuned to fourteen of something fails at fifteen without a
 word: count the widths a row can come to.
+
+## 2026-12-05 — The bot tried from a phone: two assumptions of the code's
+
+**Symptom.** The owner paired his phone with MyNOS's Telegram bot and
+answered an agent's question with a button: it worked. Then he answered
+another with a note, as the question's text said ("reply to this message
+with y, n or a and a note"), and the bot said "Not understood"; a first
+try had left in the log `an update not understood: JSON: field
+"message_id" of null`.
+
+**Diagnosis.** Two assumptions. Every message was taken for a reply:
+`Json.member "message_id" (Json.member "reply_to_message" m)`, and
+`Json.member` raises on a field of `Null`, so any message that was not a
+reply, `/status` too, ended in that error. And an answer with a note had
+to be a Telegram reply to the question's message: the phone had sent a
+plain message, and the bot, finding no question replied to, did not know
+which one it answered. The network test's fake had sent only replies.
+
+**Fix.** Fields read through `#.`, `Null` for what is missing (and left
+associative: an operator beginning with `@` associates to the right, and
+`m @. "chat" @. "id"` would have read `"chat" @. "id"` first). A
+message `y`, `n` or `a` that is not a reply answers the only question
+waiting; with more than one, the bot asks to reply to the one meant; each
+message is logged (its first word). The test sends a `/status` and a
+plain answer too.
+
+**Lesson.** A fake built from the API's documentation sends what the
+documentation shows; a person sends what their phone sends. Try a
+service for people with a person early: two of its errors were found in
+the first five minutes. And chat ids are past 2^30: on the i386 they are
+floats here, never ints.

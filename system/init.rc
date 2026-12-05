@@ -43,3 +43,6 @@ start mediad
 # answered with approve, the Approvals window, from another machine;
 # doc/decisions/agents.md): last, so that the other programs keep their pids
 start approvalsd.byte
+# the Telegram bot (telegramd: the agents' questions on a phone, if
+# /disk/telegram.env holds a token; else it ends at once): last
+start telegramd.byte

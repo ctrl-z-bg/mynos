@@ -90,10 +90,20 @@ machine by name. Agents talking to agents is one more typed service.
   (`agent (pid 14) on pi400`, from `/disk/ipc/name`): across machines
   this is its word until the bridge names remote callers (mynos-3vfk.4).
 
+- **The Telegram bot** (.8): telegramd, started by init, ends at once
+  without a token in `/disk/telegram.env`. It pairs with one chat by a
+  code of six digits (the log, `/disk/telegram.code`; `/start CODE`),
+  then answers that chat only. approvals/1's questions go there with
+  buttons; `y`, `n` or `a` and a note answer with the note (the question
+  replied to, or the only one waiting); `/status`, `/pending`; telegram/1
+  (`telegramd send TEXT`) for any program's message. Long polling over
+  HTTPS: no port opened. Chat and update ids are floats (an OCaml int is
+  31 bits on the i386); the token never goes to the log. Tried by the
+  owner from his phone on 2026-12-05: the pairing, a click that let an
+  agent run a command, a note that reached its model.
+
 ## Next, as proposed
 
-- The Telegram bot (.8) answering approvals/1, with notifications and
-  commands.
 - `agentd` and `agent/1`: the agent of a machine as a service, with the
   symmetric requests above; a task handed to another machine's agent.
 - The board, a task's tree and log; the recorder across machines (a

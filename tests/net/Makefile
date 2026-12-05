@@ -48,6 +48,9 @@ tmpfs.byte: ../../services/tmpfs/tmpfs.byte
 approvalsd.byte: ../../services/approvals/approvalsd.byte
 	cp $< $@
 
+telegramd.byte: ../../services/telegram/telegramd.byte
+	cp $< $@
+
 ask-yes.txt:
 	echo y > $@
 
@@ -55,7 +58,7 @@ ask-no.txt:
 	echo n > $@
 
 FILES = init.byte net_child.byte ocamlrun netd cacert.pem llmd.byte llm-test.env \
-	sh.byte ask-yes.txt ask-no.txt agent.byte tmpfs.byte sockets approvalsd.byte
+	sh.byte ask-yes.txt ask-no.txt agent.byte tmpfs.byte sockets approvalsd.byte telegramd.byte
 
 ramdisk.dsk: $(FILES)
 	../../services/fs/memrofs/tool/createDisk $(FILES) >/dev/null

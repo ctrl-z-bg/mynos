@@ -267,6 +267,25 @@ note after it. A question whose agent has ended goes away by itself.
   asks for it once and keeps it in a cookie. Whoever has the key can say
   yes to an agent: use it over WireGuard, an SSH tunnel, or a network you
   trust (it is plain HTTP).
+- **Telegram**: `telegramd`, started by `init`, sends the questions to a
+  phone, with the same three buttons; a message `y`, `n` or `a` and a
+  note answers with the note (a reply to the question's message, when
+  more than one waits). `/status`, `/pending`, `/help`. Set up once:
+
+  1. In Telegram, **@BotFather**: `/newbot`, a name, a username ending in
+     `bot`. It gives a token.
+  2. Write it in `/disk/telegram.env` (`TELEGRAM_TOKEN=...`; on the host,
+     `telegram.env` beside `llm.env`, which `tools/run-demo.sh` copies;
+     `telegram.env.example` is the reference).
+  3. Start MyNOS (or `telegramd.byte &`): the log (`log`) and
+     `/disk/telegram.code` show a code of six digits. Write `/start CODE`
+     to the bot. From then on it answers that chat only, and has written
+     it in `/disk/telegram.env`.
+
+  Any program can write to the phone too: `telegramd.byte send TEXT`, or
+  the service `telegram` (protocol telegram/1). Telegram's servers see the
+  messages: who asks, the task, the action. Only HTTPS goes out (long
+  polling): no port is opened.
 ## 12.7 What the agent can use
 
 **Its own tools:**

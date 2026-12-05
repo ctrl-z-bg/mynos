@@ -81,6 +81,15 @@ if [ -f llm.env ] && [ -n "${DISK:-}" ]; then
         tools/in-container.sh dev mcopy -o -i "$DISK" llm.env ::/llm.env
     fi && echo "run-demo.sh: llm.env copied to /disk/llm.env" >&2
 fi
+# the Telegram bot's token (and its pairing), as llm.env: telegramd, started
+# by init, reads /disk/telegram.env (telegram.env.example)
+if [ -f telegram.env ] && [ -n "${DISK:-}" ]; then
+    if command -v mcopy >/dev/null; then
+        mcopy -o -i "$DISK" telegram.env ::/telegram.env
+    else
+        tools/in-container.sh dev mcopy -o -i "$DISK" telegram.env ::/telegram.env
+    fi && echo "run-demo.sh: telegram.env copied to /disk/telegram.env" >&2
+fi
 # PKG=local: the packages just built (tools/build-all.sh, tmp/packages)
 # served from this machine, before they are published: /disk/pkg/url
 # names them, and /disk/pkg/autoupgrade makes MyNOS upgrade the installed
