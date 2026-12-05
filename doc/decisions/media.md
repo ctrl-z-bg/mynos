@@ -641,7 +641,8 @@ exists, as of 2026-12-02:
      pictures. They match ffmpeg's within 1 (the chroma rounds by 1 in
      about 0.1% of its bytes): a test compares within 1, not checksums;
   4. a decoder service (`decode/1`) mediad uses for H.264 when there is
-     one (written, not yet tried on a Pi): vchiqd's, one session at a
+     one (done: on a Pi 400, mediatool and
+     Orpheus decode H.264 through it, 2026-12-05): vchiqd's, one session at a
      time (a second is told the decoder is busy: openh264 for it), up to
      1920x1088. mediad's vcodec.c opens it with the container's size,
      shares a ring of 4 picture slots (the message after the request,
