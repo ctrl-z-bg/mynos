@@ -587,7 +587,7 @@ profile whose model does not take pictures. The stop reason is `end`, `tool_use`
 `max_tokens`, `refusal` or `other`. The configuration, `/disk/llm.env`, is a `.env` file of profiles
 (`LLM_<NAME>_API`, `_MODEL`, `_KEY`, `_URL`, `_MAX_TOKENS`, `_EFFORT`,
 `_FALLBACKS`, `_IMAGES`, `_TOOLS`, `_CONTEXT`, `_PRICE_IN`, `_PRICE_OUT`,
-`_DAY_TOKENS`, `_DAY_COST`, and `LLM_DEFAULT`, `LLM_DAY_COST`); a request
+`_DAY_TOKENS`, `_DAY_COST`, `_REMOTE_DAY_COST`, and `LLM_DEFAULT`, `LLM_DAY_COST`); a request
 past a daily limit is refused, the day's use kept in `/disk/llm.usage`), read again at every request, so it can
 be edited while the system runs; without it, `chat` fails with `no model
 configured`. A profile speaks one of two HTTP APIs: `anthropic` (the

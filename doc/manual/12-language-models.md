@@ -61,6 +61,7 @@ bring it in with `fetch -o` (chapter 9).
 | `LLM_<NAME>_DAY_TOKENS` | the most tokens (in and out) the profile may use a day, UTC; then its requests are refused (no limit by default) |
 | `LLM_<NAME>_DAY_COST` | the most it may cost a day, from its prices |
 | `LLM_DAY_COST` | the most all the profiles together may cost a day |
+| `LLM_<NAME>_REMOTE_DAY_COST` | the most each other machine may spend of this profile a day, when it calls through the IPC bridge (9.10); its use is shown apart, `PROFILE@MACHINE`, by `llm -u` |
 
 `llm -u` shows what each profile used today and its limits. llmd counts
 in `/disk/llm.usage`, so a restart does not reset the day; an answer

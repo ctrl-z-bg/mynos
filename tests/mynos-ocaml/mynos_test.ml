@@ -234,7 +234,7 @@ let () =
       | Block.Info -> c.Ipc.pid * 2 + (if c.io then 1 else 0)
       | _ -> invalid_arg "only Info" } in
   ok &&& check "ipc: the handler gets the caller"
-    (Block.read_reply (Block.answer ~caller:{ Ipc.pid = 42; io = true } who
+    (Block.read_reply (Block.answer ~caller:{ Ipc.pid = 42; io = true; remote = lazy None } who
                          (Block.request_message Block.Info)) Block.Info = 85);
   (* the event recorder: an IPC exchange with the registry, recorded *)
   Tracer.start ();

@@ -35,6 +35,8 @@ type profile = {
   price_out : float;
   day_tokens : int;             (* a day, in and out; 0: no limit *)
   day_cost : float;             (* a day; 0.: no limit *)
+  remote_day_cost : float;      (* each other machine's, a day; 0.: no limit
+                                   of its own (the profile's still holds) *)
 }
 
 (* NAME=value lines: "#" comments, "export " allowed, values in quotes or
@@ -83,7 +85,7 @@ let parse_env text =
   List.rev !vars
 
 let fields = [ "API"; "MODEL"; "KEY"; "URL"; "MAX_TOKENS"; "EFFORT"; "FALLBACKS";
-               "IMAGES"; "TOOLS"; "CONTEXT"; "PRICE_IN"; "PRICE_OUT"; "DAY_TOKENS"; "DAY_COST" ]
+               "IMAGES"; "TOOLS"; "CONTEXT"; "PRICE_IN"; "PRICE_OUT"; "DAY_TOKENS"; "DAY_COST"; "REMOTE_DAY_COST" ]
 
 (* the profiles, the default first *)
 let profiles_of vars =
@@ -92,12 +94,16 @@ let profiles_of vars =
   List.iter (fun (k, _) ->
       let lk = String.length k in
       if lk > 4 && String.sub k 0 4 = prefix then
-        List.iter (fun f ->
+        (* the longest field it ends with: LLM_X_REMOTE_DAY_COST is X's
+           REMOTE_DAY_COST, not X_REMOTE's DAY_COST *)
+        match List.filter (fun f ->
             let lf = String.length f in
-            if lk > 4 + lf + 1 && String.sub k (lk - lf - 1) (lf + 1) = "_" ^ f then
-              let name = String.sub k 4 (lk - 4 - lf - 1) in
-              if not (List.mem name !names) then names := name :: !names)
-          fields)
+            lk > 4 + lf + 1 && String.sub k (lk - lf - 1) (lf + 1) = "_" ^ f) fields
+              |> List.sort (fun a b -> compare (String.length b) (String.length a)) with
+        | f :: _ ->
+          let name = String.sub k 4 (lk - 4 - String.length f - 1) in
+          if not (List.mem name !names) then names := name :: !names
+        | [] -> ())
     vars;
   let get name f = Option.value (List.assoc_opt ("LLM_" ^ name ^ "_" ^ f) vars) ~default:"" in
   let profile name =
@@ -138,7 +144,8 @@ let profiles_of vars =
       price_in = number "PRICE_IN" float_of_string_opt 0.;
       price_out = number "PRICE_OUT" float_of_string_opt 0.;
       day_tokens = number "DAY_TOKENS" int_of_string_opt 0;
-      day_cost = number "DAY_COST" float_of_string_opt 0. } in
+      day_cost = number "DAY_COST" float_of_string_opt 0.;
+      remote_day_cost = number "REMOTE_DAY_COST" float_of_string_opt 0. } in
   let all = List.rev_map profile !names in
   let default = String.lowercase_ascii
       (Option.value (List.assoc_opt "LLM_DEFAULT" vars) ~default:"") in
@@ -203,15 +210,32 @@ let current () =
 
 let used name = Option.value (Hashtbl.find_opt usage name) ~default:(0, 0)
 
+(* the usage's keys: a profile's own callers' under its name, another
+   machine's under "PROFILE@MACHINE" (mynos-3vfk.4); a profile's use is
+   the sum of both *)
+let key p machine = if machine = "" then p.name else p.name ^ "@" ^ machine
+
+let used_all p =
+  Hashtbl.fold (fun k (i, o) (si, so) ->
+      if k = p.name || String.starts_with ~prefix:(p.name ^ "@") k then (si + i, so + o) else (si, so))
+    usage (0, 0)
+
 let cost_of p (i, o) = (float i *. p.price_in +. float o *. p.price_out) /. 1e6
 
 (* refused when a limit is reached: the profile's tokens or cost, or all
    the profiles' cost; an answer that starts below a limit may end above
    it, by one answer *)
-let check_limits p ps total =
+let check_limits p ps total machine =
   Mutex.protect usage_lock (fun () ->
       ignore (current ());
-      let i, o = used p.name in
+      if machine <> "" && p.remote_day_cost > 0. then begin
+        let c = cost_of p (used (key p machine)) in
+        if c >= p.remote_day_cost then
+          failwith (Printf.sprintf "profile %s: today's limit of %g for %s reached (%g spent; \
+                                    LLM_%s_REMOTE_DAY_COST)" p.name p.remote_day_cost machine c
+                      (String.uppercase_ascii p.name))
+      end;
+      let i, o = used_all p in
       let up = String.uppercase_ascii p.name in
       if p.day_tokens > 0 && i + o >= p.day_tokens then
         failwith (Printf.sprintf "profile %s: today's limit of %d tokens reached (%d used; \
@@ -220,16 +244,16 @@ let check_limits p ps total =
       if p.day_cost > 0. && c >= p.day_cost then
         failwith (Printf.sprintf "profile %s: today's limit of %g reached (%g spent; \
                                   LLM_%s_DAY_COST)" p.name p.day_cost c up);
-      let all = List.fold_left (fun acc q -> acc +. cost_of q (used q.name)) 0. ps in
+      let all = List.fold_left (fun acc q -> acc +. cost_of q (used_all q)) 0. ps in
       if total > 0. && all >= total then
         failwith (Printf.sprintf "today's limit of %g for all the profiles reached (%g spent; \
                                   LLM_DAY_COST)" total all))
 
-let count p (a : Llm.answer) =
+let count p machine (a : Llm.answer) =
   Mutex.protect usage_lock (fun () ->
       let d = current () in
-      let i, o = used p.name in
-      Hashtbl.replace usage p.name (i + a.input_tokens, o + a.output_tokens);
+      let i, o = used (key p machine) in
+      Hashtbl.replace usage (key p machine) (i + a.input_tokens, o + a.output_tokens);
       let lines = Hashtbl.fold (fun name (i, o) acc ->
           Printf.sprintf "%d %s %d %d\n" d name i o :: acc) usage [] in
       try Out_channel.with_open_bin usage_path (fun oc ->
@@ -241,16 +265,24 @@ let usage_report () =
   Mutex.protect usage_lock (fun () ->
       let d = current () in
       let line (p : profile) =
-        let i, o = used p.name in
+        let i, o = used_all p in
         { Llm.u_profile = p.name; day = d; tokens_in = i; tokens_out = o;
           spent = cost_of p (i, o); limit_tokens = p.day_tokens; limit_cost = p.day_cost } in
       let lines = List.map line ps in
+      (* then each other machine's use of a profile: "PROFILE@MACHINE" *)
+      let remote = List.concat_map (fun (p : profile) ->
+          Hashtbl.fold (fun k (i, o) acc ->
+              if String.starts_with ~prefix:(p.name ^ "@") k then
+                { Llm.u_profile = k; day = d; tokens_in = i; tokens_out = o;
+                  spent = cost_of p (i, o); limit_tokens = 0; limit_cost = p.remote_day_cost } :: acc
+              else acc) usage []
+          |> List.sort compare) ps in
       let sum f = List.fold_left (fun acc (u : Llm.usage) -> acc + f u) 0 lines in
       { Llm.u_profile = ""; day = d; tokens_in = sum (fun u -> u.tokens_in);
         tokens_out = sum (fun u -> u.tokens_out);
         spent = List.fold_left (fun acc (u : Llm.usage) -> acc +. u.spent) 0. lines;
         limit_tokens = 0; limit_cost = total }
-      :: lines)
+      :: lines @ remote)
 
 (* --- JSON helpers --- *)
 
@@ -535,8 +567,16 @@ let openai p (c : Llm.chat) : Llm.answer =
 
 (* --- the service --- *)
 
-let chat (c : Llm.chat) =
+(* who asks: "" this machine; another, by the name its key proved
+   (mynos-3vfk.4), or "?" for one that proved none *)
+let machine_of (caller : Ipc.caller) =
+  match Ipc.remote caller with
+  | Some r -> r.Ipc.machine
+  | None -> if Ipc.bridged caller then "?" else ""
+
+let chat caller (c : Llm.chat) =
   let ps, total = load_all () in
+  let machine = machine_of caller in
   let p = match c.profile with
     | "" -> List.hd ps
     | name ->
@@ -561,15 +601,15 @@ let chat (c : Llm.chat) =
   if c.tools <> [] && not p.tools then
     failwith (Printf.sprintf "profile %s: its model does not call tools (LLM_%s_TOOLS)"
                 p.name (String.uppercase_ascii p.name));
-  check_limits p ps total;
+  check_limits p ps total machine;
   let a = if p.api = "anthropic" then anthropic p c else openai p c in
-  count p a;
+  count p machine a;
   a
 
-let handler = { Llm.handle = fun (type a) _caller (r : a Llm.request) : a ->
+let handler = { Llm.handle = fun (type a) caller (r : a Llm.request) : a ->
     match r with
     | Llm.Profiles -> List.map (fun p -> (p.name, p.api, p.model)) (load ())
-    | Llm.Chat c -> chat c
+    | Llm.Chat c -> chat caller c
     | Llm.Models ->
       List.map (fun p ->
           { Llm.name = p.name; api = p.api; model = p.model; images = p.images;
@@ -590,13 +630,7 @@ let serve ch =
   match Mynos.recv ~timeout:5.0 ch with
   | exception Mynos.Error _ -> false
   | msg ->
-    let caller =
-      match Mynos.channel_peer ch with
-      | exception Mynos.Error _ -> Ipc.nobody
-      | pid ->
-        match Mynos.process_info pid with
-        | Some i -> { Ipc.pid; io = i.Mynos.io }
-        | None -> { Ipc.pid; io = false } in
+    let caller = Ipc.caller_of_channel ch in
     (try Mynos.send ch (Llm.answer ~caller handler msg) with Mynos.Error _ -> ());
     String.length msg > 65536
 

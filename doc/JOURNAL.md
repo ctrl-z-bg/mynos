@@ -4467,3 +4467,36 @@ documentation shows; a person sends what their phone sends. Try a
 service for people with a person early: two of its errors were found in
 the first five minutes. And chat ids are past 2^30: on the i386 they are
 floats here, never ints.
+
+## 2026-12-05 — The bridge did not know who had come in
+
+**Symptom.** Not a bug: the design of phase 3 of IPC between machines
+(mynos-3vfk.4), a service asking who calls it from another machine.
+remote-ipc.md expected "the machine's key" to name the caller, the key
+SSH had checked at login.
+
+**Diagnosis.** The exporting ipcd never sees that login. sshd checks the
+key of user `ipc` and forwards a channel to 127.0.0.1:7419; ipcd accepts
+it as any TCP connection from 127.0.0.1. Every link looked the same to
+it, whichever machine had logged in. Asking sshd would have tied ipcd to
+sshd's insides, and to SSH, which WireGuard is to replace.
+
+**Fix.** ipcd proves keys itself: after its hello the exporter sends a
+nonce and its own key; the importer signs both, with its machine's key,
+only if the exporter's key is the one its peers file names for it (so a
+trusted machine cannot pass another's proof on); the exporter accepts a
+key of its peers file whose signature holds. Old ipcd ignore the new
+frames. Services ask the bridge by name, and the lazy field
+`Ipc.caller.remote` costs nothing to those that do not look. The
+service's end of a channel is the bridge's end minus one: the kernel's
+ids say so.
+
+**Also.** llmd found its profiles by the end of the variables' names
+(`_MODEL`, `_DAY_COST`...). `LLM_CLAUDE_REMOTE_DAY_COST` ends with
+`_DAY_COST` too, and would have made a profile `claude_remote`, failing
+for want of an API. The longest field that a name ends with wins now.
+
+**Lesson.** Who checked an identity is not who can use it: an identity
+must be proved to the program that acts on it, or passed on by a channel
+that program trusts. And names built by suffix collide as soon as one
+suffix ends another.

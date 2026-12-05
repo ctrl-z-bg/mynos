@@ -4013,3 +4013,19 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   network test drives it against a fake Bot API (`net-peer.py
   telegram`): pairing, a click, a reply with a note, a plain answer,
   another chat ignored, `/status`, a message from another program.
+- **2026-12-05** — The remote caller's identity (mynos-3vfk.4, IPC
+  between machines, phase 3; branch `agents`): each machine proves its
+  key to the other's ipcd (a challenge after the hello, the reply signed
+  with the machine's key, checked against the peers file; frames 7 to 9,
+  ignored by older ipcd), and says each channel's program. Services ask
+  the bridge (`ipc-caller`, caller/1): `Ipc.caller.remote` (lazy),
+  `Ipc.remote`, `Ipc.bridged`. First uses: exports per machine (`SERVICE
+  MODE [MACHINE...]`, else `not_allowed`), llmd's use per machine and
+  `LLM_<NAME>_REMOTE_DAY_COST`, approvalsd naming the machine. nettools
+  1.4. Tests: lane h's whotest (B seen by A's services, an export for
+  another machine refused), the network test's fake bridge (llmd and
+  approvalsd). Found on the way: llmd found profiles by a field's suffix,
+  and `_REMOTE_DAY_COST` ends with `_DAY_COST`: the longest field now.
+  The network test may take 90 s (`WAIT_NET`), not 40: x86-64's run of
+  its grown checks was cut short. Suites: i386 271 ok; x86-64 lane e
+  passed again with it.
