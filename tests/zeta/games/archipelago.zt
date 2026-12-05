@@ -378,10 +378,17 @@ screen Title:
         vdp.reg(7, SEA_C)
         terrain.load(0, 0)
         bosses_i.load(2, 0)
-        sea.scroll_to(sea.LASTPX - 520)
+        # the first boss's sea above the first stage's islands: the three
+        # bosses in a row on it, the name and the prompt under them
+        sea.scroll_to(GATE[0] + 200)
+        vdp.cmd.fill(0, 208, 256, 28, SEA_C, 0)     # the hud's strip: sea on the title
         vdp.cmd.wait()
-        title_text(84, 104, 11, "ARCHIPELAGO")
-        title_text(88, 140, 10, "PUSH SPACE")
+        bosses_i.draw(0, 4, sea.vram_y(6), 1)
+        bosses_i.draw(1, 92, sea.vram_y(6), 1)
+        bosses_i.draw(2, 180, sea.vram_y(6), 1)
+        vdp.cmd.wait()
+        title_text(84, 76, 11, "ARCHIPELAGO")
+        title_text(88, 104, 10, "PUSH SPACE")
         title_text(76, 172, 13, "MSX2 SCC 2026")
         vdp.cmd.wait()
         vdp.line_irq(on)
