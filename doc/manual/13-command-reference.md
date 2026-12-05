@@ -146,18 +146,22 @@ graphical program.
 
 ---
 
-### APPROVALSD, APPROVE
+### APPROVALSD, APPROVE, APPROVALS
 
 **Purpose** Confirmations as a service: what agents ask before they
 change things, answered by a person from elsewhere. **Syntax**
-`approvalsd &`; `approve [-s SERVICE] [ID y|n|a | -w]`. **Type**
-Programs (`/approvalsd.byte`, a service, started by hand; `/approve.byte`).
+`approve [-s SERVICE] [ID y|n|a [NOTE...] | -w]`; `approvals [SERVICE]`.
+**Type** Programs (`/approvalsd.byte`, a service started by `init`;
+`/approve.byte`; `/approvals.byte`, a window).
 
 **Description** `approvalsd` serves approvals/1 as `approvals`. An agent
 started with `agent -a approvals` asks it, and waits. `approve` lists
 what waits; `approve ID y` answers yes, `n` no, `a` yes to the rest of
-that task; `approve -w` shows each question as it comes and reads the
-answer from the keyboard. `-s` names another service: another
+that task, and the words after it are a note for the agent's model;
+`approve -w` shows each question as it comes and reads the answer (and a
+note) from the keyboard. `approvals` is the same in a window, with
+buttons. `httpd` serves them as a page, `/approvals`, once
+`/disk/approvals.key` holds a key. `-s` names another service: another
 machine's, imported through the IPC bridge (`approve -s pc/approvals`,
 or `agent -a pc/approvals` on the machine that asks). **See also**
 AGENT, IPC; chapter 12, 12.6.
@@ -1437,6 +1441,6 @@ hand:
 | `ata`, `consoled`, `displayd`, `netd`, `soundd` | drivers, started by `init` with the `io` privilege; started from `sh` they have none: `ata` says so and stops, the others are ended at their first access to the hardware (status 139) |
 | `pagerd` | the external pager, a driver too (B.14) |
 | `fatfs`, `tmpfs`, `clipboard`, `llmd` | services, started by `init` and restarted by it (chapter 11, 11.7) |
-| `httpd` | the web server, started by `init`; `httpd [-w] [DIR [PORT]] &` starts another, on another port; it receives files too (`curl -T`) (chapter 9, 9.7); `/screen` shows the graphical session's screen in a browser, through `vncd` (chapter 10.16) |
+| `httpd` | the web server, started by `init`; `httpd [-w] [DIR [PORT]] &` starts another, on another port; it receives files too (`curl -T`) (chapter 9, 9.7); `/screen` shows the graphical session's screen in a browser, through `vncd` (chapter 10.16); `/approvals`, the agents' questions (chapter 12.6) |
 | `ocamlrun` | the OCaml runtime, which `sh` uses to run every `.byte` program |
 | `primitives`, `runtime-launch-info` | data files for `ocamlc`, not programs: `sh` does not offer them as commands |

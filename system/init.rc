@@ -39,3 +39,7 @@ respawn fontd
 # media (mediad: MP3, Vorbis, Opus, FLAC, AAC, WAV for play and Ariadne;
 # doc/decisions/media.md): last, so that the other programs keep their pids
 start mediad
+# confirmations (approvalsd: what agents ask before they change things,
+# answered with approve, the Approvals window, from another machine;
+# doc/decisions/agents.md): last, so that the other programs keep their pids
+start approvalsd.byte

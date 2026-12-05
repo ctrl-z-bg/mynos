@@ -101,10 +101,13 @@ let () =
         | ap ->
           fun what ->
             say ("  " ^ what ^ "\n  asked of " ^ !approvals ^ "...");
+            let noted a note =
+              if note = "" then a else (say ("  the note: " ^ note); Agent.Noted (a, note)) in
             match Approvals.call ap (Approvals.Ask (asker, task, what, 0.)) with
-            | Some Approvals.Yes -> say "  yes"; Agent.Yes
-            | Some Approvals.All -> say "  all"; Agent.All
-            | Some Approvals.No | None -> say "  no"; Agent.No
+            | Some (Approvals.Yes, note) -> say "  yes"; noted Agent.Yes note
+            | Some (Approvals.All, note) -> say "  all"; noted Agent.All note
+            | Some (Approvals.No, note) -> say "  no"; noted Agent.No note
+            | None -> say "  no (no answer)"; Agent.No
             | exception (Ipc.Remote_error _ | Mynos.Error _) -> say "  no (no answer)"; Agent.No
       end in
     let code = Agent.run a ~emit ~confirm task in

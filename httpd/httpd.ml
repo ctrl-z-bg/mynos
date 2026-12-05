@@ -21,6 +21,14 @@
    Allowed to whom may write (above), and to this machine (127.0.0.1: an
    ssh -L to httpd); Host and Origin must name this server.
 
+   The agents' questions (mynos-hhmr.7): /approvals lists what agents ask
+   approvalsd before they change things, with buttons and a note, for a
+   phone or another computer. Off until /disk/approvals.key holds a key
+   (12 characters or more); the page asks for it once, then keeps it in a
+   cookie (SameSite=Strict). Its forms, as writes, must name this server
+   in Host and Origin. Plain HTTP: over WireGuard or an SSH tunnel, or a
+   network you trust.
+
    init starts it at boot; tools/run-demo.sh forwards the host's port 8080
    to it: http://localhost:8080/ shows /disk/web. *)
 
@@ -301,6 +309,108 @@ let may_write n peer =
       | Some c -> c.Net.address = "10.0.2.15" && c.Net.gateway = "10.0.2.2" && peer = "10.0.2.2"
       | None -> false)
 
+(* {1 The agents' questions: /approvals} *)
+
+let approvals_key () =
+  match In_channel.with_open_bin "/disk/approvals.key" In_channel.input_all with
+  | k -> String.trim k
+  | exception Sys_error _ -> ""
+
+let cookie r name =
+  match header r "cookie" with
+  | None -> None
+  | Some c ->
+    List.find_map (fun kv ->
+        match String.index_opt kv '=' with
+        | Some i when String.trim (String.sub kv 0 i) = name ->
+          Some (String.trim (String.sub kv (i + 1) (String.length kv - i - 1)))
+        | _ -> None) (String.split_on_char ';' c)
+
+(* application/x-www-form-urlencoded *)
+let form body =
+  List.filter_map (fun kv ->
+      let plus = String.map (fun c -> if c = '+' then ' ' else c) in
+      match String.index_opt kv '=' with
+      | Some i -> Some (decode (plus (String.sub kv 0 i)),
+                        decode (plus (String.sub kv (i + 1) (String.length kv - i - 1))))
+      | None -> None) (String.split_on_char '&' body)
+
+let page title body =
+  response "200 OK" "text/html; charset=utf-8"
+    (Printf.sprintf
+       "<!doctype html>\n<html><head><meta charset=\"utf-8\">\
+        <meta name=\"viewport\" content=\"width=device-width\">%s<title>%s</title>\
+        <style>body{font-family:sans-serif;max-width:40em;margin:1em auto;padding:0 1em}\
+        .q{border:1px solid #c8d2dc;border-radius:6px;padding:.6em;margin:.8em 0}\
+        .m{color:#5a6670;font-size:90%%}button{font-size:110%%;margin:.2em}\
+        input[type=text]{width:95%%}</style></head>\n<body><h1>%s</h1>\n%s\
+        <p class=\"m\">approvalsd, through httpd, on MyNOS</p></body></html>\n"
+       (if title = "Approvals" then "<meta http-equiv=\"refresh\" content=\"5\">" else "")
+       title title body)
+
+let see_other ?(headers = "") () =
+  response ~headers:("Location: /approvals\r\n" ^ headers) "303 See Other" "text/plain" ""
+
+let approvals_page n c r =
+  let key = approvals_key () in
+  let address = match config n with Some cfg -> cfg.Net.address | None -> "" in
+  if String.length key < 12 then
+    text "404 Not Found"
+      "no approvals page: write a key of 12 characters or more in /disk/approvals.key"
+  else
+    let signed = cookie r "approvals" = Some key in
+    let body () =
+      match Option.bind (header r "content-length") int_of_string_opt with
+      | Some len when len <= 65536 ->
+        let b = Buffer.create len in
+        let next = body_chunks c len in
+        let rec go () = match next () with "" -> () | d -> Buffer.add_string b d; go () in
+        go (); form (Buffer.contents b)
+      | _ -> [] in
+    match r.meth with
+    | "POST" when not (addressed_here r address) ->
+      text "403 Forbidden" "Host or Origin is not this server"
+    | "POST" ->
+      let f = body () in
+      (match List.assoc_opt "key" f, List.assoc_opt "id" f with
+       | Some k, _ when k = key ->
+         see_other ~headers:(Printf.sprintf "Set-Cookie: approvals=%s; Path=/approvals; \
+                                              HttpOnly; SameSite=Strict\r\n" key) ()
+       | Some _, _ -> text "403 Forbidden" "not the key"
+       | None, Some id when signed ->
+         let a = match List.assoc_opt "answer" f with
+           | Some "yes" -> Some Approvals.Yes | Some "no" -> Some No | Some "all" -> Some All
+           | _ -> None in
+         (match int_of_string_opt id, a with
+          | Some id, Some a ->
+            (match Approvals.call (Approvals.connect ()) (Approvals.Answer (id, a,
+                     String.trim (Option.value (List.assoc_opt "note" f) ~default:""))) with
+             | () -> see_other ()
+             | exception Ipc.Remote_error (_, m) -> text "409 Conflict" m
+             | exception Mynos.Error _ -> text "503 Service Unavailable" "no approvals service")
+          | _ -> text "400 Bad Request" "an id and an answer are needed")
+       | _ -> text "403 Forbidden" "the key first")
+    | _ when not signed ->
+      page "The key"
+        "<form method=\"post\" action=\"/approvals\"><p>The key of this machine's \
+         approvals (/disk/approvals.key):</p><input type=\"password\" name=\"key\"> \
+         <button>Enter</button></form>"
+    | _ ->
+      match Approvals.call (Approvals.connect ()) Approvals.Pending with
+      | exception Mynos.Error _ -> page "Approvals" "<p>No approvals service (approvalsd).</p>"
+      | [] -> page "Approvals" "<p>Nothing waits for an answer.</p>"
+      | ps ->
+        page "Approvals" (String.concat "" (List.map (fun (p : Approvals.pending) ->
+            Printf.sprintf
+              "<div class=\"q\"><b>%s</b><br><span class=\"m\">%s; task: %s</span>\
+               <form method=\"post\" action=\"/approvals\">\
+               <input type=\"hidden\" name=\"id\" value=\"%d\">\
+               <input type=\"text\" name=\"note\" placeholder=\"a note for the agent (optional)\"><br>\
+               <button name=\"answer\" value=\"yes\">Allow</button>\
+               <button name=\"answer\" value=\"no\">Deny</button>\
+               <button name=\"answer\" value=\"all\">Allow the task</button></form></div>\n"
+              (html_escape p.action) (html_escape p.asker) (html_escape p.task) p.id) ps))
+
 (* {1 Answers} *)
 
 let get n peer r =
@@ -506,6 +616,8 @@ let serve n s peer =
            (match In_channel.with_open_bin "/screen.html" In_channel.input_all with
             | page -> response "200 OK" "text/html; charset=utf-8" page
             | exception Sys_error _ -> text "404 Not Found" "no /screen.html")
+         | Some ({ meth = "GET" | "POST"; target = "/approvals" | "/approvals/"; _ } as r) ->
+           approvals_page n c r
          | Some ({ meth = "GET"; _ } as r) -> get n peer r
          | Some ({ meth = "PUT" | "POST"; _ } as r) ->
            (* curl waits a second for this before it sends a large body *)

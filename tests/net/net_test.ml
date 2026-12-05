@@ -486,12 +486,14 @@ let () =
        match question ap with
        | None -> print_endline "net: no question"; false
        | Some p ->
-         Approvals.call ap (Approvals.Answer (p.id, Approvals.Yes));
+         Approvals.call ap (Approvals.Answer (p.id, Approvals.Yes, "and say it twice"));
          let code, t = finished run in
          p.action = "run: X=ok; echo approved-$X"
          && String.starts_with ~prefix:"agent (pid " p.asker
          && p.task = "X=ok; echo approved-$X"
-         && code = Mynos.Exited 0 && contains t "approved-ok");
+         && code = Mynos.Exited 0 && contains t "approved-ok"
+         (* the note, to the model with the tool's result: the fake quotes it *)
+         && contains t "The user's note on this: and say it twice");
   ok &&& check "approvals: a no, it does not run; an answer too late refused"
     (match ap with
      | None -> false
@@ -500,10 +502,26 @@ let () =
        match question ap with
        | None -> print_endline "net: no question"; false
        | Some p ->
-         Approvals.call ap (Approvals.Answer (p.id, Approvals.No));
+         Approvals.call ap (Approvals.Answer (p.id, Approvals.No, ""));
          let _, t = finished run in
          contains t "The user did not allow this command." && not (contains t "refused-ok")
          && Approvals.call ap Approvals.Pending = []
-         && (match Approvals.call ap (Approvals.Answer (p.id, Approvals.Yes)) with
+         && (match Approvals.call ap (Approvals.Answer (p.id, Approvals.Yes, "")) with
              | () -> false | exception Ipc.Remote_error _ -> true));
+  ok &&& check "approvals: posted, answered elsewhere, its result; withdrawn"
+    (match ap with
+     | None -> false
+     | Some ap ->
+       let id = Approvals.call ap (Approvals.Post ("the test", "a task", "an action")) in
+       let listed = List.exists (fun (p : Approvals.pending) -> p.id = id && p.asker = "the test")
+           (Approvals.call ap Approvals.Pending) in
+       let early = Approvals.call ap (Approvals.Result (id, 0.2)) in
+       Approvals.call ap (Approvals.Answer (id, Approvals.All, "the note"));
+       let got = Approvals.call ap (Approvals.Result (id, 5.)) in
+       let gone = (match Approvals.call ap (Approvals.Result (id, 0.)) with
+           | _ -> false | exception Ipc.Remote_error _ -> true) in
+       let id2 = Approvals.call ap (Approvals.Post ("the test", "a task", "another")) in
+       Approvals.call ap (Approvals.Withdraw id2);
+       listed && early = None && got = Some (Approvals.All, "the note") && gone
+       && Approvals.call ap Approvals.Pending = []);
   print_endline (if !ok then "net: all checks passed" else "net: FAIL")

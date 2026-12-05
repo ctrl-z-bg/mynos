@@ -59,7 +59,7 @@ logs=$tmp/logs logn=$tmp/logn
 # files, monitor sockets and host ports); within a lane, one after the
 # other. Each lane appends its logs to its own part of the log, and writes
 # the results the checks need to a file; the checks run once all are done.
-results="virtio_disk virtio_net virtio_gui raspi_disk raspi_fb raspi_gui raspi_text raspi_off raspi4_disk raspi4_off usb_gui disk_reads files_ok net_fetched disk_written fat_checks nocom2 rebooted reboots_ok gui_ok powered_off gui_hangup pkgwin_ok history_saved kilo_saved edit_saved sh_saved trace_calls trace_json agent_marks serial_same_sh httpd_private httpd_upload sound_ok edit_utf8 log_shown"
+results="virtio_disk virtio_net virtio_gui raspi_disk raspi_fb raspi_gui raspi_text raspi_off raspi4_disk raspi4_off usb_gui disk_reads files_ok net_fetched disk_written fat_checks nocom2 rebooted reboots_ok gui_ok powered_off gui_hangup pkgwin_ok history_saved kilo_saved edit_saved sh_saved trace_calls trace_json agent_marks serial_same_sh httpd_private httpd_upload httpd_approvals sound_ok edit_utf8 log_shown"
 save_results() {
     for v in $results; do
         eval "x=\${$v:-}"            # only what the lane found: an empty
@@ -1038,7 +1038,17 @@ servers = {0x2D6CA2, 0x3E8E5E, 0xB5651D, 0x7B4FA0, 0xA23B5A, 0x2A8A8A, 0x8A7A2A,
 def boxes(img): return [px(img, x, y) for x in range(250, 1004, 2) for y in range(244, 584, 4)
                         if px(img, x, y) in servers]
 assert len(set(boxes(g8))) >= 2, "servers' boxes in the lanes"
-assert len(boxes(g10)) > 3 * len(boxes(g8)), "a mark clicked: its step, wider"
+# the step clicked: the gap between its mark and the next, measured on
+# the marks' row (the servers' boxes once stood for it, and a long call,
+# an agent waiting for a person's answer at approvalsd, outweighed them:
+# JOURNAL 2026-12-05)
+def mark_xs(img):
+    xs = [x for x in range(220, 1004) if px(img, x, 230) == 0xF29B38]
+    return [x for i, x in enumerate(xs) if i == 0 or x - xs[i - 1] > 1]
+def first_step(img):
+    m = mark_xs(img)
+    return m[1] - m[0] if len(m) >= 2 else 0
+assert first_step(g10) > 10 * max(1, first_step(g8)), "a mark clicked: its step, wider"
 assert px(g9, 300, 233) == 0x2D6CA2, "a call selected in the list"
 assert sum(1 for x in range(98, 900) if px(g9, x, 606) == 0x1A2228) > 20, "its details"
 # the System window (content at 20,64): its layers, live
@@ -1491,8 +1501,10 @@ w.writeframes(bytes(int(128 + 100 * math.sin(2 * math.pi * 440 * i / 11025)) for
 w = wave.open(sys.argv[1], "wb"); w.setnchannels(2); w.setsampwidth(2); w.setframerate(44100)
 w.writeframes(b"".join(struct.pack("<hh", v, v) for v in (int(12000 * math.sin(2 * math.pi * 880 * i / 44100)) for i in range(17640)))); w.close()' \
             "tests/fat/run-a880$p7.wav"
-        tools/in-container.sh dev sh -c "mcopy -i $img tests/fat/run-llm$p7.env ::/llm.env && mcopy -i $img tests/fat/run-utf8$p7.txt ::/utf8.txt && mcopy -i $img tests/greeter/greeter.byte ::/greeter.byte && mcopy -i $img tests/stdio/stdio ::/stdio-test && mcopy -i $img tests/sound/ringtest ::/ringtest && mcopy -i $img tests/zmachine/czech.z5 ::/czech.z5 && mcopy -i $img tests/fat/run-a440$p7.wav ::/a440.wav && mcopy -i $img tests/fat/run-a880$p7.wav ::/a880.wav && mmd -i $img ::/media && mcopy -i $img tests/media/tone-* tests/media/video-* tests/media/mse-* tests/media/tags.* ::/media/ && mcopy -i $img services/media/obj/mediatool ::/mediatool && mcopy -i $img services/media/obj/watest ::/watest && mcopy -i $img services/media/obj/vtest ::/vtest && mmd -i $img ::/web && mcopy -i $img tests/greeter/greeter.byte ::/web/greeter.byte && mcopy -i $img tests/fat/run-llm$p7.env ::/web/llm.env"
-        rm -f tests/fat/run-utf8$p7.txt tests/fat/run-a440$p7.wav tests/fat/run-a880$p7.wav tests/fat/run-llm$p7.env
+        # the approvals page's key (mynos-hhmr.7), checked from the host
+        printf 'the-approvals-key-of-the-tests\n' > "tests/fat/run-approvals$p7.key"
+        tools/in-container.sh dev sh -c "mcopy -i $img tests/fat/run-llm$p7.env ::/llm.env && mcopy -i $img tests/fat/run-utf8$p7.txt ::/utf8.txt && mcopy -i $img tests/greeter/greeter.byte ::/greeter.byte && mcopy -i $img tests/stdio/stdio ::/stdio-test && mcopy -i $img tests/sound/ringtest ::/ringtest && mcopy -i $img tests/zmachine/czech.z5 ::/czech.z5 && mcopy -i $img tests/fat/run-a440$p7.wav ::/a440.wav && mcopy -i $img tests/fat/run-a880$p7.wav ::/a880.wav && mmd -i $img ::/media && mcopy -i $img tests/media/tone-* tests/media/video-* tests/media/mse-* tests/media/tags.* ::/media/ && mcopy -i $img services/media/obj/mediatool ::/mediatool && mcopy -i $img services/media/obj/watest ::/watest && mcopy -i $img services/media/obj/vtest ::/vtest && mmd -i $img ::/web && mcopy -i $img tests/greeter/greeter.byte ::/web/greeter.byte && mcopy -i $img tests/fat/run-llm$p7.env ::/web/llm.env && mcopy -i $img tests/fat/run-approvals$p7.key ::/approvals.key"
+        rm -f tests/fat/run-utf8$p7.txt tests/fat/run-a440$p7.wav tests/fat/run-a880$p7.wav tests/fat/run-llm$p7.env tests/fat/run-approvals$p7.key
     fi
     tools/net-peer.py llm $llm_port & llm7_pid=$!
     # the packages' repository (tools/pkg-build.sh), served by the host
@@ -1782,6 +1794,25 @@ s7_agent() {
         httpd_upload=yes
     fi
     shcmd 'cat /disk/web/up/a/up1.txt /disk/web/up/up1.txt' 10
+    # the agents' questions in a browser (mynos-hhmr.7): the key asked
+    # first, a wrong one refused, the right one kept in a cookie; then the
+    # list (approvalsd, started by init, has none), an answer to a question
+    # that is not there refused, and a form from another site refused
+    httpd_approvals=
+    jar=$tmp/approvals-cookies$p7
+    if curl -s -m 10 $u/approvals | grep -q 'name="key"' &&
+       [ "$(curl -s -m 10 -o /dev/null -w '%{http_code}' -H "Origin: $u" -d key=wrong $u/approvals)" = 403 ] &&
+       [ "$(curl -s -m 10 -o /dev/null -w '%{http_code}' -c "$jar" -H "Origin: $u" \
+             -d key=the-approvals-key-of-the-tests $u/approvals)" = 303 ] &&
+       curl -s -m 10 -b "$jar" $u/approvals | grep -q 'Nothing waits for an answer' &&
+       [ "$(curl -s -m 10 -o /dev/null -w '%{http_code}' -b "$jar" -H "Origin: $u" \
+             -d 'id=99&answer=yes&note=fine' $u/approvals)" = 409 ] &&
+       [ "$(curl -s -m 10 -o /dev/null -w '%{http_code}' -b "$jar" -H 'Origin: http://example.com' \
+             -d 'id=99&answer=yes' $u/approvals)" = 403 ] &&
+       [ "$(curl -s -m 10 -o /dev/null -w '%{http_code}' -H "Origin: $u" \
+             -d 'id=99&answer=yes' $u/approvals)" = 403 ]; then
+        httpd_approvals=yes
+    fi
     # the kernel's log, read inside MyNOS (mynos-lfv): its boot messages
     # come back on the console, so the log port sees them twice
     shcmd 'log' 20
@@ -2299,6 +2330,11 @@ if [ -f system/ramdisk.dsk ]; then
         echo "ok    httpd: receives files from the host (PUT, a form)"
     else
         echo "FAIL  httpd: receives files from the host (PUT, a form)"; fail=1
+    fi
+    if [ -n "$httpd_approvals" ]; then
+        echo "ok    httpd: the agents' questions (/approvals): a key, a cookie, forms from here only"
+    else
+        echo "FAIL  httpd: the agents' questions (/approvals): a key, a cookie, forms from here only"; fail=1
     fi
     expect "Hello, reborn again, from MyNOS!"          # by an OCaml client too
     if [ -n "$trace_calls" ]; then

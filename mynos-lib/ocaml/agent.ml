@@ -9,7 +9,7 @@ type event =
   | Result of { text : string; error : bool }
   | Note of string
 
-type answer = Yes | No | All
+type answer = Yes | No | All | Noted of answer * string
 
 (* ---- the agent's own tools ---- *)
 
@@ -535,12 +535,17 @@ let forget a = a.messages <- []
 
 let run a ~emit ~confirm task =
   (* what changes things: asked, unless yes to all *)
+  (* a person's note on the last answer, for the model *)
+  let note = ref "" in
   let confirm what =
     if a.yes_to_all then (emit (Action what); true)
-    else match confirm what with
-      | Yes -> true
-      | All -> a.yes_to_all <- true; true
-      | No -> false in
+    else
+      let rec decide = function
+        | Yes -> true
+        | All -> a.yes_to_all <- true; true
+        | No -> false
+        | Noted (x, n) -> note := n; decide x in
+      decide (confirm what) in
   (* the recorder, read after every step so that its buffer does not fill *)
   let raw = Buffer.create 65536 in
   let recording =
@@ -597,9 +602,13 @@ let run a ~emit ~confirm task =
                 let arg = String.map (fun c -> if c < ' ' then ' ' else c) arg in
                 Tracer.mark (name ^ (if arg = "" then "" else ": " ^ arg))
               end;
+              note := "";
               let content, error, pictures =
                 execute ~emit ~confirm ~sees:a.sees ~package_tools:a.package_tools ~extra:a.extra
                   a.service_tools name input in
+              let content =
+                if !note = "" then content
+                else content ^ "\nThe user's note on this: " ^ !note in
               drain ();
               emit (Result { text = content; error });
               (* a tool's pictures right after its result (llm.mli) *)
