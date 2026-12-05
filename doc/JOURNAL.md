@@ -4332,3 +4332,29 @@ screenshots and compares their size with the screen's.
 **Lesson.** Two layouts that share their first three bytes look like one
 format. Where pixels cross from one module to another, say what the
 fourth byte is, and set it.
+
+## 2026-12-05 — The network test's 32 MB: enough on main, not on next
+
+**Symptom.** next's full suite, after main (the agent sees:
+mynos-hhmr.4) was merged in: `net: agent: with -y, Chat Completions
+FAIL`, then every agent check after it (`agent: no language model
+service (llmd)`), and lane f's `agent-local` with them. On main the same
+checks passed.
+
+**Diagnosis.** The log, just before: `process 10 (llmd) killed: out of
+memory, the largest (892 pages)`. The network boot (`sec_net`) runs
+with run-qemu.sh's default, 32 MB, and loads a RAM disk with the test,
+llmd, netd, the agent's programs. mynos-2e had already found llmd's five
+minor heaps of 1 MB filling this machine (now 128 KB each). next's
+library carries more than main's (HTTP/2, HPACK, the Wi-Fi's module,
+linked into llmd and the agent), and the new checks pass pictures
+through llmd: together they cross 32 MB. Lane e alone with `MEM=48`:
+all the network and agent checks pass.
+
+**Fix.** `sec_net` boots with `MEM=48`. The checks are about the network
+and the agent, not about a small machine (MyNOS's own default is 2048 MB).
+
+**Lesson.** A test machine sized at the edge breaks on the branch that
+adds the most, not on the one that made the change: run the merge's
+suite before pushing it, and give a test's machine room unless its
+smallness is what it tests.
