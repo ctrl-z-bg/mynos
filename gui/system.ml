@@ -58,6 +58,8 @@ type st = {
   mutable lesson : Lesson.t option;   (* the tour: what to show, what to say *)
   mutable notes : string option array;   (* a lesson's words, at the first step each fits *)
   mutable actors : (int, unit) Hashtbl.t;   (* the pids of the recording's steps *)
+  shift : int array;                (* each row scrolled this far (pixels): programs,
+                                       services, drivers *)
 }
 
 let lock = Mutex.create ()
@@ -299,25 +301,57 @@ let hw_y = 470 and hw_h = 44
 let bar_y = 524
 let detail_y = 540
 
-(* each node's box: (x, y, w, h) *)
-let layout nodes =
+let row_index = function Programs -> 0 | Services -> 1 | Drivers -> 2
+let row_h layer = row_lines layer * (box_h + 8) - 8
+
+(* a row's boxes, as many as there are: no narrower than [min_w], so that
+   a name, a pid and the language stay readable; a row with more than fit
+   scrolls sideways (the wheel over it), as the services did once fifteen
+   of them made their boxes too narrow to say they were OCaml *)
+let min_w = 104
+
+(* a row's nodes in their order, its boxes' width, and how wide the row is *)
+let row layer nodes =
+  let ns = List.sort (fun a b -> compare a.pid b.pid)
+      (List.filter (fun n -> n.layer = layer) nodes) in
+  let per_line = max 1 ((List.length ns + row_lines layer - 1) / row_lines layer) in
+  let avail = right - left in
+  let fit = (avail - 8 * (per_line - 1)) / per_line in
+  let w = if fit >= min_w then min 132 fit else min_w in
+  (ns, per_line, w, per_line * (w + 8) - 8)
+
+let max_shift layer nodes =
+  let _, _, _, wide = row layer nodes in
+  max 0 (wide - (right - left))
+
+(* each node's box: (x, y, w, h), its row scrolled by [shift] *)
+let layout shift nodes =
   let pos = Hashtbl.create 32 in
   List.iter (fun layer ->
-      let ns = List.sort (fun a b -> compare a.pid b.pid)
-          (List.filter (fun n -> n.layer = layer) nodes) in
-      let n = List.length ns in
-      if n > 0 then begin
-        let lines = row_lines layer in
-        let per_line = max 1 ((n + lines - 1) / lines) in
-        let avail = right - left in
-        let w = min 132 ((avail - 8 * (per_line - 1)) / per_line) in
-        let h = box_h in
-        List.iteri (fun i node ->
-            let line = i / per_line and col = i mod per_line in
-            Hashtbl.replace pos node.key
-              (left + col * (w + 8), row_y layer + line * (h + 8), w, h)) ns
-      end) [ Programs; Services; Drivers ];
+      let ns, per_line, w, _ = row layer nodes in
+      let h = box_h in
+      List.iteri (fun i node ->
+          let line = i / per_line and col = i mod per_line in
+          Hashtbl.replace pos node.key
+            (left + col * (w + 8) - shift.(row_index layer), row_y layer + line * (h + 8), w, h))
+        ns) [ Programs; Services; Drivers ];
   pos
+
+(* the row of [key]'s box scrolled, if need be, so that it shows *)
+let reveal shift nodes key =
+  match List.find_opt (fun n -> n.key = key) nodes with
+  | None -> ()
+  | Some node ->
+    let ns, per_line, w, _ = row node.layer nodes in
+    let rec index i = function
+      | [] -> None | n :: _ when n.key = key -> Some i | _ :: rest -> index (i + 1) rest in
+    match index 0 ns with
+    | None -> ()
+    | Some i ->
+      let x = (i mod per_line) * (w + 8) and r = row_index node.layer in
+      let avail = right - left in
+      if x < shift.(r) then shift.(r) <- x
+      else if x + w > shift.(r) + avail then shift.(r) <- x + w - avail
 
 let device_box i =
   let n = Array.length devices in
@@ -365,7 +399,7 @@ let () =
   let st = { nodes = Hashtbl.create 32; last_poll = -10.; registered = []; stats = None;
              r = None; file = ""; steps = [||]; step = -1; playing = false; last_play = 0.;
              sel = Nothing; field = ""; message = ""; recording = false; lesson = None;
-             notes = [||]; actors = Hashtbl.create 1 } in
+             notes = [||]; actors = Hashtbl.create 1; shift = [| 0; 0; 0 |] } in
   (* system [FILE] [--lesson LESSON]: a recording, replayed as a lesson of the tour *)
   let rec args = function
     | "--lesson" :: f :: rest ->
@@ -394,7 +428,23 @@ let () =
       end;
       let live = Hashtbl.fold (fun _ n acc -> n :: acc) st.nodes [] in
       let nodes = live @ ghosts st in
-      let pos = layout nodes in
+      (* the rows: the wheel over one scrolls it sideways; a step of a
+         recording scrolls them to show its processes *)
+      List.iter (fun layer ->
+          let r = row_index layer in
+          if ui.Gui.wheel <> 0 && Gui.hovered ui left (row_y layer) (right - left) (row_h layer) then
+            st.shift.(r) <- st.shift.(r) + 56 * ui.Gui.wheel;
+          st.shift.(r) <- max 0 (min (max_shift layer nodes) st.shift.(r)))
+        [ Programs; Services; Drivers ];
+      if st.step >= 0 && st.step < Array.length st.steps then
+        List.iter (fun pid -> reveal st.shift nodes (key_of st pid))
+          (match st.steps.(st.step) with
+           | Call c -> [ c.client; c.server ]
+           | Irq e -> [ e.pid ]
+           | Born e -> [ e.pid; e.peer ]
+           | Ended e -> [ e.pid ]
+           | _ -> []);
+      let pos = layout st.shift nodes in
       let node_of key = List.find_opt (fun n -> n.key = key) nodes in
       (* the header *)
       Gfx.fill g 0 0 width 34 0x1B3A57;
@@ -462,7 +512,7 @@ let () =
           List.iter (fun n ->
               if n.layer = Drivers && List.mem n.name d.drivers && n.alive then
                 match Hashtbl.find_opt pos n.key with
-                | Some (bx, by, bw, bh) ->
+                | Some (bx, by, bw, bh) when bx >= left && bx + bw <= right ->
                   incr k;
                   let x0 = bx + 14 + (!k mod 4) * 8 - (if bw < 40 then 10 else 0)
                   and x1 = x + w / 2 and yb = y - 6 - (!k mod 3) * 4 in
@@ -470,7 +520,7 @@ let () =
                   Gfx.fill g x0 (by + bh) 2 (yb - by - bh) 0xD08A50;
                   Gfx.fill g (min x0 x1) yb (abs (x1 - x0) + 2) 2 0xD08A50;
                   Gfx.fill g x1 yb 2 (y - yb) 0xD08A50
-                | None -> ()) nodes)
+                | _ -> ()) nodes)
         devices;
       Gfx.fill g left kernel_y (right - left) kernel_h 0x24313C;
       ignore (Gfx.text ~bold:true g (left + 10) (kernel_y + 5)
@@ -505,6 +555,9 @@ let () =
           match Hashtbl.find_opt pos n.key with
           | None -> ()
           | Some (x, y, w, h) ->
+            (* within its row: a row scrolled sideways hides what is past
+               its ends *)
+            Gfx.with_clip left (row_y n.layer - 4) (right - left) (row_h n.layer + 8) (fun () ->
             let fill, border = colours n.layer in
             let ghost = not n.alive && n.died = neg_infinity in
             let fading = not n.alive && not ghost in
@@ -525,14 +578,11 @@ let () =
             ignore (Gfx.text ~max:cols g (x + 6) (y + 20)
                       (if ghost then Printf.sprintf "pid %d, ended" n.pid
                        else Printf.sprintf "pid %d \xc2\xb7 %d thr" n.pid n.threads) Gui.muted);
-            (* the language: a tag at the bottom right (in a narrow box, a
-               row of many services, its short form: ML, C) *)
-            let label = if n.lang = "OCaml" && w <= 90 then "ML" else n.lang in
+            (* the language: a tag at the bottom right (boxes are never
+               narrower than min_w: a long row scrolls instead) *)
+            let label = n.lang in
             let tag_w = if label = "" then 0 else 8 * String.length label + 6 in
-            (* room for the names' first letters beside it: less in a
-               narrow box, so that a row of fifteen services still says
-               which are OCaml (approvalsd made it fifteen) *)
-            if label <> "" && w >= tag_w + (if w <= 90 then 22 else 30) then begin
+            if label <> "" && w >= tag_w + 30 then begin
               let tx = x + w - tag_w - 3 and ty = y + h - 18 in
               Gfx.fill g tx ty tag_w 15 (if n.lang = "OCaml" then 0xE8762C else 0x5A6670);
               ignore (Gfx.text g (tx + 3) (ty - 1) label 0xFFFFFF)
@@ -540,8 +590,17 @@ let () =
             if n.names <> [] then
               ignore (Gfx.text ~max:((w - 12 - tag_w) / 8) g (x + 6) (y + 35)
                         (String.concat " " n.names) border);
-            if ui.clicked && Gui.hovered ui x y w h then st.sel <- Box n.key)
+            if ui.clicked && Gui.hovered ui x y w h then st.sel <- Box n.key))
         nodes;
+      (* a row with more past an end: an arrow at that end *)
+      List.iter (fun layer ->
+          let r = row_index layer and y = row_y layer and h = row_h layer in
+          let tab x label =
+            Gfx.fill g x y 14 h 0x1B3A57;
+            ignore (Gfx.text ~bold:true g (x + 3) (y + h / 2 - 8) label 0xFFFFFF) in
+          if st.shift.(r) > 0 then tab left "<";
+          if st.shift.(r) < max_shift layer nodes then tab (right - 14) ">")
+        [ Programs; Services; Drivers ];
       (* the step: its arrows *)
       let centre pid = match Hashtbl.find_opt pos (key_of st pid) with
         | Some (x, y, w, h) -> Some (x + w / 2, y + h)
@@ -752,8 +811,8 @@ let () =
                                    requests; programs (green) ask. All talk through the kernel.";
          line 2 ~colour:Gui.muted "A new process appears outlined; one that ends fades away. \
                                    Click a box, the kernel or a device for what it is.";
-         line 4 ~colour:Gui.muted "Each box says what it is written in: OCaml (ML in a narrow box: \
-                                   bytecode, on ocamlrun) or C (native).";
+         line 4 ~colour:Gui.muted "Each box says what it is written in: OCaml (bytecode, on \
+                                   ocamlrun) or C (native). A row too long scrolls: the wheel.";
          line 3 ~colour:Gui.muted "A recording (the field: a file to Open, or a command to \
                                    Record; Files: choose one) is replayed here step by step.");
       (* the file picker, over the rest *)

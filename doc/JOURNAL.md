@@ -4424,8 +4424,11 @@ call in a domain of its own, which approvalsd lets go when the question
 is withdrawn (answered by the window's own buttons): three calls in a
 recording, not one every 0.3 s. The test measures the zoom where it
 shows, on the marks' row: the first step at least ten times wider after
-the click. A narrow box keeps 22 pixels for the names beside its tag, not
-30. Both suites passed; the same check had failed once on x86-64 before
+the click. The System window's boxes are never narrower than 104 pixels
+now: a row with more than fit scrolls sideways (the wheel; an arrow at
+the end with more; a recording's step scrolls its processes into view),
+as the owner proposed, instead of boxes too narrow for what they say.
+Both suites passed; the same check had failed once on x86-64 before
 (mynos-5mhm), with the boxes' count again.
 
 **Lesson.** A recording that shows a person's wait is telling the truth;
