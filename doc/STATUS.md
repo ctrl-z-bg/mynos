@@ -4070,3 +4070,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   across the bridge. Suites: i386 270 ok, x86-64 276 ok;
   the sound check failed on both (mynos-m1kl, nothing of sound changed),
   then passed alone (i386 at once, x86-64 at the third run).
+- **2026-12-06** — The network test's machine has 64 MB on the i386 too
+  (it had 48): after main's contract net (mynos-hhmr.10) was merged into
+  next, llmd ran out of 48 MB there, and the four agentd checks after it
+  failed; lane e with 64 MB passed them all.
