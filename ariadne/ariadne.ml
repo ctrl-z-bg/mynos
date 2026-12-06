@@ -578,6 +578,19 @@ let load ?post ?html ?base_url ?framed ?frame ?(tab = 0) ?parent ?agent ?(sandbo
     match get u with
     | r when Loader.ok r -> Some (snd (Encoding.to_utf8 ?transport:(Encoding.charset_of_content_type r.content_type) r.body))
     | r -> trace "script %s: %s" u r.status; None in
+  (* a parser's async script's source: fetched ahead (started now if the
+     scanner had not), its fetch taken from the table here, on the load's
+     thread; whether it is in yet, then its text (by the session's thread) *)
+  let async_source u =
+    start ~dest:Loader.Script u;
+    match Hashtbl.find_opt ahead u with
+    | Some a ->
+      Hashtbl.remove ahead u;
+      ((fun () -> Loader.ready a), (fun () ->
+           match Loader.await a with
+           | r when Loader.ok r -> Some (snd (Encoding.to_utf8 ?transport:(Encoding.charset_of_content_type r.content_type) r.body))
+           | r -> trace "script %s: %s" u r.status; None))
+    | None -> ((fun () -> true), (fun () -> fetch_script u)) in
   (* its frames' about:blank realms, from its first script on *)
   let on_session ss =
     l.js <- Some ss;
@@ -609,7 +622,7 @@ let load ?post ?html ?base_url ?framed ?frame ?(tab = 0) ?parent ?agent ?(sandbo
     | (_, None), (_, Some f) when html = None -> response.url ^ "#" ^ f
     | _ -> response.url in
   let scripts = Scripts.run ~progress ?framed ~tab ?parent ?agent ~sandbox ?parser ~parsed ~around ~shown:show ~on_session ~scroll_of ~log:(fun m -> trace "%s" m) ~url:doc_url ~base ~width:!fetch_width ~height:!fetch_height
-      ~fetch:fetch_script ~cookies_get:Loader.script_cookies ~cookies_set:Loader.script_set_cookie
+      ~fetch:fetch_script ~async_source ~cookies_get:Loader.script_cookies ~cookies_set:Loader.script_set_cookie
       (* (the parser's own sheets, the preload scanner's, waited for: the
          HTML Standard's script-blocking style sheets, a script seeing the
          styles of the sheets before it; those scripts add, not) *)
@@ -2442,18 +2455,30 @@ let rec frames_tick ?top l =
      parses too: a sheet a script adds loads whatever the parser does) *)
   let links_in = guarded "links" links_tick in
   let pictures_in = l.scripts_done && guarded "images" images_tick && links_in in
+  (* the parser's async scripts: each given to its thread once its fetch is
+     in (the page shown, laid out, its lazy images looked at meanwhile);
+     the load event after them all (posted after them: run after them) *)
+  let asyncs_in = match l.session with
+    | Some s when l.scripts_done && s.Scripts.asyncs <> [] ->
+      let come, rest = List.partition (fun (ready, _) -> ready ()) s.asyncs in
+      s.asyncs <- rest;
+      List.iter (fun (_, run) -> Scripts.post s run) come;
+      rest = []
+    | _ -> true in
   (* (ARIADNE_DEBUG: what the window's load waits for, when that changes) *)
   if debug && l.scripts_done && not l.window_loaded then begin
     let frames_waiting = Hashtbl.fold (fun _ f acc -> match Mutex.protect frames_lock (fun () -> f.child) with
         | Some c when c.load_sent -> acc | Some c -> c.response.url :: acc | None -> "(not loaded)" :: acc) l.frames [] in
     let pics = Hashtbl.fold (fun _ r acc -> if r.isettled || not (in_document l r.inode) then acc else r.iurl :: acc) l.imgs [] in
     let links = Hashtbl.fold (fun _ r acc -> if r.lsettled then acc else r.lurl :: acc) l.links [] in
-    let why = Printf.sprintf "%d frames (%s), %d pictures (%s), %d sheets (%s)"
+    let asyncs = match l.session with Some s -> List.length s.Scripts.asyncs | None -> 0 in
+    let why = Printf.sprintf "%d frames (%s), %d pictures (%s), %d sheets (%s)%s"
         (List.length frames_waiting) (String.concat " " frames_waiting) (List.length pics)
-        (String.concat " " (List.filteri (fun i _ -> i < 3) pics)) (List.length links) (String.concat " " links) in
+        (String.concat " " (List.filteri (fun i _ -> i < 3) pics)) (List.length links) (String.concat " " links)
+        (if asyncs > 0 then Printf.sprintf ", %d async scripts" asyncs else "") in
     if why <> l.load_waits then (l.load_waits <- why; trace "page %s: its load waits for %s" l.response.url why)
   end;
-  if l.scripts_done && not l.window_loaded && !all_loaded && pictures_in then begin
+  if l.scripts_done && not l.window_loaded && !all_loaded && pictures_in && asyncs_in then begin
     l.window_loaded <- true;
     (* (by its thread: after its elements' load events, the window not waiting) *)
     Option.iter (fun s -> Scripts.post s (fun () -> Scripts.window_load s)) l.session

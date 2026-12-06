@@ -386,6 +386,7 @@ type session = {
   mutable owner : (session * string) option;     (* a worker's: its page's session, its id there *)
   mutable realm_of : int;   (* a same-origin frame's: its parent's context, whose runtime it shares; else -1 *)
   mutable posted : (unit -> unit) list;   (* the window's calls, the last first: run by its thread (post) *)
+  mutable asyncs : ((unit -> bool) * (unit -> unit)) list;   (* the parser's async scripts not run yet, in order: fetched?, run (by its thread) *)
 }
 
 (* the shown page's tree: its scripts' timers (a thread of their own) and
@@ -1299,7 +1300,7 @@ let realm_session ~(parent : session) ~url ~width ~height doc =
   (* no context until the parent's script tells it: -1, never destroyed *)
   let s = { cx = { parent.cx with Js.id = -1 }; dom = t; sid; pending = 0; log = parent.log; out = Buffer.create 64; layout; laid = None; laid_scrolled = None;
             scroll = (0, 0); view = (width, height); want_scroll = None; scroll_moved = false; shown = false; closed = false;
-            workers = Hashtbl.create 1; owner = None; origin = parent.origin; tab = parent.tab; realm_of = parent.cx.Js.id; posted = []; styles = None; fresh = (fun () -> 0); laid_fresh = 0; laid_ins = -1 } in
+            workers = Hashtbl.create 1; owner = None; origin = parent.origin; tab = parent.tab; realm_of = parent.cx.Js.id; posted = []; asyncs = []; styles = None; fresh = (fun () -> 0); laid_fresh = 0; laid_ins = -1 } in
   t.geometry <- geometry_of s;
   t.claim_port <- claim_port s;
   t.storage <- storage_for t ~kind:"local" local_areas parent.origin;
@@ -1345,7 +1346,7 @@ let rec spawn_worker owner url code =
         let cx = Js.create ~js ~dom:(Lazy.force service) () in
         let w = { cx; dom = t; sid; pending = 0; log = owner.log; out = Buffer.create 64; layout = owner.layout;
                   laid = None; laid_scrolled = None; scroll = (0, 0); view = (0, 0); want_scroll = None; scroll_moved = false; shown = true; closed = false;
-                  workers = Hashtbl.create 1; owner = Some (owner, id); origin = origin url; tab = owner.tab; realm_of = -1; posted = []; styles = None; fresh = (fun () -> 0); laid_fresh = 0; laid_ins = -1 } in
+                  workers = Hashtbl.create 1; owner = Some (owner, id); origin = origin url; tab = owner.tab; realm_of = -1; posted = []; asyncs = []; styles = None; fresh = (fun () -> 0); laid_fresh = 0; laid_ins = -1 } in
         t.start_worker <- spawn_worker w;
         t.end_worker <- end_worker w;
         t.claim_port <- claim_port w;
@@ -1395,12 +1396,16 @@ and close_later w ~first =
 let run ?progress ?(framed = false) ?(tab = 0) ?parent ?(agent = fun _ -> None) ?(sandbox = []) ?(around = fun f -> f ()) ?(shown = fun () -> ()) ?(on_session = fun _ -> ())
     ?(scroll_of = fun _ -> (0, 0))
     ?parser ?(parsed = fun () -> ()) ~(log : string -> unit) ~url ~base ~width ~height ~(fetch : string -> string option)
+    ?async_source
     ?(cookies_get = fun _ -> "") ?(cookies_set = fun _ _ -> ()) ~(sheets : unit -> Style.sheet list) (doc : Dom.node) =
   let trace fmt = Printf.ksprintf log fmt in
   let t0 = Unix.gettimeofday () in
   let ran = ref 0 and failed = ref 0 in
   (* the session: made at the first script (none: no jsd, scripts off) *)
   let made = ref None and tried = ref false in
+  (* (the session's runs without [around]: by its own thread, which holds
+     the tree already, an async script's) *)
+  let bare = ref None in
   let setup () =
     if !tried then !made
     else begin
@@ -1517,7 +1522,7 @@ let run ?progress ?(framed = false) ?(tab = 0) ?parent ?(agent = fun _ -> None) 
         (page, styles) in
       let s = { cx; dom = t; sid; pending = 0; log; out = Buffer.create 256; layout; laid = None; laid_scrolled = None;
                 scroll = (0, 0); view = (width, height); want_scroll = None; scroll_moved = false; shown = false; closed = false;
-                workers = Hashtbl.create 2; owner = None; origin = my_origin; tab; realm_of; posted = []; styles = Some restyle;
+                workers = Hashtbl.create 2; owner = None; origin = my_origin; tab; realm_of; posted = []; asyncs = []; styles = Some restyle;
                 fresh = (fun () -> 0); laid_fresh = 0; laid_ins = -1 } in
       self := Some s;
       Mutex.protect lock (fun () -> Hashtbl.replace live sid s);
@@ -1559,6 +1564,7 @@ let run ?progress ?(framed = false) ?(tab = 0) ?parent ?(agent = fun _ -> None) 
          | probe -> log "probe: /disk/ariadne-probe.js"; run_one ~name:"probe" probe
          | exception Sys_error _ -> ());
       made := Some (s, run_one);
+      bare := Some (s, fun ~name ?entry code -> match eval ?entry s ~name code with Some r when not r.ok -> incr failed | _ -> ());
       !made
     end in
   let deferred sc = Dom.attr sc "defer" <> None && Dom.attr sc "async" = None
@@ -1577,7 +1583,7 @@ let run ?progress ?(framed = false) ?(tab = 0) ?parent ?(agent = fun _ -> None) 
     !found in
   let still_active (p : Treebuilder.p) = match Hashtbl.find_opt Treebuilder.active doc.id with Some q -> q == p | None -> false in
   let aborted () = match parser with Some (p : Treebuilder.p) -> p.aborted | None -> false in
-  let execute ((s : session), (run_one : name:string -> ?entry:string -> string -> unit)) sc =
+  let execute ?source ((s : session), (run_one : name:string -> ?entry:string -> string -> unit)) sc =
     incr count;
     let hd = js_string (Dom_api.handle s.dom sc) in
     if script_kind sc = `Module then begin
@@ -1586,7 +1592,7 @@ let run ?progress ?(framed = false) ?(tab = 0) ?parent ?(agent = fun _ -> None) 
       run_one ~name:"module" ~entry:"__runModuleScript" (Printf.sprintf "[%s, %s]" hd u)
     end else
     let code, name, ext = match src_of sc with
-      | Some src -> let u = Url.resolve base src in (fetch u, u, true)
+      | Some src -> let u = Url.resolve base src in ((match source with Some f -> f () | None -> fetch u), u, true)
       | None -> (Some (Dom.text_content sc), Printf.sprintf "%s#script%d" url !count, false) in
     match code with
     | Some code ->
@@ -1601,6 +1607,27 @@ let run ?progress ?(framed = false) ?(tab = 0) ?parent ?(agent = fun _ -> None) 
     | None ->
       trace "script %s: not fetched" name;
       run_one ~name:"end" ~entry:"__endScript" (Printf.sprintf "[%s, \"error\"]" hd) in
+  (* a script's src: whether its fetch is in, its text (Ariadne's fetch
+     ahead; else fetched when asked) *)
+  let source_of u = match async_source with
+    | Some f -> f u
+    | None -> ((fun () -> true), (fun () -> fetch u)) in
+  (* the parser's async scripts so far (the HTML Standard's "list of
+     scripts that will execute as soon as possible"), not run yet: a
+     classic one's fetch started when the parser met it *)
+  let soon : (Dom.node * (unit -> bool) * (unit -> string option) option) list ref = ref [] in
+  let run_ready sess =
+    let come, rest = List.partition (fun (_, ready, _) -> ready ()) !soon in
+    soon := rest;
+    List.iter (fun (sc, _, text) -> execute ?source:text sess sc) come in
+  (* a script the parse or the defer list waits for: meanwhile, each async
+     one whose fetch is in runs (an async script before a slow defer one) *)
+  let wait_then sess ready f =
+    while not (ready ()) do run_ready sess; Thread.delay 0.01 done;
+    f () in
+  let add_async sc = match script_kind sc, src_of sc with
+    | `Classic, Some src -> let ready, text = source_of (Url.resolve base src) in soon := !soon @ [ (sc, ready, Some text) ]
+    | _ -> soon := !soon @ [ (sc, (fun () -> true), None) ] in
   (match parser with
    | Some (p : Treebuilder.p) ->
      (* the HTML Standard's parser and its scripts (13.2.6.4.8): the parse
@@ -1611,7 +1638,7 @@ let run ?progress ?(framed = false) ?(tab = 0) ?parent ?(agent = fun _ -> None) 
         is shown before the first script out of the head (the head's ran
         first, as nothing is painted before them in browsers) *)
      Hashtbl.replace Treebuilder.active doc.id p;
-     let asyncs = ref [] and defers = ref [] in
+     let defers = ref [] in
      let rec drive () =
        let r = ref Treebuilder.Finished in
        around (fun () -> r := Treebuilder.pump ~budget:4000 p);
@@ -1625,8 +1652,8 @@ let run ?progress ?(framed = false) ?(tab = 0) ?parent ?(agent = fun _ -> None) 
             | Some (s, run_one) ->
               if kind = `Importmap then
                 run_one ~name:"importmap" ~entry:"__importMapScript" (Printf.sprintf "[%s]" (js_string (Dom_api.handle s.dom sc)))
-              else if Dom.attr sc "async" <> None then asyncs := sc :: !asyncs
-              else defers := sc :: !defers
+              else if Dom.attr sc "async" <> None then add_async sc
+              else defers := (sc, (fun () -> true), None) :: !defers
             | None -> ()
           else if kind = `Classic then
             match setup () with
@@ -1636,8 +1663,10 @@ let run ?progress ?(framed = false) ?(tab = 0) ?parent ?(agent = fun _ -> None) 
               p.nesting <- p.nesting + 1;
               (match src_of sc with
                | None -> if not (in_head sc) then shown (); execute sess sc
-               | Some _ when Dom.attr sc "async" <> None -> asyncs := sc :: !asyncs
-               | Some _ when Dom.attr sc "defer" <> None -> defers := sc :: !defers
+               | Some _ when Dom.attr sc "async" <> None -> add_async sc
+               | Some src when Dom.attr sc "defer" <> None ->
+                 let ready, text = source_of (Url.resolve base src) in
+                 defers := (sc, ready, Some text) :: !defers
                | Some _ -> p.pending_script <- Some sc);
               p.nesting <- p.nesting - 1;
               Treebuilder.restore_insertion p;
@@ -1650,7 +1679,11 @@ let run ?progress ?(framed = false) ?(tab = 0) ?parent ?(agent = fun _ -> None) 
                 Treebuilder.save_insertion p;
                 Tokenizer.set_insertion p.tok (Some (Tokenizer.pos p.tok));
                 p.nesting <- p.nesting + 1;
-                execute sess ps;
+                (match src_of ps with
+                 | Some src ->
+                   let ready, text = source_of (Url.resolve base src) in
+                   wait_then sess ready (fun () -> execute ~source:text sess ps)
+                 | None -> execute sess ps);
                 p.nesting <- p.nesting - 1;
                 Treebuilder.restore_insertion p
               done
@@ -1664,7 +1697,25 @@ let run ?progress ?(framed = false) ?(tab = 0) ?parent ?(agent = fun _ -> None) 
      (match !made with
       | Some ((_, run_one) as sess) ->
         run_one ~name:"parsed" ~entry:"__parseEnded" "[]";
-        List.iter (execute sess) (List.rev !asyncs); List.iter (execute sess) (List.rev !defers)
+        (* the async ones: run as soon as each is fetched, while the page
+           renders (the HTML Standard's "list of scripts that will execute
+           as soon as possible"), by its thread; the window posts each once
+           its fetch is in (Ariadne's async_tick), the load event after
+           them all. A module's fetches its loader's *)
+        (* the defer ones, in order, each once fetched (async ones meanwhile) *)
+        List.iter (fun (sc, ready, text) -> wait_then sess ready (fun () -> execute ?source:text sess sc)) (List.rev !defers);
+        run_ready sess;
+        (* (a render-blocking one, blocking=render: run before the page
+           renders, as every async one was) *)
+        let blocks (sc, _, _) =
+          List.mem "render" (String.split_on_char ' ' (String.lowercase_ascii (Option.value (Dom.attr sc "blocking") ~default:""))) in
+        let blocking, rest = List.partition blocks !soon in
+        soon := rest;
+        List.iter (fun (sc, ready, text) -> wait_then sess ready (fun () -> execute ?source:text sess sc)) blocking;
+        let s, _ = sess in
+        let bare_sess = Option.get !bare in
+        s.asyncs <- List.map (fun (sc, ready, text) -> (ready, fun () -> execute ?source:text bare_sess sc)) !soon;
+        soon := []
       | None -> ())
    | None ->
      let scripts = ref [] in
@@ -1694,7 +1745,7 @@ let run ?progress ?(framed = false) ?(tab = 0) ?parent ?(agent = fun _ -> None) 
   match !made with
   | None -> None
   | Some (s, run_one) ->
-      run_one ~name:"after" ~entry:"__afterScripts" "[]";
+      run_one ~name:"after" ~entry:"__afterScripts" (Printf.sprintf "[%d]" (List.length s.asyncs));
       (* the timers (and the scripts scripts added): the window's, once the
          page is shown, as browsers do: not before showing it *)
       let pending = ref None in

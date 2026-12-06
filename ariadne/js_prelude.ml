@@ -16740,7 +16740,9 @@ let source = {js|
       }
     };
   }
-  g[$afterScripts] = function () {
+  // (asyncs: the parser's async scripts not run yet; the load event after
+  // them, Ariadne's __windowLoad once they ran)
+  g[$afterScripts] = function (asyncs) {
     cspCheck();
     navMarks.domInteractive = perfNow();
     g[$readyState] = "interactive";
@@ -16753,7 +16755,7 @@ let source = {js|
     // the load event: now, unless iframes, imgs or style sheets (a link's,
     // a <style>'s imports) still loading delay it (the HTML Standard's
     // "delay the load event": Ariadne calls __windowLoad once they are in)
-    if (g.document.querySelector("iframe")) return;
+    if (asyncs > 0 || g.document.querySelector("iframe")) return;
     for (const e of g.document.querySelectorAll("link[href], style"))
       if (!e[$loadSettled] && (e.localName === "style" || /(^|\s)stylesheet(\s|$)/i.test(e.getAttribute("rel") || ""))) return;
     for (const i of g.document.images)
