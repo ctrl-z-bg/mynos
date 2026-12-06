@@ -160,7 +160,7 @@ let source = {js|
     $states = privateName("__states"), $status = privateName("__status"), $statusText = privateName("__statusText"),
     $stopNow = privateName("__stopNow"), $stopped = privateName("__stopped"), $stops = privateName("__stops"),
     $store = privateName("__store"), $storedError = privateName("__storedError"), $stores = privateName("__stores"),
-    $stream = privateName("__stream"), $style = privateName("__style"), $supported = privateName("__supported"),
+    $stream = privateName("__stream"), $style = privateName("__style"), $dataset = privateName("__dataset"), $supported = privateName("__supported"),
     $supportsOk = privateName("__supportsOk"), $supportsText = privateName("__supportsText"),
     $syncAdopted = privateName("__syncAdopted"), $synced = privateName("__synced"), $t = privateName("__t"),
     $target = privateName("__target"), $targets = privateName("__targets"), $tbodies = privateName("__tbodies"),
@@ -1957,14 +1957,58 @@ let source = {js|
     set classList(v) { this.classList.value = v; }
     get style() { return this[$style] || (this[$style] = declarationBlock({ [$el]: this })); }
     set style(v) { this.style.cssText = v; }
+    // the HTML Standard's DOMStringMap (3.2.6.6): the element's data-*
+    // attributes (no namespace, no ASCII upper alpha) as named properties,
+    // camel-cased ("data-no-change" is noChange): in, Object.keys, the
+    // descriptors too; LegacyOverrideBuiltIns (a name before the
+    // prototype's); a name with "-" and a lowercase letter a SyntaxError
+    // to set; the same object each time ([SameObject])
     get dataset() {
+      if (this[$dataset]) return this[$dataset];
       const el = this;
-      const key = k => "data-" + camelToKebab(String(k));
-      return new Proxy(Object.create(DOMStringMapI.prototype), {
-        get(t, k) { return typeof k === "string" ? (el.getAttribute(key(k)) ?? undefined) : t[k]; },
-        set(_, k, v) { el.setAttribute(key(k), v); return true; },
-        deleteProperty(_, k) { el.removeAttribute(key(k)); return true; }
+      const attrOf = k => "data-" + camelToKebab(k);
+      const names = () => {
+        const out = [];
+        const as = el.attributes;
+        for (let i = 0; i < as.length; i++) {
+          const a = as[i], n = a.name;
+          if (a.namespaceURI === null && n.startsWith("data-") && !/[A-Z]/.test(n)) {
+            const k = n.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+            if (!out.includes(k)) out.push(k);
+          }
+        }
+        return out;
+      };
+      // (a name's value, null when it is not one: no "-" before a lowercase
+      // letter, and its attribute there; one call, not the whole list)
+      const valueOf = k => typeof k === "string" && !/-[a-z]/.test(k) ? el.getAttribute(attrOf(k)) : null;
+      const supported = k => valueOf(k) !== null;
+      const put = (k, v) => {
+        if (/-[a-z]/.test(k)) throw new g.DOMException("dataset: '" + k + "' has a - before a lowercase letter", "SyntaxError");
+        el.setAttribute(attrOf(k), String(v));
+      };
+      const map = new Proxy(Object.create(DOMStringMapI.prototype), {
+        get(t, k, r) { const v = valueOf(k); return v !== null ? v : Reflect.get(t, k, r); },
+        set(t, k, v, r) { if (typeof k !== "string") return Reflect.set(t, k, v, r); put(k, v); return true; },
+        deleteProperty(t, k) {
+          if (!supported(k)) return Reflect.deleteProperty(t, k);
+          el.removeAttribute(attrOf(k)); return true;
+        },
+        has(t, k) { return supported(k) || Reflect.has(t, k); },
+        ownKeys(t) { return [...names(), ...Reflect.ownKeys(t)]; },
+        getOwnPropertyDescriptor(t, k) {
+          const v = valueOf(k);
+          return v !== null ? { value: v, writable: true, enumerable: true, configurable: true }
+            : Reflect.getOwnPropertyDescriptor(t, k);
+        },
+        defineProperty(t, k, d) {
+          if (typeof k !== "string") return Reflect.defineProperty(t, k, d);
+          if (!("value" in d) || "get" in d || "set" in d) return false;
+          put(k, d.value); return true;
+        }
       });
+      Object.defineProperty(this, $dataset, { value: map, configurable: true });
+      return map;
     }
     get hidden() { return this.hasAttribute("hidden"); } set hidden(v) { this.toggleAttribute("hidden", !!v); }
     get title() { return this.getAttribute("title") || ""; } set title(v) { this.setAttribute("title", v); }
@@ -5396,7 +5440,9 @@ let source = {js|
   // the form owner (the HTML Standard's: Ariadne's form_of)
   const formOwner = cls => Object.defineProperty(cls.prototype, "form", { configurable: true, enumerable: true,
     get() { return one(D("formOwner", this[$h])); } });
-  const ref = ["referrerPolicy", "s", "referrerpolicy"], co = ["crossOrigin", "c", "crossorigin"];
+  // (referrerPolicy: the referrer policy attribute, limited to known values, an unknown one "")
+  const ref = ["referrerPolicy", "e", "referrerpolicy", [["", "no-referrer", "no-referrer-when-downgrade", "same-origin", "origin",
+    "strict-origin", "origin-when-cross-origin", "strict-origin-when-cross-origin", "unsafe-url"], "", ""]], co = ["crossOrigin", "c", "crossorigin"];
   urlParts(iface("HTMLAnchorElement", ["A"], [["href", "u"], ["target", "s"], ["download", "s"], ["rel", "s"],
     ["hreflang", "s"], ["type", "s"], ["ping", "s"], ref]));
   Object.defineProperty(ifaces.HTMLAnchorElement.prototype, "text", { configurable: true,
@@ -5440,7 +5486,14 @@ let source = {js|
     height: { configurable: true, get() { return imgSize(this, 1); }, set(v) { this.setAttribute("height", String(v)); } },
     // the current request's URL: the source Ariadne picked (a picture's
     // source, the srcset's candidate, the src)
-    currentSrc: { configurable: true, enumerable: true, get() { const u = D("imageState", this[$h])[3]; return u === undefined ? this.src : u; } },
+    // (the current request's URL, serialized as the URL Standard does: a
+    // data: URL's non-ASCII percent-encoded too, as Ariadne keeps it raw)
+    currentSrc: { configurable: true, enumerable: true, get() {
+      const u = D("imageState", this[$h])[3];
+      if (u === undefined) return this.src;
+      if (u === "") return u;
+      try { return new URL(u).href; } catch (e) { return u; }
+    } },
     // the image request's state, Ariadne's (its picture fetched and sized)
     complete: { configurable: true, enumerable: true, get() { return D("imageState", this[$h])[0] === "1"; } },
     naturalWidth: { configurable: true, enumerable: true, get() { return Number(D("imageState", this[$h])[1]); } },

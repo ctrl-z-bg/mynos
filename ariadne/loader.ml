@@ -395,7 +395,7 @@ let with_cache ?cache ~meth ~headers url (go : (string * string) list -> Http.re
   | exception Truncated r -> r
   | exception Httpcache.Not_cached -> raise (Http.Error "only-if-cached: not in the cache")
 
-let load_ ?post ?download ?on_download ?(dest = Document) ?referrer ?user url =
+let load_ ?post ?download ?on_download ?(dest = Document) ?referrer ?policy ?user url =
   let asked = url and t0 = now () in
   let rec go ?post url redirects =
     if Url.scheme_of url = Some "data" then data_url url else
@@ -427,7 +427,7 @@ let load_ ?post ?download ?on_download ?(dest = Document) ?referrer ?user url =
             { url; status = "a file"; content_type = ct; body; headers = [] }
           | exception Sys_error m -> html ~status:m url (message "Cannot open" m))
     | Some ("http" | "https") ->
-      let headers = [ "User-Agent", user_agent ] @ fetch_headers ~dest ?referrer ?user url @ [ accept_encoding ]
+      let headers = [ "User-Agent", user_agent ] @ fetch_headers ~dest ?referrer ?policy ?user url @ [ accept_encoding ]
                     @ (match post, referrer with Some _, Some r -> [ "Origin", origin_of r ] | _ -> [])
                     @ (match cookie_header url with Some c -> [ "Cookie", c ] | None -> []) in
       (* the cookies an answer sets: kept, a redirect's too *)
@@ -487,8 +487,8 @@ let load_ ?post ?download ?on_download ?(dest = Document) ?referrer ?user url =
     | None -> go ?post (Url.of_typed url) redirects in
   go ?post url 0
 
-let load ?post ?download ?on_download ?(dest = Document) ?referrer ?user url =
-  let r = load_ ?post ?download ?on_download ~dest ?referrer ?user url in
+let load ?post ?download ?on_download ?(dest = Document) ?referrer ?policy ?user url =
+  let r = load_ ?post ?download ?on_download ~dest ?referrer ?policy ?user url in
   (match dest with
    | (Script | Style | Document | Iframe) when save_dir <> None ->
      save_script ~ext:(match dest with Script -> "js" | Style -> "css" | _ -> "html") r.url r.body
@@ -538,7 +538,7 @@ type answer = {
 (* any method, headers and body; redirects followed (a 303, or a 301/302
    after POST: then GET); cookies sent and kept when [credentials]. data:,
    about: and file: URLs answer as load does *)
-let fetch ?(credentials = true) ?(dest = Empty) ?referrer ?mode ?cache ~meth ~headers ?body url =
+let fetch ?(credentials = true) ?(dest = Empty) ?referrer ?policy ?mode ?cache ~meth ~headers ?body url =
   let asked = url and t0 = now () in
   let rec go meth body url redirects =
     match Url.scheme_of url with
@@ -546,7 +546,7 @@ let fetch ?(credentials = true) ?(dest = Empty) ?referrer ?mode ?cache ~meth ~he
       (* (the Fetch Standard's: those the page did not set) *)
       let has k = List.exists (fun (k', _) -> String.lowercase_ascii k' = String.lowercase_ascii k) headers in
       let headers = headers @ [ "User-Agent", user_agent; accept_encoding ]
-                    @ List.filter (fun (k, _) -> not (has k)) (fetch_headers ~dest ?referrer ?mode url)
+                    @ List.filter (fun (k, _) -> not (has k)) (fetch_headers ~dest ?referrer ?policy ?mode url)
                     @ (if credentials then match cookie_header url with Some c -> [ "Cookie", c ] | None -> [] else []) in
       (match with_cache ?cache ~meth ~headers url (fun extra ->
            Http.request ~redirects:0 ~meth ~headers:(headers @ extra) ?body ~timeout:20000 ~max_body:body_limit url) with

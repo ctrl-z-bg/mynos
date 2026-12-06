@@ -41,22 +41,55 @@ let registrable_suffix ~value ~host =
   v <> "" && (v = h || (not (ip v) && not (ip h) && String.ends_with ~suffix:("." ^ v) h
                         && (let site = site_of_host h in v = site || String.ends_with ~suffix:("." ^ site) v)))
 
-(* Referrer Policy's default, strict-origin-when-cross-origin: the whole
-   URL (no fragment) to its origin, the origin elsewhere, nothing from
-   https to http *)
-let referer ~referrer url =
+(* Referrer Policy's (W3C, 8.3 "determine request's referrer"): the
+   referrer [referrer] (a document's URL) sends a request for [url] under
+   [policy], one of the policies' names; "" (none given, or not one of
+   them: an attribute's invalid value) the default,
+   strict-origin-when-cross-origin. The referrer stripped for use: no
+   fragment, no user or password; an origin alone ends in "/"; a local
+   scheme's (about:, data:, blob:) nothing. A URL past 4096 bytes: its
+   origin. "Potentially trustworthy": https (wss), a file:, localhost *)
+let policies = [ "no-referrer"; "no-referrer-when-downgrade"; "same-origin"; "origin"; "strict-origin";
+                 "origin-when-cross-origin"; "strict-origin-when-cross-origin"; "unsafe-url" ]
+let policy_of_attr = function
+  | None -> ""
+  | Some v -> let v = String.lowercase_ascii v in if List.mem v policies then v else ""
+let trustworthy u =
+  match Url.scheme_of u with
+  | Some ("https" | "wss" | "file") -> true
+  | Some ("http" | "ws") ->
+    let h = host_of u in
+    h = "localhost" || String.ends_with ~suffix:".localhost" h || String.starts_with ~prefix:"127." h || h = "[::1]"
+  | _ -> false
+let referer ?(policy = "") ~referrer url =
   match referrer with
   | Some r when (match Url.scheme_of r with Some ("http" | "https") -> true | _ -> false) ->
     let r, _ = Url.strip_fragment r in
-    if Url.scheme_of r = Some "https" && Url.scheme_of url = Some "http" then None
-    else if origin_of r = origin_of url then Some r
-    else Some (origin_of r ^ "/")
+    (* (no user or password: the URL's userinfo, before its host) *)
+    let r = match String.index_opt r '@', String.index_opt r '/' with
+      | Some at, Some sl when sl + 1 < String.length r && r.[sl + 1] = '/' ->
+        let host_end = match String.index_from_opt r (sl + 2) '/' with Some i -> i | None -> String.length r in
+        if at > sl + 1 && at < host_end then String.sub r 0 (sl + 2) ^ String.sub r (at + 1) (String.length r - at - 1) else r
+      | _ -> r in
+    let origin = origin_of r ^ "/" in
+    let full = if String.length r > 4096 then origin else r in
+    let same = origin_of r = origin_of url in
+    let downgrade = trustworthy r && not (trustworthy url) in
+    (match policy_of_attr (Some policy) with
+     | "no-referrer" -> None
+     | "origin" -> Some origin
+     | "unsafe-url" -> Some full
+     | "strict-origin" -> if downgrade then None else Some origin
+     | "same-origin" -> if same then Some full else None
+     | "origin-when-cross-origin" -> if same then Some full else Some origin
+     | "no-referrer-when-downgrade" -> if downgrade then None else Some full
+     | _ -> if same then Some full else if downgrade then None else Some origin)
   | _ -> None
 
 (* the headers: Accept by destination, Accept-Language, Referer; and Fetch
    Metadata's (Sec-Fetch-Dest, -Mode, -Site, -User) to a potentially
    trustworthy URL (https). [user]: a navigation the user started *)
-let fetch_headers ~dest ?referrer ?(user = false) ?mode url =
+let fetch_headers ~dest ?referrer ?policy ?(user = false) ?mode url =
   let accept = match dest with
     | Document | Iframe -> "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
     | Image -> "image/png,image/svg+xml,image/*;q=0.8,*/*;q=0.5"
@@ -79,7 +112,7 @@ let fetch_headers ~dest ?referrer ?(user = false) ?mode url =
   (* (a navigation: Upgrade Insecure Requests' header, as Fetch's main
      fetch adds it to a navigation request) *)
   @ (if navigating then [ "Upgrade-Insecure-Requests", "1" ] else [])
-  @ (match referer ~referrer url with Some r -> [ "Referer", r ] | None -> [])
+  @ (match referer ?policy ~referrer url with Some r -> [ "Referer", r ] | None -> [])
   @ (if Url.scheme_of url = Some "https" then
        [ "Sec-Fetch-Dest", dest_name; "Sec-Fetch-Mode", mode; "Sec-Fetch-Site", site ]
        @ (if navigating && user then [ "Sec-Fetch-User", "?1" ] else [])

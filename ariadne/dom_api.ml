@@ -88,6 +88,7 @@ type t = {
   canvases : (int, int * int * string * int) Hashtbl.t;   (* canvases' bitmaps as last drawn, by node id: width, height, RGBA, generation (canvas_lock) *)
   mutable set_scroll : Dom.node -> int -> int -> unit;   (* a scroll container's offsets set (the window's) *)   (* an img's: complete (1/0), natural width, height, its current URL (the window's) *)
   images_watched : (int, Dom.node) Hashtbl.t;   (* imgs given a src out of the document (new Image()): fetched too *)
+  images_restart : (int, Dom.node) Hashtbl.t;   (* imgs a relevant mutation asks to update their image data again *)
   mutable navigation : (string * bool) option;  (* a script asked to go to a URL (replacing this page or not) *)
   mutable target_navs : (string * string) list;  (* ... another navigable to go to one (a cross-origin window's location): its target ("frame:" a handle, "parent", "top"), the URL; the last first *)
   mutable opened : string list;              (* window.open's URLs, the last first: tabs to open *)
@@ -199,7 +200,7 @@ let sandbox_union a b = a @ List.filter (fun f -> not (List.mem f a)) b
 
 let create ?(cookies = ((fun () -> ""), ignore)) ?(fetch = fun _ -> failwith "NetworkError: no network here")
     ?(prefetch = ignore) ?(ready = fun _ -> true) ?(clock = fun () -> 0.) doc =
-  let t = { doc; cookies; fetch; fetches = Hashtbl.create 4; spawn = (fun f -> f ()); gone = false; sleep = ignore; prefetch; prefetch_module = ignore; caret = None; caret_range = None; sel_segments = []; clipboard_read = (fun () -> ""); clipboard_write = ignore; ready; nodes = Hashtbl.create 256; runtime_nodes = Hashtbl.create 256; downloads_asked = []; changed = false; image_state = (fun _ -> [ "1"; "0"; "0" ]); image_pixels = (fun _ -> []); decode_picture = (fun _ -> []); canvases = Hashtbl.create 2; set_scroll = (fun _ _ _ -> ()); images_watched = Hashtbl.create 4; geometry = no_geometry; version = 0; qcache = Hashtbl.create 64; qstamp = (-1, -1); parsed = 0; loading_restyled = false;
+  let t = { doc; cookies; fetch; fetches = Hashtbl.create 4; spawn = (fun f -> f ()); gone = false; sleep = ignore; prefetch; prefetch_module = ignore; caret = None; caret_range = None; sel_segments = []; clipboard_read = (fun () -> ""); clipboard_write = ignore; ready; nodes = Hashtbl.create 256; runtime_nodes = Hashtbl.create 256; downloads_asked = []; changed = false; image_state = (fun _ -> [ "1"; "0"; "0" ]); image_pixels = (fun _ -> []); decode_picture = (fun _ -> []); canvases = Hashtbl.create 2; set_scroll = (fun _ _ _ -> ()); images_watched = Hashtbl.create 4; images_restart = Hashtbl.create 4; geometry = no_geometry; version = 0; qcache = Hashtbl.create 64; qstamp = (-1, -1); parsed = 0; loading_restyled = false;
             navigation = None; target_navs = []; outbox = []; opened = []; activation = neg_infinity; sandbox = []; clock;
             start_worker = (fun _ _ -> failwith "no workers here"); end_worker = ignore; claim_port = ignore;
             ever_active = false; storage = (fun _ -> []); session_storage = (fun _ -> []); submit_request = None;
@@ -2021,6 +2022,74 @@ let take_changes () =
       Hashtbl.reset changes_by_op;
       String.concat ", " (List.map (fun (k, v) -> Printf.sprintf "%s %d" k v) l))
 
+(* the HTML Standard's relevant mutations of an img (4.8.4.3.5): those
+   that run "update the image data" again (its load or error event
+   again, the picture from the list of available images): its src,
+   srcset or sizes set (to the same value too) or removed (its width
+   not: WPT's relevant-mutations-lazy); its CORS settings or referrer
+   policy attribute's state changed; inserted into or removed from a
+   picture parent (moved within one too); adopted; its picture parent's
+   source before it inserted or removed, or its srcset, sizes, media or
+   type set or removed. Asked of the operation before it runs, done after
+   it (None: none can be) *)
+let image_mutations t op args =
+  let node_opt n = try Some (node t n) with _ -> None in
+  let restart (img : Dom.node) =
+    if debug_queries then !slow_query_log (Printf.sprintf "img %d: update the image data again (%s)" img.Dom.id op);
+    let u = owner_of t img in
+    Hashtbl.replace u.images_restart img.id img; Hashtbl.replace u.images_watched img.id img in
+  let in_picture (x : Dom.node) = match x.parent with Some p -> Dom.is_html p "picture" | None -> false in
+  (* (a source's: the imgs after it in its picture parent) *)
+  let imgs_after (x : Dom.node) =
+    match x.parent with
+    | Some p when Dom.is_html p "picture" ->
+      let rec go = function [] -> [] | c :: rest -> if c == x then List.filter (fun y -> Dom.is_html y "img") rest else go rest in
+      go (Dom.children p)
+    | _ -> [] in
+  let cors v = match v with None -> 0 | Some v when String.lowercase_ascii v = "use-credentials" -> 2 | Some _ -> 1 in
+  match op, args with
+  | ("setAttr" | "removeAttr" | "toggleAttr"), n :: k :: _ ->
+    (match node_opt n with
+     | Some e when Dom.is_html e "img" || Dom.is_html e "source" ->
+       let k = String.lowercase_ascii k in
+       let old = Dom.attr e k in
+       Some (fun () ->
+           let now = Dom.attr e k in
+           let set = op = "setAttr" || now <> old in
+           if Dom.is_html e "img" then begin
+             if (set && List.mem k [ "src"; "srcset"; "sizes" ])
+             || (k = "crossorigin" && cors old <> cors now)
+             || (k = "referrerpolicy" && Request.policy_of_attr old <> Request.policy_of_attr now)
+             then restart e
+           end
+           else if set && List.mem k [ "srcset"; "sizes"; "media"; "type" ] then List.iter restart (imgs_after e))
+     | _ -> None)
+  | "adopt", [ _; n ] ->
+    (match node_opt n with Some e when Dom.is_html e "img" -> Some (fun () -> restart e) | _ -> None)
+  | ("insert" | "replaceChild" | "removeChild" | "remove" | "replaceAll"), _ ->
+    let ids = match op, args with
+      | "insert", _ :: c :: _ -> [ c ]
+      | "replaceChild", [ _; nw; old ] -> [ nw; old ]
+      | ("removeChild" | "replaceAll"), [ _; c ] -> [ c ]
+      | "remove", [ n ] -> [ n ]
+      | _ -> [] in
+    let nodes = List.filter_map node_opt ids in
+    (* (a fragment's children: those moved; replaceAll's old children too) *)
+    let nodes = List.concat_map (fun (x : Dom.node) ->
+        match x.kind with Dom.Fragment -> Dom.children x | _ -> [ x ]) nodes
+                @ (match op, args with
+                    | "replaceAll", p :: _ -> (match node_opt p with Some p -> Dom.children p | None -> [])
+                    | _ -> []) in
+    let nodes = List.filter (fun (x : Dom.node) -> Dom.is_html x "img" || Dom.is_html x "source") nodes in
+    if nodes = [] then None else begin
+      let before = List.map (fun (x : Dom.node) -> (x, in_picture x, if Dom.is_html x "source" then imgs_after x else [])) nodes in
+      Some (fun () ->
+          List.iter (fun ((x : Dom.node), was, imgs) ->
+              if Dom.is_html x "img" then (if was || in_picture x then restart x)
+              else (List.iter restart imgs; List.iter restart (imgs_after x))) before)
+    end
+  | _ -> None
+
 (* the DOM Standard's exceptions, as the script will throw them *)
 let call_measured t op args =
   (* an input's type changed by an attribute change: its type change steps *)
@@ -2055,7 +2124,9 @@ let call_measured t op args =
          | exception _ -> op)
       | "removeChild", [ _; c ] -> (match node t c with e -> "removeChild " ^ node_name e | exception _ -> op)
       | _ -> op in
+    let images = image_mutations t op args in
     let r = call_ t op args in
+    Option.iter (fun f -> f ()) images;
     if t.version <> v0 then mark_dirt ?old:old_attr t op args;
     (* (the operations that changed the tree, counted: the trace's) *)
     if t.version <> v0 then

@@ -722,6 +722,14 @@ let item_same a b = a == b || match a, b with
    carousel bar: 13 ms a frame painted whole, mynos-3a9g.83) *)
 let rec has_frame (items : item array) =
   Array.exists (function Frame _ -> true | Group g -> has_frame g.items | _ -> false) items
+(* an iframe's content box in a page, as it is drawn: its frame's viewport *)
+let frame_size (page : page) (n : Dom.node) =
+  let rec go items = Array.fold_left (fun acc it -> match acc, it with
+      | Some _, _ -> acc
+      | None, Frame f when f.node == n -> Some (f.w, f.h)
+      | None, Group g -> go g.items
+      | None, _ -> None) None items in
+  go page.items
 let damage (a : page) (b : page) =
   if Array.length a.items <> Array.length b.items || a.height <> b.height || a.background <> b.background
      || a.canvas <> b.canvas then None
@@ -1186,7 +1194,7 @@ let decodable_type t =
    [vh]): of its <picture>, the first <source> before it whose media
    holds, of a type imaged decodes, with a srcset; else its own srcset
    (with its src) or src *)
-let img_choice ?(vw = 1024) ?(vh = 768) ?width (n : Dom.node) =
+let img_url_choice ?(vw = 1024) ?(vh = 768) ?width (n : Dom.node) =
   let attr (x : Dom.node) k = match Dom.attr x k with Some v when String.trim v <> "" -> Some (String.trim v) | _ -> None in
   (* sizes=auto (the img's own sizes, a <source>'s too): a loading=lazy
      img's width ([width]: as laid out; else its width attribute, else
@@ -1236,6 +1244,27 @@ let img_choice ?(vw = 1024) ?(vh = 768) ?width (n : Dom.node) =
        | Some c -> Some c
        | None -> Option.map (fun u -> (u, 1.)) (attr n "src"))
     | None -> Option.map (fun u -> (u, 1.)) (attr n "src")
+
+(* an img's picture, as it is asked for and kept (the HTML Standard's
+   list of available images: by URL and CORS mode): its URL, after its
+   CORS settings attribute's state (2.5.4) when it has one, "\001a"
+   Anonymous (any value but use-credentials, the empty one too), "\001u"
+   Use Credentials; no attribute, No CORS, the URL alone (that of a
+   background, of a poster) *)
+let pic_key (n : Dom.node) url =
+  match Dom.attr n "crossorigin" with
+  | None -> url
+  | Some v when String.lowercase_ascii v = "use-credentials" -> "\001u" ^ url
+  | Some _ -> "\001a" ^ url
+(* a picture's key taken apart: its CORS mode (None: no-cors; Some true:
+   with credentials), its URL *)
+let pic_request key =
+  if String.length key >= 2 && key.[0] = '\001' then
+    (Some (key.[1] = 'u'), String.sub key 2 (String.length key - 2))
+  else (None, key)
+
+let img_choice ?vw ?vh ?width n =
+  Option.map (fun (u, d) -> (pic_key n u, d)) (img_url_choice ?vw ?vh ?width n)
 
 let img_source ?vw ?vh ?width n = Option.map fst (img_choice ?vw ?vh ?width n)
 
@@ -5226,24 +5255,35 @@ let union a b =
 (* by element: its block box (the last laid out), its fragments' union *)
 (* [ublocks], [uinline]: the laid out boxes (before transforms) of those
    a transform maps (hu) *)
+(* [clips]: the clip its box is drawn in (its overflow ancestors'), on the
+   page, x0 y0 x1 y1 *)
 type index = { blocks : (int, rect) Hashtbl.t; inline : (int, rect) Hashtbl.t;
-               ublocks : (int, rect) Hashtbl.t; uinline : (int, rect) Hashtbl.t }
+               ublocks : (int, rect) Hashtbl.t; uinline : (int, rect) Hashtbl.t;
+               clips : (int, int * int * int * int) Hashtbl.t }
 
 let index page =
   let blocks = Hashtbl.create 1024 and inline = Hashtbl.create 1024 in
-  let ublocks = Hashtbl.create 16 and uinline = Hashtbl.create 16 in
+  let ublocks = Hashtbl.create 16 and uinline = Hashtbl.create 16 and clips = Hashtbl.create 64 in
   let laid h = match h.hu with Some (x, y, w, hh) -> Some { rx = x; ry = y; rw = w; rh = hh } | None -> None in
   Array.iter (fun h ->
       Hashtbl.replace blocks h.hnode.Dom.id { rx = h.hx; ry = h.hy; rw = h.hw; rh = h.hh };
+      (match h.hclip with Some c -> Hashtbl.replace clips h.hnode.Dom.id c | None -> ());
       match laid h with Some r -> Hashtbl.replace ublocks h.hnode.Dom.id r | None -> Hashtbl.remove ublocks h.hnode.Dom.id) page.hits;
   Array.iter (fun h ->
       let r = { rx = h.hx; ry = h.hy; rw = h.hw; rh = h.hh } in
+      (match h.hclip with
+       | Some c when not (Hashtbl.mem blocks h.hnode.Dom.id) -> Hashtbl.replace clips h.hnode.Dom.id c
+       | _ -> ());
       Hashtbl.replace inline h.hnode.Dom.id
         (match Hashtbl.find_opt inline h.hnode.id with Some u -> union u r | None -> r);
       let lr = Option.value (laid h) ~default:r in
       Hashtbl.replace uinline h.hnode.Dom.id
         (match Hashtbl.find_opt uinline h.hnode.id with Some u -> union u lr | None -> lr)) page.frags;
-  { blocks; inline; ublocks; uinline }
+  { blocks; inline; ublocks; uinline; clips }
+
+(* the clip an element's box is drawn in, if any (its scroll containers',
+   overflow's) *)
+let element_clip idx (n : Dom.node) = Hashtbl.find_opt idx.clips n.Dom.id
 
 (* an element's box: its block box, else the union of its own and its
    descendants' inline fragments (None: not laid out, display: none...);
