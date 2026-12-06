@@ -8,7 +8,7 @@ MYNOS = ../mynos-lib/ocaml/mynos.cmi ../mynos-lib/ocaml/mynos.cma \
 PROGRAMS = gui.byte welcome.byte clock.byte services.byte terminal.byte recordings.byte files.byte \
 	tour.byte log_window.byte \
 	system.byte \
-	agent_window.byte ask.byte text.byte wifi_window.byte approvals.byte
+	agent_window.byte ask.byte text.byte wifi_window.byte approvals.byte agents.byte
 
 all: $(PROGRAMS)
 
@@ -27,6 +27,10 @@ tour.byte: tour.ml lesson.cmo $(MYNOS)
 # the Approvals window (mynos-hhmr.7)
 approvals.byte: approvals_window.ml $(MYNOS)
 	$(OCAMLC) mynos.cma -o $@ approvals_window.ml
+
+# the Agents window (mynos-hhmr.13)
+agents.byte: agents_window.ml $(MYNOS)
+	$(OCAMLC) mynos.cma -o $@ agents_window.ml
 
 # Ask MyNOS: the agent window, which knows itself by its name
 ask.byte: agent_window.byte

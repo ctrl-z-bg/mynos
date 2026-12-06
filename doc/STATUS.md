@@ -286,7 +286,11 @@ All services are linked statically against `libmynos` and placed at
   machines, taken by whichever agentd fits them (`AGENT_BOARD`), held by
   a lease (a fallen machine's task open again), a note under a task
   reaching its model, as agent/1's tell; `board`, `agent -B`, `/board`
-  (mynos-hhmr.12, .11). The distributed agents' decisions:
+  (mynos-hhmr.12, .11). The Agents window (`agents.byte`, the MyNOS
+  menu's Agents, beside Approvals): the network's agents live, a column
+  per machine with its tasks and the tokens they used, the board as a
+  tree, what changed, the measures and Stop everything; `agents --once`
+  (mynos-hhmr.13). The distributed agents' decisions:
   `doc/decisions/agents.md`. The `llm` command (`llm -l`, `llm -p
   PROFILE -v QUESTION`). `ask REQUEST` in `sh`: the model proposes a
   command line (tool `propose_command`), `sh` runs it once the user says
@@ -4113,6 +4117,19 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   result posted; the agent's board tools within its budget; the stop
   dropping the board's task; the fake bridge: a note's author. Suites: i386 271 ok,
   x86-64 277 ok.
+- **2026-12-06** — The Agents window (mynos-hhmr.13, first half; branch
+  `agents`): the owner's wish, a monitor of the network's agents in a
+  window like System's. A column per machine whose agent answers (its
+  card; the tokens its tasks used, a bar against the busiest; its tasks
+  by state; a line from the machine that gave a running one), the board
+  as a tree, a log of what changed, the measures (tasks running, done,
+  stopped, tokens, today's cost here, questions waiting), Approvals and
+  Stop everything (two clicks). It reads card, tasks and the board's
+  changes from a domain every 2 s, renewing no lease. The MyNOS menu
+  gains Approvals and Agents (Exit and Shut down 44 px lower: the GUI
+  lane's clicks moved). `agents --once`: the same as text, checked in
+  the network test; the window checked in lane d. Suites: i386 271
+  ok; x86-64 276 ok, the sound check (mynos-m1kl) passing alone.
 - **2026-12-06** — The network test's machine has 64 MB on the i386 too
   (it had 48): after main's contract net (mynos-hhmr.10) was merged into
   next, llmd ran out of 48 MB there, and the four agentd checks after it

@@ -57,6 +57,9 @@ agentd.byte: ../../services/agentd/agentd.byte
 boardd.byte: ../../services/board/boardd.byte
 	cp $< $@
 
+agents.byte: ../../gui/agents.byte
+	cp $< $@
+
 fakebridge.byte: fakebridge.ml $(MYNOS)
 	$(OCAMLC) -I +unix -I +threads -noautolink mynos.cma unix.cma threads.cma -o $@ fakebridge.ml
 
@@ -67,7 +70,7 @@ ask-no.txt:
 	echo n > $@
 
 FILES = init.byte net_child.byte ocamlrun netd cacert.pem llmd.byte llm-test.env \
-	sh.byte ask-yes.txt ask-no.txt agent.byte tmpfs.byte sockets approvalsd.byte telegramd.byte fakebridge.byte agentd.byte boardd.byte
+	sh.byte ask-yes.txt ask-no.txt agent.byte tmpfs.byte sockets approvalsd.byte telegramd.byte fakebridge.byte agentd.byte boardd.byte agents.byte
 
 ramdisk.dsk: $(FILES)
 	../../services/fs/memrofs/tool/createDisk $(FILES) >/dev/null

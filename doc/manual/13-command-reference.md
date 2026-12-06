@@ -228,6 +228,22 @@ taken is held by a lease: if its taker falls silent it is open again.
 
 ---
 
+### AGENTS
+
+**Purpose** The Agents window: the agents of the network of machines at
+work, live. **Syntax** `agents [-b BOARD]`; `agents --once [-b BOARD]`.
+**Type** Program (`/agents.byte`), graphical (the MyNOS menu's Agents).
+
+**Description** A column for each machine whose agent answers (agentd
+here, `MACHINE/agent` imported), with its card, the tokens its tasks
+used and its tasks by state; the board as a tree; a log of what
+changed; the measures (tasks running, done, stopped, tokens, today's
+cost here, questions waiting) and Stop everything (two clicks). It only
+reads. `--once`: the same as text, in the console. **See also** AGENTD,
+BOARD, APPROVE; chapter 12, 12.12.
+
+---
+
 ### APPS
 
 **Purpose** The Applications window: the installed packages that open a
