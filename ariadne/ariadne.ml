@@ -362,6 +362,7 @@ let image_pixels_ref : (loaded -> Dom.node -> string list) ref = ref (fun _ _ ->
 let decode_picture_ref : (string -> string list) ref = ref (fun _ -> [])
 let set_scroll_ref : (loaded -> Dom.node -> int -> int -> unit) ref = ref (fun _ _ _ _ -> ())
 let frame_window_ref : (loaded -> Scripts.session -> Dom.node -> string list) ref = ref (fun _ _ _ -> [])
+let frame_views_ref : (loaded -> Scripts.session -> unit -> string list) ref = ref (fun _ _ () -> [])
 let window_step_ref : (loaded -> string -> string -> string list) ref = ref (fun _ _ _ -> [])
 (* the scripts the keys go to: those of the page or frame the focus is in,
    as the user's presses and the scripts' focus() moved it (an editor in a
@@ -379,6 +380,7 @@ let hook_session l (ss : Scripts.session) =
   ss.Scripts.fresh <- (fun () -> 1_000_000 * l.scroll_gen);
   ss.Scripts.dom.frame_realm <- realm_frame_ref.contents l ss;
   ss.Scripts.dom.frame_window <- frame_window_ref.contents l ss;
+  ss.Scripts.dom.frame_views <- frame_views_ref.contents l ss;
   ss.Scripts.dom.window_step <- window_step_ref.contents l;
   ss.Scripts.dom.sheet_text <- (fun n ->
       match Dom.attr n "href" with
@@ -429,6 +431,31 @@ let preload_scan text =
    window draws it (their resize steps: none for the first) *)
 let fetch_width = ref 878
 and fetch_height = ref 600
+
+(* a frame's viewport: its iframe's content box as last drawn; before
+   it is, as its parent's last layout lays it out (None: not laid out yet) *)
+let frame_view (f : frame) =
+  if f.started then Some (f.fw, f.fh)
+  else match f.fpage.last with
+    | None -> None
+    | Some p ->
+      (match f.fsized with
+       | Some q when q == p -> ()
+       | _ ->
+         f.fsized <- Some p;
+         (match Layout.frame_size p f.felement with Some (w, h) -> f.fw <- w; f.fh <- h | None -> ()));
+      Some (f.fw, f.fh)
+
+(* the viewport a page's imgs choose their sources for (srcset's,
+   picture's media): its own; a frame's (frame_view), the window's *)
+let img_view l = match l.up, l.session with
+  | Some f, s ->
+    (match frame_view f, s with
+     | Some v, _ -> v
+     | None, Some s when fst s.Scripts.view > 0 && snd s.view > 0 -> s.view
+     | None, _ -> (f.fw, f.fh))
+  | None, Some s when fst s.Scripts.view > 0 && snd s.view > 0 -> s.view
+  | None, _ -> (!fetch_width, !fetch_height)
 
 let load ?post ?html ?base_url ?framed ?frame ?(tab = 0) ?parent ?agent ?(sandbox = []) ?early ?committed ?(progress = Loader.new_progress ()) ?on_download ?referrer ?user url =
   let t0 = now () in
@@ -621,7 +648,12 @@ let load ?post ?html ?base_url ?framed ?frame ?(tab = 0) ?parent ?agent ?(sandbo
   let doc_url = match Url.strip_fragment response.url, Url.strip_fragment (Url.of_typed url) with
     | (_, None), (_, Some f) when html = None -> response.url ^ "#" ^ f
     | _ -> response.url in
-  let scripts = Scripts.run ~progress ?framed ~tab ?parent ?agent ~sandbox ?parser ~parsed ~around ~shown:show ~on_session ~scroll_of ~log:(fun m -> trace "%s" m) ~url:doc_url ~base ~width:!fetch_width ~height:!fetch_height
+  (* (its viewport: a frame's own, its iframe's box in its parent's
+     layout; its media queries, innerWidth, from the start) *)
+  let view = match frame with
+    | Some f -> (match frame_view f with Some v -> v | None -> (f.fw, f.fh))
+    | None -> (!fetch_width, !fetch_height) in
+  let scripts = Scripts.run ~progress ?framed ~tab ?parent ?agent ~sandbox ?parser ~parsed ~around ~shown:show ~on_session ~scroll_of ~log:(fun m -> trace "%s" m) ~url:doc_url ~base ~width:(fst view) ~height:(snd view)
       ~fetch:fetch_script ~async_source ~cookies_get:Loader.script_cookies ~cookies_set:Loader.script_set_cookie
       (* (the parser's own sheets, the preload scanner's, waited for: the
          HTML Standard's script-blocking style sheets, a script seeing the
@@ -681,30 +713,6 @@ let resolve_pic l src =
   | None, u -> resolve u
   | Some _, u -> String.sub src 0 2 ^ resolve u
 
-(* a frame's viewport: its iframe's content box as last drawn; before
-   it is, as its parent's last layout lays it out (None: not laid out yet) *)
-let frame_view (f : frame) =
-  if f.started then Some (f.fw, f.fh)
-  else match f.fpage.last with
-    | None -> None
-    | Some p ->
-      (match f.fsized with
-       | Some q when q == p -> ()
-       | _ ->
-         f.fsized <- Some p;
-         (match Layout.frame_size p f.felement with Some (w, h) -> f.fw <- w; f.fh <- h | None -> ()));
-      Some (f.fw, f.fh)
-
-(* the viewport a page's imgs choose their sources for (srcset's,
-   picture's media): its own; a frame's (frame_view), the window's *)
-let img_view l = match l.up, l.session with
-  | Some f, s ->
-    (match frame_view f, s with
-     | Some v, _ -> v
-     | None, Some s when fst s.Scripts.view > 0 && snd s.view > 0 -> s.view
-     | None, _ -> (f.fw, f.fh))
-  | None, Some s when fst s.Scripts.view > 0 && snd s.view > 0 -> s.view
-  | None, _ -> (!fetch_width, !fetch_height)
 
 (* a page's origin, serialized: its URL's ("https://host[:port]") for
    http(s); a srcdoc's or about:blank's, its parent's (its base); else
@@ -1629,7 +1637,13 @@ let frame_window l (ps : Scripts.session) (node : Dom.node) =
       [ "ctx"; string_of_int s.cx.Js.id ]
     | Some ({ js = None; scripts_done = true; _ } as c) when origin_of c = ps.Scripts.origin && ps.origin <> "null" ->
       (* a same-origin page with no scripts: its realm made now, in the
-         parent's runtime (the parent's script runs the prelude in it) *)
+         parent's runtime (the parent's script runs the prelude in it), at
+         its iframe's size in the parent's layout as it is now (an iframe
+         its script just made and sized) *)
+      let page, _ = ps.Scripts.layout () in
+      (match Layout.frame_size page f.felement with
+       | Some (w, h) when w > 0 && h > 0 -> f.fw <- w; f.fh <- h
+       | _ -> ());
       let s = Scripts.realm_session ~parent:ps ~url:c.response.url ~width:f.fw ~height:f.fh c.doc in
       s.Scripts.dom.sandbox <- c.sandbox;
       c.session <- Some s; c.js <- Some s;
@@ -1641,6 +1655,32 @@ let frame_window l (ps : Scripts.session) (node : Dom.node) =
     | _ -> []
 
 let () = frame_window_ref := frame_window
+
+(* the HTML Standard's "update the rendering", for a page's frames (its
+   scripts', before their animation frame callbacks): each frame's
+   viewport its iframe's box in the page's layout as it is now; one that
+   changed, its new size given, the contexts of those in the page's agent
+   returned (the prelude runs their resize steps and their media queries'
+   report now, as the same rendering update does); another agent's, its
+   resize steps by its own thread *)
+let frame_views l (ss : Scripts.session) () =
+  if Hashtbl.length l.frames = 0 then []
+  else begin
+    let page, _ = ss.Scripts.layout () in
+    Hashtbl.fold (fun _ f acc ->
+        match Mutex.protect frames_lock (fun () -> f.child) with
+        | Some { session = Some cs; _ } when not cs.Scripts.closed ->
+          (match Layout.frame_size page f.felement with
+           | Some (w, h) when w > 0 && h > 0 && (w, h) <> cs.Scripts.view ->
+             if debug then trace "frame %s: its viewport %dx%d -> %dx%d (its parent's rendering)" (match f.child with Some c -> c.response.url | None -> "") (fst cs.view) (snd cs.view) w h;
+             cs.view <- (w, h); f.fw <- w; f.fh <- h;
+             if cs.realm_of >= 0 && cs.cx.Js.id >= 0 then string_of_int cs.cx.Js.id :: acc
+             else (Scripts.post cs (fun () -> Scripts.resized cs); acc)
+           | _ -> acc)
+        | _ -> acc) l.frames []
+  end
+
+let () = frame_views_ref := frame_views
 
 (* the HTML Standard's windows of a tab, for a page's scripts (a
    cross-origin window's proxy, a message's source): the top's, or a
@@ -4236,7 +4276,14 @@ let window first =
                    | _ -> ());
                   f.fscroll <- max 0 (min f.fscroll (cp.height - h));
                   (match c.session with
-                   | Some s when locked -> s.Scripts.view <- (w, h); Scripts.scrolled_to s (0, f.fscroll)
+                   | Some s when locked ->
+                     (* (its iframe resized: its window's resize steps, as the
+                        window's, media queries looked at again) *)
+                     let before = s.Scripts.view in
+                     s.Scripts.view <- (w, h);
+                     if debug && before <> (w, h) then trace "frame %s: its viewport %dx%d -> %dx%d" c.response.url (fst before) (snd before) w h;
+                     if before <> (0, 0) && before <> (w, h) then Scripts.resized s;
+                     Scripts.scrolled_to s (0, f.fscroll)
                    | _ -> ());
                   let cox = sx and coy = sy - f.fscroll in
                   let cp0 = cp in

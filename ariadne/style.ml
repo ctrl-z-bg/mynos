@@ -2498,6 +2498,12 @@ table { font-weight: initial; font-style: initial; font-size: initial; line-heig
 
 (* the HTML attributes that act as CSS (the rendering section's
    "presentational hints"): author origin, specificity 0, before the rest *)
+(* the attributes [hints] reads (an element's, a table's for its cells):
+   a change of one, the element's subtree styled again, no selector naming
+   it (an iframe's height attribute set: its box, its window's viewport) *)
+let hint_attributes = [ "fill"; "stroke"; "stroke-width"; "color"; "bgcolor"; "text"; "size"; "align";
+                        "width"; "height"; "border"; "cellpadding"; "nowrap" ]
+
 let hints (n : Dom.node) =
   let a = Dom.attr n in
   let d name value = { name; value = Css.parse_values value; important = false } in
@@ -3159,6 +3165,8 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
       Hashtbl.iter (fun _ ((e : Dom.node), l) ->
           List.iter (fun (name, old) ->
               let now = Dom.attr e name in
+              (* (a presentational hint's: its subtree) *)
+              if List.mem name hint_attributes && now <> old then Hashtbl.replace roots e.id e;
               let tokens v = List.filter (fun x -> x <> "") (String.split_on_char ' ' (Option.value v ~default:"")) in
               let keys = match name with
                 | "class" ->

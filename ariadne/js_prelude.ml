@@ -200,7 +200,7 @@ let source = {js|
     $pendingTimers = privateName("__pendingTimers"), $perfCss = privateName("__perfCss"),
     $pointer = privateName("__pointer"), $portMessage = privateName("__portMessage"),
     $random = privateName("__random"), $latin1Bytes = privateName("__latin1Bytes"), $realm = privateName("__realm"), $historyOps = privateName("__historyOps"), $realmGlobal = privateName("__realmGlobal"),
-    $relaid = privateName("__relaid"), $resized = privateName("__resized"),
+    $relaid = privateName("__relaid"), $resized = privateName("__resized"), $mqReport = privateName("__mqReport"), $viewResized = privateName("__viewResized"),
     $resolveModule = privateName("__resolveModule"), $runModule = privateName("__runModule"),
     $runModuleScript = privateName("__runModuleScript"), $runTimers = privateName("__runTimers"),
     $scrolled = privateName("__scrolled"), $sid = privateName("__sid"), $submitFrom = privateName("__submitFrom"),
@@ -11948,6 +11948,12 @@ let source = {js|
   // the viewport resized (the window's): the resize steps, at the next frame
   let resizePending = false;
   g[$resized] = () => { resizePending = true; g[$wantFrame](); };
+  // (a frame's viewport resized by its parent's rendering update: its
+  // resize steps and media queries' report, in that update)
+  g[$viewResized] = () => {
+    const ev = new Event("resize"); ev[$byUser] = true; g.dispatchEvent(ev);
+    if (g[$mqReport]) g[$mqReport]();
+  };
   function runFrame() {
     rafTimer = 0;
     frameStable = false;
@@ -11964,6 +11970,15 @@ let source = {js|
   }
   function frameRest() {
     if (resizePending) { resizePending = false; const ev = new Event("resize"); ev[$byUser] = true; g.dispatchEvent(ev); }
+    // (then CSSOM View's "evaluate media queries and report changes")
+    if (g[$mqReport]) g[$mqReport]();
+    // (the same rendering update for its frames of this agent: those whose
+    // viewport its layout changed, their resize steps and report now)
+    if (typeof g[$realmGlobal] === "function")
+      for (const id of D("frameViews")) {
+        const cw = g[$realmGlobal](+id);
+        if (cw && typeof cw[$viewResized] === "function") cw[$viewResized]();
+      }
     if (g[$fsEvents]) g[$fsEvents]();
     const t = timelineNow(), list = rafs.splice(0);
     frameHeld++;
@@ -14604,15 +14619,34 @@ let source = {js|
   };
   g.CSSStyleDeclaration = CSSStyleDeclaration;
   // matchMedia: a MediaQueryList, its query evaluated by the cascade's own
-  // test against the viewport as it is now
+  // test against the viewport as it is now. CSSOM View's "evaluate media
+  // queries and report changes" (the rendering's update, after the resize
+  // steps): each one whose matches changed since, a change event
+  // (MediaQueryListEvent), in the order they were made; kept weakly
+  const mqlLast = new WeakMap(), mqls = [];
   class MediaQueryList extends EventTarget {
-    constructor(q) { super(); this.media = String(q); this.onchange = null; }
+    constructor(q) {
+      super(); this.media = String(q); this.onchange = null;
+      mqlLast.set(this, this.matches);
+      mqls.push(typeof WeakRef === "function" ? new WeakRef(this) : { deref: () => this });
+    }
     get matches() { return D("matchMedia", this.media)[0] === "1"; }
     addListener(f) { this.addEventListener("change", f); }
     removeListener(f) { this.removeEventListener("change", f); }
   }
   g.MediaQueryList = MediaQueryList;
   g.matchMedia = q => new MediaQueryList(q);
+  g[$mqReport] = () => {
+    for (let i = 0; i < mqls.length; i++) {
+      const m = mqls[i].deref();
+      if (!m) { mqls.splice(i--, 1); continue; }
+      const now = m.matches;
+      if (now !== mqlLast.get(m)) {
+        mqlLast.set(m, now);
+        m.dispatchEvent(new g.MediaQueryListEvent("change", { media: m.media, matches: now }));
+      }
+    }
+  };
   // Storage (the HTML Standard's): localStorage the origin's (Ariadne
   // keeps it for every page of the origin), sessionStorage the origin's in
   // this tab (its frames', its pages' as it navigates); its items as
