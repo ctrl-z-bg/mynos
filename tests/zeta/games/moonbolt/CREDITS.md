@@ -9,7 +9,8 @@ sprites, from the originals in `src/`.
 | `kenney_1bit_platformer.png` (the pack's `monochrome_tilemap_transparent_packed.png`) | the ground (the rock), the floating platforms, the crates, the spikes, the trees and grass, the sign, the exit door; the hero (the round-eared creature), the crabs, the blobs, the bats, the gems, the puffs | Kenney (www.kenney.nl), "1-Bit Platformer Pack" | CC0 (public domain); `kenney_license.txt` | <https://kenney.nl/assets/1-bit-platformer-pack> |
 
 Made for Moonbolt (MIT, as the other examples): the levels (`levels.py`:
-`level1.csv` to `level3.csv`, `spawns.csv`, `flags.csv`), the moonbolt
+`level1.csv` to `level3.csv`, `spawns.csv`, `flags.csv`; the title scene
+`title.csv` and its big letters), the moonbolt
 (`bolt.png`), the converters.
 
 ## The music

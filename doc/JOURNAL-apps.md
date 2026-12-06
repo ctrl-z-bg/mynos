@@ -4313,3 +4313,37 @@ period (the same at every phase: never drawn again). Now 25 Hz (174 of 185
 changes 2 frames apart), ~90 kT a step.
 **Lesson.** "Every N frames" means from the start of the last step, not N
 waits after it.
+
+## 2026-12-06 — Moonbolt's search: three ways to stand still (mynos-3rsx.53.4)
+
+**Symptom.** The beam search for Moonbolt's recorded run stayed for
+thousands of segments at the first pit (progress ~330 pixels), or at a
+progress no input could explain.
+**Diagnosis.** Three causes, one under the other. (1) Walking left past
+the screen's edge, the hero's x (a u8) wrapped to ~250, which the view's
+follow took for the far right: the view jumped on, the hero with it. (2)
+A state saved and loaded did not go on as the machine would have: the
+Spectrum emulator's `load` takes a snapshot's first interrupt as already
+served (a .z80's first frame has none) and sets the frame's T-state to
+0, and a .z80 keeps no HALT: a CPU halted at the save, its PC on the
+HALT, took the interrupt before the HALT and halted again for a whole
+frame. The game (its steps counted from the frame counter) went a frame
+off the run that had not stopped: the search found moves that worked only
+across loads (a test: the same run straight on and saved at frame 150,
+the RAM compared frame by frame). (3) The search kept one candidate a
+place, the place its x: a jump and a walk at the same x were the same
+place, the walk kept, the jump dropped for good (its state file deleted),
+so no backtracking could find it. And most enemies never came: a column
+just in the view was 248..256 pixels on, and spawn_ahead skipped for good
+what it could not place under 248.
+**Fix.** The hero kept inside the screen; the enemies born at x 240 at
+most (moonbolt.zt). Spectrum.load_state (packages/zxspectrum: load, the
+next interrupt still to come, the frame's T-state and the HALT from
+FILE.ft, which save_state now writes beside the .z80; Z80.set_halted in
+packages/retro) for states written by save_state: the same RAM as the
+straight run for 1350 frames. The search's place its x and its height,
+its rank the progress plus 3 pixels a point of score (a run that shoots).
+**Lesson.** A search is a test of the game: what it cannot do points at
+a bug, in the game or in the tools, before it points at the search. And
+a saved state must resume exactly where the machine was, interrupts
+included, or every run found through it is suspect.

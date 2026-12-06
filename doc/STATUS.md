@@ -4061,3 +4061,12 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   start(level, x)/stop, `tick every N` counted from the last step's start
   (WaitTick), the Spectrum without spr_patterns, a bank-7 game's sprites
   in 4 shifts when the program passes 0xC000. ~90 kT a step at 25 Hz.
+- **2026-12-06** — Moonbolt (mynos-3rsx.53.4): a title scene (a fourth
+  map, still: the name in letters drawn for it, Kenney's tiles), sound
+  effects on the AY (jump, moonbolt, hit, gem, death), the levels' spikes
+  kept off the landing places, the hero kept inside the screen; its run
+  played (a beam search: the three levels, no life lost).
+  packages/zxspectrum: Spectrum.load_state, a saved state resumed exactly
+  (the next interrupt, the frame's T-state and the HALT, FILE.ft beside the
+  .z80); packages/retro: Z80.set_halted. The enemies spawned at the view's
+  edge (most were skipped).

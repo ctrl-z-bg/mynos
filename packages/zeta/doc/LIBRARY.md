@@ -625,7 +625,8 @@ Then each `flush sprites` (the scenes' loop, or `main`'s) draws the view
 at `x` on the hidden screen, only the cells whose pair changed, or that
 are not uniform when the view moved (a shadow a screen of the pair each
 cell shows), ORs the display list's sprites on it (`zx_spr`, moved there
-by `ula.draw_to`), marks their cells stale in that shadow, and posts the
+by `ula.draw_to`; only those wholly inside the view's rows: the HUD's rows
+are never drawn again), marks their cells stale in that shadow, and posts the
 screen; the frame interrupt shows it (port 0x7FFD bit 3). A flush while a
 screen waits to be shown draws nothing. Text and the HUD go on both
 screens (`ula.draw_to`).

@@ -270,7 +270,8 @@ zxp_stale:
 ;@@ zxp_frame
 ;@deps zxp_vars zxp_render zxp_stale zx_spr zx_ula_draw_to rt_dl_vars
 ; the flush of a game with a PixelScroll (instead of rt_dl_mux): the view
-; drawn on the hidden screen, the display list's sprites ORed on it (zx_spr
+; drawn on the hidden screen, the display list's sprites inside the view's
+; rows ORed on it (zx_spr
 ; moved there by ula.draw_to), their cells marked stale, the screen posted
 ; for the next frame interrupt (zxp_vblank). A frame posted and not yet
 ; shown: nothing (the game runs faster than its drawing); before start
@@ -296,6 +297,12 @@ zxp_frame:
     push hl
     ld a,(hl)
     inc a                       ; y
+    ; only a sprite inside the view's rows: above or under them (the HUD's
+    ; rows, never drawn again) it would stay
+    cp ZXP_TOP * 8
+    jr c,.sk
+    cp (ZXP_TOP + ZXP_ROWS) * 8 - 15
+    jr nc,.sk
     inc hl
     ld e,(hl)                   ; x
     inc hl
@@ -303,7 +310,7 @@ zxp_frame:
     inc hl
     ld b,(hl)                   ; colour
     call zx_spr
-    pop hl
+.sk:pop hl
     pop bc
     inc hl
     inc hl

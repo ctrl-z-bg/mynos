@@ -94,5 +94,12 @@ val load : t -> string -> string
     go to the ROM's LD-BYTES at once, through a trap on 0x0556; loading
     one resets the machine and types LOAD "" when the ROM is ready. *)
 
+val load_state : t -> string -> string
+(** A state written by [save_state] at a frame's end, to go on from: as
+    [load], with the next frame's interrupt still to come and the frame's
+    T-state and the CPU's HALT as they were (FILE.ft, written by
+    [save_state]). *)
+
 val save_state : t -> string -> unit
-(** A .z80 (version 3) or .sna, by its name. *)
+(** A .z80 (version 3) or .sna, by its name; and FILE.ft, the frame's
+    T-state and the CPU's HALT, for [load_state]. *)

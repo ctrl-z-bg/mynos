@@ -9,6 +9,15 @@
 # frames: 900
 # input: 60:SPACE 64: 100:RIGHT 200:RIGHT+M 204:RIGHT 260:RIGHT+SPACE 280:RIGHT 400:RIGHT+M 404:RIGHT
 # expect log: level 1
+# scenario: run
+# The three levels, played: no life lost, the crabs, blobs and bats
+# shot or jumped over, the gems on the way (a run found by a beam search over the
+# moves, each state in a fresh machine, replayed from the start).
+# frames: 4269
+# input: 60:SPACE 64: 101:RIGHT 281:RIGHT+SPACE 293:RIGHT 401:RIGHT+SPACE 413:RIGHT 437:RIGHT+SPACE 449:RIGHT 485:RIGHT+M 497:RIGHT+SPACE 509:RIGHT 545: 557:RIGHT 569: 581:LEFT 593:RIGHT+SPACE 605:RIGHT 689:RIGHT+SPACE 701:RIGHT 845:RIGHT+SPACE 857:RIGHT 881:RIGHT+SPACE 893:RIGHT 929:RIGHT+M 941:RIGHT 1037:RIGHT+SPACE 1049:RIGHT 1145:RIGHT+SPACE 1157:RIGHT 1205:RIGHT+SPACE 1217:RIGHT 1313:RIGHT+SPACE 1325:RIGHT 1349:RIGHT+SPACE 1361:RIGHT 1445:RIGHT+M 1457:RIGHT 1601:RIGHT+SPACE 1613:RIGHT 1649:RIGHT+SPACE 1661:RIGHT 1757:RIGHT+SPACE 1769:RIGHT+M 1781:RIGHT 1841:RIGHT+SPACE 1853:RIGHT+M 1865:RIGHT 1973:RIGHT+SPACE 1985:RIGHT 2045:RIGHT+SPACE 2057:RIGHT 2105:RIGHT+SPACE 2117:RIGHT 2153:RIGHT+M 2165:RIGHT 2309:RIGHT+SPACE 2321:RIGHT 2369:RIGHT+M 2381:RIGHT 2525:RIGHT+SPACE 2537:RIGHT 2561:RIGHT+M 2573:RIGHT 2669:RIGHT+SPACE 2681:RIGHT 2705:RIGHT+SPACE 2717:RIGHT 2753:RIGHT+SPACE 2765:RIGHT 2921:RIGHT+SPACE 2933:RIGHT+SPACE+M 2945:RIGHT 3005:RIGHT+SPACE+M 3017:RIGHT 3101:RIGHT+SPACE 3113:RIGHT 3149:RIGHT+SPACE 3161:RIGHT 3221:RIGHT+SPACE 3233:RIGHT 3245:RIGHT+M 3257:RIGHT 3317:RIGHT+M 3329:RIGHT 3425:RIGHT+SPACE 3437:RIGHT 3461:RIGHT+M 3473:RIGHT 3593:RIGHT+SPACE 3605:RIGHT 3677:RIGHT+SPACE 3689:RIGHT+M 3701:RIGHT 3797:RIGHT+SPACE 3809:RIGHT 3941:RIGHT+SPACE 3953:RIGHT 4001:RIGHT+M 4013:RIGHT 4169:
+# expect log: exit 1 score
+# expect log: exit 2 score
+# expect log: exit 3 score 1350
 # scenario: cost
 # frames: 600
 # input: 60:SPACE 64: 100:RIGHT 200:RIGHT+M 204:RIGHT 260:RIGHT+SPACE 280:RIGHT 400:RIGHT+M 404:RIGHT
@@ -29,9 +38,15 @@ song level1_m = mml "moonbolt/level1.mml" bank auto
 song level2_m = mml "moonbolt/level2.mml" bank auto
 song level3_m = mml "moonbolt/level3.mml" bank auto
 song over_m = mml "moonbolt/over.mml" bank auto
+sfx jump_s = tone volume [12, 11, 10, 9, 8, 6, 4, 2, 0] period [180, 160, 140, 125, 110, 100, 90, 80, 70] bank auto
+sfx bolt_s = tone volume [11, 10, 8, 6, 3, 0] period [60, 70, 80, 95, 110, 130] bank auto
+sfx hit_s = tone volume [15, 13, 11, 9, 7, 5, 3, 0] period [12, 14, 16, 18, 20, 22, 24, 26] noise bank auto
+sfx gem_s = tone volume [13, 13, 13, 13, 12, 10, 8, 5, 2] period [120, 120, 100, 100, 80, 80, 60, 60, 60] bank auto
+sfx die_s = tone volume [15, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0] period [100, 120, 140, 160, 180, 200, 220, 240, 260, 280, 300, 320, 340, 360, 380, 400, 420] bank auto
 
 # ---------------------------------------------------------------- the art
-object view = PixelScroll(maps ["moonbolt/level1.csv", "moonbolt/level2.csv", "moonbolt/level3.csv"], banks [1, 3, 4], \
+object view = PixelScroll(maps ["moonbolt/level1.csv", "moonbolt/level2.csv", "moonbolt/level3.csv", "moonbolt/title.csv"], \
+    banks [1, 3, 4, 1], \
     tiles "moonbolt/tiles.png", rows 16, top 4, flags "moonbolt/flags.csv", \
     colours [69, 69, 69, 69, 69, 69, 69, 69, 71, 71, 68, 68, 70, 70, 6, 6])
 
@@ -73,20 +88,28 @@ var shown_score: u16 = 65535
 var shown_lives: u8 = 255
 
 # ---------------------------------------------------------------- the hero
-actor Hero platformer speed 3.0 jump -12.0 cut -4.0 gravity 1.25 fall 10.0 coyote 2 \
+actor Hero platformer speed 3.0 jump -13.0 cut -4.0 gravity 1.2 fall 10.0 coyote 2 \
         hitbox (3, 2, 10, 14) sprite hero_s world view:
     anims stand 0, walk [1, 2] every 2, air 3
+    jump sound jump_s
     hurt:
         die_()
     proc die_():
+        sound die_s priority 4
         lose life
         log "hit at {} lives {}", view.x + u16(int(x)), lives
         if lives > 0: go Play
     update:
         control()
+        # the screen's edges: past the left one x wraps under 0 (a u8),
+        # which the view's follow would take for the far right
+        if int(x) >= 236:
+            x = ufix(0) if int(x) >= 248 else ufix(235)
+            vx = 0
         if reload > 0: reload -= 1
         if pressed fire2 and reload == 0 and Bolt.count < 3:
             reload = 3
+            sound bolt_s
             if flip: spawn Bolt(x = x - ufix(6), y = y, vx = -8.0)
             else: spawn Bolt(x = x + ufix(6), y = y, vx = 8.0)
         let f: u8 = view.flags_at(int(x) + 8, int(y) + 8)
@@ -123,7 +146,7 @@ actor Crab max 4 body sprite crab_s hitbox (1, 4, 14, 12) world view:
     harms Hero
     hp 1
     score 10
-    die effect Puff
+    die effect Puff sound hit_s
     update:
         act_()
         if int(y) > 170:
@@ -138,7 +161,7 @@ actor Blob max 3 body sprite blob_s hitbox (2, 4, 12, 12) world view:
     harms Hero
     hp 2
     score 20
-    die effect Puff
+    die effect Puff sound hit_s
     update:
         t += 1
         if on_ground:
@@ -159,7 +182,7 @@ actor Bat max 3 sprite bat_s hitbox (2, 4, 12, 8):
     harms Hero
     hp 1
     score 30
-    die effect Puff
+    die effect Puff sound hit_s
     update:
         t += 1
         if x < ufix(3):
@@ -174,6 +197,7 @@ actor Gem max 3 sprite gem_s hitbox (3, 3, 10, 10):
     update:
         t += 1
         if hits Hero:
+            sound gem_s priority 2
             score += 50
             kill
             return
@@ -216,14 +240,15 @@ proc spawn_ahead():
     let edge: u16 = (view.x + 256) >> 4
     while sp_i < N_SP and (SP_LEVEL[sp_i] != level or u16(SP_COL[sp_i]) <= edge):
         if SP_LEVEL[sp_i] == level:
+            # (a column just in may be 248..256 pixels on: born at the edge)
             let sx: u16 = u16(SP_COL[sp_i]) * 16 - view.x
+            if sx > 240: sx = 240
             let sy: u8 = VIEW_Y + SP_ROW[sp_i] * 16
-            if sx < 248:
-                let k: u8 = SP_KIND[sp_i]
-                if k == 0: spawn Crab(x = ufix(u8(sx)), y = ufix(sy))
-                elif k == 1: spawn Blob(x = ufix(u8(sx)), y = ufix(sy))
-                elif k == 2: spawn Bat(x = ufix(u8(sx)), y = ufix(VIEW_Y + 40), y0 = VIEW_Y + 40)
-                else: spawn Gem(x = ufix(u8(sx)), y = ufix(sy))
+            let k: u8 = SP_KIND[sp_i]
+            if k == 0: spawn Crab(x = ufix(u8(sx)), y = ufix(sy))
+            elif k == 1: spawn Blob(x = ufix(u8(sx)), y = ufix(sy))
+            elif k == 2: spawn Bat(x = ufix(u8(sx)), y = ufix(VIEW_Y + 40), y0 = VIEW_Y + 40)
+            else: spawn Gem(x = ufix(u8(sx)), y = ufix(sy))
         sp_i += 1
 
 # ---------------------------------------------------------------- the hud
@@ -246,16 +271,18 @@ proc hud():
     hud_lines()
 
 # ---------------------------------------------------------------- the scenes
+# the title: a fourth map, still (drawn on both screens, then the drawing
+# off), the text above and under it
 screen Title:
     enter:
+        view.start(3, 0)
         view.stop()
         music title_m
         log "title"
-    text center 6, "M O O N B O L T"
-    text center 10, "SPACE  JUMP"
-    text center 12, "M  FIRE"
-    text center 16, "PUSH SPACE"
-    text center 21, "ART KENNEY.NL  CC0"
+    text center 1, "SPACE JUMP    M FIRE"
+    text center 21, "PUSH SPACE"
+    text center 22, "ART KENNEY.NL CC0"
+    text center 23, "MUSIC AUREOLUSOMICRON CC0"
     on fire:
         new game
         level = 0

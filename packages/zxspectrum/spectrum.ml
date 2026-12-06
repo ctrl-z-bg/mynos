@@ -381,6 +381,24 @@ let load t file =
     Printf.sprintf "tape %s, %d blocks" (Filename.basename file) (Tape.blocks tape)
   | e -> failwith ("not a .sna, .z80 or .tap: " ^ e)
 
+(* a state saved by save_state at a frame's end, to go on from: as load,
+   but the next frame's interrupt still to come (load takes it as taken: a
+   snapshot's first frame without one); runs that save and load are then
+   the same as one that goes straight on *)
+let load_state t file =
+  let r = load t file in
+  t.int_taken <- false;
+  (* the frame's T-state where save_state left it and the CPU's HALT
+     (FILE.ft: a .z80 keeps neither): the run then goes on to the T-state,
+     as if it had never stopped *)
+  (try
+     match String.split_on_char ' ' (String.trim (read_file (file ^ ".ft"))) with
+     | [ ft; h ] -> t.ft <- int_of_string ft; Z80.set_halted t.z (h = "1")
+     | [ ft ] -> t.ft <- int_of_string ft
+     | _ -> ()
+   with _ -> ());
+  r
+
 let save_state t file =
   let border = Ula.border t.ula in
   let data = match ext file with
@@ -392,4 +410,8 @@ let save_state t file =
     | e -> failwith ("a state is a .z80 or .sna: " ^ e) in
   let oc = open_out_bin file in
   output_string oc data;
+  close_out oc;
+  (* beside it, the frame's T-state (load_state's) *)
+  let oc = open_out_bin (file ^ ".ft") in
+  output_string oc (Printf.sprintf "%d %d" t.ft (if Z80.halted t.z then 1 else 0));
   close_out oc
