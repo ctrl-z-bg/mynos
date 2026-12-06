@@ -5,7 +5,7 @@
   agent sees, .5 llmd's daily limits, .6 a task's budget, .7
   confirmations as a service (approvals/1), .8 a Telegram bot, .9
   agentd and agent/1, .10 the contract net and stop everything, .11
-  tell, .12 the board. Relies on
+  tell, .12 the board, .13 the Agents window. Relies on
   mynos-3vfk (typed IPC between machines; .4, the remote caller's
   identity) and mynos-o6qh (WireGuard).
 - **Date:** 2026-12-05
@@ -180,12 +180,24 @@ machine by name. Agents talking to agents is one more typed service.
   the board's tasks. Kept in memory, one board: replication, and a
   board that survives its machine, are not built.
 
+- **The Agents window** (.13, 2026-12-06): the network's agents watched
+  live, as the System window watches one machine's processes (the
+  owner's wish: a monitor in a window, beside the recordings for
+  Perfetto). A column per machine whose agent answers (card, the tokens
+  its tasks used as a bar: the balance of the work; its tasks by state,
+  a line from the machine that gave a running one), the board as a tree,
+  a log of what changed, the measures (machines, tasks running, done,
+  stopped, tokens, today's cost here, questions waiting) and Stop
+  everything (two clicks). It only reads `card`, `tasks` and the board's
+  `changes`, from a domain of its own every 2 s: watching renews no
+  lease. In the MyNOS menu with the Approvals window; `agents --once`
+  prints the same.
+
 ## Next, as proposed
 
-- The recorder across machines (a
-  task's id carried by `ipcd`, recordings merged for Perfetto); a
-  window that shows the network's tasks, costs and questions, and a
-  "stop everything".
+- The recorder across machines, for Perfetto: a
+  task's id carried by `ipcd`, the recordings merged (mynos-hhmr.13's
+  second half).
 - Services written by agents, in a sandbox (the services a process may
   reach, its files, its memory and processor time), approved by a
   person, ending with their task (sgcd's lifecycle, mynos-p44u).

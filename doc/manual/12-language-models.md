@@ -9,7 +9,7 @@ they are one more service, `llmd`, which programs ask over typed IPC
 like any other. This chapter shows how to configure it (12.1–12.2), the
 three commands (12.3–12.5), what the agent may do and how it asks you
 first (12.6–12.8), how to see what it did (12.9), and agents of several
-machines working together (12.10–12.11). How it is built is told in
+machines working together, and watching them (12.10–12.12). How it is built is told in
 chapter 21.
 
 Everything here is **optional**. Without a configuration MyNOS works the
@@ -577,3 +577,33 @@ deep at most. `board show ID` shows a task and everything under it,
 open or taken and the latest items. Stop everything (`agentd stop`,
 `/stop`) drops the board's tasks too, as `board stop` does. The board is
 kept in memory: it starts empty with `boardd`.
+
+## 12.12 Watching them — the Agents window
+
+The MyNOS menu's **Agents** (`agents.byte`) shows the agents of the
+network at work, live, as the System window shows one machine's
+processes (10.11):
+
+- **a column for each machine** whose agent answers: this one's agentd
+  and every `MACHINE/agent` imported through the bridge. At its top, its
+  card (processor, models, those that see, free memory) and a bar: the
+  tokens its tasks used, against the busiest machine's, so how the work
+  is shared out shows at a glance. Below, its tasks, coloured by state
+  (blue running, green done, red stopped, grey cancelled), with their
+  cost and who gave them; a line comes from the column of the machine
+  that gave a task still running;
+- **the board** (`board`, `$MYNOS_BOARD`, or the first one imported), as
+  a tree: open tasks in amber, taken in blue, then done, failed,
+  dropped, their results and notes under them;
+- **what changed**: a log, a line for each task started or ended, each
+  item of the board written or changed, each machine that came or went;
+- at the top, **the measures**: the machines, the tasks running, done
+  and stopped, the tokens used, what this machine's models cost today
+  and its limit, the questions waiting (a button opens the Approvals
+  window); and **Stop everything**, which asks for a second click, then
+  stops every task here, on every machine reachable and on the board.
+
+A click on a task, or on an item of the board, shows it whole at the
+bottom. The window only reads (cards, task lists, the board's
+changes): watching a task does not keep it alive. `agents.byte --once`
+prints the same, once, as text.

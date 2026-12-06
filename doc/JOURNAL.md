@@ -4629,3 +4629,27 @@ network test's machine has no /disk): `agentd CONFIG`, as telegramd.
 coordinator would have noticed must be noticed by the shared state
 itself: a lease is the board's way of seeing that a machine is gone.
 And identity belongs to the transport, not to the message.
+
+## 2026-12-06 — A window checked by its colour, covering another of the same colour
+
+**Symptom.** The first run of lane d with the Agents window (mynos-hhmr.13)
+failed "the Agents window", though its screen dump showed the window
+open, drawn whole, focused.
+
+**Diagnosis.** The check counted the pixels of the window's top bar,
+0x1B3A57, over the whole screen, and wanted 2 000 more than in the
+dump before it opened. But the dump before held the Tour's window, whose
+bar is the same colour, and the new window opened at the same place, on
+top of it: what it added, it also covered.
+
+**Cause.** A check that compared a colour's amount between two screens,
+when the screens' other windows were not the same.
+
+**Fix.** The window's own points, where the cascade puts it: its title
+bar focused, its top bar, its Stop everything button, the white of its
+two boxes. The window itself was right; the monitor only reads (cards,
+task lists, the board's changes), so watching a task does not renew its
+lease, which Events and Status would.
+
+**Lesson.** A pixel check states where a thing is, not how much of a
+colour the screen holds: other windows share the palette.

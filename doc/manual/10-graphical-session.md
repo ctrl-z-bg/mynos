@@ -107,6 +107,8 @@ Click **MyNOS**, top left. The menu opens:
 | Applications | the installed packages that open a window; a click starts one (10.14) |
 | Text | the text editor (10.9) |
 | Ask MyNOS | MyNOS itself, answering in the first person (10.12, chapter 21.7) |
+| Approvals | what agents ask before they change things, answered with a click (12.6) |
+| Agents | the agents of the network of machines at work, live (12.12) |
 | Exit | ends the session: back to the text console (10.16) |
 | Shut down | turns the machine off (10.16) |
 

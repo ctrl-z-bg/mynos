@@ -825,6 +825,16 @@ let () =
              | Some r -> contains r.text "board-ok"
                          && contains r.text "from here (on the board): hello-board"
              | None -> false)));
+  (* the Agents window's view, as text (mynos-hhmr.13) *)
+  ok &&& check "agents --once: the machines, their tasks, the board, the measures"
+    (let out = "/tmp/agents.out" in
+     let code = Mynos.wait (Mynos.spawn ~env:[| "MYNOS_STDOUT=>>" ^ out |]
+                              "ocamlrun" [| "ocamlrun"; "agents.byte"; "--once" |]) in
+     let t = try In_channel.with_open_bin out In_channel.input_all with Sys_error _ -> "" in
+     print_string t;
+     code = Mynos.Exited 0 && contains t "1 machine · " && contains t " done · "
+     && contains t "here: " && contains t " done, for board #"
+     && contains t "board (board):" && contains t "result of #");
   ok &&& check "board: the agent's tools (agent -B): a task posted, read"
     (let out = "/tmp/agent-board.out" in
      let pid = Mynos.spawn ~env:[| "MYNOS_STDOUT=>>" ^ out; "PATH=/" |]
