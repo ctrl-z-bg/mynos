@@ -43,6 +43,8 @@ let fixe no (v : float) = { e = Fix v; at = no }
    times x 5/6, the speeds x 6/5, the accelerations x 36/25, so that the
    game runs at the MSX's pace *)
 let rate_scale = ref false
+(* tick every N (SPEC §C13): the main loop's frames a step of the game *)
+let tick = ref 1
 let rt n = if !rate_scale && n > 0 then max 1 (int_of_float (Float.round (float_of_int n *. 5. /. 6.))) else n
 let rv f = if !rate_scale then f *. 1.2 else f
 let ra f = if !rate_scale then f *. 1.44 else f
@@ -3070,6 +3072,234 @@ proc @refresh(px: u8, py: u8, w: u8, h: u8)$BK:
   pr "%s" (replace "$BK" bk (replace "$IMG" img (replace "@" p t)));
   Buffer.contents b
 
+(* PixelScroll (the ZX Spectrum 128K, mynos-3rsx.53.4.1): a horizontal
+   view scrolled 2 pixels at a time on the hidden screen (runtime/zxpix.asm).
+   At build time: the map's 16 x 16 tiles cut into 8 x 8 cells, each
+   horizontal pair of neighbouring cells an id (the uniform pairs, the same
+   at every phase, first), each pair's image at the phases 0, 2, 4, 6
+   ((a << s) | (b >> 8 - s), a line at a time), the images deduplicated;
+   the tables put in bank 7 above its screen (0xDB00: a phase's low and high
+   pages, then the images from 0xE300) by start *)
+let pixel_scroll_text line n opts =
+  let get k = match List.assoc_opt k opts with Some (Some e) -> Some e | _ -> None in
+  List.iter (fun (k, _) -> if not (List.mem k [ "map"; "tiles"; "rows"; "top"; "colours"; "flags" ]) then
+                err line "PixelScroll(%s …): not yet" k) opts;
+  let str k = match get k with Some { e = Str s; _ } -> s | _ -> err line "PixelScroll(%s \"FILE\")" k in
+  let num k d = match get k with Some e -> int_of line e | None -> d in
+  let rel f = if Filename.is_relative f then Filename.concat (Filename.dirname !Syntax.file) f else f in
+  let mapf = str "map" and tilef = str "tiles" in
+  let grid = List.map (fun r -> List.map (fun v -> match int_of_string_opt (String.trim v) with Some k -> k
+                                                                                 | None -> err line "%s: %s is not a tile" mapf v) r)
+      (csv_rows line mapf) in
+  let th = List.length grid in
+  if th = 0 then err line "%s: no rows" mapf;
+  let tw = List.length (List.hd grid) in
+  if List.exists (fun r -> List.length r <> tw) grid then err line "%s: rows of %d tiles" mapf tw;
+  let im = (try Pic.read_png tilef (In_channel.with_open_bin (rel tilef) In_channel.input_all)
+            with Sys_error m -> err line "%s" m | Pic.Error m -> err line "%s" m) in
+  let per_row = im.Pic.w / 16 in
+  (* a pixel is ink when opaque and light (Kenney's 1-bit: white on black or on transparent) *)
+  let ink x y =
+    let i = y * im.Pic.w + x in
+    let c = im.Pic.rgb.(i) in
+    im.Pic.alpha.(i) > 128 && ((c lsr 16) land 255) + ((c lsr 8) land 255) + (c land 255) > 384 in
+  (* a cell: 8 bytes, of tile t's quarter (qx, qy) *)
+  let cell t qx qy =
+    if t < 0 || (t / per_row + 1) * 16 > im.Pic.h then err line "%s: no tile %d in %s" mapf t tilef;
+    let x0 = (t mod per_row) * 16 + qx * 8 and y0 = (t / per_row) * 16 + qy * 8 in
+    List.init 8 (fun y -> List.fold_left (fun a x -> (a lsl 1) lor (if ink (x0 + x) (y0 + y) then 1 else 0)) 0 (List.init 8 Fun.id)) in
+  let rows = 2 * th and cols = 2 * tw in
+  let g = Array.of_list (List.map Array.of_list grid) in
+  let cells = Array.init rows (fun r -> Array.init cols (fun c -> cell g.(r / 2).(c / 2) (c mod 2) (r mod 2))) in
+  let w = cols - 1 in
+  if w < 32 then err line "%s: at least 17 tiles across (the view's 32 columns and one)" mapf;
+  let view = num "rows" rows and top = num "top" 0 in
+  if view > rows then err line "PixelScroll: rows %d, the map has %d" view rows;
+  if top + view > 24 then err line "PixelScroll: top %d + rows %d past the screen's 24" top view;
+  let shift a b s = List.map2 (fun x y -> ((x lsl s) lor (y lsr (8 - s))) land 255) a b in
+  let pairs = Hashtbl.create 256 and order = ref [] in
+  for r = 0 to view - 1 do
+    for c = 0 to w - 1 do
+      let k = (cells.(r).(c), cells.(r).(c + 1)) in
+      if not (Hashtbl.mem pairs k) then (Hashtbl.add pairs k (); order := k :: !order)
+    done
+  done;
+  let imgs (a, b) = List.map (fun s -> shift a b s) [ 0; 2; 4; 6 ] in
+  let uniform k = match imgs k with i0 :: rest -> List.for_all (( = ) i0) rest | [] -> true in
+  let ps = List.rev !order in
+  let ps = List.filter uniform ps @ List.filter (fun k -> not (uniform k)) ps in
+  let nu = List.length (List.filter uniform ps) in
+  if List.length ps > 255 then err line "PixelScroll: %d pairs of cells; at most 255 (fewer kinds of tiles side by side)" (List.length ps);
+  let id = Hashtbl.create 256 in
+  List.iteri (fun i k -> Hashtbl.replace id k i) ps;
+  let images = Hashtbl.create 512 and ilist = ref [] and ni = ref 0 in
+  let img_of i = match Hashtbl.find_opt images i with
+    | Some k -> k
+    | None -> let k = !ni in Hashtbl.add images i k; ilist := i :: !ilist; incr ni; k in
+  let pt = Array.make 2048 0 in
+  List.iteri (fun p k ->
+      List.iteri (fun ph i ->
+          let a = 0xE300 + 8 * img_of i in
+          pt.(512 * ph + p) <- a land 255;
+          pt.(512 * ph + 256 + p) <- a lsr 8) (imgs k)) ps;
+  if 0xE300 + 8 * !ni > 0xFDFC then err line "PixelScroll: %d images of 8 bytes; at most %d fit in bank 7 (fewer kinds of tiles side by side)" !ni ((0xFDFC - 0xE300) / 8);
+  let map = List.concat (List.init view (fun r -> List.init w (fun c -> Hashtbl.find id (cells.(r).(c), cells.(r).(c + 1))))) in
+  let colours = match get "colours" with
+    | Some { e = List l; _ } -> List.map (int_of line) l
+    | Some _ -> err line "PixelScroll(colours [attribute a row, …])"
+    | None -> List.init view (fun _ -> 7) in
+  if List.length colours <> view then err line "PixelScroll: colours, one attribute for each of the %d rows" view;
+  (* the tiles' flags (flags "f.csv": columns tile, flags; LIBRARY's
+     solid 1, ladder 2, hazard 4, pickup 8, platform 16), read by span_v,
+     span_h, flags_at on the map of tiles *)
+  let flags = match get "flags" with
+    | Some { e = Str f; _ } ->
+      (match csv_rows line f with
+       | head :: rs ->
+         let ci k = match List.find_index (( = ) k) head with Some i -> i | None -> err line "%s: no column %s" f k in
+         let c = ci "tile" and fl = ci "flags" in
+         let fs = List.map (fun r -> int_of_string (String.trim (List.nth r c)), int_of_string (String.trim (List.nth r fl))) rs in
+         List.init 256 (fun k -> match List.assoc_opt k fs with Some v -> v | None -> 0)
+       | [] -> err line "%s: no lines" f)
+    | Some _ -> err line "PixelScroll(flags \"f.csv\")"
+    | None -> List.init 256 (fun _ -> 0) in
+  if top mod 2 <> 0 then err line "PixelScroll: top %d: an even row (the tiles' rows of 16 pixels on the screen's)" top;
+  let b = Buffer.create 65536 in
+  let pr fmt = Printf.bprintf b fmt in
+  let p = "__" ^ n ^ "_" in
+  let ints l = String.concat ", " (List.map string_of_int l) in
+  pr "const %smap: rom u8[] = [%s]\n" p (ints map);
+  pr "const %stmap: rom u8[] = [%s]\n" p (ints (List.concat (List.filteri (fun i _ -> i < (view + 1) / 2) grid)));
+  pr "const %sflg: rom u8[] = [%s]\n" p (ints flags);
+  pr "const %sTW = %d\nconst %sTH = %d\n" p tw p ((view + 1) / 2);
+  pr "const %spt: rom u8[] = [%s]\n" p (ints (Array.to_list pt));
+  pr "const %simg: rom u8[] = [%s]\n" p (ints (List.concat (List.rev !ilist)));
+  pr "const %sattr: rom u8[] = [%s]\n" p (ints colours);
+  pr "const %sW = %d\nconst %sROWS = %d\nconst %sTOP = %d\nconst %sLASTX = %d\nconst %sPAIRS = %d\nconst %sIMAGES = %d\n"
+    p w p view p top p (8 * (w - 32)) p (List.length ps) p !ni;
+  List.iter (fun (k, v) -> pr "const __ZXP_%s = %d\n" k v) [ "ROWS", view; "TOP", top; "W", w; "NU", nu; "PT", 0xDB ];
+  pr "var %sx: u16 = 0\nvar %sphase_x: u8 = 0\n" p p;
+  let replace pat by t =
+    let bf = Buffer.create (String.length t) and k = String.length pat and i = ref 0 in
+    while !i < String.length t do
+      if !i + k <= String.length t && String.sub t !i k = pat then (Buffer.add_string bf by; i := !i + k)
+      else (Buffer.add_char bf t.[!i]; incr i)
+    done;
+    Buffer.contents bf in
+  let t = {|proc @scroll_to(__x: u16):
+    # the view's left edge at map pixel x (even), drawn at the next flush
+    @x = __x & 0xFFFE
+    @phase_x = u8(@x) & 7
+    let __v: u16 = @x
+    asm:
+        ld hl,{__v}
+        ld (zxp_x),hl
+proc @start(__x: u16):
+    # the tables into bank 7 (kept at 0xC000), the view's rows cleared and
+    # coloured on both screens, then drawn on each
+    ula.draw_to(5)
+    asm:
+        ld hl,t_@pt
+        ld de,0xDB00
+        ld bc,2048
+        ldir
+        ld hl,t_@img
+        ld de,0xE300
+        ld bc,{@IMAGES * 8}
+        ldir
+        ld hl,t_@map
+        ld (zxp_map),hl
+        ld hl,zxp_sh5
+        ld de,zxp_sh5 + 1
+        ld bc,1023
+        ld (hl),255
+        ldir
+        ld hl,zxp_last5
+        ld de,zxp_last5 + 1
+        ld bc,5
+        ld (hl),255
+        ldir
+        ld hl,zs_rects
+        ld (zs_rp),hl
+        xor a
+        ld (zs_nrect),a
+        ld (zxp_post),a
+    let __r: u8 = 0
+    while __r < @ROWS:
+        let __a: u8 = @attr[__r]
+        let __y: u8 = @TOP + __r
+        asm:
+            ld a,{__y}
+            ld l,a
+            ld h,0
+            add hl,hl
+            add hl,hl
+            add hl,hl
+            add hl,hl
+            add hl,hl
+            push hl
+            ld de,0x5800
+            add hl,de
+            ld a,{__a}
+            ld b,32
+            .a5:
+            ld (hl),a
+            inc hl
+            djnz .a5
+            pop hl
+            ld de,0xD800
+            add hl,de
+            ld b,32
+            .a7:
+            ld (hl),a
+            inc hl
+            djnz .a7
+        __r += 1
+    @scroll_to(__x)
+    asm:
+        ld a,7
+        ld (zxp_hid),a
+        call zxp_render
+        ld a,5
+        ld (zxp_hid),a
+        call zxp_render
+        xor a
+        call zx_ula_shadow
+        ld a,7
+        ld (zxp_hid),a
+proc @tile_at(__px: u8, __py: u8) -> u8:
+    # the tile under a point of the screen (py from the screen's top)
+    if __py < @TOP * 8: return 0
+    let __my: u8 = __py - @TOP * 8
+    if __my >= @TH * 16: return 0
+    let __wx: u16 = @x + __px
+    let __c: u16 = __wx >> 4
+    if __c >= @TW: return 0
+    return @tmap[u16(__my >> 4) * @TW + __c]
+proc @flags_at(__px: u8, __py: u8) -> u8:
+    return @flg[@tile_at(__px, __py)]
+proc @span_v(__px: u8, __top: u8, __bottom: u8) -> u8:
+    # the flags of the tiles on a column of the screen, from line top to bottom
+    let __f: u8 = @flags_at(__px, __bottom)
+    let __y: u8 = __top
+    while __y < __bottom:
+        __f |= @flags_at(__px, __y)
+        if __y > 239: return __f
+        __y += 16
+    return __f
+proc @span_h(__left: u8, __right: u8, __py: u8) -> u8:
+    # the flags of the tiles on a line of the screen, from column left to right
+    let __f: u8 = @flags_at(__right, __py)
+    let __x: u8 = __left
+    while __x < __right:
+        __f |= @flags_at(__x, __py)
+        if __x > 239: return __f
+        __x += 16
+    return __f
+|} in
+  pr "%s" (replace "@" p t);
+  Buffer.contents b
+
 let aim_text line n opts =
   let get k = List.assoc_opt k opts in
   List.iter (fun (k, _) -> if not (List.mem k [ "dirs"; "speeds"; "cell"; "bank" ]) then err line "Aim(dirs N, speeds [v, …], cell C, bank B): not %s" k) opts;
@@ -3781,6 +4011,15 @@ let expand ?(target = "msx1") (decls : decl list) =
     | [ ([ TInt 60 ], _) ] -> false
     | (_, l) :: _ -> err l "rate 60 or rate native (one line)" in
   rate_scale := String.starts_with ~prefix:"zx" target && not native;
+  (* tick every N: the game's logic every N frames (the main loop waits N);
+     its times are then the game's own (rate native) *)
+  tick := (match List.filter_map (fun d -> match d.d with Block ("tick", t, _) -> Some (t, d.dline) | _ -> None) decls with
+      | [] -> 1
+      | [ ([ TName "every"; TInt k ], l) ] ->
+        if k < 1 || k > 4 then err l "tick every 1 to 4";
+        if k > 1 && !rate_scale then err l "tick every %d: with rate native (the times rescaled for it: not yet)" k;
+        k
+      | (_, l) :: _ -> err l "tick every N (one line)");
   let world = List.find_map (fun d -> match d.d with
       | World w -> Some w.wname | Object (n, ("BitmapWorld" | "BitmapScroll"), _, _) -> Some n | _ -> None) decls in
   let pal_files = List.filter_map (fun d -> match d.d with
@@ -3897,7 +4136,7 @@ let expand ?(target = "msx1") (decls : decl list) =
   let vscroll = List.filter_map (fun d -> match d.d with
       | Object (n, "Scroller hardware", _, _) -> Some n | _ -> None) decls in
   let xsmooth = List.filter_map (fun d -> match d.d with
-      | Object (n, "Scroller smooth", _, _) -> Some n | _ -> None) decls in
+      | Object (n, ("Scroller smooth" | "PixelScroll"), _, _) -> Some n | _ -> None) decls in
   let views = List.filter_map (fun d -> match d.d with
       | Object (n, t, _, _) when String.starts_with ~prefix:"Scroller" t -> Some n | _ -> None) decls in
   let roads = List.filter_map (fun d -> match d.d with
@@ -4126,7 +4365,7 @@ let expand ?(target = "msx1") (decls : decl list) =
       | Object (n, (("Scroller cells" | "Scroller hardware") as cls), m, opts) when List.mem_assoc "checkpoints" opts ->
         { d with d = Object (n, cls, m, List.remove_assoc "checkpoints" opts) }
         :: parse_text (checkpoints_text decls d.dline n opts)
-      | Block (("rules" | "hud" | "arena" | "rate"), _, _) -> []
+      | Block (("rules" | "hud" | "arena" | "rate" | "tick"), _, _) -> []
       | Object (n, (("Scroller cells" | "Scroller hardware") as cls), m, opts)
         when List.exists (fun d -> match d.d with Proc p -> p.name = m | _ -> false) decls ->
         (* a road: its course's procedures after it *)
@@ -4150,6 +4389,7 @@ let expand ?(target = "msx1") (decls : decl list) =
       | Object (n, "BitmapWorld", _, opts) -> parse_text (bitmap_world_text pal_files d.dline n opts)
       | World w when is_bitmap_rooms decls w -> parse_text (bitmap_rooms_text pal_files decls d.dline w)
       | Object (n, "BitmapScroll", _, opts) -> parse_text (bitmap_scroll_text d.dline n opts)
+      | Object (n, "PixelScroll", _, opts) -> parse_text (pixel_scroll_text d.dline n opts)
       | Object (n, "BitmapHud", _, opts) -> parse_text (bitmap_hud_text d.dline n opts)
       | Object (n, "HudLayer", _, opts) -> parse_text (hud_layer_text d.dline n opts)
       | Block ("effect", t, _) -> parse_text (effect_text d.dline t)

@@ -1405,6 +1405,7 @@ let rec decl ?(at = 0) src =
     | TName "arena" :: rest -> mk (Block ("arena", rest, []))
     | TName "type" :: rest -> mk (Block ("type", rest, []))
     | TName "rate" :: rest -> mk (Block ("rate", rest, []))
+    | TName "tick" :: rest -> mk (Block ("tick", rest, []))
     | TName "flow" :: rest -> mk (Block ("flow", rest, []))
     | TName "skip" :: TName "key" :: _ -> err no "skip key K: not yet (the keyboard's keys are not read yet)"
     | TName "effect" :: rest -> mk (Block ("effect", rest, []))

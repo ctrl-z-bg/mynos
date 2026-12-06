@@ -591,6 +591,56 @@ tests/zeta/games/stages.zt. Fixed on the way: a smooth map's pairs read
 their tiles as if the tiles began at pattern 128 (a map on a second
 `tiles` drew the first's).
 
+## L6b. `PixelScroll` (ZX Spectrum 128K)
+
+Built (2026-12-06, mynos-3rsx.53.4.1; runtime/zxpix.asm,
+tests/zeta/games/pixscroll.zt): a horizontal view scrolled 2 pixels at a
+time on the 128K's second screen, without flicker.
+
+```
+object view = PixelScroll(map "level.csv", tiles "tiles.png", rows 16, top 4,
+                          colours [5, 5, …], flags "flags.csv")
+```
+
+| Argument | Meaning |
+|---|---|
+| `map "f.csv"` | rows of tile numbers (0..255), 17 or more across |
+| `tiles "f.png"` | a sheet of 16 x 16 tiles, 1 bit: a pixel is ink when opaque and light (Kenney's 1-Bit packs) |
+| `rows N` | the view's rows of 8 pixels (default: the map's, twice its rows of tiles) |
+| `top N` | its first character row (even) |
+| `colours [a, …]` | an attribute a row (bands: a horizontal scroll keeps them); default 7 |
+| `flags "f.csv"` | columns `tile`, `flags` (solid 1, ladder 2, hazard 4, pickup 8, platform 16) |
+
+How: at build time the map's tiles are cut into 8 x 8 cells; each
+horizontal pair of neighbouring cells gets an id (at most 255; the pairs
+that look the same at every phase, the sky and the solid ground, first),
+each pair's image at the phases 0, 2, 4, 6 ((a << s) | (b >> 8 − s), line
+by line), the images deduplicated (at most 860). `start(x)` copies the
+tables into bank 7 above its screen (0xDB00: a phase's two pages of
+addresses; the images from 0xE300; bank 7 is kept at 0xC000, the program
+under it), colours the view's rows on both screens and draws it on each.
+Then each `flush sprites` (the scenes' loop, or `main`'s) draws the view
+at `x` on the hidden screen, only the cells whose pair changed, or that
+are not uniform when the view moved (a shadow a screen of the pair each
+cell shows), ORs the display list's sprites on it (`zx_spr`, moved there
+by `ula.draw_to`), marks their cells stale in that shadow, and posts the
+screen; the frame interrupt shows it (port 0x7FFD bit 3). A flush while a
+screen waits to be shown draws nothing. Text and the HUD go on both
+screens (`ula.draw_to`).
+
+| Member | Effect |
+|---|---|
+| `start(x)` | the tables, the colours, the view at x on both screens |
+| `scroll_to(x)` | the view's left edge at map pixel x (made even), drawn at the next flush |
+| `tile_at(px, py)`, `flags_at(px, py)`, `span_v(px, top, bottom)`, `span_h(left, right, py)` | the tiles under the screen's points (py from the screen's top): a controller's `world view` |
+| fields | `x`, `phase_x` (x & 7: a tile's edge on the screen at 8k − phase_x, as `Scroller smooth`'s) |
+| constants | `LASTX` (the last x), `W` (pairs a row), `TW`, `TH`, `ROWS`, `TOP`, `PAIRS`, `IMAGES` |
+
+Cost (s, pixscroll.zt): ~56 T a cell kept, ~310 T a cell drawn; a view
+of 16 rows over Kenney's sky and ground 57 kT a drawing (two frames at
+25 Hz: `tick every 2`). Not built: `follow`, `scrolls with`, the map's
+spawns (the game moves its actors by the view's step), the 48K.
+
 ## L7. `Scroller hardware` (MSX2 only)
 
 **Built** (2026-11-30, Sky Raid's MSX2): msxdsl's HWScroller as the
@@ -1862,7 +1912,11 @@ The demo ends at the first real key press, at the end of the stream or at
   halves the time constants (`wait`, `every`, `life`, `safe`, `after`),
   doubles the speeds (`speed`, `jump`, `vx`…) and quadruples the
   accelerations (`gravity`, `accel`, `thrust`…), so jumps and timings
-  stay the same (D49). **Not yet.**
+  stay the same (D49). **Not yet.** **Built so far** (2026-12-06,
+  mynos-3rsx.53.4.2): `tick every N` (1 to 4) with `rate native`: the
+  main loop of the scenes waits N frames a step, the times and speeds
+  are the game's own (in steps); with `rate 60` an error (the rescaling
+  by N: not yet). The music and the effects stay in the frame interrupt.
 - **`rate 60` / `rate native`:** §L27.
 
 ### `freeze`, scene timers, `banner`

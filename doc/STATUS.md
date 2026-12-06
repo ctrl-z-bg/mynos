@@ -4040,3 +4040,13 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   subtraction (five u16 divisions were 17 kT); the player's hitbox 12 x 10
   (it was 6 x 6 on a 26-pixel plane: shots crossed the wings). The busiest
   600 frames: no full frame. The run searched again (clear score 4037).
+- **2026-12-06** — Zeta: PixelScroll (mynos-3rsx.53.4.1, LIBRARY L6b),
+  the Spectrum 128K's horizontal scroll of 2 pixels a step on the second
+  screen: pairs of 8 x 8 cells pre-shifted at build time, tables in bank 7,
+  only the cells that changed drawn on the hidden screen, the sprites ORed
+  on it, the screens swapped in the frame interrupt; span_v/span_h/
+  flags_at for a controller's world (pixscroll.zt: 57 kT a drawing of 16
+  rows). `tick every N` with rate native (mynos-3rsx.53.4.2). The ZX128
+  game (mynos-3rsx.53.4): a run-and-gun platformer on Kenney's 1-Bit
+  Platformer Pack (CC0), the owner's choice; NIRVANA-style multicolor for
+  later (mynos-6osh).

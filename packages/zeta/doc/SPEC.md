@@ -993,6 +993,7 @@ declarations:
 | `World rooms` | flip-screen rooms (ASCII, CSV, Tiled) | yes | yes | yes |
 | `BitmapWorld rooms` | rooms in bitmap, with fades | — | yes | — |
 | `Scroller cells` | character scroll, vertical or horizontal | yes | yes | yes (shadow screen on the 128K; at most ~1 px per frame, L5) |
+| `PixelScroll` | horizontal, 2 pixels a step, the second screen | — | — | 128K (LIBRARY L6b, built 2026-12-06) |
 | `Scroller smooth` | to the pixel, pre-shifted tiles | yes | yes | — |
 | `Scroller hardware` | R#23 + line interrupt | — | yes | — |
 | `BitmapWorld scroll` | scrolling bitmap world. **zt today:** written `BitmapScroll(…)` | — | yes | — |
@@ -1479,7 +1480,9 @@ The cost changes from machine to machine: it is measured on each
 (`zt profile`, a scenario's `# cost: N`; a static estimate by `--report`
 is in IDEAS.md).
 `tick every 2 on zx128` halves the frequency of the game logic
-without rewriting the timings. **Not yet.**
+without rewriting the timings. **Not yet.** **Built so far**
+(2026-12-06): `tick every N` with `rate native` (the scenes' loop waits
+N frames a step; the times are the game's steps; LIBRARY §C13).
 
 **50 and 60 Hz.** The timings and speeds of the vocabulary are written
 per frame at 60 Hz (`rate 60`, the default: the msxdsl games). On the ZX,

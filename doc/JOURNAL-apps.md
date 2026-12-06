@@ -4249,3 +4249,28 @@ drops any try that loses a life, flies as close to the bullets as it can.
 half; a shot on a wing's tip still goes by.
 **Lesson.** A small hitbox is a shooter's convention, but it must look
 fair on the sprite: what the player sees hit must be hit.
+
+## 2026-12-06 — Zeta: a pixel scroller for the Spectrum 128K (mynos-3rsx.53.4.1)
+
+**Symptom.** The ZX128 game (a run-and-gun platformer, the owner's
+choice) wants a horizontal scroll of 2 pixels a step; Zeta's Spectrum
+scrollers move a character (8 pixels) at a time, every 8 frames.
+**Diagnosis.** The ULA has no scroll register: every step redraws the
+view. A full-screen copy is ~130 kT (two frames); shifting the bitmap
+in place is slower still. Most of a platformer's view is sky or solid
+ground, the same at every pixel offset.
+**Fix.** PixelScroll (lib.ml, runtime/zxpix.asm): at build time the map's
+8 x 8 cells in horizontal pairs, each pair's image at the 4 even phases
+pre-shifted and deduplicated, the tables in bank 7 above its screen; each
+step draws the hidden screen (bank 5 or 7), only the cells whose pair
+changed, or that are not uniform when the view moved (a shadow of the
+pair ids per screen), ORs the sprites on it through ula.draw_to, marks
+their cells stale, and the frame interrupt swaps the screens. pixscroll.zt:
+57 kT a drawing (16 rows), with `tick every 2` (built: the scenes' loop
+waits N frames; with rate native) inside the 141 kT of two frames. The
+tiles' flags give span_v/span_h/flags_at, so the platformer controller
+can use it as its world.
+**Lesson.** The hot loop stays in the runtime's assembly (~56 T a cell
+kept, ~310 T a cell drawn; the compiler's code would be several times
+slower), everything else in Zeta and at build time: the work moves to the
+build, where it is free.

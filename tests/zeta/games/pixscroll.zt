@@ -1,0 +1,53 @@
+# pixscroll.zt: PixelScroll on the 128K (mynos-3rsx.53.4.1): a map of
+# Kenney's 1-Bit Platformer tiles (CC0, pixscroll/) scrolled 2 pixels a
+# step on the hidden screen, shown at the next interrupt; a ball over it
+# (a sprite ORed on the hidden screen, its cells drawn again later); the
+# logic a step every 2 frames (tick every 2).
+# frames: 600
+# expect log: start
+# expect log: x 100
+# expect log: x 500
+# scenario: cost
+# frames: 300
+# cost: 300
+
+game "PixScroll" for zx128
+rate native
+tick every 2
+
+object view = PixelScroll(map "pixscroll/map.csv", tiles "pixscroll/tiles.png", rows 16, top 4, colours [5, 5, 5, 5, 5, 5, 5, 5, 4, 4, 4, 4, 6, 6, 6, 6])
+
+sprite ball color white:
+    ....XXXX....
+    ..XXXXXXXX..
+    .XXXXXXXXXX.
+    XXXXXXXXXXXX
+    XXXXXXXXXXXX
+    .XXXXXXXXXX.
+    ..XXXXXXXX..
+    ....XXXX....
+
+actor Ball:
+    update:
+        draw ball
+
+var x: u16 = 0
+var dir: i8 = 2
+
+main:
+    screen tiles
+    cls
+    text 2, 1, "PIXSCROLL"
+    view.start(0)
+    log "start"
+    spawn Ball(x = 120, y = 90)
+    loop:
+        wait frame
+        wait frame
+        flush sprites
+        update all Ball
+        if x < view.LASTX:
+            x += 2
+            view.scroll_to(x)
+            if x == 100 or x == 500: log "x {}", x
+            if x == view.LASTX: log "end {}", x

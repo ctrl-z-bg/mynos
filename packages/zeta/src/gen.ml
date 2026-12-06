@@ -103,7 +103,7 @@ let library machine features =
      also the MSX's music and effects, on its AY *)
   let files = List.sort compare (List.filter (fun f -> Filename.check_suffix f ".asm") (Array.to_list (Sys.readdir dir))) in
   let ay = [ "music.asm"; "sfx.asm"; "ayfx.asm"; "pt3.asm" ] in
-  let files = if zx () then List.filter (fun f -> List.mem f ([ "math.asm"; "zeta.asm"; "zx.asm"; "hscroll.asm" ] @ (if !target = "zx128" then ay else []))) files
+  let files = if zx () then List.filter (fun f -> List.mem f ([ "math.asm"; "zeta.asm"; "zx.asm"; "hscroll.asm" ] @ (if !target = "zx128" then "zxpix.asm" :: ay else []))) files
     else List.filter (( <> ) "zx.asm") files in
   (* the AY's ports on the Spectrum: 16-bit, through zx.asm's zx_ay_* *)
   let ay_line ln =
@@ -237,6 +237,8 @@ let in_irq = ref false
 (* a line interrupt (Scroller hardware's split): wait frame waits for the
    frame counter, not for any interrupt *)
 let line_wait = ref false
+(* a PixelScroll (zxpix.asm): flush sprites draws the view too *)
+let pixel_scroll = ref false
 (* the audio bank (bank auto on the songs and effects): the players in
    page 1, called through za_ wrappers that map the bank around them *)
 let audio_bank = ref 0
@@ -1164,6 +1166,12 @@ and command = function
        in the list's order, as msxdsl's scenes do (rt_dl_auto): 8 sprites a
        line, and a rotation would rewrite the colour slots every frame *)
     let keep = if !target = "msx2" then 0 else !Check.keep_bytes in
+    if !pixel_scroll then begin
+      (* a PixelScroll (zxpix.asm): the list published, then the view and
+         the sprites drawn on the hidden screen, interrupts on *)
+      use "rt_dl_swap"; use "zxp_frame";
+      di (); emit "call rt_dl_swap"; ei (); emit "call zxp_frame"
+    end else
     let flush = if !target = "msx2" then "rt_dl_auto" else if keep > 0 then "rt_dl_rotk" else "rt_dl_mux" in
     use "rt_dl_swap"; use flush;
     di (); emit "call rt_dl_swap";
@@ -1530,6 +1538,7 @@ let build (g : game) =
                  then 0 else g.audio_bank);
   Hashtbl.reset audio_calls;
   line_wait := g.line_irq <> None && not (zx ());
+  pixel_scroll := List.mem_assoc "ZXP_ROWS" g.equates;
   let irq_world = match g.vblank with Some v -> world v | None -> Hashtbl.create 1 in
   (* MegaROM code banks: a proc's text cut out to its bank's buffer *)
   let bank_code : (int, Buffer.t) Hashtbl.t = Hashtbl.create 4 in

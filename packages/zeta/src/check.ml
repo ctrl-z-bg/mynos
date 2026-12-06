@@ -2273,7 +2273,7 @@ let run_loop sc line first =
   (if !screen_set then [] else [ SCmd (Screen (if !Lib.bitmap_rooms <> [] then "bitmap16" else "tiles")) ])
   @ boot
   @ [ SSet (zt_next, mk (K (first.sc_index + 1)) U8);
-    SLoop ([ SCmd WaitFrame ]
+    SLoop (List.init !Lib.tick (fun _ -> SCmd WaitFrame)
            @ (if !worlds <> [] then [ SExpr (mk (Rt ("zw_present", [])) Void) ] else [])
            @ (if !uses_dl then [ SCmd FlushSprites ] else [])
            @ [ SIf (mk (Cmp ("!=", v zt_next, mk (K 0) U8)) Bool,
@@ -6039,7 +6039,7 @@ let check (decls : Syntax.decl list) : game =
      sprites take, the HUD table until the split) *)
   (* a BitmapWorld scroll (lib.ml): its runtime's constants, __ZBW_* *)
   let zbw = Hashtbl.fold (fun name (d, _) acc -> match d with
-      | GConst (v, _, _) when String.starts_with ~prefix:"__ZBW_" name ->
+      | GConst (v, _, _) when String.starts_with ~prefix:"__ZBW_" name || String.starts_with ~prefix:"__ZXP_" name ->
         (String.sub name 2 (String.length name - 2), int_of 0 (eval [] v)) :: acc
       | _ -> acc) globals [] in
   (* the MSX: the controls read first thing in the frame interrupt
@@ -6047,7 +6047,9 @@ let check (decls : Syntax.decl list) : game =
   let latch = if !uses_input && not !Controls.custom && not (String.starts_with ~prefix:"zx" !build_target)
     then [ SExpr (mk (Rt ("zt_input_latch", [])) Void) ] else [] in
   let players = latch @ List.filter_map (fun s -> if s.s_hw then Some (SExpr (mk (Rt (spre s "zh_vblank", [])) Void)) else None) !scrollers
-                @ (if zbw <> [] then [ SExpr (mk (Rt ("zbw_vblank", [])) Void) ] else [])
+                @ (if List.mem_assoc "ZBW_EB" zbw then [ SExpr (mk (Rt ("zbw_vblank", [])) Void) ] else [])
+                (* a PixelScroll (the 128K): the screen its flush posted *)
+                @ (if List.mem_assoc "ZXP_ROWS" zbw then [ SExpr (mk (Rt ("zxp_vblank", [])) Void) ] else [])
                 (* the 128K's vertical scroller: the screen its swap made the shown one *)
                 @ (if !build_target = "zx128" && List.exists (fun s -> not s.s_x) !scrollers
                    then [ SExpr (mk (Rt ("zs2_vblank", [])) Void) ] else [])
@@ -6148,7 +6150,7 @@ let check (decls : Syntax.decl list) : game =
             @ List.sort (fun a b -> compare a.pname b.pname) (!typed @ !helpers);
     vblank; uses_ticks = !uses_ticks || vblank <> None;
     line_irq = (let splits = List.filter_map (fun s -> if s.s_hw && hw_split s <> None then Some (spre s "zh_split") else None) !scrollers
-                             @ (if zbw <> [] then [ "zbw_split" ] else []) in
+                             @ (if List.mem_assoc "ZBW_EB" zbw then [ "zbw_split" ] else []) in
                 let line = match List.find_opt (fun s -> s.s_hw) !scrollers with
                   | Some s -> hw_split s
                   | None -> List.assoc_opt "ZBW_SPLIT" zbw in
@@ -6157,7 +6159,7 @@ let check (decls : Syntax.decl list) : game =
                 | [ one ], Some l -> Some (l, one)
                 | _, Some l -> Some (l, "zt_splits"));
     zt_splits = (let splits = List.filter_map (fun s -> if s.s_hw && hw_split s <> None then Some (spre s "zh_split") else None) !scrollers
-                              @ (if zbw <> [] then [ "zbw_split" ] else []) in
+                              @ (if List.mem_assoc "ZBW_EB" zbw then [ "zbw_split" ] else []) in
                  if List.length splits > 1 then splits else []);
     sprite_bytes = !sprite_bytes; sprite_groups = List.map (fun (g, (_, b)) -> g, !b) !sprite_groups;
     sprite_group_banks = !group_banks; uses_input = !uses_input; controls = !Controls.custom; uses_dl = !uses_dl;
