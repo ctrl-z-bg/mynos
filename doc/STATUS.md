@@ -4050,3 +4050,14 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   game (mynos-3rsx.53.4): a run-and-gun platformer on Kenney's 1-Bit
   Platformer Pack (CC0), the owner's choice; NIRVANA-style multicolor for
   later (mynos-6osh).
+- **2026-12-06** — Moonbolt begun (mynos-3rsx.53.4), the ZX Spectrum
+  128K's new game: a run-and-gun platformer on PixelScroll (2 pixels a
+  step, the second screen), three levels in RAM banks 1, 3, 4 (copied into
+  bank 7 at a level's start), crabs, blobs, bats, gems, the exit door, the
+  hud on both screens, AY songs (AureolusOmicron's CC0 MIDI) in a data
+  bank; Kenney's 1-Bit Platformer Pack (CC0). Zeta: data banks on the
+  128K with bank 7 kept (mynos-3rsx.53.4.3: const … bank N, zt_bank_copy,
+  the songs' bank mapped from rv_7ffd), PixelScroll maps/banks/
+  start(level, x)/stop, `tick every N` counted from the last step's start
+  (WaitTick), the Spectrum without spr_patterns, a bank-7 game's sprites
+  in 4 shifts when the program passes 0xC000. ~90 kT a step at 25 Hz.

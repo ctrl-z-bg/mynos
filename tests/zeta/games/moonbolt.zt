@@ -1,0 +1,290 @@
+# moonbolt.zt: Moonbolt, the ZX Spectrum 128K's new game (mynos-3rsx.53.4):
+# a run-and-gun platformer scrolled 2 pixels a step on the 128K's second
+# screen (PixelScroll: the view drawn on the hidden screen, shown at the
+# next interrupt, no flicker), three levels kept in the RAM banks 1, 3 and
+# 4 (copied into bank 7 at a level's start), the art Kenney's 1-Bit
+# Platformer Pack (CC0, moonbolt/; see moonbolt/CREDITS.md), colour in
+# bands along the rows. SPACE jumps, M fires a moonbolt. The logic runs at
+# 25 Hz (tick every 2): the speeds and times are per step.
+# frames: 900
+# input: 60:SPACE 64: 100:RIGHT 200:RIGHT+M 204:RIGHT 260:RIGHT+SPACE 280:RIGHT 400:RIGHT+M 404:RIGHT
+# expect log: level 1
+# scenario: cost
+# frames: 600
+# input: 60:SPACE 64: 100:RIGHT 200:RIGHT+M 204:RIGHT 260:RIGHT+SPACE 280:RIGHT 400:RIGHT+M 404:RIGHT
+# cost: 300
+# scenario: title
+# frames: 120
+# expect log: title
+
+game "Moonbolt" for zx128
+rate native
+tick every 2
+
+# ---------------------------------------------------------------- the sound
+# AureolusOmicron's "15 Melodic RPG Chiptunes" (CC0), made AY songs by
+# moonbolt/midi2mml.py
+song title_m = mml "moonbolt/title.mml" bank auto
+song level1_m = mml "moonbolt/level1.mml" bank auto
+song level2_m = mml "moonbolt/level2.mml" bank auto
+song level3_m = mml "moonbolt/level3.mml" bank auto
+song over_m = mml "moonbolt/over.mml" bank auto
+
+# ---------------------------------------------------------------- the art
+object view = PixelScroll(maps ["moonbolt/level1.csv", "moonbolt/level2.csv", "moonbolt/level3.csv"], banks [1, 3, 4], \
+    tiles "moonbolt/tiles.png", rows 16, top 4, flags "moonbolt/flags.csv", \
+    colours [69, 69, 69, 69, 69, 69, 69, 69, 71, 71, 68, 68, 70, 70, 6, 6])
+
+sprite hero_s = png "moonbolt/hero.png" size 16 mirror
+sprite crab_s = png "moonbolt/crab.png" size 16
+sprite blob_s = png "moonbolt/blob.png" size 16
+sprite bat_s = png "moonbolt/bat.png" size 16
+sprite gem_s = png "moonbolt/gem.png" size 16
+sprite bolt_s = png "moonbolt/bolt.png" size 16
+sprite puff_s = png "moonbolt/puff.png" size 16
+
+# ---------------------------------------------------------------- the numbers
+const VIEW_Y = 32                   # the view's top line on the screen (row 4)
+const CAM_X = 104                   # the hero is kept left of this
+const HAZARD = 4
+const EXIT = 8
+const SPAWNS = sorted(csv "moonbolt/spawns.csv", "col")
+const N_SP = len(SPAWNS)
+fn kind_of(k: str) -> int:
+    if k == "crab": return 0
+    if k == "blob": return 1
+    if k == "bat": return 2
+    if k == "gem": return 3
+    error("moonbolt/spawns.csv: " + k)
+const SP_LEVEL: rom u8[] = [s.level for s in SPAWNS]
+const SP_COL: rom u8[] = [s.col for s in SPAWNS]
+const SP_ROW: rom u8[] = [s.row for s in SPAWNS]
+const SP_KIND: rom u8[] = [kind_of(s.kind) for s in SPAWNS]
+const SWOOP: rom i8[] = [round(20 * sin(i * 6.283185307179586 / 32)) for i in 0..32]
+
+rules:
+    score best top = 5000
+    lives 3 out Over
+
+var level: u8 = 0
+var sp_i: u8 = 0
+var reload: u8 = 0
+var shown_score: u16 = 65535
+var shown_lives: u8 = 255
+
+# ---------------------------------------------------------------- the hero
+actor Hero platformer speed 3.0 jump -12.0 cut -4.0 gravity 1.25 fall 10.0 coyote 2 \
+        hitbox (3, 2, 10, 14) sprite hero_s world view:
+    anims stand 0, walk [1, 2] every 2, air 3
+    hurt:
+        die_()
+    proc die_():
+        lose life
+        log "hit at {} lives {}", view.x + u16(int(x)), lives
+        if lives > 0: go Play
+    update:
+        control()
+        if reload > 0: reload -= 1
+        if pressed fire2 and reload == 0 and Bolt.count < 3:
+            reload = 3
+            if flip: spawn Bolt(x = x - ufix(6), y = y, vx = -8.0)
+            else: spawn Bolt(x = x + ufix(6), y = y, vx = 8.0)
+        let f: u8 = view.flags_at(int(x) + 8, int(y) + 8)
+        if f & EXIT != 0:
+            log "exit {} score {}", level + 1, score
+            level += 1
+            if level == 3: level = 0
+            go Play
+            return
+        if f & HAZARD != 0 or int(y) > 160:
+            die_()
+
+actor Bolt max 3 sprite bolt_s hitbox (4, 6, 9, 4):
+    flip: bool
+    moves straight
+    bounds kill
+    strikes Crab once
+    strikes Blob once
+    strikes Bat once
+    update:
+        act_()
+        if not Bolt[self].alive: return
+        if view.flags_at(int(x) + 8, int(y) + 8) & 1 != 0:
+            kill
+            return
+        draw frame 0
+
+# ---------------------------------------------------------------- the enemies
+# crabs walk the ground, turning at walls and ledges
+actor Crab max 4 body sprite crab_s hitbox (1, 4, 14, 12) world view:
+    flip: bool = true
+    t: u8
+    moves patrol speed 1.0 turn walls
+    harms Hero
+    hp 1
+    score 10
+    die effect Puff
+    update:
+        act_()
+        if int(y) > 170:
+            kill
+            return
+        t += 1
+        draw frame (t >> 1) & 1
+
+# blobs hop at the hero
+actor Blob max 3 body sprite blob_s hitbox (2, 4, 12, 12) world view:
+    t: u8
+    harms Hero
+    hp 2
+    score 20
+    die effect Puff
+    update:
+        t += 1
+        if on_ground:
+            vx = 0
+            if t >= 14:
+                t = 0
+                vy = -9.0
+                vx = 1.5 if hero.x > x else -1.5
+        act_()
+        if int(y) > 170: kill
+        draw frame 0 if on_ground else 1
+
+# bats swoop across the sky, left and down and up again (no world: they fly
+# through the scenery)
+actor Bat max 3 sprite bat_s hitbox (2, 4, 12, 8):
+    t: u8
+    y0: u8
+    harms Hero
+    hp 1
+    score 30
+    die effect Puff
+    update:
+        t += 1
+        if x < ufix(3):
+            kill
+            return
+        x -= 2.5
+        y = ufix(u8(i16(y0) + SWOOP[t & 31]))
+        draw frame (t >> 1) & 1
+
+actor Gem max 3 sprite gem_s hitbox (3, 3, 10, 10):
+    t: u8
+    update:
+        t += 1
+        if hits Hero:
+            score += 50
+            kill
+            return
+        draw frame (t >> 2) & 1
+
+effect Puff max 3 sprite puff_s anim [0, 1] every 2 life 4
+
+# ---------------------------------------------------------------- the view
+# the hero kept left of CAM_X: the view moves on by the hero's excess (even
+# pixels, at most 6 a step), every actor with the scenery
+proc follow():
+    if not hero.alive: return
+    let hx: u8 = int(hero.x)
+    if hx <= CAM_X or view.x >= view.lastx: return
+    let d: u8 = (hx - CAM_X) & 0xFE
+    if d > 6: d = 6
+    if d == 0: return
+    if u16(d) > view.lastx - view.x: d = u8(view.lastx - view.x)
+    view.scroll_to(view.x + d)
+    hero.x = hero.x - ufix(d)
+    for c in Crab:
+        if int(c.x) < d: c.kill()
+        else: c.x = c.x - ufix(d)
+    for b in Blob:
+        if int(b.x) < d: b.kill()
+        else: b.x = b.x - ufix(d)
+    for t in Bat:
+        if int(t.x) < d: t.kill()
+        else: t.x = t.x - ufix(d)
+    for g in Gem:
+        if int(g.x) < d: g.kill()
+        else: g.x = g.x - ufix(d)
+    for o in Bolt:
+        if int(o.x) < d: o.kill()
+        else: o.x = o.x - ufix(d)
+    spawn_ahead()
+
+# the enemies and gems whose column comes into the view's right edge
+proc spawn_ahead():
+    let edge: u16 = (view.x + 256) >> 4
+    while sp_i < N_SP and (SP_LEVEL[sp_i] != level or u16(SP_COL[sp_i]) <= edge):
+        if SP_LEVEL[sp_i] == level:
+            let sx: u16 = u16(SP_COL[sp_i]) * 16 - view.x
+            let sy: u8 = VIEW_Y + SP_ROW[sp_i] * 16
+            if sx < 248:
+                let k: u8 = SP_KIND[sp_i]
+                if k == 0: spawn Crab(x = ufix(u8(sx)), y = ufix(sy))
+                elif k == 1: spawn Blob(x = ufix(u8(sx)), y = ufix(sy))
+                elif k == 2: spawn Bat(x = ufix(u8(sx)), y = ufix(VIEW_Y + 40), y0 = VIEW_Y + 40)
+                else: spawn Gem(x = ufix(u8(sx)), y = ufix(sy))
+        sp_i += 1
+
+# ---------------------------------------------------------------- the hud
+# rows 0..2 and 21..23 on both screens (the view's flush shows one, then the other)
+proc hud_lines():
+    text 1, 1, "SCORE"
+    number 7, 1, score digits 5
+    text 14, 1, "LEVEL"
+    number 20, 1, level + 1 digits 1
+    text 24, 1, "LIVES"
+    number 30, 1, lives digits 1
+    text 9, 22, "MOONBOLT  128K"
+
+proc hud():
+    shown_score = score
+    shown_lives = lives
+    ula.draw_to(7)
+    hud_lines()
+    ula.draw_to(5)
+    hud_lines()
+
+# ---------------------------------------------------------------- the scenes
+screen Title:
+    enter:
+        view.stop()
+        music title_m
+        log "title"
+    text center 6, "M O O N B O L T"
+    text center 10, "SPACE  JUMP"
+    text center 12, "M  FIRE"
+    text center 16, "PUSH SPACE"
+    text center 21, "ART KENNEY.NL  CC0"
+    on fire:
+        new game
+        level = 0
+        go Play
+
+scene Play:
+    enter:
+        screen tiles
+        ula.draw_to(7)
+        cls
+        ula.draw_to(5)
+        cls
+        hud()
+        view.start(level, 0)
+        sp_i = 0
+        spawn_ahead()
+        spawn Hero(x = ufix(32), y = ufix(VIEW_Y + 80))
+        log "level {}", level + 1
+        if level == 0: music level1_m
+        elif level == 1: music level2_m
+        else: music level3_m
+    update:
+        follow()
+        if score != shown_score or lives != shown_lives: hud()
+
+screen Over keep music over_m:
+    enter:
+        view.stop()
+    text center 11, "GAME OVER"
+    after 100 or fire after 25: go Title
+
+flow Title -> Play -> Title

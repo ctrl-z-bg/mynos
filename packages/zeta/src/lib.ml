@@ -3082,19 +3082,21 @@ proc @refresh(px: u8, py: u8, w: u8, h: u8)$BK:
    pages, then the images from 0xE300) by start *)
 let pixel_scroll_text line n opts =
   let get k = match List.assoc_opt k opts with Some (Some e) -> Some e | _ -> None in
-  List.iter (fun (k, _) -> if not (List.mem k [ "map"; "tiles"; "rows"; "top"; "colours"; "flags" ]) then
+  List.iter (fun (k, _) -> if not (List.mem k [ "map"; "maps"; "banks"; "tiles"; "rows"; "top"; "colours"; "flags" ]) then
                 err line "PixelScroll(%s …): not yet" k) opts;
   let str k = match get k with Some { e = Str s; _ } -> s | _ -> err line "PixelScroll(%s \"FILE\")" k in
   let num k d = match get k with Some e -> int_of line e | None -> d in
   let rel f = if Filename.is_relative f then Filename.concat (Filename.dirname !Syntax.file) f else f in
-  let mapf = str "map" and tilef = str "tiles" in
-  let grid = List.map (fun r -> List.map (fun v -> match int_of_string_opt (String.trim v) with Some k -> k
-                                                                                 | None -> err line "%s: %s is not a tile" mapf v) r)
-      (csv_rows line mapf) in
-  let th = List.length grid in
-  if th = 0 then err line "%s: no rows" mapf;
-  let tw = List.length (List.hd grid) in
-  if List.exists (fun r -> List.length r <> tw) grid then err line "%s: rows of %d tiles" mapf tw;
+  let mapfs = match get "map", get "maps" with
+    | Some { e = Str f; _ }, None -> [ f ]
+    | None, Some { e = List l; _ } -> List.map (function { e = Str f; _ } -> f | _ -> err line "PixelScroll(maps [\"f.csv\", …])") l
+    | _ -> err line "PixelScroll(map \"f.csv\") or (maps [\"f.csv\", …] banks [N, …])" in
+  let banks = match get "banks" with
+    | Some { e = List l; _ } -> Some (List.map (int_of line) l)
+    | Some _ -> err line "PixelScroll(banks [N, …]): a bank a map"
+    | None -> None in
+  (match banks with Some bs when List.length bs <> List.length mapfs -> err line "PixelScroll: %d maps, %d banks" (List.length mapfs) (List.length bs) | _ -> ());
+  let tilef = str "tiles" in
   let im = (try Pic.read_png tilef (In_channel.with_open_bin (rel tilef) In_channel.input_all)
             with Sys_error m -> err line "%s" m | Pic.Error m -> err line "%s" m) in
   let per_row = im.Pic.w / 16 in
@@ -3103,47 +3105,71 @@ let pixel_scroll_text line n opts =
     let i = y * im.Pic.w + x in
     let c = im.Pic.rgb.(i) in
     im.Pic.alpha.(i) > 128 && ((c lsr 16) land 255) + ((c lsr 8) land 255) + (c land 255) > 384 in
+  let read_map mapf =
+    let grid = List.map (fun r -> List.map (fun v -> match int_of_string_opt (String.trim v) with Some k -> k
+                                                                                    | None -> err line "%s: %s is not a tile" mapf v) r)
+        (csv_rows line mapf) in
+    if grid = [] then err line "%s: no rows" mapf;
+    let tw = List.length (List.hd grid) in
+    if List.exists (fun r -> List.length r <> tw) grid then err line "%s: rows of %d tiles" mapf tw;
+    List.iter (List.iter (fun t -> if t < 0 || t > 255 || (t / per_row + 1) * 16 > im.Pic.h then err line "%s: no tile %d in %s" mapf t tilef)) grid;
+    grid in
+  let grids = List.map read_map mapfs in
+  let th = List.length (List.hd grids) in
+  if List.exists (fun g -> List.length g <> th) grids then err line "PixelScroll: the maps are %d tiles high, all of them" th;
+  let view = num "rows" (2 * th) and top = num "top" 0 in
+  if view > 2 * th then err line "PixelScroll: rows %d, the maps have %d" view (2 * th);
+  if top + view > 24 then err line "PixelScroll: top %d + rows %d past the screen's 24" top view;
+  if top mod 2 <> 0 then err line "PixelScroll: top %d: an even row (the tiles' rows of 16 pixels on the screen's)" top;
+  let tview = (view + 1) / 2 in
   (* a cell: 8 bytes, of tile t's quarter (qx, qy) *)
   let cell t qx qy =
-    if t < 0 || (t / per_row + 1) * 16 > im.Pic.h then err line "%s: no tile %d in %s" mapf t tilef;
     let x0 = (t mod per_row) * 16 + qx * 8 and y0 = (t / per_row) * 16 + qy * 8 in
     List.init 8 (fun y -> List.fold_left (fun a x -> (a lsl 1) lor (if ink (x0 + x) (y0 + y) then 1 else 0)) 0 (List.init 8 Fun.id)) in
-  let rows = 2 * th and cols = 2 * tw in
-  let g = Array.of_list (List.map Array.of_list grid) in
-  let cells = Array.init rows (fun r -> Array.init cols (fun c -> cell g.(r / 2).(c / 2) (c mod 2) (r mod 2))) in
-  let w = cols - 1 in
-  if w < 32 then err line "%s: at least 17 tiles across (the view's 32 columns and one)" mapf;
-  let view = num "rows" rows and top = num "top" 0 in
-  if view > rows then err line "PixelScroll: rows %d, the map has %d" view rows;
-  if top + view > 24 then err line "PixelScroll: top %d + rows %d past the screen's 24" top view;
   let shift a b s = List.map2 (fun x y -> ((x lsl s) lor (y lsr (8 - s))) land 255) a b in
-  let pairs = Hashtbl.create 256 and order = ref [] in
-  for r = 0 to view - 1 do
-    for c = 0 to w - 1 do
-      let k = (cells.(r).(c), cells.(r).(c + 1)) in
-      if not (Hashtbl.mem pairs k) then (Hashtbl.add pairs k (); order := k :: !order)
-    done
-  done;
-  let imgs (a, b) = List.map (fun s -> shift a b s) [ 0; 2; 4; 6 ] in
-  let uniform k = match imgs k with i0 :: rest -> List.for_all (( = ) i0) rest | [] -> true in
-  let ps = List.rev !order in
-  let ps = List.filter uniform ps @ List.filter (fun k -> not (uniform k)) ps in
-  let nu = List.length (List.filter uniform ps) in
-  if List.length ps > 255 then err line "PixelScroll: %d pairs of cells; at most 255 (fewer kinds of tiles side by side)" (List.length ps);
-  let id = Hashtbl.create 256 in
-  List.iteri (fun i k -> Hashtbl.replace id k i) ps;
-  let images = Hashtbl.create 512 and ilist = ref [] and ni = ref 0 in
-  let img_of i = match Hashtbl.find_opt images i with
-    | Some k -> k
-    | None -> let k = !ni in Hashtbl.add images i k; ilist := i :: !ilist; incr ni; k in
-  let pt = Array.make 2048 0 in
-  List.iteri (fun p k ->
-      List.iteri (fun ph i ->
-          let a = 0xE300 + 8 * img_of i in
-          pt.(512 * ph + p) <- a land 255;
-          pt.(512 * ph + 256 + p) <- a lsr 8) (imgs k)) ps;
-  if 0xE300 + 8 * !ni > 0xFDFC then err line "PixelScroll: %d images of 8 bytes; at most %d fit in bank 7 (fewer kinds of tiles side by side)" !ni ((0xFDFC - 0xE300) / 8);
-  let map = List.concat (List.init view (fun r -> List.init w (fun c -> Hashtbl.find id (cells.(r).(c), cells.(r).(c + 1))))) in
+  (* a level: its blob for bank 7 (the phase tables, the pair map from
+     0xE300, the images after it), its uniform pairs, its width *)
+  let level mapf grid =
+    let tw = List.length (List.hd grid) in
+    let cols = 2 * tw in
+    let g = Array.of_list (List.map Array.of_list grid) in
+    let cells = Array.init view (fun r -> Array.init cols (fun c -> cell g.(r / 2).(c / 2) (c mod 2) (r mod 2))) in
+    let w = cols - 1 in
+    if w < 32 then err line "%s: at least 17 tiles across (the view's 32 columns and one)" mapf;
+    let pairs = Hashtbl.create 256 and order = ref [] in
+    for r = 0 to view - 1 do
+      for c = 0 to w - 1 do
+        let k = (cells.(r).(c), cells.(r).(c + 1)) in
+        if not (Hashtbl.mem pairs k) then (Hashtbl.add pairs k (); order := k :: !order)
+      done
+    done;
+    let imgs (a, b) = List.map (fun s -> shift a b s) [ 0; 2; 4; 6 ] in
+    let uniform k = match imgs k with i0 :: rest -> List.for_all (( = ) i0) rest | [] -> true in
+    let ps = List.rev !order in
+    let ps = List.filter uniform ps @ List.filter (fun k -> not (uniform k)) ps in
+    let nu = List.length (List.filter uniform ps) in
+    if List.length ps > 255 then err line "%s: %d pairs of cells; at most 255 (fewer kinds of tiles side by side)" mapf (List.length ps);
+    let id = Hashtbl.create 256 in
+    List.iteri (fun i k -> Hashtbl.replace id k i) ps;
+    let msize = view * w in
+    let ibase = 0xE300 + ((msize + 7) land (lnot 7)) in
+    let images = Hashtbl.create 512 and ilist = ref [] and ni = ref 0 in
+    let img_of i = match Hashtbl.find_opt images i with
+      | Some k -> k
+      | None -> let k = !ni in Hashtbl.add images i k; ilist := i :: !ilist; incr ni; k in
+    let pt = Array.make 2048 0 in
+    List.iteri (fun p k ->
+        List.iteri (fun ph i ->
+            let a = ibase + 8 * img_of i in
+            pt.(512 * ph + p) <- a land 255;
+            pt.(512 * ph + 256 + p) <- a lsr 8) (imgs k)) ps;
+    if ibase + 8 * !ni > 0xFDFC then
+      err line "%s: the map (%d bytes) and %d images of 8 bytes pass bank 7's room (0xE300..0xFDFC: fewer kinds of tiles side by side, or a shorter map)" mapf msize !ni;
+    let map = List.concat (List.init view (fun r -> List.init w (fun c -> Hashtbl.find id (cells.(r).(c), cells.(r).(c + 1))))) in
+    let blob = Array.to_list pt @ map @ List.init (ibase - 0xE300 - msize) (fun _ -> 0) @ List.concat (List.rev !ilist) in
+    let tmap = List.concat (List.filteri (fun i _ -> i < tview) grid) in
+    (blob, tmap, nu, w, tw, List.length ps, !ni) in
+  let levels = List.map2 level mapfs grids in
   let colours = match get "colours" with
     | Some { e = List l; _ } -> List.map (int_of line) l
     | Some _ -> err line "PixelScroll(colours [attribute a row, …])"
@@ -3151,7 +3177,7 @@ let pixel_scroll_text line n opts =
   if List.length colours <> view then err line "PixelScroll: colours, one attribute for each of the %d rows" view;
   (* the tiles' flags (flags "f.csv": columns tile, flags; LIBRARY's
      solid 1, ladder 2, hazard 4, pickup 8, platform 16), read by span_v,
-     span_h, flags_at on the map of tiles *)
+     span_h, flags_at on the level's map of tiles *)
   let flags = match get "flags" with
     | Some { e = Str f; _ } ->
       (match csv_rows line f with
@@ -3163,22 +3189,43 @@ let pixel_scroll_text line n opts =
        | [] -> err line "%s: no lines" f)
     | Some _ -> err line "PixelScroll(flags \"f.csv\")"
     | None -> List.init 256 (fun _ -> 0) in
-  if top mod 2 <> 0 then err line "PixelScroll: top %d: an even row (the tiles' rows of 16 pixels on the screen's)" top;
   let b = Buffer.create 65536 in
   let pr fmt = Printf.bprintf b fmt in
   let p = "__" ^ n ^ "_" in
   let ints l = String.concat ", " (List.map string_of_int l) in
-  pr "const %smap: rom u8[] = [%s]\n" p (ints map);
-  pr "const %stmap: rom u8[] = [%s]\n" p (ints (List.concat (List.filteri (fun i _ -> i < (view + 1) / 2) grid)));
-  pr "const %sflg: rom u8[] = [%s]\n" p (ints flags);
-  pr "const %sTW = %d\nconst %sTH = %d\n" p tw p ((view + 1) / 2);
-  pr "const %spt: rom u8[] = [%s]\n" p (ints (Array.to_list pt));
-  pr "const %simg: rom u8[] = [%s]\n" p (ints (List.concat (List.rev !ilist)));
+  let bk i = match banks with Some bs -> Printf.sprintf " bank %d" (List.nth bs i) | None -> "" in
+  List.iteri (fun i (blob, tmap, _, _, _, _, _) ->
+      pr "const %sl%d: rom u8[] = [%s]%s\n" p i (ints blob) (bk i);
+      pr "const %st%d: rom u8[] = [%s]%s\n" p i (ints tmap) (bk i)) levels;
+  let col f = List.map f levels in
+  pr "const %sNUS: rom u8[] = [%s]\n" p (ints (col (fun (_, _, nu, _, _, _, _) -> nu)));
+  pr "const %sWS: rom u16[] = [%s]\n" p (ints (col (fun (_, _, _, w, _, _, _) -> w)));
+  pr "const %sTWS: rom u16[] = [%s]\n" p (ints (col (fun (_, _, _, _, tw, _, _) -> tw)));
+  pr "const %sLASTXS: rom u16[] = [%s]\n" p (ints (col (fun (_, _, _, w, _, _, _) -> 8 * (w - 32))));
+  pr "const %sPAIRS: rom u8[] = [%s]\n" p (ints (col (fun (_, _, _, _, _, np, _) -> np)));
+  pr "const %sIMAGES: rom u16[] = [%s]\n" p (ints (col (fun (_, _, _, _, _, _, ni) -> ni)));
   pr "const %sattr: rom u8[] = [%s]\n" p (ints colours);
-  pr "const %sW = %d\nconst %sROWS = %d\nconst %sTOP = %d\nconst %sLASTX = %d\nconst %sPAIRS = %d\nconst %sIMAGES = %d\n"
-    p w p view p top p (8 * (w - 32)) p (List.length ps) p !ni;
-  List.iter (fun (k, v) -> pr "const __ZXP_%s = %d\n" k v) [ "ROWS", view; "TOP", top; "W", w; "NU", nu; "PT", 0xDB ];
-  pr "var %sx: u16 = 0\nvar %sphase_x: u8 = 0\n" p p;
+  pr "const %sflg: rom u8[] = [%s]\n" p (ints flags);
+  (* the tile map in RAM: a row every 256 bytes (tile_at without a
+     multiplication) *)
+  List.iter (fun (_, _, _, _, tw, _, _) -> if tw > 256 then err line "PixelScroll: maps of at most 256 tiles across") levels;
+  let maxt = 256 * (tview - 1) + List.fold_left (fun a (_, _, _, _, tw, _, _) -> max a tw) 0 levels in
+  pr "const %sROWS = %d\nconst %sTOP = %d\nconst %sTH = %d\nconst %sLEVELS = %d\n" p view p top p tview p (List.length levels);
+  List.iter (fun (k, v) -> pr "const __ZXP_%s = %d\n" k v) [ "ROWS", view; "TOP", top; "PT", 0xDB ];
+  pr "var %sx: u16 = 0\nvar %sphase_x: u8 = 0\nvar %slevel: u8 = 0\nvar %slastx: u16 = 0\nvar %stw: u16 = 0\nvar %stmap: u8[%d]\n" p p p p p p maxt;
+  (* the level's tables into place: its blob into bank 7, its tile map into RAM *)
+  let copies = String.concat "" (List.mapi (fun i (blob, tmap, _, _, _, _, _) ->
+      let cp lbl len dst = match banks with
+        | Some bs -> Printf.sprintf "            ld a,%d\n            ld hl,far_%s\n            ld de,%s\n            ld bc,%d\n            call zt_bank_copy\n" (List.nth bs i) lbl dst len
+        | None -> Printf.sprintf "            ld hl,%s\n            ld de,%s\n            ld bc,%d\n            ldir\n" lbl dst len in
+      Printf.sprintf "    %sif __lv == %d:\n        asm:\n%s%s" (if i = 0 then "" else "el") i
+        (cp (Printf.sprintf "t_%sl%d" p i) (List.length blob) "0xDB00")
+        (let tw = List.length tmap / tview in
+         let one = match banks with
+           | Some bs -> Printf.sprintf "            ld a,%d\n            ld bc,%d\n            call zt_bank_copy\n" (List.nth bs i) tw
+           | None -> Printf.sprintf "            ld bc,%d\n            ldir\n" tw in
+         Printf.sprintf "            ld hl,%st_%st%d\n            ld de,{&%stmap}\n            ld b,%d\n            .tr%d:\n            push bc\n            push de\n%s            pop de\n            inc d\n            pop bc\n            djnz .tr%d\n"
+           (if banks <> None then "far_" else "") p i p tview i one i)) levels) in
   let replace pat by t =
     let bf = Buffer.create (String.length t) and k = String.length pat and i = ref 0 in
     while !i < String.length t do
@@ -3194,20 +3241,21 @@ let pixel_scroll_text line n opts =
     asm:
         ld hl,{__v}
         ld (zxp_x),hl
-proc @start(__x: u16):
-    # the tables into bank 7 (kept at 0xC000), the view's rows cleared and
-    # coloured on both screens, then drawn on each
+proc @start(__lv: u8, __x: u16):
+    # level lv's tables into bank 7 (kept at 0xC000) and its tile map into
+    # RAM, the view's rows coloured on both screens, then drawn on each
     ula.draw_to(5)
+    @level = __lv
+$COPIES    let __nu: u8 = @NUS[__lv]
+    let __w: u16 = @WS[__lv]
+    @tw = @TWS[__lv]
+    @lastx = @LASTXS[__lv]
     asm:
-        ld hl,t_@pt
-        ld de,0xDB00
-        ld bc,2048
-        ldir
-        ld hl,t_@img
-        ld de,0xE300
-        ld bc,{@IMAGES * 8}
-        ldir
-        ld hl,t_@map
+        ld a,{__nu}
+        ld (zxp_nu),a
+        ld hl,{__w}
+        ld (zxp_w),hl
+        ld hl,0xE300
         ld (zxp_map),hl
         ld hl,zxp_sh5
         ld de,zxp_sh5 + 1
@@ -3267,6 +3315,18 @@ proc @start(__x: u16):
         call zx_ula_shadow
         ld a,7
         ld (zxp_hid),a
+        ld a,1
+        ld (zxp_on),a
+proc @stop():
+    # no more drawing (a screen between levels): screen 5 shown, drawn on
+    asm:
+        di
+        xor a
+        ld (zxp_on),a
+        ld (zxp_post),a
+        ei
+        call zx_ula_shadow
+    ula.draw_to(5)
 proc @tile_at(__px: u8, __py: u8) -> u8:
     # the tile under a point of the screen (py from the screen's top)
     if __py < @TOP * 8: return 0
@@ -3274,8 +3334,8 @@ proc @tile_at(__px: u8, __py: u8) -> u8:
     if __my >= @TH * 16: return 0
     let __wx: u16 = @x + __px
     let __c: u16 = __wx >> 4
-    if __c >= @TW: return 0
-    return @tmap[u16(__my >> 4) * @TW + __c]
+    if __c >= @tw: return 0
+    return @tmap[(u16(__my >> 4) << 8) + __c]
 proc @flags_at(__px: u8, __py: u8) -> u8:
     return @flg[@tile_at(__px, __py)]
 proc @span_v(__px: u8, __top: u8, __bottom: u8) -> u8:
@@ -3297,7 +3357,7 @@ proc @span_h(__left: u8, __right: u8, __py: u8) -> u8:
         __x += 16
     return __f
 |} in
-  pr "%s" (replace "@" p t);
+  pr "%s" (replace "@" p (replace "$COPIES" copies t));
   Buffer.contents b
 
 let aim_text line n opts =

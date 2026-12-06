@@ -598,13 +598,14 @@ tests/zeta/games/pixscroll.zt): a horizontal view scrolled 2 pixels at a
 time on the 128K's second screen, without flicker.
 
 ```
-object view = PixelScroll(map "level.csv", tiles "tiles.png", rows 16, top 4,
-                          colours [5, 5, …], flags "flags.csv")
+object view = PixelScroll(maps ["l1.csv", "l2.csv"], banks [1, 3], tiles "tiles.png",
+                          rows 16, top 4, colours [5, 5, …], flags "flags.csv")
 ```
 
 | Argument | Meaning |
 |---|---|
-| `map "f.csv"` | rows of tile numbers (0..255), 17 or more across |
+| `map "f.csv"` | rows of tile numbers (0..255), 17 or more across: one level, its tables in the program |
+| `maps ["f.csv", …] banks [N, …]` | a level a map, each one's tables in a RAM bank of the 128K (1, 3, 4, 6), copied out at its start; the maps as high as one another |
 | `tiles "f.png"` | a sheet of 16 x 16 tiles, 1 bit: a pixel is ink when opaque and light (Kenney's 1-Bit packs) |
 | `rows N` | the view's rows of 8 pixels (default: the map's, twice its rows of tiles) |
 | `top N` | its first character row (even) |
@@ -615,10 +616,11 @@ How: at build time the map's tiles are cut into 8 x 8 cells; each
 horizontal pair of neighbouring cells gets an id (at most 255; the pairs
 that look the same at every phase, the sky and the solid ground, first),
 each pair's image at the phases 0, 2, 4, 6 ((a << s) | (b >> 8 − s), line
-by line), the images deduplicated (at most 860). `start(x)` copies the
+by line), the images deduplicated. `start(level, x)` copies the level's
 tables into bank 7 above its screen (0xDB00: a phase's two pages of
-addresses; the images from 0xE300; bank 7 is kept at 0xC000, the program
-under it), colours the view's rows on both screens and draws it on each.
+addresses; its pair map from 0xE300, its images after it, up to 0xFDFC;
+bank 7 is kept at 0xC000, the program under it) and its map of tiles
+into RAM, colours the view's rows on both screens and draws it on each.
 Then each `flush sprites` (the scenes' loop, or `main`'s) draws the view
 at `x` on the hidden screen, only the cells whose pair changed, or that
 are not uniform when the view moved (a shadow a screen of the pair each
@@ -630,16 +632,28 @@ screens (`ula.draw_to`).
 
 | Member | Effect |
 |---|---|
-| `start(x)` | the tables, the colours, the view at x on both screens |
+| `start(level, x)` | the level's tables, the colours, the view at x on both screens; the drawing on |
+| `stop()` | the drawing off (a screen between levels: the runtime's flush would draw the view on it), screen 5 shown |
 | `scroll_to(x)` | the view's left edge at map pixel x (made even), drawn at the next flush |
 | `tile_at(px, py)`, `flags_at(px, py)`, `span_v(px, top, bottom)`, `span_h(left, right, py)` | the tiles under the screen's points (py from the screen's top): a controller's `world view` |
-| fields | `x`, `phase_x` (x & 7: a tile's edge on the screen at 8k − phase_x, as `Scroller smooth`'s) |
-| constants | `LASTX` (the last x), `W` (pairs a row), `TW`, `TH`, `ROWS`, `TOP`, `PAIRS`, `IMAGES` |
+| fields | `x`, `phase_x` (x & 7: a tile's edge on the screen at 8k − phase_x, as `Scroller smooth`'s), `level`, `lastx` (the level's last x), `tw` (its tiles across) |
+| constants | `ROWS`, `TOP`, `TH`, `LEVELS`; tables a level: `WS`, `TWS`, `LASTXS`, `PAIRS`, `IMAGES`, `NUS` |
 
 Cost (s, pixscroll.zt): ~56 T a cell kept, ~310 T a cell drawn; a view
 of 16 rows over Kenney's sky and ground 57 kT a drawing (two frames at
 25 Hz: `tick every 2`). Not built: `follow`, `scrolls with`, the map's
 spawns (the game moves its actors by the view's step), the 48K.
+Moonbolt (tests/zeta/games/moonbolt.zt) plays three levels with it.
+
+**The 128K's data banks** (2026-12-06, mynos-3rsx.53.4.3): `const T: rom
+… = … bank N` on the zx128 (N 1, 3, 4, 6) puts the table in RAM bank N
+(the snapshot's), with bank 7 kept at 0xC000 and no code banks; the code
+does not read it: `zt_bank_copy` (A the bank, HL the table, DE the
+destination, BC the bytes; through a buffer of 256 under 0xC000, the
+interrupts off) copies it out, the asm naming it `far_t_T` (a bank's
+table named by the home only to be copied). A game whose program passes
+0xC000 with bank 7 kept is built again with its sprites pre-shifted in
+4 positions (even x).
 
 ## L7. `Scroller hardware` (MSX2 only)
 

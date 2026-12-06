@@ -104,6 +104,7 @@ and cmd =
   | Cls
   | Logs of (string, ex) Either.t list  (* pieces: a ROM string's label, values *)
   | WaitFrame
+  | WaitTick of int                     (* tick every N: until N frames since the last step began *)
   | Draw of ex * ex * ex * ex           (* x, y, pattern, colour: a display-list entry *)
   | DrawFixed of int * ex option * ex * ex * ex * ex   (* sprite base (+ the pool's slot), x, y, pattern, colour: a fixed slot (msxdsl's sprite_base) *)
   | SatHide of ex                       (* sprites.hide(n): its y SPR_HIDE *)
@@ -2273,7 +2274,7 @@ let run_loop sc line first =
   (if !screen_set then [] else [ SCmd (Screen (if !Lib.bitmap_rooms <> [] then "bitmap16" else "tiles")) ])
   @ boot
   @ [ SSet (zt_next, mk (K (first.sc_index + 1)) U8);
-    SLoop (List.init !Lib.tick (fun _ -> SCmd WaitFrame)
+    SLoop ((if !Lib.tick > 1 then (uses_ticks := true; [ SCmd (WaitTick !Lib.tick) ]) else [ SCmd WaitFrame ])
            @ (if !worlds <> [] then [ SExpr (mk (Rt ("zw_present", [])) Void) ] else [])
            @ (if !uses_dl then [ SCmd FlushSprites ] else [])
            @ [ SIf (mk (Cmp ("!=", v zt_next, mk (K 0) U8)) Bool,
@@ -4567,7 +4568,8 @@ let check (decls : Syntax.decl list) : game =
            define n (GRom s) line;
            (match Hashtbl.find_opt Syntax.const_banks n with
             | Some (b, _) ->
-              if !megarom = 0 then err line "const %s … bank %d: a MegaROM's" n b;
+              if !megarom = 0 && !build_target <> "zx128" then err line "const %s … bank %d: a MegaROM's" n b;
+              if !build_target = "zx128" && b = 7 then err line "const %s … bank 7: the 128K's data banks are 1, 3, 4, 6 (7 holds the second screen)" n;
               check_bank line ("const " ^ n) b;
               banked := (b, s.label) :: !banked
             | None -> ());

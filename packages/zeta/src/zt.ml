@@ -224,6 +224,10 @@ let compile ?(target = "msx1") src =
       | Gen.Error m when !Gen.shadow_ok && (has m Gen.shadow_full || (target = "zx128" && full m)) ->
         Gen.shadow_ok := false; Gen.half_shifts := false; attempt ()
       | Gen.Error m when String.starts_with ~prefix:"zx" target && not !Gen.half_shifts && full m ->
+        Gen.half_shifts := true; attempt ()
+      (* (bank 7 kept by the game itself, ula.draw_to or a PixelScroll:
+         the sprites in 4 positions) *)
+      | Gen.Error m when target = "zx128" && not !Gen.half_shifts && has m "bank 7, the second screen, is there" ->
         Gen.half_shifts := true; attempt () in
     attempt ()
   with

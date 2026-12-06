@@ -4274,3 +4274,42 @@ can use it as its world.
 kept, ~310 T a cell drawn; the compiler's code would be several times
 slower), everything else in Zeta and at build time: the work moves to the
 build, where it is free.
+
+## 2026-12-06 — Moonbolt: 16 KB under bank 7 (mynos-3rsx.53.4.3)
+
+**Symptom.** Moonbolt's first build passed 0xC000: with bank 7 kept at
+0xC000 (the second screen) the program must end under it, and Zeta
+refuses code banks with bank 7. The view's tables were 9.3 KB, the
+pre-shifted sprites 8 KB, the songs a few more.
+**Diagnosis.** Code banks and a kept bank 7 both want the 16 KB window;
+data does not need the window while it is used, only a copy at a level's
+start. And on the Spectrum the sprites' unshifted patterns (spr_patterns,
+672 bytes) were emitted though the runtime draws only from the shifted
+ones.
+**Fix.** Data banks on the 128K: `const … bank N` (1, 3, 4, 6) with bank 7
+kept puts a table in RAM bank N; zt_bank_copy copies it out through a
+buffer under 0xC000 (the asm names it far_LABEL, outside the check of the
+tables a bank's code reads). PixelScroll(maps […] banks […]): each level's
+tables in its bank, copied into bank 7 and RAM by start(level, x). The
+songs of such a game in a data bank too, the audio's trampolines mapping
+from the copy of port 0x7FFD (the screen shown kept) and the interrupt
+leaving the banks alone. A program past 0xC000 with bank 7 kept is built
+again with its sprites in 4 shifts; spr_patterns empty on the Spectrum.
+**Lesson.** On the 128K the 16 KB window is the scarce thing, not the
+128 KB: what is read once (a level, a song's bytes) belongs in a bank.
+
+## 2026-12-06 — tick every 2 lasted 3 frames (mynos-3rsx.53.4.2)
+
+**Symptom.** Moonbolt's screen changed every 3 frames, not every 2,
+though a step's work (~66 kT) was under two frames' 141 kT.
+**Diagnosis.** `tick every N` was N `wait frame`s after the work: a step
+whose work passed one frame (70.9 kT) waited for the next interrupt and
+then one more. Also the tile collisions multiplied (rt_mul16, 2.6 kT a
+frame) for the tile map's row.
+**Fix.** WaitTick: the frames counted from the last step's start
+(sys_frame), halting only while fewer than N have passed; the tile map in
+RAM with rows 256 bytes apart. The ground's inside a checker of a 2-pixel
+period (the same at every phase: never drawn again). Now 25 Hz (174 of 185
+changes 2 frames apart), ~90 kT a step.
+**Lesson.** "Every N frames" means from the start of the last step, not N
+waits after it.

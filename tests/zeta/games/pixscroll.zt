@@ -38,7 +38,7 @@ main:
     screen tiles
     cls
     text 2, 1, "PIXSCROLL"
-    view.start(0)
+    view.start(0, 0)
     log "start"
     spawn Ball(x = 120, y = 90)
     loop:
@@ -46,8 +46,8 @@ main:
         wait frame
         flush sprites
         update all Ball
-        if x < view.LASTX:
+        if x < view.lastx:
             x += 2
             view.scroll_to(x)
             if x == 100 or x == 500: log "x {}", x
-            if x == view.LASTX: log "end {}", x
+            if x == view.lastx: log "end {}", x

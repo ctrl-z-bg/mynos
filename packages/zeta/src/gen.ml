@@ -239,6 +239,9 @@ let in_irq = ref false
 let line_wait = ref false
 (* a PixelScroll (zxpix.asm): flush sprites draws the view too *)
 let pixel_scroll = ref false
+(* bank 7 kept at 0xC000 with the songs in a bank (keep7): the audio's
+   trampolines map from rv_7ffd, the interrupt leaves the banks alone *)
+let keep7 = ref false
 (* the audio bank (bank auto on the songs and effects): the players in
    page 1, called through za_ wrappers that map the bank around them *)
 let audio_bank = ref 0
@@ -1161,6 +1164,17 @@ and command = function
     end else
     emit "halt";
     if !has_input then ((if not !custom_input then use "zt_input_poll"); di (); emit "call zt_input_poll"; ei ())
+  | WaitTick n ->
+    (* tick every N: the frames counted from the last step's start, so a
+       step whose work passes a frame keeps its N frames (two halts after
+       it would make it N + 1) *)
+    if !in_irq then fail "wait frame in the interrupt";
+    let w = fresh () and d = fresh () in
+    label w; emit "ld hl,(sys_frame)"; emit "ld de,(zt_tick0)"; emit "or a"; emit "sbc hl,de";
+    emit "ld a,h"; emit "or a"; emit "jr nz,%s" d; emit "ld a,l"; emit "cp %d" n; emit "jr nc,%s" d;
+    emit "halt"; emit "jr %s" w;
+    label d; emit "ld hl,(sys_frame)"; emit "ld (zt_tick0),hl";
+    if !has_input then ((if not !custom_input then use "zt_input_poll"); di (); emit "call zt_input_poll"; ei ())
   | FlushSprites ->
     (* rotated (multiplexed) on the TMS9918; on the MSX2 in sprite mode 2
        in the list's order, as msxdsl's scenes do (rt_dl_auto): 8 sprites a
@@ -1534,8 +1548,13 @@ let build (g : game) =
   Hashtbl.reset jumps; jcount := 0;
   (* (the 128K with bank 7 kept at 0xC000, a world's or a scroller's
      second screen, the game's: the songs stay in the program) *)
-  audio_bank := (if zx () && (g.bank7 || (List.mem_assoc "ZW_TAKEN" g.equates || List.mem_assoc "ZS_ROWS" g.equates) && !shadow_ok)
+  audio_bank := (if zx () && ((g.bank7 && not (List.mem_assoc "ZXP_ROWS" g.equates))
+                                || (List.mem_assoc "ZW_TAKEN" g.equates || List.mem_assoc "ZS_ROWS" g.equates) && !shadow_ok)
                  then 0 else g.audio_bank);
+  (* a PixelScroll's game (bank 7 kept at 0xC000): its songs in a data
+     bank all the same, mapped by the audio's trampolines from the copy of
+     port 0x7FFD (the screen shown kept), bank 7 back after *)
+  keep7 := zx () && g.bank7 && !audio_bank > 0;
   Hashtbl.reset audio_calls;
   line_wait := g.line_irq <> None && not (zx ());
   pixel_scroll := List.mem_assoc "ZXP_ROWS" g.equates;
@@ -1562,6 +1581,9 @@ let build (g : game) =
       let named = ref [] and called = ref [] in
       if const_tables <> [] || measuring then begin
         let text = Buffer.sub buf before (Buffer.length buf - before) in
+        (* (a line marked ;@far names a table only to copy it out of its
+           bank: zt_bank_copy) *)
+        let text = String.concat "\n" (List.filter (fun l -> let k = String.length l in not (k >= 5 && (let rec f i = i + 5 <= k && (String.sub l i 5 = ";@far" || f (i + 1)) in f 0))) (String.split_on_char '\n' text)) in
         let n = String.length text in
         let is_id c = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c = '_' in
         let i = ref 0 in
@@ -1689,6 +1711,7 @@ let build (g : game) =
       | Some v, t -> add_init s.label (size t) (raw_bytes t v)
       | None, t -> add_zero s.label (size t)) g.globals;
   if hook then add_zero "sys_frame" 2;
+  if !Lib.tick > 1 then add_zero "zt_tick0" 2;
   if !custom_input then (add_zero "zt_in_cur" (Controls.bytes ()); add_zero "zt_in_prev" (Controls.bytes ()));
   let rt_ram = Hashtbl.create 16 in
   List.iter (fun r -> List.iter (fun (n, sz, init) ->
@@ -1783,7 +1806,7 @@ let build (g : game) =
     pr "    ld hl,0x%04X\n    ld de,0x%04X\n    ld bc,%d\n    ld (hl),0\n    ldir\n" ram0 (ram0 + 1) (columns_end - ram0 - 1);
   if init_bytes <> [] then pr "    ld hl,ram_init_data\n    ld de,0x%04X\n    ld bc,%d\n    ldir\n" ram_base (List.length init_bytes);
   (* the 128K: bank 0 at 0xC000 from the boot (rv_bank's 1 is the MSX's) *)
-  if zx () && (code_banks || !audio_bank > 0) then pr "    xor a\n    ld (rv_bank),a\n";
+  if zx () && (code_banks || !audio_bank > 0) then pr (if !keep7 then "    ld a,7\n    ld (rv_bank),a\n" else "    xor a\n    ld (rv_bank),a\n");
   let zsize = ram_end - zero_start in
   if zsize = 1 then pr "    xor a\n    ld (0x%04X),a\n" zero_start
   else if zsize > 1 then pr "    ld hl,0x%04X\n    ld de,0x%04X\n    ld bc,%d\n    ld (hl),0\n    ldir\n" zero_start (zero_start + 1) (zsize - 1);
@@ -1808,9 +1831,9 @@ let build (g : game) =
     pr "; the frame interrupt (IM2): the frame counter, the handler\nrt_isr:\n    push af\n    push bc\n    push de\n    push hl\n    push ix\n    push iy\n    ex af,af'\n    push af\n    exx\n    push bc\n    push de\n    push hl\n";
     if hook then pr "    ld hl,(sys_frame)\n    inc hl\n    ld (sys_frame),hl\n";
     (* code banks: the home's bank 0 at 0xC000 while the handler runs *)
-    if code_banks || !audio_bank > 0 then pr "    ld a,(rv_bank)\n    push af\n    xor a\n    ld (rv_bank),a\n    ld a,0x10\n    ld bc,0x7FFD\n    out (c),a\n";
+    if (code_banks || !audio_bank > 0) && not !keep7 then pr "    ld a,(rv_bank)\n    push af\n    xor a\n    ld (rv_bank),a\n    ld a,0x10\n    ld bc,0x7FFD\n    out (c),a\n";
     (match g.vblank with Some v -> pr "    call %s\n" v.plabel | None -> ());
-    if code_banks || !audio_bank > 0 then pr "    pop af\n    ld (rv_bank),a\n    or 0x10\n    ld bc,0x7FFD\n    out (c),a\n";
+    if (code_banks || !audio_bank > 0) && not !keep7 then pr "    pop af\n    ld (rv_bank),a\n    or 0x10\n    ld bc,0x7FFD\n    out (c),a\n";
     pr "    pop hl\n    pop de\n    pop bc\n    exx\n    pop af\n    ex af,af'\n    pop iy\n    pop ix\n    pop hl\n    pop de\n    pop bc\n    pop af\n    ei\n    reti\n\n"
   end else
   if hook then begin
@@ -1883,7 +1906,8 @@ let build (g : game) =
      maps it back) *)
   if !audio_bank > 0 then
     Hashtbl.iter (fun r () ->
-        let map = if zx () then "    ld (rv_bank),a\n    or 0x10\n    push bc\n    ld bc,0x7FFD\n    out (c),a\n    pop bc\n"
+        let map = if !keep7 then "    ld (rv_bank),a\n    push bc\n    ld b,a\n    ld a,(rv_7ffd)\n    and 0xF8\n    or b\n    ld bc,0x7FFD\n    out (c),a\n    pop bc\n"
+          else if zx () then "    ld (rv_bank),a\n    or 0x10\n    push bc\n    ld bc,0x7FFD\n    out (c),a\n    pop bc\n"
           else "    ld (rv_bank),a\n" ^ p2 in
         pr "za_%s:\n    ex af,af'\n    ld a,(rv_bank)\n    push af\n    ld a,%d\n%s    ex af,af'\n    call %s\n    ex af,af'\n    pop af\n%s    ex af,af'\n    ret\n" r !audio_bank map r map)
       audio_calls;
@@ -2050,7 +2074,9 @@ let build (g : game) =
       | l -> let row = List.filteri (fun i _ -> i < 16) l in
         pr "    db %s\n" (String.concat "," (List.map string_of_int row));
         rows (List.filteri (fun i _ -> i >= 16) l) in
-    rows g.sprite_bytes;
+    (* (the Spectrum draws from spr_zx below: the patterns themselves are
+       not needed in its memory) *)
+    if not (zx ()) then rows g.sprite_bytes;
     pr "spr_patterns_end:\n";
     if zx () then begin
       (* the Spectrum's sprites, pre-shifted (SPEC §B2): each 16 x 16 frame
@@ -2124,8 +2150,43 @@ let build (g : game) =
         rows (List.filteri (fun i _ -> i >= 16) l) in
     rows init_bytes
   end;
-  if shadow || scroll2 then pr "rom_end:\n    ASSERT rom_end <= 0xC000, \"%s (bank 7, the second screen, is there)\"\n" shadow_full
-  else if g.bank7 then pr "rom_end:\n    ASSERT rom_end <= 0xC000, \"the program must end under 0xC000 (bank 7, the second screen, is there)\"\n"
+  (* the 128K's data banks (const … bank N with bank 7 kept: no code
+     banks): each at 0xC000, its tables, copied out by zt_bank_copy *)
+  let data_banks () =
+    (* far_LABEL: a data bank's table named by the home only to copy it
+       out (zt_bank_copy), outside the check of the tables a bank reads *)
+    List.iter (fun (_, (s : Check.sym)) -> pr "far_%s equ %s\n" s.label s.label) g.banked;
+    List.iter (fun b ->
+        pr "; ---- bank %d (data)\n    org 0xC000\n" b;
+        List.iter (fun (b', (s : Check.sym)) ->
+            if b' = b then begin
+              pr "%s:\n" s.label;
+              let et = match s.sty with Rom (et, _) -> et | t -> t in
+              let rec rows = function
+                | [] -> ()
+                | l -> let row = List.filteri (fun i _ -> i < 16) l and rest = List.filteri (fun i _ -> i >= 16) l in
+                  if elem_size et = 2 then pr "    dw %s\n" (String.concat "," (List.map (fun v -> string_of_int (v land 0xFFFF)) row))
+                  else pr "    db %s\n" (String.concat "," (List.map (fun v -> string_of_int (v land 0xFF)) row));
+                  rows rest in
+              rows (List.map (Check.raw_of 0 et) s.rom)
+            end) g.banked;
+        if b = !audio_bank then
+          List.iter (fun (s : Check.sym) ->
+              if in_audio s then begin
+                pr "%s:\n" s.label;
+                let et = match s.sty with Rom (et, _) -> et | t -> t in
+                let rec rows = function
+                  | [] -> ()
+                  | l -> let row = List.filteri (fun i _ -> i < 16) l and rest = List.filteri (fun i _ -> i >= 16) l in
+                    if elem_size et = 2 then pr "    dw %s\n" (String.concat "," (List.map (fun v -> string_of_int (v land 0xFFFF)) row))
+                    else pr "    db %s\n" (String.concat "," (List.map (fun v -> string_of_int (v land 0xFF)) row));
+                    rows rest in
+                rows (List.map (Check.raw_of 0 et) s.rom)
+              end) g.tables;
+        pr "bank%d_end:\n    ASSERT bank%d_end <= 0xFDFD, \"bank %d is full\"\n    ds 0xFDFD - $, 0\n    jp rt_isr\n    ds 257, 0xFD\n    ds 0x10000 - $, 0\n" b b b)
+      (List.sort_uniq Stdlib.compare (List.map fst g.banked @ (if !audio_bank > 0 then [ !audio_bank ] else []))) in
+  if shadow || scroll2 then (pr "rom_end:\n    ASSERT rom_end <= 0xC000, \"%s (bank 7, the second screen, is there)\"\n" shadow_full; if zx () then data_banks ())
+  else if g.bank7 then (pr "rom_end:\n    ASSERT rom_end <= 0xC000, \"the program must end under 0xC000 (bank 7, the second screen, is there)\"\n"; data_banks ())
   else if zx () then begin
     if !Check.ula_bank_used then
       pr "rom_end:\n    ASSERT rom_end <= 0xC000, \"ula.bank: the program must end under 0xC000 (the bank window)\"\n"
@@ -2354,9 +2415,10 @@ let build (g : game) =
   (* the 128K's code banks follow the image: each 16 KB, cut out *)
   let rom, zx_banks =
     if zx () && (code_banks || !audio_bank > 0) && !Check.auto_top > 0 then o.Zasm.bytes, []    (* bank auto's measuring build: its labels only *)
-    else if zx () && (code_banks || !audio_bank > 0) then begin
+    else if zx () && (code_banks || !audio_bank > 0 || g.banked <> []) then begin
       let main = (try List.assoc "rom_end" o.Zasm.symbols with Not_found -> 0) - 0x8000 in
-      let bs = zx_bank_list (Hashtbl.fold (fun b _ acc -> (b, ()) :: acc) bank_code []) in
+      let bs = if not code_banks then List.sort_uniq Stdlib.compare (List.map fst g.banked @ (if !audio_bank > 0 then [ !audio_bank ] else []))
+        else zx_bank_list (Hashtbl.fold (fun b _ acc -> (b, ()) :: acc) bank_code []) in
       String.sub o.Zasm.bytes 0 main,
       List.mapi (fun i b -> b, String.sub o.Zasm.bytes (main + i * 0x4000) 0x4000) bs
     end else o.Zasm.bytes, [] in

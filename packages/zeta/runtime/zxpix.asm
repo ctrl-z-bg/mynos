@@ -13,23 +13,27 @@
 ; changes, or when the view moved and its pair is not a uniform one.
 ;
 ; The equates (ZXP_*) come from the compiler: ZXP_ROWS rows of the view,
-; ZXP_TOP its first character row, ZXP_W the map's width (its row
-; stride), ZXP_NU the uniform pairs, ZXP_PT the page of the tables, in
-; bank 7 above its screen (0xDB00 up; the images after them).
+; ZXP_TOP its first character row, ZXP_PT the page of the tables, in bank
+; 7 above its screen (0xDB00 up; the level's map from 0xE300, its images
+; after it). The level's own: zxp_w its map's width (the row stride),
+; zxp_nu its uniform pairs, zxp_map its map (set by the start).
 
 ;@@ zxp_vars
 ;@ram zxp_x 2
 ;@ram zxp_map 2
+;@ram zxp_w 2
+;@ram zxp_nu 1
 ;@ram zxp_last5 3 0xFF
 ;@ram zxp_last7 3 0xFF
 ;@ram zxp_hid 1 7
 ;@ram zxp_post 1
+;@ram zxp_on 1
 ;@ram zxp_sh5 512
 ;@ram zxp_sh7 512
 zxp_vars:
 
 ;@@ zxp_render
-;@deps zxp_vars zxp_row zx_ula_shadow
+;@deps zxp_vars zxp_row zx_ula_shadow zt_bank_copy
 ; the view at zxp_x drawn on the hidden screen (zxp_hid: 5 or 7), only
 ; the cells that changed; ~56 T a cell kept, ~310 T a cell drawn
 zxp_render:
@@ -63,7 +67,7 @@ zxp_render:
     ; still (same page and column as this screen's last drawing): every
     ; cell with its pair kept is kept (NU patched 255); else only the
     ; uniform ones
-    ld a,ZXP_NU
+    ld a,(zxp_nu)
     push af
     ld a,c
     cp (hl)
@@ -123,7 +127,7 @@ zxp_render:
     add ix,de
     pop bc
     pop hl
-    ld de,ZXP_W
+    ld de,(zxp_w)
     add hl,de
     inc c
     pop af
@@ -269,8 +273,12 @@ zxp_stale:
 ; drawn on the hidden screen, the display list's sprites ORed on it (zx_spr
 ; moved there by ula.draw_to), their cells marked stale, the screen posted
 ; for the next frame interrupt (zxp_vblank). A frame posted and not yet
-; shown: nothing (the game runs faster than its drawing)
+; shown: nothing (the game runs faster than its drawing); before start
+; or after stop (zxp_on 0), nothing
 zxp_frame:
+    ld a,(zxp_on)
+    or a
+    ret z                       ; not started (a screen between levels): nothing
     ld a,(zxp_post)
     or a
     ret nz
@@ -333,4 +341,65 @@ zxp_vblank:
     ld a,(zxp_hid)
     xor 2                       ; 5 <-> 7
     ld (zxp_hid),a
+    ret
+
+;@@ zt_bank_copy
+;@deps zx_7ffd_vars
+;@ram zbc_buf 256
+;@ram zbc_bank 1
+; the 128K's data banks (const … bank N, bank 7 kept at 0xC000): A = bank,
+; HL = the source (in that bank, 0xC000 up), DE = the destination (under
+; 0xC000, or in bank 7), BC = bytes: 256 at a time through a buffer under
+; 0xC000, bank N then bank 7 at 0xC000, the interrupts off meanwhile (the
+; IM2 table is in bank 7); the screen shown kept
+zt_bank_copy:
+    ld (zbc_bank),a
+    di
+.l: ld a,b
+    or c
+    jr z,.x
+    push bc
+    ld a,b
+    or a
+    jr z,.p
+    ld bc,256                   ; a whole buffer, or what is left
+.p: push bc
+    push de
+    ld a,(rv_7ffd)
+    and 0xF8
+    ld e,a
+    ld a,(zbc_bank)
+    or e
+    push bc
+    ld bc,0x7FFD
+    out (c),a
+    pop bc
+    ld de,zbc_buf
+    ldir                        ; bank N -> the buffer
+    ld a,(rv_7ffd)
+    and 0xF8
+    or 7
+    push bc
+    ld bc,0x7FFD
+    out (c),a
+    pop bc
+    pop de
+    pop bc
+    push hl
+    ld hl,zbc_buf
+    push bc
+    ldir                        ; the buffer -> the destination
+    pop bc
+    pop hl
+    ex (sp),hl                  ; HL = bytes left (before), the source kept
+    or a
+    sbc hl,bc
+    ld b,h
+    ld c,l
+    pop hl
+    jr .l
+.x: ld a,(rv_7ffd)
+    ld bc,0x7FFD
+    out (c),a
+    ei
     ret
