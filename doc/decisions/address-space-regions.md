@@ -1,0 +1,171 @@
+# Decision: address-space regions (reserve, commit, protect)
+
+- **Issues:** mynos-85zk.2 (this decision), mynos-85zk (jsd with a JIT
+  engine), mynos-85zk.6 and .7 (V8), mynos-51c (the Linux ABI's gaps:
+  mmap's flags, mprotect)
+- **Date:** 2026-12-06
+- **Status:** proposed; implemented on the branch `regions` (the owner, 2026-12-06: "do the kernel work in a separate branch, so we can then decide about it independently of what happens with V8"), its choices those proposed below until the owner decides
+
+## The question
+
+jsd on V8 (the owner, 2026-12-06: "on with V8", QuickJS's jsd kept) needs
+the address space a modern runtime expects from its kernel, which MyNOS's
+kernel does not give yet. Not V8 only: any JIT (V8's tiers later,
+DOSBox's dynamic core today) and any garbage collector that reserves its
+heap first. What the kernel should offer, as its own calls, and how the
+Linux calls map onto them.
+
+## What V8 asks (13.6, `src/base/platform/platform-posix.cc`)
+
+| What | How, on Linux | Checked by V8 |
+|---|---|---|
+| reserve a range, no access, no memory | `mmap(hint, size, PROT_NONE, MAP_PRIVATE\|MAP_ANONYMOUS\|MAP_NORESERVE)` | the address |
+| an aligned range | the same, larger, then `munmap` of the head and the tail | `CHECK_EQ(0, munmap)` |
+| commit pages in it, read-write | `mprotect(RW)` | `CHECK` |
+| read-only pages (its read-only heap, after the snapshot) | `mprotect(R)` | `CHECK` |
+| decommit: back to reserved, memory freed | `mmap(addr, PROT_NONE, MAP_FIXED\|...)`, must return addr | `CHECK` |
+| discard contents, keep the pages | `madvise(MADV_FREE)`, else `MADV_DONTNEED` | tolerated |
+| not inherited by a child | `madvise(MADV_DONTFORK)` | ignored |
+| later, its JIT: code pages | `mprotect(RX)` / `mprotect(RW)` in turns (W^X), or RWX | `CHECK` |
+
+With pointer compression (and V8's sandbox, which needs it), one
+reservation of 4 GB aligned to 4 GB (8 GB asked, trimmed); without, chunks
+of 256 KB. The interpreter alone (jitless) never asks for execute.
+
+## What the kernel does today
+
+- A process's linear space map (`lmemtrack.c`, `lmemmap`): a list of the
+  page ranges in use, nothing else about them.
+- `mmap`/`mmap2`: anonymous memory only, first fit; the address, the
+  protection, the flags and the file ignored (files are libmynos's,
+  through pagerd: doc/decisions/pager.md). Every page gets its page-table
+  entry at once (`PF_LOGICAL_PRESENT`, a frame at the first touch): a
+  4 GB reservation would cost 8 MB of page tables and its entries,
+  memory that was never asked for.
+- `MAP_FIXED`: ignored, so V8's decommit would get another address back.
+- `mprotect`: accepted and ignored (returns 0). `mremap`: -ENOMEM.
+  `madvise`: -ENOSYS.
+- No execute protection anywhere: x86-64 never sets EFER.NXE, AArch64
+  leaves UXN off on user pages, and the i386's paging (no PAE) has no bit
+  for it. Every readable page is executable.
+- fork copies the map and the entries (copy-on-write); the pager's
+  entries carry their tokens; IPC page transfer maps a message's pages
+  read-write in the receiver.
+
+## Choices proposed
+
+### 1. Regions in the kernel, the map their authority
+
+Each process's linear map becomes a map of **regions**: a range of pages
+with its state and its protection (Linux's VMAs, Mach's and Fuchsia's
+VMARs/VMOs are this idea). States:
+
+- **reserved**: addresses taken, no access, no page-table entry, no
+  memory: a fault there ends the process, as an access outside the map;
+- **committed**: memory on first touch (a zeroed frame, as today), with
+  its protection.
+
+The page fault handler asks the map what an address is, instead of the
+page tables holding a `PF_LOGICAL_PRESENT` entry for every page in
+advance. Page-table entries then exist only for pages touched (and for
+pages put there at once: the image, DMA, devices, IPC), so a reservation
+of any size costs one entry of the map. The map stays a list for now
+(processes have tens of regions); if V8 makes it hundreds, a balanced tree
+(its own issue, measured first).
+
+The simpler alternative, reservation as a map entry but commits still
+filling entries in advance, was weighed: it keeps the fault handler as it
+is, but every commit pays its entries, and the map and the tables say the
+same thing twice. Proposed: the map as the authority.
+
+### 2. Native calls, MyNOS's own (appendix B), reachable from OCaml
+
+| Call | Does |
+|---|---|
+| `region_reserve(hint, size, flags)` | a range taken (the hint if free; `fixed`: there or fail); no access |
+| `region_commit(addr, size, prot)` | its pages usable with `prot`, memory on first touch |
+| `region_decommit(addr, size)` | their frames freed, back to reserved |
+| `region_protect(addr, size, prot)` | a new protection for committed pages |
+| `region_discard(addr, size)` | contents dropped, pages committed (zeros at the next touch) |
+| `region_release(addr, size)` | the range given back (any part of a region) |
+
+`prot` is none, read, read-write, read-execute (and read-write-execute:
+choice 4). Ranges split and merge regions as needed. The `Mynos` module
+gets them, so that OCaml programs (the OCaml 5 runtime reserves its heap
+too) reach them as C does.
+
+### 3. Linux's calls as translations onto them
+
+- `mmap(PROT_NONE, ...)`: reserve. `mmap` with a protection: reserve and
+  commit. `MAP_FIXED`: what is there released first, as Linux;
+  `MAP_FIXED_NOREPLACE`: fail if taken. The hint honoured if free. Files
+  stay libmynos's and pagerd's.
+- `mprotect`: protect (decommitted or reserved pages: committed by it,
+  as Linux makes them accessible).
+- `madvise`: `MADV_DONTNEED`/`MADV_FREE`: discard; `MADV_DONTFORK`:
+  the region not copied by fork; the rest accepted as hints, ignored.
+- `munmap`: release, any part (closes mynos-dha's case of partial unmaps
+  for good).
+- `mremap`: stays -ENOMEM (musl falls back to copying); its own issue if
+  a program needs it.
+
+mynos-51c's mmap/mprotect lines are then done.
+
+### 4. Execute protection, and W^X
+
+- **x86-64**: EFER.NXE on, the NX bit (63) on every user page that is not
+  executable, the kernel's data pages too.
+- **AArch64**: UXN on every user page that is not executable; making a
+  page executable cleans the data cache and invalidates the instruction
+  cache for it (the kernel does it in `region_protect`, so programs need
+  no cache instructions of their own).
+- **i386**: no bit for it without PAE (MyNOS's i386 paging is two-level,
+  4 KB entries). Proposed: execute is not enforced there (read implies
+  execute), said in the doc and in `region_protect`'s description. PAE
+  (64-bit entries, NX) is a larger change, its own decision if wanted.
+  jsd stays on QuickJS there (mynos-85zk.3).
+- The loader: a program's text read-execute, its read-only data read, its
+  data and bss read-write and not executable; stacks not executable.
+- **W^X**, the policy question: may a page be writable and executable at
+  once? Strict (OpenBSD's way): never; V8 already works so on Linux
+  (code pages flip between RW and RX). DOSBox's dynamic core
+  (`core_dynrec`, 0.74-3) maps its code cache RWX and would need a patch
+  to flip instead. Proposed: **strict W^X**, DOSBox's cache patched in
+  its port; the owner may prefer RWX allowed (simpler, weaker).
+
+### 5. What carries the protections
+
+- **fork**: the child's map is the parent's (regions and protections);
+  `MADV_DONTFORK` regions left out. Copy-on-write stays as it is, but a
+  write fault on a page whose region is read-only ends the process
+  instead of copying it.
+- **The external pager**: its regions are regions (state "paged"); the
+  protection is the region's, the pager supplies contents only.
+- **IPC page transfer**: the receiver's pages are a new region,
+  read-write, not executable.
+- **No signals**: a violation ends the process, as any invalid access
+  does today (doc/decisions/signals.md). V8 needs no SIGSEGV handler
+  (WebAssembly's trap handler is off; WebAssembly too at first).
+
+### 6. Order, and how it is checked
+
+1. The map of regions and the fault handler reading it (behaviour as
+   today: every region committed read-write-execute); the three suites.
+2. The native calls and Linux's translations; `tests/abi` gets a case for
+   each (reserve 8 GB on 64 bits and check the memory taken; fixed;
+   partial release; decommit then touch; discard reads zeros).
+3. Protections enforced: read-only and none; then NX on x86-64 and UXN on
+   AArch64 with the loader's segments; the three suites, DOSBox, ScummVM,
+   OCaml native programs.
+4. V8 (mynos-85zk.6) in MyNOS on them.
+
+Each step passes the three suites (i386, x86-64, AArch64) before the next.
+
+## Questions for the owner
+
+1. The map as the authority (choice 1), or reservations only with commits
+   filling entries in advance?
+2. The calls' names and their place in appendix B: as proposed?
+3. W^X strict (DOSBox's cache patched), or RWX allowed?
+4. The i386 without execute protection, said so, or PAE (its own
+   decision)?
