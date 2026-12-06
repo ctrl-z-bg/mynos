@@ -96,6 +96,14 @@ let () =
               budget refused; rejected, gone"
          (o.model <> "claude" && larger && gone)
          (fun () -> Printf.sprintf "model %s, larger refused %b, gone %b" o.model larger gone));
+  (* the board (mynos-hhmr.12) names who wrote, from the bridge *)
+  (match Board.connect () with
+   | exception e -> check "board: another machine's note" false (fun () -> message e)
+   | b ->
+     let id = Board.call b (Board.Post (Board.note "from-pi400")) in
+     let it = Board.call b (Board.Item id) in
+     check "board: another machine's note, its author named by the board" (it.author = "pi400")
+       (fun () -> it.author));
   (* llm/1's chat_for is for this machine's programs only *)
   check "llmd: chat_for refused from another machine"
     (match Llm.call l (Llm.Chat_for ("pc2", { Llm.chat with messages = [ Llm.user "x" ] })) with

@@ -63,6 +63,7 @@ type _ request =
   | Accept : int * task -> int request
   | Reject : int -> unit request
   | Stop : string -> int request
+  | Tell : int * string -> unit request
 
 let task_codec =
   Wire.(conv
@@ -130,6 +131,8 @@ let bid_codec =
 
 let accept_args = Wire.(pair (field "offer" int) (field "task" task_codec))
 
+let tell_args = Wire.(pair (field "id" int) (field "text" string))
+
 let events_args = Wire.(triple (field "id" int) (field "from" int) (field "timeout" float))
 let events_reply = Wire.(pair (field "events" (list event_codec)) (field "state" state_codec))
 let id_f = Wire.(field "id" int)
@@ -165,7 +168,10 @@ module Protocol = struct
         "Stop everything: every task here cancelled, offers dropped, new ones refused a \
          while; passed on to every machine's agent reachable, once (the stop's id). \
          The tasks stopped here."
-        Wire.(field "stop" string) Wire.int ]
+        Wire.(field "stop" string) Wire.int;
+      request 10 "tell" "A message for a running task: given to its model with its next \
+                         tool's result."
+        tell_args Wire.unit ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -182,6 +188,7 @@ module Protocol = struct
     | Accept (o, t) -> Wire.write w Wire.int 7; Wire.write w accept_args (o, t)
     | Reject o -> Wire.write w Wire.int 8; Wire.write w id_f o
     | Stop s -> Wire.write w Wire.int 9; Wire.write w Wire.string s
+    | Tell (i, t) -> Wire.write w Wire.int 10; Wire.write w tell_args (i, t)
 
   let read_request r =
     match Wire.read r Wire.int with
@@ -195,6 +202,7 @@ module Protocol = struct
     | 7 -> let o, t = Wire.read r accept_args in Request (Accept (o, t))
     | 8 -> Request (Reject (Wire.read r id_f))
     | 9 -> Request (Stop (Wire.read r Wire.string))
+    | 10 -> let i, t = Wire.read r tell_args in Request (Tell (i, t))
     | n -> raise (Wire.Error (Printf.sprintf "agent: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -208,6 +216,7 @@ module Protocol = struct
     | Accept _ -> Wire.int
     | Reject _ -> Wire.unit
     | Stop _ -> Wire.int
+    | Tell _ -> Wire.unit
 end
 
 module I = Ipc.Make (Protocol)

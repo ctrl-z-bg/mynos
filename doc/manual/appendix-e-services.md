@@ -198,7 +198,8 @@ a service too: one of its domains serves **power/1** (E.17).
 | `display` | `services/display/displayd.c` | C | io | `driver` | display/1 |
 | `sound` | `services/sound/soundd.c` | C | io | `driver` | sound/1 |
 | `llm` | `services/llm/llmd.ml` | OCaml | — | `start` | llm/1 |
-| `agent` | `services/agentd/agentd.ml` | OCaml | — | by hand | agent/1: tasks handed to this machine's agent (card, delegate, events, status, tasks, cancel); a contract net (call, accept, reject); stop everything (stop, passed on) |
+| `agent` | `services/agentd/agentd.ml` | OCaml | — | by hand | agent/1: tasks handed to this machine's agent (card, delegate, events, status, tasks, cancel); a contract net (call, accept, reject); stop everything (stop, passed on); tell |
+| `board` | `services/board/boardd.ml` | OCaml | — | by hand | board/1: the agents' board, tasks, results and notes; whoever fits takes a task, held by a lease (post, changes, item, take, renew, finish, release, stop) |
 | `telegram` | `services/telegram/telegramd.ml` | OCaml | — | `start` | telegram/1: a message to the paired phone; the approvals' questions sent there (ends at once without `/disk/telegram.env`) |
 | `approvals` | `services/approvals/approvalsd.ml` | OCaml | — | `start` | approvals/1: an agent's questions, answered by a person (`approve`, the Approvals window, httpd's `/approvals`) |
 | — | `httpd/httpd.ml` | OCaml | — | `start` | a client of net/1 |

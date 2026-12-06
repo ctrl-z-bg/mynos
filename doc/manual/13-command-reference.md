@@ -97,7 +97,7 @@ tools, asking before it changes anything.
 **Syntax**
 
 ```
-agent [-p PROFILE] [-s SERVICE,...] [-y] [-n TURNS] [-b TOKENS] [-c COST] [-a APPROVALS] [-d] [-t FILE] TASK...
+agent [-p PROFILE] [-s SERVICE,...] [-y] [-n TURNS] [-b TOKENS] [-c COST] [-a APPROVALS] [-d] [-B BOARD] [-t FILE] TASK...
 ```
 
 **Type** Program (`/agent.byte`).
@@ -111,7 +111,10 @@ everything, `-n` limits the calls to the model (20), `-b` and `-c` give
 the task a budget of tokens (in and out) or of money (from the profile's
 prices: it needs them), past which it stops, `-a` sends its questions to
 an approvals service instead of the console (APPROVE; also
-`MYNOS_APPROVALS`), `-t` names the
+`MYNOS_APPROVALS`), `-d` lets it hand work to other agents (`peers`,
+`delegate`, `offers`, `accept_offer`: AGENTD), `-B` lets it use a board
+(`board_read`, `board_post`, `board_wait`: BOARD; also `MYNOS_BOARD`),
+what it hands on coming out of its budget, `-t` names the
 recording's file (`/tmp/agent.trc`). Ends with the tokens used. Status 0
 once the model has answered, 1 if it stopped (an error, a refusal, too
 many calls), 2 for a bad command line. Needs a configured model.
@@ -171,8 +174,8 @@ AGENT, IPC; chapter 12, 12.6.
 ### AGENTD
 
 **Purpose** This machine's agent as a service, for tasks other programs
-and machines hand it. **Syntax** `agentd &`; `agentd tasks`; `agentd
-stop`. **Type** Program (`/agentd.byte`), a service (`agent`, protocol
+and machines hand it. **Syntax** `agentd [CONFIG] &`; `agentd tasks`;
+`agentd stop`. **Type** Program (`/agentd.byte`), a service (`agent`, protocol
 agent/1), started by hand.
 
 **Description** A task needs a budget; it comes from a local program or
@@ -180,8 +183,10 @@ a machine whose key the IPC bridge proved; its actions are confirmed by
 this machine's approvalsd; it stops when its asker stops following it;
 another machine's runs on that machine's account in llmd. It answers
 calls for offers by `/disk/agent.env` (`AGENT_TASKS`, `AGENT_LEND`) and
-by the models that fit. `tasks` lists the tasks; `stop` stops them all,
-here and, passed on, on every machine reachable. `agent -d` hands tasks
+by the models that fit; with `AGENT_BOARD=SERVICE`, it takes the board's
+open tasks that fit (12.11). `CONFIG`: its rules (`/disk/agent.env`).
+`tasks` lists the tasks; `stop` stops them all, here and, passed on, on
+every machine reachable, and drops the board's. `agent -d` hands tasks
 to it and to other machines' (`MACHINE/agent`).
 **See also** AGENT, APPROVE, IPC; chapter 12, 12.10.
 
@@ -198,9 +203,28 @@ messages to it. **Syntax** `telegramd [CONFIG]`; `telegramd send TEXT...`.
 the log and to `/disk/telegram.code`: `/start CODE` to the bot pairs the
 chat. The approvals' questions come with buttons; `y`, `n` or `a` and a
 note answer with the note. `/status`, `/pending`, `/help`; `/tasks`,
-`/stop` (agentd's, 12.10). `send TEXT`
+`/stop` (agentd's, 12.10), `/board` (12.11). `send TEXT`
 writes to the phone through the running bot (the service `telegram`).
 **See also** APPROVE; chapter 12, 12.6.
+
+---
+
+### BOARD, BOARDD
+
+**Purpose** The board shared by the agents of a network of machines:
+tasks, results and notes; each machine's agentd takes what fits it.
+**Syntax** `boardd &`; `board [-s SERVICE]`; `board show ID`; `board
+post [-b TOKENS] [-p] [-u ID] TEXT...`; `board note [-u ID] TEXT...`;
+`board watch`; `board stop`. **Type** Programs (`/boardd.byte`, a
+service, `board`, protocol board/1, started by hand; `/board.byte`).
+
+**Description** `board` alone shows the tasks as a tree, with their
+state, author, taker and results, and the notes. `post` writes a task
+(20000 tokens unless `-b`; `-p`: it needs a model that sees; `-u`: a
+part of task ID), `note` a note (under a task: a message to its agent).
+`-s`: another machine's board (`pc/board`), or `$MYNOS_BOARD`. A task
+taken is held by a lease: if its taker falls silent it is open again.
+**See also** AGENTD, AGENT (`-B`); chapter 12, 12.11.
 
 ---
 

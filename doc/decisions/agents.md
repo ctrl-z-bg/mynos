@@ -4,7 +4,8 @@
   llm/1, .2 what a model can do (`Models`), .3 imaged encodes, .4 the
   agent sees, .5 llmd's daily limits, .6 a task's budget, .7
   confirmations as a service (approvals/1), .8 a Telegram bot, .9
-  agentd and agent/1, .10 the contract net and stop everything. Relies on
+  agentd and agent/1, .10 the contract net and stop everything, .11
+  tell, .12 the board. Relies on
   mynos-3vfk (typed IPC between machines; .4, the remote caller's
   identity) and mynos-o6qh (WireGuard).
 - **Date:** 2026-12-05
@@ -151,16 +152,37 @@ machine by name. Agents talking to agents is one more typed service.
     `MACHINE/agent` reachable, once per id. `agentd.byte stop`, `/stop`
     to the Telegram bot; `agentd.byte tasks`, `/tasks`.
 
-  Not yet: `tell` and `subscribe` (facts passed between running tasks):
-  they belong with the board. A part handed "here" by a task another
+  A part handed "here" by a task another
   machine gave runs on this machine's account (its budget still narrows).
   The measures that compare the coordinated and the emergent way
   (time, cost, messages, balance) wait for the merged recordings.
 
+- **The board** (.12, with .11, 2026-12-06), the second mechanism:
+  stigmergy. boardd serves board/1 (module `Board`), on one machine, the
+  others reaching it through the bridge: items (task, result, note),
+  each with its author and taker named by the board from the bridge's
+  identity (a machine that proved no key only reads), a parent, a budget
+  (a task's: required, no larger than its parent's, three deep at most),
+  a state (open, taken, done, failed, dropped). `changes` since a
+  version, waiting: the subscription. `take` gives an open task to one
+  taker, held by a lease it renews; a lease run out leaves it open again,
+  so a machine that falls is replaced by whichever takes it next.
+  `finish` posts the result under the task. Nobody assigns anything:
+  each agentd whose rules name a board (`AGENT_BOARD`) takes, while it
+  has room, the oldest open task that fits it, by the same rules as an
+  offer (its models, what it lends, the author's limits; the author's
+  account in llmd), and runs it as its own task, confirmed by its owner.
+  Its agent gets `board_read`, `board_post` (parts, notes) and
+  `board_wait`; a note written under a task reaches its model with the
+  next tool's result (`Agent.run ~inbox`), as agent/1's `tell` does for
+  a task handed directly (.11). `board` (the tree, post, note, show,
+  watch, stop), `agent -B`, `/board` on Telegram; stop everything drops
+  the board's tasks. Kept in memory, one board: replication, and a
+  board that survives its machine, are not built.
+
 ## Next, as proposed
 
-- `tell` and `subscribe` between running tasks; the board (stigmergy),
-  a task's tree and log; the recorder across machines (a
+- The recorder across machines (a
   task's id carried by `ipcd`, recordings merged for Perfetto); a
   window that shows the network's tasks, costs and questions, and a
   "stop everything".

@@ -234,8 +234,8 @@ let on_message m =
                     write y, n or a and a note to answer with a note (replying \
                     to the question when more than one waits). \
                     /status: the system now. /pending: the questions waiting. \
-                    /tasks: the agents' tasks here. /stop: stop them all, here and \
-                    on the other machines.")
+                    /tasks: the agents' tasks here. /board: their board. /stop: stop \
+                    them all, here and on the other machines.")
     | _, [ "/status" ] -> ignore (send (status ()))
     | _, [ "/tasks" ] ->
       (match Agents.call (Agents.connect ()) Agents.Tasks with
@@ -244,6 +244,18 @@ let on_message m =
            Printf.sprintf "%d %s, for %s, %d tokens: %s" t.id (Agents.state_name t.state) t.asker
              (t.tokens_in + t.tokens_out) t.goal_of) ts)))
        | exception _ -> ignore (send "No agentd here."))
+    | _, [ "/board" ] ->
+      (match Board.call (Board.connect ()) (Board.Changes (0, 0.)) with
+       | [], _ -> ignore (send "The board is empty.")
+       | items, _ ->
+         let live = List.filter (fun (i : Board.item) ->
+             i.kind = Board.Task && (i.state = Board.Open || i.state = Board.Taken)) items in
+         let latest = List.filteri (fun k _ -> k < 5)
+             (List.sort (fun (a : Board.item) b -> compare b.version a.version) items) in
+         ignore (send ((if live = [] then "No task open or taken." else
+                          String.concat "\n" (List.map Board.show live))
+                       ^ "\n\nLatest:\n" ^ String.concat "\n" (List.map Board.show latest)))
+       | exception _ -> ignore (send "No board here."))
     | _, [ "/stop" ] ->
       (match Agents.stop () with
        | n -> ignore (send (Printf.sprintf "Stopped: %d task(s) here, and passed on to the other \
@@ -346,6 +358,7 @@ let () =
          Json.Object [ "command", Json.String "status"; "description", Json.String "the system now" ];
          Json.Object [ "command", Json.String "pending"; "description", Json.String "the questions waiting" ];
          Json.Object [ "command", Json.String "tasks"; "description", Json.String "the agents' tasks here" ];
+         Json.Object [ "command", Json.String "board"; "description", Json.String "the agents' board: its tasks, the latest" ];
          Json.Object [ "command", Json.String "stop"; "description", Json.String "stop every agent's task, here and on the other machines" ];
          Json.Object [ "command", Json.String "help"; "description", Json.String "what this bot does" ] ] ])
      with Api m -> log "setMyCommands: %s" m);
