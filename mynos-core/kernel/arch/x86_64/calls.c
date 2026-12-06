@@ -77,6 +77,7 @@ extern int _mynos_syscall_spawn(), _mynos_syscall_log(), _mynos_syscall_trace();
 extern int _mynos_syscall_processes(), _mynos_syscall_kill(), _mynos_syscall_klog();
 extern int _mynos_syscall_faults(), _mynos_syscall_pager(), _mynos_syscall_procstat();
 extern int _mynos_syscall_threads(), _mynos_syscall_threadName();
+extern long _mynos_syscall_region();
 extern int _mynos_syscall_enableIrq(), _mynos_syscall_disableIrq(), _mynos_syscall_pciConfig();
 extern int _mynos_syscall_setTimer();
 extern int __OS_threadCreate();
@@ -102,6 +103,7 @@ static const struct { int n; call_t f; int wide; } natives[] = {
   { 36, C(_mynos_syscall_faults) }, { 37, C(_mynos_syscall_pager) },
   { 38, C(_mynos_syscall_procstat) }, { 39, C(_mynos_syscall_dmaAlloc), 1 }, { 40, C(_mynos_syscall_ramdisk), 1 },
   { 41, C(_mynos_syscall_threads) }, { 42, C(_mynos_syscall_threadName) },
+  { 43, C(_mynos_syscall_region) },
   { 100, C(_mynos_syscall_enableIrq) }, { 101, C(_mynos_syscall_disableIrq) },
   { 103, C(_mynos_syscall_pciConfig) },
   { 200, C(__OS_threadCreate) }, { 201, C(native_threadExit), 1 },
@@ -135,6 +137,7 @@ extern int _linux_syscall_fork(), _linux_syscall_read(), _linux_syscall_write();
 extern int _linux_syscall_open(), _linux_syscall_close();
 extern int _linux_syscall_getpid(), _linux_syscall_getppid(), _linux_syscall_pause();
 extern int _linux_syscall_munmap(), _linux_syscall_mprotect(), _linux_syscall_mremap();
+extern int _linux_syscall_madvise();
 extern int _linux_syscall_writev(), _linux_syscall_kill(), _linux_syscall_tgkill();
 extern int _linux_syscall_nosignals(), _linux_syscall_uname(), _linux_syscall_wait4();
 extern int _linux_syscall_getrandom(), _linux_syscall_ioctl(), _linux_syscall_getuid();
@@ -273,6 +276,7 @@ static const struct { int n; call_t f; int wide; } linux_calls[] = {
   { 13, C(_linux_syscall_nosignals) }, { 14, C(_linux_syscall_nosignals) },
   { 16, C(_linux_syscall_ioctl) }, { 20, C(_linux_syscall_writev) },
   { 24, C(_linux_syscall_sched_yield) }, { 25, C(_linux_syscall_mremap) },
+  { 28, C(_linux_syscall_madvise) },
   { 204, C(_linux_syscall_sched_getaffinity) },
   { 12, C(l_brk), 1 }, { 89, C(l_readlink) },
   { 34, C(_linux_syscall_pause) }, { 35, C(l_nanosleep) },

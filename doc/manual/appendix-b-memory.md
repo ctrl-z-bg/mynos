@@ -1,9 +1,10 @@
 # Appendix B. Memory
 
 The memory code of the kernel lives in `mynos-core/kernel/mem/`: about
-2,000 lines of C (license headers included) in six files. `physicalmem.c`
+2,000 lines of C (license headers included) in seven files. `physicalmem.c`
 counts physical pages, `mem.c` builds and edits page tables and handles
-page faults, `lmemtrack.c` keeps each process's free linear space,
+page faults, `regions.c` keeps each process's map of regions and
+`regcalls.c` the calls on them (B.5),
 `dynalloc.c` is the kernel's `kmalloc`, `externalmem.c` reaches into
 the address space of a process other than the current one, and
 `pager.c` serves the external pager (B.14). Building and
@@ -37,8 +38,8 @@ works because the first gigabyte is the same in every process.
   0xFF3F9000 ├─────────────────────────────────┤   page built, the rest on use;
              │ a guard page, never mapped      │   below it a guard page
              │                                 │
-             │ free: mmap, IPC messages,       │ the process's free list
-             │ other threads' kernel stacks    │ (lmemtrack); in memrofsd
+             │ free: mmap, IPC messages,       │ the process's regions
+             │ other threads' kernel stacks    │ (B.5); in memrofsd
              │                                 │ alone, the RAM disk at
              │                                 │ 0xB0000000 (up to 64 MB)
              │                                 │
@@ -179,25 +180,62 @@ identity-mapped first 4 MB are taken, so in practice from `0x400000`).
 A linear page is free when its entry is empty: neither present nor
 reserved.
 
-**In a process**, the free space is a list, `lmemmap` in the process
-descriptor (`lmemtrack.c`): areas of free pages in address order, each
-with its first and last page (both included). A new process starts with
-one area, pages `0x40000` to `0xFFFFF`, from which `spawnProcess` removes
-the program, the RAM disk and everything from the bottom of the user stack
-to the top (`__lmt_forceAllocation`).
+**In a process**, the map is a list of **regions**, `regions` in the
+process descriptor (`mem/regions.c`; until December 2026 a list of the
+free areas, `lmemtrack.c`, 2002): the ranges of pages in use, in address
+order, each with its first and last page (both included), its state and
+its protection (doc/decisions/address-space-regions.md). What is in no
+region is free. The map is the authority on the process's memory:
+
+- a **reserved** region has its addresses and nothing else: no access,
+  no memory, no page-table entry; a touch there ends the process, as an
+  access outside the map;
+- a **committed** region is usable: its pages get their entry at their
+  first touch (the fault handler asks the map, B.7), a zeroed frame then.
+  Pages the kernel fills at once (the program, a message's pages, a
+  device's memory) have their entries from the start.
+
+A new process starts with the program (committed), the guard page below
+its stack (reserved), the stack (committed) and the kernel's pages at the
+top (reserved). A region may be marked **the kernel's** (`RG_KERNEL`: those
+top pages, the i386's thread stacks in the process's space, the RAM
+disk): no call of the process changes it; or **given frames**
+(`RG_MAPPED`: a device's memory, the DMA area, the pager's regions):
+their contents are never dropped (no decommit, no discard).
 
 | Function | What it does |
 |---|---|
-| `__lmt_allocArea(list, n)` | first fit: the first page of `n` free pages, or 1 if there is no room (1 cannot be a user page) |
-| `__lmt_freeArea(list, first, n)` | gives an area back, merging it with its neighbours; refuses an area partly free already |
-| `__lmt_forceAllocation(list, first, n)` | takes a given area (the program, the stacks, the RAM disk) |
-| `__lmt_copyList`, `__lmt_freeList` | for `fork`, and for a process that ended |
+| `rg_alloc(map, n, state, prot, flags)` | first fit: a region of `n` free pages, its first page, or `RG_NOROOM` |
+| `rg_insert(map, first, n, ...)` | a region at given pages (the program, the stacks, a fixed `mmap`), if they are free |
+| `rg_remove`, `rg_cut` | pages taken out of their regions, any part of one or several; `rg_cut` lets the free pages among them be (`munmap`'s way) |
+| `rg_change(map, first, n, state, prot, set, clear)` | a range given a state, a protection, flags: regions split where it cuts them, neighbours alike merged |
+| `rg_covered`, `rg_find` | whether a range is all in regions (and which flags and states); the region of a page |
+| `rg_copy`, `rg_freeAll` | for `fork` (without the regions marked "don't fork"), and for a process that ended |
 
-Everything a process gets in user space comes from this list: `mmap`, the
-pages of a message it receives (appendix C), `mapPhysical`, and the kernel
-stacks of its threads. The 2003 `__lmt_freeArea` left a dangling pointer
-when it merged three areas: a 17-page `mmap` then failed with 59,000 free
-pages (JOURNAL, "The free list that pointed into freed memory").
+Everything a process gets in user space comes from this map: `mmap`, the
+pages of a message it receives (appendix C), `mapPhysical`, the pager's
+regions, and the kernel stacks of its threads on the i386. The 2003
+`__lmt_freeArea` left a dangling pointer when it merged three areas: a
+17-page `mmap` then failed with 59,000 free pages (JOURNAL, "The free
+list that pointed into freed memory").
+
+**The calls on regions** are MyNOS's own, native call 43 (`mynos.h`;
+`mynos_region*` in libmynos), and Linux's are translated onto them (B.8):
+
+| Call | Does |
+|---|---|
+| `mynos_regionReserve(hint, size, flags)` | a range reserved: at `hint` if it is free (`MYNOS_REGION_FIXED`: there or not at all), else first fit; its address |
+| `mynos_regionCommit(addr, size, prot)` | reserved or committed pages made usable, with `prot` |
+| `mynos_regionDecommit(addr, size)` | back to reserved: their frames freed, their contents gone |
+| `mynos_regionProtect(addr, size, prot)` | committed pages given a protection |
+| `mynos_regionDiscard(addr, size)` | committed pages' contents dropped: zeros at the next touch, the frames freed until then (shared pages keep theirs) |
+| `mynos_regionRelease(addr, size)` | pages given back, any part of a region, every page in one |
+
+A reservation of any size costs one entry of the map: 8 GB reserved (as
+V8 reserves its heap) take no memory and no page table. **Protections**
+(read, write, execute) are kept in the map but not enforced yet: every
+committed page is read-write, as before the regions; enforcing them, and
+no-execute, is the decision's step 3.
 
 ## B.6 The kernel heap: kmalloc and kfree
 
@@ -315,9 +353,11 @@ musl calls the Linux interface (appendix D), and the kernel answers:
 
 | Call | Number | What MyNOS does |
 |---|---|---|
-| `mmap` (old), `mmap2` | 90, 192 | `length` rounded up to pages, taken from the free list, reserved (allocated on use), user, writable. The address, `prot`, `flags`, `fd` and `offset` are ignored: memory is anonymous. `-ENOMEM` (-12) when there is no room |
-| `munmap` | 91 | checks the range is inside the user area, gives it back to the free list, drops one reference on each frame |
-| `mprotect` | 125 | accepted, does nothing |
+| `mmap` (old), `mmap2` | 90, 192 | a region of `length` (rounded up to pages): `PROT_NONE` reserves it, a protection commits it (each page a zeroed frame at its first touch). The address is a hint, taken if free; `MAP_FIXED` there, what was there released first; `MAP_FIXED_NOREPLACE` there or `-EEXIST`. Memory is anonymous: `fd` and `offset` are ignored (libmynos maps files, B.14). `-ENOMEM` (-12) when there is no room |
+| `munmap` | 91 | any part of any regions given back, the free pages among them let be; each frame's reference dropped. Not the kernel's (the RAM disk): `-EINVAL` |
+| `mprotect` | 125 | a protection for mapped pages, kept in their regions; a reservation given access is committed; `-ENOMEM` if a page is not mapped |
+| `madvise` | 219 | `MADV_DONTNEED`, `MADV_FREE`: the contents dropped (zeros next); `MADV_DONTFORK`, `MADV_DOFORK`: whether a child gets the pages; the rest accepted as hints |
+| `mremap` | 163 | never grows or moves: `-ENOMEM` (musl copies), `-EFAULT` if the old range is not mapped |
 | `brk` | 45 | not implemented: `-ENOSYS` (mynos-51c) |
 
 Without `brk`, musl's `malloc` gets its memory from `mmap` and returns it
@@ -452,7 +492,7 @@ and by `wait4`, frees every zombie except the current process:
         pmem_unset(the page table)     lose a reference
     pmem_unset(the page directory)     (unless already met as a page)
     pmem_unset(the mirror)
-  then: kfree its tss_t's (live and exited threads), free its lmemmap
+  then: kfree its tss_t's (live and exited threads), free its regions
 ```
 
 The kernel's page tables (entries 0–255) are skipped because they are not
@@ -591,12 +631,9 @@ from the RAM disk, 10 to 20 µs.
   not that a page it accepts for writing is writable: a system call
   writing into the RAM disk now ends the process (the write faults)
   instead of returning an error.
-- `munmap` checks only that its range is in the user area, and (since
-  November 2026, mynos-q5b) that it does not touch the RAM disk's shared
-  page tables; it used to remove the RAM disk from every process.
 - A program's segments are all mapped writable: the text is not
-  protected. `mprotect` is accepted and does nothing; `mmap` ignores its
-  address and flags (mynos-51c).
+  protected. `mprotect`'s protections are kept in the regions, not
+  enforced yet (B.5; doc/decisions/address-space-regions.md, step 3).
 - Program text is not shared between processes running the same program
   (B.12).
 - One processor (mynos-awn): the single kernel window of B.11 assumes

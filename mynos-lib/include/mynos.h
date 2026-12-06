@@ -226,6 +226,39 @@ int mynos_pagerEvict(int pid, void * addr, void * dst, unsigned int token, int w
 /* that page copied into ours at dst, its writes forgotten; 0 or an error */
 int mynos_pagerCopy(int pid, void * addr, void * dst);
 
+/* REGIONS: the process's memory, a range of pages at a time (native 43;
+   doc/manual/appendix-b-memory.md, B.5). A range reserved has its
+   addresses and nothing else: no access, no memory; committed, its pages
+   are usable, each a zeroed frame at its first touch. Addresses on a
+   page, sizes rounded up to pages. (Protections are kept, not yet
+   enforced: every committed page is read-write until they are.) */
+#define MYNOS_REGION_RESERVE  0
+#define MYNOS_REGION_COMMIT   1
+#define MYNOS_REGION_DECOMMIT 2
+#define MYNOS_REGION_PROTECT  3
+#define MYNOS_REGION_DISCARD  4
+#define MYNOS_REGION_RELEASE  5
+#define MYNOS_REGION_FIXED    1      /* reserve: at the hint, or fail */
+#define MYNOS_PROT_NONE       0
+#define MYNOS_PROT_READ       1
+#define MYNOS_PROT_WRITE      2
+#define MYNOS_PROT_EXEC       4
+/* size bytes reserved, at hint if it is free (MYNOS_REGION_FIXED: there
+   or not at all): their address, or NULL */
+void * mynos_regionReserve(void * hint, unsigned long size, int flags);
+/* pages reserved or committed made usable with prot; 0 or an error */
+int mynos_regionCommit(void * addr, unsigned long size, int prot);
+/* pages back to reserved, their memory freed; 0 or an error */
+int mynos_regionDecommit(void * addr, unsigned long size);
+/* committed pages given a protection; 0 or an error */
+int mynos_regionProtect(void * addr, unsigned long size, int prot);
+/* committed pages' contents dropped: zeros at their next touch, memory
+   freed until then; 0 or an error */
+int mynos_regionDiscard(void * addr, unsigned long size);
+/* pages given back (any part of a region, every page in one); 0 or an
+   error */
+int mynos_regionRelease(void * addr, unsigned long size);
+
 /* the main thread's stack: 8 MB (the kernel's USER_STACK_NPAGES), its
    pages on first use, a guard page below it; getrlimit(RLIMIT_STACK) */
 #define MYNOS_STACK_BYTES (8UL << 20)

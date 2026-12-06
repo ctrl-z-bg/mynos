@@ -156,7 +156,9 @@ void * __OS_askPages(unsigned int npages, int alloc_now, pte_t flags) {
   // TO TEST THE LINEAR SPACE MAP!!!
   if ((flags & PF_USER) || (flags & PF_SUPERVISOR_IN_USER_SPACE)) {
     uint32_t start = rg_alloc(&(processTable[currProcess]->regions),
-			      npages, RG_COMMITTED, RG_RWX);
+			      npages, RG_COMMITTED, RG_RWX,
+			      /* (the i386's thread stacks: the kernel's) */
+			      (flags & PF_SUPERVISOR_IN_USER_SPACE) ? RG_KERNEL : 0);
     void * ret;
     if (start < USERMINPAGE) return NULL;   /* no room */
     flags &= (~PF_SUPERVISOR_IN_USER_SPACE); // remove, if present
@@ -203,7 +205,8 @@ void * __OS_mapPhysical(paddr_t phys, uint32_t npages) {
   if ((phys >> 12) < __total_phy_pages || (phys >> 12) + npages > 0x100000)
     return NULL;
 #endif
-  start = rg_alloc(&(processTable[currProcess]->regions), npages, RG_COMMITTED, RG_READ | RG_WRITE);
+  start = rg_alloc(&(processTable[currProcess]->regions), npages, RG_COMMITTED, RG_READ | RG_WRITE,
+                   RG_MAPPED);
   if (start < USERMINPAGE) return NULL;
   if (__OS_askPagesFrom((void *)((vaddr_t)start << 12), npages, 0, PF_USER | PF_READWRITE) == NULL) {
     rg_remove(&(processTable[currProcess]->regions), start, npages);
@@ -225,7 +228,8 @@ void * __OS_mapPhysical(paddr_t phys, uint32_t npages) {
 void * __OS_mapDmaArea(void) {
   uint32_t start, i, npages = DMA_AREA_SIZE / PAGE_SIZE;
   if (__dma_area == 0) return NULL;
-  start = rg_alloc(&(processTable[currProcess]->regions), npages, RG_COMMITTED, RG_READ | RG_WRITE);
+  start = rg_alloc(&(processTable[currProcess]->regions), npages, RG_COMMITTED, RG_READ | RG_WRITE,
+                   RG_MAPPED);
   if (start < USERMINPAGE) return NULL;
   if (__OS_askPagesFrom((void *)((vaddr_t)start << 12), npages, 0, PF_USER | PF_READWRITE) == NULL) {
     rg_remove(&(processTable[currProcess]->regions), start, npages);
@@ -251,7 +255,8 @@ void * __OS_allocDma(uint32_t npages, paddr_t * phys, int uncached) {
   /* the linear pages first: their page tables, if new, take physical
      pages, which must not be in the piece chosen next (2026-11-24: one
      was, and zeroing the piece zeroed its own page table) */
-  start = rg_alloc(&(processTable[currProcess]->regions), npages, RG_COMMITTED, RG_READ | RG_WRITE);
+  start = rg_alloc(&(processTable[currProcess]->regions), npages, RG_COMMITTED, RG_READ | RG_WRITE,
+                   RG_MAPPED);
   if (start < USERMINPAGE) return NULL;
   if (__OS_askPagesFrom((void *)((vaddr_t)start << 12), npages, 0, PF_USER | PF_READWRITE) == NULL) {
     rg_remove(&(processTable[currProcess]->regions), start, npages);
@@ -275,9 +280,9 @@ void * __OS_allocDma(uint32_t npages, paddr_t * phys, int uncached) {
   for (i = 0; i < npages; i++) {
     pte_t * pte = arch_pte((vaddr_t)(start + i) << 12);
     pmem_set(first + i);
-    pte_set(pte, ((first + i) << 12) | PF_USER | PF_READWRITE | PF_PRESENT | PF_SHARED |
+    pte_set(pte, ((paddr_t)(first + i) << 12) | PF_USER | PF_READWRITE | PF_PRESENT | PF_SHARED |
                  (uncached ? PF_UNCACHED : 0));
-    INVALIDATE_THE_CACHE((start + i) << 12);
+    INVALIDATE_THE_CACHE((vaddr_t)(start + i) << 12);
   }
   kbzero((void *)((vaddr_t)start << 12), npages * PAGE_SIZE);
   *phys = ARCH_BUS_ADDR((paddr_t)first << 12);   /* as the device sees it */
@@ -463,6 +468,16 @@ void __mem_allocateOnUse(vaddr_t addr) {
   __allocateOnUse(pte, addr);
 }
 
+/* the entry of a committed region's page not touched yet: a frame at
+   its first touch. Read-write whatever the region's protection: the
+   protections are kept in the map and enforced from the decision's step
+   3 (doc/decisions/address-space-regions.md), every committed page
+   read-write until then, as before the regions */
+static inline pte_t committedEntry(region_t * r) {
+  (void)r;
+  return PF_USER | PF_READWRITE | PF_LOGICAL_PRESENT;
+}
+
 pte_t * __mem_userPage(vaddr_t addr) {
   pte_t * pte = arch_pte(addr);
   if ((pte == NULL || *pte == 0) && addr >= USER_AREA_START && addr < USER_AREA_END) {
@@ -470,7 +485,7 @@ pte_t * __mem_userPage(vaddr_t addr) {
     if (r && r->state == RG_COMMITTED) {
       if (pte == NULL) pte = arch_pte_make(addr);
       if (pte != NULL)
-	pte_set(pte, PF_USER | ((r->prot & RG_WRITE) ? PF_READWRITE : 0) | PF_LOGICAL_PRESENT);
+	pte_set(pte, committedEntry(r));
     }
   }
   return pte;
@@ -710,7 +725,7 @@ void _page_fault_handler(vaddr_t addr, uint32_t errcode, unsigned long * frame) 
     if (r && r->state == RG_COMMITTED) {
       if (pte == NULL) pte = arch_pte_make(addr);
       if (pte == NULL) __mem_outOfMemory(addr);
-      pte_set(pte, PF_USER | ((r->prot & RG_WRITE) ? PF_READWRITE : 0) | PF_LOGICAL_PRESENT);
+      pte_set(pte, committedEntry(r));
     }
   }
   if (pte == NULL) {

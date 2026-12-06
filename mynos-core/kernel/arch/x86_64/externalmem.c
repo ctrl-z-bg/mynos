@@ -78,7 +78,7 @@ int32_t __OS_mapPagesTo(pid_t pid, uint32_t lpage, uint32_t npages, uint32_t mod
     pte_t * e = __mem_userPage((vaddr_t)(lpage + i) << 12);
     if (e == NULL || IS_PAGER_ENTRY(*e)) return MYNOS_ERR_INVALID;
   }
-  newLPage = rg_alloc(&(proc(pid)->regions), npages, RG_COMMITTED, RG_READ | RG_WRITE);
+  newLPage = rg_alloc(&(proc(pid)->regions), npages, RG_COMMITTED, RG_READ | RG_WRITE, 0);
   if (newLPage < USERMINPAGE) return MYNOS_ERR_FULL;
   for (i = 0; i < npages; i++)
     mapPageTo(pid, (vaddr_t)(lpage + i) << 12, (vaddr_t)(newLPage + i) << 12, mode);
@@ -92,12 +92,12 @@ uint32_t * __mem_mapFrame(uint32_t phyPage, uint32_t * saved)
 
 void __mem_unmapFrame(uint32_t saved) { }
 
-pte_t * __mem_externalPTE(pid_t pid, uint32_t laddr)
+pte_t * __mem_externalPTE(pid_t pid, vaddr_t laddr)
 {
   return arch_pte_in(space_of(pid), laddr);
 }
 
-void __mem_setExternalPTE(pid_t pid, uint32_t laddr, pte_t entry)
+void __mem_setExternalPTE(pid_t pid, vaddr_t laddr, pte_t entry)
 {
   *arch_pte_make_in(space_of(pid), laddr) = entry;
 }

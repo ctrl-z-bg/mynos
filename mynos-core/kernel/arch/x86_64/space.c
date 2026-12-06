@@ -236,17 +236,17 @@ process_descriptor_t * spawnProcess(process_descriptor_t * desc,
 
   /* the linear space map: the program, the RAM disk, the stack's top */
   ustackBottom = ustackTop - PAGE_SIZE * USER_STACK_NPAGES;
-  if (rg_insert(&(desc->regions), USERMINPAGE, ((last - base) >> 12) + 1, RG_COMMITTED, RG_RWX) ||
+  if (rg_insert(&(desc->regions), USERMINPAGE, ((last - base) >> 12) + 1, RG_COMMITTED, RG_RWX, 0) ||
       /* (and a guard page below the stack: reserved, never mapped,
 	 never mmap's, so an overflow faults instead of writing into a
 	 neighbour) */
-      rg_insert(&(desc->regions), (ustackBottom >> 12) - 1, 1, RG_RESERVED, 0) ||
+      rg_insert(&(desc->regions), (ustackBottom >> 12) - 1, 1, RG_RESERVED, 0, 0) ||
       rg_insert(&(desc->regions), ustackBottom >> 12, (USER_AREA_END - ustackBottom) >> 12,
-		RG_COMMITTED, RG_RWX) ||
+		RG_COMMITTED, RG_RWX, 0) ||
       /* (above it the kernel's pages of the process: its threads' kernel
 	 stacks, its information; never the program's) */
       rg_insert(&(desc->regions), USER_AREA_END >> 12, USERMAXPAGE - (USER_AREA_END >> 12) + 1,
-		RG_RESERVED, 0))
+		RG_RESERVED, 0, RG_KERNEL))
     goto nomem;
 
   /* the program: a frame for every page up to the file's last byte, the
@@ -443,25 +443,13 @@ vaddr_t __OS_mapRamdisk(void)
   if (first && (*first & PF_PRESENT) && isRamdiskFrame(PTE_FRAME(*first)))
     return RAMDISK_BASE;
   npages = (ramdisk_len + PAGE_SIZE - 1) / PAGE_SIZE;
-  rg_insert(&(desc->regions), RAMDISK_BASE >> 12, npages, RG_COMMITTED, RG_READ);
+  rg_insert(&(desc->regions), RAMDISK_BASE >> 12, npages, RG_COMMITTED, RG_READ, RG_KERNEL);
   for (i = 0; i < npages; i++) {
     vaddr_t va = RAMDISK_BASE + (vaddr_t)i * PAGE_SIZE;
     paddr_t f = (paddr_t)ramdisk + (paddr_t)i * PAGE_SIZE;
       *arch_pte_make_in(top, va) = f | PF_PRESENT | PF_USER | PF_SHARED;
   }
   return RAMDISK_BASE;
-#else
-  return 0;
-#endif
-}
-
-/* munmap must leave the RAM disk alone */
-int __OS_touchesRamdisk(vaddr_t start, uint32_t len)
-{
-#ifdef RAMDISK
-  vaddr_t end = RAMDISK_BASE + ((ramdisk_len + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1));
-  if (!ramdisk_present || len == 0) return 0;
-  return start < end && start + len > RAMDISK_BASE;
 #else
   return 0;
 #endif

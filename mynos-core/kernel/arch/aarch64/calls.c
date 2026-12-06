@@ -52,6 +52,7 @@ extern int _mynos_syscall_spawn(), _mynos_syscall_log(), _mynos_syscall_trace();
 extern int _mynos_syscall_processes(), _mynos_syscall_kill(), _mynos_syscall_klog();
 extern int _mynos_syscall_faults(), _mynos_syscall_pager(), _mynos_syscall_procstat();
 extern int _mynos_syscall_threads(), _mynos_syscall_threadName();
+extern long _mynos_syscall_region();
 extern int _mynos_syscall_enableIrq(), _mynos_syscall_disableIrq();
 extern int _mynos_syscall_setTimer();
 extern int __OS_threadCreate();
@@ -131,6 +132,7 @@ static const struct { int n; call_t f; int wide; } natives[] = {
   { 36, C(_mynos_syscall_faults) }, { 37, C(_mynos_syscall_pager) },
   { 38, C(_mynos_syscall_procstat) }, { 39, C(_mynos_syscall_dmaAlloc), 1 }, { 40, C(_mynos_syscall_ramdisk), 1 },
   { 41, C(_mynos_syscall_threads) }, { 42, C(_mynos_syscall_threadName) },
+  { 43, C(_mynos_syscall_region) },
   { 100, C(_mynos_syscall_enableIrq) }, { 101, C(_mynos_syscall_disableIrq) },
   { 102, C(native_portio) }, { 104, C(native_fb), 1 }, { 105, C(native_firmware) }, { 106, C(native_devices) },
   { 200, C(__OS_threadCreate) }, { 201, C(native_threadExit), 1 },
@@ -162,6 +164,7 @@ extern int _linux_syscall_fork(), _linux_syscall_read(), _linux_syscall_write();
 extern int _linux_syscall_open(), _linux_syscall_close();
 extern int _linux_syscall_getpid(), _linux_syscall_getppid();
 extern int _linux_syscall_munmap(), _linux_syscall_mprotect(), _linux_syscall_mremap();
+extern int _linux_syscall_madvise();
 extern int _linux_syscall_writev(), _linux_syscall_kill(), _linux_syscall_tgkill();
 extern int _linux_syscall_nosignals(), _linux_syscall_uname(), _linux_syscall_wait4();
 extern int _linux_syscall_getrandom(), _linux_syscall_ioctl(), _linux_syscall_getuid();
@@ -297,6 +300,7 @@ static const struct { int n; call_t f; int wide; } linux_calls[] = {
   { 214, C(l_brk), 1 }, { 215, C(_linux_syscall_munmap) },
   { 216, C(_linux_syscall_mremap) }, { 220, C(l_clone) },
   { 222, C(l_mmap), 1 }, { 226, C(_linux_syscall_mprotect) },
+  { 233, C(_linux_syscall_madvise) },
   { 260, C(_linux_syscall_wait4) }, { 278, C(_linux_syscall_getrandom) },
 };
 

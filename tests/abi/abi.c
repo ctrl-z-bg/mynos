@@ -320,6 +320,212 @@ static void pager_checks(void) {
 }
 
 
+/* ---- regions (doc/decisions/address-space-regions.md, step 2): a
+   process's memory reserved, committed, decommitted, protected,
+   discarded, released; Linux's mmap, mprotect, madvise, munmap on them ---- */
+
+#ifndef MAP_FIXED_NOREPLACE
+#define MAP_FIXED_NOREPLACE 0x100000
+#endif
+#define PG 4096UL
+int pthread_getattr_np(pthread_t, pthread_attr_t *);   /* (_GNU_SOURCE's) */
+void * mremap(void *, size_t, size_t, int, ...);
+
+/* the process's pages in memory */
+static unsigned resident(void) {
+  unsigned int st[6];
+  return mynos_procstat(getpid(), st) == 0 ? st[3] : 0;
+}
+
+/* a child reads (or writes) at p: whether that ended it (SIGSEGV) */
+static int access_ends(volatile char * p, int write) {
+  int st = 0;
+  pid_t c = fork();
+  if (c == 0) {
+    if (write) *p = 1; else (void)*p;
+    _exit(0);
+  }
+  return c > 0 && waitpid(c, &st, 0) == c && WIFSIGNALED(st) && WTERMSIG(st) == 11;
+}
+
+static int all_zero(const char * p, unsigned long n) {
+  unsigned long i;
+  for (i = 0; i < n; i++) if (p[i]) return 0;
+  return 1;
+}
+
+static void region_checks(void) {
+#if defined(__x86_64__) || defined(__aarch64__)
+  const unsigned long big = 8UL << 30;      /* V8's 8 GB, trimmed to 4 */
+#else
+  const unsigned long big = 256UL << 20;    /* (the i386: 3 GB in all) */
+#endif
+  const int anon = MAP_PRIVATE | MAP_ANONYMOUS;
+  char * r, * p, * q;
+  unsigned before, after;
+  int i;
+
+  /* a reservation: addresses only, no memory, no access */
+  before = resident();
+  r = mmap(NULL, big, PROT_NONE, anon | MAP_NORESERVE, -1, 0);
+  after = resident();
+  check("regions: a reservation (mmap PROT_NONE)", r != MAP_FAILED);
+  if (r == MAP_FAILED) return;
+  check("regions: and no memory for it", after <= before + 2);
+  check("regions: a reserved page: no access", access_ends(r + (big >> 1), 0));
+
+  /* commit (mprotect): zeros, writable, memory as touched */
+  p = r + (big >> 1);
+  before = resident();
+  check("regions: mprotect commits a reservation",
+        mprotect(p, 64 * PG, PROT_READ | PROT_WRITE) == 0);
+  check("regions: committing takes no memory", resident() <= before + 2);
+  check("regions: committed pages read zeros", all_zero(p, 64 * PG));
+  for (i = 0; i < 64; i++) p[i * PG] = (char)(i + 1);
+  after = resident();
+  check("regions: and take memory as touched", after >= before + 64);
+  check("regions: what was written is there", p[0] == 1 && p[63 * PG] == 64);
+  check("regions: the pages around stay reserved",
+        access_ends(p - PG, 0) && access_ends(p + 64 * PG, 0));
+
+  /* decommit as V8 does: mmap(MAP_FIXED, PROT_NONE) on them, the same
+     address back, the memory freed */
+  before = resident();
+  q = mmap(p, 64 * PG, PROT_NONE, anon | MAP_FIXED | MAP_NORESERVE, -1, 0);
+  after = resident();
+  check("regions: decommit (MAP_FIXED PROT_NONE): the same address", q == p);
+  check("regions: its memory freed", after + 64 <= before);
+  check("regions: no access after", access_ends(p, 0));
+  check("regions: committed again: zeros",
+        mprotect(p, 64 * PG, PROT_READ | PROT_WRITE) == 0 && all_zero(p, 64 * PG));
+
+  /* discard (madvise): contents gone, the pages still usable */
+  for (i = 0; i < 16; i++) p[i * PG] = 7;
+  before = resident();
+  check("regions: madvise(MADV_DONTNEED)", madvise(p, 16 * PG, MADV_DONTNEED) == 0);
+  after = resident();
+  check("regions: its memory freed, zeros next", after + 16 <= before && all_zero(p, 16 * PG));
+  p[0] = 3;
+  check("regions: madvise(MADV_FREE)", madvise(p, PG, MADV_FREE) == 0 && p[0] == 0);
+  check("regions: madvise, a hint (MADV_WILLNEED)", madvise(p, PG, MADV_WILLNEED) == 0);
+
+  /* mprotect PROT_NONE on committed pages keeps them */
+  p[PG] = 9;
+  check("regions: mprotect PROT_NONE, then back: contents kept",
+        mprotect(p, 2 * PG, PROT_NONE) == 0 &&
+        mprotect(p, 2 * PG, PROT_READ | PROT_WRITE) == 0 && p[PG] == 9);
+
+  /* an aligned piece, as V8 takes one: the head and the tail given back */
+  {
+    unsigned long align = 1UL << 20, size = 1UL << 20;
+    char * raw = mmap(NULL, size + align, PROT_NONE, anon | MAP_NORESERVE, -1, 0);
+    char * al = (char *)(((unsigned long)raw + align - 1) & ~(align - 1));
+    int okHead = al == raw || munmap(raw, al - raw) == 0;
+    int okTail = al + size == raw + size + align ||
+      munmap(al + size, raw + size + align - (al + size)) == 0;
+    check("regions: an aligned piece, head and tail unmapped",
+          raw != MAP_FAILED && okHead && okTail &&
+          mprotect(al, size, PROT_READ | PROT_WRITE) == 0 && all_zero(al, PG));
+    check("regions: the head free again (a hint taken)",
+          al == raw || mmap(raw, PG, PROT_READ, anon, -1, 0) == raw);
+    check("regions: MAP_FIXED_NOREPLACE on taken pages: EEXIST",
+          mmap(al, PG, PROT_READ, anon | MAP_FIXED_NOREPLACE, -1, 0) == MAP_FAILED &&
+          errno == EEXIST);
+    if (al != raw) munmap(raw, PG);
+    munmap(al, size);
+  }
+
+  /* munmap of the middle of a mapping: both ends stay */
+  q = mmap(NULL, 3 * PG, PROT_READ | PROT_WRITE, anon, -1, 0);
+  if (q != MAP_FAILED) { q[0] = 1; q[PG] = 2; q[2 * PG] = 3; }
+  check("regions: munmap of a mapping's middle",
+        q != MAP_FAILED && munmap(q + PG, PG) == 0);
+  check("regions: its ends stay, the middle is gone",
+        q != MAP_FAILED && q[0] == 1 && q[2 * PG] == 3 && access_ends(q + PG, 0));
+  check("regions: munmap of free pages too (as Linux)",
+        q != MAP_FAILED && munmap(q, 3 * PG) == 0);
+  check("regions: mprotect of free pages: ENOMEM",
+        mprotect(q, PG, PROT_READ) == -1 && errno == ENOMEM);
+  check("regions: madvise of free pages: ENOMEM",
+        madvise(q, PG, MADV_DONTNEED) == -1 && errno == ENOMEM);
+
+  /* MADV_DONTFORK: a child has none of it; the parent's stays writable */
+  q = mmap(NULL, 2 * PG, PROT_READ | PROT_WRITE, anon, -1, 0);
+  if (q != MAP_FAILED) q[0] = 5;
+  check("regions: madvise(MADV_DONTFORK)",
+        q != MAP_FAILED && madvise(q, PG, MADV_DONTFORK) == 0);
+  check("regions: the child has none of it", q != MAP_FAILED && access_ends(q, 0));
+  check("regions: and the rest", q != MAP_FAILED && !access_ends(q + PG, 0));
+  if (q != MAP_FAILED) q[0] = 6;
+  check("regions: the parent's page, still its own", q != MAP_FAILED && q[0] == 6);
+  if (q != MAP_FAILED) munmap(q, 2 * PG);
+
+  /* mremap: never grows (musl copies); EFAULT where nothing is mapped */
+  {
+    long a = (long)mremap(p, PG, 2 * PG, 0);
+    int e1 = errno;
+    long b = (long)mremap(q, PG, 2 * PG, 0);
+    int e2 = errno;
+    check("regions: mremap: ENOMEM, EFAULT on free pages",
+          a == -1 && e1 == ENOMEM && b == -1 && e2 == EFAULT);
+  }
+  /* (which musl's pthread_getattr_np walks the main stack with: it
+     looped for ever on ENOMEM) */
+  {
+    int st = 0, n;
+    pid_t c = fork();
+    if (c == 0) {
+      pthread_attr_t at;
+      size_t sz = 0;
+      void * base;
+      if (pthread_getattr_np(pthread_self(), &at) != 0) _exit(1);
+      pthread_attr_getstack(&at, &base, &sz);
+      _exit(sz >= (1UL << 20) ? 0 : 2);
+    }
+    for (n = 0; n < 50 && waitpid(c, &st, WNOHANG) == 0; n++) mynos_sleep(100000);
+    if (n == 50) { mynos_kill(c); waitpid(c, &st, 0); }
+    check("regions: pthread_getattr_np on the main thread ends",
+          n < 50 && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+  }
+
+  /* not the kernel's: the RAM disk (mapped above), its pages at the top */
+  {
+    char * rd = mynos_ramdisk(NULL);
+    check("regions: the RAM disk: no munmap, no mprotect",
+          rd != NULL && munmap(rd, PG) == -1 && errno == EINVAL &&
+          mprotect(rd, PG, PROT_READ | PROT_WRITE) == -1 && rd[0] == '.');
+  }
+
+  check("regions: the reservation given back", munmap(r, big) == 0);
+
+  /* MyNOS's own calls (native 43) */
+  {
+    char * n = mynos_regionReserve(NULL, 1UL << 20, 0), * m;
+    check("regions: native reserve", n != NULL);
+    if (n == NULL) return;
+    check("regions: native reserve FIXED on taken pages: busy",
+          mynos_regionReserve(n, PG, MYNOS_REGION_FIXED) == NULL);
+    check("regions: native protect of reserved pages: refused",
+          mynos_regionProtect(n, PG, MYNOS_PROT_READ) == MYNOS_ERR_INVALID);
+    check("regions: native commit",
+          mynos_regionCommit(n, 16 * PG, MYNOS_PROT_READ | MYNOS_PROT_WRITE) == 0 &&
+          all_zero(n, 16 * PG));
+    n[0] = 4; n[PG] = 4;
+    check("regions: native discard: zeros",
+          mynos_regionDiscard(n, PG) == 0 && n[0] == 0 && n[PG] == 4);
+    check("regions: native protect", mynos_regionProtect(n, 16 * PG, MYNOS_PROT_READ) == 0);
+    check("regions: native decommit: no access",
+          mynos_regionDecommit(n, 16 * PG) == 0 && access_ends(n + PG, 0));
+    check("regions: native release of a part",
+          mynos_regionRelease(n + 16 * PG, 16 * PG) == 0);
+    check("regions: native release of free pages: refused",
+          mynos_regionRelease(n + 8 * PG, 16 * PG) == MYNOS_ERR_INVALID);
+    m = mynos_regionReserve(n + 16 * PG, 16 * PG, MYNOS_REGION_FIXED);
+    check("regions: native reserve FIXED where it was released", m == n + 16 * PG);
+    check("regions: native release", mynos_regionRelease(n, 1UL << 20) == 0);
+  }
+}
+
 /* two threads, each waiting for a child of its own: the end of one child
    must wake its thread, whoever waits longer (a Studio's agent waited for
    a program that asked Studio for a build, whose service thread waited
@@ -814,6 +1020,7 @@ int main(int argc, char ** argv) {
 
   wait_checks();
   pager_checks();
+  region_checks();
 #if defined(__i386__) || defined(__x86_64__)
   direction_flag_checks();             /* x86's direction flag */
 #endif

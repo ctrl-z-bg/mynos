@@ -72,6 +72,8 @@ struct iovec {
 
 int _linux_syscall_writev(int fd, const struct iovec * iov, int iovcnt);
 int _linux_syscall_mprotect(void * addr, size_t len, int prot);
+int _linux_syscall_madvise(void * addr, size_t len, int advice);
+int _linux_syscall_mremap(void * old, size_t oldLen);
 int _linux_syscall_nosignals();
 int _linux_syscall_kill(int pid, int sig);
 int _linux_syscall_tgkill(int tgid, int tid, int sig);

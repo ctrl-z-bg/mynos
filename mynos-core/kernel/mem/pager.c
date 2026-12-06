@@ -164,10 +164,11 @@ static int pagerRegion(pid_t pid, uint32_t npages, uint32_t token, uint32_t writ
   if (!p || !p->isAlive || p->pid != pid || npages == 0 ||
       token >= PAGER_TOKENS || npages > PAGER_TOKENS - token)
     return MYNOS_ERR_INVALID;
-  first = rg_alloc(&p->regions, npages, RG_COMMITTED, RG_READ | (writable ? RG_WRITE : 0));
+  first = rg_alloc(&p->regions, npages, RG_COMMITTED, RG_READ | (writable ? RG_WRITE : 0),
+                   RG_MAPPED);
   if (first < USERMINPAGE) return MYNOS_ERR_FULL;
   for (i = 0; i < npages; i++)
-    __mem_setExternalPTE(pid, (first + i) << 12,
+    __mem_setExternalPTE(pid, (vaddr_t)(first + i) << 12,
                          ((token + i) << 12) | PF_PAGER | PF_USER |
                          (writable ? PF_READWRITE : 0));
   return (int)first;
@@ -222,7 +223,7 @@ static int pagerSupply(pid_t pid, vaddr_t addr, vaddr_t src) {
     wake(w, 0);
     return MYNOS_ERR_INVALID;
   }
-  pte_set(target, (frame << 12) | PF_PRESENT | PF_USER | (*target & PF_READWRITE));
+  pte_set(target, ((paddr_t)frame << 12) | PF_PRESENT | PF_USER | (*target & PF_READWRITE));
 
   /* the pager's address gets a fresh page at its next use */
   pte_set(pte, PF_USER | PF_READWRITE | PF_LOGICAL_PRESENT);
@@ -302,7 +303,7 @@ static int pagerEvict(pid_t pid, vaddr_t addr, vaddr_t dst, uint32_t tokenw) {
   flushIn(pid, addr);
   /* (pid's own entry is read again through the window: mine is ours) */
   pmem_unset(PTE_FRAME(*mine) >> 12);
-  pte_set(mine, (frame << 12) | PF_PRESENT | PF_USER | PF_READWRITE);
+  pte_set(mine, ((paddr_t)frame << 12) | PF_PRESENT | PF_USER | PF_READWRITE);
   INVALIDATE_THE_CACHE(dst);
   TRACE(TRACE_PAGE, CURRPID, pid, -1, 0, addr >> 12, NULL, 0);
   return 0;

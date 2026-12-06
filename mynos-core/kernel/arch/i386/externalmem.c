@@ -240,7 +240,7 @@ int32_t __OS_mapPagesTo(pid_t pid, uint32_t lpage,
   }
 
   // alloc a new area in the receiver linear space
-  newLPage = rg_alloc(&(proc(pid)->regions), npages, RG_COMMITTED, RG_READ | RG_WRITE);
+  newLPage = rg_alloc(&(proc(pid)->regions), npages, RG_COMMITTED, RG_READ | RG_WRITE, 0);
   /* no room in the receiver's linear space: rg_alloc's failure
      values are small page numbers, below the user area (mynos-py9: page 1
      is inside the kernel's page table, shared by every process) */
@@ -256,12 +256,12 @@ int32_t __OS_mapPagesTo(pid_t pid, uint32_t lpage,
    mynos-vzp): read one, or write one (making its page table if needed).
    Through the kernel's one window: the pointer is good until the window
    is used again. */
-pte_t * __mem_externalPTE(pid_t pid, uint32_t laddr) {
+pte_t * __mem_externalPTE(pid_t pid, vaddr_t laddr) {
   if (__mapProcessPT(pid, __ADDRESS_PD_INDEX(laddr)) != 0) return NULL;
   return (uint32_t *)__EXTERNAL_VMSPACE_PAGE + __ADDRESS_PT_INDEX(laddr);
 }
 
-void __mem_setExternalPTE(pid_t pid, uint32_t laddr, pte_t entry) {
+void __mem_setExternalPTE(pid_t pid, vaddr_t laddr, pte_t entry) {
   __setExternalProcessPage(pid, __ADDRESS_PD_INDEX(laddr),
                            __ADDRESS_PT_INDEX(laddr), entry >> 12, entry & 0xFFF);
 }

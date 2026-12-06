@@ -135,7 +135,6 @@ extern uint32_t ncpus;
 /* the current process's pid */
 #define CURRPID (processTable[currProcess]->pid)
 
-int __OS_touchesRamdisk(vaddr_t start, uint32_t len);
 /* out of memory: the largest process (not init, not a driver) ends;
    1 if it is another than the caller (process.c) */
 int oomKillLargest(void);

@@ -28,6 +28,8 @@
 #include "kutils.h"
 #include "linux_syscalls.h"
 #include "mem/dynalloc.h"
+#include "mem/regions.h"
+#include "mem/regcalls.h"
 #include "sched.h"
 #include "sem.h"
 #include "time.h"
@@ -251,16 +253,52 @@ int _linux_syscall_uname(struct new_utsname * u) {
   return 0;
 }
 
-/* mremap (163): a mapping is never grown or moved in place; -ENOMEM, and
-   musl's realloc allocates anew and copies, as it does on Linux when a
-   mapping cannot grow (answered quietly: not an unknown call) */
-int _linux_syscall_mremap() {
+/* mremap (163): a mapping is never grown or moved in place: -ENOMEM,
+   and musl's realloc allocates anew and copies, as it does on Linux when
+   a mapping cannot grow. -EFAULT if the old range is not all mapped, as
+   Linux: musl's pthread_getattr_np walks down the main thread's stack
+   with mremap until it fails so, and looped for ever on -ENOMEM */
+int _linux_syscall_mremap(void * old, size_t oldLen) {
+  vaddr_t a = (vaddr_t)old;
+  if (a & (PAGE_SIZE - 1)) return -22;
+  if (oldLen == 0 || a < USER_AREA_START || a > USER_AREA_END ||
+      oldLen > USER_AREA_END - a ||
+      !rg_covered(processTable[currProcess]->regions, (uint32_t)(a >> 12),
+                  (uint32_t)((oldLen + PAGE_SIZE - 1) >> 12), NULL, NULL))
+    return -14;
   return -12;
 }
 
-/* mprotect (125): no page protections beyond read/write yet, accept it */
+/* mprotect (125): a protection for mapped pages, kept in their regions
+   (enforced from the decision's step 3); a reservation (PROT_NONE) given
+   access is committed (doc/decisions/address-space-regions.md) */
 int _linux_syscall_mprotect(void * addr, size_t len, int prot) {
-  return 0;
+  if ((vaddr_t)addr & (PAGE_SIZE - 1)) return -22;
+  if (prot & ~(RG_READ | RG_WRITE | RG_EXEC)) return -22;
+  if (len == 0) return 0;
+  return (int)region_change(RC_MPROTECT, (vaddr_t)addr, len, prot);
+}
+
+/* madvise (219): MADV_DONTNEED and MADV_FREE drop the pages' contents
+   (zeros at the next touch, their frames freed now), MADV_DONTFORK and
+   MADV_DOFORK say whether a child gets them; the other advice is a hint,
+   accepted for mapped pages (-ENOMEM if one is not) */
+int _linux_syscall_madvise(void * addr, size_t len, int advice) {
+  int op;
+  if ((vaddr_t)addr & (PAGE_SIZE - 1)) return -22;
+  switch (advice) {
+  case 4: case 8: op = RC_DISCARD; break;          /* DONTNEED, FREE */
+  case 10: op = RC_DONTFORK; break;
+  case 11: op = RC_DOFORK; break;
+  case 0: case 1: case 2: case 3:     /* NORMAL, RANDOM, SEQUENTIAL, WILLNEED */
+  case 12: case 13: case 14: case 15: /* (UN)MERGEABLE, (NO)HUGEPAGE */
+  case 16: case 17: case 18: case 19: /* DONTDUMP, DODUMP, WIPEONFORK, KEEPONFORK */
+  case 20: case 21: case 22: case 23: /* COLD, PAGEOUT, POPULATE_READ/WRITE */
+    op = RC_CHECK; break;
+  default: return -22;
+  }
+  if (len == 0) return 0;
+  return (int)region_change(op, (vaddr_t)addr, len, 0);
 }
 
 
@@ -507,8 +545,9 @@ int _linux_syscall_getppid() {
   return processTable[currProcess]->ppid;
 }
 
+/* munmap (91): any part of any regions, the free pages among them let
+   be (as Linux); not the kernel's (the RAM disk, its stacks) */
 int _linux_syscall_munmap(void *start, size_t length) {
-  uint32_t npages;
 #ifdef DEBUG
   printk("munmap: ");
   print_ulong_hex((long32_t)start);
@@ -516,17 +555,7 @@ int _linux_syscall_munmap(void *start, size_t length) {
   print_long((long32_t)length);
   print_char('\n');
 #endif
-  if (length == 0 || (vaddr_t)start < USER_AREA_START ||
-      (vaddr_t)start + length < (vaddr_t)start ||
-      (vaddr_t)start + length > USER_AREA_END)
-    return -22;
-  npages = (length - 1) / PAGE_SIZE + 1;
-  /* the RAM disk is every process's: not to be unmapped (mynos-q5b) */
-  if (__OS_touchesRamdisk((vaddr_t)start, npages * PAGE_SIZE))
-    return -22;
-  if (__OS_releasePages(start, npages, 1, 1) == NULL)
-    return -1;
-  return 0;
+  return (int)region_release((vaddr_t)start, length, 0);
 }
 
 /* mmap2 (192) passes the arguments in registers: args points to them on
@@ -539,15 +568,25 @@ void * _linux_syscall_old_mmap(struct mmap_args * args) {
   return _linux_syscall_mmap(args);
 }
 
+/* mmap: anonymous memory, a region (doc/decisions/address-space-regions.md):
+   PROT_NONE reserves, a protection commits (each page a zeroed frame at
+   its first touch). The address a hint, taken if free; MAP_FIXED there,
+   what was there released first; MAP_FIXED_NOREPLACE there or -EEXIST.
+   Files are libmynos's (fileio.c, through pagerd): one asked here gets
+   anonymous memory, as before. Errors are -errno: libcs test for
+   -4095..-1, not NULL */
+#define MAP_FIXED           0x10
+#define MAP_FIXED_NOREPLACE 0x100000
 void * _linux_syscall_mmap(struct mmap_args * args) {
-  uint32_t npages;
   void * ret;
+  int how = RC_ANYWHERE;
 
   if (args->length == 0) return (void *)-22;
-  npages = (args->length - 1) / PAGE_SIZE + 1;
-  ret =__OS_askPages(npages, 0, PF_READWRITE | PF_USER);
-  if (ret == NULL)
-    ret = (void *)-12; /* -ENOMEM: libcs test for -4095..-1, not NULL */
+  if (args->prot & ~(RG_READ | RG_WRITE | RG_EXEC)) return (void *)-22;
+  if (args->flags & MAP_FIXED_NOREPLACE) how = RC_FIXED;
+  else if (args->flags & MAP_FIXED) how = RC_REPLACE;
+  ret = (void *)region_reserve((vaddr_t)args->start, args->length, how,
+                               args->prot ? RG_COMMITTED : RG_RESERVED, args->prot);
 
 #ifdef DEBUG
   printk("mmap: ");
@@ -617,6 +656,11 @@ int _linux_syscall_fork() {
   TRACE(TRACE_SPAWN, CURRPID, new_pid, -1, 0, 0, processTable[PSLOT(new_pid)]->name,
 	kstrlen(processTable[PSLOT(new_pid)]->name));
   processTable[PSLOT(new_pid)]->isAlive = 1;
+  /* the pages of the parent's regions marked MADV_DONTFORK: not the
+     child's (its map has none of them; the fork copied their entries).
+     (Its pid and isAlive set: the external entries need them; the child
+     has not run yet, its frame is made below) */
+  region_forkDrop(new_pid);
   processTable[PSLOT(new_pid)]->exitStatus = 0;
   processTable[PSLOT(new_pid)]->cpuTicks = 0;
   processTable[PSLOT(new_pid)]->faultsAlloc = 0;

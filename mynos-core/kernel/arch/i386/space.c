@@ -308,17 +308,17 @@ process_descriptor_t * spawnProcess(process_descriptor_t * desc,
 
   /* initialize the linear space map */
   // set the beginning of the space (process code, etc.)
-  rg_insert(&(desc->regions), USERMINPAGE, npages_for_process, RG_COMMITTED, RG_RWX);
+  rg_insert(&(desc->regions), USERMINPAGE, npages_for_process, RG_COMMITTED, RG_RWX, 0);
   // set the end of linear space as allocated: the stacks, the process
   // info and the page tables mapping (it reserved the right number of
   // pages, but at the very top, above where the stacks are)
   /* (and a guard page below the stack: never mapped, never mmap's, so an
      overflow faults instead of writing into a neighbour) */
-  rg_insert(&(desc->regions), (ustackBottomAddr >> 12) - 1, 1, RG_RESERVED, 0);
+  rg_insert(&(desc->regions), (ustackBottomAddr >> 12) - 1, 1, RG_RESERVED, 0, 0);
   rg_insert(&(desc->regions), ustackBottomAddr >> 12, (USER_AREA_END - ustackBottomAddr) >> 12,
-	    RG_COMMITTED, RG_RWX);
+	    RG_COMMITTED, RG_RWX, 0);
   rg_insert(&(desc->regions), USER_AREA_END >> 12, USERMAXPAGE - (USER_AREA_END >> 12) + 1,
-	    RG_RESERVED, 0);
+	    RG_RESERVED, 0, RG_KERNEL);
 
   if ((newPD = (uint32_t*)__OS_askPages(1, 1, 0)) == NULL) return NULL;
   ALIAS(newPD, 1);
@@ -598,7 +598,7 @@ vaddr_t __OS_mapRamdisk(void) {
     if (__IS_PAGE_TABLE_PRESENT(first + i)) return 0;
   /* in the linear space map, or mmap could hand out addresses in it */
   rg_insert(&(processTable[currProcess]->regions),
-	    first * PDPT_ENTRIES, ramdiskNPTs * PDPT_ENTRIES, RG_COMMITTED, RG_READ);
+	    first * PDPT_ENTRIES, ramdiskNPTs * PDPT_ENTRIES, RG_COMMITTED, RG_READ, RG_KERNEL);
   for (i = 0; i < ramdiskNPTs; i++) {
     uint32_t pt = LINEAR_TO_PHYSICAL_ADDRESS(ramdiskPTs[i]);
     *(uint32_t *)__GET_PAGE_DIR_ENTRY(first + i) = pt | PF_USER | PF_READWRITE | PF_PRESENT;
@@ -609,16 +609,6 @@ vaddr_t __OS_mapRamdisk(void) {
 #else
   return 0;
 #endif
-}
-
-int __OS_touchesRamdisk(vaddr_t start, uint32_t len) {
-  uint32_t pd;
-  if (len == 0) return 0;
-  for (pd = start >> 22; pd <= (start + len - 1) >> 22; pd++) {
-    uint32_t pde = *(uint32_t *)__GET_PAGE_DIR_ENTRY(pd);
-    if ((pde & PF_PRESENT) && isRamdiskPT(pde >> 12)) return 1;
-  }
-  return 0;
 }
 
 /*

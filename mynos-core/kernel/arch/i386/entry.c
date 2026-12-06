@@ -94,6 +94,8 @@ __asm__ (".pushsection .text\n" \
 	 "   je .mynos_threads\n"\
 	 "   cmpl $42, %eax\n"\
 	 "   je .mynos_threadName\n"\
+	 "   cmpl $43, %eax\n"\
+	 "   je .mynos_region\n"\
 	 "   cmpl $31, %eax\n"\
 	 "   je .mynos_log\n"\
 	 "   cmpl $100, %eax\n"\
@@ -289,6 +291,14 @@ __asm__ (".pushsection .text\n" \
 	 "   call _mynos_syscall_threads\n"\
 	 "   addl $12, %esp\n"\
 	 "   jmp .exit_mynos_syscall\n"\
+	 ".mynos_region:\n"\
+	 "   pushl %esi\n"\
+	 "   pushl %edx\n"\
+	 "   pushl %ecx\n"\
+	 "   pushl %ebx\n"\
+	 "   call _mynos_syscall_region\n"\
+	 "   addl $16, %esp\n"\
+	 "   jmp .exit_mynos_syscall\n"\
 	 ".mynos_threadName:\n"\
 	 "   pushl %ecx\n"\
 	 "   pushl %ebx\n"\
@@ -470,6 +480,8 @@ __asm__ (".pushsection .text\n" \
 	 "   je .linux_nosignals\n"\
 	 "   cmpl $163, %eax\n"\
 	 "   je .linux_mremap\n"\
+	 "   cmpl $219, %eax\n"\
+	 "   je .linux_madvise\n"\
 	 "   cmpl $122, %eax\n"\
 	 "   je .linux_uname\n"\
 	 "   cmpl $195, %eax\n"\
@@ -619,6 +631,9 @@ __asm__ (".pushsection .text\n" \
 	 "   jmp .exit_linux_syscall\n"\
 	 ".linux_uname:\n"\
 	 "   call _linux_syscall_uname\n"\
+	 "   jmp .exit_linux_syscall\n"\
+	 ".linux_madvise:\n"\
+	 "   call _linux_syscall_madvise\n"\
 	 "   jmp .exit_linux_syscall\n"\
 	 ".linux_mremap:\n"\
 	 "   call _linux_syscall_mremap\n"\

@@ -129,11 +129,12 @@ goes through it.
 
 | No. | Call | On MyNOS |
 |---|---|---|
-| 192 | `mmap2` | anonymous memory: fresh, zeroed pages, allocated on first use; the address hint, protection, flags, file and offset are ignored; `-ENOMEM` when there is no room. A file is mapped by libmynos, through the external pager (B.14), before the call is made |
+| 192 | `mmap2` | anonymous memory, a region of the process's map (B.5): `PROT_NONE` reserves it (no access, no memory), a protection commits it (fresh, zeroed pages, allocated on first use); the address a hint, `MAP_FIXED` and `MAP_FIXED_NOREPLACE` as Linux; file and offset ignored; `-ENOMEM` when there is no room. A file is mapped by libmynos, through the external pager (B.14), before the call is made |
 | 90 | `mmap` | the same, with the arguments in a structure in the caller's memory (the old i386 form) |
-| 91 | `munmap` | gives the pages back |
-| 125 | `mprotect` | accepted, and nothing is done: pages are read-write |
-| 163 | `mremap` | `-ENOMEM`: a mapping never grows or moves, so musl's `realloc` allocates anew and copies, as on Linux when a mapping cannot grow |
+| 91 | `munmap` | gives the pages back, any part of any mappings |
+| 125 | `mprotect` | the protection kept, not enforced yet (pages are read-write); a reservation given access is committed |
+| 219 | `madvise` | `MADV_DONTNEED`, `MADV_FREE` drop the contents; `MADV_DONTFORK`, `MADV_DOFORK`; other advice accepted |
+| 163 | `mremap` | `-ENOMEM`: a mapping never grows or moves, so musl's `realloc` allocates anew and copies, as on Linux when a mapping cannot grow; `-EFAULT` where nothing is mapped |
 
 There is no `brk` (45): it fails with `-ENOSYS`, and musl's `malloc`
 falls back to `mmap`. Zeroed pages are a requirement, not a courtesy:
@@ -490,7 +491,7 @@ service learns that a client went away when its channel breaks
 
 - The calls are a subset, and some are partial: `mmap` gives anonymous
   memory only (libmynos maps a file through the external pager, B.14;
-  a static binary of another libc cannot), `mprotect` does nothing, the signal calls are accepted
+  a static binary of another libc cannot), `mprotect`'s protections are not enforced yet, the signal calls are accepted
   without effect, `kill` reaches only oneself. The CPU time is
   sampled at each tick, not measured, and is all user time.
   The gaps are collected in mynos-51c.

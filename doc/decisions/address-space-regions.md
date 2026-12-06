@@ -161,6 +161,31 @@ mynos-51c's mmap/mprotect lines are then done.
 
 Each step passes the three suites (i386, x86-64, AArch64) before the next.
 
+## On the branch
+
+- **Step 1** (90aca1d1): the map of regions (`mem/regions.c`, which
+  replaced `lmemtrack.c`), the fault handler and `__mem_userArea` asking
+  it; IPC's page transfer and the pager make a committed page's entry
+  first (`__mem_userPage`). No change in behaviour: the three suites as
+  `next`'s kernel's, `tests/bench` the same (a fault 0.51 µs either way).
+- **Step 2**: the calls (`mem/regcalls.c`), native call 43 and
+  libmynos's `mynos_region*`; `mmap` (`PROT_NONE` reserves; `MAP_FIXED`,
+  `MAP_FIXED_NOREPLACE`, the hint), `mprotect`, `madvise`
+  (`MADV_DONTNEED`, `MADV_FREE`, `MADV_DONTFORK`, `MADV_DOFORK`),
+  `munmap` (any part, free pages let be, as Linux) and `mremap`
+  (`-EFAULT` where nothing is mapped: musl's `pthread_getattr_np` looped
+  for ever on the main thread) on them. Two region flags: `RG_KERNEL`
+  (the kernel's pages at the top, the i386's thread stacks, the RAM disk:
+  no call of the process changes them; step 1 had let a process
+  `munmap` another thread's kernel stack on the i386, refused before it
+  by the entries' user bit) and `RG_MAPPED` (a device's memory, the DMA
+  area, the pager's regions: never decommitted or discarded). fork drops
+  the child's entries of the regions marked "don't fork". The
+  protections are kept in the map, every committed page read-write as
+  before: enforcing them is step 3. `tests/abi` checks each call (50
+  checks: 8 GB reserved without memory, V8's decommit, an aligned piece
+  trimmed, partial munmap, discard, "don't fork", the native calls).
+
 ## Questions for the owner
 
 1. The map as the authority (choice 1), or reservations only with commits

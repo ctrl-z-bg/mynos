@@ -333,6 +333,7 @@ The native calls:
 | 40 | `ramdisk`: the RAM disk mapped read-only into the caller, or its length (`io` only: memrofs) | B |
 | 41 | `threads`: a process's threads, each one's processor time (ms) and name (`ps -t`) | A.4 |
 | 42 | `threadName`: name the calling thread | A.4 |
+| 43 | `region`: the caller's memory, a range at a time: reserve, commit, decommit, protect, discard, release | B.5 |
 | 100, 101 | `enableIrq`, `disableIrq` | A.7 |
 | 102 | `portio`: on AArch64, which has no I/O ports, a driver's `inportb` and `outportb`; the kernel answers the ports its machine has (COM2 on the UART), the rest read 0xFF (`io` only) | — |
 | 103 | `pciConfig`: on the PC, a register of PCI's configuration space read or written, the address (port 0xCF8) and the data (0xCFC) together: another driver's address cannot come in between (`io` only; libmynos's `pci_read32`, `pci_write32`) | — |
