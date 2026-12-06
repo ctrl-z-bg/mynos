@@ -1901,6 +1901,22 @@ let establishes_bfc (st : Style.t) =
   || (match st.display with Inline_block | Inline_flex | Inline_grid | Flex | Grid | Table | Table_cell
                           | Table_caption -> true | _ -> false)
 
+(* a flex or grid item (its parent, through display: contents, a flex or
+   grid container): a new formatting context for its contents too (CSS
+   Flexbox 1 4, CSS Grid 1 6: "establishes an independent formatting
+   context"), its height holding its floats *)
+let rec container_display styles (n : Dom.node) =
+  match n.parent with
+  | Some p -> (match Style.get styles p with
+      | Some ps when ps.Style.display = Contents -> container_display styles p
+      | Some ps -> Some ps.display
+      | None -> None)
+  | None -> None
+let is_item styles n =
+  match container_display styles n with
+  | Some (Flex | Inline_flex | Grid | Inline_grid) -> true
+  | _ -> false
+
 let ctx_of o (st : Style.t) = { vw = float o.vw; vh = float o.vh; root_fs = 16.; fs = st.font_size;
                                  parent_fs = st.font_size }
 
@@ -2691,7 +2707,7 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
   let pic_slot = Buf.length o.items_ in
   if picture <> None then slot (Fill { x = 0; y = 0; w = 0; h = 0; color = Argb.transparent });
   let first_item = Buf.length o.items_ in
-  let own_bfc = establishes_bfc st in
+  let own_bfc = establishes_bfc st || is_item o.styles n in
   let bfc' = if own_bfc then { floats = [] } else bfc in
   (* a positioned box is the containing block of its absolute descendants *)
   let is_cb = st.position <> Static && o.dry = 0 in
@@ -3104,6 +3120,10 @@ and place_one_float_ o ~bfc child cst ~x ~y ~cw ~depth =
   let _, bh = measure_forced o child cst ~bw in
   let ow = ml + bw + mr and oh = mt + bh + mb in
   let y = if cst.clear <> "none" then clear_y bfc cst.clear y else y in
+  (* (CSS 2.1 9.5.1's rule 6: not higher than an earlier float's outer
+     top, those of its formatting context placed before it: a toolbar's
+     last group after a wrap, CKEditor's, stays on the second row) *)
+  let y = List.fold_left (fun m f -> max m f.fy) y bfc.floats in
   let fx, fy = place_float bfc ~left ~w:ow ~h:oh ~x0:x ~x1:(x + cw) ~y in
   (* (measuring: its size is all that counts, measured above) *)
   if o.dry = 0 then
