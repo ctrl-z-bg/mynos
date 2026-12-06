@@ -182,7 +182,7 @@ Each step passes the three suites (i386, x86-64, AArch64) before the next.
   area, the pager's regions: never decommitted or discarded). fork drops
   the child's entries of the regions marked "don't fork". The
   protections are kept in the map, every committed page read-write as
-  before: enforcing them is step 3. `tests/abi` checks each call (50
+  before: enforcing them is step 3. `tests/abi` checks each call (45
   checks: 8 GB reserved without memory, V8's decommit, an aligned piece
   trimmed, partial munmap, discard, "don't fork", the native calls).
 
