@@ -4436,3 +4436,98 @@ a check that reads one quantity (pixels of boxes) as another (how wide a
 step is drawn) breaks when the truth changes. Measure the thing named.
 And a layout tuned to fourteen of something fails at fifteen without a
 word: count the widths a row can come to.
+
+## 2026-12-05 — The bot tried from a phone: two assumptions of the code's
+
+**Symptom.** The owner paired his phone with MyNOS's Telegram bot and
+answered an agent's question with a button: it worked. Then he answered
+another with a note, as the question's text said ("reply to this message
+with y, n or a and a note"), and the bot said "Not understood"; a first
+try had left in the log `an update not understood: JSON: field
+"message_id" of null`.
+
+**Diagnosis.** Two assumptions. Every message was taken for a reply:
+`Json.member "message_id" (Json.member "reply_to_message" m)`, and
+`Json.member` raises on a field of `Null`, so any message that was not a
+reply, `/status` too, ended in that error. And an answer with a note had
+to be a Telegram reply to the question's message: the phone had sent a
+plain message, and the bot, finding no question replied to, did not know
+which one it answered. The network test's fake had sent only replies.
+
+**Fix.** Fields read through `#.`, `Null` for what is missing (and left
+associative: an operator beginning with `@` associates to the right, and
+`m @. "chat" @. "id"` would have read `"chat" @. "id"` first). A
+message `y`, `n` or `a` that is not a reply answers the only question
+waiting; with more than one, the bot asks to reply to the one meant; each
+message is logged (its first word). The test sends a `/status` and a
+plain answer too.
+
+**Lesson.** A fake built from the API's documentation sends what the
+documentation shows; a person sends what their phone sends. Try a
+service for people with a person early: two of its errors were found in
+the first five minutes. And chat ids are past 2^30: on the i386 they are
+floats here, never ints.
+
+## 2026-12-05 — The bridge did not know who had come in
+
+**Symptom.** Not a bug: the design of phase 3 of IPC between machines
+(mynos-3vfk.4), a service asking who calls it from another machine.
+remote-ipc.md expected "the machine's key" to name the caller, the key
+SSH had checked at login.
+
+**Diagnosis.** The exporting ipcd never sees that login. sshd checks the
+key of user `ipc` and forwards a channel to 127.0.0.1:7419; ipcd accepts
+it as any TCP connection from 127.0.0.1. Every link looked the same to
+it, whichever machine had logged in. Asking sshd would have tied ipcd to
+sshd's insides, and to SSH, which WireGuard is to replace.
+
+**Fix.** ipcd proves keys itself: after its hello the exporter sends a
+nonce and its own key; the importer signs both, with its machine's key,
+only if the exporter's key is the one its peers file names for it (so a
+trusted machine cannot pass another's proof on); the exporter accepts a
+key of its peers file whose signature holds. Old ipcd ignore the new
+frames. Services ask the bridge by name, and the lazy field
+`Ipc.caller.remote` costs nothing to those that do not look. The
+service's end of a channel is the bridge's end minus one: the kernel's
+ids say so.
+
+**Also.** llmd found its profiles by the end of the variables' names
+(`_MODEL`, `_DAY_COST`...). `LLM_CLAUDE_REMOTE_DAY_COST` ends with
+`_DAY_COST` too, and would have made a profile `claude_remote`, failing
+for want of an API. The longest field that a name ends with wins now.
+
+**Lesson.** Who checked an identity is not who can use it: an identity
+must be proved to the program that acts on it, or passed on by a channel
+that program trusts. And names built by suffix collide as soon as one
+suffix ends another.
+
+## 2026-12-06 — "cannot start ocamlrun: invalid", for want of memory
+
+**Symptom.** On x86-64 only, the network test's last agentd check
+failed: the task handed over by `agent -d` ended "done", but its command
+had not run: `cannot start ocamlrun: invalid`. The four tasks before had
+run theirs; the same check passed on the i386.
+
+**Diagnosis.** agentd runs each task in a thread, and the first guess was
+that spawning from a thread failed at 64 bits. A probe in the test
+spawned from the main thread, from another, with and without an
+environment: all three started. A second probe read the memory before
+the fifth task: 1 502 free pages (6 MB) in the 48 MB machine, agentd
+holding 845. Then `agent -d` itself started, and agentd's task asked
+libmynos to spawn `ocamlrun`.
+
+**Cause.** libmynos's spawn reads the whole program into memory before
+it hands it to the kernel, and reports a read that comes short as
+`MYNOS_ERR_INVALID`, the same error as a name not found. At 64 bits the
+programs are native and larger; the read came short of memory, and said
+"invalid".
+
+**Fix.** The network test's machine has 64 MB at 64 bits (48 on the
+i386, where it fits). The error's word stays libmynos's for now: noted
+here, so that "invalid" from spawn is read as "it could not be read"
+too.
+
+**Lesson.** A probe that rules out the first guess is worth more than a
+second guess: the thread was innocent. And an error that names the
+wrong cause sends one looking in the wrong place: a short read is not an
+invalid name.

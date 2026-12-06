@@ -61,6 +61,7 @@ bring it in with `fetch -o` (chapter 9).
 | `LLM_<NAME>_DAY_TOKENS` | the most tokens (in and out) the profile may use a day, UTC; then its requests are refused (no limit by default) |
 | `LLM_<NAME>_DAY_COST` | the most it may cost a day, from its prices |
 | `LLM_DAY_COST` | the most all the profiles together may cost a day |
+| `LLM_<NAME>_REMOTE_DAY_COST` | the most each other machine may spend of this profile a day, when it calls through the IPC bridge (9.10); its use is shown apart, `PROFILE@MACHINE`, by `llm -u` |
 
 `llm -u` shows what each profile used today and its limits. llmd counts
 in `/disk/llm.usage`, so a restart does not reset the day; an answer
@@ -165,7 +166,7 @@ a file, the answer is read as a line from it.
 ## 12.5 Step 4: a task — `agent`
 
 ```
-agent [-p PROFILE] [-s SERVICE,...] [-y] [-n TURNS] [-b TOKENS] [-c COST] [-a APPROVALS] [-t FILE] TASK...
+agent [-p PROFILE] [-s SERVICE,...] [-y] [-n TURNS] [-b TOKENS] [-c COST] [-a APPROVALS] [-d] [-t FILE] TASK...
 ```
 
 `agent TASK` gives the task to the model **with tools**: it can look at
@@ -201,6 +202,7 @@ unindented lines are the model's words.
 | `-b TOKENS` | a budget for the task: once its model calls have used so many tokens (in and out), it stops, the tools of the last answer not run |
 | `-c COST` | the same in money, from the profile's prices (`LLM_<NAME>_PRICE_IN`, `_PRICE_OUT`: without them, refused) |
 | `-a APPROVALS` | its questions go to an approvals service, answered with `approve` (12.6) |
+| `-d` | it may hand work to other agents: tools `peers` and `delegate` (12.10) |
 | `-t FILE` | where to save the recording (`/tmp/agent.trc` by default; 12.9) |
 
 ## 12.6 Confirmations
@@ -267,6 +269,25 @@ note after it. A question whose agent has ended goes away by itself.
   asks for it once and keeps it in a cookie. Whoever has the key can say
   yes to an agent: use it over WireGuard, an SSH tunnel, or a network you
   trust (it is plain HTTP).
+- **Telegram**: `telegramd`, started by `init`, sends the questions to a
+  phone, with the same three buttons; a message `y`, `n` or `a` and a
+  note answers with the note (a reply to the question's message, when
+  more than one waits). `/status`, `/pending`, `/help`. Set up once:
+
+  1. In Telegram, **@BotFather**: `/newbot`, a name, a username ending in
+     `bot`. It gives a token.
+  2. Write it in `/disk/telegram.env` (`TELEGRAM_TOKEN=...`; on the host,
+     `telegram.env` beside `llm.env`, which `tools/run-demo.sh` copies;
+     `telegram.env.example` is the reference).
+  3. Start MyNOS (or `telegramd.byte &`): the log (`log`) and
+     `/disk/telegram.code` show a code of six digits. Write `/start CODE`
+     to the bot. From then on it answers that chat only, and has written
+     it in `/disk/telegram.env`.
+
+  Any program can write to the phone too: `telegramd.byte send TEXT`, or
+  the service `telegram` (protocol telegram/1). Telegram's servers see the
+  messages: who asks, the task, the action. Only HTTPS goes out (long
+  polling): no port is opened.
 ## 12.7 What the agent can use
 
 **Its own tools:**
@@ -412,3 +433,34 @@ the system's picture.
 If another program is recording when a task starts, the agent works
 without recording and says `not recorded: another program is
 recording`.
+
+## 12.10 Agents that work together — `agentd`, `agent -d`
+
+A machine's agent can be a service: `agentd.byte &` registers `agent`
+(protocol agent/1). Another program, or another machine through the IPC
+bridge (`ipc import pi400 agent`, chapter 9.10), hands it a task; it runs
+there, with that machine's tools and model.
+
+```
+mynos:/$ agentd.byte &
+mynos:/$ agent -d -b 30000 Ask the Pi how much space its disk has left
+```
+
+With `-d` the agent has two tools more: `peers`, the agents it can reach
+(this machine's, `here`, and each machine's imported), with what each
+offers (its processor, its models, its tasks, its free memory); and
+`delegate`, a task given to one of them and followed to its end. The
+model decides what to hand over and to whom.
+
+What holds, whoever asks:
+
+- **a budget**: a task without one (tokens or money) is refused;
+- **who may ask**: this machine's programs, and the machines whose keys
+  the bridge proved (9.10);
+- **who confirms**: what changes things on a machine is confirmed by
+  that machine's owner, through its approvalsd (12.6: `approve`, the
+  window, the page, Telegram); only this machine's programs may give a
+  task pre-authorized;
+- **a lease**: a task lives while its asker follows it; if nobody asks
+  about it for its lease (a minute by default), it stops, and its
+  question goes away.

@@ -1223,7 +1223,10 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     w=tests/fat/run-ipcpair
     rm -rf "$w"; mkdir -p "$w/a" "$w/b" "$w/pkg"
     tar -xf "$nt" -C "$w/pkg" ./nettools.byte
-    printf 'fatfs read-only\ndisplay windows\n' > "$w/a/exports"
+    # phase 3 (mynos-3vfk.4): whoami and approvals for b only, clipboard
+    # for a machine c, which b is not
+    printf 'fatfs read-only\ndisplay windows\nwhoami full b\napprovals full b\nclipboard full c\n' \
+        > "$w/a/exports"
     printf '%s\n' '/disk/wintest.byte look c03020 10000 300' '/disk/wintest.byte key' \
         '/disk/wintest.byte look 20c030 1000 120' '/disk/wintest.byte look c03020 0 120' \
         > "$w/wincheck.sh"
@@ -1235,7 +1238,7 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     printf '10.0.9.1/24\n' > "$w/a.address"; printf '10.0.9.2/24\n' > "$w/b.address"
     for m in a b; do
         cp tests/fat/fat16.img "$w/$m.img"
-        tools/in-container.sh dev sh -c "mmd -i $w/$m.img ::/ipc && mcopy -i $w/$m.img $w/$m/* ::/ipc/ && mcopy -i $w/$m.img $w/pkg/nettools.byte ::/nettools.byte && mcopy -i $w/$m.img tests/ipc/ipctest.byte ::/ipctest.byte && mcopy -i $w/$m.img tests/ipc/wintest.byte ::/wintest.byte && mcopy -i $w/$m.img $w/wincheck.sh ::/wincheck.sh && mcopy -i $w/$m.img $w/$m.address ::/address"
+        tools/in-container.sh dev sh -c "mmd -i $w/$m.img ::/ipc && mcopy -i $w/$m.img $w/$m/* ::/ipc/ && mcopy -i $w/$m.img $w/pkg/nettools.byte ::/nettools.byte && mcopy -i $w/$m.img tests/ipc/ipctest.byte ::/ipctest.byte && mcopy -i $w/$m.img tests/ipc/wintest.byte ::/wintest.byte && mcopy -i $w/$m.img tests/ipc/whotest.byte ::/whotest.byte && mcopy -i $w/$m.img $w/wincheck.sh ::/wincheck.sh && mcopy -i $w/$m.img $w/$m.address ::/address"
     done
     seg=230.0.0.1:47631
     qpids=
@@ -1275,6 +1278,11 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     cb=$(tr -d '\r' < "$tmp/logipc-b" | grep -ao 'code: [0-9]* [0-9]*' | tail -1)
     [ -n "$ca" ] && [ "$ca" = "$cb" ] && echo "ipcpair: ok the same code on both" >> "$part"
     tk b '/disk/ipctest.byte a\n'; upto b 180 'ipctest: done'
+    # phase 3: who calls, as A's services see B (whoami, approvalsd), and
+    # an export for another machine refused
+    tk a '/disk/whotest.byte serve &\n'; sleep 2
+    tk b '/disk/nettools.byte ipc import a whoami approvals clipboard\n'; upto b 30 '^a/clipboard$'
+    tk b '/disk/whotest.byte ask a\n'; upto b 120 'whotest: done'
     # phase 2: B's window on A's screen
     tk a 'sh /disk/wincheck.sh &\n'; sleep 2; tk a 'gui\n'
     tk b '/disk/nettools.byte ipc import a display\n'; upto b 30 '^a/display$'
@@ -1288,6 +1296,7 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     done
     for p in $qpids; do wait "$p" || true; done
     tr -d '\r' < "$tmp/logipc-b" | grep -ao 'ipctest: .*' | sed 's/^ipctest:/ipcpair:/' >> "$part"
+    tr -d '\r' < "$tmp/logipc-b" | grep -ao 'whotest: .*' | sed 's/^whotest:/ipcwho:/' >> "$part"
     cat "$tmp/logipc-b" "$tmp/logipc-a" | tr -d '\r' | grep -ao 'wintest: .*' |
         sed 's/^wintest:/ipcwin:/' >> "$part"
     { grep -aq 'ipcpair: done' "$part" && grep -aq 'ipcwin: ok gone' "$part"; } ||
@@ -1443,15 +1452,23 @@ if [ -f tests/net/ramdisk.dsk ]; then
     tools/net-peer.py https 47444 $tls/untrusted.pem $tls/untrusted.key & https2_pid=$!
     tools/net-peer.py https 47445 $tls/wrongname.pem $tls/wrongname.key & https3_pid=$!
     tools/net-peer.py llm 47090 & llm_pid=$!
+    tools/net-peer.py telegram 47096 & tg_pid=$!
     # 48 MB, not run-qemu.sh's 32: llmd's pictures and the agent's (next's
     # HTTP/2 and Wi-Fi in the library too) took llmd out of 32 (mynos-hhmr)
-    MEM=48 NET=1 HTTP=47080 timeout $((${WAIT_NET:-40} + 20)) tools/run-qemu.sh "$ocamlrun" \
+    # 90 s at most (waited for only as long as it runs): its checks grew
+    # with llmd's pictures, the agent's, approvals, Telegram and a fake
+    # bridge, and x86-64's run passed 40 (mynos-3vfk.4)
+    # 64 MB at 64 bits: native programs, read whole by spawn before they
+    # start, left agentd's fifth task 6 MB, too few to start a command
+    # (mynos-hhmr.9)
+    net_mem=48; [ "${ARCH:-i386}" = i386 ] || net_mem=64
+    MEM=$net_mem NET=1 HTTP=47080 timeout $((${WAIT_NET:-90} + 20)) tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         tests/net/ramdisk.dsk \
         -- -display none -serial null -serial "file:$logn" &
     qemu=$!
     i=0
-    while [ $i -lt "${WAIT_NET:-40}" ] &&
+    while [ $i -lt "${WAIT_NET:-90}" ] &&
           ! grep -aq 'net: all checks passed\|net: FAIL\|PANIC' "$logn" 2>/dev/null; do
         sleep 1; i=$((i + 1))
     done
@@ -1461,7 +1478,7 @@ if [ -f tests/net/ramdisk.dsk ]; then
     while [ $i -lt 15 ] && [ ! -s "$tmp/fetched" ] && kill -0 $fetch_pid 2>/dev/null; do
         sleep 1; i=$((i + 1))
     done
-    kill $qemu $echo_pid $udp_pid $fetch_pid $https_pid $https2_pid $https3_pid $llm_pid 2>/dev/null || true
+    kill $qemu $echo_pid $udp_pid $fetch_pid $https_pid $https2_pid $https3_pid $llm_pid $tg_pid 2>/dev/null || true
     wait $qemu 2>/dev/null || true
     cat "$logn" >> "$part"
     grep -q "hello from a server in MyNOS" "$tmp/fetched" 2>/dev/null && net_fetched=yes
@@ -2440,6 +2457,7 @@ PY
     expect "ipcpair: ok refused until trusted"         # before the other trusts this one
     expect "ipcpair: ok the same code on both"         # ipc trust's code
     expect "ipcpair: done 0 failed"                    # the calls, through sshd's user ipc
+    expect "ipcwho: done 0 failed"                     # who calls, through the bridge (phase 3)
     expect "ipcwin: ok peek refused"                   # display exported for windows only
     expect "ipcwin: ok window"                         # B's window, on A's screen
     expect "ipcwin: ok seen c03020"                    #   seen there, red

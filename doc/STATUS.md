@@ -270,7 +270,10 @@ All services are linked statically against `libmynos` and placed at
   service: approvalsd (approvals/1, module `Approvals`; started by init),
   `agent -a SERVICE`, `approve`, the Approvals window, httpd's
   `/approvals` (with a key), on this machine or another's through the
-  bridge; an answer's note goes to the model (mynos-hhmr.7). The distributed agents' decisions:
+  bridge; an answer's note goes to the model (mynos-hhmr.7). The
+  Telegram bot, telegramd (started by init; `/disk/telegram.env`): the
+  questions on a phone, with buttons and notes, `/status`, telegram/1
+  (mynos-hhmr.8). The distributed agents' decisions:
   `doc/decisions/agents.md`. The `llm` command (`llm -l`, `llm -p
   PROFILE -v QUESTION`). `ask REQUEST` in `sh`: the model proposes a
   command line (tool `propose_command`), `sh` runs it once the user says
@@ -4020,3 +4023,45 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   recording's step (the Tour's too) scrolls its processes into view; a
   driver's wires drawn only while its box shows. Fifteen services
   (approvalsd) had made the boxes too narrow for their OCaml tag.
+- **2026-12-05** — The Telegram bot (mynos-hhmr.8, branch `agents`):
+  telegramd (OCaml, threads; started by init, ends at once without a
+  token) pairs with one chat by a code (`/start CODE`), then sends it
+  approvals/1's questions with Allow, Deny, Allow the task; `y`, `n` or
+  `a` and a note answer (the question replied to, or the only one
+  waiting); `/status`, `/pending`, `/help`; telegram/1 and `telegramd
+  send TEXT`. Long polling, no port opened; the token kept out of the
+  log; `telegram.env` ignored by git, copied by `run-demo.sh`
+  (`telegram.env.example`). Tried by the owner from his phone; the
+  network test drives it against a fake Bot API (`net-peer.py
+  telegram`): pairing, a click, a reply with a note, a plain answer,
+  another chat ignored, `/status`, a message from another program.
+- **2026-12-05** — The remote caller's identity (mynos-3vfk.4, IPC
+  between machines, phase 3; branch `agents`): each machine proves its
+  key to the other's ipcd (a challenge after the hello, the reply signed
+  with the machine's key, checked against the peers file; frames 7 to 9,
+  ignored by older ipcd), and says each channel's program. Services ask
+  the bridge (`ipc-caller`, caller/1): `Ipc.caller.remote` (lazy),
+  `Ipc.remote`, `Ipc.bridged`. First uses: exports per machine (`SERVICE
+  MODE [MACHINE...]`, else `not_allowed`), llmd's use per machine and
+  `LLM_<NAME>_REMOTE_DAY_COST`, approvalsd naming the machine. nettools
+  1.4. Tests: lane h's whotest (B seen by A's services, an export for
+  another machine refused), the network test's fake bridge (llmd and
+  approvalsd). Found on the way: llmd found profiles by a field's suffix,
+  and `_REMOTE_DAY_COST` ends with `_DAY_COST`: the longest field now.
+  The network test may take 90 s (`WAIT_NET`), not 40: x86-64's run of
+  its grown checks was cut short. Suites: i386 271 ok; x86-64 lane e
+  passed again with it.
+- **2026-12-06** — A machine's agent as a service (mynos-hhmr.9, branch
+  `agents`): agentd (agent/1, module `Agents`): card, delegate, events,
+  status, tasks, cancel. A budget required; local programs and proved
+  machines only; the actions confirmed by the running machine's owner
+  (its approvalsd), pre-authorized from a local caller only; a lease
+  renewed by following the task, else cancelled and its question
+  withdrawn. `agent -d`: tools `peers` and `delegate`, the model sharing
+  the work out. The network test: the card, a budget required, a task
+  carried out, a question the owner refuses, a lease run out, a cancel,
+  an agent handing a task over; the fake bridge: a remote task never
+  pre-authorized, its asker named. The network test's machine has 64 MB
+  at 64 bits (JOURNAL: spawn's "invalid" was a read short of memory).
+  Suites: i386 271 ok; x86-64 all but the net test, then lane e passed
+  with 64 MB.

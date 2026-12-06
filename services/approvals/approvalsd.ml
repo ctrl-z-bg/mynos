@@ -36,7 +36,16 @@ let pending () =
       table := List.filter (fun w -> not (gone w)) !table;
       List.map (fun w -> w.p) (List.filter (fun w -> w.answer = None) !table))
 
+(* who asks, as it says; from another machine, that machine's name as its
+   key proved it (mynos-3vfk.4), or a warning that none was proved *)
+let asker_of (caller : Ipc.caller) asker =
+  match Ipc.remote caller with
+  | Some r -> Printf.sprintf "%s, from %s (%s on it, its key verified)" asker r.Ipc.machine r.Ipc.program
+  | None when Ipc.bridged caller -> asker ^ ", from another machine (not verified)"
+  | None -> asker
+
 let post (caller : Ipc.caller) asker task action =
+  let asker = asker_of caller asker in
   let w = with_lock (fun () ->
       let w = { p = { Approvals.id = !next_id; asker; task; action; since = Mynos.time () };
                 pid = caller.Ipc.pid; answer = None } in

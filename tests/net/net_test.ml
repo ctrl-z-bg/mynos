@@ -524,4 +524,153 @@ let () =
        Approvals.call ap (Approvals.Withdraw id2);
        listed && early = None && got = Some (Approvals.All, "the note") && gone
        && Approvals.call ap Approvals.Pending = []);
+  (* the Telegram bot (mynos-hhmr.8), against the host's fake Bot API
+     (tools/net-peer.py telegram 47096): the pairing's code, a question with
+     buttons and a click, a reply with a note, another chat ignored,
+     /status, a message from another program *)
+  let tg = "http://10.0.2.2:47096" in
+  Out_channel.with_open_bin "/tmp/telegram.env" (fun oc ->
+      output_string oc ("TELEGRAM_TOKEN=test-token\nTELEGRAM_URL=" ^ tg ^ "\n"));
+  ignore (Mynos.spawn "ocamlrun" [| "ocamlrun"; "telegramd.byte"; "/tmp/telegram.env" |]);
+  let push update = ignore (Http.post ~body:(Json.to_string update) (tg ^ "/control/update")) in
+  let calls () = match Json.of_string (Http.get (tg ^ "/control/calls")).Http.body with
+    | Json.Array l -> l | _ -> [] | exception _ -> [] in
+  let sent_to chat = List.filter_map (fun c ->
+      let b = Json.member "body" c in
+      if Json.member "method" c = Json.String "sendMessage"
+      && Json.member "chat_id" b = Json.Number (float chat)
+      then Some (Json.to_string_value (Json.member "text" b), c) else None) (calls ()) in
+  let rec until n f = match f () with
+    | Some x -> Some x
+    | None when n > 0 -> Mynos.sleep 0.25; until (n - 1) f
+    | None -> None in
+  let read f = try Some (String.trim (In_channel.with_open_bin f In_channel.input_all)) with Sys_error _ -> None in
+  let message chat ?reply text =
+    Json.Object [ "message", Json.Object (
+        [ "message_id", Json.Number 7.; "chat", Json.Object [ "id", Json.Number (float chat) ];
+          "text", Json.String text ]
+        @ (match reply with
+            | Some m -> [ "reply_to_message", Json.Object [ "message_id", m ] ]
+            | None -> [])) ] in
+  ok &&& check "telegram: paired by its code"
+    (match until 60 (fun () -> read "/tmp/telegram.code") with
+     | None -> print_endline "net: no telegram.code"; false
+     | Some code ->
+       push (message 42 "/start 999999x");
+       push (message 42 ("/start " ^ code));
+       until 60 (fun () -> match read "/tmp/telegram.env" with
+           | Some t when contains t "TELEGRAM_CHAT=42" -> Some () | _ -> None) = Some ()
+       && until 20 (fun () -> List.find_opt (fun (t, _) -> String.starts_with ~prefix:"Paired" t)
+                       (sent_to 42)) <> None);
+  let asked action = match ap with
+    | None -> None
+    | Some ap ->
+      let id = Approvals.call ap (Approvals.Post ("the test", "a task", action)) in
+      Option.map (fun (_, c) -> (ap, id, Json.member "message_id" c))
+        (until 60 (fun () -> List.find_opt (fun (t, _) -> contains t action) (sent_to 42))) in
+  ok &&& check "telegram: a question with buttons, a click answers it"
+    (match asked "an action for the phone" with
+     | None -> print_endline "net: no question on telegram"; false
+     | Some (ap, id, m) ->
+       push (Json.Object [ "callback_query", Json.Object [
+           "id", Json.String "cb1"; "from", Json.Object [ "id", Json.Number 42. ];
+           "data", Json.String (Printf.sprintf "a:%d:yes" id);
+           "message", Json.Object [ "message_id", m; "text", Json.String "q" ] ] ]);
+       Approvals.call ap (Approvals.Result (id, 15.)) = Some (Approvals.Yes, "")
+       && until 20 (fun () -> if List.exists (fun c ->
+           Json.member "method" c = Json.String "answerCallbackQuery") (calls ()) then Some () else None)
+          = Some ());
+  ok &&& check "telegram: a reply with a note answers with it"
+    (match asked "another action" with
+     | None -> false
+     | Some (ap, id, m) ->
+       push (message 42 ~reply:m "n not now, later");
+       Approvals.call ap (Approvals.Result (id, 15.)) = Some (Approvals.No, "not now, later"));
+  ok &&& check "telegram: not a reply, with one question waiting: answers it"
+    (match asked "a third action" with
+     | None -> false
+     | Some (ap, id, _) ->
+       push (message 42 "y fine by me");
+       Approvals.call ap (Approvals.Result (id, 15.)) = Some (Approvals.Yes, "fine by me"));
+  ok &&& check "telegram: another chat ignored; /status answered"
+    (push (message 99 "/status");
+     push (message 42 "/status");
+     until 40 (fun () -> List.find_opt (fun (t, _) -> String.starts_with ~prefix:"MyNOS, up" t)
+                  (sent_to 42)) <> None
+     && sent_to 99 = []);
+  (* agentd (mynos-hhmr.9): this machine's agent as a service *)
+  ignore (Mynos.spawn "ocamlrun" [| "ocamlrun"; "agentd.byte" |]);
+  let ag = until 40 (fun () -> match Agents.connect () with c -> Some c | exception _ -> None) in
+  let task ?(pre = false) ?(lease = 30.) goal =
+    { Agents.goal; profile = "claude"; max_tokens = 5000; max_cost = 0.; pre_authorized = pre; lease } in
+  let rec follow ag id n acc =
+    match Agents.call ag (Agents.Events (id, n, 10.)) with
+    | evs, Agents.Running when n < 200 -> follow ag id (n + List.length evs) (acc @ evs)
+    | evs, st -> (st, acc @ evs) in
+  let said evs = String.concat "\n" (List.filter_map (function
+      | Agents.Said s | Agents.Note s -> Some s | Agents.Result (s, _) -> Some s | _ -> None) evs) in
+  ok &&& check "agentd: its card; a task without a budget refused"
+    (match ag with
+     | None -> print_endline "net: no agentd"; false
+     | Some ag ->
+       let c = Agents.call ag Agents.Card in
+       List.mem_assoc "claude" c.profiles
+       && (match Agents.call ag (Agents.Delegate { (task "x") with max_tokens = 0 }) with
+           | _ -> false | exception Ipc.Remote_error (_, m) -> contains m "needs a budget"));
+  ok &&& check "agentd: a task pre-authorized, carried out"
+    (match ag with
+     | None -> false
+     | Some ag ->
+       let id = Agents.call ag (Agents.Delegate (task ~pre:true "X=ok; echo delegated-$X")) in
+       let st, evs = follow ag id 0 [] in
+       print_endline ("net: " ^ said evs);
+       st = Agents.Done && contains (said evs) "delegated-ok");
+  let owner_answers a note =
+    match ap with
+    | None -> None
+    | Some ap ->
+      until 60 (fun () -> match List.find_opt (fun (p : Approvals.pending) ->
+          String.starts_with ~prefix:"agentd task" p.asker) (Approvals.call ap Approvals.Pending) with
+        | Some p -> Approvals.call ap (Approvals.Answer (p.id, a, note)); Some p
+        | None -> None) in
+  ok &&& check "agentd: its action asked of the owner; a no, not run"
+    (match ag with
+     | None -> false
+     | Some ag ->
+       let id = Agents.call ag (Agents.Delegate (task "Y=ok; echo owner-$Y")) in
+       let asked = owner_answers Approvals.No "not on this machine" in
+       let st, evs = follow ag id 0 [] in
+       asked <> None && st = Agents.Done && not (contains (said evs) "owner-ok")
+       && contains (said evs) "not on this machine");
+  ok &&& check "agentd: a lease run out, a task cancelled; their questions withdrawn"
+    (match ag, ap with
+     | Some ag, Some apc ->
+       let id1 = Agents.call ag (Agents.Delegate (task ~lease:3. "echo lease")) in
+       let id2 = Agents.call ag (Agents.Delegate (task "echo cancel")) in
+       Mynos.sleep 1.;
+       Agents.call ag (Agents.Cancel id2);
+       Mynos.sleep 9.;
+       let s1 = Agents.call ag (Agents.Status id1) and s2 = Agents.call ag (Agents.Status id2) in
+       let left = List.filter (fun (p : Approvals.pending) ->
+           String.starts_with ~prefix:"agentd task" p.asker) (Approvals.call apc Approvals.Pending) in
+       s1.state = Agents.Cancelled && s2.state = Agents.Cancelled && left = []
+     | _ -> false);
+  ok &&& check "agentd: an agent hands a task over (agent -d, delegate)"
+    (let out = "/tmp/agent-delegate.out" in
+     let pid = Mynos.spawn ~env:[| "MYNOS_STDIN=/ask-yes.txt"; "MYNOS_STDOUT=>>" ^ out; "PATH=/" |]
+         "ocamlrun" [| "ocamlrun"; "agent.byte"; "-p"; "claude"; "-y"; "-d";
+                       {|[delegate] {"machine": "here", "task": "Z=ok; echo handed-$Z", "budget": "5000"}|} |] in
+     let asked = owner_answers Approvals.Yes "" in
+     let code = Mynos.wait pid in
+     let t = try In_channel.with_open_bin out In_channel.input_all with Sys_error _ -> "" in
+     print_string t;
+     asked <> None && code = Mynos.Exited 0 && contains t "here finished" && contains t "handed-ok");
+  (* the remote caller (mynos-3vfk.4), a bridge played here: llmd's
+     limit for another machine, its use apart; approvalsd naming it *)
+  ok &&& check "fakebridge: llmd and approvalsd see another machine"
+    (Mynos.wait (Mynos.spawn "ocamlrun" [| "ocamlrun"; "fakebridge.byte" |]) = Mynos.Exited 0);
+  ok &&& check "telegram: a message from another program (telegram/1)"
+    (Mynos.wait (Mynos.spawn "ocamlrun" [| "ocamlrun"; "telegramd.byte"; "send"; "hello-from-the-test" |])
+     = Mynos.Exited 0
+     && until 20 (fun () -> List.find_opt (fun (t, _) -> t = "hello-from-the-test") (sent_to 42)) <> None);
   print_endline (if !ok then "net: all checks passed" else "net: FAIL")

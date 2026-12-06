@@ -25,6 +25,7 @@
 #   tests/vnc/cliptest.byte          the clipboard, for rfbtest.py (vncd)
 #   tests/ipc/ipctest.byte           typed IPC between machines, the importing side
 #   tests/ipc/wintest.byte           a window on another machine's screen
+#   tests/ipc/whotest.byte           the remote caller's identity
 #   tests/cpu/ticks.byte             each process's CPU ticks (measurements)
 #   tests/cpu/par.byte               the same work in N domains (SMP measurements)
 #   tests/smp/kcount, smpwork.byte   the kernel's counters around bench's measures
@@ -100,6 +101,8 @@ make -C tests/spawn
    -I ../../mynos-lib/ocaml mynos.cma -o ipctest.byte ipctest.ml)
 (cd tests/ipc && ocamlc -use-prims ../../mynos-runtime/primitives \
    -I ../../mynos-lib/ocaml mynos.cma -o wintest.byte wintest.ml)
+(cd tests/ipc && ocamlc -use-prims ../../mynos-runtime/primitives \
+   -I ../../mynos-lib/ocaml mynos.cma -o whotest.byte whotest.ml)
 (cd tests/cpu && ocamlc -use-prims ../../mynos-runtime/primitives \
    -I ../../mynos-lib/ocaml mynos.cma -o ticks.byte ticks.ml)
 (cd tests/cpu && ocamlc -use-prims ../../mynos-runtime/primitives -I +unix \
@@ -134,6 +137,8 @@ make -C screenshot
 make -C vncd
 make -C services/llm
 make -C services/approvals
+make -C services/telegram
+make -C services/agentd
 make -C llm
 make -C agent
 make -C services/display

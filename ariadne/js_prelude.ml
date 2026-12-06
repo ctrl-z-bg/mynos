@@ -199,7 +199,7 @@ let source = {js|
     $mse = privateName("__mse"), $parseEnded = privateName("__parseEnded"),
     $pendingTimers = privateName("__pendingTimers"), $perfCss = privateName("__perfCss"),
     $pointer = privateName("__pointer"), $portMessage = privateName("__portMessage"),
-    $random = privateName("__random"), $realm = privateName("__realm"), $historyOps = privateName("__historyOps"), $realmGlobal = privateName("__realmGlobal"),
+    $random = privateName("__random"), $latin1Bytes = privateName("__latin1Bytes"), $realm = privateName("__realm"), $historyOps = privateName("__historyOps"), $realmGlobal = privateName("__realmGlobal"),
     $relaid = privateName("__relaid"), $resized = privateName("__resized"),
     $resolveModule = privateName("__resolveModule"), $runModule = privateName("__runModule"),
     $runModuleScript = privateName("__runModuleScript"), $runTimers = privateName("__runTimers"),
@@ -2689,7 +2689,15 @@ let source = {js|
     return all;
   }
   const wireOf = bytes => { let s = ""; for (let i = 0; i < bytes.length; i += 8192) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192)); return s; };
-  const bytesOfWire = s => { const b = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) b[i] = s.charCodeAt(i); return b; };
+  // (jsd's own, natively: a code unit at a time here, a video's segments
+  // were a second of jsd's time a minute on YouTube; an older jsd, or a
+  // code unit past 255: the loop)
+  const latin1Bytes = globalThis[$latin1Bytes];
+  const bytesOfWire = s => {
+    const n = typeof latin1Bytes === "function" ? latin1Bytes(s) : undefined;
+    if (n !== undefined) return n;
+    const b = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) b[i] = s.charCodeAt(i); return b;
+  };
   // the HTML Standard's multipart/form-data encoding (strings' newlines
   // made CRLF; names' and filenames' quotes and newlines escaped); files'
   // bytes as they are
@@ -3107,6 +3115,8 @@ let source = {js|
   // ---- atob, btoa (the HTML Standard's: forgiving-base64) ----
   const b64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
   function base64Of(bytes) {
+    // (QuickJS's own, natively, for a Uint8Array)
+    if (bytes instanceof Uint8Array && typeof bytes.toBase64 === "function") return bytes.toBase64();
     let out = "";
     for (let i = 0; i < bytes.length; i += 3) {
       const a = bytes[i], b = bytes[i + 1], c = bytes[i + 2];
@@ -3134,6 +3144,14 @@ let source = {js|
     if (s.length % 4 === 0) s = s.replace(/==?$/, "");
     if (s.length % 4 === 1 || /[^A-Za-z0-9+\/]/.test(s))
       throw new g.DOMException("atob: not base64", "InvalidCharacterError");
+    // (QuickJS's own decoder, natively: loose, the trailing bits ignored as
+    // the forgiving-base64 decode does; then a byte a code unit)
+    if (typeof Uint8Array.fromBase64 === "function") {
+      const bytes = Uint8Array.fromBase64(s);
+      let r = "";
+      for (let i = 0; i < bytes.length; i += 8192) r += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
+      return r;
+    }
     let out = "", buf = 0, bits = 0;
     for (const ch of s) {
       buf = (buf << 6) | b64.indexOf(ch); bits += 6;
@@ -15339,6 +15357,9 @@ let source = {js|
       const P = C.prototype, name = C.name;
       // (its own fields alone: a getter read here would be this check's again)
       const ok = o => o !== null && typeof o === "object" && platform(o) && (o instanceof C || sameInterface(o, name));
+      // (a node met before (branded): of this interface or not, inline; the
+      // calls to ok and platform at every getter and method were a tenth of
+      // jsd's own time on YouTube; mynos-3a9g.89)
       for (const key of Reflect.ownKeys(P)) {
         if (key === "constructor") continue;
         const d = Object.getOwnPropertyDescriptor(P, key);
@@ -15347,16 +15368,24 @@ let source = {js|
         if (typeof d.value === "function") {
           const f = d.value;
           const w = promising.has(label)
-            ? { [label]: function (...a) { if (!ok(this)) return Promise.reject(illegal()); return f.apply(this, a); } }[label]
-            : { [label]: function (...a) { if (!ok(this)) throw illegal(); return f.apply(this, a); } }[label];
+            ? { [label]: function (...a) {
+                  if (typeof this === "object" && this !== null && branded.has(this) ? !(this instanceof C) && !sameInterface(this, name) : !ok(this)) return Promise.reject(illegal());
+                  return f.apply(this, a); } }[label]
+            : { [label]: function (...a) {
+                  if (typeof this === "object" && this !== null && branded.has(this) ? !(this instanceof C) && !sameInterface(this, name) : !ok(this)) throw illegal();
+                  return f.apply(this, a); } }[label];
           Object.defineProperty(w, "length", { value: f.length, configurable: true });
           Object.defineProperty(P, key, { ...d, value: w });
         } else if (d.get || d.set) {
           const gt = d.get, st = d.set;
           const nd = { ...d };
-          if (gt) { nd.get = { [label]: function () { if (!ok(this)) throw illegal(); return gt.call(this); } }[label];
+          if (gt) { nd.get = { [label]: function () {
+                      if (typeof this === "object" && this !== null && branded.has(this) ? !(this instanceof C) && !sameInterface(this, name) : !ok(this)) throw illegal();
+                      return gt.call(this); } }[label];
                     Object.defineProperty(nd.get, "name", { value: "get " + label, configurable: true }); }
-          if (st) { nd.set = { [label]: function (v) { if (!ok(this)) throw illegal(); return st.call(this, v); } }[label];
+          if (st) { nd.set = { [label]: function (v) {
+                      if (typeof this === "object" && this !== null && branded.has(this) ? !(this instanceof C) && !sameInterface(this, name) : !ok(this)) throw illegal();
+                      return st.call(this, v); } }[label];
                     Object.defineProperty(nd.set, "name", { value: "set " + label, configurable: true }); }
           Object.defineProperty(P, key, nd);
         }
@@ -17821,11 +17850,42 @@ let url_polyfill = {js|
     }
     return out;
   }
-  const encodeAll = (s, set, plus) => { let o = ""; for (const ch of s) o += pctEncode(ch.codePointAt(0), set, plus); return o; };
+  // (the runs of ASCII a set leaves as they are taken whole, by a table of
+  // the set's: a code point at a time, the parse of a long URL was most of
+  // its time, YouTube's video segments and pings; mynos-3a9g.89)
+  const asciiTables = new Map();
+  const asciiTable = set => {
+    let t = asciiTables.get(set);
+    if (!t) { t = new Uint8Array(128); for (let c = 0; c < 128; c++) t[c] = set(c) ? 1 : 0; asciiTables.set(set, t); }
+    return t;
+  };
+  // the first index from i of a code unit not left as it is (or the end)
+  const firstEncoded = (s, i, set, plus) => {
+    const t = asciiTable(set);
+    for (; i < s.length; i++) { const c = s.charCodeAt(i); if (c > 0x7F || t[c] || (plus && c === 0x20)) return i; }
+    return i;
+  };
+  const encodeAll = (s, set, plus) => {
+    let o = "", i = 0;
+    for (;;) {
+      const j = firstEncoded(s, i, set, plus);
+      o += i === 0 && j === s.length ? s : s.slice(i, j);
+      if (j >= s.length) return o;
+      const cp = s.codePointAt(j);
+      o += pctEncode(cp, set, plus);
+      i = j + (cp > 0xFFFF ? 2 : 1);
+    }
+  };
   // percent-decode: the bytes
   function pctDecodeBytes(s) {
     const bytes = [];
-    for (const ch of s) for (const b of utf8Bytes(ch.codePointAt(0))) bytes.push(b);
+    for (let i = 0; i < s.length; i++) {
+      const c = s.charCodeAt(i);
+      if (c < 0x80) { bytes.push(c); continue; }
+      const cp = s.codePointAt(i);
+      for (const b of utf8Bytes(cp)) bytes.push(b);
+      if (cp > 0xFFFF) i++;
+    }
     const out = [];
     for (let i = 0; i < bytes.length; i++) {
       const b = bytes[i];
@@ -17841,7 +17901,12 @@ let url_polyfill = {js|
     while (i < bytes.length) {
       const b = bytes[i];
       let need = 0, cp = 0, lower = 0x80, upper = 0xBF;
-      if (b < 0x80) { s += String.fromCharCode(b); i++; continue; }
+      if (b < 0x80) {
+        // (a run of ASCII at once)
+        let j = i + 1;
+        while (j < bytes.length && bytes[j] < 0x80 && j - i < 4096) j++;
+        s += String.fromCharCode.apply(null, bytes.slice(i, j)); i = j; continue;
+      }
       else if (b >= 0xC2 && b <= 0xDF) { need = 1; cp = b & 0x1F; }
       else if (b >= 0xE0 && b <= 0xEF) { need = 2; cp = b & 0xF; if (b === 0xE0) lower = 0xA0; if (b === 0xED) upper = 0x9F; }
       else if (b >= 0xF0 && b <= 0xF4) { need = 3; cp = b & 0x7; if (b === 0xF0) lower = 0x90; if (b === 0xF4) upper = 0x8F; }
@@ -18067,6 +18132,9 @@ let url_polyfill = {js|
     let state = override || S.schemeStart;
     let buffer = "", atSign = false, insideBrackets = false, passwordToken = false;
     const c = Array.from(input, ch => ch.codePointAt(0));
+    // (no code point past U+FFFF: an index in c is one in input, a run of
+    // the path, query or fragment taken from it whole)
+    const bmp = c.length === input.length;
     const EOF = -1;
     for (let p = 0; ; p++) {
       const ch = p < c.length ? c[p] : EOF;
@@ -18260,6 +18328,15 @@ let url_polyfill = {js|
             buffer = "";
             if (ch === 0x3F) { url.query = ""; state = S.query; }
             if (ch === 0x23) { url.fragment = ""; state = S.fragment; }
+          } else if (bmp) {
+            const special = isSpecialScheme(url.scheme);
+            let j = p + 1;
+            for (; j < c.length; j++) {
+              const d = c[j];
+              if (d === 0x2F || (special && d === 0x5C) || (!override && (d === 0x3F || d === 0x23))) break;
+            }
+            buffer += encodeAll(input.slice(p, j), pathSet);
+            p = j - 1;
           } else buffer += pctEncode(ch, pathSet);
           break;
         case S.opaquePath:
@@ -18268,6 +18345,12 @@ let url_polyfill = {js|
           else if (ch === 0x20) {
             const n = c[p + 1];
             if (n === 0x3F || n === 0x23) url.path += "%20"; else url.path += " ";
+          } else if (ch !== EOF && bmp) {
+            // (a run at once: a data: URL's, YouTube's JSON as base64, 82 KB)
+            let j = p + 1;
+            for (; j < c.length; j++) { const d = c[j]; if (d === 0x3F || d === 0x23 || d === 0x20) break; }
+            url.path += encodeAll(input.slice(p, j), c0Set);
+            p = j - 1;
           } else if (ch !== EOF) url.path += pctEncode(ch, c0Set);
           break;
         case S.query:
@@ -18276,10 +18359,16 @@ let url_polyfill = {js|
             url.query += encodeAll(buffer, set);
             buffer = "";
             if (ch === 0x23) { url.fragment = ""; state = S.fragment; }
+          } else if (bmp) {
+            let j = p + 1;
+            if (override) j = c.length; else { j = input.indexOf("#", j); if (j < 0) j = c.length; }
+            buffer += input.slice(p, j);
+            p = j - 1;
           } else if (ch !== EOF) buffer += chs;
           break;
         case S.fragment:
-          if (ch !== EOF) url.fragment += pctEncode(ch, fragmentSet);
+          if (ch !== EOF && bmp) { url.fragment += encodeAll(input.slice(p), fragmentSet); p = c.length - 1; }
+          else if (ch !== EOF) url.fragment += pctEncode(ch, fragmentSet);
           break;
       }
       // the Standard's: after a run, at the EOF code point (and not moved back), done
@@ -18324,7 +18413,13 @@ let url_polyfill = {js|
       if (seq === "") continue;
       const i = seq.indexOf("=");
       const name = i >= 0 ? seq.slice(0, i) : seq, value = i >= 0 ? seq.slice(i + 1) : "";
-      const dec = x => utf8Decode(pctDecodeBytes(x.replace(/\+/g, " ")));
+      // (no percent sign, no lone surrogate: the string as it is, its
+      // pluses spaces; a URL's searchParams parsed so at every URL made)
+      const dec = x => {
+        if (x.includes("+")) x = x.replace(/\+/g, " ");
+        if (!x.includes("%") && !/[\uD800-\uDFFF]/.test(x)) return x;
+        return utf8Decode(pctDecodeBytes(x));
+      };
       out.push([dec(name), dec(value)]);
     }
     return out;
