@@ -946,7 +946,12 @@ PY
     click 732 117; sleep 1                   # its first note: sh looks at hello.byte;
     click 732 117; sleep 2                   # the second: the birth of hello
     mon "screendump $tmp/gui21.ppm"
-    click 20 10; sleep 1; click 30 369; sleep 4    # the MyNOS menu, Exit
+    # the Agents window (the menu's sixteenth item, mynos-hhmr.13): no
+    # agentd in this session, it says so, its measures and buttons drawn
+    click 20 10; sleep 1; click 40 369
+    waitpx 20 'px(500, 52) == 0x2D6CA2 and px(500, 80) == 0x1B3A57'; sleep 2
+    mon "screendump $tmp/gui22.ppm"
+    click 20 10; sleep 1; click 30 413; sleep 4    # the MyNOS menu, Exit
     tools/type-keys.py "$tmp/mon-g" 'X=ok; echo text-$X; cat /tmp/term.txt /tmp/aw.txt /disk/aw.txt /tmp/ctrlc.txt /tmp/sel.txt /tmp/hist.txt; ls /disk\n'; sleep 3
     mon "screendump $tmp/gui3.ppm"; sleep 1
     # the terminal closed with its sh running: a hang-up, sh ended too
@@ -984,7 +989,8 @@ PY
               "$tmp"/gui6.ppm "$tmp"/gui7.ppm "$tmp"/gui8.ppm "$tmp"/gui9.ppm \
               "$tmp"/gui10.ppm "$tmp"/gui11.ppm "$tmp"/gui12.ppm "$tmp"/gui13.ppm \
               "$tmp"/gui14.ppm "$tmp"/gui15.ppm "$tmp"/gui16.ppm "$tmp"/gui17.ppm \
-              "$tmp"/gui18.ppm "$tmp"/gui19.ppm "$tmp"/gui20.ppm "$tmp"/gui21.ppm <<'PY' && gui_ok=yes
+              "$tmp"/gui18.ppm "$tmp"/gui19.ppm "$tmp"/gui20.ppm "$tmp"/gui21.ppm \
+              "$tmp"/gui22.ppm <<'PY' && gui_ok=yes
 import sys
 def load(path):
     d = open(path, "rb").read()
@@ -996,7 +1002,7 @@ def px(img, x, y):
     i = 3 * (y * w + x)
     return (d[i] << 16) | (d[i + 1] << 8) | d[i + 2]
 (g1, g2, g3, g4, g5, g6, g7, g8, g9, g10, g11, g12, g13, g14, g15, g16, g17, g18, g19,
- g20, g21) = (load(p) for p in sys.argv[1:22])
+ g20, g21, g22) = (load(p) for p in sys.argv[1:23])
 assert g1[:2] == (1024, 768), "graphics mode"
 assert px(g1, 500, 10) == 0x111820, "the top bar"
 assert px(g1, 300, 86) == 0x2D6CA2, "the welcome window, focused"
@@ -1087,6 +1093,12 @@ assert px(g19, 820, 161) == 0x2D6CA2, "the viewer's Back button"
 assert px(g20, 400, 108) == 0x1B3A57, "the tour's window"
 assert count(g21, 0x2E8B57, 132, 140, 1010, 520, 1) > 100, "a lesson: hello is born"
 assert count(g21, 0xF8F9FA, 132, 140, 1010, 400) > 300, "a lesson: the others faint"
+# the Agents window (at 20,64, focused): its bar, Stop everything, the
+# board's and the log's boxes
+assert px(g22, 500, 52) == 0x2D6CA2 and px(g22, 500, 80) == 0x1B3A57, "the Agents window"
+assert px(g22, 850, 104) == 0x2D6CA2, "the Agents window: Stop everything"
+assert count(g22, 0xFFFFFF, 30, 472, 510, 725) > 20000 and count(g22, 0xFFFFFF, 526, 472, 1004, 725) > 20000, \
+    "the Agents window: the board, what changed"
 PY
 fi
 }
@@ -1422,7 +1434,7 @@ if [ -f system/ramdisk.dsk ] && [ -f gui/gui.byte ] && [ -f tests/fat/fat16.img 
     click 20 10; sleep 1; click 40 39; sleep 8
     tools/type-keys.py "$tmp/mon-g2" 'pkg install studio; studio &\n'; sleep 25
     click 265 91; sleep 20
-    click 20 10; sleep 1; click 30 369; sleep 4    # the MyNOS menu, Exit
+    click 20 10; sleep 1; click 30 413; sleep 4    # the MyNOS menu, Exit
     tools/type-keys.py "$tmp/mon-g2" 'X=ok; echo text2-$X; cat /disk/untitled.txt; ls /disk/studio\n'; sleep 3
     tools/type-keys.py "$tmp/mon-g2" 'cat /disk/pkg/index.json\n'; sleep 3
     tools/type-keys.py "$tmp/mon-g2" 'shutdown\n'

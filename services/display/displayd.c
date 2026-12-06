@@ -567,6 +567,8 @@ static const struct menu_item menu[] = {
   { "Applications", "/apps.byte" },
   { "Text", "/text.byte" },
   { "Ask MyNOS", "/ask.byte" },
+  { "Approvals", "/approvals.byte" },
+  { "Agents", "/agents.byte" },
   { NULL, NULL },
   { "Exit", NULL },
   { "Shut down", "/shutdown.byte" },
