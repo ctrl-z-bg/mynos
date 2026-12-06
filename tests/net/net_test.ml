@@ -341,8 +341,8 @@ let () =
     | out -> print_endline ("net: " ^ name ^ " " ^ input ^ " -> " ^ out); Ok out
     | exception (Ipc.Remote_error (_, m) | Failure m) -> Error m
     | exception e -> Error (error e) in
-  ok &&& check "tools: 21 requests of 2 services, as tools"
-    (List.length tools = 21
+  ok &&& check "tools: 22 requests of 2 services, as tools"
+    (List.length tools = 22
      && (Tools.find tools "net_ping").tool.Llm.schema
         = {|{"type":"object","properties":{"address":{"type":"string"},"timeout_ms":{"type":"integer"}},"required":["address","timeout_ms"]}|});
   ok &&& check "tools: net_config from JSON"
@@ -602,7 +602,10 @@ let () =
   ignore (Mynos.spawn "ocamlrun" [| "ocamlrun"; "agentd.byte" |]);
   let ag = until 40 (fun () -> match Agents.connect () with c -> Some c | exception _ -> None) in
   let task ?(pre = false) ?(lease = 30.) goal =
-    { Agents.goal; profile = "claude"; max_tokens = 5000; max_cost = 0.; pre_authorized = pre; lease } in
+    (* agentd's tasks have the tools to hand work on first: the fake
+       model is told which tool to call *)
+    { Agents.goal = "[run_command] " ^ goal; profile = "claude"; max_tokens = 5000; max_cost = 0.;
+      pre_authorized = pre; lease; depth = 0 } in
   let rec follow ag id n acc =
     match Agents.call ag (Agents.Events (id, n, 10.)) with
     | evs, Agents.Running when n < 200 -> follow ag id (n + List.length evs) (acc @ evs)
@@ -659,16 +662,116 @@ let () =
     (let out = "/tmp/agent-delegate.out" in
      let pid = Mynos.spawn ~env:[| "MYNOS_STDIN=/ask-yes.txt"; "MYNOS_STDOUT=>>" ^ out; "PATH=/" |]
          "ocamlrun" [| "ocamlrun"; "agent.byte"; "-p"; "claude"; "-y"; "-d";
-                       {|[delegate] {"machine": "here", "task": "Z=ok; echo handed-$Z", "budget": "5000"}|} |] in
+                       {|[delegate] {"machine": "here", "task": "[run_command] Z=ok; echo handed-$Z", "budget": "5000"}|} |] in
      let asked = owner_answers Approvals.Yes "" in
      let code = Mynos.wait pid in
      let t = try In_channel.with_open_bin out In_channel.input_all with Sys_error _ -> "" in
      print_string t;
      asked <> None && code = Mynos.Exited 0 && contains t "here finished" && contains t "handed-ok");
+  (* between peers (mynos-hhmr.10): a contract net *)
+  let call ?(sees = false) tokens =
+    { Agents.need = "[run_command] V=ok; echo offered-$V"; sees; budget_tokens = tokens;
+      budget_cost = 0. } in
+  ok &&& check "agentd: a call for offers answered (the cheapest model that fits), or declined"
+    (match ag with
+     | None -> false
+     | Some ag ->
+       (* claude costs, local has no prices; small's and dear's limits
+          leave no room for 5000 tokens *)
+       (match Agents.call ag (Agents.Call (call 5000)), Agents.call ag (Agents.Call (call 0)) with
+        | Agents.Offer o, Agents.Decline "no budget" ->
+          Agents.call ag (Agents.Reject o.offer_id);
+          print_endline (Printf.sprintf "net: offer %d, model %s, price %g, held %g" o.offer_id
+                           o.model o.price o.held);
+          o.model = "local" && o.price = 0. && o.held > 0.
+          && (match Agents.call ag (Agents.Accept (o.offer_id, task "x")) with
+              | _ -> false | exception Ipc.Remote_error (_, m) -> contains m "no offer")
+        | _ -> false));
+  ok &&& check "agentd: an offer accepted, its budget no larger than called for; carried out"
+    (match ag with
+     | None -> false
+     | Some ag ->
+       match Agents.call ag (Agents.Call (call 5000)) with
+       | Agents.Decline why -> print_endline ("net: declined: " ^ why); false
+       | Agents.Offer o ->
+         let c = call 5000 in
+         let larger = match Agents.call ag (Agents.Accept (o.offer_id, { (task "x") with
+                                                                         max_tokens = 6000 })) with
+           | _ -> false | exception Ipc.Remote_error (_, m) -> contains m "budget other" in
+         let id = Agents.call ag (Agents.Accept (o.offer_id, { (task "x") with
+                                                               goal = c.need; max_tokens = 5000 })) in
+         let s = Agents.call ag (Agents.Status id) in
+         let asked = owner_answers Approvals.Yes "" in
+         let st, evs = follow ag id 0 [] in
+         larger && asked <> None && st = Agents.Done && contains (said evs) "offered-ok"
+         && s.goal_of = c.need);
+  ok &&& check "agentd: announce, a contract net in one call (Agents.announce)"
+    (let r = Domain.spawn (fun () ->
+         Agents.announce ~among:[ "here" ] ~max_tokens:5000 "[run_command] U=ok; echo announced-$U") in
+     let asked = owner_answers Approvals.Yes "" in
+     match Domain.join r with
+     | m, st, words -> print_endline ("net: " ^ m ^ ": " ^ words);
+       asked <> None && m = "here" && st = Agents.Done && contains words "announced-ok"
+     | exception e -> print_endline ("net: " ^ Printexc.to_string e); false);
+  ok &&& check "agentd: a task handed on too often refused; a picture's call goes to a model that sees"
+    (match ag with
+     | None -> false
+     | Some ag ->
+       (match Agents.call ag (Agents.Delegate { (task "x") with depth = Agents.max_depth + 1 }) with
+        | _ -> false | exception Ipc.Remote_error (_, m) -> contains m "handed on more than")
+       && (match Agents.call ag (Agents.Call (call ~sees:true 5000)) with
+           | Agents.Offer o -> Agents.call ag (Agents.Reject o.offer_id); o.sees_pictures
+           | Agents.Decline _ -> false));
+  ok &&& check "agentd: the agent's offers tool (agent -d)"
+    (let out = "/tmp/agent-offers.out" in
+     let pid = Mynos.spawn ~env:[| "MYNOS_STDOUT=>>" ^ out; "PATH=/" |]
+         "ocamlrun" [| "ocamlrun"; "agent.byte"; "-p"; "claude"; "-y"; "-d";
+                       {|[offers] {"task": "a test", "pictures": "no", "budget": "3000"}|} |] in
+     let code = Mynos.wait pid in
+     let t = try In_channel.with_open_bin out In_channel.input_all with Sys_error _ -> "" in
+     print_string t;
+     code = Mynos.Exited 0 && contains t "here: offer" && contains t "model local");
+  (* llm/1's chat_for: agentd's chats for another machine's task, counted
+     as that machine's *)
+  ok &&& check "llmd: a chat on another machine's behalf (chat_for), counted as its use"
+    (let l = Llm.connect () in
+     match Llm.call l (Llm.Chat_for ("pc2", { Llm.chat with profile = "claude";
+                                                           messages = [ Llm.user "for pc2" ] })) with
+     | a -> contains (Llm.text a) "for pc2"
+            && List.exists (fun (u : Llm.usage) -> u.u_profile = "claude@pc2" && u.tokens_in = 11)
+              (Llm.call l Llm.Usage)
+     | exception e -> print_endline ("net: " ^ Printexc.to_string e); false);
   (* the remote caller (mynos-3vfk.4), a bridge played here: llmd's
      limit for another machine, its use apart; approvalsd naming it *)
   ok &&& check "fakebridge: llmd and approvalsd see another machine"
     (Mynos.wait (Mynos.spawn "ocamlrun" [| "ocamlrun"; "fakebridge.byte" |]) = Mynos.Exited 0);
+  (* stop everything, from the phone: the tasks cancelled, new ones
+     refused a while (the last of agentd's checks) *)
+  ok &&& check "agentd: stop everything (Telegram's /tasks, /stop); new tasks refused a while"
+    (match ag with
+     | None -> false
+     | Some ag ->
+       let id = Agents.call ag (Agents.Delegate (task "echo waiting")) in
+       Mynos.sleep 1.;
+       (* from the phone: /tasks, then /stop *)
+       push (message 42 "/tasks");
+       let listed = until 40 (fun () -> List.find_opt (fun (t, _) ->
+           contains t "running, for here" && contains t "echo waiting")
+                                 (sent_to 42)) <> None in
+       push (message 42 "/stop");
+       let n = match until 40 (fun () -> List.find_opt (fun (t, _) ->
+           String.starts_with ~prefix:"Stopped: " t) (sent_to 42)) with
+         | Some (t, _) -> Scanf.sscanf t "Stopped: %d" Fun.id
+         | None -> -1 in
+       let again = Agents.call ag (Agents.Stop "the-same") in
+       let again2 = Agents.call ag (Agents.Stop "the-same") in
+       let st, _ = follow ag id 0 [] in
+       let refused = match Agents.call ag (Agents.Delegate (task "x")) with
+         | _ -> false | exception Ipc.Remote_error (_, m) -> contains m "stopped" in
+       let declined = match Agents.call ag (Agents.Call (call 5000)) with
+         | Agents.Decline m -> contains m "stopped" | Agents.Offer _ -> false in
+       print_endline (Printf.sprintf "net: stop: %d %d %d %s" n again again2 (Agents.state_name st));
+       listed && n >= 1 && again = 0 && again2 = 0 && st = Agents.Cancelled && refused && declined);
   ok &&& check "telegram: a message from another program (telegram/1)"
     (Mynos.wait (Mynos.spawn "ocamlrun" [| "ocamlrun"; "telegramd.byte"; "send"; "hello-from-the-test" |])
      = Mynos.Exited 0

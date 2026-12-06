@@ -4531,3 +4531,65 @@ too.
 second guess: the thread was innocent. And an error that names the
 wrong cause sends one looking in the wrong place: a short read is not an
 invalid name.
+
+## 2026-12-06 — Who decides in a contract net: the machine offers, the asker chooses
+
+**Symptom.** Not a bug: a design question for mynos-hhmr.10, the first
+mechanism from which a distribution of work among machines may emerge.
+In a contract net every machine may answer a call for offers; the
+question was what answers. A model, asked "would you take this task?",
+is slow, costs tokens on every call, and may say yes to something its
+owner would not lend.
+
+**Diagnosis.** What an offer must promise is all known without a model:
+whether the owner lends a model to other machines (`/disk/agent.env`),
+whether one fits (tools, pictures, prices for a budget in money), whether
+today's limits in llmd leave room for the budget (the profile's, all of
+them, that machine's own), how busy the machine is. The judgement that
+needs a model is the asker's: which offer suits the task.
+
+**Cause.** None: two places for one decision, and only one of them can
+be kept by the owner.
+
+**Fix.** agentd offers by rules, read at each call, and holds the offer
+for its caller only; the asker chooses: its model with the tools
+`offers` and `accept_offer`, or a program with `Agents.announce`
+(cheapest for the budget, then the least loaded). An accept carries a
+budget no larger than the one called for, checked before the offer is
+used up (a first version took the offer out of the list, then refused
+the budget: the asker could not try again). Two smaller findings on the
+way: the module `Agents` lives in mynos.cma, and `agent.byte` is linked
+without threads.cma, so the parallel calls for offers run in domains,
+each with a small minor heap (llmd's lesson, 2026-12-05); and agentd's
+tasks now have the tools to hand work on, listed first, so the fake
+model of the network test, which calls the first tool unless told
+otherwise, is told `[run_command]`.
+
+**Lesson.** In a system meant to organise itself, put each decision
+where its owner can see and bound it: what a machine lends, in that
+machine's rules; what a task needs, in the asker's model. Emergence
+comes from many such small decisions, not from giving every one of them
+to a model.
+
+## 2026-12-06 — 48 MB for the network test: enough on main, not on next, again
+
+**Symptom.** next's full suite, after main's contract net (mynos-hhmr.10)
+was merged in: on the i386, `net: agentd: an agent hands a task over
+(agent -d, delegate) FAIL` and the three agentd checks after it (an
+offer, an accepted offer, announce: "no language model service here",
+"no answer in time"). mynos-2e's suites on main had passed them.
+
+**Diagnosis.** The log, during the fifth task: `process 10 (llmd)
+killed: out of memory, the largest (1044 pages)`. The same story as on
+2026-12-05 (32 MB then): next's library is larger (HTTP/2, HPACK, Wi-Fi,
+linked into llmd, agentd and the agent), and the contract net's checks
+keep more of them alive at once. Lane e alone with 64 MB: every network
+and agentd check passes.
+
+**Fix.** The network test's machine has 64 MB on every architecture,
+not 48 on the i386 and 64 elsewhere.
+
+**Lesson.** The second time the same machine ran short on the branch
+that carries more: a test's machine sized to what main needs is sized
+for main only. Room enough for next too, and the merge's suite before
+the push.

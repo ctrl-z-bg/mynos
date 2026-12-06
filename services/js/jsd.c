@@ -354,6 +354,11 @@ static int prof_on = 0;
 static long long prof_last, prof_dom_last, prof_gc_last, prof_told;
 struct pkind { char label[48]; long runs, dom_calls, cached, gc_runs; long long us, dom_us, gc_us; };
 static struct pkind pkinds[PROF_KINDS];
+/* the DOM's calls by operation and by where (the three script frames
+   under the call: function, its line now), remembered ones too */
+#define PROF_SITES 2048
+struct psite { unsigned long h; char op[24]; char where[232]; long calls, cached; long long us; };
+static struct psite * psites;
 
 /* the collector's time so far in this runtime, in us (and its runs) */
 static long long gc_us_of(JSRuntime * rt, long * runs)
@@ -383,6 +388,47 @@ static struct pfunc * prof_func(JSContext * cx, void * key, JSAtom name, JSAtom 
     }
   }
   return NULL;
+}
+
+/* a DOM call (op, n bytes) from here: its entry (NULL: the table full) */
+static struct psite * prof_site(JSContext * cx, const char * op, size_t n)
+{
+  void * keys[3];
+  JSAtom names[3], files[3];
+  int lines[3], at[3], k, i, j;
+  unsigned long h = 5381;
+  if (!psites) return NULL;
+  for (i = 0; i < (int)n; i++) h = h * 33 + (unsigned char)op[i];
+  k = JS_StackFunctions(cx, keys, names, files, lines, 3);
+  JS_StackPcLines(cx, at, k);
+  for (i = 0; i < k; i++) h = (h * 33 + (unsigned long)keys[i]) * 33 + (unsigned long)at[i];
+  if (!h) h = 1;
+  for (j = 0, i = (int)(h & (PROF_SITES - 1)); j < PROF_SITES; j++, i = (i + 1) & (PROF_SITES - 1)) {
+    struct psite * p = &psites[i];
+    if (p->h == h) return p;
+    if (!p->h) {
+      int o = 0, f;
+      p->h = h;
+      snprintf(p->op, sizeof p->op, "%.*s", (int)n, op);
+      for (f = 0; f < k && o < (int)sizeof p->where - 1; f++) {
+        const char * nm = names[f] != JS_ATOM_NULL ? JS_AtomToCString(cx, names[f]) : NULL;
+        const char * fl = files[f] != JS_ATOM_NULL ? JS_AtomToCString(cx, files[f]) : NULL;
+        const char * fb = fl ? strrchr(fl, '/') : NULL;
+        o += snprintf(p->where + o, sizeof p->where - o, "%s%s %s:%d@%d", f ? " < " : "", nm && *nm ? nm : "(anon)",
+                      fb ? fb + 1 : (fl ? fl : "?"), lines[f], at[f]);
+        if (nm) JS_FreeCString(cx, nm);
+        if (fl) JS_FreeCString(cx, fl);
+      }
+      return p;
+    }
+  }
+  return NULL;
+}
+
+static int site_by_calls(const void * a, const void * b)
+{
+  const struct psite * x = a, * y = b;
+  return (y->calls + y->cached > x->calls + x->cached) - (y->calls + y->cached < x->calls + x->cached);
 }
 
 static void prof_sample(JSContext * cx)
@@ -465,6 +511,25 @@ static void prof_tick(void)
       mynos_log("jsd profile: runs %s: %ld, %lld ms; %ld DOM calls, %lld ms waited, %ld remembered; %ld collections, %lld ms\n", pkinds[i].label,
                 pkinds[i].runs, pkinds[i].us / 1000, pkinds[i].dom_calls, pkinds[i].dom_us / 1000, pkinds[i].cached,
                 pkinds[i].gc_runs, pkinds[i].gc_us / 1000);
+    if (psites) {
+      /* by operation (the sites' sums), then the busiest sites */
+      static struct psite ops[256];
+      int nops = 0, j;
+      memset(ops, 0, sizeof ops);
+      for (i = 0; i < PROF_SITES; i++) {
+        if (!psites[i].h) continue;
+        for (j = 0; j < nops && strcmp(ops[j].op, psites[i].op); j++) ;
+        if (j == nops) { if (nops == 256) continue; memcpy(ops[j].op, psites[i].op, sizeof ops[j].op); ops[j].h = 1; nops++; }
+        ops[j].calls += psites[i].calls; ops[j].cached += psites[i].cached; ops[j].us += psites[i].us;
+      }
+      qsort(ops, nops, sizeof *ops, site_by_calls);
+      for (j = 0; j < nops && j < 20; j++)
+        mynos_log("jsd profile: op %s: %ld calls, %lld ms; %ld remembered\n", ops[j].op, ops[j].calls, ops[j].us / 1000, ops[j].cached);
+      qsort(psites, PROF_SITES, sizeof *psites, site_by_calls);
+      for (j = 0; j < 30 && psites[j].h; j++)
+        mynos_log("jsd profile: site %s %ld+%ld, %lld ms: %s\n", psites[j].op, psites[j].calls, psites[j].cached,
+                  psites[j].us / 1000, psites[j].where);
+    }
     qsort(pfuncs, PROF_FUNCS, sizeof *pfuncs, by_self);
     for (i = 0; i < 15 && pfuncs[i].self_us > 0; i++)
       mynos_log("jsd profile: self %lld ms (%ld): %s\n", pfuncs[i].self_us / 1000, pfuncs[i].samples, pfuncs[i].name);
@@ -473,9 +538,11 @@ static void prof_tick(void)
       mynos_log("jsd profile: inclusive %lld ms: %s\n", pfuncs[i].incl_us / 1000, pfuncs[i].name);
   }
   if (pfuncs) memset(pfuncs, 0, PROF_FUNCS * sizeof *pfuncs);
+  if (psites) memset(psites, 0, PROF_SITES * sizeof *psites);
   memset(pkinds, 0, sizeof pkinds);
   prof_on = access("/disk/jsd-profile", F_OK) == 0;
   if (prof_on && !pfuncs) pfuncs = calloc(PROF_FUNCS, sizeof *pfuncs);
+  if (prof_on && !psites) psites = calloc(PROF_SITES, sizeof *psites);
   if (!pfuncs) prof_on = 0;
 }
 
@@ -872,10 +939,12 @@ static JSValue dom_call(JSContext * cx, JSValueConst this, int argc, JSValueCons
   /* a read remembered in this run: answered from there; any other call
      forgets them */
   int read;
+  struct psite * site = NULL;
   {
     size_t n;
     const char * op = JS_ToCStringLen(cx, &n, argv[0]);
     read = dcache_on && op && is_read(op, n);
+    if (prof_on && op) site = prof_site(cx, op, n);
     if (op) JS_FreeCString(cx, op);
   }
   if (!w.error) {
@@ -885,6 +954,7 @@ static JSValue dom_call(JSContext * cx, JSValueConst this, int argc, JSValueCons
       if (e) {
         wire_writer_free(&w);
         dom_cached++;
+        if (site) site->cached++;
         return dom_reply(cx, e->val, e->vlen, NULL);
       }
     }
@@ -908,6 +978,7 @@ static JSValue dom_call(JSContext * cx, JSValueConst this, int argc, JSValueCons
   }
   if (c->rs->deadline > 0) c->rs->deadline += now_ms() - t0;
   dom_calls++; dom_us += now_us() - u0;
+  if (site) { site->calls++; site->us += now_us() - u0; }
   /* the page is gone (Ariadne closed its session: a navigation unloaded
      it): its run ends at once (the interrupt handler's deadline passed),
      whatever the script catches */

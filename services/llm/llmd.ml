@@ -574,9 +574,13 @@ let machine_of (caller : Ipc.caller) =
   | Some r -> r.Ipc.machine
   | None -> if Ipc.bridged caller then "?" else ""
 
-let chat caller (c : Llm.chat) =
+let chat ?for_machine caller (c : Llm.chat) =
   let ps, total = load_all () in
-  let machine = machine_of caller in
+  let machine = match for_machine with
+    | None -> machine_of caller
+    | Some _ when Ipc.bridged caller ->
+      failwith "not_allowed: chat_for is for this machine's programs"
+    | Some m -> m in
   let p = match c.profile with
     | "" -> List.hd ps
     | name ->
@@ -610,6 +614,7 @@ let handler = { Llm.handle = fun (type a) caller (r : a Llm.request) : a ->
     match r with
     | Llm.Profiles -> List.map (fun p -> (p.name, p.api, p.model)) (load ())
     | Llm.Chat c -> chat caller c
+    | Llm.Chat_for (m, c) -> chat ~for_machine:m caller c
     | Llm.Models ->
       List.map (fun p ->
           { Llm.name = p.name; api = p.api; model = p.model; images = p.images;

@@ -15,7 +15,7 @@ found along the way, bug by bug, is in `doc/JOURNAL.md` (shared with
 ports, SMP, the Raspberry Pis) and `doc/JOURNAL-apps.md` (the
 applications, from `main`).
 
-Last updated: 2026-12-05
+Last updated: 2026-12-06
 
 ---
 
@@ -273,7 +273,15 @@ All services are linked statically against `libmynos` and placed at
   bridge; an answer's note goes to the model (mynos-hhmr.7). The
   Telegram bot, telegramd (started by init; `/disk/telegram.env`): the
   questions on a phone, with buttons and notes, `/status`, telegram/1
-  (mynos-hhmr.8). The distributed agents' decisions:
+  (mynos-hhmr.8). A machine's agent as a service, agentd (agent/1,
+  module `Agents`; started by hand): tasks handed to it with a budget,
+  confirmed by its owner, alive while followed (mynos-hhmr.9); between
+  peers, a contract net (a call for offers answered by the owner's rules
+  in `/disk/agent.env` and the models that fit; accept, reject), a task's
+  parts handed on at most 3 deep with budgets that only narrow, another
+  machine's task on its own account in llmd (`Chat_for`), and "stop
+  everything" passed on to every machine (`agentd stop`, `/stop` on
+  Telegram) (mynos-hhmr.10). The distributed agents' decisions:
   `doc/decisions/agents.md`. The `llm` command (`llm -l`, `llm -p
   PROFILE -v QUESTION`). `ask REQUEST` in `sh`: the model proposes a
   command line (tool `propose_command`), `sh` runs it once the user says
@@ -4065,3 +4073,26 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   at 64 bits (JOURNAL: spawn's "invalid" was a read short of memory).
   Suites: i386 271 ok; x86-64 all but the net test, then lane e passed
   with 64 MB.
+- **2026-12-06** — Peer messages for agents: a contract net (mynos-hhmr.10,
+  branch `agents`). agent/1 gains `call` (a call for offers), answered by
+  an offer or a decline from the owner's rules (`/disk/agent.env`:
+  `AGENT_TASKS`, `AGENT_LEND`) and the models that fit (tools, pictures,
+  prices, room in llmd's limits), `accept`, `reject`, and `stop` (stop
+  everything, passed on once per id to every `MACHINE/agent`, new tasks
+  refused 30 s). Tools `offers` and `accept_offer` (`agent -d`, and
+  agentd's own tasks: parts handed on at most 3 deep, budgets that only
+  narrow); `Agents.announce` for programs. llm/1 gains `chat_for`: agentd
+  runs another machine's task on that machine's account (the gap of .9).
+  `agentd tasks`, `agentd stop`; telegramd's `/tasks`, `/stop`. The
+  network test: offers (the cheapest that fits, a decline without
+  budget, a model that sees for a picture), an offer accepted and
+  carried out, a larger budget refused, announce, the depth, the agent's
+  offers tool, chat_for counted, stop everything from the phone; the fake
+  bridge: another machine's call within its limits, chat_for refused
+  across the bridge. Suites: i386 270 ok, x86-64 276 ok;
+  the sound check failed on both (mynos-m1kl, nothing of sound changed),
+  then passed alone (i386 at once, x86-64 at the third run).
+- **2026-12-06** — The network test's machine has 64 MB on the i386 too
+  (it had 48): after main's contract net (mynos-hhmr.10) was merged into
+  next, llmd ran out of 48 MB there, and the four agentd checks after it
+  failed; lane e with 64 MB passed them all.

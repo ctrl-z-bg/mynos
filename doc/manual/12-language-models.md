@@ -272,7 +272,9 @@ note after it. A question whose agent has ended goes away by itself.
 - **Telegram**: `telegramd`, started by `init`, sends the questions to a
   phone, with the same three buttons; a message `y`, `n` or `a` and a
   note answers with the note (a reply to the question's message, when
-  more than one waits). `/status`, `/pending`, `/help`. Set up once:
+  more than one waits). `/status`, `/pending`, `/help`; `/tasks`, the
+  tasks of this machine's agentd, and `/stop`, stop them all, here and on
+  the other machines (12.10). Set up once:
 
   1. In Telegram, **@BotFather**: `/newbot`, a name, a username ending in
      `bot`. It gives a token.
@@ -463,4 +465,59 @@ What holds, whoever asks:
   task pre-authorized;
 - **a lease**: a task lives while its asker follows it; if nobody asks
   about it for its lease (a minute by default), it stops, and its
-  question goes away.
+  question goes away;
+- **whose account**: a task another machine gave uses this machine's
+  models on that machine's account: `llmd` counts it as that machine's
+  use (`llm -u`, `claude@pi400`) and holds it to its limit
+  (`LLM_<NAME>_REMOTE_DAY_COST`);
+- **how deep**: a task may hand parts on, and those parts theirs, three
+  times at most; each part's budget comes out of what its asker has
+  left.
+
+### Offers: a contract net
+
+Rather than choose a machine itself, an agent can **call for offers**:
+it says what the task needs (a model that sees pictures, or not) and its
+budget; every agent it reaches answers with an offer, or says why not.
+
+```
+mynos:/$ agent -d -b 40000 Find who can read the picture /disk/plate.png and have them do it
+  ... offers: a call for offers
+  here: offer 1, model claude (sees), the budget costs at most 0.5 there, 0 task(s) running, 40 MB free
+  pi400: offer 7, model local (sees), no price said, 1 task(s) running, 210 MB free
+  ... accept_offer pi400 7
+```
+
+Each machine answers by its owner's rules, in `/disk/agent.env` (read at
+each call; both lines are optional):
+
+```
+AGENT_TASKS=3           # tasks at once (offers held count too)
+AGENT_LEND=local        # the profiles other machines' tasks may use:
+                        # all (the default), none, or names: claude,local
+```
+
+and then by what fits: a model that calls tools, that sees if the task
+needs it, with prices if the budget is money, and today's limits of its
+`llmd` leaving room for the budget (for that machine, too); of those, the
+cheapest for the budget. An offer is held a minute, for its caller only;
+the tools `offers` and `accept_offer` (with `-d`) take one and drop the
+others. A program does the same with `Agents.announce`, which takes the
+cheapest offer, then the least loaded (module `Agents`, `agents.mli`).
+
+Which machine does what is not set anywhere: it comes from the offers,
+which come from each machine's models, load, limits and rules. A task
+that took an offer may call for offers for its parts in turn.
+
+### Stop everything
+
+```
+mynos:/$ agentd.byte stop
+stopped: 2 task(s) here; passed on to the peers
+```
+
+Every task of this machine's agentd is cancelled, its offers dropped, new
+tasks refused for 30 seconds; and the stop is passed on to every other
+machine's agent reachable from here, which does the same and passes it
+on in turn, once. From the phone: `/stop` to the bot. `agentd.byte tasks`
+(`/tasks`) lists the tasks.

@@ -1461,7 +1461,9 @@ if [ -f tests/net/ramdisk.dsk ]; then
     # 64 MB at 64 bits: native programs, read whole by spawn before they
     # start, left agentd's fifth task 6 MB, too few to start a command
     # (mynos-hhmr.9)
-    net_mem=48; [ "${ARCH:-i386}" = i386 ] || net_mem=64
+    # 64 MB on the i386 too: the contract net's checks (mynos-hhmr.10) took
+    # llmd out of 48 on next, whose library carries HTTP/2 and Wi-Fi
+    net_mem=64
     MEM=$net_mem NET=1 HTTP=47080 timeout $((${WAIT_NET:-90} + 20)) tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         tests/net/ramdisk.dsk \

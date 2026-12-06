@@ -102,6 +102,11 @@ type _ request =
   | Usage : usage list request
       (** what each profile has used today (UTC), and its limits; the
           first line, of profile [""], is all of them together *)
+  | Chat_for : string * chat -> answer request
+      (** [(machine, chat)]: a chat on another machine's behalf, counted as
+          its use ("PROFILE@MACHINE") and held to its limit
+          (LLM_<NAME>_REMOTE_DAY_COST): agentd's, for a task that machine
+          gave (mynos-hhmr.10). Refused from another machine. *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
 

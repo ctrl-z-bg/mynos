@@ -50,7 +50,7 @@ val create :
   ?profile:string -> ?services:string list -> ?max_turns:int -> ?trace_file:string ->
   ?yes_to_all:bool -> ?warn:(string -> unit) ->
   ?system:string -> ?record:bool -> ?extra:extra list -> ?machine:string ->
-  ?max_tokens:int -> ?max_cost:float -> unit -> t
+  ?max_tokens:int -> ?max_cost:float -> ?on_behalf:string -> unit -> t
 (** [services]: the typed services it may use (["net"]); [max_turns]: model
     calls per task (20); [trace_file]: [/tmp/agent.trc]. [system]: the
     model's instructions, in place of the agent's; [record]: each task
@@ -60,6 +60,9 @@ val create :
     a task's budget, its model calls' tokens (in and out) and their cost
     from the profile's prices ({!Llm.Models}; 0: none): once one is
     reached the task stops, the tools of the last answer not run.
+    [on_behalf]: another machine's name, whose task this is (agentd):
+    llmd counts its model calls as that machine's use and holds them to
+    its limit ({!Llm.Chat_for}).
     @raise Failure without the language model service, or with a budget in
     money for a profile without prices. *)
 

@@ -233,8 +233,22 @@ let on_message m =
       ignore (send "MyNOS's bot. Its agents' questions come here, with buttons; \
                     write y, n or a and a note to answer with a note (replying \
                     to the question when more than one waits). \
-                    /status: the system now. /pending: the questions waiting.")
+                    /status: the system now. /pending: the questions waiting. \
+                    /tasks: the agents' tasks here. /stop: stop them all, here and \
+                    on the other machines.")
     | _, [ "/status" ] -> ignore (send (status ()))
+    | _, [ "/tasks" ] ->
+      (match Agents.call (Agents.connect ()) Agents.Tasks with
+       | [] -> ignore (send "No tasks.")
+       | ts -> ignore (send (String.concat "\n" (List.map (fun (t : Agents.status) ->
+           Printf.sprintf "%d %s, for %s, %d tokens: %s" t.id (Agents.state_name t.state) t.asker
+             (t.tokens_in + t.tokens_out) t.goal_of) ts)))
+       | exception _ -> ignore (send "No agentd here."))
+    | _, [ "/stop" ] ->
+      (match Agents.stop () with
+       | n -> ignore (send (Printf.sprintf "Stopped: %d task(s) here, and passed on to the other \
+                                            machines. New tasks refused for 30 s." n))
+       | exception _ -> ignore (send "No agentd here."))
     | _, [ "/pending" ] ->
       (match Approvals.call (approvals ()) Approvals.Pending with
        | [] -> ignore (send "Nothing waits for an answer.")
@@ -331,6 +345,8 @@ let () =
     (try ignore (call "setMyCommands" [ "commands", Json.Array [
          Json.Object [ "command", Json.String "status"; "description", Json.String "the system now" ];
          Json.Object [ "command", Json.String "pending"; "description", Json.String "the questions waiting" ];
+         Json.Object [ "command", Json.String "tasks"; "description", Json.String "the agents' tasks here" ];
+         Json.Object [ "command", Json.String "stop"; "description", Json.String "stop every agent's task, here and on the other machines" ];
          Json.Object [ "command", Json.String "help"; "description", Json.String "what this bot does" ] ] ])
      with Api m -> log "setMyCommands: %s" m);
     ignore (Thread.create poll ());
