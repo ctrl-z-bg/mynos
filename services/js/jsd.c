@@ -342,16 +342,28 @@ static JSValue console_print(JSContext * cx, JSValueConst this, int argc, JSValu
    since the last one, less what the DOM's calls waited, goes to the
    function running (self) and to each one on the stack (inclusive);
    the runs by kind (their label: timers, loads, a script's URL...) with
-   their DOM calls. Every 10 s the most of each, in the kernel's log ---- */
+   their DOM calls and the collector's runs (its time is no function's:
+   it runs at whatever allocation passes its threshold). Every 10 s the
+   most of each, in the kernel's log ---- */
 #define PROF_FUNCS 4096
 #define PROF_KINDS 32
 #define PROF_DEPTH 48
 struct pfunc { void * key; char name[120]; long long self_us, incl_us; long samples; };
 static struct pfunc * pfuncs;
 static int prof_on = 0;
-static long long prof_last, prof_dom_last, prof_told;
-struct pkind { char label[48]; long runs, dom_calls, cached; long long us, dom_us; };
+static long long prof_last, prof_dom_last, prof_gc_last, prof_told;
+struct pkind { char label[48]; long runs, dom_calls, cached, gc_runs; long long us, dom_us, gc_us; };
 static struct pkind pkinds[PROF_KINDS];
+
+/* the collector's time so far in this runtime, in us (and its runs) */
+static long long gc_us_of(JSRuntime * rt, long * runs)
+{
+  uint64_t ns;
+  long r;
+  JS_GetGCStats(rt, &r, &ns);
+  if (runs) *runs = r;
+  return (long long)(ns / 1000);
+}
 
 static struct pfunc * prof_func(JSContext * cx, void * key, JSAtom name, JSAtom file, int line)
 {
@@ -378,10 +390,28 @@ static void prof_sample(JSContext * cx)
   void * keys[PROF_DEPTH];
   JSAtom names[PROF_DEPTH], files[PROF_DEPTH];
   int lines[PROF_DEPTH], n, i, k;
-  long long t = now_us(), d = (t - prof_last) - (dom_us - prof_dom_last);
-  prof_last = t; prof_dom_last = dom_us;
+  long long t = now_us(), gc = gc_us_of(JS_GetRuntime(cx), NULL);
+  long long d = (t - prof_last) - (dom_us - prof_dom_last) - (gc - prof_gc_last);
+  prof_last = t; prof_dom_last = dom_us; prof_gc_last = gc;
   if (d <= 0) return;
   n = JS_StackFunctions(cx, keys, names, files, lines, PROF_DEPTH);
+  /* a sample this long: some native work with no interrupt meanwhile (a
+     compile, a big regular expression or JSON text...): its stack told */
+  if (d > 100000) {
+    char line[400];
+    int o = 0, at[PROF_DEPTH];
+    JS_StackPcLines(cx, at, PROF_DEPTH);
+    for (i = 0; i < n && i < 6 && o < (int)sizeof line - 1; i++) {
+      const char * nm = names[i] != JS_ATOM_NULL ? JS_AtomToCString(cx, names[i]) : NULL;
+      const char * fl = files[i] != JS_ATOM_NULL ? JS_AtomToCString(cx, files[i]) : NULL;
+      const char * fb = fl ? strrchr(fl, '/') : NULL;
+      o += snprintf(line + o, sizeof line - o, "%s%s %s:%d (at %d)", i ? " < " : "", nm && *nm ? nm : "(anonymous)",
+                    fb ? fb + 1 : (fl ? fl : "?"), lines[i], at[i]);
+      if (nm) JS_FreeCString(cx, nm);
+      if (fl) JS_FreeCString(cx, fl);
+    }
+    mynos_log("jsd profile: a sample of %lld ms: %s\n", d / 1000, n ? line : "(no stack)");
+  }
   for (i = 0; i < n; i++) {
     struct pfunc * p;
     for (k = 0; k < i && keys[k] != keys[i]; k++) ;
@@ -392,7 +422,7 @@ static void prof_sample(JSContext * cx)
   }
 }
 
-static void prof_run(const char * fname, long long us)
+static void prof_run(const char * fname, long long us, long gc_runs, long long gc_us)
 {
   const char * label = (!strncmp(fname, "http", 4) || !strncmp(fname, "file", 4) || !strncmp(fname, "data", 4))
                        ? "(a script's URL)" : fname;
@@ -402,7 +432,7 @@ static void prof_run(const char * fname, long long us)
   if (i == PROF_KINDS) i = PROF_KINDS - 1;
   if (!pkinds[i].label[0]) snprintf(pkinds[i].label, sizeof pkinds[i].label, "%s", label);
   pkinds[i].runs++; pkinds[i].us += us; pkinds[i].dom_calls += dom_calls; pkinds[i].dom_us += dom_us;
-  pkinds[i].cached += dom_cached;
+  pkinds[i].cached += dom_cached; pkinds[i].gc_runs += gc_runs; pkinds[i].gc_us += gc_us;
 }
 
 static int by_self(const void * a, const void * b)
@@ -424,12 +454,17 @@ static void prof_tick(void)
   if (t - prof_told < 10000000LL) return;
   prof_told = t;
   if (prof_on && pfuncs) {
-    long long all = 0;
-    for (i = 0; i < PROF_KINDS && pkinds[i].label[0]; i++) all += pkinds[i].us;
-    mynos_log("jsd profile: %lld ms in runs over 10 s\n", all / 1000);
+    long long all = 0, dom = 0, gc = 0;
+    long gcs = 0;
+    for (i = 0; i < PROF_KINDS && pkinds[i].label[0]; i++) {
+      all += pkinds[i].us; dom += pkinds[i].dom_us; gc += pkinds[i].gc_us; gcs += pkinds[i].gc_runs;
+    }
+    mynos_log("jsd profile: %lld ms in runs over 10 s: %lld ms waiting for the DOM, %lld ms collecting (%ld times), %lld ms the rest\n",
+              all / 1000, dom / 1000, gc / 1000, gcs, (all - dom - gc) / 1000);
     for (i = 0; i < PROF_KINDS && pkinds[i].label[0]; i++)
-      mynos_log("jsd profile: runs %s: %ld, %lld ms; %ld DOM calls, %lld ms waited, %ld remembered\n", pkinds[i].label,
-                pkinds[i].runs, pkinds[i].us / 1000, pkinds[i].dom_calls, pkinds[i].dom_us / 1000, pkinds[i].cached);
+      mynos_log("jsd profile: runs %s: %ld, %lld ms; %ld DOM calls, %lld ms waited, %ld remembered; %ld collections, %lld ms\n", pkinds[i].label,
+                pkinds[i].runs, pkinds[i].us / 1000, pkinds[i].dom_calls, pkinds[i].dom_us / 1000, pkinds[i].cached,
+                pkinds[i].gc_runs, pkinds[i].gc_us / 1000);
     qsort(pfuncs, PROF_FUNCS, sizeof *pfuncs, by_self);
     for (i = 0; i < 15 && pfuncs[i].self_us > 0; i++)
       mynos_log("jsd profile: self %lld ms (%ld): %s\n", pfuncs[i].self_us / 1000, pfuncs[i].samples, pfuncs[i].name);
@@ -646,6 +681,36 @@ static JSValue random_bytes(JSContext * cx, JSValueConst this_val, int argc, JSV
     got += (size_t)r;
   }
   return JS_NewArrayBufferCopy(cx, buf, (size_t)n);
+}
+
+/* __latin1Bytes(s): a string of code units 0-255 (a body as the DOM's wire
+   gives it, a byte a code unit) as a Uint8Array; undefined for any other
+   string (the caller's own loop then). The prelude's loop a code unit at a
+   time: a video's segments, a second of jsd's time a minute (mynos-3a9g.89) */
+static JSValue latin1_bytes(JSContext * cx, JSValueConst this_val, int argc, JSValueConst * argv) {
+  size_t n, i, k = 0;
+  const char * s;
+  uint8_t * b;
+  JSValue r;
+  (void)this_val;
+  if (argc < 1 || !JS_IsString(argv[0])) return JS_UNDEFINED;
+  s = JS_ToCStringLen(cx, &n, argv[0]);
+  if (!s) return JS_EXCEPTION;
+  b = malloc(n ? n : 1);
+  if (!b) { JS_FreeCString(cx, s); return JS_ThrowOutOfMemory(cx); }
+  /* (UTF-8 from QuickJS: U+0080 to U+00FF are two bytes, C2 or C3 first) */
+  for (i = 0; i < n; i++) {
+    unsigned char c = (unsigned char)s[i];
+    if (c < 0x80) b[k++] = c;
+    else if ((c == 0xC2 || c == 0xC3) && i + 1 < n && ((unsigned char)s[i + 1] & 0xC0) == 0x80) {
+      b[k++] = (uint8_t)(((c & 0x1F) << 6) | ((unsigned char)s[i + 1] & 0x3F));
+      i++;
+    } else { free(b); JS_FreeCString(cx, s); return JS_UNDEFINED; }
+  }
+  r = JS_NewUint8ArrayCopy(cx, b, k);
+  free(b);
+  JS_FreeCString(cx, s);
+  return r;
 }
 
 /* __audio(op, numbers, blobs): the Web Audio API's graph, at mediad
@@ -1047,6 +1112,7 @@ static int new_context(int owner, const char * dom, unsigned int dom_len, struct
   JS_SetPropertyStr(c->cx, console, "error", JS_NewCFunctionMagic(c->cx, console_print, "error", 1, JS_CFUNC_generic_magic, 2));
   JS_SetPropertyStr(c->cx, global, "console", console);
   set_private(c->cx, c->rs, global, "__random", JS_NewCFunction(c->cx, random_bytes, "__random", 1));
+  set_private(c->cx, c->rs, global, "__latin1Bytes", JS_NewCFunction(c->cx, latin1_bytes, "__latin1Bytes", 1));
   JS_SetPropertyStr(c->cx, global, "__private", JS_NewCFunction(c->cx, private_name, "__private", 1));
   JS_SetPropertyStr(c->cx, global, "__privateKeys", JS_NewCFunction(c->cx, private_keys, "__privateKeys", 1));
   set_private(c->cx, c->rs, global, "__htmlDDA", JS_NewCFunction(c->cx, html_dda, "__htmlDDA", 1));
@@ -1308,9 +1374,11 @@ static void run_request(int ch, struct context * c, const char * code, unsigned 
   c->rs->deadline = now_ms() + RUN_MS;
   c->rs->running = c;
   long long run0 = now_us();
+  long gc_runs0;
+  long long gc_us0 = gc_us_of(c->rt, &gc_runs0);
   dom_calls = dom_lookups = dom_cached = 0; dom_us = lookup_us = 0;
   prof_tick();
-  prof_last = run0; prof_dom_last = 0;
+  prof_last = run0; prof_dom_last = 0; prof_gc_last = gc_us0;
   dcache_clear(c->rs);
   /* (a big script's bytecode from the cache, or kept there) */
   v = entry ? call_entry(c, entry, src, clen, nlen ? fname : "<call>") : jscache_eval(c->cx, src, clen, nlen ? fname : "<eval>");
@@ -1350,10 +1418,13 @@ static void run_request(int ch, struct context * c, const char * code, unsigned 
   c->rs->running = NULL;
   {
     long long run = now_us() - run0;
-    if (prof_on) prof_run(fname, run);
+    long gc_runs;
+    long long gc_us = gc_us_of(c->rt, &gc_runs) - gc_us0;
+    gc_runs -= gc_runs0;
+    if (prof_on) prof_run(fname, run, gc_runs, gc_us);
     if (run > 1000000)
-      mynos_log("jsd: a run of %lld ms (%s): %ld DOM calls, %lld ms waiting for them (%ld lookups, %lld ms); %ld reads remembered\n",
-                run / 1000, fname, dom_calls, dom_us / 1000, dom_lookups, lookup_us / 1000, dom_cached);
+      mynos_log("jsd: a run of %lld ms (%s): %ld DOM calls, %lld ms waiting for them (%ld lookups, %lld ms); %ld reads remembered; %ld collections, %lld ms\n",
+                run / 1000, fname, dom_calls, dom_us / 1000, dom_lookups, lookup_us / 1000, dom_cached, gc_runs, gc_us / 1000);
   }
   free(src);
   wire_writer_init(&w);
