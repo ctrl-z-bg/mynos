@@ -281,7 +281,12 @@ All services are linked statically against `libmynos` and placed at
   parts handed on at most 3 deep with budgets that only narrow, another
   machine's task on its own account in llmd (`Chat_for`), and "stop
   everything" passed on to every machine (`agentd stop`, `/stop` on
-  Telegram) (mynos-hhmr.10). The distributed agents' decisions:
+  Telegram) (mynos-hhmr.10). The board, boardd (board/1, module
+  `Board`; started by hand): tasks, results and notes shared by the
+  machines, taken by whichever agentd fits them (`AGENT_BOARD`), held by
+  a lease (a fallen machine's task open again), a note under a task
+  reaching its model, as agent/1's tell; `board`, `agent -B`, `/board`
+  (mynos-hhmr.12, .11). The distributed agents' decisions:
   `doc/decisions/agents.md`. The `llm` command (`llm -l`, `llm -p
   PROFILE -v QUESTION`). `ask REQUEST` in `sh`: the model proposes a
   command line (tool `propose_command`), `sh` runs it once the user says
@@ -4092,6 +4097,22 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   across the bridge. Suites: i386 270 ok, x86-64 276 ok;
   the sound check failed on both (mynos-m1kl, nothing of sound changed),
   then passed alone (i386 at once, x86-64 at the third run).
+- **2026-12-06** — The agents' board (mynos-hhmr.12, with .11; branch
+  `agents`): boardd (board/1, module `Board`): post, changes (waiting),
+  item, take (one taker, a lease), renew, finish (a result), release,
+  stop; authors and takers named from the bridge; budgets required, no
+  larger than the parent's, three deep. agentd with `AGENT_BOARD` takes
+  the open tasks that fit (its rules as for an offer), follows them
+  (renewing, notes passed to the model, a drop obeyed), posts their
+  results; its config file as an argument (`agentd CONFIG`).
+  `Agent.run ~inbox`: messages given with the next tool's result;
+  agent/1 `tell`. The `board` command, `agent -B`, `/board`; stop
+  everything drops the board's tasks. The network test: tell; the board
+  (posted, taken once, renewed, finished; budgets and depth; a lease run
+  out, a release, stop); agentd taking a task, a note reaching it, its
+  result posted; the agent's board tools within its budget; the stop
+  dropping the board's task; the fake bridge: a note's author. Suites: i386 271 ok,
+  x86-64 277 ok.
 - **2026-12-06** — The network test's machine has 64 MB on the i386 too
   (it had 48): after main's contract net (mynos-hhmr.10) was merged into
   next, llmd ran out of 48 MB there, and the four agentd checks after it

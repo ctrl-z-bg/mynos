@@ -534,7 +534,7 @@ let trace_file a = a.trace_file
 let set_yes_to_all a b = a.yes_to_all <- b
 let forget a = a.messages <- []
 
-let run a ~emit ~confirm task =
+let run ?(inbox = fun () -> []) a ~emit ~confirm task =
   (* what changes things: asked, unless yes to all *)
   (* a person's note on the last answer, for the model *)
   let note = ref "" in
@@ -616,6 +616,16 @@ let run a ~emit ~confirm task =
               Llm.Tool_result { id; content; error }
               :: List.map (fun (media, data) -> Llm.Image { media; data }) pictures)
               calls in
+          (* the messages for this task that came meanwhile (a note on
+             the board, agent/1's tell): with the first result *)
+          let results = match inbox (), results with
+            | [], _ -> results
+            | ms, Llm.Tool_result r :: rest ->
+              List.iter (fun m -> emit (Note ("a message: " ^ m))) ms;
+              Llm.Tool_result { r with content = r.content ^ "\n\nMessages for this task, \
+                                                              meanwhile:\n" ^ String.concat "\n" ms }
+              :: rest
+            | _, _ -> results in
           turn (n + 1) (messages @ [ { Llm.role = User; content = results } ])
         | Llm.Max_tokens, _, _ -> emit (Note "the answer was cut (max_tokens)"); (messages, 1)
         | Llm.Refusal, _, _ -> emit (Note "the model declined"); (messages, 1)

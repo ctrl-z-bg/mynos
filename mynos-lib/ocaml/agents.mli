@@ -100,6 +100,9 @@ type _ request =
           new tasks refused for 30 s; passed on to every other machine's
           agent reachable from here, once (a stop's id is passed on only
           the first time it comes). The tasks stopped here. *)
+  | Tell : int * string -> unit request
+      (** [(id, text)]: a message for a running task, given to its model
+          with its next tool's result, saying who sent it (mynos-hhmr.11) *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
 
