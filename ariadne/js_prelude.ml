@@ -164,7 +164,7 @@ let source = {js|
     $supportsOk = privateName("__supportsOk"), $supportsText = privateName("__supportsText"),
     $syncAdopted = privateName("__syncAdopted"), $synced = privateName("__synced"), $t = privateName("__t"),
     $target = privateName("__target"), $targets = privateName("__targets"), $tbodies = privateName("__tbodies"),
-    $tc = privateName("__tc"), $text = privateName("__text"), $textGeometry = privateName("__textGeometry"),
+    $tc = privateName("__tc"), $docCtype = privateName("__docCtype"), $text = privateName("__text"), $textGeometry = privateName("__textGeometry"),
     $threw = privateName("__threw"), $throwOnWrite = privateName("__throwOnWrite"),
     $timeline = privateName("__timeline"), $timeout = privateName("__timeout"), $timing = privateName("__timing"),
     $timingOf = privateName("__timingOf"), $toggleQueued = privateName("__toggleQueued"),
@@ -329,10 +329,32 @@ let source = {js|
     else { const l = pendingSheets.get(sh); if (l && op) l.push(op); else pendingSheets.set(sh, null); }
     if (!sheetFlushQueued) { sheetFlushQueued = true; Promise.resolve().then(flushSheets); }
   };
+  // (the call, its arguments not spread: a spread is an iteration, and most
+  // calls are reads of one to three; mynos-skr1)
+  const call = (op, a) => {
+    const s = g[$sid];
+    switch (a.length) {
+      case 0: return raw(op, s);
+      case 1: return raw(op, s, a[0]);
+      case 2: return raw(op, s, a[0], a[1]);
+      case 3: return raw(op, s, a[0], a[1], a[2]);
+      case 4: return raw(op, s, a[0], a[1], a[2], a[3]);
+      default: return raw(op, s, ...a);
+    }
+  };
+  const domError = e => {
+    const m = e && typeof e.message === "string" ? e.message : "";
+    const k = /^DOMException:(\w+):([\s\S]*)$/.exec(m) || /^(\w+): ([\s\S]*)$/.exec(m);
+    return k && exceptionNames.has(k[1]) ? new g.DOMException(k[2], k[1]) : e;
+  };
   const D = (op, ...a) => {
     if (pendingSheets.size && !parseOps.has(op)) flushSheets();
-    const changes = mutating.has(op), structural = changes && !flatOps.has(op);
-    if (changes) { clock.n++; if (structural) treeClock.n++; if (observing) queueNotify(); }
+    const changes = mutating.has(op);
+    // (a read: the call alone)
+    if (!changes) { try { return call(op, a); } catch (e) { throw domError(e); } }
+    const structural = !flatOps.has(op);
+    clock.n++; if (structural) treeClock.n++;
+    if (observing) queueNotify();
     // a custom element's observed attribute: its value before (its reaction after)
     const ceRec = ceAttrBefore && attrOps.has(op) ? ceAttrBefore(op, a) : null;
     // an input's type: a selection again from the start, when its new type
@@ -342,19 +364,14 @@ let source = {js|
         && String(typed.getAttribute("loading")).toLowerCase() === "lazy") lazyOnce.add(a[0]);
     const selBefore = typed && typed.localName === "input" ? selApplies(typed) : null;
     let r;
-    try { r = raw(op, g[$sid], ...a); }
-    catch (e) {
-      const m = e && typeof e.message === "string" ? e.message : "";
-      const k = /^DOMException:(\w+):([\s\S]*)$/.exec(m) || /^(\w+): ([\s\S]*)$/.exec(m);
-      if (k && exceptionNames.has(k[1])) throw new g.DOMException(k[2], k[1]);
-      throw e;
-    }
+    try { r = call(op, a); }
+    catch (e) { throw domError(e); }
     // (and after it: what was read meanwhile, before the change, is not kept)
-    finally { if (changes) clock.n++; if (structural) treeClock.n++; }
+    finally { clock.n++; if (structural) treeClock.n++; }
     // the names it may have added to the window's: there as the call returns
     // (the HTML Standard's named properties are live: a script reads an
     // iframe by name right after inserting it)
-    if (changes && namesAdded) { try { namesAdded(op, a, r); } catch (e) {} }
+    if (namesAdded) { try { namesAdded(op, a, r); } catch (e) {} }
     // custom elements' reactions, before the call returns (CEReactions)
     if (ceRec) ceAttrAfter(ceRec);
     if (selBefore === false && selApplies(typed)) typed[$sel] = { s: 0, e: 0, d: "none" };
@@ -363,8 +380,8 @@ let source = {js|
     // was a call each, 6 000-10 000 a 10 s on YouTube's loading. The
     // parser's insertions are taken at its checkpoints, __beginScript's)
     if (structural && ceAfter) ceAfter();
-    if (changes && slotCheck) slotCheck();
-    if (changes && mediaHook) mediaHook(op, a);
+    if (slotCheck) slotCheck();
+    if (mediaHook) mediaHook(op, a);
     return r;
   };
   // the document's active sandboxing flags (the HTML Standard's, an
@@ -12258,7 +12275,8 @@ let source = {js|
     } });
   // Node
   Object.defineProperties(Node.prototype, {
-    ownerDocument: { configurable: true, get() { return this.nodeType === 9 ? null : one(D("ownerDocument", this[$h])); } },
+    // (a node's document changes with its place alone: adopted, inserted)
+    ownerDocument: { configurable: true, get() { return this.nodeType === 9 ? null : cachedTree(this, "o", () => one(D("ownerDocument", this[$h]))); } },
     isConnected: { configurable: true, get() { return treeRoot(this, true).nodeType === 9; } },
     textContent: { configurable: true,
       get() { return cached(this, "t", () => { const r = D("text", this[$h]); return r.length ? r[0] : null; }); },
@@ -12443,7 +12461,8 @@ let source = {js|
     title: { configurable: true, get() { return D("title", this[$h])[0]; }, set(v) { D("setTitle", this[$h], String(v)); } },
     URL: { configurable: true, get() { return this === g.document ? g.location.href : (this[$url] || "about:blank"); } },
     documentURI: { configurable: true, get() { return this.URL; } },
-    contentType: { configurable: true, get() { return D("docInfo", this[$h])[0]; } },
+    // (a document's for its life)
+    contentType: { configurable: true, get() { return this[$docCtype] ?? (this[$docCtype] = D("docInfo", this[$h])[0]); } },
     compatMode: { configurable: true, get() { return D("docInfo", this[$h])[1]; } },
     doctype: { configurable: true, get() { return [...this.childNodes].find(n => n.nodeType === 10) || null; } },
     implementation: { configurable: true, get() { return this[$impl] || (this[$impl] = makeImplementation(this)); } },
