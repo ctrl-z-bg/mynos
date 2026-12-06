@@ -9,7 +9,11 @@
      agent -b TOKENS ...        a budget of tokens (in and out) for the task
      agent -c COST ...          a budget of money, from the profile's prices
      agent -d ...               it may hand work to other agents: tools peers
-                                and delegate (agentd here, MACHINE/agent there)
+                                and delegate (agentd here, MACHINE/agent there),
+                                offers and accept_offer (a contract net)
+     agent -B BOARD ...         it may use the board: board_read, board_post,
+                                board_wait (boardd: "board", "pc/board"); also
+                                MYNOS_BOARD=SERVICE
      agent -a SERVICE ...       confirmations asked of an approvals service
                                 (approvalsd; pc/approvals: another
                                 machine's), answered with approve; also
@@ -24,7 +28,7 @@
    shows what the agent, the model service and every other process did. *)
 
 let usage () =
-  prerr_endline "usage: agent [-p PROFILE] [-s SERVICE,...] [-y] [-n TURNS] [-b TOKENS] [-c COST] [-a APPROVALS] [-d] [-t FILE] TASK...";
+  prerr_endline "usage: agent [-p PROFILE] [-s SERVICE,...] [-y] [-n TURNS] [-b TOKENS] [-c COST] [-a APPROVALS] [-d] [-B BOARD] [-t FILE] TASK...";
   exit 2
 
 let say s = print_endline s; flush stdout
@@ -61,6 +65,7 @@ let () =
   and max_turns = ref 20 and trace_file = ref "/tmp/agent.trc"
   and max_tokens = ref 0 and max_cost = ref 0.
   and others = ref false
+  and board = ref (Option.value (Sys.getenv_opt "MYNOS_BOARD") ~default:"")
   and approvals = ref (Option.value (Sys.getenv_opt "MYNOS_APPROVALS") ~default:"") in
   let rec args = function
     | "-p" :: p :: rest -> profile := p; args rest
@@ -78,18 +83,26 @@ let () =
       args rest
     | "-a" :: s :: rest -> approvals := s; args rest
     | "-d" :: rest -> others := true; args rest
+    | "-B" :: b :: rest -> board := b; args rest
     | "-t" :: f :: rest -> trace_file := f; args rest
     | w :: _ when String.length w > 1 && w.[0] = '-' -> usage ()
     | words -> words in
   let task = String.concat " " (args (List.tl (Array.to_list Sys.argv))) in
   if String.trim task = "" then usage ();
+  (* what is handed on comes out of the task's budget *)
+  let agent = ref None in
+  let left () = match !agent with
+    | Some a when !max_tokens > 0 -> let i, o = Agent.tokens a in !max_tokens - i - o
+    | _ -> max_int in
   match Agent.create ~profile:!profile ~services:!services ~max_turns:!max_turns
           ~trace_file:!trace_file ~yes_to_all:!yes ~machine:(Machine.name ())
           ~max_tokens:!max_tokens ~max_cost:!max_cost
-          ~extra:(if !others then Agents.tools () else [])
+          ~extra:((if !others then Agents.tools ~left () else [])
+                  @ (if !board <> "" then Board.tools ~service:!board ~left () else []))
           ~warn:(fun m -> prerr_endline ("agent: " ^ m)) () with
   | exception Failure m -> prerr_endline ("agent: " ^ m); exit 1
   | a ->
+    agent := Some a;
     let confirm =
       if !approvals = "" then confirm
       else begin

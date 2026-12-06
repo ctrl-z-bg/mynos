@@ -8,8 +8,9 @@ on your computer (Ollama, vLLM), reached through the network. In MyNOS
 they are one more service, `llmd`, which programs ask over typed IPC
 like any other. This chapter shows how to configure it (12.1–12.2), the
 three commands (12.3–12.5), what the agent may do and how it asks you
-first (12.6–12.8), and how to see what it did (12.9). How it is built is
-told in chapter 21.
+first (12.6–12.8), how to see what it did (12.9), and agents of several
+machines working together (12.10–12.11). How it is built is told in
+chapter 21.
 
 Everything here is **optional**. Without a configuration MyNOS works the
 same; `llm`, `ask` and the agent say that no model is configured.
@@ -521,3 +522,58 @@ tasks refused for 30 seconds; and the stop is passed on to every other
 machine's agent reachable from here, which does the same and passes it
 on in turn, once. From the phone: `/stop` to the bot. `agentd.byte tasks`
 (`/tasks`) lists the tasks.
+
+A message for a task already running (a correction, a fact it lacks)
+goes with `Agents.Tell`: its model reads it with its next tool's
+result, with who sent it.
+
+## 12.11 The board — `boardd`, `board`
+
+Offers still have someone choose. On the **board** nobody does: tasks,
+results and notes are written in one place that the machines share, and
+each machine's agent takes what fits it. One machine runs it; the others
+import it through the bridge.
+
+```
+mynos:/$ boardd.byte &
+mynos:/$ board post -b 20000 Count the words of every .txt file on the disk
+task #1
+mynos:/$ board
+#1 task taken (pi400), by pc, 20000 tokens: Count the words of every .txt file on the disk
+```
+
+A machine's agentd works from the board when its rules say so, in
+`/disk/agent.env`:
+
+```
+AGENT_BOARD=board        # this machine's; on the others: pc/board
+```
+
+Then, while it has room (`AGENT_TASKS`), it takes the oldest open task
+that fits it, by the same rules as an offer (12.10): its models, what it
+lends, the limits left for the task's author, who pays. Taking a task is
+for one machine only; it holds it while it renews it. If that machine
+falls silent (it crashes, the link goes down), the task is open again
+after half a minute, for another one. When the task ends, its result is
+posted under it. What it does is still confirmed by the owner of the
+machine that runs it.
+
+Its agent has three tools more: `board_read`, `board_post` (a part of
+its task, for another machine to take, its budget out of its own; or a
+note) and `board_wait` (its parts' results). A **note** written under a
+task reaches that task's model while it works, with who wrote it:
+
+```
+mynos:/$ board note -u 1 Skip the files in /disk/tmp
+```
+
+`agent -B board` gives the same tools to an agent started by hand.
+
+The board names who wrote and who took each item, from the bridge (a
+machine whose key it proved); it is never the writer's word. A task
+needs a budget; a part's is no larger than its task's; parts go three
+deep at most. `board show ID` shows a task and everything under it,
+`board watch` the changes as they come, `/board` on Telegram the tasks
+open or taken and the latest items. Stop everything (`agentd stop`,
+`/stop`) drops the board's tasks too, as `board stop` does. The board is
+kept in memory: it starts empty with `boardd`.

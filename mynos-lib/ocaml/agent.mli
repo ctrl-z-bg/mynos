@@ -66,12 +66,17 @@ val create :
     @raise Failure without the language model service, or with a budget in
     money for a profile without prices. *)
 
-val run : t -> emit:(event -> unit) -> confirm:(string -> answer) -> string -> int
+val run :
+  ?inbox:(unit -> string list) -> t -> emit:(event -> unit) -> confirm:(string -> answer) ->
+  string -> int
 (** [run a ~emit ~confirm task]: carries the task out, in the conversation
     so far (a follow-up can say "and now..."), telling [emit] what happens
     and asking [confirm] (the action, shown) before what changes things.
     0 once the model answered, 1 if it stopped (an error, a refusal, too
-    many calls). *)
+    many calls). [inbox]: the messages for the task that came since it was
+    last asked (a note on the board, agent/1's [Tell]), given to the model
+    with the next tool's result (one that comes while the model gives its
+    last answer is not read). *)
 
 val ocamlc_libraries : string -> string list
 (** The arguments that give ocamlc, inside MyNOS, the libraries a

@@ -36,8 +36,18 @@
    refuses new ones for 30 s, and is passed on to every other machine's
    agent reachable from here, once.
 
+     agentd.byte [CONFIG]    the service; CONFIG: /disk/agent.env
      agentd.byte tasks       the tasks here
-     agentd.byte stop        stop everything, here and on the peers *)
+     agentd.byte stop        stop everything, here and on the peers
+
+   The board (mynos-hhmr.12): with AGENT_BOARD=SERVICE in its rules
+   ("board", or another machine's, "pc/board"), agentd takes, while it
+   has room, the open tasks there that fit its rules and models (as for
+   an offer: their author's account, its limits), the oldest first;
+   renews them while they run, posts what came of them. Its tasks then
+   have the board's tools too, and the notes written under a task reach
+   its model, as agent/1's tell does for a task handed here. Stop
+   everything drops the board's tasks too. *)
 
 let log fmt = Printf.ksprintf (fun s -> Mynos.log ("agentd: " ^ s ^ "\n")) fmt
 
@@ -52,6 +62,8 @@ type job = {
   mutable renewed : float;               (* the asker's last news *)
   mutable cancelled : bool;
   mutable tokens : int * int;
+  inbox : string Queue.t;                (* messages for it, under the lock *)
+  board_id : int;                        (* its task on the board; 0: none *)
 }
 
 type held = {
@@ -99,8 +111,13 @@ let card () =
 
 (* --- the owner's rules: /disk/agent.env --- *)
 
-let policy () =
-  let vars = match In_channel.with_open_bin "/disk/agent.env" In_channel.input_all with
+let config_path =
+  match List.tl (Array.to_list Sys.argv) with
+  | [ p ] when p <> "tasks" && p <> "stop" -> p
+  | _ -> "/disk/agent.env"
+
+let vars () =
+  match In_channel.with_open_bin config_path In_channel.input_all with
     | exception Sys_error _ -> []
     | text -> List.filter_map (fun l ->
         let l = String.trim l in
@@ -108,7 +125,10 @@ let policy () =
         else match String.index_opt l '=' with
           | Some i -> Some (String.trim (String.sub l 0 i),
                             String.trim (String.sub l (i + 1) (String.length l - i - 1)))
-          | None -> None) (String.split_on_char '\n' text) in
+          | None -> None) (String.split_on_char '\n' text)
+
+let policy () =
+  let vars = vars () in
   let tasks = match Option.bind (List.assoc_opt "AGENT_TASKS" vars) int_of_string_opt with
     | Some n when n >= 0 -> n | _ -> 3 in
   let lend = match List.assoc_opt "AGENT_LEND" vars with
@@ -116,6 +136,9 @@ let policy () =
     | Some "none" -> `None
     | Some l -> `Only (List.map String.trim (String.split_on_char ',' (String.lowercase_ascii l))) in
   (tasks, lend)
+
+let board_service () =
+  match List.assoc_opt "AGENT_BOARD" (vars ()) with Some s when s <> "" -> Some s | _ -> None
 
 let lent lend name = match lend with
   | `All -> true | `None -> false | `Only l -> List.mem name l
@@ -205,7 +228,10 @@ let run j machine =
      let a = Agent.create ~profile:j.task.profile ~services:[ "net" ] ~record:false
          ~max_tokens:j.task.max_tokens ~max_cost:j.task.max_cost
          ~yes_to_all:j.task.pre_authorized ~machine:(Machine.name ()) ~on_behalf:machine
-         ~extra:(Agents.tools ~depth:j.task.depth ~left ())
+         ~extra:(Agents.tools ~depth:j.task.depth ~left ()
+                 @ (match board_service () with
+                     | Some service -> Board.tools ~service ~task:j.board_id ~left ()
+                     | None -> []))
          ~warn:(fun m -> add (Agents.Note m)) () in
      agent := Some a;
      let emit e =
@@ -216,7 +242,9 @@ let run j machine =
        | Action s -> add (Agents.Action s)
        | Result { text; error } -> add (Agents.Result (text, error))
        | Note s -> add (Agents.Note s) in
-     let code = Agent.run a ~emit ~confirm:(fun what -> ask_owner j what) j.task.goal in
+     let inbox () = with_lock (fun () ->
+         let l = List.of_seq (Queue.to_seq j.inbox) in Queue.clear j.inbox; l) in
+     let code = Agent.run ~inbox a ~emit ~confirm:(fun what -> ask_owner j what) j.task.goal in
      j.tokens <- Agent.tokens a;
      code
    with
@@ -229,7 +257,7 @@ let run j machine =
 
 (* a task taken: [held], the offer it was given against (already counted
    among the busy) *)
-let start ?held (caller : Ipc.caller) (t : Agents.task) =
+let rec start ?held (caller : Ipc.caller) (t : Agents.task) =
   let asker, machine = asker_of caller in
   if t.max_tokens <= 0 && t.max_cost <= 0. then
     failwith "a task needs a budget: max_tokens or max_cost";
@@ -254,16 +282,20 @@ let start ?held (caller : Ipc.caller) (t : Agents.task) =
         | Ok ((m, _) :: _) -> { t with profile = m.Llm.name }
         | Ok [] -> t
         | Error why -> failwith why in
+  (launch ~asker ~machine t).jid
+
+and launch ?(board_id = 0) ~asker ~machine (t : Agents.task) =
   let j = with_lock (fun () ->
       let j = { jid = !next; task = { t with lease = (if t.lease > 0. then t.lease else 60.) };
                 asker; events = Dynarray.create (); state = Agents.Running;
-                renewed = Mynos.uptime (); cancelled = false; tokens = (0, 0) } in
+                renewed = Mynos.uptime (); cancelled = false; tokens = (0, 0);
+                inbox = Queue.create (); board_id } in
       incr next;
       jobs := j :: !jobs;
       j) in
   log "task %d, for %s: %s" j.jid asker t.goal;
   ignore (Thread.create (fun () -> run j machine) ());
-  j.jid
+  j
 
 let drop_expired () =
   let now = Mynos.uptime () in
@@ -332,6 +364,11 @@ let stop caller id =
             if j.state = Agents.Running && not j.cancelled then (j.cancelled <- true; n + 1) else n)
           0 !jobs) in
     log "stop %s, from %s: %d task(s) stopped; passed on" id asker n;
+    Option.iter (fun service ->
+        ignore (Thread.create (fun () ->
+            try ignore (Board.call (Board.connect ~service ()) (Board.Stop ()))
+            with e -> log "stop passed on to %s: %s" service (Printexc.to_string e)) ()))
+      (board_service ());
     List.iter (fun s ->
         if s <> "agent" then ignore (Thread.create (fun () ->
             try ignore (Agents.call (Agents.connect ~service:s ()) (Agents.Stop id))
@@ -366,6 +403,88 @@ let rec leases () =
           end) !jobs);
   leases ()
 
+(* --- agent/1's tell: a message for a task, given to its model --- *)
+
+let tell caller id text =
+  let asker, _ = asker_of caller in
+  let j = find id in
+  if j.state <> Agents.Running then failwith (Printf.sprintf "task %d has ended" id);
+  with_lock (fun () -> Queue.add (Printf.sprintf "from %s: %s" asker text) j.inbox)
+
+(* --- the board (mynos-hhmr.12): what fits is taken --- *)
+
+let last_words j =
+  with_lock (fun () ->
+      let r = ref "" in
+      Dynarray.iter (function
+          | Agents.Said s -> r := s
+          | Agents.Note s when !r = "" -> r := s
+          | _ -> ()) j.events;
+      !r)
+
+(* a task taken from the board, followed: its lease renewed, the notes
+   under it passed to its model, a drop obeyed; its result posted *)
+let follow_board service b (it : Board.item) j =
+  let rec go v =
+    if j.state = Agents.Running then begin
+      j.renewed <- Mynos.uptime ();
+      (try Board.call b (Board.Renew it.id) with e -> log "board #%d: %s" it.id (Printexc.to_string e));
+      match Board.call b (Board.Changes (v, 5.)) with
+      | items, v ->
+        List.iter (fun (x : Board.item) ->
+            if x.kind = Board.Note && x.parent = it.id then
+              with_lock (fun () -> Queue.add (Printf.sprintf "from %s (on the board): %s" x.author x.text)
+                            j.inbox)
+            else if x.id = it.id && x.state = Board.Dropped then j.cancelled <- true) items;
+        go v
+      | exception e -> log "board %s: %s" service (Printexc.to_string e); Thread.delay 5.; go v
+    end in
+  go (snd (try Board.call b (Board.Changes (0, 0.)) with _ -> ([], 0)));
+  let words = last_words j in
+  (try ignore (Board.call b (Board.Finish (it.id, words, j.state <> Agents.Done,
+                                           fst j.tokens + snd j.tokens)))
+   with e -> log "board #%d: its result not posted: %s" it.id (Printexc.to_string e))
+
+let rec board_depth items id =
+  match List.find_opt (fun (x : Board.item) -> x.id = id) items with
+  | Some x when x.kind = Board.Task && x.parent > 0 -> 1 + board_depth items x.parent
+  | _ -> 0
+
+(* every 2 s, while the rules name a board and there is room: the oldest
+   open task that fits, taken *)
+let rec board_worker () =
+  Thread.delay 2.;
+  (match board_service () with
+   | None -> ()
+   | Some service ->
+     let tasks, _ = policy () in
+     if quiet () = None && busy () < tasks then
+       match Board.connect ~service () with
+       | exception _ -> ()
+       | b ->
+         let items = try fst (Board.call b (Board.Changes (0, 0.))) with _ -> [] in
+         let me = match machine_name () with "" -> "here" | n -> n in
+         let local = not (String.contains service '/') in
+         let rec try_ = function
+           | [] -> ()
+           | (it : Board.item) :: rest ->
+             (* whose account: its author's, unless it is this machine *)
+             let machine = if it.author = me || (local && it.author = "here") then "" else it.author in
+             match fitting ~machine ~sees:it.sees ~tokens:it.budget ~cost:0. with
+             | Ok ((m, _) :: _) ->
+               (match Board.call b (Board.Take (it.id, 30.)) with
+                | () ->
+                  let t = { Agents.goal = it.text; profile = m.Llm.name; max_tokens = it.budget;
+                            max_cost = 0.; pre_authorized = false; lease = 60.;
+                            depth = board_depth items it.id } in
+                  let asker = Printf.sprintf "board #%d, for %s" it.id it.author in
+                  let j = launch ~board_id:it.id ~asker ~machine t in
+                  ignore (Thread.create (fun () -> follow_board service b it j) ())
+                | exception _ -> try_ rest)     (* another took it first *)
+             | _ -> try_ rest in
+         try_ (List.filter (fun (x : Board.item) -> x.kind = Board.Task && x.state = Board.Open) items));
+  board_worker ()
+
 let print_tasks () =
   match Agents.call (Agents.connect ()) Agents.Tasks with
   | [] -> print_endline "no tasks"
@@ -381,9 +500,10 @@ let () =
      (match Agents.stop () with
       | n -> Printf.printf "stopped: %d task(s) here; passed on to the peers\n" n; exit 0
       | exception e -> prerr_endline ("agentd: " ^ Printexc.to_string e); exit 1)
-   | [] -> ()
-   | _ -> prerr_endline "usage: agentd.byte [tasks | stop]"; exit 2);
+   | [] | [ _ ] -> ()
+   | _ -> prerr_endline "usage: agentd.byte [CONFIG | tasks | stop]"; exit 2);
   ignore (Thread.create leases ());
+  ignore (Thread.create board_worker ());
   log "service agent";
   Agents.serve ~spawn:(fun f -> ignore (Thread.create f ())) "agent"
     { Agents.handle = fun (type a) caller (r : a Agents.request) : a ->
@@ -397,4 +517,5 @@ let () =
           | Agents.Call c -> call_offer caller c
           | Agents.Accept (o, t) -> accept caller o t
           | Agents.Reject o -> reject caller o
-          | Agents.Stop id -> stop caller id }
+          | Agents.Stop id -> stop caller id
+          | Agents.Tell (id, text) -> tell caller id text }

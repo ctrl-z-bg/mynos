@@ -599,7 +599,11 @@ let () =
                   (sent_to 42)) <> None
      && sent_to 99 = []);
   (* agentd (mynos-hhmr.9): this machine's agent as a service *)
-  ignore (Mynos.spawn "ocamlrun" [| "ocamlrun"; "agentd.byte" |]);
+  (* its rules in /tmp/agent.env, written as the checks go (read at each
+     call) *)
+  let rules text = Out_channel.with_open_bin "/tmp/agent.env" (fun oc -> output_string oc text) in
+  rules "";
+  ignore (Mynos.spawn "ocamlrun" [| "ocamlrun"; "agentd.byte"; "/tmp/agent.env" |]);
   let ag = until 40 (fun () -> match Agents.connect () with c -> Some c | exception _ -> None) in
   let task ?(pre = false) ?(lease = 30.) goal =
     (* agentd's tasks have the tools to hand work on first: the fake
@@ -741,6 +745,101 @@ let () =
             && List.exists (fun (u : Llm.usage) -> u.u_profile = "claude@pc2" && u.tokens_in = 11)
               (Llm.call l Llm.Usage)
      | exception e -> print_endline ("net: " ^ Printexc.to_string e); false);
+  (* agent/1's tell (mynos-hhmr.11): a message reaches a running task's
+     model, with its next tool's result *)
+  ok &&& check "agentd: a message for a running task (tell), given to its model"
+    (match ag with
+     | None -> false
+     | Some ag ->
+       let id = Agents.call ag (Agents.Delegate (task "T=ok; echo told-$T")) in
+       Mynos.sleep 1.;
+       Agents.call ag (Agents.Tell (id, "hello-tell"));
+       let asked = owner_answers Approvals.Yes "" in
+       let st, evs = follow ag id 0 [] in
+       print_endline ("net: " ^ said evs);
+       asked <> None && st = Agents.Done && contains (said evs) "told-ok"
+       && contains (said evs) "meanwhile:\nfrom here: hello-tell");
+  (* the board (mynos-hhmr.12) *)
+  ignore (Mynos.spawn "ocamlrun" [| "ocamlrun"; "boardd.byte" |]);
+  let bd = until 40 (fun () -> match Board.connect () with c -> Some c | exception _ -> None) in
+  let bcall r = match bd with Some b -> Board.call b r | None -> failwith "no board" in
+  let item id = bcall (Board.Item id) in
+  let refused f sub = match f () with
+    | _ -> false | exception Ipc.Remote_error (_, m) -> contains m sub in
+  ok &&& check "board: a task posted, taken by one, renewed, finished: its result"
+    (bd <> None
+     && refused (fun () -> bcall (Board.Post (Board.task ~budget:0 "x"))) "needs a budget"
+     && (let t = bcall (Board.Post (Board.task ~budget:5000 "a task")) in
+         let taken = item t in
+         bcall (Board.Take (t, 30.));
+         let again = refused (fun () -> bcall (Board.Take (t, 30.))) "not_open" in
+         bcall (Board.Renew t);
+         let r = bcall (Board.Finish (t, "it is done", false, 123)) in
+         let ti = item t and ri = item r in
+         taken.state = Board.Open && again && ti.state = Board.Done && ti.tokens = 123
+         && ri.kind = Board.Result && ri.parent = t && ri.text = "it is done"));
+  ok &&& check "board: a part's budget no larger than its task's; at most 3 deep"
+    (bd <> None
+     && (let t = bcall (Board.Post (Board.task ~budget:5000 "top")) in
+         let larger = refused (fun () ->
+             bcall (Board.Post (Board.task ~parent:t ~budget:6000 "part"))) "larger" in
+         let p1 = bcall (Board.Post (Board.task ~parent:t ~budget:4000 "part 1")) in
+         let p2 = bcall (Board.Post (Board.task ~parent:p1 ~budget:3000 "part 2")) in
+         let p3 = bcall (Board.Post (Board.task ~parent:p2 ~budget:2000 "part 3")) in
+         let deep = refused (fun () ->
+             bcall (Board.Post (Board.task ~parent:p3 ~budget:1000 "part 4"))) "deep" in
+         let n = List.length (Board.thread (Option.get bd) t) in
+         larger && deep && n = 4));
+  ok &&& check "board: a lease run out, the task open again; a release; stop drops what is open"
+    (bd <> None
+     && (let t = bcall (Board.Post (Board.task ~budget:5000 "leased")) in
+         bcall (Board.Take (t, 5.));
+         Mynos.sleep 7.5;
+         let reopened = (item t).state = Board.Open && (item t).taker = "" in
+         bcall (Board.Take (t, 30.));
+         bcall (Board.Release t);
+         let released = (item t).state = Board.Open in
+         let open_ = List.length (List.filter (fun (i : Board.item) ->
+             i.kind = Board.Task && i.state = Board.Open) (fst (bcall (Board.Changes (0, 0.))))) in
+         let n = bcall (Board.Stop ()) in
+         print_endline (Printf.sprintf "net: board: %d open, %d dropped" open_ n);
+         reopened && released && n = open_ && (item t).state = Board.Dropped));
+  ok &&& check "board: agentd takes a task that fits (AGENT_BOARD), a note reaches it, its result posted"
+    (bd <> None
+     && (rules "AGENT_BOARD=board\n";
+         let t = bcall (Board.Post (Board.task ~budget:5000 "[run_command] B=ok; echo board-$B")) in
+         let taken = until 20 (fun () ->
+             if (item t).state = Board.Taken then Some () else None) <> None in
+         let n = bcall (Board.Post (Board.note ~parent:t "hello-board")) in
+         Mynos.sleep 1.;
+         let asked = owner_answers Approvals.Yes "" in
+         let ended = until 60 (fun () ->
+             match (item t).state with Board.Done | Board.Failed -> Some () | _ -> None) <> None in
+         let th = Board.thread (Option.get bd) t in
+         List.iter (fun i -> print_endline ("net: " ^ Board.show i)) th;
+         let result = List.find_opt (fun (i : Board.item) -> i.kind = Board.Result) th in
+         rules "";
+         taken && n > t && asked <> None && ended && (item t).state = Board.Done
+         && (item t).taker = "here"
+         && (match result with
+             | Some r -> contains r.text "board-ok"
+                         && contains r.text "from here (on the board): hello-board"
+             | None -> false)));
+  ok &&& check "board: the agent's tools (agent -B): a task posted, read"
+    (let out = "/tmp/agent-board.out" in
+     let pid = Mynos.spawn ~env:[| "MYNOS_STDOUT=>>" ^ out; "PATH=/" |]
+         "ocamlrun" [| "ocamlrun"; "agent.byte"; "-p"; "claude"; "-y"; "-b"; "4000"; "-B"; "board";
+                       {|[board_post] {"kind": "task", "text": "from-the-agent", "under": "",
+                                        "pictures": "no", "budget": "9000"}|} |] in
+     let code = Mynos.wait pid in
+     let t = try In_channel.with_open_bin out In_channel.input_all with Sys_error _ -> "" in
+     print_string t;
+     let posted = List.find_opt (fun (i : Board.item) -> i.text = "from-the-agent")
+         (fst (bcall (Board.Changes (0, 0.)))) in
+     ignore (bcall (Board.Stop ()));
+     code = Mynos.Exited 0 && contains t "posted"
+     (* its budget: what the agent's has left, not the 9000 asked *)
+     && (match posted with Some p -> p.budget < 4000 && p.budget > 0 | None -> false));
   (* the remote caller (mynos-3vfk.4), a bridge played here: llmd's
      limit for another machine, its use apart; approvalsd naming it *)
   ok &&& check "fakebridge: llmd and approvalsd see another machine"
@@ -753,6 +852,10 @@ let () =
      | Some ag ->
        let id = Agents.call ag (Agents.Delegate (task "echo waiting")) in
        Mynos.sleep 1.;
+       (* a task on the board that agentd does not take (no room): dropped
+          by the stop, passed on to the board *)
+       rules "AGENT_BOARD=board\nAGENT_TASKS=0\n";
+       let bt = try bcall (Board.Post (Board.task ~budget:100 "left on the board")) with _ -> 0 in
        (* from the phone: /tasks, then /stop *)
        push (message 42 "/tasks");
        let listed = until 40 (fun () -> List.find_opt (fun (t, _) ->
@@ -771,7 +874,10 @@ let () =
        let declined = match Agents.call ag (Agents.Call (call 5000)) with
          | Agents.Decline m -> contains m "stopped" | Agents.Offer _ -> false in
        print_endline (Printf.sprintf "net: stop: %d %d %d %s" n again again2 (Agents.state_name st));
-       listed && n >= 1 && again = 0 && again2 = 0 && st = Agents.Cancelled && refused && declined);
+       let dropped = until 20 (fun () ->
+           if bt > 0 && (item bt).state = Board.Dropped then Some () else None) <> None in
+       print_endline (Printf.sprintf "net: the board's task dropped: %b" dropped);
+       dropped && listed && n >= 1 && again = 0 && again2 = 0 && st = Agents.Cancelled && refused && declined);
   ok &&& check "telegram: a message from another program (telegram/1)"
     (Mynos.wait (Mynos.spawn "ocamlrun" [| "ocamlrun"; "telegramd.byte"; "send"; "hello-from-the-test" |])
      = Mynos.Exited 0

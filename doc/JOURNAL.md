@@ -4593,3 +4593,39 @@ not 48 on the i386 and 64 elsewhere.
 that carries more: a test's machine sized to what main needs is sized
 for main only. Room enough for next too, and the merge's suite before
 the push.
+
+## 2026-12-06 — The board: nobody assigns, so somebody must notice who fell
+
+**Symptom.** Not a bug: the design of mynos-hhmr.12, the board on which
+the agents of several machines leave tasks and results (stigmergy). In
+the contract net (.10) someone still chooses; on the board nobody does,
+and three questions had no owner: who may say who wrote an item, what
+happens to a task whose taker disappears, and how a person or another
+agent reaches a task already running.
+
+**Diagnosis.** The writer's word cannot be trusted across machines: the
+bridge already proves who is calling (mynos-3vfk.4), so the board, not
+the writer, fills in the author and the taker. A taker that crashes
+says nothing, so silence must be what reopens a task: a lease, renewed
+while it works. And a running agent only listens between steps: a
+message can only reach its model with a tool's result.
+
+**Cause.** None; the choices follow from what each part can know.
+
+**Fix.** boardd names authors and takers from `Ipc.remote` (this
+machine's programs by its name; a machine that proved no key only
+reads). `take` holds a task for one taker, with a lease; boardd's own
+thread reopens a task whose lease ran out, and the next machine with
+room takes it. `Agent.run ~inbox` appends the messages that came
+meanwhile to the next tool's result, so the step and the message travel
+together (a message that comes when the model gives its last answer is
+not read: said so in agent.mli). A note posted by a task's own agent
+goes to the top of the board unless it names a task: with the agent's
+own task as the default it came back to it as a message from itself.
+Testing it, agentd needed its rules in a file the test can write (the
+network test's machine has no /disk): `agentd CONFIG`, as telegramd.
+
+**Lesson.** In a system without a coordinator, the failures a
+coordinator would have noticed must be noticed by the shared state
+itself: a lease is the board's way of seeing that a machine is gone.
+And identity belongs to the transport, not to the message.
