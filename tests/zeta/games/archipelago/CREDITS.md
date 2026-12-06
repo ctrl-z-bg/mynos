@@ -30,4 +30,8 @@ The songs are Jan125's, made SCC songs (`*.mml`) by `midi2mml.py`
 | `jan125_death.mid` | game over (`over.mml`, its first 16 beats) | as above | as above | as above |
 
 Made for Archipelago (MIT, as the other examples): the map (`islands.py`:
-`level.csv`), the waves (`waves.py`: `waves.csv`), the converters.
+`level.csv`), the waves (`waves.py`: `waves.csv`), the sea's glints (the
+cells after Kenney's in `cells.png`: marks on his sea in palette entries
+14 and 15), the clouds (`clouds.png`), the converters. To make room for
+the glints the pack's colours are merged into 13 (one red and one dark
+yellow fewer).

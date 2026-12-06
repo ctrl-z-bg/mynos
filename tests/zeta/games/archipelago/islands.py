@@ -2,7 +2,9 @@
 # archipelago/islands.py: a stage's map (level.csv: rows of 16 of Kenney's
 # cells, row 0 the top, the end): islands of grass and of sand on the sea,
 # each a frame of edge cells round an inside of grass (or sand) with trees,
-# houses and flags.
+# houses and flags; glints on the sea (the cells 120..127, two groups the
+# game lights in turn), none where a boss or the title's bosses are drawn
+# (their pictures' sea covers the cells under them).
 import os, random
 HERE = os.path.dirname(os.path.abspath(__file__))
 SEA = 42
@@ -37,6 +39,13 @@ def game(name):
                 island(m, x, y, w, h, GRASS if rnd.random() < grass else SAND, rnd)
             y += rnd.randint(2, 5)
         print('stage', st, 'gate row', top, 'start row', top + STAGE - 1)
+    rnd = random.Random(77)
+    tops = [rows - (st + 1) * STAGE for st in range(3)]
+    for y in range(rows):
+        boss = any(t - 1 <= y <= t + 6 for t in tops) or 279 <= y <= 285   # the bosses' rows; the title's
+        for x in range(16):
+            if m[y][x] == SEA and rnd.random() < 0.14 and not boss:
+                m[y][x] = 120 + rnd.randrange(8)
     with open(os.path.join(HERE, name), 'w') as f:
         f.write('\n'.join(','.join(str(c) for c in r) for r in m) + '\n')
 

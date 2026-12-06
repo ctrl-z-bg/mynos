@@ -15,7 +15,7 @@ found along the way, bug by bug, is in `doc/JOURNAL.md` (shared with
 ports, SMP, the Raspberry Pis) and `doc/JOURNAL-apps.md` (the
 applications, from `main`).
 
-Last updated: 2026-12-05
+Last updated: 2026-12-06
 
 ---
 
@@ -4031,3 +4031,12 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   in a fresh machine, replayed from the start); its frames less the
   harness's offset for an MSX2-only game (81: the origin is the same ROM's
   start on the MSX1).
+- **2026-12-06** — Archipelago (mynos-3rsx.53.2): clouds in sprites,
+  one at a time, twice as fast as the islands, under every other sprite
+  (all their pieces one colour block: a shift along the display list
+  rewrites no colour table); the sea's glints, marks on the sea in palette
+  entries 14 and 15 lit in turn every 8 frames, a light for each stage
+  (Kenney's colours merged into 13 for them); the score's digits by
+  subtraction (five u16 divisions were 17 kT); the player's hitbox 12 x 10
+  (it was 6 x 6 on a 26-pixel plane: shots crossed the wings). The busiest
+  600 frames: no full frame. The run searched again (clear score 4037).

@@ -4206,3 +4206,46 @@ the one-sprite actors (shots, bullets) declared last, where a shift lands
 each on a sprite of the same colours. 3 full frames in 600.
 **Lesson.** On the MSX2 the order of the display list is a cost: put what
 comes and goes often, and looks alike, at its end.
+
+## 2026-12-06 — Archipelago's clouds and glints: what a frame can still take (mynos-3rsx.53.2)
+
+**Symptom.** With two clouds in sprites (32 x 16, the last in the
+display list) the busiest 600 frames of the run went from one full frame
+to six, and the recorded run, found frame by frame, no longer reached the
+end (any change in which frames overrun moves the game against its
+input).
+**Diagnosis.** Three costs. The clouds' first picture gave each of their
+16 x 16 pieces its own line colours, so a shot gone ahead of them moved
+them on to sprites whose colour tables had to be written again
+(rt_spr2_dirty, ~600 T a slot). The hud's score, five `% 10` and `// 10`
+of a u16, took 17 kT in the frame a plane was shot (rt_div16). And a cloud
+costs ~1 kT a frame of its own (its update and its two pieces' entries).
+**Fix.** The clouds drawn so that all four pieces have the same colour
+for each line (lines 2..15 drawn in every piece, white then the shade):
+the compiler gives them one colour block, and a shift moves only the
+boundary slot's table. The score's digits by subtraction of 10000, 1000,
+100, 10, 1 (a few hundred T). One cloud at a time, 40 frames apart. The
+same 600 frames: no full frame (the worst 55.6 kT). The run was searched
+again.
+**Lesson.** On the MSX2 a sprite's line colours are part of its cost:
+pieces that share a colour block move along the display list for free.
+And a u16 division is 3.4 kT on the Z80: a counter shown in decimal is
+cheaper by subtraction (or kept in BCD).
+The glints cost nothing a frame: two palette entries (14, 15) that the
+game rewrites every 8 frames (vdp.palette_color, ~100 T), the marks on
+the sea drawn once, in the map's cells.
+
+## 2026-12-06 — Archipelago: "the bullets don't hurt the plane" (mynos-3rsx.53.2)
+
+**Symptom.** In the video the owner saw the enemies' bullets cross the
+player's plane without a hit.
+**Diagnosis.** Frame by frame (the ship's and the bullets' places read
+from the RAM): one bullet crossed the cockpit in the last frames of the
+2 s of safety at a stage's start (the plane blinks then); all the others
+crossed the wings. The hitbox was (13, 5, 6, 6): 6 x 6 on the cockpit of
+a plane 26 pixels wide; and the recorded run, found by a search that
+drops any try that loses a life, flies as close to the bullets as it can.
+**Fix.** The hitbox (10, 3, 12, 10): the fuselage and the wings' inner
+half; a shot on a wing's tip still goes by.
+**Lesson.** A small hitbox is a shooter's convention, but it must look
+fair on the sprite: what the player sees hit must be hit.

@@ -6,8 +6,10 @@
 # interrupt, each stage's light a palette (day, dusk, night), sprites of
 # a colour a line in two layers (planes of 32 x 16: four sprites each,
 # through the multiplexer), bosses of 72 x 52 drawn into the scrolled
-# page by the VDP, the SCC's music (a Konami SCC cartridge in an MSX2),
-# the effects on the PSG. See archipelago/CREDITS.md.
+# page by the VDP, clouds in sprites passing faster than the islands, the
+# sea's glints lit in turn by two palette entries, the SCC's music (a
+# Konami SCC cartridge in an MSX2), the effects on the PSG. See
+# archipelago/CREDITS.md.
 # frames: 1500
 # input: 300:SPACE 310: 400:SPACE 700:SPACE+LEFT 760:SPACE 900:SPACE+RIGHT 960:SPACE
 # expect log: stage 0
@@ -19,14 +21,14 @@
 # harness's offset for an MSX2-only game (81: the MSX1's start of the same
 # ROM is the frames' origin).
 # frames: 9600
-# input: 219:SPACE 229: 320:UP+SPACE 336:SPACE 352:RIGHT+SPACE 368:SPACE 384:UP+SPACE 400:SPACE 432:UP+SPACE 448:SPACE 496:UP+SPACE 512:SPACE 528:DOWN+SPACE 544:SPACE 592:DOWN+SPACE 608:SPACE 896:UP+SPACE 912:SPACE 960:UP+SPACE 976:SPACE 992:UP+SPACE 1008:SPACE 1088:DOWN+SPACE 1120:SPACE 1168:DOWN+SPACE 1184:LEFT+SPACE 1200:SPACE 1216:UP+SPACE 1232:LEFT+SPACE 1248:SPACE 1408:DOWN+SPACE 1424:UP+SPACE 1456:SPACE 1520:DOWN+SPACE 1536:SPACE 1552:UP+SPACE 1568:SPACE 1648:UP+SPACE 1664:SPACE 1760:DOWN+SPACE 1792:SPACE 1984:UP+SPACE 2000:SPACE 2240:DOWN+SPACE 2272:RIGHT+SPACE 2288:DOWN+SPACE 2320:SPACE 2352:UP+SPACE 2400:DOWN+SPACE 2448:UP+SPACE 2496:LEFT+SPACE 2512:SPACE 2528:DOWN+SPACE 2544:RIGHT+SPACE 2560:SPACE 2576:DOWN+SPACE 2608:UP+SPACE 2640:DOWN+SPACE 2672:SPACE 2688:UP+SPACE 2720:SPACE 3232:UP+SPACE 3264:LEFT+SPACE 3280:SPACE 3392:UP+SPACE 3408:RIGHT+SPACE 3424:UP+SPACE 3456:SPACE 3520:DOWN+SPACE 3536:SPACE 3648:UP+SPACE 3664:SPACE 3728:RIGHT+SPACE 3744:SPACE 3856:DOWN+SPACE 3872:SPACE 3904:LEFT+SPACE 3920:SPACE 3984:UP+SPACE 4000:SPACE 4144:LEFT+SPACE 4160:SPACE 4288:DOWN+SPACE 4304:SPACE 4320:DOWN+SPACE 4336:RIGHT+SPACE 4352:SPACE 4416:UP+SPACE 4432:RIGHT+SPACE 4448:SPACE 4496:UP+SPACE 4512:SPACE 4640:DOWN+SPACE 4656:LEFT+SPACE 4672:DOWN+SPACE 4688:RIGHT+SPACE 4704:UP+SPACE 4720:DOWN+SPACE 4736:SPACE 4752:UP+SPACE 4784:SPACE 5184:DOWN+SPACE 5216:SPACE 5232:DOWN+SPACE 5264:LEFT+SPACE 5280:UP+SPACE 5296:SPACE 5312:DOWN+SPACE 5328:SPACE 5344:UP+SPACE 5360:SPACE 5376:DOWN+SPACE 5408:UP+SPACE 5424:SPACE 5456:DOWN+SPACE 5472:UP+SPACE 5488:DOWN+SPACE 5504:SPACE 5536:UP+SPACE 5568:DOWN+SPACE 5584:UP+SPACE 5600:DOWN+SPACE 5616:SPACE 5632:DOWN+SPACE 5648:SPACE 5664:UP+SPACE 5680:SPACE 5696:DOWN+SPACE 5712:UP+SPACE 5728:DOWN+SPACE 5744:SPACE 6368:UP+SPACE 6400:SPACE 6448:RIGHT+SPACE 6464:SPACE 6512:UP+SPACE 6528:DOWN+SPACE 6544:SPACE 6560:UP+SPACE 6592:SPACE 6624:DOWN+SPACE 6640:SPACE 6672:UP+SPACE 6688:LEFT+SPACE 6704:SPACE 6832:DOWN+SPACE 6848:SPACE 6864:UP+SPACE 6896:SPACE 6960:DOWN+SPACE 6976:UP+SPACE 6992:LEFT+SPACE 7008:SPACE 7280:DOWN+SPACE 7296:SPACE 7360:UP+SPACE 7376:LEFT+SPACE 7392:SPACE 7440:LEFT+SPACE 7456:SPACE 7520:DOWN+SPACE 7536:SPACE 7568:DOWN+SPACE 7584:SPACE 7600:LEFT+SPACE 7616:UP+SPACE 7632:SPACE 7760:UP+SPACE 7776:SPACE 7824:DOWN+SPACE 7856:RIGHT+SPACE 7872:SPACE 7904:DOWN+SPACE 7936:UP+SPACE 7952:RIGHT+SPACE 7968:SPACE 8256:RIGHT+SPACE 8272:UP+SPACE 8288:DOWN+SPACE 8320:RIGHT+SPACE 8336:UP+SPACE 8352:LEFT+SPACE 8368:DOWN+SPACE 8384:RIGHT+SPACE 8400:UP+SPACE 8416:SPACE 8464:DOWN+SPACE 8480:LEFT+SPACE 8496:UP+SPACE 8512:RIGHT+SPACE 8528:DOWN+SPACE 8544:SPACE 8560:UP+SPACE 8576:DOWN+SPACE 8592:SPACE 8608:UP+SPACE 8624:LEFT+SPACE 8640:RIGHT+SPACE 8656:SPACE 8688:UP+SPACE 8704:DOWN+SPACE 8720:SPACE 8736:DOWN+SPACE 8752:SPACE 8768:DOWN+SPACE 8784:UP+SPACE 8816:DOWN+SPACE 8848:UP+SPACE 8864:DOWN+SPACE 8880:UP+SPACE 8896:DOWN+SPACE 8912:UP+SPACE 8928:DOWN+SPACE 8944:SPACE 8960:UP+SPACE 8976:SPACE 9280:
+# input: 219:SPACE 229: 320:UP+SPACE 336:SPACE 352:RIGHT+SPACE 368:SPACE 416:UP+SPACE 448:SPACE 496:UP+SPACE 512:DOWN+SPACE 528:SPACE 576:DOWN+SPACE 592:SPACE 848:UP+SPACE 864:SPACE 880:UP+SPACE 896:SPACE 912:UP+SPACE 928:SPACE 976:LEFT+SPACE 992:DOWN+SPACE 1024:LEFT+SPACE 1040:DOWN+SPACE 1088:RIGHT+SPACE 1104:SPACE 1120:LEFT+SPACE 1136:SPACE 1152:UP+SPACE 1168:SPACE 1184:RIGHT+SPACE 1200:SPACE 1248:UP+SPACE 1264:SPACE 1280:RIGHT+SPACE 1296:UP+SPACE 1312:SPACE 1360:DOWN+SPACE 1376:RIGHT+SPACE 1392:SPACE 1408:UP+SPACE 1424:SPACE 1456:UP+SPACE 1472:SPACE 1536:UP+SPACE 1552:SPACE 1616:DOWN+SPACE 1632:SPACE 1648:UP+SPACE 1664:DOWN+SPACE 1680:SPACE 1696:UP+SPACE 1712:SPACE 1728:DOWN+SPACE 1744:SPACE 1760:LEFT+SPACE 1776:DOWN+SPACE 1792:UP+SPACE 1808:SPACE 1840:UP+SPACE 1856:SPACE 2192:DOWN+SPACE 2272:UP+SPACE 2288:SPACE 2304:UP+SPACE 2320:LEFT+SPACE 2336:DOWN+SPACE 2352:SPACE 2368:UP+SPACE 2384:DOWN+SPACE 2400:UP+SPACE 2416:DOWN+SPACE 2432:UP+SPACE 2448:DOWN+SPACE 2464:UP+SPACE 2480:DOWN+SPACE 2496:UP+SPACE 2512:DOWN+SPACE 2528:SPACE 2544:DOWN+SPACE 2560:UP+SPACE 2576:SPACE 2592:DOWN+SPACE 2608:SPACE 2624:UP+SPACE 2640:DOWN+SPACE 2656:SPACE 3216:LEFT+SPACE 3232:UP+SPACE 3248:SPACE 3264:UP+SPACE 3280:SPACE 3344:UP+SPACE 3376:DOWN+SPACE 3424:UP+SPACE 3440:LEFT+SPACE 3456:UP+SPACE 3472:RIGHT+SPACE 3488:UP+SPACE 3504:SPACE 3520:DOWN+SPACE 3536:SPACE 3552:DOWN+SPACE 3568:UP+SPACE 3600:SPACE 3616:DOWN+SPACE 3648:UP+SPACE 3664:SPACE 3680:UP+SPACE 3696:SPACE 3728:LEFT+SPACE 3744:DOWN+SPACE 3760:UP+SPACE 3776:DOWN+SPACE 3792:SPACE 3808:UP+SPACE 3824:SPACE 3840:RIGHT+SPACE 3856:DOWN+SPACE 3872:SPACE 3888:UP+SPACE 3904:SPACE 4000:UP+SPACE 4016:SPACE 4080:LEFT+SPACE 4096:SPACE 4128:LEFT+SPACE 4144:SPACE 4272:RIGHT+SPACE 4288:DOWN+SPACE 4304:SPACE 4320:DOWN+SPACE 4336:SPACE 4352:UP+SPACE 4368:RIGHT+SPACE 4384:DOWN+SPACE 4400:RIGHT+SPACE 4416:UP+SPACE 4432:DOWN+SPACE 4448:UP+SPACE 4464:SPACE 4496:RIGHT+SPACE 4512:SPACE 4528:DOWN+SPACE 4560:RIGHT+SPACE 4576:UP+SPACE 4592:SPACE 4656:DOWN+SPACE 4672:SPACE 4752:UP+SPACE 4800:SPACE 4848:DOWN+SPACE 4864:SPACE 4896:LEFT+SPACE 4912:SPACE 5056:UP+SPACE 5072:SPACE 5152:DOWN+SPACE 5184:LEFT+SPACE 5200:DOWN+SPACE 5216:SPACE 5264:DOWN+SPACE 5280:UP+SPACE 5296:DOWN+SPACE 5312:LEFT+SPACE 5328:UP+SPACE 5344:RIGHT+SPACE 5360:DOWN+SPACE 5376:SPACE 5392:UP+SPACE 5408:SPACE 5424:DOWN+SPACE 5456:UP+SPACE 5472:SPACE 5488:DOWN+SPACE 5504:SPACE 5520:UP+SPACE 5536:DOWN+SPACE 5552:SPACE 5584:UP+SPACE 5600:DOWN+SPACE 5616:UP+SPACE 5632:SPACE 5648:DOWN+SPACE 5664:SPACE 5712:LEFT+SPACE 5728:UP+SPACE 5760:RIGHT+SPACE 5776:DOWN+SPACE 5792:SPACE 6368:UP+SPACE 6400:SPACE 6448:RIGHT+SPACE 6464:SPACE 6480:DOWN+SPACE 6496:UP+SPACE 6528:SPACE 6544:LEFT+SPACE 6560:RIGHT+SPACE 6576:UP+SPACE 6592:DOWN+SPACE 6608:RIGHT+SPACE 6624:LEFT+SPACE 6640:SPACE 6672:UP+SPACE 6688:SPACE 6736:UP+SPACE 6752:SPACE 6816:DOWN+SPACE 6848:UP+SPACE 6880:LEFT+SPACE 6896:SPACE 6928:DOWN+SPACE 6944:UP+SPACE 6960:SPACE 6976:DOWN+SPACE 6992:UP+SPACE 7008:LEFT+SPACE 7024:SPACE 7040:DOWN+SPACE 7056:LEFT+SPACE 7072:DOWN+SPACE 7088:SPACE 7168:UP+SPACE 7184:SPACE 7216:UP+SPACE 7232:DOWN+SPACE 7248:RIGHT+SPACE 7264:UP+SPACE 7280:SPACE 7376:LEFT+SPACE 7392:SPACE 7488:LEFT+SPACE 7504:SPACE 7520:DOWN+SPACE 7536:RIGHT+SPACE 7552:LEFT+SPACE 7568:RIGHT+SPACE 7584:SPACE 7600:UP+SPACE 7616:LEFT+SPACE 7632:SPACE 7664:DOWN+SPACE 7680:SPACE 7712:RIGHT+SPACE 7760:SPACE 7776:UP+SPACE 7792:SPACE 7856:RIGHT+SPACE 7872:DOWN+SPACE 7904:SPACE 7952:UP+SPACE 7968:SPACE 8000:DOWN+SPACE 8016:SPACE 8272:DOWN+SPACE 8288:UP+SPACE 8304:DOWN+SPACE 8320:SPACE 8336:LEFT+SPACE 8352:DOWN+SPACE 8368:RIGHT+SPACE 8384:UP+SPACE 8416:LEFT+SPACE 8432:DOWN+SPACE 8448:SPACE 8480:DOWN+SPACE 8512:UP+SPACE 8528:DOWN+SPACE 8544:SPACE 8560:RIGHT+SPACE 8576:SPACE 8592:UP+SPACE 8608:LEFT+SPACE 8624:SPACE 8640:DOWN+SPACE 8656:SPACE 8688:UP+SPACE 8720:DOWN+SPACE 8752:RIGHT+SPACE 8768:SPACE 8784:UP+SPACE 8800:LEFT+SPACE 8816:SPACE 8832:UP+SPACE 8848:DOWN+SPACE 8864:SPACE 8880:DOWN+SPACE 8896:SPACE 8928:UP+SPACE 8960:DOWN+SPACE 8976:LEFT+SPACE 8992:SPACE 9008:UP+SPACE 9024:RIGHT+SPACE 9040:SPACE 9344:
 # expect log: boss 0
 # expect log: next 1 lap 0
 # expect log: boss 1
 # expect log: next 2 lap 0
 # expect log: boss 2
 # expect log: next 0 lap 1
-# expect log: clear score 2782
+# expect log: clear score 4037
 # scenario: cost
 # frames: 1300
 # input: 300:SPACE 310: 400:SPACE 700:SPACE+LEFT 760:SPACE 900:SPACE+RIGHT 960:SPACE
@@ -77,6 +79,7 @@ sprite bullet_s = png "archipelago/bullet.png" size 16 palette day
 sprite boom_s = png "archipelago/boom.png" size 16 palette day
 sprite items_s = png "archipelago/items.png" size 16 layers 2 palette day
 sprite ground_s = png "archipelago/ground.png" size 16 layers 2 palette day
+sprite clouds_s = png "archipelago/clouds.png" size 16 figure (32, 16) palette day
 
 object aim = Aim(dirs 32, speeds [1.5, 1.75, 2.0, 2.25], bank auto)
 
@@ -85,6 +88,16 @@ arena (0, 0)..(256, 188)
 # ---------------------------------------------------------------- the numbers
 const SEA_C = 4                     # the palette's sea: the border's colour too
 const HUD_C = 1                     # the hud's paper (the outline's dark)
+const WHITE_C = 8
+# the sea's glints (the map's cells 120..127): palette entries 14 and 15,
+# each in turn the sea, lighter, lightest, lighter, then the sea for a
+# while; a light for each stage (r, g, b; 3 bits): the sea, mid, peak
+const GLINT: rom u8[] = [6, 7, 7,  5, 6, 7,  3, 5, 7,    # day: darker ripples
+                         6, 4, 5,  7, 5, 6,  7, 7, 6,    # dusk: the sun on the water
+                         1, 2, 4,  2, 4, 5,  4, 5, 7] bank auto    # night: the moon's
+const GLINT_LV: rom u8[] = [0, 1, 2, 2, 1, 0, 0, 0] bank auto
+const POW10: rom u16[] = [1, 10, 100, 1000, 10000] bank auto
+const CLOUD_X: rom u8[] = [24, 150, 80, 200, 8, 120, 176, 56] bank auto
 const SHIP_X = 112
 const SHIP_Y = 160
 const WEAVE: rom i8[] = [round(24 * sin(i * 6.283185307179586 / 64)) for i in 0..64] bank auto
@@ -134,12 +147,18 @@ var shown_lives: u8 = 255
 var shown_digit: u8[5]
 var boss_x: u8 = 0
 var boss_y: u8 = 0
+var tick: u8 = 0
+var glint_k: u8 = 0
+var cloud_t: u8 = 0
+var cloud_i: u8 = 0
 
 # ---------------------------------------------------------------- the player
 # (first declared: its sprites first in the display list, ahead of the
 # others; sprite mode 2 keeps the list's order, no rotation: each slot's
 # colour table stays)
-actor Ship ship speed 2.0 hitbox (13, 5, 6, 6) world none sprite player_s:
+# the hitbox: the fuselage and the wings' inner half (12 x 10 of the 26 x 16
+# plane; a shot on a wing's tip goes by)
+actor Ship ship speed 2.0 hitbox (10, 3, 12, 10) world none sprite player_s:
     bounds (0, 8)..(224, 172)
     fire Shot every 7 dir up speed 6 from (8, -10) sound shot_s while power == 0
     fire Shot every 7 dir up speed 6 from (2, -8) sound shot_s while power == 1
@@ -268,6 +287,47 @@ actor Bullet max 6 hitbox (6, 6, 4, 4) world none sprite bullet_s:
 
 effect Boom max 5 sprite boom_s anim [0, 1, 2, 3, 4] every 4 life 20
 
+# ---------------------------------------------------------------- the clouds
+# one at a time, under every other sprite (the last in the display list): a
+# shot gone before it moves its two pieces on to other sprites, all of one
+# colour block (archipelago/convert.py); twice as fast
+# as the islands (nearer); in from above the view (y 240: the sprites'
+# lines wrap), gone under it
+actor Cloud max 1 world none sprite clouds_s:
+    kind: u8
+    draw frame kind
+    update:
+        if scrolling: y += 2.0
+        else: y += 1.0
+        x += 0.25
+        if y > ufix(190) and y < ufix(230):
+            kill
+            return
+        look_()
+
+proc clouds_step():
+    if Cloud.count > 0: return
+    cloud_t += 1                        # one at a time (each ~1 kT a frame), 40 frames apart
+    if cloud_t >= 40:
+        cloud_t = 0
+        spawn Cloud(x = ufix(CLOUD_X[cloud_i & 7]), y = ufix(240), kind = cloud_i & 1)
+        cloud_i += 1
+
+# the glints: a step every 8 frames, the two groups half a turn apart
+proc shimmer():
+    tick += 1
+    if tick & 7 == 0: glint_step()
+
+proc glint_step():
+    glint_k += 1
+    let k: u8 = glint_k & 7
+    glint(14, GLINT_LV[k])
+    glint(15, GLINT_LV[(k + 4) & 7])
+
+proc glint(i: u8, lv: u8):
+    let o: u8 = (stage * 3 + lv) * 3
+    vdp.palette_color(i, GLINT[o], GLINT[o + 1], GLINT[o + 2])
+
 # ---------------------------------------------------------------- the boss
 # a big plane of 72 x 52 drawn into the scrolled page by the VDP (HMMM),
 # over its own margin of sea: moved by up to 4 pixels across and 2 down,
@@ -321,19 +381,24 @@ proc hud_draw():
 
 proc hud_update():
     if score != shown_score:
-        # only the digits that changed (each a VDP copy the next waits for)
+        # only the digits that changed (each a VDP copy the next waits for);
+        # each digit by subtractions (five divisions by 10: 17 kT)
         shown_score = score
         let v: u16 = score
-        let x: u8 = 88
-        let i: u8 = 0
-        while i < 5:
-            let d: u8 = u8(v % 10)
+        let x: u8 = 24
+        let i: u8 = 4
+        loop:
+            let p: u16 = POW10[i]
+            let d: u8 = 0
+            while v >= p:
+                v -= p
+                d += 1
             if d != shown_digit[i]:
                 shown_digit[i] = d
                 digits_i.draw(d, x, 212, 0)
-            v = v // 10
-            x -= 16
-            i += 1
+            if i == 0: break
+            x += 16
+            i -= 1
     if lives != shown_lives:
         shown_lives = lives
         digits_i.draw(lives % 10, 224, 212, 0)
@@ -366,7 +431,7 @@ proc waves_step():
 proc title_text(x: u8, y: u8, n: u8, s: str):
     vdp.cmd.fill(x - 8, sea.vram_y(y - 4), n * 8 + 16, 16, HUD_C, 1)
     vdp.cmd.wait()
-    vdp.print(x, sea.vram_y(y), s, 7, 1)
+    vdp.print(x, sea.vram_y(y), s, WHITE_C, 1)
 
 # ---------------------------------------------------------------- the screens
 screen Title:
@@ -395,7 +460,9 @@ screen Title:
         wait frame
         vdp.show()
         music title_m
+        stage = 0
         log "title"
+    every 8: glint_step()
     on fire:
         new game
         stage = 0
@@ -436,12 +503,14 @@ scene Play:
             if scrolling:
                 sea.step(-1)
                 waves_step()
+                clouds_step()
             elif Plane.count == 0 and Ground.count == 0:
                 log "warning at {}", sea.world_y
                 phase = 1
                 phase_t = 120
                 music stop
         else: boss_update()
+        if phase != 3 or phase_t < 89: shimmer()     # not in the blast's white
         hud_update()
 
 proc stage_palette():
