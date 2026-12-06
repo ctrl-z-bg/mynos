@@ -4070,3 +4070,13 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   (the next interrupt, the frame's T-state and the HALT, FILE.ft beside the
   .z80); packages/retro: Z80.set_halted. The enemies spawned at the view's
   edge (most were skipped).
+- **2026-12-06** — The ZX Spectrum 48K's game begun (mynos-3rsx.53.3: a
+  platform arena, the owner's choice). packages/zxspectrum: the ULA's
+  picture composed as the beam goes (a write to the screen first draws
+  what the beam fetched), the floating bus (mynos-3rsx.53.3.1);
+  run_zx's TORN (the cells caught half drawn) and `beam:` checks. Zeta:
+  `sprites masked` (mynos-3rsx.53.3.2, runtime/zxbeam.asm): masked
+  sprites (outlined masks, 4 shifts) flushed in clusters ahead of the
+  beam or behind it by a clock measured in the emulator, the clusters
+  the beam would catch put off to the next flush; masked.zt, no cluster
+  caught. ~7 kT a 16 x 16 sprite. Zeta suite 402 ok.

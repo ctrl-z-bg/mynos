@@ -103,7 +103,7 @@ let library machine features =
      also the MSX's music and effects, on its AY *)
   let files = List.sort compare (List.filter (fun f -> Filename.check_suffix f ".asm") (Array.to_list (Sys.readdir dir))) in
   let ay = [ "music.asm"; "sfx.asm"; "ayfx.asm"; "pt3.asm" ] in
-  let files = if zx () then List.filter (fun f -> List.mem f ([ "math.asm"; "zeta.asm"; "zx.asm"; "hscroll.asm" ] @ (if !target = "zx128" then "zxpix.asm" :: ay else []))) files
+  let files = if zx () then List.filter (fun f -> List.mem f ([ "math.asm"; "zeta.asm"; "zx.asm"; "hscroll.asm" ] @ "zxbeam.asm" :: (if !target = "zx128" then "zxpix.asm" :: ay else []))) files
     else List.filter (( <> ) "zx.asm") files in
   (* the AY's ports on the Spectrum: 16-bit, through zx.asm's zx_ay_* *)
   let ay_line ln =
@@ -239,6 +239,8 @@ let in_irq = ref false
 let line_wait = ref false
 (* a PixelScroll (zxpix.asm): flush sprites draws the view too *)
 let pixel_scroll = ref false
+(* sprites masked (zxbeam.asm): the flush by character rows, the beam's *)
+let masked = ref false
 (* bank 7 kept at 0xC000 with the songs in a bank (keep7): the audio's
    trampolines map from rv_7ffd, the interrupt leaves the banks alone *)
 let keep7 = ref false
@@ -1180,6 +1182,13 @@ and command = function
        in the list's order, as msxdsl's scenes do (rt_dl_auto): 8 sprites a
        line, and a rotation would rewrite the colour slots every frame *)
     let keep = if !target = "msx2" then 0 else !Check.keep_bytes in
+    if !masked then begin
+      (* sprites masked (zxbeam.asm): the list published, then drawn row
+         by row with the beam; a beep's frame after it *)
+      use "rt_dl_swap"; use "zbm_flush";
+      di (); emit "call rt_dl_swap"; ei (); emit "call zbm_flush";
+      if !Check.beep_after_flush then (use "rt_beep_update"; emit "call rt_beep_update")
+    end else
     if !pixel_scroll then begin
       (* a PixelScroll (zxpix.asm): the list published, then the view and
          the sprites drawn on the hidden screen, interrupts on *)
@@ -1490,6 +1499,7 @@ let build (g : game) =
   (* sprites: the size set by screen; the global patterns copied there,
      a group's by sprites.load *)
   s5 := g.uses_s5 && !target = "msx2";
+  masked := g.masked;
   has_sprites := g.sprite_bytes <> [] || g.sprite_groups <> []; global_sprites := g.sprite_bytes <> []; has_input := g.uses_input; custom_input := g.uses_input && g.controls;
   if g.uses_dl then (use "rt_dl_reset"; use "rt_dl_vars");
   let reachable =
@@ -1776,6 +1786,13 @@ let build (g : game) =
   Buffer.add_buffer out equs;
   (* the fixed sprites (msxdsl's): the hidden y, the highest slot shown + 1,
      the flush's loop that ends at a y of 208 *)
+  (* sprites masked: the beam's times, in units of 8 T-states (a 48K's
+     line 224, its picture's first at line 64; a 128K's 228, 63), the
+     flush's clock at its start (the interrupt, the wait, the input) *)
+  if g.masked then begin
+    let lt, l0 = if !target = "zx128" then 228, 63 else 224, 64 in
+    pr "ZBM_S0 equ %d\nZBM_RU equ %d\nZBM_T0 equ %d\nZBM_MARGIN equ %d\n" (l0 * lt / 8) lt 85 150
+  end;
   if g.fixed_top > 0 then begin
     pr "SPR_HIDE equ 213\n";
     if !target = "msx2" then pr "SPR_TOP equ %d\nSPR_FLUSH_LOOP equ rt_sprites_flush2.l\n" g.fixed_top
@@ -2078,6 +2095,77 @@ let build (g : game) =
        not needed in its memory) *)
     if not (zx ()) then rows g.sprite_bytes;
     pr "spr_patterns_end:\n";
+    if zx () && g.masked then begin
+      (* sprites masked (zxbeam.asm): each frame's mask, the image with its
+         holes filled (what the frame's edges do not reach through its
+         paper) grown by a pixel all round; its box; at the 4 even shifts
+         the pairs (mask, image) of the bytes the mask touches, row by row,
+         a row left to right, the next right to left *)
+      let b = Array.of_list g.sprite_bytes in
+      let nf = Array.length b / 32 in
+      let img f = Array.init 16 (fun r -> (b.(f * 32 + r) lsl 8) lor b.(f * 32 + 16 + r)) in
+      let mask_of im =
+        let out = Array.make_matrix 16 16 false in
+        let ink y x = im.(y) land (0x8000 lsr x) <> 0 in
+        let rec fill y x =
+          if y >= 0 && y < 16 && x >= 0 && x < 16 && not out.(y).(x) && not (ink y x) then begin
+            out.(y).(x) <- true; fill (y - 1) x; fill (y + 1) x; fill y (x - 1); fill y (x + 1) end in
+        for k = 0 to 15 do fill 0 k; fill 15 k; fill k 0; fill k 15 done;
+        let sil = Array.init 16 (fun y -> List.fold_left (fun m x -> if out.(y).(x) then m else m lor (0x8000 lsr x)) 0 (List.init 16 Fun.id)) in
+        Array.init 16 (fun y ->
+            List.fold_left (fun m dy ->
+                let yy = y + dy in
+                if yy < 0 || yy > 15 then m else m lor sil.(yy) lor ((sil.(yy) lsl 1) land 0xFFFF) lor (sil.(yy) lsr 1)) 0 [ -1; 0; 1 ]) in
+      let boxes = Array.init nf (fun f ->
+          let im = img f in
+          let m = mask_of im in
+          let used = List.filter (fun r -> m.(r) <> 0) (List.init 16 Fun.id) in
+          match used with
+          | [] -> None
+          | r0 :: _ ->
+            let r1 = List.fold_left max r0 used in
+            let cm = List.fold_left (fun a r -> a lor m.(r)) 0 used in
+            let cols = List.filter (fun c -> cm land (0x8000 lsr c) <> 0) (List.init 16 Fun.id) in
+            Some (im, m, r0, r1, List.hd cols, List.fold_left max 0 cols)) in
+      pr "spr_zm:\n";
+      let offs = Array.make_matrix nf 4 0 and at = ref 0 in
+      Array.iteri (fun f bx ->
+          match bx with
+          | None -> ()
+          | Some (im, m, r0, r1, p0, p1) ->
+            for sl = 0 to 3 do
+              let sh = 2 * sl in
+              let c0 = (p0 + sh) / 8 and c1 = (p1 + sh) / 8 in
+              offs.(f).(sl) <- !at;
+              let bytes = List.concat (List.init (r1 - r0 + 1) (fun k ->
+                  let r = r0 + k in
+                  let vi = (im.(r) lsl 8) lsr sh and vm = (m.(r) lsl 8) lsr sh in
+                  let byte v c = (v lsr (8 * (2 - c))) land 255 in
+                  let cs = List.init (c1 - c0 + 1) (fun j -> c0 + j) in
+                  let cs = if k land 1 = 1 then List.rev cs else cs in
+                  List.concat_map (fun c -> [ 255 - byte vm c; byte vi c ]) cs)) in
+              at := !at + List.length bytes;
+              rows bytes
+            done) boxes;
+      (* each frame's 4 shifts, 8 bytes each: the pairs, the first byte,
+         the bytes, the box's first row, its rows - 1 (255: empty), the
+         drawing's cost and the erase's in its first character row (units
+         of 16 T-states, measured with tmp/zx/calls.ml: the flush's clock,
+         zxbeam.asm) *)
+      let dcost n l = (330 + 360 + l * (37 * n + 35) + 8) / 16
+      and ecost n l = (22 * n * l + 360 + 280 + 100 * n + 8) / 16 in
+      pr "spr_zm_desc:\n";
+      Array.iteri (fun f bx ->
+          match bx with
+          | None -> for _ = 0 to 3 do pr "    dw spr_zm\n    db 0,1,0,255,0,0\n" done
+          | Some (_, _, r0, r1, p0, p1) ->
+            for sl = 0 to 3 do
+              let sh = 2 * sl in
+              let c0 = (p0 + sh) / 8 and c1 = (p1 + sh) / 8 in
+              let n = c1 - c0 + 1 and l = r1 - r0 + 1 in
+              pr "    dw spr_zm + %d\n    db %d,%d,%d,%d,%d,%d\n" offs.(f).(sl) c0 n r0 (r1 - r0) (dcost n l) (ecost n l)
+            done) boxes
+    end else
     if zx () then begin
       (* the Spectrum's sprites, pre-shifted (SPEC §B2): each 16 x 16 frame
          (four patterns, the left column's 16 bytes then the right's) shifted

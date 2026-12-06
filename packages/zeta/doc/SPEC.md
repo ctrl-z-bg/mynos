@@ -767,6 +767,7 @@ sprite (slime, archer, bat) = png "sprites/{}.png" size 16        # by position;
 sprites spr = png "sprites/*.png" size 16               # a bank: spr.hero, spr.grunt; not yet
 sprites keep Hero, Boss                                 # never flickering (MSX1: 4 per line); not yet (zt has draw … first)
 sprites clash                                           # ZX: the sprite's colour goes into the cell
+sprites masked                                          # ZX: masked, timed against the beam (no flicker)
 ```
 
 - **`txt`:** as for the tiles; `.` is transparent, every other character
@@ -786,6 +787,25 @@ sprites clash                                           # ZX: the sprite's colou
 - **`sprites clash`** and **`sprites mono`** act only on the ZX; on the
   other machines they do nothing. With `clash` a sheet of several colours
   gives the cell the frame's most frequent ink.
+- **`sprites masked`** (the ZX, a single screen; 2026-12-06,
+  mynos-3rsx.53.3.2, runtime/zxbeam.asm): each frame drawn through a mask
+  (the image with its holes filled, grown by a pixel: a dark outline),
+  so sprites overlap the scenery and each other cleanly; the cells' ink,
+  as with `mono`. The flush is timed against the beam: the old and new
+  sprites, sorted by their top lines, go in clusters of overlapping
+  lines; a cluster is erased (its bytes redrawn from the map) and drawn
+  either before the beam reaches it or after the beam has passed it,
+  by a clock the flush keeps from the frame interrupt (the costs are
+  estimated, measured in the emulator: tmp/zx's calls.ml, beamcal.ml);
+  a cluster the beam would catch is put off to the start of the next
+  flush (its sprites a frame late, never torn). 4 shifts (x by 2
+  pixels); 16 sprites at most; a sprite past x 240 is not drawn. Cost:
+  ~7 kT a 16 x 16 sprite (its erase, drawing and bookkeeping): 4 or 5
+  at 50 frames a second beside a game's logic, about twice as many with
+  `tick every 2`. tests/zeta/games/masked.zt (run_zx's `beam:` check: no
+  cluster drawn while the beam was on its lines). On a real 48K the
+  contended memory makes the screen's writes slower than the clock
+  counts: the margin (ZBM_MARGIN) is the emulator's.
 
 | | MSX1 | MSX2 | ZX |
 |---|---|---|---|

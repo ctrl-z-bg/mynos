@@ -4,7 +4,12 @@
    that are the ROM's characters), the debug port's log (port 0x2F); with
    N, N frames' costs. KEYS, INPUT, POKES with SYM, PNG as run_rom's;
    SOUND: the frames that made a sound (the beeper, a 128K's AY); WAV:
-   the run's sound in this file (22050 Hz, 16-bit, stereo). *)
+   the run's sound in this file (22050 Hz, 16-bit, stereo); TORN: the
+   cells the beam caught while they were being drawn (Spectrum.torn),
+   over the run's frames; with SYM and sprites masked (zxbeam.asm's
+   zbm_work), the clusters drawn while the beam was on their lines, the
+   picture's own check (a cluster put off and redrawn in the next frame
+   shows a whole, older picture, which TORN counts). *)
 
 let () =
   let root = Sys.argv.(1) and file = Sys.argv.(2) and frames = int_of_string Sys.argv.(3) in
@@ -48,6 +53,8 @@ let () =
   let wav = Buffer.create (if env "WAV" <> "" then 1 lsl 20 else 0) in
   let sound = env "SOUND" <> "" || env "WAV" <> "" and loud = ref 0 in
   if sound then Spectrum.set_audio m true;
+  let tearing = env "TORN" <> "" and torn = ref 0 and torn_frames = ref 0 and torn_first = ref 0 in
+  if tearing then Spectrum.count_tears m true;
   (* the keys of INPUT at frame f (in the measured frames too) *)
   let apply_input f =
     List.iter (fun (at, k) ->
@@ -57,11 +64,40 @@ let () =
           List.iter (fun x -> Spectrum.press m x true) ks;
           held := ks
         end) input in
+  (* the masked sprites' clusters against the beam: zbm_work's start and
+     end (its return) against the beam on its lines (IX: the cluster, its
+     first and last lines at +6 and +7) in either frame *)
+  let zbm = if tearing then List.assoc_opt "zbm_work" syms else None and caught = ref 0 and clusters = ref 0 in
+  let z = Spectrum.z80 m in
+  let flen = if Sys.getenv_opt "MODEL" = Some "128" then 70908 else 69888 in
+  let lt, l0 = if flen = 70908 then 228, 63 else 224, 64 in
+  let work = ref None in
+  let run_frame () =
+    match zbm with
+    | None -> ignore (Spectrum.run_fast m)
+    | Some w ->
+      let pk a = Spectrum.peek m Emu_proto.Cpu a in
+      ignore (Spectrum.run_checked m ~check:(fun pc ->
+          (if pc = w then begin
+             let ix = Z80.get z Z80.IX and sp = Z80.get z Z80.SP in
+             work := Some (pk sp lor (pk (sp + 1) lsl 8), sp + 2, Spectrum.cycles m, pk (ix + 6), pk (ix + 7))
+           end else
+             match !work with
+             | Some (ret, sp, t0, a, b) when pc = ret && Z80.get z Z80.SP = sp ->
+               let t1 = Spectrum.cycles m in
+               incr clusters;
+               let hit k = let s = k * flen + l0 * lt + lt * a and e = k * flen + l0 * lt + lt * b + 128 in t0 < e && t1 > s in
+               if hit (t0 / flen) || hit (t1 / flen) then incr caught;
+               work := None
+             | _ -> ());
+          false)) in
   for f = 1 to frames do
     apply_input f;
     List.iter (fun (at, k) -> if at = f then Spectrum.queue_keys m (Keyboard.parse k)) keys;
     List.iter (fun (at, a, v) -> if at = f then Spectrum.poke m Emu_proto.Cpu a v) pokes;
-    ignore (Spectrum.run_fast m);
+    run_frame ();
+    if tearing && Spectrum.torn m > 0 then begin
+      torn := !torn + Spectrum.torn m; incr torn_frames; if !torn_first = 0 then torn_first := f end;
     if sound then begin
       let a = Spectrum.audio_samples m in
       let peak = ref 0 in
@@ -71,6 +107,10 @@ let () =
     end;
     Buffer.add_string dbg (Spectrum.debug_output m)
   done;
+  if tearing then
+    Printf.printf "torn: %d cells in %d frames%s\n" !torn !torn_frames
+      (if !torn_first > 0 then Printf.sprintf " (the first: %d)" !torn_first else "");
+  if zbm <> None then Printf.printf "beam: %d clusters of %d caught\n" !caught !clusters;
   if env "SOUND" <> "" then
     Printf.printf "sound: %s, %d frames of %d\n" (if !loud > 0 then "yes" else "none") !loud frames;
   (match env "WAV" with

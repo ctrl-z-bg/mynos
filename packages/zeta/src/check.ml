@@ -161,6 +161,7 @@ type game = {
   spr2 : int list list;                 (* the MSX2's sprite colour blocks *)
   equates : (string * int) list;
   clash : bool;                         (* sprites clash (ZX) *)
+  masked : bool;                        (* sprites masked (ZX: zxbeam.asm) *)
   uses_s5 : bool;                       (* screen 5 (bitmap16): text, tile, number and cls draw glyphs there *)
 }
 
@@ -865,8 +866,11 @@ let onebank () = !build_target = "msx2" && List.exists (fun s -> not s.s_hw) !sc
 let is_scroller n = List.exists (fun s -> s.s_name = n) !scrollers
 
 let buildable = [ "msx1"; "msx2"; "zx48"; "zx128" ]
-(* sprites clash or mono (the ZX's: SPEC §B2) *)
+(* sprites clash, mono or masked (the ZX's: SPEC §B2) *)
 let sprite_mode = ref "mono"
+(* sprites masked with beeps: the effects' frame after the flush, not in
+   the frame interrupt (the flush's clock starts at the interrupt) *)
+let beep_after_flush = ref false
 let no_music = ref false               (* music none on this machine *)
 let is_zx48 () = !build_target = "zx48"
 let world_procs : (string, proc) Hashtbl.t = Hashtbl.create 8   (* "level.start" -> its procedure *)
@@ -4433,7 +4437,7 @@ let check (decls : Syntax.decl list) : game =
   scenes := []; per_game := []; Hashtbl.reset helper_by_name; flow := None; uses_over_t := false; songs := []; scc_songs := []; waves := []; Mml.wave_max := -1; pt3s := []; sfxs := []; beeps := []; afxs := [];
   Mml.psg_clock := (if !build_target = "zx128" then 3546900. else 3579545.);
   Mml.cpu_clock := (if !build_target = "zx128" then 3546900 else 3_500_000); Hashtbl.reset spawn_variants; Hashtbl.reset count_procs; every_syms := []; keep_bytes := 0; Hashtbl.reset movers;
-  tilesets := []; tiles_at := []; palettes := []; images := []; canvas := None; worlds := []; scrollers := []; spr2_blocks := []; Hashtbl.reset world_procs; sprite_mode := "mono";
+  tilesets := []; tiles_at := []; palettes := []; images := []; canvas := None; worlds := []; scrollers := []; spr2_blocks := []; Hashtbl.reset world_procs; sprite_mode := "mono"; beep_after_flush := false;
   no_music := List.exists (fun (d : Syntax.decl) -> match d.d with Block ("nomusic", _, _) -> true | _ -> false) decls;
   let world_decls = ref [] and map_decls = ref [] and object_decls = ref [] in
   let actor_decls = ref [] in
@@ -5124,7 +5128,7 @@ let check (decls : Syntax.decl list) : game =
         zc_front.init <- Some (VInt p); zc_back.init <- Some (VInt (p + 1)); zc_posted.init <- Some (VInt 0);
         canvas := Some (n, lines)
       | Object (n, cls, m, opts) -> object_decls := (n, cls, m, opts, line) :: !object_decls
-      | Block ("sprites", [ Syntax.TName ("clash" | "mono" as m) ], _) -> sprite_mode := m
+      | Block ("sprites", [ Syntax.TName ("clash" | "mono" | "masked" as m) ], _) -> sprite_mode := m
       | Block ("nomusic", _, _) -> no_music := true
       | Block ("flow", toks, _) ->
         if !flow <> None then err line "one flow";
@@ -5140,7 +5144,7 @@ let check (decls : Syntax.decl list) : game =
         flow := Some (open_part, closes, line)
       | Block ("controls", [], lines) -> Controls.declare !build_target lines
       | Block ("controls", _, _) -> err line "controls: takes nothing before its ':'"
-      | Block ("sprites", _, _) -> err line "sprites clash, or sprites mono"
+      | Block ("sprites", _, _) -> err line "sprites clash, sprites mono or sprites masked"
       | Block (k, _, _) -> err line "%s: the library did not read it" k
       | When _ -> err line "when: the library did not read it"
       | Use _ -> ()                               (* zt read its files *)
@@ -6036,7 +6040,8 @@ let check (decls : Syntax.decl list) : game =
                 @ (if !pt3s <> [] then [ SExpr (mk (Rt ("rt_pt3_update", [])) Void) ] else [])
                 @ (if List.exists (fun n -> not (List.mem n !beeps) && not (List.mem n !afxs)) !sfxs then [ SExpr (mk (Rt ("rt_sfx_update", [])) Void) ] else [])
                 @ (if !afxs <> [] then [ SExpr (mk (Rt ("rt_afx_update", [])) Void) ] else [])
-                @ (if !beeps <> [] then [ SExpr (mk (Rt ("rt_beep_update", [])) Void) ] else []) in
+                @ (if !beeps <> [] && !sprite_mode <> "masked" then [ SExpr (mk (Rt ("rt_beep_update", [])) Void) ] else []) in
+  beep_after_flush := !beeps <> [] && !sprite_mode = "masked";
   (* Scroller hardware: its frame-interrupt half first (the scroll the
      sprites take, the HUD table until the split) *)
   (* a BitmapWorld scroll (lib.ml): its runtime's constants, __ZBW_* *)
@@ -6178,4 +6183,4 @@ let check (decls : Syntax.decl list) : game =
         [ "ZW_TOP8", w.w_top * 8; "ZW_H8", w.w_h * 8; "ZW_SIZE", 32 * w.w_h; "ZW_TB", 4 * w.w_h; "ZW_EMPTY", w.w_empty; "ZW_TBASE", 128;
           "ZW_TAKEN", 4 * w.w_h * w.w_cols * w.w_rows + 2 * ((w.w_once + 15) / 16); "ZW_NT", List.length w.w_tiles.ts_names ]
         @ (if world_after w then [ "ZW_AFTER", 1 ] else [])) !worlds;
-    clash = !sprite_mode = "clash"; uses_s5 = !uses_s5 || !Lib.bitmap_rooms <> [] }
+    clash = !sprite_mode = "clash"; masked = !sprite_mode = "masked" && String.starts_with ~prefix:"zx" !build_target; uses_s5 = !uses_s5 || !Lib.bitmap_rooms <> [] }

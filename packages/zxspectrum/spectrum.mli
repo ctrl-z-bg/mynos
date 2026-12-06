@@ -77,6 +77,11 @@ val changed : t -> bool array
 (** The rows of [screen] its last call changed (240): the drawer clears
     them as it draws them. *)
 
+val count_tears : t -> bool -> unit
+val torn : t -> int
+(** Tests: the cells of the last frame's picture the beam caught while
+    they were being drawn (Ula.count_tears), once [count_tears t true]. *)
+
 val screen_text : t -> string
 (** 24 lines of 32: each 8 x 8 cell compared with the ROM's font
     (0x3D00, characters 32-127), inverse too; [?] for the others. *)

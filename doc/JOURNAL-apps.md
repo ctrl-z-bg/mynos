@@ -4347,3 +4347,35 @@ its rank the progress plus 3 pixels a point of score (a run that shoots).
 a bug, in the game or in the tools, before it points at the search. And
 a saved state must resume exactly where the machine was, interrupts
 included, or every run found through it is suspect.
+
+## 2026-12-06 — Masked sprites against the beam: the bookkeeping costs more than the pixels (mynos-3rsx.53.3.2)
+
+**Symptom.** The first flush of `sprites masked` (character row by
+character row, each row's pieces built from the display list) took ~9 kT
+a sprite, twelve balls ~110 kT a flush: two frames; and the rows it
+judged ahead of the beam tore.
+**Diagnosis.** tmp/zx/calls.ml (each routine's real T-states from its
+entry to its return, with its sprite's bytes and lines) and lprof.ml
+(T-states by local label): the pixels (the masked drawing, the erase
+from the glyphs) were ~3.5 kT a sprite; the rest was bookkeeping: each
+piece of a sprite (a character row of it) built, listed and costed
+cost ~1.3 kT, three pieces a sprite. Estimating by counting
+instructions was wrong by half: IX/IY and memory operands make the
+average Z80 instruction ~10 T. The clock, built on those estimates, ran
+3-4 times behind the real time: the "ahead" decisions were wrong.
+**Fix.** Sprites, not pieces: each sprite's info built once, the old and
+new sprites sorted by top line, taken in clusters whose lines overlap
+(erased, then drawn: overlaps come out right), the drawing crossing the
+character rows itself. The costs measured and fitted (drawing 330 T +
+lines x (37 bytes + 35); erase per row 280 + 100 bytes + 22 a byte-line;
+build ~1.5 kT a sprite + 120 T a sprite moved in the order) and put in
+the descriptors at build time; the clock within ~1 kT of the real one.
+A cluster that can be neither ahead of the beam nor behind it is put off
+to the next flush instead of waited for (waiting cost 25-40 kT). The
+picture check (TORN) counts such a cluster's frame-late picture as torn,
+so the test checks the beam itself: no cluster's work overlaps the beam
+on its lines (run_zx `beam:`).
+**Lesson.** On the Z80, measure, never count: a routine's cost from the
+emulator, per call, with its arguments, gives a model in minutes that
+instruction counting misses by a factor of two. And when the overhead is
+per piece, reduce the pieces before tuning them.
