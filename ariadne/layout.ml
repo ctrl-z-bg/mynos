@@ -285,6 +285,33 @@ type recorded = {
    style (the ellipsis') *)
 type clamp = { cmax : int; mutable ccount : int; mutable cbottom : int; cst : Style.t }
 
+
+(* a picture's natural dimensions (CSS Images 3 5.1): its natural width,
+   height (-1: none, an SVG's without them), its natural ratio (height /
+   width; 0.: none); a raster's both, and their ratio *)
+type natural = { natw : int; nath : int; natr : float }
+let natural_of_size (w, h) = { natw = w; nath = h; natr = (if w > 0 && h > 0 then float h /. float w else 0.) }
+(* over a srcset candidate's density: its natural dimensions only (an
+   SVG's default object size not) *)
+let natural_corrected d n =
+  if d = 1. || d <= 0. || Float.is_nan d then n
+  else { n with natw = (if n.natw >= 0 then int_of_float (float n.natw /. d) else -1);
+                nath = (if n.nath >= 0 then int_of_float (float n.nath /. d) else -1) }
+(* its concrete size with none specified (CSS Images 3 5.3's default
+   sizing, against the default object size, 300 x 150): its natural
+   dimensions, the other from its ratio, else the default's; a ratio
+   alone, the largest that fits the default *)
+let natural_concrete n =
+  let i x = int_of_float (Float.round x) in
+  match n.natw >= 0, n.nath >= 0 with
+  | true, true -> (n.natw, n.nath)
+  | true, false -> (n.natw, if n.natr > 0. then i (float n.natw *. n.natr) else 150)
+  | false, true -> ((if n.natr > 0. then i (float n.nath /. n.natr) else 300), n.nath)
+  | false, false ->
+    if n.natr <= 0. then (300, 150)
+    else if 300. *. n.natr <= 150. then (300, i (300. *. n.natr))
+    else (i (150. /. n.natr), 150)
+
 type out = {
   items_ : item Buf.t;
   links_ : link Buf.t;
@@ -324,7 +351,8 @@ type out = {
        whether its flex and grid items' were looked at (item_bl) *)
   intrinsics : (int, int * int) Hashtbl.t;             (* element -> min-, max-content widths *)
   mutable abs : pending list ref list;                (* per containing block, innermost first *)
-  image : string -> (int * int) option;               (* a picture's own size, by its src *)
+  image : string -> (int * int) option;               (* a picture's own size, by its src (natural_concrete's) *)
+  natural : string -> natural option;                 (* its natural dimensions *)
   mutable unsized_ : string list;
   mutable grids_ : (int * (string * string)) list;    (* grid containers' tracks, resolved (columns, rows) *)
   mutable grid_names : string list list * int * string list list * int;   (* the last grid's explicit lines' names, offsets *)
@@ -1328,8 +1356,8 @@ let atomic o (n : Dom.node) (st : Style.t) ~cw : atom_kind option =
                 || (not (is_auto st.width) && not (is_auto st.height)) in
     (* its own size, once fetched; noted when the layout depends on it *)
     let natural = match src with
-      | Some u -> (match o.image u with
-          | Some wh -> Some (density_corrected density wh)
+      | Some u -> (match o.natural u with
+          | Some nat -> Some (natural_corrected density nat)
           | None -> if not sized && not (List.mem u o.unsized_) then o.unsized_ <- u :: o.unsized_; None)
       | None -> None in
     (* the width and height attributes give the ratio (HTML's mapping to
@@ -1338,7 +1366,7 @@ let atomic o (n : Dom.node) (st : Style.t) ~cw : atom_kind option =
     let ratio = match num "width", num "height", natural with
       | _ when st.aspect > 0. && not st.aspect_auto -> Some (1. /. st.aspect)
       | Some w, Some h, _ when w > 0. && h > 0. -> Some (h /. w)
-      | _, _, Some (w, h) when w > 0 && h > 0 -> Some (float h /. float w)
+      | _, _, Some n when n.natr > 0. -> Some n.natr
       | _ when st.aspect > 0. -> Some (1. /. st.aspect)
       | _ -> None in
     (* max-width: a length always; a percentage only once the container's
@@ -1383,6 +1411,10 @@ let atomic o (n : Dom.node) (st : Style.t) ~cw : atom_kind option =
      (* (no size known: its alt text; else, a picture to come (a src),
         an empty replaced box where it is, 0 x 0, which scripts and lazy
         loading find (getBoundingClientRect, scrollIntoView); else none) *)
+     (* (natural dimensions without a ratio: the default sizing's) *)
+     | Auto, Auto, None when natural <> None ->
+       let w, h = natural_concrete (Option.get natural) in
+       Some (box (max minw (clamp_w w)) (clamp_h h))
      | Auto, Auto, None ->
        if alt <> "" then Some (Word ("[" ^ alt ^ "]"))
        else if src <> None then Some (Box { ins = no_ins; w = 0; h = 0; label = ""; frame = false; img = None; ctl = None; nested = None })
@@ -1396,7 +1428,11 @@ let atomic o (n : Dom.node) (st : Style.t) ~cw : atom_kind option =
      | Auto, Auto, Some r ->
        let w0 = match num "width", natural with
          | Some w, _ when num "height" <> None -> int_of_float w
-         | _, Some (w, _) -> w
+         | _, Some n when n.natw >= 0 -> n.natw
+         | _, Some n when n.nath >= 0 -> int_of_float (Float.round (float n.nath /. r))
+         (* (a ratio alone, an SVG's viewBox's: the containing block's width,
+            CSS 2.1 10.3.2's; nothing while measuring, as an inline svg) *)
+         | _, Some _ -> clamp_w cw
          | _ -> 0 in
        let w, h = constrain w0 (int_of_float (Float.round (float w0 *. r))) in
        Some (box w h)
@@ -1405,7 +1441,10 @@ let atomic o (n : Dom.node) (st : Style.t) ~cw : atom_kind option =
         Standard's rendering, images); one with alt text, a line's; its
         width and height both given: each within its own min and max,
         CSS 2.1 10.4 and 10.7, the ratio not kept) *)
-     | _ -> let w, h = size 0 (if a "alt" = Some "" && natural = None then 0 else Metrics.line_height st) in
+     | _ ->
+       let w, h = match natural with
+         | Some n -> let dw, dh = natural_concrete n in size dw dh
+         | None -> size 0 (if a "alt" = Some "" && natural = None then 0 else Metrics.line_height st) in
        Some (box (max minw (clamp_w w)) (clamp_h h)))
   | "input" | "button" | "select" | "textarea" ->
     (* a form control: its box, the painter shows its state (Forms.shown) *)
@@ -4928,7 +4967,7 @@ let dump p =
    program has it (the core has no Unix) *)
 let phase_clock : (unit -> float) ref = ref Sys.time
 let phases : (string * float) list ref = ref []
-let rec layout ?(image = fun _ -> None) ?cache ?changed ?(scroll_of = fun _ -> (0, 0)) ~width ~height (styles : Style.styles) (doc : Dom.node) =
+let rec layout ?(image = fun _ -> None) ?natural ?cache ?changed ?(scroll_of = fun _ -> (0, 0)) ~width ~height (styles : Style.styles) (doc : Dom.node) =
   let ph_t = ref (!phase_clock ()) in phases := [];
   let ph n = let t = !phase_clock () in phases := (n, (t -. !ph_t) *. 1000.) :: !phases; ph_t := t in
   let fonts0 = Fonts.locked (fun () -> !Fonts.web_gen) in
@@ -4948,7 +4987,8 @@ let rec layout ?(image = fun _ -> None) ?cache ?changed ?(scroll_of = fun _ -> (
   let o = { items_ = Buf.create (); links_ = Buf.create (); hits_ = Buf.create (); frags_ = Buf.create ();
             anchors_ = []; styles;
             vw = width; vh = height; dry = 0; clamp = None; firstbl = -1; lastbl = -1; item_bl = false; clip = None; cbh = Some height; op = 255; measures;
-            intrinsics; abs = [ ref [] ]; image; unsized_ = []; grids_ = []; grid_names = ([], 0, [], 0); caller = None;
+            intrinsics; abs = [ ref [] ]; image;
+            natural = (match natural with Some f -> f | None -> fun u -> Option.map natural_of_size (image u)); unsized_ = []; grids_ = []; grid_names = ([], 0, [], 0); caller = None;
             replay; dirty; recorded_ = Hashtbl.create (if cache = None then 1 else 256); scroll_of; scrollers_ = [];
             zkey = []; zctx = []; zkeys_ = Buf.create (); oprefix = []; oseq = 0; okeys_ = Buf.create (); item_keys = Hashtbl.create 64 } in
   ph "prepare";

@@ -190,3 +190,42 @@ let ratio (svg : Dom.node) =
                        (String.split_on_char ' ' (String.map (fun c -> if c = ',' then ' ' else c) v))) vb with
   | Some [ _; _; w; h ] when w > 0. && h > 0. -> Some (h /. w)
   | _ -> None
+
+(* an SVG document's natural dimensions, as an image (CSS Images 3 5.1,
+   SVG 2's sizing of an SVG image): its root svg's width and height when
+   absolute lengths (a number, px, in, cm, mm, pt, pc; em and ex of 16px;
+   a percentage, a negative, none: no natural dimension), its natural
+   ratio theirs when both, else its viewBox's; None: not an svg document *)
+let natural_of_text text =
+  match (try Some (Xml.parse ~ctype:"image/svg+xml" text) with _ -> None) with
+  | None -> None
+  | Some doc ->
+    match List.find_opt (fun (n : Dom.node) -> Dom.name n = "svg") (Dom.children doc) with
+    | None -> None
+    | Some root ->
+      let length k = match Dom.attr root k with
+        | None -> None
+        | Some v ->
+          let v = String.trim v in
+          let n = String.length v in
+          (* (the number: digits, a sign, a point, an exponent, not em's or ex's e) *)
+          let rec num_end i =
+            if i < n && (match v.[i] with '0' .. '9' | '.' | '+' | '-' -> true
+                                        | 'e' | 'E' -> not (i + 1 < n && (v.[i + 1] = 'm' || v.[i + 1] = 'x'))
+                                        | _ -> false)
+            then num_end (i + 1) else i in
+          let i = num_end 0 in
+          let unit = String.lowercase_ascii (String.sub v i (n - i)) in
+          let factor = match unit with
+            | "" | "px" -> Some 1. | "in" -> Some 96. | "cm" -> Some (96. /. 2.54) | "mm" -> Some (96. /. 25.4)
+            | "pt" -> Some (96. /. 72.) | "pc" -> Some 16. | "em" -> Some 16. | "ex" -> Some 8.
+            | _ -> None in
+          (match float_of_string_opt (String.sub v 0 i), factor with
+           | Some x, Some f when x >= 0. -> Some (x *. f)
+           | _ -> None) in
+      let w = length "width" and h = length "height" in
+      let r = match w, h with
+        | Some w, Some h when w > 0. && h > 0. -> Some (h /. w)
+        | _ -> ratio root in
+      let round x = int_of_float (Float.round x) in
+      Some (Option.map round w, Option.map round h, r)

@@ -22,8 +22,26 @@ let usage () =
 
 (* a picture of a page: its bytes, its own size (from imaged), and its
    pixels at the sizes it is drawn at (the last two) *)
-type pic = { data : string; nw : int; nh : int; mutable scaled : ((int * int) * Gfx.image) list;
+(* [nw], [nh]: its concrete size by default (Layout.natural_concrete: an
+   SVG's without natural dimensions, the default object size's); [nat]
+   its natural dimensions *)
+type pic = { data : string; nw : int; nh : int; nat : Layout.natural; mutable scaled : ((int * int) * Gfx.image) list;
              mutable asked : (int * int) list }
+
+(* a picture's natural dimensions: an SVG document's from its root
+   element (Svg.natural_of_text; not NanoSVG's, whose viewBox stands for
+   absent ones), else its own size *)
+let looks_svg data =
+  let n = min (String.length data) 4096 in
+  let head = String.lowercase_ascii (String.sub data 0 n) in
+  let has sub = let m = String.length sub in
+    let rec go i = i + m <= n && (String.sub head i m = sub || go (i + 1)) in go 0 in
+  has "<svg"
+let natural_of data (w, h) =
+  match (if looks_svg data then Svg.natural_of_text data else None) with
+  | Some (nw, nh, r) ->
+    Layout.{ natw = Option.value nw ~default:(-1); nath = Option.value nh ~default:(-1); natr = Option.value r ~default:0. }
+  | None -> Layout.natural_of_size (w, h)
 
 (* the pictures, by URL (None: not a picture, or not fetched); one lock
    for them all, the window's thread and the workers' *)
@@ -731,6 +749,12 @@ let pic_size l src =
   Mutex.protect pics_lock (fun () -> match Hashtbl.find_opt l.pics u with
       | Some (Some p) -> Some (p.nw, p.nh) | _ -> None)
 
+(* its natural dimensions, if it has arrived *)
+let pic_natural l src =
+  let u = resolve_pic l src in
+  Mutex.protect pics_lock (fun () -> match Hashtbl.find_opt l.pics u with
+      | Some (Some p) -> Some p.nat | _ -> None)
+
 (* attributes no layout reads (once no style changed with them) *)
 let layout_free name =
   let pre p = String.length name > String.length p && String.sub name 0 (String.length p) = p in
@@ -1066,7 +1090,7 @@ let rec layout_at l ~width ~height =
     let scroll_of id = Option.value (Hashtbl.find_opt l.el_scroll id) ~default:(0, 0) in
     let cpu0 = Sys.time () in
     let p = Layout.timed "layout" (fun () ->
-        Layout.layout ~cache:l.lcache ?changed:!changed ~scroll_of ~image:(pic_size l) ~width ~height styles l.doc) in
+        Layout.layout ~cache:l.lcache ?changed:!changed ~scroll_of ~image:(pic_size l) ~natural:(pic_natural l) ~width ~height styles l.doc) in
     let cpu = Sys.time () -. cpu0 in
     let real, dry, meas = Layout.take_stats () in
     let replayed = !Layout.stats_replayed and dry_replayed = !Layout.stats_dry_replayed in
@@ -1198,8 +1222,12 @@ let worker () =
          | Some data ->
            (try
               let nw, nh = Images.size ~images data in
+              let nat = natural_of data (nw, nh) in
+              (* (its concrete size by default: an SVG's from its natural
+                 dimensions) *)
+              let nw, nh = if nat.Layout.natw = nw && nat.nath = nh then (nw, nh) else Layout.natural_concrete nat in
               trace "size %s: %d x %d" url nw nh;
-              Some { data; nw; nh; scaled = []; asked = [] }
+              Some { data; nw; nh; nat; scaled = []; asked = [] }
             with e -> trace "failed %s: %s" url (Printexc.to_string e); None)
          | None -> None in
        Loader.got l.progress;
@@ -2092,7 +2120,9 @@ let image_state l (n : Dom.node) =
        the default object size, 300 x 150; else its own, over the
        candidate's density *)
     let sized (p : pic) =
-      let w, h = if p.nw <= 0 && p.nh <= 0 then (300, 150) else Layout.density_corrected density (p.nw, p.nh) in
+      (* (the density-corrected natural dimensions; those it lacks, the
+         default sizing's: an SVG's viewBox alone, 300 wide) *)
+      let w, h = Layout.natural_concrete (Layout.natural_corrected density p.nat) in
       [ "1"; string_of_int w; string_of_int h; cur ] in
     Mutex.protect pics_lock (fun () ->
         match Hashtbl.find_opt l.pics u with
