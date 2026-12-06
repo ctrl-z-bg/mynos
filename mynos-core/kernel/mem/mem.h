@@ -130,6 +130,11 @@ void _page_fault_handler(vaddr_t addr, uint32_t errcode, unsigned long * frame);
 paddr_t __mem_copyPageToCOWSpace(vaddr_t addr);
 void __mem_cowManager(vaddr_t addr);
 void __mem_allocateOnUse(vaddr_t addr);
+/* the entry of the current process's page at addr, made (to be allocated
+   on use) if the page is a committed region's with none yet: for the
+   kernel's own uses of a process's pages, without a touch (IPC's page
+   transfer, the pager); NULL if the page is none of the process's */
+pte_t * __mem_userPage(vaddr_t addr);
 
 /* Pointers from processes. The user part of a process's linear space runs
    from USERMINPAGE to the bottom of its kernel stack (process.c: the

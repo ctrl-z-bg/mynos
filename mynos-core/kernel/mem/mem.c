@@ -155,15 +155,19 @@ void * __OS_askPages(unsigned int npages, int alloc_now, pte_t flags) {
 #else
   // TO TEST THE LINEAR SPACE MAP!!!
   if ((flags & PF_USER) || (flags & PF_SUPERVISOR_IN_USER_SPACE)) {
-    uint32_t start = __lmt_allocArea(&(processTable[currProcess]->lmemmap),
-				     npages);
+    uint32_t start = rg_alloc(&(processTable[currProcess]->regions),
+			      npages, RG_COMMITTED, RG_RWX);
     void * ret;
     if (start < USERMINPAGE) return NULL;   /* no room */
     flags &= (~PF_SUPERVISOR_IN_USER_SPACE); // remove, if present
+    /* the program's memory, not wanted at once: the region alone, its
+       pages' entries made at their first touch (the fault handler reads
+       the region: doc/decisions/address-space-regions.md) */
+    if (!alloc_now && (flags & PF_USER)) return (void *)((vaddr_t)start << 12);
     //printk("====   "); print_uint_hex(start);
     ret = __OS_askPagesFrom((void *)((vaddr_t)start << 12), npages, alloc_now, flags);
     if (ret == NULL)   /* give the linear area back */
-      __lmt_freeArea(&(processTable[currProcess]->lmemmap), start, npages);
+      rg_remove(&(processTable[currProcess]->regions), start, npages);
     return ret;
   }
 #endif
@@ -199,10 +203,10 @@ void * __OS_mapPhysical(paddr_t phys, uint32_t npages) {
   if ((phys >> 12) < __total_phy_pages || (phys >> 12) + npages > 0x100000)
     return NULL;
 #endif
-  start = __lmt_allocArea(&(processTable[currProcess]->lmemmap), npages);
+  start = rg_alloc(&(processTable[currProcess]->regions), npages, RG_COMMITTED, RG_READ | RG_WRITE);
   if (start < USERMINPAGE) return NULL;
   if (__OS_askPagesFrom((void *)((vaddr_t)start << 12), npages, 0, PF_USER | PF_READWRITE) == NULL) {
-    __lmt_freeArea(&(processTable[currProcess]->lmemmap), start, npages);
+    rg_remove(&(processTable[currProcess]->regions), start, npages);
     return NULL;
   }
   for (i = 0; i < npages; i++) {
@@ -221,10 +225,10 @@ void * __OS_mapPhysical(paddr_t phys, uint32_t npages) {
 void * __OS_mapDmaArea(void) {
   uint32_t start, i, npages = DMA_AREA_SIZE / PAGE_SIZE;
   if (__dma_area == 0) return NULL;
-  start = __lmt_allocArea(&(processTable[currProcess]->lmemmap), npages);
+  start = rg_alloc(&(processTable[currProcess]->regions), npages, RG_COMMITTED, RG_READ | RG_WRITE);
   if (start < USERMINPAGE) return NULL;
   if (__OS_askPagesFrom((void *)((vaddr_t)start << 12), npages, 0, PF_USER | PF_READWRITE) == NULL) {
-    __lmt_freeArea(&(processTable[currProcess]->lmemmap), start, npages);
+    rg_remove(&(processTable[currProcess]->regions), start, npages);
     return NULL;
   }
   for (i = 0; i < npages; i++) {
@@ -247,10 +251,10 @@ void * __OS_allocDma(uint32_t npages, paddr_t * phys, int uncached) {
   /* the linear pages first: their page tables, if new, take physical
      pages, which must not be in the piece chosen next (2026-11-24: one
      was, and zeroing the piece zeroed its own page table) */
-  start = __lmt_allocArea(&(processTable[currProcess]->lmemmap), npages);
+  start = rg_alloc(&(processTable[currProcess]->regions), npages, RG_COMMITTED, RG_READ | RG_WRITE);
   if (start < USERMINPAGE) return NULL;
   if (__OS_askPagesFrom((void *)((vaddr_t)start << 12), npages, 0, PF_USER | PF_READWRITE) == NULL) {
-    __lmt_freeArea(&(processTable[currProcess]->lmemmap), start, npages);
+    rg_remove(&(processTable[currProcess]->regions), start, npages);
     return NULL;
   }
 #ifndef ARCH_DMA_LIMIT_PAGE
@@ -340,11 +344,11 @@ void * __OS_releasePages(void *pageaddr, unsigned int npages,
   uint32_t i;
 
 #ifdef NEWMEM
-  if ((addr >> 12) >= USERMINPAGE) // if it's user space
-    if (__lmt_freeArea(&(processTable[currProcess]->lmemmap),
-		       (addr >> 12),
-		       npages) != 0)
-    {
+  if ((addr >> 12) >= USERMINPAGE) { // if it's user space
+    /* (checked: every page in a region, or nothing done) */
+    if (rg_remove(&(processTable[currProcess]->regions),
+		  (addr >> 12), npages) != 0) {
+      if (check) return NULL;
       /* part of the area is free already */
       printk("Problems releasing pages at ");
       print_uint_hex(addr);
@@ -352,6 +356,10 @@ void * __OS_releasePages(void *pageaddr, unsigned int npages,
       print_uint(npages);
       printk(" pages\n");
     }
+    /* the regions said they are the process's: pages never touched have
+       no entry, and need none to go */
+    check = 0;
+  }
 #endif
 
   for (i = 0; i < npages; i++) {
@@ -455,6 +463,19 @@ void __mem_allocateOnUse(vaddr_t addr) {
   __allocateOnUse(pte, addr);
 }
 
+pte_t * __mem_userPage(vaddr_t addr) {
+  pte_t * pte = arch_pte(addr);
+  if ((pte == NULL || *pte == 0) && addr >= USER_AREA_START && addr < USER_AREA_END) {
+    region_t * r = rg_find(processTable[currProcess]->regions, (uint32_t)(addr >> 12));
+    if (r && r->state == RG_COMMITTED) {
+      if (pte == NULL) pte = arch_pte_make(addr);
+      if (pte != NULL)
+	pte_set(pte, PF_USER | ((r->prot & RG_WRITE) ? PF_READWRITE : 0) | PF_LOGICAL_PRESENT);
+    }
+  }
+  return pte;
+}
+
 
 paddr_t __mem_copyPageToCOWSpace(vaddr_t addr) {
     paddr_t frame;
@@ -547,7 +568,12 @@ int __mem_userArea(const void * start, uint32_t size) {
   if (end < a || a < USER_AREA_START || end > USER_AREA_END) return 0;
   for (page = a >> 12; page <= (end - 1) >> 12; page++) {
     pte_t pte, * e = arch_pte((vaddr_t)page << 12);
-    if (e == NULL) return 0;
+    if (e == NULL || *e == 0) {
+      /* no entry yet: a committed region's page, to be made at its touch */
+      region_t * r = rg_find(processTable[currProcess]->regions, (uint32_t)page);
+      if (r && r->state == RG_COMMITTED) continue;
+      return 0;
+    }
     pte = *e;
     if (!(pte & PF_USER)) return 0;      /* a kernel stack of a thread */
     if (!(pte & (PF_PRESENT | PF_LOGICAL_PRESENT | PF_COW))) return 0;
@@ -676,6 +702,17 @@ void _page_fault_handler(vaddr_t addr, uint32_t errcode, unsigned long * frame) 
 
   /* check if the page table is allocated */
   pte = arch_pte(addr);
+  /* a page of a committed region with no entry yet: its entry made now,
+     to be allocated on use below (the regions are the authority, the
+     entries come at the first touch: doc/decisions/address-space-regions.md) */
+  if ((pte == NULL || *pte == 0) && addr >= USER_AREA_START && addr < USER_AREA_END) {
+    region_t * r = rg_find(processTable[currProcess]->regions, (uint32_t)(addr >> 12));
+    if (r && r->state == RG_COMMITTED) {
+      if (pte == NULL) pte = arch_pte_make(addr);
+      if (pte == NULL) __mem_outOfMemory(addr);
+      pte_set(pte, PF_USER | ((r->prot & RG_WRITE) ? PF_READWRITE : 0) | PF_LOGICAL_PRESENT);
+    }
+  }
   if (pte == NULL) {
     if (errcode & 4) __mem_userSegfault(addr);
     if (copy_user_fixup(frame)) return;

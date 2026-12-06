@@ -30,7 +30,7 @@
 #include "mem.h"
 #include "externalmem.h"
 #include "physicalmem.h"
-#include "lmemtrack.h"
+#include "regions.h"
 #include "../process.h"
 #include "../sem.h"
 #include "../trace.h"
@@ -164,7 +164,7 @@ static int pagerRegion(pid_t pid, uint32_t npages, uint32_t token, uint32_t writ
   if (!p || !p->isAlive || p->pid != pid || npages == 0 ||
       token >= PAGER_TOKENS || npages > PAGER_TOKENS - token)
     return MYNOS_ERR_INVALID;
-  first = __lmt_allocArea(&p->lmemmap, npages);
+  first = rg_alloc(&p->regions, npages, RG_COMMITTED, RG_READ | (writable ? RG_WRITE : 0));
   if (first < USERMINPAGE) return MYNOS_ERR_FULL;
   for (i = 0; i < npages; i++)
     __mem_setExternalPTE(pid, (first + i) << 12,
@@ -208,7 +208,7 @@ static int pagerSupply(pid_t pid, vaddr_t addr, vaddr_t src) {
 
   /* the pager's page: its own, present, not shared with anyone */
   if ((src & 0xFFF) || !__mem_userArea((void *)src, PAGE_SIZE)) return MYNOS_ERR_INVALID;
-  pte = arch_pte(src);
+  if ((pte = __mem_userPage(src)) == NULL) return MYNOS_ERR_INVALID;
   if (*pte & PF_LOGICAL_PRESENT) __mem_allocateOnUse(src);
   else if (*pte & PF_COW) __mem_cowManager(src);
   if (!(*pte & PF_PRESENT) || (*pte & PF_SHARED) || pmem_countref(PTE_FRAME(*pte) >> 12) != 1)
@@ -277,7 +277,7 @@ static int pagerQuery(pid_t pid, vaddr_t addr) {
 static pte_t * pagerOwnPage(vaddr_t dst) {
   pte_t * pte;
   if ((dst & 0xFFF) || !__mem_userArea((void *)dst, PAGE_SIZE)) return NULL;
-  pte = arch_pte(dst);
+  if ((pte = __mem_userPage(dst)) == NULL) return NULL;
   if (*pte & PF_LOGICAL_PRESENT) __mem_allocateOnUse(dst);
   else if (*pte & PF_COW) __mem_cowManager(dst);
   if (!(*pte & PF_PRESENT) || (*pte & PF_SHARED)) return NULL;

@@ -19,7 +19,7 @@
 #include "global.h"
 #include "mem/mem.h"
 #include "mem/externalmem.h"
-#include "mem/lmemtrack.h"
+#include "mem/regions.h"
 #include "process.h"
 #include "tss.h"
 #include "mynos.h"
@@ -74,10 +74,11 @@ int32_t __OS_mapPagesTo(pid_t pid, uint32_t lpage, uint32_t npages, uint32_t mod
 {
   uint32_t newLPage, i;
   for (i = 0; i < npages; i++) {
-    pte_t * e = arch_pte((vaddr_t)(lpage + i) << 12);
+    /* (a committed page never touched: its entry made first) */
+    pte_t * e = __mem_userPage((vaddr_t)(lpage + i) << 12);
     if (e == NULL || IS_PAGER_ENTRY(*e)) return MYNOS_ERR_INVALID;
   }
-  newLPage = __lmt_allocArea(&(proc(pid)->lmemmap), npages);
+  newLPage = rg_alloc(&(proc(pid)->regions), npages, RG_COMMITTED, RG_READ | RG_WRITE);
   if (newLPage < USERMINPAGE) return MYNOS_ERR_FULL;
   for (i = 0; i < npages; i++)
     mapPageTo(pid, (vaddr_t)(lpage + i) << 12, (vaddr_t)(newLPage + i) << 12, mode);

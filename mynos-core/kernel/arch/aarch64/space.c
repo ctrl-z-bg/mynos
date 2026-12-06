@@ -30,7 +30,7 @@
 #include "global.h"
 #include "mem/mem.h"
 #include "mem/dynalloc.h"
-#include "mem/lmemtrack.h"
+#include "mem/regions.h"
 #include "tss.h"
 #include "idt.h"
 #include "process.h"
@@ -201,7 +201,7 @@ process_descriptor_t * spawnProcess(process_descriptor_t * desc,
   tss_t * tss;
   void * kstack;
 
-  desc->lmemmap = NULL;
+  desc->regions = NULL;
   desc->processData = NULL;
   desc->ptsMirror = NULL;
   desc->tss = NULL;
@@ -238,11 +238,18 @@ process_descriptor_t * spawnProcess(process_descriptor_t * desc,
 
   /* the linear space map: the program, the RAM disk, the stack's top */
   ustackBottom = ustackTop - PAGE_SIZE * USER_STACK_NPAGES;
-  __lmt_forceAllocation(&(desc->lmemmap), USERMINPAGE, ((last - base) >> 12) + 1);
-  /* (and a guard page below the stack: never mapped, never mmap's, so an
-     overflow faults instead of writing into a neighbour) */
-  __lmt_forceAllocation(&(desc->lmemmap), (ustackBottom >> 12) - 1,
-			USERMAXPAGE - (ustackBottom >> 12) + 2);
+  if (rg_insert(&(desc->regions), USERMINPAGE, ((last - base) >> 12) + 1, RG_COMMITTED, RG_RWX) ||
+      /* (and a guard page below the stack: reserved, never mapped,
+	 never mmap's, so an overflow faults instead of writing into a
+	 neighbour) */
+      rg_insert(&(desc->regions), (ustackBottom >> 12) - 1, 1, RG_RESERVED, 0) ||
+      rg_insert(&(desc->regions), ustackBottom >> 12, (USER_AREA_END - ustackBottom) >> 12,
+		RG_COMMITTED, RG_RWX) ||
+      /* (above it the kernel's pages of the process: its threads' kernel
+	 stacks, its information; never the program's) */
+      rg_insert(&(desc->regions), USER_AREA_END >> 12, USERMAXPAGE - (USER_AREA_END >> 12) + 1,
+		RG_RESERVED, 0))
+    goto nomem;
 
   /* the program: a frame for every page up to the file's last byte, the
      file's bytes copied; the pages after it (the bss) on first use, as the
@@ -343,7 +350,7 @@ process_descriptor_t * spawnProcess(process_descriptor_t * desc,
   desc->ptsMirror = NULL;
   desc->processData = NULL;
   desc->tss = NULL;
-  __lmt_freeList(&(desc->lmemmap));
+  rg_freeAll(&(desc->regions));
   numProcesses--;
   numThreads--;
   return NULL;
@@ -441,7 +448,7 @@ vaddr_t __OS_mapRamdisk(void)
   if (first && (*first & PF_PRESENT) && isRamdiskFrame(PTE_FRAME(*first)))
     return RAMDISK_BASE;
   npages = (ramdisk_len + PAGE_SIZE - 1) / PAGE_SIZE;
-  __lmt_forceAllocation(&(desc->lmemmap), RAMDISK_BASE >> 12, npages);
+  rg_insert(&(desc->regions), RAMDISK_BASE >> 12, npages, RG_COMMITTED, RG_READ);
   for (i = 0; i < npages; i++) {
     vaddr_t va = RAMDISK_BASE + (vaddr_t)i * PAGE_SIZE;
     paddr_t f = (paddr_t)ramdisk + (paddr_t)i * PAGE_SIZE;

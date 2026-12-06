@@ -22,7 +22,7 @@
 #define __PROCESS_H__
 
 #include "tss.h"
-#include "mem/lmemtrack.h"
+#include "mem/regions.h"
 #include "global.h"
 #include "list.h"
 
@@ -61,8 +61,8 @@ typedef struct {
 
   processData_t * processData;
 
-  /* linear space map */
-  pdListEl * lmemmap;
+  /* its linear space's regions (mem/regions.h) */
+  region_t * regions;
 
   /* these are the lists of ports and channels of this process */
   list_t channelList[1];

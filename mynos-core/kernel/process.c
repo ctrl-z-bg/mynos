@@ -325,7 +325,7 @@ void reapZombies(void) {
     for (t = z->tss; t; t = next) { next = t->next; kfree(t); }
     for (t = z->deadThreads; t; t = next) { next = t->next; kfree(t); }
     z->tss = z->deadThreads = NULL;
-    __lmt_freeList(&(z->lmemmap));
+    rg_freeAll(&(z->regions));
     z->memFreed = 1;
 
     /* nobody will collect its status */

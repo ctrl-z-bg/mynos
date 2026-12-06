@@ -597,9 +597,10 @@ int _linux_syscall_fork() {
 	  processTable[currProcess],
 	  sizeof(process_descriptor_t));
 
-  /* copy the linear space map */
-  processTable[PSLOT(new_pid)]->lmemmap = 
-    __lmt_copyList(processTable[currProcess]->lmemmap);
+  /* the parent's regions (kmalloc failing: the child gets none, its
+     faults end it; the system goes on) */
+  processTable[PSLOT(new_pid)]->regions =
+    rg_copy(processTable[currProcess]->regions);
 
   /* initialize the channel and port lists */
   listInit(processTable[PSLOT(new_pid)]->channelList);

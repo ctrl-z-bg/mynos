@@ -231,15 +231,17 @@ int32_t __OS_mapPagesTo(pid_t pid, uint32_t lpage,
      kernel does not wait for the pager in a system call */
   for (i = 0; i < npages; i++) {
     uint32_t a = (lpage + i) << 12;
+    /* (a committed page never touched: its entry, and its page table,
+       made first) */
+    if (__mem_userPage(a) == NULL) return MYNOS_ERR_INVALID;
     if (IS_PAGER_ENTRY(*(uint32_t*)__GET_PAGE_TABLE_ENTRY(__ADDRESS_PD_INDEX(a),
                                                           __ADDRESS_PT_INDEX(a))))
       return MYNOS_ERR_INVALID;
   }
 
   // alloc a new area in the receiver linear space
-  newLPage = __lmt_allocArea(&(proc(pid)->lmemmap),
-			     npages);
-  /* no room in the receiver's linear space: __lmt_allocArea's failure
+  newLPage = rg_alloc(&(proc(pid)->regions), npages, RG_COMMITTED, RG_READ | RG_WRITE);
+  /* no room in the receiver's linear space: rg_alloc's failure
      values are small page numbers, below the user area (mynos-py9: page 1
      is inside the kernel's page table, shared by every process) */
   if (newLPage < USERMINPAGE) return MYNOS_ERR_FULL;
