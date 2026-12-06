@@ -4570,3 +4570,26 @@ where its owner can see and bound it: what a machine lends, in that
 machine's rules; what a task needs, in the asker's model. Emergence
 comes from many such small decisions, not from giving every one of them
 to a model.
+
+## 2026-12-06 — 48 MB for the network test: enough on main, not on next, again
+
+**Symptom.** next's full suite, after main's contract net (mynos-hhmr.10)
+was merged in: on the i386, `net: agentd: an agent hands a task over
+(agent -d, delegate) FAIL` and the three agentd checks after it (an
+offer, an accepted offer, announce: "no language model service here",
+"no answer in time"). mynos-2e's suites on main had passed them.
+
+**Diagnosis.** The log, during the fifth task: `process 10 (llmd)
+killed: out of memory, the largest (1044 pages)`. The same story as on
+2026-12-05 (32 MB then): next's library is larger (HTTP/2, HPACK, Wi-Fi,
+linked into llmd, agentd and the agent), and the contract net's checks
+keep more of them alive at once. Lane e alone with 64 MB: every network
+and agentd check passes.
+
+**Fix.** The network test's machine has 64 MB on every architecture,
+not 48 on the i386 and 64 elsewhere.
+
+**Lesson.** The second time the same machine ran short on the branch
+that carries more: a test's machine sized to what main needs is sized
+for main only. Room enough for next too, and the merge's suite before
+the push.
