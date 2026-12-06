@@ -158,6 +158,11 @@ that names the line. The request `Usage` says where each profile stands
 today: its tokens, its cost, its limits, and first a line for all of
 them together (`u_profile = ""`).
 
+`Chat_for (machine, chat)` is a chat on another machine's behalf:
+`llmd` counts it as that machine's use and holds it to that machine's
+limit. Only this machine's programs may send it (agentd does, for a task
+another machine gave); from across the bridge it is refused.
+
 ## 21.4 Tools
 
 A **tool** is something the model may ask the program to do. The program

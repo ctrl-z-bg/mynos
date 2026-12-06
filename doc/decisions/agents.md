@@ -3,7 +3,8 @@
 - **Issues:** mynos-hhmr (the epic) and its children: .1 pictures in
   llm/1, .2 what a model can do (`Models`), .3 imaged encodes, .4 the
   agent sees, .5 llmd's daily limits, .6 a task's budget, .7
-  confirmations as a service (approvals/1), .8 a Telegram bot. Relies on
+  confirmations as a service (approvals/1), .8 a Telegram bot, .9
+  agentd and agent/1, .10 the contract net and stop everything. Relies on
   mynos-3vfk (typed IPC between machines; .4, the remote caller's
   identity) and mynos-o6qh (WireGuard).
 - **Date:** 2026-12-05
@@ -117,14 +118,49 @@ machine by name. Agents talking to agents is one more typed service.
   can reach: this machine's, and each `MACHINE/agent` imported) and
   `delegate` (a task to one of them, followed to its end): the model
   decides how to share the work out, the coordinator a behaviour of the
-  model, not a part of the system. Not yet: the symmetric requests (tell,
-  offer, accept) on which emergent distributions will be tried; llmd sees
-  a delegated task as agentd's, a local caller (its machine's limit holds
-  through the task's budget).
+  model, not a part of the system.
+
+- **Between peers: a contract net, stop everything** (.10, 2026-12-06),
+  the first mechanism from which a distribution may emerge. agent/1
+  gains `call` (a call for offers: what a task needs, a model that sees
+  or not, and its budget), answered by `Offer` (the model it would use,
+  what the budget may cost there, its load and memory, held 60 s for its
+  caller) or `Decline` (why: busy, no model that fits, today's limits,
+  nothing lent); `accept` (a task against an offer, its budget no larger
+  than called for, run with the offer's model) and `reject`. Each machine
+  offers by its owner's rules, `/disk/agent.env` (`AGENT_TASKS`, 3;
+  `AGENT_LEND`, the profiles lent to other machines: all, none, names),
+  then by what fits: tools, pictures, prices for a budget in money, and
+  room left today in its llmd's limits (the profile's, all of them, that
+  machine's own); the cheapest for the budget. The asker chooses: the
+  tools `offers` and `accept_offer` let the model choose; the library's
+  `Agents.announce` takes the cheapest, then the least loaded, then the
+  most free memory. agentd's tasks have the same tools (and `peers`,
+  `delegate`): a task that took an offer may call for offers for its
+  parts, hierarchies that come from the task. What stays fixed:
+  - **depth**: a task handed on more than 3 times is refused;
+  - **budgets only narrow**: a part gets at most what its asker's budget
+    has left (in tokens), less what the parts before it used; a task with
+    a budget in money only hands nothing on;
+  - **whose account**: a task from another machine runs on that
+    machine's account: agentd asks llmd with `Chat_for (machine, chat)`
+    (llm/1, new, refused from across the bridge), counted and limited as
+    that machine's use (`LLM_<NAME>_REMOTE_DAY_COST`), the gap left by .9;
+  - **stop everything**: `stop` (an id) cancels every task here, drops
+    the offers, refuses new tasks for 30 s, and is passed on to every
+    `MACHINE/agent` reachable, once per id. `agentd.byte stop`, `/stop`
+    to the Telegram bot; `agentd.byte tasks`, `/tasks`.
+
+  Not yet: `tell` and `subscribe` (facts passed between running tasks):
+  they belong with the board. A part handed "here" by a task another
+  machine gave runs on this machine's account (its budget still narrows).
+  The measures that compare the coordinated and the emergent way
+  (time, cost, messages, balance) wait for the merged recordings.
 
 ## Next, as proposed
 
-- The board, a task's tree and log; the recorder across machines (a
+- `tell` and `subscribe` between running tasks; the board (stigmergy),
+  a task's tree and log; the recorder across machines (a
   task's id carried by `ipcd`, recordings merged for Perfetto); a
   window that shows the network's tasks, costs and questions, and a
   "stop everything".

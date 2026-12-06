@@ -171,13 +171,18 @@ AGENT, IPC; chapter 12, 12.6.
 ### AGENTD
 
 **Purpose** This machine's agent as a service, for tasks other programs
-and machines hand it. **Syntax** `agentd &`. **Type** Program
-(`/agentd.byte`), a service (`agent`, protocol agent/1), started by hand.
+and machines hand it. **Syntax** `agentd &`; `agentd tasks`; `agentd
+stop`. **Type** Program (`/agentd.byte`), a service (`agent`, protocol
+agent/1), started by hand.
 
 **Description** A task needs a budget; it comes from a local program or
 a machine whose key the IPC bridge proved; its actions are confirmed by
-this machine's approvalsd; it stops when its asker stops following it.
-`agent -d` hands tasks to it and to other machines' (`MACHINE/agent`).
+this machine's approvalsd; it stops when its asker stops following it;
+another machine's runs on that machine's account in llmd. It answers
+calls for offers by `/disk/agent.env` (`AGENT_TASKS`, `AGENT_LEND`) and
+by the models that fit. `tasks` lists the tasks; `stop` stops them all,
+here and, passed on, on every machine reachable. `agent -d` hands tasks
+to it and to other machines' (`MACHINE/agent`).
 **See also** AGENT, APPROVE, IPC; chapter 12, 12.10.
 
 ---
@@ -192,7 +197,8 @@ messages to it. **Syntax** `telegramd [CONFIG]`; `telegramd send TEXT...`.
 @BotFather; without it, it ends at once). Unpaired, it writes a code to
 the log and to `/disk/telegram.code`: `/start CODE` to the bot pairs the
 chat. The approvals' questions come with buttons; `y`, `n` or `a` and a
-note answer with the note. `/status`, `/pending`, `/help`. `send TEXT`
+note answer with the note. `/status`, `/pending`, `/help`; `/tasks`,
+`/stop` (agentd's, 12.10). `send TEXT`
 writes to the phone through the running bot (the service `telegram`).
 **See also** APPROVE; chapter 12, 12.6.
 
