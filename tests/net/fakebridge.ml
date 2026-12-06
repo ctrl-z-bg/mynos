@@ -66,7 +66,7 @@ let () =
    | exception e -> check "agentd: another machine's tasks" false (fun () -> message e)
    | ag ->
      let t = { Agents.goal = "echo from-pi400"; profile = "claude"; max_tokens = 1000;
-               max_cost = 0.; pre_authorized = true; lease = 30. } in
+               max_cost = 0.; pre_authorized = true; lease = 30.; depth = 0 } in
      let refused = match Agents.call ag (Agents.Delegate t) with
        | _ -> false
        | exception Ipc.Remote_error (_, m) -> String.starts_with ~prefix:"not_allowed" m in
@@ -75,4 +75,31 @@ let () =
      Agents.call ag (Agents.Cancel id);
      check "agentd: from another machine, pre-authorized refused; named" (refused && s.asker = "pi400 (agent)")
        (fun () -> Printf.sprintf "refused %b, asker %s" refused s.asker));
+  (* the contract net (mynos-hhmr.10): pi400 calls for offers; the offer
+     its own, its budget held *)
+  (match Agents.connect () with
+   | exception e -> check "agentd: another machine's call for offers" false (fun () -> message e)
+   | ag ->
+     let c = { Agents.need = "echo for-pi400"; sees = false; budget_tokens = 4000; budget_cost = 0. } in
+     match Agents.call ag (Agents.Call c) with
+     | Agents.Decline why -> check "agentd: another machine's call for offers" false (fun () -> why)
+     | Agents.Offer o ->
+       let t = { Agents.goal = c.need; profile = ""; max_tokens = 8000; max_cost = 0.;
+                 pre_authorized = false; lease = 30.; depth = 1 } in
+       let larger = match Agents.call ag (Agents.Accept (o.offer_id, t)) with
+         | _ -> false | exception Ipc.Remote_error (_, m) -> String.starts_with ~prefix:"not_allowed" m in
+       Agents.call ag (Agents.Reject o.offer_id);
+       let gone = match Agents.call ag (Agents.Accept (o.offer_id, { t with max_tokens = 4000 })) with
+         | _ -> false | exception Ipc.Remote_error (_, m) -> String.starts_with ~prefix:"not_found" m in
+       (* claude's limit for pi400 is spent: the offer is another model's *)
+       check "agentd: another machine's call for offers: an offer within its limits; a larger \
+              budget refused; rejected, gone"
+         (o.model <> "claude" && larger && gone)
+         (fun () -> Printf.sprintf "model %s, larger refused %b, gone %b" o.model larger gone));
+  (* llm/1's chat_for is for this machine's programs only *)
+  check "llmd: chat_for refused from another machine"
+    (match Llm.call l (Llm.Chat_for ("pc2", { Llm.chat with messages = [ Llm.user "x" ] })) with
+     | _ -> false
+     | exception Ipc.Remote_error (_, m) -> String.starts_with ~prefix:"not_allowed" m)
+    (fun () -> "answered");
   exit (if !failed = 0 then 0 else 1)

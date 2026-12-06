@@ -485,6 +485,7 @@ type t = {
   model : Llm.profile option;  (* its profile, for the prices *)
   max_tokens : int;            (* a task's budget: 0, none *)
   max_cost : float;
+  on_behalf : string;          (* "": this machine's use; else Chat_for that machine *)
   mutable yes_to_all : bool;
   mutable messages : Llm.message list;
   mutable tokens_in : int;
@@ -493,7 +494,7 @@ type t = {
 
 let create ?(profile = "") ?(services = [ "net" ]) ?(max_turns = 20)
     ?(trace_file = "/tmp/agent.trc") ?(yes_to_all = false) ?(warn = prerr_endline)
-    ?system ?(record = true) ?(extra = []) ?machine ?(max_tokens = 0) ?(max_cost = 0.) () =
+    ?system ?(record = true) ?(extra = []) ?machine ?(max_tokens = 0) ?(max_cost = 0.) ?(on_behalf = "") () =
   let llm = try Llm.connect () with Mynos.Error _ ->
     failwith "no language model service (llmd)" in
   let service_tools = List.concat_map (fun s ->
@@ -517,7 +518,7 @@ let create ?(profile = "") ?(services = [ "net" ]) ?(max_turns = 20)
       | Some m -> m.price_in = 0. && m.price_out = 0. | None -> true) then
     failwith "a budget in money needs the profile's prices (LLM_<NAME>_PRICE_IN, _PRICE_OUT)";
   { llm; profile; services; service_tools; package_tools; extra; record; sees; model;
-    max_tokens; max_cost;
+    max_tokens; max_cost; on_behalf;
     tools = List.map (fun t -> t.tool) extra @ own_tools
             @ (if sees then [ screenshot_tool ] else [])
             @ List.map (fun t -> t.ptool) package_tools
@@ -572,8 +573,8 @@ let run a ~emit ~confirm task =
       (messages, 1)
     end else begin
       if recording then Tracer.mark (Printf.sprintf "model call %d" n);
-      match Llm.call a.llm (Llm.Chat { Llm.chat with profile = a.profile; system = a.system;
-                                                     messages; tools = a.tools }) with
+      let c = { Llm.chat with profile = a.profile; system = a.system; messages; tools = a.tools } in
+      match Llm.call a.llm (if a.on_behalf = "" then Llm.Chat c else Llm.Chat_for (a.on_behalf, c)) with
       | exception Ipc.Remote_error (_, m) -> emit (Note m); (messages, 1)
       | exception Mynos.Error _ -> emit (Note "the language model service is not answering");
         (messages, 1)

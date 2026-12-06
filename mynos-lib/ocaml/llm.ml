@@ -61,6 +61,7 @@ type _ request =
   | Chat : chat -> answer request
   | Models : profile list request
   | Usage : usage list request
+  | Chat_for : string * chat -> answer request
 
 let usage_codec =
   Wire.(conv
@@ -161,7 +162,11 @@ module Protocol = struct
       request ~safe:true 3 "usage"
         "What each profile has used today (UTC: tokens in and out, the cost from its \
          prices) and its daily limits; first, all the profiles together."
-        Wire.unit (Wire.list usage_codec) ]
+        Wire.unit (Wire.list usage_codec);
+      request 4 "chat_for"
+        "A chat on another machine's behalf (agentd: a task that machine gave): counted \
+         as that machine's use and held to its limit; from this machine's programs only."
+        Wire.(pair (field "machine" string) (field "chat" chat_codec)) answer_codec ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -172,6 +177,7 @@ module Protocol = struct
     | Chat c -> Wire.write w Wire.int 1; Wire.write w chat_codec c
     | Models -> Wire.write w Wire.int 2
     | Usage -> Wire.write w Wire.int 3
+    | Chat_for (m, c) -> Wire.write w Wire.int 4; Wire.write w Wire.(pair string chat_codec) (m, c)
 
   let read_request r =
     match Wire.read r Wire.int with
@@ -179,6 +185,7 @@ module Protocol = struct
     | 1 -> Request (Chat (Wire.read r chat_codec))
     | 2 -> Request Models
     | 3 -> Request Usage
+    | 4 -> let m, c = Wire.read r Wire.(pair string chat_codec) in Request (Chat_for (m, c))
     | n -> raise (Wire.Error (Printf.sprintf "llm: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -186,6 +193,7 @@ module Protocol = struct
     | Chat _ -> answer_codec
     | Models -> Wire.list profile_codec
     | Usage -> Wire.list usage_codec
+    | Chat_for _ -> answer_codec
 end
 
 module I = Ipc.Make (Protocol)
