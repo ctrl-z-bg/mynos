@@ -89,12 +89,12 @@ let bar_cells = 30
 
 let progress_line got total =
   let total = max total got in
-  let filled = if total = 0 then bar_cells else got * bar_cells / total in
+  let filled = part got total bar_cells in
   (* the sizes padded: a shorter line ("1.3 MB" after "1012 KB") leaves
      nothing of the longer one *)
   Printf.sprintf "\r  [%s%s] %3d%%  %-20s"
     (String.make filled '=') (String.make (bar_cells - filled) ' ')
-    (if total = 0 then 100 else got * 100 / total)
+    (part got total 100)
     (size_text got ^ " of " ^ size_text total)
 
 (* an archive the server no longer has (404): the index read is older
@@ -108,7 +108,7 @@ let download ?progress url =
   let shown = ref (-1) and drawn = ref false in
   let report name total got =
     let total' = max total got in
-    let step = if total' = 0 then 100 else got * 100 / total' in
+    let step = part got total' 100 in
     if step <> !shown then begin
       shown := step;
       if console then begin
