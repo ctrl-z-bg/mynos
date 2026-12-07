@@ -91,14 +91,17 @@ let tree pid =
   below pid
 
 (* INT or STOP to processes, by sh's kill: the runtime of MyNOS 1.0.1 has no
-   primitive for it, and a program that names one does not start there (its
-   sh has no such kill either: nothing happens) *)
+   primitive for it, and a program that names one does not start there. Only
+   where sh knows them (the system has module Jobs): 1.0.1's sh would take
+   "-STOP" for a wrong pid, and kill the others *)
+let has_jobs = lazy (Sys.file_exists "/jobs.cmi")
 let signal name pids =
-  try
-    let cmd = Printf.sprintf "kill -%s %s" name
-        (String.concat " " (List.map string_of_int pids)) in
-    ignore (Mynos.wait (Mynos.spawn "ocamlrun" [| "ocamlrun"; "/sh.byte"; "-c"; cmd |]))
-  with Mynos.Error _ -> ()
+  if Lazy.force has_jobs then
+    try
+      let cmd = Printf.sprintf "kill -%s %s" name
+          (String.concat " " (List.map string_of_int pids)) in
+      ignore (Mynos.wait (Mynos.spawn "ocamlrun" [| "ocamlrun"; "/sh.byte"; "-c"; cmd |]))
+    with Mynos.Error _ -> ()
 
 let alive pid = match Mynos.process_info pid with Some { alive; _ } -> alive | None -> false
 let is_stopped pid = Mynos.process_flags pid land 0x400 <> 0
@@ -112,8 +115,11 @@ let read_reply s = Console.reply (Console.Read 0) s
 (* give waiting reads what there is (under the lock) *)
 let serve_reads c =
   let now = Mynos.uptime () in
-  c.pending <- List.filter (fun { chn; max; deadline; held; _ } ->
-      if held && not c.closed then true
+  c.pending <- List.filter (fun { chn; max; deadline; held; caller } ->
+      (* a read left by a program that ended (Ctrl-C) must not take the next
+         line typed *)
+      if caller > 0 && not (alive caller) then (reply chn (read_reply ""); false)
+      else if held && not c.closed then true
       else if Buffer.length c.input > 0 then begin
         let n = min max (Buffer.length c.input) in
         let s = Buffer.sub c.input 0 n in
@@ -165,7 +171,8 @@ let keys c s =
     let ch = s.[!i] in
     incr i;
     if c.pty && ch = '\003' && c.isig && c.foreground > 0 then kill_foreground ()
-    else if c.pty && ch = '\026' && c.isig && c.foreground > 0 then stop_foreground ()
+    else if c.pty && ch = '\026' && c.isig && c.foreground > 0 && Lazy.force has_jobs
+    then stop_foreground ()
     else if not c.pty || not c.canon then begin
       Buffer.add_char c.input ch;
       if c.pty && c.echo && ch >= ' ' then write c (String.make 1 ch)
