@@ -53,3 +53,8 @@ scroll-snap/   CSS Scroll Snap in a scroll container: scripts' scrolls, a new
                layout (with its scroll event), scroll-padding and
                scroll-margin; smooth scrolls, scrollend (YouTube's Shorts,
                mynos-3a9g.113)
+
+resize-observer/
+               ResizeObserver: an element whose size comes after
+               observe() (Gmail's docked windows, mynos-3a9g.122), the
+               content box with percentage paddings, the callbacks' order

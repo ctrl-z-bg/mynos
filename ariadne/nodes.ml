@@ -943,6 +943,15 @@ let flat_children (n : Dom.node) =
       (match find_slottables n with [] -> Dom.children n | l -> l)
     else Dom.children n
 
+(* an element's parent element in the flat tree: the slot it is assigned
+   to, a shadow root's host for its children, else its parent *)
+let flat_parent (n : Dom.node) =
+  match find_slot n, n.parent with
+  | Some slot, _ -> Some slot
+  | None, Some p when is_shadow_root p -> p.host
+  | None, Some p when is_element p -> Some p
+  | None, _ -> None
+
 (* a walk of the flat tree, as Dom.walk is of the node tree: enter (true:
    its children too), leave; an explicit stack (a slot's assigned nodes are
    not its children: no pointers to follow) *)

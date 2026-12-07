@@ -1228,7 +1228,113 @@ let stacking () =
     #sp{position:relative;z-index:0;width:300px;height:200px;background:#0000ff}</style>
     <div class=seq><div class=thumb></div><div class=box><div id=sp></div></div></div>|} in
   check "stacking: a context of z-index 0 in a rounded box of the flow, over an earlier positioned box"
-    (order d [ "#ff0000"; "#0000ff" ])
+    (order d [ "#ff0000"; "#0000ff" ]);
+  (* two positioned neighbours, nothing between them: each with its content *)
+  List.iter (fun (name, a, b) ->
+      let d = layout_of (Printf.sprintf {|<style>body{margin:0}.a{position:absolute;left:0;top:0;width:90px;height:90px}i{display:block;width:50px;height:50px}</style>
+        <div class=a style="background:#aa0000;%s"><i style="background:#aa1111"></i></div><div class=a style="background:#bb0000;%s"><i style="background:#bb1111"></i></div>|} a b) in
+      check ("stacking: two neighbours, each with its content: " ^ name) (order d [ "#aa0000"; "#aa1111"; "#bb0000"; "#bb1111" ]))
+    [ "auto, auto", "", ""; "3, 3", "z-index:3", "z-index:3"; "0, auto", "z-index:0", ""; "fixed, fixed", "position:fixed", "position:fixed";
+      "fixed, absolute", "position:fixed", ""; "absolute, fixed", "", "position:fixed";
+      "relative 3, absolute 3", "position:relative;z-index:3", "z-index:3"; "absolute 3, relative 3", "z-index:3", "position:relative;z-index:3" ];
+  (* Gmail's message window (mynos-3a9g.122): over the list's toolbar,
+     sticky, earlier in the tree and of its z-index; its Send row, fixed in
+     it, over its white, whatever clips between them *)
+  List.iter (fun css ->
+      let d = layout_of (Printf.sprintf {|<style>body{margin:0}.t{position:relative;height:500px}.sc{overflow:hidden auto;height:400px}
+        .bar{position:sticky;top:0;z-index:3;height:48px;background:#ff0000}.dw{position:absolute;left:0;top:0;width:100%%;height:100%%;z-index:3;overflow:hidden}
+        .w{background:#00ff00;height:300px}</style><div class=t><div style="%s"><div class=sc><div class=bar></div><div style="height:900px"></div></div></div></div>
+        <div class=dw><div class=w></div></div>|} css) in
+      check ("stacking: a window over a sticky bar of its z-index, earlier: " ^ css) (order d [ "#ff0000"; "#00ff00" ]))
+    [ ""; "overflow:hidden;border-radius:16px" ];
+  List.iter (fun (name, panel, after) ->
+      let d = layout_of (Printf.sprintf {|<style>body{margin:0}.dw{position:absolute;left:0;top:0;width:100%%;height:100%%;z-index:3;overflow:hidden}
+        .p{background:#fefefe;overflow:hidden;height:420px;%s}.x{position:relative;z-index:0;background:#0000ff;height:360px}
+        .s{position:fixed;bottom:16px;left:0;width:418px;height:60px;background:#ff0000}</style>
+        <div class=dw><div class=p><div class=x></div><div style="position:relative;z-index:1"><div class=s></div></div></div>%s</div>|} panel after) in
+      check ("stacking: a fixed box in a window, over the window's own: " ^ name)
+        (order d ([ "#fefefe"; "#0000ff"; "#ff0000" ] @ if after = "" then [] else [ "#00ff00" ])))
+    [ "plain", "", ""; "rounded", "border-radius:20px", ""; "rounded, scrolled", "border-radius:20px;overflow-y:auto", "";
+      "a rounded context", "border-radius:20px;position:relative;z-index:0", "";
+      "under a later box of a higher z-index there", "", "<div style='position:absolute;top:0;z-index:2;width:9px;height:9px;background:#00ff00'></div>" ]
+
+(* what a click finds: the box painted last there. A message's window, its
+   Send row fixed in it, among contexts sorted and numbered or not (seal) *)
+let clicks () =
+  let at html pts =
+    let doc = Html.parse html in
+    let sheets = List.concat_map (function
+        | Style.Inline_sheet (t, media) -> [ Style.parse_sheet ?media t ]
+        | Style.Linked _ | Style.Linked_text _ -> []) (Style.sources doc) in
+    let page = Layout.layout ~width:800 ~height:600 (Style.compute ~width:800 ~height:600 sheets doc) doc in
+    List.map (fun (x, y) -> match Layout.element_at () page ~x ~y with
+        | Some n -> Option.value (Dom.attr n "id") ~default:(Dom.name n) | None -> "-") pts in
+  let window ~send ~extra = Printf.sprintf {|<style>body{margin:0}#list{position:relative;height:600px}#bar{position:sticky;top:0;z-index:3;height:48px}
+    #dw{position:absolute;left:0;top:0;width:100%%;height:100%%;z-index:3;overflow:hidden}#w{position:relative;height:600px;width:400px}
+    #text{position:relative;z-index:0;height:590px}#send{position:fixed;left:0;bottom:16px;width:300px;height:60px;%s}</style>
+    <div id=list><div id=bar>bar</div><div>%s</div></div>
+    <div id=dw><div id=w>%s<div id=text></div><div style="position:relative;z-index:1"><div id=send><b id=b>Send</b></div></div></div></div>|}
+      send (String.concat "" (List.init 40 (fun i -> Printf.sprintf "<p style='position:relative;z-index:%d'>%d</p>" (i mod 3) i))) extra in
+  List.iter (fun (name, extra) ->
+      check ("clicks: a fixed row in a window, " ^ name)
+        (at (window ~send:"" ~extra) [ (200, 560); (5, 535); (200, 300); (200, 20) ] = [ "send"; "b"; "text"; "text" ]))
+    [ "in order", ""; "among z-indexes out of order",
+                      "<i style='position:absolute;z-index:5;left:700px;top:0'>x</i><i style='position:absolute;z-index:-1'>y</i>" ];
+  check "clicks: a fixed row that takes none, what is under it"
+    (at (window ~send:"pointer-events:none" ~extra:"") [ (200, 560) ] = [ "text" ])
+
+(* a table's columns (CSS Tables 3, distributing the width): the room left
+   to the columns with no width; a cell no narrower than its content *)
+let table_widths () =
+  let widths ?(css = "") cells =
+    let doc = Html.parse (Printf.sprintf {|<style>body{margin:0}table{width:450px;border-collapse:collapse;%s}td{padding:0;height:20px}
+      i{display:inline-block;width:28px;height:9px}</style><table><tr>%s</tr></table>|} css cells) in
+    let sheets = List.concat_map (function
+        | Style.Inline_sheet (t, media) -> [ Style.parse_sheet ?media t ]
+        | Style.Linked _ | Style.Linked_text _ -> []) (Style.sources doc) in
+    let page = Layout.layout ~width:800 ~height:600 (Style.compute ~width:800 ~height:600 sheets doc) doc in
+    let idx = Layout.index page in
+    let out = ref [] in
+    Dom.walk ~enter:(fun n -> if Dom.is_html n "td" then
+                        Option.iter (fun (r : Layout.rect) -> out := r.rw :: !out) (Layout.element_box idx n); true) ~leave:ignore doc;
+    List.rev !out in
+  let check name got want =
+    if got <> want then Printf.printf "table widths: %s: %s\n" name (String.concat " " (List.map string_of_int got));
+    check ("table widths: " ^ name) (got = want) in
+  check "a column with no width takes the room (Gmail's title), its buttons' as wide as they are"
+    (widths "<td>New<td style='width:60px;padding:0 12px 0 4px;white-space:nowrap'><i></i><i></i><i></i>") [ 350; 100 ];
+  check "a length wider than its content" (widths "<td>New<td style='width:120px'><i></i>") [ 330; 120 ];
+  check "a percentage" (widths "<td style='width:20%'><i></i><td>New") [ 90; 360 ];
+  check "lengths alone share it" (widths "<td style='width:50px'><td style='width:100px'>") [ 150; 300 ];
+  check "table-layout: fixed, a cell's own width" (widths ~css:"table-layout:fixed" "<td>New<td style='width:60px;white-space:nowrap'><i></i><i></i><i></i>") [ 390; 60 ]
+
+(* clip-path: inset(), and a caret on a line break (Gmail's message window) *)
+let compose_bits () =
+  let lay html =
+    let doc = Html.parse ("<style>body{margin:0}</style>" ^ html) in
+    let sheets = List.concat_map (function
+        | Style.Inline_sheet (t, media) -> [ Style.parse_sheet ?media t ]
+        | Style.Linked _ | Style.Linked_text _ -> []) (Style.sources doc) in
+    (doc, Layout.layout ~width:800 ~height:600 (Style.compute ~width:800 ~height:600 sheets doc) doc) in
+  let has d what = let n = String.length what in
+    let rec find i = i + n <= String.length d && (String.sub d i n = what || find (i + 1)) in find 0 in
+  let row css = Layout.dump ~deep:true (snd (lay (Printf.sprintf {|<div style="width:100px;height:20px;background:#eeeeee;%s">
+    <div style="width:20px;height:30px;background:#ff0000"></div><div style="width:20px;height:20px;background:#0000ff"></div></div>|} css))) in
+  let d = row "" in
+  check "clip-path: none: what overflows is drawn" (has d "20x30 #ff0000" && has d "20x20 #0000ff");
+  let d = row "clip-path:inset(-100vh -100vw 0 -100vw)" in
+  check "clip-path: inset(): cut at the bottom, the rest whole" (has d "20x20 #ff0000" && has d "100x20 #eeeeee" && not (has d "#0000ff"));
+  let d = row "clip-path:inset(5px 85px 0 10%)" in
+  check "clip-path: inset(): each side, a percentage" (has d "10,5 5x15 #ff0000" && has d "10,5 5x15 #eeeeee" && not (has d "#0000ff"));
+  let caret html =
+    let doc, page = lay html in
+    let brs = ref [] in
+    Dom.walk ~enter:(fun n -> if Dom.is_html n "br" then brs := n :: !brs; true) ~leave:ignore doc;
+    List.rev_map (fun br -> Layout.caret_rect page br 0) !brs in
+  check "caret: on the line break alone in an empty paragraph"
+    (caret "<div style='min-height:85px;line-height:20px;padding:7px'><div><br></div></div>" = [ Some (7, 7, 20) ]);
+  check "caret: on a second line break, a line down"
+    (caret "<div style='line-height:20px'><br><br></div>" = [ Some (0, 0, 20); Some (0, 20, 20) ])
 
 (* ::before and ::after of a flex or grid container: its first and last
    items (CSS Flexbox 4, CSS Grid 6: generated boxes are children as any),
@@ -1607,6 +1713,9 @@ let () =
     xml ();
     cookies ();
     stacking ();
+    clicks ();
+  table_widths ();
+  compose_bits ();
     atomic_contexts ();
     snapping ();
     nowrap ();

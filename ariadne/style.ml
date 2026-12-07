@@ -131,6 +131,7 @@ type t = {
   mutable scroll_y : bool;            (* ... down *)
   mutable scrollable_y : bool;        (* overflow-y hidden, auto or scroll: a scrollable overflow value in the block axis *)
   mutable clipped : bool;             (* clip: rect(...), clip-path: inset(50%): not shown *)
+  mutable clip_inset : length array option;   (* clip-path: inset(): from the border box's top, right, bottom, left (its round: not applied) *)
   mutable vertical_align : string;     (* a keyword; "length": va_len's *)
   mutable va_len : length;            (* vertical-align's length or percentage (of the line height): raised by it *)
   (* flexbox *)
@@ -224,7 +225,7 @@ let initial () = {
   min_height = Auto; max_height = Auto; border_box = false; visible = true; pointer_events = true; cursor = "auto"; text_overflow = None;
   list_style = "disc"; custom = Smap.empty; custom_from = Smap.empty; custom_own = [];
   clear = "none"; inset = Array.make 4 Auto; overflow_clip = false; overflow_bfc = false; scroll_x = false; scroll_y = false; scrollable_y = false;
-  clipped = false; vertical_align = "baseline"; va_len = Len (0., 0.);
+  clipped = false; clip_inset = None; vertical_align = "baseline"; va_len = Len (0., 0.);
   flex_direction = "row"; flex_wrap = false; justify = "normal"; align_items = "normal";
   align_self = "auto"; flex_grow = 0.; flex_shrink = 1.; flex_basis = Auto; order = 0;
   basis_content = false; basis_kw = ""; width_kw = ""; height_kw = ""; wrap_reverse = false; align_content = "normal"; scope = 0;
@@ -1492,8 +1493,14 @@ let rec apply ctx (s : t) (parent : t) name (v : cv list) =
   | "clip-path" ->
     (match List.filter (fun c -> c <> Tok Whitespace) v with
      | [ Func ("inset", [ Tok (Percentage p) ]) ] when p >= 50. -> s.clipped <- true
-     | [ Func ("inset", _) ] -> ()
-     | _ -> if ident v = Some "none" then s.clipped <- false)
+     | [ Func ("inset", a) ] ->
+       (* (CSS Masking 1, CSS Shapes 1: one to four offsets, then round) *)
+       let rec offsets = function p :: r when ident p <> Some "round" -> p :: offsets r | _ -> [] in
+       (match four (List.map (length ctx) (offsets (parts a))) with
+        | Some ls when Array.for_all (function Some (Len _) -> true | _ -> false) ls ->
+          s.clipped <- false; s.clip_inset <- Some (Array.map Option.get ls)
+        | _ -> ())
+     | _ -> if ident v = Some "none" then (s.clipped <- false; s.clip_inset <- None))
   | "vertical-align" ->
     (match ident v with
      | Some a -> s.vertical_align <- a
