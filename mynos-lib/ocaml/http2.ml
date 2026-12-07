@@ -66,7 +66,9 @@ type conn = {
   mutable unacked_conn : int;
 }
 
-let usable c = c.closed = None && c.goaway = None && c.next_id < 0x7fff0000
+(* (ids under 2^30, not 2^31: on the i386 an int stops there, and 0x7fff0000
+   was negative: no connection was ever usable) *)
+let usable c = c.closed = None && c.goaway = None && c.next_id < 0x3fff0000
 
 (* ---- frames out ---- *)
 let be32 b v = Buffer.add_char b (Char.chr ((v lsr 24) land 255)); Buffer.add_char b (Char.chr ((v lsr 16) land 255));
@@ -78,7 +80,7 @@ let frame ty flags sid payload =
   Buffer.add_char b (Char.chr ((n lsr 16) land 255)); Buffer.add_char b (Char.chr ((n lsr 8) land 255));
   Buffer.add_char b (Char.chr (n land 255));
   Buffer.add_char b (Char.chr ty); Buffer.add_char b (Char.chr flags);
-  be32 b (sid land 0x7fffffff);
+  be32 b sid;
   Buffer.add_string b payload;
   Buffer.contents b
 
@@ -103,7 +105,19 @@ let fail_all c why =
       Condition.broadcast c.cond)
 
 (* ---- frames in (under the reading role; [m] taken for the shared state) ---- *)
-let get32 s i = (Char.code s.[i] lsl 24) lor (Char.code s.[i + 1] lsl 16) lor (Char.code s.[i + 2] lsl 8) lor Char.code s.[i + 3]
+(* 32 bits; on the i386, whose ints have 31, a number from 2^30 is the largest
+   int (a window, a limit of streams, GOAWAY's last one: "as many as you like") *)
+let get32 s i =
+  if Sys.int_size < 32 && Char.code s.[i] >= 0x40 then max_int
+  else (Char.code s.[i] lsl 24) lor (Char.code s.[i + 1] lsl 16) lor (Char.code s.[i + 2] lsl 8) lor Char.code s.[i + 3]
+
+(* 31 bits, the first one not looked at (a stream's id, a window's increment) *)
+let get31 s i =
+  if Sys.int_size < 32 && Char.code s.[i] land 0x7f >= 0x40 then max_int
+  else ((Char.code s.[i] land 0x7f) lsl 24) lor (Char.code s.[i + 1] lsl 16) lor (Char.code s.[i + 2] lsl 8) lor Char.code s.[i + 3]
+
+(* a window and what is added to it, not past the largest int *)
+let add a b = if b > 0 && a > max_int - b then max_int else a + b
 
 let header_block_done c sid block end_stream =
   let fields = try Hpack.decode c.dec block with Hpack.Error m -> fail_all c ("HTTP/2: " ^ m); [] in
@@ -135,7 +149,7 @@ let settings_in c payload =
           (* (a new initial window: the open streams' moved by the difference, 6.9.2) *)
           let d = v - c.peer_initial_window in
           c.peer_initial_window <- v;
-          Hashtbl.iter (fun _ (st : stream) -> st.send_window <- st.send_window + d) c.streams
+          Hashtbl.iter (fun _ (st : stream) -> st.send_window <- add st.send_window d) c.streams
         | 0x5 -> c.peer_max_frame <- v
         | _ -> ()
       done;
@@ -191,18 +205,18 @@ let process_frame c ty flags sid payload =
   end else if ty = t_ping then begin
     if flags land f_ack = 0 then acks := frame t_ping f_ack 0 payload :: !acks
   end else if ty = t_goaway then begin
-    let last = if String.length payload >= 4 then get32 payload 0 land 0x7fffffff else 0 in
+    let last = if String.length payload >= 4 then get31 payload 0 else 0 in
     Mutex.protect c.m (fun () ->
         c.goaway <- Some last;
         Hashtbl.iter (fun id st ->
             if id > last && not st.ended && st.reset = None then (st.retry <- true; st.reset <- Some "HTTP/2: GOAWAY")) c.streams;
         Condition.broadcast c.cond)
   end else if ty = t_window then begin
-    let inc = if String.length payload >= 4 then get32 payload 0 land 0x7fffffff else 0 in
+    let inc = if String.length payload >= 4 then get31 payload 0 else 0 in
     Mutex.protect c.m (fun () ->
-        (if sid = 0 then c.send_window <- c.send_window + inc
+        (if sid = 0 then c.send_window <- add c.send_window inc
          else match Hashtbl.find_opt c.streams sid with
-           | Some st -> st.send_window <- st.send_window + inc
+           | Some st -> st.send_window <- add st.send_window inc
            | None -> ());
         Condition.broadcast c.cond)
   end else if ty = t_push then
@@ -225,7 +239,7 @@ let read_once c =
                              !pos + 9 + len <= n) do
       let len = (Char.code s.[!pos] lsl 16) lor (Char.code s.[!pos + 1] lsl 8) lor Char.code s.[!pos + 2] in
       let ty = Char.code s.[!pos + 3] and flags = Char.code s.[!pos + 4] in
-      let sid = get32 s (!pos + 5) land 0x7fffffff in
+      let sid = get31 s (!pos + 5) in
       let payload = String.sub s (!pos + 9) len in
       pos := !pos + 9 + len;
       acks := !acks @ process_frame c ty flags sid payload
