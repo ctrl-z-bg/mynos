@@ -161,14 +161,29 @@ struct qt { int i; long long live, now; };
 static struct qt * qts;
 static int nqt;
 
-#ifdef PROF          /* (build/replay's quickjs-prof.c: a sampler, on Linux) */
+#ifdef PROF          /* (build/replay's quickjs-prof.c, or prof-v8.cc: a sampler, on Linux) */
 void js_prof_start(void);
 extern int js_prof_on;        /* (a request of JSD_OVER ms or more, live: sampled) */
 void js_prof_dump(const char * name);
+#ifdef V8ENGINE
+extern int js_prof_request;
+#else
 void js_prof_rt(void * rt);
 void * JS_NewRuntime(void);
 void * rr_JS_NewRuntime(void) { void * rt = JS_NewRuntime(); js_prof_rt(rt); return rt; }
 #endif
+#endif
+
+/* JSD_TRACE: a file with each request, DOM call and clock read, to compare
+   two replays that should be the same */
+static FILE * tracef;
+static void trace(const char * k, long long a, const char * b, uint32_t n)
+{
+  if (!tracef) return;
+  fprintf(tracef, "%s %lld ", k, a);
+  for (uint32_t i = 0; i < n && i < 200; i++) fputc(b[i] >= 32 && b[i] < 127 ? b[i] : '.', tracef);
+  fputc('\n', tracef);
+}
 
 static uint32_t hash(const char * b, uint32_t n)
 {
@@ -206,6 +221,7 @@ static void load(void)
     if (ev[i].e.type == 'S') { ev[i].h = hash(ev[i].b, ev[i].e.len); ev[i].next = heads[ev[i].h % HN]; heads[ev[i].h % HN] = i; }
   qts = calloc((size_t)nev + 1, sizeof *qts);
   setvbuf(stdout, NULL, _IOLBF, 0);
+  if (getenv("JSD_TRACE")) tracef = fopen(getenv("JSD_TRACE"), "w");
   printf("%d events, %lu KB\n", nev, (unsigned long)(size >> 10));
 }
 
@@ -346,10 +362,14 @@ int rr_mynos_recv(int ch, mynos_msg_t ** m, unsigned int flags, unsigned int tim
   if (ch == 1) {
     give(m, pos);
     curq = pos; q_stub = stub_ns;
+    trace("Q", pos, ev[pos].b, ev[pos].e.len);
 #ifdef PROF
     {
       const char * o = getenv("JSD_OVER");
       int i = curq + 1;
+#ifdef V8ENGINE
+      js_prof_request = curq;
+#endif
       while (i < nev && ev[i].e.type != 'A' && ev[i].e.type != 'Q') i++;
       js_prof_on = i < nev && ev[i].e.t - ev[curq].e.t >= (o ? atol(o) : 0) * 1000000LL;
     }
@@ -359,6 +379,7 @@ int rr_mynos_recv(int ch, mynos_msg_t ** m, unsigned int flags, unsigned int tim
   }
   int64_t t = real_ns();
   uint32_t h = hash(asked, asked_len);
+  trace("S", pos, asked, asked_len);
   int i, at = -1, old = -1, r;
   calls++;
   for (i = pos + 1; i < nev && ev[i].e.type == 'C'; i++) ;
@@ -405,6 +426,7 @@ static int clock_of(int k, struct timespec * t)
   if (last_clock[k] <= 1000000)
     for (int i = 0; i < nev; i++) if (ev[i].e.type == 'C' && (int)ev[i].e.len == k) { last_clock[k] = ev[i].e.t; break; }
   t->tv_sec = last_clock[k] / 1000000000LL; t->tv_nsec = last_clock[k] % 1000000000LL;
+  if (mine()) { char c[4] = { 'C', (char)(k < 10 ? '0' + k : 'a' + k - 10), 0 }; trace(c, last_clock[k], "", 0); }
   return 0;
 }
 int rr_clock_gettime(clockid_t id, struct timespec * t) { return clock_of((int)id & 7, t); }

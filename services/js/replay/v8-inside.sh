@@ -43,4 +43,9 @@ L="-L$tree/mynos-lib/lib -lmynos"
 one jsd-v8-rec.full "$o/jsd-v8-rec.o $o/rec.o $wc" "$L" "$m"; $t-strip -o $stage/jsd-v8-rec $stage/jsd-v8-rec.full; rm $stage/jsd-v8-rec.full
 one jsd-v8-replay.full "$o/jsd-v8-rep.o $o/rep.o $wc" "$L" "$m"; $t-strip -o $stage/jsd-v8-replay $stage/jsd-v8-replay.full; rm $stage/jsd-v8-replay.full
 one jsd-v8-replay-linux "$o/jsd-v8-rep.o $o/rep.o $o/wire.o $wc" "" ""
-ls -l $stage/jsd-v8-re*
+# (and with a sampler: prof-v8.cc)
+objcopy $(names "$rep") --redefine-sym _ZN2v87Isolate3NewERKNS0_12CreateParamsE=rr_isolate_new $o/jsd-v8.o $o/jsd-v8-prof.o
+$t-gcc -O2 -g -Wall -DV8ENGINE -DREPLAY -DPROF -I$tree/mynos-lib/include -c /mynos/services/js/replay/rr.c -o $o/repprof.o
+$t-g++ -std=gnu++20 -O2 -g -Wall -fno-exceptions -fno-rtti $defs $incs -c /mynos/services/js/replay/prof-v8.cc -o $o/prof-v8.o
+one jsd-v8-prof-linux "$o/jsd-v8-prof.o $o/repprof.o $o/prof-v8.o $o/wire.o $wc" "" ""
+ls -l $stage/jsd-v8-re* $stage/jsd-v8-prof-linux

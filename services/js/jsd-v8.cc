@@ -35,6 +35,7 @@
 #include <pthread.h>
 #include <sys/random.h>
 #include <atomic>
+#include <chrono>
 #include <algorithm>
 #include <string>
 #include <vector>
@@ -421,10 +422,16 @@ static void prof_tick(void)
 
 /* the collector's time (its callbacks before and after) */
 static long long gc_total_us, gc_began;
-static void gc_before(v8::Isolate *, v8::GCType, v8::GCCallbackFlags) { gc_began = now_us(); }
+/* (not now_us: a replay, services/js/replay, gives jsd's clock reads back
+   in order, and collections do not come at the same points each time) */
+static long long gc_now(void)
+{
+  return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+static void gc_before(v8::Isolate *, v8::GCType, v8::GCCallbackFlags) { gc_began = gc_now(); }
 static void gc_after(v8::Isolate *, v8::GCType, v8::GCCallbackFlags)
 {
-  if (gc_began) gc_total_us += now_us() - gc_began;
+  if (gc_began) gc_total_us += gc_now() - gc_began;
   gc_began = 0;
 }
 
