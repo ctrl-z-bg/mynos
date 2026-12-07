@@ -194,18 +194,18 @@ long region_reserve(vaddr_t hint, vaddr_t size, int how, int state, int prot)
     }
     if (rg_insert(MAP, first, npages, state, prot, 0) < 0)
       return how == RC_FIXED ? RC_EEXIST : RC_ENOMEM;
-    return (long)((vaddr_t)first << 12);
+    return (long)first;
   }
   /* a hint: there if it is free, else anywhere */
   hint &= ~(vaddr_t)(PAGE_SIZE - 1);
   if (hint && userRange(hint, size, &first, &npages) == 0 &&
       rg_insert(MAP, first, npages, state, prot, 0) == 0)
-    return (long)((vaddr_t)first << 12);
+    return (long)first;
   if (size > ((vaddr_t)USERMAXPAGE << 12)) return RC_ENOMEM;
   npages = (uint32_t)((size + PAGE_SIZE - 1) >> 12);
   first = rg_alloc(MAP, npages, state, prot, 0);
   if (first < USERMINPAGE) return RC_ENOMEM;
-  return (long)((vaddr_t)first << 12);
+  return (long)first;
 }
 
 long region_change(int op, vaddr_t addr, vaddr_t size, int prot)
@@ -296,27 +296,53 @@ void region_forkDrop(pid_t child)
   }
 }
 
-/* the native call 43: MyNOS's own (mynos.h's MYNOS_REGION_*): reserve
-   returns the first page's number; the others 0. Errors: MYNOS_ERR_* */
+/* the native call 43: MyNOS's own (mynos.h's MYNOS_REGION_*), the
+   regions' mechanism; Linux's memory calls are libmynos's functions over
+   it (mynos-lib/src/linux.c), never the kernel's. op, and its arguments:
+     RESERVE  hint, size, flags (FIXED: there or not at all; REPLACE: there,
+              what was there released, in the same call): the first page's
+              number
+     COMMIT   addr, size, prot: reserved or committed pages usable
+     DECOMMIT addr, size: back to reserved, their frames freed
+     PROTECT  addr, size, prot: committed pages given prot; reserved ones
+              only none (they stay reserved)
+     DISCARD  addr, size: contents dropped, zeros at the next touch
+     RELEASE  addr, size, flags (ANY: the free pages among them let be)
+     INHERIT  addr, size, inherit: whether a child gets them (fork)
+     QUERY    addr, size: 0 if every page is in a region, else FULL
+   0 (RESERVE: the page), or MYNOS_ERR_*: FULL (no room, or pages not
+   mapped), BUSY (FIXED on taken pages), DENY (a file's pages opened
+   read-only made writable), INVALID (anything else) */
 long _mynos_syscall_region(uint32_t op, unsigned long a, unsigned long b, unsigned long c)
 {
+  const unsigned long prots = MYNOS_PROT_READ | MYNOS_PROT_WRITE | MYNOS_PROT_EXEC;
   long r;
-  if (op != MYNOS_REGION_RESERVE && op != MYNOS_REGION_DECOMMIT &&
-      op != MYNOS_REGION_DISCARD && op != MYNOS_REGION_RELEASE &&
-      (c & ~(unsigned long)(MYNOS_PROT_READ | MYNOS_PROT_WRITE | MYNOS_PROT_EXEC)))
-    return MYNOS_ERR_INVALID;
   switch (op) {
   case MYNOS_REGION_RESERVE:
-    if (c & ~(unsigned long)MYNOS_REGION_FIXED) return MYNOS_ERR_INVALID;
-    r = region_reserve(a, b, (c & MYNOS_REGION_FIXED) ? RC_FIXED : RC_ANYWHERE,
-                       RG_RESERVED, 0);
-    if (r > 0) return (long)((vaddr_t)r >> 12);
+    if (c & ~(unsigned long)(MYNOS_REGION_FIXED | MYNOS_REGION_REPLACE) ||
+        (c & MYNOS_REGION_FIXED && c & MYNOS_REGION_REPLACE))
+      return MYNOS_ERR_INVALID;
+    r = region_reserve(a, b, (c & MYNOS_REGION_FIXED) ? RC_FIXED :
+                       (c & MYNOS_REGION_REPLACE) ? RC_REPLACE : RC_ANYWHERE, RG_RESERVED, 0);
+    if (r > 0) return r;                /* (its first page) */
     break;
-  case MYNOS_REGION_COMMIT:   r = region_change(RC_COMMIT, a, b, (int)c); break;
+  case MYNOS_REGION_COMMIT:
+    if (c & ~prots) return MYNOS_ERR_INVALID;
+    r = region_change(RC_COMMIT, a, b, (int)c);
+    break;
   case MYNOS_REGION_DECOMMIT: r = region_change(RC_DECOMMIT, a, b, 0); break;
-  case MYNOS_REGION_PROTECT:  r = region_change(RC_PROTECT, a, b, (int)c); break;
+  case MYNOS_REGION_PROTECT:
+    if (c & ~prots) return MYNOS_ERR_INVALID;
+    /* (none: reserved pages may be among them, and stay so) */
+    r = region_change(c ? RC_PROTECT : RC_MPROTECT, a, b, (int)c);
+    break;
   case MYNOS_REGION_DISCARD:  r = region_change(RC_DISCARD, a, b, 0); break;
-  case MYNOS_REGION_RELEASE:  r = region_release(a, b, 1); break;
+  case MYNOS_REGION_RELEASE:
+    if (c & ~(unsigned long)MYNOS_REGION_ANY) return MYNOS_ERR_INVALID;
+    r = region_release(a, b, !(c & MYNOS_REGION_ANY));
+    break;
+  case MYNOS_REGION_INHERIT:  r = region_change(c ? RC_DOFORK : RC_DONTFORK, a, b, 0); break;
+  case MYNOS_REGION_QUERY:    r = region_change(RC_CHECK, a, b, 0); break;
   default: return MYNOS_ERR_INVALID;
   }
   if (r == RC_ENOMEM) return MYNOS_ERR_FULL;

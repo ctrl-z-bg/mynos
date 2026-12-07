@@ -158,13 +158,10 @@ void _mynos_native_call(struct frame * f)
 
 /* ---- Linux's calls (AArch64's numbers) ---- */
 
-extern void * _linux_syscall_mmap(void * args);
 extern long _linux_syscall_lseek(int fd, long offset, uint32_t whence);
 extern int _linux_syscall_fork(), _linux_syscall_read(), _linux_syscall_write();
 extern int _linux_syscall_open(), _linux_syscall_close();
 extern int _linux_syscall_getpid(), _linux_syscall_getppid();
-extern int _linux_syscall_munmap(), _linux_syscall_mprotect(), _linux_syscall_mremap();
-extern int _linux_syscall_madvise();
 extern int _linux_syscall_writev(), _linux_syscall_kill(), _linux_syscall_tgkill();
 extern int _linux_syscall_nosignals(), _linux_syscall_uname(), _linux_syscall_wait4();
 extern int _linux_syscall_getrandom(), _linux_syscall_ioctl(), _linux_syscall_getuid();
@@ -176,13 +173,6 @@ extern void _linux_syscall_exit(int), _linux_syscall_exit_thread(int);
 extern int _linux_syscall_NOTIMPLEMENTED(uint32_t syscall_id);
 extern long arch_clone(long flags, long stack, long ptid, long ctid, long tls);
 
-static long l_mmap(long addr, long len, long prot, long flags, long fd, long off)
-{
-  struct {
-    unsigned long * start; unsigned long length; int prot, flags, fd; long offset;
-  } a = { (unsigned long *)addr, len, prot, flags, fd, off >> 12 };
-  return (long)_linux_syscall_mmap(&a);
-}
 
 /* openat: paths are absolute or the process's own (no directories in
    the kernel) */
@@ -297,10 +287,9 @@ static const struct { int n; call_t f; int wide; } linux_calls[] = {
   { 174, C(_linux_syscall_getuid) }, { 175, C(_linux_syscall_getuid) },
   { 176, C(_linux_syscall_getuid) }, { 177, C(_linux_syscall_getuid) },
   { 178, C(_linux_syscall_gettid) },
-  { 214, C(l_brk), 1 }, { 215, C(_linux_syscall_munmap) },
-  { 216, C(_linux_syscall_mremap) }, { 220, C(l_clone) },
-  { 222, C(l_mmap), 1 }, { 226, C(_linux_syscall_mprotect) },
-  { 233, C(_linux_syscall_madvise) },
+  { 214, C(l_brk), 1 }, { 220, C(l_clone) },
+  /* (munmap 215, mremap 216, mmap 222, mprotect 226, madvise 233:
+     libmynos's, over native call 43: not the kernel's) */
   { 260, C(_linux_syscall_wait4) }, { 278, C(_linux_syscall_getrandom) },
 };
 

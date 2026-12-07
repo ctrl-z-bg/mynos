@@ -79,8 +79,17 @@ int mynos_regionDiscard(void * addr, unsigned long size) {
   return __mynos_syscall(43, MYNOS_REGION_DISCARD, (long)addr, (long)size, 0, 0);
 }
 
-int mynos_regionRelease(void * addr, unsigned long size) {
-  return __mynos_syscall(43, MYNOS_REGION_RELEASE, (long)addr, (long)size, 0, 0);
+int mynos_regionRelease(void * addr, unsigned long size, int flags) {
+  return __mynos_syscall(43, MYNOS_REGION_RELEASE, (long)addr, (long)size, flags, 0);
+}
+
+int mynos_regionInherit(void * addr, unsigned long size, int inherit) {
+  return __mynos_syscall(43, MYNOS_REGION_INHERIT, (long)addr, (long)size, inherit != 0, 0);
+}
+
+int mynos_regionMapped(void * addr, unsigned long size) {
+  long r = __mynos_syscall(43, MYNOS_REGION_QUERY, (long)addr, (long)size, 0, 0);
+  return r == 0 ? 1 : r == MYNOS_ERR_FULL ? 0 : (int)r;
 }
 
 /* a process's statistics (native 38) */

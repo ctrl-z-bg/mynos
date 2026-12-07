@@ -99,7 +99,7 @@ to 422, and few.
 
 ## D.3 The calls
 
-The kernel answers the 55 call numbers below. Every other number gets
+The kernel answers the 49 call numbers below. Every other number gets
 `-ENOSYS` (D.5).
 
 **Processes.**
@@ -125,16 +125,10 @@ There is no `execve`: a program starts another with the native `spawn`
 run by MyNOS's shell, `sh -c`, and waited for; OCaml's `Sys.command`
 goes through it.
 
-**Memory.**
-
-| No. | Call | On MyNOS |
-|---|---|---|
-| 192 | `mmap2` | anonymous memory, a region of the process's map (B.5): `PROT_NONE` reserves it (no access, no memory), a protection commits it (fresh, zeroed pages, allocated on first use); the address a hint, `MAP_FIXED` and `MAP_FIXED_NOREPLACE` as Linux; file and offset ignored; `-ENOMEM` when there is no room; writable and executable at once allowed, as Linux (B.5). A file is mapped by libmynos, through the external pager (B.14), before the call is made |
-| 90 | `mmap` | the same, with the arguments in a structure in the caller's memory (the old i386 form) |
-| 91 | `munmap` | gives the pages back, any part of any mappings |
-| 125 | `mprotect` | the protection, enforced as Linux's (read-only, no access, never executed on x86-64 and AArch64; writable and executable at once allowed; B.5); a reservation given access is committed, committed pages made `PROT_NONE` keep their contents; a file opened read-only made writable, `-EACCES` |
-| 219 | `madvise` | `MADV_DONTNEED`, `MADV_FREE` drop the contents; `MADV_DONTFORK`, `MADV_DOFORK`; other advice accepted |
-| 163 | `mremap` | `-ENOMEM`: a mapping never grows or moves, so musl's `realloc` allocates anew and copies, as on Linux when a mapping cannot grow; `-EFAULT` where nothing is mapped |
+**Memory.** None: `mmap`, `munmap`, `mprotect`, `madvise` and `mremap`
+are libmynos's functions over native call 43, the kernel's regions (D.4,
+B.5); MyNOS is a microkernel, and Linux's memory semantics are policy,
+not the kernel's.
 
 There is no `brk` (45): it fails with `-ENOSYS`, and musl's `malloc`
 falls back to `mmap`. Zeroed pages are a requirement, not a courtesy:
@@ -295,6 +289,43 @@ statistics, native 38, less every process's pages), `prctl`'s
 `sched_getscheduler`, `sched_getparam` and `pthread_getschedparam`
 (`SCHED_OTHER`, priority 0). `mynos.mk` names the object with
 `-u __mynos_linux_calls`, as stdio's (mynos-85zk.2.2).
+
+**Memory is the library's too** (mynos-85zk.2.3). `linux.c` gives
+`mmap` (mmap2), `munmap`, `mprotect`, `madvise`, `posix_madvise` and
+`mremap`, and musl's internal `__mmap`, `__munmap`, `__mprotect`,
+`__madvise` and `__mremap`, which its `malloc` and `pthread_create`
+call. They work over the kernel's regions, native call 43 (B.5), which
+is the mechanism; Linux's meanings are these functions':
+- `PROT_NONE` reserves (addresses, no access, no memory), and a
+  protection commits (zeroed pages at their first touch).
+- The address is a hint; `MAP_FIXED` replaces what is there, in one
+  native call; `MAP_FIXED_NOREPLACE` refuses taken pages (`EEXIST`).
+- `mprotect` gives a reservation access; `PROT_NONE` keeps committed
+  pages' contents. Read-only, no access and never executed are enforced
+  by the kernel (B.5); a file opened read-only made writable is
+  `EACCES`.
+- `madvise`'s `MADV_DONTNEED` and `MADV_FREE` drop the contents,
+  `MADV_DONTFORK` and `MADV_DOFORK` choose what a child gets, and the
+  other advice is a hint for mapped pages (`ENOMEM` if not).
+- `munmap` gives any part of any mappings back, free pages let be.
+- `mremap` shrinks in place, but never grows or moves (`ENOMEM`: musl's
+  `realloc` copies), and answers `EFAULT` where nothing is mapped.
+
+A file's mapping stays `fileio.c`'s (through pagerd, B.14), which calls
+these for anonymous memory.
+
+musl makes two memory calls with the system call instruction itself,
+which no function could replace; `linux.c` replaces the functions they
+are in:
+- `__unmapself`, by which a detached thread that ends gives its stack
+  back: the native release, then the thread's exit, in assembly for each
+  architecture.
+- `__init_tls`, which lays out the main thread's TLS: musl 1.2.5's, its
+  one `mmap` made native call 43 (a static buffer when the TLS is small).
+  It calls musl's own `__copy_tls` and `__init_tp`. The size of musl's
+  private `struct pthread` has a bound there, never smaller.
+
+The kernel has no Linux memory call.
 
 ## D.5 Unknown calls
 

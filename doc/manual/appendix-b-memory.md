@@ -220,16 +220,25 @@ regions, and the kernel stacks of its threads on the i386. The 2003
 list that pointed into freed memory").
 
 **The calls on regions** are MyNOS's own, native call 43 (`mynos.h`;
-`mynos_region*` in libmynos), and Linux's are translated onto them (B.8):
+`mynos_region*` in libmynos): the kernel's mechanism, and nothing of
+Linux's. MyNOS is a microkernel: Linux's `mmap`, `munmap`, `mprotect`,
+`madvise` and `mremap` are libmynos's functions over these
+(`mynos-lib/src/linux.c`, appendix D.4), not the kernel's
+(mynos-85zk.2.3):
 
 | Call | Does |
 |---|---|
-| `mynos_regionReserve(hint, size, flags)` | a range reserved: at `hint` if it is free (`MYNOS_REGION_FIXED`: there or not at all), else first fit; its address |
+| `mynos_regionReserve(hint, size, flags)` | a range reserved: at `hint` if it is free (`MYNOS_REGION_FIXED`: there or not at all; `MYNOS_REGION_REPLACE`: there, what was there released in the same call), else first fit; its address |
 | `mynos_regionCommit(addr, size, prot)` | reserved or committed pages made usable, with `prot` |
 | `mynos_regionDecommit(addr, size)` | back to reserved: their frames freed, their contents gone |
-| `mynos_regionProtect(addr, size, prot)` | committed pages given a protection |
+| `mynos_regionProtect(addr, size, prot)` | committed pages given a protection; reserved pages among them only none (they stay reserved) |
 | `mynos_regionDiscard(addr, size)` | committed pages' contents dropped: zeros at the next touch, the frames freed until then (shared pages keep theirs) |
-| `mynos_regionRelease(addr, size)` | pages given back, any part of a region, every page in one |
+| `mynos_regionRelease(addr, size, flags)` | pages given back, any part of a region, every page in one (`MYNOS_REGION_ANY`: the free pages among them let be) |
+| `mynos_regionInherit(addr, size, inherit)` | whether a child (`fork`) gets the pages |
+| `mynos_regionMapped(addr, size)` | whether every page is in a region |
+
+Replacing what is there is one call, not a release and a reserve: no
+other thread of the process can take the pages between the two.
 
 A reservation of any size costs one entry of the map: 8 GB reserved (as
 V8 reserves its heap) take no memory and no page table.
@@ -397,16 +406,22 @@ time, mynos-4d6).
 
 ## B.8 What the C library sees
 
-musl calls the Linux interface (appendix D), and the kernel answers:
+musl calls the Linux interface (appendix D); for memory, libmynos
+answers, not the kernel (`mynos-lib/src/linux.c`, over native call 43:
+MyNOS is a microkernel, and Linux's meanings are policy):
 
-| Call | Number | What MyNOS does |
+| Call | Where | What MyNOS does |
 |---|---|---|
-| `mmap` (old), `mmap2` | 90, 192 | a region of `length` (rounded up to pages): `PROT_NONE` reserves it, a protection commits it (each page a zeroed frame at its first touch). The address is a hint, taken if free; `MAP_FIXED` there, what was there released first; `MAP_FIXED_NOREPLACE` there or `-EEXIST`. Memory is anonymous: `fd` and `offset` are ignored (libmynos maps files, B.14). `-ENOMEM` (-12) when there is no room |
-| `munmap` | 91 | any part of any regions given back, the free pages among them let be; each frame's reference dropped. Not the kernel's (the RAM disk): `-EINVAL` |
-| `mprotect` | 125 | a protection for mapped pages, kept in their regions; a reservation given access is committed; `-ENOMEM` if a page is not mapped |
-| `madvise` | 219 | `MADV_DONTNEED`, `MADV_FREE`: the contents dropped (zeros next); `MADV_DONTFORK`, `MADV_DOFORK`: whether a child gets the pages; the rest accepted as hints |
-| `mremap` | 163 | never grows or moves: `-ENOMEM` (musl copies), `-EFAULT` if the old range is not mapped |
-| `brk` | 45 | not implemented: `-ENOSYS` (mynos-51c) |
+| `mmap`, `mmap2` | libmynos | a region of `length` (rounded up to pages): `PROT_NONE` reserves it, a protection commits it (each page a zeroed frame at its first touch). The address is a hint, taken if free; `MAP_FIXED` there, what was there released in the same native call; `MAP_FIXED_NOREPLACE` there or `EEXIST`. A file's: fileio.c's, through pagerd (B.14). `ENOMEM` when there is no room |
+| `munmap` | libmynos | any part of any regions given back, the free pages among them let be; each frame's reference dropped. Not the kernel's (the RAM disk): `EINVAL` |
+| `mprotect` | libmynos | a protection for mapped pages, enforced (B.5); a reservation given access is committed; `ENOMEM` if a page is not mapped |
+| `madvise` | libmynos | `MADV_DONTNEED`, `MADV_FREE`: the contents dropped (zeros next); `MADV_DONTFORK`, `MADV_DOFORK`: whether a child gets the pages; the rest hints, for mapped pages |
+| `mremap` | libmynos | shrinks in place; never grows or moves: `ENOMEM` (musl copies); `EFAULT` if the old range is not mapped |
+| `brk` | the kernel | not implemented: `-ENOSYS` (mynos-51c) |
+
+musl's two raw memory calls, a thread's stack given back as it ends and
+a big TLS at startup, are libmynos's too (`__unmapself`, `__init_tls`:
+appendix D.4).
 
 Without `brk`, musl's `malloc` gets its memory from `mmap` and returns it
 with `munmap`, far more often than dietlibc did: hence the bugs of B.5.
