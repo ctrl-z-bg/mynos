@@ -15,7 +15,7 @@ found along the way, bug by bug, is in `doc/JOURNAL.md` (shared with
 ports, SMP, the Raspberry Pis) and `doc/JOURNAL-apps.md` (the
 applications, from `main`).
 
-Last updated: 2026-12-06
+Last updated: 2026-12-07
 
 ---
 
@@ -4080,3 +4080,16 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   beam or behind it by a clock measured in the emulator, the clusters
   the beam would catch put off to the next flush; masked.zt, no cluster
   caught. ~7 kT a 16 x 16 sprite. Zeta suite 402 ok.
+- **2026-12-07** — Lamplighter (mynos-3rsx.53.3), the ZX Spectrum 48K's
+  new game: a platform arena at night, glooms that snuff the lanterns,
+  moths from the second wave, the lamplighter stomps them and lights the
+  lanterns again; the sky's ink in bands (no clash), `sprites masked`,
+  tick every 2, an original two-voice air on the beeper at the title. Its
+  scenarios: two waves played without a life lost (a beam search's run),
+  the game over, the title's song; no cluster caught by the beam. Zeta:
+  48K songs on the beeper (MML, two voices, played while the game waits
+  for the frame: zx.asm's zbs_halt; mynos-3rsx.53.3.3); the masked flush
+  waits for the interrupt itself, its margin grows with the clock, the
+  right edge clipped; `level.set_tile_at`; a room's edge beyond the grid
+  is a wall (D9: leaving a one-room world hung the game). Zeta suite
+  406 ok.

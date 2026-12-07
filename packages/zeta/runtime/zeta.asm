@@ -226,6 +226,23 @@ zw_tile_at:
     ld l,a
     ret
 
+;@@ zw_set_tile_at
+;@deps zw_tile_at zw_set_cell
+; A = px, L = py, E = a tile: the room's cell under that pixel becomes it,
+; in the room's buffer and on the screen; outside the room nothing
+zw_set_tile_at:
+    ld c,a
+    ld a,l
+    sub ZW_TOP8
+    cp ZW_H8
+    ret nc
+    ld a,c
+    push de
+    call zw_tile_at
+    pop de
+    ld a,e
+    jp zw_set_cell
+
 ;@@ zw_span_v
 ; A = px, D = y0, E = y1: the OR of the flags down column px from row y0 to
 ; row y1 (pixels, inclusive); y0 outside the room gives 0, y1 is clipped to

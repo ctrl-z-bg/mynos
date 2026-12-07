@@ -215,11 +215,16 @@ world level = rooms "rooms.txt" tiles rooms_t top 1:
 | `level.flags_at(px, py) -> Tile` | flags of the tile under the pixel; 0 outside | 128 T (m) |
 | `level.span_v(px, y0, y1)`, `span_h(x0, x1, py)` | OR of the flags of a column or of a row | 762 T (3 rows), 670 T (m) |
 | `level.tile_at(px, py)` | the tile under the pixel | ~130 T (s) |
-| `level.set_tile_at(px, py, t)` | room buffer + screen (RAM only if the upload is pending). **Not yet.** | ~300 T on MSX, ~400 T on ZX (s) |
+| `level.set_tile_at(px, py, t)` | room buffer + screen (RAM only if the upload is pending). **Built** (2026-12-06, Lamplighter's lanterns: zw_set_tile_at, the cell's code as `tile_at` gives it, 128 + the sheet's tile; not remembered across rooms; nothing outside the room). **Not yet:** the pending upload's case | ~300 T on MSX, ~400 T on ZX (s) |
 | `level.set_block(px, py, b)` | the 16×16 block becomes tiles 4b..4b+3. **Not yet.** | ~1.2 kT (s) |
 | `level.clear_column(px, flag)` | the tiles of the column with `flag` become `empty` (doors), remembered | ~3 kT (s) |
 | fields | `rx`, `ry`, `cur` (u8), `entry_x`, `entry_y`, `pending` (bool), `edge` (the last one). `pending`, `edge`: **Not yet** | |
 | constants | `ROOM_TOP` (= 8·top), `ROOM_BOTTOM`, `NROOMS`, `NONE LEFT RIGHT UP DOWN`. **Not yet.** | |
+
+The hero's room change by its edges goes to the next room only when the
+grid has one: beyond the grid the edge is a wall, the hero kept at x 0
+or 255 − its box's width (D9; built 2026-12-06: until then a world of
+one room loaded a room out of range when its hero walked off it).
 
 `exit_edge` (msxdsl): `right` going right with the box beyond x = 256 −
 w; `left` going left beyond 0 (x ≥ 248); `up` with the centre above

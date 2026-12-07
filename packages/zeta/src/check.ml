@@ -872,6 +872,7 @@ let sprite_mode = ref "mono"
    the frame interrupt (the flush's clock starts at the interrupt) *)
 let beep_after_flush = ref false
 let no_music = ref false               (* music none on this machine *)
+let beeper_songs : string list ref = ref []   (* the 48K's songs (Mml.beeper_song, zx.asm's zbs_halt) *)
 let is_zx48 () = !build_target = "zx48"
 let world_procs : (string, proc) Hashtbl.t = Hashtbl.create 8   (* "level.start" -> its procedure *)
 
@@ -1748,9 +1749,10 @@ and world_call sc line w m args =
     mk (Callp (p, [ u8 rx; u8 ry ])) Void
   | "flags_at", [ x; y ] -> mk (Rt ("zw_flags_at", [ "a", u8 x; "l", u8 y ])) U8
   | "tile_at", [ x; y ] -> mk (Rt ("zw_tile_at", [ "a", u8 x; "l", u8 y ])) U8
+  | "set_tile_at", [ x; y; t ] -> mk (Rt ("zw_set_tile_at", [ "a", u8 x; "l", u8 y; "e", u8 t ])) Void
   | "span_v", [ x; y0; y1 ] -> mk (Rt ("zw_span_v", [ "a", u8 x; "d", u8 y0; "e", u8 y1 ])) U8
   | "span_h", [ x0; x1; y ] -> mk (Rt ("zw_span_h", [ "a", u8 y; "d", u8 x0; "e", u8 x1 ])) U8
-  | _ -> err line "%s.%s: a world has start, flags_at(x, y), tile_at(x, y), span_v(x, y0, y1), span_h(x0, x1, y)" w m
+  | _ -> err line "%s.%s: a world has start, flags_at(x, y), tile_at(x, y), set_tile_at(x, y, t), span_v(x, y0, y1), span_h(x0, x1, y)" w m
 
 (* a scroller's members (LIBRARY L4, L5): start, show(top), step(d),
    tile_at(px, py), row_tile(x, y), flags_at, span_v, span_h, progress,
@@ -2205,14 +2207,16 @@ let new_local sc line name t =
 
 (* music S: an MML song (the other player stopped) or a PT3 module *)
 let pt3s : (string * (string * string * int)) list ref = ref []
-let mml_songs () = List.exists (fun n -> not (List.mem_assoc n !pt3s) && not (List.mem n !scc_songs)) !songs
+let mml_songs () = List.exists (fun n -> not (List.mem_assoc n !pt3s) && not (List.mem n !scc_songs) && not (List.mem n !beeper_songs)) !songs
 let scc_stop () = if !scc_songs <> [] then [ SExpr (mk (Rt ("rt_scc_stop", [])) Void) ] else []
 let music_stop () =
-  (if mml_songs () then [ SExpr (mk (Rt ("rt_music_stop", [])) Void) ] else [])
+  (if !beeper_songs <> [] then [ SExpr (mk (Rt ("zbs_stop", [])) Void) ] else [])
+  @ (if mml_songs () then [ SExpr (mk (Rt ("rt_music_stop", [])) Void) ] else [])
   @ (if !pt3s <> [] then [ SExpr (mk (Rt ("rt_pt3_stop", [])) Void) ] else [])
   @ scc_stop ()
 let music_play n (s : sym) =
   match List.assoc_opt n !pt3s with
+  | _ when List.mem n !beeper_songs -> [ SExpr (mk (Rt ("zbs_play", [ "hl", mk (KStr s.label) U16 ])) Void) ]
   | _ when List.mem n !scc_songs ->
     (if mml_songs () then [ SExpr (mk (Rt ("rt_music_stop", [])) Void) ] else [])
     @ (if !pt3s <> [] then [ SExpr (mk (Rt ("rt_pt3_stop", [])) Void) ] else [])
@@ -2278,7 +2282,12 @@ let run_loop sc line first =
   (if !screen_set then [] else [ SCmd (Screen (if !Lib.bitmap_rooms <> [] then "bitmap16" else "tiles")) ])
   @ boot
   @ [ SSet (zt_next, mk (K (first.sc_index + 1)) U8);
-    SLoop ((if !Lib.tick > 1 then (uses_ticks := true; [ SCmd (WaitTick !Lib.tick) ]) else [ SCmd WaitFrame ])
+    (* sprites masked: the flush waits the step's last frame itself (its
+       clock starts at that interrupt, zxbeam.asm): the loop waits one
+       frame fewer, the input read there *)
+    SLoop ((if !sprite_mode = "masked" && String.starts_with ~prefix:"zx" !build_target && !uses_dl
+            then (uses_ticks := true; [ SCmd (WaitTick (!Lib.tick - 1)) ])
+            else if !Lib.tick > 1 then (uses_ticks := true; [ SCmd (WaitTick !Lib.tick) ]) else [ SCmd WaitFrame ])
            @ (if !worlds <> [] then [ SExpr (mk (Rt ("zw_present", [])) Void) ] else [])
            @ (if !uses_dl then [ SCmd FlushSprites ] else [])
            @ [ SIf (mk (Cmp ("!=", v zt_next, mk (K 0) U8)) Bool,
@@ -4022,14 +4031,28 @@ let world_bodies (w : world_info) =
         let bx, _, bw, bh = h.hitbox in
         let x = fresh_sym wedges.pname "x" U8 and c = fresh_sym wedges.pname "c" U8 and t = fresh_sym wedges.pname "t" U8 in
         wedges.locals <- [ x; c; t ];
-        let room dx dy place =
-          [ SSet (w.w_rx, mk (B ("+", v w.w_rx, k dx U8)) U8); SSet (w.w_ry, mk (B ("+", v w.w_ry, k dy U8)) U8);
-            call show [ k 0 U8 ]; place ]
-          @ (if !scenes = [] then [ SExpr (mk (Rt ("zw_present", [])) Void) ] else [])
-          @ entry @ [ SReturn None ] in
         let pix e t = if is_fix t then mk (K (e * 256)) t else mk (K e) t in
         let xt = match field "x" with Some s -> elem_ty s | None -> U8 in
         let yt = match field "y" with Some s -> elem_ty s | None -> U8 in
+        (* the next room across an edge; beyond the grid the edge is a
+           wall (D9): the hero kept inside, its speed that way 0 *)
+        let room dx dy place =
+          let inside = match dx, dy with
+            | 1, _ -> mk (Cmp ("<", mk (B ("+", v w.w_rx, k 1 U8)) U8, k w.w_cols U8)) Bool
+            | 255, _ -> mk (Cmp (">", v w.w_rx, k 0 U8)) Bool
+            | _, 1 -> mk (Cmp ("<", mk (B ("+", v w.w_ry, k 1 U8)) U8, k w.w_rows U8)) Bool
+            | _ -> mk (Cmp (">", v w.w_ry, k 0 U8)) Bool in
+          let wall = match dx, dy with
+            | 1, _ -> [ set "x" (pix (255 - bw) xt); set "vx" (k 0 U8) ]
+            | 255, _ -> [ set "x" (pix 0 xt); set "vx" (k 0 U8) ]
+            | _, 1 -> [ set "y" (pix (191 - bh) yt); set "vy" (k 0 U8) ]
+            | _ -> [ set "y" (pix (w.w_top * 8 + 2 - bh / 2) yt); set "vy" (k 0 U8) ] in
+          [ SIf (inside,
+                 [ SSet (w.w_rx, mk (B ("+", v w.w_rx, k dx U8)) U8); SSet (w.w_ry, mk (B ("+", v w.w_ry, k dy U8)) U8);
+                   call show [ k 0 U8 ]; place ]
+                 @ (if !scenes = [] then [ SExpr (mk (Rt ("zw_present", [])) Void) ] else [])
+                 @ entry @ [ SReturn None ],
+                 wall) ] in
         (* the topdown (§L13): its move stops it at x 0..240, y ..176
            (msxdsl's max_x, max_y): it leaves within the exit margin (2,
            msxdsl's adventure kit's edge()), going that way, and enters 2
@@ -4437,7 +4460,7 @@ let check (decls : Syntax.decl list) : game =
   scenes := []; per_game := []; Hashtbl.reset helper_by_name; flow := None; uses_over_t := false; songs := []; scc_songs := []; waves := []; Mml.wave_max := -1; pt3s := []; sfxs := []; beeps := []; afxs := [];
   Mml.psg_clock := (if !build_target = "zx128" then 3546900. else 3579545.);
   Mml.cpu_clock := (if !build_target = "zx128" then 3546900 else 3_500_000); Hashtbl.reset spawn_variants; Hashtbl.reset count_procs; every_syms := []; keep_bytes := 0; Hashtbl.reset movers;
-  tilesets := []; tiles_at := []; palettes := []; images := []; canvas := None; worlds := []; scrollers := []; spr2_blocks := []; Hashtbl.reset world_procs; sprite_mode := "mono"; beep_after_flush := false;
+  tilesets := []; tiles_at := []; palettes := []; images := []; canvas := None; worlds := []; scrollers := []; spr2_blocks := []; Hashtbl.reset world_procs; sprite_mode := "mono"; beep_after_flush := false; beeper_songs := [];
   no_music := List.exists (fun (d : Syntax.decl) -> match d.d with Block ("nomusic", _, _) -> true | _ -> false) decls;
   let world_decls = ref [] and map_decls = ref [] and object_decls = ref [] in
   let actor_decls = ref [] in
@@ -5149,7 +5172,9 @@ let check (decls : Syntax.decl list) : game =
       | When _ -> err line "when: the library did not read it"
       | Use _ -> ()                               (* zt read its files *)
       | Song _ when !no_music -> ()
-      | Song (n, _, _) when is_zx48 () -> err line "song %s: the 48K has no music (music none on zx48)" n
+      | Song (n, parts, _) when is_zx48 () && (List.mem_assoc 'p' parts) ->
+        err line "song %s: a PT3 module needs the AY: the 48K plays MML songs on its beeper (or music none on zx48)" n
+      | Song (n, _, opts) when is_zx48 () && List.mem_assoc "scc" opts -> err line "song %s: the 48K has no SCC" n
       | Song (n, [ ('p', f) ], opts) ->
         (* a PT3 module, played from ROM as it is (msxdsl's Music.from_pt3):
            its version (3.x, byte 13) and tone table (byte 99) choose the
@@ -5238,12 +5263,15 @@ let check (decls : Syntax.decl list) : game =
           | None ->
             let ch c = match List.assoc_opt c parts with Some t -> t | None -> "" in
             [ ch 'a'; ch 'b'; ch 'c' ], opt "once" = None in
-        let bytes, _ = try Mml.compile_song ~loop ?volume channels
-          with Mml.Error m -> err line "%s: %s" n m in
+        (* the 48K: two voices on the beeper, 125 T-states a turn of its
+           player (zx.asm's zbs_halt) *)
+        let bytes = if is_zx48 () then
+            (try Mml.beeper_song ~loop ~loop_rate:(3_500_000. /. 125.) channels with Mml.Error m -> err line "%s: %s" n m)
+          else fst (try Mml.compile_song ~loop ?volume channels with Mml.Error m -> err line "%s: %s" n m) in
         let s = { sname = n; label = "t_" ^ n; sty = Rom (U8, List.length bytes); owner = ""; init = None;
                   rom = List.map (fun b -> VInt b) bytes } in
         define n (GRom s) line;
-        to_audio line n opts [ s ];
+        if is_zx48 () then beeper_songs := n :: !beeper_songs else to_audio line n opts [ s ];
         songs := n :: !songs
       | Sfx (n, opts) when List.mem_assoc "afb" opts ->
         (* an ayFX bank (msxdsl's Sfx.from_afb): each effect a table,

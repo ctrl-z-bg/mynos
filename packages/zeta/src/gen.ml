@@ -252,6 +252,9 @@ let audio_family r =
 let audio_calls : (string, unit) Hashtbl.t = Hashtbl.create 8
 let di () = if not !in_irq then emit "di"
 let ei () = if not !in_irq then emit "ei"
+(* the loop's wait for the frame interrupt: on the 48K with songs, the
+   beeper's song played meanwhile (zx.asm's zbs_halt) *)
+let halt () = if !Check.beeper_songs <> [] then (use "zbs_halt"; emit "call zbs_halt") else emit "halt"
 
 (* the loops' labels: continue, break *)
 let loops : (string * string) list ref = ref []
@@ -1161,10 +1164,10 @@ and command = function
     if !line_wait then begin
       (* a line interrupt wakes halt too: wait for the frame counter *)
       let w = fresh () in
-      emit "ld a,(sys_frame)"; emit "ld b,a"; label w; emit "halt"; emit "ld a,(sys_frame)"; emit "cp b";
+      emit "ld a,(sys_frame)"; emit "ld b,a"; label w; halt (); emit "ld a,(sys_frame)"; emit "cp b";
       emit "jr z,%s" w
     end else
-    emit "halt";
+    halt ();
     if !has_input then ((if not !custom_input then use "zt_input_poll"); di (); emit "call zt_input_poll"; ei ())
   | WaitTick n ->
     (* tick every N: the frames counted from the last step's start, so a
@@ -1174,7 +1177,7 @@ and command = function
     let w = fresh () and d = fresh () in
     label w; emit "ld hl,(sys_frame)"; emit "ld de,(zt_tick0)"; emit "or a"; emit "sbc hl,de";
     emit "ld a,h"; emit "or a"; emit "jr nz,%s" d; emit "ld a,l"; emit "cp %d" n; emit "jr nc,%s" d;
-    emit "halt"; emit "jr %s" w;
+    halt (); emit "jr %s" w;
     label d; emit "ld hl,(sys_frame)"; emit "ld (zt_tick0),hl";
     if !has_input then ((if not !custom_input then use "zt_input_poll"); di (); emit "call zt_input_poll"; ei ())
   | FlushSprites ->
@@ -1186,6 +1189,8 @@ and command = function
       (* sprites masked (zxbeam.asm): the list published, then drawn row
          by row with the beam; a beep's frame after it *)
       use "rt_dl_swap"; use "zbm_flush";
+      halt ();
+      emit "ld hl,(sys_frame)"; emit "ld (zt_tick0),hl";
       di (); emit "call rt_dl_swap"; ei (); emit "call zbm_flush";
       if !Check.beep_after_flush then (use "rt_beep_update"; emit "call rt_beep_update")
     end else
@@ -1721,7 +1726,7 @@ let build (g : game) =
       | Some v, t -> add_init s.label (size t) (raw_bytes t v)
       | None, t -> add_zero s.label (size t)) g.globals;
   if hook then add_zero "sys_frame" 2;
-  if !Lib.tick > 1 then add_zero "zt_tick0" 2;
+  if !Lib.tick > 1 || g.masked then add_zero "zt_tick0" 2;
   if !custom_input then (add_zero "zt_in_cur" (Controls.bytes ()); add_zero "zt_in_prev" (Controls.bytes ()));
   let rt_ram = Hashtbl.create 16 in
   List.iter (fun r -> List.iter (fun (n, sz, init) ->
@@ -1791,7 +1796,7 @@ let build (g : game) =
      flush's clock at its start (the interrupt, the wait, the input) *)
   if g.masked then begin
     let lt, l0 = if !target = "zx128" then 228, 63 else 224, 64 in
-    pr "ZBM_S0 equ %d\nZBM_RU equ %d\nZBM_T0 equ %d\nZBM_MARGIN equ %d\n" (l0 * lt / 8) lt 85 150
+    pr "ZBM_S0 equ %d\nZBM_RU equ %d\nZBM_T0 equ %d\nZBM_MARGIN equ %d\n" (l0 * lt / 8) lt 145 125
   end;
   if g.fixed_top > 0 then begin
     pr "SPR_HIDE equ 213\n";
@@ -2152,8 +2157,8 @@ let build (g : game) =
          drawing's cost and the erase's in its first character row (units
          of 16 T-states, measured with tmp/zx/calls.ml: the flush's clock,
          zxbeam.asm) *)
-      let dcost n l = (330 + 360 + l * (37 * n + 35) + 8) / 16
-      and ecost n l = (22 * n * l + 360 + 280 + 100 * n + 8) / 16 in
+      let dcost n l = (330 + 640 + l * (37 * n + 35) + 8) / 16
+      and ecost n l = (22 * n * l + 640 + 280 + 100 * n + 8) / 16 in
       pr "spr_zm_desc:\n";
       Array.iteri (fun f bx ->
           match bx with

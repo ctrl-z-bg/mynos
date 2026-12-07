@@ -31,9 +31,10 @@
 ;
 ; Equates from the compiler: ZBM_T0 (the clock at the flush's start),
 ; ZBM_S0 (the beam at the picture's first line), ZBM_RU (a character
-; row: 8 lines), ZBM_MARGIN; all in units of 8 T-states. 16 sprites at
-; most; a sprite whose bytes would pass the right edge is not drawn
-; (x <= 240 always is).
+; row: 8 lines), ZBM_MARGIN (and a 16th of the time gone: zbm_margin);
+; all in units of 8 T-states. 16 sprites at most; a sprite past the
+; right edge is clipped there (zbm_d21, zbm_d31, zbm_d32: the pairs beyond
+; it popped and left), one past the bottom cut at line 191.
 
 ;@@ zbm_vars
 ;@ram zbm_now 2
@@ -58,10 +59,12 @@ ZBM_ECO equ 65
 ZBM_INF equ 96
 ; the costs, units of 8 T-states (measured with tmp/zx/beamcal.ml)
 ZBM_ONE0 equ 40                 ; a sprite of the display list not seen (zbm_one)
-ZBM_ONE equ 188                 ; a sprite's info (zbm_one), when seen
+ZBM_ONE equ 205                 ; a sprite's info (zbm_one), when seen
 ZBM_MOVE equ 15                 ; a sprite moved on in the order
 ZBM_ITEM equ 92                 ; a sprite taken into a cluster (zbm_cluster)
-ZBM_CL equ 40                   ; a cluster's own (its decision, zbm_work's)
+ZBM_CL equ 100                  ; a cluster's decision (zbm_cluster), done or not
+ZBM_OFF equ 40                  ; a cluster put off (its record kept)
+ZBM_PEND equ 30                 ; a cluster put off, done in the next flush
 zbm_vars:
 ; the beam at each character row's first line (S0 + RU row), then at a
 ; line of a row (lines x RU / 8)
@@ -73,6 +76,27 @@ zbm_srow:
     dw ZBM_S0+24*ZBM_RU
 zbm_sline:
     db 0, ZBM_RU/8, 2*ZBM_RU/8, 3*ZBM_RU/8, 4*ZBM_RU/8, 5*ZBM_RU/8, 6*ZBM_RU/8, 7*ZBM_RU/8
+
+;@@ zbm_margin
+;@deps zbm_vars
+; DE = the clock's margin: ZBM_MARGIN and a 16th of the time gone (its
+; error grows with it); HL kept
+zbm_margin:
+    push hl
+    ld hl,(zbm_now)
+    srl h
+    rr l
+    srl h
+    rr l
+    srl h
+    rr l
+    srl h
+    rr l
+    ld de,ZBM_MARGIN
+    add hl,de
+    ex de,hl
+    pop hl
+    ret
 
 ;@@ zbm_beam
 ;@deps zbm_vars
@@ -105,7 +129,7 @@ zbm_beam:
     ret
 
 ;@@ zbm_flush
-;@deps zbm_vars zbm_build zbm_cluster zbm_work zbm_wait zbm_beam rt_dl_vars
+;@deps zbm_vars zbm_build zbm_cluster zbm_work zbm_wait zbm_beam zbm_margin rt_dl_vars
 ;@ram zbm_op 2
 ;@ram zbm_ol 1
 ;@ram zbm_np 2
@@ -136,11 +160,15 @@ zbm_flush:
     ld b,a
     ld ix,zbm_dq
 .q: push bc
+    ld hl,(zbm_now)
+    ld de,ZBM_PEND
+    add hl,de
+    ld (zbm_now),hl
     ld l,(ix+8)
     ld h,(ix+9)
     ld de,(zbm_now)
     add hl,de
-    ld de,ZBM_MARGIN
+    call zbm_margin
     add hl,de
     push hl
     ld a,(ix+6)
@@ -211,7 +239,7 @@ zbm_wait:
     ret
 
 ;@@ zbm_cluster
-;@deps zbm_vars zbm_beam zbm_work zbm_peek
+;@deps zbm_vars zbm_beam zbm_work zbm_peek zbm_margin
 ;@ram zbm_c 10
 ; the next cluster from the old and new sprites in order (zbm_op, zbm_np:
 ; their next pairs; zbm_ol, zbm_nl: how many left): in zbm_c (the old
@@ -296,15 +324,16 @@ zbm_cluster:
     ld (zbm_now),hl
     jr .take
 .end:
-    ; the cost: + ZBM_CL; ahead: now + cost + margin <= the beam at the
-    ; first line
-    ld hl,(zbm_c + 8)
+    ; the decision's own time; ahead: now + cost + margin <= the beam at
+    ; the first line
+    ld hl,(zbm_now)
     ld de,ZBM_CL
     add hl,de
-    ld (zbm_c + 8),hl
+    ld (zbm_now),hl
+    ld hl,(zbm_c + 8)
     ld de,(zbm_now)
     add hl,de
-    ld de,ZBM_MARGIN
+    call zbm_margin
     add hl,de
     push hl
     ld a,(zbm_c + 6)
@@ -316,14 +345,18 @@ zbm_cluster:
     ld a,(zbm_c + 7)            ; behind: now >= the beam after the last line
     inc a
     call zbm_beam
-    ld de,ZBM_MARGIN
+    call zbm_margin
     add hl,de
     ex de,hl
     ld hl,(zbm_now)
     or a
     sbc hl,de
     jr nc,.do
-    ld hl,zbm_nd                ; put off
+    ld hl,(zbm_now)             ; put off
+    ld de,ZBM_OFF
+    add hl,de
+    ld (zbm_now),hl
+    ld hl,zbm_nd
     ld a,(hl)
     inc (hl)
     ld e,a
@@ -411,6 +444,8 @@ zbm_build:
 ;@@ zbm_one
 ;@deps zbm_vars
 ;@ram zbm_tb 2
+;@ram zbm_rt 1
+;@ram zbm_v 1
 ; HL -> a display list's entry (y - 1, x, pattern, colour): when it is
 ; seen, its info (the new buffer's next), its bottom and costs, its
 ; place in the order; the clock advanced
@@ -448,9 +483,39 @@ zbm_one:
     ld c,a                      ; C = the first column
     inc hl
     ld b,(hl)                   ; B = the bytes
+    ; past the right edge: the bytes seen only (zbm_rt: the routine, a
+    ; clipped one skipping the pairs beyond the edge), none: not drawn
     add a,b
     cp 33
-    jp nc,.out                  ; past the right edge: not drawn
+    ld a,b
+    dec a
+    jr c,.fit
+    ld a,c
+    cp 32
+    jp nc,.out
+    ld a,32
+    sub c                       ; the bytes seen: 1 or 2
+    add a,b                     ; n 2, 1 seen: 3; n 3, 2 seen: 5; n 3, 1 seen: 4
+    ld b,a
+    ld a,32
+    sub c
+    ld (zbm_v),a
+    ld a,b
+    ld b,0                      ; (B: the bytes seen, set below)
+    cp 5
+    jr nz,.r4
+    ld a,4                      ; n 3, 2 seen: routine 4
+    jr .cr
+.r4:cp 4
+    jr nz,.cr
+    ld a,5                      ; n 3, 1 seen: routine 5
+.cr:ld (zbm_rt),a
+    ld a,(zbm_v)
+    ld b,a
+    jr .sn
+.fit:
+    ld (zbm_rt),a               ; n - 1: the whole routine
+.sn:
     inc hl
     ld a,(hl)
     add a,d
@@ -518,10 +583,14 @@ zbm_one:
     ld (de),a                   ; the pairs
     inc de
     ld a,b
-    ld (de),a
+    ld (de),a                   ; the bytes seen
     inc de
     ld a,c
     ld (de),a
+    inc de
+    ld a,(zbm_rt)
+    ld (de),a                   ; the routine
+    dec de
     ld de,5
     add hl,de
     ld c,(hl)                   ; the drawing's cost
@@ -846,8 +915,7 @@ zbm_col:
 ; IX -> a new sprite's info: drawn masked, its pairs popped (interrupts
 ; off meanwhile), down its lines across the character rows
 zbm_draw:
-    ld a,(ix+6)
-    dec a
+    ld a,(ix+8)
     add a,a
     ld hl,zbm_entries
     add a,l
@@ -879,7 +947,7 @@ zbm_back:
     ei
     ret
 zbm_entries:
-    dw zbm_d1, zbm_d2, zbm_d3
+    dw zbm_d1, zbm_d2, zbm_d3, zbm_d21, zbm_d32, zbm_d31
 ; B lines, HL the screen, SP the pairs (E the mask, D the image); after
 ; a line, the next: a character row's 8th, L + 32 (H - 8 unless a third
 ; was passed)
@@ -988,6 +1056,146 @@ zbm_d3:
     or d
     ld (hl),a
     dec l
+    pop de
+    ld a,(hl)
+    and e
+    or d
+    ld (hl),a
+    dec l
+    pop de
+    ld a,(hl)
+    and e
+    or d
+    ld (hl),a
+    inc h
+    ld a,h
+    and 7
+    jr nz,.o1
+    ld a,l
+    add a,32
+    ld l,a
+    jr c,.o1
+    ld a,h
+    sub 8
+    ld h,a
+.o1:djnz .e
+    jp zbm_back
+; clipped at the right edge: n bytes a row in the data, the ones seen
+; drawn, the pairs beyond the edge popped and left (on the odd rows,
+; right to left, they come first)
+zbm_d21:
+.e:
+    pop de
+    ld a,(hl)
+    and e
+    or d
+    ld (hl),a
+    pop de                      ; beyond the edge: left
+    inc h
+    ld a,h
+    and 7
+    jr nz,.e1
+    ld a,l
+    add a,32
+    ld l,a
+    jr c,.e1
+    ld a,h
+    sub 8
+    ld h,a
+.e1:dec b
+    jp z,zbm_back
+.o:
+    pop de                      ; beyond the edge: left
+    pop de
+    ld a,(hl)
+    and e
+    or d
+    ld (hl),a
+    inc h
+    ld a,h
+    and 7
+    jr nz,.o1
+    ld a,l
+    add a,32
+    ld l,a
+    jr c,.o1
+    ld a,h
+    sub 8
+    ld h,a
+.o1:djnz .e
+    jp zbm_back
+zbm_d31:
+.e:
+    pop de
+    ld a,(hl)
+    and e
+    or d
+    ld (hl),a
+    pop de                      ; beyond the edge: left
+    pop de                      ; beyond the edge: left
+    inc h
+    ld a,h
+    and 7
+    jr nz,.e1
+    ld a,l
+    add a,32
+    ld l,a
+    jr c,.e1
+    ld a,h
+    sub 8
+    ld h,a
+.e1:dec b
+    jp z,zbm_back
+.o:
+    pop de                      ; beyond the edge: left
+    pop de                      ; beyond the edge: left
+    pop de
+    ld a,(hl)
+    and e
+    or d
+    ld (hl),a
+    inc h
+    ld a,h
+    and 7
+    jr nz,.o1
+    ld a,l
+    add a,32
+    ld l,a
+    jr c,.o1
+    ld a,h
+    sub 8
+    ld h,a
+.o1:djnz .e
+    jp zbm_back
+zbm_d32:
+.e:
+    pop de
+    ld a,(hl)
+    and e
+    or d
+    ld (hl),a
+    inc l
+    pop de
+    ld a,(hl)
+    and e
+    or d
+    ld (hl),a
+    pop de                      ; beyond the edge: left
+    inc h
+    ld a,h
+    and 7
+    jr nz,.e1
+    ld a,l
+    add a,32
+    ld l,a
+    jr c,.e1
+    ld a,h
+    sub 8
+    ld h,a
+.e1:dec b
+    jp z,zbm_back
+.o:
+    pop de                      ; beyond the edge: left
     pop de
     ld a,(hl)
     and e

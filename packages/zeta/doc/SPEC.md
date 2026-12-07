@@ -795,17 +795,20 @@ sprites masked                                          # ZX: masked, timed agai
   sprites, sorted by their top lines, go in clusters of overlapping
   lines; a cluster is erased (its bytes redrawn from the map) and drawn
   either before the beam reaches it or after the beam has passed it,
-  by a clock the flush keeps from the frame interrupt (the costs are
+  by a clock the flush keeps from the frame interrupt (the flush waits
+  for the step's last frame itself, the loop one frame fewer, so that it
+  starts at the interrupt even after a step that ran long; the costs are
   estimated, measured in the emulator: tmp/zx's calls.ml, beamcal.ml);
   a cluster the beam would catch is put off to the start of the next
   flush (its sprites a frame late, never torn). 4 shifts (x by 2
-  pixels); 16 sprites at most; a sprite past x 240 is not drawn. Cost:
+  pixels); 16 sprites at most; a sprite past the right edge clipped. Cost:
   ~7 kT a 16 x 16 sprite (its erase, drawing and bookkeeping): 4 or 5
   at 50 frames a second beside a game's logic, about twice as many with
   `tick every 2`. tests/zeta/games/masked.zt (run_zx's `beam:` check: no
   cluster drawn while the beam was on its lines). On a real 48K the
   contended memory makes the screen's writes slower than the clock
-  counts: the margin (ZBM_MARGIN) is the emulator's.
+  counts: the margin (ZBM_MARGIN, and a 16th of the time gone) is the
+  emulator's.
 
 | | MSX1 | MSX2 | ZX |
 |---|---|---|---|
@@ -930,9 +933,16 @@ sfx crash = beep noise frames 8 [ms 3]
 - **The derived beep:** on the zx48 a `tone` without a `beep` clause
   becomes a beep by itself: one step per frame, the frequency clock / (16
   · period), a step at volume 0 silent; `noise` becomes `beep noise`.
-- **ZX 48K:** it has no music; `play` of a song is an error, except with
-  `music none on zx48`. **zt today:** the `song` declaration is the error;
-  with `music none on zx48` the songs and their `music S` are dropped.
+- **ZX 48K:** an MML song plays on the beeper, two voices (channels a
+  and b; c is not played; V ignored), each note cut 1/8 short unless
+  tied (2026-12-06, mynos-3rsx.53.3.3: Mml.beeper_song, zx.asm's
+  zbs_halt). The CPU makes the sound, so the song plays only while the
+  loop waits for the frame interrupt: in a screen that waits (a title,
+  Game Over) it sounds whole; in a busy scene it would sound in bursts,
+  so a game's play scene has none. Its pitch is a few per cent flat when
+  the frame's work takes that share of the frame; the border black while
+  it plays. A PT3 song or an SCC one is an error on the 48K. With `music
+  none on zx48` the songs and their `music S` are dropped, as before.
 - **Music in the audio bank** (built 2026-12-02): `bank auto` at the end
   of a `song` or an `sfx` line puts its data in the audio bank, one bank
   for all of them (every song and effect has it, or none: the players
@@ -1494,7 +1504,7 @@ exceptions:
 - `soft over page` (**Not yet**) is MSX2 only (the ZX has software sprites of its own);
 - `picture` (**Not yet**) on ZX needs a convertible image (a `.scr`, or a PNG that
   respects the cells);
-- songs on the 48K (§B3).
+- songs on the 48K: on its beeper, while the loop waits (§B3).
 
 The cost changes from machine to machine: it is measured on each
 (`zt profile`, a scenario's `# cost: N`; a static estimate by `--report`

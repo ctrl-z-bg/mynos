@@ -67,7 +67,7 @@ let () =
   (* the masked sprites' clusters against the beam: zbm_work's start and
      end (its return) against the beam on its lines (IX: the cluster, its
      first and last lines at +6 and +7) in either frame *)
-  let zbm = if tearing then List.assoc_opt "zbm_work" syms else None and caught = ref 0 and clusters = ref 0 in
+  let zbm = if tearing then List.assoc_opt "zbm_work" syms else None and caught = ref 0 and clusters = ref 0 and caught_first = ref 0 in
   let z = Spectrum.z80 m in
   let flen = if Sys.getenv_opt "MODEL" = Some "128" then 70908 else 69888 in
   let lt, l0 = if flen = 70908 then 228, 63 else 224, 64 in
@@ -87,7 +87,7 @@ let () =
                let t1 = Spectrum.cycles m in
                incr clusters;
                let hit k = let s = k * flen + l0 * lt + lt * a and e = k * flen + l0 * lt + lt * b + 128 in t0 < e && t1 > s in
-               if hit (t0 / flen) || hit (t1 / flen) then incr caught;
+               if hit (t0 / flen) || hit (t1 / flen) then begin incr caught; if !caught_first = 0 then caught_first := t1 / flen end;
                work := None
              | _ -> ());
           false)) in
@@ -110,7 +110,9 @@ let () =
   if tearing then
     Printf.printf "torn: %d cells in %d frames%s\n" !torn !torn_frames
       (if !torn_first > 0 then Printf.sprintf " (the first: %d)" !torn_first else "");
-  if zbm <> None then Printf.printf "beam: %d clusters of %d caught\n" !caught !clusters;
+  if zbm <> None then
+    Printf.printf "beam: %d clusters of %d caught%s\n" !caught !clusters
+      (if !caught > 0 then Printf.sprintf " (the first in frame %d)" !caught_first else "");
   if env "SOUND" <> "" then
     Printf.printf "sound: %s, %d frames of %d\n" (if !loud > 0 then "yes" else "none") !loud frames;
   (match env "WAV" with

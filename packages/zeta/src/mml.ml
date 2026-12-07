@@ -498,3 +498,88 @@ let pt3_volume_table version =
     if nw && !step = 0x77 then step := 0x78
   done;
   !vt
+
+(* ---------------------------------------------------------------- the 48K's beeper *)
+
+(* a song for the 48K's beeper (runtime/zx.asm's zbs_halt): channels a and b
+   (c, if any, is not played), each note as it is timed (T, L, lengths,
+   dots, ties, repeats; V is ignored), cut 1/8 short (at most 20 ms)
+   unless tied. The song as segments where neither voice changes: the
+   segment's length in turns of the player's loop (loop_rate a second),
+   then each voice's phase step (a 16-bit accumulator whose bit 12 is
+   the square: f = loop_rate x step / 8192; 0 silent); 6 bytes each,
+   little-endian, ended by a length of 0; before them a byte, 1 when the
+   song starts again at its end, 0 when it stops there (once). *)
+let beeper_song ?(loop = true) ~loop_rate (channels : string list) =
+  let voice ch text =
+    let items = parse ch text in
+    let octave = ref 4 and deflen = ref (4, 0) and tempo = ref 120. and t = ref 0. in
+    let notes = ref [] in             (* (start, end, pitch option, tied), latest first *)
+    let length ln dots =
+      let k, d = match ln with Some k -> k, dots | None -> fst !deflen, (if dots > 0 then dots else snd !deflen) in
+      let base = 4. /. float_of_int k *. 60. /. !tempo in
+      let r = ref base and add = ref (base /. 2.) in
+      for _ = 1 to d do r := !r +. !add; add := !add /. 2. done;
+      !r in
+    let rec walk items =
+      List.iter (fun it ->
+          match it with
+          | Note (st, ln, dots, tie) ->
+            let d = length ln dots in
+            let p = Option.map (fun s -> !octave * 12 + s) st in
+            notes := (!t, !t +. d, p, !tie) :: !notes;
+            t := !t +. d
+          | Nabs (k, dots, tie) ->
+            let d = length None dots in
+            let p = if k = 0 then None else Some ((k - 1) / 12 * 12 + 12 + (k - 1) mod 12) in
+            notes := (!t, !t +. d, p, !tie) :: !notes;
+            t := !t +. d
+          | Oct k -> octave := k
+          | Down -> decr octave
+          | Up -> incr octave
+          | Len (k, d) -> deflen := (k, d)
+          | Tempo k -> tempo := float_of_int k
+          | Vol _ | Wave _ -> ()
+          | Rep (body, k) -> for _ = 1 to k do walk body done) items in
+    walk items;
+    (* the sounding spans: a note to its end, less its cut unless tied to
+       the next one of the same pitch *)
+    let ns = List.rev !notes in
+    let rec spans = function
+      | [] -> []
+      | (a, b, Some p, tie) :: rest ->
+        let joined = tie && (match rest with (_, _, Some q, _) :: _ -> q = p | _ -> false) in
+        let cut = if joined then 0. else Float.min 0.02 ((b -. a) /. 8.) in
+        (a, b -. cut, p) :: spans rest
+      | (_, _, None, _) :: rest -> spans rest in
+    spans ns, !t in
+  let a, ta = voice 'a' (match channels with x :: _ -> x | [] -> "") in
+  let b, tb = voice 'b' (match channels with _ :: x :: _ -> x | _ -> "") in
+  let total = Float.max ta tb in
+  if total <= 0. then err "a song for the beeper needs notes in a or b";
+  let step p = let f = 440.0 *. (2.0 ** (float_of_int (p - 57) /. 12.0)) in
+    max 1 (min 16383 (fround (f *. 8192. /. loop_rate))) in
+  let at spans x = match List.find_opt (fun (s, e, _) -> s <= x && x < e) spans with Some (_, _, p) -> step p | None -> 0 in
+  let cuts = List.sort_uniq compare (0. :: total :: List.concat_map (fun (s, e, _) -> [ s; e ]) (a @ b)) in
+  let cuts = List.filter (fun x -> x >= 0. && x <= total) cuts in
+  let segs = ref [] in
+  let rec go = function
+    | x :: (y :: _ as rest) ->
+      let fa = at a x and fb = at b x in
+      (match !segs with
+       | (d, ga, gb) :: tl when ga = fa && gb = fb -> segs := (d +. (y -. x), ga, gb) :: tl
+       | _ -> segs := (y -. x, fa, fb) :: !segs);
+      go rest
+    | _ -> () in
+  go cuts;
+  let out = Buffer.create 256 in
+  Buffer.add_char out (if loop then '\001' else '\000');
+  let w v = Buffer.add_char out (Char.chr (v land 255)); Buffer.add_char out (Char.chr ((v lsr 8) land 255)) in
+  List.iter (fun (d, fa, fb) ->
+      let n = ref (fround (d *. loop_rate)) in
+      while !n > 0 do
+        let k = min !n 65535 in
+        w k; w fa; w fb; n := !n - k
+      done) (List.rev !segs);
+  w 0;
+  List.init (Buffer.length out) (fun i -> Char.code (Buffer.nth out i))

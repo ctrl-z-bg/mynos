@@ -4379,3 +4379,50 @@ on its lines (run_zx `beam:`).
 emulator, per call, with its arguments, gives a model in minutes that
 instruction counting misses by a factor of two. And when the overhead is
 per piece, reduce the pieces before tuning them.
+
+## 2026-12-07 — Lamplighter: the clusters the beam caught in play, a room with no edge (mynos-3rsx.53.3)
+
+**Symptom.** masked.zt caught no cluster, but Lamplighter (tick every 2,
+~8 sprites) had 52 caught clusters in 2500 frames; the hero vanished
+near the right edge; walking off the right edge showed garbage and hung
+the game.
+**Diagnosis.** run_zx's `beam:` check gives the frame of the first
+caught cluster. With tick every 2 the flush did not start at the frame
+interrupt: the step that ran long pushed it into the frame, and the
+clock (from the interrupt) was behind. The remaining drift grew with the
+time since the interrupt (the clock's costs a little low). The vanishing
+hero: the engine skipped a sprite past x 240 (no clipping). The hang: a
+world of one room has no room beyond its edge; leaving it loaded the
+room at an index past the grid.
+**Fix.** The masked flush waits for the interrupt itself (`halt`, or the
+beeper song's player) and the main loop waits tick − 1 frames; the
+cluster and pending costs measured; the margin grows with the clock
+(125 units + now/16). Right-edge clipping (routines for 1 or 2 of a
+sprite's 3 bytes). Beyond the grid a room's edge is a wall, as D9 says
+(the hero clamped, its speed zeroed). In play now no cluster caught in
+~3100 (several 2500-frame runs).
+**Lesson.** A frame budget checked on a demo with fixed sprites says
+little about a game: the game's long steps move when the work starts.
+Check the beam where it is played.
+
+## 2026-12-07 — Lamplighter's second wave never ended (mynos-3rsx.53.3)
+
+**Symptom.** The search for a played run cleared the first wave, then
+sat at score 90 in the second for 250,000 frames (and its `timeout`
+never stopped it: the signal does not reach the process in the
+container).
+**Diagnosis.** Two causes, one after the other. First the search's: after
+the game over the title keeps lives at 0, a life never "lost", so the
+search parked there with its old score. With those runs dropped, the
+game's: the glooms stomped, the two moths stayed alive. `moves wave` is a
+square wave (D42): with period 32 the moths shuttled ±48 pixels around
+their chimney, at the top of the arena, out of reach; they never snuff,
+so nothing ended the wave.
+**Fix.** The moths' periods 128 in x and y: they cross the arena and
+drift down and up again through its upper half (a ledge stops them from
+above), within reach of the middle tiers. The search drops runs with no
+lives or a dying hero, breaks its ties by the distance to the nearest
+creature (from above), and stops itself after MAXSEC seconds of CPU.
+**Lesson.** A wave that ends only when every creature dies needs every
+creature to be reachable; a search that plays the game finds out. And a
+timeout outside a container does not reach the work inside it.
