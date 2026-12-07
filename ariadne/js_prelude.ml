@@ -782,6 +782,8 @@ let source = {js|
       smoothScrolls.set(el, turn);
       const step = () => {
         if (smoothScrolls.get(el) !== turn) return;
+        // (removed, or no scroll container any more: nothing scrolls, no scrollend)
+        if (!el.isConnected || !D("scrollInfo", el[$h]).length) { smoothScrolls.delete(el); return; }
         const p = ++k / steps, e = 1 - (1 - p) * (1 - p);       // (slower towards its end)
         if (k < steps) {
           const moved = set(Math.round(l0 + (l - l0) * e), Math.round(t0 + (t - t0) * e), "passing");
@@ -15526,7 +15528,14 @@ let source = {js|
     for (const k of ["protocol", "host", "hostname", "port", "pathname", "search", "hash"])
       Object.defineProperty(Location.prototype, k, { enumerable: true, configurable: true,
         get() { return locOf(this).here()[k]; },
-        set(v) { const o = locOf(this), u = new URL(o.here().href); u[k] = v; o.navigate(u.href, false); } });
+        set(v) {
+          const o = locOf(this), u = new URL(o.here().href), was = u.href;
+          u[k] = v;
+          // (an empty fragment, not none, as the HTML Standard has Location's
+          // hash: the same document, not loaded again; the same one: nothing)
+          const to = k === "hash" && !u.href.includes("#") ? u.href + "#" : u.href;
+          if (k !== "hash" || to !== was) o.navigate(to, false);
+        } });
     internal = true;
     const loc = new Location();
     internal = false;

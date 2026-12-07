@@ -65,6 +65,13 @@ promise_test(async (t) => {
   await wait(t, 700); assert_equals(s.scrollTop, 320);
   s.remove();
 }, "another scroll gives up a smooth one");
+promise_test(async (t) => {
+  const s = make(); let ends = 0;
+  s.addEventListener("scrollend", () => ends++);
+  s.addEventListener("scroll", () => s.remove());
+  s.scrollTo({ top: 1280, behavior: "smooth" });
+  await wait(t, 700); assert_equals(ends, 0);
+}, "a scroll container removed while it scrolls: no scrollend");
 test(() => {
   const s = make();
   s.scrollBy(0, 40); assert_equals(s.scrollTop, 320, "a little");
