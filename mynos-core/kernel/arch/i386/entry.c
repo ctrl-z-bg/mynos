@@ -482,18 +482,6 @@ __asm__ (".pushsection .text\n" \
 	 "   je .linux_mremap\n"\
 	 "   cmpl $219, %eax\n"\
 	 "   je .linux_madvise\n"\
-	 "   cmpl $116, %eax\n"\
-	 "   je .linux_sysinfo\n"\
-	 "   cmpl $172, %eax\n"\
-	 "   je .linux_prctl\n"\
-	 "   cmpl $97, %eax\n"\
-	 "   je .linux_setpriority\n"\
-	 "   cmpl $96, %eax\n"\
-	 "   je .linux_getpriority\n"\
-	 "   cmpl $157, %eax\n"\
-	 "   je .linux_sched_getscheduler\n"\
-	 "   cmpl $155, %eax\n"\
-	 "   je .linux_sched_getparam\n"\
 	 "   cmpl $122, %eax\n"\
 	 "   je .linux_uname\n"\
 	 "   cmpl $195, %eax\n"\
@@ -646,24 +634,6 @@ __asm__ (".pushsection .text\n" \
 	 "   jmp .exit_linux_syscall\n"\
 	 ".linux_madvise:\n"\
 	 "   call _linux_syscall_madvise\n"\
-	 "   jmp .exit_linux_syscall\n"\
-	 ".linux_sysinfo:\n"\
-	 "   call _linux_syscall_sysinfo\n"\
-	 "   jmp .exit_linux_syscall\n"\
-	 ".linux_prctl:\n"\
-	 "   call _linux_syscall_prctl\n"\
-	 "   jmp .exit_linux_syscall\n"\
-	 ".linux_setpriority:\n"\
-	 "   call _linux_syscall_setpriority\n"\
-	 "   jmp .exit_linux_syscall\n"\
-	 ".linux_getpriority:\n"\
-	 "   call _linux_syscall_getpriority\n"\
-	 "   jmp .exit_linux_syscall\n"\
-	 ".linux_sched_getscheduler:\n"\
-	 "   call _linux_syscall_sched_getscheduler\n"\
-	 "   jmp .exit_linux_syscall\n"\
-	 ".linux_sched_getparam:\n"\
-	 "   call _linux_syscall_sched_getparam\n"\
 	 "   jmp .exit_linux_syscall\n"\
 	 ".linux_mremap:\n"\
 	 "   call _linux_syscall_mremap\n"\
