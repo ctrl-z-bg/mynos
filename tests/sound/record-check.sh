@@ -55,6 +55,12 @@ sleep 2
 run 'record -i' 8 60
 paused yes "once the recording has ended"
 run 'record /disk/e.wav 1' 9 60
+# one stopped by Ctrl-C: its shell collects it at once (a pid long gone)
+tools/type-keys.py "$d/mon" 'record /disk/g.wav\n'
+waitfor 'recording into /disk/g.wav' 60 || { echo "record-check: no recording to interrupt"; exit 1; }
+sleep 2; paused no "while the one to interrupt records"
+tools/type-keys.py "$d/mon" '{ctrl-c}'
+sleep 3; paused yes "after Ctrl-C"
 run 'record /disk/f.wav 4 &' 10 60            # (while the card plays, too)
 run 'play -t 880 1000; play -t 990 500' 11 60
 waitfor '4.0 s in /disk/f.wav' 20 || { echo "record-check: no recording while it plays"; exit 1; }

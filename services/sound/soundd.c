@@ -541,7 +541,7 @@ static void rec_end(void)
 /* whether a program records now (one that ended does not) */
 static int recording(void)
 {
-  if (rec.used && !(mynos_processInfo(rec.owner) & MYNOS_PROC_ALIVE)) rec_end();
+  if (rec.used && !owner_alive(rec.owner)) rec_end();
   return rec.used;
 }
 
