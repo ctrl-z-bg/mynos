@@ -151,7 +151,7 @@ let source = {js|
     $scriptFrames = privateName("__scriptFrames"), $scripts = privateName("__scripts"), $sel = privateName("__sel"),
     $selected = privateName("__selected"), $self = privateName("__self"), $sending = privateName("__sending"),
     $seq = privateName("__seq"), $set = privateName("__set"), $setCurrent = privateName("__setCurrent"),
-    $shadow = privateName("__shadow"), $sharedObjects = privateName("__sharedObjects"), $windowProxies = privateName("__windowProxies"), $incumbentD = privateName("__incumbentD"),
+    $shadow = privateName("__shadow"), $moveOut = privateName("__moveOut"), $sharedObjects = privateName("__sharedObjects"), $windowProxies = privateName("__windowProxies"), $incumbentD = privateName("__incumbentD"),
     $sheet = privateName("__sheet"), $sheets = privateName("__sheets"), $si = privateName("__si"),
     $signal = privateName("__signal"), $size = privateName("__size"), $skip = privateName("__skip"),
     $sorted = privateName("__sorted"), $source = privateName("__source"), $spaced = privateName("__spaced"),
@@ -9600,6 +9600,23 @@ let source = {js|
     }
     start() { if (!this[$started]) { this[$started] = true; this[$flush](); } }
     close() { this[$closed] = true; }
+    // transferred to another context: its id and its partner's, which,
+    // left in this realm, now speaks to it through Ariadne. (The port's
+    // own realm's doing, whichever realm sends it: same-origin frames
+    // share their agent's window proxies, and so their postMessage)
+    [$moveOut]() {
+      const other = this[$other];
+      let partner = this[$remote];
+      if (other) {
+        partner = portId(other);
+        portsById.set(partner, other);
+        D("portClaim", partner);
+        other[$remote] = portId(this); other[$other] = null;
+      }
+      portsById.delete(portId(this));
+      this[$closed] = true;
+      return [portId(this), partner || ""];
+    }
     [$flush]() {
       if (!this[$queue].length || this[$scheduled]) return;
       this[$scheduled] = true;
@@ -9621,27 +9638,22 @@ let source = {js|
     }
   }
   g.MessageChannel = MessageChannel; g.MessagePort = MessagePort;
+  // a MessagePort, an ArrayBuffer, of any of the agent's realms (each has
+  // its own classes: instanceof knows this one's only)
+  const isPort = p => p !== null && typeof p === "object" && typeof p[$moveOut] === "function";
+  const bufferLength = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, "byteLength").get;
+  const isBuffer = b => { try { bufferLength.call(b); return true; } catch (e) { return false; } };
   // a message for another context: its data (JSON) and the ports it
   // carries (the HTML Standard's transfer: each moves there; its partner,
   // left here, now speaks to it through Ariadne)
   function envelope(data, transfer) {
     const list = transfer && !Array.isArray(transfer) && transfer.transfer ? transfer.transfer : transfer;
+    // (a second same-origin frame's port, not this realm's MessagePort,
+    // was left out: Google's account menu, its page the second of
+    // ogs.google.com's, "Something went wrong", mynos-3a9g.100)
     const ports = [];
-    for (const p of list || []) {
-      if (!(p instanceof MessagePort)) continue;
-      const other = p[$other];
-      let partner = p[$remote];
-      if (other) {
-        partner = portId(other);
-        portsById.set(partner, other);
-        D("portClaim", partner);
-        other[$remote] = portId(p); other[$other] = null;
-      }
-      ports.push([portId(p), partner || ""]);
-      portsById.delete(portId(p));
-      p[$closed] = true;
-    }
-    const buffers = (list || []).filter(b => b instanceof ArrayBuffer);
+    for (const p of list || []) if (isPort(p)) ports.push(p[$moveOut]());
+    const buffers = (list || []).filter(isBuffer);
     for (const b of buffers) if (b.detached === true) throw new g.DOMException("postMessage: a detached ArrayBuffer", "DataCloneError");
     let json;
     // (undefined: a mark, JSON having none; structured cloning keeps it)
@@ -10376,11 +10388,10 @@ let source = {js|
       if (o !== docOrigin(g)) return;
     }
     const list = transfer === undefined || transfer === null ? [] : Array.from(transfer);
-    // (a port may be another realm's: told by its class's name)
-    const ports = list.filter(p => p && p.constructor && p.constructor.name === "MessagePort");
+    const ports = list.filter(isPort);
     // (its ArrayBuffers transferred: moved to the copy, the originals
     // detached, those the data does not hold too)
-    const bufs = list.filter(b => b instanceof ArrayBuffer);
+    const bufs = list.filter(isBuffer);
     for (const b of bufs) if (b.detached === true) throw new g.DOMException("postMessage: a detached ArrayBuffer", "DataCloneError");
     let copy;
     try { copy = g.structuredClone(data, { transfer: bufs }); }

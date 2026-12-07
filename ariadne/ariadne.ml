@@ -1632,6 +1632,11 @@ let realm_frame l (ps : Scripts.session) (node : Dom.node) =
   if debug then trace "frameRealm: iframe %d, in %s (asked by %s), source %s" node.Dom.id l.response.url l0.response.url
       (match frame_source l node with Blank -> "blank" | Srcdoc _ -> "srcdoc" | Src u -> u | _ -> "other");
   match frame_source l node with
+  (* (no src, but navigated: a form's target, its window's location set:
+     its document no longer the initial one, and not to be replaced by it:
+     Google's account menu, posted into its iframe, closed as the page's
+     script looked at its contentWindow, mynos-3a9g.100) *)
+  | Blank when (match Hashtbl.find_opt l.frames node.Dom.id with Some f -> f.current <> Blank | None -> false) -> []
   | Blank ->
     let f = match Hashtbl.find_opt l.frames node.Dom.id with
       | Some f -> f
@@ -1860,13 +1865,20 @@ let frame_of l (node : Dom.node) =
 
 (* the frame of a page (or of its frames') named [name] (its iframe's name
    attribute): a target's navigable (the HTML Standard's rules for
-   choosing a navigable, among the tab's frames) *)
+   choosing a navigable, among the tab's frames); one whose iframe is still
+   in its document (taken out, and another of its name put in, by one
+   script: not yet forgotten by frames_tick) *)
 let rec frame_named l name =
+  let rec connected (n : Dom.node) = n == l.doc || (match n.parent, n.host with
+      | Some p, _ -> connected p
+      | None, Some h -> connected h
+      | None, None -> false) in
   Hashtbl.fold (fun _ f acc ->
       match acc with
       | Some _ -> acc
       | None ->
-        if Dom.attr f.felement "name" = Some name then Some f
+        if not (connected f.felement) then None
+        else if Dom.attr f.felement "name" = Some name then Some f
         else match Mutex.protect frames_lock (fun () -> f.child) with
           | Some c -> frame_named c name
           | None -> None) l.frames None
