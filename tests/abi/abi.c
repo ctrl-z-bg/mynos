@@ -521,12 +521,12 @@ static void region_checks(void) {
     check("regions: native decommit: no access",
           mynos_regionDecommit(n, 16 * PG) == 0 && access_ends(n + PG, 0));
     check("regions: native release of a part",
-          mynos_regionRelease(n + 16 * PG, 16 * PG) == 0);
+          mynos_regionRelease(n + 16 * PG, 16 * PG, 0) == 0);
     check("regions: native release of free pages: refused",
-          mynos_regionRelease(n + 8 * PG, 16 * PG) == MYNOS_ERR_INVALID);
+          mynos_regionRelease(n + 8 * PG, 16 * PG, 0) == MYNOS_ERR_INVALID);
     m = mynos_regionReserve(n + 16 * PG, 16 * PG, MYNOS_REGION_FIXED);
     check("regions: native reserve FIXED where it was released", m == n + 16 * PG);
-    check("regions: native release", mynos_regionRelease(n, 1UL << 20) == 0);
+    check("regions: native release", mynos_regionRelease(n, 1UL << 20, 0) == 0);
   }
 }
 
@@ -638,7 +638,7 @@ static void protection_checks(void) {
     check("protections: native commit writable and executable",
           n != NULL && mynos_regionCommit(n, PG, MYNOS_PROT_READ | MYNOS_PROT_WRITE |
                                           MYNOS_PROT_EXEC) == 0);
-    if (n) mynos_regionRelease(n, PG);
+    if (n) mynos_regionRelease(n, PG, 0);
   }
 
   /* code written, then run, as a JIT: written read-write, run
@@ -670,7 +670,38 @@ static void protection_checks(void) {
   munmap(q, 2 * PG);
 }
 
-/* Linux's calls a C++ runtime with threads makes (V8's, abseil's): the
+/* musl's two raw memory calls, libmynos's (mynos-lib/src/linux.c): the
+   main thread's TLS when it is big (__init_tls: pages of a region, not the
+   static buffer), and a detached thread's stack given back as it ends
+   (__unmapself: the native release, then the thread's exit) */
+static __thread char big_tls[16384] = { 1 };
+static void * volatile ended_stack;
+static void * record_stack(void * unused) {
+  pthread_attr_t at;
+  void * base = NULL;
+  size_t sz = 0;
+  if (pthread_getattr_np(pthread_self(), &at) == 0) pthread_attr_getstack(&at, &base, &sz);
+  ended_stack = base;
+  return NULL;
+}
+static void raw_memory_checks(void) {
+  pthread_t t;
+  pthread_attr_t at;
+  int n;
+  check("libmynos: a big TLS (16 KB): its image, writable",
+        big_tls[0] == 1 && big_tls[16383] == 0 && (big_tls[16383] = 7) == 7);
+  pthread_attr_init(&at);
+  pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
+  ended_stack = NULL;
+  check("libmynos: a detached thread", pthread_create(&t, &at, record_stack, NULL) == 0);
+  for (n = 0; n < 50 && ended_stack == NULL; n++) mynos_sleep(20000);
+  mynos_sleep(200000);                       /* (its end: the stack released) */
+  check("libmynos: its stack given back as it ended",
+        ended_stack != NULL && mynos_regionMapped(ended_stack, PG) == 0);
+}
+
+/* Linux's calls a C++ runtime with threads makes (V8's, abseil's), libmynos's
+   functions (mynos-lib/src/linux.c, not the kernel's): the
    memory's size, a thread's name, priorities, the scheduling policy */
 static void misc_linux_checks(void) {
   char name[16] = { 0 };
@@ -1192,6 +1223,7 @@ int main(int argc, char ** argv) {
   region_checks();
   protection_checks();
   misc_linux_checks();
+  raw_memory_checks();
 #if defined(__i386__) || defined(__x86_64__)
   direction_flag_checks();             /* x86's direction flag */
 #endif

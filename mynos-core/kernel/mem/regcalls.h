@@ -50,7 +50,9 @@
 #define RC_CHECK    8     /* nothing: whether all of it is mapped */
 
 /* a range of size bytes, reserved (state RG_RESERVED) or committed with
-   prot: its address, or an error */
+   prot: its first page's number, or an error (a page number, not an
+   address: on the i386 an address above 2 GB is a negative long, which
+   was taken for an error) */
 long region_reserve(vaddr_t hint, vaddr_t size, int how, int state, int prot);
 /* op on [addr, addr + size), all of it in regions: 0, or an error */
 long region_change(int op, vaddr_t addr, vaddr_t size, int prot);

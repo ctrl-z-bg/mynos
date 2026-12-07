@@ -39,18 +39,6 @@ int _linux_syscall_getppid();
 int _linux_syscall_llseek(uint32_t fd, ulong32_t offhi, ulong32_t offlow,
 			  long long int * result, uint32_t whence);
 
-struct mmap_args {
-  ulong32_t * start;
-  size_t length;
-  int prot;
-  int flags;
-  int fd;
-  off_t offset;
-};
-
-void * _linux_syscall_mmap(struct mmap_args * args);
-int _linux_syscall_munmap(void *start, size_t length);
-
 /* Linux i386 struct user_desc */
 struct user_desc {
   uint32_t entry_number;
@@ -71,18 +59,6 @@ struct iovec {
 };
 
 int _linux_syscall_writev(int fd, const struct iovec * iov, int iovcnt);
-int _linux_syscall_mprotect(void * addr, size_t len, int prot);
-int _linux_syscall_madvise(void * addr, size_t len, int advice);
-/* sysinfo, prctl (PR_SET_NAME, PR_GET_NAME), set/getpriority (no nice
-   levels), sched_getscheduler and sched_getparam (SCHED_OTHER, 0) */
-struct linux_sysinfo;
-int _linux_syscall_sysinfo(struct linux_sysinfo * u);
-int _linux_syscall_prctl(int option, unsigned long arg2);
-int _linux_syscall_setpriority(int which, int who, int prio);
-int _linux_syscall_getpriority(int which, int who);
-int _linux_syscall_sched_getscheduler(int pid);
-int _linux_syscall_sched_getparam(int pid, int * param);
-int _linux_syscall_mremap(void * old, size_t oldLen);
 int _linux_syscall_nosignals();
 int _linux_syscall_kill(int pid, int sig);
 int _linux_syscall_tgkill(int tgid, int tid, int sig);

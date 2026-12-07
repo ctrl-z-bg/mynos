@@ -379,8 +379,7 @@ __asm__ (".pushsection .text\n" \
 
 /* Linux's calls (int 0x80): linux_syscalls.c's handlers, by i386 number. Linux preserves every register except
    eax: all six argument registers are saved, and pushed in this order they
-   are also the cdecl arguments of every handler (ebx first) and, for mmap2,
-   a struct mmap_args */
+   are also the cdecl arguments of every handler (ebx first) */
 __asm__ (".pushsection .text\n" \
 	 ".globl _linux_syscalls_trap_TRAP\n"\
 	 "_linux_syscalls_trap_TRAP:\n"\
@@ -432,18 +431,10 @@ __asm__ (".pushsection .text\n" \
 	 "   je .linux_times\n"\
 	 "   cmpl $64, %eax\n"\
 	 "   je .linux_getppid\n"\
-	 "   cmpl $90, %eax\n"\
-	 "   je .linux_mmap\n"\
-	 "   cmpl $91, %eax\n"\
-	 "   je .linux_munmap\n"\
 	 "   cmpl $140, %eax\n"\
 	 "   je .linux_llseek\n"\
-	 "   cmpl $192, %eax\n"\
-	 "   je .linux_mmap2\n"\
 	 "   cmpl $243, %eax\n"\
 	 "   je .linux_set_thread_area\n"\
-	 "   cmpl $125, %eax\n"\
-	 "   je .linux_mprotect\n"\
 	 "   cmpl $146, %eax\n"\
 	 "   je .linux_writev\n"\
 	 "   cmpl $252, %eax\n"\
@@ -478,22 +469,6 @@ __asm__ (".pushsection .text\n" \
 	 "   je .linux_nosignals\n"\
 	 "   cmpl $186, %eax\n"\
 	 "   je .linux_nosignals\n"\
-	 "   cmpl $163, %eax\n"\
-	 "   je .linux_mremap\n"\
-	 "   cmpl $219, %eax\n"\
-	 "   je .linux_madvise\n"\
-	 "   cmpl $116, %eax\n"\
-	 "   je .linux_sysinfo\n"\
-	 "   cmpl $172, %eax\n"\
-	 "   je .linux_prctl\n"\
-	 "   cmpl $97, %eax\n"\
-	 "   je .linux_setpriority\n"\
-	 "   cmpl $96, %eax\n"\
-	 "   je .linux_getpriority\n"\
-	 "   cmpl $157, %eax\n"\
-	 "   je .linux_sched_getscheduler\n"\
-	 "   cmpl $155, %eax\n"\
-	 "   je .linux_sched_getparam\n"\
 	 "   cmpl $122, %eax\n"\
 	 "   je .linux_uname\n"\
 	 "   cmpl $195, %eax\n"\
@@ -582,25 +557,11 @@ __asm__ (".pushsection .text\n" \
 	 ".linux_getppid:\n"\
 	 "   call _linux_syscall_getppid\n"\
 	 "   jmp .exit_linux_syscall\n"\
-	 ".linux_mmap:\n"\
-	 "   call _linux_syscall_old_mmap\n"\
-	 "   jmp .exit_linux_syscall\n"\
-	 ".linux_munmap:\n"\
-	 "   call _linux_syscall_munmap\n"\
-	 "   jmp .exit_linux_syscall\n"\
 	 ".linux_llseek:\n"\
 	 "   call _linux_syscall_llseek\n"\
 	 "   jmp .exit_linux_syscall\n"\
-	 ".linux_mmap2:\n"\
-	 "   pushl %esp\n"\
-	 "   call _linux_syscall_mmap\n"\
-	 "   addl $4, %esp\n"\
-	 "   jmp .exit_linux_syscall\n"\
 	 ".linux_set_thread_area:\n"\
 	 "   call _linux_syscall_set_thread_area\n"\
-	 "   jmp .exit_linux_syscall\n"\
-	 ".linux_mprotect:\n"\
-	 "   call _linux_syscall_mprotect\n"\
 	 "   jmp .exit_linux_syscall\n"\
 	 ".linux_writev:\n"\
 	 "   call _linux_syscall_writev\n"\
@@ -643,30 +604,6 @@ __asm__ (".pushsection .text\n" \
 	 "   jmp .exit_linux_syscall\n"\
 	 ".linux_uname:\n"\
 	 "   call _linux_syscall_uname\n"\
-	 "   jmp .exit_linux_syscall\n"\
-	 ".linux_madvise:\n"\
-	 "   call _linux_syscall_madvise\n"\
-	 "   jmp .exit_linux_syscall\n"\
-	 ".linux_sysinfo:\n"\
-	 "   call _linux_syscall_sysinfo\n"\
-	 "   jmp .exit_linux_syscall\n"\
-	 ".linux_prctl:\n"\
-	 "   call _linux_syscall_prctl\n"\
-	 "   jmp .exit_linux_syscall\n"\
-	 ".linux_setpriority:\n"\
-	 "   call _linux_syscall_setpriority\n"\
-	 "   jmp .exit_linux_syscall\n"\
-	 ".linux_getpriority:\n"\
-	 "   call _linux_syscall_getpriority\n"\
-	 "   jmp .exit_linux_syscall\n"\
-	 ".linux_sched_getscheduler:\n"\
-	 "   call _linux_syscall_sched_getscheduler\n"\
-	 "   jmp .exit_linux_syscall\n"\
-	 ".linux_sched_getparam:\n"\
-	 "   call _linux_syscall_sched_getparam\n"\
-	 "   jmp .exit_linux_syscall\n"\
-	 ".linux_mremap:\n"\
-	 "   call _linux_syscall_mremap\n"\
 	 "   jmp .exit_linux_syscall\n"\
 	 ".linux_lseek:\n"\
 	 "   call _linux_syscall_lseek\n"\

@@ -145,16 +145,10 @@ void _mynos_native_call(struct frame * f)
 
 /* ---- Linux's calls (x86-64 numbers) ---- */
 
-extern void * _linux_syscall_mmap(void * args);
 extern long _linux_syscall_lseek(int fd, long offset, uint32_t whence);
 extern int _linux_syscall_fork(), _linux_syscall_read(), _linux_syscall_write();
 extern int _linux_syscall_open(), _linux_syscall_close();
 extern int _linux_syscall_getpid(), _linux_syscall_getppid(), _linux_syscall_pause();
-extern int _linux_syscall_munmap(), _linux_syscall_mprotect(), _linux_syscall_mremap();
-extern int _linux_syscall_madvise();
-extern int _linux_syscall_sysinfo(), _linux_syscall_prctl();
-extern int _linux_syscall_setpriority(), _linux_syscall_getpriority();
-extern int _linux_syscall_sched_getscheduler(), _linux_syscall_sched_getparam();
 extern int _linux_syscall_writev(), _linux_syscall_kill(), _linux_syscall_tgkill();
 extern int _linux_syscall_nosignals(), _linux_syscall_uname(), _linux_syscall_wait4();
 extern int _linux_syscall_getrandom(), _linux_syscall_ioctl(), _linux_syscall_getuid();
@@ -164,16 +158,6 @@ extern int _linux_syscall_sched_getaffinity();
 extern int _linux_syscall_set_tid_address();
 extern void _linux_syscall_exit(int), _linux_syscall_exit_thread(int);
 extern int _linux_syscall_NOTIMPLEMENTED(uint32_t syscall_id);
-
-/* mmap: x86-64's has its six arguments in registers, the offset in
-   bytes; the handler (mmap2's) takes a structure, the offset in pages */
-static long l_mmap(long addr, long len, long prot, long flags, long fd, long off)
-{
-  struct {
-    unsigned long * start; unsigned long length; int prot, flags, fd; long offset;
-  } a = { (unsigned long *)addr, len, prot, flags, fd, off >> 12 };
-  return (long)_linux_syscall_mmap(&a);
-}
 
 /* stat, fstat, newfstatat: x86-64's struct stat; as on the i386, only
    the bytecode open() gives (linux_syscalls.c) is a file here */
@@ -288,15 +272,12 @@ static const struct { int n; call_t f; int wide; } linux_calls[] = {
   { 0, C(_linux_syscall_read) }, { 1, C(_linux_syscall_write) },
   { 2, C(_linux_syscall_open) }, { 3, C(_linux_syscall_close) },
   { 4, C(l_stat) }, { 5, C(l_fstat) }, { 6, C(l_stat) },
-  { 8, C(_linux_syscall_lseek), 1 }, { 9, C(l_mmap), 1 },
-  { 10, C(_linux_syscall_mprotect) }, { 11, C(_linux_syscall_munmap) },
+  { 8, C(_linux_syscall_lseek), 1 },
+  /* (mmap 9, mprotect 10, munmap 11, mremap 25, madvise 28: libmynos's,
+     over native call 43: not the kernel's) */
   { 13, C(_linux_syscall_nosignals) }, { 14, C(_linux_syscall_nosignals) },
   { 16, C(_linux_syscall_ioctl) }, { 20, C(_linux_syscall_writev) },
-  { 24, C(_linux_syscall_sched_yield) }, { 25, C(_linux_syscall_mremap) },
-  { 28, C(_linux_syscall_madvise) },
-  { 99, C(_linux_syscall_sysinfo) }, { 157, C(_linux_syscall_prctl) },
-  { 141, C(_linux_syscall_setpriority) }, { 140, C(_linux_syscall_getpriority) },
-  { 145, C(_linux_syscall_sched_getscheduler) }, { 143, C(_linux_syscall_sched_getparam) },
+  { 24, C(_linux_syscall_sched_yield) },
   { 204, C(_linux_syscall_sched_getaffinity) },
   { 12, C(l_brk), 1 }, { 89, C(l_readlink) },
   { 34, C(_linux_syscall_pause) }, { 35, C(l_nanosleep) },

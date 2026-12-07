@@ -31,7 +31,7 @@ chmod +x /w/mcc
 if [ ! -f /w/binutils-obj/Makefile ]; then
     mkdir -p /w/binutils-obj
     (cd /w/binutils-obj &&
-     LDFLAGS="-static -Wl,-Ttext-segment=0x40000000 -Wl,-z,noseparate-code -Wl,--build-id=none -Wl,-u,__stdio_read -Wl,-u,__stdio_write -Wl,-u,__stdout_write -Wl,-u,__stdio_seek -Wl,-u,__stdio_close" \
+     LDFLAGS="-static -Wl,-Ttext-segment=0x40000000 -Wl,-z,noseparate-code -Wl,--build-id=none -Wl,-u,__stdio_read -Wl,-u,__stdio_write -Wl,-u,__stdout_write -Wl,-u,__stdio_seek -Wl,-u,__stdio_close -Wl,-u,__mynos_linux_calls" \
      ../$BINUTILS/configure --host=$triple --target=$triple \
        --build=x86_64-linux-gnu CC=/w/mcc CFLAGS="-g -O2 -D_LARGEFILE64_SOURCE" \
        AR=$ar RANLIB=$ranlib CC_FOR_BUILD=gcc \

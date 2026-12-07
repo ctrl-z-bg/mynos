@@ -1,0 +1,435 @@
+/*
+  MyNOS
+  Copyright (C) 2026
+  MyNOS team
+
+  This library is free software; you can redistribute it and/or modify
+  it under the terms of the GNU Lesser General Public License, version
+  2.1, with the OCaml static linking exception (mynos-lib/COPYING.LIB;
+  SPDX-License-Identifier: LGPL-2.1-only WITH OCaml-LGPL-linking-exception).
+  A program may contain it and have the license its authors choose.
+*/
+
+/*
+ * Linux's calls as library functions (man 3, not man 2): MyNOS is a
+ * microkernel, its kernel the mechanism only; what a Linux program asks
+ * of a Linux kernel and MyNOS's can answer with what it already offers is
+ * answered here, in the program, over MyNOS's native calls (mynos-85zk.2.2).
+ *
+ * These replace musl's functions of the same names at link time, as
+ * stdio.c's do: the programs' link names __mynos_linux_calls with -u
+ * (mynos.mk), so the linker takes this object from libmynos, which comes
+ * before the C library, and musl's own (which would make the Linux call)
+ * are never linked. musl itself is unchanged.
+ */
+
+#define _GNU_SOURCE
+#include <stdarg.h>
+#include <string.h>
+#include <errno.h>
+#include <unistd.h>
+#include <pthread.h>
+#include <sched.h>
+#include <sys/prctl.h>
+#include <sys/resource.h>
+#include <sys/sysinfo.h>
+#include <sys/mman.h>
+#include <elf.h>
+#include <limits.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <mynos.h>
+#include "syscall.h"
+
+/* (the symbol the programs' link names: this object, whole) */
+int __mynos_linux_calls;
+
+/* ---- sysinfo: the memory, the processes, the time since boot ---- */
+
+#define MAXPROC 256
+
+/* the RAM's pages (the kernel's statistics, pid 0), those the processes
+   hold (each one's in memory), the processes, the seconds since boot.
+   Free memory is the RAM less the processes' pages: the kernel's own (its
+   heap, the page tables) are not counted, so it is a little more than the
+   kernel would say. No load averages, no swap (the external pager's disk
+   is a file's, not swap), no high memory; mem_unit: a page. musl's
+   sysconf reads it (_SC_PHYS_PAGES, _SC_AVPHYS_PAGES) through __lsysinfo */
+int __lsysinfo(struct sysinfo * info)
+{
+  static mynos_process_t procs[MAXPROC];
+  unsigned int st[6], used = 0;
+  int n, i;
+  if (mynos_procstat(0, st) < 0) { errno = EINVAL; return -1; }
+  n = mynos_processes(procs, MAXPROC);
+  if (n < 0) n = 0;
+  for (i = 0; i < n; i++) {
+    unsigned int p[6];
+    if (procs[i].pid > 0 && mynos_procstat(procs[i].pid, p) == 0) used += p[3];
+  }
+  memset(info, 0, sizeof *info);
+  info->uptime = st[5] / 100;            /* (ticks of 10 ms) */
+  info->totalram = st[3];
+  info->freeram = used < st[3] ? st[3] - used : 0;
+  info->procs = (unsigned short)n;
+  info->mem_unit = 4096;
+  return 0;
+}
+
+int sysinfo(struct sysinfo * info)
+{
+  return __lsysinfo(info);
+}
+
+/* ---- prctl: a thread's name (MyNOS's, native 42's: what threads and ps
+   show; 15 bytes); any other option EINVAL ---- */
+
+int prctl(int option, ...)
+{
+  va_list ap;
+  unsigned long arg2;
+  va_start(ap, option);
+  arg2 = va_arg(ap, unsigned long);
+  va_end(ap);
+  if (option == PR_SET_NAME) {
+    if (mynos_threadName((const char *)arg2) < 0) { errno = EFAULT; return -1; }
+    return 0;
+  }
+  if (option == PR_GET_NAME) {
+    static mynos_thread_t ts[256];
+    int n = mynos_threads(getpid(), ts, 256), i, me = gettid();
+    for (i = 0; i < n; i++)
+      if (ts[i].tid == me) {
+        memcpy((char *)arg2, ts[i].name, 16);
+        ((char *)arg2)[15] = 0;
+        return 0;
+      }
+    ((char *)arg2)[0] = 0;
+    return 0;
+  }
+  errno = EINVAL;
+  return -1;
+}
+
+/* ---- priorities and scheduling: MyNOS has no nice levels and one
+   policy; every thread runs alike ---- */
+
+/* setpriority: accepted, nothing changes (Linux lets a process lower its
+   own priority, which is what programs ask: V8's background threads) */
+int setpriority(int which, id_t who, int prio)
+{
+  (void)who; (void)prio;
+  if (which != PRIO_PROCESS && which != PRIO_PGRP && which != PRIO_USER) { errno = EINVAL; return -1; }
+  return 0;
+}
+
+/* getpriority: nice 0 */
+int getpriority(int which, id_t who)
+{
+  (void)who;
+  if (which != PRIO_PROCESS && which != PRIO_PGRP && which != PRIO_USER) { errno = EINVAL; return -1; }
+  return 0;
+}
+
+/* sched_getscheduler, sched_getparam: SCHED_OTHER, priority 0 */
+int sched_getscheduler(pid_t pid)
+{
+  if (pid < 0) { errno = EINVAL; return -1; }
+  return SCHED_OTHER;
+}
+
+int sched_getparam(pid_t pid, struct sched_param * param)
+{
+  if (pid < 0) { errno = EINVAL; return -1; }
+  memset(param, 0, sizeof *param);
+  return 0;
+}
+
+/* pthread_getschedparam (musl's makes the Linux calls itself; abseil's
+   mutexes ask): the same answer */
+int pthread_getschedparam(pthread_t t, int * policy, struct sched_param * param)
+{
+  (void)t;
+  *policy = SCHED_OTHER;
+  memset(param, 0, sizeof *param);
+  return 0;
+}
+
+/* ---- memory: Linux's calls over the regions (native call 43; the
+   kernel's mechanism: doc/decisions/address-space-regions.md, the
+   revision, mynos-85zk.2.3). Linux's meanings are these functions':
+   PROT_NONE reserves (addresses, no access, no memory), a protection
+   commits (zeroed pages at their first touch); the address a hint;
+   MAP_FIXED replaces what is there, MAP_FIXED_NOREPLACE refuses (EEXIST);
+   mprotect gives a reservation access; munmap lets free pages be. A
+   file's mapping is fileio.c's (mmap, munmap: through pagerd), which
+   calls these for anonymous memory. Each also under musl's internal name
+   (__mmap...), which its malloc and pthread_create call ---- */
+
+#define REGION(op, a, b, c) __mynos_syscall(43, (op), (long)(a), (long)(b), (long)(c), 0)
+
+/* musl's lock between munmap and a thread's robust mutexes (vmlock.c):
+   a weak reference, as musl's own (its mmap.c's dummy): there only if the
+   program has such mutexes (no member of the C library pulled for it) */
+extern void __vm_wait(void) __attribute__((weak));
+#define vm_wait() do { if (__vm_wait) __vm_wait(); } while (0)
+
+/* a native error as errno: FULL ENOMEM (no room, or pages not mapped),
+   BUSY EEXIST, DENY EACCES, the rest EINVAL */
+static int region_errno(long r)
+{
+  return r == MYNOS_ERR_FULL ? ENOMEM : r == MYNOS_ERR_BUSY ? EEXIST :
+    r == MYNOS_ERR_DENY ? EACCES : EINVAL;
+}
+
+void * mmap(void *, size_t, int, int, int, off_t);     /* (fileio.c's) */
+
+void * __mmap(void * addr, size_t len, int prot, int flags, int fd, off_t off)
+{
+  long page, r;
+  int how = 0;
+  /* (a file: fileio.c's, through pagerd; musl maps its time zones so) */
+  if (!(flags & MAP_ANONYMOUS) && fd >= 0) return mmap(addr, len, prot, flags, fd, off);
+  if (len == 0 || len >= PTRDIFF_MAX || (prot & ~(PROT_READ | PROT_WRITE | PROT_EXEC))) {
+    errno = EINVAL;
+    return MAP_FAILED;
+  }
+  if (flags & MAP_FIXED_NOREPLACE) how = MYNOS_REGION_FIXED;
+  else if (flags & MAP_FIXED) { vm_wait(); how = MYNOS_REGION_REPLACE; }
+  page = REGION(MYNOS_REGION_RESERVE, addr, len, how);
+  if (page <= 0) { errno = region_errno(page); return MAP_FAILED; }
+  addr = (void *)((unsigned long)page << 12);
+  if (prot && (r = REGION(MYNOS_REGION_COMMIT, addr, len, prot)) < 0) {
+    REGION(MYNOS_REGION_RELEASE, addr, len, 0);
+    errno = region_errno(r);
+    return MAP_FAILED;
+  }
+  return addr;
+}
+
+int __munmap(void * addr, size_t len)
+{
+  long r;
+  vm_wait();
+  r = REGION(MYNOS_REGION_RELEASE, addr, len, MYNOS_REGION_ANY);
+  if (r < 0) { errno = EINVAL; return -1; }
+  return 0;
+}
+
+int __mprotect(void * addr, size_t len, int prot)
+{
+  long r;
+  if (((uintptr_t)addr & 4095) || (prot & ~(PROT_READ | PROT_WRITE | PROT_EXEC))) { errno = EINVAL; return -1; }
+  if (len == 0) return 0;
+  /* access: the pages committed (a reservation made usable); none: the
+     committed keep their contents, the reserved stay reserved */
+  r = REGION(prot ? MYNOS_REGION_COMMIT : MYNOS_REGION_PROTECT, addr, len, prot);
+  if (r < 0) { errno = region_errno(r); return -1; }
+  return 0;
+}
+int mprotect(void * addr, size_t len, int prot) { return __mprotect(addr, len, prot); }
+
+/* madvise: DONTNEED and FREE drop the pages' contents (zeros at the next
+   touch, their frames freed now), DONTFORK and DOFORK say whether a child
+   gets them; the other advice a hint, for mapped pages (ENOMEM if one is
+   not); an advice Linux does not know EINVAL */
+int __madvise(void * addr, size_t len, int advice)
+{
+  long r;
+  if ((uintptr_t)addr & 4095) { errno = EINVAL; return -1; }
+  if (advice < 0 || advice > 23 || (advice > 4 && advice < 8) || advice == 9) { errno = EINVAL; return -1; }
+  if (len == 0) return 0;
+  switch (advice) {
+  case MADV_DONTNEED: case MADV_FREE: r = REGION(MYNOS_REGION_DISCARD, addr, len, 0); break;
+  case MADV_DONTFORK: r = REGION(MYNOS_REGION_INHERIT, addr, len, 0); break;
+  case MADV_DOFORK:   r = REGION(MYNOS_REGION_INHERIT, addr, len, 1); break;
+  default:            r = REGION(MYNOS_REGION_QUERY, addr, len, 0); break;
+  }
+  if (r < 0) { errno = region_errno(r); return -1; }
+  return 0;
+}
+int madvise(void * addr, size_t len, int advice) { return __madvise(addr, len, advice); }
+
+/* posix_madvise: the error, not errno; POSIX_MADV_DONTNEED a hint, the
+   contents kept (as musl's) */
+int posix_madvise(void * addr, size_t len, int advice)
+{
+  if (advice == POSIX_MADV_DONTNEED) return 0;
+  return __madvise(addr, len, advice) < 0 ? errno : 0;
+}
+
+/* mremap: a mapping shrunk in place (its tail given back); never grown
+   or moved: ENOMEM, and musl's realloc allocates anew and copies, as on
+   Linux when a mapping cannot grow. EFAULT if the old range is not all
+   mapped, as Linux: musl's pthread_getattr_np walks down the main
+   thread's stack with mremap until it fails so */
+void * __mremap(void * old, size_t old_len, size_t new_len, int flags, ...)
+{
+  long r;
+  if (((uintptr_t)old & 4095) || new_len == 0 || new_len >= PTRDIFF_MAX ||
+      (flags & ~(MREMAP_MAYMOVE | MREMAP_FIXED))) {
+    errno = EINVAL;
+    return MAP_FAILED;
+  }
+  if (flags & MREMAP_FIXED) vm_wait();
+  r = old_len ? REGION(MYNOS_REGION_QUERY, old, old_len, 0) : MYNOS_ERR_FULL;
+  if (r < 0) { errno = r == MYNOS_ERR_FULL ? EFAULT : EINVAL; return MAP_FAILED; }
+  if (!(flags & MREMAP_FIXED)) {
+    size_t keep = (new_len + 4095) & ~(size_t)4095, had = (old_len + 4095) & ~(size_t)4095;
+    if (keep == had) return old;
+    if (keep < had) {
+      vm_wait();
+      if (REGION(MYNOS_REGION_RELEASE, (char *)old + keep, had - keep, MYNOS_REGION_ANY) < 0) {
+        errno = EINVAL;
+        return MAP_FAILED;
+      }
+      return old;
+    }
+  }
+  errno = ENOMEM;
+  return MAP_FAILED;
+}
+void * mremap(void * old, size_t old_len, size_t new_len, int flags, ...)
+{
+  return __mremap(old, old_len, new_len, flags);
+}
+
+/* ---- musl's two raw memory calls (system call instructions, not
+   functions this library could replace otherwise): a thread that ends
+   unmapping its own stack (__unmapself), and the main thread's TLS when
+   it does not fit a static buffer (__init_tls). Both here, on native
+   call 43: the kernel has no Linux memory call (the owner's choice,
+   2026-12-07) ---- */
+
+/* __unmapself(base, size): the stack released (MYNOS_REGION_RELEASE, the
+   free pages let be), then the thread's exit: nothing on the stack
+   touched between them (it is gone) */
+#if defined(__x86_64__)
+__asm__(".text\n.global __unmapself\n.type __unmapself,@function\n__unmapself:\n"
+        "\tmovq %rsi, %rdx\n"         /* size */
+        "\tmovq %rdi, %rsi\n"         /* base */
+        "\tmovl $5, %edi\n"           /* MYNOS_REGION_RELEASE */
+        "\tmovl $1, %r10d\n"          /* MYNOS_REGION_ANY */
+        "\txorl %r8d, %r8d\n"
+        "\tmovl $43, %eax\n"
+        "\tint $0x90\n"
+        "\txorl %edi, %edi\n"
+        "\tmovl $60, %eax\n"          /* exit: the thread's */
+        "\tsyscall\n");
+#elif defined(__aarch64__)
+__asm__(".text\n.global __unmapself\n.type __unmapself,%function\n__unmapself:\n"
+        "\tmov x2, x1\n"              /* size */
+        "\tmov x1, x0\n"              /* base */
+        "\tmov x0, #5\n"              /* MYNOS_REGION_RELEASE */
+        "\tmov x3, #1\n"              /* MYNOS_REGION_ANY */
+        "\tmov x4, #0\n"
+        "\tmov x8, #43\n"
+        "\tsvc #0x90\n"
+        "\tmov x0, #0\n"
+        "\tmov x8, #93\n"             /* exit: the thread's */
+        "\tsvc #0\n");
+#else
+__asm__(".text\n.global __unmapself\n.type __unmapself,@function\n__unmapself:\n"
+        "\tmovl 4(%esp), %ecx\n"      /* base */
+        "\tmovl 8(%esp), %edx\n"      /* size */
+        "\tmovl $5, %ebx\n"           /* MYNOS_REGION_RELEASE */
+        "\tmovl $1, %esi\n"           /* MYNOS_REGION_ANY */
+        "\txorl %edi, %edi\n"
+        "\tmovl $43, %eax\n"
+        "\tint $0x90\n"
+        "\txorl %ebx, %ebx\n"
+        "\tmovl $1, %eax\n"           /* exit: the thread's */
+        "\tint $0x80\n");
+#endif
+
+/* __init_tls(aux): musl's static_init_tls (src/env/__init_tls.c, musl
+   1.2.5, MIT licence), its one mmap made native: the main thread's TLS
+   laid out from the program's PT_TLS, in a static buffer if it fits, else
+   in pages of a region; musl's own __copy_tls and __init_tp then copy the
+   image and set the thread pointer. What musl keeps private is not
+   copied: its struct pthread's size has a bound here (TLS_PTHREAD_MAX),
+   and the TLS area is that much larger than musl's own would be, never
+   smaller. musl's struct __libc, up to the fields used, and struct
+   tls_module are copied, field for field: they must follow the musl the
+   container builds with (tests/abi checks a big TLS) */
+struct mynos_tls_module {
+  struct mynos_tls_module * next;
+  void * image;
+  size_t len, size, align, offset;
+};
+struct mynos_libc {                     /* (musl 1.2.5's struct __libc, its start) */
+  char can_do_threads, threaded, secure;
+  volatile signed char need_locks;
+  int threads_minus_1;
+  size_t * auxv;
+  struct mynos_tls_module * tls_head;
+  size_t tls_size, tls_align, tls_cnt;
+  size_t page_size;
+};
+extern struct mynos_libc __libc;
+extern void * __copy_tls(unsigned char *);
+extern int __init_tp(void *);
+extern unsigned __default_stacksize;
+extern const size_t _DYNAMIC[] __attribute__((weak, visibility("hidden")));
+
+#define TLS_PTHREAD_MAX 512             /* > musl 1.2.5's sizeof(struct pthread) */
+#define TLS_MIN_ALIGN 16                /* >= its alignment */
+#define TLS_STACK_MAX (8 << 20)         /* musl's DEFAULT_STACK_MAX */
+#if defined(__aarch64__)
+#define TLS_ABOVE_TP
+#define TLS_GAP_ABOVE_TP 16
+#endif
+#if ULONG_MAX == 0xffffffff
+typedef Elf32_Phdr Phdr;
+#else
+typedef Elf64_Phdr Phdr;
+#endif
+
+static struct mynos_tls_module main_tls;
+static unsigned char tls_buffer[2048] __attribute__((aligned(64)));
+
+void __init_tls(size_t * aux)
+{
+  unsigned char * p, * mem;
+  size_t n, base = 0;
+  Phdr * ph, * tls_ph = 0;
+  for (p = (void *)aux[AT_PHDR], n = aux[AT_PHNUM]; n; n--, p += aux[AT_PHENT]) {
+    ph = (void *)p;
+    if (ph->p_type == PT_PHDR) base = aux[AT_PHDR] - ph->p_vaddr;
+    if (ph->p_type == PT_DYNAMIC && _DYNAMIC) base = (size_t)_DYNAMIC - ph->p_vaddr;
+    if (ph->p_type == PT_TLS) tls_ph = ph;
+    if (ph->p_type == PT_GNU_STACK && ph->p_memsz > __default_stacksize)
+      __default_stacksize = ph->p_memsz < TLS_STACK_MAX ? ph->p_memsz : TLS_STACK_MAX;
+  }
+  if (tls_ph) {
+    main_tls.image = (void *)(base + tls_ph->p_vaddr);
+    main_tls.len = tls_ph->p_filesz;
+    main_tls.size = tls_ph->p_memsz;
+    main_tls.align = tls_ph->p_align;
+    __libc.tls_cnt = 1;
+    __libc.tls_head = &main_tls;
+  }
+  main_tls.size += (-main_tls.size - (uintptr_t)main_tls.image) & (main_tls.align - 1);
+#ifdef TLS_ABOVE_TP
+  main_tls.offset = TLS_GAP_ABOVE_TP;
+  main_tls.offset += (-TLS_GAP_ABOVE_TP + (uintptr_t)main_tls.image) & (main_tls.align - 1);
+#else
+  main_tls.offset = main_tls.size;
+#endif
+  if (main_tls.align < TLS_MIN_ALIGN) main_tls.align = TLS_MIN_ALIGN;
+  __libc.tls_align = main_tls.align;
+  __libc.tls_size = (2 * sizeof(void *) + TLS_PTHREAD_MAX
+#ifdef TLS_ABOVE_TP
+                     + main_tls.offset
+#endif
+                     + main_tls.size + main_tls.align + TLS_MIN_ALIGN - 1) & -(size_t)TLS_MIN_ALIGN;
+  if (__libc.tls_size > sizeof tls_buffer) {
+    long page = REGION(MYNOS_REGION_RESERVE, 0, __libc.tls_size, 0);
+    if (page <= 0 || REGION(MYNOS_REGION_COMMIT, (unsigned long)page << 12, __libc.tls_size,
+                            PROT_READ | PROT_WRITE) < 0)
+      __builtin_trap();
+    mem = (unsigned char *)((unsigned long)page << 12);
+  } else mem = tls_buffer;
+  /* (the thread pointer: always fatal if not set) */
+  if (__init_tp(__copy_tls(mem)) < 0) __builtin_trap();
+}

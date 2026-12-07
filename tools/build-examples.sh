@@ -24,7 +24,7 @@ for f in doc/manual/examples/*/*.c; do
     $MYNOS_CC -Wall -O2 -Imynos-lib/include "$f" -o "$out/$name" \
         -Lmynos-lib/lib -lmynos $MYNOS_LDFLAGS \
         -Wl,-u,__stdio_read -Wl,-u,__stdio_write -Wl,-u,__stdout_write \
-        -Wl,-u,__stdio_seek -Wl,-u,__stdio_close
+        -Wl,-u,__stdio_seek -Wl,-u,__stdio_close -Wl,-u,__mynos_linux_calls
 done
 rm -f doc/manual/examples/*/*.cm[io] packages/retro/*.cm[io]
 echo "examples: $(ls $out | wc -l) programs"
