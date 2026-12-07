@@ -315,6 +315,15 @@ static volatile int ap_started;
 
 void ap_main(uint64_t n);
 
+/* the big lock for processor 0 while it starts the others, its interrupts
+   on: masked as long as it holds it, as at every way into the kernel.
+   kernel_exit says "not in the kernel" (depth 0), then frees the lock: the
+   timer's interrupt between the two waited for ever for the lock its own
+   processor held, and the others with it (AArch64: 7 boots in 40 on a Pi
+   4's processors, under KVM: mynos-6uqk) */
+static void boot_enter(void) { arch_irq_disable(); kernel_enter(); }
+static void boot_exit(void)  { kernel_exit(); arch_irq_enable(); }
+
 void arch_smp_start(void)
 {
   uint32_t ids[MAXCPUS], me;
@@ -345,9 +354,9 @@ void arch_smp_start(void)
     if (i >= MAXCPUS) break;
     /* the processors already started run threads: the kernel's data
        under the big lock */
-    kernel_enter();
+    boot_enter();
     stack = __OS_askPages(KERNEL_STACK_NPAGES, 1, 0);
-    kernel_exit();
+    boot_exit();
     if (!stack) break;
     cpus[i].id = i;
     cpus[i].apic_id = ids[k];
@@ -365,18 +374,18 @@ void arch_smp_start(void)
     for (t = 0; t < 1000 && !ap_started; t++) delay(1);
     if (ap_started) ncpus++;
     else {
-      kernel_enter();
+      boot_enter();
       printk("processor (APIC ");
       print_uint(ids[k]);
       printk(") did not start\n");
-      kernel_exit();
+      boot_exit();
     }
   }
-  kernel_enter();
+  boot_enter();
   printk("Processors: ");
   print_uint(ncpus);
   printk("\n");
-  kernel_exit();
+  boot_exit();
 }
 
 /* another processor's first C: its struct cpu, tables and devices */
