@@ -27,7 +27,7 @@ eval "$t-g++ -c /mynos/services/js/jsd-v8.cc -o $w/jsd/jsd-v8.o -O2 -pthread -m6
 d=$src/out/Release/.deps$src/out/Release/d8.d
 cmd=$(sed -n 's/^cmd_[^ ]* := //p' $d | head -1)
 [ -n "$cmd" ] || { echo "jsd-inside.sh: no link command in $d" >&2; exit 1; }
-cmd=$(printf '%s' "$cmd" | sed "s| -o $src/out/Release/d8 | -o $stage/jsd-v8.full |; s|$src/out/Release/obj.target/d8/[^ ]*\.o||g; s|-Wl,--start-group|-Wl,--start-group $w/jsd/jsd-v8.o|; s|-Wl,--end-group| -L$tree/mynos-lib/lib -lmynos -Wl,--end-group -Wl,-Ttext-segment=0x40000000 -Wl,-z,noseparate-code -Wl,--build-id=none -Wl,-u,__stdio_read -Wl,-u,__stdio_write -Wl,-u,__stdout_write -Wl,-u,__stdio_seek -Wl,-u,__stdio_close|")
+cmd=$(printf '%s' "$cmd" | sed "s| -o $src/out/Release/d8 | -o $stage/jsd-v8.full |; s|$src/out/Release/obj.target/d8/[^ ]*\.o||g; s|-Wl,--start-group|-Wl,--start-group $w/jsd/jsd-v8.o|; s|-Wl,--end-group| -L$tree/mynos-lib/lib -lmynos -Wl,--end-group -Wl,-Ttext-segment=0x40000000 -Wl,-z,noseparate-code -Wl,--build-id=none -Wl,-u,__stdio_read -Wl,-u,__stdio_write -Wl,-u,__stdout_write -Wl,-u,__stdio_seek -Wl,-u,__stdio_close -Wl,-u,__mynos_linux_calls|")
 (cd $src/out && eval "$cmd")
 $t-strip -o $stage/jsd-v8 $stage/jsd-v8.full
 ls -l $stage/jsd-v8

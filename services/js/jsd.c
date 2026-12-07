@@ -546,6 +546,24 @@ static void prof_tick(void)
   if (!pfuncs) prof_on = 0;
 }
 
+/* the runs' time every 10 s, in the kernel's log while /disk/jsd-totals
+   exists: waiting for the DOM, collecting, the rest (JavaScript and the
+   engine). No sampling: the same few additions in both jsds (QuickJS's,
+   V8's), to compare them (mynos-85zk.8) */
+static void totals_add(long long run_us, long long d_us, long calls, long cached, long long gc_us)
+{
+  static long long t0, runs_us, doms_us, gcs_us;
+  static long n, dn, cn;
+  long long t = now_us();
+  if (t0 == 0) t0 = t - run_us;
+  runs_us += run_us; doms_us += d_us; gcs_us += gc_us; n++; dn += calls; cn += cached;
+  if (t - t0 < 10000000LL) return;
+  if (access("/disk/jsd-totals", F_OK) == 0)
+    mynos_log("jsd totals: %lld ms passed, %ld runs %lld ms: DOM %lld ms (%ld calls, %ld remembered), collecting %lld ms, the rest %lld ms\n",
+              (t - t0) / 1000, n, runs_us / 1000, doms_us / 1000, dn, cn, gcs_us / 1000, (runs_us - doms_us - gcs_us) / 1000);
+  t0 = t; runs_us = doms_us = gcs_us = 0; n = dn = cn = 0;
+}
+
 static int interrupt(JSContext * cx, void * opaque)
 {
   struct rtstate * rs = opaque;
@@ -1493,6 +1511,7 @@ static void run_request(int ch, struct context * c, const char * code, unsigned 
     long long gc_us = gc_us_of(c->rt, &gc_runs) - gc_us0;
     gc_runs -= gc_runs0;
     if (prof_on) prof_run(fname, run, gc_runs, gc_us);
+    totals_add(run, dom_us, dom_calls, dom_cached, gc_us);
     if (run > 1000000)
       mynos_log("jsd: a run of %lld ms (%s): %ld DOM calls, %lld ms waiting for them (%ld lookups, %lld ms); %ld reads remembered; %ld collections, %lld ms\n",
                 run / 1000, fname, dom_calls, dom_us / 1000, dom_lookups, lookup_us / 1000, dom_cached, gc_runs, gc_us / 1000);

@@ -325,6 +325,33 @@ static void console_print(const v8::FunctionCallbackInfo<Value> & a)
   out_add(c, "\n", 1);
 }
 
+/* the runs' time every 10 s, in the kernel's log while /disk/jsd-totals
+   exists: waiting for the DOM, collecting, the rest (JavaScript and the
+   engine). No sampling: the same few additions in both jsds (QuickJS's,
+   V8's), to compare them (mynos-85zk.8) */
+static void totals_add(long long run_us, long long d_us, long calls, long cached, long long gc_us)
+{
+  static long long t0, runs_us, doms_us, gcs_us;
+  static long n, dn, cn;
+  long long t = now_us();
+  if (t0 == 0) t0 = t - run_us;
+  runs_us += run_us; doms_us += d_us; gcs_us += gc_us; n++; dn += calls; cn += cached;
+  if (t - t0 < 10000000LL) return;
+  if (access("/disk/jsd-totals", F_OK) == 0)
+    mynos_log("jsd totals: %lld ms passed, %ld runs %lld ms: DOM %lld ms (%ld calls, %ld remembered), collecting %lld ms, the rest %lld ms\n",
+              (t - t0) / 1000, n, runs_us / 1000, doms_us / 1000, dn, cn, gcs_us / 1000, (runs_us - doms_us - gcs_us) / 1000);
+  t0 = t; runs_us = doms_us = gcs_us = 0; n = dn = cn = 0;
+}
+
+/* the collector's time (its callbacks before and after) */
+static long long gc_total_us, gc_began;
+static void gc_before(v8::Isolate *, v8::GCType, v8::GCCallbackFlags) { gc_began = now_us(); }
+static void gc_after(v8::Isolate *, v8::GCType, v8::GCCallbackFlags)
+{
+  if (gc_began) gc_total_us += now_us() - gc_began;
+  gc_began = 0;
+}
+
 /* ---- the watchdog: a run past its deadline ended ---- */
 
 static void * watchdog(void *)
@@ -1044,6 +1071,8 @@ static Runtime * new_runtime(void)
   iso->SetHostImportModuleDynamicallyCallback(import_dynamic);
   iso->SetHostInitializeImportMetaObjectCallback(import_meta);
   iso->AddNearHeapLimitCallback(near_heap_limit, rs);
+  iso->AddGCPrologueCallback(gc_before);
+  iso->AddGCEpilogueCallback(gc_after);
   return rs;
 }
 
@@ -1293,7 +1322,7 @@ static void run_request(int ch, Context * c, const char * code, unsigned int cle
   memcpy(fname, name, nlen);
   fname[nlen] = 0;
   c->out.clear();
-  long long run0 = now_us();
+  long long run0 = now_us(), gc0 = gc_total_us;
   dom_calls = dom_lookups = dom_cached = 0; dom_us = lookup_us = 0;
   dcache_clear(rs);
   rs->terminated = 0; rs->oom = 0;
@@ -1363,13 +1392,51 @@ static void run_request(int ch, Context * c, const char * code, unsigned int cle
   }
   {
     long long run = now_us() - run0;
-    if (run > 1000000)
+    totals_add(run, dom_us, dom_calls, dom_cached, gc_total_us - gc0);
+    if (run > 1000000) {
       mynos_log("jsd: a run of %lld ms (%s): %ld DOM calls, %lld ms waiting for them (%ld lookups, %lld ms); %ld reads remembered\n",
                 run / 1000, fname, dom_calls, dom_us / 1000, dom_lookups, lookup_us / 1000, dom_cached);
+      /* (measuring: V8's runtime call statistics of the run, with
+         --runtime-call-stats in /disk/jsd-v8.flags, printed while
+         /disk/jsd-v8.stats exists) */
+      if (access("/disk/jsd-v8.stats", F_OK) == 0) iso->DumpAndResetStats();
+    }
   }
   wire_put_string(&w, c->out.data(), (unsigned int)c->out.size());
   send_reply(ch, &w);
 }
+
+/* V8 started: at the first request, not at jsd's own start (/disk, where
+   the measuring flags are, is not mounted that early) */
+static void v8_start(char * argv0)
+{
+  static int started;
+  if (started) return;
+  started = 1;
+  /* V8 on one thread (mynos-6sl9: its helper threads cost more than they
+     give on MyNOS's processors for now) */
+  v8::V8::SetFlagsFromString("--single-threaded");
+  /* (measuring: more of V8's flags, one line, from /disk/jsd-v8.flags:
+     its tiers, its statistics) */
+  {
+    FILE * f = fopen("/disk/jsd-v8.flags", "r");
+    char line[512];
+    if (f) {
+      if (fgets(line, sizeof line, f)) {
+        line[strcspn(line, "\n")] = 0;
+        v8::V8::SetFlagsFromString(line);
+        mynos_log("jsd: V8's flags from /disk/jsd-v8.flags: %s\n", line);
+      }
+      fclose(f);
+    }
+  }
+  v8::V8::InitializeICUDefaultLocation(argv0);
+  platform = v8::platform::NewSingleThreadedDefaultPlatform();
+  v8::V8::InitializePlatform(platform.get());
+  v8::V8::Initialize();
+}
+
+static char * prog_name;
 
 static void handle(int ch, int caller, const char * msg, unsigned int len)
 {
@@ -1377,6 +1444,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
   unsigned int n;
   const char * id;
   Context * c;
+  v8_start(prog_name);
   wire_reader_init(&r, msg, len);
   id = wire_get_string(&r, &n);
   if (!r.error && n == strlen(WIRE_DESCRIBE) && !memcmp(id, WIRE_DESCRIBE, n) && wire_at_end(&r)) {
@@ -1473,13 +1541,7 @@ int main(int argc, char ** argv)
   int port;
   char * big;
   for (int i = 0; i < MAXCTX; i++) ctxs[i].reset();
-  /* V8 on one thread (mynos-6sl9: its helper threads cost more than they
-     give on MyNOS's processors for now) */
-  v8::V8::SetFlagsFromString("--single-threaded");
-  v8::V8::InitializeICUDefaultLocation(argv[0]);
-  platform = v8::platform::NewSingleThreadedDefaultPlatform();
-  v8::V8::InitializePlatform(platform.get());
-  v8::V8::Initialize();
+  prog_name = argv[0];
   port = mynos_registryRegister(SERVICE);
   if (port < 0) {
     mynos_log("jsd: cannot register (%d)\n", port);
