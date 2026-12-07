@@ -240,6 +240,10 @@ type manifest = {
   services : string list;
   (* its services: "PROGRAM ARGS" lines (PROGRAM in the package), started
      by init at each boot (/disk/pkg/services/NAME.rc), never as drivers *)
+  on_install : string option;
+  on_remove : string option;
+  (* "scripts": {"install": FILE, "remove": FILE}, sh's, run by pkg once its
+     files are in place, and before they go (doc/decisions/package-services.md) *)
   word_size : int option;
   (* "word_size": with variants, its bytecode's OCaml's (32, 64); without,
      the least it needs *)
@@ -272,6 +276,9 @@ let manifest_of text =
     | l -> List.map (fun x -> (member a x |> to_string_value, member b x |> to_string_value))
              (to_list l) in
   let native_kind = member "kind" v = String "native" in
+  let script k = match member "scripts" v with
+    | Object _ as o -> (match member k o with Null -> None | f -> Some (to_string_value f))
+    | _ -> None in
   { description = (match member "description" v with Null -> "" | d -> to_string_value d);
     progs = (if native_kind then [] else programs);
     commands = (if native_kind then [] else strings "commands" v);
@@ -285,6 +292,7 @@ let manifest_of text =
                                    strings "args" b,
                                    member "script" b = Bool true)) (to_list l));
     config = pairs "config" "file" "to"; services = strings "services" v;
+    on_install = script "install"; on_remove = script "remove";
     word_size = (match member "word_size" v with Null -> None | w -> Some (to_int w));
     variants = strings "variants" v }
 
@@ -304,6 +312,11 @@ let manifest name =
 (* a program to start, as a package's "run" names it: in /disk/bin, or
    (a native package's) its absolute path *)
 let program_path p = if Filename.is_relative p then Filename.concat bin p else p
+
+(* installed because another package needs it, not asked for by name: the
+   file "auto" beside "installed" *)
+let auto_file name = Printf.sprintf "%s/%s/auto" root name
+let auto name = Sys.file_exists (auto_file name)
 
 (* the installed packages that need [name] *)
 let needed_by name =

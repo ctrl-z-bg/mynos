@@ -478,6 +478,27 @@ ask.
 
 **SEE ALSO** — appendix E.17.
 
+**NAME** — `Supervisor`: supervisor/1, the services `init` supervises.
+
+**SYNOPSIS**
+
+```ocaml
+type info = { name : string; command : string; package : string;
+              pid : int; state : string }
+val list : unit -> info list
+val start : string -> info list
+val stop : string -> info list
+val restart : string -> info list
+```
+
+**DESCRIPTION** — `init` serves it as `supervisor`. A service is named by
+its program's file (`"jsd"`), its path or its command line. `start`
+returns when the service is ready; a refusal, or a service that fails at
+once, is `Ipc.Remote_error` with the reason. The system's services can be
+restarted, not stopped; the drivers, neither.
+
+**SEE ALSO** — service(1) (chapter 13); appendix E.17.
+
 ---
 
 ## 24.9 Net(3)
@@ -770,6 +791,9 @@ type call = { client : int; server : int; start : float; finish : float;
 val calls : recording -> call list
 val print_calls : out_channel -> recording -> unit
 val to_json : recording -> string
+val json_events : ?machine:string -> ?pid_base:int -> recording -> (string -> unit) -> unit
+val json_document : ((string -> unit) -> unit) -> string
+val is_bridge_mark : string -> bool
 ```
 
 **DESCRIPTION** — `start` begins a recording of the whole system (8,192
@@ -783,6 +807,11 @@ file (`MYNOSTR1`). `calls` rebuilds requests and replies, nested;
 Perfetto) are the ready views; `describe` puts one message in words;
 `name r pid` is `"fatfs(8)"`. Times are milliseconds from the first
 event; a call's `finish` is `nan` when its reply is not recorded.
+`json_events` gives `to_json`'s events one by one, for a recording
+among others (its processes named after the machine, their pids moved);
+`is_bridge_mark` tells the IPC bridge's marks (`bridge >pc q12.3`).
+Module `Tracing` (`tracing.mli`) records several machines at once
+through their `traced` and joins the recordings (22.8).
 
 **EXCEPTIONS** — `start`: `Busy` if another process records.
 `stop`, `read`: `Mynos.Error (_, -4)` (`deny`) for a recording not the

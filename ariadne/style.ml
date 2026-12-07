@@ -3830,9 +3830,13 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
             match declarations_for ~filter ~pseudo:which pix n with
             | [] -> ()
             | pdecls ->
-              let ps = cascade ~is_root:false s pdecls in
+              (* (a flex or grid container's: its items, blockified) *)
+              let ps = cascade ~item:true ~is_root:false s pdecls in
               match Option.bind ps.content (content_text n) with
-              | Some text when ps.display <> None_ -> Hashtbl.replace pseudos (n.id, which) (ps, text)
+              | Some text when ps.display <> None_ ->
+                Hashtbl.replace pseudos (n.id, which) (ps, text);
+                (* (its box's style, here: the layout's domains only read) *)
+                Hashtbl.replace table (Dom.generated_id n which) ps
               | _ -> ()) [ "before"; "after" ];
       if prof then p_pseudo_t := !p_pseudo_t +. (!prof_clock () -. qp);
       stack := s :: !stack;

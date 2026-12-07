@@ -189,6 +189,10 @@ int mynos_threads(int pid, mynos_thread_t * buf, int max);
 /* name the calling thread (native 42): its first 15 bytes kept; 0 or an
    error */
 int mynos_threadName(const char * name);
+/* the wall clock (CLOCK_REALTIME): now is sec and nsec since 1970 UTC. The
+   monotonic clock does not move. Drivers only (timed: services/time); 0 or
+   an error */
+int mynos_setTime(unsigned int sec, unsigned int nsec);
 
 /* THE EXTERNAL PAGER (native 37; doc/manual/appendix-b-memory.md, B.14) */
 #define MYNOS_PAGER_REGISTER 0

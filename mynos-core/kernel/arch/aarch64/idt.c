@@ -61,15 +61,18 @@ extern char copy_user_insn[], copy_user_end[];
 
 static void irq(void)
 {
-  uint32_t iar = gic_ack(), id = iar & 0x3FF;
+  uint32_t iar = gic_ack(), id = iar & 0x3FF, n = 0;
   if (id >= 1020) return;                         /* spurious */
+  /* (the timer's line goes down when it is set again: before the end, or
+     the same interrupt comes twice) */
+  if (id == GIC_TIMER) n = timer_rearm();
   /* the end first: a handler may switch threads (sched), and the GIC
      would keep this processor's lower interrupts back until it came
      back. The kernel runs with interrupts masked meanwhile */
   gic_eoi(iar);
   if (id == GIC_TIMER) {
-    if (arch_cpu()->id == 0) pit_handler();
-    else ap_timer_handler();
+    if (arch_cpu()->id == 0) pit_handler(n);
+    else ap_timer_handler(n);
     return;
   }
   if (id < 16) {                                  /* an IPI (smp.c): a thread */

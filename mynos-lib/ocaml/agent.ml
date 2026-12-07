@@ -572,7 +572,9 @@ let run ?(inbox = fun () -> []) a ~emit ~confirm task =
       emit (Note (Printf.sprintf "stopped after %d model calls" a.max_turns));
       (messages, 1)
     end else begin
-      if recording then Tracer.mark (Printf.sprintf "model call %d" n);
+      (* marked whoever records: this agent, or traced for a recording of
+         several machines (Tracing) *)
+      Tracer.mark (Printf.sprintf "model call %d" n);
       let c = { Llm.chat with profile = a.profile; system = a.system; messages; tools = a.tools } in
       match Llm.call a.llm (if a.on_behalf = "" then Llm.Chat c else Llm.Chat_for (a.on_behalf, c)) with
       | exception Ipc.Remote_error (_, m) -> emit (Note m); (messages, 1)
@@ -595,7 +597,7 @@ let run ?(inbox = fun () -> []) a ~emit ~confirm task =
           emit (Note why); (messages, 1)
         | Llm.Tool_use, _ :: _, None ->
           let results = List.concat_map (fun (id, name, input) ->
-              if recording then begin
+              begin
                 (* the tool and the start of its input: what the step is *)
                 let arg = match Json.of_string input with
                   | Json.Object ((_, Json.String s) :: _) -> s

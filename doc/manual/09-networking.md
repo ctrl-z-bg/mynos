@@ -370,7 +370,7 @@ https://github.com/ctrl-z-bg/mynos-packages.
 | `pkg info NAME` | description, version, licence, size, the MyNOS it was built on, whether installed |
 | `pkg install NAME...` | download, check, install (again, if it is installed) |
 | `pkg install -s NAME...` | the same, compiled from its sources |
-| `pkg remove NAME...` | remove the program and its files |
+| `pkg remove NAME...` | remove the program and its files, and the packages installed only because it needed them; not a package that others need |
 | `pkg optimize NAME...` | compile an installed package to native code, here (a Raspberry Pi with the compiler on its card, an x86-64 MyNOS with it on its disk: chapter 13, PKG); `-u` back to its bytecode |
 | `pkg categories` | the categories (productivity, internet, multimedia, games, emulators, programming, system, documentation, demos), each with its packages |
 | `pkg list -c CATEGORY` | the packages of one category |

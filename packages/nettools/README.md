@@ -192,6 +192,12 @@ each damage; displayd keeps them: display/1's attach_copy and put).
 ipcd closes the windows of a program that ended, or of a machine whose
 connection went.
 
+Recorded: while the machine's recorder is on, ipcd marks every message
+it carries (`bridge >pc q12.3`: the 3rd message sent on channel 12 to
+pc; `<` received), counted the same on both machines, so that `trace -m`
+joins two machines' recordings, a message an arrow from one to the
+other (the manual's 22.8; since 1.5).
+
 ## Speed
 
 In QEMU with KVM on the reference PC, a key exchange takes a few

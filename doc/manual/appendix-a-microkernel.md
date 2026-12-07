@@ -225,8 +225,8 @@ Devices' interrupts stay on processor 0.
 The scheduler (`kernel/sched.c`) is a **round robin** over one queue of
 ready threads, from every process. It runs every ten timer ticks (the
 timer runs at 1000 Hz: a thread runs at most 10 ms before the next one),
-at any tick when a sleeper is due or the idle thread is running, and
-whenever a thread blocks. Each time it:
+at any tick when a sleeper is due (it runs at once) or the idle thread is
+running, and whenever a thread blocks. Each time it:
 
 1. wakes the threads whose sleep has ended: a second queue, ordered by
    time to wake, holds the sleepers;

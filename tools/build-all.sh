@@ -26,6 +26,7 @@
 #   tests/ipc/ipctest.byte           typed IPC between machines, the importing side
 #   tests/ipc/wintest.byte           a window on another machine's screen
 #   tests/ipc/whotest.byte           the remote caller's identity
+#   tests/ipc/tracetest.byte         two machines recorded together
 #   tests/cpu/ticks.byte             each process's CPU ticks (measurements)
 #   tests/cpu/par.byte               the same work in N domains (SMP measurements)
 #   tests/smp/kcount, smpwork.byte   the kernel's counters around bench's measures
@@ -103,6 +104,8 @@ make -C tests/spawn
    -I ../../mynos-lib/ocaml mynos.cma -o wintest.byte wintest.ml)
 (cd tests/ipc && ocamlc -use-prims ../../mynos-runtime/primitives \
    -I ../../mynos-lib/ocaml mynos.cma -o whotest.byte whotest.ml)
+(cd tests/ipc && ocamlc -use-prims ../../mynos-runtime/primitives \
+   -I ../../mynos-lib/ocaml mynos.cma -o tracetest.byte tracetest.ml)
 (cd tests/cpu && ocamlc -use-prims ../../mynos-runtime/primitives \
    -I ../../mynos-lib/ocaml mynos.cma -o ticks.byte ticks.ml)
 (cd tests/cpu && ocamlc -use-prims ../../mynos-runtime/primitives -I +unix \
@@ -138,6 +141,7 @@ make -C vncd
 make -C services/llm
 make -C services/approvals
 make -C services/telegram
+make -C services/time
 make -C services/agentd
 make -C services/board
 make -C llm
@@ -167,5 +171,5 @@ make -C pkg
 make -C system
 tools/build-examples.sh
 tools/pkg-build.sh tmp/packages
-NATIVE_URL=redirect2/native/ tools/pkg-build-native.sh tmp/packages tests/pkgnative/package
+NATIVE_URL=redirect2/native/ tools/pkg-build-native.sh tmp/packages tests/pkgnative/package tests/pkgnative/service tests/pkgnative/user
 '

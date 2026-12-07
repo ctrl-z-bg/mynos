@@ -27,7 +27,9 @@
 # the window the Packages window starts (PATH ARGS); CONFIG, files copied
 # where its programs look if not there yet, PATH:PLACE (PLACE on /disk);
 # SERVICES, one per line, "PATH ARGS", started by init at each boot (never
-# as drivers); DEPENDS; DOC, its documentation (kept as README.md);
+# as drivers); ON_INSTALL and ON_REMOVE, scripts of sh's (files) that pkg
+# runs when it is installed and removed (doc/decisions/package-services.md);
+# DEPENDS; DOC, its documentation (kept as README.md);
 # SOURCE, where its sources are (text, kept as SOURCES.txt: what the
 # licence asks of a binary).
 #
@@ -64,7 +66,7 @@ cjson=$(printf '%s\n' "$categories" | while read -r n t; do
 entries=
 for spec in "$@"; do
     NAME= VERSION= DESCRIPTION= LICENSE= ARCHS= FILES= BINARIES= RUN= CONFIG=
-    SERVICES= DEPENDS= DOC= SOURCE= SCRIPT_COMMANDS= CATEGORY=
+    SERVICES= DEPENDS= DOC= SOURCE= SCRIPT_COMMANDS= CATEGORY= ON_INSTALL= ON_REMOVE=
     . "./$spec"
     printf '%s\n' "$categories" | cut -d' ' -f1 | grep -qxF "$CATEGORY" ||
         { echo "pkg-build-native: $NAME: CATEGORY '$CATEGORY' is not in packages/categories" >&2; exit 1; }
@@ -107,12 +109,7 @@ for spec in "$@"; do
         for c in $CONFIG; do
             conf=${conf:+$conf, }"{\"file\": \"$(json "${c%%:*}")\", \"to\": \"$(json "${c#*:}")\"}"
         done
-        svcs=
-        while IFS= read -r l; do
-            [ -n "$l" ] && svcs=${svcs:+$svcs, }"\"$(json "$l")\""
-        done <<EOF
-$SERVICES
-EOF
+        . tools/pkg-services.sh
         [ -n "$DOC" ] && cp "$DOC" "$d/README.md"
         [ -n "$SOURCE" ] && printf '%s\n' "$SOURCE" > "$d/SOURCES.txt"
         cat > "$d/package.json" <<JSON
@@ -126,7 +123,7 @@ EOF
   "binaries": [$bins],
   "run": [$(jlist "$RUN")],
   "config": [$conf],
-  "services": [$svcs],
+  "services": [$svcs],$scripts
   "depends": [$(jlist "$DEPENDS")],$( [ -n "$DOC" ] && printf '\n  "doc": "README.md",' )
   "mynos": "$(json "$mynos")"
 }

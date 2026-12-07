@@ -15,7 +15,7 @@ found along the way, bug by bug, is in `doc/JOURNAL.md` (shared with
 ports, SMP, the Raspberry Pis) and `doc/JOURNAL-apps.md` (the
 applications, from `main`).
 
-Last updated: 2026-12-06
+Last updated: 2026-12-07
 
 ---
 
@@ -290,7 +290,9 @@ All services are linked statically against `libmynos` and placed at
   menu's Agents, beside Approvals): the network's agents live, a column
   per machine with its tasks and the tokens they used, the board as a
   tree, what changed, the measures and Stop everything; `agents --once`
-  (mynos-hhmr.13). The distributed agents' decisions:
+  (mynos-hhmr.13). The machines recorded together for Perfetto, `trace
+  -m` with `traced` on the others: a message between them an arrow,
+  each task's start and end marked by agentd (mynos-hhmr.13). The distributed agents' decisions:
   `doc/decisions/agents.md`. The `llm` command (`llm -l`, `llm -p
   PROFILE -v QUESTION`). `ask REQUEST` in `sh`: the model proposes a
   command line (tool `propose_command`), `sh` runs it once the user says
@@ -337,6 +339,12 @@ All services are linked statically against `libmynos` and placed at
   `trace show|calls|json FILE`. Programs mark their phases in it
   (`Tracer.mark`; the agent marks its steps). The live processes (native
   call 33) and the registry's names (registry/1 `list`) are listed too: `ps`.
+  Several machines at once (mynos-hhmr.13): `traced` serves a machine's
+  recorder (trace/1), `trace -m pc,pi400` records them with this one and
+  joins the recordings (module `Tracing`): `ipcd` marks every message
+  it carries with its channel and number, the same on both sides, so
+  each message is an arrow between the machines in Perfetto, and the
+  messages with each recording's start place the clocks.
 - **Identity and permissions** (2026,
   `doc/decisions/identity-and-permissions.md`): pids, channel and port ids
   carry a generation (`slot + size * generation`), so an id names one
@@ -4134,3 +4142,17 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   (it had 48): after main's contract net (mynos-hhmr.10) was merged into
   next, llmd ran out of 48 MB there, and the four agentd checks after it
   failed; lane e with 64 MB passed them all.
+- **2026-12-07** — The recorder across machines (mynos-hhmr.13, second
+  half; branch `agents`): `traced` serves a machine's recorder (trace/1:
+  start, stop, chunk); `trace -m pc,pi400` records this machine and the
+  others at once and saves one file (`MYNOSTRM`), which `trace
+  show|calls|json` read; module `Tracing`. `ipcd` counts each channel's
+  messages both ways and marks them (`bridge >pc q12.3`), the same on
+  both machines: each message an arrow between machines in Perfetto.
+  The clocks placed between each recording's start marks and within
+  what the messages allow (NTP's bounds): in QEMU, give or take 0.23 s
+  (SSH in bytecode). The agent marks its model calls and tools whoever
+  records; agentd each task's start and end. Lane h: tests/ipc/
+  tracetest.ml (11 checks) and `trace -m a` around calls to A, kept with
+  KEEP=1 (m.trace, m.json). The
+  measures comparing delegation, contract net and board: mynos-hhmr.14.

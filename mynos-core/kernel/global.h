@@ -69,6 +69,7 @@ typedef long int off_t;               /* Type of file sizes and offsets.  */
 
 // ticks of timer elapsed from the beginning...
 extern uint32_t timerTicks;
+extern uint32_t timer_now(void);   /* up to this moment (pit.c) */
 
 extern int _asm_global_mem_size;
 extern int _asm_last_kernel_page_dir_entry_used;

@@ -89,7 +89,8 @@ exception's syndrome). The processor's `struct cpu` is in `TPIDR_EL1`,
 the thread's TLS in `TPIDR_EL0` (saved per thread, as FS's base).
 
 **7. Interrupts and time.** GICv2; the generic timer's virtual timer at
-1000 Hz in place of the PIT (`pit_handler` unchanged); the kernel's log
+1000 Hz in place of the PIT (the ticks by its counter, not by its
+interrupts, since 2026-12-07: mynos-rver); the kernel's log
 on the PL011 (the PC's COM2: the suite reads it). One processor first;
 SMP (PSCI's `CPU_ON`, SGIs as IPIs) after the system runs.
 

@@ -50,3 +50,7 @@ start approvalsd.byte
 # the Telegram bot (telegramd: the agents' questions on a phone, if
 # /disk/telegram.env holds a token; else it ends at once): last
 start telegramd.byte
+# the time from the network (timed: NTP, /disk/ntp; doc/decisions/timed.md):
+# a driver, as it sets the clock; last, so that the other programs keep
+# their pids
+driver timed.byte

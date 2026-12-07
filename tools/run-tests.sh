@@ -184,6 +184,13 @@ if [ -f tests/smp/heap ]; then
         -- -display none -serial null -serial "file:$tmp/logh" || true
     cat "$tmp/logh" >> "$part"
 fi
+# the clock while the kernel is busy (mynos-rver): no time lost against the
+# processor's counter, no sleep shorter than asked, 5 s
+if [ -f tests/smp/clock ]; then
+    MEM=256 timeout "${WAIT:-40}" tools/run-qemu.sh "tests/smp/clock 5" \
+        -- -display none -serial null -serial "file:$tmp/logk" || true
+    cat "$tmp/logk" >> "$part"
+fi
 }
 
 sec_threads() {
@@ -1239,7 +1246,8 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     tar -xf "$nt" -C "$w/pkg" ./nettools.byte
     # phase 3 (mynos-3vfk.4): whoami and approvals for b only, clipboard
     # for a machine c, which b is not
-    printf 'fatfs read-only\ndisplay windows\nwhoami full b\napprovals full b\nclipboard full c\n' \
+    # mynos-hhmr.13: A's recorder (traced) for b
+    printf 'fatfs read-only\ndisplay windows\nwhoami full b\napprovals full b\nclipboard full c\ntrace full b\n' \
         > "$w/a/exports"
     printf '%s\n' '/disk/wintest.byte look c03020 10000 300' '/disk/wintest.byte key' \
         '/disk/wintest.byte look 20c030 1000 120' '/disk/wintest.byte look c03020 0 120' \
@@ -1252,7 +1260,7 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     printf '10.0.9.1/24\n' > "$w/a.address"; printf '10.0.9.2/24\n' > "$w/b.address"
     for m in a b; do
         cp tests/fat/fat16.img "$w/$m.img"
-        tools/in-container.sh dev sh -c "mmd -i $w/$m.img ::/ipc && mcopy -i $w/$m.img $w/$m/* ::/ipc/ && mcopy -i $w/$m.img $w/pkg/nettools.byte ::/nettools.byte && mcopy -i $w/$m.img tests/ipc/ipctest.byte ::/ipctest.byte && mcopy -i $w/$m.img tests/ipc/wintest.byte ::/wintest.byte && mcopy -i $w/$m.img tests/ipc/whotest.byte ::/whotest.byte && mcopy -i $w/$m.img $w/wincheck.sh ::/wincheck.sh && mcopy -i $w/$m.img $w/$m.address ::/address"
+        tools/in-container.sh dev sh -c "mmd -i $w/$m.img ::/ipc && mcopy -i $w/$m.img $w/$m/* ::/ipc/ && mcopy -i $w/$m.img $w/pkg/nettools.byte ::/nettools.byte && mcopy -i $w/$m.img tests/ipc/ipctest.byte ::/ipctest.byte && mcopy -i $w/$m.img tests/ipc/wintest.byte ::/wintest.byte && mcopy -i $w/$m.img tests/ipc/whotest.byte ::/whotest.byte && mcopy -i $w/$m.img tests/ipc/tracetest.byte ::/tracetest.byte && mcopy -i $w/$m.img $w/wincheck.sh ::/wincheck.sh && mcopy -i $w/$m.img $w/$m.address ::/address"
     done
     seg=230.0.0.1:47631
     qpids=
@@ -1292,6 +1300,18 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     cb=$(tr -d '\r' < "$tmp/logipc-b" | grep -ao 'code: [0-9]* [0-9]*' | tail -1)
     [ -n "$ca" ] && [ "$ca" = "$cb" ] && echo "ipcpair: ok the same code on both" >> "$part"
     tk b '/disk/ipctest.byte a\n'; upto b 180 'ipctest: done'
+    # the two machines recorded together (mynos-hhmr.13, module Tracing):
+    # A's traced, imported by B; tests/ipc/tracetest.ml's checks, then
+    # trace -m a around a call to A, and its JSON for Perfetto. Lines
+    # "ipctrace: ..."
+    tk a 'traced &\n'; sleep 2
+    tk b '/disk/nettools.byte ipc import a trace\n'; upto b 30 '^a/trace$'
+    tk b '/disk/tracetest.byte a\n'; upto b 180 'tracetest: done'
+    # on B's disk: KEEP=1 keeps them (the recording, its JSON for Perfetto)
+    tk b 'trace -m a -o /disk/m.trace /disk/tracetest.byte a list\n'
+    upto b 120 '^recording: /disk/m.trace'
+    tk b 'trace json /disk/m.trace /disk/m.json\n'; upto b 60 'm.json: open it'
+    tk b 'trace calls /disk/m.trace\n'; sleep $((5 * slow))
     # phase 3: who calls, as A's services see B (whoami, approvalsd), and
     # an export for another machine refused
     tk a '/disk/whotest.byte serve &\n'; sleep 2
@@ -1311,6 +1331,13 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     for p in $qpids; do wait "$p" || true; done
     tr -d '\r' < "$tmp/logipc-b" | grep -ao 'ipctest: .*' | sed 's/^ipctest:/ipcpair:/' >> "$part"
     tr -d '\r' < "$tmp/logipc-b" | grep -ao 'whotest: .*' | sed 's/^whotest:/ipcwho:/' >> "$part"
+    if [ -n "${KEEP:-}" ]; then
+        tools/in-container.sh dev sh -c "mcopy -n -i $w/b.img ::/m.trace ::/m.json $w/" &&
+            cp "$w/m.trace" "$w/m.json" "$tmp/" 2>/dev/null || true
+    fi
+    tr -d '\r' < "$tmp/logipc-b" | grep -ao 'tracetest: .*' | sed 's/^tracetest:/ipctrace:/' >> "$part"
+    tr -d '\r' < "$tmp/logipc-b" | grep -aoE '^(recording: /disk/m\.trace|/disk/m\.json: |== ).*' |
+        sed 's/^/ipctrace: /' >> "$part"
     cat "$tmp/logipc-b" "$tmp/logipc-a" | tr -d '\r' | grep -ao 'wintest: .*' |
         sed 's/^wintest:/ipcwin:/' >> "$part"
     { grep -aq 'ipcpair: done' "$part" && grep -aq 'ipcwin: ok gone' "$part"; } ||
@@ -1536,12 +1563,17 @@ w.writeframes(b"".join(struct.pack("<hh", v, v) for v in (int(12000 * math.sin(2
             "tests/fat/run-a880$p7.wav"
         # the approvals page's key (mynos-hhmr.7), checked from the host
         printf 'the-approvals-key-of-the-tests\n' > "tests/fat/run-approvals$p7.key"
-        tools/in-container.sh dev sh -c "mcopy -i $img tests/fat/run-llm$p7.env ::/llm.env && mcopy -i $img tests/fat/run-utf8$p7.txt ::/utf8.txt && mcopy -i $img tests/greeter/greeter.byte ::/greeter.byte && mcopy -i $img tests/stdio/stdio ::/stdio-test && mcopy -i $img tests/sound/ringtest ::/ringtest && mcopy -i $img tests/zmachine/czech.z5 ::/czech.z5 && mcopy -i $img tests/fat/run-a440$p7.wav ::/a440.wav && mcopy -i $img tests/fat/run-a880$p7.wav ::/a880.wav && mmd -i $img ::/media && mcopy -i $img tests/media/tone-* tests/media/video-* tests/media/mse-* tests/media/tags.* ::/media/ && mcopy -i $img services/media/obj/mediatool ::/mediatool && mcopy -i $img services/media/obj/watest ::/watest && mcopy -i $img services/media/obj/vtest ::/vtest && mmd -i $img ::/web && mcopy -i $img tests/greeter/greeter.byte ::/web/greeter.byte && mcopy -i $img tests/fat/run-llm$p7.env ::/web/llm.env && mcopy -i $img tests/fat/run-approvals$p7.key ::/approvals.key"
-        rm -f tests/fat/run-utf8$p7.txt tests/fat/run-a440$p7.wav tests/fat/run-a880$p7.wav tests/fat/run-llm$p7.env tests/fat/run-approvals$p7.key
+        # the time (timed): from the host's server, a day ahead, in lane h;
+        # in the others nobody is asked
+        if [ "$p7" = d ]; then echo "10.0.2.2:47196   # net-peer.py ntp"; else echo off; fi > "tests/fat/run-ntp$p7"
+        tools/in-container.sh dev sh -c "mcopy -i $img tests/fat/run-llm$p7.env ::/llm.env && mcopy -i $img tests/fat/run-utf8$p7.txt ::/utf8.txt && mcopy -i $img tests/greeter/greeter.byte ::/greeter.byte && mcopy -i $img tests/stdio/stdio ::/stdio-test && mcopy -i $img tests/sound/ringtest ::/ringtest && mcopy -i $img tests/zmachine/czech.z5 ::/czech.z5 && mcopy -i $img tests/fat/run-a440$p7.wav ::/a440.wav && mcopy -i $img tests/fat/run-a880$p7.wav ::/a880.wav && mmd -i $img ::/media && mcopy -i $img tests/media/tone-* tests/media/video-* tests/media/mse-* tests/media/tags.* ::/media/ && mcopy -i $img services/media/obj/mediatool ::/mediatool && mcopy -i $img services/media/obj/watest ::/watest && mcopy -i $img services/media/obj/vtest ::/vtest && mmd -i $img ::/web && mcopy -i $img tests/greeter/greeter.byte ::/web/greeter.byte && mcopy -i $img tests/fat/run-llm$p7.env ::/web/llm.env && mcopy -i $img tests/fat/run-approvals$p7.key ::/approvals.key && mcopy -i $img tests/fat/run-ntp$p7 ::/ntp"
+        rm -f tests/fat/run-ntp$p7 tests/fat/run-utf8$p7.txt tests/fat/run-a440$p7.wav tests/fat/run-a880$p7.wav tests/fat/run-llm$p7.env tests/fat/run-approvals$p7.key
     fi
     tools/net-peer.py llm $llm_port & llm7_pid=$!
     # the packages' repository (tools/pkg-build.sh), served by the host
     tools/net-peer.py files $files_port tmp/packages & files7_pid=$!
+    ntp7_pid=
+    [ "$p7" = d ] && { tools/net-peer.py ntp 47196 86400 & ntp7_pid=$!; }
     # the sound card (a Sound Blaster 16, or virtio's), recorded into a WAV
     # file (mynos-7jn)
     NET=1 HTTP=$http_port DISK=$([ -f $img ] && echo $img) \
@@ -1596,7 +1628,7 @@ sys.stdout.buffer.write(bytes(cells))' > "$1"
     step "7$p7-end"
     printf 'quit\n' | socat - "UNIX-CONNECT:$mon7" >/dev/null || true
     wait $qemu || true
-    kill $llm7_pid $files7_pid $peer7 2>/dev/null || true
+    kill $llm7_pid $files7_pid $ntp7_pid $peer7 2>/dev/null || true
     cat "$log7" >> "$part"
     # what the sound card played: half a second at 440 Hz, 0.4 s at 880 Hz,
     # 0.4 s at 660 Hz through a shared ring, 0.3 s at 1320 Hz, then half a
@@ -1890,8 +1922,18 @@ s7_packages() {
     tools/type-keys.py "$mon7" 'pkg install pkghello; pkghello; pkg info pkghello\n'
     # (pkg info's last line waited for: typed while it still printed, the
     # next command lost its first letter)
-    waitfor "installed: 1.0 (native" 60
+    waitfor "services: pkghello" 60
     shcmd 'cat /tmp/pkghello.svc /disk/pkg/services/pkghello.rc' 20
+    # a package that needs a service's (doc/decisions/package-services.md):
+    # the service installed first and started, by init; the install script
+    # restarts it; killed, it comes back; needed, it is not removed; the
+    # last that needs it removed, it goes too, its process with it
+    tools/type-keys.py "$mon7" 'pkg install pkguser\n'
+    waitfor "pkg: pkguser 1.0 installed" 60
+    shcmd 'pkg info pkgsvc; pkg remove pkgsvc; kill pkgsvc' 30
+    sleep 2
+    shcmd 'service; service stop pkgsvc; service start pkgsvc; service stop fatfs; service stop netd; service stop nosuch' 30
+    shcmd 'pkg remove pkguser; kill pkgsvc; ls /disk/pkg/services' 30
     # a package of several commands, scripts that run its program (utils:
     # "#!/disk/bin/utils.byte"), and one on Num (calc); a script of sh's
     # run by its name
@@ -1963,6 +2005,10 @@ s7_packages() {
 }
 s7_misc() {
     step 7.6-ctrlc-fatfs-serial
+    # the time from the network (timed): the clock set a day ahead by the
+    # host's NTP server, its forged answers not taken; at boot on AArch64 (a
+    # Pi has no clock), elsewhere now, as asked
+    shcmd 'date; date sync; date; date status' 30
     # Ctrl-C on a program waiting for a line: the next line is sh's, not
     # swallowed by the program it ended (mynos-5dd)
     tools/type-keys.py "$mon7" '/disk/stdio-test\n'; sleep 4
@@ -2099,6 +2145,7 @@ if [ -f tests/smp/smp ]; then
     expect "smp: $n processors"                 # sched_getaffinity
 fi
 if [ -f tests/smp/heap ]; then
+    expect "clock: all checks passed"           # no time lost on a busy machine (mynos-rver)
     expect "heap: all checks passed"            # copy-on-write: break before make (mynos-m1hr)
 fi
 expect "abi: all checks passed"
@@ -2221,6 +2268,9 @@ if [ -f system/ramdisk.dsk ]; then
     expect "wifi-1"                                    # ... its status
     expect "sh: usage: wifi [scan"                     # a wrong subcommand...
     expect "wifi-2"                                    # ... its status
+    expect "timed: the clock set by 10.0.2.2:47196: it was 8640"   # the network's time...
+    expect "by 10.0.2.2:47196, "                       # date status
+    expect "$(LC_ALL=C date -u -d '+1 day' '+%a %Y-%m-%d') "    # ... a day ahead
     expect "case-kept"                                 # mv to other letters
     expect "spaced-content"                            # Tab quoted a name
     expect "after-ctrlc"                               # Ctrl-C swallows nothing
@@ -2240,6 +2290,22 @@ if [ -f system/ramdisk.dsk ]; then
     expect "category: System"                          # ... its category
     expect "start /disk/pkg/pkghello/bin/pkghello --service"
     reject "pkghello: unexpected argument"             # #!!: no script path
+    expect "pkg: pkguser needs pkgsvc"                 # a service, needed...
+    expect "pkg: pkgsvc: service pkgsvc started (and at each boot)"
+    expect "pkguser: installing pkguser 1.0 in /disk/pkg/pkguser (before: )"
+    expect "pkgsvc: running (pid "                     # ... its script's restart
+    expect "needed by: pkguser (installed for that"
+    expect "pkg: pkgsvc is needed by pkguser: not removed"
+    expect "init: restarting /disk/pkg/pkgsvc/bin/pkgsvc --serve pkgsvc"
+    expect "running  pkgsvc     /disk/pkg/pkgsvc/bin/pkgsvc --serve pkgsvc"   # service
+    expect "pkgsvc: stopped"
+    expect "fatfs: a service of the system: it can be restarted, not stopped"
+    expect "netd: a driver: not allowed"
+    expect "nosuch: no such service"
+    expect "pkguser: removing pkguser 1.0"
+    expect "pkg: pkgsvc: no package needs it now"
+    expect "pkg: pkgsvc removed"
+    expect "kill: pkgsvc: not a pid, nor a service's name"   # its process gone
     expect "pkg: utils 1.3 installed (its bytecode): grep wc head tail sort uniq find du df hexdump tree clip top htop"
     expect "1:alpha"                                  # sort | head | grep
     expect "1267650600228229401496703205376"          # calc
@@ -2474,6 +2540,14 @@ PY
     expect "ipcpair: ok the same code on both"         # ipc trust's code
     expect "ipcpair: done 0 failed"                    # the calls, through sshd's user ipc
     expect "ipcwho: done 0 failed"                     # who calls, through the bridge (phase 3)
+    expect "ipctrace: done 0 failed"                   # two machines recorded together (Tracing)
+    if grep -aqE 'ipctrace: recording: /disk/m\.trace \(b [0-9]+ events, a [0-9]+ events; [1-9][0-9]* messages' "$log"; then
+        echo "ok    ipctrace: trace -m a, the machines joined by their messages"
+    else
+        echo "FAIL  ipctrace: trace -m a, the machines joined by their messages"; fail=1
+    fi
+    expect "ipctrace: /disk/m.json: open it in ui.perfetto.dev" # for Perfetto
+    expect "ipctrace: == a: "                          # trace calls: A's part, placed
     expect "ipcwin: ok peek refused"                   # display exported for windows only
     expect "ipcwin: ok window"                         # B's window, on A's screen
     expect "ipcwin: ok seen c03020"                    #   seen there, red
