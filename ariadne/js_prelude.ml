@@ -9831,10 +9831,11 @@ let source = {js|
       if (this[$remote]) { D("postMessage", "port:" + this[$remote], envelope(data, transfer), "*"); return; }
       const to = this[$other];
       if (!to || to[$closed]) return;
-      let copy;
-      try { copy = g.structuredClone(data); }
-      catch (e) { throw new g.DOMException("postMessage: the data cannot be cloned", "DataCloneError"); }
-      to[$queue].push({ data: copy, ports: [] });
+      const list = transfer && !Array.isArray(transfer) && transfer.transfer ? transfer.transfer : transfer;
+      const sent = list ? [...list] : [];
+      if (sent.includes(this)) throw new g.DOMException("postMessage: a port sent through itself", "DataCloneError");
+      // (what it transfers moves as to another context)
+      to[$queue].push(sent.length ? unwrap(envelope(data, sent)) : { data: g.structuredClone(data), ports: [] });
       if (to[$started]) to[$flush]();
     }
     start() { if (!this[$started]) { this[$started] = true; this[$flush](); } }
@@ -9882,22 +9883,192 @@ let source = {js|
   const isPort = p => p !== null && typeof p === "object" && typeof p[$moveOut] === "function";
   const bufferLength = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, "byteLength").get;
   const isBuffer = b => { try { bufferLength.call(b); return true; } catch (e) { return false; } };
-  // a message for another context: its data (JSON) and the ports it
-  // carries (the HTML Standard's transfer: each moves there; its partner,
-  // left here, now speaks to it through Ariadne)
+  // ---- a message's data for another context, as text (the HTML
+  // Standard's StructuredSerialize and StructuredDeserialize). Data that
+  // JSON keeps whole (strings, finite numbers, plain objects and dense
+  // arrays, none met twice) goes as JSON, natively; any other as a table
+  // of its objects, each once (cycles kept). JSON alone made a typed array
+  // {}, with no length: Meet's worker in Gmail, given an empty one to
+  // gzip, looked for its end for jsd's 20 s, the page waiting
+  // (mynos-3a9g.125) ----
+  const tagOf = v => Object.prototype.toString.call(v);
+  const notCloned = what => new g.DOMException(what + " could not be cloned", "DataCloneError");
+  const protoOf = Object.getPrototypeOf;
+  // a plain object, of any realm: its prototype none, or one with none
+  const isPlain = v => { const q = protoOf(v); return q === null || q === Object.prototype || (protoOf(q) === null && tagOf(v) === "[object Object]" && Object.prototype.hasOwnProperty.call(q, "hasOwnProperty")); };
+  function jsonKeeps(v, seen) {
+    switch (typeof v) {
+      case "string": case "boolean": return true;
+      case "number": return v === 0 ? 1 / v > 0 : v - v === 0;
+      case "object": break;
+      default: return false;
+    }
+    if (v === null) return true;
+    if (seen.has(v)) return false;
+    seen.add(v);
+    if (typeof v.toJSON === "function") return false;
+    const keys = Object.keys(v);
+    if (Array.isArray(v)) {
+      if (keys.length !== v.length) return false;
+      for (let i = 0; i < v.length; i++) if (!jsonKeeps(v[i], seen)) return false;
+      return true;
+    }
+    if (!isPlain(v)) return false;
+    for (const k of keys) if (!jsonKeeps(v[k], seen)) return false;
+    return true;
+  }
+  const viewTypes = {};
+  for (const n of ["Int8Array", "Uint8Array", "Uint8ClampedArray", "Int16Array", "Uint16Array", "Int32Array", "Uint32Array", "Float16Array",
+                   "Float32Array", "Float64Array", "BigInt64Array", "BigUint64Array", "DataView"])
+    if (typeof g[n] === "function") viewTypes[n] = g[n];
+  const errorTypes = { Error, EvalError, RangeError, ReferenceError, SyntaxError, TypeError, URIError };
+  const bytesText = b => base64Of(new Uint8Array(b));
+  const textBytes = t => {
+    if (typeof Uint8Array.fromBase64 === "function") return Uint8Array.fromBase64(t);
+    const x = g.atob(t), b = new Uint8Array(x.length);
+    for (let i = 0; i < x.length; i++) b[i] = x.charCodeAt(i);
+    return b;
+  };
+  const geometryTypes = () => [DOMPoint, DOMPointReadOnly, DOMRect, DOMRectReadOnly, DOMQuad, DOMMatrix, DOMMatrixReadOnly];
+  // [moved]: the ports that go with the message, by their place
+  function serialize(value, moved) {
+    const nodes = [], ids = new Map();
+    // a value: JSON's own as they are, the others an array: [a node's
+    // number], or ["u"] undefined, ["n", a number JSON has not], ["i", a BigInt]
+    const enc = v => {
+      switch (typeof v) {
+        case "string": case "boolean": return v;
+        case "number": return v - v === 0 && !(v === 0 && 1 / v < 0) ? v : ["n", v === 0 ? "-0" : String(v)];
+        case "undefined": return ["u"];
+        case "bigint": return ["i", String(v)];
+        case "object": break;
+        default: throw notCloned("a " + typeof v);
+      }
+      if (v === null) return null;
+      if (ids.has(v)) return [ids.get(v)];
+      const id = nodes.length;
+      ids.set(v, id); nodes.push(null);
+      nodes[id] = node(v);
+      return [id];
+    };
+    const own = v => { const k = Object.keys(v); return [k, k.map(x => enc(v[x]))]; };
+    const node = v => {
+      if (Array.isArray(v)) {
+        const k = Object.keys(v);
+        return k.length === v.length ? ["A", Array.from(v, enc)] : ["a", v.length, ...own(v)];
+      }
+      if (moved.has(v)) return ["p", moved.get(v)];
+      if (isPlain(v)) return ["o", ...own(v)];
+      if (ArrayBuffer.isView(v)) {
+        if (v.buffer.detached === true) throw notCloned("a detached ArrayBuffer's view");
+        const name = tagOf(v).slice(8, -1);
+        if (!viewTypes[name]) throw notCloned("a " + name);
+        return ["v", name, enc(v.buffer), v.byteOffset, name === "DataView" ? v.byteLength : v.length];
+      }
+      if (isBuffer(v)) {
+        if (v.detached === true) throw notCloned("a detached ArrayBuffer");
+        return ["b", bytesText(v)];
+      }
+      switch (tagOf(v)) {
+        case "[object Date]": try { return ["d", enc(Date.prototype.getTime.call(v))]; } catch (e) { break; }
+        case "[object RegExp]": return ["r", v.source, v.flags];
+        case "[object Boolean]": return ["B", Boolean.prototype.valueOf.call(v)];
+        case "[object Number]": return ["N", enc(Number.prototype.valueOf.call(v))];
+        case "[object String]": return ["S", String.prototype.valueOf.call(v)];
+        case "[object BigInt]": return ["I", String(v)];
+        case "[object Map]": { const l = [...Map.prototype.entries.call(v)]; return ["m", l.map(x => [enc(x[0]), enc(x[1])])]; }
+        case "[object Set]": { const l = [...Set.prototype.values.call(v)]; return ["s", l.map(enc)]; }
+      }
+      if (v instanceof g.DOMException) return ["x", String(v.name), String(v.message)];
+      if (v instanceof Error || tagOf(v) === "[object Error]") {
+        const m = Object.getOwnPropertyDescriptor(v, "message"), c = Object.getOwnPropertyDescriptor(v, "cause");
+        return ["e", errorTypes[v.name] ? v.name : "Error", m && "value" in m ? String(m.value) : null, typeof v.stack === "string" ? v.stack : null,
+                c && "value" in c ? [enc(c.value)] : null];
+      }
+      if (v instanceof File) return ["F", v.type, bytesText(v[$bytes]), v.name, v.lastModified];
+      if (v instanceof Blob) return ["f", v.type, bytesText(v[$bytes])];
+      if (g.ImageData && v instanceof g.ImageData) return ["g", v.width, v.height, bytesText(v.data)];
+      if (v instanceof CryptoKey) { const k = v[$s]; return ["k", k.type, k.extractable, enc(k.alg), enc(k.usages), enc(k.handle)]; }
+      const G = geometryTypes().findIndex(C => protoOf(v) === C.prototype);
+      if (G >= 0) return ["G", G, enc(v.toJSON())];
+      if (v instanceof ImageBitmapI && v[$d]) return ["M", v[$w], v[$h], enc(v[$d])];
+      if (isPort(v) || v instanceof EventTarget || isPlatformObject(v) || ["[object WeakMap]", "[object WeakSet]", "[object WeakRef]", "[object Promise]"].includes(tagOf(v)))
+        throw notCloned("a " + tagOf(v).slice(8, -1));
+      // (an object of the page's own class: its own properties)
+      return ["o", ...own(v)];
+    };
+    const root = enc(value);
+    return { c: root, n: nodes };
+  }
+  function deserialize(root, nodes, ports) {
+    const made = new Array(nodes.length);
+    const dec = x => {
+      if (x === null || typeof x !== "object") return x;
+      const k = x[0];
+      if (typeof k === "number") return k in made ? made[k] : make(k, nodes[k]);
+      return k === "u" ? undefined : k === "n" ? Number(x[1]) : BigInt(x[1]);
+    };
+    // (an own property, "__proto__" too)
+    const put = (o, k, v) => { if (k === "__proto__") Object.defineProperty(o, k, { value: v, writable: true, enumerable: true, configurable: true }); else o[k] = v; };
+    const fill = (o, ks, vs) => { for (let i = 0; i < ks.length; i++) put(o, ks[i], dec(vs[i])); return o; };
+    const make = (i, n) => {
+      const is = v => made[i] = v;
+      switch (n[0]) {
+        case "o": return fill(is({}), n[1], n[2]);
+        case "A": { const a = is([]); for (const v of n[1]) a.push(dec(v)); return a; }
+        case "a": { const a = is([]); a.length = n[1]; return fill(a, n[2], n[3]); }
+        case "b": return is(textBytes(n[1]).slice().buffer);
+        case "v": return is(new viewTypes[n[1]](dec(n[2]), n[3], n[4]));
+        case "d": return is(new Date(dec(n[1])));
+        case "r": return is(new RegExp(n[1], n[2]));
+        case "B": case "S": return is(Object(n[1]));
+        case "N": return is(Object(dec(n[1])));
+        case "I": return is(Object(BigInt(n[1])));
+        case "m": { const m = is(new Map()); for (const [k, v] of n[1]) m.set(dec(k), dec(v)); return m; }
+        case "s": { const m = is(new Set()); for (const v of n[1]) m.add(dec(v)); return m; }
+        case "p": return is(ports[n[1]]);
+        case "x": return is(new g.DOMException(n[2], n[1]));
+        case "e": {
+          const f = is(new errorTypes[n[1]](n[2] === null ? "" : n[2]));
+          if (n[2] === null) delete f.message;
+          if (n[3] !== null) Object.defineProperty(f, "stack", { value: n[3], writable: true, configurable: true });
+          if (n[4]) Object.defineProperty(f, "cause", { value: dec(n[4][0]), writable: true, configurable: true });
+          return f;
+        }
+        case "f": return is(new Blob([textBytes(n[2])], { type: n[1] }));
+        case "F": return is(new File([textBytes(n[2])], n[3], { type: n[1], lastModified: n[4] }));
+        case "g": return is(new g.ImageData(new Uint8ClampedArray(textBytes(n[3]).slice().buffer), n[1], n[2]));
+        case "k": return is(makeKey(n[1], n[2], dec(n[3]), dec(n[4]), dec(n[5])));
+        case "G": { const C = geometryTypes()[n[1]], o = dec(n[2]); return is(n[1] < 2 ? C.fromPoint(o) : n[1] < 4 ? C.fromRect(o) : n[1] === 4 ? C.fromQuad(o) : C.fromMatrix(o)); }
+        case "M": return is(newBitmap(n[1], n[2], dec(n[3])));
+      }
+      throw new TypeError("a message's data: " + n[0]);
+    };
+    return dec(root);
+  }
+  // a message for another context: its data and the ports it carries (the
+  // HTML Standard's transfer: each moves there; its partner, left here,
+  // now speaks to it through Ariadne)
   function envelope(data, transfer) {
     const list = transfer && !Array.isArray(transfer) && transfer.transfer ? transfer.transfer : transfer;
     // (a second same-origin frame's port, not this realm's MessagePort,
     // was left out: Google's account menu, its page the second of
     // ogs.google.com's, "Something went wrong", mynos-3a9g.100)
-    const ports = [];
-    for (const p of list || []) if (isPort(p)) ports.push(p[$moveOut]());
-    const buffers = (list || []).filter(isBuffer);
+    const all = list ? [...list] : [], buffers = all.filter(isBuffer), moved = new Map();
+    for (const t of all) {
+      if (t === null || typeof t !== "object") throw new TypeError("postMessage: what is transferred is an object");
+      if (isPort(t)) {
+        if (moved.has(t)) throw new g.DOMException("postMessage: a port transferred twice", "DataCloneError");
+        if (t[$closed]) throw new g.DOMException("postMessage: a port closed or transferred already", "DataCloneError");
+        moved.set(t, moved.size);
+      }
+    }
+    if (new Set(buffers).size !== buffers.length) throw new g.DOMException("postMessage: an ArrayBuffer transferred twice", "DataCloneError");
     for (const b of buffers) if (b.detached === true) throw new g.DOMException("postMessage: a detached ArrayBuffer", "DataCloneError");
-    let json;
-    // (undefined: a mark, JSON having none; structured cloning keeps it)
-    try { json = JSON.stringify(data === undefined ? { u: 1, p: ports } : { d: data, p: ports }); }
-    catch (e) { throw new g.DOMException("postMessage: the data cannot be cloned", "DataCloneError"); }
+    // (the data first: one that cannot be cloned moves nothing)
+    const m = !moved.size && jsonKeeps(data, new Set()) ? { d: data } : serialize(data, moved);
+    m.p = [...moved.keys()].map(p => p[$moveOut]());
+    const json = JSON.stringify(m);
     // (its transferred ArrayBuffers are the sender's no longer: detached)
     for (const b of buffers) { try { if (typeof b.transfer === "function") b.transfer(); } catch (e) {} }
     return json;
@@ -9912,7 +10083,7 @@ let source = {js|
       D("portClaim", gid);
       return port;
     });
-    return { data: m.u ? undefined : m.d, ports };
+    return { data: m.n ? deserialize(m.c, m.n, ports) : m.d, ports };
   }
   // a message for one of this context's ports
   g[$portMessage] = function (gid, json) {
