@@ -3887,8 +3887,9 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
      Those of scripts (element.animate) are theirs to end; an element of
      theirs out of the document, or under a display: none, is not restyled
      for them meanwhile (it is again once it is back, styled anew:
-     script_animate): Bluesky's loading spinner, removed while it turned, had
-     the page laid out six times a second for as long as it was open *)
+     script_animate): the page was laid out at each of their steps for as
+     long as it was open (mynos-3a9g.89.7; seen on Bluesky, six times a
+     second, no animation in its document) *)
   if Hashtbl.length running > 0 then begin
     let rec connected (x : Dom.node) = match x.parent with
       | Some p -> connected p
