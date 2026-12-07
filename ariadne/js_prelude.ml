@@ -3146,6 +3146,22 @@ let source = {js|
           : l.slice(0, -1).join(", ") + ", " + w + " " + l[l.length - 1];
       }
     }
+    // their format and compare: getters of a function bound to the object,
+    // the same each time (ECMA-402: sort(c.compare), map(f.format))
+    const bound = (C, k) => {
+      const f = C.prototype[k], made = new WeakMap();
+      Object.defineProperty(C.prototype, k, { configurable: true, enumerable: false, get() {
+        let b = made.get(this);
+        if (!b) {
+          if (!(this instanceof C)) throw new TypeError(C.name + "." + k + ": not a " + C.name);
+          b = k === "compare" ? (x, y) => f.call(this, x, y) : x => f.call(this, x);
+          Object.defineProperty(b, "name", { value: "", configurable: true });
+          made.set(this, b);
+        }
+        return b;
+      } });
+    };
+    bound(DateTimeFormat, "format"); bound(NumberFormat, "format"); bound(Collator, "compare");
     // DateTimeFormat, NumberFormat and Collator: called without new too
     // (ECMA-402), as functions with their classes' prototypes
     const callable = C => {

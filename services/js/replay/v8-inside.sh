@@ -29,9 +29,10 @@ names() { for s in $1; do printf ' --redefine-sym %s=rr_%s' $s $s; done; }
 o=$w/jsd
 objcopy $(names "$rec") $o/jsd-v8.o $o/jsd-v8-rec.o
 objcopy $(names "$rep") $o/jsd-v8.o $o/jsd-v8-rep.o
-$t-gcc -O2 -g -Wall -DV8ENGINE -I$tree/mynos-lib/include -c /mynos/services/js/replay/rr.c -o $o/rec.o
+$t-gcc -O2 -g -Wall -DV8ENGINE ${SECONDS_:+-DSECONDS=$SECONDS_} -I$tree/mynos-lib/include -c /mynos/services/js/replay/rr.c -o $o/rec.o
 $t-gcc -O2 -g -Wall -DV8ENGINE -DREPLAY -I$tree/mynos-lib/include -c /mynos/services/js/replay/rr.c -o $o/rep.o
 (cd $o && ar x $tree/mynos-lib/lib/libmynos.a wire.o)
+wc="$o/webcrypto-v8.o $o/webcrypto.o $o/libmbedcrypto.a"
 cmd0=$(sed -n 's/^cmd_[^ ]* := //p' $src/out/Release/.deps$src/out/Release/d8.d | head -1)
 m="-Wl,-Ttext-segment=0x40000000 -Wl,-z,noseparate-code -Wl,--build-id=none -Wl,-u,__stdio_read -Wl,-u,__stdio_write -Wl,-u,__stdout_write -Wl,-u,__stdio_seek -Wl,-u,__stdio_close -Wl,-u,__mynos_linux_calls"
 one() { # NAME OBJECTS LIBS FLAGS
@@ -39,7 +40,7 @@ one() { # NAME OBJECTS LIBS FLAGS
   (cd $src/out && eval "$c")
 }
 L="-L$tree/mynos-lib/lib -lmynos"
-one jsd-v8-rec.full "$o/jsd-v8-rec.o $o/rec.o" "$L" "$m"; $t-strip -o $stage/jsd-v8-rec $stage/jsd-v8-rec.full; rm $stage/jsd-v8-rec.full
-one jsd-v8-replay.full "$o/jsd-v8-rep.o $o/rep.o" "$L" "$m"; $t-strip -o $stage/jsd-v8-replay $stage/jsd-v8-replay.full; rm $stage/jsd-v8-replay.full
-one jsd-v8-replay-linux "$o/jsd-v8-rep.o $o/rep.o $o/wire.o" "" ""
+one jsd-v8-rec.full "$o/jsd-v8-rec.o $o/rec.o $wc" "$L" "$m"; $t-strip -o $stage/jsd-v8-rec $stage/jsd-v8-rec.full; rm $stage/jsd-v8-rec.full
+one jsd-v8-replay.full "$o/jsd-v8-rep.o $o/rep.o $wc" "$L" "$m"; $t-strip -o $stage/jsd-v8-replay $stage/jsd-v8-replay.full; rm $stage/jsd-v8-replay.full
+one jsd-v8-replay-linux "$o/jsd-v8-rep.o $o/rep.o $o/wire.o $wc" "" ""
 ls -l $stage/jsd-v8-re*

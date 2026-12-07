@@ -20,6 +20,8 @@ export CC=$t-gcc CXX=$t-g++ AR=$t-ar RANLIB=$t-ranlib
 export CC_host=$CC CXX_host=$CXX AR_host=$AR
 mkdir -p $stage
 cd $src
+# (ICU's data: our selection, icu_mynos.json, in place of node's small one)
+cmp -s /mynos/ports/v8/icu_mynos.json tools/icu/icu_small.json || cp /mynos/ports/v8/icu_mynos.json tools/icu/icu_small.json
 if [ ! -f out/tools/v8_gypfiles/d8.target.mk ]; then
     ./configure --dest-cpu=$cpu --dest-os=linux --fully-static --with-intl=small-icu \
         --without-inspector --without-npm --without-corepack \

@@ -2451,6 +2451,14 @@ const within = (p, ms) => Promise.race([p, new Promise((r, j) => setTimeout(() =
   await test("tree", () => p.textContent === "one two" && p.lastChild.localName === "b" && p.matches(".a.b") && p.children.length === 1);
   await test("style", () => { p.style.color = "red"; p.style.width = "50px"; return p.getAttribute("style") === "color: red; width: 50px;" && p.offsetWidth === 50; });
   await test("unicode", () => "caffè".replace(/\p{L}+/u, "x") === "x" && new Intl.NumberFormat("en").format(1234.5) === "1,234.5");
+  // (each of Intl's that is there works: V8 without its data crashed)
+  await test("segments", () => [...new Intl.Segmenter("en", { granularity: "grapheme" }).segment("a🇺🇦é")].length === 3
+    && [...new Intl.Segmenter("en", { granularity: "word" }).segment("two words")].filter(x => x.isWordLike).length === 2 && [...new Intl.Segmenter("en", { granularity: "sentence" }).segment("One. Two.")].length === 2);
+  await test("intl", () => { const bad = [], t = (n, f) => { if (!Intl[n]) return; let r; try { r = f(Intl[n]); } catch (e) { r = String(e); } if (r !== true) bad.push(n + " " + r); };
+    t("DateTimeFormat", C => new C("en", { dateStyle: "long", timeZone: "UTC" }).format(0) === "January 1, 1970"); t("PluralRules", C => new C("en", { type: "ordinal" }).select(2) === "two");
+    t("ListFormat", C => new C("en").format(["a", "b", "c"]) === "a, b, and c"); t("RelativeTimeFormat", C => new C("en", { numeric: "auto" }).format(-1, "day") === "yesterday");
+    t("Collator", C => ["z", "a", "e"].sort(new C("en").compare).join("") === "aez"); t("DisplayNames", C => new C("en", { type: "region" }).of("IT") === "Italy");
+    t("DurationFormat", C => new C("en", { style: "long" }).format({ hours: 1, minutes: 2 }) === "1 hour, 2 minutes"); t("Locale", C => new C("en-US").language === "en"); return bad.length ? bad.join(", ") : true; });
   await test("hidden", () => { const a = Object.getOwnPropertyNames(p).concat(Object.keys(p), Object.getOwnPropertyNames(document)).filter(k => /^__/.test(k)); return a.length === 0; });
   await test("all", () => typeof document.all === "undefined" && document.all[0] === document.documentElement);
   await test("all, its members", () => document.all.length > 5 && document.all.item(0) === document.documentElement && document.all.p === p && document.all("p") === p && document.all === document.all && !document.all && document.all == null);
