@@ -61,13 +61,19 @@
 /* the entries of npages pages from first dropped: each frame's
    reference let go after every processor has forgotten the entry (a
    thread of the process on another processor writes no more into a
-   frame that may be another's next). A missing page table: its pages
-   skipped at once (a reservation of gigabytes has none). keepShared:
-   the pages shared with other processes left as they are (a discard of
-   shared memory keeps its contents, as Linux's) */
+   frame that may be another's next). In batches: up to DROP_BATCH
+   entries cleared, one flush of the TLBs for their range (one IPI round
+   on SMP, not one a page: mynos-ju9p; V8 decommits and discards 64
+   pages and more at a time, often), then their frames let go. A
+   missing page table: its pages skipped at once (a reservation of
+   gigabytes has none). keepShared: the pages shared with other
+   processes left as they are (a discard of shared memory keeps its
+   contents, as Linux's) */
+#define DROP_BATCH 128
 static void dropEntries(uint32_t first, uint32_t npages, int keepShared)
 {
-  uint32_t page = first, end = first + npages;
+  uint32_t page = first, end = first + npages, low = 0, high = 0, n = 0, nframes = 0, i;
+  paddr_t frames[DROP_BATCH];
   while (page < end) {
     vaddr_t addr = (vaddr_t)page << 12;
     pte_t * pte = arch_pte(addr), e;
@@ -78,10 +84,21 @@ static void dropEntries(uint32_t first, uint32_t npages, int keepShared)
     e = *pte;
     if (e != 0 && !(keepShared && HAS_FRAME(e) && (e & PF_SHARED))) {
       pte_set(pte, 0);
-      INVALIDATE_THE_CACHE(addr);
-      if (HAS_FRAME(e)) pmem_unset(PTE_FRAME(e) >> 12);
+      if (!n++) low = page;
+      high = page;
+      if (HAS_FRAME(e)) frames[nframes++] = PTE_FRAME(e);
     }
     page++;
+    /* (a batch full, or the last page: flushed, then its frames freed) */
+    if (n && (nframes == DROP_BATCH || page >= end)) {
+      arch_flush_range((vaddr_t)low << 12, high - low + 1);
+      for (i = 0; i < nframes; i++) pmem_unset(frames[i] >> 12);
+      n = nframes = 0;
+    }
+  }
+  if (n) {                              /* (the end after a missing table) */
+    arch_flush_range((vaddr_t)low << 12, high - low + 1);
+    for (i = 0; i < nframes; i++) pmem_unset(frames[i] >> 12);
   }
 }
 
