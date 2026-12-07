@@ -297,6 +297,14 @@ static void drop(struct stream * s)
   s->used = 0;
 }
 
+/* a stream's program still there (a pid long gone: an error, a negative
+   number, whose bits include MYNOS_PROC_ALIVE) */
+static int owner_alive(int pid)
+{
+  int info = mynos_processInfo(pid);
+  return info >= 0 && (info & MYNOS_PROC_ALIVE);
+}
+
 /* the next frames of the mix (stereo, 16-bit), into out; whether there
    was anything to play. A stream at another rate than the card's is
    resampled: between its frame at head and the next, linearly */
@@ -367,7 +375,7 @@ static int mix_into(short * out, int frames)
                        __ATOMIC_RELEASE);
     feed(s);
     if (s->closing && held(s) == 0 && s->waiting < 0) drop(s);
-    else if (blocks % 22 == 0 && !(mynos_processInfo(s->owner) & MYNOS_PROC_ALIVE)) drop(s);
+    else if (blocks % 22 == 0 && !owner_alive(s->owner)) drop(s);
   }
   blocks++;
   return any;

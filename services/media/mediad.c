@@ -639,6 +639,15 @@ static void wa_close(void * p)
 
 static const struct wa_sink_ops wa_sink = { wa_open, wa_room, wa_write, wa_pause, wa_close };
 
+/* a session's program still there (a pid long gone: an error, a negative
+   number, whose bits include MYNOS_PROC_ALIVE: a closed Ariadne's video
+   played on, mynos-n6b1) */
+static int owner_alive(int pid)
+{
+  int info = mynos_processInfo(pid);
+  return info >= 0 && (info & MYNOS_PROC_ALIVE);
+}
+
 static void * player(void * arg)
 {
   struct timespec until;
@@ -653,7 +662,7 @@ static void * player(void * arg)
       struct session * s = &sessions[i];
       if (!s->used) continue;
       /* a session goes with its program (every second or so) */
-      if (check && !(mynos_processInfo(s->owner) & MYNOS_PROC_ALIVE)) {
+      if (check && !owner_alive(s->owner)) {
         drop(s);
         continue;
       }
