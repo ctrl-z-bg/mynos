@@ -1258,6 +1258,31 @@ let stacking () =
       "a rounded context", "border-radius:20px;position:relative;z-index:0", "";
       "under a later box of a higher z-index there", "", "<div style='position:absolute;top:0;z-index:2;width:9px;height:9px;background:#00ff00'></div>" ]
 
+(* what a click finds: the box painted last there. A message's window, its
+   Send row fixed in it, among contexts sorted and numbered or not (seal) *)
+let clicks () =
+  let at html pts =
+    let doc = Html.parse html in
+    let sheets = List.concat_map (function
+        | Style.Inline_sheet (t, media) -> [ Style.parse_sheet ?media t ]
+        | Style.Linked _ | Style.Linked_text _ -> []) (Style.sources doc) in
+    let page = Layout.layout ~width:800 ~height:600 (Style.compute ~width:800 ~height:600 sheets doc) doc in
+    List.map (fun (x, y) -> match Layout.element_at () page ~x ~y with
+        | Some n -> Option.value (Dom.attr n "id") ~default:(Dom.name n) | None -> "-") pts in
+  let window ~send ~extra = Printf.sprintf {|<style>body{margin:0}#list{position:relative;height:600px}#bar{position:sticky;top:0;z-index:3;height:48px}
+    #dw{position:absolute;left:0;top:0;width:100%%;height:100%%;z-index:3;overflow:hidden}#w{position:relative;height:600px;width:400px}
+    #text{position:relative;z-index:0;height:590px}#send{position:fixed;left:0;bottom:16px;width:300px;height:60px;%s}</style>
+    <div id=list><div id=bar>bar</div><div>%s</div></div>
+    <div id=dw><div id=w>%s<div id=text></div><div style="position:relative;z-index:1"><div id=send><b id=b>Send</b></div></div></div></div>|}
+      send (String.concat "" (List.init 40 (fun i -> Printf.sprintf "<p style='position:relative;z-index:%d'>%d</p>" (i mod 3) i))) extra in
+  List.iter (fun (name, extra) ->
+      check ("clicks: a fixed row in a window, " ^ name)
+        (at (window ~send:"" ~extra) [ (200, 560); (5, 535); (200, 300); (200, 20) ] = [ "send"; "b"; "text"; "text" ]))
+    [ "in order", ""; "among z-indexes out of order",
+                      "<i style='position:absolute;z-index:5;left:700px;top:0'>x</i><i style='position:absolute;z-index:-1'>y</i>" ];
+  check "clicks: a fixed row that takes none, what is under it"
+    (at (window ~send:"pointer-events:none" ~extra:"") [ (200, 560) ] = [ "text" ])
+
 (* a table's columns (CSS Tables 3, distributing the width): the room left
    to the columns with no width; a cell no narrower than its content *)
 let table_widths () =
@@ -1654,7 +1679,8 @@ let () =
     xml ();
     cookies ();
     stacking ();
-    table_widths ();
+    clicks ();
+  table_widths ();
   compose_bits ();
     atomic_contexts ();
     nowrap ();

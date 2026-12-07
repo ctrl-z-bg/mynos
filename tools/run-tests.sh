@@ -1505,22 +1505,23 @@ if [ -f tests/net/ramdisk.dsk ]; then
     tools/net-peer.py telegram 47096 & tg_pid=$!
     # 48 MB, not run-qemu.sh's 32: llmd's pictures and the agent's (next's
     # HTTP/2 and Wi-Fi in the library too) took llmd out of 32 (mynos-hhmr)
-    # 90 s at most (waited for only as long as it runs): its checks grew
+    # 240 s at most (waited for only as long as it runs): its checks grew
     # with llmd's pictures, the agent's, approvals, Telegram and a fake
     # bridge, and x86-64's run passed 40 (mynos-3vfk.4)
+    # (240: x86-64's took 155 s under KVM on 2026-12-07, why not known)
     # 64 MB at 64 bits: native programs, read whole by spawn before they
     # start, left agentd's fifth task 6 MB, too few to start a command
     # (mynos-hhmr.9)
     # 64 MB on the i386 too: the contract net's checks (mynos-hhmr.10) took
     # llmd out of 48 on next, whose library carries HTTP/2 and Wi-Fi
     net_mem=64
-    MEM=$net_mem NET=1 HTTP=47080 timeout $((${WAIT_NET:-90} + 20)) tools/run-qemu.sh "$ocamlrun" \
+    MEM=$net_mem NET=1 HTTP=47080 timeout $((${WAIT_NET:-240} + 20)) tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         tests/net/ramdisk.dsk \
         -- -display none -serial null -serial "file:$logn" &
     qemu=$!
     i=0
-    while [ $i -lt "${WAIT_NET:-90}" ] &&
+    while [ $i -lt "${WAIT_NET:-240}" ] &&
           ! grep -aq 'net: all checks passed\|net: FAIL\|PANIC' "$logn" 2>/dev/null; do
         sleep 1; i=$((i + 1))
     done

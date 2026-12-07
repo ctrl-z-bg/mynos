@@ -280,7 +280,14 @@ type recorded = {
      they are under the same (an unmoved block's, a forced layout's most);
      r_otop: the largest number they used past r_oseq (-2: not yet known) *)
   r_oprefix : int list; r_oseq : int; mutable r_otop : int;
+  (* its stacking contexts' ranges (seal), from its first item, box, fragment *)
+  r_seals : range list * range list * range list;
 }
+
+(* a stacking context's entries in an output buffer, [ra, rb[: all of one
+   layer key, their order keys between those of the entries at [rmin] and
+   [rmax] *)
+and range = { ra : int; rb : int; rmin : int; rmax : int }
 
 (* a line-clamp box (CSS Overflow 4, 5: line-clamp, max-lines with
    block-ellipsis and continue: discard): its lines at most [cmax]; those
@@ -363,6 +370,9 @@ type out = {
   replay : (int, recorded) Hashtbl.t;                 (* the last layout's boxes, for those whose subtree is clean *)
   dirty : (int, unit) Hashtbl.t option;               (* ... the elements whose subtree changed (None: all) *)
   recorded_ : (int, recorded) Hashtbl.t;              (* this layout's, for the next *)
+  (* the outermost stacking contexts ended so far, the last first: in
+     items_, hits_, frags_ *)
+  mutable sealed_i : range list; mutable sealed_h : range list; mutable sealed_f : range list;
   caller : out option;                                (* a worker's copy (ahead): the measures and intrinsics read through to its caller's *)
 }
 
@@ -485,6 +495,8 @@ let clipped o it =
              | None -> (x0, y0, x1, y1) in
            Some (Round { r with clip = Some clip }) else None)
 
+let shift d r = { ra = r.ra + d; rb = r.rb + d; rmin = r.rmin + d; rmax = r.rmax + d }
+
 (* the next item's order key; where the tree is now (an absolutely
    positioned box's: after what was emitted before it, before what follows) *)
 let next_okey o = let k = o.oprefix @ [ o.oseq ] in o.oseq <- o.oseq + 1; k
@@ -544,6 +556,7 @@ let keeping_marks ?at o from f =
     let rest b = Array.of_list (List.filteri (fun i _ -> not (is_mark (Buf.get o.items_ (from + i)))) (Array.to_list (Buf.sub b from (n - from)))) in
     let its = rest o.items_ and zs = rest o.zkeys_ and oks = rest o.okeys_ in
     Buf.truncate o.items_ from; Buf.truncate o.zkeys_ from; Buf.truncate o.okeys_ from;
+    o.sealed_i <- List.filter (fun r -> r.rb <= from) o.sealed_i;
     Buf.append_array o.items_ its; Buf.append_array o.zkeys_ zs; Buf.append_array o.okeys_ oks;
     f ();
     let last = Buf.length o.okeys_ - 1 in
@@ -890,7 +903,7 @@ let group o m (st : Style.t) ~bx ~by ~bw ~bh ~clip =
         let x, y, w, h = item_box it in
         if w <= 0 || h <= 0 then (a, b, c, d) else (min a x, min b y, max c (x + w), max d (y + h)))
         (max_int, max_int, min_int, min_int) items in
-    Buf.truncate o.items_ m.mi;
+    Buf.truncate o.items_ m.mi; o.sealed_i <- List.filter (fun r -> r.rb <= m.mi) o.sealed_i;
     Buf.truncate o.zkeys_ m.mi;
     Buf.truncate o.okeys_ m.mi;
     if x1 > x0 && y1 > y0 then begin
@@ -993,20 +1006,70 @@ let rounded it rr =
    whole before the tree order (Gmail's checkboxes under their panel,
    mynos-3a9g.115). Keys only: the buffers keep their order (boxes' hit
    slots are indices) *)
+(* Mostly its order keys alone say its painting order already (its
+   background first, then its flow's, then its positioned boxes', past
+   unit_base): they are kept, and only its layer key set. Seen from the
+   contexts ended in it, each one entry, its lowest and highest keys, and
+   what is in none: not from all they hold again at each level (React
+   Native's pages have every box a context, twenty deep: sorting and
+   numbering all of it at each, 40 ms for a change in Bluesky, 500 in a
+   list of 200 posts; mynos-3a9g.89.9). Else sorted and numbered *)
+let seal_whole = ref (Sys.getenv_opt "ARIADNE_SEAL_WHOLE" <> None)
 let seal o m ~key ~pos =
   if o.dry = 0 then begin
     let rank n from zk ok set =
-      if from < n then begin
-        let idx = Array.init (n - from) (fun i -> from + i) in
-        Array.stable_sort (fun a b -> let c = zcompare (zk a) (zk b) in if c <> 0 then c else compare_okeys (ok a) (ok b)) idx;
-        Array.iteri (fun r i -> set i (pos @ [ r ])) idx
+      let idx = Array.init (n - from) (fun i -> from + i) in
+      Array.stable_sort (fun a b -> let c = zcompare (zk a) (zk b) in if c <> 0 then c else compare_okeys (ok a) (ok b)) idx;
+      Array.iteri (fun r i -> set i (pos @ [ r ])) idx;
+      { ra = from; rb = n; rmin = idx.(0); rmax = idx.(n - from - 1) } in
+    (* its entries' range, if their order keys alone put them in the order
+       both keys do: those in none of its contexts and its contexts, each
+       one entry, by their order keys; their layers then in order too *)
+    let ordered n from zk ok ranges =
+      if !seal_whole then None else begin
+        let rec entries i acc = function
+          | r :: rest when r.ra = i -> entries r.rb ((r.rmin, r.rmax) :: acc) rest
+          | rest -> if i >= n then List.rev acc else entries (i + 1) ((i, i) :: acc) rest in
+        let a = Array.of_list (entries from [] (List.rev ranges)) in
+        let k = Array.length a in
+        let sorted = ref true in
+        for i = 1 to k - 1 do if !sorted && compare_okeys (ok (fst a.(i - 1))) (ok (fst a.(i))) > 0 then sorted := false done;
+        if not !sorted then Array.stable_sort (fun (x, _) (y, _) -> compare_okeys (ok x) (ok y)) a;
+        let good = ref true in
+        for i = 1 to k - 1 do
+          let x = snd a.(i - 1) and y = fst a.(i) in
+          if !good && not ((zk x == zk y || zcompare (zk x) (zk y) <= 0) && compare_okeys (ok x) (ok y) <= 0) then good := false
+        done;
+        if !good then Some { ra = from; rb = n; rmin = fst a.(0); rmax = snd a.(k - 1) } else None
       end in
-    rank (Buf.length o.items_) m.mi (Buf.get o.zkeys_) (Buf.get o.okeys_)
-      (fun i k -> Buf.set o.zkeys_ i key; Buf.set o.okeys_ i k);
-    let hits b from = rank (Buf.length b) from (fun i -> (Buf.get b i).hz) (fun i -> (Buf.get b i).ho)
-        (fun i k -> Buf.set b i { (Buf.get b i) with hz = key; ho = k }) in
-    hits o.hits_ m.mh;
-    hits o.frags_ m.mf
+    (* (the ranges in it: this one's from now) *)
+    let inside from l = let rec take acc = function r :: rest when r.ra >= from -> take (r :: acc) rest | rest -> (List.rev acc, rest) in take [] l in
+    let n = Buf.length o.items_ in
+    if m.mi < n then begin
+      let zk = Buf.get o.zkeys_ and ok = Buf.get o.okeys_ in
+      let mine, others = inside m.mi o.sealed_i in
+      let r = match ordered n m.mi zk ok mine with
+        | Some r -> for i = m.mi to n - 1 do if zk i != key then Buf.set o.zkeys_ i key done; r
+        | None -> rank n m.mi zk ok (fun i k -> Buf.set o.zkeys_ i key; Buf.set o.okeys_ i k) in
+      o.sealed_i <- r :: others
+    end;
+    (* (the boxes and the fragments one way or the other together: their
+       keys are compared with each other's, element_at) *)
+    let nh = Buf.length o.hits_ and nf = Buf.length o.frags_ in
+    let mine_h, others_h = inside m.mh o.sealed_h and mine_f, others_f = inside m.mf o.sealed_f in
+    let zk b i = (Buf.get b i).hz and ok b i = (Buf.get b i).ho in
+    let fast b n from mine = if from >= n then Some None else Option.map Option.some (ordered n from (zk b) (ok b) mine) in
+    let rh, rf = match fast o.hits_ nh m.mh mine_h, fast o.frags_ nf m.mf mine_f with
+      | Some rh, Some rf ->
+        let keyed b n from = for i = from to n - 1 do let h = Buf.get b i in if h.hz != key then Buf.set b i { h with hz = key } done in
+        keyed o.hits_ nh m.mh; keyed o.frags_ nf m.mf;
+        (rh, rf)
+      | _ ->
+        let whole b n from = if from >= n then None
+          else Some (rank n from (zk b) (ok b) (fun i k -> Buf.set b i { (Buf.get b i) with hz = key; ho = k })) in
+        (whole o.hits_ nh m.mh, whole o.frags_ nf m.mf) in
+    o.sealed_h <- Option.to_list rh @ others_h;
+    o.sealed_f <- Option.to_list rf @ others_f
   end
 
 (* what was emitted since [m] cut to a rectangle (x0, y0, x1, y1), its
@@ -1048,7 +1111,7 @@ let round_group ?key o m rr =
   if o.dry = 0 && m.mi < n then begin
     let subs = Array.init (n - m.mi) (fun i -> (Buf.get o.zkeys_ (m.mi + i), Buf.get o.okeys_ (m.mi + i), Buf.get o.items_ (m.mi + i))) in
     Array.stable_sort (fun (a, oa, _) (b, ob, _) -> let c = zcompare a b in if c <> 0 then c else compare_okeys oa ob) subs;
-    Buf.truncate o.items_ m.mi;
+    Buf.truncate o.items_ m.mi; o.sealed_i <- List.filter (fun r -> r.rb <= m.mi) o.sealed_i;
     Buf.truncate o.zkeys_ m.mi;
     Buf.truncate o.okeys_ m.mi;
     (* subs.(a) .. subs.(b - 1), one group at [key] *)
@@ -1096,7 +1159,7 @@ let sticky_group o m (k : sticky) =
           let x, y, w, h = item_box it in
           if w <= 0 || h <= 0 then (a, b, c, d) else (min a x, min b y, max c (x + w), max d (y + h)))
           (max_int, max_int, min_int, min_int) items in
-      Buf.truncate o.items_ m.mi;
+      Buf.truncate o.items_ m.mi; o.sealed_i <- List.filter (fun r -> r.rb <= m.mi) o.sealed_i;
       Buf.truncate o.zkeys_ m.mi;
     Buf.truncate o.okeys_ m.mi;
       if x1 > x0 && y1 > y0 then begin
@@ -2272,7 +2335,7 @@ let rec find_intrinsic o k = match Hashtbl.find_opt o.intrinsics k with
 let fork_out o =
   { o with caller = Some o; measures = Hashtbl.create 64; intrinsics = Hashtbl.create 16; dry = o.dry + 1;
            items_ = Buf.create (); links_ = Buf.create (); hits_ = Buf.create ();
-           frags_ = Buf.create (); zkeys_ = Buf.create (); zctx = []; oprefix = []; oseq = 0; absn = 0; okeys_ = Buf.create (); item_keys = Hashtbl.create 16; recorded_ = Hashtbl.create 1 }
+           frags_ = Buf.create (); zkeys_ = Buf.create (); zctx = []; oprefix = []; oseq = 0; absn = 0; okeys_ = Buf.create (); item_keys = Hashtbl.create 16; recorded_ = Hashtbl.create 1; sealed_i = []; sealed_h = []; sealed_f = [] }
 
 (* what a copy found, its caller's: its measures, the pictures it waits for *)
 let join_out o c =
@@ -2496,7 +2559,11 @@ and register_abs ?pflex ?pkey o (n : Dom.node) (st : Style.t) ~x ~y =
     | Fixed, l ->
       if p.pmarked then begin
         Buf.add_last o.items_ (fixed_mark n); Buf.add_last o.okeys_ (abs_unit_prefix p);
-        Buf.add_last o.zkeys_ (o.zctx @ [ z_level st ])
+        Buf.add_last o.zkeys_ (o.zctx @ [ z_level st ]);
+        (* (and one among the boxes for the pointer, their keys numbered
+           apart from the items': clicks on Send) *)
+        Buf.add_last o.hits_ { hx = 0; hy = 0; hw = 0; hh = 0; hnode = n; hpe = false; hz = o.zctx @ [ z_level st ];
+                               ho = abs_unit_prefix p; htext = None; hstick = 0; hclip = None; hu = None }
       end;
       (match List.rev l with root :: _ -> root := p :: !root | [] -> ())
     | _, l :: _ -> l := p :: !l
@@ -2505,6 +2572,8 @@ and register_abs ?pflex ?pkey o (n : Dom.node) (st : Style.t) ~x ~y =
 
 and layout_abs o cb p ~depth = timed "abs" (fun () ->
     let prefix = o.oprefix and seq = o.oseq and fb0 = o.firstbl and lb0 = o.lastbl in
+    (* (a fixed one too: in its layer in tree order among the positioned
+       boxes, not under them all: Bluesky's bar at the window's bottom) *)
     o.oprefix <- abs_unit_prefix p; o.oseq <- 0;
     Fun.protect ~finally:(fun () -> o.oprefix <- prefix; o.oseq <- seq; o.firstbl <- fb0; o.lastbl <- lb0)
       (fun () -> layout_abs_ o cb p ~depth))
@@ -2705,10 +2774,16 @@ and block_ o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (st : S
         r_okeys = slice o.okeys_ m.mi; r_links = slice o.links_ m.ml;
         r_hits = slice o.hits_ m.mh; r_frags = slice o.frags_ m.mf; r_anchors = fresh o.anchors_ m.ma;
         r_unsized = fresh o.unsized_ nu; r_grids = fresh o.grids_ ng; r_scrollers = fresh o.scrollers_ m.ms;
-        r_result = res; r_oprefix = oprefix0; r_oseq = oseq0; r_otop = -2 } in
+        r_result = res; r_oprefix = oprefix0; r_oseq = oseq0; r_otop = -2;
+        r_seals = (let from k l = let rec go = function r :: rest when r.ra >= k -> shift (- k) r :: go rest | _ -> [] in go l in
+                   (from m.mi o.sealed_i, from m.mh o.sealed_h, from m.mf o.sealed_f)) } in
   match found with
   | Some r ->
     incr stats_replayed;
+    (let i, h, f = r.r_seals in
+     o.sealed_i <- List.map (shift m.mi) i @ o.sealed_i;
+     o.sealed_h <- List.map (shift m.mh) h @ o.sealed_h;
+     o.sealed_f <- List.map (shift m.mf) f @ o.sealed_f);
     Buf.append_array o.items_ r.r_items;
     Buf.append_array o.zkeys_ r.r_zkeys;
     (* (each key: prefix0 @ [ seq ] @ rest, made o.oprefix @ [ o.oseq +
@@ -2807,11 +2882,13 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
   let flow_unit = o.dry = 0 && step8_unit o n st && st.position <> Absolute in
   if flow_unit then (o.oprefix <- oprefix_in @ [ unit_base + oseq_in; 0 ]; o.oseq <- 0);
   (* (a stacking context: its place in the tree, what it emits sealed there
-     at its end) *)
+     at its end; its order keys under it, as a unit's under its own) *)
   let ctx_pos =
     if not (context && o.dry = 0) then []
     else if positioned_box && not flow_unit && st.position <> Absolute && st.position <> Fixed then o.oprefix @ [ unit_base + o.oseq; 0 ]
     else o.oprefix @ [ o.oseq ] in
+  let ctx_prefix = context && o.dry = 0 && not flow_unit in
+  if ctx_prefix then (o.oprefix <- ctx_pos; o.oseq <- 0);
   let bg_key = if context && o.dry = 0 then o.zkey @ [ (-2, 0) ] else o.zkey in
   let slot it = add_item o it bg_key in
   (if o.dry > 0 then incr stats_dry else incr stats_real);
@@ -3238,7 +3315,7 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
   o.op <- op0;
   if context && o.dry = 0 then seal o start ~key:o.zkey ~pos:ctx_pos;
   o.zkey <- z0; o.zctx <- ctx0;
-  if flow_unit then (o.oprefix <- oprefix_in; o.oseq <- oseq_in + 1);
+  if flow_unit || ctx_prefix then (o.oprefix <- oprefix_in; o.oseq <- oseq_in + 1);
   { h; w = bw;
     mt = (if collapse_top && esc_top <> 0 then collapse mt esc_top else mt);
     mb = (if collapse_bottom && esc_bottom <> 0 then collapse mb esc_bottom else mb); fbl = -1; lbl = -1 }
@@ -5302,7 +5379,7 @@ let rec layout ?(image = fun _ -> None) ?natural ?cache ?changed ?(scroll_of = f
             vw = width; vh = height; dry = 0; clamp = None; firstbl = -1; lastbl = -1; item_bl = false; clip = None; cbh = Some height; op = 255; measures;
             intrinsics; abs = [ ref [] ]; image;
             natural = (match natural with Some f -> f | None -> fun u -> Option.map natural_of_size (image u)); unsized_ = []; grids_ = []; grid_names = ([], 0, [], 0); caller = None;
-            replay; dirty; recorded_ = Hashtbl.create (if cache = None then 1 else 256); scroll_of; scrollers_ = [];
+            replay; dirty; recorded_ = Hashtbl.create (if cache = None then 1 else 256); sealed_i = []; sealed_h = []; sealed_f = []; scroll_of; scrollers_ = [];
             zkey = []; zctx = []; zkeys_ = Buf.create (); oprefix = []; oseq = 0; absn = 0; okeys_ = Buf.create (); item_keys = Hashtbl.create 64 } in
   ph "prepare";
   let root = Dom.find (fun n -> Dom.is_html n "html") doc in
@@ -5340,13 +5417,18 @@ let rec layout ?(image = fun _ -> None) ?natural ?cache ?changed ?(scroll_of = f
                      Buf.set o.items_ i (Fill { f with x = 0; y = 0 });
                      Some (Buf.get o.zkeys_ i, Buf.get o.okeys_ i)
                    | _ -> find (i + 1) in
-               Option.iter (fun (zk, ok) ->
-                   for i = m0.mi to Buf.length o.items_ - 1 do
-                     Buf.set o.zkeys_ i zk; Buf.set o.okeys_ i (ok @ Buf.get o.okeys_ i)
-                   done;
-                   let hits b from = for i = from to Buf.length b - 1 do
-                       let h = Buf.get b i in Buf.set b i { h with hz = zk; ho = ok @ h.ho } done in
-                   hits o.hits_ m0.mh; hits o.frags_ m0.mf) (if p.pmarked then find 0 else None);
+               if p.pmarked then begin
+                 Option.iter (fun (zk, ok) ->
+                     for i = m0.mi to Buf.length o.items_ - 1 do
+                       Buf.set o.zkeys_ i zk; Buf.set o.okeys_ i (ok @ Buf.get o.okeys_ i)
+                     done) (find 0);
+                 let rec find_hit i = if i >= m0.mh then None else
+                     let h = Buf.get o.hits_ i in if h.hnode == p.pn then Some (h.hz, h.ho) else find_hit (i + 1) in
+                 Option.iter (fun (zk, ok) ->
+                     let hits b from = for i = from to Buf.length b - 1 do
+                         let h = Buf.get b i in Buf.set b i { h with hz = zk; ho = ok @ h.ho } done in
+                     hits o.hits_ m0.mh; hits o.frags_ m0.mf) (find_hit 0)
+               end;
                fixed := (m0, mark o) :: !fixed
              end else layout_abs o (0, 0, width, max height total) p ~depth:1) (List.rev pend);
          drain () in
