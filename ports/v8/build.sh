@@ -10,8 +10,8 @@
 #
 # Usage: ports/v8/build.sh [ARCH]      (x86_64, the default; MyNOS built
 # for it first: build/ARCH/tree's libmynos)
-# The work is in build/v8-ARCH; in build/v8-ARCH/stage, d8 (Linux) and
-# d8-mynos. FRESH=1 starts again from the tarball. JOBS: make's jobs (4).
+# The work is in build/v8-ARCH; in build/v8-ARCH/stage, d8 (Linux),
+# d8-mynos, and jsd-v8 (jsd on V8, for MyNOS; jsd-v8.full unstripped). FRESH=1 starts again from the tarball. JOBS: make's jobs (4).
 set -eu
 cd "$(dirname "$0")/../.."
 arch=${1:-x86_64}
@@ -40,4 +40,6 @@ podman image exists mynos-dosbox || tools/containers/build-image.sh dosbox
 [ -f $tree/mynos-lib/lib/libmynos.a ] ||
     { echo "build.sh: no $tree/mynos-lib/lib/libmynos.a: build MyNOS for $arch first" >&2; exit 1; }
 tools/in-container.sh dosbox sh ports/v8/inside.sh "$arch" "$tree"
+# jsd on V8 (services/js/jsd-v8.cc), against that V8
+tools/in-container.sh dosbox sh ports/v8/jsd-inside.sh "$arch" "$tree"
 ls -l $w/stage/

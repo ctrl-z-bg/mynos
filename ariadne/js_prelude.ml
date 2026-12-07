@@ -13662,9 +13662,11 @@ let source = {js|
       has(t, k) { return isIndex(k) ? +k < els().length : (k in t) || (typeof k === "string" && HTMLAllCollection.prototype.namedItem.call(p, k) !== null); },
       apply(t, self, args) { return args.length ? HTMLAllCollection.prototype.item.call(p, args[0]) : null; },
     });
-    g[$htmlDDA](p);
-    allCollections.set(doc, p);
-    return p;
+    // (QuickJS's jsd marks p itself and returns it; V8's cannot mark an
+    // object made, and returns one of its own that does what p does)
+    const all = g[$htmlDDA](p) || p;
+    allCollections.set(doc, all);
+    return all;
   };
   if (typeof g[$htmlDDA] === "function") {
     Object.defineProperty(Document.prototype, "all", { configurable: true, enumerable: true, get() { return allCollectionOf(this); } });

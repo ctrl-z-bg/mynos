@@ -1,0 +1,1504 @@
+/*
+  MyNOS
+  Copyright (C) 2026
+  MyNOS team
+
+  This program is free software; you can redistribute it and/or modify
+  it under the terms of the GNU General Public License as published by
+  the Free Software Foundation; either version 2 of the License, or
+  (at your option) any later version.
+*/
+
+/*
+ * jsd on V8 (mynos-85zk.7; doc/decisions/jsd-v8.md): the JavaScript
+ * service of jsd.c (registered as "js", protocol js/1, the same requests
+ * and replies, the same JavaScript entries for Ariadne's prelude) with
+ * V8 13.6 (ports/v8) in place of QuickJS-ng. jsd.c stays, QuickJS's, and
+ * the only one on the i386.
+ *
+ * QuickJS's runtime is V8's isolate: a page and its same-origin frames'
+ * realms share one (their objects pass between them), each a context of
+ * its own. One thread runs every isolate, a request at a time, as jsd.c's;
+ * V8 itself single-threaded (--single-threaded: no compiler or collector
+ * threads; mynos-6sl9). A second thread, the watchdog, ends a run past
+ * its deadline (TerminateExecution), where QuickJS polled an interrupt
+ * handler. A page's private fields are V8's private symbols, as
+ * QuickJS's (V8's internal factory: the public API cannot give one to
+ * JavaScript).
+ */
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+#include <sys/random.h>
+#include <atomic>
+#include <string>
+#include <vector>
+#include <unordered_map>
+extern "C" {
+#include <mynos.h>
+#include <mynos_wire.h>
+}
+#include "v8.h"
+#include "libplatform/libplatform.h"
+/* (a private symbol as a JavaScript value: V8's own %CreatePrivateSymbol's
+   way, runtime-symbol.cc) */
+#include "src/api/api-inl.h"
+#include "src/execution/isolate.h"
+#include "src/heap/factory.h"
+#include "src/objects/objects-inl.h"
+
+using v8::Local;
+using v8::Value;
+
+#define SERVICE  "js"
+#define PROTOCOL "js/1"
+#define MAXCTX 256                       /* contexts, all pages' */
+#define MEMORY (512UL * 1024 * 1024)     /* an isolate's heap, at most */
+#define BIG (16 * 1024 * 1024)           /* the service thread's stack */
+#define RUN_MS 20000                     /* a run's script's time */
+#define JOB_MS 5000                      /* its promise jobs' at least */
+#define RUN_CAP_MS 60000                 /* a run's whole, its jobs too */
+#define CONSOLE_MAX (256 * 1024)         /* what console keeps of a run */
+#define SLOT 1                           /* a V8 context's embedder slot: its Context */
+
+static long now_ms(void)
+{
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return t.tv_sec * 1000L + t.tv_nsec / 1000000L;
+}
+
+static long long now_us(void)
+{
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return t.tv_sec * 1000000LL + t.tv_nsec / 1000;
+}
+
+/* ---- isolates (QuickJS's runtimes) and contexts ---- */
+
+struct dentry { char * key; unsigned int klen; char * val; unsigned int vlen; };
+#define DCACHE 2048
+
+struct Context;
+
+struct Runtime {
+  v8::Isolate * iso;
+  v8::ArrayBuffer::Allocator * alloc;
+  std::atomic<long> deadline;            /* ms, while running (0: none) */
+  std::atomic<int> terminated;           /* the watchdog ended the run */
+  std::atomic<int> oom;                  /* the heap's limit ended it */
+  Context * running;
+  int users;
+  struct dentry * dcache;                /* a run's reads of the page */
+  int dcache_n;
+  /* __private's names: one private symbol a name, the same in every
+     context of the isolate */
+  std::vector<std::pair<std::string, v8::Global<v8::Symbol>>> pnames;
+  v8::Global<Value> token;               /* its contexts' security token */
+  v8::Global<v8::ObjectTemplate> dda;    /* __htmlDDA's objects */
+};
+
+struct Context {
+  int used, id, owner;
+  Runtime * rs;
+  v8::Global<v8::Context> cx;
+  std::string out;                       /* console's text in this run */
+  char dom[64];
+  int dom_svc;
+  int audio, mse;
+  /* promises rejected with no handler yet */
+  std::vector<std::pair<v8::Global<v8::Promise>, v8::Global<Value>>> unhandled;
+  /* its module map: each module once, by its URL */
+  std::vector<std::pair<std::string, v8::Global<v8::Module>>> modules;
+  void reset() {
+    used = id = owner = 0; rs = nullptr; cx.Reset(); out.clear(); dom[0] = 0; dom_svc = -1;
+    audio = mse = 0;
+    for (auto & u : unhandled) { u.first.Reset(); u.second.Reset(); }
+    unhandled.clear();
+    for (auto & m : modules) m.second.Reset();
+    modules.clear();
+  }
+};
+
+static Context ctxs[MAXCTX];
+static int next_id = 1;
+static std::unique_ptr<v8::Platform> platform;
+static uintptr_t stack_floor;            /* the service thread's stack limit */
+/* the run in progress (the watchdog's): its isolate */
+static std::atomic<Runtime *> watched;
+
+static Context * of(Local<v8::Context> cx)
+{
+  return static_cast<Context *>(cx->GetAlignedPointerFromEmbedderData(SLOT));
+}
+static Context * current(v8::Isolate * iso) { return of(iso->GetCurrentContext()); }
+
+/* a JavaScript string from bytes (UTF-8) */
+static Local<v8::String> str(v8::Isolate * iso, const char * s, int n = -1)
+{
+  Local<v8::String> r;
+  if (!v8::String::NewFromUtf8(iso, s, v8::NewStringType::kNormal, n).ToLocal(&r))
+    r = v8::String::Empty(iso);
+  return r;
+}
+
+/* a value's text (UTF-8), as String(v) */
+static std::string text(v8::Isolate * iso, Local<Value> v)
+{
+  v8::String::Utf8Value u(iso, v);
+  return *u ? std::string(*u, u.length()) : std::string("?");
+}
+
+static void throw_error(v8::Isolate * iso, const char * m)
+{
+  iso->ThrowException(v8::Exception::Error(str(iso, m)));
+}
+static void throw_type(v8::Isolate * iso, const char * m)
+{
+  iso->ThrowException(v8::Exception::TypeError(str(iso, m)));
+}
+
+/* ---- a run's reads of the page (jsd.c's dcache, the same rules) ---- */
+static const char * const reads[] = {
+  "body", "documentElement", "head", "ownerDocument", "parent", "root", "children", "next", "prev",
+  "computed", "box", "boxes", "viewport", "pageHeight", "offsetParent", "getAttr", "getAttrNS", "attrNames",
+  "query", "queryAll", "closest", "matches", "byTag", "byClass", "byId", "shadowRootOf",
+  "domVersion", "cssParseDecls", "cssParseValue", "cssParseSheet", "cssParseRule", "cssMediaList", NULL
+};
+static int is_read(const char * op, size_t n)
+{
+  for (int i = 0; reads[i]; i++) if (strlen(reads[i]) == n && !memcmp(reads[i], op, n)) return 1;
+  return 0;
+}
+static unsigned int dhash(const char * k, unsigned int n)
+{
+  unsigned int h = 2166136261u;
+  for (unsigned int i = 0; i < n; i++) h = (h ^ (unsigned char)k[i]) * 16777619u;
+  return h;
+}
+static void dcache_clear(Runtime * rs)
+{
+  if (!rs->dcache || rs->dcache_n == 0) return;
+  for (int i = 0; i < DCACHE; i++)
+    if (rs->dcache[i].key) { free(rs->dcache[i].key); free(rs->dcache[i].val); rs->dcache[i].key = NULL; }
+  rs->dcache_n = 0;
+}
+static struct dentry * dcache_find(Runtime * rs, const char * k, unsigned int n)
+{
+  unsigned int i, j;
+  if (!rs->dcache) return NULL;
+  for (j = 0, i = dhash(k, n) & (DCACHE - 1); j < DCACHE && rs->dcache[i].key; j++, i = (i + 1) & (DCACHE - 1))
+    if (rs->dcache[i].klen == n && !memcmp(rs->dcache[i].key, k, n)) return &rs->dcache[i];
+  return NULL;
+}
+static void dcache_add(Runtime * rs, const char * k, unsigned int n, const char * v, unsigned int vn)
+{
+  unsigned int i;
+  char * kc, * vc;
+  if (!rs->dcache && !(rs->dcache = (struct dentry *)calloc(DCACHE, sizeof *rs->dcache))) return;
+  if (rs->dcache_n >= DCACHE / 2) dcache_clear(rs);
+  kc = (char *)malloc(n); vc = (char *)malloc(vn ? vn : 1);
+  if (!kc || !vc) { free(kc); free(vc); return; }
+  memcpy(kc, k, n); memcpy(vc, v, vn);
+  for (i = dhash(k, n) & (DCACHE - 1); rs->dcache[i].key; i = (i + 1) & (DCACHE - 1)) ;
+  rs->dcache[i].key = kc; rs->dcache[i].klen = n; rs->dcache[i].val = vc; rs->dcache[i].vlen = vn;
+  rs->dcache_n++;
+}
+static long dom_calls, dom_lookups, dom_cached;
+static long long dom_us, lookup_us;
+
+/* ---- the DOM's services: a session each (jsd.c's) ---- */
+#define DOM_PROTOCOL "dom/1"
+#define DOM_WAIT_MS 30000
+#define MAXDOM 16
+struct domsvc { char name[64]; int users, port, ch; };
+static struct domsvc doms[MAXDOM];
+
+static int dom_use(const char * name)
+{
+  int i, free_i = -1;
+  for (i = 0; i < MAXDOM; i++) {
+    if (doms[i].users > 0 && strcmp(doms[i].name, name) == 0) { doms[i].users++; return i; }
+    if (doms[i].users == 0 && free_i < 0) free_i = i;
+  }
+  if (free_i < 0) return -1;
+  snprintf(doms[free_i].name, sizeof doms[free_i].name, "%s", name);
+  doms[free_i].users = 1;
+  doms[free_i].port = -1;
+  doms[free_i].ch = -1;
+  return free_i;
+}
+static void dom_close(struct domsvc * d)
+{
+  if (d->ch >= 0) { mynos_freeChannel(d->ch); d->ch = -1; }
+}
+static void dom_release(int i)
+{
+  if (i < 0 || i >= MAXDOM || doms[i].users == 0) return;
+  if (--doms[i].users == 0) { dom_close(&doms[i]); doms[i].name[0] = 0; }
+}
+static int dom_connect(struct domsvc * d)
+{
+  int ch = -1;
+  if (d->port >= 0) ch = mynos_connectToPort(d->port);
+  if (ch < 0) {
+    long long l0 = now_us();
+    d->port = mynos_registryLookUp(d->name);
+    lookup_us += now_us() - l0; dom_lookups++;
+    if (d->port < 0 || (ch = mynos_connectToPort(d->port)) < 0) { d->port = -1; return -1; }
+  }
+  return ch;
+}
+static int dom_exchange(struct domsvc * d, const char * buf, unsigned int len, mynos_msg_t ** msg)
+{
+  int r;
+  if (d->ch < 0 && (d->ch = dom_connect(d)) < 0) return -1;
+  r = mynos_send(d->ch, (void *)buf, len, 0);
+  if (r == MYNOS_ERR_BROKEN) {
+    dom_close(d);
+    if ((d->ch = dom_connect(d)) < 0) return -1;
+    r = mynos_send(d->ch, (void *)buf, len, 0);
+  }
+  if (r < 0) { dom_close(d); return -1; }
+  if (mynos_recv(d->ch, msg, 0, DOM_WAIT_MS) < 0) { dom_close(d); return -2; }
+  return 0;
+}
+
+/* ---- replies ---- */
+
+static void send_reply(int ch, wire_writer * w)
+{
+  if (w->error) {
+    wire_writer_free(w);
+    wire_writer_init(w);
+    wire_reply_error(w, "jsd: out of memory");
+  }
+  mynos_send(ch, w->buf, w->len, 0);
+  mynos_freeChannel(ch);
+  wire_writer_free(w);
+}
+static void reply_error(int ch, const char * m)
+{
+  wire_writer w;
+  wire_writer_init(&w);
+  wire_reply_error(&w, m);
+  send_reply(ch, &w);
+}
+static void reply_unit(int ch)
+{
+  wire_writer w;
+  wire_writer_init(&w);
+  wire_reply_ok(&w);
+  send_reply(ch, &w);
+}
+
+/* ---- console ---- */
+
+static void out_add(Context * c, const char * s, size_t n)
+{
+  if (c->out.size() + n > CONSOLE_MAX) n = CONSOLE_MAX > c->out.size() ? CONSOLE_MAX - c->out.size() : 0;
+  if (n) c->out.append(s, n);
+}
+
+/* console.log, .info, .debug (0), .warn (1), .error (2) */
+static void console_print(const v8::FunctionCallbackInfo<Value> & a)
+{
+  v8::Isolate * iso = a.GetIsolate();
+  Context * c = current(iso);
+  int kind = a.Data()->Int32Value(iso->GetCurrentContext()).FromMaybe(0);
+  /* a realm's console: the running run's (its reply carries it) */
+  if (c->rs && c->rs->running) c = c->rs->running;
+  if (kind == 1) out_add(c, "warning: ", 9);
+  if (kind == 2) out_add(c, "error: ", 7);
+  for (int i = 0; i < a.Length(); i++) {
+    v8::TryCatch tc(iso);
+    if (i > 0) out_add(c, " ", 1);
+    std::string s;
+    Local<v8::String> sv;
+    if (a[i]->ToString(iso->GetCurrentContext()).ToLocal(&sv)) s = text(iso, sv); else s = "?";
+    out_add(c, s.data(), s.size());
+  }
+  out_add(c, "\n", 1);
+}
+
+/* ---- the watchdog: a run past its deadline ended ---- */
+
+static void * watchdog(void *)
+{
+  for (;;) {
+    mynos_sleep(20000);
+    Runtime * rs = watched.load();
+    if (!rs) continue;
+    long d = rs->deadline.load();
+    if (d > 0 && now_ms() > d && !rs->terminated.load()) {
+      rs->terminated = 1;
+      rs->iso->TerminateExecution();
+    }
+  }
+  return NULL;
+}
+
+/* the heap near its limit: the run ended, a little room to unwind */
+static size_t near_heap_limit(void * data, size_t current_limit, size_t)
+{
+  Runtime * rs = static_cast<Runtime *>(data);
+  rs->oom = 1;
+  rs->iso->TerminateExecution();
+  return current_limit + 64 * 1024 * 1024;
+}
+
+/* ---- promises: rejections with no handler (the HTML Standard's "about to
+   be notified rejected promises"), told after the run's jobs ---- */
+
+static void rejection(v8::PromiseRejectMessage m)
+{
+  Local<v8::Promise> p = m.GetPromise();
+  v8::Isolate * iso = v8::Isolate::GetCurrent();
+  Local<v8::Context> cx;
+  if (!p->GetCreationContext(iso).ToLocal(&cx)) cx = iso->GetCurrentContext();
+  Context * c = of(cx);
+  if (!c) return;
+  if (m.GetEvent() == v8::kPromiseRejectWithNoHandler) {
+    if (c->unhandled.size() < 32)
+      c->unhandled.emplace_back(v8::Global<v8::Promise>(iso, p), v8::Global<Value>(iso, m.GetValue()));
+    return;
+  }
+  if (m.GetEvent() == v8::kPromiseHandlerAddedAfterReject)
+    for (size_t i = 0; i < c->unhandled.size(); i++)
+      if (c->unhandled[i].first.Get(iso) == p) {
+        c->unhandled[i].first.Reset(); c->unhandled[i].second.Reset();
+        c->unhandled.erase(c->unhandled.begin() + i);
+        return;
+      }
+}
+
+/* ---- __private: private symbols ---- */
+
+static Local<v8::Symbol> private_symbol(v8::Isolate * iso, Local<v8::String> name)
+{
+  namespace i = v8::internal;
+  i::Isolate * ii = reinterpret_cast<i::Isolate *>(iso);
+  i::DirectHandle<i::Symbol> s = ii->factory()->NewPrivateSymbol();
+  s->set_description(*v8::Utils::OpenDirectHandle(*name));
+  return v8::Utils::ToLocal(s);
+}
+
+/* the isolate's private symbol for [name], made if [make] (empty if not) */
+static Local<v8::Symbol> pname(v8::Isolate * iso, Runtime * rs, const std::string & name, bool make)
+{
+  for (auto & p : rs->pnames)
+    if (p.first == name) return p.second.Get(iso);
+  if (!make) return Local<v8::Symbol>();
+  Local<v8::Symbol> s = private_symbol(iso, str(iso, name.data(), (int)name.size()));
+  rs->pnames.emplace_back(name, v8::Global<v8::Symbol>(iso, s));
+  return s;
+}
+
+static void set_private(Local<v8::Context> cx, Runtime * rs, Local<v8::Object> o, const char * name, Local<Value> v)
+{
+  (void)o->Set(cx, pname(cx->GetIsolate(), rs, name, true), v);
+}
+
+static Local<Value> get_private(Local<v8::Context> cx, Runtime * rs, Local<v8::Object> o, const char * name)
+{
+  Local<v8::Symbol> s = pname(cx->GetIsolate(), rs, name, false);
+  Local<Value> v;
+  if (s.IsEmpty() || !o->Get(cx, s).ToLocal(&v)) return v8::Undefined(cx->GetIsolate());
+  return v;
+}
+
+/* __private(name) */
+static void private_name(const v8::FunctionCallbackInfo<Value> & a)
+{
+  v8::Isolate * iso = a.GetIsolate();
+  if (a.Length() < 1) { throw_type(iso, "__private: a name"); return; }
+  a.GetReturnValue().Set(pname(iso, current(iso)->rs, text(iso, a[0]), true));
+}
+
+/* __privateKeys(o): o's own properties keyed by __private's names */
+static void private_keys(const v8::FunctionCallbackInfo<Value> & a)
+{
+  v8::Isolate * iso = a.GetIsolate();
+  Local<v8::Context> cx = iso->GetCurrentContext();
+  Runtime * rs = current(iso)->rs;
+  Local<v8::Array> r = v8::Array::New(iso);
+  uint32_t n = 0;
+  if (a.Length() >= 1 && a[0]->IsObject()) {
+    Local<v8::Object> o = a[0].As<v8::Object>();
+    for (auto & p : rs->pnames) {
+      Local<v8::Symbol> s = p.second.Get(iso);
+      if (o->HasOwnProperty(cx, s).FromMaybe(false)) (void)r->Set(cx, n++, s);
+    }
+  }
+  a.GetReturnValue().Set(r);
+}
+
+/* ---- __htmlDDA(obj): an object with [[IsHTMLDDA]] (typeof "undefined",
+   falsy, == null: the HTML Standard's document.all). V8 marks objects of
+   a template, not one made: the answer is a new object of such a
+   template that does what obj does (obj: the prelude's Proxy), its
+   properties, its prototype, its call; the prelude keeps the answer ---- */
+
+static Local<v8::Object> dda_target(const v8::PropertyCallbackInfo<Value> & info)
+{
+  return info.HolderV2()->GetInternalField(0).As<Value>().As<v8::Object>();
+}
+static v8::Intercepted dda_get(Local<v8::Name> k, const v8::PropertyCallbackInfo<Value> & info)
+{
+  Local<v8::Context> cx = info.GetIsolate()->GetCurrentContext();
+  Local<Value> v;
+  if (!dda_target(info)->Get(cx, k).ToLocal(&v)) return v8::Intercepted::kYes;
+  info.GetReturnValue().Set(v);
+  return v8::Intercepted::kYes;
+}
+static v8::Intercepted dda_iget(uint32_t i, const v8::PropertyCallbackInfo<Value> & info)
+{
+  Local<v8::Context> cx = info.GetIsolate()->GetCurrentContext();
+  Local<Value> v;
+  if (!dda_target(info)->Get(cx, i).ToLocal(&v)) return v8::Intercepted::kYes;
+  info.GetReturnValue().Set(v);
+  return v8::Intercepted::kYes;
+}
+static v8::Intercepted dda_query(Local<v8::Name> k, const v8::PropertyCallbackInfo<v8::Integer> & info)
+{
+  Local<v8::Context> cx = info.GetIsolate()->GetCurrentContext();
+  Local<v8::Object> t = info.HolderV2()->GetInternalField(0).As<Value>().As<v8::Object>();
+  if (t->Has(cx, k).FromMaybe(false)) { info.GetReturnValue().Set(v8::None); return v8::Intercepted::kYes; }
+  return v8::Intercepted::kNo;
+}
+static v8::Intercepted dda_iquery(uint32_t i, const v8::PropertyCallbackInfo<v8::Integer> & info)
+{
+  Local<v8::Context> cx = info.GetIsolate()->GetCurrentContext();
+  Local<v8::Object> t = info.HolderV2()->GetInternalField(0).As<Value>().As<v8::Object>();
+  if (t->Has(cx, i).FromMaybe(false)) { info.GetReturnValue().Set(v8::None); return v8::Intercepted::kYes; }
+  return v8::Intercepted::kNo;
+}
+static void dda_enum(const v8::PropertyCallbackInfo<v8::Array> & info)
+{
+  Local<v8::Context> cx = info.GetIsolate()->GetCurrentContext();
+  Local<v8::Object> t = info.HolderV2()->GetInternalField(0).As<Value>().As<v8::Object>();
+  Local<v8::Array> keys;
+  if (t->GetOwnPropertyNames(cx).ToLocal(&keys)) info.GetReturnValue().Set(keys);
+}
+static void dda_call(const v8::FunctionCallbackInfo<Value> & a)
+{
+  v8::Isolate * iso = a.GetIsolate();
+  Local<v8::Context> cx = iso->GetCurrentContext();
+  Local<v8::Object> t = a.This()->GetInternalField(0).As<Value>().As<v8::Object>();
+  std::vector<Local<Value>> args;
+  for (int i = 0; i < a.Length(); i++) args.push_back(a[i]);
+  Local<Value> r;
+  if (t->CallAsFunction(cx, a.This(), (int)args.size(), args.data()).ToLocal(&r)) a.GetReturnValue().Set(r);
+}
+static void html_dda(const v8::FunctionCallbackInfo<Value> & a)
+{
+  v8::Isolate * iso = a.GetIsolate();
+  Local<v8::Context> cx = iso->GetCurrentContext();
+  Runtime * rs = current(iso)->rs;
+  if (a.Length() < 1 || !a[0]->IsObject()) { throw_type(iso, "__htmlDDA: an object"); return; }
+  if (rs->dda.IsEmpty()) {
+    Local<v8::ObjectTemplate> t = v8::ObjectTemplate::New(iso);
+    t->SetInternalFieldCount(1);
+    t->MarkAsUndetectable();
+    t->SetCallAsFunctionHandler(dda_call);
+    t->SetHandler(v8::NamedPropertyHandlerConfiguration(dda_get, nullptr, dda_query, nullptr, dda_enum,
+                                                         v8::Local<Value>(),
+                                                         v8::PropertyHandlerFlags::kOnlyInterceptStrings));
+    t->SetHandler(v8::IndexedPropertyHandlerConfiguration(dda_iget, nullptr, dda_iquery, nullptr, dda_enum));
+    rs->dda.Reset(iso, t);
+  }
+  Local<v8::Object> o;
+  if (!rs->dda.Get(iso)->NewInstance(cx).ToLocal(&o)) return;
+  o->SetInternalField(0, a[0]);
+  (void)o->SetPrototypeV2(cx, a[0].As<v8::Object>()->GetPrototypeV2());
+  a.GetReturnValue().Set(o);
+}
+
+/* __microtaskCheckpoint(): the jobs queued, run now */
+static void microtask_checkpoint(const v8::FunctionCallbackInfo<Value> & a)
+{
+  a.GetIsolate()->PerformMicrotaskCheckpoint();
+}
+
+/* __random(n): n random bytes (at most 65536), as an ArrayBuffer */
+static void random_bytes(const v8::FunctionCallbackInfo<Value> & a)
+{
+  v8::Isolate * iso = a.GetIsolate();
+  int32_t n = a.Length() > 0 ? a[0]->Int32Value(iso->GetCurrentContext()).FromMaybe(-1) : -1;
+  if (n < 0 || n > 65536) { iso->ThrowException(v8::Exception::RangeError(str(iso, "__random: 0 to 65536 bytes"))); return; }
+  Local<v8::ArrayBuffer> b = v8::ArrayBuffer::New(iso, (size_t)n);
+  unsigned char * p = (unsigned char *)b->Data();
+  size_t got = 0;
+  while (got < (size_t)n) {
+    ssize_t r = getrandom(p + got, (size_t)n - got, 0);
+    if (r <= 0) { throw_error(iso, "__random: no randomness from the kernel"); return; }
+    got += (size_t)r;
+  }
+  a.GetReturnValue().Set(b);
+}
+
+/* __latin1Bytes(s): a string of code units 0-255 as a Uint8Array;
+   undefined for any other string */
+static void latin1_bytes(const v8::FunctionCallbackInfo<Value> & a)
+{
+  v8::Isolate * iso = a.GetIsolate();
+  if (a.Length() < 1 || !a[0]->IsString()) return;
+  Local<v8::String> s = a[0].As<v8::String>();
+  if (!s->ContainsOnlyOneByte()) return;
+  int n = s->Length();
+  Local<v8::ArrayBuffer> b = v8::ArrayBuffer::New(iso, (size_t)n);
+  s->WriteOneByteV2(iso, 0, (uint32_t)n, (uint8_t *)b->Data());
+  a.GetReturnValue().Set(v8::Uint8Array::New(b, 0, (size_t)n));
+}
+
+/* ---- __audio, __mse: Web Audio's and MSE's objects at mediad (jsd.c's) ---- */
+
+#define AUDIO_WAIT_MS 120000
+static int media_port = -1;
+
+/* bytes of an ArrayBuffer or a view: false if neither */
+static bool bytes_of(Local<Value> v, const uint8_t ** p, size_t * n)
+{
+  if (v->IsArrayBuffer()) {
+    Local<v8::ArrayBuffer> b = v.As<v8::ArrayBuffer>();
+    *p = (const uint8_t *)b->Data(); *n = b->ByteLength();
+    return true;
+  }
+  if (v->IsArrayBufferView()) {
+    Local<v8::ArrayBufferView> w = v.As<v8::ArrayBufferView>();
+    *p = (const uint8_t *)w->Buffer()->Data() + w->ByteOffset(); *n = w->ByteLength();
+    return true;
+  }
+  return false;
+}
+
+static void objects_call(const v8::FunctionCallbackInfo<Value> & a, const char * protocol)
+{
+  v8::Isolate * iso = a.GetIsolate();
+  Local<v8::Context> cx = iso->GetCurrentContext();
+  Context * c = current(iso);
+  wire_writer w;
+  wire_reader r;
+  mynos_msg_t * msg = NULL;
+  int ch = -1, failed;
+  if (a.Length() < 3 || !a[1]->IsObject() || !a[2]->IsObject()) { throw_type(iso, "__audio: op, numbers, blobs"); return; }
+  Local<v8::Object> nums = a[1].As<v8::Object>(), blobs = a[2].As<v8::Object>();
+  uint32_t nn = nums->Get(cx, str(iso, "length")).ToLocalChecked()->Uint32Value(cx).FromMaybe(0);
+  uint32_t nb = blobs->Get(cx, str(iso, "length")).ToLocalChecked()->Uint32Value(cx).FromMaybe(0);
+  std::string op = text(iso, a[0]);
+  wire_writer_init(&w);
+  wire_put_cstring(&w, protocol);
+  wire_put_int(&w, 0);
+  wire_put_cstring(&w, op.c_str());
+  wire_put_int(&w, c->id);
+  if (protocol[0] == 'w') c->audio = 1; else c->mse = 1;
+  wire_put_int(&w, nn);
+  for (uint32_t i = 0; i < nn; i++) {
+    Local<Value> v;
+    double d = 0;
+    if (!nums->Get(cx, i).ToLocal(&v) || !v->NumberValue(cx).To(&d)) { wire_writer_free(&w); return; }
+    wire_put_float(&w, d);
+  }
+  wire_put_int(&w, nb);
+  for (uint32_t i = 0; i < nb; i++) {
+    Local<Value> v;
+    const uint8_t * p = NULL;
+    size_t n = 0;
+    if (!blobs->Get(cx, i).ToLocal(&v)) { wire_writer_free(&w); return; }
+    if (!bytes_of(v, &p, &n)) { wire_writer_free(&w); throw_type(iso, "__audio: an ArrayBuffer or a view"); return; }
+    wire_put_string(&w, p, (unsigned int)n);
+  }
+  if (w.error) { wire_writer_free(&w); throw_error(iso, "__audio: out of memory"); return; }
+  long t0 = now_ms();
+  if (media_port >= 0) ch = mynos_connectToPort(media_port);
+  if (ch < 0) {
+    media_port = mynos_registryLookUp("media");
+    if (media_port < 0 || (ch = mynos_connectToPort(media_port)) < 0) {
+      media_port = -1;
+      wire_writer_free(&w);
+      throw_error(iso, "no media service");
+      return;
+    }
+  }
+  failed = mynos_send(ch, w.buf, w.len, 0) < 0 || mynos_recv(ch, &msg, 0, AUDIO_WAIT_MS) < 0;
+  mynos_freeChannel(ch);
+  wire_writer_free(&w);
+  if (c->rs && c->rs->deadline > 0) c->rs->deadline += now_ms() - t0;
+  if (failed) { throw_error(iso, "the media service did not answer"); return; }
+  wire_reader_init(&r, msg->start, msg->size);
+  if (wire_get_int(&r) != 0) {
+    unsigned int n;
+    const char * m = wire_get_string(&r, &n);
+    std::string e = r.error ? std::string("the media service failed") : std::string(m, n);
+    mynos_freeMsg(&msg);
+    throw_error(iso, e.c_str());
+    return;
+  }
+  Local<v8::Array> res = v8::Array::New(iso, 2), rn = v8::Array::New(iso), rb = v8::Array::New(iso);
+  nn = (uint32_t)wire_get_int(&r);
+  for (uint32_t i = 0; i < nn && !r.error; i++) (void)rn->Set(cx, i, v8::Number::New(iso, wire_get_float(&r)));
+  nb = (uint32_t)wire_get_int(&r);
+  for (uint32_t i = 0; i < nb && !r.error; i++) {
+    unsigned int n;
+    const char * b = wire_get_string(&r, &n);
+    if (r.error) break;
+    Local<v8::ArrayBuffer> ab = v8::ArrayBuffer::New(iso, n);
+    memcpy(ab->Data(), b, n);
+    (void)rb->Set(cx, i, ab);
+  }
+  mynos_freeMsg(&msg);
+  (void)res->Set(cx, 0, rn);
+  (void)res->Set(cx, 1, rb);
+  a.GetReturnValue().Set(res);
+}
+static void audio_call(const v8::FunctionCallbackInfo<Value> & a) { objects_call(a, "webaudio/1"); }
+static void mse_call(const v8::FunctionCallbackInfo<Value> & a) { objects_call(a, "mse/1"); }
+
+/* ---- __dom(op, ...args): the DOM's operation at the browser's service ---- */
+
+static void dom_reply(v8::Isolate * iso, const v8::FunctionCallbackInfo<Value> & a, const char * bytes,
+                      unsigned int size, mynos_msg_t * msg)
+{
+  Local<v8::Context> cx = iso->GetCurrentContext();
+  wire_reader r;
+  wire_reader_init(&r, bytes, size);
+  if (wire_get_int(&r) != 0) {
+    unsigned int n;
+    const char * m = wire_get_string(&r, &n);
+    std::string e = r.error ? std::string("the DOM's service failed") : std::string(m, n);
+    if (msg) mynos_freeMsg(&msg);
+    throw_error(iso, e.c_str());
+    return;
+  }
+  long long count = wire_get_int(&r);
+  Local<v8::Array> arr = v8::Array::New(iso, count > 0 && count < 1000000 ? (int)count : 0);
+  for (long long k = 0; k < count && !r.error; k++) {
+    unsigned int n;
+    const char * s = wire_get_string(&r, &n);
+    if (r.error) break;
+    (void)arr->Set(cx, (uint32_t)k, str(iso, s, (int)n));
+  }
+  if (msg) mynos_freeMsg(&msg);
+  a.GetReturnValue().Set(arr);
+}
+
+static void dom_call(const v8::FunctionCallbackInfo<Value> & a)
+{
+  v8::Isolate * iso = a.GetIsolate();
+  Context * c = current(iso);
+  wire_writer w;
+  mynos_msg_t * msg;
+  if (c->dom[0] == 0) { iso->ThrowException(v8::Exception::ReferenceError(str(iso, "no DOM in this context"))); return; }
+  if (a.Length() < 1) { throw_type(iso, "__dom: no operation"); return; }
+  wire_writer_init(&w);
+  wire_put_cstring(&w, DOM_PROTOCOL);
+  wire_put_int(&w, 0);
+  std::string op;
+  for (int i = 0; i < a.Length(); i++) {
+    Local<v8::String> s;
+    if (!a[i]->ToString(iso->GetCurrentContext()).ToLocal(&s)) { wire_writer_free(&w); return; }
+    std::string t = text(iso, s);
+    if (i == 0) op = t;
+    if (i == 1) wire_put_int(&w, a.Length() - 1);
+    wire_put_string(&w, t.data(), (unsigned int)t.size());
+  }
+  if (a.Length() == 1) wire_put_int(&w, 0);
+  int read = is_read(op.data(), op.size());
+  if (!w.error) {
+    if (!read) dcache_clear(c->rs);
+    else {
+      struct dentry * e = dcache_find(c->rs, w.buf, w.len);
+      if (e) { wire_writer_free(&w); dom_cached++; dom_reply(iso, a, e->val, e->vlen, NULL); return; }
+    }
+  }
+  long t0 = now_ms();
+  long long u0 = now_us();
+  if (w.error || c->dom_svc < 0) { wire_writer_free(&w); throw_error(iso, "the DOM's service is not there"); return; }
+  switch (dom_exchange(&doms[c->dom_svc], w.buf, w.len, &msg)) {
+  case 0: break;
+  case -1: wire_writer_free(&w); throw_error(iso, "the DOM's service is not there"); return;
+  default: wire_writer_free(&w); throw_error(iso, "the DOM's service did not answer"); return;
+  }
+  if (c->rs->deadline > 0) c->rs->deadline += now_ms() - t0;
+  dom_calls++; dom_us += now_us() - u0;
+  /* the page gone (a navigation unloaded it): its run ends at once */
+  {
+    wire_reader q;
+    wire_reader_init(&q, msg->start, msg->size);
+    if (wire_get_int(&q) != 0) {
+      unsigned int n;
+      const char * m = wire_get_string(&q, &n);
+      if (!q.error && n == 12 && memcmp(m, "no such page", 12) == 0 && c->rs->deadline > 0) {
+        c->rs->terminated = 1;
+        iso->TerminateExecution();
+      }
+    }
+  }
+  if (read && !w.error) {
+    wire_reader r;
+    wire_reader_init(&r, msg->start, msg->size);
+    if (wire_get_int(&r) == 0) dcache_add(c->rs, w.buf, w.len, (const char *)msg->start, msg->size);
+  }
+  wire_writer_free(&w);
+  dom_reply(iso, a, (const char *)msg->start, msg->size, msg);
+}
+
+/* ---- classic scripts, through a cache of V8's code (jscache.c's: by the
+   source's hashes and length, in jsd's memory, the least recently used
+   dropped first) ---- */
+
+#define CACHE_MAX (96u * 1024 * 1024)
+#define CACHE_MIN 4096
+struct centry { uint64_t h1, h2; size_t len; uint8_t * code; int size; };
+static std::vector<centry> ccache;       /* most recently used last */
+static size_t ccache_total;
+
+static void chash(const char * s, size_t n, uint64_t * a, uint64_t * b)
+{
+  uint64_t h = 1469598103934665603ULL, g = 0x9E3779B97F4A7C15ULL;
+  for (size_t i = 0; i < n; i++) {
+    h = (h ^ (uint8_t)s[i]) * 1099511628211ULL;
+    g = (g ^ (uint8_t)s[i]) * 0xff51afd7ed558ccdULL; g ^= g >> 29;
+  }
+  *a = h; *b = g;
+}
+
+/* a classic script compiled and run in the current context (name: its
+   URL, for stacks): its value, empty on an exception */
+static v8::MaybeLocal<Value> run_script(v8::Isolate * iso, Local<v8::String> code, Local<Value> name)
+{
+  Local<v8::Context> cx = iso->GetCurrentContext();
+  v8::ScriptOrigin origin(name);
+  int len = code->Utf8LengthV2(iso);
+  if (len < CACHE_MIN) {
+    v8::ScriptCompiler::Source src(code, origin);
+    Local<v8::Script> s;
+    if (!v8::ScriptCompiler::Compile(cx, &src).ToLocal(&s)) return v8::MaybeLocal<Value>();
+    return s->Run(cx);
+  }
+  std::string bytes = text(iso, code);
+  uint64_t h1, h2;
+  chash(bytes.data(), bytes.size(), &h1, &h2);
+  for (size_t i = 0; i < ccache.size(); i++) {
+    centry & e = ccache[i];
+    if (e.h1 != h1 || e.h2 != h2 || e.len != bytes.size()) continue;
+    auto * cd = new v8::ScriptCompiler::CachedData(e.code, e.size);
+    v8::ScriptCompiler::Source src(code, origin, cd);
+    Local<v8::Script> s;
+    centry hit = e;
+    ccache.erase(ccache.begin() + i);
+    ccache.push_back(hit);
+    if (!v8::ScriptCompiler::Compile(cx, &src, v8::ScriptCompiler::kConsumeCodeCache).ToLocal(&s))
+      return v8::MaybeLocal<Value>();
+    return s->Run(cx);
+  }
+  v8::ScriptCompiler::Source src(code, origin);
+  Local<v8::Script> s;
+  if (!v8::ScriptCompiler::Compile(cx, &src).ToLocal(&s)) return v8::MaybeLocal<Value>();
+  v8::MaybeLocal<Value> r = s->Run(cx);
+  /* (its code after the run: what ran compiled too, lazily) */
+  v8::ScriptCompiler::CachedData * cd = v8::ScriptCompiler::CreateCodeCache(s->GetUnboundScript());
+  if (cd && cd->length > 0 && (size_t)cd->length < CACHE_MAX / 2) {
+    centry e = { h1, h2, bytes.size(), (uint8_t *)malloc(cd->length), cd->length };
+    if (e.code) {
+      memcpy(e.code, cd->data, cd->length);
+      ccache.push_back(e);
+      ccache_total += e.size;
+      while (ccache_total > CACHE_MAX && ccache.size() > 1) {
+        ccache_total -= ccache.front().size;
+        free(ccache.front().code);
+        ccache.erase(ccache.begin());
+      }
+    }
+  }
+  delete cd;
+  return r;
+}
+
+/* __evalScript(code, name) */
+static void eval_script(const v8::FunctionCallbackInfo<Value> & a)
+{
+  v8::Isolate * iso = a.GetIsolate();
+  Local<v8::String> code;
+  if (a.Length() < 1 || !a[0]->ToString(iso->GetCurrentContext()).ToLocal(&code)) {
+    if (a.Length() < 1) throw_type(iso, "__evalScript: code, name");
+    return;
+  }
+  Local<Value> name = a.Length() > 1 ? a[1] : Local<Value>(str(iso, "<script>"));
+  Local<Value> r;
+  if (run_script(iso, code, name).ToLocal(&r)) a.GetReturnValue().Set(r);
+}
+
+/* ---- module scripts (the HTML Standard's): specifiers resolved and
+   modules fetched by the prelude (__resolveModule, __fetchModule),
+   import.meta made by it (__importMeta); each module once a context ---- */
+
+/* the context's entry [fn] (its global's property of the private name
+   fn), called */
+static v8::MaybeLocal<Value> call_global(Local<v8::Context> cx, const char * fn, int argc, Local<Value> * argv)
+{
+  v8::Isolate * iso = cx->GetIsolate();
+  Local<v8::Object> g = cx->Global();
+  Local<Value> f = get_private(cx, of(cx)->rs, g, fn);
+  if (!f->IsFunction()) {
+    std::string m = std::string(fn) + " is not defined";
+    iso->ThrowException(v8::Exception::ReferenceError(str(iso, m.c_str())));
+    return v8::MaybeLocal<Value>();
+  }
+  return f.As<v8::Function>()->Call(cx, g, argc, argv);
+}
+
+static std::string module_url(Context * c, v8::Isolate * iso, Local<v8::Module> m)
+{
+  for (auto & e : c->modules) if (e.second.Get(iso) == m) return e.first;
+  return std::string();
+}
+
+/* a module's code compiled, its name its URL; [meta]: import.meta.url
+   (an inline module's is its document's) */
+static v8::MaybeLocal<v8::Module> compile_module(Local<v8::Context> cx, Local<v8::String> code,
+                                                 const std::string & name)
+{
+  v8::Isolate * iso = cx->GetIsolate();
+  Context * c = of(cx);
+  v8::ScriptOrigin origin(str(iso, name.data(), (int)name.size()), 0, 0, false, -1, Local<Value>(),
+                          false, false, true);
+  v8::ScriptCompiler::Source src(code, origin);
+  Local<v8::Module> m;
+  if (!v8::ScriptCompiler::CompileModule(iso, &src).ToLocal(&m)) return v8::MaybeLocal<v8::Module>();
+  c->modules.emplace_back(name, v8::Global<v8::Module>(iso, m));
+  return m;
+}
+
+/* a module by its URL: from the map, or fetched and compiled */
+static v8::MaybeLocal<v8::Module> load_module(Local<v8::Context> cx, const std::string & url)
+{
+  v8::Isolate * iso = cx->GetIsolate();
+  Context * c = of(cx);
+  for (auto & e : c->modules) if (e.first == url) return e.second.Get(iso);
+  Local<Value> a = str(iso, url.data(), (int)url.size()), code;
+  Local<v8::String> s;
+  if (!call_global(cx, "__fetchModule", 1, &a).ToLocal(&code) || !code->ToString(cx).ToLocal(&s))
+    return v8::MaybeLocal<v8::Module>();
+  return compile_module(cx, s, url);
+}
+
+/* a specifier, from the referrer's URL, resolved (the prelude's import
+   maps and URL parser) */
+static bool resolve_url(Local<v8::Context> cx, Local<v8::String> spec, const std::string & base, std::string * url)
+{
+  v8::Isolate * iso = cx->GetIsolate();
+  Local<Value> a[2] = { spec, str(iso, base.data(), (int)base.size()) }, r;
+  if (!call_global(cx, "__resolveModule", 2, a).ToLocal(&r)) return false;
+  *url = text(iso, r);
+  return true;
+}
+
+static v8::MaybeLocal<v8::Module> resolve_module(Local<v8::Context> cx, Local<v8::String> spec,
+                                                 Local<v8::FixedArray>, Local<v8::Module> referrer)
+{
+  std::string url;
+  if (!resolve_url(cx, spec, module_url(of(cx), cx->GetIsolate(), referrer), &url))
+    return v8::MaybeLocal<v8::Module>();
+  return load_module(cx, url);
+}
+
+/* a module linked and run: its evaluation's promise */
+static v8::MaybeLocal<Value> evaluate_module(Local<v8::Context> cx, Local<v8::Module> m)
+{
+  if (m->GetStatus() < v8::Module::kInstantiated && !m->InstantiateModule(cx, resolve_module).FromMaybe(false))
+    return v8::MaybeLocal<Value>();
+  return m->Evaluate(cx);
+}
+
+/* import.meta: the prelude's __importMeta(meta, url) fills it */
+static std::unordered_map<int, std::string> meta_urls;   /* inline modules' import.meta.url */
+static void import_meta(Local<v8::Context> cx, Local<v8::Module> m, Local<v8::Object> meta)
+{
+  v8::Isolate * iso = cx->GetIsolate();
+  std::string url = module_url(of(cx), iso, m);
+  auto it = meta_urls.find(m->GetIdentityHash());
+  if (it != meta_urls.end()) url = it->second;
+  Local<Value> a[2] = { meta, str(iso, url.data(), (int)url.size()) };
+  v8::TryCatch tc(iso);
+  (void)call_global(cx, "__importMeta", 2, a);
+}
+
+/* import(): the module loaded, linked, run; a promise of its namespace */
+static v8::MaybeLocal<v8::Promise> import_dynamic(Local<v8::Context> cx, Local<v8::Data>, Local<Value> resource,
+                                                  Local<v8::String> spec, Local<v8::FixedArray>)
+{
+  v8::Isolate * iso = cx->GetIsolate();
+  Local<v8::Promise::Resolver> res;
+  if (!v8::Promise::Resolver::New(cx).ToLocal(&res)) return v8::MaybeLocal<v8::Promise>();
+  v8::TryCatch tc(iso);
+  std::string url;
+  Local<v8::Module> m;
+  Local<Value> done;
+  if (resolve_url(cx, spec, text(iso, resource), &url) && load_module(cx, url).ToLocal(&m) &&
+      evaluate_module(cx, m).ToLocal(&done)) {
+    if (done->IsPromise()) {
+      /* (its namespace once its evaluation settles; its rejection as it is) */
+      Local<v8::Function> ns;
+      Local<v8::Promise> chained;
+      if (v8::Function::New(cx, [](const v8::FunctionCallbackInfo<Value> & i) { i.GetReturnValue().Set(i.Data()); },
+                            m->GetModuleNamespace()).ToLocal(&ns) &&
+          done.As<v8::Promise>()->Then(cx, ns).ToLocal(&chained))
+        (void)res->Resolve(cx, chained);
+    } else (void)res->Resolve(cx, m->GetModuleNamespace());
+  } else if (tc.HasCaught() && !tc.HasTerminated()) {
+    (void)res->Reject(cx, tc.Exception());
+  }
+  return res->GetPromise();
+}
+
+/* __runModule(code, name, url): a module script run: its evaluation's
+   promise */
+static void run_module(const v8::FunctionCallbackInfo<Value> & a)
+{
+  v8::Isolate * iso = a.GetIsolate();
+  Local<v8::Context> cx = iso->GetCurrentContext();
+  Local<v8::String> code;
+  if (a.Length() < 3) { throw_type(iso, "__runModule: code, name, url"); return; }
+  if (!a[0]->ToString(cx).ToLocal(&code)) return;
+  std::string name = text(iso, a[1]);
+  Local<v8::Module> m;
+  if (!compile_module(cx, code, name).ToLocal(&m)) return;
+  meta_urls[m->GetIdentityHash()] = text(iso, a[2]);
+  Local<Value> r;
+  if (evaluate_module(cx, m).ToLocal(&r)) a.GetReturnValue().Set(r);
+}
+
+/* ---- realms ---- */
+
+static int new_context(int owner, const char * dom, unsigned int dom_len, Context * share);
+
+/* __realmGlobal(id): the global of context [id], a realm of this isolate */
+static void realm_global(const v8::FunctionCallbackInfo<Value> & a)
+{
+  v8::Isolate * iso = a.GetIsolate();
+  Context * me = current(iso);
+  int id = a.Length() > 0 ? a[0]->Int32Value(iso->GetCurrentContext()).FromMaybe(-1) : -1;
+  for (int i = 0; i < MAXCTX; i++)
+    if (ctxs[i].used && ctxs[i].id == id && ctxs[i].rs == me->rs) {
+      a.GetReturnValue().Set(ctxs[i].cx.Get(iso)->Global());
+      return;
+    }
+}
+
+/* __callerCtx(n): the context whose script called (the HTML Standard's
+   incumbent global, for postMessage's source and origin): V8 knows the
+   incumbent (n 1); further up, -1 */
+static void caller_ctx(const v8::FunctionCallbackInfo<Value> & a)
+{
+  v8::Isolate * iso = a.GetIsolate();
+  int n = a.Length() > 0 ? a[0]->Int32Value(iso->GetCurrentContext()).FromMaybe(1) : 1;
+  Local<v8::Context> inc = iso->GetIncumbentContext();
+  Context * c = n == 1 && !inc.IsEmpty() ? of(inc) : NULL;
+  a.GetReturnValue().Set(c ? c->id : -1);
+}
+
+/* __realm(): a new context in this isolate: its global (with __ctxId) */
+static void new_realm(const v8::FunctionCallbackInfo<Value> & a)
+{
+  v8::Isolate * iso = a.GetIsolate();
+  Context * parent = current(iso);
+  int i = new_context(parent->owner, parent->dom, (unsigned int)strlen(parent->dom), parent);
+  if (i < 0) { throw_error(iso, "jsd: no more contexts"); return; }
+  a.GetReturnValue().Set(ctxs[i].cx.Get(iso)->Global());
+}
+
+/* ---- contexts ---- */
+
+static void fn(Local<v8::Context> cx, Local<v8::Object> o, const char * name, v8::FunctionCallback f,
+               Runtime * rs, bool priv, int data = 0)
+{
+  v8::Isolate * iso = cx->GetIsolate();
+  Local<v8::Function> func = v8::Function::New(cx, f, v8::Integer::New(iso, data)).ToLocalChecked();
+  func->SetName(str(iso, name));
+  if (priv) set_private(cx, rs, o, name, func);
+  else (void)o->Set(cx, str(iso, name), func);
+}
+
+static Runtime * new_runtime(void)
+{
+  Runtime * rs = new Runtime();
+  v8::Isolate::CreateParams p;
+  rs->alloc = v8::ArrayBuffer::Allocator::NewDefaultAllocator();
+  p.array_buffer_allocator = rs->alloc;
+  p.constraints.ConfigureDefaultsFromHeapSize(0, MEMORY);
+  rs->iso = v8::Isolate::New(p);
+  if (!rs->iso) { delete rs->alloc; delete rs; return NULL; }
+  rs->deadline = 0; rs->terminated = 0; rs->oom = 0;
+  rs->running = NULL; rs->users = 0; rs->dcache = NULL; rs->dcache_n = 0;
+  v8::Isolate * iso = rs->iso;
+  v8::Isolate::Scope is(iso);
+  v8::HandleScope hs(iso);
+  if (stack_floor) iso->SetStackLimit(stack_floor);
+  iso->SetMicrotasksPolicy(v8::MicrotasksPolicy::kExplicit);
+  iso->SetPromiseRejectCallback(rejection);
+  iso->SetHostImportModuleDynamicallyCallback(import_dynamic);
+  iso->SetHostInitializeImportMetaObjectCallback(import_meta);
+  iso->AddNearHeapLimitCallback(near_heap_limit, rs);
+  return rs;
+}
+
+static void free_runtime(Runtime * rs)
+{
+  for (auto & p : rs->pnames) p.second.Reset();
+  rs->pnames.clear();
+  rs->token.Reset();
+  rs->dda.Reset();
+  dcache_clear(rs);
+  free(rs->dcache);
+  rs->iso->Dispose();
+  delete rs->alloc;
+  delete rs;
+}
+
+/* a context: an isolate of its own, or [share]'s (a realm of the same
+   page: its objects pass between them, as a same-origin frame's) */
+static int new_context(int owner, const char * dom, unsigned int dom_len, Context * share)
+{
+  int i;
+  for (i = 0; i < MAXCTX && ctxs[i].used; i++) ;
+  if (i == MAXCTX) return -1;
+  Context * c = &ctxs[i];
+  c->reset();
+  c->rs = share ? share->rs : new_runtime();
+  if (!c->rs) return -1;
+  Runtime * rs = c->rs;
+  v8::Isolate * iso = rs->iso;
+  v8::Isolate::Scope is(iso);
+  v8::HandleScope hs(iso);
+  Local<v8::Context> cx = v8::Context::New(iso);
+  if (cx.IsEmpty()) { if (!share) free_runtime(rs); c->rs = NULL; return -1; }
+  v8::Context::Scope cs(cx);
+  cx->SetAlignedPointerInEmbedderData(SLOT, c);
+  /* (one token for the isolate's contexts: made with its first, an
+     object needs a context) */
+  if (rs->token.IsEmpty()) rs->token.Reset(iso, v8::Object::New(iso));
+  cx->SetSecurityToken(rs->token.Get(iso));
+  c->cx.Reset(iso, cx);
+  rs->users++;
+  Local<v8::Object> g = cx->Global();
+  Local<v8::Object> console = v8::Object::New(iso);
+  fn(cx, console, "log", console_print, rs, false, 0);
+  fn(cx, console, "info", console_print, rs, false, 0);
+  fn(cx, console, "debug", console_print, rs, false, 0);
+  fn(cx, console, "warn", console_print, rs, false, 1);
+  fn(cx, console, "error", console_print, rs, false, 2);
+  (void)g->Set(cx, str(iso, "console"), console);
+  fn(cx, g, "__random", random_bytes, rs, true);
+  fn(cx, g, "__latin1Bytes", latin1_bytes, rs, true);
+  fn(cx, g, "__private", private_name, rs, false);
+  fn(cx, g, "__privateKeys", private_keys, rs, false);
+  fn(cx, g, "__htmlDDA", html_dda, rs, true);
+  fn(cx, g, "__audio", audio_call, rs, true);
+  fn(cx, g, "__mse", mse_call, rs, true);
+  fn(cx, g, "__evalScript", eval_script, rs, true);
+  fn(cx, g, "__microtaskCheckpoint", microtask_checkpoint, rs, true);
+  if (dom_len > 0 && dom_len < sizeof c->dom) {
+    memcpy(c->dom, dom, dom_len);
+    c->dom[dom_len] = 0;
+    fn(cx, g, "__dom", dom_call, rs, true);
+    fn(cx, g, "__realm", new_realm, rs, true);
+    fn(cx, g, "__realmGlobal", realm_global, rs, true);
+    fn(cx, g, "__callerCtx", caller_ctx, rs, true);
+    fn(cx, g, "__runModule", run_module, rs, true);
+  }
+  c->dom_svc = c->dom[0] ? dom_use(c->dom) : -1;
+  c->used = 1;
+  c->id = next_id++;
+  set_private(cx, rs, g, "__ctxId", v8::Integer::New(iso, c->id));
+  c->owner = owner;
+  return i;
+}
+
+static void audio_forget(int id, const char * protocol)
+{
+  wire_writer w;
+  mynos_msg_t * msg = NULL;
+  int ch = media_port >= 0 ? mynos_connectToPort(media_port) : -1;
+  if (ch < 0) return;
+  wire_writer_init(&w);
+  wire_put_cstring(&w, protocol);
+  wire_put_int(&w, 0);
+  wire_put_cstring(&w, "forget");
+  wire_put_int(&w, id);
+  wire_put_int(&w, 0);
+  wire_put_int(&w, 0);
+  if (!w.error && mynos_send(ch, w.buf, w.len, 0) >= 0 && mynos_recv(ch, &msg, 0, 5000) >= 0) mynos_freeMsg(&msg);
+  mynos_freeChannel(ch);
+  wire_writer_free(&w);
+}
+
+static void free_context(Context * c)
+{
+  Runtime * rs = c->rs;
+  if (rs->running == c) rs->running = NULL;
+  if (c->dom[0]) dom_release(c->dom_svc);
+  if (c->audio) audio_forget(c->id, "webaudio/1");
+  if (c->mse) audio_forget(c->id, "mse/1");
+  {
+    v8::Isolate::Scope is(rs->iso);
+    v8::HandleScope hs(rs->iso);
+    if (!c->cx.IsEmpty()) c->cx.Get(rs->iso)->SetAlignedPointerInEmbedderData(SLOT, nullptr);
+    c->reset();
+  }
+  if (--rs->users == 0) free_runtime(rs);
+  c->reset();
+}
+
+static Context * owned(int ch, int id, int caller)
+{
+  for (int i = 0; i < MAXCTX; i++)
+    if (ctxs[i].used && ctxs[i].id == id) {
+      if (ctxs[i].owner != caller) { reply_error(ch, "not your context"); return NULL; }
+      return &ctxs[i];
+    }
+  reply_error(ch, "no such context");
+  return NULL;
+}
+
+/* a value as text: a string as it is, else JSON if it has a form there,
+   else String(value) */
+static void put_value(wire_writer * w, Local<v8::Context> cx, Local<Value> v)
+{
+  v8::Isolate * iso = cx->GetIsolate();
+  v8::TryCatch tc(iso);
+  Local<v8::String> j;
+  if (v->IsObject() && !v->IsFunction() && v8::JSON::Stringify(cx, v).ToLocal(&j)) {
+    std::string s = text(iso, j);
+    if (s != "undefined") { wire_put_string(w, s.data(), (unsigned int)s.size()); return; }
+  }
+  Local<v8::String> s;
+  if (v->ToString(cx).ToLocal(&s)) {
+    std::string t = text(iso, s);
+    wire_put_string(w, t.data(), (unsigned int)t.size());
+  } else wire_put_cstring(w, "?");
+}
+
+/* an exception: its text, and its stack if it has one (V8's stack begins
+   with the text: QuickJS's did not, and Ariadne shows both) */
+static void put_exception(wire_writer * w, Local<v8::Context> cx, Local<Value> e)
+{
+  v8::Isolate * iso = cx->GetIsolate();
+  v8::TryCatch tc(iso);
+  std::string s = text(iso, e), st;
+  Local<Value> stack;
+  if (e->IsObject() && e.As<v8::Object>()->Get(cx, str(iso, "stack")).ToLocal(&stack) && stack->IsString()) {
+    st = text(iso, stack);
+    /* (V8's first line is the message: the frames only) */
+    size_t nl = st.find('\n');
+    st = nl == std::string::npos ? std::string() : st.substr(nl + 1);
+  }
+  std::string b = s + (st.empty() ? "" : "\n") + st;
+  wire_put_string(w, b.data(), (unsigned int)b.size());
+}
+
+static void owner_checks(void)
+{
+  static long last = 0;
+  if (now_ms() - last < 1000) return;
+  last = now_ms();
+  for (int i = 0; i < MAXCTX; i++) {
+    int owner = ctxs[i].owner, info, j;
+    if (!ctxs[i].used) continue;
+    for (j = 0; j < i; j++) if (ctxs[j].used && ctxs[j].owner == owner) break;
+    if (j < i) continue;
+    info = mynos_processInfo(owner);
+    if (info >= 0 && (info & MYNOS_PROC_ALIVE)) continue;
+    for (j = i; j < MAXCTX; j++)
+      if (ctxs[j].used && ctxs[j].owner == owner) free_context(&ctxs[j]);
+  }
+}
+
+/* ---- requests ---- */
+
+static const wire_request_doc requests[] = {
+  { 0, "create", "dom:S", "context:I",
+    "A JavaScript context of its own (a page's): its globals, console; its memory and run time limited. "
+    "dom: the service (dom/1) its __dom(op, ...args) calls, or \"\": none." },
+  { 0, "eval", "(context:I,code:S,name:S)", "(ok:B,value:S,console:S)",
+    "Run code (a script; name: its file, for the stack) in the context: whether it ended without an "
+    "exception, its value (or the exception, with the stack), and what console printed." },
+  { 0, "destroy", "context:I", "U", "Free a context." },
+  { 0, "realm", "context:I", "context:I",
+    "A context in another's runtime (a realm of the same agent: a same-origin frame's, for Ariadne): "
+    "their objects pass between them (__realmGlobal(id), in each). Its number." },
+  { 0, "call", "(context:I,entry:S,args:S)", "(ok:B,value:S,console:S)",
+    "Call the context's entry (its global's property of the private name entry, __private's: one no "
+    "script of a page sees) with the arguments the array literal args makes; replied as eval." },
+};
+
+static void describe(int ch)
+{
+  wire_writer w;
+  wire_writer_init(&w);
+  wire_reply_description(&w, PROTOCOL,
+    "JavaScript (jsd, in C++: V8): contexts of their own, code run in them, console; "
+    "for Ariadne and any program.",
+    requests, sizeof requests / sizeof requests[0]);
+  send_reply(ch, &w);
+}
+
+/* the context's entry [entry] called with the arguments the array
+   literal [args] makes */
+static v8::MaybeLocal<Value> call_entry(Local<v8::Context> cx, Context * c, const char * entry,
+                                        Local<v8::String> args, const char * fname)
+{
+  v8::Isolate * iso = cx->GetIsolate();
+  Local<v8::Object> g = cx->Global();
+  Local<Value> f = get_private(cx, c->rs, g, entry), a;
+  if (!f->IsFunction()) {
+    std::string m = std::string(entry) + " is not defined";
+    iso->ThrowException(v8::Exception::ReferenceError(str(iso, m.c_str())));
+    return v8::MaybeLocal<Value>();
+  }
+  v8::ScriptOrigin origin(str(iso, fname));
+  v8::ScriptCompiler::Source src(args, origin);
+  Local<v8::Script> s;
+  if (!v8::ScriptCompiler::Compile(cx, &src).ToLocal(&s) || !s->Run(cx).ToLocal(&a))
+    return v8::MaybeLocal<Value>();
+  if (!a->IsArray() || a.As<v8::Array>()->Length() > 16) {
+    std::string m = std::string("jsd: call ") + entry + ": its arguments, an array of 16 at most";
+    throw_type(iso, m.c_str());
+    return v8::MaybeLocal<Value>();
+  }
+  Local<v8::Array> arr = a.As<v8::Array>();
+  Local<Value> argv[16];
+  uint32_t n = arr->Length();
+  for (uint32_t i = 0; i < n; i++) if (!arr->Get(cx, i).ToLocal(&argv[i])) return v8::MaybeLocal<Value>();
+  return f.As<v8::Function>()->Call(cx, g, (int)n, argv);
+}
+
+/* a run: [code] evaluated, or the context's entry called; its jobs, its
+   rejections; its result and console replied */
+static void run_request(int ch, Context * c, const char * code, unsigned int clen, const char * entry,
+                        const char * name, unsigned int nlen)
+{
+  Runtime * rs = c->rs;
+  v8::Isolate * iso = rs->iso;
+  v8::Isolate::Scope is(iso);
+  v8::HandleScope hs(iso);
+  Local<v8::Context> cx = c->cx.Get(iso);
+  v8::Context::Scope cs(cx);
+  char fname[128];
+  if (nlen >= sizeof fname) nlen = sizeof fname - 1;
+  memcpy(fname, name, nlen);
+  fname[nlen] = 0;
+  c->out.clear();
+  long long run0 = now_us();
+  dom_calls = dom_lookups = dom_cached = 0; dom_us = lookup_us = 0;
+  dcache_clear(rs);
+  rs->terminated = 0; rs->oom = 0;
+  rs->running = c;
+  rs->deadline = now_ms() + RUN_MS;
+  watched = rs;
+  wire_writer w;
+  wire_writer_init(&w);
+  wire_reply_ok(&w);
+  {
+    v8::TryCatch tc(iso);
+    Local<v8::String> src = str(iso, code, (int)clen);
+    Local<Value> v;
+    bool ok = entry ? call_entry(cx, c, entry, src, nlen ? fname : "<call>").ToLocal(&v)
+                    : run_script(iso, src, str(iso, nlen ? fname : "<eval>")).ToLocal(&v);
+    /* then the jobs it queued (a run as a whole bounded) */
+    if (!tc.HasTerminated()) {
+      long t = now_ms(), cap = run0 / 1000 + RUN_CAP_MS, d = rs->deadline;
+      if (d > 0 && d < t + JOB_MS) rs->deadline = t + JOB_MS < cap ? t + JOB_MS : cap;
+      v8::TryCatch jobs(iso);
+      iso->PerformMicrotaskCheckpoint();
+      /* then the rejections no handler took, in this isolate's realms:
+         __unhandledRejection(promise, reason) (the browser's event), else
+         the console */
+      if (!jobs.HasTerminated()) {
+        bool told = false;
+        for (int j = 0; j < MAXCTX; j++) {
+          Context * r = &ctxs[j];
+          if (!r->used || r->rs != rs || r->unhandled.empty()) continue;
+          auto list = std::move(r->unhandled);
+          r->unhandled.clear();
+          Local<v8::Context> rcx = r->cx.Get(iso);
+          v8::Context::Scope rcs(rcx);
+          Local<Value> hook = get_private(rcx, rs, rcx->Global(), "__unhandledRejection");
+          for (auto & u : list) {
+            Local<Value> args[2] = { u.first.Get(iso), u.second.Get(iso) };
+            if (hook->IsFunction()) {
+              v8::TryCatch htc(iso);
+              (void)hook.As<v8::Function>()->Call(rcx, rcx->Global(), 2, args);
+            } else {
+              std::string m = text(iso, args[1]);
+              out_add(r, "error: Uncaught (in promise) ", 29);
+              out_add(r, m.data(), m.size());
+              out_add(r, "\n", 1);
+            }
+            u.first.Reset(); u.second.Reset();
+            told = true;
+          }
+        }
+        if (told) iso->PerformMicrotaskCheckpoint();
+      }
+    }
+    watched = NULL;
+    rs->deadline = 0;
+    rs->running = NULL;
+    if (tc.HasTerminated() || rs->terminated || rs->oom) {
+      iso->CancelTerminateExecution();
+      wire_put_bool(&w, 0);
+      wire_put_cstring(&w, rs->oom ? "InternalError: out of memory" : "InternalError: interrupted");
+    } else if (!ok) {
+      wire_put_bool(&w, 0);
+      put_exception(&w, cx, tc.HasCaught() ? tc.Exception() : Local<Value>(v8::Undefined(iso)));
+    } else {
+      wire_put_bool(&w, 1);
+      put_value(&w, cx, v);
+    }
+  }
+  {
+    long long run = now_us() - run0;
+    if (run > 1000000)
+      mynos_log("jsd: a run of %lld ms (%s): %ld DOM calls, %lld ms waiting for them (%ld lookups, %lld ms); %ld reads remembered\n",
+                run / 1000, fname, dom_calls, dom_us / 1000, dom_lookups, lookup_us / 1000, dom_cached);
+  }
+  wire_put_string(&w, c->out.data(), (unsigned int)c->out.size());
+  send_reply(ch, &w);
+}
+
+static void handle(int ch, int caller, const char * msg, unsigned int len)
+{
+  wire_reader r;
+  unsigned int n;
+  const char * id;
+  Context * c;
+  wire_reader_init(&r, msg, len);
+  id = wire_get_string(&r, &n);
+  if (!r.error && n == strlen(WIRE_DESCRIBE) && !memcmp(id, WIRE_DESCRIBE, n) && wire_at_end(&r)) {
+    describe(ch);
+    return;
+  }
+  if (r.error || n != strlen(PROTOCOL) || memcmp(id, PROTOCOL, n)) {
+    reply_error(ch, "protocol: jsd speaks " PROTOCOL);
+    return;
+  }
+#define END() if (!wire_at_end(&r) || r.error) { reply_error(ch, "malformed request"); return; }
+  switch (wire_get_int(&r)) {
+  case 0: {                                        /* create */
+    unsigned int dlen;
+    const char * dom = wire_get_string(&r, &dlen);
+    int i;
+    END();
+    if ((i = new_context(caller, dom, dlen, NULL)) < 0) { reply_error(ch, "jsd: no more contexts"); return; }
+    wire_writer w;
+    wire_writer_init(&w);
+    wire_reply_ok(&w);
+    wire_put_int(&w, ctxs[i].id);
+    send_reply(ch, &w);
+    break;
+  }
+  case 1: {                                        /* eval */
+    int cid = (int)wire_get_int(&r);
+    unsigned int clen, nlen;
+    const char * code = wire_get_string(&r, &clen);
+    const char * name = wire_get_string(&r, &nlen);
+    END();
+    if (!(c = owned(ch, cid, caller))) return;
+    run_request(ch, c, code, clen, NULL, name, nlen);
+    break;
+  }
+  case 4: {                                        /* call */
+    int cid = (int)wire_get_int(&r);
+    unsigned int elen, alen;
+    const char * e = wire_get_string(&r, &elen);
+    const char * args = wire_get_string(&r, &alen);
+    char entry[64];
+    END();
+    if (!(c = owned(ch, cid, caller))) return;
+    if (elen >= sizeof entry) { reply_error(ch, "jsd: call: an entry's name too long"); return; }
+    memcpy(entry, e, elen);
+    entry[elen] = 0;
+    run_request(ch, c, args, alen, entry, entry, elen);
+    break;
+  }
+  case 3: {                                        /* realm */
+    int cid = (int)wire_get_int(&r), i;
+    END();
+    if (!(c = owned(ch, cid, caller))) return;
+    if ((i = new_context(caller, c->dom, (unsigned int)strlen(c->dom), c)) < 0) { reply_error(ch, "jsd: no more contexts"); return; }
+    wire_writer w;
+    wire_writer_init(&w);
+    wire_reply_ok(&w);
+    wire_put_int(&w, ctxs[i].id);
+    send_reply(ch, &w);
+    break;
+  }
+  case 2: {                                        /* destroy */
+    int cid = (int)wire_get_int(&r);
+    END();
+    if (!(c = owned(ch, cid, caller))) return;
+    free_context(c);
+    reply_unit(ch);
+    break;
+  }
+  default:
+    reply_error(ch, "unknown request");
+  }
+}
+
+static void * serve(void * arg)
+{
+  int port = (int)(long)arg;
+  for (;;) {
+    mynos_msg_t * m;
+    int caller;
+    int ch = mynos_listenPort(port);
+    if (ch < 0) continue;
+    if (mynos_recv(ch, &m, 0, 5000) < 0) { mynos_freeChannel(ch); continue; }
+    caller = mynos_channelPeer(ch);
+    owner_checks();
+    handle(ch, caller, (const char *)m->start, m->size);
+    mynos_freeMsg(&m);
+  }
+  return NULL;
+}
+
+int main(int argc, char ** argv)
+{
+  int port;
+  char * big;
+  for (int i = 0; i < MAXCTX; i++) ctxs[i].reset();
+  /* V8 on one thread (mynos-6sl9: its helper threads cost more than they
+     give on MyNOS's processors for now) */
+  v8::V8::SetFlagsFromString("--single-threaded");
+  v8::V8::InitializeICUDefaultLocation(argv[0]);
+  platform = v8::platform::NewSingleThreadedDefaultPlatform();
+  v8::V8::InitializePlatform(platform.get());
+  v8::V8::Initialize();
+  port = mynos_registryRegister(SERVICE);
+  if (port < 0) {
+    mynos_log("jsd: cannot register (%d)\n", port);
+    return 1;
+  }
+  mynos_log("jsd: V8 %s, service %s\n", v8::V8::GetVersion(), SERVICE);
+  {
+    static char wstack[64 * 1024];
+    mynos_threadCreate(watchdog, NULL, wstack + sizeof wstack, 0);
+  }
+  /* (the service on a stack of its own, BIG: V8 told where it ends) */
+  big = (char *)malloc(BIG);
+  if (big) {
+    stack_floor = (uintptr_t)big + 1024 * 1024;
+    if (mynos_threadCreate(serve, (void *)(long)port, big + BIG, 0) >= 0)
+      for (;;) mynos_sleep(60UL * 1000 * 1000);
+    stack_floor = 0;
+    free(big);
+  }
+  serve((void *)(long)port);
+  return 0;
+}
