@@ -88,7 +88,8 @@ type item =
             clip : (int * int * int * int) option; op : int }
   | Control of { x : int; y : int; w : int; h : int; node : Dom.node; font : Fonts.font; color : int;
                  paint : bool;
-                 pt : int; pb : int }   (* its padding above and below its content box: its text's room *)
+                 pt : int; pb : int;   (* its padding above and below its content box: its text's room *)
+                 wrap : bool }   (* its text wrapped at its width (a textarea's, white-space) *)
   | Gradient of { x : int; y : int; w : int; h : int; g : Style.gradient; clip : (int * int * int * int) option; op : int }
   | Frame of { x : int; y : int; w : int; h : int; node : Dom.node; clip : (int * int * int * int) option }
       (** an iframe's content box: the window draws the document it holds
@@ -598,6 +599,9 @@ let translate o m dx dy =
         (fun (id, (sc : scroller)) -> (id, { sc with spx = sc.spx + dx; spy = sc.spy + dy })) o.scrollers_
   end
 
+(* a text wrapped at its box's width (CSS Text's white-space) *)
+let wraps (st : Style.t) = match st.white_space with Pre | Nowrap -> false | Normal | Pre_wrap | Pre_line -> true
+
 (* ---- transforms (CSS Transforms 1, 2D) ---- *)
 
 (* matrices as a, b, c, d, e, f: x' = a x + c y + e, y' = b x + d y + f *)
@@ -809,10 +813,10 @@ let rec zcompare a b = match a, b with
    and words, where the transform puts them (their bounding boxes) *)
 let group o m (st : Style.t) ~bx ~by ~bw ~bh ~clip =
   let n = Buf.length o.items_ in
+  let mat = tf_matrix (transforms st) ~bw ~bh in
+  let ox = float (bx + px (fst st.torigin) ~of_:bw) and oy = float (by + px (snd st.torigin) ~of_:bh) in
+  let full = mat_mul (mat_mul (mat_translate ox oy) mat) (mat_translate (-. ox) (-. oy)) in
   if o.dry = 0 && m.mi < n then begin
-    let mat = tf_matrix (transforms st) ~bw ~bh in
-    let ox = float (bx + px (fst st.torigin) ~of_:bw) and oy = float (by + px (snd st.torigin) ~of_:bh) in
-    let full = mat_mul (mat_mul (mat_translate ox oy) mat) (mat_translate (-. ox) (-. oy)) in
     let subs = Array.init (n - m.mi) (fun i -> (Buf.get o.zkeys_ (m.mi + i), Buf.get o.okeys_ (m.mi + i), Buf.get o.items_ (m.mi + i))) in
     let okey0 = Array.fold_left (fun k (_, ok, _) -> if compare_okeys ok k < 0 then ok else k) (Buf.get o.okeys_ m.mi) subs in
     Array.stable_sort (fun (a, oa, _) (b, ob, _) -> let c = zcompare a b in if c <> 0 then c else compare_okeys oa ob) subs;
@@ -827,7 +831,11 @@ let group o m (st : Style.t) ~bx ~by ~bw ~bh ~clip =
     if x1 > x0 && y1 > y0 then begin
       Buf.add_last o.items_ (Group { m = full; items; gx = x0; gy = y0; gw = x1 - x0; gh = y1 - y0; clip; round = None; sticky = None; mask = None });
       Buf.add_last o.okeys_ okey0; Buf.add_last o.zkeys_ o.zkey
-    end;
+    end
+  end;
+  (* (its boxes mapped even with nothing painted: an empty transformed
+     box's, a picture to come's, for scripts) *)
+  if o.dry = 0 then begin
     let remap get set len from =
       for i = from to len - 1 do set i (get i) done in
     (* (its boxes' own clips, transformed, within the ancestors' [clip],
@@ -2858,7 +2866,7 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
    | Some _ when (Dom.is_html n "video" || Dom.is_html n "audio") && Dom.attr n "controls" <> None
                  && st.visible && not st.transparent && content_w > 0 && content_h > 0 ->
      emit o (Control { x = cx; y = cy; w = content_w; h = content_h; node = n; font = Metrics.font st; color = st.color;
-                       paint = true; pt = p 0; pb = p 2 })
+                       paint = true; pt = p 0; pb = p 2; wrap = false })
    | _ -> ());
   (* a form control laid out as a block: its box for the painter and the
      clicks (a button element's content is laid out as any) *)
@@ -2867,7 +2875,8 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
     let bx0, by0, bw0, bh0 = if button then (bx, y, bw, h) else (cx, cy, content_w, content_h) in
     if bw0 > 0 && bh0 > 0 then
       emit o (Control { x = bx0; y = by0; w = bw0; h = bh0; node = n; font = Metrics.font st; color = st.color;
-                        paint = not button; pt = (if button then 0 else p 0); pb = (if button then 0 else p 2) });
+                        paint = not button; pt = (if button then 0 else p 0); pb = (if button then 0 else p 2);
+                        wrap = wraps st });
     (* its own frame, as a control in a line has (the native look), unless
        it has borders of its own *)
     let bordered = border st 0 +. border st 1 +. border st 2 +. border st 3 > 0. || st.border_declared in
@@ -3271,6 +3280,14 @@ and inline_layout o ~bfc (container : Style.t) atoms ~x ~y ~w ~depth =
         let rdx, rdy = match a.kind with
           | Box _ when st.position = Relative -> rel_offsets o st ~cw:w
           | _ -> (0, 0) in
+        (* a transformed replaced box (CSS Transforms 1: an atomic
+           inline-level box is transformable): its items one group, its
+           boxes where the transform puts them, laid out unclipped (the
+           ancestors' clip the group's), as a transformed block's; an
+           inline-block's own block does that (mynos-3a9g.76) *)
+        let tf = match a.kind with
+          | Box _ when o.dry = 0 && transforms st <> [] -> let c = o.clip in o.clip <- None; Some (mark o, c)
+          | _ -> None in
         (* its box, for scripts and clicks: the font's height, or the box's
            (a replaced one's even empty, 0 x 0: where it is still counts,
            a picture to come's, for scripts and lazy loading) *)
@@ -3317,7 +3334,8 @@ and inline_layout o ~bfc (container : Style.t) atoms ~x ~y ~w ~depth =
              let control () = match ctl with
                | Some node ->
                  let pad i = max 0 (ins.(i) - int_of_float (border st i)) in
-                 emit o (Control { x = !cx; y = by; w = bw; h = bh; node; font = f; color = st.color; paint = true; pt = pad 0; pb = pad 2 })
+                 emit o (Control { x = !cx; y = by; w = bw; h = bh; node; font = f; color = st.color; paint = true; pt = pad 0; pb = pad 2;
+                                   wrap = wraps st })
                | None -> () in
              (* (a video's controls over its picture, after it) *)
              let over = match ctl with Some c -> Dom.is_html c "video" | None -> false in
@@ -3372,6 +3390,11 @@ and inline_layout o ~bfc (container : Style.t) atoms ~x ~y ~w ~depth =
              if st.overline then emit o (Fill { x = !cx; y = ty - f.ascent; w = aw; h = t; color = Argb.of_rgb st.color })
            | _ -> ())
         end;
+        (match tf, a.kind with
+         | Some (m0, clip), Box { w = bw; h = bh; _ } ->
+           group o m0 st ~bx:(!cx + rdx) ~by:(top_of a ~bh ~up0:(box_above a) + rdy) ~bw ~bh ~clip;
+           o.clip <- clip
+         | _ -> ());
         (match a.link with
          | Some (href, anode) when aw > 0 -> add_link o { lx = !cx; ly = line_y; lw = aw; lh = lh; href; anode; lstick = 0 }
          | _ -> ());

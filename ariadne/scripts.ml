@@ -1583,7 +1583,25 @@ let run ?progress ?(framed = false) ?(tab = 0) ?parent ?(agent = fun _ -> None) 
     !found in
   let still_active (p : Treebuilder.p) = match Hashtbl.find_opt Treebuilder.active doc.id with Some q -> q == p | None -> false in
   let aborted () = match parser with Some (p : Treebuilder.p) -> p.aborted | None -> false in
-  let execute ?source ((s : session), (run_one : name:string -> ?entry:string -> string -> unit)) sc =
+  (* the iframes the parser inserted, their document the initial
+     about:blank: their load event, which the HTML Standard fires at their
+     insertion ("process the iframe attributes", initialInsertion), before
+     the parser's next script runs or its end; the window's for those
+     documents not fired again (mynos-3a9g.58) *)
+  let parsed_iframes ((s : session), (run_one : name:string -> ?entry:string -> string -> unit)) =
+    match s.dom.parsed_iframes with
+    | [] -> ()
+    | l ->
+      s.dom.parsed_iframes <- [];
+      List.iter (fun (n : Dom.node) ->
+          let rec root (x : Dom.node) = match x.parent with Some p -> root p | None -> x in
+          if Dom_api.iframe_blank n && root n == doc then begin
+            Dom_api.iframe_loaded n.Dom.id;
+            run_one ~name:"load" ~entry:"__event"
+              (Printf.sprintf "[%S, %S, %S, \"load\", 0, 0]" (Dom_api.handle s.dom n) (Dom_api.type_tag n) (Dom_api.node_name n))
+          end) (List.rev l) in
+  let execute ?source ((s : session), (run_one : name:string -> ?entry:string -> string -> unit) as sess) sc =
+    parsed_iframes sess;
     incr count;
     let hd = js_string (Dom_api.handle s.dom sc) in
     if script_kind sc = `Module then begin
@@ -1696,6 +1714,7 @@ let run ?progress ?(framed = false) ?(tab = 0) ?parent ?(agent = fun _ -> None) 
      if !made = None && has_media () then ignore (setup ());
      (match !made with
       | Some ((_, run_one) as sess) ->
+        parsed_iframes sess;
         run_one ~name:"parsed" ~entry:"__parseEnded" "[]";
         (* the async ones: run as soon as each is fetched, while the page
            renders (the HTML Standard's "list of scripts that will execute

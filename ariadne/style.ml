@@ -2450,6 +2450,7 @@ b, strong, th { font-weight: bold }
 code, kbd, samp, tt, pre, listing, plaintext, xmp { font-family: monospace }
 pre, listing, plaintext, xmp { white-space: pre }
 textarea { white-space: pre-wrap }
+textarea[wrap=off i] { white-space: pre }
 small { font-size: smaller } big { font-size: larger }
 sub, sup { font-size: smaller }
 u, ins { text-decoration: underline }
