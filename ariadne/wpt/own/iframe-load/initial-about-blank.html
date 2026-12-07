@@ -1,0 +1,130 @@
+<!doctype html>
+<meta charset=utf-8>
+<title>An iframe's load event for its initial about:blank: at its insertion, once; a src set later navigates, one load more (the HTML Standard's "process the iframe attributes")</title>
+<script src=/resources/testharness.js></script>
+<script src=/resources/testharnessreport.js></script>
+<body>
+<iframe id=parsed></iframe>
+<script>var inlineLoads = 0;</script>
+<iframe id=inline onload="inlineLoads++"></iframe>
+<iframe id=quiet></iframe>
+<script>
+// (the parser inserted them: their initial about:blank's load fired at
+// the insertion, before this script)
+test(() => {
+  assert_equals(inlineLoads, 1, "its onload ran once, before this script");
+}, "a parsed iframe's load event: before the parser's next script");
+
+async_test(t => {
+  const f = document.getElementById("quiet");
+  let n = 0;
+  f.addEventListener("load", () => n++);
+  t.step_timeout(() => {
+    assert_equals(n, 0, "none after its insertion");
+    assert_equals(inlineLoads, 1, "the inline handler's still once");
+    t.done();
+  }, 1500);
+}, "a parsed iframe, a listener added later: no load event");
+
+// (the parser inserted it: its initial about:blank's load already fired,
+// before this script; the src set navigates it, one load)
+async_test(t => {
+  const f = document.getElementById("parsed");
+  let n = 0;
+  f.addEventListener("load", () => n++);
+  f.src = "about:blank";
+  t.step_timeout(() => {
+    assert_equals(n, 1, "one load, the navigation's");
+    t.done();
+  }, 1500);
+}, "a parsed iframe, src = about:blank set later: one load event");
+
+test(() => {
+  const f = document.createElement("iframe");
+  let n = 0;
+  f.onload = () => n++;
+  document.body.appendChild(f);
+  assert_equals(n, 1, "fired within appendChild");
+  f.remove();
+}, "an iframe with no src inserted: its load event at once, within the insertion");
+
+async_test(t => {
+  const f = document.createElement("iframe");
+  let n = 0;
+  f.onload = () => n++;
+  document.body.appendChild(f);
+  t.step_timeout(() => {
+    assert_equals(n, 1, "no second load for the initial about:blank");
+    f.remove();
+    t.done();
+  }, 1500);
+}, "an iframe with no src inserted: one load event only");
+
+async_test(t => {
+  const f = document.createElement("iframe");
+  f.src = "about:blank";
+  let n = 0;
+  f.onload = () => n++;
+  document.body.appendChild(f);
+  assert_equals(n, 1, "src about:blank, inserted: fired within appendChild");
+  t.step_timeout(() => {
+    assert_equals(n, 1, "one load only");
+    f.remove();
+    t.done();
+  }, 1500);
+}, "an iframe with src about:blank inserted: one load event, at once");
+
+async_test(t => {
+  const f = document.createElement("iframe");
+  document.body.appendChild(f);
+  let n = 0;
+  f.onload = () => n++;
+  f.src = "/common/blank.html";
+  t.step_timeout(() => {
+    assert_equals(n, 1, "the navigation's load");
+    f.remove();
+    t.done();
+  }, 2500);
+}, "an inserted iframe, then a src: one load event, the navigation's");
+async_test(t => {
+  const f = document.createElement("iframe");
+  let n = 0;
+  f.onload = () => n++;
+  document.body.appendChild(f);
+  assert_true(!!f.contentWindow.document, "its document, reached");
+  f.contentWindow.document.body.textContent = "x";
+  t.step_timeout(() => {
+    assert_equals(n, 1, "its realm made: no load event again");
+    f.remove();
+    t.done();
+  }, 1500);
+}, "an inserted iframe's contentWindow reached: one load event only");
+
+async_test(t => {
+  window.addEventListener("load", t.step_func(() => {
+    const f = document.getElementById("late");
+    let n = 0;
+    f.addEventListener("load", () => n++);
+    f.contentWindow.document.title;
+    t.step_timeout(() => {
+      assert_equals(n, 0, "no load event for its initial document after the window's load");
+      t.done();
+    }, 1500);
+  }));
+}, "a parsed iframe's contentWindow reached after the window's load: no load event");
+</script>
+<iframe id=late></iframe>
+<script>
+async_test(t => {
+  const f = document.getElementById("parsed");
+  t.step_timeout(() => {
+    let n = 0;
+    f.addEventListener("load", () => n++);
+    const d = f.contentDocument;
+    d.body.textContent = "written";
+    f.src = "about:blank";
+    assert_equals(f.contentDocument.body.textContent, "written", "about:blank again: what was written there kept");
+    t.step_timeout(() => { assert_equals(n, 1, "one load, the navigation's"); t.done(); }, 1500);
+  }, 2000);
+}, "src = about:blank set again on a frame showing about:blank: one load event");
+</script>

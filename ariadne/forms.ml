@@ -167,6 +167,46 @@ let sanitize n v =
      | None -> "")
   | _ -> v
 
+(* a textarea's rows as shown: its hard lines, each wrapped at [width]
+   when [wrap] (CSS Text's pre-wrap, a textarea's: a row breaks after a
+   space or tab, the spaces at its end hanging; a word wider than a row
+   broken where it reaches the edge, as overflow-wrap: break-word breaks
+   it, the HTML Standard's soft wrapping); each row its byte offset in
+   [text] and its text (mynos-3a9g.47); a row breaks after a hyphen too *)
+let area_rows (font : Fonts.font) ~wrap ~width text =
+  let rows = ref [] in
+  let row_end s pos =
+    let len = String.length s in
+    let rec go i w last =
+      if i >= len then len
+      else begin
+        let j = ref (i + 1) in
+        while !j < len && Char.code s.[!j] land 0xC0 = 0x80 do incr j done;
+        let c = String.sub s i (!j - i) in
+        if c = " " || c = "\t" then go !j (w + Fonts.width font c) (Some !j)
+        else
+          let w' = w + Fonts.width font c in
+          if w' > width && i > pos then (match last with Some b -> b | None -> i)
+          (* (after a hyphen, not before a digit: a break, UAX #14's) *)
+          else if c = "-" && !j < len && not (s.[!j] >= '0' && s.[!j] <= '9') && w' <= width then go !j w' (Some !j)
+          else go !j w' last
+      end in
+    go pos 0 None in
+  let start = ref 0 in
+  List.iter (fun line ->
+      let len = String.length line in
+      if not wrap || width <= 0 || len = 0 then rows := (!start, line) :: !rows
+      else begin
+        let pos = ref 0 in
+        while !pos < len do
+          let e = row_end line !pos in
+          rows := (!start + !pos, String.sub line !pos (e - !pos)) :: !rows;
+          pos := e
+        done
+      end;
+      start := !start + len + 1) (String.split_on_char '\n' text);
+  List.rev !rows
+
 (* a textarea's API value: its newlines LF *)
 let lf v =
   let b = Buffer.create (String.length v) in
@@ -408,6 +448,41 @@ let urlencode s =
 
 let encode pairs = String.concat "&" (List.map (fun (k, v) -> urlencode k ^ "=" ^ urlencode v) pairs)
 
+(* a textarea's value as submitted (the HTML Standard's textarea
+   wrapping transformation): its newlines CRLF; with wrap="hard" (ASCII
+   case-insensitive), CRLF pairs inserted so that no line is longer than
+   its cols characters (where is the UA's: after the last space that
+   fits, else at cols characters) *)
+let area_submitted n =
+  let v = value n in
+  let b = Buffer.create (String.length v) in
+  String.iteri (fun i c -> match c with
+      | '\r' -> Buffer.add_char b '\n'
+      | '\n' when i > 0 && v.[i - 1] = '\r' -> ()
+      | c -> Buffer.add_char b c) v;
+  let lines = String.split_on_char '\n' (Buffer.contents b) in
+  let hard = match attr n "wrap" with Some w -> String.lowercase_ascii w = "hard" | None -> false in
+  let cols = match Option.bind (attr n "cols") int_of_string_opt with Some c when c > 0 -> c | _ -> 20 in
+  let wrap line =
+    (* (its characters, UTF-8's) *)
+    let cs = ref [] and i = ref 0 and len = String.length line in
+    while !i < len do
+      let j = ref (!i + 1) in
+      while !j < len && Char.code line.[!j] land 0xC0 = 0x80 do incr j done;
+      cs := String.sub line !i (!j - !i) :: !cs; i := !j
+    done;
+    let cs = Array.of_list (List.rev !cs) in
+    let out = ref [] and pos = ref 0 in
+    while Array.length cs - !pos > cols do
+      let brk = ref 0 in
+      for k = !pos to !pos + cols - 1 do if cs.(k) = " " || cs.(k) = "\t" then brk := k + 1 - !pos done;
+      let n = if !brk > 0 then !brk else cols in
+      out := String.concat "" (Array.to_list (Array.sub cs !pos n)) :: !out;
+      pos := !pos + n
+    done;
+    String.concat "\r\n" (List.rev (String.concat "" (Array.to_list (Array.sub cs !pos (Array.length cs - !pos))) :: !out)) in
+  String.concat "\r\n" (if hard then List.map wrap lines else lines)
+
 (* the form data set (4.10.21.4): the controls with a name, not disabled;
    check boxes and radio buttons when checked; the submitter alone of the
    buttons; hidden inputs *)
@@ -423,7 +498,8 @@ let data ?submitter (form : Dom.node) =
            let add v = out := (name, v) :: !out in
            if Dom.is_html n "input" && input_type n = "hidden" then add (value n)
            else match kind n with
-             | Field _ | Area -> add (value n)
+             | Field _ -> add (value n)
+             | Area -> add (area_submitted n)
              | Check | Radio -> if checked n then add (Option.value (attr n "value") ~default:"on")
              | Select -> Option.iter (fun o -> add (option_value o)) (selected n)
              | Button _ -> (match submitter with

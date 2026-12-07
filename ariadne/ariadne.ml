@@ -1639,6 +1639,9 @@ let realm_frame l (ps : Scripts.session) (node : Dom.node) =
     let old = Mutex.protect frames_lock (fun () -> f.gen <- f.gen + 1; let c = f.child in f.child <- None; c) in
     Option.iter close_page old;
     let c = load ~framed:true ~frame:f ~tab:l.tab ~sandbox ~html:"" ~base_url:l.base "about:blank" in
+    (* (the same initial about:blank, its realm made: its iframe's load
+       event not fired again if it was, mynos-3a9g.58) *)
+    (match old with Some o -> c.load_sent <- o.load_sent | None -> ());
     let s = Scripts.realm_session ~parent:ps ~url:"about:blank" ~width:f.fw ~height:f.fh c.doc in
     s.Scripts.dom.sandbox <- sandbox;
     c.session <- Some s; c.js <- Some s;
@@ -1827,9 +1830,21 @@ let frame_of l (node : Dom.node) =
   let asked = frame_source l node in
   match Hashtbl.find_opt l.frames node.Dom.id with
   | Some f ->
-    if f.asked <> asked then (f.asked <- asked; f.current <- asked; start_frame f);
+    (* (navigated: its new document's load the window's to fire, an
+       about:blank's too) *)
+    let set = Dom_api.iframe_src_set_take node.Dom.id in
+    if f.asked <> asked || (set && asked <> Blank) then
+      (Dom_api.iframe_navigated node.Dom.id; f.asked <- asked; f.current <- asked; start_frame f)
+    else if set then begin
+      (* (about:blank asked again: its document kept, what a script wrote
+         into it at once there, as browsers' about:blank navigation, which
+         completes at once; its load event fired again, by the window) *)
+      Dom_api.iframe_navigated node.Dom.id;
+      Option.iter (fun c -> c.load_sent <- false) (Mutex.protect frames_lock (fun () -> f.child))
+    end;
     f
   | None ->
+    ignore (Dom_api.iframe_src_set_take node.Dom.id);
     let f = { nav = new_nav (); newest = None; asked; current = asked; fbase = l.base; gen = 0; child = None; started = false;
               fscroll = 0; fw = 300; fh = 150; fsized = None; fpage = l; felement = node } in
     Hashtbl.replace l.frames node.Dom.id f;
@@ -2468,6 +2483,7 @@ let rec frames_tick ?top l =
     let gone = Hashtbl.fold (fun id f acc -> if Hashtbl.mem seen id then acc else (id, f) :: acc) l.frames [] in
     List.iter (fun (id, f) ->
         Hashtbl.remove l.frames id;
+        Dom_api.iframe_navigated id;
         Option.iter close_page (Mutex.protect frames_lock (fun () -> f.gen <- f.gen + 1; let c = f.child in f.child <- None; c)))
       gone
   end;
@@ -2508,7 +2524,10 @@ let rec frames_tick ?top l =
         (* its window's load first, then its iframe's, in the parent's page *)
         if c.window_loaded && not c.load_sent then begin
           c.load_sent <- true;
-          Option.iter (fun ps -> ignore (Scripts.event ps f.felement "load")) l.session
+          (* (an initial about:blank's, fired at its iframe's insertion by
+             the script that inserted it: not again, mynos-3a9g.58) *)
+          if not (f.current = Blank && Dom_api.iframe_loaded_at_insertion f.felement.Dom.id) then
+            Option.iter (fun ps -> ignore (Scripts.event ps f.felement "load")) l.session
         end;
         if not c.load_sent then all_loaded := false
       | None -> all_loaded := false) l.frames;
@@ -3874,7 +3893,7 @@ let window first =
                        (fun () -> Picture.draw ~opacity:op g (ox + x) yy img)
                  | None -> Picture.draw ~opacity:op g (ox + x) yy img)
               | None -> ())
-          | Control { x; y; w; h; node; font; color; paint; pt; pb } ->
+          | Control { x; y; w; h; node; font; color; paint; pt; pb; wrap } ->
             let sx = ox + x and sy = oy + y in
             if paint && sy + h > vy0 && sy < vy1 && w > 2 && h > 2 && Dom.is_html node "audio" then begin
               incr drawn;
@@ -3912,18 +3931,28 @@ let window first =
                     let colour = if sh.placeholder then 0x757575 else color in
                     match Forms.kind node with
                     | Forms.Area ->
-                      (* lines from the top; the caret at its line's place *)
-                      let lines = String.split_on_char '\n' sh.text in
-                      List.iteri (fun i l ->
-                          draw_string g (sx + 4) (sy + 2 + font.ascent + i * font.line) l colour font) lines;
-                      (match caret with
-                       | Some c ->
-                         let before = shown_prefix node c in
-                         let row = List.length (String.split_on_char '\n' before) - 1 in
-                         let col = match String.rindex_opt before '\n' with
-                           | Some i -> String.sub before (i + 1) (String.length before - i - 1) | None -> before in
-                         Gfx.fill g (sx + 4 + Fonts.width font col) (sy + 2 + row * font.line) 1
-                           (font.ascent + font.descent) color
+                      (* its rows from the top, wrapped at its width
+                         (mynos-3a9g.47); the caret at its row's place (at
+                         a soft wrap: the next row's start, as browsers),
+                         that row kept in sight *)
+                      let rows = Forms.area_rows font ~wrap ~width:(w - 8) sh.text in
+                      let caret_at = match caret with
+                        | Some c when not sh.placeholder ->
+                          let b = String.length (shown_prefix node c) in
+                          let row, start = List.fold_left (fun (r, st) (i, (o, _)) -> if o <= b then (i, o) else (r, st))
+                              (0, 0) (List.mapi (fun i r -> (i, r)) rows) in
+                          let text = snd (List.nth rows row) in
+                          Some (row, Fonts.width font (String.sub text 0 (min (String.length text) (b - start))))
+                        | Some _ -> Some (0, 0)
+                        | None -> None in
+                      let shift = match caret_at with
+                        | Some (row, _) -> max 0 ((row + 1) * font.line - (h - 4))
+                        | None -> 0 in
+                      List.iteri (fun i (_, l) ->
+                          draw_string g (sx + 4) (sy + 2 - shift + font.ascent + i * font.line) l colour font) rows;
+                      (match caret_at with
+                       | Some (row, cx) ->
+                         Gfx.fill g (sx + 4 + cx) (sy + 2 - shift + row * font.line) 1 (font.ascent + font.descent) color
                        | None -> ())
                     | _ ->
                       let base = sy + (h + font.ascent - font.descent) / 2 in

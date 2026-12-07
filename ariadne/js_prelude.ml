@@ -2434,6 +2434,29 @@ let source = {js|
     }
     return "ltr";
   }
+  // a textarea's value (the HTML Standard's textarea wrapping
+  // transformation): its newlines CRLF; wrap="hard" (ASCII
+  // case-insensitive): CRLF pairs inserted so that no line is longer than
+  // its cols characters (after the last space that fits, else at cols)
+  function areaSubmitted(el) {
+    let lines = String(el.value).replace(/\r\n|\r/g, "\n").split("\n");
+    if ((el.getAttribute("wrap") || "").replace(/[A-Z]/g, c => c.toLowerCase()) === "hard") {
+      const cols = el.cols > 0 ? el.cols : 20;
+      lines = lines.map(line => {
+        const cs = [...line], out = [];
+        let pos = 0;
+        while (cs.length - pos > cols) {
+          let brk = 0;
+          for (let k = pos; k < pos + cols; k++) if (cs[k] === " " || cs[k] === "\t") brk = k + 1 - pos;
+          const n = brk || cols;
+          out.push(cs.slice(pos, pos + n).join("")); pos += n;
+        }
+        out.push(cs.slice(pos).join(""));
+        return out.join("\r\n");
+      });
+    }
+    return lines.join("\r\n");
+  }
   function constructEntryList(form, submitter) {
     if (form[$constructing]) return null;
     form[$constructing] = true;
@@ -2467,6 +2490,7 @@ let source = {js|
           else for (const f of fs) list.push([name, f]);
         }
         else if (t === "hidden" && name.toLowerCase() === "_charset_") list.push([name, "UTF-8"]);
+        else if (ln === "textarea") list.push([name, areaSubmitted(el)]);
         else list.push([name, String(el.value)]);
         const dn = el.getAttribute("dirname");
         if (dn && (ln === "textarea" || ["text", "search", "tel", "url", "email", "password", "submit", "reset", "button", "hidden"].includes(t)))
@@ -3090,8 +3114,15 @@ let source = {js|
     g.Intl.Segmenter = Segmenter;
   }
 
-  // Blob and File (the File API): their bytes; blob: URLs (this context's)
-  const blobs = new Map();
+  // Blob and File (the File API): their bytes; blob: URLs, the File API's
+  // blob URL store: the agent's (its realms' shared map: a blob: URL one
+  // same-origin document made, another fetches; a frame's of the same
+  // origin, OnlyOffice's in CryptPad), each URL its origin's
+  const blobs = (() => {
+    const k = "\u0000blobURLStore", m = objects.get(k);
+    if (Object.prototype.toString.call(m) === "[object Map]") return m;
+    const n = new Map(); objects.set(k, n); return n;
+  })();
   const utf8 = s => new TextEncoder().encode(s);
   class Blob {
     constructor(parts, options) {
@@ -4193,7 +4224,13 @@ let source = {js|
   const xhrMode = x => "cors|" + (x.withCredentials ? "include" : "same-origin") + (hasListeners(x[$upload]) ? "|preflight" : "");
   function requestAsync(method, url, headers, body, mode, done) {
     if (String(url).startsWith("blob:")) {
-      const t = g.setTimeout(() => done(null, request(method, url, headers, body, mode, true)), 0);
+      // (no such blob, a revoked one, not a GET: a network error, the
+      // request's error, not thrown in the timer: fetch rejects)
+      const t = g.setTimeout(() => {
+        let r;
+        try { r = request(method, url, headers, body, mode, true); } catch (e) { done(e instanceof TypeError ? e : new TypeError(String(e)), null); return; }
+        done(null, r);
+      }, 0);
       return () => g.clearTimeout(t);
     }
     let cancelled = false, timer = 0, wait = 5;
@@ -10325,14 +10362,18 @@ let source = {js|
       const id = g[$callerCtx](1);
       if (id >= 0 && id !== g[$ctxId]) caller = g[$realmGlobal](id) || g;
     }
-    const callerOrigin = caller.location.origin;
+    // (the documents' origins, not their URLs': an about:srcdoc's or an
+    // about:blank's its creator's, the HTML Standard's MessageEvent origin
+    // and targetOrigin check)
+    const docOrigin = w => String(w[$docOrigin] || w.location.origin);
+    const callerOrigin = docOrigin(caller);
     if (target !== "*") {
       let o = callerOrigin;
       if (target !== "/") {
         let u; try { u = new URL(target); } catch (e) { throw new g.DOMException("postMessage: a bad target origin " + target, "SyntaxError"); }
         o = u.origin;
       }
-      if (o !== g.location.origin) return;
+      if (o !== docOrigin(g)) return;
     }
     const list = transfer === undefined || transfer === null ? [] : Array.from(transfer);
     // (a port may be another realm's: told by its class's name)
@@ -12304,14 +12345,30 @@ let source = {js|
   });
   // (the DOM's insert and replace, as the platform's own methods use
   // them: not through a page's Node.prototype)
+  // an iframe a script put in a document with a browsing context, its
+  // document the initial about:blank (no srcdoc; a src none, empty or
+  // about:blank): its load event at once, within the insertion (the HTML
+  // Standard's "process the iframe attributes", initialInsertion), the
+  // window's for that document not fired again (mynos-3a9g.58)
+  function iframeInserted(c) {
+    if (c.localName !== "iframe" || c.namespaceURI !== XHTML_NS || !c.isConnected) return;
+    const d = c.ownerDocument;
+    if (!d || !d.defaultView || c.hasAttribute("srcdoc")) return;
+    const s = c.getAttribute("src");
+    if (s !== null && s.trim() !== "" && s.trim() !== "about:blank") return;
+    D("iframeLoaded", c[$h]);
+    const ev = new Event("load");
+    ev[$byUser] = true;
+    c.dispatchEvent(ev);
+  }
   function nodeInsert(c, ref) {
     needNode(c, "insertBefore");
     if (ref !== null && ref !== undefined) needNode(ref, "insertBefore");
-    inserted(insertedScripts(D("insert", this[$h], c[$h], ref ? ref[$h] : "", "s"))); return c;
+    inserted(insertedScripts(D("insert", this[$h], c[$h], ref ? ref[$h] : "", "s"))); iframeInserted(c); return c;
   }
   function nodeReplace(n, o) {
     needNode(n, "replaceChild"); needNode(o, "replaceChild");
-    const sc = scriptsOf(n); D("replaceChild", this[$h], n[$h], o[$h]); inserted(sc); return o;
+    const sc = scriptsOf(n); D("replaceChild", this[$h], n[$h], o[$h]); inserted(sc); iframeInserted(n); return o;
   }
   // (its root in one call, Ariadne's walk; composed: through shadow roots
   // to their hosts' trees. A call a level was most of a page's DOM calls,
@@ -12322,7 +12379,7 @@ let source = {js|
     hasChildNodes() { return firstOf(this) !== null; },
     appendChild(c) {
       needNode(c, "appendChild");
-      inserted(insertedScripts(D("insert", this[$h], c[$h], "", "s"))); return c;
+      inserted(insertedScripts(D("insert", this[$h], c[$h], "", "s"))); iframeInserted(c); return c;
     },
     insertBefore(c, ref) { return nodeInsert.call(this, c, ref); },
     replaceChild(n, o) { return nodeReplace.call(this, n, o); },

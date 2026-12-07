@@ -26,3 +26,13 @@ document-domain/
 history/       History's and Location's members act on the object they
                are called on (another realm's methods, an about:blank
                frame's, on this window's history: YouTube's Shorts)
+
+iframe-load/   an iframe's load event for its initial about:blank: at
+               its insertion (a script's, the parser's: before its next
+               script), once; its contentWindow reached, no other; a src
+               set later, about:blank too, one load (mynos-3a9g.58)
+
+transformed-replaced/
+               a transformed img or canvas (an atomic inline): its
+               getBoundingClientRect and hit box where the transform
+               puts them, its offsetWidth as laid out (mynos-3a9g.76)
