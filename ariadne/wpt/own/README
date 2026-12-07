@@ -58,3 +58,7 @@ resize-observer/
                ResizeObserver: an element whose size comes after
                observe() (Gmail's docked windows, mynos-3a9g.122), the
                content box with percentage paddings, the callbacks' order
+
+messages/      postMessage's data in another context (a worker, a frame, a
+               port): typed arrays, Map, Set, dates, cycles, what cannot be
+               cloned, ports and buffers transferred (mynos-3a9g.125)
