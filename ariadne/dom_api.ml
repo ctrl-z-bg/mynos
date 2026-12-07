@@ -2209,8 +2209,42 @@ let call_timed t op args =
                                (List.filteri (fun i _ -> i < 6) d))))
       end)
 
+(* ARIADNE_INPUT: what each key and click took to show its result, and
+   where its time went (Ariadne's window tells it; times alone, nothing of
+   the page's): the seconds so far in the scripts' runs (jsd's, the waits
+   for the tree's calls in them), in those calls (and how many), in styles
+   and layouts, the window's and those a call forced, in painting *)
+module Input_times = struct
+  let on = Sys.getenv_opt "ARIADNE_INPUT" <> None
+  let runs = ref 0. and nruns = ref 0 and calls = ref 0. and ncalls = ref 0
+  let style = ref 0. and layout = ref 0. and forced = ref 0. and nforced = ref 0 and paint = ref 0.
+  (* the last run's end; the runs under way *)
+  let last_run = ref 0. and running = Atomic.make 0
+  (* the thread a call is served in (a layout there: the call's) *)
+  let thread : (unit -> int) ref = ref (fun () -> 0)
+  let serving = Atomic.make (-1)
+  let by_op : (string, int * float) Hashtbl.t = Hashtbl.create 64
+  let lock = Mutex.create ()
+  let take_ops () = Mutex.protect lock (fun () ->
+      let l = List.of_seq (Hashtbl.to_seq by_op) in
+      Hashtbl.reset by_op;
+      List.sort (fun (_, (_, a)) (_, (_, b)) -> compare b a) l)
+end
+let call_input t op args =
+  let module I = Input_times in
+  let t0 = t.clock () in
+  Atomic.set I.serving (!I.thread ());
+  Fun.protect (fun () -> call_measured t op args) ~finally:(fun () ->
+      Atomic.set I.serving (-1);
+      let d = t.clock () -. t0 in
+      I.calls := !I.calls +. d; incr I.ncalls;
+      Mutex.protect I.lock (fun () ->
+          let n, s = Option.value (Hashtbl.find_opt I.by_op op) ~default:(0, 0.) in
+          Hashtbl.replace I.by_op op (n + 1, s +. d)))
+
 let call t op args =
-  if not profiling then (if slow_calls_ms >= 0. then call_timed t op args else call_measured t op args)
+  if Input_times.on && not profiling then call_input t op args
+  else if not profiling then (if slow_calls_ms >= 0. then call_timed t op args else call_measured t op args)
   else begin
     let t0 = t.clock () and c0 = Sys.time () in
     Fun.protect (fun () -> call_measured t op args) ~finally:(fun () ->
