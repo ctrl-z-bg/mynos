@@ -48,3 +48,8 @@ stacking/      the painting order (CSS 2.1 Appendix E, step 8): positioned
                whatever their depth in positioned ones; z-index 1 above
                (elementFromPoint; a YouTube Short's thumbnail over its
                video, mynos-9d95)
+
+resize-observer/
+               ResizeObserver: an element whose size comes after
+               observe() (Gmail's docked windows, mynos-3a9g.122), the
+               content box with percentage paddings, the callbacks' order

@@ -3388,7 +3388,7 @@ let source = {js|
                      "localStorage", "sessionStorage", "getComputedStyle", "scrollTo", "scrollBy", "scroll", "innerWidth",
                      "innerHeight", "outerWidth", "outerHeight", "scrollX", "scrollY", "pageXOffset", "pageYOffset",
                      "screen", "devicePixelRatio", "matchMedia", "requestAnimationFrame", "cancelAnimationFrame",
-                     "IntersectionObserver", "IntersectionObserverEntry", "ResizeObserver", "MutationObserver", "Image", "Option",
+                     "IntersectionObserver", "IntersectionObserverEntry", "ResizeObserver", "ResizeObserverEntry", "ResizeObserverSize", "MutationObserver", "Image", "Option",
                      "Audio", "DOMParser"])
       { try { delete g[k]; } catch (e) {} }
     const u = new URL(url);
@@ -5421,7 +5421,8 @@ let source = {js|
       if (this[$targets].has(el)) return;
       this[$targets].set(el, undefined);
       observers.add(this);
-      g.setTimeout(() => this[$check]([el]), 0);
+      // (a ResizeObserver's first report due: before this one's)
+      g.setTimeout(() => { if (roWanted && !roLate) roStep(); this[$check]([el]); }, 0);
     }
     unobserve(el) { this[$targets].delete(el); }
     disconnect() { this[$targets].clear(); observers.delete(this); }
@@ -5459,10 +5460,150 @@ let source = {js|
       }
     }
   }
+  // ---- Resize Observer (the CSS Working Group's): an element's size
+  // reported when first observed (0 x 0 too), then as it changes: looked
+  // at after each new layout (Ariadne calls __relaid), and at the frame
+  // an observe() asks for; before the IntersectionObservers (the HTML
+  // Standard's "update the rendering") ----
+  const roData = new WeakMap();      // an observer's: its callback, its observations, its number
+  const roActive = new Set();        // those with observations
+  const roValues = new WeakMap();    // an entry's, a size's attributes
+  let roSeq = 0, roWanted = false, roLate = false, roMaking = false, roRunning = false;
+  const roInterface = (C, name, attrs) => {
+    for (const k of attrs) {
+      const get = { [k]: function () {
+        const d = roValues.get(this);
+        if (!d || !(k in d)) throw new TypeError("Illegal invocation");
+        return d[k];
+      } }[k];
+      Object.defineProperty(get, "name", { value: "get " + k, configurable: true });
+      Object.defineProperty(C.prototype, k, { get, enumerable: true, configurable: true });
+    }
+    Object.defineProperty(C.prototype, Symbol.toStringTag, { value: name, configurable: true });
+  };
+  class ResizeObserverSize { constructor() { if (!roMaking) throw new TypeError("Illegal constructor"); } }
+  roInterface(ResizeObserverSize, "ResizeObserverSize", ["inlineSize", "blockSize"]);
+  class ResizeObserverEntry { constructor() { if (!roMaking) throw new TypeError("Illegal constructor"); } }
+  roInterface(ResizeObserverEntry, "ResizeObserverEntry",
+              ["target", "contentRect", "borderBoxSize", "contentBoxSize", "devicePixelContentBoxSize"]);
+  const roMake = (C, values) => {
+    roMaking = true;
+    let o; try { o = new C(); } finally { roMaking = false; }
+    roValues.set(o, values); return o;
+  };
+  // a box's logical size, [inline, block], of a target's measures
+  // ("resizeBoxes": content width, height, padding left, top, border box
+  // width, height, vertical, depth)
+  const roSize = (m, box) => {
+    let w = m[0], h = m[1];
+    if (box === "border-box") { w = m[4]; h = m[5]; }
+    else if (box === "device-pixel-content-box") { const r = g.devicePixelRatio || 1; w = Math.round(w * r); h = Math.round(h * r); }
+    return m[6] ? [h, w] : [w, h];
+  };
+  const roEntry = (target, m) => {
+    const sizes = box => { const [i, b] = roSize(m, box); return Object.freeze([roMake(ResizeObserverSize, { inlineSize: i, blockSize: b })]); };
+    return roMake(ResizeObserverEntry, { target, contentRect: new DOMRectReadOnly(m[2], m[3], m[0], m[1]),
+      borderBoxSize: sizes("border-box"), contentBoxSize: sizes("content-box"),
+      devicePixelContentBoxSize: sizes("device-pixel-content-box") });
+  };
+  const roThis = o => { const d = roData.get(o); if (!d) throw new TypeError("Illegal invocation"); return d; };
+  const roWant = () => { roWanted = true; g[$wantFrame](); };
+  class ResizeObserver {
+    constructor(callback) {
+      if (typeof callback !== "function") throw new TypeError("ResizeObserver: the callback is not a function");
+      roData.set(this, { callback, seen: new Map(), seq: ++roSeq });
+    }
+    observe(target, options = {}) {
+      const d = roThis(this);
+      if (!target || target.nodeType !== 1 || target[$h] === undefined) throw new TypeError("ResizeObserver.observe: not an Element");
+      const b = options === null || options === undefined ? undefined : options.box, box = b === undefined ? "content-box" : String(b);
+      if (box !== "content-box" && box !== "border-box" && box !== "device-pixel-content-box")
+        throw new TypeError("ResizeObserver.observe: no such box: " + box);
+      // (observed already, the same box: as it was, browsers' way; a
+      // callback that observes its target again does not loop)
+      const was = d.seen.get(target);
+      if (was && was.box === box) return;
+      d.seen.delete(target);
+      d.seen.set(target, { box, last: null });
+      roActive.add(this);
+      roWant();
+    }
+    unobserve(target) {
+      const d = roThis(this);
+      if (!target || target.nodeType !== 1) throw new TypeError("ResizeObserver.unobserve: not an Element");
+      d.seen.delete(target);
+      if (!d.seen.size) roActive.delete(this);
+    }
+    disconnect() { roThis(this).seen.clear(); roActive.delete(this); }
+  }
+  Object.defineProperty(ResizeObserver.prototype, Symbol.toStringTag, { value: "ResizeObserver", configurable: true });
+  for (const k of ["observe", "unobserve", "disconnect"])
+    Object.defineProperty(ResizeObserver.prototype, k, { enumerable: true });
+  Object.assign(g, { ResizeObserverEntry, ResizeObserverSize });
+  // the observations whose size changed since last reported, those deeper
+  // than [depth] (3.4.1, gather active observations at depth): [[observer,
+  // its [target, observation, measures]...]...], and whether others wait
+  function roGather(depth) {
+    const all = [], handles = [];
+    for (const o of [...roActive].sort((a, b) => roData.get(a).seq - roData.get(b).seq))
+      for (const [target, ob] of roData.get(o).seen) { all.push([o, target, ob]); handles.push(target[$h]); }
+    const found = new Map();
+    let skipped = false;
+    if (!all.length) return { found, skipped };
+    const r = D("resizeBoxes", ...handles);
+    for (let i = 0; i < all.length; i++) {
+      const [o, target, ob] = all[i], m = r.slice(8 * i, 8 * i + 8).map(Number), size = roSize(m, ob.box);
+      if (ob.last && ob.last[0] === size[0] && ob.last[1] === size[1]) continue;
+      if (m[7] <= depth) { skipped = true; continue; }
+      if (!found.has(o)) found.set(o, []);
+      found.get(o).push([target, ob, m, size]);
+    }
+    return { found, skipped };
+  }
+  // the rendering update's part: each round's callbacks may resize
+  // elements: those deeper than the round's shallowest reported at once,
+  // the others at the next frame, with an error at the window
+  function roStep() {
+    roWanted = false;
+    if (roRunning || !roActive.size) return;
+    roRunning = true;
+    try {
+      let depth = -1;
+      for (;;) {
+        const { found, skipped } = roGather(depth);
+        if (!found.size) {
+          if (skipped) {
+            // (theirs at the next frame, not at a layout before it)
+            roLate = true; roWant();
+            const ev = new Event("error", { cancelable: true });
+            ev.message = "ResizeObserver loop completed with undelivered notifications.";
+            ev.error = null; ev.filename = ""; ev.lineno = 0; ev.colno = 0;
+            g.dispatchEvent(ev);
+          }
+          return;
+        }
+        // (every entry made, every size noted, before any callback)
+        let shallowest = Infinity;
+        const calls = [];
+        for (const [o, list] of found) {
+          calls.push([o, list.map(([target, ob, m, size]) => {
+            ob.last = size; shallowest = Math.min(shallowest, m[7]);
+            return roEntry(target, m);
+          })]);
+        }
+        for (const [o, entries] of calls) {
+          try { roData.get(o).callback.call(o, entries, o); } catch (e) { g.reportError(e); }
+          if (typeof g[$microtaskCheckpoint] === "function") g[$microtaskCheckpoint]();
+        }
+        depth = shallowest;
+      }
+    } finally { roRunning = false; }
+  }
   // the page laid out anew (Ariadne calls it): the observers look again,
   // as at each of the Standard's rendering updates
   g[$relaid] = function () {
     if (g[$flushAutofocus]) g[$flushAutofocus]();
+    if (!roLate) roStep();
     if (!observers.size) return;
     for (const o of [...observers]) o[$check]();
   };
@@ -12122,6 +12263,8 @@ let source = {js|
         catch (e) { if (typeof g.reportError === "function") g.reportError(e); else console.error(String(e)); }
       }
     } finally { frameHeld--; }
+    roLate = false;
+    if (roWanted) roStep();
   }
   // ---- CSS Animations 2, CSS Transitions 2: their Web Animations objects
   // (CSSAnimation, CSSTransition), the cascade's animations as Ariadne
@@ -14472,7 +14615,6 @@ let source = {js|
     }, blur() {}, close() {}, moveTo() {}, moveBy() {}, resizeTo() {}, resizeBy() {},
                      print() {}, captureEvents() {}, releaseEvents() {} });
 
-  class ResizeObserver { constructor() {} observe() {} unobserve() {} disconnect() {} }
   // MutationObserver (the DOM Standard's §4.3): registrations and records
   // are Ariadne's (Nodes: every change of the tree makes its records); the
   // callbacks called in a microtask after changes, in the observers' order

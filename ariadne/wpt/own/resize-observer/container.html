@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>ResizeObserver: a container observed before it has its height</title>
+<script src="/resources/testharness.js"></script>
+<script src="/resources/testharnessreport.js"></script>
+<style>
+html, body { margin: 0; height: 100% }
+#dock { position: absolute; left: 0; top: 0; width: 100%; height: 500px; display: flex; visibility: hidden }
+#grow { flex-grow: 1 }
+.full { display: flex; align-items: flex-end; width: 100%; height: 100% }
+#pad { width: 400px }
+#ratio { padding: 10px 5px 25% 20px; border: 3px solid; height: 40px }
+</style>
+<div id="dock"><div id="grow"></div></div>
+<div id="pad"><div id="ratio"></div></div>
+<script>
+const frame = () => new Promise(r => requestAnimationFrame(() => setTimeout(r, 50)));
+// (Gmail's docked windows: their container observed, then given the class
+// that makes it as high as the page; its height known from the observer
+// alone, a message's window is minimised under 450 px)
+promise_test(async t => {
+  let height = 0, calls = 0;
+  const el = document.createElement("div");
+  grow.appendChild(el);
+  const ro = new ResizeObserver(es => { calls++; height = es[0].contentRect.height; });
+  t.add_cleanup(() => ro.disconnect());
+  ro.observe(el);
+  el.classList.add("full");
+  await t.step_wait(() => height === 500, "its height");
+  dock.style.height = "460px";
+  await t.step_wait(() => height === 460, "its new height");
+  const n = calls;
+  el.appendChild(document.createElement("p"));
+  await frame(); await frame();
+  assert_equals(calls, n, "a change that does not resize it: no report");
+}, "a class given after observe(), then a resize");
+promise_test(async t => {
+  const e = await new Promise(r => { const ro = new ResizeObserver(es => { ro.disconnect(); r(es[0]); }); ro.observe(ratio); });
+  const c = e.contentRect;
+  // (the padding's percentage of the containing block's width, 400)
+  assert_array_equals([c.left, c.top, c.width, c.height], [20, 10, 369, 40], "contentRect");
+  assert_array_equals([e.borderBoxSize[0].inlineSize, e.borderBoxSize[0].blockSize], [400, 156], "border box");
+}, "paddings, a percentage's too, and borders");
+promise_test(async t => {
+  // (out of the last test's callback: an element observed there, no deeper
+  // than its target, would be an undelivered notification)
+  await frame();
+  const order = [], ro = new ResizeObserver(es => {
+    order.push("observer");
+    Promise.resolve().then(() => order.push("microtask"));
+  }), ro2 = new ResizeObserver(() => order.push("second"));
+  t.add_cleanup(() => { ro.disconnect(); ro2.disconnect(); });
+  ro.observe(pad); ro2.observe(pad); ro.observe(pad);
+  await t.step_wait(() => order.length >= 3, "both");
+  await frame();
+  assert_array_equals(order, ["observer", "microtask", "second"]);
+}, "observers in the order made, microtasks after each, one report each");
+</script>
