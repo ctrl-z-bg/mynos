@@ -51,6 +51,9 @@ trap_return:
 	call	smp_leave_if_dead       ; back to a process that has ended: not
 .leave:
 	call	kernel_exit
+; the registers back (pit.c's way out when it did not take the lock)
+global trap_restore
+trap_restore:
 	test	byte [rsp + FRAME_CS], 3
 	jz	.kernel
 	swapgs

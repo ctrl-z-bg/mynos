@@ -57,7 +57,8 @@ int pqInsert(process_queue_t *q, tss_t * p) {
 
 int pqInsertOrderByTime(process_queue_t *q, tss_t * p, uint32_t msec) {
   uint32_t ticks = msec / ONE_TICK_TIME;
-  p->timeToWake = timerTicks + ticks;
+  /* (from now, not from the last tick counted: a sleep never shorter) */
+  p->timeToWake = timer_now() + ticks;
   return listInsertOrdered(q, p, __is_lower_than);
 }
 

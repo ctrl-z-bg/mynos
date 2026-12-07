@@ -184,6 +184,13 @@ if [ -f tests/smp/heap ]; then
         -- -display none -serial null -serial "file:$tmp/logh" || true
     cat "$tmp/logh" >> "$part"
 fi
+# the clock while the kernel is busy (mynos-rver): no time lost against the
+# processor's counter, no sleep shorter than asked, 5 s
+if [ -f tests/smp/clock ]; then
+    MEM=256 timeout "${WAIT:-40}" tools/run-qemu.sh "tests/smp/clock 5" \
+        -- -display none -serial null -serial "file:$tmp/logk" || true
+    cat "$tmp/logk" >> "$part"
+fi
 }
 
 sec_threads() {
@@ -2129,6 +2136,7 @@ if [ -f tests/smp/smp ]; then
     expect "smp: $n processors"                 # sched_getaffinity
 fi
 if [ -f tests/smp/heap ]; then
+    expect "clock: all checks passed"           # no time lost on a busy machine (mynos-rver)
     expect "heap: all checks passed"            # copy-on-write: break before make (mynos-m1hr)
 fi
 expect "abi: all checks passed"

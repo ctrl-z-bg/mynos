@@ -15,8 +15,9 @@
 */
 
 /*
- * Time: the monotonic clock is the PIT tick counter (timerTicks, PIT_FREQ
- * per second); the wall clock is the CMOS real-time clock read once at boot
+ * Time: the monotonic clock is the tick counter (timerTicks, PIT_FREQ per
+ * second, moved by the processor's own counter and not by the timer's
+ * interrupts, which may come late: pit.c, mynos-rver); the wall clock is the CMOS real-time clock read once at boot
  * plus the ticks since then. Sleeping uses the timer queue, checked at
  * every tick (1 ms); a sleep lasts at least what was asked, at most a
  * tick more. The counter is 32 bits: it wraps after 49.7 days.
@@ -108,7 +109,7 @@ void time_init() {
 /* ---- clocks ------------------------------------------------------------- */
 
 void time_now(uint32_t clock, uint32_t * sec, uint32_t * nsec) {
-  uint32_t t = timerTicks;
+  uint32_t t = timer_now();
   if (clock == CLOCK_PROCESS_CPUTIME_ID)
     t = processTable[currProcess]->cpuTicks;
   else if (clock == CLOCK_THREAD_CPUTIME_ID)
