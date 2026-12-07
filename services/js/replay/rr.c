@@ -161,6 +161,15 @@ struct qt { int i; long long live, now; };
 static struct qt * qts;
 static int nqt;
 
+#ifdef PROF          /* (build/replay's quickjs-prof.c: a sampler, on Linux) */
+void js_prof_start(void);
+extern int js_prof_on;        /* (a request of JSD_OVER ms or more, live: sampled) */
+void js_prof_dump(const char * name);
+void js_prof_rt(void * rt);
+void * JS_NewRuntime(void);
+void * rr_JS_NewRuntime(void) { void * rt = JS_NewRuntime(); js_prof_rt(rt); return rt; }
+#endif
+
 static uint32_t hash(const char * b, uint32_t n)
 {
   uint32_t h = 2166136261u;
@@ -206,13 +215,6 @@ static int by_diff(const void * a, const void * b)
   long long dx = x->now > x->live ? x->now : x->live, dy = y->now > y->live ? y->now : y->live;
   return dx < dy ? 1 : dx > dy ? -1 : 0;
 }
-#ifdef PROF          /* (build/replay's quickjs-prof.c: a sampler, on Linux) */
-void js_prof_start(void);
-void js_prof_dump(const char * name);
-void js_prof_rt(void * rt);
-void * JS_NewRuntime(void);
-void * rr_JS_NewRuntime(void) { void * rt = JS_NewRuntime(); js_prof_rt(rt); return rt; }
-#endif
 
 static void report(void)
 {
@@ -343,7 +345,16 @@ int rr_mynos_recv(int ch, mynos_msg_t ** m, unsigned int flags, unsigned int tim
   (void)flags; (void)timeout;
   if (ch == 1) {
     give(m, pos);
-    curq = pos; q_stub = stub_ns; q_began = real_ns();
+    curq = pos; q_stub = stub_ns;
+#ifdef PROF
+    {
+      const char * o = getenv("JSD_OVER");
+      int i = curq + 1;
+      while (i < nev && ev[i].e.type != 'A' && ev[i].e.type != 'Q') i++;
+      js_prof_on = i < nev && ev[i].e.t - ev[curq].e.t >= (o ? atol(o) : 0) * 1000000LL;
+    }
+#endif
+    q_began = real_ns();
     return 0;
   }
   int64_t t = real_ns();
