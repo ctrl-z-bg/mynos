@@ -1237,7 +1237,8 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     tar -xf "$nt" -C "$w/pkg" ./nettools.byte
     # phase 3 (mynos-3vfk.4): whoami and approvals for b only, clipboard
     # for a machine c, which b is not
-    printf 'fatfs read-only\ndisplay windows\nwhoami full b\napprovals full b\nclipboard full c\n' \
+    # mynos-hhmr.13: A's recorder (traced) for b
+    printf 'fatfs read-only\ndisplay windows\nwhoami full b\napprovals full b\nclipboard full c\ntrace full b\n' \
         > "$w/a/exports"
     printf '%s\n' '/disk/wintest.byte look c03020 10000 300' '/disk/wintest.byte key' \
         '/disk/wintest.byte look 20c030 1000 120' '/disk/wintest.byte look c03020 0 120' \
@@ -1250,7 +1251,7 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     printf '10.0.9.1/24\n' > "$w/a.address"; printf '10.0.9.2/24\n' > "$w/b.address"
     for m in a b; do
         cp tests/fat/fat16.img "$w/$m.img"
-        tools/in-container.sh dev sh -c "mmd -i $w/$m.img ::/ipc && mcopy -i $w/$m.img $w/$m/* ::/ipc/ && mcopy -i $w/$m.img $w/pkg/nettools.byte ::/nettools.byte && mcopy -i $w/$m.img tests/ipc/ipctest.byte ::/ipctest.byte && mcopy -i $w/$m.img tests/ipc/wintest.byte ::/wintest.byte && mcopy -i $w/$m.img tests/ipc/whotest.byte ::/whotest.byte && mcopy -i $w/$m.img $w/wincheck.sh ::/wincheck.sh && mcopy -i $w/$m.img $w/$m.address ::/address"
+        tools/in-container.sh dev sh -c "mmd -i $w/$m.img ::/ipc && mcopy -i $w/$m.img $w/$m/* ::/ipc/ && mcopy -i $w/$m.img $w/pkg/nettools.byte ::/nettools.byte && mcopy -i $w/$m.img tests/ipc/ipctest.byte ::/ipctest.byte && mcopy -i $w/$m.img tests/ipc/wintest.byte ::/wintest.byte && mcopy -i $w/$m.img tests/ipc/whotest.byte ::/whotest.byte && mcopy -i $w/$m.img tests/ipc/tracetest.byte ::/tracetest.byte && mcopy -i $w/$m.img $w/wincheck.sh ::/wincheck.sh && mcopy -i $w/$m.img $w/$m.address ::/address"
     done
     seg=230.0.0.1:47631
     qpids=
@@ -1290,6 +1291,18 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     cb=$(tr -d '\r' < "$tmp/logipc-b" | grep -ao 'code: [0-9]* [0-9]*' | tail -1)
     [ -n "$ca" ] && [ "$ca" = "$cb" ] && echo "ipcpair: ok the same code on both" >> "$part"
     tk b '/disk/ipctest.byte a\n'; upto b 180 'ipctest: done'
+    # the two machines recorded together (mynos-hhmr.13, module Tracing):
+    # A's traced, imported by B; tests/ipc/tracetest.ml's checks, then
+    # trace -m a around a call to A, and its JSON for Perfetto. Lines
+    # "ipctrace: ..."
+    tk a 'traced &\n'; sleep 2
+    tk b '/disk/nettools.byte ipc import a trace\n'; upto b 30 '^a/trace$'
+    tk b '/disk/tracetest.byte a\n'; upto b 180 'tracetest: done'
+    # on B's disk: KEEP=1 keeps them (the recording, its JSON for Perfetto)
+    tk b 'trace -m a -o /disk/m.trace /disk/tracetest.byte a list\n'
+    upto b 120 '^recording: /disk/m.trace'
+    tk b 'trace json /disk/m.trace /disk/m.json\n'; upto b 60 'm.json: open it'
+    tk b 'trace calls /disk/m.trace\n'; sleep $((5 * slow))
     # phase 3: who calls, as A's services see B (whoami, approvalsd), and
     # an export for another machine refused
     tk a '/disk/whotest.byte serve &\n'; sleep 2
@@ -1309,6 +1322,13 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     for p in $qpids; do wait "$p" || true; done
     tr -d '\r' < "$tmp/logipc-b" | grep -ao 'ipctest: .*' | sed 's/^ipctest:/ipcpair:/' >> "$part"
     tr -d '\r' < "$tmp/logipc-b" | grep -ao 'whotest: .*' | sed 's/^whotest:/ipcwho:/' >> "$part"
+    if [ -n "${KEEP:-}" ]; then
+        tools/in-container.sh dev sh -c "mcopy -n -i $w/b.img ::/m.trace ::/m.json $w/" &&
+            cp "$w/m.trace" "$w/m.json" "$tmp/" 2>/dev/null || true
+    fi
+    tr -d '\r' < "$tmp/logipc-b" | grep -ao 'tracetest: .*' | sed 's/^tracetest:/ipctrace:/' >> "$part"
+    tr -d '\r' < "$tmp/logipc-b" | grep -aoE '^(recording: /disk/m\.trace|/disk/m\.json: |== ).*' |
+        sed 's/^/ipctrace: /' >> "$part"
     cat "$tmp/logipc-b" "$tmp/logipc-a" | tr -d '\r' | grep -ao 'wintest: .*' |
         sed 's/^wintest:/ipcwin:/' >> "$part"
     { grep -aq 'ipcpair: done' "$part" && grep -aq 'ipcwin: ok gone' "$part"; } ||
@@ -2462,6 +2482,14 @@ PY
     expect "ipcpair: ok the same code on both"         # ipc trust's code
     expect "ipcpair: done 0 failed"                    # the calls, through sshd's user ipc
     expect "ipcwho: done 0 failed"                     # who calls, through the bridge (phase 3)
+    expect "ipctrace: done 0 failed"                   # two machines recorded together (Tracing)
+    if grep -aqE 'ipctrace: recording: /disk/m\.trace \(b [0-9]+ events, a [0-9]+ events; [1-9][0-9]* messages' "$log"; then
+        echo "ok    ipctrace: trace -m a, the machines joined by their messages"
+    else
+        echo "FAIL  ipctrace: trace -m a, the machines joined by their messages"; fail=1
+    fi
+    expect "ipctrace: /disk/m.json: open it in ui.perfetto.dev" # for Perfetto
+    expect "ipctrace: == a: "                          # trace calls: A's part, placed
     expect "ipcwin: ok peek refused"                   # display exported for windows only
     expect "ipcwin: ok window"                         # B's window, on A's screen
     expect "ipcwin: ok seen c03020"                    #   seen there, red

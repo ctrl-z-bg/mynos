@@ -267,12 +267,44 @@ type link = {
   write : string -> unit;              (* raises when the link is gone *)
   wlock : Mutex.t;
   shut : unit -> unit;
+  (* the recorder's marks (mynos-hhmr.13): every message on a channel,
+     numbered the same on both machines, either way *)
+  importing : bool;                    (* this side numbers the channels *)
+  other : unit -> string;              (* the other machine's name, "?" not known yet *)
+  sent : (int, int) Hashtbl.t;         (* a channel's messages so far, under wlock *)
+  got : (int, int) Hashtbl.t;
 }
+
+let new_link ~peer ~write ~shut ~importing other =
+  { peer; write; wlock = Mutex.create (); shut; importing; other;
+    sent = Hashtbl.create 16; got = Hashtbl.create 16 }
+
+(* a message's mark, if the machine is being recorded: "bridge >pc q12.3",
+   the 3rd message the importing side ([q]; [r]: the exporting side) sent
+   on channel 12 to pc; "<" received. The recordings of the two machines
+   are joined by them (module Tracing). Under wlock *)
+let count l table arrow chan =
+  let n = 1 + Option.value (Hashtbl.find_opt table chan) ~default:0 in
+  Hashtbl.replace table chan n;
+  let side = if (arrow = '>') = l.importing then 'q' else 'r' in
+  Tracer.mark (Printf.sprintf "bridge %c%s %c%d.%d" arrow (l.other ()) side chan n)
+
+(* a channel ended: its counts forgotten (under wlock) *)
+let forget l chan = Hashtbl.remove l.sent chan; Hashtbl.remove l.got chan
 
 let send_frame l kind chan payload =
   let f = String.concat "" [ u32 (5 + String.length payload);
                              String.make 1 (Char.chr kind); u32 chan; payload ] in
-  locked l.wlock (fun () -> l.write f)
+  locked l.wlock (fun () ->
+      if kind = k_msg then count l l.sent '>' chan
+      else if kind = k_close then forget l chan;
+      l.write f)
+
+(* a frame received: counted, then handled *)
+let counted l handle kind chan payload =
+  if kind = k_msg then locked l.wlock (fun () -> count l l.got '<' chan)
+  else if kind = k_close then locked l.wlock (fun () -> forget l chan);
+  handle kind chan payload
 
 (* a function to feed the link's bytes to, in any pieces: [handle kind
    chan payload] for each whole frame. Raises Failure on a bad frame. *)
@@ -505,9 +537,10 @@ let pump l chans lock windows id e =
 
 (* a link from another machine (through sshd): its frames until it ends *)
 let serve_link (io : Ssh_transport.io) =
-  let l = { peer = "a link"; write = io.write; wlock = Mutex.create (); shut = io.close } in
-  let chans = Hashtbl.create 16 and lock = Mutex.create () in
   let ident = { who = None; since = Unix.gettimeofday () } in
+  let l = new_link ~peer:"a link" ~write:io.write ~shut:io.close ~importing:false
+      (fun () -> match ident.who with Some (m, _) -> m | None -> "?") in
+  let chans = Hashtbl.create 16 and lock = Mutex.create () in
   let nonce = Ssh_wire.random 32 in
   let windows = ref [] in              (* display/1's windows opened through the link *)
   let find id = locked lock (fun () -> Hashtbl.find_opt chans id) in
@@ -596,7 +629,7 @@ let serve_link (io : Ssh_transport.io) =
         (Wire.to_string listing
            (List.map (fun (s, m) -> s, mode_name m, summary s) (exports ())))
   in
-  let feed = frames handle in
+  let feed = frames (counted l handle) in
   (try
      send_frame l k_hello 0 version;
      ident.since <- Unix.gettimeofday ();
@@ -812,15 +845,12 @@ let conn_of machine =
         | None ->
           log ("connecting to " ^ machine);
           let s, io = connect_machine machine in
-          let link = {
-            peer = machine;
-            write = (fun d -> if not (Ssh_client.send_input s d) then
-                        raise (Ssh_transport.Disconnected "the channel closed"));
-            wlock = Mutex.create ();
-            shut = io.close } in
+          let link = new_link ~peer:machine ~shut:io.close ~importing:true (fun () -> machine)
+              ~write:(fun d -> if not (Ssh_client.send_input s d) then
+                         raise (Ssh_transport.Disconnected "the channel closed")) in
           let c = { link; clients = Hashtbl.create 16; lists = Hashtbl.create 2; up = true } in
           send_frame link k_hello 0 version;
-          let feed = frames (handle_import machine c) in
+          let feed = frames (counted link (handle_import machine c)) in
           ignore (Thread.create (fun () ->
               let why = match Ssh_client.run s ~output:feed ~errors:ignore with
                 | _ -> "the connection ended"

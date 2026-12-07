@@ -105,7 +105,7 @@ approvals.cmo: approvals.ml approvals.cmi
 voice.cmi: voice.mli agent.cmi
 	$(OCAMLC) -c voice.mli
 
-voice.cmo: voice.ml voice.cmi
+voice.cmo: voice.ml voice.cmi tracer.cmi
 	$(OCAMLC) -c voice.ml
 
 gfx.cmi: gfx.mli
@@ -216,7 +216,13 @@ tracer.cmi: tracer.mli
 tracer.cmo: tracer.ml tracer.cmi
 	$(OCAMLC) -c tracer.ml
 
-MODULES = mynos.cmo machine.cmo thread_info.cmo gzip.cmo wire.cmo ipc.cmo block.cmo fs.cmo console.cmo registry.cmo net.cmo json.cmo http.cmo llm.cmo tools.cmo tracer.cmo gfx.cmo picture.cmo display.cmo clipboard.cmo gui.cmo textarea.cmo power.cmo sound.cmo media.cmo images.cmo agent.cmo voice.cmo comp.cmo fontd.cmo js.cmo pager.cmo approvals.cmo agents.cmo board.cmo
+tracing.cmi: tracing.mli ipc.cmi tracer.cmi
+	$(OCAMLC) -c tracing.mli
+
+tracing.cmo: tracing.ml tracing.cmi wire.cmi
+	$(OCAMLC) -c tracing.ml
+
+MODULES = mynos.cmo machine.cmo thread_info.cmo gzip.cmo wire.cmo ipc.cmo block.cmo fs.cmo console.cmo registry.cmo net.cmo json.cmo http.cmo llm.cmo tools.cmo tracer.cmo gfx.cmo picture.cmo display.cmo clipboard.cmo gui.cmo textarea.cmo power.cmo sound.cmo media.cmo images.cmo agent.cmo voice.cmo comp.cmo fontd.cmo js.cmo pager.cmo approvals.cmo agents.cmo board.cmo tracing.cmo
 
 # every module but Mynos uses Mynos: a change in mynos.mli recompiles them
 $(filter-out mynos.cmo,$(MODULES)) $(filter-out mynos.cmi,$(MODULES:.cmo=.cmi)): mynos.cmi
