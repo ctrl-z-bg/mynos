@@ -2224,9 +2224,11 @@ let source = {js|
     get visibilityState() { return "visible"; }
     get hidden() { return false; }
     get currentScript() { return g[$currentScript] || null; }
-    // (an opaque origin's document: a SecurityError)
-    get cookie() { if (sandboxed("origin")) throw new g.DOMException("cookie: an opaque origin's document", "SecurityError"); return D("cookie")[0]; }
-    set cookie(v) { if (sandboxed("origin")) throw new g.DOMException("cookie: an opaque origin's document", "SecurityError"); D("setCookie", str(v)); }
+    // (a document with no browsing context, XHR's, DOMParser's, is
+    // cookie-averse, the HTML Standard's: "", and nothing set; an opaque
+    // origin's: a SecurityError)
+    get cookie() { if (this !== g.document) return ""; if (sandboxed("origin")) throw new g.DOMException("cookie: an opaque origin's document", "SecurityError"); return D("cookie")[0]; }
+    set cookie(v) { v = str(v); if (this !== g.document) return; if (sandboxed("origin")) throw new g.DOMException("cookie: an opaque origin's document", "SecurityError"); D("setCookie", v); }
     get referrer() { return ""; }
     get defaultView() { return g; }
     // a document with no browsing context (another than the window's) has none
