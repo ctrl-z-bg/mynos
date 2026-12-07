@@ -150,6 +150,7 @@ type loaded = {
   mutable changed_since : (int, unit) Hashtbl.t option;
   mutable unchanged_since : bool;
   mutable relaying : bool;             (* a layout being made in the background *)
+  mutable inval : int;                 (* the layout dropped without the DOM's lock (an element's wheel scroll): counted, a layout made meanwhile not kept *)
   mutable sharing : bool;              (* its scripts' layout the window's while it loads: their changes its restyle's *)
   lcache : Layout.cache;               (* its measurements, kept from one layout to the next *)
   progress : Loader.progress;          (* its requests (its frames' too): asked, answered *)
@@ -558,7 +559,7 @@ let load ?post ?html ?base_url ?framed ?frame ?(tab = 0) ?parent ?agent ?(sandbo
             pics = Hashtbl.create 16; started = Hashtbl.create 16; ended = Hashtbl.create 16; imgs = Hashtbl.create 16; lazy_imgs = Hashtbl.create 4; lazy_index = None; load_waits = ""; relaid = false; anim_dirt = Hashtbl.create 8; hover_dirt = Hashtbl.create 8; anim_last = 0.; el_scroll = Hashtbl.create 4; scrolled = Hashtbl.create 4; scroll_gen = 0; imgs_version = -1; imgs_ins = -1; imgs_view = (0, 0); links = Hashtbl.create 8; links_version = -1; links_ins = -1; reported = Hashtbl.create 16; hurried = Hashtbl.create 16; policies = Hashtbl.create 4;
             sized = 0; laid_sized = 0; console = ""; session = None; js = None; scripts_done = false; attached = false;
             frames_version = -1; frames_scanned = false; load_sent = false; window_loaded = false;
-            closed = false; frames = Hashtbl.create 2; up = frame; tab; last_version = -1; t_relayout = 0.; t_changed = 0.; font_gen = 0; restyle = false; restyled_since = false; changed_since = None; unchanged_since = true; relaying = false; sharing = false; lcache = Layout.new_cache (); progress; settled = false; lh = 0;
+            closed = false; frames = Hashtbl.create 2; up = frame; tab; last_version = -1; t_relayout = 0.; t_changed = 0.; font_gen = 0; restyle = false; restyled_since = false; changed_since = None; unchanged_since = true; relaying = false; inval = 0; sharing = false; lcache = Layout.new_cache (); progress; settled = false; lh = 0;
             times = [ "load", ms t0 t1; "decode", ms t1 t2; "parse", ms t2 t3; "css", ms t3 t4 ] } in
   Option.iter (fun f -> f.newest <- Some l) frame;
   (* [early]: the page given to the window now, parsed and styled, before
@@ -1062,6 +1063,10 @@ let rec layout_at l ~width ~height =
      | None, Some s when l.sharing && Dom_api.has_dirt s.Scripts.dom -> l.restyle <- true
      | _ -> ());
     let t0 = now () in
+    (* (dropped meanwhile by the window's thread, without the lock: made
+       but not kept, made again at its next frame) *)
+    let inval0 = l.inval in
+    let keep p = l.laid <- (if l.inval = inval0 then Some (width, p) else None) in
     let styles = Layout.timed "restyle" (fun () -> restyle_at l ~width ~height) in
     (* the scripts' changes restyled nothing, and touched no attribute a
        layout reads, nor the tree: the last layout stands; the nodes they
@@ -1076,7 +1081,7 @@ let rec layout_at l ~width ~height =
       if debug then trace "laid out: the last layout stands (changed by: %s)" (Dom_api.take_changes ());
       (* (the layout of the tree as it is now) *)
       l.last_version <- tree_version l;
-      l.laid <- Some (width, p); p
+      keep p; p
     | _ ->
     l.laid_sized <- Mutex.protect pics_lock (fun () -> l.sized);
     (* the styles kept (pictures' sizes arrived, say): nothing the scripts
@@ -1111,7 +1116,7 @@ let rec layout_at l ~width ~height =
       if now () -. t1 > 1.0 then
         trace "slow layout: %.0f ms, the process's CPU %.0f ms meanwhile; %s" ((now () -. t1) *. 1000.) (cpu *. 1000.) prof
     end;
-    l.laid <- Some (width, p);
+    keep p;
     l.last <- Some p;
     l.last_version <- tree_version l;
     l.relaid <- true;
@@ -2453,7 +2458,7 @@ let set_scroll l (n : Dom.node) x y =
       Hashtbl.replace l.el_scroll n.id (x, y);
       Hashtbl.replace l.scrolled n.id ();
       l.scroll_gen <- l.scroll_gen + 1;
-      l.laid <- None;
+      l.laid <- None; l.inval <- l.inval + 1;
       true
     end
 let () = set_scroll_ref := (fun l n x y -> ignore (set_scroll l n x y))
@@ -2619,14 +2624,18 @@ let fetch_fonts () =
           trace "font %s: decoded in %.0f ms" url ((now () -. t0) *. 1000.)) ())) (Fonts.take_wanted ());
   if Fonts.took_arrival () then incr fonts_gen
 
+(* (what changes the styles' inputs or drops the layout: with the DOM's
+   lock alone, as the scripts' changes; a layout behind, relayout_behind,
+   holds it, and would else keep a layout of before, or a cascade see
+   half its inputs changed) *)
 let refresh l ~locked =
-  if l.font_gen <> !fonts_gen then begin
+  if locked && l.font_gen <> !fonts_gen then begin
     (* (laid out again; the cache sees which elements' font changed) *)
     l.font_gen <- !fonts_gen; l.laid <- None;
     Option.iter (fun s -> s.Scripts.laid <- None) l.session
   end;
   (match l.laid with
-   | Some (_, p) when p.unsized <> [] && now () -. l.t_relayout > 1.
+   | Some (_, p) when locked && p.unsized <> [] && now () -. l.t_relayout > 1.
                       && Mutex.protect pics_lock (fun () -> l.sized) <> l.laid_sized ->
      l.t_relayout <- now (); l.laid <- None
    | _ -> ());
@@ -3473,7 +3482,8 @@ let window first =
       fetch_height := box_h - 2;
       fetch_fonts ();
       mark "before anim";
-      anim_tick st.shown ~top:!offset ~view_h:box_h;
+      (* (with the lock: a layout behind restyles, refresh) *)
+      if locked then anim_tick st.shown ~top:!offset ~view_h:box_h;
       (* (a video playing: its pictures drawn as mediad shows them) *)
       Gui.set_tick (if Media_element.videos_playing () then Some (if !vd_covering then 0.1 else 0.02) else None);
       if video_domain then Atomic.set vwindow (Some ui.Gui.window);
@@ -4730,7 +4740,10 @@ incr frames_painted;
          over a link the hand, over a text field the I-beam *)
       (* :hover (Selectors 4): the element under the pointer, the page's
          and, over a frame, the frame's (the others': none); no popup open *)
-      (let over = if st.popup = None then hit_at ui.Gui.mx ui.Gui.my else None in
+      (* (with the DOM's lock: a layout behind, relayout_behind, restyles
+         with it, and would else see it change midway, the elements it
+         marked dropped, mynos-3a9g.73, .85; the next frame's then) *)
+      if locked then (let over = if st.popup = None then hit_at ui.Gui.mx ui.Gui.my else None in
        set_hover st.shown over;
        let under = match frame_at ui.Gui.mx ui.Gui.my with
          | Some (_, _, _, _, _, c, cp, cox, coy) when over <> None ->
