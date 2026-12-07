@@ -15,7 +15,7 @@
    window paints. *)
 
 let usage () =
-  prerr_endline "usage: ariadne [URL] | ariadne --dump URL | ariadne --layout URL [WIDTH] | ariadne --time URL";
+  prerr_endline "usage: ariadne [URL] | ariadne --dump URL | ariadne --layout URL [WIDTH] | ariadne --time URL | ariadne --version";
   exit 2
 
 (* ---- pictures ---- *)
@@ -5204,6 +5204,7 @@ let () =
   Loader.name_thread "ariadne";
   match List.tl (Array.to_list Sys.argv) with
   | [ "--dump"; url ] -> dump url
+  | [ "--version" ] -> print_endline ("Ariadne " ^ Loader.version)
   | [ "--layout"; url ] -> layout_dump url 800
   | [ "--layout"; url; w ] -> layout_dump url (Option.value (int_of_string_opt w) ~default:800)
   | [ "--time"; url ] -> time url
