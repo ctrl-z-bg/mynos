@@ -1,0 +1,127 @@
+(* A fake language model provider inside MyNOS, for the measures that
+   compare delegation, the contract net and the board (mynos-hhmr.14,
+   lane h): the two machines there have no way out to the host's fake
+   (tools/net-peer.py llm), so each runs this one on 127.0.0.1, its llmd
+   pointed at it (/disk/llm.env).
+
+     fakellm.byte PORT SECONDS
+
+   Claude's Messages API, as net-peer's: with tools, a call of the tool
+   named by "[name] " at the start of the last user text (the first tool
+   otherwise), each property of its input set to the rest of the text;
+   after a tool's result, a text that quotes it; else an echo. Each answer
+   takes SECONDS (a model thinking), and connections are served at once,
+   each by a thread of its own: the time of a task is the model's, as it
+   is with a real one. 11 tokens in, 7 out, each time. *)
+
+let port, delay =
+  match Sys.argv with
+  | [| _; p; s |] -> (int_of_string p, float_of_string s)
+  | _ -> prerr_endline "usage: fakellm.byte PORT SECONDS"; exit 2
+
+let str = function Json.String s -> s | _ -> ""
+let field k j = try Json.member k j with _ -> Json.Null
+let list = function Json.Array l -> l | _ -> []
+
+let answer req =
+  let msgs = list (field "messages" req) in
+  let last = List.nth msgs (List.length msgs - 1) in
+  let blocks = match field "content" last with
+    | Json.String s -> [ Json.Object [ "type", String "text"; "text", String s ] ]
+    | j -> list j in
+  let of_type t = List.filter (fun b -> str (field "type" b) = t) blocks in
+  let text = String.concat "" (List.map (fun b -> str (field "text" b)) (of_type "text")) in
+  let tools = list (field "tools" req) in
+  let content, stop =
+    match of_type "tool_result", tools with
+    | r :: _, _ ->
+      let said = match field "content" r with
+        | Json.String s -> s
+        | j -> String.concat "" (List.map (fun b -> str (field "text" b)) (list j)) in
+      ([ Json.Object [ "type", String "text"; "text", String ("tool said: " ^ said) ] ], "end_turn")
+    | [], (_ :: _ as tools) ->
+      let named, rest =
+        if String.length text > 1 && text.[0] = '[' then
+          match String.index_opt text ']' with
+          | Some i when i + 1 < String.length text && text.[i + 1] = ' ' ->
+            (Some (String.sub text 1 (i - 1)), String.sub text (i + 2) (String.length text - i - 2))
+          | _ -> (None, text)
+        else (None, text) in
+      let tool = match named with
+        | Some n -> (match List.find_opt (fun t -> str (field "name" t) = n) tools with
+            | Some t -> t | None -> List.hd tools)
+        | None -> List.hd tools in
+      let props = match field "properties" (field "input_schema" tool) with
+        | Json.Object l -> List.map fst l | _ -> [] in
+      let input = match Json.of_string rest with
+        | Json.Object _ as o -> o
+        | _ | exception _ -> Json.Object (List.map (fun p -> (p, Json.String rest)) props) in
+      ([ Json.Object [ "type", String "tool_use"; "id", String "toolu_1";
+                       "name", field "name" tool; "input", input ] ], "tool_use")
+    | [], [] ->
+      ([ Json.Object [ "type", String "text"; "text", String ("echo: " ^ text) ] ], "end_turn") in
+  Json.Object [ "id", String "msg_1"; "type", String "message"; "role", String "assistant";
+                "model", field "model" req; "content", Array content;
+                "stop_reason", String stop;
+                "usage", Object [ "input_tokens", Number 11.; "output_tokens", Number 7. ] ]
+
+(* where [sub] begins in [s] *)
+let find s sub =
+  let n = String.length sub in
+  let rec go i =
+    if i + n > String.length s then None
+    else if String.sub s i n = sub then Some i else go (i + 1) in
+  go 0
+
+(* the request's head and body: Content-Length's bytes after the blank line *)
+let read_request n s =
+  let buf = Buffer.create 4096 in
+  let rec more () =
+    match Net.call n (Net.Recv (s, 16384)) with
+    | "" -> false
+    | d -> Buffer.add_string buf d; true in
+  let rec head () =
+    let b = Buffer.contents buf in
+    match find b "\r\n\r\n" with
+    | Some i -> Some (String.sub b 0 i, i + 4)
+    | None -> if more () then head () else None in
+  match head () with
+  | None -> None
+  | Some (h, start) ->
+    let length =
+      List.fold_left (fun acc line ->
+          match String.index_opt line ':' with
+          | Some i when String.lowercase_ascii (String.sub line 0 i) = "content-length" ->
+            int_of_string (String.trim (String.sub line (i + 1) (String.length line - i - 1)))
+          | _ -> acc) 0 (String.split_on_char '\n' (String.map (fun c -> if c = '\r' then ' ' else c) h)) in
+    let rec body () =
+      if Buffer.length buf - start >= length then Some (Buffer.sub buf start length)
+      else if more () then body () else None in
+    body ()
+
+let serve s =
+  let n = Net.connect () in
+  (try
+     Net.call n (Net.Set_timeout (s, 30000));
+     match read_request n s with
+     | None -> ()
+     | Some body ->
+       let status, out =
+         match Json.of_string body with
+         | req -> Thread.delay delay; ("200 OK", Json.to_string (answer req))
+         | exception _ -> ("400 Bad", {|{"type": "error", "error": {"type": "invalid_request_error", "message": "not JSON"}}|}) in
+       ignore (Net.call n (Net.Send (s, Printf.sprintf
+                                       "HTTP/1.1 %s\r\nContent-Type: application/json\r\n\
+                                        Content-Length: %d\r\nConnection: close\r\n\r\n%s"
+                                       status (String.length out) out)))
+   with e -> prerr_endline ("fakellm: " ^ Printexc.to_string e));
+  (try Net.call n (Net.Close s) with _ -> ())
+
+let () =
+  let n = Net.connect () in
+  let l = Net.call n (Net.Listen port) in
+  Printf.printf "fakellm: listening on %d, %g s an answer\n%!" port delay;
+  while true do
+    let s, _, _ = Net.call n (Net.Accept l) in
+    ignore (Thread.create serve s)
+  done

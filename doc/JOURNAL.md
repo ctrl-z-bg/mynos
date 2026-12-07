@@ -4689,3 +4689,54 @@ received after it was sent.
 **Lesson.** Before adding an id to a protocol, look at what the
 transport already orders: a count on an ordered channel is an id both
 ends compute without telling each other.
+
+## 2026-12-08 — Three ways measured: what parallel calls for offers, a silent board worker and a one-way link hid
+
+**Symptom.** The first runs of `agentbench` on lane h (mynos-hhmr.14)
+said odd things. The contract net gave three of four parts to machine
+a, and each machine had made four offers with `AGENT_TASKS=3`. On the
+board, b took every part and a none, and between the machines there
+was not one message, though a's agentd had `AGENT_BOARD=b/board` and
+listed `b/board` among its imports.
+
+**Diagnosis.** agentd's log on a said nothing about the board. Its
+worker caught every exception and tried again 2 s later. Logged (once
+for each new reason), it said `b: connection refused`. For the offers,
+both machines' logs showed four offers each, all at load 0 or nearly,
+and agentbench announces the four parts at once.
+
+**Cause.** Three, one under the other:
+- the bridge's link from a to b is opened by the importer, a, to b's
+  `sshd`. Lane h ran `sshd` on a only, since until now only b imported;
+- `call_offer` counted the running tasks and held offers (`busy ()`,
+  under the lock), then looked for a model, then added the offer under
+  the lock again. Four calls arriving together all counted before any
+  added;
+- with the count fixed (at most three offers each, loads 0, 1, 2), parts
+  called for together still saw the same state on both machines. The
+  asker's rule (cheapest, least loaded, then most memory free) broke the
+  ties by memory, which a has more of, since b runs the bench, the
+  board and the recorder.
+
+**Fix.** `sshd` on b in lane h, and a row in the remote IPC guide (the
+exporter needs step 2 too). The count and the hold in one step under
+the lock. The board worker logs why it took nothing, when the reason
+changes. The herding is the contract net's own behaviour, measured and
+kept: what to do about it is in mynos-hhmr.15. With these, the five
+recordings measure:
+- delegation 5.3 s, 16 messages;
+- contract net 6.0 s, 32 messages, 3/1;
+- board 10–16 s, 50 messages, 2/2;
+- board with a's agent killed: 40 s, every part done (the lease);
+- delegation with a's agent killed: two parts lost.
+
+One more thing seen and left as an issue: the first request on a new
+link was refused once (`not exported to this machine`), because it came
+before the importer's key proof. ipcd waits 3 s for the proof, and in
+QEMU the proof takes longer (mynos-yk1a).
+
+**Lesson.** A measure is also a test of what it measures. Here four
+parts at once found a check-then-act race that one task at a time never
+would. And a worker that swallows its errors must still say once why it
+does nothing: "nothing to do" and "cannot reach it" looked the same for
+three runs.

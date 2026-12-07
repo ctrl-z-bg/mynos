@@ -6,7 +6,8 @@
   module `Tracer` (`mynos-lib/ocaml/tracer.mli`; `Trace` is taken by the
   toplevel's compiler libraries), the `trace` program (`trace/`). Messages
   keep their first 56 bytes (events are 96 bytes). Next: mynos-6yr.
-  Across machines (`Tracing`, `traced`, `trace -m`): mynos-hhmr.13.
+  Across machines (`Tracing`, `traced`, `trace -m`): mynos-hhmr.13;
+  measures from such a recording (`trace measure`): mynos-hhmr.14.
 
 ## Goal
 
@@ -162,6 +163,14 @@ recordings of several machines are taken at once and joined into one
   calls and tools whoever records (no longer only its own recordings),
   and `agentd` marks where each task starts (`task 3 for pi400: ...`)
   and ends.
+
+Measures (2026-12-08, mynos-hhmr.14): `trace measure` reads the
+agents' marks back (doc/decisions/agents.md, *The measures*): for that
+`agentd`'s end mark carries the tokens and money a task used (`task 3
+done, 36 tokens, 0.00046`) and `ipcd`'s a frame's bytes (`bridge >pc
+q12.3 412`, nettools 1.7; an older ipcd's marks still join, without
+bytes). Marks are the measure's whole source: nothing new in the
+kernel.
 
 Not done: a recording that follows one task only (a filter by the
 arrows reachable from its first call), the clocks' rates corrected

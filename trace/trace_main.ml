@@ -6,6 +6,9 @@
      trace show FILE               the events of a recording
      trace calls FILE              its calls, nested, with their durations
      trace json FILE OUT           for Perfetto (ui.perfetto.dev)
+     trace measure FILE            what the agents' tasks cost the machines:
+                                   time, tokens, messages between them,
+                                   the balance (mynos-hhmr.14)
      trace -m MACHINES ...         other machines recorded too, and joined
                                    (MACHINES: "pc" or "pc,pi400"; their
                                    traced, imported as pc/trace; module
@@ -18,7 +21,7 @@ let usage () =
   prerr_string
     "usage: trace [-m MACHINES] [-o FILE] COMMAND...   run a command and record it\n\
     \       trace [-m MACHINES] [-o FILE] -s SECONDS   record the whole system\n\
-    \       trace show FILE | calls FILE | json FILE OUT.json\n";
+    \       trace show FILE | calls FILE | json FILE OUT.json | measure FILE\n";
   exit 2
 
 (* record: start, [at_start], then read the kernel's buffer often until
@@ -112,6 +115,7 @@ let () =
   | [ "calls"; f ] ->
     if Tracing.is_joined f then Tracing.print_calls stdout (load f)
     else Tracer.print_calls stdout (Tracer.load f)
+  | [ "measure"; f ] -> Tracing.print_measures stdout (load f)
   | [ "json"; f; out ] ->
     let json = if Tracing.is_joined f then Tracing.to_json (load f)
       else Tracer.to_json (Tracer.load f) in
