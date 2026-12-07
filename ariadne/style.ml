@@ -3884,7 +3884,11 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
      state too. One display: none itself keeps its display's transition
      alone (display transitioned from none, allow-discrete: CSS
      Transitions 2; its other properties' end, none start).
-     Those of scripts (element.animate) are theirs to end *)
+     Those of scripts (element.animate) are theirs to end; an element of
+     theirs out of the document, or under a display: none, is not restyled
+     for them meanwhile (it is again once it is back, styled anew:
+     script_animate): Bluesky's loading spinner, removed while it turned, had
+     the page laid out six times a second for as long as it was open *)
   if Hashtbl.length running > 0 then begin
     let rec connected (x : Dom.node) = match x.parent with
       | Some p -> connected p
@@ -3916,7 +3920,7 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
                  | Some l -> (match keep_r l with [] -> Hashtbl.remove trans_running n.id | l -> Hashtbl.replace trans_running n.id l)
                  | None -> ())
               end;
-              if not (Hashtbl.mem script_anims n.id) && not (Hashtbl.mem trans_running n.id) then
+              if (st = `Gone || not (Hashtbl.mem script_anims n.id)) && not (Hashtbl.mem trans_running n.id) then
                 Hashtbl.remove running n.id) ended;
           anim_state_n := Hashtbl.length anim_starts + Hashtbl.length trans_seen + Hashtbl.length trans_running)
   end;
