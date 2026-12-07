@@ -35,6 +35,7 @@
 #include <pthread.h>
 #include <sys/random.h>
 #include <atomic>
+#include <algorithm>
 #include <string>
 #include <vector>
 #include <unordered_map>
@@ -346,6 +347,75 @@ static void totals_add(long long run_us, long long d_us, long calls, long cached
     mynos_log("jsd totals: %lld ms passed, %ld runs %lld ms: DOM %lld ms (%ld calls, %ld remembered), collecting %lld ms, the rest %lld ms\n",
               (t - t0) / 1000, n, runs_us / 1000, doms_us / 1000, dn, cn, gcs_us / 1000, (runs_us - doms_us - gcs_us) / 1000);
   t0 = t; runs_us = doms_us = gcs_us = 0; n = dn = cn = 0;
+}
+
+/* ---- the profiler, while /disk/jsd-profile exists (jsd.c's, V8's way:
+   its own needs signals). A thread asks for an interrupt each millisecond;
+   V8 serves it at the next call or loop of the script: the time since the
+   last one, less what the DOM's calls waited, to the function there (self)
+   and to those on the stack (inclusive). Beside it, timed: scripts
+   compiled whole, and jsd's own work in the DOM's calls (text made and
+   read, arrays built). Every 10 s the most of each, in the kernel's log ---- */
+static std::atomic<int> prof_on, prof_asked;
+static long long prof_last, prof_dom, prof_told, conv_us, compile_us, prelude_us, page_us;
+static long prof_samples;
+struct pfunc { long long self, incl; };
+static std::unordered_map<std::string, pfunc> pfuncs;
+
+static void prof_sample(v8::Isolate * iso, void *)
+{
+  long long t = now_us(), d = (t - prof_last) - (dom_us - prof_dom);
+  prof_last = t; prof_dom = dom_us; prof_asked = 0;
+  if (d <= 0) return;
+  v8::HandleScope hs(iso);
+  Local<v8::StackTrace> st = v8::StackTrace::CurrentStackTrace(iso, 24, v8::StackTrace::kDetailed);
+  std::vector<std::string> seen;
+  prof_samples++;
+  for (int i = 0; i < st->GetFrameCount(); i++) {
+    Local<v8::StackFrame> f = st->GetFrame(iso, i);
+    Local<v8::String> fn = f->GetFunctionName(), sn = f->GetScriptName();
+    std::string script = sn.IsEmpty() ? "?" : text(iso, sn), name = fn.IsEmpty() || !fn->Length() ? "(anonymous)" : text(iso, fn);
+    bool prelude = script == "prelude.js" || script == "url.js" || script == "webaudio.js";
+    if (i == 0) (prelude ? prelude_us : page_us) += d;
+    size_t sl = script.rfind('/', script.size() > 1 ? script.size() - 2 : 0);
+    if (sl != std::string::npos) script = script.substr(sl + 1, 40);
+    /* (an anonymous function's line, or all of a file's are one) */
+    std::string k = name + " " + script + (name == "(anonymous)" ? ":" + std::to_string(f->GetLineNumber()) : "");
+    if (i == 0) pfuncs[k].self += d;
+    bool again = false;
+    for (auto & x : seen) if (x == k) again = true;
+    if (!again) { pfuncs[k].incl += d; seen.push_back(k); }
+  }
+}
+
+static void * prof_thread(void *)
+{
+  for (;;) {
+    if (!prof_on) { mynos_sleep(500000); continue; }
+    mynos_sleep(1000);
+    Runtime * rs = watched.load();
+    if (rs && !prof_asked.exchange(1)) rs->iso->RequestInterrupt(prof_sample, NULL);
+  }
+  return NULL;
+}
+
+static void prof_tick(void)
+{
+  long long t = now_us();
+  if (t - prof_told < 10000000LL) return;
+  prof_told = t;
+  if (prof_on && prof_samples) {
+    std::vector<std::pair<std::string, pfunc>> v(pfuncs.begin(), pfuncs.end());
+    mynos_log("jsd profile: %ld samples: the prelude's functions %lld ms, the pages' %lld ms; timed: compiling whole scripts %lld ms, jsd's work in DOM calls %lld ms\n",
+              prof_samples, prelude_us / 1000, page_us / 1000, compile_us / 1000, conv_us / 1000);
+    for (int by = 0; by < 2; by++) {
+      std::sort(v.begin(), v.end(), [by](auto & a, auto & b) { return by ? a.second.incl > b.second.incl : a.second.self > b.second.self; });
+      for (size_t i = 0; i < v.size() && i < 22; i++)
+        mynos_log("jsd profile: %s %lld ms: %s\n", by ? "inclusive" : "self", (by ? v[i].second.incl : v[i].second.self) / 1000, v[i].first.c_str());
+    }
+  }
+  pfuncs.clear(); prof_samples = 0; conv_us = compile_us = prelude_us = page_us = 0;
+  prof_on = access("/disk/jsd-profile", F_OK) == 0;
 }
 
 /* the collector's time (its callbacks before and after) */
@@ -736,7 +806,7 @@ static void dom_reply(v8::Isolate * iso, const v8::FunctionCallbackInfo<Value> &
   a.GetReturnValue().Set(arr);
 }
 
-static void dom_call(const v8::FunctionCallbackInfo<Value> & a)
+static void dom_call_(const v8::FunctionCallbackInfo<Value> & a)
 {
   v8::Isolate * iso = a.GetIsolate();
   Context * c = current(iso);
@@ -797,6 +867,14 @@ static void dom_call(const v8::FunctionCallbackInfo<Value> & a)
   dom_reply(iso, a, (const char *)msg->start, msg->size, msg);
 }
 
+static void dom_call(const v8::FunctionCallbackInfo<Value> & a)
+{
+  if (!prof_on) { dom_call_(a); return; }
+  long long t = now_us(), w = dom_us;
+  dom_call_(a);
+  conv_us += (now_us() - t) - (dom_us - w);
+}
+
 /* ---- classic scripts, through a cache of V8's code (jscache.c's: by the
    source's hashes and length, in jsd's memory, the least recently used
    dropped first) ---- */
@@ -823,11 +901,13 @@ static v8::MaybeLocal<Value> run_script(v8::Isolate * iso, Local<v8::String> cod
 {
   Local<v8::Context> cx = iso->GetCurrentContext();
   v8::ScriptOrigin origin(name);
+  long long c0 = now_us();
   int len = code->Utf8LengthV2(iso);
   if (len < CACHE_MIN) {
     v8::ScriptCompiler::Source src(code, origin);
     Local<v8::Script> s;
     if (!v8::ScriptCompiler::Compile(cx, &src).ToLocal(&s)) return v8::MaybeLocal<Value>();
+    compile_us += now_us() - c0;
     return s->Run(cx);
   }
   std::string bytes = text(iso, code);
@@ -844,12 +924,15 @@ static v8::MaybeLocal<Value> run_script(v8::Isolate * iso, Local<v8::String> cod
     ccache.push_back(hit);
     if (!v8::ScriptCompiler::Compile(cx, &src, v8::ScriptCompiler::kConsumeCodeCache).ToLocal(&s))
       return v8::MaybeLocal<Value>();
+    compile_us += now_us() - c0;
     return s->Run(cx);
   }
   v8::ScriptCompiler::Source src(code, origin);
   Local<v8::Script> s;
   if (!v8::ScriptCompiler::Compile(cx, &src).ToLocal(&s)) return v8::MaybeLocal<Value>();
+  compile_us += now_us() - c0;
   v8::MaybeLocal<Value> r = s->Run(cx);
+  c0 = now_us();
   /* (its code after the run: what ran compiled too, lazily) */
   v8::ScriptCompiler::CachedData * cd = v8::ScriptCompiler::CreateCodeCache(s->GetUnboundScript());
   if (cd && cd->length > 0 && (size_t)cd->length < CACHE_MAX / 2) {
@@ -866,6 +949,7 @@ static v8::MaybeLocal<Value> run_script(v8::Isolate * iso, Local<v8::String> cod
     }
   }
   delete cd;
+  compile_us += now_us() - c0;        /* (its code kept) */
   return r;
 }
 
@@ -1365,6 +1449,8 @@ static void run_request(int ch, Context * c, const char * code, unsigned int cle
   long long run0 = now_us(), gc0 = gc_total_us;
   dom_calls = dom_lookups = dom_cached = 0; dom_us = lookup_us = 0;
   dcache_clear(rs);
+  prof_tick();
+  prof_last = run0; prof_dom = 0;
   rs->terminated = 0; rs->oom = 0;
   rs->running = c;
   rs->deadline = now_ms() + RUN_MS;
@@ -1638,6 +1724,7 @@ int main(int argc, char ** argv)
     pthread_t t;
     pthread_attr_t at;
     pthread_create(&t, NULL, watchdog, NULL);
+    pthread_create(&t, NULL, prof_thread, NULL);
     pthread_attr_init(&at);
     if (pthread_attr_setstacksize(&at, BIG) == 0 && pthread_create(&t, &at, serve, (void *)(long)port) == 0)
       watch_owners(port);
