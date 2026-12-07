@@ -1200,7 +1200,35 @@ let stacking () =
     .v{position:absolute;left:0;top:0;width:300px;height:200px;background:#00ff00}</style>
     <div class=seq><div class=rel><div class=rel><div id=sp><div class=v></div></div></div></div><div class=thumb></div></div>|} in
   let t = pos "#ff0000" d and v = pos "#00ff00" d in
-  check "stacking: a later positioned box over an earlier rounded context" (v >= 0 && t > v)
+  check "stacking: a later positioned box over an earlier rounded context" (v >= 0 && t > v);
+  (* a rounded box clipping its content that forms no stacking context: a
+     z-index -1 inside goes under the page's flow, the box and the rest of
+     it stay in theirs (Gmail's list, its panel rounded: all of it was
+     under the page's background) *)
+  let panel ?(inner = "position:relative;z-index:-1") ?(after = "") css = layout_of (Printf.sprintf
+      {|<style>body{margin:0}#page{background:#00ff00;width:300px;height:200px}
+      #panel{overflow:hidden;border-radius:16px;background:#fefefe;width:280px;height:180px;%s}</style>
+      <div id=page><div id=panel><p>MAIL</p><div style="%s;background:#0000ff">INNER</div></div>%s</div>|} css inner after) in
+  let order d l = let p = List.map (fun w -> pos w d) l in List.for_all (fun x -> x >= 0) p && List.sort compare p = p in
+  check "stacking: a rounded box in the flow, a z-index -1 in it"
+    (order (panel "") [ "#0000ff"; "#00ff00"; "#fefefe"; "MAIL" ]);
+  check "stacking: a rounded z-index auto box, a z-index -1 in it"
+    (order (panel "position:relative") [ "#00ff00"; "#fefefe"; "MAIL" ]);
+  check "stacking: a rounded stacking context keeps its z-index -1 over its background"
+    (order (panel "position:relative;z-index:0") [ "#00ff00"; "#fefefe"; "#0000ff"; "MAIL" ]);
+  check "stacking: a rounded box in the flow, a z-index 3 in it over a later z-index 1"
+    (order (panel ~inner:"position:relative;z-index:3"
+              ~after:"<div style='position:absolute;left:0;top:0;z-index:1;width:99px;height:99px;background:#ff0000'></div>" "")
+       [ "#00ff00"; "#fefefe"; "MAIL"; "#ff0000"; "#0000ff" ]);
+  (* (the Short's player again, in a rounded box of the flow: the group at
+     the player's level, not at its background's below it) *)
+  let d = layout_of {|<style>body{margin:0}.seq{position:relative;width:300px;height:200px}
+    .thumb{position:absolute;left:0;top:0;width:300px;height:200px;background:#ff0000}
+    .box{overflow:hidden;border-radius:12px;width:300px;height:200px}
+    #sp{position:relative;z-index:0;width:300px;height:200px;background:#0000ff}</style>
+    <div class=seq><div class=thumb></div><div class=box><div id=sp></div></div></div>|} in
+  check "stacking: a context of z-index 0 in a rounded box of the flow, over an earlier positioned box"
+    (order d [ "#ff0000"; "#0000ff" ])
 
 (* inline SVG: its painting from the cascade *)
 let svg () =

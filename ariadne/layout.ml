@@ -933,30 +933,50 @@ let rounded it rr =
   let gx, gy, gw, gh = item_box it in
   Group { m = [| 1.; 0.; 0.; 1.; 0.; 0. |]; items = [| it |]; gx; gy; gw; gh; clip = None; round = Some rr; sticky = None; mask = None }
 
-(* what a box emitted since [m], cut to its rounded box (overflow); at
-   [key] in the painting order (a positioned box's or a stacking
-   context's own: what it holds is painted with it, its own background
-   under its flow included; else its lowest item's) *)
+(* what a box emitted since [m], cut to its rounded box (overflow). A
+   stacking context's: one group at its place in the painting order,
+   [key]: what it holds is painted with it, its own background under its
+   flow included. Another box's: a group for each level of the nearest
+   stacking context it has items in, at that level (CSS 2.1 Appendix E: a
+   positioned descendant takes its level there, the box or not between
+   them; overflow only cuts it). As one, at its lowest item's level, a
+   z-index -1 in Gmail's list took the whole list, in a rounded panel,
+   under the page's background (mynos-3a9g.100) *)
 let round_group ?key o m rr =
   let n = Buf.length o.items_ in
   if o.dry = 0 && m.mi < n then begin
     let subs = Array.init (n - m.mi) (fun i -> (Buf.get o.zkeys_ (m.mi + i), Buf.get o.okeys_ (m.mi + i), Buf.get o.items_ (m.mi + i))) in
-    let okey0 = Array.fold_left (fun k (_, ok, _) -> if compare_okeys ok k < 0 then ok else k) (Buf.get o.okeys_ m.mi) subs in
     Array.stable_sort (fun (a, oa, _) (b, ob, _) -> let c = zcompare a b in if c <> 0 then c else compare_okeys oa ob) subs;
-    let key = match key with Some k -> k | None -> (fun (k, _, _) -> k) subs.(0) in
-    let items = Array.map (fun (_, _, it) -> it) subs in
-    let x0, y0, x1, y1 = Array.fold_left (fun (a, b, c, d) it ->
-        let x, y, w, h = item_box it in
-        if w <= 0 || h <= 0 then (a, b, c, d) else (min a x, min b y, max c (x + w), max d (y + h)))
-        (max_int, max_int, min_int, min_int) items in
     Buf.truncate o.items_ m.mi;
     Buf.truncate o.zkeys_ m.mi;
     Buf.truncate o.okeys_ m.mi;
-    if x1 > x0 && y1 > y0 then begin
-      Buf.add_last o.items_ (Group { m = [| 1.; 0.; 0.; 1.; 0.; 0. |]; items; gx = x0; gy = y0; gw = x1 - x0; gh = y1 - y0;
-                                          clip = None; round = Some rr; sticky = None; mask = None });
-      Buf.add_last o.okeys_ okey0; Buf.add_last o.zkeys_ key
-    end
+    (* subs.(a) .. subs.(b - 1), one group at [key] *)
+    let emit key a b =
+      let part = Array.sub subs a (b - a) in
+      let _, ok0, _ = part.(0) in
+      let okey0 = Array.fold_left (fun k (_, ok, _) -> if compare_okeys ok k < 0 then ok else k) ok0 part in
+      let items = Array.map (fun (_, _, it) -> it) part in
+      let x0, y0, x1, y1 = Array.fold_left (fun (a, b, c, d) it ->
+          let x, y, w, h = item_box it in
+          if w <= 0 || h <= 0 then (a, b, c, d) else (min a x, min b y, max c (x + w), max d (y + h)))
+          (max_int, max_int, min_int, min_int) items in
+      if x1 > x0 && y1 > y0 then begin
+        Buf.add_last o.items_ (Group { m = [| 1.; 0.; 0.; 1.; 0.; 0. |]; items; gx = x0; gy = y0; gw = x1 - x0; gh = y1 - y0;
+                                            clip = None; round = Some rr; sticky = None; mask = None });
+        Buf.add_last o.okeys_ okey0; Buf.add_last o.zkeys_ key
+      end in
+    let count = Array.length subs in
+    match key with
+    | Some key -> emit key 0 count
+    | None ->
+      (* (at the level itself, not at its lowest item's: a context's
+         background there is below it) *)
+      let depth = List.length o.zctx in
+      let level i = let k, _, _ = subs.(i) in Option.value (List.nth_opt k depth) ~default:(0, 0) in
+      let a = ref 0 in
+      for i = 1 to count do
+        if i = count || level i <> level !a then (emit (o.zctx @ [ level !a ]) !a i; a := i)
+      done
   end
 
 (* a sticky box: what it emitted since [m], one Group (its items in
@@ -3034,11 +3054,11 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
      rounded box *)
   (match outer with
    | Some rr when st.overflow_clip ->
-     (* (a positioned box's group at its own place: at its lowest item's,
-        a stacking context's background, it went under the positioned
+     (* (a stacking context's group at its own place: at its lowest item's,
+        its background, it went under the positioned
         boxes before it in the tree, a YouTube Short's video under its
         thumbnail, mynos-9d95) *)
-     round_group ?key:(if level <> None then Some o.zkey else None) o start { rr with rx = rr.rx + rdx; ry = rr.ry + rdy }
+     round_group ?key:(if context then Some o.zkey else None) o start { rr with rx = rr.rx + rdx; ry = rr.ry + rdy }
    | _ -> ());
   if transformed then begin
     o.clip <- clip_out;
