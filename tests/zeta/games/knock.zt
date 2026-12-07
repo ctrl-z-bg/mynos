@@ -1,0 +1,66 @@
+# knock.zt: the topdown's hurt (LIBRARY L13, L21; msxdsl's adventure
+# kit's hero): hp 3 (hearts), hurt safe 20 knock 4.0 for 10 (pushed away
+# from who hit it on the dominant axis, 10 frames without input, and
+# without a change of room: a hit never changes room), on hurt, on die.
+# RIGHT held from the left edge of room 1 (the room 0 beyond it): the
+# spike pushes the hero back to the edge, three times (safe between),
+# the room the same; at hp 0 on die: GAME OVER.
+# frames: 900
+# keys: 300:RIGHT:500
+# expect log: hurt hp 2
+# expect log: knocked room 1 left 1
+# expect log: hurt hp 1
+# expect log: dead hp 0
+# expect log: over
+
+game "Knock" for msx1, msx2, zx48, zx128
+
+tiles bt = txt "blocks_tiles.txt" names "empty wall gem grass" block 16 \
+    palette {'.': black, 'R': dark_red, 'L': light_green, 'g': medium_green, 'G': dark_green}
+
+world level = rooms "knock_rooms.txt" tiles bt top 2:
+    '.': empty
+    '#': wall solid
+    's': spawn Spike
+    '@': spawn Hero
+
+sprite dot color white:
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+
+actor Hero topdown speed 1 sprite dot:
+    walk: u8
+    hp 3
+    hurt safe 20 knock 4.0 for 10
+    on hurt: log "hurt hp {}", hp
+    on die: log "dead hp {}", hp; go Over
+
+actor Spike max 2 sprite dot:
+    harms Hero
+
+scene Play:
+    var was: u8
+    enter:
+        level.start
+    update:
+        if hero.knock_t == 1 and was == 0:
+            was = 1
+            log "knocked room {} left {}", level.cur, hero.x < 8.0
+
+scene Over:
+    enter:
+        log "over"

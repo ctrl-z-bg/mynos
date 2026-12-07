@@ -1,0 +1,61 @@
+# stomp.zt: stomps A [bounce v] [margin m] (LIBRARY L21, msxdsl's
+# hits_from_above): the hero falling onto a walker (overlapping, falling,
+# its feet at most margin + vy into the walker's top) hurts it (its
+# hurt: dying 20 frames, then die) and bounces up; falling onto a spiky,
+# which it does not stomp, it is harmed (a life). The walker harms the
+# hero too: the stomp comes first, in the same test.
+# frames: 700
+# (The spiky scenario holds M from the start: the scene spawns a spiky.)
+# expect log: stomped walker bounce 1 lives 3
+# expect log: walker gone
+# scenario: spiky
+# frames: 700
+# input: 1:M
+# expect log: spiky lives 2
+
+game "Stomp" for msx1, zx48
+
+tiles rooms_t = txt "rooms_tiles.txt" names "empty brick ladder spikes coin platform heart" \
+    palette {'.': black, 'R': dark_red, 'Y': dark_yellow, 'G': gray, 'O': light_yellow, 'C': cyan, 'L': light_red}
+sprite hero_s = txt "rooms_hero.txt" size 16 mirror color light_green
+sprite bat_s = txt "rooms_bat.txt" size 16 color magenta
+
+rules:
+    lives 3
+
+world level = rooms "rooms_rooms.txt" tiles rooms_t top 1:
+    '.': empty
+    '#': brick solid
+    'H': ladder ladder
+    '^': spikes
+    'o': coin
+    '=': platform platform
+    'b': empty
+    '@': spawn Hero
+
+actor Hero platformer speed 1.0 jump -4.0 hitbox (0, 0, 12, 16) sprite hero_s:
+    stomps Walker bounce -3.5 margin 6
+
+actor Walker max 2 body sprite bat_s hitbox (0, 4, 16, 12):
+    harms Hero
+    hurt dying 20
+    on die: log "walker gone"
+
+actor Spiky max 2 body sprite bat_s hitbox (0, 4, 16, 12):
+    harms Hero
+
+scene Play:
+    var t: u16
+    enter:
+        level.start
+        hero.x = 228
+        hero.y = 100
+    update:
+        t += 1
+        if t == 1:
+            if held fire2: spawn Spiky(x = 226, y = 168)
+            else: spawn Walker(x = 226, y = 168)
+        if hero.vy < 0 and t > 2 and t < 200:
+            log "stomped walker bounce {} lives {}", hero.vy <= -3.0, lives
+            t = 200
+        if t == 400: log "spiky lives {}", lives

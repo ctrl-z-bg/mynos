@@ -1,0 +1,79 @@
+# once.zt: a world legend's spawns (LIBRARY L1): `'k': T spawn A(f =
+# v, …) once` (msxdsl's adventure kit's keys, hearts and boss): A born at
+# each entry into the room on tile T, with those fields; with `once` a
+# slot born there and killed (taken) is not born again, as a pickup's
+# tile stays taken. The hero walks over the item (killed: kind 2 logged),
+# into the next room and back: the item is gone, the mark (no once) is
+# born again.
+# frames: 760
+# keys: 300:RIGHT:220 540:LEFT:80
+# expect log: took kind 2 on 140
+# expect log: room 1
+# expect log: back items 0 marks 1
+
+game "Once" for msx1, msx2, zx48, zx128
+
+tiles bt = txt "blocks_tiles.txt" names "empty wall gem grass" block 16 \
+    palette {'.': black, 'R': dark_red, 'L': light_green, 'g': medium_green, 'G': dark_green}
+
+world level = rooms "once_rooms.txt" tiles bt top 2:
+    '.': empty
+    '#': wall solid
+    ',': grass
+    'k': grass spawn Item(kind = 2) once
+    'm': spawn Mark
+    '@': spawn Hero
+
+sprite dot color white:
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+
+actor Hero topdown speed 1 sprite dot:
+    walk: u8
+
+actor Item max 2 sprite dot:
+    kind: u8
+    update:
+        if hits Hero:
+            log "took kind {} on {}", kind, level.tile_at(x, y)
+            kill
+        draw
+
+actor Mark max 2 sprite dot:
+    update: draw
+
+proc count_items() -> u8:
+    let c: u8 = 0
+    for i in Item: c += 1
+    return c
+
+proc count_marks() -> u8:
+    let c: u8 = 0
+    for m in Mark: c += 1
+    return c
+
+scene Play:
+    var was: u8
+    enter:
+        level.start
+    update:
+        if level.cur == 1 and was == 0:
+            was = 1
+            log "room {}", level.cur
+        if level.cur == 0 and was == 1:
+            was = 2
+            log "back items {} marks {}", count_items(), count_marks()

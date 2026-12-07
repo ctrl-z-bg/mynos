@@ -1,0 +1,35 @@
+# scc.zt: SCC music (runtime/scc.asm) on a Konami SCC MegaROM: a song
+# of the five channels, each on a wave (@k, the k-th wave declared); the
+# periods are the SCC's (A of octave 4, 440 Hz: 3579545 / 32 / 440 - 1 =
+# 253), the waves in the SCC's four wave RAMs (channel e's in d's: they
+# share one), the first wave's decay a volume step every 2 frames (8 to 0
+# in 32 frames), each note's last tick silent (articulated: a whole note
+# is 120 frames at T120), then music stop: every channel silent and off.
+# frames: 520
+# expect log: playing
+# expect scc: per 0FD 1FB 000 07E 3F8 vol 8 8 0 8 8 on 1F w -128,-64 112,112 -128,-64 0,32
+# expect scc: per 0FD 1FB 000 07E 3F8 vol 0 8 0 8 8 on 1F
+# expect scc: per 0FD 1FB 000 07E 3F8 vol 0 0 0 0 0 on 1F
+# expect log: stopped
+# expect scc: per 0FD 1FB 000 07E 3F8 vol 0 0 0 0 0 on 00
+
+game "Scc" for msx1, msx2 megarom 128 scc
+
+wave lead = saw decay 2
+wave bass = square
+wave bell = [0, 4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 44, 48, 52, 56, 60, 64, 68, 72, 76, 80, 84, 88, 92, 96, 100, 104, 108, 112, 116, 120, 124]
+
+song tune = scc a: "@0 O4 A1" b: "@1 O3 A1" c: "R1" d: "@2 O5 A1" e: "@2 O2 A1"
+
+var t: u16 = 0
+
+main:
+    screen tiles
+    music tune
+    log "playing"
+    loop:
+        wait frame
+        t += 1
+        if t == 300:
+            music stop
+            log "stopped"

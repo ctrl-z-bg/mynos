@@ -1,0 +1,23 @@
+# Starvein's waves (the same in each stage, the kinds turned by the
+# stage): at, the tiles scrolled; across, where they enter (% of the
+# enemies' range down the screen); n of them, gap frames apart
+at,kind,across,n,gap
+6,dart,30,5,12
+16,dart,70,5,12
+26,spin,40,3,20
+34,pod,50,1,1
+42,dart,50,6,10
+52,spin,75,3,20
+60,dart,25,6,10
+68,pod,25,1,1
+70,pod,75,1,1
+80,dart,70,6,10
+90,spin,50,4,16
+100,dart,35,6,10
+110,pod,50,2,40
+120,spin,30,4,16
+130,dart,60,6,10
+138,pod,30,1,1
+140,pod,70,1,1
+148,dart,40,6,10
+156,spin,65,5,14

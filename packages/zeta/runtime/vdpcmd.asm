@@ -1154,16 +1154,30 @@ rt_img_load_di:
     djnz .l
     ret
 ;@@ zt_img_load_b
-;@deps rt_img_load_di
-; image.load from a MegaROM bank: A = the bank (ASCII16, page 2), the
+;@deps rt_img_load_di zt_bank_vars
+; image.load from a MegaROM bank: A = the bank (page 2; SCC: 8 KB 2A, 2A + 1), the
 ; interrupts off while it is in, then the caller's bank back (rv_bank: a
 ; banked proc's own). The compiler puts it, and rt_img_load_di, in page 1.
 zt_img_load_b:
     di
+;@if SCC
+    add a,a
+    ld (0x9000),a
+    inc a
+    ld (0xB000),a
+;@else
     ld (0x77FF),a
+;@endif
     call rt_img_load_di
     ld a,(rv_bank)
+;@if SCC
+    add a,a
+    ld (0x9000),a
+    inc a
+    ld (0xB000),a
+;@else
     ld (0x77FF),a
+;@endif
     ei
     ret
 ;@endif
@@ -1183,17 +1197,31 @@ zt_line_irq:
 ;@endif
 
 ;@@ zt_spr_load_b
-;@deps zt_spr_load
+;@deps zt_spr_load zt_bank_vars
 ; sprites.load(G) from a MegaROM bank: A = the bank (page 2), HL, BC as
 ; zt_spr_load; the caller's bank back (rv_bank). The compiler puts it, the
 ; loader and rt_vcopy in page 1.
 zt_spr_load_b:
     di
+;@if SCC
+    add a,a
+    ld (0x9000),a
+    inc a
+    ld (0xB000),a
+;@else
     ld (0x77FF),a
+;@endif
     call zt_spr_load
     di
     ld a,(rv_bank)
+;@if SCC
+    add a,a
+    ld (0x9000),a
+    inc a
+    ld (0xB000),a
+;@else
     ld (0x77FF),a
+;@endif
     ei
     ret
 

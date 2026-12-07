@@ -1,0 +1,248 @@
+# lamplighter.zt: Lamplighter, the ZX Spectrum 48K's new game
+# (mynos-3rsx.53.3): a platform arena at night. Glooms drop from the two
+# chimneys and walk the ledges, snuffing the lanterns they pass; moths
+# flutter about. The lamplighter stomps them and lights the lanterns
+# again by touching them; when the last lantern goes out the night takes
+# a life. A wave is over when its creatures are gone: a bonus for each
+# lantern alight. The forms: sprites masked (zxbeam.asm: drawn against
+# the beam, never torn), a world of one room, the ledges one-way
+# platforms, the sky's ink in bands (each tier its colour: a sprite takes
+# the colour of the band it is in, no clash), level.set_tile_at for the
+# lanterns, tick every 2 (25 steps a second). The art is drawn here
+# (lamplighter/: tiles, room, sprites in text).
+# frames: 400
+# keys: 100:SPACE
+# expect log: play wave 1 lit 8
+# expect beam: 0 clusters
+# scenario: run
+# Two waves played: no life lost, the glooms and moths stomped, lanterns
+# lit again (a run found by a beam search over the moves, each state in a
+# fresh machine, replayed from the start).
+# frames: 1600
+# input: 100:SPACE 104: 141:RIGHT 253:SPACE 261:LEFT+SPACE 269:LEFT 285:LEFT+SPACE 301:LEFT 333:LEFT+SPACE 349: 357:RIGHT 365:RIGHT+SPACE 381: 389:LEFT+SPACE 397: 413:LEFT 421:LEFT+SPACE 437:LEFT 445: 453:LEFT+SPACE 461: 469:RIGHT+SPACE 477:RIGHT 485: 493:RIGHT+SPACE 501:RIGHT 557:RIGHT+SPACE 565:RIGHT 573: 581:LEFT 589:RIGHT+SPACE 597:RIGHT 629:RIGHT+SPACE 637:LEFT+SPACE 645: 653:RIGHT+SPACE 661: 669:RIGHT 829:SPACE 837:LEFT+SPACE 845:LEFT 861:LEFT+SPACE 877:LEFT 909:SPACE 925:RIGHT 949: 957:RIGHT+SPACE 973:RIGHT 981: 989:RIGHT 1005:RIGHT+SPACE 1021:RIGHT 1037:RIGHT+SPACE 1045:SPACE 1053:RIGHT 1069:LEFT 1077:RIGHT+SPACE 1085:LEFT 1109:LEFT+SPACE 1125:LEFT 1133:LEFT+SPACE 1141:LEFT 1173:SPACE 1181:LEFT 1189:RIGHT 1197: 1213:LEFT 1237:SPACE 1245: 1261:RIGHT 1269:LEFT 1277:LEFT+SPACE 1285:RIGHT 1309:RIGHT+SPACE 1325:RIGHT 1357:RIGHT+SPACE 1373: 1381:RIGHT+SPACE 1389:RIGHT 1405:
+# expect log: wave 1 clear
+# expect log: wave 2 clear
+# expect log: play wave 3 lit 8
+# expect beam: 0 clusters
+# scenario: over
+# Left alone: the glooms snuff the lanterns, the night takes the lives.
+# frames: 9000
+# keys: 100:SPACE
+# expect log: lives 0
+# scenario: title
+# The title's song on the beeper.
+# frames: 99
+# expect sound: yes
+
+game "Lamplighter" for zx48
+rate native
+tick every 2
+sprites masked
+
+controls:
+    stick move = cursors, joy 1
+    button fire = key space, joy 1 a
+
+# ---------------------------------------------------------------- the art
+tiles night_t = txt "lamplighter/tiles.txt" names "sky ledge_a ledge_b ledge_c ledge_d floor roof lamp_on lamp_off star star2" \
+    palette {'.': black, 'M': magenta, 'C': cyan, 'G': light_green, 'Y': light_yellow, 'R': medium_red, 'L': gray, 'S': light_yellow, 'B': light_blue, 'W': white}
+sprite hero_s = txt "lamplighter/hero.txt" size 16 mirror color white
+sprite gloom_s = txt "lamplighter/gloom.txt" size 16 mirror color white   # 2 frames, then a puff's 2
+sprite moth_s = txt "lamplighter/moth.txt" size 16 color white
+
+# ---------------------------------------------------------------- the sound
+song title_m = mml "lamplighter/title.mml"
+sfx jump_s = tone volume [12, 11, 10, 9, 7, 5, 3] period [180, 160, 140, 125, 112, 100, 90]
+sfx stomp_s = tone volume [15, 13, 11, 9, 6, 3] period [300, 340, 380, 420, 460, 500]
+sfx light_s = tone volume [14, 14, 13, 12, 10, 8, 5, 2] period [71, 71, 53, 53, 45, 45, 40, 40]
+sfx snuff_s = tone volume [13, 11, 9, 7, 5, 3] period [12, 16, 20, 24, 28, 32] noise
+sfx die_s = tone volume [15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2] period [100, 130, 160, 190, 220, 250, 280, 310, 340, 370, 400, 430, 460, 490]
+
+# ---------------------------------------------------------------- the room
+world level = rooms "lamplighter/room.txt" tiles night_t top 2:
+    '.': sky
+    '*': star
+    'x': star2
+    'a': ledge_a platform
+    'b': ledge_b platform
+    'c': ledge_c platform
+    'd': ledge_d platform
+    'f': floor solid
+    'L': roof solid
+    'o': lamp_on
+    '@': sky spawn Hero
+
+const SKY = 128                     # the room's cells: 128 + the sheet's tile
+const LAMP_ON = 135
+const LAMP_OFF = 136
+const STAR = 137
+const LAMPS = 8
+const TOP = 16                      # the room's first line on the screen
+# the sky's ink, a band a tier (the room's rows): magenta, cyan, green,
+# yellow, red; bright, on black
+const BAND: rom u8[] = [attr(3, 0, 1)] * 6 + [attr(5, 0, 1)] * 4 + [attr(4, 0, 1)] * 4 + [attr(6, 0, 1)] * 4 + [attr(2, 0, 1)] * 4
+
+rules:
+    score best top = 2000
+    lives 3 out Over
+
+var wave: u8 = 1
+var lit: u8 = LAMPS
+var to_spawn: u8 = 0                # creatures of the wave still to come
+var spawn_t: u8 = 0
+var side: u8 = 0
+var painted: u8 = 0
+
+hud top:
+    "SCORE" at 0
+    score at 6 digits 5; "0" at 11
+    "WAVE" at 14
+    wave at 19 digits 2
+    tile night_t.lamp_on at 23
+    lit at 25 digits 1
+    "MEN" at 27
+    lives at 31 digits 1
+
+# ---------------------------------------------------------------- the actors
+actor Hero platformer speed 2.0 jump -7.0 cut -2.5 gravity 0.6 fall 6.0 coyote 2 \
+        hitbox (3, 1, 9, 15) sprite hero_s:
+    anims stand 0, walk [1, 2] every 3, air 3
+    stomps Gloom bounce -5.0 margin 6
+    stomps Moth bounce -5.0 margin 6
+    jump sound jump_s
+    dead: u8                        # steps since it died (0: alive)
+    hurt:
+        die_()
+    update:
+        if dead > 0:
+            dying_()
+            return
+        control()
+        relight_()
+    # a dark lantern under the lamplighter lit again
+    proc relight_():
+        if level.tile_at(int(x) + 8, int(y) + 12) == LAMP_OFF:
+            level.set_tile_at(int(x) + 8, int(y) + 12, LAMP_ON)
+            lit += 1
+            score += 5
+            sound light_s priority 1
+    proc die_():
+        if dead == 0:
+            dead = 1
+            vx = 0
+            vy = 0
+            sound die_s priority 3
+            log "dies wave {} lit {}", wave, lit
+    proc dying_():
+        dead += 1
+        if dead == 40:
+            lose life
+            log "lives {}", lives
+            if lives > 0: go Ready
+            return
+        draw frame 4
+
+actor Gloom max 4 body sprite gloom_s hitbox (2, 5, 12, 10):
+    flip: bool = true
+    anims stand [0, 1] every 4, dead [2, 3] every 4
+    moves patrol speed 1.0 turn walls
+    harms Hero
+    hurt dying 8 sound stomp_s
+    score 10
+    update:
+        act_()
+        snuff_()
+        look_()
+    # a lantern alight under it put out
+    proc snuff_():
+        if level.tile_at(int(x) + 8, int(y) + 12) == LAMP_ON:
+            level.set_tile_at(int(x) + 8, int(y) + 12, LAMP_OFF)
+            lit -= 1
+            sound snuff_s priority 2
+
+# moths (from the second wave): they sweep the arena, across and down and
+# up again (a ledge stops them falling), harm, never snuff
+actor Moth max 2 body sprite moth_s hitbox (2, 3, 12, 8):
+    anims stand [0, 1] every 2, dead [2, 3] every 4
+    moves wave vx 1.5 period 128 vy 1.0 period 128 bounce walls
+    harms Hero
+    hurt dying 8 sound stomp_s
+    score 15
+    update:
+        act_()
+        look_()
+
+# ---------------------------------------------------------------- the scenes
+screen Title music title_m:
+    text center 5, "LAMPLIGHTER"
+    text 9, 8, "TOP"
+    number 13, 8, top digits 5
+    text 18, 8, "0"
+    text 3, 12, "THE GLOOMS PUT OUT THE LAMPS"
+    text 3, 13, "STOMP THEM, LIGHT THE LAMPS"
+    text 5, 16, "CURSORS WALK  SPACE JUMP"
+    blink 10, 20, "PUSH SPACE" every 8
+    on fire:
+        new game
+        wave = 1
+        go Ready
+
+screen Ready:
+    text 12, 10, "WAVE"
+    number 17, 10, wave digits 2
+    text 13, 13, "MEN"
+    number 17, 13, lives digits 1
+    after 50: go Play
+
+scene Play:
+    enter:
+        level.start
+        lit = LAMPS
+        to_spawn = 2 + wave * 2
+        spawn_t = 25
+        painted = 0
+        log "play wave {} lit {}", wave, lit
+    update:
+        if painted < 4:
+            painted += 1
+            if painted == 4: paint_bands()
+        if hero.dead != 0: return
+        if lit == 0:
+            hero.die_()
+            return
+        spawn_()
+        if to_spawn == 0 and Gloom.count == 0 and Moth.count == 0:
+            score += u16(lit) * u16(wave) * 5
+            log "wave {} clear lit {} score {}", wave, lit, score
+            wave += 1
+            go Ready
+
+# the creatures one at a time from the chimneys, left and right in turn
+proc spawn_():
+    if to_spawn == 0: return
+    spawn_t -= 1
+    if spawn_t > 0: return
+    spawn_t = 40
+    # every third creature a moth from the second wave
+    let x: u8 = 24
+    if side != 0: x = 216
+    if wave >= 2 and to_spawn % 3 == 0 and Moth.count < 2:
+        spawn Moth(x = x, y = TOP + 16)
+    elif Gloom.count < 4:
+        spawn Gloom(x = x, y = TOP)
+    else: return
+    side ^= 1
+    to_spawn -= 1
+
+# the sky's cells coloured by band (the room drawn first)
+proc paint_bands():
+    for r in 0..22:
+        for c in 0..32:
+            let t: u8 = level.tile_at(c * 8, TOP + r * 8)
+            if t == SKY or t >= STAR: ula.attr(c, r + 2, BAND[r])
+
+screen Over:
+    text 11, 11, "GAME OVER"
+    after 100 or fire after 25: go Title
+
+flow Title -> Ready -> Play
