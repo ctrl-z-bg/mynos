@@ -19,8 +19,8 @@ stage=$w/stage
 mk=$src/out/tools/v8_gypfiles/d8.target.mk
 defs=$(sed -n '/^DEFS_Release :=/,/^$/p' $mk | grep -o "'-D[^']*'" | tr -d "'" | tr '\n' ' ')
 obj=$src/out/Release/obj
-incs="-I$src/deps/v8 -I$src -I$obj/gen -I$src/deps/v8/third_party/abseil-cpp -I$src/deps/v8/include \
- -I$obj/gen/generate-bytecode-output-root -I$src/deps/v8/third_party/fp16/src/include -I$tree/mynos-lib/include"
+# (V8's own list, ICU's folders among them: make's $(srcdir), $(obj))
+incs="$(sed -n '/^INCS_Release :=/,/^$/p' $mk | grep -o '\-I[^ ]*' | sed "s|\$(srcdir)|$src|; s|\$(obj)|$obj|" | tr '\n' ' ') -I$tree/mynos-lib/include"
 mkdir -p $w/jsd
 eval "$t-g++ -c /mynos/services/js/jsd-v8.cc -o $w/jsd/jsd-v8.o -O2 -pthread -m64 -std=gnu++20 -fno-rtti \
  -fno-exceptions -fno-strict-aliasing -Wall -Wno-unused-parameter $defs $incs"

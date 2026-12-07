@@ -32,6 +32,7 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#include <pthread.h>
 #include <sys/random.h>
 #include <atomic>
 #include <string>
@@ -43,6 +44,10 @@ extern "C" {
 }
 #include "v8.h"
 #include "libplatform/libplatform.h"
+#include "unicode/udata.h"
+/* ICU's data, English's and the root's (node's "small" ICU: linked beside
+   an empty one, and given to ICU by the program: v8_start) */
+extern "C" const char icusmdt78_dat[];
 /* (a private symbol as a JavaScript value: V8's own %CreatePrivateSymbol's
    way, runtime-symbol.cc) */
 #include "src/api/api-inl.h"
@@ -405,13 +410,16 @@ static void rejection(v8::PromiseRejectMessage m)
 
 /* ---- __private: private symbols ---- */
 
+/* a name's symbol: an ordinary one for now. V8's private symbols
+   (%CreatePrivateSymbol's) are looked up on the object alone, never on its
+   prototypes or through a Proxy, where QuickJS's are and the prelude keeps
+   its fields and methods. What an ordinary one lacks: a page can list it
+   (Reflect.ownKeys, getOwnPropertySymbols), and Object.assign and spread
+   copy it. TO SOLVE before jsd-v8 serves pages (mynos-85zk.7): a symbol
+   V8's own-keys pass over, a patch to V8 */
 static Local<v8::Symbol> private_symbol(v8::Isolate * iso, Local<v8::String> name)
 {
-  namespace i = v8::internal;
-  i::Isolate * ii = reinterpret_cast<i::Isolate *>(iso);
-  i::DirectHandle<i::Symbol> s = ii->factory()->NewPrivateSymbol();
-  s->set_description(*v8::Utils::OpenDirectHandle(*name));
-  return v8::Utils::ToLocal(s);
+  return v8::Symbol::New(iso, name);
 }
 
 /* the isolate's private symbol for [name], made if [make] (empty if not) */
@@ -549,6 +557,21 @@ static void html_dda(const v8::FunctionCallbackInfo<Value> & a)
 static void microtask_checkpoint(const v8::FunctionCallbackInfo<Value> & a)
 {
   a.GetIsolate()->PerformMicrotaskCheckpoint();
+}
+
+/* what QuickJS-ng gives every context and V8 leaves to its embedder:
+   performance (now(), in ms since the context was made; timeOrigin) and
+   queueMicrotask; the prelude uses them as it starts, then puts its own in
+   their place */
+static void performance_now(const v8::FunctionCallbackInfo<Value> & a)
+{
+  double t0 = a.Data()->NumberValue(a.GetIsolate()->GetCurrentContext()).FromMaybe(0);
+  a.GetReturnValue().Set(((double)now_us() - t0) / 1000.0);
+}
+static void queue_microtask(const v8::FunctionCallbackInfo<Value> & a)
+{
+  if (a.Length() < 1 || !a[0]->IsFunction()) { throw_type(a.GetIsolate(), "queueMicrotask: a function"); return; }
+  a.GetIsolate()->EnqueueMicrotask(a[0].As<v8::Function>());
 }
 
 /* __random(n): n random bytes (at most 65536), as an ArrayBuffer */
@@ -1122,6 +1145,17 @@ static int new_context(int owner, const char * dom, unsigned int dom_len, Contex
   fn(cx, console, "warn", console_print, rs, false, 1);
   fn(cx, console, "error", console_print, rs, false, 2);
   (void)g->Set(cx, str(iso, "console"), console);
+  {
+    struct timespec w;
+    Local<v8::Object> perf = v8::Object::New(iso);
+    Local<v8::Function> now = v8::Function::New(cx, performance_now, v8::Number::New(iso, (double)now_us())).ToLocalChecked();
+    clock_gettime(CLOCK_REALTIME, &w);
+    now->SetName(str(iso, "now"));
+    (void)perf->Set(cx, str(iso, "now"), now);
+    (void)perf->Set(cx, str(iso, "timeOrigin"), v8::Number::New(iso, w.tv_sec * 1000.0 + w.tv_nsec / 1e6));
+    (void)g->DefineOwnProperty(cx, str(iso, "performance"), perf, v8::DontEnum);
+    fn(cx, g, "queueMicrotask", queue_microtask, rs, false);
+  }
   fn(cx, g, "__random", random_bytes, rs, true);
   fn(cx, g, "__latin1Bytes", latin1_bytes, rs, true);
   fn(cx, g, "__private", private_name, rs, false);
@@ -1408,7 +1442,7 @@ static void run_request(int ch, Context * c, const char * code, unsigned int cle
 
 /* V8 started: at the first request, not at jsd's own start (/disk, where
    the measuring flags are, is not mounted that early) */
-static void v8_start(char * argv0)
+static void v8_start(void)
 {
   static int started;
   if (started) return;
@@ -1430,13 +1464,15 @@ static void v8_start(char * argv0)
       fclose(f);
     }
   }
-  v8::V8::InitializeICUDefaultLocation(argv0);
+  {
+    UErrorCode e = U_ZERO_ERROR;
+    udata_setCommonData(icusmdt78_dat, &e);
+    if (U_FAILURE(e)) mynos_log("jsd: ICU's data refused: %s\n", u_errorName(e));
+  }
   platform = v8::platform::NewSingleThreadedDefaultPlatform();
   v8::V8::InitializePlatform(platform.get());
   v8::V8::Initialize();
 }
-
-static char * prog_name;
 
 static void handle(int ch, int caller, const char * msg, unsigned int len)
 {
@@ -1444,7 +1480,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
   unsigned int n;
   const char * id;
   Context * c;
-  v8_start(prog_name);
+  v8_start();
   wire_reader_init(&r, msg, len);
   id = wire_get_string(&r, &n);
   if (!r.error && n == strlen(WIRE_DESCRIBE) && !memcmp(id, WIRE_DESCRIBE, n) && wire_at_end(&r)) {
@@ -1522,6 +1558,12 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
 static void * serve(void * arg)
 {
   int port = (int)(long)arg;
+  /* (JavaScript's recursion: all of this stack but a megabyte) */
+  pthread_attr_t at;
+  void * base;
+  size_t size;
+  if (pthread_getattr_np(pthread_self(), &at) == 0 && pthread_attr_getstack(&at, &base, &size) == 0 && size > 4 * 1024 * 1024)
+    stack_floor = (uintptr_t)base + 1024 * 1024;
   for (;;) {
     mynos_msg_t * m;
     int caller;
@@ -1539,27 +1581,24 @@ static void * serve(void * arg)
 int main(int argc, char ** argv)
 {
   int port;
-  char * big;
   for (int i = 0; i < MAXCTX; i++) ctxs[i].reset();
-  prog_name = argv[0];
   port = mynos_registryRegister(SERVICE);
   if (port < 0) {
     mynos_log("jsd: cannot register (%d)\n", port);
     return 1;
   }
   mynos_log("jsd: V8 %s, service %s\n", v8::V8::GetVersion(), SERVICE);
+  /* pthreads, not mynos_threadCreate's on a stack of ours (jsd.c's): V8
+     keeps its state in thread-local storage, each thread's own, and its
+     collector scans the stack up to where pthread_getattr_np says it
+     starts (with the other, past its end: jsd killed) */
   {
-    static char wstack[64 * 1024];
-    mynos_threadCreate(watchdog, NULL, wstack + sizeof wstack, 0);
-  }
-  /* (the service on a stack of its own, BIG: V8 told where it ends) */
-  big = (char *)malloc(BIG);
-  if (big) {
-    stack_floor = (uintptr_t)big + 1024 * 1024;
-    if (mynos_threadCreate(serve, (void *)(long)port, big + BIG, 0) >= 0)
+    pthread_t t;
+    pthread_attr_t at;
+    pthread_create(&t, NULL, watchdog, NULL);
+    pthread_attr_init(&at);
+    if (pthread_attr_setstacksize(&at, BIG) == 0 && pthread_create(&t, &at, serve, (void *)(long)port) == 0)
       for (;;) mynos_sleep(60UL * 1000 * 1000);
-    stack_floor = 0;
-    free(big);
   }
   serve((void *)(long)port);
   return 0;
