@@ -15,7 +15,7 @@
    window paints. *)
 
 let usage () =
-  prerr_endline "usage: ariadne [URL] | ariadne --dump URL | ariadne --layout URL [WIDTH] | ariadne --time URL";
+  prerr_endline "usage: ariadne [URL] | ariadne --dump URL | ariadne --layout URL [WIDTH] | ariadne --time URL | ariadne --version";
   exit 2
 
 (* ---- pictures ---- *)
@@ -150,6 +150,7 @@ type loaded = {
   mutable changed_since : (int, unit) Hashtbl.t option;
   mutable unchanged_since : bool;
   mutable relaying : bool;             (* a layout being made in the background *)
+  mutable inval : int;                 (* the layout dropped without the DOM's lock (an element's wheel scroll): counted, a layout made meanwhile not kept *)
   mutable sharing : bool;              (* its scripts' layout the window's while it loads: their changes its restyle's *)
   lcache : Layout.cache;               (* its measurements, kept from one layout to the next *)
   progress : Loader.progress;          (* its requests (its frames' too): asked, answered *)
@@ -558,7 +559,7 @@ let load ?post ?html ?base_url ?framed ?frame ?(tab = 0) ?parent ?agent ?(sandbo
             pics = Hashtbl.create 16; started = Hashtbl.create 16; ended = Hashtbl.create 16; imgs = Hashtbl.create 16; lazy_imgs = Hashtbl.create 4; lazy_index = None; load_waits = ""; relaid = false; anim_dirt = Hashtbl.create 8; hover_dirt = Hashtbl.create 8; anim_last = 0.; el_scroll = Hashtbl.create 4; scrolled = Hashtbl.create 4; scroll_gen = 0; imgs_version = -1; imgs_ins = -1; imgs_view = (0, 0); links = Hashtbl.create 8; links_version = -1; links_ins = -1; reported = Hashtbl.create 16; hurried = Hashtbl.create 16; policies = Hashtbl.create 4;
             sized = 0; laid_sized = 0; console = ""; session = None; js = None; scripts_done = false; attached = false;
             frames_version = -1; frames_scanned = false; load_sent = false; window_loaded = false;
-            closed = false; frames = Hashtbl.create 2; up = frame; tab; last_version = -1; t_relayout = 0.; t_changed = 0.; font_gen = 0; restyle = false; restyled_since = false; changed_since = None; unchanged_since = true; relaying = false; sharing = false; lcache = Layout.new_cache (); progress; settled = false; lh = 0;
+            closed = false; frames = Hashtbl.create 2; up = frame; tab; last_version = -1; t_relayout = 0.; t_changed = 0.; font_gen = 0; restyle = false; restyled_since = false; changed_since = None; unchanged_since = true; relaying = false; inval = 0; sharing = false; lcache = Layout.new_cache (); progress; settled = false; lh = 0;
             times = [ "load", ms t0 t1; "decode", ms t1 t2; "parse", ms t2 t3; "css", ms t3 t4 ] } in
   Option.iter (fun f -> f.newest <- Some l) frame;
   (* [early]: the page given to the window now, parsed and styled, before
@@ -1062,6 +1063,10 @@ let rec layout_at l ~width ~height =
      | None, Some s when l.sharing && Dom_api.has_dirt s.Scripts.dom -> l.restyle <- true
      | _ -> ());
     let t0 = now () in
+    (* (dropped meanwhile by the window's thread, without the lock: made
+       but not kept, made again at its next frame) *)
+    let inval0 = l.inval in
+    let keep p = l.laid <- (if l.inval = inval0 then Some (width, p) else None) in
     let styles = Layout.timed "restyle" (fun () -> restyle_at l ~width ~height) in
     (* the scripts' changes restyled nothing, and touched no attribute a
        layout reads, nor the tree: the last layout stands; the nodes they
@@ -1076,7 +1081,7 @@ let rec layout_at l ~width ~height =
       if debug then trace "laid out: the last layout stands (changed by: %s)" (Dom_api.take_changes ());
       (* (the layout of the tree as it is now) *)
       l.last_version <- tree_version l;
-      l.laid <- Some (width, p); p
+      keep p; p
     | _ ->
     l.laid_sized <- Mutex.protect pics_lock (fun () -> l.sized);
     (* the styles kept (pictures' sizes arrived, say): nothing the scripts
@@ -1111,7 +1116,7 @@ let rec layout_at l ~width ~height =
       if now () -. t1 > 1.0 then
         trace "slow layout: %.0f ms, the process's CPU %.0f ms meanwhile; %s" ((now () -. t1) *. 1000.) (cpu *. 1000.) prof
     end;
-    l.laid <- Some (width, p);
+    keep p;
     l.last <- Some p;
     l.last_version <- tree_version l;
     l.relaid <- true;
@@ -1639,6 +1644,9 @@ let realm_frame l (ps : Scripts.session) (node : Dom.node) =
     let old = Mutex.protect frames_lock (fun () -> f.gen <- f.gen + 1; let c = f.child in f.child <- None; c) in
     Option.iter close_page old;
     let c = load ~framed:true ~frame:f ~tab:l.tab ~sandbox ~html:"" ~base_url:l.base "about:blank" in
+    (* (the same initial about:blank, its realm made: its iframe's load
+       event not fired again if it was, mynos-3a9g.58) *)
+    (match old with Some o -> c.load_sent <- o.load_sent | None -> ());
     let s = Scripts.realm_session ~parent:ps ~url:"about:blank" ~width:f.fw ~height:f.fh c.doc in
     s.Scripts.dom.sandbox <- sandbox;
     c.session <- Some s; c.js <- Some s;
@@ -1827,9 +1835,21 @@ let frame_of l (node : Dom.node) =
   let asked = frame_source l node in
   match Hashtbl.find_opt l.frames node.Dom.id with
   | Some f ->
-    if f.asked <> asked then (f.asked <- asked; f.current <- asked; start_frame f);
+    (* (navigated: its new document's load the window's to fire, an
+       about:blank's too) *)
+    let set = Dom_api.iframe_src_set_take node.Dom.id in
+    if f.asked <> asked || (set && asked <> Blank) then
+      (Dom_api.iframe_navigated node.Dom.id; f.asked <- asked; f.current <- asked; start_frame f)
+    else if set then begin
+      (* (about:blank asked again: its document kept, what a script wrote
+         into it at once there, as browsers' about:blank navigation, which
+         completes at once; its load event fired again, by the window) *)
+      Dom_api.iframe_navigated node.Dom.id;
+      Option.iter (fun c -> c.load_sent <- false) (Mutex.protect frames_lock (fun () -> f.child))
+    end;
     f
   | None ->
+    ignore (Dom_api.iframe_src_set_take node.Dom.id);
     let f = { nav = new_nav (); newest = None; asked; current = asked; fbase = l.base; gen = 0; child = None; started = false;
               fscroll = 0; fw = 300; fh = 150; fsized = None; fpage = l; felement = node } in
     Hashtbl.replace l.frames node.Dom.id f;
@@ -2438,7 +2458,7 @@ let set_scroll l (n : Dom.node) x y =
       Hashtbl.replace l.el_scroll n.id (x, y);
       Hashtbl.replace l.scrolled n.id ();
       l.scroll_gen <- l.scroll_gen + 1;
-      l.laid <- None;
+      l.laid <- None; l.inval <- l.inval + 1;
       true
     end
 let () = set_scroll_ref := (fun l n x y -> ignore (set_scroll l n x y))
@@ -2468,6 +2488,7 @@ let rec frames_tick ?top l =
     let gone = Hashtbl.fold (fun id f acc -> if Hashtbl.mem seen id then acc else (id, f) :: acc) l.frames [] in
     List.iter (fun (id, f) ->
         Hashtbl.remove l.frames id;
+        Dom_api.iframe_navigated id;
         Option.iter close_page (Mutex.protect frames_lock (fun () -> f.gen <- f.gen + 1; let c = f.child in f.child <- None; c)))
       gone
   end;
@@ -2508,7 +2529,10 @@ let rec frames_tick ?top l =
         (* its window's load first, then its iframe's, in the parent's page *)
         if c.window_loaded && not c.load_sent then begin
           c.load_sent <- true;
-          Option.iter (fun ps -> ignore (Scripts.event ps f.felement "load")) l.session
+          (* (an initial about:blank's, fired at its iframe's insertion by
+             the script that inserted it: not again, mynos-3a9g.58) *)
+          if not (f.current = Blank && Dom_api.iframe_loaded_at_insertion f.felement.Dom.id) then
+            Option.iter (fun ps -> ignore (Scripts.event ps f.felement "load")) l.session
         end;
         if not c.load_sent then all_loaded := false
       | None -> all_loaded := false) l.frames;
@@ -2600,14 +2624,18 @@ let fetch_fonts () =
           trace "font %s: decoded in %.0f ms" url ((now () -. t0) *. 1000.)) ())) (Fonts.take_wanted ());
   if Fonts.took_arrival () then incr fonts_gen
 
+(* (what changes the styles' inputs or drops the layout: with the DOM's
+   lock alone, as the scripts' changes; a layout behind, relayout_behind,
+   holds it, and would else keep a layout of before, or a cascade see
+   half its inputs changed) *)
 let refresh l ~locked =
-  if l.font_gen <> !fonts_gen then begin
+  if locked && l.font_gen <> !fonts_gen then begin
     (* (laid out again; the cache sees which elements' font changed) *)
     l.font_gen <- !fonts_gen; l.laid <- None;
     Option.iter (fun s -> s.Scripts.laid <- None) l.session
   end;
   (match l.laid with
-   | Some (_, p) when p.unsized <> [] && now () -. l.t_relayout > 1.
+   | Some (_, p) when locked && p.unsized <> [] && now () -. l.t_relayout > 1.
                       && Mutex.protect pics_lock (fun () -> l.sized) <> l.laid_sized ->
      l.t_relayout <- now (); l.laid <- None
    | _ -> ());
@@ -3454,7 +3482,8 @@ let window first =
       fetch_height := box_h - 2;
       fetch_fonts ();
       mark "before anim";
-      anim_tick st.shown ~top:!offset ~view_h:box_h;
+      (* (with the lock: a layout behind restyles, refresh) *)
+      if locked then anim_tick st.shown ~top:!offset ~view_h:box_h;
       (* (a video playing: its pictures drawn as mediad shows them) *)
       Gui.set_tick (if Media_element.videos_playing () then Some (if !vd_covering then 0.1 else 0.02) else None);
       if video_domain then Atomic.set vwindow (Some ui.Gui.window);
@@ -3874,7 +3903,7 @@ let window first =
                        (fun () -> Picture.draw ~opacity:op g (ox + x) yy img)
                  | None -> Picture.draw ~opacity:op g (ox + x) yy img)
               | None -> ())
-          | Control { x; y; w; h; node; font; color; paint; pt; pb } ->
+          | Control { x; y; w; h; node; font; color; paint; pt; pb; wrap } ->
             let sx = ox + x and sy = oy + y in
             if paint && sy + h > vy0 && sy < vy1 && w > 2 && h > 2 && Dom.is_html node "audio" then begin
               incr drawn;
@@ -3912,18 +3941,28 @@ let window first =
                     let colour = if sh.placeholder then 0x757575 else color in
                     match Forms.kind node with
                     | Forms.Area ->
-                      (* lines from the top; the caret at its line's place *)
-                      let lines = String.split_on_char '\n' sh.text in
-                      List.iteri (fun i l ->
-                          draw_string g (sx + 4) (sy + 2 + font.ascent + i * font.line) l colour font) lines;
-                      (match caret with
-                       | Some c ->
-                         let before = shown_prefix node c in
-                         let row = List.length (String.split_on_char '\n' before) - 1 in
-                         let col = match String.rindex_opt before '\n' with
-                           | Some i -> String.sub before (i + 1) (String.length before - i - 1) | None -> before in
-                         Gfx.fill g (sx + 4 + Fonts.width font col) (sy + 2 + row * font.line) 1
-                           (font.ascent + font.descent) color
+                      (* its rows from the top, wrapped at its width
+                         (mynos-3a9g.47); the caret at its row's place (at
+                         a soft wrap: the next row's start, as browsers),
+                         that row kept in sight *)
+                      let rows = Forms.area_rows font ~wrap ~width:(w - 8) sh.text in
+                      let caret_at = match caret with
+                        | Some c when not sh.placeholder ->
+                          let b = String.length (shown_prefix node c) in
+                          let row, start = List.fold_left (fun (r, st) (i, (o, _)) -> if o <= b then (i, o) else (r, st))
+                              (0, 0) (List.mapi (fun i r -> (i, r)) rows) in
+                          let text = snd (List.nth rows row) in
+                          Some (row, Fonts.width font (String.sub text 0 (min (String.length text) (b - start))))
+                        | Some _ -> Some (0, 0)
+                        | None -> None in
+                      let shift = match caret_at with
+                        | Some (row, _) -> max 0 ((row + 1) * font.line - (h - 4))
+                        | None -> 0 in
+                      List.iteri (fun i (_, l) ->
+                          draw_string g (sx + 4) (sy + 2 - shift + font.ascent + i * font.line) l colour font) rows;
+                      (match caret_at with
+                       | Some (row, cx) ->
+                         Gfx.fill g (sx + 4 + cx) (sy + 2 - shift + row * font.line) 1 (font.ascent + font.descent) color
                        | None -> ())
                     | _ ->
                       let base = sy + (h + font.ascent - font.descent) / 2 in
@@ -4701,7 +4740,10 @@ incr frames_painted;
          over a link the hand, over a text field the I-beam *)
       (* :hover (Selectors 4): the element under the pointer, the page's
          and, over a frame, the frame's (the others': none); no popup open *)
-      (let over = if st.popup = None then hit_at ui.Gui.mx ui.Gui.my else None in
+      (* (with the DOM's lock: a layout behind, relayout_behind, restyles
+         with it, and would else see it change midway, the elements it
+         marked dropped, mynos-3a9g.73, .85; the next frame's then) *)
+      if locked then (let over = if st.popup = None then hit_at ui.Gui.mx ui.Gui.my else None in
        set_hover st.shown over;
        let under = match frame_at ui.Gui.mx ui.Gui.my with
          | Some (_, _, _, _, _, c, cp, cox, coy) when over <> None ->
@@ -5162,6 +5204,7 @@ let () =
   Loader.name_thread "ariadne";
   match List.tl (Array.to_list Sys.argv) with
   | [ "--dump"; url ] -> dump url
+  | [ "--version" ] -> print_endline ("Ariadne " ^ Loader.version)
   | [ "--layout"; url ] -> layout_dump url 800
   | [ "--layout"; url; w ] -> layout_dump url (Option.value (int_of_string_opt w) ~default:800)
   | [ "--time"; url ] -> time url

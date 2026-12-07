@@ -44,6 +44,12 @@ let read_progress file =
   | _ -> None
   | exception Sys_error _ -> None
 
+(* how much of [n] (100: percent; a bar's cells or pixels) [got] of
+   [total] bytes is: in floating point, as got * n passes the i386's
+   31-bit integers (mynos-o7ri: 10.4 MB * 100 was -95%) *)
+let part got total n =
+  if total <= 0 then n else int_of_float (float got *. float n /. float total)
+
 let size_text n =
   if n < 1024 then Printf.sprintf "%d B" n
   else if n < 1024 * 1024 then Printf.sprintf "%d KB" ((n + 512) / 1024)

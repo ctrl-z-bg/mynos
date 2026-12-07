@@ -64,6 +64,7 @@ type t = {
   qcache : (string, string list) Hashtbl.t;
   mutable qstamp : int * int;
   mutable parsed : int;                            (* one more at each node the parser inserts *)
+  mutable parsed_iframes : Dom.node list;          (* iframes the parser inserted since its last script, latest first *)
   cookies : (unit -> string) * (string -> unit);   (* document.cookie: read, set (the Loader's jar) *)
   fetch : string list -> string list;              (* a request: the browser's (fetch, XMLHttpRequest) *)
   fetches : (int, string list option ref) Hashtbl.t;   (* requests started: their answers when in *)
@@ -201,7 +202,7 @@ let sandbox_union a b = a @ List.filter (fun f -> not (List.mem f a)) b
 
 let create ?(cookies = ((fun () -> ""), ignore)) ?(fetch = fun _ -> failwith "NetworkError: no network here")
     ?(prefetch = ignore) ?(ready = fun _ -> true) ?(clock = fun () -> 0.) doc =
-  let t = { doc; cookies; fetch; fetches = Hashtbl.create 4; spawn = (fun f -> f ()); gone = false; sleep = ignore; prefetch; prefetch_module = ignore; caret = None; caret_range = None; sel_segments = []; clipboard_read = (fun () -> ""); clipboard_write = ignore; ready; nodes = Hashtbl.create 256; runtime_nodes = Hashtbl.create 256; downloads_asked = []; changed = false; image_state = (fun _ -> [ "1"; "0"; "0" ]); image_pixels = (fun _ -> []); decode_picture = (fun _ -> []); canvases = Hashtbl.create 2; set_scroll = (fun _ _ _ -> ()); images_watched = Hashtbl.create 4; images_restart = Hashtbl.create 4; geometry = no_geometry; version = 0; qcache = Hashtbl.create 64; qstamp = (-1, -1); parsed = 0; loading_restyled = false;
+  let t = { doc; cookies; fetch; fetches = Hashtbl.create 4; spawn = (fun f -> f ()); gone = false; sleep = ignore; prefetch; prefetch_module = ignore; caret = None; caret_range = None; sel_segments = []; clipboard_read = (fun () -> ""); clipboard_write = ignore; ready; nodes = Hashtbl.create 256; runtime_nodes = Hashtbl.create 256; downloads_asked = []; changed = false; image_state = (fun _ -> [ "1"; "0"; "0" ]); image_pixels = (fun _ -> []); decode_picture = (fun _ -> []); canvases = Hashtbl.create 2; set_scroll = (fun _ _ _ -> ()); images_watched = Hashtbl.create 4; images_restart = Hashtbl.create 4; geometry = no_geometry; version = 0; qcache = Hashtbl.create 64; qstamp = (-1, -1); parsed = 0; parsed_iframes = []; loading_restyled = false;
             navigation = None; target_navs = []; outbox = []; opened = []; activation = neg_infinity; sandbox = []; clock;
             start_worker = (fun _ _ -> failwith "no workers here"); end_worker = ignore; claim_port = ignore;
             ever_active = false; storage = (fun _ -> []); session_storage = (fun _ -> []); submit_request = None;
@@ -807,6 +808,27 @@ let box_of t n =
     List.map string_of_int ([ x; y; w; h ] @ Array.to_list b @ laid)
   | None -> []
 
+(* iframes whose initial about:blank document's load event a script's
+   insertion fired (the HTML Standard's "process the iframe attributes",
+   initialInsertion): the window does not fire that document's again
+   (mynos-3a9g.58). By node id, the process's; its threads' *)
+let iframes_loaded : (int, unit) Hashtbl.t = Hashtbl.create 8
+let iframes_loaded_lock = Mutex.create ()
+let iframe_loaded_at_insertion id = Mutex.protect iframes_loaded_lock (fun () -> Hashtbl.mem iframes_loaded id)
+let iframe_navigated id = Mutex.protect iframes_loaded_lock (fun () -> Hashtbl.remove iframes_loaded id)
+let iframe_loaded id = Mutex.protect iframes_loaded_lock (fun () -> Hashtbl.replace iframes_loaded id ())
+(* iframes whose src or srcdoc a script set, to the value it had too: the
+   window navigates them again (the HTML Standard processes the iframe
+   attributes whenever one is set) *)
+let iframes_src_set : (int, unit) Hashtbl.t = Hashtbl.create 8
+let iframe_src_set_take id =
+  Mutex.protect iframes_loaded_lock (fun () -> let m = Hashtbl.mem iframes_src_set id in Hashtbl.remove iframes_src_set id; m)
+(* its document the initial about:blank: no srcdoc, a src none, empty or
+   about:blank (the window's Blank) *)
+let iframe_blank (n : Dom.node) =
+  Dom.attr n "srcdoc" = None
+  && (match Dom.attr n "src" with Some s -> let s = String.trim s in s = "" || s = "about:blank" | None -> true)
+
 let rec call_ t op (args : string list) : string list =
   let h n = [ handle t n; type_tag n; node_name n ] in
   let opt = function Some n -> h n | None -> [] in
@@ -1167,6 +1189,14 @@ let rec call_ t op (args : string list) : string list =
        Standard's "update the image data") *)
     let k = String.lowercase_ascii k in
     if (k = "src" || k = "srcset") && Dom.is_html e "img" then Hashtbl.replace t.images_watched e.id e;
+    (* an iframe's: navigated again, even to the URL it has (srcdoc
+       first: a src set under one changes nothing) *)
+    let rec root (x : Dom.node) = match x.parent with Some p -> root p | None -> x in
+    if (k = "srcdoc" || (k = "src" && Dom.attr e "srcdoc" = None)) && Dom.is_html e "iframe"
+       && (match (root e).kind with Dom.Document _ -> true | _ -> false) then begin
+      Mutex.protect iframes_loaded_lock (fun () -> Hashtbl.replace iframes_src_set e.id ());
+      if same then changed ()
+    end;
     []
   (* (an img's state, its pixels: its document's page's, which fetched its
      picture, the asking realm's or another of its agent) *)
@@ -1421,6 +1451,7 @@ let rec call_ t op (args : string list) : string list =
     let names = if ty = 1 || ty = 11 then call_ t "namedProps" [ c ] else [] in
     string_of_int (List.length scripts / 3) :: scripts @ names
   | "remove", [ n ] -> Nodes.remove (node t n); changed (); []
+  | "iframeLoaded", [ n ] -> iframe_loaded (node t n).Dom.id; []
   (* ---- mutation observers (§4.3): options as flags (c a d s A D: childList,
      attributes, characterData, subtree, attributeOldValue,
      characterDataOldValue; x: shadow-including, the custom element
@@ -2001,6 +2032,7 @@ let mark_dirt ?old t op args =
    its new child alone, the others are) *)
 let parsed_insert t (p : Dom.node) (c : Dom.node) =
   t.parsed <- t.parsed + 1;
+  if Dom.is_html c "iframe" then t.parsed_iframes <- c :: t.parsed_iframes;
   (match c.kind with Dom.Element _ -> Hashtbl.replace t.dirt c.id c | _ -> ());
   if Hashtbl.mem t.check p.id then
     (match c.kind with Dom.Element _ -> Hashtbl.replace t.check c.id c | _ -> ())
