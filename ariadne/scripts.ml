@@ -870,7 +870,17 @@ let eval ?entry s ~name code =
       Hashtbl.replace sources name code);
   let t0 = Unix.gettimeofday () in
   if Dom_api.profiling then ignore (Dom_api.take_op_times ());
-  match (match entry with Some e -> Js.run s.cx e code | None -> Js.eval ~name s.cx code) with
+  let run () = match entry with Some e -> Js.run s.cx e code | None -> Js.eval ~name s.cx code in
+  let run () =
+    let module I = Dom_api.Input_times in
+    if not I.on then run () else begin
+      Atomic.incr I.running;
+      Fun.protect run ~finally:(fun () ->
+          Atomic.decr I.running;
+          I.last_run := Unix.gettimeofday ();
+          I.runs := !I.runs +. (!I.last_run -. t0); incr I.nruns)
+    end in
+  match run () with
   | r ->
     (* a slow one (ARIADNE_DEBUG): its time, and its calls to the page's
        tree (the service's, every page's: those of others too) *)

@@ -1069,7 +1069,12 @@ let rec layout_at l ~width ~height =
        but not kept, made again at its next frame) *)
     let inval0 = l.inval in
     let keep p = l.laid <- (if l.inval = inval0 then Some (width, p) else None) in
+    let module I = Dom_api.Input_times in
+    let in_call = I.on && Atomic.get I.serving = !I.thread () in
     let styles = Layout.timed "restyle" (fun () -> restyle_at l ~width ~height) in
+    if I.on then begin
+      if in_call then (I.forced := !I.forced +. (now () -. t0); incr I.nforced) else I.style := !I.style +. (now () -. t0)
+    end;
     (* the scripts' changes restyled nothing, and touched no attribute a
        layout reads, nor the tree: the last layout stands; the nodes they
        changed (None: anything may have) *)
@@ -1099,6 +1104,7 @@ let rec layout_at l ~width ~height =
     let p = Layout.timed "layout" (fun () ->
         Layout.layout ~cache:l.lcache ?changed:!changed ~scroll_of ~image:(pic_size l) ~natural:(pic_natural l) ~width ~height styles l.doc) in
     let cpu = Sys.time () -. cpu0 in
+    if I.on then (let r = if in_call then I.forced else I.layout in r := !r +. (now () -. t1));
     let real, dry, meas = Layout.take_stats () in
     let replayed = !Layout.stats_replayed and dry_replayed = !Layout.stats_dry_replayed in
     Layout.stats_replayed := 0; Layout.stats_dry_replayed := 0;
@@ -2679,6 +2685,58 @@ let input_queue : [ `Move of int * int * int | `Down of int * int * int * int * 
                   | `Key of string | `KeyUp of string ] list ref = ref []
 let push_input e = if List.length !input_queue < 400 then input_queue := !input_queue @ [ e ]
 
+(* ARIADNE_INPUT: each key and each click (its release), from the frame
+   that had it to the first frame painted once the page's scripts had it,
+   and to the last one before 0.4 s of quiet (or the next input, or 8 s);
+   what it took meanwhile (Dom_api.Input_times), in the kernel's log *)
+module Input_log = struct
+  module I = Dom_api.Input_times
+  type entry = { kind : string; at : float; mutable given : float; mutable first : float; mutable last : float;
+                 mutable frames : int; at_first : (string * float) list ref; before : (string * float) list }
+  let cur : entry option ref = ref None
+  let count = ref 0
+  let sums () = [ "scripts", !I.runs; "runs", float !I.nruns; "calls", !I.calls; "ncalls", float !I.ncalls; "style", !I.style;
+                  "layout", !I.layout; "forced", !I.forced; "nforced", float !I.nforced; "paint", !I.paint ]
+  let tell e why =
+    let ms x = (x -. e.at) *. 1000. in
+    let now_ = sums () in
+    let part l =
+      let d k = List.assoc k l -. List.assoc k e.before in
+      let m k = d k *. 1000. in
+      Printf.sprintf "scripts %.0f ms (%.0f runs), tree calls %.0f ms (%.0f; %.0f forced layouts %.0f ms), style %.0f, layout %.0f, paint %.0f ms"
+        (Float.max 0. (m "scripts" -. m "calls")) (d "runs") (m "calls") (d "ncalls") (d "nforced") (m "forced") (m "style") (m "layout") (m "paint") in
+    let log m = Mynos.log ("input: " ^ m ^ "\n") in
+    log (Printf.sprintf "%d %s: first change %s, settled %s (%d frames, %s)" !count e.kind
+           (if e.first > 0. then Printf.sprintf "%.0f ms" (ms e.first) else "none")
+           (if e.last > 0. then Printf.sprintf "%.0f ms" (ms e.last) else "-") e.frames why);
+    if e.first > 0. then log (Printf.sprintf "%d   to the first change: %s" !count (part !(e.at_first)));
+    log (Printf.sprintf "%d   in all: %s" !count (part now_));
+    log (Printf.sprintf "%d   calls: %s" !count
+           (String.concat ", " (List.filteri (fun i _ -> i < 8) (I.take_ops ())
+                                |> List.map (fun (op, (n, d)) -> Printf.sprintf "%s %d (%.0f)" op n (d *. 1000.)))))
+  let start kind =
+    if I.on then begin
+      Option.iter (fun e -> tell e "the next input") !cur;
+      incr count;
+      ignore (I.take_ops ());
+      cur := Some { kind; at = Unix.gettimeofday (); given = 0.; first = 0.; last = 0.; frames = 0; at_first = ref []; before = sums () }
+    end
+  let given () = match !cur with Some e when e.given = 0. -> e.given <- Unix.gettimeofday () | _ -> ()
+  (* a frame's end: whether it painted the page *)
+  let frame painted =
+    match !cur with
+    | None -> ()
+    | Some e ->
+      let t = Unix.gettimeofday () in
+      if painted && e.given > 0. then begin
+        e.frames <- e.frames + 1; e.last <- t;
+        if e.first = 0. then (e.first <- t; e.at_first := sums ())
+      end;
+      let quiet = Float.max e.at (Float.max e.last (if Atomic.get I.running > 0 then t else !I.last_run)) in
+      if t -. quiet > 0.4 then (tell e "quiet"; cur := None)
+      else if t -. e.at > 8. then (tell e "still busy after 8 s"; cur := None)
+end
+
 (* a mask that covers all of a w x h box (a translucent fill: drawn with
    its alpha as the opacity); the last few kept *)
 let full_masks : ((int * int) * Gfx.mask) list ref = ref []
@@ -3186,6 +3244,7 @@ let window first =
       let locked = Mutex.try_lock Scripts.dom_lock in
       Fun.protect ~finally:(fun () -> if locked then Mutex.unlock Scripts.dom_lock) (fun () ->
       let t_frame = now () in
+      let painted0 = !frames_painted + !frames_damaged in
       if debug then frame_marks := [ ("start", Unix.gettimeofday ()) ];
       (* ARIADNE_DUMP=path:seconds: the shown page's layout as last made,
          written to path that long after the start (a page as its timers
@@ -3563,6 +3622,7 @@ let window first =
                push (`Down (px, py, button, b0 lor bit, max 1 ui.Gui.clicks))
              end else if b land bit = 0 && b0 land bit <> 0 then begin
                move_to mx my b0;
+               if button = 0 then Input_log.start "click";
                push (`Up (mx, my, button, b0 land (lnot bit), max 1 ui.Gui.clicks))
              end) [ (1, 0); (2, 2); (4, 1) ];
        move_to mx my b;
@@ -3577,7 +3637,7 @@ let window first =
       let page_keys = ui.Gui.field <> 1 && st.popup = None && (st.shown.session <> None || st.focus <> None) in
       let queued_keys = page_keys && st.shown.session <> None in
       if queued_keys then begin
-        List.iter (fun k -> push_input (`Key k)) (!held_keys @ ui.Gui.keys);
+        List.iter (fun k -> Input_log.start "key"; push_input (`Key k)) (!held_keys @ ui.Gui.keys);
         List.iter (fun k -> push_input (`KeyUp k)) (!held_released @ ui.Gui.released);
         held_keys := []; held_released := []; ui.Gui.keys <- []
       end;
@@ -3624,7 +3684,8 @@ let window first =
              | `Key k ->
                let ks = key_scripts () in
                if debug then trace "key %S to the scripts of %s (session %d)" k ks.Scripts.origin ks.Scripts.sid;
-               if not (Scripts.key ks ~kind:"down" k ~repeat:false) then typed_now := !typed_now @ [ k ]
+               if not (Scripts.key ks ~kind:"down" k ~repeat:false) then typed_now := !typed_now @ [ k ];
+               Input_log.given ()
              | `KeyUp k -> ignore (Scripts.key (key_scripts ()) ~kind:"up" k ~repeat:false)
              | `Move (x, y, bs) ->
                let ins = inside x y in
@@ -3653,7 +3714,8 @@ let window first =
              | `Up (x, y, button, bs, detail) ->
                (match route x y with
                 | Some (rs, t, cx, cy) ->
-                  ignore (Scripts.pointer rs ~kind:"up" t ~x:cx ~y:cy ~button ~buttons:bs ~detail ~mods:"")
+                  ignore (Scripts.pointer rs ~kind:"up" t ~x:cx ~y:cy ~button ~buttons:bs ~detail ~mods:"");
+                  if button = 0 then Input_log.given ()
                 | None ->
                   if !pointer_inside then
                     ignore (Scripts.pointer s ~kind:"up" None ~x:(x - box_x) ~y:(y - box_y) ~button ~buttons:bs ~detail ~mods:"")))
@@ -5162,6 +5224,10 @@ incr frames_painted;
         end
       end;
       frames_time := !frames_time +. (now () -. t_frame);
+      if Dom_api.Input_times.on then begin
+        Dom_api.Input_times.paint := !Dom_api.Input_times.paint +. (now () -. t_paint);
+        Input_log.frame (!frames_painted + !frames_damaged <> painted0)
+      end;
       mark "end";
       if debug && now () -. t_frame > 0.15 then begin
         let l = List.rev !frame_marks in
@@ -5222,6 +5288,7 @@ let windowed f =
 
 let () =
   Loader.name_thread "ariadne";
+  Dom_api.Input_times.thread := (fun () -> Thread.id (Thread.self ()));
   match List.tl (Array.to_list Sys.argv) with
   | [ "--dump"; url ] -> dump url
   | [ "--version" ] -> print_endline ("Ariadne " ^ Loader.version)
