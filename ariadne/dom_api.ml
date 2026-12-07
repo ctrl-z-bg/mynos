@@ -2215,7 +2215,7 @@ let call_timed t op args =
    for the tree's calls in them), in those calls (and how many), in styles
    and layouts, the window's and those a call forced, in painting *)
 module Input_times = struct
-  let on = Sys.getenv_opt "ARIADNE_INPUT" <> None
+  let on = Sys.getenv_opt "ARIADNE_INPUT" <> None || Sys.getenv_opt "ARIADNE_PHASES" <> None
   let runs = ref 0. and nruns = ref 0 and calls = ref 0. and ncalls = ref 0
   let style = ref 0. and layout = ref 0. and forced = ref 0. and nforced = ref 0 and paint = ref 0.
   (* the last run's end; the runs under way *)

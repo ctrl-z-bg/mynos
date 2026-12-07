@@ -838,6 +838,8 @@ let style_check = Sys.getenv_opt "ARIADNE_STYLE_CHECK" <> None
 (* the screen's size, displayd's (Display.Info), once known *)
 let screen_size : (int * int) option ref = ref None
 
+let tally = Sys.getenv_opt "ARIADNE_PHASES" <> None
+let tally_hook : (string -> float -> unit) ref = ref (fun _ _ -> ())
 let restyle_at l ~width ~height =
   view_height l height;
   let changed = ref None and unchanged = ref false in
@@ -1031,6 +1033,14 @@ let restyle_at l ~width ~height =
                (Hashtbl.length animated) (Style.sheets_use_has (List.rev l.sheets)) (String.concat "; " !Style.last_recheck_diffs)
            | None -> ());
         if debug && !Style.profiling then trace "cascade profile: %s" !Style.last_profile;
+        if tally then begin
+          let kind = if prev = None then "whole" else if not same then "sheets" else "part" in
+          let add k t = !tally_hook ("restyle " ^ kind ^ " " ^ k) t in
+          add "sheets" ((ts1 -. ts0) *. 1000.); add "before" ((tc0 -. ts1) *. 1000.);
+          List.iter (fun (n, t) -> add ("compute " ^ n) t) !Style.phases;
+          add "compute" ((tc1 -. tc0) *. 1000.); add "after" ((now () -. tc1) *. 1000.);
+          !tally_hook ("restyle " ^ kind ^ " ELEMENTS computed") (float (snd !Style.last_counts) /. 1000.)
+        end;
         (* (a restyle of 3 ms or more: where its time went) *)
         if debug && now () -. ts0 >= 0.003 then
           trace "restyle phases: sheets %.1f, before %.1f, compute %.1f (%s), after %.1f ms"
@@ -1052,6 +1062,22 @@ let restyle_at l ~width ~height =
 (* its scripts' tree's version (-1: none): what a layout is of *)
 let tree_version l = match l.session, l.js with Some s, _ | None, Some s -> s.Scripts.dom.version | None, None -> -1
 
+(* ARIADNE_PHASES: what restyles and layouts cost, by phase, added up and
+   told every 10 s (the trace's line a step doubles what it times) *)
+let tallies : (string, int * float) Hashtbl.t = Hashtbl.create 32
+let tally_told = ref 0.
+let tally_lock = Mutex.create ()
+let tally_add k ms = Mutex.protect tally_lock (fun () ->
+    let n, t = Option.value (Hashtbl.find_opt tallies k) ~default:(0, 0.) in Hashtbl.replace tallies k (n + 1, t +. ms))
+let () = if tally then (tally_hook := tally_add; Style.prof_clock := Unix.gettimeofday; Layout.phase_clock := Unix.gettimeofday)
+let tally_tell () =
+  if tally && now () -. !tally_told >= 10. then begin
+    tally_told := now ();
+    let l = Mutex.protect tally_lock (fun () -> let l = List.of_seq (Hashtbl.to_seq tallies) in Hashtbl.reset tallies; l) in
+    List.iter (fun (k, (n, t)) -> if t >= 1. then Mynos.log (Printf.sprintf "phase %s: %d, %.0f ms\n" k n t))
+      (List.sort (fun (_, (_, a)) (_, (_, b)) -> compare b a) l)
+  end
+
 let rec layout_at l ~width ~height =
   view_height l height;
   match l.laid with
@@ -1070,7 +1096,7 @@ let rec layout_at l ~width ~height =
     let inval0 = l.inval in
     let keep p = l.laid <- (if l.inval = inval0 then Some (width, p) else None) in
     let module I = Dom_api.Input_times in
-    let in_call = I.on && Atomic.get I.serving = !I.thread () in
+    let in_call = (I.on || tally) && Atomic.get I.serving = !I.thread () in
     let styles = Layout.timed "restyle" (fun () -> restyle_at l ~width ~height) in
     if I.on then begin
       if in_call then (I.forced := !I.forced +. (now () -. t0); incr I.nforced) else I.style := !I.style +. (now () -. t0)
@@ -1104,6 +1130,11 @@ let rec layout_at l ~width ~height =
     let p = Layout.timed "layout" (fun () ->
         Layout.layout ~cache:l.lcache ?changed:!changed ~scroll_of ~image:(pic_size l) ~natural:(pic_natural l) ~width ~height styles l.doc) in
     let cpu = Sys.time () -. cpu0 in
+    if tally then begin
+      tally_add (if in_call then "LAYOUT forced" else "LAYOUT window") ((now () -. t1) *. 1000.);
+      tally_add (if in_call then "RESTYLE forced" else "RESTYLE window") ((t1 -. t0) *. 1000.);
+      List.iter (fun (n, t) -> tally_add ("layout " ^ n) t) !Layout.phases
+    end;
     if I.on then (let r = if in_call then I.forced else I.layout in r := !r +. (now () -. t1));
     let real, dry, meas = Layout.take_stats () in
     let replayed = !Layout.stats_replayed and dry_replayed = !Layout.stats_dry_replayed in
@@ -5219,6 +5250,7 @@ incr frames_painted;
         end
       end;
       frames_time := !frames_time +. (now () -. t_frame);
+      tally_tell ();
       if Dom_api.Input_times.on then begin
         Dom_api.Input_times.paint := !Dom_api.Input_times.paint +. (now () -. t_paint);
         Input_log.frame (!frames_painted + !frames_damaged <> painted0)
