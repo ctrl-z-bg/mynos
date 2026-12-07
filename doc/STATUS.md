@@ -4402,3 +4402,9 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   right edge clipped; `level.set_tile_at`; a room's edge beyond the grid
   is a wall (D9: leaving a one-room world hung the game). Zeta suite
   406 ok.
+- **2026-12-08** — nettools 1.9 on main (not published): Alessandro's
+  two sshd fixes brought from next, where they were 1.6 (mynos-plmg:
+  SFTP sets a file's size, a failed write is said; mynos-8voa: a
+  connection's socket closed once). main and next had each a different
+  1.7; now next differs from main only by sshd's Ctrl-Z, and goes above
+  main's number at each merge.
