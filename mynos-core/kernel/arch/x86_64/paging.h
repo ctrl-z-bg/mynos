@@ -20,7 +20,11 @@
 
 typedef uint64_t pte_t;
 #define PTE_FRAME(E)     ((paddr_t)((E) & 0x000FFFFFFFFFF000ULL))
-#define PTE_FLAGS(E)     ((E) & 0xFFF)
+#define PTE_FLAGS(E)     ((E) & (0xFFFULL | (1ULL << 63)))
+/* never executed: bit 63 (NX), once start.asm turned EFER.NXE on; 0 on a
+   processor without it (arch_pte_nx: arch_init_nx, from EFER) */
+extern pte_t arch_pte_nx;
+#define PF_NX            arch_pte_nx
 #define PAGES_PER_TABLE  512
 
 #define PHYS_TO_VIRT(P)  ((void *)((paddr_t)(P) + DIRECT_MAP))

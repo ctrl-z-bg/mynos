@@ -47,6 +47,9 @@
 #define RG_MAPPED     4   /* given frames, not memory on touch (a device's,
                              the DMA area, the pager's pages): their
                              contents are not dropped (decommit, discard) */
+#define RG_NOWRITE    8   /* never made writable: a file's pages opened
+                             read-only (the pager's), as Linux refuses
+                             PROT_WRITE on them (-EACCES) */
 /* rg_change: the state or the protection left as it is */
 #define RG_KEEP       0xFFFF
 

@@ -269,9 +269,11 @@ int _linux_syscall_mremap(void * old, size_t oldLen) {
   return -12;
 }
 
-/* mprotect (125): a protection for mapped pages, kept in their regions
-   (enforced from the decision's step 3); a reservation (PROT_NONE) given
-   access is committed (doc/decisions/address-space-regions.md) */
+/* mprotect (125): a protection for mapped pages, their regions' and
+   their entries', as Linux's: a reservation (PROT_NONE) given access is
+   committed, committed pages made PROT_NONE keep their contents, a page
+   may be writable and executable at once; a file opened read-only is
+   never made writable (-EACCES) (doc/decisions/address-space-regions.md) */
 int _linux_syscall_mprotect(void * addr, size_t len, int prot) {
   if ((vaddr_t)addr & (PAGE_SIZE - 1)) return -22;
   if (prot & ~(RG_READ | RG_WRITE | RG_EXEC)) return -22;

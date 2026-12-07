@@ -50,11 +50,25 @@ static uint64_t rdmsr(uint32_t msr)
 extern void syscall_entry(void);
 extern uint32_t timerTicks;
 
+/* NX (bit 63 of an entry: never executed), when the processor has it
+   (CPUID 0x80000001, EDX bit 20): paging.h's PF_NX; 0 without it, and no
+   page is kept from running (doc/decisions/address-space-regions.md,
+   choice 4) */
+pte_t arch_pte_nx;
+
 /* the syscall instruction: on (EFER.SCE), its entry, the kernel's code
-   selector, interrupts and the direction flag off on entry */
+   selector, interrupts and the direction flag off on entry; and NX
+   (EFER.NXE), on every processor (each runs this) */
 void arch_init_calls(void)
 {
-  wrmsr(MSR_EFER, rdmsr(MSR_EFER) | 1);
+  uint32_t a, b, c, d;
+  uint64_t efer = rdmsr(MSR_EFER) | 1;
+  __asm__ volatile ("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(0x80000001), "c"(0));
+  if (d & (1u << 20)) {
+    efer |= 1u << 11;
+    arch_pte_nx = (pte_t)1 << 63;
+  }
+  wrmsr(MSR_EFER, efer);
   wrmsr(MSR_STAR, (uint64_t)0x08 << 32);
   wrmsr(MSR_LSTAR, (uint64_t)syscall_entry);
   wrmsr(MSR_FMASK, 0x600);

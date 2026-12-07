@@ -181,6 +181,23 @@ static void buildInitialStack(uint32_t * page, uint32_t topUser,
  */
 
 
+/* the program's page at va: its protection, the union of its segments'
+   (ELF's flags: 4 read, 2 write, 1 execute; 0: no segment's, a page
+   between them); *file: whether a segment has file bytes in it */
+static int pageProt(const Elf32_Phdr * ph, int phnum, uint32_t va, int * file)
+{
+  int i, prot = 0;
+  *file = 0;
+  for (i = 0; i < phnum; i++) {
+    if (ph[i].p_type != PT_LOAD || ph[i].p_memsz == 0) continue;
+    if (va + PAGE_SIZE <= ph[i].p_vaddr || va >= ph[i].p_vaddr + ph[i].p_memsz) continue;
+    prot |= ((ph[i].p_flags & 4) ? RG_READ : 0) | ((ph[i].p_flags & 2) ? RG_WRITE : 0) |
+      ((ph[i].p_flags & 1) ? RG_EXEC : 0);
+    if (va < ph[i].p_vaddr + ph[i].p_filesz) *file = 1;
+  }
+  return prot;
+}
+
 process_descriptor_t * spawnProcess(process_descriptor_t * desc, 
 				    uint32_t * test_start, uint32_t test_len,
 				    char ** argv, char ** envp) {
@@ -271,7 +288,9 @@ process_descriptor_t * spawnProcess(process_descriptor_t * desc,
       if (phdr->p_offset > test_len ||
 	  phdr->p_filesz > test_len - phdr->p_offset ||
 	  phdr->p_vaddr < baseaddr || phdr->p_vaddr > upperLimit ||
-	  phdr->p_memsz > upperLimit - phdr->p_vaddr)
+	  phdr->p_memsz > upperLimit - phdr->p_vaddr ||
+	  /* (a segment with no access: none of ours has one) */
+	  (phdr->p_memsz && !(phdr->p_flags & 7)))
 	return(NULL);
       if (baseaddr == 0) baseaddr=phdr->p_vaddr;
       lastaddr = phdr->p_vaddr+phdr->p_memsz;
@@ -307,8 +326,24 @@ process_descriptor_t * spawnProcess(process_descriptor_t * desc,
   numThreads++;
 
   /* initialize the linear space map */
-  // set the beginning of the space (process code, etc.)
-  rg_insert(&(desc->regions), USERMINPAGE, npages_for_process, RG_COMMITTED, RG_RWX, 0);
+  /* the program: each segment's pages a region with its protection (a
+     page two segments share, both's), the pages between segments none
+     of the program's (doc/decisions/address-space-regions.md, step 3) */
+  {
+    uint32_t runStart = baseaddr, va;
+    int runProt = 0;
+    for (va = baseaddr; ; va += PAGE_SIZE) {
+      int file, prot = va < lastaddr ? pageProt(elf_phdata, elf_ex.e_phnum, va, &file) : 0;
+      if (va >= lastaddr || prot != runProt) {
+	if (runProt)
+	  rg_insert(&(desc->regions), runStart >> 12, (va - runStart) >> 12, RG_COMMITTED,
+		    runProt, 0);
+	runStart = va;
+	runProt = prot;
+      }
+      if (va >= lastaddr) break;
+    }
+  }
   // set the end of linear space as allocated: the stacks, the process
   // info and the page tables mapping (it reserved the right number of
   // pages, but at the very top, above where the stacks are)
@@ -316,7 +351,7 @@ process_descriptor_t * spawnProcess(process_descriptor_t * desc,
      overflow faults instead of writing into a neighbour) */
   rg_insert(&(desc->regions), (ustackBottomAddr >> 12) - 1, 1, RG_RESERVED, 0, 0);
   rg_insert(&(desc->regions), ustackBottomAddr >> 12, (USER_AREA_END - ustackBottomAddr) >> 12,
-	    RG_COMMITTED, RG_RWX, 0);
+	    RG_COMMITTED, RG_READ | RG_WRITE, 0);
   rg_insert(&(desc->regions), USER_AREA_END >> 12, USERMAXPAGE - (USER_AREA_END >> 12) + 1,
 	    RG_RESERVED, 0, RG_KERNEL);
 
@@ -387,11 +422,21 @@ process_descriptor_t * spawnProcess(process_descriptor_t * desc,
 	kmemcpy((char *)pages + (from - chunkBase),
 		(char *)test_start + phdr->p_offset + (from - phdr->p_vaddr), to - from);
     }
-    for (k = 0; k < real; k++)
-      pt[k] = LINEAR_TO_PHYSICAL_ADDRESS(pages + PDPT_ENTRIES * k)
-	| PF_USER | PF_PRESENT | PF_READWRITE;
-    for (; k < n; k++)
-      pt[k] = PF_USER | PF_READWRITE | PF_LOGICAL_PRESENT;
+    /* each page with its segments' protection; a page between segments
+       none (its frame, if it had one, back now) */
+    for (k = 0; k < n; k++) {
+      int file, prot = pageProt(elf_phdata, elf_ex.e_phnum, chunkBase + k * PAGE_SIZE, &file);
+      if (k < real) {
+	if (prot)
+	  pt[k] = LINEAR_TO_PHYSICAL_ADDRESS(pages + PDPT_ENTRIES * k) | PF_PRESENT |
+	    mem_protFlags(prot);
+	else {
+	  pt[k] = 0;
+	  __OS_releasePages(pages + PDPT_ENTRIES * k, 1, 1, 0);
+	}
+      } else
+	pt[k] = prot ? mem_protFlags(prot) | PF_LOGICAL_PRESENT : 0;
+    }
     newPD[pde] = LINEAR_TO_PHYSICAL_ADDRESS(pt) | PF_USER | PF_READWRITE | PF_PRESENT;
     lastPT[pde] = LINEAR_TO_PHYSICAL_ADDRESS(pt) | PF_READWRITE | PF_PRESENT;
     if (real) __OS_releasePages(pages, real, 0, 0);
@@ -575,7 +620,7 @@ uint32_t __OS_residentPages(process_descriptor_t * p) {
     if (!(pde & PF_PRESENT) || isRamdiskPT(pde >> 12)) continue;
     w = __mem_mapFrame(pde >> 12, &unused);
     for (j = 0; j < PDPT_ENTRIES; j++)
-      if ((w[j] & (PF_PRESENT | PF_USER)) == (PF_PRESENT | PF_USER)) n++;
+      if (HAS_FRAME(w[j]) && (w[j] & PF_USER)) n++;
   }
   __mem_unmapFrame(saved);
   return n;
@@ -633,7 +678,7 @@ void __OS_freeSpaceFrames(uint32_t pdFrame, uint32_t mirrorFrame) {
     if (!(pde & PF_PRESENT) || isRamdiskPT(ptFrame)) continue;
     w = __mem_mapFrame(ptFrame, &unused);
     for (j = 0; j < PDPT_ENTRIES; j++)
-      if (w[j] & PF_PRESENT) {
+      if (HAS_FRAME(w[j])) {
 	/* the page directory is mapped as a page too (top area) */
 	if ((w[j] >> 12) == pdFrame) pdSeen = 1;
 	unsetFrame(w[j] >> 12);
@@ -707,7 +752,8 @@ static uint32_t copy_page_table(uint32_t ptp, uint32_t * ptc) {
 	  __OS_releasePages(pf, 1, 0, 0);
 	} else {   // ok, it's a user page
 	  /* the page is set as cow only if: it's not shared, it's not RO,
-	     it's not already cow */
+	     it's not already cow (a read-only one is shared as it is:
+	     copy-on-write if made writable later, regcalls.c) */
 	  if (!(*pte & PF_SHARED) && (*pte & PF_READWRITE) && !(*pte & PF_COW)) {
 	    *pte |= PF_COW;
 	    *pte = *pte & ~PF_READWRITE;  // to have the fault on write!
@@ -720,6 +766,11 @@ static uint32_t copy_page_table(uint32_t ptp, uint32_t * ptc) {
 	}
       } else  // logical allocated
 	ptc[i] = flags;
+    } else if (IS_NOACCESS_ENTRY(*pte)) {
+      /* a page with no access: its frame shared, one more reference (made
+	 writable later, copy-on-write then: regcalls.c) */
+      ptc[i] = *pte;
+      pmem_set((*pte) >> 12);
     } else if (IS_PAGER_ENTRY(*pte))
       ptc[i] = *pte;   /* the external pager's: the child asks it too */
     else

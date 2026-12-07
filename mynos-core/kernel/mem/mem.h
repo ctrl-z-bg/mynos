@@ -45,7 +45,12 @@
    whether the region may be written */
 #define PF_PAGER           PF_SHARED
 #define IS_PAGER_ENTRY(E) \
-  (((E) & (PF_PRESENT | PF_PAGER | PF_LOGICAL_PRESENT | PF_COW)) == PF_PAGER)
+  (((E) & (PF_PRESENT | PF_PAGER | PF_LOGICAL_PRESENT | PF_COW | PF_NOACCESS)) == PF_PAGER)
+/* an entry not present that keeps its frame: a page of a region with no
+   access (PROT_NONE), its contents kept until access comes back. The
+   processor ignores a non-present entry's other bits: bit 8 (global, in
+   a present one; never set in a process's) marks it */
+#define PF_NOACCESS        0x100
 #define PF_PRESENT         0x1
 #define PF_ACCESSED        0x20     /* set by the processor at a use */
 #define PF_DIRTY           0x40     /* set by the processor at a write */
@@ -55,6 +60,12 @@
 #define PF_DEVICE          0x0
 #define PF_UNCACHED        0x0
 #endif
+
+/* a page with no access that keeps its frame (PF_NOACCESS), and an
+   entry that holds a frame (present, or such a page): what frees, copies
+   and counts a process's frames looks for */
+#define IS_NOACCESS_ENTRY(E) (((E) & (PF_PRESENT | PF_NOACCESS)) == PF_NOACCESS)
+#define HAS_FRAME(E)       (((E) & PF_PRESENT) || IS_NOACCESS_ENTRY(E))
 
 /* this is used to allocate kernel pages in user space */
 #define PF_SUPERVISOR_IN_USER_SPACE 0x1000
@@ -135,6 +146,11 @@ void __mem_allocateOnUse(vaddr_t addr);
    kernel's own uses of a process's pages, without a touch (IPC's page
    transfer, the pager); NULL if the page is none of the process's */
 pte_t * __mem_userPage(vaddr_t addr);
+/* a process's page's bits for a region's protection (RG_READ, RG_WRITE,
+   RG_EXEC, not none): PF_USER, PF_READWRITE, PF_NX */
+pte_t mem_protFlags(int prot);
+/* may the current process send its page (IPC), shared or not? */
+int __mem_sendablePage(uint32_t page, int shared);
 
 /* Pointers from processes. The user part of a process's linear space runs
    from USERMINPAGE to the bottom of its kernel stack (process.c: the

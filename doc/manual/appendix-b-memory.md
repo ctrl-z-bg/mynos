@@ -232,10 +232,51 @@ list that pointed into freed memory").
 | `mynos_regionRelease(addr, size)` | pages given back, any part of a region, every page in one |
 
 A reservation of any size costs one entry of the map: 8 GB reserved (as
-V8 reserves its heap) take no memory and no page table. **Protections**
-(read, write, execute) are kept in the map but not enforced yet: every
-committed page is read-write, as before the regions; enforcing them, and
-no-execute, is the decision's step 3.
+V8 reserves its heap) take no memory and no page table.
+
+**Protections** (read, write, execute, or none) are the region's, and
+its pages' entries follow them (the decision's step 3, December 2026):
+
+- **Read-only:** a write ends the process; a system call's write there
+  through `copy_user` fails (-1).
+- **Not executable:** a fetch ends the process. This needs the NX bit on
+  x86-64 (EFER.NXE, on every processor) and UXN on AArch64. The i386's
+  paging has no such bit (PAE's entries have one), so there every
+  readable page can be run.
+- **No access:** a touch ends the process. A page that has contents
+  keeps its frame in an entry that is not present (B.7), and its
+  contents come back with access.
+- **Linux's rules**, so that what runs there runs here: a page may be
+  writable and executable at once when asked for (DOSBox's dynamic core
+  asks; V8 flips its code between read-write and read-execute). Strict
+  W^X, OpenBSD's way, was weighed and left out: it breaks programs that
+  run on Linux. A file opened read-only is never made writable
+  (`RG_NOWRITE`: `MYNOS_ERR_DENY`, Linux's `-EACCES`).
+- **The programs:** each segment of a program is a region with its
+  ELF flags. The text is read-execute, the constants with it, the data
+  and the bss read-write. A page shared by a writable segment and an
+  executable one is both. The pages between segments are none of the
+  program's. The stack is read-write.
+- **Data pages:** the RAM disk, a device's memory, the DMA area, the
+  pager's pages and the pages a message brings are not executable,
+  unless the program makes them so.
+- **Given regions:** a region of given frames (`RG_MAPPED`: a device's,
+  DMA's, a file's through the pager) takes a protection as any other.
+  Its entries keep their device and cache bits, and their dirty bit, so
+  the pager still writes back a page written before it was made
+  read-only. The pager's pages not given yet keep the region's
+  writability in their token.
+
+Making a page executable on AArch64 cleans its frame from the data cache
+and invalidates it in the instruction cache, so a process needs no cache
+instructions of its own. A protection changed takes effect on every
+processor before the call returns, with one TLB flush for the whole
+range (`arch_flush_range`).
+
+A copy-on-write page is always one of a writable region. A protection
+that takes write away drops the mark. One that gives write back makes
+the page writable if its frame is the page's alone, and copy-on-write
+if not (a read-only page is shared as it is by `fork` and by messages).
 
 ## B.6 The kernel heap: kmalloc and kfree
 
@@ -266,19 +307,26 @@ left unset, which zeroed fresh pages had hidden for twenty years (JOURNAL,
 ## B.7 Page table entries and the page fault
 
 A page table entry has three bits for the system (9–11). MyNOS uses all
-three:
+three, and two more of the processor's:
 
 | Bit | Name | Meaning |
 |---|---|---|
 | 11 (`0x800`) | `PF_LOGICAL_PRESENT` | reserved: no frame yet, one on the first access |
 | 10 (`0x400`) | `PF_COW` | copy-on-write: shared, read-only until written |
 | 9 (`0x200`) | `PF_SHARED` | shared on purpose: copy-on-write leaves it alone; in an entry not present, `PF_PAGER`: a page of the external pager (B.14) |
+| 8 (`0x100`), in an entry not present | `PF_NOACCESS` | a page with no access that keeps its frame (B.5); in a present entry, the processor's "global", never set in a process's |
+| 63 (x86-64; UXN, bit 54, on AArch64) | `PF_NX` | never executed (B.5); 0 on the i386 |
+
+What frees, copies and counts a process's frames looks for `HAS_FRAME`:
+present, or `PF_NOACCESS`.
 
 The page fault handler (`_page_fault_handler`, `mem.c`; vector 14, an
 interrupt gate) decides by the entry of the faulting address:
 
 ```
   the external pager's entry, in user mode ──► wait for the pager (B.14)
+  what the page's protection forbids (no access, a fetch from a page
+  never executed, a write on a read-only page),
   page table missing, or entry neither reserved nor copy-on-write
       ├─ fault in user mode ──────────────► the process ends (SIGSEGV)
       ├─ fault at copy_user's instruction ─► the copy returns -1 (B.10)
@@ -631,9 +679,10 @@ from the RAM disk, 10 to 20 µs.
   not that a page it accepts for writing is writable: a system call
   writing into the RAM disk now ends the process (the write faults)
   instead of returning an error.
-- A program's segments are all mapped writable: the text is not
-  protected. `mprotect`'s protections are kept in the regions, not
-  enforced yet (B.5; doc/decisions/address-space-regions.md, step 3).
+- The i386 does not keep data from being run: its two-level paging has
+  no execute bit (B.5). PAE would give it one; that is its own decision.
+- The kernel's own pages are all executable, its data too (NX on them is
+  not done).
 - Program text is not shared between processes running the same program
   (B.12).
 - One processor (mynos-awn): the single kernel window of B.11 assumes

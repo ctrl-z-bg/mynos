@@ -29,6 +29,7 @@
 #include "global.h"
 
 #define RC_ENOMEM (-12)
+#define RC_EACCES (-13)
 #define RC_EFAULT (-14)
 #define RC_EEXIST (-17)
 #define RC_EINVAL (-22)

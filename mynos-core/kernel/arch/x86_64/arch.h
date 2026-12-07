@@ -98,10 +98,27 @@ static inline void arch_flush_page_in(unsigned long space, unsigned long laddr) 
 static inline void arch_flush_page_local(unsigned long laddr) {
   __asm__ volatile ("invlpg (%0)" : : "r"(laddr) : "memory");
 }
+/* npages pages from laddr of the current space changed (a protection,
+   regcalls.c): this processor's translations of them forgotten (page by
+   page if they are few, else all of the process's: CR3 again), and the
+   other processors running the space told once, not once a page */
+static inline void arch_flush_range(unsigned long laddr, unsigned long npages) {
+  unsigned long i;
+  if (npages <= 32)
+    for (i = 0; i < npages; i++)
+      __asm__ volatile ("invlpg (%0)" : : "r"(laddr + (i << 12)) : "memory");
+  else {
+    unsigned long cr3;
+    __asm__ volatile ("movq %%cr3, %0; movq %0, %%cr3" : "=r"(cr3) : : "memory");
+  }
+  if (ncpus > 1) smp_tlb_shootdown(laddr);
+}
 
 /* code the kernel wrote into a page (a program loaded, a copy-on-write
    copy), seen by the instruction fetches: x86's caches are coherent */
 static inline void arch_sync_icache(void * kva, unsigned long len) { (void)kva; (void)len; }
+/* (a frame made executable: regcalls.c; nothing to do on x86) */
+#define arch_sync_icache_frame(F) ((void)(F))
 /* (x86's DMA is coherent: nothing to clean before an uncached mapping) */
 static inline void arch_dma_uncached(unsigned long phys, unsigned long len) { (void)phys; (void)len; }
 

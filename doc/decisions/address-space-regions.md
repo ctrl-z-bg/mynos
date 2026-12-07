@@ -185,12 +185,61 @@ Each step passes the three suites (i386, x86-64, AArch64) before the next.
   before: enforcing them is step 3. `tests/abi` checks each call (45
   checks: 8 GB reserved without memory, V8's decommit, an aligned piece
   trimmed, partial munmap, discard, "don't fork", the native calls).
+- **Step 3**: the protections enforced, by Linux's rules (question 3).
+  Each page's entry follows its region's protection:
+  - **Read-only:** a write ends the process.
+  - **No access:** the frame is kept in an entry that is not present
+    (`PF_NOACCESS`), so the contents come back with access.
+  - **Not executable:** NX (EFER.NXE, on every processor) on x86-64,
+    UXN on AArch64. An instruction fetch shows in the fault's error code
+    on both.
+  - **Changing a protection:** `mprotect` and the native calls rewrite
+    the entries already there, with one TLB flush for the range.
+    Execute given on AArch64 cleans and invalidates the caches for the
+    frame.
+  - **Copy-on-write:** a copy-on-write page is always one of a writable
+    region. Write taken away drops the mark; write given back sets it
+    again where the frame is shared (`fork` and IPC share read-only
+    pages as they are).
+  - **Programs:** the loaders make a region per segment, with its ELF
+    flags: text and constants read-execute, data read-write. The pages
+    between segments are none of the program's, and the stack is
+    read-write.
+  - **Data from the kernel:** the RAM disk, devices, DMA, the pager's
+    pages and IPC's pages are not executable. A file opened read-only
+    is never made writable (`RG_NOWRITE`, `-EACCES`).
+  - **Writable and executable at once:** allowed when asked for. Strict
+    W^X was built first and dropped before it was committed, with its
+    DOSBox patch.
+
+  A gap found on the way: IPC gave the receiver the sender's own entry
+  flags, so a read-only page would have arrived read-only in a writable
+  region. The receiver's flags now come from its own region.
+
+  Checks:
+  - `tests/abi` has 24 more checks (read-only, no access with contents
+    kept, `fork` and protections, the program's text, writable and
+    executable at once, a JIT's write-then-run cycle, data not run).
+    It passes on the three architectures.
+  - The three suites are as step 2's, with `abi` now passing.
+  - DOSBox runs unpatched on its dynamic core.
+  - ScummVM plays its three games (Lure, Beneath a Steel Sky, Flight of
+    the Amazon Queen).
+  - `tests/bench` is the same as step 2's, run alternately on the same
+    host (a fault 0.56-0.63 µs either way).
+
+  Not done: NX on the kernel's own data pages (mynos-c1da), and the OCaml
+  bindings of the native calls.
 
 ## Questions for the owner
 
 1. The map as the authority (choice 1), or reservations only with commits
    filling entries in advance?
 2. The calls' names and their place in appendix B: as proposed?
-3. W^X strict (DOSBox's cache patched), or RWX allowed?
+3. W^X strict (DOSBox's cache patched), or RWX allowed? **Answered
+   (2026-12-07): Linux's rules, RWX allowed when asked for.** What the
+   owner needs is not to break applications: a program that runs on
+   Linux must run here. Strict W^X was built first and dropped before
+   it was committed, with DOSBox's patch.
 4. The i386 without execute protection, said so, or PAE (its own
-   decision)?
+   decision)? **Answered (2026-12-06): without, said so.**

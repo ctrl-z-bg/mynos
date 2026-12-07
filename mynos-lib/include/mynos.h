@@ -229,9 +229,12 @@ int mynos_pagerCopy(int pid, void * addr, void * dst);
 /* REGIONS: the process's memory, a range of pages at a time (native 43;
    doc/manual/appendix-b-memory.md, B.5). A range reserved has its
    addresses and nothing else: no access, no memory; committed, its pages
-   are usable, each a zeroed frame at its first touch. Addresses on a
-   page, sizes rounded up to pages. (Protections are kept, not yet
-   enforced: every committed page is read-write until they are.) */
+   are usable, each a zeroed frame at its first touch, with its
+   protection: read, write, execute, or none (its contents kept until
+   access comes back); writable and executable at once if asked for, as
+   on Linux. A file's pages opened read-only are never made writable:
+   MYNOS_ERR_DENY. The i386 cannot keep a readable page from being run.
+   Addresses on a page, sizes rounded up to pages. */
 #define MYNOS_REGION_RESERVE  0
 #define MYNOS_REGION_COMMIT   1
 #define MYNOS_REGION_DECOMMIT 2

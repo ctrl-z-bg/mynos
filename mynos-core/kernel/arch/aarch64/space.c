@@ -188,13 +188,31 @@ void arch_thread_frame(tss_t * t, uint64_t entry, uint64_t stack, uint64_t x0,
 static void freeSpace(paddr_t top);
 static void unsetFrame(paddr_t f);
 
+/* the program's page at va: its protection, the union of its segments'
+   (ELF's flags: 4 read, 2 write, 1 execute; 0: no segment's, a page
+   between them); *file: whether a segment has file bytes in it */
+static int pageProt(const Elf64_Phdr * ph, int phnum, vaddr_t va, int * file)
+{
+  int i, prot = 0;
+  *file = 0;
+  for (i = 0; i < phnum; i++) {
+    if (ph[i].type != PT_LOAD || ph[i].memsz == 0) continue;
+    if (va + PAGE_SIZE <= ph[i].vaddr || va >= ph[i].vaddr + ph[i].memsz) continue;
+    prot |= ((ph[i].flags & 4) ? RG_READ : 0) | ((ph[i].flags & 2) ? RG_WRITE : 0) |
+      ((ph[i].flags & 1) ? RG_EXEC : 0);
+    if (va < ph[i].vaddr + ph[i].filesz) *file = 1;
+  }
+  return prot;
+}
+
 process_descriptor_t * spawnProcess(process_descriptor_t * desc,
 				    uint32_t * image, uint32_t len,
 				    char ** argv, char ** envp)
 {
   Elf64_Ehdr eh;
   Elf64_Phdr ph[ELF_MAXSEG];
-  uint64_t base = 0, last = 0, fileEnd = 0;
+  uint64_t base = 0, last = 0, runStart = 0;
+  int runProt = 0;
   uint32_t initialStack, i;
   paddr_t top;
   vaddr_t va, ustackTop = USER_AREA_END, ustackBottom;
@@ -222,7 +240,9 @@ process_descriptor_t * spawnProcess(process_descriptor_t * desc,
     if (ph[i].type != PT_LOAD) continue;
     if (ph[i].offset > len || ph[i].filesz > len - ph[i].offset ||
 	ph[i].filesz > ph[i].memsz || ph[i].vaddr < base ||
-	ph[i].vaddr > RAMDISK_BASE || ph[i].memsz > RAMDISK_BASE - ph[i].vaddr)
+	ph[i].vaddr > RAMDISK_BASE || ph[i].memsz > RAMDISK_BASE - ph[i].vaddr ||
+	/* (a segment with no access: none of ours has one) */
+	(ph[i].memsz && !(ph[i].flags & 7)))
       return NULL;
     if (base == 0) base = ph[i].vaddr;
     last = ph[i].vaddr + ph[i].memsz;
@@ -238,37 +258,49 @@ process_descriptor_t * spawnProcess(process_descriptor_t * desc,
 
   /* the linear space map: the program, the RAM disk, the stack's top */
   ustackBottom = ustackTop - PAGE_SIZE * USER_STACK_NPAGES;
-  if (rg_insert(&(desc->regions), USERMINPAGE, ((last - base) >> 12) + 1, RG_COMMITTED, RG_RWX, 0) ||
-      /* (and a guard page below the stack: reserved, never mapped,
-	 never mmap's, so an overflow faults instead of writing into a
+  /* (the program's: below, segment by segment) */
+  if (/* (a guard page below the stack: reserved, never mapped, never
+	 mmap's, so an overflow faults instead of writing into a
 	 neighbour) */
       rg_insert(&(desc->regions), (ustackBottom >> 12) - 1, 1, RG_RESERVED, 0, 0) ||
+      /* (the stack: read-write, never executed) */
       rg_insert(&(desc->regions), ustackBottom >> 12, (USER_AREA_END - ustackBottom) >> 12,
-		RG_COMMITTED, RG_RWX, 0) ||
+		RG_COMMITTED, RG_READ | RG_WRITE, 0) ||
       /* (above it the kernel's pages of the process: its threads' kernel
 	 stacks, its information; never the program's) */
       rg_insert(&(desc->regions), USER_AREA_END >> 12, USERMAXPAGE - (USER_AREA_END >> 12) + 1,
 		RG_RESERVED, 0, RG_KERNEL))
     goto nomem;
 
-  /* the program: a frame for every page up to the file's last byte, the
-     file's bytes copied; the pages after it (the bss) on first use, as the
-     stack's (doc/decisions/program-memory.md, step 3) */
-  for (i = 0; i < eh.phnum; i++)
-    if (ph[i].type == PT_LOAD && ph[i].vaddr + ph[i].filesz > fileEnd)
-      fileEnd = ph[i].vaddr + ph[i].filesz;
-  for (va = base & ~0xFFFUL; va < last; va += PAGE_SIZE) {
+  /* the program: each segment's pages a region with its protection (a
+     page two segments share, both's), the pages between segments none of
+     the program's (doc/decisions/address-space-regions.md, step
+     3). A frame for every page with file bytes, the bytes copied below;
+     the others (the bss) on first use, as the stack's
+     (doc/decisions/program-memory.md, step 3) */
+  for (va = base & ~0xFFFUL; ; va += PAGE_SIZE) {
+    int file = 0, prot = va < last ? pageProt(ph, eh.phnum, va, &file) : 0;
     pte_t * e;
-    if (va >= fileEnd) {
+    if (va >= last || prot != runProt) {
+      if (runProt &&
+	  rg_insert(&(desc->regions), runStart >> 12, (va - runStart) >> 12, RG_COMMITTED,
+		    runProt, 0))
+	goto nomem;
+      runStart = va;
+      runProt = prot;
+    }
+    if (va >= last) break;
+    if (!prot) continue;
+    if (!file) {
       if ((e = arch_pte_make_in(top, va)) == NULL) goto nomem;
-      pte_set(e, PF_USER | PF_READWRITE | PF_LOGICAL_PRESENT);
+      pte_set(e, mem_protFlags(prot) | PF_LOGICAL_PRESENT);
       continue;
     }
     {
       paddr_t f = new_frame();
       e = f ? arch_pte_make_in(top, va) : NULL;
       if (e == NULL) { if (f) unsetFrame(f); goto nomem; }
-      pte_set(e, f | PF_PRESENT | PF_READWRITE | PF_USER);
+      pte_set(e, f | PF_PRESENT | mem_protFlags(prot));
     }
   }
   for (i = 0; i < eh.phnum; i++) {
@@ -284,21 +316,24 @@ process_descriptor_t * spawnProcess(process_descriptor_t * desc,
     }
   }
   /* the copied code seen by the instruction fetches (mynos-npau) */
-  for (va = base & ~0xFFFUL; va < fileEnd; va += PAGE_SIZE)
-    arch_sync_icache(PHYS_TO_VIRT(PTE_FRAME(*arch_pte_in(top, va))), PAGE_SIZE);
+  for (va = base & ~0xFFFUL; va < last; va += PAGE_SIZE) {
+    int file, prot = pageProt(ph, eh.phnum, va, &file);
+    if (file && (prot & RG_EXEC))
+      arch_sync_icache(PHYS_TO_VIRT(PTE_FRAME(*arch_pte_in(top, va))), PAGE_SIZE);
+  }
 
   /* the user stack: allocated on use, but its top page, which holds the
      initial stack */
   for (va = ustackBottom; va < ustackTop - PAGE_SIZE; va += PAGE_SIZE) {
     pte_t * e = arch_pte_make_in(top, va);
     if (e == NULL) goto nomem;
-    pte_set(e, PF_USER | PF_READWRITE | PF_LOGICAL_PRESENT);
+    pte_set(e, mem_protFlags(RG_READ | RG_WRITE) | PF_LOGICAL_PRESENT);
   }
   {
     paddr_t f = new_frame();
     pte_t * e = f ? arch_pte_make_in(top, ustackTop - PAGE_SIZE) : NULL;
     if (e == NULL) { if (f) unsetFrame(f); goto nomem; }
-    pte_set(e, f | PF_PRESENT | PF_READWRITE | PF_USER);
+    pte_set(e, f | PF_PRESENT | mem_protFlags(RG_READ | RG_WRITE));
     struct auxinfo aux = { 0, eh.phnum, eh.entry };
     /* the headers in memory: inside the loaded segment that holds them */
     for (i = 0; i < eh.phnum; i++)
@@ -379,7 +414,7 @@ static void freeSpace(paddr_t top)
       if (!(pd[j] & PF_PRESENT)) continue;
       pt = PHYS_TO_VIRT(PTE_FRAME(pd[j]));
       for (k = 0; k < 512; k++)
-	if (pt[k] & PF_PRESENT) unsetFrame(PTE_FRAME(pt[k]));
+	if (HAS_FRAME(pt[k])) unsetFrame(PTE_FRAME(pt[k]));
       unsetFrame(PTE_FRAME(pd[j]));
     }
     unsetFrame(PTE_FRAME(pdpt[i]));
@@ -425,7 +460,7 @@ uint32_t __OS_residentPages(process_descriptor_t * p)
       if (!(pd[j] & PF_PRESENT)) continue;
       pt = PHYS_TO_VIRT(PTE_FRAME(pd[j]));
       for (k = 0; k < 512; k++)
-	if ((pt[k] & (PF_PRESENT | PF_USER)) == (PF_PRESENT | PF_USER) &&
+	if (HAS_FRAME(pt[k]) && (pt[k] & PF_USER) &&
 	    !isRamdiskFrame(PTE_FRAME(pt[k])))
 	  n++;
     }
@@ -452,7 +487,7 @@ vaddr_t __OS_mapRamdisk(void)
   for (i = 0; i < npages; i++) {
     vaddr_t va = RAMDISK_BASE + (vaddr_t)i * PAGE_SIZE;
     paddr_t f = (paddr_t)ramdisk + (paddr_t)i * PAGE_SIZE;
-      pte_set(arch_pte_make_in(top, va), f | PF_PRESENT | PF_USER | PF_SHARED);
+      pte_set(arch_pte_make_in(top, va), f | PF_PRESENT | PF_USER | PF_SHARED | PF_NX);
   }
   return RAMDISK_BASE;
 #else
@@ -464,8 +499,10 @@ void initStack(uint32_t s, tss_t * tss) { }
 
 /* ---- fork ---- */
 
-/* the current space copied: the user pages copy-on-write (both sides
-   read-only, one more reference), the kernel's pages in the process's
+/* the current space copied: the writable user pages copy-on-write
+   (both sides read-only, one more reference), the read-only ones and
+   those with no access shared (one more reference: made writable later,
+   copy-on-write then, regcalls.c), the kernel's pages in the process's
    range (other threads' kernel stacks) copied, the rest as it is */
 int arch_space_fork(paddr_t * pd, paddr_t * mirror)
 {
@@ -491,6 +528,11 @@ int arch_space_fork(paddr_t * pd, paddr_t * mirror)
       dpt = PHYS_TO_VIRT(PTE_FRAME(dpd[j]));
       for (k = 0; k < 512; k++) {
 	pte_t e = spt[k];
+	if (IS_NOACCESS_ENTRY(e)) {           /* no access: the frame shared */
+	  dpt[k] = e;
+	  pmem_set(PTE_FRAME(e) >> 12);
+	  continue;
+	}
 	if (!(e & PF_PRESENT)) { dpt[k] = e; continue; }
 	if (!(e & PF_USER)) {                 /* the kernel's: a copy */
 	  paddr_t f = new_frame();

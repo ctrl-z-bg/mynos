@@ -1,6 +1,7 @@
 /* Checks for the system call fixes made while porting to gcc 14.
    Run it as a MyNOS module (see tools/run-tests.sh). */
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <errno.h>
 #include <unistd.h>
@@ -526,6 +527,146 @@ static void region_checks(void) {
   }
 }
 
+/* ---- protections (doc/decisions/address-space-regions.md, step 3):
+   read-only pages not written, pages with no access not touched (their
+   contents kept), code not written, data never run (x86-64, AArch64:
+   the i386 cannot tell); writable and executable at once if asked, as
+   Linux allows ---- */
+
+/* a child calls the code at p: whether that ended it (SIGSEGV) */
+static int call_ends(void * p) {
+  int st = 0;
+  pid_t c = fork();
+  if (c == 0) {
+    ((void (*)(void))p)();
+    _exit(0);
+  }
+  return c > 0 && waitpid(c, &st, 0) == c && WIFSIGNALED(st) && WTERMSIG(st) == 11;
+}
+
+/* a return, the machine's: what a JIT writes, at its smallest */
+static void put_ret(char * p) {
+#if defined(__aarch64__)
+  static const unsigned char ret[4] = { 0xc0, 0x03, 0x5f, 0xd6 };   /* ret */
+#else
+  static const unsigned char ret[1] = { 0xc3 };                     /* ret */
+#endif
+  memcpy(p, ret, sizeof ret);
+}
+
+static void protection_checks(void) {
+  const int anon = MAP_PRIVATE | MAP_ANONYMOUS;
+  char * p, * q;
+  int st = 0;
+  pid_t c;
+
+  /* read-only */
+  p = mmap(NULL, 2 * PG, PROT_READ, anon, -1, 0);
+  check("protections: a read-only mapping reads zeros",
+        p != MAP_FAILED && all_zero(p, 2 * PG));
+  if (p == MAP_FAILED) return;
+  check("protections: a write there ends the process", access_ends(p + PG, 1));
+  munmap(p, 2 * PG);
+
+  p = mmap(NULL, 2 * PG, PROT_READ | PROT_WRITE, anon, -1, 0);
+  if (p == MAP_FAILED) return;
+  p[0] = 42; p[PG] = 43;
+  check("protections: mprotect PROT_READ: contents kept",
+        mprotect(p, 2 * PG, PROT_READ) == 0 && p[0] == 42 && p[PG] == 43);
+  check("protections: read-only: read, not written",
+        !access_ends(p, 0) && access_ends(p, 1));
+  check("protections: writable again",
+        mprotect(p, 2 * PG, PROT_READ | PROT_WRITE) == 0 && (p[0] = 44) == 44 &&
+        !access_ends(p, 1));
+
+  /* no access: contents kept, nothing read */
+  check("protections: PROT_NONE on written pages",
+        mprotect(p, 2 * PG, PROT_NONE) == 0);
+  check("protections: no access: a read ends the process", access_ends(p + PG, 0));
+  check("protections: access back: contents kept",
+        mprotect(p, 2 * PG, PROT_READ) == 0 && p[0] == 44 && p[PG] == 43);
+
+  /* fork: a read-only page made writable by the child is the child's
+     copy (the parent's frame is shared, never written through) */
+  c = fork();
+  if (c == 0) {
+    if (mprotect(p, PG, PROT_READ | PROT_WRITE) != 0) _exit(1);
+    p[0] = 77;
+    _exit(p[0] == 77 ? 0 : 2);
+  }
+  check("protections: fork: the child makes a read-only page writable",
+        c > 0 && waitpid(c, &st, 0) == c && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+  check("protections: and the parent's page is untouched", p[0] == 44);
+  /* the same, from a page with no access */
+  mprotect(p, PG, PROT_NONE);
+  c = fork();
+  if (c == 0) {
+    if (mprotect(p, PG, PROT_READ | PROT_WRITE) != 0 || p[0] != 44) _exit(1);
+    p[0] = 78;
+    _exit(0);
+  }
+  check("protections: fork: a page with no access, the child's to open",
+        c > 0 && waitpid(c, &st, 0) == c && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+  check("protections: and the parent's still its own",
+        mprotect(p, PG, PROT_READ | PROT_WRITE) == 0 && p[0] == 44);
+  munmap(p, 2 * PG);
+
+  /* the program's code and constants: read-only */
+  check("protections: the program's code is not written",
+        access_ends((volatile char *)(void *)check, 1));
+  check("protections: its constants neither",
+        access_ends((volatile char *)"protections", 1));
+
+  /* writable and executable at once, as Linux allows (a JIT's old way,
+     DOSBox's dynamic core's) */
+  q = mmap(NULL, PG, PROT_READ | PROT_WRITE | PROT_EXEC, anon, -1, 0);
+  if (q != MAP_FAILED) put_ret(q);
+  check("protections: mmap writable and executable: written, run",
+        q != MAP_FAILED && !call_ends(q));
+  if (q != MAP_FAILED) munmap(q, PG);
+  q = mmap(NULL, 2 * PG, PROT_READ | PROT_WRITE, anon, -1, 0);
+  if (q == MAP_FAILED) return;
+  put_ret(q + 128);
+  check("protections: mprotect writable and executable: run",
+        mprotect(q, PG, PROT_READ | PROT_WRITE | PROT_EXEC) == 0 && !call_ends(q + 128) &&
+        mprotect(q, PG, PROT_READ | PROT_WRITE) == 0);
+  {
+    char * n = mynos_regionReserve(NULL, PG, 0);
+    check("protections: native commit writable and executable",
+          n != NULL && mynos_regionCommit(n, PG, MYNOS_PROT_READ | MYNOS_PROT_WRITE |
+                                          MYNOS_PROT_EXEC) == 0);
+    if (n) mynos_regionRelease(n, PG);
+  }
+
+  /* code written, then run, as a JIT: written read-write, run
+     read-execute, written again after a flip back */
+  put_ret(q);
+  check("protections: mprotect PROT_READ | PROT_EXEC",
+        mprotect(q, PG, PROT_READ | PROT_EXEC) == 0);
+  check("protections: the code runs", !call_ends(q));
+  check("protections: and is not written", access_ends(q, 1));
+  check("protections: written again after PROT_READ | PROT_WRITE",
+        mprotect(q, PG, PROT_READ | PROT_WRITE) == 0 && (put_ret(q + 64), 1) &&
+        mprotect(q, PG, PROT_READ | PROT_EXEC) == 0 && !call_ends(q + 64));
+#if defined(__x86_64__) || defined(__aarch64__)
+  /* data never run (the i386's paging cannot tell: it runs) */
+  {
+    char stackcode[16];
+    char * heap = malloc(64);
+    put_ret(q + PG);
+    put_ret(stackcode);
+    if (heap) put_ret(heap);
+    check("protections: a read-write page is not run", call_ends(q + PG));
+    check("protections: nor the stack", call_ends(stackcode));
+    check("protections: nor the heap", heap && call_ends(heap));
+    free(heap);
+  }
+#else
+  printf("abi: (the i386: no execute protection, data runs)\n");
+#endif
+  munmap(q, 2 * PG);
+}
+
 /* two threads, each waiting for a child of its own: the end of one child
    must wake its thread, whoever waits longer (a Studio's agent waited for
    a program that asked Studio for a build, whose service thread waited
@@ -1021,6 +1162,7 @@ int main(int argc, char ** argv) {
   wait_checks();
   pager_checks();
   region_checks();
+  protection_checks();
 #if defined(__i386__) || defined(__x86_64__)
   direction_flag_checks();             /* x86's direction flag */
 #endif
