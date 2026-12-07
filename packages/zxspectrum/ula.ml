@@ -1,11 +1,20 @@
 (* The ULA's picture (ula.mli). A frame is 312 lines of 224 T-states; the
    first of the 192 lines of the picture is line 64; the border shown is
    24 lines above it and 24 below (lines 40 to 279), 32 pixels each
-   side. A line's border takes the colour it has when the line starts. *)
+   side. A line's border takes the colour it has when the line starts.
+
+   The picture is composed as the beam goes (mynos-3rsx.53.3.1): the ULA
+   fetches a line's 32 cells in its first 128 T-states, two cells (their
+   bitmap and attribute bytes) every 8; a write to the screen first draws
+   the cells the beam has fetched since the last one, from the memory as
+   it was, so that a sprite drawn while the beam passes it tears as on
+   the real machine. The frame's end draws the rest; the composed picture
+   is the one [render] shows. *)
 
 let width = 320 and height = 240
 let first_line = 40                     (* the first line shown (a 48K's; a 128K's 39) *)
 let line_t = 224                        (* a 48K's; a 128K's 228 *)
+let cells = 32 * 192
 
 let palette = [|
   0x000000; 0x0000D7; 0xD70000; 0xD700D7; 0x00D700; 0x00D7D7; 0xD7D700; 0xD7D7D7;
@@ -21,12 +30,22 @@ type t = {
   mutable changes : (int * int) list;   (* (T-state, colour), latest first *)
   mutable shown_start : int;            (* the last frame done: its border at the start *)
   mutable shown_changes : (int * int) list;   (* and its changes *)
+  px0 : int;                            (* the T-state the ULA fetches the picture's first cell *)
+  mutable pic : int array;              (* the frame's picture so far, 256 x 192 *)
+  mutable done_pic : int array;         (* the last frame's, whole *)
+  mutable pos : int;                    (* the cells of [pic] drawn: line * 32 + column *)
+  mutable composed : bool;              (* [done_pic] is the memory's: no load or poke since *)
+  mutable tears : Bytes.t option;       (* counting the torn cells: the screen at the last frame's end *)
+  mutable torn : int;                   (* the last frame's *)
 }
 
 let create ?(m128 = false) () =
   { pixels = Array.make (width * height) 0; changed = Array.make height true;
     border = 7; start_border = 7; changes = []; shown_start = 7; shown_changes = [];
-    l_t = (if m128 then 228 else line_t); first = (if m128 then 39 else first_line) }
+    l_t = (if m128 then 228 else line_t); first = (if m128 then 39 else first_line);
+    px0 = (if m128 then 63 * 228 else 64 * line_t);
+    pic = Array.make (256 * 192) 0; done_pic = Array.make (256 * 192) 0; pos = 0; composed = false;
+    tears = None; torn = 0 }
 
 let border t = t.border
 
@@ -50,11 +69,95 @@ let row_border t y colour =
   if y < 24 || y >= 216 then fill 0 width else begin fill 0 32; fill 288 width end;
   if !before then t.changed.(y) <- true
 
-(* a frame done: its border's changes are the ones the picture shows,
-   whenever it is asked for (a window asks after each frame; a test, or
-   emu/1's screenshot, once in a while: then the frames between are not
-   mixed) *)
-let frame_done t =
+(* a cell (line * 32 + column) of the screen at [base] into [pic] *)
+let draw_cell t mem base flash k =
+  let y = k lsr 5 and col = k land 31 in
+  let bits = Char.code (Bytes.unsafe_get mem (base + (((y land 0xC0) lsl 5) lor ((y land 7) lsl 8) lor ((y land 0x38) lsl 2)) + col)) in
+  let a = Char.code (Bytes.unsafe_get mem (base + 0x1800 + (y lsr 3) * 32 + col)) in
+  let bright = (a lsr 3) land 8 in
+  let ink = palette.(bright lor (a land 7)) and paper = palette.(bright lor ((a lsr 3) land 7)) in
+  let ink, paper = if flash && a land 0x80 <> 0 then paper, ink else ink, paper in
+  let p = y * 256 + col * 8 in
+  for b = 0 to 7 do
+    Array.unsafe_set t.pic (p + b) (if bits land (0x80 lsr b) <> 0 then ink else paper)
+  done
+
+(* whether a cell of [pic] (a line's 8 pixels: line * 32 + column) is
+   the one the screen at [base] of [mem] shows *)
+let same_cell pic mem base flash k =
+  let y = k lsr 5 and col = k land 31 in
+  let a = Char.code (Bytes.unsafe_get mem (base + 0x1800 + (y lsr 3) * 32 + col)) in
+  let bright = (a lsr 3) land 8 in
+  let ink = palette.(bright lor (a land 7)) and paper = palette.(bright lor ((a lsr 3) land 7)) in
+  let ink, paper = if flash && a land 0x80 <> 0 then paper, ink else ink, paper in
+  let bits = Char.code (Bytes.unsafe_get mem (base + (((y land 0xC0) lsl 5) lor ((y land 7) lsl 8) lor ((y land 0x38) lsl 2)) + col)) in
+  let p = y * 256 + col * 8 in
+  let ok = ref true in
+  for b = 0 to 7 do
+    if Array.unsafe_get pic (p + b) <> (if bits land (0x80 lsr b) <> 0 then ink else paper) then ok := false
+  done;
+  !ok
+
+(* the cells the beam has fetched by T-state [ts]: a line's two at a time *)
+let reached t ts =
+  let dt = ts - t.px0 in
+  if dt < 0 then 0
+  else
+    let y = dt / t.l_t in
+    if y >= 192 then cells
+    else
+      let p = dt - y * t.l_t in
+      y * 32 + (if p >= 128 then 32 else (p lsr 3) * 2 + 2)
+
+let catch_up t mem ~base ~flash ~tstate =
+  let r = reached t tstate in
+  if r > t.pos then begin
+    for k = t.pos to r - 1 do draw_cell t mem base flash k done;
+    t.pos <- r
+  end
+
+let restart t mem ~base ~flash ~tstate =
+  t.pos <- 0;
+  catch_up t mem ~base ~flash ~tstate;
+  t.composed <- false
+
+let floating t mem ~base ~tstate =
+  let dt = tstate - t.px0 in
+  if dt < 0 then 0xFF
+  else
+    let y = dt / t.l_t in
+    if y >= 192 then 0xFF
+    else
+      let p = dt - y * t.l_t in
+      if p >= 128 || p land 7 >= 4 then 0xFF
+      else
+        let col = (p lsr 3) * 2 + (p lsr 1) land 1 in
+        if p land 1 = 0 then
+          Char.code (Bytes.unsafe_get mem (base + (((y land 0xC0) lsl 5) lor ((y land 7) lsl 8) lor ((y land 0x38) lsl 2)) + col))
+        else Char.code (Bytes.unsafe_get mem (base + 0x1800 + (y lsr 3) * 32 + col))
+
+(* a frame done: the rest of its picture drawn; it and its border's
+   changes are the ones the picture shows, whenever it is asked for (a
+   window asks after each frame; a test, or emu/1's screenshot, once in a
+   while: then the frames between are not mixed) *)
+let frame_done t mem ~base ~flash =
+  catch_up t mem ~base ~flash ~tstate:max_int;
+  (* torn: a cell (8 pixels of a line) the beam showed as neither the last frame's end left it
+     nor this one's (a picture caught while it was being drawn) *)
+  (match t.tears with
+   | None -> ()
+   | Some prev ->
+     let n = ref 0 in
+     for k = 0 to cells - 1 do
+       if not (same_cell t.pic mem base flash k) && not (same_cell t.pic prev 0 flash k) then incr n
+     done;
+     t.torn <- !n;
+     Bytes.blit mem base prev 0 6912);
+  let d = t.done_pic in
+  t.done_pic <- t.pic;
+  t.pic <- d;
+  t.pos <- 0;
+  t.composed <- true;
   t.shown_start <- t.start_border;
   t.shown_changes <- t.changes;
   t.changes <- [];
@@ -71,25 +174,31 @@ let render ?(base = 0x4000) t mem ~flash =
     done;
     row_border t y !colour
   done;
-  (* the picture *)
+  (* the picture: the last frame's as the beam composed it; after a load
+     or a poke, the memory's now *)
+  if not t.composed then begin
+    let p = t.pic in
+    t.pic <- t.done_pic;
+    for k = 0 to cells - 1 do draw_cell t mem base flash k done;
+    t.pic <- p
+  end;
+  let src = t.done_pic in
   for y = 0 to 191 do
-    let row = base + (((y land 0xC0) lsl 5) lor ((y land 7) lsl 8) lor ((y land 0x38) lsl 2)) in
-    let attrs = base + 0x1800 + (y lsr 3) * 32 in
-    let base = (y + 24) * width + 32 in
+    let o = (y + 24) * width + 32 and s = y * 256 in
     let any = ref false in
-    for col = 0 to 31 do
-      let bits = Char.code (Bytes.unsafe_get mem (row + col)) in
-      let a = Char.code (Bytes.unsafe_get mem (attrs + col)) in
-      let bright = (a lsr 3) land 8 in
-      let ink = palette.(bright lor (a land 7)) and paper = palette.(bright lor ((a lsr 3) land 7)) in
-      let ink, paper = if flash && a land 0x80 <> 0 then paper, ink else ink, paper in
-      let p = base + col * 8 in
-      for b = 0 to 7 do
-        let c = if bits land (0x80 lsr b) <> 0 then ink else paper in
-        if Array.unsafe_get t.pixels (p + b) <> c then begin
-          Array.unsafe_set t.pixels (p + b) c; any := true
-        end
-      done
+    for i = 0 to 255 do
+      let c = Array.unsafe_get src (s + i) in
+      if Array.unsafe_get t.pixels (o + i) <> c then begin
+        Array.unsafe_set t.pixels (o + i) c; any := true
+      end
     done;
     if !any then t.changed.(y + 24) <- true
   done
+
+let invalidate t = t.composed <- false
+
+let count_tears t mem ~base on =
+  t.tears <- (if on then (let b = Bytes.create 6912 in Bytes.blit mem base b 0 6912; Some b) else None);
+  t.torn <- 0
+
+let torn t = t.torn

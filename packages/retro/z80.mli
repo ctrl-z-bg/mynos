@@ -43,6 +43,9 @@ val interrupt : t -> int -> int
 
 val nmi : t -> int
 val halted : t -> bool
+val set_halted : t -> bool -> unit
+(** A saved machine's HALT given back (its PC on the HALT instruction, as
+    the CPU leaves it while halted). *)
 
 val tstates : t -> int
 val set_tstates : t -> int -> unit

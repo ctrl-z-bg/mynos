@@ -1,0 +1,68 @@
+# broomsd.zt: a world of rooms drawn in screen 5 (LIBRARY L2, D1:
+# `world W = rooms "f.txt" cells IMG`, msxdsl's BitmapWorld, its adventure
+# kit's MSX2 game) in the form and with the legend of a world of tiles:
+# the same rooms file and actions as doors.zt. The chest bumped going up
+# becomes the open chest, a key; the door two cells high on the edge of
+# two rooms opens whole with it; the hero walks through, the room
+# changing through the fades (the actors still while it is drawn);
+# back in the first room the chest is still open (remembered).
+# frames: 1600
+# keys: 300:UP:45 350:DOWN:30 385:RIGHT:400 800:LEFT:500
+# expect log: chest keys 1 cell 4 solid 1
+# expect log: door keys 0 here 0 0
+# expect log: room 1 door 0 0
+# expect log: back chest 4
+
+game "BRoomsD" for msx2
+
+palette pal = pal "brooms.pal"
+image cells_i = png "brooms_cells.png" cells (16, 16) palette pal names "empty wall door chest chest_open"
+
+var keys: u8 = 0
+
+world level = rooms "doors_rooms.txt" cells cells_i top 16 lines 192:
+    '.': empty
+    '#': wall solid
+    '+': door door opens with keys
+    'c': chest solid switch becomes chest_open, keys + 1
+    'o': chest_open solid
+    '@': spawn Hero
+
+sprite dot color white:
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+
+actor Hero topdown speed 1 sprite dot:
+    walk: u8
+
+scene Play:
+    var was: u8
+    enter:
+        level.start
+    update:
+        if keys == 1 and was == 0:
+            was = 1
+            log "chest keys {} cell {} solid {}", keys, level.tile_at(80, 48), level.flags_at(80, 48) & 1
+        if keys == 0 and was == 1:
+            was = 2
+            log "door keys {} here {} {}", keys, level.tile_at(240, 80), level.tile_at(248, 104)
+        if level.cur == 1 and was == 2 and level.phase == 0:
+            was = 3
+            log "room {} door {} {}", level.cur, level.tile_at(0, 80), level.tile_at(8, 104)
+        if level.cur == 0 and was == 3 and level.phase == 0:
+            was = 4
+            log "back chest {}", level.tile_at(80, 48)

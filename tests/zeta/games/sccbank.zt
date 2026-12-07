@@ -1,0 +1,60 @@
+# sccbank.zt: code banks on a Konami SCC MegaROM (megarom N scc, SPEC
+# B9): Zeta's 16 KB bank b is the cartridge's 8 KB banks 2b at 0x8000 and
+# 2b + 1 at 0xA000, written at 0x9000 and 0xB000 (the emulator tells the
+# mapper by those writes, as openMSX and fMSX). Procs in banks 3, 4 and
+# 15 (the last: 8 KB banks 30 and 31) call each other, the home and the
+# runtime, read the ROM's tables and a table of their own bank; the frame
+# interrupt runs with the home's bank whatever bank is in.
+# frames: 300
+# expect log: sum 21 twice 42 home 7 ticks 1
+# expect log: bank3 125 table 30
+# expect log: last 64 99
+# expect log: done
+
+game "SccBank" for msx1, msx2 megarom 256 scc
+
+const T: rom u8[] = [1, 2, 3, 4, 5, 6]
+const BIG: rom u16[] = [10, 20, 30]
+const FAR: rom u8[] = [64, 99] bank 15
+
+var acc: u16 = 0
+
+proc home_add(n: u8) -> u8:
+    return n + 3
+
+proc sum_t() -> u16 bank 3:
+    let s: u16 = 0
+    for i in 0..6: s += T[i]
+    return s
+
+proc twice(v: u16) -> u16 bank 4:
+    return v * 2
+
+proc in2() bank 3:
+    let s: u16 = sum_t()
+    let w: u16 = twice(s)
+    let h: u8 = home_add(4)
+    let t0: u16 = ticks
+    wait_a_bit()
+    let t1: u16 = ticks
+    let ok: u8 = 1 if t1 > t0 else 0
+    log "sum {} twice {} home {} ticks {}", s, w, h, ok
+    acc = in3(5)
+
+proc in3(k: u8) -> u16 bank 4:
+    return twice(u16(k) * 10) + 5 * k + BIG[2] - 30 + u16(T[0]) - 1 + 0 * k
+
+proc last() bank 15:
+    log "last {} {}", FAR[0], FAR[1]
+
+proc wait_a_bit():
+    for i in 0..3: wait frame
+
+main:
+    screen tiles
+    in2()
+    log "bank3 {} table {}", acc, BIG[2]
+    last()
+    log "done"
+    loop:
+        wait frame

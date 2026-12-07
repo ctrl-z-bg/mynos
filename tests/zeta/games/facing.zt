@@ -1,0 +1,56 @@
+# facing.zt: anims … facing K (LIBRARY L11, the topdown's; msxdsl's
+# adventure kit's hero: down 0-1, up 2-3, side 4-5): the frame plus K
+# times the facing (down 0, up 1, side 2), the left the mirrored side.
+# The hero walks down, up, right, left, then stands.
+# frames: 700
+# keys: 300:DOWN:20 340:UP:20 380:RIGHT:20 420:LEFT:20
+# expect log: facing 0 pair 0 flip 0
+# expect log: facing 1 pair 1 flip 0
+# expect log: facing 2 pair 2 flip 0
+# expect log: facing 3 pair 2 flip 1
+
+game "Facing" for msx1, msx2, zx48, zx128
+
+tiles bt = txt "blocks_tiles.txt" names "empty wall gem grass" block 16 \
+    palette {'.': black, 'R': dark_red, 'L': light_green, 'g': medium_green, 'G': dark_green}
+
+world level = rooms "blocks_rooms.txt" tiles bt top 2:
+    '.': empty
+    '#': wall solid
+    ',': grass
+    '*': gem
+    '@': spawn Hero
+
+sprite dot color white mirror:
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+
+actor Hero topdown speed 1 sprite dot:
+    anims stand 0 facing 2, walk [0, 1] every 8 facing 2
+
+scene Play:
+    var last: u8 = 255
+    var c: u8
+    enter:
+        level.start
+    update:
+        if hero.facing != last and (hero.vx != 0 or hero.vy != 0):
+            last = hero.facing
+            c = 10
+        if c > 0:
+            c -= 1
+            if c == 0: log "facing {} pair {} flip {}", hero.facing, hero.look >> 1, hero.flip

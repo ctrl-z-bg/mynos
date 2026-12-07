@@ -1,0 +1,552 @@
+# archipelago.zt: Archipelago, the MSX2's new game (mynos-3rsx.53.2): a
+# vertical shooter over islands, the most the MSX2 does: screen 5's
+# bitmap (Kenney's Pixel Shmup, CC0, in a palette of 15 of the V9938's
+# 512 colours), the world scrolled a pixel a frame by R#23 with its next
+# row drawn by the VDP's commands, a strip of hud under it by the line
+# interrupt, each stage's light a palette (day, dusk, night), sprites of
+# a colour a line in two layers (planes of 32 x 16: four sprites each,
+# through the multiplexer), bosses of 72 x 52 drawn into the scrolled
+# page by the VDP, clouds in sprites passing faster than the islands, the
+# sea's glints lit in turn by two palette entries, the SCC's music (a
+# Konami SCC cartridge in an MSX2), the effects on the PSG. See
+# archipelago/CREDITS.md.
+# frames: 1500
+# input: 300:SPACE 310: 400:SPACE 700:SPACE+LEFT 760:SPACE 900:SPACE+RIGHT 960:SPACE
+# expect log: stage 0
+# expect log: wave 384
+# scenario: run
+# The whole game, played: the three stages (day, dusk, night) and their
+# bosses, no life lost (a run found by a beam search over the moves, fire
+# held, each state in a fresh machine; no poke). Its frames less the
+# harness's offset for an MSX2-only game (81: the MSX1's start of the same
+# ROM is the frames' origin).
+# frames: 9600
+# input: 219:SPACE 229: 320:UP+SPACE 336:SPACE 352:RIGHT+SPACE 368:SPACE 416:UP+SPACE 448:SPACE 496:UP+SPACE 512:DOWN+SPACE 528:SPACE 576:DOWN+SPACE 592:SPACE 848:UP+SPACE 864:SPACE 880:UP+SPACE 896:SPACE 912:UP+SPACE 928:SPACE 976:LEFT+SPACE 992:DOWN+SPACE 1024:LEFT+SPACE 1040:DOWN+SPACE 1088:RIGHT+SPACE 1104:SPACE 1120:LEFT+SPACE 1136:SPACE 1152:UP+SPACE 1168:SPACE 1184:RIGHT+SPACE 1200:SPACE 1248:UP+SPACE 1264:SPACE 1280:RIGHT+SPACE 1296:UP+SPACE 1312:SPACE 1360:DOWN+SPACE 1376:RIGHT+SPACE 1392:SPACE 1408:UP+SPACE 1424:SPACE 1456:UP+SPACE 1472:SPACE 1536:UP+SPACE 1552:SPACE 1616:DOWN+SPACE 1632:SPACE 1648:UP+SPACE 1664:DOWN+SPACE 1680:SPACE 1696:UP+SPACE 1712:SPACE 1728:DOWN+SPACE 1744:SPACE 1760:LEFT+SPACE 1776:DOWN+SPACE 1792:UP+SPACE 1808:SPACE 1840:UP+SPACE 1856:SPACE 2192:DOWN+SPACE 2272:UP+SPACE 2288:SPACE 2304:UP+SPACE 2320:LEFT+SPACE 2336:DOWN+SPACE 2352:SPACE 2368:UP+SPACE 2384:DOWN+SPACE 2400:UP+SPACE 2416:DOWN+SPACE 2432:UP+SPACE 2448:DOWN+SPACE 2464:UP+SPACE 2480:DOWN+SPACE 2496:UP+SPACE 2512:DOWN+SPACE 2528:SPACE 2544:DOWN+SPACE 2560:UP+SPACE 2576:SPACE 2592:DOWN+SPACE 2608:SPACE 2624:UP+SPACE 2640:DOWN+SPACE 2656:SPACE 3216:LEFT+SPACE 3232:UP+SPACE 3248:SPACE 3264:UP+SPACE 3280:SPACE 3344:UP+SPACE 3376:DOWN+SPACE 3424:UP+SPACE 3440:LEFT+SPACE 3456:UP+SPACE 3472:RIGHT+SPACE 3488:UP+SPACE 3504:SPACE 3520:DOWN+SPACE 3536:SPACE 3552:DOWN+SPACE 3568:UP+SPACE 3600:SPACE 3616:DOWN+SPACE 3648:UP+SPACE 3664:SPACE 3680:UP+SPACE 3696:SPACE 3728:LEFT+SPACE 3744:DOWN+SPACE 3760:UP+SPACE 3776:DOWN+SPACE 3792:SPACE 3808:UP+SPACE 3824:SPACE 3840:RIGHT+SPACE 3856:DOWN+SPACE 3872:SPACE 3888:UP+SPACE 3904:SPACE 4000:UP+SPACE 4016:SPACE 4080:LEFT+SPACE 4096:SPACE 4128:LEFT+SPACE 4144:SPACE 4272:RIGHT+SPACE 4288:DOWN+SPACE 4304:SPACE 4320:DOWN+SPACE 4336:SPACE 4352:UP+SPACE 4368:RIGHT+SPACE 4384:DOWN+SPACE 4400:RIGHT+SPACE 4416:UP+SPACE 4432:DOWN+SPACE 4448:UP+SPACE 4464:SPACE 4496:RIGHT+SPACE 4512:SPACE 4528:DOWN+SPACE 4560:RIGHT+SPACE 4576:UP+SPACE 4592:SPACE 4656:DOWN+SPACE 4672:SPACE 4752:UP+SPACE 4800:SPACE 4848:DOWN+SPACE 4864:SPACE 4896:LEFT+SPACE 4912:SPACE 5056:UP+SPACE 5072:SPACE 5152:DOWN+SPACE 5184:LEFT+SPACE 5200:DOWN+SPACE 5216:SPACE 5264:DOWN+SPACE 5280:UP+SPACE 5296:DOWN+SPACE 5312:LEFT+SPACE 5328:UP+SPACE 5344:RIGHT+SPACE 5360:DOWN+SPACE 5376:SPACE 5392:UP+SPACE 5408:SPACE 5424:DOWN+SPACE 5456:UP+SPACE 5472:SPACE 5488:DOWN+SPACE 5504:SPACE 5520:UP+SPACE 5536:DOWN+SPACE 5552:SPACE 5584:UP+SPACE 5600:DOWN+SPACE 5616:UP+SPACE 5632:SPACE 5648:DOWN+SPACE 5664:SPACE 5712:LEFT+SPACE 5728:UP+SPACE 5760:RIGHT+SPACE 5776:DOWN+SPACE 5792:SPACE 6368:UP+SPACE 6400:SPACE 6448:RIGHT+SPACE 6464:SPACE 6480:DOWN+SPACE 6496:UP+SPACE 6528:SPACE 6544:LEFT+SPACE 6560:RIGHT+SPACE 6576:UP+SPACE 6592:DOWN+SPACE 6608:RIGHT+SPACE 6624:LEFT+SPACE 6640:SPACE 6672:UP+SPACE 6688:SPACE 6736:UP+SPACE 6752:SPACE 6816:DOWN+SPACE 6848:UP+SPACE 6880:LEFT+SPACE 6896:SPACE 6928:DOWN+SPACE 6944:UP+SPACE 6960:SPACE 6976:DOWN+SPACE 6992:UP+SPACE 7008:LEFT+SPACE 7024:SPACE 7040:DOWN+SPACE 7056:LEFT+SPACE 7072:DOWN+SPACE 7088:SPACE 7168:UP+SPACE 7184:SPACE 7216:UP+SPACE 7232:DOWN+SPACE 7248:RIGHT+SPACE 7264:UP+SPACE 7280:SPACE 7376:LEFT+SPACE 7392:SPACE 7488:LEFT+SPACE 7504:SPACE 7520:DOWN+SPACE 7536:RIGHT+SPACE 7552:LEFT+SPACE 7568:RIGHT+SPACE 7584:SPACE 7600:UP+SPACE 7616:LEFT+SPACE 7632:SPACE 7664:DOWN+SPACE 7680:SPACE 7712:RIGHT+SPACE 7760:SPACE 7776:UP+SPACE 7792:SPACE 7856:RIGHT+SPACE 7872:DOWN+SPACE 7904:SPACE 7952:UP+SPACE 7968:SPACE 8000:DOWN+SPACE 8016:SPACE 8272:DOWN+SPACE 8288:UP+SPACE 8304:DOWN+SPACE 8320:SPACE 8336:LEFT+SPACE 8352:DOWN+SPACE 8368:RIGHT+SPACE 8384:UP+SPACE 8416:LEFT+SPACE 8432:DOWN+SPACE 8448:SPACE 8480:DOWN+SPACE 8512:UP+SPACE 8528:DOWN+SPACE 8544:SPACE 8560:RIGHT+SPACE 8576:SPACE 8592:UP+SPACE 8608:LEFT+SPACE 8624:SPACE 8640:DOWN+SPACE 8656:SPACE 8688:UP+SPACE 8720:DOWN+SPACE 8752:RIGHT+SPACE 8768:SPACE 8784:UP+SPACE 8800:LEFT+SPACE 8816:SPACE 8832:UP+SPACE 8848:DOWN+SPACE 8864:SPACE 8880:DOWN+SPACE 8896:SPACE 8928:UP+SPACE 8960:DOWN+SPACE 8976:LEFT+SPACE 8992:SPACE 9008:UP+SPACE 9024:RIGHT+SPACE 9040:SPACE 9344:
+# expect log: boss 0
+# expect log: next 1 lap 0
+# expect log: boss 1
+# expect log: next 2 lap 0
+# expect log: boss 2
+# expect log: next 0 lap 1
+# expect log: clear score 4037
+# scenario: cost
+# frames: 1300
+# input: 300:SPACE 310: 400:SPACE 700:SPACE+LEFT 760:SPACE 900:SPACE+RIGHT 960:SPACE
+# cost: 300
+# scenario: title
+# frames: 300
+# expect log: title
+
+game "Archipelago" for msx2 megarom 256 scc
+
+# ---------------------------------------------------------------- the sound
+wave lead = saw decay 6
+wave bass = square
+wave pad = sine decay 10
+wave pluck = pulse decay 3
+wave noise = [-91, 84, 18, -97, 67, 4, -113, 107, -26, 54, -6, 113, -70, 31, -120, 92, 12, -54, 78, -35, 101, -82, 40, -14, 117, -63, 25, -105, 69, -42, 88, -9] decay 1
+
+song title_m = scc "archipelago/title.mml" bank auto
+song stage1_m = scc "archipelago/stage1.mml" bank auto
+song stage2_m = scc "archipelago/stage2.mml" bank auto
+song stage3_m = scc "archipelago/stage3.mml" bank auto
+song boss_m = scc "archipelago/boss.mml" bank auto
+song clear_m = scc "archipelago/clear.mml" bank auto
+song over_m = scc "archipelago/over.mml" bank auto
+
+sfx shot_s = tone volume [11, 10, 8, 6, 4, 2, 0] period [70, 80, 90, 105, 120, 140, 160] bank auto
+sfx hit_s = tone volume [14, 12, 9, 6, 0] period [200, 150, 120, 100, 90] bank auto
+sfx boom_s = tone volume [15, 15, 14, 12, 10, 9, 8, 6, 5, 4, 3, 2, 1, 0] period [10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23] noise bank auto
+sfx power_s = tone volume [13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 10, 7, 4, 0] period [254, 226, 201, 190, 169, 151, 127, 113, 100, 95, 85, 75, 75, 75, 75, 75] bank auto
+sfx oneup_s = tone volume [14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 10, 6, 2] period [107, 107, 107, 90, 90, 90, 71, 71, 71, 53, 53, 53, 53, 53, 53] bank auto
+sfx die_s = tone volume [15, 15, 15, 15, 15, 15, 15, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0] period [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30] noise bank auto
+
+# ---------------------------------------------------------------- the art
+palette day = pal "archipelago/palette.pal"
+palette dusk = pal "archipelago/dusk.pal"
+palette night = pal "archipelago/night.pal"
+palette flash = pal "archipelago/flash.pal"
+image terrain = png "archipelago/cells.png" cells (16, 16) palette day
+image digits_i = png "archipelago/digits.png" cells (16, 16) palette day
+image bosses_i = png "archipelago/bosses.png" cells (72, 52) palette day
+
+object sea = BitmapScroll(map "archipelago/level.csv", cells terrain, page 1, bottom 24, hud_y 208, hud_page 0, bank auto)
+
+sprite player_s = png "archipelago/player.png" size 16 layers 2 figure (32, 16) palette day
+sprite planes_s = png "archipelago/planes.png" size 16 layers 2 figure (32, 16) palette day
+sprite shot_s = png "archipelago/shot.png" size 16 palette day
+sprite bullet_s = png "archipelago/bullet.png" size 16 palette day
+sprite boom_s = png "archipelago/boom.png" size 16 palette day
+sprite items_s = png "archipelago/items.png" size 16 layers 2 palette day
+sprite ground_s = png "archipelago/ground.png" size 16 layers 2 palette day
+sprite clouds_s = png "archipelago/clouds.png" size 16 figure (32, 16) palette day
+
+object aim = Aim(dirs 32, speeds [1.5, 1.75, 2.0, 2.25], bank auto)
+
+arena (0, 0)..(256, 188)
+
+# ---------------------------------------------------------------- the numbers
+const SEA_C = 4                     # the palette's sea: the border's colour too
+const HUD_C = 1                     # the hud's paper (the outline's dark)
+const WHITE_C = 8
+# the sea's glints (the map's cells 120..127): palette entries 14 and 15,
+# each in turn the sea, lighter, lightest, lighter, then the sea for a
+# while; a light for each stage (r, g, b; 3 bits): the sea, mid, peak
+const GLINT: rom u8[] = [6, 7, 7,  5, 6, 7,  3, 5, 7,    # day: darker ripples
+                         6, 4, 5,  7, 5, 6,  7, 7, 6,    # dusk: the sun on the water
+                         1, 2, 4,  2, 4, 5,  4, 5, 7] bank auto    # night: the moon's
+const GLINT_LV: rom u8[] = [0, 1, 2, 2, 1, 0, 0, 0] bank auto
+const POW10: rom u16[] = [1, 10, 100, 1000, 10000] bank auto
+const CLOUD_X: rom u8[] = [24, 150, 80, 200, 8, 120, 176, 56] bank auto
+const SHIP_X = 112
+const SHIP_Y = 160
+const WEAVE: rom i8[] = [round(24 * sin(i * 6.283185307179586 / 64)) for i in 0..64] bank auto
+const X_OF: rom u8[] = [16 + 184 * p // 100 for p in 0..101] bank auto
+const GATE: rom u16[] = [268 * 16, 140 * 16, 12 * 16] bank auto
+const BOSS_HP: rom u8[] = [48, 64, 80] bank auto
+const POINTS: rom u8[] = [10, 15, 20, 30, 40] bank auto  # tens: weave, dive, loop, tank, turret
+
+const WEAVE_K = 0
+const DIVE_K = 1
+const LOOP_K = 2
+const TANK_K = 3
+const TURRET_K = 4
+fn kind_of(k: str) -> int:
+    if k == "weave": return 0
+    if k == "dive": return 1
+    if k == "loop": return 2
+    if k == "tank": return 3
+    if k == "turret": return 4
+    error("archipelago/waves.csv: " + k)
+const WAVES = sorted(csv "archipelago/waves.csv", "row", true)
+const N_WAVES = len(WAVES)
+const WV_ROW: rom u16[] = [w.row for w in WAVES] bank auto
+const WV_KIND: rom u8[] = [kind_of(w.kind) for w in WAVES] bank auto
+const WV_X: rom u8[] = [w.x for w in WAVES] bank auto
+const WV_N: rom u8[] = [w.n for w in WAVES] bank auto
+const WV_GAP: rom u8[] = [w.gap for w in WAVES] bank auto
+
+rules:
+    score best top = 5000 extra life every 2000 max 9 sound oneup_s priority 3
+    lives 3 out Over after 90
+
+var stage: u8 = 0                   # 0 day, 1 dusk, 2 night
+var lap: u8 = 0
+var power: u8 = 0                   # 0 one shot, 1 two, 2 three
+var phase: u8 = 0                   # 0 flying, 1 warning, 2 boss, 3 blast, 4 clear
+var phase_t: u8 = 0
+var scrolling: bool = false
+var wave_i: u8 = 0
+var sq_n: u8 = 0                    # a squad: planes still to come, every sq_gap frames
+var sq_t: u8 = 0
+var sq_kind: u8 = 0
+var sq_x: u8 = 0
+var sq_gap: u8 = 0
+var shown_score: u16 = 65535
+var shown_lives: u8 = 255
+var shown_digit: u8[5]
+var boss_x: u8 = 0
+var boss_y: u8 = 0
+var tick: u8 = 0
+var glint_k: u8 = 0
+var cloud_t: u8 = 0
+var cloud_i: u8 = 0
+
+# ---------------------------------------------------------------- the player
+# (first declared: its sprites first in the display list, ahead of the
+# others; sprite mode 2 keeps the list's order, no rotation: each slot's
+# colour table stays)
+# the hitbox: the fuselage and the wings' inner half (12 x 10 of the 26 x 16
+# plane; a shot on a wing's tip goes by)
+actor Ship ship speed 2.0 hitbox (10, 3, 12, 10) world none sprite player_s:
+    bounds (0, 8)..(224, 172)
+    fire Shot every 7 dir up speed 6 from (8, -10) sound shot_s while power == 0
+    fire Shot every 7 dir up speed 6 from (2, -8) sound shot_s while power == 1
+    fire Shot every 7 dir up speed 6 from (14, -8) sound shot_s while power == 1
+    fire Shot every 7 dir up speed 6 from (8, -12) sound shot_s while power == 2
+    fire Shot every 7 dir up speed 6 from (-2, -6) sound shot_s while power == 2
+    fire Shot every 7 dir up speed 6 from (18, -6) sound shot_s while power == 2
+    hurt dying 90 safe 120 blink 4 sound die_s priority 4
+    on hurt: spawn Boom(x = u8(ship.x) + 8, y = u8(ship.y)); clear Bullet; if power > 0: power -= 1
+    on respawn: ship.x = ufix(SHIP_X); ship.y = ufix(SHIP_Y)
+
+# ---------------------------------------------------------------- the enemies
+# in the air: down weaving, a dive at the ship, a loop that fires and leaves
+actor Plane max 4 hitbox (4, 2, 24, 12) world none sprite planes_s:
+    kind: u8
+    x0: u8
+    t: u8
+    drop: bool
+    hp 2
+    score POINTS[kind]
+    hurt sound hit_s
+    die effect Boom sound boom_s
+    on die: if drop and Item.count == 0: spawn Item(x = x + ufix(8), y = y, vy = 0.5, kind = 0)
+    harms Ship
+    draw frame kind
+    script fly:
+        if kind == WEAVE_K:
+            while y < ufix(186):
+                t += 1
+                y += 1.5
+                x = ufix(u8(i16(x0) + WEAVE[t & 63]))
+                next frame
+        elif kind == DIVE_K:
+            while y < ufix(56):
+                y += 2.0
+                next frame
+            wait 16
+            fire_at(u8(x) + 14, u8(y) + 12)
+            let dx: fix = 1.0 if ship.x > x else -1.0
+            while y < ufix(186):
+                y += 3.0
+                x = ufix(fix(x) + dx)
+                if x < ufix(4) or x > ufix(220): dx = 0.0
+                next frame
+        else:
+            while y < ufix(80):
+                y += 1.5
+                next frame
+            repeat 32:                      # a turn: across, then back up
+                t += 1
+                x = ufix(u8(i16(x0) + WEAVE[(t * 2) & 63]))
+                next frame
+            fire_at(u8(x) + 14, u8(y) + 12)
+            while y > ufix(2):
+                y -= 2.0
+                next frame
+        kill
+    update:
+        step fly
+        if not Plane[self].alive: return
+        act_()
+        look_()
+
+# on the ground: tanks and turrets that the scroll carries down, firing up
+actor Ground max 4 hitbox (2, 2, 12, 12) world none sprite ground_s:
+    kind: u8
+    t: u8
+    hp 3
+    score 30
+    hurt sound hit_s
+    die effect Boom sound boom_s
+    draw frame kind
+    update:
+        if scrolling: y += 1.0
+        if y > ufix(186):
+            kill
+            return
+        t += 1
+        if t >= 70 - lap * 10:
+            t = 0
+            fire_at(u8(x) + 6, u8(y) + 6)
+        if kind == 0: x += 0.25
+        act_()
+        look_()
+
+proc fire_at(x: u8, y: u8):
+    if not ship.alive or ship.dying_t > 0: return
+    let d: u8 = aim.toward(x, y, u8(ship.x) + 8, u8(ship.y)) + lap * 32
+    spawn Bullet(x = ufix(x), y = ufix(y), vx = aim.vx[d], vy = aim.vy[d])
+
+# five bullets fanning out downwards
+proc spread(x: u8, y: u8):
+    let d: u8 = 4 + lap * 32
+    repeat 5:
+        spawn Bullet(x = ufix(x), y = ufix(y), vx = aim.vx[d], vy = aim.vy[d])
+        d += 2
+
+actor Item max 1 hitbox (1, 1, 14, 14) world none sprite items_s:
+    kind: u8
+    draw frame kind
+    moves straight
+    bounds kill
+    update:
+        act_()
+        if hits Ship and ship.dying_t == 0:
+            sound power_s priority 3
+            if power == 2: score += 100
+            else: power += 1
+            kill
+            return
+        look_()
+
+# the one-sprite actors last in the display list: one that goes shifts
+# the others onto sprites of the same colours (no colour table rewritten)
+actor Shot max 4 hitbox (4, 0, 8, 12) world none sprite shot_s:
+    moves straight
+    bounds kill
+    strikes Plane once
+    strikes Ground once
+    strikes Boss once
+
+actor Bullet max 6 hitbox (6, 6, 4, 4) world none sprite bullet_s:
+    moves straight
+    bounds kill
+    harms Ship
+
+effect Boom max 5 sprite boom_s anim [0, 1, 2, 3, 4] every 4 life 20
+
+# ---------------------------------------------------------------- the clouds
+# one at a time, under every other sprite (the last in the display list): a
+# shot gone before it moves its two pieces on to other sprites, all of one
+# colour block (archipelago/convert.py); twice as fast
+# as the islands (nearer); in from above the view (y 240: the sprites'
+# lines wrap), gone under it
+actor Cloud max 1 world none sprite clouds_s:
+    kind: u8
+    draw frame kind
+    update:
+        if scrolling: y += 2.0
+        else: y += 1.0
+        x += 0.25
+        if y > ufix(190) and y < ufix(230):
+            kill
+            return
+        look_()
+
+proc clouds_step():
+    if Cloud.count > 0: return
+    cloud_t += 1                        # one at a time (each ~1 kT a frame), 40 frames apart
+    if cloud_t >= 40:
+        cloud_t = 0
+        spawn Cloud(x = ufix(CLOUD_X[cloud_i & 7]), y = ufix(240), kind = cloud_i & 1)
+        cloud_i += 1
+
+# the glints: a step every 8 frames, the two groups half a turn apart
+proc shimmer():
+    tick += 1
+    if tick & 7 == 0: glint_step()
+
+proc glint_step():
+    glint_k += 1
+    let k: u8 = glint_k & 7
+    glint(14, GLINT_LV[k])
+    glint(15, GLINT_LV[(k + 4) & 7])
+
+proc glint(i: u8, lv: u8):
+    let o: u8 = (stage * 3 + lv) * 3
+    vdp.palette_color(i, GLINT[o], GLINT[o + 1], GLINT[o + 2])
+
+# ---------------------------------------------------------------- the boss
+# a big plane of 72 x 52 drawn into the scrolled page by the VDP (HMMM),
+# over its own margin of sea: moved by up to 4 pixels across and 2 down,
+# each drawing covers the last; white for a few frames when hit
+actor Boss hitbox (8, 6, 56, 40) world none:
+    t: u8
+    flash: u8
+    hp 48
+    harms Ship
+    hurt sound hit_s
+    on hurt: flash = 6; score += 1
+    on die: boss_dead()
+    script fight:
+        while y < ufix(24):
+            y += 0.5
+            next frame
+        loop:
+            repeat 48 - lap * 8:
+                t += 1
+                x = ufix(u8(92 + WEAVE[t & 63]))
+                next frame
+            fire_at(u8(x) + 36, u8(y) + 44)
+            if stage > 0: spread(u8(x) + 36, u8(y) + 44)
+    update:
+        step fight
+        act_()
+        if flash > 0: flash -= 1
+        let i: u8 = stage
+        if flash & 2 != 0: i += 3
+        bosses_i.draw(i, u8(x) & 0xFE, sea.vram_y(u8(y)), 1)
+
+proc boss_dead():
+    clear Bullet
+    score += 500
+    phase = 3
+    phase_t = 96
+    boss_x = u8(boss.x) & 0xFE
+    boss_y = u8(boss.y)
+
+# ---------------------------------------------------------------- the hud
+# the strip under the view: page 0 from line 208 (the line interrupt shows
+# it; filled to 235, the lines the split lets through): the score in
+# Kenney's digits, the lives
+proc hud_draw():
+    vdp.cmd.fill(0, 208, 256, 28, HUD_C, 0)
+    digits_i.draw(0, 104, 212, 0)
+    for i in 0..5: shown_digit[i] = 255
+    shown_score = 65535
+    shown_lives = 255
+    hud_update()
+
+proc hud_update():
+    if score != shown_score:
+        # only the digits that changed (each a VDP copy the next waits for);
+        # each digit by subtractions (five divisions by 10: 17 kT)
+        shown_score = score
+        let v: u16 = score
+        let x: u8 = 24
+        let i: u8 = 4
+        loop:
+            let p: u16 = POW10[i]
+            let d: u8 = 0
+            while v >= p:
+                v -= p
+                d += 1
+            if d != shown_digit[i]:
+                shown_digit[i] = d
+                digits_i.draw(d, x, 212, 0)
+            if i == 0: break
+            x += 16
+            i -= 1
+    if lives != shown_lives:
+        shown_lives = lives
+        digits_i.draw(lives % 10, 224, 212, 0)
+
+# ---------------------------------------------------------------- the waves
+proc waves_step():
+    let row: u16 = sea.world_y >> 4
+    while wave_i < N_WAVES and WV_ROW[wave_i] >= row:
+        let k: u8 = WV_KIND[wave_i]
+        if wave_i < 3: log "wave {}", WV_ROW[wave_i]
+        if k >= TANK_K:
+            spawn Ground(x = ufix(WV_X[wave_i]), y = ufix(0), kind = (k - TANK_K) * 2)
+        else:
+            sq_kind = k
+            sq_x = X_OF[WV_X[wave_i]]
+            sq_n = WV_N[wave_i]
+            sq_gap = WV_GAP[wave_i]
+            sq_t = 1
+        wave_i += 1
+    if sq_n > 0:
+        sq_t -= 1
+        if sq_t == 0:
+            sq_t = sq_gap
+            sq_n -= 1
+            spawn Plane(x = ufix(sq_x), y = ufix(0), x0 = sq_x, kind = sq_kind, hp = 2 + lap, drop = sq_n == 0)
+
+# ---------------------------------------------------------------- the screens
+# text on the scrolled page (page 1, at the view's line y): white on a
+# dark band
+proc title_text(x: u8, y: u8, n: u8, s: str):
+    vdp.cmd.fill(x - 8, sea.vram_y(y - 4), n * 8 + 16, 16, HUD_C, 1)
+    vdp.cmd.wait()
+    vdp.print(x, sea.vram_y(y), s, WHITE_C, 1)
+
+# ---------------------------------------------------------------- the screens
+screen Title:
+    enter:
+        vdp.hide()
+        screen bitmap16
+        vdp.hide()
+        palette day
+        vdp.reg(7, SEA_C)
+        terrain.load(0, 0)
+        bosses_i.load(2, 0)
+        # the first boss's sea above the first stage's islands: the three
+        # bosses in a row on it, the name and the prompt under them
+        sea.scroll_to(GATE[0] + 200)
+        vdp.cmd.fill(0, 208, 256, 28, SEA_C, 0)     # the hud's strip: sea on the title
+        vdp.cmd.wait()
+        bosses_i.draw(0, 4, sea.vram_y(6), 1)
+        bosses_i.draw(1, 92, sea.vram_y(6), 1)
+        bosses_i.draw(2, 180, sea.vram_y(6), 1)
+        vdp.cmd.wait()
+        title_text(84, 76, 11, "ARCHIPELAGO")
+        title_text(88, 104, 10, "PUSH SPACE")
+        title_text(76, 172, 13, "MSX2 SCC 2026")
+        vdp.cmd.wait()
+        vdp.line_irq(on)
+        wait frame
+        vdp.show()
+        music title_m
+        stage = 0
+        log "title"
+    every 8: glint_step()
+    on fire:
+        new game
+        stage = 0
+        lap = 0
+        power = 0
+        go Play
+
+scene Play:
+    enter:
+        vdp.hide()
+        screen bitmap16
+        vdp.hide()
+        stage_palette()
+        vdp.reg(7, SEA_C)
+        terrain.load(0, 0)
+        digits_i.load(0, 128)
+        bosses_i.load(2, 0)
+        hud_draw()
+        if stage == 0: sea.scroll_to(sea.LASTPX)
+        else: sea.scroll_to(GATE[stage - 1] - 1)
+        wave_i = 0
+        while wave_i < N_WAVES and WV_ROW[wave_i] >= (sea.world_y >> 4) + 1: wave_i += 1
+        sq_n = 0
+        phase = 0
+        scrolling = true
+        vdp.cmd.wait()
+        vdp.line_irq(on)
+        wait frame
+        vdp.show()
+        spawn Ship(x = ufix(SHIP_X), y = ufix(SHIP_Y), safe = 120)
+        log "stage {}", stage
+        if stage == 0: music stage1_m
+        elif stage == 1: music stage2_m
+        else: music stage3_m
+    update:
+        if phase == 0:
+            scrolling = sea.world_y > GATE[stage]
+            if scrolling:
+                sea.step(-1)
+                waves_step()
+                clouds_step()
+            elif Plane.count == 0 and Ground.count == 0:
+                log "warning at {}", sea.world_y
+                phase = 1
+                phase_t = 120
+                music stop
+        else: boss_update()
+        if phase != 3 or phase_t < 89: shimmer()     # not in the blast's white
+        hud_update()
+
+proc stage_palette():
+    if stage == 0: palette day
+    elif stage == 1: palette dusk
+    else: palette night
+
+proc boss_update():
+    phase_t -= 1
+    if phase == 1:
+        if phase_t == 0:
+            spawn Boss(x = ufix(92), y = ufix(0), hp = BOSS_HP[stage] + lap * 16)
+            music boss_m
+            log "boss {}", stage
+            phase = 2
+    elif phase == 3:
+        if phase_t == 95: palette flash          # the blast: the whole screen white, then the stage's light
+        if phase_t == 89: stage_palette()
+        if phase_t & 7 == 0:
+            spawn Boom(x = boss_x + rand(56), y = boss_y + rand(36))
+            sound boom_s priority 2
+        if phase_t == 0:
+            sea.refresh(boss_x, boss_y, 72, 52)
+            log "clear score {}", score
+            music clear_m
+            phase = 4
+            phase_t = 180
+    elif phase == 4 and phase_t == 0:
+        stage += 1
+        if stage == 3:
+            stage = 0
+            if lap < 3: lap += 1
+        log "next {} lap {}", stage, lap
+        go Play
+
+flow Title -> Play -> Title
+
+screen Over keep music over_m:
+    after 240 or fire after 60: go Title

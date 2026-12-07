@@ -1,0 +1,51 @@
+# parallax.zt: Scroller smooth … parallax T / d (LIBRARY L6): the far
+# tile (a star: one dot, top left) beside itself is its own pair, rolled
+# at each step by (world_x / d) mod 8 pixels; beside another tile it is
+# its background (the dot shown only among stars). Steps of 2 pixels, d
+# 2: the dot moves a pixel a step. The star pair's first row, read in the
+# name table shown (front: 0x1800, else the second's) and its pattern:
+# 0x80 at the start, rolled left a bit a step, round after 8.
+# frames: 600
+# expect log: far 0 128
+# expect log: far 1 1
+# expect log: far 2 2
+# expect log: far 3 4
+# expect log: far 4 8
+# expect log: far 8 128
+# expect log: far 9 1
+
+game "Parallax" for msx1, msx2
+
+tiles sky_t = txt "parallax_tiles.txt" names "star rock gem" palette {'.': black, 'W': white, 'G': gray, 'L': light_green}
+
+map cave = txt "hscroll_map.txt" tiles sky_t:
+    '.': star
+    '#': rock solid
+    '*': gem
+
+object view = Scroller smooth(cave, steps 4, top 1, frames 4, parallax star / 2)
+
+when msx1:
+    const NT1 = 0x1C00
+when msx2:
+    const NT1 = 0x0800
+
+var steps: u8 = 0
+
+proc far_row() -> u8:
+    let nt: u16 = 0x1800
+    if view.front != 0:
+        nt = NT1
+    let name: u8 = vdp.read(nt + 32 * 2 + 5)
+    return vdp.read(u16(name) * 8)
+
+main:
+    screen tiles
+    view.start
+    log "far {} {}", steps, far_row()
+    loop:
+        wait frame
+        if view.step(1) == 2:
+            steps += 1
+            if steps < 5 or steps == 8 or steps == 9:
+                log "far {} {}", steps, far_row()
