@@ -476,7 +476,7 @@ let geometry_of s : Dom_api.geometry =
     | Some sc -> [ sc.sleft; sc.stop; sc.sext_w; sc.sext_h; sc.spw; sc.sph ]
     | None ->
       (* (as laid out: before transforms) *)
-      let block id = match Hashtbl.find_opt idx.Layout.ublocks id with Some r -> Some r | None -> Hashtbl.find_opt idx.Layout.blocks id in
+      let block id = Layout.laid_block idx id in
       match block n.id, Style.get styles n with
       | Some r, Some st ->
         let bw i = if st.border_style.(i) then int_of_float st.border_width.(i) else 0 in
@@ -763,7 +763,7 @@ let geometry_of s : Dom_api.geometry =
         | "img" | "video" | "audio" | "canvas" | "iframe" | "svg" | "object" | "embed" | "input" | "textarea" | "select"
         | "button" | "meter" | "progress" -> true
         | _ -> false in
-      if st.Style.display = Style.Inline && not replaced && not (Hashtbl.mem idx.Layout.blocks n.id) then []
+      if st.Style.display = Style.Inline && not replaced && Layout.laid_block idx n.id = None then []
       else
         let p0, p1, p2, p3 = paddings idx styles n st and bw i = int_of_float (Style.border st i) in
         [ max 0 (r.rw - bw 1 - bw 3 - p1 - p3); max 0 (r.rh - bw 0 - bw 2 - p0 - p2); p3; p0; r.rw; r.rh ]

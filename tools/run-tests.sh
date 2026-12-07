@@ -745,7 +745,9 @@ if [ -f system/ramdisk.dsk ] && [ -f init/shutdown.byte ]; then
             sleep 0.5; i=$((i + 1))
         done
         [ "$(grep -ac 'MyNOS sh. help' "$tmp/logr")" -lt $k ] && break
-        [ $k -lt 4 ] && { sleep 1; tools/type-keys.py "$tmp/mon-r" 'shutdown -r\n'; }
+        # the third time by its other name, reboot
+        c='shutdown -r'; [ $k = 3 ] && c=reboot
+        [ $k -lt 4 ] && { sleep 1; tools/type-keys.py "$tmp/mon-r" "$c\\n"; }
         k=$((k + 1))
     done
     [ $k -gt 4 ] && reboots_ok=yes
@@ -2619,9 +2621,9 @@ PY
         echo "FAIL  shutdown: init turned the machine off (ACPI)"; fail=1
     fi
     if [ -n "$reboots_ok" ]; then
-        echo "ok    shutdown -r three times: four boots reach the shell"
+        echo "ok    shutdown -r twice, reboot: four boots reach the shell"
     else
-        echo "FAIL  shutdown -r three times: four boots reach the shell"; fail=1
+        echo "FAIL  shutdown -r twice, reboot: four boots reach the shell"; fail=1
     fi
     if [ -n "$rebooted" ]; then
         echo "ok    shutdown -r: init restarted the machine"

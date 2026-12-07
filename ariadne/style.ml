@@ -1977,12 +1977,19 @@ and supports_one inner =
   match Css.trim inner with
   | Tok (Ident p) :: _ when List.exists (function Tok Colon -> true | _ -> false) inner ->
     let p = String.lowercase_ascii p in
-    List.mem (Cssgrammar.unaliased p) known
-    && (match Css.declaration inner with
-        | Some d -> Cssgrammar.valid d.name d.value && (match p with
-            | "display" -> List.for_all (fun i -> display_of i <> None) (idents d.value)
-            | _ -> true)
-        | None -> false)
+    (match Css.declaration inner with
+     | Some d ->
+       (* a custom property; a value with var(), valid until it is computed
+          (CSS Variables 1), in a property accepted though not drawn: pages
+          ask so whether there are variables (ShadyCSS, YouTube's: box-shadow:
+          0 0 0 var(--foo)) *)
+       let custom = String.length p > 2 && String.sub p 0 2 = "--" in
+       (custom || List.mem (Cssgrammar.unaliased p) known || Cssgrammar.has_substitution d.value)
+       && Cssgrammar.valid d.name d.value
+       && (match p with
+           | "display" when not (Cssgrammar.has_substitution d.value) -> List.for_all (fun i -> display_of i <> None) (idents d.value)
+           | _ -> true)
+     | None -> false)
   | l -> supports l
 
 (* ---- where @import and @namespace may be (CSS Syntax 3, CSS Cascade 5,
