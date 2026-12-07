@@ -16,12 +16,17 @@ type response = {
    (2026-12-01: so that CKEditor 4 runs, which takes a browser whose
    navigator.product is "Gecko", as every browser's is, and which has no
    AppleWebKit/ token, for a Gecko, its version from rv:, none being 0:
-   too old; CryptPad's pad); Firefox's compatibility tokens, Ariadne/0.1
+   too old; CryptPad's pad); Firefox's compatibility tokens, Ariadne/VERSION
+   (its version, the owner's: 2026-12-07)
    last (2026-12-03: Google's sign-in refused the browser from its
    request alone, before any script: as Edge carries Chrome's tokens and
    Chrome Safari's). The processor: the system's (uname's) *)
 let machine = try Machine.name () with _ -> "x86_64"
-let user_agent = Printf.sprintf "Mozilla/5.0 (X11; MyNOS %s; rv:128.0) Gecko/20100101 Firefox/128.0 Ariadne/0.1" machine
+
+(* Ariadne's version: its package's (packages/ariadne/spec, VERSION), on
+   its start page, from ariadne --version and in the User-Agent *)
+let version = "0.2"
+let user_agent = Printf.sprintf "Mozilla/5.0 (X11; MyNOS %s; rv:128.0) Gecko/20100101 Firefox/128.0 Ariadne/%s" machine version
 
 (* a request's headers, as the Fetch Standard sets them: Request's *)
 type dest = Request.dest = Document | Iframe | Image | Style | Script | Font | Audio | Video | Empty
@@ -39,20 +44,21 @@ let escape s =
 let message title text =
   Printf.sprintf "<title>%s</title><h1>%s</h1><p>%s</p>" (escape title) (escape title) (escape text)
 
-let start_page = {|<title>Ariadne</title>
-<h1>Ariadne</h1>
-<p>MyNOS's new browser, in OCaml (doc/decisions/browser.md,
-BROWSER-TODO.md). It parses pages with the HTML Standard's parser, applies
-their CSS and lays them out: blocks and lines, floats, positioning,
-flexbox, grid and tables. Pictures, real fonts and JavaScript are still to
-come. Type an address above and press Enter.</p>
+let start_page = Printf.sprintf {|<title>Ariadne %s</title>
+<h1>Ariadne %s</h1>
+<p>MyNOS's web browser, in OCaml (doc/decisions/browser.md,
+BROWSER-TODO.md). It parses pages with the HTML Standard's parser, runs
+their JavaScript (QuickJS, in jsd), applies their CSS, web fonts too, and
+lays them out: blocks and lines, floats, positioning, flexbox, grid and
+tables, with their pictures, audio and video. Type an address above and
+press Enter.</p>
 <h2>Try</h2>
 <ul>
 <li><a href="about:tests">about:tests</a>: the test pages, built into Ariadne</li>
 <li><a href="file:/disk/">file:/disk/</a>: the disk</li>
 <li><a href="https://en.wikipedia.org/wiki/Ariadne">https://en.wikipedia.org/wiki/Ariadne</a></li>
 <li><a href="https://news.ycombinator.com/">https://news.ycombinator.com/</a></li>
-</ul>|}
+</ul>|} version version
 
 let tests_page () =
   "<title>Test pages</title><h1>Test pages</h1><ul>"

@@ -25,6 +25,9 @@ type _ request =
       (** [(context, entry, args)]: the context's entry (its global's
           property of that private name) called with the arguments the
           array literal [args] makes; as [Eval] *)
+  | Sweep : unit request
+      (** the contexts of programs that have ended freed now, their media
+          at mediad too (jsd's main thread asks it when it sees one gone) *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
 

@@ -307,7 +307,7 @@ let () =
           let bw = max 80 (w - tw - 12) in
           let by = y + 22 in
           Gfx.fill g x by bw 14 0xE6EBF0;
-          if total' > 0 then Gfx.fill g x by (got * bw / total') 14 Gui.accent;
+          if total' > 0 then Gfx.fill g x by (part got total' bw) 14 Gui.accent;
           Gfx.rect g x by bw 14 0xB8C2CC;
           ignore (Gfx.text ~max:((w - bw - 12) / Gfx.char_w) g (x + bw + 10) (by - 1) text
                     Gui.muted);

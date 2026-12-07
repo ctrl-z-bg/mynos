@@ -1365,12 +1365,14 @@ static void put_exception(wire_writer * w, JSContext * cx, JSValueConst e)
 }
 
 /* the contexts of programs that have ended: freed (checked at most once a
-   second, before a request) */
-static void owner_checks(void)
+   second, before a request; at once when [force]: the sweep request, which
+   jsd's main thread sends when it sees a context's program gone, so that a
+   page's sound stops with Ariadne even when no other request comes) */
+static void owner_checks(int force)
 {
   static long last = 0;
   int i, j;
-  if (now_ms() - last < 1000) return;
+  if (!force && now_ms() - last < 1000) return;
   last = now_ms();
   for (i = 0; i < MAXCTX; i++) {
     int owner = ctxs[i].owner, info;
@@ -1380,8 +1382,12 @@ static void owner_checks(void)
     if (j < i) continue;
     info = mynos_processInfo(owner);
     if (info >= 0 && (info & MYNOS_PROC_ALIVE)) continue;
-    for (j = i; j < MAXCTX; j++)
-      if (ctxs[j].used && ctxs[j].owner == owner) free_context(&ctxs[j]);
+    {
+      int n = 0;
+      for (j = i; j < MAXCTX; j++)
+        if (ctxs[j].used && ctxs[j].owner == owner) { free_context(&ctxs[j]); n++; }
+      mynos_log("jsd: program %d ended: its %d contexts freed\n", owner, n);
+    }
   }
 }
 
@@ -1401,6 +1407,9 @@ static const wire_request_doc requests[] = {
   { 0, "call", "(context:I,entry:S,args:S)", "(ok:B,value:S,console:S)",
     "Call the context's entry (its global's property of the private name entry, __private's: one no "
     "script of a page sees) with the arguments the array literal args makes; replied as eval." },
+  { 0, "sweep", "U", "U",
+    "Free the contexts of programs that have ended, and their media at mediad, now (jsd's own main "
+    "thread asks it once it sees one gone; any request does it at most once a second)." },
 };
 
 static void describe(int ch)
@@ -1603,6 +1612,11 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     send_reply(ch, &w);
     break;
   }
+  case 5:                                          /* sweep */
+    END();
+    owner_checks(1);
+    reply_unit(ch);
+    break;
   case 2: {                                        /* destroy */
     int cid = wire_get_int(&r);
     END();
@@ -1627,11 +1641,42 @@ static void * serve(void * arg)
     if (ch < 0) continue;
     if (mynos_recv(ch, &m, 0, 5000) < 0) { mynos_freeChannel(ch); continue; }
     caller = mynos_channelPeer(ch);
-    owner_checks();
+    owner_checks(0);
     handle(ch, caller, m->start, m->size);
     mynos_freeMsg(&m);
   }
   return NULL;
+}
+
+/* the main thread, once the service's runs: each second, a context whose
+   program has ended (its sound may still play at mediad, which sees jsd,
+   not the program): the service asked to sweep (the contexts are its
+   thread's; only read here) */
+static void watch_owners(int port)
+{
+  for (;;) {
+    int i, gone = 0;
+    mynos_sleep(1000UL * 1000);
+    for (i = 0; i < MAXCTX && !gone; i++) {
+      int info;
+      if (!ctxs[i].used) continue;
+      info = mynos_processInfo(ctxs[i].owner);
+      gone = info < 0 || !(info & MYNOS_PROC_ALIVE);
+    }
+    if (gone) {
+      wire_writer w;
+      mynos_msg_t * msg = NULL;
+      int ch = mynos_connectToPort(port);
+      if (ch < 0) continue;
+      wire_writer_init(&w);
+      wire_put_cstring(&w, PROTOCOL);
+      wire_put_int(&w, 5);
+      if (!w.error && mynos_send(ch, w.buf, w.len, 0) >= 0 && mynos_recv(ch, &msg, 0, 30000) >= 0)
+        mynos_freeMsg(&msg);
+      mynos_freeChannel(ch);
+      wire_writer_free(&w);
+    }
+  }
 }
 
 int main(void)
@@ -1649,7 +1694,7 @@ int main(void)
   if (big) {
     stack_limit = BIG - 1024 * 1024;
     if (mynos_threadCreate(serve, (void *)(long)port, big + BIG, 0) >= 0)
-      for (;;) mynos_sleep(60UL * 1000 * 1000);
+      watch_owners(port);
     stack_limit = 768 * 1024;
     free(big);
   }
