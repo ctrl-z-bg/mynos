@@ -12,6 +12,9 @@
 #include <sys/wait.h>
 #include <sys/utsname.h>
 #include <sys/auxv.h>
+#include <sys/prctl.h>
+#include <sys/resource.h>
+#include <sched.h>
 
 static int failures = 0;
 
@@ -667,6 +670,31 @@ static void protection_checks(void) {
   munmap(q, 2 * PG);
 }
 
+/* Linux's calls a C++ runtime with threads makes (V8's, abseil's): the
+   memory's size, a thread's name, priorities, the scheduling policy */
+static void misc_linux_checks(void) {
+  char name[16] = { 0 };
+  struct sched_param sp = { 99 };
+  int policy = -1;
+  long pages = sysconf(_SC_PHYS_PAGES), avail = sysconf(_SC_AVPHYS_PAGES);
+  check("linux: sysconf(_SC_PHYS_PAGES), _SC_AVPHYS_PAGES (sysinfo)",
+        pages > 1000 && avail > 0 && avail <= pages);
+  check("linux: prctl(PR_SET_NAME), then PR_GET_NAME",
+        prctl(PR_SET_NAME, "abi-named") == 0 && prctl(PR_GET_NAME, name) == 0 &&
+        strcmp(name, "abi-named") == 0);
+  check("linux: a name of more than 15 bytes is cut",
+        prctl(PR_SET_NAME, "abcdefghijklmnopqrst") == 0 && prctl(PR_GET_NAME, name) == 0 &&
+        strcmp(name, "abcdefghijklmno") == 0);
+  prctl(PR_SET_NAME, "abi");
+  errno = 0;
+  check("linux: getpriority: nice 0", getpriority(PRIO_PROCESS, 0) == 0 && errno == 0);
+  check("linux: setpriority (no nice levels: accepted)",
+        setpriority(PRIO_PROCESS, 0, 5) == 0);
+  check("linux: pthread_getschedparam: SCHED_OTHER, priority 0",
+        pthread_getschedparam(pthread_self(), &policy, &sp) == 0 &&
+        policy == SCHED_OTHER && sp.sched_priority == 0);
+}
+
 /* two threads, each waiting for a child of its own: the end of one child
    must wake its thread, whoever waits longer (a Studio's agent waited for
    a program that asked Studio for a build, whose service thread waited
@@ -1163,6 +1191,7 @@ int main(int argc, char ** argv) {
   pager_checks();
   region_checks();
   protection_checks();
+  misc_linux_checks();
 #if defined(__i386__) || defined(__x86_64__)
   direction_flag_checks();             /* x86's direction flag */
 #endif

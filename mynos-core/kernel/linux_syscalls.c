@@ -411,6 +411,77 @@ int _linux_syscall_waitpid(int pid, int * status, int options) {
   return _linux_syscall_wait4(pid, status, options, NULL);
 }
 
+/* sysinfo (99): the machine's memory in pages (mem_unit: 4096), the
+   processes, the seconds since boot; no load averages, no swap (the
+   external pager's disk is not swap), no high memory. musl's sysconf
+   reads it for _SC_PHYS_PAGES and _SC_AVPHYS_PAGES (V8 sizes its heap
+   from them) */
+struct linux_sysinfo {
+  long uptime;
+  unsigned long loads[3];
+  unsigned long totalram, freeram, sharedram, bufferram, totalswap, freeswap;
+  unsigned short procs, pad;
+  unsigned long totalhigh, freehigh;
+  unsigned int mem_unit;
+  char f[20 - 2 * sizeof(long) - sizeof(int)];
+};
+int _linux_syscall_sysinfo(struct linux_sysinfo * u) {
+  struct linux_sysinfo s;
+  kbzero(&s, sizeof s);
+  s.uptime = timerTicks / 1000;
+  s.totalram = __total_phy_pages;
+  s.freeram = __number_of_free_physical_pages;
+  s.procs = (unsigned short)numProcesses;
+  s.mem_unit = PAGE_SIZE;
+  return copy_to_user(u, &s, sizeof s) ? -14 : 0;
+}
+
+/* prctl (157): PR_SET_NAME and PR_GET_NAME, the calling thread's name
+   (MyNOS's own, native 42's: what threads and ps show; 15 bytes and a
+   NUL); any other option -EINVAL */
+#define PR_SET_NAME 15
+#define PR_GET_NAME 16
+int _linux_syscall_prctl(int option, unsigned long arg2) {
+  if (option == PR_SET_NAME) {
+    uint32_t len;
+    char c;
+    for (len = 0; len < 15; len++) {
+      if (copy_from_user(&c, (const char *)arg2 + len, 1)) return -14;
+      if (c == 0) break;
+    }
+    return _mynos_syscall_threadName(arg2, len) == 0 ? 0 : -14;
+  }
+  if (option == PR_GET_NAME)
+    return copy_to_user((void *)arg2, currThread->name, 16) ? -14 : 0;
+  return -22;
+}
+
+/* setpriority (141), getpriority (140): MyNOS has no nice levels, every
+   thread runs at the same priority. setpriority is accepted and changes
+   nothing (Linux lets a process lower its own priority, which is what
+   programs ask: V8's background threads); getpriority answers nice 0
+   (Linux's call returns 20 - nice). which: process, group or user */
+int _linux_syscall_setpriority(int which, int who, int prio) {
+  (void)who; (void)prio;
+  return which < 0 || which > 2 ? -22 : 0;
+}
+int _linux_syscall_getpriority(int which, int who) {
+  (void)who;
+  return which < 0 || which > 2 ? -22 : 20;
+}
+
+/* sched_getscheduler (145), sched_getparam (143): every thread runs
+   under the one policy, SCHED_OTHER (0), at priority 0 (abseil's mutex
+   asks, through pthread_getschedparam) */
+int _linux_syscall_sched_getscheduler(int pid) {
+  return pid < 0 ? -22 : 0;
+}
+int _linux_syscall_sched_getparam(int pid, int * param) {
+  int zero = 0;
+  if (pid < 0) return -22;
+  return copy_to_user(param, &zero, sizeof zero) ? -14 : 0;
+}
+
 /* pause (29): sleeps until a signal; with no signal handlers there is
    none to wake it, so it sleeps for good (Linux returns -EINTR after a
    handler ran: the value is that one, for the record) */

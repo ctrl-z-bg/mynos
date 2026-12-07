@@ -165,6 +165,9 @@ extern int _linux_syscall_open(), _linux_syscall_close();
 extern int _linux_syscall_getpid(), _linux_syscall_getppid();
 extern int _linux_syscall_munmap(), _linux_syscall_mprotect(), _linux_syscall_mremap();
 extern int _linux_syscall_madvise();
+extern int _linux_syscall_sysinfo(), _linux_syscall_prctl();
+extern int _linux_syscall_setpriority(), _linux_syscall_getpriority();
+extern int _linux_syscall_sched_getscheduler(), _linux_syscall_sched_getparam();
 extern int _linux_syscall_writev(), _linux_syscall_kill(), _linux_syscall_tgkill();
 extern int _linux_syscall_nosignals(), _linux_syscall_uname(), _linux_syscall_wait4();
 extern int _linux_syscall_getrandom(), _linux_syscall_ioctl(), _linux_syscall_getuid();
@@ -301,6 +304,9 @@ static const struct { int n; call_t f; int wide; } linux_calls[] = {
   { 216, C(_linux_syscall_mremap) }, { 220, C(l_clone) },
   { 222, C(l_mmap), 1 }, { 226, C(_linux_syscall_mprotect) },
   { 233, C(_linux_syscall_madvise) },
+  { 179, C(_linux_syscall_sysinfo) }, { 167, C(_linux_syscall_prctl) },
+  { 140, C(_linux_syscall_setpriority) }, { 141, C(_linux_syscall_getpriority) },
+  { 120, C(_linux_syscall_sched_getscheduler) }, { 121, C(_linux_syscall_sched_getparam) },
   { 260, C(_linux_syscall_wait4) }, { 278, C(_linux_syscall_getrandom) },
 };
 

@@ -99,7 +99,7 @@ to 422, and few.
 
 ## D.3 The calls
 
-The kernel answers the 55 call numbers below. Every other number gets
+The kernel answers the 61 call numbers below. Every other number gets
 `-ENOSYS` (D.5).
 
 **Processes.**
@@ -113,6 +113,7 @@ The kernel answers the 55 call numbers below. Every other number gets
 | 7 | `waitpid` | the same as `wait4` |
 | 20 | `getpid` | the pid (appendix A.4) |
 | 122 | `uname` | `MyNOS`, `mynos`, the version (`1.0`, appendix A.2), `#1`, `i386` |
+| 116 | `sysinfo` | the memory's size and what is free, in pages (`mem_unit` 4096), the processes, the seconds since boot; no load averages, no swap: what musl's `sysconf(_SC_PHYS_PAGES)` and `_SC_AVPHYS_PAGES` read |
 | 64 | `getppid` | the parent's pid |
 | 29 | `pause` | waits forever: no signal can end the wait (`-EINTR` if it ever returns) |
 | 43 | `times` | the process's CPU time in ticks of 10 ms (Linux's `USER_HZ`, whatever the timer's rate), all of it as user time; the children's is not kept (0); returns the ticks since boot |
@@ -188,6 +189,9 @@ process's: appendix A.4). Any other clock counts from the boot.
 | 224 | `gettid` | the thread id |
 | 158 | `sched_yield` | gives the processor to the next ready thread |
 | 242 | `sched_getaffinity` | every processor: what `nproc`, musl's `sysconf(_SC_NPROCESSORS_ONLN)` and OCaml's `Domain.recommended_domain_count` count |
+| 172 | `prctl` | `PR_SET_NAME`, `PR_GET_NAME`: the calling thread's name (15 bytes; native call 42's, what `threads` shows); other options `-EINVAL` |
+| 97, 96 | `setpriority`, `getpriority` | no nice levels: every thread runs at the same priority; `setpriority` accepted without effect, `getpriority` answers nice 0 |
+| 157, 155 | `sched_getscheduler`, `sched_getparam` | `SCHED_OTHER`, priority 0, the one policy (what `pthread_getschedparam` asks) |
 
 **Signals** (D.8).
 
