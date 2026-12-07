@@ -16,16 +16,17 @@ type response = {
    (2026-12-01: so that CKEditor 4 runs, which takes a browser whose
    navigator.product is "Gecko", as every browser's is, and which has no
    AppleWebKit/ token, for a Gecko, its version from rv:, none being 0:
-   too old; CryptPad's pad); Firefox's compatibility tokens, Ariadne/0.1
+   too old; CryptPad's pad); Firefox's compatibility tokens, Ariadne/VERSION
+   (its version, the owner's: 2026-12-07)
    last (2026-12-03: Google's sign-in refused the browser from its
    request alone, before any script: as Edge carries Chrome's tokens and
    Chrome Safari's). The processor: the system's (uname's) *)
 let machine = try Machine.name () with _ -> "x86_64"
 
 (* Ariadne's version: its package's (packages/ariadne/spec, VERSION), on
-   its start page and from ariadne --version *)
+   its start page, from ariadne --version and in the User-Agent *)
 let version = "0.2"
-let user_agent = Printf.sprintf "Mozilla/5.0 (X11; MyNOS %s; rv:128.0) Gecko/20100101 Firefox/128.0 Ariadne/0.1" machine
+let user_agent = Printf.sprintf "Mozilla/5.0 (X11; MyNOS %s; rv:128.0) Gecko/20100101 Firefox/128.0 Ariadne/%s" machine version
 
 (* a request's headers, as the Fetch Standard sets them: Request's *)
 type dest = Request.dest = Document | Iframe | Image | Style | Script | Font | Audio | Video | Empty
