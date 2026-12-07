@@ -5478,19 +5478,28 @@ let union a b =
    a transform maps (hu) *)
 (* [clips]: the clip its box is drawn in (its overflow ancestors'), on the
    page, x0 y0 x1 y1 *)
-type index = { blocks : (int, rect) Hashtbl.t; inline : (int, rect) Hashtbl.t;
-               ublocks : (int, rect) Hashtbl.t; uinline : (int, rect) Hashtbl.t;
-               clips : (int, int * int * int * int) Hashtbl.t }
+type tables = { blocks : (int, rect) Hashtbl.t; inline : (int, rect) Hashtbl.t;
+                ublocks : (int, rect) Hashtbl.t; uinline : (int, rect) Hashtbl.t;
+                clips : (int, int * int * int * int) Hashtbl.t }
+(* (the tables made once they are worth it: a script that changes a style
+   and reads one box, again and again, had them made of all the page's
+   boxes for each; 8 ms of 22 on a list of 1500 rows, mynos-3a9g.89.8) *)
+type index = { ipage : page; mutable tables_ : tables option; mutable asked : int }
 
-let index page =
-  let blocks = Hashtbl.create 1024 and inline = Hashtbl.create 1024 in
+let index page = { ipage = page; tables_ = None; asked = 0 }
+
+(* [only]: of those nodes alone *)
+let make_tables ?only page =
+  let size = if only = None then 1024 else 16 in
+  let mine = match only with None -> fun _ -> true | Some t -> fun (h : hit) -> Hashtbl.mem t h.hnode.Dom.id in
+  let blocks = Hashtbl.create size and inline = Hashtbl.create size in
   let ublocks = Hashtbl.create 16 and uinline = Hashtbl.create 16 and clips = Hashtbl.create 64 in
   let laid h = match h.hu with Some (x, y, w, hh) -> Some { rx = x; ry = y; rw = w; rh = hh } | None -> None in
-  Array.iter (fun h ->
+  Array.iter (fun h -> if mine h then begin
       Hashtbl.replace blocks h.hnode.Dom.id { rx = h.hx; ry = h.hy; rw = h.hw; rh = h.hh };
       (match h.hclip with Some c -> Hashtbl.replace clips h.hnode.Dom.id c | None -> ());
-      match laid h with Some r -> Hashtbl.replace ublocks h.hnode.Dom.id r | None -> Hashtbl.remove ublocks h.hnode.Dom.id) page.hits;
-  Array.iter (fun h ->
+      match laid h with Some r -> Hashtbl.replace ublocks h.hnode.Dom.id r | None -> Hashtbl.remove ublocks h.hnode.Dom.id end) page.hits;
+  Array.iter (fun h -> if mine h then begin
       let r = { rx = h.hx; ry = h.hy; rw = h.hw; rh = h.hh } in
       (match h.hclip with
        | Some c when not (Hashtbl.mem blocks h.hnode.Dom.id) -> Hashtbl.replace clips h.hnode.Dom.id c
@@ -5499,18 +5508,47 @@ let index page =
         (match Hashtbl.find_opt inline h.hnode.id with Some u -> union u r | None -> r);
       let lr = Option.value (laid h) ~default:r in
       Hashtbl.replace uinline h.hnode.Dom.id
-        (match Hashtbl.find_opt uinline h.hnode.id with Some u -> union u lr | None -> lr)) page.frags;
+        (match Hashtbl.find_opt uinline h.hnode.id with Some u -> union u lr | None -> lr) end) page.frags;
   { blocks; inline; ublocks; uinline; clips }
+
+let tables idx = match idx.tables_ with
+  | Some t -> t
+  | None -> let t = make_tables idx.ipage in idx.tables_ <- Some t; t
+
+(* a block's box without them, for the first few asked: its last hit *)
+let block_hit idx id =
+  let a = idx.ipage.hits in
+  let rec go i = if i < 0 then None else if a.(i).hnode.Dom.id = id then Some a.(i) else go (i - 1) in
+  go (Array.length a - 1)
+let few = 8
 
 (* the clip an element's box is drawn in, if any (its scroll containers',
    overflow's) *)
-let element_clip idx (n : Dom.node) = Hashtbl.find_opt idx.clips n.Dom.id
+let element_clip idx (n : Dom.node) = Hashtbl.find_opt (tables idx).clips n.Dom.id
+
+(* a block box as laid out, before transforms *)
+let laid_block idx id =
+  let of_hit h = match h.hu with Some (x, y, w, h) -> { rx = x; ry = y; rw = w; rh = h } | None -> { rx = h.hx; ry = h.hy; rw = h.hw; rh = h.hh } in
+  match idx.tables_ with
+  | None when idx.asked < few -> idx.asked <- idx.asked + 1; Option.map of_hit (block_hit idx id)
+  | _ -> let t = tables idx in (match Hashtbl.find_opt t.ublocks id with Some r -> Some r | None -> Hashtbl.find_opt t.blocks id)
 
 (* an element's box: its block box, else the union of its own and its
    descendants' inline fragments (None: not laid out, display: none...);
    [laid]: as laid out, before transforms (CSSOM View's offsetWidth...),
    else their bounds after them (getBoundingClientRect) *)
 let element_box ?(laid = false) idx (n : Dom.node) =
+  match (if idx.tables_ = None && idx.asked < few then (idx.asked <- idx.asked + 1; block_hit idx n.id) else None) with
+  | Some { hu = Some (x, y, w, h); _ } when laid -> Some { rx = x; ry = y; rw = w; rh = h }
+  | Some h -> Some { rx = h.hx; ry = h.hy; rw = h.hw; rh = h.hh }
+  | None ->
+  (* (none of its own: an inline element, one not shown; its subtree's) *)
+  let idx = match idx.tables_ with
+    | None when idx.asked < few ->
+      let only = Hashtbl.create 16 in
+      Nodes.flat_walk n ~leave:ignore ~enter:(fun x -> Hashtbl.replace only x.id (); Hashtbl.length only <= 500);
+      if Hashtbl.length only <= 500 then make_tables ~only idx.ipage else tables idx
+    | _ -> tables idx in
   let block id = if laid then (match Hashtbl.find_opt idx.ublocks id with Some r -> Some r | None -> Hashtbl.find_opt idx.blocks id)
     else Hashtbl.find_opt idx.blocks id in
   let inline_of id = Hashtbl.find_opt (if laid then idx.uinline else idx.inline) id in
