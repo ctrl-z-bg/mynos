@@ -9,7 +9,8 @@ they are one more service, `llmd`, which programs ask over typed IPC
 like any other. This chapter shows how to configure it (12.1–12.2), the
 three commands (12.3–12.5), what the agent may do and how it asks you
 first (12.6–12.8), how to see what it did (12.9), and agents of several
-machines working together, and watching them (12.10–12.12). How it is built is told in
+machines working together, watching them and comparing their ways
+(12.10–12.13). How it is built is told in
 chapter 21.
 
 Everything here is **optional**. Without a configuration MyNOS works the
@@ -615,3 +616,66 @@ together: `trace -m pc,pi400` on the machine that gives the task, with
 together, an arrow joins every message between them, and the marks show
 each task's start and end (`agentd`) and each model call and tool (the
 agent).
+
+## 12.13 Comparing the ways — `agentbench`, `trace measure`
+
+A task can reach the agents of several machines in three ways: handed
+to a machine you choose (`delegate`), announced so that the machines
+offer and the best offer is taken (the contract net), or posted on the
+board for whichever machine has room. `agentbench` gives the same task
+in each way, as parts at once, and `trace measure` says from a
+recording of the machines what each way cost them:
+
+```
+mynos:/$ trace -m a -o /disk/d.trace agentbench -m here,a delegate [read_file] /disk/ipc/name
+agentbench: delegate, 4 parts, 5000 tokens each, among b, a
+agentbench: part 1 on b: done in 4.47 s: tool said: b
+agentbench: part 3 on b: done in 4.49 s: tool said: b
+agentbench: part 2 on a: done in 5.32 s: tool said: a
+agentbench: part 4 on a: done in 5.33 s: tool said: a
+agentbench: 4 done, 0 failed, in 5.34 s; a 2, b 2
+mynos:/$ trace measure /disk/d.trace
+== measures: 5.33 s, from the bench's start to its end (delegate, 4 parts)
+tasks: 4 (4 done), 16.89 s of tasks, 8 model calls, 144 tokens, cost 0.00184
+between the machines: 16 messages, 544 bytes (4.0 messages a task)
+b: 2 task(s) (2 done), 8.55 s of tasks (51%), busy 4.29 s, 4 model calls, 72 tokens; sent 8 messages, 282 bytes
+a: 2 task(s) (2 done), 8.34 s of tasks (49%), busy 4.24 s, 4 model calls, 72 tokens; sent 8 messages, 262 bytes
+balance: the busiest machine did 1.01 times an even share (1.00 even, 2.00 all on one)
+task 1 on b, for here: done in 4.28 s (from 0.04 s), 36 tokens: [read_file] /disk/ipc/name
+...
+```
+
+This is the test suite's run (lane h: machines `a` and `b`, the task
+given on `b`); the task's words need no quotes (`trace` runs the
+command with `sh -c`), and each part's model here is a fake one that
+calls the tool named in brackets.
+
+`contract` and `board` in place of `delegate` give the other ways (the
+board's way needs `AGENT_BOARD` in each machine's `/disk/agent.env`,
+12.11). The measures come from the marks in the recording: `agentd`'s
+at each task's start and end (with the tokens and money it used), the
+agent's at each model call, the bridge's at each message (with its
+bytes); a machine's tasks are added up (`of tasks`) and laid over one
+another (`busy`: time with one at least). `trace measure` reads any
+recording with agents' tasks in it, not only the bench's.
+
+What the test suite measured (two machines in QEMU, a fake model
+that takes 2 s an answer, 4 parts each reading a file, 3 tasks at once
+on each machine):
+
+| Way | Time | Messages between the machines | Parts (a, b) | Balance |
+|---|---|---|---|---|
+| delegate, in turn | 5.3 s | 16, 544 bytes | 2, 2 | 1.01 |
+| contract net | 6.0 s | 32, 1184 bytes | 3, 1 | 1.53 |
+| board | 10–16 s | 50, 2781 bytes | 2, 2 | 1.00 |
+| board, a's agent falls | 40 s | 8, 971 bytes | 0, 4 | every part done |
+| delegate, a's agent falls | 4.5 s | 6, 210 bytes | 2 lost, 2 | 2 parts failed |
+
+The tokens and the cost are the same in every way (the work is), so
+what a way costs is time and messages: handing parts to chosen machines
+is quickest, the contract net asks every machine about every part, and
+on the board each machine takes one task every 2 s and reads the board
+as it goes. But only the board survives a machine whose agent falls:
+the task it held is open again when its lease runs out (30 s) and
+another machine takes it. Why, and what follows:
+`doc/decisions/agents.md`, *The measures*.

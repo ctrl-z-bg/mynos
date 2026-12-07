@@ -707,6 +707,7 @@ val create : ?profile:string -> ?services:string list -> ?max_turns:int ->
 val run : t -> emit:(event -> unit) -> confirm:(string -> answer) -> string -> int
 val ocamlc_libraries : string -> string list
 val tokens : t -> int * int
+val cost : t -> float
 val trace_file : t -> string
 val set_yes_to_all : t -> bool -> unit
 val forget : t -> unit
@@ -720,7 +721,9 @@ program's tools (21.7; `string_schema` describes their input);
 `ocamlc_libraries` gives `ocamlc` the libraries a source names (8.8). `run a ~emit ~confirm task` carries a task out in the
 conversation so far, telling `emit` what happens and asking `confirm`
 before any command, write, program or unsafe request (`All`: yes to the
-rest). Each task is recorded, with marks.
+rest). Each task is recorded, with marks. `tokens` and `cost` tell what
+its model calls used since the session started (the cost from the
+profile's prices, 0. if they are not said).
 
 **RETURN VALUE** — `run`: 0 when the model answered, 1 when it stopped
 (an error, a refusal, a cut answer, too many calls).
@@ -788,9 +791,13 @@ Perfetto) are the ready views; `describe` puts one message in words;
 event; a call's `finish` is `nan` when its reply is not recorded.
 `json_events` gives `to_json`'s events one by one, for a recording
 among others (its processes named after the machine, their pids moved);
-`is_bridge_mark` tells the IPC bridge's marks (`bridge >pc q12.3`).
+`is_bridge_mark` tells the IPC bridge's marks (`bridge >pc q12.3 412`).
 Module `Tracing` (`tracing.mli`) records several machines at once
-through their `traced` and joins the recordings (22.8).
+through their `traced` and joins the recordings (22.8); its `measures`
+and `print_measures` (`trace measure`) say what the agents' tasks in a
+recording cost the machines: each task's machine, time, tokens and cost
+(agentd's marks), each machine's share, model calls and messages and
+bytes to the others, and the balance of the work (12.13).
 
 **EXCEPTIONS** — `start`: `Busy` if another process records.
 `stop`, `read`: `Mynos.Error (_, -4)` (`deny`) for a recording not the

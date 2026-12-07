@@ -193,10 +193,11 @@ ipcd closes the windows of a program that ended, or of a machine whose
 connection went.
 
 Recorded: while the machine's recorder is on, ipcd marks every message
-it carries (`bridge >pc q12.3`: the 3rd message sent on channel 12 to
-pc; `<` received), counted the same on both machines, so that `trace -m`
-joins two machines' recordings, a message an arrow from one to the
-other (the manual's 22.8; since 1.5).
+it carries (`bridge >pc q12.3 412`: the 3rd message sent on channel 12
+to pc, a frame of 412 bytes; `<` received), counted the same on both
+machines, so that `trace -m` joins two machines' recordings, a message
+an arrow from one to the other (the manual's 22.8; since 1.5; the bytes
+since 1.7, for `trace measure`).
 
 ## Speed
 

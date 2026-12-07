@@ -490,6 +490,7 @@ type t = {
   mutable messages : Llm.message list;
   mutable tokens_in : int;
   mutable tokens_out : int;
+  mutable spent : float;
 }
 
 let create ?(profile = "") ?(services = [ "net" ]) ?(max_turns = 20)
@@ -527,9 +528,10 @@ let create ?(profile = "") ?(services = [ "net" ]) ?(max_turns = 20)
              ^ (if package_tools = [] then "" else
                   "\nThe installed packages add these tools: "
                   ^ String.concat ", " (List.map (fun t -> t.ptool.Llm.name) package_tools) ^ "."); max_turns; trace_file; yes_to_all;
-    messages = []; tokens_in = 0; tokens_out = 0 }
+    messages = []; tokens_in = 0; tokens_out = 0; spent = 0. }
 
 let tokens a = (a.tokens_in, a.tokens_out)
+let cost a = a.spent
 let trace_file a = a.trace_file
 let set_yes_to_all a b = a.yes_to_all <- b
 let forget a = a.messages <- []
@@ -585,7 +587,9 @@ let run ?(inbox = fun () -> []) a ~emit ~confirm task =
         a.tokens_in <- a.tokens_in + r.input_tokens;
         a.tokens_out <- a.tokens_out + r.output_tokens;
         used_tokens := !used_tokens + r.input_tokens + r.output_tokens;
-        (match a.model with Some m -> used_cost := !used_cost +. Llm.cost m r | None -> ());
+        (match a.model with
+         | Some m -> let c = Llm.cost m r in used_cost := !used_cost +. c; a.spent <- a.spent +. c
+         | None -> ());
         (match Llm.text r with "" -> () | t -> emit (Said (String.trim t)));
         let calls = List.filter_map (function
             | Llm.Tool_call { id; name; input } -> Some (id, name, input)

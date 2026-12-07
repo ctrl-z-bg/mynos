@@ -27,6 +27,7 @@
 #   tests/ipc/wintest.byte           a window on another machine's screen
 #   tests/ipc/whotest.byte           the remote caller's identity
 #   tests/ipc/tracetest.byte         two machines recorded together
+#   tests/ipc/fakellm.byte           a fake model provider inside MyNOS (lane h)
 #   tests/cpu/ticks.byte             each process's CPU ticks (measurements)
 #   tests/cpu/par.byte               the same work in N domains (SMP measurements)
 #   tests/smp/kcount, smpwork.byte   the kernel's counters around bench's measures
@@ -106,6 +107,9 @@ make -C tests/spawn
    -I ../../mynos-lib/ocaml mynos.cma -o whotest.byte whotest.ml)
 (cd tests/ipc && ocamlc -use-prims ../../mynos-runtime/primitives \
    -I ../../mynos-lib/ocaml mynos.cma -o tracetest.byte tracetest.ml)
+(cd tests/ipc && ocamlc -use-prims ../../mynos-runtime/primitives \
+   -I ../../mynos-lib/ocaml -I +unix -I +threads -noautolink \
+   mynos.cma unix.cma threads.cma -o fakellm.byte fakellm.ml)
 (cd tests/cpu && ocamlc -use-prims ../../mynos-runtime/primitives \
    -I ../../mynos-lib/ocaml mynos.cma -o ticks.byte ticks.ml)
 (cd tests/cpu && ocamlc -use-prims ../../mynos-runtime/primitives -I +unix \

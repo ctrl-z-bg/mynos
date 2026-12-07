@@ -221,10 +221,10 @@ let run j machine =
      ends, on its thread *)
   Tracer.mark (Printf.sprintf "task %d for %s: %s" j.jid j.asker
                  (String.map (fun c -> if c < ' ' then ' ' else c) j.task.goal));
+  let agent = ref None in
   (match
      (* it may hand parts on in turn: a call for offers, a delegation,
         within what its budget has left (in tokens) *)
-     let agent = ref None in
      let left () = match !agent with
        | Some a when j.task.max_tokens > 0 ->
          let i, o = Agent.tokens a in j.task.max_tokens - i - o
@@ -248,16 +248,19 @@ let run j machine =
        | Note s -> add (Agents.Note s) in
      let inbox () = with_lock (fun () ->
          let l = List.of_seq (Queue.to_seq j.inbox) in Queue.clear j.inbox; l) in
-     let code = Agent.run ~inbox a ~emit ~confirm:(fun what -> ask_owner j what) j.task.goal in
-     j.tokens <- Agent.tokens a;
-     code
+     Agent.run ~inbox a ~emit ~confirm:(fun what -> ask_owner j what) j.task.goal
    with
    | 0 -> j.state <- Agents.Done
    | _ -> j.state <- Agents.Stopped
    | exception Cancelled -> add (Agents.Note "cancelled"); j.state <- Agents.Cancelled
    | exception (Failure m | Ipc.Remote_error (_, m)) -> add (Agents.Note m); j.state <- Agents.Stopped
    | exception e -> add (Agents.Note (Printexc.to_string e)); j.state <- Agents.Stopped);
-  Tracer.mark (Printf.sprintf "task %d %s" j.jid (Agents.state_name j.state));
+  (* what it used, however it ended: for the measures (trace measure) *)
+  let cost = match !agent with
+    | Some a -> j.tokens <- Agent.tokens a; Agent.cost a
+    | None -> 0. in
+  Tracer.mark (Printf.sprintf "task %d %s, %d tokens, %g" j.jid (Agents.state_name j.state)
+                 (fst j.tokens + snd j.tokens) cost);
   log "task %d (%s): %s" j.jid j.asker (Agents.state_name j.state)
 
 (* a task taken: [held], the offer it was given against (already counted
@@ -322,16 +325,27 @@ let call_offer caller (c : Agents.call) =
           | Error why -> Agents.Decline why
           | Ok [] -> Agents.Decline "nothing fits"
           | Ok ((m, price) :: _) ->
-            let o = with_lock (fun () ->
-                let o = { oid = !next_offer; for_asker = asker; call = c; profile = m.Llm.name;
-                          until = Mynos.uptime () +. hold_time } in
-                incr next_offer;
-                offers := o :: !offers;
-                o) in
-            log "offer %d to %s: %s (%g)" o.oid asker m.Llm.name price;
-            Agents.Offer { Agents.offer_id = o.oid; by = machine_name (); model = m.Llm.name;
-                           sees_pictures = m.Llm.images; price; load = n;
-                           memory = (Mynos.stats ()).Mynos.free_pages / 256; held = hold_time }
+            (* counted and held at once: calls that come together (an
+               asker's parts called for in parallel, agentbench) made more
+               offers than AGENT_TASKS while each looked (mynos-hhmr.14) *)
+            let now = Mynos.uptime () in
+            match with_lock (fun () ->
+                let n = List.length (List.filter (fun j -> j.state = Agents.Running) !jobs)
+                        + List.length (List.filter (fun o -> o.until > now) !offers) in
+                if n >= tasks then Error n
+                else begin
+                  let o = { oid = !next_offer; for_asker = asker; call = c; profile = m.Llm.name;
+                            until = now +. hold_time } in
+                  incr next_offer;
+                  offers := o :: !offers;
+                  Ok (o, n)
+                end) with
+            | Error n -> Agents.Decline (Printf.sprintf "busy: %d of %d" n tasks)
+            | Ok (o, n) ->
+              log "offer %d to %s: %s (%g)" o.oid asker m.Llm.name price;
+              Agents.Offer { Agents.offer_id = o.oid; by = machine_name (); model = m.Llm.name;
+                             sees_pictures = m.Llm.images; price; load = n;
+                             memory = (Mynos.stats ()).Mynos.free_pages / 256; held = hold_time }
 
 let accept caller oid (t : Agents.task) =
   drop_expired ();
@@ -455,6 +469,14 @@ let rec board_depth items id =
   | Some x when x.kind = Board.Task && x.parent > 0 -> 1 + board_depth items x.parent
   | _ -> 0
 
+(* why the board gave nothing, logged when it changes (not every 2 s) *)
+let board_why = ref ""
+let board_log why =
+  if why <> !board_why then begin
+    board_why := why;
+    if why <> "" then log "board: %s" why
+  end
+
 (* every 2 s, while the rules name a board and there is room: the oldest
    open task that fits, taken *)
 let rec board_worker () =
@@ -465,9 +487,10 @@ let rec board_worker () =
      let tasks, _ = policy () in
      if quiet () = None && busy () < tasks then
        match Board.connect ~service () with
-       | exception _ -> ()
+       | exception e -> board_log (service ^ ": " ^ Printexc.to_string e)
        | b ->
-         let items = try fst (Board.call b (Board.Changes (0, 0.))) with _ -> [] in
+         let items = try fst (Board.call b (Board.Changes (0, 0.)))
+           with e -> board_log (service ^ ": " ^ Printexc.to_string e); [] in
          let me = match machine_name () with "" -> "here" | n -> n in
          let local = not (String.contains service '/') in
          let rec try_ = function
@@ -479,14 +502,18 @@ let rec board_worker () =
              | Ok ((m, _) :: _) ->
                (match Board.call b (Board.Take (it.id, 30.)) with
                 | () ->
+                  board_log "";
                   let t = { Agents.goal = it.text; profile = m.Llm.name; max_tokens = it.budget;
                             max_cost = 0.; pre_authorized = false; lease = 60.;
                             depth = board_depth items it.id } in
                   let asker = Printf.sprintf "board #%d, for %s" it.id it.author in
                   let j = launch ~board_id:it.id ~asker ~machine t in
                   ignore (Thread.create (fun () -> follow_board service b it j) ())
-                | exception _ -> try_ rest)     (* another took it first *)
-             | _ -> try_ rest in
+                | exception e ->               (* another took it first? *)
+                  board_log (Printf.sprintf "#%d not taken: %s" it.id (Printexc.to_string e));
+                  try_ rest)
+             | Ok [] -> try_ rest
+             | Error why -> board_log (Printf.sprintf "#%d does not fit: %s" it.id why); try_ rest in
          try_ (List.filter (fun (x : Board.item) -> x.kind = Board.Task && x.state = Board.Open) items));
   board_worker ()
 

@@ -187,8 +187,28 @@ by the models that fit; with `AGENT_BOARD=SERVICE`, it takes the board's
 open tasks that fit (12.11). `CONFIG`: its rules (`/disk/agent.env`).
 `tasks` lists the tasks; `stop` stops them all, here and, passed on, on
 every machine reachable, and drops the board's. `agent -d` hands tasks
-to it and to other machines' (`MACHINE/agent`).
-**See also** AGENT, APPROVE, IPC; chapter 12, 12.10.
+to it and to other machines' (`MACHINE/agent`). Each task's start and
+end (with the tokens and money it used) are marked for the recorder.
+**See also** AGENT, AGENTBENCH, APPROVE, IPC; chapter 12, 12.10.
+
+---
+
+### AGENTBENCH
+
+**Purpose** The same task given out in the three ways the agents of
+several machines have, to compare them. **Syntax** `agentbench [-n
+PARTS] [-m MACHINES] [-b TOKENS] [-B BOARD] [-w SECONDS]
+delegate|contract|board TASK...`. **Type** Program (`/agentbench.byte`).
+
+**Description** Gives TASK as PARTS parts (4; `%n` in it is the part's
+number), each with a budget of TOKENS (5000), all at once: `delegate`
+hands them to the machines of MACHINES in turn (`here,pc`; every agent
+reachable by default), `contract` announces each one (offers called
+for, the best accepted), `board` posts them on the board (`board`, or
+`-B pc/board`) for whichever agentd has room. It waits for them all
+(SECONDS at most, 300) and prints each part's machine, outcome and
+time. Run under `trace -m`, then `trace measure` (12.13). **See also**
+AGENTD, BOARD, TRACE; chapter 12, 12.13.
 
 ---
 
@@ -1383,6 +1403,7 @@ trace [-m MACHINES] -s SECONDS [-o FILE]
 trace show FILE
 trace calls FILE
 trace json FILE OUT
+trace measure FILE
 ```
 
 **Type** Program (`/trace.byte`).
@@ -1396,7 +1417,10 @@ it for Perfetto. One recording at a time. `-m pc,pi400` records those
 machines too (their `traced`, imported as `pc/trace`) and joins the
 recordings into one: each machine's clock placed on this one's, the
 messages between them joined (22.8); `show`, `calls` and `json` take
-such a file as well.
+such a file as well. `measure` says what the agents' tasks in a
+recording cost the machines: the time, each machine's tasks, model
+calls and tokens, the messages and bytes between the machines, and the
+balance of the work (12.13).
 
 **Examples**
 
@@ -1406,6 +1430,7 @@ trace -o /tmp/h.trc ls /disk
 trace calls /tmp/agent.trc
 trace json /tmp/h.trc /disk/h.json
 trace -m pc -o /disk/both.trace agent -d "what is in pc's /disk?"
+trace measure /disk/both.trace
 ```
 
 **See also** RECORDINGS, SYSTEM, TRACED; chapter 11, 11.2, 22.8.
