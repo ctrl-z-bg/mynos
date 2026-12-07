@@ -347,7 +347,44 @@ let source = {js|
     const k = /^DOMException:(\w+):([\s\S]*)$/.exec(m) || /^(\w+): ([\s\S]*)$/.exec(m);
     return k && exceptionNames.has(k[1]) ? new g.DOMException(k[2], k[1]) : e;
   };
+  // an element's style attribute, written by its declaration block (CSSOM's
+  // "update style attribute for"): the properties a script sets in a row on
+  // one element, one write, sent before any other call to the tree (one that
+  // may see it, another realm's of this agent too: kept on the clock they
+  // share) or at the next microtask. Each property was four calls, the
+  // attribute read, parsed and written again (Bluesky's post opened: 16 000
+  // properties, 65 000 of its 90 000 calls, mynos-3a9g.89.5). Not put off
+  // once a mutation observer may want style's records (one a change), nor for
+  // a custom element that observes it
+  const $kept = privateName("__styleKept"), $styleGen = privateName("__styleGen");
+  const flushStyle = () => {
+    const b = clock.style;
+    if (!b) return;
+    clock.style = null;
+    const n = b[$styleGen] = (b[$styleGen] || 0) + 1;
+    // (its page gone, say: not the error of the call it goes before)
+    try { D("setAttr", b[$el][$h], "style", serializeDecls(b[$list])); } catch (e) { b[$kept] = false; return; }
+    // (its own write; another since, a reaction's, is read again)
+    if (b[$styleGen] === n + 1) b[$kept] = true;
+  };
+  const styleChanged = b => {
+    const e = b[$el];
+    if (clock.style !== b) {
+      flushStyle();
+      clock.style = b;
+      if (!clock.styleQueued) {
+        const c = clock;
+        c.styleQueued = true;
+        Promise.resolve().then(() => { c.styleQueued = false; flushStyle(); });
+      }
+    }
+    b[$kept] = true;
+    // (the attribute as read before is not kept)
+    clock.n++;
+    if (clock.styleWatched || (e[$ceState] === "custom" && e[$ceDef].observed.has("style"))) flushStyle();
+  };
   const D = (op, ...a) => {
+    if (clock.style && !parseOps.has(op)) flushStyle();
     if (pendingSheets.size && !parseOps.has(op)) flushSheets();
     const changes = mutating.has(op);
     // (a read: the call alone)
@@ -367,7 +404,12 @@ let source = {js|
     try { r = call(op, a); }
     catch (e) { throw domError(e); }
     // (and after it: what was read meanwhile, before the change, is not kept)
-    finally { clock.n++; if (structural) treeClock.n++; }
+    finally {
+      clock.n++; if (structural) treeClock.n++;
+      // (its declaration block's, parsed again if its style may have changed)
+      const b = typed && typed[$style];
+      if (b && /style$/i.test(String(op.endsWith("NS") ? a[2] : a[1]))) { b[$kept] = false; b[$styleGen] = (b[$styleGen] || 0) + 1; }
+    }
     // the names it may have added to the window's: there as the call returns
     // (the HTML Standard's named properties are live: a script reads an
     // iframe by name right after inserting it)
@@ -1781,30 +1823,49 @@ let source = {js|
     if (j >= 0) { if (out[j].important && !d.important) return; out.splice(j, 1); }
     out.push(d);
   };
+  // parses remembered, by their text (frameworks set the same few thousand
+  // values again and again): a block's declarations, never changed in place;
+  // a property's value (null: not valid)
+  const declTexts = new Map(), valueTexts = new Map();
+  const remember = (m, k, v) => { if (k.length <= 500) { if (m.size >= 4000) m.clear(); m.set(k, v); } return v; };
+  const parseDecls = text => {
+    const known = declTexts.get(text);
+    if (known) return known.slice();
+    const r = D("cssParseDecls", text), out = [];
+    for (let i = 0; i + 2 < r.length; i += 3) addDecl(out, { name: r[i], value: r[i + 1], important: r[i + 2] === "1" });
+    return remember(declTexts, text, out).slice();
+  };
+  const parseValue = (p, value) => {
+    const k = p + "\0" + value, known = valueTexts.get(k);
+    if (known !== undefined) return known;
+    const r = D("cssParseValue", p, value);
+    return remember(valueTexts, k, r.length ? r[0] : null);
+  };
   class CSSStyleDeclaration {
     constructor() { if (!internal) throw new TypeError("Illegal constructor"); }
     // its declarations: [{ name, value, important }]
     [$decls]() {
       if (this[$computed]) return [];
       if (this[$el]) {
-        const r = D("cssParseDecls", this[$el].getAttribute("style") || "");
-        const out = [];
-        for (let i = 0; i + 2 < r.length; i += 3) addDecl(out, { name: r[i], value: r[i + 1], important: r[i + 2] === "1" });
-        return out;
+        // (kept while no one else writes the attribute)
+        if (!this[$kept]) {
+          const r = D("getAttr", this[$el][$h], "style");
+          this[$list] = parseDecls(r.length ? r[0] : "");
+          this[$kept] = true;
+        }
+        return this[$list];
       }
       return this[$list] || (this[$list] = []);
     }
     [$write](decls) {
-      if (this[$el]) this[$el].setAttribute("style", serializeDecls(decls));
+      if (this[$el]) { this[$list] = decls; styleChanged(this); }
       else { this[$list] = decls; if (this[$changed]) this[$changed](); }
     }
     [$writable]() { if (this[$computed] || this[$readonly]) throw new g.DOMException("this declaration block is read-only", "NoModificationAllowedError"); }
     get cssText() { return this[$computed] ? "" : serializeDecls(this[$decls]()); }
     set cssText(v) {
       this[$writable]();
-      const r = D("cssParseDecls", v === null ? "" : String(v)), out = [];
-      for (let i = 0; i + 2 < r.length; i += 3) addDecl(out, { name: r[i], value: r[i + 1], important: r[i + 2] === "1" });
-      this[$write](out);
+      this[$write](parseDecls(v === null ? "" : String(v)));
     }
     get length() { return this[$computed] ? computedNames().length : this[$decls]().length; }
     item(i) {
@@ -1829,10 +1890,12 @@ let source = {js|
       if (value === "") { this.removeProperty(p); return; }
       priority = String(priority);
       if (priority !== "" && priority.toLowerCase() !== "important") return;
-      const r = D("cssParseValue", p, value);
-      if (!r.length) return;
-      const decls = this[$decls](), d = { name: p, value: r[0], important: priority !== "" };
+      const v = parseValue(p, value);
+      if (v === null) return;
+      const decls = this[$decls](), d = { name: p, value: v, important: priority !== "" };
       const i = decls.findIndex(x => x.name === p);
+      // (the same already: no update, CSSOM's "set a CSS declaration")
+      if (i >= 0 && decls[i].value === d.value && decls[i].important === d.important) return;
       if (i >= 0) decls[i] = d; else decls.push(d);
       this[$write](decls);
     }
@@ -14468,6 +14531,7 @@ let source = {js|
         + (o.attributeOldValue ? "A" : "") + (o.characterDataOldValue ? "D" : "");
       const filter = o.attributeFilter === undefined ? "-" : Array.from(o.attributeFilter, String).join(" ");
       D("moObserve", this[$id], target[$h], flags, filter);
+      if (o.attributes && (o.attributeFilter === undefined || filter.split(" ").includes("style"))) clock.styleWatched = true;
       observing = true;
     }
     disconnect() { D("moDisconnect", this[$id]); }
