@@ -1193,8 +1193,9 @@ Ctrl-C; a file interrupted so plays as far as it got, to within a second.
 One program records at a time: another is refused, and told which process
 records. `-i` says whether there is a microphone and who records now. The
 microphone is on only while a program records. There is one in QEMU with
-a virtio sound card (the 64-bit systems), when the host gives its own:
-`ARCH=x86_64 MIC=1 tools/run-demo.sh`; a Raspberry Pi has none yet.
+a virtio sound card, the host's own: `ARCH=x86_64 tools/run-demo.sh`
+gives it where the host's sound is PipeWire's (`MIC=0`: none; `MIC=1`:
+with another sound system too); a Raspberry Pi has none yet.
 
 **Example**
 

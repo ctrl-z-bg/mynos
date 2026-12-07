@@ -170,8 +170,12 @@ lets it play once its ring holds a quarter of a second.
   the recording and stops with it, or with its program's end (seen within
   a second). The first period after a start is thrown away: it may hold
   what the card had heard before.
-- **The host's side:** QEMU gives a guest the host's own microphone, so
-  only when asked: `MIC=1` (which chooses the virtio card on the x86-64).
-  Without it the card has no input stream.
+- **The host's side:** `MIC` gives the card an input stream, the host's
+  own microphone (and chooses the virtio card on the x86-64). QEMU opens
+  the host's stream with the card, whatever the guest does: inactive
+  until the guest records with PipeWire, but live from the start with
+  ALSA (seen with the check's server). So `run-demo.sh` gives it by
+  itself (the owner, 2026-12-07) on PipeWire only; elsewhere, and in
+  `run-qemu.sh`, only when asked.
 - **The command:** `record FILE.wav [SECONDS]`; the file's header is kept
   right as it goes, so one interrupted still plays.

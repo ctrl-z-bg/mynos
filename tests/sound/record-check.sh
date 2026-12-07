@@ -36,6 +36,9 @@ qemu=$!
 waitfor() { i=0; while [ $i -lt "$2" ] && ! grep -aqF -- "$1" "$d/log" 2>/dev/null; do sleep 1; i=$((i + 1)); done; grep -aqF -- "$1" "$d/log"; }
 run() { tools/type-keys.py "$d/mon" "$1; M=$2; echo mark-\$M:\\n"; waitfor "mark-$2:" "$3" || { echo "record-check: no end of: $1"; tail -20 "$d/log"; exit 1; }; }
 waitfor 'mynos:/' 120 || { echo "record-check: no boot"; tail -5 "$d/log" "$d/qemu.out"; exit 1; }
+# the host's side: whether QEMU's stream hears the microphone (with ALSA it
+# does from the start, until the first recording ends)
+paused() { [ "$(pactl list source-outputs | sed -n 's/.*Corked: //p')" = "$1" ] || { echo "record-check: the host's stream, paused: not $1 $2"; exit 1; }; }
 run 'record -i' 1 60
 t0=$(date +%s%N)
 run 'record /disk/a.wav 3' 2 90
@@ -43,12 +46,14 @@ t1=$(date +%s%N)
 run 'record -r 16000 /disk/b.wav 2' 3 90
 run 'record /disk/c.wav &' 4 60
 sleep 3
+paused no "while one records"
 run 'record -i' 5 60
 run 'record /disk/d.wav 1' 6 60
 pid=$(grep -ao 'process [0-9]* records' "$d/log" | tail -1 | tr -dc 0-9)
 run "kill $pid" 7 60
 sleep 2
 run 'record -i' 8 60
+paused yes "once the recording has ended"
 run 'record /disk/e.wav 1' 9 60
 run 'record /disk/f.wav 4 &' 10 60            # (while the card plays, too)
 run 'play -t 880 1000; play -t 990 500' 11 60

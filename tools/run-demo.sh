@@ -9,6 +9,9 @@
 # HTTP=PORT forwards another host port to httpd. With /dev/kvm usable,
 # KVM runs the processor (KVM= emulates it). A Sound Blaster 16 plays
 # through the host's audio (SOUND=BACKEND chooses QEMU's, SOUND= none);
+# on the x86-64 through PipeWire, MyNOS can record from the host's
+# microphone too, on only while a program records (MIC=0: none; MIC=1:
+# through another backend, where QEMU may hold it open from the start);
 # with sound, QEMU's window is SDL's, not GTK's (QEMU_DISPLAY=gtk chooses
 # it again: with a sound card it froze). llm.env, if there is one
 # (see llm.env.example), is copied into the disk as /disk/llm.env, for llmd.
@@ -147,6 +150,12 @@ if [ -z "${SOUND+set}" ]; then
     else echo "run-demo.sh: no audio backend found: no sound" >&2
     fi
 fi
+# the microphone (MIC), by default where QEMU opens it inactive, until the
+# guest records: through PipeWire (through ALSA it is live from the start:
+# doc/decisions/sound.md), with the x86-64's virtio sound card
+if [ "${SOUND:-}" = pipewire ] && [ "${ARCH:-i386}" = x86_64 ] && [ -n "$VIRTIO" ]; then MIC=${MIC-1}; fi
+if [ "${MIC:-}" = 0 ]; then MIC=; fi
+export MIC="${MIC:-}"
 # KVM: the host's processor, if /dev/kvm is there and ours
 if [ -z "${KVM+set}" ]; then
     if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then

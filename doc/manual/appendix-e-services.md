@@ -780,7 +780,7 @@ the music is the card's: a program writes a second at a time and waits.
 `play` (chapter 13) plays tones with module `Sound`, and media files
 through `mediad`.
 
-A virtio card's **microphone** (QEMU's, with `MIC=1`) is recorded by one
+A virtio card's **microphone** (QEMU's, `MIC`) is recorded by one
 program at a time, which `input` names to anyone who asks; the card's
 input runs only meanwhile. `soundd` keeps the last two seconds not read
 yet (`record`, chapter 13).
