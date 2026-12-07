@@ -44,6 +44,7 @@
 /* processInfo's result: the privileges, and this bit while it runs */
 #define MYNOS_PROC_ALIVE 0x100
 #define MYNOS_PROC_BYTECODE 0x200   /* processes(): an OCaml program, on ocamlrun */
+#define MYNOS_PROC_STOPPED 0x400    /* stopped (mynos_signal) */
 
 // under this size (byte) the message is copied if not shared
 // (copied twice, to be honest)
@@ -163,6 +164,13 @@ int mynos_processes(mynos_process_t * buf, int max);
 /* end a process (native 34), as killed (SIGKILL): not init, not one with
    privileges the caller lacks; 0 or an error */
 int mynos_kill(int pid);
+/* what a signal does to a process that does not handle it (native 46):
+   SIGINT, SIGTERM, SIGKILL (2, 15, 9) end it, SIGSTOP and SIGTSTP (19, 20)
+   stop it until SIGCONT (18); kill's rules; 0 or an error */
+int mynos_signal(int pid, int sig);
+/* the same to a process and all it started (a shell's job: a script and the
+   program it runs), it first; 0, or the error for pid itself */
+int mynos_signalTree(int pid, int sig);
 int mynos_trace(int op, void * arg1, unsigned int arg2);
 /* the kernel's log (native 35): its messages since boot, the last 64 KB of
    them. buf NULL: the position now (bytes ever logged); otherwise copies

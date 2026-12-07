@@ -32,7 +32,7 @@ disk. `NAME` finds `NAME` or `NAME.byte`. A name containing `/`
 Every command returns an **exit status**: 0 for success; 1 (usually) for
 a failure; 2 for a mistake in the command line; 126 if a program could
 not be started; 127 for a command not found; 128 plus a number for a
-program ended from outside (137: killed, by Ctrl-C or `kill`). `$?` is
+program ended from outside (130: by Ctrl-C; 137: by `kill`). `$?` is
 the last status.
 
 ## 13.2 The shell in brief
@@ -44,20 +44,45 @@ Chapters 6 and 7 introduce the shell; this is the summary.
 | `cmd1 ; cmd2` | one after the other |
 | `cmd1 && cmd2` | `cmd2` only if `cmd1` succeeded (status 0) |
 | `cmd1 \|\| cmd2` | `cmd2` only if `cmd1` failed |
-| `cmd &` | start a program and do not wait; `$!` is its pid (a built-in cannot be) |
+| `cmd &` | start a program and do not wait; `$!` is its pid; several commands too (`{ a; b; } &`, `a && b &`) |
 | `cmd < FILE` | standard input from `FILE` |
 | `cmd > FILE`, `cmd >> FILE` | standard output into `FILE`, replaced or appended |
+| `2> FILE`, `2>&1`, `>&2` | the errors into `FILE`; the errors where the output goes; the output where the errors go. `/dev/null`: nowhere |
+| `cmd <<END` | standard input from the lines that follow, up to the line `END`; `$` is expanded in them, unless it is `<<'END'`; `<<-`: their tabs at the start taken off |
 | `cmd1 \| cmd2` | the output of `cmd1` as the input of `cmd2` (run one after the other, through a file in `/tmp`) |
 | `'text'`, `"text"`, `\c` | quoting; `$` is expanded inside `"..."`, not inside `'...'` |
-| `$NAME`, `${NAME}` | a variable's value |
-| `$?`, `$!`, `$#`, `$0`, `$1`... | last status, last background pid, number of arguments, the script's name and arguments |
+| `$NAME`, `${NAME}` | a variable's value. Outside `"..."` it is split into words at its spaces: write `"$FILE"` for a name that may have some |
+| `${NAME:-word}`, `:=`, `:+`, `:?` | `word` if `NAME` is not set or empty; and set to it; `word` if it is set; an error if it is not. Without the `:`, an empty one counts as set |
+| `${#NAME}`, `${NAME#pat}`, `${NAME%pat}` | its length; without what matches `pat` at its start, at its end (`##`, `%%`: the longest) |
+| `$(cmd)`, `` `cmd` `` | what `cmd` writes |
+| `$((1 + 2 * n))` | arithmetic, on 64 bits, with C's operators |
+| `$?`, `$!`, `$$`, `$#`, `$0`, `$1`... | last status, last background pid, the shell's pid, number of arguments, the script's name and arguments; `"$@"`: all of them, each a word |
 | `NAME=value` | set a variable (alone on the line), or set it for one command (before the command's name) |
-| `*`, `?` | in a word: the file names that match (names starting with `.` only if the pattern does) |
+| `*`, `?`, `[a-z]` | in a word: the file names that match (names starting with `.` only if the pattern does) |
 | `# ...` | a comment, to the end of the line |
 
-There is no arithmetic, no `if`, `for` or `while`, no functions and no
-command substitution. Variables are expanded when each command runs, so
-`X=5; echo $X` prints 5. All variables are passed to the programs the
+The constructs, which may take several lines:
+
+```
+if CMD; then ...; elif CMD; then ...; else ...; fi
+while CMD; do ...; done              until CMD; do ...; done
+for NAME in WORDS; do ...; done      break [N], continue [N]
+case WORD in PATTERN|PATTERN) ... ;; *) ... ;; esac
+NAME() { ...; }                      a function: $1..., local, return
+{ ...; }    ( ... )                  together; in a shell of their own
+! CMD                                the opposite status
+```
+
+and the built-ins that go with them: `test` and `[` (`-e -f -d -s` FILE,
+`-n -z` TEXT, `= !=`, `-eq -ne -lt -le -gt -ge`, `! -a -o`), `printf`,
+`read [-r] NAME...`, `set -e` (stop at the first failure), `-u`, `-x`,
+`set -- WORDS`, `shift`, `eval`, `command`, `trap CMD EXIT`, `exit`.
+
+It is POSIX `sh`'s language, not `bash`'s: no arrays, no `[[ ]]`, no
+`<( )`. Two differences, as MyNOS has no `fork`: a pipe's commands run one
+after the other (`log -f | grep x` never shows anything), and only the
+files 0, 1 and 2 can be redirected. `&` leaves a built-in of the language
+(`echo`) in the foreground. All variables are passed to the programs the
 shell starts. Initially: `PATH=/disk/bin:/`, `HOME=/disk`, `OCAMLLIB=/`.
 
 **Keys at the prompt.** Left, Right, Home (Ctrl-A), End (Ctrl-E) move;
@@ -66,7 +91,7 @@ start, Ctrl-W the word before; Ctrl-L clears the screen; Ctrl-C abandons
 the line; Ctrl-D on an empty line leaves the shell. Up and Down recall
 earlier lines, kept in `/disk/.sh_history` (the last 200). Tab completes
 a command's name or a file's; a second Tab lists the choices. While a
-program runs, Ctrl-C ends it; Shift+Page Up and Page Down scroll the
+program runs, Ctrl-C ends it and Ctrl-Z stops it (FG); Shift+Page Up and Page Down scroll the
 console back.
 
 **At boot.** The first shell of a boot, at the text console, runs the
@@ -331,6 +356,21 @@ ask -p local how much memory is free?
 ```
 
 **See also** AGENT, LLM; chapter 12, 12.4.
+
+---
+
+### BG
+
+**Purpose** Continues a stopped program in the background.
+
+**Syntax** `bg [JOB]`
+
+**Type** Built in.
+
+**Description** `JOB` is a job's number (`1` or `%1`) or its pid; without
+it, the one stopped last.
+
+**See also** FG, JOBS.
 
 ---
 
@@ -601,6 +641,23 @@ fetch -o /disk/notes.txt http://10.0.2.2:8000/notes.txt
 
 ---
 
+### FG
+
+**Purpose** Brings a program back to the foreground.
+
+**Syntax** `fg [JOB]`
+
+**Type** Built in.
+
+**Description** A program stopped by Ctrl-Z goes on where it was, with the
+keyboard; one in the background (`&`, BG) gets the keyboard, and `sh`
+waits for it. `JOB` is a job's number (`1` or `%1`) or its pid; without
+it, the one stopped last, or else the last put in the background.
+
+**See also** BG, JOBS; chapter 6, 6.10.
+
+---
+
 ### FILES
 
 **Purpose** The file manager.
@@ -721,6 +778,22 @@ e0: 52:54:00:12:34:56
 
 ---
 
+### JOBS
+
+**Purpose** Lists the programs stopped or in the background.
+
+**Syntax** `jobs`
+
+**Type** Built in.
+
+**Description** One line each: its number, its pid, `running` or
+`stopped`, its command. They are this shell's: another terminal has its
+own.
+
+**See also** BG, FG, KILL, PS.
+
+---
+
 ### KEYMAP
 
 **Purpose** Shows or changes the keyboard layout.
@@ -741,13 +814,16 @@ the American one. The choice is kept on `/disk/.keymap`.
 
 **Purpose** Ends processes.
 
-**Syntax** `kill PID|SERVICE...`
+**Syntax** `kill PID|SERVICE...`, `kill %JOB`, `kill -INT|-TERM|-KILL|-STOP|-CONT PID|%JOB...`
 
 **Type** Built in.
 
 **Description** Each argument is a pid, or the name a service registered
 (`fatfs`, `llm`...), which stands for its process. The process ends at
-once (there are no signals: it is killed, status 137). `init` (pid 1)
+once (no program handles signals: it is killed, status 137). A job
+(`%1`) ends with all it started. `-STOP` stops a process and `-CONT`
+continues it, as Ctrl-Z and `fg` do; `-INT` ends it as Ctrl-C does
+(status 130). `init` (pid 1)
 and the drivers cannot be killed. A service `init` started comes back
 (chapter 11, 11.7); SERVICE stops a package's for good.
 
@@ -757,9 +833,10 @@ and the drivers cannot be killed. A service `init` started comes back
 kill 43
 hello > /tmp/h.txt & kill $!
 kill fatfs
+kill -STOP %1
 ```
 
-**See also** PS.
+**See also** JOBS, PS.
 
 ---
 
@@ -1356,7 +1433,7 @@ sh -c COMMANDS
 
 **Description** Without arguments, an interactive shell (this one).
 `sh FILE` runs a script, its arguments in `$1`, `$2`..., `$#`; `sh -c`
-runs one line. `init` starts the console's `sh` and starts it again when
+runs commands (`sh -c COMMANDS NAME ARGUMENT...`: `$0`, `$1`...). `init` starts the console's `sh` and starts it again when
 it ends. Programs started by `sh -c CMD > FILE` write into `FILE` too.
 A command that is a script whose first line is `#!PROGRAM ARGS` runs as
 `PROGRAM ARGS SCRIPT` and its arguments (`#!/sh.byte`: a script of sh's;
@@ -1395,6 +1472,18 @@ If the machine does not turn itself off, MyNOS says it can be turned off
 now.
 
 **See also** EXIT, REBOOT; chapter 6, 6.13.
+
+---
+
+### SLEEP
+
+**Purpose** Waits.
+
+**Syntax** `sleep SECONDS`
+
+**Type** Built in.
+
+**Description** `SECONDS` may have decimals (`sleep 0.5`).
 
 ---
 

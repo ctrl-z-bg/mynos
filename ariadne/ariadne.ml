@@ -111,6 +111,9 @@ type loaded = {
   hover_dirt : (int, Dom.node) Hashtbl.t;         (* elements whose :hover changed: their subtrees restyled at the next frame *)
   mutable anim_last : float;                      (* when they were last *)
   el_scroll : (int, int * int) Hashtbl.t;         (* its scroll containers' offsets (left, top), by element *)
+  snapped : (int, int option * int option) Hashtbl.t;   (* ... the elements they are snapped to, across and down (CSS Scroll Snap) *)
+  snap_passing : (int, int * int) Hashtbl.t;      (* ... those in a smooth scroll (from where): snapped at its end *)
+  mutable snap_wheel : float;                     (* when the wheel last took one to its next snap position *)
   scrolled : (int, unit) Hashtbl.t;               (* ... changed since the last layout *)
   mutable scroll_gen : int;                       (* one more at each change of them *)                    (* what its load event waits for, last told (ARIADNE_DEBUG) *)
   links : (int, link_req) Hashtbl.t;              (* its sheet links', by element (the window's thread) *)
@@ -558,7 +561,7 @@ let load ?post ?html ?base_url ?framed ?frame ?(tab = 0) ?parent ?agent ?(sandbo
   let title_of () = match Dom.find (fun n -> Dom.is_html n "title") doc with
     | Some t -> String.trim (Text.collapse (Dom.text_content t)) | None -> "" in
   let l = { response; doc; base; sandbox; sheets; css; title = title_of (); laid = None; last = None; styled = None;
-            pics = Hashtbl.create 16; started = Hashtbl.create 16; ended = Hashtbl.create 16; imgs = Hashtbl.create 16; lazy_imgs = Hashtbl.create 4; lazy_index = None; load_waits = ""; relaid = false; anim_dirt = Hashtbl.create 8; hover_dirt = Hashtbl.create 8; anim_last = 0.; el_scroll = Hashtbl.create 4; scrolled = Hashtbl.create 4; scroll_gen = 0; imgs_version = -1; imgs_ins = -1; imgs_view = (0, 0); links = Hashtbl.create 8; links_version = -1; links_ins = -1; reported = Hashtbl.create 16; hurried = Hashtbl.create 16; policies = Hashtbl.create 4;
+            pics = Hashtbl.create 16; started = Hashtbl.create 16; ended = Hashtbl.create 16; imgs = Hashtbl.create 16; lazy_imgs = Hashtbl.create 4; lazy_index = None; load_waits = ""; relaid = false; anim_dirt = Hashtbl.create 8; hover_dirt = Hashtbl.create 8; anim_last = 0.; el_scroll = Hashtbl.create 4; snapped = Hashtbl.create 2; snap_passing = Hashtbl.create 1; snap_wheel = 0.; scrolled = Hashtbl.create 4; scroll_gen = 0; imgs_version = -1; imgs_ins = -1; imgs_view = (0, 0); links = Hashtbl.create 8; links_version = -1; links_ins = -1; reported = Hashtbl.create 16; hurried = Hashtbl.create 16; policies = Hashtbl.create 4;
             sized = 0; laid_sized = 0; console = ""; session = None; js = None; scripts_done = false; attached = false;
             frames_version = -1; frames_scanned = false; load_sent = false; window_loaded = false;
             closed = false; frames = Hashtbl.create 2; up = frame; tab; last_version = -1; t_relayout = 0.; t_changed = 0.; font_gen = 0; restyle = false; restyled_since = false; changed_since = None; unchanged_since = true; relaying = false; inval = 0; sharing = false; lcache = Layout.new_cache (); progress; settled = false; lh = 0;
@@ -1078,7 +1081,129 @@ let tally_tell () =
       (List.sort (fun (_, (_, a)) (_, (_, b)) -> compare b a) l)
   end
 
-let rec layout_at l ~width ~height =
+(* ---- CSS Scroll Snap: a scroll container's port and snap areas (Snap's),
+   from a layout ---- *)
+
+let snap_words st name = match List.assoc_opt name (st : Style.t).extra with
+  | Some v -> List.filter_map (function Css.Tok (Css.Ident s) -> Some (String.lowercase_ascii s) | _ -> None) v
+  | None -> []
+
+(* scroll-snap-type: its strictness across and down (horizontal writing) *)
+let snap_type st = match snap_words st "scroll-snap-type" with
+  | [] | "none" :: _ -> (None, None)
+  | axis :: rest ->
+    let s = Some (if List.mem "mandatory" rest then Snap.Mandatory else Snap.Proximity) in
+    (match axis with
+     | "x" | "inline" -> (s, None) | "y" | "block" -> (None, s) | _ -> (s, s))
+
+(* scroll-padding's or scroll-margin's four sides (top, right, bottom,
+   left), in pixels, percentages of the scrollport: each side's last
+   declaration, a longhand's or a shorthand's ([extra]: the last first) *)
+let snap_sides (st : Style.t) prop ~w ~h =
+  let sides = Array.make 4 None in
+  let px i = function
+    | Css.Tok (Css.Dimension (v, u)) ->
+      Some (match String.lowercase_ascii u with
+          | "em" -> v *. st.font_size | "rem" -> v *. 16. | "vw" -> v *. float w /. 100. | "vh" -> v *. float h /. 100. | _ -> v)
+    | Css.Tok (Css.Percentage v) -> Some (v *. float (if i = 0 || i = 2 then h else w) /. 100.)
+    | Css.Tok (Css.Number _) | Css.Tok (Css.Ident _) -> Some 0.      (* 0; auto *)
+    | _ -> None in
+  let set i v = if sides.(i) = None then sides.(i) <- px i v in
+  let n = String.length prop in
+  List.iter (fun (name, v) ->
+      if String.starts_with ~prefix:prop name then
+        match String.sub name n (String.length name - n), List.filter (fun c -> c <> Css.Tok Css.Whitespace) v with
+        | "", [ a ] -> List.iter (fun i -> set i a) [ 0; 1; 2; 3 ]
+        | "", [ a; b ] -> set 0 a; set 2 a; set 1 b; set 3 b
+        | "", [ a; b; c ] -> set 0 a; set 1 b; set 3 b; set 2 c
+        | "", [ a; b; c; d ] -> set 0 a; set 1 b; set 2 c; set 3 d
+        | ("-top" | "-block-start"), [ a ] -> set 0 a
+        | ("-right" | "-inline-end"), [ a ] -> set 1 a
+        | ("-bottom" | "-block-end"), [ a ] -> set 2 a
+        | ("-left" | "-inline-start"), [ a ] -> set 3 a
+        | "-block", [ a ] -> set 0 a; set 2 a
+        | "-block", [ a; b ] -> set 0 a; set 2 b
+        | "-inline", [ a ] -> set 3 a; set 1 a
+        | "-inline", [ a; b ] -> set 3 a; set 1 b
+        | _ -> ()) st.extra;
+  Array.map (fun v -> int_of_float (Float.round (Option.value v ~default:0.))) sides
+
+(* where a scroll container ends, its offsets meant to be [x], [y]
+   ([across], [down] the intents), and the elements it is snapped to; None:
+   it does not snap *)
+let snap_at l (page : Layout.page) (sc : Layout.scroller) ~how =
+  match l.styled with
+  | None -> None
+  | Some (_, styles) ->
+    match Option.map (fun st -> (st, snap_type st)) (Style.get styles sc.snode) with
+    | None | Some (_, (None, None)) -> None
+    | Some (st, (sx, sy)) ->
+      let idx = match l.lazy_index with
+        | Some (q, idx) when q == page -> idx
+        | _ -> let idx = Layout.index page in l.lazy_index <- Some (page, idx); idx in
+      let pad = snap_sides st "scroll-padding" ~w:sc.spw ~h:sc.sph in
+      (* its snap areas: the boxes in it, not in another scroll container's *)
+      let boxes = ref [] in
+      Nodes.flat_walk sc.snode ~leave:ignore ~enter:(fun x ->
+          x == sc.snode
+          || (match Style.get styles x with
+              | None -> true
+              | Some s when s.position = Style.Fixed -> false
+              | Some s ->
+                (match snap_words s "scroll-snap-align" with
+                 | [] | [ "none" ] | [ "none"; "none" ] -> ()
+                 | words ->
+                   match Layout.element_box idx x with
+                   | None -> ()
+                   | Some r ->
+                     let m = snap_sides s "scroll-margin" ~w:sc.spw ~h:sc.sph in
+                     let left = r.rx - sc.spx + sc.sleft - m.(3) and top = r.ry - sc.spy + sc.stop - m.(0) in
+                     let align = function "start" -> Some Snap.Start | "end" -> Some Snap.End | "center" -> Some Snap.Center | _ -> None in
+                     let block = align (List.hd words) and inline = align (List.nth words (List.length words - 1)) in
+                     boxes := (x.Dom.id, (left, left + r.rw + m.(3) + m.(1)), (top, top + r.rh + m.(0) + m.(2)), inline, block,
+                               List.mem "always" (snap_words s "scroll-snap-stop")) :: !boxes);
+                not (s.scroll_x || s.scroll_y)));
+      let boxes = List.rev !boxes in
+      let axis ~vertical strictness ~other =
+        let size, p0, p1, ext = if vertical then (sc.sph, pad.(0), pad.(2), sc.sext_h) else (sc.spw, pad.(3), pad.(1), sc.sext_w) in
+        let osize, q0, q1 = if vertical then (sc.spw, pad.(3), pad.(1)) else (sc.sph, pad.(0), pad.(2)) in
+        let port = { Snap.size; p0; p1; furthest = max 0 (ext - size); v0 = other + q0; v1 = other + osize - q1 } in
+        let areas = List.filter_map (fun (id, h, v, inline, block, stop) ->
+            let (a0, a1), (c0, c1) = if vertical then (v, h) else (h, v) in
+            Option.map (fun align -> { Snap.id; a0; a1; c0; c1; align; stop }) (if vertical then block else inline)) boxes in
+        how ~vertical strictness port areas in
+      let x, ex = match sx with Some s when sc.sxs -> axis ~vertical:false s ~other:sc.stop | _ -> (None, None) in
+      let y, ey = match sy with
+        | Some s when sc.sys -> axis ~vertical:true s ~other:(Option.value x ~default:sc.sleft) | _ -> (None, None) in
+      Some ((x, y), (ex, ey))
+
+let snap_result (o, a) = (Some o, Option.map (fun (a : Snap.area) -> a.id) a)
+
+(* a layout just made: its scroll containers that snap, kept on what they
+   were snapped to, or put on one (css-scroll-snap-1, 6.3), with its scroll
+   events (YouTube's Shorts set themselves up at the first); true: one moved *)
+let resnap l (page : Layout.page) =
+  List.fold_left (fun moved (id, (sc : Layout.scroller)) ->
+      if Hashtbl.mem l.snap_passing id then moved else
+      let at = Option.value (Hashtbl.find_opt l.snapped id) ~default:(None, None) in
+      match snap_at l page sc ~how:(fun ~vertical strictness port areas ->
+          snap_result (Snap.resettle strictness port areas ~at:(if vertical then sc.stop else sc.sleft)
+                         ~snapped:(if vertical then snd at else fst at))) with
+      | None -> Hashtbl.remove l.snapped id; moved
+      | Some ((x, y), on) ->
+        Hashtbl.replace l.snapped id on;
+        let x = Option.value x ~default:sc.sleft and y = Option.value y ~default:sc.stop in
+        if (x, y) = (sc.sleft, sc.stop) then moved
+        else begin
+          Hashtbl.replace l.el_scroll id (x, y);
+          Hashtbl.replace l.scrolled id ();
+          l.scroll_gen <- l.scroll_gen + 1;
+          Option.iter (fun s -> Scripts.post s (fun () -> Scripts.element_scrolled ~user:false s sc.snode))
+            (match l.session with Some _ as s -> s | None -> l.js);
+          true
+        end) false page.scrollers
+
+let rec layout_at ?(snapping = true) l ~width ~height =
   view_height l height;
   match l.laid with
   | Some (w, p) when w = width -> p
@@ -1159,7 +1284,11 @@ let rec layout_at l ~width ~height =
     l.last <- Some p;
     l.last_version <- tree_version l;
     l.relaid <- true;
-    p
+    (* (a scroll container that snaps, moved by it: laid out there, once) *)
+    if snapping && p.scrollers <> [] && resnap l p then begin
+      l.laid <- None;
+      layout_at ~snapping:false l ~width ~height
+    end else p
 
 (* a new layout made in a thread of its own (the tree held), the window
    drawing and scrolling the last one meanwhile (as browsers do: scrolling
@@ -2559,8 +2688,9 @@ let () = Style.clock := Unix.gettimeofday
 
 (* a scroll container's offsets set (a script's, the wheel's): clamped to
    its scrollable overflow as last laid out; a new layout then (true: they
-   changed) *)
-let set_scroll l (n : Dom.node) x y =
+   changed). One that snaps (CSS Scroll Snap) ends at a snap position: the
+   nearest; [toward]: meant that way (the wheel, scrollBy), the next one there *)
+let set_scroll ?(toward = false) l (n : Dom.node) x y =
   (* (the window's last layout; while loading, the scripts' own) *)
   let page = match l.last, l.js with
     | Some p, _ -> Some p
@@ -2570,8 +2700,20 @@ let set_scroll l (n : Dom.node) x y =
   | None -> false
   | Some sc ->
     let x = if sc.sxs then max 0 (min x (sc.sext_w - sc.spw)) else 0
-    and y = if sc.sys then max 0 (min y (sc.sext_h - sc.sph)) else 0 in
+    and y' = if sc.sys then max 0 (min y (sc.sext_h - sc.sph)) else 0 in
     let was = Option.value (Hashtbl.find_opt l.el_scroll n.id) ~default:(0, 0) in
+    let passing = !Dom_api.scroll_kind = `Passing and toward = toward || !Dom_api.scroll_kind = `By in
+    let start = match Hashtbl.find_opt l.snap_passing n.id with Some at when !Dom_api.scroll_kind <> `To -> at | _ -> was in
+    if passing then Hashtbl.replace l.snap_passing n.id start else Hashtbl.remove l.snap_passing n.id;
+    let x, y = match Option.bind (if passing then None else page) (fun p -> snap_at l p sc ~how:(fun ~vertical strictness port areas ->
+        let from = if vertical then snd start else fst start and want = if vertical then y else x in
+        if toward && want = from then
+          (Some from, let a, b = Option.value (Hashtbl.find_opt l.snapped n.id) ~default:(None, None) in if vertical then b else a)
+        else snap_result (Snap.settle strictness port areas ~from (if toward then Snap.Toward want else Snap.To want)))) with
+      | Some ((sx, sy), on) ->
+        Hashtbl.replace l.snapped n.id on;
+        (Option.value sx ~default:x, Option.value sy ~default:y')
+      | None -> (x, y') in
     if (x, y) = was then false
     else begin
       Hashtbl.replace l.el_scroll n.id (x, y);
@@ -2581,6 +2723,20 @@ let set_scroll l (n : Dom.node) x y =
       true
     end
 let () = set_scroll_ref := (fun l n x y -> ignore (set_scroll l n x y))
+
+(* the wheel over a scroll container. One that snaps goes a position at a
+   time: its next turns, within a quarter of a second of one that did, are
+   the same gesture's (a wheel's few notches would pass as many of YouTube's
+   Shorts). Whether it took it, and moved *)
+let wheel_scroll l (sc : Layout.scroller) d =
+  let on () = Hashtbl.find_opt l.snapped sc.snode.Dom.id in
+  let before = on () in
+  if before <> None && now () -. l.snap_wheel < 0.25 then `Taken
+  else begin
+    let moved = set_scroll ~toward:true l sc.snode sc.sleft (sc.stop + d) in
+    if moved && on () <> before then l.snap_wheel <- now ();
+    if moved then `Moved else `Left
+  end
 
 (* the HTML Standard's iframes: each connected one loads once it is in the
    document (not when drawn); a frame's page, once loaded, runs (its
@@ -3911,10 +4067,12 @@ let window first =
                && (if d > 0 then sc.stop < sc.sext_h - sc.sph else sc.stop > 0)) cp.Layout.scrollers in
            (match List.sort (fun (_, (a : Layout.scroller)) (_, (b : Layout.scroller)) -> compare (a.spw * a.sph) (b.spw * b.sph)) under with
             | (_, sc) :: _ ->
-              if set_scroll c sc.snode sc.sleft (sc.stop + d) then begin
-                ui.Gui.wheel <- 0;
-                Option.iter (fun s -> Scripts.post s (fun () -> Scripts.element_scrolled s sc.snode)) c.session
-              end
+              (match wheel_scroll c sc d with
+               | `Moved ->
+                 ui.Gui.wheel <- 0;
+                 Option.iter (fun s -> Scripts.post s (fun () -> Scripts.element_scrolled s sc.snode)) c.session
+               | `Taken -> ui.Gui.wheel <- 0
+               | `Left -> ())
             | [] -> ())
          | None -> ());
       (* the wheel over a frame whose page is taller: that page scrolls;
@@ -3941,10 +4099,12 @@ let window first =
                && (if d > 0 then sc.stop < sc.sext_h - sc.sph else sc.stop > 0)) lp.Layout.scrollers in
            (match List.sort (fun (_, (a : Layout.scroller)) (_, (b : Layout.scroller)) -> compare (a.spw * a.sph) (b.spw * b.sph)) under with
             | (_, sc) :: _ ->
-              if set_scroll st.shown sc.snode sc.sleft (sc.stop + d) then begin
-                ui.Gui.wheel <- 0;
-                Option.iter (fun s -> Scripts.post s (fun () -> Scripts.element_scrolled s sc.snode)) st.shown.session
-              end
+              (match wheel_scroll st.shown sc d with
+               | `Moved ->
+                 ui.Gui.wheel <- 0;
+                 Option.iter (fun s -> Scripts.post s (fun () -> Scripts.element_scrolled s sc.snode)) st.shown.session
+               | `Taken -> ui.Gui.wheel <- 0
+               | `Left -> ())
             | [] -> ())
          | None -> ());
       let top_ref = ref box_y in

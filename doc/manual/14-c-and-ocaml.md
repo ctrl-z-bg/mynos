@@ -298,7 +298,7 @@ mynos:/$ echo $?
 ```
 
 `$?` is the exit code, or 128 plus the signal for a program that was
-killed (137 after Ctrl-C). An OCaml program that ends with an uncaught
+ended from outside (130 after Ctrl-C, 137 after `kill`). An OCaml program that ends with an uncaught
 exception prints it and exits with code 2. In the toplevel,
 `run "/disk/hello.byte" ["a"; "b"];;` starts a program and returns its
 `Mynos.status`.

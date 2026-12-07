@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>postMessage's data in another context: structured serialization</title>
+<script src="/resources/testharness.js"></script>
+<script src="/resources/testharnessreport.js"></script>
+<script>
+// what a context got, told in words (the receiver's own view of it), and
+// the data sent back
+const echo = `onmessage = e => {
+  const d = e.data, t = v => Object.prototype.toString.call(v).slice(8, -1), o = d && d.v;
+  (e.source || self).postMessage({ back: d && d.port ? null : d, type: t(o), length: o && o.length, size: o && (o.size ?? o.byteLength), ports: e.ports.length,
+    portIn: !!(d && d.port) && d.port === e.ports[0] }, e.source ? "*" : undefined);
+  if (d && d.port) d.port.postMessage(d.v);
+};`;
+const worker = () => new Worker(URL.createObjectURL(new Blob([echo], { type: "text/javascript" })));
+const frame = () => new Promise(r => { const f = document.createElement("iframe"); f.sandbox = "allow-scripts"; f.srcdoc = "<script>" + echo + "<\/script>"; f.onload = () => r(f.contentWindow); document.body.append(f); });
+const ask = (to, data, transfer) => new Promise((ok, no) => {
+  const from = to instanceof Worker ? to : window, h = e => { if (from === window && e.source !== to) return; from.removeEventListener("message", h); ok(e.data); };
+  from.addEventListener("message", h); setTimeout(() => no(new Error("no answer")), 8000);
+  if (to instanceof Worker) to.postMessage(data, transfer); else to.postMessage(data, "*", transfer);
+});
+const contexts = { "a worker": worker, "an opaque origin's frame": frame };
+for (const [name, make] of Object.entries(contexts)) {
+  let ctx; const get = async () => ctx || (ctx = await make());
+  const cloned = (title, v, check) => promise_test(async () => {
+    const r = await ask(await get(), { v }); check(r, r.back.v);
+  }, name + ": " + title);
+  // (Meet's worker in Gmail: an empty Uint8Array to gzip came as {}, its
+  // end looked for in vain: mynos-3a9g.125)
+  cloned("an empty Uint8Array", new Uint8Array(0), (r, v) => { assert_equals(r.type, "Uint8Array"); assert_equals(r.length, 0); assert_true(v instanceof Uint8Array); });
+  cloned("a Uint8Array's bytes", new Uint8Array([0, 1, 127, 128, 255]), (r, v) => { assert_equals(r.length, 5); assert_array_equals(v, [0, 1, 127, 128, 255]); });
+  cloned("a view in its buffer", new Int16Array(new Int16Array([1, 2, -3, 4]).buffer, 2, 2), (r, v) => { assert_array_equals(v, [2, -3]); assert_equals(v.byteOffset, 2); assert_equals(v.buffer.byteLength, 8); });
+  cloned("an ArrayBuffer", new Uint8Array([9, 8, 7]).buffer, (r, v) => { assert_equals(r.type, "ArrayBuffer"); assert_equals(r.size, 3); assert_array_equals(new Uint8Array(v), [9, 8, 7]); });
+  cloned("Map, Set, Date, RegExp", { m: new Map([["a", 1], [{ k: 1 }, new Set([1, "x"])]]), d: new Date(86400000), r: /a\/b/gi }, (r, v) => {
+    assert_equals(v.m.get("a"), 1); assert_true([...v.m.values()][1].has("x")); assert_equals(v.d.getTime(), 86400000); assert_equals(String(v.r), "/a\\/b/gi"); });
+  cloned("undefined, NaN, -0, Infinity, BigInt", [undefined, NaN, -0, -Infinity, 12345678901234567890n], (r, v) => {
+    assert_equals(r.type, "Array"); assert_equals(v.length, 5); assert_equals(v[0], undefined); assert_equals(v[1], NaN); assert_equals(v[2], -0); assert_equals(v[3], -Infinity); assert_equals(v[4], 12345678901234567890n); });
+  cloned("a cycle, one object twice", (() => { const o = { n: "o" }; o.self = o; return { o, again: o }; })(), (r, v) => { assert_equals(v.o.self, v.o); assert_equals(v.again, v.o); });
+  cloned("a sparse array, __proto__ as a key", { a: [1, , 3], j: JSON.parse('{"__proto__": 5, "u": null}') }, (r, v) => {
+    assert_equals(v.a.length, 3); assert_false(1 in v.a); assert_true(Object.hasOwn(v.j, "__proto__")); assert_equals(v.j["__proto__"], 5); });
+  cloned("errors, wrappers", [new RangeError("far"), Object(true), Object("s")], (r, v) => { assert_true(v[0] instanceof RangeError); assert_equals(v[0].message, "far"); assert_equals(typeof v[1], "object"); assert_equals(v[2].length, 1); });
+  cloned("a Blob and a File", [new Blob(["hé"], { type: "text/plain" }), new File(["x"], "n.txt", { lastModified: 5 })], async (r, v) => {
+    assert_equals(v[0].type, "text/plain"); assert_equals(v[0].size, 3); assert_equals(v[1].name, "n.txt"); assert_equals(v[1].lastModified, 5); });
+  cloned("an object of a class: its own properties, toJSON not asked", new (class P { constructor() { this.x = 1; } toJSON() { return "no"; } })(), (r, v) => { assert_equals(JSON.stringify(v), '{"x":1}'); });
+  promise_test(async () => {
+    const to = await get(), send = d => to instanceof Worker ? to.postMessage(d) : to.postMessage(d, "*");
+    for (const bad of [() => {}, Symbol("s"), document.body, { deep: [() => {}] }, new WeakMap(), new MessageChannel().port1])
+      assert_throws_dom("DataCloneError", () => send(bad));
+  }, name + ": what cannot be cloned is refused");
+  promise_test(async () => {
+    const b = new Uint8Array([1, 2, 3]), c = new MessageChannel(), got = new Promise(r => c.port2.onmessage = e => r(e.data));
+    const r = await ask(await get(), { v: "through", port: c.port1 }, [c.port1]);
+    assert_equals(r.ports, 1); assert_true(r.portIn, "the port in the data is the one transferred"); assert_equals(await got, "through");
+    const r2 = await ask(await get(), { v: b }, [b.buffer]);
+    assert_equals(r2.length, 3); assert_equals(b.length, 0, "detached here");
+  }, name + ": a port in the data, a buffer transferred");
+}
+promise_test(async () => {
+  const a = new MessageChannel(), b = new MessageChannel(), u = new Uint8Array([4, 5]);
+  const got = new Promise(r => a.port2.onmessage = r), through = new Promise(r => b.port2.onmessage = e => r(e.data));
+  a.port1.postMessage({ u, p: b.port1 }, [b.port1, u.buffer]);
+  const e = await got; assert_equals(e.ports.length, 1); assert_equals(e.data.p, e.ports[0]); assert_array_equals(e.data.u, [4, 5]); assert_equals(u.length, 0);
+  e.data.p.postMessage("hello"); assert_equals(await through, "hello");
+}, "a channel in one context: a port and a buffer transferred");
+</script>

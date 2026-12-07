@@ -149,12 +149,13 @@ long _mynos_syscall_dmaAlloc(uint32_t npages, paddr_t * phys) {
 }
 
 /* processInfo (27): a process's privileges, with MYNOS_PROC_ALIVE while
-   it runs; MYNOS_ERR_INVALID if there is no such pid (it ended and was
+   it runs (and MYNOS_PROC_STOPPED if it is stopped: signal, 46); MYNOS_ERR_INVALID if there is no such pid (it ended and was
    collected, or never was) */
 int _mynos_syscall_processInfo(pid_t pid) {
   process_descriptor_t * p = proc(pid);
   if (p == NULL) return MYNOS_ERR_INVALID;
-  return (int)(p->privileges & 0xFF) | (p->isAlive ? MYNOS_PROC_ALIVE : 0);
+  return (int)(p->privileges & 0xFF) | (p->isAlive ? MYNOS_PROC_ALIVE : 0) |
+    (p->isAlive && p->stopped ? MYNOS_PROC_STOPPED : 0);
 }
 
 /* log (31): write a message of a program to the kernel log (the log port,

@@ -80,6 +80,7 @@ external channel_peer : int -> int = "caml_mynos_channel_peer"
 type process_info = { alive : bool; io : bool }
 
 external process_info_raw : int -> int = "caml_mynos_process_info"
+let process_flags pid = max 0 (process_info_raw pid)
 let process_info pid =
   let r = process_info_raw pid in
   if r < 0 then None

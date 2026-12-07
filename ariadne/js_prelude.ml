@@ -757,18 +757,56 @@ let source = {js|
   function one(r) { return r.length >= 3 ? wrap(r[0], r[1], r[2]) : null; }
   // a scroll container's offsets set (null: kept); its scroll event, in a
   // task, if they changed (CSSOM View)
-  function elementScroll(el, left, top) {
+  // [behavior] (CSSOM View's ScrollBehavior; auto: the element's
+  // scroll-behavior): smooth, in a few steps over a fifth of a second, a
+  // scroll event at each, as another scroll of it does not abort it; then
+  // scrollend. It ends where scroll snapping has it (Ariadne's setScroll)
+  const smoothScrolls = new WeakMap();
+  const scrollEvents = (el, end) => { el.dispatchEvent(new Event("scroll")); if (end) el.dispatchEvent(new Event("scrollend")); };
+  function elementScroll(el, left, top, behavior, ...by) {
     const i = D("scrollInfo", el[$h]);
     if (!i.length) return;
     const l0 = Number(i[0]), t0 = Number(i[1]);
     const l = left === null || Number.isNaN(left) ? l0 : Math.round(left), t = top === null || Number.isNaN(top) ? t0 : Math.round(top);
-    D("setScroll", el[$h], String(l), String(t));
-    const j = D("scrollInfo", el[$h]);
-    if (j.length && (Number(j[0]) !== l0 || Number(j[1]) !== t0))
-      g.setTimeout(() => el.dispatchEvent(new Event("scroll")), 0);
+    smoothScrolls.delete(el);
+    const set = (x, y, ...passing) => {
+      const b = D("scrollInfo", el[$h]);
+      D("setScroll", el[$h], String(x), String(y), ...passing);
+      const a = D("scrollInfo", el[$h]);
+      return b.length > 0 && a.length > 0 && (a[0] !== b[0] || a[1] !== b[1]);
+    };
+    if ((l !== l0 || t !== t0)
+        && (behavior === "smooth" || (behavior !== "instant" && D("computed", el[$h], "scroll-behavior")[0] === "smooth"))) {
+      const steps = 5, turn = {};
+      let k = 0;
+      smoothScrolls.set(el, turn);
+      const step = () => {
+        if (smoothScrolls.get(el) !== turn) return;
+        // (removed, or no scroll container any more: nothing scrolls, no scrollend)
+        if (!el.isConnected || !D("scrollInfo", el[$h]).length) { smoothScrolls.delete(el); return; }
+        const p = ++k / steps, e = 1 - (1 - p) * (1 - p);       // (slower towards its end)
+        if (k < steps) {
+          const moved = set(Math.round(l0 + (l - l0) * e), Math.round(t0 + (t - t0) * e), "passing");
+          g.setTimeout(step, 40);
+          if (moved) scrollEvents(el, false);
+        } else {
+          smoothScrolls.delete(el);
+          set(l, t, ...by);
+          scrollEvents(el, true);
+        }
+      };
+      g.setTimeout(step, 0);
+      return;
+    }
+    if (set(l, t, ...by)) g.setTimeout(() => scrollEvents(el, true), 0);
   }
-  // the user scrolled one (Ariadne): its scroll event
-  g[$elementScrolled] = function (h, type, name) { wrap(h, type, name).dispatchEvent(new Event("scroll")); };
+  // the user scrolled one (a smooth scroll of it given up), or a layout did
+  // (scroll snapping's), says Ariadne: its scroll events
+  g[$elementScrolled] = function (h, type, name, user) {
+    const el = wrap(h, type, name);
+    if (user) smoothScrolls.delete(el);
+    scrollEvents(el, true);
+  };
   // the offsets ([axis] 0: left, 1: top) of the scroll containers from an
   // element's parent up to [upto] (the root's not counted)
   function scrolledBetween(el, upto, axis) {
@@ -2232,7 +2270,7 @@ let source = {js|
       const o = arg && typeof arg === "object" ? arg : null;
       const block = arg === false ? "end" : o && o.block ? String(o.block) : "start";
       const inline = o && o.inline ? String(o.inline) : "nearest";
-      scrollToShow(this, block, inline);
+      scrollToShow(this, block, inline, o && o.behavior !== undefined ? String(o.behavior) : undefined);
     }
   }
 
@@ -2258,8 +2296,11 @@ let source = {js|
   // each scrolling box the element is in, innermost first, then the
   // viewport's, unless a box fixed to the viewport holds it (the
   // viewport's scroll moves it not)
-  function scrollToShow(el, block, inline = "nearest") {
+  function scrollToShow(el, block, inline = "nearest", behavior) {
     if (!boxOf(el)) return;
+    // (the element where the smooth scrolls under way will have it)
+    let ox = 0, oy = 0;
+    const smooth = (a) => behavior === "smooth" || (behavior !== "instant" && D("computed", a[$h], "scroll-behavior")[0] === "smooth");
     const root = g.document.documentElement, body = g.document.body;
     let fixed = false;
     for (let a = el; a && a !== root && a !== body; a = flatParent(a)) {
@@ -2269,9 +2310,14 @@ let source = {js|
           const b = boxOf(el), ab = boxOf(a);
           if (b && ab) {
             const pw = Number(i[4]), ph = Number(i[5]);
-            const dx = alignDelta(inline, b[0], b[2], ab[0] + ab[7], pw);
-            const dy = alignDelta(block, b[1], b[3], ab[1] + ab[4], ph);
-            if (dx || dy) elementScroll(a, Number(i[0]) + dx, Number(i[1]) + dy);
+            const dx = alignDelta(inline, b[0] - ox, b[2], ab[0] + ab[7], pw);
+            const dy = alignDelta(block, b[1] - oy, b[3], ab[1] + ab[4], ph);
+            if (dx || dy) {
+              const x = Math.max(0, Math.min(Number(i[0]) + dx, Math.max(0, Number(i[2]) - pw)));
+              const y = Math.max(0, Math.min(Number(i[1]) + dy, Math.max(0, Number(i[3]) - ph)));
+              if (smooth(a)) { ox += x - Number(i[0]); oy += y - Number(i[1]); }
+              elementScroll(a, Number(i[0]) + dx, Number(i[1]) + dy, behavior);
+            }
           }
         }
       }
@@ -2281,8 +2327,8 @@ let source = {js|
     const b = boxOf(el);
     if (!b) return;
     const v = view();
-    const x = v.sx + alignDelta(inline, b[0], b[2], v.sx, v.w);
-    const y = v.sy + alignDelta(block, b[1], b[3], v.sy, v.h);
+    const x = v.sx + alignDelta(inline, b[0] - ox, b[2], v.sx, v.w);
+    const y = v.sy + alignDelta(block, b[1] - oy, b[3], v.sy, v.h);
     if (x !== v.sx || y !== v.sy) g.scrollTo(Math.max(0, Math.round(x)), Math.max(0, Math.round(y)));
   }
   // Document: the page's (g.document), or another (new Document(),
@@ -3433,7 +3479,7 @@ let source = {js|
                      "localStorage", "sessionStorage", "getComputedStyle", "scrollTo", "scrollBy", "scroll", "innerWidth",
                      "innerHeight", "outerWidth", "outerHeight", "scrollX", "scrollY", "pageXOffset", "pageYOffset",
                      "screen", "devicePixelRatio", "matchMedia", "requestAnimationFrame", "cancelAnimationFrame",
-                     "IntersectionObserver", "IntersectionObserverEntry", "ResizeObserver", "MutationObserver", "Image", "Option",
+                     "IntersectionObserver", "IntersectionObserverEntry", "ResizeObserver", "ResizeObserverEntry", "ResizeObserverSize", "MutationObserver", "Image", "Option",
                      "Audio", "DOMParser"])
       { try { delete g[k]; } catch (e) {} }
     const u = new URL(url);
@@ -5466,7 +5512,8 @@ let source = {js|
       if (this[$targets].has(el)) return;
       this[$targets].set(el, undefined);
       observers.add(this);
-      g.setTimeout(() => this[$check]([el]), 0);
+      // (a ResizeObserver's first report due: before this one's)
+      g.setTimeout(() => { if (roWanted && !roLate) roStep(); this[$check]([el]); }, 0);
     }
     unobserve(el) { this[$targets].delete(el); }
     disconnect() { this[$targets].clear(); observers.delete(this); }
@@ -5504,10 +5551,150 @@ let source = {js|
       }
     }
   }
+  // ---- Resize Observer (the CSS Working Group's): an element's size
+  // reported when first observed (0 x 0 too), then as it changes: looked
+  // at after each new layout (Ariadne calls __relaid), and at the frame
+  // an observe() asks for; before the IntersectionObservers (the HTML
+  // Standard's "update the rendering") ----
+  const roData = new WeakMap();      // an observer's: its callback, its observations, its number
+  const roActive = new Set();        // those with observations
+  const roValues = new WeakMap();    // an entry's, a size's attributes
+  let roSeq = 0, roWanted = false, roLate = false, roMaking = false, roRunning = false;
+  const roInterface = (C, name, attrs) => {
+    for (const k of attrs) {
+      const get = { [k]: function () {
+        const d = roValues.get(this);
+        if (!d || !(k in d)) throw new TypeError("Illegal invocation");
+        return d[k];
+      } }[k];
+      Object.defineProperty(get, "name", { value: "get " + k, configurable: true });
+      Object.defineProperty(C.prototype, k, { get, enumerable: true, configurable: true });
+    }
+    Object.defineProperty(C.prototype, Symbol.toStringTag, { value: name, configurable: true });
+  };
+  class ResizeObserverSize { constructor() { if (!roMaking) throw new TypeError("Illegal constructor"); } }
+  roInterface(ResizeObserverSize, "ResizeObserverSize", ["inlineSize", "blockSize"]);
+  class ResizeObserverEntry { constructor() { if (!roMaking) throw new TypeError("Illegal constructor"); } }
+  roInterface(ResizeObserverEntry, "ResizeObserverEntry",
+              ["target", "contentRect", "borderBoxSize", "contentBoxSize", "devicePixelContentBoxSize"]);
+  const roMake = (C, values) => {
+    roMaking = true;
+    let o; try { o = new C(); } finally { roMaking = false; }
+    roValues.set(o, values); return o;
+  };
+  // a box's logical size, [inline, block], of a target's measures
+  // ("resizeBoxes": content width, height, padding left, top, border box
+  // width, height, vertical, depth)
+  const roSize = (m, box) => {
+    let w = m[0], h = m[1];
+    if (box === "border-box") { w = m[4]; h = m[5]; }
+    else if (box === "device-pixel-content-box") { const r = g.devicePixelRatio || 1; w = Math.round(w * r); h = Math.round(h * r); }
+    return m[6] ? [h, w] : [w, h];
+  };
+  const roEntry = (target, m) => {
+    const sizes = box => { const [i, b] = roSize(m, box); return Object.freeze([roMake(ResizeObserverSize, { inlineSize: i, blockSize: b })]); };
+    return roMake(ResizeObserverEntry, { target, contentRect: new DOMRectReadOnly(m[2], m[3], m[0], m[1]),
+      borderBoxSize: sizes("border-box"), contentBoxSize: sizes("content-box"),
+      devicePixelContentBoxSize: sizes("device-pixel-content-box") });
+  };
+  const roThis = o => { const d = roData.get(o); if (!d) throw new TypeError("Illegal invocation"); return d; };
+  const roWant = () => { roWanted = true; g[$wantFrame](); };
+  class ResizeObserver {
+    constructor(callback) {
+      if (typeof callback !== "function") throw new TypeError("ResizeObserver: the callback is not a function");
+      roData.set(this, { callback, seen: new Map(), seq: ++roSeq });
+    }
+    observe(target, options = {}) {
+      const d = roThis(this);
+      if (!target || target.nodeType !== 1 || target[$h] === undefined) throw new TypeError("ResizeObserver.observe: not an Element");
+      const b = options === null || options === undefined ? undefined : options.box, box = b === undefined ? "content-box" : String(b);
+      if (box !== "content-box" && box !== "border-box" && box !== "device-pixel-content-box")
+        throw new TypeError("ResizeObserver.observe: no such box: " + box);
+      // (observed already, the same box: as it was, browsers' way; a
+      // callback that observes its target again does not loop)
+      const was = d.seen.get(target);
+      if (was && was.box === box) return;
+      d.seen.delete(target);
+      d.seen.set(target, { box, last: null });
+      roActive.add(this);
+      roWant();
+    }
+    unobserve(target) {
+      const d = roThis(this);
+      if (!target || target.nodeType !== 1) throw new TypeError("ResizeObserver.unobserve: not an Element");
+      d.seen.delete(target);
+      if (!d.seen.size) roActive.delete(this);
+    }
+    disconnect() { roThis(this).seen.clear(); roActive.delete(this); }
+  }
+  Object.defineProperty(ResizeObserver.prototype, Symbol.toStringTag, { value: "ResizeObserver", configurable: true });
+  for (const k of ["observe", "unobserve", "disconnect"])
+    Object.defineProperty(ResizeObserver.prototype, k, { enumerable: true });
+  Object.assign(g, { ResizeObserverEntry, ResizeObserverSize });
+  // the observations whose size changed since last reported, those deeper
+  // than [depth] (3.4.1, gather active observations at depth): [[observer,
+  // its [target, observation, measures]...]...], and whether others wait
+  function roGather(depth) {
+    const all = [], handles = [];
+    for (const o of [...roActive].sort((a, b) => roData.get(a).seq - roData.get(b).seq))
+      for (const [target, ob] of roData.get(o).seen) { all.push([o, target, ob]); handles.push(target[$h]); }
+    const found = new Map();
+    let skipped = false;
+    if (!all.length) return { found, skipped };
+    const r = D("resizeBoxes", ...handles);
+    for (let i = 0; i < all.length; i++) {
+      const [o, target, ob] = all[i], m = r.slice(8 * i, 8 * i + 8).map(Number), size = roSize(m, ob.box);
+      if (ob.last && ob.last[0] === size[0] && ob.last[1] === size[1]) continue;
+      if (m[7] <= depth) { skipped = true; continue; }
+      if (!found.has(o)) found.set(o, []);
+      found.get(o).push([target, ob, m, size]);
+    }
+    return { found, skipped };
+  }
+  // the rendering update's part: each round's callbacks may resize
+  // elements: those deeper than the round's shallowest reported at once,
+  // the others at the next frame, with an error at the window
+  function roStep() {
+    roWanted = false;
+    if (roRunning || !roActive.size) return;
+    roRunning = true;
+    try {
+      let depth = -1;
+      for (;;) {
+        const { found, skipped } = roGather(depth);
+        if (!found.size) {
+          if (skipped) {
+            // (theirs at the next frame, not at a layout before it)
+            roLate = true; roWant();
+            const ev = new Event("error", { cancelable: true });
+            ev.message = "ResizeObserver loop completed with undelivered notifications.";
+            ev.error = null; ev.filename = ""; ev.lineno = 0; ev.colno = 0;
+            g.dispatchEvent(ev);
+          }
+          return;
+        }
+        // (every entry made, every size noted, before any callback)
+        let shallowest = Infinity;
+        const calls = [];
+        for (const [o, list] of found) {
+          calls.push([o, list.map(([target, ob, m, size]) => {
+            ob.last = size; shallowest = Math.min(shallowest, m[7]);
+            return roEntry(target, m);
+          })]);
+        }
+        for (const [o, entries] of calls) {
+          try { roData.get(o).callback.call(o, entries, o); } catch (e) { g.reportError(e); }
+          if (typeof g[$microtaskCheckpoint] === "function") g[$microtaskCheckpoint]();
+        }
+        depth = shallowest;
+      }
+    } finally { roRunning = false; }
+  }
   // the page laid out anew (Ariadne calls it): the observers look again,
   // as at each of the Standard's rendering updates
   g[$relaid] = function () {
     if (g[$flushAutofocus]) g[$flushAutofocus]();
+    if (!roLate) roStep();
     if (!observers.size) return;
     for (const o of [...observers]) o[$check]();
   };
@@ -9706,10 +9893,11 @@ let source = {js|
       if (this[$remote]) { D("postMessage", "port:" + this[$remote], envelope(data, transfer), "*"); return; }
       const to = this[$other];
       if (!to || to[$closed]) return;
-      let copy;
-      try { copy = g.structuredClone(data); }
-      catch (e) { throw new g.DOMException("postMessage: the data cannot be cloned", "DataCloneError"); }
-      to[$queue].push({ data: copy, ports: [] });
+      const list = transfer && !Array.isArray(transfer) && transfer.transfer ? transfer.transfer : transfer;
+      const sent = list ? [...list] : [];
+      if (sent.includes(this)) throw new g.DOMException("postMessage: a port sent through itself", "DataCloneError");
+      // (what it transfers moves as to another context)
+      to[$queue].push(sent.length ? unwrap(envelope(data, sent)) : { data: g.structuredClone(data), ports: [] });
       if (to[$started]) to[$flush]();
     }
     start() { if (!this[$started]) { this[$started] = true; this[$flush](); } }
@@ -9757,22 +9945,192 @@ let source = {js|
   const isPort = p => p !== null && typeof p === "object" && typeof p[$moveOut] === "function";
   const bufferLength = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, "byteLength").get;
   const isBuffer = b => { try { bufferLength.call(b); return true; } catch (e) { return false; } };
-  // a message for another context: its data (JSON) and the ports it
-  // carries (the HTML Standard's transfer: each moves there; its partner,
-  // left here, now speaks to it through Ariadne)
+  // ---- a message's data for another context, as text (the HTML
+  // Standard's StructuredSerialize and StructuredDeserialize). Data that
+  // JSON keeps whole (strings, finite numbers, plain objects and dense
+  // arrays, none met twice) goes as JSON, natively; any other as a table
+  // of its objects, each once (cycles kept). JSON alone made a typed array
+  // {}, with no length: Meet's worker in Gmail, given an empty one to
+  // gzip, looked for its end for jsd's 20 s, the page waiting
+  // (mynos-3a9g.125) ----
+  const tagOf = v => Object.prototype.toString.call(v);
+  const notCloned = what => new g.DOMException(what + " could not be cloned", "DataCloneError");
+  const protoOf = Object.getPrototypeOf;
+  // a plain object, of any realm: its prototype none, or one with none
+  const isPlain = v => { const q = protoOf(v); return q === null || q === Object.prototype || (protoOf(q) === null && tagOf(v) === "[object Object]" && Object.prototype.hasOwnProperty.call(q, "hasOwnProperty")); };
+  function jsonKeeps(v, seen) {
+    switch (typeof v) {
+      case "string": case "boolean": return true;
+      case "number": return v === 0 ? 1 / v > 0 : v - v === 0;
+      case "object": break;
+      default: return false;
+    }
+    if (v === null) return true;
+    if (seen.has(v)) return false;
+    seen.add(v);
+    if (typeof v.toJSON === "function") return false;
+    const keys = Object.keys(v);
+    if (Array.isArray(v)) {
+      if (keys.length !== v.length) return false;
+      for (let i = 0; i < v.length; i++) if (!jsonKeeps(v[i], seen)) return false;
+      return true;
+    }
+    if (!isPlain(v)) return false;
+    for (const k of keys) if (!jsonKeeps(v[k], seen)) return false;
+    return true;
+  }
+  const viewTypes = {};
+  for (const n of ["Int8Array", "Uint8Array", "Uint8ClampedArray", "Int16Array", "Uint16Array", "Int32Array", "Uint32Array", "Float16Array",
+                   "Float32Array", "Float64Array", "BigInt64Array", "BigUint64Array", "DataView"])
+    if (typeof g[n] === "function") viewTypes[n] = g[n];
+  const errorTypes = { Error, EvalError, RangeError, ReferenceError, SyntaxError, TypeError, URIError };
+  const bytesText = b => base64Of(new Uint8Array(b));
+  const textBytes = t => {
+    if (typeof Uint8Array.fromBase64 === "function") return Uint8Array.fromBase64(t);
+    const x = g.atob(t), b = new Uint8Array(x.length);
+    for (let i = 0; i < x.length; i++) b[i] = x.charCodeAt(i);
+    return b;
+  };
+  const geometryTypes = () => [DOMPoint, DOMPointReadOnly, DOMRect, DOMRectReadOnly, DOMQuad, DOMMatrix, DOMMatrixReadOnly];
+  // [moved]: the ports that go with the message, by their place
+  function serialize(value, moved) {
+    const nodes = [], ids = new Map();
+    // a value: JSON's own as they are, the others an array: [a node's
+    // number], or ["u"] undefined, ["n", a number JSON has not], ["i", a BigInt]
+    const enc = v => {
+      switch (typeof v) {
+        case "string": case "boolean": return v;
+        case "number": return v - v === 0 && !(v === 0 && 1 / v < 0) ? v : ["n", v === 0 ? "-0" : String(v)];
+        case "undefined": return ["u"];
+        case "bigint": return ["i", String(v)];
+        case "object": break;
+        default: throw notCloned("a " + typeof v);
+      }
+      if (v === null) return null;
+      if (ids.has(v)) return [ids.get(v)];
+      const id = nodes.length;
+      ids.set(v, id); nodes.push(null);
+      nodes[id] = node(v);
+      return [id];
+    };
+    const own = v => { const k = Object.keys(v); return [k, k.map(x => enc(v[x]))]; };
+    const node = v => {
+      if (Array.isArray(v)) {
+        const k = Object.keys(v);
+        return k.length === v.length ? ["A", Array.from(v, enc)] : ["a", v.length, ...own(v)];
+      }
+      if (moved.has(v)) return ["p", moved.get(v)];
+      if (isPlain(v)) return ["o", ...own(v)];
+      if (ArrayBuffer.isView(v)) {
+        if (v.buffer.detached === true) throw notCloned("a detached ArrayBuffer's view");
+        const name = tagOf(v).slice(8, -1);
+        if (!viewTypes[name]) throw notCloned("a " + name);
+        return ["v", name, enc(v.buffer), v.byteOffset, name === "DataView" ? v.byteLength : v.length];
+      }
+      if (isBuffer(v)) {
+        if (v.detached === true) throw notCloned("a detached ArrayBuffer");
+        return ["b", bytesText(v)];
+      }
+      switch (tagOf(v)) {
+        case "[object Date]": try { return ["d", enc(Date.prototype.getTime.call(v))]; } catch (e) { break; }
+        case "[object RegExp]": return ["r", v.source, v.flags];
+        case "[object Boolean]": return ["B", Boolean.prototype.valueOf.call(v)];
+        case "[object Number]": return ["N", enc(Number.prototype.valueOf.call(v))];
+        case "[object String]": return ["S", String.prototype.valueOf.call(v)];
+        case "[object BigInt]": return ["I", String(v)];
+        case "[object Map]": { const l = [...Map.prototype.entries.call(v)]; return ["m", l.map(x => [enc(x[0]), enc(x[1])])]; }
+        case "[object Set]": { const l = [...Set.prototype.values.call(v)]; return ["s", l.map(enc)]; }
+      }
+      if (v instanceof g.DOMException) return ["x", String(v.name), String(v.message)];
+      if (v instanceof Error || tagOf(v) === "[object Error]") {
+        const m = Object.getOwnPropertyDescriptor(v, "message"), c = Object.getOwnPropertyDescriptor(v, "cause");
+        return ["e", errorTypes[v.name] ? v.name : "Error", m && "value" in m ? String(m.value) : null, typeof v.stack === "string" ? v.stack : null,
+                c && "value" in c ? [enc(c.value)] : null];
+      }
+      if (v instanceof File) return ["F", v.type, bytesText(v[$bytes]), v.name, v.lastModified];
+      if (v instanceof Blob) return ["f", v.type, bytesText(v[$bytes])];
+      if (g.ImageData && v instanceof g.ImageData) return ["g", v.width, v.height, bytesText(v.data)];
+      if (v instanceof CryptoKey) { const k = v[$s]; return ["k", k.type, k.extractable, enc(k.alg), enc(k.usages), enc(k.handle)]; }
+      const G = geometryTypes().findIndex(C => protoOf(v) === C.prototype);
+      if (G >= 0) return ["G", G, enc(v.toJSON())];
+      if (v instanceof ImageBitmapI && v[$d]) return ["M", v[$w], v[$h], enc(v[$d])];
+      if (isPort(v) || v instanceof EventTarget || isPlatformObject(v) || ["[object WeakMap]", "[object WeakSet]", "[object WeakRef]", "[object Promise]"].includes(tagOf(v)))
+        throw notCloned("a " + tagOf(v).slice(8, -1));
+      // (an object of the page's own class: its own properties)
+      return ["o", ...own(v)];
+    };
+    const root = enc(value);
+    return { c: root, n: nodes };
+  }
+  function deserialize(root, nodes, ports) {
+    const made = new Array(nodes.length);
+    const dec = x => {
+      if (x === null || typeof x !== "object") return x;
+      const k = x[0];
+      if (typeof k === "number") return k in made ? made[k] : make(k, nodes[k]);
+      return k === "u" ? undefined : k === "n" ? Number(x[1]) : BigInt(x[1]);
+    };
+    // (an own property, "__proto__" too)
+    const put = (o, k, v) => { if (k === "__proto__") Object.defineProperty(o, k, { value: v, writable: true, enumerable: true, configurable: true }); else o[k] = v; };
+    const fill = (o, ks, vs) => { for (let i = 0; i < ks.length; i++) put(o, ks[i], dec(vs[i])); return o; };
+    const make = (i, n) => {
+      const is = v => made[i] = v;
+      switch (n[0]) {
+        case "o": return fill(is({}), n[1], n[2]);
+        case "A": { const a = is([]); for (const v of n[1]) a.push(dec(v)); return a; }
+        case "a": { const a = is([]); a.length = n[1]; return fill(a, n[2], n[3]); }
+        case "b": return is(textBytes(n[1]).slice().buffer);
+        case "v": return is(new viewTypes[n[1]](dec(n[2]), n[3], n[4]));
+        case "d": return is(new Date(dec(n[1])));
+        case "r": return is(new RegExp(n[1], n[2]));
+        case "B": case "S": return is(Object(n[1]));
+        case "N": return is(Object(dec(n[1])));
+        case "I": return is(Object(BigInt(n[1])));
+        case "m": { const m = is(new Map()); for (const [k, v] of n[1]) m.set(dec(k), dec(v)); return m; }
+        case "s": { const m = is(new Set()); for (const v of n[1]) m.add(dec(v)); return m; }
+        case "p": return is(ports[n[1]]);
+        case "x": return is(new g.DOMException(n[2], n[1]));
+        case "e": {
+          const f = is(new errorTypes[n[1]](n[2] === null ? "" : n[2]));
+          if (n[2] === null) delete f.message;
+          if (n[3] !== null) Object.defineProperty(f, "stack", { value: n[3], writable: true, configurable: true });
+          if (n[4]) Object.defineProperty(f, "cause", { value: dec(n[4][0]), writable: true, configurable: true });
+          return f;
+        }
+        case "f": return is(new Blob([textBytes(n[2])], { type: n[1] }));
+        case "F": return is(new File([textBytes(n[2])], n[3], { type: n[1], lastModified: n[4] }));
+        case "g": return is(new g.ImageData(new Uint8ClampedArray(textBytes(n[3]).slice().buffer), n[1], n[2]));
+        case "k": return is(makeKey(n[1], n[2], dec(n[3]), dec(n[4]), dec(n[5])));
+        case "G": { const C = geometryTypes()[n[1]], o = dec(n[2]); return is(n[1] < 2 ? C.fromPoint(o) : n[1] < 4 ? C.fromRect(o) : n[1] === 4 ? C.fromQuad(o) : C.fromMatrix(o)); }
+        case "M": return is(newBitmap(n[1], n[2], dec(n[3])));
+      }
+      throw new TypeError("a message's data: " + n[0]);
+    };
+    return dec(root);
+  }
+  // a message for another context: its data and the ports it carries (the
+  // HTML Standard's transfer: each moves there; its partner, left here,
+  // now speaks to it through Ariadne)
   function envelope(data, transfer) {
     const list = transfer && !Array.isArray(transfer) && transfer.transfer ? transfer.transfer : transfer;
     // (a second same-origin frame's port, not this realm's MessagePort,
     // was left out: Google's account menu, its page the second of
     // ogs.google.com's, "Something went wrong", mynos-3a9g.100)
-    const ports = [];
-    for (const p of list || []) if (isPort(p)) ports.push(p[$moveOut]());
-    const buffers = (list || []).filter(isBuffer);
+    const all = list ? [...list] : [], buffers = all.filter(isBuffer), moved = new Map();
+    for (const t of all) {
+      if (t === null || typeof t !== "object") throw new TypeError("postMessage: what is transferred is an object");
+      if (isPort(t)) {
+        if (moved.has(t)) throw new g.DOMException("postMessage: a port transferred twice", "DataCloneError");
+        if (t[$closed]) throw new g.DOMException("postMessage: a port closed or transferred already", "DataCloneError");
+        moved.set(t, moved.size);
+      }
+    }
+    if (new Set(buffers).size !== buffers.length) throw new g.DOMException("postMessage: an ArrayBuffer transferred twice", "DataCloneError");
     for (const b of buffers) if (b.detached === true) throw new g.DOMException("postMessage: a detached ArrayBuffer", "DataCloneError");
-    let json;
-    // (undefined: a mark, JSON having none; structured cloning keeps it)
-    try { json = JSON.stringify(data === undefined ? { u: 1, p: ports } : { d: data, p: ports }); }
-    catch (e) { throw new g.DOMException("postMessage: the data cannot be cloned", "DataCloneError"); }
+    // (the data first: one that cannot be cloned moves nothing)
+    const m = !moved.size && jsonKeeps(data, new Set()) ? { d: data } : serialize(data, moved);
+    m.p = [...moved.keys()].map(p => p[$moveOut]());
+    const json = JSON.stringify(m);
     // (its transferred ArrayBuffers are the sender's no longer: detached)
     for (const b of buffers) { try { if (typeof b.transfer === "function") b.transfer(); } catch (e) {} }
     return json;
@@ -9787,7 +10145,7 @@ let source = {js|
       D("portClaim", gid);
       return port;
     });
-    return { data: m.u ? undefined : m.d, ports };
+    return { data: m.n ? deserialize(m.c, m.n, ports) : m.d, ports };
   }
   // a message for one of this context's ports
   g[$portMessage] = function (gid, json) {
@@ -11399,13 +11757,13 @@ let source = {js|
     scroll(x, y) {
       const o = x !== null && typeof x === "object" ? x : { left: x, top: y };
       if (this === g.document.documentElement || this === g.document.body) { g.scrollTo(o); return; }
-      elementScroll(this, o.left === undefined ? null : +o.left, o.top === undefined ? null : +o.top);
+      elementScroll(this, o.left === undefined ? null : +o.left, o.top === undefined ? null : +o.top, o.behavior);
     },
     scrollTo(x, y) { this.scroll(x, y); },
     scrollBy(x, y) {
       const o = x !== null && typeof x === "object" ? x : { left: x, top: y };
       if (this === g.document.documentElement || this === g.document.body) { g.scrollBy(o); return; }
-      elementScroll(this, this.scrollLeft + (+o.left || 0), this.scrollTop + (+o.top || 0));
+      elementScroll(this, this.scrollLeft + (+o.left || 0), this.scrollTop + (+o.top || 0), o.behavior, "by");
     },
     checkVisibility() { return !!boxOf(this) && g.getComputedStyle(this).visibility !== "hidden"; },
     webkitMatchesSelector(s) { return this.matches(s); },
@@ -12171,6 +12529,8 @@ let source = {js|
         catch (e) { if (typeof g.reportError === "function") g.reportError(e); else console.error(String(e)); }
       }
     } finally { frameHeld--; }
+    roLate = false;
+    if (roWanted) roStep();
   }
   // ---- CSS Animations 2, CSS Transitions 2: their Web Animations objects
   // (CSSAnimation, CSSTransition), the cascade's animations as Ariadne
@@ -14523,7 +14883,6 @@ let source = {js|
     }, blur() {}, close() {}, moveTo() {}, moveBy() {}, resizeTo() {}, resizeBy() {},
                      print() {}, captureEvents() {}, releaseEvents() {} });
 
-  class ResizeObserver { constructor() {} observe() {} unobserve() {} disconnect() {} }
   // MutationObserver (the DOM Standard's §4.3): registrations and records
   // are Ariadne's (Nodes: every change of the tree makes its records); the
   // callbacks called in a microtask after changes, in the observers' order
@@ -15358,7 +15717,14 @@ let source = {js|
     for (const k of ["protocol", "host", "hostname", "port", "pathname", "search", "hash"])
       Object.defineProperty(Location.prototype, k, { enumerable: true, configurable: true,
         get() { return locOf(this).here()[k]; },
-        set(v) { const o = locOf(this), u = new URL(o.here().href); u[k] = v; o.navigate(u.href, false); } });
+        set(v) {
+          const o = locOf(this), u = new URL(o.here().href), was = u.href;
+          u[k] = v;
+          // (an empty fragment, not none, as the HTML Standard has Location's
+          // hash: the same document, not loaded again; the same one: nothing)
+          const to = k === "hash" && !u.href.includes("#") ? u.href + "#" : u.href;
+          if (k !== "hash" || to !== was) o.navigate(to, false);
+        } });
     internal = true;
     const loc = new Location();
     internal = false;

@@ -2232,3 +2232,25 @@ KVM).
 **Lesson.** A port that "works on the other architecture" carries that
 architecture's accidents: a static-only libc hid a flag libtool had
 always dropped.
+
+---
+
+## 2026-12-07 — A semaphore's lock left with a thread that does not run
+
+**Symptom.** None yet: found by reading, while adding Ctrl-Z
+(mynos-zmy8). A process stopped keeps its threads in the queues they are
+in; the scheduler passes over them.
+
+**Diagnosis.** A V that woke a thread handed it the semaphore's lock, and
+the thread freed it in its P, when it ran. Until then every other P or V
+of that semaphore turned in `sched`. With a stopped process that is for
+ever: the display server, at its second message to a stopped window,
+and the whole session with it.
+
+**Fix.** The V gives the thread its unit (the value is not raised) and
+frees the lock itself. A thread that ends before it ran gives the unit
+back (`__OS_sem_threadEnded`), where it used to free the lock: the same
+defect, met once already from that side.
+
+**Lesson.** A lock must not be held by someone who has yet to run:
+"soon" is an assumption about the scheduler, and Ctrl-Z ended it.

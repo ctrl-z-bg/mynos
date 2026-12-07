@@ -61,7 +61,7 @@ logs=$tmp/logs logn=$tmp/logn
 # files, monitor sockets and host ports); within a lane, one after the
 # other. Each lane appends its logs to its own part of the log, and writes
 # the results the checks need to a file; the checks run once all are done.
-results="virtio_disk virtio_net virtio_gui raspi_disk raspi_fb raspi_gui raspi_text raspi_off raspi4_disk raspi4_off usb_gui disk_reads files_ok net_fetched disk_written fat_checks nocom2 rebooted reboots_ok gui_ok powered_off gui_hangup pkgwin_ok history_saved kilo_saved edit_saved sh_saved trace_calls trace_json agent_marks serial_same_sh httpd_private httpd_upload httpd_approvals sound_ok edit_utf8 log_shown"
+results="virtio_disk virtio_net virtio_gui raspi_disk raspi_fb raspi_gui raspi_text raspi_off raspi4_disk raspi4_off usb_gui disk_reads files_ok net_fetched disk_written fat_checks nocom2 rebooted reboots_ok jobs_ok script_ok gui_ok powered_off gui_hangup pkgwin_ok history_saved kilo_saved edit_saved sh_saved trace_calls trace_json agent_marks serial_same_sh httpd_private httpd_upload httpd_approvals sound_ok edit_utf8 log_shown"
 save_results() {
     for v in $results; do
         eval "x=\${$v:-}"            # only what the lane found: an empty
@@ -757,6 +757,123 @@ if [ -f system/ramdisk.dsk ] && [ -f init/shutdown.byte ]; then
 fi
 }
 
+sec_jobs() {
+# Ctrl-Z, fg, bg, Ctrl-C (mynos-zmy8, mynos-wahb): a program that counts,
+# compiled there, stopped (no number while a command is typed), continued,
+# in the background, ended; the toplevel stopped while it reads (its read
+# does not take sh's keys); a script stopped and ended whole
+jobs_ok=
+if [ -f system/ramdisk.dsk ]; then
+    : > "$tmp/logj"
+    MEM=256 tools/run-qemu.sh "$ocamlrun" \
+        services/registry/registry services/fs/memrofs/memrofsd \
+        system/ramdisk.dsk \
+        -- -display none -serial null -serial "file:$tmp/logj" \
+           -monitor "unix:$tmp/mon-j,server,nowait" &
+    qemu=$!
+    jk() { tools/type-keys.py "$tmp/mon-j" "$1"; }
+    upto_j() {
+        i=0
+        while [ $i -lt $((120 * slow)) ] && ! grep -aq -- "$1" "$tmp/logj"; do
+            sleep 0.5; i=$((i + 1))
+        done
+    }
+    # (at a prompt: what is typed while a program ends may lose its start)
+    mark() { sleep $slow; jk "echo mark-$1\\n"; upto_j "^mark-$1"; }
+    upto_j 'MyNOS sh. help'; sleep 2
+    jk 'cat > /tmp/t.ml\n'; sleep $((2 * slow))
+    jk 'let () = for i = 1 to 900 do print_endline ("tick " ^ string_of_int i); Mynos.sleep 0.3 done\n'
+    jk '^D'; sleep $slow
+    jk 'ocamlc -use-prims /primitives mynos.cma -o /tmp/t /tmp/t.ml; echo mark-compiled\n'; upto_j '^mark-compiled'
+    jk '/tmp/t\n'; upto_j '^tick 3'; jk '{ctrl-z}'; mark stopped; sleep 2; mark still
+    jk 'fg\n'; sleep $((2 * slow)); jk '{ctrl-z}'; mark again
+    jk 'bg\n'; sleep $((2 * slow)); mark behind
+    jk 'fg\n'; sleep $slow; jk '{ctrl-c}'; sleep $slow; jk 'echo st-$?\n'; mark ended
+    jk 'ocaml\n'; upto_j 'Enter #help'; sleep $((2 * slow)); jk '{ctrl-z}'; mark top
+    jk 'fg\n'; sleep $slow; jk '6 * 7;;\n'; upto_j 'int = 42'; jk '#quit;;\n'; mark quit
+    jk 'echo /tmp/t > /tmp/s\n'; jk 'echo echo script-went-on >> /tmp/s\n'
+    jk 'sh /tmp/s\n'; sleep $((3 * slow)); jk '{ctrl-z}'; mark script; sleep 1; mark script2
+    jk 'fg\n'; sleep $((2 * slow)); jk '{ctrl-c}'; mark end
+    printf 'quit\n' | socat - "UNIX-CONNECT:$tmp/mon-j" >/dev/null || true
+    wait $qemu || true
+    python3 - "$tmp/logj" <<'PY' && jobs_ok=yes
+import re, sys
+s = open(sys.argv[1], "rb").read().decode("utf-8", "replace").replace("\r", "\n")
+def between(a, b):
+    i = s.index("\nmark-%s\n" % a); return s[i:s.index("\nmark-%s\n" % b, i)]
+def ticks(t): return [int(x) for x in re.findall(r"tick (\d+)", t)]
+first = ticks(between("compiled", "stopped"))
+assert first[0] == 1 and "stopped  /tmp/t" in between("compiled", "stopped"), "Ctrl-Z"
+assert ticks(between("stopped", "still")) == [], "it went on while stopped"
+assert ticks(between("still", "again"))[:1] == [first[-1] + 1], "fg"
+assert ticks(between("again", "behind")), "bg"
+assert "\nst-130\n" in between("behind", "ended"), "Ctrl-C's status"
+assert ticks(between("ended", "top")) == [], "Ctrl-C"
+assert "int = 42" in between("top", "quit"), "the toplevel, continued"
+assert ticks(between("quit", "script")) and ticks(between("script", "script2")) == [], "a script stopped"
+assert ticks(between("script2", "end")) and "\nscript-went-on" not in s, "a script ended"
+PY
+    cat "$tmp/logj" >> "$part"
+fi
+}
+
+sec_script() {
+# sh's language (mynos-luje): the scripts of tests/sh run inside MyNOS, what
+# they write next to dash's (tests/sh/run.sh does it on the host, with
+# programs MyNOS has not); then at the prompt: an if over several lines, a
+# function in a pipe, Ctrl-C in a loop that runs no program
+script_ok=
+if [ -f system/ramdisk.dsk ] && [ -f tests/fat/fat16.img ] && command -v dash >/dev/null; then
+    : > "$tmp/logs"
+    w=$tmp/script sdisk=tests/fat/run-script.img
+    mkdir -p "$w"; cp tests/fat/fat16.img $sdisk
+    for n in control words subst functions; do
+        cp "tests/sh/scripts/$n.sh" "$w/"
+        (cd "$w" && HOME=/disk dash "$n.sh" A "B C" > "$n.want" 2>/dev/null; echo "status $?" >> "$n.want")
+        tools/in-container.sh dev mcopy -i $sdisk "tests/sh/scripts/$n.sh" "::/$n.sh"
+    done
+    MEM=256 DISK=$sdisk tools/run-qemu.sh "$ocamlrun" \
+        services/registry/registry services/fs/memrofs/memrofsd \
+        system/ramdisk.dsk \
+        -- -display none -serial null -serial "file:$tmp/logs" \
+           -monitor "unix:$tmp/mon-s,server,nowait" &
+    qemu=$!
+    sk() { tools/type-keys.py "$tmp/mon-s" "$1"; sleep $slow; }
+    upto_s() {
+        i=0
+        while [ $i -lt $((120 * slow)) ] && ! grep -aq -- "$1" "$tmp/logs"; do
+            sleep 0.5; i=$((i + 1))
+        done
+    }
+    upto_s 'MyNOS sh. help'
+    sk 'while [ ! -f /disk/words.sh ]; do sleep 1; done; cd /tmp\n'
+    sk 'for f in /disk/*.sh; do cat $f > /tmp/${f##*/}; done; echo copied-$?\n'; upto_s '^copied-'
+    for n in control words subst functions; do
+        sk "echo begin-$n; sh $n.sh A \"B C\" 2> /tmp/e; echo status \$?; echo end-$n\\n"; upto_s "^end-$n"
+    done
+    sk 'if true\n'; sk 'then echo multi-$((6 * 7))\n'; sk 'fi\n'
+    sk 'f() { echo "f-got-$1"; return 3; }\n'; sk 'f x | cat; f y; echo "st-$?"\n'; upto_s '^st-'
+    sk 'while true; do N=1; done\n'; sleep $((2 * slow)); sk '{ctrl-c}'; sk 'echo loop-$?\n'; upto_s '^loop-'
+    printf 'quit\n' | socat - "UNIX-CONNECT:$tmp/mon-s" >/dev/null || true
+    wait $qemu || true
+    python3 - "$tmp/logs" "$w" <<'PY' && script_ok=yes
+import difflib, re, sys
+s = open(sys.argv[1], "rb").read().decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n")
+bad = 0
+for n in ("control", "words", "subst", "functions"):
+    i = s.index("\nbegin-%s\n" % n) + len(n) + 8
+    got = [l for l in s[i:s.index("\nend-%s" % n, i)].split("\n")
+           if not re.match(r"process \d+ |\w+d: ", l)]
+    want = open("%s/%s.want" % (sys.argv[2], n)).read().rstrip("\n").split("\n")
+    for l in difflib.unified_diff(want, got, "dash", "MyNOS: " + n, lineterm="", n=0): bad = 1; print(l)
+assert not bad
+for l in ("multi-42", "f-got-x", "f-got-y", "st-3", "loop-130"): assert "\n%s\n" % l in s, l
+PY
+    cat "$tmp/logs" >> "$part"
+    rm -f $sdisk
+fi
+}
+
 sec_gui() {
 # the graphical session (doc/decisions/gui.md): displayd, windows of
 # programs, the mouse, back to text mode. QEMU's monitor moves the mouse
@@ -992,7 +1109,7 @@ import re, sys
 s = open(sys.argv[1], "rb").read().decode("latin-1")
 assert s.count("agentwin-ok") >= 2, "aw.txt copied to /disk by Files"
 assert "newdir" in s, "a folder made by Files"
-assert "ctrlc-137" in s, "Ctrl-C in the terminal window"
+assert "ctrlc-130" in s, "Ctrl-C in the terminal window"
 assert re.search(r"hist-up\s+hist-up\s+Hist-up", s), "Up, Home, Delete in the terminal window's line mode"
 PY
     cat "$tmp/logg" >> "$part"
@@ -2087,7 +2204,7 @@ for lane in ${LANES:-$lanes_all}; do
         case $lane in
             a) timed sec_first; timed sec_effects; timed sec_storage; timed sec_fat; timed sec_domains; timed sec_threads; timed sec_fpu; timed sec_smp ;;
             b) timed sec_mlib; timed sec_files; timed sec_libs; timed sec_ariadne; timed sec_stress; timed sec_spawn; timed sec_console; timed sec_ipc ;;
-            c) timed sec_nocom2; timed sec_reboots; timed sec_virtio; timed sec_emu; timed sec_viewer; timed sec_vnc ;;
+            c) timed sec_nocom2; timed sec_reboots; timed sec_jobs; timed sec_script; timed sec_virtio; timed sec_emu; timed sec_viewer; timed sec_vnc ;;
             d) timed sec_gui ;;
             i) timed sec_gui2 ;;
             e) timed sec_net; timed sec_seventh_a ;;
@@ -2262,7 +2379,7 @@ if [ -f system/ramdisk.dsk ]; then
     expect "done, status 137"                        # & then kill $!
     expect "kill: 1: not allowed (init, or a driver)"
     expect "no graphical session: start it with gui"  # a window, from text mode
-    expect "st-137"                                    # Ctrl-C ended greeter
+    expect "st-130"                                    # Ctrl-C ended greeter
     expect "init: restarting fatfs.byte"               # a killed service, back
     expect "fatfs-back"                                # and found again by sh
     expect "from-a-thread"                             # threads, compiled in MyNOS
@@ -2625,6 +2742,16 @@ PY
         echo "ok    shutdown -r twice, reboot: four boots reach the shell"
     else
         echo "FAIL  shutdown -r twice, reboot: four boots reach the shell"; fail=1
+    fi
+    if [ -n "$jobs_ok" ]; then
+        echo "ok    sh: Ctrl-Z, fg, bg, Ctrl-C: a program, the toplevel, a script"
+    else
+        echo "FAIL  sh: Ctrl-Z, fg, bg, Ctrl-C: a program, the toplevel, a script"; fail=1
+    fi
+    if [ -n "$script_ok" ]; then
+        echo "ok    sh: scripts, as dash runs them; constructs at the prompt"
+    else
+        echo "FAIL  sh: scripts, as dash runs them; constructs at the prompt"; fail=1
     fi
     if [ -n "$rebooted" ]; then
         echo "ok    shutdown -r: init restarted the machine"

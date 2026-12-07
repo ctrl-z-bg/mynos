@@ -429,13 +429,16 @@ let system_prompt ?machine services =
      done), answer with a short final report and no tool call. Answer in \
      the user's language.";
     "";
-    "run_command runs one line of MyNOS sh: words with 'quotes' and \
-     \"quotes\", $VAR, NAME=value, commands joined by ; && ||, redirections \
-     < > >>, pipes |, * and ? in file names; PROGRAM & starts a program \
+    "run_command runs commands of MyNOS sh, whose language is POSIX sh's: \
+     quotes, variables, ; && ||, if for while case, functions, $(...), \
+     $((...)), ${VAR:-...}, < > >> 2> 2>&1 <<, pipes | (run one after the \
+     other: a command that never ends gives nothing to the next), file name \
+     patterns, test, printf, read, set -e; PROGRAM & starts a program \
      in the background and returns at once (a service, which never ends: \
-     its pid in $!). There is no arithmetic, no if/for/while, no command \
-     substitution. Built in: cd pwd echo cat ls \
-     (ls -l) cp mv rm mkdir rmdir touch export unset env which free; \
+     its pid in $!). It is not bash: no arrays, no [[ ]], no <( ). There are \
+     no sed and awk, and no Unix programs but those named here or installed. \
+     Built in: cd pwd echo cat ls \
+     (ls -l) cp mv rm mkdir rmdir touch export unset env which free sleep; \
      ifconfig, ping HOST, host NAME; ps (the processes, and the services \
      each one registered); kill PID or kill SERVICE ends a process. Programs: fetch [-i] [-o FILE] [-H \
      'Name: value'] [-d DATA] URL (HTTP and HTTPS), ocamlc, llm QUESTION, \

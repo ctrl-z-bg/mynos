@@ -29,6 +29,25 @@ int mynos_kill(int pid) {
   return __mynos_syscall(34, pid, 0, 0, 0, 0);
 }
 
+int mynos_signal(int pid, int sig) {
+  return __mynos_syscall(46, pid, sig, 0, 0, 0);
+}
+
+/* the parents before their children: a script ended or stopped does not go
+   on to its next command. The list is read first: a process that ends
+   leaves its children to nobody */
+int mynos_signalTree(int pid, int sig) {
+  mynos_process_t ps[256];
+  int tree[256], n = 1, k, i, r, np = mynos_processes(ps, 256);
+  tree[0] = pid;
+  for (k = 0; k < n; k++)
+    for (i = 0; i < np && n < 256; i++)
+      if (ps[i].ppid == tree[k] && ps[i].pid != tree[k]) tree[n++] = ps[i].pid;
+  r = mynos_signal(pid, sig);
+  for (k = 1; k < n; k++) mynos_signal(tree[k], sig);
+  return r;
+}
+
 /* the kernel's log (native 35) */
 int mynos_klog(unsigned int from, char * buf, unsigned int max) {
   return __mynos_syscall(35, (long)from, (long)buf, (long)max, 0, 0);
