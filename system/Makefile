@@ -62,7 +62,7 @@ FILES = ../init/init.byte ../init/shutdown.byte init.rc ocamlrun consoled kilo n
 	../third_party/fonts/terminus16.psf ../third_party/fonts/terminus16-bold.psf \
 	$(wildcard ../third_party/liberation-fonts/*.ttf) ../third_party/dejavu-fonts/DejaVuSans.ttf ../third_party/noto-emoji/NotoEmoji.ttf \
 	../gui/mynos-logo.pgm ../gui/mynos-logo-2x.pgm \
-	../trace/trace.byte ../fetch/fetch.byte ../llm/llm.byte ../agent/agent.byte \
+	../trace/trace.byte ../trace/traced.byte ../fetch/fetch.byte ../llm/llm.byte ../agent/agent.byte \
 	../log/log.byte ../gui/log_window.byte ../play/play.byte ../screenshot/screenshot.byte ../vncd/vncd.byte ../httpd/screen.html \
 	../services/llm/llmd.byte ../services/approvals/approvalsd.byte ../services/approvals/approve.byte ../services/telegram/telegramd.byte ../services/agentd/agentd.byte ../services/board/boardd.byte ../services/board/board.byte \
 	../third_party/ca-certificates/cacert.pem \
@@ -84,7 +84,7 @@ FILES = ../init/init.byte ../init/shutdown.byte init.rc ocamlrun consoled kilo n
 	../mynos-lib/ocaml/llm.cmi ../mynos-lib/ocaml/tools.cmi \
 	../mynos-lib/ocaml/gfx.cmi ../mynos-lib/ocaml/display.cmi ../mynos-lib/ocaml/gui.cmi \
 	../mynos-lib/ocaml/sound.cmi ../mynos-lib/ocaml/media.cmi ../mynos-lib/ocaml/machine.cmi ../mynos-lib/ocaml/thread_info.cmi ../mynos-lib/ocaml/images.cmi ../mynos-lib/ocaml/picture.cmi ../mynos-lib/ocaml/js.cmi ../mynos-lib/ocaml/textarea.cmi ../mynos-lib/ocaml/clipboard.cmi ../mynos-lib/ocaml/pager.cmi \
-	../mynos-lib/ocaml/power.cmi ../mynos-lib/ocaml/agent.cmi ../mynos-lib/ocaml/voice.cmi ../mynos-lib/ocaml/approvals.cmi ../mynos-lib/ocaml/agents.cmi ../mynos-lib/ocaml/board.cmi \
+	../mynos-lib/ocaml/power.cmi ../mynos-lib/ocaml/supervisor.cmi ../mynos-lib/ocaml/agent.cmi ../mynos-lib/ocaml/voice.cmi ../mynos-lib/ocaml/approvals.cmi ../mynos-lib/ocaml/agents.cmi ../mynos-lib/ocaml/board.cmi ../mynos-lib/ocaml/tracing.cmi \
 	../mynos-lib/ocaml/comp.cmi ../mynos-lib/ocaml/fontd.cmi \
 	../tests/hello/hello.byte ../tests/spawn/child.byte \
 	../tests/ramdisk/AUTOEXEC.BAT

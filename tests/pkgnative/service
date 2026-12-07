@@ -1,0 +1,12 @@
+# A package that is a service (tools/pkg-build-native.sh; built by
+# tools/build-all.sh into tmp/packages, never published): pkguser needs it
+# (tests/pkgnative/user, doc/decisions/package-services.md)
+NAME=pkgsvc
+VERSION=1.0
+DESCRIPTION='A test of packages: a service, which another package needs'
+CATEGORY=system
+LICENSE=GPL-2.0-or-later
+FILES='tests/pkgnative/pkghello:bin/pkgsvc'
+BINARIES='pkgsvc:bin/pkgsvc'
+SERVICES='bin/pkgsvc --serve pkgsvc'
+SOURCE='tests/pkgnative/pkghello.c in the MyNOS repository'

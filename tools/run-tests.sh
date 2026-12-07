@@ -49,6 +49,8 @@ raspi=
 [ "${ARCH:-i386}" = aarch64 ] && [ -f build/aarch64/kernel8.img ] && raspi=yes
 lanes_all="a b c d e f g h i${raspi:+ j}"
 tmp=$(mktemp -d)
+# (Ariadne's package version, its spec's: it changes often)
+ariadne_version=$(sed -n "s/^VERSION=['\"]*\([^'\"]*\).*/\1/p" packages/ariadne/spec 2>/dev/null)
 if [ -n "${KEEP:-}" ]; then echo "run-tests.sh: files kept in $tmp" >&2
 else trap 'rm -rf "$tmp"' EXIT; fi
 log=$tmp/log1 log2=$tmp/log2 log3=$tmp/log3 log4=$tmp/log4 log5=$tmp/log5
@@ -1237,7 +1239,8 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     tar -xf "$nt" -C "$w/pkg" ./nettools.byte
     # phase 3 (mynos-3vfk.4): whoami and approvals for b only, clipboard
     # for a machine c, which b is not
-    printf 'fatfs read-only\ndisplay windows\nwhoami full b\napprovals full b\nclipboard full c\n' \
+    # mynos-hhmr.13: A's recorder (traced) for b
+    printf 'fatfs read-only\ndisplay windows\nwhoami full b\napprovals full b\nclipboard full c\ntrace full b\n' \
         > "$w/a/exports"
     printf '%s\n' '/disk/wintest.byte look c03020 10000 300' '/disk/wintest.byte key' \
         '/disk/wintest.byte look 20c030 1000 120' '/disk/wintest.byte look c03020 0 120' \
@@ -1250,7 +1253,7 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     printf '10.0.9.1/24\n' > "$w/a.address"; printf '10.0.9.2/24\n' > "$w/b.address"
     for m in a b; do
         cp tests/fat/fat16.img "$w/$m.img"
-        tools/in-container.sh dev sh -c "mmd -i $w/$m.img ::/ipc && mcopy -i $w/$m.img $w/$m/* ::/ipc/ && mcopy -i $w/$m.img $w/pkg/nettools.byte ::/nettools.byte && mcopy -i $w/$m.img tests/ipc/ipctest.byte ::/ipctest.byte && mcopy -i $w/$m.img tests/ipc/wintest.byte ::/wintest.byte && mcopy -i $w/$m.img tests/ipc/whotest.byte ::/whotest.byte && mcopy -i $w/$m.img $w/wincheck.sh ::/wincheck.sh && mcopy -i $w/$m.img $w/$m.address ::/address"
+        tools/in-container.sh dev sh -c "mmd -i $w/$m.img ::/ipc && mcopy -i $w/$m.img $w/$m/* ::/ipc/ && mcopy -i $w/$m.img $w/pkg/nettools.byte ::/nettools.byte && mcopy -i $w/$m.img tests/ipc/ipctest.byte ::/ipctest.byte && mcopy -i $w/$m.img tests/ipc/wintest.byte ::/wintest.byte && mcopy -i $w/$m.img tests/ipc/whotest.byte ::/whotest.byte && mcopy -i $w/$m.img tests/ipc/tracetest.byte ::/tracetest.byte && mcopy -i $w/$m.img $w/wincheck.sh ::/wincheck.sh && mcopy -i $w/$m.img $w/$m.address ::/address"
     done
     seg=230.0.0.1:47631
     qpids=
@@ -1290,6 +1293,18 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     cb=$(tr -d '\r' < "$tmp/logipc-b" | grep -ao 'code: [0-9]* [0-9]*' | tail -1)
     [ -n "$ca" ] && [ "$ca" = "$cb" ] && echo "ipcpair: ok the same code on both" >> "$part"
     tk b '/disk/ipctest.byte a\n'; upto b 180 'ipctest: done'
+    # the two machines recorded together (mynos-hhmr.13, module Tracing):
+    # A's traced, imported by B; tests/ipc/tracetest.ml's checks, then
+    # trace -m a around a call to A, and its JSON for Perfetto. Lines
+    # "ipctrace: ..."
+    tk a 'traced &\n'; sleep 2
+    tk b '/disk/nettools.byte ipc import a trace\n'; upto b 30 '^a/trace$'
+    tk b '/disk/tracetest.byte a\n'; upto b 180 'tracetest: done'
+    # on B's disk: KEEP=1 keeps them (the recording, its JSON for Perfetto)
+    tk b 'trace -m a -o /disk/m.trace /disk/tracetest.byte a list\n'
+    upto b 120 '^recording: /disk/m.trace'
+    tk b 'trace json /disk/m.trace /disk/m.json\n'; upto b 60 'm.json: open it'
+    tk b 'trace calls /disk/m.trace\n'; sleep $((5 * slow))
     # phase 3: who calls, as A's services see B (whoami, approvalsd), and
     # an export for another machine refused
     tk a '/disk/whotest.byte serve &\n'; sleep 2
@@ -1309,6 +1324,13 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     for p in $qpids; do wait "$p" || true; done
     tr -d '\r' < "$tmp/logipc-b" | grep -ao 'ipctest: .*' | sed 's/^ipctest:/ipcpair:/' >> "$part"
     tr -d '\r' < "$tmp/logipc-b" | grep -ao 'whotest: .*' | sed 's/^whotest:/ipcwho:/' >> "$part"
+    if [ -n "${KEEP:-}" ]; then
+        tools/in-container.sh dev sh -c "mcopy -n -i $w/b.img ::/m.trace ::/m.json $w/" &&
+            cp "$w/m.trace" "$w/m.json" "$tmp/" 2>/dev/null || true
+    fi
+    tr -d '\r' < "$tmp/logipc-b" | grep -ao 'tracetest: .*' | sed 's/^tracetest:/ipctrace:/' >> "$part"
+    tr -d '\r' < "$tmp/logipc-b" | grep -aoE '^(recording: /disk/m\.trace|/disk/m\.json: |== ).*' |
+        sed 's/^/ipctrace: /' >> "$part"
     cat "$tmp/logipc-b" "$tmp/logipc-a" | tr -d '\r' | grep -ao 'wintest: .*' |
         sed 's/^wintest:/ipcwin:/' >> "$part"
     { grep -aq 'ipcpair: done' "$part" && grep -aq 'ipcwin: ok gone' "$part"; } ||
@@ -1888,8 +1910,18 @@ s7_packages() {
     tools/type-keys.py "$mon7" 'pkg install pkghello; pkghello; pkg info pkghello\n'
     # (pkg info's last line waited for: typed while it still printed, the
     # next command lost its first letter)
-    waitfor "installed: 1.0 (native" 60
+    waitfor "services: pkghello" 60
     shcmd 'cat /tmp/pkghello.svc /disk/pkg/services/pkghello.rc' 20
+    # a package that needs a service's (doc/decisions/package-services.md):
+    # the service installed first and started, by init; the install script
+    # restarts it; killed, it comes back; needed, it is not removed; the
+    # last that needs it removed, it goes too, its process with it
+    tools/type-keys.py "$mon7" 'pkg install pkguser\n'
+    waitfor "pkg: pkguser 1.0 installed" 60
+    shcmd 'pkg info pkgsvc; pkg remove pkgsvc; kill pkgsvc' 30
+    sleep 2
+    shcmd 'service; service stop pkgsvc; service start pkgsvc; service stop fatfs; service stop netd; service stop nosuch' 30
+    shcmd 'pkg remove pkguser; kill pkgsvc; ls /disk/pkg/services' 30
     # a package of several commands, scripts that run its program (utils:
     # "#!/disk/bin/utils.byte"), and one on Num (calc); a script of sh's
     # run by its name
@@ -1949,7 +1981,7 @@ s7_packages() {
     tools/type-keys.py "$mon7" 'pkg install ariadne\n'
     # (WAIT_ARIADNE: longer, for a package of another word size, which
     # pkg compiles here: mynos-nqm5)
-    waitfor "pkg: ariadne 0.1 installed" "${WAIT_ARIADNE:-120}"
+    waitfor "pkg: ariadne $ariadne_version installed" "${WAIT_ARIADNE:-120}"
     ariadne_checks='ariadne --check-images; ariadne --check-js; ARIADNE_AUTOPLAY=1 ariadne --check-media; '
 
     # mediad's decoding, by mediatool, the same code (services/media): on
@@ -2238,6 +2270,22 @@ if [ -f system/ramdisk.dsk ]; then
     expect "category: System"                          # ... its category
     expect "start /disk/pkg/pkghello/bin/pkghello --service"
     reject "pkghello: unexpected argument"             # #!!: no script path
+    expect "pkg: pkguser needs pkgsvc"                 # a service, needed...
+    expect "pkg: pkgsvc: service pkgsvc started (and at each boot)"
+    expect "pkguser: installing pkguser 1.0 in /disk/pkg/pkguser (before: )"
+    expect "pkgsvc: running (pid "                     # ... its script's restart
+    expect "needed by: pkguser (installed for that"
+    expect "pkg: pkgsvc is needed by pkguser: not removed"
+    expect "init: restarting /disk/pkg/pkgsvc/bin/pkgsvc --serve pkgsvc"
+    expect "running  pkgsvc     /disk/pkg/pkgsvc/bin/pkgsvc --serve pkgsvc"   # service
+    expect "pkgsvc: stopped"
+    expect "fatfs: a service of the system: it can be restarted, not stopped"
+    expect "netd: a driver: not allowed"
+    expect "nosuch: no such service"
+    expect "pkguser: removing pkguser 1.0"
+    expect "pkg: pkgsvc: no package needs it now"
+    expect "pkg: pkgsvc removed"
+    expect "kill: pkgsvc: not a pid, nor a service's name"   # its process gone
     expect "pkg: utils 1.3 installed (its bytecode): grep wc head tail sort uniq find du df hexdump tree clip top htop"
     expect "1:alpha"                                  # sort | head | grep
     expect "1267650600228229401496703205376"          # calc
@@ -2284,7 +2332,7 @@ if [ -f system/ramdisk.dsk ]; then
     expect "stdio: mmap MAP_SHARED: the change written to the file ok"  # C's mmap of a file
     expect "pkg: gavml 1.3 installed"                 # GavML (GAV)...
     expect "gavml.byte: no graphical session"         # ... its pictures read first
-    expect "pkg: ariadne 0.1 installed"                # Ariadne, a package
+    expect "pkg: ariadne $ariadne_version installed"                # Ariadne, a package
     expect "ariadne: imaged: all checks passed"        # pictures: imaged, from Ariadne
     expect "ariadne: compd: all checks passed"         # compression: compd, from Ariadne
     expect "ariadne: fontd: all checks passed"         # fonts: fontd, from Ariadne
@@ -2472,6 +2520,14 @@ PY
     expect "ipcpair: ok the same code on both"         # ipc trust's code
     expect "ipcpair: done 0 failed"                    # the calls, through sshd's user ipc
     expect "ipcwho: done 0 failed"                     # who calls, through the bridge (phase 3)
+    expect "ipctrace: done 0 failed"                   # two machines recorded together (Tracing)
+    if grep -aqE 'ipctrace: recording: /disk/m\.trace \(b [0-9]+ events, a [0-9]+ events; [1-9][0-9]* messages' "$log"; then
+        echo "ok    ipctrace: trace -m a, the machines joined by their messages"
+    else
+        echo "FAIL  ipctrace: trace -m a, the machines joined by their messages"; fail=1
+    fi
+    expect "ipctrace: /disk/m.json: open it in ui.perfetto.dev" # for Perfetto
+    expect "ipctrace: == a: "                          # trace calls: A's part, placed
     expect "ipcwin: ok peek refused"                   # display exported for windows only
     expect "ipcwin: ok window"                         # B's window, on A's screen
     expect "ipcwin: ok seen c03020"                    #   seen there, red

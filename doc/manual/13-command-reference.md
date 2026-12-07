@@ -720,7 +720,7 @@ the American one. The choice is kept on `/disk/.keymap`.
 (`fatfs`, `llm`...), which stands for its process. The process ends at
 once (there are no signals: it is killed, status 137). `init` (pid 1)
 and the drivers cannot be killed. A service `init` started comes back
-(chapter 11, 11.7).
+(chapter 11, 11.7); SERVICE stops a package's for good.
 
 **Examples**
 
@@ -998,7 +998,7 @@ pkg categories
 pkg search WORD
 pkg info NAME
 pkg install [-s] NAME...
-pkg remove NAME...
+pkg remove [-f] NAME...
 pkg optimize [-u] NAME...
 pkg update
 pkg upgrade
@@ -1019,7 +1019,13 @@ BLAKE2b hash against the index, unpacks it in `/disk/pkg/NAME` and puts
 its program in `/disk/bin`, on `PATH`: the bytecode it holds if this
 MyNOS can run it, otherwise (or with `-s`) the program compiled from its
 sources by `ocamlc`; the packages it needs come first, and its commands
-(scripts of one line, `#!PROGRAM`) go beside it. `remove` deletes them.
+(scripts of one line, `#!PROGRAM`) go beside it. `remove` deletes them,
+and with them the packages installed only because they needed them; it
+refuses a package that others need (`-f`: all the same). A package may
+have *services*, which `init` starts when it is installed and at each
+boot, and stops when it is removed (SERVICE), and *scripts* of `sh`'s, run
+when it is installed and removed, which may start, stop and restart
+services (doc/decisions/package-services.md).
 A *native* package (`index-2.json`, which `pkg` reads before
 `index.json`: DOSBox, ScummVM) holds programs for one processor: `pkg`
 takes the archive for this machine's (`i386`, `x86_64`, `aarch64`), from
@@ -1027,9 +1033,7 @@ the URL the index gives (a GitHub release's asset: redirects followed),
 a `.tar.gz`, checked, then unpacked; its commands in `/disk/bin` are
 scripts `#!!PROGRAM ARGS` that run the program where it is, in
 `/disk/pkg/NAME`; its configuration files are copied where it looks
-(only if not there yet, and kept when it is removed); its services are
-started at once and by `init` at each boot (`/disk/pkg/services/NAME.rc`,
-appendix E). `optimize` does not apply to it. A package may be native on
+(only if not there yet, and kept when it is removed). `optimize` does not apply to it. A package may be native on
 some processors and bytecode on the others (the emulators, native on the
 Raspberry Pis): `pkg` takes the native one where there is one.
 `upgrade` reads the index and installs the newer versions (and a
@@ -1212,6 +1216,40 @@ mynos:/$ gui
 
 ---
 
+### SERVICE
+
+**Purpose** The services `init` supervises: lists, starts, stops,
+restarts them.
+
+**Syntax**
+
+```
+service
+service start|stop|restart NAME...
+```
+
+**Type** Built in.
+
+**Description** Without arguments, a line for each service: its name
+(its program's file), its pid, its state (`running`; `ended`, by itself;
+`stopped`; `failed`), the package it is of (`-`: the system's) and its
+command line. `start` starts one that is not running and waits until it
+is ready; `stop` ends a package's, until it is started again or the next
+boot; `restart` ends one and starts it again from its file. The system's
+services can be restarted, not stopped; the drivers, neither. A package's
+scripts use it too. Status 1 if `init` refuses, with its reason.
+
+**Examples**
+
+```
+service
+service restart llmd
+```
+
+**See also** KILL, PKG, PS; appendix E.17.
+
+---
+
 ### SERVICES
 
 **Purpose** The service explorer.
@@ -1388,8 +1426,8 @@ window.
 **Syntax**
 
 ```
-trace [-o FILE] COMMAND...
-trace -s SECONDS [-o FILE]
+trace [-m MACHINES] [-o FILE] COMMAND...
+trace [-m MACHINES] -s SECONDS [-o FILE]
 trace show FILE
 trace calls FILE
 trace json FILE OUT
@@ -1402,7 +1440,11 @@ every message, process and interrupt meanwhile, saves the recording
 (`/tmp/last.trace`, or `-o FILE`) and prints the calls. `-s` records the
 whole system for some seconds. `show` prints a recording's events,
 `calls` its calls, nested, with their durations and marks; `json` writes
-it for Perfetto. One recording at a time.
+it for Perfetto. One recording at a time. `-m pc,pi400` records those
+machines too (their `traced`, imported as `pc/trace`) and joins the
+recordings into one: each machine's clock placed on this one's, the
+messages between them joined (22.8); `show`, `calls` and `json` take
+such a file as well.
 
 **Examples**
 
@@ -1411,9 +1453,31 @@ trace cat /disk/hello.txt
 trace -o /tmp/h.trc ls /disk
 trace calls /tmp/agent.trc
 trace json /tmp/h.trc /disk/h.json
+trace -m pc -o /disk/both.trace agent -d "what is in pc's /disk?"
 ```
 
-**See also** RECORDINGS, SYSTEM; chapter 11, 11.2.
+**See also** RECORDINGS, SYSTEM, TRACED; chapter 11, 11.2, 22.8.
+
+---
+
+### TRACED
+
+**Purpose** Lets other machines record this one.
+
+**Syntax** `traced &`
+
+**Type** Program (`/traced.byte`): a service, `trace` (protocol
+`trace/1`, module `Tracing`).
+
+**Description** Serves this machine's recorder: `start` (for at most so
+many seconds), `stop`, and the events recorded, in pieces. `trace -m`
+calls it from another machine through the IPC bridge, once
+`/disk/ipc/exports` exports it (`trace full pi400`) and that machine
+imported it (`ipc import pc trace`). One recording at a time; it ends by
+itself when its time is over (an hour at most) and keeps 16 MB of
+events. A machine that proved no key may not record. Started by hand.
+
+**See also** IPC, TRACE; 22.8.
 
 ---
 
