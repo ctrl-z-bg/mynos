@@ -933,6 +933,31 @@ let rounded it rr =
   let gx, gy, gw, gh = item_box it in
   Group { m = [| 1.; 0.; 0.; 1.; 0.; 0. |]; items = [| it |]; gx; gy; gw; gh; clip = None; round = Some rr; sticky = None; mask = None }
 
+(* a stacking context's end (CSS 2.1 Appendix E: it is atomic): what it
+   emitted since [m], in its own painting order (zkeys, then tree order),
+   all given its key and order keys of its place in the tree, [pos], with
+   their rank; its boxes for the pointer and its words the same. Nothing
+   of it sorts outside it then: its background was under its level's
+   other boxes, its z-index 9 over its later siblings, compared as keys
+   whole before the tree order (Gmail's checkboxes under their panel,
+   mynos-3a9g.115). Keys only: the buffers keep their order (boxes' hit
+   slots are indices) *)
+let seal o m ~key ~pos =
+  if o.dry = 0 then begin
+    let rank n from zk ok set =
+      if from < n then begin
+        let idx = Array.init (n - from) (fun i -> from + i) in
+        Array.stable_sort (fun a b -> let c = zcompare (zk a) (zk b) in if c <> 0 then c else compare_okeys (ok a) (ok b)) idx;
+        Array.iteri (fun r i -> set i (pos @ [ r ])) idx
+      end in
+    rank (Buf.length o.items_) m.mi (Buf.get o.zkeys_) (Buf.get o.okeys_)
+      (fun i k -> Buf.set o.zkeys_ i key; Buf.set o.okeys_ i k);
+    let hits b from = rank (Buf.length b) from (fun i -> (Buf.get b i).hz) (fun i -> (Buf.get b i).ho)
+        (fun i k -> Buf.set b i { (Buf.get b i) with hz = key; ho = k }) in
+    hits o.hits_ m.mh;
+    hits o.frags_ m.mf
+  end
+
 (* what a box emitted since [m], cut to its rounded box (overflow). A
    stacking context's: one group at its place in the painting order,
    [key]: what it holds is painted with it, its own background under its
@@ -2688,6 +2713,9 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
   let oprefix_in = o.oprefix and oseq_in = o.oseq in
   let flow_unit = o.dry = 0 && step8_unit o n st && st.position <> Absolute in
   if flow_unit then (o.oprefix <- oprefix_in @ [ unit_base + oseq_in; 0 ]; o.oseq <- 0);
+  (* (a stacking context: its place in the tree, what it emits sealed there
+     at its end) *)
+  let ctx_pos = if context && o.dry = 0 then o.oprefix @ [ o.oseq ] else [] in
   let bg_key = if context && o.dry = 0 then o.zkey @ [ (-2, 0) ] else o.zkey in
   let slot it = add_item o it bg_key in
   (if o.dry > 0 then incr stats_dry else incr stats_real);
@@ -3102,6 +3130,7 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
   end;
   let mt = Option.value (m 0) ~default:0 and mb = Option.value (m 2) ~default:0 in
   o.op <- op0;
+  if context && o.dry = 0 then seal o start ~key:o.zkey ~pos:ctx_pos;
   o.zkey <- z0; o.zctx <- ctx0;
   if flow_unit then (o.oprefix <- oprefix_in; o.oseq <- oseq_in + 1);
   { h; w = bw;

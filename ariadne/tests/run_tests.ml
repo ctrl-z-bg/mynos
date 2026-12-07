@@ -1297,6 +1297,24 @@ let nowrap () =
   let p = lay "<div style='width:40px;white-space:normal'><b><i></i></b>aaaa</div>" in
   check "nowrap: where wrapping is allowed, a word too wide beside a float goes below it" (p.Layout.height > 20)
 
+(* a stacking context painted as a unit (CSS 2.1 Appendix E), mynos-3a9g.115 *)
+let atomic_contexts () =
+  let pos what d = let rec find i = if i + String.length what > String.length d then -1
+                     else if String.sub d i (String.length what) = what then i else find (i + 1) in find 0 in
+  let layout_of html =
+    let doc = Html.parse html in
+    let sheets = List.concat_map (function
+        | Style.Inline_sheet (t, media) -> [ Style.parse_sheet ?media t ]
+        | Style.Linked _ | Style.Linked_text _ -> []) (Style.sources doc) in
+    Layout.dump ~deep:true (Layout.layout ~width:800 ~height:600 (Style.compute ~width:800 ~height:600 sheets doc) doc) in
+  let d = layout_of {|<div style="position:relative"><div style="background:#ffffff;width:200px;height:100px"><div style="position:relative;z-index:0;background:#ff0000;width:20px;height:20px"></div></div></div>|} in
+  check "stacking: a context of z-index 0, its background over its unit's earlier one" (pos "#ffffff" d >= 0 && pos "#ff0000" d > pos "#ffffff" d);
+  let d = layout_of {|<div style="position:relative;z-index:0"><div style="position:relative;z-index:9;background:#ff0000;width:50px;height:50px"></div></div><div style="position:relative;margin-top:-50px"><div style="background:#0000ff;width:50px;height:50px"></div></div>|} in
+  check "stacking: a context's z-index 9 kept in it, under a later sibling" (pos "#ff0000" d >= 0 && pos "#0000ff" d > pos "#ff0000" d);
+  (* (two contexts of one z-index: each whole, in tree order) *)
+  let d = layout_of {|<div style="position:relative;z-index:1"><div style="position:relative;z-index:5;background:#ff0000;width:50px;height:50px"></div></div><div style="position:relative;z-index:1;margin-top:-50px;background:#0000ff;width:50px;height:50px"></div>|} in
+  check "stacking: of two contexts of z-index 1, the later over all of the earlier" (pos "#ff0000" d >= 0 && pos "#0000ff" d > pos "#ff0000" d)
+
 (* inline SVG: its painting from the cascade *)
 let svg () =
   let html = {|<style>.hdr svg { fill: #5a5a5a } .red { color: #ff0000 } .x path { fill: #00ff00 }</style>
@@ -1555,6 +1573,7 @@ let () =
     xml ();
     cookies ();
     stacking ();
+    atomic_contexts ();
     nowrap ();
     generated_items ();
     svg ();
