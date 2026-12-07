@@ -1179,6 +1179,18 @@ threads, which one works (appendix A).
 
 ---
 
+### REBOOT
+
+**Purpose** Restarts the machine.
+
+**Syntax** `reboot`
+
+**Type** Script (`/reboot`): `shutdown -r`.
+
+**See also** SHUTDOWN.
+
+---
+
 ### RECORD
 
 **Purpose** Records from the microphone into a WAV file.
@@ -1382,7 +1394,7 @@ on, then turns the machine off (QEMU ends) or, with `-r`, restarts it.
 If the machine does not turn itself off, MyNOS says it can be turned off
 now.
 
-**See also** EXIT; chapter 6, 6.13.
+**See also** EXIT, REBOOT; chapter 6, 6.13.
 
 ---
 

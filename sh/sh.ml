@@ -467,7 +467,7 @@ let help out =
      ask REQUEST: a command for it, from a language model; run if you agree.\n\
      keymap [us|it]: the keyboard layout. Shift+PgUp/PgDn: lines scrolled away.\n\
      log [-f]: the kernel's log (-f: follow it).\n\
-     shutdown (-r: restart) turns the machine off; gui starts the windows.\n\
+     shutdown turns the machine off, reboot restarts it; gui: the windows.\n\
      Syntax: 'quotes' \"quotes\" $VAR $? $! NAME=value ; & && || < > >> | *.ml\n\
      Files: / is the RAM disk, /tmp is in memory, /disk is the FAT disk.\n"
 

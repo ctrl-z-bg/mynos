@@ -109,8 +109,9 @@ Click **MyNOS**, top left. The menu opens:
 | Ask MyNOS | MyNOS itself, answering in the first person (10.12, chapter 21.7) |
 | Approvals | what agents ask before they change things, answered with a click (12.6) |
 | Agents | the agents of the network of machines at work, live (12.12) |
-| Exit | ends the session: back to the text console (10.16) |
-| Shut down | turns the machine off (10.16) |
+| Exit | ends the session: back to the text console (10.17) |
+| Reboot | restarts the machine (10.17) |
+| Shut down | turns the machine off (10.17) |
 
 Click an item to start it; a click anywhere else closes the menu. Each
 item starts a new program, so choosing Clock twice gives two clocks.
@@ -584,6 +585,8 @@ running? vncd waits for the session before it answers.
   text console, as it was when you typed `gui`. `gui` then prints `gui:
   the graphical session ended` and the prompt comes back. The terminal
   windows' shells end with their windows.
+- **Reboot**, in the MyNOS menu, ends the session and restarts the
+  machine.
 - **Shut down**, in the MyNOS menu, ends the session and turns the
   machine off: QEMU ends.
 - `gui stop`, typed in a terminal or anywhere else, ends the session
@@ -592,6 +595,6 @@ running? vncd waits for the session before it answers.
   screen without a mouse (a Raspberry Pi, for now), or from a serial
   terminal (which sends it as `ESC [ 1 ; 7 F`).
 
-`shutdown` and `shutdown -r` (chapter 13) do the same from the shell:
+`shutdown` and `reboot` (chapter 13) do the same from the shell:
 `init` ends the session first, then turns the machine off or restarts
 it.
