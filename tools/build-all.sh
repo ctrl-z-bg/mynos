@@ -170,5 +170,5 @@ make -C pkg
 make -C system
 tools/build-examples.sh
 tools/pkg-build.sh tmp/packages
-NATIVE_URL=redirect2/native/ tools/pkg-build-native.sh tmp/packages tests/pkgnative/package
+NATIVE_URL=redirect2/native/ tools/pkg-build-native.sh tmp/packages tests/pkgnative/package tests/pkgnative/service tests/pkgnative/user
 '

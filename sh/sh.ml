@@ -9,7 +9,8 @@
    redirections < > >>; pipes | (run one after the other, through a file
    in /tmp); * and ? in file names; comments with #. Built in: cd, pwd,
    echo, cat, ls, cp, mv, rm, mkdir, rmdir, touch, export, unset, env,
-   which, source (.), free, clear, help, exit; wifi (a Raspberry Pi's
+   which, source (.), free, clear, help, exit; service (the services init
+   supervises: listed, started, stopped, restarted); wifi (a Raspberry Pi's
    Wi-Fi: its networks, joining one); ask REQUEST (a language
    model proposes a command, run once confirmed). Other commands are searched
    in PATH (also as NAME.opt, a program compiled native by pkg optimize,
@@ -395,7 +396,7 @@ let rec run_program ?(background = false) file args c =
 let builtins = [ "cd"; "pwd"; "echo"; "cat"; "ls"; "cp"; "mv"; "rm"; "mkdir";
                  "rmdir"; "touch"; "export"; "unset"; "env"; "which"; "source";
                  "free"; "ps"; "kill"; "clear"; "help"; "exit"; "true"; "false"; "ocaml";
-                 "ifconfig"; "ping"; "host"; "wifi"; "ask"; "keymap"; "version"; "nproc" ]
+                 "ifconfig"; "ping"; "host"; "wifi"; "ask"; "keymap"; "version"; "nproc"; "service" ]
 
 (* every command: built-ins, and the programs of PATH (NAME.byte and
    NAME.opt as NAME, and files without an extension) *)
@@ -456,6 +457,7 @@ let help out =
     "MyNOS sh. Built in: cd pwd echo cat ls [-l] [-a] cp mv rm mkdir rmdir touch\n\
      export unset env which source free nproc ps kill clear help exit version;\n\
      PROGRAM & runs it in the background ($! its pid); kill PID|SERVICE;\n\
+     service [start|stop|restart NAME...]: the services, init's and packages';\n\
      network: ifconfig, ping HOST [COUNT], host NAME;\n\
      wifi [scan|connect NAME [PASSPHRASE]|disconnect|on|off]: a Pi's Wi-Fi.\n\
      Programs: edit FILE, ocamlc, kilo, hello, ocaml (the OCaml toplevel),\n\
@@ -752,6 +754,31 @@ let rec builtin name args c out =
                (if code = -4 then "not allowed (init, or a driver)"
                 else if code = -3 then "no such process" else Mynos.error_name code);
              ok := 1) pids
+   | "service", [] ->
+     (* what init supervises (Supervisor) *)
+     (match Supervisor.list () with
+      | infos ->
+        Printf.fprintf out "%-12s %5s %-8s %-10s %s\n" "name" "pid" "state" "package" "command";
+        List.iter (fun (i : Supervisor.info) ->
+            Printf.fprintf out "%-12s %5s %-8s %-10s %s\n" i.name
+              (if i.pid = 0 then "-" else string_of_int i.pid) i.state
+              (if i.package = "" then "-" else i.package) i.command) infos
+      | exception (Ipc.Remote_error (_, m)) -> error "service: %s" m; ok := 1
+      | exception (Mynos.Error (_, code)) ->
+        error "service: init does not answer (%s)" (Mynos.error_name code); ok := 1)
+   | "service", (("start" | "stop" | "restart") as what) :: (_ :: _ as names) ->
+     let ask = match what with
+       | "start" -> Supervisor.start | "stop" -> Supervisor.stop | _ -> Supervisor.restart in
+     List.iter (fun n ->
+         match ask n with
+         | infos ->
+           List.iter (fun (i : Supervisor.info) ->
+               Printf.fprintf out "%s: %s%s\n%!" i.name i.state
+                 (if i.pid = 0 then "" else Printf.sprintf " (pid %d)" i.pid)) infos
+         | exception (Ipc.Remote_error (_, m)) -> error "service: %s" m; ok := 1
+         | exception (Mynos.Error (_, code)) ->
+           error "service: init does not answer (%s)" (Mynos.error_name code); ok := 1) names
+   | "service", _ -> fail "usage: service [start|stop|restart NAME...]"
    | "ps", [] ->
      (* the processes, with the names they registered (their services) *)
      let names = try Mynos.registered () with Mynos.Error _ -> [] in
@@ -842,7 +869,7 @@ and is_builtin = function
   | "cd" | "pwd" | "echo" | "cat" | "ls" | "cp" | "mv" | "rm" | "mkdir" | "rmdir"
   | "touch" | "export" | "unset" | "env" | "which" | "source" | "." | "free" | "ps" | "kill"
   | "clear" | "help" | "exit" | "true" | "false" | "ifconfig" | "ping" | "host" | "wifi"
-  | "ask" | "keymap" | "version" | "nproc" -> true
+  | "ask" | "keymap" | "version" | "nproc" | "service" -> true
   | _ -> false
 
 (* ---- running ---- *)

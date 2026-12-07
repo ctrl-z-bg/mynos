@@ -478,6 +478,27 @@ ask.
 
 **SEE ALSO** — appendix E.17.
 
+**NAME** — `Supervisor`: supervisor/1, the services `init` supervises.
+
+**SYNOPSIS**
+
+```ocaml
+type info = { name : string; command : string; package : string;
+              pid : int; state : string }
+val list : unit -> info list
+val start : string -> info list
+val stop : string -> info list
+val restart : string -> info list
+```
+
+**DESCRIPTION** — `init` serves it as `supervisor`. A service is named by
+its program's file (`"jsd"`), its path or its command line. `start`
+returns when the service is ready; a refusal, or a service that fails at
+once, is `Ipc.Remote_error` with the reason. The system's services can be
+restarted, not stopped; the drivers, neither.
+
+**SEE ALSO** — service(1) (chapter 13); appendix E.17.
+
 ---
 
 ## 24.9 Net(3)

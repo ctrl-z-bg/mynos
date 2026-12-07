@@ -315,6 +315,7 @@ interface (`.mli`) for each module. Its modules, in link order:
 | `Gui` | a small immediate-mode toolkit on `Display` and `Gfx` |
 | `Textarea` | a text editor's area for `Gui`: Text and Studio use it |
 | `Power` | `power/1`: shutting down or restarting, a request to `init` |
+| `Supervisor` | `supervisor/1`: the services `init` supervises, started, stopped, restarted |
 | `Sound` | `sound/1`: sound through `soundd`, WAV files (E.15) |
 | `Pager` | `pager/1`: files mapped into memory, memory that may go to the swap (B.14) |
 

@@ -18,7 +18,11 @@
 # NAME.byte (without SOURCES: a package of data); COMMANDS, if the
 # program is several commands: pkg makes each a script that runs the
 # program, which tells them apart by the script's name (package utils);
-# DEPENDS, the packages it needs; RUN,
+# DEPENDS, the packages it needs; SERVICES, one per line, "NAME.byte ARGS",
+# started by init at each boot and supervised; ON_INSTALL and ON_REMOVE,
+# scripts of sh's (files) that pkg runs when it is installed and removed,
+# in the package as install.sh and remove.sh
+# (doc/decisions/package-services.md); RUN,
 # the window the Packages window starts, and its arguments; DOC, its
 # documentation (a file, kept as README.md); EXTRA, other files (its
 # licence, data), each at the package's top, or where SOURCE:PATH says
@@ -85,6 +89,7 @@ entries=
 for spec in packages/*/spec; do
     NAME= VERSION= DESCRIPTION= LICENSE= LIBRARIES= SRC= SOURCES= EXTRA=
     COMMANDS= DEPENDS= RUN= DOC= PRIMITIVES= WORD_SIZE= VARIANTS= CATEGORY=
+    SERVICES= ON_INSTALL= ON_REMOVE=
     . "./$spec"
     printf '%s\n' "$categories" | cut -d' ' -f1 | grep -qxF "$CATEGORY" ||
         { echo "pkg-build: $NAME: CATEGORY '$CATEGORY' is not in packages/categories" >&2; exit 1; }
@@ -129,6 +134,9 @@ for spec in packages/*/spec; do
         fi
     fi
     [ -z "$SOURCES" ] && rmdir "$d/src"
+    # its services and scripts: in package.json only if it has some (the
+    # others' archives stay as they were)
+    . tools/pkg-services.sh
     # the programs: NAME:SOURCES... (one, today)
     progs=
     [ -n "$SOURCES" ] && progs="$NAME:$(echo $names_only | tr ' ' ,)"
@@ -178,7 +186,7 @@ $pjson
   "libraries": [$(jlist "$LIBRARIES")],
   "commands": [$(jlist "$COMMANDS")],
   "depends": [$(jlist "$DEPENDS")],
-  "run": [$run],$( [ -n "$DOC" ] && printf '\n  "doc": "README.md",' )$( [ -n "$ws" ] && printf '\n  "word_size": %s,' "$ws" )$( [ -n "$VARIANTS" ] && printf '\n  "variants": [%s],' "$(jlist "$VARIANTS")" )
+  "run": [$run],$( [ -n "$DOC" ] && printf '\n  "doc": "README.md",' )$( [ -n "$ws" ] && printf '\n  "word_size": %s,' "$ws" )$( [ -n "$VARIANTS" ] && printf '\n  "variants": [%s],' "$(jlist "$VARIANTS")" )$( [ -n "$svcs" ] && printf '\n  "services": [%s],' "$svcs" )$scripts
   "mynos": "$(json "$mynos")"
 }
 JSON

@@ -1910,8 +1910,18 @@ s7_packages() {
     tools/type-keys.py "$mon7" 'pkg install pkghello; pkghello; pkg info pkghello\n'
     # (pkg info's last line waited for: typed while it still printed, the
     # next command lost its first letter)
-    waitfor "installed: 1.0 (native" 60
+    waitfor "services: pkghello" 60
     shcmd 'cat /tmp/pkghello.svc /disk/pkg/services/pkghello.rc' 20
+    # a package that needs a service's (doc/decisions/package-services.md):
+    # the service installed first and started, by init; the install script
+    # restarts it; killed, it comes back; needed, it is not removed; the
+    # last that needs it removed, it goes too, its process with it
+    tools/type-keys.py "$mon7" 'pkg install pkguser\n'
+    waitfor "pkg: pkguser 1.0 installed" 60
+    shcmd 'pkg info pkgsvc; pkg remove pkgsvc; kill pkgsvc' 30
+    sleep 2
+    shcmd 'service; service stop pkgsvc; service start pkgsvc; service stop fatfs; service stop netd; service stop nosuch' 30
+    shcmd 'pkg remove pkguser; kill pkgsvc; ls /disk/pkg/services' 30
     # a package of several commands, scripts that run its program (utils:
     # "#!/disk/bin/utils.byte"), and one on Num (calc); a script of sh's
     # run by its name
@@ -2260,6 +2270,22 @@ if [ -f system/ramdisk.dsk ]; then
     expect "category: System"                          # ... its category
     expect "start /disk/pkg/pkghello/bin/pkghello --service"
     reject "pkghello: unexpected argument"             # #!!: no script path
+    expect "pkg: pkguser needs pkgsvc"                 # a service, needed...
+    expect "pkg: pkgsvc: service pkgsvc started (and at each boot)"
+    expect "pkguser: installing pkguser 1.0 in /disk/pkg/pkguser (before: )"
+    expect "pkgsvc: running (pid "                     # ... its script's restart
+    expect "needed by: pkguser (installed for that"
+    expect "pkg: pkgsvc is needed by pkguser: not removed"
+    expect "init: restarting /disk/pkg/pkgsvc/bin/pkgsvc --serve pkgsvc"
+    expect "running  pkgsvc     /disk/pkg/pkgsvc/bin/pkgsvc --serve pkgsvc"   # service
+    expect "pkgsvc: stopped"
+    expect "fatfs: a service of the system: it can be restarted, not stopped"
+    expect "netd: a driver: not allowed"
+    expect "nosuch: no such service"
+    expect "pkguser: removing pkguser 1.0"
+    expect "pkg: pkgsvc: no package needs it now"
+    expect "pkg: pkgsvc removed"
+    expect "kill: pkgsvc: not a pid, nor a service's name"   # its process gone
     expect "pkg: utils 1.3 installed (its bytecode): grep wc head tail sort uniq find du df hexdump tree clip top htop"
     expect "1:alpha"                                  # sort | head | grep
     expect "1267650600228229401496703205376"          # calc

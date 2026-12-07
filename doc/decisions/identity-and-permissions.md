@@ -203,6 +203,9 @@ tools of that user.
   write raw sectors, beneath fatfs (mynos-dow).
 - **Power** (power/1, served by init): any process may power off or
   reboot, as anyone may press a PC's button.
+- **The services** (supervisor/1, served by init, 2026-12-07): any process
+  may restart one, and stop a package's, as it may kill it; not the
+  drivers (package-services.md).
 
 When MyNOS has users, these are the first three to close: the caller is
 already known to each service (`Ipc.caller`, section 4).

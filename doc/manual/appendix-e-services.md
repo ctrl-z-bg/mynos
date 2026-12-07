@@ -162,7 +162,7 @@ A program whose name ends in `.byte` runs as `ocamlrun PROGRAM ...`.
 **The packages' services.** Once `/disk` is there (fatfs comes a
 moment after `init.rc` started it; without a disk, `init` waits 15 s and
 no more), `init` reads `/disk/pkg/services/*.rc`, which `pkg` writes for
-the native packages that have services (doc/decisions/binary-packages.md),
+the packages that have services (doc/decisions/package-services.md),
 and starts their lines as `init.rc`'s, supervised alike, from a domain
 of its own. Only `start` lines of a program in `/disk/pkg` are taken: a
 `driver` line (the io privilege) or another program is refused and
@@ -178,7 +178,8 @@ name and gets a new port. `Ipc` clients look the name up again (E.2),
 and so does libmynos: when a connection fails it forgets that port in
 all its caches and sends the undelivered request to the port the
 registry now gives (`fs_request`, `mynos-lib/src/fileio.c`). `init` is
-a service too: one of its domains serves **power/1** (E.17).
+a service too: two of its domains serve **power/1** and **supervisor/1**
+(E.17).
 
 ## E.4 The running system
 
@@ -187,6 +188,7 @@ a service too: one of its domains serves **power/1** (E.17).
 | `registry` | `services/registry/registry.c` | C | io | boot module | registry/1 |
 | `memrofs` | `services/fs/memrofs/memrofsd.c` | C | io | boot module | fs/1 |
 | `power` | `init/init.ml` | OCaml | io | boot module (`ocamlrun`) | power/1 |
+| `supervisor` | `init/init.ml` | OCaml | io | boot module (`ocamlrun`) | supervisor/1 |
 | `console` | `services/console/consoled.c` | C | io | `driver` | console/1 |
 | `tmpfs` | `services/tmpfs/tmpfs.ml` | OCaml | — | `start` | fs/1 |
 | `clipboard` | `services/clipboard/clipboard_service.ml` | OCaml | — | `start` | clipboard/1: `get`, `set` (the text copied last, for every program) |
@@ -230,7 +232,7 @@ The first column is the name in the registry. Who talks to whom:
                                  └──fs/1──► memrofs        (fonts, logo)
   sh in a window ──console/1──► its terminal ("term<pid>") ──display/1──► displayd
 
-  init ──spawn, wait──► every service above; serves power/1
+  init ──spawn, wait──► every service above; serves power/1, supervisor/1
 ```
 
 Services are clients of each other through the same library as any
@@ -881,6 +883,16 @@ user.
 > `shutdown` is not a system call but a typed message to a service that
 > happens to be `init`. The service explorer or a language model's tool
 > can send it the same way, and it describes itself like any other.
+
+**supervisor/1** (`mynos-lib/ocaml/supervisor.ml`) is `init`'s too, as
+`supervisor`: the services it supervises. Case 0 `list`, case 1 `start`,
+case 2 `stop`, case 3 `restart`, the last three with a service's name;
+each answers with the services' names, command lines, packages, pids and
+states. `start` and `restart` answer when the service has registered a
+name, so that the next program finds it. `pkg` asks when a package with
+services is installed, upgraded or removed, `sh`'s `service` for the user
+and the packages' scripts. Any process may ask, but a driver is left
+alone, and a service of `init.rc` is restarted, never stopped.
 
 ## E.18 emu/1: the emulators
 
