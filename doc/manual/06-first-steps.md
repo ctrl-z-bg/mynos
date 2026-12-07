@@ -116,7 +116,7 @@ RAM disk. A program you want to call by its name from anywhere goes into
 `/disk/bin`.
 
 After every command, `$?` holds its **exit status**: 0 for success.
-`sh` itself uses 127 for "command not found" and 137 for a program ended
+`sh` itself uses 127 for "command not found", 130 after Ctrl-C and 137 for a program ended
 by Ctrl-C or `kill`.
 
 ```
@@ -144,8 +144,23 @@ by Ctrl-C or `kill`.
   are its arguments and `$#` their number; `source FILE` runs it in the
   current shell, so that its variables and `cd` stay.
 
-The language stops there: there are no `if`, `for` or `while`, no
-functions, no arithmetic and no command substitution.
+The language is that of the standard Unix shell, `sh`: scripts written for
+it run here, if the programs they call exist.
+
+```
+  mynos:/$ for f in /disk/*.ml
+  > do
+  >   if grep -q Printf "$f"; then echo "$f prints"; fi
+  > done
+  /disk/hello.ml prints
+  mynos:/$ area() { echo $(( $1 * $2 )); }
+  mynos:/$ echo "a page is $(area 21 29) cm2"
+  a page is 609 cm2
+```
+
+(`grep` is in the package `utils`.) When a line begins something it does
+not end, the prompt becomes `>` until it is ended; Ctrl-C gives it up.
+Chapter 13, 13.2, has the whole language.
 
 ## 6.5 The keyboard
 
@@ -256,34 +271,56 @@ own, which is not kept.
   mynos:/$ trace -s 30
   ^C
   mynos:/$ echo $?
-  137
+  130
 ```
 
-MyNOS has no signals. `sh` tells the console which program it is
-waiting for; on Ctrl-C the console ends that program, as `kill` would,
-and drops what had been typed for it. If the program had changed the
-screen (colours, a hidden cursor, a full screen of its own), `sh` puts it
-back.
+MyNOS has no signals that a program can handle. `sh` tells the console
+which program it is waiting for; on Ctrl-C the console ends that program
+and all it started (a script and the program it runs, every command of a
+pipe), and drops what had been typed for it. What followed on the line
+(`trace -s 30; ls`) does not run. If the program had changed the screen
+(colours, a hidden cursor, a full screen of its own), `sh` puts it back.
 
-What Ctrl-C does not do:
+Ctrl-C **ends the OCaml toplevel as a whole**, with everything defined in
+it. The editors `edit` and `kilo` take Ctrl-C and Ctrl-Z as ordinary
+keys: they end with Ctrl-Q, and nothing is lost by a stray Ctrl-C.
 
-- **It does not stop a built-in command.** `ping 10.0.2.2 100` goes on to
-  the end; `cat` reading the keyboard ends with Ctrl-D.
-- **It ends the OCaml toplevel as a whole**, with everything defined
-  in it. The editors `edit` and `kilo` take Ctrl-C as an ordinary key:
-  they end with Ctrl-Q, and nothing is lost by a stray Ctrl-C.
+**Ctrl-Z** stops the program instead: it stays in memory as it is, and
+does nothing until you continue it, with `fg` (in the foreground again) or
+`bg` (in the background, while you go on typing). `jobs` lists the
+programs stopped or in the background:
 
-A program can also be left running while you go on typing: put `&`
-after it. `sh` prints its pid in brackets, and `$!` holds it:
+```
+  mynos:/$ ocaml
+  # let x = 42;;
+  val x : int = 42
+  # ^Z
+  [1] 33 stopped  ocaml
+  mynos:/$ ls /disk
+  ...
+  mynos:/$ fg
+  ocaml
+  x;;
+  - : int = 42
+```
+
+(The prompt `#` was printed before the stop: `ocaml` does not print it
+again.) `fg`, `bg` and `kill` take a job's number, the one in brackets:
+`fg 1`, `kill %1`. A program with a window, started from a terminal, stops
+too: its window stays, and does not answer. Leaving `sh` with programs
+stopped, it says so once; `exit` again ends them.
+
+A program can also be left running from the start: put `&` after it. `sh`
+prints its number and its pid, and `$!` holds the pid:
 
 ```
   mynos:/$ trace -s 30 &
-  [18]
+  [1] 18
   mynos:/$ echo $!
   18
   mynos:/$ kill $!
   mynos:/$
-  [18] done, status 137
+  [1] 18 done, status 137  trace -s 30
 ```
 
 When a program in the background has ended, `sh` says so (`done`, and

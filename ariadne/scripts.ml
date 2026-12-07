@@ -730,7 +730,45 @@ let geometry_of s : Dom_api.geometry =
   let laid_box n =
     let _, idx, _ = laid_out s in
     Option.map (fun (r : Layout.rect) -> (r.rx, r.ry, r.rw, r.rh)) (Layout.element_box ~laid:true idx n) in
-  { box; laid_box; viewport; page_height; scroll_info; offset_parent; computed; scroll_to; element_at; caret_at; caret_rect; media }
+  (* (a percentage padding is of the containing block's width, CSS 2 8.4:
+     an absolutely positioned box's, its nearest positioned ancestor's
+     padding box; a fixed one's, the viewport's; another's, its parent's
+     content box) *)
+  let rec content_width idx styles (n : Dom.node) =
+    match Layout.element_box ~laid:true idx n, Style.get styles n with
+    | Some (r : Layout.rect), Some st -> let _, p1, _, p3 = paddings idx styles n st in
+      let bw i = int_of_float (Style.border st i) in max 0 (r.rw - bw 1 - bw 3 - p1 - p3)
+    | _ -> fst s.view
+  and paddings idx styles (n : Dom.node) (st : Style.t) =
+    let cw = lazy (
+      let rec positioned (x : Dom.node) = match Nodes.flat_parent x with
+        | None -> fst s.view
+        | Some p -> (match Style.get styles p, Layout.element_box ~laid:true idx p with
+            | Some ps, Some (r : Layout.rect) when ps.Style.position <> Style.Static ->
+              max 0 (r.rw - int_of_float (Style.border ps 1) - int_of_float (Style.border ps 3))
+            | _ -> positioned p) in
+      match st.Style.position with
+      | Style.Fixed -> fst s.view
+      | Style.Absolute -> positioned n
+      | _ -> (match Nodes.flat_parent n with Some p -> content_width idx styles p | None -> fst s.view)) in
+    let pad i = match st.Style.padding.(i) with
+      | Style.Len (_, 0.) as l -> Layout.px l ~of_:0
+      | l -> Layout.px l ~of_:(Lazy.force cw) in
+    (pad 0, pad 1, pad 2, pad 3) in
+  let content_box (n : Dom.node) =
+    let _, idx, styles = laid_out s in
+    match Layout.element_box ~laid:true idx n, Style.get styles n with
+    | Some (r : Layout.rect), Some st ->
+      let replaced = match Dom.name n with
+        | "img" | "video" | "audio" | "canvas" | "iframe" | "svg" | "object" | "embed" | "input" | "textarea" | "select"
+        | "button" | "meter" | "progress" -> true
+        | _ -> false in
+      if st.Style.display = Style.Inline && not replaced && Layout.laid_block idx n.id = None then []
+      else
+        let p0, p1, p2, p3 = paddings idx styles n st and bw i = int_of_float (Style.border st i) in
+        [ max 0 (r.rw - bw 1 - bw 3 - p1 - p3); max 0 (r.rh - bw 0 - bw 2 - p0 - p2); p3; p0; r.rw; r.rh ]
+    | _ -> [] in
+  { box; laid_box; content_box; viewport; page_height; scroll_info; offset_parent; computed; scroll_to; element_at; caret_at; caret_rect; media }
 
 (* Web Storage (the HTML Standard's): localStorage an origin's, every page
    of it sees it while Ariadne runs; sessionStorage an origin's in a tab
@@ -925,9 +963,9 @@ let refresh_group s = refresh_pending s
 
 (* the page laid out anew: its intersection observers look again *)
 (* the user scrolled a scroll container: its scroll event *)
-let element_scrolled s (n : Dom.node) =
-  ignore (eval s ~name:"scroll" ~entry:"__elementScrolled" (Printf.sprintf "[%S, %S, %S]" (Dom_api.handle s.dom n)
-                                   (Dom_api.type_tag n) (Dom_api.node_name n)));
+let element_scrolled ?(user = true) s (n : Dom.node) =
+  ignore (eval s ~name:"scroll" ~entry:"__elementScrolled" (Printf.sprintf "[%S, %S, %S, %b]" (Dom_api.handle s.dom n)
+                                   (Dom_api.type_tag n) (Dom_api.node_name n) user));
   refresh_pending s
 
 let relaid s =

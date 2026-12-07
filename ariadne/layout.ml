@@ -208,7 +208,9 @@ type pending = { pn : Dom.node; pst : Style.t; sx : int; sy : int;
                  parea : (int option * int option * int option * int option) option;
                  pflex : flex_static option;
                  pkeep : bool;    (* a grid container's descendant (not child): its own static position kept *)
-                 pkey : int list }   (* its place in tree order: the order key of what was emitted before it *)
+                 pkey : int list;     (* its place in tree order: the order key of what was emitted before it *)
+                 pnum : int;          (* ... and among the positioned boxes there, with nothing emitted between them *)
+                 pmarked : bool }     (* a fixed box in a stacking context: its mark emitted (fixed_mark) *)
                  (* a grid container's child: its grid area's left, right, top, bottom (None: the padding edge) *)
 
 (* what [block] gives back *)
@@ -350,6 +352,7 @@ type out = {
      end, takes the place it has in the tree (pkey) *)
   mutable oprefix : int list;
   mutable oseq : int;
+  mutable absn : int;                                (* the positioned boxes registered, numbered (pnum) *)
   okeys_ : int list Buf.t;
   item_keys : (int, int list) Hashtbl.t;              (* a flex or grid item's order key when it was laid out *)
   scroll_of : int -> int * int;                       (* a scroll container's offsets (left, top), by element *)
@@ -463,7 +466,10 @@ let clipped o it =
            Some (Image { i with clip = Some (x0, y0, x1, y1) }) else None
        | Bg b ->
          if b.x < x1 && b.x + b.w > x0 && b.y < y1 && b.y + b.h > y0 then
-           Some (Bg { b with clip = Some (x0, y0, x1, y1) }) else None
+           let clip = match b.clip with
+             | Some (a, b, c, d) -> (max a x0, max b y0, min c x1, min d y1)
+             | None -> (x0, y0, x1, y1) in
+           Some (Bg { b with clip = Some clip }) else None
        | Control c ->
          if c.x < x1 && c.x + c.w > x0 && c.y < y1 && c.y + c.h > y0 then Some it else None
        | Frame f ->
@@ -494,27 +500,73 @@ let shift d r = { ra = r.ra + d; rb = r.rb + d; rmin = r.rmin + d; rmax = r.rmax
 (* the next item's order key; where the tree is now (an absolutely
    positioned box's: after what was emitted before it, before what follows) *)
 let next_okey o = let k = o.oprefix @ [ o.oseq ] in o.oseq <- o.oseq + 1; k
-(* a unit of CSS 2.1 Appendix E's step 8 (a positioned box of z-index
-   auto or 0, not fixed nor sticky): its content's order keys under its
-   place in the tree, unit_base past the number there, so that its own
-   content comes before the positioned boxes in it, and those in tree
-   order (an absolutely positioned one at its place, pkey: after what
-   was emitted before it) *)
+(* a positioned box (CSS 2.1 Appendix E: a unit of step 8, z-index auto
+   or 0, or a stacking context at its own level): its content's order keys
+   under its place in the tree, unit_base past the number there, so that
+   the flow's own content comes before the positioned boxes in it, and
+   those in tree order: one in the flow (then 0), or an absolutely
+   positioned or fixed one at its place, pkey (then 1: after what was
+   emitted before it, and its number among those there, pnum). All of them
+   alike, whatever their level: a level's boxes are compared by these keys
+   alone (Gmail's toolbar, sticky in a positioned box, over the message's
+   window, later and of its z-index: mynos-3a9g.122), and two neighbours
+   with nothing between them keep apart (A, B, A's content, B's) *)
 let unit_base = 1 lsl 29
 (* (a debugging aid, ARIADNE_DUMP's: the last layout's items' painting
    order keys, z then tree order, as sorted) *)
 let keep_keys = ref false
 let last_keys : ((int * int) list * int list) array ref = ref [||]
-let abs_unit_prefix pkey = match List.rev pkey with
-  | last :: rinit -> List.rev rinit @ [ unit_base + last; 1 ]
-  | [] -> [ unit_base; 1 ]
+let abs_unit_prefix p = match List.rev p.pkey with
+  | last :: rinit -> List.rev rinit @ [ unit_base + last; 1; p.pnum ]
+  | [] -> [ unit_base; 1; p.pnum ]
 let here_key o = o.oprefix @ [ o.oseq - 1 ]
+let next_pnum o = o.absn <- o.absn + 1; o.absn
+(* a positioned box's level in its stacking context (CSS 2.1 Appendix E) *)
+let z_level (st : Style.t) = match st.z_index with
+  | Some z when z < 0 -> (-1, z)
+  | Some z when z > 0 -> (2, z)
+  | _ -> (1, 0)
 
 (* tree order's keys compared: a shorter first where one is the other's start *)
 (* (ints: compared as such, not by the generic compare) *)
 let rec compare_okeys (a : int list) (b : int list) = match a, b with
   | [], [] -> 0 | [], _ -> -1 | _, [] -> 1
   | x :: xs, y :: ys -> if x <> y then Int.compare x y else compare_okeys xs ys
+
+(* a fixed box's mark: where it is painted, in the stacking context it is
+   in. It is laid out once the page is (its containing block, the
+   viewport), its contexts ended and sealed by then: an empty item in its
+   place gets the keys it would have had, through each of them (Gmail's
+   Send, fixed in the message's window, was under it: mynos-3a9g.122).
+   Moves leave an empty fill as it is *)
+let mark_y = min_int / 4
+let fixed_mark (n : Dom.node) = Fill { x = n.id; y = mark_y; w = 0; h = 0; color = Argb.transparent }
+let is_mark = function Fill { w = 0; h = 0; y; _ } -> y = mark_y | _ -> false
+(* what was emitted since [from] made one group, or several, by [f]: the
+   fixed boxes' marks in it kept out (no clip nor group holds those
+   boxes), each with its own keys, or ([at]: a stacking context's group)
+   after the group *)
+let keeping_marks ?at o from f =
+  let n = Buf.length o.items_ in
+  let found = ref [] in
+  for i = n - 1 downto from do
+    if is_mark (Buf.get o.items_ i) then found := (Buf.get o.items_ i, Buf.get o.zkeys_ i, Buf.get o.okeys_ i) :: !found
+  done;
+  if !found = [] then f () else begin
+    let rest b = Array.of_list (List.filteri (fun i _ -> not (is_mark (Buf.get o.items_ (from + i)))) (Array.to_list (Buf.sub b from (n - from)))) in
+    let its = rest o.items_ and zs = rest o.zkeys_ and oks = rest o.okeys_ in
+    Buf.truncate o.items_ from; Buf.truncate o.zkeys_ from; Buf.truncate o.okeys_ from;
+    o.sealed_i <- List.filter (fun r -> r.rb <= from) o.sealed_i;
+    Buf.append_array o.items_ its; Buf.append_array o.zkeys_ zs; Buf.append_array o.okeys_ oks;
+    f ();
+    let last = Buf.length o.okeys_ - 1 in
+    List.iter (fun (it, zk, ok) ->
+        let zk, ok = match at with
+          | Some key when last >= from -> (key, Buf.get o.okeys_ last @ ok)
+          | Some key -> (key, ok)
+          | None -> (zk, ok) in
+        Buf.add_last o.items_ it; Buf.add_last o.zkeys_ zk; Buf.add_last o.okeys_ ok) !found
+  end
 
 let add_item o it zk =
   Buf.add_last o.items_ it; Buf.add_last o.zkeys_ zk; Buf.add_last o.okeys_ (next_okey o)
@@ -1019,6 +1071,31 @@ let seal o m ~key ~pos =
     o.sealed_h <- Option.to_list rh @ others_h;
     o.sealed_f <- Option.to_list rf @ others_f
   end
+
+(* what was emitted since [m] cut to a rectangle (x0, y0, x1, y1), its
+   boxes for the pointer too; what is inside it already, as it is *)
+let cut_since o m ((x0, y0, x1, y1) as rect) =
+  let clip0 = o.clip in
+  let within = function
+    | None -> rect
+    | Some (a, b, c, d) -> (max a x0, max b y0, min c x1, min d y1) in
+  o.clip <- Some (within clip0);
+  for i = m.mi to Buf.length o.items_ - 1 do
+    let it = Buf.get o.items_ i in
+    let x, y, w, h = item_box it in
+    if not (is_mark it) && (x < x0 || y < y0 || x + w > x1 || y + h > y1) && (w > 0 || h > 0) then
+      Buf.set o.items_ i (match it with
+          | Group gr -> Group { gr with clip = Some (within gr.clip) }
+          | _ -> match clipped o it with
+            | Some it -> it
+            | None -> Fill { x = 0; y = 0; w = 0; h = 0; color = Argb.transparent })
+  done;
+  o.clip <- clip0;
+  let hits b from = for i = from to Buf.length b - 1 do
+      let h = Buf.get b i in
+      if h.hx < x0 || h.hy < y0 || h.hx + h.hw > x1 || h.hy + h.hh > y1 then Buf.set b i { h with hclip = Some (within h.hclip) }
+    done in
+  hits o.hits_ m.mh; hits o.frags_ m.mf
 
 (* what a box emitted since [m], cut to its rounded box (overflow). A
    stacking context's: one group at its place in the painting order,
@@ -2258,7 +2335,7 @@ let rec find_intrinsic o k = match Hashtbl.find_opt o.intrinsics k with
 let fork_out o =
   { o with caller = Some o; measures = Hashtbl.create 64; intrinsics = Hashtbl.create 16; dry = o.dry + 1;
            items_ = Buf.create (); links_ = Buf.create (); hits_ = Buf.create ();
-           frags_ = Buf.create (); zkeys_ = Buf.create (); zctx = []; oprefix = []; oseq = 0; okeys_ = Buf.create (); item_keys = Hashtbl.create 16; recorded_ = Hashtbl.create 1; sealed_i = []; sealed_h = []; sealed_f = [] }
+           frags_ = Buf.create (); zkeys_ = Buf.create (); zctx = []; oprefix = []; oseq = 0; absn = 0; okeys_ = Buf.create (); item_keys = Hashtbl.create 16; recorded_ = Hashtbl.create 1; sealed_i = []; sealed_h = []; sealed_f = [] }
 
 (* what a copy found, its caller's: its measures, the pictures it waits for *)
 let join_out o c =
@@ -2340,6 +2417,19 @@ and measured_baselines ?(items = false) o (node : Dom.node) (st : Style.t) ~bw =
       ignore (measure_forced ~fresh o node st ~bw);
       match find_measure o key with Some (_, _, f, l, _) -> (f, l) | None -> (-1, -1))
 
+(* a cell of a table whose table-layout is fixed: its width is its own,
+   whatever it holds (CSS 2.1 17.5.2.1); in another table its content is
+   its least width (17.5.2.2), table_columns' to widen to the one given *)
+and in_fixed_table o (n : Dom.node) =
+  let rec up (x : Dom.node) = match Nodes.flat_parent x with
+    | None -> false
+    | Some p -> (match Style.get o.styles p with
+        | Some pst when pst.display = Table ->
+          (match List.assoc_opt "table-layout" pst.extra with
+           | Some v -> String.trim (Css.to_string v) = "fixed" | None -> false)
+        | _ -> up p) in
+  up n
+
 (* min-content and max-content widths of the border box *)
 and intrinsic o n st = timed "intrinsic" (fun () -> intrinsic_ o n st)
 and intrinsic_ o (n : Dom.node) (st : Style.t) =
@@ -2350,7 +2440,7 @@ and intrinsic_ o (n : Dom.node) (st : Style.t) =
     let r =
       match replaced o n st ~cw:0, st.width with
       | Some (w, _, _), _ -> (w + frame, w + frame)
-      | None, Len (p, 0.) ->
+      | None, Len (p, 0.) when st.display <> Table_cell || in_fixed_table o n ->
         let w = int_of_float p in
         let w = if st.border_box then w else w + frame in
         (w, w)
@@ -2370,7 +2460,7 @@ and intrinsic_ o (n : Dom.node) (st : Style.t) =
           | Grid | Inline_grid -> grid_intrinsic o n st
           | Table ->
             let t = table_grid o n in
-            let mins, maxs = table_columns o t ~avail:None in
+            let mins, maxs, _ = table_columns o t ~avail:None in
             let sp = table_spacing st * (Array.length mins + 1) in
             (Array.fold_left ( + ) 0 mins + sp, Array.fold_left ( + ) 0 maxs + sp)
           | _ ->
@@ -2463,9 +2553,18 @@ and resolve_atom o a ~cw =
 and register_abs ?pflex ?pkey o (n : Dom.node) (st : Style.t) ~x ~y =
   if o.dry = 0 then begin
     let p = { pn = n; pst = st; sx = x; sy = y; parea = None; pflex; pkeep = false;
-              pkey = (match pkey with Some k -> k | None -> here_key o) } in
+              pkey = (match pkey with Some k -> k | None -> here_key o); pnum = next_pnum o;
+              pmarked = st.position = Fixed && o.zctx <> [] } in
     match st.position, o.abs with
     | Fixed, l ->
+      if p.pmarked then begin
+        Buf.add_last o.items_ (fixed_mark n); Buf.add_last o.okeys_ (abs_unit_prefix p);
+        Buf.add_last o.zkeys_ (o.zctx @ [ z_level st ]);
+        (* (and one among the boxes for the pointer, their keys numbered
+           apart from the items': clicks on Send) *)
+        Buf.add_last o.hits_ { hx = 0; hy = 0; hw = 0; hh = 0; hnode = n; hpe = false; hz = o.zctx @ [ z_level st ];
+                               ho = abs_unit_prefix p; htext = None; hstick = 0; hclip = None; hu = None }
+      end;
       (match List.rev l with root :: _ -> root := p :: !root | [] -> ())
     | _, l :: _ -> l := p :: !l
     | _, [] -> ()
@@ -2473,11 +2572,9 @@ and register_abs ?pflex ?pkey o (n : Dom.node) (st : Style.t) ~x ~y =
 
 and layout_abs o cb p ~depth = timed "abs" (fun () ->
     let prefix = o.oprefix and seq = o.oseq and fb0 = o.firstbl and lb0 = o.lastbl in
-    (* (a fixed one too: in its layer, z-index auto or 0, in tree order
-       among the positioned boxes, not under them all: Bluesky's bar at
-       the window's bottom) *)
-    let unit = step8_unit o p.pn p.pst || (p.pst.position = Fixed && (match p.pst.z_index with None | Some 0 -> true | Some _ -> false)) in
-    o.oprefix <- (if unit then abs_unit_prefix p.pkey else p.pkey); o.oseq <- 0;
+    (* (a fixed one too: in its layer in tree order among the positioned
+       boxes, not under them all: Bluesky's bar at the window's bottom) *)
+    o.oprefix <- abs_unit_prefix p; o.oseq <- 0;
     Fun.protect ~finally:(fun () -> o.oprefix <- prefix; o.oseq <- seq; o.firstbl <- fb0; o.lastbl <- lb0)
       (fun () -> layout_abs_ o cb p ~depth))
 and layout_abs_ o (cbx, cby, cbw, cbh) (p : pending) ~depth =
@@ -2763,10 +2860,9 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
      positioned, CSS Flexbox 4.3, CSS Grid 9.5) *)
   let positioned_box = st.position <> Static || (st.z_index <> None && flex_or_grid_item o n st) in
   let context = (positioned_box && st.z_index <> None) || st.position = Fixed || st.position = Sticky
-                || st.own_opacity < 1. || transforms st <> [] in
+                || st.own_opacity < 1. || transforms st <> [] || st.clip_inset <> None in
   let level = match st.z_index with
-    | Some z when positioned_box -> Some (if z < 0 then (-1, z) else if z = 0 then (1, 0) else (2, z))
-    | _ when positioned_box -> Some (1, 0)
+    | _ when positioned_box -> Some (z_level st)
     | _ when context -> Some (0, 0)
     | _ -> None in
   (* (a positioned box takes its level in the nearest stacking context:
@@ -2787,7 +2883,10 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
   if flow_unit then (o.oprefix <- oprefix_in @ [ unit_base + oseq_in; 0 ]; o.oseq <- 0);
   (* (a stacking context: its place in the tree, what it emits sealed there
      at its end; its order keys under it, as a unit's under its own) *)
-  let ctx_pos = if context && o.dry = 0 then o.oprefix @ [ o.oseq ] else [] in
+  let ctx_pos =
+    if not (context && o.dry = 0) then []
+    else if positioned_box && not flow_unit && st.position <> Absolute && st.position <> Fixed then o.oprefix @ [ unit_base + o.oseq; 0 ]
+    else o.oprefix @ [ o.oseq ] in
   let ctx_prefix = context && o.dry = 0 && not flow_unit in
   if ctx_prefix then (o.oprefix <- ctx_pos; o.oseq <- 0);
   let bg_key = if context && o.dry = 0 then o.zkey @ [ (-2, 0) ] else o.zkey in
@@ -3181,11 +3280,20 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
         its background, it went under the positioned
         boxes before it in the tree, a YouTube Short's video under its
         thumbnail, mynos-9d95) *)
-     round_group ?key:(if context then Some o.zkey else None) o start { rr with rx = rr.rx + rdx; ry = rr.ry + rdy }
+     let key = if context then Some o.zkey else None in
+     keeping_marks ?at:key o start.mi (fun () -> round_group ?key o start { rr with rx = rr.rx + rdx; ry = rr.ry + rdy })
+   | _ -> ());
+  (* clip-path: inset() (CSS Masking 1: the box and all in it cut to the
+     rectangle): what reaches out of it, once its height is known (Gmail's
+     message window: its icons with no room, on a second line it hides) *)
+  (match st.clip_inset with
+   | Some ins when o.dry = 0 ->
+     let i k = px ins.(k) ~of_:(if k = 0 || k = 2 then h else bw) in
+     cut_since o start (bx + rdx + i 3, y + rdy + i 0, bx + rdx + bw - i 1, y + rdy + h - i 2)
    | _ -> ());
   if transformed then begin
     o.clip <- clip_out;
-    group o start st ~bx:(bx + rdx) ~by:(y + rdy) ~bw ~bh:h ~clip:clip_out
+    keeping_marks ~at:o.zkey o start.mi (fun () -> group o start st ~bx:(bx + rdx) ~by:(y + rdy) ~bw ~bh:h ~clip:clip_out)
   end else if transforms st <> [] then begin
     let dx, dy = List.fold_left (fun (dx, dy) f -> match f with
         | Style.Tf_translate (tx, ty) -> (dx + px tx ~of_:bw, dy + px ty ~of_:h)
@@ -3198,6 +3306,7 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
     let kpad = match Option.bind parent (Style.get o.styles) with
       | Some pst -> Array.init 4 (fun k -> int_of_float (Style.border pst k) + px pst.Style.padding.(k) ~of_:cw)
       | None -> Array.make 4 0 in
+    keeping_marks ~at:o.zkey o start.mi @@ fun () ->
     sticky_group o start { kid = n.id; kx = bx; ky = y; kw = bw; kh = h; kins = st.inset;
                            kcb = (match parent with Some p -> p.id | None -> -1); kpad; kcbr = None;
                            kport = sticky_port o n }
@@ -4714,7 +4823,7 @@ and grid_ o (n : Dom.node) (st : Style.t) ~x ~y ~cw ~ch ~depth =
       | Some cst when positioned cst && cst.display <> None_ && not cst.clipped ->
         if st.position <> Static && cst.position = Absolute && o.dry = 0 then begin
           let p = { pn = c; pst = cst; sx = x; sy = y; parea = Some (area cst); pflex = None; pkeep = false;
-                    pkey = (match abs_child_key o n c with Some k -> k | None -> here_key o) } in
+                    pkey = (match abs_child_key o n c with Some k -> k | None -> here_key o); pnum = next_pnum o; pmarked = false } in
           match o.abs with l :: _ -> l := p :: !l | [] -> ()
         end else register_abs o c cst ~x ~y ?pkey:(abs_child_key o n c)
       | _ -> ()) (box_children o n);
@@ -4786,7 +4895,7 @@ and table_columns o (cells, _, ncols, _) ~avail =
   (* (ahead, in the worker domains: the cells' intrinsic widths not known yet) *)
   ahead o (List.filter_map (fun (c, cst, _, _, _, _) ->
       if find_intrinsic o c.Dom.id = None then Some (fun o' -> ignore (intrinsic o' c cst)) else None) cells);
-  let mins = Array.make (max 1 ncols) 0 and maxs = Array.make (max 1 ncols) 0 in
+  let mins = Array.make (max 1 ncols) 0 and maxs = Array.make (max 1 ncols) 0 and kinds = Array.make (max 1 ncols) `Auto in
   let sizes = List.map (fun (c, cst, _, col, cs, _) ->
       let mn, mx = intrinsic o c cst in
       let given = match cst.width, avail with
@@ -4794,6 +4903,12 @@ and table_columns o (cells, _, ncols, _) ~avail =
         | Len (0., pct), Some a -> Some (int_of_float (pct *. float a /. 100.))
         | _ -> None in
       let mx = match given with Some g -> max mn g | None -> mx in
+      (* (a column with a cell of a percentage width, else of a length) *)
+      if cs = 1 && col < ncols then
+        (match cst.width with
+         | Len (_, q) when q <> 0. && avail <> None -> kinds.(col) <- `Percent
+         | Len (_, 0.) when kinds.(col) = `Auto -> kinds.(col) <- `Length
+         | _ -> ());
       (col, cs, mn, mx)) cells in
   List.iter (fun (col, cs, mn, mx) ->
       if cs = 1 && col < ncols then (mins.(col) <- max mins.(col) mn; maxs.(col) <- max maxs.(col) mx)) sizes;
@@ -4813,7 +4928,7 @@ and table_columns o (cells, _, ncols, _) ~avail =
         share maxs have_max mx
       end) sizes;
   Array.iteri (fun i m -> if maxs.(i) < m then maxs.(i) <- m) mins;
-  (mins, maxs)
+  (mins, maxs, kinds)
 
 and table o n st ~x ~y ~cw ~depth = timed "table" (fun () -> table_ o n st ~x ~y ~cw ~depth)
 and table_ o (n : Dom.node) (st : Style.t) ~x ~y ~cw ~depth =
@@ -4827,18 +4942,39 @@ and table_ o (n : Dom.node) (st : Style.t) ~x ~y ~cw ~depth =
   lay_captions above;
   if ncols = 0 then (lay_captions below; !cur_y - y)
   else begin
-    let mins, maxs = table_columns o t ~avail:(Some cw) in
+    let mins, maxs, kinds = table_columns o t ~avail:(Some cw) in
     let avail = cw - sp * (ncols + 1) in
     let sum a = Array.fold_left ( + ) 0 a in
+    (* CSS Tables 3, 10.5.2 (distributing the width to the columns): the
+       room goes first to the columns of a percentage, from their minimum
+       width to their given one, then to those of a length, then to the
+       others, up to their content's; what is left, to the others alone,
+       in proportion to their content (none: to those of a length, else
+       of a percentage). Gmail's message window: its title's column, its
+       buttons' of 60 px, shared it *)
+    let upto l = Array.mapi (fun i mn -> if List.mem kinds.(i) l then maxs.(i) else mn) mins in
+    let between a b =
+      let f = float (avail - sum a) /. float (max 1 (sum b - sum a)) in
+      Array.mapi (fun i v -> v + int_of_float (f *. float (b.(i) - v))) a in
+    let g1 = upto [ `Percent ] in
+    let g2 = upto [ `Percent; `Length ] in
     let widths =
-      if sum maxs <= avail then
-        (* a table wider than its content: the rest to the columns, in proportion *)
-        let extra = avail - sum maxs and total = max 1 (sum maxs) in
-        Array.map (fun m -> m + extra * m / total) maxs
-      else if sum mins >= avail then mins
-      else
-        let f = float (avail - sum mins) /. float (max 1 (sum maxs - sum mins)) in
-        Array.mapi (fun i mn -> mn + int_of_float (f *. float (maxs.(i) - mn))) mins in
+      if sum mins >= avail then mins
+      else if sum g1 >= avail then between mins g1
+      else if sum g2 >= avail then between g1 g2
+      else if sum maxs > avail then between g2 maxs
+      else begin
+        let extra = avail - sum maxs in
+        let share = List.fold_left (fun found k ->
+            if found <> None then found
+            else
+              let t = ref 0 in
+              Array.iteri (fun i m -> if kinds.(i) = k then t := !t + m) maxs;
+              if !t > 0 then Some (k, !t) else None) None [ `Auto; `Length; `Percent ] in
+        match share with
+        | Some (k, total) -> Array.mapi (fun i m -> if kinds.(i) = k then m + extra * m / total else m) maxs
+        | None -> Array.map (fun m -> m + extra / ncols) maxs
+      end in
     let col_x = Array.make (ncols + 1) (x + sp) in
     for i = 1 to ncols do col_x.(i) <- col_x.(i - 1) + widths.(i - 1) + sp done;
     let span_w col cs = col_x.(min ncols (col + cs)) - col_x.(col) - sp in
@@ -5244,7 +5380,7 @@ let rec layout ?(image = fun _ -> None) ?natural ?cache ?changed ?(scroll_of = f
             intrinsics; abs = [ ref [] ]; image;
             natural = (match natural with Some f -> f | None -> fun u -> Option.map natural_of_size (image u)); unsized_ = []; grids_ = []; grid_names = ([], 0, [], 0); caller = None;
             replay; dirty; recorded_ = Hashtbl.create (if cache = None then 1 else 256); sealed_i = []; sealed_h = []; sealed_f = []; scroll_of; scrollers_ = [];
-            zkey = []; zctx = []; zkeys_ = Buf.create (); oprefix = []; oseq = 0; okeys_ = Buf.create (); item_keys = Hashtbl.create 64 } in
+            zkey = []; zctx = []; zkeys_ = Buf.create (); oprefix = []; oseq = 0; absn = 0; okeys_ = Buf.create (); item_keys = Hashtbl.create 64 } in
   ph "prepare";
   let root = Dom.find (fun n -> Dom.is_html n "html") doc in
   let total =
@@ -5275,6 +5411,24 @@ let rec layout ?(image = fun _ -> None) ?natural ?cache ?changed ?(scroll_of = f
              if p.pst.position = Fixed then begin
                let m0 = mark o in
                layout_abs o (0, 0, width, height) p ~depth:1;
+               (* (in a stacking context: painted where its mark is) *)
+               let rec find i = if i >= m0.mi then None else match Buf.get o.items_ i with
+                   | Fill f as it when f.x = p.pn.Dom.id && is_mark it ->
+                     Buf.set o.items_ i (Fill { f with x = 0; y = 0 });
+                     Some (Buf.get o.zkeys_ i, Buf.get o.okeys_ i)
+                   | _ -> find (i + 1) in
+               if p.pmarked then begin
+                 Option.iter (fun (zk, ok) ->
+                     for i = m0.mi to Buf.length o.items_ - 1 do
+                       Buf.set o.zkeys_ i zk; Buf.set o.okeys_ i (ok @ Buf.get o.okeys_ i)
+                     done) (find 0);
+                 let rec find_hit i = if i >= m0.mh then None else
+                     let h = Buf.get o.hits_ i in if h.hnode == p.pn then Some (h.hz, h.ho) else find_hit (i + 1) in
+                 Option.iter (fun (zk, ok) ->
+                     let hits b from = for i = from to Buf.length b - 1 do
+                         let h = Buf.get b i in Buf.set b i { h with hz = zk; ho = ok @ h.ho } done in
+                     hits o.hits_ m0.mh; hits o.frags_ m0.mf) (find_hit 0)
+               end;
                fixed := (m0, mark o) :: !fixed
              end else layout_abs o (0, 0, width, max height total) p ~depth:1) (List.rev pend);
          drain () in
@@ -5728,10 +5882,23 @@ let caret_rect (page : page) (node : Dom.node) off =
     match el with
     | None -> None
     | Some el ->
-      let find arr = Array.fold_left (fun acc h -> match acc with Some _ -> acc | None -> if h.hnode == el && h.hh > 0 then Some h else None) None arr in
-      (match find page.frags, find page.hits with
-       | Some h, _ | None, Some h -> Some (h.hx, h.hy, min h.hh 20)
-       | None, None -> None)
+      let find el arr = Array.fold_left (fun acc h -> match acc with Some _ -> acc | None -> if h.hnode == el && h.hh > 0 then Some h else None) None arr in
+      let box el = match find el page.frags, find el page.hits with
+        | Some h, _ | None, Some h -> Some (h.hx, h.hy, min h.hh 20)
+        | None, None -> None in
+      (* (a line break has no box: where its line is, at its parent's start,
+         a line down for each break just before it; an empty message's, the
+         <br> alone in its paragraph, where Gmail puts the caret) *)
+      match box el with
+      | None when Dom.is_html el "br" ->
+        let rec breaks k (x : Dom.node) = match x.prev with
+          | Some p when Dom.is_html p "br" -> breaks (k + 1) p
+          | Some _ -> None
+          | None -> Some k in
+        (match breaks 0 el, Option.bind el.parent box with
+         | Some k, Some (x, y, h) -> Some (x, y + k * h, h)
+         | _ -> None)
+      | r -> r
 
 (* a text's selected bytes [s, e) as boxes on the page (x, y, w, h): the
    selection's highlight, a box for each of its fragments it covers *)

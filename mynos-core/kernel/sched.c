@@ -81,6 +81,13 @@ uint32_t readyQueueNElem() {
   return pqNElem(&readyQueue);
 }
 
+/* its process is stopped (signal, native 46): ready, it waits in the queue
+   until the process is continued */
+static int stopped(tss_t * t) {
+  process_descriptor_t * p = proc(t->pid);
+  return p && p->stopped;
+}
+
 /* the thread is in the ready queue (a comparison of pointers: a thread
    that ended may have been freed) */
 static int in_ready_queue(tss_t * t) {
@@ -287,13 +294,13 @@ void sched() {
     arch_cpu()->wakee = NULL;
     /* the thread its thread woke first, if still ready and free
        (sched_wake_soon) */
-    if (w && w != oldThread && in_ready_queue(w) && !running_elsewhere(w)) {
+    if (w && w != oldThread && in_ready_queue(w) && !running_elsewhere(w) && !stopped(w)) {
       next = w, n = 0;
       kstat.cpu[arch_cpu()->id].wakee++;
     }
     for (k = 0; k < n; k++) {
       tss_t * t = readyQueueNext();
-      if (t->pid == 0) continue;
+      if (t->pid == 0 || stopped(t)) continue;
       if (t != oldThread && running_elsewhere(t)) continue;
       next = t;
       break;

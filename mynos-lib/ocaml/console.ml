@@ -26,7 +26,7 @@ module Protocol = struct
          the end of the input (Ctrl-D, a hang-up) or when VTIME passes."
         Wire.(field "max" int) Wire.string;
       request 1 "mode"
-        "The input mode: 1 line editing, 2 echo, 4 Ctrl-C is a key (not an \
+        "The input mode: 1 line editing, 2 echo, 4 Ctrl-C and Ctrl-Z are keys (not an \
          interrupt), 8 key releases too (raw mode: ESC [ code ; 1:3 u, or the key's \
          own final), 16 scan codes too (raw mode: ESC [ > code k, set 1, 0xE000 + \
          the grey keys'); vmin and vtime as termios VMIN and VTIME (raw mode)."
@@ -36,7 +36,7 @@ module Protocol = struct
       request 3 "write" "Output, to the screen." Wire.(field "data" string) Wire.unit;
       request 4 "foreground"
         "The program the caller waits for (one of its children; 0: none): Ctrl-C \
-         ends it."
+         ends it and all it started, Ctrl-Z stops them; a stopped one goes on."
         Wire.(field "pid" int) Wire.unit;
       request ~safe:true 5 "size" "The screen: its columns and rows (a terminal window's, as it is now)."
         Wire.unit Wire.(pair (field "cols" int) (field "rows" int));

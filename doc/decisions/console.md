@@ -80,6 +80,16 @@ driver sends SIGINT to the foreground program:
   it. `sh` sees signal 9 (`$?` is 137) and undoes what the program may
   have left on the screen (colours, a hidden cursor, the alternate
   screen).
+- Since 2026-12-07 (mynos-zmy8, mynos-wahb) it ends that program *and all
+  it started*, as SIGINT would (`$?` is 130), and **Ctrl-Z** stops them
+  (native call 46, `signal`; `Jobs` in OCaml). A process group is a
+  process and its descendants: no new kind of object. A script's `sh`
+  names no foreground program of its own (`MYNOS_JOB` in its
+  environment says it is part of a job), so that the script is ended or
+  stopped whole; typed pipes, and the built-ins that may take long
+  (`ping`, `cat`...), run in a `sh` of their own for the same reason. The
+  console keeps a stopped program's input mode, and holds its reads (they
+  would take the shell's keys), until the shell names it again (`fg`).
 - A program that wants Ctrl-C as a key turns interrupts off, as with
   termios: `ISIG` cleared (`CONSOLE_NOSIG`). Editors do; displayd does,
   since it takes every key for the windows (without it, the first Ctrl-C

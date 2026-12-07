@@ -586,6 +586,28 @@ CAMLprim value caml_mynos_kill(value pid)
   return Val_unit;
 }
 
+/* module Jobs: a signal's default action, to a process or to it and all it
+   started */
+CAMLprim value caml_mynos_signal(value pid, value sig, value tree)
+{
+  check("signal", Bool_val(tree) ? mynos_signalTree(Int_val(pid), Int_val(sig))
+                                 : mynos_signal(Int_val(pid), Int_val(sig)));
+  return Val_unit;
+}
+
+/* as caml_mynos_wait, a child's stop told too (WUNTRACED) */
+CAMLprim value caml_mynos_wait_job(value pid)
+{
+  int status = 0, ret;
+  caml_enter_blocking_section();
+  ret = waitpid(Int_val(pid), &status, WUNTRACED);
+  caml_leave_blocking_section();
+  if (ret < 0)
+    mynos_error("wait", errno == ECHILD || errno == EINVAL
+                ? MYNOS_ERR_INVALID : MYNOS_ERR_BROKEN);
+  return Val_int(status);
+}
+
 /* the live processes: (pid, parent, privileges, threads, name) array */
 CAMLprim value caml_mynos_processes(value unit)
 {

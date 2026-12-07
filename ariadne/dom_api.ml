@@ -16,6 +16,11 @@ type geometry = {
   laid_box : Dom.node -> (int * int * int * int) option;
       (* the border box as laid out, before transforms (CSSOM View's
          offset and client sizes); None: the same as box's *)
+  content_box : Dom.node -> int list;
+      (* a ResizeObserver's sizes, as laid out (no transform): the content
+         box's width and height, the padding at its left and top, the
+         border box's width and height; [] for no box, and for an inline
+         box that is not replaced (Resize Observer, 1: none has a size) *)
   viewport : unit -> int * int * int * int;         (* scroll x, y; width, height (no layout) *)
   page_height : unit -> int;                        (* the page's height (a layout) *)
   scroll_info : Dom.node -> int list;               (* a scroll container's: left, top, scrollWidth, scrollHeight, its padding box's width, height; [] *)
@@ -38,7 +43,7 @@ let sheet_debug = ref (Sys.getenv_opt "ARIADNE_DEBUG" <> None)
 let sheet_ins = ref 0 and sheet_dup = ref 0
 let slow_call_log : (string -> unit) ref = ref prerr_endline
 let no_geometry = {
-  box = (fun _ -> None); laid_box = (fun _ -> None); viewport = (fun () -> (0, 0, 0, 0)); page_height = (fun () -> 0); scroll_info = (fun _ -> []); offset_parent = (fun _ -> None);
+  box = (fun _ -> None); laid_box = (fun _ -> None); content_box = (fun _ -> []); viewport = (fun () -> (0, 0, 0, 0)); page_height = (fun () -> 0); scroll_info = (fun _ -> []); offset_parent = (fun _ -> None);
   computed = (fun _ _ -> ""); scroll_to = (fun _ _ -> ());
   element_at = (fun _ _ -> None); caret_at = (fun _ _ -> None); caret_rect = (fun _ _ -> None); media = (fun _ -> false);
 }
@@ -264,6 +269,10 @@ let videos : (int, video) Hashtbl.t = Hashtbl.create 4
 let video_size id =
   Mutex.protect canvas_lock (fun () ->
       match Hashtbl.find_opt videos id with Some v when v.v_w > 0 && v.v_h > 0 -> Some (v.v_w, v.v_h) | _ -> None)
+(* the setScroll under way (the tree held): to a place; a smooth scroll's
+   step, not its end (no snapping); by a distance (scrollBy: snapping goes
+   that way) *)
+let scroll_kind : [ `To | `Passing | `By ] ref = ref `To
 let video_res id = Mutex.protect canvas_lock (fun () -> Option.map (fun v -> v.v_res) (Hashtbl.find_opt videos id))
 
 (* WPT's runner (ARIADNE_TESTDRIVER=1): its testdriver's clicks give the
@@ -1811,10 +1820,24 @@ let rec call_ t op (args : string list) : string list =
      IntersectionObserver's targets: a round trip each was 2000 a second
      on YouTube's watch page) *)
   | "boxes", ns -> List.concat_map (fun n -> let b = box_of t n in string_of_int (List.length b) :: b) ns
+  (* the ResizeObservers' targets, one call for all: each its content_box
+     (zeros for none), then its depth (Resize Observer, 3.4.5: its
+     ancestors in the flat tree), eight numbers with its writing mode (1:
+     vertical) *)
+  | "resizeBoxes", ns ->
+    List.concat_map (fun h ->
+        let n = node t h in
+        let rec depth d (x : Dom.node) = match Nodes.flat_parent x with Some p -> depth (d + 1) p | None -> d in
+        let b = match t.geometry.content_box n with [] -> [ 0; 0; 0; 0; 0; 0 ] | b -> b in
+        let wm = t.geometry.computed n "writing-mode" in
+        let vertical = String.starts_with ~prefix:"vertical" wm || String.starts_with ~prefix:"sideways" wm in
+        List.map string_of_int (b @ [ (if vertical then 1 else 0); depth 0 n ])) ns
   | "pageHeight", [] -> [ string_of_int (t.geometry.page_height ()) ]
   | "scrollInfo", [ n ] -> List.map string_of_int (t.geometry.scroll_info (node t n))
-  | "setScroll", [ n; x; y ] ->
-    t.set_scroll (node t n) (Option.value (int_of_string_opt x) ~default:0) (Option.value (int_of_string_opt y) ~default:0); []
+  | "setScroll", n :: x :: y :: kind ->
+    scroll_kind := (match kind with [ "passing" ] -> `Passing | [ "by" ] -> `By | _ -> `To);
+    Fun.protect ~finally:(fun () -> scroll_kind := `To) (fun () ->
+        t.set_scroll (node t n) (Option.value (int_of_string_opt x) ~default:0) (Option.value (int_of_string_opt y) ~default:0)); []
   | "viewport", [] ->
     let sx, sy, w, h = t.geometry.viewport () in List.map string_of_int [ sx; sy; w; h ]
   | "screenInfo", [] -> let sw, sh, ow, oh = Atomic.get window_info in List.map string_of_int [ sw; sh; ow; oh ]
