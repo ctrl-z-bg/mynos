@@ -13,7 +13,7 @@
  * The virtio sound card (virtio 1.2, 5.14): queue 0 carries control
  * requests (a request the card reads, its answer the card writes), queue
  * 1 the card's events, queue 2 the samples played (txq), queue 3 those
- * recorded (not used). soundd asks for the first output stream that
+ * recorded (rxq). soundd asks for the first output stream that
  * takes 44100 Hz, 16-bit, stereo (PCM_INFO), sets it to VSND_PERIODS
  * periods of VSND_FRAMES (SET_PARAMS), prepares it, and plays: each
  * period is a txq request (the stream's number, the samples; the card
@@ -21,6 +21,11 @@
  * again and offered. START and STOP when sound begins and after a long
  * silence (soundd.c). Control requests are synchronous: soundd's lock
  * is held around them.
+ *
+ * Recording: the first input stream of the same kind, if the card has
+ * one (QEMU's: with streams=2, MIC=1 in run-qemu.sh), set up and prepared
+ * as the output is; its periods are offered on the rxq (the card writes
+ * the samples, then a status), and START and STOP begin and end it.
  */
 
 #include <string.h>
@@ -38,6 +43,7 @@
 #define S_OK             0x8000
 
 #define DIR_OUTPUT  0
+#define DIR_INPUT   1
 #define FMT_S16     5
 #define RATE_44100  6
 #define INFO_SIZE   32                  /* struct virtio_snd_pcm_info */
@@ -46,7 +52,7 @@
 #define PERIOD_BYTES (VSND_FRAMES * 4)
 
 static virtio_dev_t dev;
-static virtq_t ctlq, evq, txq;
+static virtq_t ctlq, evq, txq, rxq;
 static unsigned char * ctl;             /* a request at 0, its answer at 2048 */
 static unsigned long ctl_phys;
 static unsigned char * per;             /* the periods: samples at p * 8192,
@@ -55,8 +61,11 @@ static unsigned char * per;             /* the periods: samples at p * 8192,
 static unsigned long per_phys;
 static unsigned char * ev;              /* the event buffers, 16 bytes each */
 static unsigned long ev_phys;
-static int stream_id;
+static int stream_id, in_id = -1;       /* the output's; the input's, or -1 */
 static int period_of[256];              /* a txq request's period */
+static unsigned char * rec;             /* the input's periods, laid out as per's */
+static unsigned long rec_phys;
+static int rec_of[256];                 /* an rxq request's period */
 static int ev_of[256];
 
 static void put32(unsigned char * p, unsigned int v) { p[0] = v; p[1] = v >> 8; p[2] = v >> 16; p[3] = v >> 24; }
@@ -81,11 +90,38 @@ static int control(unsigned int len, unsigned int alen)
   return -1;
 }
 
-static int pcm_simple(unsigned int code)
+static int pcm_simple(unsigned int code, int id)
 {
   put32(ctl, code);
-  put32(ctl + 4, (unsigned int)stream_id);
+  put32(ctl + 4, (unsigned int)id);
   return control(8, 4) == S_OK ? 0 : -1;
+}
+
+/* a stream's periods (buffer_bytes, period_bytes, features, channels,
+   format, rate), then prepared: 0, or -1 */
+static int pcm_setup(int id)
+{
+  memset(ctl, 0, 24);
+  put32(ctl, R_PCM_SET_PARAMS);
+  put32(ctl + 4, (unsigned int)id);
+  put32(ctl + 8, VSND_PERIODS * PERIOD_BYTES);
+  put32(ctl + 12, PERIOD_BYTES);
+  ctl[20] = 2; ctl[21] = FMT_S16; ctl[22] = RATE_44100;
+  return control(24, 4) == S_OK ? pcm_simple(R_PCM_PREPARE, id) : -1;
+}
+
+/* the first of the card's [n] streams (PCM_INFO's answer) of a direction
+   that takes 44100 Hz, 16-bit, stereo, or -1 */
+static int find_stream(unsigned int n, int dir)
+{
+  unsigned int i;
+  for (i = 0; i < n; i++) {
+    const unsigned char * in = ctl + 2048 + 4 + i * INFO_SIZE;
+    if (in[24] == dir && (get64(in + 8) >> FMT_S16 & 1) && (get64(in + 16) >> RATE_44100 & 1)
+        && in[25] <= 2 && in[26] >= 2)
+      return (int)i;
+  }
+  return -1;
 }
 
 static void offer_event(int e)
@@ -98,12 +134,13 @@ static void offer_event(int e)
 int vsnd_open(char * what, int len, int * irq)
 {
   unsigned int streams, i;
-  int st;
+  int input;
   if (virtio_find(VIRTIO_SOUND, 0, &dev) < 0) return 0;
   if (virtio_start(&dev, 0) < 0 ||
       virtq_setup(&dev, 0, 16, &ctlq) < 0 ||
       virtq_setup(&dev, 1, 16, &evq) < 0 ||
-      virtq_setup(&dev, 2, 16, &txq) < 0)
+      virtq_setup(&dev, 2, 16, &txq) < 0 ||
+      virtq_setup(&dev, 3, 16, &rxq) < 0)
     return -1;
   ctl = virtio_dma(1, &ctl_phys);
   per = virtio_dma(2 * VSND_PERIODS, &per_phys);
@@ -112,7 +149,7 @@ int vsnd_open(char * what, int len, int * irq)
   for (i = 0; i < 8; i++) offer_event((int)i);
   virtio_ready(&dev);
   virtq_kick(&evq);
-  /* its output streams: the first that plays 44100 Hz, 16-bit, stereo */
+  /* its streams: an output, and an input if it has one */
   streams = virtio_config32(&dev, 4);
   if (streams > MAXSTREAMS) streams = MAXSTREAMS;
   put32(ctl, R_PCM_INFO);
@@ -120,30 +157,22 @@ int vsnd_open(char * what, int len, int * irq)
   put32(ctl + 8, streams);
   put32(ctl + 12, INFO_SIZE);
   if (streams == 0 || control(16, 4 + streams * INFO_SIZE) != S_OK) return -1;
-  for (stream_id = -1, i = 0; i < streams && stream_id < 0; i++) {
-    const unsigned char * in = ctl + 2048 + 4 + i * INFO_SIZE;
-    if (in[24] == DIR_OUTPUT && (get64(in + 8) >> FMT_S16 & 1) && (get64(in + 16) >> RATE_44100 & 1)
-        && in[25] <= 2 && in[26] >= 2)
-      stream_id = (int)i;
-  }
-  if (stream_id < 0) return -1;
-  /* its periods (buffer_bytes, period_bytes, features, channels, format,
-     rate), then prepared */
-  memset(ctl, 0, 24);
-  put32(ctl, R_PCM_SET_PARAMS);
-  put32(ctl + 4, (unsigned int)stream_id);
-  put32(ctl + 8, VSND_PERIODS * PERIOD_BYTES);
-  put32(ctl + 12, PERIOD_BYTES);
-  ctl[20] = 2; ctl[21] = FMT_S16; ctl[22] = RATE_44100;
-  if ((st = control(24, 4)) != S_OK || pcm_simple(R_PCM_PREPARE) < 0) return -1;
+  stream_id = find_stream(streams, DIR_OUTPUT);
+  input = find_stream(streams, DIR_INPUT);
+  if (stream_id < 0 || pcm_setup(stream_id) < 0) return -1;
   for (i = 0; i < VSND_PERIODS; i++) put32(per + i * 8192 + 4096, (unsigned int)stream_id);
-  snprintf(what, len, "virtio sound (stream %d of %u)", stream_id, streams);
+  /* (an input that refuses: the card plays all the same) */
+  if (input >= 0 && pcm_setup(input) == 0 && (rec = virtio_dma(2 * VSND_PERIODS, &rec_phys))) {
+    in_id = input;
+    for (i = 0; i < VSND_PERIODS; i++) put32(rec + i * 8192 + 4096, (unsigned int)in_id);
+  }
+  snprintf(what, len, "virtio sound (stream %d of %u%s)", stream_id, streams, in_id >= 0 ? ", a microphone" : "");
   *irq = dev.irq;
   return 1;
 }
 
-int vsnd_start(void) { return pcm_simple(R_PCM_START); }
-int vsnd_stop(void) { return pcm_simple(R_PCM_STOP); }
+int vsnd_start(void) { return pcm_simple(R_PCM_START, stream_id); }
+int vsnd_stop(void) { return pcm_simple(R_PCM_STOP, stream_id); }
 
 short * vsnd_period(int p) { return (short *)(per + p * 8192); }
 
@@ -163,6 +192,36 @@ int vsnd_played(void)
 {
   int id = virtq_get(&txq, NULL);
   return id < 0 ? -1 : period_of[id];
+}
+
+int vsnd_has_input(void) { return in_id >= 0; }
+int vsnd_rec_start(void) { return in_id < 0 ? -1 : pcm_simple(R_PCM_START, in_id); }
+int vsnd_rec_stop(void) { return in_id < 0 ? -1 : pcm_simple(R_PCM_STOP, in_id); }
+
+const short * vsnd_rec_period(int p) { return (const short *)(rec + p * 8192); }
+
+void vsnd_rec_offer(int p)
+{
+  virtq_buf_t b[3];
+  int id;
+  b[0].phys = rec_phys + p * 8192 + 4096; b[0].len = 4; b[0].write = 0;       /* the stream */
+  b[1].phys = rec_phys + p * 8192; b[1].len = PERIOD_BYTES; b[1].write = 1;   /* the samples */
+  b[2].phys = rec_phys + p * 8192 + 4096 + 64; b[2].len = 8; b[2].write = 1;  /* its status */
+  if ((id = virtq_add(&rxq, b, 3)) < 0) return;
+  rec_of[id] = p;
+  virtq_kick(&rxq);
+}
+
+int vsnd_recorded(int * frames)
+{
+  unsigned int len = 0;
+  int id = in_id < 0 ? -1 : virtq_get(&rxq, &len), p;
+  if (id < 0) return -1;
+  p = rec_of[id];
+  /* (what the card wrote: the samples and the status) */
+  *frames = get32(rec + p * 8192 + 4096 + 64) != S_OK || len < 8 ? 0 : (int)((len - 8) / 4);
+  if (*frames > VSND_FRAMES) *frames = VSND_FRAMES;
+  return p;
 }
 
 void vsnd_ack(void)

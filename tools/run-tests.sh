@@ -1223,6 +1223,15 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
 fi
 }
 
+sec_record() {
+# recording (mynos-o7p): the virtio sound card's microphone, a tone of a
+# PulseAudio server's own (the test container has it; not on a host
+# without one, nor the i386, whose card is a Sound Blaster)
+if [ -f record/record.byte ] && command -v pulseaudio >/dev/null 2>&1 && [ "${ARCH:-i386}" != i386 ]; then
+    tests/sound/record-check.sh >> "$part" 2>&1 || true
+fi
+}
+
 sec_ipc_pair() {
 # typed IPC between machines: finding and pairing them (mynos-3vfk.5), two
 # boots at once (lane h) on one segment (QEMU's -netdev socket,mcast;
@@ -2081,7 +2090,7 @@ for lane in ${LANES:-$lanes_all}; do
             e) timed sec_net; timed sec_seventh_a ;;
             f) timed sec_seventh_b ;;
             g) timed sec_seventh_c ;;
-            h) timed sec_seventh_d; timed sec_ipc_pair ;;
+            h) timed sec_seventh_d; timed sec_ipc_pair; timed sec_record ;;
             # (j, three emulated boots more, starts once the short lanes
             # are done: at the start, with all of them, the machine was so
             # loaded that other lanes' timed checks failed; it still ends
@@ -2413,6 +2422,9 @@ if [ -f system/ramdisk.dsk ]; then
     expect "vtest: a picture before play"             # (paused, its first picture shown)
     expect "vtest: the picture kept in a new ring"    # (paused, a ring of a resized box)
     expect "vtest: in step"
+    if command -v pulseaudio >/dev/null 2>&1 && [ "${ARCH:-i386}" != i386 ]; then
+        expect "record-check: ok"
+    fi
     if [ -n "$pc" ] || [ -n "$vsound" ]; then        # (a Pi's: none yet)
     if [ -n "$vsound" ]; then
         expect "soundd: virtio sound (stream 0 of"

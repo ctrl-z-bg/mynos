@@ -55,6 +55,7 @@
 #   orpheus/orpheus.byte             Orpheus, the media player (doc/decisions/media.md): the package orpheus
 #   log/log.byte                     the kernel's log
 #   play/play.byte                   sound: media files, tones (mediad, soundd)
+#   record/record.byte               the microphone into a WAV file (soundd)
 #   services/media/mediad            media: MP3, Vorbis, Opus, FLAC, AAC, WAV
 #   screenshot/screenshot.byte       the graphical session's screen into a PNG
 #   vncd/vncd.byte                   the screen over VNC (RFB), for ssh -L
@@ -136,6 +137,7 @@ make -C trace
 make -C fetch
 make -C log
 make -C play
+make -C record
 make -C screenshot
 make -C vncd
 make -C services/llm

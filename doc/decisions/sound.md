@@ -114,7 +114,7 @@ oldest of them.
 ## Not now
 
 The Game Boy's sound in camlboy (CAMLBOY does not emulate it); a shared
-buffer instead of copied samples; recording (the SB16 can). A Pi 3's HDMI
+buffer instead of copied samples. A Pi 3's HDMI
 (other addresses, its clocks read from the PLL) and the Pi 4's analogue
 jack (PWM); 48 kHz.
 
@@ -144,3 +144,34 @@ mixed and its position stays, so what its ring holds is heard when it
 plays again, not after the pause. mediad also opens a stream paused and
 lets it play once its ring holds a quarter of a second.
 
+### 8. Recording (mynos-o7p, 2026-12-07)
+
+- **The card:** the virtio one's input stream (`vsnd.c`: its receive
+  queue), at 44100 Hz, 16-bit, stereo. QEMU has it on every architecture,
+  so no driver for another card (the issue's first idea: ES1370, AC97).
+  The Sound Blaster's input is left out: it shares the card's DMA
+  channels with what plays. A Raspberry Pi has no microphone input: a
+  USB one, mynos-7xhb.
+- **The protocol:** three requests more in `sound/1`. `input` says what
+  the card records at (0 channels: nothing to record with) and which
+  process records now (0: none). `record` opens the recording, at a rate
+  of its own, resampled as the mix does; `read` waits for that many
+  frames and gives them. `stop` (or `close`) ends it.
+- **Copied samples,** in `read`'s reply: 176 KB a second. No ring shared
+  with the program as `open_shared`'s, until a measure asks for one.
+- **A slow program:** soundd holds its last two seconds; older ones go,
+  and `read` says how many frames were lost before those it gives.
+- **Who may record:** one program at a time (another is refused, told
+  which one records), so that "who hears me" has one answer, which
+  `input` gives to anyone who asks: the desktop's sign. Every program of
+  the machine may ask, as it may read the disk: permission per site is
+  the browser's (mynos-3a9g.116.1).
+- **The microphone is on only meanwhile:** the card's input starts with
+  the recording and stops with it, or with its program's end (seen within
+  a second). The first period after a start is thrown away: it may hold
+  what the card had heard before.
+- **The host's side:** QEMU gives a guest the host's own microphone, so
+  only when asked: `MIC=1` (which chooses the virtio card on the x86-64).
+  Without it the card has no input stream.
+- **The command:** `record FILE.wav [SECONDS]`; the file's header is kept
+  right as it goes, so one interrupted still plays.
