@@ -1230,6 +1230,36 @@ let stacking () =
   check "stacking: a context of z-index 0 in a rounded box of the flow, over an earlier positioned box"
     (order d [ "#ff0000"; "#0000ff" ])
 
+(* ::before and ::after of a flex or grid container: its first and last
+   items (CSS Flexbox 4, CSS Grid 6: generated boxes are children as any),
+   blockified; positioned ones placed as its children (Gmail's stars,
+   checkboxes, its buttons' icons) *)
+let generated_items () =
+  let lay ?(css = "") body =
+    let doc = Html.parse (Printf.sprintf {|<style>body{margin:0;font-size:14px;line-height:20px}.c{display:flex;width:200px;height:20px}
+      .b::before{content:"";width:20px;height:20px;background:#ff0000}.a::after{content:"";width:30px;height:20px;background:#0000ff}
+      i{display:block;width:40px;height:20px;background:#00ff00}%s</style>%s|} css body) in
+    let sheets = List.concat_map (function
+        | Style.Inline_sheet (t, media) -> [ Style.parse_sheet ?media t ]
+        | Style.Linked _ | Style.Linked_text _ -> []) (Style.sources doc) in
+    Layout.dump ~deep:true (Layout.layout ~width:800 ~height:600 (Style.compute ~width:800 ~height:600 sheets doc) doc) in
+  let has d what = let n = String.length what in
+    let rec find i = i + n <= String.length d && (String.sub d i n = what || find (i + 1)) in find 0 in
+  let check name d l = let ok = List.for_all (has d) l in
+    if not ok then print_string d; check ("generated items: " ^ name) ok in
+  check "a flex container's ::before first, ::after last" (lay "<div class='c b a'><i></i></div>")
+    [ "fill 0,0 20x20 #ff0000"; "fill 20,0 40x20 #00ff00"; "fill 60,0 30x20 #0000ff" ];
+  check "with no other child (an icon's button)" (lay "<div class='c b' style='justify-content:center'></div>") [ "fill 90,0 20x20 #ff0000" ];
+  check "an inline-flex's width with it" (lay "<span class=b style='display:inline-flex;background:#eeeeee'><i></i></span>") [ "fill 0,0 60x20 #eeeeee"; "fill 0,0 20x20 #ff0000" ];
+  check "order" (lay ~css:".b::before{order:1}" "<div class='c b'><i></i></div>") [ "fill 0,0 40x20 #00ff00"; "fill 40,0 20x20 #ff0000" ];
+  check "a grid container's" (lay "<div class='b a' style='display:grid;grid-template-columns:50px 50px 50px'><i></i></div>")
+    [ "fill 0,0 20x20 #ff0000"; "fill 50,0 40x20 #00ff00"; "fill 100,0 30x20 #0000ff" ];
+  check "a positioned one, over its container" (lay ~css:".b::before{position:absolute;left:5px;top:3px}" "<div class='c b' style='position:relative'><i></i></div>")
+    [ "fill 0,0 40x20 #00ff00"; "fill 5,3 20x20 #ff0000" ];
+  check "a positioned one in a grid" (lay ~css:".b::before{position:absolute;left:5px;top:3px}" "<div class=b style='display:grid;position:relative'><i></i></div>")
+    [ "fill 0,0 40x20 #00ff00"; "fill 5,3 20x20 #ff0000" ];
+  check "text in it" (lay ~css:".t::before{content:'>>'}" "<div class='c t'><i></i></div>") [ ">>"; "#00ff00" ]
+
 (* white-space: nowrap (CSS Text 3, 3 and 5: no soft wrap opportunity, so
    none by overflow-wrap either): each box one line, 20 high, as Chrome's *)
 let nowrap () =
@@ -1526,6 +1556,7 @@ let () =
     cookies ();
     stacking ();
     nowrap ();
+    generated_items ();
     svg ();
     generated ();
     deep ();

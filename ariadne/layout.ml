@@ -1687,6 +1687,15 @@ let replaced o (n : Dom.node) (st : Style.t) ~cw =
     | _ -> None
   else None
 
+(* an element's ::before's or ::after's box, its style where its node's is
+   looked for (the cascade put it there) *)
+let generated_node o (n : Dom.node) which ps text =
+  let b = Dom.generated_box n which text in
+  (match Hashtbl.find_opt o.styles.Style.table b.id with
+   | Some s when s == ps -> ()
+   | _ -> Hashtbl.replace o.styles.Style.table b.id ps);
+  b
+
 (* the pieces of a container's content: its inline descendants flattened
    (a loop: Dom.walk), its block-level, floating and positioned ones as
    boxes to lay out *)
@@ -1715,8 +1724,7 @@ and pieces_ o (container : Dom.node) ~cw ~depth =
       if not boxed then
         add (P_text (text, ps, top_link (), (match !bgs with b :: _ -> b | [] -> Argb.transparent), dy (), Some n, None))
       else begin
-        let b = Dom.generated_box n which text in
-        Hashtbl.replace o.styles.Style.table b.id ps;
+        let b = generated_node o n which ps text in
         if positioned ps then add (P_abs (b, ps))
         else if ps.float_ <> "none" then add (P_float (b, ps))
         else if block_level ps.display then add (P_block (b, ps))
@@ -2179,6 +2187,17 @@ let at_least k (n : Dom.node) =
        | _ -> ()) n
    with Exit -> ());
   !c >= k
+
+(* a flex or grid container's children, its ::before's box first, its
+   ::after's last (CSS Pseudo-Elements 4: as if its children; CSS Flexbox
+   4: items as any) *)
+let box_children o (n : Dom.node) =
+  let generated which = match Style.pseudo o.styles n which with
+    | Some (ps, text) -> [ generated_node o n which ps text ]
+    | None -> [] in
+  match generated "before", generated "after" with
+  | [], [] -> Nodes.flat_children n
+  | b, a -> b @ Nodes.flat_children n @ a
 
 (* measurements a container is about to make, made before in the worker
    domains: in a few copies, each a share of them, their caches the
@@ -3538,7 +3557,7 @@ and flex_items o (n : Dom.node) =
     | Element _ ->
       (match Style.get o.styles c with
        | Some cst when cst.display <> None_ && not cst.clipped && not (positioned cst) ->
-         if cst.display = Contents then List.iter add (Nodes.flat_children c)
+         if cst.display = Contents then List.iter add (box_children o c)
          else items := Item (c, cst) :: !items
        | _ -> ())
     | Text { data } when String.exists (fun ch -> not (is_ws ch)) data ->
@@ -3546,7 +3565,7 @@ and flex_items o (n : Dom.node) =
        | Some st -> items := Txt (data, st) :: !items
        | None -> ())
     | _ -> () in
-  List.iter add (Nodes.flat_children n);
+  List.iter add (box_children o n);
   let items = List.rev !items in
   let keyed = List.mapi (fun i it -> ((match it with Item (_, s) -> s.order | Txt _ -> 0), i, it)) items in
   List.map (fun (_, _, it) -> it) (List.stable_sort (fun (a, i, _) (b, j, _) -> compare (a, i) (b, j)) keyed)
@@ -3943,7 +3962,7 @@ and flex_ o (n : Dom.node) (st : Style.t) ~x ~y ~cw ~ch ~depth =
         register_abs o c cst ~x ~y ?pkey:(abs_child_key o n c)
           ~pflex:{ fcolumn = column; freverse = reverse; fwrap_rev = st.wrap_reverse; fjustify = st.justify;
                    falign = a; fw = cw; fh = height }
-      | _ -> ()) (Nodes.flat_children n);
+      | _ -> ()) (box_children o n);
   height
 
 (* a flex or grid container's absolutely positioned child, registered once
@@ -3953,13 +3972,13 @@ and flex_ o (n : Dom.node) (st : Style.t) ~x ~y ~cw ~ch ~depth =
 and abs_child_key o (n : Dom.node) (c : Dom.node) =
   let rec after = function
     | [] -> None
-    | (x : Dom.node) :: rest when x == c ->
+    | (x : Dom.node) :: rest when x.id = c.id ->
       let rec first = function
         | [] -> None
         | (y : Dom.node) :: r -> (match Hashtbl.find_opt o.item_keys y.Dom.id with Some k -> Some k | None -> first r) in
       first rest
     | _ :: rest -> after rest in
-  after (Nodes.flat_children n)
+  after (box_children o n)
 
 (* ---- grid: CSS Grid Layout's algorithm. The explicit grid (§7: track
    lists with their line names, auto repetitions, areas), placement (§8:
@@ -4595,7 +4614,7 @@ and grid_ o (n : Dom.node) (st : Style.t) ~x ~y ~cw ~ch ~depth =
                     pkey = (match abs_child_key o n c with Some k -> k | None -> here_key o) } in
           match o.abs with l :: _ -> l := p :: !l | [] -> ()
         end else register_abs o c cst ~x ~y ?pkey:(abs_child_key o n c)
-      | _ -> ()) (Nodes.flat_children n);
+      | _ -> ()) (box_children o n);
   (if o.dry = 0 then
      let cnames, coff, rnames, roff = gnames in
      let serialize sizes names off =
