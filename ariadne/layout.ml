@@ -3491,10 +3491,12 @@ and inline_layout o ~bfc (container : Style.t) atoms ~x ~y ~w ~depth =
        | _ ->
          let aw = atom_width a in
          let av = avail () in
-         if !line = [] && aw > av && max 0 av < w && bfc.floats <> [] then begin
+         if !line = [] && aw > av && max 0 av < w && bfc.floats <> []
+            && (match a.kind with Word _ -> wraps a.st | _ -> wraps container) then begin
            (* too narrow beside the floats: below the nearest one (if there
-              is more room there: none in a box of no width, Gmail's
-              snippets beside their floated dash, its rows twice as high) *)
+              is more room there, and the text wraps: one that does not
+              stays beside them, past the edge, as in Chrome: Gmail's
+              snippets and their floated dash, its rows twice as high) *)
            (match next_bottom bfc !y with Some b -> y := b; place_all atoms
                                         | None -> line := [ a ]; lx := aw; place_all rest)
          end else if !line <> [] && !lx + aw > av && a.kind <> Space then begin

@@ -1256,6 +1256,7 @@ let nowrap () =
      | l -> List.iter print_endline l; false);
   one_line "inline-blocks side by side, no space between" "<div style='width:50px'><i></i><i></i><i></i></div>";
   one_line "no width left beside a float (Gmail's snippets)" "<div class=e style='width:0'><b>-</b> aaaa bbbb</div>";
+  one_line "a little width left beside a float" "<div class=e style='width:12px'><b>-</b> aaaa bbbb</div>";
   (* (a flex item's automatic minimum: all its inline-blocks' line) *)
   let p = lay "<div class=f><div><i></i><i></i><i></i></div><div style='background:#ff0000'>x</div></div>" in
   check "nowrap: the min-content width of inline-blocks side by side, their sum"
