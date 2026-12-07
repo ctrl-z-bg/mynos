@@ -14600,7 +14600,7 @@ let source = {js|
     get appName() { return "Netscape"; }
     // (the HTML Standard's navigator compatibility mode: Gecko's, as the
     // User-Agent's tokens say: appVersion, productSub, oscpu)
-    get appVersion() { return "5.0 (X11)"; }
+    get appVersion() { return "5.0 (MyNOS)"; }
     get product() { return "Gecko"; }
     get productSub() { return "20100101"; }
     get vendor() { return ""; }
