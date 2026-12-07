@@ -127,3 +127,20 @@ val to_json : recording -> string
 (** The Chrome trace event format (Perfetto, chrome://tracing): a track
     per process, calls as boxes on the client's and the server's, arrows
     from request to handling, spawns and exits as instants. *)
+
+(** {2 For recordings of several machines} (module Tracing) *)
+
+val json_events : ?machine:string -> ?pid_base:int -> recording -> (string -> unit) -> unit
+(** The events of {!to_json}, one JSON object each, given to the
+    function: for a recording among others, its processes named
+    ["pc: fatfs(7)"], their pids moved by [pid_base] (a machine's
+    processes sorted together), its marks on their process's track. *)
+
+val json_document : ((string -> unit) -> unit) -> string
+(** A document of the events the function gives. *)
+
+val is_bridge_mark : string -> bool
+(** A mark of the IPC bridge ([ipcd]): ["bridge >pc q12.3"], a message
+    sent to another machine, the 3rd on the bridge's channel 12 from the
+    importing side ([q]; [r] from the exporting side); ["bridge <..."],
+    one received. Shown as a short box, which Tracing's arrows join. *)

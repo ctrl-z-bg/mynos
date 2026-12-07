@@ -1388,8 +1388,8 @@ window.
 **Syntax**
 
 ```
-trace [-o FILE] COMMAND...
-trace -s SECONDS [-o FILE]
+trace [-m MACHINES] [-o FILE] COMMAND...
+trace [-m MACHINES] -s SECONDS [-o FILE]
 trace show FILE
 trace calls FILE
 trace json FILE OUT
@@ -1402,7 +1402,11 @@ every message, process and interrupt meanwhile, saves the recording
 (`/tmp/last.trace`, or `-o FILE`) and prints the calls. `-s` records the
 whole system for some seconds. `show` prints a recording's events,
 `calls` its calls, nested, with their durations and marks; `json` writes
-it for Perfetto. One recording at a time.
+it for Perfetto. One recording at a time. `-m pc,pi400` records those
+machines too (their `traced`, imported as `pc/trace`) and joins the
+recordings into one: each machine's clock placed on this one's, the
+messages between them joined (22.8); `show`, `calls` and `json` take
+such a file as well.
 
 **Examples**
 
@@ -1411,9 +1415,31 @@ trace cat /disk/hello.txt
 trace -o /tmp/h.trc ls /disk
 trace calls /tmp/agent.trc
 trace json /tmp/h.trc /disk/h.json
+trace -m pc -o /disk/both.trace agent -d "what is in pc's /disk?"
 ```
 
-**See also** RECORDINGS, SYSTEM; chapter 11, 11.2.
+**See also** RECORDINGS, SYSTEM, TRACED; chapter 11, 11.2, 22.8.
+
+---
+
+### TRACED
+
+**Purpose** Lets other machines record this one.
+
+**Syntax** `traced &`
+
+**Type** Program (`/traced.byte`): a service, `trace` (protocol
+`trace/1`, module `Tracing`).
+
+**Description** Serves this machine's recorder: `start` (for at most so
+many seconds), `stop`, and the events recorded, in pieces. `trace -m`
+calls it from another machine through the IPC bridge, once
+`/disk/ipc/exports` exports it (`trace full pi400`) and that machine
+imported it (`ipc import pc trace`). One recording at a time; it ends by
+itself when its time is over (an hour at most) and keeps 16 MB of
+events. A machine that proved no key may not record. Started by hand.
+
+**See also** IPC, TRACE; 22.8.
 
 ---
 

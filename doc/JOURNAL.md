@@ -4653,3 +4653,39 @@ lease, which Events and Status would.
 
 **Lesson.** A pixel check states where a thing is, not how much of a
 colour the screen holds: other windows share the palette.
+
+## 2026-12-07 — Two machines' recordings joined: the id is a count, the clock a bound
+
+**Symptom.** None: a design. The agents hand tasks across machines
+(mynos-hhmr.9–.12), and each machine's recorder saw only its half: on
+one, a call to `ipcd`; on the other, `ipcd` calling `agentd`. Nothing
+said which message on one was which on the other, and the two
+recordings counted time from different starts on different clocks.
+
+**Diagnosis.** Distributed tracing (OpenTelemetry) puts a trace id in
+every request and relies on synchronized clocks. Neither fits MyNOS's
+bridge: it carries a service's typed bytes unchanged (a field added
+would change what the service reads, or need a new frame kind for every
+message), and the machines' clocks are each one's time-stamp counter,
+from its own boot.
+
+**Cause.** What identifies a message across the bridge was already
+there: one link per pair of machines keeps each channel's messages in
+order, and the importing side numbers the channels. So the n-th message
+sent on channel c is the n-th received on channel c on the other side.
+
+**Fix.** `ipcd` counts, per link and channel, the messages it sends and
+receives (inside the link's write lock, so that the count follows the
+order on the wire) and marks each one while the machine is recorded:
+`bridge >pc q12.3` sent, `bridge <pi400 q12.3` received. `Tracing`
+joins the marks with the same channel and count. For the clocks: the
+other machine's recording began between two marks of the first one
+(`trace: start pc`, `trace: started pc`), a hard bound; and every joined
+message is another (received after sent), as NTP's four timestamps.
+Each machine is put in the middle of the bounds it has. In QEMU, on lane
+h, two machines: placed give or take about 0.24 s, every message
+received after it was sent.
+
+**Lesson.** Before adding an id to a protocol, look at what the
+transport already orders: a count on an ordered channel is an id both
+ends compute without telling each other.

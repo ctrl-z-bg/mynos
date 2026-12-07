@@ -217,6 +217,10 @@ let ask_owner j what =
 
 let run j machine =
   let add e = with_lock (fun () -> Dynarray.add_last j.events e) in
+  (* for a recording of the machines (trace -m): where a task starts and
+     ends, on its thread *)
+  Tracer.mark (Printf.sprintf "task %d for %s: %s" j.jid j.asker
+                 (String.map (fun c -> if c < ' ' then ' ' else c) j.task.goal));
   (match
      (* it may hand parts on in turn: a call for offers, a delegation,
         within what its budget has left (in tokens) *)
@@ -253,6 +257,7 @@ let run j machine =
    | exception Cancelled -> add (Agents.Note "cancelled"); j.state <- Agents.Cancelled
    | exception (Failure m | Ipc.Remote_error (_, m)) -> add (Agents.Note m); j.state <- Agents.Stopped
    | exception e -> add (Agents.Note (Printexc.to_string e)); j.state <- Agents.Stopped);
+  Tracer.mark (Printf.sprintf "task %d %s" j.jid (Agents.state_name j.state));
   log "task %d (%s): %s" j.jid j.asker (Agents.state_name j.state)
 
 (* a task taken: [held], the offer it was given against (already counted

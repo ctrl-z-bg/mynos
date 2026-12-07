@@ -607,3 +607,11 @@ A click on a task, or on an item of the board, shows it whole at the
 bottom. The window only reads (cards, task lists, the board's
 changes): watching a task does not keep it alive. `agents.byte --once`
 prints the same, once, as text.
+
+The window shows what the agents did; to see how, every message between
+the machines and every call each one made for a task, record them
+together: `trace -m pc,pi400` on the machine that gives the task, with
+`traced` on the others (22.8). In Perfetto each machine's processes come
+together, an arrow joins every message between them, and the marks show
+each task's start and end (`agentd`) and each model call and tool (the
+agent).
