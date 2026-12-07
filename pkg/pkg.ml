@@ -296,6 +296,14 @@ let compile dir sources libs target =
         Sys.remove (Filename.concat dir f)) (Sys.readdir dir);
   if status <> Mynos.Exited 0 then fail "ocamlc could not compile the sources"
 
+(* why [installed name] is None: the installed file's error, or what it
+   holds *)
+let why_not_installed name =
+  let f = Printf.sprintf "%s/%s/installed" root name in
+  match read f with
+  | s -> Printf.sprintf "%s holds %S" f s
+  | exception Sys_error e -> e
+
 (* {1 Native code: pkg optimize}
 
    A package's programs compiled from its sources (src/, as installed)
@@ -355,7 +363,7 @@ let point_commands m prog =
   List.iter (fun c -> write (Filename.concat bin c) (Printf.sprintf "#!%s\n" prog)) m.commands
 
 let optimize name =
-  if installed name = None then fail "%s: not installed" name;
+  if installed name = None then fail "%s: not installed (%s)" name (why_not_installed name);
   if not (Sys.file_exists ocamlopt) then
     fail "no native compiler here (%s: a Raspberry Pi's card made with TOOLCHAIN=1; \
           on x86-64, tools/toolchain-to-disk.sh; none on the i386)" ocamlopt;
@@ -377,7 +385,7 @@ let optimize name =
     (String.concat " " (List.map (fun p -> Filename.concat bin (native_file p)) m.progs))
 
 let unoptimize name =
-  if installed name = None then fail "%s: not installed" name;
+  if installed name = None then fail "%s: not installed (%s)" name (why_not_installed name);
   Option.iter (fun m ->
       List.iter (fun p ->
           let f = Filename.concat bin (native_file p) in
