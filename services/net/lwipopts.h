@@ -56,6 +56,8 @@
 #define TCP_SND_BUF             (8 * TCP_MSS)
 #define TCP_SND_QUEUELEN        (4 * TCP_SND_BUF / TCP_MSS)
 #define TCP_LISTEN_BACKLOG      1
+/* a listening socket's SOF_REUSEADDR (netd's do_listen, mynos-sybv) */
+#define SO_REUSE                1
 
 /* TLS: altcp (TCP, or TLS over TCP) with mbedTLS; mbedTLS's memory from
    malloc */

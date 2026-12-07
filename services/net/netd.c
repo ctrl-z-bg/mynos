@@ -1005,22 +1005,34 @@ static void do_connect_tls(int ch, const char * host, long long port, int h2) {
   else if (e != ERR_INPROGRESS) { s->state = S_FREE; reply_error(ch, "cannot resolve"); }
 }
 
+/* every server's port is taken with SOF_REUSEADDR, as servers do elsewhere
+   (mynos-sybv): its last connections (TIME_WAIT, two minutes; or still
+   open) do not keep it from a server started again. They have the option
+   too, from the socket that accepted them. A port that someone listens on
+   is refused by altcp_listen then, no longer by altcp_bind */
 static void do_listen(int ch, long long port) {
   struct altcp_pcb * pcb, * lpcb;
+  struct tcp_pcb * tpcb;
   struct sock * s;
   int id;
   err_t e;
   if (port <= 0 || port > 65535) { reply_error(ch, "bad port"); return; }
   if ((id = alloc_sock()) < 0) { reply_error(ch, "too many sockets"); return; }
-  if ((pcb = altcp_tcp_new()) == NULL) { reply_error(ch, "out of memory"); return; }
+  if ((tpcb = tcp_new()) == NULL) { reply_error(ch, "out of memory"); return; }
+  ip_set_option(tpcb, SOF_REUSEADDR);
+  if ((pcb = altcp_tcp_wrap(tpcb)) == NULL) {
+    tcp_close(tpcb);
+    reply_error(ch, "out of memory");
+    return;
+  }
   if ((e = altcp_bind(pcb, IP_ANY_TYPE, (u16_t)port)) != ERR_OK) {
     altcp_close(pcb);
     reply_error(ch, err_text(e));
     return;
   }
-  if ((lpcb = altcp_listen(pcb)) == NULL) {
+  if ((lpcb = altcp_listen_with_backlog_and_err(pcb, TCP_DEFAULT_LISTEN_BACKLOG, &e)) == NULL) {
     altcp_close(pcb);
-    reply_error(ch, "out of memory");
+    reply_error(ch, err_text(e));
     return;
   }
   s = &socks[id];
