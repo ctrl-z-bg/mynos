@@ -551,7 +551,7 @@ static struct window * find(int id)
 #define C_MENU       0xF4F6F8
 #define C_MENU_TEXT  0x1A2228
 
-struct menu_item { const char * label; const char * program; };
+struct menu_item { const char * label; const char * program; const char * arg; };
 static const struct menu_item menu[] = {
   { "Terminal", "/terminal.byte" },
   { "Welcome", "/welcome.byte" },
@@ -571,6 +571,7 @@ static const struct menu_item menu[] = {
   { "Agents", "/agents.byte" },
   { NULL, NULL },
   { "Exit", NULL },
+  { "Reboot", "/shutdown.byte", "-r" },
   { "Shut down", "/shutdown.byte" },
 };
 #define NMENU ((int)(sizeof menu / sizeof menu[0]))
@@ -1635,10 +1636,11 @@ static int window_at(int x, int y)
 
 /* ---- the session ---- */
 
-static void spawn_program(const char * path)
+/* arg: its argument, or NULL */
+static void spawn_program(const char * path, const char * arg)
 {
   static char * envp[] = { "PATH=/disk/bin:/", "HOME=/disk", "OCAMLLIB=/", NULL };
-  char * argv[] = { "ocamlrun", (char *)path, NULL };
+  char * argv[] = { "ocamlrun", (char *)path, (char *)arg, NULL };
   if (mynos_spawnPriv("/ocamlrun", argv, envp, 0) < 0)
     mynos_log("displayd: cannot start %s\n", path);
 }
@@ -1861,7 +1863,7 @@ static void pointer_to(int x, int y, int buttons)
         y < NP_BTN_Y + NP_BTN_H) {                 /* Wi-Fi networks...: its window */
       net_open = 0;
       NET_CHANGED();
-      spawn_program("/wifi_window.byte");
+      spawn_program("/wifi_window.byte", NULL);
       return;
     }
     if (x >= NP_X && x < NP_X + NP_W && y >= TOP && y < TOP + NP_HEIGHT) return;
@@ -1905,7 +1907,7 @@ static void pointer_to(int x, int y, int buttons)
       compose(MENU_X, TOP, MENU_X + MENU_W, TOP + NMENU * MENU_ITEM + 10);
       if (x >= MENU_X && x < MENU_X + MENU_W && y >= TOP + 4 && i >= 0 && i < NMENU &&
 	  menu[i].label) {
-	if (menu[i].program) spawn_program(menu[i].program);
+	if (menu[i].program) spawn_program(menu[i].program, menu[i].arg);
 	else end_session();
 	return;
       }

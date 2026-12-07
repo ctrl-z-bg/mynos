@@ -1,7 +1,10 @@
 (** The ULA's picture: 256 x 192 pixels and their attributes (ink, paper,
     BRIGHT, FLASH), inside a border of 32 x 24 whose colour is followed
-    line by line through the frame. Drawn once a frame, from memory: no
-    effects within a line (none of the 48K's contention either). *)
+    line by line through the frame. The picture is composed as the beam
+    fetches it, two cells every 8 T-states of a line's first 128: a write
+    to the screen first draws the cells fetched since the last one, so a
+    picture changed while the beam passes it tears as on the real machine
+    (not the 48K's contention, nor effects within 8 pixels). *)
 
 type t
 
@@ -17,16 +20,42 @@ val set_border : t -> tstate:int -> int -> unit
 (** A write to port 0xFE: the border's colour from this T-state of the
     frame. *)
 
-val frame_done : t -> unit
-(** A frame's end: its border's changes become those [render] shows. *)
+val catch_up : t -> Bytes.t -> base:int -> flash:bool -> tstate:int -> unit
+(** Before a write to the screen at T-state [tstate] of the frame (or a
+    change of the screen shown): the cells the beam fetched since the last
+    call drawn from the screen at [base] of the memory (0x4000 in the 64
+    KB; a 128K's other screen, bank 7, at 0 of its own), the attributes
+    0x1800 after. *)
+
+val restart : t -> Bytes.t -> base:int -> flash:bool -> tstate:int -> unit
+(** A frame begun again at [tstate] (a state loaded): the cells before it
+    drawn from the memory now. *)
+
+val floating : t -> Bytes.t -> base:int -> tstate:int -> int
+(** The floating bus: the byte the ULA fetches at [tstate] (a cell's bitmap
+    or attribute), 0xFF in the border and between fetches. *)
+
+val frame_done : t -> Bytes.t -> base:int -> flash:bool -> unit
+(** A frame's end: the rest of its picture drawn; it and its border's
+    changes become those [render] shows. *)
 
 val render : ?base:int -> t -> Bytes.t -> flash:bool -> unit
-(** The picture of the last frame done, from the memory: the screen at
-    [base] (0x4000 in the 64 KB; a 128K's other screen, bank 7, at 0 of
-    its own), the attributes 0x1800 after; its border line by line. *)
+(** The last frame done: its picture as the beam composed it (after
+    [invalidate], the memory's now), its border line by line. *)
+
+val invalidate : t -> unit
+(** The memory changed outside the frames (a load, a poke): [render]
+    draws it until the next frame's end. *)
 
 val pixels : t -> int array
 (** [width * height], 0xRRGGBB, row by row. *)
 
 val changed : t -> bool array
 (** The rows [render] changed ([height]); the drawer clears them. *)
+
+val count_tears : t -> Bytes.t -> base:int -> bool -> unit
+val torn : t -> int
+(** Counting the torn cells (tests): at each frame's end, the cells (8
+    pixels of a line) the beam showed as neither the last frame's end
+    left them nor this one's (caught while being drawn): [torn], the last
+    frame's. *)

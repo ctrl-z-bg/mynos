@@ -1179,6 +1179,51 @@ threads, which one works (appendix A).
 
 ---
 
+### REBOOT
+
+**Purpose** Restarts the machine.
+
+**Syntax** `reboot`
+
+**Type** Script (`/reboot`): `shutdown -r`.
+
+**See also** SHUTDOWN.
+
+---
+
+### RECORD
+
+**Purpose** Records from the microphone into a WAV file.
+
+**Syntax** `record [-r HZ] FILE.wav [SECONDS]` · `record -i`
+
+**Type** Program (`/record.byte`).
+
+**Description** Writes what the microphone hears to `FILE.wav` (stereo,
+16-bit, 44100 Hz, or `HZ` from 8000 to 96000) for `SECONDS`, or until
+Ctrl-C; a file interrupted so plays as far as it got, to within a second.
+One program records at a time: another is refused, and told which process
+records. `-i` says whether there is a microphone and who records now. The
+microphone is on only while a program records. There is one in QEMU with
+a virtio sound card, the host's own: `ARCH=x86_64 tools/run-demo.sh`
+gives it where the host's sound is PipeWire's (`MIC=0`: none; `MIC=1`:
+with another sound system too); a Raspberry Pi has none yet.
+
+**Example**
+
+```
+mynos:/$ record -i
+a microphone, 44100 Hz, 2 channels; nobody records
+mynos:/$ record /disk/voice.wav 5
+record: recording into /disk/voice.wav (44100 Hz, stereo)
+record: 5.0 s in /disk/voice.wav
+mynos:/$ play /disk/voice.wav
+```
+
+**See also** PLAY; appendix E, E.15; `doc/decisions/sound.md`.
+
+---
+
 ### RECORDINGS
 
 **Purpose** The recordings window.
@@ -1349,7 +1394,7 @@ on, then turns the machine off (QEMU ends) or, with `-r`, restarts it.
 If the machine does not turn itself off, MyNOS says it can be turned off
 now.
 
-**See also** EXIT; chapter 6, 6.13.
+**See also** EXIT, REBOOT; chapter 6, 6.13.
 
 ---
 

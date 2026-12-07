@@ -767,6 +767,9 @@ Protocol **sound/1** (`mynos-lib/ocaml/sound.ml`):
 | 11 | `open_shared` | `(rate:I,frames:I)`, then a shared message: a 64-byte header and the ring's frames | `I`: a stream whose samples come through that ring |
 | 12 | `wait` | `(stream:I,frames:I)` | `U`, once a shared stream's ring holds that many frames or fewer |
 | 13 | `pause` | `(stream:I,paused:I)` | `U`: paused (1), it is not mixed and its position stays; 0 plays it again |
+| 14 | `input` (safe) | `U` | `(rate:I,channels:I,recorder:I)`: the microphone's (0 and 0: none), and the process that records (0: none) |
+| 15 | `record` | `rate:I` (8000–96000) | `I`: a recording, one program at a time; `stop` ends it |
+| 16 | `read` | `(stream:I,frames:I)` | `(samples:S,lost:I)`: its next frames, waited for (a second's at most), and how many were lost before them |
 
 A stream is its creator's, and goes when that process ends. A C program
 can give a stream its samples through a ring it shares with `soundd`
@@ -776,6 +779,11 @@ takes them and moves its own; no request and no copy per write. The pace of
 the music is the card's: a program writes a second at a time and waits.
 `play` (chapter 13) plays tones with module `Sound`, and media files
 through `mediad`.
+
+A virtio card's **microphone** (QEMU's, `MIC`) is recorded by one
+program at a time, which `input` names to anyone who asks; the card's
+input runs only meanwhile. `soundd` keeps the last two seconds not read
+yet (`record`, chapter 13).
 
 **mediad** (`services/media/mediad.c`, C, 2026), registered as `media`,
 plays media (`doc/decisions/media.md`). A program opens a **session** for

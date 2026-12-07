@@ -34,6 +34,12 @@ val render : t -> frame_tstates:int -> int -> int array
     PSG's count for the frame), each the mean of the channels over its
     time, in the PSG's scale; zeros when off. *)
 
+val registers : t -> int array
+(** The five frequencies, the five volumes, which channels are on, then
+    the four waveforms' 128 samples (signed), as the program last wrote
+    them: the tests read what a player plays (with the sound on, the
+    frame's writes are applied at once). *)
+
 val active : t -> bool
 (** Whether a channel is on and audible: else [render] need not be mixed. *)
 

@@ -19,11 +19,18 @@ let resolve host = if is_address host then host else call (Net.Resolve host)
 let connect host port = call (Net.Connect (resolve host, port))
 
 (* a socket's bytes: reads by one connection to netd, writes by another
-   (a Recv that waits does not hold the writers back) *)
+   (a Recv that waits does not hold the writers back). Closed once: netd
+   gives a closed socket's number to the next connection, and a second
+   close (the transport's, then sshd's) cut that one off (mynos-8voa);
+   closed, the number is not used any more *)
 let io sock =
   let r = Net.connect () and w = Net.connect () in
-  { Ssh_transport.read = (fun () -> try Net.call r (Net.Recv (sock, 16384)) with _ -> "");
+  let closed = Atomic.make false in
+  { Ssh_transport.read = (fun () ->
+        if Atomic.get closed then ""
+        else try Net.call r (Net.Recv (sock, 16384)) with _ -> "");
     write = (fun s ->
+        if Atomic.get closed then raise (Ssh_transport.Disconnected "the connection was closed");
         let n = String.length s in
         let rec go o =
           if o < n then begin
@@ -33,7 +40,9 @@ let io sock =
             go (o + k)
           end in
         go 0);
-    close = (fun () -> try Net.call w (Net.Close sock) with _ -> ()) }
+    close = (fun () ->
+        if not (Atomic.exchange closed true) then
+          try Net.call w (Net.Close sock) with _ -> ()) }
 
 let ssh_dir = "/disk/ssh"
 

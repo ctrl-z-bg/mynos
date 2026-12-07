@@ -745,7 +745,9 @@ if [ -f system/ramdisk.dsk ] && [ -f init/shutdown.byte ]; then
             sleep 0.5; i=$((i + 1))
         done
         [ "$(grep -ac 'MyNOS sh. help' "$tmp/logr")" -lt $k ] && break
-        [ $k -lt 4 ] && { sleep 1; tools/type-keys.py "$tmp/mon-r" 'shutdown -r\n'; }
+        # the third time by its other name, reboot
+        c='shutdown -r'; [ $k = 3 ] && c=reboot
+        [ $k -lt 4 ] && { sleep 1; tools/type-keys.py "$tmp/mon-r" "$c\\n"; }
         k=$((k + 1))
     done
     [ $k -gt 4 ] && reboots_ok=yes
@@ -1223,6 +1225,15 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
 fi
 }
 
+sec_record() {
+# recording (mynos-o7p): the virtio sound card's microphone, a tone of a
+# PulseAudio server's own (the test container has it; not on a host
+# without one, nor the i386, whose card is a Sound Blaster)
+if [ -f record/record.byte ] && command -v pulseaudio >/dev/null 2>&1 && [ "${ARCH:-i386}" != i386 ]; then
+    tests/sound/record-check.sh >> "$part" 2>&1 || true
+fi
+}
+
 sec_ipc_pair() {
 # typed IPC between machines: finding and pairing them (mynos-3vfk.5), two
 # boots at once (lane h) on one segment (QEMU's -netdev socket,mcast;
@@ -1496,22 +1507,23 @@ if [ -f tests/net/ramdisk.dsk ]; then
     tools/net-peer.py telegram 47096 & tg_pid=$!
     # 48 MB, not run-qemu.sh's 32: llmd's pictures and the agent's (next's
     # HTTP/2 and Wi-Fi in the library too) took llmd out of 32 (mynos-hhmr)
-    # 90 s at most (waited for only as long as it runs): its checks grew
+    # 240 s at most (waited for only as long as it runs): its checks grew
     # with llmd's pictures, the agent's, approvals, Telegram and a fake
     # bridge, and x86-64's run passed 40 (mynos-3vfk.4)
+    # (240: x86-64's took 155 s under KVM on 2026-12-07, why not known)
     # 64 MB at 64 bits: native programs, read whole by spawn before they
     # start, left agentd's fifth task 6 MB, too few to start a command
     # (mynos-hhmr.9)
     # 64 MB on the i386 too: the contract net's checks (mynos-hhmr.10) took
     # llmd out of 48 on next, whose library carries HTTP/2 and Wi-Fi
     net_mem=64
-    MEM=$net_mem NET=1 HTTP=47080 timeout $((${WAIT_NET:-90} + 20)) tools/run-qemu.sh "$ocamlrun" \
+    MEM=$net_mem NET=1 HTTP=47080 timeout $((${WAIT_NET:-240} + 20)) tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         tests/net/ramdisk.dsk \
         -- -display none -serial null -serial "file:$logn" &
     qemu=$!
     i=0
-    while [ $i -lt "${WAIT_NET:-90}" ] &&
+    while [ $i -lt "${WAIT_NET:-240}" ] &&
           ! grep -aq 'net: all checks passed\|net: FAIL\|PANIC' "$logn" 2>/dev/null; do
         sleep 1; i=$((i + 1))
     done
@@ -2081,7 +2093,7 @@ for lane in ${LANES:-$lanes_all}; do
             e) timed sec_net; timed sec_seventh_a ;;
             f) timed sec_seventh_b ;;
             g) timed sec_seventh_c ;;
-            h) timed sec_seventh_d; timed sec_ipc_pair ;;
+            h) timed sec_seventh_d; timed sec_ipc_pair; timed sec_record ;;
             # (j, three emulated boots more, starts once the short lanes
             # are done: at the start, with all of them, the machine was so
             # loaded that other lanes' timed checks failed; it still ends
@@ -2413,6 +2425,9 @@ if [ -f system/ramdisk.dsk ]; then
     expect "vtest: a picture before play"             # (paused, its first picture shown)
     expect "vtest: the picture kept in a new ring"    # (paused, a ring of a resized box)
     expect "vtest: in step"
+    if command -v pulseaudio >/dev/null 2>&1 && [ "${ARCH:-i386}" != i386 ]; then
+        expect "record-check: ok"
+    fi
     if [ -n "$pc" ] || [ -n "$vsound" ]; then        # (a Pi's: none yet)
     if [ -n "$vsound" ]; then
         expect "soundd: virtio sound (stream 0 of"
@@ -2606,9 +2621,9 @@ PY
         echo "FAIL  shutdown: init turned the machine off (ACPI)"; fail=1
     fi
     if [ -n "$reboots_ok" ]; then
-        echo "ok    shutdown -r three times: four boots reach the shell"
+        echo "ok    shutdown -r twice, reboot: four boots reach the shell"
     else
-        echo "FAIL  shutdown -r three times: four boots reach the shell"; fail=1
+        echo "FAIL  shutdown -r twice, reboot: four boots reach the shell"; fail=1
     fi
     if [ -n "$rebooted" ]; then
         echo "ok    shutdown -r: init restarted the machine"

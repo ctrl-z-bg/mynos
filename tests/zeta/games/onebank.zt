@@ -1,0 +1,49 @@
+# onebank.zt: a Scroller cells on the MSX2 (LIBRARY L5): its second name
+# table at 0x0800, in the second pattern bank, the screen in one pattern
+# bank while the view is shown (msxdsl's). Right after a swap, with the
+# table behind at NT1, a `T.load` (into the three banks) of tiles at
+# pattern 0 (bank 1's would be the table's first row, the HUD's) leaves
+# that table alone; then the scene changes with the second table shown: the
+# next scene finds its text at 0x1800 and bank 1's patterns bank 0's again
+# (the font's A). The MSX2's only: on the MSX1 the second table is at
+# 0x1C00, outside the patterns, and stays shown.
+# frames: 700
+# expect log: swapped front 0 kept 1
+# expect log: font 1 text 1
+# expect screen: AFTER
+
+game "OneBank" for msx2
+
+tiles cave_t = txt "scroll_tiles.txt" names "empty rock gem" palette {'.': black, 'G': gray, 'L': light_green}
+
+tiles low_t = txt "scroll_tiles.txt" names "empty rock gem" palette {'.': black, 'G': gray, 'L': light_green} at 0
+
+map cave = txt "hscroll_map.txt" tiles cave_t:
+    '.': empty
+    '#': rock solid
+    '*': gem
+
+object view = Scroller cells(cave, axis x, top 1)
+
+const NT1: u16 = 0x0800
+
+scene Play:
+    var t: u8
+    enter:
+        text 0, 0, "ONEBANK"
+        view.start
+    update:
+        if view.step(1) == 2:
+            t += 1
+            # the second swap: the table at 0x1800 shown, NT1 behind
+            if t == 2:
+                let a: u8 = vdp.read(NT1 + 5)
+                low_t.load()
+                log "swapped front {} kept {}", view.front, vdp.read(NT1 + 5) == a and a == 'N'
+            # the third: NT1 shown, the scene changes
+            if t == 3: go After
+
+scene After:
+    enter:
+        text 10, 12, "AFTER"
+        log "font {} text {}", vdp.read(0x0800 + 65 * 8 + 2) == vdp.read(65 * 8 + 2) and vdp.read(65 * 8 + 2) != 0, vdp.read(0x1800 + 12 * 32 + 10) == 65

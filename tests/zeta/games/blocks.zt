@@ -1,0 +1,67 @@
+# blocks.zt: a world of 16x16 blocks (LIBRARY L1, msxdsl's World blocks:
+# its adventure kit's rooms): `tiles T = txt … block 16`, a name a block
+# of four tiles (top left, top right, bottom left, bottom right), and a
+# world over them whose map has a character a block (rooms 16 x 11). The
+# legend's flags and actions belong to the block's four tiles; a pickup
+# takes the whole block (each quarter becomes the empty block's quarter),
+# remembered when the hero comes back.
+# frames: 760
+# keys: 300:RIGHT:220 540:LEFT:80
+# expect log: start 136 137 138 139 grass 140 143 wall 1
+# expect log: took 1 tiles 128 129 130 131
+# expect log: room 1
+# expect log: back 0 gem 128 131
+
+game "Blocks" for msx1, msx2, zx48, zx128
+
+tiles bt = txt "blocks_tiles.txt" names "empty wall gem grass" block 16 \
+    palette {'.': black, 'R': dark_red, 'L': light_green, 'g': medium_green, 'G': dark_green}
+
+var gems: u8 = 0
+
+world level = rooms "blocks_rooms.txt" tiles bt top 2:
+    '.': empty
+    '#': wall solid
+    ',': grass
+    '*': gem pickup gems + 1
+    '@': spawn Hero
+
+sprite dot color white:
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+
+actor Hero topdown speed 1 sprite dot:
+    walk: u8
+
+scene Play:
+    var t: u16
+    var was: u8
+    enter:
+        level.start
+    update:
+        t += 1
+        if t == 1:
+            log "start {} {} {} {} grass {} {} wall {}", level.tile_at(80, 96), level.tile_at(88, 96), level.tile_at(80, 104), level.tile_at(88, 104), level.tile_at(16, 112), level.tile_at(24, 120), level.flags_at(8, 24) & 1
+        if gems == 1 and was == 0:
+            was = 1
+            log "took {} tiles {} {} {} {}", gems, level.tile_at(80, 96), level.tile_at(88, 96), level.tile_at(80, 104), level.tile_at(88, 104)
+        if level.cur == 1 and was == 1:
+            was = 2
+            log "room {}", level.cur
+        if level.cur == 0 and was == 2:
+            was = 3
+            log "back {} gem {} {}", level.cur, level.tile_at(80, 96), level.tile_at(88, 104)

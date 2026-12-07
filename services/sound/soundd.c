@@ -38,6 +38,11 @@
  * mix reads the ring where soundd's own would be. A stream belongs to
  * the process that opened it, and goes when that process ends.
  *
+ * Recording (mynos-o7p, sound.md's 8; a virtio card's input): one
+ * program at a time, told to whoever asks (input); its samples wait here,
+ * the last RECORD_SECONDS, resampled to its rate, until it reads them.
+ * The card's input runs only meanwhile.
+ *
  * Over HDMI the mix is the same, at 44100 Hz, in
  * buffers of HDMI_FRAMES that a DMA channel plays in turn, refilled by
  * a thread that looks every 10 ms which one it plays; after two silent
@@ -85,6 +90,7 @@
 #define MAXSTREAM 8
 #define LAGMAX 8                   /* buffers mixed ahead of the card, at most */
 #define MAXTONE 4
+#define RECORD_SECONDS 2           /* of a recording not read yet, kept */
 /* 20 s of silence: pause. Not less: under QEMU with a real audio
    backend (PipeWire...) each pause and resume opens and closes the
    host's stream, and the machine stood still a moment each time (a
@@ -291,6 +297,14 @@ static void drop(struct stream * s)
   s->used = 0;
 }
 
+/* a stream's program still there (a pid long gone: an error, a negative
+   number, whose bits include MYNOS_PROC_ALIVE) */
+static int owner_alive(int pid)
+{
+  int info = mynos_processInfo(pid);
+  return info >= 0 && (info & MYNOS_PROC_ALIVE);
+}
+
 /* the next frames of the mix (stereo, 16-bit), into out; whether there
    was anything to play. A stream at another rate than the card's is
    resampled: between its frame at head and the next, linearly */
@@ -361,7 +375,7 @@ static int mix_into(short * out, int frames)
                        __ATOMIC_RELEASE);
     feed(s);
     if (s->closing && held(s) == 0 && s->waiting < 0) drop(s);
-    else if (blocks % 22 == 0 && !(mynos_processInfo(s->owner) & MYNOS_PROC_ALIVE)) drop(s);
+    else if (blocks % 22 == 0 && !owner_alive(s->owner)) drop(s);
   }
   blocks++;
   return any;
@@ -478,6 +492,114 @@ static void * hdmi_thread(void * arg)
   return NULL;
 }
 
+/* ---- recording (under the lock) ---- */
+
+static struct {
+  int used, id, owner, rate;
+  short * q;                       /* the frames not read yet, a ring of cap */
+  int cap, head, count;
+  unsigned int lost;               /* frames dropped since the last read (not read in time) */
+  unsigned int pos, step;          /* resampling: the next frame's place past the last
+                                      card's frame (1/65536), and a frame's step */
+  int l, r, begun;                 /* that last card's frame, once there is one */
+  int skip;                        /* periods to throw away, after a start */
+  int waiting, want;               /* a read's channel that waits, or -1; its frames */
+} rec;
+static int rec_free[VSND_PERIODS], rec_nfree;  /* the input's periods not with the card */
+static unsigned long rec_blocks;
+
+/* a read's answer: [n] frames, the oldest, and those lost before them */
+static void reply_frames(int ch, int n)
+{
+  wire_writer w;
+  char * b = malloc((size_t)n * 4 + 1);
+  int i;
+  if (!b) { reply_error(ch, "out of memory"); return; }
+  for (i = 0; i < n; i++) memcpy(b + 4 * i, &rec.q[2 * ((rec.head + i) % rec.cap)], 4);
+  wire_writer_init(&w);
+  wire_reply_ok(&w);
+  wire_put_string(&w, b, (unsigned int)n * 4);
+  wire_put_int(&w, rec.lost);
+  free(b);
+  rec.head = (rec.head + n) % rec.cap;
+  rec.count -= n;
+  rec.lost = 0;
+  send_reply(ch, &w);
+}
+
+/* the recording's end: the microphone off */
+static void rec_end(void)
+{
+  if (!rec.used) return;
+  vsnd_rec_stop();
+  if (rec.waiting >= 0) reply_error(rec.waiting, "the recording was stopped");
+  free(rec.q);
+  memset(&rec, 0, sizeof rec);
+  rec.waiting = -1;
+}
+
+/* whether a program records now (one that ended does not) */
+static int recording(void)
+{
+  if (rec.used && !owner_alive(rec.owner)) rec_end();
+  return rec.used;
+}
+
+static void rec_put(int l, int r)
+{
+  int at;
+  if (rec.count == rec.cap) {                      /* not read in time: the oldest goes */
+    rec.head = (rec.head + 1) % rec.cap;
+    rec.count--;
+    rec.lost++;
+  }
+  at = (rec.head + rec.count++) % rec.cap;
+  rec.q[2 * at] = (short)l;
+  rec.q[2 * at + 1] = (short)r;
+}
+
+/* the card's frames, at RATE: resampled, linearly, as the mix does */
+static void rec_take(const short * in, int frames)
+{
+  int f;
+  for (f = 0; f < frames; f++) {
+    int l = in[2 * f], r = in[2 * f + 1];
+    if (!rec.begun) {                              /* the first: nothing before it */
+      rec.begun = 1;
+      rec.l = l;
+      rec.r = r;
+      continue;
+    }
+    while (rec.pos < 65536) {
+      rec_put(rec.l + (int)(((long long)(l - rec.l) * rec.pos) >> 16),
+              rec.r + (int)(((long long)(r - rec.r) * rec.pos) >> 16));
+      rec.pos += rec.step;
+    }
+    rec.pos -= 65536;
+    rec.l = l;
+    rec.r = r;
+  }
+  if (rec.waiting >= 0 && rec.count >= rec.want) {
+    int ch = rec.waiting;
+    rec.waiting = -1;
+    reply_frames(ch, rec.want);
+  }
+}
+
+/* the input's periods that the card has filled: taken, offered again; with
+   nobody recording, kept for the next recording, what they hold unread */
+static void rec_interrupt(void)
+{
+  int p, frames;
+  while ((p = vsnd_recorded(&frames)) >= 0) {
+    if (!rec.used) { rec_free[rec_nfree++] = p; continue; }
+    if (rec.skip > 0) rec.skip--;
+    else rec_take(vsnd_rec_period(p), frames);
+    vsnd_rec_offer(p);
+    if (++rec_blocks % 43 == 0) recording();       /* (every second: its program ended?) */
+  }
+}
+
 /* a virtio card: each period it gives back (played) mixed again and
    offered; after 20 s of silence the stream stops, its periods kept */
 static void * vsnd_thread(void * arg)
@@ -499,6 +621,7 @@ static void * vsnd_thread(void * arg)
       }
       vsnd_offer(p);
     }
+    rec_interrupt();
     pthread_mutex_unlock(&lock);
   }
   return NULL;
@@ -535,6 +658,15 @@ static const wire_request_doc requests[] = {
     "A shared stream: waits until its ring holds that many frames or fewer." },
   { 0, "pause", "(stream:I,paused:I)", "U",
     "A stream paused (1) is not mixed and its position stays, until it plays again (0)." },
+  { 1, "input", "U", "(rate:I,channels:I,recorder:I)",
+    "The microphone: the card's rate and channels (0 and 0: none), and the process that "
+    "records now (0: none)." },
+  { 0, "record", "rate:I", "I",
+    "Records from the microphone at this rate (8000 to 96000 Hz), one program at a time: "
+    "the recording's number. stop ends it." },
+  { 0, "read", "(stream:I,frames:I)", "(samples:S,lost:I)",
+    "A recording's next frames (a second's at most; stereo, 16-bit): waits for them. And "
+    "how many were lost before them: the last two seconds are kept." },
 };
 
 static void describe(int ch)
@@ -543,7 +675,8 @@ static void describe(int ch)
   wire_writer_init(&w);
   wire_reply_description(&w, PROTOCOL,
     "Sound (soundd, in C): streams of samples mixed and played by a virtio sound card, "
-    "a Sound Blaster 16 (or HDMI, on a Raspberry Pi 4), tones, the volume.",
+    "a Sound Blaster 16 (or HDMI, on a Raspberry Pi 4), tones, the volume; recording from "
+    "a virtio card's microphone.",
     requests, sizeof requests / sizeof requests[0]);
   send_reply(ch, &w);
 }
@@ -649,6 +782,12 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
   case 4: {                                        /* stop */
     int sid = wire_get_int(&r);
     END();
+    if (rec.used && rec.id == sid) {
+      if (rec.owner != caller) { reply_error(ch, "not your stream"); return; }
+      rec_end();
+      reply_unit(ch);
+      return;
+    }
     if (!(s = owned(ch, sid, caller))) return;
     if (kind == 4) { drop(s); reply_unit(ch); }
     else if (s->closer >= 0) reply_error(ch, "the stream is closing");
@@ -770,6 +909,55 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     reply_unit(ch);
     break;
   }
+  case 14: {                                       /* input */
+    wire_writer o;
+    int in = vsnd && vsnd_has_input();
+    END();
+    wire_writer_init(&o);
+    wire_reply_ok(&o);
+    wire_put_int(&o, in ? RATE : 0);
+    wire_put_int(&o, in ? 2 : 0);
+    wire_put_int(&o, recording() ? rec.owner : 0);
+    send_reply(ch, &o);
+    break;
+  }
+  case 15: {                                       /* record */
+    int rate = wire_get_int(&r);
+    END();
+    if (rate < MIN_RATE || rate > MAX_RATE) { reply_error(ch, "a rate of 8000 to 96000 Hz"); return; }
+    if (!vsnd || !vsnd_has_input()) { reply_error(ch, "no microphone"); return; }
+    if (recording()) {
+      char m[64];
+      snprintf(m, sizeof m, "process %d is recording", rec.owner);
+      reply_error(ch, m);
+      return;
+    }
+    rec.q = malloc((size_t)rate * RECORD_SECONDS * 4);
+    if (!rec.q) { reply_error(ch, "out of memory"); return; }
+    rec.cap = rate * RECORD_SECONDS;
+    rec.rate = rate;
+    rec.step = (unsigned int)(((unsigned long long)RATE << 16) / rate);
+    rec.id = next_id++;
+    rec.owner = caller;
+    rec.waiting = -1;
+    rec.skip = 1;                                  /* (it may hold what the card heard before) */
+    rec.used = 1;
+    while (rec_nfree > 0) vsnd_rec_offer(rec_free[--rec_nfree]);
+    if (vsnd_rec_start() < 0) { rec_end(); reply_error(ch, "the microphone does not start"); return; }
+    reply_int(ch, rec.id);
+    break;
+  }
+  case 16: {                                       /* read */
+    int sid = wire_get_int(&r), frames = wire_get_int(&r);
+    END();
+    if (!rec.used || rec.id != sid) { reply_error(ch, "no such recording"); return; }
+    if (rec.owner != caller) { reply_error(ch, "not your recording"); return; }
+    if (rec.waiting >= 0) { reply_error(ch, "the recording is being read already"); return; }
+    if (frames < 1 || frames > rec.rate) { reply_error(ch, "from a frame to a second's"); return; }
+    if (rec.count >= frames) reply_frames(ch, frames);
+    else { rec.waiting = ch; rec.want = frames; }  /* answered by the card's interrupts */
+    break;
+  }
   default:
     reply_error(ch, "unknown request");
   }
@@ -781,6 +969,7 @@ int main(void)
   pthread_t t;
   char what[160];
 
+  rec.waiting = -1;
   /* a virtio sound card, if there is one (VIRTIO=1, AArch64's virt) */
   switch (vsnd_open(what, sizeof what, &irq)) {
   case 1:
@@ -792,7 +981,7 @@ int main(void)
     mynos_enableIrq(irq);
     vsnd = 1;
     lag = VSND_PERIODS;
-    for (i = 0; i < VSND_PERIODS; i++) vsnd_free[vsnd_nfree++] = i;
+    for (i = 0; i < VSND_PERIODS; i++) vsnd_free[vsnd_nfree++] = rec_free[rec_nfree++] = i;
     pthread_create(&t, NULL, vsnd_thread, (void *)(long)sem);
     goto serve;
   case -1:

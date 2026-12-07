@@ -226,6 +226,23 @@ zw_tile_at:
     ld l,a
     ret
 
+;@@ zw_set_tile_at
+;@deps zw_tile_at zw_set_cell
+; A = px, L = py, E = a tile: the room's cell under that pixel becomes it,
+; in the room's buffer and on the screen; outside the room nothing
+zw_set_tile_at:
+    ld c,a
+    ld a,l
+    sub ZW_TOP8
+    cp ZW_H8
+    ret nc
+    ld a,c
+    push de
+    call zw_tile_at
+    pop de
+    ld a,e
+    jp zw_set_cell
+
 ;@@ zw_span_v
 ; A = px, D = y0, E = y1: the OR of the flags down column px from row y0 to
 ; row y1 (pixels, inclusive); y0 outside the room gives 0, y1 is clipped to
@@ -363,8 +380,8 @@ zw_set_cell:
 
 ;@@ zw_load
 ; A = the room's number: its cells from the ROM (in runs) into zw_room,
-; the pickups taken there back to the empty tile (a byte of zw_taken at a time: most
-; are 0)
+; the pickups taken there back to the empty tile, or (WAFTER) to what
+; zw_after gives each (a byte of zw_taken at a time: most are 0)
 zw_load:
     ld (zw_cur),a
     ld l,a
@@ -454,12 +471,18 @@ zw_load:
     add hl,hl
     ld de,zw_room
     add hl,de
-    ld a,c
     ld b,8
 .bit:
-    rrca
+    rrc c
     jr nc,.no
+;@if WAFTER
+    ld e,(hl)               ; what the tile becomes (zw_after: blocks, switches)
+    ld d,zw_after >> 8
+    ld a,(de)
+    ld (hl),a
+;@else
     ld (hl),ZW_EMPTY
+;@endif
 .no:
     inc hl
     djnz .bit
@@ -719,9 +742,9 @@ zs_gen_next:
 
 ;@@ zs_names
 ; A = 0: the name table at 0x1800 shown, else the one at ZS_NT1 (R#2,
-; its copy, NAMBAS): 0x1C00 on the MSX1, 0x3C00 on the MSX2 (screen 4's
-; sprite tables are at 0x1C00: the second table goes after the sprites'
-; first 128 patterns)
+; its copy, NAMBAS): 0x1C00 on the MSX1, 0x0800 on the MSX2 (screen 4's
+; sprite tables are at 0x1C00: the second table goes into the second
+; pattern bank, the screen in one bank while the view is shown, zs_onebank)
 zs_names:
     or a
     ld hl,0x1800
@@ -740,13 +763,114 @@ zs_names:
     ei
     ret
 
+;@@ zs_onebank
+;@deps rt_wrvdp
+; MSX2 (screen 4) with a Scroller cells: one pattern bank for the whole
+; screen (R#3/R#4 masks, msxdsl's), the three thirds drawn with bank 0's
+; patterns and colours: bank 1's 2 KB of patterns (0x0800) are free for
+; the second name table (ZS_NT1); rt_vcopy3 leaves them alone meanwhile
+zs_onebank:
+    ld a,(RG3SAV)
+    and 0x9F
+    ld b,a
+    ld c,3
+    call rt_wrvdp
+    ld a,(RG4SAV)
+    and 0xFC
+    ld b,a
+    ld c,4
+    jp rt_wrvdp
+
+;@@ zs_leave
+;@deps zs_vars zs_names rt_wrvdp
+; MSX2, the scene changing in one pattern bank (zs_onebank): the table
+; shown copied to 0x1800 and shown there, bank 0's patterns into bank 1
+; (over the second name table), then the three banks back (R#3/R#4): the
+; next scene finds screen 4 as before the view's start (~170 kT, at a
+; change of scene only)
+zs_leave:
+    ld a,(RG4SAV)
+    and 3
+    ret nz                  ; three banks: nothing to do
+    ld a,(zs_front)
+    or a
+    jr z,.banks
+    ld hl,ZS_NT1
+    ld de,0x1800
+    ld b,768 / 32
+    call .copy
+    xor a
+    ld (zs_front),a
+    call zs_names
+.banks:
+    ld hl,0x0000
+    ld de,0x0800
+    ld b,2048 / 32
+    call .copy
+    ld a,(RG3SAV)
+    or 0x60
+    ld b,a
+    ld c,3
+    call rt_wrvdp
+    ld a,(RG4SAV)
+    or 0x03
+    ld b,a
+    ld c,4
+    jp rt_wrvdp
+; VRAM HL to VRAM DE, B blocks of 32 bytes (through zs_buf)
+.copy:
+    push bc
+    di
+    ld a,l
+    out (VDP_CTRL),a
+    ld a,h
+    and 0x3F
+    out (VDP_CTRL),a
+    push hl
+    ld hl,zs_buf
+    ld b,32
+.rd:
+    in a,(VDP_DATA)
+    ld (hl),a
+    inc hl
+    djnz .rd
+    ld a,e
+    out (VDP_CTRL),a
+    ld a,d
+    and 0x3F
+    or 0x40
+    out (VDP_CTRL),a
+    ld hl,zs_buf
+    ld bc,32 * 256 + VDP_DATA
+.wr:
+    outi
+    jp nz,.wr
+    ei
+    pop hl
+    ld bc,32
+    add hl,bc
+    ex de,hl
+    add hl,bc
+    ex de,hl
+    pop bc
+    djnz .copy
+    ret
+
 ;@@ zs_show
 ;@deps zs_vars zs_names rt_vcopy
+;@if ONEBANK
+;@deps zs_onebank
+;@endif
 ;@if CROAD
 ;@deps zs_gen_view
 ;@endif
 ; HL = a row of the map: the view from it, in the first name table, shown
 zs_show:
+;@if ONEBANK
+    push hl
+    call zs_onebank
+    pop hl
+;@endif
 ;@if CROAD
     push hl
     call zs_gen_view
@@ -831,7 +955,7 @@ zs_copy_hud:
     djnz .rd
     pop hl
     ld a,h
-    xor 0x04
+    xor (0x1800 ^ ZS_NT1) >> 8
     ld d,a
     ld e,l
     ld hl,zs_buf
@@ -1347,22 +1471,56 @@ zt_vreg:
     ret
 
 ;@@ zt_vpoke
-;@deps rt_vpoke
-; VRAM[HL] = E
+;@deps rt_vpoke zt_r14_hl
+; VRAM[HL] = E (the MSX2: R#14 for the address's top bits, then 0 again)
 zt_vpoke:
     di
+;@if MSX2
+    call zt_r14_hl
     call rt_vpoke
+    xor a
+    out (VDP_CTRL),a
+    ld a,0x8E
+    out (VDP_CTRL),a
+;@else
+    call rt_vpoke
+;@endif
     ei
     ret
 
 ;@@ zt_vpeek
-;@deps rt_vpeek
-; A = VRAM[HL]
+;@deps rt_vpeek zt_r14_hl
+; A = VRAM[HL] (the MSX2: R#14 for the address's top bits, then 0 again)
 zt_vpeek:
     di
+;@if MSX2
+    call zt_r14_hl
     call rt_vpeek
+    push af
+    xor a
+    out (VDP_CTRL),a
+    ld a,0x8E
+    out (VDP_CTRL),a
+    pop af
+;@else
+    call rt_vpeek
+;@endif
     ei
     ret
+
+;@@ zt_r14_hl
+;@if MSX2
+; R#14 = HL >> 14 (the VRAM's 16 KB block: the address's bits 14 and 15)
+zt_r14_hl:
+    ld a,h
+    rlca
+    rlca
+    and 3
+    out (VDP_CTRL),a
+    ld a,0x8E
+    out (VDP_CTRL),a
+    ret
+;@endif
 
 ;@@ zt_hmmv_col
 ; vdp.cmd.fill's colour: A = c -> the HMMV byte for the screen (8: c; else
@@ -1404,6 +1562,16 @@ zt_vfill:
 zt_vcopy:
     di
     call rt_vcopy
+    ei
+    ret
+
+;@@ zt_vcopy3
+;@deps rt_vcopy3
+; HL = a ROM table, DE = a VRAM address in bank 0, BC = how many bytes:
+; into the three banks (T.load in one pattern bank: rt_vcopy3's)
+zt_vcopy3:
+    di
+    call rt_vcopy3
     ei
     ret
 
@@ -1467,4 +1635,229 @@ zt_bank_vars:
 ; waits for it (msxdsl's world.animate: `if self.pending: return`)
 zw_busy:
     ld a,(zw_pending)
+    ret
+
+;@@ zt_cells_blank
+;@deps zt_cells_rect
+; cells_blank(c, r): the name a big cells actor leaves behind = the one at
+; column D, row E of the name table now (a scroller's far field, stopped)
+zt_cells_blank:
+    ld l,e
+    ld h,0
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    ld e,d
+    ld d,0
+    add hl,de
+    ld de,(NAMBAS)
+    add hl,de
+    di
+    ld a,l
+    out (VDP_CTRL),a
+    ld a,h
+    and 0x3F
+    out (VDP_CTRL),a
+    nop
+    nop
+    in a,(VDP_DATA)
+    ei
+    ld (rv_cr_blank),a
+    ret
+
+;@@ zt_cells_rect
+;@ram rv_cr 8
+;@ram rv_cr_blank 1 32
+; a big cells actor (LIBRARY L22, cells T size (w, h) smooth s): HL = its
+; shifted sheet's table (w, rows, the block's bytes (2), then the blocks,
+; rows of w tile numbers), A = the block (the frame and the shift), D, E =
+; the column and row now, B, C = before (B 255: none; D 255: erase only).
+; The old cells outside the new rectangle blank (rv_cr_blank: 32, or
+; cells_blank's), then the new rows,
+; one address set-up each; rows past 23 and columns past 31 left out.
+; rv_cr: +0 the block, +2 row, +3 column, +4 old row, +5 old column, +6 w,
+; +7 rows
+zt_cells_rect:
+    ld (rv_cr+2),de         ; +2 E (row), +3 D (column)
+    ld (rv_cr+4),bc         ; +4 C, +5 B
+    ld c,a                  ; C = the block
+    ld a,(hl)
+    ld (rv_cr+6),a
+    inc hl
+    ld a,(hl)
+    ld (rv_cr+7),a
+    inc hl
+    ld e,(hl)
+    inc hl
+    ld d,(hl)               ; DE = a block's bytes
+    inc hl
+    inc c
+    jr .b1
+.b0:
+    add hl,de
+.b1:
+    dec c
+    jr nz,.b0
+    ld (rv_cr),hl
+; ---- the old rectangle's cells outside the new one: blank
+    ld a,(rv_cr+5)
+    inc a
+    jr z,.draw
+    ld a,(rv_cr+7)
+    ld b,a                  ; B = rows
+    ld a,(rv_cr+4)
+    ld c,a                  ; C = the old row
+.erow:
+    push bc
+    ld a,(rv_cr+2)
+    ld e,a
+    ld a,c
+    sub e                   ; the old row - the new first row
+    ld e,a
+    ld a,(rv_cr+7)
+    ld d,a
+    ld a,e
+    cp d
+    jr c,.epart             ; among the new rows
+    ld a,(rv_cr+5)
+    ld e,a
+    ld a,(rv_cr+6)
+    ld d,a
+    call .blank             ; the whole old row
+    jr .enext
+.epart:
+    ld a,(rv_cr+5)
+    ld e,a                  ; E = the old column
+    ld a,(rv_cr+3)
+    sub e                   ; the new column - the old
+    jr z,.enext
+    jr c,.eleft
+    ld d,a                  ; moved right: the old columns before the new
+    ld a,(rv_cr+6)
+    cp d
+    jr nc,.er
+    ld d,a
+.er:
+    call .blank
+    jr .enext
+.eleft:
+    neg                     ; moved left by A: the old columns past the new
+    ld d,a
+    ld a,(rv_cr+6)
+    cp d
+    jr c,.ea
+    ld a,e
+    ld hl,rv_cr+6
+    add a,(hl)
+    sub d
+    ld e,a
+    call .blank
+    jr .enext
+.ea:
+    ld d,a                  ; all of them
+    call .blank
+.enext:
+    pop bc
+    inc c
+    djnz .erow
+; ---- the new rows
+.draw:
+    ld hl,(rv_cr)
+    ld a,(rv_cr+7)
+    ld b,a
+    ld a,(rv_cr+2)
+    ld c,a                  ; C = the row
+.drow:
+    push bc
+    push hl
+    ld a,c
+    cp 24
+    jr nc,.dskip
+    ld a,(rv_cr+3)
+    ld e,a
+    cp 32
+    jr nc,.dskip
+    ld a,32
+    sub e
+    ld d,a                  ; the room to the right edge
+    ld a,(rv_cr+6)
+    cp d
+    jr c,.d1
+    ld a,d
+.d1:
+    ld d,a                  ; D = the columns written
+    call .at
+    pop hl
+    push hl
+    ld b,d
+    ld c,VDP_DATA
+.d2:
+    outi
+    nop
+    jr nz,.d2
+    ei
+.dskip:
+    pop hl
+    ld a,(rv_cr+6)
+    add a,l
+    ld l,a
+    adc a,h
+    sub l
+    ld h,a                  ; the next row's tiles
+    pop bc
+    inc c
+    djnz .drow
+    ret
+; ---- D blanks at row C, column E (clipped)
+.blank:
+    ld a,c
+    cp 24
+    ret nc
+    ld a,e
+    cp 32
+    ret nc
+    ld a,32
+    sub e
+    cp d
+    jr nc,.k1
+    ld d,a
+.k1:
+    call .at
+    ld a,(rv_cr_blank)
+.k2:
+    out (VDP_DATA),a
+    nop
+    dec d
+    jr nz,.k2
+    ei
+    ret
+; ---- the name table's cell (column E, row C) for writing, interrupts
+; off (HL, A lost)
+.at:
+    ld l,c
+    ld h,0
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    ld a,l
+    add a,e
+    ld l,a
+    jr nc,.a1
+    inc h
+.a1:
+    push de
+    ld de,(NAMBAS)
+    add hl,de
+    pop de
+    di
+    ld a,l
+    out (VDP_CTRL),a
+    ld a,h
+    and 0x3F
+    or 0x40
+    out (VDP_CTRL),a
     ret

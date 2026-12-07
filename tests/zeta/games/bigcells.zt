@@ -1,0 +1,41 @@
+# bigcells.zt: a big actor drawn with tiles, moved down a pixel at a time
+# (LIBRARY L22, cells T size (w, h) smooth s): its sheet shifted down 0,
+# 2, 4, 6 pixels (tiles shift, each block 3 x 3 tiles, the same tiles
+# once, at the sheet's own numbers: 128 on), drawn by zt_cells_rect a row
+# at a time when its cell or its shift changes, the cells it leaves blank
+# (32), all of them at its kill. Read back from the name table: at y 40
+# rows 5 to 7 are block 0 (its third row blank: 134), at y 42 block 1
+# (the tiles moved 2 pixels: new ones), at y 48 block 0 a row down, row
+# 5 blank; killed, every cell blank.
+# frames: 400
+# expect log: y 40 r5 128 129 130 r6 131 132 133 r7 134 134 134
+# expect log: y 42 r5 135 136 137
+# expect log: y 48 r5 32 32 32 r6 128 129 130 r7 131 132 133 r8 134 134 134
+# expect log: killed 32 32 32 32
+
+game "BigCells" for msx1, msx2
+
+tiles core_t = txt "bigcells_tiles.txt" palette {'.': black, 'R': light_red}
+
+actor Core hitbox (0, 0, 24, 16) cells core_t size (3, 2) smooth 2:
+    draw frame 0
+
+proc at(c: u8, r: u8) -> u8:
+    return vdp.read(0x1800 + u16(r) * 32 + c)
+
+scene Play:
+    enter:
+        spawn Core(x = 80, y = 40)
+    every 1:
+        let y: u8 = u8(core.y)
+        if y == 40:
+            log "y 40 r5 {} {} {} r6 {} {} {} r7 {} {} {}", at(10, 5), at(11, 5), at(12, 5), at(10, 6), at(11, 6), at(12, 6), at(10, 7), at(11, 7), at(12, 7)
+        if y == 42:
+            log "y 42 r5 {} {} {}", at(10, 5), at(11, 5), at(12, 5)
+        if y == 48:
+            log "y 48 r5 {} {} {} r6 {} {} {} r7 {} {} {} r8 {} {} {}", at(10, 5), at(11, 5), at(12, 5), at(10, 6), at(11, 6), at(12, 6), at(10, 7), at(11, 7), at(12, 7), at(10, 8), at(11, 8), at(12, 8)
+            core.kill()
+        elif y < 48:
+            core.y += 1
+        if y == 48 and at(10, 6) == 32:
+            log "killed {} {} {} {}", at(10, 6), at(12, 7), at(11, 8), at(12, 8)

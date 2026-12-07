@@ -34,6 +34,11 @@ type _ request =
       (** [(stream, frames)]: a shared stream: until its ring holds no more *)
   | Pause : int * bool -> unit request
       (** [(stream, paused)]: not mixed, its position kept; or mixed again *)
+  | Input : (int * int * int) request
+      (** the microphone's rate and channels (0: none), the process that records *)
+  | Record : int -> int request         (** a recording at this rate: its number *)
+  | Read : int * int -> (string * int) request
+      (** [(recording, frames)]: its next frames, and those lost before them *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
 
@@ -78,6 +83,25 @@ val close : stream -> unit
 (** The stream ends once what it holds has played: returns then. *)
 
 val stop : stream -> unit
+
+(** {2 Recording}
+
+    From the microphone of a virtio sound card (QEMU's, given with
+    [MIC=1]), one program at a time; it is on only while one records. *)
+
+val input : ?sound:t -> unit -> int * int * int
+(** [(rate, channels, recorder)]: the microphone's, 0 and 0 if there is
+    none; the process that records now, or 0. *)
+
+val record : ?sound:t -> int -> stream
+(** A recording at that rate (8000 to 96000); {!stop} ends it.
+    [Ipc.Remote_error] if there is no microphone or another program
+    records. *)
+
+val read : stream -> int -> string * int
+(** [read st frames]: the recording's next frames (a second's at most;
+    stereo, 16-bit signed little-endian), waited for; and how many were
+    lost before them, not read in time (soundd keeps two seconds). *)
 
 (** {2 WAV files} *)
 

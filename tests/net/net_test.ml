@@ -155,6 +155,46 @@ let () =
          match Net.call n (Net.Listen 8082) with
          | l -> Net.call n (Net.Close l); true
          | exception e -> print_endline ("net: " ^ error e); false));
+  (* a server started again at once (mynos-sybv): its port's last
+     connections, closed by it (TIME_WAIT, two minutes) or still open, do
+     not keep it; a port someone listens on is refused, for that *)
+  let port = 8083 in
+  let listen () = match Net.call n (Net.Listen port) with
+    | l -> Ok l | exception Ipc.Remote_error (_, m) -> Error m in
+  let pair l =
+    let c = Net.call n (Net.Connect ("127.0.0.1", port)) in
+    let s, _, _ = Net.call n (Net.Accept l) in
+    (c, s) in
+  let again what = match listen () with
+    | Ok l -> Some l | Error m -> Printf.printf "net: %s: %s\n%!" what m; None in
+  (match listen () with
+   | Error m -> ok &&& check ("a server on 127.0.0.1: " ^ m) false
+   | Ok l ->
+     let c, s = pair l in
+     ok &&& check "a second server on a port in use: refused, \"address in use\""
+       (match listen () with
+        | Ok l' -> Net.call n (Net.Close l'); false
+        | Error m -> Printf.printf "net: %s\n%!" m; m = "address in use");
+     Net.call n (Net.Close s);                     (* the server first: its side waits *)
+     let ended = Net.call n (Net.Recv (c, 10)) = "" in
+     Net.call n (Net.Close c);
+     Net.call n (Net.Close l);
+     Mynos.sleep 0.3;
+     let l = again "after a connection it closed" in
+     ok &&& check "a server started again at once, after a connection it closed" (ended && l <> None);
+     Option.iter (fun l ->
+         let c, s = pair l in
+         Net.call n (Net.Close l);
+         let l = again "with a connection still open" in
+         ok &&& check "and with one of its connections still open; both serve"
+           (match l with
+            | None -> false
+            | Some l ->
+              let c', s' = pair l in
+              ignore (Net.call n (Net.Send (c, "old"))); ignore (Net.call n (Net.Send (c', "new")));
+              let r = Net.call n (Net.Recv (s, 10)) = "old" && Net.call n (Net.Recv (s', 10)) = "new" in
+              List.iter (fun x -> Net.call n (Net.Close x)) [ c'; s'; l ]; r);
+         List.iter (fun x -> Net.call n (Net.Close x)) [ c; s ]) l);
   (* a malformed message: an error reply, and the service goes on *)
   let raw msg =
     let ch = Mynos.connect (Mynos.lookup "net") in

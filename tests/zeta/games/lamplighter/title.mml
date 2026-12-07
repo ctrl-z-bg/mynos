@@ -1,0 +1,7 @@
+; Lamplighter's title: an air in A minor, 3/4, written for the game (the
+; 48K's beeper plays A and B)
+loop: yes
+A: T112 L4 O4 A B8 >C8 <B  A E A  G A8 B8 >C  <B2.  >C D8 E8 D  C <B A  G B8 G8 E  A2.
+A: >E D8 C8 D  E A G  F E8 D8 C  <B2.  >C <A8 B8 >C  D <B G  A G8 E8 G  A2.
+B: T112 L4 O2 A >E A  <A >E A  <G >D G  <E B >E  <F >C F  <A >E A  <E B >E  <A >E A
+B: <A >E A  <A >E A  <D A >D  <E B >E  <F >C F  <G >D G  <C G >C  <A >E A

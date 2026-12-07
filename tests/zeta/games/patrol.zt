@@ -1,0 +1,44 @@
+# patrol.zt: moves patrol's turns (LIBRARY L22): `turn walls` turns at a
+# solid tile and at the screen's right edge but walks off a ledge and
+# falls (msxdsl's platformer kit's walkers); `turn ledges` turns at the
+# end of its floor; without either it turns at both. Three walkers start
+# on the same kind of ledge (a platform 5 tiles wide, in the room's top
+# left), walking right: the first falls, the other two stay up.
+# frames: 600
+# expect log: walls fell 1 ledges fell 0 both fell 0
+
+game "Patrol" for msx1, zx48
+
+tiles rooms_t = txt "rooms_tiles.txt" names "empty brick ladder spikes coin platform heart" \
+    palette {'.': black, 'R': dark_red, 'Y': dark_yellow, 'G': gray, 'O': light_yellow, 'C': cyan, 'L': light_red}
+sprite bat_s = txt "rooms_bat.txt" size 16 color magenta
+
+world level = rooms "rooms_rooms.txt" tiles rooms_t top 1:
+    '.': empty
+    '#': brick solid
+    'H': ladder ladder
+    '^': spikes
+    'o': coin
+    '=': platform platform
+    'b': empty
+    '@': empty
+
+actor Walls body sprite bat_s hitbox (0, 0, 16, 16):
+    moves patrol speed 0.5 turn walls
+
+actor Ledges body sprite bat_s hitbox (0, 0, 16, 16):
+    moves patrol speed 0.5 turn ledges
+
+actor Both body sprite bat_s hitbox (0, 0, 16, 16):
+    moves patrol speed 0.5
+
+scene Play:
+    var t: u16
+    enter:
+        level.start
+        spawn Walls(x = 20, y = 24)
+        spawn Ledges(x = 20, y = 24)
+        spawn Both(x = 20, y = 24)
+    update:
+        t += 1
+        if t == 300: log "walls fell {} ledges fell {} both fell {}", walls.y > 24, ledges.y > 24, both.y > 24

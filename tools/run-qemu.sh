@@ -56,6 +56,9 @@
 #            record it; run-demo.sh picks one. The card: a virtio one
 #            (virtio-sound-pci) on AArch64 and with VIRTIO on the x86-64,
 #            else a Sound Blaster 16; SOUNDCARD=sb16 or virtio chooses
+#   MIC      if set, with SOUND: the host's microphone, through the same
+#            backend (record; nothing hears it unless a program records),
+#            on a virtio card, which it chooses on the x86-64
 #   VERBOSE  if set, kernel messages stay on screen after boot (they always
 #            go to the second serial port)
 #   USB      if set, an xHCI controller (qemu-xhci) with a USB keyboard
@@ -114,13 +117,15 @@ card=${SOUNDCARD:-}
 if [ -z "$card" ]; then
     case ${ARCH:-i386} in
         aarch64) card=virtio ;;
-        x86_64) card=sb16; [ -n "${VIRTIO:-}" ] && card=virtio ;;
+        x86_64) card=sb16; [ -n "${VIRTIO:-}${MIC:-}" ] && card=virtio ;;
         *) card=sb16 ;;
     esac
 fi
 case $card in
-    virtio) snddev="-device virtio-sound-pci,audiodev=snd,streams=1" ;;   # (output only: soundd records nothing)
-    *) snddev="-device sb16,audiodev=snd" ;;
+    # (its input, the host's own microphone, only when asked: MIC)
+    virtio) snddev="-device virtio-sound-pci,audiodev=snd,streams=$([ -n "${MIC:-}" ] && echo 2 || echo 1)" ;;
+    *) snddev="-device sb16,audiodev=snd"
+       [ -z "${MIC:-}" ] || echo "run-qemu.sh: MIC needs a virtio sound card (the x86-64 or AArch64, or SOUNDCARD=virtio): no microphone" >&2 ;;
 esac
 audio=
 case ${SOUND:-} in

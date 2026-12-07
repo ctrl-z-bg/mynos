@@ -356,7 +356,7 @@ To turn the machine off:
   MyNOS: turning the machine off.
 ```
 
-and QEMU ends. `shutdown -r` restarts MyNOS instead: the kernel boots
+and QEMU ends. `reboot` restarts MyNOS instead: the kernel boots
 again, `/tmp` is empty, and `/disk` keeps your files (chapter 7).
 
 > **THE MyNOS FACTOR — The console is a program you can replace.**
