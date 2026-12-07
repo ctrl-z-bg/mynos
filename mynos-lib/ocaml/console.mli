@@ -13,7 +13,8 @@ type _ request =
       (** {!layout_us}, {!layout_it}, or -1: the layout in use *)
   | Write : string -> unit request
   | Foreground : int -> unit request
-      (** the program the caller waits for: Ctrl-C ends it (0: none) *)
+      (** the program the caller waits for (0: none): Ctrl-C ends it and all
+          it started, Ctrl-Z stops them; a stopped one goes on *)
   | Size : (int * int) request
       (** the screen's columns and rows (a terminal window's change) *)
   | Ready : bool request

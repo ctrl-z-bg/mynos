@@ -2,7 +2,7 @@
    own, as a terminal window gives one (gui/terminal.ml): a console/1
    service that sshd serves, named in sh's MYNOS_CONSOLE. With a terminal
    (pty-req) the console edits the line as the window does (Backspace,
-   Ctrl-U, Ctrl-D; Ctrl-C ends the program sh waits for) and turns "\n"
+   Ctrl-U, Ctrl-D; Ctrl-C ends the program sh waits for, Ctrl-Z stops it) and turns "\n"
    into "\r\n"; without one, bytes go through as they are.
 
      sshd [-p PORT] [-F] [-v]
@@ -53,6 +53,10 @@ let same a b = Poly1305.equal (Sha2.sha256 a) (Sha2.sha256 b)
 
 (* {1 The sessions' consoles} *)
 
+(* a read waiting; held: its program is stopped (Ctrl-Z), until it is in the
+   foreground again *)
+type read = { chn : int; max : int; deadline : float; caller : int; mutable held : bool }
+
 type console = {
   name : string;
   port : int;
@@ -63,7 +67,8 @@ type console = {
   mutable line : string;          (* being edited (canonical mode) *)
   mutable eof : bool;               (* Ctrl-D: one read gets the end *)
   mutable closed : bool;            (* the channel's EOF: every read *)
-  mutable pending : (int * int * float) list;   (* channel, max, deadline *)
+  mutable pending : read list;
+  mutable stopped : (int * (bool * bool * int * int)) list;   (* Ctrl-Z: pid, its mode *)
   mutable canon : bool;
   mutable echo : bool;
   mutable isig : bool;
@@ -78,6 +83,29 @@ type console = {
 let consoles : console list ref = ref []
 let consoles_lock = Mutex.create ()
 
+(* a process and all it started, it first *)
+let tree pid =
+  let ps = try Mynos.processes () with Mynos.Error _ -> [] in
+  let rec below p = p :: List.concat_map (fun (q : Mynos.process) ->
+      if q.parent = p then below q.p_pid else []) ps in
+  below pid
+
+(* INT or STOP to processes, by sh's kill: the runtime of MyNOS 1.0.1 has no
+   primitive for it, and a program that names one does not start there. Only
+   where sh knows them (the system has module Jobs): 1.0.1's sh would take
+   "-STOP" for a wrong pid, and kill the others *)
+let has_jobs = lazy (Sys.file_exists "/jobs.cmi")
+let signal name pids =
+  if Lazy.force has_jobs then
+    try
+      let cmd = Printf.sprintf "kill -%s %s" name
+          (String.concat " " (List.map string_of_int pids)) in
+      ignore (Mynos.wait (Mynos.spawn "ocamlrun" [| "ocamlrun"; "/sh.byte"; "-c"; cmd |]))
+    with Mynos.Error _ -> ()
+
+let alive pid = match Mynos.process_info pid with Some { alive; _ } -> alive | None -> false
+let is_stopped pid = Mynos.process_flags pid land 0x400 <> 0
+
 let reply ch s =
   (try Mynos.send ch s with Mynos.Error _ -> ());
   (try Mynos.free_channel ch with Mynos.Error _ -> ())
@@ -87,8 +115,12 @@ let read_reply s = Console.reply (Console.Read 0) s
 (* give waiting reads what there is (under the lock) *)
 let serve_reads c =
   let now = Mynos.uptime () in
-  c.pending <- List.filter (fun (chn, max, deadline) ->
-      if Buffer.length c.input > 0 then begin
+  c.pending <- List.filter (fun { chn; max; deadline; held; caller } ->
+      (* a read left by a program that ended (Ctrl-C) must not take the next
+         line typed *)
+      if caller > 0 && not (alive caller) then (reply chn (read_reply ""); false)
+      else if held && not c.closed then true
+      else if Buffer.length c.input > 0 then begin
         let n = min max (Buffer.length c.input) in
         let s = Buffer.sub c.input 0 n in
         let rest = Buffer.sub c.input n (Buffer.length c.input - n) in
@@ -118,11 +150,29 @@ let keys c s =
     let pid = c.foreground in
     c.foreground <- 0; c.line <- ""; Buffer.clear c.input;
     write c "^C\n";
-    (try Mynos.kill pid with Mynos.Error _ -> ()) in
+    (* all it started too: a script's programs *)
+    let t = tree pid in
+    signal "INT" t;
+    List.iter (fun p -> if alive p then try Mynos.kill p with Mynos.Error _ -> ()) t in
+  let stop_foreground () =
+    let pid = c.foreground in
+    let t = tree pid in
+    let mode = (c.canon, c.echo, c.vmin, c.vtime) in
+    c.foreground <- 0;
+    signal "STOP" t;
+    if is_stopped pid then begin
+      c.line <- ""; Buffer.clear c.input;
+      c.stopped <- (pid, mode) :: List.filter (fun (p, _) -> p <> pid && alive p) c.stopped;
+      c.canon <- true; c.echo <- true; c.vmin <- 1; c.vtime <- 0;
+      List.iter (fun r -> if List.mem r.caller t then r.held <- true) c.pending;
+      write c "^Z\n"
+    end else if alive pid then c.foreground <- pid in
   while !i < n do
     let ch = s.[!i] in
     incr i;
     if c.pty && ch = '\003' && c.isig && c.foreground > 0 then kill_foreground ()
+    else if c.pty && ch = '\026' && c.isig && c.foreground > 0 && Lazy.force has_jobs
+    then stop_foreground ()
     else if not c.pty || not c.canon then begin
       Buffer.add_char c.input ch;
       if c.pty && c.echo && ch >= ' ' then write c (String.make 1 ch)
@@ -175,7 +225,8 @@ let handle c chn msg =
          let deadline =
            if not c.canon && c.vmin = 0 && c.vtime > 0
            then Mynos.uptime () +. float c.vtime /. 10. else 0. in
-         c.pending <- c.pending @ [ (chn, max 1 len, deadline) ];
+         let caller = try Mynos.channel_peer chn with Mynos.Error _ -> 0 in
+         c.pending <- c.pending @ [ { chn; max = max 1 len; deadline; caller; held = false } ];
          serve_reads c
        | Console.Mode (mode, vm, vt) as r ->
          c.canon <- mode land Console.canon <> 0; c.echo <- mode land Console.echo <> 0;
@@ -189,7 +240,18 @@ let handle c chn msg =
          let child = List.exists (fun (p : Mynos.process) -> p.p_pid = pid && p.parent = caller)
              (try Mynos.processes () with Mynos.Error _ -> []) in
          if pid = 0 || child then c.foreground <- pid;
-         ok r ()
+         (* stopped by Ctrl-Z: sh continues it (fg), in the mode it had *)
+         if child then begin
+           (match List.assoc_opt pid c.stopped with
+            | Some (canon, echo, vmin, vtime) ->
+              c.canon <- canon; c.echo <- echo; c.vmin <- vmin; c.vtime <- vtime;
+              c.stopped <- List.remove_assoc pid c.stopped
+            | None -> ());
+           let t = tree pid in
+           List.iter (fun r -> if List.mem r.caller t then r.held <- false) c.pending
+         end;
+         ok r ();
+         serve_reads c
        | Console.Write data as r ->
          (* written after the lock: the client's window may make it wait *)
          after := Some (fun () -> write c data; reply chn (Console.reply r ()))
@@ -218,7 +280,7 @@ let take_console () =
     | None ->
       let name = Printf.sprintf "ssh%d.%d" (Mynos.getpid ()) (List.length !consoles) in
       let c = { name; port = Mynos.register name; busy = false; lock = Mutex.create ();
-                input = Buffer.create 256; line = ""; eof = false; closed = false; pending = [];
+                input = Buffer.create 256; line = ""; eof = false; closed = false; pending = []; stopped = [];
                 canon = true; echo = true; isig = true; vmin = 1; vtime = 0; foreground = 0;
                 size = (80, 24); pty = false; out = ignore } in
       consoles := c :: !consoles;
@@ -230,19 +292,16 @@ let take_console () =
 
 let release c =
   Mutex.lock c.lock;
-  List.iter (fun (chn, _, _) -> reply chn (read_reply "")) c.pending;
-  c.pending <- []; Buffer.clear c.input; c.line <- ""; c.eof <- false; c.closed <- false;
+  List.iter (fun r -> reply r.chn (read_reply "")) c.pending;
+  c.pending <- []; c.stopped <- []; Buffer.clear c.input; c.line <- ""; c.eof <- false; c.closed <- false;
   c.foreground <- 0;
   c.canon <- true; c.echo <- true; c.isig <- true; c.out <- ignore;
   Mutex.unlock c.lock;
   Mutex.lock consoles_lock; c.busy <- false; Mutex.unlock consoles_lock
 
-(* a process and all it started *)
+(* a process and all it started, ended *)
 let kill_tree pid =
-  let ps = try Mynos.processes () with Mynos.Error _ -> [] in
-  let rec below p = p :: List.concat_map (fun (q : Mynos.process) ->
-      if q.parent = p then below q.p_pid else []) ps in
-  List.iter (fun p -> try Mynos.kill p with Mynos.Error _ -> ()) (List.rev (below pid))
+  List.iter (fun p -> try Mynos.kill p with Mynos.Error _ -> ()) (List.rev (tree pid))
 
 (* The user "ipc" is another MyNOS's ipcd (doc/decisions/remote-ipc.md):
    it logs in with a machine's key that /disk/ipc/peers trusts (`ipc

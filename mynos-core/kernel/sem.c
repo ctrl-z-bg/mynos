@@ -255,30 +255,27 @@ int __OS_sem_P(int semid) {
 	printk("*SEM*: P, busy\n");
 #endif
 	yield();
+	/* woken: the V gave it its unit (the value was not raised) */
+	currThread->semHeld = 0;
+	return(0);
     }
 #ifdef DEBUG
     printk("*SEM*: P GOT!\n");
 #endif
 
-    /* Here the semaphore is mine:
-       if I was in the queue the lock has been done by the V */
     semaphores.list[i].value--;
-    currThread->semHeld = 0;
     __unlock(sm);
     return(0);
 }
 
 /* a thread that ends (its process killed) after a V woke it, before it
-   ran: the lock the V handed it is freed, and the V stays (the value it
-   raised, taken by nobody). Without it the lock stayed held: the next P,
-   V or free of that semaphore spun in __lock for ever (a window's program
-   woken by its Close and killed at once by its terminal's hang-up, at the
-   end of the graphical session: the kernel then turned in sched) */
+   ran: the unit the V gave it goes back, to the next that waits or to the
+   value (a semaphore freed meanwhile: nothing) */
 void __OS_sem_threadEnded(void * thread) {
     tss_t * t = thread;
-    if (t->semHeld > 0 && t->semHeld <= MAXSEM)
-	__unlock(&semaphores.list[t->semHeld - 1].mutex);
+    int held = t->semHeld;
     t->semHeld = 0;
+    if (held > 0) __OS_sem_V(held - 1);
 }
 
 int __OS_sem_tryP(int semid) {
@@ -313,7 +310,6 @@ int __OS_sem_V(int semid) {
     uint32_t *sm;
     tss_t * p;
     uint32_t i=semid%MAXSEM;
-    uint32_t tw;
     if (semid < 0) return(-1);   /* a negative id indexed before the table */
     
     sm = &(semaphores.list[i].mutex);
@@ -328,16 +324,13 @@ int __OS_sem_V(int semid) {
 	__unlock(sm);
 	return(-1);
     }
-    /* Should I wake up someone? */
-    tw = !semaphores.list[i].value && !pqEmpty(semaphores.list[i].queue);
-    
-    semaphores.list[i].value++;
-    if ( tw ) {
-	/* - (*) Take one from the queue and put it in ready queue 
-	   - Let the to know who woke.
-	   - Pass the critic section to the waken process 
-	     (otherwise is not fair)
-	   - value will be put to zero by the waken process */
+    /* Someone waits: the first gets this unit now (fair: nobody else can
+       take it before it runs), and the semaphore is free again at once.
+       Its lock used to be handed to the thread woken, which freed it when
+       it ran: until then every other P and V waited for it, for ever if
+       its process was stopped (signal, native 46: the display server, at
+       its second message to a stopped window) */
+    if ( !semaphores.list[i].value && !pqEmpty(semaphores.list[i].queue) ) {
 	p = pqExtract(semaphores.list[i].queue);
 #ifdef DEBUG
 	printk("*SEM*: V, waking up: ");
@@ -347,10 +340,11 @@ int __OS_sem_V(int semid) {
 
 	/* Wake me up before you go go... */
 	if (p) {
-	    p->semHeld = i + 1;       /* the lock, handed to it */
+	    p->semHeld = semid + 1;   /* the unit, given to it */
 	    readyQueueInsert(p);
 	}
-    } else __unlock(sm);
+    } else semaphores.list[i].value++;
+    __unlock(sm);
 
     return(0);
 }

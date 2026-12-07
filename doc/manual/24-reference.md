@@ -1175,7 +1175,8 @@ address, or `NULL`.
 ## 24.23 process(2)
 
 **NAME** — `mynos_spawn`, `mynos_spawnPriv`, `mynos_spawnImage`,
-`mynos_processInfo`, `mynos_processes`, `mynos_kill`, `mynos_stats`:
+`mynos_processInfo`, `mynos_processes`, `mynos_kill`, `mynos_signal`,
+`mynos_signalTree`, `mynos_stats`:
 processes.
 
 **SYNOPSIS**
@@ -1189,6 +1190,8 @@ typedef struct { int pid, ppid; unsigned int privileges; unsigned int threads;
                  char name[16]; } mynos_process_t;
 int mynos_processes(mynos_process_t * buf, int max);
 int mynos_kill(int pid);
+int mynos_signal(int pid, int sig);
+int mynos_signalTree(int pid, int sig);
 void mynos_stats(mynos_stats_t * st);
 ```
 
@@ -1198,15 +1201,19 @@ looked for at the RAM disk's root, then in the current directory; wait
 for it with `waitpid`. `spawnPriv` gives it privileges
 (`MYNOS_PRIV_IO`), at most the caller's; `spawnImage` starts an image in
 memory. `processInfo` returns a process's privileges, with
-`MYNOS_PROC_ALIVE` while it runs. `processes` fills `buf` with the live
+`MYNOS_PROC_ALIVE` while it runs, and `MYNOS_PROC_STOPPED` if it is
+stopped. `processes` fills `buf` with the live
 processes (`MYNOS_PROC_BYTECODE` in `privileges` for OCaml programs).
 `kill` ends a process as killed, not `init` and not one with privileges
-the caller lacks. `stats` fills counts of processes, threads and free
+the caller lacks. `signal` does, with the same rules, what a signal does
+to a program that does not handle it: `SIGINT`, `SIGTERM`, `SIGKILL` end
+it, `SIGSTOP` and `SIGTSTP` stop it, `SIGCONT` continues it;
+`signalTree` to a process and all it started. `stats` fills counts of processes, threads and free
 pages.
 
 **RETURN VALUE** — `spawn*`: a pid or a `MYNOS_ERR_*` (`DENY` for a
 privilege the caller lacks). `processInfo`: the bits, or `INVALID` for a
-pid that is gone. `processes`: how many. `kill`: 0 or an error.
+pid that is gone. `processes`: how many. `kill`, `signal`, `signalTree`: 0 or an error.
 
 **SEE ALSO** — Mynos(3); appendix A.4, A.9; appendix D for `fork`,
 `execve` and `waitpid`.
