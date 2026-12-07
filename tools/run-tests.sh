@@ -1563,12 +1563,17 @@ w.writeframes(b"".join(struct.pack("<hh", v, v) for v in (int(12000 * math.sin(2
             "tests/fat/run-a880$p7.wav"
         # the approvals page's key (mynos-hhmr.7), checked from the host
         printf 'the-approvals-key-of-the-tests\n' > "tests/fat/run-approvals$p7.key"
-        tools/in-container.sh dev sh -c "mcopy -i $img tests/fat/run-llm$p7.env ::/llm.env && mcopy -i $img tests/fat/run-utf8$p7.txt ::/utf8.txt && mcopy -i $img tests/greeter/greeter.byte ::/greeter.byte && mcopy -i $img tests/stdio/stdio ::/stdio-test && mcopy -i $img tests/sound/ringtest ::/ringtest && mcopy -i $img tests/zmachine/czech.z5 ::/czech.z5 && mcopy -i $img tests/fat/run-a440$p7.wav ::/a440.wav && mcopy -i $img tests/fat/run-a880$p7.wav ::/a880.wav && mmd -i $img ::/media && mcopy -i $img tests/media/tone-* tests/media/video-* tests/media/mse-* tests/media/tags.* ::/media/ && mcopy -i $img services/media/obj/mediatool ::/mediatool && mcopy -i $img services/media/obj/watest ::/watest && mcopy -i $img services/media/obj/vtest ::/vtest && mmd -i $img ::/web && mcopy -i $img tests/greeter/greeter.byte ::/web/greeter.byte && mcopy -i $img tests/fat/run-llm$p7.env ::/web/llm.env && mcopy -i $img tests/fat/run-approvals$p7.key ::/approvals.key"
-        rm -f tests/fat/run-utf8$p7.txt tests/fat/run-a440$p7.wav tests/fat/run-a880$p7.wav tests/fat/run-llm$p7.env tests/fat/run-approvals$p7.key
+        # the time (timed): from the host's server, a day ahead, in lane h;
+        # in the others nobody is asked
+        if [ "$p7" = d ]; then echo "10.0.2.2:47196   # net-peer.py ntp"; else echo off; fi > "tests/fat/run-ntp$p7"
+        tools/in-container.sh dev sh -c "mcopy -i $img tests/fat/run-llm$p7.env ::/llm.env && mcopy -i $img tests/fat/run-utf8$p7.txt ::/utf8.txt && mcopy -i $img tests/greeter/greeter.byte ::/greeter.byte && mcopy -i $img tests/stdio/stdio ::/stdio-test && mcopy -i $img tests/sound/ringtest ::/ringtest && mcopy -i $img tests/zmachine/czech.z5 ::/czech.z5 && mcopy -i $img tests/fat/run-a440$p7.wav ::/a440.wav && mcopy -i $img tests/fat/run-a880$p7.wav ::/a880.wav && mmd -i $img ::/media && mcopy -i $img tests/media/tone-* tests/media/video-* tests/media/mse-* tests/media/tags.* ::/media/ && mcopy -i $img services/media/obj/mediatool ::/mediatool && mcopy -i $img services/media/obj/watest ::/watest && mcopy -i $img services/media/obj/vtest ::/vtest && mmd -i $img ::/web && mcopy -i $img tests/greeter/greeter.byte ::/web/greeter.byte && mcopy -i $img tests/fat/run-llm$p7.env ::/web/llm.env && mcopy -i $img tests/fat/run-approvals$p7.key ::/approvals.key && mcopy -i $img tests/fat/run-ntp$p7 ::/ntp"
+        rm -f tests/fat/run-ntp$p7 tests/fat/run-utf8$p7.txt tests/fat/run-a440$p7.wav tests/fat/run-a880$p7.wav tests/fat/run-llm$p7.env tests/fat/run-approvals$p7.key
     fi
     tools/net-peer.py llm $llm_port & llm7_pid=$!
     # the packages' repository (tools/pkg-build.sh), served by the host
     tools/net-peer.py files $files_port tmp/packages & files7_pid=$!
+    ntp7_pid=
+    [ "$p7" = d ] && { tools/net-peer.py ntp 47196 86400 & ntp7_pid=$!; }
     # the sound card (a Sound Blaster 16, or virtio's), recorded into a WAV
     # file (mynos-7jn)
     NET=1 HTTP=$http_port DISK=$([ -f $img ] && echo $img) \
@@ -1623,7 +1628,7 @@ sys.stdout.buffer.write(bytes(cells))' > "$1"
     step "7$p7-end"
     printf 'quit\n' | socat - "UNIX-CONNECT:$mon7" >/dev/null || true
     wait $qemu || true
-    kill $llm7_pid $files7_pid $peer7 2>/dev/null || true
+    kill $llm7_pid $files7_pid $ntp7_pid $peer7 2>/dev/null || true
     cat "$log7" >> "$part"
     # what the sound card played: half a second at 440 Hz, 0.4 s at 880 Hz,
     # 0.4 s at 660 Hz through a shared ring, 0.3 s at 1320 Hz, then half a
@@ -2000,6 +2005,10 @@ s7_packages() {
 }
 s7_misc() {
     step 7.6-ctrlc-fatfs-serial
+    # the time from the network (timed): the clock set a day ahead by the
+    # host's NTP server, its forged answers not taken; at boot on AArch64 (a
+    # Pi has no clock), elsewhere now, as asked
+    shcmd 'date; date sync; date; date status' 30
     # Ctrl-C on a program waiting for a line: the next line is sh's, not
     # swallowed by the program it ended (mynos-5dd)
     tools/type-keys.py "$mon7" '/disk/stdio-test\n'; sleep 4
@@ -2259,6 +2268,9 @@ if [ -f system/ramdisk.dsk ]; then
     expect "wifi-1"                                    # ... its status
     expect "sh: usage: wifi [scan"                     # a wrong subcommand...
     expect "wifi-2"                                    # ... its status
+    expect "timed: the clock set by 10.0.2.2:47196: it was 8640"   # the network's time...
+    expect "by 10.0.2.2:47196, "                       # date status
+    expect "$(LC_ALL=C date -u -d '+1 day' '+%a %Y-%m-%d') "    # ... a day ahead
     expect "case-kept"                                 # mv to other letters
     expect "spaced-content"                            # Tab quoted a name
     expect "after-ctrlc"                               # Ctrl-C swallows nothing

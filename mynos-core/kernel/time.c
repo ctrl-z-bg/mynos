@@ -17,8 +17,9 @@
 /*
  * Time: the monotonic clock is the tick counter (timerTicks, PIT_FREQ per
  * second, moved by the processor's own counter and not by the timer's
- * interrupts, which may come late: pit.c, mynos-rver); the wall clock is the CMOS real-time clock read once at boot
- * plus the ticks since then. Sleeping uses the timer queue, checked at
+ * interrupts, which may come late: pit.c, mynos-rver); the wall clock is
+ * the CMOS real-time clock read once at boot plus the ticks since then, or
+ * what setTime said (timed: the network's time). Sleeping uses the timer queue, checked at
  * every tick (1 ms); a sleep lasts at least what was asked, at most a
  * tick more. The counter is 32 bits: it wraps after 49.7 days.
  *
@@ -34,12 +35,14 @@
 #include "sched.h"
 #include "sem.h"
 #include "time.h"
+#include "mynos.h"
 
 #define NSEC_PER_TICK (1000000000 / PIT_FREQ)
 #define USEC_PER_TICK (1000000 / PIT_FREQ)
 
 /* seconds since 1970-01-01 UTC when timerTicks was 0 */
 static uint32_t boot_epoch = 0;
+static uint32_t boot_nsec = 0;           /* and nanoseconds (setTime) */
 
 /* ---- CMOS real-time clock ------------------------------------------------ */
 
@@ -114,8 +117,27 @@ void time_now(uint32_t clock, uint32_t * sec, uint32_t * nsec) {
     t = processTable[currProcess]->cpuTicks;
   else if (clock == CLOCK_THREAD_CPUTIME_ID)
     t = currThread->cpuTicks;             /* the thread's own (mynos-85zk.5) */
-  *sec = t / PIT_FREQ + (clock == CLOCK_REALTIME ? boot_epoch : 0);
+  *sec = t / PIT_FREQ;
   *nsec = (t % PIT_FREQ) * NSEC_PER_TICK;
+  if (clock == CLOCK_REALTIME) {
+    *sec += boot_epoch;
+    *nsec += boot_nsec;
+    if (*nsec >= 1000000000) { *nsec -= 1000000000; (*sec)++; }
+  }
+}
+
+/* setTime (45): the wall clock is sec and nsec since 1970 UTC now; the
+   monotonic clock, the sleeps and the timeouts do not move. The io
+   privilege only (timed: services/time). */
+int _mynos_syscall_setTime(uint32_t sec, uint32_t nsec) {
+  uint32_t t = timer_now(), up = t / PIT_FREQ, up_nsec = (t % PIT_FREQ) * NSEC_PER_TICK;
+  if (!(processTable[currProcess]->privileges & MYNOS_PRIV_IO))
+    return MYNOS_ERR_DENY;
+  if (nsec >= 1000000000 || sec <= up) return MYNOS_ERR_INVALID;
+  if (nsec < up_nsec) { nsec += 1000000000; sec--; }
+  boot_epoch = sec - up;
+  boot_nsec = nsec - up_nsec;
+  return 0;
 }
 
 /* ---- sleeping ----------------------------------------------------------- */

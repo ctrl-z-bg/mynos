@@ -72,6 +72,7 @@ extern int __OS_driverRegister(), __OS_service_registerService(), __OS_service_r
 extern int __OS_port_allocPort(), __OS_port_allocPortP(), __OS_port_connectToPort();
 extern int __OS_port_listenPort(), __OS_port_freePort(), __OS_port_changeOwner();
 extern int _mynos_syscall_channelPeer(), _mynos_syscall_processInfo();
+extern int _mynos_syscall_setTime();
 extern long _mynos_syscall_mapPhysical(), _mynos_syscall_dmaArea(), _mynos_syscall_dmaAlloc(), _mynos_syscall_ramdisk();
 extern int _mynos_syscall_spawn(), _mynos_syscall_log(), _mynos_syscall_trace();
 extern int _mynos_syscall_processes(), _mynos_syscall_kill(), _mynos_syscall_klog();
@@ -102,6 +103,7 @@ static const struct { int n; call_t f; int wide; } natives[] = {
   { 36, C(_mynos_syscall_faults) }, { 37, C(_mynos_syscall_pager) },
   { 38, C(_mynos_syscall_procstat) }, { 39, C(_mynos_syscall_dmaAlloc), 1 }, { 40, C(_mynos_syscall_ramdisk), 1 },
   { 41, C(_mynos_syscall_threads) }, { 42, C(_mynos_syscall_threadName) },
+  { 45, C(_mynos_syscall_setTime) },
   { 100, C(_mynos_syscall_enableIrq) }, { 101, C(_mynos_syscall_disableIrq) },
   { 103, C(_mynos_syscall_pciConfig) },
   { 200, C(__OS_threadCreate) }, { 201, C(native_threadExit), 1 },

@@ -443,6 +443,35 @@ copy keeps the source's name in it. Directories are not copied.
 
 ---
 
+### DATE
+
+**Purpose** Prints the time, and says whether it is the network's.
+
+**Syntax** `date [status|sync]`
+
+**Type** Built in.
+
+**Description** Without arguments, the day and the time, UTC (MyNOS has no
+time zones yet). `status` says which time server last set the clock or
+found it right, how long ago, and how far off the clock was; `sync` asks
+the servers now. `timed` (appendix E.4) asks them by itself when the
+network is up, then each hour: three of pool.ntp.org's, or those of
+`/disk/ntp`, one a line (`NAME`, `ADDRESS`, or either with `:PORT`); the
+word `off` there, and it asks nobody.
+
+**Examples**
+
+```
+mynos:/$ date
+Mon 2026-12-07 14:20:31 UTC
+mynos:/$ date status
+by 1.pool.ntp.org, 312 s ago: the clock was 4860.217 s behind, and was set
+```
+
+**See also** CLOCK.
+
+---
+
 ### ECHO
 
 **Purpose** Prints its arguments.

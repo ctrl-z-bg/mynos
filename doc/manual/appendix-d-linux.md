@@ -160,7 +160,8 @@ services.
 | 54 | `ioctl` | `TIOCGWINSZ` on descriptors 0-2: 25 rows, 80 columns (musl's `isatty` asks it); anything else `-ENOTTY` |
 
 **Time.** The clocks come from `kernel/time.c`: timer ticks at 1000 Hz,
-plus, for `CLOCK_REALTIME`, the CMOS clock read once at boot. Their
+plus, for `CLOCK_REALTIME`, the CMOS clock read once at boot, or the
+network's time once `timed` has set it (native call 45, `setTime`). Their
 resolution is therefore 1 ms. The ticks are time, not the timer's
 interrupts, which a busy kernel takes late: they are counted by the
 processor's own counter (AArch64's `CNTVCT`; the TSC on a PC, where it
