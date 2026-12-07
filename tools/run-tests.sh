@@ -49,6 +49,8 @@ raspi=
 [ "${ARCH:-i386}" = aarch64 ] && [ -f build/aarch64/kernel8.img ] && raspi=yes
 lanes_all="a b c d e f g h i${raspi:+ j}"
 tmp=$(mktemp -d)
+# (Ariadne's package version, its spec's: it changes often)
+ariadne_version=$(sed -n "s/^VERSION=['\"]*\([^'\"]*\).*/\1/p" packages/ariadne/spec 2>/dev/null)
 if [ -n "${KEEP:-}" ]; then echo "run-tests.sh: files kept in $tmp" >&2
 else trap 'rm -rf "$tmp"' EXIT; fi
 log=$tmp/log1 log2=$tmp/log2 log3=$tmp/log3 log4=$tmp/log4 log5=$tmp/log5
@@ -1969,7 +1971,7 @@ s7_packages() {
     tools/type-keys.py "$mon7" 'pkg install ariadne\n'
     # (WAIT_ARIADNE: longer, for a package of another word size, which
     # pkg compiles here: mynos-nqm5)
-    waitfor "pkg: ariadne 0.1 installed" "${WAIT_ARIADNE:-120}"
+    waitfor "pkg: ariadne $ariadne_version installed" "${WAIT_ARIADNE:-120}"
     ariadne_checks='ariadne --check-images; ariadne --check-js; ARIADNE_AUTOPLAY=1 ariadne --check-media; '
 
     # mediad's decoding, by mediatool, the same code (services/media): on
@@ -2304,7 +2306,7 @@ if [ -f system/ramdisk.dsk ]; then
     expect "stdio: mmap MAP_SHARED: the change written to the file ok"  # C's mmap of a file
     expect "pkg: gavml 1.3 installed"                 # GavML (GAV)...
     expect "gavml.byte: no graphical session"         # ... its pictures read first
-    expect "pkg: ariadne 0.1 installed"                # Ariadne, a package
+    expect "pkg: ariadne $ariadne_version installed"                # Ariadne, a package
     expect "ariadne: imaged: all checks passed"        # pictures: imaged, from Ariadne
     expect "ariadne: compd: all checks passed"         # compression: compd, from Ariadne
     expect "ariadne: fontd: all checks passed"         # fonts: fontd, from Ariadne

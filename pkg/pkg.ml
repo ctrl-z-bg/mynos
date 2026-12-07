@@ -89,12 +89,12 @@ let bar_cells = 30
 
 let progress_line got total =
   let total = max total got in
-  let filled = if total = 0 then bar_cells else got * bar_cells / total in
+  let filled = part got total bar_cells in
   (* the sizes padded: a shorter line ("1.3 MB" after "1012 KB") leaves
      nothing of the longer one *)
   Printf.sprintf "\r  [%s%s] %3d%%  %-20s"
     (String.make filled '=') (String.make (bar_cells - filled) ' ')
-    (if total = 0 then 100 else got * 100 / total)
+    (part got total 100)
     (size_text got ^ " of " ^ size_text total)
 
 (* an archive the server no longer has (404): the index read is older
@@ -108,7 +108,7 @@ let download ?progress url =
   let shown = ref (-1) and drawn = ref false in
   let report name total got =
     let total' = max total got in
-    let step = if total' = 0 then 100 else got * 100 / total' in
+    let step = part got total' 100 in
     if step <> !shown then begin
       shown := step;
       if console then begin
@@ -296,6 +296,14 @@ let compile dir sources libs target =
         Sys.remove (Filename.concat dir f)) (Sys.readdir dir);
   if status <> Mynos.Exited 0 then fail "ocamlc could not compile the sources"
 
+(* why [installed name] is None: the installed file's error, or what it
+   holds *)
+let why_not_installed name =
+  let f = Printf.sprintf "%s/%s/installed" root name in
+  match read f with
+  | s -> Printf.sprintf "%s holds %S" f s
+  | exception Sys_error e -> e
+
 (* {1 Native code: pkg optimize}
 
    A package's programs compiled from its sources (src/, as installed)
@@ -355,7 +363,7 @@ let point_commands m prog =
   List.iter (fun c -> write (Filename.concat bin c) (Printf.sprintf "#!%s\n" prog)) m.commands
 
 let optimize name =
-  if installed name = None then fail "%s: not installed" name;
+  if installed name = None then fail "%s: not installed (%s)" name (why_not_installed name);
   if not (Sys.file_exists ocamlopt) then
     fail "no native compiler here (%s: a Raspberry Pi's card made with TOOLCHAIN=1; \
           on x86-64, tools/toolchain-to-disk.sh; none on the i386)" ocamlopt;
@@ -377,7 +385,7 @@ let optimize name =
     (String.concat " " (List.map (fun p -> Filename.concat bin (native_file p)) m.progs))
 
 let unoptimize name =
-  if installed name = None then fail "%s: not installed" name;
+  if installed name = None then fail "%s: not installed (%s)" name (why_not_installed name);
   Option.iter (fun m ->
       List.iter (fun p ->
           let f = Filename.concat bin (native_file p) in
