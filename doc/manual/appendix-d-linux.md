@@ -283,6 +283,19 @@ takes. Until November 2026 none of this worked (mynos-d6k):
 `fopen` opened the module-1 file, `fgets(stdin)` failed, `printf` went to
 the text screen.
 
+**Calls the library answers itself.** MyNOS is a microkernel: what a
+Linux program asks of a Linux kernel and MyNOS can answer with what it
+already offers is answered in the program, by a library function (man 3,
+not man 2), never by a new kernel call. `mynos-lib/src/linux.c` replaces
+musl's `sysinfo` (and `__lsysinfo`, which `sysconf` calls for
+`_SC_PHYS_PAGES` and `_SC_AVPHYS_PAGES`: the RAM from the kernel's
+statistics, native 38, less every process's pages), `prctl`'s
+`PR_SET_NAME` and `PR_GET_NAME` (the thread's name, native calls 42 and
+41), `setpriority` and `getpriority` (no nice levels: accepted, nice 0),
+`sched_getscheduler`, `sched_getparam` and `pthread_getschedparam`
+(`SCHED_OTHER`, priority 0). `mynos.mk` names the object with
+`-u __mynos_linux_calls`, as stdio's (mynos-85zk.2.2).
+
 ## D.5 Unknown calls
 
 A call whose number is not in D.3 returns `-ENOSYS` (-38), as Linux does
