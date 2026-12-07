@@ -52,6 +52,7 @@ extern "C" const char icusmdt78_dat[];
 /* (a private symbol as a JavaScript value: V8's own %CreatePrivateSymbol's
    way, runtime-symbol.cc) */
 #include "src/api/api-inl.h"
+#include "src/execution/frames-inl.h"
 #include "src/execution/isolate.h"
 #include "src/heap/factory.h"
 #include "src/objects/objects-inl.h"
@@ -680,6 +681,8 @@ static void latin1_bytes(const v8::FunctionCallbackInfo<Value> & a)
 #define AUDIO_WAIT_MS 120000
 static int media_port = -1;
 
+void webcrypto_v8(const v8::FunctionCallbackInfo<Value> & a);
+
 /* bytes of an ArrayBuffer or a view: false if neither */
 static bool bytes_of(Local<Value> v, const uint8_t ** p, size_t * n)
 {
@@ -1124,16 +1127,34 @@ static void realm_global(const v8::FunctionCallbackInfo<Value> & a)
     }
 }
 
-/* __callerCtx(n): the context whose script called (the HTML Standard's
-   incumbent global, for postMessage's source and origin): V8 knows the
-   incumbent (n 1); further up, -1 */
+/* __callerCtx(n): the context of the [n]th JavaScript function up the
+   stack (0: the one that calls this; the engine's own functions not
+   counted), -1 if there is none: JS_GetCallerRealm's, for the HTML
+   Standard's incumbent (postMessage's source and origin). V8's own
+   GetIncumbentContext is the innermost function's, always the prelude's:
+   of two frames of one origin, one agent, the second's messages came from
+   the first (CryptPad's secure frame, never answered, asked for ever,
+   mynos-85zk.11) */
 static void caller_ctx(const v8::FunctionCallbackInfo<Value> & a)
 {
   v8::Isolate * iso = a.GetIsolate();
+  i::Isolate * isolate = reinterpret_cast<i::Isolate *>(iso);
   int n = a.Length() > 0 ? a[0]->Int32Value(iso->GetCurrentContext()).FromMaybe(1) : 1;
-  Local<v8::Context> inc = iso->GetIncumbentContext();
-  Context * c = n == 1 && !inc.IsEmpty() ? of(inc) : NULL;
-  a.GetReturnValue().Set(c ? c->id : -1);
+  a.GetReturnValue().Set(-1);
+  for (i::JavaScriptStackFrameIterator it(isolate); !it.done(); it.Advance()) {
+    /* (a frame of optimized code: the functions inlined in it, the
+       outermost first) */
+    i::FrameSummaries f = it.frame()->Summarize();
+    for (size_t k = f.frames.size(); k-- > 0; ) {
+      if (!f.frames[k].IsJavaScript()) continue;
+      i::Handle<i::JSFunction> fun = f.frames[k].AsJavaScript().function();
+      if (!fun->shared()->IsUserJavaScript() || n-- > 0) continue;
+      i::Handle<i::NativeContext> nc(fun->native_context(), isolate);
+      Context * c = of(v8::Utils::ToLocal(nc));
+      if (c) a.GetReturnValue().Set(c->id);
+      return;
+    }
+  }
 }
 
 /* __realm(): a new context in this isolate: its global (with __ctxId) */
@@ -1241,6 +1262,7 @@ static int new_context(int owner, const char * dom, unsigned int dom_len, Contex
     fn(cx, g, "queueMicrotask", queue_microtask, rs, false);
   }
   fn(cx, g, "__random", random_bytes, rs, true);
+  fn(cx, g, "__crypto", webcrypto_v8, rs, true);      /* (v8/webcrypto-v8.cc) */
   fn(cx, g, "__latin1Bytes", latin1_bytes, rs, true);
   fn(cx, g, "__private", private_name, rs, false);
   fn(cx, g, "__privateKeys", private_keys, rs, false);

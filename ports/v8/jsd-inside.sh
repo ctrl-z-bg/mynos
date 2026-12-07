@@ -24,10 +24,22 @@ incs="$(sed -n '/^INCS_Release :=/,/^$/p' $mk | grep -o '\-I[^ ]*' | sed "s|\$(s
 mkdir -p $w/jsd
 eval "$t-g++ -c /mynos/services/js/jsd-v8.cc -o $w/jsd/jsd-v8.o -O2 -pthread -m64 -std=gnu++20 -fno-rtti \
  -fno-exceptions -fno-strict-aliasing -Wall -Wno-unused-parameter $defs $incs"
+# Web Cryptography: webcrypto.c, QuickJS's jsd's, over v8/quickjs.h; mbedTLS
+# an archive (only the modules it calls are linked), as services/js/Makefile's
+js=/mynos/services/js; mb=/mynos/third_party/mbedtls
+mbf="-I$mb/include -I$js -DMBEDTLS_USER_CONFIG_FILE='\"mbedtls_jsd.h\"'"
+if [ ! -f $w/jsd/libmbedcrypto.a ] || [ $js/mbedtls_jsd.h -nt $w/jsd/libmbedcrypto.a ]; then
+  mkdir -p $w/jsd/mbedtls; rm -f $w/jsd/mbedtls/*.o $w/jsd/libmbedcrypto.a
+  for f in $mb/library/*.c; do case ${f##*/} in ssl*|x509*|net_sockets.c|mps*) ;; *) eval "$t-gcc -O2 -w $mbf -c $f -o $w/jsd/mbedtls/$(basename $f .c).o" ;; esac; done
+  ar rcs $w/jsd/libmbedcrypto.a $w/jsd/mbedtls/*.o
+fi
+eval "$t-gcc -O2 -Wall -D_GNU_SOURCE -I$js/v8 $mbf -c $js/webcrypto.c -o $w/jsd/webcrypto.o"
+eval "$t-g++ -c $js/v8/webcrypto-v8.cc -o $w/jsd/webcrypto-v8.o -O2 -pthread -m64 -std=gnu++20 -fno-rtti \
+ -fno-exceptions -fno-strict-aliasing -Wall $defs $incs"
 d=$src/out/Release/.deps$src/out/Release/d8.d
 cmd=$(sed -n 's/^cmd_[^ ]* := //p' $d | head -1)
 [ -n "$cmd" ] || { echo "jsd-inside.sh: no link command in $d" >&2; exit 1; }
-cmd=$(printf '%s' "$cmd" | sed "s| -o $src/out/Release/d8 | -o $stage/jsd-v8.full |; s|$src/out/Release/obj.target/d8/[^ ]*\.o||g; s|-Wl,--start-group|-Wl,--start-group $w/jsd/jsd-v8.o|; s|-Wl,--end-group| -L$tree/mynos-lib/lib -lmynos -Wl,--end-group -Wl,-Ttext-segment=0x40000000 -Wl,-z,noseparate-code -Wl,--build-id=none -Wl,-u,__stdio_read -Wl,-u,__stdio_write -Wl,-u,__stdout_write -Wl,-u,__stdio_seek -Wl,-u,__stdio_close -Wl,-u,__mynos_linux_calls|")
+cmd=$(printf '%s' "$cmd" | sed "s| -o $src/out/Release/d8 | -o $stage/jsd-v8.full |; s|$src/out/Release/obj.target/d8/[^ ]*\.o||g; s|-Wl,--start-group|-Wl,--start-group $w/jsd/jsd-v8.o $w/jsd/webcrypto-v8.o $w/jsd/webcrypto.o $w/jsd/libmbedcrypto.a|; s|-Wl,--end-group| -L$tree/mynos-lib/lib -lmynos -Wl,--end-group -Wl,-Ttext-segment=0x40000000 -Wl,-z,noseparate-code -Wl,--build-id=none -Wl,-u,__stdio_read -Wl,-u,__stdio_write -Wl,-u,__stdout_write -Wl,-u,__stdio_seek -Wl,-u,__stdio_close -Wl,-u,__mynos_linux_calls|")
 (cd $src/out && eval "$cmd")
 $t-strip -o $stage/jsd-v8 $stage/jsd-v8.full
 ls -l $stage/jsd-v8
