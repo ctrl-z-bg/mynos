@@ -4,7 +4,26 @@
   engine), mynos-85zk.6 and .7 (V8), mynos-51c (the Linux ABI's gaps:
   mmap's flags, mprotect)
 - **Date:** 2026-12-06
-- **Status:** proposed; implemented on the branch `regions` (the owner, 2026-12-06: "do the kernel work in a separate branch, so we can then decide about it independently of what happens with V8"), its choices those proposed below until the owner decides
+- **Status:** proposed; implemented on the branch `regions` (the owner, 2026-12-06: "do the kernel work in a separate branch, so we can then decide about it independently of what happens with V8"), its choices those proposed below until the owner decides; revised 2026-12-07 (below: the kernel as mechanism only, mynos-85zk.2.3)
+
+## MyNOS's principles, first
+
+MyNOS is a microkernel, and this decision answers to that before
+anything else (the owner, 2026-12-07):
+
+- **The kernel is mechanism.** Page tables, faults, scheduling, IPC: what
+  only the kernel can do. Policy and other systems' semantics live outside
+  it.
+- **IPC is favoured.** What a service can do over IPC (pagerd with a
+  file's pages, the file systems with files) is the service's.
+- **Calls are library functions** (man 3, not man 2). A call a program
+  makes is answered in libmynos, over the native calls MyNOS already has,
+  wherever it can be. A new kernel call is the last resort, and a native
+  one, MyNOS's own, never another system's.
+
+Steps 1 to 3 below kept the first and broke the third: Linux's memory
+calls were translated in the kernel (`linux_syscalls.c`). The revision at
+the end moves them out.
 
 ## The question
 
@@ -230,6 +249,68 @@ Each step passes the three suites (i386, x86-64, AArch64) before the next.
 
   Not done: NX on the kernel's own data pages (mynos-c1da), and the OCaml
   bindings of the native calls.
+
+## Revision: the kernel as mechanism only (mynos-85zk.2.3, 2026-12-07)
+
+**What moves out.** Everything that is Linux's, not MyNOS's:
+- `PROT_NONE` meaning "reserve";
+- `MAP_FIXED` replacing and `MAP_FIXED_NOREPLACE` refusing;
+- the hint;
+- `mprotect` committing a reservation;
+- `madvise`'s advice and its `ENOMEM` for unmapped pages;
+- `munmap` letting free pages be;
+- `mremap`'s `EFAULT`;
+- the errno values.
+
+These become libmynos's (`mynos-lib/src/linux.c`, with its `sysinfo` and
+`prctl`: mynos-85zk.2.2), as `mmap`, `mmap2`, `munmap`, `mprotect`,
+`madvise`, `mremap` and musl's internal `__mmap`, `__munmap`,
+`__mprotect`, `__madvise` and `__mremap` (which its `malloc` and
+`pthread_create` call), over native call 43. A file's mapping stays
+`fileio.c`'s and pagerd's, as now. The kernel's Linux entries for these
+calls are removed.
+
+**What the kernel keeps.** The regions' mechanism:
+- the map, the authority on what each page is;
+- the entries, made at the first touch;
+- the faults;
+- the protections (NX, UXN), and copy-on-write;
+- fork's copy, IPC's and the pager's pages;
+- native call 43.
+
+Native call 43 gets what libmynos needs to express Linux's calls without
+races between a program's threads:
+- reserve, replacing what is there (`MAP_FIXED`: one call, not a release
+  and a reserve with another thread between them);
+- protect accepting reserved pages, which stay reserved, with no access;
+- release letting free pages be (`munmap`);
+- don't-fork and do-fork (fork is the kernel's);
+- a query: is all of it mapped? (`madvise`'s hints, `mremap`).
+
+**musl's raw calls.** Two of musl's memory calls are made with the
+system call instruction itself, not through a function libmynos can
+replace:
+- `__unmapself`: a thread that ends unmaps its own stack, then exits. It
+  is assembly on x86-64 and AArch64, and C on the i386.
+- `__init_tls`: the main thread's TLS, when it does not fit musl's
+  built-in buffer (a C++ program with large `thread_local` data). It is
+  `mmap`, at startup.
+
+(`brk` is raw too: MyNOS answers it with "no `brk` heap", as now.) Either:
+
+1. **libmynos replaces them too**, as `stdio.c` replaces musl's internal
+   I/O functions and copies `struct _IO_FILE` from musl 1.2.5.
+   `__unmapself` becomes, per architecture, the native release and the
+   thread's exit. `__init_tls` becomes musl's own code with native call
+   43 for its `mmap`. The kernel then has no Linux memory call at all.
+   The cost: two musl internals copied, tied to musl 1.2.5 as `stdio.c`
+   is, and checked by `tests/stdio` and `tests/abi`.
+2. **The kernel keeps `mmap` and `munmap` for raw callers only**, plain
+   translations onto the same mechanism (anonymous memory, the address
+   anywhere; a range released). Simpler, but Linux's calls stay in the
+   kernel.
+
+Proposed: 1, the principles' way.
 
 ## Questions for the owner
 
