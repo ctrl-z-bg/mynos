@@ -2306,7 +2306,9 @@ and intrinsic_ o (n : Dom.node) (st : Style.t) =
                      0 measured in, which made max-width: 100% 0: GitHub's
                      file names) *)
                   let bmin, bmax = intrinsic o node a.st in
-                  line := !line + ml + bmax + mr; mn := max !mn (!run + ml + bmin + mr); run := 0
+                  line := !line + ml + bmax + mr; run := !run + ml + bmin + mr;
+                  (* (a line may break after it, unless it does not wrap) *)
+                  if wraps st then (mn := max !mn !run; run := 0)
                 | _ -> let w = atom_width a in line := !line + w; run := !run + w) atoms;
             mx := max !mx !line; mn := max !mn !run;
             (* (the floats' run beside the longest line: what floats share
@@ -3489,8 +3491,10 @@ and inline_layout o ~bfc (container : Style.t) atoms ~x ~y ~w ~depth =
        | _ ->
          let aw = atom_width a in
          let av = avail () in
-         if !line = [] && aw > av && av < w && bfc.floats <> [] then begin
-           (* too narrow beside the floats: below the nearest one *)
+         if !line = [] && aw > av && max 0 av < w && bfc.floats <> [] then begin
+           (* too narrow beside the floats: below the nearest one (if there
+              is more room there: none in a box of no width, Gmail's
+              snippets beside their floated dash, its rows twice as high) *)
            (match next_bottom bfc !y with Some b -> y := b; place_all atoms
                                         | None -> line := [ a ]; lx := aw; place_all rest)
          end else if !line <> [] && !lx + aw > av && a.kind <> Space then begin
@@ -3505,10 +3509,14 @@ and inline_layout o ~bfc (container : Style.t) atoms ~x ~y ~w ~depth =
               place_all (after @ (a :: rest))
             | _ ->
               (match !line with
-               | last :: _ when (match last.kind with Box _ | Ibox _ -> true | _ -> false) ->
+               (* (after an atomic box, where the container's text wraps:
+                  CSS Text 3 5.1, by the parent's white-space) *)
+               | last :: _ when wraps container && (match last.kind with Box _ | Ibox _ -> true | _ -> false) ->
                  flush ~wrapped:true (); place_all (a :: rest)
                | _ -> line := a :: !line; lx := !lx + aw; place_all rest))
-         end else if !line = [] && aw > av && (match a.kind with Word _ -> true | _ -> false) then begin
+         end else if !line = [] && aw > av && wraps a.st && (match a.kind with Word _ -> true | _ -> false) then begin
+           (* (nowrap, pre: not cut, past the edge; cut, Gmail's subjects in
+              a narrow list had their ellipsis on a second line) *)
            match cut_word a av with
            | first :: (_ :: _ as more) -> line := [ first ]; lx := atom_width first; flush ~wrapped:true (); place_all (more @ rest)
            | _ -> line := [ a ]; lx := aw; place_all rest

@@ -1230,6 +1230,42 @@ let stacking () =
   check "stacking: a context of z-index 0 in a rounded box of the flow, over an earlier positioned box"
     (order d [ "#ff0000"; "#0000ff" ])
 
+(* white-space: nowrap (CSS Text 3, 3 and 5: no soft wrap opportunity, so
+   none by overflow-wrap either): each box one line, 20 high, as Chrome's *)
+let nowrap () =
+  let lay body =
+    let doc = Html.parse ({|<style>body{margin:0;font-size:14px;line-height:20px}div{white-space:nowrap;background:#eeeeee}
+      i{display:inline-block;width:30px;height:10px;white-space:normal;background:#0000ff}b{float:left}
+      .e{overflow:hidden;text-overflow:ellipsis}.f{display:flex;width:60px}</style>|} ^ body) in
+    let sheets = List.concat_map (function
+        | Style.Inline_sheet (t, media) -> [ Style.parse_sheet ?media t ]
+        | Style.Linked _ | Style.Linked_text _ -> []) (Style.sources doc) in
+    Layout.layout ~width:800 ~height:600 (Style.compute ~width:800 ~height:600 sheets doc) doc in
+  let texts (p : Layout.page) = List.filter (fun l -> String.length l > 5 && String.sub l 0 5 = "text ") (String.split_on_char '\n' (Layout.dump p)) in
+  let one_line name body =
+    let p = lay body in
+    if p.Layout.height <> 20 then Printf.printf "nowrap test: %d high\n%s" p.Layout.height (Layout.dump p);
+    check ("nowrap: " ^ name) (p.Layout.height = 20) in
+  one_line "a word wider than its box, not cut" "<div style='width:20px'>aaaaaaaa bbbb</div>";
+  one_line "white-space: pre, the same" "<div style='width:20px;white-space:pre'>aaaaaaaa bbbb</div>";
+  one_line "a narrow box's ellipsis on its line (Gmail's subjects)" "<div class=e style='width:24px'><span>aaaaaaaa bbbb</span></div>";
+  check "nowrap: the ellipsis after the letters that fit"
+    (match texts (lay "<div class=e style='width:30px'>aaaaaaaa bbbb</div>") with
+     | [ a; b ] -> String.ends_with ~suffix:" a" a && String.ends_with ~suffix:"\u{2026}" b
+                   || String.ends_with ~suffix:"aa" a && String.ends_with ~suffix:"\u{2026}" b
+     | l -> List.iter print_endline l; false);
+  one_line "inline-blocks side by side, no space between" "<div style='width:50px'><i></i><i></i><i></i></div>";
+  one_line "no width left beside a float (Gmail's snippets)" "<div class=e style='width:0'><b>-</b> aaaa bbbb</div>";
+  (* (a flex item's automatic minimum: all its inline-blocks' line) *)
+  let p = lay "<div class=f><div><i></i><i></i><i></i></div><div style='background:#ff0000'>x</div></div>" in
+  check "nowrap: the min-content width of inline-blocks side by side, their sum"
+    (p.Layout.height = 20 && (let d = Layout.dump p in
+                              let what = "fill 90,0" in
+                              let rec find i = i + String.length what <= String.length d && (String.sub d i (String.length what) = what || find (i + 1)) in find 0));
+  (* (allowed to wrap: beside a float too wide, still below it) *)
+  let p = lay "<div style='width:40px;white-space:normal'><b><i></i></b>aaaa</div>" in
+  check "nowrap: where wrapping is allowed, a word too wide beside a float goes below it" (p.Layout.height > 20)
+
 (* inline SVG: its painting from the cascade *)
 let svg () =
   let html = {|<style>.hdr svg { fill: #5a5a5a } .red { color: #ff0000 } .x path { fill: #00ff00 }</style>
@@ -1488,6 +1524,7 @@ let () =
     xml ();
     cookies ();
     stacking ();
+    nowrap ();
     svg ();
     generated ();
     deep ();
