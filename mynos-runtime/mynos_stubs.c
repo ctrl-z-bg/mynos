@@ -309,6 +309,17 @@ CAMLprim value caml_mynos_machine(value unit)
   return caml_copy_string(u.machine);
 }
 
+/* the wall clock set, in seconds since 1970 (timed only: it declares it
+   itself, so that no other program needs this primitive) */
+CAMLprim value caml_mynos_set_time(value t)
+{
+  double d = Double_val(t);
+  unsigned int sec = (unsigned int)d;
+  int ret = mynos_setTime(sec, (unsigned int)((d - sec) * 1e9));
+  if (ret < 0) mynos_error("set_time", ret);
+  return Val_unit;
+}
+
 /* the kernel's log: the position now (Mynos.log_position) */
 CAMLprim value caml_mynos_klog_position(value unit)
 {

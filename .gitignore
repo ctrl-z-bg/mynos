@@ -133,5 +133,6 @@ tests/msx/_*/
 tests/nettools/_*/
 tests/zeta/_*/
 tests/smp/heap
+tests/smp/clock
 services/vc/vchiqd
 system/vchiqd

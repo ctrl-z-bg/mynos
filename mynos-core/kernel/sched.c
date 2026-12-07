@@ -261,8 +261,17 @@ void sched() {
   tss_t * awaken;
   
   // wake the timeout expired processes
-  while ((awaken = timerQueueExtractExpired()) != NULL)
+  /* the first of them runs now, here: its time is up. Left to its turn in
+     the round robin, a sleep of 10 ms lasted 35 on four busy processors
+     (mynos-rver: it was less only while the timer's surplus interrupts
+     made the turns shorter) */
+  while ((awaken = timerQueueExtractExpired()) != NULL) {
     privV(awaken);
+    if (!arch_cpu()->wakee) {
+      arch_cpu()->wakee = awaken;
+      arch_cpu()->wakee_idle = 0;
+    }
+  }
 
   // free the memory of the processes that ended
   reapZombies();

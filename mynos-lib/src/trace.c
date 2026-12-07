@@ -68,6 +68,10 @@ int mynos_threads(int pid, mynos_thread_t * buf, int max) {
 }
 
 /* the calling thread's name (native 42) */
+int mynos_setTime(unsigned int sec, unsigned int nsec) {
+  return (int)__mynos_syscall(45, (long)sec, (long)nsec, 0, 0, 0);
+}
+
 int mynos_threadName(const char * name) {
   unsigned int n = 0;
   while (name[n] && n < 15) n++;

@@ -204,6 +204,7 @@ a service too: two of its domains serve **power/1** and **supervisor/1**
 | `board` | `services/board/boardd.ml` | OCaml | — | by hand | board/1: the agents' board, tasks, results and notes; whoever fits takes a task, held by a lease (post, changes, item, take, renew, finish, release, stop) |
 | `trace` | `trace/traced.ml` | OCaml | — | by hand | trace/1: this machine's recorder for another (`trace -m`): start, stop, chunk (the events, in pieces) |
 | `telegram` | `services/telegram/telegramd.ml` | OCaml | — | `start` | telegram/1: a message to the paired phone; the approvals' questions sent there (ends at once without `/disk/telegram.env`) |
+| `time` | `services/time/timed_main.ml` | OCaml | io | `driver` | time/1: the clock set by NTP servers (`/disk/ntp`) when the network is up, then each hour |
 | `approvals` | `services/approvals/approvalsd.ml` | OCaml | — | `start` | approvals/1: an agent's questions, answered by a person (`approve`, the Approvals window, httpd's `/approvals`) |
 | — | `httpd/httpd.ml` | OCaml | — | `start` | a client of net/1 |
 | — | `pkg/pkg.ml` (`pkg boot`) | OCaml | — | `start` | runs once: upgrades packages if asked (H.9) |

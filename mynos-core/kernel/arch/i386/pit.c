@@ -26,10 +26,13 @@
 #include "kutils.h"
 #include "sched.h"
 #include "process.h"
+#include "pcclock.h"
 
 void init_pit(int freq, unsigned char channel) {
   unsigned int temp;
 
+  /* (the kernel's tick, not the delay loop's measure) */
+  if (freq == PIT_FREQ) pcclock_init();
   temp = PIT_INPUT_Hz/freq;
   outportb(PIT_CONTROL_WORD, (channel*0x40) + PIT_CW_RW_BOTH + PIT_CW_MODE3);
   outportb((0x40+channel), (unsigned char)temp);
@@ -53,20 +56,36 @@ __asm__ (".pushsection .text\n" \
 
 
 uint32_t timerTicks = 0;
+
+/* the ticks now: timerTicks, and those gone by that processor 0 has not
+   counted yet (it waits to enter the kernel). Never less than before */
+uint32_t timer_now(void) {
+  static uint32_t latest;
+  uint32_t t = timerTicks + pcclock_ahead();
+  if ((int32_t)(t - latest) > 0) latest = t;
+  return latest;
+}
+
 void pit_handler() {
-  timerTicks++;
+  static uint32_t round;                /* the last one, in SCHED_TICKS */
+  uint32_t n = pcclock_ticks();         /* the time gone by, not one a tick */
+  int new_round;
+  if (n == 0) { outportb(0x20, 0x20); return; }
+  timerTicks += n;
   /* the CPU time of the process this tick found running; slot 0's (the
      kernel's idle thread) is the idle time, which sysmonitor shows */
   if (processTable[currProcess])
-    processTable[currProcess]->cpuTicks++;
-  if (currThread) currThread->cpuTicks++;      /* and its thread's */
+    processTable[currProcess]->cpuTicks += n;
+  if (currThread) currThread->cpuTicks += n;    /* and its thread's */
   random_event(0);
 
   outportb(0x20, 0x20);
 
   /* a new round every SCHED_TICKS; in between, only to wake a thread
-     whose sleep is over, or when the idle thread runs */
-  if (timerTicks % SCHED_TICKS == 0 || currThread->pid == 0 || timerQueueDue() ||
-      sched_tick_wakee())
+     whose sleep is over, or when the idle thread runs (a round's first
+     tick may be jumped over) */
+  new_round = timerTicks / SCHED_TICKS != round;
+  round = timerTicks / SCHED_TICKS;
+  if (new_round || currThread->pid == 0 || timerQueueDue() || sched_tick_wakee())
     sched();
 }

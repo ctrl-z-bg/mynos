@@ -19,6 +19,8 @@
                                  and Chat Completions (POST
                                  /v1/chat/completions), with their headers
                                  and request shapes checked
+  net-peer.py ntp PORT SECONDS   an NTP server, its clock SECONDS ahead of
+                                 the host's (timed)
   net-peer.py files PORT DIR     the files of DIR over HTTP (GET), as the
                                  packages' repository on GitHub serves
                                  them to pkg (until killed); /redirect/PATH
@@ -123,6 +125,27 @@ def udpecho(port):
     while True:
         data, peer = srv.recvfrom(65536)
         srv.sendto(data.upper(), peer)
+
+
+def ntp(port, offset):
+    """an NTP server whose clock is [offset] seconds ahead of the host's; to
+    each question a forged answer first (another originate time), which a
+    client must not take"""
+    import struct
+    import time
+    srv = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    srv.bind(("127.0.0.1", port))
+    while True:
+        data, peer = srv.recvfrom(256)
+        if len(data) < 48:
+            continue
+        def ts(t):
+            t += 2208988800
+            return struct.pack("!II", int(t), int((t % 1) * 2**32))
+        now = time.time() + offset
+        head = bytes([0x24, 2, 6, 0xEC]) + bytes(8) + b"TEST" + ts(now)
+        srv.sendto(head + b"forgedxx" + ts(now + 1e6) + ts(now + 1e6), peer)
+        srv.sendto(head + data[40:48] + ts(now) + ts(time.time() + offset), peer)
 
 
 KEY = "test-key"
@@ -575,6 +598,8 @@ if __name__ == "__main__":
         echo(int(sys.argv[2]))
     elif sys.argv[1] == "udpecho":
         udpecho(int(sys.argv[2]))
+    elif sys.argv[1] == "ntp":
+        ntp(int(sys.argv[2]), float(sys.argv[3]))
     elif sys.argv[1] == "llm":
         llm(int(sys.argv[2]))
     elif sys.argv[1] == "telegram":

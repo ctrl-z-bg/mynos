@@ -9,7 +9,7 @@
    redirections < > >>; pipes | (run one after the other, through a file
    in /tmp); * and ? in file names; comments with #. Built in: cd, pwd,
    echo, cat, ls, cp, mv, rm, mkdir, rmdir, touch, export, unset, env,
-   which, source (.), free, clear, help, exit; service (the services init
+   which, source (.), free, date, clear, help, exit; service (the services init
    supervises: listed, started, stopped, restarted); wifi (a Raspberry Pi's
    Wi-Fi: its networks, joining one); ask REQUEST (a language
    model proposes a command, run once confirmed). Other commands are searched
@@ -396,7 +396,7 @@ let rec run_program ?(background = false) file args c =
 let builtins = [ "cd"; "pwd"; "echo"; "cat"; "ls"; "cp"; "mv"; "rm"; "mkdir";
                  "rmdir"; "touch"; "export"; "unset"; "env"; "which"; "source";
                  "free"; "ps"; "kill"; "clear"; "help"; "exit"; "true"; "false"; "ocaml";
-                 "ifconfig"; "ping"; "host"; "wifi"; "ask"; "keymap"; "version"; "nproc"; "service" ]
+                 "ifconfig"; "ping"; "host"; "wifi"; "ask"; "keymap"; "version"; "nproc"; "service"; "date" ]
 
 (* every command: built-ins, and the programs of PATH (NAME.byte and
    NAME.opt as NAME, and files without an extension) *)
@@ -458,6 +458,7 @@ let help out =
      export unset env which source free nproc ps kill clear help exit version;\n\
      PROGRAM & runs it in the background ($! its pid); kill PID|SERVICE;\n\
      service [start|stop|restart NAME...]: the services, init's and packages';\n\
+     date [status|sync]: the time (UTC), and the network's (timed);\n\
      network: ifconfig, ping HOST [COUNT], host NAME;\n\
      wifi [scan|connect NAME [PASSPHRASE]|disconnect|on|off]: a Pi's Wi-Fi.\n\
      Programs: edit FILE, ocamlc, kilo, hello, ocaml (the OCaml toplevel),\n\
@@ -754,6 +755,35 @@ let rec builtin name args c out =
                (if code = -4 then "not allowed (init, or a driver)"
                 else if code = -3 then "no such process" else Mynos.error_name code);
              ok := 1) pids
+   | "date", [] ->
+     let t = Mynos.time () in
+     let days = int_of_float (t /. 86400.) in
+     let s = int_of_float (t -. float days *. 86400.) in
+     (* the civil date of a day since 1970 (proleptic Gregorian) *)
+     let z = days + 719468 in
+     let era = z / 146097 in
+     let doe = z - era * 146097 in
+     let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365 in
+     let doy = doe - (365 * yoe + yoe / 4 - yoe / 100) in
+     let mp = (5 * doy + 2) / 153 in
+     let m = if mp < 10 then mp + 3 else mp - 9 in
+     Printf.fprintf out "%s %04d-%02d-%02d %02d:%02d:%02d UTC\n"
+       [| "Thu"; "Fri"; "Sat"; "Sun"; "Mon"; "Tue"; "Wed" |].(days mod 7)
+       (yoe + era * 400 + (if m <= 2 then 1 else 0)) m (doy - (153 * mp + 2) / 5 + 1)
+       (s / 3600) (s / 60 mod 60) (s mod 60)
+   | "date", [ ("status" | "sync") as what ] ->
+     (match if what = "sync" then Timed.sync () else Timed.status () with
+      | s ->
+        if s.Timed.synchronized then
+          Printf.fprintf out "by %s, %.0f s ago: the clock was %.3f s %s%s\n" s.server s.age
+            (Float.abs s.offset) (if s.offset >= 0. then "behind" else "ahead")
+            (if Float.abs s.offset > 0.1 then ", and was set" else "")
+        else output_string out "not set by the network yet\n";
+        if s.Timed.error <> "" then begin error "date: %s" s.error; ok := 1 end
+      | exception (Ipc.Remote_error (_, m)) -> error "date: %s" m; ok := 1
+      | exception (Mynos.Error (_, code)) ->
+        error "date: timed does not answer (%s)" (Mynos.error_name code); ok := 1)
+   | "date", _ -> fail "usage: date [status|sync]"
    | "service", [] ->
      (* what init supervises (Supervisor) *)
      (match Supervisor.list () with
@@ -869,7 +899,7 @@ and is_builtin = function
   | "cd" | "pwd" | "echo" | "cat" | "ls" | "cp" | "mv" | "rm" | "mkdir" | "rmdir"
   | "touch" | "export" | "unset" | "env" | "which" | "source" | "." | "free" | "ps" | "kill"
   | "clear" | "help" | "exit" | "true" | "false" | "ifconfig" | "ping" | "host" | "wifi"
-  | "ask" | "keymap" | "version" | "nproc" | "service" -> true
+  | "ask" | "keymap" | "version" | "nproc" | "service" | "date" -> true
   | _ -> false
 
 (* ---- running ---- *)
