@@ -193,11 +193,24 @@ machine by name. Agents talking to agents is one more typed service.
   lease. In the MyNOS menu with the Approvals window; `agents --once`
   prints the same.
 
+- **The recorder across machines** (.13, 2026-12-07): `trace -m
+  pc,pi400` records this machine and the others at once (their
+  `traced`, protocol `trace/1`, imported as `pc/trace`) and joins the
+  recordings into one, for `trace calls` and Perfetto. `ipcd` marks
+  every message it carries with its channel and its number on it, the
+  same on both machines: that is the id carried, and each message
+  becomes an arrow from one machine's track to the other's; the same
+  messages, with the start of each recording, place the machines'
+  clocks (as NTP does). `agentd` marks each task's start and end, the
+  agent its model calls and tools. How it is built:
+  doc/decisions/tracer.md, "Across machines".
+
 ## Next, as proposed
 
-- The recorder across machines, for Perfetto: a
-  task's id carried by `ipcd`, the recordings merged (mynos-hhmr.13's
-  second half).
+- The measures that compare the three ways (delegation, contract net,
+  board) on the same task: time, cost, messages, the balance of the
+  work, what happens when a machine falls; from these recordings
+  (mynos-hhmr.14).
 - Services written by agents, in a sandbox (the services a process may
   reach, its files, its memory and processor time), approved by a
   person, ending with their task (sgcd's lifecycle, mynos-p44u).

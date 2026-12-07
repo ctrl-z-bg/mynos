@@ -16,7 +16,8 @@ style-load/    a style sheet's load event (<style>, <link>): its element's
 windowproxy/   a cross-origin window (the HTML Standard's WindowProxy and
                Location): its child navigables by index and by target
                name, its own keys, length, parent and top; a sibling
-               frame's messages, their source and origin
+               frame's messages, their source and origin; the ports and
+               buffers two frames of one origin send it
 
 document-domain/
                document.domain in an origin-keyed agent cluster: the
@@ -30,9 +31,16 @@ history/       History's and Location's members act on the object they
 iframe-load/   an iframe's load event for its initial about:blank: at
                its insertion (a script's, the parser's: before its next
                script), once; its contentWindow reached, no other; a src
-               set later, about:blank too, one load (mynos-3a9g.58)
+               set later, about:blank too, one load (mynos-3a9g.58); a form
+               sent into an iframe with no src, by its name
 
 transformed-replaced/
                a transformed img or canvas (an atomic inline): its
                getBoundingClientRect and hit box where the transform
                puts them, its offsetWidth as laid out (mynos-3a9g.76)
+
+stacking/      the painting order (CSS 2.1 Appendix E, step 8): positioned
+               boxes of z-index auto and 0 in one layer, in tree order,
+               whatever their depth in positioned ones; z-index 1 above
+               (elementFromPoint; a YouTube Short's thumbnail over its
+               video, mynos-9d95)

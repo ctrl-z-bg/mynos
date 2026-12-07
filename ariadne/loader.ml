@@ -26,7 +26,9 @@ let machine = try Machine.name () with _ -> "x86_64"
 (* Ariadne's version: its package's (packages/ariadne/spec, VERSION), on
    its start page, from ariadne --version and in the User-Agent *)
 let version = "0.2"
-let user_agent = Printf.sprintf "Mozilla/5.0 (X11; MyNOS %s; rv:128.0) Gecko/20100101 Firefox/128.0 Ariadne/%s" machine version
+(* (no X11 among its system's tokens, the owner's, 2026-12-07: Google
+   named the system of a sign-in Linux from it) *)
+let user_agent = Printf.sprintf "Mozilla/5.0 (MyNOS %s; rv:128.0) Gecko/20100101 Firefox/128.0 Ariadne/%s" machine version
 
 (* a request's headers, as the Fetch Standard sets them: Request's *)
 type dest = Request.dest = Document | Iframe | Image | Style | Script | Font | Audio | Video | Empty
@@ -187,19 +189,24 @@ let save_soon () =
   end
 let () = at_exit (fun () -> Mutex.protect cookie_lock (fun () -> if !save_pending then (save_pending := false; save_cookies ())))
 
-let store_cookie url header =
+(* (a cookie ignored, RFC 6265bis's rules: the window's trace, with
+   ARIADNE_DEBUG; the cookie's name and the rule) *)
+let cookie_ignored : (string -> string -> string -> unit) ref = ref (fun _ _ _ -> ())
+
+let store_cookie ?http url header =
   match where url with
   | Some (host, path, secure) ->
     Mutex.protect cookie_lock (fun () ->
         let j = Lazy.force jar in
         let before = j.Cookies.cookies in
-        Cookies.set j ~now:(now ()) ~host ~path ~secure_origin:secure header;
+        let name = match String.index_opt header '=' with Some i -> String.trim (String.sub header 0 i) | None -> "" in
+        Cookies.set ?http ~why:(fun r -> !cookie_ignored host name r) j ~now:(now ()) ~host ~path ~secure_origin:secure header;
         if (try j.cookies <> before with Invalid_argument _ -> true) then save_soon ())
   | None -> ()
 
 (* document.cookie: the page's cookies (not HttpOnly); one set by a script *)
 let script_cookies url = Option.value (cookie_header ~script:true url) ~default:""
-let script_set_cookie url header = store_cookie url header
+let script_set_cookie url header = store_cookie ~http:false url header
 
 (* [post]: a form's content type and body, sent with POST; a redirect
    after it is followed with GET *)

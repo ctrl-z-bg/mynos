@@ -11,7 +11,9 @@
                                install in /disk/pkg/NAME, with the packages
                                it needs; its programs go to /disk/bin, on
                                sh's PATH
-     pkg remove NAME...        uninstall
+     pkg remove [-f] NAME...   uninstall, with the packages installed only
+                               because NAME needed them; not one that
+                               others need (-f: all the same)
      pkg optimize NAME...      compile an installed package's programs to
                                native code here (/disk/ocaml's ocamlopt:
                                a Raspberry Pi's card with TOOLCHAIN=1)
@@ -33,7 +35,10 @@
    archive for each, compressed (.tar.gz), by URL (a GitHub release's
    asset): its commands are scripts in /disk/bin ("#!!PROGRAM": sh runs
    the program with the command's arguments) that run them where they are, its configuration files are copied where its programs look (if
-   not there yet), its services are started by init at each boot. The
+   not there yet). A package may have services, which init starts at each
+   boot and supervises, and scripts of sh's, run when it is installed and
+   removed (doc/decisions/package-services.md): pkg asks init to start,
+   stop and restart them (Supervisor), a script through sh's service. The
    index and the installed packages are read by module Pkgdb, which the
    graphical session's Packages window shares. *)
 
@@ -406,7 +411,11 @@ let remove_programs m =
     (List.map (fun p -> p.file) m.progs @ List.map native_file m.progs @ m.commands
      @ List.map (fun (c, _, _, _) -> c) m.binaries)
 
-(* {1 Native packages} *)
+(* {1 Services}
+
+   Those of a package are init's to start, stop and restart (Supervisor),
+   each by its command line; /disk/pkg/services/NAME.rc names them, for
+   init, at each boot and at a request. *)
 
 let services_dir = root ^ "/services"
 let services_file name = Printf.sprintf "%s/%s.rc" services_dir name
@@ -417,7 +426,92 @@ let inside name what p =
   if p = "" || not (Filename.is_relative p) || List.mem ".." parts then
     fail "%s: %s: not a path inside the package: %s" name what p
 
-(* its commands, configuration and services, once its files are in dir *)
+(* the command lines of an installed package's services, from its .rc *)
+let service_lines name =
+  match read (services_file name) with
+  | text -> List.filter_map (fun l ->
+      if String.starts_with ~prefix:"start " l then Some (String.sub l 6 (String.length l - 6))
+      else None) (String.split_on_char '\n' text)
+  | exception Sys_error _ -> []
+
+let service_name line =
+  let f = Filename.basename (List.hd (String.split_on_char ' ' line)) in
+  Option.value (Filename.chop_suffix_opt ~suffix:".byte" f) ~default:f
+
+(* [ask line]: init's answer, or why not *)
+let ask_init ask line =
+  match ask line with
+  | infos -> Ok (infos : Supervisor.info list)
+  | exception Ipc.Remote_error (_, m) -> Error m
+  | exception (Mynos.Error (_, code)) -> Error ("init: " ^ Mynos.error_name code)
+
+(* those of a package that goes, or whose files are about to change *)
+let stop_services name =
+  List.iter (fun l ->
+      let running = match ask_init (fun _ -> Supervisor.list ()) l with
+        | Ok infos -> List.exists (fun (i : Supervisor.info) -> i.command = l && i.pid <> 0) infos
+        | Error _ -> false in
+      match ask_init Supervisor.stop l with
+      | Ok _ when running -> say "pkg: %s: service %s stopped\n%!" name (service_name l)
+      | _ -> ()) (service_lines name)
+
+(* those of a package just installed: from their files as they are now *)
+let start_services name =
+  List.iter (fun l ->
+      let s = service_name l in
+      match ask_init Supervisor.restart l with
+      | Ok _ -> say "pkg: %s: service %s started (and at each boot)\n%!" name s
+      | Error m -> say "pkg: %s: service %s not started: %s\n%!" name s m) (service_lines name)
+
+(* the package's services, for init: the .rc *)
+let write_services name dir m =
+  if Sys.file_exists (services_file name) then remove_file (services_file name);
+  let lines = List.map (fun l ->
+      match List.filter (( <> ) "") (String.split_on_char ' ' (String.trim l)) with
+      | prog :: args ->
+        inside name "services" prog;
+        let path = Filename.concat dir prog in
+        if not (Sys.file_exists path) then fail "%s: %s is not in the package" name prog;
+        path :: args
+      | [] -> fail "%s: an empty service" name) m.services in
+  if lines <> [] then begin
+    mkdir_p services_dir;
+    write (services_file name)
+      (String.concat "" (List.map (fun a -> "start " ^ String.concat " " a ^ "\n") lines))
+  end
+
+(* {1 Scripts}
+
+   A package's script, run by sh in the package's directory, with
+   PKG_NAME, PKG_VERSION, PKG_DIR and PKG_OLD_VERSION (the version it takes
+   the place of; empty: none); sh's service starts, stops and restarts
+   services in it. Whether it ended with 0. At boot (quiet), what it
+   prints goes to the log, as pkg's own. *)
+let run_script name version ~old file =
+  let dir = Filename.concat root name in
+  inside name "scripts" file;
+  let path = Filename.concat dir file in
+  if not (Sys.file_exists path) then fail "%s: its script %s is not in the package" name file;
+  let vars = [ "PKG_NAME", name; "PKG_VERSION", version; "PKG_DIR", dir; "PKG_OLD_VERSION", old ] in
+  let out = Printf.sprintf "/tmp/pkg-%d.out" (Mynos.getpid ()) in
+  let vars = if !quiet then vars @ [ "MYNOS_STDOUT", out; "MYNOS_STDERR", ">>" ^ out ] else vars in
+  let env = Array.of_list (
+      List.filter (fun kv ->
+          not (List.exists (fun (k, _) -> String.starts_with ~prefix:(k ^ "=") kv) vars))
+        (Array.to_list (Mynos.environment ()))
+      @ List.map (fun (k, v) -> k ^ "=" ^ v) vars) in
+  let here = Sys.getcwd () in
+  Sys.chdir dir;
+  let status = Fun.protect ~finally:(fun () -> Sys.chdir here) (fun () ->
+      Mynos.wait (Mynos.spawn ~env "ocamlrun" [| "ocamlrun"; "/sh.byte"; path |])) in
+  if !quiet && Sys.file_exists out then begin
+    say "%s" (read out); remove_file out
+  end;
+  status = Mynos.Exited 0
+
+(* {1 Native packages} *)
+
+(* its commands and configuration, once its files are in dir *)
 let install_native name dir m =
   if m.binaries <> [] then mkdir_p bin;
   List.iter (fun (c, f, args, script) ->
@@ -443,41 +537,31 @@ let install_native name dir m =
       if not (Sys.file_exists dest) then begin
         mkdir_p (Filename.dirname dest);
         write dest (read (Filename.concat dir f))
-      end) m.config;
-  (* the services: started by init at each boot (start, never driver: a
-     package has no io privilege), and now *)
+      end) m.config
+
+(* a package's files, services' file and programs, gone *)
+let delete name m =
+  Option.iter remove_programs m;
   if Sys.file_exists (services_file name) then remove_file (services_file name);
-  let lines = List.map (fun l ->
-      match List.filter (( <> ) "") (String.split_on_char ' ' (String.trim l)) with
-      | prog :: args ->
-        inside name "services" prog;
-        Filename.concat dir prog :: args
-      | [] -> fail "%s: an empty service" name) m.services in
-  if lines <> [] then begin
-    mkdir_p services_dir;
-    write (services_file name)
-      (String.concat "" (List.map (fun a -> "start " ^ String.concat " " a ^ "\n") lines));
-    List.iter (fun argv ->
-        match Mynos.spawn (List.hd argv) (Array.of_list argv) with
-        | _ -> say "pkg: %s: service %s started (and at each boot)\n%!" name
-                 (Filename.basename (List.hd argv))
-        | exception Mynos.Error (m, _) ->
-          say "pkg: %s: service %s not started now (%s): at the next boot\n%!" name
-            (Filename.basename (List.hd argv)) m) lines
-  end
+  let dir = Filename.concat root name in
+  if Sys.file_exists dir then rm_rf dir
 
 (* [name] and the packages it needs, not yet installed in the index's
-   version, those it needs first *)
-let rec install ~source ?(chain = []) name =
+   version, those it needs first. [why]: asked for by its name, upgraded,
+   or (with a [chain]) needed by another: marked so (Pkgdb.auto), unless it
+   was there already, asked for *)
+let rec install ~source ?(chain = []) ?(why = `Asked) name =
   if List.mem name chain then
     fail "%s: the packages need each other (%s)" name (String.concat ", " (List.rev chain));
   let e = find name in
   List.iter (fun d ->
       match installed d with
-      | Some (v, _) when v = (find d).version -> ()
+      | Some (v, _) when v = (find d).version ->
+        (* there: its services too, if they were stopped *)
+        List.iter (fun l -> ignore (ask_init Supervisor.start l)) (service_lines d)
       | _ ->
         say "pkg: %s needs %s\n%!" name d;
-        install ~source ~chain:(name :: chain) d) e.depends;
+        install ~source ~chain:(name :: chain) ~why:`Needed d) e.depends;
   let get e =
     say "pkg: %s %s: downloading %d bytes\n%!" e.name e.version e.size;
     let url = if String.starts_with ~prefix:"http://" e.archive
@@ -501,9 +585,15 @@ let rec install ~source ?(chain = []) name =
     | c -> fail "%s: a compression this pkg does not know: %s" e.archive c in
   let dir = Filename.concat root name in
   let was_native = native name in
-  (* an older version: its programs go, the new one may have others *)
-  Option.iter remove_programs (manifest name);
-  if Sys.file_exists dir then rm_rf dir;
+  let old = match installed name with Some (v, _) -> v | None -> "" in
+  let mark_auto = match why with
+    | `Asked -> false
+    | `Upgraded -> auto name
+    | `Needed -> old = "" || auto name in
+  (* an older version: its services stop, its programs go, the new one may
+     have others *)
+  stop_services name;
+  delete name (manifest name);
   mkdir_p dir;
   untar data dir;
   let m = try manifest_of (read (Filename.concat dir "package.json"))
@@ -511,8 +601,7 @@ let rec install ~source ?(chain = []) name =
   if m.native_kind <> e.native then
     fail "%s: package.json says %s, the index %s" name
       (if m.native_kind then "native" else "bytecode") (if e.native then "native" else "bytecode");
-  if m.native_kind then install_native name dir m
-  else if Sys.file_exists (services_file name) then remove_file (services_file name);
+  if m.native_kind then install_native name dir m;
   if m.progs <> [] then mkdir_p bin;
   let hows = List.map (fun p ->
       if Filename.basename p.file <> p.file then fail "%s: a bad program name" name;
@@ -540,6 +629,8 @@ let rec install ~source ?(chain = []) name =
                  this system's libraries either); update MyNOS"
              name e.version e.mynos (Mynos.version ())
              (Option.get refused));
+        (* a service runs from the package's directory *)
+        if m.services <> [] then write bytecode (read target);
         `Compiled
       end) m.progs in
   (* each command: a script that runs the program (which tells the
@@ -559,7 +650,17 @@ let rec install ~source ?(chain = []) name =
     else if List.for_all (( = ) `Bytecode) hows then "its bytecode"
     else if List.for_all (( = ) `Compiled) hows then "compiled from its sources"
     else "bytecode and sources" in
+  write_services name dir m;
+  (* its script, before its services start: it may make what they need *)
+  Option.iter (fun f ->
+      if not (run_script name e.version ~old f) then begin
+        stop_services name;
+        delete name (Some m);
+        fail "%s: its install script failed: not installed" name
+      end) m.on_install;
+  if mark_auto then write (auto_file name) "";
   write (Filename.concat dir "installed") (e.version ^ "\n" ^ how ^ "\n" ^ e.hash ^ "\n");
+  start_services name;
   say "pkg: %s %s installed (%s)%s\n%!" name e.version how
     ((match m.commands, m.progs with
       | [], [] -> ""
@@ -572,16 +673,65 @@ let rec install ~source ?(chain = []) name =
     (try optimize name with Fail msg ->
        say "pkg: %s: not native this time (%s): its bytecode runs\n%!" name msg)
 
-let remove name =
-  let dir = Filename.concat root name in
-  if not (Sys.file_exists (Filename.concat dir "installed")) then fail "%s: not installed" name;
-  (match needed_by name with
-   | [] -> ()
-   | ns -> say "pkg: %s was needed by %s\n%!" name (String.concat ", " ns));
-  Option.iter remove_programs (manifest name);
-  if Sys.file_exists (services_file name) then remove_file (services_file name);
-  rm_rf dir;
+(* one package: its script first (what it needs still there; if it fails,
+   said, the package goes all the same), its services stopped *)
+let remove_one name =
+  let m = manifest name in
+  let version = match installed name with Some (v, _) -> v | None -> "" in
+  (match m with
+   | Some { on_remove = Some f; _ } ->
+     if not (try run_script name version ~old:"" f with Fail _ -> false) then
+       say "pkg: %s: its remove script failed\n%!" name
+   | _ -> ());
+  stop_services name;
+  delete name m;
   say "pkg: %s removed\n%!" name
+
+(* a package's directory that cannot be read as an installed one (a disk's
+   error, an installation cut short): what it needs is not known *)
+let unreadable () =
+  (try Array.to_list (Sys.readdir root) with Sys_error _ -> [])
+  |> List.find_opt (fun n ->
+      let d = Filename.concat root n in
+      d <> services_dir && (try Sys.is_directory d with Sys_error _ -> true)
+      && (installed n = None || manifest n = None))
+
+(* the packages installed only because others needed them, which none
+   needs now: removed, then those they needed; none, if a package there
+   may need them *)
+let rec remove_unneeded () =
+  match List.filter (fun n -> auto n && needed_by n = []) (installed_names ()), unreadable () with
+  | [], _ -> ()
+  | ns, Some bad ->
+    say "pkg: %s: no package seems to need it now; kept, as %s/%s cannot be read\n%!"
+      (String.concat ", " ns) root bad
+  | ns, None ->
+    List.iter (fun n -> say "pkg: %s: no package needs it now\n%!" n; remove_one n) ns;
+    remove_unneeded ()
+
+(* all checked before any goes: not one that a package which stays needs
+   (-f: all the same); those that need others of them first *)
+let remove ~force names =
+  let names = List.sort_uniq compare names in
+  List.iter (fun n ->
+      if not (Sys.file_exists (Printf.sprintf "%s/%s/installed" root n)) then
+        fail "%s: not installed" n) names;
+  let staying n = List.filter (fun d -> not (List.mem d names)) (needed_by n) in
+  List.iter (fun n ->
+      match staying n with
+      | [] -> ()
+      | ds when force -> say "pkg: %s was needed by %s\n%!" n (String.concat ", " ds)
+      | ds -> fail "%s is needed by %s: not removed (pkg remove -f %s: all the same)" n
+                (String.concat ", " ds) n) names;
+  let rec go = function
+    | [] -> ()
+    | names ->
+      let free n = not (List.exists (fun d -> List.mem d names) (needed_by n)) in
+      let n = Option.value (List.find_opt free names) ~default:(List.hd names) in
+      remove_one n;
+      go (List.filter (( <> ) n) names) in
+  go names;
+  remove_unneeded ()
 
 (* the index read again, then every installed package it has another
    version of, or the same version built again (another archive: a
@@ -594,7 +744,10 @@ let upgrade () =
       | Some (v, _), Some e when v <> e.version || installed_hash n <> e.hash -> Some n
       | _ -> None) (installed_names ()) in
   if old = [] then say_line "pkg: every installed package is the index's"
-  else List.iter (fun n -> install ~source:false n) old
+  else begin
+    List.iter (fun n -> install ~source:false ~why:`Upgraded n) old;
+    remove_unneeded ()
+  end
 
 (* at boot (init.rc): pkg upgrade, if /disk/pkg/autoupgrade is there
    (PKG=local tools/run-demo.sh puts it, with a repository on the host);
@@ -701,12 +854,19 @@ let info name =
   match installed name with
   | Some (v, how) ->
     say "installed: %s (%s%s)\n" v how (if native name then ", native" else "");
+    (match needed_by name with
+     | [] -> ()
+     | ns -> say "needed by: %s%s\n" (String.concat " " ns)
+               (if auto name then " (installed for that: it goes with the last of them)" else ""));
+    (match service_lines name with
+     | [] -> ()
+     | ls -> say "services: %s\n" (String.concat " " (List.map service_name ls)));
     Option.iter (fun m -> Option.iter (fun d ->
         say "documentation: %s/%s/%s\n" root name d) m.doc) (manifest name)
   | None -> say_line "not installed"
 
 let usage () =
-  prerr_endline "usage: pkg list [-i | -c CATEGORY] | categories | search WORD | info NAME | install [-s] NAME... | remove NAME... | optimize [-u] NAME... | update | upgrade";
+  prerr_endline "usage: pkg list [-i | -c CATEGORY] | categories | search WORD | info NAME | install [-s] NAME... | remove [-f] NAME... | optimize [-u] NAME... | update | upgrade";
   exit 2
 
 let () =
@@ -718,9 +878,11 @@ let () =
     | [ "list"; "-c"; c ] -> list ~category:c ()
     | [ "categories" ] -> categories_cmd ()
     | [ "info"; name ] -> info name
-    | "install" :: "-s" :: names -> each (install ~source:true) names
-    | "install" :: names -> each (install ~source:false) names
-    | "remove" :: names -> each remove names
+    | "install" :: "-s" :: names -> each (fun n -> install ~source:true n) names
+    | "install" :: names -> each (fun n -> install ~source:false n) names
+    | [ "remove" ] | [ "remove"; "-f" ] -> usage ()
+    | "remove" :: "-f" :: names -> remove ~force:true names
+    | "remove" :: names -> remove ~force:false names
     | "optimize" :: ("-u" | "--undo") :: names -> each unoptimize names
     | "optimize" :: names -> each optimize names
     | [ "update" ] -> update ()

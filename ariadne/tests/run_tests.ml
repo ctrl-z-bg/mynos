@@ -1135,7 +1135,185 @@ let cookies () =
   set "g=7; Expires=Wed, 01 Jan 2031 00:00:00 GMT; Path=/";
   let back = Cookies.of_string (Cookies.to_string j ~now) in
   check "cookies: saved, those that outlive the session"
-    (Cookies.header back ~now ~host:"www.example.com" ~path:"/" ~secure:true = Some "g=7")
+    (Cookies.header back ~now ~host:"www.example.com" ~path:"/" ~secure:true = Some "g=7");
+  (* RFC 6265bis's storage model: a script's (non-HTTP) cookies, the
+     prefixes, an insecure origin, the sizes *)
+  let j = Cookies.create () in
+  let set ?http ?(host = "www.example.com") ?(secure = true) h =
+    Cookies.set ?http j ~now ~host ~path:"/" ~secure_origin:secure h in
+  let get ?(secure = true) () = Cookies.header j ~now ~host:"www.example.com" ~path:"/" ~secure in
+  set "h=1; HttpOnly";
+  set ~http:false "h=2";
+  set ~http:false "s=1; HttpOnly";
+  check "cookies: a script's: no HttpOnly one, none replaced" (get () = Some "h=1");
+  set "__Secure-a=1";
+  set "__secure-b=1; Path=/";
+  set "__Secure-c=1; Secure";
+  set "__Host-d=1; Secure; Domain=example.com; Path=/";
+  set "__Host-e=1; Secure";
+  set "__Host-f=1; Secure; Path=/";
+  check "cookies: the __Secure- and __Host- prefixes" (get () = Some "h=1; __Secure-c=1; __Host-f=1");
+  set "t=1; Secure";
+  set ~secure:false "t=2";
+  check "cookies: a secure one not shadowed from an insecure origin"
+    (get () = Some "h=1; __Secure-c=1; __Host-f=1; t=1" && get ~secure:false () = Some "h=1");
+  set ("big=" ^ String.make 4094 'x');
+  set ("fit=" ^ String.make 4093 'x' ^ "; Max-Age=0");
+  set "solo";
+  set "=";
+  set "__Host-g";
+  check "cookies: over 4096 bytes refused, a nameless one its value alone"
+    (get ~secure:false () = Some "h=1; solo");
+  set "n=1";
+  set "n=2; Domain=example.com";
+  check "cookies: host-only and the domain's, two of a name"
+    (List.length (List.filter (fun (c : Cookies.cookie) -> c.name = "n") j.cookies) = 2)
+
+(* the painting order (CSS 2.1 Appendix E, step 8): positioned boxes of
+   z-index auto and 0 in tree order, a rounded one clipping its content
+   (a group) at its own place, a stacking context's background with it *)
+let stacking () =
+  let pos what d = let rec find i = if i + String.length what > String.length d then -1
+                     else if String.sub d i (String.length what) = what then i else find (i + 1) in find 0 in
+  (* (groups' items too) *)
+  let layout_of html =
+    let doc = Html.parse html in
+    let sheets = List.concat_map (function
+        | Style.Inline_sheet (t, media) -> [ Style.parse_sheet ?media t ]
+        | Style.Linked _ | Style.Linked_text _ -> []) (Style.sources doc) in
+    Layout.dump ~deep:true (Layout.layout ~width:800 ~height:600 (Style.compute ~width:800 ~height:600 sheets doc) doc) in
+  (* (a YouTube Short: its thumbnail first in the tree, its player, a
+     rounded context of z-index 0 deeper in positioned boxes, after) *)
+  let d = layout_of {|<style>body{margin:0}.seq{position:relative;width:300px;height:200px}
+    .thumb{position:absolute;left:0;top:0;width:300px;height:200px;background:#ff0000}
+    .rel{position:relative}
+    #sp{position:relative;z-index:0;overflow:hidden;border-radius:12px;width:300px;height:200px;background:#000000}
+    .v{position:absolute;left:0;top:0;width:300px;height:200px;background:#00ff00}</style>
+    <div class=seq><div class=thumb></div><div class=rel><div class=rel><div id=sp><div class=v></div></div></div></div></div>|} in
+  let t = pos "#ff0000" d and v = pos "#00ff00" d in
+  check "stacking: a later rounded context of z-index 0 over an earlier positioned box" (t >= 0 && v > t);
+  (* the other order: the later z-index auto box on top *)
+  let d = layout_of {|<style>body{margin:0}.seq{position:relative;width:300px;height:200px}
+    .thumb{position:absolute;left:0;top:0;width:300px;height:200px;background:#ff0000}
+    .rel{position:relative}
+    #sp{position:relative;z-index:0;overflow:hidden;border-radius:12px;width:300px;height:200px;background:#000000}
+    .v{position:absolute;left:0;top:0;width:300px;height:200px;background:#00ff00}</style>
+    <div class=seq><div class=rel><div class=rel><div id=sp><div class=v></div></div></div></div><div class=thumb></div></div>|} in
+  let t = pos "#ff0000" d and v = pos "#00ff00" d in
+  check "stacking: a later positioned box over an earlier rounded context" (v >= 0 && t > v);
+  (* a rounded box clipping its content that forms no stacking context: a
+     z-index -1 inside goes under the page's flow, the box and the rest of
+     it stay in theirs (Gmail's list, its panel rounded: all of it was
+     under the page's background) *)
+  let panel ?(inner = "position:relative;z-index:-1") ?(after = "") css = layout_of (Printf.sprintf
+      {|<style>body{margin:0}#page{background:#00ff00;width:300px;height:200px}
+      #panel{overflow:hidden;border-radius:16px;background:#fefefe;width:280px;height:180px;%s}</style>
+      <div id=page><div id=panel><p>MAIL</p><div style="%s;background:#0000ff">INNER</div></div>%s</div>|} css inner after) in
+  let order d l = let p = List.map (fun w -> pos w d) l in List.for_all (fun x -> x >= 0) p && List.sort compare p = p in
+  check "stacking: a rounded box in the flow, a z-index -1 in it"
+    (order (panel "") [ "#0000ff"; "#00ff00"; "#fefefe"; "MAIL" ]);
+  check "stacking: a rounded z-index auto box, a z-index -1 in it"
+    (order (panel "position:relative") [ "#00ff00"; "#fefefe"; "MAIL" ]);
+  check "stacking: a rounded stacking context keeps its z-index -1 over its background"
+    (order (panel "position:relative;z-index:0") [ "#00ff00"; "#fefefe"; "#0000ff"; "MAIL" ]);
+  check "stacking: a rounded box in the flow, a z-index 3 in it over a later z-index 1"
+    (order (panel ~inner:"position:relative;z-index:3"
+              ~after:"<div style='position:absolute;left:0;top:0;z-index:1;width:99px;height:99px;background:#ff0000'></div>" "")
+       [ "#00ff00"; "#fefefe"; "MAIL"; "#ff0000"; "#0000ff" ]);
+  (* (the Short's player again, in a rounded box of the flow: the group at
+     the player's level, not at its background's below it) *)
+  let d = layout_of {|<style>body{margin:0}.seq{position:relative;width:300px;height:200px}
+    .thumb{position:absolute;left:0;top:0;width:300px;height:200px;background:#ff0000}
+    .box{overflow:hidden;border-radius:12px;width:300px;height:200px}
+    #sp{position:relative;z-index:0;width:300px;height:200px;background:#0000ff}</style>
+    <div class=seq><div class=thumb></div><div class=box><div id=sp></div></div></div>|} in
+  check "stacking: a context of z-index 0 in a rounded box of the flow, over an earlier positioned box"
+    (order d [ "#ff0000"; "#0000ff" ])
+
+(* ::before and ::after of a flex or grid container: its first and last
+   items (CSS Flexbox 4, CSS Grid 6: generated boxes are children as any),
+   blockified; positioned ones placed as its children (Gmail's stars,
+   checkboxes, its buttons' icons) *)
+let generated_items () =
+  let lay ?(css = "") body =
+    let doc = Html.parse (Printf.sprintf {|<style>body{margin:0;font-size:14px;line-height:20px}.c{display:flex;width:200px;height:20px}
+      .b::before{content:"";width:20px;height:20px;background:#ff0000}.a::after{content:"";width:30px;height:20px;background:#0000ff}
+      i{display:block;width:40px;height:20px;background:#00ff00}%s</style>%s|} css body) in
+    let sheets = List.concat_map (function
+        | Style.Inline_sheet (t, media) -> [ Style.parse_sheet ?media t ]
+        | Style.Linked _ | Style.Linked_text _ -> []) (Style.sources doc) in
+    Layout.dump ~deep:true (Layout.layout ~width:800 ~height:600 (Style.compute ~width:800 ~height:600 sheets doc) doc) in
+  let has d what = let n = String.length what in
+    let rec find i = i + n <= String.length d && (String.sub d i n = what || find (i + 1)) in find 0 in
+  let check name d l = let ok = List.for_all (has d) l in
+    if not ok then print_string d; check ("generated items: " ^ name) ok in
+  check "a flex container's ::before first, ::after last" (lay "<div class='c b a'><i></i></div>")
+    [ "fill 0,0 20x20 #ff0000"; "fill 20,0 40x20 #00ff00"; "fill 60,0 30x20 #0000ff" ];
+  check "with no other child (an icon's button)" (lay "<div class='c b' style='justify-content:center'></div>") [ "fill 90,0 20x20 #ff0000" ];
+  check "an inline-flex's width with it" (lay "<span class=b style='display:inline-flex;background:#eeeeee'><i></i></span>") [ "fill 0,0 60x20 #eeeeee"; "fill 0,0 20x20 #ff0000" ];
+  check "order" (lay ~css:".b::before{order:1}" "<div class='c b'><i></i></div>") [ "fill 0,0 40x20 #00ff00"; "fill 40,0 20x20 #ff0000" ];
+  check "a grid container's" (lay "<div class='b a' style='display:grid;grid-template-columns:50px 50px 50px'><i></i></div>")
+    [ "fill 0,0 20x20 #ff0000"; "fill 50,0 40x20 #00ff00"; "fill 100,0 30x20 #0000ff" ];
+  check "a positioned one, over its container" (lay ~css:".b::before{position:absolute;left:5px;top:3px}" "<div class='c b' style='position:relative'><i></i></div>")
+    [ "fill 0,0 40x20 #00ff00"; "fill 5,3 20x20 #ff0000" ];
+  check "a positioned one in a grid" (lay ~css:".b::before{position:absolute;left:5px;top:3px}" "<div class=b style='display:grid;position:relative'><i></i></div>")
+    [ "fill 0,0 40x20 #00ff00"; "fill 5,3 20x20 #ff0000" ];
+  check "text in it" (lay ~css:".t::before{content:'>>'}" "<div class='c t'><i></i></div>") [ ">>"; "#00ff00" ]
+
+(* white-space: nowrap (CSS Text 3, 3 and 5: no soft wrap opportunity, so
+   none by overflow-wrap either): each box one line, 20 high, as Chrome's *)
+let nowrap () =
+  let lay body =
+    let doc = Html.parse ({|<style>body{margin:0;font-size:14px;line-height:20px}div{white-space:nowrap;background:#eeeeee}
+      i{display:inline-block;width:30px;height:10px;white-space:normal;background:#0000ff}b{float:left}
+      .e{overflow:hidden;text-overflow:ellipsis}.f{display:flex;width:60px}</style>|} ^ body) in
+    let sheets = List.concat_map (function
+        | Style.Inline_sheet (t, media) -> [ Style.parse_sheet ?media t ]
+        | Style.Linked _ | Style.Linked_text _ -> []) (Style.sources doc) in
+    Layout.layout ~width:800 ~height:600 (Style.compute ~width:800 ~height:600 sheets doc) doc in
+  let texts (p : Layout.page) = List.filter (fun l -> String.length l > 5 && String.sub l 0 5 = "text ") (String.split_on_char '\n' (Layout.dump p)) in
+  let one_line name body =
+    let p = lay body in
+    if p.Layout.height <> 20 then Printf.printf "nowrap test: %d high\n%s" p.Layout.height (Layout.dump p);
+    check ("nowrap: " ^ name) (p.Layout.height = 20) in
+  one_line "a word wider than its box, not cut" "<div style='width:20px'>aaaaaaaa bbbb</div>";
+  one_line "white-space: pre, the same" "<div style='width:20px;white-space:pre'>aaaaaaaa bbbb</div>";
+  one_line "a narrow box's ellipsis on its line (Gmail's subjects)" "<div class=e style='width:24px'><span>aaaaaaaa bbbb</span></div>";
+  check "nowrap: the ellipsis after the letters that fit"
+    (match texts (lay "<div class=e style='width:30px'>aaaaaaaa bbbb</div>") with
+     | [ a; b ] -> String.ends_with ~suffix:" a" a && String.ends_with ~suffix:"\u{2026}" b
+                   || String.ends_with ~suffix:"aa" a && String.ends_with ~suffix:"\u{2026}" b
+     | l -> List.iter print_endline l; false);
+  one_line "inline-blocks side by side, no space between" "<div style='width:50px'><i></i><i></i><i></i></div>";
+  one_line "no width left beside a float (Gmail's snippets)" "<div class=e style='width:0'><b>-</b> aaaa bbbb</div>";
+  one_line "a little width left beside a float" "<div class=e style='width:12px'><b>-</b> aaaa bbbb</div>";
+  (* (a flex item's automatic minimum: all its inline-blocks' line) *)
+  let p = lay "<div class=f><div><i></i><i></i><i></i></div><div style='background:#ff0000'>x</div></div>" in
+  check "nowrap: the min-content width of inline-blocks side by side, their sum"
+    (p.Layout.height = 20 && (let d = Layout.dump p in
+                              let what = "fill 90,0" in
+                              let rec find i = i + String.length what <= String.length d && (String.sub d i (String.length what) = what || find (i + 1)) in find 0));
+  (* (allowed to wrap: beside a float too wide, still below it) *)
+  let p = lay "<div style='width:40px;white-space:normal'><b><i></i></b>aaaa</div>" in
+  check "nowrap: where wrapping is allowed, a word too wide beside a float goes below it" (p.Layout.height > 20)
+
+(* a stacking context painted as a unit (CSS 2.1 Appendix E), mynos-3a9g.115 *)
+let atomic_contexts () =
+  let pos what d = let rec find i = if i + String.length what > String.length d then -1
+                     else if String.sub d i (String.length what) = what then i else find (i + 1) in find 0 in
+  let layout_of html =
+    let doc = Html.parse html in
+    let sheets = List.concat_map (function
+        | Style.Inline_sheet (t, media) -> [ Style.parse_sheet ?media t ]
+        | Style.Linked _ | Style.Linked_text _ -> []) (Style.sources doc) in
+    Layout.dump ~deep:true (Layout.layout ~width:800 ~height:600 (Style.compute ~width:800 ~height:600 sheets doc) doc) in
+  let d = layout_of {|<div style="position:relative"><div style="background:#ffffff;width:200px;height:100px"><div style="position:relative;z-index:0;background:#ff0000;width:20px;height:20px"></div></div></div>|} in
+  check "stacking: a context of z-index 0, its background over its unit's earlier one" (pos "#ffffff" d >= 0 && pos "#ff0000" d > pos "#ffffff" d);
+  let d = layout_of {|<div style="position:relative;z-index:0"><div style="position:relative;z-index:9;background:#ff0000;width:50px;height:50px"></div></div><div style="position:relative;margin-top:-50px"><div style="background:#0000ff;width:50px;height:50px"></div></div>|} in
+  check "stacking: a context's z-index 9 kept in it, under a later sibling" (pos "#ff0000" d >= 0 && pos "#0000ff" d > pos "#ff0000" d);
+  (* (two contexts of one z-index: each whole, in tree order) *)
+  let d = layout_of {|<div style="position:relative;z-index:1"><div style="position:relative;z-index:5;background:#ff0000;width:50px;height:50px"></div></div><div style="position:relative;z-index:1;margin-top:-50px;background:#0000ff;width:50px;height:50px"></div>|} in
+  check "stacking: of two contexts of z-index 1, the later over all of the earlier" (pos "#ff0000" d >= 0 && pos "#0000ff" d > pos "#ff0000" d)
 
 (* inline SVG: its painting from the cascade *)
 let svg () =
@@ -1394,6 +1572,10 @@ let () =
     dom_api ();
     xml ();
     cookies ();
+    stacking ();
+    atomic_contexts ();
+    nowrap ();
+    generated_items ();
     svg ();
     generated ();
     deep ();

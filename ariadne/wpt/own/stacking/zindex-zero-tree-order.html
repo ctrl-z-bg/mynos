@@ -1,0 +1,39 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Positioned boxes with z-index auto and z-index 0 paint in one layer, in tree order</title>
+<link rel="help" href="https://www.w3.org/TR/CSS2/zindex.html">
+<meta name="assert" content="CSS 2.1 Appendix E, step 8: all positioned descendants with z-index auto or 0, in tree order, whatever their depth (a z-index 0 box nested in positioned ones is not raised above, nor lowered below, a z-index auto one earlier or later in the tree). Ariadne's own test (a YouTube Short's thumbnail painted over its video, mynos-9d95).">
+<script src="/resources/testharness.js"></script>
+<script src="/resources/testharnessreport.js"></script>
+<style>
+  .box { position: relative; width: 100px; height: 100px; margin: 4px; }
+  .fill { position: absolute; left: 0; top: 0; width: 100px; height: 100px; }
+  .rel { position: relative; }
+</style>
+<!-- 1: an earlier z-index auto box, a later z-index 0 one nested in positioned ones: the later on top (a Short) -->
+<div class="box" id="c1">
+  <div class="fill" id="a1"></div>
+  <div class="rel"><div class="rel"><div class="rel"><div id="b1" style="position: relative; z-index: 0; width: 100px; height: 100px"></div></div></div></div>
+</div>
+<!-- 2: the same, in the other order: the later z-index auto box on top -->
+<div class="box" id="c2">
+  <div class="rel"><div class="rel"><div class="rel"><div id="b2" style="position: relative; z-index: 0; width: 100px; height: 100px"></div></div></div></div>
+  <div class="fill" id="a2"></div>
+</div>
+<!-- 3: two z-index 0 boxes, the later nested deeper: the later on top -->
+<div class="box" id="c3">
+  <div class="fill" id="a3" style="z-index: 0"></div>
+  <div class="rel"><div class="rel"><div id="b3" style="position: relative; z-index: 0; width: 100px; height: 100px"></div></div></div>
+</div>
+<!-- 4: z-index 1 above a later z-index 0 one, z-index -1 below the flow -->
+<div class="box" id="c4">
+  <div class="fill" id="a4" style="z-index: 1"></div>
+  <div class="rel"><div id="b4" style="position: relative; z-index: 0; width: 100px; height: 100px"></div></div>
+</div>
+<script>
+  function at(c) { var r = document.getElementById(c).getBoundingClientRect(); return document.elementFromPoint(r.left + 50, r.top + 50); }
+  test(function () { assert_equals(at('c1').id, 'b1'); }, 'a z-index 0 box later in the tree is over an earlier z-index auto one, nested deeper');
+  test(function () { assert_equals(at('c2').id, 'a2'); }, 'a z-index auto box later in the tree is over an earlier z-index 0 one');
+  test(function () { assert_equals(at('c3').id, 'b3'); }, 'of two z-index 0 boxes, the later in the tree is on top');
+  test(function () { assert_equals(at('c4').id, 'a4'); }, 'a z-index 1 box is over a later z-index 0 one');
+</script>

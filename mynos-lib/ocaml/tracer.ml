@@ -507,35 +507,42 @@ let json_string s =
   Buffer.add_char b '"';
   Buffer.contents b
 
-let to_json r =
-  let b = Buffer.create 65536 in
-  let first = ref true in
-  let add fmt = Printf.ksprintf (fun s ->
-      if not !first then Buffer.add_string b ",\n";
-      first := false;
-      Buffer.add_string b s) fmt in
-  Buffer.add_string b "{\"displayTimeUnit\": \"ms\", \"traceEvents\": [\n";
+(* a mark of the IPC bridge (ipcd): "bridge >pc q12.3", a message sent to
+   another machine; "<", one received (Tracing) *)
+let is_bridge_mark d = String.length d > 8 && String.sub d 0 8 = "bridge >"
+                       || String.length d > 8 && String.sub d 0 8 = "bridge <"
+
+let json_events ?machine ?(pid_base = 0) r add =
   let us t = t *. 1000. in
   let last = if Array.length r.events = 0 then 0.
     else r.events.(Array.length r.events - 1).time in
-  (* the processes: their names *)
+  let pid p = pid_base + p in
+  (* the processes: their names (and, among machines, in their order) *)
   let pids = Hashtbl.create 32 in
   Array.iter (fun e -> Hashtbl.replace pids e.pid ();
                if e.peer >= 0 then Hashtbl.replace pids e.peer ()) r.events;
-  Hashtbl.iter (fun pid () ->
-      add "{\"ph\": \"M\", \"name\": \"process_name\", \"pid\": %d, \"tid\": 0, \"args\": {\"name\": %s}}"
-        pid (json_string (name r pid))) pids;
-  (* spawns and exits *)
+  Hashtbl.iter (fun p () ->
+      let n = match machine with Some m -> m ^ ": " ^ name r p | None -> name r p in
+      add (Printf.sprintf "{\"ph\": \"M\", \"name\": \"process_name\", \"pid\": %d, \"tid\": 0, \"args\": {\"name\": %s}}"
+             (pid p) (json_string n));
+      if machine <> None then
+        add (Printf.sprintf "{\"ph\": \"M\", \"name\": \"process_sort_index\", \"pid\": %d, \"tid\": 0, \"args\": {\"sort_index\": %d}}"
+               (pid p) (pid p))) pids;
+  (* spawns and exits; marks: a program's across the whole picture, one
+     recording's; its process's, among machines; the bridge's, a moment
+     on its thread that an arrow can start or end at *)
+  let instant scope name p tid t =
+    add (Printf.sprintf "{\"ph\": \"i\", \"s\": \"%s\", \"name\": %s, \"pid\": %d, \"tid\": %d, \"ts\": %.3f}"
+           scope (json_string name) (pid p) tid (us t)) in
   Array.iter (fun e ->
       match e.kind with
-      | Spawn -> add "{\"ph\": \"i\", \"s\": \"p\", \"name\": %s, \"pid\": %d, \"tid\": %d, \"ts\": %.3f}"
-                   (json_string ("spawn " ^ name r ~seq:e.seq e.peer)) e.pid e.tid (us e.time)
-      | Exit -> add "{\"ph\": \"i\", \"s\": \"p\", \"name\": %s, \"pid\": %d, \"tid\": %d, \"ts\": %.3f}"
-                  (json_string (Printf.sprintf "exit %d" e.arg)) e.pid e.tid (us e.time)
-      | Irq -> add "{\"ph\": \"i\", \"s\": \"p\", \"name\": %s, \"pid\": %d, \"tid\": 0, \"ts\": %.3f}"
-                 (json_string (Printf.sprintf "IRQ %d" e.arg)) e.pid (us e.time)
-      | Mark -> add "{\"ph\": \"i\", \"s\": \"g\", \"name\": %s, \"pid\": %d, \"tid\": %d, \"ts\": %.3f}"
-                  (json_string e.data) e.pid e.tid (us e.time)
+      | Spawn -> instant "p" ("spawn " ^ name r ~seq:e.seq e.peer) e.pid e.tid e.time
+      | Exit -> instant "p" (Printf.sprintf "exit %d" e.arg) e.pid e.tid e.time
+      | Irq -> instant "p" (Printf.sprintf "IRQ %d" e.arg) e.pid 0 e.time
+      | Mark when is_bridge_mark e.data ->
+        add (Printf.sprintf "{\"ph\": \"X\", \"cat\": \"bridge\", \"name\": %s, \"pid\": %d, \"tid\": %d, \"ts\": %.3f, \"dur\": 1}"
+               (json_string e.data) (pid e.pid) e.tid (us e.time))
+      | Mark -> instant (if machine = None then "g" else "p") e.data e.pid e.tid e.time
       | _ -> ()) r.events;
   (* calls: a box on the client while it waits, one on the server while it
      serves, an arrow from one to the other *)
@@ -543,18 +550,30 @@ let to_json r =
       let finish = if Float.is_nan c.finish then last else c.finish in
       let args = Printf.sprintf "{\"server\": %s, \"reply\": %s}"
           (json_string (name r c.server)) (json_string c.reply) in
-      add "{\"ph\": \"X\", \"cat\": \"call\", \"name\": %s, \"pid\": %d, \"tid\": %d, \"ts\": %.3f, \"dur\": %.3f, \"args\": %s}"
-        (json_string c.request) c.client c.client_tid (us c.start)
-        (us (finish -. c.start)) args;
+      add (Printf.sprintf "{\"ph\": \"X\", \"cat\": \"call\", \"name\": %s, \"pid\": %d, \"tid\": %d, \"ts\": %.3f, \"dur\": %.3f, \"args\": %s}"
+             (json_string c.request) (pid c.client) c.client_tid (us c.start)
+             (us (finish -. c.start)) args);
       if not (Float.is_nan c.server_start) then begin
         let sfinish = if Float.is_nan c.server_finish then last else c.server_finish in
-        add "{\"ph\": \"X\", \"cat\": \"serve\", \"name\": %s, \"pid\": %d, \"tid\": %d, \"ts\": %.3f, \"dur\": %.3f, \"args\": %s}"
-          (json_string c.request) c.server c.server_tid (us c.server_start)
-          (us (max 0. (sfinish -. c.server_start))) args;
-        add "{\"ph\": \"s\", \"cat\": \"ipc\", \"name\": \"request\", \"id\": %d, \"pid\": %d, \"tid\": %d, \"ts\": %.3f}"
-          k c.client c.client_tid (us c.start);
-        add "{\"ph\": \"f\", \"bp\": \"e\", \"cat\": \"ipc\", \"name\": \"request\", \"id\": %d, \"pid\": %d, \"tid\": %d, \"ts\": %.3f}"
-          k c.server c.server_tid (us c.server_start)
-      end) (calls r);
+        let id = pid_base * 100000 + k in
+        add (Printf.sprintf "{\"ph\": \"X\", \"cat\": \"serve\", \"name\": %s, \"pid\": %d, \"tid\": %d, \"ts\": %.3f, \"dur\": %.3f, \"args\": %s}"
+               (json_string c.request) (pid c.server) c.server_tid (us c.server_start)
+               (us (max 0. (sfinish -. c.server_start))) args);
+        add (Printf.sprintf "{\"ph\": \"s\", \"cat\": \"ipc\", \"name\": \"request\", \"id\": %d, \"pid\": %d, \"tid\": %d, \"ts\": %.3f}"
+               id (pid c.client) c.client_tid (us c.start));
+        add (Printf.sprintf "{\"ph\": \"f\", \"bp\": \"e\", \"cat\": \"ipc\", \"name\": \"request\", \"id\": %d, \"pid\": %d, \"tid\": %d, \"ts\": %.3f}"
+               id (pid c.server) c.server_tid (us c.server_start))
+      end) (calls r)
+
+let json_document emit =
+  let b = Buffer.create 65536 in
+  let first = ref true in
+  Buffer.add_string b "{\"displayTimeUnit\": \"ms\", \"traceEvents\": [\n";
+  emit (fun s ->
+      if not !first then Buffer.add_string b ",\n";
+      first := false;
+      Buffer.add_string b s);
   Buffer.add_string b "\n]}\n";
   Buffer.contents b
+
+let to_json r = json_document (json_events r)

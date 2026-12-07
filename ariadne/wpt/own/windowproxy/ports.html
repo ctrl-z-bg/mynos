@@ -1,0 +1,46 @@
+<!doctype html>
+<meta charset=utf-8>
+<title>MessagePorts sent to a cross-origin parent by two frames of one origin (one agent, two realms)</title>
+<script src=/resources/testharness.js></script>
+<script src=/resources/testharnessreport.js></script>
+<body>
+<script>
+// (Google's account menu: its page the second of its origin in the tab, its
+// port was left out of its message)
+const base = "http://www1." + location.hostname + ":" + location.port + "/ariadne-own/windowproxy/ports-frame.html?";
+const waiting = new Map();
+const next = what => new Promise(r => waiting.set(what, r));
+addEventListener("message", e => {
+  const k = e.data && e.data.k, r = waiting.get(k);
+  if (r) { waiting.delete(k); r(e); }
+});
+const frame = async n => {
+  const f = document.createElement("iframe"), hello = next("hello " + n);
+  f.src = base + n;
+  document.body.append(f);
+  return [f, await hello];
+};
+const answer = async (port, n, text) => { const a = next("got " + n); port.postMessage(text); return (await a).data.text; };
+let first, second;
+promise_test(async () => {
+  first = await frame(1);
+  assert_equals(first[1].ports.length, 1);
+  assert_equals(await answer(first[1].ports[0], 1, "one"), "one");
+}, "the first frame's port arrives and speaks to it");
+promise_test(async () => {
+  second = await frame(2);
+  assert_equals(second[1].ports.length, 1);
+  assert_equals(await answer(second[1].ports[0], 2, "two"), "two");
+}, "the second frame's, the same");
+promise_test(async () => {
+  assert_equals(await answer(first[1].ports[0], 1, "again"), "again");
+}, "the first one's still its own");
+promise_test(async () => {
+  assert_equals(second[1].data.length, 8, "the transferred buffer's length, read before");
+  assert_true(second[1].data.detached, "the second frame's ArrayBuffer detached by its transfer");
+}, "an ArrayBuffer of the second frame's transferred");
+promise_test(async () => {
+  first[0].remove();
+  assert_equals(await answer(second[1].ports[0], 2, "alone"), "alone");
+}, "the second one's port, the first frame removed");
+</script>

@@ -64,7 +64,8 @@ stays in its history for ever.
    starts them at once; `init` reads that directory at each boot, once
    `/disk` is there, and supervises them as `init.rc`'s. A package never
    gets the io privilege: `init` takes only `start` lines of programs in
-   `/disk/pkg`.
+   `/disk/pkg`. (Since 2026-12-07 `init` starts them at the install too,
+   and stops them, at pkg's request: package-services.md.)
 8. **Their sources.** The licences (GPL) ask that a binary come with its
    sources, or where to get them: each package has `SOURCES.txt` (the
    upstream archives, their SHA-256, and MyNOS's `ports/` that build

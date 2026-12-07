@@ -91,54 +91,85 @@ let expired ~now c = match c.expires with Some e -> e <= now | None -> false
 
 let trim = String.trim
 
-(* a Set-Cookie header, from a response to [host] [path] (https or not) *)
-let set t ~now ~host ~path ~secure_origin header =
+let ci_prefix p s = String.length s >= String.length p && String.lowercase_ascii (String.sub s 0 (String.length p)) = String.lowercase_ascii p
+
+(* a Set-Cookie header, from a response to [host] [path] (https or not);
+   [http] false: from a script (document.cookie, RFC 6265bis's "non-HTTP
+   API"); [why]: told what made one ignored (a debugging aid). RFC
+   6265bis 5.6 (parsing) and 5.7 (the storage model) *)
+let set ?(http = true) ?(why = fun _ -> ()) t ~now ~host ~path ~secure_origin header =
   let host = String.lowercase_ascii host in
-  (* a control character other than a tab: the whole of it ignored
-     (RFC 6265bis 5.6, as browsers do) *)
-  if String.exists (fun c -> (c < ' ' && c <> '\t') || c = '\127') header then ()
+  let ignore r = why r in
+  (* a control character other than a tab: the whole of it ignored *)
+  if String.exists (fun c -> (c < ' ' && c <> '\t') || c = '\127') header then ignore "a control character"
   else
   match String.split_on_char ';' header with
   | [] -> ()
   | first :: attrs ->
-    match String.index_opt first '=' with
-    | None -> ()
-    | Some i ->
-      let name = trim (String.sub first 0 i) and value = trim (String.sub first (i + 1) (String.length first - i - 1)) in
-      if name = "" then ()
-      else begin
-        let expires = ref None and max_age = ref None and domain = ref None and cpath = ref None in
-        let secure = ref false and http_only = ref false in
-        List.iter (fun a ->
-            let k, v = match String.index_opt a '=' with
-              | Some j -> (String.lowercase_ascii (trim (String.sub a 0 j)), trim (String.sub a (j + 1) (String.length a - j - 1)))
-              | None -> (String.lowercase_ascii (trim a), "") in
-            match k with
+    (* (no '=': a nameless cookie, its value all of it) *)
+    let name, value = match String.index_opt first '=' with
+      | None -> ("", trim first)
+      | Some i -> (trim (String.sub first 0 i), trim (String.sub first (i + 1) (String.length first - i - 1))) in
+    if name = "" && value = "" then ignore "no name, no value"
+    else if String.length name + String.length value > 4096 then ignore "name and value over 4096 bytes"
+    (* (a nameless one that would read as a prefixed one) *)
+    else if name = "" && (ci_prefix "__Secure-" value || ci_prefix "__Host-" value) then ignore "nameless, with a prefix"
+    else begin
+      let expires = ref None and max_age = ref None and domain = ref None and cpath = ref None in
+      let secure = ref false and http_only = ref false in
+      List.iter (fun a ->
+          let k, v = match String.index_opt a '=' with
+            | Some j -> (String.lowercase_ascii (trim (String.sub a 0 j)), trim (String.sub a (j + 1) (String.length a - j - 1)))
+            | None -> (String.lowercase_ascii (trim a), "") in
+          (* (an attribute's value over 1024 bytes: that attribute ignored) *)
+          if String.length v > 1024 then ()
+          else match k with
             | "expires" -> (match parse_date v with Some d -> expires := Some d | None -> ())
-            | "max-age" -> (match int_of_string_opt v with Some n -> max_age := Some n | None -> ())
+            (* (a digit or '-' first, then digits) *)
+            | "max-age" when v <> "" && (v.[0] = '-' || (v.[0] >= '0' && v.[0] <= '9'))
+                             && String.for_all (fun c -> c >= '0' && c <= '9') (String.sub v 1 (String.length v - 1)) ->
+              (match int_of_string_opt v with Some n -> max_age := Some n | None -> max_age := Some (if v.[0] = '-' then 0 else max_int))
             | "domain" when v <> "" ->
               let d = String.lowercase_ascii (if v.[0] = '.' then String.sub v 1 (String.length v - 1) else v) in
               domain := Some d
-            | "path" when v <> "" && v.[0] = '/' -> cpath := Some v
+            | "path" -> cpath := (if v <> "" && v.[0] = '/' then Some v else None)
             | "secure" -> secure := true
             | "httponly" -> http_only := true
             | _ -> ()) attrs;
-        let expires = match !max_age with
-          | Some n -> Some (if n <= 0 then 0. else now +. float n)
-          | None -> !expires in
-        let ok_domain, domain, host_only = match !domain with
-          | None -> (true, host, true)
-          | Some d -> (String.contains d '.' && domain_match ~host d, d, false) in
-        if ok_domain && not (!secure && not secure_origin) then begin
-          let c = { name; value; domain; host_only; path = Option.value !cpath ~default:(default_path path);
-                    secure = !secure; http_only = !http_only; expires; created = now } in
-          let same x = x.name = c.name && x.domain = c.domain && x.path = c.path in
-          let created = match List.find_opt same t.cookies with Some old -> old.created | None -> now in
-          let live = List.filter (fun x -> not (expired ~now x)) t.cookies in
+      let expires = match !max_age with
+        | Some n -> Some (if n <= 0 then 0. else now +. float n)
+        | None -> !expires in
+      let ok_domain, domain, host_only = match !domain with
+        | None -> (true, host, true)
+        | Some d -> (String.contains d '.' && domain_match ~host d, d, false) in
+      let cpath_attr = !cpath in
+      let c = { name; value; domain; host_only; path = Option.value cpath_attr ~default:(default_path path);
+                secure = !secure; http_only = !http_only; expires; created = now } in
+      let live = List.filter (fun x -> not (expired ~now x)) t.cookies in
+      if not ok_domain then ignore "a domain not the host's"
+      else if c.http_only && not http then ignore "HttpOnly from a script"
+      else if c.secure && not secure_origin then ignore "Secure from an insecure origin"
+      (* (an insecure origin's cookie shadowing a secure one's) *)
+      else if not c.secure && not secure_origin
+              && List.exists (fun x -> x.name = c.name && x.secure
+                                       && (domain_match ~host:x.domain c.domain || domain_match ~host:c.domain x.domain)
+                                       && path_match ~path:x.path c.path) live then ignore "a secure one's name, from an insecure origin"
+      (* the prefixes: __Secure- a secure one; __Host- a secure one of
+         this host alone, for its whole site *)
+      else if ci_prefix "__Secure-" c.name && not c.secure then ignore "__Secure- without Secure"
+      else if ci_prefix "__Host-" c.name && not (c.secure && c.host_only && cpath_attr = Some "/") then
+        ignore "__Host- without Secure, with Domain, or not Path=/"
+      else begin
+        let same x = x.name = c.name && x.domain = c.domain && x.host_only = c.host_only && x.path = c.path in
+        match List.find_opt same live with
+        (* (a script's: an HttpOnly one's not to replace) *)
+        | Some old when old.http_only && not http -> ignore "an HttpOnly one's, from a script"
+        | old ->
+          let created = match old with Some old -> old.created | None -> now in
           (* a cookie replaced keeps its place (and its creation time) *)
           let kept =
             if expired ~now c then List.filter (fun x -> not (same x)) live
-            else if List.exists same live then List.map (fun x -> if same x then { c with created } else x) live
+            else if Option.is_some old then List.map (fun x -> if same x then { c with created } else x) live
             else c :: live in
           (* the limits: the oldest of the domain, then of all, dropped *)
           let in_domain = List.filter (fun x -> x.domain = c.domain) kept in
@@ -146,8 +177,8 @@ let set t ~now ~host ~path ~secure_origin header =
               let oldest = List.nth in_domain (List.length in_domain - 1) in
               List.filter (fun x -> x != oldest) kept else kept in
           t.cookies <- List.filteri (fun i _ -> i < max_cookies) kept
-        end
       end
+    end
 
 (* ---- sending ---- *)
 
@@ -167,7 +198,8 @@ let header ?(script = false) t ~now ~host ~path ~secure =
     (* longer paths first, then the older first *)
     let l = List.stable_sort (fun a b ->
         compare (String.length b.path, a.created) (String.length a.path, b.created)) (List.rev l) in
-    Some (String.concat "; " (List.map (fun c -> c.name ^ "=" ^ c.value) l))
+    (* (a nameless one: its value alone) *)
+    Some (String.concat "; " (List.map (fun c -> if c.name = "" then c.value else c.name ^ "=" ^ c.value) l))
 
 (* ---- the jar as text (those that outlive the session) ---- *)
 
