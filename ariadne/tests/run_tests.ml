@@ -1135,7 +1135,72 @@ let cookies () =
   set "g=7; Expires=Wed, 01 Jan 2031 00:00:00 GMT; Path=/";
   let back = Cookies.of_string (Cookies.to_string j ~now) in
   check "cookies: saved, those that outlive the session"
-    (Cookies.header back ~now ~host:"www.example.com" ~path:"/" ~secure:true = Some "g=7")
+    (Cookies.header back ~now ~host:"www.example.com" ~path:"/" ~secure:true = Some "g=7");
+  (* RFC 6265bis's storage model: a script's (non-HTTP) cookies, the
+     prefixes, an insecure origin, the sizes *)
+  let j = Cookies.create () in
+  let set ?http ?(host = "www.example.com") ?(secure = true) h =
+    Cookies.set ?http j ~now ~host ~path:"/" ~secure_origin:secure h in
+  let get ?(secure = true) () = Cookies.header j ~now ~host:"www.example.com" ~path:"/" ~secure in
+  set "h=1; HttpOnly";
+  set ~http:false "h=2";
+  set ~http:false "s=1; HttpOnly";
+  check "cookies: a script's: no HttpOnly one, none replaced" (get () = Some "h=1");
+  set "__Secure-a=1";
+  set "__secure-b=1; Path=/";
+  set "__Secure-c=1; Secure";
+  set "__Host-d=1; Secure; Domain=example.com; Path=/";
+  set "__Host-e=1; Secure";
+  set "__Host-f=1; Secure; Path=/";
+  check "cookies: the __Secure- and __Host- prefixes" (get () = Some "h=1; __Secure-c=1; __Host-f=1");
+  set "t=1; Secure";
+  set ~secure:false "t=2";
+  check "cookies: a secure one not shadowed from an insecure origin"
+    (get () = Some "h=1; __Secure-c=1; __Host-f=1; t=1" && get ~secure:false () = Some "h=1");
+  set ("big=" ^ String.make 4094 'x');
+  set ("fit=" ^ String.make 4093 'x' ^ "; Max-Age=0");
+  set "solo";
+  set "=";
+  set "__Host-g";
+  check "cookies: over 4096 bytes refused, a nameless one its value alone"
+    (get ~secure:false () = Some "h=1; solo");
+  set "n=1";
+  set "n=2; Domain=example.com";
+  check "cookies: host-only and the domain's, two of a name"
+    (List.length (List.filter (fun (c : Cookies.cookie) -> c.name = "n") j.cookies) = 2)
+
+(* the painting order (CSS 2.1 Appendix E, step 8): positioned boxes of
+   z-index auto and 0 in tree order, a rounded one clipping its content
+   (a group) at its own place, a stacking context's background with it *)
+let stacking () =
+  let pos what d = let rec find i = if i + String.length what > String.length d then -1
+                     else if String.sub d i (String.length what) = what then i else find (i + 1) in find 0 in
+  (* (groups' items too) *)
+  let layout_of html =
+    let doc = Html.parse html in
+    let sheets = List.concat_map (function
+        | Style.Inline_sheet (t, media) -> [ Style.parse_sheet ?media t ]
+        | Style.Linked _ | Style.Linked_text _ -> []) (Style.sources doc) in
+    Layout.dump ~deep:true (Layout.layout ~width:800 ~height:600 (Style.compute ~width:800 ~height:600 sheets doc) doc) in
+  (* (a YouTube Short: its thumbnail first in the tree, its player, a
+     rounded context of z-index 0 deeper in positioned boxes, after) *)
+  let d = layout_of {|<style>body{margin:0}.seq{position:relative;width:300px;height:200px}
+    .thumb{position:absolute;left:0;top:0;width:300px;height:200px;background:#ff0000}
+    .rel{position:relative}
+    #sp{position:relative;z-index:0;overflow:hidden;border-radius:12px;width:300px;height:200px;background:#000000}
+    .v{position:absolute;left:0;top:0;width:300px;height:200px;background:#00ff00}</style>
+    <div class=seq><div class=thumb></div><div class=rel><div class=rel><div id=sp><div class=v></div></div></div></div></div>|} in
+  let t = pos "#ff0000" d and v = pos "#00ff00" d in
+  check "stacking: a later rounded context of z-index 0 over an earlier positioned box" (t >= 0 && v > t);
+  (* the other order: the later z-index auto box on top *)
+  let d = layout_of {|<style>body{margin:0}.seq{position:relative;width:300px;height:200px}
+    .thumb{position:absolute;left:0;top:0;width:300px;height:200px;background:#ff0000}
+    .rel{position:relative}
+    #sp{position:relative;z-index:0;overflow:hidden;border-radius:12px;width:300px;height:200px;background:#000000}
+    .v{position:absolute;left:0;top:0;width:300px;height:200px;background:#00ff00}</style>
+    <div class=seq><div class=rel><div class=rel><div id=sp><div class=v></div></div></div></div><div class=thumb></div></div>|} in
+  let t = pos "#ff0000" d and v = pos "#00ff00" d in
+  check "stacking: a later positioned box over an earlier rounded context" (v >= 0 && t > v)
 
 (* inline SVG: its painting from the cascade *)
 let svg () =
@@ -1394,6 +1459,7 @@ let () =
     dom_api ();
     xml ();
     cookies ();
+    stacking ();
     svg ();
     generated ();
     deep ();

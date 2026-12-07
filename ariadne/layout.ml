@@ -482,6 +482,20 @@ let clipped o it =
 (* the next item's order key; where the tree is now (an absolutely
    positioned box's: after what was emitted before it, before what follows) *)
 let next_okey o = let k = o.oprefix @ [ o.oseq ] in o.oseq <- o.oseq + 1; k
+(* a unit of CSS 2.1 Appendix E's step 8 (a positioned box of z-index
+   auto or 0, not fixed nor sticky): its content's order keys under its
+   place in the tree, unit_base past the number there, so that its own
+   content comes before the positioned boxes in it, and those in tree
+   order (an absolutely positioned one at its place, pkey: after what
+   was emitted before it) *)
+let unit_base = 1 lsl 29
+(* (a debugging aid, ARIADNE_DUMP's: the last layout's items' painting
+   order keys, z then tree order, as sorted) *)
+let keep_keys = ref false
+let last_keys : ((int * int) list * int list) array ref = ref [||]
+let abs_unit_prefix pkey = match List.rev pkey with
+  | last :: rinit -> List.rev rinit @ [ unit_base + last; 1 ]
+  | [] -> [ unit_base; 1 ]
 let here_key o = o.oprefix @ [ o.oseq - 1 ]
 
 (* tree order's keys compared: a shorter first where one is the other's start *)
@@ -919,14 +933,17 @@ let rounded it rr =
   let gx, gy, gw, gh = item_box it in
   Group { m = [| 1.; 0.; 0.; 1.; 0.; 0. |]; items = [| it |]; gx; gy; gw; gh; clip = None; round = Some rr; sticky = None; mask = None }
 
-(* what a box emitted since [m], cut to its rounded box (overflow) *)
-let round_group o m rr =
+(* what a box emitted since [m], cut to its rounded box (overflow); at
+   [key] in the painting order (a positioned box's or a stacking
+   context's own: what it holds is painted with it, its own background
+   under its flow included; else its lowest item's) *)
+let round_group ?key o m rr =
   let n = Buf.length o.items_ in
   if o.dry = 0 && m.mi < n then begin
     let subs = Array.init (n - m.mi) (fun i -> (Buf.get o.zkeys_ (m.mi + i), Buf.get o.okeys_ (m.mi + i), Buf.get o.items_ (m.mi + i))) in
     let okey0 = Array.fold_left (fun k (_, ok, _) -> if compare_okeys ok k < 0 then ok else k) (Buf.get o.okeys_ m.mi) subs in
     Array.stable_sort (fun (a, oa, _) (b, ob, _) -> let c = zcompare a b in if c <> 0 then c else compare_okeys oa ob) subs;
-    let key = (fun (k, _, _) -> k) subs.(0) in
+    let key = match key with Some k -> k | None -> (fun (k, _, _) -> k) subs.(0) in
     let items = Array.map (fun (_, _, it) -> it) subs in
     let x0, y0, x1, y1 = Array.fold_left (fun (a, b, c, d) it ->
         let x, y, w, h = item_box it in
@@ -2328,7 +2345,7 @@ and register_abs ?pflex ?pkey o (n : Dom.node) (st : Style.t) ~x ~y =
 
 and layout_abs o cb p ~depth = timed "abs" (fun () ->
     let prefix = o.oprefix and seq = o.oseq and fb0 = o.firstbl and lb0 = o.lastbl in
-    o.oprefix <- p.pkey; o.oseq <- 0;
+    o.oprefix <- (if step8_unit o p.pn p.pst then abs_unit_prefix p.pkey else p.pkey); o.oseq <- 0;
     Fun.protect ~finally:(fun () -> o.oprefix <- prefix; o.oseq <- seq; o.firstbl <- fb0; o.lastbl <- lb0)
       (fun () -> layout_abs_ o cb p ~depth))
 and layout_abs_ o (cbx, cby, cbw, cbh) (p : pending) ~depth =
@@ -2539,8 +2556,10 @@ and block_ o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (st : S
     (let n0 = List.length r.r_oprefix in
      let rec drop i l = if i = 0 then l else match l with _ :: r -> drop (i - 1) r | [] -> [] in
      let rel k = match drop n0 k with s :: rest -> (s - r.r_oseq, rest) | [] -> (0, []) in
+     (* (a unit's prefix, past unit_base: the number it was at) *)
      if r.r_otop = -2 then
-       r.r_otop <- Array.fold_left (fun m k -> max m (fst (rel k))) (-1) r.r_okeys;
+       r.r_otop <- Array.fold_left (fun m k -> let d = fst (rel k) in max m (if d >= unit_base / 2 then d - unit_base else d))
+           (-1) r.r_okeys;
      if o.oseq = r.r_oseq && o.oprefix = r.r_oprefix then Buf.append_array o.okeys_ r.r_okeys
      else Array.iter (fun k -> let d, rest = rel k in Buf.add_last o.okeys_ (o.oprefix @ (o.oseq + d) :: rest)) r.r_okeys;
      o.oseq <- o.oseq + r.r_otop + 1);
@@ -2573,6 +2592,14 @@ and block_ o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (st : S
 
 (* a flex or grid item: an in-flow child of a flex or grid container (its
    parent box: the nearest ancestor that is not display: contents) *)
+(* a unit of step 8 (CSS 2.1 Appendix E): a positioned box (a flex or
+   grid item with a z-index too) of z-index auto or 0, not fixed nor
+   sticky (each a context of its own, as before) *)
+and step8_unit o (n : Dom.node) (st : Style.t) =
+  (match st.z_index with None | Some 0 -> true | Some _ -> false)
+  && st.position <> Fixed && st.position <> Sticky
+  && (st.position <> Static || (st.z_index <> None && flex_or_grid_item o n st))
+
 and flex_or_grid_item o (n : Dom.node) (st : Style.t) =
   st.position <> Absolute && st.position <> Fixed
   && (let rec up (p : Dom.node option) = match p with
@@ -2604,13 +2631,22 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
     | _ when positioned_box -> Some (1, 0)
     | _ when context -> Some (0, 0)
     | _ -> None in
-  (* (a positioned box forming a stacking context, by its z-index, fixed
-     or sticky, takes its level in the nearest one: its positioned
-     ancestors with z-index auto form none, CSS 2.1 9.9.1 and Appendix E;
-     the others are placed within their positioned ancestor, as before) *)
-  let base = if positioned_box && (st.z_index <> None || st.position = Fixed || st.position = Sticky) then ctx0 else z0 in
+  (* (a positioned box takes its level in the nearest stacking context:
+     its positioned ancestors with z-index auto form none, CSS 2.1 9.9.1
+     and Appendix E. Those of z-index auto or 0, step 8's, are one layer
+     there, in tree order (each a unit: its own content, then the
+     positioned boxes in it, after it in the tree): their content's order
+     keys under a prefix of their place in the tree, past the flow's
+     numbers there (unit_key). Nested in each other's levels, as they
+     were, a box of z-index 0 raised to the context's went under those of
+     auto in positioned ones, later in the tree or earlier: a YouTube
+     Short's thumbnail over its video, mynos-9d95) *)
+  let base = if positioned_box then ctx0 else z0 in
   (match level with Some l when o.dry = 0 -> o.zkey <- base @ [ l ] | _ -> ());
   if context && o.dry = 0 then o.zctx <- o.zkey;
+  let oprefix_in = o.oprefix and oseq_in = o.oseq in
+  let flow_unit = o.dry = 0 && step8_unit o n st && st.position <> Absolute in
+  if flow_unit then (o.oprefix <- oprefix_in @ [ unit_base + oseq_in; 0 ]; o.oseq <- 0);
   let bg_key = if context && o.dry = 0 then o.zkey @ [ (-2, 0) ] else o.zkey in
   let slot it = add_item o it bg_key in
   (if o.dry > 0 then incr stats_dry else incr stats_real);
@@ -2997,7 +3033,12 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
   (* rounded and clipping its content (overflow): all of it cut to the
      rounded box *)
   (match outer with
-   | Some rr when st.overflow_clip -> round_group o start { rr with rx = rr.rx + rdx; ry = rr.ry + rdy }
+   | Some rr when st.overflow_clip ->
+     (* (a positioned box's group at its own place: at its lowest item's,
+        a stacking context's background, it went under the positioned
+        boxes before it in the tree, a YouTube Short's video under its
+        thumbnail, mynos-9d95) *)
+     round_group ?key:(if level <> None then Some o.zkey else None) o start { rr with rx = rr.rx + rdx; ry = rr.ry + rdy }
    | _ -> ());
   if transformed then begin
     o.clip <- clip_out;
@@ -3021,6 +3062,7 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
   let mt = Option.value (m 0) ~default:0 and mb = Option.value (m 2) ~default:0 in
   o.op <- op0;
   o.zkey <- z0; o.zctx <- ctx0;
+  if flow_unit then (o.oprefix <- oprefix_in; o.oseq <- oseq_in + 1);
   { h; w = bw;
     mt = (if collapse_top && esc_top <> 0 then collapse mt esc_top else mt);
     mb = (if collapse_bottom && esc_bottom <> 0 then collapse mb esc_bottom else mb); fbl = -1; lbl = -1 }
@@ -4958,9 +5000,21 @@ let prepare_cache c ~image ~width ~height (styles : Style.styles) (doc : Dom.nod
 (* an item's opacity in the dump, if it has one *)
 let op_note op = if op >= 255 then "" else Printf.sprintf " op %d" op
 
-let dump p =
+(* [deep]: a group's items too, indented under it, and the top ones'
+   painting order keys if kept (keep_keys: the last layout's) (ARIADNE_DUMP's) *)
+let dump ?(deep = false) p =
   let b = Buffer.create 4096 in
-  Array.iter (function
+  let ind = ref "" in
+  let keys = !last_keys in
+  let top = ref 0 in
+  let rec items arr = Array.iter (fun it ->
+      if deep && !ind = "" && Array.length keys = Array.length p.items && !top < Array.length keys then begin
+        let z, ok = keys.(!top) in
+        Printf.bprintf b "[%s | %s] " (String.concat ";" (List.map (fun (l, z) -> Printf.sprintf "%d,%d" l z) z))
+          (String.concat "." (List.map (fun k -> if k >= unit_base / 2 then Printf.sprintf "U%d" (k - unit_base) else string_of_int k) ok))
+      end;
+      if !ind = "" then incr top;
+      Buffer.add_string b !ind; match it with
       | Fill { x; y; w; h; color } ->
         Printf.bprintf b "fill %d,%d %dx%d #%06x%s\n" x y w h (Argb.rgb color)
           (if Argb.alpha color = 0 then "" else Printf.sprintf "/%02x" (Argb.alpha color))
@@ -4989,10 +5043,14 @@ let dump p =
       | Bg { x; y; w; h; layer; tint; op; _ } ->
         Printf.bprintf b "%s %d,%d %dx%d %s%s\n" (if tint = None then "bg" else "mask") x y w h
           (Option.value layer.image ~default:"") (op_note op)
-      | Group { m; items; gx; gy; gw; gh; round; _ } ->
+      | Group { m; items = items_; gx; gy; gw; gh; round; _ } ->
         Printf.bprintf b "group %d,%d %dx%d matrix(%s) %d items%s\n" gx gy gw gh
-          (String.concat "," (Array.to_list (Array.map (Printf.sprintf "%.3g") m))) (Array.length items)
-          (match round with Some rr -> Printf.sprintf " round %d,%d %dx%d" rr.rx rr.ry rr.rw rr.rh | None -> "")
+          (String.concat "," (Array.to_list (Array.map (Printf.sprintf "%.3g") m))) (Array.length items_)
+          (match round with Some rr -> Printf.sprintf " round %d,%d %dx%d" rr.rx rr.ry rr.rw rr.rh | None -> "");
+        if deep then begin
+          let saved = !ind in
+          ind := saved ^ "  "; items items_; ind := saved
+        end
       | Round { x; y; w; h; r; hole; color; sides; _ } ->
         Printf.bprintf b "round %d,%d %dx%d r(%s)%s #%06x%s\n" x y w h
           (String.concat "," (Array.to_list (Array.map (Printf.sprintf "%g") r)))
@@ -5000,7 +5058,8 @@ let dump p =
           (Argb.rgb color)
           (match sides with
            | Some a -> " sides " ^ String.concat "," (Array.to_list (Array.map (fun c -> if Argb.is_none c then "-" else Printf.sprintf "#%06x" (Argb.rgb c)) a))
-           | None -> "")) p.items;
+           | None -> "")) arr in
+  items p.items;
   Array.iter (fun l -> Printf.bprintf b "link %d,%d %dx%d %s\n" l.lx l.ly l.lw l.lh l.href) p.links;
   Printf.bprintf b "height %d\n" p.height;
   Buffer.contents b
@@ -5139,6 +5198,7 @@ let rec layout ?(image = fun _ -> None) ?natural ?cache ?changed ?(scroll_of = f
     done
   end;
   let items = Array.map (fun i -> items.(i)) order in
+  if !keep_keys then last_keys := Array.map (fun i -> (zkeys.(i), okeys.(i))) order;
   ph "sort";
   (* sticky boxes: their containing blocks' boxes, now that they are laid out *)
   let items =

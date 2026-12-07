@@ -36,3 +36,9 @@ transformed-replaced/
                a transformed img or canvas (an atomic inline): its
                getBoundingClientRect and hit box where the transform
                puts them, its offsetWidth as laid out (mynos-3a9g.76)
+
+stacking/      the painting order (CSS 2.1 Appendix E, step 8): positioned
+               boxes of z-index auto and 0 in one layer, in tree order,
+               whatever their depth in positioned ones; z-index 1 above
+               (elementFromPoint; a YouTube Short's thumbnail over its
+               video, mynos-9d95)

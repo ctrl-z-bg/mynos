@@ -225,6 +225,8 @@ let trace fmt = Printf.ksprintf (fun m ->
         end in
       if m = "" then Mynos.log (Printf.sprintf "ariadne %6.0f:\n" t) else go 0
     end) fmt
+let () = if debug then Loader.cookie_ignored := (fun host name why ->
+    trace "cookie %s=... from %s ignored: %s" name host why)
 
 (* the page's slow queries (ARIADNE_DEBUG) in the same log *)
 let () = Media_element.log := (fun m -> trace "%s" m)
@@ -2934,6 +2936,7 @@ let mark name = if debug then frame_marks := (name, Unix.gettimeofday ()) :: !fr
 (* a layout whose replayed boxes differ from the whole one (ARIADNE_LAYOUT_CHECK) *)
 let () = Layout.on_check_fail := fun m -> Mynos.log (Printf.sprintf "ariadne: layout check failed: %s\n" m)
 
+let () = if Sys.getenv_opt "ARIADNE_DUMP" <> None then Layout.keep_keys := true
 let dump_at = ref (match Sys.getenv_opt "ARIADNE_DUMP" with
     | Some v -> (match String.rindex_opt v ':' with
         | Some i -> Option.map (fun t -> (String.sub v 0 i, now () +. t))
@@ -3280,7 +3283,7 @@ let window first =
                     | Dom.Element _ -> false
                     | _ -> true) in
             outline !cur.shown.doc 0;
-            (try Out_channel.with_open_bin path (fun oc -> Buffer.output_buffer oc over; output_string oc (Layout.dump p);
+            (try Out_channel.with_open_bin path (fun oc -> Buffer.output_buffer oc over; output_string oc (Layout.dump ~deep:true p);
                                                   output_string oc "# the tree\n"; Buffer.output_buffer oc tree)
              with Sys_error m -> trace "dump: %s" m);
             (* and its canvases' bitmaps: path-canvas-ID.ppm, over white *)
