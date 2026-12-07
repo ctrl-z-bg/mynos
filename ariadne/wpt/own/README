@@ -48,3 +48,8 @@ stacking/      the painting order (CSS 2.1 Appendix E, step 8): positioned
                whatever their depth in positioned ones; z-index 1 above
                (elementFromPoint; a YouTube Short's thumbnail over its
                video, mynos-9d95)
+
+scroll-snap/   CSS Scroll Snap in a scroll container: scripts' scrolls, a new
+               layout (with its scroll event), scroll-padding and
+               scroll-margin; smooth scrolls, scrollend (YouTube's Shorts,
+               mynos-3a9g.113)

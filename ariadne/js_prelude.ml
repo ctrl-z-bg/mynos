@@ -757,18 +757,54 @@ let source = {js|
   function one(r) { return r.length >= 3 ? wrap(r[0], r[1], r[2]) : null; }
   // a scroll container's offsets set (null: kept); its scroll event, in a
   // task, if they changed (CSSOM View)
-  function elementScroll(el, left, top) {
+  // [behavior] (CSSOM View's ScrollBehavior; auto: the element's
+  // scroll-behavior): smooth, in a few steps over a fifth of a second, a
+  // scroll event at each, as another scroll of it does not abort it; then
+  // scrollend. It ends where scroll snapping has it (Ariadne's setScroll)
+  const smoothScrolls = new WeakMap();
+  const scrollEvents = (el, end) => { el.dispatchEvent(new Event("scroll")); if (end) el.dispatchEvent(new Event("scrollend")); };
+  function elementScroll(el, left, top, behavior, ...by) {
     const i = D("scrollInfo", el[$h]);
     if (!i.length) return;
     const l0 = Number(i[0]), t0 = Number(i[1]);
     const l = left === null || Number.isNaN(left) ? l0 : Math.round(left), t = top === null || Number.isNaN(top) ? t0 : Math.round(top);
-    D("setScroll", el[$h], String(l), String(t));
-    const j = D("scrollInfo", el[$h]);
-    if (j.length && (Number(j[0]) !== l0 || Number(j[1]) !== t0))
-      g.setTimeout(() => el.dispatchEvent(new Event("scroll")), 0);
+    smoothScrolls.delete(el);
+    const set = (x, y, ...passing) => {
+      const b = D("scrollInfo", el[$h]);
+      D("setScroll", el[$h], String(x), String(y), ...passing);
+      const a = D("scrollInfo", el[$h]);
+      return b.length > 0 && a.length > 0 && (a[0] !== b[0] || a[1] !== b[1]);
+    };
+    if ((l !== l0 || t !== t0)
+        && (behavior === "smooth" || (behavior !== "instant" && D("computed", el[$h], "scroll-behavior")[0] === "smooth"))) {
+      const steps = 5, turn = {};
+      let k = 0;
+      smoothScrolls.set(el, turn);
+      const step = () => {
+        if (smoothScrolls.get(el) !== turn) return;
+        const p = ++k / steps, e = 1 - (1 - p) * (1 - p);       // (slower towards its end)
+        if (k < steps) {
+          const moved = set(Math.round(l0 + (l - l0) * e), Math.round(t0 + (t - t0) * e), "passing");
+          g.setTimeout(step, 40);
+          if (moved) scrollEvents(el, false);
+        } else {
+          smoothScrolls.delete(el);
+          set(l, t, ...by);
+          scrollEvents(el, true);
+        }
+      };
+      g.setTimeout(step, 0);
+      return;
+    }
+    if (set(l, t, ...by)) g.setTimeout(() => scrollEvents(el, true), 0);
   }
-  // the user scrolled one (Ariadne): its scroll event
-  g[$elementScrolled] = function (h, type, name) { wrap(h, type, name).dispatchEvent(new Event("scroll")); };
+  // the user scrolled one (a smooth scroll of it given up), or a layout did
+  // (scroll snapping's), says Ariadne: its scroll events
+  g[$elementScrolled] = function (h, type, name, user) {
+    const el = wrap(h, type, name);
+    if (user) smoothScrolls.delete(el);
+    scrollEvents(el, true);
+  };
   // the offsets ([axis] 0: left, 1: top) of the scroll containers from an
   // element's parent up to [upto] (the root's not counted)
   function scrolledBetween(el, upto, axis) {
@@ -2232,7 +2268,7 @@ let source = {js|
       const o = arg && typeof arg === "object" ? arg : null;
       const block = arg === false ? "end" : o && o.block ? String(o.block) : "start";
       const inline = o && o.inline ? String(o.inline) : "nearest";
-      scrollToShow(this, block, inline);
+      scrollToShow(this, block, inline, o && o.behavior !== undefined ? String(o.behavior) : undefined);
     }
   }
 
@@ -2258,8 +2294,11 @@ let source = {js|
   // each scrolling box the element is in, innermost first, then the
   // viewport's, unless a box fixed to the viewport holds it (the
   // viewport's scroll moves it not)
-  function scrollToShow(el, block, inline = "nearest") {
+  function scrollToShow(el, block, inline = "nearest", behavior) {
     if (!boxOf(el)) return;
+    // (the element where the smooth scrolls under way will have it)
+    let ox = 0, oy = 0;
+    const smooth = (a) => behavior === "smooth" || (behavior !== "instant" && D("computed", a[$h], "scroll-behavior")[0] === "smooth");
     const root = g.document.documentElement, body = g.document.body;
     let fixed = false;
     for (let a = el; a && a !== root && a !== body; a = flatParent(a)) {
@@ -2269,9 +2308,14 @@ let source = {js|
           const b = boxOf(el), ab = boxOf(a);
           if (b && ab) {
             const pw = Number(i[4]), ph = Number(i[5]);
-            const dx = alignDelta(inline, b[0], b[2], ab[0] + ab[7], pw);
-            const dy = alignDelta(block, b[1], b[3], ab[1] + ab[4], ph);
-            if (dx || dy) elementScroll(a, Number(i[0]) + dx, Number(i[1]) + dy);
+            const dx = alignDelta(inline, b[0] - ox, b[2], ab[0] + ab[7], pw);
+            const dy = alignDelta(block, b[1] - oy, b[3], ab[1] + ab[4], ph);
+            if (dx || dy) {
+              const x = Math.max(0, Math.min(Number(i[0]) + dx, Math.max(0, Number(i[2]) - pw)));
+              const y = Math.max(0, Math.min(Number(i[1]) + dy, Math.max(0, Number(i[3]) - ph)));
+              if (smooth(a)) { ox += x - Number(i[0]); oy += y - Number(i[1]); }
+              elementScroll(a, Number(i[0]) + dx, Number(i[1]) + dy, behavior);
+            }
           }
         }
       }
@@ -2281,8 +2325,8 @@ let source = {js|
     const b = boxOf(el);
     if (!b) return;
     const v = view();
-    const x = v.sx + alignDelta(inline, b[0], b[2], v.sx, v.w);
-    const y = v.sy + alignDelta(block, b[1], b[3], v.sy, v.h);
+    const x = v.sx + alignDelta(inline, b[0] - ox, b[2], v.sx, v.w);
+    const y = v.sy + alignDelta(block, b[1] - oy, b[3], v.sy, v.h);
     if (x !== v.sx || y !== v.sy) g.scrollTo(Math.max(0, Math.round(x)), Math.max(0, Math.round(y)));
   }
   // Document: the page's (g.document), or another (new Document(),
@@ -11383,13 +11427,13 @@ let source = {js|
     scroll(x, y) {
       const o = x !== null && typeof x === "object" ? x : { left: x, top: y };
       if (this === g.document.documentElement || this === g.document.body) { g.scrollTo(o); return; }
-      elementScroll(this, o.left === undefined ? null : +o.left, o.top === undefined ? null : +o.top);
+      elementScroll(this, o.left === undefined ? null : +o.left, o.top === undefined ? null : +o.top, o.behavior);
     },
     scrollTo(x, y) { this.scroll(x, y); },
     scrollBy(x, y) {
       const o = x !== null && typeof x === "object" ? x : { left: x, top: y };
       if (this === g.document.documentElement || this === g.document.body) { g.scrollBy(o); return; }
-      elementScroll(this, this.scrollLeft + (+o.left || 0), this.scrollTop + (+o.top || 0));
+      elementScroll(this, this.scrollLeft + (+o.left || 0), this.scrollTop + (+o.top || 0), o.behavior, "by");
     },
     checkVisibility() { return !!boxOf(this) && g.getComputedStyle(this).visibility !== "hidden"; },
     webkitMatchesSelector(s) { return this.matches(s); },

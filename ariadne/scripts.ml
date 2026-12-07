@@ -925,9 +925,9 @@ let refresh_group s = refresh_pending s
 
 (* the page laid out anew: its intersection observers look again *)
 (* the user scrolled a scroll container: its scroll event *)
-let element_scrolled s (n : Dom.node) =
-  ignore (eval s ~name:"scroll" ~entry:"__elementScrolled" (Printf.sprintf "[%S, %S, %S]" (Dom_api.handle s.dom n)
-                                   (Dom_api.type_tag n) (Dom_api.node_name n)));
+let element_scrolled ?(user = true) s (n : Dom.node) =
+  ignore (eval s ~name:"scroll" ~entry:"__elementScrolled" (Printf.sprintf "[%S, %S, %S, %b]" (Dom_api.handle s.dom n)
+                                   (Dom_api.type_tag n) (Dom_api.node_name n) user));
   refresh_pending s
 
 let relaid s =

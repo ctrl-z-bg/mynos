@@ -264,6 +264,10 @@ let videos : (int, video) Hashtbl.t = Hashtbl.create 4
 let video_size id =
   Mutex.protect canvas_lock (fun () ->
       match Hashtbl.find_opt videos id with Some v when v.v_w > 0 && v.v_h > 0 -> Some (v.v_w, v.v_h) | _ -> None)
+(* the setScroll under way (the tree held): to a place; a smooth scroll's
+   step, not its end (no snapping); by a distance (scrollBy: snapping goes
+   that way) *)
+let scroll_kind : [ `To | `Passing | `By ] ref = ref `To
 let video_res id = Mutex.protect canvas_lock (fun () -> Option.map (fun v -> v.v_res) (Hashtbl.find_opt videos id))
 
 (* WPT's runner (ARIADNE_TESTDRIVER=1): its testdriver's clicks give the
@@ -1813,8 +1817,10 @@ let rec call_ t op (args : string list) : string list =
   | "boxes", ns -> List.concat_map (fun n -> let b = box_of t n in string_of_int (List.length b) :: b) ns
   | "pageHeight", [] -> [ string_of_int (t.geometry.page_height ()) ]
   | "scrollInfo", [ n ] -> List.map string_of_int (t.geometry.scroll_info (node t n))
-  | "setScroll", [ n; x; y ] ->
-    t.set_scroll (node t n) (Option.value (int_of_string_opt x) ~default:0) (Option.value (int_of_string_opt y) ~default:0); []
+  | "setScroll", n :: x :: y :: kind ->
+    scroll_kind := (match kind with [ "passing" ] -> `Passing | [ "by" ] -> `By | _ -> `To);
+    Fun.protect ~finally:(fun () -> scroll_kind := `To) (fun () ->
+        t.set_scroll (node t n) (Option.value (int_of_string_opt x) ~default:0) (Option.value (int_of_string_opt y) ~default:0)); []
   | "viewport", [] ->
     let sx, sy, w, h = t.geometry.viewport () in List.map string_of_int [ sx; sy; w; h ]
   | "screenInfo", [] -> let sw, sh, ow, oh = Atomic.get window_info in List.map string_of_int [ sw; sh; ow; oh ]

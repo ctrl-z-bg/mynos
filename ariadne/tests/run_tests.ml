@@ -1315,6 +1315,40 @@ let atomic_contexts () =
   let d = layout_of {|<div style="position:relative;z-index:1"><div style="position:relative;z-index:5;background:#ff0000;width:50px;height:50px"></div></div><div style="position:relative;z-index:1;margin-top:-50px;background:#0000ff;width:50px;height:50px"></div>|} in
   check "stacking: of two contexts of z-index 1, the later over all of the earlier" (pos "#ff0000" d >= 0 && pos "#0000ff" d > pos "#ff0000" d)
 
+(* CSS Scroll Snap: where a scroll ends (Snap) *)
+let snapping () =
+  let open Snap in
+  let port = { size = 500; p0 = 0; p1 = 0; furthest = 4500; v0 = 0; v1 = 300 } in
+  let area ?(stop = false) ?(align = Start) ?(c = (0, 300)) id a0 a1 = { id; a0; a1; c0 = fst c; c1 = snd c; align; stop } in
+  let ends ?(s = Mandatory) ?(port = port) areas ~from i = fst (settle s port areas ~from i) in
+  let pages = List.init 10 (fun i -> area i (i * 500) ((i + 1) * 500)) in
+  check "snap: a scroll to a place ends at the nearest"
+    (ends pages ~from:0 (To 230) = 0 && ends pages ~from:0 (To 270) = 500 && ends pages ~from:0 (To 99999) = 4500);
+  check "snap: one that way goes to the next, however little"
+    (ends pages ~from:500 (Toward 548) = 1000 && ends pages ~from:500 (Toward 452) = 0
+     && ends pages ~from:0 (Toward (-48)) = 0 && ends pages ~from:4500 (Toward 4548) = 4500);
+  check "snap: far that way, the nearest to it; scroll-snap-stop: always, the first"
+    (ends pages ~from:0 (Toward 1480) = 1500 && ends (List.map (fun a -> { a with stop = true }) pages) ~from:0 (Toward 1480) = 500);
+  (* (a YouTube Short in a low window: 576 in 486, 592 apart) *)
+  let shorts = List.init 5 (fun i -> area ~stop:true i (i * 592) (i * 592 + 576)) in
+  let low = { port with size = 486; furthest = 5 * 592 - 486 } in
+  check "snap: an area larger than the view is read through, then the next"
+    (ends ~port:low shorts ~from:0 (Toward 48) = 48 && ends ~port:low shorts ~from:48 (Toward 96) = 592
+     && ends ~port:low shorts ~from:592 (Toward 544) = 0);
+  let padded = { port with p0 = 50; p1 = 30 } in
+  check "snap: end, center, scroll-padding"
+    (ends ~port:padded [ area 1 1000 1100 ] ~from:0 (To 900) = 950
+     && ends ~port:padded [ area ~align:End 1 1000 1100 ] ~from:0 (To 900) = 630
+     && ends ~port:padded [ area ~align:Center 1 1000 1100 ] ~from:0 (To 900) = 790);
+  check "snap: proximity: only near"
+    (ends ~s:Proximity [ area 1 1000 1100 ] ~from:0 (To 900) = 1000 && ends ~s:Proximity [ area 1 1000 1100 ] ~from:0 (To 500) = 500);
+  check "snap: one out of view across the axis is not snapped to"
+    (ends [ area 1 0 100; area ~c:(400, 500) 2 700 800; area 3 1500 1600 ] ~from:0 (To 800) <> 700);
+  check "snap: a new layout follows what it was snapped to"
+    (fst (resettle Mandatory port (List.map (fun a -> { a with a0 = a.a0 + 80; a1 = a.a1 + 80 }) pages) ~at:1000 ~snapped:(Some 2)) = 1080
+     && fst (resettle Proximity port pages ~at:1200 ~snapped:None) = 1200
+     && fst (resettle Mandatory port pages ~at:1200 ~snapped:None) = 1000)
+
 (* inline SVG: its painting from the cascade *)
 let svg () =
   let html = {|<style>.hdr svg { fill: #5a5a5a } .red { color: #ff0000 } .x path { fill: #00ff00 }</style>
@@ -1574,6 +1608,7 @@ let () =
     cookies ();
     stacking ();
     atomic_contexts ();
+    snapping ();
     nowrap ();
     generated_items ();
     svg ();

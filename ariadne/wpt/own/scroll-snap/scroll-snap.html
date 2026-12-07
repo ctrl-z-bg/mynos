@@ -1,0 +1,81 @@
+<!doctype html><meta charset=utf-8><title>Scroll snapping as a feed of videos uses it (CSS Scroll Snap 1, CSSOM View)</title>
+<script src="/resources/testharness.js"></script><script src="/resources/testharnessreport.js"></script>
+<style>
+.s { width: 200px; height: 300px; overflow: hidden auto; scroll-snap-type: y mandatory; position: relative }
+.s > div { height: 300px; margin-bottom: 20px; scroll-snap-align: start; scroll-snap-stop: always }
+</style>
+<body>
+<script>
+const make = (n = 6) => {
+  const s = document.createElement("div"); s.className = "s";
+  for (let i = 0; i < n; i++) s.appendChild(document.createElement("div"));
+  document.body.appendChild(s); s.offsetHeight;
+  return s;
+};
+const ended = (s) => new Promise((r) => s.addEventListener("scrollend", r, { once: true }));
+const wait = (t, ms) => new Promise((r) => t.step_timeout(r, ms));
+test(() => {
+  const s = make();
+  s.scrollTop = 200; assert_equals(s.scrollTop, 320, "past the half");
+  s.scrollTop = 420; assert_equals(s.scrollTop, 320, "before the half");
+  s.scrollTo(0, 1000); assert_equals(s.scrollTop, 960, "scrollTo");
+  s.remove();
+}, "a script's scroll ends at the nearest snap position");
+test(() => {
+  const s = make();
+  s.style.scrollSnapType = "none"; s.scrollTop = 200; assert_equals(s.scrollTop, 200);
+  s.remove();
+}, "scroll-snap-type: none does not snap");
+test(() => {
+  const s = make();
+  s.style.scrollPaddingTop = "10px"; s.children[2].style.scrollMarginTop = "5px";
+  s.scrollTop = 600; assert_equals(s.scrollTop, 640 - 10 - 5);
+  s.remove();
+}, "scroll-padding and scroll-margin");
+test(() => {
+  const s = make();
+  s.scrollTop = 640; s.children[0].style.height = "350px";
+  s.offsetHeight; assert_equals(s.scrollTop, 690);
+  s.remove();
+}, "a new layout follows the element it was snapped to");
+promise_test(async (t) => {
+  const s = make(); let n = 0;
+  s.scrollTop = 640; await ended(s);
+  s.addEventListener("scroll", () => n++);
+  s.children[0].style.height = "350px"; s.offsetHeight;
+  await wait(t, 600); assert_greater_than(n, 0);
+  s.remove();
+}, "... and its scroll event is sent");
+promise_test(async (t) => {
+  const s = make(), seen = [];
+  s.addEventListener("scroll", () => seen.push(s.scrollTop));
+  const end = ended(s);
+  s.children[2].scrollIntoView({ behavior: "smooth", block: "nearest" });
+  assert_equals(s.scrollTop, 0, "not at once");
+  await end;
+  assert_equals(s.scrollTop, 640);
+  assert_true(seen.some((y) => y > 0 && y < 640), "places between: " + seen);
+  s.remove();
+}, "a smooth scrollIntoView passes through, ends at the snap position, then scrollend");
+promise_test(async (t) => {
+  const s = make(); let ends = 0;
+  s.addEventListener("scrollend", () => ends++);
+  s.scrollTo({ top: 1280, behavior: "smooth" });
+  await wait(t, 60); s.scrollTop = 320;
+  await wait(t, 700); assert_equals(s.scrollTop, 320);
+  s.remove();
+}, "another scroll gives up a smooth one");
+test(() => {
+  const s = make();
+  s.scrollBy(0, 40); assert_equals(s.scrollTop, 320, "a little");
+  s.scrollBy(0, 1000); assert_equals(s.scrollTop, 640, "far: scroll-snap-stop: always");
+  s.scrollBy(0, -40); assert_equals(s.scrollTop, 320, "back");
+  s.remove();
+}, "scrollBy goes that way, to the next");
+promise_test(async (t) => {
+  const s = make(), end = ended(s);
+  s.scrollBy({ top: 1000, behavior: "smooth" }); await end;
+  assert_equals(s.scrollTop, 320);
+  s.remove();
+}, "a smooth scrollBy too, from where it started");
+</script>
