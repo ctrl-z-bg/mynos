@@ -1,0 +1,42 @@
+<!doctype html><meta charset=utf-8><title>An element's inline style: the attribute and its declaration block agree, whoever writes (CSSOM)</title>
+<script src="/resources/testharness.js"></script><script src="/resources/testharnessreport.js"></script>
+<style>.r { color: rgb(1, 2, 3) } [style*="width: 7px"] { height: 9px }</style>
+<iframe id=f></iframe>
+<script>
+const eq = (n, got, want) => test(() => assert_equals(JSON.stringify(got), JSON.stringify(want)), n);
+setup({ explicit_done: true });
+const el = () => { const e = document.createElement("div"); document.body.appendChild(e); return e; };
+let e = el();
+e.style.color = "red"; e.style.width = "5px";
+eq("attribute after two sets", e.getAttribute("style"), "color: red; width: 5px;");
+eq("outerHTML", e.outerHTML, '<div style="color: red; width: 5px;"></div>');
+e.setAttribute("style", "top: 1px"); eq("setAttribute seen", [e.style.color, e.style.top, e.style.length], ["", "1px", 1]);
+e.style.left = "2px"; eq("set after setAttribute", e.getAttribute("style"), "top: 1px; left: 2px;");
+e.removeAttribute("style"); eq("removeAttribute seen", [e.style.length, e.style.top, e.hasAttribute("style")], [0, "", false]);
+e.style.width = "7px"; eq("a selector on the attribute", getComputedStyle(e).height, "9px");
+e.style.width = "8px"; eq("offsetWidth after a set", e.offsetWidth, 8);
+eq("querySelector after a set", document.querySelector('[style="width: 8px;"]') === e, true);
+e.style.width = "nonsense"; eq("an invalid value ignored", e.style.width, "8px");
+e.style.setProperty("width", "9px", "important"); eq("important", [e.style.cssText, e.style.getPropertyPriority("width")], ["width: 9px !important;", "important"]);
+e.style.width = ""; eq("emptied", [e.getAttribute("style"), e.style.length], ["", 0]);
+e.style.cssText = "color: blue; color: green; bad"; eq("cssText", e.getAttribute("style"), "color: green;");
+const c = e.cloneNode(); c.style.color = "red"; eq("a clone's own", [e.style.color, c.style.color, e.getAttribute("style")], ["green", "red", "color: green;"]);
+const x = el(), y = el(); x.style.top = "1px"; y.style.top = "2px"; x.style.left = "3px"; eq("two in turn", [x.getAttribute("style"), y.getAttribute("style")], ["top: 1px; left: 3px;", "top: 2px;"]);
+x.setAttribute("STYLE", "right: 4px"); eq("STYLE", [x.style.top, x.style.right], ["", "4px"]);
+const n = x.getAttributeNode("style"); n.value = "bottom: 5px"; eq("the Attr's value", [x.style.right, x.style.bottom], ["", "5px"]);
+x.style.bottom = "6px"; eq("the Attr after a set", n.value, "bottom: 6px;");
+x.attributes.removeNamedItem("style"); eq("removeNamedItem", x.style.bottom, "");
+x.style.setProperty("--v", " 1 "); eq("a custom property", x.style.getPropertyValue("--v").trim(), "1");
+const k = document.getElementById("f").contentDocument; const z = k.createElement("p"); k.body.appendChild(z); z.style.top = "1px";
+eq("a frame's element, the page's script", z.getAttribute("style"), "top: 1px;");
+const w = document.getElementById("f").contentWindow; w.q = e; e.style.color = "black"; eq("the page's element, the frame's script", w.eval("q.getAttribute('style')"), "color: black;");
+const s = document.createElementNS("http://www.w3.org/2000/svg", "g"); s.style.fill = "red"; eq("svg", s.getAttribute("style"), "fill: red;");
+let calls = []; customElements.define("x-s", class extends HTMLElement { static observedAttributes = ["style"]; attributeChangedCallback(n, o, v) { calls.push([o, v]); } });
+const ce = document.createElement("x-s"); ce.style.top = "1px"; ce.style.left = "2px"; eq("a custom element's callbacks", calls, [[null, "top: 1px;"], ["top: 1px;", "top: 1px; left: 2px;"]]);
+const late = el(); late.style.top = "1px";
+const m = el(), mo = new MutationObserver(() => {}); mo.observe(m, { attributes: true, attributeOldValue: true });
+m.style.top = "1px"; m.style.left = "2px"; m.style.left = "2px"; m.style.width = "bad";
+eq("a mutation observer's records", mo.takeRecords().map(r => r.oldValue), [null, "top: 1px;"]);
+Promise.resolve().then(() => eq("in a microtask", late.getAttribute("style"), "top: 1px;"));
+setTimeout(() => { eq("in a task", document.querySelectorAll('[style="top: 1px;"]').length > 0, true); done(); }, 50);
+</script>
