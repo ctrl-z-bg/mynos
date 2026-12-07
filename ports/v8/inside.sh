@@ -1,0 +1,41 @@
+#!/bin/sh
+# ports/v8/build.sh's part in the mynos-dosbox container: node's configure
+# (for its config.gypi: no Intl, no inspector, static), then gyp's
+# Makefiles for node.gyp and V8's d8.gyp, and only d8 built; then d8
+# linked again for MyNOS.
+# Usage: inside.sh ARCH TREE (TREE: where that architecture's MyNOS was
+# built, relative to /mynos)
+set -eu
+arch=$1
+tree=/mynos/$2
+case $arch in
+    x86_64) t=x86_64-linux-musl; cpu=x64 ;;
+esac
+w=/mynos/build/v8-$arch
+src=$w/node-v24.19.0
+stage=$w/stage
+export CC=$t-gcc CXX=$t-g++ AR=$t-ar RANLIB=$t-ranlib
+export CC_host=$CC CXX_host=$CXX AR_host=$AR
+mkdir -p $stage
+cd $src
+if [ ! -f out/tools/v8_gypfiles/d8.target.mk ]; then
+    ./configure --dest-cpu=$cpu --dest-os=linux --fully-static --without-intl \
+        --without-inspector --without-npm --without-corepack \
+        --without-node-snapshot --without-node-code-cache
+    python3 tools/gyp_node.py -f make -Dtest_isolation_mode=noop -Dpython=python3 tools/v8_gypfiles/d8.gyp
+fi
+make -C out -j"${JOBS:-4}" BUILDTYPE=Release d8
+cp out/Release/d8 $stage/d8
+$t-strip -o $stage/d8.stripped $stage/d8
+
+# d8 for MyNOS: make's own link command (gyp keeps it in d8.d), with
+# MyNOS's program flags (mynos.mk: static, at 0x40000000, libmynos's
+# stdio in place of musl's). By hand, not through make: LDFLAGS for make
+# would link V8's build tools (torque, mksnapshot) for MyNOS too, and the
+# build runs them here
+d=out/Release/.deps$src/out/Release/d8.d
+cmd=$(sed -n 's/^cmd_[^ ]* := //p' $d | head -1)
+[ -n "$cmd" ] || { echo "inside.sh: no link command in $d" >&2; exit 1; }
+cmd=$(printf '%s' "$cmd" | sed "s| -o $src/out/Release/d8 | -o $stage/d8-mynos |; s|-Wl,--end-group| -L$tree/mynos-lib/lib -lmynos -Wl,--end-group -Wl,-Ttext-segment=0x40000000 -Wl,-z,noseparate-code -Wl,--build-id=none -Wl,-u,__stdio_read -Wl,-u,__stdio_write -Wl,-u,__stdout_write -Wl,-u,__stdio_seek -Wl,-u,__stdio_close|")
+(cd out && eval "$cmd")
+$t-strip $stage/d8-mynos
