@@ -2435,6 +2435,61 @@ let check_media () =
   print_endline (if ok && wok then "ariadne: media: all checks passed" else "ariadne: media: FAIL");
   exit (if ok && wok then 0 else 1)
 
+(* ariadne --check-js's second part: a page opened with the prelude, on the
+   jsd that is there (QuickJS's or V8's: the same answers). --check-js alone
+   gives jsd plain scripts: it passed while no page worked on V8, whose
+   regular expressions had no \p{...} and the prelude did not parse. Each
+   line a check of the page's: what differed between the two engines *)
+let engine_check_page = {html|<!doctype html><title>engine</title><p id=p class="a b">one <b>two</b></p>
+<iframe id=f1></iframe><iframe id=f2></iframe>
+<script>
+const out = {}, test = async (name, f) => { try { out[name] = await f(); } catch (e) { out[name] = String(e).slice(0, 80); } };
+const hex = b => [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, "0")).join("");
+const within = (p, ms) => Promise.race([p, new Promise((r, j) => setTimeout(() => j("no answer"), ms))]);
+(async () => {
+  const p = document.getElementById("p");
+  await test("tree", () => p.textContent === "one two" && p.lastChild.localName === "b" && p.matches(".a.b") && p.children.length === 1);
+  await test("style", () => { p.style.color = "red"; p.style.width = "50px"; return p.getAttribute("style") === "color: red; width: 50px;" && p.offsetWidth === 50; });
+  await test("unicode", () => "caffè".replace(/\p{L}+/u, "x") === "x" && new Intl.NumberFormat("en").format(1234.5) === "1,234.5");
+  await test("hidden", () => { const a = Object.getOwnPropertyNames(p).concat(Object.keys(p), Object.getOwnPropertyNames(document)).filter(k => /^__/.test(k)); return a.length === 0; });
+  await test("all", () => typeof document.all === "undefined" && document.all[0] === document.documentElement);
+  await test("all, its members", () => document.all.length > 5 && document.all.item(0) === document.documentElement && document.all.p === p && document.all("p") === p && document.all === document.all && !document.all && document.all == null);
+  await test("element", () => { let n = ""; customElements.define("x-e", class extends HTMLElement { static observedAttributes = ["k"]; connectedCallback() { n += "c"; } attributeChangedCallback() { n += "a"; } }); const e = document.createElement("x-e"); e.setAttribute("k", "1"); document.body.append(e); return n === "ac"; });
+  await test("digest", async () => hex(await crypto.subtle.digest("SHA-256", new TextEncoder().encode("abc"))) === "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+  await test("aes", async () => { const k = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, true, ["encrypt", "decrypt"]), iv = crypto.getRandomValues(new Uint8Array(12)), d = new TextEncoder().encode("a secret");
+    const c = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, k, d); return c.byteLength === 24 && hex(await crypto.subtle.decrypt({ name: "AES-GCM", iv }, k, c)) === hex(d); });
+  await test("sign", async () => { const k = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, false, ["sign", "verify"]), a = { name: "ECDSA", hash: "SHA-256" }, d = new Uint8Array([1, 2, 3]);
+    const g = await crypto.subtle.sign(a, k.privateKey, d); return await crypto.subtle.verify(a, k.publicKey, g, d) && !await crypto.subtle.verify(a, k.publicKey, g, new Uint8Array([1, 2, 4])); });
+  // (each frame a realm of this agent: whose script calls is told by the stack)
+  for (const id of ["f1", "f2"])
+    await test("frame " + id, () => within(new Promise(r => { const w = document.getElementById(id).contentWindow; addEventListener("message", e => r(e.data === id && e.source === w), { once: true }); w.eval("(function () { parent.postMessage('" + id + "', '*'); })()"); }), 5000));
+  await test("worker", () => within(new Promise(r => { const w = new Worker(URL.createObjectURL(new Blob(["onmessage = e => postMessage(e.data.n * 2)"]))); w.onmessage = e => r(e.data === 42); w.postMessage({ n: 21 }); }), 5000));
+  await test("module", async () => (await import("data:text/javascript,export default 6 * 7")).default === 42);
+  await test("clone", () => { const m = structuredClone(new Map([[1, new Set(["a"])]])); return m instanceof Map && m.get(1).has("a"); });
+  await test("wasm", async () => typeof WebAssembly === "undefined" || (await WebAssembly.instantiate(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 7, 1, 96, 2, 127, 127, 1, 127, 3, 2, 1, 0, 7, 7, 1, 3, 97, 100, 100, 0, 0, 10, 9, 1, 7, 0, 32, 0, 32, 1, 106, 11]))).instance.exports.add(40, 2) === 42);
+  document.title = "done " + Object.keys(out).map(k => k + "=" + out[k]).join(";");
+})();
+</script>|html}
+let check_engine () =
+  let l = load ~html:engine_check_page "https://engine.check/" in
+  attach l ~width:(fun () -> 800) ~height:(fun () -> 600);
+  let title () = match l.session with
+    | Some s -> Mutex.protect Scripts.dom_lock (fun () ->
+        match Scripts.eval s ~name:"check" "document.title" with Some r -> r.Js.value | None -> "no scripts")
+    | None -> "no scripts" in
+  let rec wait i = let t = title () in
+    if String.starts_with ~prefix:"done " t || i = 0 then t else (Thread.delay 0.1; wait (i - 1)) in
+  let t = wait 400 in
+  let ok = ref (String.starts_with ~prefix:"done " t) in
+  let say name r = Printf.printf "ariadne: page: %-40s %s\n%!" name (if r = "true" then "ok" else "FAIL " ^ r) in
+  if not !ok then say "its scripts ran to the end" t
+  else List.iter (fun e -> match String.index_opt e '=' with
+      | Some i -> let r = String.sub e (i + 1) (String.length e - i - 1) in if r <> "true" then ok := false; say (String.sub e 0 i) r
+      | None -> ()) (String.split_on_char ';' (String.sub t 5 (String.length t - 5)));
+  (match l.session with Some s -> Scripts.close s | None -> ());
+  print_endline (if !ok then "ariadne: page: all checks passed" else "ariadne: page: FAIL");
+  exit (if !ok then 0 else 1)
+
 (* an img's pixels for a canvas's drawImage (createPattern): at its own
    size, from a picture decoded at that size or decoded now (a
    connection to imaged of their own); width, height, RGBA bytes (as
@@ -5328,7 +5383,7 @@ let () =
   | [ "--layout"; url; w ] -> layout_dump url (Option.value (int_of_string_opt w) ~default:800)
   | [ "--time"; url ] -> time url
   | [ "--check-images" ] -> Check_images.run ()
-  | [ "--check-js" ] -> Check_js.run ()
+  | [ "--check-js" ] -> Check_js.run (); check_engine ()
   | [ "--check-media" ] -> check_media ()
   | [ url ] when url <> "" && url.[0] <> '-' -> windowed (fun () -> window (Url.of_typed url))
   | [] -> windowed (fun () -> window "about:start")

@@ -2369,6 +2369,7 @@ if [ -f system/ramdisk.dsk ]; then
     expect "ariadne: compd: all checks passed"         # compression: compd, from Ariadne
     expect "ariadne: fontd: all checks passed"         # fonts: fontd, from Ariadne
     expect "ariadne: jsd: all checks passed"           # JavaScript: jsd, from Ariadne
+    expect "ariadne: page: all checks passed"
     expect "ariadne: media: all checks passed"         # <audio>: mediad, from Ariadne
     # Orpheus, the media player (mynos-gyzz.9): a package, its --check
     # through mediad: a video's format, its first picture in the ring, its end

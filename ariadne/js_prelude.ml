@@ -13810,8 +13810,8 @@ let source = {js|
   const allNamedTags = new Set(["a", "button", "embed", "form", "frame", "frameset", "iframe", "img", "input", "map", "meta", "object", "select", "textarea"]);
   const allCollections = new WeakMap();
   const allCollectionOf = doc => {
-    const known = allCollections.get(doc);
-    if (known) return known;
+    // (compared, never tested: it is falsy, as undefined is)
+    if (allCollections.has(doc)) return allCollections.get(doc);
     const els = () => [...doc.getElementsByTagName("*")];
     const target = function () {};
     // (a function's own length and name: not the collection's)
@@ -13830,7 +13830,7 @@ let source = {js|
     });
     // (QuickJS's jsd marks p itself and returns it; V8's cannot mark an
     // object made, and returns one of its own that does what p does)
-    const all = g[$htmlDDA](p) || p;
+    const made = g[$htmlDDA](p), all = made === undefined ? p : made;
     allCollections.set(doc, all);
     return all;
   };
@@ -15665,7 +15665,8 @@ let source = {js|
       const props = singleInterfaces.get(k);
       const name = C.name, P = C.prototype;
       const isOwn = o => { for (const p of props) { let v; try { v = g[p]; } catch (e) { continue; } if (v === o) return true; } return false; };
-      const ok = o => o !== null && (typeof o === "object" || typeof o === "function")
+      // (document.all: typeof says undefined, and it is an object)
+      const ok = o => o !== null && (typeof o === "object" || typeof o === "function" || (o !== undefined && Object(o) === o))
                       && (props ? isOwn(o) || (!(o instanceof C) && sameInterface(o, name)) : (o instanceof C || sameInterface(o, name)));
       for (const key of Reflect.ownKeys(P)) {
         if (key === "constructor") continue;

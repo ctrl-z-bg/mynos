@@ -611,16 +611,19 @@ static void html_dda(const v8::FunctionCallbackInfo<Value> & a)
     t->SetInternalFieldCount(1);
     t->MarkAsUndetectable();
     t->SetCallAsFunctionHandler(dda_call);
-    t->SetHandler(v8::NamedPropertyHandlerConfiguration(dda_get, nullptr, dda_query, nullptr, dda_enum,
-                                                         v8::Local<Value>(),
-                                                         v8::PropertyHandlerFlags::kOnlyInterceptStrings));
+    t->SetHandler(v8::NamedPropertyHandlerConfiguration(dda_get, nullptr, dda_query, nullptr, dda_enum));
     t->SetHandler(v8::IndexedPropertyHandlerConfiguration(dda_iget, nullptr, dda_iquery, nullptr, dda_enum));
     rs->dda.Reset(iso, t);
   }
   Local<v8::Object> o;
   if (!rs->dda.Get(iso)->NewInstance(cx).ToLocal(&o)) return;
   o->SetInternalField(0, a[0]);
-  (void)o->SetPrototypeV2(cx, a[0].As<v8::Object>()->GetPrototypeV2());
+  /* (a Proxy's prototype: its target's) */
+  {
+    Local<Value> t = a[0];
+    while (t->IsProxy()) t = t.As<v8::Proxy>()->GetTarget();
+    if (t->IsObject()) (void)o->SetPrototypeV2(cx, t.As<v8::Object>()->GetPrototypeV2());
+  }
   a.GetReturnValue().Set(o);
 }
 
