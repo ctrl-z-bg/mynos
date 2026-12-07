@@ -144,6 +144,8 @@ scp -P 2222 /disk/a.txt /disk/b.txt alice@10.0.2.2:/tmp/
 
 A remote path is from the user's home folder unless it starts with `/`.
 SFTP's times and modes are not kept on MyNOS, and files stop at 1 GB.
+Until 1.9, a file copied into MyNOS over a longer one kept that one's end,
+and a disk that filled up could go unsaid: copy such files again.
 
 ## Services of another MyNOS: ipcd
 
@@ -208,9 +210,9 @@ since 1.7, for `trace measure`).
 
 ## Speed
 
-In QEMU with KVM on the reference PC, a key exchange takes a few
-milliseconds and a whole `ssh` command about a second. Output comes at
-about 500 KB/s, and input at under 100 KB/s, limited by the console.
-`scp` into MyNOS goes at about 100 KB/s (MyNOS's disk writes are slow:
-mynos-ro7), out of it at about 250 KB/s.
-Without KVM, or on a Raspberry Pi, everything is slower.
+In QEMU with KVM on a PC, a key exchange takes a few milliseconds and a
+whole `ssh` command 0.1 s (0.3 on a Raspberry Pi 4). Files go at about
+0.9 MB/s on the PC and 0.15 on the Pi 4, both ways: nearly all of it is
+the encryption, in OCaml's bytecode. Where there is the native compiler,
+`pkg optimize nettools` makes that 6.5 and 1.2 MB/s (start `sshd` again
+after it). Over a slow network (a Pi 400's Wi-Fi), less.
