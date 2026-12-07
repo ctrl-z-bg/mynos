@@ -1306,8 +1306,8 @@ decoding thread, the conversion to a 1280x720 window:
 ## Not now
 
 - WebRTC: `getUserMedia`, the camera and microphone, peer connections.
-- `MediaRecorder`, and recording from the microphone. soundd plays, it
-  does not record.
+- `MediaRecorder`. (soundd records since 2026-12-07, `sound.md`'s 8: the
+  command `record`; no page can yet, mynos-3a9g.116.)
 - Picture-in-picture.
 - Surround sound: more than two channels are mixed down to stereo.
 

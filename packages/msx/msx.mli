@@ -98,6 +98,9 @@ val psg_registers : t -> int array
 (** The PSG's 16 registers as the program last wrote them (a copy): the
     tests compare what two programs play, frame by frame. *)
 
+val scc_registers : t -> int array option
+(** A Konami SCC cartridge's SCC ({!Scc.registers}); [None] without one. *)
+
 val set_audio : t -> bool -> unit
 val audio_samples : t -> string
 (** The PSG's sound, as the Spectrum's beeper's, and a Konami SCC

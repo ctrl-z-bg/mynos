@@ -358,6 +358,13 @@ inline proc near(a: u8, b: u8) -> bool: return dist(a, b) < 8   # zt today: inli
   (msxdsl's figure=): frames of 32 x 32, each cut into its 16 x 16
   quarters (their shared colours a quarter's over the frames); a single
   actor with `slot N` draws quarter q of layer k on sprite N + q + k · Q.
+  Built too (2026-12-05, Archipelago): a figure on any actor without
+  `slot` (a pool's): its pieces through the display list, piece (frame ·
+  Q · L + q · L + k) at (x + 16 (q mod nx), y + 16 (q / nx)); figures of
+  any size in 16 x 16 pieces (32 x 16: two across);
+  tests/zeta/games/figpool.zt. In sprite mode 2 the display list keeps
+  its order (a rotation, as `draw first`'s, rewrites the colour tables
+  of the slots every frame: 13 kT for Archipelago's planes).
   `palette sprite8`: screen 8's 16 fixed sprite colours (msxdsl's
   SPRITE8).
 - **Fixed sprites (v0.5):** `actor A … slot N` (msxdsl's `sprite_base`):
@@ -612,7 +619,8 @@ game "Castle" for msx1 megarom 128
 - **Targets:** `msx1`, `msx2`, `zx48`, `zx128`. `zt build` produces one
   output per target; `--target` chooses one.
 - **Formats:**
-  - MSX: 16 or 32 KB ROM, or ASCII16 MegaROM with `megarom N`.
+  - MSX: 16 or 32 KB ROM, or ASCII16 MegaROM with `megarom N`, or
+    Konami SCC MegaROM with `megarom N scc` (§B9).
   - ZX: `.tap` and `.z80`. A ZX game larger than the memory is split into
     `part`s, loaded from the tape one at a time (§B9). `.tap` and `part`s:
     **Not yet** (zt writes a `.z80`).
@@ -676,15 +684,21 @@ is accepted and ignored (the block is a statement, not a value).
 
 - **Default colours:** white on black, black border, on all machines.
 - **`center`** is the column (32 − len) // 2, rounded down; on bitmaps the
-  centre in pixels. On bitmaps: **Not yet** (**zt today:** there `text`
-  writes the characters' codes into the bitmap as into a name table, and
-  `center` is the column; `vdp.print` draws text on a bitmap).
+  centre in pixels. On bitmaps: **Not yet** (**zt today:** `center` is
+  the column; `vdp.print` draws text on a bitmap). **Built** (2026-12-05):
+  in a program that uses screen 5 (`screen bitmap16`, a world of rooms
+  in screen 5) `text`, `tile`, `number` and `cls` draw the BIOS font's
+  glyphs in screen 5 (8x8 cells; `cls` the draw page by HMMV) and in the
+  other modes go on to the name table (until then they wrote the codes
+  into the bitmap as into a name table).
 - **`cycle`** runs at step 4d in all the scenes that show those tiles.
   **Not yet.**
 
 **Maps and cell images:** `map M = csv "f.csv" | txt "f.txt"` (a grid of
 characters or numbers, with `legend`), `image I = png "f.png" cells (w,
-h)` (a sheet of cells for the bitmap worlds, MSX2).
+h) [names "a b …"]` (a sheet of cells for the bitmap worlds, MSX2; with
+`names`, `I.name` is a cell's number and a world's legend names its
+cells; 2026-12-05).
 
 **Tiles** are values, not numbers. The compiler assigns the patterns;
 `T.name` is the number of a tile by name (`T["glyph 0"]` for a name with
@@ -753,6 +767,7 @@ sprite (slime, archer, bat) = png "sprites/{}.png" size 16        # by position;
 sprites spr = png "sprites/*.png" size 16               # a bank: spr.hero, spr.grunt; not yet
 sprites keep Hero, Boss                                 # never flickering (MSX1: 4 per line); not yet (zt has draw … first)
 sprites clash                                           # ZX: the sprite's colour goes into the cell
+sprites masked                                          # ZX: masked, timed against the beam (no flicker)
 ```
 
 - **`txt`:** as for the tiles; `.` is transparent, every other character
@@ -772,6 +787,28 @@ sprites clash                                           # ZX: the sprite's colou
 - **`sprites clash`** and **`sprites mono`** act only on the ZX; on the
   other machines they do nothing. With `clash` a sheet of several colours
   gives the cell the frame's most frequent ink.
+- **`sprites masked`** (the ZX, a single screen; 2026-12-06,
+  mynos-3rsx.53.3.2, runtime/zxbeam.asm): each frame drawn through a mask
+  (the image with its holes filled, grown by a pixel: a dark outline),
+  so sprites overlap the scenery and each other cleanly; the cells' ink,
+  as with `mono`. The flush is timed against the beam: the old and new
+  sprites, sorted by their top lines, go in clusters of overlapping
+  lines; a cluster is erased (its bytes redrawn from the map) and drawn
+  either before the beam reaches it or after the beam has passed it,
+  by a clock the flush keeps from the frame interrupt (the flush waits
+  for the step's last frame itself, the loop one frame fewer, so that it
+  starts at the interrupt even after a step that ran long; the costs are
+  estimated, measured in the emulator: tmp/zx's calls.ml, beamcal.ml);
+  a cluster the beam would catch is put off to the start of the next
+  flush (its sprites a frame late, never torn). 4 shifts (x by 2
+  pixels); 16 sprites at most; a sprite past the right edge clipped. Cost:
+  ~7 kT a 16 x 16 sprite (its erase, drawing and bookkeeping): 4 or 5
+  at 50 frames a second beside a game's logic, about twice as many with
+  `tick every 2`. tests/zeta/games/masked.zt (run_zx's `beam:` check: no
+  cluster drawn while the beam was on its lines). On a real 48K the
+  contended memory makes the screen's writes slower than the clock
+  counts: the margin (ZBM_MARGIN, and a 16th of the time gone) is the
+  emulator's.
 
 | | MSX1 | MSX2 | ZX |
 |---|---|---|---|
@@ -855,6 +892,33 @@ sfx crash = beep noise frames 8 [ms 3]
   period, one with the noise only a noise step). The bytes are
   msxdsl's (tests/zeta/mml: files.out, afb.out). Not built: `sfx (a, b)
   = afb` by position, `.afx` files (`pt3` is built since: above).
+- **Built** (2026-12-05, mynos-3rsx.53.1.2): the SCC's music, on a
+  Konami SCC MegaROM (`game … megarom N scc`, §B9):
+
+  ```
+  wave lead = saw decay 3          # saw, square, pulse, narrow, triangle, sine, organ
+  wave bell = [0, 24, …]           # or its 32 samples, -128..127
+  song stage1 = scc a: "@0 T150 O5 …" b: "@1 …" c: "…" d: "…" e: "…" [once] [volume n]
+  song stage2 = scc "stage2.mml"   # A: to E: lines, as an MML file's
+  ```
+
+  Five channels, a to e, in MSX BASIC's MML as the AY's songs, with `@k`:
+  the k-th `wave` declared (from 0; every channel starts on wave 0); a
+  wave's `decay N` lowers the volume a step every N frames from each
+  note's start (0, the default: held). The periods are the SCC's (its
+  clock over 32 (p + 1)); channels d and e share one wave (the SCC's
+  fifth plays the fourth's: the last `@` of either wins). `music S`,
+  `music stop`, `music tempo d` as for the AY's songs (one song plays at
+  a time: an SCC song stops the AY's, and the other way round); the
+  effects stay on the PSG (`sound`). runtime/scc.asm: the player writes a
+  shadow of the registers, and rt_scc_flush, in page 1, maps the SCC
+  (bank 0x3F at 0x9000) to write the waves and the periods that changed,
+  the volumes and the channels on, then page 2's bank back. `bank auto` on an
+  SCC song (2026-12-05): the songs, the waves and the effects in the
+  audio bank, as the AY's (the player, in page 1, called through the
+  audio bank's trampolines; the flush maps that bank back).
+  tests/zeta/games/scc.zt (the
+  emulator's SCC registers, `# expect scc: …`).
 - **`period`** is in units of the MSX's AY (1.7897725 MHz): on the 128K
   the compiler rescales it for its clock (1.7734 MHz), so the pitch stays.
   With `noise`, `period` is the noise period (R6, 0..31).
@@ -869,9 +933,16 @@ sfx crash = beep noise frames 8 [ms 3]
 - **The derived beep:** on the zx48 a `tone` without a `beep` clause
   becomes a beep by itself: one step per frame, the frequency clock / (16
   · period), a step at volume 0 silent; `noise` becomes `beep noise`.
-- **ZX 48K:** it has no music; `play` of a song is an error, except with
-  `music none on zx48`. **zt today:** the `song` declaration is the error;
-  with `music none on zx48` the songs and their `music S` are dropped.
+- **ZX 48K:** an MML song plays on the beeper, two voices (channels a
+  and b; c is not played; V ignored), each note cut 1/8 short unless
+  tied (2026-12-06, mynos-3rsx.53.3.3: Mml.beeper_song, zx.asm's
+  zbs_halt). The CPU makes the sound, so the song plays only while the
+  loop waits for the frame interrupt: in a screen that waits (a title,
+  Game Over) it sounds whole; in a busy scene it would sound in bursts,
+  so a game's play scene has none. Its pitch is a few per cent flat when
+  the frame's work takes that share of the frame; the border black while
+  it plays. A PT3 song or an SCC one is an error on the 48K. With `music
+  none on zx48` the songs and their `music S` are dropped, as before.
 - **Music in the audio bank** (built 2026-12-02): `bank auto` at the end
   of a `song` or an `sfx` line puts its data in the audio bank, one bank
   for all of them (every song and effect has it, or none: the players
@@ -952,6 +1023,7 @@ declarations:
 | `World rooms` | flip-screen rooms (ASCII, CSV, Tiled) | yes | yes | yes |
 | `BitmapWorld rooms` | rooms in bitmap, with fades | — | yes | — |
 | `Scroller cells` | character scroll, vertical or horizontal | yes | yes | yes (shadow screen on the 128K; at most ~1 px per frame, L5) |
+| `PixelScroll` | horizontal, 2 pixels a step, the second screen | — | — | 128K (LIBRARY L6b, built 2026-12-06) |
 | `Scroller smooth` | to the pixel, pre-shifted tiles | yes | yes | — |
 | `Scroller hardware` | R#23 + line interrupt | — | yes | — |
 | `BitmapWorld scroll` | scrolling bitmap world. **zt today:** written `BitmapScroll(…)` | — | yes | — |
@@ -1015,7 +1087,7 @@ The full signatures are in the annex.
 
 | Machine | Memory |
 |---|---|
-| MSX | ROM from 0x4000; RAM from 0xC000; ASCII16 MegaROM (bank 0 fixed, banks at 0x8000) |
+| MSX | ROM from 0x4000; RAM from 0xC000; ASCII16 MegaROM (bank 0 fixed, banks at 0x8000), or Konami SCC (`scc`: the same banks of 16 KB, each two of the cartridge's 8 KB) |
 | ZX 48K | code from 0x8000; large buffers in 0x5B00–0x7FFF |
 | ZX 128K | in addition, banks at 0xC000; shadow screen in bank 7 |
 
@@ -1092,6 +1164,16 @@ with N among 1, 3, 4, 6, 7, the banks at 0xC000 (port 0x7FFD), the home's
 bank 0, the snapshot holding each bank; not with a world (it keeps bank
 7 there). The audio bank: §B3. (The emulator takes a 64 KB file for a plain ROM: a MegaROM
 is 128 KB at least to be recognised.)
+
+**Built** (2026-12-05, mynos-3rsx.53.1.1): `game "…" for msx1 megarom N
+scc`, Konami's SCC MegaROM (the cartridge with the sound chip, §B3): Zeta's
+banks are the same 16 KB banks, bank b the cartridge's 8 KB banks 2b at
+0x8000 (written at 0x9000) and 2b + 1 at 0xA000 (written at 0xB000); a map
+is two writes where ASCII16's is one (34 T for 13, A lost); every map of
+page 2 (the boot's, the interrupts', the trampolines', `I.load`'s,
+`sprites.load`'s) the same way; the boot writes bank 1 too, so that a
+mapper told by its writes (openMSX, fMSX, packages/msx) finds Konami SCC
+(tests/zeta/games/sccbank.zt: banks 3, 4 and the last, 15).
 
 `part NAME:` (ZX) splits the game into parts loaded from the tape one at a
 time. Each part has its own scenes; `load part NAME` loads it and enters
@@ -1422,13 +1504,15 @@ exceptions:
 - `soft over page` (**Not yet**) is MSX2 only (the ZX has software sprites of its own);
 - `picture` (**Not yet**) on ZX needs a convertible image (a `.scr`, or a PNG that
   respects the cells);
-- songs on the 48K (§B3).
+- songs on the 48K: on its beeper, while the loop waits (§B3).
 
 The cost changes from machine to machine: it is measured on each
 (`zt profile`, a scenario's `# cost: N`; a static estimate by `--report`
 is in IDEAS.md).
 `tick every 2 on zx128` halves the frequency of the game logic
-without rewriting the timings. **Not yet.**
+without rewriting the timings. **Not yet.** **Built so far**
+(2026-12-06): `tick every N` with `rate native` (the scenes' loop waits
+N frames a step; the times are the game's steps; LIBRARY §C13).
 
 **50 and 60 Hz.** The timings and speeds of the vocabulary are written
 per frame at 60 Hz (`rate 60`, the default: the msxdsl games). On the ZX,

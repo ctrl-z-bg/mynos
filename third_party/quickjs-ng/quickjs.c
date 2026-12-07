@@ -53653,6 +53653,12 @@ static uint32_t map_hash_key(JSContext *ctx, JSValueConst key)
         h = 0;
         break;
     }
+    /* (MyNOS, mynos-3a9g.89.6: h's bits mixed (MurmurHash3's
+       finalizer; a product alone leaves low zeros). The index is its low
+       ones, and those of an object's address or of a small integer as a
+       double are zeros: all in a few buckets, 5000 integer keys in chains of
+       hundreds, 3.6 us a lookup) */
+    h ^= h >> 16; h *= 0x85ebca6b; h ^= h >> 13; h *= 0xc2b2ae35; h ^= h >> 16;
     return h ^ ctx->hash_seed ^ hash32(tag);
 }
 

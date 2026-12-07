@@ -1,0 +1,50 @@
+# rides.zt: rides A (LIBRARY L12, msxdsl's platformer kit's lifts): the
+# top of a slot of A's hitbox is a platform for the platformer, which
+# falling onto it stands there and then moves with it (A's vx, A
+# declared first: its move already done in the frame). A lift 32 pixels
+# wide goes right and left (moves wave, 64 frames each way); the hero
+# dropped above it lands on it and keeps its place on it both ways (to
+# the 256th of a pixel).
+# frames: 500
+# expect log: landed 1 at 104
+# expect log: right 1 same 1
+# expect log: left 1 same 1
+
+game "Rides" for msx1, zx48
+
+tiles rooms_t = txt "rooms_tiles.txt" names "empty brick ladder spikes coin platform heart" \
+    palette {'.': black, 'R': dark_red, 'Y': dark_yellow, 'G': gray, 'O': light_yellow, 'C': cyan, 'L': light_red}
+sprite hero_s = txt "rooms_hero.txt" size 16 mirror color light_green
+sprite bat_s = txt "rooms_bat.txt" size 16 color magenta
+
+world level = rooms "rooms_rooms.txt" tiles rooms_t top 1:
+    '.': empty
+    '#': brick solid
+    'H': ladder ladder
+    '^': spikes
+    'o': coin
+    '=': platform platform
+    'b': empty
+    '@': spawn Hero
+
+actor Lift max 1 sprite bat_s hitbox (0, 0, 32, 8):
+    moves wave vx 0.75 period 64
+
+actor Hero platformer speed 1.0 jump -4.0 hitbox (0, 0, 12, 16) sprite hero_s:
+    rides Lift
+
+scene Play:
+    var t: u16
+    var d: ufix
+    enter:
+        level.start
+        hero.x = 160
+        hero.y = 60
+        spawn Lift(x = 150, y = 120)
+    update:
+        t += 1
+        if t == 30:
+            log "landed {} at {}", hero.ride != 255, int(hero.y)
+            d = Lift[0].x - hero.x
+        if t == 45: log "right {} same {}", Lift[0].vx > 0, Lift[0].x - hero.x == d
+        if t == 100: log "left {} same {}", Lift[0].vx < 0, Lift[0].x - hero.x == d

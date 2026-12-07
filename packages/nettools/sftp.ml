@@ -127,8 +127,46 @@ let normalize ~home p =
       [] (String.split_on_char '/' p) in
   "/" ^ String.concat "/" (List.rev parts)
 
-type handle = File of { path : string; ic : in_channel option; oc : out_channel option }
+type handle = File of { path : string; ic : in_channel option; mutable oc : out_channel option }
             | Dir of string list ref * string
+
+(* what a write could not do (the disk full), as the client should hear it *)
+let writing f = try f () with Sys_error m -> raise (Error (failure, m))
+
+let reopen f = open_out_gen [ Open_wronly; Open_binary; Open_creat ] 0o644 f
+
+(* the file [f], open by nobody here, made [size] bytes long. MyNOS's file
+   services cannot cut a file: the part that stays is copied to a file
+   beside it, which takes its place; nothing is lost if that fails *)
+let resize f size =
+  let length = In_channel.with_open_bin f In_channel.length |> Int64.to_int in
+  if size > length then
+    writing (fun () ->
+        Out_channel.with_open_gen [ Open_wronly; Open_binary; Open_append ] 0o644 f (fun oc ->
+            let zeros = String.make 32768 '\000' in
+            let rec go left =
+              if left > 0 then (output_substring oc zeros 0 (min left 32768); go (left - 32768)) in
+            go (size - length); flush oc))
+  else if size < length then begin
+    let rec free n =
+      let t = Printf.sprintf "%s.sftp%d" f n in if Sys.file_exists t then free (n + 1) else t in
+    let t = free 0 in
+    (try
+       In_channel.with_open_bin f (fun ic ->
+           Out_channel.with_open_bin t (fun oc ->
+               let b = Bytes.create 32768 in
+               let rec go left =
+                 if left > 0 then
+                   match input ic b 0 (min left 32768) with
+                   | 0 -> raise (Sys_error (f ^ ": shorter than it was"))
+                   | n -> output oc b 0 n; go (left - n) in
+               go size; flush oc));
+       Sys.remove f                (* refused if another program has it open *)
+     with Sys_error m ->
+       (try Sys.remove t with Sys_error _ -> ());
+       raise (Error (failure, m)));
+    writing (fun () -> Sys.rename t f)
+  end
 
 (* a server's session: [input] gets the client's bytes, [reply] sends *)
 let server ~home ~log ~(reply : string -> unit) =
@@ -170,7 +208,15 @@ let server ~home ~log ~(reply : string -> unit) =
           reply (packet handle_ (u32 id ^ str (new_handle h)))
         | 4 ->
           let k = get_str r in
-          close_handle (find k); Hashtbl.remove handles k; send_status id ok ""
+          let h = find k in
+          Hashtbl.remove handles k;
+          (* what was still to be written: if it cannot be, the client must
+             know (it was an "ok" and a file cut short: mynos-plmg) *)
+          (match h with
+           | File { oc = Some oc; _ } ->
+             writing (fun () -> try flush oc with e -> close_out_noerr oc; raise e)
+           | _ -> ());
+          close_handle h; send_status id ok ""
         | 5 ->
           let k = get_str r in
           let off = get_u64 r in
@@ -188,7 +234,8 @@ let server ~home ~log ~(reply : string -> unit) =
           let off = get_u64 r in
           let d = get_str r in
           (match find k with
-           | File { oc = Some oc; _ } -> seek_out oc off; output_string oc d; send_status id ok ""
+           | File { oc = Some oc; _ } ->
+             writing (fun () -> seek_out oc off; output_string oc d); send_status id ok ""
            | _ -> raise (Error (failure, "not open for writing")))
         | 7 | 17 ->
           let f = path r in
@@ -198,7 +245,28 @@ let server ~home ~log ~(reply : string -> unit) =
           (match find (get_str r) with
            | File { path; oc; _ } -> Option.iter flush oc; reply (packet attrs_ (u32 id ^ put_attrs (file_attrs path)))
            | Dir (_, d) -> reply (packet attrs_ (u32 id ^ put_attrs (file_attrs d))))
-        | 9 | 10 -> send_status id ok ""          (* times and modes: not kept *)
+        | 9 ->
+          let f = path r in
+          (* times and modes are not kept; a size is *)
+          Option.iter (resize f) (get_attrs r).size;
+          send_status id ok ""
+        | 10 ->
+          (* OpenSSH's scp opens a file without emptying it, writes it, then
+             says its size: shorter than the file it wrote over, that one's
+             end stayed (mynos-plmg) *)
+          (match find (get_str r), (get_attrs r).size with
+           | File ({ oc = Some oc; path; _ } as h), Some size ->
+             writing (fun () -> flush oc);
+             if out_channel_length oc <> size then begin
+               h.oc <- None;
+               close_out_noerr oc;
+               Fun.protect ~finally:(fun () ->
+                   h.oc <- (try Some (reopen path) with Sys_error _ -> None))
+                 (fun () -> resize path size)
+             end
+           | _, Some _ -> raise (Error (failure, "not open for writing"))
+           | _, None -> ());
+          send_status id ok ""
         | 11 ->
           let d = path r in
           let names = try Sys.readdir d with Sys_error _ -> raise (Error (no_such_file, d)) in

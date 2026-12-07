@@ -65,6 +65,10 @@ let set_on t on =
   t.writes <- [];
   t.on <- on
 
+let registers t =
+  set_on t t.on;                       (* the writes kept: applied *)
+  Array.concat [ Array.copy t.freq; Array.copy t.vol; [| t.enable |]; Array.sub t.wave 0 128 ]
+
 let active t =
   let rec any c = c < 5 && ((t.enable land (1 lsl c) <> 0 && t.vol.(c) > 0 && t.freq.(c) > 8) || any (c + 1)) in
   any 0 || t.writes <> []

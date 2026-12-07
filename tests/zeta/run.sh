@@ -18,6 +18,8 @@
 #   play recorded by msx --record);
 #   "# expect sound: yes" (or none): on the Spectrum, whether any frame
 #   made a sound (run_zx's SOUND);
+#   "# expect scc: per …": a Konami SCC cartridge's SCC registers, printed
+#   by run_rom as they change (periods, volumes, channels on, samples);
 # - games/arith/*.zt: the arithmetic of SPEC A3 (each one written by
 #   tests/zeta/arith/make.py, the expected values computed there): run as
 #   the games, "arith done fails 0";

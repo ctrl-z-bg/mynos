@@ -91,6 +91,8 @@ let create bus =
   t
 
 let halted t = t.halted
+(* a saved machine's HALT given back (its PC on the HALT, as when it halted) *)
+let set_halted t b = t.halted <- b
 let tstates t = t.tstates
 let set_tstates t n = t.tstates <- n
 

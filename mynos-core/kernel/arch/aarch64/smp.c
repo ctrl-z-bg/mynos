@@ -106,24 +106,33 @@ static uint64_t counter_freq(void)
   return f;
 }
 
+/* the big lock for processor 0 while it starts the others, its interrupts
+   on: masked as long as it holds it, as at every way into the kernel.
+   kernel_exit says "not in the kernel" (depth 0), then frees the lock: the
+   timer's interrupt between the two waited for ever for the lock its own
+   processor held, and the others with it (AArch64: 7 boots in 40 on a Pi
+   4's processors, under KVM: mynos-6uqk) */
+static void boot_enter(void) { arch_irq_disable(); kernel_enter(); }
+static void boot_exit(void)  { kernel_exit(); arch_irq_enable(); }
+
 void arch_smp_start(void)
 {
   uint32_t n;
   uint64_t f = counter_freq();
 #ifdef MYNOS_RASPI
-  kernel_enter();
+  boot_enter();
   raspi_cpu_clock();                    /* the ARM at its full speed (raspi.c) */
   raspi_pcie_init();                    /* a Pi 4's PCIe, its USB (pcie4.c) */
-  kernel_exit();
+  boot_exit();
 #endif
   gic_cpu_init();                       /* processor 0's software interrupts */
   for (n = 1; n < MAXCPUS; n++) {
     void * stack;
     long r;
     uint64_t t;
-    kernel_enter();
+    boot_enter();
     stack = __OS_askPages(KERNEL_STACK_NPAGES, 1, 0);
-    kernel_exit();
+    boot_exit();
     if (!stack) break;
     cpus[n].id = n;
     ap_stack_top = (uint64_t)stack + KERNEL_STACK_NPAGES * PAGE_SIZE;
@@ -145,20 +154,20 @@ void arch_smp_start(void)
     while (!__atomic_load_n(&ap_started, __ATOMIC_ACQUIRE) && counter() - t < f)
       __asm__ volatile ("yield");
     if (!ap_started) {
-      kernel_enter();
+      boot_enter();
       printk("processor ");
       print_uint(n);
       printk(" did not start\n");
-      kernel_exit();
+      boot_exit();
       break;
     }
     ncpus++;
   }
-  kernel_enter();
+  boot_enter();
   printk("Processors: ");
   print_uint(ncpus);
   printk("\n");
-  kernel_exit();
+  boot_exit();
 }
 
 /* another processor's first C: its struct cpu, vectors, tables, GIC

@@ -4156,3 +4156,209 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   tracetest.ml (11 checks) and `trace -m a` around calls to A, kept with
   KEEP=1 (m.trace, m.json). The
   measures comparing delegation, contract net and board: mynos-hhmr.14.
+- **2026-12-04** — Zeta forms for msxdsl's platformer kit (mynos-3rsx.51.7,
+  the next port): the platformer's `run v accel a friction f skid s`
+  (fire2 runs), its jump on the controls' `jump` button, the states
+  rise, fall, skid, run (only when the anims name them), `rides A` (a
+  lift), `edges stop` on a scroller; `moves patrol … turn walls | turn
+  ledges`; `stomps A [bounce v] [margin m]`, tested by A with its harms;
+  a pool's hurt options on an actor that moves on a world (a walker's
+  `hurt dying n`); on the horizontal scrollers `follow A margin (m0,
+  m1)`, `scrolls with VIEW` on x (killed past the edge), `ahead_x`,
+  `phase_x` on smooth maps (the platformer's walls off the 8-pixel
+  grid), `spawn A` in a map's legend (born as its column comes into the
+  view). Tests platrun, patrol, hfollow, mapspawn, stomp, rides. Then
+  the port: tests/zeta/games/platformer.zt (msx1, zx48, zx128; its art
+  and level converted from the kit's art.py and level1.txt): the whole
+  level played by a recorded run (found by a beam search with
+  savestates, as msxdsl's find_run.py), a death, game over, the title.
+  MSX1 in play 16.2 kT a frame, msxdsl's 14.3 (worst 26.7 against
+  36.6). The MSX2: its scroller's second name table over the sprites
+  past 128 patterns, the game has 140 (mynos-3rsx.51.8). Fixed on the
+  way: a character literal '[' or '(' in a legend opened a bracket (the
+  line joined to the next), `draw ox d` without a sheet, the library's
+  locals named top against a game's `best top`.
+- **2026-12-05** — Zeta: the cell and smooth Scrollers on the MSX2
+  (mynos-3rsx.51.8, the owner's choice of msxdsl's way): the second name
+  table at 0x0800, in the second pattern bank, the screen in one pattern
+  bank (R#3/R#4 masks) from the view's start; rt_vcopy3 (tile loads,
+  the font, animated tiles, `T.load`) leaves bank 1 alone meanwhile; at
+  a change of scene zs_leave moves the table shown to 0x1800, copies
+  bank 0's patterns into bank 1 and puts the three banks back. Every
+  sprite pattern free (the 128-pattern error removed): platformer.zt
+  on msx2 with its own recorded run (the MSX1's drifts by the frames
+  each machine loses). Fixed on the way: the HUD rows' copy between the
+  two tables (zs_copy_hud) went to 0x1C00/0x38xx on the MSX2.
+- **2026-12-05** — Zeta: msxdsl's adventure kit ported (mynos-3rsx.51.9;
+  the owner's choice: the tile world on every machine, the MSX2's
+  screen 5 variant is mynos-3rsx.51.10). The forms first, each with its
+  test on msx1, msx2, zx48, zx128: worlds of 16x16 blocks (`tiles …
+  block 16`, blocks.zt), the topdown's bumps, `switch becomes T` (the
+  chest) and doors that open whole across two rooms (doors.zt), legend
+  spawns on a tile with fields and `once` (once.zt), the topdown's exit
+  margin, `hp`, `hurt … knock v for n` (knock.zt), `anims … facing K`
+  (facing.zt). Then tests/zeta/games/adventure.zt (its art, world and
+  tunes converted from the kit): the whole quest by a recorded run found
+  by a beam search with savestates (the kit's find_run.py's ranking), the
+  same run on msx1 and msx2; a game over, the title, the HUD on all four.
+  MSX1 in play 16.6 kT a frame over the run (worst 53.5 kT, a door's
+  opening); in the first room 18.0 kT against the kit's 17.1. Fixed on
+  the way: the topdown never left a room by its left or bottom edge; the
+  world's hero was the map's first singleton (the boss); a 128K program
+  past the memory with the second screen failed instead of being built
+  without it; run_rom and run_zx dropped INPUT in the frames a cost
+  measures.
+- **2026-12-05** — Zeta: the adventure kit's MSX2 game in screen 5
+  (mynos-3rsx.51.10). A BitmapWorld of rooms in the world's own form and
+  legend (`world W = rooms "f.txt" cells IMG`, or `tiles T` naming an
+  image: one declaration for every machine): the legend's actions, the
+  doors whole across rooms, spawns with fields and once, the cells
+  remembered, the hero's edges through the fades (broomsd.zt); the core
+  shared with Ixtal's form. The hud in screen 5 (image cells by name,
+  `IMG.name`), `text`/`tile`/`number`/`cls` drawing glyphs in screen 5.
+  adventure.zt on the MSX2 is now the kit's MSX2 game (rooms drawn by the
+  VDP, palette fades), the whole quest by its own recorded run; in the
+  first room 19.3 kT a frame against the kit's 19.0, over the run 18.1
+  kT (worst 42.2 kT, the score's glyphs; the victory's text, all in one
+  frame, 59.7 kT: the kit types it a chunk a frame). Fixed on the way: screen 5 text wrote character codes into
+  the bitmap; the harness's MSX2 offset when one build's frame counter
+  skips 1 (the INITs' difference then).
+- **2026-12-05** — Zeta: adventure.zt's MSX2 sprites as the kit's MSX2
+  game's: sprite mode 2 a colour a line from the art's colours (the
+  hero two layers: hair, skin, eyes, tunic, boots), the enemies' sheets
+  `shared` (one colour block for their frames); in the first room 18.96
+  kT a frame against the kit's 19.00 (no change in Zeta: its txt
+  sprites with a palette already did this on the MSX2).
+- **2026-12-05** — Zeta, the four new games (epic mynos-3rsx.53: one
+  game a machine, the most it can do), the MSX1's cave shooter begun
+  (mynos-3rsx.53.1): its forms first. A Konami SCC MegaROM (`game …
+  megarom N scc`, 53.1.1): Zeta's 16 KB banks as the cartridge's 8 KB
+  pairs, every map of page 2 two writes (sccbank.zt). SCC music (53.1.2):
+  `wave W = SHAPE|[32 samples] [decay N]`, `song S = scc a: … e: …` (or a
+  file of A: to E:), MML with `@k` for the wave, runtime/scc.asm (a
+  shadow of the registers flushed from page 1 with the SCC mapped over
+  page 2), the effects left on the PSG; packages/msx's emulator gives
+  the SCC's registers to the tests (`# expect scc: …`, scc.zt). Parallax
+  on Scroller smooth (53.1.3): `parallax T / d`, the far tile's own pair
+  rolled at 1/d of the scroll (parallax.zt).
+- **2026-12-05** — Zeta: tile bosses (mynos-3rsx.53.1.4): `cells T size
+  (w, h) smooth s`, a big actor of tiles (up to 32 × 23 cells) moving
+  down s pixels at a time through a sheet of its frames shifted at build
+  time (deduped tiles, at T's numbers), drawn a row at a time by
+  zt_cells_rect, blanking only the cells it leaves (bigcells.zt).
+- **2026-12-05** — Zeta: a Scroller smooth's stages (mynos-3rsx.53.1.6):
+  `stages (M2, …)` with `bank N`, each stage's map, tiles, pairs, flags
+  and far tile in its own bank laid out as the first's, the scroller's
+  routines in page 1 and their trampolines mapping the stage's bank;
+  `view.stage(k)` (stages.zt). Fixed: a smooth map on a second `tiles`
+  took the first's patterns; zt writes the failing assembly to
+  $ZT_FAILASM.
+- **2026-12-05** — Starvein, the MSX1's new game (mynos-3rsx.53.1.5,
+  tests/zeta/games/starvein.zt, among the package's examples): a cave
+  shooter on a 256 KB Konami SCC MegaROM. Its art comes from free asset
+  packs (owner's decision: Master484's ships, ansimuz's Warped Caves,
+  mieki256's shmup objects; starvein/CREDITS.md), made MSX1 pictures by
+  starvein/convert.py (the TMS9918's colours, two a row of 8 pixels);
+  the songs, the waves and the effects in the audio bank (`bank auto`
+  on SCC songs, new). Three stages, each with its
+  own cave, colours and song, every cave in its own bank (the scroller's
+  stages); a parallax star field at a quarter of the scroll; three
+  bosses of tiles (48 x 48, moving 4 pixels at a time, leaving the stars
+  behind them: `cells_blank`; their sheets over the font's lower case);
+  seven SCC songs of five channels (title, three stages, boss, clear,
+  game over): Jan125's space shooter MIDIs made MML by
+  starvein/midi2mml.py (the doubled parts once, lead, second part, bass,
+  drums on a noise wave, repeated bars as [ … ]n), the effects on the
+  PSG. Its run scenario plays the three stages and their bosses (lives
+  poked); 42.4 kT a frame on average, 55.6 at worst (the MSX1's frame:
+  59.7).
+- **2026-12-05** — Starvein's run is now played: the three stages and
+  bosses with no life lost and no poke (a beam search with backtracking,
+  each state in a fresh machine, the run checked by a replay from the
+  start: packages/msx's states leak, mynos-kwex). The busy frames brought
+  under one frame: the smooth scroller's fill unrolled (42 to ~31 T a
+  byte, every smooth scroller), the shots no longer tested against the
+  rock (4 kT a frame through the stage's bank); the platformer's two
+  recorded runs found again for the new timing. The title shows the
+  first boss's tiles under the name.
+- **2026-12-05** — Archipelago, the MSX2's new game, begun (mynos-3rsx.53.2,
+  tests/zeta/games/archipelago.zt): a vertical shooter over islands in
+  screen 5, Kenney's Pixel Shmup (CC0) in a palette of 15 of the V9938's
+  512 colours (archipelago/convert.py), the bitmap world scrolled by
+  R#23, a hud strip of Kenney's digits under it, each stage's light a
+  palette (day, dusk, night), planes of 32 x 16 in two layers through the
+  display list, ground units carried by the scroll, bosses of 72 x 52
+  drawn into the scrolled page by the VDP, Jan125's music on the SCC.
+  Zeta: figures on pools (figpool.zt), `world none`, `vdp.read`/`write`
+  past 16 KB on the MSX2, BitmapScroll in screen 5; fixed: an image
+  loaded from a bank needed code banks to declare rv_bank. The run with
+  lives poked plays the three stages and bosses; its busy frames: 3 full
+  of 600 (the one-sprite actors declared last: a shot that goes no longer
+  shifts every plane's colour table).
+- **2026-12-06** — Archipelago's run is now played: the three stages and
+  their bosses with no life lost and no poke (the beam search, each state
+  in a fresh machine, replayed from the start); its frames less the
+  harness's offset for an MSX2-only game (81: the origin is the same ROM's
+  start on the MSX1).
+- **2026-12-06** — Archipelago (mynos-3rsx.53.2): clouds in sprites,
+  one at a time, twice as fast as the islands, under every other sprite
+  (all their pieces one colour block: a shift along the display list
+  rewrites no colour table); the sea's glints, marks on the sea in palette
+  entries 14 and 15 lit in turn every 8 frames, a light for each stage
+  (Kenney's colours merged into 13 for them); the score's digits by
+  subtraction (five u16 divisions were 17 kT); the player's hitbox 12 x 10
+  (it was 6 x 6 on a 26-pixel plane: shots crossed the wings). The busiest
+  600 frames: no full frame. The run searched again (clear score 4037).
+- **2026-12-06** — Zeta: PixelScroll (mynos-3rsx.53.4.1, LIBRARY L6b),
+  the Spectrum 128K's horizontal scroll of 2 pixels a step on the second
+  screen: pairs of 8 x 8 cells pre-shifted at build time, tables in bank 7,
+  only the cells that changed drawn on the hidden screen, the sprites ORed
+  on it, the screens swapped in the frame interrupt; span_v/span_h/
+  flags_at for a controller's world (pixscroll.zt: 57 kT a drawing of 16
+  rows). `tick every N` with rate native (mynos-3rsx.53.4.2). The ZX128
+  game (mynos-3rsx.53.4): a run-and-gun platformer on Kenney's 1-Bit
+  Platformer Pack (CC0), the owner's choice; NIRVANA-style multicolor for
+  later (mynos-6osh).
+- **2026-12-06** — Moonbolt begun (mynos-3rsx.53.4), the ZX Spectrum
+  128K's new game: a run-and-gun platformer on PixelScroll (2 pixels a
+  step, the second screen), three levels in RAM banks 1, 3, 4 (copied into
+  bank 7 at a level's start), crabs, blobs, bats, gems, the exit door, the
+  hud on both screens, AY songs (AureolusOmicron's CC0 MIDI) in a data
+  bank; Kenney's 1-Bit Platformer Pack (CC0). Zeta: data banks on the
+  128K with bank 7 kept (mynos-3rsx.53.4.3: const … bank N, zt_bank_copy,
+  the songs' bank mapped from rv_7ffd), PixelScroll maps/banks/
+  start(level, x)/stop, `tick every N` counted from the last step's start
+  (WaitTick), the Spectrum without spr_patterns, a bank-7 game's sprites
+  in 4 shifts when the program passes 0xC000. ~90 kT a step at 25 Hz.
+- **2026-12-06** — Moonbolt (mynos-3rsx.53.4): a title scene (a fourth
+  map, still: the name in letters drawn for it, Kenney's tiles), sound
+  effects on the AY (jump, moonbolt, hit, gem, death), the levels' spikes
+  kept off the landing places, the hero kept inside the screen; its run
+  played (a beam search: the three levels, no life lost).
+  packages/zxspectrum: Spectrum.load_state, a saved state resumed exactly
+  (the next interrupt, the frame's T-state and the HALT, FILE.ft beside the
+  .z80); packages/retro: Z80.set_halted. The enemies spawned at the view's
+  edge (most were skipped).
+- **2026-12-06** — The ZX Spectrum 48K's game begun (mynos-3rsx.53.3: a
+  platform arena, the owner's choice). packages/zxspectrum: the ULA's
+  picture composed as the beam goes (a write to the screen first draws
+  what the beam fetched), the floating bus (mynos-3rsx.53.3.1);
+  run_zx's TORN (the cells caught half drawn) and `beam:` checks. Zeta:
+  `sprites masked` (mynos-3rsx.53.3.2, runtime/zxbeam.asm): masked
+  sprites (outlined masks, 4 shifts) flushed in clusters ahead of the
+  beam or behind it by a clock measured in the emulator, the clusters
+  the beam would catch put off to the next flush; masked.zt, no cluster
+  caught. ~7 kT a 16 x 16 sprite. Zeta suite 402 ok.
+- **2026-12-07** — Lamplighter (mynos-3rsx.53.3), the ZX Spectrum 48K's
+  new game: a platform arena at night, glooms that snuff the lanterns,
+  moths from the second wave, the lamplighter stomps them and lights the
+  lanterns again; the sky's ink in bands (no clash), `sprites masked`,
+  tick every 2, an original two-voice air on the beeper at the title. Its
+  scenarios: two waves played without a life lost (a beam search's run),
+  the game over, the title's song; no cluster caught by the beam. Zeta:
+  48K songs on the beeper (MML, two voices, played while the game waits
+  for the frame: zx.asm's zbs_halt; mynos-3rsx.53.3.3); the masked flush
+  waits for the interrupt itself, its margin grows with the clock, the
+  right edge clipped; `level.set_tile_at`; a room's edge beyond the grid
+  is a wall (D9: leaving a one-room world hung the game). Zeta suite
+  406 ok.

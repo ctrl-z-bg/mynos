@@ -1,0 +1,76 @@
+# platrun.zt: the platformer's momentum (LIBRARY L12, msxdsl's Body.run):
+# `run v accel a friction f skid s`, fire2 held runs, the jump on the
+# controls' `jump` button, and the finer states (rise, fall, skid, run).
+# RIGHT held: vx grows by accel to speed (1.25 after 20 frames); M held
+# too: up to run (2.0); M let go: friction back down to speed; LEFT:
+# skid against the motion (state skid), then accelerating left; nothing
+# held: friction to 0. SPACE (jump) from the ground: rise, then fall.
+# The log prints vx in 256ths (320 = 1.25).
+# (On the Spectrum the speeds are the MSX's x 1.2, the accelerations x
+# 1.44: 50 frames a second, not 60.)
+# on: msx
+# frames: 900
+# input: 400:RIGHT 440:RIGHT+M 480:RIGHT 500:LEFT 530: 600:SPACE 630:
+# expect log: walk vx 320 state 1
+# expect log: run vx 512 state 10
+# expect log: back vx 320 state 1
+# expect log: skid vx 176 state 9
+# expect log: left vx -320 state 1
+# expect log: still vx 0 state 0
+# expect log: rise state 7
+# expect log: fall state 8
+# scenario: zx
+# on: zx
+# frames: 900
+# input: 400:RIGHT 440:RIGHT+M 480:RIGHT 500:LEFT 530: 600:SPACE 630:
+# expect log: walk vx 384 state 1
+# expect log: run vx 614 state 10
+# expect log: back vx 384 state 1
+# expect log: skid vx 177 state 9
+# expect log: left vx -384 state 1
+# expect log: still vx 0 state 0
+# expect log: rise state 7
+# expect log: fall state 8
+
+game "Run" for msx1, zx48
+
+tiles rooms_t = txt "rooms_tiles.txt" names "empty brick ladder spikes coin platform heart" \
+    palette {'.': black, 'R': dark_red, 'Y': dark_yellow, 'G': gray, 'O': light_yellow, 'C': cyan, 'L': light_red}
+sprite hero_s = txt "rooms_hero.txt" size 16 mirror color light_green
+
+controls:
+    stick move = cursors, joy 1
+    button jump = key space, joy 1 a
+    button fire2 = key m, joy 1 b
+
+world level = rooms "rooms_rooms.txt" tiles rooms_t top 1:
+    '.': empty
+    '#': brick solid
+    'H': ladder ladder
+    '^': spikes
+    'o': coin
+    '=': platform platform
+    'b': empty
+    '@': spawn Hero
+
+actor Hero platformer speed 1.25 run 2.0 accel 0.0625 friction 0.09375 skid 0.1875 jump -6.0 cut -2.0 \
+        hitbox (0, 0, 12, 16) sprite hero_s:
+    anims stand 0, walk [1, 0, 2, 0] every 6, air 3, rise 3, fall 3, skid 0, run [1, 2] every 4
+
+scene Play:
+    var t: u16
+    var t0: u16
+    enter: level.start
+    update:
+        t += 1
+        if t0 == 0 and move.x > 0: t0 = t
+        if t0 > 0:
+            let r: u16 = t - t0
+            if r == 39: log "walk vx {} state {}", hero.vx, hero.state
+            if r == 79: log "run vx {} state {}", hero.vx, hero.state
+            if r == 99: log "back vx {} state {}", hero.vx, hero.state
+            if r == 103: log "skid vx {} state {}", hero.vx, hero.state
+            if r == 129: log "left vx {} state {}", hero.vx, hero.state
+            if r == 190: log "still vx {} state {}", hero.vx, hero.state
+            if r == 210: log "rise state {}", hero.state
+            if r == 226: log "fall state {}", hero.state

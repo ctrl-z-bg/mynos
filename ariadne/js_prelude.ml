@@ -259,8 +259,27 @@ let source = {js|
                            "setValue", "setChecked", "setSelected", "formReset"]);
   const cachedTree = (n, key, f) => {
     let c = n[$tc];
-    if (!c || c.at !== treeClock.n) { c = { at: treeClock.n }; Object.defineProperty(n, $tc, { value: c, writable: true, configurable: true }); }
+    if (!c || c.at !== treeClock.n) c = freshTree(n, c);
     return key in c ? c[key] : (c[key] = f());
+  };
+  const freshTree = (n, old) => {
+    const c = { at: treeClock.n };
+    if (old) n[$tc] = c; else Object.defineProperty(n, $tc, { value: c, writable: true, configurable: true });
+    return c;
+  };
+  // a node's children read: each one's parent and siblings known too (a walk
+  // of the tree, firstChild then nextSibling, asked for each: YouTube's
+  // ShadyDOM, 10 000 a 10 s; mynos-3a9g.118). Not of a very long list, read
+  // again for its first or last child at each change
+  const kidsRead = (n, l) => {
+    if (l.length <= 500)
+      for (let i = 0; i < l.length; i++) {
+        const k = l[i];
+        let c = k[$tc];
+        if (!c || c.at !== treeClock.n) c = freshTree(k, c);
+        c.p = n; c.v = i ? l[i - 1] : null; c.n = i + 1 < l.length ? l[i + 1] : null;
+      }
+    return l;
   };
   // a node's reads, kept until the tree changes (every change goes through
   // D, which moves the clock): its parent, siblings, text, attributes
@@ -276,7 +295,7 @@ let source = {js|
   const parentOf = n => cachedTree(n, "p", () => one(D("parent", n[$h])));
   const nextOf = n => cachedTree(n, "n", () => one(D("next", n[$h])));
   const prevOf = n => cachedTree(n, "v", () => one(D("prev", n[$h])));
-  const kidsOf = n => n[$cn] || (n[$cn] = liveTreeList(NodeList, () => D("children", n[$h])));
+  const kidsOf = n => n[$cn] || (n[$cn] = collection(NodeList, () => kidsRead(n, nodesOf(D("children", n[$h]))), "tree"));
   const elKidsOf = n => n[$ch] || (n[$ch] = liveTreeList(HTMLCollection, () => D("elements", n[$h])));
   const firstOf = n => kidsOf(n).item(0);
   const elNext = n => { for (n = nextOf(n); n && n.nodeType !== 1; n = nextOf(n)); return n; };
@@ -347,7 +366,44 @@ let source = {js|
     const k = /^DOMException:(\w+):([\s\S]*)$/.exec(m) || /^(\w+): ([\s\S]*)$/.exec(m);
     return k && exceptionNames.has(k[1]) ? new g.DOMException(k[2], k[1]) : e;
   };
+  // an element's style attribute, written by its declaration block (CSSOM's
+  // "update style attribute for"): the properties a script sets in a row on
+  // one element, one write, sent before any other call to the tree (one that
+  // may see it, another realm's of this agent too: kept on the clock they
+  // share) or at the next microtask. Each property was four calls, the
+  // attribute read, parsed and written again (Bluesky's post opened: 16 000
+  // properties, 65 000 of its 90 000 calls, mynos-3a9g.89.5). Not put off
+  // once a mutation observer may want style's records (one a change), nor for
+  // a custom element that observes it
+  const $kept = privateName("__styleKept"), $styleGen = privateName("__styleGen");
+  const flushStyle = () => {
+    const b = clock.style;
+    if (!b) return;
+    clock.style = null;
+    const n = b[$styleGen] = (b[$styleGen] || 0) + 1;
+    // (its page gone, say: not the error of the call it goes before)
+    try { D("setAttr", b[$el][$h], "style", serializeDecls(b[$list])); } catch (e) { b[$kept] = false; return; }
+    // (its own write; another since, a reaction's, is read again)
+    if (b[$styleGen] === n + 1) b[$kept] = true;
+  };
+  const styleChanged = b => {
+    const e = b[$el];
+    if (clock.style !== b) {
+      flushStyle();
+      clock.style = b;
+      if (!clock.styleQueued) {
+        const c = clock;
+        c.styleQueued = true;
+        Promise.resolve().then(() => { c.styleQueued = false; flushStyle(); });
+      }
+    }
+    b[$kept] = true;
+    // (the attribute as read before is not kept)
+    clock.n++;
+    if (clock.styleWatched || (e[$ceState] === "custom" && e[$ceDef].observed.has("style"))) flushStyle();
+  };
   const D = (op, ...a) => {
+    if (clock.style && !parseOps.has(op)) flushStyle();
     if (pendingSheets.size && !parseOps.has(op)) flushSheets();
     const changes = mutating.has(op);
     // (a read: the call alone)
@@ -360,14 +416,19 @@ let source = {js|
     // an input's type: a selection again from the start, when its new type
     // has one and its old did not
     const typed = attrOps.has(op) ? objects.get(a[0]) : undefined;
-    if (typed && typed.localName === "img" && /^loading$/i.test(String(op.endsWith("NS") ? a[2] : a[1]))
+    if (typed && localOf(typed) === "img" && /^loading$/i.test(String(op.endsWith("NS") ? a[2] : a[1]))
         && String(typed.getAttribute("loading")).toLowerCase() === "lazy") lazyOnce.add(a[0]);
-    const selBefore = typed && typed.localName === "input" ? selApplies(typed) : null;
+    const selBefore = typed && localOf(typed) === "input" ? selApplies(typed) : null;
     let r;
     try { r = call(op, a); }
     catch (e) { throw domError(e); }
     // (and after it: what was read meanwhile, before the change, is not kept)
-    finally { clock.n++; if (structural) treeClock.n++; }
+    finally {
+      clock.n++; if (structural) treeClock.n++;
+      // (its declaration block's, parsed again if its style may have changed)
+      const b = typed && typed[$style];
+      if (b && /style$/i.test(String(op.endsWith("NS") ? a[2] : a[1]))) { b[$kept] = false; b[$styleGen] = (b[$styleGen] || 0) + 1; }
+    }
     // the names it may have added to the window's: there as the call returns
     // (the HTML Standard's named properties are live: a script reads an
     // iframe by name right after inserting it)
@@ -474,10 +535,20 @@ let source = {js|
     internal = true;
     try { o = make(h, type, name, ns); } finally { internal = false; }
     objects.set(h, o);
+    // (its namespace, prefix and local name, known from these: nsInfo's; not
+    // with a prefix, nor a local name in other than lower case, "u")
+    if (type === 1 && !o[$nsi] && !/[^\x00-\x7f]|:/.test(name)) {
+      const u = ns === "" ? "http://www.w3.org/1999/xhtml" : ns === "s" ? "http://www.w3.org/2000/svg" : ns === "m" ? "http://www.w3.org/1998/Math/MathML" : null;
+      if (u) o[$nsi] = ["1" + u, "", ns === "" ? name.toLowerCase() : name];
+    }
     if (type === 1 && mediaWrapped && (name === "AUDIO" || name === "VIDEO" || name === "audio" || name === "video"
                                        || name === "TRACK" || name === "track")) mediaWrapped(o);
     return o;
   }
+  // an element's local name, for the prelude's own use: not through its
+  // attribute, which checks its object and may be a page's (a quarter of
+  // the attributes YouTube read were these)
+  function localOf(el) { const i = el[$nsi]; return i ? i[2] : el.localName; }
   function make(h, type, name, ns) {
     if (type === 1 && ns === "" && (name === "FORM" || name === "form")) return new Proxy(new (interfaceOf(name, ns))(h, type, name), formHandler);
     return type === 1 ? new (interfaceOf(name, ns))(h, type, name)
@@ -1781,30 +1852,49 @@ let source = {js|
     if (j >= 0) { if (out[j].important && !d.important) return; out.splice(j, 1); }
     out.push(d);
   };
+  // parses remembered, by their text (frameworks set the same few thousand
+  // values again and again): a block's declarations, never changed in place;
+  // a property's value (null: not valid)
+  const declTexts = new Map(), valueTexts = new Map();
+  const remember = (m, k, v) => { if (k.length <= 500) { if (m.size >= 4000) m.clear(); m.set(k, v); } return v; };
+  const parseDecls = text => {
+    const known = declTexts.get(text);
+    if (known) return known.slice();
+    const r = D("cssParseDecls", text), out = [];
+    for (let i = 0; i + 2 < r.length; i += 3) addDecl(out, { name: r[i], value: r[i + 1], important: r[i + 2] === "1" });
+    return remember(declTexts, text, out).slice();
+  };
+  const parseValue = (p, value) => {
+    const k = p + "\0" + value, known = valueTexts.get(k);
+    if (known !== undefined) return known;
+    const r = D("cssParseValue", p, value);
+    return remember(valueTexts, k, r.length ? r[0] : null);
+  };
   class CSSStyleDeclaration {
     constructor() { if (!internal) throw new TypeError("Illegal constructor"); }
     // its declarations: [{ name, value, important }]
     [$decls]() {
       if (this[$computed]) return [];
       if (this[$el]) {
-        const r = D("cssParseDecls", this[$el].getAttribute("style") || "");
-        const out = [];
-        for (let i = 0; i + 2 < r.length; i += 3) addDecl(out, { name: r[i], value: r[i + 1], important: r[i + 2] === "1" });
-        return out;
+        // (kept while no one else writes the attribute)
+        if (!this[$kept]) {
+          const r = D("getAttr", this[$el][$h], "style");
+          this[$list] = parseDecls(r.length ? r[0] : "");
+          this[$kept] = true;
+        }
+        return this[$list];
       }
       return this[$list] || (this[$list] = []);
     }
     [$write](decls) {
-      if (this[$el]) this[$el].setAttribute("style", serializeDecls(decls));
+      if (this[$el]) { this[$list] = decls; styleChanged(this); }
       else { this[$list] = decls; if (this[$changed]) this[$changed](); }
     }
     [$writable]() { if (this[$computed] || this[$readonly]) throw new g.DOMException("this declaration block is read-only", "NoModificationAllowedError"); }
     get cssText() { return this[$computed] ? "" : serializeDecls(this[$decls]()); }
     set cssText(v) {
       this[$writable]();
-      const r = D("cssParseDecls", v === null ? "" : String(v)), out = [];
-      for (let i = 0; i + 2 < r.length; i += 3) addDecl(out, { name: r[i], value: r[i + 1], important: r[i + 2] === "1" });
-      this[$write](out);
+      this[$write](parseDecls(v === null ? "" : String(v)));
     }
     get length() { return this[$computed] ? computedNames().length : this[$decls]().length; }
     item(i) {
@@ -1829,10 +1919,12 @@ let source = {js|
       if (value === "") { this.removeProperty(p); return; }
       priority = String(priority);
       if (priority !== "" && priority.toLowerCase() !== "important") return;
-      const r = D("cssParseValue", p, value);
-      if (!r.length) return;
-      const decls = this[$decls](), d = { name: p, value: r[0], important: priority !== "" };
+      const v = parseValue(p, value);
+      if (v === null) return;
+      const decls = this[$decls](), d = { name: p, value: v, important: priority !== "" };
       const i = decls.findIndex(x => x.name === p);
+      // (the same already: no update, CSSOM's "set a CSS declaration")
+      if (i >= 0 && decls[i].value === d.value && decls[i].important === d.important) return;
       if (i >= 0) decls[i] = d; else decls.push(d);
       this[$write](decls);
     }
@@ -2055,7 +2147,7 @@ let source = {js|
     querySelector(s) { return one(D("query", this[$h], s)); }
     querySelectorAll(s) { return list(D("queryAll", this[$h], s)); }
     getElementsByClassName(c) { c = String(c); return liveList(HTMLCollection, () => D("byClass", this[$h], c)); }
-    matches(s) { return D("matches", this[$h], s)[0] === "1"; }
+    matches(s) { return s === "*" || D("matches", this[$h], s)[0] === "1"; }
     closest(s) { return one(D("closest", this[$h], s)); }
     click() {
       if (["button", "input", "select", "textarea"].includes(this.localName) && this.namespaceURI === XHTML_NS && this.matches(":disabled")) return;
@@ -5851,7 +5943,11 @@ let source = {js|
   Object.entries({ NETWORK_EMPTY: 0, NETWORK_IDLE: 1, NETWORK_LOADING: 2, NETWORK_NO_SOURCE: 3, HAVE_NOTHING: 0,
                    HAVE_METADATA: 1, HAVE_CURRENT_DATA: 2, HAVE_FUTURE_DATA: 3, HAVE_ENOUGH_DATA: 4 }).forEach(([k, v]) => {
     Object.defineProperty(media, k, { value: v, enumerable: true }); Object.defineProperty(media.prototype, k, { value: v, enumerable: true }); });
-  const isMediaElement = el => el && el.nodeType === 1 && el.namespaceURI === XHTML_NS && (el.localName === "audio" || el.localName === "video");
+  const isMediaElement = el => {
+    if (!el) return false;
+    if (el[$nsi]) { const l = el[$nsi][2]; if (l !== "audio" && l !== "video") return false; }
+    return el.nodeType === 1 && el.namespaceURI === XHTML_NS && (el.localName === "audio" || el.localName === "video");
+  };
   // an element's state (the Standard's attributes and flags)
   const mediaOf = (el) => el[$media] || (Object.defineProperty(el, $media, { value: {
     network: 0, ready: 0, paused: true, seeking: false, error: null, src: "", duration: NaN,
@@ -14479,6 +14575,7 @@ let source = {js|
         + (o.attributeOldValue ? "A" : "") + (o.characterDataOldValue ? "D" : "");
       const filter = o.attributeFilter === undefined ? "-" : Array.from(o.attributeFilter, String).join(" ");
       D("moObserve", this[$id], target[$h], flags, filter);
+      if (o.attributes && (o.attributeFilter === undefined || filter.split(" ").includes("style"))) clock.styleWatched = true;
       observing = true;
     }
     disconnect() { D("moDisconnect", this[$id]); }
@@ -14711,13 +14808,19 @@ let source = {js|
   // test against the viewport as it is now. CSSOM View's "evaluate media
   // queries and report changes" (the rendering's update, after the resize
   // steps): each one whose matches changed since, a change event
-  // (MediaQueryListEvent), in the order they were made; kept weakly
+  // (MediaQueryListEvent), in the order they were made; kept weakly. What
+  // a query asks changes with the viewport's size alone: at the same size
+  // as at the last report, only those made since are looked at (YouTube has
+  // 340, each asked of Ariadne at each rendering's update: 24 000 calls of
+  // its page's 180 000, and 100 a second once it was idle, mynos-3a9g.118)
   const mqlLast = new WeakMap(), mqls = [];
+  let mqlSize = "", mqlNew = 0;   // the last report's size; those made since
   class MediaQueryList extends EventTarget {
     constructor(q) {
       super(); this.media = String(q); this.onchange = null;
       mqlLast.set(this, this.matches);
       mqls.push(typeof WeakRef === "function" ? new WeakRef(this) : { deref: () => this });
+      mqlNew++;
     }
     get matches() { return D("matchMedia", this.media)[0] === "1"; }
     addListener(f) { this.addEventListener("change", f); }
@@ -14726,7 +14829,11 @@ let source = {js|
   g.MediaQueryList = MediaQueryList;
   g.matchMedia = q => new MediaQueryList(q);
   g[$mqReport] = () => {
-    for (let i = 0; i < mqls.length; i++) {
+    if (!mqls.length) return;
+    const v = D("viewport"), size = v[2] + "x" + v[3];
+    const from = size === mqlSize ? mqls.length - mqlNew : 0;
+    mqlSize = size; mqlNew = 0;
+    for (let i = Math.max(0, from); i < mqls.length; i++) {
       const m = mqls[i].deref();
       if (!m) { mqls.splice(i--, 1); continue; }
       const now = m.matches;

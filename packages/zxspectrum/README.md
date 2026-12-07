@@ -56,5 +56,10 @@ snapshots loaded, the state saved. The Services window, scripts and the
 agent can use it. `zxspectrum --headless [FILE]`: the machine and its
 service without a window.
 
-Not emulated: the 128K, memory contention, the floating bus, turbo
+The picture is composed as the beam goes (2026-12-06): a write to the
+screen first draws the cells the beam already fetched, so a picture
+changed while the beam passes it tears as on the real machine; the ports
+nobody answers read the floating bus (the byte the ULA fetches then).
+
+Not emulated: memory contention, effects within 8 pixels, turbo
 loaders (a tape's blocks reach the machine only through the ROM's loader).

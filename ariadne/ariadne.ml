@@ -1865,15 +1865,17 @@ let frame_of l (node : Dom.node) =
 
 (* the frame of a page (or of its frames') named [name] (its iframe's name
    attribute): a target's navigable (the HTML Standard's rules for
-   choosing a navigable, among the tab's frames); one whose iframe is still
-   in its document (taken out, and another of its name put in, by one
-   script: not yet forgotten by frames_tick) *)
+   choosing a navigable, among the tab's frames; the tree held); one whose
+   iframe is still in its document (taken out, and another of its name put
+   in, by one script: not yet forgotten by frames_tick). The one put in is
+   not yet met either: found in the document, its frame made now (none
+   found, the navigation opened a tab for it) *)
 let rec frame_named l name =
   let rec connected (n : Dom.node) = n == l.doc || (match n.parent, n.host with
       | Some p, _ -> connected p
       | None, Some h -> connected h
       | None, None -> false) in
-  Hashtbl.fold (fun _ f acc ->
+  let met = Hashtbl.fold (fun _ f acc ->
       match acc with
       | Some _ -> acc
       | None ->
@@ -1881,7 +1883,10 @@ let rec frame_named l name =
         else if Dom.attr f.felement "name" = Some name then Some f
         else match Mutex.protect frames_lock (fun () -> f.child) with
           | Some c -> frame_named c name
-          | None -> None) l.frames None
+          | None -> None) l.frames None in
+  match met with
+  | Some _ -> met
+  | None -> Option.map (frame_of l) (Dom.find (fun n -> Dom.is_html n "iframe" && Dom.attr n "name" = Some name) l.doc)
 
 (* a form's target: its submitter's formtarget, its own target, else the
    base element's *)
