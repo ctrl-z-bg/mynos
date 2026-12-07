@@ -30,7 +30,26 @@ let vars : (string, string) Hashtbl.t = Hashtbl.create 16
 let positional = ref [||]                     (* $0 $1 ... *)
 let last_status = ref 0
 let last_background = ref 0                 (* $!: the last program started with & *)
-let jobs : int list ref = ref []            (* programs started with &, running *)
+
+(* the programs sh started and does not wait for: started with &, or stopped
+   by Ctrl-Z; numbered from 1, the most recent first *)
+type job = { num : int; pid : int; cmd : string; mutable running : bool }
+let jobs : job list ref = ref []
+let add_job ~running pid cmd =
+  let num = 1 + List.fold_left (fun n j -> max n j.num) 0 !jobs in
+  let j = { num; pid; cmd; running } in
+  jobs := j :: !jobs;
+  j
+let say_job j =
+  Printf.printf "[%d] %d %-8s %s\n%!" j.num j.pid (if j.running then "running" else "stopped") j.cmd
+
+(* typed commands, at a console: jobs. A script's programs are part of the
+   job the script is: its sh leaves Ctrl-C and Ctrl-Z to the shell above
+   (MYNOS_JOB says there is one) *)
+let interactive_sh = ref false
+let in_job = Sys.getenv_opt "MYNOS_JOB" <> None
+
+exception Interrupted                       (* Ctrl-C: the rest of the line too *)
 
 let () =
   Array.iter (fun kv ->
@@ -207,6 +226,12 @@ type ready = {
   out_file : (string * bool) option;
 }
 
+(* a word as the lexer reads it back, whatever is in it *)
+let quote s =
+  let plain c = is_name_char c || String.contains "/.-+:,@%" c in
+  if s <> "" && String.for_all plain s then s
+  else "'" ^ String.concat "'\\''" (String.split_on_char '\'' s) ^ "'"
+
 type connector = Seq | And | Or
 
 (* commands joined by connectors: [(connector before, pipeline, in the
@@ -336,22 +361,57 @@ let environment c =
         | Some (f, app) -> [ ("MYNOS_STDOUT", (if app then ">>" else "") ^ f) ]
         | None -> []) in
   let redirs = own @ List.filter (fun (k, _) -> not (List.mem_assoc k own)) inherited_redirs in
-  Array.of_list (List.map (fun (k, v) -> k ^ "=" ^ v) (base @ redirs))
+  Array.of_list ("MYNOS_JOB=1" :: List.filter_map (fun (k, v) ->
+      if k = "MYNOS_JOB" then None else Some (k ^ "=" ^ v)) (base @ redirs))
 
 let status_code = function
   | Mynos.Exited n -> n
   | Mynos.Signaled s -> 128 + s
 
-(* the programs started with & that ended: collected, and said *)
+(* the jobs that ended: collected, and said; the others' state as it is now
+   (kill -STOP, kill -CONT) *)
 let reap_jobs () =
-  jobs := List.filter (fun pid ->
-      match Mynos.process_info pid with
-      | Some { alive = true; _ } -> true
+  jobs := List.filter (fun j ->
+      match Mynos.process_info j.pid with
+      | Some { alive = true; _ } -> j.running <- not (Jobs.is_stopped j.pid); true
       | _ ->
-        (match Mynos.wait pid with
-         | st -> Printf.printf "[%d] done, status %d\n%!" pid (status_code st)
+        (match Mynos.wait j.pid with
+         | st -> Printf.printf "[%d] %d done, status %d  %s\n%!" j.num j.pid (status_code st) j.cmd
          | exception Mynos.Error _ -> ());
         false) !jobs
+
+(* wait for a program in the foreground: the console ends it at Ctrl-C and
+   stops it at Ctrl-Z, with all it started. [job]: it was one already *)
+let wait_foreground ?job pid cmd =
+  let console = Sys.getenv_opt "MYNOS_STDIN" = None && (!interactive_sh || not in_job) in
+  if console then Mynos.console_foreground pid;
+  (* (a console that does not know Ctrl-Z, an older sshd's, does not
+     continue it) *)
+  if job <> None then (try Jobs.continue pid with Mynos.Error _ -> ());
+  let st = if !interactive_sh then Jobs.wait pid else Jobs.Ended (Mynos.wait pid) in
+  if console then begin
+    Mynos.console_foreground 0;
+    (* ended or stopped from outside: what it left on the screen undone
+       (colours, a hidden cursor, the alternate screen) *)
+    match st with
+    | (Ended (Signaled _) | Stopped) when Sys.getenv_opt "MYNOS_STDOUT" = None ->
+      print_string "\027[0m\027[?25h\027[?1049l"; flush stdout
+    | _ -> ()
+  end;
+  match st with
+  | Stopped ->
+    let j = match job with
+      | Some j -> j.running <- false; jobs := j :: List.filter (( != ) j) !jobs; j
+      | None -> add_job ~running:false pid cmd in
+    say_job j;
+    148
+  | Ended st ->
+    Option.iter (fun j -> jobs := List.filter (( != ) j) !jobs) job;
+    if !interactive_sh && st = Signaled Jobs.sigint then begin
+      last_status := 130;
+      raise Interrupted
+    end;
+    status_code st
 
 let rec run_program ?(background = false) file args c =
   match interpreter file with
@@ -369,25 +429,12 @@ let rec run_program ?(background = false) file args c =
   match Mynos.spawn ~env prog (Array.of_list argv) with
   | pid when background ->
     last_background := pid;
-    jobs := pid :: !jobs;
-    Printf.printf "[%d]\n%!" pid;
+    let j = add_job ~running:true pid (String.concat " " c.args) in
+    Printf.printf "[%d] %d\n%!" j.num pid;
     0
   | pid ->
     flush stdout;
-    (* on the console: Ctrl-C ends it (the console kills it) *)
-    let console = Sys.getenv_opt "MYNOS_STDIN" = None in
-    if console then Mynos.console_foreground pid;
-    let st = Mynos.wait pid in
-    if console then begin
-      Mynos.console_foreground 0;
-      (* ended from outside: what it left on the screen undone (colours,
-         a hidden cursor, the alternate screen) *)
-      (match st with
-       | Mynos.Signaled _ when Sys.getenv_opt "MYNOS_STDOUT" = None ->
-         print_string "\027[0m\027[?25h\027[?1049l"; flush stdout
-       | _ -> ())
-    end;
-    status_code st
+    wait_foreground pid (String.concat " " c.args)
   | exception Mynos.Error (_, code) ->
     error "%s: cannot start (%s)" file (Mynos.error_name code); 126
 
@@ -395,7 +442,7 @@ let rec run_program ?(background = false) file args c =
 
 let builtins = [ "cd"; "pwd"; "echo"; "cat"; "ls"; "cp"; "mv"; "rm"; "mkdir";
                  "rmdir"; "touch"; "export"; "unset"; "env"; "which"; "source";
-                 "free"; "ps"; "kill"; "clear"; "help"; "exit"; "true"; "false"; "ocaml";
+                 "free"; "ps"; "kill"; "jobs"; "fg"; "bg"; "clear"; "help"; "exit"; "true"; "false"; "ocaml";
                  "ifconfig"; "ping"; "host"; "wifi"; "ask"; "keymap"; "version"; "nproc"; "service"; "date" ]
 
 (* every command: built-ins, and the programs of PATH (NAME.byte and
@@ -456,7 +503,9 @@ let help out =
   output_string out
     "MyNOS sh. Built in: cd pwd echo cat ls [-l] [-a] cp mv rm mkdir rmdir touch\n\
      export unset env which source free nproc ps kill clear help exit version;\n\
-     PROGRAM & runs it in the background ($! its pid); kill PID|SERVICE;\n\
+     Ctrl-C ends the program running, Ctrl-Z stops it: fg goes on with it, bg\n\
+     too, in the background, as PROGRAM & starts one ($! its pid); jobs: them;\n\
+     kill [-INT|-KILL|-STOP|-CONT] PID|%JOB|SERVICE;\n\
      service [start|stop|restart NAME...]: the services, init's and packages';\n\
      date [status|sync]: the time (UTC), and the network's (timed);\n\
      network: ifconfig, ping HOST [COUNT], host NAME;\n\
@@ -472,6 +521,22 @@ let help out =
      Files: / is the RAM disk, /tmp is in memory, /disk is the FAT disk.\n"
 
 exception Exit_shell of int
+
+(* a job by its number (1, %1) or its pid; without one, the most recent: a
+   stopped one first ([stopped]: only those) *)
+let find_job ~stopped = function
+  | None ->
+    (match List.find_opt (fun j -> not j.running) !jobs with
+     | Some j -> Some j
+     | None -> if stopped then None else List.nth_opt !jobs 0)
+  | Some a ->
+    let n = if a <> "" && a.[0] = '%' then String.sub a 1 (String.length a - 1) else a in
+    (match int_of_string_opt n with
+     | None -> None
+     | Some n ->
+       match List.find_opt (fun j -> j.num = n) !jobs with
+       | Some j -> Some j
+       | None -> List.find_opt (fun j -> j.pid = n) !jobs)
 
 (* the network service, when there is one *)
 let net = ref None
@@ -738,6 +803,46 @@ let rec builtin name args c out =
    | "free", _ ->
      let p = (Mynos.stats ()).Mynos.free_pages in
      Printf.fprintf out "%d KB free\n" (p * 4)
+   | "jobs", [] ->
+     reap_jobs ();
+     List.iter (fun j ->
+         Printf.fprintf out "[%d] %d %-8s %s\n" j.num j.pid
+           (if j.running then "running" else "stopped") j.cmd) (List.rev !jobs)
+   | ("fg" | "bg"), ([] | [ _ ]) ->
+     reap_jobs ();
+     (match find_job (match args with [ a ] -> Some a | _ -> None) ~stopped:(name = "bg") with
+      | None -> fail "%s: no such job" name
+      | Some j when name = "bg" ->
+        (try Jobs.continue j.pid; j.running <- true; say_job j
+         with Mynos.Error (_, e) -> fail "bg: %s" (Mynos.error_name e))
+      | Some _ when not !interactive_sh -> fail "fg: not at a prompt"
+      | Some j ->
+        Printf.printf "%s\n%!" j.cmd;
+        ok := wait_foreground ~job:j j.pid j.cmd)
+   | "kill", (a :: (_ :: _ as whom)) when String.length a > 1 && a.[0] = '-' ->
+     (match List.assoc_opt (String.sub a 1 (String.length a - 1))
+              [ "INT", Jobs.sigint; "2", Jobs.sigint; "KILL", Jobs.sigkill; "9", Jobs.sigkill;
+                "TERM", Jobs.sigterm; "15", Jobs.sigterm; "STOP", Jobs.sigstop;
+                "TSTP", Jobs.sigstop; "CONT", Jobs.sigcont ] with
+      | None -> fail "kill: %s: INT, TERM, KILL, STOP or CONT" a
+      | Some s ->
+        List.iter (fun w ->
+            let job = if w.[0] = '%' then find_job (Some w) ~stopped:false else None in
+            match job, int_of_string_opt w with
+            | None, None -> fail "kill: %s: not a pid, nor a job" w
+            | _, _ ->
+              let pid = match job with Some j -> j.pid | None -> int_of_string w in
+              (* a job: all of it *)
+              let act = if job = None then fun p -> Jobs.signal p s
+                else if s = Jobs.sigint || s = Jobs.sigterm then Jobs.interrupt
+                else if s = Jobs.sigkill then Jobs.kill
+                else if s = Jobs.sigstop then Jobs.stop else Jobs.continue in
+              try act pid with Mynos.Error (_, e) -> fail "kill: %s: %s" w (Mynos.error_name e))
+          whom)
+   | "kill", [ w ] when String.length w > 1 && w.[0] = '%' ->
+     (match find_job (Some w) ~stopped:false with
+      | None -> fail "kill: %s: no such job" w
+      | Some j -> try Jobs.kill j.pid with Mynos.Error (_, e) -> fail "kill: %s" (Mynos.error_name e))
    | "kill", (_ :: _ as pids) ->
      List.iter (fun a ->
          (* a pid, or the name of a service: its process *)
@@ -817,7 +922,9 @@ let rec builtin name args c out =
          let own = List.filter_map (fun (n, _, o) -> if o = p.Mynos.p_pid then Some n else None)
              names in
          Printf.fprintf out "%5d %5d %3d %-3s %-15s %s\n" p.Mynos.p_pid p.parent p.threads
-           (if p.p_io then "io" else "") p.name (String.concat " " (List.sort compare own)))
+           (if p.p_io then "io" else "") p.name
+           (String.concat " " ((if Jobs.is_stopped p.p_pid then [ "(stopped)" ] else [])
+                               @ List.sort compare own)))
        (Mynos.processes ())
    | "ps", [ "-t"; pid ] ->
      (* a process's threads: the processor time each used, the name each
@@ -897,7 +1004,7 @@ let rec builtin name args c out =
 
 and is_builtin = function
   | "cd" | "pwd" | "echo" | "cat" | "ls" | "cp" | "mv" | "rm" | "mkdir" | "rmdir"
-  | "touch" | "export" | "unset" | "env" | "which" | "source" | "." | "free" | "ps" | "kill"
+  | "touch" | "export" | "unset" | "env" | "which" | "source" | "." | "free" | "ps" | "kill" | "jobs" | "fg" | "bg"
   | "clear" | "help" | "exit" | "true" | "false" | "ifconfig" | "ping" | "host" | "wifi"
   | "ask" | "keymap" | "version" | "nproc" | "service" | "date" -> true
   | _ -> false
@@ -914,6 +1021,10 @@ and run_command ?(background = false) c =
   } in
   match c.args with
   | [] -> List.iter (fun (k, v) -> Hashtbl.replace vars k v) c.env_assigns; 0
+  (* built-ins that may take long, typed: in a sh of their own, that Ctrl-C
+     and Ctrl-Z reach *)
+  | ("ping" | "host" | "wifi" | "cat" | "cp" as name) :: args when !interactive_sh ->
+    run_program ~background "/sh.byte" ("--builtin" :: name :: args) c
   | name :: args when is_builtin name ->
     let out, close =
       match c.out_file with
@@ -931,6 +1042,20 @@ and run_command ?(background = false) c =
 
 and run_pipeline ?(background = false) = function
   | [ c ] -> run_command ~background c
+  | cmds when !interactive_sh ->
+    (* typed: one job, in a sh of its own, as Ctrl-C and Ctrl-Z take it *)
+    let word w = quote w in
+    let one w = match expand w with [ s ] -> s | l -> String.concat " " l in
+    let text c =
+      String.concat " "
+        (List.map (fun (k, w) -> k ^ "=" ^ word (expand_text w)) c.assigns
+         @ List.map word (List.concat_map expand c.argv)
+         @ (match c.input with Some w -> [ "<"; word (one w) ] | None -> [])
+         @ (match c.output with
+             | Some (w, app) -> [ (if app then ">>" else ">"); word (one w) ] | None -> [])) in
+    let line = String.concat " | " (List.map text cmds) in
+    run_program "/sh.byte" [ "-c"; line ]
+      { args = [ line ]; env_assigns = []; inp = None; out_file = None }
   | cmds ->
     (* one after the other, each output in a file the next one reads *)
     let n = List.length cmds in
@@ -1307,6 +1432,19 @@ let interactive () =
     autostart_pending := true;
     autostart_until := Mynos.uptime () +. 30.
   end;
+  interactive_sh := not redirected;
+  (* leaving with programs stopped: said once; the second time they end *)
+  let told = ref false in
+  let leave () =
+    reap_jobs ();
+    match List.filter (fun j -> not j.running) !jobs with
+    | [] -> true
+    | l when !told -> List.iter (fun j -> try Jobs.kill j.pid with Mynos.Error _ -> ()) l; true
+    | l ->
+      told := true;
+      print_string "sh: stopped programs (exit again ends them):\n";
+      List.iter say_job l;
+      false in
   let rec loop () =
     let prompt = Printf.sprintf "mynos:%s$ " (Sys.getcwd ()) in
     let line =
@@ -1315,9 +1453,11 @@ let interactive () =
     match line with
     | Some line ->
       if not redirected then history_add (String.trim line);
-      run_line line;
-      loop ()
-    | None -> () in
+      (match run_line line with
+       | () -> told := !told && String.trim line = "exit"; loop ()
+       | exception Interrupted -> loop ()
+       | exception Exit_shell n -> if leave () then raise (Exit_shell n) else loop ())
+    | None -> if not (leave ()) then loop () in
   loop ()
 
 let () =
@@ -1326,6 +1466,10 @@ let () =
       (match Array.to_list Sys.argv with
        | [ _ ] -> positional := [| "sh" |]; interactive ()
        | [ _; "-c"; cmds ] -> positional := [| "sh" |]; run_line cmds
+       | _ :: "--builtin" :: name :: args when is_builtin name ->
+         last_status := builtin name args
+             { args = name :: args; env_assigns = []; inp = None; out_file = None } stdout;
+         flush stdout
        | _ :: file :: args -> ignore (run_file file args)
        | [] -> ());
       !last_status

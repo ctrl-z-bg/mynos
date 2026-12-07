@@ -61,7 +61,7 @@ logs=$tmp/logs logn=$tmp/logn
 # files, monitor sockets and host ports); within a lane, one after the
 # other. Each lane appends its logs to its own part of the log, and writes
 # the results the checks need to a file; the checks run once all are done.
-results="virtio_disk virtio_net virtio_gui raspi_disk raspi_fb raspi_gui raspi_text raspi_off raspi4_disk raspi4_off usb_gui disk_reads files_ok net_fetched disk_written fat_checks nocom2 rebooted reboots_ok gui_ok powered_off gui_hangup pkgwin_ok history_saved kilo_saved edit_saved sh_saved trace_calls trace_json agent_marks serial_same_sh httpd_private httpd_upload httpd_approvals sound_ok edit_utf8 log_shown"
+results="virtio_disk virtio_net virtio_gui raspi_disk raspi_fb raspi_gui raspi_text raspi_off raspi4_disk raspi4_off usb_gui disk_reads files_ok net_fetched disk_written fat_checks nocom2 rebooted reboots_ok jobs_ok gui_ok powered_off gui_hangup pkgwin_ok history_saved kilo_saved edit_saved sh_saved trace_calls trace_json agent_marks serial_same_sh httpd_private httpd_upload httpd_approvals sound_ok edit_utf8 log_shown"
 save_results() {
     for v in $results; do
         eval "x=\${$v:-}"            # only what the lane found: an empty
@@ -757,6 +757,66 @@ if [ -f system/ramdisk.dsk ] && [ -f init/shutdown.byte ]; then
 fi
 }
 
+sec_jobs() {
+# Ctrl-Z, fg, bg, Ctrl-C (mynos-zmy8, mynos-wahb): a program that counts,
+# compiled there, stopped (no number while a command is typed), continued,
+# in the background, ended; the toplevel stopped while it reads (its read
+# does not take sh's keys); a script stopped and ended whole
+jobs_ok=
+if [ -f system/ramdisk.dsk ]; then
+    : > "$tmp/logj"
+    MEM=256 tools/run-qemu.sh "$ocamlrun" \
+        services/registry/registry services/fs/memrofs/memrofsd \
+        system/ramdisk.dsk \
+        -- -display none -serial null -serial "file:$tmp/logj" \
+           -monitor "unix:$tmp/mon-j,server,nowait" &
+    qemu=$!
+    jk() { tools/type-keys.py "$tmp/mon-j" "$1"; }
+    upto_j() {
+        i=0
+        while [ $i -lt $((120 * slow)) ] && ! grep -aq -- "$1" "$tmp/logj"; do
+            sleep 0.5; i=$((i + 1))
+        done
+    }
+    # (at a prompt: what is typed while a program ends may lose its start)
+    mark() { sleep $slow; jk "echo mark-$1\\n"; upto_j "^mark-$1"; }
+    upto_j 'MyNOS sh. help'; sleep 2
+    jk 'cat > /tmp/t.ml\n'; sleep $((2 * slow))
+    jk 'let () = for i = 1 to 900 do print_endline ("tick " ^ string_of_int i); Mynos.sleep 0.3 done\n'
+    jk '^D'; sleep $slow
+    jk 'ocamlc -use-prims /primitives mynos.cma -o /tmp/t /tmp/t.ml; echo mark-compiled\n'; upto_j '^mark-compiled'
+    jk '/tmp/t\n'; upto_j '^tick 3'; jk '{ctrl-z}'; mark stopped; sleep 2; mark still
+    jk 'fg\n'; sleep $((2 * slow)); jk '{ctrl-z}'; mark again
+    jk 'bg\n'; sleep $((2 * slow)); mark behind
+    jk 'fg\n'; sleep $slow; jk '{ctrl-c}'; sleep $slow; jk 'echo st-$?\n'; mark ended
+    jk 'ocaml\n'; upto_j 'Enter #help'; sleep $((2 * slow)); jk '{ctrl-z}'; mark top
+    jk 'fg\n'; sleep $slow; jk '6 * 7;;\n'; upto_j 'int = 42'; jk '#quit;;\n'; mark quit
+    jk 'echo /tmp/t > /tmp/s\n'; jk 'echo echo script-went-on >> /tmp/s\n'
+    jk 'sh /tmp/s\n'; sleep $((3 * slow)); jk '{ctrl-z}'; mark script; sleep 1; mark script2
+    jk 'fg\n'; sleep $((2 * slow)); jk '{ctrl-c}'; mark end
+    printf 'quit\n' | socat - "UNIX-CONNECT:$tmp/mon-j" >/dev/null || true
+    wait $qemu || true
+    python3 - "$tmp/logj" <<'PY' && jobs_ok=yes
+import re, sys
+s = open(sys.argv[1], "rb").read().decode("utf-8", "replace").replace("\r", "\n")
+def between(a, b):
+    i = s.index("\nmark-%s\n" % a); return s[i:s.index("\nmark-%s\n" % b, i)]
+def ticks(t): return [int(x) for x in re.findall(r"tick (\d+)", t)]
+first = ticks(between("compiled", "stopped"))
+assert first[0] == 1 and "stopped  /tmp/t" in between("compiled", "stopped"), "Ctrl-Z"
+assert ticks(between("stopped", "still")) == [], "it went on while stopped"
+assert ticks(between("still", "again"))[:1] == [first[-1] + 1], "fg"
+assert ticks(between("again", "behind")), "bg"
+assert "\nst-130\n" in between("behind", "ended"), "Ctrl-C's status"
+assert ticks(between("ended", "top")) == [], "Ctrl-C"
+assert "int = 42" in between("top", "quit"), "the toplevel, continued"
+assert ticks(between("quit", "script")) and ticks(between("script", "script2")) == [], "a script stopped"
+assert ticks(between("script2", "end")) and "\nscript-went-on" not in s, "a script ended"
+PY
+    cat "$tmp/logj" >> "$part"
+fi
+}
+
 sec_gui() {
 # the graphical session (doc/decisions/gui.md): displayd, windows of
 # programs, the mouse, back to text mode. QEMU's monitor moves the mouse
@@ -992,7 +1052,7 @@ import re, sys
 s = open(sys.argv[1], "rb").read().decode("latin-1")
 assert s.count("agentwin-ok") >= 2, "aw.txt copied to /disk by Files"
 assert "newdir" in s, "a folder made by Files"
-assert "ctrlc-137" in s, "Ctrl-C in the terminal window"
+assert "ctrlc-130" in s, "Ctrl-C in the terminal window"
 assert re.search(r"hist-up\s+hist-up\s+Hist-up", s), "Up, Home, Delete in the terminal window's line mode"
 PY
     cat "$tmp/logg" >> "$part"
@@ -2087,7 +2147,7 @@ for lane in ${LANES:-$lanes_all}; do
         case $lane in
             a) timed sec_first; timed sec_effects; timed sec_storage; timed sec_fat; timed sec_domains; timed sec_threads; timed sec_fpu; timed sec_smp ;;
             b) timed sec_mlib; timed sec_files; timed sec_libs; timed sec_ariadne; timed sec_stress; timed sec_spawn; timed sec_console; timed sec_ipc ;;
-            c) timed sec_nocom2; timed sec_reboots; timed sec_virtio; timed sec_emu; timed sec_viewer; timed sec_vnc ;;
+            c) timed sec_nocom2; timed sec_reboots; timed sec_jobs; timed sec_virtio; timed sec_emu; timed sec_viewer; timed sec_vnc ;;
             d) timed sec_gui ;;
             i) timed sec_gui2 ;;
             e) timed sec_net; timed sec_seventh_a ;;
@@ -2262,7 +2322,7 @@ if [ -f system/ramdisk.dsk ]; then
     expect "done, status 137"                        # & then kill $!
     expect "kill: 1: not allowed (init, or a driver)"
     expect "no graphical session: start it with gui"  # a window, from text mode
-    expect "st-137"                                    # Ctrl-C ended greeter
+    expect "st-130"                                    # Ctrl-C ended greeter
     expect "init: restarting fatfs.byte"               # a killed service, back
     expect "fatfs-back"                                # and found again by sh
     expect "from-a-thread"                             # threads, compiled in MyNOS
@@ -2624,6 +2684,11 @@ PY
         echo "ok    shutdown -r twice, reboot: four boots reach the shell"
     else
         echo "FAIL  shutdown -r twice, reboot: four boots reach the shell"; fail=1
+    fi
+    if [ -n "$jobs_ok" ]; then
+        echo "ok    sh: Ctrl-Z, fg, bg, Ctrl-C: a program, the toplevel, a script"
+    else
+        echo "FAIL  sh: Ctrl-Z, fg, bg, Ctrl-C: a program, the toplevel, a script"; fail=1
     fi
     if [ -n "$rebooted" ]; then
         echo "ok    shutdown -r: init restarted the machine"

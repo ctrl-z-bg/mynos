@@ -210,7 +210,8 @@ programs such as `edit` run in it too.
 - **Scrolling back.** The last 1000 lines that went off the top are
   kept. The wheel, or a drag on the bar at the right, scrolls back; a key
   brings the view to the bottom again.
-- **Ctrl-C** ends the program `sh` is waiting for.
+- **Ctrl-C** ends the program `sh` is waiting for; **Ctrl-Z** stops it,
+  and `fg` goes on with it (chapter 6, 6.10).
 - **Leaving.** `exit` in the terminal ends `sh` and closes the window.
   Closing the window while `sh` runs is a hang-up: `sh`, and what it
   started, end with it. A program that has left `sh`'s family (a service

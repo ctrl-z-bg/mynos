@@ -122,6 +122,10 @@ val process_info : int -> process_info option
     reused: when a process's slot is taken again, the new one has another
     pid. *)
 
+val process_flags : int -> int
+(** The same as the kernel gives it ([MYNOS_PROC_*] in mynos.h: 0x400, the
+    process is stopped); 0: no such process. *)
+
 type process = {
   p_pid : int;
   parent : int;
@@ -219,6 +223,7 @@ val console_mode :
     one). *)
 
 val console_foreground : int -> unit
-(** The program this process started and now waits for (0: none): Ctrl-C
+(** The program this process started and now waits for (0: none), and
+    all that one started: Ctrl-Z stops them (module {!Jobs}), Ctrl-C
     on the console ends it, unless its console mode turned interrupts off
     (termios without ISIG: editors). sh says it for each command. *)

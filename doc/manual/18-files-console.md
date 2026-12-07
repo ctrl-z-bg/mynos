@@ -315,21 +315,23 @@ buffer.
 
 ## 18.7 Ctrl-C and the foreground program
 
-MyNOS delivers no signals. Ctrl-C is the console **killing** a program:
-the one that the shell said it waits for. `sh` names each command it
+MyNOS delivers no signals. Ctrl-C is the console **ending** a program, and
+all it started: the one that the shell said it waits for. `sh` names each command it
 runs in the foreground with `Foreground pid` (`Mynos.console_foreground`,
 `mynos_consoleForeground`), and names none (0) when it ends. The console
 accepts only a child of the caller. When Ctrl-C is typed and the mode
-has interrupts on, the console kills that program, shows `^C` and drops
-what was typed for it; its parent's `wait` sees `Signaled 9`, and `sh`
-sets `$?` to 137:
+has interrupts on, the console ends that program, shows `^C` and drops
+what was typed for it; its parent's `wait` sees `Signaled 2`, and `sh`
+sets `$?` to 130. Ctrl-Z stops it instead: the console keeps its input
+mode and the reads it waits in, and gives them back when the shell names
+it again (`fg`), which also continues it:
 
 ```
 mynos:/$ /disk/worker.byte forever
 worker 18: GREETING=(none), args [forever]
 ^C
 mynos:/$ echo status $?
-status 137
+status 130
 ```
 
 A program that starts others does the same as `sh`:
