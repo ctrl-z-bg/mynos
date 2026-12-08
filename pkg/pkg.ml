@@ -626,7 +626,7 @@ let rec install ~source ?(chain = []) ?(why = `Asked) name =
   let e = find name in
   List.iter (fun d ->
       match installed d with
-      | Some (v, _) when v = (find d).version && outdated d = None ->
+      | Some (v, _) when compare_versions v (find d).version >= 0 && outdated d = None ->
         (* there: its services too, if they were stopped *)
         List.iter (fun l -> ignore (ask_init Supervisor.start l)) (service_lines d)
       | _ ->
@@ -834,8 +834,9 @@ let remove ~force names =
   go names;
   remove_unneeded ()
 
-(* the index read again, then every installed package it has another
-   version of, or the same version built again (another archive: a
+(* the index read again, then every installed package it has a later
+   version of (never an older one: said, and left), or the same version
+   built again (another archive: a
    repository of packages being made, PKG=local tools/run-demo.sh; or the
    native packages of a new generation). One this MyNOS cannot run is
    left as it is, said. The programs pkg optimize made on a MyNOS of
@@ -846,7 +847,7 @@ let upgrade () =
   let kept = ref false in
   let old = List.filter_map (fun n ->
       match installed n, List.find_opt (fun e -> e.name = n) index with
-      | Some (v, _), Some e when v <> e.version || installed_hash n <> e.hash ->
+      | Some (v, _), Some e when upgrades e ->
         (match try check_runs n; None with Fail m -> Some m with
          | None -> Some (n, `Install)
          | Some why ->
@@ -858,6 +859,10 @@ let upgrade () =
         kept := true;
         say "pkg: %s %s, and the index has no other\n%!" n
           (Option.value (refusal (outdated n) "") ~default:"");
+        None
+      | Some (v, _), Some e when compare_versions e.version v < 0 ->
+        kept := true;
+        say "pkg: %s: %s stays: the index has %s, an older one\n%!" n v e.version;
         None
       | _ -> None) (installed_names ()) in
   if old = [] then (if not !kept then say_line "pkg: every installed package is the index's")

@@ -1183,7 +1183,7 @@ longer run, and `upgrade` installs them again, built for it (those made by
 `optimize` go back to their bytecode, and are compiled again if they can
 be).
 `upgrade` reads the index and installs the newer versions (and a
-version built again, another archive); `boot`, run by `init`, upgrades
+version built again, another archive), never an older one than is installed; `boot`, run by `init`, upgrades
 when `/disk/pkg/autoupgrade` is there (`PKG=local tools/run-demo.sh`,
 appendix H.9); `search`
 looks in names, descriptions and categories. Each package has a
