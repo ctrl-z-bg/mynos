@@ -2300,3 +2300,24 @@ context freed leaves its functions that one to find, and what needs a page
 
 **Lesson.** The engine, not jsd, decides how long a context lives: freeing
 one only lets go of it. What it points to must last as long as the runtime.
+
+---
+
+## 2026-12-08 — A note on the board that its task never got
+
+**Symptom.** On a Raspberry Pi the check "board: agentd takes a task that
+fits, a note reaches it" failed once in seven runs: the task done, its
+result without the note.
+
+**Diagnosis.** agentd takes a task from the board, then a thread of its own
+follows it, for its notes. That thread began from the board as it found it
+once connected: a note written between the two was already there, and was
+taken for an old one. The gap was always there; it grew when the thread got
+a connection of its own (mynos-hhmr.15). With half a second added to it the
+check fails every time, and passes every time with the fix.
+
+**Fix.** The thread follows the board from the version agentd knew before
+it took the task.
+
+**Lesson.** Who follows changes must start from the state on which it
+acted, not from the one it finds when it gets there.
