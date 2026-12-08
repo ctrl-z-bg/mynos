@@ -3800,6 +3800,14 @@ let window first =
            | _ -> s in
          Gui.scroll_to ui 2 s; st.want_scroll <- None
        | None -> ());
+      (* a script's scroll (its window knows it already: Scripts' scroll):
+         drawn there from this frame on (one past the page as last laid
+         out: once the layout being made is) *)
+      (match st.shown.session with
+       | Some ({ Scripts.want_scroll = Some (_, y); _ } as s) when locked ->
+         let most = max 0 (page.height - box_h) in
+         if y <= most || st.shown.laid <> None then (s.want_scroll <- None; Gui.scroll_to ui 2 (min y most))
+       | _ -> ());
       (* (its fixed boxes where the viewport, as scrolled, shows them) *)
       let page = Layout.scrolled page ~sx:st.hscroll ~sy:!offset in
       mark "layout";
@@ -5396,7 +5404,9 @@ incr frames_painted;
          let before = s.Scripts.view in
          s.Scripts.view <- (!page_width, box_h - 2);
          if before <> (0, 0) && before <> s.Scripts.view then Scripts.resized s;
-         Scripts.scrolled_to s (st.hscroll, !offset);
+         (* (not while a script's own scroll waits to be drawn: it would be
+            told the place before it, and a scroll event for it) *)
+         if s.want_scroll = None then Scripts.scrolled_to s (st.hscroll, !offset) else !Scripts.window_wake ~now:true;
          (* the CSS animations' events met by the restyles since: each to
             its document's page (the page's own, or a frame's) *)
          List.iter (fun ((n : Dom.node), typ, name, t) ->
@@ -5405,10 +5415,7 @@ incr frames_painted;
              if d == st.shown.doc then Scripts.animation_event s n typ name t
              else match page_of_doc st.shown d with
                | Some { session = Some fs; _ } -> Scripts.animation_event fs n typ name t
-               | _ -> ()) (Style.take_anim_events ());
-         (match s.want_scroll with
-          | Some (_, y) -> s.want_scroll <- None; Gui.scroll_to ui 2 (min y (max 0 (page.height - box_h)))
-          | None -> ())
+               | _ -> ()) (Style.take_anim_events ())
        | _ -> ());
       (* the status line (none in full screen) *)
       if not full then begin
