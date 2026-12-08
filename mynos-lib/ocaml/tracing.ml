@@ -402,6 +402,8 @@ type run = {
   state : string;
   tokens : int;
   cost : float;
+  cache_read : int;
+  cache_written : int;
 }
 
 type load = {
@@ -412,6 +414,8 @@ type load = {
   busy : float;
   model_calls : int;
   used_tokens : int;
+  read_cached : int;
+  written_cached : int;
   spent : float;
   messages_out : int;
   bytes_out : int;
@@ -434,24 +438,31 @@ let marks (p : part) =
 
 let prefixed pre s = String.length s >= String.length pre && String.sub s 0 (String.length pre) = pre
 
-(* agentd's marks: "task 3 for b (agent): GOAL", "task 3 done, 36 tokens, 0.0004" *)
+(* agentd's marks: "task 3 for b (agent): GOAL", then at its end "task 3
+   cache 20 read 4 written" (mynos-xz8z: none before) and "task 3 done, 36
+   tokens, 0.0004" (a mark has 56 bytes at most) *)
 let runs_of (p : part) =
-  let open_ = Hashtbl.create 8 and out = ref [] in
+  let open_ = Hashtbl.create 8 and cached = Hashtbl.create 8 and out = ref [] in
   List.iter (fun (time, d) ->
       match Scanf.sscanf_opt d "task %d for %[^:]: %[^\n]" (fun id a g -> (id, a, g)) with
       | Some (id, asker, goal) -> Hashtbl.replace open_ id (asker, goal, time)
       | None ->
+      match Scanf.sscanf_opt d "task %d cache %d read %d written" (fun id r w -> (id, r, w)) with
+      | Some (id, r, w) -> Hashtbl.replace cached id (r, w)
+      | None ->
         match Scanf.sscanf_opt d "task %d %[^,], %d tokens, %f" (fun id s n c -> (id, s, n, c)) with
         | Some (id, state, tokens, cost) ->
+          let cache_read, cache_written = Option.value (Hashtbl.find_opt cached id) ~default:(0, 0) in
+          Hashtbl.remove cached id;
           let asker, goal, began = Option.value (Hashtbl.find_opt open_ id)
               ~default:("?", "", nan) in
           Hashtbl.remove open_ id;
-          out := { on = p.machine; task = id; asker; goal; began; ended = time; state; tokens; cost }
-                 :: !out
+          out := { on = p.machine; task = id; asker; goal; began; ended = time; state; tokens; cost;
+                   cache_read; cache_written } :: !out
         | None -> ()) (marks p);
   Hashtbl.iter (fun id (asker, goal, began) ->
       out := { on = p.machine; task = id; asker; goal; began; ended = nan; state = "running";
-               tokens = 0; cost = 0. } :: !out) open_;
+               tokens = 0; cost = 0.; cache_read = 0; cache_written = 0 } :: !out) open_;
   List.sort (fun a b -> compare a.began b.began) !out
 
 (* the time covered by intervals, overlaps counted once *)
@@ -496,6 +507,8 @@ let measures t =
         model_calls = List.length (List.filter (fun (x, d) -> inside x && prefixed "model call " d)
                                      (marks p));
         used_tokens = List.fold_left (fun acc r -> acc + r.tokens) 0 mine;
+        read_cached = List.fold_left (fun acc r -> acc + r.cache_read) 0 mine;
+        written_cached = List.fold_left (fun acc r -> acc + r.cache_written) 0 mine;
         spent = List.fold_left (fun acc r -> acc +. r.cost) 0. mine;
         messages_out = List.length out;
         bytes_out = List.fold_left (fun acc (_, s, _, _) -> acc + size s) 0 out }) t.parts in
@@ -513,8 +526,11 @@ let print_measures oc t =
     (if m.by_bench <> "" then "from the bench's start to its end (" ^ m.by_bench ^ ")"
      else if m.runs <> [] then "from the first task's start to the last one's end"
      else "the whole recording: no task in it");
-  Printf.fprintf oc "tasks: %d (%d done), %.2f s of tasks, %d model calls, %d tokens%s\n" runs
+  let read = total (fun l -> l.read_cached) and written = total (fun l -> l.written_cached) in
+  Printf.fprintf oc "tasks: %d (%d done), %.2f s of tasks, %d model calls, %d tokens%s%s\n" runs
     finished (sec work) (total (fun l -> l.model_calls)) (total (fun l -> l.used_tokens))
+    (if read + written > 0 then
+       Printf.sprintf " (of them in the cache: %d read, %d written)" read written else "")
     (if spent > 0. then Printf.sprintf ", cost %.4g" spent else "");
   Printf.fprintf oc "between the machines: %d messages, %d bytes%s\n" m.messages m.bytes
     (if runs > 0 then Printf.sprintf " (%.1f messages a task)" (float m.messages /. float runs)

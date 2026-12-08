@@ -4842,3 +4842,39 @@ it needs; cached tokens counted apart; measured again with prices).
 **Lesson.** A fake model measures the protocol; only a real one shows
 where the cost is. Here the messages between machines (hundreds of
 bytes) are nothing beside the context each model call carries.
+
+## 2026-12-08 — The cache that every part wrote and none read
+
+**Symptom.** With the cached tokens counted apart (mynos-xz8z), Opus
+5.5 measured again: four parts given at once wrote 14280 tokens to the
+cache and read none. The next way's four parts, the same prompts a
+minute later, read all of it. The board's four parts and the
+coordinating model's wrote everything again.
+
+**Diagnosis.** llmd asked Claude's API to cache the prompt with one
+mark, at the end of the request. That makes one entry per whole prompt.
+Every part's prompt is the same tools and system prompt (~3500 tokens)
+followed by a different task, so the parts never shared an entry; a
+read happened only when a prompt came back identical. Entries are also
+readable only once the answer that wrote them has begun, so parts sent
+together all write.
+
+**Cause.** The cache's breakpoint was where the conversation ends, not
+where the shared part ends.
+
+**Fix.** The system prompt goes as a block with its own cache mark.
+Tools and system prompt, rendered first, become a prefix of their own:
+written once, read by every task that has them. Measured again: the
+board's parts 12237 read and 4443 written (the first one wrote the
+prefix with the board's tools), the coordinated parts 16316 read and 380
+written.
+
+On the way: agentd's end mark grew to carry the cache counts and the
+measures saw no task end at all. A recorder's mark holds 56 bytes
+(TRACE_DATA); "task 12 done, 76 tokens, 0.000595, cache 20 read 20
+written" is 61, cut, and no longer parsed. The counts are a mark of
+their own now.
+
+**Lesson.** A cache pays only where requests share a prefix, so mark
+where the shared part ends. And a format carried by a fixed-size record
+needs its length checked when it grows.

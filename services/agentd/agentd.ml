@@ -27,6 +27,9 @@
      AGENT_TASKS=3           tasks at once, offers held counted
      AGENT_LEND=all          the profiles other machines' tasks may use:
                              all, none, or names (claude,local)
+     AGENT_SERVICES=net      the typed services whose requests its tasks
+                             get as tools (none: a model call carries
+                             less; mynos-xz8z)
 
    then by what fits: a model that calls tools, that sees if the task
    needs it, with prices if its budget is money, and today's limits of
@@ -137,6 +140,14 @@ let policy () =
     | Some l -> `Only (List.map String.trim (String.split_on_char ',' (String.lowercase_ascii l))) in
   (tasks, lend)
 
+(* the typed services whose requests its tasks get as tools: none unless
+   said (mynos-xz8z: net's 17 tools were half of what every model call
+   carried; run_command's fetch and run_ocaml's Net do the same) *)
+let task_services () =
+  match List.assoc_opt "AGENT_SERVICES" (vars ()) with
+  | Some s -> List.filter (fun s -> s <> "") (List.map String.trim (String.split_on_char ',' s))
+  | None -> []
+
 let board_service () =
   match List.assoc_opt "AGENT_BOARD" (vars ()) with Some s when s <> "" -> Some s | _ -> None
 
@@ -229,7 +240,7 @@ let run j machine =
        | Some a when j.task.max_tokens > 0 ->
          let i, o = Agent.tokens a in j.task.max_tokens - i - o
        | _ -> 0 in
-     let a = Agent.create ~profile:j.task.profile ~services:[ "net" ] ~record:false
+     let a = Agent.create ~profile:j.task.profile ~services:(task_services ()) ~record:false
          ~max_tokens:j.task.max_tokens ~max_cost:j.task.max_cost
          ~yes_to_all:j.task.pre_authorized ~machine:(Machine.name ()) ~on_behalf:machine
          ~extra:(Agents.tools ~depth:j.task.depth ~left ()
@@ -238,6 +249,10 @@ let run j machine =
                      | None -> []))
          ~warn:(fun m -> add (Agents.Note m)) () in
      agent := Some a;
+     (* what each of its model calls carries before the conversation *)
+     let parts = Agent.context a in
+     log "task %d: context %d bytes, %d tools" j.jid
+       (List.fold_left (fun acc (_, n) -> acc + n) 0 parts) (List.length parts - 1);
      let emit e =
        if j.cancelled then raise Cancelled;
        match e with
@@ -256,9 +271,11 @@ let run j machine =
    | exception (Failure m | Ipc.Remote_error (_, m)) -> add (Agents.Note m); j.state <- Agents.Stopped
    | exception e -> add (Agents.Note (Printexc.to_string e)); j.state <- Agents.Stopped);
   (* what it used, however it ended: for the measures (trace measure) *)
-  let cost = match !agent with
-    | Some a -> j.tokens <- Agent.tokens a; Agent.cost a
-    | None -> 0. in
+  let cost, (read, written) = match !agent with
+    | Some a -> j.tokens <- Agent.tokens a; (Agent.cost a, Agent.cached a)
+    | None -> (0., (0, 0)) in
+  (* two marks: one has 56 bytes at most *)
+  Tracer.mark (Printf.sprintf "task %d cache %d read %d written" j.jid read written);
   Tracer.mark (Printf.sprintf "task %d %s, %d tokens, %g" j.jid (Agents.state_name j.state)
                  (fst j.tokens + snd j.tokens) cost);
   log "task %d (%s): %s" j.jid j.asker (Agents.state_name j.state)

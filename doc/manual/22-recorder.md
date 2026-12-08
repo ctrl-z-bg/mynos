@@ -347,7 +347,8 @@ How the recordings are joined:
   calls` says where each machine was put, and give or take how much.
 - **Programs mark their phases**: the agent each model call and tool,
   `agentd` each task's start and end (`task 3 for pi400: ...`, `task 3
-  done, 36 tokens, 0.00046`), whoever records. `trace measure FILE`
+  cache 20 read 20 written`, `task 3 done, 36 tokens, 0.00046`; a mark
+  has 56 bytes at most), whoever records. `trace measure FILE`
   reads them back: each machine's tasks, model calls, tokens, the
   messages and bytes between the machines, the balance of the work
   (12.13).

@@ -60,6 +60,7 @@ bring it in with `fetch -o` (chapter 9).
 | `LLM_<NAME>_TOOLS` | `yes` or `no`: the model calls tools (`yes` by default) |
 | `LLM_<NAME>_CONTEXT` | its context window, in tokens (for programs that ask; not said by default) |
 | `LLM_<NAME>_PRICE_IN`, `_PRICE_OUT` | the price of a million tokens in and out, in a currency of your choice (for programs that count costs) |
+| `LLM_<NAME>_PRICE_CACHE_READ`, `_PRICE_CACHE_WRITE` | the price of a million tokens in read from the provider's cache, and written to it (by default `_PRICE_IN`). `llmd` asks Anthropic's API to cache the prompt so far, for the next request of a conversation (a five-minute entry); for Claude Opus 5.5, for example, `4`, `20`, `0.2` and `5` dollars |
 | `LLM_<NAME>_DAY_TOKENS` | the most tokens (in and out) the profile may use a day, UTC; then its requests are refused (no limit by default) |
 | `LLM_<NAME>_DAY_COST` | the most it may cost a day, from its prices |
 | `LLM_DAY_COST` | the most all the profiles together may cost a day |
@@ -206,6 +207,7 @@ unindented lines are the model's words.
 | `-a APPROVALS` | its questions go to an approvals service, answered with `approve` (12.6) |
 | `-d` | it may hand work to other agents: tools `peers` and `delegate` (12.10) |
 | `-t FILE` | where to save the recording (`/tmp/agent.trc` by default; 12.9) |
+| `-C` | no task: what every model call would carry before the conversation, in bytes (the system prompt, each tool), and about how many tokens |
 
 ## 12.6 Confirmations
 
@@ -497,12 +499,15 @@ mynos:/$ agent -d -b 40000 Find who can read the picture /disk/plate.png and hav
 ```
 
 Each machine answers by its owner's rules, in `/disk/agent.env` (read at
-each call; both lines are optional):
+each call; every line is optional):
 
 ```
 AGENT_TASKS=3           # tasks at once (offers held count too)
 AGENT_LEND=local        # the profiles other machines' tasks may use:
                         # all (the default), none, or names: claude,local
+AGENT_SERVICES=net      # the typed services whose requests its tasks get
+                        # as tools (none by default: net's would double
+                        # what each model call carries)
 ```
 
 and then by what fits: a model that calls tools, that sees if the task
@@ -670,7 +675,9 @@ calls the tool named in brackets.
 `contract` and `board` in place of `delegate` give the other ways (the
 board's way needs `AGENT_BOARD` in each machine's `/disk/agent.env`,
 12.11). The measures come from the marks in the recording: `agentd`'s
-at each task's start and end (with the tokens and money it used), the
+at each task's start and end (with the tokens and money it used, and of
+the tokens in those read from the provider's cache and written to it:
+`(of them in the cache: 80 read, 80 written)`), the
 agent's at each model call, the bridge's at each message (with its
 bytes); a machine's tasks are added up (`of tasks`) and laid over one
 another (`busy`: time with one at least). `trace measure` reads any

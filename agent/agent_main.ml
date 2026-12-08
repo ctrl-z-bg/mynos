@@ -19,6 +19,8 @@
                                 machine's), answered with approve; also
                                 MYNOS_APPROVALS=SERVICE
      agent -t FILE ...          the recording's file (/tmp/agent.trc)
+     agent -C ...               no task: what every model call would carry
+                                (the system prompt, each tool), in bytes
 
    Tools: commands, files, OCaml programs (run_ocaml: type-checked, then
    run; build_ocaml: into a file, such as a window to start with &), the
@@ -28,7 +30,7 @@
    shows what the agent, the model service and every other process did. *)
 
 let usage () =
-  prerr_endline "usage: agent [-p PROFILE] [-s SERVICE,...] [-y] [-n TURNS] [-b TOKENS] [-c COST] [-a APPROVALS] [-d] [-B BOARD] [-t FILE] TASK...";
+  prerr_endline "usage: agent [-p PROFILE] [-s SERVICE,...] [-y] [-n TURNS] [-b TOKENS] [-c COST] [-a APPROVALS] [-d] [-B BOARD] [-t FILE] [-C] TASK...";
   exit 2
 
 let say s = print_endline s; flush stdout
@@ -64,7 +66,7 @@ let () =
   let profile = ref "" and services = ref [ "net" ] and yes = ref false
   and max_turns = ref 20 and trace_file = ref "/tmp/agent.trc"
   and max_tokens = ref 0 and max_cost = ref 0.
-  and others = ref false
+  and others = ref false and context = ref false
   and board = ref (Option.value (Sys.getenv_opt "MYNOS_BOARD") ~default:"")
   and approvals = ref (Option.value (Sys.getenv_opt "MYNOS_APPROVALS") ~default:"") in
   let rec args = function
@@ -85,10 +87,11 @@ let () =
     | "-d" :: rest -> others := true; args rest
     | "-B" :: b :: rest -> board := b; args rest
     | "-t" :: f :: rest -> trace_file := f; args rest
+    | "-C" :: rest -> context := true; args rest
     | w :: _ when String.length w > 1 && w.[0] = '-' -> usage ()
     | words -> words in
   let task = String.concat " " (args (List.tl (Array.to_list Sys.argv))) in
-  if String.trim task = "" then usage ();
+  if String.trim task = "" && not !context then usage ();
   (* what is handed on comes out of the task's budget *)
   let agent = ref None in
   let left () = match !agent with
@@ -101,6 +104,12 @@ let () =
                   @ (if !board <> "" then Board.tools ~service:!board ~left () else []))
           ~warn:(fun m -> prerr_endline ("agent: " ^ m)) () with
   | exception Failure m -> prerr_endline ("agent: " ^ m); exit 1
+  | a when !context ->
+    let parts = Agent.context a in
+    List.iter (fun (name, n) -> say (Printf.sprintf "%6d  %s" n name)) parts;
+    let total = List.fold_left (fun acc (_, n) -> acc + n) 0 parts in
+    say (Printf.sprintf "%6d  in all, %d tools: about %d tokens a model call, before the \
+                         conversation" total (List.length parts - 1) (total / 4))
   | a ->
     agent := Some a;
     let confirm =
