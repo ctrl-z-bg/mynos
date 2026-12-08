@@ -4,18 +4,22 @@
    (programs, the other built-ins) goes through the hooks below: the tests
    (tests/sh) run this on the host, next to dash.
 
-   There is no fork: ( ), $(...) and the parts of a pipe run here, the
-   shell's state put back after them; a pipe's parts one after the other,
-   through a file. *)
+   There is no fork: ( ) and $(...) run here, the shell's state put back
+   after them. So do the parts of a pipe, one after the other, through a
+   file, unless the hook [parallel] runs them side by side. *)
 
 open Syntax
 
 (* ---- where input comes from and output goes ---- *)
 
 type reader = { path : string; text : string Lazy.t; mutable pos : int }
-type input = Console | File of reader
+(* a pipe: [rest], read and not used yet, given back ([back]) before a
+   program reads on; [fill] waits for more ("": the end) *)
+type stream = { pipe : string; mutable rest : string; fill : unit -> string; back : string -> unit }
+type input = Console | File of reader | Stream of stream
 type output = Out | Err | Path of file             (* the shell's own 1 and 2, or a file *)
-and file = { name : string; mutable ch : out_channel option }
+and file = { name : string; mutable ch : out_channel option;
+             live : bool }                         (* a pipe: someone reads as we write *)
 type io = { inp : input; out : output; err : output }
 
 let default = { inp = Console; out = Out; err = Err }
@@ -34,7 +38,26 @@ let channel = function
 let settle = function
   | Out -> flush stdout
   | Err -> flush stderr
-  | Path f -> Option.iter close_out f.ch; f.ch <- None
+  | Path f ->
+    let c = f.ch in
+    f.ch <- None;
+    Option.iter (fun c -> try close_out c with e -> close_out_noerr c; raise e) c
+(* after each command of the shell's: what it wrote is seen at once *)
+let said = function
+  | Out -> flush stdout
+  | Err -> flush stderr
+  | Path { live = true; ch = Some c; _ } -> flush c
+  | Path _ -> ()
+
+(* all that is left to read *)
+let rest_of_stream s =
+  let b = Buffer.create 4096 in
+  Buffer.add_string b s.rest; s.rest <- "";
+  let rec go () = match s.fill () with "" -> () | t -> Buffer.add_string b t; go () in
+  go (); Buffer.contents b
+
+(* where a script's input comes from: a file or a pipe given to this sh *)
+let base = ref default
 let settle_io io = settle io.out; settle io.err
 
 (* ---- the shell's state ---- *)
@@ -56,18 +79,23 @@ type hooks = {
   mutable builtin : string -> (string list -> io -> int) option;
   (* a pipe, or commands after &, as one process: Some status if taken *)
   mutable job : background:bool -> string -> io -> int option;
+  (* a pipe's commands side by side: its status *)
+  mutable parallel : (io -> pipeline -> int) option;
   mutable between : unit -> unit;             (* at each turn of a loop: Ctrl-C *)
   mutable line : unit -> string option;       (* read, from the shell's own input *)
   mutable temp : unit -> string;
+  mutable null : string;                      (* what /dev/null is *)
   mutable dollar : unit -> int;               (* $$ *)
 }
 let hooks = {
   program = (fun ~background:_ _ _ _ -> 127);
   builtin = (fun _ -> None);
   job = (fun ~background:_ _ _ -> None);
+  parallel = None;
   between = ignore;
   line = (fun () -> In_channel.input_line stdin);
   temp = (fun () -> Filename.temp_file "sh" "");
+  null = "/dev/null";
   dollar = (fun () -> 0);
 }
 
@@ -456,6 +484,16 @@ let printf out fmt args =
   again ();
   !status
 
+(* the files made for a << of a program only started (a pipe's): they go
+   when it has ended *)
+let later : string list option ref = ref None
+(* a pipe's commands are started, not waited for: each one's pid goes there.
+   Not those of a $(...) among its words *)
+let starting : (int -> unit) option ref = ref None
+
+(* the status of the last $(...): that of X=$(...) *)
+let substituted = ref None
+
 (* ---- words ---- *)
 
 let special_builtins = [ ":"; "."; "break"; "continue"; "eval"; "exit"; "export"; "readonly"; "return";
@@ -571,10 +609,13 @@ and expand io w =
 (* $(...): what it writes, without the newlines at its end *)
 and substitute io p =
   let f = hooks.temp () in
-  Fun.protect ~finally:(fun () -> try Sys.remove f with Sys_error _ -> ()) (fun () ->
+  let s = !starting and l = !later in
+  starting := None; later := None;
+  Fun.protect ~finally:(fun () -> starting := s; later := l; try Sys.remove f with Sys_error _ -> ()) (fun () ->
       Out_channel.with_open_bin f ignore;
-      let o = { name = f; ch = None } in
+      let o = { name = f; ch = None; live = false } in
       last_status := subshell { io with out = Path o } p;
+      substituted := Some !last_status;
       settle (Path o);
       let s = In_channel.with_open_bin f In_channel.input_all in
       let n = ref (String.length s) in
@@ -596,7 +637,8 @@ and subshell io p =
 
 (* ---- commands ---- *)
 
-and exec io p = List.iter (item io) p
+(* (nothing to do succeeds; else $? is the last command's until one ends) *)
+and exec io p = if p = [] then last_status := 0 else List.iter (item io) p
 
 and item io it =
   if it.background then begin
@@ -629,9 +671,10 @@ and pipeline io p =
   let n = match p.commands with
     | [ c ] -> command io c
     | cs ->
-      match hooks.job ~background:false p.text io with
-      | Some n -> n
-      | None ->
+      match hooks.job ~background:false p.text io, hooks.parallel with
+      | Some n, _ -> n
+      | None, Some f -> f io p
+      | None, None ->
         let count = List.length cs in
         let files = List.init (count - 1) (fun _ -> hooks.temp ()) in
         Fun.protect ~finally:(fun () -> List.iter (fun f -> try Sys.remove f with Sys_error _ -> ()) files)
@@ -643,22 +686,26 @@ and pipeline io p =
                    end in
                  let out = if i = count - 1 then io.out else begin
                      let f = List.nth files i in
-                     Out_channel.with_open_bin f ignore; Path { name = f; ch = None }
+                     Out_channel.with_open_bin f ignore; Path { name = f; ch = None; live = false }
                    end in
                  let io = { io with inp = from; out } in
-                 last_status := isolated (fun () ->
-                     match command io c with
-                     | n -> n
-                     | exception Exit n -> n
-                     | exception Return n -> n
-                     | exception Fatal e -> say_error io e; 2);
+                 last_status := part io c;
                  settle out) cs;
              !last_status) in
   if p.negated then (if n = 0 then 1 else 0) else n
 
+(* one of a pipe's commands, here *)
+and part io c =
+  isolated (fun () ->
+      match command io c with
+      | n -> n
+      | exception Exit n -> n
+      | exception Return n -> n
+      | exception Fatal e -> say_error io e; 2)
+
 and condition io p =
   incr conditions;
-  Fun.protect ~finally:(fun () -> decr conditions) (fun () -> last_status := 0; exec io p; !last_status = 0)
+  Fun.protect ~finally:(fun () -> decr conditions) (fun () -> exec io p; !last_status = 0)
 
 (* a loop's body: false, the loop ends *)
 and turn io body =
@@ -672,13 +719,13 @@ and command ?(background = false) io c =
   match c with
   | Simple (assigns, words, redirs) -> simple ~background io assigns words redirs
   | Redirected (c, r) -> redirected io r (fun io -> command io c)
-  | Group p -> last_status := 0; exec io p; !last_status
+  | Group p -> exec io p; !last_status
   | Subshell p -> let n = subshell io p in settle_io io; n
   | Function (n, c, t) -> Hashtbl.replace functions n (c, t); 0
   | If (branches, otherwise) ->
     let rec go = function
-      | [] -> last_status := 0; exec io otherwise; !last_status
-      | (c, b) :: more -> if condition io c then (last_status := 0; exec io b; !last_status) else go more in
+      | [] -> exec io otherwise; !last_status
+      | (c, b) :: more -> if condition io c then (exec io b; !last_status) else go more in
     go branches
   | While (until, c, b) ->
     let n = ref 0 in
@@ -696,23 +743,22 @@ and command ?(background = false) io c =
     let l = match words with
       | None -> arguments ()
       | Some ws -> List.concat_map (expand io) ws in
-    last_status := 0;
     let rec go = function
       | [] -> !last_status
       | x :: more -> set v x; if turn io b then go more else 0 in
-    go l
+    if l = [] then 0 else go l
   | Case (w, choices) ->
     let v = text io (tilde w) in
     (match List.find_opt (fun (ps, _) -> List.exists (fun p -> matches (pattern (pieces io p)) v) ps) choices with
      | None -> 0
-     | Some (_, p) -> last_status := 0; exec io p; !last_status)
+     | Some (_, p) -> exec io p; !last_status)
 
 (* f with the redirections; 1 if one fails *)
 and redirected io redirs f =
   let opened = ref [] in
   let file name append =
     if not append then Out_channel.with_open_bin name ignore;
-    let o = Path { name; ch = None } in
+    let o = Path { name; ch = None; live = false } in
     opened := o :: !opened; o in
   let one_name io w = match expand io w with [ s ] -> s | l -> String.concat " " l in
   let here = ref [] in
@@ -724,7 +770,7 @@ and redirected io redirs f =
     | From w ->
       let path = one_name io w in
       if r.fd <> 0 then fail "%d<: only 0" r.fd;
-      if path = "/dev/null" then { io with inp = File { path = ""; text = lazy ""; pos = 0 } }
+      if path = "/dev/null" then { io with inp = File { path = hooks.null; text = lazy ""; pos = 0 } }
       else begin
         if not (Sys.file_exists path) then fail "%s: no such file" path;
         { io with inp = File { path; text = lazy (In_channel.with_open_bin path In_channel.input_all); pos = 0 } }
@@ -737,10 +783,10 @@ and redirected io redirs f =
       { io with inp = File { path = f; text = lazy t; pos = 0 } }
     | To w ->
       let path = one_name io w in
-      if path = "/dev/null" then begin
-        let f = hooks.temp () in here := f :: !here; output (file f false)
-      end else output (file path false)
-    | Append w -> output (file (one_name io w) true)
+      if path = "/dev/null" then output (file hooks.null true) else output (file path false)
+    | Append w ->
+      let path = one_name io w in
+      output (file (if path = "/dev/null" then hooks.null else path) true)
     | Same w ->
       match r.fd, text io w with
       | 1, "2" -> settle_io io; { io with out = io.err }
@@ -750,14 +796,15 @@ and redirected io redirs f =
   Fun.protect
     ~finally:(fun () ->
         List.iter (fun o -> try settle o with Sys_error _ -> ()) !opened;
-        List.iter (fun f -> try Sys.remove f with Sys_error _ -> ()) !here)
+        match !later with
+        | Some l -> later := Some (!here @ l)
+        | None -> List.iter (fun f -> try Sys.remove f with Sys_error _ -> ()) !here)
     (fun () ->
        match List.fold_left apply io redirs with
        | io -> f io
        | exception (Failure_ e | Sys_error e) -> say_error io e; 1)
 
 and simple ~background io assigns words redirs =
-  (match words with [] -> last_status := 0 | _ -> ());
   let args = List.concat_map (expand io) words in
   let values () = List.map (fun (k, w) -> (k, text io (tilde w))) assigns in
   let trace values args =
@@ -770,8 +817,9 @@ and simple ~background io assigns words redirs =
   | [] ->
     (* one by one: each sees those before it. The status: a $(...)'s *)
     let run _ =
+      substituted := None;
       List.iter (fun (k, w) -> let v = text io (tilde w) in trace [ (k, v) ] []; set k v) assigns;
-      !last_status in
+      Option.value !substituted ~default:0 in
     if redirs = [] then run io else redirected io redirs run
   | name :: rest ->
     let values = values () in
@@ -791,9 +839,10 @@ and simple ~background io assigns words redirs =
         match Hashtbl.find_opt functions name with
         | Some (c, _) -> with_values (fun () -> call io name c rest)
         | None ->
-          if List.mem name language_builtins then with_values (fun () -> language io name rest)
+          if List.mem name language_builtins then
+            with_values (fun () -> let n = language io name rest in said io.out; n)
           else match hooks.builtin name with
-            | Some f when not background -> with_values (fun () -> f rest io)
+            | Some f when not background -> with_values (fun () -> let n = f rest io in said io.out; n)
             | _ -> settle_io io; hooks.program ~background args values io
       with
       | Failure_ e | Sys_error e -> say_error io e; 1 in
@@ -846,7 +895,7 @@ and language io name args =
   | "continue" -> raise (Continue (count name))
   | "return" -> raise (Return (status_of name))
   | "exit" -> raise (Exit (status_of name))
-  | "eval" -> last_status := 0; exec io (parse (String.concat " " args)); !last_status
+  | "eval" -> exec io (parse (String.concat " " args)); !last_status
   | "command" ->
     (match args with
      | [] -> 0
@@ -915,7 +964,6 @@ and language io name args =
        let saved = !positional in
        if l <> [] then positional := Array.of_list (f :: l);
        Fun.protect ~finally:(fun () -> if l <> [] then positional := saved) (fun () ->
-           last_status := 0;
            match exec io (parse t) with () -> !last_status | exception Return n -> n))
   | "read" -> read io args
   | _ -> 127
@@ -927,6 +975,17 @@ and read io args =
   let whole = ref true in                     (* the line had its newline *)
   let line () = match io.inp with
     | Console -> flush stdout; hooks.line ()
+    | Stream s ->
+      let rec go from = match String.index_from_opt s.rest from '\n' with
+        | Some j ->
+          let l = String.sub s.rest 0 j in
+          s.rest <- String.sub s.rest (j + 1) (String.length s.rest - j - 1); Some l
+        | None ->
+          let n = String.length s.rest in
+          match s.fill () with
+          | "" -> if n = 0 then None else (let l = s.rest in s.rest <- ""; whole := false; Some l)
+          | t -> s.rest <- s.rest ^ t; go n in
+      go 0
     | File r ->
       let t = Lazy.force r.text in
       let n = String.length t in
@@ -976,7 +1035,8 @@ and read io args =
 (* ---- a whole text ---- *)
 
 (* run it; its errors said. Exit is the caller's *)
-let run ?(io = default) t =
+let run t =
+  let io = !base in
   match parse t with
   | exception (Syntax e | Incomplete e as x) ->
     say_error io (match x with Incomplete _ -> "the end comes inside " ^ e | _ -> e);

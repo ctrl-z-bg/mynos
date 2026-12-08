@@ -821,17 +821,21 @@ sec_script() {
 # sh's language (mynos-luje): the scripts of tests/sh run inside MyNOS, what
 # they write next to dash's (tests/sh/run.sh does it on the host, with
 # programs MyNOS has not); then at the prompt: an if over several lines, a
-# function in a pipe, Ctrl-C in a loop that runs no program
+# function in a pipe, Ctrl-C in a loop that runs no program; pipes whose
+# commands run at the same time (mynos-nxzl): what comes as it comes, one
+# that has read enough ends those before it, 300 KB through three; and a
+# program stopped before it takes tmpfs's answer, /tmp read by others
 script_ok=
 if [ -f system/ramdisk.dsk ] && [ -f tests/fat/fat16.img ] && command -v dash >/dev/null; then
     : > "$tmp/logs"
     w=$tmp/script sdisk=tests/fat/run-script.img
     mkdir -p "$w"; cp tests/fat/fat16.img $sdisk
-    for n in control words subst functions; do
+    for n in control words subst functions status; do
         cp "tests/sh/scripts/$n.sh" "$w/"
         (cd "$w" && HOME=/disk dash "$n.sh" A "B C" > "$n.want" 2>/dev/null; echo "status $?" >> "$n.want")
         tools/in-container.sh dev mcopy -i $sdisk "tests/sh/scripts/$n.sh" "::/$n.sh"
     done
+    tools/in-container.sh dev mcopy -i $sdisk tests/sh/pipes.sh tests/ipc/late.byte ::/
     MEM=256 DISK=$sdisk tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         system/ramdisk.dsk \
@@ -848,26 +852,33 @@ if [ -f system/ramdisk.dsk ] && [ -f tests/fat/fat16.img ] && command -v dash >/
     upto_s 'MyNOS sh. help'
     sk 'while [ ! -f /disk/words.sh ]; do sleep 1; done; cd /tmp\n'
     sk 'for f in /disk/*.sh; do cat $f > /tmp/${f##*/}; done; echo copied-$?\n'; upto_s '^copied-'
-    for n in control words subst functions; do
+    for n in control words subst functions status; do
         sk "echo begin-$n; sh $n.sh A \"B C\" 2> /tmp/e; echo status \$?; echo end-$n\\n"; upto_s "^end-$n"
     done
     sk 'if true\n'; sk 'then echo multi-$((6 * 7))\n'; sk 'fi\n'
     sk 'f() { echo "f-got-$1"; return 3; }\n'; sk 'f x | cat; f y; echo "st-$?"\n'; upto_s '^st-'
     sk 'while true; do N=1; done\n'; sleep $((2 * slow)); sk '{ctrl-c}'; sk 'echo loop-$?\n'; upto_s '^loop-'
+    sk 'sh /disk/pipes.sh\n'; upto_s '^pipes-end'
+    sk 'log -f | while read l; do echo "seen-$l"; done\n'; upto_s '^seen-.*tmpfs'; sk '{ctrl-c}'
+    sk 'echo follow-$?\n'; upto_s '^follow-'
     printf 'quit\n' | socat - "UNIX-CONNECT:$tmp/mon-s" >/dev/null || true
     wait $qemu || true
     python3 - "$tmp/logs" "$w" <<'PY' && script_ok=yes
 import difflib, re, sys
 s = open(sys.argv[1], "rb").read().decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n")
 bad = 0
-for n in ("control", "words", "subst", "functions"):
+for n in ("control", "words", "subst", "functions", "status"):
     i = s.index("\nbegin-%s\n" % n) + len(n) + 8
     got = [l for l in s[i:s.index("\nend-%s" % n, i)].split("\n")
            if not re.match(r"process \d+ |\w+d: ", l)]
     want = open("%s/%s.want" % (sys.argv[2], n)).read().rstrip("\n").split("\n")
     for l in difflib.unified_diff(want, got, "dash", "MyNOS: " + n, lineterm="", n=0): bad = 1; print(l)
 assert not bad
-for l in ("multi-42", "f-got-x", "f-got-y", "st-3", "loop-130"): assert "\n%s\n" % l in s, l
+for l in ("multi-42", "f-got-x", "f-got-y", "st-3", "loop-130", "follow-130",
+          "pipe: two lines, the first before the second was written", "pipe: enough read: 141 or so",
+          "pipe: 300000 bytes", "pipe: first a, then b c", "pipe: status 0 1 127 0", "pipe: long 300000 2 it's two", "pipe: after it 0",
+          "tmp-answers",
+          "late: answered", "left: 0"): assert "\n%s\n" % l in s, l
 PY
     cat "$tmp/logs" >> "$part"
     rm -f $sdisk
@@ -1365,7 +1376,9 @@ sec_ipc_pair() {
 # graphical session; B is refused A's screen as a viewer, opens a red
 # window there (MYNOS_DISPLAY=a/display), which A sees, types into, sees
 # turn partly green, and sees go when B's program ends. Lines
-# "ipcwin: ..." (tests/ipc/wintest.ml)
+# "ipcwin: ..." (tests/ipc/wintest.ml). Then the agents of both machines
+# given the same task in three ways, recorded together and measured
+# (mynos-hhmr.14): lines "ipcagents: ..."
 nt=$(ls -t tmp/packages/packages/nettools-*.tar 2>/dev/null | head -1)
 if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
        && [ -f tests/fat/fat16.img ]; then
@@ -1375,8 +1388,24 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     # phase 3 (mynos-3vfk.4): whoami and approvals for b only, clipboard
     # for a machine c, which b is not
     # mynos-hhmr.13: A's recorder (traced) for b
-    printf 'fatfs read-only\ndisplay windows\nwhoami full b\napprovals full b\nclipboard full c\ntrace full b\n' \
+    # mynos-hhmr.14: A's agent for b, B's board for a
+    printf 'fatfs read-only\ndisplay windows\nwhoami full b\napprovals full b\nclipboard full c\ntrace full b\nagent full b\n' \
         > "$w/a/exports"
+    printf 'board full a\n' > "$w/b/exports"
+    # the agents' model: a fake one on each machine (tests/ipc/fakellm.ml;
+    # the segment has no way out to the host's), 2 s an answer; their rules
+    # without the board, and with it (A takes from B's)
+    printf 'LLM_DEFAULT=fake\nLLM_FAKE_API=anthropic\nLLM_FAKE_MODEL=fake-claude\nLLM_FAKE_KEY=k\nLLM_FAKE_URL=http://127.0.0.1:8090/v1\nLLM_FAKE_PRICE_IN=5\nLLM_FAKE_PRICE_OUT=25\n' \
+        > "$w/llm.env"
+    printf 'AGENT_TASKS=3\nAGENT_LEND=all\n' > "$w/agent.env"
+    cp "$w/agent.env" "$w/plain.env"
+    # a model that coordinates (mynos-hhmr.15): the fake one's steps, four
+    # parts handed on in one answer without waiting, then their results
+    p='{"machine": "%s", "task": "[read_file] /disk/ipc/name", "budget": "5000", "wait": "no"}'
+    printf "[delegate] $p && [delegate] $p && [delegate] $p && [delegate] $p ;; [results] {}\n" \
+        here a here a > "$w/plan.txt"
+    printf 'AGENT_TASKS=3\nAGENT_LEND=all\nAGENT_BOARD=b/board\n' > "$w/a-board.env"
+    printf 'AGENT_TASKS=3\nAGENT_LEND=all\nAGENT_BOARD=board\n' > "$w/b-board.env"
     printf '%s\n' '/disk/wintest.byte look c03020 10000 300' '/disk/wintest.byte key' \
         '/disk/wintest.byte look 20c030 1000 120' '/disk/wintest.byte look c03020 0 120' \
         > "$w/wincheck.sh"
@@ -1388,7 +1417,7 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     printf '10.0.9.1/24\n' > "$w/a.address"; printf '10.0.9.2/24\n' > "$w/b.address"
     for m in a b; do
         cp tests/fat/fat16.img "$w/$m.img"
-        tools/in-container.sh dev sh -c "mmd -i $w/$m.img ::/ipc && mcopy -i $w/$m.img $w/$m/* ::/ipc/ && mcopy -i $w/$m.img $w/pkg/nettools.byte ::/nettools.byte && mcopy -i $w/$m.img tests/ipc/ipctest.byte ::/ipctest.byte && mcopy -i $w/$m.img tests/ipc/wintest.byte ::/wintest.byte && mcopy -i $w/$m.img tests/ipc/whotest.byte ::/whotest.byte && mcopy -i $w/$m.img tests/ipc/tracetest.byte ::/tracetest.byte && mcopy -i $w/$m.img $w/wincheck.sh ::/wincheck.sh && mcopy -i $w/$m.img $w/$m.address ::/address"
+        tools/in-container.sh dev sh -c "mmd -i $w/$m.img ::/ipc && mcopy -i $w/$m.img $w/$m/* ::/ipc/ && mcopy -i $w/$m.img $w/pkg/nettools.byte ::/nettools.byte && mcopy -i $w/$m.img tests/ipc/ipctest.byte ::/ipctest.byte && mcopy -i $w/$m.img tests/ipc/wintest.byte ::/wintest.byte && mcopy -i $w/$m.img tests/ipc/whotest.byte ::/whotest.byte && mcopy -i $w/$m.img tests/ipc/tracetest.byte ::/tracetest.byte && mcopy -i $w/$m.img $w/wincheck.sh ::/wincheck.sh && mcopy -i $w/$m.img $w/$m.address ::/address && mcopy -i $w/$m.img tests/ipc/fakellm.byte ::/fakellm.byte && mcopy -i $w/$m.img $w/llm.env $w/agent.env $w/plain.env $w/plan.txt ::/ && mcopy -i $w/$m.img $w/$m-board.env ::/board.env"
     done
     seg=230.0.0.1:47631
     qpids=
@@ -1439,7 +1468,70 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     tk b 'trace -m a -o /disk/m.trace /disk/tracetest.byte a list\n'
     upto b 120 '^recording: /disk/m.trace'
     tk b 'trace json /disk/m.trace /disk/m.json\n'; upto b 60 'm.json: open it'
-    tk b 'trace calls /disk/m.trace\n'; sleep $((5 * slow))
+    # lines of M's console matching PATTERN
+    count_on() { tr -d '\r' < "$tmp/logipc-$1" | grep -acE "$2"; }
+    # (trace calls, waited for to its end: keys typed while a machine's
+    # console is busy printing may be lost, on a loaded host)
+    n0=$(count_on b '^== 2 machines')
+    tk b 'trace calls /disk/m.trace\n'; i=0
+    while [ $i -lt $((60 * slow)) ] && [ "$(count_on b '^== 2 machines')" -le "$n0" ]; do
+        sleep 1; i=$((i + 1))
+    done
+    # the same task in three ways (mynos-hhmr.14): 4 parts, each a file
+    # read by a machine's agent (its model 2 s an answer, twice), given by
+    # B's agentbench to here (B) and A in turn, by a contract net, and on
+    # B's board; each recorded with A (trace -m a) and measured. Then a
+    # machine's agent falls (A's, killed once it runs a part): the board
+    # gives its part to B when its lease runs out; delegation loses it
+    # M COMMAND READY: the command typed on M, then one more line READY
+    # waited for; typed again once if it does not come
+    start_on() {
+        s0=$(count_on "$1" "$3")
+        for try in 1 2; do
+            tk "$1" "$2"; i=0
+            while [ $i -lt $((30 * slow)) ] && [ "$(count_on "$1" "$3")" -le "$s0" ]; do
+                sleep 1; i=$((i + 1))
+            done
+            [ "$(count_on "$1" "$3")" -gt "$s0" ] && return 0
+        done
+        return 0
+    }
+    for m in a b; do start_on $m '/disk/fakellm.byte 8090 2 &\n' 'fakellm: listening'; done
+    for m in a b; do start_on $m 'agentd.byte &\n' 'agentd: service agent'; done
+    start_on b 'boardd.byte &\n' 'boardd: service board'
+    tk b '/disk/nettools.byte ipc import a agent\n'; upto b 30 '^a/agent$'
+    # (A's link to B is its own: to B's sshd)
+    start_on b '/disk/nettools.byte sshd &\n' 'sshd: listening'
+    tk a '/disk/nettools.byte ipc import b board\n'; upto a 30 '^b/board$'
+    bench() {   # FILE WAY [TASK]: B gives the task, recorded with A, measured
+        tk b "trace -m a -o /disk/$1.trace agentbench.byte -m here,a $2 ${3:-[read_file] /disk/ipc/name}\\n"
+        upto b 240 "^recording: /disk/$1\\.trace"
+        tk b "trace measure /disk/$1.trace\\n"; upto b 60 "^balance: .*|^between the machines: .*"
+        sleep $((2 * slow))
+    }
+    bench d delegate; bench c contract; bench n model @/disk/plan.txt
+    for m in a b; do start_on $m 'cp /disk/board.env /disk/agent.env; echo rules-board\n' 'rules-board$'; done
+    bench o board
+    # A's agent falls while it runs a part from the board (once its log
+    # has one more task than before)
+    tasks_on_a() { tr -d '\r' < "$tmp/logipc-a" | grep -acE "$1"; }
+    new_task() {   # PATTERN: within 60 s, a's agentd starts one more task
+        n0=$(tasks_on_a "$1"); i=0
+        while [ $i -lt $((60 * slow)) ] && [ "$(tasks_on_a "$1")" -le "$n0" ]; do
+            sleep 1; i=$((i + 1))
+        done
+    }
+    tk b "trace -m a -o /disk/f.trace agentbench.byte board [read_file] /disk/ipc/name\\n"
+    new_task 'agentd: task [0-9]+, for board #'; tk a 'kill agent\n'
+    upto b 240 '^recording: /disk/f\.trace'
+    tk b 'trace measure /disk/f.trace\n'; upto b 60 '^balance: '; sleep $((2 * slow))
+    # and while it runs a part delegated
+    for m in a b; do start_on $m 'cp /disk/plain.env /disk/agent.env; echo rules-plain\n' 'rules-plain$'; done
+    start_on a 'agentd.byte &\n' 'agentd: service agent'
+    tk b "trace -m a -o /disk/g.trace agentbench.byte -m here,a delegate [read_file] /disk/ipc/name\\n"
+    new_task 'agentd: task [0-9]+, for b '; tk a 'kill agent\n'
+    upto b 240 '^recording: /disk/g\.trace'
+    tk b 'trace measure /disk/g.trace\n'; upto b 60 '^balance: |^between the machines: '; sleep $((2 * slow))
     # phase 3: who calls, as A's services see B (whoami, approvalsd), and
     # an export for another machine refused
     tk a '/disk/whotest.byte serve &\n'; sleep 2
@@ -1460,12 +1552,15 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     tr -d '\r' < "$tmp/logipc-b" | grep -ao 'ipctest: .*' | sed 's/^ipctest:/ipcpair:/' >> "$part"
     tr -d '\r' < "$tmp/logipc-b" | grep -ao 'whotest: .*' | sed 's/^whotest:/ipcwho:/' >> "$part"
     if [ -n "${KEEP:-}" ]; then
-        tools/in-container.sh dev sh -c "mcopy -n -i $w/b.img ::/m.trace ::/m.json $w/" &&
-            cp "$w/m.trace" "$w/m.json" "$tmp/" 2>/dev/null || true
+        tools/in-container.sh dev sh -c "mcopy -n -i $w/b.img ::/m.trace ::/m.json ::/d.trace ::/c.trace ::/o.trace ::/f.trace ::/g.trace ::/n.trace $w/" ;
+            cp "$w"/*.trace "$w/m.json" "$tmp/" 2>/dev/null || true
     fi
     tr -d '\r' < "$tmp/logipc-b" | grep -ao 'tracetest: .*' | sed 's/^tracetest:/ipctrace:/' >> "$part"
-    tr -d '\r' < "$tmp/logipc-b" | grep -aoE '^(recording: /disk/m\.trace|/disk/m\.json: |== ).*' |
+    tr -d '\r' < "$tmp/logipc-b" | grep -aoE '^(recording: /disk/m\.trace|/disk/m\.json: |== [ab0-9]).*' |
         sed 's/^/ipctrace: /' >> "$part"
+    tr -d '\r' < "$tmp/logipc-b" |
+        grep -aoE '^(agentbench: |== measures|tasks: |between the machines: |balance: |[ab]: [0-9]+ task|task [0-9]+ on |recording: /disk/[dcnofg]\.trace).*' |
+        sed 's/^/ipcagents: /' >> "$part"
     cat "$tmp/logipc-b" "$tmp/logipc-a" | tr -d '\r' | grep -ao 'wintest: .*' |
         sed 's/^wintest:/ipcwin:/' >> "$part"
     { grep -aq 'ipcpair: done' "$part" && grep -aq 'ipcwin: ok gone' "$part"; } ||
@@ -2680,6 +2775,35 @@ PY
     fi
     expect "ipctrace: /disk/m.json: open it in ui.perfetto.dev" # for Perfetto
     expect "ipctrace: == a: "                          # trace calls: A's part, placed
+    # the same task in three ways, measured (mynos-hhmr.14), and a model
+    # that coordinates (mynos-hhmr.15)
+    expect "ipcagents: agentbench: delegate, 4 parts"
+    expect "ipcagents: agentbench: contract, 4 parts"
+    expect "ipcagents: agentbench: board, 4 parts"
+    expect "ipcagents: agentbench: model, 1 parts"
+    # the first line matching PATTERN after the Nth "agentbench: WAY," one
+    bench_line() {
+        awk -v way="ipcagents: agentbench: $1," -v n="$2" -v pat="$3" \
+            'index($0, way) == 1 { k++ } k == n && $0 ~ pat { print; exit }' "$log"
+    }
+    okif() { if [ -n "$1" ]; then echo "ok    $2"; else echo "FAIL  $2"; fail=1; fi; }
+    okif "$([ "$(grep -ac 'ipcagents: agentbench: 4 done, 0 failed' "$log")" -ge 5 ] && echo y)" \
+        "ipcagents: every part done in each way, and when A's agent fell"
+    okif "$(bench_line delegate 1 '4 done, 0 failed, in [0-9.]+ s; a 2, b 2')" \
+        "ipcagents: delegation, two parts on each machine"
+    okif "$(bench_line contract 1 '4 done, 0 failed, in [0-9.]+ s; a 2, b 2')" \
+        "ipcagents: the contract net spreads parts called for together"
+    okif "$([ "$(grep -ac 'ipcagents: == measures: ' "$log")" -ge 6 ] &&
+            grep -aqE 'ipcagents: between the machines: [1-9][0-9]* messages, [1-9][0-9]* bytes' "$log" &&
+            grep -aqE 'ipcagents: a: [1-9][0-9]* task\(s\) \([1-9]' "$log" && echo y)" \
+        "ipcagents: trace measure, the tasks on both machines and the messages between them"
+    okif "$(bench_line delegate 2 'handed to here instead')" \
+        "ipcagents: delegation gives a fallen machine's parts to another"
+    okif "$(bench_line model 1 '1 done, 0 failed')" \
+        "ipcagents: a model hands parts on without waiting, then has their results"
+    okif "$([ -n "$(bench_line model 1 '^ipcagents: a: 2 task')" ] &&
+            bench_line model 1 '== measures: ' | awk '{ if ($4 + 0 < 12) print "y" }')" \
+        "ipcagents: the model's parts ran at once, two on each machine"
     expect "ipcwin: ok peek refused"                   # display exported for windows only
     expect "ipcwin: ok window"                         # B's window, on A's screen
     expect "ipcwin: ok seen c03020"                    #   seen there, red

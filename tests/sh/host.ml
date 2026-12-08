@@ -18,7 +18,8 @@ let () =
               output_string c (String.sub t r.pos (String.length t - r.pos)));
           r.pos <- String.length t;
           let fd = Unix.openfile f [ O_RDONLY ] 0 in
-          Sys.remove f; fd in
+          Sys.remove f; fd
+        | Stream _ -> assert false in
       let out = fd_out io.out and err = fd_out io.err in
       let env = Hashtbl.fold (fun k v l -> if List.mem_assoc k env then l else (k, v) :: l) vars env in
       let env = Array.of_list (List.map (fun (k, v) -> k ^ "=" ^ v) env) in

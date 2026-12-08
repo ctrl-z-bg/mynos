@@ -2254,3 +2254,27 @@ defect, met once already from that side.
 
 **Lesson.** A lock must not be held by someone who has yet to run:
 "soon" is an assumption about the scheduler, and Ctrl-Z ended it.
+
+---
+
+## 2026-12-08 — A stopped client kept its service waiting
+
+**Symptom.** None seen: found by reading `ipc.c` while writing pipes
+(mynos-nxzl), a day after Ctrl-Z (mynos-zmy8). Then made to happen with
+`tests/ipc/late.ml`: `/tmp` answered nobody.
+
+**Diagnosis.** A send waits until its message is taken. A service answers
+with a send; its client is almost always waiting in a recv by then. One
+stopped between its request and its recv is not, and will not be until it
+is continued: the service waits for it, and every other client waits for
+the service. 300 stops of a busy client did not hit that moment; a client
+that sleeps there hits it every time.
+
+**Fix.** Stopping a process lets go whoever waits for it to take a
+message, and a send to a stopped process does not wait: the message stays
+in the channel, the client finds it when it goes on.
+
+**Lesson.** The second defect of the same kind in a day (the semaphore's
+lock, above). Stopping a process is a promise that nobody depends on its
+running soon; each place in the kernel where one thread waits for another
+to run had to be looked at, not only the one that was found first.

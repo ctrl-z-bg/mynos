@@ -281,13 +281,14 @@ let new_link ~peer ~write ~shut ~importing other =
 
 (* a message's mark, if the machine is being recorded: "bridge >pc q12.3",
    the 3rd message the importing side ([q]; [r]: the exporting side) sent
-   on channel 12 to pc; "<" received. The recordings of the two machines
-   are joined by them (module Tracing). Under wlock *)
-let count l table arrow chan =
+   on channel 12 to pc; "<" received; then the frame's bytes (since
+   nettools 1.7, for the measures: trace measure). The recordings of the
+   two machines are joined by them (module Tracing). Under wlock *)
+let count l table arrow chan size =
   let n = 1 + Option.value (Hashtbl.find_opt table chan) ~default:0 in
   Hashtbl.replace table chan n;
   let side = if (arrow = '>') = l.importing then 'q' else 'r' in
-  Tracer.mark (Printf.sprintf "bridge %c%s %c%d.%d" arrow (l.other ()) side chan n)
+  Tracer.mark (Printf.sprintf "bridge %c%s %c%d.%d %d" arrow (l.other ()) side chan n size)
 
 (* a channel ended: its counts forgotten (under wlock) *)
 let forget l chan = Hashtbl.remove l.sent chan; Hashtbl.remove l.got chan
@@ -296,13 +297,13 @@ let send_frame l kind chan payload =
   let f = String.concat "" [ u32 (5 + String.length payload);
                              String.make 1 (Char.chr kind); u32 chan; payload ] in
   locked l.wlock (fun () ->
-      if kind = k_msg then count l l.sent '>' chan
+      if kind = k_msg then count l l.sent '>' chan (String.length f)
       else if kind = k_close then forget l chan;
       l.write f)
 
 (* a frame received: counted, then handled *)
 let counted l handle kind chan payload =
-  if kind = k_msg then locked l.wlock (fun () -> count l l.got '<' chan)
+  if kind = k_msg then locked l.wlock (fun () -> count l l.got '<' chan (9 + String.length payload))
   else if kind = k_close then locked l.wlock (fun () -> forget l chan);
   handle kind chan payload
 

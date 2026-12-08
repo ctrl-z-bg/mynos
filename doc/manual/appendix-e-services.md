@@ -338,6 +338,19 @@ reused in turn), and one polymorphic handler given to `Fs.serve`. A
 removed file stays readable through the descriptors still open on it;
 `mkdir` and `rmdir` answer `invalid`.
 
+**Pipes.** `tmpfs` also makes *pipes* (`Open` with `o_creat` and
+`o_mkpipe`), for `sh`'s `a | b`. A `Read` of one waits until something is
+written, and answers `""` once no living process has it open for writing;
+a `Write` waits while it holds 64 KB, and fails (`broken_pipe`) once none
+has it open for reading. `tmpfs` keeps the channel of a request that
+waits, and answers the others meanwhile. A caller that says it knows pipes
+(`o_pipe`: `libmynos` does) gets a descriptor from 100000 on, and reads
+what there is; a program built before pipes takes one for a file, and its
+reads wait for all they ask, or the end. The shell holds both ends open
+while its programs start, and closes each when the program that uses it
+has ended: that, and not inherited descriptors, is how the end of a pipe
+is known. The name `.null` is `sh`'s `/dev/null`.
+
 ## E.8 ata: the disk driver
 
 The driver of the first ATA disk (`services/ata/ata.ml`, OCaml, a

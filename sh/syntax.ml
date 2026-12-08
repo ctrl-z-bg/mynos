@@ -40,7 +40,9 @@ and command =
   | Function of string * command * string      (* and its text *)
   | Redirected of command * redirection list
 
-and pipeline = { negated : bool; commands : command list; text : string }
+and pipeline = { negated : bool; commands : command list;
+                 texts : string list;            (* of each *)
+                 text : string }                 (* of them all *)
 
 and connector = Seq | And | Or
 
@@ -494,12 +496,14 @@ and pipeline st =
   if negated then (st.i <- st.i + 1; blanks st);
   let start = st.i in
   let rec go acc =
+    let a = st.i in
     let c = command st in
+    let t = String.sub st.s a (st.i - a) in
     blanks st;
-    if peek st = '|' && at st 1 <> '|' then (st.i <- st.i + 1; lines st; go (c :: acc))
-    else List.rev (c :: acc) in
-  let commands = go [] in
-  { negated; commands; text = String.sub st.s start (st.i - start) }
+    if peek st = '|' && at st 1 <> '|' then (st.i <- st.i + 1; lines st; go ((c, t) :: acc))
+    else List.rev ((c, t) :: acc) in
+  let commands, texts = List.split (go []) in
+  { negated; commands; texts; text = String.sub st.s start (st.i - start) }
 
 (* commands, up to the end of the text or to one of [stops], not taken *)
 and program st stops =

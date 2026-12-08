@@ -5,7 +5,8 @@
   agent sees, .5 llmd's daily limits, .6 a task's budget, .7
   confirmations as a service (approvals/1), .8 a Telegram bot, .9
   agentd and agent/1, .10 the contract net and stop everything, .11
-  tell, .12 the board, .13 the Agents window. Relies on
+  tell, .12 the board, .13 the Agents window and the recorder across
+  machines, .14 the measures, .15 what they showed. Relies on
   mynos-3vfk (typed IPC between machines; .4, the remote caller's
   identity) and mynos-o6qh (WireGuard).
 - **Date:** 2026-12-05
@@ -205,12 +206,105 @@ machine by name. Agents talking to agents is one more typed service.
   agent its model calls and tools. How it is built:
   doc/decisions/tracer.md, "Across machines".
 
-## Next, as proposed
+- **The measures** (.14, 2026-12-08): the same task given out in the
+  three ways and measured from the joined recordings. `agentbench`
+  gives a task as parts, all at once: `delegate` (to the machines named,
+  in turn: a coordinator that knows them), `contract` (each part
+  announced, the best offer accepted; called again while everyone is
+  busy) or `board` (posted, taken by whoever has room). `trace measure`
+  reads a recording back: the time from the bench's start to its end,
+  each machine's tasks (added up, and laid over each other: busy), model
+  calls, tokens and cost, the messages and bytes between the machines,
+  and the balance (the busiest machine's work against an even share:
+  1.00 even, the number of machines when one did all). For that,
+  `agentd`'s end mark carries the tokens and money a task used
+  (`Agent.cost`, new) and `ipcd`'s marks a frame's bytes (nettools 1.7).
+  Lane h runs it on two machines in QEMU, a fake model inside each
+  (`tests/ipc/fakellm.ml`, 2 s an answer: the segment has no way out to
+  the host's), 4 parts that each read a file (two model calls), 3 tasks
+  at once on each machine:
 
-- The measures that compare the three ways (delegation, contract net,
-  board) on the same task: time, cost, messages, the balance of the
-  work, what happens when a machine falls; from these recordings
-  (mynos-hhmr.14).
+  | Way | Time | Messages, bytes | Parts (a, b) | Balance |
+  |---|---|---|---|---|
+  | delegation, in turn | 5.3 s | 16, 544 | 2, 2 | 1.01 |
+  | contract net | 6.0 s | 32, 1184 | 3, 1 | 1.53 |
+  | board | 10–16 s | 50, 2781 | 2, 2 | 1.00 |
+  | board, a's agent killed | 40 s | 8, 971 | 0, 4: all done | |
+  | delegation, a's agent killed | 4.5 s | 6, 210 | 2 failed, 2 | |
+
+  What they say:
+  - **The work costs the same tokens in every way** (144, the same
+    model calls): coordination costs time and messages, not tokens,
+    while a program coordinates. A model that coordinates (`agent -d`,
+    its `delegate` and `accept_offer` tools) adds its own calls, and
+    waits for each part before the next: its parts go one after the
+    other, where the bench's go at once.
+  - **Delegation** is quickest and cheapest in messages (4 a part: the
+    task, its answer, its events until the end) and even by
+    construction; it knows nothing of a machine that falls: the parts
+    there fail ("recv: broken") and nobody gives them to another.
+  - **The contract net** asks every machine about every part (twice
+    delegation's messages: the calls, the offers, the accept, the
+    rejects). Parts called for together see the same loads, so the
+    asker's rule (cheapest, least loaded, then most free memory) sent
+    three of four to the machine with more memory free: 1.53. It also
+    found a fault: a machine's offers were counted and held in two
+    steps, so calls arriving together got more offers than
+    `AGENT_TASKS` allowed (four for three); now one step.
+  - **The board** is slowest: nobody hands anything, each agentd takes
+    one task every 2 s (its round), so parts start 2 s apart, and each
+    reads the whole board every round and renews its leases: the most
+    messages, growing with the board. But it is the one way that
+    survives a machine falling: a's part, taken before its agent was
+    killed, was open again when the lease ran out (30 s) and b took
+    it; every part done, in 40 s instead of about 10.
+
+  Not measured yet: quality (a real model's answers, at its owner's
+  cost); a machine that falls whole (here its agent is killed, the
+  machine and its recorder stay: a machine gone takes its part of the
+  recording with it); more than two machines.
+
+- **What the measures showed, done** (.15, 2026-12-08):
+  - **the board** is followed as a subscription (its changes since the
+    last version, waiting 2 s at most), not read whole every 2 s; a
+    machine takes one task at a time, then waits a second for each task
+    it runs, so that a machine with less to do, or whose news of the
+    board come later (through the bridge), takes the next;
+  - **the contract net** spreads: `Agents.best` adds to a machine's load
+    the tasks this program gave it and that have not ended, and agentd's
+    offer says its load without the offers held for the same asker (in
+    a random order when it called for parts together);
+  - **a coordinating model** hands parts on without waiting: `delegate`
+    and `accept_offer` take `wait: no`, the new tool `results` waits for
+    them; a task handed on counts its whole budget against its asker's
+    until it ends;
+  - **delegation after a fall**: `Agents.delegate_to ~instead` gives a
+    part to the next machine when its own cannot be reached or goes
+    away while it works (not when it refuses, nor when the task ends by
+    itself); agentbench's `delegate` does so.
+
+  Measured again (lane h, alone; `model`: the fake model asks for the
+  four `delegate`s in one answer, then `results`):
+
+  | Way | Time | Messages, bytes | Parts (a, b) | Balance |
+  |---|---|---|---|---|
+  | delegation, in turn | 5.2 s | 16, 544 | 2, 2 | 1.03 |
+  | contract net | 6.6 s | 26, 940 | 2, 2 | 1.01 |
+  | a model coordinates | 10.4 s | 16, 544 | 2, 2 | 1.00 |
+  | board | 8.3 s | 38, 1793 | 2, 2 | 1.00 |
+  | board, a's agent killed | 38 s | 10, 807 | 0, 4: all done | |
+  | delegation, a's agent killed | 8.6 s | 7, 276 | 0, 4: all done | |
+
+  The board went from 10–16 s and 50 messages to 8.3 s and 38; the
+  contract net from 3/1 to 2/2, with fewer messages (26: fewer calls
+  made again); delegation now finishes every part when a machine's
+  agent falls, at once, where the board waits for the lease. A model
+  coordinating costs its own calls (three, 6 s of the 10.4). The
+  board's balance still depends on the distance to it: its own machine
+  sees a new task first, and in some runs took three of four.
+- Measures still to take: with a real model (quality, and how a model
+  chooses among the ways), more than two machines, a machine that
+  falls whole.
 - Services written by agents, in a sandbox (the services a process may
   reach, its files, its memory and processor time), approved by a
   person, ending with their task (sgcd's lifecycle, mynos-p44u).
