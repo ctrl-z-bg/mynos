@@ -12,7 +12,7 @@ set: it answers the same requests (js/1) as the built-in `jsd`.
     pkg remove jsd-v8       the built-in one serves again
 
 V8 compiles the JavaScript that runs often, so heavy pages respond sooner;
-it takes more memory and disk. x86-64 only for now. MyNOS 1.1 or later.
+it takes more memory and disk. x86-64 only for now. MyNOS 2.0 or later.
 
 If it ends more than a few times in a minute, init starts the built-in
 engine in its place, and says so in the log.
