@@ -2321,3 +2321,31 @@ it took the task.
 
 **Lesson.** Who follows changes must start from the state on which it
 acted, not from the one it finds when it gets there.
+
+---
+
+## 2026-12-08 — Two programs writing to one file on /disk
+
+**Symptom.** `sh script > /disk/o.txt` kept only the shell's own lines: what
+the script's programs wrote was in neither the file nor the terminal
+(mynos-jk1q). On `/tmp` all was there.
+
+**Diagnosis.** MyNOS programs inherit no descriptors: each opens the file
+named in `MYNOS_STDOUT`, to append. `fatfs` kept a file's size and first
+cluster in each descriptor, as they were when it was opened. The shell's,
+opened first, knew nothing of what a program had appended, and its next
+line went over it.
+
+**Worse.** With an empty file each descriptor gave it a chain of its own, and
+the last to write the directory's entry won: the other's clusters were lost
+(`fsck.fat`: 5 and 18 of them after the new test). A descriptor left over a
+file that another had emptied went on writing in clusters given back, which
+may have been another file's by then.
+
+**Fix.** An open file is one record (its size, its chain), shared by all the
+descriptors on it.
+
+**Lesson.** Met only now because `sh` used to write what it had to say at the
+end. Since yesterday it writes after each command (so that a pipe's reader
+sees it at once), and the two writers alternate. Any two programs could
+always have done it.
