@@ -49,7 +49,6 @@
 #include "linux_syscalls.h"
 #include "mem/physicalmem.h"
 
-static char * default_argv[] = { "mynos", NULL };
 extern process_descriptor_t * processTable[];
 extern uint32_t numProcesses, numThreads;
 extern modinfo_t bytecode;
@@ -137,7 +136,7 @@ static int pageProt(const Elf32_Phdr * ph, int phnum, uint32_t va, int * file)
 
 process_descriptor_t * spawnProcess(process_descriptor_t * desc, 
 				    uint32_t * test_start, uint32_t test_len,
-				    char ** argv, char ** envp) {
+				    char ** argv, char ** envp, int user) {
   uint32_t * newPD;
   uint32_t * lastPT;
   uint32_t * lastButOnePT;
@@ -193,7 +192,6 @@ process_descriptor_t * spawnProcess(process_descriptor_t * desc,
 
   /* check everything before allocating anything: the image may come from a
      process (mynos_spawn) */
-  if (!argv) argv = default_argv;
   if (test_len < sizeof(Elf32_Ehdr))
     return NULL;
 
@@ -272,13 +270,12 @@ process_descriptor_t * spawnProcess(process_descriptor_t * desc,
 	elf_ex.e_phoff + elf_ex.e_phnum * sizeof(Elf32_Phdr) <=
 	elf_phdata[i].p_offset + elf_phdata[i].p_filesz)
       aux.phdr = elf_phdata[i].p_vaddr + (elf_ex.e_phoff - elf_phdata[i].p_offset);
-  if (!measureInitialStack(&stack, argv, envp) ||
+  if (!measureInitialStack(&stack, argv, envp, user) ||
       (stackPages = __OS_askPages(stack.npages, 1, 0)) == NULL)
     return(NULL);
   kbzero(stackPages, stack.npages * PAGE_SIZE);
   for (i = 0; i < stack.npages; i++) stack.page[i] = stackPages + i * PAGE_SIZE;
-  if (!fillInitialStack(&stack, ustackBottomAddr + PAGE_SIZE * USER_STACK_NPAGES,
-			argv, envp, &aux)) {
+  if (!fillInitialStack(&stack, ustackBottomAddr + PAGE_SIZE * USER_STACK_NPAGES, &aux)) {
     __OS_releasePages(stackPages, stack.npages, 1, 0);
     return(NULL);
   }

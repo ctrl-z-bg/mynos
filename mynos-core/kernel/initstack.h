@@ -37,14 +37,22 @@ struct auxinfo { vaddr_t phdr, phent, phnum, entry; };
    12% longer on four processors.) */
 struct initial_stack {
   uint32_t size, npages;
-  int argc, envc;
+  struct strings { char ** v; int user, count; } from[2];   /* argv, envp */
   char * page[INITIAL_STACK_NPAGES];
 };
 
-/* 1, or 0 if it does not fit */
-int measureInitialStack(struct initial_stack * s, char ** argv, char ** envp);
-/* 1, or 0 if the strings have changed since, and no longer fit */
-int fillInitialStack(struct initial_stack * s, vaddr_t topUser,
-		     char ** argv, char ** envp, const struct auxinfo * aux);
+/* the string v[i], and in *bytes its length with its 0; NULL at the
+   vector's end, or with *bytes 0 if it is not the caller's. user: v comes
+   from a process, whose other threads may change it: the pointer is read
+   once and looked at then, and must be used as it was returned. (What is
+   mapped does not change meanwhile: that takes the big lock.) */
+const char * vectorString(char ** v, uint32_t i, int user, uint32_t * bytes);
+
+/* argv NULL: "mynos" alone. 1, or 0 if it does not fit, or is not the
+   caller's */
+int measureInitialStack(struct initial_stack * s, char ** argv, char ** envp, int user);
+/* 1, or 0 if the strings have changed since: they no longer fit, or are no
+   longer the caller's */
+int fillInitialStack(struct initial_stack * s, vaddr_t topUser, const struct auxinfo * aux);
 
 #endif

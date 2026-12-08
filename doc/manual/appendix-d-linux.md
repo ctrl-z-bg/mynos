@@ -388,8 +388,9 @@ the new process's stack:
   (`INITIAL_STACK_BYTES`; one page until December 2026); a `spawn` that
   asks for more fails, before anything is taken for the process. The
   strings are the parent's memory, which another of its threads may change
-  meanwhile: they are measured, then copied with each length looked at
-  again, and refused if they no longer fit.
+  meanwhile, as it may the pointers to them: they are measured, then
+  copied with each pointer and length looked at again, and refused if they
+  no longer fit or are not the parent's.
 - **The auxiliary vector** has the program's headers (`AT_PHDR`,
   `AT_PHENT`, `AT_PHNUM`: musl finds the TLS there), `AT_PAGESZ`,
   `AT_ENTRY` and `AT_RANDOM`, 16 random bytes for the stack protector.

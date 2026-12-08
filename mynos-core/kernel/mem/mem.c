@@ -631,17 +631,6 @@ int __mem_userString(const char * s, uint32_t max) {
   return -1;
 }
 
-int __mem_userVector(char ** v, uint32_t max_entries, uint32_t max_len) {
-  uint32_t i;
-  if (v == NULL) return 0;
-  for (i = 0; i < max_entries; i++) {
-    if (!__mem_userArea(&v[i], sizeof(char *))) return -1;
-    if (v[i] == NULL) return 0;
-    if (__mem_userString(v[i], max_len) < 0) return -1;
-  }
-  return -1;
-}
-
 /*
  * Copies between the kernel and a process's memory that may fault
  * (doc/decisions/identity-and-permissions.md): a page fault in the kernel

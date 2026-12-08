@@ -62,7 +62,6 @@ extern uint32_t ramdisk_present;
 #define PROGRAM_BASE 0x40000000UL
 #define RAMDISK_BASE 0x4000000000UL
 
-static char * default_argv[] = { "mynos", NULL };
 
 /* ---- ELF64 ---- */
 
@@ -152,7 +151,7 @@ static int pageProt(const Elf64_Phdr * ph, int phnum, vaddr_t va, int * file)
 
 process_descriptor_t * spawnProcess(process_descriptor_t * desc,
 				    uint32_t * image, uint32_t len,
-				    char ** argv, char ** envp)
+				    char ** argv, char ** envp, int user)
 {
   Elf64_Ehdr eh;
   Elf64_Phdr ph[ELF_MAXSEG];
@@ -174,7 +173,6 @@ process_descriptor_t * spawnProcess(process_descriptor_t * desc,
   listInit(desc->channelList);
   listInit(desc->portList);
 
-  if (!argv) argv = default_argv;
   if (len < sizeof eh) return NULL;
   kmemcpy(&eh, image, sizeof eh);
   if (kmemcmp((char *)eh.ident, "\177ELF", 4) || eh.ident[4] != 2 ||
@@ -209,13 +207,13 @@ process_descriptor_t * spawnProcess(process_descriptor_t * desc,
     if (ph[i].type == PT_LOAD && ph[i].offset <= eh.phoff &&
 	eh.phoff + eh.phnum * sizeof(Elf64_Phdr) <= ph[i].offset + ph[i].filesz)
       aux.phdr = ph[i].vaddr + (eh.phoff - ph[i].offset);
-  if (!measureInitialStack(&stack, argv, envp)) return NULL;
+  if (!measureInitialStack(&stack, argv, envp, user)) return NULL;
   for (i = 0; i < stack.npages; i++) {
     paddr_t f = new_frame();
     if (f == 0) { stack.npages = i; goto nostack; }
     stack.page[i] = PHYS_TO_VIRT(f);
   }
-  if (!fillInitialStack(&stack, ustackTop, argv, envp, &aux)) goto nostack;
+  if (!fillInitialStack(&stack, ustackTop, &aux)) goto nostack;
 
   numProcesses++;
   numThreads++;

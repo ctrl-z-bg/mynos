@@ -18,7 +18,6 @@
   Foundation, Inc., 675 Mass Ave, Cambridge, MA 02139, USA.
 */
 
-#include "initstack.h"
 #include "trace.h"
 #include "mem/mem.h"
 #include "global.h"
@@ -58,15 +57,11 @@ int32_t _mynos_syscall_WRONGSYSCALL(uint32_t syscall_id) {
    (initstack.h). Returns the pid or a MYNOS_ERR_* code. */
 int _mynos_syscall_spawn(uint32_t * elf, uint32_t len, char ** argv,
 			 char ** envp, uint32_t privileges) {
-  const uint32_t most = INITIAL_STACK_BYTES / sizeof(char *);
-  if (!__mem_userArea(elf, len) ||
-      __mem_userVector(argv, most, INITIAL_STACK_BYTES) < 0 ||
-      __mem_userVector(envp, most, INITIAL_STACK_BYTES) < 0)
-    return MYNOS_ERR_INVALID;
+  if (!__mem_userArea(elf, len)) return MYNOS_ERR_INVALID;
   /* a child gets at most its parent's privileges */
   if (privileges & ~processTable[currProcess]->privileges)
     return MYNOS_ERR_DENY;
-  return createProcess(elf, len, argv, envp, CURRPID, privileges);
+  return createProcess(elf, len, argv, envp, CURRPID, privileges, 1);
 }
 
 /* channelPeer (26): the pid of the process at the other end of one of the

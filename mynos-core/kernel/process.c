@@ -18,6 +18,7 @@
   Foundation, Inc., 675 Mass Ave, Cambridge, MA 02139, USA.
 */
 
+#include "initstack.h"
 #include "irq.h"
 #include "trace.h"
 #include "global.h"
@@ -83,12 +84,27 @@ int allocPid(void) {
 
 /*
  * Starts a new process from an ELF image (a GRUB module, or a file a
- * process read: mynos_spawn). Returns its pid, or a MYNOS_ERR_* code.
+ * process read: mynos_spawn). user: argv and envp are a process's, not the
+ * kernel's (initstack.h). Returns its pid, or a MYNOS_ERR_* code.
  */
 int createProcess(uint32_t * elf, uint32_t len, char ** argv, char ** envp,
-		  pid_t ppid, uint32_t privileges) {
+		  pid_t ppid, uint32_t privileges, int user) {
+  /* the first two arguments, for the name: the kernel's own copies (one
+     process is made at a time, under the big lock) */
+  static char first[2][256];
+  char * names[3] = { NULL, NULL, NULL };
   process_descriptor_t * desc;
-  int pid;
+  int pid, i;
+
+  for (i = 0; argv && i < 2; i++) {
+    uint32_t n;
+    const char * a = vectorString(argv, i, user, &n);
+    if (a == NULL) break;
+    if (n > sizeof first[i]) n = sizeof first[i];
+    kmemcpy(first[i], a, n);
+    first[i][n - 1] = 0;
+    names[i] = first[i];
+  }
 
   if ((pid = allocPid()) < 0) return MYNOS_ERR_FULL;
   desc = (process_descriptor_t*)kmalloc(sizeof(process_descriptor_t));
@@ -96,13 +112,13 @@ int createProcess(uint32_t * elf, uint32_t len, char ** argv, char ** envp,
   desc->pid = pid;
   desc->ppid = ppid;
   desc->privileges = privileges;
-  trace_setName(desc->name, argv);
+  trace_setName(desc->name, names);
   {                                    /* OCaml bytecode, on ocamlrun? */
-    const char * a = argv && argv[0] ? argv[0] : "", * base = a;
+    const char * a = names[0] ? names[0] : "", * base = a;
     for (; *a; a++) if (*a == '/') base = a + 1;
     desc->bytecode = !kmemcmp((char *)base, "ocamlrun", 9);
   }
-  if (spawnProcess(desc, elf, len, argv, envp) == NULL) {
+  if (spawnProcess(desc, elf, len, argv, envp, user) == NULL) {
     /* a bad image fails before allocating; out of memory, after: the
        64-bit kernels give back what they took (program-memory.md, step
        4), the i386 checks the free frames first */
