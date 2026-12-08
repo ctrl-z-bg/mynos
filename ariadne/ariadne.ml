@@ -3053,6 +3053,21 @@ let selected_text (page : Layout.page) sel =
       Buffer.add_string b s; Some y) None words);
   Buffer.contents b
 
+(* the style whose overflow is the viewport's (CSS Overflow 3 §3.3): the
+   root's, else the body's if the root's is visible *)
+let viewport_style l =
+  match l.styled, Nodes.document_element l.doc with
+  | Some (_, styles), Some root ->
+    (match Style.get styles root with
+     | Some st when st.Style.overflow_clip -> Some st
+     | _ -> Option.bind (List.find_opt (fun c -> Dom.is_html c "body") (Dom.children root)) (Style.get styles))
+  | _ -> None
+
+(* a page that is not scrolled by hand, up or down: the viewport's
+   overflow-y hidden (an application as high as the window, a page behind
+   its dialog) *)
+let page_still l = match viewport_style l with Some st -> st.Style.hides_y | None -> false
+
 (* the page's width: its widest box's right edge (the last layout's,
    remembered with it) *)
 let wide_of : (Layout.page * int) option ref = ref None
@@ -3063,17 +3078,8 @@ let page_wide l =
     (match !wide_of with
      | Some (q, w) when q == p -> w
      | _ ->
-       (* (CSS Overflow 3: the root's overflow, else body's if the root's
-          is visible, is the viewport's: hidden or clip sideways, no
-          sideways scroll) *)
-       let clipped = match l.styled, Nodes.document_element l.doc with
-         | Some (_, styles), Some root ->
-           let of_ (n : Dom.node) = Style.get styles n in
-           let viewport = match of_ root with
-             | Some st when st.Style.overflow_clip -> Some st
-             | _ -> Option.bind (List.find_opt (fun c -> Dom.is_html c "body") (Dom.children root)) of_ in
-           (match viewport with Some st -> st.Style.overflow_clip && not st.scroll_x | None -> false)
-         | _ -> false in
+       (* (hidden or clip sideways: no sideways scroll) *)
+       let clipped = match viewport_style l with Some st -> st.Style.overflow_clip && not st.scroll_x | None -> false in
        (* (each box within its clip: content an overflow: hidden or clip
           ancestor cuts off is no part of the scrollable area, CSS
           Overflow 3; a slider's slides beside it made a page scroll
@@ -3876,16 +3882,17 @@ let window first =
              | _ -> ()) typed;
          (match st.focus with Some (n, _) when n == node -> st.focus <- Some (node, !c) | _ -> ())
        | None -> ());
+      let still = page_still st.shown in
       if ui.Gui.field <> 1 && st.focus = None then
         List.iter (fun k ->
-            let by d = Gui.scroll_to ui 2 (max 0 (min (page.height - box_h) (!offset + d))) in
+            let by d = if not still then Gui.scroll_to ui 2 (max 0 (min (page.height - box_h) (!offset + d))) in
             match k with
             | "\027[6~" | " " -> by (box_h - 40)
             | "\027[5~" -> by (-(box_h - 40))
             | "\027[B" -> by 48
             | "\027[A" -> by (-48)
-            | "\027[H" | "\027[1~" -> Gui.scroll_to ui 2 0
-            | "\027[F" | "\027[4~" -> Gui.scroll_to_end ui 2
+            | "\027[H" | "\027[1~" -> if not still then Gui.scroll_to ui 2 0
+            | "\027[F" | "\027[4~" -> if not still then Gui.scroll_to_end ui 2
             (* Ctrl-A: all the page's text selected *)
             | "\001" -> st.sel <- Some ((0, 0), (max_int / 2, page.height + 1))
             (* Ctrl-C: the selected text, to the clipboard *)
@@ -3924,8 +3931,8 @@ let window first =
          to the page (as browsers chain scrolls) *)
       (if ui.Gui.wheel <> 0 then
          match frame_at ui.Gui.mx ui.Gui.my with
-         | Some (_, _, _, _, f, _, cp, _, _)
-           when cp.height > f.fh
+         | Some (_, _, _, _, f, c, cp, _, _)
+           when cp.height > f.fh && not (page_still c)
                 && (match Dom.attr f.felement "scrolling" with
                     | Some v -> String.lowercase_ascii (String.trim v) <> "no" | None -> true) ->
            let target = max 0 (min (cp.height - f.fh) (f.fscroll + ui.Gui.wheel * 48)) in
@@ -3951,6 +3958,8 @@ let window first =
                | `Left -> ())
             | [] -> ())
          | None -> ());
+      (* (nor a page that is still: it has no more to scroll than where it is) *)
+      if still && ui.Gui.mx >= box_x && ui.Gui.mx < box_x + box_w && ui.Gui.my >= box_y && ui.Gui.my < box_y + box_h then ui.Gui.wheel <- 0;
       let top_ref = ref box_y in
       let t_paint = now () and drawn = ref 0 in
       (* a page's items, its origin on the screen at (ox, oy), drawn where
@@ -4834,7 +4843,7 @@ incr frames_painted;
                  draw_string g (sx + 8) (ry + 2 + font.ascent) (Forms.option_label o) (if over then 0xFFFFFF else 0x202122) font)
                opts
            | None -> ());
-          page.height);
+          if still then !offset + box_h - 2 else page.height);
       (match !to_keep with
        | Some key ->
          let buf = match !page_painted with
