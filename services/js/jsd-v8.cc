@@ -155,13 +155,14 @@ struct Context {
      it, and nobody would free it, nor the page's whole runtime with it
      (mynos-lqqb): it goes with its maker */
   int maker;
+  bool wasm_blocked;                     /* by its page's Content Security Policy */
   /* promises rejected with no handler yet */
   std::vector<std::pair<v8::Global<v8::Promise>, v8::Global<Value>>> unhandled;
   /* its module map: each module once, by its URL */
   std::vector<std::pair<std::string, v8::Global<v8::Module>>> modules;
   void reset() {
     used = id = owner = 0; rs = nullptr; cx.Reset(); out.clear(); dom[0] = 0; dom_svc = -1;
-    audio = mse = maker = doomed = 0;
+    audio = mse = maker = doomed = 0; wasm_blocked = false;
     for (auto & u : unhandled) { u.first.Reset(); u.second.Reset(); }
     unhandled.clear();
     for (auto & m : modules) m.second.Reset();
@@ -1280,6 +1281,14 @@ static void caller_ctx(const v8::FunctionCallbackInfo<Value> & a)
 }
 
 /* __realm(): a new context in this isolate: its global (with __ctxId) */
+static void wasm_block(const v8::FunctionCallbackInfo<Value> & a)
+{
+  Local<v8::Context> cx = a.GetIsolate()->GetCurrentContext();
+  of(cx)->wasm_blocked = true;
+  cx->SetErrorMessageForWasmCodeGeneration(str(a.GetIsolate(),
+    "Refused to compile a WebAssembly module: neither 'wasm-unsafe-eval' nor 'unsafe-eval' is an allowed source of script in the Content Security Policy"));
+}
+
 static void new_realm(const v8::FunctionCallbackInfo<Value> & a)
 {
   v8::Isolate * iso = a.GetIsolate();
@@ -1302,6 +1311,12 @@ static void fn(Local<v8::Context> cx, Local<v8::Object> o, const char * name, v8
   if (priv) set_private(cx, rs, o, name, func);
   else (void)o->Set(cx, str(iso, name), func);
 }
+
+/* WebAssembly refused to a page by its Content Security Policy
+   (script-src without 'wasm-unsafe-eval' nor 'unsafe-eval'): the prelude,
+   which reads the policy, says so with __wasmBlock(); V8 then throws a
+   CompileError wherever a module would be compiled */
+static bool wasm_allowed(Local<v8::Context> cx, Local<v8::String>) { return !of(cx)->wasm_blocked; }
 
 /* the isolate of this thread (its Runtime made by the front thread) */
 static bool make_isolate(Runtime * rs)
@@ -1335,6 +1350,7 @@ static bool make_isolate(Runtime * rs)
   iso->SetPromiseRejectCallback(rejection);
   iso->SetHostImportModuleDynamicallyCallback(import_dynamic);
   iso->SetHostInitializeImportMetaObjectCallback(import_meta);
+  iso->SetAllowWasmCodeGenerationCallback(wasm_allowed);
   iso->AddNearHeapLimitCallback(near_heap_limit, rs);
   iso->AddGCPrologueCallback(gc_before);
   iso->AddGCEpilogueCallback(gc_after);
@@ -1423,6 +1439,7 @@ static int new_context(int owner, const char * dom, unsigned int dom_len, Contex
     c->dom[dom_len] = 0;
     fn(cx, g, "__dom", dom_call, rs, true);
     fn(cx, g, "__realm", new_realm, rs, true);
+    fn(cx, g, "__wasmBlock", wasm_block, rs, true);
     fn(cx, g, "__realmGlobal", realm_global, rs, true);
     fn(cx, g, "__callerCtx", caller_ctx, rs, true);
     fn(cx, g, "__runModule", run_module, rs, true);
