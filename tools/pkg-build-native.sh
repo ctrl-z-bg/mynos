@@ -86,7 +86,7 @@ for spec in "$@"; do
     GENERATION=${GENERATION:-$generation}
     MIN_MYNOS=${MIN_MYNOS:-$GENERATION}
     is_version "$MIN_MYNOS" ||
-        { echo "pkg-build-native: $NAME: MIN_MYNOS '$MIN_MYNOS' is not a version (1.1.2)" >&2; exit 1; }
+        { echo "pkg-build-native: $NAME: MIN_MYNOS '$MIN_MYNOS' is not a version (2.0.2)" >&2; exit 1; }
     if [ -z "$ARCHS" ]; then
         set -- $BINARIES; first=${1:-}; first=${first#*:}; first=${first%%:*}
         for f in $FILES; do
