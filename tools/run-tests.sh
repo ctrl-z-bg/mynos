@@ -1026,7 +1026,9 @@ PY
     click 736 693
     waitpx 25 'px(500, 114) == 0x2D6CA2 and sum(1 for x in range(220, 1004) if px(x, 230) == 0xF29B38) >= 2'; sleep 1
     mon "screendump $tmp/gui8.ppm"
-    click 262 230; sleep 3                         # the first mark: its step
+    # the first mark: its step (then the pointer away: its tip hid half of a
+    # mark drawn where it was clicked)
+    click 262 230; sleep 2; to 736 693; sleep 1
     mon "screendump $tmp/gui10.ppm"
     click 219 177; sleep 3; click 400 233; sleep 3
     mon "screendump $tmp/gui9.ppm"
@@ -1200,7 +1202,8 @@ def boxes(img): return [px(img, x, y) for x in range(250, 1004, 2) for y in rang
                         if px(img, x, y) in servers]
 assert len(set(boxes(g8))) >= 2, "servers' boxes in the lanes"
 # the step clicked, from its mark to the next, fills the timeline: both
-# marks read on their row, each a line 2 pixels wide. Not compared with
+# marks read on their row, each a line 2 pixels wide (1, if a label's
+# letter is on the other). Not compared with
 # the step's width before the click: a model call of 10 ms in a recording
 # of 4 s has its two marks on the same pixels there, a thicker line, and
 # the gap to the third was taken for it (mynos-jrso; before, the servers'
@@ -1214,7 +1217,7 @@ def marks(img):      # (first pixel, width) of each orange line
     return out
 m8, m10 = marks(g8), marks(g10)
 assert m10 != m8, "a mark clicked: the timeline as it was"
-assert len(m10) >= 2 and m10[0][1] == 2 and m10[1][0] - m10[0][0] > 600, \
+assert len(m10) >= 2 and m10[0][1] <= 2 and m10[1][0] - m10[0][0] > 600, \
     "a mark clicked: its step fills the timeline: %s, before %s" % (m10, m8)
 assert px(g9, 300, 233) == 0x2D6CA2, "a call selected in the list"
 assert sum(1 for x in range(98, 900) if px(g9, x, 606) == 0x1A2228) > 20, "its details"
