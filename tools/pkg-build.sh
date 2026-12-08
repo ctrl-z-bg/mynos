@@ -42,7 +42,7 @@
 # sources, each variant its own word size's (mynos-nqm5), an older one on
 # the i386 leaves it out (Ariadne's). MIN_MYNOS=2.0.2: the oldest MyNOS it
 # runs on (in the index only, as CATEGORY), where an older one's pkg refuses
-# it, if it is 1.0.2's or later (those before do not know the field).
+# it, if it is dbdc045c's or later (those before do not know the field).
 #
 # OUTDIR/docs/NAME.md is a package's DOC, for the repository's page; a
 # package with pictures (SRC/images, made by tools/pkg-shots.sh) has a

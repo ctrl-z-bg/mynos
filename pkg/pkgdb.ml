@@ -84,7 +84,7 @@ let version_numbers v =
   | _ -> []
 
 (* whether this MyNOS is [v] or later: by its version, or by its
-   generation (a build of 2.0 before its tag calls itself 1.0.2+N) *)
+   generation (a build of 2.0 before its tag calls itself 1.0.1+N) *)
 let at_least v =
   let have = max (version_numbers (Mynos.version ())) (version_numbers generation) in
   match version_numbers v with [] -> false | want -> compare want have <= 0

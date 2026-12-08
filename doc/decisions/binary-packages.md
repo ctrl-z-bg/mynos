@@ -140,20 +140,20 @@ must never be in it.
    and the owner's choice.)
 2. **Each generation has its index and its release**: 1.0's are
    `index-1.0.json` and `native`; 2.0's are `index-2.0.json` and
-   `native-2.0`. `index-2.json`, the name before there were generations
-   (a format's number, read as a version: the owner, 2026-12-08), stays in the
-   repository as a copy of `index-1.0.json`, for the systems built between
-   1.0.1 and 1.0.2, which ask for it; no pkg from 1.0.2 on reads it. pkg reads its own generation's, else `index.json`
+   `native-2.0`. `index-2.json`, the name 1.0's list had before there were
+   generations (a format's number, read as a version: the owner, 2026-12-08),
+   is deleted: the few systems built before dbdc045c that ask for it find
+   `index.json`. pkg reads its own generation's, else `index.json`
    (bytecode), never another's. Publishing for one leaves the others' native
    packages as they are; their bytecode packages are `index.json`'s, the same
    for all. A package for 1.0 can still be published, from a tree of that
-   generation (`v1.0.2`).
+   generation (dbdc045c, the last one).
 3. **A package says both**: `"generation"`, and `"min_mynos"`, the oldest
    MyNOS it runs on (a spec's `MIN_MYNOS`; without it, the generation's
    first). pkg refuses a native package of another generation, and any
    package whose minimum is newer than the system, before it downloads or
    removes anything, the packages it needs neither. `"min_mynos"` may be a
-   bytecode package's too; the pkgs before 1.0.2 do not know it.
+   bytecode package's too; the pkgs before dbdc045c do not know it.
 4. **A system upgraded under its packages**: the copy of the index on
    `/disk` is another generation's, so pkg reads its own. `pkg list -i` and
    the Packages window say which installed packages do not run any more;
