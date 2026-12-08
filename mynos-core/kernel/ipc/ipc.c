@@ -114,7 +114,8 @@ int32_t __OS_ipc_send(int32_t c, void * start, uint32_t size,
   }
 
   if (channel->sem == -1) {  // the receiver is not waiting
-    if (!(flags & MYNOS_IPC_NONBLOCK)) {
+    process_descriptor_t * to = proc(channel->receiver);
+    if (!(flags & MYNOS_IPC_NONBLOCK) && !(to && to->stopped)) {
       msg->sem = currThread->privSem;
       privP();
     }
