@@ -447,8 +447,11 @@ let last_words j =
       !r)
 
 (* a task taken from the board, followed: its lease renewed, the notes
-   under it passed to its model, a drop obeyed; its result posted *)
-let follow_board service b (it : Board.item) j =
+   under it passed to its model, a drop obeyed; its result posted. From
+   [since], a version of the board's before the task was taken: a note
+   written as soon as it was, before this thread had its connection, is
+   among the changes (read from the board as it was then, it was lost) *)
+let follow_board service b ~since (it : Board.item) j =
   let rec go v =
     if j.state = Agents.Running then begin
       j.renewed <- Mynos.uptime ();
@@ -463,7 +466,7 @@ let follow_board service b (it : Board.item) j =
         go v
       | exception e -> log "board %s: %s" service (Printexc.to_string e); Thread.delay 5.; go v
     end in
-  go (snd (try Board.call b (Board.Changes (0, 0.)) with _ -> ([], 0)));
+  go since;
   let words = last_words j in
   (try ignore (Board.call b (Board.Finish (it.id, words, j.state <> Agents.Done,
                                            fst j.tokens + snd j.tokens)))
@@ -491,7 +494,7 @@ let board_log why =
    apart. It took one every 2 s and
    read the whole board each time: parts posted together started 2 s
    apart, and the messages grew with the board *)
-let take_one service b items =
+let take_one service b ~since items =
   let tasks, _ = policy () in
   if quiet () <> None || busy () >= tasks then false
   else begin
@@ -517,7 +520,7 @@ let take_one service b items =
              ignore (Thread.create (fun () ->
                  (* a connection of its own: the worker's is the worker's *)
                  match Board.connect ~service () with
-                 | fb -> follow_board service fb it j
+                 | fb -> follow_board service fb ~since it j
                  | exception e -> log "board #%d: %s" it.id (Printexc.to_string e)) ());
              true
            | exception e ->               (* another took it first? *)
@@ -553,7 +556,7 @@ let board_worker () =
        match !conn with
        | None -> ()
        | Some (_, b, items, v) ->
-         if take_one service b items then Thread.delay (float (busy ()))
+         if take_one service b ~since:!v items then Thread.delay (float (busy ()))
          else
            match Board.call b (Board.Changes (!v, 2.)) with
            | changed, v' ->
