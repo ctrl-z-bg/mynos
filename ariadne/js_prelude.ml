@@ -204,7 +204,7 @@ let source = {js|
     $resolveModule = privateName("__resolveModule"), $runModule = privateName("__runModule"),
     $runModuleScript = privateName("__runModuleScript"), $runTimers = privateName("__runTimers"),
     $scrolled = privateName("__scrolled"), $sid = privateName("__sid"), $submitFrom = privateName("__submitFrom"),
-    $unhandledRejection = privateName("__unhandledRejection"), $reportError = privateName("__reportError"), $wheel = privateName("__wheel"),
+    $unhandledRejection = privateName("__unhandledRejection"), $reportError = privateName("__reportError"), $wasmBlock = privateName("__wasmBlock"), $wheel = privateName("__wheel"),
     $windowLoad = privateName("__windowLoad"), $workerError = privateName("__workerError"),
     $workerMessage = privateName("__workerMessage");
   // Object.assign and Object.defineProperties, the private names' too
@@ -4518,6 +4518,36 @@ let source = {js|
     const r = Object.create(Response.prototype);
     return assignAll(r, { [$status]: 200, [$statusText]: "", [$type]: "default", [$url]: "", [$redirected]: false,
                               [$used]: false, [$bytes]: null, [$headers]: new Headers() }, fields);
+  }
+
+  // ---- WebAssembly from a response (the WebAssembly Web API), where the
+  // engine has WebAssembly (jsd-v8): its body read whole, then compiled.
+  // The type exactly application/wasm (no parameters), the response ok and
+  // this origin's to read; what it is not, a TypeError, the body not read ----
+  if (typeof WebAssembly === "object" && !WebAssembly.compileStreaming) {
+    const { compile, instantiate } = WebAssembly, { arrayBuffer } = Response.prototype;
+    const wasmBytes = async (source, what) => {
+      const r = await source, refuse = why => new TypeError("WebAssembly." + what + ": " + why);
+      if (r === null || typeof r !== "object" || r[$status] === undefined || !(r instanceof Response)) throw refuse("not a Response, nor a promise of one");
+      if (r[$type] === "opaque" || r[$type] === "opaqueredirect" || r[$type] === "error") throw refuse("a response of another origin");
+      if (r[$status] < 200 || r[$status] > 299) throw refuse("the response's status is " + r[$status]);
+      const type = r[$headers].get("content-type");
+      if (type === null || type.trim().toLowerCase() !== "application/wasm") throw refuse("the response's type is not application/wasm");
+      return arrayBuffer.call(r);
+    };
+    const streaming = {
+      async compileStreaming(source, ...options) { return compile.call(WebAssembly, await wasmBytes(source, "compileStreaming"), ...options); },
+      async instantiateStreaming(source, ...rest) {
+        // (its imports' object looked at first, as instantiate does)
+        if (rest[0] !== undefined && (rest[0] === null || (typeof rest[0] !== "object" && typeof rest[0] !== "function")))
+          throw new TypeError("WebAssembly.instantiateStreaming: the imports are not an object");
+        return instantiate.call(WebAssembly, await wasmBytes(source, "instantiateStreaming"), ...rest);
+      },
+    };
+    for (const k of ["compileStreaming", "instantiateStreaming"]) {
+      Object.defineProperty(streaming[k], "length", { value: 1, configurable: true });
+      Object.defineProperty(WebAssembly, k, { value: streaming[k], writable: true, enumerable: true, configurable: true });
+    }
   }
 
   // Request (the Fetch Standard): its method (normalized; forbidden ones
@@ -17349,6 +17379,8 @@ let source = {js|
     let policies;
     try { policies = cspPolicies(); } catch (e) { return; }
     const blocks = p => { const l = p.get("script-src") || p.get("default-src"); return l !== undefined && !l.includes("'unsafe-eval'"); };
+    const blocksWasm = p => blocks(p) && !(p.get("script-src") || p.get("default-src")).includes("'wasm-unsafe-eval'");
+    if (typeof g[$wasmBlock] === "function" && policies.some(blocksWasm)) g[$wasmBlock]();
     if (!policies.some(blocks)) return;
     evalBlocked = true;
     const refuse = () => {
