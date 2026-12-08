@@ -204,7 +204,8 @@ let source = {js|
     $resolveModule = privateName("__resolveModule"), $runModule = privateName("__runModule"),
     $runModuleScript = privateName("__runModuleScript"), $runTimers = privateName("__runTimers"),
     $scrolled = privateName("__scrolled"), $sid = privateName("__sid"), $submitFrom = privateName("__submitFrom"),
-    $unhandledRejection = privateName("__unhandledRejection"), $fetched = privateName("__fetched"), $wheel = privateName("__wheel"), $wheelStops = privateName("__wheelStops"),
+    $unhandledRejection = privateName("__unhandledRejection"), $reportError = privateName("__reportError"), $fetched = privateName("__fetched"),
+    $wheel = privateName("__wheel"), $wheelStops = privateName("__wheelStops"),
     $windowLoad = privateName("__windowLoad"), $workerError = privateName("__workerError"),
     $workerMessage = privateName("__workerMessage");
   // Object.assign and Object.defineProperties, the private names' too
@@ -9851,6 +9852,7 @@ let source = {js|
       get top() { return windowOf(step("top")) || (target === "opened" ? p : proxyFor("top")); },
       get parent() { return windowOf(step("parent")) || (target === "opened" ? p : proxyFor("top")); },
     };
+    const getters = new Map();
     // (undefined: a symbol of Ariadne's own, not the page's to ask)
     const own = k => {
       if (isArrayIndex(k)) {
@@ -9860,8 +9862,12 @@ let source = {js|
       }
       if (typeof k === "string" && crossOriginKeys.has(k)) {
         if (crossOriginMethods.has(k)) return { value: w[k], writable: false, enumerable: false, configurable: true };
-        if (k === "location") return { get: () => loc, set: go, enumerable: false, configurable: true };
-        return { get: () => k === "window" || k === "self" || k === "frames" ? p : w[k], set: undefined, enumerable: false, configurable: true };
+        // (each accessor's functions made once: the standard's
+        // [[CrossOriginPropertyDescriptorMap]])
+        let get = getters.get(k);
+        if (!get) getters.set(k, get = k === "location" ? () => loc
+          : () => k === "window" || k === "self" || k === "frames" ? p : w[k]);
+        return { get, set: k === "location" ? go : undefined, enumerable: false, configurable: true };
       }
       if (crossOriginFallback.includes(k)) return { value: undefined, writable: false, enumerable: false, configurable: true };
       if (typeof k === "symbol" && !wellKnownSymbols.has(k)) return undefined;
@@ -10535,6 +10541,7 @@ let source = {js|
     ev.error = e; ev.message = String(e && e.message || e); ev.filename = ""; ev.lineno = 0; ev.colno = 0;
     if (g.dispatchEvent(ev)) console.error(String(e) + (e && e.stack ? "\n" + e.stack : ""));
   };
+  g[$reportError] = g.reportError;   // (jsd-v8's: a FinalizationRegistry's callback that threw)
   g.crossOriginIsolated = false;
   g.closed = false; g.opener = null;
   // the Performance Timeline and User Timing (QuickJS-ng's performance has
@@ -17497,7 +17504,8 @@ let source = {js|
         if (!Object.prototype.hasOwnProperty.call(input, i)) return INVALID;
         const k = toKey(input[i], seen);
         if (k === INVALID) return INVALID;
-        out.push(k);
+        // (not push: it calls a setter a page put on a prototype)
+        Object.defineProperty(out, i, { __proto__: null, value: k, writable: true, enumerable: true, configurable: true });
       }
       seen.delete(input);
       return { t: 5, v: out };

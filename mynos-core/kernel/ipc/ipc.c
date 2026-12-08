@@ -89,7 +89,9 @@ int32_t __OS_ipc_send(int32_t c, void * start, uint32_t size,
   msg->isShort = 0;
   if (!justSync) {
     if ((size > MYNOS_SHORT_MESSAGE_SIZE) || (flags & MYNOS_IPC_SHARED))
-      msg->start = (void*)(destpageaddr + (uintstart - (spage<<12)));
+      /* (its place in its page: less spage<<12, 32 bits wide, a message sent
+	 from above 4 GB came to the receiver as many times 4 GB too far) */
+      msg->start = (void*)(destpageaddr + (uintstart & 0xFFF));
     else {   // short message
       kmemcpy(msg->shortmsg, start, size);
       msg->start = msg->shortmsg;

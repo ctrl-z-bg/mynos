@@ -112,4 +112,10 @@ let run c entry args =
   let ok, value, console = call c.js (Call (c.id, entry, args)) in
   { ok; value; console }
 
-let destroy c = try call c.js (Destroy c.id) with Ipc.Remote_error _ -> ()
+(* (busy: the service has as many requests waiting as it can have, as when a
+   page of twenty frames closes: asked again, or nobody ever frees it, nor the
+   runtime it shares with its page, mynos-lqqb) *)
+let rec destroy c =
+  match call c.js (Destroy c.id) with
+  | () | exception Ipc.Remote_error _ -> ()
+  | exception Mynos.Error (_, code) when Mynos.error_name code = "busy" -> Mynos.sleep 0.1; destroy c

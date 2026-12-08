@@ -389,6 +389,38 @@ none), display/1 has viewers (mynos-c9g3.2):
   PNG, not compressed, its CRC and Adler in Int32 (an int is 31 bits on
   the i386). `tests/viewer` checks all of it from inside (lane c).
 
+## The screensaver (2026-12-08, the owner's idea; mynos-o31g)
+
+After X minutes a picture, after Y > X the screen off.
+
+- displayd has the mechanism, two requests. `wait_idle` answers when
+  nobody touched the keyboard or the mouse for so many seconds: the
+  program that asks sleeps until then, it does not ask again and again.
+  `screen_off` shows nothing until the next input. When, what is shown
+  and where that is kept are `screensaver`'s, an OCaml program `gui`
+  starts with the session.
+- One program waits at a time, a new one in the place of the old:
+  `screensaver 5 15` starts another, and the one that waited for the old
+  time ends.
+- A window with the whole screen counts as somebody there (a video). A
+  video in a window does not: the Labyrinth comes over it.
+- The picture is a full-screen window like any other, so the input that
+  ends it goes to it, not to the window below. It stays there, black,
+  while the screen is off, for the same reason. Shift alone ends it when
+  it is let go: ended at its first scan code, the letter's own event
+  would go to the window below.
+- Off: black, on a PC's screen and a virtio GPU; on a Raspberry Pi also
+  the firmware's "blank screen". The HDMI signal stays, unless config.txt
+  has `hdmi_blanking=1`: not put there, as it was not tried on a real Pi
+  and would take HDMI's sound away too. The viewers (vncd) still see what
+  is composed.
+- The Labyrinth (`gui/labyrinth.ml`): rings of cells, carved by a
+  depth-first walk; soft discs stamped with Gfx's masks, in C, so the
+  bytecode has few things to do in a frame (3 ms of 33, 1024x768, i386
+  under KVM). A frame shows what changed, one rectangle for each band of
+  64 rows. Each one is a little aside, so that the same pixels are not lit
+  for hours.
+
 ## Not now
 
 - Several screens, other resolutions chosen by the user, other cards

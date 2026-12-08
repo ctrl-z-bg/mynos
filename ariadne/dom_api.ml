@@ -165,6 +165,12 @@ let set_doc_csp (doc : Dom.node) l =
    parent's) is that document's to restyle and lay out again *)
 let owners : (int, t) Hashtbl.t = Hashtbl.create 8
 let owners_lock = Mutex.create ()
+(* a closed page's: its entry gone, which kept its session, its layout, its
+   document for good (mynos-mjac) *)
+let disown t =
+  Mutex.protect owners_lock (fun () ->
+      Hashtbl.filter_map_inplace (fun _ o -> if o == t then None else Some o) owners)
+
 let owner_of t (n : Dom.node) =
   let rec root (n : Dom.node) = match n.parent, n.host with
     | Some p, _ -> root p
@@ -796,6 +802,14 @@ let byte_of_utf16 s u =
    tree took 0.5 ms a call (mynos-3a9g.89) *)
 let ids_by_root : (int, (int * int) * int ref * (string, Dom.node) Hashtbl.t option ref) Hashtbl.t = Hashtbl.create 4
 let ids_lock = Mutex.create ()
+(* a closed page's: its media's, its wheel listeners', its documents' ids
+   (Nodes.forget) *)
+let () = Nodes.forget_also := (fun mine ->
+    let drop t = Hashtbl.filter_map_inplace (fun id v -> if mine id then None else Some v) t in
+    Mutex.protect canvas_lock (fun () -> drop videos; drop media_shown; drop video_cues);
+    Mutex.protect wheel_lock (fun () ->
+        Hashtbl.filter_map_inplace (fun (id, _) v -> if mine id then None else Some v) wheel_stops);
+    Mutex.protect ids_lock (fun () -> drop ids_by_root)) :: !Nodes.forget_also
 let by_id (root : Dom.node) id =
   let stamp = (Atomic.get Dom.mutations, Atomic.get Dom.id_changes) in
   let search () = Dom.find (fun n -> n != root && (match n.kind with Dom.Element _ -> true | _ -> false) && Dom.attr n "id" = Some id) root in

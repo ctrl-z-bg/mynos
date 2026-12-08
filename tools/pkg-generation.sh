@@ -11,5 +11,5 @@ generation=${PKG_GENERATION:-$(sed -n 's/^let generation = "\([0-9][0-9.]*\)"$/\
 index_of() { echo "index-$1.json"; }
 release_of() { if [ "$1" = 1.0 ]; then echo native; else echo "native-$1"; fi; }
 marker_of() { if [ "$1" = 1.0 ]; then echo; else echo "MyNOS native generation $1"; fi; }
-# a MyNOS version pkg can compare: 1.1, 1.1.2, 1.0.1+977
+# a MyNOS version pkg can compare: 2.0, 2.0.2, 1.0.1+977
 is_version() { printf '%s\n' "$1" | grep -qxE '[0-9]+\.[0-9]+(\.[0-9]+)?(\+[0-9]+)?'; }

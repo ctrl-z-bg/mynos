@@ -1225,9 +1225,11 @@ let tick s =
    event on its Worker object) *)
 
 (* MessagePorts that crossed contexts, by global id: their context now *)
-let ports : (string, session) Hashtbl.t = Hashtbl.create 16
+(* (None: its context closed; what is sent to it is dropped, and the page
+   not kept for it) *)
+let ports : (string, session option) Hashtbl.t = Hashtbl.create 16
 
-let claim_port s gid = Mutex.protect lock (fun () -> Hashtbl.replace ports gid s)
+let claim_port s gid = Mutex.protect lock (fun () -> Hashtbl.replace ports gid (Some s))
 
 let route s =
   (* storage events: to every other window of the area (localStorage: of
@@ -1267,7 +1269,7 @@ let route s =
     List.iter (fun ((t, data, _) as m) ->
         let gid = String.sub t 5 (String.length t - 5) in
         match Mutex.protect lock (fun () -> Hashtbl.find_opt ports gid) with
-        | Some o when not o.closed ->
+        | Some (Some o) when not o.closed ->
           ignore (eval o ~name:"port" ~entry:"__portMessage" (Printf.sprintf "[%s, %s]" (js_string gid) (js_string data)));
           refresh_pending o
         | Some _ -> ()
@@ -1360,7 +1362,10 @@ let rec close s =
        thread of its own (jsd serves one call at a time: it may be busy
        with this very context's run, which the caller must not wait for) *)
     s.dom.gone <- true;
+    Dom_api.disown s.dom;
     s.dom.media_end ();
+    Mutex.protect lock (fun () ->
+        Hashtbl.filter_map_inplace (fun _ o -> match o with Some x when x == s -> Some None | _ -> Some o) ports);
     Mutex.protect lock (fun () -> Hashtbl.remove sessions s.sid; Hashtbl.remove live s.sid; Hashtbl.remove progresses s.sid);
     if s.cx.Js.id >= 0 then Loader.spawn "js destroy" (fun () -> try Js.destroy s.cx with _ -> ())
   end
@@ -1375,10 +1380,12 @@ let workers_made = ref 0
 let prelude_texts () = [ Js_prelude.url_polyfill; Js_prelude.source; Js_webaudio.source ]
 
 (* a realm's context, told by its parent's script *)
-let set_realm_cx sid id =
+let set_realm_cx (cx : Js.context) sid id =
   match Option.bind (int_of_string_opt sid) (fun i -> Mutex.protect lock (fun () -> Hashtbl.find_opt live i)),
         int_of_string_opt id with
   | Some s, Some id -> s.cx <- { s.cx with Js.id }
+  (* (closed meanwhile: nobody else knows the context; mynos-lqqb) *)
+  | None, Some id -> Loader.spawn "js destroy" (fun () -> try Js.destroy { cx with Js.id } with _ -> ())
   | _ -> ()
 
 let progress_of (s : session) = Mutex.protect lock (fun () -> Hashtbl.find_opt progresses s.sid)
@@ -1412,7 +1419,7 @@ let realm_session ~(parent : session) ~url ~width ~height doc =
   t.session_storage <- storage_for t ~kind:"session" session_areas (parent.tab, parent.origin);
   t.spawn <- Loader.spawn "dom task"; t.sleep <- Thread.delay;
   t.event_stream <- event_stream_for ~mine:(Some parent.origin) ~page:url ~log:parent.log;
-  t.set_realm_cx <- set_realm_cx;
+  t.set_realm_cx <- set_realm_cx parent.cx;
   t.prelude <- prelude_texts;
   Mutex.protect lock (fun () -> Hashtbl.replace live sid s);
   s
@@ -1641,7 +1648,7 @@ let run ?progress ?(framed = false) ?(tab = 0) ?parent ?(agent = fun _ -> None) 
       t.session_storage <- storage_for t ~kind:"session" session_areas (tab, my_origin);
       t.spawn <- Loader.spawn "dom task"; t.sleep <- Thread.delay;
       t.event_stream <- event_stream_for ~mine:(Some my_origin) ~page:url ~log:log;
-      t.set_realm_cx <- set_realm_cx;
+      t.set_realm_cx <- set_realm_cx cx;
       t.prelude <- prelude_texts;
       on_session s;
       t.geometry <- geometry_of s;

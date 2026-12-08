@@ -1,5 +1,5 @@
 #!/bin/sh
-# MyNOS's version, from git:
+# MyNOS's version, from git (the rules for tags: doc/decisions/versions.md):
 #   1.0                     built from the commit tagged v1.0
 #   1.0+3-a1b2c3d           3 commits after v1.0, on main
 #   1.0+14-x86-64-591c1f4   on another branch: its name too
