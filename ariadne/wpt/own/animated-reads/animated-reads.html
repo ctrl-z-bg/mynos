@@ -57,15 +57,16 @@ promise_test(async (t) => {
 
 promise_test(async (t) => {
   const d = make(t);
-  d.style.animation = "grow 1s linear forwards";
+  d.style.animation = "grow 3s linear forwards";
   const o = () => Number(getComputedStyle(d).opacity);
   o();
   for (let i = 0; i < 8; i++) {
     const a = o();
-    await pause(25);
+    assert_equals(o(), a, "in the same task");
+    await pause(120);
     assert_greater_than(o(), a, "read " + i);
   }
-}, "one under way moves from a task to the next");
+}, "one under way moves from a task to a later one, not within a task");
 
 promise_test(async (t) => {
   const d = make(t);

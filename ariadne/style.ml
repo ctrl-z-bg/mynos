@@ -2919,10 +2919,11 @@ let turned id ~since ~now =
 
 (* of [n] and its ancestors (whose values it inherits, in whose boxes it
    is), those whose running animations were computed [age] seconds ago or
-   more, or have turned since: to compute again before a script reads
-   [n]'s style or box (Web Animations 1: an animated value is the
-   timeline's current time's) *)
-let stale_animations ~age (doc : Dom.node) (n : Dom.node) =
+   more, before this run of the scripts ([run]: its start), or have turned
+   since: to compute again before a script reads [n]'s style or box (Web
+   Animations 1: an animated value is the timeline's current time's, which
+   does not move while a script runs) *)
+let stale_animations ~age ~run (doc : Dom.node) (n : Dom.node) =
   Mutex.protect anim_lock (fun () ->
       match Hashtbl.find_opt animating doc.id with
       | Some t when Hashtbl.length t > 0 ->
@@ -2931,7 +2932,7 @@ let stale_animations ~age (doc : Dom.node) (n : Dom.node) =
           let acc =
             if not (Hashtbl.mem t x.id) then acc
             else match Hashtbl.find_opt sampled x.id with
-              | Some since when (now -. since < age || Hashtbl.mem waiting x.id) && not (turned x.id ~since ~now) -> acc
+              | Some since when (now -. since < age || since >= run || Hashtbl.mem waiting x.id) && not (turned x.id ~since ~now) -> acc
               | _ -> Hashtbl.replace sampled x.id now; x :: acc in
           match Nodes.flat_parent x with Some p -> up acc p | None -> acc in
         up [] n

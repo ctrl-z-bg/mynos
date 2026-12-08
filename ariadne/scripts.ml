@@ -373,6 +373,7 @@ type session = {
   mutable laid_fresh : int;        (* ... when [laid] was made *)
   mutable laid_ins : int;          (* the parsers' insertions into documents then (Treebuilder's) *)
   mutable laid : (int * Layout.page * Layout.index * Style.styles) option;   (* the last, and its version *)
+  mutable run_start : float;               (* when its scripts' last run began *)
   mutable resample : Dom.node list -> unit;   (* these elements' animations computed again at the next style or layout asked *)
   mutable laid_scrolled : (Layout.page * Layout.index) option;   (* ... scrolled ({!Layout.scrolled}), its index *)
   mutable scroll : int * int;              (* the window's: x, y *)
@@ -434,7 +435,7 @@ let styled_now s =
    at the time it is now, not the window's last tick's (a box's, which may
    need a layout, as often as the ticks are, and when one begins or ends) *)
 let freshen s ~age n =
-  match Style.stale_animations ~age s.dom.doc n with
+  match Style.stale_animations ~age ~run:s.run_start s.dom.doc n with
   | [] -> ()
   | l -> s.laid <- None; s.laid_scrolled <- None; s.resample l
 
@@ -880,6 +881,7 @@ let eval ?entry s ~name code =
       if Hashtbl.length sources > 300 then Hashtbl.reset sources;
       Hashtbl.replace sources name code);
   let t0 = Unix.gettimeofday () in
+  s.run_start <- t0;
   if Dom_api.profiling then ignore (Dom_api.take_op_times ());
   match (match entry with Some e -> Js.run s.cx e code | None -> Js.eval ~name s.cx code) with
   | r ->
@@ -1348,7 +1350,7 @@ let realm_session ~(parent : session) ~url ~width ~height doc =
     let styles = Style.compute ~width ~height [] doc in
     (Layout.layout ~width ~height styles doc, styles) in
   (* no context until the parent's script tells it: -1, never destroyed *)
-  let s = { cx = { parent.cx with Js.id = -1 }; dom = t; sid; pending = 0; log = parent.log; out = Buffer.create 64; layout; laid = None; laid_scrolled = None; resample = ignore;
+  let s = { cx = { parent.cx with Js.id = -1 }; dom = t; sid; pending = 0; log = parent.log; out = Buffer.create 64; layout; laid = None; laid_scrolled = None; run_start = 0.; resample = ignore;
             scroll = (0, 0); view = (width, height); want_scroll = None; scroll_moved = false; shown = false; closed = false;
             workers = Hashtbl.create 1; owner = None; origin = parent.origin; tab = parent.tab; realm_of = parent.cx.Js.id; posted = []; asyncs = []; styles = None; fresh = (fun () -> 0); laid_fresh = 0; laid_ins = -1 } in
   t.geometry <- geometry_of s;
@@ -1395,7 +1397,7 @@ let rec spawn_worker owner url code =
                                      Option.iter (Hashtbl.replace progresses !next_sid) ah.progress; !next_sid) in
         let cx = Js.create ~js ~dom:(Lazy.force service) () in
         let w = { cx; dom = t; sid; pending = 0; log = owner.log; out = Buffer.create 64; layout = owner.layout;
-                  laid = None; laid_scrolled = None; resample = ignore; scroll = (0, 0); view = (0, 0); want_scroll = None; scroll_moved = false; shown = true; closed = false;
+                  laid = None; laid_scrolled = None; run_start = 0.; resample = ignore; scroll = (0, 0); view = (0, 0); want_scroll = None; scroll_moved = false; shown = true; closed = false;
                   workers = Hashtbl.create 1; owner = Some (owner, id); origin = origin url; tab = owner.tab; realm_of = -1; posted = []; asyncs = []; styles = None; fresh = (fun () -> 0); laid_fresh = 0; laid_ins = -1 } in
         t.start_worker <- spawn_worker w;
         t.end_worker <- end_worker w;
@@ -1573,7 +1575,7 @@ let run ?progress ?(framed = false) ?(tab = 0) ?parent ?(agent = fun _ -> None) 
                                     ((Unix.gettimeofday () -. l0) *. 1000.));
         (page, styles) in
       let s = { cx; dom = t; sid; pending = 0; log; out = Buffer.create 256; layout; laid = None; laid_scrolled = None;
-                resample = (fun _ -> resampled := true);
+                run_start = 0.; resample = (fun _ -> resampled := true);
                 scroll = (0, 0); view = (width, height); want_scroll = None; scroll_moved = false; shown = false; closed = false;
                 workers = Hashtbl.create 2; owner = None; origin = my_origin; tab; realm_of; posted = []; asyncs = []; styles = Some restyle;
                 fresh = (fun () -> 0); laid_fresh = 0; laid_ins = -1 } in
