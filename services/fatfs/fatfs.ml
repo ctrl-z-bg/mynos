@@ -514,43 +514,53 @@ let delete_entry d e =
 
 (* ---- open files ---- *)
 
+(* a file that is open, once for all who have it open (mynos-jk1q: each
+   descriptor had its own size and clusters, so that two programs writing to
+   one file wrote over each other, and lost clusters on the disk) *)
+type file = {
+  fdir : dir;               (* where its entry is *)
+  fslot : int;
+  mutable first : int;
+  mutable size : int;
+  mutable clusters : int * int * int array;   (* first, FAT version, its clusters *)
+}
+
 type desc = {
   client : int;
-  ddir : dir;               (* where its entry is *)
-  dslot : int;
-  mutable dfirst : int;
-  mutable dsize : int;
+  file : file;
   mutable pos : int;
   writable : bool;
   append : bool;
-  mutable dchain : int * int * int array;   (* first, FAT version, its clusters *)
 }
 
 (* a file's clusters, kept while the FAT does not change: not walked again
    at every read *)
-let clusters_of f =
-  let first, version, cl = f.dchain in
-  if first = f.dfirst && version = !fat_version then cl
+let clusters_of (f : file) =
+  let first, version, cl = f.clusters in
+  if first = f.first && version = !fat_version then cl
   else begin
-    let cl = Array.of_list (chain f.dfirst) in
-    f.dchain <- (f.dfirst, !fat_version, cl);
+    let cl = Array.of_list (chain f.first) in
+    f.clusters <- (f.first, !fat_version, cl);
     cl
   end
 
 let descs : (int, desc) Hashtbl.t = Hashtbl.create 16
 let next_fd = ref 3
 
-let is_open d slot =
-  Hashtbl.fold (fun _ x acc -> acc || (x.ddir = d && x.dslot = slot)) descs false
+(* the file of an entry, if someone has it open *)
+let opened d slot =
+  Hashtbl.fold (fun _ x acc ->
+      if x.file.fdir = d && x.file.fslot = slot then Some x.file else acc) descs None
+let is_open d slot = opened d slot <> None
 
 (* write back the first cluster, size and time of an open file's entry *)
-let update_entry f =
-  let l = load f.ddir in
-  let off = 32 * f.dslot in
+let update_entry (f : file) =
+  let l = load f.fdir in
+  let off = 32 * f.fslot in
   let date, time = fat_now () in
-  set_u16 l.data (off + 20) (f.dfirst lsr 16);
-  set_u16 l.data (off + 26) (f.dfirst land 0xFFFF);
-  set_u32 l.data (off + 28) f.dsize;
+  set_u16 l.data (off + 20) (f.first lsr 16);
+  set_u16 l.data (off + 26) (f.first land 0xFFFF);
+  set_u32 l.data (off + 28) f.size;
   set_u16 l.data (off + 22) time;
   set_u16 l.data (off + 24) date;
   set_u16 l.data (off + 18) date;
@@ -560,28 +570,28 @@ let do_open r name =
   let d, last = parent name in
   let writable = r.(3) land o_write <> 0 in
   let l = load d in
-  let f =
+  let file =
     match find l last with
     | Some e when e.attr land attr_dir <> 0 -> raise (Status is_dir)
     | Some _ when r.(3) land o_creat <> 0 && r.(3) land o_excl <> 0 ->
       raise (Status exists)
     | Some e ->
-      let f = { client = r.(1); ddir = d; dslot = e.slot; dfirst = e.first;
-                dsize = e.size; pos = 0; dchain = (-1, -1, [||]); writable;
-                append = r.(3) land o_append <> 0 } in
-      if writable && r.(3) land o_trunc <> 0 && e.size > 0 then begin
-        free_chain f.dfirst;
+      let f = match opened d e.slot with
+        | Some f -> f
+        | None -> { fdir = d; fslot = e.slot; first = e.first; size = e.size; clusters = (-1, -1, [||]) } in
+      if writable && r.(3) land o_trunc <> 0 && (f.size > 0 || f.first <> 0) then begin
+        free_chain f.first;
         flush_fat ();
-        f.dfirst <- 0;
-        f.dsize <- 0;
+        f.first <- 0;
+        f.size <- 0;
         update_entry f
       end;
       f
     | None when r.(3) land o_creat <> 0 ->
       let slot = add_entry d last 0x20 0 in
-      { client = r.(1); ddir = d; dslot = slot; dfirst = 0; dsize = 0; pos = 0; dchain = (-1, -1, [||]);
-        writable; append = r.(3) land o_append <> 0 }
+      { fdir = d; fslot = slot; first = 0; size = 0; clusters = (-1, -1, [||]) }
     | None -> raise (Status not_found) in
+  let f = { client = r.(1); file; pos = 0; writable; append = r.(3) land o_append <> 0 } in
   let fd = !next_fd in
   incr next_fd;
   Hashtbl.replace descs fd f;
@@ -595,8 +605,8 @@ let owned r =
 
 (* n bytes of a file from pos *)
 let read_file f n =
-  let n = max 0 (min n (f.dsize - f.pos)) in
-  let cl = clusters_of f in
+  let n = max 0 (min n (f.file.size - f.pos)) in
+  let cl = clusters_of f.file in
   let buf = Bytes.create n in
   let rec go done_ =
     if done_ < n then begin
@@ -615,17 +625,18 @@ let read_file f n =
   f.pos <- f.pos + n;
   Bytes.to_string buf
 
-(* data into a file at pos. The chain is the descriptor's (clusters_of),
+(* data into a file at pos. The chain is the open file's (clusters_of),
    grown at its end: not walked again, nor appended to one cluster at a
    time, at every write. Clusters that follow each other on the disk are
    written in one request (Block.write cuts it to max_count sectors); a
    cluster written in part keeps what was there before *)
-let write_file f data =
-  if f.append then f.pos <- f.dsize;
+let write_file d data =
+  let f = d.file in
+  if d.append then d.pos <- f.size;
   let n = String.length data in
   if n = 0 then 0
   else begin
-    let needed = (f.pos + n + cluster_bytes - 1) / cluster_bytes in
+    let needed = (d.pos + n + cluster_bytes - 1) / cluster_bytes in
     let cl = clusters_of f in
     let old = Array.length cl in
     let cl =
@@ -635,17 +646,17 @@ let write_file f data =
         Array.blit cl 0 grown 0 old;
         for i = old to needed - 1 do
           let c = alloc_cluster () in
-          if i = 0 then f.dfirst <- c else set_fat grown.(i - 1) c;
+          if i = 0 then f.first <- c else set_fat grown.(i - 1) c;
           grown.(i) <- c
         done;
-        f.dchain <- (f.dfirst, !fat_version, grown);
+        f.clusters <- (f.first, !fat_version, grown);
         grown
       end in
     (* new clusters before the written range (after a seek past the end)
        hold zeros *)
-    for i = old to f.pos / cluster_bytes - 1 do zero_cluster cl.(i) done;
-    let last = (f.pos + n - 1) / cluster_bytes in
-    let idx = ref (f.pos / cluster_bytes) in
+    for i = old to d.pos / cluster_bytes - 1 do zero_cluster cl.(i) done;
+    let last = (d.pos + n - 1) / cluster_bytes in
+    let idx = ref (d.pos / cluster_bytes) in
     while !idx <= last do
       (* the run of clusters that follow each other on the disk *)
       let j = ref !idx in
@@ -655,26 +666,26 @@ let write_file f data =
       for k = 0 to count - 1 do
         let ci = !idx + k in
         let start = ci * cluster_bytes in
-        let o = max 0 (f.pos - start) and e = min cluster_bytes (f.pos + n - start) in
+        let o = max 0 (d.pos - start) and e = min cluster_bytes (d.pos + n - start) in
         if o > 0 || e < cluster_bytes then begin
           (* in part: what was there before; past the end, zeros *)
           let c =
             if ci < old then begin
               let c = read_cluster cl.(ci) in
-              let z = max 0 (f.dsize - start) in
+              let z = max 0 (f.size - start) in
               if z < cluster_bytes then Bytes.fill c z (cluster_bytes - z) '\000';
               c
             end else Bytes.make cluster_bytes '\000' in
           Bytes.blit c 0 buf (k * cluster_bytes) cluster_bytes
         end;
-        Bytes.blit_string data (start + o - f.pos) buf (k * cluster_bytes + o) (e - o)
+        Bytes.blit_string data (start + o - d.pos) buf (k * cluster_bytes + o) (e - o)
       done;
       write_sectors (cluster_lba cl.(!idx)) buf;
       idx := !j + 1
     done;
     flush_fat ();
-    f.pos <- f.pos + n;
-    if f.pos > f.dsize then f.dsize <- f.pos;
+    d.pos <- d.pos + n;
+    if d.pos > f.size then f.size <- d.pos;
     update_entry f;
     n
   end
@@ -779,7 +790,7 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (q : a Fs.request)
       | Fs.Seek (fd, offset, whence) ->
         let f = owned (r ~fd ()) in
         let base = match whence with
-          | 0 -> 0 | 1 -> f.pos | 2 -> f.dsize | _ -> raise (Status invalid) in
+          | 0 -> 0 | 1 -> f.pos | 2 -> f.file.size | _ -> raise (Status invalid) in
         if base + offset < 0 then raise (Status invalid);
         f.pos <- base + offset;
         f.pos
