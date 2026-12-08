@@ -191,6 +191,13 @@ if [ -f tests/smp/clock ]; then
         -- -display none -serial null -serial "file:$tmp/logk" || true
     cat "$tmp/logk" >> "$part"
 fi
+# a program's arguments changed by another thread while spawn reads them: the
+# child never gets the kernel's memory, 8 s
+if [ -f tests/smp/argrace ]; then
+    MEM=256 timeout "${WAIT:-40}" tools/run-qemu.sh "tests/smp/argrace 8" \
+        -- -display none -serial null -serial "file:$tmp/loga" || true
+    cat "$tmp/loga" >> "$part"
+fi
 }
 
 sec_threads() {
@@ -282,13 +289,20 @@ fi
 }
 
 sec_spawn() {
-# sixth boot: init.byte starts other programs from the RAM disk (about
-# twenty-five of them, one after the other)
+# sixth boot: init.byte starts other programs from the RAM disk (about a
+# hundred and thirty, one after the other; some with thousands of arguments,
+# mynos-h71q), until it says how it went
 if [ -f tests/spawn/ramdisk.dsk ]; then
-    timeout "${WAIT:-15}" tools/run-qemu.sh "$ocamlrun" \
+    timeout $((120 * slow)) tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         tests/spawn/ramdisk.dsk \
-        -- -display none -serial null -serial "file:$log6" || true
+        -- -display none -serial null -serial "file:$log6" \
+           -monitor "unix:$tmp/mon-sp,server,nowait" &
+    qemu=$!
+    while kill -0 $qemu 2>/dev/null &&
+          ! grep -aqE '^spawn: (all checks passed|FAIL)' "$log6" 2>/dev/null; do sleep 0.5; done
+    printf 'quit\n' | socat - "UNIX-CONNECT:$tmp/mon-sp" >/dev/null 2>&1 || true
+    wait $qemu || true
     cat "$log6" >> "$part"
 fi
 }
@@ -878,7 +892,7 @@ for n in ("control", "words", "subst", "functions", "status"):
 assert not bad
 for l in ("multi-42", "f-got-x", "f-got-y", "st-3", "loop-130", "follow-130",
           "pipe: two lines, the first before the second was written", "pipe: enough read: 141 or so",
-          "pipe: 300000 bytes", "pipe: first a, then b c", "pipe: status 0 1 127 0", "pipe: long 300000 2 it's two", "pipe: after it 0",
+          "pipe: 300000 bytes", "pipe: first a, then b c", "pipe: status 0 1 127 0", "pipe: long 300000 2 it's two", "pipe: after it 0", "pipe: 4000 arguments",
           "tmp-answers",
           "late: answered", "left: 0"): assert "\n%s\n" % l in s, l
 PY
@@ -2396,6 +2410,7 @@ if [ -f tests/smp/smp ]; then
     expect "smp: $n processors"                 # sched_getaffinity
 fi
 if [ -f tests/smp/heap ]; then
+    expect "argrace: ok"                        # spawn: arguments that change meanwhile
     expect "clock: all checks passed"           # no time lost on a busy machine (mynos-rver)
     expect "heap: all checks passed"            # copy-on-write: break before make (mynos-m1hr)
 fi

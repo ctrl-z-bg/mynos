@@ -238,6 +238,55 @@ int mynos_pagerEvict(int pid, void * addr, void * dst, unsigned int token, int w
 /* that page copied into ours at dst, its writes forgotten; 0 or an error */
 int mynos_pagerCopy(int pid, void * addr, void * dst);
 
+/* REGIONS: the process's memory, a range of pages at a time (native 43;
+   doc/manual/appendix-b-memory.md, B.5). A range reserved has its
+   addresses and nothing else: no access, no memory; committed, its pages
+   are usable, each a zeroed frame at its first touch, with its
+   protection: read, write, execute, or none (its contents kept until
+   access comes back); writable and executable at once if asked for, as
+   on Linux. A file's pages opened read-only are never made writable:
+   MYNOS_ERR_DENY. The i386 cannot keep a readable page from being run.
+   Addresses on a page, sizes rounded up to pages. */
+#define MYNOS_REGION_RESERVE  0
+#define MYNOS_REGION_COMMIT   1
+#define MYNOS_REGION_DECOMMIT 2
+#define MYNOS_REGION_PROTECT  3
+#define MYNOS_REGION_DISCARD  4
+#define MYNOS_REGION_RELEASE  5
+#define MYNOS_REGION_INHERIT  6
+#define MYNOS_REGION_QUERY    7
+#define MYNOS_REGION_FIXED    1      /* reserve: at the hint, or fail */
+#define MYNOS_REGION_REPLACE  2      /* reserve: at the hint, what is there released */
+/* reserve: and committed, with prot, in the same call */
+#define MYNOS_REGION_COMMITTED(prot) ((prot) << 4)
+#define MYNOS_REGION_ANY      1      /* release: the free pages among them let be */
+#define MYNOS_PROT_NONE       0
+#define MYNOS_PROT_READ       1
+#define MYNOS_PROT_WRITE      2
+#define MYNOS_PROT_EXEC       4
+/* size bytes reserved, at hint if it is free (MYNOS_REGION_FIXED: there
+   or not at all; MYNOS_REGION_REPLACE: there, what was there released in
+   the same call; MYNOS_REGION_COMMITTED(prot): usable at once, as after
+   mynos_regionCommit): their address, or NULL */
+void * mynos_regionReserve(void * hint, unsigned long size, int flags);
+/* pages reserved or committed made usable with prot; 0 or an error */
+int mynos_regionCommit(void * addr, unsigned long size, int prot);
+/* pages back to reserved, their memory freed; 0 or an error */
+int mynos_regionDecommit(void * addr, unsigned long size);
+/* committed pages given a protection (reserved ones among them: only
+   none, and they stay reserved); 0 or an error */
+int mynos_regionProtect(void * addr, unsigned long size, int prot);
+/* committed pages' contents dropped: zeros at their next touch, memory
+   freed until then; 0 or an error */
+int mynos_regionDiscard(void * addr, unsigned long size);
+/* pages given back (any part of a region, every page in one; with
+   MYNOS_REGION_ANY the free pages among them let be); 0 or an error */
+int mynos_regionRelease(void * addr, unsigned long size, int flags);
+/* whether a child (fork) gets the pages; 0 or an error */
+int mynos_regionInherit(void * addr, unsigned long size, int inherit);
+/* whether every page is in a region: 1, 0, or an error */
+int mynos_regionMapped(void * addr, unsigned long size);
+
 /* the main thread's stack: 8 MB (the kernel's USER_STACK_NPAGES), its
    pages on first use, a guard page below it; getrlimit(RLIMIT_STACK) */
 #define MYNOS_STACK_BYTES (8UL << 20)

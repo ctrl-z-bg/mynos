@@ -63,7 +63,7 @@ let size_text n =
    programs built before (then every native package is built again), in
    the same commit; not at each release. The tools that build and publish
    the packages read this line (tools/pkg-generation.sh): keep its form. *)
-let generation = "1.0"
+let generation = "1.1"
 
 (* the index of its packages: index-1.0.json, index-1.1.json *)
 let index_name = "index-" ^ generation ^ ".json"

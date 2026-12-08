@@ -30,7 +30,7 @@
 #include "mem.h"
 #include "externalmem.h"
 #include "physicalmem.h"
-#include "lmemtrack.h"
+#include "regions.h"
 #include "../process.h"
 #include "../sem.h"
 #include "../trace.h"
@@ -164,10 +164,11 @@ static int pagerRegion(pid_t pid, uint32_t npages, uint32_t token, uint32_t writ
   if (!p || !p->isAlive || p->pid != pid || npages == 0 ||
       token >= PAGER_TOKENS || npages > PAGER_TOKENS - token)
     return MYNOS_ERR_INVALID;
-  first = __lmt_allocArea(&p->lmemmap, npages);
+  first = rg_alloc(&p->regions, npages, RG_COMMITTED, RG_READ | (writable ? RG_WRITE : 0),
+                   RG_MAPPED | (writable ? 0 : RG_NOWRITE));
   if (first < USERMINPAGE) return MYNOS_ERR_FULL;
   for (i = 0; i < npages; i++)
-    __mem_setExternalPTE(pid, (first + i) << 12,
+    __mem_setExternalPTE(pid, (vaddr_t)(first + i) << 12,
                          ((token + i) << 12) | PF_PAGER | PF_USER |
                          (writable ? PF_READWRITE : 0));
   return (int)first;
@@ -206,9 +207,11 @@ static int pagerSupply(pid_t pid, vaddr_t addr, vaddr_t src) {
   if (!p || !p->isAlive || p->pid != pid) { release(w); return MYNOS_ERR_INVALID; }
   if (src == 0) { wake(w, 1); return 0; }
 
-  /* the pager's page: its own, present, not shared with anyone */
-  if ((src & 0xFFF) || !__mem_userArea((void *)src, PAGE_SIZE)) return MYNOS_ERR_INVALID;
-  pte = arch_pte(src);
+  /* the pager's page: its own, writable, present, not shared with anyone */
+  if ((src & 0xFFF) || !__mem_userArea((void *)src, PAGE_SIZE) ||
+      !__mem_sendablePage(src >> 12, 1))
+    return MYNOS_ERR_INVALID;
+  if ((pte = __mem_userPage(src)) == NULL) return MYNOS_ERR_INVALID;
   if (*pte & PF_LOGICAL_PRESENT) __mem_allocateOnUse(src);
   else if (*pte & PF_COW) __mem_cowManager(src);
   if (!(*pte & PF_PRESENT) || (*pte & PF_SHARED) || pmem_countref(PTE_FRAME(*pte) >> 12) != 1)
@@ -222,10 +225,17 @@ static int pagerSupply(pid_t pid, vaddr_t addr, vaddr_t src) {
     wake(w, 0);
     return MYNOS_ERR_INVALID;
   }
-  pte_set(target, (frame << 12) | PF_PRESENT | PF_USER | (*target & PF_READWRITE));
+  /* its region's protection now (mprotect may have changed it while the
+     thread waited; none: the frame kept, no access) */
+  {
+    region_t * r = rg_find(&p->regions, (uint32_t)(addr >> 12));
+    int prot = r ? r->prot : RG_READ;
+    pte_set(target, prot ? ((paddr_t)frame << 12) | PF_PRESENT | mem_protFlags(prot)
+            : ((paddr_t)frame << 12) | PF_USER | PF_NOACCESS);
+  }
 
   /* the pager's address gets a fresh page at its next use */
-  pte_set(pte, PF_USER | PF_READWRITE | PF_LOGICAL_PRESENT);
+  pte_set(pte, mem_protFlags(RG_READ | RG_WRITE) | PF_LOGICAL_PRESENT);
   INVALIDATE_THE_CACHE(src);
 
   TRACE(TRACE_PAGE, CURRPID, pid, -1, PAGE_SIZE, addr >> 12, NULL, 0);
@@ -273,11 +283,14 @@ static int pagerQuery(pid_t pid, vaddr_t addr) {
   return r;
 }
 
-/* the pager's page at dst: its own, present, its frame to replace */
+/* the pager's page at dst: its own, writable, present, its frame to
+   replace */
 static pte_t * pagerOwnPage(vaddr_t dst) {
   pte_t * pte;
-  if ((dst & 0xFFF) || !__mem_userArea((void *)dst, PAGE_SIZE)) return NULL;
-  pte = arch_pte(dst);
+  if ((dst & 0xFFF) || !__mem_userArea((void *)dst, PAGE_SIZE) ||
+      !__mem_sendablePage(dst >> 12, 1))
+    return NULL;
+  if ((pte = __mem_userPage(dst)) == NULL) return NULL;
   if (*pte & PF_LOGICAL_PRESENT) __mem_allocateOnUse(dst);
   else if (*pte & PF_COW) __mem_cowManager(dst);
   if (!(*pte & PF_PRESENT) || (*pte & PF_SHARED)) return NULL;
@@ -296,13 +309,18 @@ static int pagerEvict(pid_t pid, vaddr_t addr, vaddr_t dst, uint32_t tokenw) {
   if ((mine = pagerOwnPage(dst)) == NULL) return MYNOS_ERR_INVALID;
   if ((e = givenPage(pid, addr)) == NULL) return MYNOS_ERR_INVALID;
   frame = PTE_FRAME(*e) >> 12;
-  pte_set(e, (token << 12) | PF_PAGER | PF_USER | ((tokenw & 1) ? PF_READWRITE : 0));
+  /* (writable: as the pager says, if its region is now) */
+  {
+    region_t * r = rg_find(&proc(pid)->regions, (uint32_t)(addr >> 12));
+    int w = (tokenw & 1) && r && (r->prot & RG_WRITE);
+    pte_set(e, (token << 12) | PF_PAGER | PF_USER | (w ? PF_READWRITE : 0));
+  }
   /* (no processor writes the frame through pid's old entry any more,
      before the frame is the pager's) */
   flushIn(pid, addr);
   /* (pid's own entry is read again through the window: mine is ours) */
   pmem_unset(PTE_FRAME(*mine) >> 12);
-  pte_set(mine, (frame << 12) | PF_PRESENT | PF_USER | PF_READWRITE);
+  pte_set(mine, ((paddr_t)frame << 12) | PF_PRESENT | mem_protFlags(RG_READ | RG_WRITE));
   INVALIDATE_THE_CACHE(dst);
   TRACE(TRACE_PAGE, CURRPID, pid, -1, 0, addr >> 12, NULL, 0);
   return 0;

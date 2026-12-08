@@ -140,9 +140,10 @@ let inherited_redirs =
       | _ -> None)
     [ "MYNOS_STDIN"; "MYNOS_STDOUT"; "MYNOS_STDERR" ]
 
-(* the kernel gives a new program its arguments and its variables in one page
-   of 4 KB, with a pointer to each (mynos-h71q) *)
-let program_room = 4096 - 600
+(* the kernel gives a new program 256 KB for its arguments and its variables,
+   with a pointer to each (its initstack.h); a little less, for what
+   libmynos adds (PWD) *)
+let program_room = 262144 - 1024
 let bytes = List.fold_left (fun n s -> n + String.length s + 9) 0
 
 (* a program's: the variables, those before it on its line, and where it
@@ -269,7 +270,7 @@ let rec run_program ?(background = false) ?(env = []) ~cmd ~io file args =
     if is_elf file then (file, file :: args)
     else ("ocamlrun", "ocamlrun" :: file :: args) in
   if bytes argv > program_room - 200 then begin
-    error "%s: its arguments are too long (about 3 KB in all)" (Filename.basename file); 126
+    error "%s: its arguments are too long (256 KB in all at most)" (Filename.basename file); 126
   end else
   let env, temp = environment env io argv in
   match Mynos.spawn ~env prog (Array.of_list argv) with

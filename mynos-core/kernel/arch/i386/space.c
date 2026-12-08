@@ -27,6 +27,7 @@
  * its own.
  */
 
+#include "initstack.h"
 #include "irq.h"
 #include "trace.h"
 #include "global.h"
@@ -48,7 +49,6 @@
 #include "linux_syscalls.h"
 #include "mem/physicalmem.h"
 
-static char * default_argv[] = { "mynos", NULL };
 extern process_descriptor_t * processTable[];
 extern uint32_t numProcesses, numThreads;
 extern modinfo_t bytecode;
@@ -109,70 +109,6 @@ static int buildRamdiskPTs(void) {
 #endif
 
 /*
- * The initial stack the Linux ABI expects, which modern libcs read at
- * startup: argc, argv[], NULL, envp[], NULL, the auxiliary vector, with
- * the strings above them. It must fit in the top page of the user stack.
- * Returns the bytes it takes (16-byte aligned), or 0 if it does not fit.
- *
- * The auxiliary vector tells the C library where the program's headers
- * are (musl finds PT_TLS there: without it a thread's TLS block was taken
- * as empty, and new threads' TLS lay on their stacks' tops), the entry,
- * and 16 random bytes (the stack protector's canary).
- */
-struct auxinfo { uint32_t phdr, phnum, entry; };
-#define AUX_WORDS (2 * 6)               /* PHDR PHENT PHNUM PAGESZ ENTRY RANDOM */
-
-static uint32_t initialStackSize(char ** argv, char ** envp) {
-  uint32_t words = 1 + 1 + 1 + 2 + AUX_WORDS, bytes = 16, i;
-  for (i = 0; argv && argv[i]; i++, words++)
-    bytes += kstrlen(argv[i]) + 1;
-  for (i = 0; envp && envp[i]; i++, words++)
-    bytes += kstrlen(envp[i]) + 1;
-  bytes = (bytes + words * 4 + 15) & ~15;
-  return bytes <= PAGE_SIZE ? bytes : 0;
-}
-
-/* writes it at the end of page, whose user address ends at topUser */
-static void buildInitialStack(uint32_t * page, uint32_t topUser,
-			      uint32_t size, char ** argv, char ** envp,
-			      struct auxinfo * aux) {
-  uint32_t * vec = page + (PAGE_SIZE - size) / sizeof(uint32_t);
-  char * str = (char *)page + PAGE_SIZE;
-  uint32_t i, n = 0, random;
-
-  str -= 16;                                        /* AT_RANDOM's bytes */
-  random_get((ubyte_t *)str, 16);
-  random = topUser - ((char *)page + PAGE_SIZE - str);
-
-  for (i = 0; argv && argv[i]; i++) ;
-  vec[n++] = i;                                     /* argc */
-  for (i = 0; argv && argv[i]; i++) {
-    uint32_t len = kstrlen(argv[i]) + 1;
-    str -= len;
-    kmemcpy(str, argv[i], len);
-    vec[n++] = topUser - ((char *)page + PAGE_SIZE - str);
-  }
-  vec[n++] = 0;
-  for (i = 0; envp && envp[i]; i++) {
-    uint32_t len = kstrlen(envp[i]) + 1;
-    str -= len;
-    kmemcpy(str, envp[i], len);
-    vec[n++] = topUser - ((char *)page + PAGE_SIZE - str);
-  }
-  vec[n++] = 0;
-  if (aux->phdr) {
-    vec[n++] = 3;  vec[n++] = aux->phdr;            /* AT_PHDR */
-    vec[n++] = 4;  vec[n++] = sizeof(Elf32_Phdr);   /* AT_PHENT */
-    vec[n++] = 5;  vec[n++] = aux->phnum;           /* AT_PHNUM */
-  }
-  vec[n++] = 6;  vec[n++] = PAGE_SIZE;              /* AT_PAGESZ */
-  vec[n++] = 9;  vec[n++] = aux->entry;             /* AT_ENTRY */
-  vec[n++] = 25; vec[n++] = random;                 /* AT_RANDOM */
-  vec[n++] = 0;                                     /* auxv: AT_NULL */
-  vec[n++] = 0;
-}
-
-/*
  * Starting from the top of the linear address space, after the PD and
  * the PTs mapping, we should have a fixed-size space for process
  * informations (PROCESS_INFO_NPAGES), fixed-space kernel stack
@@ -181,9 +117,26 @@ static void buildInitialStack(uint32_t * page, uint32_t topUser,
  */
 
 
+/* the program's page at va: its protection, the union of its segments'
+   (ELF's flags: 4 read, 2 write, 1 execute; 0: no segment's, a page
+   between them); *file: whether a segment has file bytes in it */
+static int pageProt(const Elf32_Phdr * ph, int phnum, uint32_t va, int * file)
+{
+  int i, prot = 0;
+  *file = 0;
+  for (i = 0; i < phnum; i++) {
+    if (ph[i].p_type != PT_LOAD || ph[i].p_memsz == 0) continue;
+    if (va + PAGE_SIZE <= ph[i].p_vaddr || va >= ph[i].p_vaddr + ph[i].p_memsz) continue;
+    prot |= ((ph[i].p_flags & 4) ? RG_READ : 0) | ((ph[i].p_flags & 2) ? RG_WRITE : 0) |
+      ((ph[i].p_flags & 1) ? RG_EXEC : 0);
+    if (va < ph[i].p_vaddr + ph[i].p_filesz) *file = 1;
+  }
+  return prot;
+}
+
 process_descriptor_t * spawnProcess(process_descriptor_t * desc, 
 				    uint32_t * test_start, uint32_t test_len,
-				    char ** argv, char ** envp) {
+				    char ** argv, char ** envp, int user) {
   uint32_t * newPD;
   uint32_t * lastPT;
   uint32_t * lastButOnePT;
@@ -196,7 +149,9 @@ process_descriptor_t * spawnProcess(process_descriptor_t * desc,
   uint32_t i;
   tss_t * tss;
   uint32_t npages_for_process;
-  uint32_t initialStack;
+  struct initial_stack stack;
+  char * stackPages;
+  struct auxinfo aux;
 
   Elf32_Phdr elf_phdata[ELF_MAXSEG];
   Elf32_Ehdr elf_ex;
@@ -223,7 +178,7 @@ process_descriptor_t * spawnProcess(process_descriptor_t * desc,
 #define ALIAS(ADDR, N) { alias[nAliases] = (ADDR); aliasPages[nAliases++] = (N); }
 
   // the linear space process map
-  desc->lmemmap = NULL;
+  rg_init(&(desc->regions));
 
   // channel and port lists
   listInit(desc->channelList);
@@ -237,9 +192,6 @@ process_descriptor_t * spawnProcess(process_descriptor_t * desc,
 
   /* check everything before allocating anything: the image may come from a
      process (mynos_spawn) */
-  if (!argv) argv = default_argv;
-  if ((initialStack = initialStackSize(argv, envp)) == 0)
-    return NULL;
   if (test_len < sizeof(Elf32_Ehdr))
     return NULL;
 
@@ -271,7 +223,9 @@ process_descriptor_t * spawnProcess(process_descriptor_t * desc,
       if (phdr->p_offset > test_len ||
 	  phdr->p_filesz > test_len - phdr->p_offset ||
 	  phdr->p_vaddr < baseaddr || phdr->p_vaddr > upperLimit ||
-	  phdr->p_memsz > upperLimit - phdr->p_vaddr)
+	  phdr->p_memsz > upperLimit - phdr->p_vaddr ||
+	  /* (a segment with no access: none of ours has one) */
+	  (phdr->p_memsz && !(phdr->p_flags & 7)))
 	return(NULL);
       if (baseaddr == 0) baseaddr=phdr->p_vaddr;
       lastaddr = phdr->p_vaddr+phdr->p_memsz;
@@ -296,26 +250,67 @@ process_descriptor_t * spawnProcess(process_descriptor_t * desc,
   /* out of memory: refused before anything is taken (this loader does not
      give back what it took when an allocation fails halfway). What it
      takes: the image's file pages, its page tables, the page directory and its mirror,
-     the stacks' tables, the stack's top, the kernel stack, the process
+     the stacks' tables, the stack's top (at most), the kernel stack, the process
      information, and a margin for the kernel's own allocations
      (doc/decisions/program-memory.md, step 4) */
   if (__number_of_free_physical_pages <
-      nFilePages + nImagePTs + nInfoAndStacksPTs + 2 + 1 +
+      nFilePages + nImagePTs + nInfoAndStacksPTs + 2 + INITIAL_STACK_NPAGES +
       KERNEL_STACK_NPAGES + PROCESS_INFO_NPAGES + 16)
     return(NULL);
+  /* the arguments and the variables, before anything is taken for the
+     process: too many are refused */
+  aux.phdr = 0;
+  aux.phent = sizeof(Elf32_Phdr);
+  aux.phnum = elf_ex.e_phnum;
+  aux.entry = elf_ex.e_entry;
+  /* the headers in memory: inside the loaded segment that holds them */
+  for (i = 0; i < elf_ex.e_phnum; i++)
+    if (elf_phdata[i].p_type == PT_LOAD &&
+	elf_phdata[i].p_offset <= elf_ex.e_phoff &&
+	elf_ex.e_phoff + elf_ex.e_phnum * sizeof(Elf32_Phdr) <=
+	elf_phdata[i].p_offset + elf_phdata[i].p_filesz)
+      aux.phdr = elf_phdata[i].p_vaddr + (elf_ex.e_phoff - elf_phdata[i].p_offset);
+  if (!measureInitialStack(&stack, argv, envp, user) ||
+      (stackPages = __OS_askPages(stack.npages, 1, 0)) == NULL)
+    return(NULL);
+  kbzero(stackPages, stack.npages * PAGE_SIZE);
+  for (i = 0; i < stack.npages; i++) stack.page[i] = stackPages + i * PAGE_SIZE;
+  if (!fillInitialStack(&stack, ustackBottomAddr + PAGE_SIZE * USER_STACK_NPAGES, &aux)) {
+    __OS_releasePages(stackPages, stack.npages, 1, 0);
+    return(NULL);
+  }
   numProcesses++;
   numThreads++;
 
   /* initialize the linear space map */
-  // set the beginning of the space (process code, etc.)
-  __lmt_forceAllocation(&(desc->lmemmap), USERMINPAGE, npages_for_process);
+  /* the program: each segment's pages a region with its protection (a
+     page two segments share, both's), the pages between segments none
+     of the program's (doc/decisions/address-space-regions.md, step 3) */
+  {
+    uint32_t runStart = baseaddr, va;
+    int runProt = 0;
+    for (va = baseaddr; ; va += PAGE_SIZE) {
+      int file, prot = va < lastaddr ? pageProt(elf_phdata, elf_ex.e_phnum, va, &file) : 0;
+      if (va >= lastaddr || prot != runProt) {
+	if (runProt)
+	  rg_insert(&(desc->regions), runStart >> 12, (va - runStart) >> 12, RG_COMMITTED,
+		    runProt, 0);
+	runStart = va;
+	runProt = prot;
+      }
+      if (va >= lastaddr) break;
+    }
+  }
   // set the end of linear space as allocated: the stacks, the process
   // info and the page tables mapping (it reserved the right number of
   // pages, but at the very top, above where the stacks are)
   /* (and a guard page below the stack: never mapped, never mmap's, so an
      overflow faults instead of writing into a neighbour) */
-  __lmt_forceAllocation(&(desc->lmemmap), (ustackBottomAddr >> 12) - 1,
-			USERMAXPAGE - (ustackBottomAddr >> 12) + 2);
+  rg_insert(&(desc->regions), (ustackBottomAddr >> 12) - 1, 1, RG_RESERVED, 0, 0);
+  rg_insert(&(desc->regions), ustackBottomAddr >> 12, (USER_AREA_END - ustackBottomAddr) >> 12,
+	    RG_COMMITTED, RG_READ | RG_WRITE, 0);
+  rg_insert(&(desc->regions), USER_AREA_END >> 12, USERMAXPAGE - (USER_AREA_END >> 12) + 1,
+	    RG_RESERVED, 0, RG_KERNEL);
 
   if ((newPD = (uint32_t*)__OS_askPages(1, 1, 0)) == NULL) return NULL;
   ALIAS(newPD, 1);
@@ -384,11 +379,21 @@ process_descriptor_t * spawnProcess(process_descriptor_t * desc,
 	kmemcpy((char *)pages + (from - chunkBase),
 		(char *)test_start + phdr->p_offset + (from - phdr->p_vaddr), to - from);
     }
-    for (k = 0; k < real; k++)
-      pt[k] = LINEAR_TO_PHYSICAL_ADDRESS(pages + PDPT_ENTRIES * k)
-	| PF_USER | PF_PRESENT | PF_READWRITE;
-    for (; k < n; k++)
-      pt[k] = PF_USER | PF_READWRITE | PF_LOGICAL_PRESENT;
+    /* each page with its segments' protection; a page between segments
+       none (its frame, if it had one, back now) */
+    for (k = 0; k < n; k++) {
+      int file, prot = pageProt(elf_phdata, elf_ex.e_phnum, chunkBase + k * PAGE_SIZE, &file);
+      if (k < real) {
+	if (prot)
+	  pt[k] = LINEAR_TO_PHYSICAL_ADDRESS(pages + PDPT_ENTRIES * k) | PF_PRESENT |
+	    mem_protFlags(prot);
+	else {
+	  pt[k] = 0;
+	  __OS_releasePages(pages + PDPT_ENTRIES * k, 1, 1, 0);
+	}
+      } else
+	pt[k] = prot ? mem_protFlags(prot) | PF_LOGICAL_PRESENT : 0;
+    }
     newPD[pde] = LINEAR_TO_PHYSICAL_ADDRESS(pt) | PF_USER | PF_READWRITE | PF_PRESENT;
     lastPT[pde] = LINEAR_TO_PHYSICAL_ADDRESS(pt) | PF_READWRITE | PF_PRESENT;
     if (real) __OS_releasePages(pages, real, 0, 0);
@@ -412,29 +417,14 @@ process_descriptor_t * spawnProcess(process_descriptor_t * desc,
 			     KERNEL_STACK_NPAGES +
 			     USER_STACK_NPAGES));// + nInfoAndStacksPTs*1024 - 1;
 
-  /* allocate-on-demand the user stack, except its top page: it holds the
+  /* allocate-on-demand the user stack, except its top pages: they hold the
      initial process stack (argc, argv, envp, auxv) */
-  for (i = 0; i < USER_STACK_NPAGES - 1; i++)
+  for (i = 0; i < USER_STACK_NPAGES - stack.npages; i++)
     *(pun++) = PF_USER | PF_LOGICAL_PRESENT | PF_READWRITE;
-  {
-    uint32_t * top;
-    uint32_t topUser = ustackBottomAddr + PAGE_SIZE * USER_STACK_NPAGES;
-
-    if ((top = (uint32_t*)__OS_askPages(1, 1, 0)) == NULL) return NULL;
-    ALIAS(top, 1);
-    kbzero(top, PAGE_SIZE);
-    struct auxinfo aux = { 0, elf_ex.e_phnum, elf_ex.e_entry };
-    /* the headers in memory: inside the loaded segment that holds them */
-    for (i = 0; i < elf_ex.e_phnum; i++)
-      if (elf_phdata[i].p_type == PT_LOAD &&
-	  elf_phdata[i].p_offset <= elf_ex.e_phoff &&
-	  elf_ex.e_phoff + elf_ex.e_phnum * sizeof(Elf32_Phdr) <=
-	  elf_phdata[i].p_offset + elf_phdata[i].p_filesz)
-	aux.phdr = elf_phdata[i].p_vaddr + (elf_ex.e_phoff - elf_phdata[i].p_offset);
-    buildInitialStack(top, topUser, initialStack, argv, envp, &aux);
-    *(pun++) = LINEAR_TO_PHYSICAL_ADDRESS(top)
+  for (i = 0; i < stack.npages; i++)
+    *(pun++) = LINEAR_TO_PHYSICAL_ADDRESS(stack.page[i])
       | PF_USER | PF_PRESENT | PF_READWRITE;
-  }
+  ALIAS(stackPages, stack.npages);
 
   /* allocate the kernel stack */
   for (i = 0; i < KERNEL_STACK_NPAGES; i++) {
@@ -492,7 +482,7 @@ process_descriptor_t * spawnProcess(process_descriptor_t * desc,
   tss->eflags = INITIAL_EFLAGS |
     ((desc->privileges & MYNOS_PRIV_IO) ? IOPL3 : 0);
   tss->esp = tss->ebp = ustackBottomAddr + PAGE_SIZE * USER_STACK_NPAGES -
-    initialStack;
+    stack.size;
   tss->esp0 = tss->esp1 = tss->esp2 = kstackBottomAddr + PAGE_SIZE * KERNEL_STACK_NPAGES;
   tss->ss0 = tss->ss1 = tss->ss2 = GDT_OS_DATA_SEL;
 
@@ -573,7 +563,7 @@ uint32_t __OS_residentPages(process_descriptor_t * p) {
     if (!(pde & PF_PRESENT) || isRamdiskPT(pde >> 12)) continue;
     w = __mem_mapFrame(pde >> 12, &unused);
     for (j = 0; j < PDPT_ENTRIES; j++)
-      if ((w[j] & (PF_PRESENT | PF_USER)) == (PF_PRESENT | PF_USER)) n++;
+      if (HAS_FRAME(w[j]) && (w[j] & PF_USER)) n++;
   }
   __mem_unmapFrame(saved);
   return n;
@@ -595,8 +585,8 @@ vaddr_t __OS_mapRamdisk(void) {
   for (i = 0; i < ramdiskNPTs; i++)
     if (__IS_PAGE_TABLE_PRESENT(first + i)) return 0;
   /* in the linear space map, or mmap could hand out addresses in it */
-  __lmt_forceAllocation(&(processTable[currProcess]->lmemmap),
-			first * PDPT_ENTRIES, ramdiskNPTs * PDPT_ENTRIES);
+  rg_insert(&(processTable[currProcess]->regions),
+	    first * PDPT_ENTRIES, ramdiskNPTs * PDPT_ENTRIES, RG_COMMITTED, RG_READ, RG_KERNEL);
   for (i = 0; i < ramdiskNPTs; i++) {
     uint32_t pt = LINEAR_TO_PHYSICAL_ADDRESS(ramdiskPTs[i]);
     *(uint32_t *)__GET_PAGE_DIR_ENTRY(first + i) = pt | PF_USER | PF_READWRITE | PF_PRESENT;
@@ -607,16 +597,6 @@ vaddr_t __OS_mapRamdisk(void) {
 #else
   return 0;
 #endif
-}
-
-int __OS_touchesRamdisk(vaddr_t start, uint32_t len) {
-  uint32_t pd;
-  if (len == 0) return 0;
-  for (pd = start >> 22; pd <= (start + len - 1) >> 22; pd++) {
-    uint32_t pde = *(uint32_t *)__GET_PAGE_DIR_ENTRY(pd);
-    if ((pde & PF_PRESENT) && isRamdiskPT(pde >> 12)) return 1;
-  }
-  return 0;
 }
 
 /*
@@ -641,7 +621,7 @@ void __OS_freeSpaceFrames(uint32_t pdFrame, uint32_t mirrorFrame) {
     if (!(pde & PF_PRESENT) || isRamdiskPT(ptFrame)) continue;
     w = __mem_mapFrame(ptFrame, &unused);
     for (j = 0; j < PDPT_ENTRIES; j++)
-      if (w[j] & PF_PRESENT) {
+      if (HAS_FRAME(w[j])) {
 	/* the page directory is mapped as a page too (top area) */
 	if ((w[j] >> 12) == pdFrame) pdSeen = 1;
 	unsetFrame(w[j] >> 12);
@@ -715,7 +695,8 @@ static uint32_t copy_page_table(uint32_t ptp, uint32_t * ptc) {
 	  __OS_releasePages(pf, 1, 0, 0);
 	} else {   // ok, it's a user page
 	  /* the page is set as cow only if: it's not shared, it's not RO,
-	     it's not already cow */
+	     it's not already cow (a read-only one is shared as it is:
+	     copy-on-write if made writable later, regcalls.c) */
 	  if (!(*pte & PF_SHARED) && (*pte & PF_READWRITE) && !(*pte & PF_COW)) {
 	    *pte |= PF_COW;
 	    *pte = *pte & ~PF_READWRITE;  // to have the fault on write!
@@ -728,6 +709,11 @@ static uint32_t copy_page_table(uint32_t ptp, uint32_t * ptc) {
 	}
       } else  // logical allocated
 	ptc[i] = flags;
+    } else if (IS_NOACCESS_ENTRY(*pte)) {
+      /* a page with no access: its frame shared, one more reference (made
+	 writable later, copy-on-write then: regcalls.c) */
+      ptc[i] = *pte;
+      pmem_set((*pte) >> 12);
     } else if (IS_PAGER_ENTRY(*pte))
       ptc[i] = *pte;   /* the external pager's: the child asks it too */
     else

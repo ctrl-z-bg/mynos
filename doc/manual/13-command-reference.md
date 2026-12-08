@@ -81,9 +81,9 @@ and the built-ins that go with them: `test` and `[` (`-e -f -d -s` FILE,
 It is POSIX `sh`'s language, not `bash`'s: no arrays, no `[[ ]]`, no
 `<( )`. Only the files 0, 1 and 2 can be redirected. `&` leaves a built-in of the language
 (`echo`) in the foreground. All variables are passed to the programs the
-shell starts, as many as fit: MyNOS gives a program 4 KB for its
+shell starts, as many as fit: MyNOS gives a program 256 KB for its
 arguments and its variables together, and the longest variables are left
-out (too many arguments, as `grep x *` may make, are an error). Initially: `PATH=/disk/bin:/`, `HOME=/disk`, `OCAMLLIB=/`.
+out (too many arguments are an error). Initially: `PATH=/disk/bin:/`, `HOME=/disk`, `OCAMLLIB=/`.
 
 **Keys at the prompt.** Left, Right, Home (Ctrl-A), End (Ctrl-E) move;
 Backspace and Delete erase; Ctrl-K erases to the end, Ctrl-U to the
