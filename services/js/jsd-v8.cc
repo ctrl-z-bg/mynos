@@ -1244,6 +1244,18 @@ static Runtime * new_runtime(void)
   rs->alloc = v8::ArrayBuffer::Allocator::NewDefaultAllocator();
   p.array_buffer_allocator = rs->alloc;
   p.constraints.ConfigureDefaultsFromHeapSize(0, MEMORY);
+  /* how far the heap grows before the first full collection: V8's own
+     choice is small, and a heavy page was collected whole again and again
+     as it was used (mynos-85zk.12: a quarter of the collecting less with
+     256 MB, and hardly a long pause). An eighth of the free memory, from
+     64 to 256 MB; while the page is idle V8 gives the memory back
+     (tasks_run) */
+  {
+    mynos_stats_t st;
+    mynos_stats(&st);
+    size_t n = (size_t)st.freeppages * 4096 / 8;
+    p.constraints.set_initial_old_generation_size_in_bytes(std::clamp(n, (size_t)64 << 20, (size_t)256 << 20));
+  }
   rs->iso = v8::Isolate::New(p);
   if (!rs->iso) { delete rs->alloc; delete rs; return NULL; }
   rs->gone = new Context(); rs->gone->reset(); rs->gone->rs = rs; rs->gone->id = -1;
