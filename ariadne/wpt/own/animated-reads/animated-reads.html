@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>An animated element's style and box, read by a script: of now</title>
+<script src="/resources/testharness.js"></script>
+<script src="/resources/testharnessreport.js"></script>
+<style>
+body { margin: 0 }
+.box { width: 100px; height: 100px }
+@keyframes grow { from { opacity: 0; width: 100px } to { opacity: 1; width: 300px } }
+</style>
+<body>
+<script>
+// (by the clock: a timer may be early)
+const pause = async (ms) => {
+  const end = performance.now() + ms;
+  while (performance.now() < end) await new Promise(r => setTimeout(r, Math.max(1, end - performance.now())));
+};
+const make = (t) => { const d = document.createElement("div"); d.className = "box"; document.body.append(d); t.add_cleanup(() => d.remove()); return d; };
+
+promise_test(async (t) => {
+  for (let i = 0; i < 10; i++) {
+    const d = make(t);
+    await d.animate([{ opacity: 0 }, { opacity: 0.5 }], { duration: 60 + 7 * i }).finished;
+    assert_equals(getComputedStyle(d).opacity, "1", "run " + i);
+  }
+}, "a script's animation, once finished: the element's own style");
+
+promise_test(async (t) => {
+  for (let i = 0; i < 5; i++) {
+    const d = make(t), span = document.createElement("span");
+    d.append(span);
+    await d.animate([{ color: "rgb(255, 0, 0)" }, { color: "rgb(0, 255, 0)" }], { duration: 60 + 11 * i, fill: "forwards" }).finished;
+    assert_equals(getComputedStyle(span).color, "rgb(0, 255, 0)", "run " + i);
+  }
+}, "what a child inherits of it");
+
+promise_test(async (t) => {
+  for (let i = 0; i < 5; i++) {
+    const d = make(t);
+    d.style.animation = "grow " + (80 + 9 * i) + "ms linear forwards";
+    getComputedStyle(d).opacity;
+    await pause(81 + 9 * i);
+    assert_equals(getComputedStyle(d).opacity, "1", "its style, run " + i);
+    assert_equals(d.getBoundingClientRect().width, 300, "its box, run " + i);
+  }
+}, "a CSS animation past its end");
+
+promise_test(async (t) => {
+  const d = make(t);
+  d.style.transition = "opacity 100ms linear";
+  getComputedStyle(d).opacity;
+  d.style.opacity = "0";
+  getComputedStyle(d).opacity;
+  await pause(101);
+  assert_equals(getComputedStyle(d).opacity, "0");
+}, "a transition past its end");
+
+promise_test(async (t) => {
+  const d = make(t);
+  d.style.animation = "grow 1s linear forwards";
+  const o = () => Number(getComputedStyle(d).opacity);
+  o();
+  for (let i = 0; i < 8; i++) {
+    const a = o();
+    await pause(25);
+    assert_greater_than(o(), a, "read " + i);
+  }
+}, "one under way moves from a task to the next");
+
+promise_test(async (t) => {
+  const d = make(t);
+  const p = new Promise(r => d.addEventListener("animationend", () => r("animationend"), { once: true }));
+  d.style.animation = "grow 100ms linear 400ms";
+  assert_equals(await Promise.race([p, pause(3000).then(() => "nothing in 3 s")]), "animationend");
+}, "an animation with a delay, in a page where nothing else moves, starts and ends");
+</script>

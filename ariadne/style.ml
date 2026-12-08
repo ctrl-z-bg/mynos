@@ -2893,11 +2893,60 @@ let effect_progress a t =
       | _ -> simple in
     (Some (a.sa_easing directed), live)
 
+(* when each running element's animations were last computed (the clock's
+   time) *)
+let sampled : (int, float) Hashtbl.t = Hashtbl.create 16
+(* those of them whose animations all wait for their delay's end: nothing
+   to compute again before it *)
+let waiting : (int, unit) Hashtbl.t = Hashtbl.create 8
+
+(* whether one of an element's animations or transitions began, or ended,
+   after [since] and by [now]: its style is another, at once. The lock held *)
+let turned id ~since ~now =
+  let passed t = since < t && t <= now in
+  let of_table t = Option.value (Hashtbl.find_opt t id) ~default:[] in
+  List.exists (fun (name, i, start, paused) ->
+      paused = None
+      && List.exists (fun (nm, j, dur, delay, iters, _, _, _) ->
+          nm = name && j = i && (passed (start +. delay) || passed (start +. delay +. dur *. iters))) (of_table anim_info))
+    (of_table anim_starts)
+  || List.exists (fun (_, _, _, start, dur, _) -> passed start || passed (start +. dur)) (of_table trans_running)
+  || List.exists (fun a -> match a.sa_hold, a.sa_start with
+      | None, Some st ->
+        let at t = let p, live = effect_progress a ((t *. 1000. -. st) *. a.sa_rate) in (p = None, live) in
+        at since <> at now
+      | _ -> false) (of_table script_anims)
+
+(* of [n] and its ancestors (whose values it inherits, in whose boxes it
+   is), those whose running animations were computed [age] seconds ago or
+   more, or have turned since: to compute again before a script reads
+   [n]'s style or box (Web Animations 1: an animated value is the
+   timeline's current time's) *)
+let stale_animations ~age (doc : Dom.node) (n : Dom.node) =
+  Mutex.protect anim_lock (fun () ->
+      match Hashtbl.find_opt animating doc.id with
+      | Some t when Hashtbl.length t > 0 ->
+        let now = !clock () in
+        let rec up acc (x : Dom.node) =
+          let acc =
+            if not (Hashtbl.mem t x.id) then acc
+            else match Hashtbl.find_opt sampled x.id with
+              | Some since when (now -. since < age || Hashtbl.mem waiting x.id) && not (turned x.id ~since ~now) -> acc
+              | _ -> Hashtbl.replace sampled x.id now; x :: acc in
+          match Nodes.flat_parent x with Some p -> up acc p | None -> acc in
+        up [] n
+      | _ -> [])
+
 let running_animations (doc : Dom.node) =
   Mutex.protect anim_lock (fun () ->
       match Hashtbl.find_opt animating doc.id with
-      | Some t -> Hashtbl.fold (fun _ n acc -> n :: acc) t []
-      | None -> [])
+      | Some t when Hashtbl.length t > 0 ->
+        let now = !clock () in
+        Hashtbl.fold (fun id n acc ->
+            if Hashtbl.mem waiting id
+            && (match Hashtbl.find_opt sampled id with Some since -> not (turned id ~since ~now) | None -> false) then acc
+            else n :: acc) t []
+      | _ -> [])
 
 let take_anim_events () =
   Mutex.protect anim_lock (fun () -> let l = List.of_seq (Queue.to_seq anim_events) in Queue.clear anim_events; l)
@@ -3428,7 +3477,7 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
           Hashtbl.replace anim_info n.id (List.mapi (fun i name ->
               (name, i, Float.max 0. (nth s.a_durs i 0.), nth s.a_delays i 0., Float.max 0. (nth s.a_iters i 1.),
                nth s.a_dirs i "normal", nth s.a_fills i "none", Css.to_string (nth s.a_timings i [ Tok (Ident "ease") ]))) s.a_names));
-      let any_running = ref false in
+      let any_running = ref false and any_waiting = ref false in
       List.iter (fun (name, i, start, paused_at) ->
           match Hashtbl.find_opt keyframes name with
           | None -> ()
@@ -3469,12 +3518,16 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
                   if phase = max_int then ev "animationend" active
                 end);
             let applies = match phase with
-              | -1 -> fill = "backwards" || fill = "both"
+              | -1 -> if paused_at = None then any_waiting := true; fill = "backwards" || fill = "both"
               | x when x = max_int -> fill = "forwards" || fill = "both"
               | _ -> any_running := true; true in
             if applies then apply_frames n s parent ctx decls frames p timing) starts;
       Mutex.protect anim_lock (fun () ->
-          if !any_running then Hashtbl.replace running n.id n else Hashtbl.remove running n.id)
+          (* (one in its delay too: it begins at the delay's end, whatever
+             else the page does) *)
+          if !any_running || !any_waiting then (Hashtbl.replace running n.id n; Hashtbl.replace sampled n.id now)
+          else (Hashtbl.remove running n.id; Hashtbl.remove sampled n.id);
+          if !any_waiting && not !any_running then Hashtbl.replace waiting n.id () else Hashtbl.remove waiting n.id)
     end
   (* Web Animations: the scripts' animations, over CSS's (their composite
      order), each at its time now; one whose time moves keeps its element
@@ -3498,7 +3551,7 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
               if a.sa_hold = None && a.sa_rate <> 0. && live then moving := true;
               Option.iter (fun p -> apply_frames n s parent ctx decls a.sa_frames p Fun.id) p) l;
         Mutex.protect anim_lock (fun () ->
-            if !moving then Hashtbl.replace running n.id n
+            if !moving then (Hashtbl.replace running n.id n; Hashtbl.replace sampled n.id (now /. 1000.); Hashtbl.remove waiting n.id)
             else if not (Hashtbl.mem anim_starts n.id) && not (Hashtbl.mem trans_running n.id) then Hashtbl.remove running n.id)
   (* CSS Transitions 1: a transitioned property whose cascaded value
      changed since the last style starts a transition, from where it was
@@ -3571,7 +3624,7 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
         if !seen' = [] then Hashtbl.remove trans_seen n.id else Hashtbl.replace trans_seen n.id !seen';
         if still = [] then Hashtbl.remove trans_running n.id else Hashtbl.replace trans_running n.id still;
         anim_state_n := Hashtbl.length anim_starts + Hashtbl.length trans_seen + Hashtbl.length trans_running;
-        if still <> [] then Hashtbl.replace running n.id n
+        if still <> [] then (Hashtbl.replace running n.id n; Hashtbl.replace sampled n.id now; Hashtbl.remove waiting n.id)
         else if not (Hashtbl.mem anim_starts n.id) then Hashtbl.remove running n.id)
   (* the keyframes' values at progress [p]: each property between the
      keyframes around it (the element's own value where 0% or 100% has

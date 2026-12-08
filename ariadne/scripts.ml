@@ -373,6 +373,7 @@ type session = {
   mutable laid_fresh : int;        (* ... when [laid] was made *)
   mutable laid_ins : int;          (* the parsers' insertions into documents then (Treebuilder's) *)
   mutable laid : (int * Layout.page * Layout.index * Style.styles) option;   (* the last, and its version *)
+  mutable resample : Dom.node list -> unit;   (* these elements' animations computed again at the next style or layout asked *)
   mutable laid_scrolled : (Layout.page * Layout.index) option;   (* ... scrolled ({!Layout.scrolled}), its index *)
   mutable scroll : int * int;              (* the window's: x, y *)
   mutable view : int * int;                (* the viewport's width, height *)
@@ -429,6 +430,14 @@ let styled_now s =
   | _, Some f -> f ()
   | _, None -> let _, _, styles = laid_out s in styles
 
+(* before a script reads [n]'s style or box: the animations it is under,
+   at the time it is now, not the window's last tick's (a box's, which may
+   need a layout, as often as the ticks are, and when one begins or ends) *)
+let freshen s ~age n =
+  match Style.stale_animations ~age s.dom.doc n with
+  | [] -> ()
+  | l -> s.laid <- None; s.laid_scrolled <- None; s.resample l
+
 let css_color c =
   let a = Argb.alpha c and c = Argb.rgb c in
   if a = 255 then
@@ -453,6 +462,7 @@ let geometry_of s : Dom_api.geometry =
     | Style.Len (p, 0.) -> px p
     | Style.Len (p, q) -> px (p +. q *. float (Lazy.force of_) /. 100.) | Auto -> "auto" in
   let box n =
+    freshen s ~age:0.05 n;
     let _, idx, styles = laid_out s in
     match Layout.timed "element_box" (fun () -> Layout.element_box idx n) with
     | Some r ->
@@ -521,6 +531,7 @@ let geometry_of s : Dom_api.geometry =
   let computed n prop =
     (* the styles alone, but for what the layout resolves (width, height,
        percentages of the containing block's width) *)
+    freshen s ~age:0.016 n;
     let styles = styled_now s in
     let box n = let _, idx, _ = laid_out s in Layout.element_box ~laid:true idx n in
     match Style.get styles n with
@@ -1091,8 +1102,9 @@ let pointer s ~kind n ~x ~y ~button ~buttons ~detail ~mods =
   if kind = "down" then (s.dom.activation <- Unix.gettimeofday (); s.dom.ever_active <- true);
   input_eval s ("pointer" ^ kind) ~entry:"__pointer" (Printf.sprintf "[%S, %s, %d, %d, %d, %d, %d, %S]" kind (target_args s n) x y button buttons detail mods)
 
-let wheel s n ~x ~y ~dx ~dy ~mods =
-  input_eval s "wheel" ~entry:"__wheel" (Printf.sprintf "[%s, %d, %d, %d, %d, %S]" (target_args s n) x y dx dy mods)
+(* [late]: the page scrolled already (its scripts were busy) *)
+let wheel ?(late = false) s n ~x ~y ~dx ~dy ~mods =
+  input_eval s "wheel" ~entry:"__wheel" (Printf.sprintf "[%s, %d, %d, %d, %d, %S, %b]" (target_args s n) x y dx dy mods late)
 
 (* a key as the toolkit has it (its text: UTF-8, a control character, a
    VT100 sequence) as UI Events' key, code, keyCode and modifiers (s c a) *)
@@ -1336,7 +1348,7 @@ let realm_session ~(parent : session) ~url ~width ~height doc =
     let styles = Style.compute ~width ~height [] doc in
     (Layout.layout ~width ~height styles doc, styles) in
   (* no context until the parent's script tells it: -1, never destroyed *)
-  let s = { cx = { parent.cx with Js.id = -1 }; dom = t; sid; pending = 0; log = parent.log; out = Buffer.create 64; layout; laid = None; laid_scrolled = None;
+  let s = { cx = { parent.cx with Js.id = -1 }; dom = t; sid; pending = 0; log = parent.log; out = Buffer.create 64; layout; laid = None; laid_scrolled = None; resample = ignore;
             scroll = (0, 0); view = (width, height); want_scroll = None; scroll_moved = false; shown = false; closed = false;
             workers = Hashtbl.create 1; owner = None; origin = parent.origin; tab = parent.tab; realm_of = parent.cx.Js.id; posted = []; asyncs = []; styles = None; fresh = (fun () -> 0); laid_fresh = 0; laid_ins = -1 } in
   t.geometry <- geometry_of s;
@@ -1383,7 +1395,7 @@ let rec spawn_worker owner url code =
                                      Option.iter (Hashtbl.replace progresses !next_sid) ah.progress; !next_sid) in
         let cx = Js.create ~js ~dom:(Lazy.force service) () in
         let w = { cx; dom = t; sid; pending = 0; log = owner.log; out = Buffer.create 64; layout = owner.layout;
-                  laid = None; laid_scrolled = None; scroll = (0, 0); view = (0, 0); want_scroll = None; scroll_moved = false; shown = true; closed = false;
+                  laid = None; laid_scrolled = None; resample = ignore; scroll = (0, 0); view = (0, 0); want_scroll = None; scroll_moved = false; shown = true; closed = false;
                   workers = Hashtbl.create 1; owner = Some (owner, id); origin = origin url; tab = owner.tab; realm_of = -1; posted = []; asyncs = []; styles = None; fresh = (fun () -> 0); laid_fresh = 0; laid_ins = -1 } in
         t.start_worker <- spawn_worker w;
         t.end_worker <- end_worker w;
@@ -1505,13 +1517,15 @@ let run ?progress ?(framed = false) ?(tab = 0) ?parent ?(agent = fun _ -> None) 
       let lcache = Layout.new_cache () in
       let styled = ref None in    (* (sheets, styles, version, parsers' insertions) *)
       let changed_since = ref (Some (Hashtbl.create 16)) in    (* since the layout; None: all *)
+      let resampled = ref false in    (* (running animations to compute again: freshen) *)
       let restyle () =
         let sheets = sheets () in
         let ins = Atomic.get Treebuilder.document_insertions in
         let same_sheets sh = List.length sh = List.length sheets && List.for_all2 ( == ) sh sheets in
         match !styled with
-        | Some (sh, st, v, i) when v = t.version && i = ins && same_sheets sh -> st
+        | Some (sh, st, v, i) when v = t.version && i = ins && same_sheets sh && not !resampled -> st
         | before ->
+          resampled := false;
           let dirt = Dom_api.take_dirt t in
           t.loading_restyled <- true;
           let prev = match before, dirt with
@@ -1559,6 +1573,7 @@ let run ?progress ?(framed = false) ?(tab = 0) ?parent ?(agent = fun _ -> None) 
                                     ((Unix.gettimeofday () -. l0) *. 1000.));
         (page, styles) in
       let s = { cx; dom = t; sid; pending = 0; log; out = Buffer.create 256; layout; laid = None; laid_scrolled = None;
+                resample = (fun _ -> resampled := true);
                 scroll = (0, 0); view = (width, height); want_scroll = None; scroll_moved = false; shown = false; closed = false;
                 workers = Hashtbl.create 2; owner = None; origin = my_origin; tab; realm_of; posted = []; asyncs = []; styles = Some restyle;
                 fresh = (fun () -> 0); laid_fresh = 0; laid_ins = -1 } in

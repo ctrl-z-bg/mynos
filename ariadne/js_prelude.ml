@@ -204,7 +204,7 @@ let source = {js|
     $resolveModule = privateName("__resolveModule"), $runModule = privateName("__runModule"),
     $runModuleScript = privateName("__runModuleScript"), $runTimers = privateName("__runTimers"),
     $scrolled = privateName("__scrolled"), $sid = privateName("__sid"), $submitFrom = privateName("__submitFrom"),
-    $unhandledRejection = privateName("__unhandledRejection"), $wheel = privateName("__wheel"),
+    $unhandledRejection = privateName("__unhandledRejection"), $wheel = privateName("__wheel"), $wheelStops = privateName("__wheelStops"),
     $windowLoad = privateName("__windowLoad"), $workerError = privateName("__workerError"),
     $workerMessage = privateName("__workerMessage");
   // Object.assign and Object.defineProperties, the private names' too
@@ -1058,6 +1058,18 @@ let source = {js|
     const d = t && t.nodeType === 1 && t.ownerDocument;
     return !!d && (t === d.documentElement || t === d.body);
   }
+  // whether [t]'s wheel listeners may stop the scroll (one not passive):
+  // Ariadne told when that changes (a page busy: the scroll waits for them
+  // only where there is one)
+  const wheelTold = t => {
+    const n = t === g ? g.document : t;
+    if (!n || typeof n[$h] !== "string") return;
+    const l = t[$listeners] && t[$listeners].wheel;
+    const may = !!(l && l.some(x => !x.passive)) || !!(t[$on] && t[$on].wheel && !defaultPassive("wheel", t));
+    if (may === !!t[$wheelStops]) return;
+    Object.defineProperty(t, $wheelStops, { value: may, configurable: true });
+    D("wheelStops", n[$h], t === g ? "window" : "node", may ? "1" : "0");
+  };
   // an object's slots (an event's target, phase...): what its attributes
   // read, and what Ariadne's own steps write (a page's own property of
   // that name on it is the page's: ShadyDOM's currentTarget getter, put on
@@ -1079,6 +1091,7 @@ let source = {js|
       const passive = o.passive === undefined ? defaultPassive(type, this) : !!o.passive;
       const entry = { f: callback, capture, once: !!o.once, passive, removed: false };
       list.push(entry);
+      if (type === "wheel") wheelTold(this);
       if (signal) signal.addEventListener("abort", () => this.removeEventListener(type, callback, { capture }));
     }
     removeEventListener(type, callback, options) {
@@ -1087,6 +1100,7 @@ let source = {js|
       if (!l) return;
       for (const x of l) if (x.f === callback && x.capture === capture) x.removed = true;
       this[$listeners][type] = l.filter(x => !x.removed);
+      if (type === "wheel") wheelTold(this);
     }
     dispatchEvent(ev) {
       // an Event (any realm's: their brand)
@@ -14775,7 +14789,10 @@ let source = {js|
   }
   const handler = name => ({ configurable: true, enumerable: true,
     get() { return (this[$on] && this[$on][name]) || null; },
-    set(v) { (this[$on] || (this[$on] = {}))[name] = typeof v === "function" ? v : null; } });
+    set(v) {
+      (this[$on] || (this[$on] = {}))[name] = typeof v === "function" ? v : null;
+      if (name === "wheel") wheelTold(this);
+    } });
   for (const h of handlerNames) {
     for (const C of [Element, Document]) Object.defineProperty(C.prototype, "on" + h, handler(h));
     // <body>'s and <frameset>'s Window-reflecting ones: the window's (below)
@@ -17210,13 +17227,15 @@ let source = {js|
     hasPointerCapture(id) { return +id === 1 && pointer.capture === this; },
   });
   // the wheel (UI Events 5): its event before the scroll, which it may stop
-  g[$wheel] = function (h, type, name, x, y, dx, dy, mods) {
+  // ([late]: scrolled already, the scripts busy then: not cancelable, as
+  // UI Events has the wheel's events of a scroll under way)
+  g[$wheel] = function (h, type, name, x, y, dx, dy, mods, late) {
     g[$refreshNames]();
     const hit = h ? wrap(h, type, name) : null;
     const target = hit || g.document.body || g.document.documentElement;
     if (!target) return "0";
     const m = String(mods || "");
-    const ev = new WheelEvent("wheel", { bubbles: true, cancelable: true, composed: true, view: g, clientX: x, clientY: y, screenX: x, screenY: y,
+    const ev = new WheelEvent("wheel", { bubbles: true, cancelable: !late, composed: true, view: g, clientX: x, clientY: y, screenX: x, screenY: y,
                                          deltaX: dx, deltaY: dy, deltaMode: 0, buttons: 0,
                                          shiftKey: m.includes("s"), ctrlKey: m.includes("c"), altKey: m.includes("a"), metaKey: m.includes("m") });
     return userDispatch(target, ev) ? "0" : "1";

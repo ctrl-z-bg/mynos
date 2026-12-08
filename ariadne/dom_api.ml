@@ -534,6 +534,19 @@ let query_deep root (m : Dom.node -> bool) =
    it, the matches (mynos-9d65: YouTube's selector lists took 20-46 ms) *)
 let debug_queries = Sys.getenv_opt "ARIADNE_DEBUG" <> None
 let style_diffs_told = ref 0
+
+(* the nodes with a wheel listener that may stop the scroll (one not
+   passive; true: their document's window), the prelude's wheelTold; and
+   whether a wheel's event at [n] may be stopped: one on its path, an
+   onwheel attribute. Asked by the window without the tree *)
+let wheel_stops : (int * bool, unit) Hashtbl.t = Hashtbl.create 8
+let wheel_lock = Mutex.create ()
+let wheel_may_stop (n : Dom.node) =
+  let rec up (n : Dom.node) =
+    Mutex.protect wheel_lock (fun () -> Hashtbl.mem wheel_stops (n.id, false) || Hashtbl.mem wheel_stops (n.id, true))
+    || (match n.kind with Dom.Element _ -> Dom.attr n "onwheel" <> None && not (Dom.is_html n "body" || Dom.is_html n "html") | _ -> false)
+    || (match n.parent, n.host with Some p, _ | None, Some p -> up p | None, None -> false) in
+  up n
 let slow_query_log : (string -> unit) ref = ref prerr_endline
 let describe_root (n : Dom.node) =
   let rec top (n : Dom.node) = match n.parent with Some p -> top p | None -> n in
@@ -1258,6 +1271,11 @@ let rec call_ t op (args : string list) : string list =
        Mutex.protect canvas_lock (fun () -> Hashtbl.replace videos e.Dom.id { v_res = id; v_w = 0; v_h = 0 }; incr media_gen)
      | _ -> ());
     r
+  (* a node's, or its window's, wheel listeners may stop the scroll *)
+  | "wheelStops", [ n; on; may ] ->
+    let k = ((node t n).Dom.id, on = "window") in
+    Mutex.protect wheel_lock (fun () -> if may = "1" then Hashtbl.replace wheel_stops k () else Hashtbl.remove wheel_stops k);
+    []
   (* its video's own size: the layout's *)
   | "mediaVideo", [ n; w; h ] ->
     let e = node t n in

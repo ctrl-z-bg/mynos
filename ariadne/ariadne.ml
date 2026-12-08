@@ -2327,6 +2327,9 @@ let share_layout l (s : Scripts.session) ~size ~before =
     s.dom.loading_restyled <- false; l.styled <- None; l.laid <- None
   end;
   s.laid <- None; s.laid_scrolled <- None;
+  s.resample <- (fun ns ->
+      List.iter (fun (n : Dom.node) -> Hashtbl.replace l.anim_dirt n.id n) ns;
+      l.restyle <- true; l.laid <- None);
   let seen = ref s.Scripts.dom.version in
   (* the styles alone (offsetParent, most of getComputedStyle): no layout *)
   s.styles <- Some (fun () ->
@@ -2849,7 +2852,10 @@ let press_prevented = ref false
 let held_click : ((int * int) * (int * int) * int) option ref = ref None
 
 let input_queue : [ `Move of int * int * int | `Down of int * int * int * int * int | `Up of int * int * int * int * int
-                  | `Key of string | `KeyUp of string ] list ref = ref []
+                  | `Key of string | `KeyUp of string | `Wheel of int * int * int ] list ref = ref []
+(* the wheel's turns kept back, and since when: over a page whose scripts
+   are busy, where a listener may stop the scroll *)
+let held_wheel : (int * float) option ref = ref None
 let push_input e = if List.length !input_queue < 400 then input_queue := !input_queue @ [ e ]
 
 (* a mask that covers all of a w x h box (a translucent fill: drawn with
@@ -3805,6 +3811,9 @@ let window first =
                if debug then trace "key %S to the scripts of %s (session %d)" k ks.Scripts.origin ks.Scripts.sid;
                if not (Scripts.key ks ~kind:"down" k ~repeat:false) then typed_now := !typed_now @ [ k ]
              | `KeyUp k -> ignore (Scripts.key (key_scripts ()) ~kind:"up" k ~repeat:false)
+             | `Wheel (x, y, d) ->
+               Option.iter (fun (rs, t, cx, cy) -> ignore (Scripts.wheel ~late:true rs t ~x:cx ~y:cy ~dx:0 ~dy:(d * 100) ~mods:""))
+                 (route x y)
              | `Move (x, y, bs) ->
                let ins = inside x y in
                (match route x y with
@@ -3840,12 +3849,27 @@ let window first =
          let mx = ui.Gui.mx and my = ui.Gui.my in
          (* (the wheel's event: to the page's or the frame's scripts under
             the pointer; prevented, nothing scrolls) *)
+         Option.iter (fun (d, _) -> held_wheel := None; ui.Gui.wheel <- ui.Gui.wheel + d) !held_wheel;
          if ui.Gui.wheel <> 0 then
            (match route mx my with
             | Some (rs, t, cx, cy) ->
               if Scripts.wheel rs t ~x:cx ~y:cy ~dx:0 ~dy:(ui.Gui.wheel * 100) ~mods:"" then ui.Gui.wheel <- 0
             | None -> ())
-       | None -> if st.shown.session = None || st.popup <> None then input_queue := []);
+       | None when st.shown.session = None || st.popup <> None -> input_queue := []; held_wheel := None
+       (* (the scripts busy: the wheel scrolls at once, its event queued as
+          the others are, not cancelable then; where a listener may stop the
+          scroll, it waits for them, 0.4 s at most, as Firefox does) *)
+       | None ->
+         let held, since = Option.value !held_wheel ~default:(0, now ()) in
+         let d = ui.Gui.wheel + held and mx = ui.Gui.mx and my = ui.Gui.my in
+         if d <> 0 && mx >= box_x && mx < box_x + box_w - 14 && my >= box_y && my < box_y + box_h - 10 then begin
+           let under = match frame_at mx my with
+             | Some (_, _, _, _, _, _, cp, cox, coy) -> Layout.element_at () cp ~x:(mx - cox) ~y:(my - coy)
+             | None -> Layout.element_at () page ~x:(mx - page_x) ~y:(my - box_y - 1 + !offset) in
+           if now () -. since < 0.4 && (match under with Some n -> Dom_api.wheel_may_stop n | None -> false)
+           then (held_wheel := Some (d, since); ui.Gui.wheel <- 0)
+           else (held_wheel := None; ui.Gui.wheel <- d; push_input (`Wheel (mx, my, d)))
+         end else held_wheel := None);
       let typed =
         if queued_keys then (ui.Gui.keys <- !typed_now; !typed_now)
         else if not page_keys then (held_keys := []; held_released := []; ui.Gui.keys)
