@@ -1722,7 +1722,9 @@ let start_frame f =
       (* shown once parsed and styled, before its scripts *)
       let early c =
         let keep = Mutex.protect frames_lock (fun () ->
-            if f.gen = gen then (f.child <- Some c; c.up <- Some f; true) else false) in
+            (* (its page closed before this load began: nothing would close
+               it, mynos-lqqb) *)
+            if f.gen = gen && not f.fpage.closed then (f.child <- Some c; c.up <- Some f; true) else false) in
         if not keep then c.closed <- true in
       let parent = Option.map (fun ps -> (ps, f.felement)) f.fpage.js in
       (* (a running page of the tab of an origin: the agent a frame of it
@@ -1810,6 +1812,8 @@ let realm_frame l (ps : Scripts.session) (node : Dom.node) =
     c.session <- Some s; c.js <- Some s;
     hook_session c s;
     Mutex.protect frames_lock (fun () -> f.child <- Some c; c.up <- Some f);
+    (* (its page closed as its script asked: closed too, mynos-lqqb) *)
+    if l.closed then close_page c;
     f.started <- false;
     [ string_of_int s.Scripts.sid; "about:blank"; string_of_int f.fw; string_of_int f.fh ]
     end
@@ -1845,6 +1849,7 @@ let frame_window l (ps : Scripts.session) (node : Dom.node) =
       (* (attached already without it: again, its layout's hooks and its
          page loop, which runs its timers, its frames, its tasks) *)
       c.attached <- false;
+      if l.closed || c.closed then Scripts.close s;
       [ "new"; string_of_int s.Scripts.sid; c.response.url; string_of_int f.fw; string_of_int f.fh ]
     | _ -> []
 

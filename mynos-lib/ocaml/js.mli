@@ -68,6 +68,7 @@ val run : context -> string -> string -> result
     makes (["[1, \"a\"]"]); its name, the stack's file. *)
 
 val destroy : context -> unit
+(** Free a context. Waits while the service has too many requests waiting. *)
 
 val realm : context -> context
 (** A new context in [c]'s runtime (a realm of the same agent, as a
