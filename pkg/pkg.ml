@@ -24,13 +24,13 @@
      pkg boot                  pkg upgrade if /disk/pkg/autoupgrade is there
                                (init.rc; PKG=local tools/run-demo.sh)
 
-   The index (index-2.json, else index.json) and the packages (tar
+   The index (index-1.0.json, else index.json) and the packages (tar
    archives) are files of a repository on the web, by default
    ctrl-z-bg/mynos-packages on GitHub; MYNOS_PKG_URL names another. A
    package holds its program as bytecode and its sources: the bytecode is
    installed when this MyNOS can run it (the same bytecode format, every
    primitive it needs in the runtime); otherwise, or with -s, the sources
-   are compiled here by ocamlc. A native package (index-2.json; doc/
+   are compiled here by ocamlc. A native package (index-1.0.json; doc/
    decisions/binary-packages.md) holds programs for one processor, an
    archive for each, compressed (.tar.gz), by URL (a GitHub release's
    asset): its commands are scripts in /disk/bin ("#!!PROGRAM": sh runs
@@ -149,11 +149,12 @@ let download ?progress url =
       | r -> fail "%s: %d %s" url r.Http.status r.reason
       | exception Http.Error m -> fail "%s: %s" url m)
 
-(* index-2.json (format 2: native packages too), else index.json (format
-   1, what MyNOS 1.0's pkg reads) *)
+(* this generation's index (Pkgdb.index_name; format 2: native packages
+   too), else index.json (format 1, bytecode only, what MyNOS 1.0's pkg
+   reads): never another generation's *)
 let update () =
   let url, text =
-    let url2 = base () ^ "index-2.json" in
+    let url2 = base () ^ index_name in
     match Http.get ~timeout:60000 url2 with
     | { Http.status = 200; body; _ } -> url2, body
     | { Http.status = 404; _ } -> let url = base () ^ "index.json" in url, download url
@@ -165,7 +166,7 @@ let update () =
   say "pkg: %d packages in the index (%s)\n%!" n url
 
 let index () =
-  if not (Sys.file_exists index_file) then update ();
+  if not (Sys.file_exists index_file) || foreign_index (read index_file) then update ();
   entries (read index_file)
 
 let find name =
@@ -356,12 +357,13 @@ let compile_native dir sources libs target =
   write target (read tmp);
   remove_file tmp
 
-(* the installed file's fourth line: native or not *)
+(* the installed file's fourth line: native or not; the fifth: the
+   generation it was compiled for (Pkgdb.outdated) *)
 let mark_native name on =
   let f = Printf.sprintf "%s/%s/installed" root name in
   let lines = List.filteri (fun i _ -> i < 3) (String.split_on_char '\n' (read f)) in
   let lines = lines @ List.init (3 - List.length lines) (fun _ -> "") in
-  write f (String.concat "\n" (lines @ if on then [ "native"; "" ] else [ "" ]))
+  write f (String.concat "\n" (lines @ if on then [ "native"; generation; "" ] else [ "" ]))
 
 (* the commands' scripts: the program they run *)
 let point_commands m prog =
@@ -546,6 +548,18 @@ let delete name m =
   let dir = Filename.concat root name in
   if Sys.file_exists dir then rm_rf dir
 
+(* [name] and the packages it needs all run on this MyNOS, or Fail: asked
+   before anything is downloaded or removed *)
+let check_runs name =
+  let rec go seen name =
+    if List.mem name seen then seen
+    else begin
+      let e = find name in
+      Option.iter (fun why -> fail "%s %s %s" name e.version why) e.refused;
+      List.fold_left go (name :: seen) e.depends
+    end in
+  ignore (go [] name)
+
 (* [name] and the packages it needs, not yet installed in the index's
    version, those it needs first. [why]: asked for by its name, upgraded,
    or (with a [chain]) needed by another: marked so (Pkgdb.auto), unless it
@@ -553,10 +567,11 @@ let delete name m =
 let rec install ~source ?(chain = []) ?(why = `Asked) name =
   if List.mem name chain then
     fail "%s: the packages need each other (%s)" name (String.concat ", " (List.rev chain));
+  if chain = [] then check_runs name;
   let e = find name in
   List.iter (fun d ->
       match installed d with
-      | Some (v, _) when v = (find d).version ->
+      | Some (v, _) when v = (find d).version && outdated d = None ->
         (* there: its services too, if they were stopped *)
         List.iter (fun l -> ignore (ask_init Supervisor.start l)) (service_lines d)
       | _ ->
@@ -573,6 +588,7 @@ let rec install ~source ?(chain = []) ?(why = `Asked) name =
     say "pkg: %s: not on the server, the index is older: reading it again\n%!" e.archive;
     update ();
     let e' = find name in
+    check_runs name;
     if e'.archive = e.archive then fail "%s: not on the server (404)" e.archive;
     (try e', get e' with Gone -> fail "%s: not on the server (404)" e'.archive) in
   if String.length data <> e.size then
@@ -735,17 +751,38 @@ let remove ~force names =
 
 (* the index read again, then every installed package it has another
    version of, or the same version built again (another archive: a
-   repository of packages being made, PKG=local tools/run-demo.sh) *)
+   repository of packages being made, PKG=local tools/run-demo.sh; or the
+   native packages of a new generation). One this MyNOS cannot run is
+   left as it is, said. The programs pkg optimize made on a MyNOS of
+   another generation: the bytecode again, then compiled if they can be *)
 let upgrade () =
   update ();
   let index = index () in
+  let kept = ref false in
   let old = List.filter_map (fun n ->
       match installed n, List.find_opt (fun e -> e.name = n) index with
-      | Some (v, _), Some e when v <> e.version || installed_hash n <> e.hash -> Some n
+      | Some (v, _), Some e when v <> e.version || installed_hash n <> e.hash ->
+        (match try check_runs n; None with Fail m -> Some m with
+         | None -> Some (n, `Install)
+         | Some why ->
+           kept := true;
+           say "pkg: %s: %s stays: %s\n%!" n v why;
+           None)
+      | Some _, _ when outdated n <> None && native n -> Some (n, `Optimize)
+      | Some _, None when outdated n <> None ->
+        kept := true;
+        say "pkg: %s %s, and the index has no other\n%!" n
+          (Option.value (refusal (outdated n) "") ~default:"");
+        None
       | _ -> None) (installed_names ()) in
-  if old = [] then say_line "pkg: every installed package is the index's"
+  if old = [] then (if not !kept then say_line "pkg: every installed package is the index's")
   else begin
-    List.iter (fun n -> install ~source:false ~why:`Upgraded n) old;
+    List.iter (fun (n, what) -> match what with
+        | `Install -> install ~source:false ~why:`Upgraded n
+        | `Optimize ->
+          unoptimize n;
+          (try optimize n with Fail m ->
+             say "pkg: %s: not native this time (%s): its bytecode runs\n%!" n m)) old;
     remove_unneeded ()
   end
 
@@ -823,7 +860,8 @@ let list ?category () =
         | Some (v, _) when v = e.version -> "installed"
         | Some (v, _) -> "installed " ^ v
         | None -> "" in
-      say "%-10s %-8s %-12s %s\n" e.name e.version mark e.description)
+      say "%-10s %-8s %-12s %s%s\n" e.name e.version mark e.description
+        (match e.refused with None -> "" | Some why -> " (" ^ why ^ ")"))
     es
 
 (* the packages installed, from /disk/pkg alone; the index, if a copy is
@@ -836,8 +874,11 @@ let list_installed () =
           let newer = match List.find_opt (fun e -> e.name = name) index with
             | Some e when e.version <> v -> Printf.sprintf " (the index has %s)" e.version
             | _ -> "" in
-          say "%-10s %-8s %s%s%s\n" name v how (if native name then ", native" else "")
-            newer) (installed name)) names;
+          let runs = match outdated name with
+            | Some g -> Printf.sprintf "; for MyNOS %s, does not run here: pkg upgrade" g
+            | None -> "" in
+          say "%-10s %-8s %s%s%s%s\n" name v how (if native name then ", native" else "")
+            runs newer) (installed name)) names;
   if names = [] then say_line "pkg: no package is installed"
 
 let info name =
@@ -849,6 +890,8 @@ let info name =
    | Some c -> say "category: %s\n" c.title
    | None -> ());
   if e.native then say "native code for %s\n" (machine ());
+  if e.min_mynos <> "" then say "for MyNOS %s or later\n" e.min_mynos;
+  Option.iter (say "cannot be installed: it %s\n") e.refused;
   if e.programs <> [] then say "commands: %s\n" (String.concat " " e.programs);
   if e.depends <> [] then say "needs: %s\n" (String.concat " " e.depends);
   match installed name with

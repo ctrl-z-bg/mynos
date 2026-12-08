@@ -37,6 +37,7 @@ services/serial/seriald
 tests/regions/regions_test
 tests/abi/abi
 tests/pkgnative/pkghello
+tests/pkgnative/pkg98/
 tests/bench/bench
 tests/stress/stress
 build/

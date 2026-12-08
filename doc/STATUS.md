@@ -4205,6 +4205,27 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   machine's agent coordinates), `@FILE`; the fake model in MyNOS takes
   steps (" ;; ") and several calls in one answer (" && "). Lane h: 11
   ipcagents checks. Suites: i386 286 ok, x86_64 292 ok.
+- **2026-12-08** — A new link's first request no longer refused
+  (mynos-yk1a, nettools 1.8; branch `agents`): ipcd's reader waited in
+  its own thread for the importer's key proof, which came behind the
+  request on the same link, so a request to a service exported to some
+  machines only, sent first on a new link, was refused after 3 s, and
+  the link stood still. The reader now holds such a request and the
+  frames after it until the proof holds, fails or is 5 s late. New check
+  in lane h (ipcproof: one call to B's board on A's new link): failed
+  before the fix, passes with it. The check that a model's parts ran at
+  once now looks at their overlap (busy for under 3/4 of the tasks'
+  sum), not at the whole time under 12 s, which the full suite's load
+  stretched to 13.4 s on i386. Suites: i386 286 ok and that check
+  (before its change), x86_64 292 ok and the sound check (mynos-m1kl).
+- **2026-12-08** — The agents with a real model, first measure (the
+  owner's llm.env, Opus 5.5; one machine on QEMU's user network, the key
+  only on a disk deleted afterwards): agentbench's four ways, four parts
+  each, every answer right; the model, coordinating, handed the four
+  parts on in one answer and they ran at once (7.8 s). 138302 tokens in,
+  1017 out: ~7000 a call for a one-word answer, the agent's fixed
+  context (system prompt and every tool): mynos-xz8z. Results in
+  doc/decisions/agents.md.
 - **2026-12-04** — Zeta forms for msxdsl's platformer kit (mynos-3rsx.51.7,
   the next port): the platformer's `run v accel a friction f skid s`
   (fire2 runs), its jump on the controls' `jump` button, the states
@@ -4411,3 +4432,13 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   right edge clipped; `level.set_tile_at`; a room's edge beyond the grid
   is a wall (D9: leaving a one-room world hung the game). Zeta suite
   406 ok.
+- **2026-12-08** — nettools 1.9 on main (not published): Alessandro's
+  two sshd fixes brought from next, where they were 1.6 (mynos-plmg:
+  SFTP sets a file's size, a failed write is said; mynos-8voa: a
+  connection's socket closed once). main and next had each a different
+  1.7; now next differs from main only by sshd's Ctrl-Z, and goes above
+  main's number at each merge.
+- **2026-12-08** — next: main merged (mynos-yk1a's nettools 1.8, the sshd
+  fixes as 1.9); next's nettools is 1.10, main's 1.9 plus sshd's Ctrl-Z
+  (Alessandro's 1.7 on next). pkg tells versions apart by equality, so
+  1.10 after 1.9 is fine.

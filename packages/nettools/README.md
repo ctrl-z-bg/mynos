@@ -65,7 +65,7 @@ login and session. A session runs `sh` (or `sh -c COMMAND`) with a
 console of its own, as a terminal window does. With a terminal (what
 `ssh` asks for when given no command), the line is edited as in the
 window, Ctrl-C ends the program `sh` waits for and Ctrl-Z stops it (`fg`
-goes on with it; since 1.7, on a MyNOS after 1.0.1). You get two minutes
+goes on with it; since 1.10, on a MyNOS after 1.0.1). You get two minutes
 to log in, and six tries.
 
 ### Forwarding a port through SSH
@@ -145,7 +145,7 @@ scp -P 2222 /disk/a.txt /disk/b.txt alice@10.0.2.2:/tmp/
 
 A remote path is from the user's home folder unless it starts with `/`.
 SFTP's times and modes are not kept on MyNOS, and files stop at 1 GB.
-Until 1.6, a file copied into MyNOS over a longer one kept that one's end,
+Until 1.9, a file copied into MyNOS over a longer one kept that one's end,
 and a disk that filled up could go unsaid: copy such files again.
 
 ## Services of another MyNOS: ipcd
@@ -185,6 +185,13 @@ message, close, refused. Calls are at most once: if the connection
 drops, a waiting caller gets an error naming the machine, and the
 request is not sent again. While another machine calls, the top bar
 says IPC.
+
+Each machine proves its key to the other's ipcd when the connection
+opens (a signature of a challenge, by the key of `/disk/ipc/peers`), and
+an exports line may end with machines' names (`board full pc`): only
+those may call. A request that comes before the proof waits for it, 5 s
+at most (since 1.8: before, the first request of a new connection was
+refused).
 
 Windows on another machine's screen: that machine exports `display
 windows` (its own windows and their events only: no viewer of the

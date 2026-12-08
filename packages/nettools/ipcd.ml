@@ -393,17 +393,25 @@ type exported = {
 and identity = {
   mutable who : (string * string) option;
   mutable since : float;               (* the challenge sent *)
+  mutable settled : bool;              (* the proof held, failed, or did not come in time *)
 }
 
-(* the proof of a link: waited for a little while it may still come (a
-   program's first request can come before it) *)
+(* how long after the challenge a link's proof may still come *)
+let proof_time = 5.0
+
+(* the proof of a link, for another thread than the link's reader (the
+   services' question, caller/1): waited for while it may still come.
+   The reader never waits: it holds the frames that need the proof
+   (serve_link), since the proof comes after them on the same link
+   (mynos-yk1a) *)
 let proven id =
-  let rec wait n =
+  let rec wait () =
     match id.who with
     | Some w -> Some w
-    | None when n > 0 && Unix.gettimeofday () -. id.since < 5. -> Thread.delay 0.05; wait (n - 1)
+    | None when not id.settled && Unix.gettimeofday () -. id.since < proof_time ->
+      Thread.delay 0.05; wait ()
     | None -> None in
-  wait 60
+  wait ()
 
 (* the bridge's channels to the services here, by the channel's id at our
    end: for the services' question, who calls? (caller/1) *)
@@ -538,7 +546,7 @@ let pump l chans lock windows id e =
 
 (* a link from another machine (through sshd): its frames until it ends *)
 let serve_link (io : Ssh_transport.io) =
-  let ident = { who = None; since = Unix.gettimeofday () } in
+  let ident = { who = None; since = Unix.gettimeofday (); settled = false } in
   let l = new_link ~peer:"a link" ~write:io.write ~shut:io.close ~importing:false
       (fun () -> match ident.who with Some (m, _) -> m | None -> "?") in
   let chans = Hashtbl.create 16 and lock = Mutex.create () in
@@ -559,7 +567,8 @@ let serve_link (io : Ssh_transport.io) =
           log ("the link is " ^ p.Ipc_disc.pname ^ "'s")
         | Some _ -> warn "a link's proof does not hold"
         | None -> warn "a link's proof: a key not in the peers file"
-      end
+      end;
+      ident.settled <- true
     end else if kind = k_from then begin
       match find id, String.index_opt payload ' ' with
       | Some e, Some i ->
@@ -583,10 +592,10 @@ let serve_link (io : Ssh_transport.io) =
         match refusal e payload with
         | None ->
           (* exported to some machines only: this one must have proved it
-             is one of them (waited for a little: the proof may come after
-             the first request) *)
+             is one of them (the proof settled: such a request came before
+             it was held until then, below) *)
           let allowed = e.ch >= 0 || e.machines = [] ||
-                        (match proven e.ident with
+                        (match e.ident.who with
                          | Some (m, _) -> List.mem m e.machines
                          | None -> false) in
           if not allowed then
@@ -630,7 +639,39 @@ let serve_link (io : Ssh_transport.io) =
         (Wire.to_string listing
            (List.map (fun (s, m) -> s, mode_name m, summary s) (exports ())))
   in
-  let feed = frames (counted l handle) in
+  (* the frames that came while the proof was awaited, from the first
+     that needs it (a request to a service exported to some machines
+     only), in order; handled when the proof settles: it came, it failed,
+     or it did not come in [proof_time] *)
+  let held = Queue.create () and hlock = Mutex.create () in
+  let flush () =
+    while not (Queue.is_empty held) do
+      let kind, id, payload = Queue.pop held in
+      handle kind id payload
+    done in
+  let needs_proof kind id =
+    kind = k_msg && not ident.settled &&
+    match find id with
+    | Some e -> e.ch < 0 && e.machines <> [] && not e.drop
+    | None -> false in
+  let settle_later () =
+    ignore (Thread.create (fun () ->
+        Thread.delay (max 0.0 (ident.since +. proof_time -. Unix.gettimeofday ()));
+        try locked hlock (fun () ->
+            if not ident.settled then begin
+              ident.settled <- true;
+              warn "a link's proof did not come";
+              flush ()
+            end)
+        with e -> log ("link: " ^ message e); io.close ()) ()) in
+  let dispatch kind id payload =
+    locked hlock (fun () ->
+        if kind = k_proof then begin handle kind id payload; flush () end
+        else if not (Queue.is_empty held) then Queue.push (kind, id, payload) held
+        else if needs_proof kind id then begin
+          Queue.push (kind, id, payload) held; settle_later ()
+        end else handle kind id payload) in
+  let feed = frames (counted l dispatch) in
   (try
      send_frame l k_hello 0 version;
      ident.since <- Unix.gettimeofday ();
