@@ -100,6 +100,9 @@ struct Runtime {
   std::atomic<int> terminated;           /* the watchdog ended the run */
   std::atomic<int> oom;                  /* the heap's limit ended it */
   Context * running;
+  /* what a freed context's functions find in its place (a page keeps a
+     removed frame's): this isolate, no page, no number */
+  Context * gone;
   int users;
   struct dentry * dcache;                /* a run's reads of the page */
   int dcache_n;
@@ -471,7 +474,7 @@ static void rejection(v8::PromiseRejectMessage m)
   Local<v8::Context> cx;
   if (!p->GetCreationContext(iso).ToLocal(&cx)) cx = iso->GetCurrentContext();
   Context * c = of(cx);
-  if (!c) return;
+  if (!c || c == c->rs->gone) return;
   if (m.GetEvent() == v8::kPromiseRejectWithNoHandler) {
     if (c->unhandled.size() < 32)
       c->unhandled.emplace_back(v8::Global<v8::Promise>(iso, p), v8::Global<Value>(iso, m.GetValue()));
@@ -488,16 +491,15 @@ static void rejection(v8::PromiseRejectMessage m)
 
 /* ---- __private: private symbols ---- */
 
-/* a name's symbol: an ordinary one for now. V8's private symbols
-   (%CreatePrivateSymbol's) are looked up on the object alone, never on its
-   prototypes or through a Proxy, where QuickJS's are and the prelude keeps
-   its fields and methods. What an ordinary one lacks: a page can list it
-   (Reflect.ownKeys, getOwnPropertySymbols), and Object.assign and spread
-   copy it. TO SOLVE before jsd-v8 serves pages (mynos-85zk.7): a symbol
-   V8's own-keys pass over, a patch to V8 */
+/* a name's symbol: an unlisted one (ports/v8/patches/unlisted-symbols.patch):
+   looked up as any symbol is, on the prototypes and through a Proxy too,
+   where the prelude keeps its fields and methods (V8's own private symbols
+   are an object's own only), and in no list of keys nor copy of an object */
 static Local<v8::Symbol> private_symbol(v8::Isolate * iso, Local<v8::String> name)
 {
-  return v8::Symbol::New(iso, name);
+  Local<v8::Symbol> s = v8::Symbol::New(iso, name);
+  v8::Utils::OpenDirectHandle(*s)->set_is_unlisted(true);
+  return s;
 }
 
 /* the isolate's private symbol for [name], made if [make] (empty if not) */
@@ -718,6 +720,7 @@ static void objects_call(const v8::FunctionCallbackInfo<Value> & a, const char *
   wire_reader r;
   mynos_msg_t * msg = NULL;
   int ch = -1, failed;
+  if (c == c->rs->gone) { throw_error(iso, "jsd: a context that is gone"); return; }
   if (a.Length() < 3 || !a[1]->IsObject() || !a[2]->IsObject()) { throw_type(iso, "__audio: op, numbers, blobs"); return; }
   Local<v8::Object> nums = a[1].As<v8::Object>(), blobs = a[2].As<v8::Object>();
   uint32_t nn = nums->Get(cx, str(iso, "length")).ToLocalChecked()->Uint32Value(cx).FromMaybe(0);
@@ -1172,6 +1175,7 @@ static void new_realm(const v8::FunctionCallbackInfo<Value> & a)
 {
   v8::Isolate * iso = a.GetIsolate();
   Context * parent = current(iso);
+  if (parent == parent->rs->gone) { throw_error(iso, "jsd: a context that is gone"); return; }
   int i = new_context(parent->owner, parent->dom, (unsigned int)strlen(parent->dom), parent);
   if (i < 0) { throw_error(iso, "jsd: no more contexts"); return; }
   a.GetReturnValue().Set(ctxs[i].cx.Get(iso)->Global());
@@ -1198,6 +1202,7 @@ static Runtime * new_runtime(void)
   p.constraints.ConfigureDefaultsFromHeapSize(0, MEMORY);
   rs->iso = v8::Isolate::New(p);
   if (!rs->iso) { delete rs->alloc; delete rs; return NULL; }
+  rs->gone = new Context(); rs->gone->reset(); rs->gone->rs = rs; rs->gone->id = -1;
   rs->deadline = 0; rs->terminated = 0; rs->oom = 0;
   rs->running = NULL; rs->users = 0; rs->dcache = NULL; rs->dcache_n = 0;
   v8::Isolate * iso = rs->iso;
@@ -1220,6 +1225,8 @@ static void free_runtime(Runtime * rs)
   rs->pnames.clear();
   rs->token.Reset();
   rs->dda.Reset();
+  rs->gone->reset();
+  delete rs->gone;
   dcache_clear(rs);
   free(rs->dcache);
   rs->iso->Dispose();
@@ -1326,7 +1333,7 @@ static void free_context(Context * c)
   {
     v8::Isolate::Scope is(rs->iso);
     v8::HandleScope hs(rs->iso);
-    if (!c->cx.IsEmpty()) c->cx.Get(rs->iso)->SetAlignedPointerInEmbedderData(SLOT, nullptr);
+    if (!c->cx.IsEmpty()) c->cx.Get(rs->iso)->SetAlignedPointerInEmbedderData(SLOT, rs->gone);
     c->reset();
   }
   if (--rs->users == 0) free_runtime(rs);

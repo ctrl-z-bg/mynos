@@ -57,6 +57,10 @@ struct dentry { char * key; unsigned int klen; char * val; unsigned int vlen; };
 struct rtstate {
   long deadline;                         /* ms, while running */
   struct context * running;
+  /* what a freed context's functions find in its place (a page keeps a
+     removed frame's): this runtime, no page, no number; not its entry in
+     ctxs[], another page's by then */
+  struct context * gone;
   int users;
   struct dentry * dcache;                /* DCACHE entries, or NULL */
   int dcache_n;
@@ -577,6 +581,7 @@ static void rejection(JSContext * cx, JSValueConst promise, JSValueConst reason,
   struct context * c = JS_GetContextOpaque(cx);
   (void)opaque;
   int i;
+  if (c == c->rs->gone) return;
   if (!is_handled) {
     if (c->n_unhandled < 32) {
       c->unhandled[c->n_unhandled][0] = JS_DupValue(cx, promise);
@@ -839,6 +844,7 @@ static JSValue objects_call(JSContext * cx, int argc, JSValueConst * argv, const
   long t0;
   JSValue res, nums, blobs;
   if (argc < 3) return JS_ThrowTypeError(cx, "__audio: op, numbers, blobs");
+  if (c == c->rs->gone) return JS_ThrowInternalError(cx, "jsd: a context that is gone");
   if (!(op = JS_ToCString(cx, argv[0]))) return JS_EXCEPTION;
   wire_writer_init(&w);
   wire_put_cstring(&w, protocol);
@@ -1172,7 +1178,9 @@ static int new_context(int owner, const char * dom, unsigned int dom_len, struct
     c->rt = JS_NewRuntime();
     if (!c->rt) return -1;
     c->rs = calloc(1, sizeof *c->rs);
-    if (!c->rs) { JS_FreeRuntime(c->rt); return -1; }
+    if (c->rs) c->rs->gone = calloc(1, sizeof *c->rs->gone);
+    if (!c->rs || !c->rs->gone) { free(c->rs); JS_FreeRuntime(c->rt); return -1; }
+    c->rs->gone->rt = c->rt; c->rs->gone->rs = c->rs; c->rs->gone->id = -1; c->rs->gone->dom_svc = -1;
     JS_SetMemoryLimit(c->rt, MEMORY);
     JS_SetMaxStackSize(c->rt, stack_limit);
     JS_SetInterruptHandler(c->rt, interrupt, c->rs);
@@ -1181,7 +1189,7 @@ static int new_context(int owner, const char * dom, unsigned int dom_len, struct
   }
   c->n_unhandled = 0;
   c->cx = JS_NewContext(c->rt);
-  if (!c->cx) { if (!share) { JS_FreeRuntime(c->rt); free(c->rs); } return -1; }
+  if (!c->cx) { if (!share) { JS_FreeRuntime(c->rt); free(c->rs->gone); free(c->rs); } return -1; }
   c->rs->users++;
   JS_SetContextOpaque(c->cx, c);
   global = JS_GetGlobalObject(c->cx);
@@ -1259,13 +1267,14 @@ static void free_context(struct context * c)
   if (c->dom[0]) dom_release(c->dom_svc);
   if (c->audio) audio_forget(c->id, "webaudio/1");
   if (c->mse) audio_forget(c->id, "mse/1");
+  JS_SetContextOpaque(c->cx, rs->gone);
   JS_FreeContext(c->cx);
   /* the runtime with its last context */
   if (--rs->users == 0) {
     int i;
     for (i = 0; i < rs->pnames_n; i++) { JS_FreeValueRT(c->rt, rs->pnames[i].sym); free(rs->pnames[i].name); }
     free(rs->pnames);
-    JS_FreeRuntime(c->rt); dcache_clear(rs); free(rs->dcache); free(rs);
+    JS_FreeRuntime(c->rt); dcache_clear(rs); free(rs->dcache); free(rs->gone->out); free(rs->gone); free(rs);
   }
   free(c->out);
   memset(c, 0, sizeof *c);
@@ -1309,6 +1318,7 @@ static JSValue new_realm(JSContext * cx, JSValueConst this, int argc, JSValueCon
   int i;
   JSValue g;
   (void)this; (void)argc; (void)argv;
+  if (parent == parent->rs->gone) return JS_ThrowInternalError(cx, "jsd: a context that is gone");
   i = new_context(parent->owner, parent->dom, (unsigned int)strlen(parent->dom), parent);
   if (i < 0) return JS_ThrowInternalError(cx, "jsd: no more contexts");
   g = JS_GetGlobalObject(ctxs[i].cx);

@@ -1,0 +1,155 @@
+V8: symbols a page cannot list (MyNOS, mynos-85zk.7). jsd's __private
+names, the prelude's fields on the page's objects, are looked up along
+prototypes and through proxies, as QuickJS's private symbols are there;
+V8's own private symbols are an object's own only. An unlisted symbol is an
+ordinary one to every lookup, and is passed over by the lists of keys
+(Reflect.ownKeys, getOwnPropertySymbols, getOwnPropertyDescriptors), by
+the copies (Object.assign, spread) and by Object.freeze and seal.
+
+--- a/deps/v8/src/codegen/code-stub-assembler.cc
++++ b/deps/v8/src/codegen/code-stub-assembler.cc
+@@ -11075,6 +11075,18 @@
+         TVARIABLE(Object, var_value_or_accessor, SmiConstant(0));
+         Label next_iteration(this);
+ 
++        {
++          // (MyNOS) An unlisted symbol is never enumerated.
++          Label if_listed(this);
++          GotoIfNot(IsSymbol(next_key), &if_listed);
++          TNode<Uint32T> symbol_flags =
++              LoadObjectField<Uint32T>(next_key, offsetof(Symbol, flags_));
++          GotoIf(IsSetWord32<Symbol::IsUnlistedBit>(symbol_flags),
++                 &next_iteration);
++          Goto(&if_listed);
++          BIND(&if_listed);
++        }
++
+         if (mode == kEnumerationOrder) {
+           // |next_key| is either a string or a symbol
+           // Skip strings or symbols depending on
+--- a/deps/v8/src/ic/ic.cc
++++ b/deps/v8/src/ic/ic.cc
+@@ -3317,7 +3317,7 @@
+     PropertyDetails details = descriptors->GetDetails(i);
+     Tagged<Name> key = descriptors->GetKey(i);
+     if (details.kind() != PropertyKind::kData || !details.IsEnumerable() ||
+-        key->IsPrivateName()) {
++        key->IsPrivateOrUnlisted()) {
+       return FastCloneObjectMode::kNotSupported;
+     }
+     if (!details.IsConfigurable() || details.IsReadOnly()) {
+--- a/deps/v8/src/objects/js-objects.cc
++++ b/deps/v8/src/objects/js-objects.cc
+@@ -317,6 +317,7 @@
+       // sync with map->instance_descriptors to avoid it from being pruned.
+       DirectHandle<Name> next_key(map->instance_descriptors(isolate)->GetKey(i),
+                                   isolate);
++      if (next_key->IsPrivateOrUnlisted()) continue;
+       if (mode == PropertiesEnumerationMode::kEnumerationOrder) {
+         if (IsSymbol(*next_key)) {
+           has_symbol = true;
+@@ -4203,7 +4204,7 @@
+ 
+   Tagged<DescriptorArray> descriptors = map->instance_descriptors();
+   for (InternalIndex i : map->IterateOwnDescriptors()) {
+-    if (descriptors->GetKey(i)->IsPrivate()) continue;
++    if (descriptors->GetKey(i)->IsPrivateOrUnlisted()) continue;
+     PropertyDetails details = descriptors->GetDetails(i);
+     if (details.IsConfigurable()) return false;
+     if (level == FROZEN && details.kind() == PropertyKind::kData &&
+--- a/deps/v8/src/objects/keys.cc
++++ b/deps/v8/src/objects/keys.cc
+@@ -140,6 +140,7 @@
+   } else if (IsSymbol(*key)) {
+     if (filter_ & SKIP_SYMBOLS) return ExceptionStatus::kSuccess;
+     if (Cast<Symbol>(*key)->is_private()) return ExceptionStatus::kSuccess;
++    if (Cast<Symbol>(*key)->is_unlisted()) return ExceptionStatus::kSuccess;
+   } else if (filter_ & SKIP_STRINGS) {
+     return ExceptionStatus::kSuccess;
+   }
+--- a/deps/v8/src/objects/name-inl.h
++++ b/deps/v8/src/objects/name-inl.h
+@@ -39,6 +39,8 @@
+ BIT_FIELD_ACCESSORS(Symbol, flags, is_interesting_symbol,
+                     Symbol::IsInterestingSymbolBit)
+ 
++BIT_FIELD_ACCESSORS(Symbol, flags, is_unlisted, Symbol::IsUnlistedBit)
++
+ bool Symbol::is_private_brand() const {
+   bool value = Symbol::IsPrivateBrandBit::decode(flags());
+   DCHECK_IMPLIES(value, is_private());
+@@ -259,6 +261,11 @@
+   return IsSymbol(this) && Cast<Symbol>(this)->is_private();
+ }
+ 
++bool Name::IsPrivateOrUnlisted() {
++  return IsSymbol(this) && (Cast<Symbol>(this)->is_private() ||
++                            Cast<Symbol>(this)->is_unlisted());
++}
++
+ bool Name::IsPrivateName() {
+   bool is_private_name =
+       IsSymbol(this) && Cast<Symbol>(this)->is_private_name();
+--- a/deps/v8/src/objects/name.h
++++ b/deps/v8/src/objects/name.h
+@@ -88,6 +88,8 @@
+ 
+   // If the name is private, it can only name own properties.
+   inline bool IsPrivate();
++  // (MyNOS) A private symbol, or one unlisted.
++  inline bool IsPrivateOrUnlisted();
+ 
+   // If the name is a private name, it should behave like a private
+   // symbol but also throw on property access miss.
+@@ -260,6 +262,7 @@
+   using IsInterestingSymbolBit = IsInPublicSymbolTableBit::Next<bool, 1>;
+   using IsPrivateNameBit = IsInterestingSymbolBit::Next<bool, 1>;
+   using IsPrivateBrandBit = IsPrivateNameBit::Next<bool, 1>;
++  using IsUnlistedBit = IsPrivateBrandBit::Next<bool, 1>;
+ 
+   inline Tagged<PrimitiveHeapObject> description() const;
+   inline void set_description(Tagged<PrimitiveHeapObject> value,
+@@ -283,6 +286,12 @@
+   inline bool is_interesting_symbol() const;
+   inline void set_is_interesting_symbol(bool value);
+ 
++  // [is_unlisted] (MyNOS): an embedder's own name. Looked up as any symbol is
++  // (prototypes, proxies), but no list of an object's keys has it, no copy of
++  // an object (Object.assign, spread) takes it, and freezing passes it over.
++  inline bool is_unlisted() const;
++  inline void set_is_unlisted(bool value);
++
+   // [is_in_public_symbol_table]: Whether this is a symbol created by
+   // Symbol.for. Calling Symbol.keyFor on such a symbol simply needs
+   // to return the attached name.
+--- a/deps/v8/src/objects/name.tq
++++ b/deps/v8/src/objects/name.tq
+@@ -25,6 +25,7 @@
+   is_interesting_symbol: bool: 1 bit;
+   is_private_name: bool: 1 bit;
+   is_private_brand: bool: 1 bit;
++  is_unlisted: bool: 1 bit;
+ }
+ 
+ @cppObjectLayoutDefinition
+--- a/deps/v8/src/objects/objects-inl.h
++++ b/deps/v8/src/objects/objects-inl.h
+@@ -729,6 +729,7 @@
+     if (filter & SKIP_SYMBOLS) return true;
+ 
+     if (Cast<Symbol>(obj)->is_private()) return true;
++    if (Cast<Symbol>(obj)->is_unlisted()) return true;
+   } else {
+     if (filter & SKIP_STRINGS) return true;
+   }
+--- a/deps/v8/src/objects/objects.cc
++++ b/deps/v8/src/objects/objects.cc
+@@ -3728,7 +3728,7 @@
+       Tagged<Name> key = source->GetKey(i);
+       PropertyDetails details = source->GetDetails(i);
+       // Bulk attribute changes never affect private properties.
+-      if (!key->IsPrivate()) {
++      if (!key->IsPrivateOrUnlisted()) {
+         int mask = DONT_DELETE | DONT_ENUM;
+         // READ_ONLY is an invalid attribute for JS setters/getters.
+         Tagged<HeapObject> heap_object;
