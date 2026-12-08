@@ -105,6 +105,7 @@ type loaded = {
   imgs : (int, img_req) Hashtbl.t;                (* its imgs' requests, by element (the window's thread) *)
   lazy_imgs : (int, Dom.node * string) Hashtbl.t; (* loading=lazy imgs not yet near the viewport: their URLs *)
   mutable lazy_index : (Layout.page * Layout.index) option;   (* the last layout's index, for them *)
+  mutable anim_shown : bool;                      (* CSS animations run in view (anim_tick) *)
   mutable view_index : (Layout.page * Layout.index) option;   (* ... as the viewport shows it, scrolled (in_view_index) *)
   mutable load_waits : string;
   mutable relaid : bool;                          (* laid out anew since its scripts were told (their observers) *)
@@ -562,7 +563,7 @@ let load ?post ?html ?base_url ?framed ?frame ?(tab = 0) ?parent ?agent ?(sandbo
   let title_of () = match Dom.find (fun n -> Dom.is_html n "title") doc with
     | Some t -> String.trim (Text.collapse (Dom.text_content t)) | None -> "" in
   let l = { response; doc; base; sandbox; sheets; css; title = title_of (); laid = None; last = None; styled = None;
-            pics = Hashtbl.create 16; started = Hashtbl.create 16; ended = Hashtbl.create 16; imgs = Hashtbl.create 16; lazy_imgs = Hashtbl.create 4; lazy_index = None; view_index = None; load_waits = ""; relaid = false; anim_dirt = Hashtbl.create 8; hover_dirt = Hashtbl.create 8; anim_last = 0.; el_scroll = Hashtbl.create 4; snapped = Hashtbl.create 2; snap_passing = Hashtbl.create 1; snap_wheel = 0.; scrolled = Hashtbl.create 4; scroll_gen = 0; imgs_version = -1; imgs_ins = -1; imgs_view = (0, 0); links = Hashtbl.create 8; links_version = -1; links_ins = -1; reported = Hashtbl.create 16; hurried = Hashtbl.create 16; policies = Hashtbl.create 4;
+            pics = Hashtbl.create 16; started = Hashtbl.create 16; ended = Hashtbl.create 16; imgs = Hashtbl.create 16; lazy_imgs = Hashtbl.create 4; lazy_index = None; view_index = None; anim_shown = false; load_waits = ""; relaid = false; anim_dirt = Hashtbl.create 8; hover_dirt = Hashtbl.create 8; anim_last = 0.; el_scroll = Hashtbl.create 4; snapped = Hashtbl.create 2; snap_passing = Hashtbl.create 1; snap_wheel = 0.; scrolled = Hashtbl.create 4; scroll_gen = 0; imgs_version = -1; imgs_ins = -1; imgs_view = (0, 0); links = Hashtbl.create 8; links_version = -1; links_ins = -1; reported = Hashtbl.create 16; hurried = Hashtbl.create 16; policies = Hashtbl.create 4;
             sized = 0; laid_sized = 0; console = ""; session = None; js = None; scripts_done = false; attached = false;
             frames_version = -1; frames_scanned = false; load_sent = false; window_loaded = false;
             closed = false; frames = Hashtbl.create 2; up = frame; tab; last_version = -1; t_relayout = 0.; t_changed = 0.; font_gen = 0; restyle = false; restyled_since = false; changed_since = None; unchanged_since = true; relaying = false; inval = 0; sharing = false; lcache = Layout.new_cache (); progress; settled = false; lh = 0;
@@ -805,12 +806,24 @@ let in_view_index l ~sx ~sy (n : Dom.node) =
        if q == p then l.lazy_index <- Some (q, idx) else l.view_index <- Some (q, idx);
        Some idx)
 
+(* ---- how often the pages' changes are shown: by what showing one costs
+   (its layout, the window's frame: seconds). In the second after the
+   user's last act, as often as it can be, 60 times a second at most; else
+   30 at most, a third of the time at most (a page that keeps changing, a
+   video's progress, an ad, leaves the processor to the rest: a Pi's) ---- *)
+let layout_cost = ref 0. and show_cost = ref 0.01 and last_input = ref neg_infinity
+let show_pace () =
+  if now () -. !last_input < 1. then Float.max 0.016 (Float.min 1. !show_cost)
+  else Float.max 0.033 (Float.min 1. (3. *. !show_cost))
+(* a change shown, at this cost: at once if more, little by little if less *)
+let shown_at cost = show_cost := Float.max cost (0.8 *. !show_cost +. 0.2 *. cost)
+
 (* CSS animations running on a page: their elements restyled (and the
-   page laid out again) some 20 times a second *)
+   page laid out again) at that pace; whether some run in view *)
 let anim_tick l ~left ~top ~view_h =
   match Style.running_animations l.doc with
-  | [] -> ()
-  | ns when now () -. l.anim_last >= 0.05 ->
+  | [] -> l.anim_shown <- false
+  | ns when now () -. l.anim_last >= show_pace () -. 0.002 ->
     l.anim_last <- now ();
     (* (those within a screen of the view, as browsers do: the others when
        it comes near; one not laid out yet, too) *)
@@ -819,6 +832,7 @@ let anim_tick l ~left ~top ~view_h =
       | None -> true in
     let ns = List.filter shown ns in
     List.iter (fun (n : Dom.node) -> Hashtbl.replace l.anim_dirt n.id n) ns;
+    l.anim_shown <- ns <> [];
     if ns <> [] then (l.restyle <- true; l.laid <- None)
   | _ -> ()
 
@@ -1305,8 +1319,14 @@ let rec layout_at ?(snapping = true) l ~width ~height =
     l.last <- Some p;
     l.last_version <- tree_version l;
     l.relaid <- true;
-    (* (a scroll container that snaps, moved by it: laid out there, once) *)
-    if snapping && p.scrollers <> [] && resnap l p then begin
+    (* (the scripts' copy is of the one before: an animation's step changes
+       no version they would see) *)
+    Option.iter (fun s -> s.Scripts.laid <- None; s.Scripts.laid_scrolled <- None) l.session;
+    (* (a scroll container that snaps, moved by it: laid out there, once;
+       not by a layout the window dropped meanwhile, a container scrolled:
+       it has the place before, and would take it back there, the turn of
+       the wheel lost; the next one's) *)
+    if snapping && l.inval = inval0 && p.scrollers <> [] && resnap l p then begin
       l.laid <- None;
       layout_at ~snapping:false l ~width ~height
     end else p
@@ -1319,8 +1339,11 @@ and relayout_behind l ~width ~height =
     l.relaying <- true;
     ignore (Thread.create (fun () -> Loader.name_thread "relayout";
         Mutex.lock Scripts.dom_lock;
+        let t0 = now () in
         Fun.protect ~finally:(fun () -> Mutex.unlock Scripts.dom_lock; l.relaying <- false) (fun () ->
-            if not l.closed then ignore (layout_at l ~width ~height))) ())
+            if not l.closed then ignore (layout_at l ~width ~height));
+        layout_cost := now () -. t0;
+        !Scripts.window_wake ~now:true) ())
   end
 
 (* the pictures' work, in threads of their own: fetching a page's
@@ -1443,6 +1466,8 @@ let worker () =
        Mutex.protect pics_lock (fun () ->
            if not (Hashtbl.mem l.ended url) then (Hashtbl.replace l.ended url (); Loader.got l.progress))
      | _, None -> ());
+    (* (the window: the picture to draw, its load event) *)
+    !Scripts.window_wake ~now:false;
     loop () in
   loop ()
 
@@ -2370,6 +2395,9 @@ let share_layout l (s : Scripts.session) ~size ~before =
     s.dom.loading_restyled <- false; l.styled <- None; l.laid <- None
   end;
   s.laid <- None; s.laid_scrolled <- None;
+  s.resample <- (fun ns ->
+      List.iter (fun (n : Dom.node) -> Hashtbl.replace l.anim_dirt n.id n) ns;
+      l.restyle <- true; l.laid <- None);
   let seen = ref s.Scripts.dom.version in
   (* the styles alone (offsetParent, most of getComputedStyle): no layout *)
   s.styles <- Some (fun () ->
@@ -2882,8 +2910,8 @@ let rec frames_tick ?top l =
 
 (* a shown page, each frame: laid out again when pictures' sizes it waited
    for arrived (at most every second), when a sheet a script asked for
-   arrived, when its scripts changed it (at most every second: scripts
-   that keep changing it, ads...) *)
+   arrived, when its scripts changed it (at show_pace: scripts that keep
+   changing it, ads...) *)
 (* web fonts (@font-face): fetched when a page's text first asks for them;
    each arrival a generation more: the pages laid out again *)
 let fonts_gen = ref 0
@@ -2944,11 +2972,62 @@ let refresh l ~locked =
   if locked && Mutex.protect sheets_lock (fun () -> let a = l.css.arrived in l.css.arrived <- false; a)
   then (l.laid <- None; l.styled <- None);
   match l.session with
-  | Some s when locked && s.Scripts.dom.changed && now () -. l.t_changed >= 1. ->
-    ignore (Scripts.changed s);
-    l.t_changed <- now ();
-    l.laid <- None; l.restyle <- true
+  | Some s when locked && s.Scripts.dom.changed ->
+    if now () -. l.t_changed >= show_pace () -. 0.002 then begin
+      ignore (Scripts.changed s);
+      l.t_changed <- now ();
+      l.laid <- None; l.restyle <- true
+    end
+    (* (too soon after the last: at its time) *)
+    else !Scripts.window_wake ~now:false
   | _ -> ()
+
+(* the CSS animations in view of a page or of its frames' *)
+let rec animating l =
+  l.anim_shown || Hashtbl.fold (fun _ f acc -> acc || match Mutex.protect frames_lock (fun () -> f.child) with
+      | Some c -> animating c | None -> false) l.frames false
+
+(* the window's wait for its next event (Gui.next_event): asked of displayd
+   by a thread of its own, one at a time, so that the pages' threads can
+   cut the wait short (Scripts.window_wake): a frame at once, or when a
+   change may be shown again (show_pace) *)
+let look_now = Atomic.make false and look_soon = Atomic.make false and last_look = ref 0.
+let event_lock = Mutex.create () and event_asked = Condition.create ()
+let asked : Display.window option ref = ref None and waiting_event = ref false
+let got_event : (Display.event, exn) result option ref = ref None
+let window_events () =
+  let w = Waker.create () in
+  Scripts.window_wake := (fun ~now -> Atomic.set (if now then look_now else look_soon) true; Waker.wake w);
+  ignore (Thread.create (fun () -> Loader.name_thread "window events";
+      while true do
+        let win = Mutex.protect event_lock (fun () ->
+            while !asked = None do Condition.wait event_asked event_lock done;
+            let win = Option.get !asked in asked := None; win) in
+        let r = try Ok (Display.next_event win) with e -> Error e in
+        Mutex.protect event_lock (fun () -> got_event := Some r; waiting_event := false);
+        Waker.wake w
+      done) ());
+  Gui.next_event := (fun ~timeout win ->
+      Mutex.protect event_lock (fun () ->
+          if not !waiting_event && !got_event = None then begin
+            asked := Some win; waiting_event := true; Condition.signal event_asked
+          end);
+      let last = now () +. timeout in
+      let rec wait () =
+        match Mutex.protect event_lock (fun () -> let r = !got_event in got_event := None; r) with
+        | Some (Ok e) ->
+          (match e with Display.Mouse _ | Key _ | Key_up _ | Wheel _ -> last_input := now () | _ -> ());
+          e
+        | Some (Error e) -> raise e
+        | None ->
+          let t = now () in
+          let soon = if Atomic.get look_now then t else if Atomic.get look_soon then !last_look +. show_pace () else infinity in
+          if soon <= t || last <= t then begin
+            if soon <= t then (Atomic.set look_now false; Atomic.set look_soon false; last_look := t);
+            Display.Tick
+          end
+          else (ignore (Waker.wait w (Float.min soon last -. t)); wait ()) in
+      wait ())
 
 let offset = ref 0          (* how far the page is scrolled, as last drawn *)
 (* the pointer as the page's events: the buttons, the place and whether it
@@ -2959,7 +3038,10 @@ let press_prevented = ref false
 let held_click : ((int * int) * (int * int) * int) option ref = ref None
 
 let input_queue : [ `Move of int * int * int | `Down of int * int * int * int * int | `Up of int * int * int * int * int
-                  | `Key of string | `KeyUp of string ] list ref = ref []
+                  | `Key of string | `KeyUp of string | `Wheel of int * int * int ] list ref = ref []
+(* the wheel's turns kept back, and since when: over a page whose scripts
+   are busy, where a listener may stop the scroll *)
+let held_wheel : (int * float) option ref = ref None
 let push_input e = if List.length !input_queue < 400 then input_queue := !input_queue @ [ e ]
 
 (* ARIADNE_INPUT: each key and each click (its release), from the frame
@@ -3284,6 +3366,7 @@ let paint_timed depth k f =
 let same_key a b = List.length a = List.length b && List.for_all2 ( == ) a b
 (* (ARIADNE_DEBUG: the window's frames, painted or copied, and its time in
    them, told every 10 s) *)
+let painted_before = ref 0
 let frames_painted = ref 0 and frames_kept = ref 0 and frames_time = ref 0. and frames_told = ref 0.
 (* of which the page's items drawn (the frames painted, not copied) *)
 let paint_time = ref 0.
@@ -3521,10 +3604,12 @@ let window first =
   let guarded f ui st = try f ui st with
     | Gui.Quit -> raise Gui.Quit
     | e -> Mynos.log (Printf.sprintf "ariadne: a frame failed: %s\n" (Printexc.to_string e)); st in
+  window_events ();
   Gui.run ~title:"Ariadne" ~tick:0.1 ~resizable:(400, 300) ~back:video_domain 900 640 st0 @@ guarded (fun ui _ ->
       (* the page's tree, unless its scripts have it now: then the page as
          last laid out, and nothing done to the tree this frame *)
       let locked = Mutex.try_lock Scripts.dom_lock in
+      Atomic.set Scripts.window_wants (not locked);
       Fun.protect ~finally:(fun () -> if locked then Mutex.unlock Scripts.dom_lock) (fun () ->
       let t_frame = now () in
       let painted0 = !frames_painted + !frames_damaged in
@@ -3847,7 +3932,9 @@ let window first =
       (* (with the lock: a layout behind restyles, refresh) *)
       if locked then anim_tick st.shown ~left:st.hscroll ~top:!offset ~view_h:box_h;
       (* (a video playing: its pictures drawn as mediad shows them) *)
-      Gui.set_tick (if Media_element.videos_playing () then Some (if !vd_covering then 0.1 else 0.02) else None);
+      Gui.set_tick (if Media_element.videos_playing () && not !vd_covering then Some 0.02
+                    else if animating st.shown then Some (show_pace ()) else None);
+      Scripts.frame_pace := show_pace ();
       if video_domain then Atomic.set vwindow (Some ui.Gui.window);
       mark "anim";
       refresh st.shown ~locked;
@@ -3877,8 +3964,16 @@ let window first =
          let s = match snd (Url.strip_fragment st.address) with
            | Some f when s = 0 -> (match List.assoc_opt f page.anchors with Some y -> y | None -> s)
            | _ -> s in
-         Gui.scroll_to ui 2 s; st.want_scroll <- None
+         Gui.scroll_to ~content:page.height ui 2 s; st.want_scroll <- None
        | None -> ());
+      (* a script's scroll (its window knows it already: Scripts' scroll):
+         drawn there from this frame on (one past the page as last laid
+         out: once it is laid out as it is now) *)
+      (match st.shown.session with
+       | Some ({ Scripts.want_scroll = Some (_, y); _ } as s) when locked ->
+         let most = max 0 (page.height - box_h) in
+         if y <= most || (st.shown.laid <> None && st.shown.last_version = tree_version st.shown) then (s.want_scroll <- None; Gui.scroll_to ~content:page.height ui 2 (min y most))
+       | _ -> ());
       (* (its fixed boxes where the viewport, as scrolled, shows them) *)
       let page = Layout.scrolled page ~sx:st.hscroll ~sy:!offset in
       mark "layout";
@@ -3970,6 +4065,9 @@ let window first =
                if not (Scripts.key ks ~kind:"down" k ~repeat:false) then typed_now := !typed_now @ [ k ];
                Input_log.given ()
              | `KeyUp k -> ignore (Scripts.key (key_scripts ()) ~kind:"up" k ~repeat:false)
+             | `Wheel (x, y, d) ->
+               Option.iter (fun (rs, t, cx, cy) -> ignore (Scripts.wheel ~late:true rs t ~x:cx ~y:cy ~dx:0 ~dy:(d * 100) ~mods:""))
+                 (route x y)
              | `Move (x, y, bs) ->
                let ins = inside x y in
                (match route x y with
@@ -4006,12 +4104,27 @@ let window first =
          let mx = ui.Gui.mx and my = ui.Gui.my in
          (* (the wheel's event: to the page's or the frame's scripts under
             the pointer; prevented, nothing scrolls) *)
+         Option.iter (fun (d, _) -> held_wheel := None; ui.Gui.wheel <- ui.Gui.wheel + d) !held_wheel;
          if ui.Gui.wheel <> 0 then
            (match route mx my with
             | Some (rs, t, cx, cy) ->
               if Scripts.wheel rs t ~x:cx ~y:cy ~dx:0 ~dy:(ui.Gui.wheel * 100) ~mods:"" then ui.Gui.wheel <- 0
             | None -> ())
-       | None -> if st.shown.session = None || st.popup <> None then input_queue := []);
+       | None when st.shown.session = None || st.popup <> None -> input_queue := []; held_wheel := None
+       (* (the scripts busy: the wheel scrolls at once, its event queued as
+          the others are, not cancelable then; where a listener may stop the
+          scroll, it waits for them, 0.4 s at most, as Firefox does) *)
+       | None ->
+         let held, since = Option.value !held_wheel ~default:(0, now ()) in
+         let d = ui.Gui.wheel + held and mx = ui.Gui.mx and my = ui.Gui.my in
+         if d <> 0 && mx >= box_x && mx < box_x + box_w - 14 && my >= box_y && my < box_y + box_h - 10 then begin
+           let under = match frame_at mx my with
+             | Some (_, _, _, _, _, _, cp, cox, coy) -> Layout.element_at () cp ~x:(mx - cox) ~y:(my - coy)
+             | None -> Layout.element_at () page ~x:(mx - page_x) ~y:(my - box_y - 1 + !offset) in
+           if now () -. since < 0.4 && (match under with Some n -> Dom_api.wheel_may_stop n | None -> false)
+           then (held_wheel := Some (d, since); ui.Gui.wheel <- 0)
+           else (held_wheel := None; ui.Gui.wheel <- d; push_input (`Wheel (mx, my, d)))
+         end else held_wheel := None);
       let typed =
         if queued_keys then (ui.Gui.keys <- !typed_now; !typed_now)
         else if not page_keys then (held_keys := []; held_released := []; ui.Gui.keys)
@@ -4945,6 +5058,10 @@ incr frames_painted;
                        Printf.sprintf "#%d%s box %d,%d %dx%d part %d,%d %dx%d" v (if straight then "" else " (through a transform)")
                          bx by bw bh x y w h) d))
                   (if st.popup <> None then "; a list open" else "");
+              (* (one gone, or elsewhere: its last picture is the domain's,
+                 in the window's pixels, not in this frame's buffer) *)
+              let places = List.map (fun l -> (l.lid, l.lx, l.ly, l.lw, l.lh)) in
+              if places ls <> places (Atomic.get vlayers) then Gui.present_whole ();
               Atomic.set vlayers ls;
               vd_covering := covering && ls <> [];
               if ls <> [] then start_video_domain () in
@@ -5456,7 +5573,9 @@ incr frames_painted;
          let before = s.Scripts.view in
          s.Scripts.view <- (!page_width, box_h - 2);
          if before <> (0, 0) && before <> s.Scripts.view then Scripts.resized s;
-         Scripts.scrolled_to s (st.hscroll, !offset);
+         (* (not while a script's own scroll waits to be drawn: it would be
+            told the place before it, and a scroll event for it) *)
+         if s.want_scroll = None then Scripts.scrolled_to s (st.hscroll, !offset) else !Scripts.window_wake ~now:true;
          (* the CSS animations' events met by the restyles since: each to
             its document's page (the page's own, or a frame's) *)
          List.iter (fun ((n : Dom.node), typ, name, t) ->
@@ -5465,10 +5584,7 @@ incr frames_painted;
              if d == st.shown.doc then Scripts.animation_event s n typ name t
              else match page_of_doc st.shown d with
                | Some { session = Some fs; _ } -> Scripts.animation_event fs n typ name t
-               | _ -> ()) (Style.take_anim_events ());
-         (match s.want_scroll with
-          | Some (_, y) -> s.want_scroll <- None; Gui.scroll_to ui 2 (min y (max 0 (page.height - box_h)))
-          | None -> ())
+               | _ -> ()) (Style.take_anim_events ())
        | _ -> ());
       (* the status line (none in full screen) *)
       if not full then begin
@@ -5519,6 +5635,10 @@ incr frames_painted;
         Dom_api.Input_times.paint := !Dom_api.Input_times.paint +. (now () -. t_paint);
         Input_log.frame (!frames_painted + !frames_damaged <> painted0)
       end;
+      (* (a frame that painted: what showing a change costs) *)
+      let painted = !frames_painted + !frames_damaged in
+      if painted <> !painted_before then shown_at (!layout_cost +. now () -. t_frame);
+      painted_before := painted;
       mark "end";
       if debug && now () -. t_frame > 0.15 then begin
         let l = List.rev !frame_marks in
@@ -5559,7 +5679,7 @@ incr frames_painted;
           ((Gc.quick_stat ()).Gc.heap_words * (Sys.word_size / 8) / 1_048_576)
           (try (Mynos.stats ()).Mynos.free_pages * 4 / 1024 with _ -> -1);
         paint_time := 0.;
-        frames_painted := 0; frames_damaged := 0; frames_kept := 0; frames_time := 0.; frames_told := now ()
+        frames_painted := 0; frames_damaged := 0; frames_kept := 0; frames_time := 0.; frames_told := now (); painted_before := 0
       end;
       if now () -. t_frame > 0.05 then
         trace "frame %.0f ms: before the page %.0f, the page %.0f (%d items drawn of %d)"

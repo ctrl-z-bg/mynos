@@ -15,7 +15,7 @@ found along the way, bug by bug, is in `doc/JOURNAL.md` (shared with
 ports, SMP, the Raspberry Pis) and `doc/JOURNAL-apps.md` (the
 applications, from `main`).
 
-Last updated: 2026-12-08
+Last updated: 2026-12-09
 
 ---
 
@@ -4480,3 +4480,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   minutes without input a labyrinth, the Minotaur and Ariadne's thread;
   after 20 the screen off; `screensaver X Y`, `off`. display/1 has
   `wait_idle` and `screen_off`.
+- **2026-12-09** — doc/decisions/remote-display.md brought up to date:
+  its three roads are all built (the browser, mynos-c9g3.4; remote
+  windows, mynos-c9g3.5 by mynos-3vfk.3), and its "Not yet" says what
+  remote windows still lack (the pointer's shape, the clipboard, the
+  sound, speed, a window on two displays with two people's input).

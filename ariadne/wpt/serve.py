@@ -239,7 +239,7 @@ class H(http.server.BaseHTTPRequestHandler):
                  ".gif": "image/gif", ".jpg": "image/jpeg", ".txt": "text/plain", ".xml": "application/xml",
                  ".xhtml": "application/xhtml+xml", ".mp3": "audio/mpeg", ".oga": "audio/ogg", ".ogg": "audio/ogg",
                  ".opus": "audio/ogg", ".wav": "audio/wav", ".flac": "audio/flac", ".m4a": "audio/mp4", ".mp4": "video/mp4",
-                 ".webm": "video/webm", ".vtt": "text/vtt"}.get(ext, "application/octet-stream")
+                 ".webm": "video/webm", ".vtt": "text/vtt", ".wasm": "application/wasm"}.get(ext, "application/octet-stream")
         extra = []
         if os.path.exists(fs + ".headers"):
             for line in open(fs + ".headers"):
