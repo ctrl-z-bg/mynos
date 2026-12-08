@@ -21,155 +21,398 @@
 #include "regions.h"
 #include "dynalloc.h"
 
-static region_t * newRegion(uint32_t bgn, uint32_t end, int state, int prot, uint32_t flags)
+/* ---- the tree: each node's height and its subtree's largest gap ---- */
+
+static inline uint32_t height(region_t * r) { return r ? r->height : 0; }
+static inline uint32_t maxgap(region_t * r) { return r ? r->maxgap : 0; }
+
+static void pull(region_t * r)
 {
-  region_t * r = (region_t *)kmalloc(sizeof(region_t));
-  if (r == NULL) return NULL;
+  uint32_t a = height(r->left), b = height(r->right), g = r->gap;
+  r->height = (a > b ? a : b) + 1;
+  if (maxgap(r->left) > g) g = r->left->maxgap;
+  if (maxgap(r->right) > g) g = r->right->maxgap;
+  r->maxgap = g;
+}
+
+/* new (or NULL) where old is under its parent */
+static void replace(rgmap_t * map, region_t * old, region_t * new)
+{
+  if (!old->parent) map->root = new;
+  else if (old->parent->left == old) old->parent->left = new;
+  else old->parent->right = new;
+  if (new) new->parent = old->parent;
+}
+
+static region_t * rotateLeft(rgmap_t * map, region_t * x)
+{
+  region_t * y = x->right;
+  replace(map, x, y);
+  if ((x->right = y->left) != NULL) x->right->parent = x;
+  y->left = x;
+  x->parent = y;
+  pull(x);
+  pull(y);
+  return y;
+}
+
+static region_t * rotateRight(rgmap_t * map, region_t * x)
+{
+  region_t * y = x->left;
+  replace(map, x, y);
+  if ((x->left = y->right) != NULL) x->left->parent = x;
+  y->right = x;
+  x->parent = y;
+  pull(x);
+  pull(y);
+  return y;
+}
+
+/* after a change at r (its gap, a child), and maybe at upto, above it: it
+   and those above it made right again, until one is as it was (past upto) */
+static void rise(rgmap_t * map, region_t * r, region_t * upto)
+{
+  while (r) {
+    uint32_t h = r->height, g = r->maxgap;
+    if (r == upto) upto = NULL;
+    pull(r);
+    if (height(r->left) > height(r->right) + 1) {
+      if (height(r->left->left) < height(r->left->right)) rotateLeft(map, r->left);
+      r = rotateRight(map, r);
+    } else if (height(r->right) > height(r->left) + 1) {
+      if (height(r->right->right) < height(r->right->left)) rotateRight(map, r->right);
+      r = rotateLeft(map, r);
+    }
+    if (r->height == h && r->maxgap == g && !upto) return;
+    r = r->parent;
+  }
+}
+
+static inline uint32_t gapOf(region_t * r)
+{
+  return r->bgn - (r->prev ? r->prev->end + 1 : USERMINPAGE);
+}
+
+/* r's gap again, its start or the end of the one before it moved (r NULL:
+   the room after the last one, in no region's gap) */
+static void setGap(rgmap_t * map, region_t * r)
+{
+  if (!r || r->gap == gapOf(r)) return;
+  r->gap = gapOf(r);
+  rise(map, r, NULL);
+}
+
+/* ---- regions made, linked and taken away ---- */
+
+static region_t * newRegion(rgmap_t * map, uint32_t bgn, uint32_t end, int state, int prot,
+                            uint32_t flags)
+{
+  region_t * r = map->spare;
+  if (r) {
+    map->spare = r->next;
+    map->spares--;
+  } else if ((r = (region_t *)kmalloc(sizeof(region_t))) == NULL) return NULL;
   r->bgn = bgn;
   r->end = end;
   r->state = (uint16_t)state;
   r->prot = (uint16_t)prot;
   r->flags = flags;
-  r->next = r->prev = NULL;
+  r->next = r->prev = r->left = r->right = r->parent = NULL;
+  r->gap = r->maxgap = 0;
+  r->height = 1;
   return r;
 }
 
-/* r linked before next (NULL: at the end, after last) */
-static void linkBefore(region_t ** map, region_t * r, region_t * next, region_t * last)
+/* r, in no map any more: kept for the next one, or freed */
+static void freeRegion(rgmap_t * map, region_t * r)
 {
+  if (map->spares >= RG_SPARES) { kfree(r); return; }
+  r->next = map->spare;
+  map->spare = r;
+  map->spares++;
+}
+
+/* r linked after prev (NULL: the first) */
+static void linkAfter(rgmap_t * map, region_t * r, region_t * prev)
+{
+  region_t * next = prev ? prev->next : map->first;
+  r->prev = prev;
   r->next = next;
-  r->prev = next ? next->prev : last;
-  if (r->prev) r->prev->next = r; else *map = r;
-  if (next) next->prev = r;
+  if (prev) prev->next = r; else map->first = r;
+  if (next) next->prev = r; else map->last = r;
+  /* in the tree: prev's right child (next is above it), or (it has one)
+     the left child of next, which then has none */
+  if (prev && !prev->right) { prev->right = r; r->parent = prev; }
+  else if (next) { next->left = r; r->parent = next; }
+  else map->root = r;
+  r->gap = r->maxgap = gapOf(r);
+  if (next) next->gap = gapOf(next);
+  rise(map, r->parent, next);
 }
 
-static void unlinkRegion(region_t ** map, region_t * r)
+/* r out of the map */
+static void dropRegion(rgmap_t * map, region_t * r)
 {
-  if (r->prev) r->prev->next = r->next; else *map = r->next;
-  if (r->next) r->next->prev = r->prev;
-}
-
-uint32_t rg_alloc(region_t ** map, uint32_t npages, int state, int prot, uint32_t flags)
-{
-  uint32_t from = USERMINPAGE;
-  region_t * run, * last = NULL, * r;
-  if (npages == 0 || npages > USERMAXPAGE - USERMINPAGE + 1) return RG_NOROOM;
-  /* first fit: the first gap between regions that holds npages */
-  for (run = *map; run; last = run, run = run->next) {
-    if (run->bgn > from && run->bgn - from >= npages) break;
-    from = run->end + 1;
+  region_t * next = r->next, * from;
+  if (r->prev) r->prev->next = next; else map->first = next;
+  if (next) next->prev = r->prev; else map->last = r->prev;
+  if (next) next->gap = gapOf(next);
+  if (r->left && r->right) {
+    /* next (in its right subtree, with no left child) in its place, as r
+       was seen from above */
+    from = next->parent == r ? next : next->parent;
+    if (from != next) {
+      replace(map, next, next->right);
+      next->right = r->right;
+      next->right->parent = next;
+    }
+    replace(map, r, next);
+    next->left = r->left;
+    next->left->parent = next;
+    next->height = r->height;
+    next->maxgap = r->maxgap;
+  } else {
+    /* (next: its right child, alone there, or above it) */
+    from = r->right ? r->right : r->parent;
+    replace(map, r, r->left ? r->left : r->right);
   }
-  if (!run && (from > USERMAXPAGE || USERMAXPAGE - from + 1 < npages)) return RG_NOROOM;
-  if ((r = newRegion(from, from + npages - 1, state, prot, flags)) == NULL) return RG_NOROOM;
-  linkBefore(map, r, run, last);
-  return from;
+  rise(map, from, next);
+  if (map->hint == r) map->hint = NULL;
+  freeRegion(map, r);
 }
 
-int rg_insert(region_t ** map, uint32_t first, uint32_t npages, int state, int prot,
-              uint32_t flags)
+/* the first region that ends at page or after it, or NULL */
+static region_t * locate(rgmap_t * map, uint32_t page)
 {
-  uint32_t end = first + npages - 1;
-  region_t * run, * last = NULL, * r;
-  if (npages == 0 || first < USERMINPAGE || end < first || end > USERMAXPAGE) return -1;
-  for (run = *map; run && run->end < first; last = run, run = run->next) ;
-  if (run && run->bgn <= end) return -1;          /* taken */
-  if ((r = newRegion(first, end, state, prot, flags)) == NULL) return -1;
-  linkBefore(map, r, run, last);
+  region_t * r = map->hint, * found = NULL;
+  if (r && r->bgn <= page && page <= r->end) return r;
+  for (r = map->root; r; )
+    if (r->end >= page) { found = r; r = r->left; }
+    else r = r->right;
+  if (found) map->hint = found;
+  return found;
+}
+
+/* ---- joining ---- */
+
+/* regions that are never joined: the kernel's, and those given frames
+   (each stays as it was made) */
+#define RG_APART (RG_KERNEL | RG_MAPPED)
+
+static int alike(region_t * r, int state, int prot, uint32_t flags)
+{
+  return r && r->state == state && r->prot == prot && r->flags == flags && !(flags & RG_APART);
+}
+
+/* the free pages [first, end], between prev and next, in a region: one of
+   those two made larger if alike, both one if they meet. 0, or -1 */
+static int place(rgmap_t * map, region_t * prev, region_t * next, uint32_t first, uint32_t end,
+                 int state, int prot, uint32_t flags)
+{
+  int before = prev && prev->end + 1 == first && alike(prev, state, prot, flags);
+  int after = next && end + 1 == next->bgn && alike(next, state, prot, flags);
+  region_t * r;
+  if (before) {
+    if (after) {
+      end = next->end;
+      dropRegion(map, next);
+    }
+    prev->end = end;
+    setGap(map, prev->next);
+    map->hint = prev;
+    return 0;
+  }
+  if (after) {
+    next->bgn = first;
+    setGap(map, next);
+    map->hint = next;
+    return 0;
+  }
+  if ((r = newRegion(map, first, end, state, prot, flags)) == NULL) return -1;
+  linkAfter(map, r, prev);
+  map->hint = r;
   return 0;
 }
 
-int rg_covered(region_t * map, uint32_t first, uint32_t npages, uint32_t * flags,
+/* run and the region after it one, if they meet and are alike */
+static int join(rgmap_t * map, region_t * run)
+{
+  region_t * next = run->next;
+  uint32_t end;
+  if (!next || run->end + 1 != next->bgn || !alike(run, next->state, next->prot, next->flags))
+    return 0;
+  end = next->end;
+  dropRegion(map, next);
+  run->end = end;
+  setGap(map, run->next);
+  return 1;
+}
+
+/* the region left as rg_alloc made it, before anything else changes: taken
+   away if its pages were given back, else joined to its neighbours */
+static void settle(rgmap_t * map)
+{
+  region_t * r = map->fresh;
+  if (!r) return;
+  map->fresh = NULL;
+  if (map->gone) {
+    map->gone = 0;
+    dropRegion(map, r);
+    return;
+  }
+  join(map, r);
+  if (r->prev) join(map, r->prev);
+}
+
+/* ---- the map's operations ---- */
+
+uint32_t rg_alloc(rgmap_t * map, uint32_t npages, int state, int prot, uint32_t flags)
+{
+  region_t * next = NULL, * prev, * r = map->fresh;
+  uint32_t first;
+  if (npages == 0 || npages > USERMAXPAGE - USERMINPAGE + 1) return RG_NOROOM;
+  if (map->gone && r->end - r->bgn + 1 == npages) {
+    map->gone = 0;
+    r->state = (uint16_t)state;
+    r->prot = (uint16_t)prot;
+    r->flags = flags;
+    map->hint = r;
+    return r->bgn;
+  }
+  settle(map);
+  /* first fit: the first gap that holds npages, else after the last one */
+  if (maxgap(map->root) >= npages) {
+    next = map->root;
+    while (maxgap(next->left) >= npages || next->gap < npages)
+      next = maxgap(next->left) >= npages ? next->left : next->right;
+  }
+  prev = next ? next->prev : map->last;
+  first = prev ? prev->end + 1 : USERMINPAGE;
+  if (!next && (first > USERMAXPAGE || USERMAXPAGE - first + 1 < npages)) return RG_NOROOM;
+  if ((r = newRegion(map, first, first + npages - 1, state, prot, flags)) == NULL) return RG_NOROOM;
+  linkAfter(map, r, prev);
+  map->hint = map->fresh = r;
+  return first;
+}
+
+int rg_insert(rgmap_t * map, uint32_t first, uint32_t npages, int state, int prot,
+              uint32_t flags)
+{
+  uint32_t end = first + npages - 1;
+  region_t * next;
+  if (npages == 0 || first < USERMINPAGE || end < first || end > USERMAXPAGE) return -1;
+  settle(map);
+  next = locate(map, first);
+  if (next && next->bgn <= end) return -1;          /* taken */
+  return place(map, next ? next->prev : map->last, next, first, end, state, prot, flags);
+}
+
+int rg_covered(rgmap_t * map, uint32_t first, uint32_t npages, uint32_t * flags,
                uint32_t * states)
 {
   uint32_t end = first + npages - 1, next_page = first, f = 0, st = 0;
+  region_t * run;
   int all = 1;
+  if (flags) *flags = 0;
+  if (states) *states = 0;
   if (npages == 0 || end < first) return 0;
-  for (; map && map->end < first; map = map->next) ;
-  for (; map && map->bgn <= end; map = map->next) {
-    if (map->bgn > next_page) all = 0;             /* a free page before it */
-    f |= map->flags;
-    st |= 1u << map->state;
-    next_page = map->end + 1;
-    if (map->end >= end) break;
+  if (map->gone) settle(map);
+  run = locate(map, first);
+  if (run && run->bgn <= first && run->end >= end) {         /* all in one */
+    if (flags) *flags = run->flags;
+    if (states) *states = 1u << run->state;
+    return 1;
   }
-  if (!map || map->bgn > end || next_page <= end) all = 0;
+  for (; run && run->bgn <= end; run = run->next) {
+    if (run->bgn > next_page) all = 0;             /* a free page before it */
+    f |= run->flags;
+    st |= 1u << run->state;
+    next_page = run->end + 1;
+    if (run->end >= end) break;
+  }
+  if (!run || run->bgn > end || next_page <= end) all = 0;
   if (flags) *flags = f;
   if (states) *states = st;
   return all;
 }
 
-int rg_cut(region_t ** map, uint32_t first, uint32_t npages)
+int rg_cut(rgmap_t * map, uint32_t first, uint32_t npages)
 {
   uint32_t end = first + npages - 1;
   region_t * run, * tail = NULL;
   if (npages == 0) return 0;
   if (end < first) return -1;
-  for (run = *map; run && run->end < first; run = run->next) ;
+  run = map->fresh;
+  if (run && !map->gone && run->bgn == first && run->end == end) {
+    map->gone = 1;
+    return 0;
+  }
+  settle(map);
+  run = locate(map, first);
   /* one region around the range: split, its tail a new region (made
      first: nothing changes without it) */
   if (run && run->bgn < first && run->end > end) {
-    if ((tail = newRegion(end + 1, run->end, run->state, run->prot, run->flags)) == NULL)
+    if ((tail = newRegion(map, end + 1, run->end, run->state, run->prot, run->flags)) == NULL)
       return -1;
     run->end = first - 1;
-    linkBefore(map, tail, run->next, run);
+    linkAfter(map, tail, run);
     return 0;
   }
   /* else each cut: a region inside the range goes, one across one of its
      ends is trimmed */
   while (run && run->bgn <= end) {
     region_t * next = run->next;
-    if (run->bgn >= first && run->end <= end) {
-      unlinkRegion(map, run);
-      kfree(run);
-    } else if (run->bgn < first) run->end = first - 1;
-    else run->bgn = end + 1;
+    if (run->bgn >= first && run->end <= end) dropRegion(map, run);
+    else if (run->bgn < first) {
+      run->end = first - 1;
+      setGap(map, next);
+    } else {
+      run->bgn = end + 1;
+      setGap(map, run);
+    }
     run = next;
   }
   return 0;
 }
 
-int rg_remove(region_t ** map, uint32_t first, uint32_t npages)
+int rg_remove(rgmap_t * map, uint32_t first, uint32_t npages)
 {
   if (npages == 0) return 0;
-  if (!rg_covered(*map, first, npages, NULL, NULL)) return -1;
+  if (!rg_covered(map, first, npages, NULL, NULL)) return -1;
   return rg_cut(map, first, npages);
 }
 
-/* two neighbours one region: contiguous, alike, and neither the
-   kernel's nor given frames (each of those stays as it was made) */
-static int mergeable(region_t * a, region_t * b)
-{
-  return a && b && a->end + 1 == b->bgn && a->state == b->state &&
-    a->prot == b->prot && a->flags == b->flags &&
-    !(a->flags & (RG_KERNEL | RG_MAPPED));
-}
-
-int rg_change(region_t ** map, uint32_t first, uint32_t npages, int state, int prot,
+int rg_change(rgmap_t * map, uint32_t first, uint32_t npages, int state, int prot,
               uint32_t set, uint32_t clear)
 {
   uint32_t end = first + npages - 1;
   region_t * start, * last, * run, * head = NULL, * tail = NULL;
-  if (!rg_covered(*map, first, npages, NULL, NULL)) return -1;
-  for (start = *map; start->end < first; start = start->next) ;
+  settle(map);
+  if (!rg_covered(map, first, npages, NULL, NULL)) return -1;
+  start = locate(map, first);
   for (last = start; last->end < end; last = last->next) ;
+  /* (one region, as it is to be already: nothing to split or join) */
+  if (start == last && (state == RG_KEEP || start->state == state) &&
+      (prot == RG_KEEP || start->prot == prot) && ((start->flags | set) & ~clear) == start->flags)
+    return 0;
   /* the splits' regions first: nothing changes without them */
   if (start->bgn < first &&
-      (head = newRegion(first, start->end, start->state, start->prot, start->flags)) == NULL)
+      (head = newRegion(map, first, start->end, start->state, start->prot, start->flags)) == NULL)
     return -1;
   if (last->end > end &&
-      (tail = newRegion(end + 1, last->end, last->state, last->prot, last->flags)) == NULL) {
-    if (head) kfree(head);
+      (tail = newRegion(map, end + 1, last->end, last->state, last->prot, last->flags)) == NULL) {
+    if (head) freeRegion(map, head);
     return -1;
   }
   if (head) {                       /* [start->bgn, first) stays as it was */
     start->end = first - 1;
-    linkBefore(map, head, start->next, start);
+    linkAfter(map, head, start);
     if (last == start) last = head;
     start = head;
   }
   if (tail) {                       /* (end, last->end] stays as it was */
     last->end = end;
-    linkBefore(map, tail, last->next, last);
+    linkAfter(map, tail, last);
   }
   for (run = start; ; run = run->next) {
     if (state != RG_KEEP) run->state = (uint16_t)state;
@@ -177,52 +420,67 @@ int rg_change(region_t ** map, uint32_t first, uint32_t npages, int state, int p
     run->flags = (run->flags | set) & ~clear;
     if (run == last) break;
   }
-  /* neighbours alike merged, from the one before the range to the one
+  /* neighbours alike joined, from the one before the range to the one
      after it */
   run = start->prev ? start->prev : start;
   last = last->next;
   while (run && run != last) {
-    region_t * next = run->next;
-    if (mergeable(run, next)) {
-      run->end = next->end;
-      unlinkRegion(map, next);
-      if (next == last) last = run->next;
-      kfree(next);
+    region_t * next = run->next, * after = next ? next->next : NULL;
+    if (join(map, run)) {
+      if (next == last) last = after;
     } else run = next;
   }
   return 0;
 }
 
-region_t * rg_find(region_t * map, uint32_t page)
+region_t * rg_find(rgmap_t * map, uint32_t page)
 {
-  for (; map && map->bgn <= page; map = map->next)
-    if (page <= map->end) return map;
-  return NULL;
+  region_t * r = locate(map, page);
+  return r && r->bgn <= page && !(map->gone && r == map->fresh) ? r : NULL;
 }
 
-region_t * rg_copy(region_t * map)
+/* a tree of the n regions from *run on, as they are linked: its root */
+static region_t * grow(region_t ** run, uint32_t n, region_t * parent)
 {
-  region_t * ret = NULL, * last = NULL, * r;
-  for (; map; map = map->next) {
-    if (map->flags & RG_DONTFORK) continue;
-    if ((r = newRegion(map->bgn, map->end, map->state, map->prot, map->flags)) == NULL) {
-      rg_freeAll(&ret);
-      return NULL;
+  region_t * left, * r;
+  if (n == 0) return NULL;
+  left = grow(run, n / 2, NULL);
+  r = *run;
+  *run = r->next;
+  r->parent = parent;
+  if ((r->left = left) != NULL) left->parent = r;
+  r->right = grow(run, n - n / 2 - 1, r);
+  pull(r);
+  return r;
+}
+
+int rg_copy(rgmap_t * to, rgmap_t * source)
+{
+  region_t * run, * r;
+  uint32_t n = 0;
+  rg_init(to);
+  settle(source);
+  for (run = source->first; run; run = run->next) {
+    if (run->flags & RG_DONTFORK) continue;
+    if ((r = newRegion(to, run->bgn, run->end, run->state, run->prot, run->flags)) == NULL) {
+      rg_freeAll(to);
+      return -1;
     }
-    r->prev = last;
-    if (last) last->next = r; else ret = r;
-    last = r;
+    r->gap = r->bgn - (to->last ? to->last->end + 1 : USERMINPAGE);
+    r->prev = to->last;
+    if (to->last) to->last->next = r; else to->first = r;
+    to->last = r;
+    n++;
   }
-  return ret;
+  run = to->first;
+  to->root = grow(&run, n, NULL);
+  return 0;
 }
 
-void rg_freeAll(region_t ** map)
+void rg_freeAll(rgmap_t * map)
 {
-  region_t * run = *map;
-  while (run) {
-    region_t * next = run->next;
-    kfree(run);
-    run = next;
-  }
-  *map = NULL;
+  region_t * run, * next;
+  for (run = map->first; run; run = next) { next = run->next; kfree(run); }
+  for (run = map->spare; run; run = next) { next = run->next; kfree(run); }
+  rg_init(map);
 }

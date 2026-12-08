@@ -27,6 +27,7 @@
 #   tests/ipc/wintest.byte           a window on another machine's screen
 #   tests/ipc/whotest.byte           the remote caller's identity
 #   tests/ipc/tracetest.byte         two machines recorded together
+#   tests/ipc/fakellm.byte           a fake model provider inside MyNOS (lane h)
 #   tests/cpu/ticks.byte             each process's CPU ticks (measurements)
 #   tests/cpu/par.byte               the same work in N domains (SMP measurements)
 #   tests/smp/kcount, smpwork.byte   the kernel's counters around bench's measures
@@ -44,7 +45,8 @@
 #   tests/sound/ringtest             a stream through a ring shared with soundd
 #   tests/stress/stress, ramdisk.dsk kernel stress test
 #   tests/pkgnative/pkghello         the native package of pkg's tests
-#                                    (tmp/packages: index-2.json, native/;
+#                                    (tmp/packages: index-1.0.json, its
+#                                    generation's, native/;
 #                                    its URL through two of net-peer.py's
 #                                    redirects, as GitHub's assets answer)
 #   tests/libs/ramdisk.dsk           Str, Num and the calls they need, on tmpfs
@@ -82,8 +84,8 @@ make -C tests/smp
 make -C tests/stdio
 make -C tests/sound
 make -C tests/stress
-make -C tests/pkgnative
 make -C mynos-lib/ocaml
+make -C tests/pkgnative           # (pkg98.byte needs mynos.cma)
 (cd tests/mynos-ocaml && ocamlc -use-prims ../../mynos-runtime/primitives \
    -I ../../mynos-lib/ocaml mynos.cma -o mynos_test.byte mynos_test.ml)
 (cd tests/console && ocamlc -o echo.byte echo.ml)
@@ -102,11 +104,16 @@ make -C tests/spawn
 (cd tests/ipc && ocamlc -use-prims ../../mynos-runtime/primitives \
    -I ../../mynos-lib/ocaml mynos.cma -o ipctest.byte ipctest.ml)
 (cd tests/ipc && ocamlc -use-prims ../../mynos-runtime/primitives \
+   -I ../../mynos-lib/ocaml mynos.cma -o late.byte late.ml)
+(cd tests/ipc && ocamlc -use-prims ../../mynos-runtime/primitives \
    -I ../../mynos-lib/ocaml mynos.cma -o wintest.byte wintest.ml)
 (cd tests/ipc && ocamlc -use-prims ../../mynos-runtime/primitives \
    -I ../../mynos-lib/ocaml mynos.cma -o whotest.byte whotest.ml)
 (cd tests/ipc && ocamlc -use-prims ../../mynos-runtime/primitives \
    -I ../../mynos-lib/ocaml mynos.cma -o tracetest.byte tracetest.ml)
+(cd tests/ipc && ocamlc -use-prims ../../mynos-runtime/primitives \
+   -I ../../mynos-lib/ocaml -I +unix -I +threads -noautolink \
+   mynos.cma unix.cma threads.cma -o fakellm.byte fakellm.ml)
 (cd tests/cpu && ocamlc -use-prims ../../mynos-runtime/primitives \
    -I ../../mynos-lib/ocaml mynos.cma -o ticks.byte ticks.ml)
 (cd tests/cpu && ocamlc -use-prims ../../mynos-runtime/primitives -I +unix \
@@ -173,5 +180,8 @@ make -C pkg
 make -C system
 tools/build-examples.sh
 tools/pkg-build.sh tmp/packages
-NATIVE_URL=redirect2/native/ tools/pkg-build-native.sh tmp/packages tests/pkgnative/package tests/pkgnative/service tests/pkgnative/user
+NATIVE_URL=redirect2/native/ tools/pkg-build-native.sh tmp/packages tests/pkgnative/package tests/pkgnative/service tests/pkgnative/user tests/pkgnative/newer tests/pkgnative/older tests/pkgnative/js tests/pkgnative/js-ends tests/pkgnative/js-other tests/pkgnative/net
+mkdir -p tmp/packages/98
+PKG_GENERATION=98.0 tools/pkg-build-native.sh tmp/packages/98 tests/pkgnative/upgraded
+cp tests/pkgnative/pkg98.byte tests/pkgnative/jshold.byte tmp/packages/98/
 '

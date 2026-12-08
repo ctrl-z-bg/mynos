@@ -187,7 +187,7 @@ long region_reserve(vaddr_t hint, vaddr_t size, int how, int state, int prot)
       /* what is there released first (Linux's MAP_FIXED): not the
          kernel's. (Without memory for the new region the range stays
          free: as Linux, a MAP_FIXED that fails may have unmapped.) */
-      rg_covered(*MAP, first, npages, &flags, NULL);
+      rg_covered(MAP, first, npages, &flags, NULL);
       if (flags & RG_KERNEL) return RC_ENOMEM;
       if (rg_cut(MAP, first, npages) < 0) return RC_ENOMEM;
       dropEntries(first, npages, 0);
@@ -215,7 +215,7 @@ long region_change(int op, vaddr_t addr, vaddr_t size, int prot)
   if ((r = userRange(addr, size, &first, &npages)) < 0) return r;
   /* every page in a region (Linux: -ENOMEM, as for an address not
      mapped), none the kernel's */
-  if (!rg_covered(*MAP, first, npages, &flags, &states) || (flags & RG_KERNEL))
+  if (!rg_covered(MAP, first, npages, &flags, &states) || (flags & RG_KERNEL))
     return RC_ENOMEM;
   /* (a file opened read-only: never writable) */
   if ((op == RC_COMMIT || op == RC_PROTECT || op == RC_MPROTECT) &&
@@ -265,7 +265,7 @@ long region_release(vaddr_t addr, vaddr_t size, int strict)
   if ((r = userRange(addr, size, &first, &npages)) < 0) return RC_EINVAL;
   /* strict (MyNOS's call): every page in a region; else (munmap) the
      free ones let be */
-  if (!rg_covered(*MAP, first, npages, &flags, NULL) && strict) return RC_EINVAL;
+  if (!rg_covered(MAP, first, npages, &flags, NULL) && strict) return RC_EINVAL;
   if (flags & RG_KERNEL) return RC_EINVAL;
   if (rg_cut(MAP, first, npages) < 0) return RC_ENOMEM;
   dropEntries(first, npages, 0);
@@ -280,7 +280,7 @@ long region_release(vaddr_t addr, vaddr_t size, int strict)
 void region_forkDrop(pid_t child)
 {
   region_t * r;
-  for (r = processTable[currProcess]->regions; r; r = r->next) {
+  for (r = processTable[currProcess]->regions.first; r; r = r->next) {
     uint32_t page;
     if (!(r->flags & RG_DONTFORK)) continue;
     for (page = r->bgn; page <= r->end; page++) {
@@ -300,7 +300,8 @@ void region_forkDrop(pid_t child)
    regions' mechanism; Linux's memory calls are libmynos's functions over
    it (mynos-lib/src/linux.c), never the kernel's. op, and its arguments:
      RESERVE  hint, size, flags (FIXED: there or not at all; REPLACE: there,
-              what was there released, in the same call): the first page's
+              what was there released, in the same call; COMMITTED(prot):
+              committed too, with prot: mmap in one call): the first page's
               number
      COMMIT   addr, size, prot: reserved or committed pages usable
      DECOMMIT addr, size: back to reserved, their frames freed
@@ -319,11 +320,13 @@ long _mynos_syscall_region(uint32_t op, unsigned long a, unsigned long b, unsign
   long r;
   switch (op) {
   case MYNOS_REGION_RESERVE:
-    if (c & ~(unsigned long)(MYNOS_REGION_FIXED | MYNOS_REGION_REPLACE) ||
+    if (c & ~(MYNOS_REGION_FIXED | MYNOS_REGION_REPLACE | MYNOS_REGION_COMMITTED(prots)) ||
         (c & MYNOS_REGION_FIXED && c & MYNOS_REGION_REPLACE))
       return MYNOS_ERR_INVALID;
     r = region_reserve(a, b, (c & MYNOS_REGION_FIXED) ? RC_FIXED :
-                       (c & MYNOS_REGION_REPLACE) ? RC_REPLACE : RC_ANYWHERE, RG_RESERVED, 0);
+                       (c & MYNOS_REGION_REPLACE) ? RC_REPLACE : RC_ANYWHERE,
+                       (c & MYNOS_REGION_COMMITTED(prots)) ? RG_COMMITTED : RG_RESERVED,
+                       (int)((c & MYNOS_REGION_COMMITTED(prots)) / MYNOS_REGION_COMMITTED(1)));
     if (r > 0) return r;                /* (its first page) */
     break;
   case MYNOS_REGION_COMMIT:

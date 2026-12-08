@@ -42,7 +42,11 @@
 #include "syscall.h"
 
 /* (the symbol the programs' link names: this object, whole) */
-int __mynos_linux_calls;
+/* (its value: the native generation the program is built for, which
+   tools/pkg-build-native.sh looks for in each native package's programs;
+   pkg/pkgdb.ml's, tools/pkg-generation.sh. Named by the link's -u, it is in
+   every program, whatever --gc-sections and strip take away) */
+const char __mynos_linux_calls[] = "MyNOS native generation 1.1";
 
 /* ---- sysinfo: the memory, the processes, the time since boot ---- */
 
@@ -186,7 +190,7 @@ void * mmap(void *, size_t, int, int, int, off_t);     /* (fileio.c's) */
 
 void * __mmap(void * addr, size_t len, int prot, int flags, int fd, off_t off)
 {
-  long page, r;
+  long page;
   int how = 0;
   /* (a file: fileio.c's, through pagerd; musl maps its time zones so) */
   if (!(flags & MAP_ANONYMOUS) && fd >= 0) return mmap(addr, len, prot, flags, fd, off);
@@ -196,15 +200,10 @@ void * __mmap(void * addr, size_t len, int prot, int flags, int fd, off_t off)
   }
   if (flags & MAP_FIXED_NOREPLACE) how = MYNOS_REGION_FIXED;
   else if (flags & MAP_FIXED) { vm_wait(); how = MYNOS_REGION_REPLACE; }
-  page = REGION(MYNOS_REGION_RESERVE, addr, len, how);
+  /* (reserved, and with access committed, in one call) */
+  page = REGION(MYNOS_REGION_RESERVE, addr, len, how | MYNOS_REGION_COMMITTED(prot));
   if (page <= 0) { errno = region_errno(page); return MAP_FAILED; }
-  addr = (void *)((unsigned long)page << 12);
-  if (prot && (r = REGION(MYNOS_REGION_COMMIT, addr, len, prot)) < 0) {
-    REGION(MYNOS_REGION_RELEASE, addr, len, 0);
-    errno = region_errno(r);
-    return MAP_FAILED;
-  }
-  return addr;
+  return (void *)((unsigned long)page << 12);
 }
 
 int __munmap(void * addr, size_t len)
@@ -424,10 +423,9 @@ void __init_tls(size_t * aux)
 #endif
                      + main_tls.size + main_tls.align + TLS_MIN_ALIGN - 1) & -(size_t)TLS_MIN_ALIGN;
   if (__libc.tls_size > sizeof tls_buffer) {
-    long page = REGION(MYNOS_REGION_RESERVE, 0, __libc.tls_size, 0);
-    if (page <= 0 || REGION(MYNOS_REGION_COMMIT, (unsigned long)page << 12, __libc.tls_size,
-                            PROT_READ | PROT_WRITE) < 0)
-      __builtin_trap();
+    long page = REGION(MYNOS_REGION_RESERVE, 0, __libc.tls_size,
+                       MYNOS_REGION_COMMITTED(PROT_READ | PROT_WRITE));
+    if (page <= 0) __builtin_trap();
     mem = (unsigned char *)((unsigned long)page << 12);
   } else mem = tls_buffer;
   /* (the thread pointer: always fatal if not set) */

@@ -102,16 +102,17 @@ type taken = {
 (* a mark is a label's first 56 bytes *)
 let mark_text s = if String.length s > 56 then String.sub s 0 56 else s
 
-(* "bridge >pc q12.3": (sent, "pc", "q12.3") *)
-let bridge (e : Tracer.event) =
+(* "bridge >pc q12.3 412": (sent, "pc", "q12.3"); the frame's bytes
+   after it since nettools 1.7 *)
+let bridge_words (e : Tracer.event) =
   if e.kind <> Tracer.Mark || not (Tracer.is_bridge_mark e.data) then None
   else
-    let d = e.data in
-    let rest = String.sub d 8 (String.length d - 8) in
-    match String.index_opt rest ' ' with
-    | Some i -> Some (d.[7] = '>', String.sub rest 0 i,
-                      String.sub rest (i + 1) (String.length rest - i - 1))
-    | None -> None
+    match String.split_on_char ' ' (String.sub e.data 8 (String.length e.data - 8)) with
+    | m :: key :: rest -> Some (e.data.[7] = '>', m, key,
+                                match rest with n :: _ -> int_of_string_opt n | [] -> None)
+    | _ -> None
+
+let bridge e = Option.map (fun (sent, m, key, _) -> (sent, m, key)) (bridge_words e)
 
 (* the messages seen on both sides: a mark sent on one part, naming the
    other machine, and the mark received there with the same channel and
@@ -388,3 +389,168 @@ let to_json t =
                    ph extra i (base k + e.pid) e.tid (e.time *. 1000. +. 0.5)) in
           flow "s" "" a s;
           flow "f" ", \"bp\": \"e\"" b r) t.arrows)
+
+(* ---- measures (mynos-hhmr.14) ---- *)
+
+type run = {
+  on : string;
+  task : int;
+  asker : string;
+  goal : string;
+  began : float;
+  ended : float;
+  state : string;
+  tokens : int;
+  cost : float;
+  cache_read : int;
+  cache_written : int;
+}
+
+type load = {
+  name : string;
+  tasks : int;
+  finished : int;
+  task_time : float;
+  busy : float;
+  model_calls : int;
+  used_tokens : int;
+  read_cached : int;
+  written_cached : int;
+  spent : float;
+  messages_out : int;
+  bytes_out : int;
+}
+
+type measures = {
+  from : float;
+  until : float;
+  by_bench : string;
+  runs : run list;
+  loads : load list;
+  messages : int;
+  bytes : int;
+}
+
+let marks (p : part) =
+  List.filter_map (fun (e : Tracer.event) ->
+      if e.kind = Tracer.Mark then Some (e.time, e.data) else None)
+    (Array.to_list p.recording.Tracer.events)
+
+let prefixed pre s = String.length s >= String.length pre && String.sub s 0 (String.length pre) = pre
+
+(* agentd's marks: "task 3 for b (agent): GOAL", then at its end "task 3
+   cache 20 read 4 written" (mynos-xz8z: none before) and "task 3 done, 36
+   tokens, 0.0004" (a mark has 56 bytes at most) *)
+let runs_of (p : part) =
+  let open_ = Hashtbl.create 8 and cached = Hashtbl.create 8 and out = ref [] in
+  List.iter (fun (time, d) ->
+      match Scanf.sscanf_opt d "task %d for %[^:]: %[^\n]" (fun id a g -> (id, a, g)) with
+      | Some (id, asker, goal) -> Hashtbl.replace open_ id (asker, goal, time)
+      | None ->
+      match Scanf.sscanf_opt d "task %d cache %d read %d written" (fun id r w -> (id, r, w)) with
+      | Some (id, r, w) -> Hashtbl.replace cached id (r, w)
+      | None ->
+        match Scanf.sscanf_opt d "task %d %[^,], %d tokens, %f" (fun id s n c -> (id, s, n, c)) with
+        | Some (id, state, tokens, cost) ->
+          let cache_read, cache_written = Option.value (Hashtbl.find_opt cached id) ~default:(0, 0) in
+          Hashtbl.remove cached id;
+          let asker, goal, began = Option.value (Hashtbl.find_opt open_ id)
+              ~default:("?", "", nan) in
+          Hashtbl.remove open_ id;
+          out := { on = p.machine; task = id; asker; goal; began; ended = time; state; tokens; cost;
+                   cache_read; cache_written } :: !out
+        | None -> ()) (marks p);
+  Hashtbl.iter (fun id (asker, goal, began) ->
+      out := { on = p.machine; task = id; asker; goal; began; ended = nan; state = "running";
+               tokens = 0; cost = 0.; cache_read = 0; cache_written = 0 } :: !out) open_;
+  List.sort (fun a b -> compare a.began b.began) !out
+
+(* the time covered by intervals, overlaps counted once *)
+let covered spans =
+  let spans = List.sort compare spans in
+  let rec go acc = function
+    | (a, b) :: (c, d) :: rest when c <= b -> go acc ((a, Float.max b d) :: rest)
+    | (a, b) :: rest -> go (acc +. (b -. a)) rest
+    | [] -> acc in
+  go 0. spans
+
+let measures t =
+  let all_marks = List.concat_map marks t.parts in
+  let find pre = List.find_opt (fun (_, d) -> prefixed pre d) all_marks in
+  let runs = List.concat_map runs_of t.parts in
+  let times = List.concat_map (fun r ->
+      List.filter Float.is_finite [ r.began; r.ended ]) runs in
+  let first = List.fold_left Float.min infinity times
+  and last = List.fold_left Float.max neg_infinity times in
+  let from, until, by_bench =
+    match find "bench: ", find "bench end" with
+    | Some (a, d), Some (b, _) -> (a, b, String.sub d 7 (String.length d - 7))
+    | Some (a, d), None -> (a, Float.max a last, String.sub d 7 (String.length d - 7))
+    | None, _ when runs <> [] -> (first, last, "")
+    | None, _ ->
+      let ts = List.map fst all_marks in
+      (List.fold_left Float.min 0. ts, List.fold_left Float.max 0. ts, "") in
+  let inside x = x >= from -. 0.5 && x <= until +. 0.5 in
+  let arrows = List.filter (fun (_, (s : Tracer.event), _, _) -> inside s.time) t.arrows in
+  let size (s : Tracer.event) =
+    match bridge_words s with Some (_, _, _, Some n) -> n | _ -> 0 in
+  let loads = List.mapi (fun k p ->
+      let mine = List.filter (fun r -> r.on = p.machine) runs in
+      let span r = (Float.max from r.began,
+                    Float.min until (if Float.is_finite r.ended then r.ended else until)) in
+      let out = List.filter (fun (a, _, _, _) -> a = k) arrows in
+      { name = p.machine; tasks = List.length mine;
+        finished = List.length (List.filter (fun r -> r.state = "done") mine);
+        task_time = List.fold_left (fun acc r -> let a, b = span r in acc +. Float.max 0. (b -. a))
+            0. mine;
+        busy = covered (List.map span mine);
+        model_calls = List.length (List.filter (fun (x, d) -> inside x && prefixed "model call " d)
+                                     (marks p));
+        used_tokens = List.fold_left (fun acc r -> acc + r.tokens) 0 mine;
+        read_cached = List.fold_left (fun acc r -> acc + r.cache_read) 0 mine;
+        written_cached = List.fold_left (fun acc r -> acc + r.cache_written) 0 mine;
+        spent = List.fold_left (fun acc r -> acc +. r.cost) 0. mine;
+        messages_out = List.length out;
+        bytes_out = List.fold_left (fun acc (_, s, _, _) -> acc + size s) 0 out }) t.parts in
+  { from; until; by_bench; runs; loads; messages = List.length arrows;
+    bytes = List.fold_left (fun acc (_, s, _, _) -> acc + size s) 0 arrows }
+
+let print_measures oc t =
+  let m = measures t in
+  let sec ms = ms /. 1000. in
+  let total f = List.fold_left (fun acc l -> acc + f l) 0 m.loads in
+  let runs = total (fun l -> l.tasks) and finished = total (fun l -> l.finished) in
+  let spent = List.fold_left (fun acc l -> acc +. l.spent) 0. m.loads in
+  let work = List.fold_left (fun acc l -> acc +. l.task_time) 0. m.loads in
+  Printf.fprintf oc "== measures: %.2f s, %s\n" (sec (m.until -. m.from))
+    (if m.by_bench <> "" then "from the bench's start to its end (" ^ m.by_bench ^ ")"
+     else if m.runs <> [] then "from the first task's start to the last one's end"
+     else "the whole recording: no task in it");
+  let read = total (fun l -> l.read_cached) and written = total (fun l -> l.written_cached) in
+  Printf.fprintf oc "tasks: %d (%d done), %.2f s of tasks, %d model calls, %d tokens%s%s\n" runs
+    finished (sec work) (total (fun l -> l.model_calls)) (total (fun l -> l.used_tokens))
+    (if read + written > 0 then
+       Printf.sprintf " (of them in the cache: %d read, %d written)" read written else "")
+    (if spent > 0. then Printf.sprintf ", cost %.4g" spent else "");
+  Printf.fprintf oc "between the machines: %d messages, %d bytes%s\n" m.messages m.bytes
+    (if runs > 0 then Printf.sprintf " (%.1f messages a task)" (float m.messages /. float runs)
+     else "");
+  List.iter (fun l ->
+      Printf.fprintf oc "%s: %d task(s) (%d done), %.2f s of tasks (%.0f%%), busy %.2f s, \
+                         %d model calls, %d tokens; sent %d messages, %d bytes\n"
+        l.name l.tasks l.finished (sec l.task_time)
+        (if work > 0. then 100. *. l.task_time /. work else 0.) (sec l.busy) l.model_calls
+        l.used_tokens l.messages_out l.bytes_out) m.loads;
+  (* the busiest machine's work against an even share: 1.00, even; the
+     number of machines, all on one *)
+  let n = List.length m.loads in
+  if work > 0. && n > 1 then
+    Printf.fprintf oc "balance: the busiest machine did %.2f times an even share (1.00 even, \
+                       %d.00 all on one)\n"
+      (List.fold_left (fun acc l -> Float.max acc l.task_time) 0. m.loads /. (work /. float n)) n;
+  List.iter (fun r ->
+      Printf.fprintf oc "task %d on %s, for %s: %s%s, %d tokens: %s\n" r.task r.on r.asker r.state
+        (if Float.is_finite r.began && Float.is_finite r.ended then
+           Printf.sprintf " in %.2f s (from %.2f s)" (sec (r.ended -. r.began)) (sec (r.began -. m.from))
+         else "")
+        r.tokens r.goal) m.runs

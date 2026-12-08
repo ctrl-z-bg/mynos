@@ -46,7 +46,8 @@ in a copy of the tree) showed what was missing:
    The packages' can be stopped, until the next boot. Only what init.rc
    and `/disk/pkg/services/*.rc` name is ever started, as before: no
    `driver` line, no program outside `/disk/pkg`.
-3. **A name is one service's**: its program's file, without `.byte`. The
+3. **A name is one service's** (but for those init.rc lets packages provide:
+   service-providers.md): its program's file, without `.byte`. The
    system's comes first, then the first package's. A package with a jsd,
    on a MyNOS that has its own, is installed, and its jsd is not started:
    "the system has its own, which stays". So a package can depend on jsd

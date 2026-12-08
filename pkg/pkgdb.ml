@@ -55,6 +55,55 @@ let size_text n =
   else if n < 1024 * 1024 then Printf.sprintf "%d KB" ((n + 512) / 1024)
   else Printf.sprintf "%.1f MB" (float n /. 1048576.)
 
+(* {1 This MyNOS, and the native programs it runs} (mynos-dlno,
+   doc/decisions/binary-packages.md)
+
+   The system's native generation: the first MyNOS whose native programs
+   run on this one. It changes only when the kernel stops running the
+   programs built before (then every native package is built again), in
+   the same commit; not at each release. The tools that build and publish
+   the packages read this line (tools/pkg-generation.sh): keep its form. *)
+let generation = "1.1"
+
+(* the index of its packages: index-1.0.json, index-1.1.json *)
+let index_name = "index-" ^ generation ^ ".json"
+
+(* a version's numbers, to compare: "1.0.1+977-next-f0de406a" (977 commits
+   after 1.0.1) is [1; 0; 1; 977]; [] if it is not one *)
+let version_numbers v =
+  let upto c s = match String.index_opt s c with Some i -> String.sub s 0 i | None -> s in
+  let v = upto '-' v in
+  let release = upto '+' v in
+  let commits =
+    if release = v then Some 0
+    else let n = String.length release + 1 in
+      int_of_string_opt (String.sub v n (String.length v - n)) in
+  match List.map int_of_string_opt (String.split_on_char '.' release), commits with
+  | [ Some a; Some b ], Some n -> [ a; b; 0; n ]
+  | [ Some a; Some b; Some c ], Some n -> [ a; b; c; n ]
+  | _ -> []
+
+(* whether this MyNOS is [v] or later: by its version, or by its
+   generation (a build of 1.1 before its tag calls itself 1.0.2+N) *)
+let at_least v =
+  let have = max (version_numbers (Mynos.version ())) (version_numbers generation) in
+  match version_numbers v with [] -> false | want -> compare want have <= 0
+
+(* why a package cannot run here, if it cannot: [gen], its native
+   programs' generation (None: bytecode), [min], the oldest MyNOS it needs
+   ("": any) *)
+let refusal gen min =
+  match gen with
+  | Some g when g <> generation ->
+    Some (if compare (version_numbers g) (version_numbers generation) > 0
+          then Printf.sprintf "needs MyNOS %s or later (this is %s)"
+              (if min = "" then g else min) (Mynos.version ())
+          else Printf.sprintf "is native code for MyNOS %s, which MyNOS %s and later do not run"
+              g generation)
+  | _ when min <> "" && not (at_least min) ->
+    Some (Printf.sprintf "needs MyNOS %s or later (this is %s)" min (Mynos.version ()))
+  | _ -> None
+
 (* {1 The index} *)
 
 type entry = {
@@ -72,6 +121,8 @@ type entry = {
   native : bool;          (* programs for this processor (ELF), not bytecode *)
   compression : string;   (* "none", or "gzip": a .tar.gz *)
   category : string;      (* one of the index's categories; "": none said *)
+  min_mynos : string;     (* the oldest MyNOS it runs on; "": none said *)
+  refused : string option;   (* why it cannot run on this one *)
 }
 
 (* the processor this MyNOS runs on: "i386", "x86_64", "aarch64" *)
@@ -83,13 +134,19 @@ let strings k v =
   | Json.Null -> []
   | l -> Json.(to_list l |> List.map to_string_value)
 
+(* the generation an index, a native package of it or a package.json says *)
+let made_for v = match Json.member "generation" v with
+  | Json.Null -> "1.0" | g -> Json.to_string_value g
+
 (* The index: format 1 (index.json, bytecode packages, which the pkgs of
-   MyNOS 1.0 read), or 2 (index-2.json: those, and native packages, with
+   MyNOS 1.0 read), or 2 (index_name: those, and native packages, with
    an archive for each processor: {"url", "size", "blake2b-256",
    "compression"}). A native package with no archive for this processor
    is left out; one with an archive here takes the place of a bytecode
    package of the same name (an emulator compiled for the Raspberry Pis
-   only, its bytecode for the other processors). *)
+   only, its bytecode for the other processors), unless it cannot run on
+   this MyNOS and the bytecode can ([refused]: "generation", a native
+   package's, 1.0 if it is not said; "min_mynos"). *)
 let entries text =
   try
     let open Json in
@@ -102,7 +159,8 @@ let entries text =
         let base = { name = s "name"; version = s "version"; description = s "description";
                      license = so "license"; archive = ""; size = 0; hash = ""; mynos = so "mynos";
                      depends = strings "depends" p; programs = strings "programs" p;
-                     native = false; compression = "none"; category = so "category" } in
+                     native = false; compression = "none"; category = so "category";
+                     min_mynos = so "min_mynos"; refused = refusal None (so "min_mynos") } in
         match member "kind" p with
         | String "native" when format = 2 ->
           (match (match member "archives" p with
@@ -111,6 +169,7 @@ let entries text =
              let s k = member k a |> to_string_value in
              Some { base with archive = s "url"; size = member "size" a |> to_int;
                               hash = s "blake2b-256"; native = true;
+                              refused = refusal (Some (made_for p)) base.min_mynos;
                               compression = (match member "compression" a with
                                   | Null -> "none" | c -> to_string_value c) }
            | _ -> None)
@@ -124,9 +183,21 @@ let entries text =
                            hash = s "blake2b-256" }
         | _ -> None)
     |> fun es ->
-    let natives = List.filter_map (fun e -> if e.native then Some e.name else None) es in
-    List.filter (fun e -> e.native || not (List.mem e.name natives)) es
+    let runs native name =
+      List.exists (fun e -> e.native = native && e.name = name && e.refused = None) es
+    and there native name = List.exists (fun e -> e.native = native && e.name = name) es in
+    List.filter (fun e ->
+        if e.native then e.refused = None || not (runs false e.name)
+        else not (there true e.name) || (e.refused = None && not (runs true e.name))) es
   with Json.Error m -> fail "index: %s" m
+
+(* whether an index is another generation's: the copy on /disk of a system
+   upgraded since. (Format 1, bytecode only, is every generation's.) *)
+let foreign_index text =
+  try
+    let v = Json.of_string text in
+    Json.(member "format" v |> to_int) <> 1 && made_for v <> generation
+  with Json.Error _ -> false
 
 (* {1 Categories} (mynos-944j)
 
@@ -228,6 +299,7 @@ type manifest = {
   run : string list;           (* the window to start, and its arguments *)
   doc : string option;         (* a file of the package: its documentation *)
   native_kind : bool;          (* "kind": "native" *)
+  native_for : string;         (* ... its programs' generation *)
   binaries : (string * string * string list * bool) list;
   (* a native package's commands: name, its program's path in the
      package, the arguments it is given first, and whether it is given
@@ -240,6 +312,9 @@ type manifest = {
   services : string list;
   (* its services: "PROGRAM ARGS" lines (PROGRAM in the package), started
      by init at each boot (/disk/pkg/services/NAME.rc), never as drivers *)
+  provides : string list;
+  (* the services it is a provider of: "NAME PROGRAM ARGS" lines (PROGRAM in
+     the package), in the system's place (doc/decisions/service-providers.md) *)
   on_install : string option;
   on_remove : string option;
   (* "scripts": {"install": FILE, "remove": FILE}, sh's, run by pkg once its
@@ -284,7 +359,7 @@ let manifest_of text =
     commands = (if native_kind then [] else strings "commands" v);
     libraries = strings "libraries" v; needs = strings "depends" v; run;
     doc = (match member "doc" v with Null -> None | d -> Some (to_string_value d));
-    native_kind;
+    native_kind; native_for = made_for v;
     binaries = (match member "binaries" v with
         | Null -> []
         | l -> List.map (fun b -> (member "command" b |> to_string_value,
@@ -292,6 +367,7 @@ let manifest_of text =
                                    strings "args" b,
                                    member "script" b = Bool true)) (to_list l));
     config = pairs "config" "file" "to"; services = strings "services" v;
+    provides = strings "provides" v;
     on_install = script "install"; on_remove = script "remove";
     word_size = (match member "word_size" v with Null -> None | w -> Some (to_int w));
     variants = strings "variants" v }
@@ -308,6 +384,46 @@ let manifest name =
           | r -> r) }
     else Some m
   with Sys_error _ | Json.Error _ -> None
+
+(* the generation of an installed package's native programs, if it is not
+   this MyNOS's (the system was upgraded under them: they do not run): a
+   native package's, or those pkg optimize made (the installed file's
+   fifth line; 1.0 if it has none) *)
+let outdated name =
+  let gen = match manifest name with
+    | Some m when m.native_kind -> Some m.native_for
+    | _ when native name ->
+      (match String.split_on_char '\n' (read (Printf.sprintf "%s/%s/installed" root name)) with
+       | _ :: _ :: _ :: _ :: g :: _ when g <> "" -> Some g
+       | _ -> Some "1.0"
+       | exception Sys_error _ -> None)
+    | _ -> None in
+  match gen with Some g when g <> generation -> gen | _ -> None
+
+(* {1 Services with more than one provider}
+   (doc/decisions/service-providers.md) *)
+
+(* a provider's name: its package, or the system's program *)
+let provider (i : Supervisor.info) =
+  if i.package <> "" then i.package
+  else
+    let f = Filename.basename (List.hd (String.split_on_char ' ' i.command)) in
+    Option.value (Filename.chop_suffix_opt ~suffix:".byte" f) ~default:f
+
+(* the services a package may provide: init.rc's provide lines *)
+let providable () =
+  match read "/init.rc" with
+  | text -> List.filter_map (fun l ->
+      match String.split_on_char ' ' l with "provide" :: n :: _ -> Some n | _ -> None)
+      (String.split_on_char '\n' text)
+  | exception Sys_error _ -> []
+
+(* what a provider's state means, for the user *)
+let provider_state = function
+  | "running" -> "in use"
+  | "next" -> "from the next boot"
+  | "standby" -> "not in use"
+  | s -> s
 
 (* a program to start, as a package's "run" names it: in /disk/bin, or
    (a native package's) its absolute path *)

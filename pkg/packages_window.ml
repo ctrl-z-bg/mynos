@@ -26,6 +26,12 @@ type state = {
   mutable runs : (string * string list) list;
     (* an installed package's window (package.json's run): read with
        [installed], for the same reason *)
+  mutable outdated : (string * string) list;
+    (* name, the MyNOS its native programs are for, not this one
+       (Pkgdb.outdated): read with [installed] *)
+  mutable provides : (string * string) list;
+    (* name, the service it provides and whether it is in use: read with
+       [installed] *)
   mutable natives : (string * (bool * bool)) list;
     (* name, (has programs, compiled native): read with [installed] *)
   mutable cats : category list;     (* the index's; none: a list without headings *)
@@ -45,6 +51,19 @@ let reload st =
       (installed_names ());
   st.runs <- List.map (fun (n, _) ->
       (n, match manifest n with Some m -> m.run | None -> [])) st.installed;
+  st.outdated <- List.filter_map (fun (n, _) -> Option.map (fun g -> (n, g)) (outdated n))
+      st.installed;
+  st.provides <-
+    (if List.exists (fun (n, _) -> match manifest n with
+         | Some m -> m.provides <> [] | None -> false) st.installed then
+       let all = providable () in
+       match Supervisor.list () with
+       | infos -> List.filter_map (fun (i : Supervisor.info) ->
+           if i.package <> "" && List.mem i.name all then
+             Some (i.package, Printf.sprintf "%s (%s)" i.name (provider_state i.state))
+           else None) infos
+       | exception _ -> []
+     else []);
   st.natives <- List.map (fun (n, _) ->
       (n, ((match manifest n with Some m -> m.progs <> [] | None -> false), native n)))
       st.installed
@@ -193,6 +212,7 @@ let details ui st x =
         [ "Licence", e.license;
           "Size", Gui.size_text e.size;
           "Built on", "MyNOS " ^ e.mynos ]
+        @ (if e.min_mynos = "" then [] else [ "Runs on", "MyNOS " ^ e.min_mynos ^ " or later" ])
         @ (if e.depends = [] then [] else [ "Needs", String.concat ", " e.depends ])
         @ (match e.programs with
             | [] -> []
@@ -207,20 +227,28 @@ let details ui st x =
                   Gui.foreground)) rows;
     let y = y + max 3 (List.length rows) * 18 + 6 in
     let status, newer = match inst, e with
+      | None, Some { refused = Some why; _ } -> "no: it " ^ why, false
       | None, _ -> "not installed", false
+      (* its native programs another generation's: the system was upgraded *)
+      | Some (v, _), Some { refused = None; _ } when List.mem_assoc name st.outdated ->
+        Printf.sprintf "%s, for MyNOS %s: to install again" v (List.assoc name st.outdated), true
+      | Some (v, how), Some { refused = Some _; _ } -> Printf.sprintf "%s (%s)" v how, false
       | Some (v, how), Some e when v <> e.version ->
         Printf.sprintf "%s (%s); the index has %s" v how e.version, true
       | Some (v, how), _ -> Printf.sprintf "%s (%s)" v how, false in
     let has_progs, is_native =
       Option.value (List.assoc_opt name st.natives) ~default:(false, false) in
     let status = if is_native then status ^ ", native" else status in
+    let status = match List.assoc_opt name st.provides with
+      | Some p when inst <> None -> Printf.sprintf "%s; provides %s" status p
+      | _ -> status in
     Gui.label ~colour:Gui.muted ui x y "Installed";
     Gui.label ui (x + 96) y status;
     let y = y + 30 in
     let run = Option.value (List.assoc_opt name st.runs) ~default:[] in
     let buttons =
       (match inst, e with
-       | None, Some _ -> [ "Install", `Install ]
+       | None, Some { refused = None; _ } -> [ "Install", `Install ]
        | Some _, Some _ when newer -> [ "Upgrade", `Install ]
        | _ -> [])
       @ (if run <> [] then [ "Run", `Run ] else [])
@@ -244,7 +272,7 @@ let details ui st x =
     y + 40
 
 let () =
-  let st = { index = []; installed = []; runs = []; natives = []; cats = []; closed = [];
+  let st = { index = []; installed = []; runs = []; outdated = []; provides = []; natives = []; cats = []; closed = [];
              selected = ""; job = None; output = []; verdict = None; download = None } in
   reload st;
   if not (Sys.file_exists index_file) then start st "Reading the index" [ "update" ];
@@ -277,7 +305,8 @@ let () =
               end;
               let mark = match List.assoc_opt name st.installed, e with
                 | None, _ -> ""
-                | Some (v, _), Some e when v <> e.version -> "newer"
+                | Some _, Some { refused = None; _ } when List.mem_assoc name st.outdated -> "newer"
+                | Some (v, _), Some { refused = None; version; _ } when v <> version -> "newer"
                 | Some _, _ -> "installed" in
               Gui.label ~colour:(if name = st.selected then 0xD8E6F2 else Gui.muted) ui
                 (side - 16 - Gfx.char_w * String.length mark - 6) (y + 3) mark)

@@ -1,0 +1,11 @@
+# A provider that has the name js and does not answer js/1's requests: passed over
+# (doc/decisions/service-providers.md; tools/run-tests.sh, lane g)
+NAME=pkgjsother
+VERSION=1.0
+DESCRIPTION='A test of packages: a provider of js that does not speak js/1'
+CATEGORY=system
+LICENSE='GPL-2.0-or-later; jsd: MIT'
+FILES='tests/pkgnative/pkghello:bin/pkgjsother'
+BINARIES='pkgjsother:bin/pkgjsother'
+PROVIDES='js bin/pkgjsother --serve js'
+SOURCE='in the MyNOS repository'

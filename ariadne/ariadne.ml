@@ -105,6 +105,7 @@ type loaded = {
   imgs : (int, img_req) Hashtbl.t;                (* its imgs' requests, by element (the window's thread) *)
   lazy_imgs : (int, Dom.node * string) Hashtbl.t; (* loading=lazy imgs not yet near the viewport: their URLs *)
   mutable lazy_index : (Layout.page * Layout.index) option;   (* the last layout's index, for them *)
+  mutable view_index : (Layout.page * Layout.index) option;   (* ... as the viewport shows it, scrolled (in_view_index) *)
   mutable load_waits : string;
   mutable relaid : bool;                          (* laid out anew since its scripts were told (their observers) *)
   anim_dirt : (int, Dom.node) Hashtbl.t;          (* elements whose CSS animations run: restyled at the next frame *)
@@ -561,7 +562,7 @@ let load ?post ?html ?base_url ?framed ?frame ?(tab = 0) ?parent ?agent ?(sandbo
   let title_of () = match Dom.find (fun n -> Dom.is_html n "title") doc with
     | Some t -> String.trim (Text.collapse (Dom.text_content t)) | None -> "" in
   let l = { response; doc; base; sandbox; sheets; css; title = title_of (); laid = None; last = None; styled = None;
-            pics = Hashtbl.create 16; started = Hashtbl.create 16; ended = Hashtbl.create 16; imgs = Hashtbl.create 16; lazy_imgs = Hashtbl.create 4; lazy_index = None; load_waits = ""; relaid = false; anim_dirt = Hashtbl.create 8; hover_dirt = Hashtbl.create 8; anim_last = 0.; el_scroll = Hashtbl.create 4; snapped = Hashtbl.create 2; snap_passing = Hashtbl.create 1; snap_wheel = 0.; scrolled = Hashtbl.create 4; scroll_gen = 0; imgs_version = -1; imgs_ins = -1; imgs_view = (0, 0); links = Hashtbl.create 8; links_version = -1; links_ins = -1; reported = Hashtbl.create 16; hurried = Hashtbl.create 16; policies = Hashtbl.create 4;
+            pics = Hashtbl.create 16; started = Hashtbl.create 16; ended = Hashtbl.create 16; imgs = Hashtbl.create 16; lazy_imgs = Hashtbl.create 4; lazy_index = None; view_index = None; load_waits = ""; relaid = false; anim_dirt = Hashtbl.create 8; hover_dirt = Hashtbl.create 8; anim_last = 0.; el_scroll = Hashtbl.create 4; snapped = Hashtbl.create 2; snap_passing = Hashtbl.create 1; snap_wheel = 0.; scrolled = Hashtbl.create 4; scroll_gen = 0; imgs_version = -1; imgs_ins = -1; imgs_view = (0, 0); links = Hashtbl.create 8; links_version = -1; links_ins = -1; reported = Hashtbl.create 16; hurried = Hashtbl.create 16; policies = Hashtbl.create 4;
             sized = 0; laid_sized = 0; console = ""; session = None; js = None; scripts_done = false; attached = false;
             frames_version = -1; frames_scanned = false; load_sent = false; window_loaded = false;
             closed = false; frames = Hashtbl.create 2; up = frame; tab; last_version = -1; t_relayout = 0.; t_changed = 0.; font_gen = 0; restyle = false; restyled_since = false; changed_since = None; unchanged_since = true; relaying = false; inval = 0; sharing = false; lcache = Layout.new_cache (); progress; settled = false; lh = 0;
@@ -778,22 +779,42 @@ let view_height l height =
    parts restyled, the rest kept), without a layout: what a script's
    offsetParent or getComputedStyle needs; what changed kept for the
    next layout *)
+(* the last layout's index to ask where [n] is in the page scrolled to
+   (sx, sy): a fixed or a sticky box, and what is in it, go with the scroll
+   (Layout.scrolled: laid out, a fixed one is where the page not scrolled
+   shows it; a dialog over a page far down seemed screens away). The
+   others are where they were laid out: their index kept as the page
+   scrolls *)
+let in_view_index l ~sx ~sy (n : Dom.node) =
+  match l.last with
+  | None -> None
+  | Some p ->
+    let pinned () = match l.styled with
+      | None -> true
+      | Some (_, styles) ->
+        let rec up (x : Dom.node) =
+          (match Style.get styles x with Some { Style.position = Fixed | Sticky; _ } -> true | _ -> false)
+          || (match Nodes.flat_parent x with Some y -> up y | None -> false) in
+        up n in
+    let q = if sx = 0 && sy = 0 then p else if pinned () then Layout.scrolled p ~sx ~sy else p in
+    let kept = if q == p then l.lazy_index else l.view_index in
+    (match kept with
+     | Some (r, idx) when r == q -> Some idx
+     | _ ->
+       let idx = Layout.index q in
+       if q == p then l.lazy_index <- Some (q, idx) else l.view_index <- Some (q, idx);
+       Some idx)
+
 (* CSS animations running on a page: their elements restyled (and the
    page laid out again) some 20 times a second *)
-let anim_tick l ~top ~view_h =
+let anim_tick l ~left ~top ~view_h =
   match Style.running_animations l.doc with
   | [] -> ()
   | ns when now () -. l.anim_last >= 0.05 ->
     l.anim_last <- now ();
     (* (those within a screen of the view, as browsers do: the others when
        it comes near; one not laid out yet, too) *)
-    let idx = match l.last with
-      | None -> None
-      | Some p ->
-        (match l.lazy_index with
-         | Some (q, idx) when q == p -> Some idx
-         | _ -> let idx = Layout.index p in l.lazy_index <- Some (p, idx); Some idx) in
-    let shown (n : Dom.node) = match Option.bind idx (fun i -> Layout.element_box i n) with
+    let shown (n : Dom.node) = match Option.bind (in_view_index l ~sx:left ~sy:top n) (fun i -> Layout.element_box i n) with
       | Some r -> r.ry + r.rh >= top - view_h && r.ry <= top + 2 * view_h
       | None -> true in
     let ns = List.filter shown ns in
@@ -2064,9 +2085,8 @@ let form_target ?submitter (form : Dom.node) (doc : Dom.node) =
 
 (* an element's width in the page's last layout (sizes=auto) *)
 let laid_width l (n : Dom.node) =
-  match l.lazy_index with
-  | Some (_, idx) -> Option.map (fun (r : Layout.rect) () -> r.rw) (Layout.element_box ~laid:true idx n)
-  | None -> None
+  List.find_map (fun kept -> Option.bind kept (fun (_, idx) ->
+      Option.map (fun (r : Layout.rect) () -> r.rw) (Layout.element_box ~laid:true idx n))) [ l.lazy_index; l.view_index ]
 
 (* the HTML Standard's images: each img with a src (or srcset) fetches
    its picture whether it is drawn or not, in the document or not (one a
@@ -2117,12 +2137,9 @@ let images_tick l =
         match Hashtbl.find_opt l.pics url with Some (Some _) -> true | _ -> false) in
     (* (from the last layout the window made, and the scroll it gave: never
        a layout here, which the window's frame would wait for) *)
-    let index () = match l.last with
-      | None -> None
-      | Some p ->
-        (match l.lazy_index with
-         | Some (q, idx) when q == p -> Some idx
-         | _ -> let idx = Layout.index p in l.lazy_index <- Some (p, idx); Some idx) in
+    let index node = match session with
+      | Some s -> let sx, sy = s.Scripts.scroll in in_view_index l ~sx ~sy node
+      | None -> None in
     (* (only from a layout of the tree as it is: the Standard decides at
        "update the rendering", after the scripts' changes, an img a script
        hid at once never rendered) *)
@@ -2131,7 +2148,7 @@ let images_tick l =
       | None -> false
       | Some s ->
       l.last_version = s.Scripts.dom.version &&
-      match Option.bind (index ()) (fun idx -> Layout.element_box idx node) with
+      match Option.bind (index node) (fun idx -> Layout.element_box idx node) with
       | None -> false
       | Some r ->
         let x = r.rx and y = r.ry and w = r.rw and h = r.rh in
@@ -2142,7 +2159,7 @@ let images_tick l =
            around it: the Standard's lazy load scroll margin, the
            observer's scrollMargin; an img a negative margin takes out of
            an overflow: hidden box, never) *)
-        && (match Option.bind (index ()) (fun idx -> Layout.element_clip idx node) with
+        && (match Option.bind (index node) (fun idx -> Layout.element_clip idx node) with
             | None -> true
             (* (a side open: max_int, min_int; no sum past them) *)
             | Some (x0, y0, x1, y1) -> y + h + m >= y0 && y - m <= y1 && x + w + m >= x0 && x - m <= x1) in
@@ -2803,7 +2820,7 @@ let rec frames_tick ?top l =
            document's animations update at its window's rendering: the
            HTML Standard's "update the rendering", for every document of
            the event loop) *)
-        if c.attached then anim_tick c ~top:f.fscroll ~view_h:(max 1 f.fh);
+        if c.attached then anim_tick c ~left:0 ~top:f.fscroll ~view_h:(max 1 f.fh);
         frames_tick ~top c;
         (* its window's load first, then its iframe's, in the parent's page *)
         if c.window_loaded && not c.load_sent then begin
@@ -3209,6 +3226,21 @@ let selected_text (page : Layout.page) sel =
       Buffer.add_string b s; Some y) None words);
   Buffer.contents b
 
+(* the style whose overflow is the viewport's (CSS Overflow 3 §3.3): the
+   root's, else the body's if the root's is visible *)
+let viewport_style l =
+  match l.styled, Nodes.document_element l.doc with
+  | Some (_, styles), Some root ->
+    (match Style.get styles root with
+     | Some st when st.Style.overflow_clip -> Some st
+     | _ -> Option.bind (List.find_opt (fun c -> Dom.is_html c "body") (Dom.children root)) (Style.get styles))
+  | _ -> None
+
+(* a page that is not scrolled by hand, up or down: the viewport's
+   overflow-y hidden (an application as high as the window, a page behind
+   its dialog) *)
+let page_still l = match viewport_style l with Some st -> st.Style.hides_y | None -> false
+
 (* the page's width: its widest box's right edge (the last layout's,
    remembered with it) *)
 let wide_of : (Layout.page * int) option ref = ref None
@@ -3219,17 +3251,8 @@ let page_wide l =
     (match !wide_of with
      | Some (q, w) when q == p -> w
      | _ ->
-       (* (CSS Overflow 3: the root's overflow, else body's if the root's
-          is visible, is the viewport's: hidden or clip sideways, no
-          sideways scroll) *)
-       let clipped = match l.styled, Nodes.document_element l.doc with
-         | Some (_, styles), Some root ->
-           let of_ (n : Dom.node) = Style.get styles n in
-           let viewport = match of_ root with
-             | Some st when st.Style.overflow_clip -> Some st
-             | _ -> Option.bind (List.find_opt (fun c -> Dom.is_html c "body") (Dom.children root)) of_ in
-           (match viewport with Some st -> st.Style.overflow_clip && not st.scroll_x | None -> false)
-         | _ -> false in
+       (* (hidden or clip sideways: no sideways scroll) *)
+       let clipped = match viewport_style l with Some st -> st.Style.overflow_clip && not st.scroll_x | None -> false in
        (* (each box within its clip: content an overflow: hidden or clip
           ancestor cuts off is no part of the scrollable area, CSS
           Overflow 3; a slider's slides beside it made a page scroll
@@ -3816,7 +3839,7 @@ let window first =
       fetch_fonts ();
       mark "before anim";
       (* (with the lock: a layout behind restyles, refresh) *)
-      if locked then anim_tick st.shown ~top:!offset ~view_h:box_h;
+      if locked then anim_tick st.shown ~left:st.hscroll ~top:!offset ~view_h:box_h;
       (* (a video playing: its pictures drawn as mediad shows them) *)
       Gui.set_tick (if Media_element.videos_playing () then Some (if !vd_covering then 0.1 else 0.02) else None);
       if video_domain then Atomic.set vwindow (Some ui.Gui.window);
@@ -4036,16 +4059,17 @@ let window first =
              | _ -> ()) typed;
          (match st.focus with Some (n, _) when n == node -> st.focus <- Some (node, !c) | _ -> ())
        | None -> ());
+      let still = page_still st.shown in
       if ui.Gui.field <> 1 && st.focus = None then
         List.iter (fun k ->
-            let by d = Gui.scroll_to ui 2 (max 0 (min (page.height - box_h) (!offset + d))) in
+            let by d = if not still then Gui.scroll_to ui 2 (max 0 (min (page.height - box_h) (!offset + d))) in
             match k with
             | "\027[6~" | " " -> by (box_h - 40)
             | "\027[5~" -> by (-(box_h - 40))
             | "\027[B" -> by 48
             | "\027[A" -> by (-48)
-            | "\027[H" | "\027[1~" -> Gui.scroll_to ui 2 0
-            | "\027[F" | "\027[4~" -> Gui.scroll_to_end ui 2
+            | "\027[H" | "\027[1~" -> if not still then Gui.scroll_to ui 2 0
+            | "\027[F" | "\027[4~" -> if not still then Gui.scroll_to_end ui 2
             (* Ctrl-A: all the page's text selected *)
             | "\001" -> st.sel <- Some ((0, 0), (max_int / 2, page.height + 1))
             (* Ctrl-C: the selected text, to the clipboard *)
@@ -4084,8 +4108,8 @@ let window first =
          to the page (as browsers chain scrolls) *)
       (if ui.Gui.wheel <> 0 then
          match frame_at ui.Gui.mx ui.Gui.my with
-         | Some (_, _, _, _, f, _, cp, _, _)
-           when cp.height > f.fh
+         | Some (_, _, _, _, f, c, cp, _, _)
+           when cp.height > f.fh && not (page_still c)
                 && (match Dom.attr f.felement "scrolling" with
                     | Some v -> String.lowercase_ascii (String.trim v) <> "no" | None -> true) ->
            let target = max 0 (min (cp.height - f.fh) (f.fscroll + ui.Gui.wheel * 48)) in
@@ -4111,6 +4135,8 @@ let window first =
                | `Left -> ())
             | [] -> ())
          | None -> ());
+      (* (nor a page that is still: it has no more to scroll than where it is) *)
+      if still && ui.Gui.mx >= box_x && ui.Gui.mx < box_x + box_w && ui.Gui.my >= box_y && ui.Gui.my < box_y + box_h then ui.Gui.wheel <- 0;
       let top_ref = ref box_y in
       let t_paint = now () and drawn = ref 0 in
       (* a page's items, its origin on the screen at (ox, oy), drawn where
@@ -4994,7 +5020,7 @@ incr frames_painted;
                  draw_string g (sx + 8) (ry + 2 + font.ascent) (Forms.option_label o) (if over then 0xFFFFFF else 0x202122) font)
                opts
            | None -> ());
-          page.height);
+          if still then !offset + box_h - 2 else page.height);
       (match !to_keep with
        | Some key ->
          let buf = match !page_painted with

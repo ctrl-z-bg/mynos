@@ -15,7 +15,7 @@ found along the way, bug by bug, is in `doc/JOURNAL.md` (shared with
 ports, SMP, the Raspberry Pis) and `doc/JOURNAL-apps.md` (the
 applications, from `main`).
 
-Last updated: 2026-12-07
+Last updated: 2026-12-08
 
 ---
 
@@ -292,7 +292,16 @@ All services are linked statically against `libmynos` and placed at
   tree, what changed, the measures and Stop everything; `agents --once`
   (mynos-hhmr.13). The machines recorded together for Perfetto, `trace
   -m` with `traced` on the others: a message between them an arrow,
-  each task's start and end marked by agentd (mynos-hhmr.13). The distributed agents' decisions:
+  each task's start and end marked by agentd (mynos-hhmr.13). The three
+  ways compared on the same task (mynos-hhmr.14): `agentbench`
+  (delegate, contract, board) under `trace -m`, then `trace measure`:
+  time, tokens, messages and bytes between the machines, the balance;
+  in lane h, after mynos-hhmr.15, delegation is quickest (5.2 s, 16
+  messages) and gives a fallen machine's parts to another, the contract
+  net spreads parts called together (6.6 s, 26), the board follows its
+  changes (8.3 s, 38; a fallen machine's part after its 30 s lease), and
+  a model coordinating hands parts on without waiting (`delegate`
+  `wait: no`, `results`; 10.4 s). The distributed agents' decisions:
   `doc/decisions/agents.md`. The `llm` command (`llm -l`, `llm -p
   PROFILE -v QUESTION`). `ask REQUEST` in `sh`: the model proposes a
   command line (tool `propose_command`), `sh` runs it once the user says
@@ -344,7 +353,10 @@ All services are linked statically against `libmynos` and placed at
   joins the recordings (module `Tracing`): `ipcd` marks every message
   it carries with its channel and number, the same on both sides, so
   each message is an arrow between the machines in Perfetto, and the
-  messages with each recording's start place the clocks.
+  messages with each recording's start place the clocks. `trace
+  measure FILE` reads the agents' marks back (mynos-hhmr.14): agentd's
+  task ends carry tokens and cost, ipcd's marks a frame's bytes
+  (nettools 1.7).
 - **Identity and permissions** (2026,
   `doc/decisions/identity-and-permissions.md`): pids, channel and port ids
   carry a generation (`slot + size * generation`), so an id names one
@@ -4156,6 +4168,82 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   tracetest.ml (11 checks) and `trace -m a` around calls to A, kept with
   KEEP=1 (m.trace, m.json). The
   measures comparing delegation, contract net and board: mynos-hhmr.14.
+- **2026-12-08** — The three ways measured (mynos-hhmr.14; branch
+  `agents`): `agentbench` gives a task as parts at once by delegation
+  (in turn), contract net or board; `trace measure` reads a joined
+  recording back (`Tracing.measures`): the time, each machine's tasks,
+  busy time, model calls, tokens and cost, the messages and bytes
+  between machines, the balance. agentd's end mark carries tokens and
+  cost (`Agent.cost`), ipcd's marks a frame's bytes (nettools 1.7).
+  Lane h runs the bench on A and B with a fake model in each
+  (tests/ipc/fakellm.ml, 2 s an answer; the segment cannot reach the
+  host's), five recordings: delegate 5.3 s, 16 messages, 2/2; contract
+  6.0 s, 32, 3/1 (parts called together herd to the machine with most
+  memory free); board 10–16 s, 50, 2/2; board with A's agent killed:
+  its part open again after the 30 s lease, done by B, 40 s; delegation
+  with A's agent killed: A's 2 parts lost. Found: agentd counted and
+  held offers in two steps (4 offers for AGENT_TASKS=3; one step now);
+  agentd's board worker hid its errors (logged now, once each); B needs
+  sshd too for A to import from it (guide row added); a first request
+  on a new link can come before the key's proof (mynos-yk1a). What to
+  improve: mynos-hhmr.15. 7 new checks (ipcagents); lane h's commands
+  there wait for each program's ready line (keys typed into a busy
+  console were lost under the full suite's load). Suites: x86_64 288 ok;
+  i386 all but the sound check (mynos-m1kl, the MP3's 500 Hz).
+- **2026-12-08** — What the measures showed, done (mynos-hhmr.15; branch
+  `agents`): agentd's board worker follows the board's changes (a
+  subscription) and takes one task at a time with a second's pause for
+  each task it runs, not one every 2 s reading the whole board (board:
+  10–16 s and 50 messages to 8.3 s and 38); the contract net spreads
+  parts called for together (`Agents.best` counts what this program gave
+  each machine; agentd's offer says its load without the asker's own
+  held offers: 3/1 to 2/2); `delegate` and `accept_offer` take `wait:
+  no` and the tool `results` waits for them (a model's parts at once;
+  their budgets reserved meanwhile); `Agents.delegate_to ~instead` gives
+  a part to the next machine when its own falls (delegation with A's
+  agent killed: every part done, 8.6 s). agentbench: `model` (this
+  machine's agent coordinates), `@FILE`; the fake model in MyNOS takes
+  steps (" ;; ") and several calls in one answer (" && "). Lane h: 11
+  ipcagents checks. Suites: i386 286 ok, x86_64 292 ok.
+- **2026-12-08** — A new link's first request no longer refused
+  (mynos-yk1a, nettools 1.8; branch `agents`): ipcd's reader waited in
+  its own thread for the importer's key proof, which came behind the
+  request on the same link, so a request to a service exported to some
+  machines only, sent first on a new link, was refused after 3 s, and
+  the link stood still. The reader now holds such a request and the
+  frames after it until the proof holds, fails or is 5 s late. New check
+  in lane h (ipcproof: one call to B's board on A's new link): failed
+  before the fix, passes with it. The check that a model's parts ran at
+  once now looks at their overlap (busy for under 3/4 of the tasks'
+  sum), not at the whole time under 12 s, which the full suite's load
+  stretched to 13.4 s on i386. Suites: i386 286 ok and that check
+  (before its change), x86_64 292 ok and the sound check (mynos-m1kl).
+- **2026-12-08** — The agents with a real model, first measure (the
+  owner's llm.env, Opus 5.5; one machine on QEMU's user network, the key
+  only on a disk deleted afterwards): agentbench's four ways, four parts
+  each, every answer right; the model, coordinating, handed the four
+  parts on in one answer and they ran at once (7.8 s). 138302 tokens in,
+  1017 out: ~7000 a call for a one-word answer, the agent's fixed
+  context (system prompt and every tool): mynos-xz8z. Results in
+  doc/decisions/agents.md.
+- **2026-12-08** — The agent's context and the cache (mynos-xz8z;
+  branch `agents`): llmd counts and prices the tokens read from the
+  provider's cache and written to it apart (`LLM_<NAME>_PRICE_CACHE_READ`,
+  `_PRICE_CACHE_WRITE`; `llm.usage` keeps them; llm/1's new requests
+  `billed_chat`, `billed_chat_for` answer with the bill, `Llm.billed`
+  falls back to `chat` with an older llmd), and marks the system prompt
+  for the cache, so that tools and system prompt are a prefix every
+  conversation shares. The agent uses it (`Agent.cached`; `Agent.cost`
+  at the cached tokens' prices); agentd marks each task's reads and
+  writes, `trace measure` adds them up. `agent -C` and agentd's log say
+  what every model call carries: agentd's tasks no longer get the net
+  service's 17 tools (`AGENT_SERVICES`, none by default), 15395 to 7936
+  bytes. With Opus 5.5 the four ways' tokens halved (27811 to 14308 for
+  delegation) and most of the rest read from the cache (0.05 of the
+  price). The recorder knows llm/1's requests 2 to 6. Lane h: the cache
+  counted and priced from the fake model to trace measure, a task's
+  context under 10000 bytes. Suites (on main 6f433cdb): i386 334 ok,
+  x86_64 334 ok.
 - **2026-12-04** — Zeta forms for msxdsl's platformer kit (mynos-3rsx.51.7,
   the next port): the platformer's `run v accel a friction f skid s`
   (fire2 runs), its jump on the controls' `jump` button, the states
@@ -4362,3 +4450,27 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   right edge clipped; `level.set_tile_at`; a room's edge beyond the grid
   is a wall (D9: leaving a one-room world hung the game). Zeta suite
   406 ok.
+- **2026-12-08** — nettools 1.9 on main (not published): Alessandro's
+  two sshd fixes brought from next, where they were 1.6 (mynos-plmg:
+  SFTP sets a file's size, a failed write is said; mynos-8voa: a
+  connection's socket closed once). main and next had each a different
+  1.7; now next differs from main only by sshd's Ctrl-Z, and goes above
+  main's number at each merge.
+- **2026-12-08** — next: main merged (mynos-yk1a's nettools 1.8, the sshd
+  fixes as 1.9); next's nettools is 1.10, main's 1.9 plus sshd's Ctrl-Z
+  (Alessandro's 1.7 on next). pkg tells versions apart by equality, so
+  1.10 after 1.9 is fine.
+- **2026-12-08** — MyNOS 1.0.2: `next` merged into `main` and tagged, the
+  last version before the kernel's regions (1.1). Fixed in it, found while
+  those were tested: a fault of the kernel's (recv went on using a channel
+  freed while it waited, mynos-85zk.2.5), and three checks of the suite
+  that failed at times with nothing wrong (the sound recorded, the
+  emulators' prompts, the recording's marks).
+- **2026-12-08** — MyNOS 1.1.0: the branch `regions` becomes `next`
+  (doc/decisions/address-space-regions.md). The kernel keeps a map of each
+  process's regions, with their protections enforced, in a balanced tree
+  (mynos-85zk.2.4); Linux's memory calls are libmynos's, over native call
+  43; messages' records reused. A program's arguments and variables:
+  256 KB (mynos-h71q). A service with more than one provider
+  (service-providers.md, mynos-85zk.9). The native generation is 1.1:
+  native packages are built again, index-1.1.json (mynos-dlno).

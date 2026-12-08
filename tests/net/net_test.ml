@@ -381,8 +381,8 @@ let () =
     | out -> print_endline ("net: " ^ name ^ " " ^ input ^ " -> " ^ out); Ok out
     | exception (Ipc.Remote_error (_, m) | Failure m) -> Error m
     | exception e -> Error (error e) in
-  ok &&& check "tools: 22 requests of 2 services, as tools"
-    (List.length tools = 22
+  ok &&& check "tools: 24 requests of 2 services, as tools"
+    (List.length tools = 24
      && (Tools.find tools "net_ping").tool.Llm.schema
         = {|{"type":"object","properties":{"address":{"type":"string"},"timeout_ms":{"type":"integer"}},"required":["address","timeout_ms"]}|});
   ok &&& check "tools: net_config from JSON"
@@ -440,7 +440,8 @@ let () =
     (match Tracer.load "/tmp/agent.trc" with
      | r ->
        let calls = Tracer.calls r in
-       List.exists (fun c -> String.starts_with ~prefix:"llm/1 Chat \"local\"" c.Tracer.request) calls
+       (* billed (mynos-xz8z) *)
+       List.exists (fun c -> String.starts_with ~prefix:"llm/1 Billed_chat \"local\"" c.Tracer.request) calls
        && List.exists (fun c -> String.starts_with ~prefix:"net/1 Connect" c.Tracer.request) calls
      | exception e -> print_endline (error e); false);
   ok &&& check "agent: a command refused is not run"

@@ -1193,6 +1193,18 @@ let sticky_port o (n : Dom.node) =
         | _ -> up p) in
   up n
 
+(* whether n's overflow is the viewport's, not its own (CSS Overflow 3
+   §3.3): the root's, or the body's if the root's is visible. The box then
+   neither clips nor scrolls: the page does, or (hidden) is not scrolled
+   by hand, its content whole where it is (Ariadne's page_still) *)
+let viewports_overflow o (n : Dom.node) (st : Style.t) =
+  st.overflow_clip
+  && (match Nodes.parent_element n with
+      | None -> Dom.is_html n "html"
+      | Some root ->
+        Dom.is_html n "body" && Dom.is_html root "html" && Nodes.parent_element root = None
+        && (match Style.get o.styles root with Some r -> not r.Style.overflow_clip | None -> true))
+
 (* ---- floats ---- *)
 
 let overlaps f y h = f.fy < y + h && f.fy + f.fh > y
@@ -3030,11 +3042,12 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
   (* overflow: hidden, auto, scroll: what is drawn outside the padding box
      is cut (its height: a definite one, else at most max-height's) *)
   let saved_clip = o.clip in
-  let scroller = (st.scroll_x || st.scroll_y) && repl = None in
+  let clips = st.overflow_clip && not (viewports_overflow o n st) in
+  let scroller = (st.scroll_x || st.scroll_y) && clips && repl = None in
   (* a scroll container's content: laid out moved by its offsets *)
   let sleft, stop = if scroller then o.scroll_of n.id else (0, 0) in
   let sleft = if st.scroll_x then sleft else 0 and stop = if st.scroll_y then stop else 0 in
-  if st.overflow_clip && o.dry = 0 then begin
+  if clips && o.dry = 0 then begin
     let x0 = bx + b 3 and x1 = bx + bw - b 1 in
     let y0, y1 = match definite_h, st.max_height with
       | Some h, _ -> (y + b 0, y + b 0 + p 0 + valign + h + p 2)
@@ -3258,7 +3271,7 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
   if is_cb then begin
     let pend = match o.abs with l :: rest -> o.abs <- rest; List.rev !l | [] -> [] in
     let c0 = o.clip in
-    if st.overflow_clip then o.clip <- own_clip;
+    if clips then o.clip <- own_clip;
     List.iter (layout_abs o (bx + b 3 - sleft, y + b 0 - stop, bw - b 3 - b 1, h - b 0 - b 2) ~depth:(depth + 1)) pend;
     o.clip <- c0
   end;
@@ -3275,7 +3288,7 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
   (* rounded and clipping its content (overflow): all of it cut to the
      rounded box *)
   (match outer with
-   | Some rr when st.overflow_clip ->
+   | Some rr when clips ->
      (* (a stacking context's group at its own place: at its lowest item's,
         its background, it went under the positioned
         boxes before it in the tree, a YouTube Short's video under its

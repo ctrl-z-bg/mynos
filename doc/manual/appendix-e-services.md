@@ -253,8 +253,13 @@ with `allocPortP`). Protocol **registry/1**
 | 0 | `register` | `name:S` | `I`: a new port, now the caller's | |
 | 1 | `lookup` | `name:S` | `I`: the name's port | yes |
 | 2 | `list` | `U` | `L<(name:S,port:I,owner:I)>` | yes |
+| 3 | `keep` | `name:S` | `U`: only the caller's children register it from now on | |
 
-Errors start with `not_found`, `exists` or `invalid`; names are at most
+`keep` is for a process with the `io` privilege: `init` keeps the names of
+the services that a package may provide (`js`), so that no other program
+takes one while a provider gives way to the next.
+
+Errors start with `not_found`, `exists`, `denied` or `invalid`; names are at most
 63 bytes (`MAXNAMELEN`: 20 from 2002 to 2026, then 63 for the proxy names
 of remote IPC, `classroom-pi-12/fatfs`).
 
@@ -337,6 +342,19 @@ files, each a growing `Bytes` buffer, a table of descriptors (3 to 1,000,
 reused in turn), and one polymorphic handler given to `Fs.serve`. A
 removed file stays readable through the descriptors still open on it;
 `mkdir` and `rmdir` answer `invalid`.
+
+**Pipes.** `tmpfs` also makes *pipes* (`Open` with `o_creat` and
+`o_mkpipe`), for `sh`'s `a | b`. A `Read` of one waits until something is
+written, and answers `""` once no living process has it open for writing;
+a `Write` waits while it holds 64 KB, and fails (`broken_pipe`) once none
+has it open for reading. `tmpfs` keeps the channel of a request that
+waits, and answers the others meanwhile. A caller that says it knows pipes
+(`o_pipe`: `libmynos` does) gets a descriptor from 100000 on, and reads
+what there is; a program built before pipes takes one for a file, and its
+reads wait for all they ask, or the end. The shell holds both ends open
+while its programs start, and closes each when the program that uses it
+has ended: that, and not inherited descriptors, is how the end of a pipe
+is known. The name `.null` is `sh`'s `/dev/null`.
 
 ## E.8 ata: the disk driver
 
@@ -584,6 +602,9 @@ again, on the new `netd`.
 | 1 | `chat` | profile, system prompt, `max_tokens`, messages, tools | content, stop reason, model, input and output tokens | |
 | 2 | `models` | `U` | each profile with what its model can do: name, API, model, images, tools, context, `max_tokens`, prices in and out | yes |
 | 3 | `usage` | `U` | today's use (UTC) of all the profiles, then of each: tokens in and out, cost, daily limits | yes |
+| 4 | `chat_for` | machine, chat | as `chat`, counted as that machine's use; this machine's programs only | |
+| 5 | `billed_chat` | as `chat` | as `chat`, and its bill: of the tokens in, those read from the cache and written to it, and the cost at each kind's price | |
+| 6 | `billed_chat_for` | machine, chat | as `chat_for`, billed | |
 
 A message is a role and a list of blocks: `text`, `tool_call`,
 `tool_result`, `opaque`, a provider's own block (Claude's thinking)
@@ -593,7 +614,7 @@ profile whose model does not take pictures. The stop reason is `end`, `tool_use`
 `max_tokens`, `refusal` or `other`. The configuration, `/disk/llm.env`, is a `.env` file of profiles
 (`LLM_<NAME>_API`, `_MODEL`, `_KEY`, `_URL`, `_MAX_TOKENS`, `_EFFORT`,
 `_FALLBACKS`, `_IMAGES`, `_TOOLS`, `_CONTEXT`, `_PRICE_IN`, `_PRICE_OUT`,
-`_DAY_TOKENS`, `_DAY_COST`, `_REMOTE_DAY_COST`, and `LLM_DEFAULT`, `LLM_DAY_COST`); a request
+`_PRICE_CACHE_READ`, `_PRICE_CACHE_WRITE`, `_DAY_TOKENS`, `_DAY_COST`, `_REMOTE_DAY_COST`, and `LLM_DEFAULT`, `LLM_DAY_COST`); a request
 past a daily limit is refused, the day's use kept in `/disk/llm.usage`), read again at every request, so it can
 be edited while the system runs; without it, `chat` fails with `no model
 configured`. A profile speaks one of two HTTP APIs: `anthropic` (the
@@ -902,6 +923,13 @@ name, so that the next program finds it. `pkg` asks when a package with
 services is installed, upgraded or removed, `sh`'s `service` for the user
 and the packages' scripts. Any process may ask, but a driver is left
 alone, and a service of `init.rc` is restarted, never stopped.
+
+A line `provide NAME PROGRAM` of `init.rc` is a service that a package may
+provide in the system's place (`js`: `jsd`, or a package's;
+`doc/decisions/service-providers.md`). `init` starts the one chosen with `pkg
+use`, else a package's, else the system's, and goes on to the next if one
+fails or does not answer the requests this MyNOS makes. The providers are in
+`list` under the service's name; a request on one is answered with all.
 
 ## E.18 emu/1: the emulators
 

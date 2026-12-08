@@ -27,6 +27,7 @@
  * its own.
  */
 
+#include "initstack.h"
 #include "irq.h"
 #include "trace.h"
 #include "global.h"
@@ -48,7 +49,6 @@
 #include "linux_syscalls.h"
 #include "mem/physicalmem.h"
 
-static char * default_argv[] = { "mynos", NULL };
 extern process_descriptor_t * processTable[];
 extern uint32_t numProcesses, numThreads;
 extern modinfo_t bytecode;
@@ -109,70 +109,6 @@ static int buildRamdiskPTs(void) {
 #endif
 
 /*
- * The initial stack the Linux ABI expects, which modern libcs read at
- * startup: argc, argv[], NULL, envp[], NULL, the auxiliary vector, with
- * the strings above them. It must fit in the top page of the user stack.
- * Returns the bytes it takes (16-byte aligned), or 0 if it does not fit.
- *
- * The auxiliary vector tells the C library where the program's headers
- * are (musl finds PT_TLS there: without it a thread's TLS block was taken
- * as empty, and new threads' TLS lay on their stacks' tops), the entry,
- * and 16 random bytes (the stack protector's canary).
- */
-struct auxinfo { uint32_t phdr, phnum, entry; };
-#define AUX_WORDS (2 * 6)               /* PHDR PHENT PHNUM PAGESZ ENTRY RANDOM */
-
-static uint32_t initialStackSize(char ** argv, char ** envp) {
-  uint32_t words = 1 + 1 + 1 + 2 + AUX_WORDS, bytes = 16, i;
-  for (i = 0; argv && argv[i]; i++, words++)
-    bytes += kstrlen(argv[i]) + 1;
-  for (i = 0; envp && envp[i]; i++, words++)
-    bytes += kstrlen(envp[i]) + 1;
-  bytes = (bytes + words * 4 + 15) & ~15;
-  return bytes <= PAGE_SIZE ? bytes : 0;
-}
-
-/* writes it at the end of page, whose user address ends at topUser */
-static void buildInitialStack(uint32_t * page, uint32_t topUser,
-			      uint32_t size, char ** argv, char ** envp,
-			      struct auxinfo * aux) {
-  uint32_t * vec = page + (PAGE_SIZE - size) / sizeof(uint32_t);
-  char * str = (char *)page + PAGE_SIZE;
-  uint32_t i, n = 0, random;
-
-  str -= 16;                                        /* AT_RANDOM's bytes */
-  random_get((ubyte_t *)str, 16);
-  random = topUser - ((char *)page + PAGE_SIZE - str);
-
-  for (i = 0; argv && argv[i]; i++) ;
-  vec[n++] = i;                                     /* argc */
-  for (i = 0; argv && argv[i]; i++) {
-    uint32_t len = kstrlen(argv[i]) + 1;
-    str -= len;
-    kmemcpy(str, argv[i], len);
-    vec[n++] = topUser - ((char *)page + PAGE_SIZE - str);
-  }
-  vec[n++] = 0;
-  for (i = 0; envp && envp[i]; i++) {
-    uint32_t len = kstrlen(envp[i]) + 1;
-    str -= len;
-    kmemcpy(str, envp[i], len);
-    vec[n++] = topUser - ((char *)page + PAGE_SIZE - str);
-  }
-  vec[n++] = 0;
-  if (aux->phdr) {
-    vec[n++] = 3;  vec[n++] = aux->phdr;            /* AT_PHDR */
-    vec[n++] = 4;  vec[n++] = sizeof(Elf32_Phdr);   /* AT_PHENT */
-    vec[n++] = 5;  vec[n++] = aux->phnum;           /* AT_PHNUM */
-  }
-  vec[n++] = 6;  vec[n++] = PAGE_SIZE;              /* AT_PAGESZ */
-  vec[n++] = 9;  vec[n++] = aux->entry;             /* AT_ENTRY */
-  vec[n++] = 25; vec[n++] = random;                 /* AT_RANDOM */
-  vec[n++] = 0;                                     /* auxv: AT_NULL */
-  vec[n++] = 0;
-}
-
-/*
  * Starting from the top of the linear address space, after the PD and
  * the PTs mapping, we should have a fixed-size space for process
  * informations (PROCESS_INFO_NPAGES), fixed-space kernel stack
@@ -200,7 +136,7 @@ static int pageProt(const Elf32_Phdr * ph, int phnum, uint32_t va, int * file)
 
 process_descriptor_t * spawnProcess(process_descriptor_t * desc, 
 				    uint32_t * test_start, uint32_t test_len,
-				    char ** argv, char ** envp) {
+				    char ** argv, char ** envp, int user) {
   uint32_t * newPD;
   uint32_t * lastPT;
   uint32_t * lastButOnePT;
@@ -213,7 +149,9 @@ process_descriptor_t * spawnProcess(process_descriptor_t * desc,
   uint32_t i;
   tss_t * tss;
   uint32_t npages_for_process;
-  uint32_t initialStack;
+  struct initial_stack stack;
+  char * stackPages;
+  struct auxinfo aux;
 
   Elf32_Phdr elf_phdata[ELF_MAXSEG];
   Elf32_Ehdr elf_ex;
@@ -240,7 +178,7 @@ process_descriptor_t * spawnProcess(process_descriptor_t * desc,
 #define ALIAS(ADDR, N) { alias[nAliases] = (ADDR); aliasPages[nAliases++] = (N); }
 
   // the linear space process map
-  desc->regions = NULL;
+  rg_init(&(desc->regions));
 
   // channel and port lists
   listInit(desc->channelList);
@@ -254,9 +192,6 @@ process_descriptor_t * spawnProcess(process_descriptor_t * desc,
 
   /* check everything before allocating anything: the image may come from a
      process (mynos_spawn) */
-  if (!argv) argv = default_argv;
-  if ((initialStack = initialStackSize(argv, envp)) == 0)
-    return NULL;
   if (test_len < sizeof(Elf32_Ehdr))
     return NULL;
 
@@ -315,13 +250,35 @@ process_descriptor_t * spawnProcess(process_descriptor_t * desc,
   /* out of memory: refused before anything is taken (this loader does not
      give back what it took when an allocation fails halfway). What it
      takes: the image's file pages, its page tables, the page directory and its mirror,
-     the stacks' tables, the stack's top, the kernel stack, the process
+     the stacks' tables, the stack's top (at most), the kernel stack, the process
      information, and a margin for the kernel's own allocations
      (doc/decisions/program-memory.md, step 4) */
   if (__number_of_free_physical_pages <
-      nFilePages + nImagePTs + nInfoAndStacksPTs + 2 + 1 +
+      nFilePages + nImagePTs + nInfoAndStacksPTs + 2 + INITIAL_STACK_NPAGES +
       KERNEL_STACK_NPAGES + PROCESS_INFO_NPAGES + 16)
     return(NULL);
+  /* the arguments and the variables, before anything is taken for the
+     process: too many are refused */
+  aux.phdr = 0;
+  aux.phent = sizeof(Elf32_Phdr);
+  aux.phnum = elf_ex.e_phnum;
+  aux.entry = elf_ex.e_entry;
+  /* the headers in memory: inside the loaded segment that holds them */
+  for (i = 0; i < elf_ex.e_phnum; i++)
+    if (elf_phdata[i].p_type == PT_LOAD &&
+	elf_phdata[i].p_offset <= elf_ex.e_phoff &&
+	elf_ex.e_phoff + elf_ex.e_phnum * sizeof(Elf32_Phdr) <=
+	elf_phdata[i].p_offset + elf_phdata[i].p_filesz)
+      aux.phdr = elf_phdata[i].p_vaddr + (elf_ex.e_phoff - elf_phdata[i].p_offset);
+  if (!measureInitialStack(&stack, argv, envp, user) ||
+      (stackPages = __OS_askPages(stack.npages, 1, 0)) == NULL)
+    return(NULL);
+  kbzero(stackPages, stack.npages * PAGE_SIZE);
+  for (i = 0; i < stack.npages; i++) stack.page[i] = stackPages + i * PAGE_SIZE;
+  if (!fillInitialStack(&stack, ustackBottomAddr + PAGE_SIZE * USER_STACK_NPAGES, &aux)) {
+    __OS_releasePages(stackPages, stack.npages, 1, 0);
+    return(NULL);
+  }
   numProcesses++;
   numThreads++;
 
@@ -460,29 +417,14 @@ process_descriptor_t * spawnProcess(process_descriptor_t * desc,
 			     KERNEL_STACK_NPAGES +
 			     USER_STACK_NPAGES));// + nInfoAndStacksPTs*1024 - 1;
 
-  /* allocate-on-demand the user stack, except its top page: it holds the
+  /* allocate-on-demand the user stack, except its top pages: they hold the
      initial process stack (argc, argv, envp, auxv) */
-  for (i = 0; i < USER_STACK_NPAGES - 1; i++)
+  for (i = 0; i < USER_STACK_NPAGES - stack.npages; i++)
     *(pun++) = PF_USER | PF_LOGICAL_PRESENT | PF_READWRITE;
-  {
-    uint32_t * top;
-    uint32_t topUser = ustackBottomAddr + PAGE_SIZE * USER_STACK_NPAGES;
-
-    if ((top = (uint32_t*)__OS_askPages(1, 1, 0)) == NULL) return NULL;
-    ALIAS(top, 1);
-    kbzero(top, PAGE_SIZE);
-    struct auxinfo aux = { 0, elf_ex.e_phnum, elf_ex.e_entry };
-    /* the headers in memory: inside the loaded segment that holds them */
-    for (i = 0; i < elf_ex.e_phnum; i++)
-      if (elf_phdata[i].p_type == PT_LOAD &&
-	  elf_phdata[i].p_offset <= elf_ex.e_phoff &&
-	  elf_ex.e_phoff + elf_ex.e_phnum * sizeof(Elf32_Phdr) <=
-	  elf_phdata[i].p_offset + elf_phdata[i].p_filesz)
-	aux.phdr = elf_phdata[i].p_vaddr + (elf_ex.e_phoff - elf_phdata[i].p_offset);
-    buildInitialStack(top, topUser, initialStack, argv, envp, &aux);
-    *(pun++) = LINEAR_TO_PHYSICAL_ADDRESS(top)
+  for (i = 0; i < stack.npages; i++)
+    *(pun++) = LINEAR_TO_PHYSICAL_ADDRESS(stack.page[i])
       | PF_USER | PF_PRESENT | PF_READWRITE;
-  }
+  ALIAS(stackPages, stack.npages);
 
   /* allocate the kernel stack */
   for (i = 0; i < KERNEL_STACK_NPAGES; i++) {
@@ -540,7 +482,7 @@ process_descriptor_t * spawnProcess(process_descriptor_t * desc,
   tss->eflags = INITIAL_EFLAGS |
     ((desc->privileges & MYNOS_PRIV_IO) ? IOPL3 : 0);
   tss->esp = tss->ebp = ustackBottomAddr + PAGE_SIZE * USER_STACK_NPAGES -
-    initialStack;
+    stack.size;
   tss->esp0 = tss->esp1 = tss->esp2 = kstackBottomAddr + PAGE_SIZE * KERNEL_STACK_NPAGES;
   tss->ss0 = tss->ss1 = tss->ss2 = GDT_OS_DATA_SEL;
 

@@ -4,7 +4,7 @@
   engine), mynos-85zk.6 and .7 (V8), mynos-51c (the Linux ABI's gaps:
   mmap's flags, mprotect)
 - **Date:** 2026-12-06
-- **Status:** proposed; implemented on the branch `regions` (the owner, 2026-12-06: "do the kernel work in a separate branch, so we can then decide about it independently of what happens with V8"), its choices those proposed below until the owner decides; revised 2026-12-07 (below: the kernel as mechanism only, mynos-85zk.2.3)
+- **Status:** proposed; implemented on the branch `regions` (the owner, 2026-12-06: "do the kernel work in a separate branch, so we can then decide about it independently of what happens with V8"), its choices those proposed below until the owner decides; revised 2026-12-07 (below: the kernel as mechanism only, mynos-85zk.2.3), done and checked; the merge into `next` is the owner's to decide
 
 ## MyNOS's principles, first
 
@@ -310,13 +310,88 @@ replace:
    anywhere; a range released). Simpler, but Linux's calls stay in the
    kernel.
 
-Proposed: 1, the principles' way.
+Proposed: 1, the principles' way. **The owner chose 1 (2026-12-07).**
+
+### Done (cdc81400)
+
+The kernel has no Linux memory call left: libmynos answers them all over
+native call 43, `__unmapself` and `__init_tls` included. Found on the way:
+the i386's native reserve returned an address, which above 2 GB read as an
+error (a bug since step 2); it returns a page number now.
+
+Checked with `next` merged (its boot, clock and reboot changes,
+2026-12-07):
+
+| | Result |
+|---|---|
+| i386's suite | 308 ok, none failed |
+| x86-64's suite | 294 ok; only the two-machine lane failed |
+| AArch64's suite (a Raspberry Pi, KVM) | 320 checks ok (296 before the merge), none lost |
+| Boots, one after the other | 150 of 150 on x86-64, 80 of 80 on the Pi |
+| DOSBox (its dynamic core), ScummVM | run |
+
+The two-machine lane fails by chance, on `next` too (mynos-e7dj): run
+again it passed here, and failed on `next`.
+
+Again on 2026-12-08, with `next` 25a06e2c merged (job control, native call
+46; sh's scripting):
+
+| | Result |
+|---|---|
+| i386's suite | 310 ok, none failed |
+| x86-64's suite | 310 ok, the two-machine lane too; the sound check failed under the suite's load (mynos-m1kl) and passed 3 times of 3 with its lane alone |
+| AArch64's suite (a Raspberry Pi, KVM) | 323 checks ok, none lost |
+
+### No slower than `next` (2026-12-08, mynos-85zk.2.4)
+
+The owner's condition for the merge. The map was a list: each first touch
+of a page, each `mmap` and each message's page walked it. Programs reach
+hundreds of regions (jsd 700 on Bluesky, 425 steps a search), and with
+10 000 a first touch took 16 µs. Now:
+
+- the map is a balanced tree (AVL), each subtree with its largest gap:
+  first fit gives the same addresses as before;
+- the region `rg_alloc` made last stays in its place when it is given
+  back, for the next request of as many pages (a message's page);
+- neighbours alike are joined when memory is taken, not only when its
+  protection changes;
+- `MYNOS_REGION_COMMITTED(prot)`: reserved and committed in one call, so
+  `mmap` is one call, as it was;
+- the kernel's calls are found by their number, not by looking through a
+  table; the page tables' walk has no loop;
+- `mynos_recv` and `mynos_freeMsg` keep four messages' records: `malloc`
+  and `free` were half of a small message's instructions.
+
+`tests/regions` checks the map on the host against a table of pages.
+`tests/bench`'s measures with regions that cannot be joined, x86-64 under
+KVM, four processors, medians of 5 runs, µs:
+
+| | `next`, none / 10 000 | the list, none / 10 000 | now, none / 10 000 |
+|---|---|---|---|
+| a page first touched | 0.55 / 0.59 | 0.70 / 16.8 | 0.59 / 0.59 |
+| `mmap` and `munmap` of a page | 0.26 / 0.26 | 0.45 / 101 | 0.25 / 0.25 |
+| a round trip, 4 KB | 2.11 / 2.25 | 2.58 / 59.7 | 1.85 / 1.73 |
+| a round trip, 4 bytes | 2.08 / 2.01 | 2.39 / 2.18 | 1.53 / 1.48 |
+
+### What merging it into `next` takes
+
+- **Programs built before it must be built again.** A static program has
+  its musl inside, and an old one's makes Linux's `mmap` itself, which the
+  kernel no longer answers. The tree's programs are rebuilt with it; the
+  **published native packages** and the prebuilt ports are to be rebuilt
+  and published again when the branch is merged (the owner, 2026-12-07).
+  Bytecode packages are not touched: their runtime is the system's.
+- An installed system upgrades its kernel and its native packages
+  together, or the old packages stop at their first allocation.
+- The suites once more if `next` has changed the kernel since.
 
 ## Questions for the owner
 
 1. The map as the authority (choice 1), or reservations only with commits
-   filling entries in advance?
-2. The calls' names and their place in appendix B: as proposed?
+   filling entries in advance? Built as proposed; to confirm at the merge.
+2. The calls' names and their place in appendix B: as proposed? Built as
+   one native call, 43, with libmynos's `mynos_region*` over it; to confirm
+   at the merge.
 3. W^X strict (DOSBox's cache patched), or RWX allowed? **Answered
    (2026-12-07): Linux's rules, RWX allowed when asked for.** What the
    owner needs is not to break applications: a program that runs on

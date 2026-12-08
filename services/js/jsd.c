@@ -1420,6 +1420,9 @@ static const wire_request_doc requests[] = {
   { 0, "sweep", "U", "U",
     "Free the contexts of programs that have ended, and their media at mediad, now (jsd's own main "
     "thread asks it once it sees one gone; any request does it at most once a second)." },
+  { 1, "contexts", "U", "I",
+    "How many contexts are open, once those of programs that have ended are freed (0: nobody uses "
+    "the service: init may put another provider in its place)." },
 };
 
 static void describe(int ch)
@@ -1627,6 +1630,18 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     owner_checks(1);
     reply_unit(ch);
     break;
+  case 6: {                                        /* contexts */
+    int i, open = 0;
+    wire_writer w;
+    END();
+    owner_checks(1);
+    for (i = 0; i < MAXCTX; i++) if (ctxs[i].used) open++;
+    wire_writer_init(&w);
+    wire_reply_ok(&w);
+    wire_put_int(&w, open);
+    send_reply(ch, &w);
+    break;
+  }
   case 2: {                                        /* destroy */
     int cid = wire_get_int(&r);
     END();

@@ -1988,6 +1988,10 @@ let mark_dirt ?old t op args =
   (* a script's animations: its element's subtree, as its style attribute *)
   | ("animSet" | "cssAnimCtl"), _ ->
     (match arg 0 with Some n when elem n -> Hashtbl.replace t.dirt n.id n | _ -> t.dirt_all <- true)
+  (* a video's own size, known or forgotten: no selector's, its box's
+     alone (the page was restyled and laid out whole twice a video) *)
+  | "mediaVideo", _ ->
+    (match arg 0 with Some n when elem n -> Hashtbl.replace t.dirt n.id n | _ -> t.dirt_all <- true)
   (* an attribute: the cascade asks the rules what it changes *)
   | ("setAttr" | "removeAttr" | "toggleAttr"), _ :: name :: _ when old <> None ->
     (match arg 0 with

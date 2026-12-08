@@ -94,6 +94,21 @@ val screenshot : unit -> string * int * int
 val tokens : t -> int * int
 (** In and out, since the session started. *)
 
+val cost : t -> float
+(** What its model calls cost since the session started, from the
+    profile's prices (0. if they are not said), the cached tokens at
+    their own (llmd's bill, {!Llm.billed}). *)
+
+val context : t -> (string * int) list
+(** What every model call carries before the conversation, in bytes:
+    [("system prompt", n)], then each tool (its name, description and
+    schema), in the order the model gets them (mynos-xz8z). A token is
+    about 4 bytes of English. *)
+
+val cached : t -> int * int
+(** Of its tokens in, those read from the provider's cache and those
+    written to it, since the session started (mynos-xz8z). *)
+
 val trace_file : t -> string
 (** Where each task's recording is saved. *)
 

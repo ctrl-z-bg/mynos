@@ -99,3 +99,59 @@ val print_calls : out_channel -> t -> unit
 val to_json : t -> string
 (** For Perfetto: each machine's processes together ("pc: fatfs(7)"),
     and an arrow for each message between machines. *)
+
+(** {2 Measures (mynos-hhmr.14)}
+
+    What a piece of work cost the machines, from a recording of them:
+    agentd's marks (a task's start, its end with the tokens and the money
+    it used), the agent's model calls, the bridge's messages and their
+    bytes (nettools 1.7). From the mark ["bench: ..."] to ["bench end..."]
+    if a program made them ([agentbench.byte]), else from the first
+    task's start to the last one's end. *)
+
+type run = {
+  on : string;               (** the machine *)
+  task : int;                (** its number in that machine's agentd *)
+  asker : string;            (** who gave it: ["b (agent)"], ["board #3, for b"] *)
+  goal : string;             (** its first words *)
+  began : float;             (** ms, on the joined clock *)
+  ended : float;             (** [nan] if it had not ended *)
+  state : string;            (** ["done"], ["stopped"], ["cancelled"], ["running"] *)
+  tokens : int;
+  cost : float;              (** from the profile's prices; 0. if not said *)
+  cache_read : int;          (** of its tokens in, read from the provider's cache *)
+  cache_written : int;       (** and written to it (0 in agentd's marks before
+                                 mynos-xz8z) *)
+}
+
+type load = {
+  name : string;             (** a machine *)
+  tasks : int;               (** its tasks *)
+  finished : int;            (** done *)
+  task_time : float;         (** ms of its tasks, added up *)
+  busy : float;              (** ms with a task, at least *)
+  model_calls : int;
+  used_tokens : int;
+  read_cached : int;         (** of them, read from the cache, *)
+  written_cached : int;      (** and written to it *)
+  spent : float;
+  messages_out : int;        (** messages it sent to the others, *)
+  bytes_out : int;           (** and their bytes *)
+}
+
+type measures = {
+  from : float;
+  until : float;
+  by_bench : string;         (** the bench's words: its way and parts; "" *)
+  runs : run list;
+  loads : load list;         (** one a machine *)
+  messages : int;            (** between the machines, within the time measured *)
+  bytes : int;
+}
+
+val measures : t -> measures
+
+val print_measures : out_channel -> t -> unit
+(** [trace measure]: the time, the tasks, the messages between the
+    machines, each machine's share and the balance (the busiest machine's
+    work against an even share), each task. *)

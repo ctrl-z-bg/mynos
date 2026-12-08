@@ -257,6 +257,8 @@ int mynos_pagerCopy(int pid, void * addr, void * dst);
 #define MYNOS_REGION_QUERY    7
 #define MYNOS_REGION_FIXED    1      /* reserve: at the hint, or fail */
 #define MYNOS_REGION_REPLACE  2      /* reserve: at the hint, what is there released */
+/* reserve: and committed, with prot, in the same call */
+#define MYNOS_REGION_COMMITTED(prot) ((prot) << 4)
 #define MYNOS_REGION_ANY      1      /* release: the free pages among them let be */
 #define MYNOS_PROT_NONE       0
 #define MYNOS_PROT_READ       1
@@ -264,7 +266,8 @@ int mynos_pagerCopy(int pid, void * addr, void * dst);
 #define MYNOS_PROT_EXEC       4
 /* size bytes reserved, at hint if it is free (MYNOS_REGION_FIXED: there
    or not at all; MYNOS_REGION_REPLACE: there, what was there released in
-   the same call): their address, or NULL */
+   the same call; MYNOS_REGION_COMMITTED(prot): usable at once, as after
+   mynos_regionCommit): their address, or NULL */
 void * mynos_regionReserve(void * hint, unsigned long size, int flags);
 /* pages reserved or committed made usable with prot; 0 or an error */
 int mynos_regionCommit(void * addr, unsigned long size, int prot);

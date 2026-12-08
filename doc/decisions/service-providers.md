@@ -3,7 +3,9 @@
 - **Issues:** mynos-85zk.9; builds on mynos-fazw (package-services.md)
 - **Date:** 2026-12-08
 - **Status:** the outline agreed with the owner on 2026-12-07
-  (mynos-85zk.9), which this follows; nothing built.
+  (mynos-85zk.9); built on 2026-12-08, at the owner's word, for MyNOS 1.1.0,
+  before jsd-v8 is ready: jsd-v8 can then come out as a package alone. jsd
+  stays included in MyNOS (the owner, 2026-12-08).
 - **Before jsd-v8 is published** (the owner, 2026-12-08): no crash of it at
   all. The next provider after a crash (5) is no reason to let it out with
   one known.
@@ -24,7 +26,7 @@ heavy pages, and large (44 MB), x86-64 only for now. Both are kept (the
 owner, 2026-12-06). A machine should use V8 where it is installed, and
 never be without JavaScript because of it.
 
-## Proposed
+## How it works
 
 ### 1. init knows which names have providers
 
@@ -40,7 +42,6 @@ A package says the same in its services file, through a spec's field
 - **Only a name `init.rc` lists can be provided by a package.** Who serves
   `js` sees everything in the pages: a package cannot pick a name of its
   own to take over. `display`, `keys`, `netd`'s names are not listed.
-- If jsd leaves the system one day, the line is `provide js` alone.
 - In supervisor/1 and sh the service is `js`: `service restart js`,
   whoever provides it.
 
@@ -48,26 +49,31 @@ A package says the same in its services file, through a spec's field
 
 The first that is there:
 
-1. the one chosen by hand (`/disk/pkg/providers/js`, its name);
+1. the one chosen by hand (`/disk/pkg/services/js.use`, its name);
 2. one installed as a package;
 3. the system's, if it has one.
 
-With none there is no js, which is not an error: programs say so. So an
-installed V8 is used with nothing more to do, and removing it brings
+An installed V8 is used with nothing more to do, and removing it brings
 QuickJS back. By hand, as Linux's update-alternatives: `pkg use js jsd-v8`,
 `pkg use js jsd`, and `pkg use js` to see them. The Packages window shows which is in use.
+Installing a provider drops a choice made by hand before; upgrading it does
+not.
 
 ### 3. When a choice takes effect
 
 **At once if jsd has no context (no page open), else at the next boot**, or
 at `service restart js`; pkg says which. Open pages live inside jsd, and
-would lose their scripts.
+would lose their scripts. js/1 has a request for it, `contexts`: how many are
+open. No answer in two seconds (a script is running) counts as in use.
+Removing or upgrading the provider that serves does not wait: its files go.
 
 ### 4. At boot
 
-js is started when `/disk` is there and the choice is known, or after the
-15 seconds init already allows a machine without a disk. Nothing in the
-system needs js earlier. One jsd is started, not two.
+The system's jsd starts with the other services, as it did before there were
+providers. Once `/disk` is there, an installed one takes its place, by the
+rule of 3. (The first proposal started js only when `/disk` was there: every
+machine without a disk would have waited 15 seconds for JavaScript, and the
+programs' pids would have moved, for a choice most machines do not have.)
 
 ### 5. If it fails
 
@@ -75,33 +81,52 @@ init restarts a service that crashes, five times a minute at most, and
 then gives up. For a name with providers it goes on to the next one
 instead, and logs it. The choice stays: the next boot tries it again.
 
-This covers, with nothing more to write:
+A provider that ends by itself, cannot be started, or does not have the name
+within 30 seconds is passed over at once. `service restart js`, `pkg use` or
+the next boot tries it again. This covers:
 
 - V8 without the kernel it needs (regions: address-space-regions.md), or
   on too little memory: it ends at once, and QuickJS serves;
 - a fault in V8 itself: pages lose their scripts until they are loaded
   again, as with any crash of jsd today.
 
-## Packages need the service, not a provider
+### 6. If it is older than the system
 
-ariadne depends on `js`, met by jsd or by jsd-v8 (Debian's virtual
-packages); with neither, pkg brings the default, the small one. The last
-provider of a service that another package needs is not removed without
-saying so. This matters once jsd leaves the system; the pkgs already out
-would refuse such a package ("no such package"), so ariadne's own spec
-changes only with that move.
+A provider is a package, and the system may be upgraded under it. When init
+starts one, it asks it what it speaks (every typed service describes itself)
+and compares that with the system's own js/1: each request must be there, as
+this MyNOS writes it. If not, it is passed over and the system's serves, until
+the package is upgraded. Nothing is declared by the package, so nothing can be
+forgotten. It covers js/1 only: what Ariadne's scripts find inside the engine
+(`__dom` and the others) is not described, and a change there is to come with a
+change of js/1.
 
 ## The name never free
 
 The registry is first come, first served. Between a provider's end and the
-next one's start, and at boot while `/disk` is waited for, no other program
-may take `js`: the names `init.rc` lists as provided are kept for init's
-children.
+next one's start no other program may take `js`: init asks the registry to
+keep the names of its `provide` lines (registry/1's `keep`, for a process with
+the io privilege), and then only init's own children can register them. A
+package's service is one of them too: what is installed is trusted that far,
+a program the user runs is not.
 
-## The work
+So a jsd being worked on cannot be run by hand in the system's place. It is
+made a provider: its program in `/disk/pkg/dev/`, and a file
+`/disk/pkg/services/dev.rc` with `provide js /disk/pkg/dev/jsd`; then
+`service restart js`.
 
-init: the `provide` line, the choice, the next provider. pkg: the spec's
-field, a dependency on a service, `use`. The registry: the provided names
-kept. The package jsd-v8
-(x86-64). A lane of the suite: a provider chosen, one that crashes and
-gives way, one removed.
+## What it does not do
+
+- **A package that needs the service and not a provider** (ariadne on `js`,
+  Debian's virtual packages): needed only if jsd leaves the system.
+- **Move open pages** from one provider to another.
+- A program that opens its first page in the instant between init's question
+  (3) and the change loses that page's scripts, as when jsd restarts.
+
+## Checked
+
+`tools/run-tests.sh`, lane g, with the system's jsd as a package under another
+name: installed, in use; chosen by hand with a page open, then restarted;
+ended six times; removed. A provider that ends at once, one that does not speak
+js/1, one of a name that is not listed, a program that asks for `js`. By hand:
+the choice after a restart of the machine.

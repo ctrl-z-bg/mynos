@@ -4689,3 +4689,192 @@ received after it was sent.
 **Lesson.** Before adding an id to a protocol, look at what the
 transport already orders: a count on an ordered channel is an id both
 ends compute without telling each other.
+
+## 2026-12-08 — Three ways measured: what parallel calls for offers, a silent board worker and a one-way link hid
+
+**Symptom.** The first runs of `agentbench` on lane h (mynos-hhmr.14)
+said odd things. The contract net gave three of four parts to machine
+a, and each machine had made four offers with `AGENT_TASKS=3`. On the
+board, b took every part and a none, and between the machines there
+was not one message, though a's agentd had `AGENT_BOARD=b/board` and
+listed `b/board` among its imports.
+
+**Diagnosis.** agentd's log on a said nothing about the board. Its
+worker caught every exception and tried again 2 s later. Logged (once
+for each new reason), it said `b: connection refused`. For the offers,
+both machines' logs showed four offers each, all at load 0 or nearly,
+and agentbench announces the four parts at once.
+
+**Cause.** Three, one under the other:
+- the bridge's link from a to b is opened by the importer, a, to b's
+  `sshd`. Lane h ran `sshd` on a only, since until now only b imported;
+- `call_offer` counted the running tasks and held offers (`busy ()`,
+  under the lock), then looked for a model, then added the offer under
+  the lock again. Four calls arriving together all counted before any
+  added;
+- with the count fixed (at most three offers each, loads 0, 1, 2), parts
+  called for together still saw the same state on both machines. The
+  asker's rule (cheapest, least loaded, then most memory free) broke the
+  ties by memory, which a has more of, since b runs the bench, the
+  board and the recorder.
+
+**Fix.** `sshd` on b in lane h, and a row in the remote IPC guide (the
+exporter needs step 2 too). The count and the hold in one step under
+the lock. The board worker logs why it took nothing, when the reason
+changes. The herding is the contract net's own behaviour, measured and
+kept: what to do about it is in mynos-hhmr.15. With these, the five
+recordings measure:
+- delegation 5.3 s, 16 messages;
+- contract net 6.0 s, 32 messages, 3/1;
+- board 10–16 s, 50 messages, 2/2;
+- board with a's agent killed: 40 s, every part done (the lease);
+- delegation with a's agent killed: two parts lost.
+
+One more thing seen and left as an issue: the first request on a new
+link was refused once (`not exported to this machine`), because it came
+before the importer's key proof. ipcd waits 3 s for the proof, and in
+QEMU the proof takes longer (mynos-yk1a).
+
+**Lesson.** A measure is also a test of what it measures. Here four
+parts at once found a check-then-act race that one task at a time never
+would. And a worker that swallows its errors must still say once why it
+does nothing: "nothing to do" and "cannot reach it" looked the same for
+three runs.
+
+## 2026-12-08 — Spreading parts called for together: the offers' own load was the noise
+
+**Symptom.** After `Agents.best` counted the tasks the program had
+already given each machine (mynos-hhmr.15), the contract net still sent
+three parts of four to one machine in some runs of lane h. One run gave
+a 3 and b 1, the next b 3 and a 1.
+
+**Diagnosis.** In agentd's logs every offer said its load. The loads of
+the four offers each machine made were 0, 1, 2 and 3 (declined), but
+which call got which load depended on the order the four calls reached
+that machine. So a call could see a at 2 and b at 0, and the next call
+a at 0 and b at 1. With the asker's own count added on top, the
+choices still fell unevenly.
+
+**Cause.** An offer's load counted the offers held for every asker,
+this one included. The asker's own parallel calls had made those
+offers, in a random order, so they were noise from its point of view.
+The asker already knows its own part of the load exactly: what it
+accepted and is still running.
+
+**Fix.** The offer's load is the tasks running plus the offers held
+for *other* askers. The asker adds what it gave each machine itself.
+Two idle machines then offer load 0 every time, and the count
+alternates the parts: 2/2 in every run since, with fewer messages (26
+instead of 32), because no call had to be made again. The limit
+(`AGENT_TASKS`) still counts every offer held.
+
+The same day: the fake model's single tool call per answer had hidden
+what `wait: no` gives. A model that asks one tool per answer hands its
+parts on one per model call, 2 s apart, and four parts took 16.7 s.
+Real models ask for several tools in one answer, and the fake one now
+can (`A && B`): 10.4 s, the parts at once.
+
+**Lesson.** A load is only as useful as the point of view it is
+measured from. A peer's count that includes your own pending requests
+tells you about your own timing, not about the peer.
+
+## 2026-12-08 — A new link's first request refused: the reader waited for what it held back
+
+**Symptom.** In lane h (mynos-hhmr.14) A's agentd, the first time it
+called B's board through a new link, got `not_allowed: board is not
+exported to this machine`; the call 2 s later passed. B exports the
+board to A only.
+
+**Diagnosis.** I first thought the importer's key proof was slow: an
+Ed25519 signature in bytecode, in QEMU, longer than the 3 s ipcd's
+`proven` waits for it. Reading the code again: ipcd handles a link's
+frames in one thread, the link's reader, and the check that waited
+for the proof ran in that thread. A new check in lane h, one call to
+B's board right after `ipc import b board` (the link opens at a
+program's first call), failed every time: `board: not_allowed`.
+
+**Cause.** The importer sends its proof when it gets the challenge, but
+a program's open and first request, already on their way, go on the
+link before it. The exporter's reader, waiting in `proven` for the
+proof, could not read the proof, which was behind the request in the
+same stream. So the wait could never succeed: it ran out after 3 s and
+the request was refused; the proof was read just after. Meanwhile the
+whole link stood still. The speed of the signature had nothing to do
+with it.
+
+**Fix.** The reader never waits (nettools 1.8). A request that needs
+the proof (a service exported to some machines only, its channel not
+yet open) is held, and so is every frame after it, in order, until the
+proof settles: it holds, it fails, or 5 s after the challenge it has
+not come (a thread then settles it). Then the held frames are handled
+as if they had just come. `proven` still waits, but only for the
+services' question (caller/1), asked from another thread.
+
+**Lesson.** A wait in the thread that reads a stream cannot wait for
+something on that same stream. When a "slow" explanation fits, check
+whether the thing waited for could arrive at all.
+
+## 2026-12-08 — A real model's first measure: the context costs, not the messages
+
+**Symptom.** Measured with the fake model, the ways of giving out a
+task differed by their messages between machines (16 to 38) and their
+time. With the owner's real model (Opus 5.5) on one machine, four
+parts "name a prime number greater than N" cost 27811 tokens in for
+four one-word answers.
+
+**Diagnosis.** One model call per part, ~7000 tokens in each. The
+agent's system prompt is about a thousand tokens (sh, files, OCaml,
+windows, terminals); the rest is the tools' schemas: the agent's own,
+the net service's requests, the packages', `Agents.tools` and
+`Board.tools`, all given to every task agentd runs.
+
+**Cause.** `Agent.create` gives every agent the whole context a person's
+agent needs. A delegated part, often a small question, carries it too.
+And llmd adds cache reads and writes to the tokens in, priced as
+such, though each has its own price, per model: on Opus 5.5 a read
+is 0.05 of the price in, a write 1.25. Parts sent at once with the
+same prefix all write the entry: none can read what another is still
+writing.
+
+**Fix.** None yet: mynos-xz8z (a part's short prompt and only the tools
+it needs; cached tokens counted apart; measured again with prices).
+
+**Lesson.** A fake model measures the protocol; only a real one shows
+where the cost is. Here the messages between machines (hundreds of
+bytes) are nothing beside the context each model call carries.
+
+## 2026-12-08 — The cache that every part wrote and none read
+
+**Symptom.** With the cached tokens counted apart (mynos-xz8z), Opus
+5.5 measured again: four parts given at once wrote 14280 tokens to the
+cache and read none. The next way's four parts, the same prompts a
+minute later, read all of it. The board's four parts and the
+coordinating model's wrote everything again.
+
+**Diagnosis.** llmd asked Claude's API to cache the prompt with one
+mark, at the end of the request. That makes one entry per whole prompt.
+Every part's prompt is the same tools and system prompt (~3500 tokens)
+followed by a different task, so the parts never shared an entry; a
+read happened only when a prompt came back identical. Entries are also
+readable only once the answer that wrote them has begun, so parts sent
+together all write.
+
+**Cause.** The cache's breakpoint was where the conversation ends, not
+where the shared part ends.
+
+**Fix.** The system prompt goes as a block with its own cache mark.
+Tools and system prompt, rendered first, become a prefix of their own:
+written once, read by every task that has them. Measured again: the
+board's parts 12237 read and 4443 written (the first one wrote the
+prefix with the board's tools), the coordinated parts 16316 read and 380
+written.
+
+On the way: agentd's end mark grew to carry the cache counts and the
+measures saw no task end at all. A recorder's mark holds 56 bytes
+(TRACE_DATA); "task 12 done, 76 tokens, 0.000595, cache 20 read 20
+written" is 61, cut, and no longer parsed. The counts are a mark of
+their own now.
+
+**Lesson.** A cache pays only where requests share a prefix, so mark
+where the shared part ends. And a format carried by a fixed-size record
+needs its length checked when it grows.

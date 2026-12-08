@@ -180,8 +180,5 @@ int copy_from_user(void * kernel, const void * user, uint32_t n);
 /* the length of the string at s if all of it (and its final 0) is user
    memory and it is shorter than max, else -1 */
 int __mem_userString(const char * s, uint32_t max);
-/* a NULL-terminated vector of strings (argv): 0 if all of it is user
-   memory, else -1 */
-int __mem_userVector(char ** v, uint32_t max_entries, uint32_t max_len);
 
 #endif

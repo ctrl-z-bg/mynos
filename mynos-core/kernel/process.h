@@ -62,7 +62,7 @@ typedef struct {
   processData_t * processData;
 
   /* its linear space's regions (mem/regions.h) */
-  region_t * regions;
+  rgmap_t regions;
 
   /* these are the lists of ports and channels of this process */
   list_t channelList[1];
@@ -170,9 +170,10 @@ void initProcessTable();
 
 process_descriptor_t * spawnProcess(process_descriptor_t * desc, 
 				    uint32_t * test_start, uint32_t test_len,
-				    char ** argv, char ** envp);
+				    char ** argv, char ** envp, int user);
 int createProcess(uint32_t * elf, uint32_t len, char ** argv, char ** envp,
-		  pid_t ppid, uint32_t privileges);
+		  pid_t ppid, uint32_t privileges,
+		  int user);
 void killProcess(int status);
 int _mynos_syscall_kill(pid_t pid);
 int _mynos_syscall_signal(pid_t pid, int sig);

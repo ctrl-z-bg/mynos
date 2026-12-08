@@ -101,30 +101,36 @@ extern void __OS_threadExit(void *), __OS_fillStats(void *);
 static long native_threadExit(long r) { __OS_threadExit((void *)r); return 0; }
 static long native_fillStats(long p) { __OS_fillStats((void *)p); return 0; }
 
-static const struct { int n; call_t f; int wide; } natives[] = {
-  { 3, C(__OS_ipc_send) }, { 4, C(__OS_ipc_recv) }, { 5, C(__OS_ipc_freeChannel) },
-  { 6, C(__OS_sem_userP) }, { 7, C(__OS_sem_userTryP) }, { 8, C(__OS_sem_userV) },
-  { 9, C(__OS_sem_allocateUserSemaphore) }, { 13, C(__OS_sem_userFree) },
-  { 10, C(__OS_driverRegister) }, { 11, C(__OS_service_registerService) },
-  { 12, C(__OS_service_registerClient) },
-  { 20, C(__OS_port_allocPort) }, { 21, C(__OS_port_allocPortP) },
-  { 22, C(__OS_port_connectToPort) }, { 23, C(__OS_port_listenPort) },
-  { 24, C(__OS_port_freePort) }, { 25, C(__OS_port_changeOwner) },
-  { 26, C(_mynos_syscall_channelPeer) }, { 27, C(_mynos_syscall_processInfo) },
-  { 28, C(_mynos_syscall_mapPhysical), 1 }, { 29, C(_mynos_syscall_dmaArea), 1 },
-  { 30, C(_mynos_syscall_spawn) }, { 31, C(_mynos_syscall_log) },
-  { 32, C(_mynos_syscall_trace) }, { 33, C(_mynos_syscall_processes) },
-  { 34, C(_mynos_syscall_kill) }, { 35, C(_mynos_syscall_klog) },
-  { 36, C(_mynos_syscall_faults) }, { 37, C(_mynos_syscall_pager) },
-  { 38, C(_mynos_syscall_procstat) }, { 39, C(_mynos_syscall_dmaAlloc), 1 }, { 40, C(_mynos_syscall_ramdisk), 1 },
-  { 41, C(_mynos_syscall_threads) }, { 42, C(_mynos_syscall_threadName) },
-  { 43, C(_mynos_syscall_region) },
-  { 45, C(_mynos_syscall_setTime) }, { 46, C(_mynos_syscall_signal) },
-  { 100, C(_mynos_syscall_enableIrq) }, { 101, C(_mynos_syscall_disableIrq) },
-  { 103, C(_mynos_syscall_pciConfig) },
-  { 200, C(__OS_threadCreate) }, { 201, C(native_threadExit), 1 },
-  { 202, C(__OS_threadSelf) }, { 300, C(_mynos_syscall_setTimer) },
-  { 400, C(native_fillStats), 1 },
+/* the calls by their numbers (a table looked through from its start was
+   part of each call's time). The index is masked as well as checked: no
+   number reads past the table, not even speculatively */
+#define NCALLS 512
+struct call { call_t f; int wide; };
+
+static const struct call natives[NCALLS] = {
+  [3] = { C(__OS_ipc_send) }, [4] = { C(__OS_ipc_recv) }, [5] = { C(__OS_ipc_freeChannel) },
+  [6] = { C(__OS_sem_userP) }, [7] = { C(__OS_sem_userTryP) }, [8] = { C(__OS_sem_userV) },
+  [9] = { C(__OS_sem_allocateUserSemaphore) }, [13] = { C(__OS_sem_userFree) },
+  [10] = { C(__OS_driverRegister) }, [11] = { C(__OS_service_registerService) },
+  [12] = { C(__OS_service_registerClient) },
+  [20] = { C(__OS_port_allocPort) }, [21] = { C(__OS_port_allocPortP) },
+  [22] = { C(__OS_port_connectToPort) }, [23] = { C(__OS_port_listenPort) },
+  [24] = { C(__OS_port_freePort) }, [25] = { C(__OS_port_changeOwner) },
+  [26] = { C(_mynos_syscall_channelPeer) }, [27] = { C(_mynos_syscall_processInfo) },
+  [28] = { C(_mynos_syscall_mapPhysical), 1 }, [29] = { C(_mynos_syscall_dmaArea), 1 },
+  [30] = { C(_mynos_syscall_spawn) }, [31] = { C(_mynos_syscall_log) },
+  [32] = { C(_mynos_syscall_trace) }, [33] = { C(_mynos_syscall_processes) },
+  [34] = { C(_mynos_syscall_kill) }, [35] = { C(_mynos_syscall_klog) },
+  [36] = { C(_mynos_syscall_faults) }, [37] = { C(_mynos_syscall_pager) },
+  [38] = { C(_mynos_syscall_procstat) }, [39] = { C(_mynos_syscall_dmaAlloc), 1 }, [40] = { C(_mynos_syscall_ramdisk), 1 },
+  [41] = { C(_mynos_syscall_threads) }, [42] = { C(_mynos_syscall_threadName) },
+  [43] = { C(_mynos_syscall_region) },
+  [45] = { C(_mynos_syscall_setTime) }, [46] = { C(_mynos_syscall_signal) },
+  [100] = { C(_mynos_syscall_enableIrq) }, [101] = { C(_mynos_syscall_disableIrq) },
+  [103] = { C(_mynos_syscall_pciConfig) },
+  [200] = { C(__OS_threadCreate) }, [201] = { C(native_threadExit), 1 },
+  [202] = { C(__OS_threadSelf) }, [300] = { C(_mynos_syscall_setTimer) },
+  [400] = { C(native_fillStats), 1 },
 };
 
 /* the entry's frame of the call being served (fork, clone need it) */
@@ -132,16 +138,15 @@ struct frame * current_frame;
 
 void _mynos_native_call(struct frame * f)
 {
-  unsigned i;
+  unsigned i = f->rax & (NCALLS - 1);
   smp_leave_if_dead();
   current_frame = f;
-  for (i = 0; i < sizeof natives / sizeof natives[0]; i++)
-    if (natives[i].n == (int)f->rax) {
-      long r = natives[i].f(f->rdi, f->rsi, f->rdx, f->r10, f->r8, 0);
-      /* the handlers return int, but those of addresses: sign extended */
-      f->rax = natives[i].wide ? (uint64_t)r : (uint64_t)(long)(int)r;
-      return;
-    }
+  if (f->rax < NCALLS && natives[i].f) {
+    long r = natives[i].f(f->rdi, f->rsi, f->rdx, f->r10, f->r8, 0);
+    /* the handlers return int, but those of addresses: sign extended */
+    f->rax = natives[i].wide ? (uint64_t)r : (uint64_t)(long)(int)r;
+    return;
+  }
   f->rax = (uint64_t)(long)MYNOS_ERR_INVALID;
 }
 
@@ -270,46 +275,45 @@ static long l_arch_prctl(long code, long addr)
 
 extern long arch_clone(long flags, long stack, long ptid, long ctid, long tls);
 
-static const struct { int n; call_t f; int wide; } linux_calls[] = {
-  { 0, C(_linux_syscall_read) }, { 1, C(_linux_syscall_write) },
-  { 2, C(_linux_syscall_open) }, { 3, C(_linux_syscall_close) },
-  { 4, C(l_stat) }, { 5, C(l_fstat) }, { 6, C(l_stat) },
-  { 8, C(_linux_syscall_lseek), 1 },
+static const struct call linux_calls[NCALLS] = {
+  [0] = { C(_linux_syscall_read) }, [1] = { C(_linux_syscall_write) },
+  [2] = { C(_linux_syscall_open) }, [3] = { C(_linux_syscall_close) },
+  [4] = { C(l_stat) }, [5] = { C(l_fstat) }, [6] = { C(l_stat) },
+  [8] = { C(_linux_syscall_lseek), 1 },
   /* (mmap 9, mprotect 10, munmap 11, mremap 25, madvise 28: libmynos's,
      over native call 43: not the kernel's) */
-  { 13, C(_linux_syscall_nosignals) }, { 14, C(_linux_syscall_nosignals) },
-  { 16, C(_linux_syscall_ioctl) }, { 20, C(_linux_syscall_writev) },
-  { 24, C(_linux_syscall_sched_yield) },
-  { 204, C(_linux_syscall_sched_getaffinity) },
-  { 12, C(l_brk), 1 }, { 89, C(l_readlink) },
-  { 34, C(_linux_syscall_pause) }, { 35, C(l_nanosleep) },
-  { 39, C(_linux_syscall_getpid) }, { 56, C(arch_clone) },
-  { 57, C(_linux_syscall_fork) }, { 60, C(l_exit) },
-  { 61, C(_linux_syscall_wait4) }, { 62, C(_linux_syscall_kill) },
-  { 63, C(_linux_syscall_uname) }, { 96, C(l_gettimeofday) },
-  { 98, C(l_getrusage) }, { 100, C(l_times), 1 },
-  { 102, C(_linux_syscall_getuid) }, { 104, C(_linux_syscall_getuid) },
-  { 107, C(_linux_syscall_getuid) }, { 108, C(_linux_syscall_getuid) },
-  { 110, C(_linux_syscall_getppid) }, { 131, C(_linux_syscall_nosignals) },
-  { 158, C(l_arch_prctl) }, { 186, C(_linux_syscall_gettid) },
-  { 200, C(_linux_syscall_kill) }, { 201, C(l_time), 1 },
-  { 202, C(l_futex) }, { 218, C(_linux_syscall_set_tid_address) },
-  { 228, C(_linux_syscall_clock_gettime64) },
-  { 230, C(_linux_syscall_clock_nanosleep64) }, { 231, C(l_exit_group) },
-  { 234, C(_linux_syscall_tgkill) }, { 262, C(l_newfstatat) },
-  { 318, C(_linux_syscall_getrandom) },
+  [13] = { C(_linux_syscall_nosignals) }, [14] = { C(_linux_syscall_nosignals) },
+  [16] = { C(_linux_syscall_ioctl) }, [20] = { C(_linux_syscall_writev) },
+  [24] = { C(_linux_syscall_sched_yield) },
+  [204] = { C(_linux_syscall_sched_getaffinity) },
+  [12] = { C(l_brk), 1 }, [89] = { C(l_readlink) },
+  [34] = { C(_linux_syscall_pause) }, [35] = { C(l_nanosleep) },
+  [39] = { C(_linux_syscall_getpid) }, [56] = { C(arch_clone) },
+  [57] = { C(_linux_syscall_fork) }, [60] = { C(l_exit) },
+  [61] = { C(_linux_syscall_wait4) }, [62] = { C(_linux_syscall_kill) },
+  [63] = { C(_linux_syscall_uname) }, [96] = { C(l_gettimeofday) },
+  [98] = { C(l_getrusage) }, [100] = { C(l_times), 1 },
+  [102] = { C(_linux_syscall_getuid) }, [104] = { C(_linux_syscall_getuid) },
+  [107] = { C(_linux_syscall_getuid) }, [108] = { C(_linux_syscall_getuid) },
+  [110] = { C(_linux_syscall_getppid) }, [131] = { C(_linux_syscall_nosignals) },
+  [158] = { C(l_arch_prctl) }, [186] = { C(_linux_syscall_gettid) },
+  [200] = { C(_linux_syscall_kill) }, [201] = { C(l_time), 1 },
+  [202] = { C(l_futex) }, [218] = { C(_linux_syscall_set_tid_address) },
+  [228] = { C(_linux_syscall_clock_gettime64) },
+  [230] = { C(_linux_syscall_clock_nanosleep64) }, [231] = { C(l_exit_group) },
+  [234] = { C(_linux_syscall_tgkill) }, [262] = { C(l_newfstatat) },
+  [318] = { C(_linux_syscall_getrandom) },
 };
 
 void x86_syscall(struct frame * f)
 {
-  unsigned i;
+  unsigned i = f->rax & (NCALLS - 1);
   smp_leave_if_dead();
   current_frame = f;
-  for (i = 0; i < sizeof linux_calls / sizeof linux_calls[0]; i++)
-    if (linux_calls[i].n == (int)f->rax) {
-      long r = linux_calls[i].f(f->rdi, f->rsi, f->rdx, f->r10, f->r8, f->r9);
-      f->rax = linux_calls[i].wide ? r : (long)(int)r;
-      return;
-    }
+  if (f->rax < NCALLS && linux_calls[i].f) {
+    long r = linux_calls[i].f(f->rdi, f->rsi, f->rdx, f->r10, f->r8, f->r9);
+    f->rax = linux_calls[i].wide ? r : (long)(int)r;
+    return;
+  }
   f->rax = (long)_linux_syscall_NOTIMPLEMENTED(f->rax);
 }

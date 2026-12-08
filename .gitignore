@@ -34,8 +34,11 @@ services/serial/seriald
 *.cmxa
 *.byte
 *.dsk
+tests/regions/regions_test
 tests/abi/abi
 tests/pkgnative/pkghello
+tests/pkgnative/pkg98/
+tests/pkgnative/*.cm[io]
 tests/bench/bench
 tests/stress/stress
 build/
@@ -53,6 +56,8 @@ services/display/displayd
 system/soundd
 services/sound/soundd
 system/imaged
+services/comp/compd
+services/font/fontd
 services/image/imaged
 services/image/picture
 system/mediad
@@ -134,5 +139,8 @@ tests/nettools/_*/
 tests/zeta/_*/
 tests/smp/heap
 tests/smp/clock
+tests/smp/argrace
+tests/smp/argchild
+tests/smp/argchild.h
 services/vc/vchiqd
 system/vchiqd

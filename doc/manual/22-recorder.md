@@ -338,7 +338,7 @@ How the recordings are joined:
   of its channels, both ways, and marks each one while its machine is
   recorded (22.3): `bridge >pc q12.3` when it sends the 3rd message of
   channel 12 to pc, `bridge <pi400 q12.3` when that message arrives
-  there. The count is the same on both sides, so the two marks are
+  there (then the frame's bytes, since nettools 1.7). The count is the same on both sides, so the two marks are
   found and joined.
 - **The clocks are placed.** Each recording counts from its own start.
   pc's began while pi400 waited for its `start` (two marks, `trace:
@@ -347,11 +347,15 @@ How the recordings are joined:
   calls` says where each machine was put, and give or take how much.
 - **Programs mark their phases**: the agent each model call and tool,
   `agentd` each task's start and end (`task 3 for pi400: ...`, `task 3
-  done`), whoever records.
+  cache 20 read 20 written`, `task 3 done, 36 tokens, 0.00046`; a mark
+  has 56 bytes at most), whoever records. `trace measure FILE`
+  reads them back: each machine's tasks, model calls, tokens, the
+  messages and bytes between the machines, the balance of the work
+  (12.13).
 
 `Tracing` (`mynos-lib/ocaml/tracing.mli`) does the same from a program:
 `Tracing.record ~machines ~at_start finished`, `save`, `load`,
-`print_calls`, `to_json`.
+`print_calls`, `to_json`, `measures`.
 
 `traced` keeps one recording at a time, ends it by itself after the
 seconds its start asked for (600 for `trace -m`, an hour at most), keeps

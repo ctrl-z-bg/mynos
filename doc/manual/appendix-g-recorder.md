@@ -199,7 +199,7 @@ arguments:
 | `net/1` | `Config`, `Ping`, `Resolve`, `Connect`, `Listen`, `Accept`, `Send`, `Recv`, `Close`, `Set_timeout`, `Connect_tls`, `Udp_bind`, `Send_to`, `Recv_from`, `Poll` |
 | `llm/1` | `Profiles`, `Chat` (its profile only) |
 | `fs/1` | `Open`, `Close`, `Read`, `Write`, `Seek`, `List`, `Remove`, `Mkdir`, `Rmdir`, `Rename`, `Space` |
-| `registry/1` | `Register`, `Lookup`, `List` |
+| `registry/1` | `Register`, `Lookup`, `List`, `Keep` |
 | `console/1` | `Read`, `Mode`, `Keymap`, `Write`, `Foreground`, `Size`, `Ready` |
 
 For each case the table also gives the types of the reply. A request

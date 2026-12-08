@@ -228,7 +228,7 @@ static int pagerSupply(pid_t pid, vaddr_t addr, vaddr_t src) {
   /* its region's protection now (mprotect may have changed it while the
      thread waited; none: the frame kept, no access) */
   {
-    region_t * r = rg_find(p->regions, (uint32_t)(addr >> 12));
+    region_t * r = rg_find(&p->regions, (uint32_t)(addr >> 12));
     int prot = r ? r->prot : RG_READ;
     pte_set(target, prot ? ((paddr_t)frame << 12) | PF_PRESENT | mem_protFlags(prot)
             : ((paddr_t)frame << 12) | PF_USER | PF_NOACCESS);
@@ -311,7 +311,7 @@ static int pagerEvict(pid_t pid, vaddr_t addr, vaddr_t dst, uint32_t tokenw) {
   frame = PTE_FRAME(*e) >> 12;
   /* (writable: as the pager says, if its region is now) */
   {
-    region_t * r = rg_find(proc(pid)->regions, (uint32_t)(addr >> 12));
+    region_t * r = rg_find(&proc(pid)->regions, (uint32_t)(addr >> 12));
     int w = (tokenw & 1) && r && (r->prot & RG_WRITE);
     pte_set(e, (token << 12) | PF_PAGER | PF_USER | (w ? PF_READWRITE : 0));
   }
