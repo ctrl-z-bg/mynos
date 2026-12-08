@@ -19,7 +19,8 @@ stays in its history for ever.
 
 ## The choices
 
-1. **A second index, `index-2.json`, beside `index.json`.** The pkgs
+1. **A second index, `index-2.json`, beside `index.json`** (since
+   2026-12-08 `index-1.0.json`: "Generations", below). The pkgs
    already out (MyNOS 1.0, the `v1.x` line, the cards made so far)
    refuse an index whose `"format"` is not 1: `index.json` stays as it
    is, the bytecode packages only. `index-2.json` (format 2) has the
@@ -112,6 +113,59 @@ on the host, 2026-11-30):
   `msx2`) are `#!` scripts (`"script": true`, a spec's
   `SCRIPT_COMMANDS`): the program gets the script's path as the
   bytecode did, in the same place of its arguments.
+
+## Generations: which MyNOS a native package runs on (mynos-dlno)
+
+The owner, 2026-12-08, before the branch `regions` is merged: a native
+package is to have a minimum MyNOS version, so that a new one cannot be
+installed on an old system it does not run on; and, if possible, the old
+native packages are kept for the old version, MyNOS 1.0 seeing those valid
+for it and 1.1 its own.
+
+`regions` (address-space-regions.md) breaks native programs both ways: a
+program built before it makes Linux's `mmap`, which the new kernel does not
+answer; one built after it makes native call 43, which the old kernel does
+not have. A minimum alone would let a 1.1 install 1.0's packages. And the
+pkgs already out read `index-2.json` and check no version: a package for 1.1
+must never be in it.
+
+1. **The system has a native generation**: the first MyNOS whose native
+   programs run on it (`generation` in `pkg/pkgdb.ml`, the one place it is
+   written; the tools read it from there, `tools/pkg-generation.sh`). 1.0
+   until `regions`, 1.1 with it. It changes in the commit that breaks the
+   programs built before, not at each release: 1.2 is of generation 1.1 if it
+   runs 1.1's programs. It is not taken from the git tag, so a build of 1.1
+   before its tag is of generation 1.1 already.
+2. **Each generation has its index and its release**: 1.0's are
+   `index-1.0.json` and `native`; 1.1's are `index-1.1.json` and
+   `native-1.1`. `index-2.json`, the name before there were generations
+   (a format's number, read as a version: the owner, 2026-12-08), stays in the
+   repository as a copy of `index-1.0.json`, for the systems built between
+   1.0.1 and 1.0.2, which ask for it; no pkg from 1.0.2 on reads it. pkg reads its own generation's, else `index.json`
+   (bytecode), never another's. Publishing for one leaves the others' native
+   packages as they are; their bytecode packages are `index.json`'s, the same
+   for all. A package for 1.0 can still be published, from a tree of that
+   generation (`v1.0.2`).
+3. **A package says both**: `"generation"`, and `"min_mynos"`, the oldest
+   MyNOS it runs on (a spec's `MIN_MYNOS`; without it, the generation's
+   first). pkg refuses a native package of another generation, and any
+   package whose minimum is newer than the system, before it downloads or
+   removes anything, the packages it needs neither. `"min_mynos"` may be a
+   bytecode package's too; the pkgs before 1.0.2 do not know it.
+4. **A system upgraded under its packages**: the copy of the index on
+   `/disk` is another generation's, so pkg reads its own. `pkg list -i` and
+   the Packages window say which installed packages do not run any more;
+   `pkg upgrade` installs the same version built for this generation. The
+   programs `pkg optimize` made go back to their bytecode, and are compiled
+   again if the compiler on the disk runs. A native package the index does not
+   have for this generation stays, said.
+5. **A program left from an older build is not published as a new one**:
+   from 1.1 on, libmynos puts a text in every native program (`MyNOS native
+   generation 1.1`), and `tools/pkg-build-native.sh` refuses a program
+   without its generation's.
+
+What it does not do: keep an older version of a *bytecode* package for the
+older systems (`index.json` has one version of each).
 
 ## What it will not do
 

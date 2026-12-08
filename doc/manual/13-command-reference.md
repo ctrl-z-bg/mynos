@@ -1155,7 +1155,8 @@ have *services*, which `init` starts when it is installed and at each
 boot, and stops when it is removed (SERVICE), and *scripts* of `sh`'s, run
 when it is installed and removed, which may start, stop and restart
 services (doc/decisions/package-services.md).
-A *native* package (`index-2.json`, which `pkg` reads before
+A *native* package (in the index of this MyNOS's native generation,
+`index-1.0.json` for 1.0, which `pkg` reads before
 `index.json`: DOSBox, ScummVM) holds programs for one processor: `pkg`
 takes the archive for this machine's (`i386`, `x86_64`, `aarch64`), from
 the URL the index gives (a GitHub release's asset: redirects followed),
@@ -1165,6 +1166,14 @@ scripts `#!!PROGRAM ARGS` that run the program where it is, in
 (only if not there yet, and kept when it is removed). `optimize` does not apply to it. A package may be native on
 some processors and bytecode on the others (the emulators, native on the
 Raspberry Pis): `pkg` takes the native one where there is one.
+A package may need a MyNOS of some version or later (`info` says which),
+and native programs run only on the MyNOS *generation* they were built for:
+each generation has its own list of them, and `pkg` refuses a package this
+MyNOS cannot run, before it downloads it. After the system itself is
+upgraded to another generation, `list -i` says which installed packages no
+longer run, and `upgrade` installs them again, built for it (those made by
+`optimize` go back to their bytecode, and are compiled again if they can
+be).
 `upgrade` reads the index and installs the newer versions (and a
 version built again, another archive); `boot`, run by `init`, upgrades
 when `/disk/pkg/autoupgrade` is there (`PKG=local tools/run-demo.sh`,

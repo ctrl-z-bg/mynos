@@ -40,7 +40,9 @@
 # build's); "variants" and "word_size" (its bytecode's, this OCaml's) in
 # its package.json and the index: a pkg of another word size compiles the
 # sources, each variant its own word size's (mynos-nqm5), an older one on
-# the i386 leaves it out (Ariadne's).
+# the i386 leaves it out (Ariadne's). MIN_MYNOS=1.1.2: the oldest MyNOS it
+# runs on (in the index only, as CATEGORY), where an older one's pkg refuses
+# it, if it is 1.0.2's or later (those before do not know the field).
 #
 # OUTDIR/docs/NAME.md is a package's DOC, for the repository's page; a
 # package with pictures (SRC/images, made by tools/pkg-shots.sh) has a
@@ -73,6 +75,7 @@ for f in "$out"/packages/*.tar; do [ -f "$f" ] && mv "$f" "$prev/"; done
 rm -rf "$out"/docs/*
 out=$(cd "$out" && pwd)
 mynos=$(cat VERSION 2>/dev/null || echo unknown)
+. tools/pkg-generation.sh
 
 json() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
 jlist() {
@@ -89,8 +92,10 @@ entries=
 for spec in packages/*/spec; do
     NAME= VERSION= DESCRIPTION= LICENSE= LIBRARIES= SRC= SOURCES= EXTRA=
     COMMANDS= DEPENDS= RUN= DOC= PRIMITIVES= WORD_SIZE= VARIANTS= CATEGORY=
-    SERVICES= ON_INSTALL= ON_REMOVE=
+    SERVICES= ON_INSTALL= ON_REMOVE= MIN_MYNOS=
     . "./$spec"
+    [ -z "$MIN_MYNOS" ] || is_version "$MIN_MYNOS" ||
+        { echo "pkg-build: $NAME: MIN_MYNOS '$MIN_MYNOS' is not a version (1.1.2)" >&2; exit 1; }
     printf '%s\n' "$categories" | cut -d' ' -f1 | grep -qxF "$CATEGORY" ||
         { echo "pkg-build: $NAME: CATEGORY '$CATEGORY' is not in packages/categories" >&2; exit 1; }
     if [ -n "$WORD_SIZE" ] && [ "$(ocamlc -config-var word_size)" -lt "$WORD_SIZE" ]; then
@@ -222,7 +227,7 @@ JSON
         "$(json "$NAME")" "$(json "$VERSION")" "$(json "$DESCRIPTION")" \
         "$(json "$LICENSE")" "$tar" "$size" "$hash" "$(json "$pkg_mynos")" "$(json "$CATEGORY")" \
         "$(jlist "$DEPENDS")" "$(jlist "${COMMANDS:-$names}")" \
-        "$( [ -n "$ws" ] && printf ', "word_size": %s' "$ws" )$( [ -n "$VARIANTS" ] && printf ', "variants": [%s]' "$(jlist "$VARIANTS")" )")
+        "$( [ -n "$ws" ] && printf ', "word_size": %s' "$ws" )$( [ -n "$VARIANTS" ] && printf ', "variants": [%s]' "$(jlist "$VARIANTS")" )$( [ -n "$MIN_MYNOS" ] && printf ', "min_mynos": "%s"' "$MIN_MYNOS" )")
     entries=${entries:+$entries,
 }$entry
     echo "pkg-build: $tar, $size bytes"

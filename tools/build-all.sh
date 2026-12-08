@@ -45,7 +45,8 @@
 #   tests/sound/ringtest             a stream through a ring shared with soundd
 #   tests/stress/stress, ramdisk.dsk kernel stress test
 #   tests/pkgnative/pkghello         the native package of pkg's tests
-#                                    (tmp/packages: index-2.json, native/;
+#                                    (tmp/packages: index-1.0.json, its
+#                                    generation's, native/;
 #                                    its URL through two of net-peer.py's
 #                                    redirects, as GitHub's assets answer)
 #   tests/libs/ramdisk.dsk           Str, Num and the calls they need, on tmpfs
@@ -179,5 +180,8 @@ make -C pkg
 make -C system
 tools/build-examples.sh
 tools/pkg-build.sh tmp/packages
-NATIVE_URL=redirect2/native/ tools/pkg-build-native.sh tmp/packages tests/pkgnative/package tests/pkgnative/service tests/pkgnative/user
+NATIVE_URL=redirect2/native/ tools/pkg-build-native.sh tmp/packages tests/pkgnative/package tests/pkgnative/service tests/pkgnative/user tests/pkgnative/newer tests/pkgnative/older
+mkdir -p tmp/packages/98
+PKG_GENERATION=98.0 tools/pkg-build-native.sh tmp/packages/98 tests/pkgnative/upgraded
+cp tests/pkgnative/pkg98.byte tmp/packages/98/
 '

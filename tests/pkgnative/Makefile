@@ -5,10 +5,21 @@ CC = $(MYNOS_CC)
 CFLAGS = -Wall -O2 -I../../mynos-lib/include
 LDFLAGS = -L../../mynos-lib/lib/ -lmynos $(MYNOS_LDFLAGS)
 
-all: pkghello
+all: pkghello pkg98.byte
 
 pkghello: pkghello.o ../../mynos-lib/lib/libmynos.a
 	$(CC) pkghello.o -o pkghello $(LDFLAGS)
 
+# pkg as a MyNOS of generation 98.0 has it (tests/pkgnative/upgraded)
+P = ../../pkg
+pkg98.byte: $(P)/pkg.ml $(P)/pkgdb.ml ../../mynos-lib/ocaml/mynos.cma ../../mynos-runtime/primitives
+	rm -rf pkg98; mkdir pkg98
+	sed 's/^let generation = ".*"$$/let generation = "98.0"/' $(P)/pkgdb.ml > pkg98/pkgdb.ml
+	grep -q '^let generation = "98.0"$$' pkg98/pkgdb.ml
+	cp $(P)/pkg.ml pkg98/
+	cd pkg98 && ocamlc -use-prims ../../../mynos-runtime/primitives -I ../../../mynos-lib/ocaml \
+	  mynos.cma pkgdb.ml pkg.ml -o ../pkg98.byte
+
 clean:
-	rm -f pkghello pkghello.o
+	rm -rf pkg98
+	rm -f pkghello pkghello.o pkg98.byte

@@ -34,6 +34,7 @@
                                  10.0.9.0/24, no router (until killed)
 """
 import json
+import re
 import socket
 import ssl
 import sys
@@ -509,7 +510,7 @@ def files(port, root):
                     return
             # an index older than the repository's (pkg's 404 recovery):
             # 2048's archive under a name the repository no longer has
-            if self.path in ("/stale/index.json", "/stale/index-2.json"):
+            if re.fullmatch(r"/stale/index(-[0-9.]+)?\.json", self.path):
                 import os
                 try:
                     with open(os.path.join(root, self.path[len("/stale/"):])) as f:

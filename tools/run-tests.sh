@@ -1183,17 +1183,23 @@ servers = {0x2D6CA2, 0x3E8E5E, 0xB5651D, 0x7B4FA0, 0xA23B5A, 0x2A8A8A, 0x8A7A2A,
 def boxes(img): return [px(img, x, y) for x in range(250, 1004, 2) for y in range(244, 584, 4)
                         if px(img, x, y) in servers]
 assert len(set(boxes(g8))) >= 2, "servers' boxes in the lanes"
-# the step clicked: the gap between its mark and the next, measured on
-# the marks' row (the servers' boxes once stood for it, and a long call,
-# an agent waiting for a person's answer at approvalsd, outweighed them:
-# JOURNAL 2026-12-05)
-def mark_xs(img):
-    xs = [x for x in range(220, 1004) if px(img, x, 230) == 0xF29B38]
-    return [x for i, x in enumerate(xs) if i == 0 or x - xs[i - 1] > 1]
-def first_step(img):
-    m = mark_xs(img)
-    return m[1] - m[0] if len(m) >= 2 else 0
-assert first_step(g10) > 10 * max(1, first_step(g8)), "a mark clicked: its step, wider"
+# the step clicked, from its mark to the next, fills the timeline: both
+# marks read on their row, each a line 2 pixels wide. Not compared with
+# the step's width before the click: a model call of 10 ms in a recording
+# of 4 s has its two marks on the same pixels there, a thicker line, and
+# the gap to the third was taken for it (mynos-jrso; before, the servers'
+# boxes stood for the step: JOURNAL 2026-12-05)
+def marks(img):      # (first pixel, width) of each orange line
+    out = []
+    for x in range(220, 1004):
+        if px(img, x, 230) == 0xF29B38:
+            if out and x == out[-1][0] + out[-1][1]: out[-1][1] += 1
+            else: out.append([x, 1])
+    return out
+m8, m10 = marks(g8), marks(g10)
+assert m10 != m8, "a mark clicked: the timeline as it was"
+assert len(m10) >= 2 and m10[0][1] == 2 and m10[1][0] - m10[0][0] > 600, \
+    "a mark clicked: its step fills the timeline: %s, before %s" % (m10, m8)
 assert px(g9, 300, 233) == 0x2D6CA2, "a call selected in the list"
 assert sum(1 for x in range(98, 900) if px(g9, x, 606) == 0x1A2228) > 20, "its details"
 # the System window (content at 20,64): its layers, live
@@ -1378,7 +1384,8 @@ sec_ipc_pair() {
 # turn partly green, and sees go when B's program ends. Lines
 # "ipcwin: ..." (tests/ipc/wintest.ml). Then the agents of both machines
 # given the same task in three ways, recorded together and measured
-# (mynos-hhmr.14): lines "ipcagents: ..."
+# (mynos-hhmr.14): lines "ipcagents: ..."; before them, the first call on
+# A's new link to B, before its key proof (mynos-yk1a): "ipcproof: ..."
 nt=$(ls -t tmp/packages/packages/nettools-*.tar 2>/dev/null | head -1)
 if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
        && [ -f tests/fat/fat16.img ]; then
@@ -1503,6 +1510,10 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     # (A's link to B is its own: to B's sshd)
     start_on b '/disk/nettools.byte sshd &\n' 'sshd: listening'
     tk a '/disk/nettools.byte ipc import b board\n'; upto a 30 '^b/board$'
+    # the first call on a new link (A's to B, opened by this call) passes,
+    # though A's key proof comes after it: B's board is for A only
+    # (mynos-yk1a). Lines "ipcproof: ..."
+    tk a 'board.byte -s b/board; echo board-once\n'; upto a 60 '^board-once'
     bench() {   # FILE WAY [TASK]: B gives the task, recorded with A, measured
         tk b "trace -m a -o /disk/$1.trace agentbench.byte -m here,a $2 ${3:-[read_file] /disk/ipc/name}\\n"
         upto b 240 "^recording: /disk/$1\\.trace"
@@ -1561,6 +1572,8 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     tr -d '\r' < "$tmp/logipc-b" |
         grep -aoE '^(agentbench: |== measures|tasks: |between the machines: |balance: |[ab]: [0-9]+ task|task [0-9]+ on |recording: /disk/[dcnofg]\.trace).*' |
         sed 's/^/ipcagents: /' >> "$part"
+    tr -d '\r' < "$tmp/logipc-a" | grep -aoE '^(board: .*|the board is empty)' | head -1 |
+        sed 's/^/ipcproof: /' >> "$part"
     cat "$tmp/logipc-b" "$tmp/logipc-a" | tr -d '\r' | grep -ao 'wintest: .*' |
         sed 's/^wintest:/ipcwin:/' >> "$part"
     { grep -aq 'ipcpair: done' "$part" && grep -aq 'ipcwin: ok gone' "$part"; } ||
@@ -2139,7 +2152,8 @@ s7_packages() {
     waitfor "pkg: windtree 1.0 installed" 180
     shcmd 'which windtree; windtree; echo windtree-$?; pkg list -i' 30
     shcmd 'pkg remove 2048; ls /disk/bin' 20
-    # a native package (doc/decisions/binary-packages.md): from index-2.json,
+    # a native package (doc/decisions/binary-packages.md): from its
+    # generation's index (index-1.0.json),
     # its archive for this processor fetched through two redirects (as
     # GitHub's release assets answer), gzip, its command, its configuration
     # copied where it looks, its service started
@@ -2148,6 +2162,22 @@ s7_packages() {
     # next command lost its first letter)
     waitfor "services: pkghello" 60
     shcmd 'cat /tmp/pkghello.svc /disk/pkg/services/pkghello.rc' 20
+    # packages this MyNOS cannot run (mynos-dlno): one for a newer MyNOS,
+    # one of native programs of an older one: refused, nothing downloaded
+    shcmd 'pkg install pkgnewer; echo newer-$?; pkg install pkgolder; echo older-$?' 20
+    # a system upgraded to one that does not run the native programs
+    # installed (pkg98.byte: pkg as that MyNOS's, its repository in 98/):
+    # pkg says so, and upgrade installs pkghello's same version, built for
+    # it; windtree, as if pkg optimize had made it native before, goes back
+    # to its bytecode (no native compiler here)
+    shcmd "fetch -o /tmp/pkg98.byte http://10.0.2.2:$files_port/98/pkg98.byte; echo native >> /disk/pkg/windtree/installed" 20
+    shcmd "MYNOS_PKG_URL=http://10.0.2.2:$files_port/98; /tmp/pkg98.byte list -i" 20
+    tools/type-keys.py "$mon7" '/tmp/pkg98.byte upgrade; echo upgraded-$?\n'
+    waitfor "upgraded-0" 60
+    shcmd '/tmp/pkg98.byte upgrade; which windtree; pkg list -i' 30
+    # ... and back: this pkg finds the other generation's index on /disk,
+    # reads its own, and installs its own pkghello again
+    shcmd "MYNOS_PKG_URL=http://10.0.2.2:$files_port; pkg install pkghello; pkg list -i; pkghello" 30
     # a package that needs a service's (doc/decisions/package-services.md):
     # the service installed first and started, by init; the install script
     # restarts it; killed, it comes back; needed, it is not removed; the
@@ -2514,6 +2544,17 @@ if [ -f system/ramdisk.dsk ]; then
     expect "category: System"                          # ... its category
     expect "start /disk/pkg/pkghello/bin/pkghello --service"
     reject "pkghello: unexpected argument"             # #!!: no script path
+    expect "pkg: pkgnewer 1.0 needs MyNOS 99.1.2 or later (this is "   # a newer MyNOS's
+    expect "newer-1"
+    reject "pkg: pkgnewer needs pkgsvc"                # nothing installed for it
+    expect "pkg: pkgolder 1.0 is native code for MyNOS 0.9, which MyNOS"   # an older one's
+    expect "older-1"
+    expect "; for MyNOS 98.0, does not run here: pkg upgrade"   # list -i, back here
+    expect ", does not run here: pkg upgrade"
+    expect "/98/index-98.0.json)"   # the generation's index
+    expect "pkg: windtree: its bytecode again"         # optimized before the upgrade
+    expect "pkg: windtree: not native this time (no native compiler here"
+    expect "pkg: every installed package is the index's"   # upgraded: nothing left to do
     expect "pkg: pkguser needs pkgsvc"                 # a service, needed...
     expect "pkg: pkgsvc: service pkgsvc started (and at each boot)"
     expect "pkguser: installing pkguser 1.0 in /disk/pkg/pkguser (before: )"
@@ -2775,6 +2816,7 @@ PY
     fi
     expect "ipctrace: /disk/m.json: open it in ui.perfetto.dev" # for Perfetto
     expect "ipctrace: == a: "                          # trace calls: A's part, placed
+    expect "ipcproof: the board is empty"              # a new link's first call, before its proof
     # the same task in three ways, measured (mynos-hhmr.14), and a model
     # that coordinates (mynos-hhmr.15)
     expect "ipcagents: agentbench: delegate, 4 parts"
@@ -2801,8 +2843,11 @@ PY
         "ipcagents: delegation gives a fallen machine's parts to another"
     okif "$(bench_line model 1 '1 done, 0 failed')" \
         "ipcagents: a model hands parts on without waiting, then has their results"
-    okif "$([ -n "$(bench_line model 1 '^ipcagents: a: 2 task')" ] &&
-            bench_line model 1 '== measures: ' | awk '{ if ($4 + 0 < 12) print "y" }')" \
+    # (at once: on each machine its two parts overlap, busy for less than
+    # 3/4 of their sum; not the whole time, which the suite's load stretches)
+    okif "$(bench_line model 1 '^ipcagents: a: 2 task' |
+            sed -E 's/.* ([0-9.]+) s of tasks.* busy ([0-9.]+) s.*/\1 \2/' |
+            awk '{ if ($2 + 0 < 0.75 * $1) print "y" }')" \
         "ipcagents: the model's parts ran at once, two on each machine"
     expect "ipcwin: ok peek refused"                   # display exported for windows only
     expect "ipcwin: ok window"                         # B's window, on A's screen
