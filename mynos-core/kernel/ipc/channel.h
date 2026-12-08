@@ -61,6 +61,7 @@ int32_t allocChannel(pid_t p1, pid_t p2);
 channel_t * getChannel(uint32_t c);
 unichannel_t * getMyWriteChannel(uint32_t c);
 unichannel_t * getMyReadChannel(uint32_t c);
+int isReadEnd(uint32_t c, unichannel_t * uc);
 int32_t insertMsgIntoChannel(unichannel_t * channel, msg_t * msg);
 msg_t * nextMsg(unichannel_t * channel);
 int32_t __OS_ipc_freeChannel(int32_t c);

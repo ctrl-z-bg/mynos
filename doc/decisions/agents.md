@@ -323,10 +323,15 @@ machine by name. Agents talking to agents is one more typed service.
   the net service's, the packages', `Agents.tools`, `Board.tools`).
   With a real model that context, not the ways' messages, is the cost:
   mynos-xz8z (a part gets a short prompt and only the tools it needs;
-  llmd counts cached tokens apart, since it adds cache reads, a tenth
-  of the price, to the tokens in). On one machine the board runs the
-  parts one after another (a worker waits a second for each task it
-  runs). llmd said 0 spent: the profile has no prices yet.
+  llmd counts and prices cached tokens apart). Cached tokens have
+  their own prices, which differ by model: a read is 0.05 of the
+  price in on Opus 5.5 (0.1 on most models, 0.025 on Fable 5.2), a
+  write 1.25 (a 5-minute entry, llmd's); llmd adds both to the tokens
+  in, priced as such. And an entry can be read only once the answer
+  that wrote it has begun: four parts sent at once with the same
+  prefix all write it, and none reads. On one machine the board runs
+  the parts one after another (a worker waits a second for each task
+  it runs). llmd said 0 spent: the profile has no prices yet.
 - Measures still to take: a model's quality on real tasks, and how it
   chooses among the ways; more than two machines; a machine that falls
   whole.

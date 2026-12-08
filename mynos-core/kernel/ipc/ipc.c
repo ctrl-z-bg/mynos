@@ -177,6 +177,13 @@ int32_t __OS_ipc_recv(int32_t c, mynos_msg_t * mmsg,
 
     privP();
 
+    /* the channel freed while it waited (another thread of the process
+       closed this end, then the other side its own, which woke it): rc is
+       no longer ours, its block may be anything's by now. UNLOCK_CHANNEL's
+       0 was written there: in the middle of another channel, or of a
+       region of some process's memory (mynos-85zk.2.5) */
+    if (!isReadEnd(c, rc)) return MYNOS_ERR_BROKEN;
+
     /* the timer woke it (no sender did: a sender sets sem to -1), so
        nothing came: no longer waiting. Else a sender took it off the
        timer queue already */
