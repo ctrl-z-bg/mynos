@@ -311,10 +311,19 @@ static int pifb_mode(void)
 }
 
 static void pifb_off(void) { mynos_piScreen(1, 0, 0, NULL); }
+
+/* the firmware's "blank screen" (tag 0x40002): the HDMI output too, if
+   config.txt says hdmi_blanking=1; refused, the picture is black */
+static void pifb_blank(int on)
+{
+  unsigned int b[7] = { sizeof b, 0, 0x40002, 4, 0, on ? 1 : 0, 0 };
+  mynos_piFirmware(b, sizeof b);
+}
 #else
 static int pifb_present(void) { return 0; }
 static int pifb_mode(void) { return -1; }
 static void pifb_off(void) { }
+static void pifb_blank(int on) { (void)on; }
 static unsigned int * pifb_map;
 #endif
 
@@ -528,6 +537,21 @@ static long now_ms(void)
   struct timespec t;
   clock_gettime(CLOCK_MONOTONIC, &t);
   return t.tv_sec * 1000L + t.tv_nsec / 1000000L;
+}
+
+/* nobody at the keyboard or the mouse (wait_idle, mynos-o31g): when the
+   last one touched them, in seconds (milliseconds wrap on i386 after 24
+   days); one program waits, for idle_for seconds. The screen off
+   (screen_off): the picture is composed, for the viewers, not shown */
+static long last_input = 0;
+static int idle_waiter = -1, idle_for = 0;
+static int screen_dark = 0;
+
+static long now_s(void)
+{
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return t.tv_sec;
 }
 
 static struct window * find(int id)
@@ -1280,10 +1304,31 @@ static void compose(int x0, int y0, int x1, int y1)
   if (net_open) draw_net();
   draw_pointer();
   }
-  for (y = y0; y < y1; y++)
-    memcpy(fb + y * W + x0, back + y * W + x0, (x1 - x0) * 4);
-  if (vgpu) vgpu_flush(x0, y0, x1, y1);
+  if (!screen_dark) {
+    for (y = y0; y < y1; y++)
+      memcpy(fb + y * W + x0, back + y * W + x0, (x1 - x0) * 4);
+    if (vgpu) vgpu_flush(x0, y0, x1, y1);
+  }
   viewers_damage(x0, y0, x1, y1);
+}
+
+static void set_dark(int on)
+{
+  if (!active || on == screen_dark) return;
+  screen_dark = on;
+  if (on) {
+    memset(fb, 0, (size_t)W * H * 4);
+    if (vgpu) vgpu_flush(0, 0, W, H);
+  }
+  if (pifb) pifb_blank(on);
+  if (!on) compose(0, 0, W, H);
+}
+
+/* a key, the pointer or the wheel: somebody is there */
+static void input_seen(void)
+{
+  last_input = now_s();
+  if (screen_dark) set_dark(0);
 }
 
 static void compose_window(struct window * w)
@@ -1524,6 +1569,7 @@ static void set_zoom(struct window * w, int k);
 static int deliver_key(const unsigned char * k, int len)
 {
   struct event e;
+  input_seen();
   /* Ctrl-Alt-End (consoled's, a terminal's ESC [ 1 ; 7 F): the session
      ends, as the menu's last item (a screen without a mouse: a
      Raspberry Pi's, for now) */
@@ -1697,11 +1743,26 @@ static void start_session(int w, int h)
   if (px > W - 1) px = W - 1;            /* the pointer stays where it was, */
   if (py > H - 1) py = H - 1;            /* on the screen */
   active = 1;
+  screen_dark = 0;
+  last_input = now_s();
   menu_open = 0;
   compose(0, 0, W, H);
   viewers_all();
   keys_running = 1;
   pthread_create(&t, NULL, keys_thread, NULL);
+}
+
+/* wait_idle's answer: 1 nobody there for so long; 0 the session ended,
+   or another program waits instead */
+static void idle_answer(int idle)
+{
+  wire_writer o;
+  if (idle_waiter < 0) return;
+  wire_writer_init(&o);
+  wire_reply_ok(&o);
+  wire_put_bool(&o, idle);
+  send_reply(idle_waiter, &o);
+  idle_waiter = -1;
 }
 
 static void end_session(void)
@@ -1710,6 +1771,8 @@ static void end_session(void)
   if (!active) return;
   for (i = 0; i < MAXWIN; i++) if (win[i].used) remove_window(i);
   fullscreen = -1;
+  if (screen_dark) set_dark(0);
+  idle_answer(0);
   active = 0;
   viewers_all();
   if (vgpu) vgpu_off(); else if (pifb) pifb_off(); else mode_text();
@@ -1796,6 +1859,7 @@ static void volume_at(int y)
 static void pointer_to(int x, int y, int buttons)
 {
   int ox = px, oy = py, changed = buttons ^ pbuttons, slot;
+  if (active && (x != px || y != py || changed)) input_seen();
   if (x < 0) x = 0;
   if (y < 0) y = 0;
   if (x > W - 1) x = W - 1;
@@ -1986,6 +2050,7 @@ static void wheel(int dz)
 {
   int slot;
   if (!active || dz == 0) return;
+  input_seen();
   if (volume_level >= 0 && ((py < TOP && px >= VOL_X && px < VOL_X + VOL_W) ||
       (volume_open && px >= VP_X && px < VP_X + VP_W && py < TOP + VP_H))) {
     int v = volume_level - 5 * dz, got;
@@ -2420,6 +2485,9 @@ static void * timer_thread(void * arg)
 	w->waiting = -1;
       }
     }
+    /* a window with the whole screen (a video, a game) is looked at */
+    if (fullscreen >= 0) last_input = now_s();
+    else if (idle_waiter >= 0 && now_s() - last_input >= idle_for) idle_answer(1);
     for (i = 0; i < MAXVIEW; i++)                  /* the viewers' changes: none in time */
       if (views[i].used && views[i].waiting >= 0 && views[i].deadline && now >= views[i].deadline)
         reply_changes(&views[i]);
@@ -2550,6 +2618,13 @@ static const wire_request_doc requests[] = {
     "pixels, 0xRRGGBB, row after row; shown at once." },
   { 0, "resize_copy", "(window:I,width:I,height:I)", "U",
     "An attach_copy window's new size: its pixels white again, to put." },
+  { 0, "wait_idle", "seconds:I", "B",
+    "Wait until no key was pressed and the pointer did not move for so many seconds (a "
+    "window with the whole screen counts as somebody there): true; false if the session "
+    "ended, or another program waits instead (one at a time). Waits." },
+  { 0, "screen_off", "U", "U",
+    "The screen off, until a key, the pointer or the wheel (which goes where it would "
+    "have gone)." },
 };
 
 static void describe(int ch)
@@ -3058,6 +3133,22 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     BAR_CHANGED();
     break;
   }
+  case 29: {                                       /* wait_idle */
+    int s = wire_get_int(&r);
+    END();
+    if (s < 1) { reply_error(ch, "wait_idle: from 1 second"); return; }
+    idle_answer(0);                      /* the one that waited before */
+    idle_waiter = ch;
+    idle_for = s;
+    if (!active) idle_answer(0);
+    break;
+  }
+  case 30:                                         /* screen_off */
+    END();
+    if (!active) { reply_error(ch, "no graphical session"); return; }
+    reply_unit(ch);
+    set_dark(1);
+    break;
   case 10: {                                       /* move */
     int wid = wire_get_int(&r), x = wire_get_int(&r), y = wire_get_int(&r);
     int ox, oy;

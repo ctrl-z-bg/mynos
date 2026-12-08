@@ -671,6 +671,8 @@ no graphical session: displayd logs it at boot and ends with code 0. Protocol **
 | 26 | `attach_copy` | `window:I` | `U`: pixels displayd keeps (white), not shared: a program of another machine |
 | 27 | `put` | `(window:I,tiles:L<((x:I,y:I),(width:I,height:I),pixels:S)>)` | `U`: an `attach_copy` window's rectangles, 32-bit pixels; shown at once |
 | 28 | `resize_copy` | `(window:I,width:I,height:I)` | `U`: an `attach_copy` window's new size, white again |
+| 29 | `wait_idle` | `seconds:I` | `B`: true once no key was pressed and the pointer did not move for so long (a full-screen window counts as somebody there); false if the session ended, or another program waits instead |
+| 30 | `screen_off` | `U` | `U`: the screen off, until a key, the pointer or the wheel |
 
 - *Pixels are shared, not sent.* After `attach` the same connection
   carries one more message, sent with `MYNOS_IPC_SHARED`: the window's

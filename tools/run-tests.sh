@@ -61,7 +61,7 @@ logs=$tmp/logs logn=$tmp/logn
 # files, monitor sockets and host ports); within a lane, one after the
 # other. Each lane appends its logs to its own part of the log, and writes
 # the results the checks need to a file; the checks run once all are done.
-results="virtio_disk virtio_net virtio_gui raspi_disk raspi_fb raspi_gui raspi_text raspi_off raspi4_disk raspi4_off usb_gui disk_reads files_ok net_fetched disk_written fat_checks nocom2 rebooted reboots_ok jobs_ok script_ok gui_ok powered_off gui_hangup pkgwin_ok history_saved kilo_saved edit_saved sh_saved trace_calls trace_json agent_marks serial_same_sh httpd_private httpd_upload httpd_approvals sound_ok edit_utf8 log_shown"
+results="virtio_disk virtio_net virtio_gui raspi_disk raspi_fb raspi_gui raspi_text raspi_off raspi4_disk raspi4_off usb_gui disk_reads files_ok net_fetched disk_written fat_checks nocom2 rebooted reboots_ok jobs_ok script_ok saver_ok gui_ok powered_off gui_hangup pkgwin_ok history_saved kilo_saved edit_saved sh_saved trace_calls trace_json agent_marks serial_same_sh httpd_private httpd_upload httpd_approvals sound_ok edit_utf8 log_shown"
 save_results() {
     for v in $results; do
         eval "x=\${$v:-}"            # only what the lane found: an empty
@@ -830,6 +830,84 @@ assert ticks(between("quit", "script")) and ticks(between("script", "script2")) 
 assert ticks(between("script2", "end")) and "\nscript-went-on" not in s, "a script ended"
 PY
     cat "$tmp/logj" >> "$part"
+fi
+}
+
+sec_saver() {
+# the screensaver (mynos-o31g): nobody there for 6 s, the Labyrinth; after
+# 21 s the screen off; the mouse brings the desktop back, and a key, which
+# does not reach the program below (cat gets the second line only); off:
+# nothing comes
+saver_ok=
+if [ -f gui/screensaver.byte ] && [ -f tests/fat/fat16.img ]; then
+    : > "$tmp/logsv"
+    cp tests/fat/fat16.img tests/fat/run-saver.img
+    DISK=tests/fat/run-saver.img MEM=256 POINTER=mouse tools/run-qemu.sh "$ocamlrun" \
+        services/registry/registry services/fs/memrofs/memrofsd \
+        system/ramdisk.dsk \
+        -- -machine vmport=off -display none -serial null -serial "file:$tmp/logsv" \
+           -monitor "unix:$tmp/mon-sv,server,nowait" &
+    qemu=$!
+    svk() { tools/type-keys.py "$tmp/mon-sv" "$1"; }
+    svm() { printf '%s\n' "$1" | socat - "UNIX-CONNECT:$tmp/mon-sv" >/dev/null; sleep 0.12; }
+    upto_sv() {
+        i=0
+        while [ $i -lt $((120 * slow)) ] && ! grep -aq -- "$1" "$tmp/logsv"; do
+            sleep 0.5; i=$((i + 1))
+        done
+    }
+    # the screen, until it is what $1 says (at most $2 seconds): desktop,
+    # labyrinth (its ground nearly everywhere, some thousands of other
+    # pixels), dark
+    saw=
+    see() {
+        i=0
+        while [ $i -lt $(($2 * slow)) ]; do
+            svm "screendump $tmp/sv.ppm"; sleep 0.3
+            if python3 - "$tmp/sv.ppm" "$1" 2>/dev/null <<'PY'
+import sys
+from collections import Counter
+d = open(sys.argv[1], "rb").read()
+parts = d.split(b"\n", 3)
+if parts[1] != b"1024 768": sys.exit(1)
+pix = parts[3]
+c = Counter(pix[i:i + 3] for i in range(0, len(pix), 21))
+n = sum(c.values())
+ground, black = c[bytes((4, 7, 11))] / n, c[bytes(3)] / n
+now = "dark" if black == 1 else "labyrinth" if 0.5 < ground < 0.99 else "desktop" if ground + black < 0.5 else "?"
+sys.exit(0 if now == sys.argv[2] else 1)
+PY
+            then saw="$saw $1"; return 0; fi
+            sleep 0.5; i=$((i + 1))
+        done
+        saw="$saw no-$1"
+    }
+    upto_sv 'MyNOS sh. help'; sleep 2
+    svk 'screensaver 3 2; echo sv-$?\n'; upto_sv '^sv-2'
+    svk 'screensaver 0.1 0.35\n'; upto_sv 'the screen off after 0.35'; sleep 1
+    svk 'gui\n'
+    see desktop 20; see labyrinth 20; see dark 40
+    svm 'mouse_move 5 5'; see desktop 5
+    # a terminal (the menu's first item), cat in it
+    svm 'mouse_move -300 -300'; svm 'mouse_move -300 -300'; svm 'mouse_move 20 10'
+    svm 'mouse_button 1'; svm 'mouse_button 0'; sleep 1
+    svm 'mouse_move 20 29'; svm 'mouse_button 1'; svm 'mouse_button 0'
+    # (while it opens, the pointer moves: after 6 s still, the Labyrinth
+    # took the first letters typed)
+    i=0; while [ $i -lt $((3 * slow)) ]; do sleep 1; svm 'mouse_move 1 0'; i=$((i + 1)); done
+    svk 'cat > /tmp/sv.txt\n'
+    see labyrinth 20; sleep 1; svk 'x'; see desktop 5
+    svk 'typed\n'; sleep 1; svk '^D'; sleep 1
+    svk 'screensaver off\n'; sleep $((10 * slow)); see desktop 1
+    svm 'sendkey ctrl-alt-end'; upto_sv 'the graphical session ended'; sleep 1
+    svk 'echo sv-[$(cat /tmp/sv.txt)]\n'; upto_sv '^sv-\['
+    svm quit || true
+    wait $qemu || true
+    rm -f tests/fat/run-saver.img
+    if [ "$saw" = " desktop labyrinth dark desktop labyrinth desktop desktop" ] &&
+       tr -d '\r' < "$tmp/logsv" | grep -aq '^sv-\[typed\]'; then saver_ok=yes
+    else echo "screensaver: saw$saw" >> "$part"; fi
+    cat "$tmp/logsv" >> "$part"
 fi
 }
 
@@ -2166,6 +2244,10 @@ s7_packages() {
     # ... and back: this pkg finds the other generation's index on /disk,
     # reads its own, and installs its own pkghello again
     shcmd "MYNOS_PKG_URL=http://10.0.2.2:$files_port; pkg install pkghello; pkg list -i; pkghello" 30
+    # an installed version later than the index's (mynos-g7ft): pkg upgrade
+    # leaves it, and says so; pkg install, asked by name, puts the index's
+    shcmd 'F=/disk/pkg/pkghello/installed; echo 1.10 > $F; echo native >> $F; echo x >> $F; pkg upgrade; pkg list -i' 30
+    shcmd 'pkg install pkghello; pkg list -i' 30
     # a package that needs a service's (doc/decisions/package-services.md):
     # the service installed first and started, by init; the install script
     # restarts it; killed, it comes back; needed, it is not removed; the
@@ -2346,7 +2428,7 @@ for lane in ${LANES:-$lanes_all}; do
             b) timed sec_mlib; timed sec_files; timed sec_libs; timed sec_ariadne; timed sec_stress; timed sec_spawn; timed sec_console; timed sec_ipc ;;
             c) timed sec_nocom2; timed sec_reboots; timed sec_jobs; timed sec_script; timed sec_virtio; timed sec_emu; timed sec_viewer; timed sec_vnc ;;
             d) timed sec_gui ;;
-            i) timed sec_gui2 ;;
+            i) timed sec_gui2; timed sec_saver ;;
             e) timed sec_net; timed sec_seventh_a ;;
             f) timed sec_seventh_b ;;
             g) timed sec_seventh_c ;;
@@ -2571,6 +2653,8 @@ if [ -f system/ramdisk.dsk ]; then
     expect "pkg: windtree: its bytecode again"         # optimized before the upgrade
     expect "pkg: windtree: not native this time (no native compiler here"
     expect "pkg: every installed package is the index's"   # upgraded: nothing left to do
+    expect "pkg: pkghello: 1.10 stays: the index has 1.0, an older one"
+    expect "pkghello   1.10     native (the index has 1.0)"
     expect "pkg: pkguser needs pkgsvc"                 # a service, needed...
     expect "pkg: pkgsvc: service pkgsvc started (and at each boot)"
     expect "pkguser: installing pkguser 1.0 in /disk/pkg/pkguser (before: )"
@@ -2953,6 +3037,11 @@ PY
         echo "ok    shutdown -r twice, reboot: four boots reach the shell"
     else
         echo "FAIL  shutdown -r twice, reboot: four boots reach the shell"; fail=1
+    fi
+    if [ -n "$saver_ok" ]; then
+        echo "ok    screensaver: the Labyrinth, the screen off, back with the mouse or a key"
+    else
+        echo "FAIL  screensaver: the Labyrinth, the screen off, back with the mouse or a key"; fail=1
     fi
     if [ -n "$jobs_ok" ]; then
         echo "ok    sh: Ctrl-Z, fg, bg, Ctrl-C: a program, the toplevel, a script"

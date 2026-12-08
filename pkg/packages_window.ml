@@ -233,6 +233,8 @@ let details ui st x =
       | Some (v, _), Some { refused = None; _ } when List.mem_assoc name st.outdated ->
         Printf.sprintf "%s, for MyNOS %s: to install again" v (List.assoc name st.outdated), true
       | Some (v, how), Some { refused = Some _; _ } -> Printf.sprintf "%s (%s)" v how, false
+      | Some (v, how), Some e when compare_versions e.version v < 0 ->
+        Printf.sprintf "%s (%s), later than the index's %s" v how e.version, false
       | Some (v, how), Some e when v <> e.version ->
         Printf.sprintf "%s (%s); the index has %s" v how e.version, true
       | Some (v, how), _ -> Printf.sprintf "%s (%s)" v how, false in
@@ -306,7 +308,7 @@ let () =
               let mark = match List.assoc_opt name st.installed, e with
                 | None, _ -> ""
                 | Some _, Some { refused = None; _ } when List.mem_assoc name st.outdated -> "newer"
-                | Some (v, _), Some { refused = None; version; _ } when v <> version -> "newer"
+                | Some (v, _), Some { refused = None; version; _ } when compare_versions version v > 0 -> "newer"
                 | Some _, _ -> "installed" in
               Gui.label ~colour:(if name = st.selected then 0xD8E6F2 else Gui.muted) ui
                 (side - 16 - Gfx.char_w * String.length mark - 6) (y + 3) mark)

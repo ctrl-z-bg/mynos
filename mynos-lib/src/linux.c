@@ -46,7 +46,7 @@
    tools/pkg-build-native.sh looks for in each native package's programs;
    pkg/pkgdb.ml's, tools/pkg-generation.sh. Named by the link's -u, it is in
    every program, whatever --gc-sections and strip take away) */
-const char __mynos_linux_calls[] = "MyNOS native generation 1.1";
+const char __mynos_linux_calls[] = "MyNOS native generation 2.0";
 
 /* ---- sysinfo: the memory, the processes, the time since boot ---- */
 

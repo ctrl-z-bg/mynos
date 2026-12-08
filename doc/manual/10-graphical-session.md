@@ -599,3 +599,28 @@ running? vncd waits for the session before it answers.
 `shutdown` and `reboot` (chapter 13) do the same from the shell:
 `init` ends the session first, then turns the machine off or restarts
 it.
+
+## 10.18 When nobody is there: the Labyrinth
+
+After 10 minutes without a key or the mouse, the screen goes dark and a
+labyrinth builds itself around the Minotaur. Ariadne's thread comes in
+from the edge, tries the corridors, winds back from the dead ends, and
+finds him. Then all crumbles, and another labyrinth begins, never the
+same. After 20 minutes the screen goes off.
+
+![Figure 10-8. The Labyrinth](../screenshots/screensaver.png)
+
+*Figure 10-8. The Labyrinth, and Ariadne's thread.*
+
+Any key or the mouse brings the session back as it was; that key is not
+typed in your window. While a window has the whole screen (a video, a
+game), neither comes.
+
+```
+mynos:/$ screensaver 5 15      the Labyrinth after 5 minutes, off after 15
+mynos:/$ screensaver off       neither
+mynos:/$ screensaver           the Labyrinth, now
+```
+
+It is for the graphical session only: the text console stays on. Nothing
+is locked: whoever moves the mouse has the session.

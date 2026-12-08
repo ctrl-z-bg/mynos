@@ -49,6 +49,8 @@ type _ request =
   | Attach_copy : int -> unit request
   | Put : int * ((int * int) * (int * int) * string) list -> unit request
   | Resize_copy : int * int * int -> unit request
+  | Wait_idle : int -> bool request
+  | Screen_off : unit request
 
 let window_f = Wire.(field "window" int)
 let size_codec = Wire.(pair (field "width" int) (field "height" int))
@@ -199,7 +201,16 @@ module Protocol = struct
         put_args Wire.unit;
       request 28 "resize_copy"
         "An attach_copy window's new size: its pixels white again, to put."
-        resize_args Wire.unit ]
+        resize_args Wire.unit;
+      request 29 "wait_idle"
+        "Wait until no key was pressed and the pointer did not move for so many seconds (a \
+         window with the whole screen counts as somebody there): true; false if the session \
+         ended, or another program waits instead (one at a time). Waits."
+        Wire.(field "seconds" int) Wire.bool;
+      request 30 "screen_off"
+        "The screen off, until a key, the pointer or the wheel (which goes where it would \
+         have gone)."
+        Wire.unit Wire.unit ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -236,6 +247,8 @@ module Protocol = struct
     | Attach_copy i -> case 26; Wire.write w window_f i
     | Put (i, l) -> case 27; Wire.write w put_args (i, l)
     | Resize_copy (i, x, y) -> case 28; Wire.write w resize_args (i, x, y)
+    | Wait_idle s -> case 29; Wire.write w Wire.(field "seconds" int) s
+    | Screen_off -> case 30
 
   let read_request r =
     match Wire.read r Wire.int with
@@ -270,6 +283,8 @@ module Protocol = struct
     | 26 -> Request (Attach_copy (Wire.read r window_f))
     | 27 -> let i, l = Wire.read r put_args in Request (Put (i, l))
     | 28 -> let i, x, y = Wire.read r resize_args in Request (Resize_copy (i, x, y))
+    | 29 -> Request (Wait_idle (Wire.read r Wire.(field "seconds" int)))
+    | 30 -> Request Screen_off
     | n -> raise (Wire.Error (Printf.sprintf "display: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -302,6 +317,8 @@ module Protocol = struct
     | Attach_copy _ -> Wire.unit
     | Put _ -> Wire.unit
     | Resize_copy _ -> Wire.unit
+    | Wait_idle _ -> Wire.bool
+    | Screen_off -> Wire.unit
 end
 
 module I = Ipc.Make (Protocol)
