@@ -579,16 +579,17 @@ static void private_keys(const v8::FunctionCallbackInfo<Value> & a)
   v8::Isolate * iso = a.GetIsolate();
   Local<v8::Context> cx = iso->GetCurrentContext();
   Runtime * rs = current(iso)->rs;
-  Local<v8::Array> r = v8::Array::New(iso);
-  uint32_t n = 0;
+  v8::LocalVector<Value> r(iso);
   if (a.Length() >= 1 && a[0]->IsObject()) {
     Local<v8::Object> o = a[0].As<v8::Object>();
     for (auto & p : rs->pnames) {
       Local<v8::Symbol> s = p.second.Get(iso);
-      if (o->HasOwnProperty(cx, s).FromMaybe(false)) (void)r->Set(cx, n++, s);
+      if (o->HasOwnProperty(cx, s).FromMaybe(false)) r.push_back(s);
     }
   }
-  a.GetReturnValue().Set(r);
+  /* (arrays are made whole, here and below: Set calls a setter a page put
+     on Object.prototype) */
+  a.GetReturnValue().Set(v8::Array::New(iso, r.data(), r.size()));
 }
 
 /* ---- __htmlDDA(obj): an object with [[IsHTMLDDA]] (typeof "undefined",
@@ -813,9 +814,9 @@ static void objects_call(const v8::FunctionCallbackInfo<Value> & a, const char *
     throw_error(iso, e.c_str());
     return;
   }
-  Local<v8::Array> res = v8::Array::New(iso, 2), rn = v8::Array::New(iso), rb = v8::Array::New(iso);
+  v8::LocalVector<Value> rn(iso), rb(iso);
   nn = (uint32_t)wire_get_int(&r);
-  for (uint32_t i = 0; i < nn && !r.error; i++) (void)rn->Set(cx, i, v8::Number::New(iso, wire_get_float(&r)));
+  for (uint32_t i = 0; i < nn && !r.error; i++) rn.push_back(v8::Number::New(iso, wire_get_float(&r)));
   nb = (uint32_t)wire_get_int(&r);
   for (uint32_t i = 0; i < nb && !r.error; i++) {
     unsigned int n;
@@ -823,12 +824,11 @@ static void objects_call(const v8::FunctionCallbackInfo<Value> & a, const char *
     if (r.error) break;
     Local<v8::ArrayBuffer> ab = v8::ArrayBuffer::New(iso, n);
     memcpy(ab->Data(), b, n);
-    (void)rb->Set(cx, i, ab);
+    rb.push_back(ab);
   }
   mynos_freeMsg(&msg);
-  (void)res->Set(cx, 0, rn);
-  (void)res->Set(cx, 1, rb);
-  a.GetReturnValue().Set(res);
+  Local<Value> res[2] = { v8::Array::New(iso, rn.data(), rn.size()), v8::Array::New(iso, rb.data(), rb.size()) };
+  a.GetReturnValue().Set(v8::Array::New(iso, res, 2));
 }
 static void audio_call(const v8::FunctionCallbackInfo<Value> & a) { objects_call(a, "webaudio/1"); }
 static void mse_call(const v8::FunctionCallbackInfo<Value> & a) { objects_call(a, "mse/1"); }
@@ -838,7 +838,6 @@ static void mse_call(const v8::FunctionCallbackInfo<Value> & a) { objects_call(a
 static void dom_reply(v8::Isolate * iso, const v8::FunctionCallbackInfo<Value> & a, const char * bytes,
                       unsigned int size, mynos_msg_t * msg)
 {
-  Local<v8::Context> cx = iso->GetCurrentContext();
   wire_reader r;
   wire_reader_init(&r, bytes, size);
   if (wire_get_int(&r) != 0) {
@@ -850,15 +849,21 @@ static void dom_reply(v8::Isolate * iso, const v8::FunctionCallbackInfo<Value> &
     return;
   }
   long long count = wire_get_int(&r);
-  Local<v8::Array> arr = v8::Array::New(iso, count > 0 && count < 1000000 ? (int)count : 0);
+  /* (most replies have a few strings: no memory asked for them) */
+  Local<Value> few[8];
+  v8::LocalVector<Value> many(iso);
+  size_t got = 0;
+  if (count > 8 && count < 1000000) many.reserve((size_t)count);
   for (long long k = 0; k < count && !r.error; k++) {
     unsigned int n;
     const char * s = wire_get_string(&r, &n);
     if (r.error) break;
-    (void)arr->Set(cx, (uint32_t)k, str(iso, s, (int)n));
+    if (count <= 8) few[got] = str(iso, s, (int)n);
+    else many.push_back(str(iso, s, (int)n));
+    got++;
   }
   if (msg) mynos_freeMsg(&msg);
-  a.GetReturnValue().Set(arr);
+  a.GetReturnValue().Set(v8::Array::New(iso, count <= 8 ? few : many.data(), got));
 }
 
 static void dom_call_(const v8::FunctionCallbackInfo<Value> & a)
@@ -1548,12 +1553,24 @@ static void tasks_run(void)
 
 /* at the end of a run, its microtasks done: the callbacks of the registries
    whose objects were collected, each task's then its microtasks (HTML) */
+static void registry_error(Local<v8::Message>, Local<Value> error)
+{
+  v8::Isolate * iso = v8::Isolate::GetCurrent();
+  Local<v8::Context> cx = iso->GetCurrentContext();
+  Local<Value> hook = get_private(cx, current(iso)->rs, cx->Global(), "__reportError");
+  v8::TryCatch tc(iso);
+  if (hook->IsFunction()) (void)hook.As<v8::Function>()->Call(cx, cx->Global(), 1, &error);
+}
+
 static void registries_clean(v8::Isolate * iso)
 {
+  if (!registries_dirty(iso)) return;
+  iso->AddMessageListener(registry_error);
   for (int n = 0; n < 1000 && registries_dirty(iso) && !iso->IsExecutionTerminating(); n++) {
     if (!v8::platform::PumpMessageLoop(platform.get(), iso)) break;
     iso->PerformMicrotaskCheckpoint();
   }
+  iso->RemoveMessageListeners(registry_error);
 }
 
 /* a run: [code] evaluated, or the context's entry called; its jobs, its

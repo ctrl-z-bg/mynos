@@ -110,7 +110,7 @@ JSValue JS_NewArray(JSContext * cx) { return cx->add(v8::Array::New(cx->iso)); }
 int JS_SetPropertyUint32(JSContext * cx, JSValueConst a, uint32_t i, JSValue v)
 {
   if (v.kind == JSV_EXCEPTION) return -1;
-  return cx->get(a).As<v8::Object>()->Set(cx->cx, i, cx->get(v)).FromMaybe(false) ? 1 : -1;
+  return cx->get(a).As<v8::Object>()->CreateDataProperty(cx->cx, i, cx->get(v)).FromMaybe(false) ? 1 : -1;
 }
 
 void webcrypto_v8(const v8::FunctionCallbackInfo<Value> & a)
