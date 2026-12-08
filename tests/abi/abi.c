@@ -959,6 +959,74 @@ static void thread_time_checks(void) {
         listed_main_ms >= ms_of(&a) && listed_main_ms <= ms_of(&b));
 }
 
+/* ---- a channel freed while a thread waits in recv on it (mynos-85zk.2.5):
+   another thread of its process closes that end, then the other side its
+   own, which wakes the thread and frees the channel. recv went on with the
+   freed block: it wrote in what had it by then (here a process's map of
+   its memory), or took a message that was another channel's ---- */
+#define FC_ROUNDS 150
+#define FC_PAGES 24
+static int fc_chan, fc_result;
+static void * fc_wait(void * arg) {
+  mynos_msg_t * m = NULL;
+  fc_result = mynos_recv(fc_chan, &m, 0, 0);
+  if (m) mynos_freeMsg(&m);
+  return arg;
+}
+static int fc_hear(int c) {
+  mynos_msg_t * m = NULL;
+  int r = mynos_recv(c, &m, 0, 0);
+  if (m) mynos_freeMsg(&m);
+  return r;
+}
+
+static void freed_channel_checks(void) {
+  int ctl = mynos_allocPort(), port = mynos_allocPort(), i, k, cc, broken = 0, st = -1;
+  pid_t child = fork();
+  if (child == 0) {
+    cc = mynos_connectToPort(ctl);
+    for (i = 0; i < FC_ROUNDS; i++) {
+      volatile char * p[FC_PAGES];
+      int c = mynos_connectToPort(port);
+      mynos_send(c, "x", 1, 0);
+      fc_hear(cc);                          /* (closed there, its thread waiting) */
+      mynos_freeChannel(c);
+      /* neighbours not alike: each takes a block of the kernel's */
+      for (k = 0; k < FC_PAGES; k++)
+        p[k] = mmap(NULL, 4096, k & 1 ? PROT_READ : PROT_READ | PROT_WRITE,
+                    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+      mynos_sleep(300);
+      for (k = 0; k < FC_PAGES; k++) {
+        if (p[k] == MAP_FAILED) _exit(2);
+        if (!(k & 1)) p[k][0] = k + 1;
+        if (p[k][0] != (k & 1 ? 0 : k + 1)) _exit(3);
+      }
+      for (k = 0; k < FC_PAGES; k++) if (munmap((void *)p[k], 4096) < 0) _exit(4);
+      mynos_send(cc, "x", 1, 0);
+    }
+    _exit(0);
+  }
+  cc = mynos_listenPort(ctl);
+  for (i = 0; i < FC_ROUNDS; i++) {
+    pthread_t t;
+    if ((fc_chan = mynos_listenPort(port)) < 0 || fc_hear(fc_chan) < 0) break;
+    fc_result = 1;
+    pthread_create(&t, NULL, fc_wait, NULL);
+    mynos_sleep(300);
+    mynos_freeChannel(fc_chan);
+    mynos_send(cc, "x", 1, 0);
+    pthread_join(t, NULL);
+    if (fc_result == MYNOS_ERR_BROKEN) broken++;
+    if (fc_hear(cc) < 0) break;
+  }
+  waitpid(child, &st, 0);
+  mynos_freeChannel(cc);
+  mynos_freePort(port);
+  mynos_freePort(ctl);
+  check("a channel freed while a thread waits on it: told, nothing else touched",
+        i == FC_ROUNDS && broken == FC_ROUNDS && st == 0);
+}
+
 int main(int argc, char ** argv) {
   long r;
   int sem;
@@ -1228,6 +1296,7 @@ int main(int argc, char ** argv) {
   }
 
   wait_checks();
+  freed_channel_checks();
   pager_checks();
   region_checks();
   protection_checks();

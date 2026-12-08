@@ -2349,3 +2349,29 @@ descriptors on it.
 end. Since yesterday it writes after each command (so that a pipe's reader
 sees it at once), and the two writers alternate. Any two programs could
 always have done it.
+
+---
+
+## 2026-12-08 — A thread woken on a channel that was no longer there
+
+**Symptom.** Lane h: nettools' ipcd killed by a memory fault, the other
+machine then waiting for ever. On `next`, a page of its own heap gone; on
+the branch regions, agentd killed too, and "kernel heap: block freed twice".
+
+**Diagnosis.** One thread waits in recv; another of its process closes that
+end of the channel; the other side closes its own, which wakes the thread
+and frees the channel, all in one call. The thread wakes and goes on with
+the pointer it had: it looks for a message there and writes "not locked".
+By then the block may be another channel: a message waiting in it would be
+taken, its address one of another process's memory, and freeing it would
+unmap that address here. Or, on regions, whose records had just grown to a
+channel's size, a process's map of its memory, and the 0 fell on the end of
+one of its regions.
+
+**Fix.** After the wait, recv looks for the channel again by its id (an id
+has a generation, so a freed one finds nothing) and answers BROKEN.
+tests/abi does those steps on purpose: on regions it failed every time.
+
+**Lesson.** What a pointer names may change in any wait, the kernel's own
+too: after one, start again from the id. The fault was years old; a change
+in the size of something else made it show.
