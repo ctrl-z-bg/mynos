@@ -56,6 +56,7 @@ extern "C" const char icusmdt78_dat[];
 #include "src/execution/frames-inl.h"
 #include "src/execution/isolate.h"
 #include "src/heap/factory.h"
+#include "src/heap/heap-inl.h"
 #include "src/objects/objects-inl.h"
 
 using v8::Local;
@@ -466,10 +467,14 @@ static long long gc_now(void)
   return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 static void gc_before(v8::Isolate *, v8::GCType, v8::GCCallbackFlags) { gc_began = gc_now(); }
-static void gc_after(v8::Isolate *, v8::GCType, v8::GCCallbackFlags)
+static void gc_after(v8::Isolate *, v8::GCType type, v8::GCCallbackFlags)
 {
-  if (gc_began) gc_total_us += gc_now() - gc_began;
+  long long us = gc_began ? gc_now() - gc_began : 0;
+  gc_total_us += us;
   gc_began = 0;
+  if (us >= 50000)
+    mynos_log("jsd: a collection of %lld ms (%s)\n", us / 1000,
+              type == v8::kGCTypeScavenge ? "young" : type == v8::kGCTypeMarkSweepCompact ? "full" : "other");
 }
 
 /* ---- the watchdog: a run past its deadline ended ---- */
@@ -1263,6 +1268,8 @@ static void free_runtime(Runtime * rs)
   delete rs->gone;
   dcache_clear(rs);
   free(rs->dcache);
+  /* (its queue of tasks too: another isolate may come at its address) */
+  v8::platform::NotifyIsolateShutdown(platform.get(), rs->iso);
   rs->iso->Dispose();
   delete rs->alloc;
   delete rs;
@@ -1506,6 +1513,49 @@ static v8::MaybeLocal<Value> call_entry(Local<v8::Context> cx, Context * c, cons
   return f.As<v8::Function>()->Call(cx, g, (int)n, argv);
 }
 
+/* V8's own tasks (its platform's foreground queue: V8 posts them, and
+   runs none by itself). The steps of a full collection's marking are tasks,
+   each posting the next: left there, the marking went on only as the page
+   allocated, and ended in one long pause in the middle of a run
+   (mynos-85zk.12). They are run here, after a request was answered, when no
+   page waits for jsd: a few ms each time.
+   A task may also run a page's code, a FinalizationRegistry's callbacks:
+   only in a run of that page's (registries_clean), where its calls to the
+   DOM are answered and the watchdog looks on. */
+#define TASKS_US 4000
+
+static bool registries_dirty(v8::Isolate * iso)
+{
+  return reinterpret_cast<v8::internal::Isolate *>(iso)->heap()->HasDirtyJSFinalizationRegistries();
+}
+
+static void tasks_run(void)
+{
+  static int next;
+  long long t0 = gc_now();
+  for (int k = 0; k < MAXCTX; k++) {
+    int i = (next + k) % MAXCTX, j;
+    if (!ctxs[i].used) continue;
+    Runtime * rs = ctxs[i].rs;
+    for (j = 0; j < i; j++) if (ctxs[j].used && ctxs[j].rs == rs) break;
+    if (j < i) continue;                 /* (each isolate once) */
+    v8::Isolate::Scope is(rs->iso);
+    v8::HandleScope hs(rs->iso);
+    while (!registries_dirty(rs->iso) && v8::platform::PumpMessageLoop(platform.get(), rs->iso))
+      if (gc_now() - t0 >= TASKS_US) { next = i; return; }
+  }
+}
+
+/* at the end of a run, its microtasks done: the callbacks of the registries
+   whose objects were collected, each task's then its microtasks (HTML) */
+static void registries_clean(v8::Isolate * iso)
+{
+  for (int n = 0; n < 1000 && registries_dirty(iso) && !iso->IsExecutionTerminating(); n++) {
+    if (!v8::platform::PumpMessageLoop(platform.get(), iso)) break;
+    iso->PerformMicrotaskCheckpoint();
+  }
+}
+
 /* a run: [code] evaluated, or the context's entry called; its jobs, its
    rejections; its result and console replied */
 static void run_request(int ch, Context * c, const char * code, unsigned int clen, const char * entry,
@@ -1575,6 +1625,7 @@ static void run_request(int ch, Context * c, const char * code, unsigned int cle
           }
         }
         if (told) iso->PerformMicrotaskCheckpoint();
+        registries_clean(iso);
       }
     }
     watched = NULL;
@@ -1759,6 +1810,7 @@ static void * serve(void * arg)
     owner_checks(0);
     handle(ch, caller, (const char *)m->start, m->size);
     mynos_freeMsg(&m);
+    tasks_run();
   }
   return NULL;
 }
