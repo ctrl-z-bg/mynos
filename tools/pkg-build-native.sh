@@ -29,7 +29,9 @@
 # the window the Packages window starts (PATH ARGS); CONFIG, files copied
 # where its programs look if not there yet, PATH:PLACE (PLACE on /disk);
 # SERVICES, one per line, "PATH ARGS", started by init at each boot (never
-# as drivers); ON_INSTALL and ON_REMOVE, scripts of sh's (files) that pkg
+# as drivers); PROVIDES, one per line, "NAME PROGRAM ARGS": a service of the
+# system's that the package provides in its place, if init.rc lets it (js:
+# doc/decisions/service-providers.md); ON_INSTALL and ON_REMOVE, scripts of sh's (files) that pkg
 # runs when it is installed and removed (doc/decisions/package-services.md);
 # DEPENDS; DOC, its documentation (kept as README.md); MIN_MYNOS, the
 # oldest MyNOS it runs on, if it needs one newer than the first of its
@@ -72,7 +74,7 @@ cjson=$(printf '%s\n' "$categories" | while read -r n t; do
 entries=
 for spec in "$@"; do
     NAME= VERSION= DESCRIPTION= LICENSE= ARCHS= FILES= BINARIES= RUN= CONFIG=
-    SERVICES= DEPENDS= DOC= SOURCE= SCRIPT_COMMANDS= CATEGORY= ON_INSTALL= ON_REMOVE=
+    SERVICES= PROVIDES= DEPENDS= DOC= SOURCE= SCRIPT_COMMANDS= CATEGORY= ON_INSTALL= ON_REMOVE=
     MIN_MYNOS= GENERATION=
     . "./$spec"
     printf '%s\n' "$categories" | cut -d' ' -f1 | grep -qxF "$CATEGORY" ||
@@ -142,7 +144,7 @@ for spec in "$@"; do
   "binaries": [$bins],
   "run": [$(jlist "$RUN")],
   "config": [$conf],
-  "services": [$svcs],$scripts
+  "services": [$svcs],$provides$scripts
   "depends": [$(jlist "$DEPENDS")],$( [ -n "$DOC" ] && printf '\n  "doc": "README.md",' )
   "mynos": "$(json "$mynos")"
 }

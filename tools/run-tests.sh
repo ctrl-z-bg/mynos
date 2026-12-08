@@ -2188,6 +2188,31 @@ s7_packages() {
     sleep 2
     shcmd 'service; service stop pkgsvc; service start pkgsvc; service stop fatfs; service stop netd; service stop nosuch' 30
     shcmd 'pkg remove pkguser; kill pkgsvc; ls /disk/pkg/services' 30
+    # a service with more than one provider (doc/decisions/
+    # service-providers.md): js, the system's jsd; a package's takes its
+    # place when it is installed; with a page open (jshold) a change waits,
+    # until service restart; one that keeps ending (killed 6 times) gives
+    # way to the system's, and so does one that ends at once or does not
+    # speak js/1; display is not a name a package may provide; and no
+    # program but init's services may have the name js
+    shcmd "fetch -o /tmp/jshold.byte http://10.0.2.2:$files_port/98/jshold.byte; pkg use js" 20
+    tools/type-keys.py "$mon7" 'pkg install pkgjs; echo pkgjs-$?\n'
+    waitfor "pkgjs-0" 60
+    shcmd 'pkg use js; /tmp/jshold.byte 0' 20
+    shcmd '/tmp/jshold.byte 25 & echo holding' 10; sleep 1
+    shcmd 'pkg use js jsd; pkg use js; pkg info pkgjs' 30
+    shcmd 'service restart js; pkg use js' 30
+    sleep 20
+    shcmd 'pkg use js pkgjs' 30
+    k=0
+    while [ $k -lt 6 ]; do shcmd 'kill js' 10; sleep 1.5; k=$((k + 1)); done
+    shcmd 'service; /tmp/jshold.byte 0' 20
+    shcmd 'pkg remove pkgjs; echo removed-js-$?' 30
+    tools/type-keys.py "$mon7" 'pkg install pkgjsends pkgjsother pkgnet; echo bad-$?\n'
+    waitfor "bad-0" 90
+    shcmd '/disk/pkg/pkgnet/bin/pkgnet --serve js; echo kept-$?; /tmp/jshold.byte 0' 20
+    tools/type-keys.py "$mon7" 'pkg remove pkgjsends pkgjsother pkgnet; pkg use js; echo gone-$?\n'
+    waitfor "gone-0" 60
     # a package of several commands, scripts that run its program (utils:
     # "#!/disk/bin/utils.byte"), and one on Num (calc); a script of sh's
     # run by its name
@@ -2571,6 +2596,23 @@ if [ -f system/ramdisk.dsk ]; then
     expect "pkg: pkgsvc: no package needs it now"
     expect "pkg: pkgsvc removed"
     expect "kill: pkgsvc: not a pid, nor a service's name"   # its process gone
+    expect "pkg: js is provided by pkgjs now"          # a provider installed
+    expect "pkgjs      in use               a package"
+    expect "jsd        not in use           the system's"
+    expect "jshold: first 42"
+    expect "pkg: js is in use (open pages would lose their scripts): provided by jsd from the next boot"
+    expect "jsd        from the next boot   the system's, chosen by hand"
+    expect "provides: js (in use)"
+    expect "jsd        in use               the system's, chosen by hand"   # service restart
+    expect "init: js: pkgjs passed over: it keeps ending"
+    expect "init: js: provided by jsd"
+    expect "removed-js-0"
+    expect "init: js: pkgjsends passed over: it ended at once: exit code 3"
+    expect "init: js: pkgjsother passed over: it does not say what it speaks (js/1)"
+    expect "pkg: js: pkgjsother does not work here (log says why): still provided by jsd"
+    expect "pkg: pkgnet does not provide display: display: not a service that a package may provide"
+    expect "registry: name js is kept"                 # not for any program
+    expect "kept-1"
     expect "pkg: utils 1.3 installed (its bytecode): grep wc head tail sort uniq find du df hexdump tree clip top htop"
     expect "1:alpha"                                  # sort | head | grep
     expect "1267650600228229401496703205376"          # calc

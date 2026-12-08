@@ -189,7 +189,8 @@ let protocols = [
              "Write", [ I; S ], [ I ]; "Seek", [ I; I; I ], [ I ]; "List", [ S ], [];
              "Remove", [ S ], []; "Mkdir", [ S ], []; "Rmdir", [ S ], [];
              "Rename", [ S; S ], []; "Space", [], [ I; I ] |];
-  "registry/1", [| "Register", [ S ], [ I ]; "Lookup", [ S ], [ I ]; "List", [], [] |];
+  "registry/1", [| "Register", [ S ], [ I ]; "Lookup", [ S ], [ I ]; "List", [], [];
+                   "Keep", [ S ], [] |];
   (* by case number, as console.ml: 3 Write, 4 Foreground, 5 Size, 6 Ready *)
   "console/1", [| "Read", [ I ], [ S ]; "Mode", [ I; I; I ], []; "Keymap", [ I ], [ I ];
                   "Write", [ S ], []; "Foreground", [ I ], [];

@@ -4,6 +4,10 @@
 #   driver PROGRAM ARGS...    the same, with the io privilege: port I/O and
 #                             IRQs (doc/decisions/identity-and-permissions.md)
 #   respawn PROGRAM ARGS...   start it, and again whenever it ends
+#   provide NAME PROGRAM ARGS...
+#                             as start: the system's provider of the service
+#                             NAME; a package may provide it instead, and only
+#                             the names here (doc/decisions/service-providers.md)
 # A .byte program runs on ocamlrun.
 
 driver consoled
@@ -17,7 +21,7 @@ driver netd
 driver displayd
 driver soundd
 start imaged
-start jsd
+provide js jsd
 start llmd.byte
 start httpd.byte
 start pkg.byte boot

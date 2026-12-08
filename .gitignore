@@ -37,6 +37,7 @@ services/serial/seriald
 tests/abi/abi
 tests/pkgnative/pkghello
 tests/pkgnative/pkg98/
+tests/pkgnative/*.cm[io]
 tests/bench/bench
 tests/stress/stress
 build/
