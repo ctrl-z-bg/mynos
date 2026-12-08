@@ -1,4 +1,6 @@
-MyNOS 1.0.1 is MyNOS 1.0, the version described by *The MyNOS Reference Manual* (first edition, November 2026), with one fix: the kernel now gives programs a real auxiliary vector, so that a new thread's thread-local variables start as the program says (they could hold leftovers of its stack).
+MyNOS @VERSION@ follows 1.0.1 (25 November 2026). New since then: the shell has scripts with functions and loops, pipes whose commands run side by side, and job control (Ctrl-Z, `fg`, `bg`); a Wi-Fi client; services in packages, and packages of native programs, each for the MyNOS versions it runs on; machines on one network that find each other and use each other's services, and agents that share out work between them. The web browser (Ariadne) and the media player (Orpheus) are packages: `pkg install ariadne orpheus`. And a fault of the kernel's is gone, as old as its channels: a thread waiting for a message on a connection that was closed could go on using memory that was no longer its own.
+
+It is the last version with 1.0's way of giving memory to programs. Native packages built for 1.0 do not run on 1.1, which has its own list of them; a system on 1.0 goes on finding those built for it.
 
 MyNOS ("My! Not another Operating System") is an experimental operating system for 32-bit PCs: a microkernel in C, and above it the file systems, the drivers, the shells and the windows as processes, most of them in OCaml. Written in 2002–2004, taken up again and finished in 2026 with the help of AI.
 
