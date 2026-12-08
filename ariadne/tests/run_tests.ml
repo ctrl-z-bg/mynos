@@ -1656,6 +1656,41 @@ let generated () =
     (y_of "b" s0 = 550 && y_of "b" s500 = 1050 && y_of "b" (Layout.scrolled page ~sx:0 ~sy:5750) = 6300
      && (match Layout.element_at (Layout.index s0) s0 ~x:10 ~y:560 with Some n -> n == by_id doc "b" | None -> false))
 
+(* a page closed (what Ariadne does then: Nodes.forget, Dom_api.disown):
+   nothing keeps its document, of all the modules' tables (mynos-mjac: 50 MB
+   a page kept). Made in a function of its own, so that no stack slot does *)
+let forgotten () =
+  let kept = Weak.create 1 in
+  let open_and_close () =
+    let doc = Html.parse {|<style>@keyframes k{from{margin-left:0}to{margin-left:100px}}.a{animation:k 9s infinite}
+      .t{transition:color 9s;color:red}.t.on{color:blue}</style><body><div id=a class=a>a</div><div id=t class=t>t</div>
+      <input id=i autofocus><video id=v></video><div id=h></div><form id=f><input></form>|} in
+    let t = Dom_api.create ~clock:Sys.time doc in
+    let el id = Option.get (Dom.find (fun n -> Dom.attr n "id" = Some id) doc) in
+    let call op args = ignore (Dom_api.call t op args) in
+    let h id = Dom_api.handle t (el id) in
+    let sheets = List.filter_map (function Style.Inline_sheet (x, media) -> Some (Style.parse_sheet ?media x) | _ -> None) (Style.sources doc) in
+    let at c = Style.clock := (fun () -> c); Style.compute ~width:800 ~height:600 sheets doc in
+    ignore (at 1.);
+    call "setAttr" [ h "t"; "class"; "t on" ];
+    ignore (at 2.);
+    call "popoverOpen" [ h "h"; "1" ];
+    Nodes.set_hovered doc (Some (el "a"));
+    Nodes.set_attribute (el "h") "inert" "";
+    (* an observer, on an element then taken out of the page *)
+    let gone = el "f" in
+    Nodes.note_reg 1 gone; Hashtbl.replace Nodes.watched gone.Dom.id gone;
+    Nodes.remove gone;
+    call "byId" [ Dom_api.handle t doc; "a" ];
+    ignore (Layout.layout ~width:800 ~height:600 (at 3.) doc);
+    check "a page open: its animations are known" (Style.running_animations doc <> []);
+    Weak.set kept 0 (Some doc);
+    Nodes.forget doc;
+    Dom_api.disown t in
+  (Sys.opaque_identity open_and_close) ();
+  Gc.full_major (); Gc.full_major ();
+  check "a page closed: its document is not kept" (not (Weak.check kept 0))
+
 (* rule 3: a tree far deeper than any stack would allow a recursion *)
 let deep () =
   let depth = 5000 in
@@ -1741,6 +1776,7 @@ let () =
     svg ();
     generated ();
     deep ();
+    forgotten ();
     pages ();
     layouts ();
     if !failures = 0 then print_endline "ariadne: all checks passed"
