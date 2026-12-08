@@ -54,6 +54,8 @@ services/display/displayd
 system/soundd
 services/sound/soundd
 system/imaged
+services/comp/compd
+services/font/fontd
 services/image/imaged
 services/image/picture
 system/mediad
