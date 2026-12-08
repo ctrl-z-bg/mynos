@@ -69,6 +69,18 @@
 #define FS_O_TRUNC   4   /* empty it */
 #define FS_O_APPEND  8   /* every write at the end */
 #define FS_O_EXCL   16   /* with FS_O_CREAT: fail (exists) if it is there */
+#define FS_O_PIPE   32   /* tmpfs: the caller knows pipes (below) */
+#define FS_O_MKPIPE 64   /* tmpfs, with FS_O_CREAT: make a pipe, not a file */
+/* A pipe (tmpfs): what is written waits there until it is read, by whoever
+   reads; a Read waits for some (and answers "" once nobody has it open for
+   writing), a Write while it holds FS_PIPE_MAX (and fails, broken_pipe,
+   once nobody has it open for reading). Its descriptors are from
+   FS_PIPE_FD on for a caller that knows pipes: a Read answers what there
+   is; a Seek back (whence 1) gives back the last bytes read. Another
+   caller (a program built before pipes) takes it for a file: a Read waits
+   for all it asks for, or the end */
+#define FS_PIPE_FD  100000
+#define FS_PIPE_MAX 65536
 
 /* errors: an Error reply's message starts with the name */
 #define FS_OK         0
@@ -83,10 +95,11 @@
 #define FS_NOT_EMPTY  9
 #define FS_EXISTS    10
 #define FS_NOT_DIR   11
+#define FS_BROKEN_PIPE 12 /* writing on a pipe nobody reads */
 
 #define FS_ERROR_NAMES { "ok", "not_found", "too_many", "denied", "not_open", \
                          "invalid", "read_only", "no_space", "is_dir",        \
-                         "not_empty", "exists", "not_dir" }
-#define FS_NERRORS 12
+                         "not_empty", "exists", "not_dir", "broken_pipe" }
+#define FS_NERRORS 13
 
 #endif

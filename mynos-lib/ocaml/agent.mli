@@ -94,6 +94,10 @@ val screenshot : unit -> string * int * int
 val tokens : t -> int * int
 (** In and out, since the session started. *)
 
+val cost : t -> float
+(** What its model calls cost since the session started, from the
+    profile's prices (0. if they are not said). *)
+
 val trace_file : t -> string
 (** Where each task's recording is saved. *)
 

@@ -262,6 +262,7 @@ int _mynos_syscall_signal(pid_t pid, int sig) {
     p->stopped = sig;
     p->stopTold = 0;
     arch_smp_kick_process(pid);   /* its threads on other processors: off them */
+    __OS_ipc_receiverStopped(pid);
     tellParent(p);
     return 0;
   case SIGCONT:

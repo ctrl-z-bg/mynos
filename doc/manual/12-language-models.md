@@ -9,7 +9,8 @@ they are one more service, `llmd`, which programs ask over typed IPC
 like any other. This chapter shows how to configure it (12.1–12.2), the
 three commands (12.3–12.5), what the agent may do and how it asks you
 first (12.6–12.8), how to see what it did (12.9), and agents of several
-machines working together, and watching them (12.10–12.12). How it is built is told in
+machines working together, watching them and comparing their ways
+(12.10–12.13). How it is built is told in
 chapter 21.
 
 Everything here is **optional**. Without a configuration MyNOS works the
@@ -157,7 +158,7 @@ Run it? [y/N]
 
 Press `y` to run it; any other key (Enter included) does not, and the
 status is then 1. The model is told how `sh` works (its syntax, and what
-it lacks: no loops, no arithmetic), every command available, the current
+it lacks: what only bash has), every command available, the current
 directory and its files. A question that needs no command gets a short
 answer in words instead. `ask -p PROFILE ...` chooses the profile.
 
@@ -453,7 +454,13 @@ With `-d` the agent has two tools more: `peers`, the agents it can reach
 (this machine's, `here`, and each machine's imported), with what each
 offers (its processor, its models, its tasks, its free memory); and
 `delegate`, a task given to one of them and followed to its end. The
-model decides what to hand over and to whom.
+model decides what to hand over and to whom. With `wait` set to `no`,
+`delegate` hands the task on and returns at once, and `results` later
+waits for every task handed on that way and gives their final words: a
+model that asks for several tools in one answer (most do) has its parts
+run at the same time, where waiting for each would run them one after
+the other. A task handed on that way still counts against its asker's
+budget, for all of its own, until it ends.
 
 What holds, whoever asks:
 
@@ -502,9 +509,17 @@ and then by what fits: a model that calls tools, that sees if the task
 needs it, with prices if the budget is money, and today's limits of its
 `llmd` leaving room for the budget (for that machine, too); of those, the
 cheapest for the budget. An offer is held a minute, for its caller only;
-the tools `offers` and `accept_offer` (with `-d`) take one and drop the
-others. A program does the same with `Agents.announce`, which takes the
-cheapest offer, then the least loaded (module `Agents`, `agents.mli`).
+the tools `offers` and `accept_offer` (with `-d`; `wait` as for
+`delegate`) take one and drop the others. A program does the same with
+`Agents.announce`, which takes the cheapest offer, then the least loaded,
+counting the tasks it gave each machine already: parts called for at
+the same time spread over the machines (module `Agents`, `agents.mli`).
+
+A program that hands a task to a machine of its choosing can name
+others to fall back on: `Agents.delegate_to ~instead:["here"] "pc"
+task` gives it to `pc`, and to this machine if pc's agent cannot be
+reached or goes away while it works (a part given again may have done
+some of its work where it fell).
 
 Which machine does what is not set anywhere: it comes from the offers,
 which come from each machine's models, load, limits and rules. A task
@@ -551,7 +566,10 @@ AGENT_BOARD=board        # this machine's; on the others: pc/board
 
 Then, while it has room (`AGENT_TASKS`), it takes the oldest open task
 that fits it, by the same rules as an offer (12.10): its models, what it
-lends, the limits left for the task's author, who pays. Taking a task is
+lends, the limits left for the task's author, who pays. It follows the
+board's changes as they come, and takes one task at a time, waiting a
+second after each for every task it runs: a machine with less to do, or
+whose news of the board come later, gets the next one. Taking a task is
 for one machine only; it holds it while it renews it. If that machine
 falls silent (it crashes, the link goes down), the task is open again
 after half a minute, for another one. When the task ends, its result is
@@ -615,3 +633,73 @@ together: `trace -m pc,pi400` on the machine that gives the task, with
 together, an arrow joins every message between them, and the marks show
 each task's start and end (`agentd`) and each model call and tool (the
 agent).
+
+## 12.13 Comparing the ways — `agentbench`, `trace measure`
+
+A task can reach the agents of several machines in three ways: handed
+to a machine you choose (`delegate`), announced so that the machines
+offer and the best offer is taken (the contract net), or posted on the
+board for whichever machine has room. `agentbench` gives the same task
+in each way, as parts at once, and `trace measure` says from a
+recording of the machines what each way cost them:
+
+```
+mynos:/$ trace -m a -o /disk/d.trace agentbench -m here,a delegate [read_file] /disk/ipc/name
+agentbench: delegate, 4 parts, 5000 tokens each, among b, a
+agentbench: part 1 on b: done in 4.47 s: tool said: b
+agentbench: part 3 on b: done in 4.49 s: tool said: b
+agentbench: part 2 on a: done in 5.32 s: tool said: a
+agentbench: part 4 on a: done in 5.33 s: tool said: a
+agentbench: 4 done, 0 failed, in 5.34 s; a 2, b 2
+mynos:/$ trace measure /disk/d.trace
+== measures: 5.33 s, from the bench's start to its end (delegate, 4 parts)
+tasks: 4 (4 done), 16.89 s of tasks, 8 model calls, 144 tokens, cost 0.00184
+between the machines: 16 messages, 544 bytes (4.0 messages a task)
+b: 2 task(s) (2 done), 8.55 s of tasks (51%), busy 4.29 s, 4 model calls, 72 tokens; sent 8 messages, 282 bytes
+a: 2 task(s) (2 done), 8.34 s of tasks (49%), busy 4.24 s, 4 model calls, 72 tokens; sent 8 messages, 262 bytes
+balance: the busiest machine did 1.01 times an even share (1.00 even, 2.00 all on one)
+task 1 on b, for here: done in 4.28 s (from 0.04 s), 36 tokens: [read_file] /disk/ipc/name
+...
+```
+
+This is the test suite's run (lane h: machines `a` and `b`, the task
+given on `b`); the task's words need no quotes (`trace` runs the
+command with `sh -c`), and each part's model here is a fake one that
+calls the tool named in brackets.
+
+`contract` and `board` in place of `delegate` give the other ways (the
+board's way needs `AGENT_BOARD` in each machine's `/disk/agent.env`,
+12.11). The measures come from the marks in the recording: `agentd`'s
+at each task's start and end (with the tokens and money it used), the
+agent's at each model call, the bridge's at each message (with its
+bytes); a machine's tasks are added up (`of tasks`) and laid over one
+another (`busy`: time with one at least). `trace measure` reads any
+recording with agents' tasks in it, not only the bench's.
+
+`model` gives the whole task to this machine's agent with the tools to
+hand work on (12.10), and lets its model share the work out; its TASK
+can be `@FILE`, a file's text.
+
+What the test suite measured (two machines in QEMU, a fake model
+that takes 2 s an answer, 4 parts each reading a file, 3 tasks at once
+on each machine):
+
+| Way | Time | Messages between the machines | Parts (a, b) | Balance |
+|---|---|---|---|---|
+| delegate, in turn | 5.2 s | 16, 544 bytes | 2, 2 | 1.03 |
+| contract net | 6.6 s | 26, 940 bytes | 2, 2 | 1.01 |
+| a model hands the parts on, at once | 10.4 s | 16, 544 bytes | 2, 2 | 1.00 |
+| board | 8.3 s | 38, 1793 bytes | 2, 2 | 1.00 |
+| board, a's agent falls | 38 s | 10, 807 bytes | 0, 4 | every part done |
+| delegate, a's agent falls | 8.6 s | 7, 276 bytes | 0, 4 | every part done |
+
+The tokens and the cost of the parts are the same in every way (the
+work is), so what a way costs is time and messages: handing parts to
+chosen machines is quickest and asks least; the contract net asks every
+machine about every part; a model that coordinates adds its own calls
+(three here, 2 s each); the board's parts wait for the machines to see
+them and take them one at a time, and it costs the most messages. When
+a machine's agent falls, delegation gives its parts to the next machine
+at once; the board waits for the lease to run out (30 s). Why, and what
+changed after the first measures: `doc/decisions/agents.md`, *The
+measures*.

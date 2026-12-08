@@ -4689,3 +4689,91 @@ received after it was sent.
 **Lesson.** Before adding an id to a protocol, look at what the
 transport already orders: a count on an ordered channel is an id both
 ends compute without telling each other.
+
+## 2026-12-08 — Three ways measured: what parallel calls for offers, a silent board worker and a one-way link hid
+
+**Symptom.** The first runs of `agentbench` on lane h (mynos-hhmr.14)
+said odd things. The contract net gave three of four parts to machine
+a, and each machine had made four offers with `AGENT_TASKS=3`. On the
+board, b took every part and a none, and between the machines there
+was not one message, though a's agentd had `AGENT_BOARD=b/board` and
+listed `b/board` among its imports.
+
+**Diagnosis.** agentd's log on a said nothing about the board. Its
+worker caught every exception and tried again 2 s later. Logged (once
+for each new reason), it said `b: connection refused`. For the offers,
+both machines' logs showed four offers each, all at load 0 or nearly,
+and agentbench announces the four parts at once.
+
+**Cause.** Three, one under the other:
+- the bridge's link from a to b is opened by the importer, a, to b's
+  `sshd`. Lane h ran `sshd` on a only, since until now only b imported;
+- `call_offer` counted the running tasks and held offers (`busy ()`,
+  under the lock), then looked for a model, then added the offer under
+  the lock again. Four calls arriving together all counted before any
+  added;
+- with the count fixed (at most three offers each, loads 0, 1, 2), parts
+  called for together still saw the same state on both machines. The
+  asker's rule (cheapest, least loaded, then most memory free) broke the
+  ties by memory, which a has more of, since b runs the bench, the
+  board and the recorder.
+
+**Fix.** `sshd` on b in lane h, and a row in the remote IPC guide (the
+exporter needs step 2 too). The count and the hold in one step under
+the lock. The board worker logs why it took nothing, when the reason
+changes. The herding is the contract net's own behaviour, measured and
+kept: what to do about it is in mynos-hhmr.15. With these, the five
+recordings measure:
+- delegation 5.3 s, 16 messages;
+- contract net 6.0 s, 32 messages, 3/1;
+- board 10–16 s, 50 messages, 2/2;
+- board with a's agent killed: 40 s, every part done (the lease);
+- delegation with a's agent killed: two parts lost.
+
+One more thing seen and left as an issue: the first request on a new
+link was refused once (`not exported to this machine`), because it came
+before the importer's key proof. ipcd waits 3 s for the proof, and in
+QEMU the proof takes longer (mynos-yk1a).
+
+**Lesson.** A measure is also a test of what it measures. Here four
+parts at once found a check-then-act race that one task at a time never
+would. And a worker that swallows its errors must still say once why it
+does nothing: "nothing to do" and "cannot reach it" looked the same for
+three runs.
+
+## 2026-12-08 — Spreading parts called for together: the offers' own load was the noise
+
+**Symptom.** After `Agents.best` counted the tasks the program had
+already given each machine (mynos-hhmr.15), the contract net still sent
+three parts of four to one machine in some runs of lane h. One run gave
+a 3 and b 1, the next b 3 and a 1.
+
+**Diagnosis.** In agentd's logs every offer said its load. The loads of
+the four offers each machine made were 0, 1, 2 and 3 (declined), but
+which call got which load depended on the order the four calls reached
+that machine. So a call could see a at 2 and b at 0, and the next call
+a at 0 and b at 1. With the asker's own count added on top, the
+choices still fell unevenly.
+
+**Cause.** An offer's load counted the offers held for every asker,
+this one included. The asker's own parallel calls had made those
+offers, in a random order, so they were noise from its point of view.
+The asker already knows its own part of the load exactly: what it
+accepted and is still running.
+
+**Fix.** The offer's load is the tasks running plus the offers held
+for *other* askers. The asker adds what it gave each machine itself.
+Two idle machines then offer load 0 every time, and the count
+alternates the parts: 2/2 in every run since, with fewer messages (26
+instead of 32), because no call had to be made again. The limit
+(`AGENT_TASKS`) still counts every offer held.
+
+The same day: the fake model's single tool call per answer had hidden
+what `wait: no` gives. A model that asks one tool per answer hands its
+parts on one per model call, 2 s apart, and four parts took 16.7 s.
+Real models ask for several tools in one answer, and the fake one now
+can (`A && B`): 10.4 s, the parts at once.
+
+**Lesson.** A load is only as useful as the point of view it is
+measured from. A peer's count that includes your own pending requests
+tells you about your own timing, not about the peer.

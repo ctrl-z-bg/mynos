@@ -44,21 +44,46 @@ Chapters 6 and 7 introduce the shell; this is the summary.
 | `cmd1 ; cmd2` | one after the other |
 | `cmd1 && cmd2` | `cmd2` only if `cmd1` succeeded (status 0) |
 | `cmd1 \|\| cmd2` | `cmd2` only if `cmd1` failed |
-| `cmd &` | start a program and do not wait; `$!` is its pid (a built-in cannot be) |
+| `cmd &` | start a program and do not wait; `$!` is its pid; several commands too (`{ a; b; } &`, `a && b &`) |
 | `cmd < FILE` | standard input from `FILE` |
 | `cmd > FILE`, `cmd >> FILE` | standard output into `FILE`, replaced or appended |
-| `cmd1 \| cmd2` | the output of `cmd1` as the input of `cmd2` (run one after the other, through a file in `/tmp`) |
+| `2> FILE`, `2>&1`, `>&2` | the errors into `FILE`; the errors where the output goes; the output where the errors go. `/dev/null`: nowhere |
+| `cmd <<END` | standard input from the lines that follow, up to the line `END`; `$` is expanded in them, unless it is `<<'END'`; `<<-`: their tabs at the start taken off |
+| `cmd1 \| cmd2` | the output of `cmd1` as the input of `cmd2`, both at the same time |
 | `'text'`, `"text"`, `\c` | quoting; `$` is expanded inside `"..."`, not inside `'...'` |
-| `$NAME`, `${NAME}` | a variable's value |
-| `$?`, `$!`, `$#`, `$0`, `$1`... | last status, last background pid, number of arguments, the script's name and arguments |
+| `$NAME`, `${NAME}` | a variable's value. Outside `"..."` it is split into words at its spaces: write `"$FILE"` for a name that may have some |
+| `${NAME:-word}`, `:=`, `:+`, `:?` | `word` if `NAME` is not set or empty; and set to it; `word` if it is set; an error if it is not. Without the `:`, an empty one counts as set |
+| `${#NAME}`, `${NAME#pat}`, `${NAME%pat}` | its length; without what matches `pat` at its start, at its end (`##`, `%%`: the longest) |
+| `$(cmd)`, `` `cmd` `` | what `cmd` writes |
+| `$((1 + 2 * n))` | arithmetic, on 64 bits, with C's operators |
+| `$?`, `$!`, `$$`, `$#`, `$0`, `$1`... | last status, last background pid, the shell's pid, number of arguments, the script's name and arguments; `"$@"`: all of them, each a word |
 | `NAME=value` | set a variable (alone on the line), or set it for one command (before the command's name) |
-| `*`, `?` | in a word: the file names that match (names starting with `.` only if the pattern does) |
+| `*`, `?`, `[a-z]` | in a word: the file names that match (names starting with `.` only if the pattern does) |
 | `# ...` | a comment, to the end of the line |
 
-There is no arithmetic, no `if`, `for` or `while`, no functions and no
-command substitution. Variables are expanded when each command runs, so
-`X=5; echo $X` prints 5. All variables are passed to the programs the
-shell starts. Initially: `PATH=/disk/bin:/`, `HOME=/disk`, `OCAMLLIB=/`.
+The constructs, which may take several lines:
+
+```
+if CMD; then ...; elif CMD; then ...; else ...; fi
+while CMD; do ...; done              until CMD; do ...; done
+for NAME in WORDS; do ...; done      break [N], continue [N]
+case WORD in PATTERN|PATTERN) ... ;; *) ... ;; esac
+NAME() { ...; }                      a function: $1..., local, return
+{ ...; }    ( ... )                  together; in a shell of their own
+! CMD                                the opposite status
+```
+
+and the built-ins that go with them: `test` and `[` (`-e -f -d -s` FILE,
+`-n -z` TEXT, `= !=`, `-eq -ne -lt -le -gt -ge`, `! -a -o`), `printf`,
+`read [-r] NAME...`, `set -e` (stop at the first failure), `-u`, `-x`,
+`set -- WORDS`, `shift`, `eval`, `command`, `trap CMD EXIT`, `exit`.
+
+It is POSIX `sh`'s language, not `bash`'s: no arrays, no `[[ ]]`, no
+`<( )`. Only the files 0, 1 and 2 can be redirected. `&` leaves a built-in of the language
+(`echo`) in the foreground. All variables are passed to the programs the
+shell starts, as many as fit: MyNOS gives a program 4 KB for its
+arguments and its variables together, and the longest variables are left
+out (too many arguments, as `grep x *` may make, are an error). Initially: `PATH=/disk/bin:/`, `HOME=/disk`, `OCAMLLIB=/`.
 
 **Keys at the prompt.** Left, Right, Home (Ctrl-A), End (Ctrl-E) move;
 Backspace and Delete erase; Ctrl-K erases to the end, Ctrl-U to the
@@ -187,8 +212,31 @@ by the models that fit; with `AGENT_BOARD=SERVICE`, it takes the board's
 open tasks that fit (12.11). `CONFIG`: its rules (`/disk/agent.env`).
 `tasks` lists the tasks; `stop` stops them all, here and, passed on, on
 every machine reachable, and drops the board's. `agent -d` hands tasks
-to it and to other machines' (`MACHINE/agent`).
-**See also** AGENT, APPROVE, IPC; chapter 12, 12.10.
+to it and to other machines' (`MACHINE/agent`). Each task's start and
+end (with the tokens and money it used) are marked for the recorder.
+**See also** AGENT, AGENTBENCH, APPROVE, IPC; chapter 12, 12.10.
+
+---
+
+### AGENTBENCH
+
+**Purpose** The same task given out in the three ways the agents of
+several machines have, to compare them. **Syntax** `agentbench [-n
+PARTS] [-m MACHINES] [-b TOKENS] [-B BOARD] [-w SECONDS]
+delegate|contract|board|model TASK...`. **Type** Program (`/agentbench.byte`).
+
+**Description** Gives TASK as PARTS parts (4; `%n` in it is the part's
+number), each with a budget of TOKENS (5000), all at once: `delegate`
+hands them to the machines of MACHINES in turn (`here,pc`; every agent
+reachable by default; a machine that cannot be reached, or falls, has
+its part given to the next), `contract` announces each one (offers
+called for, the best accepted), `board` posts them on the board
+(`board`, or `-B pc/board`) for whichever agentd has room, `model` gives
+the whole task to this machine's agent with the tools to hand work on,
+its model sharing it out. `@FILE` as TASK: the file's text. It waits for them all
+(SECONDS at most, 300) and prints each part's machine, outcome and
+time. Run under `trace -m`, then `trace measure` (12.13). **See also**
+AGENTD, BOARD, TRACE; chapter 12, 12.13.
 
 ---
 
@@ -1408,7 +1456,7 @@ sh -c COMMANDS
 
 **Description** Without arguments, an interactive shell (this one).
 `sh FILE` runs a script, its arguments in `$1`, `$2`..., `$#`; `sh -c`
-runs one line. `init` starts the console's `sh` and starts it again when
+runs commands (`sh -c COMMANDS NAME ARGUMENT...`: `$0`, `$1`...). `init` starts the console's `sh` and starts it again when
 it ends. Programs started by `sh -c CMD > FILE` write into `FILE` too.
 A command that is a script whose first line is `#!PROGRAM ARGS` runs as
 `PROGRAM ARGS SCRIPT` and its arguments (`#!/sh.byte`: a script of sh's;
@@ -1447,6 +1495,18 @@ If the machine does not turn itself off, MyNOS says it can be turned off
 now.
 
 **See also** EXIT, REBOOT; chapter 6, 6.13.
+
+---
+
+### SLEEP
+
+**Purpose** Waits.
+
+**Syntax** `sleep SECONDS`
+
+**Type** Built in.
+
+**Description** `SECONDS` may have decimals (`sleep 0.5`).
 
 ---
 
@@ -1557,6 +1617,7 @@ trace [-m MACHINES] -s SECONDS [-o FILE]
 trace show FILE
 trace calls FILE
 trace json FILE OUT
+trace measure FILE
 ```
 
 **Type** Program (`/trace.byte`).
@@ -1570,7 +1631,10 @@ it for Perfetto. One recording at a time. `-m pc,pi400` records those
 machines too (their `traced`, imported as `pc/trace`) and joins the
 recordings into one: each machine's clock placed on this one's, the
 messages between them joined (22.8); `show`, `calls` and `json` take
-such a file as well.
+such a file as well. `measure` says what the agents' tasks in a
+recording cost the machines: the time, each machine's tasks, model
+calls and tokens, the messages and bytes between the machines, and the
+balance of the work (12.13).
 
 **Examples**
 
@@ -1580,6 +1644,7 @@ trace -o /tmp/h.trc ls /disk
 trace calls /tmp/agent.trc
 trace json /tmp/h.trc /disk/h.json
 trace -m pc -o /disk/both.trace agent -d "what is in pc's /disk?"
+trace measure /disk/both.trace
 ```
 
 **See also** RECORDINGS, SYSTEM, TRACED; chapter 11, 11.2, 22.8.

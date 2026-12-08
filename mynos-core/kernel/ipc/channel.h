@@ -65,5 +65,8 @@ int32_t insertMsgIntoChannel(unichannel_t * channel, msg_t * msg);
 msg_t * nextMsg(unichannel_t * channel);
 int32_t __OS_ipc_freeChannel(int32_t c);
 int32_t isChannelBroken(int32_t c);
+/* a process is stopped (signal, native 46): who waits for it to take a
+   message goes on */
+void __OS_ipc_receiverStopped(pid_t pid);
 
 #endif

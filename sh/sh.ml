@@ -4,21 +4,20 @@
      sh FILE ARGS...    run a script
      sh -c COMMANDS     run commands
 
-   Words with quotes ('...', "...") and backslashes; variables ($NAME,
-   ${NAME}, $?, $1...), NAME=value; commands joined by ;, && and ||;
-   redirections < > >>; pipes | (run one after the other, through a file
-   in /tmp); * and ? in file names; comments with #. Built in: cd, pwd,
-   echo, cat, ls, cp, mv, rm, mkdir, rmdir, touch, export, unset, env,
-   which, source (.), free, date, clear, help, exit; service (the services init
-   supervises: listed, started, stopped, restarted); wifi (a Raspberry Pi's
-   Wi-Fi: its networks, joining one); ask REQUEST (a language
-   model proposes a command, run once confirmed). Other commands are searched
-   in PATH (also as NAME.opt, a program compiled native by pkg optimize,
-   then NAME.byte): bytecode runs on ocamlrun; a file whose
-   first line is "#!PROGRAM ARGS" runs as PROGRAM ARGS FILE, its arguments
-   after; "#!!PROGRAM ARGS", as PROGRAM ARGS and its arguments, without
-   FILE (a native package's command, pkg: the program as if typed).
-   "ocaml" is the OCaml toplevel.
+   The language is POSIX sh's, the part scripts use (module Syntax reads it,
+   Script runs it): if, while, for, case, functions, $(...), $((...)),
+   ${NAME:-...}, <<, 2>, set -e... A pipe's commands run side by side,
+   between them a pipe of tmpfs's. Built in here: cd, pwd, cat, ls, cp, mv,
+   rm, mkdir, rmdir, touch, env, which, free, date, sleep, clear, help;
+   jobs, fg, bg, kill; service (the services init supervises: listed,
+   started, stopped, restarted); wifi (a Raspberry Pi's Wi-Fi: its networks,
+   joining one); ask REQUEST (a language model proposes a command, run once
+   confirmed). Other commands are searched in PATH (also as NAME.opt, a
+   program compiled native by pkg optimize, then NAME.byte): bytecode runs
+   on ocamlrun; a file whose first line is "#!PROGRAM ARGS" runs as PROGRAM
+   ARGS FILE, its arguments after; "#!!PROGRAM ARGS", as PROGRAM ARGS and
+   its arguments, without FILE (a native package's command, pkg: the program
+   as if typed). "ocaml" is the OCaml toplevel.
 
    A program's standard input and output are redirected through its
    environment (MYNOS_STDIN, MYNOS_STDOUT), which libmynos applies: MyNOS
@@ -26,10 +25,10 @@
 
 (* ---- variables (all exported to the programs) ---- *)
 
-let vars : (string, string) Hashtbl.t = Hashtbl.create 16
-let positional = ref [||]                     (* $0 $1 ... *)
-let last_status = ref 0
-let last_background = ref 0                 (* $!: the last program started with & *)
+let vars = Script.vars
+let positional = Script.positional            (* $0 $1 ... *)
+let last_status = Script.last_status
+let last_background = Script.last_background  (* $!: the last program started with & *)
 
 (* the programs sh started and does not wait for: started with &, or stopped
    by Ctrl-Z; numbered from 1, the most recent first *)
@@ -63,222 +62,11 @@ let () =
   List.iter (fun (k, v) -> if not (Hashtbl.mem vars k) then Hashtbl.replace vars k v)
     [ "PATH", "/disk/bin:/"; "HOME", "/disk"; "OCAMLLIB", "/" ]
 
-let get_var name =
-  match name with
-  | "?" -> string_of_int !last_status
-  | "!" -> if !last_background = 0 then "" else string_of_int !last_background
-  | "#" -> string_of_int (max 0 (Array.length !positional - 1))
-  | "PWD" -> Sys.getcwd ()
-  | _ ->
-    match int_of_string_opt name with
-    | Some n -> if n < Array.length !positional then !positional.(n) else ""
-    | None -> Option.value (Hashtbl.find_opt vars name) ~default:""
+let get_var = Script.get
 
-let error fmt = Printf.ksprintf (fun s -> prerr_endline ("sh: " ^ s)) fmt
-
-(* ---- words and operators ---- *)
-
-(* a word as written: its parts are expanded when its command runs, so
-   that "X=5; echo $X" and $? see what the commands before did *)
-type part = Lit of string        (* quoted text *)
-          | Pat of string        (* unquoted text: * and ? match file names *)
-          | Var of string        (* $NAME *)
-
-type token = Word of part list
-           | Op of string            (* ; & && || | < > >> *)
-
-exception Syntax of string
-
-let is_name_char c =
-  (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
-  || c = '_'
-
-let lex line =
-  let n = String.length line in
-  let toks = ref [] in
-  let parts = ref [] and buf = Buffer.create 32 and quoted = ref false in
-  let in_word = ref false in
-  (* close the text segment being built *)
-  let flush_text () =
-    if Buffer.length buf > 0 then begin
-      parts := (if !quoted then Lit (Buffer.contents buf) else Pat (Buffer.contents buf)) :: !parts;
-      Buffer.clear buf
-    end in
-  let text q c =
-    if q <> !quoted then (flush_text (); quoted := q);
-    Buffer.add_char buf c in
-  let finish () =
-    flush_text ();
-    if !in_word then toks := Word (List.rev !parts) :: !toks;
-    parts := []; in_word := false; quoted := false in
-  (* $... at i: a variable part (or a plain $), the next index *)
-  let dollar q i =
-    let var name = flush_text (); parts := Var name :: !parts in
-    if i + 1 >= n then (text q '$'; i + 1)
-    else if line.[i + 1] = '{' then begin
-      match String.index_from_opt line i '}' with
-      | Some j -> var (String.sub line (i + 2) (j - i - 2)); j + 1
-      | None -> raise (Syntax "missing }")
-    end else if line.[i + 1] = '?' || line.[i + 1] = '#' || line.[i + 1] = '!' then
-      (var (String.make 1 line.[i + 1]); i + 2)
-    else begin
-      let j = ref (i + 1) in
-      while !j < n && is_name_char line.[!j] do incr j done;
-      if !j = i + 1 then (text q '$'; i + 1)
-      else (var (String.sub line (i + 1) (!j - i - 1)); !j)
-    end in
-  let rec go i =
-    if i >= n then finish ()
-    else
-      match line.[i] with
-      | ' ' | '\t' | '\r' | '\n' -> finish (); go (i + 1)
-      | '#' when not !in_word -> finish ()
-      | ';' -> finish (); toks := Op ";" :: !toks; go (i + 1)
-      | '&' when i + 1 < n && line.[i + 1] = '&' ->
-        finish (); toks := Op "&&" :: !toks; go (i + 2)
-      | '&' -> finish (); toks := Op "&" :: !toks; go (i + 1)
-      | '|' when i + 1 < n && line.[i + 1] = '|' ->
-        finish (); toks := Op "||" :: !toks; go (i + 2)
-      | '|' -> finish (); toks := Op "|" :: !toks; go (i + 1)
-      | '>' when i + 1 < n && line.[i + 1] = '>' ->
-        finish (); toks := Op ">>" :: !toks; go (i + 2)
-      | '>' -> finish (); toks := Op ">" :: !toks; go (i + 1)
-      | '<' -> finish (); toks := Op "<" :: !toks; go (i + 1)
-      | '\'' ->
-        in_word := true;
-        (match String.index_from_opt line (i + 1) '\'' with
-         | Some j ->
-           flush_text (); quoted := true;
-           parts := Lit (String.sub line (i + 1) (j - i - 1)) :: !parts;
-           go (j + 1)
-         | None -> raise (Syntax "missing '"))
-      | '"' ->
-        in_word := true;
-        flush_text (); quoted := true;
-        if i + 1 < n && line.[i + 1] = '"' then parts := Lit "" :: !parts;
-        let rec dq j =
-          if j >= n then raise (Syntax "missing \"")
-          else match line.[j] with
-            | '"' -> j + 1
-            | '\\' when j + 1 < n && String.contains "\"\\$" line.[j + 1] ->
-              text true line.[j + 1]; dq (j + 2)
-            | '$' -> dq (dollar true j)
-            | c -> text true c; dq (j + 1) in
-        go (dq (i + 1))
-      | '\\' when i + 1 < n -> in_word := true; text true line.[i + 1]; go (i + 2)
-      | '$' -> in_word := true; go (dollar false i)
-      | c -> in_word := true; text false c; go (i + 1) in
-  go 0;
-  List.rev !toks
-
-(* ---- file names: * and ? ---- *)
-
-let rec wildmatch p i s j =
-  if i = String.length p then j = String.length s
-  else match p.[i] with
-    | '*' -> wildmatch p (i + 1) s j || (j < String.length s && wildmatch p i s (j + 1))
-    | '?' -> j < String.length s && wildmatch p (i + 1) s (j + 1)
-    | c -> j < String.length s && s.[j] = c && wildmatch p (i + 1) s (j + 1)
-
-let glob word =
-  let dir, pat =
-    match String.rindex_opt word '/' with
-    | Some i -> (String.sub word 0 (i + 1), String.sub word (i + 1) (String.length word - i - 1))
-    | None -> ("", word) in
-  match Sys.readdir (if dir = "" then "." else dir) with
-  | names ->
-    let hits = Array.to_list names
-               |> List.filter (fun f -> (f.[0] <> '.' || pat.[0] = '.') && wildmatch pat 0 f 0)
-               |> List.sort compare |> List.map (fun f -> dir ^ f) in
-    if hits = [] then [ word ] else hits
-  | exception Sys_error _ -> [ word ]
-
-(* ---- commands ---- *)
-
-type word = part list
-
-(* a word's text, with the variables' values *)
-let expand_text w =
-  String.concat "" (List.map (function
-      | Lit s | Pat s -> s
-      | Var v -> get_var v) w)
-
-(* a word's arguments: one, or the file names it matches *)
-let expand w =
-  let globby = List.exists (function
-      | Pat s -> String.contains s '*' || String.contains s '?'
-      | _ -> false) w in
-  let t = expand_text w in
-  if globby then glob t else [ t ]
-
-type cmd = {
-  argv : word list;
-  assigns : (string * word) list;     (* NAME=value before the command *)
-  input : word option;
-  output : (word * bool) option;      (* file, append *)
-}
-
-(* a command ready to run *)
-type ready = {
-  args : string list;
-  env_assigns : (string * string) list;
-  inp : string option;
-  out_file : (string * bool) option;
-}
-
-(* a word as the lexer reads it back, whatever is in it *)
-let quote s =
-  let plain c = is_name_char c || String.contains "/.-+:,@%" c in
-  if s <> "" && String.for_all plain s then s
-  else "'" ^ String.concat "'\\''" (String.split_on_char '\'' s) ^ "'"
-
-type connector = Seq | And | Or
-
-(* commands joined by connectors: [(connector before, pipeline, in the
-   background)]; "&" ends a command like ";", and leaves it running *)
-let parse toks =
-  let rec command toks c =
-    match toks with
-    | Op "<" :: Word f :: rest -> command rest { c with input = Some f }
-    | Op ">" :: Word f :: rest -> command rest { c with output = Some (f, false) }
-    | Op ">>" :: Word f :: rest -> command rest { c with output = Some (f, true) }
-    | (Op ("<" | ">" | ">>") as o) :: _ ->
-      raise (Syntax ("file name expected after " ^ (match o with Op s -> s | _ -> "")))
-    | Word w :: rest ->
-      (* NAME=value, before the command name *)
-      (match w with
-       | Pat p :: more when c.argv = [] ->
-         (match String.index_opt p '=' with
-          | Some i when i > 0 && String.for_all is_name_char (String.sub p 0 i) ->
-            let value = Pat (String.sub p (i + 1) (String.length p - i - 1)) :: more in
-            command rest { c with assigns = c.assigns @ [ (String.sub p 0 i, value) ] }
-          | _ -> command rest { c with argv = c.argv @ [ w ] })
-       | _ -> command rest { c with argv = c.argv @ [ w ] })
-    | _ -> (c, toks) in
-  let empty = { argv = []; assigns = []; input = None; output = None } in
-  let rec pipeline toks acc =
-    let c, rest = command toks empty in
-    if c.argv = [] && c.assigns = [] then raise (Syntax "command expected");
-    match rest with
-    | Op "|" :: rest -> pipeline rest (c :: acc)
-    | _ -> (List.rev (c :: acc), rest) in
-  let rec chain toks conn acc =
-    match toks with
-    | [] -> List.rev acc
-    | Op ";" :: rest -> chain rest Seq acc
-    | _ ->
-      let p, rest = pipeline toks [] in
-      let bg = (match rest with Op "&" :: _ -> true | _ -> false) in
-      if bg && List.length p > 1 then raise (Syntax "& runs one program, not a pipe");
-      let acc = (conn, p, bg) :: acc in
-      match rest with
-      | [] -> List.rev acc
-      | (Op ";" | Op "&") :: rest -> chain rest Seq acc
-      | Op "&&" :: rest -> chain rest And acc
-      | Op "||" :: rest -> chain rest Or acc
-      | Op o :: _ -> raise (Syntax ("unexpected " ^ o))
-      | Word _ :: _ -> raise (Syntax "unexpected word") in
-  chain toks Seq []
+(* where the command running reads and writes (its redirections) *)
+let io_now = ref Script.default
+let error fmt = Printf.ksprintf (fun s -> Script.say_error !io_now s) fmt
 
 (* ---- programs ---- *)
 
@@ -352,17 +140,47 @@ let inherited_redirs =
       | _ -> None)
     [ "MYNOS_STDIN"; "MYNOS_STDOUT"; "MYNOS_STDERR" ]
 
-let environment c =
+(* the kernel gives a new program its arguments and its variables in one page
+   of 4 KB, with a pointer to each (mynos-h71q) *)
+let program_room = 4096 - 600
+let bytes = List.fold_left (fun n s -> n + String.length s + 9) 0
+
+(* a program's: the variables, those before it on its line, and where it
+   reads and writes. [temp]: a file made for it *)
+let environment env (io : Script.io) argv =
   let base = Hashtbl.fold (fun k v acc -> (k, v) :: acc) vars [] in
-  let base = List.fold_left (fun acc (k, v) -> (k, v) :: List.remove_assoc k acc) base c.env_assigns in
-  let own =
-    (match c.inp with Some f -> [ ("MYNOS_STDIN", f) ] | None -> [])
-    @ (match c.out_file with
-        | Some (f, app) -> [ ("MYNOS_STDOUT", (if app then ">>" else "") ^ f) ]
-        | None -> []) in
-  let redirs = own @ List.filter (fun (k, _) -> not (List.mem_assoc k own)) inherited_redirs in
-  Array.of_list ("MYNOS_JOB=1" :: List.filter_map (fun (k, v) ->
-      if k = "MYNOS_JOB" then None else Some (k ^ "=" ^ v)) (base @ redirs))
+  let base = List.fold_left (fun acc (k, v) -> (k, v) :: List.remove_assoc k acc) base env in
+  let temp = ref None in
+  let own k = List.assoc_opt k inherited_redirs in
+  let output = function
+    | Script.Out -> own "MYNOS_STDOUT"
+    | Err -> own "MYNOS_STDERR"
+    | Path f -> Some (">>" ^ f.name) in
+  let input = match io.inp with
+    | Console -> own "MYNOS_STDIN"
+    | File { path; pos = 0; _ } when path <> "" -> Some path
+    | File r ->
+      (* what is left of it: read (the built-in) took the start *)
+      let t = Lazy.force r.text in
+      let f = Script.hooks.temp () in
+      Out_channel.with_open_bin f (fun oc ->
+          output_string oc (String.sub t r.pos (String.length t - r.pos)));
+      temp := Some f;
+      r.pos <- String.length t;
+      Some f
+    | Stream s -> s.back s.rest; s.rest <- ""; Some s.pipe in
+  let redirs = List.filter_map (fun (k, v) -> Option.map (fun v -> (k, v)) v)
+      [ "MYNOS_STDIN", input; "MYNOS_STDOUT", output io.out; "MYNOS_STDERR", output io.err ] in
+  let ours = List.filter (fun (k, _) -> k <> "MYNOS_JOB") base in
+  let str (k, v) = k ^ "=" ^ v in
+  let fixed = List.map str (("MYNOS_JOB", "1") :: redirs) in
+  (* what does not fit is left out, the longest variables first *)
+  let left = ref (program_room - bytes argv - bytes fixed) in
+  let kept = List.filter (fun v ->
+      let n = bytes [ str v ] in
+      n <= !left && (left := !left - n; true))
+      (List.sort (fun a b -> compare (String.length (str a)) (String.length (str b))) ours) in
+  (Array.of_list (fixed @ List.map str kept), !temp)
 
 let status_code = function
   | Mynos.Exited n -> n
@@ -376,9 +194,34 @@ let reap_jobs () =
       | Some { alive = true; _ } -> j.running <- not (Jobs.is_stopped j.pid); true
       | _ ->
         (match Mynos.wait j.pid with
-         | st -> Printf.printf "[%d] %d done, status %d  %s\n%!" j.num j.pid (status_code st) j.cmd
+         | st -> if !interactive_sh then
+             Printf.printf "[%d] %d done, status %d  %s\n%!" j.num j.pid (status_code st) j.cmd
          | exception Mynos.Error _ -> ());
         false) !jobs
+
+(* Ctrl-C in a loop typed at the prompt, which runs in this shell: between
+   its programs, the console's foreground is a process that only sleeps. It
+   ended: Ctrl-C. Started once a loop has gone on for a while *)
+let watcher = ref None
+let line_began = ref 0.
+let watch () =
+  if !interactive_sh then match !watcher with
+    | None ->
+      if Mynos.uptime () -. !line_began > 0.3 then begin
+        match Mynos.spawn "ocamlrun" [| "ocamlrun"; "/sh.byte"; "--watch" |] with
+        | pid -> watcher := Some pid; Mynos.console_foreground pid
+        | exception Mynos.Error _ -> ()
+      end
+    | Some pid ->
+      let f = Mynos.process_flags pid in
+      if f land 0x100 = 0 then (last_status := 130; raise Interrupted)
+      else if f land 0x400 <> 0 then Mynos.console_foreground pid    (* Ctrl-Z: a loop goes on *)
+let unwatch () =
+  Option.iter (fun pid ->
+      watcher := None;
+      Mynos.console_foreground 0;
+      (try Mynos.kill pid with Mynos.Error _ -> ());
+      try ignore (Mynos.wait pid) with Mynos.Error _ -> ()) !watcher
 
 (* wait for a program in the foreground: the console ends it at Ctrl-C and
    stops it at Ctrl-Z, with all it started. [job]: it was one already *)
@@ -390,7 +233,7 @@ let wait_foreground ?job pid cmd =
   if job <> None then (try Jobs.continue pid with Mynos.Error _ -> ());
   let st = if !interactive_sh then Jobs.wait pid else Jobs.Ended (Mynos.wait pid) in
   if console then begin
-    Mynos.console_foreground 0;
+    Mynos.console_foreground (Option.value !watcher ~default:0);
     (* ended or stopped from outside: what it left on the screen undone
        (colours, a hidden cursor, the alternate screen) *)
     match st with
@@ -413,37 +256,50 @@ let wait_foreground ?job pid cmd =
     end;
     status_code st
 
-let rec run_program ?(background = false) file args c =
+let rec run_program ?(background = false) ?(env = []) ~cmd ~io file args =
   match interpreter file with
   | Some (p, pargs, with_file) ->
     (match (if String.contains p '/' then (if is_file p then Some p else None) else which p) with
      | Some prog when interpreter prog = None ->
-       run_program ~background prog (pargs @ (if with_file then file :: args else args)) c
+       run_program ~background ~env ~cmd ~io prog (pargs @ (if with_file then file :: args else args))
      | Some prog -> error "%s: its program %s is a script too" file prog; 126
      | None -> error "%s: no program %s" file p; 127)
   | None ->
-  let env = environment c in
   let prog, argv =
     if is_elf file then (file, file :: args)
     else ("ocamlrun", "ocamlrun" :: file :: args) in
+  if bytes argv > program_room - 200 then begin
+    error "%s: its arguments are too long (about 3 KB in all)" (Filename.basename file); 126
+  end else
+  let env, temp = environment env io argv in
   match Mynos.spawn ~env prog (Array.of_list argv) with
+  | pid when !Script.starting <> None ->
+    Option.iter (fun f -> f pid) !Script.starting;
+    Option.iter (fun f -> Script.later := Option.map (fun l -> f :: l) !Script.later) temp;
+    0
   | pid when background ->
     last_background := pid;
-    let j = add_job ~running:true pid (String.concat " " c.args) in
-    Printf.printf "[%d] %d\n%!" j.num pid;
+    let j = add_job ~running:true pid cmd in
+    if !interactive_sh then Printf.printf "[%d] %d\n%!" j.num pid;
     0
   | pid ->
     flush stdout;
-    wait_foreground pid (String.concat " " c.args)
+    Fun.protect (fun () -> wait_foreground pid cmd)
+      ~finally:(fun () -> Option.iter (fun f -> try Sys.remove f with Sys_error _ -> ()) temp)
   | exception Mynos.Error (_, code) ->
     error "%s: cannot start (%s)" file (Mynos.error_name code); 126
 
 (* ---- built-in commands ---- *)
 
-let builtins = [ "cd"; "pwd"; "echo"; "cat"; "ls"; "cp"; "mv"; "rm"; "mkdir";
-                 "rmdir"; "touch"; "export"; "unset"; "env"; "which"; "source";
-                 "free"; "ps"; "kill"; "jobs"; "fg"; "bg"; "clear"; "help"; "exit"; "true"; "false"; "ocaml";
+let builtins = [ "cd"; "pwd"; "cat"; "ls"; "cp"; "mv"; "rm"; "mkdir";
+                 "rmdir"; "touch"; "env"; "which"; "sleep";
+                 "free"; "ps"; "kill"; "jobs"; "fg"; "bg"; "clear"; "help";
                  "ifconfig"; "ping"; "host"; "wifi"; "ask"; "keymap"; "version"; "nproc"; "service"; "date" ]
+let is_builtin name = List.mem name builtins
+
+(* those that may take long: typed, or with &, in a sh of their own, that
+   Ctrl-C and Ctrl-Z reach *)
+let long name = List.mem name [ "ping"; "host"; "wifi"; "cat"; "cp"; "sleep" ]
 
 (* every command: built-ins, and the programs of PATH (NAME.byte and
    NAME.opt as NAME, and files without an extension) *)
@@ -456,7 +312,7 @@ let commands () =
           else if not (String.contains f '.') && is_command (Filename.concat d f) then Some f
           else None)
       | exception Sys_error _ -> []) (path_dirs ()) in
-  List.sort_uniq compare (builtins @ progs)
+  List.sort_uniq compare ("ocaml" :: builtins @ Script.language_builtins @ progs)
 
 (* standard input as it is, to its end: bytes, not lines (a last line
    without its newline, binary data, stay so) *)
@@ -517,10 +373,9 @@ let help out =
      keymap [us|it]: the keyboard layout. Shift+PgUp/PgDn: lines scrolled away.\n\
      log [-f]: the kernel's log (-f: follow it).\n\
      shutdown turns the machine off, reboot restarts it; gui: the windows.\n\
-     Syntax: 'quotes' \"quotes\" $VAR $? $! NAME=value ; & && || < > >> | *.ml\n\
+     Scripts: POSIX sh's language (if for while case, functions, $(...), $((...)),\n\
+     test, printf, read, set -e...); sleep SECONDS.\n\
      Files: / is the RAM disk, /tmp is in memory, /disk is the FAT disk.\n"
-
-exception Exit_shell of int
 
 (* a job by its number (1, %1) or its pid; without one, the most recent: a
    stopped one first ([stopped]: only those) *)
@@ -671,10 +526,10 @@ let ask_context () =
      or cannot be done with the commands below, answer in a few words of \
      text instead, in the user's language.";
     "";
-    "The shell: words with 'quotes' and \"quotes\", $VAR and ${VAR}, $?, \
-     NAME=value, commands joined by ; && ||, redirections < > >>, pipes | \
-     (run one after the other), * and ? in file names, # comments. There is \
-     no arithmetic, no if/for/while, no functions, no command substitution.";
+    "The shell's language is POSIX sh's: quotes, variables, ; && ||, if for \
+     while case, functions, $(...), $((...)), ${VAR:-...}, < > >> 2> 2>&1, \
+     pipes |, file name patterns, test, printf. It \
+     is not bash: no arrays, no [[ ]]. There are no sed and awk.";
     "Built in: cd pwd echo cat ls (ls -l: sizes) cp mv rm mkdir rmdir touch \
      export unset env which source free nproc clear help exit true false; \
      ifconfig, ping HOST [COUNT], host NAME (DNS), wifi [scan | connect NAME \
@@ -737,7 +592,7 @@ let propose profile request =
   | Some (c, e) when c <> "" -> Ok (c, e)
   | _ -> Error (String.trim (Llm.text a))
 
-let rec builtin name args c out =
+let rec builtin name args (io : Script.io) out =
   let ok = ref 0 in
   let fail fmt = Printf.ksprintf (fun s -> error "%s" s; ok := 1) fmt in
   let each f = List.iter (fun a -> try f a with Sys_error e -> fail "%s: %s" name e) args in
@@ -745,11 +600,21 @@ let rec builtin name args c out =
    | "cd", [] -> (try Sys.chdir (get_var "HOME") with Sys_error e -> fail "cd: %s" e)
    | "cd", [ d ] -> (try Sys.chdir d with Sys_error e -> fail "cd: %s" e)
    | "pwd", _ -> output_string out (Sys.getcwd () ^ "\n")
-   | "echo", _ -> output_string out (String.concat " " args ^ "\n")
    | "cat", [] ->
-     output_string out (match c.inp with
-         | Some f -> In_channel.with_open_bin f In_channel.input_all
-         | None -> read_all_stdin ())
+     output_string out (match io.inp with
+         | File r ->
+           let t = Lazy.force r.text in
+           let rest = String.sub t r.pos (String.length t - r.pos) in
+           r.pos <- String.length t; rest
+         | Stream s ->                       (* as it comes *)
+           let rec go t = if t <> "" then (output_string out t; flush out; go (s.fill ())) in
+           if s.rest <> "" then (output_string out s.rest; flush out; s.rest <- "");
+           go (s.fill ()); ""
+         | Console -> read_all_stdin ())
+   | "sleep", [ n ] ->
+     (match float_of_string_opt n with
+      | Some t when t >= 0. -> flush out; Mynos.sleep t
+      | _ -> fail "sleep: %s: not a number of seconds" n)
    | "cat", _ -> each (fun f -> output_string out (In_channel.with_open_bin f In_channel.input_all))
    | "ls", _ -> ok := ls out args
    | "cp", [ s; d ] -> (try copy s d with Sys_error e -> fail "cp: %s" e)
@@ -779,23 +644,15 @@ let rec builtin name args c out =
    | "rmdir", _ -> each Sys.rmdir
    | "touch", _ ->
      each (fun f -> close_out (open_out_gen [ Open_wronly; Open_creat; Open_append ] 0o644 f))
-   | "export", _ ->
-     List.iter (fun a ->
-         match String.index_opt a '=' with
-         | Some i -> Hashtbl.replace vars (String.sub a 0 i)
-                       (String.sub a (i + 1) (String.length a - i - 1))
-         | None -> ()) args
-   | "unset", _ -> List.iter (Hashtbl.remove vars) args
    | "env", _ ->
      let l = Hashtbl.fold (fun k v acc -> (k ^ "=" ^ v) :: acc) vars [] in
      List.iter (fun s -> output_string out (s ^ "\n")) (List.sort compare l)
    | "which", _ ->
      List.iter (fun a ->
-         if is_builtin a then output_string out (a ^ ": built in\n")
+         if is_builtin a || List.mem a Script.language_builtins then output_string out (a ^ ": built in\n")
          else match which a with
            | Some f -> output_string out (f ^ "\n")
            | None -> ok := 1) args
-   | ("source" | "."), f :: rest -> ok := run_file f rest
    | "version", _ -> Printf.fprintf out "MyNOS %s\n" (Mynos.version ())
    | "nproc", [] ->
      (* the processors (sched_getaffinity's, as Linux's nproc) *)
@@ -995,103 +852,190 @@ let rec builtin name args c out =
          | exception Ipc.Remote_error (_, m) -> fail "ask: %s" m
          | exception Mynos.Error _ ->
            llm_service := None; fail "ask: no language model service (llmd)")
-   | "true", _ -> ()
-   | "false", _ -> ok := 1
-   | "exit", [] -> raise (Exit_shell !last_status)
-   | "exit", [ n ] -> raise (Exit_shell (Option.value (int_of_string_opt n) ~default:1))
    | _ -> fail "%s: wrong arguments" name);
   !ok
 
-and is_builtin = function
-  | "cd" | "pwd" | "echo" | "cat" | "ls" | "cp" | "mv" | "rm" | "mkdir" | "rmdir"
-  | "touch" | "export" | "unset" | "env" | "which" | "source" | "." | "free" | "ps" | "kill" | "jobs" | "fg" | "bg"
-  | "clear" | "help" | "exit" | "true" | "false" | "ifconfig" | "ping" | "host" | "wifi"
-  | "ask" | "keymap" | "version" | "nproc" | "service" | "date" -> true
-  | _ -> false
-
 (* ---- running ---- *)
-
-and run_command ?(background = false) c =
-  let one w = match expand w with [ s ] -> s | l -> String.concat " " l in
-  let c = {
-    args = List.concat_map expand c.argv;
-    env_assigns = List.map (fun (k, w) -> (k, expand_text w)) c.assigns;
-    inp = Option.map one c.input;
-    out_file = Option.map (fun (w, app) -> (one w, app)) c.output;
-  } in
-  match c.args with
-  | [] -> List.iter (fun (k, v) -> Hashtbl.replace vars k v) c.env_assigns; 0
-  (* built-ins that may take long, typed: in a sh of their own, that Ctrl-C
-     and Ctrl-Z reach *)
-  | ("ping" | "host" | "wifi" | "cat" | "cp" as name) :: args when !interactive_sh ->
-    run_program ~background "/sh.byte" ("--builtin" :: name :: args) c
-  | name :: args when is_builtin name ->
-    let out, close =
-      match c.out_file with
-      | Some (f, app) ->
-        let oc = open_out_gen ((if app then Open_append else Open_trunc)
-                               :: [ Open_wronly; Open_creat; Open_binary ]) 0o644 f in
-        (oc, fun () -> close_out oc)
-      | None -> (stdout, fun () -> flush stdout) in
-    Fun.protect ~finally:close (fun () -> builtin name args c out)
-  | "ocaml" :: args -> run_program ~background "/shell.byte" args c
-  | name :: args ->
-    match which name with
-    | Some file -> run_program ~background file args c
-    | None -> error "%s: command not found" name; 127
-
-and run_pipeline ?(background = false) = function
-  | [ c ] -> run_command ~background c
-  | cmds when !interactive_sh ->
-    (* typed: one job, in a sh of its own, as Ctrl-C and Ctrl-Z take it *)
-    let word w = quote w in
-    let one w = match expand w with [ s ] -> s | l -> String.concat " " l in
-    let text c =
-      String.concat " "
-        (List.map (fun (k, w) -> k ^ "=" ^ word (expand_text w)) c.assigns
-         @ List.map word (List.concat_map expand c.argv)
-         @ (match c.input with Some w -> [ "<"; word (one w) ] | None -> [])
-         @ (match c.output with
-             | Some (w, app) -> [ (if app then ">>" else ">"); word (one w) ] | None -> [])) in
-    let line = String.concat " | " (List.map text cmds) in
-    run_program "/sh.byte" [ "-c"; line ]
-      { args = [ line ]; env_assigns = []; inp = None; out_file = None }
-  | cmds ->
-    (* one after the other, each output in a file the next one reads *)
-    let n = List.length cmds in
-    let tmp i = Printf.sprintf "/tmp/.pipe%d-%d" (Mynos.getpid ()) i in
-    let status = ref 0 in
-    List.iteri (fun i c ->
-        let c = if i > 0 && c.input = None then { c with input = Some [ Lit (tmp (i - 1)) ] } else c in
-        let c = if i < n - 1 && c.output = None then { c with output = Some ([ Lit (tmp i) ], false) } else c in
-        status := (try run_command c with Sys_error e -> error "%s" e; 1))
-      cmds;
-    for i = 0 to n - 2 do (try Sys.remove (tmp i) with Sys_error _ -> ()) done;
-    !status
 
 and run_line line =
   reap_jobs ();
-  match parse (lex line) with
-  | chain ->
-    List.iter (fun (conn, p, background) ->
-        let go = match conn with
-          | Seq -> true
-          | And -> !last_status = 0
-          | Or -> !last_status <> 0 in
-        if go then
-          last_status := (try run_pipeline ~background p with Sys_error e -> error "%s" e; 1))
-      chain
-  | exception Syntax e -> error "%s" e; last_status := 2
+  line_began := Mynos.uptime ();
+  Fun.protect ~finally:unwatch (fun () -> Script.run line)
 
-and run_file f args =
-  match In_channel.with_open_bin f In_channel.input_lines with
-  | lines ->
-    let saved = !positional in
-    positional := Array.of_list (f :: args);
-    Fun.protect ~finally:(fun () -> positional := saved)
-      (fun () -> List.iter run_line lines);
-    !last_status
-  | exception Sys_error e -> error "%s" e; 1
+(* a word as it is read back, whatever is in it *)
+let quote s = "'" ^ String.concat "'\\''" (String.split_on_char '\'' s) ^ "'"
+
+(* commands in a sh of their own, which is given the functions, $1... and $?;
+   the variables too, by a file if they would not all fit (program_room) *)
+let run_text ?(background = false) ~io text =
+  let fs = String.concat "" (Hashtbl.fold (fun _ (_, t) l -> (t ^ "\n") :: l) Script.functions []) in
+  let status = if !last_status = 0 then "" else Printf.sprintf "(exit %d)\n" !last_status in
+  let cmd = String.trim text and text = fs ^ status ^ text and args = Array.to_list !positional in
+  let run = run_program ~background ~cmd ~io "/sh.byte" in
+  let all = Hashtbl.fold (fun k v l -> (k, v) :: l) vars [] in
+  if bytes (text :: args) + bytes (List.map (fun (k, v) -> k ^ v) all) < program_room - 600 then
+    run ("-c" :: text :: args)
+  else begin
+    let f = Script.hooks.temp () in
+    Out_channel.with_open_bin f (fun oc ->
+        List.iter (fun (k, v) ->
+            if Syntax.is_name k then Printf.fprintf oc "%s=%s\n" k (quote v)) all;
+        output_string oc ("set --" ^ String.concat "" (List.map (fun a -> " " ^ quote a)
+                                                         (match args with _ :: l -> l | [] -> []))
+                          ^ "\n" ^ text));
+    run [ "--from"; f; (match args with z :: _ -> z | [] -> "sh") ]
+  end
+
+(* ---- pipes: their commands side by side ----
+   Between two commands, a pipe of tmpfs's (module Fs), both ends open here:
+   each is closed when the command that uses it has ended, so that the next
+   one finds the end of its input, and the one before it nobody to write to
+   (yes | head -1). Programs are started and waited for, each by a thread;
+   the last command runs here if it is the shell's (... | while read x), as
+   do those that only write a little (echo, ls): a pipe never keeps its
+   maker waiting. The others of the shell's, in a sh of their own. *)
+
+let tmpfs = lazy (Fs.connect "tmpfs")
+let fs r = Fs.call (Lazy.force tmpfs) r
+let close_end fd = try fs (Fs.Close fd) with Ipc.Remote_error _ | Mynos.Error _ -> ()
+
+let stream path fd = {
+  Script.pipe = path; rest = "";
+  fill = (fun () -> fs (Fs.Read (fd, Fs.io_max)));
+  back = (fun s -> if s <> "" then ignore (fs (Fs.Seek (fd, - String.length s, 1)))) }
+
+let short = [ "echo"; "printf"; "pwd"; "ls"; "ps"; "env"; "which"; "free"; "jobs"; "help"; "true";
+              "false"; ":"; "test"; "["; "version"; "nproc"; "date"; "ifconfig" ]
+
+(* what a command is, by its name as it is written *)
+let kind (c : Syntax.command) = match c with
+  | Simple (_, [ (Pat n | Lit n) ] :: _, _) ->
+    if Hashtbl.mem Script.functions n then `Ours
+    else if List.mem n short then `Short
+    else if List.mem n Script.language_builtins || (is_builtin n && not (long n)) then `Ours
+    else `Program
+  | _ -> `Ours
+
+let broken e =
+  let k = "roken pipe" in
+  let n = String.length k in
+  let rec at i = i + n <= String.length e && (String.sub e i n = k || at (i + 1)) in
+  at 0
+
+let parallel io (p : Syntax.pipeline) =
+  let count = List.length p.commands in
+  let pipes = Array.init (count - 1) (fun _ ->
+      let path = Script.hooks.temp () in
+      let name = Filename.basename path in
+      let w = fs (Fs.Open (name, Fs.(o_creat lor o_mkpipe lor o_write lor o_pipe))) in
+      (path, name, w, fs (Fs.Open (name, Fs.o_pipe)))) in
+  let status = Array.make count 0 and threads = ref [] in
+  let ended i =
+    if i > 0 then (let _, _, _, r = pipes.(i - 1) in close_end r);
+    if i < count - 1 then (let _, _, w, _ = pipes.(i) in close_end w) in
+  let before = !Script.later in
+  Script.later := Some [];
+  let run i c text =
+    let last = i = count - 1 in
+    let inp = if i = 0 then io.Script.inp
+      else (let path, _, _, r = pipes.(i - 1) in Script.Stream (stream path r)) in
+    let out = if last then io.out
+      else (let path, _, _, _ = pipes.(i) in Script.Path { name = path; ch = None; live = true }) in
+    let io = { io with inp; out } in
+    let here () =
+      status.(i) <- (try let n = Script.part io c in Script.settle out; n
+                     with Sys_error e when broken e -> 141);
+      ended i in
+    let start f =
+      let pid = ref 0 in
+      Script.starting := Some (fun p -> pid := p);
+      let n = Fun.protect ~finally:(fun () -> Script.starting := None) f in
+      if !pid = 0 then (status.(i) <- n; ended i)            (* it could not be *)
+      else
+        let pid = !pid in
+        threads := Thread.create (fun () ->
+            status.(i) <- (try status_code (Mynos.wait pid) with Mynos.Error _ -> 127);
+            ended i) () :: !threads in
+    match kind c with
+    | `Short -> here ()
+    | `Ours when last -> here ()
+    | `Ours -> start (fun () -> run_text ~io text)
+    | `Program -> start (fun () -> Script.part io c) in
+  Fun.protect (fun () -> List.iteri (fun i (c, t) -> run i c t) (List.combine p.commands p.texts))
+    ~finally:(fun () ->
+        List.iter Thread.join !threads;
+        Array.iter (fun (_, name, _, _) ->
+            try fs (Fs.Remove name) with Ipc.Remote_error _ | Mynos.Error _ -> ()) pipes;
+        Option.iter (List.iter (fun f -> try Sys.remove f with Sys_error _ -> ())) !Script.later;
+        Script.later := before);
+  status.(count - 1)
+
+let () =
+  let h = Script.hooks in
+  h.dollar <- Mynos.getpid;
+  h.null <- "/tmp/.null";
+  h.between <- watch;
+  let count = ref 0 in
+  h.temp <- (fun () -> incr count; Printf.sprintf "/tmp/.sh%d-%d" (Mynos.getpid ()) !count);
+  h.builtin <- (fun name ->
+      if not (is_builtin name) || ((!interactive_sh || !Script.starting <> None) && long name) then None
+      else Some (fun args io ->
+          let before = !io_now in
+          io_now := io;
+          Fun.protect ~finally:(fun () -> io_now := before) (fun () ->
+              let out = Script.channel io.out in
+              let n = builtin name args io out in
+              flush out; n)));
+  h.program <- (fun ~background args env io ->
+      let cmd = String.concat " " args in
+      let run = run_program ~background ~env ~cmd ~io in
+      let before = !io_now in
+      io_now := io;
+      Fun.protect ~finally:(fun () -> io_now := before) (fun () ->
+          match args with
+          | name :: _ when is_builtin name -> run "/sh.byte" ("--builtin" :: args)
+          | "ocaml" :: args -> run "/shell.byte" args
+          | name :: args ->
+            (match which name with
+             | Some file -> run file args
+             | None -> error "%s: command not found" name; 127)
+          | [] -> 0));
+  (* a pipe typed, or several commands before &: one job, in a sh of its
+     own, which is given the functions, $1... and $? *)
+  h.job <- (fun ~background text io ->
+      (* (a script's: here, its sh is in a job already) *)
+      if background || !interactive_sh
+         || (not in_job && Sys.getenv_opt "MYNOS_STDIN" = None && !Script.starting = None) then
+        Some (run_text ~background ~io text)
+      else None);
+  h.parallel <- Some parallel
+
+(* a script's input, when this sh was given a file or a pipe: read (the
+   built-in) and the programs take it in turn *)
+let take_input () =
+  match Sys.getenv_opt "MYNOS_STDIN" with
+  | None | Some "" -> ()
+  | Some path ->
+    let tmp = "/tmp/" in
+    let fd = if not (String.starts_with ~prefix:tmp path) then 0 else
+        let n = String.length tmp in
+        try fs (Fs.Open (String.sub path n (String.length path - n), Fs.o_pipe))
+        with Ipc.Remote_error _ | Mynos.Error _ -> 0 in
+    let inp =
+      if fd >= Fs.pipe_fd then Script.Stream (stream path fd)
+      else begin
+        if fd > 0 then close_end fd;
+        Script.File { path; pos = 0;
+                      text = lazy (try In_channel.with_open_bin path In_channel.input_all
+                                   with Sys_error _ -> "") }
+      end in
+    Script.base := { Script.default with inp }
+
+let run_file f args =
+  positional := Array.of_list (f :: args);
+  match In_channel.with_open_bin f In_channel.input_all with
+  | t -> Script.run_to_end t
+  | exception Sys_error e -> error "%s" e; 127
 
 (* ---- main ---- *)
 
@@ -1292,6 +1236,8 @@ let prev_char t p = let p = ref (p - 1) in while !p > 0 && is_cont t.[!p] do dec
 let next_char t p =
   let p = ref (p + 1) in while !p < String.length t && is_cont t.[!p] do incr p done; !p
 
+let more_prompt = "> "                  (* a construct goes on: if, a quote... *)
+
 let read_line_edited prompt =
   (* the screen's width: a terminal window's, as it is now *)
   let columns = fst (Console.size ()) in
@@ -1372,6 +1318,7 @@ let read_line_edited prompt =
     | Enter -> print_string "\n"; flush stdout; Some (text ())
     | Eof -> None
     | Ctrl 'D' when text () = "" -> print_string "\n"; None
+    | Ctrl 'C' when prompt = more_prompt -> print_string "^C\n"; raise Interrupted
     | Ctrl 'C' -> print_string "^C\n"; set "" 0; print_string prompt; flush stdout; loop ()
     | k ->
       (match k with
@@ -1445,18 +1392,26 @@ let interactive () =
       print_string "sh: stopped programs (exit again ends them):\n";
       List.iter say_job l;
       false in
-  let rec loop () =
-    let prompt = Printf.sprintf "mynos:%s$ " (Sys.getcwd ()) in
-    let line =
-      if redirected then (print_string prompt; flush stdout; In_channel.input_line stdin)
+  let read prompt =
+    let l = if redirected then (print_string prompt; flush stdout; In_channel.input_line stdin)
       else read_command prompt in
-    match line with
+    if not redirected then Option.iter (fun l -> history_add (String.trim l)) l;
+    l in
+  (* lines, until what they begin is ended *)
+  let rec whole text =
+    match Syntax.parse text with
+    | _ | exception Syntax.Syntax _ -> text
+    | exception Syntax.Incomplete _ ->
+      match read more_prompt with
+      | Some l -> whole (text ^ "\n" ^ l)
+      | None -> text in
+  let rec loop () =
+    match read (Printf.sprintf "mynos:%s$ " (Sys.getcwd ())) with
     | Some line ->
-      if not redirected then history_add (String.trim line);
-      (match run_line line with
+      (match run_line (whole line) with
        | () -> told := !told && String.trim line = "exit"; loop ()
        | exception Interrupted -> loop ()
-       | exception Exit_shell n -> if leave () then raise (Exit_shell n) else loop ())
+       | exception Script.Exit n -> if leave () then raise (Script.Exit n) else loop ())
     | None -> if not (leave ()) then loop () in
   loop ()
 
@@ -1465,13 +1420,24 @@ let () =
     try
       (match Array.to_list Sys.argv with
        | [ _ ] -> positional := [| "sh" |]; interactive ()
-       | [ _; "-c"; cmds ] -> positional := [| "sh" |]; run_line cmds
+       | _ :: "-c" :: cmds :: args ->
+         take_input ();
+         positional := if args = [] then [| "sh" |] else Array.of_list args;
+         last_status := Script.run_to_end cmds
+       | [ _; "--from"; f; zero ] ->          (* see run_text *)
+         take_input ();
+         let t = In_channel.with_open_bin f In_channel.input_all in
+         Sys.remove f;
+         positional := [| zero |];
+         last_status := Script.run_to_end t
+       | [ _; "--watch" ] ->                  (* see watch *)
+         while (Mynos.stats ()).Mynos.ppid > 0 do Mynos.sleep 2. done
        | _ :: "--builtin" :: name :: args when is_builtin name ->
-         last_status := builtin name args
-             { args = name :: args; env_assigns = []; inp = None; out_file = None } stdout;
+         take_input ();
+         last_status := builtin name args !Script.base stdout;
          flush stdout
-       | _ :: file :: args -> ignore (run_file file args)
+       | _ :: file :: args -> take_input (); last_status := run_file file args
        | [] -> ());
       !last_status
-    with Exit_shell n -> n in
+    with Script.Exit n -> n in
   exit code

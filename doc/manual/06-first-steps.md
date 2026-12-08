@@ -144,8 +144,23 @@ by Ctrl-C or `kill`.
   are its arguments and `$#` their number; `source FILE` runs it in the
   current shell, so that its variables and `cd` stay.
 
-The language stops there: there are no `if`, `for` or `while`, no
-functions, no arithmetic and no command substitution.
+The language is that of the standard Unix shell, `sh`: scripts written for
+it run here, if the programs they call exist.
+
+```
+  mynos:/$ for f in /disk/*.ml
+  > do
+  >   if grep -q Printf "$f"; then echo "$f prints"; fi
+  > done
+  /disk/hello.ml prints
+  mynos:/$ area() { echo $(( $1 * $2 )); }
+  mynos:/$ echo "a page is $(area 21 29) cm2"
+  a page is 609 cm2
+```
+
+(`grep` is in the package `utils`.) When a line begins something it does
+not end, the prompt becomes `>` until it is ended; Ctrl-C gives it up.
+Chapter 13, 13.2, has the whole language.
 
 ## 6.5 The keyboard
 

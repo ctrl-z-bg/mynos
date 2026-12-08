@@ -126,6 +126,7 @@ type t = {
   mutable clear : string;
   mutable inset : length array;       (* top right bottom left; Auto when not given *)
   mutable overflow_clip : bool;       (* hidden or clip: the content is clipped *)
+  mutable hides_y : bool;             (* overflow-y hidden or clip *)
   mutable overflow_bfc : bool;        (* anything but visible: a new formatting context *)
   mutable scroll_x : bool;            (* overflow-x auto or scroll: a scroll container across *)
   mutable scroll_y : bool;            (* ... down *)
@@ -224,7 +225,7 @@ let initial () = {
   width = Auto; height = Auto; min_width = Auto; max_width = Auto;
   min_height = Auto; max_height = Auto; border_box = false; visible = true; pointer_events = true; cursor = "auto"; text_overflow = None;
   list_style = "disc"; custom = Smap.empty; custom_from = Smap.empty; custom_own = [];
-  clear = "none"; inset = Array.make 4 Auto; overflow_clip = false; overflow_bfc = false; scroll_x = false; scroll_y = false; scrollable_y = false;
+  clear = "none"; inset = Array.make 4 Auto; overflow_clip = false; hides_y = false; overflow_bfc = false; scroll_x = false; scroll_y = false; scrollable_y = false;
   clipped = false; clip_inset = None; vertical_align = "baseline"; va_len = Len (0., 0.);
   flex_direction = "row"; flex_wrap = false; justify = "normal"; align_items = "normal";
   align_self = "auto"; flex_grow = 0.; flex_shrink = 1.; flex_basis = Auto; order = 0;
@@ -1483,7 +1484,7 @@ let rec apply ctx (s : t) (parent : t) name (v : cv list) =
       | "overflow-y", [ a ] -> (None, Some a)
       | _ -> (None, None) in
     Option.iter (fun a -> s.scroll_x <- scrolls a) xv;
-    Option.iter (fun a -> s.scroll_y <- scrolls a; s.scrollable_y <- scrolls a || a = "hidden") yv;
+    Option.iter (fun a -> s.scroll_y <- scrolls a; s.scrollable_y <- scrolls a || a = "hidden"; s.hides_y <- clips a) yv;
     if List.exists (fun i -> clips i || scrolls i) ids then (s.overflow_clip <- true; s.overflow_bfc <- true)
     else if ids = [ "visible" ] && name = "overflow" then (s.overflow_clip <- false; s.overflow_bfc <- false)
   | "clip" ->
@@ -3354,7 +3355,7 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
         | "opacity" -> s.own_opacity <- src.own_opacity
         | "aspect-ratio" -> s.aspect <- src.aspect; s.aspect_auto <- src.aspect_auto
         | "z-index" -> s.z_index <- src.z_index
-        | "overflow" -> s.overflow_clip <- src.overflow_clip; s.overflow_bfc <- src.overflow_bfc;
+        | "overflow" -> s.overflow_clip <- src.overflow_clip; s.hides_y <- src.hides_y; s.overflow_bfc <- src.overflow_bfc;
           s.scroll_x <- src.scroll_x; s.scroll_y <- src.scroll_y; s.scrollable_y <- src.scrollable_y
         (* any other property: apply's (the keyword resolved there) *)
         | name -> apply ctx s parent name [ Tok (Ident k) ] in

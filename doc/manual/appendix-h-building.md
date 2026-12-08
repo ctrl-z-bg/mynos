@@ -403,7 +403,7 @@ ports do not meet: the i386's and the x86-64's in about 4 minutes.
 |---|---|
 | a | `hello.byte` with the first services and `tests/abi` (system call checks); effect handlers; `ata` on a 2,048-sector disk; `fatfs` on FAT16 and FAT32 images; domains; threads; each thread's FPU state |
 | b | the `Mynos` library; files read through the standard library; Str and Num; the kernel stress test; `init` spawning about twenty-five programs; the console, typed on the keyboard and on COM2 |
-| c | the system without COM2 (as QEMU's window starts it), then `shutdown -r`; four boots in a row through `shutdown -r`; Ctrl-Z, `fg`, `bg` and Ctrl-C |
+| c | the system without COM2 (as QEMU's window starts it), then `shutdown -r`; four boots in a row through `shutdown -r`; Ctrl-Z, `fg`, `bg` and Ctrl-C; `sh`'s language, its scripts next to `dash`'s |
 | d | the graphical session: windows, the mouse, the terminal, the agent window, Recordings, System, Files, the tour, `shutdown` |
 | e | the network, against servers on the host; then the "seventh boot", the system RAM disk driven through the keyboard, in four parts that boot at once: here the toplevel, `sh`, the editors, `trace` |
 | f | the seventh boot's second part: the agent, `kill`, threads compiled inside MyNOS, `httpd`, C's stdio |

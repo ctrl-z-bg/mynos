@@ -193,8 +193,8 @@ lines, and end with **Ctrl-D** at the start of a line:
   mynos:/$
 ```
 
-Only the standard output can be redirected: there is no `2>` for error
-messages, and no `/dev/null` (write to a file in `/tmp`, and remove it).
+`2> FILE` is for the error messages, `2>&1` sends them where the output
+goes, and what goes to `/dev/null` is lost (chapter 13, 13.2).
 
 **How it works.** A MyNOS program does not inherit open files from the
 program that started it, as a Unix program does. `sh` puts the names of
@@ -212,16 +212,24 @@ next:
   mynos:/$ cat /tmp/list.txt | cat | cat
 ```
 
-In MyNOS the commands of a pipe run **one after the other**, not at the
-same time: the first one's output is written to a file in `/tmp`
-(`/tmp/.pipe` followed by numbers), the second reads it when the first
-has finished, and so on; the files are removed at the end. The result
-is the same as on Unix for commands that end, but:
+The commands of a pipe run **at the same time**, each taking what the one
+before it writes as it comes:
 
-- nothing comes out until the first command has finished;
-- a pipe whose first command does not end (a program that runs until it
-  is stopped) never reaches the second;
-- a pipe cannot be put in the background with `&`.
+```
+  mynos:/$ log -f | grep netd
+```
+
+shows each new message of `netd`'s until Ctrl-C (`grep` is in the package
+`utils`). When a command has read enough, those before it end: `cat
+/disk/big.txt | head -n 1` does not read the whole file. `$?` is the last
+command's status. Ctrl-Z stops them all, and `&` after a pipe leaves them
+all in the background.
+
+**How it works.** Between two commands there is a *pipe* of `tmpfs`'s, the
+service behind `/tmp`: a name that holds up to 64 KB, whose reads wait for
+its writes. `sh` gives its name to the two programs as it gives a file's,
+and closes each end when the program that uses it has ended. Nothing in
+the kernel knows about pipes (appendix E, E.7).
 
 ## 7.9 What survives a restart
 

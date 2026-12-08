@@ -135,6 +135,18 @@ val delegate :
 (** A task given to [service]'s agent and followed to its end (renewing
     its lease): its last state, and the model's last words there. *)
 
+val delegate_to :
+  ?instead:string list -> ?max_tokens:int -> ?max_cost:float -> ?profile:string ->
+  ?lease:float -> ?depth:int -> ?on_event:(event -> unit) -> string -> string ->
+  string * state * string
+(** [delegate_to machine goal]: as {!delegate}, to a machine by its name
+    (["here"], ["pc"]); if that machine or its agent cannot be reached, or
+    goes away while the task runs ("recv: broken"), the task is given to
+    the next of [instead], and so on (mynos-hhmr.15): the machine that
+    carried it out, its last state, its last words. A refusal (busy, not
+    allowed) or the task's own end is not passed on. A task given again
+    may have done part of its work where it fell. *)
+
 val call_for_offers : ?among:string list -> ?wait:float -> call -> (string * bid) list
 (** The call sent to every agent reachable (or to those named, ["here"]
     or a machine's name) at once: each one's answer, [Decline "no answer
@@ -142,7 +154,10 @@ val call_for_offers : ?among:string list -> ?wait:float -> call -> (string * bid
 
 val best : (string * bid) list -> (string * offer) option
 (** The asker's rule: the cheapest offer for the budget, then the least
-    loaded, then the one with the most free memory. *)
+    loaded, then the one with the most free memory. A machine's load
+    counts the tasks this program gave it through {!announce} and that
+    have not ended: parts called for together spread over the machines
+    instead of all going where the most memory is free (mynos-hhmr.15). *)
 
 val accept :
   ?lease:float -> ?depth:int -> ?on_event:(event -> unit) -> string -> offer -> call ->
@@ -168,10 +183,14 @@ val stop : ?service:string -> unit -> int
 (** {1 An agent's tools to work with others} *)
 
 val tools : ?depth:int -> ?left:(unit -> int) -> unit -> Agent.extra list
-(** [peers], [delegate], [offers] (a call for offers) and [accept_offer],
-    for an agent that may hand work to others ({!Agent.create} [~extra];
-    [agent -d]; agentd's tasks). [depth]: the task's own (0); a task at
-    {!max_depth} hands nothing on. [left]: the tokens its budget has left
-    (no limit by default): a task handed on gets at most what its
+(** [peers], [delegate], [offers] (a call for offers), [accept_offer] and
+    [results], for an agent that may hand work to others ({!Agent.create}
+    [~extra]; [agent -d]; agentd's tasks). [depth]: the task's own (0); a
+    task at {!max_depth} hands nothing on. [left]: the tokens its budget
+    has left (no limit by default): a task handed on gets at most what its
     [budget] says (20000 by default), and never more than is left, less
-    what the tasks handed on before used. *)
+    what the tasks handed on before used (those still running: their whole
+    budget). [delegate] and [accept_offer] wait for the task to end,
+    unless [wait] is ["no"]: then it runs while the model goes on, and
+    [results] waits for every such task and gives their final words
+    (mynos-hhmr.15: a model's parts at once, not one after the other). *)
