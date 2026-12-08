@@ -330,15 +330,20 @@ let call_offer caller (c : Agents.call) =
                offers than AGENT_TASKS while each looked (mynos-hhmr.14) *)
             let now = Mynos.uptime () in
             match with_lock (fun () ->
-                let n = List.length (List.filter (fun j -> j.state = Agents.Running) !jobs)
-                        + List.length (List.filter (fun o -> o.until > now) !offers) in
+                let running = List.length (List.filter (fun j -> j.state = Agents.Running) !jobs) in
+                let held = List.filter (fun o -> o.until > now) !offers in
+                let n = running + List.length held in
                 if n >= tasks then Error n
                 else begin
                   let o = { oid = !next_offer; for_asker = asker; call = c; profile = m.Llm.name;
                             until = now +. hold_time } in
                   incr next_offer;
                   offers := o :: !offers;
-                  Ok (o, n)
+                  (* the load said: the tasks running and the offers held
+                     for others; this asker's own it counts itself
+                     (Agents.best), and they came in a random order when
+                     it called for parts together (mynos-hhmr.15) *)
+                  Ok (o, running + List.length (List.filter (fun x -> x.for_asker <> asker) held))
                 end) with
             | Error n -> Agents.Decline (Printf.sprintf "busy: %d of %d" n tasks)
             | Ok (o, n) ->
@@ -477,45 +482,87 @@ let board_log why =
     if why <> "" then log "board: %s" why
   end
 
-(* every 2 s, while the rules name a board and there is room: the oldest
-   open task that fits, taken *)
-let rec board_worker () =
-  Thread.delay 2.;
-  (match board_service () with
-   | None -> ()
-   | Some service ->
-     let tasks, _ = policy () in
-     if quiet () = None && busy () < tasks then
-       match Board.connect ~service () with
-       | exception e -> board_log (service ^ ": " ^ Printexc.to_string e)
-       | b ->
-         let items = try fst (Board.call b (Board.Changes (0, 0.)))
-           with e -> board_log (service ^ ": " ^ Printexc.to_string e); [] in
-         let me = match machine_name () with "" -> "here" | n -> n in
-         let local = not (String.contains service '/') in
-         let rec try_ = function
-           | [] -> ()
-           | (it : Board.item) :: rest ->
-             (* whose account: its author's, unless it is this machine *)
-             let machine = if it.author = me || (local && it.author = "here") then "" else it.author in
-             match fitting ~machine ~sees:it.sees ~tokens:it.budget ~cost:0. with
-             | Ok ((m, _) :: _) ->
-               (match Board.call b (Board.Take (it.id, 30.)) with
-                | () ->
-                  board_log "";
-                  let t = { Agents.goal = it.text; profile = m.Llm.name; max_tokens = it.budget;
-                            max_cost = 0.; pre_authorized = false; lease = 60.;
-                            depth = board_depth items it.id } in
-                  let asker = Printf.sprintf "board #%d, for %s" it.id it.author in
-                  let j = launch ~board_id:it.id ~asker ~machine t in
-                  ignore (Thread.create (fun () -> follow_board service b it j) ())
-                | exception e ->               (* another took it first? *)
-                  board_log (Printf.sprintf "#%d not taken: %s" it.id (Printexc.to_string e));
-                  try_ rest)
-             | Ok [] -> try_ rest
-             | Error why -> board_log (Printf.sprintf "#%d does not fit: %s" it.id why); try_ rest in
-         try_ (List.filter (fun (x : Board.item) -> x.kind = Board.Task && x.state = Board.Open) items));
-  board_worker ()
+(* the board's tasks, taken (mynos-hhmr.15): its changes followed (a
+   subscription: since the last version, waiting 2 s at most), and while
+   there is room the oldest open task that fits, one at a time, with a
+   pause after each of a second for each task running here, so that a
+   machine with less to do (or farther from the board: its news come
+   later) takes the next one; a machine alone takes them a second or two
+   apart. It took one every 2 s and
+   read the whole board each time: parts posted together started 2 s
+   apart, and the messages grew with the board *)
+let take_one service b items =
+  let tasks, _ = policy () in
+  if quiet () <> None || busy () >= tasks then false
+  else begin
+    let all = Hashtbl.fold (fun _ x acc -> x :: acc) items [] in
+    let me = match machine_name () with "" -> "here" | n -> n in
+    let local = not (String.contains service '/') in
+    let rec try_ = function
+      | [] -> false
+      | (it : Board.item) :: rest ->
+        (* whose account: its author's, unless it is this machine *)
+        let machine = if it.author = me || (local && it.author = "here") then "" else it.author in
+        match fitting ~machine ~sees:it.sees ~tokens:it.budget ~cost:0. with
+        | Ok ((m, _) :: _) ->
+          (match Board.call b (Board.Take (it.id, 30.)) with
+           | () ->
+             board_log "";
+             Hashtbl.replace items it.id { it with state = Board.Taken };
+             let t = { Agents.goal = it.text; profile = m.Llm.name; max_tokens = it.budget;
+                       max_cost = 0.; pre_authorized = false; lease = 60.;
+                       depth = board_depth all it.id } in
+             let asker = Printf.sprintf "board #%d, for %s" it.id it.author in
+             let j = launch ~board_id:it.id ~asker ~machine t in
+             ignore (Thread.create (fun () ->
+                 (* a connection of its own: the worker's is the worker's *)
+                 match Board.connect ~service () with
+                 | fb -> follow_board service fb it j
+                 | exception e -> log "board #%d: %s" it.id (Printexc.to_string e)) ());
+             true
+           | exception e ->               (* another took it first? *)
+             board_log (Printf.sprintf "#%d not taken: %s" it.id (Printexc.to_string e));
+             Hashtbl.replace items it.id { it with state = Board.Taken };
+             try_ rest)
+        | Ok [] -> try_ rest
+        | Error why -> board_log (Printf.sprintf "#%d does not fit: %s" it.id why); try_ rest in
+    try_ (List.sort (fun (a : Board.item) (b : Board.item) -> compare a.id b.id)
+            (List.filter (fun (x : Board.item) -> x.kind = Board.Task && x.state = Board.Open) all))
+  end
+
+let board_worker () =
+  (* the board followed: its service, a connection, its items, its version *)
+  let conn = ref None in
+  let rec loop () =
+    (match board_service () with
+     | None -> conn := None; Thread.delay 2.
+     | Some service ->
+       (match !conn with
+        | Some (s, _, _, _) when s = service -> ()
+        | _ ->
+          conn := None;
+          match Board.connect ~service () with
+          | exception e -> board_log (service ^ ": " ^ Printexc.to_string e); Thread.delay 2.
+          | b ->
+            match Board.call b (Board.Changes (0, 0.)) with
+            | items, v ->
+              let t = Hashtbl.create 64 in
+              List.iter (fun (x : Board.item) -> Hashtbl.replace t x.id x) items;
+              conn := Some (service, b, t, ref v)
+            | exception e -> board_log (service ^ ": " ^ Printexc.to_string e); Thread.delay 2.);
+       match !conn with
+       | None -> ()
+       | Some (_, b, items, v) ->
+         if take_one service b items then Thread.delay (float (busy ()))
+         else
+           match Board.call b (Board.Changes (!v, 2.)) with
+           | changed, v' ->
+             List.iter (fun (x : Board.item) -> Hashtbl.replace items x.id x) changed;
+             v := v'
+           | exception e ->
+             board_log (service ^ ": " ^ Printexc.to_string e); conn := None; Thread.delay 2.);
+    loop () in
+  loop ()
 
 let print_tasks () =
   match Agents.call (Agents.connect ()) Agents.Tasks with

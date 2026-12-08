@@ -303,11 +303,35 @@ let follow a id on_event =
 let task_of ?(max_tokens = 0) ?(max_cost = 0.) ?(profile = "") ?(lease = 60.) ?(depth = 0) goal =
   { goal; profile; max_tokens; max_cost; pre_authorized = false; lease; depth }
 
-let delegate ?(service = "agent") ?(max_tokens = 20000) ?(max_cost = 0.) ?(profile = "")
-    ?(lease = 60.) ?(depth = 0) ?(on_event = fun _ -> ()) goal =
-  let a = connect ~service () in
-  let id = call a (Delegate (task_of ~max_tokens ~max_cost ~profile ~lease ~depth goal)) in
-  let state, words, _ = follow a id on_event in
+(* the machine or its agent cannot be reached, or went away while the
+   task ran: not a refusal, nor the task's own end (mynos-hhmr.15) *)
+let lost = function
+  | Mynos.Error _ -> true
+  | Ipc.Remote_error (_, m) ->
+    not (List.exists (fun p -> String.starts_with ~prefix:p m)
+           [ "busy"; "not_allowed"; "invalid"; "everything was stopped" ])
+  | _ -> false
+
+let delegate_to ?(instead = []) ?(max_tokens = 20000) ?(max_cost = 0.) ?(profile = "")
+    ?(lease = 60.) ?(depth = 0) ?(on_event = fun _ -> ()) machine goal =
+  let rec go = function
+    | [] -> assert false
+    | m :: rest ->
+      match
+        let a = connect ~service:(service_of m) () in
+        let id = call a (Delegate (task_of ~max_tokens ~max_cost ~profile ~lease ~depth goal)) in
+        follow a id on_event
+      with
+      | state, words, _ -> (m, state, words)
+      | exception e when rest <> [] && lost e ->
+        on_event (Note (Printf.sprintf "%s: %s; handed to %s instead" m (error_text e)
+                          (List.hd rest)));
+        go rest in
+  go (machine :: List.filter (( <> ) machine) instead)
+
+let delegate ?(service = "agent") ?max_tokens ?max_cost ?profile ?lease ?depth ?on_event goal =
+  let _, state, words =
+    delegate_to ?max_tokens ?max_cost ?profile ?lease ?depth ?on_event (name_of service) goal in
   (state, words)
 
 let accept ?(lease = 60.) ?(depth = 0) ?(on_event = fun _ -> ()) machine (o : offer) c =
@@ -316,14 +340,36 @@ let accept ?(lease = 60.) ?(depth = 0) ?(on_event = fun _ -> ()) machine (o : of
                                           ~max_cost:c.budget_cost ~lease ~depth c.need)) in
   follow a id on_event
 
+(* the tasks this program gave each machine against an offer, not
+   ended yet: counted with the machine's load when it chooses again, so
+   that parts called for together spread (mynos-hhmr.15: they all saw
+   the same loads, and went where the most memory was free) *)
+let pending : (string, int) Hashtbl.t = Hashtbl.create 8
+let pending_lock = Mutex.create ()
+
+let given m = Option.value (Hashtbl.find_opt pending m) ~default:0
+
 (* the asker's choice among offers: the cheapest for the budget, then
-   the least loaded, then the most free memory *)
-let best offers =
+   the least loaded (with what this program gave it already), then the
+   most free memory *)
+let choose offers =
   let os = List.filter_map (fun (m, b) -> match b with Offer o -> Some (m, o) | _ -> None) offers in
-  match List.sort (fun (_, a) (_, b) ->
-      compare (a.price, a.load, - a.memory) (b.price, b.load, - b.memory)) os with
+  match List.sort (fun (m, a) (n, b) ->
+      compare (a.price, a.load + given m, - a.memory) (b.price, b.load + given n, - b.memory)) os with
   | [] -> None
   | x :: _ -> Some x
+
+let best offers = Mutex.protect pending_lock (fun () -> choose offers)
+
+(* chosen and counted at once *)
+let take_best offers =
+  Mutex.protect pending_lock (fun () ->
+      match choose offers with
+      | Some (m, _) as x -> Hashtbl.replace pending m (given m + 1); x
+      | None -> None)
+
+let given_back m =
+  Mutex.protect pending_lock (fun () -> Hashtbl.replace pending m (max 0 (given m - 1)))
 
 let declines offers =
   String.concat "; " (List.filter_map (fun (m, b) -> match b with
@@ -333,11 +379,12 @@ let announce ?among ?(sees = false) ?(max_tokens = 20000) ?(max_cost = 0.) ?leas
     ?(on_event = fun _ -> ()) goal =
   let c = { need = goal; sees; budget_tokens = max_tokens; budget_cost = max_cost } in
   let offers = call_for_offers ?among c in
-  match best offers with
+  match take_best offers with
   | None -> failwith ("no offer: " ^ declines offers)
   | Some (m, o) ->
     reject_others ~keep:(m, o.offer_id) offers;
-    let state, words, _ = accept ?lease ?depth ~on_event m o c in
+    let state, words, _ =
+      Fun.protect ~finally:(fun () -> given_back m) (fun () -> accept ?lease ?depth ~on_event m o c) in
     (m, state, words)
 
 let stop ?(service = "agent") () =
@@ -364,11 +411,18 @@ let offer_text m (o : offer) =
     o.load o.memory
 
 let tools ?(depth = 0) ?(left = fun () -> max_int) () =
-  let handed = ref 0 in                     (* tokens the tasks handed on used *)
+  (* tokens the tasks handed on used; those still running count for their
+     whole budget (it only narrows: mynos-hhmr.15's parts at once) *)
+  let handed = ref 0 and lock = Mutex.create () in
+  let add n = Mutex.protect lock (fun () -> handed := !handed + n) in
   let budget_of input =
     let asked = match int_of_string_opt (arg input "budget") with
       | Some n when n > 0 -> n | _ -> 20000 in
-    min asked (left () - !handed) in
+    min asked (left () - Mutex.protect lock (fun () -> !handed)) in
+  (* the tasks handed on without waiting, until results reports them:
+     the machine, its task, and its result once it ended *)
+  let running : (string * string * (string * bool) option ref) list ref = ref [] in
+  let ended_note = Condition.create () in
   let deeper what =
     if depth >= max_depth then
       Some (Printf.sprintf "Not %s: this task was already handed on %d times, the most." what depth)
@@ -379,10 +433,24 @@ let tools ?(depth = 0) ?(left = fun () -> max_int) () =
     | Note n -> fun emit -> emit (Agent.Note (m ^ ": " ^ n))
     | _ -> fun _ -> () in
   let ended m (state, words, used) =
-    handed := !handed + used;
+    add used;
     match state with
     | Done -> (Printf.sprintf "%s finished: %s" m words, false)
     | state -> (Printf.sprintf "%s %s: %s" m (state_name state) words, true) in
+  (* a task handed on: followed by a domain of its own (its lease
+     renewed), its budget counted meanwhile, its result kept for results *)
+  let in_background m task budget id =
+    let result = ref None in
+    add budget;
+    Mutex.protect lock (fun () -> running := !running @ [ (m, task, result) ]);
+    ignore (Domain.spawn (fun () ->
+        Gc.set { (Gc.get ()) with Gc.minor_heap_size = 32768 };
+        let r = match follow (connect ~service:(service_of m) ()) id (fun _ -> ()) with
+          | r -> add (- budget); ended m r     (* ended adds what it used *)
+          | exception e -> add (- budget); (m ^ ": " ^ error_text e, true) in
+        Mutex.protect lock (fun () -> result := Some r; Condition.broadcast ended_note)));
+    (Printf.sprintf "%s: task %d handed on (%d tokens); call results to wait for it." m id budget,
+     false) in
   [ { Agent.tool = { Llm.name = "peers";
                      description = "The agents you may hand work to: this machine's (\"here\") \
                                     and other machines' (through the IPC bridge), each with its \
@@ -407,7 +475,10 @@ let tools ?(depth = 0) ?(left = fun () -> max_int) () =
                                     task has left).";
                      schema = Agent.string_schema [ "machine", "\"here\" or a machine's name";
                                                     "task", "the task, in plain words";
-                                                    "budget", "tokens, or empty" ] };
+                                                    "budget", "tokens, or empty";
+                                                    "wait", "\"no\" to hand it on and go on \
+                                                             (results waits for it); else \
+                                                             wait for it here" ] };
       run = (fun ~emit ~confirm input ->
           let m = match arg input "machine" with "" -> "here" | m -> m
           and task = arg input "task" and budget = budget_of input in
@@ -420,6 +491,7 @@ let tools ?(depth = 0) ?(left = fun () -> max_int) () =
             else
               let a = connect ~service:(service_of m) () in
               match call a (Delegate (task_of ~max_tokens:budget ~depth:(depth + 1) task)) with
+              | id when arg input "wait" = "no" -> in_background m task budget id
               | id -> ended m (follow a id (fun e -> watch m e emit))
               | exception e -> (m ^ ": " ^ error_text e, true)) };
     { Agent.tool = { Llm.name = "offers";
@@ -451,9 +523,12 @@ let tools ?(depth = 0) ?(left = fun () -> max_int) () =
     { Agent.tool = { Llm.name = "accept_offer";
                      description = "Accept an offer of the last call for offers: the task \
                                     called for goes to that machine, and you wait for it to \
-                                    end (its final words). The other offers are dropped.";
+                                    end (its final words), unless wait is \"no\". The other \
+                                    offers are dropped.";
                      schema = Agent.string_schema [ "machine", "the machine that offered";
-                                                    "offer", "its offer's number" ] };
+                                                    "offer", "its offer's number";
+                                                    "wait", "\"no\" to go on (results waits \
+                                                             for it); else wait for it here" ] };
       run = (fun ~emit ~confirm input ->
           let m = arg input "machine" and n = int_of_string_opt (arg input "offer") in
           match !round_call, List.assoc_opt m !round, n with
@@ -464,8 +539,31 @@ let tools ?(depth = 0) ?(left = fun () -> max_int) () =
             else begin
               reject_others ~keep:(m, n) !round;
               round := []; round_call := None;
+              if arg input "wait" = "no" then
+                match call (connect ~service:(service_of m) ())
+                        (Accept (o.offer_id, task_of ~max_tokens:c.budget_tokens
+                                   ~max_cost:c.budget_cost ~depth:(depth + 1) c.need)) with
+                | id -> in_background m c.need c.budget_tokens id
+                | exception e -> (m ^ ": " ^ error_text e, true)
+              else
               match accept ~depth:(depth + 1) ~on_event:(fun e -> watch m e emit) m o c with
               | r -> ended m r
               | exception e -> (m ^ ": " ^ error_text e, true)
             end
-          | _ -> ("No such offer in the last call for offers (call offers first).", true)) } ]
+          | _ -> ("No such offer in the last call for offers (call offers first).", true)) };
+    { Agent.tool = { Llm.name = "results";
+                     description = "Wait for the tasks you handed on without waiting \
+                                    (delegate or accept_offer with wait \"no\") to end: \
+                                    each one's machine and final words.";
+                     schema = Agent.string_schema [] };
+      run = (fun ~emit:_ ~confirm:_ _ ->
+          let done_ = Mutex.protect lock (fun () ->
+              while List.exists (fun (_, _, r) -> !r = None) !running do
+                Condition.wait ended_note lock
+              done;
+              let l = !running in running := []; l) in
+          if done_ = [] then ("Nothing was handed on without waiting.", false)
+          else
+            (String.concat "\n" (List.map (fun (_, task, r) ->
+                 let text, _ = Option.get !r in text ^ " (task: " ^ task ^ ")") done_),
+             List.exists (fun (_, _, r) -> snd (Option.get !r)) done_)) } ]

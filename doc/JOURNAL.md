@@ -4740,3 +4740,40 @@ parts at once found a check-then-act race that one task at a time never
 would. And a worker that swallows its errors must still say once why it
 does nothing: "nothing to do" and "cannot reach it" looked the same for
 three runs.
+
+## 2026-12-08 — Spreading parts called for together: the offers' own load was the noise
+
+**Symptom.** After `Agents.best` counted the tasks the program had
+already given each machine (mynos-hhmr.15), the contract net still sent
+three parts of four to one machine in some runs of lane h. One run gave
+a 3 and b 1, the next b 3 and a 1.
+
+**Diagnosis.** In agentd's logs every offer said its load. The loads of
+the four offers each machine made were 0, 1, 2 and 3 (declined), but
+which call got which load depended on the order the four calls reached
+that machine. So a call could see a at 2 and b at 0, and the next call
+a at 0 and b at 1. With the asker's own count added on top, the
+choices still fell unevenly.
+
+**Cause.** An offer's load counted the offers held for every asker,
+this one included. The asker's own parallel calls had made those
+offers, in a random order, so they were noise from its point of view.
+The asker already knows its own part of the load exactly: what it
+accepted and is still running.
+
+**Fix.** The offer's load is the tasks running plus the offers held
+for *other* askers. The asker adds what it gave each machine itself.
+Two idle machines then offer load 0 every time, and the count
+alternates the parts: 2/2 in every run since, with fewer messages (26
+instead of 32), because no call had to be made again. The limit
+(`AGENT_TASKS`) still counts every offer held.
+
+The same day: the fake model's single tool call per answer had hidden
+what `wait: no` gives. A model that asks one tool per answer hands its
+parts on one per model call, 2 s apart, and four parts took 16.7 s.
+Real models ask for several tools in one answer, and the fake one now
+can (`A && B`): 10.4 s, the parts at once.
+
+**Lesson.** A load is only as useful as the point of view it is
+measured from. A peer's count that includes your own pending requests
+tells you about your own timing, not about the peer.
