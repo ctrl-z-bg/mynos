@@ -12511,9 +12511,14 @@ let source = {js|
   };
   g.cancelAnimationFrame = id => { const i = rafs.findIndex(r => r.id === id); if (i >= 0) rafs.splice(i, 1); };
   // a frame wanted without a callback (the fullscreen steps, a resize)
-  // (a pace after the last one's start: the window's, which shows no more)
-  let lastFrame = 0;
-  g[$wantFrame] = () => { if (!rafTimer) rafTimer = g.setTimeout(runFrame, Math.max(1, Math.min(framePace, lastFrame + framePace - now()))); };
+  // (a pace after the last one's start: the window's, which shows no more,
+  // if that one changed the page; else 60 a second)
+  let lastFrame = 0, frameShows = false, frameStamp = "";
+  g[$wantFrame] = () => {
+    if (rafTimer) return;
+    const pace = frameShows ? framePace : 16;
+    rafTimer = g.setTimeout(runFrame, Math.max(1, Math.min(pace, lastFrame + pace - now())));
+  };
   // the viewport resized (the window's): the resize steps, at the next frame
   let resizePending = false;
   g[$resized] = () => { resizePending = true; g[$wantFrame](); };
@@ -12561,6 +12566,11 @@ let source = {js|
     roLate = false;
     if (roWanted) roStep();
     ioStep(false);
+    const stamp = D("layoutStamp")[0];
+    frameShows = stamp !== frameStamp;
+    frameStamp = stamp;
+    // (the next one, asked for by a callback before this was known)
+    if (rafTimer) { g.clearTimeout(rafTimer); rafTimer = 0; g[$wantFrame](); }
   }
   // ---- CSS Animations 2, CSS Transitions 2: their Web Animations objects
   // (CSSAnimation, CSSTransition), the cascade's animations as Ariadne
