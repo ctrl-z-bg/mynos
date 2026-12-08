@@ -1,7 +1,7 @@
 # The package zeta (tools/pkg-build.sh): Zeta, a language for Z80 games,
 # and its compiler zt (doc/SPEC.md; bd mynos-3rsx)
 NAME=zeta
-VERSION=0.6
+VERSION=0.7
 DEPENDS=msx
 DESCRIPTION='Zeta, a language for Z80 games (MSX1, MSX2, ZX Spectrum 48K and 128K, from one source), and its compiler: zt build game.zt makes a cartridge or a snapshot; zt run plays it (msx, zxspectrum, zx128), zt test runs its scenarios on each machine, zt profile times it; MegaROMs with bank auto, the audio bank, the MSX2 bitmap worlds and hardware scrollers; The Rooms, Castle of Shadows, MSX Robotron, Starvein (an MSX1 cave shooter with SCC music) and Boot to Shell (a commented example for learners, on all four machines) among the examples; SPEC and LIBRARY say form by form what is built; zasm, a Z80 assembler'
 CATEGORY=programming

@@ -425,6 +425,40 @@ let provider_state = function
   | "standby" -> "not in use"
   | s -> s
 
+(* two packages' versions, the later the greater: their numbers and their
+   words in turn, numbers as numbers (1.10 after 1.7; 0.74-3 after 0.74;
+   2026.4.0 after 2026.4) *)
+let compare_versions a b =
+  let digit c = c >= '0' && c <= '9' in
+  let parts s =
+    let n = String.length s in
+    let rec go i acc =
+      if i >= n then List.rev acc
+      else if digit s.[i] || (s.[i] >= 'a' && s.[i] <= 'z') || (s.[i] >= 'A' && s.[i] <= 'Z') then begin
+        let j = ref i in
+        let same c = if digit s.[i] then digit c else not (digit c || c = '.' || c = '-' || c = '+') in
+        while !j < n && same s.[!j] do incr j done;
+        let w = String.sub s i (!j - i) in
+        go !j ((match int_of_string_opt ("0u" ^ w) with
+            | Some k when digit s.[i] -> (k, "") | _ -> (-1, w)) :: acc)
+      end else go (i + 1) acc in
+    go 0 [] in
+  compare (parts a) (parts b)
+
+(* whether the index's [e] is an upgrade of the installed package of its
+   name: a later version; the same one built again (another archive); any,
+   if it is a native package whose programs do not run on this MyNOS. Not an
+   older one: a package may be newer than the index (put on a card with the
+   system; mynos-g7ft). Whether it runs here is e.refused's to say *)
+let upgrades (e : entry) =
+  match installed e.name with
+  | None -> false
+  | Some (v, _) ->
+    (outdated e.name <> None && not (native e.name))
+    || (match compare_versions e.version v with
+        | 0 -> installed_hash e.name <> e.hash
+        | c -> c > 0)
+
 (* a program to start, as a package's "run" names it: in /disk/bin, or
    (a native package's) its absolute path *)
 let program_path p = if Filename.is_relative p then Filename.concat bin p else p

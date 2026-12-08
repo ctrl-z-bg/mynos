@@ -1,7 +1,7 @@
 # The package manual (tools/pkg-build.sh): the MyNOS Reference Manual's
 # chapters (doc/manual), read by man and by a window
 NAME=manual
-VERSION=1.4
+VERSION=1.5
 DESCRIPTION='The MyNOS Reference Manual, inside MyNOS: man pkg, man Gui (the entries of chapters 13 and 24), man -k WORD, and a window to read it all'
 CATEGORY=documentation
 LICENSE='CC-BY-4.0; man: MIT'
