@@ -58,6 +58,11 @@ video-size/    a video's own size, known and forgotten: its containers, what
                follows it and what is beside it laid out again
                (mynos-3a9g.127)
 
+fixed-scrolled/
+               a page scrolled far down: the animations in its fixed and
+               sticky boxes run, their lazy pictures load (Bluesky's
+               picture viewer, mynos-o914)
+
 resize-observer/
                ResizeObserver: an element whose size comes after
                observe() (Gmail's docked windows, mynos-3a9g.122), the
