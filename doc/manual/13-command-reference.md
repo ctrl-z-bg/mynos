@@ -49,7 +49,7 @@ Chapters 6 and 7 introduce the shell; this is the summary.
 | `cmd > FILE`, `cmd >> FILE` | standard output into `FILE`, replaced or appended |
 | `2> FILE`, `2>&1`, `>&2` | the errors into `FILE`; the errors where the output goes; the output where the errors go. `/dev/null`: nowhere |
 | `cmd <<END` | standard input from the lines that follow, up to the line `END`; `$` is expanded in them, unless it is `<<'END'`; `<<-`: their tabs at the start taken off |
-| `cmd1 \| cmd2` | the output of `cmd1` as the input of `cmd2` (run one after the other, through a file in `/tmp`) |
+| `cmd1 \| cmd2` | the output of `cmd1` as the input of `cmd2`, both at the same time |
 | `'text'`, `"text"`, `\c` | quoting; `$` is expanded inside `"..."`, not inside `'...'` |
 | `$NAME`, `${NAME}` | a variable's value. Outside `"..."` it is split into words at its spaces: write `"$FILE"` for a name that may have some |
 | `${NAME:-word}`, `:=`, `:+`, `:?` | `word` if `NAME` is not set or empty; and set to it; `word` if it is set; an error if it is not. Without the `:`, an empty one counts as set |
@@ -79,11 +79,11 @@ and the built-ins that go with them: `test` and `[` (`-e -f -d -s` FILE,
 `set -- WORDS`, `shift`, `eval`, `command`, `trap CMD EXIT`, `exit`.
 
 It is POSIX `sh`'s language, not `bash`'s: no arrays, no `[[ ]]`, no
-`<( )`. Two differences, as MyNOS has no `fork`: a pipe's commands run one
-after the other (`log -f | grep x` never shows anything), and only the
-files 0, 1 and 2 can be redirected. `&` leaves a built-in of the language
+`<( )`. Only the files 0, 1 and 2 can be redirected. `&` leaves a built-in of the language
 (`echo`) in the foreground. All variables are passed to the programs the
-shell starts. Initially: `PATH=/disk/bin:/`, `HOME=/disk`, `OCAMLLIB=/`.
+shell starts, as many as fit: MyNOS gives a program 4 KB for its
+arguments and its variables together, and the longest variables are left
+out (too many arguments, as `grep x *` may make, are an error). Initially: `PATH=/disk/bin:/`, `HOME=/disk`, `OCAMLLIB=/`.
 
 **Keys at the prompt.** Left, Right, Home (Ctrl-A), End (Ctrl-E) move;
 Backspace and Delete erase; Ctrl-K erases to the end, Ctrl-U to the

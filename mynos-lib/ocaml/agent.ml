@@ -431,8 +431,7 @@ let system_prompt ?machine services =
     "";
     "run_command runs commands of MyNOS sh, whose language is POSIX sh's: \
      quotes, variables, ; && ||, if for while case, functions, $(...), \
-     $((...)), ${VAR:-...}, < > >> 2> 2>&1 <<, pipes | (run one after the \
-     other: a command that never ends gives nothing to the next), file name \
+     $((...)), ${VAR:-...}, < > >> 2> 2>&1 <<, pipes |, file name \
      patterns, test, printf, read, set -e; PROGRAM & starts a program \
      in the background and returns at once (a service, which never ends: \
      its pid in $!). It is not bash: no arrays, no [[ ]], no <( ). There are \

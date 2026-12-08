@@ -103,6 +103,8 @@ make -C tests/spawn
 (cd tests/ipc && ocamlc -use-prims ../../mynos-runtime/primitives \
    -I ../../mynos-lib/ocaml mynos.cma -o ipctest.byte ipctest.ml)
 (cd tests/ipc && ocamlc -use-prims ../../mynos-runtime/primitives \
+   -I ../../mynos-lib/ocaml mynos.cma -o late.byte late.ml)
+(cd tests/ipc && ocamlc -use-prims ../../mynos-runtime/primitives \
    -I ../../mynos-lib/ocaml mynos.cma -o wintest.byte wintest.ml)
 (cd tests/ipc && ocamlc -use-prims ../../mynos-runtime/primitives \
    -I ../../mynos-lib/ocaml mynos.cma -o whotest.byte whotest.ml)

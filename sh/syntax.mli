@@ -39,7 +39,9 @@ and command =
   | Function of string * command * string      (* and its text *)
   | Redirected of command * redirection list
 
-and pipeline = { negated : bool; commands : command list; text : string }
+and pipeline = { negated : bool; commands : command list;
+                 texts : string list;            (* of each *)
+                 text : string }                 (* of them all *)
 
 and connector = Seq | And | Or
 

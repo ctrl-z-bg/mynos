@@ -35,6 +35,26 @@ val o_append : int
 val o_excl : int
 (** With [o_creat]: the open fails ([exists]) if the file is there. *)
 
+(** {2 Pipes (tmpfs)}
+
+    What is written into one waits there until it is read, by whoever reads:
+    a [Read] waits for some, and answers [""] once no process has it open
+    for writing; a [Write] waits while it holds [pipe_max] bytes (not its
+    maker's: the shell's own commands write all they have), and fails
+    ([broken_pipe]) once no process has it open for reading. *)
+
+val o_pipe : int
+(** The caller knows pipes: a pipe's descriptor is [pipe_fd] or above, its
+    [Read] answers what there is, and [Seek (fd, -n, 1)] gives back the last
+    [n] bytes read. For another caller (a program built before pipes) a
+    [Read] waits for all it asks, as a file's would have it. *)
+
+val o_mkpipe : int
+(** With [o_creat]: make a pipe, not a file. *)
+
+val pipe_fd : int
+val pipe_max : int
+
 val io_max : int
 (** The largest Read or Write: 16384. *)
 
@@ -52,6 +72,7 @@ val is_dir : int
 val not_empty : int
 val exists : int
 val not_dir : int
+val broken_pipe : int
 
 val error_name : int -> string
 val error_of : string -> int
@@ -77,3 +98,11 @@ val call : client -> 'a request -> 'a
 type handler = { handle : 'a. Ipc.caller -> 'a request -> 'a }
 val serve : string -> handler -> 'b
 (** Register under this name and answer requests, one at a time. *)
+
+(** For a service that answers some later (tmpfs: a pipe's read), as
+    {!Ipc.Make}'s. *)
+
+val decode : string -> (Protocol.packed, string) result
+val reply : 'a request -> 'a -> string
+val error_reply : string -> string
+val answer : Ipc.caller -> handler -> string -> string

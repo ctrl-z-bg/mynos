@@ -821,17 +821,21 @@ sec_script() {
 # sh's language (mynos-luje): the scripts of tests/sh run inside MyNOS, what
 # they write next to dash's (tests/sh/run.sh does it on the host, with
 # programs MyNOS has not); then at the prompt: an if over several lines, a
-# function in a pipe, Ctrl-C in a loop that runs no program
+# function in a pipe, Ctrl-C in a loop that runs no program; pipes whose
+# commands run at the same time (mynos-nxzl): what comes as it comes, one
+# that has read enough ends those before it, 300 KB through three; and a
+# program stopped before it takes tmpfs's answer, /tmp read by others
 script_ok=
 if [ -f system/ramdisk.dsk ] && [ -f tests/fat/fat16.img ] && command -v dash >/dev/null; then
     : > "$tmp/logs"
     w=$tmp/script sdisk=tests/fat/run-script.img
     mkdir -p "$w"; cp tests/fat/fat16.img $sdisk
-    for n in control words subst functions; do
+    for n in control words subst functions status; do
         cp "tests/sh/scripts/$n.sh" "$w/"
         (cd "$w" && HOME=/disk dash "$n.sh" A "B C" > "$n.want" 2>/dev/null; echo "status $?" >> "$n.want")
         tools/in-container.sh dev mcopy -i $sdisk "tests/sh/scripts/$n.sh" "::/$n.sh"
     done
+    tools/in-container.sh dev mcopy -i $sdisk tests/sh/pipes.sh tests/ipc/late.byte ::/
     MEM=256 DISK=$sdisk tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         system/ramdisk.dsk \
@@ -848,26 +852,33 @@ if [ -f system/ramdisk.dsk ] && [ -f tests/fat/fat16.img ] && command -v dash >/
     upto_s 'MyNOS sh. help'
     sk 'while [ ! -f /disk/words.sh ]; do sleep 1; done; cd /tmp\n'
     sk 'for f in /disk/*.sh; do cat $f > /tmp/${f##*/}; done; echo copied-$?\n'; upto_s '^copied-'
-    for n in control words subst functions; do
+    for n in control words subst functions status; do
         sk "echo begin-$n; sh $n.sh A \"B C\" 2> /tmp/e; echo status \$?; echo end-$n\\n"; upto_s "^end-$n"
     done
     sk 'if true\n'; sk 'then echo multi-$((6 * 7))\n'; sk 'fi\n'
     sk 'f() { echo "f-got-$1"; return 3; }\n'; sk 'f x | cat; f y; echo "st-$?"\n'; upto_s '^st-'
     sk 'while true; do N=1; done\n'; sleep $((2 * slow)); sk '{ctrl-c}'; sk 'echo loop-$?\n'; upto_s '^loop-'
+    sk 'sh /disk/pipes.sh\n'; upto_s '^pipes-end'
+    sk 'log -f | while read l; do echo "seen-$l"; done\n'; upto_s '^seen-.*tmpfs'; sk '{ctrl-c}'
+    sk 'echo follow-$?\n'; upto_s '^follow-'
     printf 'quit\n' | socat - "UNIX-CONNECT:$tmp/mon-s" >/dev/null || true
     wait $qemu || true
     python3 - "$tmp/logs" "$w" <<'PY' && script_ok=yes
 import difflib, re, sys
 s = open(sys.argv[1], "rb").read().decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n")
 bad = 0
-for n in ("control", "words", "subst", "functions"):
+for n in ("control", "words", "subst", "functions", "status"):
     i = s.index("\nbegin-%s\n" % n) + len(n) + 8
     got = [l for l in s[i:s.index("\nend-%s" % n, i)].split("\n")
            if not re.match(r"process \d+ |\w+d: ", l)]
     want = open("%s/%s.want" % (sys.argv[2], n)).read().rstrip("\n").split("\n")
     for l in difflib.unified_diff(want, got, "dash", "MyNOS: " + n, lineterm="", n=0): bad = 1; print(l)
 assert not bad
-for l in ("multi-42", "f-got-x", "f-got-y", "st-3", "loop-130"): assert "\n%s\n" % l in s, l
+for l in ("multi-42", "f-got-x", "f-got-y", "st-3", "loop-130", "follow-130",
+          "pipe: two lines, the first before the second was written", "pipe: enough read: 141 or so",
+          "pipe: 300000 bytes", "pipe: first a, then b c", "pipe: status 0 1 127 0", "pipe: long 300000 2 it's two", "pipe: after it 0",
+          "tmp-answers",
+          "late: answered", "left: 0"): assert "\n%s\n" % l in s, l
 PY
     cat "$tmp/logs" >> "$part"
     rm -f $sdisk

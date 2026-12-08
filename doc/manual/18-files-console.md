@@ -52,6 +52,7 @@ number:
 | `exists` | `EEXIST` | the name is taken |
 | `read_only` | `EROFS` | writing to memrofs, or to a read-only file |
 | `is_dir`, `not_dir` | `EISDIR`, `ENOTDIR` | a directory where a file was wanted, or the reverse |
+| `broken_pipe` | `EPIPE` | writing on a pipe nobody reads; a program whose standard output it is ends (status 141) |
 | `not_empty` | `ENOTEMPTY` | `rmdir` of a directory with files in it |
 | `denied` | `EACCES` | a descriptor of another process |
 | `too_many`, `no_space` | `EMFILE`, `ENOSPC` | the service's limits |

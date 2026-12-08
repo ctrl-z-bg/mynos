@@ -314,6 +314,8 @@ val io_max : int
 val ok : int  val not_found : int  val too_many : int  val denied : int
 val not_open : int  val invalid : int  val read_only : int  val no_space : int
 val is_dir : int  val not_empty : int  val exists : int  val not_dir : int
+val broken_pipe : int
+val o_pipe : int  val o_mkpipe : int  val pipe_fd : int  val pipe_max : int
 val error_name : int -> string
 val error_of : string -> int
 val fail : int -> 'a
