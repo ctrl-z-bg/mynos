@@ -22,7 +22,7 @@
 #define __PROCESS_H__
 
 #include "tss.h"
-#include "mem/lmemtrack.h"
+#include "mem/regions.h"
 #include "global.h"
 #include "list.h"
 
@@ -61,8 +61,8 @@ typedef struct {
 
   processData_t * processData;
 
-  /* linear space map */
-  pdListEl * lmemmap;
+  /* its linear space's regions (mem/regions.h) */
+  rgmap_t regions;
 
   /* these are the lists of ports and channels of this process */
   list_t channelList[1];
@@ -139,7 +139,6 @@ extern uint32_t ncpus;
 /* the current process's pid */
 #define CURRPID (processTable[currProcess]->pid)
 
-int __OS_touchesRamdisk(vaddr_t start, uint32_t len);
 /* out of memory: the largest process (not init, not a driver) ends;
    1 if it is another than the caller (process.c) */
 int oomKillLargest(void);
@@ -171,9 +170,10 @@ void initProcessTable();
 
 process_descriptor_t * spawnProcess(process_descriptor_t * desc, 
 				    uint32_t * test_start, uint32_t test_len,
-				    char ** argv, char ** envp);
+				    char ** argv, char ** envp, int user);
 int createProcess(uint32_t * elf, uint32_t len, char ** argv, char ** envp,
-		  pid_t ppid, uint32_t privileges);
+		  pid_t ppid, uint32_t privileges,
+		  int user);
 void killProcess(int status);
 int _mynos_syscall_kill(pid_t pid);
 int _mynos_syscall_signal(pid_t pid, int sig);

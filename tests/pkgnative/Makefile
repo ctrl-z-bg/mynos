@@ -5,7 +5,7 @@ CC = $(MYNOS_CC)
 CFLAGS = -Wall -O2 -I../../mynos-lib/include
 LDFLAGS = -L../../mynos-lib/lib/ -lmynos $(MYNOS_LDFLAGS)
 
-all: pkghello pkg98.byte
+all: pkghello pkg98.byte jshold.byte
 
 pkghello: pkghello.o ../../mynos-lib/lib/libmynos.a
 	$(CC) pkghello.o -o pkghello $(LDFLAGS)
@@ -20,6 +20,10 @@ pkg98.byte: $(P)/pkg.ml $(P)/pkgdb.ml ../../mynos-lib/ocaml/mynos.cma ../../myno
 	cd pkg98 && ocamlc -use-prims ../../../mynos-runtime/primitives -I ../../../mynos-lib/ocaml \
 	  mynos.cma pkgdb.ml pkg.ml -o ../pkg98.byte
 
+jshold.byte: jshold.ml ../../mynos-lib/ocaml/mynos.cma ../../mynos-runtime/primitives
+	ocamlc -use-prims ../../mynos-runtime/primitives -I ../../mynos-lib/ocaml mynos.cma jshold.ml -o $@
+	rm -f jshold.cm[io]
+
 clean:
 	rm -rf pkg98
-	rm -f pkghello pkghello.o pkg98.byte
+	rm -f pkghello pkghello.o pkg98.byte jshold.byte

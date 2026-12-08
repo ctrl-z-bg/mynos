@@ -4226,6 +4226,24 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   1017 out: ~7000 a call for a one-word answer, the agent's fixed
   context (system prompt and every tool): mynos-xz8z. Results in
   doc/decisions/agents.md.
+- **2026-12-08** — The agent's context and the cache (mynos-xz8z;
+  branch `agents`): llmd counts and prices the tokens read from the
+  provider's cache and written to it apart (`LLM_<NAME>_PRICE_CACHE_READ`,
+  `_PRICE_CACHE_WRITE`; `llm.usage` keeps them; llm/1's new requests
+  `billed_chat`, `billed_chat_for` answer with the bill, `Llm.billed`
+  falls back to `chat` with an older llmd), and marks the system prompt
+  for the cache, so that tools and system prompt are a prefix every
+  conversation shares. The agent uses it (`Agent.cached`; `Agent.cost`
+  at the cached tokens' prices); agentd marks each task's reads and
+  writes, `trace measure` adds them up. `agent -C` and agentd's log say
+  what every model call carries: agentd's tasks no longer get the net
+  service's 17 tools (`AGENT_SERVICES`, none by default), 15395 to 7936
+  bytes. With Opus 5.5 the four ways' tokens halved (27811 to 14308 for
+  delegation) and most of the rest read from the cache (0.05 of the
+  price). The recorder knows llm/1's requests 2 to 6. Lane h: the cache
+  counted and priced from the fake model to trace measure, a task's
+  context under 10000 bytes. Suites (on main 6f433cdb): i386 334 ok,
+  x86_64 334 ok.
 - **2026-12-04** — Zeta forms for msxdsl's platformer kit (mynos-3rsx.51.7,
   the next port): the platformer's `run v accel a friction f skid s`
   (fire2 runs), its jump on the controls' `jump` button, the states
@@ -4442,3 +4460,17 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   fixes as 1.9); next's nettools is 1.10, main's 1.9 plus sshd's Ctrl-Z
   (Alessandro's 1.7 on next). pkg tells versions apart by equality, so
   1.10 after 1.9 is fine.
+- **2026-12-08** — MyNOS 1.0.2: `next` merged into `main` and tagged, the
+  last version before the kernel's regions (1.1). Fixed in it, found while
+  those were tested: a fault of the kernel's (recv went on using a channel
+  freed while it waited, mynos-85zk.2.5), and three checks of the suite
+  that failed at times with nothing wrong (the sound recorded, the
+  emulators' prompts, the recording's marks).
+- **2026-12-08** — MyNOS 1.1.0: the branch `regions` becomes `next`
+  (doc/decisions/address-space-regions.md). The kernel keeps a map of each
+  process's regions, with their protections enforced, in a balanced tree
+  (mynos-85zk.2.4); Linux's memory calls are libmynos's, over native call
+  43; messages' records reused. A program's arguments and variables:
+  256 KB (mynos-h71q). A service with more than one provider
+  (service-providers.md, mynos-85zk.9). The native generation is 1.1:
+  native packages are built again, index-1.1.json (mynos-dlno).

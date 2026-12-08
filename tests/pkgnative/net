@@ -1,0 +1,11 @@
+# A provider of display, which is not one a package may provide: refused
+# (doc/decisions/service-providers.md; tools/run-tests.sh, lane g)
+NAME=pkgnet
+VERSION=1.0
+DESCRIPTION='A test of packages: a provider of a name init.rc does not let packages provide'
+CATEGORY=system
+LICENSE='GPL-2.0-or-later; jsd: MIT'
+FILES='tests/pkgnative/pkghello:bin/pkgnet'
+BINARIES='pkgnet:bin/pkgnet'
+PROVIDES='display bin/pkgnet --serve display'
+SOURCE='in the MyNOS repository'

@@ -76,6 +76,41 @@ int mynos_pagerSupply(int pid, void * addr, void * src) {
   return __mynos_syscall(37, MYNOS_PAGER_SUPPLY, pid, (long)addr, (long)src, 0);
 }
 
+/* regions (native 43) */
+void * mynos_regionReserve(void * hint, unsigned long size, int flags) {
+  long page = __mynos_syscall(43, MYNOS_REGION_RESERVE, (long)hint, (long)size, flags, 0);
+  return page <= 0 ? (void *)0 : (void *)((unsigned long)page << 12);
+}
+
+int mynos_regionCommit(void * addr, unsigned long size, int prot) {
+  return __mynos_syscall(43, MYNOS_REGION_COMMIT, (long)addr, (long)size, prot, 0);
+}
+
+int mynos_regionDecommit(void * addr, unsigned long size) {
+  return __mynos_syscall(43, MYNOS_REGION_DECOMMIT, (long)addr, (long)size, 0, 0);
+}
+
+int mynos_regionProtect(void * addr, unsigned long size, int prot) {
+  return __mynos_syscall(43, MYNOS_REGION_PROTECT, (long)addr, (long)size, prot, 0);
+}
+
+int mynos_regionDiscard(void * addr, unsigned long size) {
+  return __mynos_syscall(43, MYNOS_REGION_DISCARD, (long)addr, (long)size, 0, 0);
+}
+
+int mynos_regionRelease(void * addr, unsigned long size, int flags) {
+  return __mynos_syscall(43, MYNOS_REGION_RELEASE, (long)addr, (long)size, flags, 0);
+}
+
+int mynos_regionInherit(void * addr, unsigned long size, int inherit) {
+  return __mynos_syscall(43, MYNOS_REGION_INHERIT, (long)addr, (long)size, inherit != 0, 0);
+}
+
+int mynos_regionMapped(void * addr, unsigned long size) {
+  long r = __mynos_syscall(43, MYNOS_REGION_QUERY, (long)addr, (long)size, 0, 0);
+  return r == 0 ? 1 : r == MYNOS_ERR_FULL ? 0 : (int)r;
+}
+
 /* a process's statistics (native 38) */
 int mynos_procstat(int pid, unsigned int out[6]) {
   return __mynos_syscall(38, pid, (long)out, 0, 0, 0);

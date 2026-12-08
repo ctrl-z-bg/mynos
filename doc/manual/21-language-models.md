@@ -163,6 +163,15 @@ them together (`u_profile = ""`).
 limit. Only this machine's programs may send it (agentd does, for a task
 another machine gave); from across the bridge it is refused.
 
+`Llm.billed l chat` is a chat and its bill (`Billed_chat`, or
+`Billed_chat_for` with `~machine`): of the answer's tokens in, those
+read from the provider's cache and those written to it, and what it
+cost, each kind of token at its own price (`_PRICE_CACHE_READ`,
+`_PRICE_CACHE_WRITE`). New requests rather than a wider `Chat`, whose
+reply installed programs read; from an older `llmd`, `Llm.billed` falls
+back to `Chat`, without the cache. The agent uses it (`Agent.cost`,
+`Agent.cached`).
+
 ## 21.4 Tools
 
 A **tool** is something the model may ask the program to do. The program

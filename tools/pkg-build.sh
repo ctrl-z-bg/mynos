@@ -92,7 +92,7 @@ entries=
 for spec in packages/*/spec; do
     NAME= VERSION= DESCRIPTION= LICENSE= LIBRARIES= SRC= SOURCES= EXTRA=
     COMMANDS= DEPENDS= RUN= DOC= PRIMITIVES= WORD_SIZE= VARIANTS= CATEGORY=
-    SERVICES= ON_INSTALL= ON_REMOVE= MIN_MYNOS=
+    SERVICES= PROVIDES= ON_INSTALL= ON_REMOVE= MIN_MYNOS=
     . "./$spec"
     [ -z "$MIN_MYNOS" ] || is_version "$MIN_MYNOS" ||
         { echo "pkg-build: $NAME: MIN_MYNOS '$MIN_MYNOS' is not a version (1.1.2)" >&2; exit 1; }
@@ -191,7 +191,7 @@ $pjson
   "libraries": [$(jlist "$LIBRARIES")],
   "commands": [$(jlist "$COMMANDS")],
   "depends": [$(jlist "$DEPENDS")],
-  "run": [$run],$( [ -n "$DOC" ] && printf '\n  "doc": "README.md",' )$( [ -n "$ws" ] && printf '\n  "word_size": %s,' "$ws" )$( [ -n "$VARIANTS" ] && printf '\n  "variants": [%s],' "$(jlist "$VARIANTS")" )$( [ -n "$svcs" ] && printf '\n  "services": [%s],' "$svcs" )$scripts
+  "run": [$run],$( [ -n "$DOC" ] && printf '\n  "doc": "README.md",' )$( [ -n "$ws" ] && printf '\n  "word_size": %s,' "$ws" )$( [ -n "$VARIANTS" ] && printf '\n  "variants": [%s],' "$(jlist "$VARIANTS")" )$( [ -n "$svcs" ] && printf '\n  "services": [%s],' "$svcs" )$provides$scripts
   "mynos": "$(json "$mynos")"
 }
 JSON

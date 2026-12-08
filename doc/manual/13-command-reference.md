@@ -81,9 +81,9 @@ and the built-ins that go with them: `test` and `[` (`-e -f -d -s` FILE,
 It is POSIX `sh`'s language, not `bash`'s: no arrays, no `[[ ]]`, no
 `<( )`. Only the files 0, 1 and 2 can be redirected. `&` leaves a built-in of the language
 (`echo`) in the foreground. All variables are passed to the programs the
-shell starts, as many as fit: MyNOS gives a program 4 KB for its
+shell starts, as many as fit: MyNOS gives a program 256 KB for its
 arguments and its variables together, and the longest variables are left
-out (too many arguments, as `grep x *` may make, are an error). Initially: `PATH=/disk/bin:/`, `HOME=/disk`, `OCAMLLIB=/`.
+out (too many arguments are an error). Initially: `PATH=/disk/bin:/`, `HOME=/disk`, `OCAMLLIB=/`.
 
 **Keys at the prompt.** Left, Right, Home (Ctrl-A), End (Ctrl-E) move;
 Backspace and Delete erase; Ctrl-K erases to the end, Ctrl-U to the
@@ -1129,8 +1129,10 @@ pkg info NAME
 pkg install [-s] NAME...
 pkg remove [-f] NAME...
 pkg optimize [-u] NAME...
+pkg use SERVICE [PROVIDER]
 pkg update
 pkg upgrade
+pkg check NAME
 pkg boot
 ```
 
@@ -1166,6 +1168,12 @@ scripts `#!!PROGRAM ARGS` that run the program where it is, in
 (only if not there yet, and kept when it is removed). `optimize` does not apply to it. A package may be native on
 some processors and bytecode on the others (the emulators, native on the
 Raspberry Pis): `pkg` takes the native one where there is one.
+A package may *provide* a service in the place of the system's own: JavaScript
+(`js`), the system's `jsd` unless another is installed. Installed, it serves
+at once if no page is open, else from the next boot or after `service restart
+js`; removed, or if it keeps failing, the system's serves again. `use js`
+lists the providers and which is in use; `use js PROVIDER` chooses one, for the
+next boots too.
 A package may need a MyNOS of some version or later (`info` says which),
 and native programs run only on the MyNOS *generation* they were built for:
 each generation has its own list of them, and `pkg` refuses a package this
@@ -1197,6 +1205,10 @@ scripts name it; tens of seconds on a Pi 4, a program several times as
 fast. `optimize -u` (or `--undo`) goes back to the bytecode; an upgrade
 compiles a native package again. Status 0
 on success, 1 on an error (`pkg: REASON`), 2 for a bad command line.
+
+`check` says whether an installed package's native programs were built for
+this MyNOS (`pkg upgrade` replaces those that were not); the shell asks it
+when a package's program has crashed.
 
 **Examples**
 
@@ -1419,7 +1431,11 @@ service start|stop|restart NAME...
 command line. `start` starts one that is not running and waits until it
 is ready; `stop` ends a package's, until it is started again or the next
 boot; `restart` ends one and starts it again from its file. The system's
-services can be restarted, not stopped; the drivers, neither. A package's
+services can be restarted, not stopped; the drivers, neither. A service with
+more than one provider (`js`: PKG, `pkg use`) has a line for each: one is
+`running`, the others `standby`, or `next` (its turn, once the service is
+restarted); `restart js` changes to it, and the pages open lose their
+scripts. A package's
 scripts use it too. Status 1 if `init` refuses, with its reason.
 
 **Examples**

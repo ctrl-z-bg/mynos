@@ -7,6 +7,10 @@ type _ request =
   | Register : string -> int request      (** a name: a new port, the caller's *)
   | Lookup : string -> int request        (** the port of a name *)
   | List : (string * int * int) list request   (** names, ports, owners *)
+  | Keep : string -> unit request
+      (** only the caller's children may register it from now on: init's,
+          for a service with more than one provider
+          (doc/decisions/service-providers.md); with the io privilege *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
 

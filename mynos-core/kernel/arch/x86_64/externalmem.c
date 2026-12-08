@@ -19,7 +19,7 @@
 #include "global.h"
 #include "mem/mem.h"
 #include "mem/externalmem.h"
-#include "mem/lmemtrack.h"
+#include "mem/regions.h"
 #include "process.h"
 #include "tss.h"
 #include "mynos.h"
@@ -34,18 +34,24 @@ static void setExternal(pid_t pid, vaddr_t va, paddr_t frame, pte_t flags)
   *arch_pte_make_in(space_of(pid), va) = frame | flags;
 }
 
+/* the sender's page given to the receiver [pid], into its new region
+   (read-write, never executed): its frame copy-on-write on both sides
+   (a read-only page of the sender's stays so: a write there is refused,
+   a copy-on-write mark is a writable region's), a copy of a shared page,
+   a page not touched yet as one; or (MYNOS_IPC_SHARED) the frame shared,
+   writable on both sides */
 static int32_t mapPageTo(pid_t pid, vaddr_t sender, vaddr_t receiver, uint32_t mode)
 {
   pte_t * pte = arch_pte(sender);
+  pte_t rw = mem_protFlags(RG_READ | RG_WRITE);
   paddr_t frame;
   if (!(mode & MYNOS_IPC_SHARED)) {
     if (*pte & PF_SHARED) {
-      setExternal(pid, receiver, __mem_copyPageToCOWSpace(sender),
-		  PF_USER | PF_PRESENT | PF_READWRITE);
+      setExternal(pid, receiver, __mem_copyPageToCOWSpace(sender), rw | PF_PRESENT);
       return 0;
     }
     if (*pte & PF_LOGICAL_PRESENT) {
-      setExternal(pid, receiver, 0, PF_USER | PF_READWRITE | PF_LOGICAL_PRESENT);
+      setExternal(pid, receiver, 0, rw | PF_LOGICAL_PRESENT);
       return 0;
     }
     if (*pte & PF_READWRITE) {
@@ -54,18 +60,18 @@ static int32_t mapPageTo(pid_t pid, vaddr_t sender, vaddr_t receiver, uint32_t m
     }
     frame = PTE_FRAME(*pte);
     pmem_set(frame >> 12);
-    setExternal(pid, receiver, frame, PTE_FLAGS(*pte));
+    setExternal(pid, receiver, frame, (rw & ~(pte_t)PF_READWRITE) | PF_COW | PF_PRESENT);
   } else {
     if (*pte & PF_LOGICAL_PRESENT) __mem_allocateOnUse(sender);
     if (*pte & PF_COW) __mem_cowManager(sender);
     pte = arch_pte(sender);
-    if (!(*pte & PF_SHARED) && (*pte & PF_READWRITE)) {
+    if (!(*pte & PF_SHARED)) {
       *pte |= PF_SHARED;
       INVALIDATE_THE_CACHE(sender);
     }
     frame = PTE_FRAME(*pte);
     pmem_set(frame >> 12);
-    setExternal(pid, receiver, frame, PTE_FLAGS(*pte));
+    setExternal(pid, receiver, frame, rw | PF_SHARED | PF_PRESENT);
   }
   return 0;
 }
@@ -74,10 +80,15 @@ int32_t __OS_mapPagesTo(pid_t pid, uint32_t lpage, uint32_t npages, uint32_t mod
 {
   uint32_t newLPage, i;
   for (i = 0; i < npages; i++) {
-    pte_t * e = arch_pte((vaddr_t)(lpage + i) << 12);
-    if (e == NULL || IS_PAGER_ENTRY(*e)) return MYNOS_ERR_INVALID;
+    pte_t * e;
+    /* (the process's own, with access; shared, writable) */
+    if (!__mem_sendablePage(lpage + i, (mode & MYNOS_IPC_SHARED) != 0))
+      return MYNOS_ERR_INVALID;
+    /* (a committed page never touched: its entry made first) */
+    e = __mem_userPage((vaddr_t)(lpage + i) << 12);
+    if (e == NULL || *e == 0 || IS_PAGER_ENTRY(*e)) return MYNOS_ERR_INVALID;
   }
-  newLPage = __lmt_allocArea(&(proc(pid)->lmemmap), npages);
+  newLPage = rg_alloc(&(proc(pid)->regions), npages, RG_COMMITTED, RG_READ | RG_WRITE, 0);
   if (newLPage < USERMINPAGE) return MYNOS_ERR_FULL;
   for (i = 0; i < npages; i++)
     mapPageTo(pid, (vaddr_t)(lpage + i) << 12, (vaddr_t)(newLPage + i) << 12, mode);
@@ -91,12 +102,12 @@ uint32_t * __mem_mapFrame(uint32_t phyPage, uint32_t * saved)
 
 void __mem_unmapFrame(uint32_t saved) { }
 
-pte_t * __mem_externalPTE(pid_t pid, uint32_t laddr)
+pte_t * __mem_externalPTE(pid_t pid, vaddr_t laddr)
 {
   return arch_pte_in(space_of(pid), laddr);
 }
 
-void __mem_setExternalPTE(pid_t pid, uint32_t laddr, pte_t entry)
+void __mem_setExternalPTE(pid_t pid, vaddr_t laddr, pte_t entry)
 {
   *arch_pte_make_in(space_of(pid), laddr) = entry;
 }

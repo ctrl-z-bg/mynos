@@ -493,6 +493,8 @@ type t = {
   mutable tokens_in : int;
   mutable tokens_out : int;
   mutable spent : float;
+  mutable cache_read : int;     (* of tokens_in, read from the provider's cache *)
+  mutable cache_written : int;  (* and written to it *)
 }
 
 let create ?(profile = "") ?(services = [ "net" ]) ?(max_turns = 20)
@@ -530,10 +532,20 @@ let create ?(profile = "") ?(services = [ "net" ]) ?(max_turns = 20)
              ^ (if package_tools = [] then "" else
                   "\nThe installed packages add these tools: "
                   ^ String.concat ", " (List.map (fun t -> t.ptool.Llm.name) package_tools) ^ "."); max_turns; trace_file; yes_to_all;
-    messages = []; tokens_in = 0; tokens_out = 0; spent = 0. }
+    messages = []; tokens_in = 0; tokens_out = 0; spent = 0.;
+    cache_read = 0; cache_written = 0 }
 
 let tokens a = (a.tokens_in, a.tokens_out)
 let cost a = a.spent
+let cached a = (a.cache_read, a.cache_written)
+
+(* what every model call carries before the conversation: the system
+   prompt and each tool (its name, description and schema), in bytes *)
+let context a =
+  ("system prompt", String.length a.system)
+  :: List.map (fun (t : Llm.tool) ->
+      (t.name, String.length t.name + String.length t.description + String.length t.schema))
+    a.tools
 let trace_file a = a.trace_file
 let set_yes_to_all a b = a.yes_to_all <- b
 let forget a = a.messages <- []
@@ -580,18 +592,19 @@ let run ?(inbox = fun () -> []) a ~emit ~confirm task =
          several machines (Tracing) *)
       Tracer.mark (Printf.sprintf "model call %d" n);
       let c = { Llm.chat with profile = a.profile; system = a.system; messages; tools = a.tools } in
-      match Llm.call a.llm (if a.on_behalf = "" then Llm.Chat c else Llm.Chat_for (a.on_behalf, c)) with
+      match Llm.billed ~machine:a.on_behalf a.llm c with
       | exception Ipc.Remote_error (_, m) -> emit (Note m); (messages, 1)
       | exception Mynos.Error _ -> emit (Note "the language model service is not answering");
         (messages, 1)
-      | r ->
+      | r, bill ->
         drain ();
         a.tokens_in <- a.tokens_in + r.input_tokens;
         a.tokens_out <- a.tokens_out + r.output_tokens;
+        a.cache_read <- a.cache_read + bill.Llm.cache_read;
+        a.cache_written <- a.cache_written + bill.cache_written;
         used_tokens := !used_tokens + r.input_tokens + r.output_tokens;
-        (match a.model with
-         | Some m -> let c = Llm.cost m r in used_cost := !used_cost +. c; a.spent <- a.spent +. c
-         | None -> ());
+        (* the cost as llmd prices it: the cached tokens at their own prices *)
+        used_cost := !used_cost +. bill.cost; a.spent <- a.spent +. bill.cost;
         (match Llm.text r with "" -> () | t -> emit (Said (String.trim t)));
         let calls = List.filter_map (function
             | Llm.Tool_call { id; name; input } -> Some (id, name, input)

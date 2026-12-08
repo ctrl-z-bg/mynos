@@ -191,6 +191,13 @@ if [ -f tests/smp/clock ]; then
         -- -display none -serial null -serial "file:$tmp/logk" || true
     cat "$tmp/logk" >> "$part"
 fi
+# a program's arguments changed by another thread while spawn reads them: the
+# child never gets the kernel's memory, 8 s
+if [ -f tests/smp/argrace ]; then
+    MEM=256 timeout "${WAIT:-40}" tools/run-qemu.sh "tests/smp/argrace 8" \
+        -- -display none -serial null -serial "file:$tmp/loga" || true
+    cat "$tmp/loga" >> "$part"
+fi
 }
 
 sec_threads() {
@@ -282,13 +289,20 @@ fi
 }
 
 sec_spawn() {
-# sixth boot: init.byte starts other programs from the RAM disk (about
-# twenty-five of them, one after the other)
+# sixth boot: init.byte starts other programs from the RAM disk (about a
+# hundred and thirty, one after the other; some with thousands of arguments,
+# mynos-h71q), until it says how it went
 if [ -f tests/spawn/ramdisk.dsk ]; then
-    timeout "${WAIT:-15}" tools/run-qemu.sh "$ocamlrun" \
+    timeout $((120 * slow)) tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         tests/spawn/ramdisk.dsk \
-        -- -display none -serial null -serial "file:$log6" || true
+        -- -display none -serial null -serial "file:$log6" \
+           -monitor "unix:$tmp/mon-sp,server,nowait" &
+    qemu=$!
+    while kill -0 $qemu 2>/dev/null &&
+          ! grep -aqE '^spawn: (all checks passed|FAIL)' "$log6" 2>/dev/null; do sleep 0.5; done
+    printf 'quit\n' | socat - "UNIX-CONNECT:$tmp/mon-sp" >/dev/null 2>&1 || true
+    wait $qemu || true
     cat "$log6" >> "$part"
 fi
 }
@@ -878,7 +892,7 @@ for n in ("control", "words", "subst", "functions", "status"):
 assert not bad
 for l in ("multi-42", "f-got-x", "f-got-y", "st-3", "loop-130", "follow-130",
           "pipe: two lines, the first before the second was written", "pipe: enough read: 141 or so",
-          "pipe: 300000 bytes", "pipe: first a, then b c", "pipe: status 0 1 127 0", "pipe: long 300000 2 it's two", "pipe: after it 0",
+          "pipe: 300000 bytes", "pipe: first a, then b c", "pipe: status 0 1 127 0", "pipe: long 300000 2 it's two", "pipe: after it 0", "pipe: 4000 arguments",
           "tmp-answers",
           "late: answered", "left: 0"): assert "\n%s\n" % l in s, l
 PY
@@ -1012,7 +1026,9 @@ PY
     click 736 693
     waitpx 25 'px(500, 114) == 0x2D6CA2 and sum(1 for x in range(220, 1004) if px(x, 230) == 0xF29B38) >= 2'; sleep 1
     mon "screendump $tmp/gui8.ppm"
-    click 262 230; sleep 3                         # the first mark: its step
+    # the first mark: its step (then the pointer away: its tip hid half of a
+    # mark drawn where it was clicked)
+    click 262 230; sleep 2; to 736 693; sleep 1
     mon "screendump $tmp/gui10.ppm"
     click 219 177; sleep 3; click 400 233; sleep 3
     mon "screendump $tmp/gui9.ppm"
@@ -1186,7 +1202,8 @@ def boxes(img): return [px(img, x, y) for x in range(250, 1004, 2) for y in rang
                         if px(img, x, y) in servers]
 assert len(set(boxes(g8))) >= 2, "servers' boxes in the lanes"
 # the step clicked, from its mark to the next, fills the timeline: both
-# marks read on their row, each a line 2 pixels wide. Not compared with
+# marks read on their row, each a line 2 pixels wide (1, if a label's
+# letter is on the other). Not compared with
 # the step's width before the click: a model call of 10 ms in a recording
 # of 4 s has its two marks on the same pixels there, a thicker line, and
 # the gap to the third was taken for it (mynos-jrso; before, the servers'
@@ -1200,7 +1217,7 @@ def marks(img):      # (first pixel, width) of each orange line
     return out
 m8, m10 = marks(g8), marks(g10)
 assert m10 != m8, "a mark clicked: the timeline as it was"
-assert len(m10) >= 2 and m10[0][1] == 2 and m10[1][0] - m10[0][0] > 600, \
+assert len(m10) >= 2 and m10[0][1] <= 2 and m10[1][0] - m10[0][0] > 600, \
     "a mark clicked: its step fills the timeline: %s, before %s" % (m10, m8)
 assert px(g9, 300, 233) == 0x2D6CA2, "a call selected in the list"
 assert sum(1 for x in range(98, 900) if px(g9, x, 606) == 0x1A2228) > 20, "its details"
@@ -1404,7 +1421,7 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     # the agents' model: a fake one on each machine (tests/ipc/fakellm.ml;
     # the segment has no way out to the host's), 2 s an answer; their rules
     # without the board, and with it (A takes from B's)
-    printf 'LLM_DEFAULT=fake\nLLM_FAKE_API=anthropic\nLLM_FAKE_MODEL=fake-claude\nLLM_FAKE_KEY=k\nLLM_FAKE_URL=http://127.0.0.1:8090/v1\nLLM_FAKE_PRICE_IN=5\nLLM_FAKE_PRICE_OUT=25\n' \
+    printf 'LLM_DEFAULT=fake\nLLM_FAKE_API=anthropic\nLLM_FAKE_MODEL=fake-claude\nLLM_FAKE_KEY=k\nLLM_FAKE_URL=http://127.0.0.1:8090/v1\nLLM_FAKE_PRICE_IN=5\nLLM_FAKE_PRICE_OUT=25\nLLM_FAKE_PRICE_CACHE_READ=0.5\nLLM_FAKE_PRICE_CACHE_WRITE=6.25\n' \
         > "$w/llm.env"
     printf 'AGENT_TASKS=3\nAGENT_LEND=all\n' > "$w/agent.env"
     cp "$w/agent.env" "$w/plain.env"
@@ -1576,6 +1593,8 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
         sed 's/^/ipcagents: /' >> "$part"
     tr -d '\r' < "$tmp/logipc-a" | grep -aoE '^(board: .*|the board is empty)' | head -1 |
         sed 's/^/ipcproof: /' >> "$part"
+    tr -d '\r' < "$tmp/logipc-a" | grep -aoE 'agentd: task [0-9]+: context .*' | head -1 |
+        sed 's/^/ipcagents: /' >> "$part"
     cat "$tmp/logipc-b" "$tmp/logipc-a" | tr -d '\r' | grep -ao 'wintest: .*' |
         sed 's/^wintest:/ipcwin:/' >> "$part"
     { grep -aq 'ipcpair: done' "$part" && grep -aq 'ipcwin: ok gone' "$part"; } ||
@@ -1912,7 +1931,7 @@ PY
             2>/dev/null > "$tmp/7$p7-agent-calls.txt" || true
         grep -q '# agent([0-9]*): model call 1' "$tmp/7$p7-agent-calls.txt" &&
             grep -q '# agent([0-9]*): run_ocaml: let () = print_endline 42' "$tmp/7$p7-agent-calls.txt" &&
-            grep -q 'agent(.*-> llmd(.*llm/1 Chat' "$tmp/7$p7-agent-calls.txt" && agent_marks=yes
+            grep -q 'agent(.*-> llmd(.*llm/1 Billed_chat' "$tmp/7$p7-agent-calls.txt" && agent_marks=yes
         tools/in-container.sh dev mtype -i $img ::/t.json \
             2>/dev/null > "$tmp/7$p7-t.json" || true
         python3 -c 'import json, sys
@@ -2157,6 +2176,31 @@ s7_packages() {
     sleep 2
     shcmd 'service; service stop pkgsvc; service start pkgsvc; service stop fatfs; service stop netd; service stop nosuch' 30
     shcmd 'pkg remove pkguser; kill pkgsvc; ls /disk/pkg/services' 30
+    # a service with more than one provider (doc/decisions/
+    # service-providers.md): js, the system's jsd; a package's takes its
+    # place when it is installed; with a page open (jshold) a change waits,
+    # until service restart; one that keeps ending (killed 6 times) gives
+    # way to the system's, and so does one that ends at once or does not
+    # speak js/1; display is not a name a package may provide; and no
+    # program but init's services may have the name js
+    shcmd "fetch -o /tmp/jshold.byte http://10.0.2.2:$files_port/98/jshold.byte; pkg use js" 20
+    tools/type-keys.py "$mon7" 'pkg install pkgjs; echo pkgjs-$?\n'
+    waitfor "pkgjs-0" 60
+    shcmd 'pkg use js; /tmp/jshold.byte 0' 20
+    shcmd '/tmp/jshold.byte 25 & echo holding' 10; sleep 1
+    shcmd 'pkg use js jsd; pkg use js; pkg info pkgjs' 30
+    shcmd 'service restart js; pkg use js' 30
+    sleep 20
+    shcmd 'pkg use js pkgjs' 30
+    k=0
+    while [ $k -lt 6 ]; do shcmd 'kill js' 10; sleep 1.5; k=$((k + 1)); done
+    shcmd 'service; /tmp/jshold.byte 0' 20
+    shcmd 'pkg remove pkgjs; echo removed-js-$?' 30
+    tools/type-keys.py "$mon7" 'pkg install pkgjsends pkgjsother pkgnet; echo bad-$?\n'
+    waitfor "bad-0" 90
+    shcmd '/disk/pkg/pkgnet/bin/pkgnet --serve js; echo kept-$?; /tmp/jshold.byte 0' 20
+    tools/type-keys.py "$mon7" 'pkg remove pkgjsends pkgjsother pkgnet; pkg use js; echo gone-$?\n'
+    waitfor "gone-0" 60
     # a package of several commands, scripts that run its program (utils:
     # "#!/disk/bin/utils.byte"), and one on Num (calc); a script of sh's
     # run by its name
@@ -2234,7 +2278,9 @@ s7_misc() {
     shcmd 'date; date sync; date; date status' 30
     # Ctrl-C on a program waiting for a line: the next line is sh's, not
     # swallowed by the program it ended (mynos-5dd)
-    tools/type-keys.py "$mon7" '/disk/stdio-test\n'; sleep 4
+    # (Ctrl-C once it waits, by its own line: a Pi took longer than 4 s)
+    tools/type-keys.py "$mon7" '/disk/stdio-test\n'
+    waitfor "stdio: type a line" 60; sleep 1
     printf 'sendkey ctrl-c\n' | socat - "UNIX-CONNECT:$mon7" >/dev/null; sleep 2
     shcmd 'X=ctrlc; echo after-$X' 10
     # Tab completes a name with a space, in quotes (mynos-f7k)
@@ -2368,6 +2414,7 @@ if [ -f tests/smp/smp ]; then
     expect "smp: $n processors"                 # sched_getaffinity
 fi
 if [ -f tests/smp/heap ]; then
+    expect "argrace: ok"                        # spawn: arguments that change meanwhile
     expect "clock: all checks passed"           # no time lost on a busy machine (mynos-rver)
     expect "heap: all checks passed"            # copy-on-write: break before make (mynos-m1hr)
 fi
@@ -2540,6 +2587,23 @@ if [ -f system/ramdisk.dsk ]; then
     expect "pkg: pkgsvc: no package needs it now"
     expect "pkg: pkgsvc removed"
     expect "kill: pkgsvc: not a pid, nor a service's name"   # its process gone
+    expect "pkg: js is provided by pkgjs now"          # a provider installed
+    expect "pkgjs      in use               a package"
+    expect "jsd        not in use           the system's"
+    expect "jshold: first 42"
+    expect "pkg: js is in use (open pages would lose their scripts): provided by jsd from the next boot"
+    expect "jsd        from the next boot   the system's, chosen by hand"
+    expect "provides: js (in use)"
+    expect "jsd        in use               the system's, chosen by hand"   # service restart
+    expect "init: js: pkgjs passed over: it keeps ending"
+    expect "init: js: provided by jsd"
+    expect "removed-js-0"
+    expect "init: js: pkgjsends passed over: it ended at once: exit code 3"
+    expect "init: js: pkgjsother passed over: it does not say what it speaks (js/1)"
+    expect "pkg: js: pkgjsother does not work here (log says why): still provided by jsd"
+    expect "pkg: pkgnet does not provide display: display: not a service that a package may provide"
+    expect "registry: name js is kept"                 # not for any program
+    expect "kept-1"
     expect "pkg: utils 1.3 installed (its bytecode): grep wc head tail sort uniq find du df hexdump tree clip top htop"
     expect "1:alpha"                                  # sort | head | grep
     expect "1267650600228229401496703205376"          # calc
@@ -2808,6 +2872,15 @@ PY
             grep -aqE 'ipcagents: between the machines: [1-9][0-9]* messages, [1-9][0-9]* bytes' "$log" &&
             grep -aqE 'ipcagents: a: [1-9][0-9]* task\(s\) \([1-9]' "$log" && echo y)" \
         "ipcagents: trace measure, the tasks on both machines and the messages between them"
+    # the cached tokens counted and priced apart (mynos-xz8z): a part's two
+    # model calls, 38 tokens each, 20 of them cached (written by the first,
+    # read by the second); 4 x (355 + 240) millionths
+    okif "$(bench_line delegate 1 '^ipcagents: tasks: 4 \(4 done\).* 304 tokens \(of them in the cache: 80 read, 80 written\), cost 0\.00238$')" \
+        "ipcagents: the cached tokens counted and priced apart, from the model to trace measure"
+    # what a task's every model call carries before the conversation:
+    # 15395 bytes with net's tools, about 7700 without (mynos-xz8z)
+    okif "$(grep -aE 'ipcagents: agentd: task [0-9]+: context [0-9]{1,4} bytes' "$log")" \
+        "ipcagents: a task's context without the typed services' tools (under 10000 bytes)"
     okif "$(bench_line delegate 2 'handed to here instead')" \
         "ipcagents: delegation gives a fallen machine's parts to another"
     okif "$(bench_line model 1 '1 done, 0 failed')" \

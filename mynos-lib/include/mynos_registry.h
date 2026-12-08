@@ -23,6 +23,10 @@
 #define REGISTRY_REGISTER 0   /* (name:S) -> I: a new port, now the caller's   */
 #define REGISTRY_LOOKUP   1   /* (name:S) -> I: the port of a name            */
 #define REGISTRY_LIST     2   /* U -> L<(name:S,port:I,owner:I)>: every name  */
+#define REGISTRY_KEEP     3   /* (name:S) -> U: registered from now on by the
+                                 caller's children only (init's, for a name
+                                 with more than one provider:
+                                 doc/decisions/service-providers.md)         */
 
 /* 63 since 2026-12-01 (20 until then): "classroom-pi-12/fatfs", the
    proxy names of remote IPC (doc/decisions/remote-ipc.md) */

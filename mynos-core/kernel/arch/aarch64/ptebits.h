@@ -42,7 +42,14 @@
    its token in bits 12-31 */
 #define PF_PAGER           PF_SHARED
 #define IS_PAGER_ENTRY(E) \
-  (((E) & (PF_PRESENT | PF_PAGER | PF_LOGICAL_PRESENT | PF_COW)) == PF_PAGER)
+  (((E) & (PF_PRESENT | PF_PAGER | PF_LOGICAL_PRESENT | PF_COW | PF_NOACCESS)) == PF_PAGER)
+/* never executed by EL0: the hardware's UXN itself (a page of a region
+   without execute: doc/decisions/address-space-regions.md, choice 4) */
+#define PF_NX              (1UL << 54)
+/* a page with no access that keeps its frame (mem.h): an entry not
+   valid, its frame without RAM's base, marked by bit 63 (ignored, as
+   every bit of an entry not valid) */
+#define PF_NOACCESS        (1UL << 63)
 #define PF_NOTPRESENT      0x0
 
 /* a flag of the allocation functions only, never in an entry */
