@@ -204,7 +204,7 @@ let source = {js|
     $resolveModule = privateName("__resolveModule"), $runModule = privateName("__runModule"),
     $runModuleScript = privateName("__runModuleScript"), $runTimers = privateName("__runTimers"),
     $scrolled = privateName("__scrolled"), $sid = privateName("__sid"), $submitFrom = privateName("__submitFrom"),
-    $unhandledRejection = privateName("__unhandledRejection"), $wheel = privateName("__wheel"), $wheelStops = privateName("__wheelStops"),
+    $unhandledRejection = privateName("__unhandledRejection"), $fetched = privateName("__fetched"), $wheel = privateName("__wheel"), $wheelStops = privateName("__wheelStops"),
     $windowLoad = privateName("__windowLoad"), $workerError = privateName("__workerError"),
     $workerMessage = privateName("__workerMessage");
   // Object.assign and Object.defineProperties, the private names' too
@@ -2405,56 +2405,68 @@ let source = {js|
   }
 
   // ---- the window ----
+  // the timers (the HTML Standard's 8.6), by the real clock: each due its
+  // time after it is set, never before; one set by a timer set by a timer,
+  // five deep, waits 4 ms at least
   const timers = [];
-  let timerId = 0, now = 0;
-  g.setTimeout = (f, ms, ...a) => { const id = ++timerId; timers.push({ id, f, at: now + (+ms || 0), a }); return id; };
-  g.setInterval = (f, ms, ...a) => { const id = ++timerId; timers.push({ id, f, at: now + Math.max(+ms || 0, 1), every: Math.max(+ms || 0, 1), a }); return id; };
+  let timerId = 0, nesting = 0;
+  const clockStart = Date.now(), dateNow = Date.now;
+  const now = typeof g.performance === "object" ? g.performance.now.bind(g.performance) : () => dateNow() - clockStart;
+  const setTimer = (f, ms, every, a) => {
+    ms = Math.max(0, ms | 0);
+    const deep = nesting + 1, wait = deep > 5 && ms < 4 ? 4 : ms;
+    const id = ++timerId;
+    timers.push({ id, f, at: now() + wait, every: every ? ms : -1, deep, a });
+    return id;
+  };
+  g.setTimeout = (f, ms, ...a) => setTimer(f, ms, false, a);
+  g.setInterval = (f, ms, ...a) => setTimer(f, ms, true, a);
   g.clearTimeout = g.clearInterval = id => { const i = timers.findIndex(t => t.id === id); if (i >= 0) timers.splice(i, 1); };
-  g.requestAnimationFrame = f => g.setTimeout(() => f(now), 16);
+  g.requestAnimationFrame = f => g.setTimeout(() => f(now()), 16);
   g.cancelAnimationFrame = g.clearTimeout;
   g.queueMicrotask = f => Promise.resolve().then(f);
-  // the timers due within [ms] of the page's time, in order (Ariadne calls it)
-  // a run's worth (10 callbacks at most: each run of jsd is limited in
-  // time): the window is [ms] from now, or the last one's (ms = 0, its
-  // rest); "due waiting": those still due in the window, and in all
-  // The clock follows real time: a callback's own running time moves it
-  // on too (counted once: the next window, which Ariadne measures in real
-  // time, less what the callbacks already moved it), and an interval's
-  // next run is its interval after this one ended. So a slow interval
-  // (a 10 ms one whose callback takes 150 ms) runs back to back but lets
-  // the other timers, due meanwhile, have their turn, as in browsers.
-  let until = 0, advanced = 0;
-  g[$pendingTimers] = () => timers.length;
-  g[$runTimers] = function (ms) {
+  // the timers due, in order (Ariadne calls it when the next one is): a
+  // run's worth, 10 callbacks at most, and 100 ms (the tree is held
+  // meanwhile); those due now, not those the callbacks make due. Then
+  // "due waiting next": those due still, all of them, and the time to the
+  // next one (ms; -1: none). An interval's next run is its interval after
+  // this one ended: a slow one (10 ms, its callback 150) lets the others
+  // have their turn. [pace]: how often the window shows the page's
+  // changes (ms), the animation frames'
+  let framePace = 16;
+  const timersState = () => {
+    const t = now();
+    let due = 0, next = -1;
+    for (const x of timers) {
+      if (x.at <= t) due++;
+      if (next < 0 || x.at - t < next) next = Math.max(0, x.at - t);
+    }
+    return due + " " + timers.length + " " + (next < 0 ? -1 : Math.ceil(next * 10) / 10);
+  };
+  g[$pendingTimers] = timersState;
+  // the requests under way, by number: an answer in (Ariadne's word), its
+  // poll at once
+  const fetchPolls = new Map();
+  g[$fetched] = id => { const f = fetchPolls.get(String(id)); if (f) f(); return timersState(); };
+  g[$runTimers] = function (pace) {
+    if (pace > 0) framePace = pace;
     if (g[$refreshNames]) g[$refreshNames]();
-    if (ms > 0) { const more = Math.max(0, ms - advanced); advanced = 0; until = Math.max(until, now) + more; }
-    else if (until < now) until = now;
-    let n = 0;
-    const began = Date.now();
-    // (10 callbacks at most, and 100 ms: the tree is held meanwhile)
-    while (n < 10 && (n === 0 || Date.now() - began < 100)) {
-      timers.sort((a, b) => a.at - b.at || a.id - b.id);
-      const t = timers[0];
-      if (!t || t.at > until) break;
-      now = Math.max(now, t.at);
-      if (t.every) t.at = now + t.every; else timers.shift();
-      const t0 = Date.now();
+    const began = now();
+    for (let n = 0; n < 10 && (n === 0 || now() - began < 100); n++) {
+      let t = null;
+      for (const x of timers) if (x.at <= began && (!t || x.at < t.at || (x.at === t.at && x.id < t.id))) t = x;
+      if (!t) break;
+      if (t.every >= 0) t.at = Infinity; else timers.splice(timers.indexOf(t), 1);
+      nesting = t.deep;
       try { typeof t.f === "function" ? t.f(...t.a) : (0, realEval)(String(t.f)); }
       catch (e) { console.error(String(e) + (e && e.stack ? "\n" + e.stack : "")); }
       // (each callback a task: the microtask checkpoint after it, before
       // the next one, as HTML's event loop has it)
       if (typeof g[$microtaskCheckpoint] === "function") g[$microtaskCheckpoint]();
-      const spent = Date.now() - t0;
-      if (spent > 0) {
-        now += spent; advanced += spent;
-        if (until < now) until = now;
-        if (t.every) t.at = now + t.every;
-      }
-      n++;
+      nesting = 0;
+      if (t.every >= 0) { t.deep++; t.at = now() + (t.deep > 5 ? Math.max(4, t.every) : t.every); }
     }
-    const due = timers.filter(t => t.at <= until).length;
-    if (due === 0) now = Math.max(now, until);
-    return due + " " + timers.length;
+    return timersState();
   };
 
   // ---- the network: fetch, XMLHttpRequest (the browser's, through __dom) ----
@@ -4391,15 +4403,19 @@ let source = {js|
     const id = D("fetchStart", ...wireArgs(method, url, headers, body, mode, true))[0];
     // polled, less and less often (the page's other work, and the window's
     // own, take the tree meanwhile)
+    // (and as soon as an answer is in: Ariadne's __fetched)
     const poll = () => {
       if (cancelled) return;
       const r = D("fetchPoll", id);
+      if (r.length) fetchPolls.delete(id);
       if (!r.length) { timer = g.setTimeout(poll, wait); wait = Math.min(50, wait * 2); return; }
       if (r[0] === "!") done(new TypeError(r[1]), null);
       else done(null, answerOf(r, true));
     };
+    const soon = () => { g.clearTimeout(timer); timer = g.setTimeout(poll, 0); };
+    fetchPolls.set(id, soon);
     timer = g.setTimeout(poll, 0);
-    return () => { cancelled = true; g.clearTimeout(timer); };
+    return () => { cancelled = true; fetchPolls.delete(id); g.clearTimeout(timer); };
   }
   const baseUrl = () => (g.document && g.document.baseURI) || g.location.href;
   const nullBodyStatus = [101, 103, 204, 205, 304];
@@ -12478,12 +12494,14 @@ let source = {js|
     if (typeof f !== "function") throw new TypeError("requestAnimationFrame: not a function");
     const id = ++rafSeq;
     rafs.push({ id, f });
-    if (!rafTimer) rafTimer = g.setTimeout(runFrame, 16);
+    g[$wantFrame]();
     return id;
   };
   g.cancelAnimationFrame = id => { const i = rafs.findIndex(r => r.id === id); if (i >= 0) rafs.splice(i, 1); };
   // a frame wanted without a callback (the fullscreen steps, a resize)
-  g[$wantFrame] = () => { if (!rafTimer) rafTimer = g.setTimeout(runFrame, 16); };
+  // (a pace after the last one's start: the window's, which shows no more)
+  let lastFrame = 0;
+  g[$wantFrame] = () => { if (!rafTimer) rafTimer = g.setTimeout(runFrame, Math.max(1, Math.min(framePace, lastFrame + framePace - now()))); };
   // the viewport resized (the window's): the resize steps, at the next frame
   let resizePending = false;
   g[$resized] = () => { resizePending = true; g[$wantFrame](); };
@@ -12495,6 +12513,7 @@ let source = {js|
   };
   function runFrame() {
     rafTimer = 0;
+    lastFrame = now();
     frameStable = false;
     // (the rendering's update: autofocus candidates flushed before the
     // animations and the frame's callbacks)

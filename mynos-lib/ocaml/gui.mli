@@ -175,6 +175,12 @@ val set_tick : float option -> unit
 (** [Some t]: {!run}'s frames every [t] seconds from now on (a video
     playing); [None]: its own tick again. *)
 
+val next_event : (timeout:float -> Display.window -> Display.event) ref
+(** How {!run} waits for the window's next event: {!Display.next_event}. A
+    program may put its own in its place, one that its other threads cut
+    short, answering [Display.Tick]: a frame when they have something to
+    show, not at the next tick (Ariadne's pages). *)
+
 val width : ui -> int
 val height : ui -> int
 (** The window's size now. *)

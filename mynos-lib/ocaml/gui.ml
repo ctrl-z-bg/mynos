@@ -497,6 +497,12 @@ let set_tick t = tick_asked := t
 let present_lock = Mutex.create ()
 let present_hook : (Display.window -> unit) ref = ref (fun _ -> ())
 
+(* how run waits for the window's next event (timeout: Display's): a
+   program's own, one that its other threads may cut short with a Tick
+   (Ariadne's pages, changed) *)
+let next_event : (timeout:float -> Display.window -> Display.event) ref =
+  ref (fun ~timeout w -> Display.next_event ~timeout w)
+
 let run ?(title = "") ?tick:(tick0 = 0.) ?resizable ?unsaved ?(back = false) w h state frame =
   let tick () = match !tick_asked with Some t -> t | None -> tick0 in
   let window =
@@ -580,7 +586,7 @@ let run ?(title = "") ?tick:(tick0 = 0.) ?resizable ?unsaved ?(back = false) w h
       (* (a faster tick asked: due sooner) *)
       if tick () > 0. && !next_tick -. Mynos.uptime () > tick () then next_tick := Mynos.uptime () +. tick ();
       let timeout = if tick () > 0. then max 0.001 (!next_tick -. Mynos.uptime ()) else tick () in
-      (match Display.next_event ~timeout ui.window with
+      (match !next_event ~timeout ui.window with
        | Display.Close ->
          (match unsaved with
           | Some f when f () ->

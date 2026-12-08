@@ -72,6 +72,7 @@ type t = {
   mutable parsed_iframes : Dom.node list;          (* iframes the parser inserted since its last script, latest first *)
   cookies : (unit -> string) * (string -> unit);   (* document.cookie: read, set (the Loader's jar) *)
   fetch : string list -> string list;              (* a request: the browser's (fetch, XMLHttpRequest) *)
+  mutable fetched : int -> unit;                       (* a request's answer is in (Scripts': its poll at once) *)
   fetches : (int, string list option ref) Hashtbl.t;   (* requests started: their answers when in *)
   mutable spawn : (unit -> unit) -> unit;              (* work in a thread of its own (Scripts'); here, at once *)
   mutable gone : bool;                                 (* its page closed (left): a call waiting gives up *)
@@ -207,7 +208,7 @@ let sandbox_union a b = a @ List.filter (fun f -> not (List.mem f a)) b
 
 let create ?(cookies = ((fun () -> ""), ignore)) ?(fetch = fun _ -> failwith "NetworkError: no network here")
     ?(prefetch = ignore) ?(ready = fun _ -> true) ?(clock = fun () -> 0.) doc =
-  let t = { doc; cookies; fetch; fetches = Hashtbl.create 4; spawn = (fun f -> f ()); gone = false; sleep = ignore; prefetch; prefetch_module = ignore; caret = None; caret_range = None; sel_segments = []; clipboard_read = (fun () -> ""); clipboard_write = ignore; ready; nodes = Hashtbl.create 256; runtime_nodes = Hashtbl.create 256; downloads_asked = []; changed = false; image_state = (fun _ -> [ "1"; "0"; "0" ]); image_pixels = (fun _ -> []); decode_picture = (fun _ -> []); canvases = Hashtbl.create 2; set_scroll = (fun _ _ _ -> ()); images_watched = Hashtbl.create 4; images_restart = Hashtbl.create 4; geometry = no_geometry; version = 0; qcache = Hashtbl.create 64; qstamp = (-1, -1); parsed = 0; parsed_iframes = []; loading_restyled = false;
+  let t = { doc; cookies; fetch; fetched = ignore; fetches = Hashtbl.create 4; spawn = (fun f -> f ()); gone = false; sleep = ignore; prefetch; prefetch_module = ignore; caret = None; caret_range = None; sel_segments = []; clipboard_read = (fun () -> ""); clipboard_write = ignore; ready; nodes = Hashtbl.create 256; runtime_nodes = Hashtbl.create 256; downloads_asked = []; changed = false; image_state = (fun _ -> [ "1"; "0"; "0" ]); image_pixels = (fun _ -> []); decode_picture = (fun _ -> []); canvases = Hashtbl.create 2; set_scroll = (fun _ _ _ -> ()); images_watched = Hashtbl.create 4; images_restart = Hashtbl.create 4; geometry = no_geometry; version = 0; qcache = Hashtbl.create 64; qstamp = (-1, -1); parsed = 0; parsed_iframes = []; loading_restyled = false;
             navigation = None; target_navs = []; outbox = []; opened = []; activation = neg_infinity; sandbox = []; clock;
             start_worker = (fun _ _ -> failwith "no workers here"); end_worker = ignore; claim_port = ignore;
             ever_active = false; storage = (fun _ -> []); session_storage = (fun _ -> []); submit_request = None;
@@ -1826,7 +1827,8 @@ let rec call_ t op (args : string list) : string list =
     Hashtbl.replace t.fetches id cell;
     t.spawn (fun () ->
         let r = try t.fetch args with Failure m -> [ "!"; m ] | e -> [ "!"; Printexc.to_string e ] in
-        cell := Some r);
+        cell := Some r;
+        t.fetched id);
     [ string_of_int id ]
   | "fetchPoll", [ id ] ->
     (match Hashtbl.find_opt t.fetches (int_of_string id) with
