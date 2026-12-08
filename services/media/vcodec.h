@@ -37,9 +37,11 @@ struct vpicture {
 struct vdec;
 
 /* a decoder for a codec (VCODEC_*), its configuration (the container's:
-   CodecPrivate, avcC), with threads of its own (1: none): NULL with
-   *err if it cannot be */
-struct vdec * vdec_open(int codec, const unsigned char * config, size_t len, int threads, const char ** err);
+   CodecPrivate, avcC), its pictures' size as the container says it (a
+   hardware decoder's: 0 if not known), with threads of its own (1:
+   none): NULL with *err if it cannot be */
+struct vdec * vdec_open(int codec, const unsigned char * config, size_t len, int width, int height, int threads,
+                        const char ** err);
 /* a packet decoded: 0, or -1 with *err (a corrupt packet: the decoder
    goes on with the next key frame) */
 int vdec_send(struct vdec * d, const unsigned char * p, size_t n, long long pts, const char ** err);
@@ -52,9 +54,15 @@ void vdec_reset(struct vdec * d);
 void vdec_close(struct vdec * d);
 /* the codec's name */
 const char * vcodec_name(int codec);
+/* a decoder's: its codec's, and whose (the VideoCore's) */
+const char * vdec_name(const struct vdec * d);
 
 /* a picture to pixels (0xRRGGBB), scaled to w x h (bilinear), a row
    every `pitch` pixels */
 void vpicture_rgb(const struct vpicture * pic, unsigned int * out, int w, int h, int pitch);
+/* the same, in bands of rows on up to [threads] threads (a pool kept) */
+void vpicture_rgb_par(const struct vpicture * pic, unsigned int * out, int w, int h, int pitch, int threads);
+/* the processors online, 1 to 8: the decoders' threads, the bands */
+int vcodec_cpus(void);
 
 #endif

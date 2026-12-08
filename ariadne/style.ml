@@ -41,10 +41,10 @@ type line_height = Lh_normal | Lh_px of float | Lh_factor of float
    its stops: a colour (0xAARRGGBB) and where (along the gradient: a
    length or percentage; None: spread between its neighbours); conic and
    radial ones as one colour, their stops' average *)
-type gradient = { angle : float; stops : (int * length option) list }
+type gradient = { angle : float; stops : (Argb.t * length option) list }
 
 (* SVG's paint: fill, stroke *)
-type paint = Paint_none | Paint_color of int | Paint_current
+type paint = Paint_none | Paint_color of Argb.t | Paint_current
 
 type layer_size = Size_auto | Cover | Contain | Size of length * length   (* Auto: from the ratio *)
 type layer = {
@@ -73,12 +73,13 @@ type t = {
   mutable float_ : string;
   mutable color : int;                (* 0xRRGGBB *)
   mutable color_a : int;              (* its alpha, 0 to 255 (color: transparent, 0) *)
-  mutable text_fill : int;            (* -webkit-text-fill-color, 0xAARRGGBB (AA 255: opaque); -1: currentcolor *)
+  mutable text_fill : Argb.t;         (* -webkit-text-fill-color, 0xAARRGGBB (AA 255: opaque); -1: currentcolor *)
   mutable bg_clip_text : bool;        (* background-clip: text (the background seen through the box's text) *)
   mutable legacy_box : bool;          (* display: -webkit-box or -webkit-inline-box (a flex container whose direction is its orient's) *)
   mutable box_vertical : bool;        (* -webkit-box-orient: vertical or block-axis *)
   mutable line_clamp : int;           (* line-clamp, -webkit-line-clamp: its lines at most (0: none) *)
-  mutable background : int;           (* 0xAARRGGBB; alpha 0: transparent *)
+  mutable clamp_std : bool;           (* the unprefixed line-clamp set it (any block container's), not -webkit-'s *)
+  mutable background : Argb.t;        (* 0xAARRGGBB; alpha 0: transparent *)
   mutable font_size : float;
   mutable font_weight : int;
   mutable italic : bool;
@@ -100,7 +101,7 @@ type t = {
   mutable border_width : float array;
   mutable border_style : bool array;  (* a visible style (not none or hidden) *)
   mutable border_declared : bool;     (* the page's sheets or style attribute set its border (a form control: no native frame then) *)
-  mutable border_color : int array;   (* -1: currentcolor *)
+  mutable border_color : Argb.t array;   (* -1 (Argb.none): currentcolor *)
   mutable width : length;
   mutable height : length;
   mutable width_kw : string;          (* width: fit-content ("fit"), min-content ("min"), max-content ("max"), else "" (width Auto then) *)
@@ -112,6 +113,8 @@ type t = {
   mutable border_box : bool;
   mutable visible : bool;
   mutable pointer_events : bool;      (* pointer-events: auto (true), none: what hit testing finds *)
+  mutable cursor : string;            (* cursor (CSS UI 4): its keyword, after any images (auto) *)
+  mutable text_overflow : string option;  (* text-overflow (CSS Overflow 3): the end edge's marker ("…" for ellipsis); None: clip *)
   mutable list_style : string;
   mutable custom : cv list Smap.t;
   (* (how it was made: the parent's map, then the element's own custom
@@ -123,11 +126,13 @@ type t = {
   mutable clear : string;
   mutable inset : length array;       (* top right bottom left; Auto when not given *)
   mutable overflow_clip : bool;       (* hidden or clip: the content is clipped *)
+  mutable hides_y : bool;             (* overflow-y hidden or clip *)
   mutable overflow_bfc : bool;        (* anything but visible: a new formatting context *)
   mutable scroll_x : bool;            (* overflow-x auto or scroll: a scroll container across *)
   mutable scroll_y : bool;            (* ... down *)
   mutable scrollable_y : bool;        (* overflow-y hidden, auto or scroll: a scrollable overflow value in the block axis *)
   mutable clipped : bool;             (* clip: rect(...), clip-path: inset(50%): not shown *)
+  mutable clip_inset : length array option;   (* clip-path: inset(): from the border box's top, right, bottom, left (its round: not applied) *)
   mutable vertical_align : string;     (* a keyword; "length": va_len's *)
   mutable va_len : length;            (* vertical-align's length or percentage (of the line height): raised by it *)
   (* flexbox *)
@@ -210,18 +215,18 @@ type t = {
 }
 
 let initial () = {
-  display = Inline; position = Static; float_ = "none"; color = 0x000000; color_a = 255; text_fill = -1;
-  bg_clip_text = false; legacy_box = false; box_vertical = false; line_clamp = 0; background = 0;
+  display = Inline; position = Static; float_ = "none"; color = 0x000000; color_a = 255; text_fill = Argb.none;
+  bg_clip_text = false; legacy_box = false; box_vertical = false; line_clamp = 0; clamp_std = false; background = Argb.transparent;
   font_size = 16.; font_weight = 400; italic = false; font_family = "serif";
   line_height = Lh_normal; text_align = Left; legacy_align = None; text_indent = Len (0., 0.); white_space = Normal;
   underline = false; line_through = false; overline = false; transform = No_transform;
   margin = Array.make 4 (Len (0., 0.)); padding = Array.make 4 (Len (0., 0.));
-  border_width = Array.make 4 3.; border_style = Array.make 4 false; border_color = Array.make 4 (-1); border_declared = false;
+  border_width = Array.make 4 3.; border_style = Array.make 4 false; border_color = Array.make 4 Argb.none; border_declared = false;
   width = Auto; height = Auto; min_width = Auto; max_width = Auto;
-  min_height = Auto; max_height = Auto; border_box = false; visible = true; pointer_events = true;
+  min_height = Auto; max_height = Auto; border_box = false; visible = true; pointer_events = true; cursor = "auto"; text_overflow = None;
   list_style = "disc"; custom = Smap.empty; custom_from = Smap.empty; custom_own = [];
-  clear = "none"; inset = Array.make 4 Auto; overflow_clip = false; overflow_bfc = false; scroll_x = false; scroll_y = false; scrollable_y = false;
-  clipped = false; vertical_align = "baseline"; va_len = Len (0., 0.);
+  clear = "none"; inset = Array.make 4 Auto; overflow_clip = false; hides_y = false; overflow_bfc = false; scroll_x = false; scroll_y = false; scrollable_y = false;
+  clipped = false; clip_inset = None; vertical_align = "baseline"; va_len = Len (0., 0.);
   flex_direction = "row"; flex_wrap = false; justify = "normal"; align_items = "normal";
   align_self = "auto"; flex_grow = 0.; flex_shrink = 1.; flex_basis = Auto; order = 0;
   basis_content = false; basis_kw = ""; width_kw = ""; height_kw = ""; wrap_reverse = false; align_content = "normal"; scope = 0;
@@ -235,7 +240,7 @@ let initial () = {
   t_props = [ "all" ]; t_durs = [ 0. ]; t_delays = [ 0. ]; t_timings = [ [ Tok (Ident "ease") ] ];
   content = None; caption_bottom = false; bg = new_layer (); mask = new_layer (); tfm = [];
   tf_translate = None; tf_rotate = None; tf_scale = None; torigin = (Len (0., 50.), Len (0., 50.)); radii = None;
-  fill = Paint_color 0xFF000000; stroke = Paint_none; stroke_width = Len (1., 0.); svg_set = 0;
+  fill = Paint_color (Argb.opaque 0); stroke = Paint_none; stroke_width = Len (1., 0.); svg_set = 0;
   border_image = None; border_fill = false; border_outset = Array.make 4 (Len (0., 0.)); extra = [] }
 
 (* each property's initial value and whether it inherits (webref's) *)
@@ -257,7 +262,7 @@ let inherit_from p =
   s.color <- p.color; s.color_a <- p.color_a; s.text_fill <- p.text_fill; s.font_size <- p.font_size; s.font_weight <- p.font_weight;
   s.italic <- p.italic; s.font_family <- p.font_family; s.line_height <- p.line_height;
   s.text_align <- p.text_align; s.legacy_align <- p.legacy_align; s.text_indent <- p.text_indent; s.white_space <- p.white_space;
-  s.transform <- p.transform; s.visible <- p.visible; s.pointer_events <- p.pointer_events; s.list_style <- p.list_style;
+  s.transform <- p.transform; s.visible <- p.visible; s.pointer_events <- p.pointer_events; s.cursor <- p.cursor; s.list_style <- p.list_style;
   s.custom <- p.custom; s.custom_from <- p.custom; s.scope <- p.scope;
   s.border_spacing <- p.border_spacing;
   s.border_collapse <- p.border_collapse;
@@ -358,7 +363,7 @@ let named_colors = [
   "buttonborder", 0x767676; "field", 0xFFFFFF; "fieldtext", 0x000000; "graytext", 0x808080;
   "highlight", 0x3399FF; "highlighttext", 0xFFFFFF; "mark", 0xFFFF00; "marktext", 0x000000 ]
 
-let opaque rgb = 0xFF000000 lor rgb
+let opaque = Argb.opaque
 let clamp lo hi v = if v < lo then lo else if v > hi then hi else v
 
 (* the numbers of rgb() and hsl(), with commas or not, and "/ alpha" *)
@@ -383,11 +388,11 @@ let hsl_to_rgb h s l =
   (c (hue (h +. 1. /. 3.)) lsl 16) lor (c (hue h) lsl 8) lor c (hue (h -. 1. /. 3.))
 
 (* a colour, as 0xAARRGGBB; [current] for currentcolor *)
-let rec color ~current (v : cv list) : int option =
+let rec color ~current (v : cv list) : Argb.t option =
   match List.filter (fun c -> c <> Tok Whitespace) v with
   | [ Tok (Ident name) ] ->
     (match String.lowercase_ascii name with
-     | "transparent" -> Some 0
+     | "transparent" -> Some Argb.transparent
      | "currentcolor" -> Some (opaque current)
      | n -> Option.map opaque (List.assoc_opt n named_colors))
   | [ Tok (Hash (h, _)) ] ->
@@ -396,10 +401,10 @@ let rec color ~current (v : cv list) : int option =
     (match String.length h with
      | 3 -> Option.map opaque (hex (d 0 ^ d 1 ^ d 2))
      | 4 -> (match hex (d 0 ^ d 1 ^ d 2), hex (d 3) with
-         | Some rgb, Some a -> Some ((a lsl 24) lor rgb) | _ -> None)
+         | Some rgb, Some a -> Some (Argb.make a rgb) | _ -> None)
      | 6 -> Option.map opaque (hex h)
      | 8 -> (match hex (String.sub h 0 6), hex (String.sub h 6 2) with
-         | Some rgb, Some a -> Some ((a lsl 24) lor rgb) | _ -> None)
+         | Some rgb, Some a -> Some (Argb.make a rgb) | _ -> None)
      | _ -> None)
   | [ Func (("rgb" | "rgba"), args) ] ->
     let ch = function `N v -> clamp 0 255 (int_of_float (Float.round v))
@@ -408,7 +413,7 @@ let rec color ~current (v : cv list) : int option =
                        | `P p -> clamp 0 255 (int_of_float (Float.round (p *. 2.55))) in
     (match numbers args with
      | [ r; g; b ] -> Some (opaque ((ch r lsl 16) lor (ch g lsl 8) lor ch b))
-     | [ r; g; b; a ] -> Some ((alpha a lsl 24) lor (ch r lsl 16) lor (ch g lsl 8) lor ch b)
+     | [ r; g; b; a ] -> Some (Argb.make (alpha a) ((ch r lsl 16) lor (ch g lsl 8) lor ch b))
      | _ -> None)
   | [ Func (("hsl" | "hsla"), args) ] ->
     let v = function `N v | `P v -> v in
@@ -416,7 +421,7 @@ let rec color ~current (v : cv list) : int option =
      | [ h; s; l ] -> Some (opaque (hsl_to_rgb (v h) (v s) (v l)))
      | [ h; s; l; a ] ->
        let a = match a with `N a -> a | `P p -> p /. 100. in
-       Some ((clamp 0 255 (int_of_float (a *. 255.)) lsl 24) lor hsl_to_rgb (v h) (v s) (v l))
+       Some (Argb.make (clamp 0 255 (int_of_float (a *. 255.))) (hsl_to_rgb (v h) (v s) (v l)))
      | _ -> None)
   | [ Func ("light-dark", args) ] ->
     (* a light theme: the first *)
@@ -811,8 +816,9 @@ let gradient_of ~current (c : cv) =
      | _ when f = "conic-gradient" || f = "radial-gradient" || f = "repeating-radial-gradient"
               || f = "repeating-conic-gradient" ->
        let n = List.length stops in
-       let avg sh = List.fold_left (fun a (c, _) -> a + ((c lsr sh) land 255)) 0 stops / n in
-       Some { angle = 180.; stops = [ ((avg 24 lsl 24) lor (avg 16 lsl 16) lor (avg 8 lsl 8) lor avg 0, None) ] }
+       let avg f = List.fold_left (fun a (c, _) -> a + f c) 0 stops / n in
+       let ch sh c = (Argb.rgb c lsr sh) land 255 in
+       Some { angle = 180.; stops = [ (Argb.make (avg Argb.alpha) ((avg (ch 16) lsl 16) lor (avg (ch 8) lsl 8) lor avg (ch 0)), None) ] }
      | _ -> Some { angle; stops })
   | _ -> None
 
@@ -980,10 +986,13 @@ let timing_of (v : cv list) : (float -> float) option =
      | _ -> None)
   | _ -> None
 
-(* a colour's channels, its alpha 0 to 255 (0xAARRGGBB, an alpha byte of
-   0 an opaque colour's, 0 transparent) *)
+(* a colour's channels, its alpha 0 to 255, as [color] parses it (an
+   opaque one's alpha byte 255: 0 is transparent, rgba(255,255,255,0)'s;
+   taking a byte of 0 for opaque made a transition from a transparent
+   white start opaque, and its alpha 0.55 halfway to 0.1: bsk.edu's tabs) *)
 let rgba_of c =
-  let a = if c = 0 then 0 else (let a = c lsr 24 in if a = 0 then 255 else a) in
+  let a = Argb.alpha c in
+  let c = Argb.rgb c in
   (float ((c lsr 16) land 255), float ((c lsr 8) land 255), float (c land 255), float a)
 
 let color_cv (r, g, b, a) =
@@ -1158,20 +1167,34 @@ let transform_origin ctx (v : cv list) =
   | _ -> None
 
 let rec apply ctx (s : t) (parent : t) name (v : cv list) =
+  (* a CSS-wide keyword (CSS Cascade 4, 7.3), on any property with an
+     initial value: the parent's computed value, as its extra keeps it (a
+     property declared on it or inherited by it), or the initial value
+     (one no ancestor declared); the cascade's, an animation's keyframe's,
+     a transition's. One with none Ariadne knows (font-family's, the user
+     agent's), the cascade's own reset's, else not applied: never taken
+     for a value of the property's *)
+  let keyword = match List.filter (fun c -> c <> Tok Whitespace) v with
+    | [ Tok (Ident k) ] -> (match String.lowercase_ascii k with
+        | ("inherit" | "initial" | "unset" | "revert" | "revert-layer") as k -> Some k | _ -> None)
+    | _ -> None in
+  let v = match keyword, Hashtbl.find_opt (Lazy.force prop_info) name with
+    | Some k, Some (init, inh) when init <> "" ->
+      let from_parent = k = "inherit" || (k <> "initial" && inh) in
+      (match from_parent, List.assoc_opt name parent.extra with
+       | true, Some pv -> Some pv
+       | _ -> Some (Css.parse_values init))
+    | Some _, _ -> None
+    | None, _ -> Some v in
+  match v with None -> () | Some v ->
   let len f = match length ctx v with Some l -> f l | None -> () in
   (* (a longhand's value kept as it is, for getComputedStyle: the
      properties not modelled are answered from it) *)
   (match Hashtbl.find_opt (Lazy.force prop_info) name with
-   | Some (init, inh) when init <> "" ->
-     (* (CSS-wide keywords resolved, a length in pixels: computed values) *)
+   | Some (init, _) when init <> "" ->
+     (* (CSS-wide keywords resolved above, a length in pixels: computed
+        values) *)
      (match List.filter (fun c -> c <> Tok Whitespace) v with
-      | [ Tok (Ident k) ] when (match String.lowercase_ascii k with "inherit" | "initial" | "unset" | "revert" | "revert-layer" -> true | _ -> false) ->
-        let k = String.lowercase_ascii k in
-        let from_parent = k = "inherit" || (k <> "initial" && inh) in
-        s.extra <- List.remove_assoc name s.extra;
-        (match from_parent, List.assoc_opt name parent.extra with
-         | true, Some pv -> s.extra <- (name, pv) :: s.extra
-         | _ -> ())
       | [ Tok (Dimension (_, u)) ] as v1 when String.lowercase_ascii u <> "px" ->
         let v = match length ctx v1 with
           | Some (Len (px, pc)) when pc = 0. -> [ Tok (Dimension (px, "px")) ]
@@ -1203,12 +1226,12 @@ let rec apply ctx (s : t) (parent : t) name (v : cv list) =
        the parent's) *)
     if ident v = Some "currentcolor" then (s.color <- parent.color; s.color_a <- parent.color_a)
     else
-      Option.iter (fun c -> s.color <- c land 0xFFFFFF; s.color_a <- (c lsr 24) land 255; s.svg_set <- s.svg_set lor 8)
+      Option.iter (fun c -> s.color <- Argb.rgb c; s.color_a <- Argb.alpha c; s.svg_set <- s.svg_set lor 8)
         (color ~current:parent.color v)
   (* the text's fill (CSS Text: its glyphs' colour, color's unless set):
      inherited *)
   | "-webkit-text-fill-color" ->
-    if ident v = Some "currentcolor" then s.text_fill <- -1
+    if ident v = Some "currentcolor" then s.text_fill <- Argb.none
     else Option.iter (fun c -> s.text_fill <- c) (color ~current:s.color v)
   (* background-clip (CSS Backgrounds 4): the first layer's; text, the
      background seen only through the box's text (the others: its border box) *)
@@ -1229,7 +1252,7 @@ let rec apply ctx (s : t) (parent : t) name (v : cv list) =
      | _ -> Option.iter (fun l -> s.stroke_width <- l; s.svg_set <- s.svg_set lor 4) (length ctx v))
   | "background-color" -> Option.iter (fun c -> s.background <- c) (color ~current:s.color v)
   | "background" ->
-    s.background <- 0;
+    s.background <- Argb.transparent;
     s.bg_clip_text <- List.mem "text" (idents (first_layer v));
     List.iter (fun p -> match color ~current:s.color p with Some c -> s.background <- c | None -> ()) (parts v);
     s.bg <- new_layer ();
@@ -1398,6 +1421,21 @@ let rec apply ctx (s : t) (parent : t) name (v : cv list) =
   (* (CSS UI 4; SVG's values all but none hit as auto does here) *)
   | "pointer-events" ->
     (match ident v with Some "none" -> s.pointer_events <- false | Some _ -> s.pointer_events <- true | None -> ())
+  (* cursor (CSS UI 4, 8.1): images (none drawn) then a keyword, the one
+     shown *)
+  | "cursor" ->
+    (match List.rev (idents v) with k :: _ -> s.cursor <- String.lowercase_ascii k | [] -> ())
+  (* text-overflow (CSS Overflow 3, 3.2): one value, the end edge's; two,
+     the line's left then right (the end's, left to right, the second):
+     ellipsis, a string, or clip (fade: clipped) *)
+  | "text-overflow" ->
+    let marker = function
+      | Tok (Ident i) when String.lowercase_ascii i = "ellipsis" -> Some "\u{2026}"
+      | Tok (String t) -> Some t
+      | _ -> None in
+    (match List.filter (fun c -> c <> Tok Whitespace) v with
+     | [ a ] | [ _; a ] -> s.text_overflow <- marker a
+     | _ -> ())
   | "list-style-type" -> Option.iter (fun t -> s.list_style <- t) (ident v)
   | "clear" -> Option.iter (fun c -> s.clear <- c) (ident v)
   | "top" | "right" | "bottom" | "left" -> len (fun l -> s.inset.(side_index name) <- l)
@@ -1412,7 +1450,7 @@ let rec apply ctx (s : t) (parent : t) name (v : cv list) =
      vertical -webkit-box): the box as tall as its first lines *)
   | "line-clamp" | "-webkit-line-clamp" ->
     (match List.filter (fun c -> c <> Tok Whitespace) v with
-     | [ Tok (Number (n, true)) ] when n >= 1. -> s.line_clamp <- int_of_float n
+     | [ Tok (Number (n, true)) ] when n >= 1. -> s.line_clamp <- int_of_float n; s.clamp_std <- name = "line-clamp"
      | [ Tok (Ident "none") ] -> s.line_clamp <- 0
      | _ -> ())
   | "-webkit-box-orient" ->
@@ -1446,7 +1484,7 @@ let rec apply ctx (s : t) (parent : t) name (v : cv list) =
       | "overflow-y", [ a ] -> (None, Some a)
       | _ -> (None, None) in
     Option.iter (fun a -> s.scroll_x <- scrolls a) xv;
-    Option.iter (fun a -> s.scroll_y <- scrolls a; s.scrollable_y <- scrolls a || a = "hidden") yv;
+    Option.iter (fun a -> s.scroll_y <- scrolls a; s.scrollable_y <- scrolls a || a = "hidden"; s.hides_y <- clips a) yv;
     if List.exists (fun i -> clips i || scrolls i) ids then (s.overflow_clip <- true; s.overflow_bfc <- true)
     else if ids = [ "visible" ] && name = "overflow" then (s.overflow_clip <- false; s.overflow_bfc <- false)
   | "clip" ->
@@ -1456,8 +1494,14 @@ let rec apply ctx (s : t) (parent : t) name (v : cv list) =
   | "clip-path" ->
     (match List.filter (fun c -> c <> Tok Whitespace) v with
      | [ Func ("inset", [ Tok (Percentage p) ]) ] when p >= 50. -> s.clipped <- true
-     | [ Func ("inset", _) ] -> ()
-     | _ -> if ident v = Some "none" then s.clipped <- false)
+     | [ Func ("inset", a) ] ->
+       (* (CSS Masking 1, CSS Shapes 1: one to four offsets, then round) *)
+       let rec offsets = function p :: r when ident p <> Some "round" -> p :: offsets r | _ -> [] in
+       (match four (List.map (length ctx) (offsets (parts a))) with
+        | Some ls when Array.for_all (function Some (Len _) -> true | _ -> false) ls ->
+          s.clipped <- false; s.clip_inset <- Some (Array.map Option.get ls)
+        | _ -> ())
+     | _ -> if ident v = Some "none" then (s.clipped <- false; s.clip_inset <- None))
   | "vertical-align" ->
     (match ident v with
      | Some a -> s.vertical_align <- a
@@ -1600,7 +1644,7 @@ let rec apply ctx (s : t) (parent : t) name (v : cv list) =
      | None -> if auto_kw then (s.aspect <- 0.; s.aspect_auto <- false))
   | "opacity" ->
     (* (CSS Color 4: a number or a percentage, clamped to 0..1) *)
-    let set a = s.own_opacity <- Float.min 1. (Float.max 0. a); if a <= 0.01 then s.transparent <- true in
+    let set a = s.own_opacity <- Float.min 1. (Float.max 0. a) in
     (match List.filter (fun c -> c <> Tok Whitespace) v with
      | [ Tok (Number (a, _)) ] -> set a
      | [ Tok (Percentage a) ] -> set (a /. 100.)
@@ -1823,7 +1867,7 @@ let applied = [
   "place-items"; "position"; "right"; "row-gap"; "stroke"; "stroke-width"; "text-align"; "text-decoration";
   "text-decoration-line"; "text-indent"; "text-transform"; "text-wrap"; "text-wrap-mode"; "top"; "transform";
   "translate"; "rotate"; "scale"; "transform-origin"; "border-radius"; "border-top-left-radius";
-  "border-top-right-radius"; "border-bottom-right-radius"; "border-bottom-left-radius"; "vertical-align"; "visibility"; "pointer-events"; "white-space"; "white-space-collapse"; "width" ]
+  "border-top-right-radius"; "border-bottom-right-radius"; "border-bottom-left-radius"; "vertical-align"; "visibility"; "pointer-events"; "cursor"; "text-overflow"; "white-space"; "white-space-collapse"; "width" ]
 let known = applied
 
 (* ---- media queries ---- *)
@@ -1934,12 +1978,19 @@ and supports_one inner =
   match Css.trim inner with
   | Tok (Ident p) :: _ when List.exists (function Tok Colon -> true | _ -> false) inner ->
     let p = String.lowercase_ascii p in
-    List.mem (Cssgrammar.unaliased p) known
-    && (match Css.declaration inner with
-        | Some d -> Cssgrammar.valid d.name d.value && (match p with
-            | "display" -> List.for_all (fun i -> display_of i <> None) (idents d.value)
-            | _ -> true)
-        | None -> false)
+    (match Css.declaration inner with
+     | Some d ->
+       (* a custom property; a value with var(), valid until it is computed
+          (CSS Variables 1), in a property accepted though not drawn: pages
+          ask so whether there are variables (ShadyCSS, YouTube's: box-shadow:
+          0 0 0 var(--foo)) *)
+       let custom = String.length p > 2 && String.sub p 0 2 = "--" in
+       (custom || List.mem (Cssgrammar.unaliased p) known || Cssgrammar.has_substitution d.value)
+       && Cssgrammar.valid d.name d.value
+       && (match p with
+           | "display" when not (Cssgrammar.has_substitution d.value) -> List.for_all (fun i -> display_of i <> None) (idents d.value)
+           | _ -> true)
+     | None -> false)
   | l -> supports l
 
 (* ---- where @import and @namespace may be (CSS Syntax 3, CSS Cascade 5,
@@ -2414,6 +2465,7 @@ b, strong, th { font-weight: bold }
 code, kbd, samp, tt, pre, listing, plaintext, xmp { font-family: monospace }
 pre, listing, plaintext, xmp { white-space: pre }
 textarea { white-space: pre-wrap }
+textarea[wrap=off i] { white-space: pre }
 small { font-size: smaller } big { font-size: larger }
 sub, sup { font-size: smaller }
 u, ins { text-decoration: underline }
@@ -2462,6 +2514,12 @@ table { font-weight: initial; font-style: initial; font-size: initial; line-heig
 
 (* the HTML attributes that act as CSS (the rendering section's
    "presentational hints"): author origin, specificity 0, before the rest *)
+(* the attributes [hints] reads (an element's, a table's for its cells):
+   a change of one, the element's subtree styled again, no selector naming
+   it (an iframe's height attribute set: its box, its window's viewport) *)
+let hint_attributes = [ "fill"; "stroke"; "stroke-width"; "color"; "bgcolor"; "text"; "size"; "align";
+                        "width"; "height"; "border"; "cellpadding"; "nowrap" ]
+
 let hints (n : Dom.node) =
   let a = Dom.attr n in
   let d name value = { name; value = Css.parse_values value; important = false } in
@@ -2780,6 +2838,27 @@ let css_holds : (int * string * int, css_hold) Hashtbl.t = Hashtbl.create 8
 let anim_info : (int, (string * int * float * float * float * string * string * string) list) Hashtbl.t = Hashtbl.create 16
 (* each document's @keyframes as its last cascade had them (getKeyframes) *)
 let doc_keyframes : (int, (string, keyframes) Hashtbl.t) Hashtbl.t = Hashtbl.create 4
+
+(* the animations' and transitions' state, saved: a function that puts it
+   back (ARIADNE_STYLE_CHECK's second cascade, of all, which would else
+   advance and end transitions the window's own styles never saw end) *)
+let snapshot_anim () =
+  Mutex.protect anim_lock (fun () ->
+      let copy t = Hashtbl.copy t in
+      let starts = copy anim_starts and phases = copy anim_phases and seen = copy trans_seen
+      and running = copy trans_running and holds = copy css_holds and info = copy anim_info
+      and scripts = copy script_anims and kf = copy doc_keyframes and n = !anim_state_n
+      and events = Queue.copy anim_events
+      and anim = Hashtbl.fold (fun k v acc -> (k, Hashtbl.copy v) :: acc) animating [] in
+      fun () ->
+        Mutex.protect anim_lock (fun () ->
+            let put t c = Hashtbl.reset t; Hashtbl.iter (Hashtbl.replace t) c in
+            put anim_starts starts; put anim_phases phases; put trans_seen seen; put trans_running running;
+            put css_holds holds; put anim_info info; put script_anims scripts; put doc_keyframes kf;
+            anim_state_n := n;
+            Queue.clear anim_events; Queue.transfer (Queue.copy events) anim_events;
+            Hashtbl.reset animating;
+            List.iter (fun (k, v) -> Hashtbl.replace animating k v) anim))
 let script_n = ref 0
 
 (* an animation's place in its effect (Web Animations 1, 4.8-4.11): its
@@ -2867,6 +2946,21 @@ let last_skip = ref ""
 
 (* the last cascade's phases and their times (ms), in reverse (prof_clock) *)
 let phases : (string * float) list ref = ref []
+
+(* where these sheets' rules have :hover (Selector.hover_where, all
+   theirs or'ed): asked as the hovered element changes; kept for the same
+   sheets *)
+let hover_memo : (sheet list * int) option ref = ref None
+let hover_lock = Mutex.create ()
+let sheets_hover sheets =
+  let same a b = List.length a = List.length b && List.for_all2 ( == ) a b in
+  match Mutex.protect hover_lock (fun () -> !hover_memo) with
+  | Some (s, v) when same s sheets -> v
+  | _ ->
+    let v = List.fold_left (fun acc (s : sheet) ->
+        List.fold_left (fun acc (r : rule) -> acc lor Selector.hover_where r.sel) acc s.rules) 0 sheets in
+    Mutex.protect hover_lock (fun () -> hover_memo := Some (sheets, v));
+    v
 
 (* whether these sheets have a rule with :has(): asked at each restyle, a
    walk of all their rules (5500 on radio24, 1 ms); kept for the same
@@ -3025,7 +3119,9 @@ let sheet_targets ?(styles : styles option) (was : sheet list) (now : sheet list
   try if align was now then Some keys else None
   with Invalid_argument m -> why m; None
 
+let last_recheck_diffs : string list ref = ref []
 let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (doc : Dom.node) =
+  last_recheck_diffs := [];
   let ph_t = ref (!prof_clock ()) in
   phases := [];
   let ph n = let t = !prof_clock () in phases := (n, (t -. !ph_t) *. 1000.) :: !phases; ph_t := t in
@@ -3085,6 +3181,8 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
       Hashtbl.iter (fun _ ((e : Dom.node), l) ->
           List.iter (fun (name, old) ->
               let now = Dom.attr e name in
+              (* (a presentational hint's: its subtree) *)
+              if List.mem name hint_attributes && now <> old then Hashtbl.replace roots e.id e;
               let tokens v = List.filter (fun x -> x <> "") (String.split_on_char ' ' (Option.value v ~default:"")) in
               let keys = match name with
                 | "class" ->
@@ -3198,7 +3296,7 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
   let root_fs = ref 16. in
   (* the parents' styles, as the walk goes down *)
   (* a style from its parent's and the declarations that apply *)
-  let rec cascade ?node ~is_root parent decls =
+  let rec cascade ?node ?(item = node <> None) ~is_root parent decls =
       let s = inherit_from parent in
       let ctx0 = { vw = float width; vh = float height; root_fs = !root_fs; fs = parent.font_size;
                    parent_fs = parent.font_size } in
@@ -3212,7 +3310,7 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
         | [ Tok (Ident k) ] -> (match String.lowercase_ascii k with
             | ("inherit" | "initial" | "unset" | "revert" | "revert-layer") as k -> Some k | _ -> None)
         | _ -> None in
-      let reset d k =
+      let reset ?(ctx = ctx0) d k =
         (* inherit: the parent's value; initial, unset: a fresh style's *)
         let src = match k with "inherit" -> parent | _ -> initial () in
         let src = match k with
@@ -3225,7 +3323,7 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
         match d.name with
         | "display" -> s.display <- src.display; s.legacy_box <- src.legacy_box
         | "-webkit-box-orient" -> s.box_vertical <- src.box_vertical
-        | "line-clamp" | "-webkit-line-clamp" -> s.line_clamp <- src.line_clamp
+        | "line-clamp" | "-webkit-line-clamp" -> s.line_clamp <- src.line_clamp; s.clamp_std <- src.clamp_std
         | "color" -> s.color <- src.color; s.color_a <- src.color_a
         | "-webkit-text-fill-color" -> s.text_fill <- src.text_fill
         | "background-clip" | "-webkit-background-clip" -> s.bg_clip_text <- src.bg_clip_text
@@ -3237,6 +3335,7 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
           s.masked <- src.masked; s.mask <- copy_layer src.mask
         | "font-size" -> s.font_size <- src.font_size
         | "font-weight" -> s.font_weight <- src.font_weight
+        | "font-family" -> s.font_family <- src.font_family
         | "font-style" -> s.italic <- src.italic
         | "line-height" -> s.line_height <- src.line_height
         | "text-align" -> s.text_align <- src.text_align; s.legacy_align <- src.legacy_align
@@ -3256,9 +3355,10 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
         | "opacity" -> s.own_opacity <- src.own_opacity
         | "aspect-ratio" -> s.aspect <- src.aspect; s.aspect_auto <- src.aspect_auto
         | "z-index" -> s.z_index <- src.z_index
-        | "overflow" -> s.overflow_clip <- src.overflow_clip; s.overflow_bfc <- src.overflow_bfc;
+        | "overflow" -> s.overflow_clip <- src.overflow_clip; s.hides_y <- src.hides_y; s.overflow_bfc <- src.overflow_bfc;
           s.scroll_x <- src.scroll_x; s.scroll_y <- src.scroll_y; s.scrollable_y <- src.scrollable_y
-        | _ -> () in
+        (* any other property: apply's (the keyword resolved there) *)
+        | name -> apply ctx s parent name [ Tok (Ident k) ] in
       List.iter (fun d ->
           if d.name = "font-size" || d.name = "font" then
             match keyword d.value with
@@ -3269,7 +3369,7 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
       List.iter (fun d ->
           if d.name <> "font-size" && d.name <> "font" && not (String.length d.name > 2 && String.sub d.name 0 2 = "--") then
             match keyword d.value with
-            | Some k -> reset d k
+            | Some k -> reset ~ctx d k
             | None -> Option.iter (fun v -> apply ctx s parent d.name v) (value d)) decls;
       (* its animations' values, over its declarations (not !important ones) *)
       (match node with
@@ -3277,9 +3377,25 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
        | None -> ());
       (* the opacity it is painted with: its own, within its ancestors' *)
       s.opacity <- s.opacity *. s.own_opacity;
+      (* nothing of it painted: its opacity (the one that won: a rule's 0
+         and a later one's 1, the box shown), or an ancestor's, 0 *)
+      s.transparent <- parent.transparent || s.own_opacity <= 0.01;
       (* (a legacy box: its direction its orient's, flex-direction not
          applying to it) *)
       if s.legacy_box then s.flex_direction <- (if s.box_vertical then "column" else "row");
+      (* CSS Display 3, 2.7: a flex or grid container's children, its
+         items, blockified: their display's block-level equivalent (an
+         inline span, a flex item: a block, its overflow clipped, its
+         lines its own: GitHub's latest commit's message) *)
+      (match parent.display with
+       | Flex | Inline_flex | Grid | Inline_grid when not is_root && item ->
+         s.display <- (match s.display with
+             | Inline | Inline_block -> Block
+             | Inline_flex -> Flex
+             | Inline_grid -> Grid
+             | Table_row | Table_cell | Table_group | Table_caption | Table_column -> Block
+             | d -> d)
+       | _ -> ());
       s
   (* CSS Animations 3: an element's animations at the clock's time *)
   and animate (n : Dom.node) s parent ctx decls =
@@ -3653,7 +3769,21 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
                      let parent = List.hd !stack in
                      let decls = scoped_decls n @ declarations_for ~filter (index_for n) n in
                      let is_root = match n.parent with Some { kind = Document _; _ } -> true | _ -> false in
-                     let r = not (same_style old (cascade ~is_root parent decls)) in
+                     (* (blockified as the walk's own cascade is: a flex
+                        item's style else differed from its kept one at each
+                        recheck, its subtree all made again; YouTube's
+                        page, 700 elements, at each change :has() rechecks) *)
+                     let fresh = cascade ~item:true ~is_root parent decls in
+                     let r = not (same_style old fresh) in
+                     (* (ARIADNE_DEBUG: those found changed, and where: a few) *)
+                     if r && List.length !last_recheck_diffs < 6 then begin
+                       let ra = Obj.repr old and rb = Obj.repr fresh in
+                       let rec first i = if i >= Obj.size ra then -1
+                         else if (try Obj.field ra i = Obj.field rb i with Invalid_argument _ -> true) then first (i + 1) else i in
+                       last_recheck_diffs := Printf.sprintf "%s.%s field %d" (Dom.name n)
+                           (match Dom.attr n "class" with Some c -> String.sub c 0 (min 30 (String.length c)) | None -> "")
+                           (first 0) :: !last_recheck_diffs
+                     end;
                      if !profiling then begin
                        incr p_recheck_n; p_recheck_t := !p_recheck_t +. (!prof_clock () -. qr);
                        p_recheck_w := !p_recheck_w +. (Gc.minor_words () -. w0)
@@ -3715,9 +3845,13 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
             match declarations_for ~filter ~pseudo:which pix n with
             | [] -> ()
             | pdecls ->
-              let ps = cascade ~is_root:false s pdecls in
+              (* (a flex or grid container's: its items, blockified) *)
+              let ps = cascade ~item:true ~is_root:false s pdecls in
               match Option.bind ps.content (content_text n) with
-              | Some text when ps.display <> None_ -> Hashtbl.replace pseudos (n.id, which) (ps, text)
+              | Some text when ps.display <> None_ ->
+                Hashtbl.replace pseudos (n.id, which) (ps, text);
+                (* (its box's style, here: the layout's domains only read) *)
+                Hashtbl.replace table (Dom.generated_id n which) ps
               | _ -> ()) [ "before"; "after" ];
       if prof then p_pseudo_t := !p_pseudo_t +. (!prof_clock () -. qp);
       stack := s :: !stack;
@@ -3755,6 +3889,57 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
       Hashtbl.iter (Hashtbl.replace table) t; Hashtbl.iter (Hashtbl.replace pseudos) p;
       kept_n := !kept_n + k; computed_n := !computed_n + c; touched := List.rev_append tl !touched) parts;
   ph "parts";
+  (* animations and transitions of elements not displayed now, cancelled
+     (CSS Animations 1 §3: display: none on an element or an ancestor ends
+     its animations; shown again, they start anew): the walk does not
+     enter a display: none subtree, so nothing else ends them, and the
+     window restyled and painted for them some 20 times a second (YouTube's
+     hidden loading spinner, four animations). An element with no style
+     now (under a display: none, or out of the document): its transitions'
+     state too. One display: none itself keeps its display's transition
+     alone (display transitioned from none, allow-discrete: CSS
+     Transitions 2; its other properties' end, none start).
+     Those of scripts (element.animate) are theirs to end; an element of
+     theirs out of the document, or under a display: none, is not restyled
+     for them meanwhile (it is again once it is back, styled anew:
+     script_animate): the page was laid out at each of their steps for as
+     long as it was open (mynos-3a9g.89.7; seen on Bluesky, six times a
+     second, no animation in its document) *)
+  if Hashtbl.length running > 0 then begin
+    let rec connected (x : Dom.node) = match x.parent with
+      | Some p -> connected p
+      | None -> x == doc || (match x.host with Some h -> connected h | None -> false) in
+    let state (n : Dom.node) =
+      if not (connected n) then `Gone
+      else match Hashtbl.find_opt table n.id with
+        | Some st when st.display <> None_ -> `Shown
+        | Some _ -> `None_itself
+        | None -> `Gone in
+    let ended = Hashtbl.fold (fun _ n acc -> match state n with `Shown -> acc | st -> (n, st) :: acc) running [] in
+    if ended <> [] then
+      Mutex.protect anim_lock (fun () ->
+          List.iter (fun ((n : Dom.node), st) ->
+              Hashtbl.remove anim_starts n.id; Hashtbl.remove anim_info n.id;
+              if Hashtbl.length css_holds > 0 then
+                Hashtbl.filter_map_inplace (fun (id, _, _) h -> if id = n.id then None else Some h) css_holds;
+              if Hashtbl.length anim_phases > 0 then
+                Hashtbl.filter_map_inplace (fun (id, _, _) v -> if id = n.id then None else Some v) anim_phases;
+              if st = `Gone then (Hashtbl.remove trans_running n.id; Hashtbl.remove trans_seen n.id)
+              else begin
+                (* (display: none itself: display's own transition alone) *)
+                let keep l = List.filter (fun x -> fst x = "display") l in
+                let keep_r l = List.filter (fun (p, _, _, _, _, _) -> p = "display") l in
+                (match Hashtbl.find_opt trans_seen n.id with
+                 | Some l -> (match keep l with [] -> Hashtbl.remove trans_seen n.id | l -> Hashtbl.replace trans_seen n.id l)
+                 | None -> ());
+                (match Hashtbl.find_opt trans_running n.id with
+                 | Some l -> (match keep_r l with [] -> Hashtbl.remove trans_running n.id | l -> Hashtbl.replace trans_running n.id l)
+                 | None -> ())
+              end;
+              if (st = `Gone || not (Hashtbl.mem script_anims n.id)) && not (Hashtbl.mem trans_running n.id) then
+                Hashtbl.remove running n.id) ended;
+          anim_state_n := Hashtbl.length anim_starts + Hashtbl.length trans_seen + Hashtbl.length trans_running)
+  end;
   last_counts := (!kept_n, !computed_n);
   last_parts := List.length parts;
   let rules = List.fold_left (fun a (sh : sheet) -> a + List.length sh.rules) 0 sheets in

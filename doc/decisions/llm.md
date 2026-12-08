@@ -162,8 +162,8 @@ tool loop through each. A real provider is tried by hand, with a key.
 
 A built-in, since what it proposes must run in the shell itself (`cd`,
 variables): `ask [-p PROFILE] REQUEST...`. The model gets, as its system
-prompt, what the shell is (its syntax and what it lacks: no arithmetic,
-no loops), its commands (the built-ins and the programs in `PATH`), the
+prompt, what the shell is (its syntax and what it lacks: what only bash
+has), its commands (the built-ins and the programs in `PATH`), the
 current directory and its files; and one tool, `propose_command`
 (`command`, `explanation`). `sh` shows the explanation and the command and
 asks "Run it? [y/N]": a key on the console, or a line when its input is a

@@ -36,6 +36,7 @@ services/serial/seriald
 *.dsk
 tests/abi/abi
 tests/pkgnative/pkghello
+tests/pkgnative/pkg98/
 tests/bench/bench
 tests/stress/stress
 build/
@@ -103,6 +104,8 @@ telegram.env
 
 # Ariadne: generated OCaml (the test pages, their expected texts, the named
 # character references) and the test runner's copy of Json
+ariadne/argb.ml
+ariadne/sha1.ml
 ariadne/pages.ml
 ariadne/expected.ml
 ariadne/expected_layout.ml
@@ -131,3 +134,6 @@ tests/msx/_*/
 tests/nettools/_*/
 tests/zeta/_*/
 tests/smp/heap
+tests/smp/clock
+services/vc/vchiqd
+system/vchiqd

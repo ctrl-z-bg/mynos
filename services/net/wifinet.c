@@ -16,6 +16,9 @@
  * receive (the frames waiting, or those within a second, each a 16-bit
  * length and its bytes). A thread of ours waits on "wifirx" and keeps the
  * frames for wifi_recv, waking netd's main loop as an interrupt would.
+ * Another asks wifid's status (2: connected, the network's name) every
+ * second, for wifi_link: netd follows the link, and asks DHCP again on
+ * a new network (the wifi command's, mynos-xfq8).
  */
 
 #include <string.h>
@@ -91,6 +94,50 @@ static void * receiver(void * arg)
   return NULL;
 }
 
+static int link_state = -1, link_count;   /* under qlock */
+
+static void * watcher(void * arg)
+{
+  char last[33] = "", ssid[33];
+  int was = 0;
+  (void)arg;
+  for (;;) {
+    wire_writer w;
+    wire_reader r;
+    mynos_msg_t * m;
+    int up;
+    wire_writer_init(&w);
+    wire_put_cstring(&w, "wifi/1");
+    wire_put_int(&w, 2);
+    if (request(wifi_port, &w, &m, &r, 2000) == 0) {
+      up = (int)wire_get_int(&r);
+      wire_get_cstring(&r, ssid, sizeof ssid);
+      if (!r.error) {
+        pthread_mutex_lock(&qlock);
+        if (up && (!was || strcmp(ssid, last))) link_count++;
+        link_state = up ? 1 : 0;
+        pthread_mutex_unlock(&qlock);
+        was = up;
+        strcpy(last, ssid);
+      }
+      mynos_freeMsg(&m);
+    }
+    wire_writer_free(&w);
+    mynos_sleep(1000000);
+  }
+  return NULL;
+}
+
+int wifi_link(int * network)
+{
+  int s;
+  pthread_mutex_lock(&qlock);
+  s = link_state;
+  *network = link_count;
+  pthread_mutex_unlock(&qlock);
+  return s;
+}
+
 int wifi_init(unsigned char mac[6], int wait_s, void (*wake)(void))
 {
   wire_writer w;
@@ -118,6 +165,7 @@ int wifi_init(unsigned char mac[6], int wait_s, void (*wake)(void))
   mynos_freeMsg(&m);
   wake_main = wake;
   pthread_create(&t, NULL, receiver, NULL);
+  pthread_create(&t, NULL, watcher, NULL);
   return 0;
 }
 

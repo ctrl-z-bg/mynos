@@ -33,7 +33,8 @@ type t = {
   long_loca : bool;
   metrics : int;                             (* numberOfHMetrics *)
   cmap : int -> int;                         (* code point -> glyph *)
-  kerning : (int, int) Hashtbl.t;            (* left lsl 16 lor right -> adjustment *)
+  kerning : (int, int) Hashtbl.t;            (* left lsl 16 lor right -> adjustment (as Fontd's; on a
+                                                 32-bit OCaml, left glyphs 32768 apart share a key) *)
 }
 
 exception Bad of string

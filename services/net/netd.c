@@ -12,8 +12,9 @@
 /*
  * netd: the network service. The TCP/IP stack is lwIP (third_party/lwip),
  * the card a virtio one (vnet.c), a Raspberry Pi 4's GENET (genet.c), its
- * Wi-Fi when no cable has a link (wifinet.c: wifid's frames over IPC) or
- * an NE2000 (ne2k.c), all in this process: a frame is a function
+ * Wi-Fi when no cable has a link at the start (wifinet.c: wifid's frames
+ * over IPC; a cable plugged in later is taken while the Wi-Fi is not
+ * connected) or an NE2000 (ne2k.c), all in this process: a frame is a function
  * call, not an IPC exchange. Programs talk to it over typed IPC, protocol
  * "net/1" (mynos-lib/ocaml/net.mli, which is its definition: the case
  * numbers below follow it).
@@ -76,7 +77,7 @@
 #define NE2K_IOBASE 0x300
 #define NE2K_IRQ    9         /* QEMU's ne2k_isa: tools/run-qemu.sh */
 #define WAKE_MS     100       /* the loop runs at least this often */
-#define MAXSOCK     64
+#define MAXSOCK     256
 #define MAXBACKLOG  8
 #define MAXRECV     16384
 /* a Connect or Connect_tls (the handshake included) that waits longer
@@ -223,10 +224,12 @@ static void poll_card(void) {
 /* the address: by DHCP, else QEMU's user network's after DHCP_WAIT */
 static int ready = 0;
 static u32_t started;
+static int new_network = 0;   /* the Wi-Fi joined another: its address logged */
 
 static void status_changed(struct netif * n) {
-  if (!ip4_addr_isany_val(*netif_ip4_addr(n)) && !ready) {
+  if (!ip4_addr_isany_val(*netif_ip4_addr(n)) && (!ready || new_network)) {
     ready = 1;
+    new_network = 0;
     mynos_log("netd: address %s\n", ip4addr_ntoa(netif_ip4_addr(n)));
   }
 }
@@ -305,6 +308,72 @@ static void * address_reader(void * arg) {
     mynos_sleep(2000000);
   }
   return NULL;
+}
+
+/* lwIP's thread: the Wi-Fi's link as wifid says it (wifinet.c), followed;
+   connected again, or to another network (the wifi command, mynos-xfq8):
+   DHCP asked again, the old address dropped. Not at its first word: the
+   DHCP that netd's start began goes on */
+static void check_wifi(void) {
+  static int seen = -1, network;
+  int n, up;
+  if (card != WIFI || (up = wifi_link(&n)) < 0) return;
+  if (seen < 0) {
+    seen = up;
+    network = n;
+    if (!up) netif_set_link_down(&netif);
+    return;
+  }
+  if (up && n != network) {
+    network = n;
+    netif_set_link_up(&netif);
+    if (!fixed_on) {
+      new_network = 1;
+      netif_set_addr(&netif, IP4_ADDR_ANY4, IP4_ADDR_ANY4, IP4_ADDR_ANY4);
+      dhcp_start(&netif);
+      mynos_log("netd: the Wi-Fi connected: DHCP\n");
+    }
+  } else if (!up && seen)
+    netif_set_link_down(&netif);
+  seen = up;
+}
+
+/* the GENET found at the start without a cable's link, the Wi-Fi taken
+   instead: its MAC address and interrupt line, for later */
+static int genet_ok, genet_irq;
+static unsigned char genet_mac[6];
+static void * irq_thread(void * arg);
+
+/* lwIP's thread: on the Wi-Fi, while it is not connected (turned off,
+   left, out of range: mynos-xfq8), the cable's link asked every second;
+   a link: the GENET from now on (its MAC address, its interrupt), DHCP
+   asked again. (Back to the Wi-Fi: at the next start.) */
+static void check_cable(void) {
+  static u32_t last;
+  pthread_t t;
+  int n, sem;
+  if (card != WIFI || !genet_ok || wifi_link(&n) == 1 || sys_now() - last < 1000) return;
+  last = sys_now();
+  if (!genet_check_link()) return;
+  card = GENET;
+  memcpy(mac, genet_mac, 6);
+  memcpy(netif.hwaddr, genet_mac, 6);
+  etharp_cleanup_netif(&netif);
+  netif_set_link_up(&netif);
+  mynos_log("netd: a cable's link: the Ethernet (GENET) from now on, %02x:%02x:%02x:%02x:%02x:%02x\n",
+            mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+  sem = mynos_driverRegister("genet", genet_irq | MYNOS_IRQ_PCI, NULL, NULL);
+  if (sem < 0)
+    mynos_log("netd: no IRQ %d (%d): polling every %d ms\n", genet_irq, sem, WAKE_MS);
+  else {
+    mynos_enableIrq(genet_irq);
+    pthread_create(&t, NULL, irq_thread, (void *)(intptr_t)sem);
+  }
+  if (!fixed_on) {
+    new_network = 1;
+    netif_set_addr(&netif, IP4_ADDR_ANY4, IP4_ADDR_ANY4, IP4_ADDR_ANY4);
+    dhcp_start(&netif);
+  }
 }
 
 /* lwIP's thread: the fixed address, if it changed */
@@ -827,6 +896,10 @@ static void do_connect(int ch, const char * host, long long port) {
 #define CA_USER   "/disk/ca.pem"
 
 static struct altcp_tls_config * tls_conf;
+/* the same, its handshake offering HTTP/2 first (ALPN, RFC 7301:
+   Connect_h2): a configuration of its own, the others' unchanged */
+static struct altcp_tls_config * tls_conf_h2;
+static const char * alpn_h2[] = { "h2", "http/1.1", NULL };
 
 /* a file at the end of buf (NUL-terminated) */
 static char * append_file(const char * path, char * buf, size_t * len) {
@@ -866,6 +939,8 @@ static struct altcp_tls_config * tls_config(void) {
   pem = append_file(CA_USER, pem, &len);
   if (pem == NULL || len == 0) { free(pem); return NULL; }
   tls_conf = altcp_tls_create_config_client((const u8_t *)pem, len + 1);
+  tls_conf_h2 = altcp_tls_create_config_client((const u8_t *)pem, len + 1);
+  if (tls_conf_h2 && altcp_tls_configure_alpn_protocols(tls_conf_h2, alpn_h2) != 0) tls_conf_h2 = NULL;
   mynos_log("netd: TLS: %u KB of trusted certificates%s\n",
             (unsigned)(len / 1024), tls_conf ? "" : ", not usable");
   free(pem);
@@ -876,7 +951,7 @@ static struct altcp_tls_config * tls_config(void) {
 static void tls_start(struct sock * s, const ip_addr_t * addr) {
   int ch = s->rx_ch;
   err_t e;
-  s->pcb = altcp_tls_new(tls_conf, IPADDR_TYPE_V4);
+  s->pcb = altcp_tls_new(s->tls == 2 && tls_conf_h2 ? tls_conf_h2 : tls_conf, IPADDR_TYPE_V4);
   if (s->pcb == NULL) { s->state = S_FREE; reply_error(ch, "out of memory"); return; }
   /* the name for the server (SNI) and for checking its certificate */
   if (mbedtls_ssl_set_hostname(altcp_tls_context(s->pcb), s->host) != 0) {
@@ -904,7 +979,7 @@ static void on_tls_resolved(const char * name, const ip_addr_t * addr, void * ar
   else { s->state = S_FREE; reply_error(s->rx_ch, "host not found"); }
 }
 
-static void do_connect_tls(int ch, const char * host, long long port) {
+static void do_connect_tls(int ch, const char * host, long long port, int h2) {
   ip_addr_t addr;
   struct sock * s;
   int id;
@@ -921,7 +996,7 @@ static void do_connect_tls(int ch, const char * host, long long port) {
   s->rx_kind = W_CONNECT;
   s->rx_ch = ch;
   s->rx_deadline = sys_now() + CONNECT_TIMEOUT;
-  s->tls = 1;
+  s->tls = h2 ? 2 : 1;
   s->peer_port = (u16_t)port;
   strcpy(s->host, host);
   load_hosts();
@@ -930,22 +1005,34 @@ static void do_connect_tls(int ch, const char * host, long long port) {
   else if (e != ERR_INPROGRESS) { s->state = S_FREE; reply_error(ch, "cannot resolve"); }
 }
 
+/* every server's port is taken with SOF_REUSEADDR, as servers do elsewhere
+   (mynos-sybv): its last connections (TIME_WAIT, two minutes; or still
+   open) do not keep it from a server started again. They have the option
+   too, from the socket that accepted them. A port that someone listens on
+   is refused by altcp_listen then, no longer by altcp_bind */
 static void do_listen(int ch, long long port) {
   struct altcp_pcb * pcb, * lpcb;
+  struct tcp_pcb * tpcb;
   struct sock * s;
   int id;
   err_t e;
   if (port <= 0 || port > 65535) { reply_error(ch, "bad port"); return; }
   if ((id = alloc_sock()) < 0) { reply_error(ch, "too many sockets"); return; }
-  if ((pcb = altcp_tcp_new()) == NULL) { reply_error(ch, "out of memory"); return; }
+  if ((tpcb = tcp_new()) == NULL) { reply_error(ch, "out of memory"); return; }
+  ip_set_option(tpcb, SOF_REUSEADDR);
+  if ((pcb = altcp_tcp_wrap(tpcb)) == NULL) {
+    tcp_close(tpcb);
+    reply_error(ch, "out of memory");
+    return;
+  }
   if ((e = altcp_bind(pcb, IP_ANY_TYPE, (u16_t)port)) != ERR_OK) {
     altcp_close(pcb);
     reply_error(ch, err_text(e));
     return;
   }
-  if ((lpcb = altcp_listen(pcb)) == NULL) {
+  if ((lpcb = altcp_listen_with_backlog_and_err(pcb, TCP_DEFAULT_LISTEN_BACKLOG, &e)) == NULL) {
     altcp_close(pcb);
-    reply_error(ch, "out of memory");
+    reply_error(ch, err_text(e));
     return;
   }
   s = &socks[id];
@@ -1070,6 +1157,16 @@ static void release_pcb(struct sock * s) {
 /* Shutdown: the end of what this side sends (TCP's FIN, after the data
    already sent); recv goes on until the peer's end. Not on TLS (it would
    end without TLS's close_notify) */
+/* a TLS socket's application protocol, as its server chose it (ALPN):
+   "" none, or not a TLS socket */
+static void do_alpn(int ch, long long id) {
+  struct sock * s = get_sock(id, current_caller);
+  const char * p = NULL;
+  if (s == NULL) { reply_error(ch, sock_error); return; }
+  if (s->tls && s->pcb != NULL) p = mbedtls_ssl_get_alpn_protocol(altcp_tls_context(s->pcb));
+  reply_string(ch, p ? p : "", p ? (unsigned int)strlen(p) : 0);
+}
+
 static void do_shutdown(int ch, long long id) {
   struct sock * s = get_sock(id, current_caller);
   err_t e;
@@ -1417,7 +1514,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len) {
   case 9: x = wire_get_int(&r); y = wire_get_int(&r); END();
     do_set_timeout(ch, x, y); break;
   case 10: wire_get_cstring(&r, a, sizeof a); x = wire_get_int(&r); END();
-    do_connect_tls(ch, a, x); break;
+    do_connect_tls(ch, a, x, 0); break;
   case 11: x = wire_get_int(&r); END(); do_udp_bind(ch, x); break;
   case 12: x = wire_get_int(&r); wire_get_cstring(&r, a, sizeof a);
     y = wire_get_int(&r); data = wire_get_string(&r, &n); END();
@@ -1427,6 +1524,9 @@ static void handle(int ch, int caller, const char * msg, unsigned int len) {
   case 14: do_poll(ch, &r); break;
   case 15: END(); do_interface(ch); break;
   case 16: x = wire_get_int(&r); END(); do_shutdown(ch, x); break;
+  case 17: wire_get_cstring(&r, a, sizeof a); x = wire_get_int(&r); END();
+    do_connect_tls(ch, a, x, 1); break;
+  case 18: x = wire_get_int(&r); END(); do_alpn(ch, x); break;
   default: reply_error(ch, "unknown request"); break;
   }
 #undef END
@@ -1518,9 +1618,11 @@ int main(void) {
     card = VIRTIO;
     mynos_log("netd: virtio card, IRQ %d, %02x:%02x:%02x:%02x:%02x:%02x\n",
               irq, mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
-  } else if (genet_init(mac, &irq) == 0 &&
+  } else if ((genet_ok = genet_init(genet_mac, &genet_irq) == 0) &&
              (genet_link() || !(mynos_piDevices() & MYNOS_PI_WIFI))) {
     card = GENET;
+    memcpy(mac, genet_mac, 6);
+    irq = genet_irq;
     mynos_log("netd: GENET, %02x:%02x:%02x:%02x:%02x:%02x\n",
               mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
   } else if (registered && wifi_init(mac, 30, card_wake) == 0) {
@@ -1597,6 +1699,8 @@ int main(void) {
     netif_poll_all();                     /* to our own address, to 127.0.0.1 */
     sys_check_timeouts();
     apply_fixed();
+    check_wifi();
+    check_cable();
     check_address();
     ping_timeouts();
     socket_timeouts();

@@ -242,7 +242,7 @@ void * __OS_mapDmaArea(void) {
    address, the physical one in *phys; NULL if no piece is free. The
    mapping holds the pages' only reference (pmem_set once each): the
    process's end frees them. */
-void * __OS_allocDma(uint32_t npages, paddr_t * phys) {
+void * __OS_allocDma(uint32_t npages, paddr_t * phys, int uncached) {
   uint32_t first, run = 0, page, start, i;
   /* the linear pages first: their page tables, if new, take physical
      pages, which must not be in the piece chosen next (2026-11-24: one
@@ -267,10 +267,12 @@ void * __OS_allocDma(uint32_t npages, paddr_t * phys) {
     return NULL;
   }
   first = page + 1 - npages;
+  if (uncached) arch_dma_uncached((paddr_t)first << 12, (unsigned long)npages * PAGE_SIZE);
   for (i = 0; i < npages; i++) {
     pte_t * pte = arch_pte((vaddr_t)(start + i) << 12);
     pmem_set(first + i);
-    pte_set(pte, ((first + i) << 12) | PF_USER | PF_READWRITE | PF_PRESENT | PF_SHARED);
+    pte_set(pte, ((first + i) << 12) | PF_USER | PF_READWRITE | PF_PRESENT | PF_SHARED |
+                 (uncached ? PF_UNCACHED : 0));
     INVALIDATE_THE_CACHE((start + i) << 12);
   }
   kbzero((void *)((vaddr_t)start << 12), npages * PAGE_SIZE);

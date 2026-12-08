@@ -1,0 +1,7 @@
+# pkghello as a later MyNOS's repository has it: the same version, its
+# native programs of generation 98.0 (doc/decisions/binary-packages.md,
+# mynos-dlno). Built into tmp/packages/98, which tests/pkgnative/pkg98.byte
+# reads: pkg as that MyNOS's, run where the packages of this one are
+# installed (tools/run-tests.sh, lane g: a system upgraded under them)
+. ./tests/pkgnative/package
+GENERATION=98.0

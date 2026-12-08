@@ -551,7 +551,7 @@ static struct window * find(int id)
 #define C_MENU       0xF4F6F8
 #define C_MENU_TEXT  0x1A2228
 
-struct menu_item { const char * label; const char * program; };
+struct menu_item { const char * label; const char * program; const char * arg; };
 static const struct menu_item menu[] = {
   { "Terminal", "/terminal.byte" },
   { "Welcome", "/welcome.byte" },
@@ -571,6 +571,7 @@ static const struct menu_item menu[] = {
   { "Agents", "/agents.byte" },
   { NULL, NULL },
   { "Exit", NULL },
+  { "Reboot", "/shutdown.byte", "-r" },
   { "Shut down", "/shutdown.byte" },
 };
 #define NMENU ((int)(sizeof menu / sizeof menu[0]))
@@ -631,6 +632,7 @@ struct netinfo {
   int link;
   char mac[20], addr[16], mask[16], gw[16], dns[48];
   int wifi_up, rssi;                     /* rssi: dBm, 0 unknown */
+  int wifi_here;                         /* wifid serves wifictl (a Pi's Wi-Fi) */
   char ssid[33];
   int internet;                          /* 1 answers, 0 not, -1 not asked yet */
 };
@@ -639,8 +641,14 @@ static int net_open = 0, net_refresh = 0;
 #define NET_W 28
 #define NET_X ((volume_level >= 0 ? VOL_X : W - 8 * 8 - 24) - NET_W)
 #define NP_W 312
-#define NP_H 220                         /* at most (8 rows): the area redrawn */
-#define NP_HEIGHT (72 + 18 * net_rows())  /* its own: net_rows() */
+#define NP_H 254                         /* at most (8 rows, the button): the area redrawn */
+#define NP_HEIGHT (72 + 18 * net_rows() + (net_wifi() ? NP_BTN_H + 10 : 0))  /* its own */
+/* the Wi-Fi's button, at the panel's foot: the Wi-Fi window (mynos-xfq8) */
+#define NP_BTN_W 176
+#define NP_BTN_H 24
+#define NP_BTN_X (NP_X + 12)
+#define NP_BTN_Y (TOP + NP_HEIGHT - NP_BTN_H - 12)
+static int net_wifi(void);
 #define NP_X (NET_X + NET_W - NP_W > 0 ? NET_X + NET_W - NP_W : 0)
 static int viewers_open(void);           /* 0 none, 1 viewed, 2 with input */
 #define REM_W (viewers_open() ? 72 : 0)    /* SHARED / REMOTE, left of the network */
@@ -706,7 +714,7 @@ static void draw_net_icon(void)
   int st = net_state(), x = NET_X + 6, i;
   unsigned int c = net_open ? 0xFFFFFF : st == 2 ? C_BAR_TEXT : st == 1 ? 0xE8B04A : 0x6A7580;
   if (net_open) fill(NET_X, 3, NET_X + NET_W, TOP - 4, C_TITLE_ON);
-  if (!strcmp(net.card, "wifi")) {
+  if (!strcmp(net.card, "wifi") || (!net.service && net.wifi_here)) {   /* (a Pi's Wi-Fi, no address yet) */
     int lit = st ? net_bars() : 0;
     for (i = 0; i < 4; i++)
       fill(x + 4 * i, 18 - 3 - 3 * i, x + 4 * i + 3, 18, i < lit ? c : 0x3A4550);
@@ -732,6 +740,14 @@ static int net_qemu(void)
 {
   return !strcmp(net.addr, "10.0.2.15") && !strcmp(net.gw, "10.0.2.2");
 }
+/* the button: on a Pi with a Wi-Fi, also when the cable is the network
+   (to turn the Wi-Fi on again), and when netd does not answer: it holds
+   its requests until it has an address, which on the Wi-Fi comes only
+   once a network is joined (mynos-xfq8) */
+static int net_wifi(void)
+{
+  return net.wifi_here || (net.service && !strcmp(net.card, "wifi"));
+}
 static int net_rows(void)
 {
   if (!net.service) return 0;
@@ -749,7 +765,10 @@ static void draw_net(void)
   fill(NP_X, TOP, NP_X + NP_W, TOP + h, C_MENU);
   fill(NP_X, TOP + h, NP_X + NP_W, TOP + h + 1, C_BORDER);
   text(x, TOP + 8, "Network", 12, C_MENU_TEXT, 1);
-  if (!net.service) snprintf(v, sizeof v, "Not connected: no network service");
+  if (!net.service && net.wifi_here && net.wifi_up)
+    snprintf(v, sizeof v, "Waiting for an address (DHCP)");
+  else if (!net.service && net.wifi_here) snprintf(v, sizeof v, "Not connected: choose a network");
+  else if (!net.service) snprintf(v, sizeof v, "Not connected: no network service");
   else if (st == 2) snprintf(v, sizeof v, "On the Internet");
   else if (st == 1) snprintf(v, sizeof v, net.internet < 0 ? "On a local network (the Internet: asking)"
                                                          : "On a local network: no Internet");
@@ -783,6 +802,10 @@ static void draw_net(void)
   for (int i = 0; i < k; i++, y += 18) {
     text(x, y, rows[i][0], 9, 0x6A7580, 0);
     text(x + 80, y, rows[i][1], (NP_W - 104) / 8, C_MENU_TEXT, 0);
+  }
+  if (net_wifi()) {                    /* the networks in range, joining one */
+    fill(NP_BTN_X, NP_BTN_Y, NP_BTN_X + NP_BTN_W, NP_BTN_Y + NP_BTN_H, C_TITLE_ON);
+    text(NP_BTN_X + 12, NP_BTN_Y + 4, "Wi-Fi networks...", 20, 0xFFFFFF, 1);
   }
 }
 
@@ -963,7 +986,8 @@ static void * net_thread(void * arg)
       if (r.error) { n.card[0] = 0; n.link = 1; }
       mynos_freeMsg(&m);
     }
-    if (n.service && !strcmp(n.card, "wifi")) {
+    n.wifi_here = mynos_registryLookUp((char *)"wifictl") >= 0;
+    if ((n.service && !strcmp(n.card, "wifi")) || (!n.service && n.wifi_here)) {
       if (ask_case("wifi", "wifi/1", 2, NULL, 2000, &m, &r) == 0) {   /* status */
         n.wifi_up = (int)wire_get_int(&r);
         wire_get_cstring(&r, n.ssid, sizeof n.ssid);
@@ -1612,10 +1636,11 @@ static int window_at(int x, int y)
 
 /* ---- the session ---- */
 
-static void spawn_program(const char * path)
+/* arg: its argument, or NULL */
+static void spawn_program(const char * path, const char * arg)
 {
   static char * envp[] = { "PATH=/disk/bin:/", "HOME=/disk", "OCAMLLIB=/", NULL };
-  char * argv[] = { "ocamlrun", (char *)path, NULL };
+  char * argv[] = { "ocamlrun", (char *)path, (char *)arg, NULL };
   if (mynos_spawnPriv("/ocamlrun", argv, envp, 0) < 0)
     mynos_log("displayd: cannot start %s\n", path);
 }
@@ -1834,6 +1859,13 @@ static void pointer_to(int x, int y, int buttons)
   /* the network's panel: a click on the icon opens it (and asks the
      network again at once), a click elsewhere closes it */
   if ((changed & 1) && (buttons & 1) && net_open) {
+    if (net_wifi() && x >= NP_BTN_X && x < NP_BTN_X + NP_BTN_W && y >= NP_BTN_Y &&
+        y < NP_BTN_Y + NP_BTN_H) {                 /* Wi-Fi networks...: its window */
+      net_open = 0;
+      NET_CHANGED();
+      spawn_program("/wifi_window.byte", NULL);
+      return;
+    }
     if (x >= NP_X && x < NP_X + NP_W && y >= TOP && y < TOP + NP_HEIGHT) return;
     net_open = 0;
     NET_CHANGED();
@@ -1875,7 +1907,7 @@ static void pointer_to(int x, int y, int buttons)
       compose(MENU_X, TOP, MENU_X + MENU_W, TOP + NMENU * MENU_ITEM + 10);
       if (x >= MENU_X && x < MENU_X + MENU_W && y >= TOP + 4 && i >= 0 && i < NMENU &&
 	  menu[i].label) {
-	if (menu[i].program) spawn_program(menu[i].program);
+	if (menu[i].program) spawn_program(menu[i].program, menu[i].arg);
 	else end_session();
 	return;
       }

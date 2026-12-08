@@ -32,7 +32,7 @@ disk. `NAME` finds `NAME` or `NAME.byte`. A name containing `/`
 Every command returns an **exit status**: 0 for success; 1 (usually) for
 a failure; 2 for a mistake in the command line; 126 if a program could
 not be started; 127 for a command not found; 128 plus a number for a
-program ended from outside (137: killed, by Ctrl-C or `kill`). `$?` is
+program ended from outside (130: by Ctrl-C; 137: by `kill`). `$?` is
 the last status.
 
 ## 13.2 The shell in brief
@@ -44,21 +44,46 @@ Chapters 6 and 7 introduce the shell; this is the summary.
 | `cmd1 ; cmd2` | one after the other |
 | `cmd1 && cmd2` | `cmd2` only if `cmd1` succeeded (status 0) |
 | `cmd1 \|\| cmd2` | `cmd2` only if `cmd1` failed |
-| `cmd &` | start a program and do not wait; `$!` is its pid (a built-in cannot be) |
+| `cmd &` | start a program and do not wait; `$!` is its pid; several commands too (`{ a; b; } &`, `a && b &`) |
 | `cmd < FILE` | standard input from `FILE` |
 | `cmd > FILE`, `cmd >> FILE` | standard output into `FILE`, replaced or appended |
-| `cmd1 \| cmd2` | the output of `cmd1` as the input of `cmd2` (run one after the other, through a file in `/tmp`) |
+| `2> FILE`, `2>&1`, `>&2` | the errors into `FILE`; the errors where the output goes; the output where the errors go. `/dev/null`: nowhere |
+| `cmd <<END` | standard input from the lines that follow, up to the line `END`; `$` is expanded in them, unless it is `<<'END'`; `<<-`: their tabs at the start taken off |
+| `cmd1 \| cmd2` | the output of `cmd1` as the input of `cmd2`, both at the same time |
 | `'text'`, `"text"`, `\c` | quoting; `$` is expanded inside `"..."`, not inside `'...'` |
-| `$NAME`, `${NAME}` | a variable's value |
-| `$?`, `$!`, `$#`, `$0`, `$1`... | last status, last background pid, number of arguments, the script's name and arguments |
+| `$NAME`, `${NAME}` | a variable's value. Outside `"..."` it is split into words at its spaces: write `"$FILE"` for a name that may have some |
+| `${NAME:-word}`, `:=`, `:+`, `:?` | `word` if `NAME` is not set or empty; and set to it; `word` if it is set; an error if it is not. Without the `:`, an empty one counts as set |
+| `${#NAME}`, `${NAME#pat}`, `${NAME%pat}` | its length; without what matches `pat` at its start, at its end (`##`, `%%`: the longest) |
+| `$(cmd)`, `` `cmd` `` | what `cmd` writes |
+| `$((1 + 2 * n))` | arithmetic, on 64 bits, with C's operators |
+| `$?`, `$!`, `$$`, `$#`, `$0`, `$1`... | last status, last background pid, the shell's pid, number of arguments, the script's name and arguments; `"$@"`: all of them, each a word |
 | `NAME=value` | set a variable (alone on the line), or set it for one command (before the command's name) |
-| `*`, `?` | in a word: the file names that match (names starting with `.` only if the pattern does) |
+| `*`, `?`, `[a-z]` | in a word: the file names that match (names starting with `.` only if the pattern does) |
 | `# ...` | a comment, to the end of the line |
 
-There is no arithmetic, no `if`, `for` or `while`, no functions and no
-command substitution. Variables are expanded when each command runs, so
-`X=5; echo $X` prints 5. All variables are passed to the programs the
-shell starts. Initially: `PATH=/disk/bin:/`, `HOME=/disk`, `OCAMLLIB=/`.
+The constructs, which may take several lines:
+
+```
+if CMD; then ...; elif CMD; then ...; else ...; fi
+while CMD; do ...; done              until CMD; do ...; done
+for NAME in WORDS; do ...; done      break [N], continue [N]
+case WORD in PATTERN|PATTERN) ... ;; *) ... ;; esac
+NAME() { ...; }                      a function: $1..., local, return
+{ ...; }    ( ... )                  together; in a shell of their own
+! CMD                                the opposite status
+```
+
+and the built-ins that go with them: `test` and `[` (`-e -f -d -s` FILE,
+`-n -z` TEXT, `= !=`, `-eq -ne -lt -le -gt -ge`, `! -a -o`), `printf`,
+`read [-r] NAME...`, `set -e` (stop at the first failure), `-u`, `-x`,
+`set -- WORDS`, `shift`, `eval`, `command`, `trap CMD EXIT`, `exit`.
+
+It is POSIX `sh`'s language, not `bash`'s: no arrays, no `[[ ]]`, no
+`<( )`. Only the files 0, 1 and 2 can be redirected. `&` leaves a built-in of the language
+(`echo`) in the foreground. All variables are passed to the programs the
+shell starts, as many as fit: MyNOS gives a program 4 KB for its
+arguments and its variables together, and the longest variables are left
+out (too many arguments, as `grep x *` may make, are an error). Initially: `PATH=/disk/bin:/`, `HOME=/disk`, `OCAMLLIB=/`.
 
 **Keys at the prompt.** Left, Right, Home (Ctrl-A), End (Ctrl-E) move;
 Backspace and Delete erase; Ctrl-K erases to the end, Ctrl-U to the
@@ -66,7 +91,7 @@ start, Ctrl-W the word before; Ctrl-L clears the screen; Ctrl-C abandons
 the line; Ctrl-D on an empty line leaves the shell. Up and Down recall
 earlier lines, kept in `/disk/.sh_history` (the last 200). Tab completes
 a command's name or a file's; a second Tab lists the choices. While a
-program runs, Ctrl-C ends it; Shift+Page Up and Page Down scroll the
+program runs, Ctrl-C ends it and Ctrl-Z stops it (FG); Shift+Page Up and Page Down scroll the
 console back.
 
 **At boot.** The first shell of a boot, at the text console, runs the
@@ -357,6 +382,21 @@ ask -p local how much memory is free?
 
 ---
 
+### BG
+
+**Purpose** Continues a stopped program in the background.
+
+**Syntax** `bg [JOB]`
+
+**Type** Built in.
+
+**Description** `JOB` is a job's number (`1` or `%1`) or its pid; without
+it, the one stopped last.
+
+**See also** FG, JOBS.
+
+---
+
 ### CAT
 
 **Purpose** Prints files.
@@ -463,6 +503,35 @@ copy keeps the source's name in it. Directories are not copied.
 **Examples** `cp /init.rc /disk/init.rc`, `cp notes.txt /tmp`
 
 **See also** MV, RM.
+
+---
+
+### DATE
+
+**Purpose** Prints the time, and says whether it is the network's.
+
+**Syntax** `date [status|sync]`
+
+**Type** Built in.
+
+**Description** Without arguments, the day and the time, UTC (MyNOS has no
+time zones yet). `status` says which time server last set the clock or
+found it right, how long ago, and how far off the clock was; `sync` asks
+the servers now. `timed` (appendix E.4) asks them by itself when the
+network is up, then each hour: three of pool.ntp.org's, or those of
+`/disk/ntp`, one a line (`NAME`, `ADDRESS`, or either with `:PORT`); the
+word `off` there, and it asks nobody.
+
+**Examples**
+
+```
+mynos:/$ date
+Mon 2026-12-07 14:20:31 UTC
+mynos:/$ date status
+by 1.pool.ntp.org, 312 s ago: the clock was 4860.217 s behind, and was set
+```
+
+**See also** CLOCK.
 
 ---
 
@@ -595,6 +664,23 @@ fetch -o /disk/notes.txt http://10.0.2.2:8000/notes.txt
 
 ---
 
+### FG
+
+**Purpose** Brings a program back to the foreground.
+
+**Syntax** `fg [JOB]`
+
+**Type** Built in.
+
+**Description** A program stopped by Ctrl-Z goes on where it was, with the
+keyboard; one in the background (`&`, BG) gets the keyboard, and `sh`
+waits for it. `JOB` is a job's number (`1` or `%1`) or its pid; without
+it, the one stopped last, or else the last put in the background.
+
+**See also** BG, JOBS; chapter 6, 6.10.
+
+---
+
 ### FILES
 
 **Purpose** The file manager.
@@ -715,6 +801,22 @@ e0: 52:54:00:12:34:56
 
 ---
 
+### JOBS
+
+**Purpose** Lists the programs stopped or in the background.
+
+**Syntax** `jobs`
+
+**Type** Built in.
+
+**Description** One line each: its number, its pid, `running` or
+`stopped`, its command. They are this shell's: another terminal has its
+own.
+
+**See also** BG, FG, KILL, PS.
+
+---
+
 ### KEYMAP
 
 **Purpose** Shows or changes the keyboard layout.
@@ -735,15 +837,18 @@ the American one. The choice is kept on `/disk/.keymap`.
 
 **Purpose** Ends processes.
 
-**Syntax** `kill PID|SERVICE...`
+**Syntax** `kill PID|SERVICE...`, `kill %JOB`, `kill -INT|-TERM|-KILL|-STOP|-CONT PID|%JOB...`
 
 **Type** Built in.
 
 **Description** Each argument is a pid, or the name a service registered
 (`fatfs`, `llm`...), which stands for its process. The process ends at
-once (there are no signals: it is killed, status 137). `init` (pid 1)
+once (no program handles signals: it is killed, status 137). A job
+(`%1`) ends with all it started. `-STOP` stops a process and `-CONT`
+continues it, as Ctrl-Z and `fg` do; `-INT` ends it as Ctrl-C does
+(status 130). `init` (pid 1)
 and the drivers cannot be killed. A service `init` started comes back
-(chapter 11, 11.7).
+(chapter 11, 11.7); SERVICE stops a package's for good.
 
 **Examples**
 
@@ -751,9 +856,10 @@ and the drivers cannot be killed. A service `init` started comes back
 kill 43
 hello > /tmp/h.txt & kill $!
 kill fatfs
+kill -STOP %1
 ```
 
-**See also** PS.
+**See also** JOBS, PS.
 
 ---
 
@@ -1016,11 +1122,12 @@ reply from 10.0.2.2: time 0 ms
 **Syntax**
 
 ```
-pkg list [-i]
+pkg list [-i | -c CATEGORY]
+pkg categories
 pkg search WORD
 pkg info NAME
 pkg install [-s] NAME...
-pkg remove NAME...
+pkg remove [-f] NAME...
 pkg optimize [-u] NAME...
 pkg update
 pkg upgrade
@@ -1032,29 +1139,51 @@ pkg boot
 **Description** Reads the index of the packages' repository
 (`ctrl-z-bg/mynos-packages` on GitHub, or the one `MYNOS_PKG_URL`, or
 else the first line of `/disk/pkg/url`, names) and keeps a copy in `/disk/pkg/index.json`; `update` reads it
-again. `install` downloads a package's archive, checks its size and
+again. `install` downloads a package's archive (on the console or a
+Terminal, a bar shows how much has come: not when the output goes to a
+file; for the Packages window, given `MYNOS_PKG_PROGRESS=FILE`, `pkg`
+writes `NAME RECEIVED TOTAL` into `FILE` as it comes, and removes it at
+the end), checks its size and
 BLAKE2b hash against the index, unpacks it in `/disk/pkg/NAME` and puts
 its program in `/disk/bin`, on `PATH`: the bytecode it holds if this
 MyNOS can run it, otherwise (or with `-s`) the program compiled from its
 sources by `ocamlc`; the packages it needs come first, and its commands
-(scripts of one line, `#!PROGRAM`) go beside it. `remove` deletes them.
-A *native* package (`index-2.json`, which `pkg` reads before
+(scripts of one line, `#!PROGRAM`) go beside it. `remove` deletes them,
+and with them the packages installed only because they needed them; it
+refuses a package that others need (`-f`: all the same). A package may
+have *services*, which `init` starts when it is installed and at each
+boot, and stops when it is removed (SERVICE), and *scripts* of `sh`'s, run
+when it is installed and removed, which may start, stop and restart
+services (doc/decisions/package-services.md).
+A *native* package (in the index of this MyNOS's native generation,
+`index-1.0.json` for 1.0, which `pkg` reads before
 `index.json`: DOSBox, ScummVM) holds programs for one processor: `pkg`
 takes the archive for this machine's (`i386`, `x86_64`, `aarch64`), from
 the URL the index gives (a GitHub release's asset: redirects followed),
 a `.tar.gz`, checked, then unpacked; its commands in `/disk/bin` are
 scripts `#!!PROGRAM ARGS` that run the program where it is, in
 `/disk/pkg/NAME`; its configuration files are copied where it looks
-(only if not there yet, and kept when it is removed); its services are
-started at once and by `init` at each boot (`/disk/pkg/services/NAME.rc`,
-appendix E). `optimize` does not apply to it. A package may be native on
+(only if not there yet, and kept when it is removed). `optimize` does not apply to it. A package may be native on
 some processors and bytecode on the others (the emulators, native on the
 Raspberry Pis): `pkg` takes the native one where there is one.
+A package may need a MyNOS of some version or later (`info` says which),
+and native programs run only on the MyNOS *generation* they were built for:
+each generation has its own list of them, and `pkg` refuses a package this
+MyNOS cannot run, before it downloads it. After the system itself is
+upgraded to another generation, `list -i` says which installed packages no
+longer run, and `upgrade` installs them again, built for it (those made by
+`optimize` go back to their bytecode, and are compiled again if they can
+be).
 `upgrade` reads the index and installs the newer versions (and a
 version built again, another archive); `boot`, run by `init`, upgrades
 when `/disk/pkg/autoupgrade` is there (`PKG=local tools/run-demo.sh`,
 appendix H.9); `search`
-looks in names and descriptions. `list` marks the installed
+looks in names, descriptions and categories. Each package has a
+category, of a list the index gives (productivity, internet, multimedia,
+games, emulators, programming, system, documentation, demos; a category
+may have no package yet): `categories` lists them, each with its
+packages, `list -c CATEGORY` the packages of one (its name or title),
+and `info` says a package's. `list` marks the installed
 packages, with their version when it is older than the index's;
 `list -i` lists the installed packages only, from `/disk`, without the
 network. `optimize` compiles an installed package's programs to native
@@ -1159,6 +1288,51 @@ threads, which one works (appendix A).
 
 ---
 
+### REBOOT
+
+**Purpose** Restarts the machine.
+
+**Syntax** `reboot`
+
+**Type** Script (`/reboot`): `shutdown -r`.
+
+**See also** SHUTDOWN.
+
+---
+
+### RECORD
+
+**Purpose** Records from the microphone into a WAV file.
+
+**Syntax** `record [-r HZ] FILE.wav [SECONDS]` · `record -i`
+
+**Type** Program (`/record.byte`).
+
+**Description** Writes what the microphone hears to `FILE.wav` (stereo,
+16-bit, 44100 Hz, or `HZ` from 8000 to 96000) for `SECONDS`, or until
+Ctrl-C; a file interrupted so plays as far as it got, to within a second.
+One program records at a time: another is refused, and told which process
+records. `-i` says whether there is a microphone and who records now. The
+microphone is on only while a program records. There is one in QEMU with
+a virtio sound card, the host's own: `ARCH=x86_64 tools/run-demo.sh`
+gives it where the host's sound is PipeWire's (`MIC=0`: none; `MIC=1`:
+with another sound system too); a Raspberry Pi has none yet.
+
+**Example**
+
+```
+mynos:/$ record -i
+a microphone, 44100 Hz, 2 channels; nobody records
+mynos:/$ record /disk/voice.wav 5
+record: recording into /disk/voice.wav (44100 Hz, stereo)
+record: 5.0 s in /disk/voice.wav
+mynos:/$ play /disk/voice.wav
+```
+
+**See also** PLAY; appendix E, E.15; `doc/decisions/sound.md`.
+
+---
+
 ### RECORDINGS
 
 **Purpose** The recordings window.
@@ -1225,6 +1399,40 @@ mynos:/$ gui
 
 ---
 
+### SERVICE
+
+**Purpose** The services `init` supervises: lists, starts, stops,
+restarts them.
+
+**Syntax**
+
+```
+service
+service start|stop|restart NAME...
+```
+
+**Type** Built in.
+
+**Description** Without arguments, a line for each service: its name
+(its program's file), its pid, its state (`running`; `ended`, by itself;
+`stopped`; `failed`), the package it is of (`-`: the system's) and its
+command line. `start` starts one that is not running and waits until it
+is ready; `stop` ends a package's, until it is started again or the next
+boot; `restart` ends one and starts it again from its file. The system's
+services can be restarted, not stopped; the drivers, neither. A package's
+scripts use it too. Status 1 if `init` refuses, with its reason.
+
+**Examples**
+
+```
+service
+service restart llmd
+```
+
+**See also** KILL, PKG, PS; appendix E.17.
+
+---
+
 ### SERVICES
 
 **Purpose** The service explorer.
@@ -1257,7 +1465,7 @@ sh -c COMMANDS
 
 **Description** Without arguments, an interactive shell (this one).
 `sh FILE` runs a script, its arguments in `$1`, `$2`..., `$#`; `sh -c`
-runs one line. `init` starts the console's `sh` and starts it again when
+runs commands (`sh -c COMMANDS NAME ARGUMENT...`: `$0`, `$1`...). `init` starts the console's `sh` and starts it again when
 it ends. Programs started by `sh -c CMD > FILE` write into `FILE` too.
 A command that is a script whose first line is `#!PROGRAM ARGS` runs as
 `PROGRAM ARGS SCRIPT` and its arguments (`#!/sh.byte`: a script of sh's;
@@ -1295,7 +1503,19 @@ on, then turns the machine off (QEMU ends) or, with `-r`, restarts it.
 If the machine does not turn itself off, MyNOS says it can be turned off
 now.
 
-**See also** EXIT; chapter 6, 6.13.
+**See also** EXIT, REBOOT; chapter 6, 6.13.
+
+---
+
+### SLEEP
+
+**Purpose** Waits.
+
+**Syntax** `sleep SECONDS`
+
+**Type** Built in.
+
+**Description** `SECONDS` may have decimals (`sleep 0.5`).
 
 ---
 
@@ -1558,6 +1778,71 @@ mynos:/$ which ls fetch
 ls: built in
 /fetch.byte
 ```
+
+---
+
+### WIFI
+
+**Purpose** A Raspberry Pi's Wi-Fi: its state, the networks in range,
+joining one, leaving it.
+
+**Syntax** `wifi [scan | connect NAME [PASSPHRASE] | disconnect | on | off]`
+
+**Type** Built in.
+
+**Description** Alone, whether the Wi-Fi is connected, to which network
+and with what signal. `scan` lists the networks in range (about ten
+seconds), the strongest first, `*` before the one connected. `connect`
+joins a network: WPA2 with its passphrase (8 to 63 characters), an open
+one without; it leaves the current one first, waits up to fifteen
+seconds, and says why when it fails (the passphrase not accepted, no
+such network in range). A network joined is remembered in
+`/disk/wifi.env` and joined again at the next start; netd asks for an
+address on it by DHCP (`ifconfig`). `disconnect` leaves it (it stays
+remembered). `off` turns the Wi-Fi off: no network joined, scans
+refused, until `on`, which joins the network remembered again; it is
+remembered across starts (`ENABLED=0` in `/disk/wifi.env`). While the
+Wi-Fi is not connected (off, left, out of range), a cable plugged into a
+Pi 4 or 400 is taken within a second: netd goes on with the Ethernet
+until the next start. The requests go to wifid (protocol `wifi/1`, module
+`Wifi`); on a machine without a Wi-Fi that MyNOS drives (a PC, QEMU)
+the command says so. Quote a name or passphrase with spaces.
+
+**Example**
+
+```
+mynos:/$ wifi scan
+scanning...
+  NAME                               SIGNAL   CH  SECURITY
+  home                              -48 dBm    6  WPA2
+  cafe                              -71 dBm   11  open
+mynos:/$ wifi connect home 'my passphrase'
+connecting to home...
+connected to home (remembered in /disk/wifi.env); the address comes by DHCP (ifconfig)
+mynos:/$ wifi
+connected to home (-48 dBm)
+```
+
+**See also** WIFI_WINDOW, IFCONFIG; chapter 9, 9.2.
+
+---
+
+### WIFI_WINDOW
+
+**Purpose** The Wi-Fi in a window: the networks in range, joining one.
+
+**Syntax** `wifi_window`
+
+**Type** Program (`/wifi_window.byte`), graphical; the top bar's network
+panel's **Wi-Fi networks...** on a Raspberry Pi's Wi-Fi.
+
+**Description** Scans when it opens and on **Scan**; a network chosen,
+its passphrase (shown as `*`, **Show** shows it) and **Connect** (or
+Enter); **Disconnect**; **Turn off** and **Turn on**. As `wifi`, whose
+requests it makes. On a Pi whose network is the cable, the panel's
+button is there too: the window says so.
+
+**See also** WIFI; chapter 10.
 
 ## 13.4 Files of the RAM disk that are not commands
 

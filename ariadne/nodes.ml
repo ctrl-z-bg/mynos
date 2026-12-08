@@ -169,6 +169,32 @@ let () = Dom.on_remove := fun n ->
       go n
     end
 
+(* [n] is [x] or one of its ancestors in the flat tree (through shadow
+   hosts) *)
+let flat_inclusive_ancestor (n : Dom.node) (x : Dom.node) =
+  let rec up (x : Dom.node) = x == n || (match x.parent, x.host with
+      | Some p, _ -> up p
+      | None, Some h when (match h.shadow with Some s -> s == x | None -> false) -> up h
+      | _ -> false) in
+  up x
+
+(* ---- the element under the pointer (Selectors 4, :hover): each
+   document's, as the window found it last (none: the pointer elsewhere);
+   it and its ancestors in the flat tree match :hover. An immutable list
+   swapped whole: the cascade's worker domains read it ---- *)
+let hovered : (int * Dom.node) list Atomic.t = Atomic.make []
+
+let hovered_in (d : Dom.node) = List.assoc_opt d.id (Atomic.get hovered)
+
+let set_hovered (d : Dom.node) (n : Dom.node option) =
+  let rest = List.filter (fun (i, _) -> i <> d.id) (Atomic.get hovered) in
+  Atomic.set hovered (match n with Some n -> (d.id, n) :: rest | None -> rest)
+
+let is_hovered (n : Dom.node) =
+  match Dom.node_document n with
+  | Some d -> (match List.assoc_opt d.id (Atomic.get hovered) with Some h -> flat_inclusive_ancestor n h | None -> false)
+  | None -> false
+
 (* the focused element is it or in it (the flat tree: through shadow hosts) *)
 let focus_within (n : Dom.node) =
   match Dom.node_document n with
@@ -916,6 +942,15 @@ let flat_children (n : Dom.node) =
     if is_slot n && is_shadow_root (root n) then
       (match find_slottables n with [] -> Dom.children n | l -> l)
     else Dom.children n
+
+(* an element's parent element in the flat tree: the slot it is assigned
+   to, a shadow root's host for its children, else its parent *)
+let flat_parent (n : Dom.node) =
+  match find_slot n, n.parent with
+  | Some slot, _ -> Some slot
+  | None, Some p when is_shadow_root p -> p.host
+  | None, Some p when is_element p -> Some p
+  | None, _ -> None
 
 (* a walk of the flat tree, as Dom.walk is of the node tree: enter (true:
    its children too), leave; an explicit stack (a slot's assigned nodes are

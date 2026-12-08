@@ -62,6 +62,29 @@ It takes effect within two seconds (`ifconfig` shows it), and at every
 start; `rm /disk/address` goes back to DHCP. Each machine of the
 network needs an address of its own (`10.0.9.2/24` on the second).
 
+On a Raspberry Pi 4 or 400 without a cable, the network is the Wi-Fi.
+`wifi scan` lists the networks in range, `wifi connect NAME PASSPHRASE`
+joins one (WPA2; an open one without a passphrase), and `wifi` alone
+says whether it is connected. The network joined is remembered in
+`/disk/wifi.env` for the next start, and netd asks it for an address
+by DHCP:
+
+```
+mynos:/$ wifi connect home 'my passphrase'
+connecting to home...
+connected to home (remembered in /disk/wifi.env); the address comes by DHCP (ifconfig)
+```
+
+In the graphical session, the top bar's network panel has a **Wi-Fi
+networks...** button for the same, in a window.
+
+netd chooses its card at the start: the cable if it has a link, else the
+Wi-Fi. A cable plugged in later is taken while the Wi-Fi is not
+connected: `wifi off` (or the window's **Turn off**) and, within a
+second, the network goes through the cable, with an address by DHCP.
+`wifi on` joins the Wi-Fi's network again; netd goes back to the Wi-Fi
+at the next start without a cable.
+
 ## 9.3 Step 2: is it there? — `ping`
 
 `ping HOST` sends a small packet (ICMP echo) to a machine and waits up to
@@ -320,8 +343,13 @@ windtree   1.0                   A tree in the wind: a fractal tree under ...
 ...
 mynos:/$ pkg install 2048
 pkg: 2048 1.0: downloading 440320 bytes
+  [==============================] 100%  430 KB of 430 KB
 pkg: 2048 1.0 installed (its bytecode): 2048
 ```
+
+While the archive comes, the bar below the first line fills, redrawn in
+place, with how much has arrived; when `pkg`'s output goes to a file
+(`pkg install 2048 > /tmp/out`) there is no bar, only the lines.
 
 The program goes to `/disk/bin`, which is on `sh`'s `PATH`: from a
 Terminal window of the graphical session, `2048` starts the game. The
@@ -342,9 +370,11 @@ https://github.com/ctrl-z-bg/mynos-packages.
 | `pkg info NAME` | description, version, licence, size, the MyNOS it was built on, whether installed |
 | `pkg install NAME...` | download, check, install (again, if it is installed) |
 | `pkg install -s NAME...` | the same, compiled from its sources |
-| `pkg remove NAME...` | remove the program and its files |
+| `pkg remove NAME...` | remove the program and its files, and the packages installed only because it needed them; not a package that others need |
 | `pkg optimize NAME...` | compile an installed package to native code, here (a Raspberry Pi with the compiler on its card, an x86-64 MyNOS with it on its disk: chapter 13, PKG); `-u` back to its bytecode |
-| `pkg search WORD` | the packages whose name or description has the word |
+| `pkg categories` | the categories (productivity, internet, multimedia, games, emulators, programming, system, documentation, demos), each with its packages |
+| `pkg list -c CATEGORY` | the packages of one category |
+| `pkg search WORD` | the packages whose name, description or category has the word |
 | `pkg update` | read the index again |
 | `pkg upgrade` | read it, and install the newer versions of the installed packages |
 

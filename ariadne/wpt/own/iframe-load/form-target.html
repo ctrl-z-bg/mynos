@@ -1,0 +1,40 @@
+<!doctype html>
+<meta charset=utf-8>
+<title>A form sent into an iframe with no src (a target by name)</title>
+<script src=/resources/testharness.js></script>
+<script src=/resources/testharnessreport.js></script>
+<body>
+<script>
+// (as Google's account menu: an iframe with a name and no src, a form sent
+// to it and taken out at once)
+const action = "http://www1." + location.hostname + ":" + location.port + "/ariadne-own/iframe-load/form-target-frame.html";
+const send = n => {
+  const f = document.createElement("iframe"), form = document.createElement("form"), i = document.createElement("input");
+  f.name = "target"; form.target = "target"; form.action = action; i.name = "n"; i.value = n; form.append(i);
+  document.body.append(f, form);
+  form.submit();
+  form.remove();
+  return f;
+};
+const message = k => new Promise(r => addEventListener("message", function h(e) { if (e.data === k) { removeEventListener("message", h); r(e); } }));
+promise_test(async () => {
+  const loaded = message("loaded 1"), f = send(1), e = await message("starts 1");
+  // (the script looks at its window while it loads)
+  assert_equals(f.contentWindow, e.source, "its window the message's source");
+  assert_equals(f.contentDocument, null, "another origin's document");
+  await loaded;
+  const answer = message("pong 1");
+  f.contentWindow.postMessage("ping", "*");
+  await answer;
+  f.remove();
+}, "its page is kept when its contentWindow is read, loads and answers");
+promise_test(async () => {
+  const loaded = message("loaded 3"), a = send(2);
+  a.remove();
+  const b = send(3);
+  await loaded;
+  const answer = message("pong 3");
+  b.contentWindow.postMessage("ping", "*");
+  await answer;
+}, "the iframe taken out, another of its name: the form goes to the one there");
+</script>

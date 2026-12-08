@@ -1,0 +1,24 @@
+<!doctype html>
+<meta charset=utf-8>
+<title>Same-origin frames under another origin's window: one agent, each the other's window (the HTML Standard's agents)</title>
+<script src=/resources/testharness.js></script>
+<script src=/resources/testharnessreport.js></script>
+<body>
+<script>
+setup({ explicit_done: true });
+const there = "http://www1." + location.hostname + ":" + location.port + "/ariadne-own/windowproxy/";
+const a = document.createElement("iframe");
+a.name = "first";
+a.src = there + "siblings-first.html";
+a.onload = () => {
+  const b = document.createElement("iframe");
+  b.src = there + "siblings-second.html";
+  document.body.appendChild(b);
+};
+addEventListener("message", e => {
+  if (!e.data || !e.data.results) return;
+  for (const [name, ok, msg] of e.data.results) test(() => assert_true(ok, msg), name);
+  done();
+});
+document.body.appendChild(a);
+</script>

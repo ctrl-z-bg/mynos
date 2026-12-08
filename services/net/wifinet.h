@@ -26,4 +26,9 @@ int wifi_send(const void * frame, unsigned int len);
    if none is waiting */
 int wifi_recv(void * buf);
 
+/* the Wi-Fi's link as wifid said it last (asked every second): 1
+   connected, 0 not, -1 not known yet; *network counts the connections
+   (a new one, or to another network: a new number) */
+int wifi_link(int * network);
+
 #endif

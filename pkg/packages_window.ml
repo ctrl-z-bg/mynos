@@ -3,7 +3,10 @@
    packages itself (module Pkgdb), and runs pkg (/pkg.byte) as a process
    for what changes them: Update index, Install, Remove, Optimize (native
    code, where the card has the compiler) and back. The window keeps
-   drawing while pkg works, and shows pkg's output as it comes. An
+   drawing while pkg works, and shows pkg's output as it comes, and a
+   bar while it downloads (the file MYNOS_PKG_PROGRESS names). The list
+   is under the index's categories (mynos-944j), each heading closed or
+   opened by a click, one with no package yet greyed. An
    installed package is started from here, or by its name in a Terminal. *)
 
 open Pkgdb
@@ -11,7 +14,7 @@ open Pkgdb
 let width = 720 and height = 460
 let side = 220                      (* the list's width *)
 
-type job = { pid : int; out : string; what : string }
+type job = { pid : int; out : string; what : string; progress : string }
 
 type state = {
   mutable index : entry list;
@@ -23,20 +26,30 @@ type state = {
   mutable runs : (string * string list) list;
     (* an installed package's window (package.json's run): read with
        [installed], for the same reason *)
+  mutable outdated : (string * string) list;
+    (* name, the MyNOS its native programs are for, not this one
+       (Pkgdb.outdated): read with [installed] *)
   mutable natives : (string * (bool * bool)) list;
     (* name, (has programs, compiled native): read with [installed] *)
+  mutable cats : category list;     (* the index's; none: a list without headings *)
+  mutable closed : string list;     (* the categories whose packages are hidden *)
   mutable selected : string;        (* a package's name *)
   mutable job : job option;
   mutable output : string list;     (* the last job's lines *)
   mutable verdict : (bool * string) option;
+  mutable download : (string * int * int) option;
+    (* pkg's download going on: name, bytes received, total (mynos-iltn) *)
 }
 
 let reload st =
   st.index <- cached_index ();
+  st.cats <- cached_categories ();
   st.installed <- List.filter_map (fun n -> Option.map (fun i -> (n, i)) (installed n))
       (installed_names ());
   st.runs <- List.map (fun (n, _) ->
       (n, match manifest n with Some m -> m.run | None -> [])) st.installed;
+  st.outdated <- List.filter_map (fun (n, _) -> Option.map (fun g -> (n, g)) (outdated n))
+      st.installed;
   st.natives <- List.map (fun (n, _) ->
       (n, ((match manifest n with Some m -> m.progs <> [] | None -> false), native n)))
       st.installed
@@ -51,12 +64,51 @@ let program p =
   | Some b when Sys.file_exists (b ^ ".opt") -> b ^ ".opt"
   | _ -> f
 
-(* the rows: the index's packages, then the installed ones it lacks *)
-let rows st =
+(* the packages: the index's, then the installed ones it lacks *)
+let packages st =
   List.map (fun e -> (e.name, Some e)) st.index
   @ List.filter_map (fun n ->
       if List.exists (fun e -> e.name = n) st.index then None else Some (n, None))
     (List.map fst st.installed)
+
+(* the list's rows: each category's heading, its packages below unless it
+   is closed (an installed package the index lacks: in Other); an index
+   without categories, the packages alone *)
+type row = Heading of category * int | Package of string * entry option
+
+let rows st =
+  if st.cats = [] then List.map (fun (n, e) -> Package (n, e)) (packages st)
+  else
+    List.concat_map (fun (c, ps) ->
+        Heading (c, List.length ps)
+        :: (if List.mem c.id st.closed then []
+            else List.map (fun (n, e) -> Package (n, e))
+                (List.sort (fun (a, _) (b, _) -> compare a b) ps)))
+      (group st.cats (fun (_, e) -> match e with Some e -> e.category | None -> "")
+         (packages st))
+
+(* a heading's mark: pointing right when closed, down when open *)
+let triangle g x y closed colour =
+  if closed then for i = 0 to 4 do Gfx.fill g (x + i) (y + i) 1 (9 - 2 * i) colour done
+  else for i = 0 to 4 do Gfx.fill g (x + i) (y + 2 + i) (9 - 2 * i) 1 colour done
+
+(* a category's heading: a click closes or opens it; with no package, greyed *)
+let heading ui st c n x y w =
+  let g = ui.Gui.g in
+  let h = 22 in
+  let empty = n = 0 in
+  let over = not empty && Gui.hovered ui x y w h in
+  if over then Gfx.fill g x y w h 0xDCE6EF;
+  let closed = List.mem c.id st.closed in
+  if not empty then triangle g (x + 6) (y + 6) closed Gui.muted;
+  Gui.label ~bold:true ~colour:(if empty then 0xA7B0B9 else Gui.foreground) ui (x + 20) (y + 3)
+    c.title;
+  let right = if empty then "none yet" else string_of_int n in
+  Gui.label ~colour:(if empty then 0xA7B0B9 else Gui.muted) ui
+    (x + w - Gfx.char_w * String.length right - 6) (y + 3) right;
+  let px, py = ui.Gui.press in
+  if ui.Gui.clicked && over && px >= x && py >= y && px < x + w && py < y + h then
+    st.closed <- (if closed then List.filter (( <> ) c.id) st.closed else c.id :: st.closed)
 
 let lines_of file =
   try List.filter (( <> ) "") (String.split_on_char '\n' (read file))
@@ -73,16 +125,19 @@ let wrap per s =
 let start st what args =
   let out = Printf.sprintf "/tmp/packages-%d.out" (Mynos.getpid ()) in
   let inp = out ^ ".in" in
+  let progress = out ^ ".progress" in
   write out ""; write inp "";
+  if Sys.file_exists progress then (try Sys.remove progress with Sys_error _ -> ());
   let env = Array.of_list (
       List.filter (fun kv ->
           not (List.exists (fun p -> String.starts_with ~prefix:(p ^ "=") kv)
-                 [ "MYNOS_STDIN"; "MYNOS_STDOUT"; "MYNOS_STDERR" ]))
+                 [ "MYNOS_STDIN"; "MYNOS_STDOUT"; "MYNOS_STDERR"; progress_env ]))
         (Array.to_list (Mynos.environment ()))
-      @ [ "MYNOS_STDIN=" ^ inp; "MYNOS_STDOUT=>>" ^ out; "MYNOS_STDERR=>>" ^ out ]) in
-  st.output <- []; st.verdict <- None;
+      @ [ "MYNOS_STDIN=" ^ inp; "MYNOS_STDOUT=>>" ^ out; "MYNOS_STDERR=>>" ^ out;
+          progress_env ^ "=" ^ progress ]) in
+  st.output <- []; st.verdict <- None; st.download <- None;
   match Mynos.spawn ~env "ocamlrun" (Array.of_list ("ocamlrun" :: "/pkg.byte" :: args)) with
-  | pid -> st.job <- Some { pid; out; what }
+  | pid -> st.job <- Some { pid; out; what; progress }
   | exception Mynos.Error (_, code) ->
     st.verdict <- Some (false, "cannot start pkg: " ^ Mynos.error_name code)
 
@@ -92,6 +147,9 @@ let poll st =
   | None -> ()
   | Some j ->
     st.output <- lines_of j.out;
+    (* a file read while pkg writes it says nothing: the last value stays *)
+    if not (Sys.file_exists j.progress) then st.download <- None
+    else Option.iter (fun d -> st.download <- Some d) (read_progress j.progress);
     (match Mynos.process_info j.pid with
      | Some { Mynos.alive = true; _ } -> ()
      | _ ->
@@ -100,8 +158,9 @@ let poll st =
          | _ -> false
          | exception Mynos.Error _ -> true in
        st.output <- lines_of j.out;
-       List.iter (fun f -> try Sys.remove f with Sys_error _ -> ()) [ j.out; j.out ^ ".in" ];
-       st.job <- None;
+       List.iter (fun f -> try Sys.remove f with Sys_error _ -> ())
+         [ j.out; j.out ^ ".in"; j.progress ];
+       st.job <- None; st.download <- None;
        st.verdict <- Some (ok, j.what ^ (if ok then ": done." else ": it failed, see above."));
        reload st)
 
@@ -109,7 +168,7 @@ let poll st =
 let details ui st x =
   let w = Gui.width ui - x - 12 in
   let busy = st.job <> None in
-  match List.assoc_opt st.selected (rows st) with
+  match List.assoc_opt st.selected (packages st) with
   | None ->
     let text =
       if st.index = [] && st.installed = [] then
@@ -122,6 +181,14 @@ let details ui st x =
     let inst = List.assoc_opt name st.installed in
     let title = match e with Some e -> name ^ " " ^ e.version | None -> name in
     Gui.label ~bold:true ui x 16 title;
+    (* its category, beside *)
+    (match e with
+     | Some e ->
+       (match List.find_opt (fun c -> c.id = e.category) st.cats with
+        | Some c ->
+          Gui.label ~colour:Gui.muted ui (x + Gfx.char_w * (String.length title + 2)) 16 c.title
+        | None -> ())
+     | None -> ());
     let h, rows = match e with
       | None ->
         Gui.paragraph ~colour:Gui.muted ui x 40 w
@@ -131,6 +198,7 @@ let details ui st x =
         [ "Licence", e.license;
           "Size", Gui.size_text e.size;
           "Built on", "MyNOS " ^ e.mynos ]
+        @ (if e.min_mynos = "" then [] else [ "Runs on", "MyNOS " ^ e.min_mynos ^ " or later" ])
         @ (if e.depends = [] then [] else [ "Needs", String.concat ", " e.depends ])
         @ (match e.programs with
             | [] -> []
@@ -145,7 +213,12 @@ let details ui st x =
                   Gui.foreground)) rows;
     let y = y + max 3 (List.length rows) * 18 + 6 in
     let status, newer = match inst, e with
+      | None, Some { refused = Some why; _ } -> "no: it " ^ why, false
       | None, _ -> "not installed", false
+      (* its native programs another generation's: the system was upgraded *)
+      | Some (v, _), Some { refused = None; _ } when List.mem_assoc name st.outdated ->
+        Printf.sprintf "%s, for MyNOS %s: to install again" v (List.assoc name st.outdated), true
+      | Some (v, how), Some { refused = Some _; _ } -> Printf.sprintf "%s (%s)" v how, false
       | Some (v, how), Some e when v <> e.version ->
         Printf.sprintf "%s (%s); the index has %s" v how e.version, true
       | Some (v, how), _ -> Printf.sprintf "%s (%s)" v how, false in
@@ -158,7 +231,7 @@ let details ui st x =
     let run = Option.value (List.assoc_opt name st.runs) ~default:[] in
     let buttons =
       (match inst, e with
-       | None, Some _ -> [ "Install", `Install ]
+       | None, Some { refused = None; _ } -> [ "Install", `Install ]
        | Some _, Some _ when newer -> [ "Upgrade", `Install ]
        | _ -> [])
       @ (if run <> [] then [ "Run", `Run ] else [])
@@ -182,8 +255,8 @@ let details ui st x =
     y + 40
 
 let () =
-  let st = { index = []; installed = []; runs = []; natives = []; selected = ""; job = None; output = [];
-             verdict = None } in
+  let st = { index = []; installed = []; runs = []; outdated = []; natives = []; cats = []; closed = [];
+             selected = ""; job = None; output = []; verdict = None; download = None } in
   reload st;
   if not (Sys.file_exists index_file) then start st "Reading the index" [ "update" ];
   Gui.run ~title:"Packages" ~tick:0.25 ~resizable:(560, 380) width height st (fun ui st ->
@@ -195,11 +268,19 @@ let () =
       Gfx.fill g 0 0 side height 0xE6EBF0;
       Gui.label ~bold:true ui 12 10 "Packages";
       let rs = rows st in
-      if st.selected = "" then (match rs with (n, _) :: _ -> st.selected <- n | [] -> ());
+      (* at first, the first package shown *)
+      if st.selected = "" then
+        Option.iter (fun n -> st.selected <- n)
+          (List.find_map (function Package (n, _) -> Some n | Heading _ -> None) rs);
+      (* under headings, the packages a little to the right *)
+      let indent = if st.cats = [] then 0 else 12 in
       Gui.scroll ~colour:0xE6EBF0 ui 1 4 34 (side - 8) (height - 90) (fun top ->
-          List.iteri (fun i (name, e) ->
+          List.iteri (fun i r ->
               let y = top + i * 24 in
-              if Gui.list_item ui 4 y (side - 16) ~selected:(name = st.selected) name
+              match r with
+              | Heading (c, n) -> heading ui st c n 4 y (side - 16)
+              | Package (name, e) ->
+              if Gui.list_item ui (4 + indent) y (side - 16 - indent) ~selected:(name = st.selected) name
               && name <> st.selected then begin
                 st.selected <- name;
                 (* the last job's output belongs to the package it was for *)
@@ -207,7 +288,8 @@ let () =
               end;
               let mark = match List.assoc_opt name st.installed, e with
                 | None, _ -> ""
-                | Some (v, _), Some e when v <> e.version -> "newer"
+                | Some _, Some { refused = None; _ } when List.mem_assoc name st.outdated -> "newer"
+                | Some (v, _), Some { refused = None; version; _ } when v <> version -> "newer"
                 | Some _, _ -> "installed" in
               Gui.label ~colour:(if name = st.selected then 0xD8E6F2 else Gui.muted) ui
                 (side - 16 - Gfx.char_w * String.length mark - 6) (y + 3) mark)
@@ -226,6 +308,23 @@ let () =
        | None, Some (ok, text) ->
          Gui.label ~bold:true ~colour:(if ok then 0x2E7D32 else 0xC62828) ui x y text
        | None, None -> ());
+      (* the download's bar, below: its package (a dependency's too), how
+         much of it has come *)
+      let y = match st.download with
+        | Some (name, got, total) when st.job <> None ->
+          let total' = max total got in
+          let text = Printf.sprintf "%s: %s of %s" name (size_text got)
+              (if total = 0 then "?" else size_text total) in
+          let tw = Gfx.char_w * String.length text in
+          let bw = max 80 (w - tw - 12) in
+          let by = y + 22 in
+          Gfx.fill g x by bw 14 0xE6EBF0;
+          if total' > 0 then Gfx.fill g x by (part got total' bw) 14 Gui.accent;
+          Gfx.rect g x by bw 14 0xB8C2CC;
+          ignore (Gfx.text ~max:((w - bw - 12) / Gfx.char_w) g (x + bw + 10) (by - 1) text
+                    Gui.muted);
+          y + 22
+        | _ -> y in
       if st.output <> [] then begin
         let lines = List.concat_map (wrap ((w - 20) / Gfx.char_w)) st.output in
         Gui.scroll ~colour:0xF4F6F8 ui 2 x (y + 22) w (height - y - 34) (fun top ->

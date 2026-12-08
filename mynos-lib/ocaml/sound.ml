@@ -16,6 +16,9 @@ type _ request =
   | Open_shared : int * int -> int request
   | Wait : int * int -> unit request
   | Pause : int * bool -> unit request
+  | Input : (int * int * int) request
+  | Record : int -> int request
+  | Read : int * int -> (string * int) request
 
 let stream_f = Wire.(field "stream" int)
 let info_codec = Wire.(pair (field "rate" int) (field "channels" int))
@@ -28,12 +31,15 @@ let position_codec = Wire.(pair (field "played" int) (field "queued" int))
 let open_shared_args = Wire.(pair rate_f (field "frames" int))
 let wait_args = Wire.(pair stream_f (field "frames" int))
 let pause_args = Wire.(pair stream_f (field "paused" int))
+let input_codec = Wire.(triple (field "rate" int) (field "channels" int) (field "recorder" int))
+let read_codec = Wire.(pair (field "samples" string) (field "lost" int))
 
 module Protocol = struct
   let id = "sound/1"
   let summary =
     "Sound (soundd, in C): streams of samples mixed and played by a virtio sound card, \
-     a Sound Blaster 16 (or HDMI, on a Raspberry Pi 4), tones, the volume."
+     a Sound Blaster 16 (or HDMI, on a Raspberry Pi 4), tones, the volume; recording from \
+     a virtio card's microphone."
   let requests = Ipc.[
       request ~safe:true 0 "info"
         "A stream's from open: samples a second, and channels (16-bit signed samples, \
@@ -72,7 +78,19 @@ module Protocol = struct
         wait_args Wire.unit;
       request 13 "pause"
         "A stream paused (1) is not mixed and its position stays, until it plays again (0)."
-        pause_args Wire.unit ]
+        pause_args Wire.unit;
+      request ~safe:true 14 "input"
+        "The microphone: the card's rate and channels (0 and 0: none), and the process that \
+         records now (0: none)."
+        Wire.unit input_codec;
+      request 15 "record"
+        "Records from the microphone at this rate (8000 to 96000 Hz), one program at a time: \
+         the recording's number. stop ends it."
+        rate_f Wire.int;
+      request 16 "read"
+        "A recording's next frames (a second's at most; stereo, 16-bit): waits for them. And \
+         how many were lost before them: the last two seconds are kept."
+        wait_args read_codec ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -94,6 +112,9 @@ module Protocol = struct
     | Open_shared (r, f) -> case 11; Wire.write w open_shared_args (r, f)
     | Wait (s, f) -> case 12; Wire.write w wait_args (s, f)
     | Pause (s, p) -> case 13; Wire.write w pause_args (s, if p then 1 else 0)
+    | Input -> case 14
+    | Record r -> case 15; Wire.write w rate_f r
+    | Read (s, f) -> case 16; Wire.write w wait_args (s, f)
 
   let read_request r =
     match Wire.read r Wire.int with
@@ -111,6 +132,9 @@ module Protocol = struct
     | 11 -> let r, f = Wire.read r open_shared_args in Request (Open_shared (r, f))
     | 12 -> let s, f = Wire.read r wait_args in Request (Wait (s, f))
     | 13 -> let s, p = Wire.read r pause_args in Request (Pause (s, p <> 0))
+    | 14 -> Request Input
+    | 15 -> Request (Record (Wire.read r rate_f))
+    | 16 -> let s, f = Wire.read r wait_args in Request (Read (s, f))
     | n -> raise (Wire.Error (Printf.sprintf "sound: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -128,6 +152,9 @@ module Protocol = struct
     | Open_shared _ -> Wire.int
     | Wait _ -> Wire.unit
     | Pause _ -> Wire.unit
+    | Input -> input_codec
+    | Record _ -> Wire.int
+    | Read _ -> read_codec
 end
 
 module I = Ipc.Make (Protocol)
@@ -153,6 +180,10 @@ let stream_volume st level = call st.sound (Stream_volume (st.id, level))
 let position st = call st.sound (Position st.id)
 let close st = call st.sound (Close st.id)
 let stop st = call st.sound (Stop st.id)
+
+let input ?sound () = call (get sound) Input
+let record ?sound rate = let s = get sound in { sound = s; id = call s (Record rate) }
+let read st frames = call st.sound (Read (st.id, frames))
 
 (* {1 WAV} *)
 

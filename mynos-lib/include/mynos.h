@@ -44,6 +44,7 @@
 /* processInfo's result: the privileges, and this bit while it runs */
 #define MYNOS_PROC_ALIVE 0x100
 #define MYNOS_PROC_BYTECODE 0x200   /* processes(): an OCaml program, on ocamlrun */
+#define MYNOS_PROC_STOPPED 0x400    /* stopped (mynos_signal) */
 
 // under this size (byte) the message is copied if not shared
 // (copied twice, to be honest)
@@ -163,6 +164,13 @@ int mynos_processes(mynos_process_t * buf, int max);
 /* end a process (native 34), as killed (SIGKILL): not init, not one with
    privileges the caller lacks; 0 or an error */
 int mynos_kill(int pid);
+/* what a signal does to a process that does not handle it (native 46):
+   SIGINT, SIGTERM, SIGKILL (2, 15, 9) end it, SIGSTOP and SIGTSTP (19, 20)
+   stop it until SIGCONT (18); kill's rules; 0 or an error */
+int mynos_signal(int pid, int sig);
+/* the same to a process and all it started (a shell's job: a script and the
+   program it runs), it first; 0, or the error for pid itself */
+int mynos_signalTree(int pid, int sig);
 int mynos_trace(int op, void * arg1, unsigned int arg2);
 /* the kernel's log (native 35): its messages since boot, the last 64 KB of
    them. buf NULL: the position now (bytes ever logged); otherwise copies
@@ -189,6 +197,10 @@ int mynos_threads(int pid, mynos_thread_t * buf, int max);
 /* name the calling thread (native 42): its first 15 bytes kept; 0 or an
    error */
 int mynos_threadName(const char * name);
+/* the wall clock (CLOCK_REALTIME): now is sec and nsec since 1970 UTC. The
+   monotonic clock does not move. Drivers only (timed: services/time); 0 or
+   an error */
+int mynos_setTime(unsigned int sec, unsigned int nsec);
 
 /* THE EXTERNAL PAGER (native 37; doc/manual/appendix-b-memory.md, B.14) */
 #define MYNOS_PAGER_REGISTER 0
@@ -284,6 +296,12 @@ void * mynos_dmaArea(unsigned long * phys);
    address, its physical address in *phys; NULL if there is no such
    piece. Drivers only. Freed when the process ends. */
 void * mynos_dmaAlloc(int npages, unsigned long * phys);
+/* in npages: the pages mapped uncached, for a device that does not see the
+   processor's caches and writes the same structures as the driver (a
+   Pi's VideoCore: VCHIQ's slots); without it, the driver keeps the caches
+   right by hand (dc cvac, dc civac). AArch64's only: elsewhere ignored
+   (x86's DMA is coherent) */
+#define MYNOS_DMA_UNCACHED 0x10000
 /* the same, from an ELF image in memory */
 int mynos_spawnImage(void * elf, unsigned int len, char ** argv, char ** envp);
 

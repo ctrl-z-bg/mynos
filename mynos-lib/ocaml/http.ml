@@ -19,10 +19,17 @@ let parse_url url =
     if starts "https://" then true, String.sub url 8 (String.length url - 8)
     else if starts "http://" then false, String.sub url 7 (String.length url - 7)
     else error "%s: not an http:// or https:// URL" url in
+  (* the request target (RFC 9112's origin-form, RFC 9113's :path): the
+     path and the query; the fragment is the client's alone (the Fetch
+     Standard serializes a request's URL with exclude fragment). The
+     authority ends at the first '/', '?' or '#' (the URL Standard) *)
+  let rest = match String.index_opt rest '#' with Some i -> String.sub rest 0 i | None -> rest in
   let authority, path =
-    match String.index_opt rest '/' with
-    | Some i -> String.sub rest 0 i, String.sub rest i (String.length rest - i)
-    | None -> rest, "/" in
+    let n = String.length rest in
+    let rec stop i = if i >= n || rest.[i] = '/' || rest.[i] = '?' then i else stop (i + 1) in
+    let i = stop 0 in
+    let tail = String.sub rest i (n - i) in
+    String.sub rest 0 i, (if tail = "" then "/" else if tail.[0] = '?' then "/" ^ tail else tail) in
   let host, port =
     match String.rindex_opt authority ':' with
     | Some i ->
@@ -204,7 +211,7 @@ let give_back k =
 (* a reused connection the server had closed: tried again on a new one *)
 exception Stale
 
-let request_once ?net ?meth ?(headers = []) ?body ?(timeout = 30000) ?max_body ?stream url =
+let request_http1 ?net ?meth ?(headers = []) ?body ?(timeout = 30000) ?max_body ?stream url =
   let tls, host, port, path = parse_url url in
   let meth = match meth, body with
     | Some m, _ -> m | None, Some _ -> "POST" | None, None -> "GET" in
@@ -371,6 +378,107 @@ let request_once ?net ?meth ?(headers = []) ?body ?(timeout = 30000) ?max_body ?
     | `Idle k -> (try run k ~reused:true with Stale -> go ())
     | `Open -> run (fresh ()) ~reused:false in
   go ()
+
+(* HTTP/2 (Http2, RFC 9113): one connection per server that chose it in
+   its TLS handshake (ALPN, Net.Connect_h2), its requests side by side on
+   it. A server that chose HTTP/1.1 (or none), and a netd without
+   Connect_h2 (an older system), remembered: HTTP/1.1's connections for
+   them. MYNOS_HTTP2=0: HTTP/1.1 alone *)
+type h2_state = H2 of Http2.conn * float ref | H2_opening | H2_no   (* (its last use) *)
+let h2_table : (string * int, h2_state) Hashtbl.t = Hashtbl.create 8
+(* at most this many idle ones kept (netd has room for 128 TCP
+   connections in all; one in use is never closed): before another is
+   opened, the least recently used idle ones closed, and any idle for
+   [h2_idle] s *)
+let h2_max = 32
+let h2_idle = 30.
+
+(* (under h2_lock) the connections to close now *)
+let h2_evict () =
+  let now = Mynos.uptime () in
+  let open_ = Hashtbl.fold (fun k st acc -> match st with H2 (c, t) -> (k, c, !t) :: acc | _ -> acc) h2_table [] in
+  let idle = List.filter (fun (_, (c : Http2.conn), _) -> c.Http2.active = 0) open_ in
+  let idle = List.sort (fun (_, _, a) (_, _, b) -> compare a b) idle in
+  let excess = ref (List.length open_ - (h2_max - 1)) in
+  List.filter_map (fun (k, c, t) ->
+      if !excess > 0 || now -. t > h2_idle || not (Http2.usable c) then begin
+        decr excess; Hashtbl.remove h2_table k; Some c
+      end else None) idle
+let h2_lock = Mutex.create ()
+let h2_changed = Condition.create ()
+let h2_off = ref (Sys.getenv_opt "MYNOS_HTTP2" = Some "0")
+
+let h2_drop key c =
+  Mutex.protect h2_lock (fun () ->
+      (match Hashtbl.find_opt h2_table key with
+       | Some (H2 (c', _)) when c' == c -> Hashtbl.remove h2_table key
+       | _ -> ());
+      Condition.broadcast h2_changed);
+  Http2.close c
+
+(* the server's HTTP/2 connection (opened if none, the others waiting for
+   it), or None: HTTP/1.1 *)
+let rec h2_conn host port =
+  if !h2_off then None
+  else begin
+    let key = (lower host, port) in
+    Mutex.lock h2_lock;
+    match Hashtbl.find_opt h2_table key with
+    | Some (H2 (c, t)) when Http2.usable c -> t := Mynos.uptime (); Mutex.unlock h2_lock; Some c
+    | Some H2_no -> Mutex.unlock h2_lock; None
+    | Some H2_opening -> Condition.wait h2_changed h2_lock; Mutex.unlock h2_lock; h2_conn host port
+    | Some (H2 _) | None ->
+      Hashtbl.replace h2_table key H2_opening;
+      let old = h2_evict () in
+      Mutex.unlock h2_lock;
+      List.iter Http2.close old;
+      let settle st = Mutex.protect h2_lock (fun () ->
+          (match st with Some st -> Hashtbl.replace h2_table key st | None -> Hashtbl.remove h2_table key);
+          Condition.broadcast h2_changed) in
+      match
+        let n = Net.connect () in
+        let s = Net.call n (Net.Connect_h2 (host, port)) in
+        let alpn = try Net.call n (Net.Alpn s) with Ipc.Remote_error _ -> "" in
+        if alpn = "h2" then H2 (Http2.connect n s, ref (Mynos.uptime ()))
+        else ((try Net.call n (Net.Close s) with _ -> ()); H2_no)
+      with
+      | st -> settle (Some st); (match st with H2 (c, _) -> Some c | _ -> None)
+      | exception Ipc.Remote_error (_, "unknown request") -> h2_off := true; settle (Some H2_no); None
+      | exception Ipc.Remote_error (_, m) -> settle None; raise (Error m)
+      | exception Http2.Error m -> settle None; raise (Error m)
+      | exception e -> settle None; raise e
+  end
+
+let request_once ?net ?meth ?(headers = []) ?body ?(timeout = 30000) ?max_body ?stream url =
+  let tls, host, port, path = parse_url url in
+  let via_h2 () =
+    match h2_conn host port with
+    | None -> None
+    | Some c ->
+      let meth = match meth, body with
+        | Some m, _ -> m | None, Some _ -> "POST" | None, None -> "GET" in
+      let has h = List.exists (fun (k, _) -> lower k = h) headers in
+      let headers = headers
+                    @ (if has "user-agent" then [] else [ ("user-agent", "MyNOS") ])
+                    @ (match body with
+                        | Some d when not (has "content-length") -> [ ("content-length", string_of_int (String.length d)) ]
+                        | None when (meth = "POST" || meth = "PUT") && not (has "content-length") -> [ ("content-length", "0") ]
+                        | _ -> []) in
+      let authority = if port = 443 then host else Printf.sprintf "%s:%d" host port in
+      let go c = Http2.request c ~meth ~scheme:"https" ~authority ~path ~headers ?body ~timeout ?max_body ?stream () in
+      let answer (status, hs, b, cut) = { status; reason = ""; headers = hs; body = b; truncated = cut } in
+      (* (a stream the server did not process: once more, on a new connection) *)
+      match go c with
+      | r -> Some (answer r)
+      | exception Http2.Retry ->
+        h2_drop (lower host, port) c;
+        (match h2_conn host port with
+         | Some c2 -> (try Some (answer (go c2)) with Http2.Retry -> raise (Error "HTTP/2: the request was refused") | Http2.Error m -> raise (Error m))
+         | None -> None)
+      | exception Http2.Error m -> raise (Error m) in
+  match if tls then via_h2 () else None with
+  | Some r -> r
+  | None -> request_http1 ?net ?meth ~headers ?body ~timeout ?max_body ?stream url
 
 let resolve url location =
   let l = String.trim location in

@@ -120,6 +120,28 @@ int createProcess(uint32_t * elf, uint32_t len, char ** argv, char ** envp,
 /* processes that ended, whose memory is still to be freed */
 static process_descriptor_t * zombies = NULL;
 
+/* a process ended, or stopped: its parent's threads that wait (wait4) look
+   again */
+static void tellParent(process_descriptor_t * self) {
+  process_descriptor_t * parent = proc(self->ppid);
+  if (self->ppid != 0 && parent && parent->isAlive) {
+    /* every thread of the parent that waits, not one: woken alone, a
+       thread waiting for another child went back to sleep with the
+       wakeup, and the one waiting for this child slept on (JOURNAL
+       2026-11-23). One V each on its own semaphore: two V on one
+       semaphore make the second wait for the first's thread to run, and
+       an ending process is not run again. */
+    int k;
+    for (k = 0; k < CHILD_WAITERS; k++) {
+      tss_t * t = parent->childWaiting[k];
+      if (t == NULL) continue;
+      parent->childWaiting[k] = NULL;
+      __OS_sem_V(t->privSem);
+    }
+    __OS_sem_V(parent->childSem);
+  }
+}
+
 /*
  * Ends a process: the current one (killProcess), or another (kill, native
  * call 34). It releases only what other processes can see (IPC,
@@ -137,7 +159,6 @@ static void endProcess(process_descriptor_t * self, int status, paddr_t pgdir) {
   process_queue_t * q;
   int port, channel;
   int i, n;
-  process_descriptor_t * parent;
 
   TRACE(TRACE_EXIT, self->pid, -1, -1, 0, status, NULL, 0);
   self->isAlive = 0;
@@ -201,23 +222,7 @@ static void endProcess(process_descriptor_t * self, int status, paddr_t pgdir) {
 
   /* tell the parent, which may be waiting for it */
   self->exitStatus = status;
-  parent = proc(self->ppid);
-  if (self->ppid != 0 && parent && parent->isAlive) {
-    /* every thread of the parent that waits, not one: woken alone, a
-       thread waiting for another child went back to sleep with the
-       wakeup, and the one waiting for this child slept on (JOURNAL
-       2026-11-23). One V each on its own semaphore: two V on one
-       semaphore make the second wait for the first's thread to run, and
-       an ending process is not run again. */
-    int k;
-    for (k = 0; k < CHILD_WAITERS; k++) {
-      tss_t * t = parent->childWaiting[k];
-      if (t == NULL) continue;
-      parent->childWaiting[k] = NULL;
-      __OS_sem_V(t->privSem);
-    }
-    __OS_sem_V(parent->childSem);
-  }
+  tellParent(self);
 
   /* the memory: later, from elsewhere */
   self->pgdirPhys = pgdir;
@@ -235,23 +240,53 @@ void killProcess(int status) {
    caller lacks (drivers: only a driver ends a driver). A process may end
    itself. */
 int _mynos_syscall_kill(pid_t pid) {
+  return _mynos_syscall_signal(pid, SIGKILL);
+}
+
+/* signal (46): what a signal does to a process that does not handle it (no
+   program of MyNOS handles one: doc/decisions/signals.md). SIGINT, SIGTERM
+   and SIGKILL end it, each with its status; SIGSTOP and SIGTSTP stop it:
+   none of its threads runs until SIGCONT. kill's rules; only another
+   process is stopped, not oneself. Which processes to stop together (a
+   program and those it started) is the caller's business (libmynos). */
+int _mynos_syscall_signal(pid_t pid, int sig) {
   process_descriptor_t * p = proc(pid);
   process_descriptor_t * self = processTable[currProcess];
   if (p == NULL || !p->isAlive) return MYNOS_ERR_INVALID;
   if (PSLOT(pid) == 0 || pid == 1) return MYNOS_ERR_DENY;
   if (p->privileges & ~self->privileges) return MYNOS_ERR_DENY;
+  switch (sig) {
+  case SIGSTOP: case SIGTSTP:
+    if (p == self) return MYNOS_ERR_INVALID;
+    if (p->stopped) return 0;
+    p->stopped = sig;
+    p->stopTold = 0;
+    arch_smp_kick_process(pid);   /* its threads on other processors: off them */
+    __OS_ipc_receiverStopped(pid);
+    tellParent(p);
+    return 0;
+  case SIGCONT:
+    if (!p->stopped) return 0;
+    p->stopped = 0;
+    arch_smp_kick();              /* its ready threads: a processor that idles */
+    return 0;
+  case SIGINT: case SIGTERM: case SIGKILL:
+    break;
+  default:
+    return MYNOS_ERR_INVALID;
+  }
   printk("process ");
   print_int(pid);
   printk(" (");
   printk(p->name);
-  printk(") killed by ");
+  printk(sig == SIGINT ? ") interrupted by " : ") killed by ");
   print_int(self->pid);
   print_char('\n');
   if (p == self) {
-    killProcess(SIGNAL_STATUS(SIGKILL));
+    killProcess(SIGNAL_STATUS(sig));
     sched();                      /* never returns */
   }
-  endProcess(p, SIGNAL_STATUS(SIGKILL), THREAD_SPACE(p->tss));
+  endProcess(p, SIGNAL_STATUS(sig), THREAD_SPACE(p->tss));
   return 0;
 }
 

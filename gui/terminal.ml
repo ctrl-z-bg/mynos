@@ -399,13 +399,19 @@ let render () =
 
 let lock = Mutex.create ()
 let canon = ref true and echo = ref true and vmin = ref 1 and vtime = ref 0
-let isig = ref true                    (* Ctrl-C ends the foreground program *)
+let isig = ref true                    (* Ctrl-C ends the foreground program, Ctrl-Z stops it *)
 let foreground = ref 0                 (* the program sh waits for *)
 let line = ref ""                                (* being typed, line mode *)
 let cur = ref 0                       (* the cursor in it: a byte offset *)
 let input = Buffer.create 256                    (* ready for readers *)
 let eof = ref false
-let pending : (int * int * float) list ref = ref []   (* channel, max, deadline *)
+(* the reads waiting: channel, max, deadline, and who reads. One whose
+   program is stopped is held, until that program is in the foreground
+   again *)
+type read = { chn : int; max : int; deadline : float; caller : int; mutable held : bool }
+let pending : read list ref = ref []
+(* Ctrl-Z: the programs stopped, each with the input mode it had *)
+let stopped : (int * (bool * bool * bool * int * int)) list ref = ref []
 
 (* an answer sent, the channel freed; false if it could not be sent (its
    program has ended) *)
@@ -421,8 +427,9 @@ let read_reply s = Console.reply (Console.Read 0) s
 (* give waiting reads what there is (under the lock) *)
 let serve_reads () =
   let now = Mynos.uptime () in
-  pending := List.filter (fun (chn, max, deadline) ->
-      if Buffer.length input > 0 then begin
+  pending := List.filter (fun { chn; max; deadline; held; _ } ->
+      if held then true
+      else if Buffer.length input > 0 then begin
         let n = min max (Buffer.length input) in
         let s = Buffer.sub input 0 n in
         (* taken only if its reader is still there: a read left waiting by
@@ -448,7 +455,9 @@ let handle chn msg =
           let deadline =
             if not !canon && !vmin = 0 && !vtime > 0
             then Mynos.uptime () +. float !vtime /. 10. else 0. in
-          pending := !pending @ [ (chn, max 1 len, deadline) ];
+          let caller = try Mynos.channel_peer chn with Mynos.Error _ -> 0 in
+          pending := !pending @ [ { chn; max = max 1 len; deadline; caller;
+                                    held = Jobs.is_stopped caller } ];
           serve_reads ()
         | Console.Mode (mode, vm, vt) as r ->
           canon := mode land Console.canon <> 0; echo := mode land Console.echo <> 0;
@@ -462,8 +471,21 @@ let handle chn msg =
           let child = List.exists (fun (p : Mynos.process) ->
               p.p_pid = pid && p.parent = caller)
               (try Mynos.processes () with Mynos.Error _ -> []) in
-          if pid = 0 || child then foreground := pid;
-          ok r ()
+          if pid = 0 then foreground := 0
+          else if child then begin
+            foreground := pid;
+            (* stopped by Ctrl-Z: it goes on (fg), in the mode it had *)
+            (match List.assoc_opt pid !stopped with
+             | Some (c, e, i, vm, vt) ->
+               canon := c; echo := e; isig := i; vmin := vm; vtime := vt;
+               stopped := List.remove_assoc pid !stopped
+             | None -> ());
+            (try Jobs.continue pid with Mynos.Error _ -> ());
+            List.iter (fun p -> if p.held && not (Jobs.is_stopped p.caller) then p.held <- false)
+              !pending
+          end;
+          ok r ();
+          serve_reads ()
         | Console.Write data as r ->
           output data;
           ok r ();
@@ -593,13 +615,24 @@ let give ~newline =
   line := ""; cur := 0
 
 let key k =
-  if k = "\003" && !isig && !foreground > 0 then begin
-    (* Ctrl-C: the program sh waits for ends (no signals: killed) *)
+  if (k = "\003" || k = "\026") && !isig && !foreground > 0 then begin
+    (* Ctrl-C, Ctrl-Z: the program sh waits for, and all it started, end or
+       stop *)
     let pid = !foreground in
     foreground := 0;
-    output "^C\r\n";
+    output (if k = "\003" then "^C\r\n" else "^Z\r\n");
     line := ""; cur := 0; Buffer.clear input;
-    (try Mynos.kill pid with Mynos.Error _ -> ())
+    if k = "\003" then (try Jobs.interrupt pid with Mynos.Error _ -> ())
+    else begin
+      stopped := (pid, (!canon, !echo, !isig, !vmin, !vtime))
+                 :: List.filter (fun (p, _) -> p <> pid && Mynos.process_info p <> None) !stopped;
+      canon := true; echo := true; vmin := 1; vtime := 0;
+      (try Jobs.stop pid with Mynos.Error _ -> ());
+      (* those that ended while held go *)
+      pending := List.filter (fun p ->
+          if Jobs.is_stopped p.caller then p.held <- true;
+          not (p.held && Mynos.process_flags p.caller land 0x100 = 0 && (reply p.chn ""; true))) !pending
+    end
   end else
   if not !canon then begin
     Buffer.add_string input k;

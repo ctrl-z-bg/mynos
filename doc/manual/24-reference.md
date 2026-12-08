@@ -314,6 +314,8 @@ val io_max : int
 val ok : int  val not_found : int  val too_many : int  val denied : int
 val not_open : int  val invalid : int  val read_only : int  val no_space : int
 val is_dir : int  val not_empty : int  val exists : int  val not_dir : int
+val broken_pipe : int
+val o_pipe : int  val o_mkpipe : int  val pipe_fd : int  val pipe_max : int
 val error_name : int -> string
 val error_of : string -> int
 val fail : int -> 'a
@@ -477,6 +479,27 @@ acts (ACPI, or the keyboard controller's reset line). Any process may
 ask.
 
 **SEE ALSO** — appendix E.17.
+
+**NAME** — `Supervisor`: supervisor/1, the services `init` supervises.
+
+**SYNOPSIS**
+
+```ocaml
+type info = { name : string; command : string; package : string;
+              pid : int; state : string }
+val list : unit -> info list
+val start : string -> info list
+val stop : string -> info list
+val restart : string -> info list
+```
+
+**DESCRIPTION** — `init` serves it as `supervisor`. A service is named by
+its program's file (`"jsd"`), its path or its command line. `start`
+returns when the service is ready; a refusal, or a service that fails at
+once, is `Ipc.Remote_error` with the reason. The system's services can be
+restarted, not stopped; the drivers, neither.
+
+**SEE ALSO** — service(1) (chapter 13); appendix E.17.
 
 ---
 
@@ -1161,7 +1184,8 @@ address, or `NULL`.
 ## 24.23 process(2)
 
 **NAME** — `mynos_spawn`, `mynos_spawnPriv`, `mynos_spawnImage`,
-`mynos_processInfo`, `mynos_processes`, `mynos_kill`, `mynos_stats`:
+`mynos_processInfo`, `mynos_processes`, `mynos_kill`, `mynos_signal`,
+`mynos_signalTree`, `mynos_stats`:
 processes.
 
 **SYNOPSIS**
@@ -1175,6 +1199,8 @@ typedef struct { int pid, ppid; unsigned int privileges; unsigned int threads;
                  char name[16]; } mynos_process_t;
 int mynos_processes(mynos_process_t * buf, int max);
 int mynos_kill(int pid);
+int mynos_signal(int pid, int sig);
+int mynos_signalTree(int pid, int sig);
 void mynos_stats(mynos_stats_t * st);
 ```
 
@@ -1184,15 +1210,19 @@ looked for at the RAM disk's root, then in the current directory; wait
 for it with `waitpid`. `spawnPriv` gives it privileges
 (`MYNOS_PRIV_IO`), at most the caller's; `spawnImage` starts an image in
 memory. `processInfo` returns a process's privileges, with
-`MYNOS_PROC_ALIVE` while it runs. `processes` fills `buf` with the live
+`MYNOS_PROC_ALIVE` while it runs, and `MYNOS_PROC_STOPPED` if it is
+stopped. `processes` fills `buf` with the live
 processes (`MYNOS_PROC_BYTECODE` in `privileges` for OCaml programs).
 `kill` ends a process as killed, not `init` and not one with privileges
-the caller lacks. `stats` fills counts of processes, threads and free
+the caller lacks. `signal` does, with the same rules, what a signal does
+to a program that does not handle it: `SIGINT`, `SIGTERM`, `SIGKILL` end
+it, `SIGSTOP` and `SIGTSTP` stop it, `SIGCONT` continues it;
+`signalTree` to a process and all it started. `stats` fills counts of processes, threads and free
 pages.
 
 **RETURN VALUE** — `spawn*`: a pid or a `MYNOS_ERR_*` (`DENY` for a
 privilege the caller lacks). `processInfo`: the bits, or `INVALID` for a
-pid that is gone. `processes`: how many. `kill`: 0 or an error.
+pid that is gone. `processes`: how many. `kill`, `signal`, `signalTree`: 0 or an error.
 
 **SEE ALSO** — Mynos(3); appendix A.4, A.9; appendix D for `fork`,
 `execve` and `waitpid`.

@@ -36,23 +36,28 @@
 #define MEM_LIBC_MALLOC         1
 #define MEM_ALIGNMENT           4
 #define MEM_SIZE                (64 * 1024)
-#define MEMP_NUM_PBUF           32
+#define MEMP_NUM_PBUF           128
 #define MEMP_NUM_RAW_PCB        4
 #define MEMP_NUM_UDP_PCB        8
-#define MEMP_NUM_TCP_PCB        32
+/* a browser's: a page reaches some 20 to 60 servers, a connection each
+   (HTTP/2: one per server; HTTP/1.1: up to 6), browsers some 256 in all;
+   a pcb some 200 bytes, a TLS connection's buffers malloc'ed (~35 KB) */
+#define MEMP_NUM_TCP_PCB        128
 /* a TLS connection takes two altcp pcbs (TLS over TCP): with the
    default (as many as TCP pcbs) the 17th TLS connection failed, "out of
    memory" */
 #define MEMP_NUM_ALTCP_PCB      (2 * MEMP_NUM_TCP_PCB)
 #define MEMP_NUM_TCP_PCB_LISTEN 8
-#define MEMP_NUM_TCP_SEG        64
-#define PBUF_POOL_SIZE          64
+#define MEMP_NUM_TCP_SEG        256
+#define PBUF_POOL_SIZE          128
 
 #define TCP_MSS                 1460
 #define TCP_WND                 (16 * TCP_MSS)  /* more than a TLS record */
 #define TCP_SND_BUF             (8 * TCP_MSS)
 #define TCP_SND_QUEUELEN        (4 * TCP_SND_BUF / TCP_MSS)
 #define TCP_LISTEN_BACKLOG      1
+/* a listening socket's SOF_REUSEADDR (netd's do_listen, mynos-sybv) */
+#define SO_REUSE                1
 
 /* TLS: altcp (TCP, or TLS over TCP) with mbedTLS; mbedTLS's memory from
    malloc */

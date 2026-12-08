@@ -297,9 +297,12 @@ void _linux_syscall_exit(int status) {
 /*
  * waitpid (7) and wait4 (114, what musl uses): wait for a child to end and
  * collect its status. pid > 0 waits for that child, -1 (or 0: there are no
- * process groups) for any. The only option is WNOHANG; rusage is not filled.
+ * process groups) for any. The options are WNOHANG, and WUNTRACED: a child
+ * stopped (signal, native 46) answers too, once each time, and stays a
+ * child; rusage is not filled.
  */
 #define WNOHANG 1
+#define WUNTRACED 2
 #define ECHILD 10
 
 int _linux_syscall_wait4(int pid, int * status, int options, void * rusage) {
@@ -324,6 +327,13 @@ int _linux_syscall_wait4(int pid, int * status, int options, void * rusage) {
 	else
 	  p->reaped = 1;   /* the reaper will free it */
 	return pid;
+      }
+      if ((options & WUNTRACED) && p->stopped && !p->stopTold) {
+	int st = STOP_STATUS(p->stopped);
+	if (status && copy_to_user(status, &st, sizeof *status) < 0)
+	  return -14;   /* -EFAULT */
+	p->stopTold = 1;
+	return p->pid;
       }
     }
     if (!children) return -ECHILD;
@@ -622,6 +632,8 @@ int _linux_syscall_fork() {
   processTable[PSLOT(new_pid)]->faultsCow = 0;
   kbzero(processTable[PSLOT(new_pid)]->childWaiting,
 	 sizeof processTable[PSLOT(new_pid)]->childWaiting);
+  processTable[PSLOT(new_pid)]->stopped = 0;
+  processTable[PSLOT(new_pid)]->stopTold = 0;
   processTable[PSLOT(new_pid)]->reaped = 0;
   processTable[PSLOT(new_pid)]->childSem = __OS_sem_allocateSemaphore(0);
   processTable[PSLOT(new_pid)]->deadThreads = NULL;   /* the parent's are its own */

@@ -27,12 +27,14 @@ type simple =
   | Where of complex list
   | Has of (combinator * complex) list
   | Empty | Link | Checked | Disabled | Enabled | Defined | Focus | Focus_within | Focus_visible
+  | Hover                     (* the element under the pointer or its ancestor (Nodes.hovered) *)
   | Popover_open
   | Modal                     (* a dialog shown modal (Nodes.dialog_modal) *)
   | Fullscreen                (* an element fullscreen (Nodes.fullscreen) *)
   | Host of complex list option            (* :host, :host(S): the shadow host, as its tree's rules see it *)
   | Never                                  (* :hover, :focus...: no state yet *)
   | Anchor                                 (* :has's subject, while it is matched *)
+  | Scope                                  (* :scope: the scoping root (querySelector's, matches' element), else :root *)
   | Pseudo_element of string
 
 and combinator = Descendant | Child | Next | Subsequent
@@ -151,9 +153,10 @@ and pseudo_class = function
   | "disabled" -> Disabled | "enabled" -> Enabled
   | "defined" -> Defined
   | "focus" -> Focus | "focus-within" -> Focus_within | "focus-visible" -> Focus_visible
-  | "scope" -> Root
+  | "scope" -> Scope
   | "host" -> Host None
-  | "hover" | "active" | "visited" | "target"
+  | "hover" -> Hover
+  | "active" | "visited" | "target"
   | "target-within" | "placeholder-shown" | "autofill" | "invalid" | "valid" | "user-invalid"
   | "user-valid" | "required" | "optional" | "read-only" | "read-write" | "indeterminate" -> Never
   | "popover-open" -> Popover_open
@@ -249,6 +252,24 @@ let rec uses_has (c : complex) =
       | Not l | Is l | Where l | Nth_child (_, _, Some l, _) -> List.exists uses_has l
       | _ -> false)) c.comps
 
+(* where :hover sits in a selector (the elements a change of the hovered
+   element may restyle): 1 its subject, 2 before a descendant or child
+   combinator (the subtree), 4 before a sibling combinator (later
+   siblings); within :is(), :not(), :has()...: anywhere (7); 0 none *)
+let rec hover_in (c : complex) = Array.exists (List.exists hover_simple) c.comps
+and hover_simple = function
+  | Hover -> true
+  | Not l | Is l | Where l | Nth_child (_, _, Some l, _) -> List.exists hover_in l
+  | Has l -> List.exists (fun (_, c) -> hover_in c) l
+  | _ -> false
+let hover_where (c : complex) =
+  let n = Array.length c.comps and w = ref 0 in
+  Array.iteri (fun i comp ->
+      if List.exists (function Hover -> true | _ -> false) comp then
+        w := !w lor (if i = n - 1 then 1 else match c.combs.(i) with Descendant | Child -> 2 | Next | Subsequent -> 4);
+      if List.exists (function Hover -> false | x -> hover_simple x) comp then w := !w lor 7) c.comps;
+  !w
+
 (* the features a selector reads (classes "c:", ids "i:", attribute
    names "a:"), each with where it sits: 1 its subject (the element
    itself), 2 before a descendant or child combinator (its subtree), 4
@@ -310,6 +331,13 @@ let rec next_element (n : Dom.node) =
 (* :has()'s element, while its relative selectors are tried: each
    domain's own (a cascade's subtrees in several, Par) *)
 let anchor_key : Dom.node option ref Domain.DLS.key = Domain.DLS.new_key (fun () -> ref None)
+(* the scoping root of a query (:scope), while it runs *)
+let scope_key : Dom.node option ref Domain.DLS.key = Domain.DLS.new_key (fun () -> ref None)
+let with_scope (root : Dom.node) f =
+  let r = Domain.DLS.get scope_key in
+  let saved = !r in
+  r := Some root;
+  Fun.protect ~finally:(fun () -> r := saved) f
 
 (* the position (1-based) among the element siblings that satisfy [p] *)
 let index ~from_end p (n : Dom.node) =
@@ -353,6 +381,12 @@ let rec simple_matches (n : Dom.node) s =
        | Suffix -> v <> "" && String.ends_with ~suffix:v actual
        | Substring -> v <> "" && (let rec find i = i + lv <= la && (String.sub actual i lv = v || find (i + 1)) in find 0))
   | Root -> (match n.parent with Some { kind = Document _; _ } -> true | _ -> false)
+  (* (Selectors 4: the scoping root, the element querySelectorAll, matches
+     or closest was called on; none (a style sheet's): the root) *)
+  | Scope ->
+    (match !(Domain.DLS.get scope_key) with
+     | Some r -> r == n
+     | None -> (match n.parent with Some { kind = Document _; _ } -> true | _ -> false))
   | First_child -> prev_element n = None
   | Last_child -> next_element n = None
   | Only_child -> prev_element n = None && next_element n = None
@@ -393,6 +427,7 @@ let rec simple_matches (n : Dom.node) s =
         match (root n).kind with Dom.Document _ -> true | _ -> Nodes.is_shadow_root (root n))
   | Fullscreen -> Nodes.is_fullscreen n
   | Focus_within -> Nodes.focus_within n
+  | Hover -> Nodes.is_hovered n
   (* :focus-visible: a focused text control (a pointer's focus elsewhere shows no ring) *)
   | Focus_visible ->
     Nodes.is_focused n && (Dom.is_html n "textarea" || (Dom.is_html n "input"

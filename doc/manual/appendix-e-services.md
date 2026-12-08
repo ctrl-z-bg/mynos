@@ -162,7 +162,7 @@ A program whose name ends in `.byte` runs as `ocamlrun PROGRAM ...`.
 **The packages' services.** Once `/disk` is there (fatfs comes a
 moment after `init.rc` started it; without a disk, `init` waits 15 s and
 no more), `init` reads `/disk/pkg/services/*.rc`, which `pkg` writes for
-the native packages that have services (doc/decisions/binary-packages.md),
+the packages that have services (doc/decisions/package-services.md),
 and starts their lines as `init.rc`'s, supervised alike, from a domain
 of its own. Only `start` lines of a program in `/disk/pkg` are taken: a
 `driver` line (the io privilege) or another program is refused and
@@ -178,7 +178,8 @@ name and gets a new port. `Ipc` clients look the name up again (E.2),
 and so does libmynos: when a connection fails it forgets that port in
 all its caches and sends the undelivered request to the port the
 registry now gives (`fs_request`, `mynos-lib/src/fileio.c`). `init` is
-a service too: one of its domains serves **power/1** (E.17).
+a service too: two of its domains serve **power/1** and **supervisor/1**
+(E.17).
 
 ## E.4 The running system
 
@@ -187,6 +188,7 @@ a service too: one of its domains serves **power/1** (E.17).
 | `registry` | `services/registry/registry.c` | C | io | boot module | registry/1 |
 | `memrofs` | `services/fs/memrofs/memrofsd.c` | C | io | boot module | fs/1 |
 | `power` | `init/init.ml` | OCaml | io | boot module (`ocamlrun`) | power/1 |
+| `supervisor` | `init/init.ml` | OCaml | io | boot module (`ocamlrun`) | supervisor/1 |
 | `console` | `services/console/consoled.c` | C | io | `driver` | console/1 |
 | `tmpfs` | `services/tmpfs/tmpfs.ml` | OCaml | — | `start` | fs/1 |
 | `clipboard` | `services/clipboard/clipboard_service.ml` | OCaml | — | `start` | clipboard/1: `get`, `set` (the text copied last, for every program) |
@@ -202,6 +204,7 @@ a service too: one of its domains serves **power/1** (E.17).
 | `board` | `services/board/boardd.ml` | OCaml | — | by hand | board/1: the agents' board, tasks, results and notes; whoever fits takes a task, held by a lease (post, changes, item, take, renew, finish, release, stop) |
 | `trace` | `trace/traced.ml` | OCaml | — | by hand | trace/1: this machine's recorder for another (`trace -m`): start, stop, chunk (the events, in pieces) |
 | `telegram` | `services/telegram/telegramd.ml` | OCaml | — | `start` | telegram/1: a message to the paired phone; the approvals' questions sent there (ends at once without `/disk/telegram.env`) |
+| `time` | `services/time/timed_main.ml` | OCaml | io | `driver` | time/1: the clock set by NTP servers (`/disk/ntp`) when the network is up, then each hour |
 | `approvals` | `services/approvals/approvalsd.ml` | OCaml | — | `start` | approvals/1: an agent's questions, answered by a person (`approve`, the Approvals window, httpd's `/approvals`) |
 | — | `httpd/httpd.ml` | OCaml | — | `start` | a client of net/1 |
 | — | `pkg/pkg.ml` (`pkg boot`) | OCaml | — | `start` | runs once: upgrades packages if asked (H.9) |
@@ -230,7 +233,7 @@ The first column is the name in the registry. Who talks to whom:
                                  └──fs/1──► memrofs        (fonts, logo)
   sh in a window ──console/1──► its terminal ("term<pid>") ──display/1──► displayd
 
-  init ──spawn, wait──► every service above; serves power/1
+  init ──spawn, wait──► every service above; serves power/1, supervisor/1
 ```
 
 Services are clients of each other through the same library as any
@@ -334,6 +337,19 @@ files, each a growing `Bytes` buffer, a table of descriptors (3 to 1,000,
 reused in turn), and one polymorphic handler given to `Fs.serve`. A
 removed file stays readable through the descriptors still open on it;
 `mkdir` and `rmdir` answer `invalid`.
+
+**Pipes.** `tmpfs` also makes *pipes* (`Open` with `o_creat` and
+`o_mkpipe`), for `sh`'s `a | b`. A `Read` of one waits until something is
+written, and answers `""` once no living process has it open for writing;
+a `Write` waits while it holds 64 KB, and fails (`broken_pipe`) once none
+has it open for reading. `tmpfs` keeps the channel of a request that
+waits, and answers the others meanwhile. A caller that says it knows pipes
+(`o_pipe`: `libmynos` does) gets a descriptor from 100000 on, and reads
+what there is; a program built before pipes takes one for a file, and its
+reads wait for all they ask, or the end. The shell holds both ends open
+while its programs start, and closes each when the program that uses it
+has ended: that, and not inherited descriptors, is how the end of a pipe
+is known. The name `.null` is `sh`'s `/dev/null`.
 
 ## E.8 ata: the disk driver
 
@@ -707,7 +723,20 @@ once. Its service `wifi` (protocol wifi/1, for netd): 0 its MAC address,
 1 a frame sent, 2 the status (connected, the network's name), 4 the
 signal (the access point's RSSI in dBm, read from the chip every 10 s;
 0 unknown: the top bar's network icon); `wifirx`: 3 the frames
-received.
+received. `wifictl`, for the `wifi` command and the Wi-Fi window (module
+`Wifi`; mynos-xfq8), the requests that take seconds, apart from netd's
+frames: 5 scan (the networks in range, the strongest first, each name
+once: name, channel, signal in dBm, security 0 open, 1 other, 2 WPA2),
+6 join (a name and a passphrase, empty for an open network: the current
+network left first; up to 15 s, an error saying why it failed; joined,
+it is written in `/disk/wifi.env`), 7 disconnect, 8 on (1: the network
+remembered joined again) or off (0: left, nothing joined, scans refused;
+`ENABLED=0` in `/disk/wifi.env`), its state back; 2, 4 and 8 with -1
+(asked) as on `wifi`. Its main thread does them, one at a time. netd
+asks `wifi`'s status every second: it follows the link, and asks DHCP
+again when the Wi-Fi connects to a network; while the Wi-Fi is not
+connected it asks the GENET's PHY for a link every second, and a cable
+plugged in becomes its card (its MAC address, its interrupt, DHCP).
 
 ## E.15 soundd: sound
 
@@ -751,6 +780,9 @@ Protocol **sound/1** (`mynos-lib/ocaml/sound.ml`):
 | 11 | `open_shared` | `(rate:I,frames:I)`, then a shared message: a 64-byte header and the ring's frames | `I`: a stream whose samples come through that ring |
 | 12 | `wait` | `(stream:I,frames:I)` | `U`, once a shared stream's ring holds that many frames or fewer |
 | 13 | `pause` | `(stream:I,paused:I)` | `U`: paused (1), it is not mixed and its position stays; 0 plays it again |
+| 14 | `input` (safe) | `U` | `(rate:I,channels:I,recorder:I)`: the microphone's (0 and 0: none), and the process that records (0: none) |
+| 15 | `record` | `rate:I` (8000–96000) | `I`: a recording, one program at a time; `stop` ends it |
+| 16 | `read` | `(stream:I,frames:I)` | `(samples:S,lost:I)`: its next frames, waited for (a second's at most), and how many were lost before them |
 
 A stream is its creator's, and goes when that process ends. A C program
 can give a stream its samples through a ring it shares with `soundd`
@@ -760,6 +792,11 @@ takes them and moves its own; no request and no copy per write. The pace of
 the music is the card's: a program writes a second at a time and waits.
 `play` (chapter 13) plays tones with module `Sound`, and media files
 through `mediad`.
+
+A virtio card's **microphone** (QEMU's, `MIC`) is recorded by one
+program at a time, which `input` names to anyone who asks; the card's
+input runs only meanwhile. `soundd` keeps the last two seconds not read
+yet (`record`, chapter 13).
 
 **mediad** (`services/media/mediad.c`, C, 2026), registered as `media`,
 plays media (`doc/decisions/media.md`). A program opens a **session** for
@@ -868,6 +905,16 @@ user.
 > `shutdown` is not a system call but a typed message to a service that
 > happens to be `init`. The service explorer or a language model's tool
 > can send it the same way, and it describes itself like any other.
+
+**supervisor/1** (`mynos-lib/ocaml/supervisor.ml`) is `init`'s too, as
+`supervisor`: the services it supervises. Case 0 `list`, case 1 `start`,
+case 2 `stop`, case 3 `restart`, the last three with a service's name;
+each answers with the services' names, command lines, packages, pids and
+states. `start` and `restart` answer when the service has registered a
+name, so that the next program finds it. `pkg` asks when a package with
+services is installed, upgraded or removed, `sh`'s `service` for the user
+and the packages' scripts. Any process may ask, but a driver is left
+alone, and a service of `init.rc` is restarted, never stopped.
 
 ## E.18 emu/1: the emulators
 

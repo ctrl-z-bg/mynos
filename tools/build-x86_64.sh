@@ -14,9 +14,11 @@ mkdir -p "$tree"
 # manual index) finds them. $tree/.tracked: the last copy's list. Both
 # lists in one order, C's: comm on lists sorted by two locales took
 # http.ml, beside http2.ml, and Makefiles for removed files, and deleted them
-(cd "$root" && git ls-files) | LC_ALL=C sort > "$tree/.tracked.new"
+# (once each: a file in conflict, a merge not finished, is listed three
+# times, and was taken for removed at the next build)
+(cd "$root" && git ls-files) | LC_ALL=C sort -u > "$tree/.tracked.new"
 if [ -f "$tree/.tracked" ]; then
-    LC_ALL=C sort -o "$tree/.tracked" "$tree/.tracked"
+    LC_ALL=C sort -u -o "$tree/.tracked" "$tree/.tracked"
     LC_ALL=C comm -23 "$tree/.tracked" "$tree/.tracked.new" |
         while IFS= read -r f; do rm -f -- "$tree/$f"; done
 fi

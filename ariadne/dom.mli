@@ -63,6 +63,8 @@ val cdata : string -> node
 val comment : string -> node
 val pi : string -> string -> node
 
+val generated_id : node -> string -> int
+  (** the id of [generated_box]'s node (negative: no element's) *)
 val generated_box : node -> string -> string -> node
 (** [generated_box e which text]: the box of [e]'s ::before or ::after
     ([which]: "before", "after") whose content is [text], for laying it out

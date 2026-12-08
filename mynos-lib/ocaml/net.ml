@@ -27,6 +27,10 @@ type _ request =
   | Poll : (int * int) list * int -> int list request
   | Interface : (string * int) request
   | Shutdown : int -> unit request
+  | Connect_h2 : string * int -> int request
+      (* a TLS connection offering HTTP/2 (ALPN h2, then http/1.1) *)
+  | Alpn : int -> string request
+      (* a TLS socket's protocol, as its server chose it (ALPN): "h2", "http/1.1", "" none *)
 
 let config_codec =
   Wire.(conv
@@ -137,6 +141,8 @@ module Protocol = struct
     | Poll (l, t) -> case 14; Wire.write w poll_args (l, t)
     | Interface -> case 15
     | Shutdown s -> case 16; int s
+    | Connect_h2 (h, p) -> case 17; str h; int p
+    | Alpn s -> case 18; int s
 
   let read_request r =
     let str () = Wire.read r Wire.string and int () = Wire.read r Wire.int in
@@ -160,6 +166,8 @@ module Protocol = struct
     | 14 -> let l, t = Wire.read r poll_args in Request (Poll (l, t))
     | 15 -> Request Interface
     | 16 -> Request (Shutdown (int ()))
+    | 17 -> let h = str () in Request (Connect_h2 (h, int ()))
+    | 18 -> Request (Alpn (int ()))
     | n -> raise (Wire.Error (Printf.sprintf "net: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -180,6 +188,8 @@ module Protocol = struct
     | Poll _ -> Wire.(list int)
     | Interface -> Wire.(pair string int)
     | Shutdown _ -> Wire.unit
+    | Connect_h2 _ -> Wire.int
+    | Alpn _ -> Wire.string
 end
 
 module I = Ipc.Make (Protocol)

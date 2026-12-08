@@ -74,6 +74,12 @@ type _ request =
       (** the card netd drives (["ne2k"], ["virtio"], ["genet"],
           ["wifi"]) and whether its link is up (1) *)
   | Shutdown : int -> unit request
+  | Connect_h2 : string * int -> int request
+      (** [Connect_tls], its handshake offering HTTP/2 first (ALPN: h2,
+          then http/1.1); {!Alpn} says which the server chose *)
+  | Alpn : int -> string request
+      (** a TLS socket's application protocol, as its server chose it
+          (RFC 7301): "h2", "http/1.1"; "" none (or not TLS) *)
       (** a TCP socket sends no more: the peer gets the end (its [Recv]
           gives [""]) after the data already sent, while [Recv] here goes
           on until the peer's end ([shutdown(SHUT_WR)]). A [Send] after it

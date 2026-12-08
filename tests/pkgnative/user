@@ -1,0 +1,14 @@
+# A package that needs a service's (pkgsvc, tests/pkgnative/service), with
+# scripts run by pkg when it is installed and removed
+# (doc/decisions/package-services.md)
+NAME=pkguser
+VERSION=1.0
+DESCRIPTION='A test of packages: one that needs a service, with scripts'
+CATEGORY=system
+LICENSE=GPL-2.0-or-later
+FILES='tests/pkgnative/pkghello:bin/pkguser'
+BINARIES='pkguser:bin/pkguser'
+DEPENDS='pkgsvc'
+ON_INSTALL=tests/pkgnative/user-install.sh
+ON_REMOVE=tests/pkgnative/user-remove.sh
+SOURCE='tests/pkgnative/pkghello.c in the MyNOS repository'

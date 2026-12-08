@@ -2,6 +2,7 @@
 NAME=solitaire
 VERSION=1.0
 DESCRIPTION='Klondike patience, in a window: drag the cards, or click one and it goes where it can; Undo, and Auto for the end'
+CATEGORY=games
 LICENSE=MIT
 SRC=packages/solitaire
 SOURCES=solitaire.ml

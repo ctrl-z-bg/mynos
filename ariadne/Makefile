@@ -17,8 +17,8 @@ EXPECTED_LAYOUT = $(sort $(wildcard tests/expected-layout/*.txt))
 
 # the engine's core: no input or output (the plan's rule 5), so it is
 # built and checked on the host too
-CORE = par.cmo url.cmo request.cmo encoding_data.cmo encoding.cmo entities_data.cmo tokenizer.cmo dom.cmo nodes.cmo xml.cmo treebuilder.cmo \
-	html.cmo text.cmo css.cmo css_data.cmo cssgrammar.cmo selector.cmo style.cmo ttf.cmo inflate.cmo brotli_data.cmo brotli.cmo woff2.cmo fonts.cmo forms.cmo cookies.cmo httpcache.cmo webvtt.cmo dom_api.cmo svg.cmo layout.cmo pages.cmo
+CORE = argb.cmo sha1.cmo par.cmo url.cmo request.cmo encoding_data.cmo encoding.cmo entities_data.cmo tokenizer.cmo dom.cmo nodes.cmo xml.cmo treebuilder.cmo \
+	html.cmo text.cmo css.cmo css_data.cmo cssgrammar.cmo selector.cmo style.cmo ttf.cmo inflate.cmo brotli_data.cmo brotli.cmo woff2.cmo fonts.cmo forms.cmo cookies.cmo httpcache.cmo webvtt.cmo snap.cmo dom_api.cmo svg.cmo layout.cmo pages.cmo
 
 all: ariadne.byte
 
@@ -40,6 +40,16 @@ expected.ml: FORCE
 expected_layout.ml: FORCE
 	sh gen-strings.sh expected_layout $(EXPECTED_LAYOUT) > $@.new
 	cmp -s $@.new $@ && rm $@.new || mv $@.new $@
+# a colour's representation, the compiler's word size's (argb.mli,
+# mynos-67if): an int on a 64-bit OCaml, an Int64 on a 32-bit one
+argb.ml: FORCE
+	cp argb_$$(ocamlc -config-var word_size).ml $@.new
+	cmp -s $@.new $@ && rm $@.new || mv $@.new $@
+argb.cmo: argb.cmi
+sha1.ml: FORCE
+	cp sha1_$$(ocamlc -config-var word_size).ml $@.new
+	cmp -s $@.new $@ && rm $@.new || mv $@.new $@
+sha1.cmo: sha1.cmi
 brotli_data.ml: FORCE
 	ocaml gen-brotli.ml ../third_party/brotli > $@.new
 	cmp -s $@.new $@ && rm $@.new || mv $@.new $@
@@ -71,11 +81,11 @@ text.cmo: text.cmi
 css.cmo: encoding.cmo
 cssgrammar.cmo: css.cmo css_data.cmo
 selector.cmo: css.cmo dom.cmi nodes.cmo
-style.cmo: par.cmo css.cmo cssgrammar.cmo selector.cmo dom.cmi nodes.cmo
-fonts.cmo: ttf.cmo inflate.cmo style.cmo
-forms.cmo: dom.cmi nodes.cmo text.cmo url.cmo
+style.cmo: argb.cmo par.cmo css.cmo cssgrammar.cmo selector.cmo dom.cmi nodes.cmo
+fonts.cmo: ttf.cmo inflate.cmo woff2.cmo style.cmo
+forms.cmo: dom.cmi nodes.cmo text.cmo url.cmo fonts.cmo
 webvtt.cmo: entities_data.cmo
-dom_api.cmo: webvtt.cmo dom.cmi nodes.cmo xml.cmo cssgrammar.cmo style.cmo html.cmi selector.cmo css.cmo forms.cmo text.cmo
+dom_api.cmo: webvtt.cmo dom.cmi nodes.cmo xml.cmo cssgrammar.cmo style.cmo html.cmi selector.cmo css.cmo forms.cmo text.cmo ttf.cmo fonts.cmo
 svg.cmo: style.cmo dom.cmi dom_api.cmo
 layout.cmo: par.cmo style.cmo fonts.cmo forms.cmo svg.cmo dom.cmi nodes.cmo dom_api.cmo
 
@@ -132,7 +142,7 @@ expected: tests/run_tests.byte
 
 clean:
 	rm -f *.cm[io] tests/*.cm[io] *.byte tests/*.byte *.new
-	rm -f brotli_data.ml pages.ml expected.ml expected_layout.ml entities_data.ml encoding_data.ml tests/json.ml tests/json.mli
+	rm -f argb.ml sha1.ml brotli_data.ml pages.ml expected.ml expected_layout.ml entities_data.ml encoding_data.ml tests/json.ml tests/json.mli
 
 FORCE:
 .PHONY: all core test test-html5lib-verbose expected clean FORCE

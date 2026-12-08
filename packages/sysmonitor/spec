@@ -2,6 +2,7 @@
 NAME=sysmonitor
 VERSION=1.1
 DESCRIPTION='The system at work, in a window: CPU and memory with their graphs, the disks, the processes (CPU, memory, threads, page faults), ending one'
+CATEGORY=system
 LICENSE=MIT
 SRC=packages/sysmonitor
 SOURCES=sysmonitor.ml

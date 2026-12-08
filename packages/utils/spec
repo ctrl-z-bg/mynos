@@ -4,6 +4,7 @@
 NAME=utils
 VERSION=1.3
 DESCRIPTION='Commands for text and files: grep, wc, head, tail, sort, uniq, find, du, df, hexdump, tree, clip; top and htop, the processes at work'
+CATEGORY=system
 LICENSE=MIT
 LIBRARIES=str
 SRC=packages/utils

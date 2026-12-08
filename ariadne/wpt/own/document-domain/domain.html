@@ -1,0 +1,30 @@
+<!doctype html>
+<meta charset=utf-8>
+<title>document.domain, in an origin-keyed agent cluster (the HTML Standard)</title>
+<script src=/resources/testharness.js></script>
+<script src=/resources/testharnessreport.js></script>
+<body>
+<script>
+test(() => assert_equals(document.domain, location.hostname), "the getter: the host");
+test(() => assert_true(window.originAgentCluster), "window.originAgentCluster: the agent cluster origin-keyed");
+test(() => { document.domain = location.hostname; assert_equals(document.domain, location.hostname); }, "set to the host: no exception, unchanged");
+for (const bad of ["", "test", "eb-platform.test", "example.com", location.hostname + "."])
+  test(() => assert_throws_dom("SecurityError", () => { document.domain = bad; }), "set to '" + bad + "': a SecurityError");
+test(() => {
+  const d = document.implementation.createHTMLDocument("");
+  assert_throws_dom("SecurityError", () => { d.domain = location.hostname; });
+}, "a document without a browsing context: a SecurityError");
+async_test(t => {
+  const f = document.createElement("iframe");
+  f.src = "http://www1." + location.hostname + ":" + location.port + "/ariadne-own/document-domain/domain-frame.html";
+  addEventListener("message", t.step_func(e => {
+    if (!e.data || !("domain" in e.data)) return;
+    assert_equals(e.data.error, null, "setting its parent's domain: no exception");
+    assert_equals(e.data.domain, "www1." + location.hostname, "its document.domain unchanged");
+    document.domain = location.hostname;
+    assert_throws_dom("SecurityError", () => f.contentWindow.document, "the frame: still another origin's");
+    t.done();
+  }));
+  document.body.appendChild(f);
+}, "a subdomain's frame sets its parent's domain: no exception, no effect (origin-keyed)");
+</script>

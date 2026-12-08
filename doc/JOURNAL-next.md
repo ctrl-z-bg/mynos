@@ -2232,3 +2232,146 @@ KVM).
 **Lesson.** A port that "works on the other architecture" carries that
 architecture's accidents: a static-only libc hid a flag libtool had
 always dropped.
+
+---
+
+## 2026-12-07 — A semaphore's lock left with a thread that does not run
+
+**Symptom.** None yet: found by reading, while adding Ctrl-Z
+(mynos-zmy8). A process stopped keeps its threads in the queues they are
+in; the scheduler passes over them.
+
+**Diagnosis.** A V that woke a thread handed it the semaphore's lock, and
+the thread freed it in its P, when it ran. Until then every other P or V
+of that semaphore turned in `sched`. With a stopped process that is for
+ever: the display server, at its second message to a stopped window,
+and the whole session with it.
+
+**Fix.** The V gives the thread its unit (the value is not raised) and
+frees the lock itself. A thread that ends before it ran gives the unit
+back (`__OS_sem_threadEnded`), where it used to free the lock: the same
+defect, met once already from that side.
+
+**Lesson.** A lock must not be held by someone who has yet to run:
+"soon" is an assumption about the scheduler, and Ctrl-Z ended it.
+
+---
+
+## 2026-12-08 — A stopped client kept its service waiting
+
+**Symptom.** None seen: found by reading `ipc.c` while writing pipes
+(mynos-nxzl), a day after Ctrl-Z (mynos-zmy8). Then made to happen with
+`tests/ipc/late.ml`: `/tmp` answered nobody.
+
+**Diagnosis.** A send waits until its message is taken. A service answers
+with a send; its client is almost always waiting in a recv by then. One
+stopped between its request and its recv is not, and will not be until it
+is continued: the service waits for it, and every other client waits for
+the service. 300 stops of a busy client did not hit that moment; a client
+that sleeps there hits it every time.
+
+**Fix.** Stopping a process lets go whoever waits for it to take a
+message, and a send to a stopped process does not wait: the message stays
+in the channel, the client finds it when it goes on.
+
+**Lesson.** The second defect of the same kind in a day (the semaphore's
+lock, above). Stopping a process is a promise that nobody depends on its
+running soon; each place in the kernel where one thread waits for another
+to run had to be looked at, not only the one that was found first.
+
+---
+
+## 2026-12-08 — A closed frame's functions crashed the JavaScript service
+
+**Symptom.** jsd ended with a fault in `private_keys` in a Web Platform
+Test that calls the methods of removed frames
+(`IndexedDB/idbindex-cross-realm-methods.html`); every page's scripts went
+with it.
+
+**Diagnosis.** A page may keep a function of a frame it has removed, and
+call it. QuickJS keeps that function's realm alive, with the pointer to
+jsd's own record of the context. jsd had freed the record: the pointer led
+to an empty entry of its table (the fault), or, worse, to the page that
+had taken the entry since.
+
+**Fix.** Each runtime has one record more, `gone`: no page, no number. A
+context freed leaves its functions that one to find, and what needs a page
+(a new realm, sound) says that the context is gone.
+
+**Lesson.** The engine, not jsd, decides how long a context lives: freeing
+one only lets go of it. What it points to must last as long as the runtime.
+
+---
+
+## 2026-12-08 — A note on the board that its task never got
+
+**Symptom.** On a Raspberry Pi the check "board: agentd takes a task that
+fits, a note reaches it" failed once in seven runs: the task done, its
+result without the note.
+
+**Diagnosis.** agentd takes a task from the board, then a thread of its own
+follows it, for its notes. That thread began from the board as it found it
+once connected: a note written between the two was already there, and was
+taken for an old one. The gap was always there; it grew when the thread got
+a connection of its own (mynos-hhmr.15). With half a second added to it the
+check fails every time, and passes every time with the fix.
+
+**Fix.** The thread follows the board from the version agentd knew before
+it took the task.
+
+**Lesson.** Who follows changes must start from the state on which it
+acted, not from the one it finds when it gets there.
+
+---
+
+## 2026-12-08 — Two programs writing to one file on /disk
+
+**Symptom.** `sh script > /disk/o.txt` kept only the shell's own lines: what
+the script's programs wrote was in neither the file nor the terminal
+(mynos-jk1q). On `/tmp` all was there.
+
+**Diagnosis.** MyNOS programs inherit no descriptors: each opens the file
+named in `MYNOS_STDOUT`, to append. `fatfs` kept a file's size and first
+cluster in each descriptor, as they were when it was opened. The shell's,
+opened first, knew nothing of what a program had appended, and its next
+line went over it.
+
+**Worse.** With an empty file each descriptor gave it a chain of its own, and
+the last to write the directory's entry won: the other's clusters were lost
+(`fsck.fat`: 5 and 18 of them after the new test). A descriptor left over a
+file that another had emptied went on writing in clusters given back, which
+may have been another file's by then.
+
+**Fix.** An open file is one record (its size, its chain), shared by all the
+descriptors on it.
+
+**Lesson.** Met only now because `sh` used to write what it had to say at the
+end. Since yesterday it writes after each command (so that a pipe's reader
+sees it at once), and the two writers alternate. Any two programs could
+always have done it.
+
+---
+
+## 2026-12-08 — A thread woken on a channel that was no longer there
+
+**Symptom.** Lane h: nettools' ipcd killed by a memory fault, the other
+machine then waiting for ever. On `next`, a page of its own heap gone; on
+the branch regions, agentd killed too, and "kernel heap: block freed twice".
+
+**Diagnosis.** One thread waits in recv; another of its process closes that
+end of the channel; the other side closes its own, which wakes the thread
+and frees the channel, all in one call. The thread wakes and goes on with
+the pointer it had: it looks for a message there and writes "not locked".
+By then the block may be another channel: a message waiting in it would be
+taken, its address one of another process's memory, and freeing it would
+unmap that address here. Or, on regions, whose records had just grown to a
+channel's size, a process's map of its memory, and the 0 fell on the end of
+one of its regions.
+
+**Fix.** After the wait, recv looks for the channel again by its id (an id
+has a generation, so a freed one finds nothing) and answers BROKEN.
+tests/abi does those steps on purpose: on regions it failed every time.
+
+**Lesson.** What a pointer names may change in any wait, the kernel's own
+too: after one, start again from the id. The fault was years old; a change
+in the size of something else made it show.

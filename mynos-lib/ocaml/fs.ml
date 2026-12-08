@@ -14,15 +14,17 @@ type _ request =
   | Space : (int * int) request
 
 let o_write = 1 and o_creat = 2 and o_trunc = 4 and o_append = 8
-and o_excl = 16
+and o_excl = 16 and o_pipe = 32 and o_mkpipe = 64
+let pipe_fd = 100000 and pipe_max = 65536
 let io_max = 16384
 
 let ok = 0 and not_found = 1 and too_many = 2 and denied = 3 and not_open = 4
 and invalid = 5 and read_only = 6 and no_space = 7 and is_dir = 8
-and not_empty = 9 and exists = 10 and not_dir = 11
+and not_empty = 9 and exists = 10 and not_dir = 11 and broken_pipe = 12
 
 let error_names = [| "ok"; "not_found"; "too_many"; "denied"; "not_open"; "invalid";
-                     "read_only"; "no_space"; "is_dir"; "not_empty"; "exists"; "not_dir" |]
+                     "read_only"; "no_space"; "is_dir"; "not_empty"; "exists"; "not_dir";
+                     "broken_pipe" |]
 
 let error_name code =
   if code >= 0 && code < Array.length error_names then error_names.(code) else "invalid"
@@ -56,7 +58,7 @@ module Protocol = struct
   let requests = Ipc.[
       request 0 "open"
         "Open a file: its descriptor. flags: 1 write, 2 create, 4 truncate, 8 \
-         append (0: read)." open_args Wire.int;
+         append (0: read); tmpfs: 32 the caller knows pipes, 64 with 2, make one." open_args Wire.int;
       request ~safe:true 1 "close" "Close a descriptor." fd Wire.unit;
       request ~safe:true 2 "read" "Up to max bytes (16384 at most) from the position: \
                                   \"\" at the end." read_args Wire.string;
@@ -130,3 +132,7 @@ let call = I.call
 
 type handler = I.handler = { handle : 'a. Ipc.caller -> 'a request -> 'a }
 let serve name h = I.serve name h
+let decode = I.decode
+let reply = I.reply
+let error_reply = I.error_reply
+let answer caller h msg = I.answer ~caller h msg

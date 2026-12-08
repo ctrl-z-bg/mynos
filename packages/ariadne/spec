@@ -1,26 +1,27 @@
 # The package ariadne (tools/pkg-build.sh): Ariadne, MyNOS's web browser
 # (doc/decisions/browser.md, BROWSER-TODO.md). Its sources are ariadne/,
-# with the files its make generates (encoding_data.ml, entities_data.ml,
+# with the files its make generates (argb.ml, sha1.ml, encoding_data.ml, entities_data.ml,
 # brotli_data.ml, pages.ml): pkg-build.sh runs after tools/build-all.sh.
 # It uses MyNOS's services jsd (JavaScript), imaged (pictures), compd
 # (compression) and fontd (web fonts), which stay in the system.
 NAME=ariadne
-VERSION=0.1
+VERSION=0.4
 DESCRIPTION='Ariadne, the web browser: HTML, CSS (flexbox, grid, web fonts), JavaScript (QuickJS, in jsd), forms, downloads; ariadne URL opens a window, ariadne --dump URL prints a page'
+CATEGORY=internet
 LICENSE=MIT
 LIBRARIES=threads
 # (this tree's primitives: it draws pictures with Picture, after 1.0.1)
 PRIMITIVES=tree
-# (64-bit MyNOS only, for now: its colours, 32-bit ARGB, and its hashes'
-# 32-bit words are OCaml ints, 31 bits on the i386; mynos-67if)
-WORD_SIZE=64
+# (colours and SHA-1: a file for each word size, argb.mli; a pkg of
+# another word size than this bytecode's compiles the sources: mynos-nqm5)
+VARIANTS='argb.ml sha1.ml'
 SRC=ariadne
 # in the order its Makefile links them
-SOURCES='par.ml url.ml request.ml encoding_data.ml encoding.ml entities_data.ml tokenizer.mli
+SOURCES='argb.mli argb.ml sha1.mli sha1.ml par.ml url.ml request.ml encoding_data.ml encoding.ml entities_data.ml tokenizer.mli
   tokenizer.ml dom.mli dom.ml nodes.ml xml.ml treebuilder.ml html.mli
   html.ml text.mli text.ml css.ml css_data.ml cssgrammar.ml selector.ml
   style.ml ttf.ml inflate.ml brotli_data.ml brotli.ml woff2.ml fonts.ml
-  forms.ml cookies.ml httpcache.ml webvtt.ml dom_api.ml svg.ml layout.ml pages.ml loader.ml websocket.ml media_element.ml
+  forms.ml cookies.ml httpcache.ml webvtt.ml snap.ml dom_api.ml svg.ml layout.ml pages.ml loader.ml websocket.ml media_element.ml
   check_images.ml check_js.ml js_prelude.ml js_webaudio.ml scripts.ml ariadne.ml'
 RUN=ariadne
 DOC=packages/ariadne/README.md

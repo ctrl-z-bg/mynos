@@ -158,7 +158,7 @@ Run it? [y/N]
 
 Press `y` to run it; any other key (Enter included) does not, and the
 status is then 1. The model is told how `sh` works (its syntax, and what
-it lacks: no loops, no arithmetic), every command available, the current
+it lacks: what only bash has), every command available, the current
 directory and its files. A question that needs no command gets a short
 answer in words instead. `ask -p PROFILE ...` chooses the profile.
 

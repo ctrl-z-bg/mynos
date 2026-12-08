@@ -2,6 +2,7 @@
 NAME=life
 VERSION=1.0
 DESCRIPTION="Conway's Game of Life, in a window: famous patterns to place, drawing with the mouse, patterns read and saved in RLE"
+CATEGORY=demos
 LICENSE=MIT
 SRC=packages/life
 SOURCES=life.ml

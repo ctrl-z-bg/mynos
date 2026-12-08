@@ -377,13 +377,16 @@ type session = {
   mutable scroll : int * int;              (* the window's: x, y *)
   mutable view : int * int;                (* the viewport's width, height *)
   mutable want_scroll : (int * int) option;   (* asked by a script (scrollTo) *)
+  mutable scroll_moved : bool;             (* ... its scroll position set at once: its scroll event to come *)
   mutable shown : bool;                    (* the window has told its scroll once (that is not a scroll) *)
   mutable closed : bool;
   workers : (string, session option) Hashtbl.t;   (* its workers, by id (None: starting) *)
   origin : string;                                (* its document's (BroadcastChannel's reach) *)
+  tab : int;                                      (* its top-level traversable (Ariadne's tab): its sessionStorage's *)
   mutable owner : (session * string) option;     (* a worker's: its page's session, its id there *)
   mutable realm_of : int;   (* a same-origin frame's: its parent's context, whose runtime it shares; else -1 *)
   mutable posted : (unit -> unit) list;   (* the window's calls, the last first: run by its thread (post) *)
+  mutable asyncs : ((unit -> bool) * (unit -> unit)) list;   (* the parser's async scripts not run yet, in order: fetched?, run (by its thread) *)
 }
 
 (* the shown page's tree: its scripts' timers (a thread of their own) and
@@ -427,10 +430,11 @@ let styled_now s =
   | _, None -> let _, _, styles = laid_out s in styles
 
 let css_color c =
-  if c lsr 24 = 255 then
+  let a = Argb.alpha c and c = Argb.rgb c in
+  if a = 255 then
     Printf.sprintf "rgb(%d, %d, %d)" ((c lsr 16) land 255) ((c lsr 8) land 255) (c land 255)
   else Printf.sprintf "rgba(%d, %d, %d, %g)" ((c lsr 16) land 255) ((c lsr 8) land 255) (c land 255)
-      (float (c lsr 24) /. 255.)
+      (float a /. 255.)
 
 let display_name = function
   | Style.None_ -> "none" | Contents -> "contents" | Block -> "block" | Inline -> "inline"
@@ -472,7 +476,7 @@ let geometry_of s : Dom_api.geometry =
     | Some sc -> [ sc.sleft; sc.stop; sc.sext_w; sc.sext_h; sc.spw; sc.sph ]
     | None ->
       (* (as laid out: before transforms) *)
-      let block id = match Hashtbl.find_opt idx.Layout.ublocks id with Some r -> Some r | None -> Hashtbl.find_opt idx.Layout.blocks id in
+      let block id = Layout.laid_block idx id in
       match block n.id, Style.get styles n with
       | Some r, Some st ->
         let bw i = if st.border_style.(i) then int_of_float st.border_width.(i) else 0 in
@@ -552,7 +556,7 @@ let geometry_of s : Dom_api.geometry =
       | "transition-duration" -> String.concat ", " (List.map (Printf.sprintf "%gs") st.t_durs)
       | "transition-delay" -> String.concat ", " (List.map (Printf.sprintf "%gs") st.t_delays)
       | "transition-timing-function" -> String.concat ", " (List.map Css.to_string st.t_timings)
-      | "color" -> css_color (0xFF000000 lor st.color)
+      | "color" -> css_color (Argb.opaque st.color)
       | "background-color" -> css_color st.background
       | "font-size" -> px st.font_size
       | "font-weight" -> string_of_int st.font_weight
@@ -698,7 +702,14 @@ let geometry_of s : Dom_api.geometry =
            match Hashtbl.find_opt (Lazy.force Style.prop_info) p with
            | Some (init, _) when init <> "" -> init
            | _ -> "") in
-  let scroll_to x y = s.want_scroll <- Some (max 0 x, max 0 y) in
+  (* (CSSOM View's instant scroll: the position at once, within the page
+     (scrollY reads it), the window's view and the scroll event after) *)
+  let scroll_to x y =
+    let page, _, _ = laid_out s in
+    let _, vh = s.view in
+    let x = max 0 x and y = max 0 (min y (page.Layout.height - vh)) in
+    if s.scroll <> (x, y) then (s.scroll <- (x, y); s.scroll_moved <- true);
+    s.want_scroll <- Some (x, y) in
   (* the element at a point of the viewport: the layout's hit test *)
   let element_at x y =
     let page, _, _ = laid_out s in
@@ -719,24 +730,92 @@ let geometry_of s : Dom_api.geometry =
   let laid_box n =
     let _, idx, _ = laid_out s in
     Option.map (fun (r : Layout.rect) -> (r.rx, r.ry, r.rw, r.rh)) (Layout.element_box ~laid:true idx n) in
-  { box; laid_box; viewport; page_height; scroll_info; offset_parent; computed; scroll_to; element_at; caret_at; caret_rect; media }
+  (* (a percentage padding is of the containing block's width, CSS 2 8.4:
+     an absolutely positioned box's, its nearest positioned ancestor's
+     padding box; a fixed one's, the viewport's; another's, its parent's
+     content box) *)
+  let rec content_width idx styles (n : Dom.node) =
+    match Layout.element_box ~laid:true idx n, Style.get styles n with
+    | Some (r : Layout.rect), Some st -> let _, p1, _, p3 = paddings idx styles n st in
+      let bw i = int_of_float (Style.border st i) in max 0 (r.rw - bw 1 - bw 3 - p1 - p3)
+    | _ -> fst s.view
+  and paddings idx styles (n : Dom.node) (st : Style.t) =
+    let cw = lazy (
+      let rec positioned (x : Dom.node) = match Nodes.flat_parent x with
+        | None -> fst s.view
+        | Some p -> (match Style.get styles p, Layout.element_box ~laid:true idx p with
+            | Some ps, Some (r : Layout.rect) when ps.Style.position <> Style.Static ->
+              max 0 (r.rw - int_of_float (Style.border ps 1) - int_of_float (Style.border ps 3))
+            | _ -> positioned p) in
+      match st.Style.position with
+      | Style.Fixed -> fst s.view
+      | Style.Absolute -> positioned n
+      | _ -> (match Nodes.flat_parent n with Some p -> content_width idx styles p | None -> fst s.view)) in
+    let pad i = match st.Style.padding.(i) with
+      | Style.Len (_, 0.) as l -> Layout.px l ~of_:0
+      | l -> Layout.px l ~of_:(Lazy.force cw) in
+    (pad 0, pad 1, pad 2, pad 3) in
+  let content_box (n : Dom.node) =
+    let _, idx, styles = laid_out s in
+    match Layout.element_box ~laid:true idx n, Style.get styles n with
+    | Some (r : Layout.rect), Some st ->
+      let replaced = match Dom.name n with
+        | "img" | "video" | "audio" | "canvas" | "iframe" | "svg" | "object" | "embed" | "input" | "textarea" | "select"
+        | "button" | "meter" | "progress" -> true
+        | _ -> false in
+      if st.Style.display = Style.Inline && not replaced && Layout.laid_block idx n.id = None then []
+      else
+        let p0, p1, p2, p3 = paddings idx styles n st and bw i = int_of_float (Style.border st i) in
+        [ max 0 (r.rw - bw 1 - bw 3 - p1 - p3); max 0 (r.rh - bw 0 - bw 2 - p0 - p2); p3; p0; r.rw; r.rh ]
+    | _ -> [] in
+  { box; laid_box; content_box; viewport; page_height; scroll_info; offset_parent; computed; scroll_to; element_at; caret_at; caret_rect; media }
 
-(* localStorage (the HTML Standard's): an origin's, every page of it sees
-   it while Ariadne runs; keys in the order they were set *)
-let storages : (string, (string, string) Hashtbl.t * string list ref) Hashtbl.t = Hashtbl.create 8
+(* Web Storage (the HTML Standard's): localStorage an origin's, every page
+   of it sees it while Ariadne runs; sessionStorage an origin's in a tab
+   (its top-level traversable), its frames' and its pages' as it navigates;
+   keys in the order they were set. A change (a value set to another, an
+   item removed, a clear of a non-empty area) queued for the other windows
+   of the area as a storage event (the changer's outbox: "storage:local"
+   or "storage:session"; key, old value, new value, the changer's URL) *)
+type area = (string, string) Hashtbl.t * string list ref
+let storage_quota = 5 * 1024 * 1024
+let local_areas : (string, area) Hashtbl.t = Hashtbl.create 8
+let session_areas : (int * string, area) Hashtbl.t = Hashtbl.create 8
 
-let storage_for origin args =
+let storage_for (dom : Dom_api.t) ~kind (areas : ('k, area) Hashtbl.t) (key : 'k) args =
+  let changed k old nw url =
+    let j = function Some v -> Dom_api.json_string v | None -> "null" in
+    if List.length dom.outbox < 200 then
+      dom.outbox <- ("storage:" ^ kind, Printf.sprintf "[%s, %s, %s, %s]" (j k) (j old) (j nw) (Dom_api.json_string url), "") :: dom.outbox in
   Mutex.protect lock (fun () ->
-      let tbl, order = match Hashtbl.find_opt storages origin with
+      let tbl, order = match Hashtbl.find_opt areas key with
         | Some x -> x
-        | None -> let x = (Hashtbl.create 16, ref []) in Hashtbl.replace storages origin x; x in
+        | None -> let x = (Hashtbl.create 16, ref []) in Hashtbl.replace areas key x; x in
       match args with
       | [ "get"; k ] -> (match Hashtbl.find_opt tbl k with Some v -> [ v ] | None -> [])
-      | [ "set"; k; v ] ->
-        if not (Hashtbl.mem tbl k) then order := !order @ [ k ];
-        Hashtbl.replace tbl k v; []
-      | [ "remove"; k ] -> Hashtbl.remove tbl k; order := List.filter (( <> ) k) !order; []
-      | [ "clear" ] -> Hashtbl.reset tbl; order := []; []
+      | "set" :: k :: v :: url ->
+        let old = Hashtbl.find_opt tbl k in
+        (* (a quota of 5 MiB an area, its keys' and values' bytes: past it
+           a QuotaExceededError, the area as it was) *)
+        let used = Hashtbl.fold (fun k v a -> a + String.length k + String.length v) tbl 0
+                   - (match old with Some o -> String.length k + String.length o | None -> 0) in
+        if used + String.length k + String.length v > storage_quota then [ "quota" ]
+        else begin
+          if not (Hashtbl.mem tbl k) then order := !order @ [ k ];
+          Hashtbl.replace tbl k v;
+          if old <> Some v then changed (Some k) old (Some v) (String.concat "" url); []
+        end
+      | "remove" :: k :: url ->
+        (match Hashtbl.find_opt tbl k with
+         | Some old ->
+           Hashtbl.remove tbl k; order := List.filter (( <> ) k) !order;
+           changed (Some k) (Some old) None (String.concat "" url)
+         | None -> ()); []
+      | "clear" :: url ->
+        if Hashtbl.length tbl > 0 then begin
+          Hashtbl.reset tbl; order := [];
+          changed None None None (String.concat "" url)
+        end; []
       | [ "keys" ] -> !order
       | _ -> failwith "storage: its arguments")
 
@@ -781,7 +860,9 @@ let near_error text =
     else find (i + 1) in
   find 0
 
-let eval s ~name code =
+(* [entry]: the prelude's entry of that name called (Js.run), [code] its
+   arguments' array; else [code] run as a script *)
+let eval ?entry s ~name code =
   (* (a closed session's context is gone: nothing runs) *)
   if s.closed then None else begin
   if debugging && String.length code > 0 then Mutex.protect lock (fun () ->
@@ -789,7 +870,7 @@ let eval s ~name code =
       Hashtbl.replace sources name code);
   let t0 = Unix.gettimeofday () in
   if Dom_api.profiling then ignore (Dom_api.take_op_times ());
-  match Js.eval ~name s.cx code with
+  match (match entry with Some e -> Js.run s.cx e code | None -> Js.eval ~name s.cx code) with
   | r ->
     (* a slow one (ARIADNE_DEBUG): its time, and its calls to the page's
        tree (the service's, every page's: those of others too) *)
@@ -863,7 +944,7 @@ let live : (int, session) Hashtbl.t = Hashtbl.create 8
    timer set through it), which that window's loop must see
    (mynos-3a9g.2) *)
 let pending_of s =
-  match eval s ~name:"timers" "__pendingTimers()" with
+  match eval s ~name:"timers" ~entry:"__pendingTimers" "[]" with
   | Some r when r.ok -> s.pending <- Option.value (int_of_string_opt r.value) ~default:0
   | _ -> ()
 let refresh_agent s =
@@ -882,22 +963,22 @@ let refresh_group s = refresh_pending s
 
 (* the page laid out anew: its intersection observers look again *)
 (* the user scrolled a scroll container: its scroll event *)
-let element_scrolled s (n : Dom.node) =
-  ignore (eval s ~name:"scroll" (Printf.sprintf "__elementScrolled(%S, %S, %S)" (Dom_api.handle s.dom n)
-                                   (Dom_api.type_tag n) (Dom_api.node_name n)));
+let element_scrolled ?(user = true) s (n : Dom.node) =
+  ignore (eval s ~name:"scroll" ~entry:"__elementScrolled" (Printf.sprintf "[%S, %S, %S, %b]" (Dom_api.handle s.dom n)
+                                   (Dom_api.type_tag n) (Dom_api.node_name n) user));
   refresh_pending s
 
 let relaid s =
-  ignore (eval s ~name:"relaid" "__relaid()");
+  ignore (eval s ~name:"relaid" ~entry:"__relaid" "[]");
   refresh_pending s
 
 (* the window scrolled: the scripts' observers and scroll events *)
 let scrolled_to s (x, y) =
-  if not s.shown then (s.shown <- true; s.scroll <- (x, y))
-  else if s.scroll <> (x, y) then begin
-    s.scroll <- (x, y);
+  if not s.shown then (s.shown <- true; s.scroll <- (x, y); s.scroll_moved <- false)
+  else if s.scroll <> (x, y) || s.scroll_moved then begin
+    s.scroll <- (x, y); s.scroll_moved <- false;
     let t0 = Unix.gettimeofday () in
-    ignore (eval s ~name:"scroll" "__scrolled()");
+    ignore (eval s ~name:"scroll" ~entry:"__scrolled" "[]");
     refresh_pending s;
     s.log (Printf.sprintf "scroll to %d: its events in %.0f ms" y ((Unix.gettimeofday () -. t0) *. 1000.))
   end
@@ -907,50 +988,50 @@ let scrolled_to s (x, y) =
 (* a message another frame posted ([data]: JSON), as the message event;
    [source]: "parent", "top", or "frame:" ^ the iframe's handle here *)
 let message s ~data ~origin ~source =
-  ignore (eval s ~name:"message" (Printf.sprintf "__message(%s, %s, %s)" (js_string data) (js_string origin) (js_string source)));
+  ignore (eval s ~name:"message" ~entry:"__message" (Printf.sprintf "[%s, %s, %s]" (js_string data) (js_string origin) (js_string source)));
   refresh_pending s
 
 (* the window's load event (the HTML Standard's "the end": once what delays
    it, its iframes, have loaded) *)
 let window_load s =
-  ignore (eval s ~name:"load" "__windowLoad()");
+  ignore (eval s ~name:"load" ~entry:"__windowLoad" "[]");
   refresh_pending s
 
 (* a click's focus (the HTML Standard's: the clicked element's nearest
    focusable ancestor, else none), before the click's own events *)
 let focus_to s (n : Dom.node option) =
   let h = match n with Some n -> Dom_api.handle s.dom n | None -> "" in
-  ignore (eval s ~name:"focus" (Printf.sprintf "__focusTo(%S)" h));
+  ignore (eval s ~name:"focus" ~entry:"__focusTo" (Printf.sprintf "[%S]" h));
   refresh_group s
 
 (* the user's submission (a submit button's activation, Enter in a field):
    the prelude's submission algorithm *)
 let submit_form s (submitter : Dom.node) =
-  ignore (eval s ~name:"submit" (Printf.sprintf "__submitFrom(%S)" (Dom_api.handle s.dom submitter)));
+  ignore (eval s ~name:"submit" ~entry:"__submitFrom" (Printf.sprintf "[%S]" (Dom_api.handle s.dom submitter)));
   refresh_group s
 
 let implicit_submit s (field : Dom.node) =
-  ignore (eval s ~name:"submit" (Printf.sprintf "__implicitSubmit(%S)" (Dom_api.handle s.dom field)));
+  ignore (eval s ~name:"submit" ~entry:"__implicitSubmit" (Printf.sprintf "[%S]" (Dom_api.handle s.dom field)));
   refresh_group s
 
 (* elements whose resources are in, or failed (imgs' pictures, links'
    sheets): their load or error events, in one call *)
 let loads_done s (l : (Dom.node * bool) list) =
   let item (n, ok) = Printf.sprintf "[%S,%S,%S,%b]" (Dom_api.handle s.dom n) (Dom_api.type_tag n) (Dom_api.node_name n) ok in
-  ignore (eval s ~name:"loads" ("__loadsDone([" ^ String.concat "," (List.map item l) ^ "])"));
+  ignore (eval s ~name:"loads" ~entry:"__loadsDone" ("[[" ^ String.concat "," (List.map item l) ^ "]]"));
   refresh_pending s
 
 (* resources the page's sheets fetched (pictures, fonts): their Resource
    Timing entries ("css") *)
 let css_loads s urls =
-  ignore (eval s ~name:"css loads" ("__perfCss([" ^ String.concat "," (List.map Dom_api.json_string urls) ^ "])"))
+  ignore (eval s ~name:"css loads" ~entry:"__perfCss" ("[[" ^ String.concat "," (List.map Dom_api.json_string urls) ^ "]]"))
 
 let event ?(at = (0, 0)) s (n : Dom.node) typ =
   let h = Dom_api.handle s.dom n in
   (* the user's act: what lets the page open a tab for a while *)
   if typ = "click" || typ = "submit" then (s.dom.activation <- Unix.gettimeofday (); s.dom.ever_active <- true);
   let allowed =
-    match eval s ~name:typ (Printf.sprintf "__event(%S, %S, %S, %S, %d, %d)" h (Dom_api.type_tag n) (Dom_api.node_name n) typ
+    match eval s ~name:typ ~entry:"__event" (Printf.sprintf "[%S, %S, %S, %S, %d, %d]" h (Dom_api.type_tag n) (Dom_api.node_name n) typ
                               (fst at) (snd at)) with
     | Some r when r.ok -> r.value <> "false"
     | _ -> true in
@@ -963,7 +1044,7 @@ let event ?(at = (0, 0)) s (n : Dom.node) typ =
 let input_event s (n : Dom.node) ~before ~input_type ~data =
   let allowed =
     match eval s ~name:(if before then "beforeinput" else "input")
-            (Printf.sprintf "__inputEvent(%S, %S, %S, %b, %S, %s)" (Dom_api.handle s.dom n) (Dom_api.type_tag n)
+            ~entry:"__inputEvent" (Printf.sprintf "[%S, %S, %S, %b, %S, %s]" (Dom_api.handle s.dom n) (Dom_api.type_tag n)
                (Dom_api.node_name n) before input_type (match data with Some d -> js_string d | None -> "null")) with
     | Some r when r.ok -> r.value <> "false"
     | _ -> true in
@@ -974,8 +1055,8 @@ let input_event s (n : Dom.node) ~before ~input_type ~data =
    __pointer, __wheel, __key): whether the page prevented the default
    action. A press and a key are user activation (the HTML Standard's
    activation-triggering input events) *)
-let input_eval s name js =
-  let prevented = match eval s ~name js with
+let input_eval ?entry s name js =
+  let prevented = match eval ?entry s ~name js with
     | Some r when r.ok -> r.value = "1"
     | Some r -> s.log (Printf.sprintf "%s: %s" name (List.hd (String.split_on_char '\n' r.value))); false
     | None -> s.log (name ^ ": no answer"); false in
@@ -988,18 +1069,18 @@ let input_eval s name js =
    handler's is *)
 let media_control s (n : Dom.node) action frac =
   ignore (eval s ~name:"controls"
-            (Printf.sprintf "__mediaControl(%s, %S, %g)" (js_string (Dom_api.handle s.dom n)) action frac));
+            ~entry:"__mediaControl" (Printf.sprintf "[%s, %S, %g]" (js_string (Dom_api.handle s.dom n)) action frac));
   refresh_group s
 
 (* the user's exit from full screen (Escape): the page's document fully
    exited (the prelude's Fullscreen API) *)
 let fullscreen_exit s =
-  ignore (eval s ~name:"fullscreen" "__fsUserExit()");
+  ignore (eval s ~name:"fullscreen" ~entry:"__fsUserExit" "[]");
   refresh_group s
 
 (* the viewport resized (the window, full screen): the resize steps *)
 let resized s =
-  ignore (eval s ~name:"resize" "__resized()");
+  ignore (eval s ~name:"resize" ~entry:"__resized" "[]");
   refresh_group s
 
 let target_args s (n : Dom.node option) = match n with
@@ -1008,10 +1089,10 @@ let target_args s (n : Dom.node option) = match n with
 
 let pointer s ~kind n ~x ~y ~button ~buttons ~detail ~mods =
   if kind = "down" then (s.dom.activation <- Unix.gettimeofday (); s.dom.ever_active <- true);
-  input_eval s ("pointer" ^ kind) (Printf.sprintf "__pointer(%S, %s, %d, %d, %d, %d, %d, %S)" kind (target_args s n) x y button buttons detail mods)
+  input_eval s ("pointer" ^ kind) ~entry:"__pointer" (Printf.sprintf "[%S, %s, %d, %d, %d, %d, %d, %S]" kind (target_args s n) x y button buttons detail mods)
 
 let wheel s n ~x ~y ~dx ~dy ~mods =
-  input_eval s "wheel" (Printf.sprintf "__wheel(%s, %d, %d, %d, %d, %S)" (target_args s n) x y dx dy mods)
+  input_eval s "wheel" ~entry:"__wheel" (Printf.sprintf "[%s, %d, %d, %d, %d, %S]" (target_args s n) x y dx dy mods)
 
 (* a key as the toolkit has it (its text: UTF-8, a control character, a
    VT100 sequence) as UI Events' key, code, keyCode and modifiers (s c a) *)
@@ -1068,13 +1149,13 @@ let key s ~kind k ~repeat =
   | None -> false
   | Some (key, code, kc, mods) ->
     if kind = "down" && key <> "Escape" then (s.dom.activation <- Unix.gettimeofday (); s.dom.ever_active <- true);
-    input_eval s ("key" ^ kind) (Printf.sprintf "__key(%S, %s, %s, %d, %S, %b)" kind (Dom_api.json_string key) (Dom_api.json_string code) kc mods repeat)
+    input_eval s ("key" ^ kind) ~entry:"__key" (Printf.sprintf "[%S, %s, %s, %d, %S, %b]" kind (Dom_api.json_string key) (Dom_api.json_string code) kc mods repeat)
 
 (* a CSS animation's event (CSS Animations 3: animationstart, iteration,
    end) on its element *)
 let animation_event s (n : Dom.node) typ name elapsed =
   let h = Dom_api.handle s.dom n in
-  ignore (eval s ~name:typ (Printf.sprintf "__animationEvent(%S, %S, %S, %g)" h typ name elapsed));
+  ignore (eval s ~name:typ ~entry:"__animationEvent" (Printf.sprintf "[%S, %S, %S, %g]" h typ name elapsed));
   refresh_pending s
 
 (* the timers due within [ms] *)
@@ -1087,7 +1168,7 @@ let tick s ms =
      given the tree, fetches) *)
   let t0 = Unix.gettimeofday () in
   let rec go i first =
-    match eval s ~name:"timers" (Printf.sprintf "__runTimers(%d)" (if first then ms else 0)) with
+    match eval s ~name:"timers" ~entry:"__runTimers" (Printf.sprintf "[%d]" (if first then ms else 0)) with
     | Some r when r.ok ->
       (match List.map int_of_string_opt (String.split_on_char ' ' r.value) with
        | [ Some due; Some waiting ] ->
@@ -1111,6 +1192,24 @@ let ports : (string, session) Hashtbl.t = Hashtbl.create 16
 let claim_port s gid = Mutex.protect lock (fun () -> Hashtbl.replace ports gid s)
 
 let route s =
+  (* storage events: to every other window of the area (localStorage: of
+     the origin; sessionStorage: of the origin in the tab); none for an
+     opaque origin's (no other is its origin) *)
+  if List.exists (fun (t, _, _) -> String.starts_with ~prefix:"storage:" t) s.dom.outbox then begin
+    let changes, rest = List.partition (fun (t, _, _) -> String.starts_with ~prefix:"storage:" t) s.dom.outbox in
+    s.dom.outbox <- rest;
+    if s.origin <> "null" then begin
+      let others kind = Mutex.protect lock (fun () ->
+          Hashtbl.fold (fun _ o acc ->
+              if o != s && not o.closed && Option.is_none o.owner && o.origin = s.origin && (kind = "local" || o.tab = s.tab)
+              then o :: acc else acc) live []) in
+      List.iter (fun (t, data, _) ->
+          let kind = String.sub t 8 (String.length t - 8) in
+          List.iter (fun o ->
+              ignore (eval o ~name:"storage" ~entry:"__storageEvent" (Printf.sprintf "[%s, %s]" (js_string kind) data));
+              refresh_pending o) (others kind)) (List.rev changes)
+    end
+  end;
   (* BroadcastChannel: to every other context of the same origin *)
   if List.exists (fun (t, _, _) -> String.starts_with ~prefix:"bc:" t) s.dom.outbox then begin
     let bcs, rest = List.partition (fun (t, _, _) -> String.starts_with ~prefix:"bc:" t) s.dom.outbox in
@@ -1120,7 +1219,7 @@ let route s =
     List.iter (fun (t, data, _) ->
         let name = String.sub t 3 (String.length t - 3) in
         List.iter (fun o ->
-            ignore (eval o ~name:"broadcast" (Printf.sprintf "__broadcast(%s, %s, %s)" (js_string name) (js_string data) (js_string s.origin)));
+            ignore (eval o ~name:"broadcast" ~entry:"__broadcast" (Printf.sprintf "[%s, %s, %s]" (js_string name) (js_string data) (js_string s.origin)));
             refresh_pending o) others) (List.rev bcs)
   end;
   (* messages for ports: to their context (kept until one claims the port) *)
@@ -1131,7 +1230,7 @@ let route s =
         let gid = String.sub t 5 (String.length t - 5) in
         match Mutex.protect lock (fun () -> Hashtbl.find_opt ports gid) with
         | Some o when not o.closed ->
-          ignore (eval o ~name:"port" (Printf.sprintf "__portMessage(%s, %s)" (js_string gid) (js_string data)));
+          ignore (eval o ~name:"port" ~entry:"__portMessage" (Printf.sprintf "[%s, %s]" (js_string gid) (js_string data)));
           refresh_pending o
         | Some _ -> ()
         | None -> kept := m :: !kept) (List.rev to_ports);
@@ -1151,7 +1250,7 @@ let route s =
       let up, rest = List.partition (fun (t, _, _) -> t = "parent") rest in
       s.dom.outbox <- rest;
       List.iter (fun (_, data, _) ->
-          ignore (eval o ~name:"worker" (Printf.sprintf "__workerMessage(%s, %s)" (js_string id) (js_string data)));
+          ignore (eval o ~name:"worker" ~entry:"__workerMessage" (Printf.sprintf "[%s, %s]" (js_string id) (js_string data)));
           refresh_pending o) (List.rev up)
     | _ -> s.dom.outbox <- rest
   end
@@ -1238,11 +1337,12 @@ let realm_session ~(parent : session) ~url ~width ~height doc =
     (Layout.layout ~width ~height styles doc, styles) in
   (* no context until the parent's script tells it: -1, never destroyed *)
   let s = { cx = { parent.cx with Js.id = -1 }; dom = t; sid; pending = 0; log = parent.log; out = Buffer.create 64; layout; laid = None; laid_scrolled = None;
-            scroll = (0, 0); view = (width, height); want_scroll = None; shown = false; closed = false;
-            workers = Hashtbl.create 1; owner = None; origin = parent.origin; realm_of = parent.cx.Js.id; posted = []; styles = None; fresh = (fun () -> 0); laid_fresh = 0; laid_ins = -1 } in
+            scroll = (0, 0); view = (width, height); want_scroll = None; scroll_moved = false; shown = false; closed = false;
+            workers = Hashtbl.create 1; owner = None; origin = parent.origin; tab = parent.tab; realm_of = parent.cx.Js.id; posted = []; asyncs = []; styles = None; fresh = (fun () -> 0); laid_fresh = 0; laid_ins = -1 } in
   t.geometry <- geometry_of s;
   t.claim_port <- claim_port s;
-  t.storage <- storage_for parent.origin;
+  t.storage <- storage_for t ~kind:"local" local_areas parent.origin;
+  t.session_storage <- storage_for t ~kind:"session" session_areas (parent.tab, parent.origin);
   t.spawn <- Loader.spawn "dom task"; t.sleep <- Thread.delay;
   t.event_stream <- event_stream_for ~mine:(Some parent.origin) ~page:url ~log:parent.log;
   t.set_realm_cx <- set_realm_cx;
@@ -1258,7 +1358,7 @@ let rec spawn_worker owner url code =
     Mutex.protect dom_lock (fun () ->
         Hashtbl.remove owner.workers id;
         if not owner.closed then
-          ignore (eval owner ~name:"worker" (Printf.sprintf "__workerError(%s, %s)" (js_string id) (js_string why)))) in
+          ignore (eval owner ~name:"worker" ~entry:"__workerError" (Printf.sprintf "[%s, %s]" (js_string id) (js_string why)))) in
   ignore (Thread.create (fun () -> Loader.name_thread "web worker";
       let code = if code <> "" then Some code
         else match script_request url with
@@ -1283,8 +1383,8 @@ let rec spawn_worker owner url code =
                                      Option.iter (Hashtbl.replace progresses !next_sid) ah.progress; !next_sid) in
         let cx = Js.create ~js ~dom:(Lazy.force service) () in
         let w = { cx; dom = t; sid; pending = 0; log = owner.log; out = Buffer.create 64; layout = owner.layout;
-                  laid = None; laid_scrolled = None; scroll = (0, 0); view = (0, 0); want_scroll = None; shown = true; closed = false;
-                  workers = Hashtbl.create 1; owner = Some (owner, id); origin = origin url; realm_of = -1; posted = []; styles = None; fresh = (fun () -> 0); laid_fresh = 0; laid_ins = -1 } in
+                  laid = None; laid_scrolled = None; scroll = (0, 0); view = (0, 0); want_scroll = None; scroll_moved = false; shown = true; closed = false;
+                  workers = Hashtbl.create 1; owner = Some (owner, id); origin = origin url; tab = owner.tab; realm_of = -1; posted = []; asyncs = []; styles = None; fresh = (fun () -> 0); laid_fresh = 0; laid_ins = -1 } in
         t.start_worker <- spawn_worker w;
         t.end_worker <- end_worker w;
         t.claim_port <- claim_port w;
@@ -1293,12 +1393,12 @@ let rec spawn_worker owner url code =
             else begin
               ignore (eval w ~name:"url.js" Js_prelude.url_polyfill);
               ignore (eval w ~name:"prelude.js" Js_prelude.source);
-              ignore (eval w ~name:"init" (Printf.sprintf "__initWorker(%s, %d)" (js_string url) sid));
+              ignore (eval w ~name:"init" ~entry:"__initWorker" (Printf.sprintf "[%s, %d]" (js_string url) sid));
               (* (live, for BroadcastChannel and ports, once it has its prelude) *)
               Mutex.protect lock (fun () -> Hashtbl.replace live sid w);
               (match eval w ~name:url code with
                | Some r when not r.ok ->
-                 ignore (eval owner ~name:"worker" (Printf.sprintf "__workerError(%s, %s)" (js_string id)
+                 ignore (eval owner ~name:"worker" ~entry:"__workerError" (Printf.sprintf "[%s, %s]" (js_string id)
                                                       (js_string (List.hd (String.split_on_char '\n' r.value)))))
                | _ -> ());
               Hashtbl.replace owner.workers id (Some w);
@@ -1331,15 +1431,19 @@ and close_later w ~first =
   Loader.spawn "worker close" (fun () -> Mutex.protect dom_lock (fun () -> if not w.closed then (first (); close w)))
 
 (* the page's scripts run; [fetch] gives a script's text by its URL *)
-let run ?progress ?(framed = false) ?parent ?(sandbox = []) ?(around = fun f -> f ()) ?(shown = fun () -> ()) ?(on_session = fun _ -> ())
+let run ?progress ?(framed = false) ?(tab = 0) ?parent ?(agent = fun _ -> None) ?(sandbox = []) ?(around = fun f -> f ()) ?(shown = fun () -> ()) ?(on_session = fun _ -> ())
     ?(scroll_of = fun _ -> (0, 0))
     ?parser ?(parsed = fun () -> ()) ~(log : string -> unit) ~url ~base ~width ~height ~(fetch : string -> string option)
+    ?async_source
     ?(cookies_get = fun _ -> "") ?(cookies_set = fun _ _ -> ()) ~(sheets : unit -> Style.sheet list) (doc : Dom.node) =
   let trace fmt = Printf.ksprintf log fmt in
   let t0 = Unix.gettimeofday () in
   let ran = ref 0 and failed = ref 0 in
   (* the session: made at the first script (none: no jsd, scripts off) *)
   let made = ref None and tried = ref false in
+  (* (the session's runs without [around]: by its own thread, which holds
+     the tree already, an async script's) *)
+  let bare = ref None in
   let setup () =
     if !tried then !made
     else begin
@@ -1369,15 +1473,23 @@ let run ?progress ?(framed = false) ?parent ?(sandbox = []) ?(around = fun f -> 
       let sid = Mutex.protect lock (fun () -> incr next_sid; Hashtbl.replace sessions !next_sid t;
                                      Option.iter (Hashtbl.replace progresses !next_sid) ah.progress; !next_sid) in
       t.sandbox <- sandbox;
-      let shared = match parent with
-        | Some ((ps : session), _) ->
-          (not ps.closed) && ps.cx.Js.id >= 0 && ps.origin = my_origin
-          && (String.starts_with ~prefix:"http://" my_origin || String.starts_with ~prefix:"https://" my_origin)
-        | None -> false in
-      let cx, realm_of, frame_h = match parent with
-        | Some (ps, el) when shared ->
+      let joins (ps : session) =
+        (not ps.closed) && ps.cx.Js.id >= 0 && ps.origin = my_origin
+        && (String.starts_with ~prefix:"http://" my_origin || String.starts_with ~prefix:"https://" my_origin) in
+      let shared = match parent with Some (ps, _) -> joins ps | None -> false in
+      (* a frame whose parent is another origin's: a realm in the runtime of
+         a page of the tab of its own origin, if one runs (the agent of
+         same-origin windows: Gmail's Chat frames, siblings, call each
+         other), its parent's window a proxy still *)
+      let agent = if shared || not framed then None else Option.bind (agent my_origin) (fun a -> if joins a then Some a else None) in
+      let cx, realm_of, frame_h = match parent, agent with
+        | Some (ps, el), _ when shared ->
           (match Js.realm ps.cx with
            | cx -> t.runtime_nodes <- ps.dom.runtime_nodes; (cx, ps.cx.Js.id, Dom_api.handle ps.dom el)
+           | exception _ -> (Js.create ~js ~dom:name (), -1, ""))
+        | _, Some a ->
+          (match Js.realm a.cx with
+           | cx -> t.runtime_nodes <- a.dom.runtime_nodes; trace "scripts: in the agent of %s" a.origin; (cx, -1, "")
            | exception _ -> (Js.create ~js ~dom:name (), -1, ""))
         | _ -> (Js.create ~js ~dom:name (), -1, "") in
       (* while loading: a layout of its own (no picture sizes yet); the
@@ -1447,15 +1559,16 @@ let run ?progress ?(framed = false) ?parent ?(sandbox = []) ?(around = fun f -> 
                                     ((Unix.gettimeofday () -. l0) *. 1000.));
         (page, styles) in
       let s = { cx; dom = t; sid; pending = 0; log; out = Buffer.create 256; layout; laid = None; laid_scrolled = None;
-                scroll = (0, 0); view = (width, height); want_scroll = None; shown = false; closed = false;
-                workers = Hashtbl.create 2; owner = None; origin = my_origin; realm_of; posted = []; styles = Some restyle;
+                scroll = (0, 0); view = (width, height); want_scroll = None; scroll_moved = false; shown = false; closed = false;
+                workers = Hashtbl.create 2; owner = None; origin = my_origin; tab; realm_of; posted = []; asyncs = []; styles = Some restyle;
                 fresh = (fun () -> 0); laid_fresh = 0; laid_ins = -1 } in
       self := Some s;
       Mutex.protect lock (fun () -> Hashtbl.replace live sid s);
       t.start_worker <- spawn_worker s;
       t.end_worker <- end_worker s;
       t.claim_port <- claim_port s;
-      t.storage <- storage_for (origin url);
+      t.storage <- storage_for t ~kind:"local" local_areas (origin url);
+      t.session_storage <- storage_for t ~kind:"session" session_areas (tab, my_origin);
       t.spawn <- Loader.spawn "dom task"; t.sleep <- Thread.delay;
       t.event_stream <- event_stream_for ~mine:(Some my_origin) ~page:url ~log:log;
       t.set_realm_cx <- set_realm_cx;
@@ -1463,8 +1576,15 @@ let run ?progress ?(framed = false) ?parent ?(sandbox = []) ?(around = fun f -> 
       on_session s;
       t.geometry <- geometry_of s;
       (* each run [around]: the tree held, when the page is shown already *)
-      let run_one ~name code =
-        around (fun () -> match eval s ~name code with Some r when not r.ok -> incr failed | _ -> ()) in
+      let run_one ~name ?entry code =
+        around (fun () -> match eval ?entry s ~name code with Some r when not r.ok -> incr failed | _ -> ()) in
+      (* (a realm of another page's runtime, its parent's or its agent's:
+         that page's node objects, one object a node in the agent, as
+         realms made from a script have them) *)
+      (let host = if realm_of >= 0 then realm_of else match agent with Some a -> a.cx.Js.id | None -> -1 in
+       if host >= 0 then
+         run_one ~name:"realm.js" (Printf.sprintf
+           "(() => { const k = __private(\"__sharedObjects\"), w = globalThis[__private(\"__realmGlobal\")](%d);             if (w && w[k]) Object.defineProperty(globalThis, k, { value: w[k], configurable: true, writable: true, enumerable: false }); })()" host));
       run_one ~name:"url.js" Js_prelude.url_polyfill;
       run_one ~name:"prelude.js" Js_prelude.source;
       run_one ~name:"webaudio.js" Js_webaudio.source;
@@ -1472,8 +1592,9 @@ let run ?progress ?(framed = false) ?parent ?(sandbox = []) ?(around = fun f -> 
       (* (a frame's browsing context name: its iframe's name, as the HTML
          Standard creates its navigable; window.name gives it) *)
       let frame_name = match parent with Some (_, el) -> Option.value (Dom.attr el "name") ~default:"" | None -> "" in
-      run_one ~name:"init" (Printf.sprintf "__init(%s, %d, %d, %d, %b, %d, %s, %s)" (quote url) width height sid framed
-                              realm_of (quote frame_h) (js_string frame_name));
+      let agent_cx = match agent with Some a when realm_of < 0 -> a.cx.Js.id | _ -> -1 in
+      run_one ~name:"init" ~entry:"__init" (Printf.sprintf "[%s, %d, %d, %d, %b, %d, %s, %s, %d]" (quote url) width height sid framed
+                              realm_of (quote frame_h) (js_string frame_name) agent_cx);
       (* a developer's probe (ARIADNE_DEBUG): /disk/ariadne-probe.js, run
          before the page's scripts (it may wrap the APIs they use) *)
       (if Sys.getenv_opt "ARIADNE_DEBUG" <> None then
@@ -1481,6 +1602,7 @@ let run ?progress ?(framed = false) ?parent ?(sandbox = []) ?(around = fun f -> 
          | probe -> log "probe: /disk/ariadne-probe.js"; run_one ~name:"probe" probe
          | exception Sys_error _ -> ());
       made := Some (s, run_one);
+      bare := Some (s, fun ~name ?entry code -> match eval ?entry s ~name code with Some r when not r.ok -> incr failed | _ -> ());
       !made
     end in
   let deferred sc = Dom.attr sc "defer" <> None && Dom.attr sc "async" = None
@@ -1499,30 +1621,69 @@ let run ?progress ?(framed = false) ?parent ?(sandbox = []) ?(around = fun f -> 
     !found in
   let still_active (p : Treebuilder.p) = match Hashtbl.find_opt Treebuilder.active doc.id with Some q -> q == p | None -> false in
   let aborted () = match parser with Some (p : Treebuilder.p) -> p.aborted | None -> false in
-  let execute ((s : session), run_one) sc =
+  (* the iframes the parser inserted, their document the initial
+     about:blank: their load event, which the HTML Standard fires at their
+     insertion ("process the iframe attributes", initialInsertion), before
+     the parser's next script runs or its end; the window's for those
+     documents not fired again (mynos-3a9g.58) *)
+  let parsed_iframes ((s : session), (run_one : name:string -> ?entry:string -> string -> unit)) =
+    match s.dom.parsed_iframes with
+    | [] -> ()
+    | l ->
+      s.dom.parsed_iframes <- [];
+      List.iter (fun (n : Dom.node) ->
+          let rec root (x : Dom.node) = match x.parent with Some p -> root p | None -> x in
+          if Dom_api.iframe_blank n && root n == doc then begin
+            Dom_api.iframe_loaded n.Dom.id;
+            run_one ~name:"load" ~entry:"__event"
+              (Printf.sprintf "[%S, %S, %S, \"load\", 0, 0]" (Dom_api.handle s.dom n) (Dom_api.type_tag n) (Dom_api.node_name n))
+          end) (List.rev l) in
+  let execute ?source ((s : session), (run_one : name:string -> ?entry:string -> string -> unit) as sess) sc =
+    parsed_iframes sess;
     incr count;
     let hd = js_string (Dom_api.handle s.dom sc) in
     if script_kind sc = `Module then begin
       incr ran;
       let u = match src_of sc with Some src -> js_string (Url.resolve base src) | None -> "null" in
-      run_one ~name:"module" (Printf.sprintf "__runModuleScript(%s, %s)" hd u)
+      run_one ~name:"module" ~entry:"__runModuleScript" (Printf.sprintf "[%s, %s]" hd u)
     end else
     let code, name, ext = match src_of sc with
-      | Some src -> let u = Url.resolve base src in (fetch u, u, true)
+      | Some src -> let u = Url.resolve base src in ((match source with Some f -> f () | None -> fetch u), u, true)
       | None -> (Some (Dom.text_content sc), Printf.sprintf "%s#script%d" url !count, false) in
     match code with
     | Some code ->
       incr ran;
-      run_one ~name:"begin" (Printf.sprintf "__beginScript(%s)" hd);
+      run_one ~name:"begin" ~entry:"__beginScript" (Printf.sprintf "[%s]" hd);
       if ext then s.dom.ignore_writes <- s.dom.ignore_writes + 1;
       (* (the checkpoint's observers may have opened the document: the
          parser aborted, its script not run) *)
       if not (aborted ()) then run_one ~name code;
       if ext then s.dom.ignore_writes <- max 0 (s.dom.ignore_writes - 1);
-      run_one ~name:"end" (Printf.sprintf "__endScript(%s, %s)" hd (if ext then "\"load\"" else "null"))
+      run_one ~name:"end" ~entry:"__endScript" (Printf.sprintf "[%s, %s]" hd (if ext then "\"load\"" else "null"))
     | None ->
       trace "script %s: not fetched" name;
-      run_one ~name:"end" (Printf.sprintf "__endScript(%s, \"error\")" hd) in
+      run_one ~name:"end" ~entry:"__endScript" (Printf.sprintf "[%s, \"error\"]" hd) in
+  (* a script's src: whether its fetch is in, its text (Ariadne's fetch
+     ahead; else fetched when asked) *)
+  let source_of u = match async_source with
+    | Some f -> f u
+    | None -> ((fun () -> true), (fun () -> fetch u)) in
+  (* the parser's async scripts so far (the HTML Standard's "list of
+     scripts that will execute as soon as possible"), not run yet: a
+     classic one's fetch started when the parser met it *)
+  let soon : (Dom.node * (unit -> bool) * (unit -> string option) option) list ref = ref [] in
+  let run_ready sess =
+    let come, rest = List.partition (fun (_, ready, _) -> ready ()) !soon in
+    soon := rest;
+    List.iter (fun (sc, _, text) -> execute ?source:text sess sc) come in
+  (* a script the parse or the defer list waits for: meanwhile, each async
+     one whose fetch is in runs (an async script before a slow defer one) *)
+  let wait_then sess ready f =
+    while not (ready ()) do run_ready sess; Thread.delay 0.01 done;
+    f () in
+  let add_async sc = match script_kind sc, src_of sc with
+    | `Classic, Some src -> let ready, text = source_of (Url.resolve base src) in soon := !soon @ [ (sc, ready, Some text) ]
+    | _ -> soon := !soon @ [ (sc, (fun () -> true), None) ] in
   (match parser with
    | Some (p : Treebuilder.p) ->
      (* the HTML Standard's parser and its scripts (13.2.6.4.8): the parse
@@ -1533,7 +1694,7 @@ let run ?progress ?(framed = false) ?parent ?(sandbox = []) ?(around = fun f -> 
         is shown before the first script out of the head (the head's ran
         first, as nothing is painted before them in browsers) *)
      Hashtbl.replace Treebuilder.active doc.id p;
-     let asyncs = ref [] and defers = ref [] in
+     let defers = ref [] in
      let rec drive () =
        let r = ref Treebuilder.Finished in
        around (fun () -> r := Treebuilder.pump ~budget:4000 p);
@@ -1546,9 +1707,9 @@ let run ?progress ?(framed = false) ?parent ?(sandbox = []) ?(around = fun f -> 
             match setup () with
             | Some (s, run_one) ->
               if kind = `Importmap then
-                run_one ~name:"importmap" (Printf.sprintf "__importMapScript(%s)" (js_string (Dom_api.handle s.dom sc)))
-              else if Dom.attr sc "async" <> None then asyncs := sc :: !asyncs
-              else defers := sc :: !defers
+                run_one ~name:"importmap" ~entry:"__importMapScript" (Printf.sprintf "[%s]" (js_string (Dom_api.handle s.dom sc)))
+              else if Dom.attr sc "async" <> None then add_async sc
+              else defers := (sc, (fun () -> true), None) :: !defers
             | None -> ()
           else if kind = `Classic then
             match setup () with
@@ -1558,8 +1719,10 @@ let run ?progress ?(framed = false) ?parent ?(sandbox = []) ?(around = fun f -> 
               p.nesting <- p.nesting + 1;
               (match src_of sc with
                | None -> if not (in_head sc) then shown (); execute sess sc
-               | Some _ when Dom.attr sc "async" <> None -> asyncs := sc :: !asyncs
-               | Some _ when Dom.attr sc "defer" <> None -> defers := sc :: !defers
+               | Some _ when Dom.attr sc "async" <> None -> add_async sc
+               | Some src when Dom.attr sc "defer" <> None ->
+                 let ready, text = source_of (Url.resolve base src) in
+                 defers := (sc, ready, Some text) :: !defers
                | Some _ -> p.pending_script <- Some sc);
               p.nesting <- p.nesting - 1;
               Treebuilder.restore_insertion p;
@@ -1572,7 +1735,11 @@ let run ?progress ?(framed = false) ?parent ?(sandbox = []) ?(around = fun f -> 
                 Treebuilder.save_insertion p;
                 Tokenizer.set_insertion p.tok (Some (Tokenizer.pos p.tok));
                 p.nesting <- p.nesting + 1;
-                execute sess ps;
+                (match src_of ps with
+                 | Some src ->
+                   let ready, text = source_of (Url.resolve base src) in
+                   wait_then sess ready (fun () -> execute ~source:text sess ps)
+                 | None -> execute sess ps);
                 p.nesting <- p.nesting - 1;
                 Treebuilder.restore_insertion p
               done
@@ -1585,15 +1752,34 @@ let run ?progress ?(framed = false) ?parent ?(sandbox = []) ?(around = fun f -> 
      if !made = None && has_media () then ignore (setup ());
      (match !made with
       | Some ((_, run_one) as sess) ->
-        run_one ~name:"parsed" "__parseEnded()";
-        List.iter (execute sess) (List.rev !asyncs); List.iter (execute sess) (List.rev !defers)
+        parsed_iframes sess;
+        run_one ~name:"parsed" ~entry:"__parseEnded" "[]";
+        (* the async ones: run as soon as each is fetched, while the page
+           renders (the HTML Standard's "list of scripts that will execute
+           as soon as possible"), by its thread; the window posts each once
+           its fetch is in (Ariadne's async_tick), the load event after
+           them all. A module's fetches its loader's *)
+        (* the defer ones, in order, each once fetched (async ones meanwhile) *)
+        List.iter (fun (sc, ready, text) -> wait_then sess ready (fun () -> execute ?source:text sess sc)) (List.rev !defers);
+        run_ready sess;
+        (* (a render-blocking one, blocking=render: run before the page
+           renders, as every async one was) *)
+        let blocks (sc, _, _) =
+          List.mem "render" (String.split_on_char ' ' (String.lowercase_ascii (Option.value (Dom.attr sc "blocking") ~default:""))) in
+        let blocking, rest = List.partition blocks !soon in
+        soon := rest;
+        List.iter (fun (sc, ready, text) -> wait_then sess ready (fun () -> execute ?source:text sess sc)) blocking;
+        let s, _ = sess in
+        let bare_sess = Option.get !bare in
+        s.asyncs <- List.map (fun (sc, ready, text) -> (ready, fun () -> execute ?source:text bare_sess sc)) !soon;
+        soon := []
       | None -> ())
    | None ->
      let scripts = ref [] in
      Dom.iter (fun n -> if Dom.is_html n "script" && is_js n then scripts := n :: !scripts) doc;
      let scripts = List.rev !scripts in
      if scripts = [] && has_media () then
-       (match setup () with Some (_, run_one) -> run_one ~name:"parsed" "__parseEnded()" | None -> ())
+       (match setup () with Some (_, run_one) -> run_one ~name:"parsed" ~entry:"__parseEnded" "[]" | None -> ())
      else if scripts <> [] then
        match setup () with
        | Some sess ->
@@ -1616,11 +1802,11 @@ let run ?progress ?(framed = false) ?parent ?(sandbox = []) ?(around = fun f -> 
   match !made with
   | None -> None
   | Some (s, run_one) ->
-      run_one ~name:"after" "__afterScripts()";
+      run_one ~name:"after" ~entry:"__afterScripts" (Printf.sprintf "[%d]" (List.length s.asyncs));
       (* the timers (and the scripts scripts added): the window's, once the
          page is shown, as browsers do: not before showing it *)
       let pending = ref None in
-      around (fun () -> pending := eval s ~name:"timers" "__pendingTimers()");
+      around (fun () -> pending := eval s ~name:"timers" ~entry:"__pendingTimers" "[]");
       (match !pending with
        | Some r when r.ok -> s.pending <- Option.value (int_of_string_opt r.value) ~default:0
        | _ -> ());

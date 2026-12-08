@@ -1626,7 +1626,10 @@ int mse_call(int owner, int group, const char * op, const struct wa_args * a, st
   o->error = NULL;
   if (!strcmp(op, "forget")) {
     for (i = 0; i < MAX_MS; i++)
-      if (sources[i] && sources[i]->owner == owner && sources[i]->group == group && !sources[i]->playing) ms_free(sources[i]);
+      if (sources[i] && sources[i]->owner == owner && sources[i]->group == group) {
+        if (!sources[i]->playing) ms_free(sources[i]);
+        else sources[i]->owner = -1;            /* (freed when its session ends, as msFree's) */
+      }
     return 0;
   }
   if (!strcmp(op, "msNew")) {

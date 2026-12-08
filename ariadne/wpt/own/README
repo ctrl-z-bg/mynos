@@ -12,3 +12,62 @@ eventsource/   EventSource (the HTML Standard's server-sent events): a
 
 style-load/    a style sheet's load event (<style>, <link>): its element's
                own changes give one, the CSSOM's insertRule, deleteRule none
+
+inline-style/  an element's inline style (CSSOM): its attribute and its
+               declaration block agree whoever writes, frames' scripts
+               too; what observers and custom elements are told
+
+windowproxy/   a cross-origin window (the HTML Standard's WindowProxy and
+               Location): its child navigables by index and by target
+               name, its own keys, length, parent and top; a sibling
+               frame's messages, their source and origin; the ports and
+               buffers two frames of one origin send it
+
+document-domain/
+               document.domain in an origin-keyed agent cluster: the
+               getter, the setter's checks (a SecurityError) and its no
+               effect; window.originAgentCluster
+
+history/       History's and Location's members act on the object they
+               are called on (another realm's methods, an about:blank
+               frame's, on this window's history: YouTube's Shorts)
+
+iframe-load/   an iframe's load event for its initial about:blank: at
+               its insertion (a script's, the parser's: before its next
+               script), once; its contentWindow reached, no other; a src
+               set later, about:blank too, one load (mynos-3a9g.58); a form
+               sent into an iframe with no src, by its name
+
+transformed-replaced/
+               a transformed img or canvas (an atomic inline): its
+               getBoundingClientRect and hit box where the transform
+               puts them, its offsetWidth as laid out (mynos-3a9g.76)
+
+stacking/      the painting order (CSS 2.1 Appendix E, step 8): positioned
+               boxes of z-index auto and 0 in one layer, in tree order,
+               whatever their depth in positioned ones; z-index 1 above
+               (elementFromPoint; a YouTube Short's thumbnail over its
+               video, mynos-9d95)
+
+scroll-snap/   CSS Scroll Snap in a scroll container: scripts' scrolls, a new
+               layout (with its scroll event), scroll-padding and
+               scroll-margin; smooth scrolls, scrollend (YouTube's Shorts,
+               mynos-3a9g.113)
+
+video-size/    a video's own size, known and forgotten: its containers, what
+               follows it and what is beside it laid out again
+               (mynos-3a9g.127)
+
+fixed-scrolled/
+               a page scrolled far down: the animations in its fixed and
+               sticky boxes run, their lazy pictures load (Bluesky's
+               picture viewer, mynos-o914)
+
+resize-observer/
+               ResizeObserver: an element whose size comes after
+               observe() (Gmail's docked windows, mynos-3a9g.122), the
+               content box with percentage paddings, the callbacks' order
+
+messages/      postMessage's data in another context (a worker, a frame, a
+               port): typed arrays, Map, Set, dates, cycles, what cannot be
+               cloned, ports and buffers transferred (mynos-3a9g.125)

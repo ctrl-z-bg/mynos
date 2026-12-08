@@ -6,11 +6,14 @@ type _ request =
   | Eval : int * string * string -> (bool * string * string) request
   | Destroy : int -> unit request
   | Realm : int -> int request
+  | Call : int * string * string -> (bool * string * string) request
+  | Sweep : unit request
 
 let context_f = Wire.(field "context" int)
 let dom_f = Wire.(field "dom" string)
 let eval_args = Wire.(triple (field "context" int) (field "code" string) (field "name" string))
 let eval_reply = Wire.(triple (field "ok" bool) (field "value" string) (field "console" string))
+let call_args = Wire.(triple (field "context" int) (field "entry" string) (field "args" string))
 
 module Protocol = struct
   let id = "js/1"
@@ -30,7 +33,15 @@ module Protocol = struct
       request 3 "realm"
         "A context in another's runtime (a realm of the same agent: a same-origin frame's, for Ariadne): \
          their objects pass between them (__realmGlobal(id), in each). Its number."
-        context_f context_f ]
+        context_f context_f;
+      request 4 "call"
+        "Call the context's entry (its global's property of the private name entry, __private's: one no \
+         script of a page sees) with the arguments the array literal args makes; replied as eval."
+        call_args eval_reply;
+      request 5 "sweep"
+        "Free the contexts of programs that have ended, and their media at mediad, now (jsd's own main \
+         thread asks it once it sees one gone; any request does it at most once a second)."
+        Wire.unit Wire.unit ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -42,6 +53,8 @@ module Protocol = struct
     | Eval (c, code, name) -> case 1; Wire.write w eval_args (c, code, name)
     | Destroy c -> case 2; Wire.write w context_f c
     | Realm c -> case 3; Wire.write w context_f c
+    | Call (c, e, a) -> case 4; Wire.write w call_args (c, e, a)
+    | Sweep -> case 5; Wire.write w Wire.unit ()
 
   let read_request r =
     match Wire.read r Wire.int with
@@ -49,6 +62,8 @@ module Protocol = struct
     | 1 -> let c, code, name = Wire.read r eval_args in Request (Eval (c, code, name))
     | 2 -> Request (Destroy (Wire.read r context_f))
     | 3 -> Request (Realm (Wire.read r context_f))
+    | 4 -> let c, e, a = Wire.read r call_args in Request (Call (c, e, a))
+    | 5 -> Wire.read r Wire.unit; Request Sweep
     | n -> raise (Wire.Error (Printf.sprintf "js: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -56,6 +71,8 @@ module Protocol = struct
     | Eval _ -> eval_reply
     | Destroy _ -> Wire.unit
     | Realm _ -> context_f
+    | Call _ -> eval_reply
+    | Sweep -> Wire.unit
 end
 
 module I = Ipc.Make (Protocol)
@@ -77,6 +94,10 @@ let realm c = { js = c.js; id = call c.js (Realm c.id) }
 
 let eval ?(name = "") c code =
   let ok, value, console = call c.js (Eval (c.id, code, name)) in
+  { ok; value; console }
+
+let run c entry args =
+  let ok, value, console = call c.js (Call (c.id, entry, args)) in
   { ok; value; console }
 
 let destroy c = try call c.js (Destroy c.id) with Ipc.Remote_error _ -> ()

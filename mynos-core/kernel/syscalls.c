@@ -128,28 +128,34 @@ long _mynos_syscall_ramdisk(uint32_t what) {
    zeroed, mapped into the caller, for a device that reads and writes
    memory by itself (virtio's queues and buffers): their address, and in
    *phys their physical address, which the driver gives the device.
+   MYNOS_DMA_UNCACHED in npages: mapped non-cacheable (a device that does
+   not see the processor's caches and shares structures with it, written
+   by both: a Pi's VideoCore); elsewhere than on AArch64, as usual.
    Drivers only (the io privilege). The process's mapping is the pages'
    only reference: they are freed when it ends. */
 long _mynos_syscall_dmaAlloc(uint32_t npages, paddr_t * phys) {
   paddr_t p;
   void * a;
+  int uncached = (npages & MYNOS_DMA_UNCACHED) != 0;
+  npages &= ~(uint32_t)MYNOS_DMA_UNCACHED;
   if (!(processTable[currProcess]->privileges & MYNOS_PRIV_IO))
     return MYNOS_ERR_DENY;
   if (npages == 0 || npages > 4096 || !__mem_userArea(phys, sizeof *phys))
     return MYNOS_ERR_INVALID;
-  a = __OS_allocDma(npages, &p);
+  a = __OS_allocDma(npages, &p, uncached);
   if (a == NULL) return MYNOS_ERR_FULL;
   if (copy_to_user(phys, &p, sizeof p) < 0) return MYNOS_ERR_INVALID;
   return (long)a;
 }
 
 /* processInfo (27): a process's privileges, with MYNOS_PROC_ALIVE while
-   it runs; MYNOS_ERR_INVALID if there is no such pid (it ended and was
+   it runs (and MYNOS_PROC_STOPPED if it is stopped: signal, 46); MYNOS_ERR_INVALID if there is no such pid (it ended and was
    collected, or never was) */
 int _mynos_syscall_processInfo(pid_t pid) {
   process_descriptor_t * p = proc(pid);
   if (p == NULL) return MYNOS_ERR_INVALID;
-  return (int)(p->privileges & 0xFF) | (p->isAlive ? MYNOS_PROC_ALIVE : 0);
+  return (int)(p->privileges & 0xFF) | (p->isAlive ? MYNOS_PROC_ALIVE : 0) |
+    (p->isAlive && p->stopped ? MYNOS_PROC_STOPPED : 0);
 }
 
 /* log (31): write a message of a program to the kernel log (the log port,

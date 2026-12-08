@@ -45,7 +45,8 @@
 #   tests/sound/ringtest             a stream through a ring shared with soundd
 #   tests/stress/stress, ramdisk.dsk kernel stress test
 #   tests/pkgnative/pkghello         the native package of pkg's tests
-#                                    (tmp/packages: index-2.json, native/;
+#                                    (tmp/packages: index-1.0.json, its
+#                                    generation's, native/;
 #                                    its URL through two of net-peer.py's
 #                                    redirects, as GitHub's assets answer)
 #   tests/libs/ramdisk.dsk           Str, Num and the calls they need, on tmpfs
@@ -56,6 +57,7 @@
 #   orpheus/orpheus.byte             Orpheus, the media player (doc/decisions/media.md): the package orpheus
 #   log/log.byte                     the kernel's log
 #   play/play.byte                   sound: media files, tones (mediad, soundd)
+#   record/record.byte               the microphone into a WAV file (soundd)
 #   services/media/mediad            media: MP3, Vorbis, Opus, FLAC, AAC, WAV
 #   screenshot/screenshot.byte       the graphical session's screen into a PNG
 #   vncd/vncd.byte                   the screen over VNC (RFB), for ssh -L
@@ -82,8 +84,8 @@ make -C tests/smp
 make -C tests/stdio
 make -C tests/sound
 make -C tests/stress
-make -C tests/pkgnative
 make -C mynos-lib/ocaml
+make -C tests/pkgnative           # (pkg98.byte needs mynos.cma)
 (cd tests/mynos-ocaml && ocamlc -use-prims ../../mynos-runtime/primitives \
    -I ../../mynos-lib/ocaml mynos.cma -o mynos_test.byte mynos_test.ml)
 (cd tests/console && ocamlc -o echo.byte echo.ml)
@@ -101,6 +103,8 @@ make -C tests/spawn
    -I ../../mynos-lib/ocaml mynos.cma -o cliptest.byte cliptest.ml)
 (cd tests/ipc && ocamlc -use-prims ../../mynos-runtime/primitives \
    -I ../../mynos-lib/ocaml mynos.cma -o ipctest.byte ipctest.ml)
+(cd tests/ipc && ocamlc -use-prims ../../mynos-runtime/primitives \
+   -I ../../mynos-lib/ocaml mynos.cma -o late.byte late.ml)
 (cd tests/ipc && ocamlc -use-prims ../../mynos-runtime/primitives \
    -I ../../mynos-lib/ocaml mynos.cma -o wintest.byte wintest.ml)
 (cd tests/ipc && ocamlc -use-prims ../../mynos-runtime/primitives \
@@ -140,11 +144,13 @@ make -C trace
 make -C fetch
 make -C log
 make -C play
+make -C record
 make -C screenshot
 make -C vncd
 make -C services/llm
 make -C services/approvals
 make -C services/telegram
+make -C services/time
 make -C services/agentd
 make -C services/board
 make -C llm
@@ -159,20 +165,23 @@ make -C services/js
 make -C services/sd
 make -C services/usb
 make -C services/wifi
+make -C services/vc
 make -C gui
 make -C graphics
 make -C tests/net
 make -C shell
-# (Ariadne: 64-bit only, for now: its colours and hashes need more than
-# the 31 bits of an OCaml int on the i386; mynos-67if)
-if [ "$(ocamlc -config-var word_size)" = 64 ]; then
+# (Ariadne on every processor: its 32-bit colours and words in the
+# representation of the word size of the compiler, ariadne/argb.mli;
+# mynos-67if)
 make -C ariadne
 make -C tests/ariadne
-fi
 make -C orpheus
 make -C pkg
 make -C system
 tools/build-examples.sh
 tools/pkg-build.sh tmp/packages
-NATIVE_URL=redirect2/native/ tools/pkg-build-native.sh tmp/packages tests/pkgnative/package
+NATIVE_URL=redirect2/native/ tools/pkg-build-native.sh tmp/packages tests/pkgnative/package tests/pkgnative/service tests/pkgnative/user tests/pkgnative/newer tests/pkgnative/older
+mkdir -p tmp/packages/98
+PKG_GENERATION=98.0 tools/pkg-build-native.sh tmp/packages/98 tests/pkgnative/upgraded
+cp tests/pkgnative/pkg98.byte tmp/packages/98/
 '

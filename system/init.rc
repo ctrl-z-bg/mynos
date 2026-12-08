@@ -39,6 +39,10 @@ respawn fontd
 # media (mediad: MP3, Vorbis, Opus, FLAC, AAC, WAV for play and Ariadne;
 # doc/decisions/media.md): last, so that the other programs keep their pids
 start mediad
+# a Raspberry Pi's VideoCore (vchiqd: VCHIQ, for its H.264 decoder; stage 1
+# the handshake, logged; mynos-rjgz): last, so that the other programs keep
+# their pids; elsewhere it ends at once
+driver vchiqd
 # confirmations (approvalsd: what agents ask before they change things,
 # answered with approve, the Approvals window, from another machine;
 # doc/decisions/agents.md): last, so that the other programs keep their pids
@@ -46,3 +50,7 @@ start approvalsd.byte
 # the Telegram bot (telegramd: the agents' questions on a phone, if
 # /disk/telegram.env holds a token; else it ends at once): last
 start telegramd.byte
+# the time from the network (timed: NTP, /disk/ntp; doc/decisions/timed.md):
+# a driver, as it sets the clock; last, so that the other programs keep
+# their pids
+driver timed.byte

@@ -606,6 +606,66 @@ exists, as of 2026-12-02:
 4. A short report with each path's cost and gain, for the owner to
    choose from.
 
+**As found (2026-12-04):**
+
+- **virtio-media:** QEMU's master (11.2.0-rc3) has `vhost-user-media-pci`
+  and the shared memory it needs; rust-vmm's `vhost-device-media` is in
+  its main branch (its `v4l2-proxy` back end hands a host's V4L2 device
+  to the guest: on a Pi host, `bcm2835-codec-decode`). It serves MyNOS
+  as a virtual machine only (the host decodes), not a native Pi; the
+  owner waits for a QEMU with it in Ubuntu's packages.
+- **The Pi 4 and 400, natively: the owner's choice.** The Pi's hardware
+  decodes H.264 and HEVC only, not VP9 or AV1: YouTube must be offered
+  H.264 for it to help. The driver, `vchiqd` (services/vc), in stages:
+  1. **VCHIQ's handshake (done):** its slots in DMA memory below the
+     VideoCore's 1 GB window (bus address 0xC0000000 + physical), slot
+     zero as Linux's (`vchiq_core.c`, the layout byte for byte), the
+     firmware given them (the mailbox's VCHIQ_INIT, tag 0x48010), its
+     side waited for, a CONNECT sent (the doorbell, BELL2) and its
+     CONNECT received. On a Pi 400: connected. The slots stay the
+     firmware's: `vchiqd` never ends once it gave them.
+  2. **the firmware's `mmal` service opened (done):** VCHIQ's OPEN
+     (fourcc `mmal`, versions 15 and 10), its OPENACK; then MMAL's
+     GET_VERSION as a DATA message between the two ports. A slot of the
+     firmware's goes back to it once read (its recycle queue and event),
+     one of ours is taken once given back. On a Pi 400: the service
+     opened, MMAL 16.1 answered;
+  3. MMAL's `ril.video_decode`: 3a and 3b done (the component created,
+     its two ports read, its input set to H.264 and its output to I420,
+     the component and both ports enabled: every status 0 on a Pi 400);
+     3c done: the buffers through VCHIQ's bulk transfers (page lists;
+     at most 4 outstanding each way, the firmware's queue; every length a
+     whole number of words, or the firmware aborts it), three output
+     buffers (one, as recommended, stalled the decoder on B-frames). On a
+     Pi 400: a 1280x720 High-profile stream with B-frames, all 60
+     pictures. They match ffmpeg's within 1 (the chroma rounds by 1 in
+     about 0.1% of its bytes): a test compares within 1, not checksums;
+  4. a decoder service (`decode/1`) mediad uses for H.264 when there is
+     one (done: on a Pi 400, mediatool and
+     Orpheus decode H.264 through it, 2026-12-05): vchiqd's, one session at a
+     time (a second is told the decoder is busy: openh264 for it), up to
+     1920x1088. mediad's vcodec.c opens it with the container's size,
+     shares a ring of 4 picture slots (the message after the request,
+     MYNOS_IPC_SHARED), sends its packets as Annex B (as for openh264) and
+     takes the pictures in display order: a slot is mediad's until its next
+     request. A thread of vchiqd's keeps the firmware fed between
+     requests: packets wait in a queue for an input buffer (a packet larger
+     than one in several, the last marked the frame's end), a picture goes
+     into a free slot and its buffer straight back to the decoder. A seek
+     is the ports disabled and enabled again; the session's end, the
+     component destroyed. The buffers are allocated once, for 1920x1088
+     (no dmaFree), and kept. vchiqd gone mid-stream: openh264 from the next
+     key frame; MEDIA_HW=0: openh264 always. mediatool decodes through it
+     too (on a Pi: the hardware's speed); mediad's log says whose decoder
+     it was;
+  5. Ariadne offering YouTube H.264 on a Pi with the decoder.
+  The slots and the page lists are DMA memory mapped uncached
+  (`MYNOS_DMA_UNCACHED`, dmaAlloc's option; AArch64's only, x86's DMA
+  being coherent): both sides write the same cache lines, and a cached
+  line written back could put the firmware's older values back. The
+  pictures' buffers stay cached, kept right by hand (cleaned before the
+  firmware reads, invalidated before we do).
+
 ### 12. Orpheus: the media player (the owner's, 2026-12-03)
 
 MyNOS's media player, for the files on its disks: music first, and the
@@ -1246,8 +1306,8 @@ decoding thread, the conversion to a 1280x720 window:
 ## Not now
 
 - WebRTC: `getUserMedia`, the camera and microphone, peer connections.
-- `MediaRecorder`, and recording from the microphone. soundd plays, it
-  does not record.
+- `MediaRecorder`. (soundd records since 2026-12-07, `sound.md`'s 8: the
+  command `record`; no page can yet, mynos-3a9g.116.)
 - Picture-in-picture.
 - Surround sound: more than two channels are mixed down to stereo.
 

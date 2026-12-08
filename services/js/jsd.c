@@ -57,9 +57,17 @@ struct dentry { char * key; unsigned int klen; char * val; unsigned int vlen; };
 struct rtstate {
   long deadline;                         /* ms, while running */
   struct context * running;
+  /* what a freed context's functions find in its place (a page keeps a
+     removed frame's): this runtime, no page, no number; not its entry in
+     ctxs[], another page's by then */
+  struct context * gone;
   int users;
   struct dentry * dcache;                /* DCACHE entries, or NULL */
   int dcache_n;
+  /* __private's names: one private symbol a name, the same in every
+     context of the runtime (a page's realms pass objects between them) */
+  struct pname { char * name; JSValue sym; } * pnames;
+  int pnames_n, pnames_cap;
 };
 
 struct context {
@@ -113,8 +121,8 @@ static long long now_us(void)
    again (Google's ads on radio24: 5600 walks, 19 s in one timer;
    mynos-3a9g.81) ---- */
 static const char * const reads[] = {
-  "body", "documentElement", "head", "ownerDocument", "parent", "children", "next", "prev",
-  "computed", "box", "viewport", "pageHeight", "offsetParent", "getAttr", "getAttrNS", "attrNames",
+  "body", "documentElement", "head", "ownerDocument", "parent", "root", "children", "next", "prev",
+  "computed", "box", "boxes", "viewport", "pageHeight", "offsetParent", "getAttr", "getAttrNS", "attrNames",
   "query", "queryAll", "closest", "matches", "byTag", "byClass", "byId", "shadowRootOf",
   "domVersion", "cssParseDecls", "cssParseValue", "cssParseSheet", "cssParseRule", "cssMediaList", NULL
 };
@@ -338,16 +346,33 @@ static JSValue console_print(JSContext * cx, JSValueConst this, int argc, JSValu
    since the last one, less what the DOM's calls waited, goes to the
    function running (self) and to each one on the stack (inclusive);
    the runs by kind (their label: timers, loads, a script's URL...) with
-   their DOM calls. Every 10 s the most of each, in the kernel's log ---- */
+   their DOM calls and the collector's runs (its time is no function's:
+   it runs at whatever allocation passes its threshold). Every 10 s the
+   most of each, in the kernel's log ---- */
 #define PROF_FUNCS 4096
 #define PROF_KINDS 32
 #define PROF_DEPTH 48
 struct pfunc { void * key; char name[120]; long long self_us, incl_us; long samples; };
 static struct pfunc * pfuncs;
 static int prof_on = 0;
-static long long prof_last, prof_dom_last, prof_told;
-struct pkind { char label[48]; long runs, dom_calls, cached; long long us, dom_us; };
+static long long prof_last, prof_dom_last, prof_gc_last, prof_told;
+struct pkind { char label[48]; long runs, dom_calls, cached, gc_runs; long long us, dom_us, gc_us; };
 static struct pkind pkinds[PROF_KINDS];
+/* the DOM's calls by operation and by where (the three script frames
+   under the call: function, its line now), remembered ones too */
+#define PROF_SITES 2048
+struct psite { unsigned long h; char op[24]; char where[232]; long calls, cached; long long us; };
+static struct psite * psites;
+
+/* the collector's time so far in this runtime, in us (and its runs) */
+static long long gc_us_of(JSRuntime * rt, long * runs)
+{
+  uint64_t ns;
+  long r;
+  JS_GetGCStats(rt, &r, &ns);
+  if (runs) *runs = r;
+  return (long long)(ns / 1000);
+}
 
 static struct pfunc * prof_func(JSContext * cx, void * key, JSAtom name, JSAtom file, int line)
 {
@@ -369,15 +394,74 @@ static struct pfunc * prof_func(JSContext * cx, void * key, JSAtom name, JSAtom 
   return NULL;
 }
 
+/* a DOM call (op, n bytes) from here: its entry (NULL: the table full) */
+static struct psite * prof_site(JSContext * cx, const char * op, size_t n)
+{
+  void * keys[3];
+  JSAtom names[3], files[3];
+  int lines[3], at[3], k, i, j;
+  unsigned long h = 5381;
+  if (!psites) return NULL;
+  for (i = 0; i < (int)n; i++) h = h * 33 + (unsigned char)op[i];
+  k = JS_StackFunctions(cx, keys, names, files, lines, 3);
+  JS_StackPcLines(cx, at, k);
+  for (i = 0; i < k; i++) h = (h * 33 + (unsigned long)keys[i]) * 33 + (unsigned long)at[i];
+  if (!h) h = 1;
+  for (j = 0, i = (int)(h & (PROF_SITES - 1)); j < PROF_SITES; j++, i = (i + 1) & (PROF_SITES - 1)) {
+    struct psite * p = &psites[i];
+    if (p->h == h) return p;
+    if (!p->h) {
+      int o = 0, f;
+      p->h = h;
+      snprintf(p->op, sizeof p->op, "%.*s", (int)n, op);
+      for (f = 0; f < k && o < (int)sizeof p->where - 1; f++) {
+        const char * nm = names[f] != JS_ATOM_NULL ? JS_AtomToCString(cx, names[f]) : NULL;
+        const char * fl = files[f] != JS_ATOM_NULL ? JS_AtomToCString(cx, files[f]) : NULL;
+        const char * fb = fl ? strrchr(fl, '/') : NULL;
+        o += snprintf(p->where + o, sizeof p->where - o, "%s%s %s:%d@%d", f ? " < " : "", nm && *nm ? nm : "(anon)",
+                      fb ? fb + 1 : (fl ? fl : "?"), lines[f], at[f]);
+        if (nm) JS_FreeCString(cx, nm);
+        if (fl) JS_FreeCString(cx, fl);
+      }
+      return p;
+    }
+  }
+  return NULL;
+}
+
+static int site_by_calls(const void * a, const void * b)
+{
+  const struct psite * x = a, * y = b;
+  return (y->calls + y->cached > x->calls + x->cached) - (y->calls + y->cached < x->calls + x->cached);
+}
+
 static void prof_sample(JSContext * cx)
 {
   void * keys[PROF_DEPTH];
   JSAtom names[PROF_DEPTH], files[PROF_DEPTH];
   int lines[PROF_DEPTH], n, i, k;
-  long long t = now_us(), d = (t - prof_last) - (dom_us - prof_dom_last);
-  prof_last = t; prof_dom_last = dom_us;
+  long long t = now_us(), gc = gc_us_of(JS_GetRuntime(cx), NULL);
+  long long d = (t - prof_last) - (dom_us - prof_dom_last) - (gc - prof_gc_last);
+  prof_last = t; prof_dom_last = dom_us; prof_gc_last = gc;
   if (d <= 0) return;
   n = JS_StackFunctions(cx, keys, names, files, lines, PROF_DEPTH);
+  /* a sample this long: some native work with no interrupt meanwhile (a
+     compile, a big regular expression or JSON text...): its stack told */
+  if (d > 100000) {
+    char line[400];
+    int o = 0, at[PROF_DEPTH];
+    JS_StackPcLines(cx, at, PROF_DEPTH);
+    for (i = 0; i < n && i < 6 && o < (int)sizeof line - 1; i++) {
+      const char * nm = names[i] != JS_ATOM_NULL ? JS_AtomToCString(cx, names[i]) : NULL;
+      const char * fl = files[i] != JS_ATOM_NULL ? JS_AtomToCString(cx, files[i]) : NULL;
+      const char * fb = fl ? strrchr(fl, '/') : NULL;
+      o += snprintf(line + o, sizeof line - o, "%s%s %s:%d (at %d)", i ? " < " : "", nm && *nm ? nm : "(anonymous)",
+                    fb ? fb + 1 : (fl ? fl : "?"), lines[i], at[i]);
+      if (nm) JS_FreeCString(cx, nm);
+      if (fl) JS_FreeCString(cx, fl);
+    }
+    mynos_log("jsd profile: a sample of %lld ms: %s\n", d / 1000, n ? line : "(no stack)");
+  }
   for (i = 0; i < n; i++) {
     struct pfunc * p;
     for (k = 0; k < i && keys[k] != keys[i]; k++) ;
@@ -388,7 +472,7 @@ static void prof_sample(JSContext * cx)
   }
 }
 
-static void prof_run(const char * fname, long long us)
+static void prof_run(const char * fname, long long us, long gc_runs, long long gc_us)
 {
   const char * label = (!strncmp(fname, "http", 4) || !strncmp(fname, "file", 4) || !strncmp(fname, "data", 4))
                        ? "(a script's URL)" : fname;
@@ -398,7 +482,7 @@ static void prof_run(const char * fname, long long us)
   if (i == PROF_KINDS) i = PROF_KINDS - 1;
   if (!pkinds[i].label[0]) snprintf(pkinds[i].label, sizeof pkinds[i].label, "%s", label);
   pkinds[i].runs++; pkinds[i].us += us; pkinds[i].dom_calls += dom_calls; pkinds[i].dom_us += dom_us;
-  pkinds[i].cached += dom_cached;
+  pkinds[i].cached += dom_cached; pkinds[i].gc_runs += gc_runs; pkinds[i].gc_us += gc_us;
 }
 
 static int by_self(const void * a, const void * b)
@@ -420,12 +504,36 @@ static void prof_tick(void)
   if (t - prof_told < 10000000LL) return;
   prof_told = t;
   if (prof_on && pfuncs) {
-    long long all = 0;
-    for (i = 0; i < PROF_KINDS && pkinds[i].label[0]; i++) all += pkinds[i].us;
-    mynos_log("jsd profile: %lld ms in runs over 10 s\n", all / 1000);
+    long long all = 0, dom = 0, gc = 0;
+    long gcs = 0;
+    for (i = 0; i < PROF_KINDS && pkinds[i].label[0]; i++) {
+      all += pkinds[i].us; dom += pkinds[i].dom_us; gc += pkinds[i].gc_us; gcs += pkinds[i].gc_runs;
+    }
+    mynos_log("jsd profile: %lld ms in runs over 10 s: %lld ms waiting for the DOM, %lld ms collecting (%ld times), %lld ms the rest\n",
+              all / 1000, dom / 1000, gc / 1000, gcs, (all - dom - gc) / 1000);
     for (i = 0; i < PROF_KINDS && pkinds[i].label[0]; i++)
-      mynos_log("jsd profile: runs %s: %ld, %lld ms; %ld DOM calls, %lld ms waited, %ld remembered\n", pkinds[i].label,
-                pkinds[i].runs, pkinds[i].us / 1000, pkinds[i].dom_calls, pkinds[i].dom_us / 1000, pkinds[i].cached);
+      mynos_log("jsd profile: runs %s: %ld, %lld ms; %ld DOM calls, %lld ms waited, %ld remembered; %ld collections, %lld ms\n", pkinds[i].label,
+                pkinds[i].runs, pkinds[i].us / 1000, pkinds[i].dom_calls, pkinds[i].dom_us / 1000, pkinds[i].cached,
+                pkinds[i].gc_runs, pkinds[i].gc_us / 1000);
+    if (psites) {
+      /* by operation (the sites' sums), then the busiest sites */
+      static struct psite ops[256];
+      int nops = 0, j;
+      memset(ops, 0, sizeof ops);
+      for (i = 0; i < PROF_SITES; i++) {
+        if (!psites[i].h) continue;
+        for (j = 0; j < nops && strcmp(ops[j].op, psites[i].op); j++) ;
+        if (j == nops) { if (nops == 256) continue; memcpy(ops[j].op, psites[i].op, sizeof ops[j].op); ops[j].h = 1; nops++; }
+        ops[j].calls += psites[i].calls; ops[j].cached += psites[i].cached; ops[j].us += psites[i].us;
+      }
+      qsort(ops, nops, sizeof *ops, site_by_calls);
+      for (j = 0; j < nops && j < 20; j++)
+        mynos_log("jsd profile: op %s: %ld calls, %lld ms; %ld remembered\n", ops[j].op, ops[j].calls, ops[j].us / 1000, ops[j].cached);
+      qsort(psites, PROF_SITES, sizeof *psites, site_by_calls);
+      for (j = 0; j < 30 && psites[j].h; j++)
+        mynos_log("jsd profile: site %s %ld+%ld, %lld ms: %s\n", psites[j].op, psites[j].calls, psites[j].cached,
+                  psites[j].us / 1000, psites[j].where);
+    }
     qsort(pfuncs, PROF_FUNCS, sizeof *pfuncs, by_self);
     for (i = 0; i < 15 && pfuncs[i].self_us > 0; i++)
       mynos_log("jsd profile: self %lld ms (%ld): %s\n", pfuncs[i].self_us / 1000, pfuncs[i].samples, pfuncs[i].name);
@@ -434,9 +542,11 @@ static void prof_tick(void)
       mynos_log("jsd profile: inclusive %lld ms: %s\n", pfuncs[i].incl_us / 1000, pfuncs[i].name);
   }
   if (pfuncs) memset(pfuncs, 0, PROF_FUNCS * sizeof *pfuncs);
+  if (psites) memset(psites, 0, PROF_SITES * sizeof *psites);
   memset(pkinds, 0, sizeof pkinds);
   prof_on = access("/disk/jsd-profile", F_OK) == 0;
   if (prof_on && !pfuncs) pfuncs = calloc(PROF_FUNCS, sizeof *pfuncs);
+  if (prof_on && !psites) psites = calloc(PROF_SITES, sizeof *psites);
   if (!pfuncs) prof_on = 0;
 }
 
@@ -453,6 +563,7 @@ static void rejection(JSContext * cx, JSValueConst promise, JSValueConst reason,
   struct context * c = JS_GetContextOpaque(cx);
   (void)opaque;
   int i;
+  if (c == c->rs->gone) return;
   if (!is_handled) {
     if (c->n_unhandled < 32) {
       c->unhandled[c->n_unhandled][0] = JS_DupValue(cx, promise);
@@ -472,12 +583,14 @@ static void rejection(JSContext * cx, JSValueConst promise, JSValueConst reason,
     }
 }
 
+static JSValue get_private(JSContext * cx, struct rtstate * rs, JSValueConst o, const char * name);
+
 /* the rejections left unhandled: __unhandledRejection(promise, reason)
    (the browser's: the unhandledrejection event), else the console */
 static void tell_rejections(struct context * c)
 {
   JSValue global = JS_GetGlobalObject(c->cx);
-  JSValue hook = JS_GetPropertyStr(c->cx, global, "__unhandledRejection");
+  JSValue hook = get_private(c->cx, c->rs, global, "__unhandledRejection");
   int i, n = c->n_unhandled;
   c->n_unhandled = 0;
   for (i = 0; i < n; i++) {
@@ -537,6 +650,96 @@ static JSValue html_dda(JSContext * cx, JSValueConst this_val, int argc, JSValue
   return JS_DupValue(cx, argv[0]);
 }
 
+/* __private(name): the runtime's private symbol for [name] (QuickJS's
+   private names, those of a class's #fields): a key no script can list or
+   reach without the symbol (Object.keys, getOwnPropertyNames, ownKeys, for
+   in, assign and spread pass it over), for the fields Ariadne's prelude
+   keeps on the objects it makes (WebIDL: a platform object has no own
+   properties but its unforgeable ones), as an engine keeps its own */
+/* the runtime's private symbol for [name] (a new value), made if [make]
+   and it has none (JS_UNDEFINED if not; JS_EXCEPTION: no memory) */
+static JSValue pname(JSContext * cx, struct rtstate * rs, const char * name, int make)
+{
+  int i;
+  JSValue sym;
+  for (i = 0; i < rs->pnames_n; i++)
+    if (strcmp(rs->pnames[i].name, name) == 0) return JS_DupValue(cx, rs->pnames[i].sym);
+  if (!make) return JS_UNDEFINED;
+  if (rs->pnames_n == rs->pnames_cap) {
+    int cap = rs->pnames_cap ? 2 * rs->pnames_cap : 512;
+    struct pname * t = realloc(rs->pnames, cap * sizeof *t);
+    if (!t) return JS_ThrowOutOfMemory(cx);
+    rs->pnames = t; rs->pnames_cap = cap;
+  }
+  sym = JS_NewPrivateSymbol(cx, name);
+  if (JS_IsException(sym)) return sym;
+  if (!(rs->pnames[rs->pnames_n].name = strdup(name))) { JS_FreeValue(cx, sym); return JS_ThrowOutOfMemory(cx); }
+  rs->pnames[rs->pnames_n++].sym = JS_DupValue(cx, sym);
+  return sym;
+}
+
+static JSValue private_name(JSContext * cx, JSValueConst this_val, int argc, JSValueConst * argv)
+{
+  struct rtstate * rs = ((struct context *)JS_GetContextOpaque(cx))->rs;
+  const char * name;
+  JSValue sym;
+  (void)this_val;
+  if (argc < 1 || !(name = JS_ToCString(cx, argv[0]))) return JS_EXCEPTION;
+  sym = pname(cx, rs, name, 1);
+  JS_FreeCString(cx, name);
+  return sym;
+}
+
+/* o[the private name [name]] = v (v given); 0, or -1 */
+static int set_private(JSContext * cx, struct rtstate * rs, JSValueConst o, const char * name, JSValue v)
+{
+  JSValue sym = pname(cx, rs, name, 1);
+  JSAtom a;
+  int r;
+  if (JS_IsException(sym)) { JS_FreeValue(cx, v); return -1; }
+  a = JS_ValueToAtom(cx, sym);
+  JS_FreeValue(cx, sym);
+  r = JS_SetProperty(cx, o, a, v);
+  JS_FreeAtom(cx, a);
+  return r < 0 ? -1 : 0;
+}
+
+/* o[the private name [name]] (a new value; undefined if there is none) */
+static JSValue get_private(JSContext * cx, struct rtstate * rs, JSValueConst o, const char * name)
+{
+  JSValue sym = pname(cx, rs, name, 0), v;
+  JSAtom a;
+  if (JS_IsUndefined(sym) || JS_IsException(sym)) return sym;
+  a = JS_ValueToAtom(cx, sym);
+  JS_FreeValue(cx, sym);
+  v = JS_GetProperty(cx, o, a);
+  JS_FreeAtom(cx, a);
+  return v;
+}
+
+/* __privateKeys(o): o's own properties keyed by __private's names (for the
+   prelude's assign and defineProperties, which carry them over) */
+static JSValue private_keys(JSContext * cx, JSValueConst this_val, int argc, JSValueConst * argv)
+{
+  struct rtstate * rs = ((struct context *)JS_GetContextOpaque(cx))->rs;
+  JSPropertyEnum * tab;
+  uint32_t len, i, n = 0;
+  int j;
+  JSValue a;
+  (void)this_val;
+  if (argc < 1 || !JS_IsObject(argv[0])) return JS_NewArray(cx);
+  if (JS_GetOwnPropertyNames(cx, &tab, &len, argv[0], JS_GPN_PRIVATE_MASK)) return JS_EXCEPTION;
+  a = JS_NewArray(cx);
+  for (i = 0; i < len; i++) {
+    JSValue k = JS_AtomToValue(cx, tab[i].atom);
+    for (j = 0; j < rs->pnames_n; j++)
+      if (JS_VALUE_GET_PTR(rs->pnames[j].sym) == JS_VALUE_GET_PTR(k)) break;
+    if (j < rs->pnames_n) JS_SetPropertyUint32(cx, a, n++, k); else JS_FreeValue(cx, k);
+  }
+  JS_FreePropertyEnum(cx, tab, len);
+  return a;
+}
+
 static JSValue random_bytes(JSContext * cx, JSValueConst this_val, int argc, JSValueConst * argv) {
   static unsigned char buf[65536];
   int32_t n = 0;
@@ -550,6 +753,36 @@ static JSValue random_bytes(JSContext * cx, JSValueConst this_val, int argc, JSV
     got += (size_t)r;
   }
   return JS_NewArrayBufferCopy(cx, buf, (size_t)n);
+}
+
+/* __latin1Bytes(s): a string of code units 0-255 (a body as the DOM's wire
+   gives it, a byte a code unit) as a Uint8Array; undefined for any other
+   string (the caller's own loop then). The prelude's loop a code unit at a
+   time: a video's segments, a second of jsd's time a minute (mynos-3a9g.89) */
+static JSValue latin1_bytes(JSContext * cx, JSValueConst this_val, int argc, JSValueConst * argv) {
+  size_t n, i, k = 0;
+  const char * s;
+  uint8_t * b;
+  JSValue r;
+  (void)this_val;
+  if (argc < 1 || !JS_IsString(argv[0])) return JS_UNDEFINED;
+  s = JS_ToCStringLen(cx, &n, argv[0]);
+  if (!s) return JS_EXCEPTION;
+  b = malloc(n ? n : 1);
+  if (!b) { JS_FreeCString(cx, s); return JS_ThrowOutOfMemory(cx); }
+  /* (UTF-8 from QuickJS: U+0080 to U+00FF are two bytes, C2 or C3 first) */
+  for (i = 0; i < n; i++) {
+    unsigned char c = (unsigned char)s[i];
+    if (c < 0x80) b[k++] = c;
+    else if ((c == 0xC2 || c == 0xC3) && i + 1 < n && ((unsigned char)s[i + 1] & 0xC0) == 0x80) {
+      b[k++] = (uint8_t)(((c & 0x1F) << 6) | ((unsigned char)s[i + 1] & 0x3F));
+      i++;
+    } else { free(b); JS_FreeCString(cx, s); return JS_UNDEFINED; }
+  }
+  r = JS_NewUint8ArrayCopy(cx, b, k);
+  free(b);
+  JS_FreeCString(cx, s);
+  return r;
 }
 
 /* __audio(op, numbers, blobs): the Web Audio API's graph, at mediad
@@ -593,6 +826,7 @@ static JSValue objects_call(JSContext * cx, int argc, JSValueConst * argv, const
   long t0;
   JSValue res, nums, blobs;
   if (argc < 3) return JS_ThrowTypeError(cx, "__audio: op, numbers, blobs");
+  if (c == c->rs->gone) return JS_ThrowInternalError(cx, "jsd: a context that is gone");
   if (!(op = JS_ToCString(cx, argv[0]))) return JS_EXCEPTION;
   wire_writer_init(&w);
   wire_put_cstring(&w, protocol);
@@ -711,10 +945,12 @@ static JSValue dom_call(JSContext * cx, JSValueConst this, int argc, JSValueCons
   /* a read remembered in this run: answered from there; any other call
      forgets them */
   int read;
+  struct psite * site = NULL;
   {
     size_t n;
     const char * op = JS_ToCStringLen(cx, &n, argv[0]);
     read = dcache_on && op && is_read(op, n);
+    if (prof_on && op) site = prof_site(cx, op, n);
     if (op) JS_FreeCString(cx, op);
   }
   if (!w.error) {
@@ -724,6 +960,7 @@ static JSValue dom_call(JSContext * cx, JSValueConst this, int argc, JSValueCons
       if (e) {
         wire_writer_free(&w);
         dom_cached++;
+        if (site) site->cached++;
         return dom_reply(cx, e->val, e->vlen, NULL);
       }
     }
@@ -747,6 +984,7 @@ static JSValue dom_call(JSContext * cx, JSValueConst this, int argc, JSValueCons
   }
   if (c->rs->deadline > 0) c->rs->deadline += now_ms() - t0;
   dom_calls++; dom_us += now_us() - u0;
+  if (site) { site->calls++; site->us += now_us() - u0; }
   /* the page is gone (Ariadne closed its session: a navigation unloaded
      it): its run ends at once (the interrupt handler's deadline passed),
      whatever the script catches */
@@ -805,10 +1043,12 @@ static JSValue caller_ctx(JSContext * cx, JSValueConst this, int argc, JSValueCo
    __fetchModule, through the DOM's service); QuickJS links and runs them,
    each module once a context (its module map) ---- */
 
-/* the global function [fn] of the context, called */
+/* the context's entry [fn] (its global's property of the private name
+   fn: the prelude's, which no page sees), called */
 static JSValue call_global(JSContext * cx, const char * fn, int argc, JSValueConst * argv)
 {
-  JSValue global = JS_GetGlobalObject(cx), f = JS_GetPropertyStr(cx, global, fn), r;
+  struct rtstate * rs = ((struct context *)JS_GetContextOpaque(cx))->rs;
+  JSValue global = JS_GetGlobalObject(cx), f = get_private(cx, rs, global, fn), r;
   if (!JS_IsFunction(cx, f)) r = JS_ThrowReferenceError(cx, "%s is not defined", fn);
   else r = JS_Call(cx, f, global, argc, argv);
   JS_FreeValue(cx, f);
@@ -920,7 +1160,9 @@ static int new_context(int owner, const char * dom, unsigned int dom_len, struct
     c->rt = JS_NewRuntime();
     if (!c->rt) return -1;
     c->rs = calloc(1, sizeof *c->rs);
-    if (!c->rs) { JS_FreeRuntime(c->rt); return -1; }
+    if (c->rs) c->rs->gone = calloc(1, sizeof *c->rs->gone);
+    if (!c->rs || !c->rs->gone) { free(c->rs); JS_FreeRuntime(c->rt); return -1; }
+    c->rs->gone->rt = c->rt; c->rs->gone->rs = c->rs; c->rs->gone->id = -1; c->rs->gone->dom_svc = -1;
     JS_SetMemoryLimit(c->rt, MEMORY);
     JS_SetMaxStackSize(c->rt, stack_limit);
     JS_SetInterruptHandler(c->rt, interrupt, c->rs);
@@ -929,7 +1171,7 @@ static int new_context(int owner, const char * dom, unsigned int dom_len, struct
   }
   c->n_unhandled = 0;
   c->cx = JS_NewContext(c->rt);
-  if (!c->cx) { if (!share) { JS_FreeRuntime(c->rt); free(c->rs); } return -1; }
+  if (!c->cx) { if (!share) { JS_FreeRuntime(c->rt); free(c->rs->gone); free(c->rs); } return -1; }
   c->rs->users++;
   JS_SetContextOpaque(c->cx, c);
   global = JS_GetGlobalObject(c->cx);
@@ -948,28 +1190,31 @@ static int new_context(int owner, const char * dom, unsigned int dom_len, struct
   JS_SetPropertyStr(c->cx, console, "warn", JS_NewCFunctionMagic(c->cx, console_print, "warn", 1, JS_CFUNC_generic_magic, 1));
   JS_SetPropertyStr(c->cx, console, "error", JS_NewCFunctionMagic(c->cx, console_print, "error", 1, JS_CFUNC_generic_magic, 2));
   JS_SetPropertyStr(c->cx, global, "console", console);
-  JS_SetPropertyStr(c->cx, global, "__random", JS_NewCFunction(c->cx, random_bytes, "__random", 1));
-  JS_SetPropertyStr(c->cx, global, "__htmlDDA", JS_NewCFunction(c->cx, html_dda, "__htmlDDA", 1));
-  JS_SetPropertyStr(c->cx, global, "__crypto", JS_NewCFunction(c->cx, webcrypto_call, "__crypto", 1));
-  JS_SetPropertyStr(c->cx, global, "__audio", JS_NewCFunction(c->cx, audio_call, "__audio", 3));
-  JS_SetPropertyStr(c->cx, global, "__mse", JS_NewCFunction(c->cx, mse_call, "__mse", 3));
-  JS_SetPropertyStr(c->cx, global, "__evalScript", JS_NewCFunction(c->cx, jscache_eval_js, "__evalScript", 2));
-  JS_SetPropertyStr(c->cx, global, "__microtaskCheckpoint", JS_NewCFunction(c->cx, microtask_checkpoint, "__microtaskCheckpoint", 0));
+  set_private(c->cx, c->rs, global, "__random", JS_NewCFunction(c->cx, random_bytes, "__random", 1));
+  set_private(c->cx, c->rs, global, "__latin1Bytes", JS_NewCFunction(c->cx, latin1_bytes, "__latin1Bytes", 1));
+  JS_SetPropertyStr(c->cx, global, "__private", JS_NewCFunction(c->cx, private_name, "__private", 1));
+  JS_SetPropertyStr(c->cx, global, "__privateKeys", JS_NewCFunction(c->cx, private_keys, "__privateKeys", 1));
+  set_private(c->cx, c->rs, global, "__htmlDDA", JS_NewCFunction(c->cx, html_dda, "__htmlDDA", 1));
+  set_private(c->cx, c->rs, global, "__crypto", JS_NewCFunction(c->cx, webcrypto_call, "__crypto", 1));
+  set_private(c->cx, c->rs, global, "__audio", JS_NewCFunction(c->cx, audio_call, "__audio", 3));
+  set_private(c->cx, c->rs, global, "__mse", JS_NewCFunction(c->cx, mse_call, "__mse", 3));
+  set_private(c->cx, c->rs, global, "__evalScript", JS_NewCFunction(c->cx, jscache_eval_js, "__evalScript", 2));
+  set_private(c->cx, c->rs, global, "__microtaskCheckpoint", JS_NewCFunction(c->cx, microtask_checkpoint, "__microtaskCheckpoint", 0));
   if (dom_len > 0 && dom_len < sizeof c->dom) {
     memcpy(c->dom, dom, dom_len);
     c->dom[dom_len] = 0;
-    JS_SetPropertyStr(c->cx, global, "__dom", JS_NewCFunction(c->cx, dom_call, "__dom", 1));
-    JS_SetPropertyStr(c->cx, global, "__realm", JS_NewCFunction(c->cx, new_realm, "__realm", 0));
-    JS_SetPropertyStr(c->cx, global, "__realmGlobal", JS_NewCFunction(c->cx, realm_global, "__realmGlobal", 1));
-    JS_SetPropertyStr(c->cx, global, "__callerCtx", JS_NewCFunction(c->cx, caller_ctx, "__callerCtx", 1));
-    JS_SetPropertyStr(c->cx, global, "__runModule", JS_NewCFunction(c->cx, run_module, "__runModule", 3));
+    set_private(c->cx, c->rs, global, "__dom", JS_NewCFunction(c->cx, dom_call, "__dom", 1));
+    set_private(c->cx, c->rs, global, "__realm", JS_NewCFunction(c->cx, new_realm, "__realm", 0));
+    set_private(c->cx, c->rs, global, "__realmGlobal", JS_NewCFunction(c->cx, realm_global, "__realmGlobal", 1));
+    set_private(c->cx, c->rs, global, "__callerCtx", JS_NewCFunction(c->cx, caller_ctx, "__callerCtx", 1));
+    set_private(c->cx, c->rs, global, "__runModule", JS_NewCFunction(c->cx, run_module, "__runModule", 3));
   }
   /* its DOM's service, shared with the other contexts of that browser
      (no entry left: __dom says the service is not there) */
   c->dom_svc = c->dom[0] ? dom_use(c->dom) : -1;
   c->used = 1;
   c->id = next_id++;
-  JS_SetPropertyStr(c->cx, global, "__ctxId", JS_NewInt32(c->cx, c->id));
+  set_private(c->cx, c->rs, global, "__ctxId", JS_NewInt32(c->cx, c->id));
   JS_FreeValue(c->cx, global);
   c->owner = owner;
   return i;
@@ -1004,9 +1249,15 @@ static void free_context(struct context * c)
   if (c->dom[0]) dom_release(c->dom_svc);
   if (c->audio) audio_forget(c->id, "webaudio/1");
   if (c->mse) audio_forget(c->id, "mse/1");
+  JS_SetContextOpaque(c->cx, rs->gone);
   JS_FreeContext(c->cx);
   /* the runtime with its last context */
-  if (--rs->users == 0) { JS_FreeRuntime(c->rt); dcache_clear(rs); free(rs->dcache); free(rs); }
+  if (--rs->users == 0) {
+    int i;
+    for (i = 0; i < rs->pnames_n; i++) { JS_FreeValueRT(c->rt, rs->pnames[i].sym); free(rs->pnames[i].name); }
+    free(rs->pnames);
+    JS_FreeRuntime(c->rt); dcache_clear(rs); free(rs->dcache); free(rs->gone->out); free(rs->gone); free(rs);
+  }
   free(c->out);
   memset(c, 0, sizeof *c);
 }
@@ -1049,10 +1300,11 @@ static JSValue new_realm(JSContext * cx, JSValueConst this, int argc, JSValueCon
   int i;
   JSValue g;
   (void)this; (void)argc; (void)argv;
+  if (parent == parent->rs->gone) return JS_ThrowInternalError(cx, "jsd: a context that is gone");
   i = new_context(parent->owner, parent->dom, (unsigned int)strlen(parent->dom), parent);
   if (i < 0) return JS_ThrowInternalError(cx, "jsd: no more contexts");
   g = JS_GetGlobalObject(ctxs[i].cx);
-  JS_SetPropertyStr(ctxs[i].cx, g, "__ctxId", JS_NewInt32(ctxs[i].cx, ctxs[i].id));
+  set_private(ctxs[i].cx, ctxs[i].rs, g, "__ctxId", JS_NewInt32(ctxs[i].cx, ctxs[i].id));
   return g;
 }
 
@@ -1105,12 +1357,14 @@ static void put_exception(wire_writer * w, JSContext * cx, JSValueConst e)
 }
 
 /* the contexts of programs that have ended: freed (checked at most once a
-   second, before a request) */
-static void owner_checks(void)
+   second, before a request; at once when [force]: the sweep request, which
+   jsd's main thread sends when it sees a context's program gone, so that a
+   page's sound stops with Ariadne even when no other request comes) */
+static void owner_checks(int force)
 {
   static long last = 0;
   int i, j;
-  if (now_ms() - last < 1000) return;
+  if (!force && now_ms() - last < 1000) return;
   last = now_ms();
   for (i = 0; i < MAXCTX; i++) {
     int owner = ctxs[i].owner, info;
@@ -1120,8 +1374,12 @@ static void owner_checks(void)
     if (j < i) continue;
     info = mynos_processInfo(owner);
     if (info >= 0 && (info & MYNOS_PROC_ALIVE)) continue;
-    for (j = i; j < MAXCTX; j++)
-      if (ctxs[j].used && ctxs[j].owner == owner) free_context(&ctxs[j]);
+    {
+      int n = 0;
+      for (j = i; j < MAXCTX; j++)
+        if (ctxs[j].used && ctxs[j].owner == owner) { free_context(&ctxs[j]); n++; }
+      mynos_log("jsd: program %d ended: its %d contexts freed\n", owner, n);
+    }
   }
 }
 
@@ -1138,6 +1396,12 @@ static const wire_request_doc requests[] = {
   { 0, "realm", "context:I", "context:I",
     "A context in another's runtime (a realm of the same agent: a same-origin frame's, for Ariadne): "
     "their objects pass between them (__realmGlobal(id), in each). Its number." },
+  { 0, "call", "(context:I,entry:S,args:S)", "(ok:B,value:S,console:S)",
+    "Call the context's entry (its global's property of the private name entry, __private's: one no "
+    "script of a page sees) with the arguments the array literal args makes; replied as eval." },
+  { 0, "sweep", "U", "U",
+    "Free the contexts of programs that have ended, and their media at mediad, now (jsd's own main "
+    "thread asks it once it sees one gone; any request does it at most once a second)." },
 };
 
 static void describe(int ch)
@@ -1148,6 +1412,124 @@ static void describe(int ch)
     "JavaScript (jsd, in C: QuickJS-ng): contexts of their own, code run in them, console; "
     "for Ariadne and any program.",
     requests, sizeof requests / sizeof requests[0]);
+  send_reply(ch, &w);
+}
+
+/* the context's entry [entry] (the private name the prelude gives it)
+   called with the arguments the array literal [args] makes (Ariadne's
+   calls into the page's scripts: __event, __runTimers...; no name a page
+   sees) */
+static JSValue call_entry(struct context * c, const char * entry, const char * args, unsigned int alen, const char * fname)
+{
+  JSContext * cx = c->cx;
+  JSValue global = JS_GetGlobalObject(cx), f = get_private(cx, c->rs, global, entry), a, r;
+  JSValue argv[16];
+  int64_t n = 0, i;
+  if (JS_IsException(f)) { JS_FreeValue(cx, global); return f; }
+  if (!JS_IsFunction(cx, f)) {
+    JS_FreeValue(cx, f); JS_FreeValue(cx, global);
+    return JS_ThrowReferenceError(cx, "%s is not defined", entry);
+  }
+  a = JS_Eval(cx, args, alen, fname, JS_EVAL_TYPE_GLOBAL);
+  if (!JS_IsException(a) && (!JS_IsArray(a) || JS_GetLength(cx, a, &n) < 0 || n > 16)) {
+    JS_FreeValue(cx, a);
+    a = JS_ThrowTypeError(cx, "jsd: call %s: its arguments, an array of 16 at most", entry);
+  }
+  if (JS_IsException(a)) { JS_FreeValue(cx, f); JS_FreeValue(cx, global); return a; }
+  for (i = 0; i < n; i++) argv[i] = JS_GetPropertyInt64(cx, a, i);
+  r = JS_Call(cx, f, global, (int)n, argv);
+  for (i = 0; i < n; i++) JS_FreeValue(cx, argv[i]);
+  JS_FreeValue(cx, a); JS_FreeValue(cx, f); JS_FreeValue(cx, global);
+  return r;
+}
+
+/* a run: [code] (a script) evaluated, or the context's entry [entry]
+   (call_entry) called with the arguments [code] gives; its jobs, its
+   rejections; its result and console replied */
+static void run_request(int ch, struct context * c, const char * code, unsigned int clen, const char * entry,
+                        const char * name, unsigned int nlen)
+{
+  char * src, fname[128];
+  JSValue v;
+  wire_writer w;
+  /* JS_Eval wants the source ended by a 0 */
+  src = malloc(clen + 1);
+  if (!src) { reply_error(ch, "jsd: out of memory"); return; }
+  memcpy(src, code, clen);
+  src[clen] = 0;
+  if (nlen >= sizeof fname) nlen = sizeof fname - 1;
+  memcpy(fname, name, nlen);
+  fname[nlen] = 0;
+  c->out_len = 0;
+  c->rs->deadline = now_ms() + RUN_MS;
+  c->rs->running = c;
+  long long run0 = now_us();
+  long gc_runs0;
+  long long gc_us0 = gc_us_of(c->rt, &gc_runs0);
+  dom_calls = dom_lookups = dom_cached = 0; dom_us = lookup_us = 0;
+  prof_tick();
+  prof_last = run0; prof_dom_last = 0; prof_gc_last = gc_us0;
+  dcache_clear(c->rs);
+  /* (a big script's bytecode from the cache, or kept there) */
+  v = entry ? call_entry(c, entry, src, clen, nlen ? fname : "<call>") : jscache_eval(c->cx, src, clen, nlen ? fname : "<eval>");
+  /* then the jobs it queued: promises' callbacks, async functions (their
+     exceptions go to the console) */
+  {
+    JSContext * jc;
+    int k;
+    for (;;) {
+      /* (a long chain of jobs, a real app's start under QEMU: each its
+         time, the run as a whole bounded) */
+      long t = now_ms(), cap = run0 / 1000 + RUN_CAP_MS;
+      if (c->rs->deadline > 0 && c->rs->deadline < t + JOB_MS) c->rs->deadline = t + JOB_MS < cap ? t + JOB_MS : cap;
+      if ((k = JS_ExecutePendingJob(c->rt, &jc)) == 0) break;
+      if (k < 0) {
+        JSValue e = JS_GetException(jc);
+        const char * m = JS_ToCString(jc, e);
+        out_add(c, "error: (in a promise) ", 22);
+        if (m) { out_add(c, m, strlen(m)); JS_FreeCString(jc, m); }
+        out_add(c, "\n", 1);
+        JS_FreeValue(jc, e);
+      }
+    }
+    /* then the rejections no handler took, in this runtime's realms (their
+       event may queue jobs) */
+    {
+      int j, told = 0;
+      for (j = 0; j < MAXCTX; j++)
+        if (ctxs[j].used && ctxs[j].rs == c->rs && ctxs[j].n_unhandled > 0) { tell_rejections(&ctxs[j]); told = 1; }
+      if (told) {
+        while ((k = JS_ExecutePendingJob(c->rt, &jc)) > 0) ;
+        if (k < 0) JS_FreeValue(jc, JS_GetException(jc));
+      }
+    }
+  }
+  c->rs->deadline = 0;
+  c->rs->running = NULL;
+  {
+    long long run = now_us() - run0;
+    long gc_runs;
+    long long gc_us = gc_us_of(c->rt, &gc_runs) - gc_us0;
+    gc_runs -= gc_runs0;
+    if (prof_on) prof_run(fname, run, gc_runs, gc_us);
+    if (run > 1000000)
+      mynos_log("jsd: a run of %lld ms (%s): %ld DOM calls, %lld ms waiting for them (%ld lookups, %lld ms); %ld reads remembered; %ld collections, %lld ms\n",
+                run / 1000, fname, dom_calls, dom_us / 1000, dom_lookups, lookup_us / 1000, dom_cached, gc_runs, gc_us / 1000);
+  }
+  free(src);
+  wire_writer_init(&w);
+  wire_reply_ok(&w);
+  if (JS_IsException(v)) {
+    JSValue e = JS_GetException(c->cx);
+    wire_put_bool(&w, 0);
+    put_exception(&w, c->cx, e);
+    JS_FreeValue(c->cx, e);
+  } else {
+    wire_put_bool(&w, 1);
+    put_value(&w, c->cx, v);
+  }
+  JS_FreeValue(c->cx, v);
+  wire_put_string(&w, c->out ? c->out : "", (unsigned int)c->out_len);
   send_reply(ch, &w);
 }
 
@@ -1190,85 +1572,23 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     unsigned int clen, nlen;
     const char * code = wire_get_string(&r, &clen);
     const char * name = wire_get_string(&r, &nlen);
-    char * src, fname[128];
-    JSValue v;
-    wire_writer w;
     END();
     if (!(c = owned(ch, cid, caller))) return;
-    /* JS_Eval wants the source ended by a 0 */
-    src = malloc(clen + 1);
-    if (!src) { reply_error(ch, "jsd: out of memory"); return; }
-    memcpy(src, code, clen);
-    src[clen] = 0;
-    if (nlen >= sizeof fname) nlen = sizeof fname - 1;
-    memcpy(fname, name, nlen);
-    fname[nlen] = 0;
-    c->out_len = 0;
-    c->rs->deadline = now_ms() + RUN_MS;
-    c->rs->running = c;
-    long long run0 = now_us();
-    dom_calls = dom_lookups = dom_cached = 0; dom_us = lookup_us = 0;
-    prof_tick();
-    prof_last = run0; prof_dom_last = 0;
-    dcache_clear(c->rs);
-    /* (a big script's bytecode from the cache, or kept there) */
-    v = jscache_eval(c->cx, src, clen, nlen ? fname : "<eval>");
-    /* then the jobs it queued: promises' callbacks, async functions (their
-       exceptions go to the console) */
-    {
-      JSContext * jc;
-      int k;
-      for (;;) {
-        /* (a long chain of jobs, a real app's start under QEMU: each its
-           time, the run as a whole bounded) */
-        long t = now_ms(), cap = run0 / 1000 + RUN_CAP_MS;
-        if (c->rs->deadline > 0 && c->rs->deadline < t + JOB_MS) c->rs->deadline = t + JOB_MS < cap ? t + JOB_MS : cap;
-        if ((k = JS_ExecutePendingJob(c->rt, &jc)) == 0) break;
-        if (k < 0) {
-          JSValue e = JS_GetException(jc);
-          const char * m = JS_ToCString(jc, e);
-          out_add(c, "error: (in a promise) ", 22);
-          if (m) { out_add(c, m, strlen(m)); JS_FreeCString(jc, m); }
-          out_add(c, "\n", 1);
-          JS_FreeValue(jc, e);
-        }
-      }
-      /* then the rejections no handler took, in this runtime's realms (their
-         event may queue jobs) */
-      {
-        int j, told = 0;
-        for (j = 0; j < MAXCTX; j++)
-          if (ctxs[j].used && ctxs[j].rs == c->rs && ctxs[j].n_unhandled > 0) { tell_rejections(&ctxs[j]); told = 1; }
-        if (told) {
-          while ((k = JS_ExecutePendingJob(c->rt, &jc)) > 0) ;
-          if (k < 0) JS_FreeValue(jc, JS_GetException(jc));
-        }
-      }
-    }
-    c->rs->deadline = 0;
-    c->rs->running = NULL;
-    {
-      long long run = now_us() - run0;
-      if (prof_on) prof_run(fname, run);
-      if (run > 1000000)
-        mynos_log("jsd: a run of %lld ms (%s): %ld DOM calls, %lld ms waiting for them (%ld lookups, %lld ms); %ld reads remembered\n",
-                  run / 1000, fname, dom_calls, dom_us / 1000, dom_lookups, lookup_us / 1000, dom_cached);
-    }
-    free(src);
-    wire_writer_init(&w);
-    wire_reply_ok(&w);
-    if (JS_IsException(v)) {
-      JSValue e = JS_GetException(c->cx);
-      wire_put_bool(&w, 0);
-      put_exception(&w, c->cx, e);
-      JS_FreeValue(c->cx, e);
-    } else {
-      wire_put_bool(&w, 1);
-      put_value(&w, c->cx, v);
-    }
-    JS_FreeValue(c->cx, v);
-    wire_put_string(&w, c->out ? c->out : "", (unsigned int)c->out_len);
-    send_reply(ch, &w);
+    run_request(ch, c, code, clen, NULL, name, nlen);
+    break;
+  }
+  case 4: {                                        /* call */
+    int cid = wire_get_int(&r);
+    unsigned int elen, alen;
+    const char * e = wire_get_string(&r, &elen);
+    const char * args = wire_get_string(&r, &alen);
+    char entry[64];
+    END();
+    if (!(c = owned(ch, cid, caller))) return;
+    if (elen >= sizeof entry) { reply_error(ch, "jsd: call: an entry's name too long"); return; }
+    memcpy(entry, e, elen);
+    entry[elen] = 0;
+    run_request(ch, c, args, alen, entry, entry, elen);
     break;
   }
   case 3: {                                        /* realm */
@@ -1283,6 +1603,11 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     send_reply(ch, &w);
     break;
   }
+  case 5:                                          /* sweep */
+    END();
+    owner_checks(1);
+    reply_unit(ch);
+    break;
   case 2: {                                        /* destroy */
     int cid = wire_get_int(&r);
     END();
@@ -1307,11 +1632,42 @@ static void * serve(void * arg)
     if (ch < 0) continue;
     if (mynos_recv(ch, &m, 0, 5000) < 0) { mynos_freeChannel(ch); continue; }
     caller = mynos_channelPeer(ch);
-    owner_checks();
+    owner_checks(0);
     handle(ch, caller, m->start, m->size);
     mynos_freeMsg(&m);
   }
   return NULL;
+}
+
+/* the main thread, once the service's runs: each second, a context whose
+   program has ended (its sound may still play at mediad, which sees jsd,
+   not the program): the service asked to sweep (the contexts are its
+   thread's; only read here) */
+static void watch_owners(int port)
+{
+  for (;;) {
+    int i, gone = 0;
+    mynos_sleep(1000UL * 1000);
+    for (i = 0; i < MAXCTX && !gone; i++) {
+      int info;
+      if (!ctxs[i].used) continue;
+      info = mynos_processInfo(ctxs[i].owner);
+      gone = info < 0 || !(info & MYNOS_PROC_ALIVE);
+    }
+    if (gone) {
+      wire_writer w;
+      mynos_msg_t * msg = NULL;
+      int ch = mynos_connectToPort(port);
+      if (ch < 0) continue;
+      wire_writer_init(&w);
+      wire_put_cstring(&w, PROTOCOL);
+      wire_put_int(&w, 5);
+      if (!w.error && mynos_send(ch, w.buf, w.len, 0) >= 0 && mynos_recv(ch, &msg, 0, 30000) >= 0)
+        mynos_freeMsg(&msg);
+      mynos_freeChannel(ch);
+      wire_writer_free(&w);
+    }
+  }
 }
 
 int main(void)
@@ -1329,7 +1685,7 @@ int main(void)
   if (big) {
     stack_limit = BIG - 1024 * 1024;
     if (mynos_threadCreate(serve, (void *)(long)port, big + BIG, 0) >= 0)
-      for (;;) mynos_sleep(60UL * 1000 * 1000);
+      watch_owners(port);
     stack_limit = 768 * 1024;
     free(big);
   }

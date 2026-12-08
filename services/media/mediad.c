@@ -308,6 +308,17 @@ static void close_ring(struct session * s)
   s->silent = 0;
 }
 
+/* a video's pictures: shown, dropped, the time they cost (media.md,
+   Testing); [how]: ended, or closed (a page left, a YouTube Short
+   looping until the next replaces it, which never ends) */
+static void log_video(struct session * s, const char * how)
+{
+  if (s->vshown || s->vdropped)
+    mynos_log("mediad: video %s %dx%d to %dx%d: %lld pictures shown, %lld dropped; decoded in %lld ms, "
+              "converted in %lld ms (%s)\n", s->vdec ? vdec_name(s->vdec) : vcodec_name(s->m.vcodec), s->m.vwidth, s->m.vheight, s->vw, s->vh,
+              s->vshown, s->vdropped, s->vdecode_us / 1000, s->vconvert_us / 1000, how);
+}
+
 /* the end of a session's playing: ended or failed; wait answered */
 static void finish(struct session * s, int state)
 {
@@ -318,10 +329,7 @@ static void finish(struct session * s, int state)
     /* the decoding's cost, against the time it plays (media.md, Testing) */
     mynos_log("mediad: %s %s, %d Hz: %lld ms decoded in %lld ms\n", s->m.fmt->name,
               s->m.codec ? s->m.codec : "?", s->m.rate, s->final_ms, s->decode_us / 1000);
-    if (s->vthread_on)
-      mynos_log("mediad: video %s %dx%d to %dx%d: %lld pictures shown, %lld dropped; decoded in %lld ms, "
-                "converted in %lld ms\n", vcodec_name(s->m.vcodec), s->m.vwidth, s->m.vheight, s->vw, s->vh,
-                s->vshown, s->vdropped, s->vdecode_us / 1000, s->vconvert_us / 1000);
+    if (s->vthread_on) log_video(s, "ended");
   }
   close_ring(s);
   s->state = state;
@@ -336,6 +344,7 @@ static void video_stop(struct session * s);
 static void drop(struct session * s)
 {
   video_stop(s);
+  if (s->state != S_ENDED) log_video(s, "closed");
   if (s->waiter >= 0) {
     s->m.error = "the session was closed";
     finish(s, S_FAILED);
@@ -630,6 +639,15 @@ static void wa_close(void * p)
 
 static const struct wa_sink_ops wa_sink = { wa_open, wa_room, wa_write, wa_pause, wa_close };
 
+/* a session's program still there (a pid long gone: an error, a negative
+   number, whose bits include MYNOS_PROC_ALIVE: a closed Ariadne's video
+   played on, mynos-n6b1) */
+static int owner_alive(int pid)
+{
+  int info = mynos_processInfo(pid);
+  return info >= 0 && (info & MYNOS_PROC_ALIVE);
+}
+
 static void * player(void * arg)
 {
   struct timespec until;
@@ -644,7 +662,7 @@ static void * player(void * arg)
       struct session * s = &sessions[i];
       if (!s->used) continue;
       /* a session goes with its program (every second or so) */
-      if (check && !(mynos_processInfo(s->owner) & MYNOS_PROC_ALIVE)) {
+      if (check && !owner_alive(s->owner)) {
         drop(s);
         continue;
       }
@@ -797,7 +815,7 @@ static void * video_thread(void * arg)
     if (r == MEDIA_MORE) { timed_wait(&vwake, 20000); continue; }
     /* (a stream's new configuration, MSE's: a decoder for it) */
     if (r == MEDIA_OK && p.reconfig) {
-      struct vdec * d = vdec_open(s->m.vcodec, s->m.vconfig, s->m.vconfig_len, 1, &err);
+      struct vdec * d = vdec_open(s->m.vcodec, s->m.vconfig, s->m.vconfig_len, s->m.vwidth, s->m.vheight, vcodec_cpus(), &err);
       if (!d) { mynos_log("mediad: session %d: video: %s\n", s->id, err ? err : "?"); s->vended = 1; continue; }
       vdec_close(s->vdec);
       s->vdec = d;
@@ -856,7 +874,7 @@ static void * video_thread(void * arg)
         long long t0;
         pthread_mutex_unlock(&lock);
         t0 = now_us();
-        vpicture_rgb(&pic, px, w, h, w);
+        vpicture_rgb_par(&pic, px, w, h, w, vcodec_cpus());   /* (in bands, one a processor) */
         t0 = now_us() - t0;
         pthread_mutex_lock(&lock);
         s->vconvert_us += t0;
@@ -883,7 +901,7 @@ static void * video_thread(void * arg)
         px = s->vpix + (size_t)slot * w * h;
         s->vbusy = 1;
         pthread_mutex_unlock(&lock);
-        vpicture_rgb(&pic, px, w, h, w);
+        vpicture_rgb_par(&pic, px, w, h, w, vcodec_cpus());
         pthread_mutex_lock(&lock);
         s->vbusy = 0;
         if (s->vnew || s->vstop || gen != s->vgen) continue;
@@ -928,7 +946,7 @@ static const char * video_start(struct session * s)
   pthread_attr_t attr;
   const char * err = NULL;
   if (s->vthread_on) return NULL;
-  if (!(s->vdec = vdec_open(s->m.vcodec, s->m.vconfig, s->m.vconfig_len, 1, &err))) return err;
+  if (!(s->vdec = vdec_open(s->m.vcodec, s->m.vconfig, s->m.vconfig_len, s->m.vwidth, s->m.vheight, vcodec_cpus(), &err))) return err;
   s->vstop = 0;
   s->vsince = -1;
   pthread_attr_init(&attr);

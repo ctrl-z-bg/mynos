@@ -185,6 +185,22 @@ let sources () =
        | _ -> ()) doc;
    if !bad <> [] then prerr_endline ("unequal: " ^ String.concat ", " !bad);
    check "style: a cascade made anew, its styles equal" (!bad = []));
+  (* the processor's representations (mynos-67if): the same values on a
+     32-bit OCaml as on a 64-bit one *)
+  (let hex s = String.concat "" (List.map (fun c -> Printf.sprintf "%02x" (Char.code c)) (List.of_seq (String.to_seq s))) in
+   check "sha1: FIPS 180-4's examples"
+     (hex (Sha1.sha1 "abc") = "a9993e364706816aba3e25717850c26c9cd0d89d"
+      && hex (Sha1.sha1 "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq") = "84983e441c3bd26ebaae4aa1f95129e5e54670f1"
+      && hex (Sha1.sha1 "") = "da39a3ee5e6b4b0d3255bfef95601890afd80709");
+   check "sha1: RFC 6455's Sec-WebSocket-Accept"
+     (Svg.base64 (Sha1.sha1 ("dGhlIHNhbXBsZSBub25jZQ==" ^ "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")) = "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=");
+   let c = Argb.make 0x80 0x123456 in
+   check "argb: 32 bits and none apart"
+     (Argb.alpha c = 0x80 && Argb.rgb c = 0x123456 && Argb.to_hex c = "80123456"
+      && Argb.alpha (Argb.opaque 0xFFFFFF) = 255 && Argb.rgb (Argb.opaque 0xFFFFFF) = 0xFFFFFF
+      && not (Argb.equal Argb.none (Argb.opaque 0xFFFFFF)) && Argb.is_none Argb.none
+      && not (Argb.is_none (Argb.opaque 0xFFFFFF)) && Argb.alpha (Argb.of_rgb 0xABCDEF) = 0
+      && compare (Argb.make 0xFF 0) (Argb.make 0x7F 0) <> 0));
   (* two styles compared without their custom properties (the layout's),
      and with them (the cascade's) *)
   (let a = Style.initial () and b = Style.initial () in
@@ -252,6 +268,52 @@ let sources () =
        "one added, another edited", [ base; ".c{color:blue}" ], [ base; ".c{color:red}"; other ], Some true;
        "one added for any element: all", [ base ], [ base; "*{color:blue}" ], None;
        "reordered: all", [ base; other ], [ other; base ], None ]);
+  (* a colour transition from a transparent one: its alpha from 0 (not
+     from opaque: rgba(255,255,255,0) to rgba(202,205,207,0.1)) *)
+  check "style: interpolating from a transparent colour"
+    (match Style.interpolate (Css.parse_values "RGBA(255,255,255,0)") (Css.parse_values "rgba(202,205,207,0.1)") 0.5 with
+     | Some v -> (match Style.color ~current:0 v with Some c -> Argb.alpha c <= 14 | None -> false)
+     | None -> false);
+  (* an animation whose element is no longer displayed (an ancestor's
+     display: none): ended, not run for nothing (CSS Animations 1 §3);
+     displayed again, it runs anew *)
+  (let doc = Html.parse {|<div id=w><i id=s class=spin>x</i></div>|} in
+   let css = Style.number (Style.parse_sheet_unnumbered "@keyframes k{from{opacity:0}to{opacity:1}} .spin{animation:k 1s infinite}") in
+   let w = ref doc in Dom.iter (fun n -> if Dom.attr n "id" = Some "w" then w := n) doc;
+   let set_style v = Dom.set_attrs !w ((if v = "" then [] else [ { Dom.name = "style"; value = v; ans = Dom.attr_ns_of_uri None } ]) @ [ { Dom.name = "id"; value = "w"; ans = Dom.attr_ns_of_uri None } ]) in
+   ignore (Style.compute ~width:800 ~height:600 [ css ] doc);
+   let running () = List.length (Style.running_animations doc) in
+   let r0 = running () in
+   set_style "display:none";
+   ignore (Style.compute ~width:800 ~height:600 [ css ] doc);
+   let r1 = running () in
+   set_style "";
+   ignore (Style.compute ~width:800 ~height:600 [ css ] doc);
+   let r2 = running () in
+   check "style: an animation under display: none ended, displayed again it runs" (r0 = 1 && r1 = 0 && r2 = 1));
+  (* a flex item rechecked (:has() rechecks a change's ancestors): its
+     style as the walk makes it, blockified, so the same as kept: its
+     subtree not made again (YouTube's watch page, 700 elements at each
+     change of its progress bar) *)
+  (let doc = Html.parse {|<div id=f style="display:flex"><x-item id=i><p>a</p><p>b</p><p>c</p><p>d</p><span id=s>s</span></x-item></div>|} in
+   let css = Style.number (Style.parse_sheet_unnumbered "div:has(.never){margin:3px} span.on{margin:1px} p{padding:1px}") in
+   let t = Dom_api.create doc in
+   let call op args = Dom_api.call t op args in
+   let d = List.hd (call "document" []) in
+   let st = Style.compute ~width:800 ~height:600 [ css ] doc in
+   ignore (Dom_api.take_dirt t);
+   ignore (call "setAttr" [ List.hd (call "byId" [ d; "s" ]); "class"; "on" ]);
+   match Dom_api.take_dirt t with
+   | Some (roots, checks, changes) ->
+     let s1 = Style.compute ~prev:(st, roots, checks, changes) ~width:800 ~height:600 [ css ] doc in
+     let computed = snd !Style.last_counts in
+     let full = Style.compute ~width:800 ~height:600 [ css ] doc in
+     let same = ref true in
+     Dom.iter (fun n -> match Style.get s1 n, Style.get full n with
+         | Some a, Some b -> if not (Style.equal a b) then same := false
+         | None, None -> () | _ -> same := false) doc;
+     check "style: a flex item rechecked, blockified as kept: its subtree not restyled" (!same && computed < 5)
+   | None -> check "style: a flex item rechecked: not all" false);
   (* a sheet parsed rule by rule (its rules' parses kept): as parsed whole *)
   (let unit i = Printf.sprintf {|.r%d { color: red; content: "} {" } /* } { */
      @media (min-width: %dpx) { .m%d { margin: 1px } .n%d::before { content: '{' } }
@@ -304,6 +366,21 @@ let sources () =
    let c = Option.get (Layout.element_box idx (Option.get (Dom.find (fun n -> Dom.attr n "id" = Some "c") doc))) in
    if c.rh <> 40 then Printf.printf "clamped box %d high\n" c.rh;
    check "layout: -webkit-line-clamp: 2, the box two lines high" (c.rh = 40));
+  (* an inline-block not painted, or no longer: opacity 0 and a later
+     rule's 1 (the one that wins: painted), visibility: hidden (not
+     painted, laid out all the same, CSS 2 11.2): its contents laid out,
+     their boxes there (Google's settings dialog: its contents without
+     boxes, the dialog an empty strip under a transparent overlay that
+     took every click on the page) *)
+  (let doc = Html.parse {|<body style="margin:0"><div id=a class="d on" style="display:inline-block"><div id=ac style="width:200px;height:50px"></div></div><div class=h><div id=b style="display:inline-block"><div id=bc style="width:200px;height:50px"></div></div></div>|} in
+   let sheet = Style.parse_sheet ".d { opacity: 0 } .d.on { opacity: 1 } .h { visibility: hidden }" in
+   let st = Style.compute ~width:800 ~height:600 [ sheet ] doc in
+   let idx = Layout.index (Layout.layout ~width:800 ~height:600 st doc) in
+   let box id = Layout.element_box idx (Option.get (Dom.find (fun n -> Dom.attr n "id" = Some id) doc)) in
+   let size id = match box id with Some r -> (r.rw, r.rh) | None -> (-1, -1) in
+   List.iter (fun id -> let w, h = size id in if h < 50 then Printf.printf "%s: %dx%d\n" id w h) [ "a"; "ac"; "b"; "bc" ];
+   check "layout: inline-blocks at opacity 0 then 1, hidden: contents laid out"
+     (size "ac" = (200, 50) && size "bc" = (200, 50) && snd (size "a") >= 50 && snd (size "b") >= 50));
   (* a button that is a flex item, taller than its content: the content
      centred (HTML's anonymous button content box) *)
   (let doc = Html.parse {|<body style="margin:0"><div style="display:flex"><button style="height:36px;padding:0 8px;border:0;display:inline-block"><div id=l style="height:20px">AI Mode</div></button></div>|} in
@@ -352,9 +429,9 @@ let sources () =
    let ok = match find page.items with
      | [ (bg, m) ] ->
        Array.exists (function Layout.Gradient _ -> true | _ -> false) bg
-       && Array.exists (function Layout.Text { s = "Real"; color = 0xFFFFFF; _ } -> true | _ -> false) m
+       && Array.exists (function Layout.Text { s = "Real"; color; _ } when Argb.equal color (Argb.of_rgb 0xFFFFFF) -> true | _ -> false) m
      | _ -> false in
-   let drawn = Array.exists (function Layout.Text { color; _ } -> (color lsr 24) land 255 <> 1 | _ -> false) page.items in
+   let drawn = Array.exists (function Layout.Text { color; _ } -> Argb.alpha color <> 1 | _ -> false) page.items in
    check "layout: background-clip: text, the background a group masked by the text; transparent text not drawn" (ok && not drawn));
   (* a text field, border: none, border-box, height 42 with 16px padding:
      its background over its border box, its text's room its padding box
@@ -363,13 +440,101 @@ let sources () =
    let st = Style.compute ~width:800 ~height:600 [] doc in
    let page = Layout.layout ~width:800 ~height:600 st doc in
    let items = Array.to_list page.items in
-   let bg = List.exists (function Layout.Fill { x = 0; y = 0; w = 300; h = 42; color = 0xffffff } -> true | _ -> false) items in
+   let bg = List.exists (function Layout.Fill { x = 0; y = 0; w = 300; h = 42; color } when Argb.equal color (Argb.of_rgb 0xffffff) -> true | _ -> false) items in
    let ctl = List.exists (function Layout.Control { x = 10; y = 16; w = 280; h = 10; pt = 16; pb = 16; _ } -> true | _ -> false) items in
    if not (bg && ctl) then List.iter (function
-       | Layout.Fill { x; y; w; h; color } -> Printf.printf "field fill %d,%d %dx%d %06x\n" x y w h color
+       | Layout.Fill { x; y; w; h; color } -> Printf.printf "field fill %d,%d %dx%d %s\n" x y w h (Argb.to_hex color)
        | Layout.Control { x; y; w; h; pt; pb; _ } -> Printf.printf "field control %d,%d %dx%d pad %d %d\n" x y w h pt pb
        | _ -> ()) items;
    check "layout: a text field's background over its border box, its text's room its padding box" (bg && ctl));
+  (* the CSS-wide keywords on a property of no list of Ariadne's own
+     (box-sizing, min-height): inherit, the parent's computed value down a
+     chain; initial, the property's initial value (Google's sign-in:
+     html border-box, *{box-sizing:inherit}, its card width:100% with 32px
+     padding, 64px wider than the window, its columns wrapped) *)
+  (let doc = Html.parse {|<style>html{box-sizing:border-box}*,:after,:before{box-sizing:inherit}body{margin:0}#c{width:100%;padding:0 32px;height:10px;background:#f00}#d{box-sizing:content-box}#g{min-height:50px}#g{min-height:initial}#h{font-family:Foo}#i{font-family:Bar}#i{font-family:inherit}</style><div id=c></div><div id=d><p id=e></p></div><div id=g></div><div id=h><p id=i>x</p></div>|} in
+   let sheets = List.concat_map (function Style.Inline_sheet (t, media) -> [ Style.parse_sheet ?media t ] | _ -> []) (Style.sources doc) in
+   let st = Style.compute ~width:800 ~height:600 sheets doc in
+   let page = Layout.layout ~width:800 ~height:600 st doc in
+   let el id = Option.get (Dom.find (fun n -> Dom.attr n "id" = Some id) doc) in
+   let bb id = match Style.get st (el id) with Some s -> s.Style.border_box | None -> false in
+   let fill = Array.exists (function Layout.Fill { x = 0; w = 800; h = 10; color; _ } when Argb.equal color (Argb.of_rgb 0xff0000) -> true | _ -> false) page.items in
+   let mh = match Style.get st (el "g") with Some s -> s.Style.min_height = Style.Auto | None -> false in
+   let ff = match Style.get st (el "i") with Some s -> s.Style.font_family = "Foo" | None -> false in
+   check "style: the CSS-wide keywords on every property (box-sizing: inherit; min-height: initial)"
+     (bb "c" && not (bb "d") && not (bb "e") && fill && mh && ff));
+  (* box-sizing: inherit on a text field, its form border-box (by a
+     universal rule the field's own rule overrides): border-box; width
+     100% of its form (Repubblica's hidden menu: its search box 59px
+     wider than the form, out of the menu over the page) *)
+  (let doc = Html.parse {|<style>body{margin:0}.nav *{-webkit-box-sizing:border-box;box-sizing:border-box}.nav__search input[type=search]{padding:6px 12px;padding-right:45px;border:1px solid #000;width:100%;display:block;-webkit-box-sizing:inherit;box-sizing:inherit}</style><div class=nav style="width:405px"><form class=nav__search><input id=q type=search></form></div>|} in
+   let sheets = List.concat_map (function Style.Inline_sheet (t, media) -> [ Style.parse_sheet ?media t ] | _ -> []) (Style.sources doc) in
+   let st = Style.compute ~width:800 ~height:600 sheets doc in
+   let page = Layout.layout ~width:800 ~height:600 st doc in
+   let q = Option.get (Dom.find (fun n -> Dom.attr n "id" = Some "q") doc) in
+   let bb = match Style.get st q with Some s -> s.Style.border_box | None -> false in
+   let w = match Layout.element_box (Layout.index page) q with Some r -> r.Layout.rw | None -> -1 in
+   if not (bb && w = 405) then Printf.printf "search field: border_box %b width %d\n" bb w;
+   check "style: box-sizing: inherit on a field, from its form's universal rule" (bb && w = 405));
+  (* a flex item blockified (CSS Display 2.7): an inline span with
+     overflow: hidden, text-overflow: ellipsis, nowrap: its lines cut at
+     its end edge, "…" there (GitHub's latest commit's message, drawn over
+     the commit's hash) *)
+  (let doc = Html.parse {|<body style="margin:0;font-size:16px"><div style="display:flex;width:400px"><div style="display:inline-flex;min-width:0;max-width:200px"><span id=m style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:7px"><a href="/a">Merge pull request</a> <a href="/b">#15410</a> <a href="/c">from someone/some-long-branch-name</a></span></div><span id=h>1d0d2bf</span></div>|} in
+   let st = Style.compute ~width:800 ~height:600 [] doc in
+   let page = Layout.layout ~width:800 ~height:600 st doc in
+   let el id = Option.get (Dom.find (fun n -> Dom.attr n "id" = Some id) doc) in
+   let disp = match Style.get st (el "m") with Some s -> s.Style.display = Style.Block | None -> false in
+   let texts = Array.to_list page.items |> List.filter_map (function Layout.Text { x; s; font; _ } -> Some (x, s, x + Fonts.width font s) | _ -> None) in
+   let ell = List.exists (fun (_, s, _) -> s = "\u{2026}") texts in
+   let hx = match Layout.element_box (Layout.index page) (el "h") with Some r -> r.Layout.rx | None -> -1 in
+   let over = List.filter (fun (_, s, r) -> s <> "1d0d2bf" && r > 200) texts in
+   if not (disp && ell && over = [] && hx >= 200) then
+     List.iter (fun (x, s, r) -> Printf.printf "ellipsis test: text %d-%d %S\n" x r s) texts;
+   check "layout: a flex item blockified; text-overflow: ellipsis at its end edge" (disp && ell && over = [] && hx >= 200));
+  (* line-clamp (CSS Overflow 4): a vertical -webkit-box with
+     -webkit-line-clamp: 2, a paragraph of five lines: two lines drawn, the
+     second ending with "…", the box two lines tall; the unprefixed
+     line-clamp on a block the same; -webkit-line-clamp on a plain block:
+     nothing clamped (the Compatibility Standard's) *)
+  (let doc = Html.parse {|<body style="margin:0;font-size:16px;line-height:20px"><div id=a style="display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;width:200px">one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen</div><div id=b style="line-clamp:2;width:200px">one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen</div><div id=c style="-webkit-line-clamp:2;width:200px">one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen</div>|} in
+   let st = Style.compute ~width:800 ~height:600 [] doc in
+   let page = Layout.layout ~width:800 ~height:600 st doc in
+   let el id = Option.get (Dom.find (fun n -> Dom.attr n "id" = Some id) doc) in
+   let box id = Option.get (Layout.element_box (Layout.index page) (el id)) in
+   let a = box "a" and b = box "b" and c = box "c" in
+   let texts_in (r : Layout.rect) = Array.to_list page.items |> List.filter_map (function
+       | Layout.Text { y; s; _ } when y > r.Layout.ry && y <= r.ry + r.rh -> Some (y, s) | _ -> None) in
+   let lines r = List.sort_uniq compare (List.map fst (texts_in r)) in
+   let ends_ell r = List.exists (fun (_, s) -> s = "\u{2026}") (texts_in r) in
+   let ok = a.rh = 40 && List.length (lines a) = 2 && ends_ell a && b.rh = 40 && List.length (lines b) = 2 && ends_ell b && c.rh > 40 in
+   if not ok then Printf.printf "line-clamp: a %d (%d lines) b %d (%d lines) c %d\n" a.rh (List.length (lines a)) b.rh (List.length (lines b)) c.rh;
+   check "layout: line-clamp: its lines, the last ending with an ellipsis" ok);
+  (* :hover (Selectors 4): the element under the pointer and its
+     ancestors; rules on it, on its descendants (.card:hover .t) and its
+     later siblings (:hover + x) (Google's buttons: cursor: pointer only
+     under :hover, the arrow shown over them) *)
+  (let doc = Html.parse {|<style>button:hover{cursor:pointer}.card:hover .t{color:#ff0000}.card:hover+p{color:#00ff00}</style><div class=card id=card><button id=b><span id=s>Next</span></button><span class=t id=t>title</span></div><p id=p>after</p>|} in
+   let sheets = List.concat_map (function Style.Inline_sheet (t, media) -> [ Style.parse_sheet ?media t ] | _ -> []) (Style.sources doc) in
+   let el id = Option.get (Dom.find (fun n -> Dom.attr n "id" = Some id) doc) in
+   let get st id = Option.get (Style.get st (el id)) in
+   let st0 = Style.compute ~width:800 ~height:600 sheets doc in
+   Nodes.set_hovered doc (Some (el "s"));
+   let st1 = Style.compute ~width:800 ~height:600 sheets doc in
+   Nodes.set_hovered doc None;
+   let ok = (get st0 "b").Style.cursor = "auto" && (get st1 "b").cursor = "pointer" && (get st1 "s").cursor = "pointer"
+            && (get st0 "t").color <> 0xff0000 && (get st1 "t").color = 0xff0000 && (get st1 "p").color = 0x00ff00
+            && Selector.hover_where (List.hd (List.hd sheets).Style.rules).sel = 1 in
+   check "style: :hover, the element under the pointer and its ancestors" ok);
+  (* cursor (CSS UI 4): inherited; its keyword after any images; a
+     descendant's own over it (YouTube's consent buttons: cursor: pointer,
+     the arrow shown over them) *)
+  (let doc = Html.parse {|<style>button{cursor:url(hand.cur) 4 4,pointer}#d{cursor:default}</style><button id=b><span id=s>Accept</span></button><div id=d><button id=e>x</button></div><p id=p>t</p>|} in
+   let sheets = List.concat_map (function Style.Inline_sheet (t, media) -> [ Style.parse_sheet ?media t ] | _ -> []) (Style.sources doc) in
+   let st = Style.compute ~width:800 ~height:600 sheets doc in
+   let cur id = match Style.get st (Option.get (Dom.find (fun n -> Dom.attr n "id" = Some id) doc)) with Some s -> s.Style.cursor | None -> "?" in
+   check "style: cursor, inherited, its keyword after its images"
+     (cur "b" = "pointer" && cur "s" = "pointer" && cur "d" = "default" && cur "e" = "pointer" && cur "p" = "auto"));
   (* an image's max-height: 100% in an inline (a picture): of its containing
      block's height, the block container's (Google's doodle: 500x200 in a
      150px box, drawn over the search box) *)
@@ -412,7 +577,44 @@ let sources () =
    let page = Layout.layout ~width:800 ~height:600 st doc in
    let fills = Array.to_list page.items |> List.filter_map (function Layout.Fill { color; w; _ } when w > 0 -> Some color | _ -> None) in
    check "layout: an inline box's translucent background keeps its alpha"
-     (List.exists (fun c -> c lsr 24 > 0 && c lsr 24 < 255 && c land 0xFFFFFF = 0) fills && not (List.mem 0 fills)));
+     (List.exists (fun c -> Argb.alpha c > 0 && Argb.alpha c < 255 && Argb.rgb c = 0) fills
+      && not (List.exists (Argb.equal Argb.transparent) fills)));
+  (* a border-box narrower than its padding: as wide as its padding (CSS
+     Sizing 3), placed by its right inset with that width (bsk.edu's
+     slider arrow, past the page's right edge) *)
+  (let doc = Html.parse {|<body style="margin:0"><div style="position:relative;width:200px;height:100px"><div id=a style="position:absolute;right:-35px;top:0;width:30px;height:30px;padding:30px;box-sizing:border-box"></div></div>|} in
+   let st = Style.compute ~width:800 ~height:600 [] doc in
+   let idx = Layout.index (Layout.layout ~width:800 ~height:600 st doc) in
+   let a = ref None in
+   Dom.iter (fun n -> if Dom.attr n "id" = Some "a" then a := Layout.element_box idx n) doc;
+   check "layout: a border-box narrower than its padding, placed by its right inset"
+     (match !a with Some r -> r.rx = 175 && r.rw = 60 | None -> false));
+  (* a transformed box inside an overflow: hidden one: its box for the
+     pointer (and the page's sideways scroll) cut by that clip *)
+  (let doc = Html.parse {|<body style="margin:0"><div style="overflow:hidden;width:100px;height:50px"><div id=t style="width:500px;height:50px;transform:translateX(-10px)">x</div></div>|} in
+   let st = Style.compute ~width:800 ~height:600 [] doc in
+   let page = Layout.layout ~width:800 ~height:600 st doc in
+   let clipped = Array.exists (fun (h : Layout.hit) ->
+       Dom.attr h.hnode "id" = Some "t" && (match h.hclip with Some (_, _, x1, _) -> x1 <= 100 | None -> false)) page.hits in
+   check "layout: a transformed box's pointer box within its ancestors' clip" clipped);
+  (* the root's overflow, or (the root's visible) the body's, is the
+     viewport's (CSS Overflow 3 §3.3): a body as high as the window does
+     not cut the page there (Bluesky's lists, blank past the first
+     screen), nor one that hides it (its viewer open over them); a body
+     whose root has an overflow of its own does *)
+  List.iter (fun (what, html, body, cut, scrolls) ->
+      let doc = Html.parse (Printf.sprintf {|<!DOCTYPE html><html style="height:100%%;%s"><body style="margin:0;height:100%%;%s"><div style="height:900px"></div><p id=t>below</p>|} html body) in
+      let st = Style.compute ~width:800 ~height:600 [] doc in
+      let page = Layout.layout ~width:800 ~height:600 st doc in
+      let clipped = Array.exists (fun (h : Layout.hit) ->
+          Dom.attr h.hnode "id" = Some "t" && (match h.hclip with Some (_, _, _, y1) -> y1 <= 600 | None -> false)) page.hits in
+      check ("layout: the viewport's overflow: " ^ what) (clipped = cut && (page.scrollers <> []) = scrolls))
+    [ ("the body's overflow-x: hidden", "", "overflow-x:hidden", false, false);
+      ("the body's overflow-x: hidden, overflow-y: scroll", "", "overflow-x:hidden;overflow-y:scroll", false, false);
+      ("the root's overflow-x: hidden", "overflow-x:hidden", "", false, false);
+      ("the root has its own, the body scrolls", "overflow-x:hidden", "overflow-y:auto", true, true);
+      ("the body's overflow: hidden (the page still, whole)", "", "overflow:hidden", false, false);
+      ("the root's overflow: hidden, the body's auto", "overflow:hidden", "overflow:auto", true, true) ];
   (* a flex row whose height max-height clamps: its items stretched to the
      clamped height, not its height property's (CSS 2.1 10.7, Flexbox 9.4):
      YouTube's player box *)
@@ -525,6 +727,31 @@ let sources () =
        | Some (i, p, q) -> Printf.printf "line %d: %s (incremental) vs %s (whole)\n" i p q | None -> ());
    let dirty = match c.Layout.c_dirty with Some d -> Hashtbl.length d | None -> -1 in
    check "layout: pictures arriving, a sized img's ancestors clean" (x = y && dirty = 7));
+  (* a web font arriving after the first layout, used by a ::before alone
+     (an icon font's glyph: Divi's menu bar, ETmodules' 'a'): its element
+     laid out again, as a whole layout with the font (mynos-b1y9) *)
+  (let html = {|<style>@font-face{font-family:Icons;src:url(http://x.example/icons.ttf) format("truetype")}
+     body{font:16px sans-serif} .m::before{content:"WWWW";font-family:Icons}</style>
+     <div><div><p>x <span class=m>y</span> z</p></div></div><div style="height:5px"></div>|} in
+   let doc = Html.parse html in
+   let sheets = List.concat_map (function
+       | Style.Inline_sheet (t, media) -> [ Style.parse_sheet ?media t ]
+       | _ -> []) (Style.sources doc) in
+   let st = Style.compute ~width:800 ~height:600 sheets doc in
+   let c = Layout.new_cache () in
+   let before = Layout.dump (Layout.layout ~cache:c ~width:800 ~height:600 st doc) in
+   let mono = List.find_map (fun d ->
+       let p = Filename.concat d "LiberationMono-Regular.ttf" in
+       if Sys.file_exists p then Some (In_channel.with_open_bin p In_channel.input_all) else None) (Fonts.dirs ()) in
+   match mono with
+   | None -> check "layout: LiberationMono-Regular.ttf found (a web font arriving)" false
+   | Some data ->
+     Fonts.fetched "http://x.example/icons.ttf" data;
+     let inc = Layout.dump (Layout.layout ~cache:c ~changed:(Hashtbl.create 1) ~width:800 ~height:600 st doc) in
+     let whole = Layout.dump (Layout.layout ~width:800 ~height:600 st doc) in
+     if inc <> whole then (match first_difference inc whole with
+         | Some (i, p, q) -> Printf.printf "line %d: %s (incremental) vs %s (whole)\n" i p q | None -> ());
+     check "layout: a web font arriving for a ::before alone, its element laid out again" (before <> whole && inc = whole));
   (* an SVG <use>: clean while what it refers to is; laid out again when
      that changes (its path's colour), as a whole layout *)
   (let doc = Html.parse {|<svg style="display:none"><symbol id=i viewBox="0 0 10 10"><path id=p d="M0 0H10V10z" fill="red"/></symbol></svg>
@@ -926,7 +1153,325 @@ let cookies () =
   set "g=7; Expires=Wed, 01 Jan 2031 00:00:00 GMT; Path=/";
   let back = Cookies.of_string (Cookies.to_string j ~now) in
   check "cookies: saved, those that outlive the session"
-    (Cookies.header back ~now ~host:"www.example.com" ~path:"/" ~secure:true = Some "g=7")
+    (Cookies.header back ~now ~host:"www.example.com" ~path:"/" ~secure:true = Some "g=7");
+  (* RFC 6265bis's storage model: a script's (non-HTTP) cookies, the
+     prefixes, an insecure origin, the sizes *)
+  let j = Cookies.create () in
+  let set ?http ?(host = "www.example.com") ?(secure = true) h =
+    Cookies.set ?http j ~now ~host ~path:"/" ~secure_origin:secure h in
+  let get ?(secure = true) () = Cookies.header j ~now ~host:"www.example.com" ~path:"/" ~secure in
+  set "h=1; HttpOnly";
+  set ~http:false "h=2";
+  set ~http:false "s=1; HttpOnly";
+  check "cookies: a script's: no HttpOnly one, none replaced" (get () = Some "h=1");
+  set "__Secure-a=1";
+  set "__secure-b=1; Path=/";
+  set "__Secure-c=1; Secure";
+  set "__Host-d=1; Secure; Domain=example.com; Path=/";
+  set "__Host-e=1; Secure";
+  set "__Host-f=1; Secure; Path=/";
+  check "cookies: the __Secure- and __Host- prefixes" (get () = Some "h=1; __Secure-c=1; __Host-f=1");
+  set "t=1; Secure";
+  set ~secure:false "t=2";
+  check "cookies: a secure one not shadowed from an insecure origin"
+    (get () = Some "h=1; __Secure-c=1; __Host-f=1; t=1" && get ~secure:false () = Some "h=1");
+  set ("big=" ^ String.make 4094 'x');
+  set ("fit=" ^ String.make 4093 'x' ^ "; Max-Age=0");
+  set "solo";
+  set "=";
+  set "__Host-g";
+  check "cookies: over 4096 bytes refused, a nameless one its value alone"
+    (get ~secure:false () = Some "h=1; solo");
+  set "n=1";
+  set "n=2; Domain=example.com";
+  check "cookies: host-only and the domain's, two of a name"
+    (List.length (List.filter (fun (c : Cookies.cookie) -> c.name = "n") j.cookies) = 2)
+
+(* the painting order (CSS 2.1 Appendix E, step 8): positioned boxes of
+   z-index auto and 0 in tree order, a rounded one clipping its content
+   (a group) at its own place, a stacking context's background with it *)
+let stacking () =
+  let pos what d = let rec find i = if i + String.length what > String.length d then -1
+                     else if String.sub d i (String.length what) = what then i else find (i + 1) in find 0 in
+  (* (groups' items too) *)
+  let layout_of html =
+    let doc = Html.parse html in
+    let sheets = List.concat_map (function
+        | Style.Inline_sheet (t, media) -> [ Style.parse_sheet ?media t ]
+        | Style.Linked _ | Style.Linked_text _ -> []) (Style.sources doc) in
+    Layout.dump ~deep:true (Layout.layout ~width:800 ~height:600 (Style.compute ~width:800 ~height:600 sheets doc) doc) in
+  (* (a YouTube Short: its thumbnail first in the tree, its player, a
+     rounded context of z-index 0 deeper in positioned boxes, after) *)
+  let d = layout_of {|<style>body{margin:0}.seq{position:relative;width:300px;height:200px}
+    .thumb{position:absolute;left:0;top:0;width:300px;height:200px;background:#ff0000}
+    .rel{position:relative}
+    #sp{position:relative;z-index:0;overflow:hidden;border-radius:12px;width:300px;height:200px;background:#000000}
+    .v{position:absolute;left:0;top:0;width:300px;height:200px;background:#00ff00}</style>
+    <div class=seq><div class=thumb></div><div class=rel><div class=rel><div id=sp><div class=v></div></div></div></div></div>|} in
+  let t = pos "#ff0000" d and v = pos "#00ff00" d in
+  check "stacking: a later rounded context of z-index 0 over an earlier positioned box" (t >= 0 && v > t);
+  (* the other order: the later z-index auto box on top *)
+  let d = layout_of {|<style>body{margin:0}.seq{position:relative;width:300px;height:200px}
+    .thumb{position:absolute;left:0;top:0;width:300px;height:200px;background:#ff0000}
+    .rel{position:relative}
+    #sp{position:relative;z-index:0;overflow:hidden;border-radius:12px;width:300px;height:200px;background:#000000}
+    .v{position:absolute;left:0;top:0;width:300px;height:200px;background:#00ff00}</style>
+    <div class=seq><div class=rel><div class=rel><div id=sp><div class=v></div></div></div></div><div class=thumb></div></div>|} in
+  let t = pos "#ff0000" d and v = pos "#00ff00" d in
+  check "stacking: a later positioned box over an earlier rounded context" (v >= 0 && t > v);
+  (* a rounded box clipping its content that forms no stacking context: a
+     z-index -1 inside goes under the page's flow, the box and the rest of
+     it stay in theirs (Gmail's list, its panel rounded: all of it was
+     under the page's background) *)
+  let panel ?(inner = "position:relative;z-index:-1") ?(after = "") css = layout_of (Printf.sprintf
+      {|<style>body{margin:0}#page{background:#00ff00;width:300px;height:200px}
+      #panel{overflow:hidden;border-radius:16px;background:#fefefe;width:280px;height:180px;%s}</style>
+      <div id=page><div id=panel><p>MAIL</p><div style="%s;background:#0000ff">INNER</div></div>%s</div>|} css inner after) in
+  let order d l = let p = List.map (fun w -> pos w d) l in List.for_all (fun x -> x >= 0) p && List.sort compare p = p in
+  check "stacking: a rounded box in the flow, a z-index -1 in it"
+    (order (panel "") [ "#0000ff"; "#00ff00"; "#fefefe"; "MAIL" ]);
+  check "stacking: a rounded z-index auto box, a z-index -1 in it"
+    (order (panel "position:relative") [ "#00ff00"; "#fefefe"; "MAIL" ]);
+  check "stacking: a rounded stacking context keeps its z-index -1 over its background"
+    (order (panel "position:relative;z-index:0") [ "#00ff00"; "#fefefe"; "#0000ff"; "MAIL" ]);
+  check "stacking: a rounded box in the flow, a z-index 3 in it over a later z-index 1"
+    (order (panel ~inner:"position:relative;z-index:3"
+              ~after:"<div style='position:absolute;left:0;top:0;z-index:1;width:99px;height:99px;background:#ff0000'></div>" "")
+       [ "#00ff00"; "#fefefe"; "MAIL"; "#ff0000"; "#0000ff" ]);
+  (* (the Short's player again, in a rounded box of the flow: the group at
+     the player's level, not at its background's below it) *)
+  let d = layout_of {|<style>body{margin:0}.seq{position:relative;width:300px;height:200px}
+    .thumb{position:absolute;left:0;top:0;width:300px;height:200px;background:#ff0000}
+    .box{overflow:hidden;border-radius:12px;width:300px;height:200px}
+    #sp{position:relative;z-index:0;width:300px;height:200px;background:#0000ff}</style>
+    <div class=seq><div class=thumb></div><div class=box><div id=sp></div></div></div>|} in
+  check "stacking: a context of z-index 0 in a rounded box of the flow, over an earlier positioned box"
+    (order d [ "#ff0000"; "#0000ff" ]);
+  (* two positioned neighbours, nothing between them: each with its content *)
+  List.iter (fun (name, a, b) ->
+      let d = layout_of (Printf.sprintf {|<style>body{margin:0}.a{position:absolute;left:0;top:0;width:90px;height:90px}i{display:block;width:50px;height:50px}</style>
+        <div class=a style="background:#aa0000;%s"><i style="background:#aa1111"></i></div><div class=a style="background:#bb0000;%s"><i style="background:#bb1111"></i></div>|} a b) in
+      check ("stacking: two neighbours, each with its content: " ^ name) (order d [ "#aa0000"; "#aa1111"; "#bb0000"; "#bb1111" ]))
+    [ "auto, auto", "", ""; "3, 3", "z-index:3", "z-index:3"; "0, auto", "z-index:0", ""; "fixed, fixed", "position:fixed", "position:fixed";
+      "fixed, absolute", "position:fixed", ""; "absolute, fixed", "", "position:fixed";
+      "relative 3, absolute 3", "position:relative;z-index:3", "z-index:3"; "absolute 3, relative 3", "z-index:3", "position:relative;z-index:3" ];
+  (* Gmail's message window (mynos-3a9g.122): over the list's toolbar,
+     sticky, earlier in the tree and of its z-index; its Send row, fixed in
+     it, over its white, whatever clips between them *)
+  List.iter (fun css ->
+      let d = layout_of (Printf.sprintf {|<style>body{margin:0}.t{position:relative;height:500px}.sc{overflow:hidden auto;height:400px}
+        .bar{position:sticky;top:0;z-index:3;height:48px;background:#ff0000}.dw{position:absolute;left:0;top:0;width:100%%;height:100%%;z-index:3;overflow:hidden}
+        .w{background:#00ff00;height:300px}</style><div class=t><div style="%s"><div class=sc><div class=bar></div><div style="height:900px"></div></div></div></div>
+        <div class=dw><div class=w></div></div>|} css) in
+      check ("stacking: a window over a sticky bar of its z-index, earlier: " ^ css) (order d [ "#ff0000"; "#00ff00" ]))
+    [ ""; "overflow:hidden;border-radius:16px" ];
+  List.iter (fun (name, panel, after) ->
+      let d = layout_of (Printf.sprintf {|<style>body{margin:0}.dw{position:absolute;left:0;top:0;width:100%%;height:100%%;z-index:3;overflow:hidden}
+        .p{background:#fefefe;overflow:hidden;height:420px;%s}.x{position:relative;z-index:0;background:#0000ff;height:360px}
+        .s{position:fixed;bottom:16px;left:0;width:418px;height:60px;background:#ff0000}</style>
+        <div class=dw><div class=p><div class=x></div><div style="position:relative;z-index:1"><div class=s></div></div></div>%s</div>|} panel after) in
+      check ("stacking: a fixed box in a window, over the window's own: " ^ name)
+        (order d ([ "#fefefe"; "#0000ff"; "#ff0000" ] @ if after = "" then [] else [ "#00ff00" ])))
+    [ "plain", "", ""; "rounded", "border-radius:20px", ""; "rounded, scrolled", "border-radius:20px;overflow-y:auto", "";
+      "a rounded context", "border-radius:20px;position:relative;z-index:0", "";
+      "under a later box of a higher z-index there", "", "<div style='position:absolute;top:0;z-index:2;width:9px;height:9px;background:#00ff00'></div>" ]
+
+(* what a click finds: the box painted last there. A message's window, its
+   Send row fixed in it, among contexts sorted and numbered or not (seal) *)
+let clicks () =
+  let at html pts =
+    let doc = Html.parse html in
+    let sheets = List.concat_map (function
+        | Style.Inline_sheet (t, media) -> [ Style.parse_sheet ?media t ]
+        | Style.Linked _ | Style.Linked_text _ -> []) (Style.sources doc) in
+    let page = Layout.layout ~width:800 ~height:600 (Style.compute ~width:800 ~height:600 sheets doc) doc in
+    List.map (fun (x, y) -> match Layout.element_at () page ~x ~y with
+        | Some n -> Option.value (Dom.attr n "id") ~default:(Dom.name n) | None -> "-") pts in
+  let window ~send ~extra = Printf.sprintf {|<style>body{margin:0}#list{position:relative;height:600px}#bar{position:sticky;top:0;z-index:3;height:48px}
+    #dw{position:absolute;left:0;top:0;width:100%%;height:100%%;z-index:3;overflow:hidden}#w{position:relative;height:600px;width:400px}
+    #text{position:relative;z-index:0;height:590px}#send{position:fixed;left:0;bottom:16px;width:300px;height:60px;%s}</style>
+    <div id=list><div id=bar>bar</div><div>%s</div></div>
+    <div id=dw><div id=w>%s<div id=text></div><div style="position:relative;z-index:1"><div id=send><b id=b>Send</b></div></div></div></div>|}
+      send (String.concat "" (List.init 40 (fun i -> Printf.sprintf "<p style='position:relative;z-index:%d'>%d</p>" (i mod 3) i))) extra in
+  List.iter (fun (name, extra) ->
+      check ("clicks: a fixed row in a window, " ^ name)
+        (at (window ~send:"" ~extra) [ (200, 560); (5, 535); (200, 300); (200, 20) ] = [ "send"; "b"; "text"; "text" ]))
+    [ "in order", ""; "among z-indexes out of order",
+                      "<i style='position:absolute;z-index:5;left:700px;top:0'>x</i><i style='position:absolute;z-index:-1'>y</i>" ];
+  check "clicks: a fixed row that takes none, what is under it"
+    (at (window ~send:"pointer-events:none" ~extra:"") [ (200, 560) ] = [ "text" ])
+
+(* a table's columns (CSS Tables 3, distributing the width): the room left
+   to the columns with no width; a cell no narrower than its content *)
+let table_widths () =
+  let widths ?(css = "") cells =
+    let doc = Html.parse (Printf.sprintf {|<style>body{margin:0}table{width:450px;border-collapse:collapse;%s}td{padding:0;height:20px}
+      i{display:inline-block;width:28px;height:9px}</style><table><tr>%s</tr></table>|} css cells) in
+    let sheets = List.concat_map (function
+        | Style.Inline_sheet (t, media) -> [ Style.parse_sheet ?media t ]
+        | Style.Linked _ | Style.Linked_text _ -> []) (Style.sources doc) in
+    let page = Layout.layout ~width:800 ~height:600 (Style.compute ~width:800 ~height:600 sheets doc) doc in
+    let idx = Layout.index page in
+    let out = ref [] in
+    Dom.walk ~enter:(fun n -> if Dom.is_html n "td" then
+                        Option.iter (fun (r : Layout.rect) -> out := r.rw :: !out) (Layout.element_box idx n); true) ~leave:ignore doc;
+    List.rev !out in
+  let check name got want =
+    if got <> want then Printf.printf "table widths: %s: %s\n" name (String.concat " " (List.map string_of_int got));
+    check ("table widths: " ^ name) (got = want) in
+  check "a column with no width takes the room (Gmail's title), its buttons' as wide as they are"
+    (widths "<td>New<td style='width:60px;padding:0 12px 0 4px;white-space:nowrap'><i></i><i></i><i></i>") [ 350; 100 ];
+  check "a length wider than its content" (widths "<td>New<td style='width:120px'><i></i>") [ 330; 120 ];
+  check "a percentage" (widths "<td style='width:20%'><i></i><td>New") [ 90; 360 ];
+  check "lengths alone share it" (widths "<td style='width:50px'><td style='width:100px'>") [ 150; 300 ];
+  check "table-layout: fixed, a cell's own width" (widths ~css:"table-layout:fixed" "<td>New<td style='width:60px;white-space:nowrap'><i></i><i></i><i></i>") [ 390; 60 ]
+
+(* clip-path: inset(), and a caret on a line break (Gmail's message window) *)
+let compose_bits () =
+  let lay html =
+    let doc = Html.parse ("<style>body{margin:0}</style>" ^ html) in
+    let sheets = List.concat_map (function
+        | Style.Inline_sheet (t, media) -> [ Style.parse_sheet ?media t ]
+        | Style.Linked _ | Style.Linked_text _ -> []) (Style.sources doc) in
+    (doc, Layout.layout ~width:800 ~height:600 (Style.compute ~width:800 ~height:600 sheets doc) doc) in
+  let has d what = let n = String.length what in
+    let rec find i = i + n <= String.length d && (String.sub d i n = what || find (i + 1)) in find 0 in
+  let row css = Layout.dump ~deep:true (snd (lay (Printf.sprintf {|<div style="width:100px;height:20px;background:#eeeeee;%s">
+    <div style="width:20px;height:30px;background:#ff0000"></div><div style="width:20px;height:20px;background:#0000ff"></div></div>|} css))) in
+  let d = row "" in
+  check "clip-path: none: what overflows is drawn" (has d "20x30 #ff0000" && has d "20x20 #0000ff");
+  let d = row "clip-path:inset(-100vh -100vw 0 -100vw)" in
+  check "clip-path: inset(): cut at the bottom, the rest whole" (has d "20x20 #ff0000" && has d "100x20 #eeeeee" && not (has d "#0000ff"));
+  let d = row "clip-path:inset(5px 85px 0 10%)" in
+  check "clip-path: inset(): each side, a percentage" (has d "10,5 5x15 #ff0000" && has d "10,5 5x15 #eeeeee" && not (has d "#0000ff"));
+  let caret html =
+    let doc, page = lay html in
+    let brs = ref [] in
+    Dom.walk ~enter:(fun n -> if Dom.is_html n "br" then brs := n :: !brs; true) ~leave:ignore doc;
+    List.rev_map (fun br -> Layout.caret_rect page br 0) !brs in
+  check "caret: on the line break alone in an empty paragraph"
+    (caret "<div style='min-height:85px;line-height:20px;padding:7px'><div><br></div></div>" = [ Some (7, 7, 20) ]);
+  check "caret: on a second line break, a line down"
+    (caret "<div style='line-height:20px'><br><br></div>" = [ Some (0, 0, 20); Some (0, 20, 20) ])
+
+(* ::before and ::after of a flex or grid container: its first and last
+   items (CSS Flexbox 4, CSS Grid 6: generated boxes are children as any),
+   blockified; positioned ones placed as its children (Gmail's stars,
+   checkboxes, its buttons' icons) *)
+let generated_items () =
+  let lay ?(css = "") body =
+    let doc = Html.parse (Printf.sprintf {|<style>body{margin:0;font-size:14px;line-height:20px}.c{display:flex;width:200px;height:20px}
+      .b::before{content:"";width:20px;height:20px;background:#ff0000}.a::after{content:"";width:30px;height:20px;background:#0000ff}
+      i{display:block;width:40px;height:20px;background:#00ff00}%s</style>%s|} css body) in
+    let sheets = List.concat_map (function
+        | Style.Inline_sheet (t, media) -> [ Style.parse_sheet ?media t ]
+        | Style.Linked _ | Style.Linked_text _ -> []) (Style.sources doc) in
+    Layout.dump ~deep:true (Layout.layout ~width:800 ~height:600 (Style.compute ~width:800 ~height:600 sheets doc) doc) in
+  let has d what = let n = String.length what in
+    let rec find i = i + n <= String.length d && (String.sub d i n = what || find (i + 1)) in find 0 in
+  let check name d l = let ok = List.for_all (has d) l in
+    if not ok then print_string d; check ("generated items: " ^ name) ok in
+  check "a flex container's ::before first, ::after last" (lay "<div class='c b a'><i></i></div>")
+    [ "fill 0,0 20x20 #ff0000"; "fill 20,0 40x20 #00ff00"; "fill 60,0 30x20 #0000ff" ];
+  check "with no other child (an icon's button)" (lay "<div class='c b' style='justify-content:center'></div>") [ "fill 90,0 20x20 #ff0000" ];
+  check "an inline-flex's width with it" (lay "<span class=b style='display:inline-flex;background:#eeeeee'><i></i></span>") [ "fill 0,0 60x20 #eeeeee"; "fill 0,0 20x20 #ff0000" ];
+  check "order" (lay ~css:".b::before{order:1}" "<div class='c b'><i></i></div>") [ "fill 0,0 40x20 #00ff00"; "fill 40,0 20x20 #ff0000" ];
+  check "a grid container's" (lay "<div class='b a' style='display:grid;grid-template-columns:50px 50px 50px'><i></i></div>")
+    [ "fill 0,0 20x20 #ff0000"; "fill 50,0 40x20 #00ff00"; "fill 100,0 30x20 #0000ff" ];
+  check "a positioned one, over its container" (lay ~css:".b::before{position:absolute;left:5px;top:3px}" "<div class='c b' style='position:relative'><i></i></div>")
+    [ "fill 0,0 40x20 #00ff00"; "fill 5,3 20x20 #ff0000" ];
+  check "a positioned one in a grid" (lay ~css:".b::before{position:absolute;left:5px;top:3px}" "<div class=b style='display:grid;position:relative'><i></i></div>")
+    [ "fill 0,0 40x20 #00ff00"; "fill 5,3 20x20 #ff0000" ];
+  check "text in it" (lay ~css:".t::before{content:'>>'}" "<div class='c t'><i></i></div>") [ ">>"; "#00ff00" ]
+
+(* white-space: nowrap (CSS Text 3, 3 and 5: no soft wrap opportunity, so
+   none by overflow-wrap either): each box one line, 20 high, as Chrome's *)
+let nowrap () =
+  let lay body =
+    let doc = Html.parse ({|<style>body{margin:0;font-size:14px;line-height:20px}div{white-space:nowrap;background:#eeeeee}
+      i{display:inline-block;width:30px;height:10px;white-space:normal;background:#0000ff}b{float:left}
+      .e{overflow:hidden;text-overflow:ellipsis}.f{display:flex;width:60px}</style>|} ^ body) in
+    let sheets = List.concat_map (function
+        | Style.Inline_sheet (t, media) -> [ Style.parse_sheet ?media t ]
+        | Style.Linked _ | Style.Linked_text _ -> []) (Style.sources doc) in
+    Layout.layout ~width:800 ~height:600 (Style.compute ~width:800 ~height:600 sheets doc) doc in
+  let texts (p : Layout.page) = List.filter (fun l -> String.length l > 5 && String.sub l 0 5 = "text ") (String.split_on_char '\n' (Layout.dump p)) in
+  let one_line name body =
+    let p = lay body in
+    if p.Layout.height <> 20 then Printf.printf "nowrap test: %d high\n%s" p.Layout.height (Layout.dump p);
+    check ("nowrap: " ^ name) (p.Layout.height = 20) in
+  one_line "a word wider than its box, not cut" "<div style='width:20px'>aaaaaaaa bbbb</div>";
+  one_line "white-space: pre, the same" "<div style='width:20px;white-space:pre'>aaaaaaaa bbbb</div>";
+  one_line "a narrow box's ellipsis on its line (Gmail's subjects)" "<div class=e style='width:24px'><span>aaaaaaaa bbbb</span></div>";
+  check "nowrap: the ellipsis after the letters that fit"
+    (match texts (lay "<div class=e style='width:30px'>aaaaaaaa bbbb</div>") with
+     | [ a; b ] -> String.ends_with ~suffix:" a" a && String.ends_with ~suffix:"\u{2026}" b
+                   || String.ends_with ~suffix:"aa" a && String.ends_with ~suffix:"\u{2026}" b
+     | l -> List.iter print_endline l; false);
+  one_line "inline-blocks side by side, no space between" "<div style='width:50px'><i></i><i></i><i></i></div>";
+  one_line "no width left beside a float (Gmail's snippets)" "<div class=e style='width:0'><b>-</b> aaaa bbbb</div>";
+  one_line "a little width left beside a float" "<div class=e style='width:12px'><b>-</b> aaaa bbbb</div>";
+  (* (a flex item's automatic minimum: all its inline-blocks' line) *)
+  let p = lay "<div class=f><div><i></i><i></i><i></i></div><div style='background:#ff0000'>x</div></div>" in
+  check "nowrap: the min-content width of inline-blocks side by side, their sum"
+    (p.Layout.height = 20 && (let d = Layout.dump p in
+                              let what = "fill 90,0" in
+                              let rec find i = i + String.length what <= String.length d && (String.sub d i (String.length what) = what || find (i + 1)) in find 0));
+  (* (allowed to wrap: beside a float too wide, still below it) *)
+  let p = lay "<div style='width:40px;white-space:normal'><b><i></i></b>aaaa</div>" in
+  check "nowrap: where wrapping is allowed, a word too wide beside a float goes below it" (p.Layout.height > 20)
+
+(* a stacking context painted as a unit (CSS 2.1 Appendix E), mynos-3a9g.115 *)
+let atomic_contexts () =
+  let pos what d = let rec find i = if i + String.length what > String.length d then -1
+                     else if String.sub d i (String.length what) = what then i else find (i + 1) in find 0 in
+  let layout_of html =
+    let doc = Html.parse html in
+    let sheets = List.concat_map (function
+        | Style.Inline_sheet (t, media) -> [ Style.parse_sheet ?media t ]
+        | Style.Linked _ | Style.Linked_text _ -> []) (Style.sources doc) in
+    Layout.dump ~deep:true (Layout.layout ~width:800 ~height:600 (Style.compute ~width:800 ~height:600 sheets doc) doc) in
+  let d = layout_of {|<div style="position:relative"><div style="background:#ffffff;width:200px;height:100px"><div style="position:relative;z-index:0;background:#ff0000;width:20px;height:20px"></div></div></div>|} in
+  check "stacking: a context of z-index 0, its background over its unit's earlier one" (pos "#ffffff" d >= 0 && pos "#ff0000" d > pos "#ffffff" d);
+  let d = layout_of {|<div style="position:relative;z-index:0"><div style="position:relative;z-index:9;background:#ff0000;width:50px;height:50px"></div></div><div style="position:relative;margin-top:-50px"><div style="background:#0000ff;width:50px;height:50px"></div></div>|} in
+  check "stacking: a context's z-index 9 kept in it, under a later sibling" (pos "#ff0000" d >= 0 && pos "#0000ff" d > pos "#ff0000" d);
+  (* (two contexts of one z-index: each whole, in tree order) *)
+  let d = layout_of {|<div style="position:relative;z-index:1"><div style="position:relative;z-index:5;background:#ff0000;width:50px;height:50px"></div></div><div style="position:relative;z-index:1;margin-top:-50px;background:#0000ff;width:50px;height:50px"></div>|} in
+  check "stacking: of two contexts of z-index 1, the later over all of the earlier" (pos "#ff0000" d >= 0 && pos "#0000ff" d > pos "#ff0000" d)
+
+(* CSS Scroll Snap: where a scroll ends (Snap) *)
+let snapping () =
+  let open Snap in
+  let port = { size = 500; p0 = 0; p1 = 0; furthest = 4500; v0 = 0; v1 = 300 } in
+  let area ?(stop = false) ?(align = Start) ?(c = (0, 300)) id a0 a1 = { id; a0; a1; c0 = fst c; c1 = snd c; align; stop } in
+  let ends ?(s = Mandatory) ?(port = port) areas ~from i = fst (settle s port areas ~from i) in
+  let pages = List.init 10 (fun i -> area i (i * 500) ((i + 1) * 500)) in
+  check "snap: a scroll to a place ends at the nearest"
+    (ends pages ~from:0 (To 230) = 0 && ends pages ~from:0 (To 270) = 500 && ends pages ~from:0 (To 99999) = 4500);
+  check "snap: one that way goes to the next, however little"
+    (ends pages ~from:500 (Toward 548) = 1000 && ends pages ~from:500 (Toward 452) = 0
+     && ends pages ~from:0 (Toward (-48)) = 0 && ends pages ~from:4500 (Toward 4548) = 4500);
+  check "snap: far that way, the nearest to it; scroll-snap-stop: always, the first"
+    (ends pages ~from:0 (Toward 1480) = 1500 && ends (List.map (fun a -> { a with stop = true }) pages) ~from:0 (Toward 1480) = 500);
+  (* (a YouTube Short in a low window: 576 in 486, 592 apart) *)
+  let shorts = List.init 5 (fun i -> area ~stop:true i (i * 592) (i * 592 + 576)) in
+  let low = { port with size = 486; furthest = 5 * 592 - 486 } in
+  check "snap: an area larger than the view is read through, then the next"
+    (ends ~port:low shorts ~from:0 (Toward 48) = 48 && ends ~port:low shorts ~from:48 (Toward 96) = 592
+     && ends ~port:low shorts ~from:592 (Toward 544) = 0);
+  let padded = { port with p0 = 50; p1 = 30 } in
+  check "snap: end, center, scroll-padding"
+    (ends ~port:padded [ area 1 1000 1100 ] ~from:0 (To 900) = 950
+     && ends ~port:padded [ area ~align:End 1 1000 1100 ] ~from:0 (To 900) = 630
+     && ends ~port:padded [ area ~align:Center 1 1000 1100 ] ~from:0 (To 900) = 790);
+  check "snap: proximity: only near"
+    (ends ~s:Proximity [ area 1 1000 1100 ] ~from:0 (To 900) = 1000 && ends ~s:Proximity [ area 1 1000 1100 ] ~from:0 (To 500) = 500);
+  check "snap: one out of view across the axis is not snapped to"
+    (ends [ area 1 0 100; area ~c:(400, 500) 2 700 800; area 3 1500 1600 ] ~from:0 (To 800) <> 700);
+  check "snap: a new layout follows what it was snapped to"
+    (fst (resettle Mandatory port (List.map (fun a -> { a with a0 = a.a0 + 80; a1 = a.a1 + 80 }) pages) ~at:1000 ~snapped:(Some 2)) = 1080
+     && fst (resettle Proximity port pages ~at:1200 ~snapped:None) = 1200
+     && fst (resettle Mandatory port pages ~at:1200 ~snapped:None) = 1000)
 
 (* inline SVG: its painting from the cascade *)
 let svg () =
@@ -1039,7 +1584,7 @@ let generated () =
   (* a form control's native frame: unless the page styles its border
      (border: none, Google's outlined fields; a border of its own drawn) *)
   let fills html color = let _, page = laid (base ^ html) in
-    Array.fold_left (fun n it -> match it with Layout.Fill f when f.color = color -> n + 1 | _ -> n) 0 page.Layout.items in
+    Array.fold_left (fun n it -> match it with Layout.Fill f when Argb.equal f.color (Argb.of_rgb color) -> n + 1 | _ -> n) 0 page.Layout.items in
   check "form controls: the native frame, unless the page styles the border"
     (fills "<input>" 0x767676 >= 4 && fills "<input style='border:none'>" 0x767676 = 0
      && fills "<input style='border:2px solid red'>" 0xFF0000 >= 4 && fills "<input style='border:2px solid red'>" 0x767676 = 0
@@ -1053,7 +1598,7 @@ let generated () =
                           ^ "<div id=o style='position:absolute;inset:0;background:#fff'></div>"
                           ^ "<div id=c style='position:relative'><h1 id=h>Sign in</h1></div></div>") in
     let first p = let r = ref (-1) in Array.iteri (fun i it -> if !r < 0 && p it then r := i) page.Layout.items; !r in
-    let overlay = first (function Layout.Fill f -> f.color = 0xFFFFFF && f.w > 50 | _ -> false)
+    let overlay = first (function Layout.Fill f -> Argb.equal f.color (Argb.of_rgb 0xFFFFFF) && f.w > 50 | _ -> false)
     and text = first (function Layout.Text t -> t.s = "Sign" | _ -> false) in
     overlay >= 0 && text > overlay
     && (match Layout.element_at (Layout.index page) page ~x:10 ~y:40 with Some n -> n == by_id doc "h" | None -> false) in
@@ -1064,10 +1609,10 @@ let generated () =
   let visible html =
     let _, page = laid (base ^ "<div style='overflow:hidden;width:100px;height:50px'>" ^ html ^ "</div>") in
     Array.fold_left (fun (a, b) it -> match it with
-        | Layout.Fill f when f.color = 0xFF0000 -> (min a f.x, max b (f.x + f.w))
+        | Layout.Fill f when Argb.equal f.color (Argb.of_rgb 0xFF0000) -> (min a f.x, max b (f.x + f.w))
         | Layout.Group { m; items; _ } ->
           Array.fold_left (fun (a, b) it -> match it with
-              | Layout.Fill f when f.color = 0xFF0000 -> (min a (f.x + int_of_float m.(4)), max b (f.x + f.w + int_of_float m.(4)))
+              | Layout.Fill f when Argb.equal f.color (Argb.of_rgb 0xFF0000) -> (min a (f.x + int_of_float m.(4)), max b (f.x + f.w + int_of_float m.(4)))
               | _ -> (a, b)) (a, b) items
         | _ -> (a, b)) (max_int, min_int) page.Layout.items in
   let red = "<div style='width:300px;height:20px;background:#f00'></div>" in
@@ -1185,6 +1730,14 @@ let () =
     dom_api ();
     xml ();
     cookies ();
+    stacking ();
+    clicks ();
+  table_widths ();
+  compose_bits ();
+    atomic_contexts ();
+    snapping ();
+    nowrap ();
+    generated_items ();
     svg ();
     generated ();
     deep ();

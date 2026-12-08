@@ -65,7 +65,14 @@ panel: the state in words, the card, the network (the Wi-Fi's name and
 its signal in dBm; QEMU's user network as such), the address, netmask,
 gateway, DNS server and MAC address. displayd asks netd (and wifid)
 every five seconds, and whether the Internet answers (a name resolved)
-every thirty, and at once when the panel opens.
+every thirty, and at once when the panel opens. On the Wi-Fi the panel
+ends with **Wi-Fi networks...**: a window (`wifi_window`) that lists the
+networks in range and joins one, its passphrase typed there, and turns
+the Wi-Fi off (a cable plugged in is then used) or on; the button is
+there on a Pi with a Wi-Fi also when the cable is the network, and
+before any network is joined (netd answers only once it has an
+address: the panel then says "Not connected: choose a network"). The
+command `wifi` does the same at the console.
 
 **Someone reading the screen.** While a program reads the screen as a
 viewer (`screenshot`, a VNC server), the top bar shows SHARED, left of
@@ -102,8 +109,9 @@ Click **MyNOS**, top left. The menu opens:
 | Ask MyNOS | MyNOS itself, answering in the first person (10.12, chapter 21.7) |
 | Approvals | what agents ask before they change things, answered with a click (12.6) |
 | Agents | the agents of the network of machines at work, live (12.12) |
-| Exit | ends the session: back to the text console (10.16) |
-| Shut down | turns the machine off (10.16) |
+| Exit | ends the session: back to the text console (10.17) |
+| Reboot | restarts the machine (10.17) |
+| Shut down | turns the machine off (10.17) |
 
 Click an item to start it; a click anywhere else closes the menu. Each
 item starts a new program, so choosing Clock twice gives two clocks.
@@ -202,7 +210,8 @@ programs such as `edit` run in it too.
 - **Scrolling back.** The last 1000 lines that went off the top are
   kept. The wheel, or a drag on the bar at the right, scrolls back; a key
   brings the view to the bottom again.
-- **Ctrl-C** ends the program `sh` is waiting for.
+- **Ctrl-C** ends the program `sh` is waiting for; **Ctrl-Z** stops it,
+  and `fg` goes on with it (chapter 6, 6.10).
 - **Leaving.** `exit` in the terminal ends `sh` and closes the window.
   Closing the window while `sh` runs is a hang-up: `sh`, and what it
   started, end with it. A program that has left `sh`'s family (a service
@@ -381,8 +390,11 @@ step. Chapter 11, 11.6.
 
 The menu's **Packages** shows the packages of chapter 9 (9.8): demos and
 programs that are not on the RAM disk, to install from the web. The list
-on the left has every package of the index, `installed` beside those on
-your disk (`newer` when the index has a newer version). On the right,
+on the left has every package of the index, under the categories'
+headings (Productivity, Internet, Games...: a click on a heading hides or
+shows its packages; a category with no package yet is greyed), with
+`installed` beside those on your disk (`newer` when the index has a
+newer version). On the right,
 the chosen one: its description, licence, size, the MyNOS it was built
 on, the packages it needs and the commands it brings, and whether it is
 installed, with buttons:
@@ -398,7 +410,9 @@ installed, with buttons:
 
 The window does not do the work itself: each button runs `pkg`, the
 command of chapter 9, as a process of its own, and shows its output
-under the buttons as it comes. The window keeps answering meanwhile, and
+under the buttons as it comes; while a package's archive is downloaded
+(the packages it needs too, each in turn), a bar fills there, with the
+package's name and how much of it has arrived. The window keeps answering meanwhile, and
 the result is the same as at `sh`: the programs go to `/disk/bin`, where
 a Terminal finds them by name. The first time, when there is no copy of
 the index on the disk yet, the window reads it by itself.
@@ -407,7 +421,8 @@ To use another repository, write its address in the file
 `/disk/pkg/url` (one line): the window and `pkg` both read it.
 
 The menu's **Applications** lists the installed packages that open a
-window, each with its description: a click starts it. Among the
+window, under their categories, each with its description: a click
+starts it. Among the
 packages, `studio` is an IDE for OCaml inside MyNOS (MyNOS Studio: build
 and run, completion from the running services, an agent that edits
 through Studio's own protocol); its page is on the packages' repository.
@@ -571,6 +586,8 @@ running? vncd waits for the session before it answers.
   text console, as it was when you typed `gui`. `gui` then prints `gui:
   the graphical session ended` and the prompt comes back. The terminal
   windows' shells end with their windows.
+- **Reboot**, in the MyNOS menu, ends the session and restarts the
+  machine.
 - **Shut down**, in the MyNOS menu, ends the session and turns the
   machine off: QEMU ends.
 - `gui stop`, typed in a terminal or anywhere else, ends the session
@@ -579,6 +596,6 @@ running? vncd waits for the session before it answers.
   screen without a mouse (a Raspberry Pi, for now), or from a serial
   terminal (which sends it as `ESC [ 1 ; 7 F`).
 
-`shutdown` and `shutdown -r` (chapter 13) do the same from the shell:
+`shutdown` and `reboot` (chapter 13) do the same from the shell:
 `init` ends the session first, then turns the machine off or restarts
 it.

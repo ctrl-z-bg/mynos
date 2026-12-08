@@ -109,7 +109,7 @@ The kernel answers the 55 call numbers below. Every other number gets
 | 1 | `exit` | ends the calling thread; with the process's last thread, the process (D.7) |
 | 252 | `exit_group` | ends the process, with the status for its parent; a non-zero status is written to the log |
 | 2 | `fork` | a copy of the process, its memory shared copy-on-write; the child has one thread, a copy of the caller (as POSIX says); `-ENOMEM`, with what it took freed, when memory runs out |
-| 114 | `wait4` | waits for a child (`pid` > 0: that one; -1 or 0: any, as there are no process groups) and collects its status; option `WNOHANG` only; the resource usage is not filled; `-ECHILD` without children |
+| 114 | `wait4` | waits for a child (`pid` > 0: that one; -1 or 0: any, as there are no process groups) and collects its status; options `WNOHANG` and `WUNTRACED` only; the resource usage is not filled; `-ECHILD` without children |
 | 7 | `waitpid` | the same as `wait4` |
 | 20 | `getpid` | the pid (appendix A.4) |
 | 122 | `uname` | `MyNOS`, `mynos`, the version (`1.0`, appendix A.2), `#1`, `i386` |
@@ -160,8 +160,13 @@ services.
 | 54 | `ioctl` | `TIOCGWINSZ` on descriptors 0-2: 25 rows, 80 columns (musl's `isatty` asks it); anything else `-ENOTTY` |
 
 **Time.** The clocks come from `kernel/time.c`: timer ticks at 1000 Hz,
-plus, for `CLOCK_REALTIME`, the CMOS clock read once at boot. Their
-resolution is therefore 1 ms. The CPU-time clocks
+plus, for `CLOCK_REALTIME`, the CMOS clock read once at boot, or the
+network's time once `timed` has set it (native call 45, `setTime`). Their
+resolution is therefore 1 ms. The ticks are time, not the timer's
+interrupts, which a busy kernel takes late: they are counted by the
+processor's own counter (AArch64's `CNTVCT`; the TSC on a PC, where it
+runs at one speed, measured at boot; on an older PC each interrupt is a
+tick). The CPU-time clocks
 (`CLOCK_PROCESS_CPUTIME_ID`, `CLOCK_THREAD_CPUTIME_ID`) give the
 process's CPU time, the timer ticks that found it running, kept in its
 descriptor (`cpuTicks`), and the calling thread's, counted the same way
