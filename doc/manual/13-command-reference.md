@@ -223,14 +223,17 @@ end (with the tokens and money it used) are marked for the recorder.
 **Purpose** The same task given out in the three ways the agents of
 several machines have, to compare them. **Syntax** `agentbench [-n
 PARTS] [-m MACHINES] [-b TOKENS] [-B BOARD] [-w SECONDS]
-delegate|contract|board TASK...`. **Type** Program (`/agentbench.byte`).
+delegate|contract|board|model TASK...`. **Type** Program (`/agentbench.byte`).
 
 **Description** Gives TASK as PARTS parts (4; `%n` in it is the part's
 number), each with a budget of TOKENS (5000), all at once: `delegate`
 hands them to the machines of MACHINES in turn (`here,pc`; every agent
-reachable by default), `contract` announces each one (offers called
-for, the best accepted), `board` posts them on the board (`board`, or
-`-B pc/board`) for whichever agentd has room. It waits for them all
+reachable by default; a machine that cannot be reached, or falls, has
+its part given to the next), `contract` announces each one (offers
+called for, the best accepted), `board` posts them on the board
+(`board`, or `-B pc/board`) for whichever agentd has room, `model` gives
+the whole task to this machine's agent with the tools to hand work on,
+its model sharing it out. `@FILE` as TASK: the file's text. It waits for them all
 (SECONDS at most, 300) and prints each part's machine, outcome and
 time. Run under `trace -m`, then `trace measure` (12.13). **See also**
 AGENTD, BOARD, TRACE; chapter 12, 12.13.

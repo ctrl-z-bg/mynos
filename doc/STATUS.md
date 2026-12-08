@@ -296,10 +296,12 @@ All services are linked statically against `libmynos` and placed at
   ways compared on the same task (mynos-hhmr.14): `agentbench`
   (delegate, contract, board) under `trace -m`, then `trace measure`:
   time, tokens, messages and bytes between the machines, the balance;
-  in lane h delegation is quickest (5.3 s, 16 messages), the contract
-  net asks more (32) and herds parts, the board is slowest (10–16 s, 50)
-  but the only way that finishes every part when a machine's agent
-  falls. The distributed agents' decisions:
+  in lane h, after mynos-hhmr.15, delegation is quickest (5.2 s, 16
+  messages) and gives a fallen machine's parts to another, the contract
+  net spreads parts called together (6.6 s, 26), the board follows its
+  changes (8.3 s, 38; a fallen machine's part after its 30 s lease), and
+  a model coordinating hands parts on without waiting (`delegate`
+  `wait: no`, `results`; 10.4 s). The distributed agents' decisions:
   `doc/decisions/agents.md`. The `llm` command (`llm -l`, `llm -p
   PROFILE -v QUESTION`). `ask REQUEST` in `sh`: the model proposes a
   command line (tool `propose_command`), `sh` runs it once the user says
@@ -4188,6 +4190,21 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   there wait for each program's ready line (keys typed into a busy
   console were lost under the full suite's load). Suites: x86_64 288 ok;
   i386 all but the sound check (mynos-m1kl, the MP3's 500 Hz).
+- **2026-12-08** — What the measures showed, done (mynos-hhmr.15; branch
+  `agents`): agentd's board worker follows the board's changes (a
+  subscription) and takes one task at a time with a second's pause for
+  each task it runs, not one every 2 s reading the whole board (board:
+  10–16 s and 50 messages to 8.3 s and 38); the contract net spreads
+  parts called for together (`Agents.best` counts what this program gave
+  each machine; agentd's offer says its load without the asker's own
+  held offers: 3/1 to 2/2); `delegate` and `accept_offer` take `wait:
+  no` and the tool `results` waits for them (a model's parts at once;
+  their budgets reserved meanwhile); `Agents.delegate_to ~instead` gives
+  a part to the next machine when its own falls (delegation with A's
+  agent killed: every part done, 8.6 s). agentbench: `model` (this
+  machine's agent coordinates), `@FILE`; the fake model in MyNOS takes
+  steps (" ;; ") and several calls in one answer (" && "). Lane h: 11
+  ipcagents checks. Suites: i386 286 ok, x86_64 292 ok.
 - **2026-12-04** — Zeta forms for msxdsl's platformer kit (mynos-3rsx.51.7,
   the next port): the platformer's `run v accel a friction f skid s`
   (fire2 runs), its jump on the controls' `jump` button, the states

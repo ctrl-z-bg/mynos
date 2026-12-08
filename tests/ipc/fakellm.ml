@@ -8,8 +8,13 @@
 
    Claude's Messages API, as net-peer's: with tools, a call of the tool
    named by "[name] " at the start of the last user text (the first tool
-   otherwise), each property of its input set to the rest of the text;
-   after a tool's result, a text that quotes it; else an echo. Each answer
+   otherwise), each property of its input set to the rest of the text
+   (or the text's own JSON object); after a tool's result, a text that
+   quotes it; else an echo. A task of steps, "STEP ;; STEP ;; ...", has
+   them called one after the other, a step an answer, then quotes the
+   last result; a step "CALL && CALL" is several tool calls in one
+   answer, as a model that asks for tools at once: a model that
+   coordinates (mynos-hhmr.15). Each answer
    takes SECONDS (a model thinking), and connections are served at once,
    each by a thread of its own: the time of a task is the model's, as it
    is with a real one. 11 tokens in, 7 out, each time. *)
@@ -23,23 +28,46 @@ let str = function Json.String s -> s | _ -> ""
 let field k j = try Json.member k j with _ -> Json.Null
 let list = function Json.Array l -> l | _ -> []
 
+(* "A ;; B ;; C": its steps (and "A && B", a step's calls) *)
+let split sep text =
+  let n = String.length sep in
+  let rec go acc i j =
+    if j + n > String.length text then List.rev (String.sub text i (String.length text - i) :: acc)
+    else if String.sub text j n = sep then go (String.sub text i (j - i) :: acc) (j + n) (j + n)
+    else go acc i (j + 1) in
+  go [] 0 0
+
+let steps = split " ;; "
+
 let answer req =
   let msgs = list (field "messages" req) in
-  let last = List.nth msgs (List.length msgs - 1) in
-  let blocks = match field "content" last with
+  let blocks_of m = match field "content" m with
     | Json.String s -> [ Json.Object [ "type", String "text"; "text", String s ] ]
     | j -> list j in
+  let last = List.nth msgs (List.length msgs - 1) in
+  let blocks = blocks_of last in
   let of_type t = List.filter (fun b -> str (field "type" b) = t) blocks in
-  let text = String.concat "" (List.map (fun b -> str (field "text" b)) (of_type "text")) in
+  let text_of bs = String.concat "" (List.map (fun b -> str (field "text" b))
+                                       (List.filter (fun b -> str (field "type" b) = "text") bs)) in
+  let text = text_of blocks in
+  (* the steps of the task (the first message's text), and how many
+     answers asked for tools so far *)
+  let task = steps (text_of (blocks_of (List.hd msgs))) in
+  let results = List.length (List.filter (fun m -> str (field "role" m) = "assistant") msgs) in
   let tools = list (field "tools" req) in
+  let text, pending = match task with
+    | _ :: _ :: _ when results < List.length task -> (List.nth task results, true)
+    | [ one ] when results = 0 && List.length (split " && " one) > 1 -> (one, true)
+    | _ -> (text, false) in
   let content, stop =
-    match of_type "tool_result", tools with
+    match (if pending && results > 0 then [] else of_type "tool_result"), tools with
     | r :: _, _ ->
       let said = match field "content" r with
         | Json.String s -> s
         | j -> String.concat "" (List.map (fun b -> str (field "text" b)) (list j)) in
       ([ Json.Object [ "type", String "text"; "text", String ("tool said: " ^ said) ] ], "end_turn")
     | [], (_ :: _ as tools) ->
+      let call k text =
       let named, rest =
         if String.length text > 1 && text.[0] = '[' then
           match String.index_opt text ']' with
@@ -56,8 +84,10 @@ let answer req =
       let input = match Json.of_string rest with
         | Json.Object _ as o -> o
         | _ | exception _ -> Json.Object (List.map (fun p -> (p, Json.String rest)) props) in
-      ([ Json.Object [ "type", String "tool_use"; "id", String "toolu_1";
-                       "name", field "name" tool; "input", input ] ], "tool_use")
+      Json.Object [ "type", String "tool_use";
+                    "id", String (Printf.sprintf "toolu_%d_%d" results k);
+                    "name", field "name" tool; "input", input ] in
+      (List.mapi call (split " && " text), "tool_use")
     | [], [] ->
       ([ Json.Object [ "type", String "text"; "text", String ("echo: " ^ text) ] ], "end_turn") in
   Json.Object [ "id", String "msg_1"; "type", String "message"; "role", String "assistant";

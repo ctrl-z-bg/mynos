@@ -1388,6 +1388,11 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
         > "$w/llm.env"
     printf 'AGENT_TASKS=3\nAGENT_LEND=all\n' > "$w/agent.env"
     cp "$w/agent.env" "$w/plain.env"
+    # a model that coordinates (mynos-hhmr.15): the fake one's steps, four
+    # parts handed on in one answer without waiting, then their results
+    p='{"machine": "%s", "task": "[read_file] /disk/ipc/name", "budget": "5000", "wait": "no"}'
+    printf "[delegate] $p && [delegate] $p && [delegate] $p && [delegate] $p ;; [results] {}\n" \
+        here a here a > "$w/plan.txt"
     printf 'AGENT_TASKS=3\nAGENT_LEND=all\nAGENT_BOARD=b/board\n' > "$w/a-board.env"
     printf 'AGENT_TASKS=3\nAGENT_LEND=all\nAGENT_BOARD=board\n' > "$w/b-board.env"
     printf '%s\n' '/disk/wintest.byte look c03020 10000 300' '/disk/wintest.byte key' \
@@ -1401,7 +1406,7 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     printf '10.0.9.1/24\n' > "$w/a.address"; printf '10.0.9.2/24\n' > "$w/b.address"
     for m in a b; do
         cp tests/fat/fat16.img "$w/$m.img"
-        tools/in-container.sh dev sh -c "mmd -i $w/$m.img ::/ipc && mcopy -i $w/$m.img $w/$m/* ::/ipc/ && mcopy -i $w/$m.img $w/pkg/nettools.byte ::/nettools.byte && mcopy -i $w/$m.img tests/ipc/ipctest.byte ::/ipctest.byte && mcopy -i $w/$m.img tests/ipc/wintest.byte ::/wintest.byte && mcopy -i $w/$m.img tests/ipc/whotest.byte ::/whotest.byte && mcopy -i $w/$m.img tests/ipc/tracetest.byte ::/tracetest.byte && mcopy -i $w/$m.img $w/wincheck.sh ::/wincheck.sh && mcopy -i $w/$m.img $w/$m.address ::/address && mcopy -i $w/$m.img tests/ipc/fakellm.byte ::/fakellm.byte && mcopy -i $w/$m.img $w/llm.env $w/agent.env $w/plain.env ::/ && mcopy -i $w/$m.img $w/$m-board.env ::/board.env"
+        tools/in-container.sh dev sh -c "mmd -i $w/$m.img ::/ipc && mcopy -i $w/$m.img $w/$m/* ::/ipc/ && mcopy -i $w/$m.img $w/pkg/nettools.byte ::/nettools.byte && mcopy -i $w/$m.img tests/ipc/ipctest.byte ::/ipctest.byte && mcopy -i $w/$m.img tests/ipc/wintest.byte ::/wintest.byte && mcopy -i $w/$m.img tests/ipc/whotest.byte ::/whotest.byte && mcopy -i $w/$m.img tests/ipc/tracetest.byte ::/tracetest.byte && mcopy -i $w/$m.img $w/wincheck.sh ::/wincheck.sh && mcopy -i $w/$m.img $w/$m.address ::/address && mcopy -i $w/$m.img tests/ipc/fakellm.byte ::/fakellm.byte && mcopy -i $w/$m.img $w/llm.env $w/agent.env $w/plain.env $w/plan.txt ::/ && mcopy -i $w/$m.img $w/$m-board.env ::/board.env"
     done
     seg=230.0.0.1:47631
     qpids=
@@ -1487,13 +1492,13 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     # (A's link to B is its own: to B's sshd)
     start_on b '/disk/nettools.byte sshd &\n' 'sshd: listening'
     tk a '/disk/nettools.byte ipc import b board\n'; upto a 30 '^b/board$'
-    bench() {   # FILE WAY: B gives the task, recorded with A, measured
-        tk b "trace -m a -o /disk/$1.trace agentbench.byte -m here,a $2 [read_file] /disk/ipc/name\\n"
+    bench() {   # FILE WAY [TASK]: B gives the task, recorded with A, measured
+        tk b "trace -m a -o /disk/$1.trace agentbench.byte -m here,a $2 ${3:-[read_file] /disk/ipc/name}\\n"
         upto b 240 "^recording: /disk/$1\\.trace"
         tk b "trace measure /disk/$1.trace\\n"; upto b 60 "^balance: .*|^between the machines: .*"
         sleep $((2 * slow))
     }
-    bench d delegate; bench c contract
+    bench d delegate; bench c contract; bench n model @/disk/plan.txt
     for m in a b; do start_on $m 'cp /disk/board.env /disk/agent.env; echo rules-board\n' 'rules-board$'; done
     bench o board
     # A's agent falls while it runs a part from the board (once its log
@@ -1536,14 +1541,14 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     tr -d '\r' < "$tmp/logipc-b" | grep -ao 'ipctest: .*' | sed 's/^ipctest:/ipcpair:/' >> "$part"
     tr -d '\r' < "$tmp/logipc-b" | grep -ao 'whotest: .*' | sed 's/^whotest:/ipcwho:/' >> "$part"
     if [ -n "${KEEP:-}" ]; then
-        tools/in-container.sh dev sh -c "mcopy -n -i $w/b.img ::/m.trace ::/m.json ::/d.trace ::/c.trace ::/o.trace ::/f.trace ::/g.trace $w/" ;
+        tools/in-container.sh dev sh -c "mcopy -n -i $w/b.img ::/m.trace ::/m.json ::/d.trace ::/c.trace ::/o.trace ::/f.trace ::/g.trace ::/n.trace $w/" ;
             cp "$w"/*.trace "$w/m.json" "$tmp/" 2>/dev/null || true
     fi
     tr -d '\r' < "$tmp/logipc-b" | grep -ao 'tracetest: .*' | sed 's/^tracetest:/ipctrace:/' >> "$part"
     tr -d '\r' < "$tmp/logipc-b" | grep -aoE '^(recording: /disk/m\.trace|/disk/m\.json: |== [ab0-9]).*' |
         sed 's/^/ipctrace: /' >> "$part"
     tr -d '\r' < "$tmp/logipc-b" |
-        grep -aoE '^(agentbench: |== measures|tasks: |between the machines: |balance: |[ab]: [0-9]+ task|task [0-9]+ on |recording: /disk/[dcofg]\.trace).*' |
+        grep -aoE '^(agentbench: |== measures|tasks: |between the machines: |balance: |[ab]: [0-9]+ task|task [0-9]+ on |recording: /disk/[dcnofg]\.trace).*' |
         sed 's/^/ipcagents: /' >> "$part"
     cat "$tmp/logipc-b" "$tmp/logipc-a" | tr -d '\r' | grep -ao 'wintest: .*' |
         sed 's/^wintest:/ipcwin:/' >> "$part"
@@ -2759,32 +2764,35 @@ PY
     fi
     expect "ipctrace: /disk/m.json: open it in ui.perfetto.dev" # for Perfetto
     expect "ipctrace: == a: "                          # trace calls: A's part, placed
-    # the same task in three ways, measured (mynos-hhmr.14)
+    # the same task in three ways, measured (mynos-hhmr.14), and a model
+    # that coordinates (mynos-hhmr.15)
     expect "ipcagents: agentbench: delegate, 4 parts"
     expect "ipcagents: agentbench: contract, 4 parts"
     expect "ipcagents: agentbench: board, 4 parts"
-    if [ "$(grep -ac 'ipcagents: agentbench: 4 done, 0 failed' "$log")" -ge 4 ]; then
-        echo "ok    ipcagents: every part done in each way, and on the board when A's agent fell"
-    else
-        echo "FAIL  ipcagents: every part done in each way, and on the board when A's agent fell"; fail=1
-    fi
-    if grep -aqE 'ipcagents: agentbench: 4 done, 0 failed, in [0-9.]+ s; a 2, b 2' "$log"; then
-        echo "ok    ipcagents: delegation, two parts on each machine"
-    else
-        echo "FAIL  ipcagents: delegation, two parts on each machine"; fail=1
-    fi
-    if [ "$(grep -ac 'ipcagents: == measures: ' "$log")" -ge 5 ] &&
-       grep -aqE 'ipcagents: between the machines: [1-9][0-9]* messages, [1-9][0-9]* bytes' "$log" &&
-       grep -aqE 'ipcagents: a: [1-9][0-9]* task\(s\) \([1-9]' "$log"; then
-        echo "ok    ipcagents: trace measure, the tasks on both machines and the messages between them"
-    else
-        echo "FAIL  ipcagents: trace measure, the tasks on both machines and the messages between them"; fail=1
-    fi
-    if grep -aqE 'ipcagents: agentbench: [0-3] done, [1-4] failed' "$log"; then
-        echo "ok    ipcagents: delegation loses the parts of an agent that fell"
-    else
-        echo "FAIL  ipcagents: delegation loses the parts of an agent that fell"; fail=1
-    fi
+    expect "ipcagents: agentbench: model, 1 parts"
+    # the first line matching PATTERN after the Nth "agentbench: WAY," one
+    bench_line() {
+        awk -v way="ipcagents: agentbench: $1," -v n="$2" -v pat="$3" \
+            'index($0, way) == 1 { k++ } k == n && $0 ~ pat { print; exit }' "$log"
+    }
+    okif() { if [ -n "$1" ]; then echo "ok    $2"; else echo "FAIL  $2"; fail=1; fi; }
+    okif "$([ "$(grep -ac 'ipcagents: agentbench: 4 done, 0 failed' "$log")" -ge 5 ] && echo y)" \
+        "ipcagents: every part done in each way, and when A's agent fell"
+    okif "$(bench_line delegate 1 '4 done, 0 failed, in [0-9.]+ s; a 2, b 2')" \
+        "ipcagents: delegation, two parts on each machine"
+    okif "$(bench_line contract 1 '4 done, 0 failed, in [0-9.]+ s; a 2, b 2')" \
+        "ipcagents: the contract net spreads parts called for together"
+    okif "$([ "$(grep -ac 'ipcagents: == measures: ' "$log")" -ge 6 ] &&
+            grep -aqE 'ipcagents: between the machines: [1-9][0-9]* messages, [1-9][0-9]* bytes' "$log" &&
+            grep -aqE 'ipcagents: a: [1-9][0-9]* task\(s\) \([1-9]' "$log" && echo y)" \
+        "ipcagents: trace measure, the tasks on both machines and the messages between them"
+    okif "$(bench_line delegate 2 'handed to here instead')" \
+        "ipcagents: delegation gives a fallen machine's parts to another"
+    okif "$(bench_line model 1 '1 done, 0 failed')" \
+        "ipcagents: a model hands parts on without waiting, then has their results"
+    okif "$([ -n "$(bench_line model 1 '^ipcagents: a: 2 task')" ] &&
+            bench_line model 1 '== measures: ' | awk '{ if ($4 + 0 < 12) print "y" }')" \
+        "ipcagents: the model's parts ran at once, two on each machine"
     expect "ipcwin: ok peek refused"                   # display exported for windows only
     expect "ipcwin: ok window"                         # B's window, on A's screen
     expect "ipcwin: ok seen c03020"                    #   seen there, red

@@ -454,7 +454,13 @@ With `-d` the agent has two tools more: `peers`, the agents it can reach
 (this machine's, `here`, and each machine's imported), with what each
 offers (its processor, its models, its tasks, its free memory); and
 `delegate`, a task given to one of them and followed to its end. The
-model decides what to hand over and to whom.
+model decides what to hand over and to whom. With `wait` set to `no`,
+`delegate` hands the task on and returns at once, and `results` later
+waits for every task handed on that way and gives their final words: a
+model that asks for several tools in one answer (most do) has its parts
+run at the same time, where waiting for each would run them one after
+the other. A task handed on that way still counts against its asker's
+budget, for all of its own, until it ends.
 
 What holds, whoever asks:
 
@@ -503,9 +509,17 @@ and then by what fits: a model that calls tools, that sees if the task
 needs it, with prices if the budget is money, and today's limits of its
 `llmd` leaving room for the budget (for that machine, too); of those, the
 cheapest for the budget. An offer is held a minute, for its caller only;
-the tools `offers` and `accept_offer` (with `-d`) take one and drop the
-others. A program does the same with `Agents.announce`, which takes the
-cheapest offer, then the least loaded (module `Agents`, `agents.mli`).
+the tools `offers` and `accept_offer` (with `-d`; `wait` as for
+`delegate`) take one and drop the others. A program does the same with
+`Agents.announce`, which takes the cheapest offer, then the least loaded,
+counting the tasks it gave each machine already: parts called for at
+the same time spread over the machines (module `Agents`, `agents.mli`).
+
+A program that hands a task to a machine of its choosing can name
+others to fall back on: `Agents.delegate_to ~instead:["here"] "pc"
+task` gives it to `pc`, and to this machine if pc's agent cannot be
+reached or goes away while it works (a part given again may have done
+some of its work where it fell).
 
 Which machine does what is not set anywhere: it comes from the offers,
 which come from each machine's models, load, limits and rules. A task
@@ -552,7 +566,10 @@ AGENT_BOARD=board        # this machine's; on the others: pc/board
 
 Then, while it has room (`AGENT_TASKS`), it takes the oldest open task
 that fits it, by the same rules as an offer (12.10): its models, what it
-lends, the limits left for the task's author, who pays. Taking a task is
+lends, the limits left for the task's author, who pays. It follows the
+board's changes as they come, and takes one task at a time, waiting a
+second after each for every task it runs: a machine with less to do, or
+whose news of the board come later, gets the next one. Taking a task is
 for one machine only; it holds it while it renews it. If that machine
 falls silent (it crashes, the link goes down), the task is open again
 after half a minute, for another one. When the task ends, its result is
@@ -659,23 +676,30 @@ bytes); a machine's tasks are added up (`of tasks`) and laid over one
 another (`busy`: time with one at least). `trace measure` reads any
 recording with agents' tasks in it, not only the bench's.
 
+`model` gives the whole task to this machine's agent with the tools to
+hand work on (12.10), and lets its model share the work out; its TASK
+can be `@FILE`, a file's text.
+
 What the test suite measured (two machines in QEMU, a fake model
 that takes 2 s an answer, 4 parts each reading a file, 3 tasks at once
 on each machine):
 
 | Way | Time | Messages between the machines | Parts (a, b) | Balance |
 |---|---|---|---|---|
-| delegate, in turn | 5.3 s | 16, 544 bytes | 2, 2 | 1.01 |
-| contract net | 6.0 s | 32, 1184 bytes | 3, 1 | 1.53 |
-| board | 10–16 s | 50, 2781 bytes | 2, 2 | 1.00 |
-| board, a's agent falls | 40 s | 8, 971 bytes | 0, 4 | every part done |
-| delegate, a's agent falls | 4.5 s | 6, 210 bytes | 2 lost, 2 | 2 parts failed |
+| delegate, in turn | 5.2 s | 16, 544 bytes | 2, 2 | 1.03 |
+| contract net | 6.6 s | 26, 940 bytes | 2, 2 | 1.01 |
+| a model hands the parts on, at once | 10.4 s | 16, 544 bytes | 2, 2 | 1.00 |
+| board | 8.3 s | 38, 1793 bytes | 2, 2 | 1.00 |
+| board, a's agent falls | 38 s | 10, 807 bytes | 0, 4 | every part done |
+| delegate, a's agent falls | 8.6 s | 7, 276 bytes | 0, 4 | every part done |
 
-The tokens and the cost are the same in every way (the work is), so
-what a way costs is time and messages: handing parts to chosen machines
-is quickest, the contract net asks every machine about every part, and
-on the board each machine takes one task every 2 s and reads the board
-as it goes. But only the board survives a machine whose agent falls:
-the task it held is open again when its lease runs out (30 s) and
-another machine takes it. Why, and what follows:
-`doc/decisions/agents.md`, *The measures*.
+The tokens and the cost of the parts are the same in every way (the
+work is), so what a way costs is time and messages: handing parts to
+chosen machines is quickest and asks least; the contract net asks every
+machine about every part; a model that coordinates adds its own calls
+(three here, 2 s each); the board's parts wait for the machines to see
+them and take them one at a time, and it costs the most messages. When
+a machine's agent falls, delegation gives its parts to the next machine
+at once; the board waits for the lease to run out (30 s). Why, and what
+changed after the first measures: `doc/decisions/agents.md`, *The
+measures*.
