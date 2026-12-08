@@ -257,6 +257,17 @@ let wait_foreground ?job pid cmd =
     end;
     status_code st
 
+(* a package's program crashed: said, and pkg says why if it was built for
+   another MyNOS (its window never came, and nothing else tells) *)
+let crashed file status =
+  match String.split_on_char '/' file with
+  | "" :: "disk" :: "pkg" :: package :: _ :: _
+    when !interactive_sh && List.mem (status - 128) [ 4; 6; 7; 8; 11 ] ->
+    error "%s: it crashed (signal %d)" (Filename.basename file) (status - 128);
+    (try ignore (Mynos.wait (Mynos.spawn "ocamlrun" [| "ocamlrun"; "/pkg.byte"; "check"; package |]))
+     with Mynos.Error _ -> ())
+  | _ -> ()
+
 let rec run_program ?(background = false) ?(env = []) ~cmd ~io file args =
   match interpreter file with
   | Some (p, pargs, with_file) ->
@@ -285,8 +296,10 @@ let rec run_program ?(background = false) ?(env = []) ~cmd ~io file args =
     0
   | pid ->
     flush stdout;
-    Fun.protect (fun () -> wait_foreground pid cmd)
-      ~finally:(fun () -> Option.iter (fun f -> try Sys.remove f with Sys_error _ -> ()) temp)
+    let status = Fun.protect (fun () -> wait_foreground pid cmd)
+        ~finally:(fun () -> Option.iter (fun f -> try Sys.remove f with Sys_error _ -> ()) temp) in
+    crashed file status;
+    status
   | exception Mynos.Error (_, code) ->
     error "%s: cannot start (%s)" file (Mynos.error_name code); 126
 

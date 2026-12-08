@@ -1132,6 +1132,7 @@ pkg optimize [-u] NAME...
 pkg use SERVICE [PROVIDER]
 pkg update
 pkg upgrade
+pkg check NAME
 pkg boot
 ```
 
@@ -1204,6 +1205,10 @@ scripts name it; tens of seconds on a Pi 4, a program several times as
 fast. `optimize -u` (or `--undo`) goes back to the bytecode; an upgrade
 compiles a native package again. Status 0
 on success, 1 on an error (`pkg: REASON`), 2 for a bad command line.
+
+`check` says whether an installed package's native programs were built for
+this MyNOS (`pkg upgrade` replaces those that were not); the shell asks it
+when a package's program has crashed.
 
 **Examples**
 

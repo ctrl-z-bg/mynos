@@ -21,6 +21,9 @@
      pkg update                read the index again
      pkg upgrade               read it, install the newer versions it has
                                (or the same version built again)
+     pkg check NAME            whether an installed package's native programs
+                               are for this MyNOS; if not, it says so (sh
+                               asks when one has crashed)
      pkg boot                  pkg upgrade if /disk/pkg/autoupgrade is there
                                (init.rc; PKG=local tools/run-demo.sh)
 
@@ -963,6 +966,13 @@ let list_installed () =
             runs newer) (installed name)) names;
   if names = [] then say_line "pkg: no package is installed"
 
+(* why an installed package's programs do not run on this MyNOS, if they do
+   not (sh asks, when one of them crashed) *)
+let check name =
+  Option.iter (fun g ->
+      raise (Fail (Printf.sprintf "%s was built for MyNOS %s and does not run on this one: pkg upgrade"
+                     name g))) (outdated name)
+
 let info name =
   let e = find name in
   say "%s %s\n%s\nlicence: %s\narchive: %s, %d bytes%s\nbuilt on MyNOS %s\n"
@@ -1022,6 +1032,7 @@ let () =
     | [ "update" ] -> update ()
     | [ "upgrade" ] -> upgrade ()
     | [ "boot" ] -> boot ()
+    | [ "check"; name ] -> check name
     | [ "search"; word ] -> search word
     | _ -> usage ()
   with
