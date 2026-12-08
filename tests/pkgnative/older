@@ -1,0 +1,12 @@
+# A package of native programs an older MyNOS ran and this one does not
+# (GENERATION; doc/decisions/binary-packages.md, mynos-dlno): pkg refuses
+# it (tools/run-tests.sh, lane g)
+NAME=pkgolder
+VERSION=1.0
+DESCRIPTION='A test of packages: native programs of an older MyNOS'
+CATEGORY=system
+LICENSE=GPL-2.0-or-later
+GENERATION=0.9
+FILES='tests/pkgnative/pkghello:bin/pkgolder'
+BINARIES='pkgolder:bin/pkgolder'
+SOURCE='tests/pkgnative/pkghello.c in the MyNOS repository'

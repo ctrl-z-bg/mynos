@@ -36,6 +36,7 @@ services/serial/seriald
 *.dsk
 tests/abi/abi
 tests/pkgnative/pkghello
+tests/pkgnative/pkg98/
 tests/bench/bench
 tests/stress/stress
 build/

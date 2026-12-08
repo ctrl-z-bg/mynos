@@ -2139,7 +2139,8 @@ s7_packages() {
     waitfor "pkg: windtree 1.0 installed" 180
     shcmd 'which windtree; windtree; echo windtree-$?; pkg list -i' 30
     shcmd 'pkg remove 2048; ls /disk/bin' 20
-    # a native package (doc/decisions/binary-packages.md): from index-2.json,
+    # a native package (doc/decisions/binary-packages.md): from its
+    # generation's index (index-1.0.json),
     # its archive for this processor fetched through two redirects (as
     # GitHub's release assets answer), gzip, its command, its configuration
     # copied where it looks, its service started
@@ -2148,6 +2149,22 @@ s7_packages() {
     # next command lost its first letter)
     waitfor "services: pkghello" 60
     shcmd 'cat /tmp/pkghello.svc /disk/pkg/services/pkghello.rc' 20
+    # packages this MyNOS cannot run (mynos-dlno): one for a newer MyNOS,
+    # one of native programs of an older one: refused, nothing downloaded
+    shcmd 'pkg install pkgnewer; echo newer-$?; pkg install pkgolder; echo older-$?' 20
+    # a system upgraded to one that does not run the native programs
+    # installed (pkg98.byte: pkg as that MyNOS's, its repository in 98/):
+    # pkg says so, and upgrade installs pkghello's same version, built for
+    # it; windtree, as if pkg optimize had made it native before, goes back
+    # to its bytecode (no native compiler here)
+    shcmd "fetch -o /tmp/pkg98.byte http://10.0.2.2:$files_port/98/pkg98.byte; echo native >> /disk/pkg/windtree/installed" 20
+    shcmd "MYNOS_PKG_URL=http://10.0.2.2:$files_port/98; /tmp/pkg98.byte list -i" 20
+    tools/type-keys.py "$mon7" '/tmp/pkg98.byte upgrade; echo upgraded-$?\n'
+    waitfor "upgraded-0" 60
+    shcmd '/tmp/pkg98.byte upgrade; which windtree; pkg list -i' 30
+    # ... and back: this pkg finds the other generation's index on /disk,
+    # reads its own, and installs its own pkghello again
+    shcmd "MYNOS_PKG_URL=http://10.0.2.2:$files_port; pkg install pkghello; pkg list -i; pkghello" 30
     # a package that needs a service's (doc/decisions/package-services.md):
     # the service installed first and started, by init; the install script
     # restarts it; killed, it comes back; needed, it is not removed; the
@@ -2514,6 +2531,17 @@ if [ -f system/ramdisk.dsk ]; then
     expect "category: System"                          # ... its category
     expect "start /disk/pkg/pkghello/bin/pkghello --service"
     reject "pkghello: unexpected argument"             # #!!: no script path
+    expect "pkg: pkgnewer 1.0 needs MyNOS 99.1.2 or later (this is "   # a newer MyNOS's
+    expect "newer-1"
+    reject "pkg: pkgnewer needs pkgsvc"                # nothing installed for it
+    expect "pkg: pkgolder 1.0 is native code for MyNOS 0.9, which MyNOS"   # an older one's
+    expect "older-1"
+    expect "; for MyNOS 98.0, does not run here: pkg upgrade"   # list -i, back here
+    expect ", does not run here: pkg upgrade"
+    expect "/98/index-98.0.json)"   # the generation's index
+    expect "pkg: windtree: its bytecode again"         # optimized before the upgrade
+    expect "pkg: windtree: not native this time (no native compiler here"
+    expect "pkg: every installed package is the index's"   # upgraded: nothing left to do
     expect "pkg: pkguser needs pkgsvc"                 # a service, needed...
     expect "pkg: pkgsvc: service pkgsvc started (and at each boot)"
     expect "pkguser: installing pkguser 1.0 in /disk/pkg/pkguser (before: )"

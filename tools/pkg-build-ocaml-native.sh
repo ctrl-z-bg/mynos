@@ -61,6 +61,11 @@ PY
     # its category: its spec's (the index's only, not in its archive)
     [ -f "packages/$name/spec" ] || { echo "pkg-build-ocaml-native: $name: no packages/$name/spec" >&2; exit 1; }
     CATEGORY=$(CATEGORY=; . "./packages/$name/spec"; printf '%s' "$CATEGORY")
+    # the oldest MyNOS it runs on: its spec's, unless the generation is newer
+    MIN_MYNOS=$(MIN_MYNOS=; . "./packages/$name/spec"; printf '%s' "$MIN_MYNOS")
+    if [ -n "$MIN_MYNOS" ]; then
+        MIN_MYNOS=$(. tools/pkg-generation.sh; printf '%s\n%s\n' "$MIN_MYNOS" "$generation" | sort -V | tail -n 1)
+    fi
     incs= cmxas=
     for l in $LIBS; do
         case $l in
@@ -98,7 +103,7 @@ PY
     fi
     files=$(cd "$st" && find . -type f | sed 's#^\./##' | sort | while read -r f; do printf '%s ' "$st/$f:$f"; done)
     {
-        printf 'CATEGORY=%s\n' "$CATEGORY"
+        printf 'CATEGORY=%s\nMIN_MYNOS=%s\n' "$CATEGORY" "$MIN_MYNOS"
         printf 'NAME=%s\nVERSION=%s\nDESCRIPTION=%s\nLICENSE=%s\n' "$name" \
             "$(printf '%s' "$VERSION" | sed "s/'/'\\\\''/g;s/^/'/;s/\$/'/")" \
             "$(printf '%s' "$DESCRIPTION" | sed "s/'/'\\\\''/g;s/^/'/;s/\$/'/")" \
