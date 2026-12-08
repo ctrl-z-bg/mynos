@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>A video's own size, known and forgotten: what is around it laid out again</title>
+<script src="/resources/testharness.js"></script>
+<script src="/resources/testharnessreport.js"></script>
+<style>
+body { margin: 0 }
+#shrink { display: inline-block; border: 1px solid }
+#shrink video, #flex video { display: block }
+#flex { display: flex }
+#rest { flex: 1; height: 10px }
+#abs { position: absolute; left: 0; top: 400px }
+#fit { width: 100px }
+</style>
+<div id="shrink"><video id="v" muted></video></div>
+<div id="after">after</div>
+<div id="flex"><video id="w" muted></video><div id="rest"></div></div>
+<div id="abs"><video id="fit" muted></video></div>
+<script>
+const $ = (id) => document.getElementById(id);
+const event = (el, k) => new Promise((ok, no) => { el.addEventListener(k, ok, { once: true }); el.addEventListener("error", () => no(new Error("error event")), { once: true }); });
+const size = (el) => { const r = el.getBoundingClientRect(); return r.width + "x" + r.height; };
+const load = (el, src) => { const p = event(el, "loadedmetadata"); el.src = src; return p; };
+const unload = (el) => { el.removeAttribute("src"); el.load(); };
+
+promise_test(async () => {
+  assert_equals(size($("shrink")), "302x152", "the default object size");
+  const top = $("after").offsetTop;
+  await load($("v"), "a.webm");
+  assert_equals(size($("v")), "64x48");
+  assert_equals(size($("shrink")), "66x50", "its container");
+  assert_less_than($("after").offsetTop, top, "what follows");
+  await load($("v"), "b.webm");
+  assert_equals(size($("v")), "200x40");
+  assert_equals(size($("shrink")), "202x42", "its container, another video");
+  unload($("v"));
+  assert_equals(size($("shrink")), "302x152", "the default object size again");
+  assert_equals($("after").offsetTop, top);
+}, "a shrink-to-fit container follows its video's size");
+
+promise_test(async () => {
+  const all = $("flex").clientWidth;
+  assert_equals($("rest").offsetWidth, all - 300);
+  await load($("w"), "a.webm");
+  assert_equals($("rest").offsetWidth, all - 64);
+  assert_equals($("flex").offsetHeight, 48);
+  unload($("w"));
+  assert_equals($("rest").offsetWidth, all - 300);
+}, "a flex item beside a video");
+
+promise_test(async () => {
+  await load($("fit"), "a.webm");
+  assert_equals(size($("fit")), "100x75", "its height in the natural ratio");
+  assert_equals(size($("abs")), "100x75");
+  unload($("fit"));
+}, "a video with a width alone, in an absolutely positioned box");
+</script>
