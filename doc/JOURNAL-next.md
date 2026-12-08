@@ -2278,3 +2278,25 @@ in the channel, the client finds it when it goes on.
 lock, above). Stopping a process is a promise that nobody depends on its
 running soon; each place in the kernel where one thread waits for another
 to run had to be looked at, not only the one that was found first.
+
+---
+
+## 2026-12-08 — A closed frame's functions crashed the JavaScript service
+
+**Symptom.** jsd ended with a fault in `private_keys` in a Web Platform
+Test that calls the methods of removed frames
+(`IndexedDB/idbindex-cross-realm-methods.html`); every page's scripts went
+with it.
+
+**Diagnosis.** A page may keep a function of a frame it has removed, and
+call it. QuickJS keeps that function's realm alive, with the pointer to
+jsd's own record of the context. jsd had freed the record: the pointer led
+to an empty entry of its table (the fault), or, worse, to the page that
+had taken the entry since.
+
+**Fix.** Each runtime has one record more, `gone`: no page, no number. A
+context freed leaves its functions that one to find, and what needs a page
+(a new realm, sound) says that the context is gone.
+
+**Lesson.** The engine, not jsd, decides how long a context lives: freeing
+one only lets go of it. What it points to must last as long as the runtime.
