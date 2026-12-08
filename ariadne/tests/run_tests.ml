@@ -1654,7 +1654,17 @@ let generated () =
      && y_of "k" s0 = 3100);
   check "sticky: bottom 0, at the viewport's bottom till the page reaches it"
     (y_of "b" s0 = 550 && y_of "b" s500 = 1050 && y_of "b" (Layout.scrolled page ~sx:0 ~sy:5750) = 6300
-     && (match Layout.element_at (Layout.index s0) s0 ~x:10 ~y:560 with Some n -> n == by_id doc "b" | None -> false))
+     && (match Layout.element_at (Layout.index s0) s0 ~x:10 ~y:560 with Some n -> n == by_id doc "b" | None -> false));
+  (* (one with nothing to paint: an observer's sentinel; one in another) *)
+  let doc, page = laid (base ^ "<div style='height:60px'></div><div id=e style='position:sticky;top:0;height:40px'></div>"
+                        ^ "<div id=z style='position:sticky;top:5px;height:0'></div>"
+                        ^ "<div id=o style='position:sticky;top:20px;height:100px'><div id=i style='position:sticky;top:30px;height:10px'></div></div>"
+                        ^ "<div style='height:3000px'></div>") in
+  let y_of id p = match Layout.element_box (Layout.index p) (by_id doc id) with Some r -> r.ry | None -> -1 in
+  let s0 = Layout.scrolled page ~sx:0 ~sy:0 and s500 = Layout.scrolled page ~sx:0 ~sy:500 in
+  check "sticky: an empty box sticks" (y_of "e" s0 = 60 && y_of "e" s500 = 500);
+  check "sticky: one of no height sticks" (y_of "z" s0 = 100 && y_of "z" s500 = 505);
+  check "sticky: empty, one in another" (y_of "o" s500 = 520 && y_of "i" s500 = 530)
 
 (* a page closed (what Ariadne does then: Nodes.forget, Dom_api.disown):
    nothing keeps its document, of all the modules' tables (mynos-mjac: 50 MB

@@ -1,12 +1,13 @@
 # Decision: the display over the network
 
 - **Issues:** mynos-c9g3 (the epic), .1 (sshd's forwarding), .2 (displayd's
-  viewers), .3 (vncd)
+  viewers), .3 (vncd), .4 (the browser), .5 (remote windows), .6 (only the
+  tiles that changed)
 - **Date:** 2026-12-01
 - **Status:** accepted by the owner (2026-12-01: "Mi va bene partire da
   vncd. Ma forse possiamo prima aggiungere port forwarding al nostro
   sshd"; vncd for SSH's tunnel first, "va bene così, procedi pure");
-  .1-.3 implemented.
+  .1-.6 implemented: the three roads are built.
 
 ## What it is for
 
@@ -28,7 +29,14 @@ QEMU monitor takes them.
    as httpd's writes (QEMU's host, `httpd -w`) and to 127.0.0.1 (an
    `ssh -L` to httpd); Host and Origin must name the server.
 3. **Remote windows**, display/1 over the network (X11's way): a program
-   opens a window on another MyNOS. Later (mynos-c9g3.5).
+   opens a window on another MyNOS. Built (2026-12-02, mynos-c9g3.5 by
+   mynos-3vfk.3, phase 2 of doc/decisions/remote-ipc.md): the program is
+   started with `MYNOS_DISPLAY=MACHINE/display`, its display/1 crosses
+   ipcd over SSH, and its pixels go by value (display/1's `attach_copy`,
+   `put`, `resize_copy`: the 16 x 16 tiles that changed since the last
+   `damage`). The machine that shows exports `display windows`: its
+   windows only, not its screen. Manual 9 ("Windows on another machine's
+   screen"), doc/guides/remote-ipc.md section 6, lane h's wintest.
 
 ## Choices
 
@@ -80,4 +88,18 @@ into tests/keys' window, a 16-bit format. By hand: the same through `ssh
   clipboard, the text console (vncd serves the graphical session only).
 - sshd's cipher in native code (64 bits: `pkg optimize nettools`).
 - VNC's password for the local network; macOS's Screen Sharing wants one.
-- The browser (mynos-c9g3.4), remote windows (mynos-c9g3.5).
+- Remote windows (road 3; doc/decisions/remote-ipc.md, phase 2):
+  - the pointer's shape, the clipboard (a program uses its own machine's
+    `clipboard`; nothing sends it to the display's), the sound (sound/1's
+    shared ring does not cross the bridge);
+  - speed: raw pixels, a whole 640 x 480 window about 1.2 MB, a second
+    through SSH in bytecode;
+  - a window lives on one display: it is not moved to another once open
+    (the program starts again with another `MYNOS_DISPLAY`), nor shown on
+    two;
+  - input only from the machine that shows it, and its events do not say
+    whose they are: two people in one window, each from their own
+    machine, needs the window on two displays and their events merged,
+    with the seat in each event (the idea "a quattro mani", 2026-12-09).
+    Today two people share a whole screen through vncd or the viewers,
+    one pointer between them.

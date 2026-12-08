@@ -773,15 +773,19 @@ let scrolled page ~sx ~sy =
       let port (kk : sticky) = match kk.kport with
         | None -> Some (sx, sy, vw, vh)
         | Some id -> Option.map (fun (sc : scroller) -> (sc.spx, sc.spy, sc.spw, sc.sph)) (List.assoc_opt id scrollers) in
-      let rec stick (ax, ay) it = match it with
+      (* ([outer]: the boxes it is in, each one's port and offset: a moved
+         group's items keep their coordinates, so the port is seen moved
+         back by those that stick in the same one) *)
+      let rec stick ?(outer = []) (ax, ay) it = match it with
         | Group { sticky = Some kk; _ } ->
-          let dx, dy = match port kk with Some pt -> sticky_offset kk ~port:pt | None -> (0, 0) in
-          let ax = ax + dx and ay = ay + dy in
+          let bx, by = List.fold_left (fun (x, y) (p, dx, dy) -> if p = kk.kport then (x + dx, y + dy) else (x, y)) (0, 0) outer in
+          let dx, dy = match port kk with Some (x, y, w, h) -> sticky_offset kk ~port:(x - bx, y - by, w, h) | None -> (0, 0) in
+          let ax = ax + dx and ay = ay + dy and outer = (kk.kport, dx, dy) :: outer in
           Hashtbl.replace offsets kk.kid (ax, ay);
           (match move_item dx dy it with
-           | Group gr -> Group { gr with items = Array.map (stick (ax, ay)) gr.items }
+           | Group gr -> Group { gr with items = Array.map (stick ~outer (ax, ay)) gr.items }
            | it -> it)
-        | Group gr when has_sticky it -> Group { gr with items = Array.map (stick (ax, ay)) gr.items }
+        | Group gr when has_sticky it -> Group { gr with items = Array.map (stick ~outer (ax, ay)) gr.items }
         | it -> it in
       let items = if k.pitems = [||] then items else (let a = if items == b.items then Array.copy items else items in
                                                       Array.iter (fun i -> a.(i) <- stick (0, 0) a.(i)) k.pitems; a) in
@@ -1150,7 +1154,14 @@ let round_group ?key o m rr =
 let sticky_group o m (k : sticky) =
   let n = Buf.length o.items_ in
   if o.dry = 0 then begin
-    if m.mi < n then begin
+    (* (nothing painted, an empty box: a group of nothing, for where the
+       box sticks: what a script reads of it, an observer's sentinel) *)
+    let empty okey items =
+      Buf.add_last o.items_ (Group { m = [| 1.; 0.; 0.; 1.; 0.; 0. |]; items; gx = k.kx; gy = k.ky; gw = 0; gh = 0;
+                                     clip = None; round = None; sticky = Some k; mask = None });
+      Buf.add_last o.okeys_ okey; Buf.add_last o.zkeys_ o.zkey in
+    if m.mi >= n then empty (o.oprefix @ [ o.oseq ]) [||]
+    else begin
       let subs = Array.init (n - m.mi) (fun i -> (Buf.get o.zkeys_ (m.mi + i), Buf.get o.okeys_ (m.mi + i), Buf.get o.items_ (m.mi + i))) in
     let okey0 = Array.fold_left (fun k (_, ok, _) -> if compare_okeys ok k < 0 then ok else k) (Buf.get o.okeys_ m.mi) subs in
       Array.stable_sort (fun (a, oa, _) (b, ob, _) -> let c = zcompare a b in if c <> 0 then c else compare_okeys oa ob) subs;
@@ -1166,7 +1177,7 @@ let sticky_group o m (k : sticky) =
         Buf.add_last o.items_ (Group { m = [| 1.; 0.; 0.; 1.; 0.; 0. |]; items; gx = x0; gy = y0; gw = x1 - x0; gh = y1 - y0;
                                             clip = None; round = None; sticky = Some k; mask = None });
         Buf.add_last o.okeys_ okey0; Buf.add_last o.zkeys_ o.zkey
-      end
+      end else empty okey0 items
     end;
     for i = m.mh to Buf.length o.hits_ - 1 do
       let h = Buf.get o.hits_ i in if h.hstick = 0 then Buf.set o.hits_ i { h with hstick = k.kid }
