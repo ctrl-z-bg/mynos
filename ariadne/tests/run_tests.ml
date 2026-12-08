@@ -597,6 +597,24 @@ let sources () =
    let clipped = Array.exists (fun (h : Layout.hit) ->
        Dom.attr h.hnode "id" = Some "t" && (match h.hclip with Some (_, _, x1, _) -> x1 <= 100 | None -> false)) page.hits in
    check "layout: a transformed box's pointer box within its ancestors' clip" clipped);
+  (* the root's overflow, or (the root's visible) the body's, is the
+     viewport's (CSS Overflow 3 §3.3): a body as high as the window does
+     not cut the page there (Bluesky's lists, blank past the first
+     screen), nor one that hides it (its viewer open over them); a body
+     whose root has an overflow of its own does *)
+  List.iter (fun (what, html, body, cut, scrolls) ->
+      let doc = Html.parse (Printf.sprintf {|<!DOCTYPE html><html style="height:100%%;%s"><body style="margin:0;height:100%%;%s"><div style="height:900px"></div><p id=t>below</p>|} html body) in
+      let st = Style.compute ~width:800 ~height:600 [] doc in
+      let page = Layout.layout ~width:800 ~height:600 st doc in
+      let clipped = Array.exists (fun (h : Layout.hit) ->
+          Dom.attr h.hnode "id" = Some "t" && (match h.hclip with Some (_, _, _, y1) -> y1 <= 600 | None -> false)) page.hits in
+      check ("layout: the viewport's overflow: " ^ what) (clipped = cut && (page.scrollers <> []) = scrolls))
+    [ ("the body's overflow-x: hidden", "", "overflow-x:hidden", false, false);
+      ("the body's overflow-x: hidden, overflow-y: scroll", "", "overflow-x:hidden;overflow-y:scroll", false, false);
+      ("the root's overflow-x: hidden", "overflow-x:hidden", "", false, false);
+      ("the root has its own, the body scrolls", "overflow-x:hidden", "overflow-y:auto", true, true);
+      ("the body's overflow: hidden (the page still, whole)", "", "overflow:hidden", false, false);
+      ("the root's overflow: hidden, the body's auto", "overflow:hidden", "overflow:auto", true, true) ];
   (* a flex row whose height max-height clamps: its items stretched to the
      clamped height, not its height property's (CSS 2.1 10.7, Flexbox 9.4):
      YouTube's player box *)
