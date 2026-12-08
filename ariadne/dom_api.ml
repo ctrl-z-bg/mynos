@@ -163,6 +163,12 @@ let set_doc_csp (doc : Dom.node) l =
    parent's) is that document's to restyle and lay out again *)
 let owners : (int, t) Hashtbl.t = Hashtbl.create 8
 let owners_lock = Mutex.create ()
+(* a closed page's: its entry gone, which kept its session, its layout, its
+   document for good (mynos-mjac) *)
+let disown t =
+  Mutex.protect owners_lock (fun () ->
+      Hashtbl.filter_map_inplace (fun _ o -> if o == t then None else Some o) owners)
+
 let owner_of t (n : Dom.node) =
   let rec root (n : Dom.node) = match n.parent, n.host with
     | Some p, _ -> root p

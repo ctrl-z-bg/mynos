@@ -1294,6 +1294,7 @@ let rec close s =
        thread of its own (jsd serves one call at a time: it may be busy
        with this very context's run, which the caller must not wait for) *)
     s.dom.gone <- true;
+    Dom_api.disown s.dom;
     s.dom.media_end ();
     Mutex.protect lock (fun () -> Hashtbl.remove sessions s.sid; Hashtbl.remove live s.sid; Hashtbl.remove progresses s.sid);
     if s.cx.Js.id >= 0 then Loader.spawn "js destroy" (fun () -> try Js.destroy s.cx with _ -> ())
