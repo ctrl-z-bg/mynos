@@ -348,6 +348,13 @@ key it proved, and the program there.
   owner, asked at most every 2 s). The proof may come after a program's
   first request: the bridge waits for it a few seconds before it answers
   that it has none.
+  - It waits in another thread than the link's reader (mynos-yk1a,
+    nettools 1.8): the proof comes on the same link, behind the request,
+    so a reader that waited held back the proof it waited for, and
+    refused the first request of every new link after 3 s. Now the
+    reader holds that request, and every frame after it, in order, until
+    the proof settles: it holds, it fails, or 5 s after the challenge it
+    has not come; then it handles them.
 - **What services do with it**, first:
   - exports per machine: `/disk/ipc/exports` lines `SERVICE MODE
     [MACHINE...]`; with machines, only those (as their keys proved) may
