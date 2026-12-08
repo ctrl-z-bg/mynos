@@ -113,6 +113,14 @@ unichannel_t * getMyReadChannel(uint32_t c) {
   return mine->receiver == CURRPID ? mine : NULL;
 }
 
+/* whether uc is still the end c names, as it was before a wait: its
+   channel not freed since (an id is not used again for long: it has a
+   generation), whoever closed it */
+int isReadEnd(uint32_t c, unichannel_t * uc) {
+  channel_t * channel = getChannel(c);
+  return channel && ((c & 1) ? channel->c2 : channel->c1) == uc;
+}
+
 /* the other end, where the caller's messages go */
 unichannel_t * getMyWriteChannel(uint32_t c) {
   channel_t * channel = getChannel(c);

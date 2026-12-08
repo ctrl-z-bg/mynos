@@ -695,6 +695,7 @@ if [ -f tests/emu/emu.img ] && [ -f system/ramdisk.dsk ]; then
     while [ $i -lt 120 ] && ! grep -aq 'emu: all checks passed\|emu: some checks FAILED\|PANIC' "$tmp/logemu"; do
         sleep 1; i=$((i + 1))
     done
+    sleep 1        # (the prompt back: typed sooner, the next line lost its first keys)
     # camlboy too: the Game Boy through the same protocol, its game named
     # as a user names it (found in games/, beside the program)
     tools/type-keys.py "$tmp/mon-emu" '/disk/gb/camlboy.byte --headless tobutobugirl &\n'
@@ -706,6 +707,7 @@ if [ -f tests/emu/emu.img ] && [ -f system/ramdisk.dsk ]; then
     while [ $i -lt 120 ] && ! grep -aq 'emu-gb: all checks passed\|emu-gb: some checks FAILED\|PANIC' "$tmp/logemu"; do
         sleep 1; i=$((i + 1))
     done
+    sleep 1        # (the prompt back: typed sooner, the next line lost its first keys)
     # the MSX: C-BIOS and the package's game, named as a user names it
     tools/type-keys.py "$tmp/mon-emu" '/disk/msx/msx.byte --headless westen &\n'
     i=0
@@ -1867,46 +1869,13 @@ sys.stdout.buffer.write(bytes(cells))' > "$1"
     wait $qemu || true
     kill $llm7_pid $files7_pid $ntp7_pid $peer7 2>/dev/null || true
     cat "$log7" >> "$part"
-    # what the sound card played: half a second at 440 Hz, 0.4 s at 880 Hz,
-    # 0.4 s at 660 Hz through a shared ring, 0.3 s at 1320 Hz, then half a
-    # second of each media file through mediad (tests/media: MP3 500 Hz,
-    # Vorbis 560, Opus 620, FLAC 740, AAC 800, Opus in WebM 1000; windows
-    # of 0.1 s, their zero crossings), a second of a video's sound (vtest:
-    # 1250 Hz); and a page's Web Audio (ariadne
-    # --check-media: an effect at 1100 Hz twice, a beep at 1500 Hz; not on
-    # the i386, which has no Ariadne)
-    python3 - "$wav" "${ARCH:-i386}" <<'PY' && sound_ok=yes
-import sys, struct
-# (read by hand: QEMU, stopped, leaves the RIFF and data sizes at 0,
-# which Python 3.14's wave refuses)
-b = open(sys.argv[1], "rb").read()
-channels, rate = struct.unpack("<HI", b[22:28]); i = 12
-while i + 8 <= len(b) and b[i:i + 4] != b"data": i += 8 + struct.unpack("<I", b[i + 4:i + 8])[0]
-d = b[i + 8:]; d = d[:len(d) // (2 * channels) * 2 * channels]
-s = struct.unpack('<%dh' % (len(d) // 2), d)[::channels]
-step = rate // 10; hz = []
-for i in range(0, len(s) - step, step):
-    seg = s[i:i + step]
-    if max(abs(v) for v in seg) > 1000:
-        hz.append(sum(1 for a, b in zip(seg, seg[1:]) if (a < 0) != (b < 0)) / 2 / 0.1)
-low = sum(1 for f in hz if 430 <= f <= 450); mid = sum(1 for f in hz if 870 <= f <= 890)
-ring = sum(1 for f in hz if 650 <= f <= 670)
-# (the 0.3 s tone in windows of 0.05 s: in 0.1 s ones, its sound and
-# its neighbours' could share all but one, mynos-0khr)
-step2 = rate // 20; high = 0
-for i in range(0, len(s) - step2, step2):
-    seg = s[i:i + step2]
-    if max(abs(v) for v in seg) > 1000 and 1300 <= sum(1 for a, b in zip(seg, seg[1:]) if (a < 0) != (b < 0)) / 2 / 0.05 <= 1340:
-        high += 1
-high = high // 2 + (high % 2)
-# (within 3%: QEMU's recording of an emulated card wanders by about 2%
-# under TCG, soundd's own tone too; the tones stay apart)
-tones = (500, 560, 620, 740, 800, 1000, 1250) + ((1100, 1500) if sys.argv[2] != "i386" else ())
-media = {f0: sum(1 for f in hz if abs(f - f0) <= f0 * 0.03) for f0 in tones}
-missing = [f0 for f0, n in media.items() if n < 3]
-if missing: print("sound: no %s Hz in the recording" % missing, file=sys.stderr)
-sys.exit(0 if low >= 3 and mid >= 2 and ring >= 2 and high >= 2 and not missing else 1)
-PY
+    # what the sound card played, if this is the part that plays (lane g):
+    # each tone in its turn (tests/sound/recorded.py): play's WAV files, a
+    # shared ring, soundd's tone, the media files through mediad, a video's
+    # sound, a page's Web Audio (not on the i386, which has no Ariadne)
+    if [ "$p7" = c ]; then
+        python3 tests/sound/recorded.py "$wav" "${ARCH:-i386}" && sound_ok=yes
+    fi
     if [ -f $img ]; then
         tools/in-container.sh dev mtype -i $img ::/.history \
             2>/dev/null | grep -qx '6 \* 7;;' && history_saved=yes

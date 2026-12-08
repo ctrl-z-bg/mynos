@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>Fixed and sticky boxes in a page scrolled far down: their animations run, their lazy pictures load</title>
+<script src="/resources/testharness.js"></script>
+<script src="/resources/testharnessreport.js"></script>
+<style>
+body { margin: 0 }
+#long { height: 20000px }
+.fixed { position: fixed; left: 10px; top: 10px; width: 100px; height: 100px }
+.sticky { position: sticky; top: 0; height: 60px; background: silver }
+.in { width: 50px; height: 50px; background: green; animation: in 0.3s }
+@keyframes in { from { opacity: 0; transform: scale(0.9) } }
+</style>
+<div id="top"></div>
+<div id="long"></div>
+<script>
+const pause = (ms) => new Promise(r => setTimeout(r, ms));
+// a picture not seen before, for each (none from the list of available images)
+let n = 0;
+const picture = () => "data:image/svg+xml," + encodeURIComponent(
+  '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="' + ++n + '" height="20"/></svg>');
+const by = (el, kind) => Promise.race([
+  new Promise(r => el.addEventListener(kind, () => r(kind), { once: true })), pause(3000).then(() => "nothing in 3 s") ]);
+
+for (const kind of ["fixed", "sticky"]) {
+  // (the box there, and laid out, before the page scrolls; then what is in it)
+  const open = async (t) => {
+    scrollTo(0, 0);
+    const box = document.createElement("div");
+    box.className = kind;
+    document.body.insertBefore(box, document.getElementById("long"));
+    t.add_cleanup(() => box.remove());
+    await pause(100);
+    scrollTo(0, 12000);
+    await pause(200);
+    assert_between_inclusive(box.getBoundingClientRect().top, 0, 10, "the box is in view");
+    return box;
+  };
+  promise_test(async (t) => {
+    const box = await open(t);
+    box.innerHTML = "<div class=in></div>";
+    const el = box.firstChild;
+    assert_equals(await by(el, "animationend"), "animationend");
+    assert_equals(getComputedStyle(el).opacity, "1");
+    assert_equals(el.getBoundingClientRect().width, 50);
+  }, "an animation in a " + kind + " box ends");
+  promise_test(async (t) => {
+    const box = await open(t);
+    const img = document.createElement("img");
+    img.loading = "lazy"; img.width = img.height = 20; img.src = picture();
+    const p = by(img, "load");
+    box.append(img);
+    assert_equals(await p, "load");
+  }, "a lazy picture in a " + kind + " box loads");
+}
+
+promise_test(async (t) => {
+  scrollTo(0, 12000);
+  await pause(200);
+  const img = document.createElement("img");
+  img.loading = "lazy"; img.width = img.height = 20; img.src = picture();
+  t.add_cleanup(() => img.remove());
+  let loaded = false;
+  img.onload = () => { loaded = true; };
+  document.getElementById("top").append(img);
+  await pause(1000);
+  assert_false(loaded, "far from the view");
+  const p = by(img, "load");
+  scrollTo(0, 0);
+  assert_equals(await p, "load");
+}, "one in the page itself waits for the view to come near");
+</script>
