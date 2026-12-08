@@ -228,7 +228,7 @@ Linux's. MyNOS is a microkernel: Linux's `mmap`, `munmap`, `mprotect`,
 
 | Call | Does |
 |---|---|
-| `mynos_regionReserve(hint, size, flags)` | a range reserved: at `hint` if it is free (`MYNOS_REGION_FIXED`: there or not at all; `MYNOS_REGION_REPLACE`: there, what was there released in the same call), else first fit; its address |
+| `mynos_regionReserve(hint, size, flags)` | a range reserved: at `hint` if it is free (`MYNOS_REGION_FIXED`: there or not at all; `MYNOS_REGION_REPLACE`: there, what was there released in the same call), else first fit; its address. With `MYNOS_REGION_COMMITTED(prot)` usable at once, as after `mynos_regionCommit` |
 | `mynos_regionCommit(addr, size, prot)` | reserved or committed pages made usable, with `prot` |
 | `mynos_regionDecommit(addr, size)` | back to reserved: their frames freed, their contents gone |
 | `mynos_regionProtect(addr, size, prot)` | committed pages given a protection; reserved pages among them only none (they stay reserved) |

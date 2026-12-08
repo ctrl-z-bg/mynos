@@ -240,7 +240,7 @@ process_descriptor_t * spawnProcess(process_descriptor_t * desc,
 #define ALIAS(ADDR, N) { alias[nAliases] = (ADDR); aliasPages[nAliases++] = (N); }
 
   // the linear space process map
-  desc->regions = NULL;
+  rg_init(&(desc->regions));
 
   // channel and port lists
   listInit(desc->channelList);

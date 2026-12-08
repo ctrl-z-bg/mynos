@@ -128,13 +128,14 @@ static inline void pte_fault_fixup(pte_t * p, int write)
    if a table on the way does not exist */
 static inline pte_t * arch_pte_in(paddr_t top, vaddr_t va)
 {
-  pte_t * t = PHYS_TO_VIRT(top & ~0xFFFUL);
-  int shift;
-  for (shift = 39; shift > 12; shift -= 9) {
-    pte_t e = t[(va >> shift) & 511];
-    if (!(e & 1)) return NULL;
-    t = PHYS_TO_VIRT(PTE_FRAME(e));
-  }
+  /* (level by level, not a loop: several walks in each message and fault) */
+  pte_t * t = PHYS_TO_VIRT(top & ~0xFFFUL), e;
+  if (!((e = t[(va >> 39) & 511]) & 1)) return NULL;
+  t = PHYS_TO_VIRT(PTE_FRAME(e));
+  if (!((e = t[(va >> 30) & 511]) & 1)) return NULL;
+  t = PHYS_TO_VIRT(PTE_FRAME(e));
+  if (!((e = t[(va >> 21) & 511]) & 1)) return NULL;
+  t = PHYS_TO_VIRT(PTE_FRAME(e));
   return &t[(va >> 12) & 511];
 }
 

@@ -34,6 +34,7 @@ services/serial/seriald
 *.cmxa
 *.byte
 *.dsk
+tests/regions/regions_test
 tests/abi/abi
 tests/pkgnative/pkghello
 tests/bench/bench

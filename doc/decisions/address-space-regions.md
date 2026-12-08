@@ -342,6 +342,37 @@ Again on 2026-12-08, with `next` 25a06e2c merged (job control, native call
 | x86-64's suite | 310 ok, the two-machine lane too; the sound check failed under the suite's load (mynos-m1kl) and passed 3 times of 3 with its lane alone |
 | AArch64's suite (a Raspberry Pi, KVM) | 323 checks ok, none lost |
 
+### No slower than `next` (2026-12-08, mynos-85zk.2.4)
+
+The owner's condition for the merge. The map was a list: each first touch
+of a page, each `mmap` and each message's page walked it. Programs reach
+hundreds of regions (jsd 700 on Bluesky, 425 steps a search), and with
+10 000 a first touch took 16 µs. Now:
+
+- the map is a balanced tree (AVL), each subtree with its largest gap:
+  first fit gives the same addresses as before;
+- the region `rg_alloc` made last stays in its place when it is given
+  back, for the next request of as many pages (a message's page);
+- neighbours alike are joined when memory is taken, not only when its
+  protection changes;
+- `MYNOS_REGION_COMMITTED(prot)`: reserved and committed in one call, so
+  `mmap` is one call, as it was;
+- the kernel's calls are found by their number, not by looking through a
+  table; the page tables' walk has no loop;
+- `mynos_recv` and `mynos_freeMsg` keep four messages' records: `malloc`
+  and `free` were half of a small message's instructions.
+
+`tests/regions` checks the map on the host against a table of pages.
+`tests/bench`'s measures with regions that cannot be joined, x86-64 under
+KVM, four processors, medians of 5 runs, µs:
+
+| | `next`, none / 10 000 | the list, none / 10 000 | now, none / 10 000 |
+|---|---|---|---|
+| a page first touched | 0.55 / 0.59 | 0.70 / 16.8 | 0.59 / 0.59 |
+| `mmap` and `munmap` of a page | 0.26 / 0.26 | 0.45 / 101 | 0.25 / 0.25 |
+| a round trip, 4 KB | 2.11 / 2.25 | 2.58 / 59.7 | 1.85 / 1.73 |
+| a round trip, 4 bytes | 2.08 / 2.01 | 2.39 / 2.18 | 1.53 / 1.48 |
+
 ### What merging it into `next` takes
 
 - **Programs built before it must be built again.** A static program has

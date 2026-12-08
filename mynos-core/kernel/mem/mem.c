@@ -488,7 +488,7 @@ static inline pte_t committedEntry(region_t * r) {
 pte_t * __mem_userPage(vaddr_t addr) {
   pte_t * pte = arch_pte(addr);
   if ((pte == NULL || *pte == 0) && addr >= USER_AREA_START && addr < USER_AREA_END) {
-    region_t * r = rg_find(processTable[currProcess]->regions, (uint32_t)(addr >> 12));
+    region_t * r = rg_find(&processTable[currProcess]->regions, (uint32_t)(addr >> 12));
     if (r && r->state == RG_COMMITTED && r->prot) {
       if (pte == NULL) pte = arch_pte_make(addr);
       if (pte != NULL)
@@ -504,7 +504,7 @@ pte_t * __mem_userPage(vaddr_t addr) {
    (not the kernel's); shared, a writable one's: the receiver writes in
    it (a read-only page's frame may be a forked child's too) */
 int __mem_sendablePage(uint32_t page, int shared) {
-  region_t * r = rg_find(processTable[currProcess]->regions, page);
+  region_t * r = rg_find(&processTable[currProcess]->regions, page);
   return r && r->state == RG_COMMITTED && r->prot && !(r->flags & RG_KERNEL) &&
     (!shared || (r->prot & RG_WRITE));
 }
@@ -592,6 +592,18 @@ static void __allocateOnUse(pte_t * pte, vaddr_t addr) {
 }
 
 //#define DEBUG
+/* __mem_userArea's page that is not there: one that comes at its touch? No
+   entry yet: a committed region's, with access; else by its entry */
+static __attribute__((noinline)) int userPageToCome(pte_t pte, uint32_t page) {
+  if (pte == 0) {
+    region_t * r = rg_find(&processTable[currProcess]->regions, page);
+    return r && r->state == RG_COMMITTED && r->prot;
+  }
+  if (!(pte & PF_USER)) return 0;        /* a kernel stack of a thread */
+  if (IS_NOACCESS_ENTRY(pte)) return 0;  /* a page with no access */
+  return (pte & (PF_LOGICAL_PRESENT | PF_COW)) != 0;
+}
+
 /* an invalid access from user mode terminates the process (SIGSEGV) */
 int __mem_userArea(const void * start, uint32_t size) {
   vaddr_t a = (vaddr_t)start, end, page;
@@ -599,18 +611,10 @@ int __mem_userArea(const void * start, uint32_t size) {
   end = a + size;
   if (end < a || a < USER_AREA_START || end > USER_AREA_END) return 0;
   for (page = a >> 12; page <= (end - 1) >> 12; page++) {
-    pte_t pte, * e = arch_pte((vaddr_t)page << 12);
-    if (e == NULL || *e == 0) {
-      /* no entry yet: a committed region's page, to be made at its touch
-         (not one with no access) */
-      region_t * r = rg_find(processTable[currProcess]->regions, (uint32_t)page);
-      if (r && r->state == RG_COMMITTED && r->prot) continue;
-      return 0;
-    }
-    pte = *e;
-    if (!(pte & PF_USER)) return 0;      /* a kernel stack of a thread */
-    if (IS_NOACCESS_ENTRY(pte)) return 0; /* a page with no access */
-    if (!(pte & (PF_PRESENT | PF_LOGICAL_PRESENT | PF_COW))) return 0;
+    pte_t * e = arch_pte((vaddr_t)page << 12);
+    /* (almost always: a page of the process's, there) */
+    if (e && (*e & (PF_USER | PF_PRESENT)) == (PF_USER | PF_PRESENT)) continue;
+    if (!userPageToCome(e ? *e : 0, (uint32_t)page)) return 0;
   }
   return 1;
 }
@@ -778,7 +782,7 @@ void _page_fault_handler(vaddr_t addr, uint32_t errcode, unsigned long * frame) 
      to be allocated on use below (the regions are the authority, the
      entries come at the first touch: doc/decisions/address-space-regions.md) */
   if ((pte == NULL || *pte == 0) && addr >= USER_AREA_START && addr < USER_AREA_END) {
-    region_t * r = rg_find(processTable[currProcess]->regions, (uint32_t)(addr >> 12));
+    region_t * r = rg_find(&processTable[currProcess]->regions, (uint32_t)(addr >> 12));
     if (r && r->state == RG_COMMITTED) {
       if (pte == NULL) pte = arch_pte_make(addr);
       if (pte == NULL) __mem_outOfMemory(addr);
@@ -818,7 +822,7 @@ void _page_fault_handler(vaddr_t addr, uint32_t errcode, unsigned long * frame) 
      invalid one (copy_user fails): the kernel does not wait in a call. */
   if (IS_PAGER_ENTRY(*pte) && (errcode & 4)) {
     /* (not one whose region has no access now: mprotect PROT_NONE) */
-    region_t * r = rg_find(processTable[currProcess]->regions, (uint32_t)(addr >> 12));
+    region_t * r = rg_find(&processTable[currProcess]->regions, (uint32_t)(addr >> 12));
     if (r && r->prot) {
       __pager_fault(*pte, addr, errcode);
       return;

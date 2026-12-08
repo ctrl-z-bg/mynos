@@ -527,6 +527,15 @@ static void region_checks(void) {
     m = mynos_regionReserve(n + 16 * PG, 16 * PG, MYNOS_REGION_FIXED);
     check("regions: native reserve FIXED where it was released", m == n + 16 * PG);
     check("regions: native release", mynos_regionRelease(n, 1UL << 20, 0) == 0);
+    n = mynos_regionReserve(NULL, 4 * PG, MYNOS_REGION_COMMITTED(MYNOS_PROT_READ | MYNOS_PROT_WRITE));
+    check("regions: native reserve COMMITTED: usable at once",
+          n != NULL && all_zero(n, 4 * PG) && (n[PG] = 5) == 5);
+    m = mynos_regionReserve(n + PG, PG, MYNOS_REGION_REPLACE | MYNOS_REGION_COMMITTED(MYNOS_PROT_READ));
+    check("regions: native reserve REPLACE and COMMITTED: zeros, its protection",
+          m == n + PG && m[0] == 0 && access_ends(m, 1));
+    check("regions: native reserve: flags it does not know refused",
+          mynos_regionReserve(NULL, PG, 1 << 7) == NULL);
+    mynos_regionRelease(n, 4 * PG, 0);
   }
 }
 

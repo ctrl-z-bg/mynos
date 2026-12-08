@@ -542,8 +542,7 @@ int _linux_syscall_fork() {
 
   /* the parent's regions (kmalloc failing: the child gets none, its
      faults end it; the system goes on) */
-  processTable[PSLOT(new_pid)]->regions =
-    rg_copy(processTable[currProcess]->regions);
+  rg_copy(&processTable[PSLOT(new_pid)]->regions, &processTable[currProcess]->regions);
 
   /* initialize the channel and port lists */
   listInit(processTable[PSLOT(new_pid)]->channelList);

@@ -62,7 +62,7 @@ typedef struct {
   processData_t * processData;
 
   /* its linear space's regions (mem/regions.h) */
-  region_t * regions;
+  rgmap_t regions;
 
   /* these are the lists of ports and channels of this process */
   list_t channelList[1];

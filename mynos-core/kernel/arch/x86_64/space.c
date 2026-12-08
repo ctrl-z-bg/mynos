@@ -217,7 +217,7 @@ process_descriptor_t * spawnProcess(process_descriptor_t * desc,
   tss_t * tss;
   void * kstack;
 
-  desc->regions = NULL;
+  rg_init(&(desc->regions));
   desc->processData = NULL;
   desc->ptsMirror = NULL;
   desc->tss = NULL;
