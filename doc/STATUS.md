@@ -4474,3 +4474,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   256 KB (mynos-h71q). A service with more than one provider
   (service-providers.md, mynos-85zk.9). The native generation is 1.1:
   native packages are built again, index-1.1.json (mynos-dlno).
+- **2026-12-08** — a screensaver, the Labyrinth (mynos-o31g): after 10
+  minutes without input a labyrinth, the Minotaur and Ariadne's thread;
+  after 20 the screen off; `screensaver X Y`, `off`. display/1 has
+  `wait_idle` and `screen_off`.

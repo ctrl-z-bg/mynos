@@ -103,6 +103,10 @@ keys 'Mynos.version ();;\n'; sleep 3
 to 700 600; sleep 1
 shot terminal
 keys '#quit;;\n'; sleep 3
+# the Labyrinth (10-8): each time another one, the thread on its way
+keys 'screensaver\n'; sleep 32
+shot screensaver
+keys ' '; sleep 2
 # Life (20-1), with the glider gun
 keys '/disk/life.byte &\n'; sleep 12
 click 462 174; sleep 20

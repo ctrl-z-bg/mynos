@@ -1386,6 +1386,34 @@ removed with `rmdir`. Nothing can be removed from `/`.
 
 ---
 
+### SCREENSAVER
+
+**Purpose** Shows the Labyrinth when nobody is there, then turns the
+screen off.
+
+**Syntax** `screensaver` | `screensaver X Y` | `screensaver off` |
+`screensaver when`
+
+**Type** Program (`/screensaver.byte`), graphical.
+
+**Description** Alone, shows the Labyrinth now. `X Y`: the Labyrinth
+after `X` minutes without a key or the mouse, the screen off after `Y`
+(more than `X`; `0.5` is half a minute), from now on and at the next
+sessions: kept in `/disk/.screensaver`. Until then, 10 and 20. `off`:
+neither. `when`: what is set. Any key or the mouse brings the screen
+back; that key goes to no program.
+
+**Example**
+
+```
+mynos:/$ screensaver 5 15
+screensaver: the Labyrinth after 5 minutes, the screen off after 15
+```
+
+**See also** GUI; chapter 10.18.
+
+---
+
 ### SCREENSHOT
 
 **Purpose** Saves the graphical session's screen as a PNG.
