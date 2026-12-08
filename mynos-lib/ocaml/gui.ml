@@ -497,6 +497,37 @@ let set_tick t = tick_asked := t
 let present_lock = Mutex.create ()
 let present_hook : (Display.window -> unit) ref = ref (fun _ -> ())
 
+(* a frame drawn in [g] (run ~back:true), its changes shown: the rows that
+   differ from the last one's ([last], a copy of it; None: all), by bands
+   of 16, copied to the window's pixels, and displayd told of them: most
+   frames change little, or nothing (a tick), and it composed the whole
+   window for each *)
+let whole = ref false
+let present_whole () = whole := true
+let present (window : Display.window) (g : Gfx.t) last =
+  let w = g.Gfx.width and h = g.Gfx.height in
+  let prev, all = match !last with
+    | Some (p : Gfx.t) when p.width = w && p.height = h -> (p, !whole)
+    | _ -> let p = Gfx.create w h in last := Some p; (p, true) in
+  let rows (a : Gfx.t) y n = Bigarray.Array1.sub a.pixels (y * w) (n * w) in
+  let rec runs y acc =
+    if y >= h then List.rev acc
+    else
+      let n = min 16 (h - y) in
+      if compare (rows g y n) (rows prev y n) = 0 then runs (y + n) acc
+      else match acc with
+        | (y0, n0) :: rest when y0 + n0 = y -> runs (y + n) ((y0, n0 + n) :: rest)
+        | _ -> runs (y + n) ((y, n) :: acc) in
+  whole := false;
+  let changed = if all then [ (0, h) ] else runs 0 [] in
+  if changed <> [] then
+    Mutex.protect present_lock (fun () ->
+        List.iter (fun (y, n) ->
+            Gfx.blit g 0 y window.pixels 0 y w n;
+            Gfx.blit g 0 y prev 0 y w n) changed;
+        !present_hook window);
+  List.iter (fun (y, n) -> Display.damage ~y ~h:n window) changed
+
 (* how run waits for the window's next event (timeout: Display's): a
    program's own, one that its other threads may cut short with a Tick
    (Ariadne's pages, changed) *)
@@ -552,6 +583,7 @@ let run ?(title = "") ?tick:(tick0 = 0.) ?resizable ?unsaved ?(back = false) w h
                      || List.mem "\027" ui.keys in
         if cancel && not close then begin closing := false; decr modals end;
         close) in
+  let last = ref None in
   let first_broken = ref 0. and last_broken = ref neg_infinity in
   let rec loop state =
     if tick () > 0. && Mynos.uptime () >= !next_tick then begin
@@ -570,11 +602,7 @@ let run ?(title = "") ?tick:(tick0 = 0.) ?resizable ?unsaved ?(back = false) w h
         shown_pointer := ui.pointer;
         try Display.set_pointer ui.window ui.pointer with Ipc.Remote_error _ | Mynos.Error _ -> ()
       end;
-      if back then
-        Mutex.protect present_lock (fun () ->
-            Gfx.blit ui.g 0 0 ui.window.pixels 0 0 (width ui) (height ui);
-            !present_hook ui.window);
-      match Display.damage ui.window with
+      match if back then present ui.window ui.g last else Display.damage ui.window with
       | exception (Ipc.Remote_error _ | Mynos.Error _) -> ()
       | () ->
       (* a click or a key may have changed the state halfway through the
@@ -625,7 +653,7 @@ let run ?(title = "") ?tick:(tick0 = 0.) ?resizable ?unsaved ?(back = false) w h
        | Display.Resize (nw, nh) ->
          (* the user's size: new pixels, drawn at once *)
          (match Display.resize ui.window nw nh with
-          | win -> ui.window <- win; ui.g <- pixels_of win
+          | win -> ui.window <- win; ui.g <- pixels_of win; last := None
           | exception (Ipc.Remote_error _ | Mynos.Error _) -> ());
          loop state
        | Display.Scan _ -> loop state             (* raw keys: not asked for *)

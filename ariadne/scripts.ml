@@ -1404,6 +1404,7 @@ let realm_session ~(parent : session) ~url ~width ~height doc =
             scroll = (0, 0); view = (width, height); want_scroll = None; scroll_moved = false; shown = false; closed = false;
             workers = Hashtbl.create 1; owner = None; origin = parent.origin; tab = parent.tab; realm_of = parent.cx.Js.id; posted = []; asyncs = []; styles = None; fresh = (fun () -> 0); laid_fresh = 0; laid_ins = -1 } in
   t.geometry <- geometry_of s;
+  t.layout_stamp <- (fun () -> let x, y = s.scroll in Printf.sprintf "%d %d %d %d" t.version (s.fresh ()) x y);
   t.claim_port <- claim_port s;
   t.storage <- storage_for t ~kind:"local" local_areas parent.origin;
   t.session_storage <- storage_for t ~kind:"session" session_areas (parent.tab, parent.origin);
@@ -1642,6 +1643,7 @@ let run ?progress ?(framed = false) ?(tab = 0) ?parent ?(agent = fun _ -> None) 
       t.prelude <- prelude_texts;
       on_session s;
       t.geometry <- geometry_of s;
+  t.layout_stamp <- (fun () -> let x, y = s.scroll in Printf.sprintf "%d %d %d %d" t.version (s.fresh ()) x y);
       (* each run [around]: the tree held, when the page is shown already *)
       let run_one ~name ?entry code =
         around (fun () -> match eval ?entry s ~name code with Some r when not r.ok -> incr failed | _ -> ()) in

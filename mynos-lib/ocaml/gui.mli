@@ -166,10 +166,14 @@ val run : ?title:string -> ?tick:float -> ?resizable:int * int -> ?unsaved:(unit
 val present_lock : Mutex.t
 val present_hook : (Display.window -> unit) ref
 (** With [run ~back:true] a frame is drawn in a buffer of its own, then
-    copied to the window's pixels (displayd's) under [present_lock], and
-    [!present_hook] called, the lock still held. Another domain may draw
+    copied to the window's pixels (displayd's), the rows that changed, under
+    [present_lock], and [!present_hook] called, the lock still held. Another domain may draw
     in the window's pixels between frames, under the lock, and tell
     displayd itself ({!Display.damage}): Ariadne's videos. *)
+
+val present_whole : unit -> unit
+(** This frame's pixels all copied, not the changed rows alone: what
+    another domain drew over the window's is to go. *)
 
 val set_tick : float option -> unit
 (** [Some t]: {!run}'s frames every [t] seconds from now on (a video

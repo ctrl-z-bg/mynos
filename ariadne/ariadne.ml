@@ -1282,6 +1282,9 @@ let rec layout_at ?(snapping = true) l ~width ~height =
     l.last <- Some p;
     l.last_version <- tree_version l;
     l.relaid <- true;
+    (* (the scripts' copy is of the one before: an animation's step changes
+       no version they would see) *)
+    Option.iter (fun s -> s.Scripts.laid <- None; s.Scripts.laid_scrolled <- None) l.session;
     (* (a scroll container that snaps, moved by it: laid out there, once) *)
     if snapping && p.scrollers <> [] && resnap l p then begin
       l.laid <- None;
@@ -4878,6 +4881,10 @@ incr frames_painted;
                        Printf.sprintf "#%d%s box %d,%d %dx%d part %d,%d %dx%d" v (if straight then "" else " (through a transform)")
                          bx by bw bh x y w h) d))
                   (if st.popup <> None then "; a list open" else "");
+              (* (one gone, or elsewhere: its last picture is the domain's,
+                 in the window's pixels, not in this frame's buffer) *)
+              let places = List.map (fun l -> (l.lid, l.lx, l.ly, l.lw, l.lh)) in
+              if places ls <> places (Atomic.get vlayers) then Gui.present_whole ();
               Atomic.set vlayers ls;
               vd_covering := covering && ls <> [];
               if ls <> [] then start_video_domain () in

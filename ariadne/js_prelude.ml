@@ -2461,9 +2461,10 @@ let source = {js|
       try { typeof t.f === "function" ? t.f(...t.a) : (0, realEval)(String(t.f)); }
       catch (e) { console.error(String(e) + (e && e.stack ? "\n" + e.stack : "")); }
       // (each callback a task: the microtask checkpoint after it, before
-      // the next one, as HTML's event loop has it)
-      if (typeof g[$microtaskCheckpoint] === "function") g[$microtaskCheckpoint]();
+      // the next one, as HTML's event loop has it; its nesting the
+      // callback's alone)
       nesting = 0;
+      if (typeof g[$microtaskCheckpoint] === "function") g[$microtaskCheckpoint]();
       if (t.every >= 0) { t.deep++; t.at = now() + (t.deep > 5 ? Math.max(4, t.every) : t.every); }
     }
     return timersState();
@@ -5709,9 +5710,20 @@ let source = {js|
   g[$relaid] = function () {
     if (g[$flushAutofocus]) g[$flushAutofocus]();
     if (!roLate) roStep();
-    if (!observers.size) return;
-    for (const o of [...observers]) o[$check]();
+    ioStep(true);
   };
+  // the IntersectionObservers' part of a rendering update (the HTML
+  // Standard's, after the animation frames' callbacks and the
+  // ResizeObservers): looked at again if the page changed or scrolled
+  // since, or its layout was made anew
+  let ioStamp = "";
+  function ioStep(always) {
+    if (!observers.size) return;
+    const s = D("layoutStamp")[0];
+    if (!always && s === ioStamp) return;
+    ioStamp = s;
+    for (const o of [...observers]) o[$check]();
+  }
   // the page scrolled: the observers, and scroll events (the document's,
   // bubbling to the window)
   g[$scrolled] = function () {
@@ -12548,6 +12560,7 @@ let source = {js|
     } finally { frameHeld--; }
     roLate = false;
     if (roWanted) roStep();
+    ioStep(false);
   }
   // ---- CSS Animations 2, CSS Transitions 2: their Web Animations objects
   // (CSSAnimation, CSSTransition), the cascade's animations as Ariadne

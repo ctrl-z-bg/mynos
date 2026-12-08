@@ -72,6 +72,9 @@ wheel/         the wheel over a page whose scripts are busy: its events all
                sent, a scroll its listeners prevent not made; turned by
                hand, no testharness test (mynos-3a9g.126)
 
+timers/        setTimeout, setInterval, animation frames, a request's answer:
+               none early, none a tenth of a second late (mynos-3a9g.130)
+
 resize-observer/
                ResizeObserver: an element whose size comes after
                observe() (Gmail's docked windows, mynos-3a9g.122), the
