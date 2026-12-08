@@ -549,11 +549,17 @@ type answer = {
    the Fetch Standard's own steps below, each hop's cookies, methods,
    CORS) *)
 (* any method, headers and body; redirects followed (a 303, or a 301/302
-   after POST: then GET); cookies sent and kept when [credentials]. data:,
+   after POST: then GET); cookies sent and kept when [credentials], at the
+   URLs [cookies_to] lets have them (each hop's asked). [redirect]: the
+   request's redirect mode, "follow"; "manual", the redirect itself is the
+   answer; "error", a network error. [hop]: told each URL asked. data:,
    about: and file: URLs answer as load does *)
-let fetch ?(credentials = true) ?(dest = Empty) ?referrer ?policy ?mode ?cache ~meth ~headers ?body url =
+let fetch ?(credentials = true) ?(cookies_to = fun _ -> true) ?(redirect = "follow") ?(hop = ignore)
+    ?(dest = Empty) ?referrer ?policy ?mode ?cache ~meth ~headers ?body url =
   let asked = url and t0 = now () in
   let rec go meth body url redirects =
+    hop url;
+    let credentials = credentials && cookies_to url in
     match Url.scheme_of url with
     | Some ("http" | "https") ->
       (* (the Fetch Standard's: those the page did not set) *)
@@ -569,6 +575,9 @@ let fetch ?(credentials = true) ?(dest = Empty) ?referrer ?policy ?mode ?cache ~
             that is not a URL, or not HTTP(S)'s: a network error *)
          let net_error m = { a_url = url; a_status = 0; a_reason = m; a_headers = []; a_body = ""; a_truncated = false } in
          (match r.status, Http.header "location" r with
+          | (301 | 302 | 303 | 307 | 308), _ when redirect = "error" -> net_error "a redirect, which the request refuses"
+          | (301 | 302 | 303 | 307 | 308), _ when redirect = "manual" ->
+            { a_url = url; a_status = r.status; a_reason = r.reason; a_headers = r.headers; a_body = ""; a_truncated = false }
           | (301 | 302 | 303 | 307 | 308), Some _ when redirects >= 20 -> net_error "too many redirects"
           | (301 | 302 | 303 | 307 | 308), Some loc ->
             let target = Url.resolve url loc in

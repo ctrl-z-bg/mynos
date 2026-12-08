@@ -4623,12 +4623,22 @@ let source = {js|
       // (its cache mode for the HTTP cache: the Fetch Standard's)
       const cancel = requestAsync(req.method, req.url, req.headers, req[$bytes],
         (["no-cors", "same-origin"].includes(req.mode) ? req.mode : "cors") + "|" + req.credentials
-        + (req.cache && req.cache !== "default" ? "|cache=" + req.cache : ""), (err, r) => {
+        + (req.cache && req.cache !== "default" ? "|cache=" + req.cache : "")
+        + (["manual", "error"].includes(req.redirect) ? "|redirect=" + req.redirect : ""), (err, r) => {
         if (finished) return;
         finished = true;
         if (err) { reject(new TypeError("Failed to fetch: " + err.message)); return; }
+        // (opaque, opaqueredirect: a status of 0, nothing else of the answer)
+        if (r.status === 0) {
+          if (g[$perfResource]) g[$perfResource](req.url, "fetch", perfStart, { status: 0, size: 0, type: "" });
+          resolve(makeResponse({ [$status]: 0, [$url]: r.url, [$type]: r.statusText, [$headers]: guarded(null, "immutable") }));
+          return;
+        }
         if (g[$perfResource]) g[$perfResource](r.url, "fetch", perfStart, { status: r.status, size: r.body ? r.body.length : 0, type: r.headers.get("content-type") || "" });
-        resolve(makeResponse({ [$status]: r.status, [$statusText]: r.statusText, [$url]: r.url, [$type]: "basic",
+        const mine = String(g[$docOrigin] || g.location.origin);
+        const foreign = u => /^https?:/i.test(u) && new URL(u).origin !== mine;
+        resolve(makeResponse({ [$status]: r.status, [$statusText]: r.statusText, [$url]: r.url,
+                               [$type]: foreign(req.url) || foreign(r.url) ? "cors" : "basic",
                                [$redirected]: r.url.split("#")[0] !== req.url.split("#")[0],
                                [$bytes]: nullBodyStatus.includes(r.status) || req.method === "HEAD" ? null : r.body,
                                [$headers]: guarded(r.headers, "immutable"), [$cut]: !!r.truncated }));
