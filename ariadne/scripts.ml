@@ -1197,9 +1197,11 @@ let tick s ms =
    event on its Worker object) *)
 
 (* MessagePorts that crossed contexts, by global id: their context now *)
-let ports : (string, session) Hashtbl.t = Hashtbl.create 16
+(* (None: its context closed; what is sent to it is dropped, and the page
+   not kept for it) *)
+let ports : (string, session option) Hashtbl.t = Hashtbl.create 16
 
-let claim_port s gid = Mutex.protect lock (fun () -> Hashtbl.replace ports gid s)
+let claim_port s gid = Mutex.protect lock (fun () -> Hashtbl.replace ports gid (Some s))
 
 let route s =
   (* storage events: to every other window of the area (localStorage: of
@@ -1239,7 +1241,7 @@ let route s =
     List.iter (fun ((t, data, _) as m) ->
         let gid = String.sub t 5 (String.length t - 5) in
         match Mutex.protect lock (fun () -> Hashtbl.find_opt ports gid) with
-        | Some o when not o.closed ->
+        | Some (Some o) when not o.closed ->
           ignore (eval o ~name:"port" ~entry:"__portMessage" (Printf.sprintf "[%s, %s]" (js_string gid) (js_string data)));
           refresh_pending o
         | Some _ -> ()
@@ -1304,7 +1306,10 @@ let rec close s =
        thread of its own (jsd serves one call at a time: it may be busy
        with this very context's run, which the caller must not wait for) *)
     s.dom.gone <- true;
+    Dom_api.disown s.dom;
     s.dom.media_end ();
+    Mutex.protect lock (fun () ->
+        Hashtbl.filter_map_inplace (fun _ o -> match o with Some x when x == s -> Some None | _ -> Some o) ports);
     Mutex.protect lock (fun () -> Hashtbl.remove sessions s.sid; Hashtbl.remove live s.sid; Hashtbl.remove progresses s.sid);
     if s.cx.Js.id >= 0 then Loader.spawn "js destroy" (fun () -> try Js.destroy s.cx with _ -> ())
   end
