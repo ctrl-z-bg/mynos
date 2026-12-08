@@ -4010,3 +4010,19 @@ and sources_walk (doc : Dom.node) =
       else if Dom.is_html n "link" then out := List.rev_append (sources_of_link n) !out) doc;
   let extra = Mutex.protect overrides_lock (fun () -> Option.value (Hashtbl.find_opt adopted doc.id) ~default:[]) in
   List.rev !out @ List.map (fun t -> Inline_sheet (t, None)) extra
+
+(* a closed page's: its nodes' and documents' entries in the tables above
+   gone (Nodes.forget) *)
+let () = Nodes.forget_also := (fun mine ->
+    let drop t = Hashtbl.filter_map_inplace (fun id v -> if mine id then None else Some v) t
+    and drop3 t = Hashtbl.filter_map_inplace (fun (id, _, _) v -> if mine id then None else Some v) t in
+    Mutex.protect anim_lock (fun () ->
+        drop animating; drop anim_starts; drop anim_info; drop trans_seen; drop trans_running; drop script_anims;
+        drop doc_keyframes; drop3 anim_phases; drop3 css_holds;
+        let events = List.filter (fun ((n : Dom.node), _, _, _) -> not (mine n.id)) (List.of_seq (Queue.to_seq anim_events)) in
+        Queue.clear anim_events; List.iter (fun e -> Queue.push e anim_events) events;
+        script_n := Hashtbl.length script_anims;
+        anim_state_n := Hashtbl.length anim_starts + Hashtbl.length trans_seen + Hashtbl.length trans_running);
+    Mutex.protect overrides_lock (fun () -> drop overrides; drop override_rules; drop adopted);
+    Mutex.protect faces_lock (fun () -> drop faces_by_scope);
+    Mutex.protect sources_lock (fun () -> drop sources_memo)) :: !Nodes.forget_also

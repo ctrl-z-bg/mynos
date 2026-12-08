@@ -787,6 +787,11 @@ let byte_of_utf16 s u =
    tree took 0.5 ms a call (mynos-3a9g.89) *)
 let ids_by_root : (int, (int * int) * int ref * (string, Dom.node) Hashtbl.t option ref) Hashtbl.t = Hashtbl.create 4
 let ids_lock = Mutex.create ()
+(* a closed page's: its media's, its documents' ids (Nodes.forget) *)
+let () = Nodes.forget_also := (fun mine ->
+    let drop t = Hashtbl.filter_map_inplace (fun id v -> if mine id then None else Some v) t in
+    Mutex.protect canvas_lock (fun () -> drop videos; drop media_shown; drop video_cues);
+    Mutex.protect ids_lock (fun () -> drop ids_by_root)) :: !Nodes.forget_also
 let by_id (root : Dom.node) id =
   let stamp = (Atomic.get Dom.mutations, Atomic.get Dom.id_changes) in
   let search () = Dom.find (fun n -> n != root && (match n.kind with Dom.Element _ -> true | _ -> false) && Dom.attr n "id" = Some id) root in

@@ -1214,6 +1214,9 @@ let intersects r (n : Dom.node) =
 
 (* ---- a document gone (its page closed): what the tables above keep of
    its nodes forgotten (one node kept keeps its whole tree) ---- *)
+(* [forget_also]: the other modules' tables, given whether an id is one
+   of its nodes' (a node kept there keeps its whole tree: mynos-mjac) *)
+let forget_also : ((int -> bool) -> unit) list ref = ref []
 let forget (doc : Dom.node) =
   let ids = Hashtbl.create 1024 in
   let rec walk (n : Dom.node) =
@@ -1225,6 +1228,8 @@ let forget (doc : Dom.node) =
   let drop t = Hashtbl.filter_map_inplace (fun k v -> if Hashtbl.mem ids k then None else Some v) t in
   drop is_values; drop ce_custom; drop dirty_value; drop dirty_checked; drop dirty_selected; drop inert;
   drop parser_form; drop face; drop shadows; drop manual;
+  drop popover_open; drop dialog_modal; drop fullscreen; drop autofocus_candidates; drop Dom.scripted;
+  List.iter (fun f -> f (Hashtbl.mem ids)) !forget_also;
   Hashtbl.remove focused doc.id;
   Mutex.protect mo_lock (fun () -> drop registered; drop watched);
   Mutex.protect ranges_lock (fun () ->
