@@ -4830,8 +4830,11 @@ the net service's requests, the packages', `Agents.tools` and
 
 **Cause.** `Agent.create` gives every agent the whole context a person's
 agent needs. A delegated part, often a small question, carries it too.
-And llmd adds cache reads and writes to the tokens in, so the cached
-part of that context (a tenth of the price when read) counts in full.
+And llmd adds cache reads and writes to the tokens in, priced as
+such, though each has its own price, per model: on Opus 5.5 a read
+is 0.05 of the price in, a write 1.25. Parts sent at once with the
+same prefix all write the entry: none can read what another is still
+writing.
 
 **Fix.** None yet: mynos-xz8z (a part's short prompt and only the tools
 it needs; cached tokens counted apart; measured again with prices).

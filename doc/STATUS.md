@@ -4442,3 +4442,9 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   fixes as 1.9); next's nettools is 1.10, main's 1.9 plus sshd's Ctrl-Z
   (Alessandro's 1.7 on next). pkg tells versions apart by equality, so
   1.10 after 1.9 is fine.
+- **2026-12-08** — MyNOS 1.0.2: `next` merged into `main` and tagged, the
+  last version before the kernel's regions (1.1). Fixed in it, found while
+  those were tested: a fault of the kernel's (recv went on using a channel
+  freed while it waited, mynos-85zk.2.5), and three checks of the suite
+  that failed at times with nothing wrong (the sound recorded, the
+  emulators' prompts, the recording's marks).
