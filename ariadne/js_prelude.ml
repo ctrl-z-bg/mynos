@@ -205,7 +205,7 @@ let source = {js|
     $runModuleScript = privateName("__runModuleScript"), $runTimers = privateName("__runTimers"),
     $scrolled = privateName("__scrolled"), $sid = privateName("__sid"), $submitFrom = privateName("__submitFrom"),
     $unhandledRejection = privateName("__unhandledRejection"), $reportError = privateName("__reportError"), $fetched = privateName("__fetched"),
-    $wheel = privateName("__wheel"), $wheelStops = privateName("__wheelStops"),
+    $wasmBlock = privateName("__wasmBlock"), $wheel = privateName("__wheel"), $wheelStops = privateName("__wheelStops"),
     $windowLoad = privateName("__windowLoad"), $workerError = privateName("__workerError"),
     $workerMessage = privateName("__workerMessage");
   // Object.assign and Object.defineProperties, the private names' too
@@ -4510,6 +4510,40 @@ let source = {js|
     const r = Object.create(Response.prototype);
     return assignAll(r, { [$status]: 200, [$statusText]: "", [$type]: "default", [$url]: "", [$redirected]: false,
                               [$used]: false, [$bytes]: null, [$headers]: new Headers() }, fields);
+  }
+
+  // ---- WebAssembly from a response (WebAssembly Web API, "compile a
+  // potential WebAssembly response"), where the engine has WebAssembly and
+  // leaves this to the browser (V8; QuickJS has none: nothing here). The
+  // response's type application/wasm, no parameters; this origin's to
+  // read; its status ok: else a TypeError, its body not read. The body
+  // read whole, then compiled ----
+  if (typeof g.WebAssembly === "object" && typeof g.WebAssembly.compileStreaming !== "function") {
+    const W = g.WebAssembly, { compile, instantiate } = W, { arrayBuffer } = Response.prototype, { get: header } = Headers.prototype;
+    const bytesOf = async (source, what) => {
+      const r = await source, refuse = why => { throw new TypeError("WebAssembly." + what + ": " + why); };
+      // (a Response by its slots, another window's too)
+      if (Object(r) !== r || !Object.prototype.hasOwnProperty.call(r, $status)) refuse("not a Response, nor a promise of one");
+      const type = header.call(r[$headers], "content-type");
+      if (type === null || type.replace(/^[\t ]+|[\t ]+$/g, "").toLowerCase() !== "application/wasm")
+        refuse("the response's type is " + (type ? type : "not given") + ", not application/wasm");
+      if (["opaque", "opaqueredirect", "error"].includes(r[$type])) refuse("the response is not this origin's to read");
+      if (r[$status] < 200 || r[$status] > 299) refuse("the response's status is " + r[$status]);
+      return arrayBuffer.call(r);
+    };
+    const streaming = {
+      async compileStreaming(source, options = undefined) {
+        return compile.call(W, await bytesOf(source, "compileStreaming"), options);
+      },
+      async instantiateStreaming(source, importObject = undefined, options = undefined) {
+        // (WebIDL: an object or nothing, looked at before the response)
+        if (importObject !== undefined && Object(importObject) !== importObject)
+          throw new TypeError("WebAssembly.instantiateStreaming: the imports are not an object");
+        return instantiate.call(W, await bytesOf(source, "instantiateStreaming"), importObject, options);
+      },
+    };
+    for (const k of ["compileStreaming", "instantiateStreaming"])
+      Object.defineProperty(W, k, { value: streaming[k], writable: true, enumerable: true, configurable: true });
   }
 
   // Request (the Fetch Standard): its method (normalized; forbidden ones
@@ -17343,7 +17377,9 @@ let source = {js|
   // response's Content-Security-Policy headers, its <meta http-equiv>s in
   // its head); script-src's (else default-src's) 'unsafe-eval' enforced:
   // without it, a string compiled as script (eval, the Function
-  // constructors, a string timer) is refused ----
+  // constructors, a string timer) is refused; without it and
+  // 'wasm-unsafe-eval', a WebAssembly module (the engine's to refuse, with
+  // a CompileError: __wasmBlock, if it has it) ----
   const cspParse = text => text.split(",").map(policy => {
     const dirs = new Map();
     for (const part of policy.split(";")) {
@@ -17354,7 +17390,7 @@ let source = {js|
     }
     return dirs;
   });
-  let evalBlocked = false;
+  let evalBlocked = false, wasmBlocked = false;
   function cspPolicies() {
     const texts = [...D("csp")];
     const d = g.document, head = d && d.head;
@@ -17364,11 +17400,13 @@ let source = {js|
     return texts.flatMap(cspParse);
   }
   function cspCheck() {
-    if (evalBlocked) return;
+    if (evalBlocked && (wasmBlocked || typeof g[$wasmBlock] !== "function")) return;
     let policies;
     try { policies = cspPolicies(); } catch (e) { return; }
     const blocks = p => { const l = p.get("script-src") || p.get("default-src"); return l !== undefined && !l.includes("'unsafe-eval'"); };
-    if (!policies.some(blocks)) return;
+    const blocksWasm = p => blocks(p) && !(p.get("script-src") || p.get("default-src")).includes("'wasm-unsafe-eval'");
+    if (!wasmBlocked && typeof g[$wasmBlock] === "function" && policies.some(blocksWasm)) { wasmBlocked = true; g[$wasmBlock](); }
+    if (evalBlocked || !policies.some(blocks)) return;
     evalBlocked = true;
     const refuse = () => {
       try {
