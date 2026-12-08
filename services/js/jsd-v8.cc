@@ -18,8 +18,14 @@
  *
  * QuickJS's runtime is V8's isolate: a page and its same-origin frames'
  * realms share one (their objects pass between them), each a context of
- * its own. One thread runs every isolate, a request at a time, as jsd.c's;
- * V8 itself single-threaded (--single-threaded: no compiler or collector
+ * its own. Each isolate has a thread (mynos-3a9g.89.3), so that pages'
+ * scripts run side by side: the front thread receives the requests and
+ * queues each to its isolate's thread, which serves them in order. [lk]
+ * guards what they share: the contexts' table, the isolates, their queues,
+ * the DOM's services; an isolate is touched by its own thread alone (but
+ * for V8's calls made for other threads: TerminateExecution,
+ * RequestInterrupt).
+ * * V8 itself single-threaded (--single-threaded: no compiler or collector
  * threads; mynos-6sl9). A second thread, the watchdog, ends a run past
  * its deadline (TerminateExecution), where QuickJS polled an interrupt
  * handler. A page's private fields are V8's private symbols, as
@@ -35,6 +41,8 @@
 #include <pthread.h>
 #include <sys/random.h>
 #include <atomic>
+#include <deque>
+#include <memory>
 #include <chrono>
 #include <algorithm>
 #include <string>
@@ -94,7 +102,24 @@ struct dentry { char * key; unsigned int klen; char * val; unsigned int vlen; };
 
 struct Context;
 
+static pthread_mutex_t lk = PTHREAD_MUTEX_INITIALIZER;
+struct Lock {
+  pthread_mutex_t * m;
+  Lock(pthread_mutex_t * m = &lk) : m(m) { pthread_mutex_lock(m); }
+  ~Lock() { pthread_mutex_unlock(m); }
+};
+
+/* a request for an isolate's thread; m NULL: its program has ended, all its
+   contexts to free */
+struct Job { int ch, caller; mynos_msg_t * m; };
+
 struct Runtime {
+  /* its thread's: (under lk) */
+  std::deque<Job> jobs;
+  pthread_cond_t cv;
+  int dom_ch;                            /* its session with its DOM's service, -1: none */
+  std::atomic<int> prof_asked;
+  std::unordered_map<int, std::string> meta_urls;   /* inline modules' import.meta.url */
   v8::Isolate * iso;
   v8::ArrayBuffer::Allocator * alloc;
   std::atomic<long> deadline;            /* ms, while running (0: none) */
@@ -115,7 +140,9 @@ struct Runtime {
 };
 
 struct Context {
-  int used, id, owner;
+  int taken;                             /* its place in ctxs (under lk): made, or being made or freed */
+  int used, id, owner;                   /* used: found by its number (under lk) */
+  int doomed;                            /* its program has ended: to be freed */
   Runtime * rs;
   v8::Global<v8::Context> cx;
   std::string out;                       /* console's text in this run */
@@ -134,7 +161,7 @@ struct Context {
   std::vector<std::pair<std::string, v8::Global<v8::Module>>> modules;
   void reset() {
     used = id = owner = 0; rs = nullptr; cx.Reset(); out.clear(); dom[0] = 0; dom_svc = -1;
-    audio = mse = maker = 0;
+    audio = mse = maker = doomed = 0;
     for (auto & u : unhandled) { u.first.Reset(); u.second.Reset(); }
     unhandled.clear();
     for (auto & m : modules) m.second.Reset();
@@ -145,9 +172,9 @@ struct Context {
 static Context ctxs[MAXCTX];
 static int next_id = 1;
 static std::unique_ptr<v8::Platform> platform;
-static uintptr_t stack_floor;            /* the service thread's stack limit */
-/* the run in progress (the watchdog's): its isolate */
-static std::atomic<Runtime *> watched;
+static std::vector<Runtime *> agents;    /* every isolate with a thread (under lk) */
+static thread_local Runtime * self;      /* this thread's */
+static thread_local uintptr_t stack_floor;   /* this thread's stack limit, for scripts */
 
 static Context * of(Local<v8::Context> cx)
 {
@@ -260,19 +287,21 @@ static void dcache_add(Runtime * rs, const char * k, unsigned int n, const char 
   rs->dcache[i].key = kc; rs->dcache[i].klen = n; rs->dcache[i].val = vc; rs->dcache[i].vlen = vn;
   rs->dcache_n++;
 }
-static long dom_calls, dom_lookups, dom_cached;
-static long long dom_us, lookup_us;
+static thread_local long dom_calls, dom_lookups, dom_cached;   /* (the thread's run's) */
+static thread_local long long dom_us, lookup_us;
 
-/* ---- the DOM's services: a session each (jsd.c's) ---- */
+/* ---- the DOM's services: a session each (jsd.c's), for each isolate: its
+   thread's calls never overlap on it, and the isolates' run side by side ---- */
 #define DOM_PROTOCOL "dom/1"
 #define DOM_WAIT_MS 30000
 #define MAXDOM 16
-struct domsvc { char name[64]; int users, port, ch; };
+struct domsvc { char name[64]; int users, port; };     /* (under lk) */
 static struct domsvc doms[MAXDOM];
 
 static int dom_use(const char * name)
 {
   int i, free_i = -1;
+  Lock l;
   for (i = 0; i < MAXDOM; i++) {
     if (doms[i].users > 0 && strcmp(doms[i].name, name) == 0) { doms[i].users++; return i; }
     if (doms[i].users == 0 && free_i < 0) free_i = i;
@@ -281,42 +310,46 @@ static int dom_use(const char * name)
   snprintf(doms[free_i].name, sizeof doms[free_i].name, "%s", name);
   doms[free_i].users = 1;
   doms[free_i].port = -1;
-  doms[free_i].ch = -1;
   return free_i;
 }
-static void dom_close(struct domsvc * d)
+static void dom_close(Runtime * rs)
 {
-  if (d->ch >= 0) { mynos_freeChannel(d->ch); d->ch = -1; }
+  if (rs->dom_ch >= 0) { mynos_freeChannel(rs->dom_ch); rs->dom_ch = -1; }
 }
 static void dom_release(int i)
 {
-  if (i < 0 || i >= MAXDOM || doms[i].users == 0) return;
-  if (--doms[i].users == 0) { dom_close(&doms[i]); doms[i].name[0] = 0; }
+  if (i < 0 || i >= MAXDOM) return;
+  Lock l;
+  if (doms[i].users > 0 && --doms[i].users == 0) doms[i].name[0] = 0;
 }
-static int dom_connect(struct domsvc * d)
+static int dom_connect(int svc)
 {
-  int ch = -1;
-  if (d->port >= 0) ch = mynos_connectToPort(d->port);
+  int ch = -1, port;
+  char name[64];
+  { Lock l; port = doms[svc].port; memcpy(name, doms[svc].name, sizeof name); }
+  if (port >= 0) ch = mynos_connectToPort(port);
   if (ch < 0) {
     long long l0 = now_us();
-    d->port = mynos_registryLookUp(d->name);
+    port = mynos_registryLookUp(name);
     lookup_us += now_us() - l0; dom_lookups++;
-    if (d->port < 0 || (ch = mynos_connectToPort(d->port)) < 0) { d->port = -1; return -1; }
+    if (port < 0 || (ch = mynos_connectToPort(port)) < 0) port = ch = -1;
+    Lock l;
+    if (doms[svc].users > 0 && strcmp(doms[svc].name, name) == 0) doms[svc].port = port;
   }
   return ch;
 }
-static int dom_exchange(struct domsvc * d, const char * buf, unsigned int len, mynos_msg_t ** msg)
+static int dom_exchange(Runtime * rs, int svc, const char * buf, unsigned int len, mynos_msg_t ** msg)
 {
   int r;
-  if (d->ch < 0 && (d->ch = dom_connect(d)) < 0) return -1;
-  r = mynos_send(d->ch, (void *)buf, len, 0);
+  if (rs->dom_ch < 0 && (rs->dom_ch = dom_connect(svc)) < 0) return -1;
+  r = mynos_send(rs->dom_ch, (void *)buf, len, 0);
   if (r == MYNOS_ERR_BROKEN) {
-    dom_close(d);
-    if ((d->ch = dom_connect(d)) < 0) return -1;
-    r = mynos_send(d->ch, (void *)buf, len, 0);
+    dom_close(rs);
+    if ((rs->dom_ch = dom_connect(svc)) < 0) return -1;
+    r = mynos_send(rs->dom_ch, (void *)buf, len, 0);
   }
-  if (r < 0) { dom_close(d); return -1; }
-  if (mynos_recv(d->ch, msg, 0, DOM_WAIT_MS) < 0) { dom_close(d); return -2; }
+  if (r < 0) { dom_close(rs); return -1; }
+  if (mynos_recv(rs->dom_ch, msg, 0, DOM_WAIT_MS) < 0) { dom_close(rs); return -2; }
   return 0;
 }
 
@@ -385,6 +418,8 @@ static void totals_add(long long run_us, long long d_us, long calls, long cached
 {
   static long long t0, runs_us, doms_us, gcs_us;
   static long n, dn, cn;
+  static pthread_mutex_t m = PTHREAD_MUTEX_INITIALIZER;
+  Lock l(&m);                            /* (every isolate's runs together) */
   long long t = now_us();
   if (t0 == 0) t0 = t - run_us;
   runs_us += run_us; doms_us += d_us; gcs_us += gc_us; n++; dn += calls; cn += cached;
@@ -402,8 +437,11 @@ static void totals_add(long long run_us, long long d_us, long calls, long cached
    and to those on the stack (inclusive). Beside it, timed: scripts
    compiled whole, and jsd's own work in the DOM's calls (text made and
    read, arrays built). Every 10 s the most of each, in the kernel's log ---- */
-static std::atomic<int> prof_on, prof_asked;
-static long long prof_last, prof_dom, prof_told, conv_us, compile_us, prelude_us, page_us;
+static std::atomic<int> prof_on;
+static thread_local long long prof_last, prof_dom;
+static std::atomic<long long> conv_us, compile_us;
+static pthread_mutex_t prof_lk = PTHREAD_MUTEX_INITIALIZER;   /* what follows: every isolate's together */
+static long long prof_told, prelude_us, page_us;
 static long prof_samples;
 struct pfunc { long long self, incl; };
 static std::unordered_map<std::string, pfunc> pfuncs;
@@ -411,11 +449,12 @@ static std::unordered_map<std::string, pfunc> pfuncs;
 static void prof_sample(v8::Isolate * iso, void *)
 {
   long long t = now_us(), d = (t - prof_last) - (dom_us - prof_dom);
-  prof_last = t; prof_dom = dom_us; prof_asked = 0;
+  prof_last = t; prof_dom = dom_us; self->prof_asked = 0;
   if (d <= 0) return;
   v8::HandleScope hs(iso);
   Local<v8::StackTrace> st = v8::StackTrace::CurrentStackTrace(iso, 24, v8::StackTrace::kDetailed);
   std::vector<std::string> seen;
+  Lock l(&prof_lk);
   prof_samples++;
   for (int i = 0; i < st->GetFrameCount(); i++) {
     Local<v8::StackFrame> f = st->GetFrame(iso, i);
@@ -439,33 +478,35 @@ static void * prof_thread(void *)
   for (;;) {
     if (!prof_on) { mynos_sleep(500000); continue; }
     mynos_sleep(1000);
-    Runtime * rs = watched.load();
-    if (rs && !prof_asked.exchange(1)) rs->iso->RequestInterrupt(prof_sample, NULL);
+    Lock l;
+    for (Runtime * rs : agents)
+      if (rs->deadline > 0 && !rs->prof_asked.exchange(1)) rs->iso->RequestInterrupt(prof_sample, NULL);
   }
   return NULL;
 }
 
 static void prof_tick(void)
 {
+  Lock l(&prof_lk);
   long long t = now_us();
   if (t - prof_told < 10000000LL) return;
   prof_told = t;
   if (prof_on && prof_samples) {
     std::vector<std::pair<std::string, pfunc>> v(pfuncs.begin(), pfuncs.end());
     mynos_log("jsd profile: %ld samples: the prelude's functions %lld ms, the pages' %lld ms; timed: compiling whole scripts %lld ms, jsd's work in DOM calls %lld ms\n",
-              prof_samples, prelude_us / 1000, page_us / 1000, compile_us / 1000, conv_us / 1000);
+              prof_samples, prelude_us / 1000, page_us / 1000, compile_us.load() / 1000, conv_us.load() / 1000);
     for (int by = 0; by < 2; by++) {
       std::sort(v.begin(), v.end(), [by](auto & a, auto & b) { return by ? a.second.incl > b.second.incl : a.second.self > b.second.self; });
       for (size_t i = 0; i < v.size() && i < 22; i++)
         mynos_log("jsd profile: %s %lld ms: %s\n", by ? "inclusive" : "self", (by ? v[i].second.incl : v[i].second.self) / 1000, v[i].first.c_str());
     }
   }
-  pfuncs.clear(); prof_samples = 0; conv_us = compile_us = prelude_us = page_us = 0;
+  pfuncs.clear(); prof_samples = 0; conv_us = 0; compile_us = 0; prelude_us = page_us = 0;
   prof_on = access("/disk/jsd-profile", F_OK) == 0;
 }
 
 /* the collector's time (its callbacks before and after) */
-static long long gc_total_us, gc_began;
+static thread_local long long gc_total_us, gc_began;
 /* (not now_us: a replay, services/js/replay, gives jsd's clock reads back
    in order, and collections do not come at the same points each time) */
 static long long gc_now(void)
@@ -489,12 +530,13 @@ static void * watchdog(void *)
 {
   for (;;) {
     mynos_sleep(20000);
-    Runtime * rs = watched.load();
-    if (!rs) continue;
-    long d = rs->deadline.load();
-    if (d > 0 && now_ms() > d && !rs->terminated.load()) {
-      rs->terminated = 1;
-      rs->iso->TerminateExecution();
+    Lock l;                              /* (an isolate leaves agents before it is freed) */
+    for (Runtime * rs : agents) {
+      long d = rs->deadline.load();
+      if (d > 0 && now_ms() > d && !rs->terminated.load()) {
+        rs->terminated = 1;
+        rs->iso->TerminateExecution();
+      }
     }
   }
   return NULL;
@@ -737,7 +779,7 @@ static void latin1_bytes(const v8::FunctionCallbackInfo<Value> & a)
 /* ---- __audio, __mse: Web Audio's and MSE's objects at mediad (jsd.c's) ---- */
 
 #define AUDIO_WAIT_MS 120000
-static int media_port = -1;
+static std::atomic<int> media_port(-1);
 
 void webcrypto_v8(const v8::FunctionCallbackInfo<Value> & a);
 
@@ -904,7 +946,7 @@ static void dom_call_(const v8::FunctionCallbackInfo<Value> & a)
   long t0 = now_ms();
   long long u0 = now_us();
   if (w.error || c->dom_svc < 0) { wire_writer_free(&w); throw_error(iso, "the DOM's service is not there"); return; }
-  switch (dom_exchange(&doms[c->dom_svc], w.buf, w.len, &msg)) {
+  switch (dom_exchange(c->rs, c->dom_svc, w.buf, w.len, &msg)) {
   case 0: break;
   case -1: wire_writer_free(&w); throw_error(iso, "the DOM's service is not there"); return;
   default: wire_writer_free(&w); throw_error(iso, "the DOM's service did not answer"); return;
@@ -947,7 +989,10 @@ static void dom_call(const v8::FunctionCallbackInfo<Value> & a)
 
 #define CACHE_MAX (96u * 1024 * 1024)
 #define CACHE_MIN 4096
-struct centry { uint64_t h1, h2; size_t len; uint8_t * code; int size; };
+struct centry { uint64_t h1, h2; size_t len; std::shared_ptr<std::vector<uint8_t>> code; };
+/* (every isolate's: under cache_lk; an entry's bytes live while a thread
+   compiles from them) */
+static pthread_mutex_t cache_lk = PTHREAD_MUTEX_INITIALIZER;
 static std::vector<centry> ccache;       /* most recently used last */
 static size_t ccache_total;
 
@@ -979,15 +1024,22 @@ static v8::MaybeLocal<Value> run_script(v8::Isolate * iso, Local<v8::String> cod
   std::string bytes = text(iso, code);
   uint64_t h1, h2;
   chash(bytes.data(), bytes.size(), &h1, &h2);
-  for (size_t i = 0; i < ccache.size(); i++) {
-    centry & e = ccache[i];
-    if (e.h1 != h1 || e.h2 != h2 || e.len != bytes.size()) continue;
-    auto * cd = new v8::ScriptCompiler::CachedData(e.code, e.size);
+  std::shared_ptr<std::vector<uint8_t>> kept;
+  {
+    Lock l(&cache_lk);
+    for (size_t i = 0; i < ccache.size(); i++) {
+      if (ccache[i].h1 != h1 || ccache[i].h2 != h2 || ccache[i].len != bytes.size()) continue;
+      centry hit = ccache[i];
+      ccache.erase(ccache.begin() + i);
+      ccache.push_back(hit);
+      kept = hit.code;
+      break;
+    }
+  }
+  if (kept) {
+    auto * cd = new v8::ScriptCompiler::CachedData(kept->data(), (int)kept->size());
     v8::ScriptCompiler::Source src(code, origin, cd);
     Local<v8::Script> s;
-    centry hit = e;
-    ccache.erase(ccache.begin() + i);
-    ccache.push_back(hit);
     if (!v8::ScriptCompiler::Compile(cx, &src, v8::ScriptCompiler::kConsumeCodeCache).ToLocal(&s))
       return v8::MaybeLocal<Value>();
     compile_us += now_us() - c0;
@@ -1002,14 +1054,15 @@ static v8::MaybeLocal<Value> run_script(v8::Isolate * iso, Local<v8::String> cod
   /* (its code after the run: what ran compiled too, lazily) */
   v8::ScriptCompiler::CachedData * cd = v8::ScriptCompiler::CreateCodeCache(s->GetUnboundScript());
   if (cd && cd->length > 0 && (size_t)cd->length < CACHE_MAX / 2) {
-    centry e = { h1, h2, bytes.size(), (uint8_t *)malloc(cd->length), cd->length };
-    if (e.code) {
-      memcpy(e.code, cd->data, cd->length);
+    centry e = { h1, h2, bytes.size(), std::make_shared<std::vector<uint8_t>>(cd->data, cd->data + cd->length) };
+    Lock l(&cache_lk);
+    bool there = false;                  /* (another thread ran the same script meanwhile) */
+    for (auto & x : ccache) if (x.h1 == h1 && x.h2 == h2 && x.len == e.len) there = true;
+    if (!there) {
       ccache.push_back(e);
-      ccache_total += e.size;
+      ccache_total += e.code->size();
       while (ccache_total > CACHE_MAX && ccache.size() > 1) {
-        ccache_total -= ccache.front().size;
-        free(ccache.front().code);
+        ccache_total -= ccache.front().code->size();
         ccache.erase(ccache.begin());
       }
     }
@@ -1116,13 +1169,12 @@ static v8::MaybeLocal<Value> evaluate_module(Local<v8::Context> cx, Local<v8::Mo
 }
 
 /* import.meta: the prelude's __importMeta(meta, url) fills it */
-static std::unordered_map<int, std::string> meta_urls;   /* inline modules' import.meta.url */
 static void import_meta(Local<v8::Context> cx, Local<v8::Module> m, Local<v8::Object> meta)
 {
   v8::Isolate * iso = cx->GetIsolate();
   std::string url = module_url(of(cx), iso, m);
-  auto it = meta_urls.find(m->GetIdentityHash());
-  if (it != meta_urls.end()) url = it->second;
+  auto it = self->meta_urls.find(m->GetIdentityHash());
+  if (it != self->meta_urls.end()) url = it->second;
   Local<Value> a[2] = { meta, str(iso, url.data(), (int)url.size()) };
   v8::TryCatch tc(iso);
   (void)call_global(cx, "__importMeta", 2, a);
@@ -1168,7 +1220,7 @@ static void run_module(const v8::FunctionCallbackInfo<Value> & a)
   std::string name = text(iso, a[1]);
   Local<v8::Module> m;
   if (!compile_module(cx, code, name).ToLocal(&m)) return;
-  meta_urls[m->GetIdentityHash()] = text(iso, a[2]);
+  self->meta_urls[m->GetIdentityHash()] = text(iso, a[2]);
   Local<Value> r;
   if (evaluate_module(cx, m).ToLocal(&r)) a.GetReturnValue().Set(r);
 }
@@ -1177,17 +1229,24 @@ static void run_module(const v8::FunctionCallbackInfo<Value> & a)
 
 static int new_context(int owner, const char * dom, unsigned int dom_len, Context * share);
 
+/* this thread's isolate's contexts (only this thread makes or frees them) */
+static std::vector<Context *> mine(void)
+{
+  std::vector<Context *> v;
+  Lock l;
+  for (int i = 0; i < MAXCTX; i++) if (ctxs[i].used && ctxs[i].rs == self) v.push_back(&ctxs[i]);
+  return v;
+}
+
 /* __realmGlobal(id): the global of context [id], a realm of this isolate */
 static void realm_global(const v8::FunctionCallbackInfo<Value> & a)
 {
   v8::Isolate * iso = a.GetIsolate();
   Context * me = current(iso);
   int id = a.Length() > 0 ? a[0]->Int32Value(iso->GetCurrentContext()).FromMaybe(-1) : -1;
-  for (int i = 0; i < MAXCTX; i++)
-    if (ctxs[i].used && ctxs[i].id == id && ctxs[i].rs == me->rs) {
-      a.GetReturnValue().Set(ctxs[i].cx.Get(iso)->Global());
-      return;
-    }
+  if (me->rs != self) return;
+  for (Context * c : mine())
+    if (c->id == id) { a.GetReturnValue().Set(c->cx.Get(iso)->Global()); return; }
 }
 
 /* __callerCtx(n): the context of the [n]th JavaScript function up the
@@ -1244,9 +1303,9 @@ static void fn(Local<v8::Context> cx, Local<v8::Object> o, const char * name, v8
   else (void)o->Set(cx, str(iso, name), func);
 }
 
-static Runtime * new_runtime(void)
+/* the isolate of this thread (its Runtime made by the front thread) */
+static bool make_isolate(Runtime * rs)
 {
-  Runtime * rs = new Runtime();
   v8::Isolate::CreateParams p;
   rs->alloc = v8::ArrayBuffer::Allocator::NewDefaultAllocator();
   p.array_buffer_allocator = rs->alloc;
@@ -1264,7 +1323,7 @@ static Runtime * new_runtime(void)
     p.constraints.set_initial_old_generation_size_in_bytes(std::clamp(n, (size_t)64 << 20, (size_t)256 << 20));
   }
   rs->iso = v8::Isolate::New(p);
-  if (!rs->iso) { delete rs->alloc; delete rs; return NULL; }
+  if (!rs->iso) { delete rs->alloc; rs->alloc = NULL; return false; }
   rs->gone = new Context(); rs->gone->reset(); rs->gone->rs = rs; rs->gone->id = -1;
   rs->deadline = 0; rs->terminated = 0; rs->oom = 0;
   rs->running = NULL; rs->users = 0; rs->dcache = NULL; rs->dcache_n = 0;
@@ -1279,10 +1338,10 @@ static Runtime * new_runtime(void)
   iso->AddNearHeapLimitCallback(near_heap_limit, rs);
   iso->AddGCPrologueCallback(gc_before);
   iso->AddGCEpilogueCallback(gc_after);
-  return rs;
+  return true;
 }
 
-static void free_runtime(Runtime * rs)
+static void free_isolate(Runtime * rs)
 {
   for (auto & p : rs->pnames) p.second.Reset();
   rs->pnames.clear();
@@ -1295,8 +1354,9 @@ static void free_runtime(Runtime * rs)
   /* (its queue of tasks too: another isolate may come at its address) */
   v8::platform::NotifyIsolateShutdown(platform.get(), rs->iso);
   rs->iso->Dispose();
+  rs->iso = NULL;
   delete rs->alloc;
-  delete rs;
+  dom_close(rs);
 }
 
 /* a context: an isolate of its own, or [share]'s (a realm of the same
@@ -1304,18 +1364,23 @@ static void free_runtime(Runtime * rs)
 static int new_context(int owner, const char * dom, unsigned int dom_len, Context * share)
 {
   int i;
-  for (i = 0; i < MAXCTX && ctxs[i].used; i++) ;
-  if (i == MAXCTX) return -1;
+  if (!self->iso && !make_isolate(self)) return -1;
+  {
+    Lock l;
+    for (i = 0; i < MAXCTX && ctxs[i].taken; i++) ;
+    if (i == MAXCTX) return -1;          /* (an isolate with no context: its thread ends) */
+    ctxs[i].reset();
+    ctxs[i].taken = 1;
+    ctxs[i].rs = self;
+  }
   Context * c = &ctxs[i];
-  c->reset();
-  c->rs = share ? share->rs : new_runtime();
-  if (!c->rs) return -1;
-  Runtime * rs = c->rs;
+  Runtime * rs = self;
+  (void)share;
   v8::Isolate * iso = rs->iso;
   v8::Isolate::Scope is(iso);
   v8::HandleScope hs(iso);
   Local<v8::Context> cx = v8::Context::New(iso);
-  if (cx.IsEmpty()) { if (!share) free_runtime(rs); c->rs = NULL; return -1; }
+  if (cx.IsEmpty()) { Lock l; c->rs = NULL; c->taken = 0; return -1; }
   v8::Context::Scope cs(cx);
   cx->SetAlignedPointerInEmbedderData(SLOT, c);
   /* (one token for the isolate's contexts: made with its first, an
@@ -1363,10 +1428,13 @@ static int new_context(int owner, const char * dom, unsigned int dom_len, Contex
     fn(cx, g, "__runModule", run_module, rs, true);
   }
   c->dom_svc = c->dom[0] ? dom_use(c->dom) : -1;
-  c->used = 1;
-  c->id = next_id++;
+  {
+    Lock l;
+    c->id = next_id++;
+    c->owner = owner;
+    c->used = 1;
+  }
   set_private(cx, rs, g, "__ctxId", v8::Integer::New(iso, c->id));
-  c->owner = owner;
   return i;
 }
 
@@ -1388,33 +1456,39 @@ static void audio_forget(int id, const char * protocol)
   wire_writer_free(&w);
 }
 
+/* (by its isolate's thread, which frees the isolate with its last one) */
 static void free_context(Context * c)
 {
   Runtime * rs = c->rs;
   int id = c->id;
+  { Lock l; c->used = 0; }               /* (no request finds it any more) */
   if (rs->running == c) rs->running = NULL;
   if (c->dom[0]) dom_release(c->dom_svc);
-  if (c->audio) audio_forget(c->id, "webaudio/1");
-  if (c->mse) audio_forget(c->id, "mse/1");
+  if (c->audio) audio_forget(id, "webaudio/1");
+  if (c->mse) audio_forget(id, "mse/1");
   {
     v8::Isolate::Scope is(rs->iso);
     v8::HandleScope hs(rs->iso);
     if (!c->cx.IsEmpty()) c->cx.Get(rs->iso)->SetAlignedPointerInEmbedderData(SLOT, rs->gone);
+    Lock l;
     c->reset();
+    c->taken = 0;
   }
-  if (--rs->users == 0) free_runtime(rs);
-  c->reset();
-  for (int k = 0; k < MAXCTX; k++)
-    if (ctxs[k].used && ctxs[k].maker == id) free_context(&ctxs[k]);
+  rs->users--;
+  for (bool again = true; again; ) {     /* (one freed may have freed others) */
+    again = false;
+    for (Context * k : mine()) if (k->maker == id) { free_context(k); again = true; break; }
+  }
 }
 
+/* context [id], the caller's, of this thread's isolate */
 static Context * owned(int ch, int id, int caller)
 {
-  for (int i = 0; i < MAXCTX; i++)
-    if (ctxs[i].used && ctxs[i].id == id) {
-      if (ctxs[i].owner != caller) { reply_error(ch, "not your context"); return NULL; }
-      ctxs[i].maker = 0;
-      return &ctxs[i];
+  for (Context * c : mine())
+    if (c->id == id) {
+      if (c->owner != caller) { reply_error(ch, "not your context"); return NULL; }
+      c->maker = 0;
+      return c;
     }
   reply_error(ch, "no such context");
   return NULL;
@@ -1457,21 +1531,28 @@ static void put_exception(wire_writer * w, Local<v8::Context> cx, Local<Value> e
 }
 
 /* (as jsd.c's: [force], the sweep request's, at once) */
-static void owner_checks(int force)
+static void owner_checks(int force)      /* (the front thread) */
 {
   static long last = 0;
+  std::vector<int> owners;
   if (!force && now_ms() - last < 1000) return;
   last = now_ms();
-  for (int i = 0; i < MAXCTX; i++) {
-    int owner = ctxs[i].owner, info, j;
-    if (!ctxs[i].used) continue;
-    for (j = 0; j < i; j++) if (ctxs[j].used && ctxs[j].owner == owner) break;
-    if (j < i) continue;
-    info = mynos_processInfo(owner);
+  {
+    Lock l;
+    for (int i = 0; i < MAXCTX; i++)
+      if (ctxs[i].used && !ctxs[i].doomed && std::find(owners.begin(), owners.end(), ctxs[i].owner) == owners.end())
+        owners.push_back(ctxs[i].owner);
+  }
+  for (int owner : owners) {
+    int info = mynos_processInfo(owner), n = 0;
     if (info >= 0 && (info & MYNOS_PROC_ALIVE)) continue;
-    int n = 0;
-    for (j = i; j < MAXCTX; j++)
-      if (ctxs[j].used && ctxs[j].owner == owner) { free_context(&ctxs[j]); n++; }
+    Lock l;
+    for (int i = 0; i < MAXCTX; i++) {
+      if (!ctxs[i].used || ctxs[i].doomed || ctxs[i].owner != owner) continue;
+      ctxs[i].doomed = 1; n++;
+      ctxs[i].rs->jobs.push_back({ -1, owner, NULL });
+      pthread_cond_signal(&ctxs[i].rs->cv);
+    }
     mynos_log("jsd: program %d ended: its %d contexts freed\n", owner, n);
   }
 }
@@ -1545,32 +1626,26 @@ static v8::MaybeLocal<Value> call_entry(Local<v8::Context> cx, Context * c, cons
    runs none by itself). The steps of a full collection's marking are tasks,
    each posting the next: left there, the marking went on only as the page
    allocated, and ended in one long pause in the middle of a run
-   (mynos-85zk.12). They are run here, after a request was answered, when no
-   page waits for jsd: a few ms each time.
+   (mynos-85zk.12). Each isolate's thread runs its own here, while it has no
+   request waiting (looked at between two of them).
    A task may also run a page's code, a FinalizationRegistry's callbacks:
    only in a run of that page's (registries_clean), where its calls to the
    DOM are answered and the watchdog looks on. */
-#define TASKS_US 4000
 
 static bool registries_dirty(v8::Isolate * iso)
 {
   return reinterpret_cast<v8::internal::Isolate *>(iso)->heap()->HasDirtyJSFinalizationRegistries();
 }
 
-static void tasks_run(void)
+static bool tasks_run(void)              /* whether there was one */
 {
-  static int next;
-  long long t0 = gc_now();
-  for (int k = 0; k < MAXCTX; k++) {
-    int i = (next + k) % MAXCTX, j;
-    if (!ctxs[i].used) continue;
-    Runtime * rs = ctxs[i].rs;
-    for (j = 0; j < i; j++) if (ctxs[j].used && ctxs[j].rs == rs) break;
-    if (j < i) continue;                 /* (each isolate once) */
-    v8::Isolate::Scope is(rs->iso);
-    v8::HandleScope hs(rs->iso);
-    while (!registries_dirty(rs->iso) && v8::platform::PumpMessageLoop(platform.get(), rs->iso))
-      if (gc_now() - t0 >= TASKS_US) { next = i; return; }
+  bool some = false;
+  v8::Isolate::Scope is(self->iso);
+  v8::HandleScope hs(self->iso);
+  for (;;) {
+    { Lock l; if (!self->jobs.empty()) return true; }
+    if (registries_dirty(self->iso) || !v8::platform::PumpMessageLoop(platform.get(), self->iso)) return some;
+    some = true;
   }
 }
 
@@ -1620,7 +1695,6 @@ static void run_request(int ch, Context * c, const char * code, unsigned int cle
   rs->terminated = 0; rs->oom = 0;
   rs->running = c;
   rs->deadline = now_ms() + RUN_MS;
-  watched = rs;
   wire_writer w;
   wire_writer_init(&w);
   wire_reply_ok(&w);
@@ -1641,9 +1715,8 @@ static void run_request(int ch, Context * c, const char * code, unsigned int cle
          the console */
       if (!jobs.HasTerminated()) {
         bool told = false;
-        for (int j = 0; j < MAXCTX; j++) {
-          Context * r = &ctxs[j];
-          if (!r->used || r->rs != rs || r->unhandled.empty()) continue;
+        for (Context * r : mine()) {
+          if (r->unhandled.empty()) continue;
           auto list = std::move(r->unhandled);
           r->unhandled.clear();
           Local<v8::Context> rcx = r->cx.Get(iso);
@@ -1668,7 +1741,6 @@ static void run_request(int ch, Context * c, const char * code, unsigned int cle
         registries_clean(iso);
       }
     }
-    watched = NULL;
     rs->deadline = 0;
     rs->running = NULL;
     if (tc.HasTerminated() || rs->terminated || rs->oom) {
@@ -1733,24 +1805,16 @@ static void v8_start(void)
   v8::V8::Initialize();
 }
 
+#define END() if (!wire_at_end(&r) || r.error) { reply_error(ch, "malformed request"); return; }
+
+/* a request served by its isolate's thread (the front one read its head) */
 static void handle(int ch, int caller, const char * msg, unsigned int len)
 {
   wire_reader r;
   unsigned int n;
-  const char * id;
   Context * c;
-  v8_start();
   wire_reader_init(&r, msg, len);
-  id = wire_get_string(&r, &n);
-  if (!r.error && n == strlen(WIRE_DESCRIBE) && !memcmp(id, WIRE_DESCRIBE, n) && wire_at_end(&r)) {
-    describe(ch);
-    return;
-  }
-  if (r.error || n != strlen(PROTOCOL) || memcmp(id, PROTOCOL, n)) {
-    reply_error(ch, "protocol: jsd speaks " PROTOCOL);
-    return;
-  }
-#define END() if (!wire_at_end(&r) || r.error) { reply_error(ch, "malformed request"); return; }
+  wire_get_string(&r, &n);
   switch (wire_get_int(&r)) {
   case 0: {                                        /* create */
     unsigned int dlen;
@@ -1809,37 +1873,154 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     reply_unit(ch);
     break;
   }
-  case 5:                                          /* sweep */
-    END();
-    owner_checks(1);
-    reply_unit(ch);
-    break;
-  case 6: {                                        /* contexts */
-    int open = 0;
-    END();
-    owner_checks(1);
-    for (int i = 0; i < MAXCTX; i++) if (ctxs[i].used) open++;
-    wire_writer w;
-    wire_writer_init(&w);
-    wire_reply_ok(&w);
-    wire_put_int(&w, open);
-    send_reply(ch, &w);
-    break;
-  }
   default:
     reply_error(ch, "unknown request");
   }
 }
 
+/* an isolate's thread: its requests in order; V8's tasks while there is
+   none; its end with its last context */
+static void * agent(void * arg)
+{
+  int idle = 0;
+  self = (Runtime *)arg;
+  /* (JavaScript's recursion: all of this stack but a megabyte) */
+  {
+    pthread_attr_t at;
+    void * base;
+    size_t size;
+    if (pthread_getattr_np(pthread_self(), &at) == 0 && pthread_attr_getstack(&at, &base, &size) == 0 && size > 4 * 1024 * 1024)
+      stack_floor = (uintptr_t)base + 1024 * 1024;
+  }
+  for (;;) {
+    Job j = { -1, 0, NULL };
+    bool got = false;
+    pthread_mutex_lock(&lk);
+    if (!self->jobs.empty()) { j = self->jobs.front(); self->jobs.pop_front(); got = true; }
+    else if (self->users == 0) {         /* (nobody finds it any more) */
+      agents.erase(std::find(agents.begin(), agents.end(), self));
+      pthread_mutex_unlock(&lk);
+      break;
+    }
+    pthread_mutex_unlock(&lk);
+    if (got) {
+      idle = 0;
+      if (j.m) {
+        handle(j.ch, j.caller, (const char *)j.m->start, j.m->size);
+        mynos_freeMsg(&j.m);
+      } else
+        for (bool again = true; again; ) {       /* its program has ended */
+          again = false;
+          for (Context * c : mine()) if (c->doomed) { free_context(c); again = true; break; }
+        }
+      continue;
+    }
+    if (tasks_run()) { idle = 0; continue; }
+    /* nothing to do: V8 may have put off a task (giving an idle page's
+       memory back): looked for each second, for half a minute */
+    pthread_mutex_lock(&lk);
+    if (self->jobs.empty()) {
+      if (idle++ < 30) {
+        struct timespec t;
+        clock_gettime(CLOCK_REALTIME, &t);
+        t.tv_sec++;
+        pthread_cond_timedwait(&self->cv, &lk, &t);
+      } else pthread_cond_wait(&self->cv, &lk);
+    }
+    pthread_mutex_unlock(&lk);
+  }
+  if (self->iso) free_isolate(self);
+  pthread_cond_destroy(&self->cv);
+  delete self;
+  return NULL;
+}
+
+/* a new page's isolate and its thread, with its first request (create).
+   (pthreads, not mynos_threadCreate's on a stack of ours (jsd.c's): V8
+   keeps its state in thread-local storage, each thread's own, and its
+   collector scans the stack up to where pthread_getattr_np says it starts
+   (with the other, past its end: jsd killed)) */
+static bool new_agent(Job j)
+{
+  Runtime * rs = new Runtime();
+  pthread_attr_t at;
+  pthread_t t;
+  bool ok;
+  rs->iso = NULL; rs->alloc = NULL; rs->gone = NULL;
+  rs->deadline = 0; rs->terminated = 0; rs->oom = 0; rs->prof_asked = 0;
+  rs->running = NULL; rs->users = 0; rs->dcache = NULL; rs->dcache_n = 0; rs->dom_ch = -1;
+  pthread_cond_init(&rs->cv, NULL);
+  rs->jobs.push_back(j);
+  { Lock l; agents.push_back(rs); }
+  pthread_attr_init(&at);
+  pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
+  ok = pthread_attr_setstacksize(&at, BIG) == 0 && pthread_create(&t, &at, agent, rs) == 0;
+  pthread_attr_destroy(&at);
+  if (ok) return true;
+  { Lock l; agents.erase(std::find(agents.begin(), agents.end(), rs)); }
+  delete rs;
+  return false;
+}
+
+/* the front thread: a request's head read; given to its context's isolate,
+   or answered here. Whether the message was taken */
+static bool route(int ch, int caller, mynos_msg_t * m)
+{
+  wire_reader r;
+  unsigned int n;
+  const char * id;
+  long long what;
+  wire_reader_init(&r, (const char *)m->start, m->size);
+  id = wire_get_string(&r, &n);
+  if (!r.error && n == strlen(WIRE_DESCRIBE) && !memcmp(id, WIRE_DESCRIBE, n) && wire_at_end(&r)) {
+    describe(ch);
+    return false;
+  }
+  if (r.error || n != strlen(PROTOCOL) || memcmp(id, PROTOCOL, n)) {
+    reply_error(ch, "protocol: jsd speaks " PROTOCOL);
+    return false;
+  }
+  what = wire_get_int(&r);
+  if (r.error) { reply_error(ch, "malformed request"); return false; }
+  if (what == 0) {                                 /* create */
+    v8_start();
+    if (new_agent({ ch, caller, m })) return true;
+    reply_error(ch, "jsd: no more contexts");
+    return false;
+  }
+  if (what >= 1 && what <= 4) {                    /* a context's */
+    long long cid = wire_get_int(&r);
+    if (!r.error) {
+      Lock l;
+      for (int i = 0; i < MAXCTX; i++)
+        if (ctxs[i].used && ctxs[i].id == cid) {
+          ctxs[i].rs->jobs.push_back({ ch, caller, m });
+          pthread_cond_signal(&ctxs[i].rs->cv);
+          return true;
+        }
+    }
+    reply_error(ch, r.error ? "malformed request" : "no such context");
+    return false;
+  }
+  if (what != 5 && what != 6) { reply_error(ch, "unknown request"); return false; }
+  if (!wire_at_end(&r) || r.error) { reply_error(ch, "malformed request"); return false; }
+  owner_checks(1);
+  if (what == 5) reply_unit(ch);                   /* sweep */
+  else {                                           /* contexts */
+    int open = 0;
+    { Lock l; for (int i = 0; i < MAXCTX; i++) if (ctxs[i].used && !ctxs[i].doomed) open++; }
+    wire_writer w;
+    wire_writer_init(&w);
+    wire_reply_ok(&w);
+    wire_put_int(&w, open);
+    send_reply(ch, &w);
+  }
+  return false;
+}
+
 static void * serve(void * arg)
 {
   int port = (int)(long)arg;
-  /* (JavaScript's recursion: all of this stack but a megabyte) */
-  pthread_attr_t at;
-  void * base;
-  size_t size;
-  if (pthread_getattr_np(pthread_self(), &at) == 0 && pthread_attr_getstack(&at, &base, &size) == 0 && size > 4 * 1024 * 1024)
-    stack_floor = (uintptr_t)base + 1024 * 1024;
   for (;;) {
     mynos_msg_t * m;
     int caller;
@@ -1848,9 +2029,7 @@ static void * serve(void * arg)
     if (mynos_recv(ch, &m, 0, 5000) < 0) { mynos_freeChannel(ch); continue; }
     caller = mynos_channelPeer(ch);
     owner_checks(0);
-    handle(ch, caller, (const char *)m->start, m->size);
-    mynos_freeMsg(&m);
-    tasks_run();
+    if (!route(ch, caller, m)) mynos_freeMsg(&m);
   }
   return NULL;
 }
@@ -1865,9 +2044,10 @@ static void watch_owners(int port)
     int i, gone = 0;
     mynos_sleep(1000UL * 1000);
     for (i = 0; i < MAXCTX && !gone; i++) {
-      int info;
-      if (!ctxs[i].used) continue;
-      info = mynos_processInfo(ctxs[i].owner);
+      int info, owner = 0;
+      { Lock l; if (ctxs[i].used && !ctxs[i].doomed) owner = ctxs[i].owner; }
+      if (!owner) continue;
+      info = mynos_processInfo(owner);
       gone = info < 0 || !(info & MYNOS_PROC_ALIVE);
     }
     if (gone) {
@@ -1889,24 +2069,18 @@ static void watch_owners(int port)
 int main(int argc, char ** argv)
 {
   int port;
-  for (int i = 0; i < MAXCTX; i++) ctxs[i].reset();
+  for (int i = 0; i < MAXCTX; i++) { ctxs[i].reset(); ctxs[i].taken = 0; }
   port = mynos_registryRegister(SERVICE);
   if (port < 0) {
     mynos_log("jsd: cannot register (%d)\n", port);
     return 1;
   }
   mynos_log("jsd: V8 %s, service %s\n", v8::V8::GetVersion(), SERVICE);
-  /* pthreads, not mynos_threadCreate's on a stack of ours (jsd.c's): V8
-     keeps its state in thread-local storage, each thread's own, and its
-     collector scans the stack up to where pthread_getattr_np says it
-     starts (with the other, past its end: jsd killed) */
   {
     pthread_t t;
-    pthread_attr_t at;
     pthread_create(&t, NULL, watchdog, NULL);
     pthread_create(&t, NULL, prof_thread, NULL);
-    pthread_attr_init(&at);
-    if (pthread_attr_setstacksize(&at, BIG) == 0 && pthread_create(&t, &at, serve, (void *)(long)port) == 0)
+    if (pthread_create(&t, NULL, serve, (void *)(long)port) == 0)
       watch_owners(port);
   }
   serve((void *)(long)port);

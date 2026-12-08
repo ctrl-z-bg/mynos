@@ -53,6 +53,12 @@ let () = Dom_api.resource_timing := fun url ->
         string_of_int t.t_status; string_of_int t.t_encoded; string_of_int t.t_decoded; t.t_ctype; t.t_coding ]
     | None -> []
 
+(* the DOM's calls, one at a time: jsd runs pages' scripts side by side (a
+   thread for each agent, mynos-3a9g.89.3), each on its session, while
+   Ariadne's DOM was only ever called by one of them at a time (jsd's one
+   thread) *)
+let call_lock = Mutex.create ()
+
 (* the pages with scripts, by session (a page loading and the one shown
    both have one: the first argument of every call says whose); the
    service, started once *)
@@ -68,7 +74,7 @@ let service = lazy (
       match r with
       | Call (op, sid :: args) ->
         (match Mutex.protect lock (fun () -> Hashtbl.find_opt sessions (int_of_string sid)) with
-         | Some t -> Dom_api.call t op args
+         | Some t -> Mutex.protect call_lock (fun () -> Dom_api.call t op args)
          | None -> failwith "no such page"
          | exception Failure _ -> failwith "no such page")
       | Call (_, []) -> failwith "no page" } in
