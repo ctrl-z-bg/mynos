@@ -333,6 +333,15 @@ Checked with `next` merged (its boot, clock and reboot changes,
 The two-machine lane fails by chance, on `next` too (mynos-e7dj): run
 again it passed here, and failed on `next`.
 
+Again on 2026-12-08, with `next` 25a06e2c merged (job control, native call
+46; sh's scripting):
+
+| | Result |
+|---|---|
+| i386's suite | 310 ok, none failed |
+| x86-64's suite | 310 ok, the two-machine lane too; the sound check failed under the suite's load (mynos-m1kl) and passed 3 times of 3 with its lane alone |
+| AArch64's suite (a Raspberry Pi, KVM) | 323 checks ok, none lost |
+
 ### What merging it into `next` takes
 
 - **Programs built before it must be built again.** A static program has
@@ -343,7 +352,7 @@ again it passed here, and failed on `next`.
   Bytecode packages are not touched: their runtime is the system's.
 - An installed system upgrades its kernel and its native packages
   together, or the old packages stop at their first allocation.
-- The suites once more on the merge itself.
+- The suites once more if `next` has changed the kernel since.
 
 ## Questions for the owner
 
