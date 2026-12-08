@@ -1183,17 +1183,23 @@ servers = {0x2D6CA2, 0x3E8E5E, 0xB5651D, 0x7B4FA0, 0xA23B5A, 0x2A8A8A, 0x8A7A2A,
 def boxes(img): return [px(img, x, y) for x in range(250, 1004, 2) for y in range(244, 584, 4)
                         if px(img, x, y) in servers]
 assert len(set(boxes(g8))) >= 2, "servers' boxes in the lanes"
-# the step clicked: the gap between its mark and the next, measured on
-# the marks' row (the servers' boxes once stood for it, and a long call,
-# an agent waiting for a person's answer at approvalsd, outweighed them:
-# JOURNAL 2026-12-05)
-def mark_xs(img):
-    xs = [x for x in range(220, 1004) if px(img, x, 230) == 0xF29B38]
-    return [x for i, x in enumerate(xs) if i == 0 or x - xs[i - 1] > 1]
-def first_step(img):
-    m = mark_xs(img)
-    return m[1] - m[0] if len(m) >= 2 else 0
-assert first_step(g10) > 10 * max(1, first_step(g8)), "a mark clicked: its step, wider"
+# the step clicked, from its mark to the next, fills the timeline: both
+# marks read on their row, each a line 2 pixels wide. Not compared with
+# the step's width before the click: a model call of 10 ms in a recording
+# of 4 s has its two marks on the same pixels there, a thicker line, and
+# the gap to the third was taken for it (mynos-jrso; before, the servers'
+# boxes stood for the step: JOURNAL 2026-12-05)
+def marks(img):      # (first pixel, width) of each orange line
+    out = []
+    for x in range(220, 1004):
+        if px(img, x, 230) == 0xF29B38:
+            if out and x == out[-1][0] + out[-1][1]: out[-1][1] += 1
+            else: out.append([x, 1])
+    return out
+m8, m10 = marks(g8), marks(g10)
+assert m10 != m8, "a mark clicked: the timeline as it was"
+assert len(m10) >= 2 and m10[0][1] == 2 and m10[1][0] - m10[0][0] > 600, \
+    "a mark clicked: its step fills the timeline: %s, before %s" % (m10, m8)
 assert px(g9, 300, 233) == 0x2D6CA2, "a call selected in the list"
 assert sum(1 for x in range(98, 900) if px(g9, x, 606) == 0x1A2228) > 20, "its details"
 # the System window (content at 20,64): its layers, live
