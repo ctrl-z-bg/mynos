@@ -2166,6 +2166,10 @@ s7_packages() {
     # ... and back: this pkg finds the other generation's index on /disk,
     # reads its own, and installs its own pkghello again
     shcmd "MYNOS_PKG_URL=http://10.0.2.2:$files_port; pkg install pkghello; pkg list -i; pkghello" 30
+    # an installed version later than the index's (mynos-g7ft): pkg upgrade
+    # leaves it, and says so; pkg install, asked by name, puts the index's
+    shcmd 'F=/disk/pkg/pkghello/installed; echo 1.10 > $F; echo native >> $F; echo x >> $F; pkg upgrade; pkg list -i' 30
+    shcmd 'pkg install pkghello; pkg list -i' 30
     # a package that needs a service's (doc/decisions/package-services.md):
     # the service installed first and started, by init; the install script
     # restarts it; killed, it comes back; needed, it is not removed; the
@@ -2571,6 +2575,8 @@ if [ -f system/ramdisk.dsk ]; then
     expect "pkg: windtree: its bytecode again"         # optimized before the upgrade
     expect "pkg: windtree: not native this time (no native compiler here"
     expect "pkg: every installed package is the index's"   # upgraded: nothing left to do
+    expect "pkg: pkghello: 1.10 stays: the index has 1.0, an older one"
+    expect "pkghello   1.10     native (the index has 1.0)"
     expect "pkg: pkguser needs pkgsvc"                 # a service, needed...
     expect "pkg: pkgsvc: service pkgsvc started (and at each boot)"
     expect "pkguser: installing pkguser 1.0 in /disk/pkg/pkguser (before: )"
