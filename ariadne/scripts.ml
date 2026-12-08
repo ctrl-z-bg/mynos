@@ -1309,10 +1309,12 @@ let workers_made = ref 0
 let prelude_texts () = [ Js_prelude.url_polyfill; Js_prelude.source; Js_webaudio.source ]
 
 (* a realm's context, told by its parent's script *)
-let set_realm_cx sid id =
+let set_realm_cx (cx : Js.context) sid id =
   match Option.bind (int_of_string_opt sid) (fun i -> Mutex.protect lock (fun () -> Hashtbl.find_opt live i)),
         int_of_string_opt id with
   | Some s, Some id -> s.cx <- { s.cx with Js.id }
+  (* (closed meanwhile: nobody else knows the context; mynos-lqqb) *)
+  | None, Some id -> Loader.spawn "js destroy" (fun () -> try Js.destroy { cx with Js.id } with _ -> ())
   | _ -> ()
 
 let progress_of (s : session) = Mutex.protect lock (fun () -> Hashtbl.find_opt progresses s.sid)
@@ -1345,7 +1347,7 @@ let realm_session ~(parent : session) ~url ~width ~height doc =
   t.session_storage <- storage_for t ~kind:"session" session_areas (parent.tab, parent.origin);
   t.spawn <- Loader.spawn "dom task"; t.sleep <- Thread.delay;
   t.event_stream <- event_stream_for ~mine:(Some parent.origin) ~page:url ~log:parent.log;
-  t.set_realm_cx <- set_realm_cx;
+  t.set_realm_cx <- set_realm_cx parent.cx;
   t.prelude <- prelude_texts;
   Mutex.protect lock (fun () -> Hashtbl.replace live sid s);
   s
@@ -1571,7 +1573,7 @@ let run ?progress ?(framed = false) ?(tab = 0) ?parent ?(agent = fun _ -> None) 
       t.session_storage <- storage_for t ~kind:"session" session_areas (tab, my_origin);
       t.spawn <- Loader.spawn "dom task"; t.sleep <- Thread.delay;
       t.event_stream <- event_stream_for ~mine:(Some my_origin) ~page:url ~log:log;
-      t.set_realm_cx <- set_realm_cx;
+      t.set_realm_cx <- set_realm_cx cx;
       t.prelude <- prelude_texts;
       on_session s;
       t.geometry <- geometry_of s;
