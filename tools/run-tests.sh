@@ -1378,7 +1378,8 @@ sec_ipc_pair() {
 # turn partly green, and sees go when B's program ends. Lines
 # "ipcwin: ..." (tests/ipc/wintest.ml). Then the agents of both machines
 # given the same task in three ways, recorded together and measured
-# (mynos-hhmr.14): lines "ipcagents: ..."
+# (mynos-hhmr.14): lines "ipcagents: ..."; before them, the first call on
+# A's new link to B, before its key proof (mynos-yk1a): "ipcproof: ..."
 nt=$(ls -t tmp/packages/packages/nettools-*.tar 2>/dev/null | head -1)
 if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
        && [ -f tests/fat/fat16.img ]; then
@@ -1503,6 +1504,10 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     # (A's link to B is its own: to B's sshd)
     start_on b '/disk/nettools.byte sshd &\n' 'sshd: listening'
     tk a '/disk/nettools.byte ipc import b board\n'; upto a 30 '^b/board$'
+    # the first call on a new link (A's to B, opened by this call) passes,
+    # though A's key proof comes after it: B's board is for A only
+    # (mynos-yk1a). Lines "ipcproof: ..."
+    tk a 'board.byte -s b/board; echo board-once\n'; upto a 60 '^board-once'
     bench() {   # FILE WAY [TASK]: B gives the task, recorded with A, measured
         tk b "trace -m a -o /disk/$1.trace agentbench.byte -m here,a $2 ${3:-[read_file] /disk/ipc/name}\\n"
         upto b 240 "^recording: /disk/$1\\.trace"
@@ -1561,6 +1566,8 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     tr -d '\r' < "$tmp/logipc-b" |
         grep -aoE '^(agentbench: |== measures|tasks: |between the machines: |balance: |[ab]: [0-9]+ task|task [0-9]+ on |recording: /disk/[dcnofg]\.trace).*' |
         sed 's/^/ipcagents: /' >> "$part"
+    tr -d '\r' < "$tmp/logipc-a" | grep -aoE '^(board: .*|the board is empty)' | head -1 |
+        sed 's/^/ipcproof: /' >> "$part"
     cat "$tmp/logipc-b" "$tmp/logipc-a" | tr -d '\r' | grep -ao 'wintest: .*' |
         sed 's/^wintest:/ipcwin:/' >> "$part"
     { grep -aq 'ipcpair: done' "$part" && grep -aq 'ipcwin: ok gone' "$part"; } ||
@@ -2803,6 +2810,7 @@ PY
     fi
     expect "ipctrace: /disk/m.json: open it in ui.perfetto.dev" # for Perfetto
     expect "ipctrace: == a: "                          # trace calls: A's part, placed
+    expect "ipcproof: the board is empty"              # a new link's first call, before its proof
     # the same task in three ways, measured (mynos-hhmr.14), and a model
     # that coordinates (mynos-hhmr.15)
     expect "ipcagents: agentbench: delegate, 4 parts"
@@ -2829,8 +2837,11 @@ PY
         "ipcagents: delegation gives a fallen machine's parts to another"
     okif "$(bench_line model 1 '1 done, 0 failed')" \
         "ipcagents: a model hands parts on without waiting, then has their results"
-    okif "$([ -n "$(bench_line model 1 '^ipcagents: a: 2 task')" ] &&
-            bench_line model 1 '== measures: ' | awk '{ if ($4 + 0 < 12) print "y" }')" \
+    # (at once: on each machine its two parts overlap, busy for less than
+    # 3/4 of their sum; not the whole time, which the suite's load stretches)
+    okif "$(bench_line model 1 '^ipcagents: a: 2 task' |
+            sed -E 's/.* ([0-9.]+) s of tasks.* busy ([0-9.]+) s.*/\1 \2/' |
+            awk '{ if ($2 + 0 < 0.75 * $1) print "y" }')" \
         "ipcagents: the model's parts ran at once, two on each machine"
     expect "ipcwin: ok peek refused"                   # display exported for windows only
     expect "ipcwin: ok window"                         # B's window, on A's screen
