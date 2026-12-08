@@ -109,8 +109,8 @@ program could not grow past 4 MB (doc/decisions/program-memory.md).
 > that serves them as files, has them in its address space and reads them
 > there; the kernel never copies them, and no other process maps them.
 
-**The top of the space** holds the user stack (its top page, built at
-spawn, holds `argc`, `argv`, `envp` and the auxiliary vector as Linux lays
+**The top of the space** holds the user stack (its top pages, built at
+spawn, hold `argc`, `argv`, `envp` and the auxiliary vector as Linux lays
 them out), the first thread's kernel stack, at the same address in every
 process, two pages of process information (used today only by the 2002
 in-kernel service table, calls 11 and 12), and the page tables. The kernel
@@ -526,7 +526,7 @@ its first page. Per page, by the sender's entry:
 ## B.12 Building and freeing an address space
 
 **spawn** (`spawnProcess`, `process.c`) builds the page directory, the
-mirror, the page tables, the program's frames, the top page of the stack,
+mirror, the page tables, the program's frames, the top pages of the stack,
 the kernel stack and the process information in the kernel's linear
 space, where it can write them, then maps the same frames into the new
 directory. At the end it drops the kernel's own mappings ("aliases") of

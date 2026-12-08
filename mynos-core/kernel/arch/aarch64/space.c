@@ -31,6 +31,7 @@
 #include "mem/mem.h"
 #include "mem/dynalloc.h"
 #include "mem/regions.h"
+#include "initstack.h"
 #include "tss.h"
 #include "idt.h"
 #include "process.h"
@@ -123,62 +124,6 @@ static paddr_t new_space(void)
   return top;
 }
 
-/* ---- the initial stack: argc, argv, envp, the auxiliary vector ---- */
-
-/* what the auxiliary vector tells the C library: where the program's
-   headers are (musl finds PT_TLS there: without it a thread's TLS block
-   was taken as empty, and new threads' TLS lay on their stacks' tops),
-   the entry, 16 random bytes (the stack protector's canary) */
-struct auxinfo { vaddr_t phdr; uint64_t phnum, entry; };
-#define AUX_WORDS (2 * 6)               /* PHDR PHENT PHNUM PAGESZ ENTRY RANDOM */
-
-static uint32_t initialStackSize(char ** argv, char ** envp)
-{
-  uint32_t words = 1 + 1 + 1 + 2 + AUX_WORDS, bytes = 16, i;
-  for (i = 0; argv && argv[i]; i++, words++) bytes += kstrlen(argv[i]) + 1;
-  for (i = 0; envp && envp[i]; i++, words++) bytes += kstrlen(envp[i]) + 1;
-  bytes = (bytes + words * 8 + 15) & ~15;
-  return bytes <= PAGE_SIZE ? bytes : 0;
-}
-
-static void buildInitialStack(char * page, vaddr_t topUser, uint32_t size,
-			      char ** argv, char ** envp, struct auxinfo * aux)
-{
-  uint64_t * vec = (uint64_t *)(page + PAGE_SIZE - size);
-  char * str = page + PAGE_SIZE;
-  uint32_t i, n = 0;
-  vaddr_t random;
-  str -= 16;                                        /* AT_RANDOM's bytes */
-  random_get((ubyte_t *)str, 16);
-  random = topUser - (page + PAGE_SIZE - str);
-  for (i = 0; argv && argv[i]; i++) ;
-  vec[n++] = i;
-  for (i = 0; argv && argv[i]; i++) {
-    uint32_t len = kstrlen(argv[i]) + 1;
-    str -= len;
-    kmemcpy(str, argv[i], len);
-    vec[n++] = topUser - (page + PAGE_SIZE - str);
-  }
-  vec[n++] = 0;
-  for (i = 0; envp && envp[i]; i++) {
-    uint32_t len = kstrlen(envp[i]) + 1;
-    str -= len;
-    kmemcpy(str, envp[i], len);
-    vec[n++] = topUser - (page + PAGE_SIZE - str);
-  }
-  vec[n++] = 0;
-  if (aux->phdr) {
-    vec[n++] = 3;  vec[n++] = aux->phdr;            /* AT_PHDR */
-    vec[n++] = 4;  vec[n++] = sizeof(Elf64_Phdr);   /* AT_PHENT */
-    vec[n++] = 5;  vec[n++] = aux->phnum;           /* AT_PHNUM */
-  }
-  vec[n++] = 6;  vec[n++] = PAGE_SIZE;              /* AT_PAGESZ */
-  vec[n++] = 9;  vec[n++] = aux->entry;             /* AT_ENTRY */
-  vec[n++] = 25; vec[n++] = random;                 /* AT_RANDOM */
-  vec[n++] = 0;                                     /* AT_NULL */
-  vec[n++] = 0;
-}
-
 /* a thread's first kernel stack (thread.c) */
 void arch_thread_frame(tss_t * t, uint64_t entry, uint64_t stack, uint64_t x0,
 		       int privileged);
@@ -213,7 +158,10 @@ process_descriptor_t * spawnProcess(process_descriptor_t * desc,
   Elf64_Phdr ph[ELF_MAXSEG];
   uint64_t base = 0, last = 0, runStart = 0;
   int runProt = 0;
-  uint32_t initialStack, i;
+  struct initial_stack stack;
+  uint32_t stackPages = 0;        /* those not in the process's space yet: from here */
+  struct auxinfo aux;
+  uint32_t i;
   paddr_t top;
   vaddr_t va, ustackTop = USER_AREA_END, ustackBottom;
   tss_t * tss;
@@ -227,7 +175,6 @@ process_descriptor_t * spawnProcess(process_descriptor_t * desc,
   listInit(desc->portList);
 
   if (!argv) argv = default_argv;
-  if ((initialStack = initialStackSize(argv, envp)) == 0) return NULL;
   if (len < sizeof eh) return NULL;
   kmemcpy(&eh, image, sizeof eh);
   if (kmemcmp((char *)eh.ident, "\177ELF", 4) || eh.ident[4] != 2 ||
@@ -250,6 +197,25 @@ process_descriptor_t * spawnProcess(process_descriptor_t * desc,
   /* no ceiling but the address space's: below the RAM disk's place
      (doc/decisions/program-memory.md, step 2) */
   if (base != PROGRAM_BASE || last <= base || last > RAMDISK_BASE) return NULL;
+
+  /* the arguments and the variables, before anything is taken for the
+     process: too many are refused */
+  aux.phdr = 0;
+  aux.phent = sizeof(Elf64_Phdr);
+  aux.phnum = eh.phnum;
+  aux.entry = eh.entry;
+  /* the headers in memory: inside the loaded segment that holds them */
+  for (i = 0; i < eh.phnum; i++)
+    if (ph[i].type == PT_LOAD && ph[i].offset <= eh.phoff &&
+	eh.phoff + eh.phnum * sizeof(Elf64_Phdr) <= ph[i].offset + ph[i].filesz)
+      aux.phdr = ph[i].vaddr + (eh.phoff - ph[i].offset);
+  if (!measureInitialStack(&stack, argv, envp)) return NULL;
+  for (i = 0; i < stack.npages; i++) {
+    paddr_t f = new_frame();
+    if (f == 0) { stack.npages = i; goto nostack; }
+    stack.page[i] = PHYS_TO_VIRT(f);
+  }
+  if (!fillInitialStack(&stack, ustackTop, argv, envp, &aux)) goto nostack;
 
   numProcesses++;
   numThreads++;
@@ -322,25 +288,18 @@ process_descriptor_t * spawnProcess(process_descriptor_t * desc,
       arch_sync_icache(PHYS_TO_VIRT(PTE_FRAME(*arch_pte_in(top, va))), PAGE_SIZE);
   }
 
-  /* the user stack: allocated on use, but its top page, which holds the
+  /* the user stack: allocated on use, but its top pages, which hold the
      initial stack */
-  for (va = ustackBottom; va < ustackTop - PAGE_SIZE; va += PAGE_SIZE) {
+  for (va = ustackBottom; va < ustackTop - stack.npages * PAGE_SIZE; va += PAGE_SIZE) {
     pte_t * e = arch_pte_make_in(top, va);
     if (e == NULL) goto nomem;
     pte_set(e, mem_protFlags(RG_READ | RG_WRITE) | PF_LOGICAL_PRESENT);
   }
-  {
-    paddr_t f = new_frame();
-    pte_t * e = f ? arch_pte_make_in(top, ustackTop - PAGE_SIZE) : NULL;
-    if (e == NULL) { if (f) unsetFrame(f); goto nomem; }
+  for (; stackPages < stack.npages; stackPages++, va += PAGE_SIZE) {
+    paddr_t f = (paddr_t)stack.page[stackPages] - DIRECT_MAP;
+    pte_t * e = arch_pte_make_in(top, va);
+    if (e == NULL) goto nomem;
     pte_set(e, f | PF_PRESENT | mem_protFlags(RG_READ | RG_WRITE));
-    struct auxinfo aux = { 0, eh.phnum, eh.entry };
-    /* the headers in memory: inside the loaded segment that holds them */
-    for (i = 0; i < eh.phnum; i++)
-      if (ph[i].type == PT_LOAD && ph[i].offset <= eh.phoff &&
-	  eh.phoff + eh.phnum * sizeof(Elf64_Phdr) <= ph[i].offset + ph[i].filesz)
-	aux.phdr = ph[i].vaddr + (eh.phoff - ph[i].offset);
-    buildInitialStack(PHYS_TO_VIRT(f), ustackTop, initialStack, argv, envp, &aux);
   }
 
   /* the process information and the first thread's kernel stack: the
@@ -357,7 +316,7 @@ process_descriptor_t * spawnProcess(process_descriptor_t * desc,
   kbzero(tss, sizeof(tss_t));
   tss->cr3 = top;
   tss->rsp0 = (vaddr_t)kstack + KERNEL_STACK_NPAGES * PAGE_SIZE;
-  arch_thread_frame(tss, eh.entry, ustackTop - initialStack, 0,
+  arch_thread_frame(tss, eh.entry, ustackTop - stack.size, 0,
 		    (desc->privileges & MYNOS_PRIV_IO) != 0);
   desc->isAlive = 1;
   desc->numThreads = 1;
@@ -380,6 +339,8 @@ process_descriptor_t * spawnProcess(process_descriptor_t * desc,
  nomem:
   /* out of memory (doc/decisions/program-memory.md, step 4): what was
      built goes back, and spawn fails; never a mapping of page 0 */
+  for (i = stackPages; i < stack.npages; i++)
+    unsetFrame((paddr_t)stack.page[i] - DIRECT_MAP);
   if (top) freeSpace(top);
   if (desc->ptsMirror) __OS_releasePages(desc->ptsMirror, KERNEL_STACK_NPAGES, 1, 0);
   if (desc->processData) __OS_releasePages(desc->processData, PROCESS_INFO_NPAGES, 1, 0);
@@ -389,6 +350,10 @@ process_descriptor_t * spawnProcess(process_descriptor_t * desc,
   rg_freeAll(&(desc->regions));
   numProcesses--;
   numThreads--;
+  return NULL;
+
+ nostack:
+  for (i = 0; i < stack.npages; i++) unsetFrame((paddr_t)stack.page[i] - DIRECT_MAP);
   return NULL;
 }
 

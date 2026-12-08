@@ -18,6 +18,7 @@
   Foundation, Inc., 675 Mass Ave, Cambridge, MA 02139, USA.
 */
 
+#include "initstack.h"
 #include "trace.h"
 #include "mem/mem.h"
 #include "global.h"
@@ -53,11 +54,14 @@ int32_t _mynos_syscall_WRONGSYSCALL(uint32_t syscall_id) {
    It used to only store a wake-up time nobody read, in the wrong unit. */
 /* spawn (30): start a new process, child of the caller, from an ELF image
    in the caller's memory, with arguments and environment (NULL-terminated
-   vectors, either may be NULL). Returns the pid or a MYNOS_ERR_* code. */
+   vectors, either may be NULL), 256 KB of them in all at most
+   (initstack.h). Returns the pid or a MYNOS_ERR_* code. */
 int _mynos_syscall_spawn(uint32_t * elf, uint32_t len, char ** argv,
 			 char ** envp, uint32_t privileges) {
-  if (!__mem_userArea(elf, len) || __mem_userVector(argv, 1024, 4096) < 0 ||
-      __mem_userVector(envp, 1024, 4096) < 0)
+  const uint32_t most = INITIAL_STACK_BYTES / sizeof(char *);
+  if (!__mem_userArea(elf, len) ||
+      __mem_userVector(argv, most, INITIAL_STACK_BYTES) < 0 ||
+      __mem_userVector(envp, most, INITIAL_STACK_BYTES) < 0)
     return MYNOS_ERR_INVALID;
   /* a child gets at most its parent's privileges */
   if (privileges & ~processTable[currProcess]->privileges)

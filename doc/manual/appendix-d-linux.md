@@ -360,15 +360,16 @@ checks the behaviour with call 400.
 A Linux program does not start at `main`. It starts at `_start`, which
 expects the stack to hold what the kernel prepared: the argument count,
 the arguments, the environment and the auxiliary vector. musl reads all
-of it before `main`. `buildInitialStack` in `kernel/process.c` writes it
-in the top page of the new process's stack:
+of it before `main`. `fillInitialStack` (`kernel/initstack.c`, the same
+for every architecture) writes it, and the loader puts it at the top of
+the new process's stack:
 
 ```
   top of the user stack  ┌──────────────────────────────────┐
-                         │ "argv[0]" "argv[1]" … "envp[0]" … │ the strings, copied
-                         │                                  │ from the top down
+                         │ "argv[0]" "argv[1]" … "envp[0]" … │ 16 random bytes, the strings,
+                         │                                  │ copied from the top down
                          │ (free: the size is rounded to 16)│
-                         │ 0  0           auxv: AT_NULL     │
+                         │ auxv, ended by 0 0 (AT_NULL)     │
                          │ 0                                │
                          │ &envp[n-1] … &envp[0]            │
                          │ 0                                │
@@ -383,17 +384,20 @@ in the top page of the new process's stack:
   parent gave; `libmynos` passes the parent's environment by default,
   with `PWD` set to the parent's current directory. Without arguments the
   kernel uses `argv = { "mynos" }`.
-- **It must fit in one page.** Vectors and strings together are limited
-  to 4,096 bytes; a `spawn` that asks for more fails. Before that, the
-  kernel checks the vectors a parent passes: fewer than 1,024 entries,
-  each string shorter than 4,096 bytes.
-- **The auxiliary vector is empty**: only its terminator, `AT_NULL`.
-  musl copes; without `AT_SYSINFO`, for instance, it makes its calls
-  with `int 0x80`.
-- **The user stack** is 256 pages (1 MB), below the kernel stack and the
-  process information at the top of the address space. Only the top page,
-  which holds this structure, is allocated at once; the others are
-  allocated when first touched.
+- **It takes 256 KB at most**, strings and pointers together
+  (`INITIAL_STACK_BYTES`; one page until December 2026); a `spawn` that
+  asks for more fails, before anything is taken for the process. The
+  strings are the parent's memory, which another of its threads may change
+  meanwhile: they are measured, then copied with each length looked at
+  again, and refused if they no longer fit.
+- **The auxiliary vector** has the program's headers (`AT_PHDR`,
+  `AT_PHENT`, `AT_PHNUM`: musl finds the TLS there), `AT_PAGESZ`,
+  `AT_ENTRY` and `AT_RANDOM`, 16 random bytes for the stack protector.
+  Without `AT_SYSINFO`, musl makes its calls on the i386 with `int 0x80`.
+- **The user stack** is 2,048 pages (8 MB), below the kernel stack and the
+  process information at the top of the address space. Only the pages that
+  hold this structure are allocated at once; the others are allocated when
+  first touched.
 
 The first thread starts at the ELF entry point with ESP (and EBP)
 pointing at `argc`, in user mode, with the plain data segment in every
@@ -552,7 +556,7 @@ service learns that a client went away when its channel breaks
   replaces `fopen` only (D.4).
 - The kernel's own file calls ignore their path: on a system without
   file services every `open` and `stat` finds module 1.
-- The initial stack must fit in one page; the auxiliary vector is empty.
+- The arguments and the environment take 256 KB at most, together.
 - Futexes: 256 waiters in all; no priority inheritance or robust lists.
 - The clocks tick at 1000 Hz: no time is finer than 1 ms, and a sleep
   lasts what it asked plus up to a tick. The tick counter has 32 bits:

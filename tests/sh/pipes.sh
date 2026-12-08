@@ -24,6 +24,9 @@ long() { [ ${#1} = 100 ] && echo "pipe: long ${#t} $# $2"; }
 eval "longer() { : $(cat /tmp/k); long \"\$@\"; }"
 longer $b "it's two" | { cat; } | cat
 c=$(cat /tmp/k); cat $c 2>/dev/null | cat; echo "pipe: after it $?"
+# 4000 arguments to a program
+i=0; l=; while [ $i -lt 400 ]; do l="$l a b c d e f g h i j"; i=$((i + 1)); done
+sh -c 'echo "pipe: $# arguments"' x $l
 rm /tmp/k /tmp/big /tmp/p1 /tmp/p2
 # a program stopped before it takes tmpfs's answer
 /disk/late.byte & p=$!
