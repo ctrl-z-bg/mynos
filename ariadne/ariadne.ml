@@ -1673,6 +1673,7 @@ let shown_prefix node c =
 let rec close_page l =
   l.closed <- true;
   Option.iter Scripts.close l.session;
+  (match !key_session, l.session with Some k, Some s when k == s -> key_session := None | _ -> ());
   (* its nodes forgotten by the DOM's tables: under the tree's lock (the
      scripts' threads may be in them), in a thread of its own (the window
      may hold the lock as it closes the page) *)

@@ -1675,6 +1675,12 @@ let forgotten () =
     call "setAttr" [ h "t"; "class"; "t on" ];
     ignore (at 2.);
     call "popoverOpen" [ h "h"; "1" ];
+    Nodes.set_hovered doc (Some (el "a"));
+    Nodes.set_attribute (el "h") "inert" "";
+    (* an observer, on an element then taken out of the page *)
+    let gone = el "f" in
+    Nodes.note_reg 1 gone; Hashtbl.replace Nodes.watched gone.Dom.id gone;
+    Nodes.remove gone;
     call "byId" [ Dom_api.handle t doc; "a" ];
     ignore (Layout.layout ~width:800 ~height:600 (at 3.) doc);
     check "a page open: its animations are known" (Style.running_animations doc <> []);
