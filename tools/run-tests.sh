@@ -891,7 +891,10 @@ PY
     # a terminal (the menu's first item), cat in it
     svm 'mouse_move -300 -300'; svm 'mouse_move -300 -300'; svm 'mouse_move 20 10'
     svm 'mouse_button 1'; svm 'mouse_button 0'; sleep 1
-    svm 'mouse_move 20 29'; svm 'mouse_button 1'; svm 'mouse_button 0'; sleep $((3 * slow))
+    svm 'mouse_move 20 29'; svm 'mouse_button 1'; svm 'mouse_button 0'
+    # (while it opens, the pointer moves: after 6 s still, the Labyrinth
+    # took the first letters typed)
+    i=0; while [ $i -lt $((3 * slow)) ]; do sleep 1; svm 'mouse_move 1 0'; i=$((i + 1)); done
     svk 'cat > /tmp/sv.txt\n'
     see labyrinth 20; sleep 1; svk 'x'; see desktop 5
     svk 'typed\n'; sleep 1; svk '^D'; sleep 1
