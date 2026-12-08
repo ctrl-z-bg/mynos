@@ -28,6 +28,10 @@ typedef uint32_t pte_t;
 #define PTE_FRAME(E)     ((paddr_t)((E) & 0xFFFFF000))
 #define PTE_FLAGS(E)     ((E) & 0xFFF)
 #define PAGES_PER_TABLE  1024           /* the pages one leaf table maps */
+/* no bit for "never executed" in the i386's two-level paging (PAE's
+   entries have one): every page that can be read can be run
+   (doc/decisions/address-space-regions.md, choice 4) */
+#define PF_NX            0
 
 /* the kernel's pages: below its last page directory entry, which stays
    empty (arch_init_kernel_space); the processes' from the next one */

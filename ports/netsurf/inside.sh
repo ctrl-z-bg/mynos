@@ -71,7 +71,7 @@ cd $ns/netsurf
 L=$inst/lib
 musl-gcc -o nsfb-mynos build/Linux-framebuffer/*.o \
   -static -Wl,-Ttext-segment=0x40000000 -Wl,-z,noseparate-code -Wl,--build-id=none -Wl,--gc-sections \
-  -Wl,-u,__stdio_read -Wl,-u,__stdio_write -Wl,-u,__stdout_write -Wl,-u,__stdio_seek -Wl,-u,__stdio_close \
+  -Wl,-u,__stdio_read -Wl,-u,__stdio_write -Wl,-u,__stdout_write -Wl,-u,__stdio_seek -Wl,-u,__stdio_close -Wl,-u,__mynos_linux_calls \
   -L$L -Wl,--start-group -lfreetype -lsvgtiny -lcss -lparserutils -lwapcaplet -ldom -lexpat -lhubbub -lnsutils -lpng16 -ljpeg -lz -lutf8proc -lnsbmp -lnsgif -lnspsl -lnslog -Wl,--end-group -lm \
   -Wl,--whole-archive -lnsfb -Wl,--no-whole-archive \
   -Wl,-u,mynos_send,-u,mynos_recv,-u,mynos_freeMsg,-u,mynos_freeChannel,-u,mynos_connectToPort \

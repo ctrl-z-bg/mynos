@@ -191,6 +191,13 @@ if [ -f tests/smp/clock ]; then
         -- -display none -serial null -serial "file:$tmp/logk" || true
     cat "$tmp/logk" >> "$part"
 fi
+# a program's arguments changed by another thread while spawn reads them: the
+# child never gets the kernel's memory, 8 s
+if [ -f tests/smp/argrace ]; then
+    MEM=256 timeout "${WAIT:-40}" tools/run-qemu.sh "tests/smp/argrace 8" \
+        -- -display none -serial null -serial "file:$tmp/loga" || true
+    cat "$tmp/loga" >> "$part"
+fi
 }
 
 sec_threads() {
@@ -282,13 +289,20 @@ fi
 }
 
 sec_spawn() {
-# sixth boot: init.byte starts other programs from the RAM disk (about
-# twenty-five of them, one after the other)
+# sixth boot: init.byte starts other programs from the RAM disk (about a
+# hundred and thirty, one after the other; some with thousands of arguments,
+# mynos-h71q), until it says how it went
 if [ -f tests/spawn/ramdisk.dsk ]; then
-    timeout "${WAIT:-15}" tools/run-qemu.sh "$ocamlrun" \
+    timeout $((120 * slow)) tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         tests/spawn/ramdisk.dsk \
-        -- -display none -serial null -serial "file:$log6" || true
+        -- -display none -serial null -serial "file:$log6" \
+           -monitor "unix:$tmp/mon-sp,server,nowait" &
+    qemu=$!
+    while kill -0 $qemu 2>/dev/null &&
+          ! grep -aqE '^spawn: (all checks passed|FAIL)' "$log6" 2>/dev/null; do sleep 0.5; done
+    printf 'quit\n' | socat - "UNIX-CONNECT:$tmp/mon-sp" >/dev/null 2>&1 || true
+    wait $qemu || true
     cat "$log6" >> "$part"
 fi
 }
@@ -878,7 +892,7 @@ for n in ("control", "words", "subst", "functions", "status"):
 assert not bad
 for l in ("multi-42", "f-got-x", "f-got-y", "st-3", "loop-130", "follow-130",
           "pipe: two lines, the first before the second was written", "pipe: enough read: 141 or so",
-          "pipe: 300000 bytes", "pipe: first a, then b c", "pipe: status 0 1 127 0", "pipe: long 300000 2 it's two", "pipe: after it 0",
+          "pipe: 300000 bytes", "pipe: first a, then b c", "pipe: status 0 1 127 0", "pipe: long 300000 2 it's two", "pipe: after it 0", "pipe: 4000 arguments",
           "tmp-answers",
           "late: answered", "left: 0"): assert "\n%s\n" % l in s, l
 PY
@@ -2162,6 +2176,31 @@ s7_packages() {
     sleep 2
     shcmd 'service; service stop pkgsvc; service start pkgsvc; service stop fatfs; service stop netd; service stop nosuch' 30
     shcmd 'pkg remove pkguser; kill pkgsvc; ls /disk/pkg/services' 30
+    # a service with more than one provider (doc/decisions/
+    # service-providers.md): js, the system's jsd; a package's takes its
+    # place when it is installed; with a page open (jshold) a change waits,
+    # until service restart; one that keeps ending (killed 6 times) gives
+    # way to the system's, and so does one that ends at once or does not
+    # speak js/1; display is not a name a package may provide; and no
+    # program but init's services may have the name js
+    shcmd "fetch -o /tmp/jshold.byte http://10.0.2.2:$files_port/98/jshold.byte; pkg use js" 20
+    tools/type-keys.py "$mon7" 'pkg install pkgjs; echo pkgjs-$?\n'
+    waitfor "pkgjs-0" 60
+    shcmd 'pkg use js; /tmp/jshold.byte 0' 20
+    shcmd '/tmp/jshold.byte 25 & echo holding' 10; sleep 1
+    shcmd 'pkg use js jsd; pkg use js; pkg info pkgjs' 30
+    shcmd 'service restart js; pkg use js' 30
+    sleep 20
+    shcmd 'pkg use js pkgjs' 30
+    k=0
+    while [ $k -lt 6 ]; do shcmd 'kill js' 10; sleep 1.5; k=$((k + 1)); done
+    shcmd 'service; /tmp/jshold.byte 0' 20
+    shcmd 'pkg remove pkgjs; echo removed-js-$?' 30
+    tools/type-keys.py "$mon7" 'pkg install pkgjsends pkgjsother pkgnet; echo bad-$?\n'
+    waitfor "bad-0" 90
+    shcmd '/disk/pkg/pkgnet/bin/pkgnet --serve js; echo kept-$?; /tmp/jshold.byte 0' 20
+    tools/type-keys.py "$mon7" 'pkg remove pkgjsends pkgjsother pkgnet; pkg use js; echo gone-$?\n'
+    waitfor "gone-0" 60
     # a package of several commands, scripts that run its program (utils:
     # "#!/disk/bin/utils.byte"), and one on Num (calc); a script of sh's
     # run by its name
@@ -2239,7 +2278,9 @@ s7_misc() {
     shcmd 'date; date sync; date; date status' 30
     # Ctrl-C on a program waiting for a line: the next line is sh's, not
     # swallowed by the program it ended (mynos-5dd)
-    tools/type-keys.py "$mon7" '/disk/stdio-test\n'; sleep 4
+    # (Ctrl-C once it waits, by its own line: a Pi took longer than 4 s)
+    tools/type-keys.py "$mon7" '/disk/stdio-test\n'
+    waitfor "stdio: type a line" 60; sleep 1
     printf 'sendkey ctrl-c\n' | socat - "UNIX-CONNECT:$mon7" >/dev/null; sleep 2
     shcmd 'X=ctrlc; echo after-$X' 10
     # Tab completes a name with a space, in quotes (mynos-f7k)
@@ -2373,6 +2414,7 @@ if [ -f tests/smp/smp ]; then
     expect "smp: $n processors"                 # sched_getaffinity
 fi
 if [ -f tests/smp/heap ]; then
+    expect "argrace: ok"                        # spawn: arguments that change meanwhile
     expect "clock: all checks passed"           # no time lost on a busy machine (mynos-rver)
     expect "heap: all checks passed"            # copy-on-write: break before make (mynos-m1hr)
 fi
@@ -2545,6 +2587,23 @@ if [ -f system/ramdisk.dsk ]; then
     expect "pkg: pkgsvc: no package needs it now"
     expect "pkg: pkgsvc removed"
     expect "kill: pkgsvc: not a pid, nor a service's name"   # its process gone
+    expect "pkg: js is provided by pkgjs now"          # a provider installed
+    expect "pkgjs      in use               a package"
+    expect "jsd        not in use           the system's"
+    expect "jshold: first 42"
+    expect "pkg: js is in use (open pages would lose their scripts): provided by jsd from the next boot"
+    expect "jsd        from the next boot   the system's, chosen by hand"
+    expect "provides: js (in use)"
+    expect "jsd        in use               the system's, chosen by hand"   # service restart
+    expect "init: js: pkgjs passed over: it keeps ending"
+    expect "init: js: provided by jsd"
+    expect "removed-js-0"
+    expect "init: js: pkgjsends passed over: it ended at once: exit code 3"
+    expect "init: js: pkgjsother passed over: it does not say what it speaks (js/1)"
+    expect "pkg: js: pkgjsother does not work here (log says why): still provided by jsd"
+    expect "pkg: pkgnet does not provide display: display: not a service that a package may provide"
+    expect "registry: name js is kept"                 # not for any program
+    expect "kept-1"
     expect "pkg: utils 1.3 installed (its bytecode): grep wc head tail sort uniq find du df hexdump tree clip top htop"
     expect "1:alpha"                                  # sort | head | grep
     expect "1267650600228229401496703205376"          # calc

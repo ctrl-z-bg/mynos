@@ -7,7 +7,7 @@ LDFLAGS = -lpthread -L../../mynos-lib/lib/ -lmynos $(MYNOS_LDFLAGS)
 OCAMLC = ocamlc -use-prims ../../mynos-runtime/primitives -I ../../mynos-lib/ocaml \
 	-I +unix -I +threads -noautolink
 
-all: smp kcount heap clock
+all: smp kcount heap clock argrace
 
 smp: smp.o ../../mynos-lib/lib/libmynos.a
 	$(CC) smp.o -o smp $(LDFLAGS)
@@ -18,6 +18,17 @@ heap: heap.o ../../mynos-lib/lib/libmynos.a
 clock: clock.o ../../mynos-lib/lib/libmynos.a
 	$(CC) clock.o -o clock $(LDFLAGS)
 
+# its child is in it, as a table of bytes: there is no file system in its boot
+argchild.h: argchild.c ../../mynos-lib/lib/libmynos.a
+	$(CC) $(CFLAGS) argchild.c -o argchild $(LDFLAGS)
+	(echo "static unsigned char argchild_elf[] __attribute__((aligned(16))) = {"; \
+	 od -An -v -tu1 argchild | sed 's/  */,/g; s/^,//; s/$$/,/'; echo "};") > $@
+
+argrace.o: argrace.c argchild.h
+
+argrace: argrace.o ../../mynos-lib/lib/libmynos.a
+	$(CC) argrace.o -o argrace $(LDFLAGS)
+
 kcount: kcount.o ../../mynos-lib/lib/libmynos.a
 	$(CC) kcount.o -o kcount $(LDFLAGS)
 
@@ -25,4 +36,4 @@ smpwork.byte: smpwork.ml ../../mynos-lib/ocaml/mynos.cma ../../mynos-runtime/pri
 	$(OCAMLC) mynos.cma unix.cma threads.cma -o $@ smpwork.ml
 
 clean:
-	rm -f *~ *.o *.cm[io] smp kcount heap clock smpwork.byte
+	rm -f *~ *.o *.cm[io] smp kcount heap clock argrace argchild argchild.h smpwork.byte

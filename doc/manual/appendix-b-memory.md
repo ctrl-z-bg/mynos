@@ -1,9 +1,10 @@
 # Appendix B. Memory
 
 The memory code of the kernel lives in `mynos-core/kernel/mem/`: about
-2,000 lines of C (license headers included) in six files. `physicalmem.c`
+2,000 lines of C (license headers included) in seven files. `physicalmem.c`
 counts physical pages, `mem.c` builds and edits page tables and handles
-page faults, `lmemtrack.c` keeps each process's free linear space,
+page faults, `regions.c` keeps each process's map of regions and
+`regcalls.c` the calls on them (B.5),
 `dynalloc.c` is the kernel's `kmalloc`, `externalmem.c` reaches into
 the address space of a process other than the current one, and
 `pager.c` serves the external pager (B.14). Building and
@@ -37,8 +38,8 @@ works because the first gigabyte is the same in every process.
   0xFF3F9000 ├─────────────────────────────────┤   page built, the rest on use;
              │ a guard page, never mapped      │   below it a guard page
              │                                 │
-             │ free: mmap, IPC messages,       │ the process's free list
-             │ other threads' kernel stacks    │ (lmemtrack); in memrofsd
+             │ free: mmap, IPC messages,       │ the process's regions
+             │ other threads' kernel stacks    │ (B.5); in memrofsd
              │                                 │ alone, the RAM disk at
              │                                 │ 0xB0000000 (up to 64 MB)
              │                                 │
@@ -108,8 +109,8 @@ program could not grow past 4 MB (doc/decisions/program-memory.md).
 > that serves them as files, has them in its address space and reads them
 > there; the kernel never copies them, and no other process maps them.
 
-**The top of the space** holds the user stack (its top page, built at
-spawn, holds `argc`, `argv`, `envp` and the auxiliary vector as Linux lays
+**The top of the space** holds the user stack (its top pages, built at
+spawn, hold `argc`, `argv`, `envp` and the auxiliary vector as Linux lays
 them out), the first thread's kernel stack, at the same address in every
 process, two pages of process information (used today only by the 2002
 in-kernel service table, calls 11 and 12), and the page tables. The kernel
@@ -179,25 +180,112 @@ identity-mapped first 4 MB are taken, so in practice from `0x400000`).
 A linear page is free when its entry is empty: neither present nor
 reserved.
 
-**In a process**, the free space is a list, `lmemmap` in the process
-descriptor (`lmemtrack.c`): areas of free pages in address order, each
-with its first and last page (both included). A new process starts with
-one area, pages `0x40000` to `0xFFFFF`, from which `spawnProcess` removes
-the program, the RAM disk and everything from the bottom of the user stack
-to the top (`__lmt_forceAllocation`).
+**In a process**, the map is a list of **regions**, `regions` in the
+process descriptor (`mem/regions.c`; until December 2026 a list of the
+free areas, `lmemtrack.c`, 2002): the ranges of pages in use, in address
+order, each with its first and last page (both included), its state and
+its protection (doc/decisions/address-space-regions.md). What is in no
+region is free. The map is the authority on the process's memory:
+
+- a **reserved** region has its addresses and nothing else: no access,
+  no memory, no page-table entry; a touch there ends the process, as an
+  access outside the map;
+- a **committed** region is usable: its pages get their entry at their
+  first touch (the fault handler asks the map, B.7), a zeroed frame then.
+  Pages the kernel fills at once (the program, a message's pages, a
+  device's memory) have their entries from the start.
+
+A new process starts with the program (committed), the guard page below
+its stack (reserved), the stack (committed) and the kernel's pages at the
+top (reserved). A region may be marked **the kernel's** (`RG_KERNEL`: those
+top pages, the i386's thread stacks in the process's space, the RAM
+disk): no call of the process changes it; or **given frames**
+(`RG_MAPPED`: a device's memory, the DMA area, the pager's regions):
+their contents are never dropped (no decommit, no discard).
 
 | Function | What it does |
 |---|---|
-| `__lmt_allocArea(list, n)` | first fit: the first page of `n` free pages, or 1 if there is no room (1 cannot be a user page) |
-| `__lmt_freeArea(list, first, n)` | gives an area back, merging it with its neighbours; refuses an area partly free already |
-| `__lmt_forceAllocation(list, first, n)` | takes a given area (the program, the stacks, the RAM disk) |
-| `__lmt_copyList`, `__lmt_freeList` | for `fork`, and for a process that ended |
+| `rg_alloc(map, n, state, prot, flags)` | first fit: a region of `n` free pages, its first page, or `RG_NOROOM` |
+| `rg_insert(map, first, n, ...)` | a region at given pages (the program, the stacks, a fixed `mmap`), if they are free |
+| `rg_remove`, `rg_cut` | pages taken out of their regions, any part of one or several; `rg_cut` lets the free pages among them be (`munmap`'s way) |
+| `rg_change(map, first, n, state, prot, set, clear)` | a range given a state, a protection, flags: regions split where it cuts them, neighbours alike merged |
+| `rg_covered`, `rg_find` | whether a range is all in regions (and which flags and states); the region of a page |
+| `rg_copy`, `rg_freeAll` | for `fork` (without the regions marked "don't fork"), and for a process that ended |
 
-Everything a process gets in user space comes from this list: `mmap`, the
-pages of a message it receives (appendix C), `mapPhysical`, and the kernel
-stacks of its threads. The 2003 `__lmt_freeArea` left a dangling pointer
-when it merged three areas: a 17-page `mmap` then failed with 59,000 free
-pages (JOURNAL, "The free list that pointed into freed memory").
+Everything a process gets in user space comes from this map: `mmap`, the
+pages of a message it receives (appendix C), `mapPhysical`, the pager's
+regions, and the kernel stacks of its threads on the i386. The 2003
+`__lmt_freeArea` left a dangling pointer when it merged three areas: a
+17-page `mmap` then failed with 59,000 free pages (JOURNAL, "The free
+list that pointed into freed memory").
+
+**The calls on regions** are MyNOS's own, native call 43 (`mynos.h`;
+`mynos_region*` in libmynos): the kernel's mechanism, and nothing of
+Linux's. MyNOS is a microkernel: Linux's `mmap`, `munmap`, `mprotect`,
+`madvise` and `mremap` are libmynos's functions over these
+(`mynos-lib/src/linux.c`, appendix D.4), not the kernel's
+(mynos-85zk.2.3):
+
+| Call | Does |
+|---|---|
+| `mynos_regionReserve(hint, size, flags)` | a range reserved: at `hint` if it is free (`MYNOS_REGION_FIXED`: there or not at all; `MYNOS_REGION_REPLACE`: there, what was there released in the same call), else first fit; its address. With `MYNOS_REGION_COMMITTED(prot)` usable at once, as after `mynos_regionCommit` |
+| `mynos_regionCommit(addr, size, prot)` | reserved or committed pages made usable, with `prot` |
+| `mynos_regionDecommit(addr, size)` | back to reserved: their frames freed, their contents gone |
+| `mynos_regionProtect(addr, size, prot)` | committed pages given a protection; reserved pages among them only none (they stay reserved) |
+| `mynos_regionDiscard(addr, size)` | committed pages' contents dropped: zeros at the next touch, the frames freed until then (shared pages keep theirs) |
+| `mynos_regionRelease(addr, size, flags)` | pages given back, any part of a region, every page in one (`MYNOS_REGION_ANY`: the free pages among them let be) |
+| `mynos_regionInherit(addr, size, inherit)` | whether a child (`fork`) gets the pages |
+| `mynos_regionMapped(addr, size)` | whether every page is in a region |
+
+Replacing what is there is one call, not a release and a reserve: no
+other thread of the process can take the pages between the two.
+
+A reservation of any size costs one entry of the map: 8 GB reserved (as
+V8 reserves its heap) take no memory and no page table.
+
+**Protections** (read, write, execute, or none) are the region's, and
+its pages' entries follow them (the decision's step 3, December 2026):
+
+- **Read-only:** a write ends the process; a system call's write there
+  through `copy_user` fails (-1).
+- **Not executable:** a fetch ends the process. This needs the NX bit on
+  x86-64 (EFER.NXE, on every processor) and UXN on AArch64. The i386's
+  paging has no such bit (PAE's entries have one), so there every
+  readable page can be run.
+- **No access:** a touch ends the process. A page that has contents
+  keeps its frame in an entry that is not present (B.7), and its
+  contents come back with access.
+- **Linux's rules**, so that what runs there runs here: a page may be
+  writable and executable at once when asked for (DOSBox's dynamic core
+  asks; V8 flips its code between read-write and read-execute). Strict
+  W^X, OpenBSD's way, was weighed and left out: it breaks programs that
+  run on Linux. A file opened read-only is never made writable
+  (`RG_NOWRITE`: `MYNOS_ERR_DENY`, Linux's `-EACCES`).
+- **The programs:** each segment of a program is a region with its
+  ELF flags. The text is read-execute, the constants with it, the data
+  and the bss read-write. A page shared by a writable segment and an
+  executable one is both. The pages between segments are none of the
+  program's. The stack is read-write.
+- **Data pages:** the RAM disk, a device's memory, the DMA area, the
+  pager's pages and the pages a message brings are not executable,
+  unless the program makes them so.
+- **Given regions:** a region of given frames (`RG_MAPPED`: a device's,
+  DMA's, a file's through the pager) takes a protection as any other.
+  Its entries keep their device and cache bits, and their dirty bit, so
+  the pager still writes back a page written before it was made
+  read-only. The pager's pages not given yet keep the region's
+  writability in their token.
+
+Making a page executable on AArch64 cleans its frame from the data cache
+and invalidates it in the instruction cache, so a process needs no cache
+instructions of its own. A protection changed takes effect on every
+processor before the call returns, with one TLB flush for the whole
+range (`arch_flush_range`).
+
+A copy-on-write page is always one of a writable region. A protection
+that takes write away drops the mark. One that gives write back makes
+the page writable if its frame is the page's alone, and copy-on-write
+if not (a read-only page is shared as it is by `fork` and by messages).
 
 ## B.6 The kernel heap: kmalloc and kfree
 
@@ -228,19 +316,26 @@ left unset, which zeroed fresh pages had hidden for twenty years (JOURNAL,
 ## B.7 Page table entries and the page fault
 
 A page table entry has three bits for the system (9–11). MyNOS uses all
-three:
+three, and two more of the processor's:
 
 | Bit | Name | Meaning |
 |---|---|---|
 | 11 (`0x800`) | `PF_LOGICAL_PRESENT` | reserved: no frame yet, one on the first access |
 | 10 (`0x400`) | `PF_COW` | copy-on-write: shared, read-only until written |
 | 9 (`0x200`) | `PF_SHARED` | shared on purpose: copy-on-write leaves it alone; in an entry not present, `PF_PAGER`: a page of the external pager (B.14) |
+| 8 (`0x100`), in an entry not present | `PF_NOACCESS` | a page with no access that keeps its frame (B.5); in a present entry, the processor's "global", never set in a process's |
+| 63 (x86-64; UXN, bit 54, on AArch64) | `PF_NX` | never executed (B.5); 0 on the i386 |
+
+What frees, copies and counts a process's frames looks for `HAS_FRAME`:
+present, or `PF_NOACCESS`.
 
 The page fault handler (`_page_fault_handler`, `mem.c`; vector 14, an
 interrupt gate) decides by the entry of the faulting address:
 
 ```
   the external pager's entry, in user mode ──► wait for the pager (B.14)
+  what the page's protection forbids (no access, a fetch from a page
+  never executed, a write on a read-only page),
   page table missing, or entry neither reserved nor copy-on-write
       ├─ fault in user mode ──────────────► the process ends (SIGSEGV)
       ├─ fault at copy_user's instruction ─► the copy returns -1 (B.10)
@@ -311,14 +406,22 @@ time, mynos-4d6).
 
 ## B.8 What the C library sees
 
-musl calls the Linux interface (appendix D), and the kernel answers:
+musl calls the Linux interface (appendix D); for memory, libmynos
+answers, not the kernel (`mynos-lib/src/linux.c`, over native call 43:
+MyNOS is a microkernel, and Linux's meanings are policy):
 
-| Call | Number | What MyNOS does |
+| Call | Where | What MyNOS does |
 |---|---|---|
-| `mmap` (old), `mmap2` | 90, 192 | `length` rounded up to pages, taken from the free list, reserved (allocated on use), user, writable. The address, `prot`, `flags`, `fd` and `offset` are ignored: memory is anonymous. `-ENOMEM` (-12) when there is no room |
-| `munmap` | 91 | checks the range is inside the user area, gives it back to the free list, drops one reference on each frame |
-| `mprotect` | 125 | accepted, does nothing |
-| `brk` | 45 | not implemented: `-ENOSYS` (mynos-51c) |
+| `mmap`, `mmap2` | libmynos | a region of `length` (rounded up to pages): `PROT_NONE` reserves it, a protection commits it (each page a zeroed frame at its first touch). The address is a hint, taken if free; `MAP_FIXED` there, what was there released in the same native call; `MAP_FIXED_NOREPLACE` there or `EEXIST`. A file's: fileio.c's, through pagerd (B.14). `ENOMEM` when there is no room |
+| `munmap` | libmynos | any part of any regions given back, the free pages among them let be; each frame's reference dropped. Not the kernel's (the RAM disk): `EINVAL` |
+| `mprotect` | libmynos | a protection for mapped pages, enforced (B.5); a reservation given access is committed; `ENOMEM` if a page is not mapped |
+| `madvise` | libmynos | `MADV_DONTNEED`, `MADV_FREE`: the contents dropped (zeros next); `MADV_DONTFORK`, `MADV_DOFORK`: whether a child gets the pages; the rest hints, for mapped pages |
+| `mremap` | libmynos | shrinks in place; never grows or moves: `ENOMEM` (musl copies); `EFAULT` if the old range is not mapped |
+| `brk` | the kernel | not implemented: `-ENOSYS` (mynos-51c) |
+
+musl's two raw memory calls, a thread's stack given back as it ends and
+a big TLS at startup, are libmynos's too (`__unmapself`, `__init_tls`:
+appendix D.4).
 
 Without `brk`, musl's `malloc` gets its memory from `mmap` and returns it
 with `munmap`, far more often than dietlibc did: hence the bugs of B.5.
@@ -423,7 +526,7 @@ its first page. Per page, by the sender's entry:
 ## B.12 Building and freeing an address space
 
 **spawn** (`spawnProcess`, `process.c`) builds the page directory, the
-mirror, the page tables, the program's frames, the top page of the stack,
+mirror, the page tables, the program's frames, the top pages of the stack,
 the kernel stack and the process information in the kernel's linear
 space, where it can write them, then maps the same frames into the new
 directory. At the end it drops the kernel's own mappings ("aliases") of
@@ -452,7 +555,7 @@ and by `wait4`, frees every zombie except the current process:
         pmem_unset(the page table)     lose a reference
     pmem_unset(the page directory)     (unless already met as a page)
     pmem_unset(the mirror)
-  then: kfree its tss_t's (live and exited threads), free its lmemmap
+  then: kfree its tss_t's (live and exited threads), free its regions
 ```
 
 The kernel's page tables (entries 0–255) are skipped because they are not
@@ -591,12 +694,10 @@ from the RAM disk, 10 to 20 µs.
   not that a page it accepts for writing is writable: a system call
   writing into the RAM disk now ends the process (the write faults)
   instead of returning an error.
-- `munmap` checks only that its range is in the user area, and (since
-  November 2026, mynos-q5b) that it does not touch the RAM disk's shared
-  page tables; it used to remove the RAM disk from every process.
-- A program's segments are all mapped writable: the text is not
-  protected. `mprotect` is accepted and does nothing; `mmap` ignores its
-  address and flags (mynos-51c).
+- The i386 does not keep data from being run: its two-level paging has
+  no execute bit (B.5). PAE would give it one; that is its own decision.
+- The kernel's own pages are all executable, its data too (NX on them is
+  not done).
 - Program text is not shared between processes running the same program
   (B.12).
 - One processor (mynos-awn): the single kernel window of B.11 assumes

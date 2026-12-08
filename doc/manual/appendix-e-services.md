@@ -253,8 +253,13 @@ with `allocPortP`). Protocol **registry/1**
 | 0 | `register` | `name:S` | `I`: a new port, now the caller's | |
 | 1 | `lookup` | `name:S` | `I`: the name's port | yes |
 | 2 | `list` | `U` | `L<(name:S,port:I,owner:I)>` | yes |
+| 3 | `keep` | `name:S` | `U`: only the caller's children register it from now on | |
 
-Errors start with `not_found`, `exists` or `invalid`; names are at most
+`keep` is for a process with the `io` privilege: `init` keeps the names of
+the services that a package may provide (`js`), so that no other program
+takes one while a provider gives way to the next.
+
+Errors start with `not_found`, `exists`, `denied` or `invalid`; names are at most
 63 bytes (`MAXNAMELEN`: 20 from 2002 to 2026, then 63 for the proxy names
 of remote IPC, `classroom-pi-12/fatfs`).
 
@@ -918,6 +923,13 @@ name, so that the next program finds it. `pkg` asks when a package with
 services is installed, upgraded or removed, `sh`'s `service` for the user
 and the packages' scripts. Any process may ask, but a driver is left
 alone, and a service of `init.rc` is restarted, never stopped.
+
+A line `provide NAME PROGRAM` of `init.rc` is a service that a package may
+provide in the system's place (`js`: `jsd`, or a package's;
+`doc/decisions/service-providers.md`). `init` starts the one chosen with `pkg
+use`, else a package's, else the system's, and goes on to the next if one
+fails or does not answer the requests this MyNOS makes. The providers are in
+`list` under the service's name; a request on one is answered with all.
 
 ## E.18 emu/1: the emulators
 

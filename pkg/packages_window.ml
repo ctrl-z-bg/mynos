@@ -29,6 +29,9 @@ type state = {
   mutable outdated : (string * string) list;
     (* name, the MyNOS its native programs are for, not this one
        (Pkgdb.outdated): read with [installed] *)
+  mutable provides : (string * string) list;
+    (* name, the service it provides and whether it is in use: read with
+       [installed] *)
   mutable natives : (string * (bool * bool)) list;
     (* name, (has programs, compiled native): read with [installed] *)
   mutable cats : category list;     (* the index's; none: a list without headings *)
@@ -50,6 +53,17 @@ let reload st =
       (n, match manifest n with Some m -> m.run | None -> [])) st.installed;
   st.outdated <- List.filter_map (fun (n, _) -> Option.map (fun g -> (n, g)) (outdated n))
       st.installed;
+  st.provides <-
+    (if List.exists (fun (n, _) -> match manifest n with
+         | Some m -> m.provides <> [] | None -> false) st.installed then
+       let all = providable () in
+       match Supervisor.list () with
+       | infos -> List.filter_map (fun (i : Supervisor.info) ->
+           if i.package <> "" && List.mem i.name all then
+             Some (i.package, Printf.sprintf "%s (%s)" i.name (provider_state i.state))
+           else None) infos
+       | exception _ -> []
+     else []);
   st.natives <- List.map (fun (n, _) ->
       (n, ((match manifest n with Some m -> m.progs <> [] | None -> false), native n)))
       st.installed
@@ -225,6 +239,9 @@ let details ui st x =
     let has_progs, is_native =
       Option.value (List.assoc_opt name st.natives) ~default:(false, false) in
     let status = if is_native then status ^ ", native" else status in
+    let status = match List.assoc_opt name st.provides with
+      | Some p when inst <> None -> Printf.sprintf "%s; provides %s" status p
+      | _ -> status in
     Gui.label ~colour:Gui.muted ui x y "Installed";
     Gui.label ui (x + 96) y status;
     let y = y + 30 in
@@ -255,7 +272,7 @@ let details ui st x =
     y + 40
 
 let () =
-  let st = { index = []; installed = []; runs = []; outdated = []; natives = []; cats = []; closed = [];
+  let st = { index = []; installed = []; runs = []; outdated = []; provides = []; natives = []; cats = []; closed = [];
              selected = ""; job = None; output = []; verdict = None; download = None } in
   reload st;
   if not (Sys.file_exists index_file) then start st "Reading the index" [ "update" ];

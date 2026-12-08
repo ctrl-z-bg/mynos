@@ -28,6 +28,8 @@ type _ request =
   | Sweep : unit request
       (** the contexts of programs that have ended freed now, their media
           at mediad too (jsd's main thread asks it when it sees one gone) *)
+  | Contexts : int request
+      (** how many are open, those of ended programs freed first *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
 
@@ -37,6 +39,11 @@ val connect : unit -> t
 (** The JavaScript service; [Mynos.Error] if there is none. *)
 
 val call : t -> 'a request -> 'a
+
+val contexts : ?timeout:float -> unit -> int
+(** How many contexts are open, every program's: 0, nobody uses the service.
+    @raise Mynos.Error if there is none, or no answer in [timeout] seconds (a
+    script is running). *)
 
 type context = { js : t; id : int }
 

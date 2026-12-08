@@ -63,7 +63,7 @@ let size_text n =
    programs built before (then every native package is built again), in
    the same commit; not at each release. The tools that build and publish
    the packages read this line (tools/pkg-generation.sh): keep its form. *)
-let generation = "1.0"
+let generation = "1.1"
 
 (* the index of its packages: index-1.0.json, index-1.1.json *)
 let index_name = "index-" ^ generation ^ ".json"
@@ -312,6 +312,9 @@ type manifest = {
   services : string list;
   (* its services: "PROGRAM ARGS" lines (PROGRAM in the package), started
      by init at each boot (/disk/pkg/services/NAME.rc), never as drivers *)
+  provides : string list;
+  (* the services it is a provider of: "NAME PROGRAM ARGS" lines (PROGRAM in
+     the package), in the system's place (doc/decisions/service-providers.md) *)
   on_install : string option;
   on_remove : string option;
   (* "scripts": {"install": FILE, "remove": FILE}, sh's, run by pkg once its
@@ -364,6 +367,7 @@ let manifest_of text =
                                    strings "args" b,
                                    member "script" b = Bool true)) (to_list l));
     config = pairs "config" "file" "to"; services = strings "services" v;
+    provides = strings "provides" v;
     on_install = script "install"; on_remove = script "remove";
     word_size = (match member "word_size" v with Null -> None | w -> Some (to_int w));
     variants = strings "variants" v }
@@ -395,6 +399,31 @@ let outdated name =
        | exception Sys_error _ -> None)
     | _ -> None in
   match gen with Some g when g <> generation -> gen | _ -> None
+
+(* {1 Services with more than one provider}
+   (doc/decisions/service-providers.md) *)
+
+(* a provider's name: its package, or the system's program *)
+let provider (i : Supervisor.info) =
+  if i.package <> "" then i.package
+  else
+    let f = Filename.basename (List.hd (String.split_on_char ' ' i.command)) in
+    Option.value (Filename.chop_suffix_opt ~suffix:".byte" f) ~default:f
+
+(* the services a package may provide: init.rc's provide lines *)
+let providable () =
+  match read "/init.rc" with
+  | text -> List.filter_map (fun l ->
+      match String.split_on_char ' ' l with "provide" :: n :: _ -> Some n | _ -> None)
+      (String.split_on_char '\n' text)
+  | exception Sys_error _ -> []
+
+(* what a provider's state means, for the user *)
+let provider_state = function
+  | "running" -> "in use"
+  | "next" -> "from the next boot"
+  | "standby" -> "not in use"
+  | s -> s
 
 (* a program to start, as a package's "run" names it: in /disk/bin, or
    (a native package's) its absolute path *)
