@@ -75,9 +75,11 @@ services/virtio/vblkd
 services/sd/sdhcid
 system/sdhcid
 services/usb/usbd
+services/uaudio/uaudiod
 services/wifi/wifid
 services/wifi/mbedtls/
 system/usbd
+system/uaudiod
 system/wifid
 services/net/netd
 tests/net/sockets

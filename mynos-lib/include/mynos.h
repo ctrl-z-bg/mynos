@@ -160,6 +160,9 @@ typedef struct {
   char name[16];              /* the program's base name */
 } mynos_process_t;
 int mynos_processes(mynos_process_t * buf, int max);
+/* whether pid is a child of our own parent: for a service that init
+   started, whether pid is another of init's */
+int mynos_isSibling(int pid);
 
 /* end a process (native 34), as killed (SIGKILL): not init, not one with
    privileges the caller lacks; 0 or an error */

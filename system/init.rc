@@ -58,3 +58,7 @@ start telegramd.byte
 # a driver, as it sets the clock; last, so that the other programs keep
 # their pids
 driver timed.byte
+# USB microphones (uaudiod: through usbd, offered to soundd;
+# doc/decisions/usb.md): no privilege; last, so that the other programs keep
+# their pids; without USB it ends at once
+start uaudiod

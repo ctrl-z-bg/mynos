@@ -1,0 +1,40 @@
+/*
+  MyNOS
+  Copyright (C) 2026
+  MyNOS team
+
+  This library is free software; you can redistribute it and/or modify
+  it under the terms of the GNU Lesser General Public License, version
+  2.1, with the OCaml static linking exception (mynos-lib/COPYING.LIB;
+  SPDX-License-Identifier: LGPL-2.1-only WITH OCaml-LGPL-linking-exception).
+  A program may contain it and have the license its authors choose.
+*/
+
+/*
+ * mynos_usb.h: the ring of a usb/1 stream (services/usb/usbd.c,
+ * doc/decisions/usb.md, choice 4): an isochronous endpoint's bytes, shared
+ * by usbd and a class driver. A shared message: this header, then size
+ * bytes. An IN endpoint's: usbd writes at `written`, the class driver
+ * reads at `read`. Both count bytes since the start, modulo 2^32, so size
+ * is a power of 2; each side reads the other's counter with acquire and
+ * writes its own with release.
+ */
+
+#ifndef MYNOS_USB_H
+#define MYNOS_USB_H
+
+#define MYNOS_USB_RING_HEADER 64
+
+struct mynos_usb_ring_header {
+  unsigned int written;          /* bytes put in, mod 2^32 */
+  unsigned int size;             /* the ring's bytes, a power of 2 */
+  unsigned int packets;          /* packets that came */
+  unsigned int lost;             /* packets lost or failed: silence in their place */
+  unsigned int dropped;          /* bytes that found the ring full */
+  unsigned int ended;            /* 1: the stream is over (stopped, or unplugged) */
+  unsigned int pad0[2];
+  unsigned int read;             /* bytes taken, mod 2^32 */
+  unsigned int pad1[7];
+};
+
+#endif

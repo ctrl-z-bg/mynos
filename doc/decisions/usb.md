@@ -1,9 +1,9 @@
 # USB devices: usbd as a service, a process for each kind of device
 
 mynos-e35k.1 (the split), mynos-7xhb (USB audio). Status, 2026-12-08:
-`devices`, `changed` and `configuration` work in QEMU; `claim`, `release` and
-`control` are written, not tried (no class driver yet); `setting`, `stream`
-and uaudiod are not written.
+the devices' list works in QEMU; claims, control requests, streams, uaudiod
+and soundd's sources are written and start, but have not driven a
+microphone yet. Playing is not written.
 
 ## The question
 
@@ -54,7 +54,8 @@ work, and nobody else should be able to read what is typed.
   reading standard descriptors. A request to the whole device
   (SET_CONFIGURATION, SET_ADDRESS) is usbd's only.
 
-Packages that bring class drivers (mynos-e35k.11) will need a rule here.
+A package's service is init's child too, so it passes today: packages that
+bring class drivers (mynos-e35k.11) will need a finer rule here.
 
 ### 4. Streams: a shared ring, not a message a packet
 
