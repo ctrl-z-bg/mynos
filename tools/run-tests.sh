@@ -2276,7 +2276,9 @@ s7_misc() {
     shcmd 'date; date sync; date; date status' 30
     # Ctrl-C on a program waiting for a line: the next line is sh's, not
     # swallowed by the program it ended (mynos-5dd)
-    tools/type-keys.py "$mon7" '/disk/stdio-test\n'; sleep 4
+    # (Ctrl-C once it waits, by its own line: a Pi took longer than 4 s)
+    tools/type-keys.py "$mon7" '/disk/stdio-test\n'
+    waitfor "stdio: type a line" 60; sleep 1
     printf 'sendkey ctrl-c\n' | socat - "UNIX-CONNECT:$mon7" >/dev/null; sleep 2
     shcmd 'X=ctrlc; echo after-$X' 10
     # Tab completes a name with a space, in quotes (mynos-f7k)

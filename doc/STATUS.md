@@ -4448,3 +4448,11 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   freed while it waited, mynos-85zk.2.5), and three checks of the suite
   that failed at times with nothing wrong (the sound recorded, the
   emulators' prompts, the recording's marks).
+- **2026-12-08** — MyNOS 1.1.0: the branch `regions` becomes `next`
+  (doc/decisions/address-space-regions.md). The kernel keeps a map of each
+  process's regions, with their protections enforced, in a balanced tree
+  (mynos-85zk.2.4); Linux's memory calls are libmynos's, over native call
+  43; messages' records reused. A program's arguments and variables:
+  256 KB (mynos-h71q). A service with more than one provider
+  (service-providers.md, mynos-85zk.9). The native generation is 1.1:
+  native packages are built again, index-1.1.json (mynos-dlno).
