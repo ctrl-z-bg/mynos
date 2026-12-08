@@ -345,7 +345,7 @@ profile by its name in lower case, or get the one `LLM_DEFAULT` names:
 | `LLM_<NAME>_EFFORT` | for `anthropic`: how much the model thinks |
 | `LLM_<NAME>_FALLBACKS` | for `anthropic`: `default` lets the API answer with another model |
 | `LLM_<NAME>_IMAGES`, `_TOOLS` | `yes` or `no`: what the model can do (chapter 12) |
-| `LLM_<NAME>_CONTEXT`, `_PRICE_IN`, `_PRICE_OUT` | its context window, and the price of a million tokens |
+| `LLM_<NAME>_CONTEXT`, `_PRICE_IN`, `_PRICE_OUT`, `_PRICE_CACHE_READ`, `_PRICE_CACHE_WRITE` | its context window, and the price of a million tokens (read from the cache and written to it: by default as in) |
 | `LLM_<NAME>_DAY_TOKENS`, `_DAY_COST`, `LLM_DAY_COST` | daily limits: a profile's tokens and cost, all the profiles' cost (chapter 12) |
 
 `NAME=value` lines, `#` comments, values in quotes or not, and `${NAME}`

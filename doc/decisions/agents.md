@@ -332,9 +332,39 @@ machine by name. Agents talking to agents is one more typed service.
   prefix all write it, and none reads. On one machine the board runs
   the parts one after another (a worker waits a second for each task
   it runs). llmd said 0 spent: the profile has no prices yet.
+- **The context and the cache, done** (mynos-xz8z, 2026-12-08):
+  - `agent -C` says what every model call carries before the
+    conversation (`Agent.context`), and agentd logs it for each task:
+    15395 bytes in 30 tools, half of them the net service's 17
+    requests; the system prompt 2631, the agent's own tools 2864,
+    `Agents.tools` 2241, `Board.tools` 1445;
+  - agentd's tasks get no typed service's tools unless its rules say
+    (`AGENT_SERVICES=net`): `run_command`'s fetch and `run_ocaml`'s
+    `Net` do the same. 7936 bytes in 13 tools;
+  - llmd counts and prices the cached tokens apart, and marks the
+    system prompt for the cache: tools and system prompt are a prefix
+    every task shares (decisions/llm.md); agentd's marks and `trace
+    measure` say each task's reads and writes.
+
+  Measured again with Opus 5.5, the same four ways:
+
+  | Way | Tokens before | after | Of them, cache read / written |
+  |---|---|---|---|
+  | delegation | 27811 | 14308 | 14280 / 0 |
+  | contract net | 27845 | 14308 | 14280 / 0 |
+  | board | 30199 | 16708 | 12237 / 4443 |
+  | the model coordinates | 30140 | 16724 | 16316 / 380 |
+
+  Every answer right. Half the tokens, and most of what is left read
+  from the cache at 0.05 of the price: a distinct prefix written once
+  (the board's tools make another), then read. Without the system
+  prompt's mark, every part wrote an entry of its own (14280 written,
+  0 read, the four parts at once). Parts sent at once into a cold
+  cache still all write: none can read what another is still writing.
 - Measures still to take: a model's quality on real tasks, and how it
   chooses among the ways; more than two machines; a machine that falls
-  whole.
+  whole. The person's `agent` and the Agents window still get net's
+  tools (`-s net` by default).
 - Services written by agents, in a sandbox (the services a process may
   reach, its files, its memory and processor time), approved by a
   person, ending with their task (sgcd's lifecycle, mynos-p44u).

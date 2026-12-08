@@ -1407,7 +1407,7 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     # the agents' model: a fake one on each machine (tests/ipc/fakellm.ml;
     # the segment has no way out to the host's), 2 s an answer; their rules
     # without the board, and with it (A takes from B's)
-    printf 'LLM_DEFAULT=fake\nLLM_FAKE_API=anthropic\nLLM_FAKE_MODEL=fake-claude\nLLM_FAKE_KEY=k\nLLM_FAKE_URL=http://127.0.0.1:8090/v1\nLLM_FAKE_PRICE_IN=5\nLLM_FAKE_PRICE_OUT=25\n' \
+    printf 'LLM_DEFAULT=fake\nLLM_FAKE_API=anthropic\nLLM_FAKE_MODEL=fake-claude\nLLM_FAKE_KEY=k\nLLM_FAKE_URL=http://127.0.0.1:8090/v1\nLLM_FAKE_PRICE_IN=5\nLLM_FAKE_PRICE_OUT=25\nLLM_FAKE_PRICE_CACHE_READ=0.5\nLLM_FAKE_PRICE_CACHE_WRITE=6.25\n' \
         > "$w/llm.env"
     printf 'AGENT_TASKS=3\nAGENT_LEND=all\n' > "$w/agent.env"
     cp "$w/agent.env" "$w/plain.env"
@@ -1579,6 +1579,8 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
         sed 's/^/ipcagents: /' >> "$part"
     tr -d '\r' < "$tmp/logipc-a" | grep -aoE '^(board: .*|the board is empty)' | head -1 |
         sed 's/^/ipcproof: /' >> "$part"
+    tr -d '\r' < "$tmp/logipc-a" | grep -aoE 'agentd: task [0-9]+: context .*' | head -1 |
+        sed 's/^/ipcagents: /' >> "$part"
     cat "$tmp/logipc-b" "$tmp/logipc-a" | tr -d '\r' | grep -ao 'wintest: .*' |
         sed 's/^wintest:/ipcwin:/' >> "$part"
     { grep -aq 'ipcpair: done' "$part" && grep -aq 'ipcwin: ok gone' "$part"; } ||
@@ -1915,7 +1917,7 @@ PY
             2>/dev/null > "$tmp/7$p7-agent-calls.txt" || true
         grep -q '# agent([0-9]*): model call 1' "$tmp/7$p7-agent-calls.txt" &&
             grep -q '# agent([0-9]*): run_ocaml: let () = print_endline 42' "$tmp/7$p7-agent-calls.txt" &&
-            grep -q 'agent(.*-> llmd(.*llm/1 Chat' "$tmp/7$p7-agent-calls.txt" && agent_marks=yes
+            grep -q 'agent(.*-> llmd(.*llm/1 Billed_chat' "$tmp/7$p7-agent-calls.txt" && agent_marks=yes
         tools/in-container.sh dev mtype -i $img ::/t.json \
             2>/dev/null > "$tmp/7$p7-t.json" || true
         python3 -c 'import json, sys
@@ -2811,6 +2813,15 @@ PY
             grep -aqE 'ipcagents: between the machines: [1-9][0-9]* messages, [1-9][0-9]* bytes' "$log" &&
             grep -aqE 'ipcagents: a: [1-9][0-9]* task\(s\) \([1-9]' "$log" && echo y)" \
         "ipcagents: trace measure, the tasks on both machines and the messages between them"
+    # the cached tokens counted and priced apart (mynos-xz8z): a part's two
+    # model calls, 38 tokens each, 20 of them cached (written by the first,
+    # read by the second); 4 x (355 + 240) millionths
+    okif "$(bench_line delegate 1 '^ipcagents: tasks: 4 \(4 done\).* 304 tokens \(of them in the cache: 80 read, 80 written\), cost 0\.00238$')" \
+        "ipcagents: the cached tokens counted and priced apart, from the model to trace measure"
+    # what a task's every model call carries before the conversation:
+    # 15395 bytes with net's tools, about 7700 without (mynos-xz8z)
+    okif "$(grep -aE 'ipcagents: agentd: task [0-9]+: context [0-9]{1,4} bytes' "$log")" \
+        "ipcagents: a task's context without the typed services' tools (under 10000 bytes)"
     okif "$(bench_line delegate 2 'handed to here instead')" \
         "ipcagents: delegation gives a fallen machine's parts to another"
     okif "$(bench_line model 1 '1 done, 0 failed')" \

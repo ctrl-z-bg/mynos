@@ -33,6 +33,9 @@ type profile = {
   context : int;                (* tokens; 0: not said *)
   price_in : float;             (* a million tokens; 0.: not said *)
   price_out : float;
+  price_cache_read : float;     (* a million tokens read from the cache;
+                                   not said: price_in *)
+  price_cache_write : float;    (* written to it; not said: price_in *)
   day_tokens : int;             (* a day, in and out; 0: no limit *)
   day_cost : float;             (* a day; 0.: no limit *)
   remote_day_cost : float;      (* each other machine's, a day; 0.: no limit
@@ -85,7 +88,8 @@ let parse_env text =
   List.rev !vars
 
 let fields = [ "API"; "MODEL"; "KEY"; "URL"; "MAX_TOKENS"; "EFFORT"; "FALLBACKS";
-               "IMAGES"; "TOOLS"; "CONTEXT"; "PRICE_IN"; "PRICE_OUT"; "DAY_TOKENS"; "DAY_COST"; "REMOTE_DAY_COST" ]
+               "IMAGES"; "TOOLS"; "CONTEXT"; "PRICE_IN"; "PRICE_OUT"; "PRICE_CACHE_READ";
+               "PRICE_CACHE_WRITE"; "DAY_TOKENS"; "DAY_COST"; "REMOTE_DAY_COST" ]
 
 (* the profiles, the default first *)
 let profiles_of vars =
@@ -136,13 +140,17 @@ let profiles_of vars =
         | Some n when n >= zero -> n
         | _ -> failwith (Printf.sprintf "%s: LLM_%s_%s is not a number: %S"
                            config_path name f v) in
+    let price_in = number "PRICE_IN" float_of_string_opt 0. in
     (* Claude's models all take images; of the others, only those said to *)
     { name = String.lowercase_ascii name; api; model; key = get name "KEY"; url;
       max_tokens; effort = get name "EFFORT"; fallbacks = get name "FALLBACKS";
       images = yes_no "IMAGES" (api = "anthropic"); tools = yes_no "TOOLS" true;
       context = number "CONTEXT" int_of_string_opt 0;
-      price_in = number "PRICE_IN" float_of_string_opt 0.;
-      price_out = number "PRICE_OUT" float_of_string_opt 0.;
+      price_in; price_out = number "PRICE_OUT" float_of_string_opt 0.;
+      price_cache_read = (match get name "PRICE_CACHE_READ" with
+          | "" -> price_in | _ -> number "PRICE_CACHE_READ" float_of_string_opt 0.);
+      price_cache_write = (match get name "PRICE_CACHE_WRITE" with
+          | "" -> price_in | _ -> number "PRICE_CACHE_WRITE" float_of_string_opt 0.);
       day_tokens = number "DAY_TOKENS" int_of_string_opt 0;
       day_cost = number "DAY_COST" float_of_string_opt 0.;
       remote_day_cost = number "REMOTE_DAY_COST" float_of_string_opt 0. } in
@@ -178,12 +186,18 @@ let load () = fst (load_all ())
 (* --- what was used today: the owner's limits (mynos-hhmr.5) --- *)
 
 (* tokens in and out per profile, for the day [!day] (days since 1970,
-   UTC), kept in llm.usage beside the configuration ("DAY PROFILE IN
-   OUT" lines), so that a restart does not forget them; if it cannot be
+   UTC), and of the tokens in those read from the provider's cache and
+   written to it, kept in llm.usage beside the configuration ("DAY
+   PROFILE IN OUT [READ WRITTEN]" lines: without the last two, before
+   mynos-xz8z), so that a restart does not forget them; if it cannot be
    written (a read-only disk), in memory only *)
+type used = { i : int; o : int; r : int; w : int }
+let nothing = { i = 0; o = 0; r = 0; w = 0 }
+let plus a b = { i = a.i + b.i; o = a.o + b.o; r = a.r + b.r; w = a.w + b.w }
+
 let usage_path = Filename.concat (Filename.dirname config_path) "llm.usage"
 let usage_lock = Mutex.create ()
-let usage : (string, int * int) Hashtbl.t = Hashtbl.create 8
+let usage : (string, used) Hashtbl.t = Hashtbl.create 8
 let day = ref (-1)
 let today () = int_of_float (Mynos.time () /. 86400.)
 
@@ -198,17 +212,19 @@ let current () =
        In_channel.with_open_bin usage_path In_channel.input_all
        |> String.split_on_char '\n'
        |> List.iter (fun line ->
+           let ints l = List.map int_of_string_opt l in
            match String.split_on_char ' ' (String.trim line) with
-           | [ ld; name; i; o ] when int_of_string_opt ld = Some d ->
-             (match int_of_string_opt i, int_of_string_opt o with
-              | Some i, Some o -> Hashtbl.replace usage name (i, o)
+           | ld :: name :: rest when int_of_string_opt ld = Some d ->
+             (match ints rest with
+              | [ Some i; Some o ] -> Hashtbl.replace usage name { nothing with i; o }
+              | [ Some i; Some o; Some r; Some w ] -> Hashtbl.replace usage name { i; o; r; w }
               | _ -> ())
            | _ -> ())
      with Sys_error _ -> ())
   end;
   d
 
-let used name = Option.value (Hashtbl.find_opt usage name) ~default:(0, 0)
+let used name = Option.value (Hashtbl.find_opt usage name) ~default:nothing
 
 (* the usage's keys: a profile's own callers' under its name, another
    machine's under "PROFILE@MACHINE" (mynos-3vfk.4); a profile's use is
@@ -216,11 +232,14 @@ let used name = Option.value (Hashtbl.find_opt usage name) ~default:(0, 0)
 let key p machine = if machine = "" then p.name else p.name ^ "@" ^ machine
 
 let used_all p =
-  Hashtbl.fold (fun k (i, o) (si, so) ->
-      if k = p.name || String.starts_with ~prefix:(p.name ^ "@") k then (si + i, so + o) else (si, so))
-    usage (0, 0)
+  Hashtbl.fold (fun k u sum ->
+      if k = p.name || String.starts_with ~prefix:(p.name ^ "@") k then plus sum u else sum)
+    usage nothing
 
-let cost_of p (i, o) = (float i *. p.price_in +. float o *. p.price_out) /. 1e6
+(* the tokens in include the cached ones, which have their own prices *)
+let cost_of p u =
+  (float (u.i - u.r - u.w) *. p.price_in +. float u.r *. p.price_cache_read
+   +. float u.w *. p.price_cache_write +. float u.o *. p.price_out) /. 1e6
 
 (* refused when a limit is reached: the profile's tokens or cost, or all
    the profiles' cost; an answer that starts below a limit may end above
@@ -235,12 +254,12 @@ let check_limits p ps total machine =
                                     LLM_%s_REMOTE_DAY_COST)" p.name p.remote_day_cost machine c
                       (String.uppercase_ascii p.name))
       end;
-      let i, o = used_all p in
+      let u = used_all p in
       let up = String.uppercase_ascii p.name in
-      if p.day_tokens > 0 && i + o >= p.day_tokens then
+      if p.day_tokens > 0 && u.i + u.o >= p.day_tokens then
         failwith (Printf.sprintf "profile %s: today's limit of %d tokens reached (%d used; \
-                                  LLM_%s_DAY_TOKENS)" p.name p.day_tokens (i + o) up);
-      let c = cost_of p (i, o) in
+                                  LLM_%s_DAY_TOKENS)" p.name p.day_tokens (u.i + u.o) up);
+      let c = cost_of p u in
       if p.day_cost > 0. && c >= p.day_cost then
         failwith (Printf.sprintf "profile %s: today's limit of %g reached (%g spent; \
                                   LLM_%s_DAY_COST)" p.name p.day_cost c up);
@@ -249,13 +268,12 @@ let check_limits p ps total machine =
         failwith (Printf.sprintf "today's limit of %g for all the profiles reached (%g spent; \
                                   LLM_DAY_COST)" total all))
 
-let count p machine (a : Llm.answer) =
+let count p machine u =
   Mutex.protect usage_lock (fun () ->
       let d = current () in
-      let i, o = used (key p machine) in
-      Hashtbl.replace usage (key p machine) (i + a.input_tokens, o + a.output_tokens);
-      let lines = Hashtbl.fold (fun name (i, o) acc ->
-          Printf.sprintf "%d %s %d %d\n" d name i o :: acc) usage [] in
+      Hashtbl.replace usage (key p machine) (plus (used (key p machine)) u);
+      let lines = Hashtbl.fold (fun name u acc ->
+          Printf.sprintf "%d %s %d %d %d %d\n" d name u.i u.o u.r u.w :: acc) usage [] in
       try Out_channel.with_open_bin usage_path (fun oc ->
           List.iter (output_string oc) (List.sort compare lines))
       with Sys_error _ -> ())
@@ -265,16 +283,16 @@ let usage_report () =
   Mutex.protect usage_lock (fun () ->
       let d = current () in
       let line (p : profile) =
-        let i, o = used_all p in
-        { Llm.u_profile = p.name; day = d; tokens_in = i; tokens_out = o;
-          spent = cost_of p (i, o); limit_tokens = p.day_tokens; limit_cost = p.day_cost } in
+        let u = used_all p in
+        { Llm.u_profile = p.name; day = d; tokens_in = u.i; tokens_out = u.o;
+          spent = cost_of p u; limit_tokens = p.day_tokens; limit_cost = p.day_cost } in
       let lines = List.map line ps in
       (* then each other machine's use of a profile: "PROFILE@MACHINE" *)
       let remote = List.concat_map (fun (p : profile) ->
-          Hashtbl.fold (fun k (i, o) acc ->
+          Hashtbl.fold (fun k u acc ->
               if String.starts_with ~prefix:(p.name ^ "@") k then
-                { Llm.u_profile = k; day = d; tokens_in = i; tokens_out = o;
-                  spent = cost_of p (i, o); limit_tokens = 0; limit_cost = p.remote_day_cost } :: acc
+                { Llm.u_profile = k; day = d; tokens_in = u.i; tokens_out = u.o;
+                  spent = cost_of p u; limit_tokens = 0; limit_cost = p.remote_day_cost } :: acc
               else acc) usage []
           |> List.sort compare) ps in
       let sum f = List.fold_left (fun acc (u : Llm.usage) -> acc + f u) 0 lines in
@@ -401,7 +419,7 @@ let post p ~headers ?(pictures = { list = [] }) body =
 
 (* --- Claude's Messages API --- *)
 
-let anthropic p (c : Llm.chat) : Llm.answer =
+let anthropic p (c : Llm.chat) : Llm.answer * used =
   let pictures = { list = [] } in
   let image (media, data) =
     Json.Object [ "type", String "image";
@@ -434,7 +452,13 @@ let anthropic p (c : Llm.chat) : Llm.answer =
   let max_tokens = if c.max_tokens > 0 then c.max_tokens else p.max_tokens in
   let body = Json.Object (List.concat [
       [ "model", Json.String p.model; "max_tokens", Number (float max_tokens) ];
-      (if c.system = "" then [] else [ "system", Json.String c.system ]);
+      (* the system prompt a block of its own, marked: the tools and it,
+         rendered first, are a prefix cached apart from the conversation,
+         shared by every conversation that has them (an agentd's tasks);
+         the mark at the end caches the rest (mynos-xz8z) *)
+      (if c.system = "" then []
+       else [ "system", Array [ Object [ "type", String "text"; "text", String c.system;
+                                         "cache_control", Object [ "type", String "ephemeral" ] ] ] ]);
       [ "messages", Array (List.map message c.messages) ];
       (if c.tools = [] then [] else [ "tools", Array (List.map tool c.tools) ]);
       (if p.effort = "" then []
@@ -466,16 +490,17 @@ let anthropic p (c : Llm.chat) : Llm.answer =
     | s -> Other s in
   let usage = field "usage" j in
   (* the whole prompt: the tokens read from the cache and written to it
-     are counted apart from input_tokens *)
-  { content; stop; model = str (field "model" j);
-    input_tokens = num (field "input_tokens" usage)
-                   + num (field "cache_creation_input_tokens" usage)
-                   + num (field "cache_read_input_tokens" usage);
-    output_tokens = num (field "output_tokens" usage) }
+     are counted apart from input_tokens, and priced apart *)
+  let r = num (field "cache_read_input_tokens" usage)
+  and w = num (field "cache_creation_input_tokens" usage) in
+  let a = { Llm.content; stop; model = str (field "model" j);
+            input_tokens = num (field "input_tokens" usage) + r + w;
+            output_tokens = num (field "output_tokens" usage) } in
+  (a, { i = a.input_tokens; o = a.output_tokens; r; w })
 
 (* --- the Chat Completions API (OpenAI, vLLM, Ollama...) --- *)
 
-let openai p (c : Llm.chat) : Llm.answer =
+let openai p (c : Llm.chat) : Llm.answer * used =
   let pictures = { list = [] } in
   let texts blocks =
     String.concat "" (List.filter_map (function Llm.Text s -> Some s | _ -> None) blocks) in
@@ -561,9 +586,13 @@ let openai p (c : Llm.chat) : Llm.answer =
     | "content_filter" -> Refusal
     | s -> if calls <> [] then Tool_use else Other s in
   let usage = field "usage" j in
-  { content = text @ calls; stop; model = str (field "model" j);
-    input_tokens = num (field "prompt_tokens" usage);
-    output_tokens = num (field "completion_tokens" usage) }
+  (* the cached tokens are part of prompt_tokens (OpenAI's, where the
+     server says them); none written apart *)
+  let a = { Llm.content = text @ calls; stop; model = str (field "model" j);
+            input_tokens = num (field "prompt_tokens" usage);
+            output_tokens = num (field "completion_tokens" usage) } in
+  (a, { i = a.input_tokens; o = a.output_tokens;
+        r = num (field "cached_tokens" (field "prompt_tokens_details" usage)); w = 0 })
 
 (* --- the service --- *)
 
@@ -606,15 +635,17 @@ let chat ?for_machine caller (c : Llm.chat) =
     failwith (Printf.sprintf "profile %s: its model does not call tools (LLM_%s_TOOLS)"
                 p.name (String.uppercase_ascii p.name));
   check_limits p ps total machine;
-  let a = if p.api = "anthropic" then anthropic p c else openai p c in
-  count p machine a;
-  a
+  let a, u = if p.api = "anthropic" then anthropic p c else openai p c in
+  count p machine u;
+  (a, { Llm.cache_read = u.r; cache_written = u.w; cost = cost_of p u })
 
 let handler = { Llm.handle = fun (type a) caller (r : a Llm.request) : a ->
     match r with
     | Llm.Profiles -> List.map (fun p -> (p.name, p.api, p.model)) (load ())
-    | Llm.Chat c -> chat caller c
-    | Llm.Chat_for (m, c) -> chat ~for_machine:m caller c
+    | Llm.Chat c -> fst (chat caller c)
+    | Llm.Chat_for (m, c) -> fst (chat ~for_machine:m caller c)
+    | Llm.Billed_chat c -> chat caller c
+    | Llm.Billed_chat_for (m, c) -> chat ~for_machine:m caller c
     | Llm.Models ->
       List.map (fun p ->
           { Llm.name = p.name; api = p.api; model = p.model; images = p.images;

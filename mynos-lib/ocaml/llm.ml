@@ -56,12 +56,20 @@ type answer = {
   output_tokens : int;
 }
 
+type bill = {
+  cache_read : int;
+  cache_written : int;
+  cost : float;
+}
+
 type _ request =
   | Profiles : (string * string * string) list request
   | Chat : chat -> answer request
   | Models : profile list request
   | Usage : usage list request
   | Chat_for : string * chat -> answer request
+  | Billed_chat : chat -> (answer * bill) request
+  | Billed_chat_for : string * chat -> (answer * bill) request
 
 let usage_codec =
   Wire.(conv
@@ -143,6 +151,14 @@ let answer_codec =
                    (field "model" string))
              (pair (field "input_tokens" int) (field "output_tokens" int))))
 
+let bill_codec =
+  Wire.(conv
+          (fun b -> (b.cache_read, b.cache_written, b.cost))
+          (fun (cache_read, cache_written, cost) -> { cache_read; cache_written; cost })
+          (triple (field "cache_read" int) (field "cache_written" int) (field "cost" float)))
+
+let billed_codec = Wire.(pair (field "answer" answer_codec) (field "bill" bill_codec))
+
 module Protocol = struct
   let id = "llm/1"
   let summary =
@@ -166,7 +182,15 @@ module Protocol = struct
       request 4 "chat_for"
         "A chat on another machine's behalf (agentd: a task that machine gave): counted \
          as that machine's use and held to its limit; from this machine's programs only."
-        Wire.(pair (field "machine" string) (field "chat" chat_codec)) answer_codec ]
+        Wire.(pair (field "machine" string) (field "chat" chat_codec)) answer_codec;
+      request 5 "billed_chat"
+        "A conversation with a model: its answer, and what it cost (of its tokens in, \
+         those read from the provider's cache and written to it; the cost from the \
+         profile's prices, the cached tokens' own included)."
+        chat_codec billed_codec;
+      request 6 "billed_chat_for"
+        "chat_for, billed as billed_chat."
+        Wire.(pair (field "machine" string) (field "chat" chat_codec)) billed_codec ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -178,6 +202,9 @@ module Protocol = struct
     | Models -> Wire.write w Wire.int 2
     | Usage -> Wire.write w Wire.int 3
     | Chat_for (m, c) -> Wire.write w Wire.int 4; Wire.write w Wire.(pair string chat_codec) (m, c)
+    | Billed_chat c -> Wire.write w Wire.int 5; Wire.write w chat_codec c
+    | Billed_chat_for (m, c) ->
+      Wire.write w Wire.int 6; Wire.write w Wire.(pair string chat_codec) (m, c)
 
   let read_request r =
     match Wire.read r Wire.int with
@@ -186,6 +213,8 @@ module Protocol = struct
     | 2 -> Request Models
     | 3 -> Request Usage
     | 4 -> let m, c = Wire.read r Wire.(pair string chat_codec) in Request (Chat_for (m, c))
+    | 5 -> Request (Billed_chat (Wire.read r chat_codec))
+    | 6 -> let m, c = Wire.read r Wire.(pair string chat_codec) in Request (Billed_chat_for (m, c))
     | n -> raise (Wire.Error (Printf.sprintf "llm: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -194,6 +223,8 @@ module Protocol = struct
     | Models -> Wire.list profile_codec
     | Usage -> Wire.list usage_codec
     | Chat_for _ -> answer_codec
+    | Billed_chat _ -> billed_codec
+    | Billed_chat_for _ -> billed_codec
 end
 
 module I = Ipc.Make (Protocol)
@@ -227,6 +258,22 @@ let image_type s =
 
 let cost (p : profile) (a : answer) =
   (float a.input_tokens *. p.price_in +. float a.output_tokens *. p.price_out) /. 1e6
+
+(* an llmd before Billed_chat (mynos-xz8z) does not know request 5:
+   Chat, and its cost from the profile's prices in and out *)
+let billed ?(machine = "") l c =
+  match call l (if machine = "" then Billed_chat c else Billed_chat_for (machine, c)) with
+  | r -> r
+  | exception Ipc.Remote_error (_, m) when String.starts_with ~prefix:"malformed request" m ->
+    let a = call l (if machine = "" then Chat c else Chat_for (machine, c)) in
+    let price = match call l Models with
+      | ps ->
+        (match List.find_opt (fun (p : profile) -> p.name = String.lowercase_ascii c.profile) ps, ps with
+         | Some p, _ -> cost p a
+         | None, d :: _ when c.profile = "" -> cost d a
+         | _ -> 0.)
+      | exception _ -> 0. in
+    (a, { cache_read = 0; cache_written = 0; cost = price })
 
 let ask ?(profile = "") ?(system = "") l q =
   text (call l (Chat { chat with profile; system; messages = [ user q ] }))

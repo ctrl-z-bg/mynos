@@ -199,7 +199,7 @@ let on_board () =
    on (peers, delegate, offers, accept_offer, results), carries TASK out;
    how it shares the work out is its own. One outcome: the whole task *)
 let by_model () =
-  let a = Agent.create ~record:false ~yes_to_all:true ~max_tokens:(!budget * 10)
+  let a = Agent.create ~services:[] ~record:false ~yes_to_all:true ~max_tokens:(!budget * 10)
       ~extra:(Agents.tools ()) () in
   let last = ref "" in
   let emit = function

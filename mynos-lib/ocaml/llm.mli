@@ -93,6 +93,17 @@ type answer = {
   output_tokens : int;
 }
 
+type bill = {
+  cache_read : int;     (** of the answer's [input_tokens], read from the
+                            provider's cache *)
+  cache_written : int;  (** and written to it *)
+  cost : float;         (** the answer's cost, from the profile's prices:
+                            in, out, and the cached tokens' own
+                            ([LLM_<NAME>_PRICE_CACHE_READ], [_WRITE]); 0. if
+                            not said *)
+}
+(** What an answer cost (mynos-xz8z). *)
+
 type _ request =
   | Profiles : (string * string * string) list request
       (** [(name, api, model)] of each profile, the default first *)
@@ -107,6 +118,12 @@ type _ request =
           its use ("PROFILE@MACHINE") and held to its limit
           (LLM_<NAME>_REMOTE_DAY_COST): agentd's, for a task that machine
           gave (mynos-hhmr.10). Refused from another machine. *)
+  | Billed_chat : chat -> (answer * bill) request
+      (** [Chat], and what it cost: the cached tokens counted and priced
+          apart (mynos-xz8z). A new request, so that [Chat]'s reply stays
+          what installed programs read: see {!billed}. *)
+  | Billed_chat_for : string * chat -> (answer * bill) request
+      (** [Chat_for], billed. *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
 
@@ -133,6 +150,11 @@ val image_type : string -> string option
 
 val cost : profile -> answer -> float
 (** What an answer cost, from the profile's prices (0. if not said). *)
+
+val billed : ?machine:string -> t -> chat -> answer * bill
+(** A chat and its bill: [Billed_chat], or [Billed_chat_for] on behalf of
+    [machine]. From an llmd older than these, [Chat] (or [Chat_for]) and
+    a bill without the cache, its cost from {!Models}' prices. *)
 
 val ask : ?profile:string -> ?system:string -> t -> string -> string
 (** One question, one answer's text. *)

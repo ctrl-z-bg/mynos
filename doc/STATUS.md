@@ -4226,6 +4226,24 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   1017 out: ~7000 a call for a one-word answer, the agent's fixed
   context (system prompt and every tool): mynos-xz8z. Results in
   doc/decisions/agents.md.
+- **2026-12-08** — The agent's context and the cache (mynos-xz8z;
+  branch `agents`): llmd counts and prices the tokens read from the
+  provider's cache and written to it apart (`LLM_<NAME>_PRICE_CACHE_READ`,
+  `_PRICE_CACHE_WRITE`; `llm.usage` keeps them; llm/1's new requests
+  `billed_chat`, `billed_chat_for` answer with the bill, `Llm.billed`
+  falls back to `chat` with an older llmd), and marks the system prompt
+  for the cache, so that tools and system prompt are a prefix every
+  conversation shares. The agent uses it (`Agent.cached`; `Agent.cost`
+  at the cached tokens' prices); agentd marks each task's reads and
+  writes, `trace measure` adds them up. `agent -C` and agentd's log say
+  what every model call carries: agentd's tasks no longer get the net
+  service's 17 tools (`AGENT_SERVICES`, none by default), 15395 to 7936
+  bytes. With Opus 5.5 the four ways' tokens halved (27811 to 14308 for
+  delegation) and most of the rest read from the cache (0.05 of the
+  price). The recorder knows llm/1's requests 2 to 6. Lane h: the cache
+  counted and priced from the fake model to trace measure, a task's
+  context under 10000 bytes. Suites (on main 6f433cdb): i386 334 ok,
+  x86_64 334 ok.
 - **2026-12-04** — Zeta forms for msxdsl's platformer kit (mynos-3rsx.51.7,
   the next port): the platformer's `run v accel a friction f skid s`
   (fire2 runs), its jump on the controls' `jump` button, the states

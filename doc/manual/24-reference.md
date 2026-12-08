@@ -746,7 +746,11 @@ conversation so far, telling `emit` what happens and asking `confirm`
 before any command, write, program or unsafe request (`All`: yes to the
 rest). Each task is recorded, with marks. `tokens` and `cost` tell what
 its model calls used since the session started (the cost from the
-profile's prices, 0. if they are not said).
+profile's prices, the cached tokens at their own, 0. if they are not
+said); `cached` how many of its tokens in were read from the
+provider's cache and written to it; `context` what each model call
+carries before the conversation, in bytes (the system prompt, each
+tool).
 
 **RETURN VALUE** — `run`: 0 when the model answered, 1 when it stopped
 (an error, a refusal, a cut answer, too many calls).

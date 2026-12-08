@@ -276,6 +276,23 @@ and a way for a program to know which model takes them.
   another. By default Claude's models see (all of them do), the others
   do not, and every model calls tools. `Llm.cost` turns an answer's
   tokens into a price.
+- **The cache, counted and priced apart** (mynos-xz8z, 2026-12-08):
+  Claude's API says, of a request's tokens in, those read from its
+  cache and those written to it, and prices them apart: a read is 0.05
+  of the price in on Opus 5.5 (0.1 on most models, 0.025 on Fable 5.2),
+  a write 1.25 (a 5-minute entry). llmd added them to `input_tokens`
+  priced as tokens in. Now each profile has `_PRICE_CACHE_READ` and
+  `_PRICE_CACHE_WRITE` (by default `_PRICE_IN`: the old count), llmd
+  keeps the day's reads and writes (`llm.usage`'s lines have two more
+  numbers) and prices its limits with them; requests 5 and 6,
+  `billed_chat` and `billed_chat_for`, answer with the bill (reads,
+  writes, cost), new requests rather than a wider `chat`, whose reply
+  installed programs read (`Llm.billed` falls back to `chat` with an
+  older llmd). `answer`'s `input_tokens` stays the whole prompt. The
+  system prompt is sent as a block marked for the cache too: tools and
+  system prompt, rendered first, are then a prefix of their own, shared
+  by every conversation that has them, where the one mark at the end
+  of the prompt made each conversation's entry its own.
 - **Refused, never dropped**: a picture for a profile that does not see,
   a type other than the four, tools for a model without them: the call's
   error says which line of the configuration decides. A model that

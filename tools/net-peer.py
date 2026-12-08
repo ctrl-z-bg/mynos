@@ -259,6 +259,13 @@ def anthropic(headers, req):
          "max_tokens: a positive integer")
     if "cache_control" in req:
         need(req["cache_control"] == {"type": "ephemeral"}, "cache_control")
+    if isinstance(req.get("system"), list):
+        # text blocks, the last one marked for the cache (llmd, mynos-xz8z)
+        need(all(b.get("type") == "text" and isinstance(b.get("text"), str)
+                 for b in req["system"]), "system: text blocks")
+        need(all(b.get("cache_control", {"type": "ephemeral"}) == {"type": "ephemeral"}
+                 for b in req["system"]), "system: cache_control")
+        req["system"] = "".join(b["text"] for b in req["system"])
     if "fallbacks" in req:
         need("server-side-fallback-2026-07-01" in headers.get("anthropic-beta", ""),
              "fallbacks needs its beta header")

@@ -119,6 +119,9 @@ type run = {
   state : string;            (** ["done"], ["stopped"], ["cancelled"], ["running"] *)
   tokens : int;
   cost : float;              (** from the profile's prices; 0. if not said *)
+  cache_read : int;          (** of its tokens in, read from the provider's cache *)
+  cache_written : int;       (** and written to it (0 in agentd's marks before
+                                 mynos-xz8z) *)
 }
 
 type load = {
@@ -129,6 +132,8 @@ type load = {
   busy : float;              (** ms with a task, at least *)
   model_calls : int;
   used_tokens : int;
+  read_cached : int;         (** of them, read from the cache, *)
+  written_cached : int;      (** and written to it *)
   spent : float;
   messages_out : int;        (** messages it sent to the others, *)
   bytes_out : int;           (** and their bytes *)

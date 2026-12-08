@@ -17,7 +17,9 @@
    coordinates (mynos-hhmr.15). Each answer
    takes SECONDS (a model thinking), and connections are served at once,
    each by a thread of its own: the time of a task is the model's, as it
-   is with a real one. 11 tokens in, 7 out, each time. *)
+   is with a real one. 11 tokens in, 7 out, each time, and 20 more in,
+   cached: written by a conversation's first call, read by the others
+   (as Claude's usage says them, apart from input_tokens). *)
 
 let port, delay =
   match Sys.argv with
@@ -93,7 +95,14 @@ let answer req =
   Json.Object [ "id", String "msg_1"; "type", String "message"; "role", String "assistant";
                 "model", field "model" req; "content", Array content;
                 "stop_reason", String stop;
-                "usage", Object [ "input_tokens", Number 11.; "output_tokens", Number 7. ] ]
+                "usage", Object [ "input_tokens", Number 11.; "output_tokens", Number 7.;
+                                  (* the prompt's start: written to the
+                                     cache by a conversation's first
+                                     call, read by the next ones *)
+                                  "cache_creation_input_tokens",
+                                  Number (if results = 0 then 20. else 0.);
+                                  "cache_read_input_tokens",
+                                  Number (if results = 0 then 0. else 20.) ] ]
 
 (* where [sub] begins in [s] *)
 let find s sub =

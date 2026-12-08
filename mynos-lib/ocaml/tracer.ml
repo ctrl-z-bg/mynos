@@ -184,7 +184,9 @@ let protocols = [
               "Connect_tls", [ S; I ], [ I ]; "Udp_bind", [ I ], [ I ];
               "Send_to", [ I; S; I; S ], [ I ]; "Recv_from", [ I; I ], [ S; I; S ];
               "Poll", [], [] |];
-  "llm/1", [| "Profiles", [], []; "Chat", [ S ], [] |];   (* Chat: its profile *)
+  (* Chat, Billed_chat: the profile; Chat_for, Billed_chat_for: the machine *)
+  "llm/1", [| "Profiles", [], []; "Chat", [ S ], []; "Models", [], []; "Usage", [], [];
+              "Chat_for", [ S ], []; "Billed_chat", [ S ], []; "Billed_chat_for", [ S ], [] |];
   "fs/1", [| "Open", [ S; I ], [ I ]; "Close", [ I ], []; "Read", [ I; I ], [ S ];
              "Write", [ I; S ], [ I ]; "Seek", [ I; I; I ], [ I ]; "List", [ S ], [];
              "Remove", [ S ], []; "Mkdir", [ S ], []; "Rmdir", [ S ], [];
