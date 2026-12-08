@@ -4813,3 +4813,29 @@ services' question (caller/1), asked from another thread.
 **Lesson.** A wait in the thread that reads a stream cannot wait for
 something on that same stream. When a "slow" explanation fits, check
 whether the thing waited for could arrive at all.
+
+## 2026-12-08 — A real model's first measure: the context costs, not the messages
+
+**Symptom.** Measured with the fake model, the ways of giving out a
+task differed by their messages between machines (16 to 38) and their
+time. With the owner's real model (Opus 5.5) on one machine, four
+parts "name a prime number greater than N" cost 27811 tokens in for
+four one-word answers.
+
+**Diagnosis.** One model call per part, ~7000 tokens in each. The
+agent's system prompt is about a thousand tokens (sh, files, OCaml,
+windows, terminals); the rest is the tools' schemas: the agent's own,
+the net service's requests, the packages', `Agents.tools` and
+`Board.tools`, all given to every task agentd runs.
+
+**Cause.** `Agent.create` gives every agent the whole context a person's
+agent needs. A delegated part, often a small question, carries it too.
+And llmd adds cache reads and writes to the tokens in, so the cached
+part of that context (a tenth of the price when read) counts in full.
+
+**Fix.** None yet: mynos-xz8z (a part's short prompt and only the tools
+it needs; cached tokens counted apart; measured again with prices).
+
+**Lesson.** A fake model measures the protocol; only a real one shows
+where the cost is. Here the messages between machines (hundreds of
+bytes) are nothing beside the context each model call carries.

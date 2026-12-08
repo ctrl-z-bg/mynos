@@ -4196,6 +4196,14 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   sum), not at the whole time under 12 s, which the full suite's load
   stretched to 13.4 s on i386. Suites: i386 286 ok and that check
   (before its change), x86_64 292 ok and the sound check (mynos-m1kl).
+- **2026-12-08** — The agents with a real model, first measure (the
+  owner's llm.env, Opus 5.5; one machine on QEMU's user network, the key
+  only on a disk deleted afterwards): agentbench's four ways, four parts
+  each, every answer right; the model, coordinating, handed the four
+  parts on in one answer and they ran at once (7.8 s). 138302 tokens in,
+  1017 out: ~7000 a call for a one-word answer, the agent's fixed
+  context (system prompt and every tool): mynos-xz8z. Results in
+  doc/decisions/agents.md.
 - **2026-12-04** — Zeta forms for msxdsl's platformer kit (mynos-3rsx.51.7,
   the next port): the platformer's `run v accel a friction f skid s`
   (fire2 runs), its jump on the controls' `jump` button, the states

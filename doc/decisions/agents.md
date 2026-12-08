@@ -302,9 +302,34 @@ machine by name. Agents talking to agents is one more typed service.
   coordinating costs its own calls (three, 6 s of the 10.4). The
   board's balance still depends on the distance to it: its own machine
   sees a new task first, and in some runs took three of four.
-- Measures still to take: with a real model (quality, and how a model
-  chooses among the ways), more than two machines, a machine that
-  falls whole.
+- **A real model, first measure** (2026-12-08, the owner's llm.env,
+  profile claude: Opus 5.5): one machine on QEMU's user network (lane
+  h's segment has no way out), agentbench's four ways, four parts
+  "name a prime number greater than N" (10, 20, 30, 40), 20000 tokens
+  each:
+
+  | Way | Time | Model calls | Tokens |
+  |---|---|---|---|
+  | delegation | 5.7 s (one part 5.6 s) | 4 | 27811 |
+  | contract net | 1.9 s | 4 | 27845 |
+  | board | 9.3 s | 4 | 30199 |
+  | the model coordinates | 7.8 s | 7 | 30140 |
+
+  Every answer right. Opus split the task itself, the four `delegate`s
+  in one answer with `wait: no`, then `results`: the parts ran at once
+  (busy 1.6 s of 4.3 s of tasks). In all 138302 tokens in, 1017 out:
+  about **7000 tokens in a call, for a one-word answer**, nearly all the
+  agent's fixed context (its system prompt, and every tool: its own,
+  the net service's, the packages', `Agents.tools`, `Board.tools`).
+  With a real model that context, not the ways' messages, is the cost:
+  mynos-xz8z (a part gets a short prompt and only the tools it needs;
+  llmd counts cached tokens apart, since it adds cache reads, a tenth
+  of the price, to the tokens in). On one machine the board runs the
+  parts one after another (a worker waits a second for each task it
+  runs). llmd said 0 spent: the profile has no prices yet.
+- Measures still to take: a model's quality on real tasks, and how it
+  chooses among the ways; more than two machines; a machine that falls
+  whole.
 - Services written by agents, in a sandbox (the services a process may
   reach, its files, its memory and processor time), approved by a
   person, ending with their task (sgcd's lifecycle, mynos-p44u).
