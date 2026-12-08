@@ -4,7 +4,7 @@
 # OUTDIR/native/NAME-VERSION-ARCH-HASH.tar.gz (HASH: the first 12
 # hexadecimal digits of the archive's BLAKE2b-256), then the index of this
 # tree's native generation (tools/pkg-generation.sh: OUTDIR/index-1.0.json
-# for 1.0, index-1.1.json for 1.1; format 2): OUTDIR/index.json's packages
+# for 1.0, index-2.0.json for 2.0; format 2): OUTDIR/index.json's packages
 # (tools/pkg-build.sh, format 1, which MyNOS 1.0's pkg reads and which
 # stays as it is), and these.
 #
@@ -35,7 +35,7 @@
 # runs when it is installed and removed (doc/decisions/package-services.md);
 # DEPENDS; DOC, its documentation (kept as README.md); MIN_MYNOS, the
 # oldest MyNOS it runs on, if it needs one newer than the first of its
-# generation (1.1.2: pkg refuses it on an older one); GENERATION, for
+# generation (2.0.2: pkg refuses it on an older one); GENERATION, for
 # pkg's tests only, a generation that is not this tree's;
 # SOURCE, where its sources are (text, kept as SOURCES.txt: what the
 # licence asks of a binary).

@@ -3,7 +3,7 @@
 - **Issues:** mynos-85zk.9; builds on mynos-fazw (package-services.md)
 - **Date:** 2026-12-08
 - **Status:** the outline agreed with the owner on 2026-12-07
-  (mynos-85zk.9); built on 2026-12-08, at the owner's word, for MyNOS 1.1.0,
+  (mynos-85zk.9); built on 2026-12-08, at the owner's word, for MyNOS 2.0.0,
   before jsd-v8 is ready: jsd-v8 can then come out as a package alone. jsd
   stays included in MyNOS (the owner, 2026-12-08).
 - **Before jsd-v8 is published** (the owner, 2026-12-08): no crash of it at

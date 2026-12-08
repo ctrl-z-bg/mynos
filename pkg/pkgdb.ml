@@ -63,9 +63,9 @@ let size_text n =
    programs built before (then every native package is built again), in
    the same commit; not at each release. The tools that build and publish
    the packages read this line (tools/pkg-generation.sh): keep its form. *)
-let generation = "1.1"
+let generation = "2.0"
 
-(* the index of its packages: index-1.0.json, index-1.1.json *)
+(* the index of its packages: index-1.0.json, index-2.0.json *)
 let index_name = "index-" ^ generation ^ ".json"
 
 (* a version's numbers, to compare: "1.0.1+977-next-f0de406a" (977 commits
@@ -84,7 +84,7 @@ let version_numbers v =
   | _ -> []
 
 (* whether this MyNOS is [v] or later: by its version, or by its
-   generation (a build of 1.1 before its tag calls itself 1.0.2+N) *)
+   generation (a build of 2.0 before its tag calls itself 1.0.2+N) *)
 let at_least v =
   let have = max (version_numbers (Mynos.version ())) (version_numbers generation) in
   match version_numbers v with [] -> false | want -> compare want have <= 0

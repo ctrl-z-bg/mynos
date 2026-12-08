@@ -14,7 +14,7 @@
 # index and in the release). They are of one native generation, which
 # their entries say, and each generation has an index and a release of its
 # own (tools/pkg-generation.sh): 1.0's are index-1.0.json and "native",
-# 1.1's index-1.1.json and "native-1.1". index-2.json is a copy of
+# 2.0's index-2.0.json and "native-2.0". index-2.json is a copy of
 # index-1.0.json, for the systems built between 1.0.1 and 1.0.2, whose pkgs
 # ask for that name: once none is left, the copy can go. Publishing a generation's packages
 # leaves the others' as they are: a MyNOS 1.0 goes on finding those that
