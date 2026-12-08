@@ -122,13 +122,19 @@ struct Context {
   char dom[64];
   int dom_svc;
   int audio, mse;
+  /* a realm a script made (__realm): that script's context, until its owner
+     speaks to this one for the first time. The owner is told its number by
+     the script, once the realm is ready: a page closed meanwhile never tells
+     it, and nobody would free it, nor the page's whole runtime with it
+     (mynos-lqqb): it goes with its maker */
+  int maker;
   /* promises rejected with no handler yet */
   std::vector<std::pair<v8::Global<v8::Promise>, v8::Global<Value>>> unhandled;
   /* its module map: each module once, by its URL */
   std::vector<std::pair<std::string, v8::Global<v8::Module>>> modules;
   void reset() {
     used = id = owner = 0; rs = nullptr; cx.Reset(); out.clear(); dom[0] = 0; dom_svc = -1;
-    audio = mse = 0;
+    audio = mse = maker = 0;
     for (auto & u : unhandled) { u.first.Reset(); u.second.Reset(); }
     unhandled.clear();
     for (auto & m : modules) m.second.Reset();
@@ -1222,6 +1228,7 @@ static void new_realm(const v8::FunctionCallbackInfo<Value> & a)
   if (parent == parent->rs->gone) { throw_error(iso, "jsd: a context that is gone"); return; }
   int i = new_context(parent->owner, parent->dom, (unsigned int)strlen(parent->dom), parent);
   if (i < 0) { throw_error(iso, "jsd: no more contexts"); return; }
+  ctxs[i].maker = current(iso)->id;
   a.GetReturnValue().Set(ctxs[i].cx.Get(iso)->Global());
 }
 
@@ -1384,6 +1391,7 @@ static void audio_forget(int id, const char * protocol)
 static void free_context(Context * c)
 {
   Runtime * rs = c->rs;
+  int id = c->id;
   if (rs->running == c) rs->running = NULL;
   if (c->dom[0]) dom_release(c->dom_svc);
   if (c->audio) audio_forget(c->id, "webaudio/1");
@@ -1396,6 +1404,8 @@ static void free_context(Context * c)
   }
   if (--rs->users == 0) free_runtime(rs);
   c->reset();
+  for (int k = 0; k < MAXCTX; k++)
+    if (ctxs[k].used && ctxs[k].maker == id) free_context(&ctxs[k]);
 }
 
 static Context * owned(int ch, int id, int caller)
@@ -1403,6 +1413,7 @@ static Context * owned(int ch, int id, int caller)
   for (int i = 0; i < MAXCTX; i++)
     if (ctxs[i].used && ctxs[i].id == id) {
       if (ctxs[i].owner != caller) { reply_error(ch, "not your context"); return NULL; }
+      ctxs[i].maker = 0;
       return &ctxs[i];
     }
   reply_error(ch, "no such context");

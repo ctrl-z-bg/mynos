@@ -86,6 +86,12 @@ struct context {
      be notified rejected promises"): told after the run's jobs */
   JSValue unhandled[32][2];              /* the promise, the reason */
   int n_unhandled;
+  /* a realm a script made (__realm): that script's context, until its owner
+     speaks to this one for the first time. The owner is told its number by
+     the script, once the realm is ready: a page closed meanwhile never tells
+     it, and nobody would free it, nor the page's whole runtime with it
+     (mynos-lqqb): it goes with its maker */
+  int maker;
 };
 
 static struct context ctxs[MAXCTX];
@@ -1261,6 +1267,7 @@ static void audio_forget(int id, const char * protocol)
 static void free_context(struct context * c)
 {
   struct rtstate * rs = c->rs;
+  int id = c->id, k;
   { int i; for (i = 0; i < c->n_unhandled; i++) { JS_FreeValue(c->cx, c->unhandled[i][0]); JS_FreeValue(c->cx, c->unhandled[i][1]); } }
   c->n_unhandled = 0;
   if (rs->running == c) rs->running = NULL;
@@ -1278,6 +1285,8 @@ static void free_context(struct context * c)
   }
   free(c->out);
   memset(c, 0, sizeof *c);
+  for (k = 0; k < MAXCTX; k++)
+    if (ctxs[k].used && ctxs[k].maker == id) free_context(&ctxs[k]);
 }
 
 /* __realmGlobal(id): the global object of context [id], if it is a realm
@@ -1321,6 +1330,7 @@ static JSValue new_realm(JSContext * cx, JSValueConst this, int argc, JSValueCon
   if (parent == parent->rs->gone) return JS_ThrowInternalError(cx, "jsd: a context that is gone");
   i = new_context(parent->owner, parent->dom, (unsigned int)strlen(parent->dom), parent);
   if (i < 0) return JS_ThrowInternalError(cx, "jsd: no more contexts");
+  ctxs[i].maker = parent->id;
   g = JS_GetGlobalObject(ctxs[i].cx);
   set_private(ctxs[i].cx, ctxs[i].rs, g, "__ctxId", JS_NewInt32(ctxs[i].cx, ctxs[i].id));
   return g;
@@ -1332,6 +1342,7 @@ static struct context * owned(int ch, int id, int caller)
   for (i = 0; i < MAXCTX; i++)
     if (ctxs[i].used && ctxs[i].id == id) {
       if (ctxs[i].owner != caller) { reply_error(ch, "not your context"); return NULL; }
+      ctxs[i].maker = 0;
       return &ctxs[i];
     }
   reply_error(ch, "no such context");
