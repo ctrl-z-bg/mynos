@@ -2915,17 +2915,41 @@ let source = {js|
     return h;
   }
 
-  // DOMException (WebIDL), if the engine has none
+  // DOMException (WebIDL, 2.8.1 and 4.3), if the engine has none (V8;
+  // QuickJS-ng has its own): an Error object whose name, message and code
+  // are its prototype's getters, the legacy codes as constants
   if (typeof g.DOMException !== "function") {
-    const codes = { IndexSizeError: 1, NotFoundError: 8, NotSupportedError: 9, InvalidStateError: 11,
-                    SyntaxError: 12, NetworkError: 19, AbortError: 20, TimeoutError: 23, DataCloneError: 25 };
-    g.DOMException = class DOMException extends Error {
-      constructor(message, name) {
-        super(message === undefined ? "" : String(message));
-        this.name = name === undefined ? "Error" : String(name);
-        this.code = codes[this.name] || 0;
+    const legacy = [["INDEX_SIZE_ERR", "IndexSizeError"], ["DOMSTRING_SIZE_ERR"], ["HIERARCHY_REQUEST_ERR", "HierarchyRequestError"],
+      ["WRONG_DOCUMENT_ERR", "WrongDocumentError"], ["INVALID_CHARACTER_ERR", "InvalidCharacterError"], ["NO_DATA_ALLOWED_ERR"],
+      ["NO_MODIFICATION_ALLOWED_ERR", "NoModificationAllowedError"], ["NOT_FOUND_ERR", "NotFoundError"],
+      ["NOT_SUPPORTED_ERR", "NotSupportedError"], ["INUSE_ATTRIBUTE_ERR", "InUseAttributeError"],
+      ["INVALID_STATE_ERR", "InvalidStateError"], ["SYNTAX_ERR", "SyntaxError"], ["INVALID_MODIFICATION_ERR", "InvalidModificationError"],
+      ["NAMESPACE_ERR", "NamespaceError"], ["INVALID_ACCESS_ERR", "InvalidAccessError"], ["VALIDATION_ERR"],
+      ["TYPE_MISMATCH_ERR", "TypeMismatchError"], ["SECURITY_ERR", "SecurityError"], ["NETWORK_ERR", "NetworkError"],
+      ["ABORT_ERR", "AbortError"], ["URL_MISMATCH_ERR", "URLMismatchError"], ["QUOTA_EXCEEDED_ERR", "QuotaExceededError"],
+      ["TIMEOUT_ERR", "TimeoutError"], ["INVALID_NODE_TYPE_ERR", "InvalidNodeTypeError"], ["DATA_CLONE_ERR", "DataCloneError"]];
+    const codes = new Map(), $xName = privateName("__xName"), $xMessage = privateName("__xMessage");
+    legacy.forEach(([, name], i) => { if (name) codes.set(name, i + 1); });
+    const field = (o, k, v) => Object.defineProperty(o, k, { value: v, configurable: true });
+    const EngineError = Error, capture = Error.captureStackTrace;
+    class DOMException {
+      constructor(message = "", name = "Error") {
+        message = `${message}`; name = `${name}`;
+        const e = Reflect.construct(EngineError, [], new.target);
+        field(e, $xName, name); field(e, $xMessage, message);
+        // (its stack again: its first line has the name and the message)
+        if (capture) capture(e, new.target);
+        return e;
       }
-    };
+      get name() { return this[$xName] === undefined ? "Error" : this[$xName]; }
+      get message() { return this[$xMessage] === undefined ? "" : this[$xMessage]; }
+      get code() { return codes.get(this[$xName]) || 0; }
+    }
+    Object.setPrototypeOf(DOMException.prototype, Error.prototype);
+    for (const k of ["name", "message", "code"]) Object.defineProperty(DOMException.prototype, k, { enumerable: true });
+    Object.defineProperty(DOMException.prototype, Symbol.toStringTag, { value: "DOMException", configurable: true });
+    legacy.forEach(([k], i) => { for (const o of [DOMException, DOMException.prototype]) Object.defineProperty(o, k, { value: i + 1, enumerable: true }); });
+    Object.defineProperty(g, "DOMException", { value: DOMException, writable: true, configurable: true, enumerable: false });
   }
   // QuotaExceededError (WebIDL): a DOMException of that name, with the
   // quota and the amount requested, if known (null: not given; either

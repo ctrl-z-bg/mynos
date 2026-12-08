@@ -2580,6 +2580,10 @@ const within = (p, ms) => Promise.race([p, new Promise((r, j) => setTimeout(() =
   await test("tree", () => p.textContent === "one two" && p.lastChild.localName === "b" && p.matches(".a.b") && p.children.length === 1);
   await test("style", () => { p.style.color = "red"; p.style.width = "50px"; return p.getAttribute("style") === "color: red; width: 50px;" && p.offsetWidth === 50; });
   await test("unicode", () => "caffè".replace(/\p{L}+/u, "x") === "x" && new Intl.NumberFormat("en").format(1234.5) === "1,234.5");
+  await test("DOMException", () => { let e; try { document.createElement("1"); } catch (x) { e = x; } const f = new DOMException("m", "AbortError");
+    return e instanceof DOMException && e instanceof Error && e.name === "InvalidCharacterError" && e.code === 5 && f.code === DOMException.ABORT_ERR && !Object.hasOwn(f, "name") && String(f) === "AbortError: m" && /\d/.test(f.stack)
+      && Object.prototype.toString.call(f) === "[object DOMException]" && new QuotaExceededError("q").code === 22; });
+  await test("half characters", () => { const t = document.createTextNode("a\uD83Cb"), q = document.createElement("i"); q.setAttribute("x", "\uDF20é🌠"); q.append(t); return t.data === "a\uD83Cb" && t.data.length === 3 && q.getAttribute("x") === "\uDF20é🌠" && q.textContent.charCodeAt(1) === 0xD83C; });
   // (each of Intl's that is there works: V8 without its data crashed)
   await test("segments", () => [...new Intl.Segmenter("en", { granularity: "grapheme" }).segment("a🇺🇦é")].length === 3
     && [...new Intl.Segmenter("en", { granularity: "word" }).segment("two words")].filter(x => x.isWordLike).length === 2 && [...new Intl.Segmenter("en", { granularity: "sentence" }).segment("One. Two.")].length === 2);

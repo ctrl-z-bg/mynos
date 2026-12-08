@@ -148,10 +148,44 @@ static Context * of(Local<v8::Context> cx)
 }
 static Context * current(v8::Isolate * iso) { return of(iso->GetCurrentContext()); }
 
+/* UTF-8 with lone surrogates (half a character: a page's strings may have
+   them, and QuickJS's jsd passes them so): 3 bytes, 0xED then 0xA0 or more,
+   which V8's reader takes for errors */
+static bool has_surrogates(const char * s, size_t n)
+{
+  const char * e = s + n;
+  while (s < e && (s = (const char *)memchr(s, 0xED, e - s)) != NULL) {
+    if (e - s >= 3 && (unsigned char)s[1] >= 0xA0 && (unsigned char)s[1] <= 0xBF) return true;
+    s++;
+  }
+  return false;
+}
+static Local<v8::String> str_surrogates(v8::Isolate * iso, const char * p, size_t n)
+{
+  const unsigned char * s = (const unsigned char *)p;
+  std::vector<uint16_t> u;
+  Local<v8::String> r;
+  u.reserve(n);
+  for (size_t i = 0; i < n; ) {
+    unsigned int c = s[i], k = c < 0x80 ? 0 : c >= 0xC2 && c < 0xE0 ? 1 : c >= 0xE0 && c < 0xF0 ? 2 : c >= 0xF0 && c < 0xF5 ? 3 : 9, j;
+    if (k == 9) { u.push_back(0xFFFD); i++; continue; }
+    if (k) c &= 0x3F >> k;
+    for (j = 1; j <= k && i + j < n && (s[i + j] & 0xC0) == 0x80; j++) c = c << 6 | (s[i + j] & 0x3F);
+    if (j <= k) { u.push_back(0xFFFD); i += j; continue; }
+    i += k + 1;
+    if (c >= 0x110000 || (k == 2 && c < 0x800) || (k == 3 && c < 0x10000)) u.push_back(0xFFFD);
+    else if (c >= 0x10000) { u.push_back((uint16_t)(0xD7C0 + (c >> 10))); u.push_back((uint16_t)(0xDC00 + (c & 0x3FF))); }
+    else u.push_back((uint16_t)c);
+  }
+  return v8::String::NewFromTwoByte(iso, u.data(), v8::NewStringType::kNormal, (int)u.size()).ToLocal(&r) ? r : v8::String::Empty(iso);
+}
+
 /* a JavaScript string from bytes (UTF-8) */
 static Local<v8::String> str(v8::Isolate * iso, const char * s, int n = -1)
 {
   Local<v8::String> r;
+  size_t len = n < 0 ? strlen(s) : (size_t)n;
+  if (has_surrogates(s, len)) return str_surrogates(iso, s, len);
   if (!v8::String::NewFromUtf8(iso, s, v8::NewStringType::kNormal, n).ToLocal(&r))
     r = v8::String::Empty(iso);
   return r;
@@ -160,7 +194,7 @@ static Local<v8::String> str(v8::Isolate * iso, const char * s, int n = -1)
 /* a value's text (UTF-8), as String(v) */
 static std::string text(v8::Isolate * iso, Local<Value> v)
 {
-  v8::String::Utf8Value u(iso, v);
+  v8::String::Utf8Value u(iso, v, v8::String::NO_OPTIONS);     /* (lone surrogates kept) */
   return *u ? std::string(*u, u.length()) : std::string("?");
 }
 
