@@ -4183,6 +4183,19 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   machine's agent coordinates), `@FILE`; the fake model in MyNOS takes
   steps (" ;; ") and several calls in one answer (" && "). Lane h: 11
   ipcagents checks. Suites: i386 286 ok, x86_64 292 ok.
+- **2026-12-08** — A new link's first request no longer refused
+  (mynos-yk1a, nettools 1.8; branch `agents`): ipcd's reader waited in
+  its own thread for the importer's key proof, which came behind the
+  request on the same link, so a request to a service exported to some
+  machines only, sent first on a new link, was refused after 3 s, and
+  the link stood still. The reader now holds such a request and the
+  frames after it until the proof holds, fails or is 5 s late. New check
+  in lane h (ipcproof: one call to B's board on A's new link): failed
+  before the fix, passes with it. The check that a model's parts ran at
+  once now looks at their overlap (busy for under 3/4 of the tasks'
+  sum), not at the whole time under 12 s, which the full suite's load
+  stretched to 13.4 s on i386. Suites: i386 286 ok and that check
+  (before its change), x86_64 292 ok and the sound check (mynos-m1kl).
 - **2026-12-04** — Zeta forms for msxdsl's platformer kit (mynos-3rsx.51.7,
   the next port): the platformer's `run v accel a friction f skid s`
   (fire2 runs), its jump on the controls' `jump` button, the states

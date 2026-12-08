@@ -4777,3 +4777,39 @@ can (`A && B`): 10.4 s, the parts at once.
 **Lesson.** A load is only as useful as the point of view it is
 measured from. A peer's count that includes your own pending requests
 tells you about your own timing, not about the peer.
+
+## 2026-12-08 — A new link's first request refused: the reader waited for what it held back
+
+**Symptom.** In lane h (mynos-hhmr.14) A's agentd, the first time it
+called B's board through a new link, got `not_allowed: board is not
+exported to this machine`; the call 2 s later passed. B exports the
+board to A only.
+
+**Diagnosis.** I first thought the importer's key proof was slow: an
+Ed25519 signature in bytecode, in QEMU, longer than the 3 s ipcd's
+`proven` waits for it. Reading the code again: ipcd handles a link's
+frames in one thread, the link's reader, and the check that waited
+for the proof ran in that thread. A new check in lane h, one call to
+B's board right after `ipc import b board` (the link opens at a
+program's first call), failed every time: `board: not_allowed`.
+
+**Cause.** The importer sends its proof when it gets the challenge, but
+a program's open and first request, already on their way, go on the
+link before it. The exporter's reader, waiting in `proven` for the
+proof, could not read the proof, which was behind the request in the
+same stream. So the wait could never succeed: it ran out after 3 s and
+the request was refused; the proof was read just after. Meanwhile the
+whole link stood still. The speed of the signature had nothing to do
+with it.
+
+**Fix.** The reader never waits (nettools 1.8). A request that needs
+the proof (a service exported to some machines only, its channel not
+yet open) is held, and so is every frame after it, in order, until the
+proof settles: it holds, it fails, or 5 s after the challenge it has
+not come (a thread then settles it). Then the held frames are handled
+as if they had just come. `proven` still waits, but only for the
+services' question (caller/1), asked from another thread.
+
+**Lesson.** A wait in the thread that reads a stream cannot wait for
+something on that same stream. When a "slow" explanation fits, check
+whether the thing waited for could arrive at all.

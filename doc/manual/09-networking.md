@@ -473,7 +473,8 @@ approvals to the machine `pc` only; another gets `not_allowed`. Each
 machine proves its key to the other's `ipcd` when it connects, so the
 services there know who calls: the machine, and the program on it (a
 service sees it in `Ipc.caller`; `llmd` counts each machine's use and can
-limit it, `LLM_<NAME>_REMOTE_DAY_COST`; `approvalsd` names it).
+limit it, `LLM_<NAME>_REMOTE_DAY_COST`; `approvalsd` names it). A
+request that comes before the proof waits for it, 5 seconds at most.
 
 **Finding it, and trusting it.** On the other machine, start `ipcd` and
 look:
