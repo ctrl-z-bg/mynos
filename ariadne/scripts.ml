@@ -1003,9 +1003,11 @@ let relaid s =
 
 (* the window scrolled: the scripts' observers and scroll events *)
 let scrolled_to s (x, y) =
-  if not s.shown then (s.shown <- true; s.scroll <- (x, y); s.scroll_moved <- false)
+  (* (the first time it is told is no scroll, but for a script's own,
+     made while the page loaded) *)
+  if not s.shown && not s.scroll_moved then (s.shown <- true; s.scroll <- (x, y))
   else if s.scroll <> (x, y) || s.scroll_moved then begin
-    s.scroll <- (x, y); s.scroll_moved <- false;
+    s.shown <- true; s.scroll <- (x, y); s.scroll_moved <- false;
     let t0 = Unix.gettimeofday () in
     ignore (eval s ~name:"scroll" ~entry:"__scrolled" "[]");
     refresh_pending s;

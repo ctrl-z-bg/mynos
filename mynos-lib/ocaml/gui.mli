@@ -83,9 +83,11 @@ val scroll : ?colour:int -> ui -> int -> int -> int -> int -> int -> (int -> int
 
 val scroll_to_end : ui -> int -> unit
 
-val scroll_to : ui -> int -> int -> unit
+val scroll_to : ?content:int -> ui -> int -> int -> unit
 (** [scroll_to ui id offset]: the box [id] scrolled so that its content's
-    pixel [offset] is at its top, at the next frame (a line found). *)
+    pixel [offset] is at its top, at the next frame (a line found).
+    [content]: the height of what it will show, if other than the last it
+    drew, which limits the place else. *)
 (** The box [id], scrolled to its end at the next frame (a log, a
     conversation). *)
 

@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>The wheel over a snapping column in a page that keeps changing</title>
+<!-- no testharness test: the wheel turned by a person, or by drive.py, half
+     a second apart; slides taller than the column: a turn goes down one, the
+     next to the following; two turns a slide: "at" is as written at the end
+     (YouTube's Shorts in a small window, a turn lost at times) -->
+<style>
+body { margin: 8px; font: 14px/18px sans-serif }
+#c { width: 300px; height: 300px; overflow-y: scroll; scroll-snap-type: y mandatory; border: 1px solid }
+#c div { height: 350px; margin-bottom: 10px; scroll-snap-align: start; scroll-snap-stop: always; background: linear-gradient(white, silver) }
+#many { height: 100px; overflow: hidden; font-size: 8px; line-height: 9px }
+</style>
+<div id=c></div><p id=out>-</p><div id=many></div>
+<script>
+for (let i = 0; i < 60; i++) { const d = document.createElement("div"); d.textContent = "slide " + i; c.append(d); }
+for (let i = 0; i < 1500; i++) { const s = document.createElement("span"); s.textContent = i + " "; many.append(s); }
+let turns = 0, k = 0;
+document.addEventListener("wheel", (e) => { turns += e.deltaY / 100; });
+// (what the window's background layouts are made for: the page, all the time)
+setInterval(() => { for (let i = 0; i < 1500; i += 7) many.children[i].style.paddingLeft = (k % 3) + "px"; k++; }, 15);
+setInterval(() => { out.textContent = "turns down " + turns + ", at " + c.scrollTop + " (an even number: " + turns / 2 * 360 + ")"; }, 100);
+</script>

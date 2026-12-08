@@ -1285,8 +1285,11 @@ let rec layout_at ?(snapping = true) l ~width ~height =
     (* (the scripts' copy is of the one before: an animation's step changes
        no version they would see) *)
     Option.iter (fun s -> s.Scripts.laid <- None; s.Scripts.laid_scrolled <- None) l.session;
-    (* (a scroll container that snaps, moved by it: laid out there, once) *)
-    if snapping && p.scrollers <> [] && resnap l p then begin
+    (* (a scroll container that snaps, moved by it: laid out there, once;
+       not by a layout the window dropped meanwhile, a container scrolled:
+       it has the place before, and would take it back there, the turn of
+       the wheel lost; the next one's) *)
+    if snapping && l.inval = inval0 && p.scrollers <> [] && resnap l p then begin
       l.laid <- None;
       layout_at ~snapping:false l ~width ~height
     end else p
@@ -3798,15 +3801,15 @@ let window first =
          let s = match snd (Url.strip_fragment st.address) with
            | Some f when s = 0 -> (match List.assoc_opt f page.anchors with Some y -> y | None -> s)
            | _ -> s in
-         Gui.scroll_to ui 2 s; st.want_scroll <- None
+         Gui.scroll_to ~content:page.height ui 2 s; st.want_scroll <- None
        | None -> ());
       (* a script's scroll (its window knows it already: Scripts' scroll):
          drawn there from this frame on (one past the page as last laid
-         out: once the layout being made is) *)
+         out: once it is laid out as it is now) *)
       (match st.shown.session with
        | Some ({ Scripts.want_scroll = Some (_, y); _ } as s) when locked ->
          let most = max 0 (page.height - box_h) in
-         if y <= most || st.shown.laid <> None then (s.want_scroll <- None; Gui.scroll_to ui 2 (min y most))
+         if y <= most || (st.shown.laid <> None && st.shown.last_version = tree_version st.shown) then (s.want_scroll <- None; Gui.scroll_to ~content:page.height ui 2 (min y most))
        | _ -> ());
       (* (its fixed boxes where the viewport, as scrolled, shows them) *)
       let page = Layout.scrolled page ~sx:st.hscroll ~sy:!offset in
