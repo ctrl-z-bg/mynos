@@ -63,7 +63,7 @@ FILES = ../init/init.byte ../init/shutdown.byte ../init/reboot init.rc ocamlrun 
 	$(wildcard ../third_party/liberation-fonts/*.ttf) ../third_party/dejavu-fonts/DejaVuSans.ttf ../third_party/noto-emoji/NotoEmoji.ttf \
 	../gui/mynos-logo.pgm ../gui/mynos-logo-2x.pgm \
 	../trace/trace.byte ../trace/traced.byte ../fetch/fetch.byte ../llm/llm.byte ../agent/agent.byte \
-	../log/log.byte ../gui/log_window.byte ../play/play.byte ../record/record.byte ../screenshot/screenshot.byte ../vncd/vncd.byte ../httpd/screen.html \
+	../log/log.byte ../gui/log_window.byte ../play/play.byte ../record/record.byte ../usb/usb.byte ../screenshot/screenshot.byte ../vncd/vncd.byte ../httpd/screen.html \
 	../services/llm/llmd.byte ../services/approvals/approvalsd.byte ../services/approvals/approve.byte ../services/telegram/telegramd.byte ../services/time/timed.byte ../services/agentd/agentd.byte ../services/agentd/agentbench.byte ../services/board/boardd.byte ../services/board/board.byte \
 	../third_party/ca-certificates/cacert.pem \
 	../services/tmpfs/tmpfs.byte ../services/clipboard/clipboard.byte ../services/pager/pagerd.byte ../services/pager/mapcat.byte ../services/ata/ata.byte \
@@ -79,7 +79,7 @@ FILES = ../init/init.byte ../init/shutdown.byte ../init/reboot init.rc ocamlrun 
 	ocamlc.byte ../mynos-runtime/primitives \
 	../mynos-lib/ocaml/mynos.cma ../mynos-lib/ocaml/block.cmi ../mynos-lib/ocaml/fs.cmi \
 	../mynos-lib/ocaml/console.cmi ../mynos-lib/ocaml/registry.cmi \
-	../mynos-lib/ocaml/wire.cmi ../mynos-lib/ocaml/ipc.cmi ../mynos-lib/ocaml/net.cmi ../mynos-lib/ocaml/wifi.cmi \
+	../mynos-lib/ocaml/wire.cmi ../mynos-lib/ocaml/ipc.cmi ../mynos-lib/ocaml/net.cmi ../mynos-lib/ocaml/wifi.cmi ../mynos-lib/ocaml/usb.cmi \
 	../mynos-lib/ocaml/tracer.cmi ../mynos-lib/ocaml/json.cmi ../mynos-lib/ocaml/http.cmi \
 	../mynos-lib/ocaml/llm.cmi ../mynos-lib/ocaml/tools.cmi \
 	../mynos-lib/ocaml/gfx.cmi ../mynos-lib/ocaml/display.cmi ../mynos-lib/ocaml/gui.cmi \

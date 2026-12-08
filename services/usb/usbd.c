@@ -34,19 +34,26 @@
  * second: a USB keyboard does not repeat by itself). A mouse's (buttons,
  * motion, the wheel) go to displayd's "pointer" service.
  *
- * One thread, polling the event ring every 5 ms. Rings and contexts are
+ * Every other device is left to a driver of its own kind, a process that
+ * asks for it through the service usb/1 (doc/decisions/usb.md): a second
+ * thread answers it, under one lock.
+ *
+ * The main thread polls the event ring every 5 ms. Rings and contexts are
  * DMA memory; their bytes are cleaned out of the processor's caches
  * before the controller reads them and dropped from them before the
  * processor reads what it wrote (a Pi 4's PCIe is not coherent with the
- * caches; elsewhere this costs nothing that matters). The devices are
- * found once, when usbd starts: none plugged in later yet (a port's
- * changes are logged). An interrupt endpoint halted by a failed transfer
+ * caches; elsewhere this costs nothing that matters). A device plugged in
+ * later is found on a hub's port, not on a root port yet (its changes are
+ * logged: mynos-e35k.2). An interrupt endpoint halted by a failed transfer
  * is reset and read again.
  */
 
 #include <string.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <time.h>
+#include <pthread.h>
+#include <unistd.h>
 #include <mynos.h>
 #include <mynos_wire.h>
 #include <mynos_virtio.h>
@@ -245,12 +252,22 @@ struct dev {
   int hub_port;                       /* its port there */
   int gone;                           /* unplugged (or never attached): its entry free */
   int fails;                          /* failed transfers in a row */
+  /* for usb/1 (doc/decisions/usb.md) */
+  int id;                             /* its number, never used again */
+  int vendor, product, class;
+  char name[64];                      /* its product string, or "" */
+  unsigned char * cfg;                /* its configuration's descriptors */
+  int cfg_len, config, configured;
+  int own_iface;                      /* the interface usbd itself uses, or -1 */
+  int holder[32];                     /* an interface's process, by its number; 0 none */
 };
 
 #define MAXDEV 16
 static struct dev devs[MAXDEV];
 static int ndevs;
 static unsigned long * dcbaa;
+static int next_id = 1;
+static int changes = 1;               /* moves on when a device comes or goes */
 
 /* the context at index i (0 the input control, then the slot, then the
    endpoints by DCI) of an input context; of a device context, from 0 */
@@ -339,8 +356,22 @@ static int wait_transfer(struct dev * d, unsigned long at, int * residue)
 static unsigned char * ctl_buf;      /* a page for the data stage */
 static unsigned long ctl_bus;
 
+/* endpoint 0 halted by a request the device refused (a stall) or that
+   failed: reset, its ring's dequeue moved past it (the device's side
+   clears with the next setup) */
+static void ep0_recover(struct dev * d)
+{
+  unsigned int ep = 1u << 16 | (unsigned int)d->slot << 24;
+  cache_drop(d->out_ctx, PAGE);
+  if ((ctx(d->out_ctx, 1)[0] & 7) != 2) return;                 /* not Halted */
+  command(0, 0, TRB_TYPE(T_RESET_EP) | ep, NULL);
+  command((d->ep0.bus + (unsigned long)d->ep0.i * 16) | (unsigned long)d->ep0.cycle, 0,
+          TRB_TYPE(T_SET_TR_DEQ) | ep, NULL);
+}
+
 /* a request on endpoint 0: setup (type, request, value, index, length),
-   the data stage IN (into ctl_buf) if length; the bytes that came, or -1 */
+   the data stage, if length, IN into ctl_buf or OUT from it; the bytes
+   that went, or -1 */
 static int control(struct dev * d, int type, int req, int value, int index, int length)
 {
   unsigned long setup = (unsigned long)(type & 0xFF) | (unsigned long)(req & 0xFF) << 8 |
@@ -353,7 +384,8 @@ static int control(struct dev * d, int type, int req, int value, int index, int 
   ring_put(&d->ep0, setup, 8, TRB_TYPE(T_SETUP) | C_IDT |
            ((length ? (in ? 3u : 2u) : 0u) << 16));
   if (length) {
-    cache_drop(ctl_buf, length);
+    if (in) cache_drop(ctl_buf, length);
+    else cache_clean(ctl_buf, length);
     ring_put(&d->ep0, ctl_bus, (unsigned int)length, TRB_TYPE(T_DATA) | C_ISP |
              (in ? C_DIR_IN : 0));
   }
@@ -361,8 +393,11 @@ static int control(struct dev * d, int type, int req, int value, int index, int 
                 ((length && in) ? 0 : C_DIR_IN));
   db[d->slot] = 1;
   cc = wait_transfer(d, at, &residue);
-  if (cc != 1 && cc != 13) return -1;  /* success, short packet */
-  if (length) cache_drop(ctl_buf, length);
+  if (cc != 1 && cc != 13) {          /* not success, nor a short packet */
+    ep0_recover(d);
+    return -1;
+  }
+  if (length && in) cache_drop(ctl_buf, length);
   return length - residue;
 }
 
@@ -650,6 +685,29 @@ static int ep_interval(int speed, int b)
 
 static void hub_scan(struct dev * h);
 
+/* the device's string [index] (US English, else its first language's is
+   not asked for) in UTF-8; "" if it has none */
+static void read_string(struct dev * d, int index, char * out, int size)
+{
+  int n, i, o = 0;
+  out[0] = 0;
+  if (!index) return;
+  n = control(d, 0x80, 6, 0x300 | index, 0x409, 255);
+  if (n > ctl_buf[0]) n = ctl_buf[0];
+  for (i = 2; i + 1 < n && o + 4 < size; i += 2) {
+    unsigned int c = ctl_buf[i] | ctl_buf[i + 1] << 8;
+    if (c < 0x20 || (c >= 0x7F && c < 0xA0) || (c >= 0xD800 && c < 0xE000)) c = '?';
+    if (c < 0x80) out[o++] = (char)c;
+    else if (c < 0x800) { out[o++] = (char)(0xC0 | c >> 6); out[o++] = (char)(0x80 | (c & 63)); }
+    else {
+      out[o++] = (char)(0xE0 | c >> 12);
+      out[o++] = (char)(0x80 | (c >> 6 & 63));
+      out[o++] = (char)(0x80 | (c & 63));
+    }
+  }
+  out[o] = 0;
+}
+
 /* a device at root port [port], [route] below it, of [speed]: [hub] the
    hub it is on (NULL: a root port), [hub_port] its port there */
 static void attach(int port, unsigned int route, int speed, struct dev * hub, int hub_port)
@@ -663,7 +721,9 @@ static void attach(int port, unsigned int route, int speed, struct dev * hub, in
   for (idx = 0; idx < ndevs && !devs[idx].gone; idx++) ;   /* an unplugged one's entry */
   if (idx == MAXDEV) return;
   d = &devs[idx];
+  free(d->cfg);
   memset(d, 0, sizeof *d);
+  d->own_iface = -1;
   d->gone = 1;                        /* (until addressed) */
   d->hub = hub;
   d->hub_port = hub_port;
@@ -726,13 +786,23 @@ static void attach(int port, unsigned int route, int speed, struct dev * hub, in
   if (control(d, 0x80, 6, 0x100, 0, 18) < 18) { d->gone = 1; return; }
   mynos_log("usbd: port %s: %s speed, %04x:%04x, class %d\n", d->loc, speed_name(speed),
             ctl_buf[8] | ctl_buf[9] << 8, ctl_buf[10] | ctl_buf[11] << 8, ctl_buf[4]);
+  d->vendor = ctl_buf[8] | ctl_buf[9] << 8;
+  d->product = ctl_buf[10] | ctl_buf[11] << 8;
+  d->class = ctl_buf[4];
+  read_string(d, ctl_buf[15], d->name, sizeof d->name);
   /* the configuration: its interfaces, the first HID boot one's (or a
      hub's) interrupt IN endpoint */
   if (control(d, 0x80, 6, 0x200, 0, 9) < 9) return;
   cfg_len = ctl_buf[2] | ctl_buf[3] << 8;
   if (cfg_len > PAGE) cfg_len = PAGE;
   if (control(d, 0x80, 6, 0x200, 0, cfg_len) < cfg_len) return;
-  config = ctl_buf[5];
+  config = d->config = ctl_buf[5];
+  d->cfg = malloc(cfg_len);
+  if (!d->cfg) return;
+  memcpy(d->cfg, ctl_buf, cfg_len);
+  d->cfg_len = cfg_len;
+  d->id = next_id++;                  /* from now on usb/1 tells of it */
+  changes++;
   for (p = ctl_buf, n = 0; n + 2 <= cfg_len && p[0] >= 2; n += p[0], p += p[0]) {
     if (p[1] == 4 && iface < 0 && p[3] == 0 &&
         ((p[5] == 3 && p[6] == 1 && (p[7] == 1 || p[7] == 2)) || p[5] == 9)) {
@@ -754,7 +824,9 @@ static void attach(int port, unsigned int route, int speed, struct dev * hub, in
     mynos_log("usbd: port %s: a USB 3 hub: not yet\n", d->loc);
     return;
   }
+  d->own_iface = iface;
   if (control(d, 0x00, 9, config, 0, 0) < 0) return;            /* SET_CONFIGURATION */
+  d->configured = 1;
   if (kind == 9) {
     /* the hub's descriptor: its ports, its TT's think time (its slot's
        context says it is a hub when its endpoint is configured) */
@@ -878,6 +950,7 @@ static void detach(struct dev * d)
     held_code = 0;
     memset(d->last, 0, sizeof d->last);
   }
+  if (d->id) changes++;
   mynos_log("usbd: port %s: gone\n", d->loc);
 }
 
@@ -1038,9 +1111,282 @@ static int start(int bus, int dev)
   return 0;
 }
 
+/* ---- the service usb/1 (doc/decisions/usb.md) ---- */
+
+#define SERVICE  "usb"
+#define PROTOCOL "usb/1"
+
+static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+
+#define MAXWAIT 8
+static struct { int ch, pid; } waiting[MAXWAIT];   /* changed's callers (ch < 0: none) */
+
+static const wire_request_doc requests[] = {
+  { 1, "devices", "U",
+    "(changes:I,devices:L(id:I,place:S,vendor:I,product:I,class:I,speed:S,name:S,"
+    "interfaces:L(number:I,class:I,subclass:I,protocol:I,holder:I)))",
+    "The devices connected, and the counter that changed takes. An interface's holder: the "
+    "process that claimed it, 0 nobody, -1 usbd itself." },
+  { 1, "changed", "changes:I", "I",
+    "Waits until a device comes or goes, if none has since that counter: the counter now." },
+  { 1, "configuration", "id:I", "S", "A device's configuration descriptors, as it gave them." },
+  { 0, "claim", "(id:I,interface:I)", "U",
+    "An interface for the caller, one of init's services, until it ends or releases it." },
+  { 0, "release", "(id:I,interface:I)", "U", "A claimed interface given back." },
+  { 0, "control", "(id:I,interface:I,type:I,request:I,value:I,index:I,data:S,length:I)", "S",
+    "A request on endpoint 0, to a claimed interface or its endpoints: data sent, or up to "
+    "length bytes read." },
+};
+
+static void reply(int ch, wire_writer * w)
+{
+  if (!w->error) mynos_send(ch, w->buf, w->len, 0);
+  wire_writer_free(w);
+  mynos_freeChannel(ch);
+}
+
+static void reply_error(int ch, const char * m)
+{
+  wire_writer w;
+  wire_writer_init(&w);
+  wire_reply_error(&w, m);
+  reply(ch, &w);
+}
+
+static void reply_int(int ch, int v)
+{
+  wire_writer w;
+  wire_writer_init(&w);
+  wire_reply_ok(&w);
+  wire_put_int(&w, v);
+  reply(ch, &w);
+}
+
+static void reply_unit(int ch)
+{
+  wire_writer w;
+  wire_writer_init(&w);
+  wire_reply_ok(&w);
+  reply(ch, &w);
+}
+
+static int alive(int pid)
+{
+  int i = mynos_processInfo(pid);
+  return i >= 0 && (i & MYNOS_PROC_ALIVE);
+}
+
+/* whether [pid] is a service init started: usbd's own parent's child */
+static int is_service(int pid)
+{
+  static mynos_process_t ps[1000];
+  int n = mynos_processes(ps, 1000), i, init = -1, parent = -2;
+  for (i = 0; i < n; i++) {
+    if (ps[i].pid == (int)getpid()) init = ps[i].ppid;
+    if (ps[i].pid == pid) parent = ps[i].ppid;
+  }
+  return parent == init;
+}
+
+/* interface [n]'s first descriptor (its alternate setting 0), or NULL */
+static unsigned char * interface(struct dev * d, int n)
+{
+  int i;
+  for (i = 0; i + 2 <= d->cfg_len && d->cfg[i] >= 2 && i + d->cfg[i] <= d->cfg_len; i += d->cfg[i])
+    if (d->cfg[i + 1] == 4 && d->cfg[i] >= 9 && d->cfg[i + 3] == 0 && d->cfg[i + 2] == n)
+      return d->cfg + i;
+  return NULL;
+}
+
+/* whether endpoint [addr] is interface [n]'s, in any of its settings */
+static int has_endpoint(struct dev * d, int n, int addr)
+{
+  int i, in = -1;
+  for (i = 0; i + 2 <= d->cfg_len && d->cfg[i] >= 2 && i + d->cfg[i] <= d->cfg_len; i += d->cfg[i]) {
+    if (d->cfg[i + 1] == 4 && d->cfg[i] >= 9) in = d->cfg[i + 2];
+    else if (d->cfg[i + 1] == 5 && d->cfg[i] >= 7 && in == n && d->cfg[i + 2] == addr) return 1;
+  }
+  return 0;
+}
+
+/* who holds interface [n]: a process that has ended holds nothing */
+static int holder(struct dev * d, int n)
+{
+  if (n == d->own_iface) return -1;
+  if (d->holder[n] && !alive(d->holder[n])) d->holder[n] = 0;
+  return d->holder[n];
+}
+
+static struct dev * device(int id)
+{
+  int i;
+  for (i = 0; i < ndevs; i++) if (!devs[i].gone && id > 0 && devs[i].id == id) return &devs[i];
+  return NULL;
+}
+
+static void reply_devices(int ch)
+{
+  wire_writer w;
+  int i, n, k;
+  wire_writer_init(&w);
+  wire_reply_ok(&w);
+  wire_put_int(&w, changes);
+  for (i = n = 0; i < ndevs; i++) n += !devs[i].gone && devs[i].id;
+  wire_put_int(&w, n);
+  for (i = 0; i < ndevs; i++) {
+    struct dev * d = &devs[i];
+    if (d->gone || !d->id) continue;
+    wire_put_int(&w, d->id);
+    wire_put_cstring(&w, d->loc);
+    wire_put_int(&w, d->vendor);
+    wire_put_int(&w, d->product);
+    wire_put_int(&w, d->class);
+    wire_put_cstring(&w, speed_name(d->speed));
+    wire_put_cstring(&w, d->name);
+    for (k = n = 0; k < 32; k++) n += interface(d, k) != NULL;
+    wire_put_int(&w, n);
+    for (k = 0; k < 32; k++) {
+      unsigned char * f = interface(d, k);
+      if (!f) continue;
+      wire_put_int(&w, k);
+      wire_put_int(&w, f[5]);
+      wire_put_int(&w, f[6]);
+      wire_put_int(&w, f[7]);
+      wire_put_int(&w, holder(d, k));
+    }
+  }
+  reply(ch, &w);
+}
+
+/* changed's callers answered, if there is something to tell */
+static void tell_changes(void)
+{
+  static int told = 1;
+  int i;
+  if (told == changes) return;
+  told = changes;
+  for (i = 0; i < MAXWAIT; i++)
+    if (waiting[i].ch >= 0) { reply_int(waiting[i].ch, changes); waiting[i].ch = -1; }
+}
+
+#define END() if (!wire_at_end(&r) || r.error) { reply_error(ch, "malformed request"); return; }
+
+static void handle(int ch, int caller, const void * msg, unsigned int len)
+{
+  wire_reader r;
+  struct dev * d;
+  int kind, id, n, i;
+  wire_reader_init(&r, msg, len);
+  if (wire_check_protocol(&r, WIRE_DESCRIBE) == 0) {
+    wire_writer w;
+    wire_writer_init(&w);
+    wire_reply_description(&w, PROTOCOL, "The USB devices, for the drivers of each kind of them.",
+                           requests, sizeof requests / sizeof requests[0]);
+    reply(ch, &w);
+    return;
+  }
+  wire_reader_init(&r, msg, len);
+  if (wire_check_protocol(&r, PROTOCOL) != 0) { reply_error(ch, "expected " PROTOCOL); return; }
+  kind = (int)wire_get_int(&r);
+  if (kind == 0) { END(); reply_devices(ch); return; }
+  if (kind == 1) {                                 /* changed */
+    int seen = (int)wire_get_int(&r);
+    END();
+    if (seen != changes) { reply_int(ch, changes); return; }
+    for (i = 0; i < MAXWAIT; i++) {
+      if (waiting[i].ch >= 0 && !alive(waiting[i].pid)) {
+        mynos_freeChannel(waiting[i].ch);
+        waiting[i].ch = -1;
+      }
+      if (waiting[i].ch < 0) { waiting[i].ch = ch; waiting[i].pid = caller; return; }
+    }
+    reply_error(ch, "too many programs wait already");
+    return;
+  }
+  if (kind < 0 || kind > 5) { reply_error(ch, "unknown request"); return; }
+  id = (int)wire_get_int(&r);
+  d = device(id);
+  if (kind == 2) {                                 /* configuration */
+    wire_writer w;
+    END();
+    if (!d) { reply_error(ch, "no such device"); return; }
+    wire_writer_init(&w);
+    wire_reply_ok(&w);
+    wire_put_string(&w, d->cfg, d->cfg_len);
+    reply(ch, &w);
+    return;
+  }
+  n = (int)wire_get_int(&r);
+  if (kind < 5) END();
+  if (!d) { reply_error(ch, "no such device"); return; }
+  if (n < 0 || n > 31 || !interface(d, n)) { reply_error(ch, "no such interface"); return; }
+  if (kind == 3) {                                 /* claim */
+    int h = holder(d, n);
+    if (h == -1) { reply_error(ch, "usbd uses it itself"); return; }
+    if (!is_service(caller)) { reply_error(ch, "only a service that init started may claim"); return; }
+    if (h && h != caller) { reply_error(ch, "another process holds it"); return; }
+    if (!d->configured) {
+      if (control(d, 0x00, 9, d->config, 0, 0) < 0) {           /* SET_CONFIGURATION */
+        reply_error(ch, "the device refused its configuration");
+        return;
+      }
+      d->configured = 1;
+    }
+    d->holder[n] = caller;
+    reply_unit(ch);
+    return;
+  }
+  if (holder(d, n) != caller) { reply_error(ch, "not your interface"); return; }
+  if (kind == 4) { d->holder[n] = 0; reply_unit(ch); return; }  /* release */
+  {                                                /* control */
+    int type = (int)wire_get_int(&r), req = (int)wire_get_int(&r), value = (int)wire_get_int(&r),
+        index = (int)wire_get_int(&r), length, got, to;
+    unsigned int dlen;
+    const char * data = wire_get_string(&r, &dlen);
+    wire_writer w;
+    length = (int)wire_get_int(&r);
+    END();
+    /* to the interface itself, or an endpoint of its; never SET_INTERFACE
+       (its endpoints are usbd's to configure) */
+    to = type & 0x1F;
+    if (!((to == 1 && (index & 0xFF) == n) || (to == 2 && has_endpoint(d, n, index & 0xFF))) ||
+        ((type & 0x60) == 0 && req == 11)) {
+      reply_error(ch, "not a request to that interface");
+      return;
+    }
+    if (type & 0x80) dlen = 0; else length = (int)dlen;
+    if (length < 0 || length > PAGE) { reply_error(ch, "too long"); return; }
+    if (dlen) memcpy(ctl_buf, data, dlen);
+    got = control(d, type, req, value, index, length);
+    if (got < 0) { reply_error(ch, "the device refused"); return; }
+    wire_writer_init(&w);
+    wire_reply_ok(&w);
+    wire_put_string(&w, ctl_buf, (type & 0x80) ? (unsigned int)got : 0);
+    reply(ch, &w);
+  }
+}
+
+static void * serve(void * arg)
+{
+  int port = (int)(long)arg;
+  for (;;) {
+    mynos_msg_t * m;
+    int caller, ch = mynos_listenPort(port);
+    if (ch < 0) continue;
+    if (mynos_recv(ch, &m, 0, 1000) < 0) { mynos_freeChannel(ch); continue; }
+    caller = mynos_channelPeer(ch);
+    pthread_mutex_lock(&lock);
+    handle(ch, caller, m->start, m->size);
+    pthread_mutex_unlock(&lock);
+    mynos_freeMsg(&m);
+  }
+  return NULL;
+}
+
 int main(void)
 {
-  int bus, dev, n;
+  int bus, dev, n, port;
+  pthread_t t;
   struct event e;
   if (find_xhci(&bus, &dev) < 0) {
     mynos_log("usbd: no USB controller (xHCI)\n");
@@ -1049,7 +1395,12 @@ int main(void)
   if (start(bus, dev) < 0) return 1;
   mynos_sleep(100000);                /* the ports' connections seen */
   for (n = 1; n <= (int)max_ports; n++) port_scan(n);
+  for (n = 0; n < MAXWAIT; n++) waiting[n].ch = -1;
+  port = mynos_registryRegister(SERVICE);
+  if (port < 0 || pthread_create(&t, NULL, serve, (void *)(long)port) != 0)
+    mynos_log("usbd: no service %s (%d): keyboards and mice only\n", SERVICE, port);
   for (;;) {
+    pthread_mutex_lock(&lock);
     while (next_event(&e)) {
       if (TRB_GET_TYPE(e.control) == T_EV_TRANSFER) handle_transfer(&e);
       else if (TRB_GET_TYPE(e.control) == T_EV_PORT) {   /* a root port changed */
@@ -1067,6 +1418,8 @@ int main(void)
       if (devs[n].hub_change) hub_changes(&devs[n]);
     }
     repeat_keys();
+    tell_changes();
+    pthread_mutex_unlock(&lock);
     mynos_sleep(5000);
   }
   return 0;
