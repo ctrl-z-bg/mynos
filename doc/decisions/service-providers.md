@@ -2,8 +2,11 @@
 
 - **Issues:** mynos-85zk.9; builds on mynos-fazw (package-services.md)
 - **Date:** 2026-12-08
-- **Status:** proposed, for the owner's review; nothing built. The outline
-  was agreed on 2026-12-07.
+- **Status:** the outline agreed with the owner on 2026-12-07
+  (mynos-85zk.9), which this follows; nothing built.
+- **Before jsd-v8 is published** (the owner, 2026-12-08): no crash of it at
+  all. The next provider after a crash (5) is no reason to let it out with
+  one known.
 
 ## MyNOS's principles here
 
@@ -45,18 +48,20 @@ A package says the same in its services file, through a spec's field
 
 The first that is there:
 
-1. the one chosen (`/disk/pkg/providers/js`, a package's name);
-2. the system's;
-3. any other installed.
+1. the one chosen by hand (`/disk/pkg/providers/js`, its name);
+2. one installed as a package;
+3. the system's, if it has one.
 
-**Installing a provider chooses it, removing it takes the choice back.**
-By hand: `pkg use js jsd-v8`, `pkg use js jsd`, and `pkg use js` to see
-them. The Packages window shows which is in use.
+With none there is no js, which is not an error: programs say so. So an
+installed V8 is used with nothing more to do, and removing it brings
+QuickJS back. By hand, as Linux's update-alternatives: `pkg use js jsd-v8`,
+`pkg use js jsd`, and `pkg use js` to see them. The Packages window shows which is in use.
 
 ### 3. When a choice takes effect
 
-**At the next boot, or at `service restart js`**, and pkg says so. Not at
-once: open pages live inside jsd, and would lose their scripts.
+**At once if jsd has no context (no page open), else at the next boot**, or
+at `service restart js`; pkg says which. Open pages live inside jsd, and
+would lose their scripts.
 
 ### 4. At boot
 
@@ -77,27 +82,26 @@ This covers, with nothing more to write:
 - a fault in V8 itself: pages lose their scripts until they are loaded
   again, as with any crash of jsd today.
 
-## Not now
+## Packages need the service, not a provider
 
-- **Packages depending on a service** (`DEPENDS='js'`, met by jsd or
-  jsd-v8). Needed only once jsd leaves the system, and the pkgs already
-  out would refuse such a package ("no such package"). Its own step, with
-  that move.
-- **The name while nobody has it.** Between a provider's end and the next
-  one's start, any program could register `js`; so it is at every restart
-  of a service today. The answer is the registry's, for all the services
-  (a name kept for init's children), and its own issue.
+ariadne depends on `js`, met by jsd or by jsd-v8 (Debian's virtual
+packages); with neither, pkg brings the default, the small one. The last
+provider of a service that another package needs is not removed without
+saying so. This matters once jsd leaves the system; the pkgs already out
+would refuse such a package ("no such package"), so ariadne's own spec
+changes only with that move.
+
+## The name never free
+
+The registry is first come, first served. Between a provider's end and the
+next one's start, and at boot while `/disk` is waited for, no other program
+may take `js`: the names `init.rc` lists as provided are kept for init's
+children.
 
 ## The work
 
 init: the `provide` line, the choice, the next provider. pkg: the spec's
-field, the choice at install and remove, `use`. The package jsd-v8
+field, a dependency on a service, `use`. The registry: the provided names
+kept. The package jsd-v8
 (x86-64). A lane of the suite: a provider chosen, one that crashes and
 gives way, one removed.
-
-## Questions for the owner
-
-1. Installing V8 chooses it (2): as proposed, or only `pkg use`?
-2. A choice takes effect at the next boot or by hand (3): as proposed?
-3. After five crashes QuickJS serves until the next boot (5): as proposed,
-   or the choice taken back for good?
