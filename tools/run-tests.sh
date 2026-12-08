@@ -198,6 +198,12 @@ if [ -f tests/smp/argrace ]; then
         -- -display none -serial null -serial "file:$tmp/loga" || true
     cat "$tmp/loga" >> "$part"
 fi
+# messages sent from memory above 4 GB (mynos-85zk.13)
+if [ -f tests/smp/ipchigh ]; then
+    MEM=256 timeout "${WAIT:-12}" tools/run-qemu.sh tests/smp/ipchigh \
+        -- -display none -serial null -serial "file:$tmp/loghi" || true
+    cat "$tmp/loghi" >> "$part"
+fi
 }
 
 sec_threads() {
@@ -2413,6 +2419,8 @@ if [ -f tests/smp/smp ]; then
 fi
 if [ -f tests/smp/heap ]; then
     expect "argrace: ok"                        # spawn: arguments that change meanwhile
+    case ${ARCH:-i386} in i386) n=20 ;; *) n=80 ;; esac
+    expect "ipchigh: ok, $n messages"           # sent from above 4 GB too (mynos-85zk.13)
     expect "clock: all checks passed"           # no time lost on a busy machine (mynos-rver)
     expect "heap: all checks passed"            # copy-on-write: break before make (mynos-m1hr)
 fi
