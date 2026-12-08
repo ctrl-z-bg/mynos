@@ -15,7 +15,7 @@ found along the way, bug by bug, is in `doc/JOURNAL.md` (shared with
 ports, SMP, the Raspberry Pis) and `doc/JOURNAL-apps.md` (the
 applications, from `main`).
 
-Last updated: 2026-12-08
+Last updated: 2026-12-09
 
 ---
 
@@ -4466,3 +4466,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   freed while it waited, mynos-85zk.2.5), and three checks of the suite
   that failed at times with nothing wrong (the sound recorded, the
   emulators' prompts, the recording's marks).
+- **2026-12-09** — doc/decisions/remote-display.md brought up to date:
+  its three roads are all built (the browser, mynos-c9g3.4; remote
+  windows, mynos-c9g3.5 by mynos-3vfk.3), and its "Not yet" says what
+  remote windows still lack (the pointer's shape, the clipboard, the
+  sound, speed, a window on two displays with two people's input).
