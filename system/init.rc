@@ -38,6 +38,9 @@ driver hwinfo
 # a laptop's I2C touchpad (HID over I2C), if its /disk/i2chid.conf says
 # where (mynos-gx3x.7); else it ends at once
 driver i2chid
+# a PC's SATA disk through AHCI, read only, as the block service ahci0
+# (not /disk: fatfs does not look for it; mynos-gx3x.4)
+driver ahcid
 # a Raspberry Pi 4's or 400's Wi-Fi (wifid: its firmware from /disk/wifi)
 driver wifid
 # compression (compd: gzip, deflate, br for Ariadne and any program;

@@ -26,6 +26,8 @@
 #include <unistd.h>
 #include <sys/stat.h>
 #include <mynos.h>
+#include <mynos_wire.h>
+#include <mynos_registry.h>
 
 unsigned int pci_read32(int bus, int dev, int fn, int reg);   /* libmynos */
 
@@ -106,6 +108,104 @@ static void acpi(void)
   printf("hwinfo: ACPI's tables written\n");
 }
 
+/* ---- the disks: each block service's size and partitions ---- */
+
+static int blk_port;
+
+/* a block/1 request (kind 0: info; 1: read count sectors from lba): the
+   reply's reader in r (its message in *m, freed by the caller); 0, or -1 */
+static int blk(int kind, long long lba, int count, mynos_msg_t ** m, wire_reader * r)
+{
+  wire_writer w;
+  int ch, ok = -1;
+  wire_writer_init(&w);
+  wire_put_cstring(&w, "block/1");
+  wire_put_int(&w, kind);
+  if (kind == 1) { wire_put_int(&w, lba); wire_put_int(&w, count); }
+  ch = w.error ? -1 : mynos_connectToPort(blk_port);
+  if (ch >= 0) {
+    if (mynos_send(ch, w.buf, w.len, 0) >= 0 && mynos_recv(ch, m, 0, 10000) >= 0) {
+      wire_reader_init(r, (*m)->start, (*m)->size);
+      if (wire_get_int(r) == 0 && !r->error) ok = 0;
+      else mynos_freeMsg(m);
+    }
+    mynos_freeChannel(ch);
+  }
+  wire_writer_free(&w);
+  return ok;
+}
+
+/* count sectors from lba into buf: 0, or -1 */
+static int blk_read(long long lba, int count, unsigned char * buf)
+{
+  mynos_msg_t * m;
+  wire_reader r;
+  const char * b;
+  unsigned int len;
+  if (blk(1, lba, count, &m, &r) < 0) return -1;
+  b = wire_get_string(&r, &len);
+  if (!r.error && len == (unsigned int)count * 512) memcpy(buf, b, len);
+  mynos_freeMsg(&m);
+  return r.error || len != (unsigned int)count * 512 ? -1 : 0;
+}
+
+static unsigned int le32(const unsigned char * p) { return p[0] | p[1] << 8 | p[2] << 16 | (unsigned int)p[3] << 24; }
+static unsigned long long le64(const unsigned char * p) { return le32(p) | (unsigned long long)le32(p + 4) << 32; }
+
+static const char * gpt_type(const unsigned char * g)
+{
+  static const struct { unsigned int a; const char * name; } t[] = {
+    { 0xC12A7328, "EFI system" }, { 0xEBD0A0A2, "Microsoft data" }, { 0xE3C9E316, "Microsoft reserved" },
+    { 0xDE94BBA4, "Windows recovery" }, { 0x0FC63DAF, "Linux" }, { 0x0657FD6D, "Linux swap" } };
+  unsigned int i, a = le32(g);
+  for (i = 0; i < sizeof t / sizeof t[0]; i++) if (t[i].a == a) return t[i].name;
+  return "?";
+}
+
+static void disks(void)
+{
+  static const char * names[] = { "ata0", "vblk0", "sd0", "usb0", "ahci0" };
+  static unsigned char s[8 * 512];
+  FILE * f = out("disks.txt");
+  unsigned int i, k;
+  if (!f) return;
+  for (i = 0; i < sizeof names / sizeof names[0]; i++) {
+    mynos_msg_t * m;
+    wire_reader r;
+    long long size;
+    if ((blk_port = mynos_registryLookUp((char *)names[i])) < 0) continue;
+    if (blk(0, 0, 0, &m, &r) < 0) { fprintf(f, "%s: no answer\n", names[i]); continue; }
+    size = wire_get_int(&r);
+    mynos_freeMsg(&m);
+    fprintf(f, "%s: %lld sectors (%lld MB)\n", names[i], size, size / 2048);
+    if (blk_read(0, 1, s) < 0 || s[510] != 0x55 || s[511] != 0xAA) { fprintf(f, "  no partition table\n"); continue; }
+    for (k = 0; k < 4; k++) {
+      unsigned char * e = s + 446 + 16 * k;
+      if (e[4]) fprintf(f, "  MBR %u: type %02x, from %u, %u sectors\n", k + 1, e[4], le32(e + 8), le32(e + 12));
+    }
+    if (s[446 + 4] == 0xEE && blk_read(1, 1, s) == 0 && !memcmp(s, "EFI PART", 8)) {
+      unsigned long long at = le64(s + 72);
+      unsigned int n = le32(s + 80), esz = le32(s + 84), j;
+      fprintf(f, "  GPT: %u entries of %u bytes at %llu\n", n, esz, at);
+      if (esz != 128 || n > 128) continue;
+      for (j = 0; j < n; j += 32) {                    /* 32 entries a read */
+        unsigned int q;
+        if (blk_read((long long)(at + j / 4), 8, s) < 0) break;
+        for (q = 0; q < 32 && j + q < n; q++) {
+          unsigned char * e = s + 128 * q, name[37];
+          int c;
+          if (!le64(e) && !le64(e + 8)) continue;
+          for (c = 0; c < 36; c++) name[c] = e[56 + 2 * c] && e[57 + 2 * c] == 0 ? e[56 + 2 * c] : (e[56 + 2 * c] ? '?' : 0);
+          name[36] = 0;
+          fprintf(f, "  GPT %u: %s, from %llu, %llu MB, \"%s\"\n", j + q + 1, gpt_type(e), le64(e + 32),
+                  (le64(e + 40) - le64(e + 32) + 1) / 2048, name);
+        }
+      }
+    }
+  }
+  fclose(f);
+}
+
 static void klog(void)
 {
   FILE * f = out("log.txt");
@@ -136,6 +236,7 @@ int main(int argc, char ** argv)
   cpu();
   pci();
   acpi();
+  disks();
   klog();                                       /* now, and */
   if (argc == 1) sleep(30);                     /* the boot's messages, all */
   klog();
