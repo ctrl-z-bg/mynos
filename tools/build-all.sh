@@ -23,6 +23,7 @@
 #   tests/keys/keys.byte             a window that logs keys and releases
 #   tests/viewer/viewer.byte         display/1's viewers, checked from inside
 #   tests/vnc/cliptest.byte          the clipboard, for rfbtest.py (vncd)
+#   tests/clipboard/clipfiles.byte   the clipboard, Files' copies, checked from inside
 #   tests/ipc/ipctest.byte           typed IPC between machines, the importing side
 #   tests/ipc/wintest.byte           a window on another machine's screen
 #   tests/ipc/whotest.byte           the remote caller's identity
@@ -99,6 +100,10 @@ make -C tests/spawn
    -I ../../mynos-lib/ocaml mynos.cma -o keys.byte keys.ml)
 (cd tests/viewer && ocamlc -use-prims ../../mynos-runtime/primitives \
    -I ../../mynos-lib/ocaml mynos.cma -o viewer.byte viewer.ml)
+(cd tests/clipboard && cp ../../services/clipboard/store.ml ../../gui/fileops.ml . &&
+   ocamlc -use-prims ../../mynos-runtime/primitives \
+   -I ../../mynos-lib/ocaml mynos.cma -o clipfiles.byte store.ml fileops.ml cliptest.ml &&
+   rm -f store.ml fileops.ml)
 (cd tests/vnc && ocamlc -use-prims ../../mynos-runtime/primitives \
    -I ../../mynos-lib/ocaml mynos.cma -o cliptest.byte cliptest.ml)
 (cd tests/ipc && ocamlc -use-prims ../../mynos-runtime/primitives \

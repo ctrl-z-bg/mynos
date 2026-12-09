@@ -383,6 +383,17 @@ let parent path =
         root (List.rev rev_dirs) in
     (d, last)
 
+(* whether the way to a path goes through this directory (its first
+   cluster): an entry of that path is inside it, however deep *)
+let through first path =
+  let rec go d = function
+    | [] | [ _ ] -> false
+    | name :: rest ->
+      match find (load d) name with
+      | Some e when e.attr land attr_dir <> 0 -> e.first = first || go (entry_dir e) rest
+      | _ -> false in
+  go root (List.filter (fun s -> s <> "") (String.split_on_char '/' path))
+
 (* the directory named by a path ("" is the root) *)
 let directory path =
   if String.for_all (fun c -> c = '/') path then root
@@ -741,15 +752,16 @@ let do_rename name target =
     if d = d2 && same last last2 && last = last2 then ()
     else begin
       let moving_dir = e.attr land attr_dir <> 0 in
+      (* a directory moved inside itself, at any depth, would be lost with
+         all it holds: nothing would lead to it (mynos-0bvw.7; only its own
+         entries were looked at) *)
+      if moving_dir && through e.first target then raise (Status invalid);
       (match find (load d2) last2 with
        | Some t when d = d2 && t.slot = e.slot -> ()   (* only the case *)
        | Some t when t.attr land attr_dir <> 0 -> raise (Status is_dir)
        | Some _ when moving_dir -> raise (Status not_dir)
        | Some _ -> remove target ~want_dir:false
        | None -> ());
-      (* moving a directory: it must not go inside itself *)
-      if moving_dir && (match d2 with Chain c -> c = e.first | Root16 -> false) then
-        raise (Status invalid);
       let e = match find (load d) last with Some e -> e | None -> raise (Status not_found) in
       let slot = add_entry ~renaming:(if d = d2 then e.slot else -1) d2 last2 e.attr e.first in
       let l = load d2 in

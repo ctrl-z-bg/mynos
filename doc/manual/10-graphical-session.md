@@ -109,6 +109,7 @@ Click **MyNOS**, top left. The menu opens:
 | Ask MyNOS | MyNOS itself, answering in the first person (10.12, chapter 21.7) |
 | Approvals | what agents ask before they change things, answered with a click (12.6) |
 | Agents | the agents of the network of machines at work, live (12.12) |
+| Clipboard | what was copied, to choose from (10.4) |
 | Exit | ends the session: back to the text console (10.17) |
 | Reboot | restarts the machine (10.17) |
 | Shut down | turns the machine off (10.17) |
@@ -150,7 +151,12 @@ right:
   a service (`clipboard`), so what Text copies Studio pastes, and back.
   Ctrl-C, Ctrl-X, Ctrl-V in the text boxes and fields; in a Terminal a
   right click pastes. From `sh`, the package `utils`'s `clip` prints it
-  or copies (`ls | clip`).
+  or copies (`ls | clip`). It holds files and pictures too: Files copies
+  and pastes them (10.9), `screenshot -c` copies the screen.
+- **What was copied before.** The menu's **Clipboard** shows the last 20
+  things copied (8 MB at most); the first is what Paste gives, and a click
+  on another copies it again. They are in memory until the machine stops:
+  after you copied a password, **Forget all** empties it.
 - **Editing a field.** A one-line field (the agent's question, Find,
   a file's name) has a cursor: a click places it, Left and Right move
   it, Home and End (or Ctrl-A, Ctrl-E) go to its ends, Backspace and
@@ -281,9 +287,9 @@ windows' consoles), each one about its protocol: `ata0`, `clipboard`,
 
 The menu's **Files** is a file manager:
 
-![Figure 10-6. Files on `/disk`: on the left, the process that serves it; a program chosen, and what Open will do](../screenshots/files.png)
+![Figure 10-6. Files on `/disk`: on the left, the process that serves it; two folders and a file chosen](../screenshots/files.png)
 
-*Figure 10-6. Files on `/disk`: on the left, the process that serves it; a program chosen, and what Open will do.*
+*Figure 10-6. Files on `/disk`: on the left, the process that serves it; two folders and a file chosen.*
 
 **Step 1.** Click a place on the left: `/` (the RAM disk), `/tmp` (in
 memory) or `/disk` (the FAT disk). Under the places, the window says
@@ -300,16 +306,40 @@ it:
 | a folder | enters it (Up, or Backspace, goes back up) |
 | a program, `.byte` | starts it |
 | a recording, `.trc` or `.trace` | shows it in the Recordings window |
-| a `.pgm` image | shows it in the window |
-| text | shows it in the window (Back returns to the list) |
-| anything else | says it is not text |
+| a picture: PNG, JPEG, GIF, BMP, SVG, PGM | shows it in the window; `<` and `>`, or the arrows, go to the folder's others; Copy puts it on the clipboard |
+| a web page | opens it in Ariadne |
+| music, a video | plays it in Orpheus |
+| a story (`.z5`), a Game Boy, Spectrum or MSX game | starts its package |
+| text, and anything else | shows it in the window if it is text (Edit opens it in Text) |
 
-**Step 3.** To change things: **New folder** and **Rename** ask for a
-name at the bottom (Enter or OK); **Delete** asks first ("It cannot be
-undone"); **Copy** or **Cut**, then go to another folder and **Paste**.
-Moving a file between `/tmp` and `/disk` is a copy then a removal, since
-two different services keep them. Folders cannot be copied yet. `/` is
-read-only: changes there fail with the service's message.
+If a package is needed and not installed, the window says which one.
+
+**Step 3.** To choose several: click the little boxes at the left, or
+click with **Ctrl** held; with **Shift** held, all those between two
+clicks. Ctrl-A chooses them all.
+
+**Step 4.** To change things, use the buttons, the **right button**'s
+menu or the keys:
+
+- **Copy** or **Cut** (Ctrl-C, Ctrl-X), then go to another folder, or to
+  another Files window, and **Paste** (Ctrl-V). Folders go with all that
+  is in them. If a name is already there, Files asks: keep both (the new
+  one is called `notes 2.txt`), replace, or cancel. A long copy shows how
+  far it is, and can be stopped: no half file stays, and what was not yet
+  moved is still where it was.
+- A text or a picture on the clipboard is pasted as a new file,
+  `pasted.txt` or `pasted.png`.
+- **New folder** and **Rename** ask for a name at the bottom.
+- **Delete** (the Delete key) asks first, and says how many things are in
+  the folders. "It cannot be undone."
+
+`/` is read-only: changes there fail with the service's message.
+
+**Step 5.** To find things: a click on **Name**, **Kind** or **Size**
+sorts by it, a second click the other way. Type in **Search** (Ctrl-F) to
+see only the names with those letters; Enter looks in the folders below
+too. Escape shows all again. There is no sorting by date: MyNOS's file
+services do not keep one.
 
 Names starting with `.` are shown, unlike in `ls`.
 

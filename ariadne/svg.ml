@@ -9,6 +9,7 @@
    input or output here. *)
 
 let escape s =
+  if not (String.exists (function '&' | '<' | '>' | '"' -> true | _ -> false) s) then s else
   let b = Buffer.create (String.length s) in
   String.iter (fun c -> match c with
       | '&' -> Buffer.add_string b "&amp;" | '<' -> Buffer.add_string b "&lt;"
@@ -177,7 +178,10 @@ let base64 s =
   done;
   Buffer.contents b
 
-let data_url styles ~w ~h svg = "data:image/svg+xml;base64," ^ base64 (document styles ~w ~h svg)
+(* (its parameter tells it from a page's own data: URLs: its versions go
+   with the element that shows them) *)
+let inline_prefix = "data:image/svg+xml;inline;base64,"
+let data_url styles ~w ~h svg = inline_prefix ^ base64 (document styles ~w ~h svg)
 
 (* its ratio (height / width): the viewBox's, or a lone symbol's *)
 let ratio (svg : Dom.node) =

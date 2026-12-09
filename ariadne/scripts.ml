@@ -62,13 +62,63 @@ let lock = Mutex.create ()
    and workers' requests counted with it *)
 let progresses : (int, Loader.progress) Hashtbl.t = Hashtbl.create 8
 let next_sid = ref 0
+
+(* ---- the locks (mynos-3a9g.89.3.4) ----
+   [dom_lock]: Ariadne's trees, and the tables every page shares (Nodes,
+   Style, Dom_api's): whoever reads or changes them holds it; not while a
+   script runs in jsd (eval lets it go, and takes it back): each of the
+   script's calls to the DOM takes it. A tab's lock: its pages', frames'
+   and workers' state for their scripts, held for a whole run (a page's
+   thread, the window's frame): no one sees a page in the middle of one of
+   its scripts. So two tabs' scripts run at the same time (jsd's threads),
+   their calls to the DOM in turn. A tab's lock is always taken first *)
+let dom_lock = Mutex.create ()
+let dom_holder = Atomic.make (-1)
+let me () = Thread.id (Thread.self ())
+let holds_dom () = Atomic.get dom_holder = me ()
+let lock_dom () = Mutex.lock dom_lock; Atomic.set dom_holder (me ())
+let unlock_dom () = Atomic.set dom_holder (-1); Mutex.unlock dom_lock
+let try_lock_dom () = Mutex.try_lock dom_lock && (Atomic.set dom_holder (me ()); true)
+(* (held already by this thread: as it is) *)
+let with_dom f = if holds_dom () then f () else (lock_dom (); Fun.protect ~finally:unlock_dom f)
+(* each tab's lock (by its number; 0: pages of no tab), and who holds it *)
+let tab_locks : (int, Mutex.t * int Atomic.t) Hashtbl.t = Hashtbl.create 8
+let tab_lock tab = Mutex.protect lock (fun () ->
+    match Hashtbl.find_opt tab_locks tab with
+    | Some l -> l
+    | None -> let l = (Mutex.create (), Atomic.make (-1)) in Hashtbl.replace tab_locks tab l; l)
+let holds_tab tab = Atomic.get (snd (tab_lock tab)) = me ()
+let lock_tab tab = let m, h = tab_lock tab in Mutex.lock m; Atomic.set h (me ())
+let unlock_tab tab = let m, h = tab_lock tab in Atomic.set h (-1); Mutex.unlock m
+(* a tab's page, then the trees: for a page's run, its window's frame. (A
+   thread with the trees and not the tab lets them go first: the order) *)
+let with_page tab f =
+  if holds_tab tab then with_dom f
+  else begin
+    let had = holds_dom () in
+    if had then unlock_dom ();
+    lock_tab tab; lock_dom ();
+    Fun.protect f ~finally:(fun () -> if not had then unlock_dom (); unlock_tab tab)
+  end
+(* both, if both are free now (the window's frame): true, to let go with
+   unlock_page *)
+let try_page tab =
+  let m, h = tab_lock tab in
+  if Mutex.try_lock m then begin
+    Atomic.set h (me ());
+    if try_lock_dom () then true else (unlock_tab tab; false)
+  end else false
+let unlock_page tab = unlock_dom (); unlock_tab tab
+
 let service = lazy (
   let name = Printf.sprintf "ariadne-dom.%d" (Mynos.getpid ()) in
   let handler = { S.handle = fun (type a) _caller (r : a request) : a ->
       match r with
       | Call (op, sid :: args) ->
         (match Mutex.protect lock (fun () -> Hashtbl.find_opt sessions (int_of_string sid)) with
-         | Some t -> Dom_api.call t op args
+         (* (the trees: each call takes them, the script that makes it
+            does not hold them while it runs) *)
+         | Some t -> with_dom (fun () -> Dom_api.call t op args)
          | None -> failwith "no such page"
          | exception Failure _ -> failwith "no such page")
       | Call (_, []) -> failwith "no page" } in
@@ -412,10 +462,6 @@ type session = {
   mutable asyncs : ((unit -> bool) * (unit -> unit)) list;   (* the parser's async scripts not run yet, in order: fetched?, run (by its thread) *)
 }
 
-(* the shown page's tree: its scripts' timers (a thread of their own) and
-   the window (a frame: layout, events, painting from the tree) take turns
-   with it; a page loading has a tree no one else sees *)
-let dom_lock = Mutex.create ()
 
 (* ---- what scripts learn of the layout ---- *)
 
@@ -904,7 +950,11 @@ let eval ?entry s ~name code =
   let t0 = Unix.gettimeofday () in
   s.run_start <- t0;
   if Dom_api.profiling then ignore (Dom_api.take_op_times ());
-  match (match entry with Some e -> Js.run s.cx e code | None -> Js.eval ~name s.cx code) with
+  (* (the trees let go while it runs, if this thread holds them: its calls
+     to the DOM take them, and other tabs' scripts' calls meanwhile) *)
+  let run () = match entry with Some e -> Js.run s.cx e code | None -> Js.eval ~name s.cx code in
+  let run () = if holds_dom () then (unlock_dom (); Fun.protect run ~finally:lock_dom) else run () in
+  match run () with
   | r ->
     (* a slow one (ARIADNE_DEBUG): its time, and its calls to the page's
        tree (the service's, every page's: those of others too) *)
@@ -978,6 +1028,15 @@ let live : (int, session) Hashtbl.t = Hashtbl.create 8
    timer set through it), which that window's loop must see
    (mynos-3a9g.2) *)
 let wake s = Option.iter Waker.wake s.waker
+(* the window's call, made by the page's thread (start): the window
+   never waits for jsd, which a frame's long script may hold *)
+let post s f = Mutex.protect lock (fun () -> s.posted <- f :: s.posted); wake s
+let take_posted s = Mutex.protect lock (fun () -> let l = List.rev s.posted in s.posted <- []; l)
+(* what a page's script gives another context (a message, an event):
+   there at once if it is in the same tab, whose lock this thread has;
+   else by that page's own thread, which takes its tab's (none running: at
+   once, as before) *)
+let deliver s o f = if o.tab = s.tab || o.waker = None then f () else post o f
 (* the prelude's word on them, "due waiting next": how many are due; its
    thread woken if the next one is due before it would wake *)
 let timers_told s v =
@@ -1263,9 +1322,9 @@ let route s =
               then o :: acc else acc) live []) in
       List.iter (fun (t, data, _) ->
           let kind = String.sub t 8 (String.length t - 8) in
-          List.iter (fun o ->
+          List.iter (fun o -> deliver s o (fun () ->
               ignore (eval o ~name:"storage" ~entry:"__storageEvent" (Printf.sprintf "[%s, %s]" (js_string kind) data));
-              refresh_pending o) (others kind)) (List.rev changes)
+              refresh_pending o)) (others kind)) (List.rev changes)
     end
   end;
   (* BroadcastChannel: to every other context of the same origin *)
@@ -1276,9 +1335,9 @@ let route s =
         Hashtbl.fold (fun _ o acc -> if o != s && not o.closed && o.origin = s.origin then o :: acc else acc) live []) in
     List.iter (fun (t, data, _) ->
         let name = String.sub t 3 (String.length t - 3) in
-        List.iter (fun o ->
+        List.iter (fun o -> deliver s o (fun () ->
             ignore (eval o ~name:"broadcast" ~entry:"__broadcast" (Printf.sprintf "[%s, %s, %s]" (js_string name) (js_string data) (js_string s.origin)));
-            refresh_pending o) others) (List.rev bcs)
+            refresh_pending o)) others) (List.rev bcs)
   end;
   (* messages for ports: to their context (kept until one claims the port) *)
   if List.exists (fun (t, _, _) -> String.starts_with ~prefix:"port:" t) s.dom.outbox then begin
@@ -1288,8 +1347,9 @@ let route s =
         let gid = String.sub t 5 (String.length t - 5) in
         match Mutex.protect lock (fun () -> Hashtbl.find_opt ports gid) with
         | Some (Some o) when not o.closed ->
-          ignore (eval o ~name:"port" ~entry:"__portMessage" (Printf.sprintf "[%s, %s]" (js_string gid) (js_string data)));
-          refresh_pending o
+          deliver s o (fun () ->
+              ignore (eval o ~name:"port" ~entry:"__portMessage" (Printf.sprintf "[%s, %s]" (js_string gid) (js_string data)));
+              refresh_pending o)
         | Some _ -> ()
         | None -> kept := m :: !kept) (List.rev to_ports);
     s.dom.outbox <- List.rev !kept @ rest
@@ -1315,8 +1375,6 @@ let route s =
 
 (* the window's call, made by the page's thread (start): the window
    never waits for jsd, which a frame's long script may hold *)
-let post s f = Mutex.protect lock (fun () -> s.posted <- f :: s.posted); wake s
-let take_posted s = Mutex.protect lock (fun () -> let l = List.rev s.posted in s.posted <- []; l)
 
 (* a request's answer in: its page's poll, at once *)
 let answer_wakes s =
@@ -1345,8 +1403,7 @@ let start s =
         if until > now then (s.asleep <- until; ignore (Waker.wait w (until -. now)));
         s.asleep <- neg_infinity;
         if not s.closed && due () then begin
-          Mutex.lock dom_lock;
-          Fun.protect ~finally:(fun () -> Mutex.unlock dom_lock) (fun () ->
+          with_page s.tab (fun () ->
               if not s.closed then begin
                 List.iter (fun f -> try f () with e -> s.log ("posted: " ^ Printexc.to_string e)) (take_posted s);
                 if s.next_due <= Unix.gettimeofday () then tick s;
@@ -1447,7 +1504,7 @@ let rec spawn_worker owner url code =
   let id = string_of_int !workers_made in
   Hashtbl.replace owner.workers id None;
   let fail why =
-    Mutex.protect dom_lock (fun () ->
+    with_page owner.tab (fun () ->
         Hashtbl.remove owner.workers id;
         if not owner.closed then
           ignore (eval owner ~name:"worker" ~entry:"__workerError" (Printf.sprintf "[%s, %s]" (js_string id) (js_string why)))) in
@@ -1480,7 +1537,7 @@ let rec spawn_worker owner url code =
         t.start_worker <- spawn_worker w;
         t.end_worker <- end_worker w;
         t.claim_port <- claim_port w;
-        Mutex.protect dom_lock (fun () ->
+        with_page w.tab (fun () ->
             if owner.closed then close w
             else begin
               ignore (eval w ~name:"url.js" Js_prelude.url_polyfill);
@@ -1520,7 +1577,7 @@ and end_worker s id =
 
 (* a worker ended from inside a script's call: after it, the tree held *)
 and close_later w ~first =
-  Loader.spawn "worker close" (fun () -> Mutex.protect dom_lock (fun () -> if not w.closed then (first (); close w)))
+  Loader.spawn "worker close" (fun () -> with_page w.tab (fun () -> if not w.closed then (first (); close w)))
 
 (* the page's scripts run; [fetch] gives a script's text by its URL *)
 let run ?progress ?(framed = false) ?(tab = 0) ?parent ?(agent = fun _ -> None) ?(sandbox = []) ?(around = fun f -> f ()) ?(shown = fun () -> ()) ?(on_session = fun _ -> ())
