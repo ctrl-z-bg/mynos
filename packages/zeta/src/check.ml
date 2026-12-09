@@ -864,7 +864,10 @@ let scrollers : scroller list ref = ref []
    its colours, the blocks (224 bytes each: a line's 4 bytes, each its
    mask then its picture) and the rooms (their cells, layer by layer from
    the floor up, each layer by rows) *)
-type iso_info = { i_x : int; i_y : int; i_z : int; i_attr : int; i_blocks : string list; i_rooms : string list }
+type iso_info = { i_x : int; i_y : int; i_z : int; i_attr : int; i_blocks : string list; i_rooms : string list;
+                  i_flat : bool list;          (* a block flat: drawn before the objects *)
+                  i_pics : (string * (int * int * int * int * string)) list }
+                  (* the objects' pictures: name, (bytes a line, lines, pixels, footprint, 8 shifted copies) *)
 let iso_worlds : (string * iso_info) list ref = ref []
 
 (* where a room is shown: its blocks' columns from ZI_OXB (bytes), its
@@ -881,6 +884,14 @@ let iso_rom (_, i) =
         if k mod 16 = 15 || k = String.length s - 1 then Buffer.add_char b '\n') s in
   Buffer.add_string b "zi_blocks:\n";
   List.iter bytes i.i_blocks;
+  Buffer.add_string b (Printf.sprintf "zi_bflags:\n    db 0%s\n"
+                         (String.concat "" (List.map (fun f -> if f then ",1" else ",0") i.i_flat)));
+  if i.i_pics <> [] then begin
+    Buffer.add_string b "zi_pics:\n";
+    List.iteri (fun k (_, (wb, h, w, f, _)) ->
+        Buffer.add_string b (Printf.sprintf "    dw zi_pic_%d\n    db %d,%d,%d,%d\n" k wb h w f)) i.i_pics;
+    List.iteri (fun k (_, (_, _, _, _, d)) -> Buffer.add_string b (Printf.sprintf "zi_pic_%d:\n" k); bytes d) i.i_pics
+  end;
   Buffer.add_string b "zi_rooms_addr:\n";
   List.iteri (fun k _ -> Buffer.add_string b (Printf.sprintf "    dw zi_room_%d\n" k)) i.i_rooms;
   List.iteri (fun k r -> Buffer.add_string b (Printf.sprintf "zi_room_%d:\n" k); bytes r) i.i_rooms;
@@ -1737,9 +1748,20 @@ and iso_call sc line w m args =
   let u8 e = convert line U8 (elab sc (Some U8) e) in
   let pos = List.map (function Pos a -> a | Named (n, _) -> err line "%s.%s: no named arguments (%s)" w m n) args in
   if not (String.starts_with ~prefix:"zx" !build_target) then err line "%s: an iso world is the Spectrum's, for now (SPEC C14)" w;
+  let i = List.assoc w !iso_worlds in
+  let objs () = if i.i_pics = [] then err line "%s.%s: the world has no objects (objects \"FILE\")" w m in
+  (* a picture: its name in the objects' file, or a number *)
+  let pic e = match e.Syntax.e with
+    | Syntax.Name n when List.mem_assoc n i.i_pics ->
+      mk (K (Option.get (List.find_index (fun (p, _) -> p = n) i.i_pics))) U8
+    | _ -> u8 e in
   match m, pos with
-  | "draw", [ r ] -> mk (Rt ("zi_draw", [ "a", u8 r ])) Void
-  | _ -> err line "%s.%s: an iso world has draw(room), for now" w m
+  | "draw", [ r ] -> mk (Rt ((if i.i_pics = [] then "zi_draw" else "zi_draw_o"), [ "a", u8 r ])) Void
+  | "place", [ k; p; x; y; z ] -> objs ();
+    mk (Rt ("zi_place", [ "a", u8 k; "b", pic p; "c", u8 x; "d", u8 y; "e", u8 z ])) Void
+  | "hide", [ k ] -> objs (); mk (Rt ("zi_hide", [ "a", u8 k ])) Void
+  | "update", [] -> objs (); mk (Rt ("zi_update", [])) Void
+  | _ -> err line "%s.%s: an iso world has draw(room), place(k, picture, x, y, z), hide(k), update()" w m
 
 (* the world's methods (LIBRARY §L1): start, flags_at, span_v, span_h, tile_at *)
 and world_call sc line w m args =
@@ -3305,7 +3327,7 @@ let tile_line ?tile_no line (flags : int array) gflags n toks =
 (* world W = iso "ROOMS" blocks "BLOCKS" cols X rows Y layers Z ink I
    paper P bright B, its legend 'c': BLOCK (SPEC C14) *)
 let load_iso line (w : Syntax.world) =
-  let known = [ "blocks"; "cols"; "rows"; "layers"; "ink"; "paper"; "bright" ] in
+  let known = [ "blocks"; "objects"; "cols"; "rows"; "layers"; "ink"; "paper"; "bright" ] in
   List.iter (fun (k, _) -> if not (List.mem k known) then
                 err line "world %s = iso: %s is not one of its options (%s)" w.wname k (String.concat ", " known)) w.wopts;
   let opt k d = match List.assoc_opt k w.wopts with Some (Some e) -> int_of line (eval [] e) | _ -> d in
@@ -3325,7 +3347,7 @@ let load_iso line (w : Syntax.world) =
     | None -> () in
   List.iter (fun l ->
       let t = String.trim l in
-      if String.starts_with ~prefix:"block " t then (close (); cur := Some (String.trim (String.sub t 6 (String.length t - 6)), [])) 
+      if String.starts_with ~prefix:"block " t then (close (); cur := Some (String.trim (String.sub t 6 (String.length t - 6)), []))
       else if t = "" || t.[0] = ';' then ()
       else match !cur with
         | Some (n, rows) ->
@@ -3333,7 +3355,11 @@ let load_iso line (w : Syntax.world) =
           cur := Some (n, l :: rows)
         | None -> err line "%s: a block begins with \"block NAME\"" bfile) (String.split_on_char '\n' (read_rel line bfile));
   close ();
-  let blocks = List.rev !blocks in
+  (* "block NAME flat": a floor's slab, drawn before the objects *)
+  let blocks = List.map (fun (n, rows) -> match String.split_on_char ' ' n |> List.filter (( <> ) "") with
+      | [ n ] -> (n, false), rows
+      | [ n; "flat" ] -> (n, true), rows
+      | _ -> err line "%s: block NAME [flat], not block %s" bfile n) (List.rev !blocks) in
   if blocks = [] || List.length blocks > 255 then err line "%s: 1 to 255 blocks" bfile;
   let picture rows =
     let b = Bytes.make 224 '\000' in
@@ -3356,7 +3382,7 @@ let load_iso line (w : Syntax.world) =
       for byte = 0 to 3 do Bytes.set b (8 * r + 2 * byte) '\255' done
     done;
     Bytes.to_string b in
-  let block_no l n = match List.find_index (fun (b, _) -> b = n) blocks with
+  let block_no l n = match List.find_index (fun ((b, _), _) -> b = n) blocks with
     | Some i -> i + 1 | None -> err l "%s is not a block of %s" n bfile in
   let cmap = List.map (fun (c, toks, l) -> match toks with
       | Syntax.TName n :: _ -> Char.chr c, block_no l n
@@ -3388,8 +3414,56 @@ let load_iso line (w : Syntax.world) =
                   | Some n -> Bytes.set b ((z * ny + y) * nx + x) (Char.chr n)
                   | None -> err line "%s: room %d: '%c' is not in the legend" w.wfile k c) r) rows) ls;
     Bytes.to_string b in
+  (* the objects' pictures: "object NAME [foot N]", then up to 48 lines of
+     up to 24 characters (as a block's); 8 copies, each shifted a pixel
+     more (SPEC C14) *)
+  let pics = match List.assoc_opt "objects" w.wopts with
+    | Some (Some { Syntax.e = Str f; _ }) ->
+      let ps = ref [] and cur = ref None in
+      let close () = match !cur with Some (n, foot, rows) -> ps := (n, foot, List.rev rows) :: !ps; cur := None | None -> () in
+      List.iter (fun l ->
+          let t = String.trim l in
+          if String.starts_with ~prefix:"object " t then begin
+            close ();
+            match String.split_on_char ' ' t |> List.filter (( <> ) "") with
+            | [ _; n ] -> cur := Some (n, 12, [])
+            | [ _; n; "foot"; k ] -> cur := Some (n, int_of_string k, [])
+            | _ -> err line "%s: object NAME [foot N]" f
+          end
+          else if t = "" || t.[0] = ';' then ()
+          else match !cur with
+            | Some (n, foot, rows) -> cur := Some (n, foot, l :: rows)
+            | None -> err line "%s: an object's picture begins with \"object NAME\"" f) (String.split_on_char '\n' (read_rel line f));
+      close ();
+      List.rev_map (fun (n, foot, rows) ->
+          let w = List.fold_left (fun m r -> max m (String.length (String.trim r |> fun _ -> r))) 0 rows in
+          let w = List.fold_left (fun m r ->
+              let k = ref (String.length r) in
+              while !k > 0 && (r.[!k - 1] = '.' || r.[!k - 1] = ' ') do decr k done;
+              max m !k) 0 rows |> min w in
+          let h = List.length rows in
+          if w < 1 || w > 24 || h < 1 || h > 48 then err line "%s: object %s: 1 to 24 pixels across, 1 to 48 lines" f n;
+          let wb = (w + 7) / 8 + 1 in
+          let b = Buffer.create (8 * wb * h * 2) in
+          for sh = 0 to 7 do
+            List.iter (fun r ->
+                for byte = 0 to wb - 1 do
+                  let m = ref 0 and p = ref 0 in
+                  for bit = 0 to 7 do
+                    let j = 8 * byte + bit - sh in
+                    let c = if j >= 0 && j < String.length r && j < w then r.[j] else '.' in
+                    m := !m lsl 1; p := !p lsl 1;
+                    (match c with 'X' | '#' -> p := !p lor 1 | '-' -> () | _ -> m := !m lor 1)
+                  done;
+                  Buffer.add_char b (Char.chr !m); Buffer.add_char b (Char.chr !p)
+                done) rows
+          done;
+          (n, (wb, h, w, foot, Buffer.contents b))) !ps
+    | Some _ -> err line "world %s = iso … objects \"FILE\"" w.wname
+    | None -> [] in
+  if List.length pics > 42 then err line "world %s = iso: 42 objects' pictures at most" w.wname;
   { i_x = nx; i_y = ny; i_z = nz; i_attr = attr; i_blocks = List.map (fun (_, r) -> picture r) blocks;
-    i_rooms = List.mapi cells rooms }
+    i_rooms = List.mapi cells rooms; i_flat = List.map (fun ((_, f), _) -> f) blocks; i_pics = pics }
 
 let load_world line (w : Syntax.world) =
   let opt k = match List.assoc_opt k w.wopts with Some (Some e) -> Some e | _ -> None in

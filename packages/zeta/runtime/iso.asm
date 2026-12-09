@@ -203,3 +203,911 @@ zi_draw:
     cp ZI_X+ZI_Y-1
     jr c,.s
     ret
+
+; ---- objects: pictures that move among the blocks (SPEC C14) ----
+;
+; Up to 8 objects, each a picture of zi_pics (dw its data; db its width in
+; bytes, one more than its pixels' for the shift; its height; its width in
+; pixels; its footprint, in units) at (x, y, z) in units: shown with its
+; bottom line where its box's front corner is (OY + (x + f + y + f) / 2 -
+; z), centred on its footprint's middle (OXB*8 + (x - y)), in depth
+; between the blocks of the diagonal its middle is on (s = (x + y + f) /
+; 16). Its picture: 8 copies, each shifted a pixel more, line by line,
+; each byte a mask then a picture. A move marks the rectangle its old and
+; new places cover; update() draws each marked rectangle again in a
+; buffer (the flat blocks first, then the others and the objects, from the
+; back to the front, clipped to it) and copies it to the screen.
+;
+; An object's record, 20 bytes:
+ZIO_USED  equ 0
+ZIO_PIC   equ 1
+ZIO_X     equ 2
+ZIO_Y     equ 3
+ZIO_Z     equ 4
+ZIO_DIRTY equ 5             ; a rectangle to draw again: columns [6, 7), lines [8, 9)
+ZIO_DC0   equ 6
+ZIO_DC1   equ 7
+ZIO_DL0   equ 8
+ZIO_DL1   equ 9
+ZIO_C0    equ 10            ; where it is drawn: columns [10, 11), lines [12, 13)
+ZIO_C1    equ 11
+ZIO_L0    equ 12
+ZIO_L1    equ 13
+ZIO_KEY   equ 14            ; its diagonal, s
+ZIO_COL   equ 15            ; its picture's first column (signed)
+ZIO_TOP   equ 16            ; its picture's first line (16 bits, signed)
+ZIO_SRC   equ 18            ; its picture's shifted copy
+ZIO_SIZE  equ 20
+ZI_OBJS   equ 8
+ZI_BUF    equ 2048          ; the buffer: a rectangle of up to 2048 bytes
+
+;@@ zi_ovars
+;@ram zi_objs 160
+;@ram zi_buf 2048
+;@ram zi_rc0 1
+;@ram zi_rc1 1
+;@ram zi_rl0 1
+;@ram zi_rl1 1
+;@ram zi_pitch 1
+;@ram zi_pass 1
+;@ram zi_bsrc 2
+;@ram zi_bw 1
+;@ram zi_bh 1
+;@ram zi_bcol 1
+;@ram zi_blin 2
+;@ram zi_bn 1
+;@ram zi_soff 1
+;@ram zi_dptr 2
+;@ram zi_rows 1
+;@ram zi_k 1
+;@ram zi_cp 2
+;@ram zi_top 2
+
+;@@ zi_mul
+; HL = A x E
+zi_mul:
+    ld hl,0
+    ld d,0
+    or a
+    ret z
+.m:
+    add hl,de
+    dec a
+    jr nz,.m
+    ret
+
+;@@ zi_blit
+;@deps zi_ovars zi_mul
+; a picture (zi_bsrc: zi_bh lines of zi_bw bytes, each a mask and a
+; picture) at column zi_bcol (signed), line zi_blin (16 bits, signed)
+; into zi_buf, the rectangle's [zi_rc0, zi_rc1) x [zi_rl0, zi_rl1),
+; clipped to it
+zi_blit:
+    ; the columns: b0 = max(0, rc0 - bcol), b1 = min(bw, rc1 - bcol)
+    ld a,(zi_bcol)
+    ld c,a
+    ld a,(zi_rc0)
+    sub c
+    jp p,.b0
+    xor a
+.b0:
+    ld e,a                  ; E = b0
+    ld a,(zi_rc1)
+    sub c
+    ret m                   ; the picture right of the rectangle
+    ret z
+    ld b,a
+    ld a,(zi_bw)
+    cp b
+    jr c,.b1
+    ld a,b
+.b1:
+    sub e                   ; bytes a line = b1 - b0
+    ret c
+    ret z
+    ld (zi_bn),a
+    ld a,e
+    add a,a
+    ld (zi_soff),a          ; the source's offset in a line: 2 b0
+    ld a,c
+    add a,e
+    ld hl,zi_rc0
+    sub (hl)
+    ld (zi_dptr),a          ; (the destination's column in the rectangle)
+    ; the lines: r0 = max(0, rl0 - blin), r1 = min(bh, rl1 - blin)
+    ld a,(zi_rl0)
+    ld l,a
+    ld h,0
+    ld de,(zi_blin)
+    or a
+    sbc hl,de               ; rl0 - blin
+    jp p,.r0
+    ld hl,0
+.r0:
+    ld a,h
+    or a
+    ret nz                  ; (the picture far above)
+    ld a,(zi_bh)
+    cp l
+    ret c
+    ret z                   ; the picture above the rectangle
+    ld c,l                  ; C = r0
+    ld a,(zi_rl1)
+    ld l,a
+    ld h,0
+    or a
+    sbc hl,de               ; rl1 - blin
+    ret m
+    ld a,h
+    or a
+    ld a,(zi_bh)
+    jr nz,.r1               ; (far below: bh)
+    cp l
+    jr c,.r1
+    ld a,l
+.r1:
+    sub c                   ; lines = r1 - r0
+    ret c
+    ret z
+    ld (zi_rows),a
+    ; the source: bsrc + r0 x 2 bw + soff
+    ld a,(zi_bw)
+    add a,a
+    ld e,a
+    ld a,c
+    push bc
+    call zi_mul
+    ld de,(zi_bsrc)
+    add hl,de
+    ld a,(zi_soff)
+    ld e,a
+    ld d,0
+    add hl,de
+    pop bc
+    push hl                 ; the source
+    ; the destination: zi_buf + (blin + r0 - rl0) x pitch + column
+    ld hl,(zi_blin)
+    ld b,0
+    add hl,bc
+    ld a,(zi_rl0)
+    ld e,a
+    ld d,0
+    or a
+    sbc hl,de
+    ld a,(zi_pitch)
+    ld e,a
+    ld a,l
+    call zi_mul
+    ld a,(zi_dptr)
+    ld e,a
+    ld d,0
+    add hl,de
+    ld de,zi_buf
+    add hl,de               ; HL = the destination
+    pop de                  ; DE = the source
+    ld a,(zi_rows)
+.row:
+    push af
+    push de
+    push hl
+    ld a,(zi_bn)
+    ld b,a
+.byte:
+    ld a,(de)               ; the mask
+    and (hl)
+    inc de
+    ld c,a
+    ld a,(de)               ; the picture
+    or c
+    ld (hl),a
+    inc de
+    inc hl
+    djnz .byte
+    pop hl
+    ld a,(zi_pitch)
+    ld e,a
+    ld d,0
+    add hl,de
+    pop de
+    ld a,(zi_bw)
+    add a,a
+    push hl
+    ld l,a
+    ld h,0
+    add hl,de
+    ex de,hl
+    pop hl
+    pop af
+    dec a
+    jr nz,.row
+    ret
+
+;@@ zi_bpic
+;@deps zi_vars zi_ovars
+; the block A's picture and place for zi_blit: the cell (zi_cx, zi_cy, zi_cz)
+zi_bpic:
+    dec a
+    ld l,a
+    ld h,0
+    ld d,l
+    ld e,0
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    ex de,hl
+    or a
+    sbc hl,de
+    ld de,zi_blocks
+    add hl,de
+    ld (zi_bsrc),hl
+    ld a,4
+    ld (zi_bw),a
+    ld a,28
+    ld (zi_bh),a
+    ld a,(zi_cy)
+    ld b,a
+    ld a,(zi_cx)
+    sub b
+    add a,a
+    add a,ZI_OXB-2
+    ld (zi_bcol),a
+    ld a,(zi_cx)
+    ld b,a
+    ld a,(zi_cy)
+    add a,b
+    ld l,a
+    ld h,0
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    ld de,ZI_OY
+    add hl,de
+    ld a,(zi_cz)
+    inc a
+    ld b,a
+    ld de,12
+.dz:
+    or a
+    sbc hl,de
+    djnz .dz
+    ld (zi_blin),hl
+    ret
+
+;@@ zi_rect
+;@deps zi_vars zi_ovars zi_cell zi_bpic zi_blit zi_robjs zi_mul zx_ula_addr
+; the rectangle [zi_rc0, zi_rc1) x [zi_rl0, zi_rl1) drawn again: in
+; zi_buf, the flat blocks, then the others and the objects by depth, then
+; copied to the screen
+zi_rect:
+    ld a,(zi_rc0)
+    ld b,a
+    ld a,(zi_rc1)
+    sub b
+    ret c
+    ret z
+    ld (zi_pitch),a
+    ld e,a
+    ld a,(zi_rl0)
+    ld b,a
+    ld a,(zi_rl1)
+    sub b
+    ret c
+    ret z
+    call zi_mul             ; its bytes
+    ld a,h                  ; (a rectangle larger than the buffer: cut)
+    cp ZI_BUF/256
+    jr c,.fits
+    ld a,(zi_pitch)
+    ld e,a
+    ld hl,ZI_BUF
+    ld b,0
+.cut:
+    or a
+    sbc hl,de
+    jr c,.cutted
+    inc b
+    jr .cut
+.cutted:
+    ld a,(zi_rl0)
+    add a,b
+    ld (zi_rl1),a
+    ld a,b
+    call zi_mul
+.fits:
+    ld b,h                  ; the buffer cleared (paper)
+    ld c,l
+    dec bc
+    ld hl,zi_buf
+    ld de,zi_buf+1
+    ld (hl),0
+    ld a,b
+    or c
+    jr z,.cleared
+    ldir
+.cleared:
+    xor a
+    ld (zi_pass),a
+.pass:
+    xor a
+    ld (zi_s),a
+.s:
+    ; this diagonal's blocks can reach the rectangle's lines? its lines
+    ; from OY + 8s - 12 ZI_Z to OY + 8s + 16
+    ld a,(zi_s)
+    ld l,a
+    ld h,0
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    ld de,ZI_OY+16
+    add hl,de               ; the lowest line + 1
+    ld a,(zi_rl0)
+    ld e,a
+    ld d,0
+    or a
+    sbc hl,de
+    jp c,.objs              ; all above the rectangle
+    jp z,.objs
+    add hl,de
+    ld de,12*ZI_Z+16
+    or a
+    sbc hl,de               ; the highest line
+    jr c,.near
+    ld a,h
+    or a
+    jp nz,.objs
+    ld a,(zi_rl1)
+    cp l
+    jp c,.objs              ; all below
+    jp z,.objs
+.near:
+    ld a,(zi_s)
+    sub ZI_Y-1
+    jr nc,.lo
+    xor a
+.lo:
+    ld (zi_cx),a
+.cx:
+    ld a,(zi_cx)
+    cp ZI_X
+    jp nc,.objs
+    ld b,a
+    ld a,(zi_s)
+    sub b
+    jp c,.objs
+    ld (zi_cy),a
+    ; this column's blocks (4 bytes from OXB - 2 + 2 (cx - cy)) can
+    ; reach the rectangle's columns?
+    neg
+    add a,b                 ; cx - cy
+    add a,a
+    add a,ZI_OXB-2
+    ld b,a
+    ld a,(zi_rc1)
+    cp b
+    jp c,.nextcx            ; right of the rectangle
+    jp z,.nextcx
+    ld a,b
+    add a,4
+    ld b,a
+    ld a,(zi_rc0)
+    cp b
+    jp nc,.nextcx           ; left of it
+    ; its cells' pointer, from the floor up: cells + cy X + cx
+    ld hl,(zi_cells)
+    ld a,(zi_cx)
+    ld e,a
+    ld d,0
+    add hl,de
+    ld a,(zi_cy)
+    or a
+    jr z,.cp
+    ld b,a
+    ld de,ZI_X
+.cpy:
+    add hl,de
+    djnz .cpy
+.cp:
+    ld (zi_cp),hl
+    ld a,(zi_s)             ; the floor's block's first line: OY + 8s - 12
+    ld l,a
+    ld h,0
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    ld de,ZI_OY-12
+    add hl,de
+    ld (zi_top),hl
+    xor a
+    ld (zi_cz),a
+.cz:
+    ; its lines [top, top + 28) and the rectangle's: below it, all the
+    ; higher ones too (their tops 12 up each); above it, the next one
+    ld hl,(zi_top)
+    ld de,28
+    add hl,de
+    ld a,(zi_rl0)
+    ld e,a
+    ld d,0
+    or a
+    sbc hl,de               ; top + 28 - rl0
+    jp c,.nextcx
+    jp z,.nextcx
+    bit 7,h
+    jp nz,.nextcx
+    ld hl,(zi_top)
+    ld a,(zi_rl1)
+    ld e,a
+    or a
+    sbc hl,de               ; top - rl1
+    jp p,.nocell            ; below the rectangle
+    ld hl,(zi_cp)
+    ld a,(hl)
+    or a
+    jp z,.nocell
+    ld c,a                  ; flat blocks in pass 0, the others in pass 1
+    ld hl,zi_bflags
+    ld b,0
+    add hl,bc
+    ld a,(zi_pass)
+    xor (hl)
+    and 1
+    jp z,.nocell
+    ld a,c
+    call zi_bpic
+    call zi_blit
+.nocell:
+    ld hl,(zi_cp)
+    ld de,ZI_X*ZI_Y
+    add hl,de
+    ld (zi_cp),hl
+    ld hl,(zi_top)
+    ld de,-12
+    add hl,de
+    ld (zi_top),hl
+    ld a,(zi_cz)
+    inc a
+    ld (zi_cz),a
+    cp ZI_Z
+    jr c,.cz
+.nextcx:
+    ld a,(zi_cx)
+    inc a
+    ld (zi_cx),a
+    jp .cx
+.objs:
+    ld a,(zi_pass)          ; the objects on this diagonal (pass 1)
+    or a
+    call nz,zi_robjs
+    ld a,(zi_s)
+    inc a
+    ld (zi_s),a
+    cp ZI_X+ZI_Y
+    jp c,.s
+    ld a,(zi_pass)
+    inc a
+    ld (zi_pass),a
+    cp 2
+    jp c,.pass
+    ; the buffer to the screen, line by line
+    ld hl,zi_buf
+    ld a,(zi_rl0)
+.copy:
+    push af
+    push hl
+    ld e,a
+    ld a,(zi_rc0)
+    call zx_ula_addr
+    ex de,hl
+    pop hl
+    ld a,(zi_pitch)
+    ld c,a
+    ld b,0
+    ldir
+    pop af
+    inc a
+    ld b,a
+    ld a,(zi_rl1)
+    cp b
+    ld a,b
+    jr nz,.copy
+    ret
+
+;@@ zi_robjs
+;@deps zi_vars zi_ovars zi_blit
+; the objects on the diagonal zi_s (the last one: those past it too),
+; into the buffer
+zi_robjs:
+    ld ix,zi_objs
+    ld b,ZI_OBJS
+.o:
+    push bc
+    ld a,(ix+ZIO_USED)
+    or a
+    jr z,.next
+    ld a,(zi_s)
+    cp ZI_X+ZI_Y-1
+    ld a,(ix+ZIO_KEY)
+    jr z,.last
+    ld hl,zi_s
+    cp (hl)
+    jr nz,.next
+    jr .draw
+.last:
+    ld hl,zi_s
+    cp (hl)
+    jr c,.next              ; (before it: drawn already)
+.draw:
+    ld l,(ix+ZIO_SRC)
+    ld h,(ix+ZIO_SRC+1)
+    ld (zi_bsrc),hl
+    ld l,(ix+ZIO_TOP)
+    ld h,(ix+ZIO_TOP+1)
+    ld (zi_blin),hl
+    ld a,(ix+ZIO_COL)
+    ld (zi_bcol),a
+    ld a,(ix+ZIO_PIC)       ; its width and height
+    add a,a
+    ld l,a
+    add a,a
+    add a,l                 ; 6 A
+    ld e,a
+    ld d,0
+    ld hl,zi_pics+2
+    add hl,de
+    ld a,(hl)
+    ld (zi_bw),a
+    inc hl
+    ld a,(hl)
+    ld (zi_bh),a
+    push ix
+    call zi_blit
+    pop ix
+.next:
+    ld de,ZIO_SIZE
+    add ix,de
+    pop bc
+    djnz .o
+    ret
+
+;@@ zi_place
+;@deps zi_ovars zi_mul zi_clip zi_mark
+; A = an object (0-7), B = its picture, C = x, D = y, E = z: put there;
+; its old and new places marked for update
+zi_place:
+    push de
+    push bc
+    ld l,a                  ; IX = its record
+    ld h,0
+    add hl,hl
+    add hl,hl
+    ld e,l
+    ld d,h
+    add hl,hl
+    add hl,hl
+    add hl,de               ; 20 A
+    ld de,zi_objs
+    add hl,de
+    push hl
+    pop ix
+    pop bc
+    pop de
+    ld (ix+ZIO_PIC),b
+    ld (ix+ZIO_X),c
+    ld (ix+ZIO_Y),d
+    ld (ix+ZIO_Z),e
+    ; its picture: zi_pics + 6 B
+    ld a,b
+    add a,a
+    ld l,a
+    add a,a
+    add a,l
+    ld l,a
+    ld h,0
+    ld de,zi_pics
+    add hl,de
+    push hl
+    pop iy                  ; IY: the picture's entry
+    ; the footprint's middle: m = x - y (screen), s = (x + y + f) / 16
+    ld a,(ix+ZIO_X)
+    add a,(iy+5)            ; x + f
+    ld c,a
+    ld a,(ix+ZIO_Y)
+    add a,(iy+5)            ; y + f
+    ld b,a
+    ; the bottom line: OY + (x + f + y + f) / 2 - z
+    ld l,c
+    ld h,0
+    ld e,b
+    ld d,0
+    add hl,de
+    push hl
+    srl h
+    rr l
+    ld de,ZI_OY
+    add hl,de
+    ld e,(ix+ZIO_Z)
+    ld d,0
+    or a
+    sbc hl,de               ; the bottom line
+    ld e,(iy+3)             ; - height + 1: the first line
+    dec e
+    or a
+    sbc hl,de
+    ld (ix+ZIO_TOP),l
+    ld (ix+ZIO_TOP+1),h
+    pop hl                  ; x + y + 2f
+    ld e,(iy+5)
+    or a
+    sbc hl,de               ; x + y + f
+    srl h
+    rr l
+    srl l
+    srl l
+    srl l                   ; / 16
+    ld a,l
+    ld (ix+ZIO_KEY),a
+    ; the picture's left: OXB*8 + x - y - width / 2 (16 bits)
+    ld l,(ix+ZIO_X)
+    ld h,0
+    ld e,(ix+ZIO_Y)
+    ld d,0
+    or a
+    sbc hl,de
+    ld de,ZI_OXB*8
+    add hl,de
+    ld a,(iy+4)
+    srl a
+    ld e,a
+    ld d,0
+    or a
+    sbc hl,de               ; HL: the left pixel
+    ld a,l
+    and 7                   ; the shifted copy: data + shift x (bw x h x 2)
+    push hl
+    push af
+    ld e,(iy+2)
+    ld a,(iy+3)
+    call zi_mul
+    add hl,hl
+    ex de,hl
+    pop af
+    ld hl,0
+    or a
+    jr z,.sh
+.shl:
+    add hl,de
+    dec a
+    jr nz,.shl
+.sh:
+    ld e,(iy+0)
+    ld d,(iy+1)
+    add hl,de
+    ld (ix+ZIO_SRC),l
+    ld (ix+ZIO_SRC+1),h
+    pop hl
+    sra h                   ; the column: left / 8 (signed)
+    rr l
+    sra h
+    rr l
+    sra h
+    rr l
+    ld a,l
+    ld (ix+ZIO_COL),a
+    ; the new place: columns [col, col + bw) and lines [top, top + h),
+    ; within the screen
+    ld c,a                  ; C: c0
+    bit 7,a
+    jr z,.c0
+    ld c,0
+.c0:
+    add a,(iy+2)
+    bit 7,a
+    jr z,.c1p
+    xor a
+.c1p:
+    cp 33
+    jr c,.c1
+    ld a,32
+.c1:
+    ld b,a                  ; B: c1
+    ld l,(ix+ZIO_TOP)
+    ld h,(ix+ZIO_TOP+1)
+    ld e,(iy+3)
+    ld d,0
+    add hl,de               ; the line after it
+    call zi_clip
+    ld d,a                  ; D: l1
+    ld l,(ix+ZIO_TOP)
+    ld h,(ix+ZIO_TOP+1)
+    call zi_clip
+    ld e,a                  ; E: l0
+    ; marked: the new place, and the old one (if shown)
+    ld a,(ix+ZIO_USED)
+    or a
+    jr z,.new
+    ld a,(ix+ZIO_C0)
+    cp c
+    jr nc,.u0
+    ld c,a
+.u0:
+    ld a,(ix+ZIO_C1)
+    cp b
+    jr c,.u1
+    ld b,a
+.u1:
+    ld a,(ix+ZIO_L0)
+    cp e
+    jr nc,.u2
+    ld e,a
+.u2:
+    ld a,(ix+ZIO_L1)
+    cp d
+    jr c,.u3
+    ld d,a
+.u3:
+.new:
+    call zi_mark            ; the rectangle C..B x E..D
+    ; where it is now drawn
+    ld a,(ix+ZIO_COL)
+    ld c,a
+    bit 7,a
+    jr z,.d0
+    ld c,0
+.d0:
+    ld (ix+ZIO_C0),c
+    add a,(iy+2)
+    bit 7,a
+    jr z,.d1p
+    xor a
+.d1p:
+    cp 33
+    jr c,.d1
+    ld a,32
+.d1:
+    ld (ix+ZIO_C1),a
+    ld l,(ix+ZIO_TOP)
+    ld h,(ix+ZIO_TOP+1)
+    call zi_clip
+    ld (ix+ZIO_L0),a
+    ld l,(ix+ZIO_TOP)
+    ld h,(ix+ZIO_TOP+1)
+    ld e,(iy+3)
+    ld d,0
+    add hl,de
+    call zi_clip
+    ld (ix+ZIO_L1),a
+    ld (ix+ZIO_USED),1
+    ret
+
+;@@ zi_clip
+; HL (signed): A = it within 0-192
+zi_clip:
+    bit 7,h
+    jr z,.pos
+    xor a
+    ret
+.pos:
+    ld a,h
+    or a
+    jr nz,.big
+    ld a,l
+    cp 193
+    ret c
+.big:
+    ld a,192
+    ret
+
+;@@ zi_mark
+;@deps zi_ovars
+; the rectangle columns [C, B), lines [E, D) marked on IX's record (with
+; what was marked already)
+zi_mark:
+    ld a,(ix+ZIO_DIRTY)
+    or a
+    jr z,.set
+    ld a,(ix+ZIO_DC0)
+    cp c
+    jr nc,.m0
+    ld c,a
+.m0:
+    ld a,(ix+ZIO_DC1)
+    cp b
+    jr c,.m1
+    ld b,a
+.m1:
+    ld a,(ix+ZIO_DL0)
+    cp e
+    jr nc,.m2
+    ld e,a
+.m2:
+    ld a,(ix+ZIO_DL1)
+    cp d
+    jr c,.set
+    ld d,a
+.set:
+    ld (ix+ZIO_DC0),c
+    ld (ix+ZIO_DC1),b
+    ld (ix+ZIO_DL0),e
+    ld (ix+ZIO_DL1),d
+    ld (ix+ZIO_DIRTY),1
+    ret
+
+;@@ zi_hide
+;@deps zi_ovars zi_mark
+; A = an object: not shown any more (its place marked for update)
+zi_hide:
+    ld l,a
+    ld h,0
+    add hl,hl
+    add hl,hl
+    ld e,l
+    ld d,h
+    add hl,hl
+    add hl,hl
+    add hl,de
+    ld de,zi_objs
+    add hl,de
+    push hl
+    pop ix
+    ld a,(ix+ZIO_USED)
+    or a
+    ret z
+    ld (ix+ZIO_USED),0
+    ld c,(ix+ZIO_C0)
+    ld b,(ix+ZIO_C1)
+    ld e,(ix+ZIO_L0)
+    ld d,(ix+ZIO_L1)
+    jp zi_mark
+
+;@@ zi_update
+;@deps zi_ovars zi_rect
+; each object's marked rectangle drawn again
+zi_update:
+    ld ix,zi_objs
+    ld b,ZI_OBJS
+.o:
+    push bc
+    ld a,(ix+ZIO_DIRTY)
+    or a
+    jr z,.next
+    ld (ix+ZIO_DIRTY),0
+    ld a,(ix+ZIO_DC0)
+    ld (zi_rc0),a
+    ld a,(ix+ZIO_DC1)
+    ld (zi_rc1),a
+    ld a,(ix+ZIO_DL0)
+    ld (zi_rl0),a
+    ld a,(ix+ZIO_DL1)
+    ld (zi_rl1),a
+    push ix
+    call zi_rect
+    pop ix
+.next:
+    ld de,ZIO_SIZE
+    add ix,de
+    pop bc
+    djnz .o
+    ret
+
+;@@ zi_reset
+;@deps zi_ovars
+; no object shown (a room drawn anew)
+zi_reset:
+    ld hl,zi_objs
+    ld de,zi_objs+1
+    ld bc,ZIO_SIZE*ZI_OBJS-1
+    ld (hl),0
+    ldir
+    ret
+
+;@@ zi_draw_o
+;@deps zi_draw zi_reset
+; A = a room: drawn, with no object shown (they are placed again)
+zi_draw_o:
+    push af
+    call zi_reset
+    pop af
+    jp zi_draw

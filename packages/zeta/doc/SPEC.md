@@ -1585,11 +1585,15 @@ frame, the log of the scene joins.
 
 ## C14. Isometric worlds (Filmation)
 
-**Built so far** (mynos-ovtn.1, branch `iso`): `world W = iso` with its
-blocks and rooms, and `W.draw(room)`, which draws a room from the back
-to the front through the blocks' masks (the Spectrum's; `isoroom.zt`).
-**Not yet:** the objects, their moves and the redrawing of what moved,
-exits, the MSX2. The worlds of
+**Built so far** (mynos-ovtn.1, branch `iso`; the Spectrum's;
+`isoroom.zt`): `world W = iso` with its blocks (`flat` ones: the floor,
+drawn first) and rooms, `objects "FILE"` (pictures, `object NAME [foot
+N]`, pre-shifted 8 ways); `W.draw(room)` (the room, back to front,
+through the blocks' masks), `W.place(k, picture, x, y, z)` (up to 8
+objects), `W.hide(k)`, `W.update()` (what moved drawn again in a buffer,
+in depth order, then copied: a step in about 3 frames on the 48K).
+**Not yet:** the objects as actors (`actor … iso walker`, `pushable`,
+`falls`), collisions, exits, the MSX2. The worlds of
 Ultimate's Filmation (Knight Lore, Alien 8, 1984) and Filmation II (Head
 over Heels, 1987): rooms of blocks in three dimensions, seen from a
 fixed corner, objects that walk, fall, are stood on, pushed and carried.

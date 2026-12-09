@@ -1,16 +1,43 @@
-# isoroom.zt: an isometric room drawn, the first step of Filmation's worlds
-# in Zeta (SPEC C14, mynos-ovtn.1): a room of blocks, each through its
-# mask, from the back to the front.
+# isoroom.zt: an isometric room (SPEC C14, mynos-ovtn.1): its blocks drawn
+# from the back to the front through their masks; a figure walked with the
+# stick among them, drawn in depth order, only what moved drawn again.
 # frames: 120
 # expect log: drawn
+# scenario: walk
+# The figure walks to the right (along x), behind the pillar and out, then
+# down (along y): 100 steps (a step drawn in 3 frames, for now).
+# frames: 420
+# input: 60:RIGHT 200:DOWN 400:
+# expect log: walked 100 steps
+# scenario: behind
+# The figure stops behind the pillar's right edge, at (50, 18): the pillar
+# covers its left half.
+# frames: 220
+# input: 60:RIGHT 150:
 game "Isoroom" for zx48, zx128
 
-world castle = iso "isoroom/rooms.txt" blocks "isoroom/blocks.txt" cols 7 rows 7 layers 5 ink 6 paper 0:
+world castle = iso "isoroom/rooms.txt" blocks "isoroom/blocks.txt" objects "isoroom/objects.txt" cols 7 rows 7 layers 5 ink 6 paper 0:
     '#': stone
     'f': tile
 
+var hx: u8 = 20
+var hy: u8 = 18
+var steps: u16 = 0
+
 main:
     castle.draw(0)
+    castle.place(0, hero, hx, hy, 0)
+    castle.update()
     log "drawn"
     loop:
         wait frame
+        if move.x > 0 and hx < 96: hx += 1
+        if move.x < 0 and hx > 18: hx -= 1
+        if move.y > 0 and hy < 96: hy += 1
+        if move.y < 0 and hy > 16: hy -= 1
+        if move.x != 0 or move.y != 0:
+            castle.place(0, hero, hx, hy, 0)
+            castle.update()
+            steps += 1
+            if steps < 6 or steps % 20 == 0: log "step {} at {} x {} y {}", steps, ticks, hx, hy
+            if steps == 100: log "walked {} steps in {} frames", steps, ticks
