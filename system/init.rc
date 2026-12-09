@@ -66,3 +66,16 @@ start uaudiod
 # block service usb0, usb1...; fatfs takes usb0 when there is no other
 # disk; doc/decisions/usb.md): no privilege; last; without USB it ends
 start umsd
+# game controllers (hidpadd: HID joysticks and pads through usbd, the
+# service gamepad; doc/decisions/usb.md): no privilege; last; without USB
+# it ends
+start hidpadd
+# a Raspberry Pi's clock, temperature and throttling (pistatd: from its
+# firmware, the service pistat, for System Monitor and pistatd show):
+# a driver (the mailbox); last; elsewhere it ends at once
+driver pistatd
+# calls (rtcd: WebRTC's ICE, DTLS-SRTP and Opus for Ariadne;
+# doc/decisions/webrtc.md; its sound through mediad's rings): idle (no
+# thread but its requests') until a page makes a call; last, so that the
+# other programs keep their pids
+start rtcd

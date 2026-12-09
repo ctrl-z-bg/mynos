@@ -62,6 +62,9 @@ services/image/imaged
 services/image/picture
 system/mediad
 services/media/mediad
+system/rtcd
+services/rtc/rtcd
+services/rtc/obj/
 services/media/mediatool
 services/media/watest
 services/media/obj/
@@ -77,11 +80,15 @@ system/sdhcid
 services/usb/usbd
 services/uaudio/uaudiod
 services/umsd/umsd
+services/hidpad/hidpadd
+services/pistat/pistatd
 services/wifi/wifid
 services/wifi/mbedtls/
 system/usbd
 system/uaudiod
 system/umsd
+system/hidpadd
+system/pistatd
 system/wifid
 services/net/netd
 tests/net/sockets

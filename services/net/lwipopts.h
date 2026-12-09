@@ -38,7 +38,9 @@
 #define MEM_SIZE                (64 * 1024)
 #define MEMP_NUM_PBUF           128
 #define MEMP_NUM_RAW_PCB        4
-#define MEMP_NUM_UDP_PCB        8
+/* (DNS, DHCP, and rtcd's calls: a socket a peer connection that gathers;
+   8 ran out on a page of WebRTC's tests) */
+#define MEMP_NUM_UDP_PCB        32
 /* a browser's: a page reaches some 20 to 60 servers, a connection each
    (HTTP/2: one per server; HTTP/1.1: up to 6), browsers some 256 in all;
    a pcb some 200 bytes, a TLS connection's buffers malloc'ed (~35 KB) */

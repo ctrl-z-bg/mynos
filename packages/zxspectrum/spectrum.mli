@@ -108,3 +108,9 @@ val load_state : t -> string -> string
 val save_state : t -> string -> unit
 (** A .z80 (version 3) or .sna, by its name; and FILE.ft, the frame's
     T-state and the CPU's HALT, for [load_state]. *)
+
+val set_pad : t -> dirs:int -> fire:bool -> fire2:bool -> unit
+(** A game controller held so ([dirs]: up 1, down 2, left 4, right 8): as a
+    Kempston joystick on port 0x1F, and as the keys of a cursor joystick (5
+    left, 6 down, 7 up, 8 right, 0 fire) and of Zeta's games (M the second
+    button). *)

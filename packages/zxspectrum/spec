@@ -1,7 +1,7 @@
 # The package zxspectrum (tools/pkg-build.sh): a ZX Spectrum 48K, MyNOS's
 # own emulator (doc/decisions/retro-emulators.md), and its service emu/1
 NAME=zxspectrum
-VERSION=1.4
+VERSION=1.5
 DESCRIPTION='A ZX Spectrum 48K or 128K, in a window and as a service (emu/1: zx<pid>, zx128<pid>): tapes loaded at once, snapshots, the beeper, on the 128K its banks and the AY; two games with it (zxspectrum glazx, zxspectrum snake); type zxspectrum [file.tap], or zx128'
 CATEGORY=emulators
 COMMANDS='zxspectrum zx128'

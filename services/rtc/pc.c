@@ -1,0 +1,693 @@
+/*
+  MyNOS
+  Copyright (C) 2026
+  MyNOS team
+
+  This program is free software; you can redistribute it and/or modify
+  it under the terms of the GNU General Public License as published by
+  the Free Software Foundation; either version 2 of the License, or
+  (at your option) any later version.
+*/
+
+/* pc.c: a peer connection's call (pc.h) */
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/time.h>
+#include "opus.h"
+#include "pc.h"
+#include "stun.h"
+#include "dtls.h"
+#include "srtp.h"
+
+#define MAXLOCAL 8
+#define MAXREMOTE 16
+#define MAXPAIRS (MAXLOCAL * MAXREMOTE)
+#define TA_MS 20                    /* checks' pace (RFC 8445's Ta) */
+#define RTO_MS 100                  /* a check's first retransmission */
+#define CHECK_TRIES 7
+#define CONSENT_MS 5000             /* consent asked again (RFC 7675) */
+#define CONSENT_LOST_MS 30000
+#define NOMINATION_MS 10000         /* (the controlled side waits that long for it) */
+#define FRAME 960                   /* 20 ms at 48 kHz */
+#define JITTER 32                   /* the jitter buffer's slots */
+#define PT_OPUS 111
+
+enum { C_HOST, C_PRFLX, C_SRFLX, C_RELAY };
+static const int type_pref[] = { 126, 110, 100, 0 };
+static const char * type_name[] = { "host", "prflx", "srflx", "relay" };
+
+struct cand { uint32_t ip; int port, type, local; uint32_t priority; char mdns[48]; };
+enum { P_WAITING, P_PROGRESS, P_SUCCEEDED, P_FAILED };
+struct pair {
+  int l, r, state, tries, nominate, nominated;
+  uint8_t txid[12];
+  long long sent;
+};
+
+struct slot { int used; uint16_t seq; int len; uint8_t data[1500]; };
+
+struct pc {
+  struct pc_callbacks cb;
+  void * arg;
+  char lufrag[9], lpwd[33], rufrag[260], rpwd[260];
+  int controlling, remote_set, local_offer;
+  uint64_t tiebreak;
+  struct cand local[MAXLOCAL], remote[MAXREMOTE];
+  int nlocal, nremote;
+  struct pair pairs[MAXPAIRS];
+  int npairs, selected;
+  long long last_check, consent_sent, consent_ok, checks_ended;
+  uint8_t consent_tx[12];
+  char ice_state[16], conn_state[16];
+  /* DTLS-SRTP */
+  struct dtls_cert * cert;
+  struct dtls * dtls;
+  int dtls_server, dtls_started, srtp_ready;
+  char rfp[120];
+  struct srtp_ctx tx, rx;
+  /* the session's ids */
+  unsigned long long session;
+  char stream[37], track[37], cname[17];
+  int remote_pt;
+  /* sending */
+  uint32_t ssrc;
+  uint16_t seq;
+  uint32_t ts;
+  int marker;
+  OpusEncoder * enc;
+  int16_t pending[FRAME];
+  int npending;
+  /* receiving */
+  OpusDecoder * dec;
+  struct slot jb[JITTER];
+  int jb_started;
+  uint16_t next_seq;
+  long long last_rtp;
+  int16_t out[FRAME * 3];
+  int nout;
+  struct pc_stats stats;
+};
+
+static long long now_ms(void)
+{
+  struct timeval tv;
+  gettimeofday(&tv, NULL);
+  return (long long)tv.tv_sec * 1000 + tv.tv_usec / 1000;
+}
+
+static void rnd(void * b, int n) { dtls_random(b, n); }
+
+/* random characters ICE's credentials may have (ice-char: ALPHA, DIGIT, + /) */
+static void ice_chars(char * out, int n)
+{
+  static const char a[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  uint8_t b[64];
+  int i;
+  rnd(b, n);
+  for (i = 0; i < n; i++) out[i] = a[b[i] & 63];
+  out[n] = 0;
+}
+
+static void uuid(char out[37])
+{
+  uint8_t b[16];
+  rnd(b, 16);
+  b[6] = (b[6] & 0x0F) | 0x40; b[8] = (b[8] & 0x3F) | 0x80;
+  sprintf(out, "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+          b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]);
+}
+
+static void set_state(struct pc * p, char * field, const char * kind, const char * v)
+{
+  if (strcmp(field, v) == 0) return;
+  snprintf(field, 16, "%s", v);
+  p->cb.event(p->arg, kind, v);
+}
+
+static void error(struct pc * p, const char * why) { p->cb.event(p->arg, "error", why); }
+static void dtls_out(void * arg, const uint8_t * d, int n);
+
+struct pc * pc_new(const struct pc_callbacks * cb, void * arg)
+{
+  struct pc * p = calloc(1, sizeof *p);
+  int err;
+  if (!p) return NULL;
+  p->cb = *cb;
+  p->arg = arg;
+  ice_chars(p->lufrag, 8);
+  ice_chars(p->lpwd, 24);
+  rnd(&p->tiebreak, 8);
+  rnd(&p->session, 8);
+  p->session &= 0x7FFFFFFFFFFFFFFFULL;
+  uuid(p->stream);
+  uuid(p->track);
+  ice_chars(p->cname, 16);
+  rnd(&p->ssrc, 4);
+  rnd(&p->seq, 2);
+  rnd(&p->ts, 4);
+  p->marker = 1;
+  p->selected = -1;
+  p->remote_pt = PT_OPUS;
+  strcpy(p->ice_state, "new");
+  strcpy(p->conn_state, "new");
+  p->cert = dtls_cert_new();
+  p->enc = opus_encoder_create(48000, 1, OPUS_APPLICATION_VOIP, &err);
+  p->dec = opus_decoder_create(48000, 1, &err);
+  if (!p->cert || !p->enc || !p->dec) { pc_free(p); return NULL; }
+  opus_encoder_ctl(p->enc, OPUS_SET_BITRATE(32000));
+  opus_encoder_ctl(p->enc, OPUS_SET_INBAND_FEC(1));
+  opus_encoder_ctl(p->enc, OPUS_SET_PACKET_LOSS_PERC(5));
+  return p;
+}
+
+void pc_free(struct pc * p)
+{
+  if (!p) return;
+  if (p->dtls) dtls_free(p->dtls);
+  if (p->cert) dtls_cert_free(p->cert);
+  if (p->srtp_ready) { srtp_free(&p->tx); srtp_free(&p->rx); }
+  if (p->enc) opus_encoder_destroy(p->enc);
+  if (p->dec) opus_decoder_destroy(p->dec);
+  free(p);
+}
+
+/* ---- candidates and pairs ---- */
+
+static uint32_t cand_priority(int type, int local_pref)
+{
+  return (uint32_t)type_pref[type] << 24 | (uint32_t)local_pref << 8 | (256 - 1);   /* component 1 */
+}
+
+static uint64_t pair_priority(struct pc * p, const struct pair * x)
+{
+  uint64_t g = p->controlling ? p->local[x->l].priority : p->remote[x->r].priority;
+  uint64_t d = p->controlling ? p->remote[x->r].priority : p->local[x->l].priority;
+  return ((g < d ? g : d) << 32) + 2 * (g > d ? g : d) + (g > d ? 1 : 0);
+}
+
+static void ipstr(uint32_t ip, char out[16])
+{
+  snprintf(out, 16, "%u.%u.%u.%u", ip >> 24, (ip >> 16) & 255, (ip >> 8) & 255, ip & 255);
+}
+
+static void add_pair(struct pc * p, int l, int r)
+{
+  int i;
+  for (i = 0; i < p->npairs; i++) if (p->pairs[i].l == l && p->pairs[i].r == r) return;
+  if (p->npairs == MAXPAIRS) return;
+  memset(&p->pairs[p->npairs], 0, sizeof p->pairs[0]);
+  p->pairs[p->npairs].l = l;
+  p->pairs[p->npairs].r = r;
+  p->npairs++;
+}
+
+/* a candidate's line: "candidate:FOUNDATION 1 udp PRIORITY IP PORT typ TYPE" */
+static void cand_line(const struct cand * c, char * out, int n)
+{
+  char ip[16];
+  ipstr(c->ip, ip);
+  snprintf(out, (size_t)n, "candidate:%u 1 udp %u %s %d typ %s", (unsigned)(c->type * 1000 + c->local), c->priority,
+           c->mdns[0] ? c->mdns : ip, c->port, type_name[c->type]);
+}
+
+int pc_add_local(struct pc * p, uint32_t ip, int port, const char * mdns)
+{
+  struct cand * c;
+  char line[160];
+  int i;
+  if (p->nlocal == MAXLOCAL) return -1;
+  c = &p->local[p->nlocal];
+  c->ip = ip; c->port = port; c->type = C_HOST; c->local = p->nlocal;
+  snprintf(c->mdns, sizeof c->mdns, "%s", mdns ? mdns : "");
+  c->priority = cand_priority(C_HOST, 65535 - p->nlocal);
+  p->nlocal++;
+  for (i = 0; i < p->nremote; i++) add_pair(p, p->nlocal - 1, i);
+  cand_line(c, line, sizeof line);
+  p->cb.event(p->arg, "icecandidate", line);
+  return p->nlocal - 1;
+}
+
+static int find_remote(struct pc * p, uint32_t ip, int port)
+{
+  int i;
+  for (i = 0; i < p->nremote; i++) if (p->remote[i].ip == ip && p->remote[i].port == port) return i;
+  return -1;
+}
+
+static int add_remote(struct pc * p, uint32_t ip, int port, int type, uint32_t priority)
+{
+  int r = find_remote(p, ip, port), i;
+  if (r >= 0) return r;
+  if (p->nremote == MAXREMOTE) return -1;
+  r = p->nremote++;
+  p->remote[r].ip = ip; p->remote[r].port = port; p->remote[r].type = type; p->remote[r].priority = priority;
+  for (i = 0; i < p->nlocal; i++) add_pair(p, i, r);
+  if (p->remote_set && strcmp(p->ice_state, "new") == 0) set_state(p, p->ice_state, "iceconnectionstate", "checking");
+  return r;
+}
+
+static int parse_ip(const char * s, uint32_t * ip)
+{
+  unsigned a, b, c, d;
+  if (sscanf(s, "%u.%u.%u.%u", &a, &b, &c, &d) != 4 || a > 255 || b > 255 || c > 255 || d > 255) return -1;
+  *ip = a << 24 | b << 16 | c << 8 | d;
+  return 0;
+}
+
+int pc_add_remote_candidate(struct pc * p, const char * line)
+{
+  char found[64], proto[16], ip[64], typ[16], type[16];
+  unsigned comp, prio;
+  int port, t;
+  uint32_t a;
+  if (!line || !*line) return 0;                   /* (the end of candidates) */
+  if (strncmp(line, "a=", 2) == 0) line += 2;
+  if (strncmp(line, "candidate:", 10) == 0) line += 10;
+  if (sscanf(line, "%63s %u %15s %u %63s %d %15s %15s", found, &comp, proto, &prio, ip, &port, typ, type) != 8) return -1;
+  if (comp != 1 || strcmp(typ, "typ") != 0) return 0;          /* (RTCP's: rtcp-mux) */
+  if (strcasecmp(proto, "udp") != 0) return 0;                  /* (TCP candidates: not yet) */
+  /* (an mDNS name: resolved, or the candidate dropped, the draft's; IPv6:
+     not yet) */
+  if (parse_ip(ip, &a) < 0) {
+    size_t k = strlen(ip);
+    if (!(k > 6 && strcasecmp(ip + k - 6, ".local") == 0 && p->cb.resolve && p->cb.resolve(p->arg, ip, &a) == 0)) return 0;
+  }
+  t = strcmp(type, "host") == 0 ? C_HOST : strcmp(type, "srflx") == 0 ? C_SRFLX : strcmp(type, "relay") == 0 ? C_RELAY : C_PRFLX;
+  return add_remote(p, a, port, t, prio) < 0 ? -1 : 0;
+}
+
+/* ---- the descriptions ---- */
+
+static char * describe(struct pc * p, int offer)
+{
+  char * s = malloc(4096), line[160];
+  int n = 0, i;
+  if (!s) return NULL;
+#define ADD(...) n += snprintf(s + n, (size_t)(4096 - n), __VA_ARGS__)
+  ADD("v=0\r\no=- %llu 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n", p->session);
+  ADD("a=group:BUNDLE 0\r\na=msid-semantic: WMS %s\r\n", p->stream);
+  ADD("m=audio 9 UDP/TLS/RTP/SAVPF %d\r\nc=IN IP4 0.0.0.0\r\na=rtcp:9 IN IP4 0.0.0.0\r\n", p->remote_pt);
+  ADD("a=ice-ufrag:%s\r\na=ice-pwd:%s\r\na=ice-options:trickle\r\n", p->lufrag, p->lpwd);
+  ADD("a=fingerprint:%s\r\n", dtls_cert_fingerprint(p->cert));
+  /* (the offerer lets the answerer choose; we answer as DTLS's client) */
+  ADD("a=setup:%s\r\na=mid:0\r\na=sendrecv\r\n", offer ? "actpass" : "active");
+  ADD("a=msid:%s %s\r\na=rtcp-mux\r\na=rtcp-rsize\r\n", p->stream, p->track);
+  ADD("a=rtpmap:%d opus/48000/2\r\na=fmtp:%d minptime=10;useinbandfec=1\r\n", p->remote_pt, p->remote_pt);
+  ADD("a=ssrc:%u cname:%s\r\na=ssrc:%u msid:%s %s\r\n", p->ssrc, p->cname, p->ssrc, p->stream, p->track);
+  for (i = 0; i < p->nlocal; i++) { cand_line(&p->local[i], line, sizeof line); ADD("a=%s\r\n", line); }
+#undef ADD
+  return s;
+}
+
+char * pc_create_offer(struct pc * p)
+{
+  p->local_offer = 1;
+  p->controlling = 1;                              /* (the offerer controls, both full ICE) */
+  return describe(p, 1);
+}
+
+char * pc_create_answer(struct pc * p)
+{
+  if (!p->remote_set) return NULL;
+  p->local_offer = 0;
+  p->controlling = 0;
+  return describe(p, 0);
+}
+
+int pc_set_remote(struct pc * p, const char * sdp, int is_offer)
+{
+  const char * l = sdp;
+  char setup[16] = "";
+  int has_opus = 0, audio = 0;
+  p->rufrag[0] = p->rpwd[0] = p->rfp[0] = 0;
+  while (l && *l) {
+    const char * e = strpbrk(l, "\r\n");
+    int n = e ? (int)(e - l) : (int)strlen(l);
+    char line[1024];
+    if (n >= (int)sizeof line) n = sizeof line - 1;
+    memcpy(line, l, (size_t)n);
+    line[n] = 0;
+    if (strncmp(line, "m=audio", 7) == 0) audio = 1;
+    else if (strncmp(line, "a=ice-ufrag:", 12) == 0) snprintf(p->rufrag, sizeof p->rufrag, "%s", line + 12);
+    else if (strncmp(line, "a=ice-pwd:", 10) == 0) snprintf(p->rpwd, sizeof p->rpwd, "%s", line + 10);
+    else if (strncmp(line, "a=fingerprint:", 14) == 0) snprintf(p->rfp, sizeof p->rfp, "%s", line + 14);
+    else if (strncmp(line, "a=setup:", 8) == 0) snprintf(setup, sizeof setup, "%s", line + 8);
+    else if (strncmp(line, "a=candidate:", 12) == 0) pc_add_remote_candidate(p, line + 2);
+    else if (strncmp(line, "a=rtpmap:", 9) == 0) {
+      int pt;
+      char codec[64];
+      if (sscanf(line + 9, "%d %63s", &pt, codec) == 2 && strncasecmp(codec, "opus/48000", 10) == 0 && !has_opus) {
+        p->remote_pt = pt; has_opus = 1;
+      }
+    }
+    l = e ? e + strspn(e, "\r\n") : NULL;
+  }
+  if (!audio || !has_opus) { error(p, "the remote description has no audio with Opus"); return -1; }
+  if (!p->rufrag[0] || !p->rpwd[0]) { error(p, "the remote description has no ICE credentials"); return -1; }
+  if (strncasecmp(p->rfp, "sha-256 ", 8) != 0) { error(p, "the remote description has no SHA-256 fingerprint"); return -1; }
+  /* DTLS's roles (RFC 8842): an offer's actpass, we answer active (the
+     client); an answer's active makes us the server, passive the client */
+  if (is_offer) { p->controlling = 0; p->dtls_server = 0; }
+  else p->dtls_server = strcmp(setup, "active") == 0;
+  p->remote_set = 1;
+  if (!p->dtls) {
+    p->dtls = dtls_new(p->cert, p->dtls_server, dtls_out, p);
+    if (!p->dtls) { error(p, "DTLS could not start"); return -1; }
+  }
+  dtls_expect(p->dtls, p->rfp);
+  if (strcmp(p->ice_state, "new") == 0 && p->nremote > 0) set_state(p, p->ice_state, "iceconnectionstate", "checking");
+  return 0;
+}
+
+/* ---- ICE ---- */
+
+static void send_to(struct pc * p, int l, uint32_t ip, int port, const uint8_t * d, int n)
+{
+  p->cb.send(p->arg, l, ip, port, d, n);
+}
+
+static void send_check(struct pc * p, struct pair * x, int consent)
+{
+  struct stun_out m;
+  char user[600];
+  uint8_t * tx = consent ? p->consent_tx : x->txid;
+  rnd(tx, 12);
+  stun_begin(&m, STUN_BINDING | STUN_REQUEST, tx);
+  snprintf(user, sizeof user, "%s:%s", p->rufrag, p->lufrag);
+  stun_add(&m, STUN_A_USERNAME, user, (int)strlen(user));
+  stun_add_u32(&m, STUN_A_PRIORITY, cand_priority(C_PRFLX, 65535 - x->l));
+  stun_add_u64(&m, p->controlling ? STUN_A_ICE_CONTROLLING : STUN_A_ICE_CONTROLLED, p->tiebreak);
+  if (x->nominate && p->controlling) stun_add(&m, STUN_A_USE_CANDIDATE, NULL, 0);
+  stun_add_integrity(&m, p->rpwd, (int)strlen(p->rpwd));
+  stun_add_fingerprint(&m);
+  if (!consent) { x->sent = now_ms(); x->tries++; x->state = P_PROGRESS; }
+  send_to(p, p->local[x->l].local, p->remote[x->r].ip, p->remote[x->r].port, m.buf, m.len);
+}
+
+/* DTLS's datagrams: over the selected pair */
+static void dtls_out(void * arg, const uint8_t * d, int n)
+{
+  struct pc * p = arg;
+  struct pair * x;
+  if (p->selected < 0) return;
+  x = &p->pairs[p->selected];
+  send_to(p, p->local[x->l].local, p->remote[x->r].ip, p->remote[x->r].port, d, n);
+}
+
+static void dtls_progress(struct pc * p, int r);
+
+static void select_pair(struct pc * p, int i)
+{
+  if (p->selected >= 0) return;
+  p->selected = i;
+  p->consent_ok = p->consent_sent = now_ms();
+  set_state(p, p->ice_state, "iceconnectionstate", "connected");
+  set_state(p, p->conn_state, "connectionstate", "connecting");
+  /* the DTLS client says hello */
+  if (p->dtls && !p->dtls_started) {
+    p->dtls_started = 1;
+    dtls_progress(p, dtls_handle(p->dtls, NULL, 0));
+  }
+}
+
+static int pair_of(struct pc * p, int l, int r)
+{
+  int i;
+  for (i = 0; i < p->npairs; i++) {
+    struct pair * x = &p->pairs[i];
+    if (p->local[x->l].local == l && x->r == r) return i;
+  }
+  return -1;
+}
+
+static void stun_reply(struct pc * p, int l, uint32_t ip, int port, const struct stun_in * s, int code)
+{
+  struct stun_out m;
+  stun_begin(&m, STUN_BINDING | (code ? STUN_ERROR : STUN_SUCCESS), s->txid);
+  if (code) {
+    uint8_t e[24] = { 0, 0, (uint8_t)(code / 100), (uint8_t)(code % 100) };
+    memcpy(e + 4, "Role Conflict", 13);
+    stun_add(&m, STUN_A_ERROR_CODE, e, 17);
+  } else stun_add_xor_addr(&m, STUN_A_XOR_MAPPED_ADDRESS, ip, port);
+  stun_add_integrity(&m, p->lpwd, (int)strlen(p->lpwd));
+  stun_add_fingerprint(&m);
+  send_to(p, l, ip, port, m.buf, m.len);
+}
+
+static void stun_in(struct pc * p, int l, uint32_t ip, int port, const uint8_t * d, int n)
+{
+  struct stun_in s;
+  int cls, i;
+  if (stun_parse(&s, d, n) < 0 || stun_check_fingerprint(&s) < 0) return;
+  cls = s.type & 0x110;
+  if ((s.type & ~0x110) != STUN_BINDING) return;
+  if (cls == STUN_REQUEST) {
+    int ul, r, k;
+    const uint8_t * u = stun_attr(&s, STUN_A_USERNAME, &ul);
+    size_t lu = strlen(p->lufrag);
+    uint32_t prio = 0;
+    uint64_t theirs = 0;
+    const uint8_t * tb;
+    int tbl;
+    if (!u || ul <= (int)lu || memcmp(u, p->lufrag, lu) != 0 || u[lu] != ':') return;
+    if (stun_check_integrity(&s, p->lpwd, (int)strlen(p->lpwd)) < 0) return;
+    /* a role conflict (7.3.1.1): the larger tie-breaker controls */
+    if ((tb = stun_attr(&s, p->controlling ? STUN_A_ICE_CONTROLLING : STUN_A_ICE_CONTROLLED, &tbl)) && tbl == 8) {
+      for (k = 0; k < 8; k++) theirs = theirs << 8 | tb[k];
+      if ((p->tiebreak >= theirs) == p->controlling) { stun_reply(p, l, ip, port, &s, 487); return; }
+      p->controlling = !p->controlling;
+    }
+    stun_attr_u32(&s, STUN_A_PRIORITY, &prio);
+    if (!p->remote_set) return;                    /* (no credentials of theirs yet to check back) */
+    r = add_remote(p, ip, port, C_PRFLX, prio);
+    stun_reply(p, l, ip, port, &s, 0);
+    if (r < 0 || (i = pair_of(p, l, r)) < 0) return;
+    if (stun_attr(&s, STUN_A_USE_CANDIDATE, NULL) && !p->controlling) p->pairs[i].nominated = 1;
+    /* a triggered check (7.3.1.4): this pair, now */
+    if (p->pairs[i].state != P_SUCCEEDED && p->pairs[i].state != P_PROGRESS) send_check(p, &p->pairs[i], 0);
+    else if (p->pairs[i].state == P_SUCCEEDED && p->pairs[i].nominated) select_pair(p, i);
+    return;
+  }
+  if (cls != STUN_SUCCESS && cls != STUN_ERROR) return;
+  if (stun_check_integrity(&s, p->rpwd, (int)strlen(p->rpwd)) < 0) return;
+  if (p->selected >= 0 && memcmp(s.txid, p->consent_tx, 12) == 0) { p->consent_ok = now_ms(); return; }
+  for (i = 0; i < p->npairs; i++) {
+    struct pair * x = &p->pairs[i];
+    if (x->state != P_PROGRESS || memcmp(x->txid, s.txid, 12) != 0) continue;
+    if (cls == STUN_ERROR) {
+      int el;
+      const uint8_t * e = stun_attr(&s, STUN_A_ERROR_CODE, &el);
+      if (e && el >= 4 && e[2] * 100 + e[3] == 487) { p->controlling = !p->controlling; x->state = P_WAITING; x->tries = 0; }
+      else x->state = P_FAILED;
+      return;
+    }
+    x->state = P_SUCCEEDED;
+    /* the controlling agent nominates the first pair that works (a check
+       again with USE-CANDIDATE); the controlled one selects a nominated one */
+    if (p->controlling) {
+      if (x->nominate) select_pair(p, i);
+      else if (p->selected < 0) { int k, any = 0; for (k = 0; k < p->npairs; k++) any |= p->pairs[k].nominate;
+                                 if (!any) { x->nominate = 1; x->tries = 0; send_check(p, x, 0); } }
+    } else if (x->nominated) select_pair(p, i);
+    return;
+  }
+}
+
+static void ice_tick(struct pc * p)
+{
+  long long now = now_ms();
+  int i, best = -1, open = 0, waiting = 0;
+  if (!p->remote_set) return;
+  /* (retransmissions; those out of tries failed) */
+  for (i = 0; i < p->npairs; i++) {
+    struct pair * x = &p->pairs[i];
+    if (x->state == P_PROGRESS) {
+      if (now - x->sent >= (long long)RTO_MS << (x->tries - 1 < 4 ? x->tries - 1 : 4)) {
+        if (x->tries >= CHECK_TRIES) x->state = P_FAILED;
+        else send_check(p, x, 0);
+      }
+    }
+    if (x->state == P_WAITING || x->state == P_PROGRESS) open = 1;
+    if (x->state == P_SUCCEEDED) waiting = 1;
+  }
+  /* (the next check, every Ta: the waiting pair of the highest priority) */
+  if (p->selected < 0 && now - p->last_check >= TA_MS) {
+    for (i = 0; i < p->npairs; i++)
+      if (p->pairs[i].state == P_WAITING && p->pairs[i].tries == 0
+          && (best < 0 || pair_priority(p, &p->pairs[i]) > pair_priority(p, &p->pairs[best]))) best = i;
+    if (best >= 0) { send_check(p, &p->pairs[best], 0); p->last_check = now; open = 1; }
+  }
+  /* (checks over: the controlled agent waits a while with a pair that
+     works for the controlling one's nomination) */
+  if (open) p->checks_ended = now;
+  else if (!p->controlling && waiting && now - p->checks_ended < NOMINATION_MS) open = 1;
+  if (p->selected < 0 && !open && p->npairs > 0 && strcmp(p->ice_state, "checking") == 0) {
+    set_state(p, p->ice_state, "iceconnectionstate", "failed");
+    set_state(p, p->conn_state, "connectionstate", "failed");
+  }
+  /* consent (RFC 7675) */
+  if (p->selected >= 0) {
+    if (now - p->consent_sent >= CONSENT_MS) { p->consent_sent = now; send_check(p, &p->pairs[p->selected], 1); }
+    if (now - p->consent_ok >= CONSENT_LOST_MS) {
+      set_state(p, p->ice_state, "iceconnectionstate", "failed");
+      set_state(p, p->conn_state, "connectionstate", "failed");
+    }
+  }
+}
+
+/* ---- DTLS, then SRTP ---- */
+
+static void dtls_progress(struct pc * p, int r)
+{
+  if (r == DTLS_DONE && !p->srtp_ready) {
+    uint8_t sk[16], ss[14], rk[16], rs[14];
+    if (dtls_srtp_keys(p->dtls, sk, ss, rk, rs) < 0 || srtp_init(&p->tx, sk, ss) < 0 || srtp_init(&p->rx, rk, rs) < 0) {
+      error(p, "SRTP's keys could not be made");
+      set_state(p, p->conn_state, "connectionstate", "failed");
+      return;
+    }
+    p->srtp_ready = 1;
+    p->stats.connected = 1;
+    set_state(p, p->conn_state, "connectionstate", "connected");
+  } else if (r == DTLS_FAILED) {
+    char why[160];
+    snprintf(why, sizeof why, "DTLS: %s", dtls_error(p->dtls));
+    error(p, why);
+    set_state(p, p->conn_state, "connectionstate", "failed");
+  }
+}
+
+
+/* ---- RTP ---- */
+
+static void rtp_in(struct pc * p, uint8_t * d, int n)
+{
+  int len, h;
+  uint16_t seq;
+  struct slot * s;
+  /* RTCP (RFC 5761: payload types 64 to 95 with the marker) */
+  if (n >= 2 && d[1] >= 192 && d[1] <= 223) { srtcp_unprotect(&p->rx, d, n); return; }
+  if ((len = srtp_unprotect(&p->rx, d, n)) < 0) return;
+  if ((d[1] & 0x7F) != p->remote_pt) return;
+  h = 12 + 4 * (d[0] & 15);
+  if (d[0] & 0x10) { if (len < h + 4) return; h += 4 + 4 * (d[h + 2] << 8 | d[h + 3]); }
+  if (d[0] & 0x20) { int pad = d[len - 1]; if (pad > len - h) return; len -= pad; }
+  if (h >= len || len - h > 1500) return;
+  seq = (uint16_t)(d[2] << 8 | d[3]);
+  if (p->jb_started && (int16_t)(seq - p->next_seq) < 0) return;   /* (too late) */
+  s = &p->jb[seq % JITTER];
+  s->used = 1; s->seq = seq; s->len = len - h;
+  memcpy(s->data, d + h, (size_t)(len - h));
+  p->stats.received++;
+  p->last_rtp = now_ms();
+}
+
+int pc_send_audio(struct pc * p, const int16_t * pcm, int samples)
+{
+  while (samples > 0) {
+    int take = FRAME - p->npending;
+    if (take > samples) take = samples;
+    memcpy(p->pending + p->npending, pcm, (size_t)take * 2);
+    p->npending += take; pcm += take; samples -= take;
+    if (p->npending == FRAME) {
+      uint8_t pkt[1500];
+      int n;
+      p->npending = 0;
+      if (!p->srtp_ready || p->selected < 0) continue;
+      n = opus_encode(p->enc, p->pending, FRAME, pkt + 12, 1500 - 12 - SRTP_TAG);
+      if (n < 0) continue;
+      pkt[0] = 0x80; pkt[1] = (uint8_t)(p->remote_pt | (p->marker ? 0x80 : 0));
+      pkt[2] = p->seq >> 8; pkt[3] = (uint8_t)p->seq;
+      pkt[4] = p->ts >> 24; pkt[5] = p->ts >> 16; pkt[6] = p->ts >> 8; pkt[7] = (uint8_t)p->ts;
+      pkt[8] = p->ssrc >> 24; pkt[9] = p->ssrc >> 16; pkt[10] = p->ssrc >> 8; pkt[11] = (uint8_t)p->ssrc;
+      p->marker = 0; p->seq++; p->ts += FRAME;
+      if ((n = srtp_protect(&p->tx, pkt, 12 + n)) > 0) {
+        dtls_out(p, pkt, n);
+        p->stats.sent++;
+      }
+    }
+  }
+  return 0;
+}
+
+/* the jitter buffer: playing from three packets held (60 ms); a missing
+   packet from the next one's FEC, or concealed; behind more than ten
+   (200 ms), skipped ahead */
+static void decode_next(struct pc * p)
+{
+  struct slot * s = &p->jb[p->next_seq % JITTER], * after = &p->jb[(uint16_t)(p->next_seq + 1) % JITTER];
+  int n;
+  if (s->used && s->seq == p->next_seq) {
+    n = opus_decode(p->dec, s->data, s->len, p->out + p->nout, FRAME, 0);
+    s->used = 0;
+  } else if (after->used && after->seq == (uint16_t)(p->next_seq + 1)) {
+    n = opus_decode(p->dec, after->data, after->len, p->out + p->nout, FRAME, 1);
+    p->stats.lost++; p->stats.concealed++;
+  } else {
+    n = opus_decode(p->dec, NULL, 0, p->out + p->nout, FRAME, 0);
+    p->stats.concealed++;
+  }
+  if (n > 0) p->nout += n;
+  p->next_seq++;
+}
+
+int pc_pull_audio(struct pc * p, int16_t * pcm, int samples)
+{
+  int i, held = 0, done = 0;
+  uint16_t low = 0;
+  for (i = 0; i < JITTER; i++) if (p->jb[i].used) {
+      if (!held || (int16_t)(p->jb[i].seq - low) < 0) low = p->jb[i].seq;
+      held++;
+    }
+  if (!p->jb_started && held >= 3) { p->jb_started = 1; p->next_seq = low; }
+  if (p->jb_started && held > 10) {                /* (behind: to the oldest held) */
+    for (i = 0; i < JITTER; i++) if (p->jb[i].used && (int16_t)(p->jb[i].seq - p->next_seq) < 0) p->jb[i].used = 0;
+    p->next_seq = low;
+  }
+  if (p->jb_started && now_ms() - p->last_rtp > 1000) { p->jb_started = 0; p->nout = 0; }
+  while (done < samples) {
+    int take;
+    if (p->nout == 0) {
+      if (!p->jb_started) break;
+      decode_next(p);
+      if (p->nout == 0) break;
+    }
+    take = p->nout < samples - done ? p->nout : samples - done;
+    memcpy(pcm + done, p->out, (size_t)take * 2);
+    memmove(p->out, p->out + take, (size_t)(p->nout - take) * 2);
+    p->nout -= take;
+    done += take;
+  }
+  if (done < samples) memset(pcm + done, 0, (size_t)(samples - done) * 2);
+  return samples;
+}
+
+/* ---- the datagrams in (RFC 7983's demultiplexing) ---- */
+
+void pc_input(struct pc * p, int l, uint32_t ip, int port, const uint8_t * data, int len)
+{
+  uint8_t d[1600];
+  if (len <= 0 || len > (int)sizeof d) return;
+  memcpy(d, data, (size_t)len);
+  if (d[0] < 4) { stun_in(p, l, ip, port, d, len); return; }
+  if (dtls_is(d, len)) {
+    int r = find_remote(p, ip, port), i;
+    if (!p->dtls) return;
+    /* (the client's hello before our checks ended: its pair, selected) */
+    if (p->selected < 0 && r >= 0 && (i = pair_of(p, l, r)) >= 0 && p->pairs[i].state == P_SUCCEEDED) select_pair(p, i);
+    p->dtls_started = 1;
+    dtls_progress(p, dtls_handle(p->dtls, d, len));
+    return;
+  }
+  if (d[0] >= 128 && d[0] <= 191 && p->srtp_ready) rtp_in(p, d, len);
+}
+
+void pc_tick(struct pc * p)
+{
+  ice_tick(p);
+  if (p->dtls && p->dtls_started && !p->srtp_ready && dtls_timeout(p->dtls) == 0) dtls_progress(p, dtls_handle(p->dtls, NULL, 0));
+}
+
+void pc_stats(struct pc * p, struct pc_stats * s) { *s = p->stats; }

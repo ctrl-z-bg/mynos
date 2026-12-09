@@ -119,3 +119,8 @@ val save_state : t -> string -> unit
 
 val cartridge : t -> string
 (** What is in slot 1: "" for nothing. *)
+
+val set_joystick : t -> int -> unit
+(** [set_joystick t bits]: joystick 1 held as [bits] say (a game
+    controller's): up 1, down 2, left 4, right 8, trigger A 16, trigger B
+    32; 0 nothing. Both joystick ports read it. *)

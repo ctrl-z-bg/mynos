@@ -82,6 +82,11 @@ long long wa_feed_consumed(struct wa_feed * f);
 unsigned int wa_feed_held(struct wa_feed * f);
 void wa_feed_pause(struct wa_feed * f, int paused);
 void wa_feed_release(struct wa_feed * f);
+/* the calls' rings (rtcd's, ../rtc/rtc_ring.h), lent to mediad: attached
+   (0, or -1), taken back, the microphone started if one wants it */
+int wa_rtc_attach(double token, void * mem, unsigned long size);
+void wa_rtc_detach(double token);
+void wa_rtc_mic(void);
 
 /* the realtime contexts that run, rendered ahead into their sinks (the
    player's turn: under mediad's lock); 1 if some context runs */

@@ -22,6 +22,7 @@ type _ request =
   | Source : int * int * int -> int request
   | Wanted : int * int -> int request
   | Withdraw : int -> unit request
+  | Input_volume : int -> int request
 
 let stream_f = Wire.(field "stream" int)
 let info_codec = Wire.(pair (field "rate" int) (field "channels" int))
@@ -108,7 +109,11 @@ module Protocol = struct
         wanted_args Wire.int;
       request 19 "withdraw"
         "The source is no more (unplugged): a recording that hears it ends with an error."
-        source_f Wire.unit ]
+        source_f Wire.unit;
+      request 20 "input_volume"
+        "The microphone's level, 0 to 100 (-1: unchanged): the one in use. A USB microphone's \
+         driver makes it the device's own volume; a card's microphone is scaled (75: as it hears)."
+        level_f Wire.int ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -136,6 +141,7 @@ module Protocol = struct
     | Source (r, c, f) -> case 17; Wire.write w source_args (r, c, f)
     | Wanted (s, k) -> case 18; Wire.write w wanted_args (s, k)
     | Withdraw s -> case 19; Wire.write w source_f s
+    | Input_volume v -> case 20; Wire.write w level_f v
 
   let read_request r =
     match Wire.read r Wire.int with
@@ -159,6 +165,7 @@ module Protocol = struct
     | 17 -> let r, c, f = Wire.read r source_args in Request (Source (r, c, f))
     | 18 -> let s, k = Wire.read r wanted_args in Request (Wanted (s, k))
     | 19 -> Request (Withdraw (Wire.read r source_f))
+    | 20 -> Request (Input_volume (Wire.read r level_f))
     | n -> raise (Wire.Error (Printf.sprintf "sound: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -182,6 +189,7 @@ module Protocol = struct
     | Source _ -> Wire.int
     | Wanted _ -> Wire.int
     | Withdraw _ -> Wire.unit
+    | Input_volume _ -> Wire.int
 end
 
 module I = Ipc.Make (Protocol)
@@ -196,6 +204,7 @@ let get = function Some s -> s | None -> connect ()
 
 let tone ?sound hz ms = call (get sound) (Tone (hz, ms))
 let volume ?sound level = call (get sound) (Volume level)
+let input_volume ?sound level = call (get sound) (Input_volume level)
 
 type stream = { sound : t; id : int }
 

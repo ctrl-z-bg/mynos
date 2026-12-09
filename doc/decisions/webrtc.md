@@ -1,0 +1,221 @@
+# Decision: calls in the browser (WebRTC), rtcd
+
+- **Issues:** mynos-3a9g.116.2 (audio calls), .116.3 (video), .116.4 (the
+  microphone's rest)
+- **Date:** 2026-12-09
+- **Status:** decided by the owner (2026-12-09): built as proposed,
+  milestone 1 first; host candidates only after the microphone's
+  permission (choice 6); a headset first, speex's echo canceller after
+  (choice 9); a headless Chrome on the host for milestone 3. Data
+  channels (choice 10) still open.
+
+## Why
+
+Gmail says it cannot handle calls, and Meet does not start: Ariadne has
+no `RTCPeerConnection`. Since 2026-12-09 it has the microphone
+(`getUserMedia`'s audio, mynos-3a9g.116.1), and MyNOS plays sound: what a
+call needs beyond that is the call itself, the WebRTC stack between two
+browsers.
+
+## What there is
+
+- **The microphone:** mediad records it from soundd (one recording, for
+  every page) while something hears it; a page's `MediaStreamTrack` is
+  heard through Web Audio's `MediaStreamAudioSourceNode` or an element's
+  `srcObject` (`media.md`, mediad's webaudio.c).
+- **Sound out:** mediad's Web Audio contexts and media sessions, soundd.
+- **Opus** (`third_party/opus`): the decoder mediad uses, and the
+  encoder, not built yet.
+- **mbedTLS** (`third_party/mbedtls`): DTLS 1.2 and its SRTP extension
+  (`use_srtp`) are in its sources; netd's build leaves DTLS out.
+- **netd:** UDP for programs (net/1's `Udp_bind`, `Send_to`, `Recv_from`,
+  `Poll`; datagrams up to 8192 bytes, 32 waiting), TCP and TLS. IPv4 only.
+- **Ariadne:** no `RTCPeerConnection`, `RTCSessionDescription`,
+  `RTCIceCandidate` or `RTCRtp*`.
+
+## What a call is
+
+1. **Signaling** is the page's: it sends its SDP offer and answer, and its
+   ICE candidates, through its own server (JSEP, RFC 9429). The browser
+   makes and reads the SDP.
+2. **ICE** (RFC 8445) finds a path between the two ends: the host's own
+   addresses, its public one seen by a STUN server, a TURN relay's; each
+   pair checked with STUN; consent kept every few seconds (RFC 7675).
+3. **DTLS** (RFC 6347) over that path, each end's certificate checked
+   against the fingerprint in the other's SDP; its `use_srtp` extension
+   (RFC 5764) gives the SRTP keys.
+4. **SRTP** (RFC 3711, 7714): the RTP packets encrypted and
+   authenticated. RTP and RTCP share the path (BUNDLE, `rtcp-mux`).
+5. **Opus** (RFC 7587) in RTP, 20 ms a packet; a jitter buffer at the
+   other end, Opus's concealment for packets lost.
+6. **Data channels** (SCTP over DTLS, RFC 8831), if the page opens any.
+
+## The choices
+
+1. **rtcd, a service in C** (`browser.md`: C only in services for specific
+   jobs), registered as `rtc`, protocol `rtc/1`. A call lives there:
+   ICE, DTLS, SRTP, RTP, Opus, its timing (a packet each 20 ms), whatever
+   the page's scripts are doing. Untrusted packets from the network are
+   parsed outside Ariadne's process. *Not* in Ariadne in OCaml: a call
+   must not stop while the page lock is held or the GC runs, and the
+   crypto is C's already (mbedTLS).
+2. **Sound through mediad.** mediad stays the only program that records
+   (soundd allows one) and the one that plays a page's sound:
+   - **out:** mediad gives rtcd the microphone's frames (48 kHz) through
+     a ring they share, for each track a connection sends;
+   - **in:** rtcd gives mediad the frames it decoded, a ring for each
+     remote track; mediad makes it a source, as the microphone is: the
+     remote `MediaStreamTrack`, heard through Web Audio or an element's
+     `srcObject`.
+3. **The page's API in the prelude** (W3C's WebRTC 1.0):
+   - `RTCPeerConnection`: `createOffer`, `createAnswer`,
+     `setLocalDescription`, `setRemoteDescription`, `addIceCandidate`,
+     `addTrack`, `removeTrack`, `addTransceiver`, `getSenders`,
+     `getReceivers`, `getTransceivers`, `restartIce`, `close`, `getStats`
+     (a subset), the state attributes and their events (`icecandidate`,
+     `track`, `negotiationneeded`, the state changes);
+   - `RTCSessionDescription`, `RTCIceCandidate`, `RTCRtpSender`
+     (`replaceTrack`), `RTCRtpReceiver`, `RTCRtpTransceiver`,
+     `RTCCertificate` (`generateCertificate`), `RTCError`.
+   The JSEP state machine (signaling states, the transceivers) is the
+   prelude's; the SDP is rtcd's to make and read (it knows the codecs,
+   the fingerprints, the candidates).
+4. **The way between them:** as media elements reach mediad. The prelude
+   calls the DOM service (`rtc*` operations); Ariadne asks rtcd (a client
+   `Rtc` in mynos-lib, typed IPC); rtcd's events (a candidate found, a
+   state changed, a remote track) are taken by the prelude every 50 ms
+   while a connection is open, as a media element polls mediad. A call
+   is a page's: it ends with the page.
+5. **ICE:**
+   - host candidates, server reflexive ones from the page's STUN servers,
+     relayed ones from its TURN servers over UDP, TCP and TLS (port 443:
+     where UDP is blocked, Meet's servers offer it);
+   - full ICE, controlling or controlled; trickle; consent freshness;
+     ICE restarts;
+   - IPv4 only (netd's).
+6. **The host's addresses in candidates** (decided: after the permission). Browsers hide them
+   behind mDNS names (`….local`) so that a page cannot learn the local
+   network. MyNOS has no mDNS. **Recommended:** host candidates only for
+   a page the user let use the microphone (Chrome does the same), else
+   server reflexive and relayed ones only.
+   - Since milestone 2: without the permission the host candidate is
+     still given, its address hidden behind a random name
+     (`UUID.local`, draft-ietf-mmusic-mdns-ice-candidates, as the other
+     browsers do), never the address. rtcd resolves the names of its own
+     connections (two in one page, two pages of one machine); another
+     machine's are dropped (no mDNS queries on the network yet). WPT's
+     tests make their tracks from Web Audio, without the permission:
+     without these names none of their connections could connect.
+7. **DTLS and SRTP:**
+   - mbedTLS built for rtcd with DTLS 1.2 and `use_srtp`; an ECDSA P-256
+     certificate a connection, self-signed; the peer's checked against
+     the SDP's SHA-256 fingerprint;
+   - SRTP written in rtcd on mbedTLS's AES and HMAC: AES_CM_128_HMAC_SHA1_80
+     (every browser has it) and AEAD_AES_128_GCM; its replay window;
+   - no RTP ever unencrypted.
+8. **RTP and Opus:**
+   - BUNDLE, `rtcp-mux`; RTCP's sender and receiver reports;
+   - Opus at 48 kHz, mono, 20 ms, about 32 kbit/s, in-band FEC on;
+   - an adaptive jitter buffer (40 to 200 ms), Opus's concealment for
+     what is lost.
+9. **Echo cancellation** (decided: a headset first). Without it, the far end hears itself
+   through a speaker and a microphone. **Recommended:** none at first, a
+   headset (the owner's); then speex's AEC (small, BSD) in rtcd, rather
+   than a port of WebRTC's AEC3 (large, C++).
+10. **(open) Data channels** (SCTP). Meet may need one to join. **Recommended:**
+    look at what Meet's offer has once audio works; then usrsctp (BSD) in
+    rtcd, or a small SCTP of rtcd's own, whichever is less.
+
+## Milestones and tests
+
+1. **A call in one page:** two `RTCPeerConnection`s exchanging their
+   descriptions directly, as WPT's tests do. The tone microphone
+   (`tests/sound/tonemic`) into one, an analyser on the other's remote
+   track: 440 Hz. ICE between host candidates, DTLS, SRTP, Opus both
+   ways, the jitter buffer.
+2. **WPT's `webrtc`** (with `ARIADNE_TRUSTWORTHY` and the permission
+   answered by the test driver: its `set_permission`, the runner's only;
+   the tone microphone on the test machine's disk, a sound card that
+   plays to nothing). Their tracks: Web Audio's
+   `MediaStreamAudioDestinationNode`, which a call sends as it sends the
+   microphone (mediad's node writes the call's ring; the microphone is
+   not recorded for it).
+3. **Against another browser** (decided: yes): Ariadne in QEMU and a headless
+   Chrome on the host (its fake microphone), a page of the test server
+   passing their descriptions: Chrome's DTLS, SRTP and Opus.
+   **Recommended:** yes, Chrome headless on the host for this test only,
+   with nothing of the owner's (no profile, no account).
+4. **Meet**, Gmail's calls: the owner's to try, on the Pi with the
+   headset; then what they need (data channels, TURN over TLS).
+
+Each milestone: the time rtcd takes a second of a call, on the PC and on
+the Pi.
+
+## Speed
+
+- Opus, mono at 48 kHz: encoding and decoding take a few percent of a
+  Pi 400's core.
+- SRTP: an AES block and an HMAC a packet, fifty packets a second each
+  way.
+- The DTLS handshake: an ECDSA signature and an ECDH, once a call (tens of
+  milliseconds on the Pi).
+- Nothing of it runs without a call: rtcd is started at boot (init has
+  no starting on demand) and waits, no thread but its requests', until a
+  page makes one.
+- Measured (milestone 1, 2026-12-09): a call in one page, both ends in
+  rtcd (an Opus encoding and a decoding every 20 ms, SRTP, ICE's
+  consent): rtcd's call thread about 6 ms of processor a second of call on
+  the PC (QEMU, KVM; `ps -t`, the kernel's ticks); webrtc.js, run in every
+  page's context, 0.08 to 0.14 ms a page (jsd keeps it compiled); rtcd's
+  program 1.3 MB on the RAM disk.
+- Milestone 2 (2026-12-09): webrtc.js 0.23 to 0.27 ms a page on the PC
+  (0.1 ms of it WebIDL's enumerable members, done the cheapest way
+  measured); rtcd takes a UDP socket only when a connection gathers.
+
+## Where it is
+
+- **Milestone 1, done (2026-12-09):** `services/rtc` (rtcd: `pc.c` the
+  call, `stun.c`, `dtls.c` on mbedTLS, `srtp.c`, `rtcd.c` the service and
+  its sockets), `rtc_ring.h` (the sound with mediad: its node
+  `K_RTCSRC`, the microphone's frames to the calls that send it), jsd's
+  `__rtc`, Ariadne's `webrtc.js` (`ariadne/js_webrtc.ml`). Checked on the
+  host (`make -C tests/rtc host`: RFC 3711's and 5769's vectors, a
+  DTLS-SRTP handshake, a whole call with a packet in ten lost) and in
+  MyNOS: two connections in one page, tonemic's 440 Hz into one, the
+  other's remote track at 441 Hz (the analyser's bin) and the tone's
+  level, 50 packets a second, none lost.
+- **Milestone 2, done (2026-12-09):** WPT's `webrtc` and
+  `mediacapture-streams` (250 files) on aleforce2: webrtc 847 of 1,909
+  subtests (493 of 1,781 before), mediacapture-streams 234 of 414 (130
+  of 375). What it took: `MediaStreamAudioDestinationNode` (mediad's
+  node `K_STREAMDST` writes the call's ring, the microphone not
+  recorded), mDNS names for the host candidate without the permission
+  (choice 6), a socket only when a connection gathers (and 64
+  connections, netd 32 UDP sockets), rtcd's events one task each,
+  `iceServers`' URLs and credentials checked, `rtcpMuxPolicy`,
+  `RTCIceCandidate`'s grammar (RFC 8839), `RTCError` and its event,
+  `generateCertificate`'s algorithms, the descriptions the same objects,
+  WebIDL's enumerable members; for the runner, testdriver's
+  `set_permission` (the microphone's) and its asks allowed, as the other
+  browsers' runners have them.
+- Not yet: STUN and TURN servers (server reflexive and relayed
+  candidates), ICE restarts, RTCP's reports, data channels (choice 10),
+  the descriptions' directions (an offer is always `sendrecv`), more than
+  one m-line (video ones negotiated without media: mynos-3a9g.116.2.2),
+  `RTCDtlsTransport` and `RTCIceTransport`, the Permissions Policy's
+  `microphone` (a frame never has it; the header is not read).
+
+## Not now
+
+- Video (.116.3: a camera driver, VP8 or H.264 encoded live), screen
+  sharing, simulcast.
+- DTMF, insertable streams, `RTCRtpScriptTransform`.
+- IPv6; mDNS on the network (another machine's `.local` candidates).
+
+## Open questions
+
+- Data channels: choice 10, once Meet's offer is seen.
+
+(Decided 2026-12-09: the order of the milestones as above; choices 6 and
+9 as recommended; Chrome headless on the host for milestone 3, a
+temporary profile, only the local test server.)

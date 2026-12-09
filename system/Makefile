@@ -30,6 +30,8 @@ imaged: ../services/image/imaged
 	$(STRIP) -o $@ $<
 mediad: ../services/media/mediad
 	$(STRIP) -o $@ $<
+rtcd: ../services/rtc/rtcd
+	$(STRIP) -o $@ $<
 compd: ../services/comp/compd
 	$(STRIP) -o $@ $<
 fontd: ../services/font/fontd
@@ -46,6 +48,10 @@ uaudiod: ../services/uaudio/uaudiod
 	$(STRIP) -o $@ $<
 umsd: ../services/umsd/umsd
 	$(STRIP) -o $@ $<
+hidpadd: ../services/hidpad/hidpadd
+	$(STRIP) -o $@ $<
+pistatd: ../services/pistat/pistatd
+	$(STRIP) -o $@ $<
 wifid: ../services/wifi/wifid
 	$(STRIP) -o $@ $<
 vchiqd: ../services/vc/vchiqd
@@ -59,7 +65,7 @@ ocamlc.byte: $(shell command -v ocamlc.byte 2>/dev/null || echo /opt/ocaml-5.5.2
 NUM_CMI = $(addprefix ../third_party/num/, num.cmi big_int.cmi nat.cmi ratio.cmi \
 	arith_status.cmi arith_flags.cmi int_misc.cmi)
 
-FILES = ../init/init.byte ../init/shutdown.byte ../init/reboot init.rc ocamlrun consoled kilo netd displayd soundd imaged mediad compd fontd jsd vblkd sdhcid usbd uaudiod umsd wifid vchiqd ../httpd/httpd.byte \
+FILES = ../init/init.byte ../init/shutdown.byte ../init/reboot init.rc ocamlrun consoled kilo netd displayd soundd imaged mediad rtcd compd fontd jsd vblkd sdhcid usbd uaudiod umsd hidpadd pistatd wifid vchiqd ../httpd/httpd.byte \
 	../gui/gui.byte ../gui/welcome.byte ../gui/clock.byte ../gui/services.byte ../gui/terminal.byte \
 	../gui/agent_window.byte ../gui/ask.byte ../gui/approvals.byte ../gui/agents.byte ../gui/text.byte ../gui/wifi_window.byte ../gui/recordings.byte ../gui/system.byte ../gui/files.byte \
 	../gui/tour.byte ../gui/tour.txt ../gui/screensaver.byte ../gui/copied.byte \
@@ -109,4 +115,4 @@ $(DISK):
 	rm -f $@.readme
 
 clean:
-	rm -f ocamlrun consoled kilo netd displayd soundd imaged mediad compd fontd jsd vblkd sdhcid usbd uaudiod umsd wifid vchiqd ocamlc.byte ramdisk.dsk
+	rm -f ocamlrun consoled kilo netd displayd soundd imaged mediad rtcd compd fontd jsd vblkd sdhcid usbd uaudiod umsd hidpadd pistatd wifid vchiqd ocamlc.byte ramdisk.dsk
