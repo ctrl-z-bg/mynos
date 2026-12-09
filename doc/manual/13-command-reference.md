@@ -1008,8 +1008,7 @@ out and in, written back.
 
 **Type** Built in.
 
-**Description** Only `/disk` has directories: `/` is read-only and
-`/tmp` is one flat directory.
+**Description** In `/disk` and in `/tmp`; `/` is read-only.
 
 **See also** RMDIR.
 
@@ -1418,13 +1417,14 @@ screensaver: the Labyrinth after 5 minutes, the screen off after 15
 
 **Purpose** Saves the graphical session's screen as a PNG.
 
-**Syntax** `screenshot [-d SECONDS] [FILE]`
+**Syntax** `screenshot [-d SECONDS] [-c | FILE]`
 
 **Type** Program (`/screenshot.byte`).
 
 **Description** Reads the screen as the display composed it (a viewer of
 display/1, appendix E.14) and writes it to `FILE` (`/tmp/screen.png`),
-after `-d` seconds if given: 8-bit RGB, not compressed (2.3 MB at
+after `-d` seconds if given; with `-c`, on the clipboard instead, to paste
+(in Files: a new file). 8-bit RGB, not compressed (2.3 MB at
 1024x768). While it reads, the top bar says SHARED. Outside the
 graphical session it says so and ends with status 1.
 

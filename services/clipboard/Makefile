@@ -7,8 +7,8 @@ MYNOS = ../../mynos-lib/ocaml/mynos.cmi ../../mynos-lib/ocaml/mynos.cma \
 
 all: clipboard.byte
 
-clipboard.byte: clipboard_service.ml $(MYNOS)
-	$(OCAMLC) mynos.cma -o $@ clipboard_service.ml
+clipboard.byte: store.ml clipboard_service.ml $(MYNOS)
+	$(OCAMLC) mynos.cma -o $@ store.ml clipboard_service.ml
 
 clean:
 	rm -f *.cm[io] *.byte

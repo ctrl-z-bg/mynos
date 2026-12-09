@@ -4489,3 +4489,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   fixes `next` has already: the kernel's messages from above 4 GB
   (mynos-85zk.13), a closed page's contexts freed (mynos-lqqb). jsd-v8's
   package needs it.
+- **2026-12-09** — Files and the clipboard (mynos-0bvw): the clipboard
+  holds files and pictures too, and the last 20 things copied (the menu's
+  Clipboard, `screenshot -c`); Files copies, moves and deletes folders and
+  several files at once, between windows, shows PNG and JPEG, opens each
+  kind with its program, sorts, searches, has a right-click menu. /tmp has
+  folders. fatfs no longer lets a folder be moved inside itself (it was
+  lost).

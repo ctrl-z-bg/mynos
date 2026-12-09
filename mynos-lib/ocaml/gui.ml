@@ -489,6 +489,27 @@ exception Quit
 
 let last_press_time = ref 0.
 
+(* ---- the right button, Shift and Ctrl with a click ---- *)
+
+let right = ref false                          (* pressed in this frame *)
+let right_clicked ui x y w h = !right && hovered ui x y w h
+
+(* Shift and Ctrl alone are no keys, only scan codes: asked of displayd the
+   first time a program wants to know *)
+let shift_held = ref false and ctrl_held = ref false and codes_asked = ref false
+let modifiers ui =
+  if not !codes_asked then begin
+    codes_asked := true;
+    try Display.raw_keys ui.window true with Ipc.Remote_error _ | Mynos.Error _ -> ()
+  end;
+  (!shift_held, !ctrl_held)
+let scan_code c =
+  let down = c land 0x80 = 0 in
+  match c land lnot 0x80 with
+  | 0x2A | 0x36 -> shift_held := down
+  | 0x1D | 0xE01D -> ctrl_held := down
+  | _ -> ()
+
 (* the tick a frame asked for (set_tick: a video playing), else run's *)
 let tick_asked = ref None
 let set_tick t = tick_asked := t
@@ -611,8 +632,9 @@ let run ?(title = "") ?tick:(tick0 = 0.) ?resizable ?unsaved ?(back = false) w h
       (* a click or a key may have changed the state halfway through the
          frame: what was drawn before it shows the old one (a list's old
          selection), so the frame is drawn once more at once *)
-      let changed = ui.clicked || ui.keys <> [] in
+      let changed = ui.clicked || ui.keys <> [] || !right in
       ui.clicked <- false; ui.keys <- []; ui.tick <- false; ui.wheel <- 0; ui.released <- [];
+      right := false;
       if changed then loop state else
       (* (a faster tick asked: due sooner) *)
       if tick () > 0. && !next_tick -. Mynos.uptime () > tick () then next_tick := Mynos.uptime () +. tick ();
@@ -634,6 +656,7 @@ let run ?(title = "") ?tick:(tick0 = 0.) ?resizable ?unsaved ?(back = false) w h
            ui.press <- (x, y); ui.presses <- ui.presses + 1
          end;
          if buttons land 1 = 0 && ui.buttons land 1 <> 0 then ui.clicked <- true;
+         if buttons land 2 <> 0 && ui.buttons land 2 = 0 then right := true;
          ui.mx <- x; ui.my <- y; ui.buttons <- buttons;
          loop state
        | Display.Key k ->
@@ -650,7 +673,10 @@ let run ?(title = "") ?tick:(tick0 = 0.) ?resizable ?unsaved ?(back = false) w h
          (* the keys held go with the focus: their releases come to
             another window *)
          ui.focused <- f;
-         if not f then begin ui.released <- ui.held; ui.held <- [] end;
+         if not f then begin
+           ui.released <- ui.held; ui.held <- [];
+           shift_held := false; ctrl_held := false
+         end;
          loop state
        | Display.Wheel n -> ui.wheel <- ui.wheel + n; loop state   (* notches add up: a slow frame loses none *)
        | Display.Resize (nw, nh) ->
@@ -659,7 +685,7 @@ let run ?(title = "") ?tick:(tick0 = 0.) ?resizable ?unsaved ?(back = false) w h
           | win -> ui.window <- win; ui.g <- pixels_of win; last := None
           | exception (Ipc.Remote_error _ | Mynos.Error _) -> ());
          loop state
-       | Display.Scan _ -> loop state             (* raw keys: not asked for *)
+       | Display.Scan c -> scan_code c; loop state        (* (asked for by modifiers) *)
        | exception Ipc.Remote_error _ -> ()
        (* a channel to displayd broken now and then (a long run of pages,
           Ariadne's): asked again; failing on, the display is gone *)
@@ -826,3 +852,44 @@ let file_picker ui id =
         (match !result with Some _ -> close id | None -> ());
         !result)
 
+(* ---- a menu, at the pointer ---- *)
+
+type menu = { mx0 : int; my0 : int; labels : string list; opened : int (* the presses then *) }
+let menus : (int, menu) Hashtbl.t = Hashtbl.create 2
+
+let open_menu ui id labels =
+  if not (Hashtbl.mem menus id) then incr modals;
+  Hashtbl.replace menus id { mx0 = ui.mx; my0 = ui.my; labels; opened = ui.presses }
+
+let menu_open id = Hashtbl.mem menus id
+
+let menu ui id =
+  match Hashtbl.find_opt menus id with
+  | None -> None
+  | Some m ->
+    in_modal := true;
+    Fun.protect ~finally:(fun () -> in_modal := false) (fun () ->
+        let row = 22 in
+        let height_of l = if l = "-" then 7 else row in
+        let w = 24 + 8 * List.fold_left (fun n l -> max n (Gfx.cells l)) 8 m.labels in
+        let h = 4 + List.fold_left (fun n l -> n + height_of l) 0 m.labels in
+        (* within the window *)
+        let x = max 0 (min m.mx0 (ui.g.Gfx.width - w - 4))
+        and y = max 0 (min m.my0 (ui.g.Gfx.height - h - 4)) in
+        Gfx.fill ui.g (x + 3) (y + 3) w h 0x55606A;
+        Gfx.fill ui.g x y w h 0xFFFFFF;
+        Gfx.rect ui.g x y w h 0x1B3A57;
+        let answer = ref None in
+        ignore (List.fold_left (fun (i, ry) l ->
+            if l = "-" then Gfx.fill ui.g (x + 6) (ry + 3) (w - 12) 1 0xD5DBE1
+            else if list_item ui (x + 2) ry (w - 4) ~selected:false l then answer := Some i;
+            (i + 1, ry + height_of l)) (0, y + 2) m.labels);
+        (* a press elsewhere, the right button again or Escape: closed *)
+        let elsewhere = ui.presses <> m.opened && not (hovered ui x y w h) in
+        if !answer <> None || elsewhere || List.mem "\027" ui.keys
+           || (!right && (ui.mx, ui.my) <> (m.mx0, m.my0)) then begin
+          Hashtbl.remove menus id; decr modals;
+          (* the press that closed it is nothing else *)
+          ui.clicked <- false; ui.press <- (-1, -1); ui.keys <- []
+        end;
+        !answer)
