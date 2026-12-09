@@ -4506,3 +4506,9 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   jstar, jpico, joe, in the Terminal window; i386, x86-64, AArch64.
   Patched for musl and the console (stdin by freopen, typeahead by
   poll), and `--as=NAME`, a package's commands sharing one program.
+- **2026-12-09** — Alt+Tab in the graphical session (mynos-jiee): the
+  window in front goes to the back and the next one is raised and gets
+  the keyboard; Alt+Shift+Tab brings back the one at the back. displayd
+  decides; consoled (to a reader of releases) and vncd send it as CSI u,
+  `ESC [ 9 ; 3 u` (`; 4 u` with Shift); elsewhere Alt+Tab stays ESC Tab.
+  Checked by rfbtest over VNC.

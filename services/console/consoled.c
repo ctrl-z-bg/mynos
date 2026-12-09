@@ -95,6 +95,10 @@
    control characters; ESC [ code ; 5 u (with Shift ; 6 u), as fixterms
    and xterm's CSI u, and their releases */
 #define CTRL_SYM 0x20000000
+/* Alt+Tab (with Shift: SHIFTED), to a reader of releases (displayd):
+   ESC [ 9 ; 3 u (; 4 u), as CSI u, which displayd takes for its windows'
+   focus (mynos-jiee); to any other reader ESC Tab, as Meta */
+#define ALT_TAB 0x40000000
 static const unsigned char fkey_num[13] = { 0, 11, 12, 13, 14, 15, 17, 18, 19, 20, 21, 23, 24 };
 /* a scan code's function key (set 1: F1..F10 0x3B..0x44, F11 0x57, F12
    0x58), 0 if it is not one */
@@ -538,6 +542,10 @@ static void raw_key(unsigned int c)
     queue_input("\033", 1, 0);
     c &= ~META;
   }
+  if (c & ALT_TAB) {
+    queue_input((c & SHIFTED) ? "\033[9;4u" : "\033[9;3u", 6, 0);
+    return;
+  }
   if (c & CTRL_SYM) {
     char s[16];
     unsigned int ch = c & 0x7F;
@@ -650,6 +658,10 @@ static void release_key(unsigned int c)
   c &= ~META;                          /* (its ESC came with the press) */
   if (c & FKEY) {
     queue_release_mod(fkey_num[c & 0x0F], (c & SHIFTED) ? 2 : 1, '~');
+    return;
+  }
+  if (c & ALT_TAB) {
+    queue_release_mod(9, (c & SHIFTED) ? 4 : 3, 'u');
     return;
   }
   if (c & CTRL_SYM) {
@@ -872,6 +884,9 @@ static void scancode(unsigned int key)
     c = key << 8;
   else if (!extended && fkey_of(key & 0x7F))
     c = FKEY | fkey_of(key & 0x7F);
+  else if (!extended && (key & 0x7F) == 0x0F && !canon && releases &&
+           (control_keys & (CK_CTRL | CK_ALT)) == CK_ALT && !altgr_key)
+    c = ALT_TAB | ((control_keys & CK_SHIFT) ? SHIFTED : 0);
   else if (!extended && key < 0x80 && (control_keys & (CK_CTRL | CK_ALT)) == CK_CTRL && !altgr_key &&
            ctrl_sym(key))
     c = CTRL_SYM | ctrl_sym(key) | ((control_keys & CK_SHIFT) ? SHIFTED : 0);
