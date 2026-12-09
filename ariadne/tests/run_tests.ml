@@ -1762,6 +1762,39 @@ let finds () =
          | _ -> false)
       | _ -> false)
 
+(* history and bookmarks (Places): visits counted, titles learnt later,
+   the files read back, the address bar's suggestions in their order *)
+let places () =
+  let now = 1_000_000_000. in
+  ignore (Places.visit ~now "https://www.repubblica.it/" "la Repubblica");
+  ignore (Places.visit ~now:(now +. 10.) "https://www.repubblica.it/#top" "");
+  ignore (Places.visit ~count:false ~now "https://news.ycombinator.com/" "Hacker News");
+  ignore (Places.visit ~now:(now -. 86400. *. 60.) "https://example.org/repubblica-old" "An old page");
+  check "places: about: and data: pages not kept" (Places.visit ~now "about:start" "" = None && Places.visit ~now "data:text/html,x" "" = None);
+  let v = Hashtbl.find Places.visits "https://www.repubblica.it/" in
+  check "places: a page's visits counted, its fragment not another page" (v.visits = 2 && v.title = "la Repubblica");
+  check "places: a title learnt later (no visit counted)" ((Hashtbl.find Places.visits "https://news.ycombinator.com/").visits = 0);
+  (match Places.suggest ~now:(now +. 20.) "repub" with
+   | (u, _, _) :: _ -> check "places: the host typed first" (u = "https://www.repubblica.it/")
+   | [] -> check "places: the host typed first" false);
+  check "places: every word matched, in the address or the title" (List.length (Places.suggest ~now "old page") = 1 && Places.suggest ~now "nothing-like-it" = []);
+  Places.bookmark ~now "https://example.org/repubblica-old#x" "Old, bookmarked";
+  (match Places.suggest ~now:(now +. 20.) "a" with
+   | _ -> ());
+  (match List.filter (fun (u, _, _) -> u <> "https://www.repubblica.it/") (Places.suggest ~now:(now +. 20.) "repubblica") with
+   | (u, _, star) :: _ -> check "places: a bookmark before pages visited about as often" (u = "https://example.org/repubblica-old" && star)
+   | [] -> check "places: a bookmark before pages visited about as often" false);
+  let h = Places.history_text () and b = Places.bookmarks_text () in
+  Hashtbl.reset Places.visits; Places.bookmarks := [];
+  Places.load_history h; Places.load_bookmarks b;
+  check "places: the history read back (a rewrite)" ((Hashtbl.find Places.visits "https://www.repubblica.it/").visits = 2 && Hashtbl.length Places.visits = 3);
+  check "places: the bookmarks read back" (Places.bookmarked "https://example.org/repubblica-old" && not (Places.bookmarked "https://news.ycombinator.com/"));
+  Places.load_history "V\t5\thttps://a.example/\tA\nV\t9\thttps://a.example/\t\nT\t9\thttps://a.example/\tA, later\n";
+  let a = Hashtbl.find Places.visits "https://a.example/" in
+  check "places: the history's lines (visits, a title after)" (a.visits = 2 && a.last = 9. && a.title = "A, later");
+  Places.unbookmark "https://example.org/repubblica-old";
+  check "places: a bookmark taken away" (not (Places.bookmarked "https://example.org/repubblica-old"))
+
 let () =
   match List.tl (Array.to_list Sys.argv) with
   | [ "--print-layout"; name ] ->
@@ -1813,5 +1846,6 @@ let () =
     pages ();
     layouts ();
     finds ();
+    places ();
     if !failures = 0 then print_endline "ariadne: all checks passed"
     else (Printf.printf "ariadne: FAIL (%d)\n%!" !failures; exit 1)

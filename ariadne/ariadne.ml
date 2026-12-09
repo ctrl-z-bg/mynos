@@ -1698,6 +1698,46 @@ type st = {
   mutable find_cur : int;                            (* ... the match shown (its number) *)
 }
 
+(* ---- history and bookmarks (Places): their files on /disk, beside the
+   cookie jar's; read once, at the first frame; a visit a line appended,
+   the file rewritten as one line a page when it has grown past twice them
+   (and a thousand); the bookmarks' file rewritten at each change. Written
+   in threads of their own, one at a time: the window does not wait for
+   the disk ---- *)
+let places_file name = match Sys.getenv_opt "ARIADNE_PLACES" with
+  | Some d -> Some (Filename.concat d name)
+  | None -> if Sys.file_exists "/disk" then Some ("/disk/" ^ name) else None
+let history_file = places_file "ariadne-history.txt"
+let bookmarks_file = places_file "ariadne-bookmarks.txt"
+let places_io = Mutex.create ()
+let history_lines = ref 0
+let read_file f = try Some (In_channel.with_open_bin f In_channel.input_all) with Sys_error _ -> None
+let places_loaded = lazy (
+  Option.iter (fun f -> Option.iter (fun t ->
+      Places.load_history t;
+      history_lines := List.length (String.split_on_char '\n' t)) (read_file f)) history_file;
+  Option.iter (fun f -> Option.iter Places.load_bookmarks (read_file f)) bookmarks_file)
+let in_background f = ignore (Thread.create (fun () -> Mutex.protect places_io (fun () -> try f () with _ -> ())) ())
+let history_add line =
+  Option.iter (fun f -> in_background (fun () ->
+      Out_channel.with_open_gen [ Open_append; Open_creat; Open_binary; Open_wronly ] 0o644 f (fun oc -> output_string oc line);
+      incr history_lines;
+      if !history_lines > 2 * Places.history_size () + 1000 then begin
+        let text = Places.history_text () in
+        Out_channel.with_open_bin f (fun oc -> output_string oc text);
+        history_lines := Places.history_size ()
+      end)) history_file
+let bookmarks_save () =
+  Option.iter (fun f -> in_background (fun () ->
+      let text = Places.bookmarks_text () in
+      Out_channel.with_open_bin f (fun oc -> output_string oc text))) bookmarks_file
+(* each tab's page last recorded: its address and title *)
+let recorded : (int, string * string) Hashtbl.t = Hashtbl.create 8
+(* the address bar's suggestions: for which text, them, the one picked
+   (-1: none), the text Escape closed them for; where they are drawn *)
+let suggest_for = ref "" and suggest_list : (string * string * bool) list ref = ref [] and suggest_sel = ref (-1)
+let suggest_closed = ref "" and suggest_rect : (int * int * int * int) option ref = ref None
+
 (* Chrome's accent for chosen check boxes and radio buttons *)
 let accent = 0x1A73E8
 let radio_ring = lazy { Gfx.mask_width = 13; mask_height = 13; grey = Forms.circle_mask 13 ~ring:true }
@@ -3476,6 +3516,9 @@ let run_javascript_url s url =
   Scripts.refresh_pending s                    (* (its task: a timer) *)
 
 let window first =
+  (* (the history and bookmarks read before the first tab's page: the
+     start page lists the bookmarks) *)
+  Lazy.force places_loaded;
   let lock = Mutex.create () in
   (* pages loaded, each for the tab that asked (its load's number) *)
   let arrived : (int * loaded) list ref = ref [] in
@@ -3830,6 +3873,22 @@ let window first =
              t.loading <- None; t.arrival_scroll <- None;
              if not (t == !cur && ui.Gui.field = 1) then t.address <- t.shown.response.url
            | _ -> ()) !tabs);
+      (* history: each tab's page (the web's, a file), once a page is shown
+         and answered: a visit when its address changes (a page, a script's
+         pushState), its title when it learns it *)
+      List.iter (fun t ->
+          let l = t.shown in
+          if t.loading = None && Loader.ok l.response then begin
+            let url = fst (Url.strip_fragment l.response.url) and title = l.title in
+            match Hashtbl.find_opt recorded t.tab_id with
+            | Some (u, ti) when u = url -> if ti <> title && title <> "" then begin
+                Hashtbl.replace recorded t.tab_id (url, title);
+                Option.iter history_add (Places.visit ~count:false ~now:(now ()) url title)
+              end
+            | _ ->
+              Hashtbl.replace recorded t.tab_id (url, title);
+              Option.iter history_add (Places.visit ~now:(now ()) url title)
+          end) !tabs;
       (* pages arrived: each shown in the tab that asked for it last (one
          no tab waits for any more: closed) *)
       if locked then
@@ -3939,16 +3998,72 @@ let window first =
         done;
         ignore (Gfx.text ~bold:true g (82 + 32) (strip_h + 7 + (26 - Gfx.char_h) / 2) "Stop" 0xFFFFFF)
       end;
+      Lazy.force places_loaded;
       let zoom_w = if z = 1. then 0 else 56 in
-      let field_w = width - 158 - 64 - zoom_w in
+      let star_w = 30 in
+      let field_w = width - 158 - 64 - zoom_w - star_w in
+      (* the bookmark star: filled, the page is bookmarked; a click, or
+         Ctrl-D (not prevented by the page), bookmarks it or no more *)
+      (let sx = 158 + field_w + 2 and sy = strip_h + 7 in
+       let here = st.shown.response.url in
+       let marked = Places.bookmarked here in
+       let over = Gui.hovered ui sx sy (star_w - 4) 26 in
+       Gfx.fill g sx sy (star_w - 4) 26 (if over then 0x3A7DB8 else 0x1B3A57);
+       let font = Fonts.get ~family:Fonts.Sans ~bold:false ~italic:false ~size:18 in
+       draw_string g (sx + 4) (sy + 20) (if marked then "\xe2\x98\x85" else "\xe2\x98\x86") (if marked then 0xFFD24A else 0xDCE6F0) font;
+       let px, py = ui.Gui.press in
+       let clicked = ui.Gui.clicked && px >= sx && px < sx + star_w - 4 && py >= sy && py < sy + 26 in
+       if (clicked || List.mem "\004" ui.Gui.keys) && Places.kept here then begin
+         if marked then Places.unbookmark here else Places.bookmark ~now:(now ()) here st.shown.title;
+         bookmarks_save ()
+       end);
       if z <> 1. && Gui.button ui (158 + field_w + 4) (strip_h + 7) (zoom_w - 4) (Printf.sprintf "%d%%" (int_of_float (Float.round (z *. 100.))))
       then zoom_step st.shown 0;
       st.address <- Gui.text_field ~select_on_focus:true ui 1 158 (strip_h + 9) field_w st.address;
       let enter = ui.Gui.field = 1 && List.exists (fun k -> k = "\r" || k = "\n") ui.Gui.keys in
+      (* the address bar's suggestions: while it has the keys and what is
+         in it was typed (not the page's address), the pages of the history
+         and the bookmarks it matches, under it; Up and Down pick one,
+         Enter or a click goes there, Escape closes them *)
+      suggest_rect := None;
+      (let typed = st.address in
+       let typing = ui.Gui.field = 1 && String.trim typed <> "" && typed <> st.shown.response.url && typed <> !suggest_closed in
+       if not typing then (suggest_for := ""; suggest_list := []; suggest_sel := -1)
+       else begin
+         if typed <> !suggest_for then begin
+           suggest_for := typed; suggest_sel := -1;
+           suggest_list := Places.suggest ~now:(now ()) typed
+         end;
+         let n = List.length !suggest_list in
+         List.iter (fun k -> match k with
+             | "\027[B" when n > 0 -> suggest_sel := min (n - 1) (!suggest_sel + 1)
+             | "\027[A" when n > 0 -> suggest_sel := max (-1) (!suggest_sel - 1)
+             | "\027" -> suggest_closed := typed; suggest_list := []
+             | _ -> ()) ui.Gui.keys;
+         let n = List.length !suggest_list in
+         if n > 0 then begin
+           let x0 = 158 and y0 = strip_h + 9 + 23 and row = 24 in
+           suggest_rect := Some (x0, y0, field_w, n * row);
+           (* (a row under the pointer: picked; a click there: gone to) *)
+           let mx, my = (ui.Gui.mx, ui.Gui.my) and px, py = ui.Gui.press in
+           let row_at x y = if x >= x0 && x < x0 + field_w && y >= y0 && y < y0 + n * row then Some ((y - y0) / row) else None in
+           (match row_at mx my with Some i when ui.Gui.buttons = 0 -> suggest_sel := i | _ -> ());
+           let chosen = match row_at px py with
+             | Some i when ui.Gui.clicked -> ui.Gui.clicked <- false; Some i
+             | _ -> if enter && !suggest_sel >= 0 then Some !suggest_sel else None in
+           match chosen with
+           | Some i ->
+             let u, _, _ = List.nth !suggest_list i in
+             st.address <- u; suggest_list := []; suggest_for := "";
+             ui.Gui.field <- 0; go ~user:true u
+           | None -> ()
+         end
+       end);
       let gob = Gui.button ui (width - 58) (strip_h + 7) 52 "Go" in
-      if (enter || gob) && String.trim st.address <> "" then begin
+      if (enter || gob) && ui.Gui.field = 1 && String.trim st.address <> "" then begin
         ui.Gui.field <- 0; go ~user:true (Url.of_typed st.address)
-      end;
+      end
+      else if gob && String.trim st.address <> "" then go ~user:true (Url.of_typed st.address);
       if back then (match st.back with
           | (u, off) :: rest ->
             st.forward <- (st.shown.response.url, !offset) :: st.forward; st.back <- rest;
@@ -4056,7 +4171,14 @@ let window first =
          before it scrolls (none if prevented); over a frame or a popup,
          not the page's *)
       (let mx = ui.Gui.mx and my = ui.Gui.my and b = ui.Gui.buttons and b0 = !last_buttons in
-       let push = push_input in
+       (* (over the address bar's suggestions: theirs, not the page's) *)
+       let over_suggest (x, y) = match !suggest_rect with
+         | Some (sx, sy, sw, sh) -> x >= sx && x < sx + sw && y >= sy && y < sy + sh
+         | None -> false in
+       let push e = match e with
+         | `Down (x, y, _, _, _) | `Up (x, y, _, _, _) | `Move (x, y, _) when over_suggest (x, y) -> ()
+         | e -> push_input e in
+       if over_suggest (mx, my) then ui.Gui.wheel <- 0;
        let move_to x y bs = if (x, y) <> !last_pointer then (push (`Move (x, y, bs)); last_pointer := (x, y)) in
        if b <> b0 then
          List.iter (fun (bit, button) ->
@@ -5776,6 +5898,25 @@ incr frames_painted;
                | Some { session = Some fs; _ } -> Scripts.animation_event fs n typ name t
                | _ -> ()) (Style.take_anim_events ())
        | _ -> ());
+      (* the address bar's suggestions, over the page: each its title and
+         address, a star for a bookmark; the one picked lit *)
+      (match !suggest_rect with
+       | Some (x0, y0, w, _) ->
+         let font = Fonts.get ~family:Fonts.Sans ~bold:false ~italic:false ~size:15 in
+         List.iteri (fun i (u, t, star) ->
+             let y = y0 + i * 24 in
+             Gfx.fill g x0 y w 24 (if i = !suggest_sel then 0xD6E6F7 else 0xFFFFFF);
+             Gfx.fill g x0 (y + 23) w 1 0xE3E8EE;
+             let cols = (w - 16) / Gfx.char_w in
+             let title = if t = "" then u else t in
+             let tw = Gfx.cells title in
+             let shown = Gfx.text ~max:(cols - 2) g (x0 + 22) (y + 4) title 0x1B2B3A in
+             ignore shown;
+             if tw + 4 < cols - 2 then
+               ignore (Gfx.text ~max:(cols - 2 - tw - 3) g (x0 + 22 + (tw + 3) * Gfx.char_w) (y + 4) u 0x5B7083);
+             if star then draw_string g (x0 + 4) (y + 18) "\xe2\x98\x85" 0xE0A800 font) !suggest_list;
+         Gfx.rect g (x0 - 1) (y0 - 1) (w + 2) (List.length !suggest_list * 24 + 2) 0x8FA3B8
+       | None -> ());
       (* the status line (none in full screen, nor under the find bar) *)
       if not full && st.find = None then begin
         Gfx.fill g 0 (height - 22) width 22 0xE8EDF2;
