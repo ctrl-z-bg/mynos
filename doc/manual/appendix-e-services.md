@@ -731,7 +731,16 @@ drives each.
 it finds as a block service, `usb0`, `usb1`..., protocol block/1 as
 `ata0`'s. fatfs takes `usb0` for `/disk` when there is no other disk:
 a Raspberry Pi started from a USB drive, whose SD card, if any, is then
-`sd1`. Without USB it ends at once.
+`sd1`. Without USB it ends at once. A drive that goes for a moment and
+comes back (the same one) is served again under its old name.
+
+**hidpadd** (game controllers: USB joysticks and pads that speak HID)
+serves `gamepad` (protocol gamepad/1, module `Gamepad`): request 0 `pads`
+(each controller's number, name, axes, whether it has a D-pad, buttons),
+1 `state` (its version, buttons as bits, its D-pad 0 up to 7 clockwise or
+-1, its axes from -32767 to 32767), 2 `changed` (the same once it differs
+from a version, or after a time). `hidpadd watch` prints the state at
+each change. Without USB it ends at once.
 
 **wifid** (the Wi-Fi, `services/wifi/`, being written: btq.9,
 `doc/decisions/wifi.md`) drives a Raspberry Pi 4's or 400's Cypress

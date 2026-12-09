@@ -44,9 +44,13 @@
 #define MAXCOUNT 32
 #define MAXLUN   8
 
+struct unit;
+
 struct drive {
   int id, iface, in, out;           /* the device at usbd, its interface, endpoints */
-  int gone;                         /* unplugged: every request fails */
+  int gone;                         /* unplugged (or reset): requests wait for it a while */
+  int vendor, product;              /* to know it again when it comes back */
+  struct unit * units[MAXLUN];      /* its media served */
   unsigned int tag;
   pthread_mutex_t lock;             /* one command at a time */
   char name[64];
@@ -60,6 +64,9 @@ struct unit {
 };
 
 static int usb;                     /* usbd's port */
+#define MAXDRIVE 16
+static struct drive * drives[MAXDRIVE];  /* (main's: those found, gone or not) */
+static int ndrives;
 static pthread_mutex_t names = PTHREAD_MUTEX_INITIALIZER;
 static int next_name;               /* usbN */
 
@@ -304,8 +311,34 @@ static int prepare(struct drive * d, int lun, unsigned long long * sectors, char
   return 0;
 }
 
-/* sectors read or written: 0, or -1 */
+static int transfer_once(struct unit * u, int write, unsigned long long lba, int count, unsigned char * data);
+
+/* a drive gone for a moment (a reset: a Pi 400's USB power dips when a
+   hub is plugged in): waited for, 15 s at most; whether it is back. A
+   failure that is not yet known as gone is given a second to be */
+static int wait_back(struct drive * d, int failed)
+{
+  int i;
+  for (i = 0; failed && i < 30 && !d->gone; i++) mynos_sleep(100000);
+  if (!d->gone) return !failed;
+  for (i = 0; i < 150 && d->gone; i++) mynos_sleep(100000);
+  return !d->gone;
+}
+
+/* sectors read or written: 0, or -1. One that fails because the drive
+   went is tried again once it is back */
 static int transfer(struct unit * u, int write, unsigned long long lba, int count, unsigned char * data)
+{
+  int tries, s = -1;
+  for (tries = 0; tries < 2; tries++) {
+    s = transfer_once(u, write, lba, count, data);
+    if (s == 0 || !wait_back(u->d, 1)) break;
+    mynos_log("umsd: %s: the drive is back: %s again\n", u->service, write ? "the write" : "the read");
+  }
+  return s;
+}
+
+static int transfer_once(struct unit * u, int write, unsigned long long lba, int count, unsigned char * data)
 {
   unsigned char cb[16];
   int s, n;
@@ -362,7 +395,7 @@ static void serve_one(struct unit * u, wire_reader * r, wire_writer * w, unsigne
     wire_reply_error(w, "invalid: a USB drive speaks " PROTOCOL);
     return;
   }
-  if (u->d->gone) { wire_reply_error(w, "the drive was removed"); return; }
+  if (u->d->gone && !wait_back(u->d, 0)) { wire_reply_error(w, "the drive was removed"); return; }
   if (kind == 0) { wire_reply_ok(w); wire_put_int(w, (long long)u->sectors); return; }
   if (kind == 3) { flush(u); wire_reply_ok(w); return; }
   if (kind == 2) {
@@ -488,23 +521,76 @@ static void * drive_thread(void * arg)
     u->d = d;
     u->lun = lun;
     u->sectors = sectors;
+    d->units[lun] = u;
     if (pthread_create(&t, NULL, unit_thread, u) != 0) free(u);
     else pthread_detach(t);
   }
   return NULL;                                     /* (the interface stays claimed) */
 }
 
-/* a device new to us: a thread for each storage interface (class 8, SCSI
-   commands 6, Bulk-Only 0x50) */
-static void look(int id, const char * name, int iface)
+/* a drive that went and came back (the same maker, product and name):
+   its new number at usbd, its interface claimed again, each of its media
+   ready again and the same size; then its services carry on. A different
+   medium (another card in the reader) is not served under the old name */
+static void * revive_thread(void * arg)
 {
-  struct drive * d = calloc(1, sizeof *d);
+  struct drive * d = arg;
+  wire_writer w;
+  wire_reader r;
+  mynos_msg_t * msg;
+  const char * c;
+  unsigned int n;
+  char why[80], what[40];
+  int lun, st, ok = 1;
+  pthread_mutex_lock(&d->lock);
+  begin(&w, 2);                                    /* configuration */
+  wire_put_int(&w, d->id);
+  if (call(&w, &r, &msg, NULL) < 0) { pthread_mutex_unlock(&d->lock); return NULL; }
+  c = wire_get_string(&r, &n);
+  st = r.error ? -1 : endpoints(d, (const unsigned char *)c, (int)n);
+  mynos_freeMsg(&msg);
+  begin(&w, 3);                                    /* claim */
+  wire_put_int(&w, d->id);
+  wire_put_int(&w, d->iface);
+  if (st < 0 || call_unit(&w, why) < 0) ok = 0;
+  d->gone = 0;                                     /* (its commands go to it again) */
+  for (lun = 0; ok && lun < MAXLUN; lun++) {
+    unsigned long long sectors = 0;
+    if (!d->units[lun]) continue;
+    if (prepare(d, lun, &sectors, what, sizeof what) != 0 || sectors != d->units[lun]->sectors) ok = 0;
+  }
+  if (!ok) d->gone = 1;
+  pthread_mutex_unlock(&d->lock);
+  mynos_log("umsd: %s: %s\n", d->name, ok ? "back: its media served again" : "back, but not the same medium: not served");
+  return NULL;
+}
+
+/* a device new to us: a thread for each storage interface (class 8, SCSI
+   commands 6, Bulk-Only 0x50); one that is a drive gone before, the same
+   drive back */
+static void look(int id, const char * name, int iface, int vendor, int product)
+{
+  struct drive * d;
   pthread_t t;
+  int i;
+  for (i = 0; i < ndrives; i++) {
+    d = drives[i];
+    if (d->gone && d->vendor == vendor && d->product == product && !strcmp(d->name, *name ? name : "a USB drive")) {
+      d->id = id;
+      d->iface = iface;
+      if (pthread_create(&t, NULL, revive_thread, d) == 0) pthread_detach(t);
+      return;
+    }
+  }
+  d = calloc(1, sizeof *d);
   if (!d) return;
   d->id = id;
   d->iface = iface;
+  d->vendor = vendor;
+  d->product = product;
   pthread_mutex_init(&d->lock, NULL);
   snprintf(d->name, sizeof d->name, "%s", *name ? name : "a USB drive");
+  if (ndrives < MAXDRIVE) drives[ndrives++] = d;
   if (pthread_create(&t, NULL, drive_thread, d) != 0) free(d);
   else pthread_detach(t);
 }
@@ -520,18 +606,20 @@ int main(void)
     wire_writer w;
     wire_reader r;
     mynos_msg_t * m;
-    struct { int id, iface; char name[64]; } devs[32];
+    struct { int id, iface, vendor, product; char name[64]; } devs[32];
     begin(&w, 0);                                  /* devices */
     if (call(&w, &r, &m, NULL) < 0) return 1;      /* usbd ended */
     changes = (int)wire_get_int(&r);
     n = (int)wire_get_int(&r);
     for (i = 0; i < n && !r.error; i++) {
-      int ifs, id = (int)wire_get_int(&r), storage = -1;
+      int ifs, id = (int)wire_get_int(&r), storage = -1, vendor, product;
       char text[64];
       unsigned int len;
       const char * s;
       wire_get_string(&r, &len);                   /* place */
-      for (k = 0; k < 3; k++) wire_get_int(&r);    /* vendor, product, class */
+      vendor = (int)wire_get_int(&r);
+      product = (int)wire_get_int(&r);
+      wire_get_int(&r);                            /* class */
       wire_get_string(&r, &len);                   /* speed */
       s = wire_get_string(&r, &len);
       snprintf(text, sizeof text, "%.*s", r.error ? 0 : (int)len, s ? s : "");
@@ -542,15 +630,27 @@ int main(void)
         wire_get_int(&r);                          /* holder */
         if (cls == 8 && sub == 6 && proto == 0x50 && storage < 0) storage = num;
       }
-      if (i < 32) { devs[i].id = id; devs[i].iface = storage; strcpy(devs[i].name, text); }
+      if (i < 32) {
+        devs[i].id = id; devs[i].iface = storage; devs[i].vendor = vendor; devs[i].product = product;
+        strcpy(devs[i].name, text);
+      }
     }
     if (n > 32) n = 32;
     k = r.error;
     mynos_freeMsg(&m);
     if (k) return 1;
+    /* the drives no longer there: gone (their requests wait a while for them) */
+    for (k = 0; k < ndrives; k++) {
+      for (i = 0; i < n && devs[i].id != drives[k]->id; i++) ;
+      if (i == n && !drives[k]->gone) {
+        drives[k]->gone = 1;
+        mynos_log("umsd: %s: gone\n", drives[k]->name);
+      }
+    }
     /* the new ones (usbd's numbers only grow) */
     for (i = 0, k = newest; i < n; i++) {
-      if (devs[i].id > newest && devs[i].iface >= 0) look(devs[i].id, devs[i].name, devs[i].iface);
+      if (devs[i].id > newest && devs[i].iface >= 0)
+        look(devs[i].id, devs[i].name, devs[i].iface, devs[i].vendor, devs[i].product);
       if (devs[i].id > k) k = devs[i].id;
     }
     newest = k;

@@ -175,6 +175,8 @@ make -C services/sd
 make -C services/usb
 make -C services/uaudio
 make -C services/umsd
+make -C services/hidpad
+make -C services/pistat
 make -C services/wifi
 make -C services/vc
 make -C gui

@@ -47,6 +47,9 @@ struct mic {
   int channels, bytes, bits;        /* a sample's bytes, of which bits count */
   int rate, set_rate;               /* set_rate: the endpoint takes a rate */
   int units[8], nunits;             /* the feature units with a mute */
+  int vunits[8], vch[8], nv;        /* those with a volume: master (0) or per channel (1) */
+  int vmin[8], vmax[8];             /* its range, 1/256 dB */
+  int applied;                      /* the level (0 to 100) given the device, -1 none */
   char name[64];
 };
 static struct mic mics[MAXMIC];
@@ -135,6 +138,62 @@ static int usb_set(struct mic * m, int iface, int type, int value, int index, co
   return 0;
 }
 
+/* a class request that reads [len] bytes into [out] (GET_MIN, GET_MAX...):
+   the bytes read, or -1 */
+static int usb_get(struct mic * m, int iface, int req, int value, int index, unsigned char * out, int len)
+{
+  wire_writer w;
+  wire_reader r;
+  mynos_msg_t * msg;
+  const char * d;
+  unsigned int n;
+  begin(&w, "usb/1", 5);
+  wire_put_int(&w, m->id);
+  wire_put_int(&w, iface);
+  wire_put_int(&w, 0xA1);
+  wire_put_int(&w, req);
+  wire_put_int(&w, value);
+  wire_put_int(&w, index);
+  wire_put_string(&w, "", 0);
+  wire_put_int(&w, len);
+  if (call(usb, &w, NULL, 0, &r, &msg, NULL, NULL) < 0) return -1;
+  d = wire_get_string(&r, &n);
+  if (r.error || (int)n > len) n = 0;
+  if (n) memcpy(out, d, n);
+  mynos_freeMsg(&msg);
+  return (int)n;
+}
+
+/* the feature units' volume ranges (GET_MIN, GET_MAX: 1/256 dB, signed) */
+static void volume_ranges(struct mic * m)
+{
+  int i;
+  unsigned char b[2];
+  for (i = 0; i < m->nv; i++) {
+    int ch = m->vch[i], ix = m->vunits[i] << 8 | m->ac;
+    m->vmin[i] = usb_get(m, m->ac, 0x82, 0x200 | ch, ix, b, 2) == 2 ? (short)(b[0] | b[1] << 8) : 0;
+    m->vmax[i] = usb_get(m, m->ac, 0x83, 0x200 | ch, ix, b, 2) == 2 ? (short)(b[0] | b[1] << 8) : 0;
+    mynos_log("uaudiod: %s: volume %.1f to %.1f dB (unit %d)\n", m->name, m->vmin[i] / 256.,
+              m->vmax[i] / 256., m->vunits[i]);
+  }
+}
+
+/* soundd's microphone level (0 to 100) as the device's volume: its range
+   in dB, evenly */
+static void volume_level(struct mic * m, int level)
+{
+  int i, c;
+  if (level < 0 || level > 100 || level == m->applied) return;
+  m->applied = level;
+  for (i = 0; i < m->nv; i++) {
+    int v = m->vmin[i] + (m->vmax[i] - m->vmin[i]) * level / 100;
+    unsigned char b[2] = { (unsigned char)v, (unsigned char)(v >> 8) };
+    if (m->vmax[i] <= m->vmin[i]) continue;
+    for (c = m->vch[i]; c <= (m->vch[i] ? m->channels : 0); c++)   /* (master, or each channel) */
+      usb_set(m, m->ac, 0x21, 0x200 | c, m->vunits[i] << 8 | m->ac, b, 2);
+  }
+}
+
 /* ---- the descriptors (USB Audio 1.0, 4; Data Formats 1.0, 2.2.5) ---- */
 
 /* the better of two rates: the lowest from 44100 up, else the highest */
@@ -150,7 +209,8 @@ static int choose(struct mic * m, const unsigned char * c, int len)
   int i, k, iface = -1, alt = 0, cls = 0, sub = 0, proto = 0, pcm = 0, ch = 0, bytes = 0, bits = 0,
       rate = 0, best = -1, last = 0;
   m->ac = m->as = -1;
-  m->nunits = 0;
+  m->nunits = m->nv = 0;
+  m->applied = -1;
   for (i = 0; i + 2 <= len && c[i] >= 2 && i + c[i] <= len; i += c[i]) {
     const unsigned char * p = c + i;
     if (p[1] == 4 && p[0] >= 9) {                  /* an interface's setting */
@@ -161,6 +221,10 @@ static int choose(struct mic * m, const unsigned char * c, int len)
       continue;                                    /* not audio, or class 2 or 3 */
     else if (p[1] == 0x24 && sub == 1 && p[2] == 6 && p[0] >= 7 && iface == m->ac) {
       if (p[5] >= 1 && (p[6] & 1) && m->nunits < 8) m->units[m->nunits++] = p[3];
+      if (p[5] >= 1 && m->nv < 8) {                /* a volume: the master's, else each channel's */
+        int c = (p[6] & 2) ? 0 : (p[0] >= 7 + p[5] && (p[6 + p[5]] & 2)) ? 1 : -1;
+        if (c >= 0) { m->vunits[m->nv] = p[3]; m->vch[m->nv++] = c; }
+      }
     } else if (p[1] == 0x24 && sub == 2 && p[2] == 1 && p[0] >= 7)
       pcm = (p[5] | p[6] << 8) == 1;
     else if (p[1] == 0x24 && sub == 2 && p[2] == 2 && p[0] >= 8 && p[3] == 1) {
@@ -209,15 +273,9 @@ static int gone(struct mic * m)
   return g;
 }
 
-static int alive(int pid)
-{
-  int i = mynos_processInfo(pid);
-  return i >= 0 && (i & MYNOS_PROC_ALIVE);
-}
-
 /* the device on, its bytes into soundd's ring while they are wanted, the
    device off: 0, or -1 (what went wrong in why) */
-static int run(struct mic * m, struct mynos_sound_ring_header * out, short * frames, int soundd, char * why)
+static int run(struct mic * m, struct mynos_sound_ring_header * out, short * frames, int sound, char * why)
 {
   unsigned int usize = MYNOS_USB_RING_HEADER + USB_RING, turns = 0, frame = m->channels * m->bytes;
   struct mynos_usb_ring_header * in = pages(usize);
@@ -231,6 +289,7 @@ static int run(struct mic * m, struct mynos_sound_ring_header * out, short * fra
     if (usb_set(m, m->as, 0x22, 0x100, m->ep, rate, 3) < 0)
       mynos_log("uaudiod: %s: did not take %d Hz\n", m->name, m->rate);
   }
+  volume_level(m, (int)__atomic_load_n(&out->level, __ATOMIC_ACQUIRE));
   in->size = USB_RING;
   begin(&w, "usb/1", 7);                           /* stream */
   wire_put_int(&w, m->id);
@@ -243,7 +302,11 @@ static int run(struct mic * m, struct mynos_sound_ring_header * out, short * fra
       unsigned int held = __atomic_load_n(&in->written, __ATOMIC_ACQUIRE) - in->read, n, i, at = in->read,
                    to = out->written, room;
       if (__atomic_load_n(&in->ended, __ATOMIC_ACQUIRE)) { strcpy(why, "unplugged"); ret = -1; break; }
-      if (++turns % 200 == 0 && !alive(soundd)) break;   /* (nobody to turn it off) */
+      /* (every second: soundd still there? else nobody turns it off. Its
+         registry entry, not its pid: a channel's peer may be one of its
+         threads, which processInfo does not call alive: the Pi 400) */
+      if (++turns % 200 == 0 && mynos_registryLookUp("sound") != sound) break;
+      if (turns % 20 == 0) volume_level(m, (int)__atomic_load_n(&out->level, __ATOMIC_ACQUIRE));
       room = FRAMES - (to - __atomic_load_n(&out->read, __ATOMIC_ACQUIRE));
       n = held / frame;
       if (n > room) n = room;
@@ -279,8 +342,9 @@ static void * mic_thread(void * arg)
     usb_set(m, m->ac, 0x21, 0x100, m->units[i] << 8 | m->ac, &zero, 1);
   mynos_log("uaudiod: %s: a microphone, %d Hz, %d bits, %d channel%s\n", m->name, m->rate, m->bits,
             m->channels, m->channels == 1 ? "" : "s");
+  volume_ranges(m);
   while (!gone(m)) {                               /* a source; again if soundd ends */
-    int sound = mynos_registryLookUp("sound"), soundd = 0, id, on = 0;
+    int sound = mynos_registryLookUp("sound"), id, on = 0;
     struct mynos_sound_ring_header * out;
     wire_writer w;
     if (sound < 0) { mynos_sleep(1000000); continue; }
@@ -292,7 +356,7 @@ static void * mic_thread(void * arg)
     wire_put_int(&w, m->rate);
     wire_put_int(&w, m->channels);
     wire_put_int(&w, FRAMES);
-    id = call_int(sound, &w, out, size, why, &soundd);
+    id = call_int(sound, &w, out, size, why, NULL);
     if (id < 0) { free(out); mynos_sleep(1000000); continue; }
     pthread_mutex_lock(&lock);
     m->source = id;
@@ -303,7 +367,7 @@ static void * mic_thread(void * arg)
       wire_put_int(&w, on);
       on = call_int(sound, &w, NULL, 0, why, NULL);
       if (on < 0) break;                           /* withdrawn, or soundd ended */
-      if (on && run(m, out, (short *)((char *)out + MYNOS_SOUND_RING_HEADER), soundd, why) < 0) {
+      if (on && run(m, out, (short *)((char *)out + MYNOS_SOUND_RING_HEADER), sound, why) < 0) {
         mynos_log("uaudiod: %s: %s\n", m->name, why);
         begin(&w, "sound/1", 19);                  /* withdraw: its recording told */
         wire_put_int(&w, id);

@@ -46,7 +46,10 @@ struct mynos_sound_ring_header {
   unsigned int read;             /* frames soundd has taken, mod 2^32 */
   unsigned int wanted;           /* a source's (a USB microphone's): 1 while
                                     soundd wants its frames */
-  unsigned int pad1[6];
+  unsigned int level;            /* a source's: the microphone's level asked,
+                                    0 to 100 (sound/1's input_volume), which
+                                    its driver gives the device */
+  unsigned int pad1[5];
 };
 
 typedef struct {

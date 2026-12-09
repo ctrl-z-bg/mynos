@@ -66,6 +66,18 @@ usb.cmi: usb.mli ipc.cmi
 usb.cmo: usb.ml usb.cmi
 	$(OCAMLC) -c usb.ml
 
+gamepad.cmi: gamepad.mli ipc.cmi wire.cmi
+	$(OCAMLC) -c gamepad.mli
+
+gamepad.cmo: gamepad.ml gamepad.cmi
+	$(OCAMLC) -c gamepad.ml
+
+pistat.cmi: pistat.mli ipc.cmi wire.cmi
+	$(OCAMLC) -c pistat.mli
+
+pistat.cmo: pistat.ml pistat.cmi
+	$(OCAMLC) -c pistat.ml
+
 json.cmi: json.mli
 	$(OCAMLC) -c json.mli
 
@@ -261,7 +273,7 @@ tracing.cmi: tracing.mli ipc.cmi tracer.cmi
 tracing.cmo: tracing.ml tracing.cmi wire.cmi
 	$(OCAMLC) -c tracing.ml
 
-MODULES = mynos.cmo machine.cmo thread_info.cmo jobs.cmo gzip.cmo wire.cmo ipc.cmo block.cmo fs.cmo console.cmo registry.cmo net.cmo wifi.cmo usb.cmo json.cmo hpack.cmo http2.cmo http.cmo llm.cmo tools.cmo tracer.cmo gfx.cmo picture.cmo display.cmo clipboard.cmo gui.cmo textarea.cmo power.cmo supervisor.cmo timed.cmo sound.cmo media.cmo images.cmo agent.cmo voice.cmo comp.cmo fontd.cmo js.cmo pager.cmo approvals.cmo agents.cmo board.cmo tracing.cmo
+MODULES = mynos.cmo machine.cmo thread_info.cmo jobs.cmo gzip.cmo wire.cmo ipc.cmo block.cmo fs.cmo console.cmo registry.cmo net.cmo wifi.cmo usb.cmo gamepad.cmo pistat.cmo json.cmo hpack.cmo http2.cmo http.cmo llm.cmo tools.cmo tracer.cmo gfx.cmo picture.cmo display.cmo clipboard.cmo gui.cmo textarea.cmo power.cmo supervisor.cmo timed.cmo sound.cmo media.cmo images.cmo agent.cmo voice.cmo comp.cmo fontd.cmo js.cmo pager.cmo approvals.cmo agents.cmo board.cmo tracing.cmo
 
 # every module but Mynos uses Mynos: a change in mynos.mli recompiles them
 $(filter-out mynos.cmo,$(MODULES)) $(filter-out mynos.cmi,$(MODULES:.cmo=.cmi)): mynos.cmi
