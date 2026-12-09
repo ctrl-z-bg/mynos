@@ -1,0 +1,438 @@
+/*
+  MyNOS
+  Copyright (C) 2026
+  MyNOS team
+
+  This program is free software; you can redistribute it and/or modify
+  it under the terms of the GNU General Public License as published by
+  the Free Software Foundation; either version 2 of the License, or
+  (at your option) any later version.
+*/
+
+/*
+ * rtcd: the call service (registered as "rtc", protocol rtc/1;
+ * doc/decisions/webrtc.md): a page's RTCPeerConnections, their calls
+ * (pc.c: ICE, DTLS-SRTP, RTP, Opus), each with a UDP socket of its own
+ * (netd's, through libmynos's BSD sockets) and its sound through mediad
+ * (rtc_ring.h: the microphone's in, the remote track's out).
+ *
+ * One request, as mediad's webaudio/1: call (op:S, group:I, numbers:L<F>,
+ * blobs:L<S>) -> (numbers:L<F>, blobs:L<S>); the group jsd's context (a
+ * page's), its connections closed with it (forget). The operations:
+ *   new                      -> [id, token]  (token: the remote track's
+ *                               ring's, for mediad's node)
+ *   gather [id, host]        the candidates (setLocalDescription's), host
+ *                               ones if the page may tell the machine's
+ *                               address (webrtc.md, choice 6)
+ *   offer [id]               -> [] [sdp]
+ *   answer [id]              -> [] [sdp]
+ *   remote [id, is_offer] [sdp]
+ *   candidate [id] [line]    (an a=candidate value; "": the end of them)
+ *   send [id, on, muted]     (a track sends the microphone, or not)
+ *   events [id]              -> [] [kind, value, kind, value...]
+ *   stats [id]               -> [sent, received, lost, concealed, connected]
+ *   close [id]
+ *   forget                   (the group's connections, all closed)
+ * Two threads: the requests (main), and the call's, which every 10 ms
+ * takes the datagrams in, runs the timers, sends the microphone's 20 ms
+ * frames and keeps the remote track's ring 60 ms ahead of mediad.
+ */
+
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#include <mynos.h>
+#include <mynos_wire.h>
+#include <mynos_registry.h>
+#include "pc.h"
+#include "dtls.h"
+#include "rtc_ring.h"
+
+#define SERVICE "rtc"
+#define PROTOCOL "rtc/1"
+#define MAXPC 16
+#define MAXEVENTS 64
+#define PAGE 4096
+#define AHEAD (48000 * 60 / 1000)                 /* the remote ring's 60 ms */
+
+struct conn {
+  int used, id, group, fd, sending, port, gathered;
+  double token;
+  struct pc * pc;
+  struct rtc_ring * ring;                         /* (lent to mediad) */
+  size_t ring_size;
+  int ring_lent;
+  char * ev[MAXEVENTS][2];
+  int nev;
+};
+
+static struct conn conns[MAXPC];
+static int next_id = 1, call_running;
+static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+
+/* ---- mediad: the rings lent, taken back ---- */
+
+static int media_port = -1;
+
+/* rtcring/1 to mediad: kind 0 attach (token, then the ring shared), 1
+   detach (token), 2 the microphone wanted (token) */
+static int media_ring(int kind, double token, void * mem, size_t size)
+{
+  wire_writer w;
+  mynos_msg_t * m = NULL;
+  int ch, ok = -1;
+  if (media_port < 0) media_port = mynos_registryLookUp("media");
+  if (media_port < 0 || (ch = mynos_connectToPort(media_port)) < 0) { media_port = -1; return -1; }
+  wire_writer_init(&w);
+  wire_put_cstring(&w, "rtcring/1");
+  wire_put_int(&w, kind);
+  wire_put_float(&w, token);
+  if (!w.error && mynos_send(ch, w.buf, w.len, 0) >= 0
+      && (!mem || mynos_send(ch, mem, size, MYNOS_IPC_SHARED) >= 0)
+      && mynos_recv(ch, &m, 0, 5000) >= 0) {
+    wire_reader r;
+    wire_reader_init(&r, m->start, m->size);
+    ok = wire_get_int(&r) == 0 ? 0 : -1;
+    mynos_freeMsg(&m);
+  }
+  wire_writer_free(&w);
+  mynos_freeChannel(ch);
+  return ok;
+}
+
+/* ---- the machine's address: netd's config ---- */
+
+static uint32_t local_address(void)
+{
+  wire_writer w;
+  wire_reader r;
+  mynos_msg_t * m = NULL;
+  char mac[32], ip[32] = "";
+  struct in_addr a;
+  int port = mynos_registryLookUp("net"), ch;
+  if (port < 0 || (ch = mynos_connectToPort(port)) < 0) return 0;
+  wire_writer_init(&w);
+  wire_put_cstring(&w, "net/1");
+  wire_put_int(&w, 0);                             /* config */
+  if (!w.error && mynos_send(ch, w.buf, w.len, 0) >= 0 && mynos_recv(ch, &m, 0, 5000) >= 0) {
+    wire_reader_init(&r, m->start, m->size);
+    if (wire_get_int(&r) == 0) { wire_get_cstring(&r, mac, sizeof mac); wire_get_cstring(&r, ip, sizeof ip); }
+    mynos_freeMsg(&m);
+  }
+  wire_writer_free(&w);
+  mynos_freeChannel(ch);
+  if (!ip[0] || inet_aton(ip, &a) == 0) return 0;
+  return ntohl(a.s_addr);
+}
+
+/* ---- a connection's events, kept for the page ---- */
+
+static void on_send(void * arg, int local, uint32_t ip, int port, const uint8_t * data, int len)
+{
+  struct conn * c = arg;
+  struct sockaddr_in to;
+  (void)local;
+  memset(&to, 0, sizeof to);
+  to.sin_family = AF_INET;
+  to.sin_addr.s_addr = htonl(ip);
+  to.sin_port = htons((uint16_t)port);
+  sendto(c->fd, data, (size_t)len, MSG_DONTWAIT, (struct sockaddr *)&to, sizeof to);
+}
+
+static void on_event(void * arg, const char * kind, const char * value)
+{
+  struct conn * c = arg;
+  if (c->nev == MAXEVENTS) return;
+  c->ev[c->nev][0] = strdup(kind);
+  c->ev[c->nev][1] = strdup(value);
+  c->nev++;
+}
+
+static const struct pc_callbacks callbacks = { on_send, on_event };
+
+static void conn_close(struct conn * c)
+{
+  int i;
+  if (!c->used) return;
+  if (c->ring_lent) media_ring(1, c->token, NULL, 0);
+  pc_free(c->pc);
+  if (c->fd >= 0) close(c->fd);
+  for (i = 0; i < c->nev; i++) { free(c->ev[i][0]); free(c->ev[i][1]); }
+  free(c->ring);
+  memset(c, 0, sizeof *c);
+  c->fd = -1;
+}
+
+/* ---- the call's thread ---- */
+
+static void * call_thread(void * arg)
+{
+  static int16_t pcm[960];
+  (void)arg;
+  for (;;) {
+    struct pollfd p[MAXPC];
+    int ix[MAXPC], n = 0, i;
+    pthread_mutex_lock(&lock);
+    for (i = 0; i < MAXPC; i++)
+      if (conns[i].used && conns[i].fd >= 0) { p[n].fd = conns[i].fd; p[n].events = POLLIN; p[n].revents = 0; ix[n++] = i; }
+    if (n == 0) { call_running = 0; pthread_mutex_unlock(&lock); return NULL; }
+    pthread_mutex_unlock(&lock);
+    poll(p, (nfds_t)n, 10);
+    pthread_mutex_lock(&lock);
+    for (i = 0; i < n; i++) {
+      struct conn * c = &conns[ix[i]];
+      if (!c->used || c->fd != p[i].fd) continue;
+      if (p[i].revents & POLLIN) {
+        uint8_t buf[1600];
+        int k;
+        for (k = 0; k < 32; k++) {
+          struct sockaddr_in from;
+          socklen_t fl = sizeof from;
+          ssize_t got = recvfrom(c->fd, buf, sizeof buf, MSG_DONTWAIT, (struct sockaddr *)&from, &fl);
+          if (got <= 0) break;
+          pc_input(c->pc, 0, ntohl(from.sin_addr.s_addr), ntohs(from.sin_port), buf, (int)got);
+        }
+      }
+    }
+    for (i = 0; i < MAXPC; i++) {
+      struct conn * c = &conns[i];
+      if (!c->used) continue;
+      pc_tick(c->pc);
+      /* the microphone's frames out (mediad writes them while wanted) */
+      while (rtc_held(&c->ring->out) >= 960) {
+        rtc_read(&c->ring->out, pcm, 960);
+        if (c->sending) {
+          if (c->ring->mic_muted) memset(pcm, 0, sizeof pcm);
+          pc_send_audio(c->pc, pcm, 960);
+        }
+      }
+      /* the remote track's, ahead of mediad */
+      while (rtc_held(&c->ring->in) < AHEAD) {
+        pc_pull_audio(c->pc, pcm, 960);
+        if (rtc_write(&c->ring->in, pcm, 960) < 960) break;
+      }
+    }
+    pthread_mutex_unlock(&lock);
+  }
+}
+
+/* ---- the requests ---- */
+
+static void send_reply(int ch, wire_writer * w)
+{
+  if (w->error) {
+    wire_writer_free(w);
+    wire_writer_init(w);
+    wire_reply_error(w, "rtcd: out of memory");
+  }
+  mynos_send(ch, w->buf, w->len, 0);
+  mynos_freeChannel(ch);
+  wire_writer_free(w);
+}
+
+static void reply_error(int ch, const char * m)
+{
+  wire_writer w;
+  wire_writer_init(&w);
+  wire_reply_error(&w, m);
+  send_reply(ch, &w);
+}
+
+struct out { double n[8]; int nn; const char * b[2 * MAXEVENTS]; unsigned blen[2 * MAXEVENTS]; int nb; char * owned; };
+
+static struct conn * find(int group, double id)
+{
+  int i;
+  for (i = 0; i < MAXPC; i++) if (conns[i].used && conns[i].group == group && conns[i].id == (int)id) return &conns[i];
+  return NULL;
+}
+
+/* an operation: NULL, or its error */
+static const char * call(int group, const char * op, const double * n, int nn, const char ** b, const unsigned * blen, int nb,
+                         struct out * o)
+{
+  struct conn * c = NULL;
+  int i;
+  if (!strcmp(op, "forget")) {
+    for (i = 0; i < MAXPC; i++) if (conns[i].used && conns[i].group == group) conn_close(&conns[i]);
+    return NULL;
+  }
+  if (!strcmp(op, "new")) {
+    struct sockaddr_in a;
+    int k;
+    for (i = 0; i < MAXPC && conns[i].used; i++) ;
+    if (i == MAXPC) return "too many peer connections";
+    c = &conns[i];
+    memset(c, 0, sizeof *c);
+    c->fd = -1;
+    c->used = 1; c->id = next_id++; c->group = group;
+    {
+      uint64_t t;
+      dtls_random(&t, sizeof t);
+      c->token = (double)(t & ((1ULL << 52) - 1)) + 1;
+    }
+    c->ring_size = (sizeof *c->ring + PAGE - 1) / PAGE * PAGE;
+    c->ring = aligned_alloc(PAGE, c->ring_size);
+    if (!c->ring || !(c->pc = pc_new(&callbacks, c))) { conn_close(c); return "rtcd: out of memory"; }
+    memset(c->ring, 0, c->ring_size);
+    c->ring->magic = RTC_RING_MAGIC;
+    c->ring->rate = 48000;
+    if (media_ring(0, c->token, c->ring, c->ring_size) == 0) c->ring_lent = 1;
+    /* its socket, any port */
+    if ((c->fd = socket(AF_INET, SOCK_DGRAM, 0)) < 0) { conn_close(c); return "no socket (netd)"; }
+    /* (a port of the dynamic range, IANA's 49152 to 65535, at random: netd
+       does not say which port 0 gave) */
+    for (k = 0; k < 32 && !c->port; k++) {
+      uint16_t r;
+      dtls_random(&r, sizeof r);
+      memset(&a, 0, sizeof a);
+      a.sin_family = AF_INET;
+      a.sin_port = htons((uint16_t)(49152 + r % 16384));
+      if (bind(c->fd, (struct sockaddr *)&a, sizeof a) == 0) c->port = ntohs(a.sin_port);
+    }
+    if (!c->port) { conn_close(c); return "no UDP port (netd)"; }
+    if (!call_running) {
+      pthread_t t;
+      call_running = 1;
+      if (pthread_create(&t, NULL, call_thread, NULL) == 0) pthread_detach(t); else call_running = 0;
+    }
+    o->n[0] = c->id; o->n[1] = c->token; o->nn = 2;
+    return NULL;
+  }
+  if (nn < 1 || !(c = find(group, n[0]))) return "no such peer connection";
+  if (!strcmp(op, "offer") || !strcmp(op, "answer")) {
+    char * s = op[0] == 'o' ? pc_create_offer(c->pc) : pc_create_answer(c->pc);
+    if (!s) return op[0] == 'o' ? "rtcd: out of memory" : "no remote offer to answer";
+    o->owned = s; o->b[0] = s; o->blen[0] = (unsigned)strlen(s); o->nb = 1;
+    return NULL;
+  }
+  if (!strcmp(op, "remote") || !strcmp(op, "candidate")) {
+    char * s;
+    int r;
+    if (nb < 1 || (op[0] == 'r' && nn < 2)) return "rtcd: a description or a candidate wanted";
+    if (!(s = malloc(blen[0] + 1))) return "rtcd: out of memory";
+    memcpy(s, b[0], blen[0]); s[blen[0]] = 0;
+    r = op[0] == 'r' ? pc_set_remote(c->pc, s, n[1] != 0) : pc_add_remote_candidate(c->pc, s);
+    free(s);
+    if (r < 0) {
+      /* (the reason: the last error event) */
+      for (i = c->nev - 1; i >= 0; i--) if (!strcmp(c->ev[i][0], "error")) return c->ev[i][1];
+      return op[0] == 'r' ? "the description could not be applied" : "not a candidate";
+    }
+    return NULL;
+  }
+  if (!strcmp(op, "gather")) {
+    uint32_t ip;
+    if (!c->gathered && nn > 1 && n[1] != 0 && (ip = local_address()) != 0) pc_add_local(c->pc, ip, c->port);
+    c->gathered = 1;
+    on_event(c, "gathered", "");
+    return NULL;
+  }
+  if (!strcmp(op, "send")) {
+    int on = nn > 1 && n[1] != 0;
+    c->sending = on;
+    c->ring->mic_muted = nn > 2 && n[2] != 0;
+    if ((uint32_t)on != c->ring->want_mic) {
+      __atomic_store_n(&c->ring->want_mic, (uint32_t)on, __ATOMIC_RELEASE);
+      if (on && c->ring_lent) media_ring(2, c->token, NULL, 0);
+    }
+    return NULL;
+  }
+  if (!strcmp(op, "events")) {
+    /* (taken: freed with the next request's reply) */
+    static char * taken[MAXEVENTS][2];
+    static int ntaken;
+    for (i = 0; i < ntaken; i++) { free(taken[i][0]); free(taken[i][1]); }
+    ntaken = c->nev;
+    for (i = 0; i < c->nev; i++) {
+      taken[i][0] = c->ev[i][0]; taken[i][1] = c->ev[i][1];
+      o->b[2 * i] = taken[i][0]; o->blen[2 * i] = (unsigned)strlen(taken[i][0]);
+      o->b[2 * i + 1] = taken[i][1]; o->blen[2 * i + 1] = (unsigned)strlen(taken[i][1]);
+    }
+    o->nb = 2 * c->nev;
+    c->nev = 0;
+    return NULL;
+  }
+  if (!strcmp(op, "stats")) {
+    struct pc_stats s;
+    pc_stats(c->pc, &s);
+    o->n[0] = s.sent; o->n[1] = s.received; o->n[2] = s.lost; o->n[3] = s.concealed; o->n[4] = s.connected; o->nn = 5;
+    return NULL;
+  }
+  if (!strcmp(op, "close")) { conn_close(c); return NULL; }
+  return "unknown operation";
+}
+
+static void handle(int ch, const char * msg, unsigned int len)
+{
+  wire_reader r;
+  wire_writer w;
+  unsigned int n;
+  const char * id, * err;
+  char op[32];
+  double nums[16];
+  const char * blobs[4];
+  unsigned blen[4];
+  long long k, nn, nb;
+  int group, i;
+  struct out o;
+  wire_reader_init(&r, msg, len);
+  id = wire_get_string(&r, &n);
+  if (r.error || n != strlen(PROTOCOL) || memcmp(id, PROTOCOL, n)) { reply_error(ch, "protocol: rtcd speaks " PROTOCOL); return; }
+  (void)wire_get_int(&r);                          /* (the request: call, 0) */
+  wire_get_cstring(&r, op, sizeof op);
+  group = (int)wire_get_int(&r);
+  nn = wire_get_int(&r);
+  if (nn < 0 || nn > 16) { reply_error(ch, "rtcd: too many numbers"); return; }
+  for (k = 0; k < nn; k++) nums[k] = wire_get_float(&r);
+  nb = wire_get_int(&r);
+  if (nb < 0 || nb > 4) { reply_error(ch, "rtcd: too many blobs"); return; }
+  for (k = 0; k < nb; k++) blobs[k] = wire_get_string(&r, &blen[k]);
+  if (r.error || !wire_at_end(&r)) { reply_error(ch, "malformed request"); return; }
+  memset(&o, 0, sizeof o);
+  pthread_mutex_lock(&lock);
+  err = call(group, op, nums, (int)nn, blobs, blen, (int)nb, &o);
+  if (err) {
+    pthread_mutex_unlock(&lock);
+    reply_error(ch, err);
+    free(o.owned);
+    return;
+  }
+  wire_writer_init(&w);
+  wire_reply_ok(&w);
+  wire_put_int(&w, o.nn);
+  for (i = 0; i < o.nn; i++) wire_put_float(&w, o.n[i]);
+  wire_put_int(&w, o.nb);
+  for (i = 0; i < o.nb; i++) wire_put_string(&w, o.b[i], o.blen[i]);
+  pthread_mutex_unlock(&lock);
+  send_reply(ch, &w);
+  free(o.owned);
+}
+
+int main(void)
+{
+  int port = mynos_registryRegister(SERVICE), i;
+  if (port < 0) {
+    mynos_log("rtcd: cannot register (%d)\n", port);
+    return 1;
+  }
+  for (i = 0; i < MAXPC; i++) conns[i].fd = -1;
+  mynos_log("rtcd: calls (ICE, DTLS-SRTP, Opus); service %s\n", SERVICE);
+  for (;;) {
+    mynos_msg_t * m;
+    int ch = mynos_listenPort(port);
+    if (ch < 0) continue;
+    if (mynos_recv(ch, &m, 0, 5000) < 0) { mynos_freeChannel(ch); continue; }
+    handle(ch, m->start, m->size);
+    mynos_freeMsg(&m);
+  }
+  return 0;
+}

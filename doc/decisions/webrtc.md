@@ -146,7 +146,32 @@ the Pi.
   way.
 - The DTLS handshake: an ECDSA signature and an ECDH, once a call (tens of
   milliseconds on the Pi).
-- Nothing of it runs without a call: rtcd starts when first asked for.
+- Nothing of it runs without a call: rtcd is started at boot (init has
+  no starting on demand) and waits, no thread but its requests', until a
+  page makes one.
+- Measured (milestone 1, 2026-12-09): a call in one page, both ends in
+  rtcd (an Opus encoding and a decoding every 20 ms, SRTP, ICE's
+  consent): rtcd's call thread about 6 ms of processor a second of call on
+  the PC (QEMU, KVM; `ps -t`, the kernel's ticks); webrtc.js, run in every
+  page's context, 0.08 to 0.14 ms a page (jsd keeps it compiled); rtcd's
+  program 1.3 MB on the RAM disk.
+
+## Where it is
+
+- **Milestone 1, done (2026-12-09):** `services/rtc` (rtcd: `pc.c` the
+  call, `stun.c`, `dtls.c` on mbedTLS, `srtp.c`, `rtcd.c` the service and
+  its sockets), `rtc_ring.h` (the sound with mediad: its node
+  `K_RTCSRC`, the microphone's frames to the calls that send it), jsd's
+  `__rtc`, Ariadne's `webrtc.js` (`ariadne/js_webrtc.ml`). Checked on the
+  host (`make -C tests/rtc host`: RFC 3711's and 5769's vectors, a
+  DTLS-SRTP handshake, a whole call with a packet in ten lost) and in
+  MyNOS: two connections in one page, tonemic's 440 Hz into one, the
+  other's remote track at 441 Hz (the analyser's bin) and the tone's
+  level, 50 packets a second, none lost.
+- Not yet: STUN and TURN servers (server reflexive and relayed
+  candidates), ICE restarts, RTCP's reports, data channels, the
+  descriptions' directions (an offer is always `sendrecv`), more than one
+  m-line.
 
 ## Not now
 

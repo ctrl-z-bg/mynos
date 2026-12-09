@@ -29,6 +29,7 @@
 #define CHECK_TRIES 7
 #define CONSENT_MS 5000             /* consent asked again (RFC 7675) */
 #define CONSENT_LOST_MS 30000
+#define NOMINATION_MS 10000         /* (the controlled side waits that long for it) */
 #define FRAME 960                   /* 20 ms at 48 kHz */
 #define JITTER 32                   /* the jitter buffer's slots */
 #define PT_OPUS 111
@@ -57,7 +58,7 @@ struct pc {
   int nlocal, nremote;
   struct pair pairs[MAXPAIRS];
   int npairs, selected;
-  long long last_check, consent_sent, consent_ok;
+  long long last_check, consent_sent, consent_ok, checks_ended;
   uint8_t consent_tx[12];
   char ice_state[16], conn_state[16];
   /* DTLS-SRTP */
@@ -491,7 +492,7 @@ static void stun_in(struct pc * p, int l, uint32_t ip, int port, const uint8_t *
 static void ice_tick(struct pc * p)
 {
   long long now = now_ms();
-  int i, best = -1, open = 0;
+  int i, best = -1, open = 0, waiting = 0;
   if (!p->remote_set) return;
   /* (retransmissions; those out of tries failed) */
   for (i = 0; i < p->npairs; i++) {
@@ -503,6 +504,7 @@ static void ice_tick(struct pc * p)
       }
     }
     if (x->state == P_WAITING || x->state == P_PROGRESS) open = 1;
+    if (x->state == P_SUCCEEDED) waiting = 1;
   }
   /* (the next check, every Ta: the waiting pair of the highest priority) */
   if (p->selected < 0 && now - p->last_check >= TA_MS) {
@@ -511,6 +513,10 @@ static void ice_tick(struct pc * p)
           && (best < 0 || pair_priority(p, &p->pairs[i]) > pair_priority(p, &p->pairs[best]))) best = i;
     if (best >= 0) { send_check(p, &p->pairs[best], 0); p->last_check = now; open = 1; }
   }
+  /* (checks over: the controlled agent waits a while with a pair that
+     works for the controlling one's nomination) */
+  if (open) p->checks_ended = now;
+  else if (!p->controlling && waiting && now - p->checks_ended < NOMINATION_MS) open = 1;
   if (p->selected < 0 && !open && p->npairs > 0 && strcmp(p->ice_state, "checking") == 0) {
     set_state(p, p->ice_state, "iceconnectionstate", "failed");
     set_state(p, p->conn_state, "connectionstate", "failed");

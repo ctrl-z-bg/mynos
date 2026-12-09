@@ -40,7 +40,7 @@ let source = {js|
 
   const MODES = ["max", "clamped-max", "explicit"], INTERPS = ["speakers", "discrete"];
   const OSC = ["sine", "square", "sawtooth", "triangle", "custom"];
-  const K = { dest: 0, gain: 1, bufsrc: 2, osc: 3, constant: 4, stereo: 5, delay: 6, merger: 7, splitter: 8, biquad: 9, shaper: 10, iir: 11, analyser: 12, compressor: 13, panner: 14, mediasrc: 16, convolver: 17, script: 18, micsrc: 19 };
+  const K = { dest: 0, gain: 1, bufsrc: 2, osc: 3, constant: 4, stereo: 5, delay: 6, merger: 7, splitter: 8, biquad: 9, shaper: 10, iir: 11, analyser: 12, compressor: 13, panner: 14, mediasrc: 16, convolver: 17, script: 18, micsrc: 19, rtcsrc: 20 };
   const BQ = ["lowpass", "highpass", "bandpass", "lowshelf", "highshelf", "peaking", "notch", "allpass"];
 
   // ---- events
@@ -1001,7 +1001,7 @@ let source = {js|
   // its id's order), the microphone's: mediad's node records while it is
   // there; the track disabled, silence; ended (stop()), the microphone no
   // more its
-  const $trackSinks = g.__private("__trackSinks");
+  const $trackSinks = g.__private("__trackSinks"), $trk = g.__private("__trk");
   class MediaStreamAudioSourceNode extends AudioNode {
     constructor(ctx, options) {
       super();
@@ -1012,7 +1012,9 @@ let source = {js|
       const tracks = stream.getAudioTracks().sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
       if (!tracks.length) throw DE("the stream has no audio track", "InvalidStateError");
       const track = tracks[0];
-      const s = makeNode(this, ctx, K.micsrc, 0, { nin: 0 }, null);
+      // (a call's remote track: its ring's samples, rtcd's; else the microphone's)
+      const remote = track[$trk].remote;
+      const s = remote ? makeNode(this, ctx, K.rtcsrc, remote, { nin: 0 }, null) : makeNode(this, ctx, K.micsrc, 0, { nin: 0 }, null);
       s.stream = stream;
       if (track.readyState === "ended") A("mic.end", [s.id]);
       else {

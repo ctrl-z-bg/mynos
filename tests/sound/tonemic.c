@@ -24,6 +24,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include <sys/time.h>
 #include <mynos.h>
 #include <mynos_wire.h>
 #include <mynos_sound.h>
@@ -85,10 +86,18 @@ int main(int argc, char ** argv)
       wire_put_int(&w, id);
       wire_put_int(&w, on);
       if ((on = call_int(sound, &w, NULL, 0)) < 0) break;
-      /* (wanted: the tone written as soundd reads, 50 ms ahead) */
+      /* (wanted: the tone written as soundd reads, 50 ms ahead, and no
+         faster than the clock, as a microphone hears: soundd reads what
+         there is) */
+      struct timeval t0, t;
+      unsigned long long given = 0;
+      gettimeofday(&t0, NULL);
       while (on && __atomic_load_n(&out->wanted, __ATOMIC_ACQUIRE)) {
         unsigned int to = out->written, held = to - __atomic_load_n(&out->read, __ATOMIC_ACQUIRE), i;
-        for (i = 0; held + i < AHEAD; i++) {
+        unsigned long long due;
+        gettimeofday(&t, NULL);
+        due = (unsigned long long)((t.tv_sec - t0.tv_sec) * 1000000LL + (t.tv_usec - t0.tv_usec)) * RATE / 1000000 + AHEAD;
+        for (i = 0; held + i < AHEAD && given + i < due; i++) {
           short v = (short)(8000 * sin(phase));
           short * f = frames + 2 * ((to + i) & (FRAMES - 1));
           f[0] = f[1] = v;
@@ -96,6 +105,7 @@ int main(int argc, char ** argv)
           if (phase > 2 * M_PI) phase -= 2 * M_PI;
         }
         __atomic_store_n(&out->written, to + i, __ATOMIC_RELEASE);
+        given += i;
         mynos_sleep(5000);
       }
     }

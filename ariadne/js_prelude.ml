@@ -15395,7 +15395,9 @@ let source = {js|
       Object.defineProperty(this, $trk, { value: Object.assign({ id: g.crypto.randomUUID(), label: "Microphone", enabled: true,
         ended: false, constraints: {}, hint: "" }, init) });
       Object.defineProperty(this, $trackSinks, { value: new Set() });
-      liveChange(1);
+      // (a call's remote track, init.remote its ring's token at mediad:
+      // not the microphone's, no sign for it)
+      if (!this[$trk].remote) liveChange(1);
     }
     get kind() { return "audio"; }
     get id() { return this[$trk].id; }
@@ -15420,11 +15422,12 @@ let source = {js|
       T.ended = true;
       for (const k of this[$trackSinks]) k.end();
       this[$trackSinks].clear();
-      liveChange(-1);
+      if (!T.remote) liveChange(-1);
     }
     clone() {
       const T = this[$trk];
-      const c = new MediaStreamTrack(capKey, { label: T.label, enabled: T.enabled, constraints: T.constraints, hint: T.hint });
+      const c = new MediaStreamTrack(capKey, { label: T.label, enabled: T.enabled, constraints: T.constraints, hint: T.hint,
+                                               remote: T.remote });
       if (T.ended) c.stop();
       return c;
     }
@@ -15497,6 +15500,10 @@ let source = {js|
     k(String(answer));
   };
   let micGranted = false;
+  // (for webrtc.js: whether the page may tell the machine's address, its
+  // host candidates, and a call's remote tracks made)
+  g[privateName("__micGranted")] = () => micGranted;
+  g[privateName("__remoteTrack")] = token => new MediaStreamTrack(capKey, { label: "remote audio", remote: token });
   class MediaDevices extends EventTarget {
     constructor(key) { if (key !== capKey) throw new TypeError("Illegal constructor"); super(); }
     // (before the permission: the kinds there are, without labels or

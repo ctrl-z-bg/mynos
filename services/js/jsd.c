@@ -100,6 +100,7 @@ struct context {
   int audio;                             /* it called __audio (mediad's
                                             objects to forget with it) */
   int mse;                               /* it called __mse (likewise) */
+  int rtc;                               /* it called __rtc (its calls, rtcd's) */
   /* promises rejected with no handler yet (the HTML Standard's "about to
      be notified rejected promises"): told after the run's jobs */
   JSValue unhandled[32][2];              /* the promise, the reason */
@@ -871,6 +872,16 @@ static JSValue mse_call(JSContext * cx, JSValueConst this, int argc, JSValueCons
   return objects_call(cx, argc, argv, "mse/1");
 }
 
+/* __rtc(op, numbers, blobs): the page's calls (RTCPeerConnection's), at
+   rtcd (protocol rtc/1, as webaudio/1; doc/decisions/webrtc.md), its
+   group the context's id (its calls closed with it) */
+static int rtc_port = -1;
+static JSValue rtc_call(JSContext * cx, JSValueConst this, int argc, JSValueConst * argv)
+{
+  (void)this;
+  return objects_call(cx, argc, argv, "rtc/1");
+}
+
 static JSValue objects_call(JSContext * cx, int argc, JSValueConst * argv, const char * protocol)
 {
   struct context * c = JS_GetContextOpaque(cx);
@@ -891,7 +902,7 @@ static JSValue objects_call(JSContext * cx, int argc, JSValueConst * argv, const
   wire_put_cstring(&w, op);
   JS_FreeCString(cx, op);
   wire_put_int(&w, c->id);
-  if (protocol[0] == 'w') c->audio = 1; else c->mse = 1;
+  if (protocol[0] == 'w') c->audio = 1; else if (protocol[0] == 'r') c->rtc = 1; else c->mse = 1;
   {
     JSValue len = JS_GetPropertyStr(cx, argv[1], "length");
     JS_ToUint32(cx, &nn, len);
@@ -929,20 +940,23 @@ static JSValue objects_call(JSContext * cx, int argc, JSValueConst * argv, const
   }
   if (w.error) { wire_writer_free(&w); return JS_ThrowPlainError(cx, "__audio: out of memory"); }
   t0 = now_ms();
-  if (media_port >= 0) ch = mynos_connectToPort(media_port);
-  if (ch < 0) {
-    media_port = mynos_registryLookUp("media");
-    if (media_port < 0 || (ch = mynos_connectToPort(media_port)) < 0) {
-      media_port = -1;
-      wire_writer_free(&w);
-      return JS_ThrowPlainError(cx, "no media service");
+  {
+    int * port = protocol[0] == 'r' ? &rtc_port : &media_port;
+    if (*port >= 0) ch = mynos_connectToPort(*port);
+    if (ch < 0) {
+      *port = mynos_registryLookUp(protocol[0] == 'r' ? "rtc" : "media");
+      if (*port < 0 || (ch = mynos_connectToPort(*port)) < 0) {
+        *port = -1;
+        wire_writer_free(&w);
+        return JS_ThrowPlainError(cx, protocol[0] == 'r' ? "no call service" : "no media service");
+      }
     }
   }
   i = mynos_send(ch, w.buf, w.len, 0) < 0 || mynos_recv(ch, &msg, 0, AUDIO_WAIT_MS) < 0;
   mynos_freeChannel(ch);
   wire_writer_free(&w);
   if (c->rs && c->rs->deadline > 0) c->rs->deadline += now_ms() - t0;
-  if (i) return JS_ThrowPlainError(cx, "the media service did not answer");
+  if (i) return JS_ThrowPlainError(cx, protocol[0] == 'r' ? "the call service did not answer" : "the media service did not answer");
   wire_reader_init(&r, msg->start, msg->size);
   if (wire_get_int(&r) != 0) {
     unsigned int n;
@@ -1273,6 +1287,7 @@ static int new_context(int owner, const char * dom, unsigned int dom_len, struct
   set_private(c->cx, c->rs, global, "__crypto", JS_NewCFunction(c->cx, webcrypto_call, "__crypto", 1));
   set_private(c->cx, c->rs, global, "__audio", JS_NewCFunction(c->cx, audio_call, "__audio", 3));
   set_private(c->cx, c->rs, global, "__mse", JS_NewCFunction(c->cx, mse_call, "__mse", 3));
+  set_private(c->cx, c->rs, global, "__rtc", JS_NewCFunction(c->cx, rtc_call, "__rtc", 3));
   set_private(c->cx, c->rs, global, "__evalScript", JS_NewCFunction(c->cx, jscache_eval_js, "__evalScript", 2));
   set_private(c->cx, c->rs, global, "__microtaskCheckpoint", JS_NewCFunction(c->cx, microtask_checkpoint, "__microtaskCheckpoint", 0));
   if (dom_len > 0 && dom_len < sizeof c->dom) {
@@ -1303,7 +1318,8 @@ static void audio_forget(int id, const char * protocol)
 {
   wire_writer w;
   mynos_msg_t * msg = NULL;
-  int ch = media_port >= 0 ? mynos_connectToPort(media_port) : -1;
+  int port = protocol[0] == 'r' ? rtc_port : media_port;
+  int ch = port >= 0 ? mynos_connectToPort(port) : -1;
   if (ch < 0) return;
   wire_writer_init(&w);
   wire_put_cstring(&w, protocol);
@@ -1329,6 +1345,7 @@ static void free_context(struct context * c)
   if (c->dom[0]) dom_release(c->dom_svc);
   if (c->audio) audio_forget(id, "webaudio/1");
   if (c->mse) audio_forget(id, "mse/1");
+  if (c->rtc) audio_forget(id, "rtc/1");
   JS_SetContextOpaque(c->cx, rs->gone);
   JS_FreeContext(c->cx);
   /* the runtime with its last context */
