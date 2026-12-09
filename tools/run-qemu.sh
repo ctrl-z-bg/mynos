@@ -24,7 +24,8 @@
 #   KVM      set: the host's processor runs the guest (-accel kvm); aarch64
 #            on an AArch64 host (a Raspberry Pi 4): -cpu host
 #   MACHINE  aarch64: virt (the default), raspi3b, QEMU's Raspberry Pi 3,
-#            or raspi4b, its Pi 4 (the same kernel8.img; 2 GB: its device
+#            raspi3ap, its Pi 3 A+ (512 MB, the nearest to a Zero 2 W:
+#            mynos-b66o.1), or raspi4b, its Pi 4 (the same kernel8.img; 2 GB: its device
 #            tree names only the first, so ram=1024+1024 is on the kernel's
 #            line; no PCIe in QEMU's model, so no USB, no Ethernet)
 #            (btq.7: build/aarch64/kernel8.img, the archive at 64 MB, its
@@ -87,7 +88,7 @@ case ${ARCH:-i386} in
             kernel=${KERNEL:-$root/build/x86_64/kernel.elf} ;;
     aarch64) qemu=qemu-system-aarch64 cpu=cortex-a72 smp=${SMP:-4}  # four processors, as x86-64
             kernel=${KERNEL:-$root/build/aarch64/kernel.elf}
-            if [ "${MACHINE:-virt}" = raspi3b ] || [ "${MACHINE:-virt}" = raspi4b ]; then   # its own processors
+            if case ${MACHINE:-virt} in raspi*) true ;; *) false ;; esac; then   # its own processors
                 cpu= smp= kernel=${KERNEL:-$root/build/aarch64/kernel8.img}
             elif [ -n "${KVM:-}" ] && [ "$(uname -m)" = aarch64 ]; then
                 cpu=host   # KVM on an AArch64 host (a Raspberry Pi 4: its GICv2, virt's too)
@@ -213,9 +214,9 @@ if [ "${ARCH:-i386}" = aarch64 ]; then
     IFS=$old_ifs
     # (virt's own network card, without NET, would want a boot ROM)
     nonic=; [ -z "${NET:-}" ] && nonic="-nic none"
-    if [ "${MACHINE:-virt}" = raspi3b ] || [ "${MACHINE:-virt}" = raspi4b ]; then
+    if case ${MACHINE:-virt} in raspi*) true ;; *) false ;; esac; then
         # (its RAM at 0: the archive at 64 MB, where kernel8.img looks)
-        pimem=1G; [ "$MACHINE" = raspi4b ] && pimem=2G
+        case $MACHINE in raspi4b) pimem=2G ;; raspi3ap) pimem=512M ;; *) pimem=1G ;; esac
         set -- -M "$MACHINE" -kernel "$kernel" -m $pimem \
             -device "loader,file=$archive,addr=0x04000000,force-raw=on" "$@"
     else

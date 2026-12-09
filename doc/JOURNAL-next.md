@@ -2375,3 +2375,36 @@ tests/abi does those steps on purpose: on regions it failed every time.
 **Lesson.** What a pointer names may change in any wait, the kernel's own
 too: after one, start again from the id. The fault was years old; a change
 in the size of something else made it show.
+
+---
+
+## 2026-12-09 — The SD card on a Pi 3's SDHOST, and QEMU's way of choosing it
+
+**Symptom.** None yet: a choice to make. A Zero 2 W's Wi-Fi is wired to GPIO
+34-39, which only the Arasan SDHCI reaches, and `sdhcid` held that controller
+for the SD card on every Pi 3.
+
+**Diagnosis.** Linux puts a Pi 3's card on the other controller, Broadcom's
+SDHOST, and leaves the Arasan to the Wi-Fi. The SDHOST is not an SDHCI: its
+own registers, a 16-word FIFO whose fill the debug register (SDEDM) gives,
+no stop of its own after a multi-block transfer, no word when a busy card is
+done, and an R2 response with its CRC still in it (an SDHCI's drops it, so
+the CSD's bits lie 8 lower). QEMU's raspi3b emulates both controllers and
+gives the card to one by GPIO 48-53's function, but not as the board does:
+ALT0 moves it to the SDHOST, and function 0 (an input) moves it back to the
+SDHCI; ALT3, the SDHCI's on the board, leaves it where it was.
+
+**Fix.** `sdhcid` split: the card's protocol (`sdcard.c`) on a `struct
+sd_host` (`sd.h`), the SDHCI (`sdhci.c`, the code of before) and the SDHOST
+(`sdhost.c`, as Linux's `bcm2835.c`: the reset, the FIFO's thresholds, the
+divider from the firmware's core clock, CMD12 sent after a multi-block
+transfer, CMD13 asked until the card no longer programs, the R2 shifted to
+an SDHCI's layout, ACMD41's CRC7 error ignored). On a Pi 3 the SDHOST
+always, the Arasan only if it finds no card and the device tree has no
+Wi-Fi: so QEMU's raspi3b checks the SDHOST and raspi4b the SDHCI.
+
+**Lesson.** An emulator's switch between two controllers is its author's
+guess at the board: read its source before believing either. Whether the
+SDHOST holds on a real card (its timings, the FIFO's thresholds) only the
+Zero will say.
+

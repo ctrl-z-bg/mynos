@@ -4527,3 +4527,14 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   M-x; some 55 languages highlighted (OCaml, C...) and Zeta, by a mode of
   MyNOS's own (`files/zeta.c`). Native package qemacs 6.5.2 (`qe`,
   `qemacs`), i386, x86-64, AArch64. Nothing of MyNOS's changed for it.
+- **2026-12-09** — Raspberry Pi Zero 2 W, first steps (epic mynos-b66o,
+  branch zero2w). QEMU's Pi 3 A+ (`MACHINE=raspi3ap`, 512 MB: 448 the
+  ARM's, as a Zero's with `gpu_mem=64`; 362 MB free at the shell): lane j
+  runs the Pi 3's section there too, the console, the graphical session,
+  the SD card, the power off (mynos-b66o.1). `sdhcid` split into the card
+  (`services/sd/sdcard.c`) and its controllers (`sd.h`'s `struct
+  sd_host`: `sdhci.c`, `sdhost.c`): a Pi 3's or Zero's card on the Broadcom
+  SDHOST, as on Linux, the Arasan SDHCI left to the Wi-Fi (the SDHCI if
+  the SDHOST finds no card and there is no Wi-Fi); checked on QEMU raspi3b
+  and raspi3ap, the Pi 4's still on the SDHCI (mynos-b66o.3; the board
+  still to try).
