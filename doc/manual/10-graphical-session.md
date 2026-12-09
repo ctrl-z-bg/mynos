@@ -213,6 +213,19 @@ The terminal is itself a small console service, registered as
 keys from it and write to it, not to the text console. Full-screen
 programs such as `edit` run in it too.
 
+- **What terminal it is.** A VT100, with what xterm added: `TERM` is
+  `xterm-256color`, and everything that terminfo entry promises works:
+  the scrolling region, insert mode, tab stops, line drawing, bold, dim,
+  italic, underline, blink, reverse, invisible and crossed-out text,
+  8, 16, 256 and 24-bit colours, the alternate screen, the cursor keys'
+  application mode, bracketed paste, the mouse for programs that ask
+  for it, answers to the cursor's position and the device's kind. The
+  function keys, Shift-Tab and Alt (as Meta: ESC before the key) send
+  what xterm sends. So programs written for Unix terminals (an editor
+  such as mg or GNU Emacs, or one written with curses) work as they
+  would in xterm. It is checked against another terminal emulator
+  (`tests/vt`).
+
 - **Scrolling back.** The last 1000 lines that went off the top are
   kept. The wheel, or a drag on the bar at the right, scrolls back; a key
   brings the view to the bottom again.
