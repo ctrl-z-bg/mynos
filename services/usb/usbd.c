@@ -95,6 +95,9 @@ static unsigned int max_slots, max_ports, ctx_size;
 #define PS_SPEED(V) (((V) >> 10) & 0xF)
 #define PS_CHANGES  (0x7Fu << 17)
 #define PS_PRC      (1u << 21)
+#define PS_PLS(V)   (((V) >> 5) & 0xF)
+#define PS_WPR      (1u << 31)       /* a USB 3 port's warm reset */
+#define PS_WRC      (1u << 19)
 /* runtime: interrupter 0 */
 #define IMAN        0x20
 #define ERSTSZ      0x28
@@ -322,13 +325,26 @@ static int next_event(struct event * out)
   return 1;
 }
 
+/* an event that came while waiting for another: a transfer's served, a
+   root port's change kept for the main loop (port_pending), never lost:
+   a drive unplugged while usbd waits on it must still be seen gone */
+static unsigned int port_pending;
+static void other_event(struct event * e)
+{
+  if (TRB_GET_TYPE(e->control) == T_EV_TRANSFER) handle_transfer(e);
+  else if (TRB_GET_TYPE(e->control) == T_EV_PORT) {
+    int p = (int)(e->param >> 24 & 0xFF);
+    if (p >= 1 && p <= 31) port_pending |= 1u << p;
+  }
+}
+
 /* a wait of usec microseconds, the transfers served meanwhile: a stream
    must not run dry while a device is being attached */
 static void nap(long usec)
 {
   struct event e;
   for (; usec > 0; usec -= 1000) {
-    while (next_event(&e)) if (TRB_GET_TYPE(e.control) == T_EV_TRANSFER) handle_transfer(&e);
+    while (next_event(&e)) other_event(&e);
     mynos_sleep(1000);
   }
 }
@@ -345,7 +361,7 @@ static int wait_command(unsigned long at, int * slot)
       if (slot) *slot = e.control >> 24;
       return e.status >> 24;
     }
-    if (TRB_GET_TYPE(e.control) == T_EV_TRANSFER) handle_transfer(&e);
+    other_event(&e);
   }
   return -1;
 }
@@ -372,7 +388,11 @@ static int wait_endpoint(struct dev * d, int dci, unsigned long at, int * residu
       if ((e.status >> 24) != 1 && (e.status >> 24) != 13) return e.status >> 24;
       continue;                      /* (a short packet's event: the status's comes) */
     }
-    if (TRB_GET_TYPE(e.control) == T_EV_TRANSFER) handle_transfer(&e);
+    other_event(&e);
+    /* (its root port's connection gone meanwhile: no answer will come) */
+    if (TRB_GET_TYPE(e.control) == T_EV_PORT && (int)(e.param >> 24 & 0xFF) == d->port &&
+        !(R32(op, PORTSC(d->port)) & PS_CCS))
+      return -1;
   }
   return -1;
 }
@@ -1203,6 +1223,32 @@ static void port_scan(int n)
   attach(n, 0, PS_SPEED(v), NULL, 0);
 }
 
+/* a root port's change (mynos-e35k.2, .15): the device there gone when
+   its connection is (unplugged, or reset by itself: a USB drive on a
+   Pi 400 when a hub plugged in elsewhere dips the power); a USB 3 link
+   left inactive (SS.Inactive, or compliance) warm reset, after which its
+   device connects again; a connection with nothing attached: attached */
+static void root_port_change(int p, unsigned int v)
+{
+  int i, attached = 0, ms;
+  for (i = 0; i < ndevs; i++)
+    if (!devs[i].gone && !devs[i].hub && devs[i].port == p) {
+      if (!(v & PS_CCS) || (v & (1u << 17))) detach(&devs[i]);   /* (CSC: a new connection) */
+      else attached = 1;
+    }
+  if (PS_PLS(v) == 6 || PS_PLS(v) == 10) {
+    mynos_log("usbd: port %d: its USB 3 link inactive: a warm reset\n", p);
+    R32(op, PORTSC(p)) = PS_PP | PS_WPR;
+    for (ms = 0; ms < 500 && !(R32(op, PORTSC(p)) & (PS_WRC | PS_PRC)); ms++) nap(1000);
+    v = R32(op, PORTSC(p));
+    R32(op, PORTSC(p)) = PS_PP | (v & PS_CHANGES);
+  }
+  if ((v & PS_CCS) && !attached) {
+    nap(100000);                      /* (the connection settled) */
+    port_scan(p);
+  }
+}
+
 /* ---- the controller ---- */
 
 static int find_xhci(int * bus_out, int * dev_out)
@@ -1556,7 +1602,7 @@ static int bulk_transfer(struct dev * d, int n, int addr, int len, int limit, co
   if (bulk_clear(d, e, burst) < 0) *why = cc == 6 ? "stalled, and not cleared" : "failed, and not cleared";
   if (cc < 0) {                       /* (the stopped transfer's event, if late) */
     struct event ev;
-    while (next_event(&ev)) if (TRB_GET_TYPE(ev.control) == T_EV_TRANSFER) handle_transfer(&ev);
+    while (next_event(&ev)) other_event(&ev);
   }
   return -1;
 }
@@ -1830,13 +1876,18 @@ int main(void)
   for (;;) {
     pthread_mutex_lock(&lock);
     while (next_event(&e)) {
-      if (TRB_GET_TYPE(e.control) == T_EV_TRANSFER) handle_transfer(&e);
-      else if (TRB_GET_TYPE(e.control) == T_EV_PORT) {   /* a root port changed */
-        int p = (int)(e.param >> 24 & 0xFF);
-        unsigned int v = p >= 1 && p <= (int)max_ports ? R32(op, PORTSC(p)) : 0;
-        if (v) {
+      other_event(&e);
+    }
+    while (port_pending) {                         /* the root ports that changed */
+      int p;
+      for (p = 1; p < 32 && !(port_pending & (1u << p)); p++) ;
+      port_pending &= ~(1u << p);
+      if (p <= (int)max_ports) {
+        unsigned int v = R32(op, PORTSC(p));
+        if (v & PS_CHANGES) {
           mynos_log("usbd: port %d: changed (%08x)\n", p, v);
           R32(op, PORTSC(p)) = PS_PP | (v & PS_CHANGES);
+          root_port_change(p, v);
         }
       }
     }
