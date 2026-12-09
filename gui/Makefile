@@ -33,6 +33,10 @@ screensaver.byte: labyrinth.ml screensaver.ml $(MYNOS)
 files.byte: kinds.ml fileops.ml files.ml $(MYNOS)
 	$(OCAMLC) mynos.cma -o $@ kinds.ml fileops.ml files.ml
 
+# the Terminal, its terminal emulator apart (tests/vt tests it)
+terminal.byte: vt.ml terminal.ml $(MYNOS)
+	$(OCAMLC) mynos.cma -o $@ vt.ml terminal.ml
+
 # the Approvals window (mynos-hhmr.7)
 approvals.byte: approvals_window.ml $(MYNOS)
 	$(OCAMLC) mynos.cma -o $@ approvals_window.ml

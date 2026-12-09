@@ -24,6 +24,9 @@ type _ request =
 val canon : int
 val echo : int
 val nosig : int
+val rawout : int
+(** output as written: LF moves down only (termios without OPOST or ONLCR);
+    without it a terminal writes LF as CR LF, as a tty would *)
 val layout_us : int
 val layout_it : int
 

@@ -66,6 +66,13 @@
                             the grey keys, E0 before them), Shift, Ctrl and
                             Alt alone too (displayd: the windows that ask
                             for raw keys, mynos-qih6.6) */
+#define CONSOLE_RAWOUT 32 /* output as written: LF moves down only (termios
+                            without OPOST or ONLCR: GNU Emacs, curses).
+                            Without it a terminal writes LF as CR LF, as a
+                            tty's output processing would (MyNOS has none
+                            between a program and its terminal). The
+                            Terminal window's; the text console's LF is
+                            CR LF always */
 
 /* the screen (the kernel's terminal, VT100-like) */
 #define CONSOLE_ROWS 25

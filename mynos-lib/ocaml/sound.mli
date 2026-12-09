@@ -39,6 +39,13 @@ type _ request =
   | Record : int -> int request         (** a recording at this rate: its number *)
   | Read : int * int -> (string * int) request
       (** [(recording, frames)]: its next frames, and those lost before them *)
+  | Source : int * int * int -> int request
+      (** [(rate, channels, frames)]: a microphone a driver offers (uaudiod,
+          in C: its ring follows on the same connection); its number *)
+  | Wanted : int * int -> int request
+      (** [(source, known)]: waits until whether its frames are wanted is no
+          longer [known]: 1 or 0 *)
+  | Withdraw : int -> unit request      (** the source unplugged *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
 

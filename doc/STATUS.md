@@ -4496,3 +4496,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   kind with its program, sorts, searches, has a right-click menu. /tmp has
   folders. fatfs no longer lets a folder be moved inside itself (it was
   lost).
+- **2026-12-09** — the Terminal window is a VT100 and an xterm-256color
+  (mynos-17kh): `gui/vt.ml`, every capability of that terminfo entry,
+  checked against pyte (`tests/vt`); `TERM=xterm-256color`. consoled
+  sends Shift-Tab, Alt as Meta and Ctrl-H; console/1
+  has CONSOLE_RAWOUT (a program without ONLCR: LF moves down only).
