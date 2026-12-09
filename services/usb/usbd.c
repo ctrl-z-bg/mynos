@@ -1291,6 +1291,16 @@ static void hub_changes(struct dev * h)
         nap(100000);          /* (the connection settled) */
         hub_port_attach(h, n);
       }
+    } else if ((st & (1 << 17)) && (st & 1) && !(st & 2)) {
+      /* the hub disabled a port still connected (an error on it: noise
+         while a plug settles; the owner's pad, a hub plugged in again):
+         its device reset and attached again, as Linux does */
+      int i;
+      mynos_log("usbd: port %s.%d: disabled by its hub: reset\n", h->loc, n);
+      for (i = 0; i < ndevs; i++)
+        if (!devs[i].gone && devs[i].hub == h && devs[i].hub_port == n) detach(&devs[i]);
+      nap(100000);
+      hub_port_attach(h, n);
     }
   }
   queue_report(h);
