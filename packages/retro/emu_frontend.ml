@@ -26,6 +26,9 @@ module type MACHINE = sig
   val step : t -> stop
   val set_watch : t -> (int -> bool -> bool) option -> unit
   val press : t -> key -> bool -> unit
+  val set_pad : t -> dirs:int -> buttons:int -> unit
+  (** a game controller (gamepad/1): [dirs] up 1, down 2, left 4, right 8;
+      [buttons] its buttons, bit 0 the first *)
   val keys_of : string -> key list option
   val queue_keys : t -> string -> unit
   val keys_pending : t -> bool
@@ -141,7 +144,28 @@ module Make (M : MACHINE) = struct
       Tracer.mark (Printf.sprintf "%s: watchpoint %d at %04X (address %04X)" (Emu_service.name st.svc) id pc a);
       Some (Emu_proto.Hit (id, pc, a))
 
+  (* a game controller (gamepad/1: hidpadd), read before each frame; none
+     plugged in, or no service: asked again every 2 s *)
+  let pad = ref None and pad_next = ref 0. and pad_was = ref (0, 0)
+  let read_pad st =
+    (match !pad with
+     | None when Mynos.uptime () >= !pad_next ->
+       pad_next := Mynos.uptime () +. 2.;
+       pad := Gamepad.first ()
+     | _ -> ());
+    match !pad with
+    | None -> ()
+    | Some (g, p) ->
+      let now = match Gamepad.state g p with
+        | s -> (Gamepad.directions s, s.Gamepad.pressed)
+        | exception _ -> pad := None; (0, 0) in
+      if now <> !pad_was then begin
+        pad_was := now;
+        M.set_pad st.m ~dirs:(fst now) ~buttons:(snd now)
+      end
+
   let run_frame st =
+    read_pad st;
     let r =
       if st.breaks = [] then M.run_fast st.m
       else M.run_checked st.m ~check:(fun pc -> Bytes.unsafe_get st.exec_map pc <> '\000') in
