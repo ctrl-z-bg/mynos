@@ -216,7 +216,7 @@ int mynos_setTime(unsigned int sec, unsigned int nsec);
 /* a page a process waits for */
 typedef struct {
   int pid;
-  unsigned int addr;       /* the page's address in that process */
+  unsigned long addr;      /* the page's address in that process */
   unsigned int token;      /* the region's token, plus the page's index */
   int write;               /* the first access was a write */
 } mynos_pager_fault_t;
