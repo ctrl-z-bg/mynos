@@ -3509,6 +3509,11 @@ let window first =
     | Gui.Quit -> raise Gui.Quit
     | e -> Mynos.log (Printf.sprintf "ariadne: a frame failed: %s\n" (Printexc.to_string e)); st in
   window_events ();
+  (* (the young objects' space, 8 MB for 2: a layout's, a cascade's die in
+     it. A quarter fewer reached the old space, whose collections are slow to
+     come when pages change often: the heap's peak 423 MB for 679 on four
+     heavy sites, the processor's time 6% less; mynos-h2cp) *)
+  if Sys.word_size = 64 then Gc.set { (Gc.get ()) with Gc.minor_heap_size = 1 lsl 20 };
   Gui.run ~title:"Ariadne" ~tick:0.1 ~resizable:(400, 300) ~back:video_domain 900 640 st0 @@ guarded (fun ui _ ->
       (* the page's tree, unless its scripts have it now: then the page as
          last laid out, and nothing done to the tree this frame *)
