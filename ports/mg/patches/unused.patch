@@ -1,0 +1,33 @@
+diff -ru a/cdbr.c b/cdbr.c
+--- a/cdbr.c	2023-07-25 22:51:20.000000000 +0200
++++ b/cdbr.c	2026-12-09 10:04:25.011869634 +0100
+@@ -93,7 +93,7 @@
+ 
+ #if !defined(_KERNEL) && !defined(_STANDALONE)
+ static void
+-cdbr_unmap(void *cookie __unused, void *base, size_t size)
++cdbr_unmap(void *cookie, void *base, size_t size)
+ {
+ 	munmap(base, size);
+ }
+@@ -137,7 +137,7 @@
+ #endif
+ 
+ struct cdbr *
+-cdbr_open_mem(void *base, size_t size, int flags __unused,
++cdbr_open_mem(void *base, size_t size, int flags,
+     void (*unmap)(void *, void *, size_t), void *cookie)
+ {
+ 	struct cdbr *cdbr;
+diff -ru a/termcap.c b/termcap.c
+--- a/termcap.c	2023-07-25 22:51:20.000000000 +0200
++++ b/termcap.c	2026-12-09 10:04:25.012134235 +0100
+@@ -59,7 +59,7 @@
+ 
+ /* ARGSUSED */
+ int
+-tgetent(__unused char *bp, const char *name)
++tgetent(char *bp, const char *name)
+ {
+ 	int errret;
+ 	static TERMINAL *last = NULL;
