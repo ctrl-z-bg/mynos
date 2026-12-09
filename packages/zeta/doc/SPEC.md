@@ -1585,7 +1585,11 @@ frame, the log of the scene joins.
 
 ## C14. Isometric worlds (Filmation)
 
-**Not yet** (mynos-ovtn.1, being built on branch `iso`). The worlds of
+**Built so far** (mynos-ovtn.1, branch `iso`): `world W = iso` with its
+blocks and rooms, and `W.draw(room)`, which draws a room from the back
+to the front through the blocks' masks (the Spectrum's; `isoroom.zt`).
+**Not yet:** the objects, their moves and the redrawing of what moved,
+exits, the MSX2. The worlds of
 Ultimate's Filmation (Knight Lore, Alien 8, 1984) and Filmation II (Head
 over Heels, 1987): rooms of blocks in three dimensions, seen from a
 fixed corner, objects that walk, fall, are stood on, pushed and carried.
@@ -1595,11 +1599,8 @@ worlds; the MSX2 later, through its VDP's commands; the MSX1 not.
 ```
 game "Lore" for zx48, zx128
 
-blocks stone_b = txt "lore/blocks.txt"     # each block: its picture and mask, in ASCII
-world castle = iso "lore/rooms.txt" blocks stone_b:
-    size (7, 7, 5)                         # cells a room: x, y, height
-    ink 6 on 0                             # a room's colours (or a column in rooms.txt)
-    '#': stone
+world castle = iso "lore/rooms.txt" blocks "lore/blocks.txt" cols 7 rows 7 layers 5 ink 6 paper 0:
+    '#': stone                             # the legend: a character, a block of blocks.txt
     '^': spikes hazard
     'D': door exit
     'b': spawn Box
@@ -1608,7 +1609,12 @@ actor Box max 6 iso pushable carryable falls sprite box_s size (14, 14, 14)
 actor Guard max 4 iso moves patrol harms Hero sprite guard_s size (12, 12, 16)
 ```
 
-- **Space.** A room is a box of cells, `size (X, Y, Z)`: X to the right
+- **Blocks.** `blocks.txt`: `block NAME`, then its picture, 28 lines of
+  32 characters (`X` or `#` ink, `-` paper, `.` or a space nothing: the
+  mask comes from it): its top, a diamond 32 × 16, and its sides, 12
+  lines. At most 255 blocks.
+- **Space.** A room is a box of cells, `cols X rows Y layers Z` (X + Y at
+  most 16, the screen's width): X to the right
   and down the screen, Y to the left and down, Z up. A cell is 16 × 16
   units across and 12 high; an object's position is in units (`x`, `y`,
   `z`, `ufix`), its box `size (w, d, h)` from its lowest, nearest corner.
