@@ -100,6 +100,24 @@ extern void __OS_threadExit(void *), __OS_fillStats(void *);
 
 static long native_threadExit(long r) { __OS_threadExit((void *)r); return 0; }
 static long native_fillStats(long p) { __OS_fillStats((void *)p); return 0; }
+/* the firmware's ACPI tables (107; drivers, the io privilege: hwinfo,
+   init's power-off): table number i in the XSDT's order, -1 the DSDT,
+   copied into buf (max bytes at most); its whole length, or
+   MYNOS_ERR_INVALID past the last. The kernel copies them, user space
+   reads them (mynos-gx3x.1) */
+#include "clock.h"
+static long native_acpi(long i, long buf, long max)
+{
+  const uint8_t * t;
+  uint32_t len;
+  if (!(processTable[currProcess]->privileges & MYNOS_PRIV_IO)) return MYNOS_ERR_DENY;
+  if (max < 0 || (max && !__mem_userArea((void *)buf, (uint32_t)max))) return MYNOS_ERR_INVALID;
+  if (!(t = acpi_table_at(i))) return MYNOS_ERR_INVALID;
+  len = *(const uint32_t *)(t + 4);
+  kmemcpy((void *)buf, t, len < (uint32_t)max ? len : (uint32_t)max);
+  return len;
+}
+
 /* the screen of a PC's firmware (104, as the Pi's): fbcon.c */
 long x86_fb_call(long op, long w, long h, unsigned long * out);
 static long native_fb(long op, long w, long h, long out)
@@ -133,7 +151,7 @@ static const struct call natives[NCALLS] = {
   [43] = { C(_mynos_syscall_region) },
   [45] = { C(_mynos_syscall_setTime) }, [46] = { C(_mynos_syscall_signal) },
   [100] = { C(_mynos_syscall_enableIrq) }, [101] = { C(_mynos_syscall_disableIrq) },
-  [103] = { C(_mynos_syscall_pciConfig) }, [104] = { C(native_fb) },
+  [103] = { C(_mynos_syscall_pciConfig) }, [104] = { C(native_fb) }, [107] = { C(native_acpi) },
   [200] = { C(__OS_threadCreate) }, [201] = { C(native_threadExit), 1 },
   [202] = { C(__OS_threadSelf) }, [300] = { C(_mynos_syscall_setTimer) },
   [400] = { C(native_fillStats), 1 },

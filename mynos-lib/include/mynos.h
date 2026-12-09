@@ -321,6 +321,10 @@ void * mynos_mapPhysical(unsigned long phys, int npages);
 /* the same, write-combining where the processor has it (a framebuffer:
    writes gathered, not one bus write a pixel) */
 void * mynos_mapFramebuffer(unsigned long phys, int npages);
+/* a PC's ACPI table (native call 107, x86-64; drivers only): number i in
+   the XSDT's order, -1 the DSDT, copied into buf (max bytes at most): its
+   whole length, or an error past the last */
+long mynos_acpiTable(int i, void * buf, unsigned long max);
 /* a Raspberry Pi's screen (native call 104; drivers only: displayd):
    op 0, a framebuffer of w x h x 32 bits for the graphical session, its
    physical address, size and pitch (bytes) in out[0..2], the kernel's

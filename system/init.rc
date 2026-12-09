@@ -32,6 +32,9 @@ driver sdhcid
 # the USB (usbd: keyboards and mice on an xHCI; a Pi 4's or 400's, QEMU's
 # qemu-xhci), after consoled's keys service
 driver usbd
+# a PC's hardware written to /disk/hwinfo, if that folder is there (a
+# stick brought back: mynos-gx3x.1); else it ends at once
+driver hwinfo
 # a Raspberry Pi 4's or 400's Wi-Fi (wifid: its firmware from /disk/wifi)
 driver wifid
 # compression (compd: gzip, deflate, br for Ariadne and any program;

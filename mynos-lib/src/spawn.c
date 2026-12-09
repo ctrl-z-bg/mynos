@@ -47,6 +47,11 @@ int mynos_piScreen(int op, int w, int h, unsigned long * out) {
   return (int)__mynos_syscall(104, op, w, h, (long)out, 0);
 }
 
+/* acpiTable (107, x86-64): mynos.h */
+long mynos_acpiTable(int i, void * buf, unsigned long max) {
+  return __mynos_syscall(107, i, (long)buf, (long)max, 0, 0);
+}
+
 /* piFirmware (105): mynos.h */
 int mynos_piFirmware(unsigned int * buf, int len) {
   return (int)__mynos_syscall(105, (long)buf, len, 0, 0, 0);

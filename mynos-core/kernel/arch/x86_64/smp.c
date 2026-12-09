@@ -336,6 +336,39 @@ const uint8_t * acpi_table(const char * sig)
   return NULL;
 }
 
+/* ACPI's table number i, in the XSDT's (or RSDT's) order; -1: the DSDT
+   (the FADT names it, not the XSDT); NULL past the last */
+const uint8_t * acpi_table_at(long i)
+{
+  const uint8_t * rsdp, * sdt;
+  paddr_t ebda = (paddr_t)*(uint16_t *)PHYS_TO_VIRT(0x40E) << 4;
+  uint32_t n, entry_size;
+
+  if (i == -1) {
+    const uint8_t * f = acpi_table("FACP");
+    paddr_t d;
+    if (!f) return NULL;
+    d = *(const uint32_t *)(f + 4) >= 148 && *(const uint64_t *)(f + 140)
+      ? *(const uint64_t *)(f + 140) : *(const uint32_t *)(f + 40);
+    return d ? PHYS_TO_VIRT(d) : NULL;
+  }
+  rsdp = x86_boot_rsdp;
+  if (!rsdp) rsdp = ebda ? rsdp_in(ebda, ebda + 1024) : NULL;
+  if (!rsdp) rsdp = rsdp_in(0xE0000, 0x100000);
+  if (!rsdp || i < 0) return NULL;
+  if (rsdp[15] >= 2 && *(uint64_t *)(rsdp + 24)) {
+    sdt = PHYS_TO_VIRT(*(uint64_t *)(rsdp + 24));
+    entry_size = 8;
+  } else {
+    sdt = PHYS_TO_VIRT((paddr_t)*(uint32_t *)(rsdp + 16));
+    entry_size = 4;
+  }
+  n = (*(uint32_t *)(sdt + 4) - 36) / entry_size;
+  if ((uint32_t)i >= n) return NULL;
+  return PHYS_TO_VIRT(entry_size == 8 ? *(uint64_t *)(sdt + 36 + 8 * i)
+                                      : (paddr_t)*(uint32_t *)(sdt + 36 + 4 * i));
+}
+
 /* the enabled processors' local APIC ids, in ids; their number */
 static int madt_cpus(uint32_t * ids, int max)
 {

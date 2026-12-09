@@ -25,6 +25,8 @@ void x86_tick_eoi(void);
 
 /* smp.c: ACPI's table of a signature, or NULL */
 const uint8_t * acpi_table(const char * sig);
+/* ACPI's table number i (-1: the DSDT), or NULL */
+const uint8_t * acpi_table_at(long i);
 
 /* boot.c: "nopit" on the command line */
 extern int x86_option_nopit;
