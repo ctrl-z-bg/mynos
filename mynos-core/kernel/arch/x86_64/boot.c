@@ -25,8 +25,10 @@
 #define MB1_MAGIC 0x2BADB002
 #define MB2_MAGIC 0x36D76289
 
-/* the direct map's reach (start.asm): no RAM used above it, for now */
-#define DIRECT_MAP_TOP (4ULL << 30)
+/* the RAM used: as far as the boot's page bitmap reaches (mem.c: at
+   0x32000, below 640 KB, until the allocator copies it): 14 GB. The direct
+   map is extended to it (mm.c) */
+#define BOOT_BITMAP_TOP (((0x9F000ULL - 0x32000) * 8) << 12)
 
 struct x86_boot_fb x86_boot_fb;
 const uint8_t * x86_boot_rsdp;
@@ -160,9 +162,8 @@ static multiboot_info_t * from_multiboot2(uint32_t addr)
       break;
     }
   }
-  /* the memory: to the RAM's end (the holes reserved), within the
-     direct map */
-  if (ram_top > DIRECT_MAP_TOP) ram_top = DIRECT_MAP_TOP;
+  /* the memory: to the RAM's end (the holes reserved) */
+  if (ram_top > BOOT_BITMAP_TOP) ram_top = BOOT_BITMAP_TOP;
   if (ram_top) _asm_global_mem_size = (uint32_t)(ram_top >> 20);
   else _asm_global_mem_size = info.mem_upper / 1024 + 1;
   x86_fb_text_init();                       /* the screen, before any message */
