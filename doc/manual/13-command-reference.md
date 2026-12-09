@@ -86,10 +86,12 @@ arguments and its variables together, and the longest variables are left
 out (too many arguments are an error). Initially: `PATH=/disk/bin:/`, `HOME=/disk`, `OCAMLLIB=/`.
 
 **Keys at the prompt.** Left, Right, Home (Ctrl-A), End (Ctrl-E) move;
+Ctrl-Left and Ctrl-Right (Alt-B, Alt-F) move by a word;
 Backspace and Delete erase; Ctrl-K erases to the end, Ctrl-U to the
 start, Ctrl-W the word before; Ctrl-L clears the screen; Ctrl-C abandons
 the line; Ctrl-D on an empty line leaves the shell. Up and Down recall
-earlier lines, kept in `/disk/.sh_history` (the last 200). Tab completes
+earlier lines, kept in `/disk/.sh_history` (the last 200); Ctrl-R
+searches them, as bash's reverse-i-search. Tab completes
 a command's name or a file's; a second Tab lists the choices. While a
 program runs, Ctrl-C ends it and Ctrl-Z stops it (FG); Shift+Page Up and Page Down scroll the
 console back.
