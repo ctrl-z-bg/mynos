@@ -593,6 +593,7 @@ static const struct menu_item menu[] = {
   { "Ask MyNOS", "/ask.byte" },
   { "Approvals", "/approvals.byte" },
   { "Agents", "/agents.byte" },
+  { "Clipboard", "/copied.byte" },
   { NULL, NULL },
   { "Exit", NULL },
   { "Reboot", "/shutdown.byte", "-r" },
@@ -2446,6 +2447,13 @@ static void * keys_thread(void * arg)
   }
   mynos_consoleKeyScancodes(0);
   mynos_consoleKeyReleases(0);
+  /* what was still queued for the session, Ctrl-Alt-End's own releases:
+     left there, the shell took "184k" as typed, now and then (mynos-0bvw.8).
+     Until nothing comes for 0.1 s (VTIME), or for a second: a key held */
+  {
+    long until = now_ms() + 1000;
+    while (read(0, buf, sizeof buf) > 0 && now_ms() < until) ;
+  }
   saved.c_lflag |= ICANON | ECHO;
   tcsetattr(0, TCSANOW, &saved);
   /* the console given back: now the session's end may be told */

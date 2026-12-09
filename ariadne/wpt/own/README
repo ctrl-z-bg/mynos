@@ -83,3 +83,8 @@ resize-observer/
 messages/      postMessage's data in another context (a worker, a frame, a
                port): typed arrays, Map, Set, dates, cycles, what cannot be
                cloned, ports and buffers transferred (mynos-3a9g.125)
+
+canvas-origin/ a canvas's origin-clean flag (HTML): another origin's picture
+               drawn, as a pattern, through a canvas, an ImageBitmap, an
+               OffscreenCanvas, is not read back; with CORS it is
+               (mynos-3a9g.137)

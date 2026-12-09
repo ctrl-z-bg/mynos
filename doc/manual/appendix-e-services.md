@@ -191,7 +191,7 @@ a service too: two of its domains serve **power/1** and **supervisor/1**
 | `supervisor` | `init/init.ml` | OCaml | io | boot module (`ocamlrun`) | supervisor/1 |
 | `console` | `services/console/consoled.c` | C | io | `driver` | console/1 |
 | `tmpfs` | `services/tmpfs/tmpfs.ml` | OCaml | — | `start` | fs/1 |
-| `clipboard` | `services/clipboard/clipboard_service.ml` | OCaml | — | `start` | clipboard/1: `get`, `set` (the text copied last, for every program) |
+| `clipboard` | `services/clipboard/clipboard_service.ml` | OCaml | — | `start` | clipboard/1: `get`, `set` (a text), `get_item`, `set_item` (a text, files or a PNG picture), `history`, `choose`, `forget` (what was copied before: 20 things, 8 MB) |
 | `ata0` | `services/ata/ata.ml` | OCaml | io | `driver` | block/1 |
 | `vblk0` | `services/virtio/vblkd.c` | C | io | `driver` | block/1 (a virtio disk, E.8) |
 | `fatfs` | `services/fatfs/fatfs.ml` | OCaml | — | `start` | fs/1 |
@@ -997,7 +997,7 @@ OCaml bytecode program with the `io` privilege.
   decision (a single-user system: doc/decisions/identity-and-permissions.md).
 - The file services do not close the descriptors of a client that has
   ended, unlike netd's sockets and displayd's windows (mynos-f2d).
-- memrofs and tmpfs are flat; paths inside a service are at most 255
+- memrofs is flat; paths inside a service are at most 255
   characters (the RAM disk's names, 63); `rename` works within one service.
 - The registry and memrofs are boot modules: if either ends, nobody
   starts it again.

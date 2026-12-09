@@ -61,7 +61,7 @@ logs=$tmp/logs logn=$tmp/logn
 # files, monitor sockets and host ports); within a lane, one after the
 # other. Each lane appends its logs to its own part of the log, and writes
 # the results the checks need to a file; the checks run once all are done.
-results="virtio_disk virtio_net virtio_gui raspi_disk raspi_fb raspi_gui raspi_text raspi_off raspi4_disk raspi4_off usb_gui disk_reads files_ok net_fetched disk_written fat_checks nocom2 rebooted reboots_ok jobs_ok script_ok saver_ok gui_ok powered_off gui_hangup pkgwin_ok history_saved kilo_saved edit_saved sh_saved trace_calls trace_json agent_marks serial_same_sh httpd_private httpd_upload httpd_approvals sound_ok edit_utf8 log_shown"
+results="virtio_disk virtio_net virtio_gui raspi_disk raspi_fb raspi_gui raspi_text raspi_off raspi4_disk raspi4_off usb_gui disk_reads files_ok net_fetched disk_written fat_checks nocom2 rebooted reboots_ok jobs_ok script_ok saver_ok filewin_ok gui_ok powered_off gui_hangup pkgwin_ok history_saved kilo_saved edit_saved sh_saved trace_calls trace_json agent_marks serial_same_sh httpd_private httpd_upload httpd_approvals sound_ok edit_utf8 log_shown"
 save_results() {
     for v in $results; do
         eval "x=\${$v:-}"            # only what the lane found: an empty
@@ -917,6 +917,75 @@ PY
 fi
 }
 
+sec_files_window() {
+# Files and the clipboard (mynos-0bvw): tests/clipboard from inside, on /tmp
+# and on /disk (what the clipboard keeps, folders copied, moved, stopped,
+# deleted); then with the mouse: two folders chosen in a Files window (a
+# click, the box of the other), copied, pasted in another window in /tmp;
+# one of them deleted, with what is in it
+filewin_ok=
+if [ -f tests/clipboard/clipfiles.byte ] && [ -f tests/fat/fat16.img ]; then
+    : > "$tmp/logfw"
+    cp tests/fat/fat16.img tests/fat/run-files.img
+    tools/in-container.sh dev sh -c "mcopy -i tests/fat/run-files.img tests/clipboard/clipfiles.byte ::/"
+    DISK=tests/fat/run-files.img MEM=256 POINTER=mouse tools/run-qemu.sh "$ocamlrun" \
+        services/registry/registry services/fs/memrofs/memrofsd \
+        system/ramdisk.dsk \
+        -- -machine vmport=off -display none -serial null -serial "file:$tmp/logfw" \
+           -monitor "unix:$tmp/mon-fw,server,nowait" &
+    qemu=$!
+    fwk() { tools/type-keys.py "$tmp/mon-fw" "$1"; }
+    fwm() { printf '%s\n' "$1" | socat - "UNIX-CONNECT:$tmp/mon-fw" >/dev/null; sleep 0.12; }
+    upto_fw() {
+        i=0
+        while [ $i -lt $((120 * slow)) ] && ! grep -aq -- "$1" "$tmp/logfw"; do
+            sleep 0.5; i=$((i + 1))
+        done
+    }
+    fx=512 fy=384
+    fwc() {
+        while [ $fx -ne $1 ] || [ $fy -ne $2 ]; do
+            dx=$(($1 - fx)) dy=$(($2 - fy))
+            [ $dx -gt 60 ] && dx=60; [ $dx -lt -60 ] && dx=-60
+            [ $dy -gt 60 ] && dy=60; [ $dy -lt -60 ] && dy=-60
+            fwm "mouse_move $dx $dy"; fx=$((fx + dx)) fy=$((fy + dy))
+        done
+        fwm 'mouse_button 1'; fwm 'mouse_button 0'; sleep $slow
+    }
+    upto_fw 'MyNOS sh. help'; sleep 2
+    fwk '/disk/clipfiles.byte /tmp service; echo fw-tmp-$?\n'; upto_fw '^fw-tmp-'
+    fwk '/disk/clipfiles.byte /disk service; echo fw-disk-$?\n'; upto_fw '^fw-disk-'
+    fwk 'mkdir /disk/aa; mkdir /disk/aa/bb; echo inside > /disk/aa/bb/f.txt; mkdir /disk/ab; echo fw-made\n'
+    upto_fw '^fw-made'; sleep 1
+    fwk 'gui\n'; sleep $((6 * slow))
+    fwc 579 87                                     # Welcome, closed
+    fwc 20 10; fwc 40 193; sleep $((3 * slow))     # Files, its content at 104,126
+    fwc 164 255; sleep $slow                       # /disk: aa, ab, docs...
+    fwc 488 235; fwc 302 257; fwc 706 181          # aa; ab's box; Copy
+    fwc 20 10; fwc 40 193; sleep $((3 * slow))     # another, at 136,154
+    fwc 196 259; sleep $slow                       # /tmp
+    fwc 858 209; sleep $((2 * slow))               # Paste
+    fwc 108 426; fwc 488 235                       # the first, in front; aa alone
+    fwc 636 181; fwc 728 637; sleep $((2 * slow))  # Delete; its answer
+    fwm 'sendkey ctrl-alt-end'; upto_fw 'the graphical session ended'; sleep 2
+    fwk '\n'; sleep 1
+    fwk 'ls /disk /tmp; cat /tmp/aa/bb/f.txt; echo fw-end\n'; upto_fw '^fw-end'
+    fwm quit || true
+    wait $qemu || true
+    rm -f tests/fat/run-files.img
+    python3 - "$tmp/logfw" <<'PY' >> "$part" 2>&1 && filewin_ok=yes
+import sys
+s = open(sys.argv[1], "rb").read().decode("utf-8", "replace").replace("\r", "")
+assert "\nfw-tmp-0\n" in s and "\nfw-disk-0\n" in s, "tests/clipboard"
+assert s.count("cliptest: the service asked") == 2, "the clipboard service"
+disk, tmp = s[s.rindex("\n/disk:\n"):s.rindex("\nfw-end")].split("\n/tmp:\n")
+assert "aa/" not in disk.split() and "ab/" in disk.split(), "aa deleted, ab not: " + disk
+assert "aa/" in tmp.split() and "ab/" in tmp.split() and "\ninside" in tmp, "both pasted: " + tmp
+PY
+    cat "$tmp/logfw" >> "$part"
+fi
+}
+
 sec_script() {
 # sh's language (mynos-luje): the scripts of tests/sh run inside MyNOS, what
 # they write next to dash's (tests/sh/run.sh does it on the host, with
@@ -1170,7 +1239,7 @@ PY
     click 20 10; sleep 1; click 40 193
     waitpx 15 'px(500, 59) == 0x2D6CA2'; sleep 1
     mon "screendump $tmp/gui18.ppm"
-    click 100 175; sleep $((2 * slow)); click 324 180; sleep $slow; click 642 125; sleep $slow
+    click 100 175; sleep $((2 * slow)); click 324 201; sleep $slow; click 642 125; sleep $slow
     click 100 199; sleep $((2 * slow)); click 762 125; sleep $((2 * slow)); click 310 125; sleep $((2 * slow))
     mon "screendump $tmp/gui19.ppm"
     click 848 161; sleep $slow; click 400 125; sleep $slow
@@ -1192,7 +1261,7 @@ PY
     click 20 10; sleep 1; click 40 369
     waitpx 20 'px(500, 52) == 0x2D6CA2 and px(500, 80) == 0x1B3A57'; sleep 2
     mon "screendump $tmp/gui22.ppm"
-    click 20 10; sleep 1; click 30 413; sleep 4    # the MyNOS menu, Exit
+    click 20 10; sleep 1; click 30 435; sleep 4    # the MyNOS menu, Exit
     tools/type-keys.py "$tmp/mon-g" 'X=ok; echo text-$X; cat /tmp/term.txt /tmp/aw.txt /disk/aw.txt /tmp/ctrlc.txt /tmp/sel.txt /tmp/hist.txt; ls /disk\n'; sleep 3
     mon "screendump $tmp/gui3.ppm"; sleep 1
     # the terminal closed with its sh running: a hang-up, sh ended too
@@ -1804,7 +1873,7 @@ if [ -f system/ramdisk.dsk ] && [ -f gui/gui.byte ] && [ -f tests/fat/fat16.img 
     click 20 10; sleep 1; click 40 39; sleep 8
     tools/type-keys.py "$tmp/mon-g2" 'pkg install studio; studio &\n'; sleep 25
     click 265 91; sleep 20
-    click 20 10; sleep 1; click 30 413; sleep 4    # the MyNOS menu, Exit
+    click 20 10; sleep 1; click 30 435; sleep 4    # the MyNOS menu, Exit
     tools/type-keys.py "$tmp/mon-g2" 'X=ok; echo text2-$X; cat /disk/untitled.txt; ls /disk/studio\n'; sleep 3
     tools/type-keys.py "$tmp/mon-g2" 'cat /disk/pkg/index.json\n'; sleep 3
     tools/type-keys.py "$tmp/mon-g2" 'shutdown\n'
@@ -2434,7 +2503,7 @@ for lane in ${LANES:-$lanes_all}; do
             b) timed sec_mlib; timed sec_files; timed sec_libs; timed sec_ariadne; timed sec_stress; timed sec_spawn; timed sec_console; timed sec_ipc ;;
             c) timed sec_nocom2; timed sec_reboots; timed sec_jobs; timed sec_script; timed sec_virtio; timed sec_emu; timed sec_viewer; timed sec_vnc ;;
             d) timed sec_gui ;;
-            i) timed sec_gui2; timed sec_saver ;;
+            i) timed sec_gui2; timed sec_saver; timed sec_files_window ;;
             e) timed sec_net; timed sec_seventh_a ;;
             f) timed sec_seventh_b ;;
             g) timed sec_seventh_c ;;
@@ -3050,6 +3119,11 @@ PY
         echo "ok    screensaver: the Labyrinth, the screen off, back with the mouse or a key"
     else
         echo "FAIL  screensaver: the Labyrinth, the screen off, back with the mouse or a key"; fail=1
+    fi
+    if [ -n "$filewin_ok" ]; then
+        echo "ok    Files: folders copied from a window to another, deleted; what the clipboard keeps"
+    else
+        echo "FAIL  Files: folders copied from a window to another, deleted; what the clipboard keeps"; fail=1
     fi
     if [ -n "$jobs_ok" ]; then
         echo "ok    sh: Ctrl-Z, fg, bg, Ctrl-C: a program, the toplevel, a script"

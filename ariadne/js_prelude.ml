@@ -205,7 +205,7 @@ let source = {js|
     $runModuleScript = privateName("__runModuleScript"), $runTimers = privateName("__runTimers"),
     $scrolled = privateName("__scrolled"), $sid = privateName("__sid"), $submitFrom = privateName("__submitFrom"),
     $unhandledRejection = privateName("__unhandledRejection"), $reportError = privateName("__reportError"), $fetched = privateName("__fetched"),
-    $wasmBlock = privateName("__wasmBlock"), $wheel = privateName("__wheel"), $wheelStops = privateName("__wheelStops"),
+    $streamed = privateName("__streamed"), $wasmBlock = privateName("__wasmBlock"), $wheel = privateName("__wheel"), $wheelStops = privateName("__wheelStops"),
     $windowLoad = privateName("__windowLoad"), $workerError = privateName("__workerError"),
     $workerMessage = privateName("__workerMessage");
   // Object.assign and Object.defineProperties, the private names' too
@@ -4467,7 +4467,8 @@ let source = {js|
     get bodyUsed() { return !!this[$used]; },
     get body() { return null; },
     [$consume]() {
-      if (this[$used]) return Promise.reject(new TypeError("the body is read already"));
+      if (this[$used] || (this[$stream] && this[$stream].locked)) return Promise.reject(new TypeError("the body is read already, or being read"));
+      if (this[$streamed]) return wholeStream(this[$stream]);
       if (this[$bytes] === null) return Promise.resolve(new Uint8Array(0));
       this[$used] = true;
       // a body cut (past what Ariadne reads): a network error, as one that
@@ -4503,6 +4504,13 @@ let source = {js|
       this[$headers] = guarded(init.headers, "response");
       if (body !== null && body !== undefined) {
         if (nullBodyStatus.includes(status)) throw new TypeError("Response: a body with the status " + status);
+        // (a stream: the page's own, read as it is asked for)
+        if (body instanceof ReadableStream) {
+          if (body.locked || body[$disturbed]) throw new TypeError("Response: the stream is read already, or being read");
+          this[$bytes] = new Uint8Array(0); this[$streamed] = true;
+          bodyStream(this, body);
+          return;
+        }
         const b = extractBody(body);
         this[$bytes] = b.bytes;
         if (b.type !== null && !this[$headers].has("content-type")) this[$headers][$list].push(["content-type", b.type]);
@@ -4537,6 +4545,11 @@ let source = {js|
     // offline"); unusable, read or locked, it throws)
     clone() {
       if (this[$used] || (this[$stream] && this[$stream].locked)) throw new TypeError("Response.clone: the body is read already");
+      if (this[$streamed]) {
+        const [a, b] = this[$stream].tee();
+        bodyStream(this, a);
+        return bodyStream(makeResponse(assignAll({}, this, { [$headers]: guarded(this[$headers], this[$headers][$guard]), [$used]: false, [$stream]: undefined })), b);
+      }
       if (this[$stream]) {
         this[$stream].getReader();
         this[$stream] = undefined;
@@ -5548,14 +5561,31 @@ let source = {js|
   // a cut body: what came, then (read past it) a network error
   const cutStream = bytes => new ReadableStream({ type: "bytes", start(c) { if (bytes.length) c.enqueue(bytes.slice()); },
     pull(c) { c.error(new TypeError("NetworkError: the body is larger than Ariadne reads")); } });
+  // a body's stream: reading it is the body's use
+  function bodyStream(r, s) {
+    r[$stream] = s;
+    Object.defineProperty(r, $used, { configurable: true, enumerable: true, get() { return s[$disturbed]; }, set(v) { if (v) s[$disturbed] = true; } });
+    return r;
+  }
+  // a stream's bytes, all of them (the Fetch Standard's "fully read"; a
+  // chunk that is not a Uint8Array, a TypeError)
+  const { read: readChunk, cancel: cancelReader } = ReadableStreamDefaultReader.prototype;
+  async function wholeStream(s) {
+    const reader = makeReader(ReadableStreamDefaultReader, s), parts = [];
+    for (;;) {
+      const { done, value } = await readChunk.call(reader);
+      if (done) return joinBytes(parts);
+      if (!(value instanceof Uint8Array)) {
+        const e = new TypeError("the body's stream gave what is not a Uint8Array");
+        cancelReader.call(reader, e).catch(() => {});
+        throw e;
+      }
+      parts.push(value.slice());
+    }
+  }
   for (const C of [Response, Request]) Object.defineProperty(C.prototype, "body", { configurable: true, get() {
     if (this[$bytes] === null) return null;
-    if (!this[$stream]) {
-      this[$stream] = this[$cut] ? cutStream(this[$bytes]) : bytesStream(this[$bytes]);
-      const s = this[$stream];
-      // reading it is the body's use
-      Object.defineProperty(this, $used, { configurable: true, get() { return s[$disturbed]; }, set(v) { if (v) s[$disturbed] = true; } });
-    }
+    if (!this[$stream]) bodyStream(this, this[$cut] ? cutStream(this[$bytes]) : bytesStream(this[$bytes]));
     return this[$stream];
   } });
   Blob.prototype.stream = function () { return bytesStream(this[$bytes]); };
@@ -9071,7 +9101,10 @@ let source = {js|
   g.ImageData = ImageData;
   // ---- pictures to draw: an img's (its pixels from Ariadne, once in),
   // a canvas's, an ImageBitmap's: {w, h, d} (RGBA); null: nothing to draw
-  // (not in yet); errors as HTML's "check the usability of the image" ----
+  // (not in yet); errors as HTML's "check the usability of the image".
+  // [tainted]: not origin-clean, another origin's pixels, to show, not to
+  // read: what they are drawn on is so too ----
+  const readable = (o, what) => { if (o && o[$clean] === false) throw new g.DOMException(what + ": the canvas has another origin's picture", "SecurityError"); };
   function pictureOf(img, self) {
     const HI = ifaces.HTMLImageElement, HC = ifaces.HTMLCanvasElement, HV = ifaces.HTMLVideoElement;
     if ((HI && img instanceof HI) || (g.SVGImageElement && img instanceof g.SVGImageElement)) {
@@ -9082,14 +9115,14 @@ let source = {js|
         if (!src || +st[1] > 0 || +st[2] > 0) return null;
         throw new g.DOMException("drawImage: a broken image", "InvalidStateError");
       }
-      const url = st[3] || src;
+      const url = (st[3] || src) + " " + img.getAttribute("crossorigin");
       let p = img[$pixels];
       if (!p || p.url !== url) {
         const r = D("imagePixels", img[$h]);
         if (r.length < 3) return null;
         const w = +r[0], h = +r[1], s = r[2], d = new Uint8ClampedArray(w * h * 4);
         for (let i = 0; i < d.length; i++) d[i] = s.charCodeAt(i);
-        p = { url, w, h, d };
+        p = { url, w, h, d, tainted: r[3] === "0" };
         Object.defineProperty(img, $pixels, { value: p, writable: true, configurable: true });
       }
       return p;
@@ -9099,11 +9132,11 @@ let source = {js|
       if (!w || !h) throw new g.DOMException("drawImage: a canvas of no size", "InvalidStateError");
       const c = img[$ctx];
       const d = c && c[$buf] ? c[$buf]() : new Uint8ClampedArray(w * h * 4);
-      return { w, h, d: c === self ? d.slice() : d };
+      return { w, h, d: c === self ? d.slice() : d, tainted: !!c && c[$clean] === false };
     }
     if (img instanceof ImageBitmapI) {
       if (!img[$d]) throw new g.DOMException("drawImage: a closed ImageBitmap", "InvalidStateError");
-      return { w: img[$w], h: img[$h], d: img[$d] };
+      return { w: img[$w], h: img[$h], d: img[$d], tainted: img[$clean] === false };
     }
     if (HV && img instanceof HV) return null;
     if (g.VideoFrame && img instanceof g.VideoFrame) return null;
@@ -9164,6 +9197,7 @@ let source = {js|
       this[$w] = w; this[$h] = h;
       this[$huge] = w * h > 64 * 1024 * 1024;
       this[$px] = new Uint8ClampedArray(this[$huge] ? 0 : Math.max(0, w * h * 4));
+      this[$clean] = true;
       if (this[$opaque]) for (let i = 3; i < this[$px].length; i += 4) this[$px][i] = 255;
     }
     [$reset]() {
@@ -9496,7 +9530,7 @@ let source = {js|
         throw new g.DOMException("createPattern: not a repetition: " + rep, "SyntaxError");
       if (!p) return null;
       const pat = Object.create(CanvasPatternI.prototype);
-      definePropertiesAll(pat, { [$img]: { value: { w: p.w, h: p.h, d: p.d.slice() } }, [$rep]: { value: rep }, [$m]: { value: null, writable: true } });
+      definePropertiesAll(pat, { [$img]: { value: { w: p.w, h: p.h, d: p.d.slice() } }, [$clean]: { value: !p.tainted }, [$rep]: { value: rep }, [$m]: { value: null, writable: true } });
       return pat;
     }
     // ---- images ----
@@ -9512,6 +9546,7 @@ let source = {js|
       if (n !== 9) { sw = p.w; sh = p.h; if (n === 3) { dw = sw; dh = sh; } }
       if (!fin(sx, sy, sw, sh, dx, dy, dw, dh)) return;
       if (!sw || !sh || !dw || !dh) return;
+      if (p.tainted) { this[$buf](); this[$clean] = false; }
       if (sw < 0) { sx += sw; sw = -sw; } if (sh < 0) { sy += sh; sh = -sh; }
       if (dw < 0) { dx += dw; dw = -dw; } if (dh < 0) { dy += dh; dh = -dh; }
       // the source rectangle within the picture: the destination as cut
@@ -9540,7 +9575,9 @@ let source = {js|
       x = Math.trunc(+x) || 0; y = Math.trunc(+y) || 0; w = Math.trunc(+w) || 0; h = Math.trunc(+h) || 0;
       if (!w || !h) throw new g.DOMException("getImageData: a zero size", "IndexSizeError");
       if (w < 0) { x += w; w = -w; } if (h < 0) { y += h; h = -h; }
-      const px = this[$buf](), W = this[$huge] ? 0 : this[$w], H = this[$huge] ? 0 : this[$h], out = new ImageData(w, h), d = out.data;
+      const buf = this[$buf]();
+      readable(this, "getImageData");
+      const px = buf, W = this[$huge] ? 0 : this[$w], H = this[$huge] ? 0 : this[$h], out = new ImageData(w, h), d = out.data;
       const i0 = Math.max(0, x), i1 = Math.min(W, x + w), j0 = Math.max(0, y), j1 = Math.min(H, y + h);
       if (i1 > i0)
         for (let j = j0; j < j1; j++) d.set(px.subarray(4 * (j * W + i0), 4 * (j * W + i1)), 4 * ((j - y) * w + (i0 - x)));
@@ -9594,7 +9631,10 @@ let source = {js|
     function (v) { v = +v; if (Number.isFinite(v) && ok(v)) this[$s][key] = v; });
   const styleAttr = (name, key) => ctxAttr(name, function () { return styleValue(this[$s][key]); },
     function (v) {
-      if (v instanceof CanvasGradientI || v instanceof CanvasPatternI) { this[$s][key] = v; return; }
+      if (v instanceof CanvasGradientI || v instanceof CanvasPatternI) {
+        if (v[$clean] === false) { this[$buf](); this[$clean] = false; }
+        this[$s][key] = v; return;
+      }
       const c = canvasColor(v, this[$canvas]);
       if (c) this[$s][key] = c;
     });
@@ -9632,7 +9672,8 @@ let source = {js|
     constructor() { if (!internal) throw new TypeError("Illegal constructor"); }
     get canvas() { return this[$canvas]; }
   }
-  for (const k of Object.getOwnPropertyNames(CanvasRenderingContext2D.prototype))
+  // (the members of Ariadne's own too, under their private names)
+  for (const k of [...Object.getOwnPropertyNames(CanvasRenderingContext2D.prototype), ...privateKeys(CanvasRenderingContext2D.prototype)])
     if (k !== "constructor" && k !== "canvas") Object.defineProperty(OffscreenCanvasRenderingContext2D.prototype, k, Object.getOwnPropertyDescriptor(CanvasRenderingContext2D.prototype, k));
   g.OffscreenCanvasRenderingContext2D = OffscreenCanvasRenderingContext2D;
   const pngBlob = (w, h, px) => dataUrlBlob(w && h ? pngOf(w, h, px) : "data:image/png;base64,");
@@ -9659,6 +9700,7 @@ let source = {js|
     }
     convertToBlob() {
       const w = this[$cw], h = this[$ch];
+      try { if (this[$ctx]) this[$ctx][$buf](); readable(this[$ctx], "convertToBlob"); } catch (e) { return Promise.reject(e); }
       if (!w || !h) return Promise.reject(new g.DOMException("convertToBlob: no size", "IndexSizeError"));
       return Promise.resolve(pngBlob(w, h, this[$ctx] ? this[$ctx][$buf]() : new Uint8ClampedArray(w * h * 4)));
     }
@@ -9666,14 +9708,15 @@ let source = {js|
       const w = this[$cw], h = this[$ch];
       if (!w || !h) throw new g.DOMException("transferToImageBitmap: no size", "InvalidStateError");
       const d = this[$ctx] ? this[$ctx][$buf]().slice() : new Uint8ClampedArray(w * h * 4);
+      const clean = !this[$ctx] || this[$ctx][$clean] !== false;
       if (this[$ctx]) this[$ctx][$reset]();
-      return newBitmap(w, h, d);
+      return newBitmap(w, h, d, clean);
     }
   }
   g.OffscreenCanvas = OffscreenCanvas;
-  function newBitmap(w, h, d) {
+  function newBitmap(w, h, d, clean = true) {
     const b = Object.create(ImageBitmapI.prototype);
-    definePropertiesAll(b, { [$w]: { value: w, writable: true }, [$h]: { value: h, writable: true }, [$d]: { value: d, writable: true } });
+    definePropertiesAll(b, { [$w]: { value: w, writable: true }, [$h]: { value: h, writable: true }, [$d]: { value: d, writable: true }, [$clean]: { value: clean } });
     return b;
   }
   Object.defineProperties(ImageBitmapI.prototype, {
@@ -9719,7 +9762,7 @@ let source = {js|
           const s = 4 * (y * p.w + x), o = 4 * ((flip ? oh - 1 - j : j) * ow + i);
           d[o] = p.d[s]; d[o + 1] = p.d[s + 1]; d[o + 2] = p.d[s + 2]; d[o + 3] = p.d[s + 3];
         }
-      return newBitmap(ow, oh, d);
+      return newBitmap(ow, oh, d, !p.tainted);
     })();
   };
   // Notifications API: none shown here, the permission denied (as a user
@@ -9778,6 +9821,7 @@ let source = {js|
       const w = this.width, h = this.height;
       if (!w || !h || w * h > 64 * 1024 * 1024) return "data:,";
       const px = this[$ctx] ? this[$ctx][$buf]() : new Uint8ClampedArray(w * h * 4);
+      readable(this[$ctx], "toDataURL");
       return pngOf(w, h, px);
     },
     toBlob(cb) {
@@ -10169,6 +10213,7 @@ let source = {js|
       if (v instanceof CryptoKey) { const k = v[$s]; return ["k", k.type, k.extractable, enc(k.alg), enc(k.usages), enc(k.handle)]; }
       const G = geometryTypes().findIndex(C => protoOf(v) === C.prototype);
       if (G >= 0) return ["G", G, enc(v.toJSON())];
+      if (v instanceof ImageBitmapI && v[$clean] === false) throw notCloned("an ImageBitmap of another origin's picture");
       if (v instanceof ImageBitmapI && v[$d]) return ["M", v[$w], v[$h], enc(v[$d])];
       if (isPort(v) || v instanceof EventTarget || isPlatformObject(v) || ["[object WeakMap]", "[object WeakSet]", "[object WeakRef]", "[object Promise]"].includes(tagOf(v)))
         throw notCloned("a " + tagOf(v).slice(8, -1));
@@ -10510,6 +10555,11 @@ let source = {js|
   g.EventSource = EventSource;
   // a platform object: one of an interface's (the prelude's end fills the set)
   const interfacePrototypes = new WeakSet();
+  // (WebAssembly's too, where the engine has it: none cloned; a Module may
+  // be, in its agent cluster: not here yet)
+  if (typeof g.WebAssembly === "object")
+    for (const k of ["Module", "Instance", "Memory", "Table", "Global", "Tag", "Exception"])
+      if (typeof g.WebAssembly[k] === "function") interfacePrototypes.add(g.WebAssembly[k].prototype);
   const isPlatformObject = v => {
     for (let p = Object.getPrototypeOf(v); p && p !== Object.prototype; p = Object.getPrototypeOf(p)) if (interfacePrototypes.has(p)) return true;
     return false;
@@ -10560,6 +10610,7 @@ let source = {js|
       // DataCloneError)
       else if (v instanceof ImageBitmapI) {
         if (!v[$d]) throw new g.DOMException("structuredClone: a closed ImageBitmap", "DataCloneError");
+        if (v[$clean] === false) throw new g.DOMException("structuredClone: an ImageBitmap of another origin's picture", "DataCloneError");
         r = newBitmap(v[$w], v[$h], v[$d].slice());
       }
       // (the HTML Standard's StructuredSerializeInternal: any other platform
