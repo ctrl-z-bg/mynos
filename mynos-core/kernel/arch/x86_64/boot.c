@@ -1,0 +1,163 @@
+/*
+ * MyNOS on x86-64: the boot's information (mynos-gx3x.1).
+ *
+ * start.asm comes here first, in 64 bits, with what the bootloader gave:
+ * Multiboot 1's information (QEMU's -kernel, GRUB on a PC's BIOS), passed
+ * on as it is, or Multiboot2's (GRUB under UEFI), made into Multiboot 1's
+ * form, which the kernel reads (main.c): the command line, the modules,
+ * the memory map. Multiboot2 gives besides the firmware's framebuffer
+ * (UEFI has no VGA text) and a copy of ACPI's RSDP (UEFI has no BIOS
+ * areas to search: smp.c), kept here.
+ *
+ * The memory's size: Multiboot 1's mem_upper, the RAM from 1 MB up to the
+ * first hole, as before; under UEFI the RAM to its end, the map's holes
+ * reserved (x86_64_reserve_holes: the firmware's areas low in the memory,
+ * OVMF's at 8 MB, would have ended it there).
+ */
+
+#include "global.h"
+#include "video.h"
+#include "multiboot.h"
+#include "kutils.h"
+#include "mem/mem.h"
+#include "boot.h"
+
+#define MB1_MAGIC 0x2BADB002
+#define MB2_MAGIC 0x36D76289
+
+/* the direct map's reach (start.asm): no RAM used above it, for now */
+#define DIRECT_MAP_TOP (4ULL << 30)
+
+struct x86_boot_fb x86_boot_fb;
+const uint8_t * x86_boot_rsdp;
+
+static multiboot_info_t info;
+static module_t modules[MAXMODULES];
+#define MAP_MAX 128
+static memory_map_t map[MAP_MAX];
+static int map_n;                 /* Multiboot2's map, kept: the holes */
+static uint8_t rsdp_copy[36];
+
+/* a page's frame is RAM (the map's type 1) */
+static int is_ram(paddr_t a)
+{
+  int i;
+  for (i = 0; i < map_n; i++) {
+    paddr_t base = ((paddr_t)map[i].base_addr_high << 32) | map[i].base_addr_low;
+    paddr_t len = ((paddr_t)map[i].length_high << 32) | map[i].length_low;
+    if (map[i].type == 1 && a >= base && a + 4096 <= base + len) return 1;
+  }
+  return 0;
+}
+
+/* the pages below the RAM's end that the map does not give (init_memory:
+   ARCH_RESERVE_HOLES): the firmware's, ACPI's, the devices' */
+void x86_64_reserve_holes(void)
+{
+  uint32_t page, n = 0;
+  if (!map_n) return;                       /* Multiboot 1: mem_upper's */
+  for (page = 0; page < __total_phy_pages; page++)
+    if (!is_ram((paddr_t)page << 12) && !(__memory_bitmap[page / 8] & (1 << (page % 8)))) {
+      __memory_bitmap[page / 8] |= 1 << (page % 8);
+      __number_of_free_physical_pages--;
+      n++;
+    }
+  printk("Memory map: ");
+  print_uint(n);
+  printk(" pages not RAM below its end\n");
+}
+
+static multiboot_info_t * from_multiboot2(uint32_t addr)
+{
+  uint8_t * p = (uint8_t *)(vaddr_t)addr;
+  uint8_t * end = p + *(uint32_t *)p;
+  uint64_t ram_top = 0;
+  int i;
+
+  kmemset(&info, 0, sizeof info);
+  info.mods_addr = (uint32_t)(vaddr_t)modules;
+  info.flags = 0x8;                         /* modules (none, maybe) */
+  for (p += 8; p + 8 <= end; p += (*(uint32_t *)(p + 4) + 7) & ~7u) {
+    uint32_t type = *(uint32_t *)p, size = *(uint32_t *)(p + 4);
+    if (type == 0) break;
+    switch (type) {
+    case 1:                                 /* the command line */
+      info.cmdline = (uint32_t)(vaddr_t)(p + 8);
+      info.flags |= 0x4;
+      break;
+    case 3:                                 /* a module */
+      if (info.mods_count < MAXMODULES) {
+        module_t * m = &modules[info.mods_count++];
+        m->mod_start = *(uint32_t *)(p + 8);
+        m->mod_end = *(uint32_t *)(p + 12);
+        m->string = (uint32_t)(vaddr_t)(p + 16);
+        m->reserved = 0;
+      }
+      break;
+    case 4:                                 /* basic memory information */
+      info.mem_lower = *(uint32_t *)(p + 8);
+      info.mem_upper = *(uint32_t *)(p + 12);
+      info.flags |= 0x1;
+      break;
+    case 6: {                               /* the memory map */
+      uint32_t esize = *(uint32_t *)(p + 8);
+      uint8_t * e;
+      for (e = p + 16; e + 24 <= p + size && map_n < MAP_MAX; e += esize) {
+        uint64_t base = *(uint64_t *)e, len = *(uint64_t *)(e + 8);
+        uint32_t t = *(uint32_t *)(e + 16);
+        memory_map_t * m = &map[map_n++];
+        m->size = 20;
+        m->base_addr_low = (uint32_t)base;
+        m->base_addr_high = (uint32_t)(base >> 32);
+        m->length_low = (uint32_t)len;
+        m->length_high = (uint32_t)(len >> 32);
+        m->type = t;
+        if (t == 1 && base + len > ram_top) ram_top = base + len;
+      }
+      info.mmap_addr = (uint32_t)(vaddr_t)map;
+      info.mmap_length = map_n * sizeof(memory_map_t);
+      info.flags |= 0x40;
+      break;
+    }
+    case 8:                                 /* the framebuffer */
+      x86_boot_fb.addr = *(uint64_t *)(p + 8);
+      x86_boot_fb.pitch = *(uint32_t *)(p + 16);
+      x86_boot_fb.width = *(uint32_t *)(p + 20);
+      x86_boot_fb.height = *(uint32_t *)(p + 24);
+      x86_boot_fb.bpp = p[28];
+      x86_boot_fb.type = p[29];
+      if (x86_boot_fb.type == 1) {          /* RGB: where each colour is */
+        x86_boot_fb.red_pos = p[32];  x86_boot_fb.red_size = p[33];
+        x86_boot_fb.green_pos = p[34]; x86_boot_fb.green_size = p[35];
+        x86_boot_fb.blue_pos = p[36]; x86_boot_fb.blue_size = p[37];
+      }
+      break;
+    case 14:                                /* ACPI's RSDP, version 1 */
+    case 15:                                /* version 2 (preferred) */
+      if (type == 15 || !x86_boot_rsdp) {
+        uint32_t n = size - 8 < sizeof rsdp_copy ? size - 8 : sizeof rsdp_copy;
+        for (i = 0; i < (int)n; i++) rsdp_copy[i] = p[8 + i];
+        x86_boot_rsdp = rsdp_copy;
+      }
+      break;
+    }
+  }
+  /* the memory: to the RAM's end (the holes reserved), within the
+     direct map */
+  if (ram_top > DIRECT_MAP_TOP) ram_top = DIRECT_MAP_TOP;
+  if (ram_top) _asm_global_mem_size = (uint32_t)(ram_top >> 20);
+  else _asm_global_mem_size = info.mem_upper / 1024 + 1;
+  return &info;
+}
+
+/* start.asm's: the information in Multiboot 1's form, the memory's size
+   set */
+multiboot_info_t * x86_64_boot_info(uint32_t magic, uint32_t addr)
+{
+  multiboot_info_t * mb = (multiboot_info_t *)(vaddr_t)addr;
+  if (magic == MB2_MAGIC) return from_multiboot2(addr);
+  /* Multiboot 1: mem_upper, the KB above the first MB */
+  _asm_global_mem_size = mb->mem_upper / 1024 + 1;
+  (void)MB1_MAGIC;
+  return mb;
+}

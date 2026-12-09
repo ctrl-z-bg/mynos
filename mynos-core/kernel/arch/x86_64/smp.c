@@ -26,6 +26,7 @@
 #include "delay.h"
 #include "arch.h"
 #include "layout.h"
+#include "boot.h"
 #include "idt.h"
 #include "mem/dynalloc.h"
 #include "kstat.h"
@@ -276,7 +277,9 @@ static int madt_cpus(uint32_t * ids, int max)
   uint32_t n, i, entry_size;
   int found = 0;
 
-  rsdp = ebda ? rsdp_in(ebda, ebda + 1024) : NULL;
+  /* Multiboot2's copy (UEFI has no BIOS areas); else the BIOS's places */
+  rsdp = x86_boot_rsdp;
+  if (!rsdp) rsdp = ebda ? rsdp_in(ebda, ebda + 1024) : NULL;
   if (!rsdp) rsdp = rsdp_in(0xE0000, 0x100000);
   if (!rsdp) return 0;
   /* ACPI 2: the XSDT (64-bit entries); else the RSDT */

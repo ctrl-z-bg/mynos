@@ -63,7 +63,8 @@ void arch_init_kernel_space(uint32_t first_free_phy_page, const paddr_t * start,
 			    const uint32_t * len, int n)
 {
   paddr_t pdpt, page;
-  pte_t * pd, * pml4, * boot = PHYS_TO_VIRT(0x100000);
+  extern char boot_pml4[];                       /* start.asm's */
+  pte_t * pd, * pml4, * boot = PHYS_TO_VIRT((paddr_t)(vaddr_t)boot_pml4);
   int i;
 
   kernel_pml4 = new_table();

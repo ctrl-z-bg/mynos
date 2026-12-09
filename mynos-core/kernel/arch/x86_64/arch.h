@@ -19,6 +19,9 @@
 
 /* the machine, as uname says it */
 #define ARCH_MACHINE "x86_64"
+/* the memory map's holes (boot.c: under UEFI, the RAM to its end) */
+void x86_64_reserve_holes(void);
+#define ARCH_RESERVE_HOLES() x86_64_reserve_holes()
 
 /* ---- interrupts ---- */
 

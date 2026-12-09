@@ -112,4 +112,9 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends g++ \
  && rm -rf /var/lib/apt/lists/*
 ENV MYNOS_GXX=x86_64-linux-gnu-g++
+# GRUB for UEFI, for a PC's USB stick (tools/make-usb-pc.sh, mynos-gx3x.1);
+# last, so that adding it reuses every layer above
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends grub-efi-amd64-bin mtools \
+ && rm -rf /var/lib/apt/lists/*
 WORKDIR /mynos
