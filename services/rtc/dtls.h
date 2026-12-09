@@ -52,6 +52,9 @@ int dtls_read(struct dtls * d, uint8_t * buf, int max);
 /* what went wrong last (mbedTLS's words) */
 const char * dtls_error(struct dtls * d);
 
+/* random bytes (the generator the certificates' keys come from): 0, or -1 */
+int dtls_random(void * buf, int n);
+
 /* the first byte of a DTLS record (RFC 7983's demultiplexing: 20-63) */
 static inline int dtls_is(const uint8_t * p, int len) { return len > 0 && p[0] >= 20 && p[0] <= 63; }
 

@@ -43,6 +43,12 @@ static int seed(void)
   return 0;
 }
 
+int dtls_random(void * buf, int n)
+{
+  if (seed() < 0) return -1;
+  return mbedtls_ctr_drbg_random(&drbg, buf, (size_t)n) == 0 ? 0 : -1;
+}
+
 /* ---- the certificate ---- */
 
 struct dtls_cert {
