@@ -599,7 +599,7 @@ says whether the region may be written.
 |---|---|---|
 | `register` | a process with the `io` privilege | becomes the pager (one at a time); gets a semaphore of its own |
 | `region (pid, npages, token, writable)` | the pager | reserves `npages` of `pid`'s linear space, entries marked with tokens `token`, `token+1`...: the first page's address |
-| `next` | the pager | the next page waited for: pid, address, token, write |
+| `next` | the pager | the next page waited for: pid, page number, token, write (four 32-bit words; libmynos's `mynos_pagerNext` gives the address) |
 | `supply (pid, address, src)` | the pager | its own page at `src` moves (not copied) to `pid` at that address; its address gets a fresh page at its next use. `src` 0: no page |
 | `query (pid, address)` | the pager | a page it gave: 0 if not there any more, else 1, 2 if used since the last query, 4 if written since the last copy; its use forgotten (the processor's Accessed bit) |
 | `evict (pid, address, dst, token, writable)` | the pager | that page taken back: its frame moves to the pager's page at `dst`, and `pid`'s entry is the pager's again, with `token`: its next use faults to the pager |

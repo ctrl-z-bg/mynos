@@ -181,4 +181,6 @@ int copy_from_user(void * kernel, const void * user, uint32_t n);
    memory and it is shorter than max, else -1 */
 int __mem_userString(const char * s, uint32_t max);
 
+extern paddr_t mem_ram_top;           /* the end of all the RAM (main.c) */
+
 #endif
