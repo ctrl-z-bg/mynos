@@ -5260,9 +5260,10 @@ let prepare_cache ?(tracked = false) c ~image ~width ~height (styles : Style.sty
      the same. Walking them took two thirds of this, on every layout) *)
   let mutations = Atomic.get Dom.mutations and font_gen = Fonts.locked (fun () -> !Fonts.web_gen) in
   (* (the parents in this document that lost a child since: taken now,
-     whatever the way the dirty nodes are found below) *)
+     whatever the way the dirty nodes are found below; none if the tree
+     did not change, not looked for then) *)
   let lost_gen = Atomic.get Dom.lost_gen in
-  let lost =
+  let lost = if c.c_mutations = mutations then [] else
     let rec root (n : Dom.node) = match n.parent with Some p -> root p | None -> (match n.host with Some h -> root h | None -> n) in
     Dom.take_lost (fun p -> root p == doc) in
   let tree_same = c.c_mutations = mutations and fonts_same = c.c_font_gen = font_gen in

@@ -147,12 +147,14 @@ let sheet_touched n = if in_style n || holds_sheet n then sheets_changed ()
 
 (* the parents that lost a child since the layout of their document last
    looked (a removal, a move: a move's old parent is in no change list;
-   Layout.prepare_cache); more than 4096: forgotten, [lost_gen] moved on *)
+   Layout.prepare_cache; one in a tree out of any document stays till it
+   is in one again, or forgotten); more than 1024: all forgotten,
+   [lost_gen] moved on *)
 let lost_lock = Mutex.create ()
 let lost : (int, node) Hashtbl.t = Hashtbl.create 64
 let lost_gen = Atomic.make 0
 let note_lost p = Mutex.protect lost_lock (fun () ->
-    if Hashtbl.length lost >= 4096 then (Hashtbl.reset lost; Atomic.incr lost_gen);
+    if Hashtbl.length lost >= 1024 then (Hashtbl.reset lost; Atomic.incr lost_gen);
     Hashtbl.replace lost p.id p)
 let take_lost keep =
   Mutex.protect lost_lock (fun () ->
