@@ -10,20 +10,25 @@
 set -eu
 arch=$1
 tree=/mynos/$2
+# (aarch64: cross-compiled; V8's tools that run during the build, torque
+# and mksnapshot among them, made for the host, x86-64)
+cross=
 case $arch in
     x86_64) t=x86_64-linux-musl; cpu=x64 ;;
+    aarch64) t=aarch64-linux-musl; cpu=arm64; cross=--cross-compiling ;;
 esac
 w=/mynos/build/v8-$arch
 src=$w/node-v24.19.0
 stage=$w/stage
 export CC=$t-gcc CXX=$t-g++ AR=$t-ar RANLIB=$t-ranlib
-export CC_host=$CC CXX_host=$CXX AR_host=$AR
+h=x86_64-linux-musl
+export CC_host=$h-gcc CXX_host=$h-g++ AR_host=$h-ar
 mkdir -p $stage
 cd $src
 # (ICU's data: our selection, icu_mynos.json, in place of node's small one)
 cmp -s /mynos/ports/v8/icu_mynos.json tools/icu/icu_small.json || cp /mynos/ports/v8/icu_mynos.json tools/icu/icu_small.json
 if [ ! -f out/tools/v8_gypfiles/d8.target.mk ]; then
-    ./configure --dest-cpu=$cpu --dest-os=linux --fully-static --with-intl=small-icu \
+    ./configure --dest-cpu=$cpu --dest-os=linux $cross --fully-static --with-intl=small-icu \
         --without-inspector --without-npm --without-corepack \
         --without-node-snapshot --without-node-code-cache
     python3 tools/gyp_node.py -f make -Dtest_isolation_mode=noop -Dpython=python3 tools/v8_gypfiles/d8.gyp

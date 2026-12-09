@@ -8,8 +8,9 @@
 # V8) and for MyNOS (as MyNOS's programs: at 0x40000000, with libmynos),
 # which runs on the kernel's address-space regions (mynos-85zk.2).
 #
-# Usage: ports/v8/build.sh [ARCH]      (x86_64, the default; MyNOS built
-# for it first: build/ARCH/tree's libmynos)
+# Usage: ports/v8/build.sh [ARCH]      (x86_64, the default, or aarch64,
+# the Raspberry Pis: cross-compiled, V8's build tools made for the host;
+# MyNOS built for it first: build/ARCH/tree's libmynos)
 # The work is in build/v8-ARCH; in build/v8-ARCH/stage, d8 (Linux),
 # d8-mynos, and jsd-v8 (jsd on V8, for MyNOS; jsd-v8.full unstripped). FRESH=1 starts again from the tarball. JOBS: make's jobs (4).
 set -eu
@@ -17,7 +18,8 @@ cd "$(dirname "$0")/../.."
 arch=${1:-x86_64}
 case $arch in
     x86_64) tree=build/x86_64/tree ;;
-    *) echo "build.sh: x86_64 only for now, not $arch" >&2; exit 2 ;;
+    aarch64) tree=build/aarch64/tree ;;
+    *) echo "build.sh: x86_64 or aarch64, not $arch" >&2; exit 2 ;;
 esac
 w=build/v8-$arch
 nd=node-v24.19.0

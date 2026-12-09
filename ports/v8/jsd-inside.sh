@@ -11,7 +11,8 @@ set -eu
 arch=$1
 tree=/mynos/$2
 case $arch in
-    x86_64) t=x86_64-linux-musl ;;
+    x86_64) t=x86_64-linux-musl; m=-m64 ;;
+    aarch64) t=aarch64-linux-musl; m= ;;
 esac
 w=/mynos/build/v8-$arch
 src=$w/node-v24.19.0
@@ -22,7 +23,7 @@ obj=$src/out/Release/obj
 # (V8's own list, ICU's folders among them: make's $(srcdir), $(obj))
 incs="$(sed -n '/^INCS_Release :=/,/^$/p' $mk | grep -o '\-I[^ ]*' | sed "s|\$(srcdir)|$src|; s|\$(obj)|$obj|" | tr '\n' ' ') -I$tree/mynos-lib/include"
 mkdir -p $w/jsd
-eval "$t-g++ -c /mynos/services/js/jsd-v8.cc -o $w/jsd/jsd-v8.o -O2 -pthread -m64 -std=gnu++20 -fno-rtti \
+eval "$t-g++ -c /mynos/services/js/jsd-v8.cc -o $w/jsd/jsd-v8.o -O2 -pthread $m -std=gnu++20 -fno-rtti \
  -fno-exceptions -fno-strict-aliasing -Wall -Wno-unused-parameter $defs $incs"
 # Web Cryptography: webcrypto.c, QuickJS's jsd's, over v8/quickjs.h; mbedTLS
 # an archive (only the modules it calls are linked), as services/js/Makefile's
@@ -34,7 +35,7 @@ if [ ! -f $w/jsd/libmbedcrypto.a ] || [ $js/mbedtls_jsd.h -nt $w/jsd/libmbedcryp
   ar rcs $w/jsd/libmbedcrypto.a $w/jsd/mbedtls/*.o
 fi
 eval "$t-gcc -O2 -Wall -D_GNU_SOURCE -I$js/v8 $mbf -c $js/webcrypto.c -o $w/jsd/webcrypto.o"
-eval "$t-g++ -c $js/v8/webcrypto-v8.cc -o $w/jsd/webcrypto-v8.o -O2 -pthread -m64 -std=gnu++20 -fno-rtti \
+eval "$t-g++ -c $js/v8/webcrypto-v8.cc -o $w/jsd/webcrypto-v8.o -O2 -pthread $m -std=gnu++20 -fno-rtti \
  -fno-exceptions -fno-strict-aliasing -Wall $defs $incs"
 d=$src/out/Release/.deps$src/out/Release/d8.d
 cmd=$(sed -n 's/^cmd_[^ ]* := //p' $d | head -1)
