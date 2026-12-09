@@ -152,6 +152,27 @@ val file_picker : ui -> int -> picked option
 (** Draw the picker [id] if it is open: [Some] once it is answered (it is
     closed then). *)
 
+(** {1 The right button, Shift and Ctrl, a menu} *)
+
+val right_clicked : ui -> int -> int -> int -> int -> bool
+(** The right button was pressed in this frame, in the rectangle. *)
+
+val modifiers : ui -> bool * bool
+(** Shift and Ctrl, held now (with a click: to choose several). Call it at
+    every frame. *)
+
+val open_menu : ui -> int -> string list -> unit
+(** [open_menu ui id labels]: a menu at the pointer; ["-"]: a line between
+    two groups. While it is open, the window's other widgets get no pointer
+    and no keys. *)
+
+val menu : ui -> int -> int option
+(** Draw the menu [id] if it is open, last, over the rest: [Some i] in the
+    frame where its [i]-th label was chosen. A click elsewhere or Escape
+    closes it. *)
+
+val menu_open : int -> bool
+
 exception Quit
 
 val run : ?title:string -> ?tick:float -> ?resizable:int * int -> ?unsaved:(unit -> bool) ->

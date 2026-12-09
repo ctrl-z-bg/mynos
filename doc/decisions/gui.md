@@ -421,6 +421,30 @@ After X minutes a picture, after Y > X the screen off.
   64 rows. Each one is a little aside, so that the same pixels are not lit
   for hours.
 
+## Files and the clipboard (2026-12-09; mynos-0bvw)
+
+The clipboard held one text; Files copied one file at a time, no folders,
+inside one window.
+
+- clipboard/1 has an item: a text, files (their paths, copied or cut) or a
+  picture (a PNG's bytes). `get` and `set` are as before, so that packages
+  built before go on working: files are their paths, one a line.
+- Files are paths, not their contents: a copy costs nothing until it is
+  pasted, and a file changed meanwhile is pasted as it is then. Files that
+  were cut are for one paste, and not kept in the history.
+- The history is the service's: 20 things, 8 MB in all. It is not `safe`
+  (an agent asks before it reads it): a password may be in it.
+- `gui/fileops.ml` does the work a step at a time, in the window's own
+  frames: no thread, and the window answers, shows how far it is, stops it.
+  A file is written beside its place (`~copy1.tmp`) and renamed when whole;
+  one it replaces steps aside until then. Moving removes a source only
+  after that. `tests/clipboard` runs it on the host over random trees too.
+- What opens a file is a table in Files (`gui/kinds.ml`), not in the
+  packages: a package that says what it opens is better, when there are
+  more.
+- `/tmp` has folders (tmpfs): a folder could not be pasted there.
+- Found on the way: fatfs let a folder be moved inside itself, and lost it.
+
 ## Not now
 
 - Several screens, other resolutions chosen by the user, other cards

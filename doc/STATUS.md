@@ -4485,3 +4485,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   windows, mynos-c9g3.5 by mynos-3vfk.3), and its "Not yet" says what
   remote windows still lack (the pointer's shape, the clipboard, the
   sound, speed, a window on two displays with two people's input).
+- **2026-12-09** — Files and the clipboard (mynos-0bvw): the clipboard
+  holds files and pictures too, and the last 20 things copied (the menu's
+  Clipboard, `screenshot -c`); Files copies, moves and deletes folders and
+  several files at once, between windows, shows PNG and JPEG, opens each
+  kind with its program, sorts, searches, has a right-click menu. /tmp has
+  folders. fatfs no longer lets a folder be moved inside itself (it was
+  lost).
