@@ -1567,6 +1567,7 @@ static int release_text(const unsigned char * s, int n, char * text);
    CONSOLE_SCANCODES): to the focused window (under the lock). 1: the
    session ended (Ctrl-Alt-End), 2: no window has the focus */
 static void set_zoom(struct window * w, int k);
+static void cycle_focus(int back);
 static int deliver_key(const unsigned char * k, int len)
 {
   struct event e;
@@ -1578,6 +1579,13 @@ static int deliver_key(const unsigned char * k, int len)
     end_session();
     return 1;
   }
+  /* Alt+Tab, Alt+Shift+Tab (consoled's and vncd's ESC [ 9 ; 3 u, ; 4 u,
+     CSI u): another window's focus (mynos-jiee); their releases nothing */
+  if (len == 6 && (!memcmp(k, "\033[9;3u", 6) || !memcmp(k, "\033[9;4u", 6))) {
+    cycle_focus(k[4] == '4');
+    return 0;
+  }
+  if (len == 8 && (!memcmp(k, "\033[9;3:3u", 8) || !memcmp(k, "\033[9;4:3u", 8))) return 0;
   if (focus < 0) return 2;
   /* Ctrl-Alt-PgUp, PgDn (ESC [ 5 ; 7 ~, ESC [ 6 ; 7 ~): the focused
      window's zoom, one more, one less (mynos-1jx1) */
@@ -1632,6 +1640,31 @@ static void set_focus(int slot)
     compose_window(&win[slot]);
   }
   BAR_CHANGED();
+}
+
+/* Alt+Tab: the top window sent to the bottom, the one under it raised
+   and focused (each Alt+Tab another, every window in turn); with Shift
+   (back) the bottom one raised. Windows not shown yet are passed over;
+   nothing while a window has the whole screen. */
+static void cycle_focus(int back)
+{
+  int i, n, top, down;
+  if (fullscreen >= 0 || norder == 0) return;
+  if (back) {
+    for (i = 0; i < norder; i++)
+      if (win[order[i]].shown) { set_focus(order[i]); return; }
+    return;
+  }
+  down = order[norder - 1];
+  for (n = 0; n < norder; n++) {
+    top = order[norder - 1];
+    for (i = norder - 1; i > 0; i--) order[i] = order[i - 1];
+    order[0] = top;
+    if (win[order[norder - 1]].shown) break;
+  }
+  if (order[norder - 1] == down) return;   /* one window shown: itself */
+  set_focus(order[norder - 1]);
+  if (win[down].used && win[down].shown) compose_window(&win[down]);   /* now under the others */
 }
 
 static void remove_window(int slot)

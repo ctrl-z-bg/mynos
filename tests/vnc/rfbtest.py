@@ -221,6 +221,16 @@ check("clipboard: the client's in MyNOS's, Latin-1 as UTF-8",
 type_text("/disk/cliptest.byte set to the client\n")
 check("clipboard: MyNOS's to the client, as Latin-1",
       screen_until(lambda: b"to the client \xe9" in cut_texts, 10 * slow))
+# Alt+Tab (mynos-jiee): the welcome window, under the Terminal, raised and
+# focused; again, the Terminal back in front
+def alt_tab():
+    key(0xffe9, True); time.sleep(0.05); key(0xff09, True); time.sleep(0.05)
+    key(0xff09, False); time.sleep(0.05); key(0xffe9, False)
+check("the Terminal in front of the welcome window", px(300, 86) != 0x2D6CA2)
+alt_tab()
+check("Alt+Tab: the welcome window in front", screen_until(lambda: px(300, 86) == 0x2D6CA2, 5 * slow))
+alt_tab()
+check("Alt+Tab again: the Terminal in front", screen_until(lambda: px(300, 86) != 0x2D6CA2, 5 * slow))
 # a 16-bit format, 5-6-5, little-endian: the top bar's colour, converted.
 # On a connection of its own (it takes the place of this one), the format
 # set before any request: an update asked for in the old format may come

@@ -134,6 +134,11 @@ right:
 - **Focus.** A click in a window brings it to the front and gives it the
   keyboard. Everything typed goes to that window, Ctrl-C included.
 - **Moving.** Drag a window by its title bar.
+- **Changing window.** Alt+Tab gives the keyboard to the window under
+  the one in front and raises it; the one in front goes to the back, so
+  pressing it again goes through every window in turn. Alt+Shift+Tab
+  brings back the window at the very back. It works the same from a VNC
+  client; not while a window has the whole screen.
 - **Closing.** Press the close box and release on it: the window closes.
   If you slip off it before releasing, nothing happens.
 - **Zoom.** The button left of the close box shows each of the window's
