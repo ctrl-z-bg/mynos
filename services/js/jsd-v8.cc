@@ -176,6 +176,7 @@ static std::unique_ptr<v8::Platform> platform;
 static std::vector<Runtime *> agents;    /* every isolate with a thread (under lk) */
 static thread_local Runtime * self;      /* this thread's */
 static thread_local uintptr_t stack_floor;   /* this thread's stack limit, for scripts */
+static thread_local uintptr_t stack_low;     /* its lowest address */
 
 static Context * of(Local<v8::Context> cx)
 {
@@ -1895,6 +1896,23 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
   }
 }
 
+/* the pages of this thread's stack well below where it is now: given
+   back (zeros if touched again), at most once a second */
+/* (madvise's, not <sys/mman.h>: its MAP_TYPE is one of V8's instance
+   types) */
+extern "C" int madvise(void * addr, size_t len, int advice);
+#define JSD_MADV_DONTNEED 4
+
+static void stack_trim(void)
+{
+  static thread_local long last;
+  char here;
+  uintptr_t lo = (stack_low + 4095) & ~(uintptr_t)4095, hi = ((uintptr_t)&here - 256 * 1024) & ~(uintptr_t)4095;
+  if (!stack_low || hi <= lo || now_ms() - last < 1000) return;
+  last = now_ms();
+  madvise((void *)lo, hi - lo, JSD_MADV_DONTNEED);
+}
+
 /* an isolate's thread: its requests in order; V8's tasks while there is
    none; its end with its last context */
 static void * agent(void * arg)
@@ -1907,7 +1925,7 @@ static void * agent(void * arg)
     void * base;
     size_t size;
     if (pthread_getattr_np(pthread_self(), &at) == 0 && pthread_attr_getstack(&at, &base, &size) == 0 && size > 4 * 1024 * 1024)
-      stack_floor = (uintptr_t)base + 1024 * 1024;
+      { stack_floor = (uintptr_t)base + 1024 * 1024; stack_low = (uintptr_t)base; }
   }
   for (;;) {
     Job j = { -1, 0, NULL };
@@ -1933,8 +1951,11 @@ static void * agent(void * arg)
       continue;
     }
     if (tasks_run()) { idle = 0; continue; }
-    /* nothing to do: V8 may have put off a task (giving an idle page's
-       memory back): looked for each second, for half a minute */
+    /* nothing to do: the stack's pages a deep run touched given back (a
+       big script's compile: megabytes, each isolate's thread its own);
+       then V8 may have put off a task (giving an idle page's memory back):
+       looked for each second, for half a minute */
+    if (idle == 0) stack_trim();
     pthread_mutex_lock(&lk);
     if (self->jobs.empty()) {
       if (idle++ < 30) {
