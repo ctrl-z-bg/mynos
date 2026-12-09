@@ -1205,29 +1205,63 @@ static void port_scan(int n)
 
 /* ---- the controller ---- */
 
-static int find_xhci(int * bus_out, int * dev_out)
+/* the xHCI: on any bus, device and function (a PC's may be anywhere:
+   mynos-gx3x.2; a Pi 4's on bus 1) */
+static int find_xhci(int * bus_out, int * dev_out, int * fn_out)
 {
-  int bus, dev;
-  for (bus = 0; bus < 2; bus++)
-    for (dev = 0; dev < 32; dev++) {
-      unsigned int id = pci_read32(bus, dev, 0, 0), class;
-      if (id == 0xFFFFFFFF || id == 0) continue;
-      class = pci_read32(bus, dev, 0, 8) >> 8;
-      if (class == 0x0C0330) { *bus_out = bus; *dev_out = dev; return 0; }
-    }
+  int bus, dev, fn;
+#if defined __x86_64__ || defined __i386__
+  const int buses = 256, fns = 8;
+#else
+  const int buses = 2, fns = 1;           /* (a Pi 4's PCIe: no reads where nothing is) */
+#endif
+  for (bus = 0; bus < buses; bus++)
+    for (dev = 0; dev < 32; dev++)
+      for (fn = 0; fn < fns; fn++) {
+        unsigned int id = pci_read32(bus, dev, fn, 0), class;
+        if (id == 0xFFFFFFFF || id == 0) { if (fn == 0) break; continue; }
+        class = pci_read32(bus, dev, fn, 8) >> 8;
+        if (class == 0x0C0330) { *bus_out = bus; *dev_out = dev; *fn_out = fn; return 0; }
+        if (fn == 0 && !((pci_read32(bus, dev, 0, 12) >> 16) & 0x80)) break;   /* one function */
+      }
   return -1;
 }
 
-static int start(int bus, int dev)
+/* the controller taken from the firmware (xHCI 4.22.1: its extended
+   capability USB Legacy Support, ID 1): the OS's semaphore set, the
+   BIOS's waited for (a second at most), the firmware's SMIs off. A PC's
+   firmware keeps the keyboard so (its PS/2 emulation); a Pi's has none */
+static void take_from_firmware(void)
 {
-  unsigned long bar = pci_read32(bus, dev, 0, 0x10), dcbaa_bus, erst_bus;
+  unsigned int off = (R32(mmio, HCCPARAMS1) >> 16) << 2, ms;
+  while (off) {
+    volatile unsigned int * cap = (volatile unsigned int *)(mmio + off);
+    unsigned int next = ((cap[0] >> 8) & 0xFF) << 2;
+    if ((cap[0] & 0xFF) == 1) {
+      if (cap[0] & (1u << 16)) {
+        cap[0] |= 1u << 24;                       /* the OS's */
+        for (ms = 0; ms < 1000 && (cap[0] & (1u << 16)); ms++) mynos_sleep(1000);
+        mynos_log("usbd: the controller %s the firmware\n",
+                  (cap[0] & (1u << 16)) ? "not given up by" : "taken from");
+      }
+      cap[1] = (cap[1] & ~0xE011u) | 0xE0000000u;   /* SMIs off, their status cleared */
+      return;
+    }
+    off = next ? off + next : 0;
+  }
+}
+
+static int start(int bus, int dev, int fn)
+{
+  unsigned long bar = pci_read32(bus, dev, fn, 0x10), dcbaa_bus, erst_bus;
   unsigned long * erst;
   unsigned int caplen, scratch, i, ms;
-  if ((bar & 6) == 4) bar |= (unsigned long)pci_read32(bus, dev, 0, 0x14) << 32;
+  if ((bar & 6) == 4) bar |= (unsigned long)pci_read32(bus, dev, fn, 0x14) << 32;
   bar = pci_cpu_address(bar & ~0xFUL);  /* (a Pi 4's: through its PCIe's window) */
-  pci_write32(bus, dev, 0, 4, pci_read32(bus, dev, 0, 4) | 0x6);  /* memory, bus master */
+  pci_write32(bus, dev, fn, 4, pci_read32(bus, dev, fn, 4) | 0x6);  /* memory, bus master */
   mmio = mynos_mapPhysical(bar, 16);
   if (!mmio) { mynos_log("usbd: cannot map the controller at %lx\n", bar); return -1; }
+  take_from_firmware();
   caplen = mmio[CAPLENGTH];
   op = (volatile unsigned int *)(mmio + caplen);
   rt = (volatile unsigned int *)(mmio + (R32(mmio, RTSOFF) & ~0x1Fu));
@@ -1808,15 +1842,15 @@ static void * serve(void * arg)
 
 int main(void)
 {
-  int bus, dev, n, port;
+  int bus, dev, fn, n, port;
   unsigned int turns = 0;
   pthread_t t;
   struct event e;
-  if (find_xhci(&bus, &dev) < 0) {
+  if (find_xhci(&bus, &dev, &fn) < 0) {
     mynos_log("usbd: no USB controller (xHCI)\n");
     return 0;                         /* by choice: init does not start it again */
   }
-  if (start(bus, dev) < 0) return 1;
+  if (start(bus, dev, fn) < 0) return 1;
   mynos_sleep(100000);                /* the ports' connections seen */
   /* the service first, its requests waiting (the lock) until the devices
      are found */
