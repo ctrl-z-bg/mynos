@@ -1,0 +1,16 @@
+# isoroom.zt: an isometric room drawn, the first step of Filmation's worlds
+# in Zeta (SPEC C14, mynos-ovtn.1): a room of blocks, each through its
+# mask, from the back to the front.
+# frames: 120
+# expect log: drawn
+game "Isoroom" for zx48, zx128
+
+world castle = iso "isoroom/rooms.txt" blocks "isoroom/blocks.txt" cols 7 rows 7 layers 5 ink 6 paper 0:
+    '#': stone
+    'f': tile
+
+main:
+    castle.draw(0)
+    log "drawn"
+    loop:
+        wait frame

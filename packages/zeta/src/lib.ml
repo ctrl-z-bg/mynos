@@ -4081,7 +4081,8 @@ let expand ?(target = "msx1") (decls : decl list) =
         k
       | (_, l) :: _ -> err l "tick every N (one line)");
   let world = List.find_map (fun d -> match d.d with
-      | World w -> Some w.wname | Object (n, ("BitmapWorld" | "BitmapScroll"), _, _) -> Some n | _ -> None) decls in
+      | World w when w.wkind <> "iso" -> Some w.wname
+      | Object (n, ("BitmapWorld" | "BitmapScroll"), _, _) -> Some n | _ -> None) decls in
   let pal_files = List.filter_map (fun d -> match d.d with
       | Asset ("palette", n, "pal", f, _) -> Some (n, f) | _ -> None) decls in
   let mirrored = List.filter_map (fun d -> match d.d with

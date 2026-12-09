@@ -859,6 +859,32 @@ let zs_carry_i = hidden "zs_carry_i" U8
    layers) both read it *)
 let zt_draw_f = hidden "zt_draw_f" U8
 let scrollers : scroller list ref = ref []
+
+(* an isometric world (SPEC C14, mynos-ovtn.1): a room's size in cells,
+   its colours, the blocks (224 bytes each: a line's 4 bytes, each its
+   mask then its picture) and the rooms (their cells, layer by layer from
+   the floor up, each layer by rows) *)
+type iso_info = { i_x : int; i_y : int; i_z : int; i_attr : int; i_blocks : string list; i_rooms : string list }
+let iso_worlds : (string * iso_info) list ref = ref []
+
+(* where a room is shown: its blocks' columns from ZI_OXB (bytes), its
+   lines from ZI_OY, the room centred on the screen *)
+let iso_oxb i = 16 - (i.i_x - i.i_y)
+let iso_oy i = (192 - (8 * (i.i_x + i.i_y) + 12 * i.i_z)) / 2 + 12 * i.i_z
+
+let iso_rom (_, i) =
+  let b = Buffer.create 8192 in
+  let bytes s =
+    String.iteri (fun k c ->
+        Buffer.add_string b (if k mod 16 = 0 then "    db " else ",");
+        Buffer.add_string b (string_of_int (Char.code c));
+        if k mod 16 = 15 || k = String.length s - 1 then Buffer.add_char b '\n') s in
+  Buffer.add_string b "zi_blocks:\n";
+  List.iter bytes i.i_blocks;
+  Buffer.add_string b "zi_rooms_addr:\n";
+  List.iteri (fun k _ -> Buffer.add_string b (Printf.sprintf "    dw zi_room_%d\n" k)) i.i_rooms;
+  List.iteri (fun k r -> Buffer.add_string b (Printf.sprintf "zi_room_%d:\n" k); bytes r) i.i_rooms;
+  Buffer.contents b
 (* a Scroller cells (or smooth) on the MSX2: its second name table in the
    second pattern bank, the screen in one bank while it is shown (zs_onebank,
    zs_leave at a change of scene, rt_vcopy3 leaving bank 1 alone) *)
@@ -1384,6 +1410,8 @@ let rec elab sc want (e : Syntax.expr) : ex =
       (match lookup_opt sc f with
        | Some (`Method p) -> call_method sc line p (self_ex sc line) args
        | _ -> call sc want line f args)
+    | Call ({ e = Field ({ e = Name w; _ }, m); _ }, args) when List.mem_assoc w !iso_worlds && not (List.mem_assoc w sc.vars) ->
+      iso_call sc line w m args
     | Call ({ e = Field ({ e = Name w; _ }, m); _ }, args) when List.mem_assoc w !worlds && not (List.mem_assoc w sc.vars) ->
       world_call sc line w m args
     | Field ({ e = Name w; _ }, m) when List.mem_assoc w !worlds && not (List.mem_assoc w sc.vars) ->
@@ -1703,6 +1731,15 @@ and call sc want line f args =
       if not (List.mem f sc.proc.calls) then sc.proc.calls <- f :: sc.proc.calls;
       mk (Callp (p, actual)) p.ret
     | _ -> err line "%s is not a procedure" f
+
+(* an isometric world's methods (SPEC C14): draw(room), for now *)
+and iso_call sc line w m args =
+  let u8 e = convert line U8 (elab sc (Some U8) e) in
+  let pos = List.map (function Pos a -> a | Named (n, _) -> err line "%s.%s: no named arguments (%s)" w m n) args in
+  if not (String.starts_with ~prefix:"zx" !build_target) then err line "%s: an iso world is the Spectrum's, for now (SPEC C14)" w;
+  match m, pos with
+  | "draw", [ r ] -> mk (Rt ("zi_draw", [ "a", u8 r ])) Void
+  | _ -> err line "%s.%s: an iso world has draw(room), for now" w m
 
 (* the world's methods (LIBRARY §L1): start, flags_at, span_v, span_h, tile_at *)
 and world_call sc line w m args =
@@ -3265,6 +3302,95 @@ let tile_line ?tile_no line (flags : int array) gflags n toks =
 (* the rooms: from text (rows of rooms side by side, a space between,
    blank lines between rows of rooms, 32 columns a room), or from a Tiled
    map (msxdsl's World.from_tmx: 32 x (24 - top) cells a room) *)
+(* world W = iso "ROOMS" blocks "BLOCKS" cols X rows Y layers Z ink I
+   paper P bright B, its legend 'c': BLOCK (SPEC C14) *)
+let load_iso line (w : Syntax.world) =
+  let known = [ "blocks"; "cols"; "rows"; "layers"; "ink"; "paper"; "bright" ] in
+  List.iter (fun (k, _) -> if not (List.mem k known) then
+                err line "world %s = iso: %s is not one of its options (%s)" w.wname k (String.concat ", " known)) w.wopts;
+  let opt k d = match List.assoc_opt k w.wopts with Some (Some e) -> int_of line (eval [] e) | _ -> d in
+  let bfile = match List.assoc_opt "blocks" w.wopts with
+    | Some (Some { Syntax.e = Str f; _ }) -> f
+    | _ -> err line "world %s = iso \"ROOMS\" blocks \"BLOCKS\"" w.wname in
+  let nx = opt "cols" 7 and ny = opt "rows" 7 and nz = opt "layers" 5 in
+  if nx < 1 || ny < 1 || nx + ny > 16 then err line "world %s = iso: cols + rows at most 16 (the screen's width)" w.wname;
+  if nz < 1 || 8 * (nx + ny) + 12 * nz > 192 then err line "world %s = iso: the room is higher than the screen (8 (cols + rows) + 12 layers > 192)" w.wname;
+  let attr = opt "ink" 7 + 8 * opt "paper" 0 + 64 * opt "bright" 0 in
+  (* the blocks: "block NAME", then up to 28 lines of up to 32
+     characters: X (or #) ink, - paper, . or a space: nothing *)
+  let blocks = ref [] in
+  let cur = ref None in
+  let close () = match !cur with
+    | Some (n, rows) -> blocks := (n, List.rev rows) :: !blocks; cur := None
+    | None -> () in
+  List.iter (fun l ->
+      let t = String.trim l in
+      if String.starts_with ~prefix:"block " t then (close (); cur := Some (String.trim (String.sub t 6 (String.length t - 6)), [])) 
+      else if t = "" || t.[0] = ';' then ()
+      else match !cur with
+        | Some (n, rows) ->
+          if List.length rows >= 28 then err line "%s: block %s: 28 lines at most" bfile n;
+          cur := Some (n, l :: rows)
+        | None -> err line "%s: a block begins with \"block NAME\"" bfile) (String.split_on_char '\n' (read_rel line bfile));
+  close ();
+  let blocks = List.rev !blocks in
+  if blocks = [] || List.length blocks > 255 then err line "%s: 1 to 255 blocks" bfile;
+  let picture rows =
+    let b = Bytes.make 224 '\000' in
+    List.iteri (fun r l ->
+        for byte = 0 to 3 do
+          let m = ref 0 and p = ref 0 in
+          for bit = 0 to 7 do
+            let j = 8 * byte + bit in
+            let c = if j < String.length l then l.[j] else '.' in
+            m := !m lsl 1; p := !p lsl 1;
+            (match c with
+             | 'X' | '#' -> p := !p lor 1
+             | '-' -> ()
+             | _ -> m := !m lor 1)
+          done;
+          Bytes.set b (8 * r + 2 * byte) (Char.chr !m);
+          Bytes.set b (8 * r + 2 * byte + 1) (Char.chr !p)
+        done) rows;
+    for r = List.length rows to 27 do                (* (lines left out: nothing) *)
+      for byte = 0 to 3 do Bytes.set b (8 * r + 2 * byte) '\255' done
+    done;
+    Bytes.to_string b in
+  let block_no l n = match List.find_index (fun (b, _) -> b = n) blocks with
+    | Some i -> i + 1 | None -> err l "%s is not a block of %s" n bfile in
+  let cmap = List.map (fun (c, toks, l) -> match toks with
+      | Syntax.TName n :: _ -> Char.chr c, block_no l n
+      | _ -> err l "an iso world's legend: 'c': BLOCK") w.legend in
+  (* the rooms: "room" starts each; its layers from the floor up, a blank
+     line between, each its rows of characters ('.' or a space: empty) *)
+  let rooms = ref [] and layers = ref [] and layer = ref [] in
+  let end_layer () = if !layer <> [] then (layers := List.rev !layer :: !layers; layer := []) in
+  let end_room () = end_layer (); if !layers <> [] then (rooms := List.rev !layers :: !rooms; layers := []) in
+  List.iter (fun l ->
+      let t = String.trim l in
+      if t = "room" || String.starts_with ~prefix:"room " t then (end_room (); layers := [])
+      else if t = "" then end_layer ()
+      else if t.[0] = ';' then ()
+      else layer := l :: !layer) (String.split_on_char '\n' (read_rel line w.wfile));
+  end_room ();
+  let rooms = List.rev !rooms in
+  if rooms = [] then err line "%s: no room" w.wfile;
+  let cells k ls =
+    if List.length ls > nz then err line "%s: room %d has %d layers (layers %d)" w.wfile k (List.length ls) nz;
+    let b = Bytes.make (nx * ny * nz) '\000' in
+    List.iteri (fun z rows ->
+        if List.length rows > ny then err line "%s: room %d, layer %d: %d rows (rows %d)" w.wfile k z (List.length rows) ny;
+        List.iteri (fun y r ->
+            String.iteri (fun x c ->
+                if x >= nx then (if c <> ' ' && c <> '.' then err line "%s: room %d, layer %d: a row longer than cols %d" w.wfile k z nx)
+                else if c <> '.' && c <> ' ' then
+                  match List.assoc_opt c cmap with
+                  | Some n -> Bytes.set b ((z * ny + y) * nx + x) (Char.chr n)
+                  | None -> err line "%s: room %d: '%c' is not in the legend" w.wfile k c) r) rows) ls;
+    Bytes.to_string b in
+  { i_x = nx; i_y = ny; i_z = nz; i_attr = attr; i_blocks = List.map (fun (_, r) -> picture r) blocks;
+    i_rooms = List.mapi cells rooms }
+
 let load_world line (w : Syntax.world) =
   let opt k = match List.assoc_opt k w.wopts with Some (Some e) -> Some e | _ -> None in
   let ts = match opt "tiles" with
@@ -4460,9 +4586,9 @@ let check (decls : Syntax.decl list) : game =
   scenes := []; per_game := []; Hashtbl.reset helper_by_name; flow := None; uses_over_t := false; songs := []; scc_songs := []; waves := []; Mml.wave_max := -1; pt3s := []; sfxs := []; beeps := []; afxs := [];
   Mml.psg_clock := (if !build_target = "zx128" then 3546900. else 3579545.);
   Mml.cpu_clock := (if !build_target = "zx128" then 3546900 else 3_500_000); Hashtbl.reset spawn_variants; Hashtbl.reset count_procs; every_syms := []; keep_bytes := 0; Hashtbl.reset movers;
-  tilesets := []; tiles_at := []; palettes := []; images := []; canvas := None; worlds := []; scrollers := []; spr2_blocks := []; Hashtbl.reset world_procs; sprite_mode := "mono"; beep_after_flush := false; beeper_songs := [];
+  tilesets := []; tiles_at := []; palettes := []; images := []; canvas := None; worlds := []; iso_worlds := []; scrollers := []; spr2_blocks := []; Hashtbl.reset world_procs; sprite_mode := "mono"; beep_after_flush := false; beeper_songs := [];
   no_music := List.exists (fun (d : Syntax.decl) -> match d.d with Block ("nomusic", _, _) -> true | _ -> false) decls;
-  let world_decls = ref [] and map_decls = ref [] and object_decls = ref [] in
+  let world_decls = ref [] and map_decls = ref [] and object_decls = ref [] and iso_decls = ref [] in
   let actor_decls = ref [] in
   (* the actors a world's legend spawns once ('k': floor spawn Item(…) once) *)
   let once_actors = List.concat_map (fun (d : Syntax.decl) -> match d.d with
@@ -5123,6 +5249,7 @@ let check (decls : Syntax.decl list) : game =
          | None -> ());
         if List.mem_assoc "at" opts || shift <> None then tiles_at := n :: !tiles_at;
         tilesets := (n, ts) :: !tilesets
+      | World w when w.wkind = "iso" -> iso_decls := (w, line) :: !iso_decls
       | World w -> world_decls := (w, line) :: !world_decls
       | Map w -> map_decls := (w, line) :: !map_decls
       | Object (n, "Canvas", _, opts) when String.starts_with ~prefix:"zx" !build_target ->
@@ -5416,6 +5543,10 @@ let check (decls : Syntax.decl list) : game =
       let show = mkp "show" in
       show.params <- [ { sname = "hero"; label = Printf.sprintf "a_%s__show_hero" w.wname; sty = U8; owner = show.pname;
                          init = None; rom = [] } ]) (List.rev !world_decls);
+  (* the isometric worlds (SPEC C14) *)
+  List.iter (fun ((w : Syntax.world), line) ->
+      if !iso_worlds <> [] || !worlds <> [] then err line "one world a game, for now";
+      iso_worlds := (w.wname, load_iso line w) :: !iso_worlds) (List.rev !iso_decls);
   (* the objects (SPEC B5): Scroller cells over a map (LIBRARY L5) *)
   List.iter (fun (n, cls, m, opts, line) ->
       if cls <> "Scroller cells" && cls <> "Scroller hardware" && cls <> "Scroller smooth" then
@@ -6198,7 +6329,8 @@ let check (decls : Syntax.decl list) : game =
                  if List.length splits > 1 then splits else []);
     sprite_bytes = !sprite_bytes; sprite_groups = List.map (fun (g, (_, b)) -> g, !b) !sprite_groups;
     sprite_group_banks = !group_banks; uses_input = !uses_input; controls = !Controls.custom; uses_dl = !uses_dl;
-    extra_rom = String.concat "" (List.map (fun (_, w) -> world_rom w) !worlds @ List.map scroller_rom (List.filter (fun s -> s.s_pfx = "") !scrollers));
+    extra_rom = String.concat "" (List.map (fun (_, w) -> world_rom w) !worlds @ List.map scroller_rom (List.filter (fun s -> s.s_pfx = "") !scrollers)
+                                  @ List.map iso_rom !iso_worlds);
     scroll_b = List.exists (fun s -> s.s_pfx <> "") !scrollers;
     sbank_b = (match List.find_opt (fun s -> s.s_pfx <> "") !scrollers with Some s -> s.s_bank | None -> 0);
     extra_rom_b = (match List.find_opt (fun s -> s.s_pfx <> "") !scrollers with Some s -> rename_b (scroller_rom s) | None -> "");
@@ -6210,5 +6342,7 @@ let check (decls : Syntax.decl list) : game =
                                 else List.map (fun (n, v) -> rename_b n, v) (hw_equates s)) !scrollers @ List.concat_map (fun (_, w) ->
         [ "ZW_TOP8", w.w_top * 8; "ZW_H8", w.w_h * 8; "ZW_SIZE", 32 * w.w_h; "ZW_TB", 4 * w.w_h; "ZW_EMPTY", w.w_empty; "ZW_TBASE", 128;
           "ZW_TAKEN", 4 * w.w_h * w.w_cols * w.w_rows + 2 * ((w.w_once + 15) / 16); "ZW_NT", List.length w.w_tiles.ts_names ]
-        @ (if world_after w then [ "ZW_AFTER", 1 ] else [])) !worlds;
+        @ (if world_after w then [ "ZW_AFTER", 1 ] else [])) !worlds
+      @ List.concat_map (fun (_, i) -> [ "ZI_X", i.i_x; "ZI_Y", i.i_y; "ZI_Z", i.i_z; "ZI_OXB", iso_oxb i; "ZI_OY", iso_oy i;
+                                         "ZI_ATTR", i.i_attr ]) !iso_worlds;
     clash = !sprite_mode = "clash"; masked = !sprite_mode = "masked" && String.starts_with ~prefix:"zx" !build_target; uses_s5 = !uses_s5 || !Lib.bitmap_rooms <> [] }
