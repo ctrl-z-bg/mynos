@@ -18,6 +18,11 @@
  * stack limited, a run stopped after RUN_MS. In C, a process of its own:
  * a page's scripts are untrusted, and a fault here does not take the
  * browser down. The DOM comes next: handles to the browser's nodes.
+ * Each page's runtime has a thread (mynos-3a9g.89.3.5, as jsd-v8's), so
+ * that pages' scripts run side by side: the front thread receives the
+ * requests and queues each to its runtime's thread, which serves them in
+ * order. [lk] guards what they share: the contexts' table, the queues,
+ * the DOM's services; a runtime is touched by its own thread alone.
  */
 
 #include <stdio.h>
@@ -26,6 +31,7 @@
 #include <time.h>
 #include <sys/random.h>
 #include <unistd.h>
+#include <pthread.h>
 #include <mynos.h>
 #include <mynos_wire.h>
 #include "../../third_party/quickjs-ng/quickjs.h"
@@ -41,7 +47,7 @@
    allow some 10000 calls), JavaScript given all but a megabyte of it;
    without it, on the process's 1 MB stack (USER_STACK_NPAGES), 768 KB */
 #define BIG (16 * 1024 * 1024)
-static size_t stack_limit = 768 * 1024;
+static const size_t stack_limit = BIG - 1024 * 1024;   /* (a runtime's thread's stack: BIG) */
 #define RUN_MS 20000                     /* a run's script's time, then an exception */
 #define JOB_MS 5000                      /* each of its promise jobs' at least */
 #define RUN_CAP_MS 60000                 /* a run's whole, its jobs too (one page's
@@ -54,7 +60,17 @@ static size_t stack_limit = 768 * 1024;
 struct dentry { char * key; unsigned int klen; char * val; unsigned int vlen; };
 #define DCACHE 2048                      /* entries (a power of 2); full: emptied */
 
+/* a request for a runtime's thread; m NULL: its program has ended, its
+   contexts to free (mynos-3a9g.89.3.5: jsd-v8's design, jsd-v8.cc) */
+struct job { int ch, caller; mynos_msg_t * m; struct job * next; };
+
+/* a page's runtime, and its thread: [lk] guards the contexts' table, the
+   queues, the DOM's services; a runtime is touched by its own thread alone */
 struct rtstate {
+  struct job * jobs, * last;             /* its requests (under lk) */
+  pthread_cond_t cv;
+  JSRuntime * rt;                        /* made by its thread (NULL: not yet, or freed) */
+  int dom_ch;                            /* its session with its DOM's service, -1: none */
   long deadline;                         /* ms, while running */
   struct context * running;
   /* what a freed context's functions find in its place (a page keeps a
@@ -71,7 +87,9 @@ struct rtstate {
 };
 
 struct context {
-  int used, id, owner;
+  int taken;                             /* its place (under lk): made, or being made or freed */
+  int used, id, owner;                   /* used: found by its number (under lk) */
+  int doomed;                            /* its program has ended: to be freed */
   JSRuntime * rt;
   struct rtstate * rs;
   JSContext * cx;
@@ -96,6 +114,9 @@ struct context {
 
 static struct context ctxs[MAXCTX];
 static int next_id = 1;
+static pthread_mutex_t lk = PTHREAD_MUTEX_INITIALIZER;
+#define LOCK() pthread_mutex_lock(&lk)
+#define UNLOCK() pthread_mutex_unlock(&lk)
 
 static long now_ms(void)
 {
@@ -173,7 +194,7 @@ static void dcache_add(struct rtstate * rs, const char * k, unsigned int n, cons
   rs->dcache[i].key = kc; rs->dcache[i].klen = n; rs->dcache[i].val = vc; rs->dcache[i].vlen = vn;
   rs->dcache_n++;
 }
-static long dom_cached;
+static __thread long dom_cached;          /* (a thread's run's, as the two below) */
 /* JSD_NO_DCACHE (set at build): no reads remembered (to compare) */
 #ifdef JSD_NO_DCACHE
 static const int dcache_on = 0;
@@ -183,14 +204,13 @@ static const int dcache_on = 1;
 
 /* a run's calls to the DOM's service: how many, the time waited for them,
    that of the registry's lookups among it (a slow run logs them) */
-static long dom_calls, dom_lookups;
-static long long dom_us, lookup_us;
+static __thread long dom_calls, dom_lookups;
+static __thread long long dom_us, lookup_us;
 /* the DOM's services (a browser's each: the contexts of its pages share
    it): the port, looked up once (again if it no longer answers), and a
    session on it (doc/decisions/typed-ipc.md, "Sessions"; mynos-85zk.4):
-   one channel for all the calls, kept while a context uses the service.
-   jsd runs its scripts on one thread, so the calls on a channel never
-   overlap. JSD_NO_SESSION (set at build): a channel per call, as before
+   one channel for all the calls, a runtime's own (its thread's calls never
+   overlap on it; the runtimes' run side by side), kept while it lives. JSD_NO_SESSION (set at build): a channel per call, as before
    (to compare) */
 #define DOM_PROTOCOL "dom/1"
 #define DOM_WAIT_MS 30000                /* a fetch through the DOM's service may take a while */
@@ -199,8 +219,7 @@ struct domsvc {
   char name[64];
   int users;                             /* contexts with this DOM (0: a free entry) */
   int port;                              /* -1: not looked up */
-  int ch;                                /* the session's channel, -1: none open */
-};
+};                                       /* (under lk) */
 static struct domsvc doms[MAXDOM];
 #ifdef JSD_NO_SESSION
 static const int session_on = 0;
@@ -212,42 +231,51 @@ static const int session_on = 1;
 static int dom_use(const char * name)
 {
   int i, free_i = -1;
+  LOCK();
   for (i = 0; i < MAXDOM; i++) {
-    if (doms[i].users > 0 && strcmp(doms[i].name, name) == 0) { doms[i].users++; return i; }
+    if (doms[i].users > 0 && strcmp(doms[i].name, name) == 0) { doms[i].users++; UNLOCK(); return i; }
     if (doms[i].users == 0 && free_i < 0) free_i = i;
   }
-  if (free_i < 0) return -1;
-  snprintf(doms[free_i].name, sizeof doms[free_i].name, "%s", name);
-  doms[free_i].users = 1;
-  doms[free_i].port = -1;
-  doms[free_i].ch = -1;
+  if (free_i >= 0) {
+    snprintf(doms[free_i].name, sizeof doms[free_i].name, "%s", name);
+    doms[free_i].users = 1;
+    doms[free_i].port = -1;
+  }
+  UNLOCK();
   return free_i;
 }
 
-static void dom_close(struct domsvc * d)
+static void dom_close(struct rtstate * rs)
 {
-  if (d->ch >= 0) { mynos_freeChannel(d->ch); d->ch = -1; }
+  if (rs->dom_ch >= 0) { mynos_freeChannel(rs->dom_ch); rs->dom_ch = -1; }
 }
 
-/* a context gone: its service's session closes with its last user (the
+/* a context gone (its runtime's session closes with the runtime: the
    browser's session thread then ends) */
 static void dom_release(int i)
 {
-  if (i < 0 || i >= MAXDOM || doms[i].users == 0) return;
-  if (--doms[i].users == 0) { dom_close(&doms[i]); doms[i].name[0] = 0; }
+  if (i < 0 || i >= MAXDOM) return;
+  LOCK();
+  if (doms[i].users > 0 && --doms[i].users == 0) doms[i].name[0] = 0;
+  UNLOCK();
 }
 
 /* a channel to the service: its port looked up if not yet, or again if it
    no longer answers (the browser restarted its service); < 0 if none */
-static int dom_connect(struct domsvc * d)
+static int dom_connect(int svc)
 {
-  int ch = -1;
-  if (d->port >= 0) ch = mynos_connectToPort(d->port);
+  int ch = -1, port;
+  char name[64];
+  LOCK(); port = doms[svc].port; memcpy(name, doms[svc].name, sizeof name); UNLOCK();
+  if (port >= 0) ch = mynos_connectToPort(port);
   if (ch < 0) {
     long long l0 = now_us();
-    d->port = mynos_registryLookUp(d->name);
+    port = mynos_registryLookUp(name);
     lookup_us += now_us() - l0; dom_lookups++;
-    if (d->port < 0 || (ch = mynos_connectToPort(d->port)) < 0) { d->port = -1; return -1; }
+    if (port < 0 || (ch = mynos_connectToPort(port)) < 0) port = ch = -1;
+    LOCK();
+    if (doms[svc].users > 0 && strcmp(doms[svc].name, name) == 0) doms[svc].port = port;
+    UNLOCK();
   }
   return ch;
 }
@@ -256,26 +284,26 @@ static int dom_connect(struct domsvc * d)
    then, so that a late reply is never read as the next call's. A request
    is never sent twice: only one the kernel refused (the session's other
    end already gone: not delivered) goes again, once, on a new channel */
-static int dom_exchange(struct domsvc * d, const char * buf, unsigned int len, mynos_msg_t ** msg)
+static int dom_exchange(struct rtstate * rs, int svc, const char * buf, unsigned int len, mynos_msg_t ** msg)
 {
   int r;
   if (!session_on) {
-    int ch = dom_connect(d);
+    int ch = dom_connect(svc);
     if (ch < 0) return -1;
     mynos_send(ch, (void *)buf, len, 0);
     r = mynos_recv(ch, msg, 0, DOM_WAIT_MS);
     mynos_freeChannel(ch);
     return r < 0 ? -2 : 0;
   }
-  if (d->ch < 0 && (d->ch = dom_connect(d)) < 0) return -1;
-  r = mynos_send(d->ch, (void *)buf, len, 0);
+  if (rs->dom_ch < 0 && (rs->dom_ch = dom_connect(svc)) < 0) return -1;
+  r = mynos_send(rs->dom_ch, (void *)buf, len, 0);
   if (r == MYNOS_ERR_BROKEN) {
-    dom_close(d);
-    if ((d->ch = dom_connect(d)) < 0) return -1;
-    r = mynos_send(d->ch, (void *)buf, len, 0);
+    dom_close(rs);
+    if ((rs->dom_ch = dom_connect(svc)) < 0) return -1;
+    r = mynos_send(rs->dom_ch, (void *)buf, len, 0);
   }
-  if (r < 0) { dom_close(d); return -1; }
-  if (mynos_recv(d->ch, msg, 0, DOM_WAIT_MS) < 0) { dom_close(d); return -2; }
+  if (r < 0) { dom_close(rs); return -1; }
+  if (mynos_recv(rs->dom_ch, msg, 0, DOM_WAIT_MS) < 0) { dom_close(rs); return -2; }
   return 0;
 }
 
@@ -361,7 +389,10 @@ static JSValue console_print(JSContext * cx, JSValueConst this, int argc, JSValu
 struct pfunc { void * key; char name[120]; long long self_us, incl_us; long samples; };
 static struct pfunc * pfuncs;
 static int prof_on = 0;
-static long long prof_last, prof_dom_last, prof_gc_last, prof_told;
+static __thread long long prof_last, prof_dom_last, prof_gc_last;
+static long long prof_told;
+/* (every runtime's samples in the same tables) */
+static pthread_mutex_t prof_lk = PTHREAD_MUTEX_INITIALIZER;
 struct pkind { char label[48]; long runs, dom_calls, cached, gc_runs; long long us, dom_us, gc_us; };
 static struct pkind pkinds[PROF_KINDS];
 /* the DOM's calls by operation and by where (the three script frames
@@ -441,15 +472,11 @@ static int site_by_calls(const void * a, const void * b)
   return (y->calls + y->cached > x->calls + x->cached) - (y->calls + y->cached < x->calls + x->cached);
 }
 
-static void prof_sample(JSContext * cx)
+static void prof_sample_(JSContext * cx, long long d)
 {
   void * keys[PROF_DEPTH];
   JSAtom names[PROF_DEPTH], files[PROF_DEPTH];
   int lines[PROF_DEPTH], n, i, k;
-  long long t = now_us(), gc = gc_us_of(JS_GetRuntime(cx), NULL);
-  long long d = (t - prof_last) - (dom_us - prof_dom_last) - (gc - prof_gc_last);
-  prof_last = t; prof_dom_last = dom_us; prof_gc_last = gc;
-  if (d <= 0) return;
   n = JS_StackFunctions(cx, keys, names, files, lines, PROF_DEPTH);
   /* a sample this long: some native work with no interrupt meanwhile (a
      compile, a big regular expression or JSON text...): its stack told */
@@ -478,7 +505,19 @@ static void prof_sample(JSContext * cx)
   }
 }
 
-static void prof_run(const char * fname, long long us, long gc_runs, long long gc_us)
+/* a sample: the time since the last, but the DOM's and the collector's */
+static void prof_sample(JSContext * cx)
+{
+  long long t = now_us(), gc = gc_us_of(JS_GetRuntime(cx), NULL);
+  long long d = (t - prof_last) - (dom_us - prof_dom_last) - (gc - prof_gc_last);
+  prof_last = t; prof_dom_last = dom_us; prof_gc_last = gc;
+  if (d <= 0) return;
+  pthread_mutex_lock(&prof_lk);
+  prof_sample_(cx, d);
+  pthread_mutex_unlock(&prof_lk);
+}
+
+static void prof_run_(const char * fname, long long us, long gc_runs, long long gc_us)
 {
   const char * label = (!strncmp(fname, "http", 4) || !strncmp(fname, "file", 4) || !strncmp(fname, "data", 4))
                        ? "(a script's URL)" : fname;
@@ -489,6 +528,12 @@ static void prof_run(const char * fname, long long us, long gc_runs, long long g
   if (!pkinds[i].label[0]) snprintf(pkinds[i].label, sizeof pkinds[i].label, "%s", label);
   pkinds[i].runs++; pkinds[i].us += us; pkinds[i].dom_calls += dom_calls; pkinds[i].dom_us += dom_us;
   pkinds[i].cached += dom_cached; pkinds[i].gc_runs += gc_runs; pkinds[i].gc_us += gc_us;
+}
+static void prof_run(const char * fname, long long us, long gc_runs, long long gc_us)
+{
+  pthread_mutex_lock(&prof_lk);
+  prof_run_(fname, us, gc_runs, gc_us);
+  pthread_mutex_unlock(&prof_lk);
 }
 
 static int by_self(const void * a, const void * b)
@@ -503,7 +548,7 @@ static int by_incl(const void * a, const void * b)
 }
 
 /* every 10 s: told (if on), emptied; on or off as /disk/jsd-profile is */
-static void prof_tick(void)
+static void prof_tick_(void)
 {
   long long t = now_us();
   int i;
@@ -555,6 +600,12 @@ static void prof_tick(void)
   if (prof_on && !psites) psites = calloc(PROF_SITES, sizeof *psites);
   if (!pfuncs) prof_on = 0;
 }
+static void prof_tick(void)
+{
+  pthread_mutex_lock(&prof_lk);
+  prof_tick_();
+  pthread_mutex_unlock(&prof_lk);
+}
 
 /* the runs' time every 10 s, in the kernel's log while /disk/jsd-totals
    exists: waiting for the DOM, collecting, the rest (JavaScript and the
@@ -564,14 +615,17 @@ static void totals_add(long long run_us, long long d_us, long calls, long cached
 {
   static long long t0, runs_us, doms_us, gcs_us;
   static long n, dn, cn;
+  static pthread_mutex_t m = PTHREAD_MUTEX_INITIALIZER;   /* (every runtime's runs together) */
   long long t = now_us();
+  pthread_mutex_lock(&m);
   if (t0 == 0) t0 = t - run_us;
   runs_us += run_us; doms_us += d_us; gcs_us += gc_us; n++; dn += calls; cn += cached;
-  if (t - t0 < 10000000LL) return;
+  if (t - t0 < 10000000LL) { pthread_mutex_unlock(&m); return; }
   if (access("/disk/jsd-totals", F_OK) == 0)
     mynos_log("jsd totals: %lld ms passed, %ld runs %lld ms: DOM %lld ms (%ld calls, %ld remembered), collecting %lld ms, the rest %lld ms\n",
               (t - t0) / 1000, n, runs_us / 1000, doms_us / 1000, dn, cn, gcs_us / 1000, (runs_us - doms_us - gcs_us) / 1000);
   t0 = t; runs_us = doms_us = gcs_us = 0; n = dn = cn = 0;
+  pthread_mutex_unlock(&m);
 }
 
 static int interrupt(JSContext * cx, void * opaque)
@@ -640,7 +694,7 @@ static void tell_rejections(struct context * c)
    once a callback has returned to an empty stack (an IndexedDB request's
    listeners: their promises' callbacks while the transaction is active).
    The caller says the stack is otherwise its own; not within itself */
-static int checkpointing;
+static __thread int checkpointing;     /* (a thread is a runtime) */
 static JSValue microtask_checkpoint(JSContext * cx, JSValueConst this_val, int argc, JSValueConst * argv) {
   struct context * c = JS_GetContextOpaque(cx);
   JSContext * jc;
@@ -765,7 +819,7 @@ static JSValue private_keys(JSContext * cx, JSValueConst this_val, int argc, JSV
 }
 
 static JSValue random_bytes(JSContext * cx, JSValueConst this_val, int argc, JSValueConst * argv) {
-  static unsigned char buf[65536];
+  unsigned char buf[65536];            /* (a runtime's thread: its stack is big) */
   int32_t n = 0;
   size_t got = 0;
   (void)this_val;
@@ -974,7 +1028,7 @@ static JSValue dom_call(JSContext * cx, JSValueConst this, int argc, JSValueCons
     size_t n;
     const char * op = JS_ToCStringLen(cx, &n, argv[0]);
     read = dcache_on && op && is_read(op, n);
-    if (prof_on && op) site = prof_site(cx, op, n);
+    if (prof_on && op) { pthread_mutex_lock(&prof_lk); site = prof_site(cx, op, n); pthread_mutex_unlock(&prof_lk); }
     if (op) JS_FreeCString(cx, op);
   }
   if (!w.error) {
@@ -984,7 +1038,7 @@ static JSValue dom_call(JSContext * cx, JSValueConst this, int argc, JSValueCons
       if (e) {
         wire_writer_free(&w);
         dom_cached++;
-        if (site) site->cached++;
+        if (site) { pthread_mutex_lock(&prof_lk); site->cached++; pthread_mutex_unlock(&prof_lk); }
         return dom_reply(cx, e->val, e->vlen, NULL);
       }
     }
@@ -997,7 +1051,7 @@ static JSValue dom_call(JSContext * cx, JSValueConst this, int argc, JSValueCons
     wire_writer_free(&w);
     return JS_ThrowInternalError(cx, "the DOM's service is not there");
   }
-  switch (dom_exchange(&doms[c->dom_svc], w.buf, w.len, &msg)) {
+  switch (dom_exchange(c->rs, c->dom_svc, w.buf, w.len, &msg)) {
   case 0: break;
   case -1:
     wire_writer_free(&w);
@@ -1008,7 +1062,7 @@ static JSValue dom_call(JSContext * cx, JSValueConst this, int argc, JSValueCons
   }
   if (c->rs->deadline > 0) c->rs->deadline += now_ms() - t0;
   dom_calls++; dom_us += now_us() - u0;
-  if (site) { site->calls++; site->us += now_us() - u0; }
+  if (site) { pthread_mutex_lock(&prof_lk); site->calls++; site->us += now_us() - u0; pthread_mutex_unlock(&prof_lk); }
   /* the page is gone (Ariadne closed its session: a navigation unloaded
      it): its run ends at once (the interrupt handler's deadline passed),
      whatever the script catches */
@@ -1166,36 +1220,54 @@ static JSValue run_module(JSContext * cx, JSValueConst this, int argc, JSValueCo
   return JS_EvalFunction(cx, f);
 }
 
-/* a context: a runtime of its own, or [share]'s (a realm of the same page:
-   its objects pass between them, as a same-origin frame's in a browser) */
-static int new_context(int owner, const char * dom, unsigned int dom_len, struct context * share)
+/* a page's runtime, made by its thread (QuickJS takes the stack's top
+   there): 0 if there is no room */
+static int make_runtime(struct rtstate * rs)
+{
+  if (!(rs->rt = JS_NewRuntime())) return 0;
+  if (!(rs->gone = calloc(1, sizeof *rs->gone))) { JS_FreeRuntime(rs->rt); rs->rt = NULL; return 0; }
+  rs->gone->rt = rs->rt; rs->gone->rs = rs; rs->gone->id = -1; rs->gone->dom_svc = -1;
+  JS_SetMemoryLimit(rs->rt, MEMORY);
+  JS_SetMaxStackSize(rs->rt, stack_limit);
+  JS_SetInterruptHandler(rs->rt, interrupt, rs);
+  JS_SetHostPromiseRejectionTracker(rs->rt, rejection, NULL);
+  JS_SetModuleLoaderFunc(rs->rt, module_normalize, module_load, NULL);
+  return 1;
+}
+
+/* ... and freed with its last context (its thread then ends) */
+static void free_runtime(struct rtstate * rs)
+{
+  int i;
+  for (i = 0; i < rs->pnames_n; i++) { JS_FreeValueRT(rs->rt, rs->pnames[i].sym); free(rs->pnames[i].name); }
+  free(rs->pnames); rs->pnames = NULL; rs->pnames_n = rs->pnames_cap = 0;
+  JS_FreeRuntime(rs->rt); rs->rt = NULL;
+  dcache_clear(rs); free(rs->dcache); rs->dcache = NULL; rs->dcache_n = 0;
+  free(rs->gone->out); free(rs->gone); rs->gone = NULL;
+  dom_close(rs);
+}
+
+/* a context in [rs], the runtime of the calling thread (made with its
+   first): another realm of the same page's has its objects pass between
+   them, as a same-origin frame's in a browser */
+static int new_context(int owner, const char * dom, unsigned int dom_len, struct rtstate * rs)
 {
   int i;
   struct context * c;
   JSValue global, console;
-  for (i = 0; i < MAXCTX && ctxs[i].used; i++) ;
-  if (i == MAXCTX) return -1;
+  if (!rs->rt && !make_runtime(rs)) return -1;
+  LOCK();
+  for (i = 0; i < MAXCTX && ctxs[i].taken; i++) ;
+  if (i == MAXCTX) { UNLOCK(); return -1; }   /* (a runtime with no context: its thread ends) */
   c = &ctxs[i];
   memset(c, 0, sizeof *c);
-  if (share) {
-    c->rt = share->rt;
-    c->rs = share->rs;
-  } else {
-    c->rt = JS_NewRuntime();
-    if (!c->rt) return -1;
-    c->rs = calloc(1, sizeof *c->rs);
-    if (c->rs) c->rs->gone = calloc(1, sizeof *c->rs->gone);
-    if (!c->rs || !c->rs->gone) { free(c->rs); JS_FreeRuntime(c->rt); return -1; }
-    c->rs->gone->rt = c->rt; c->rs->gone->rs = c->rs; c->rs->gone->id = -1; c->rs->gone->dom_svc = -1;
-    JS_SetMemoryLimit(c->rt, MEMORY);
-    JS_SetMaxStackSize(c->rt, stack_limit);
-    JS_SetInterruptHandler(c->rt, interrupt, c->rs);
-    JS_SetHostPromiseRejectionTracker(c->rt, rejection, NULL);
-    JS_SetModuleLoaderFunc(c->rt, module_normalize, module_load, NULL);
-  }
+  c->taken = 1;
+  UNLOCK();
+  c->rt = rs->rt;
+  c->rs = rs;
   c->n_unhandled = 0;
   c->cx = JS_NewContext(c->rt);
-  if (!c->cx) { if (!share) { JS_FreeRuntime(c->rt); free(c->rs->gone); free(c->rs); } return -1; }
+  if (!c->cx) { LOCK(); memset(c, 0, sizeof *c); UNLOCK(); return -1; }
   c->rs->users++;
   JS_SetContextOpaque(c->cx, c);
   global = JS_GetGlobalObject(c->cx);
@@ -1236,11 +1308,13 @@ static int new_context(int owner, const char * dom, unsigned int dom_len, struct
   /* its DOM's service, shared with the other contexts of that browser
      (no entry left: __dom says the service is not there) */
   c->dom_svc = c->dom[0] ? dom_use(c->dom) : -1;
-  c->used = 1;
+  LOCK();
   c->id = next_id++;
+  c->owner = owner;
+  c->used = 1;
+  UNLOCK();
   set_private(c->cx, c->rs, global, "__ctxId", JS_NewInt32(c->cx, c->id));
   JS_FreeValue(c->cx, global);
-  c->owner = owner;
   return i;
 }
 
@@ -1264,29 +1338,35 @@ static void audio_forget(int id, const char * protocol)
   wire_writer_free(&w);
 }
 
+/* (by its runtime's thread) */
 static void free_context(struct context * c)
 {
   struct rtstate * rs = c->rs;
-  int id = c->id, k;
+  int id = c->id;
+  LOCK(); c->used = 0; UNLOCK();          /* (no request finds it any more) */
   { int i; for (i = 0; i < c->n_unhandled; i++) { JS_FreeValue(c->cx, c->unhandled[i][0]); JS_FreeValue(c->cx, c->unhandled[i][1]); } }
   c->n_unhandled = 0;
   if (rs->running == c) rs->running = NULL;
   if (c->dom[0]) dom_release(c->dom_svc);
-  if (c->audio) audio_forget(c->id, "webaudio/1");
-  if (c->mse) audio_forget(c->id, "mse/1");
+  if (c->audio) audio_forget(id, "webaudio/1");
+  if (c->mse) audio_forget(id, "mse/1");
   JS_SetContextOpaque(c->cx, rs->gone);
   JS_FreeContext(c->cx);
   /* the runtime with its last context */
-  if (--rs->users == 0) {
-    int i;
-    for (i = 0; i < rs->pnames_n; i++) { JS_FreeValueRT(c->rt, rs->pnames[i].sym); free(rs->pnames[i].name); }
-    free(rs->pnames);
-    JS_FreeRuntime(c->rt); dcache_clear(rs); free(rs->dcache); free(rs->gone->out); free(rs->gone); free(rs);
-  }
+  if (--rs->users == 0) free_runtime(rs);
   free(c->out);
-  memset(c, 0, sizeof *c);
-  for (k = 0; k < MAXCTX; k++)
-    if (ctxs[k].used && ctxs[k].maker == id) free_context(&ctxs[k]);
+  LOCK(); memset(c, 0, sizeof *c); UNLOCK();
+  /* the realms it made, with it (one freed may free others) */
+  for (;;) {
+    struct context * k = NULL;
+    int j;
+    LOCK();
+    for (j = 0; j < MAXCTX && !k; j++)
+      if (ctxs[j].used && ctxs[j].rs == rs && ctxs[j].maker == id) k = &ctxs[j];
+    UNLOCK();
+    if (!k) break;
+    free_context(k);
+  }
 }
 
 /* __realmGlobal(id): the global object of context [id], if it is a realm
@@ -1297,10 +1377,13 @@ static JSValue realm_global(JSContext * cx, JSValueConst this, int argc, JSValue
   struct context * me = JS_GetContextOpaque(cx);
   int id, i;
   (void)this;
+  struct context * c = NULL;
   if (argc < 1 || JS_ToInt32(cx, &id, argv[0])) return JS_UNDEFINED;
-  for (i = 0; i < MAXCTX; i++)
-    if (ctxs[i].used && ctxs[i].id == id && ctxs[i].rs == me->rs) return JS_GetGlobalObject(ctxs[i].cx);
-  return JS_UNDEFINED;
+  LOCK();
+  for (i = 0; i < MAXCTX && !c; i++)
+    if (ctxs[i].used && ctxs[i].id == id && ctxs[i].rs == me->rs) c = &ctxs[i];
+  UNLOCK();
+  return c ? JS_GetGlobalObject(c->cx) : JS_UNDEFINED;   /* (ours: only this thread frees it) */
 }
 
 /* __callerCtx(n): the number of the context whose script called, n
@@ -1328,7 +1411,7 @@ static JSValue new_realm(JSContext * cx, JSValueConst this, int argc, JSValueCon
   JSValue g;
   (void)this; (void)argc; (void)argv;
   if (parent == parent->rs->gone) return JS_ThrowInternalError(cx, "jsd: a context that is gone");
-  i = new_context(parent->owner, parent->dom, (unsigned int)strlen(parent->dom), parent);
+  i = new_context(parent->owner, parent->dom, (unsigned int)strlen(parent->dom), parent->rs);
   if (i < 0) return JS_ThrowInternalError(cx, "jsd: no more contexts");
   ctxs[i].maker = parent->id;
   g = JS_GetGlobalObject(ctxs[i].cx);
@@ -1336,17 +1419,31 @@ static JSValue new_realm(JSContext * cx, JSValueConst this, int argc, JSValueCon
   return g;
 }
 
-static struct context * owned(int ch, int id, int caller)
+/* context [id], the caller's, of the runtime [rs] (this thread's) */
+static struct context * owned(struct rtstate * rs, int ch, int id, int caller)
 {
   int i;
-  for (i = 0; i < MAXCTX; i++)
-    if (ctxs[i].used && ctxs[i].id == id) {
-      if (ctxs[i].owner != caller) { reply_error(ch, "not your context"); return NULL; }
-      ctxs[i].maker = 0;
-      return &ctxs[i];
-    }
-  reply_error(ch, "no such context");
-  return NULL;
+  struct context * c = NULL;
+  LOCK();
+  for (i = 0; i < MAXCTX && !c; i++)
+    if (ctxs[i].used && ctxs[i].id == id && ctxs[i].rs == rs) c = &ctxs[i];
+  UNLOCK();
+  if (!c) { reply_error(ch, "no such context"); return NULL; }
+  if (c->owner != caller) { reply_error(ch, "not your context"); return NULL; }
+  c->maker = 0;
+  return c;
+}
+
+/* a request queued for [rs]'s thread (under lk): 0 if there is no memory */
+static int push_job(struct rtstate * rs, int ch, int caller, mynos_msg_t * m)
+{
+  struct job * j = malloc(sizeof *j);
+  if (!j) return 0;
+  j->ch = ch; j->caller = caller; j->m = m; j->next = NULL;
+  if (rs->last) rs->last->next = j; else rs->jobs = j;
+  rs->last = j;
+  pthread_cond_signal(&rs->cv);
+  return 1;
 }
 
 /* a value as text: a string as it is, else JSON if it has a form there,
@@ -1385,30 +1482,35 @@ static void put_exception(wire_writer * w, JSContext * cx, JSValueConst e)
   JS_FreeValue(cx, stack);
 }
 
-/* the contexts of programs that have ended: freed (checked at most once a
-   second, before a request; at once when [force]: the sweep request, which
-   jsd's main thread sends when it sees a context's program gone, so that a
-   page's sound stops with Ariadne even when no other request comes) */
+/* the contexts of programs that have ended: freed, each by its runtime's
+   thread (checked at most once a second, before a request; at once when
+   [force]: the sweep request, which jsd's main thread sends when it sees a
+   context's program gone, so that a page's sound stops with Ariadne even
+   when no other request comes). (The front thread's) */
 static void owner_checks(int force)
 {
   static long last = 0;
-  int i, j;
+  int owners[MAXCTX], n_owners = 0, i, j;
   if (!force && now_ms() - last < 1000) return;
   last = now_ms();
+  LOCK();
   for (i = 0; i < MAXCTX; i++) {
-    int owner = ctxs[i].owner, info;
-    if (!ctxs[i].used) continue;
-    for (j = 0; j < i; j++)
-      if (ctxs[j].used && ctxs[j].owner == owner) break;
-    if (j < i) continue;
-    info = mynos_processInfo(owner);
+    if (!ctxs[i].used || ctxs[i].doomed) continue;
+    for (j = 0; j < n_owners && owners[j] != ctxs[i].owner; j++) ;
+    if (j == n_owners) owners[n_owners++] = ctxs[i].owner;
+  }
+  UNLOCK();
+  for (j = 0; j < n_owners; j++) {
+    int info = mynos_processInfo(owners[j]), n = 0;
     if (info >= 0 && (info & MYNOS_PROC_ALIVE)) continue;
-    {
-      int n = 0;
-      for (j = i; j < MAXCTX; j++)
-        if (ctxs[j].used && ctxs[j].owner == owner) { free_context(&ctxs[j]); n++; }
-      mynos_log("jsd: program %d ended: its %d contexts freed\n", owner, n);
+    LOCK();
+    for (i = 0; i < MAXCTX; i++) {
+      if (!ctxs[i].used || ctxs[i].doomed || ctxs[i].owner != owners[j]) continue;
+      ctxs[i].doomed = 1; n++;
+      push_job(ctxs[i].rs, -1, owners[j], NULL);
     }
+    UNLOCK();
+    mynos_log("jsd: program %d ended: its %d contexts freed\n", owners[j], n);
   }
 }
 
@@ -1527,9 +1629,13 @@ static void run_request(int ch, struct context * c, const char * code, unsigned 
     /* then the rejections no handler took, in this runtime's realms (their
        event may queue jobs) */
     {
-      int j, told = 0;
+      struct context * rj[MAXCTX];
+      int j, nr = 0, told = 0;
+      LOCK();
       for (j = 0; j < MAXCTX; j++)
-        if (ctxs[j].used && ctxs[j].rs == c->rs && ctxs[j].n_unhandled > 0) { tell_rejections(&ctxs[j]); told = 1; }
+        if (ctxs[j].used && ctxs[j].rs == c->rs && ctxs[j].n_unhandled > 0) rj[nr++] = &ctxs[j];
+      UNLOCK();
+      for (j = 0; j < nr; j++) { tell_rejections(rj[j]); told = 1; }
       if (told) {
         while ((k = JS_ExecutePendingJob(c->rt, &jc)) > 0) ;
         if (k < 0) JS_FreeValue(jc, JS_GetException(jc));
@@ -1566,24 +1672,16 @@ static void run_request(int ch, struct context * c, const char * code, unsigned 
   send_reply(ch, &w);
 }
 
-static void handle(int ch, int caller, const char * msg, unsigned int len)
+/* a request served by its runtime's thread (the front one read its head) */
+static void handle(struct rtstate * rs, int ch, int caller, const char * msg, unsigned int len)
 {
   wire_reader r;
   unsigned int n;
-  const char * id;
   int kind;
   struct context * c;
 
   wire_reader_init(&r, msg, len);
-  id = wire_get_string(&r, &n);
-  if (!r.error && n == strlen(WIRE_DESCRIBE) && !memcmp(id, WIRE_DESCRIBE, n) && wire_at_end(&r)) {
-    describe(ch);
-    return;
-  }
-  if (r.error || n != strlen(PROTOCOL) || memcmp(id, PROTOCOL, n)) {
-    reply_error(ch, "protocol: jsd speaks " PROTOCOL);
-    return;
-  }
+  wire_get_string(&r, &n);
 #define END() if (!wire_at_end(&r) || r.error) { reply_error(ch, "malformed request"); return; }
   kind = wire_get_int(&r);
   switch (kind) {
@@ -1593,7 +1691,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     const char * dom = wire_get_string(&r, &dlen);
     wire_writer w;
     END();
-    if ((i = new_context(caller, dom, dlen, NULL)) < 0) { reply_error(ch, "jsd: no more contexts"); return; }
+    if ((i = new_context(caller, dom, dlen, rs)) < 0) { reply_error(ch, "jsd: no more contexts"); return; }
     wire_writer_init(&w);
     wire_reply_ok(&w);
     wire_put_int(&w, ctxs[i].id);
@@ -1606,7 +1704,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     const char * code = wire_get_string(&r, &clen);
     const char * name = wire_get_string(&r, &nlen);
     END();
-    if (!(c = owned(ch, cid, caller))) return;
+    if (!(c = owned(rs, ch, cid, caller))) return;
     run_request(ch, c, code, clen, NULL, name, nlen);
     break;
   }
@@ -1617,7 +1715,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     const char * args = wire_get_string(&r, &alen);
     char entry[64];
     END();
-    if (!(c = owned(ch, cid, caller))) return;
+    if (!(c = owned(rs, ch, cid, caller))) return;
     if (elen >= sizeof entry) { reply_error(ch, "jsd: call: an entry's name too long"); return; }
     memcpy(entry, e, elen);
     entry[elen] = 0;
@@ -1628,35 +1726,18 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     int cid = wire_get_int(&r), i;
     wire_writer w;
     END();
-    if (!(c = owned(ch, cid, caller))) return;
-    if ((i = new_context(caller, c->dom, (unsigned int)strlen(c->dom), c)) < 0) { reply_error(ch, "jsd: no more contexts"); return; }
+    if (!(c = owned(rs, ch, cid, caller))) return;
+    if ((i = new_context(caller, c->dom, (unsigned int)strlen(c->dom), rs)) < 0) { reply_error(ch, "jsd: no more contexts"); return; }
     wire_writer_init(&w);
     wire_reply_ok(&w);
     wire_put_int(&w, ctxs[i].id);
     send_reply(ch, &w);
     break;
   }
-  case 5:                                          /* sweep */
-    END();
-    owner_checks(1);
-    reply_unit(ch);
-    break;
-  case 6: {                                        /* contexts */
-    int i, open = 0;
-    wire_writer w;
-    END();
-    owner_checks(1);
-    for (i = 0; i < MAXCTX; i++) if (ctxs[i].used) open++;
-    wire_writer_init(&w);
-    wire_reply_ok(&w);
-    wire_put_int(&w, open);
-    send_reply(ch, &w);
-    break;
-  }
   case 2: {                                        /* destroy */
     int cid = wire_get_int(&r);
     END();
-    if (!(c = owned(ch, cid, caller))) return;
+    if (!(c = owned(rs, ch, cid, caller))) return;
     free_context(c);
     reply_unit(ch);
     break;
@@ -1666,7 +1747,119 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
   }
 }
 
-/* the service: each caller's message handled in turn */
+/* a runtime's thread: its requests in order; its end with its last
+   context */
+static void * agent(void * arg)
+{
+  struct rtstate * rs = arg;
+  for (;;) {
+    struct job * j;
+    LOCK();
+    while (!rs->jobs && rs->users > 0) pthread_cond_wait(&rs->cv, &lk);
+    if (!(j = rs->jobs)) { UNLOCK(); break; }  /* (no context: nobody finds it any more) */
+    if (!(rs->jobs = j->next)) rs->last = NULL;
+    UNLOCK();
+    if (j->m) {
+      handle(rs, j->ch, j->caller, j->m->start, j->m->size);
+      mynos_freeMsg(&j->m);
+    } else
+      for (;;) {                         /* its program has ended */
+        struct context * c = NULL;
+        int i;
+        LOCK();
+        for (i = 0; i < MAXCTX && !c; i++) if (ctxs[i].used && ctxs[i].doomed && ctxs[i].rs == rs) c = &ctxs[i];
+        UNLOCK();
+        if (!c) break;
+        free_context(c);
+      }
+    free(j);
+  }
+  if (rs->rt) free_runtime(rs);
+  pthread_cond_destroy(&rs->cv);
+  free(rs);
+  return NULL;
+}
+
+/* a new page's runtime and its thread, with its first request (create):
+   0 if there is no room */
+static int new_agent(int ch, int caller, mynos_msg_t * m)
+{
+  struct rtstate * rs = calloc(1, sizeof *rs);
+  pthread_attr_t at;
+  pthread_t t;
+  int ok;
+  if (!rs) return 0;
+  rs->dom_ch = -1;
+  pthread_cond_init(&rs->cv, NULL);
+  if (!push_job(rs, ch, caller, m)) { pthread_cond_destroy(&rs->cv); free(rs); return 0; }
+  pthread_attr_init(&at);
+  pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
+  ok = pthread_attr_setstacksize(&at, BIG) == 0 && pthread_create(&t, &at, agent, rs) == 0;
+  pthread_attr_destroy(&at);
+  if (ok) return 1;
+  free(rs->jobs);
+  pthread_cond_destroy(&rs->cv);
+  free(rs);
+  return 0;
+}
+
+/* the front thread: a request's head read; given to its context's
+   runtime, or answered here. Whether the message was taken */
+static int route(int ch, int caller, mynos_msg_t * m)
+{
+  wire_reader r;
+  unsigned int n;
+  const char * id;
+  long long what;
+  wire_reader_init(&r, m->start, m->size);
+  id = wire_get_string(&r, &n);
+  if (!r.error && n == strlen(WIRE_DESCRIBE) && !memcmp(id, WIRE_DESCRIBE, n) && wire_at_end(&r)) {
+    describe(ch);
+    return 0;
+  }
+  if (r.error || n != strlen(PROTOCOL) || memcmp(id, PROTOCOL, n)) {
+    reply_error(ch, "protocol: jsd speaks " PROTOCOL);
+    return 0;
+  }
+  what = wire_get_int(&r);
+  if (r.error) { reply_error(ch, "malformed request"); return 0; }
+  if (what == 0) {                                 /* create */
+    if (new_agent(ch, caller, m)) return 1;
+    reply_error(ch, "jsd: no more contexts");
+    return 0;
+  }
+  if (what >= 1 && what <= 4) {                    /* a context's */
+    long long cid = wire_get_int(&r);
+    if (!r.error) {
+      int i, taken = -1;
+      LOCK();
+      for (i = 0; i < MAXCTX && taken < 0; i++)
+        if (ctxs[i].used && ctxs[i].id == cid) taken = push_job(ctxs[i].rs, ch, caller, m);
+      UNLOCK();
+      if (taken > 0) return 1;
+      if (taken == 0) { reply_error(ch, "jsd: out of memory"); return 0; }
+    }
+    reply_error(ch, r.error ? "malformed request" : "no such context");
+    return 0;
+  }
+  if (what != 5 && what != 6) { reply_error(ch, "unknown request"); return 0; }
+  if (!wire_at_end(&r) || r.error) { reply_error(ch, "malformed request"); return 0; }
+  owner_checks(1);
+  if (what == 5) reply_unit(ch);                   /* sweep */
+  else {                                           /* contexts */
+    int i, open = 0;
+    wire_writer w;
+    LOCK();
+    for (i = 0; i < MAXCTX; i++) if (ctxs[i].used && !ctxs[i].doomed) open++;
+    UNLOCK();
+    wire_writer_init(&w);
+    wire_reply_ok(&w);
+    wire_put_int(&w, open);
+    send_reply(ch, &w);
+  }
+  return 0;
+}
+
 static void * serve(void * arg)
 {
   int port = (int)(long)arg;
@@ -1678,25 +1871,25 @@ static void * serve(void * arg)
     if (mynos_recv(ch, &m, 0, 5000) < 0) { mynos_freeChannel(ch); continue; }
     caller = mynos_channelPeer(ch);
     owner_checks(0);
-    handle(ch, caller, m->start, m->size);
-    mynos_freeMsg(&m);
+    if (!route(ch, caller, m)) mynos_freeMsg(&m);
   }
   return NULL;
 }
 
 /* the main thread, once the service's runs: each second, a context whose
    program has ended (its sound may still play at mediad, which sees jsd,
-   not the program): the service asked to sweep (the contexts are its
-   thread's; only read here) */
+   not the program): the service asked to sweep (the contexts are their
+   runtimes' threads'; only read here, under lk) */
 static void watch_owners(int port)
 {
   for (;;) {
     int i, gone = 0;
     mynos_sleep(1000UL * 1000);
     for (i = 0; i < MAXCTX && !gone; i++) {
-      int info;
-      if (!ctxs[i].used) continue;
-      info = mynos_processInfo(ctxs[i].owner);
+      int info, owner = 0;
+      LOCK(); if (ctxs[i].used && !ctxs[i].doomed) owner = ctxs[i].owner; UNLOCK();
+      if (!owner) continue;
+      info = mynos_processInfo(owner);
       gone = info < 0 || !(info & MYNOS_PROC_ALIVE);
     }
     if (gone) {
@@ -1718,21 +1911,22 @@ static void watch_owners(int port)
 int main(void)
 {
   int port = mynos_registryRegister(SERVICE);
-  char * big;
   if (port < 0) {
     mynos_log("jsd: cannot register (%d)\n", port);
     return 1;
   }
   mynos_log("jsd: QuickJS-ng %s, service %s\n", JS_GetVersion(), SERVICE);
-  /* (the runtimes are made by the service's thread: QuickJS takes their
-     stack's top there) */
-  big = malloc(BIG);
-  if (big) {
-    stack_limit = BIG - 1024 * 1024;
-    if (mynos_threadCreate(serve, (void *)(long)port, big + BIG, 0) >= 0)
-      watch_owners(port);
-    stack_limit = 768 * 1024;
-    free(big);
+  /* the front thread; each page's runtime has a thread of its own
+     (agent: QuickJS takes its stack's top there) */
+  {
+    pthread_t t;
+    pthread_attr_t at;
+    int ok;
+    pthread_attr_init(&at);
+    pthread_attr_setstacksize(&at, 1024 * 1024);
+    ok = pthread_create(&t, &at, serve, (void *)(long)port) == 0;
+    pthread_attr_destroy(&at);
+    if (ok) watch_owners(port);
   }
   serve((void *)(long)port);
   return 0;
