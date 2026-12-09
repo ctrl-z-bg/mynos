@@ -1595,9 +1595,18 @@ in depth order, then copied: a step in about 3 frames on the 48K);
 `W.free(x, y, z, w, d, h)` (1 if the box is in the room and in no solid
 block) and `W.floor(x, y, z, w, d)` (the highest block top under the
 footprint at or below z, else 0): walking, falling, jumping onto blocks,
-written in the game (`isoroom.zt`). **Not yet:** the objects as actors
-(`actor … iso walker`, `pushable`, `falls`: the same, by the
-vocabulary), objects standing on objects, exits, the MSX2. The worlds of
+written in the game (`isoroom.zt`); and the same by the vocabulary,
+`actor Hero iso walker picture P [height h] [foot f] [x X y Y z Z]
+[speed n] [jump j] [slot k]:` (a singleton: its place `wx`, `wy`, `wz`;
+`act_()`, its default update: the stick, `free`, fire jumps, it falls,
+it is placed in the world when it moved; the game calls `W.update()`
+once a frame, after its actors: `isowalk.zt`); `W.cell(cx, cy, cz)`,
+the block in a cell (by its number in blocks.txt; 0 empty). **Lore**
+(`lore.zt`): the demonstration, six rooms in a map of 2 x 3 (doorways
+by the game, from a table), a charm in each, crates, spikes.
+**Not yet:** `pushable`,
+`carryable`, `moves patrol`, objects standing on objects, exits, the
+MSX2. The worlds of
 Ultimate's Filmation (Knight Lore, Alien 8, 1984) and Filmation II (Head
 over Heels, 1987): rooms of blocks in three dimensions, seen from a
 fixed corner, objects that walk, fall, are stood on, pushed and carried.

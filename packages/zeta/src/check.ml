@@ -1763,9 +1763,10 @@ and iso_call sc line w m args =
   | "update", [] -> objs (); mk (Rt ("zi_update", [])) Void
   | "free", [ x; y; z; bw; bd; bh ] ->
     mk (Rt ("zi_free", [ "a", u8 x; "b", u8 y; "c", u8 z; "d", u8 bw; "e", u8 bd; "l", u8 bh ])) U8
+  | "cell", [ cx; cy; cz ] -> mk (Rt ("zi_cellat", [ "a", u8 cx; "b", u8 cy; "c", u8 cz ])) U8
   | "floor", [ x; y; z; bw; bd ] ->
     mk (Rt ("zi_floor", [ "a", u8 x; "b", u8 y; "c", u8 z; "d", u8 bw; "e", u8 bd ])) U8
-  | _ -> err line "%s.%s: an iso world has draw(room), place(k, picture, x, y, z), hide(k), update(), free(x, y, z, w, d, h), floor(x, y, z, w, d)" w m
+  | _ -> err line "%s.%s: an iso world has draw(room), place(k, picture, x, y, z), hide(k), update(), free(x, y, z, w, d, h), floor(x, y, z, w, d), cell(cx, cy, cz)" w m
 
 (* the world's methods (LIBRARY §L1): start, flags_at, span_v, span_h, tile_at *)
 and world_call sc line w m args =

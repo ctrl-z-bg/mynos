@@ -1343,3 +1343,43 @@ zi_floor:
 .ground:
     xor a
     ret
+
+;@@ zi_cellat
+;@deps zi_vars
+; A = cx, B = cy, C = cz: A = the block in that cell (0: empty, or out of
+; the room)
+zi_cellat:
+    cp ZI_X
+    jr nc,.out
+    ld e,a
+    ld a,b
+    cp ZI_Y
+    jr nc,.out
+    ld a,c
+    cp ZI_Z
+    jr nc,.out
+    ld d,0
+    ld hl,(zi_cells)
+    add hl,de
+    ld a,b
+    or a
+    jr z,.ny
+    ld de,ZI_X
+.y:
+    add hl,de
+    djnz .y
+.ny:
+    ld a,c
+    or a
+    jr z,.nz
+    ld b,a
+    ld de,ZI_X*ZI_Y
+.z:
+    add hl,de
+    djnz .z
+.nz:
+    ld a,(hl)
+    ret
+.out:
+    xor a
+    ret

@@ -1,0 +1,126 @@
+# lore.zt: Lore, a small game in Ultimate's Filmation style, Zeta's
+# demonstration of its isometric worlds (SPEC C14, mynos-ovtn.1): six
+# rooms of stone, crates and spikes, a charm in each; find the six. The
+# stick walks (along the room's sides), SPACE jumps; spikes cost a life
+# and put you back where you came in. Doorways: a gap in the left wall
+# (west), in the right wall (north); the open sides east and south.
+# frames: 200
+# expect log: title
+# scenario: start
+# The game begins in room 0, its charm on the crate at (5, 2).
+# frames: 200
+# input: 60:SPACE 66:
+# expect log: room 0 at 50 50
+# scenario: charm
+# From the start, right and up onto the crate with the charm: taken.
+# frames: 600
+# input: 60:SPACE 66: 80:RIGHT 160:UP 200:SPACE+UP 206:UP 330:
+# expect log: charm 1
+# scenario: east
+# Right to the open side: room 1, in its west doorway.
+# frames: 400
+# input: 60:SPACE 66: 80:RIGHT 280:
+# expect log: room 1 at 2 50
+game "Lore" for zx48, zx128
+
+world castle = iso "lore/rooms.txt" blocks "lore/blocks.txt" objects "lore/objects.txt" cols 7 rows 7 layers 4 ink 6 paper 0:
+    '#': stone
+    'f': tile
+    '^': spikes
+    'c': crate
+
+const SPIKES = 3                            # blocks.txt's third
+const W = 12                                # the hero's footprint, its height
+const H = 20
+# each room's charm: x, y, z (its footprint 8)
+const CX: rom u8[] = [84, 84, 52, 52, 52, 68]
+const CY: rom u8[] = [36, 68, 68, 52, 92, 52]
+const CZ: rom u8[] = [12, 0, 24, 12, 0, 12]
+const BIT: rom u8[] = [1, 2, 4, 8, 16, 32]
+
+var room: u8 = 0
+var got: u8 = 0                             # the charms taken, a bit a room
+var charms: u8 = 0
+var lives: u8 = 3
+var ex: u8 = 50                             # where the hero came in
+var ey: u8 = 50
+
+actor Hero iso walker picture hero height 20 x 50 y 50 jump 10:
+    hurt_t: u8
+
+# a room entered: drawn, its charm (if not taken), the hero at (x, y)
+proc enter_room(r: u8, x: u8, y: u8):
+    room = r
+    ex = x
+    ey = y
+    castle.draw(r)
+    hero.wx = x
+    hero.wy = y
+    hero.wz = 0
+    hero.up = 0
+    hero.shown = false
+    if got & BIT[r] == 0: castle.place(1, charm, CX[r], CY[r], CZ[r])
+    hud()
+    log "room {} at {} {}", r, x, y
+
+proc hud():
+    text 0, 0, "CHARMS"
+    number 7, 0, charms digits 1
+    text 9, 0, "OF 6"
+    text 24, 0, "LIVES"
+    number 30, 0, lives digits 1
+
+screen Title:
+    text center 4, "LORE"
+    text 5, 8, "FIND THE SIX CHARMS"
+    text 5, 10, "IN THE SIX ROOMS"
+    text 3, 14, "CURSORS WALK  SPACE JUMPS"
+    text 3, 16, "THE SPIKES TAKE A LIFE"
+    blink 10, 20, "PUSH SPACE" every 8
+    after 1: log "title"
+    on fire:
+        got = 0
+        charms = 0
+        lives = 3
+        go Play
+
+scene Play:
+    enter:
+        if not hero.alive: spawn Hero()
+        enter_room(0, 50, 50)
+    update:
+        castle.update()
+        # the doorways: room = 2 my + mx, a map of 2 x 3
+        if hero.wx == 0 and room & 1 == 1: enter_room(room - 1, 98, 50); return
+        if hero.wx >= 100 and room & 1 == 0: enter_room(room + 1, 2, 50); return
+        if hero.wy == 0 and room >= 2: enter_room(room - 2, 50, 98); return
+        if hero.wy >= 100 and room < 4: enter_room(room + 2, 50, 2); return
+        # the charm: the hero's box on its own
+        if got & BIT[room] == 0:
+            let cx: u8 = CX[room]
+            let cy: u8 = CY[room]
+            let cz: u8 = CZ[room]
+            if hero.wx + W > cx and hero.wx < cx + 8 and hero.wy + W > cy and hero.wy < cy + 8 and hero.wz + H > cz and hero.wz < cz + 8:
+                got |= BIT[room]
+                charms += 1
+                castle.hide(1)
+                hud()
+                log "charm {}", charms
+                if charms == 6: go Won
+        # spikes underfoot
+        if hero.wz == 0 and castle.cell((hero.wx + 6) >> 4, (hero.wy + 6) >> 4, 0) == SPIKES:
+            lives -= 1
+            log "spikes, lives {}", lives
+            if lives == 0: go Over
+            enter_room(room, ex, ey)
+
+screen Over:
+    text 11, 11, "GAME OVER"
+    after 100 or fire after 25: go Title
+
+screen Won:
+    text 9, 10, "THE SIX CHARMS"
+    text 11, 12, "ARE FOUND"
+    after 200 or fire after 50: go Title
+
+flow Title -> Play
