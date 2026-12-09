@@ -589,6 +589,13 @@ let output s = String.iter output_byte s
 (* a key as the display gives it (ESC [ x for the cursor keys), as this
    terminal's modes send it *)
 let key k =
+  (* the console's F1 to F4 (ESC [ 11..14 ~, with Shift ;2), as
+     xterm-256color has them: ESC O P..S, ESC [ 1 ; 2 P..S *)
+  let k = match k with
+    | "\027[11~" -> "\027OP" | "\027[12~" -> "\027OQ" | "\027[13~" -> "\027OR" | "\027[14~" -> "\027OS"
+    | "\027[11;2~" -> "\027[1;2P" | "\027[12;2~" -> "\027[1;2Q"
+    | "\027[13;2~" -> "\027[1;2R" | "\027[14;2~" -> "\027[1;2S"
+    | k -> k in
   if !app_cursor then
     match k with
     | "\027[A" -> "\027OA" | "\027[B" -> "\027OB" | "\027[C" -> "\027OC" | "\027[D" -> "\027OD"

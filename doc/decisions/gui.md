@@ -466,10 +466,11 @@ The owner: "make it vt100 compliant, ANSI escapes and all".
   down: libmynos tells the console service so, console/1's mode bit
   CONSOLE_RAWOUT. (Without it, Emacs's Tetris fell at the screen's left
   edge.)
-- Keys come from consoled through displayd: the function keys, Shift-Tab,
-  Alt (ESC before the key, xterm's metaSendsEscape) and Ctrl-H (not
-  Backspace) are consoled's. The cursor keys' application mode is the
-  Terminal's.
+- Keys come from consoled through displayd: Shift-Tab, Alt (ESC before
+  the key, xterm's metaSendsEscape) and Ctrl-H (not Backspace) are
+  consoled's, and its function keys are ESC [ n ~ (11 to 24, Ariadne's
+  too). The Terminal sends F1 to F4 as its terminfo entry has them
+  (ESC O P to S), and the cursor keys in their application mode.
 - Not done: double-width characters (CJK, emoji), left and right margins
   (DECLRMM), the palette set by OSC 4, a printer.
 

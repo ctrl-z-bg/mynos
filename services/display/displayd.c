@@ -2380,7 +2380,7 @@ static int utf8_put(unsigned int u, char * out)
 
 /* a release (ESC [ n ; mod:3 final, CONSOLE_RELEASES): the text its key's
    press sent, into text; 0 if the key is not a release. mod 1: none, 2:
-   Shift (an arrow, Home, End: ESC [ 1 ; 2 A...) */
+   Shift (an arrow, Home, End: ESC [ 1 ; 2 A...; a function key: ESC [ 13 ; 2 ~) */
 static int release_text(const unsigned char * s, int n, char * text)
 {
   unsigned int num = 0;
@@ -2397,6 +2397,7 @@ static int release_text(const unsigned char * s, int n, char * text)
   else if (mod == 1 && final == '~') snprintf(text, 32, "\033[%u~", num);
   else if (mod == 1 && final >= 'A' && final <= 'H') snprintf(text, 32, "\033[%c", final);
   else if (final >= 'A' && final <= 'H') snprintf(text, 32, "\033[1;%d%c", mod, final);
+  else if (final == '~') snprintf(text, 32, "\033[%u;%d~", num, mod);   /* (Shift-F3...) */
   else return 0;
   return 1;
 }

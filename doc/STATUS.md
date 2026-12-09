@@ -4499,5 +4499,5 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-09** — the Terminal window is a VT100 and an xterm-256color
   (mynos-17kh): `gui/vt.ml`, every capability of that terminfo entry,
   checked against pyte (`tests/vt`); `TERM=xterm-256color`. consoled
-  sends the function keys, Shift-Tab, Alt as Meta and Ctrl-H; console/1
+  sends Shift-Tab, Alt as Meta and Ctrl-H; console/1
   has CONSOLE_RAWOUT (a program without ONLCR: LF moves down only).

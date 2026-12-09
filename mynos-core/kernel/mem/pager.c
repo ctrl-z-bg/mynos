@@ -183,7 +183,7 @@ static int pagerNext(vaddr_t buf) {
     pager_wait_t * w = &waits[i];
     if (!w->used || w->delivered || w->done) continue;
     e[0] = w->pid;
-    e[1] = w->page << 12;
+    e[1] = w->page;                /* (its number: its address may not fit in 32 bits) */
     e[2] = w->token;
     e[3] = w->write;
     if (copy_to_user((void *)buf, e, sizeof e)) return MYNOS_ERR_INVALID;
