@@ -134,6 +134,12 @@ type t = {
   check : (int, Dom.node) Hashtbl.t;
   attr_changes : (int, Dom.node * (string * string option) list) Hashtbl.t;   (* attributes changed: their old values *)                   (* elements whose own style to compute again (their subtrees kept if it is the same) *)
   mutable dirt_all : bool;
+  (* the elements whose children changed (an insertion's, a removal's
+     parent, a text's): the layout's to look at (take_reshaped); [check]
+     holds their children too, whose style alone may change (a row inserted
+     in a list: its 1500 others were laid out again, not replayed,
+     mynos-3a9g.89.8) *)
+  reshaped : (int, Dom.node) Hashtbl.t;
   (* the scripts' layout while the page loads took the dirt (Scripts):
      the window's styles, when it takes the page, are made again *)
   mutable loading_restyled : bool;
@@ -222,7 +228,7 @@ let create ?(cookies = ((fun () -> ""), ignore)) ?(fetch = fun _ -> failwith "Ne
             websocket = (fun _ _ -> failwith "NetworkError: no WebSockets here");
             media = (fun op _ -> match op with "mediaCanPlay" -> [ "" ] | "mediaAutoplay" -> [ "0" ] | _ -> [ ""; "no media here" ]); media_end = ignore;
             frame_realm = (fun _ -> []); frame_window = (fun _ -> []); frame_views = (fun () -> []); window_step = (fun _ _ -> []); sheet_text = (fun _ -> None); import_text = (fun _ -> None); url_now = None;
-            event_stream = (fun _ _ _ ~head:_ ~write:_ -> failwith "no event streams"); event_sources = Hashtbl.create 1; focus_request = None; ignore_writes = 0; dirt = Hashtbl.create 16; check = Hashtbl.create 16; attr_changes = Hashtbl.create 16; dirt_all = false; set_realm_cx = (fun _ _ -> ()); prelude = (fun () -> []) } in
+            event_stream = (fun _ _ _ ~head:_ ~write:_ -> failwith "no event streams"); event_sources = Hashtbl.create 1; focus_request = None; ignore_writes = 0; dirt = Hashtbl.create 16; check = Hashtbl.create 16; attr_changes = Hashtbl.create 16; dirt_all = false; reshaped = Hashtbl.create 16; set_realm_cx = (fun _ _ -> ()); prelude = (fun () -> []) } in
   Hashtbl.replace t.nodes doc.Dom.id doc;
   Mutex.protect owners_lock (fun () -> Hashtbl.replace owners doc.Dom.id t);
   t
@@ -1989,6 +1995,7 @@ let recheck_children t (p : Dom.node) =
   match p.kind with
   | Dom.Element _ ->
     Hashtbl.replace t.check p.id p;
+    Hashtbl.replace t.reshaped p.id p;
     List.iter (fun (c : Dom.node) -> match c.kind with Dom.Element _ -> Hashtbl.replace t.check c.id c | _ -> ())
       (Dom.children p)
   | Dom.Document _ | Dom.Fragment -> ()
@@ -2096,6 +2103,7 @@ let mark_dirt ?old t op args =
 let parsed_insert t (p : Dom.node) (c : Dom.node) =
   t.parsed <- t.parsed + 1;
   if Dom.is_html c "iframe" then t.parsed_iframes <- c :: t.parsed_iframes;
+  (match p.kind with Dom.Element _ -> Hashtbl.replace t.reshaped p.id p | _ -> ());
   (match c.kind with Dom.Element _ -> Hashtbl.replace t.dirt c.id c | _ -> ());
   if Hashtbl.mem t.check p.id then
     (match c.kind with Dom.Element _ -> Hashtbl.replace t.check c.id c | _ -> ())
@@ -2104,6 +2112,11 @@ let parsed_insert t (p : Dom.node) (c : Dom.node) =
 (* the cascade's: the elements to restyle (None: all), now forgotten *)
 (* changes not yet taken (take_dirt): the tree is not as last restyled *)
 let has_dirt t = t.dirt_all || Hashtbl.length t.dirt > 0 || Hashtbl.length t.check > 0 || Hashtbl.length t.attr_changes > 0
+
+(* the elements whose children changed since this was last taken *)
+let take_reshaped t =
+  let r = Hashtbl.copy t.reshaped in
+  Hashtbl.reset t.reshaped; r
 
 let take_dirt t =
   let r = if t.dirt_all then None else Some (Hashtbl.copy t.dirt, Hashtbl.copy t.check, Hashtbl.copy t.attr_changes) in
