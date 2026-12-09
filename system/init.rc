@@ -62,3 +62,7 @@ driver timed.byte
 # doc/decisions/usb.md): no privilege; last, so that the other programs keep
 # their pids; without USB it ends at once
 start uaudiod
+# USB drives, sticks and card readers (umsd: through usbd, each medium a
+# block service usb0, usb1...; fatfs takes usb0 when there is no other
+# disk; doc/decisions/usb.md): no privilege; last; without USB it ends
+start umsd

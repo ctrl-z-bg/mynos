@@ -88,16 +88,17 @@ void raspi_detect(void)
 extern int raspi_pcie_up;
 int raspi_genet_present;                  /* the device tree says so (dtb.c) */
 int raspi_wifi_present;                   /* (dtb.c) */
+int raspi_usb_boot;                       /* started from a USB drive (dtb.c) */
 extern int raspi_pcie_present;
 
 /* piDevices (106): what the firmware's device tree has, for drivers that
    share a controller or must not touch an absent device: 1 the PCIe, 2
    the GENET, 4 the Wi-Fi (on the Arasan SDHCI, which QEMU's raspi4b
-   gives the SD card instead) */
+   gives the SD card instead), 8 started from a USB drive */
 long raspi_devices_call(void)
 {
   return (raspi_pcie_present ? 1 : 0) | (raspi_genet_present ? 2 : 0) |
-         (raspi_wifi_present ? 4 : 0);
+         (raspi_wifi_present ? 4 : 0) | (raspi_usb_boot ? 8 : 0);
 }
 /* ---- RAM: its regions (btq.13) ----
    The device tree's memory node (dtb.c): a Pi 3's one region (948 MB,

@@ -272,6 +272,8 @@ struct dev {
   int cfg_len, config, configured;
   int own_iface;                      /* the interface usbd itself uses, or -1 */
   int holder[32];                     /* an interface's process, by its number; 0 none */
+  struct ring bulk[32];               /* a bulk endpoint's, by its DCI (t NULL: none) */
+  int bulk_ready[32];                 /* configured on the controller */
 };
 
 #define MAXDEV 16
@@ -355,15 +357,16 @@ static int command(unsigned long param, unsigned int status, unsigned int contro
   return wait_command(at, slot);
 }
 
-/* the completion of a transfer on dev's ep0 (the last TRB: [at]) */
-static int wait_transfer(struct dev * d, unsigned long at, int * residue)
+/* the completion of a transfer on dev's endpoint [dci] (the last TRB:
+   [at]) within [limit] ms: its completion code, -1 if none came */
+static int wait_endpoint(struct dev * d, int dci, unsigned long at, int * residue, int limit)
 {
   int ms;
   struct event e;
-  for (ms = 0; ms < 2000; ) {
+  for (ms = 0; ms < limit; ) {
     if (!next_event(&e)) { mynos_sleep(1000); ms++; continue; }
     if (TRB_GET_TYPE(e.control) == T_EV_TRANSFER && (int)(e.control >> 24) == d->slot &&
-        ((e.control >> 16) & 0x1F) == 1) {
+        (int)((e.control >> 16) & 0x1F) == dci) {
       if (residue && e.param != at) *residue = e.status & 0xFFFFFF;
       if (e.param == at) return e.status >> 24;
       if ((e.status >> 24) != 1 && (e.status >> 24) != 13) return e.status >> 24;
@@ -372,6 +375,11 @@ static int wait_transfer(struct dev * d, unsigned long at, int * residue)
     if (TRB_GET_TYPE(e.control) == T_EV_TRANSFER) handle_transfer(&e);
   }
   return -1;
+}
+
+static int wait_transfer(struct dev * d, unsigned long at, int * residue)
+{
+  return wait_endpoint(d, 1, at, residue, 2000);
 }
 
 /* ---- control transfers ---- */
@@ -1052,6 +1060,17 @@ static void hub_scan(struct dev * h)
 
 /* a stream's end: its class driver told, its endpoint taken out of the
    device's slot (unless the device is gone, its slot with it) */
+/* the last endpoint context the device has (its slot context's entries):
+   its interrupt endpoint's, its streams', its bulk ones' */
+static int last_dci(struct dev * d)
+{
+  int n = d->kind ? d->intr_dci : 1, i;
+  for (i = 0; i < MAXSTREAM; i++)
+    if (streams[i].used && streams[i].d == d && streams[i].dci > n) n = streams[i].dci;
+  for (i = 2; i < 32; i++) if (d->bulk_ready[i] && i > n) n = i;
+  return n;
+}
+
 static void stream_end(struct stream * st, int gone)
 {
   struct dev * d = st->d;
@@ -1063,15 +1082,15 @@ static void stream_end(struct stream * st, int gone)
     mynos_freeMsg(&st->shm);
     st->shm = NULL;
   }
+  st->used = 0;
   if (!gone) {
     command(0, 0, TRB_TYPE(T_STOP_EP) | ep, NULL);
     memset(d->in_ctx, 0, PAGE);
     c = ctx(d->in_ctx, 0); c[0] = 1u << st->dci; c[1] = 1;
-    slot_ctx(ctx(d->in_ctx, 1), d, d->kind ? d->intr_dci : 1);
+    slot_ctx(ctx(d->in_ctx, 1), d, last_dci(d));
     cache_clean(d->in_ctx, PAGE);
     command(d->in_bus, 0, TRB_TYPE(T_CONFIGURE_EP) | (unsigned int)d->slot << 24, NULL);
   }
-  st->used = 0;
 }
 
 /* interface [n]'s streams ended, the device told (setting 0: it sends
@@ -1298,6 +1317,13 @@ static const wire_request_doc requests[] = {
     "The packets of the interface's endpoint, from now on, into a ring shared with the caller "
     "(mynos_usb.h): the same connection then carries it, a 64-byte header and size bytes, a "
     "power of 2. packet: the bytes a packet usually has, put as silence for one lost." },
+  { 0, "bulk", "(id:I,interface:I,endpoint:I,data:S,length:I,timeout:I)", "S",
+    "A transfer on a bulk endpoint of a claimed interface: data sent (OUT), or up to length "
+    "bytes read (IN), at most 64 KB, within timeout ms (up to 60000). A stall is an error "
+    "\"stalled\", the endpoint cleared on both sides." },
+  { 0, "clear", "(id:I,interface:I,endpoint:I)", "U",
+    "A bulk endpoint of a claimed interface made new, on the controller and on the device "
+    "(CLEAR_FEATURE ENDPOINT_HALT): after a class reset." },
 };
 
 static void reply(int ch, wire_writer * w)
@@ -1403,7 +1429,7 @@ static const char * set_interface(struct dev * d, int n, int alt)
     st->interval = (e[6] < 1 ? 0 : e[6] > 8 ? 7 : e[6] - 1) + (d->speed == 1 ? 3 : 0);
     st->tail = st->queued = 0;
     st->shm = NULL;
-    entries = d->kind && d->intr_dci > dci ? d->intr_dci : dci;
+    entries = last_dci(d) > dci ? last_dci(d) : dci;
     memset(d->in_ctx, 0, PAGE);
     c = ctx(d->in_ctx, 0); c[1] = 1u | 1u << dci;
     slot_ctx(ctx(d->in_ctx, 1), d, entries);
@@ -1427,6 +1453,112 @@ static const char * set_interface(struct dev * d, int n, int alt)
     return "the device refused the setting";
   }
   return NULL;
+}
+
+
+/* ---- bulk transfers (usb/1's bulk and clear: a storage device's) ----
+
+   One at a time, the lock held, into a buffer of 64 KB that starts on a
+   64 KB boundary (a TRB's buffer must not cross one: xHCI 4.11.7.1), so
+   each transfer is a single Normal TRB. */
+
+#define BULK_MAX 65536
+
+static unsigned char * bulk_buf;
+static unsigned long bulk_bus;
+
+/* the bulk endpoint [addr] of interface [n] (its setting 0), its
+   descriptor and its companion's max burst (SuperSpeed) */
+static unsigned char * bulk_endpoint(struct dev * d, int n, int addr, int * burst)
+{
+  int i, in = 0;
+  unsigned char * e = NULL;
+  *burst = 0;
+  for (i = 0; i + 2 <= d->cfg_len && d->cfg[i] >= 2 && i + d->cfg[i] <= d->cfg_len; i += d->cfg[i]) {
+    unsigned char * p = d->cfg + i;
+    if (p[1] == 4 && p[0] >= 9) { if (e) break; in = p[2] == n && p[3] == 0; }
+    else if (p[1] == 5 && p[0] >= 7 && in && !e && p[2] == addr && (p[3] & 3) == 2) e = p;
+    else if (p[1] == 0x30 && p[0] >= 6 && e) { *burst = p[2] & 15; break; }
+    else if (p[1] == 5 && e) break;
+  }
+  return e;
+}
+
+/* the endpoint's context added (drop too: its sequence and ring anew) */
+static int bulk_configure(struct dev * d, unsigned char * e, int burst, int drop)
+{
+  int dci = (e[2] & 0xF) * 2 + ((e[2] & 0x80) ? 1 : 0), mps = e[4] | (e[5] & 7) << 8, cc;
+  struct ring * r = &d->bulk[dci];
+  volatile unsigned int * c;
+  if (!r->t && ring_init(r) < 0) return -1;
+  ring_clear(r, RING);
+  d->bulk_ready[dci] = 1;
+  memset(d->in_ctx, 0, PAGE);
+  c = ctx(d->in_ctx, 0); c[0] = drop ? 1u << dci : 0; c[1] = 1u | 1u << dci;
+  slot_ctx(ctx(d->in_ctx, 1), d, last_dci(d));
+  c = ctx(d->in_ctx, 1 + dci);        /* bulk OUT (2) or IN (6) */
+  c[0] = 0;
+  c[1] = 3u << 1 | ((e[2] & 0x80) ? 6u : 2u) << 3 | (unsigned int)burst << 8 |
+         (unsigned int)mps << 16;
+  c[2] = (unsigned int)r->bus | 1;
+  c[3] = (unsigned int)(r->bus >> 32);
+  c[4] = 3072;                        /* the average TRB's length (xHCI 4.14.1.1) */
+  cache_clean(d->in_ctx, PAGE);
+  cc = command(d->in_bus, 0, TRB_TYPE(T_CONFIGURE_EP) | (unsigned int)d->slot << 24, NULL);
+  if (cc != 1) {
+    d->bulk_ready[dci] = 0;
+    mynos_log("usbd: port %s: bulk endpoint %02x refused (%d)\n", d->loc, e[2], cc);
+    return -1;
+  }
+  return dci;
+}
+
+/* the endpoint made new on both sides: the controller's (halted, or a
+   transfer left in it: stopped, then dropped and added, its sequence
+   from 0) and the device's (CLEAR_FEATURE ENDPOINT_HALT) */
+static int bulk_clear(struct dev * d, unsigned char * e, int burst)
+{
+  int dci = (e[2] & 0xF) * 2 + ((e[2] & 0x80) ? 1 : 0), state;
+  unsigned int ep = (unsigned int)dci << 16 | (unsigned int)d->slot << 24;
+  cache_drop(d->out_ctx, PAGE);
+  state = ctx(d->out_ctx, dci)[0] & 7;
+  if (state == 2) command(0, 0, TRB_TYPE(T_RESET_EP) | ep, NULL);     /* halted */
+  else if (state == 1) command(0, 0, TRB_TYPE(T_STOP_EP) | ep, NULL); /* running */
+  if (bulk_configure(d, e, burst, 1) < 0) return -1;
+  return control(d, 0x02, 1, 0, e[2], 0) < 0 ? -1 : 0;
+}
+
+/* [len] bytes to (from bulk_buf) or from (into it) the endpoint, within
+   [limit] ms: the bytes that went, or -1 (*why says what) */
+static int bulk_transfer(struct dev * d, int n, int addr, int len, int limit, const char ** why)
+{
+  int burst, dci, cc, residue = 0, in = (addr & 0x80) != 0;
+  unsigned char * e = bulk_endpoint(d, n, addr, &burst);
+  unsigned long at;
+  if (!e) { *why = "no such bulk endpoint in that interface"; return -1; }
+  dci = (addr & 0xF) * 2 + (in ? 1 : 0);
+  if (!d->bulk_ready[dci] && bulk_configure(d, e, burst, 0) < 0) {
+    *why = "the controller refused the endpoint";
+    return -1;
+  }
+  if (in) cache_drop(bulk_buf, len); else cache_clean(bulk_buf, len);
+  at = ring_put(&d->bulk[dci], bulk_bus, (unsigned int)(len & 0x1FFFF),
+                TRB_TYPE(T_NORMAL) | C_IOC | (in ? C_ISP : 0));
+  db[d->slot] = (unsigned int)dci;
+  cc = wait_endpoint(d, dci, at, &residue, limit);
+  if (cc == 1 || cc == 13) {
+    if (in) cache_drop(bulk_buf, len);
+    return len - residue;
+  }
+  /* a stall (6), a failure, or no answer: the endpoint anew, both sides */
+  *why = cc == 6 ? "stalled" : cc < 0 ? "timed out" : "failed";
+  if (cc != 6) mynos_log("usbd: port %s: bulk %02x %s (%d)\n", d->loc, addr, *why, cc);
+  if (bulk_clear(d, e, burst) < 0) *why = cc == 6 ? "stalled, and not cleared" : "failed, and not cleared";
+  if (cc < 0) {                       /* (the stopped transfer's event, if late) */
+    struct event ev;
+    while (next_event(&ev)) if (TRB_GET_TYPE(ev.control) == T_EV_TRANSFER) handle_transfer(&ev);
+  }
+  return -1;
 }
 
 static struct dev * device(int id)
@@ -1515,7 +1647,7 @@ static void handle(int ch, int caller, const void * msg, unsigned int len)
     reply_error(ch, "too many programs wait already");
     return;
   }
-  if (kind < 0 || kind > 7) { reply_error(ch, "unknown request"); return; }
+  if (kind < 0 || kind > 9) { reply_error(ch, "unknown request"); return; }
   id = (int)wire_get_int(&r);
   d = device(id);
   if (kind == 2) {                                 /* configuration */
@@ -1590,6 +1722,43 @@ static void handle(int ch, int caller, const void * msg, unsigned int len)
     st->shm = m;
     stream_queue(st);
     reply_unit(ch);
+    return;
+  }
+  if (kind == 8) {                                 /* bulk */
+    int addr = (int)wire_get_int(&r), length, limit, got;
+    unsigned int dlen;
+    const char * data = wire_get_string(&r, &dlen), * why = "";
+    wire_writer w;
+    length = (int)wire_get_int(&r);
+    limit = (int)wire_get_int(&r);
+    END();
+    if (addr & 0x80) dlen = 0; else length = (int)dlen;
+    if (length < 0 || length > BULK_MAX) { reply_error(ch, "at most 64 KB"); return; }
+    if (limit < 1 || limit > 60000) limit = 5000;
+    if (!bulk_buf) {                  /* 128 KB, its first 64 KB boundary on */
+      unsigned long bus;
+      unsigned char * p = dma(32, &bus);
+      if (!p) { reply_error(ch, "no DMA memory"); return; }
+      bulk_bus = (bus + BULK_MAX - 1) & ~(unsigned long)(BULK_MAX - 1);
+      bulk_buf = p + (bulk_bus - bus);
+    }
+    if (dlen) memcpy(bulk_buf, data, dlen);
+    got = bulk_transfer(d, n, addr, length, limit, &why);
+    if (got < 0) { reply_error(ch, why); return; }
+    wire_writer_init(&w);
+    wire_reply_ok(&w);
+    wire_put_string(&w, bulk_buf, (addr & 0x80) ? (unsigned int)got : 0);
+    reply(ch, &w);
+    return;
+  }
+  if (kind == 9) {                                 /* clear */
+    int addr = (int)wire_get_int(&r), burst;
+    unsigned char * e;
+    END();
+    e = bulk_endpoint(d, n, addr, &burst);
+    if (!e) { reply_error(ch, "no such bulk endpoint in that interface"); return; }
+    if (bulk_clear(d, e, burst) < 0) reply_error(ch, "the endpoint was not cleared");
+    else reply_unit(ch);
     return;
   }
   {                                                /* control */
