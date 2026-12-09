@@ -451,10 +451,10 @@ let iso_actor decls dline (a : actor) =
         act_()
 |} a.aname (num "x" 16) (num "y" 16) (num "z" 0) speed w f f h w f f h w f f h w f f h w f f jump w f f h w f f w slot pic in
   match parse_text text with
-  | [ { d = Actor g; _ } as d ] ->
+  | [ { d = Actor g; _ } ] ->
     let mine m = List.exists (fun (x : proc) -> x.name = m) a.methods in
     let declared n = List.exists (fun (x, _, _) -> x = n) a.fields in
-    { d with dline; d = Actor { a with
+    { dline; d = Actor { a with
         aopts = List.filter (fun (k, _) -> not (List.mem k ours)) a.aopts;
         fields = List.filter (fun (n, _, _) -> not (declared n)) g.fields @ a.fields;
         methods = List.filter (fun (m : proc) -> not (mine m.name)) g.methods @ a.methods } }
