@@ -589,7 +589,7 @@ let load ?post ?html ?base_url ?framed ?frame ?(tab = 0) ?parent ?agent ?(sandbo
       shared := true;
       let size = ref (w, l.lh) in
       ins_seen := Atomic.get Treebuilder.document_insertions;
-      Mutex.protect Scripts.dom_lock (fun () ->
+      Scripts.with_page l.tab (fun () ->
           (* (made after it was shown: what the parser inserted meanwhile
              not among the changes, the styles made again) *)
           if !ins_seen <> !ins_shown then (l.styled <- None; l.laid <- None);
@@ -627,7 +627,7 @@ let load ?post ?html ?base_url ?framed ?frame ?(tab = 0) ?parent ?agent ?(sandbo
       | None -> ()
     end in
   (* once shown, the window reads the tree too: a script runs holding it *)
-  let around g = if !shown && early <> None then Mutex.protect Scripts.dom_lock g else g () in
+  let around g = if !shown && early <> None then Scripts.with_page tab g else g () in
   (* the page's scripts (Scripts: jsd) *)
   let fetch_script u =
     match get u with
@@ -1341,10 +1341,9 @@ and relayout_behind l ~width ~height =
   if not l.relaying then begin
     l.relaying <- true;
     ignore (Thread.create (fun () -> Loader.name_thread "relayout";
-        Mutex.lock Scripts.dom_lock;
         let t0 = now () in
-        Fun.protect ~finally:(fun () -> Mutex.unlock Scripts.dom_lock; l.relaying <- false) (fun () ->
-            if not l.closed then ignore (layout_at l ~width ~height));
+        Fun.protect ~finally:(fun () -> l.relaying <- false) (fun () ->
+            Scripts.with_page l.tab (fun () -> if not l.closed then ignore (layout_at l ~width ~height)));
         layout_cost := now () -. t0;
         !Scripts.window_wake ~now:true) ())
   end
@@ -1763,7 +1762,7 @@ let rec close_page l =
      scripts' threads may be in them), in a thread of its own (the window
      may hold the lock as it closes the page) *)
   let doc = l.doc in
-  Loader.spawn "forget page" (fun () -> Mutex.protect Scripts.dom_lock (fun () -> Nodes.forget doc));
+  Loader.spawn "forget page" (fun () -> Scripts.with_dom (fun () -> Nodes.forget doc));
   let kids = Mutex.protect frames_lock (fun () ->
       Hashtbl.fold (fun _ f acc -> f.gen <- f.gen + 1; let c = f.child in f.child <- None; c :: acc) l.frames []) in
   List.iter (Option.iter close_page) kids
@@ -2570,7 +2569,7 @@ let check_video () =
     let l = load ~html:(video_check_page ("data:video/webm;base64," ^ Svg.base64 bytes)) "http://video.check/" in
     attach l ~width:(fun () -> 800) ~height:(fun () -> 600);
     let title () = match l.session with
-      | Some s -> Mutex.protect Scripts.dom_lock (fun () ->
+      | Some s -> Scripts.with_page 0 (fun () ->
           match Scripts.eval s ~name:"check" "document.title" with Some r when r.ok -> r.value | _ -> "")
       | None -> "" in
     let rec wait p i = let t = title () in if p t || i = 0 then t else (Thread.delay 0.01; wait p (i - 1)) in
@@ -2607,7 +2606,7 @@ let check_media () =
   let l = load ~html:media_check_page "http://media.check/" in
   attach l ~width:(fun () -> 800) ~height:(fun () -> 600);
   let title () = match l.session with
-    | Some s -> Mutex.protect Scripts.dom_lock (fun () ->
+    | Some s -> Scripts.with_page 0 (fun () ->
         match Scripts.eval s ~name:"check" "document.title" with Some r when r.ok -> r.value | _ -> "")
     | None -> "" in
   let rec wait i = let t = title () in
@@ -2622,7 +2621,7 @@ let check_media () =
   let w = load ~html:webaudio_check_page "http://webaudio.check/" in
   attach w ~width:(fun () -> 800) ~height:(fun () -> 600);
   let wtitle () = match w.session with
-    | Some s -> Mutex.protect Scripts.dom_lock (fun () ->
+    | Some s -> Scripts.with_page 0 (fun () ->
         match Scripts.eval s ~name:"check" "document.title" with Some r when r.ok -> r.value | _ -> "")
     | None -> "" in
   let rec wwait i = let t = wtitle () in
@@ -3522,9 +3521,11 @@ let window first =
   Gui.run ~title:"Ariadne" ~tick:0.1 ~resizable:(400, 300) ~back:video_domain 900 640 st0 @@ guarded (fun ui _ ->
       (* the page's tree, unless its scripts have it now: then the page as
          last laid out, and nothing done to the tree this frame *)
-      let locked = Mutex.try_lock Scripts.dom_lock in
+      (* (its tab's, then the trees') *)
+      let locked_tab = !cur.shown.tab in
+      let locked = Scripts.try_page locked_tab in
       Atomic.set Scripts.window_wants (not locked);
-      Fun.protect ~finally:(fun () -> if locked then Mutex.unlock Scripts.dom_lock) (fun () ->
+      Fun.protect ~finally:(fun () -> if locked then Scripts.unlock_page locked_tab) (fun () ->
       let t_frame = now () in
       if debug then frame_marks := [ ("start", Unix.gettimeofday ()) ];
       (* ARIADNE_DUMP=path:seconds: the shown page's layout as last made,
