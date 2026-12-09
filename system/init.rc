@@ -35,6 +35,9 @@ driver usbd
 # a PC's hardware written to /disk/hwinfo, if that folder is there (a
 # stick brought back: mynos-gx3x.1); else it ends at once
 driver hwinfo
+# a laptop's I2C touchpad (HID over I2C), if its /disk/i2chid.conf says
+# where (mynos-gx3x.7); else it ends at once
+driver i2chid
 # a Raspberry Pi 4's or 400's Wi-Fi (wifid: its firmware from /disk/wifi)
 driver wifid
 # compression (compd: gzip, deflate, br for Ariadne and any program;
