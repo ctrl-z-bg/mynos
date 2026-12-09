@@ -4501,3 +4501,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   checked against pyte (`tests/vt`); `TERM=xterm-256color`. consoled
   sends Shift-Tab, Alt as Meta and Ctrl-H; console/1
   has CONSOLE_RAWOUT (a program without ONLCR: LF moves down only).
+- **2026-12-09** — JOE 4.8, an editor with syntax highlighting, as a
+  native package (`ports/joe`, `pkg install joe`): jmacs (Emacs's keys),
+  jstar, jpico, joe, in the Terminal window; i386, x86-64, AArch64.
+  Patched for musl and the console (stdin by freopen, typeahead by
+  poll), and `--as=NAME`, a package's commands sharing one program.
