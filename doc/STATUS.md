@@ -4485,3 +4485,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   windows, mynos-c9g3.5 by mynos-3vfk.3), and its "Not yet" says what
   remote windows still lack (the pointer's shape, the clipboard, the
   sound, speed, a window on two displays with two people's input).
+- **2026-12-09** — MyNOS 2.0.1 (tag on the branch `v2.0.x`): 2.0.0 and two
+  fixes `next` has already: the kernel's messages from above 4 GB
+  (mynos-85zk.13), a closed page's contexts freed (mynos-lqqb). jsd-v8's
+  package needs it.
