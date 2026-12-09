@@ -4457,3 +4457,9 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   (service-providers.md, mynos-85zk.9). The native generation is 2.0:
   native packages are built again, index-2.0.json (mynos-dlno). (Tagged
   v1.1.0 at first, for a few hours; the same but for the name.)
+- **2026-12-09** — MyNOS 2.0.1 (branch `v2.0.x`): 2.0.0 and two fixes. The
+  kernel: a long message sent from memory above 4 GB came to its receiver
+  at a wrong address, and killed it (mynos-85zk.13; tests/smp/ipchigh).
+  jsd: a closed page's contexts all freed, with their memory: Js.destroy
+  asks again when the service is busy (mynos-lqqb). Native packages stay
+  2.0's.
