@@ -17,5 +17,6 @@ it takes more memory and disk. x86-64 only for now. MyNOS 2.0.1 or later.
 If it ends more than a few times in a minute, init starts the built-in
 engine in its place, and says so in the log.
 
-V8 is under the BSD licence, ICU under the Unicode licence, mbedTLS under
-Apache-2.0 or GPL-2.0-or-later; jsd-v8 itself is GPL-2.0-or-later.
+jsd-v8 itself is GPL-2.0-or-later (LICENSE). V8 is under the BSD licence,
+ICU under the Unicode licence, mbedTLS under Apache-2.0 or GPL-2.0-or-later:
+their texts are in licenses/.
