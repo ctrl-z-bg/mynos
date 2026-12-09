@@ -1129,7 +1129,7 @@ pkg search WORD
 pkg info NAME
 pkg install [-s] NAME...
 pkg remove [-f] NAME...
-pkg optimize [-u] NAME...
+pkg optimize [-u | -f] NAME...
 pkg use SERVICE [PROVIDER]
 pkg update
 pkg upgrade
@@ -1203,7 +1203,9 @@ disk by `tools/toolchain-to-disk.sh`; appendix H. Not on the i386):
 `PROG.opt` beside
 `PROG.byte` in `/disk/bin`, which `sh` prefers, and the commands'
 scripts name it; tens of seconds on a Pi 4, a program several times as
-fast. `optimize -u` (or `--undo`) goes back to the bytecode; an upgrade
+fast. A package optimized already, for this MyNOS, is not compiled
+again (`optimize -f` compiles it all the same: after a new compiler);
+`optimize -u` (or `--undo`) goes back to the bytecode; an upgrade
 compiles a native package again. Status 0
 on success, 1 on an error (`pkg: REASON`), 2 for a bad command line.
 

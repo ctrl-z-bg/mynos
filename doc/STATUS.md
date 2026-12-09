@@ -4519,3 +4519,6 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-09** — JOE highlights Zeta (`ports/joe/files/zeta.jsf`,
   `*.zt`): the declarations, the types, the commands and the vocabulary,
   strings, numbers and comments. Package joe 4.8-1.
+- **2026-12-09** — `pkg optimize` skips a package optimized already
+  (marked native for this generation, its `.opt` programs there): it
+  says so; `-f` compiles it again all the same.
