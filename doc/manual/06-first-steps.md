@@ -199,6 +199,7 @@ lower-case letters; MyNOS redraws six of its characters at boot for À
 | Key | Effect |
 |---|---|
 | Left, Right | move by one character |
+| Ctrl-Left, Ctrl-Right (or Alt-B, Alt-F) | move by one word |
 | Home or Ctrl-A, End or Ctrl-E | to the start, to the end of the line |
 | Backspace, Delete | erase before, under the cursor |
 | Ctrl-K | erase to the end of the line |
@@ -206,6 +207,7 @@ lower-case letters; MyNOS redraws six of its characters at boot for À
 | Ctrl-W | erase the word before the cursor |
 | Ctrl-L | clear the screen |
 | Up, Down | the previous, the next line of the history (6.7) |
+| Ctrl-R | search the history: type part of a line; Ctrl-R again for an older one, Enter runs it, another key edits it, Ctrl-G gives up |
 | Tab | complete (6.8) |
 | Ctrl-C | abandon the line |
 | Ctrl-D | on an empty line: leave the shell (6.13) |

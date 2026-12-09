@@ -1,0 +1,213 @@
+# JOE syntax highlight file for Zeta, MyNOS's language for games on Z80
+# machines (packages/zeta: doc/SPEC.md; its lexer, src/syntax.ml).
+# Comments from # to the end of the line; strings "..." with \ escapes;
+# a character 'a'; numbers 10, 0x1F, 0b1010, 1_000, 1.5 (fixed point).
+# The words: control, the declarations' heads, the types, the commands
+# and the vocabulary (moves, hurt, fire...); the others are names.
+
+=Idle
+=Ident
+=Bad
+=Comment
+=Constant
+=Number		+Constant
+=Boolean	+Constant
+=String		+Constant
+=Character	+String +Constant
+=Escape
+=StringEscape	+Escape
+=Keyword
+=Operator	+Keyword
+=Statement	+Keyword
+=Conditional	+Statement
+=Loop		+Statement
+=Type
+=Declaration	+Define +Keyword
+=Command	+Preproc +Keyword
+
+:idle Idle
+	*		idle
+	"#"		comment		recolor=-1
+	"0-9"		number		recolor=-1
+	"\""		string		recolor=-1
+	"'"		char		recolor=-1
+	"\i"		ident		buffer
+
+:comment Comment comment
+	*		comment
+	"BFHNTX"	comment		noeat call=comment_todo.comment_todo()
+	"\n"		idle
+
+# a number: what the lexer takes for one (digits, letters, _), and a
+# fixed point's part after the point (not .. , a range)
+:number Number
+	*		idle		noeat
+	"0-9a-zA-Z_"	number
+	"."		maybe_frac
+
+:maybe_frac Idle
+	*		idle		noeat
+	"0-9"		frac		recolor=-2
+
+:frac Number
+	*		idle		noeat
+	"0-9_"		frac
+
+:string String string
+	*		string
+	"\""		idle
+	"\\"		string_esc	recolor=-1
+	"\n"		idle
+
+:string_esc StringEscape string
+	*		string
+
+:char Character string
+	*		char_end
+	"\n"		idle
+
+:char_end Character string
+	*		idle		noeat
+	"'"		idle
+
+:ident Ident
+	*		idle		noeat strings
+	# control
+	"if"		cond
+	"elif"		cond
+	"else"		cond
+	"when"		cond
+	"for"		loop
+	"in"		loop
+	"while"		loop
+	"loop"		loop
+	"repeat"	loop
+	"until"		loop
+	"break"		loop
+	"continue"	loop
+	"return"	stmt
+	"and"		oper
+	"or"		oper
+	"not"		oper
+	"has"		oper
+	"true"		bool
+	"false"		bool
+	# the types
+	"u8"		type
+	"i8"		type
+	"u16"		type
+	"i16"		type
+	"bool"		type
+	"fix"		type
+	"ufix"		type
+	"str"		type
+	"enum"		type
+	"flags"		type
+	# the declarations
+	"game"		decl
+	"main"		decl
+	"actor"		decl
+	"object"	decl
+	"scene"		decl
+	"screen"	decl
+	"proc"		decl
+	"inline"	decl
+	"fn"		decl
+	"const"		decl
+	"var"		decl
+	"let"		decl
+	"type"		decl
+	"rom"		decl
+	"world"		decl
+	"map"		decl
+	"room"		decl
+	"arena"		decl
+	"image"		decl
+	"palette"	decl
+	"tiles"		decl
+	"sprite"	decl
+	"sprites"	decl
+	"song"		decl
+	"sfx"		decl
+	"music"		decl
+	"rules"		decl
+	"hud"		decl
+	"controls"	decl
+	"control"	decl
+	"waves"		decl
+	"wave"		decl
+	"formation"	decl
+	"script"	decl
+	"bank"		decl
+	"asm"		decl
+	"use"		decl
+	"canvas"	decl
+	"view"		decl
+	# the commands, the events and the vocabulary
+	"spawn"		cmd
+	"kill"		cmd
+	"update"	cmd
+	"draw"		cmd
+	"text"		cmd
+	"say"		cmd
+	"clear"		cmd
+	"wait"		cmd
+	"play"		cmd
+	"beep"		cmd
+	"fade"		cmd
+	"go"		cmd
+	"restart"	cmd
+	"over"		cmd
+	"done"		cmd
+	"lose"		cmd
+	"skip"		cmd
+	"pass"		cmd
+	"log"		cmd
+	"on"		cmd
+	"once"		cmd
+	"every"		cmd
+	"after"		cmd
+	"enter"		cmd
+	"vblank"	cmd
+	"tick"		cmd
+	"hit"		cmd
+	"hits"		cmd
+	"held"		cmd
+	"pressed"	cmd
+	"released"	cmd
+	"moves"		cmd
+	"hurt"		cmd
+	"harms"		cmd
+	"strikes"	cmd
+	"fire"		cmd
+	"anims"		cmd
+	"bounds"	cmd
+	"score"		cmd
+	"lives"		cmd
+	"hp"		cmd
+done
+	"a-zA-Z0-9_"	ident
+
+:cond Conditional
+	*		idle		noeat
+
+:loop Loop
+	*		idle		noeat
+
+:stmt Statement
+	*		idle		noeat
+
+:oper Operator
+	*		idle		noeat
+
+:bool Boolean
+	*		idle		noeat
+
+:type Type
+	*		idle		noeat
+
+:decl Declaration
+	*		idle		noeat
+
+:cmd Command
+	*		idle		noeat

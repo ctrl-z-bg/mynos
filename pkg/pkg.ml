@@ -14,9 +14,10 @@
      pkg remove [-f] NAME...   uninstall, with the packages installed only
                                because NAME needed them; not one that
                                others need (-f: all the same)
-     pkg optimize NAME...      compile an installed package's programs to
+     pkg optimize [-f] NAME... compile an installed package's programs to
                                native code here (/disk/ocaml's ocamlopt:
-                               a Raspberry Pi's card with TOOLCHAIN=1)
+                               a Raspberry Pi's card with TOOLCHAIN=1);
+                               not again if it is already (-f: again)
      pkg optimize -u NAME...   back to its bytecode
      pkg update                read the index again
      pkg upgrade               read it, install the newer versions it has
@@ -372,8 +373,19 @@ let mark_native name on =
 let point_commands m prog =
   List.iter (fun c -> write (Filename.concat bin c) (Printf.sprintf "#!%s\n" prog)) m.commands
 
-let optimize name =
+(* optimized already: marked native for this generation (an install, an
+   upgrade write the installed file again: the mark goes), every program's
+   .opt there *)
+let optimized name m =
+  native name && outdated name = None && m.progs <> []
+  && List.for_all (fun p -> Sys.file_exists (Filename.concat bin (native_file p))) m.progs
+
+let optimize ?(force = false) name =
   if installed name = None then fail "%s: not installed (%s)" name (why_not_installed name);
+  match manifest name with
+  | Some m when not force && optimized name m ->
+    say "pkg: %s: optimized already (pkg optimize -f %s compiles it again)\n%!" name name
+  | _ ->
   if not (Sys.file_exists ocamlopt) then
     fail "no native compiler here (%s: a Raspberry Pi's card made with TOOLCHAIN=1; \
           on x86-64, tools/toolchain-to-disk.sh; none on the i386)" ocamlopt;
@@ -1013,7 +1025,7 @@ let info name =
   | None -> say_line "not installed"
 
 let usage () =
-  prerr_endline "usage: pkg list [-i | -c CATEGORY] | categories | search WORD | info NAME | install [-s] NAME... | remove [-f] NAME... | optimize [-u] NAME... | use SERVICE [PROVIDER] | update | upgrade";
+  prerr_endline "usage: pkg list [-i | -c CATEGORY] | categories | search WORD | info NAME | install [-s] NAME... | remove [-f] NAME... | optimize [-u | -f] NAME... | use SERVICE [PROVIDER] | update | upgrade";
   exit 2
 
 let () =
@@ -1031,7 +1043,8 @@ let () =
     | "remove" :: "-f" :: names -> remove ~force:true names
     | "remove" :: names -> remove ~force:false names
     | "optimize" :: ("-u" | "--undo") :: names -> each unoptimize names
-    | "optimize" :: names -> each optimize names
+    | "optimize" :: ("-f" | "--force") :: names -> each (optimize ~force:true) names
+    | "optimize" :: names -> each (fun n -> optimize n) names
     | [ "use"; service ] -> use service None
     | [ "use"; service; provider ] -> use service (Some provider)
     | [ "update" ] -> update ()

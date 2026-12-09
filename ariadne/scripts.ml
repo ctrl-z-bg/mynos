@@ -1163,8 +1163,16 @@ let input_event s (n : Dom.node) ~before ~input_type ~data =
    __pointer, __wheel, __key): whether the page prevented the default
    action. A press and a key are user activation (the HTML Standard's
    activation-triggering input events) *)
+(* a pointer's event's defaults the page left (the last one's): m, the
+   browser's menu (contextmenu not canceled); a, a middle click's
+   (auxclick not canceled) *)
+let pointer_defaults = ref ""
 let input_eval ?entry s name js =
+  pointer_defaults := "";
   let prevented = match eval ?entry s ~name js with
+    | Some r when r.ok && String.length r.value > 1 && (r.value.[0] = '0' || r.value.[0] = '1') ->
+      pointer_defaults := String.sub r.value 1 (String.length r.value - 1);
+      r.value.[0] = '1'
     | Some r when r.ok -> r.value = "1"
     | Some r -> s.log (Printf.sprintf "%s: %s" name (List.hd (String.split_on_char '\n' r.value))); false
     | None -> s.log (name ^ ": no answer"); false in
@@ -1234,6 +1242,7 @@ let dom_key k =
   match k with
   | "\r" | "\n" -> Some ("Enter", "Enter", 13, "")
   | "\t" -> Some ("Tab", "Tab", 9, "")
+  | "\027[Z" -> Some ("Tab", "Tab", 9, "s")
   | "\027" -> Some ("Escape", "Escape", 27, "")
   | "\127" | "\b" -> Some ("Backspace", "Backspace", 8, "")
   | _ when n = 3 && k.[0] = '\027' && (k.[1] = '[' || k.[1] = 'O') ->
