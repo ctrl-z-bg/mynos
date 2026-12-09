@@ -25,7 +25,7 @@ let machine = try Machine.name () with _ -> "x86_64"
 
 (* Ariadne's version: its package's (packages/ariadne/spec, VERSION), on
    its start page, from ariadne --version and in the User-Agent *)
-let version = "0.9"
+let version = "0.10"
 (* (no X11 among its system's tokens, the owner's, 2026-12-07: Google
    named the system of a sign-in Linux from it) *)
 let user_agent = Printf.sprintf "Mozilla/5.0 (MyNOS %s; rv:128.0) Gecko/20100101 Firefox/128.0 Ariadne/%s" machine version
