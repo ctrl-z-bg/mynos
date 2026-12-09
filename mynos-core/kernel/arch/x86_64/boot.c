@@ -170,12 +170,33 @@ static multiboot_info_t * from_multiboot2(uint32_t addr)
   return &info;
 }
 
+/* "nopit" on the kernel's command line: the PIT taken for one that does
+   not count (clock.c's way tried where it does) */
+int x86_option_nopit;
+static void options(const multiboot_info_t * mb)
+{
+  const char * s, * w = "nopit";
+  int i;
+  if (!(mb->flags & 0x4)) return;
+  for (s = (const char *)(vaddr_t)mb->cmdline; *s; s++) {
+    for (i = 0; w[i] && s[i] == w[i]; i++) ;
+    if (!w[i] && (s[i] == 0 || s[i] == ' ') &&
+        (s == (const char *)(vaddr_t)mb->cmdline || s[-1] == ' '))
+      x86_option_nopit = 1;
+  }
+}
+
 /* start.asm's: the information in Multiboot 1's form, the memory's size
    set */
 multiboot_info_t * x86_64_boot_info(uint32_t magic, uint32_t addr)
 {
   multiboot_info_t * mb = (multiboot_info_t *)(vaddr_t)addr;
-  if (magic == MB2_MAGIC) return from_multiboot2(addr);
+  if (magic == MB2_MAGIC) {
+    mb = from_multiboot2(addr);
+    options(mb);
+    return mb;
+  }
+  options(mb);
   /* Multiboot 1: mem_upper, the KB above the first MB */
   _asm_global_mem_size = mb->mem_upper / 1024 + 1;
   (void)MB1_MAGIC;

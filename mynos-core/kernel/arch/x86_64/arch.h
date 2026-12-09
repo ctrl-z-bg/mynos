@@ -26,6 +26,8 @@ void x86_64_reserve_holes(void);
    (fbcon.c: the cells in RAM, drawn after each change) */
 #define ARCH_TEXT_ON_FB
 #define ARCH_TEXT_CELLS_MOVE
+/* the clocks where the PIT does not count (clock.c) */
+#define ARCH_CLOCK_WITHOUT_PIT
 /* the devices' memory a driver may map: not RAM by the memory map
    (boot.c) */
 int x86_64_device_phys_ok(unsigned long phys, unsigned int npages);
