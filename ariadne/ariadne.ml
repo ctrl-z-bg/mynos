@@ -922,7 +922,8 @@ let restyle_at l ~width ~height =
           | None, Some s when l.sharing -> let d = Dom_api.take_dirt s.Scripts.dom in (d, Dom_api.take_reshaped s.Scripts.dom)
           | None, _ -> (None, Hashtbl.create 1) in
         (* (the children of an element whose children changed, rechecked
-           with it: only those a rule placed by their siblings may name;
+           with it: only those a rule placed by their siblings may name, and
+           those new since;
            Style.sibling_keys. All when there are shadow trees: their
            sheets are not among these) *)
         (match dirt with
@@ -933,7 +934,10 @@ let restyle_at l ~width ~height =
             | Some keys ->
               Hashtbl.filter_map_inplace (fun id (n : Dom.node) ->
                   let sibling = match n.parent with Some p -> Hashtbl.mem reshaped p.id | None -> false in
-                  if not sibling || Hashtbl.mem reshaped id || Style.named_by keys n then Some n else None) checks)
+                  (* (one new since: its style to make, whatever names it;
+                     innerHTML's new children are rechecked, no more) *)
+                  let fresh = match before with Some (_, ps) -> Style.get ps n = None | None -> true in
+                  if not sibling || fresh || Hashtbl.mem reshaped id || Style.named_by keys n then Some n else None) checks)
          | _ -> ());
         (* (the elements whose animations run: restyled, as the scripts'
            changes are; a page without scripts, they alone) *)
