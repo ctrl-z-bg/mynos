@@ -5,7 +5,7 @@
 # It uses MyNOS's services jsd (JavaScript), imaged (pictures), compd
 # (compression) and fontd (web fonts), which stay in the system.
 NAME=ariadne
-VERSION=0.9
+VERSION=0.10
 DESCRIPTION='Ariadne, the web browser: HTML, CSS (flexbox, grid, web fonts), JavaScript (QuickJS, in jsd), forms, downloads; ariadne URL opens a window, ariadne --dump URL prints a page'
 CATEGORY=internet
 LICENSE=MIT

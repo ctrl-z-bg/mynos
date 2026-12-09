@@ -297,6 +297,21 @@ let subject_keys (c : complex) =
       | Class k -> Some ("c:" ^ k) | Id k -> Some ("i:" ^ k) | Type t -> Some ("t:" ^ t) | _ -> None) last in
   match keys with [] -> None | k :: _ -> Some k
 
+(* whether a selector's subject may match or not by its place among its
+   siblings: a structural pseudo-class in its compound (or within a :not(),
+   :is(), :where() there; a :has() that looks at the next siblings), or
+   reached through + or ~. A child inserted or removed: its siblings'
+   styles rechecked only if such a rule may be theirs (Style.sibling_keys) *)
+let rec structural_simple = function
+  | First_child | Last_child | Only_child | First_of_type | Last_of_type | Only_of_type | Nth_child _ | Nth_of_type _ -> true
+  | Not l | Is l | Where l -> List.exists (fun (c : complex) -> sibling_sensitive c || Array.exists (List.exists structural_simple) c.comps) l
+  | Has l -> List.exists (fun (comb, (c : complex)) -> comb = Next || comb = Subsequent || sibling_sensitive c) l
+  | _ -> false
+and sibling_sensitive (c : complex) =
+  let n = Array.length c.comps in
+  List.exists structural_simple c.comps.(n - 1)
+  || (n >= 2 && (match c.combs.(n - 2) with Next | Subsequent -> true | _ -> false))
+
 let ancestor_keys (c : complex) =
   let keys = ref [] in
   Array.iteri (fun i comp ->
@@ -430,7 +445,7 @@ let rec simple_matches (n : Dom.node) s =
   | Hover -> Nodes.is_hovered n
   (* :focus-visible: a focused text control (a pointer's focus elsewhere shows no ring) *)
   | Focus_visible ->
-    Nodes.is_focused n && (Dom.is_html n "textarea" || (Dom.is_html n "input"
+    Nodes.is_focused n && (!Nodes.focus_by_key || Dom.is_html n "textarea" || (Dom.is_html n "input"
                                                          && not (List.mem (String.lowercase_ascii (Option.value (Dom.attr n "type") ~default:"text"))
                                                                    [ "checkbox"; "radio"; "button"; "submit"; "reset"; "image"; "file"; "range"; "color" ])))
   | Never -> false

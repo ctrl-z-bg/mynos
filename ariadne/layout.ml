@@ -2963,10 +2963,13 @@ and block_ o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (st : S
     o.scrollers_ <- r.r_scrollers @ o.scrollers_;
     translate o m 0 (y - r.r_y);
     merge_bl r.r_result;
-    (* (where it was: recorded anew, it would be this record again, its
-       items copied and their keys made once more; an animation's frames
-       replay most of a page there, mynos-3a9g.83) *)
-    if y = r.r_y then Hashtbl.replace o.recorded_ n.id r else record r.r_result;
+    (* (its record kept, wherever it is now: recorded anew, its items would
+       be copied and their keys made once more, and a replay moves them
+       from where the record has them anyway; the rows below a row
+       inserted in a long list, each recorded anew at each forced layout,
+       mynos-3a9g.89.8. An animation's frames replay most of a page,
+       mynos-3a9g.83) *)
+    Hashtbl.replace o.recorded_ n.id r;
     r.r_result
   | None ->
     let abs0 = List.map (fun l -> List.length !l) o.abs in
@@ -5209,6 +5212,8 @@ type cache = {
   mutable c_nodes_at : int;
   mutable c_imgs : Dom.node list;
   mutable c_uses : Dom.node list;   (* its SVG <use>s *)
+  mutable c_added : int;            (* nodes the tree's changes added to c_nodes since the last walk of all *)
+  mutable c_lost_gen : int;         (* Dom.lost_gen then *)
 }
 
 (* a node's shape: what changes when nodes are inserted in it or removed
@@ -5222,13 +5227,13 @@ let shape (n : Dom.node) =
 let new_cache () = { c_measures = Hashtbl.create 1024; c_intrinsics = Hashtbl.create 1024; c_svgs = Hashtbl.create 16; c_svg_was = Hashtbl.create 4; c_styles = None; c_size = (0, 0);
                      c_pics = Hashtbl.create 64; c_boxes = Hashtbl.create 1; c_dirty = None;
                      c_shapes = Hashtbl.create 1024; c_font_keys = Hashtbl.create 1024; c_mutations = -1; c_font_gen = -1;
-                     c_nodes = Hashtbl.create 1024; c_nodes_at = -1; c_imgs = []; c_uses = [] }
+                     c_nodes = Hashtbl.create 1024; c_nodes_at = -1; c_imgs = []; c_uses = []; c_added = 0; c_lost_gen = -1 }
 
 let reset_cache c =
   Hashtbl.reset c.c_measures; Hashtbl.reset c.c_intrinsics; Hashtbl.iter (fun _ k -> k.s_clean <- false) c.c_svgs; Hashtbl.reset c.c_pics; c.c_styles <- None;
   c.c_boxes <- Hashtbl.create 1; c.c_dirty <- None; Hashtbl.reset c.c_shapes; Hashtbl.reset c.c_font_keys;
   c.c_mutations <- -1; c.c_font_gen <- -1;
-  Hashtbl.reset c.c_nodes; c.c_nodes_at <- -1; c.c_imgs <- []; c.c_uses <- []
+  Hashtbl.reset c.c_nodes; c.c_nodes_at <- -1; c.c_imgs <- []; c.c_uses <- []; c.c_added <- 0; c.c_lost_gen <- -1
 
 (* the last layout's kept measurements: [changed], the nodes the scripts
    changed (None: anything may have) *)
@@ -5248,7 +5253,7 @@ let first_unequal_field (a : Style.t) (b : Style.t) =
       else "field " ^ string_of_int i in
   go 0
 
-let prepare_cache c ~image ~width ~height (styles : Style.styles) (doc : Dom.node) (changed : (int, unit) Hashtbl.t option) =
+let prepare_cache ?(tracked = false) c ~image ~width ~height (styles : Style.styles) (doc : Dom.node) (changed : (int, unit) Hashtbl.t option) =
   (* a picture whose size arrived (or changed) since: its element changed *)
   (* (its source as the layout picks it: a srcset's, a picture's, the src;
      each source looked at once, for all the imgs that show it) *)
@@ -5257,6 +5262,13 @@ let prepare_cache c ~image ~width ~height (styles : Style.styles) (doc : Dom.nod
      nodes' shapes not looked at, nor the fonts of elements whose style is
      the same. Walking them took two thirds of this, on every layout) *)
   let mutations = Atomic.get Dom.mutations and font_gen = Fonts.locked (fun () -> !Fonts.web_gen) in
+  (* (the parents in this document that lost a child since: taken now,
+     whatever the way the dirty nodes are found below; none if the tree
+     did not change, not looked for then) *)
+  let lost_gen = Atomic.get Dom.lost_gen in
+  let lost = if c.c_mutations = mutations then [] else
+    let rec root (n : Dom.node) = match n.parent with Some p -> root p | None -> (match n.host with Some h -> root h | None -> n) in
+    Dom.take_lost doc (fun p -> root p == doc) in
   let tree_same = c.c_mutations = mutations and fonts_same = c.c_font_gen = font_gen in
   (* (an img whose box its picture's size does not decide: both its width
      and height attributes, or a width and a height in absolute lengths or
@@ -5297,7 +5309,7 @@ let prepare_cache c ~image ~width ~height (styles : Style.styles) (doc : Dom.nod
   (* (the tree's nodes, imgs and <use>s, as this walk finds them) *)
   let nodes_seen = ref false in
   let see (n : Dom.node) =
-    if not !nodes_seen then (nodes_seen := true; Hashtbl.reset c.c_nodes; c.c_imgs <- []; c.c_uses <- []);
+    if not !nodes_seen then (nodes_seen := true; Hashtbl.reset c.c_nodes; c.c_imgs <- []; c.c_uses <- []; c.c_added <- 0);
     Hashtbl.replace c.c_nodes n.id n;
     if Dom.is_html n "img" then c.c_imgs <- n :: c.c_imgs
     else if (match n.kind with Dom.Element _ -> Dom.name n = "use" | _ -> false) then c.c_uses <- n :: c.c_uses in
@@ -5373,6 +5385,50 @@ let prepare_cache c ~image ~width ~height (styles : Style.styles) (doc : Dom.nod
     Hashtbl.filter_map_inplace (fun id v -> if Hashtbl.mem dirty id then None else Some v) c.c_intrinsics;
     Hashtbl.iter (fun id k -> if Hashtbl.mem dirty id then k.s_clean <- false) c.c_svgs;
     c.c_dirty <- Some dirty
+  (* the tree changed, all of it by the scripts ([tracked]: the page
+     parsed, its changes in their list, an insertion's parent and a removal's
+     among them): the nodes new since found under the changed ones, added to
+     the table; the rest as above, the changed nodes and the restyled looked
+     at alone. The walk of every node to find what changed took 7-8 ms of
+     each forced layout on a page of 9000 elements (mynos-3a9g.89.8). A
+     walk of all again once a quarter of the table is new (removed nodes
+     stay in it till then) *)
+  | Some prev, Some changed_ids when tracked && not tree_same && c.c_size = (width, height) && fonts_same
+                                && c.c_nodes_at = c.c_mutations && Hashtbl.length Nodes.shadows = 0
+                                && c.c_added <= Hashtbl.length c.c_nodes / 4 && lost_gen = c.c_lost_gen
+                                && (styles == prev || (match styles.touched with Some (g, _) -> g = prev.gen | None -> false)) ->
+    let dirty = Hashtbl.create 64 in
+    let look (n : Dom.node) =
+      if not (Hashtbl.mem dirty n.id) && not (own_clean prev n) then begin
+        up dirty n;
+        (match Style.get styles n with
+         | Some st when st.display <> None_ -> ()
+         | _ -> Nodes.flat_walk n ~enter:(fun x -> Hashtbl.replace dirty x.id (); true) ~leave:ignore)
+      end in
+    let fresh = ref [] in
+    Hashtbl.iter (fun id () -> match Hashtbl.find_opt c.c_nodes id with
+        | Some n ->
+          List.iter (fun (k : Dom.node) -> if not (Hashtbl.mem c.c_nodes k.id) then fresh := k :: !fresh) (Dom.children n);
+          Hashtbl.replace c.c_shapes id (shape n)
+        | None -> ()) changed_ids;
+    List.iter (fun (k : Dom.node) ->
+        Nodes.flat_walk k ~leave:ignore ~enter:(fun x ->
+            Hashtbl.replace c.c_nodes x.id x; c.c_added <- c.c_added + 1;
+            if Dom.is_html x "img" then c.c_imgs <- x :: c.c_imgs
+            else if (match x.kind with Dom.Element _ -> Dom.name x = "use" | _ -> false) then c.c_uses <- x :: c.c_uses;
+            Hashtbl.replace c.c_shapes x.id (shape x);
+            true)) !fresh;
+    (match styles.touched with Some (_, l) when styles != prev -> List.iter look l | _ -> ());
+    Hashtbl.iter (fun id () -> match Hashtbl.find_opt c.c_nodes id with Some n -> look n | None -> ()) changed_ids;
+    List.iter look !fresh;
+    List.iter (fun (p : Dom.node) -> up dirty p; Hashtbl.replace c.c_shapes p.id (shape p)) lost;
+    List.iter look c.c_imgs;
+    uses_pass dirty;
+    Hashtbl.filter_map_inplace (fun (id, _, _) v -> if Hashtbl.mem dirty id then None else Some v) c.c_measures;
+    Hashtbl.filter_map_inplace (fun id v -> if Hashtbl.mem dirty id then None else Some v) c.c_intrinsics;
+    Hashtbl.iter (fun id k -> if Hashtbl.mem dirty id then k.s_clean <- false) c.c_svgs;
+    c.c_dirty <- Some dirty;
+    c.c_nodes_at <- mutations
   | Some prev, Some changed when c.c_size = (width, height) ->
     let dirty = Hashtbl.create 64 in
     (* a node's subtree is clean if its style is the one it was, the
@@ -5443,7 +5499,7 @@ let prepare_cache c ~image ~width ~height (styles : Style.styles) (doc : Dom.nod
       List.iter walk (Nodes.flat_children n) in
     walk doc);
   (* (read before the walk: a change meanwhile is seen next time) *)
-  c.c_mutations <- mutations; c.c_font_gen <- font_gen;
+  c.c_mutations <- mutations; c.c_font_gen <- font_gen; c.c_lost_gen <- lost_gen;
   if !nodes_seen then c.c_nodes_at <- mutations
 
 (* an item's opacity in the dump, if it has one *)
@@ -5518,7 +5574,7 @@ let dump ?(deep = false) p =
    program has it (the core has no Unix) *)
 let phase_clock : (unit -> float) ref = ref Sys.time
 let phases : (string * float) list ref = ref []
-let rec layout ?(image = fun _ -> None) ?natural ?cache ?changed ?(scroll_of = fun _ -> (0, 0)) ~width ~height (styles : Style.styles) (doc : Dom.node) =
+let rec layout ?(image = fun _ -> None) ?natural ?cache ?changed ?tracked ?(scroll_of = fun _ -> (0, 0)) ~width ~height (styles : Style.styles) (doc : Dom.node) =
   let ph_t = ref (!phase_clock ()) in phases := [];
   let ph n = let t = !phase_clock () in phases := (n, (t -. !ph_t) *. 1000.) :: !phases; ph_t := t in
   let fonts0 = Fonts.locked (fun () -> !Fonts.web_gen) in
@@ -5531,7 +5587,7 @@ let rec layout ?(image = fun _ -> None) ?natural ?cache ?changed ?(scroll_of = f
     end else image in
   let measures, intrinsics, svgs, svg_was, replay, dirty = match cache with
     | Some c ->
-      prepare_cache c ~image ~width ~height styles doc changed;
+      prepare_cache ?tracked c ~image ~width ~height styles doc changed;
       c.c_styles <- Some styles; c.c_size <- (width, height);
       (c.c_measures, c.c_intrinsics, c.c_svgs, c.c_svg_was, (if replaying then c.c_boxes else Hashtbl.create 1), c.c_dirty)
     | None -> (Hashtbl.create 1024, Hashtbl.create 1024, Hashtbl.create 16, Hashtbl.create 1, Hashtbl.create 1, None) in

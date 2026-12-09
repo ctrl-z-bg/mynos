@@ -607,7 +607,15 @@ static unsigned int wa_room(void * p)
   struct wa_ring * r = p;
   long long held = r->silent ? r->written - wa_played(r) : (long long)mynos_sound_ring_held(&r->ring);
   unsigned int room, step;
-  if (held >= r->cap) return 0;
+  /* full (no room for a quantum): soundd may not be playing (it starts its card on a request, not
+     on frames written in a shared ring; idle since boot, or 20 s of
+     silence): a wait it answers at once (the level held already) tells it
+     there is sound to play. A context stalled at a tenth of a second, its
+     currentTime with it, else */
+  if (held + WA_QUANTUM > r->cap) {
+    if (!r->silent) mynos_sound_ring_wait(&r->ring, r->cap);
+    return 0;
+  }
   room = (unsigned int)(r->cap - held);
   step = (unsigned int)r->rate * 2 * WA_TICK_MS / 1000;
   if (step < WA_QUANTUM) step = WA_QUANTUM;

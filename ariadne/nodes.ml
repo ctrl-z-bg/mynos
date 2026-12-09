@@ -114,6 +114,11 @@ let selectedness (n : Dom.node) =
    its scripts' focus steps left it (the window's clicks run them too) ---- *)
 let focused : (int, Dom.node) Hashtbl.t = Hashtbl.create 4
 
+(* the focus moved by the keyboard last (Tab), not by a pointer's press:
+   :focus-visible matches then whatever is focused (the HTML Standard leaves
+   it to the browser: browsers show the ring for the keyboard's focus) *)
+let focus_by_key = ref false
+
 let is_focused (n : Dom.node) =
   match Dom.node_document n with
   | Some d -> (match Hashtbl.find_opt focused d.id with Some f -> f == n | None -> false)
@@ -807,6 +812,7 @@ let rec replace_data (n : Dom.node) offset count data =
 (* character data replaced: its record *)
 and set_data (n : Dom.node) data =
   Dom.mutated ();
+  if Dom.in_style n then Dom.sheets_changed ();
   match n.kind with
   | Text r -> queue_record ~old:r.data "characterData" n; r.data <- data
   | Comment r -> queue_record ~old:r.data "characterData" n; r.data <- data
@@ -1218,6 +1224,7 @@ let intersects r (n : Dom.node) =
    of its nodes' (a node kept there keeps its whole tree: mynos-mjac) *)
 let forget_also : ((int -> bool) -> unit) list ref = ref []
 let forget (doc : Dom.node) =
+  Dom.forget_lost doc;
   let ids = Hashtbl.create 1024 in
   let rec walk (n : Dom.node) =
     Hashtbl.replace ids n.id ();

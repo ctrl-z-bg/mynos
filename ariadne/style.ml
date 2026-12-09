@@ -2747,6 +2747,39 @@ let copy_features feats =
   let c = Hashtbl.create (Hashtbl.length feats) in
   Hashtbl.iter (fun k f -> Hashtbl.replace c k { where = f.where; targets = Option.map Hashtbl.copy f.targets }) feats;
   c
+(* the subjects' keys of the rules whose subjects may match by their place
+   among their siblings (Selector.sibling_sensitive): an element none of
+   them names keeps its style when a sibling is inserted or removed (a row
+   inserted in a list of 1500: each of the others' styles made again and
+   compared, 9 ms; mynos-3a9g.89.8). None: such a rule may be any
+   element's. Kept for the last list of sheets *)
+let sibling_memo : (sheet list * (string, unit) Hashtbl.t option) option ref = ref None
+let sibling_lock = Mutex.create ()
+let sibling_keys sheets =
+  match Mutex.protect sibling_lock (fun () -> match !sibling_memo with
+      | Some (s, k) when s == sheets -> Some k
+      | _ -> None) with
+  | Some k -> k
+  | None ->
+    let keys = Hashtbl.create 16 and all = ref false in
+    List.iter (fun (sh : sheet) -> List.iter (fun (r : rule) ->
+        if not !all && Selector.sibling_sensitive r.sel then
+          match Selector.subject_keys r.sel with
+          | Some k -> Hashtbl.replace keys k ()
+          | None -> all := true) sh.rules) sheets;
+    let k = if !all then None else Some keys in
+    Mutex.protect sibling_lock (fun () -> sibling_memo := Some (sheets, k));
+    k
+
+(* an element named by one of [keys] (its type, id, a class) *)
+let named_by keys (n : Dom.node) =
+  match n.kind with
+  | Dom.Element { name; _ } ->
+    Hashtbl.mem keys ("t:" ^ String.lowercase_ascii name)
+    || (match Dom.attr n "id" with Some i -> Hashtbl.mem keys ("i:" ^ i) | None -> false)
+    || List.exists (fun c -> Hashtbl.mem keys ("c:" ^ c)) (Dom.classes n)
+  | _ -> false
+
 let indexes ~width ~height sheets =
   let same a b = List.length a = List.length b && List.for_all2 ( == ) a b in
   match Mutex.protect index_lock (fun () ->
@@ -4043,12 +4076,13 @@ let source_of_style (n : Dom.node) =
   let over = Mutex.protect overrides_lock (fun () -> Hashtbl.find_opt overrides n.Dom.id) in
   Inline_sheet ((match over with Some (was, now) when was = t -> now | _ -> t), Dom.attr n "media")
 
-(* (by document: the tree's changes then, the sources; walking the whole
-   tree for them at each restyle took 1.3 ms of radio24's frames) *)
+(* (by document: the changes that may change its sheets then
+   (Dom.sheet_changes), the sources; walking the whole tree for them at
+   each restyle took 1.3 ms of radio24's frames) *)
 let sources_memo : (int, int * source list) Hashtbl.t = Hashtbl.create 4
 let sources_lock = Mutex.create ()
 let rec sources (doc : Dom.node) =
-  let stamp = Atomic.get Dom.mutations in
+  let stamp = Atomic.get Dom.sheet_changes in
   match Mutex.protect sources_lock (fun () -> Hashtbl.find_opt sources_memo doc.id) with
   | Some (st, r) when st = stamp -> r
   | _ ->

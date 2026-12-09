@@ -96,6 +96,9 @@ type loaded = {
   mutable sheets : Style.sheet list;   (* as its document is now (css) *)
   css : sheet_cache;
   mutable title : string;
+  mutable title_el : Dom.node option;              (* its title element, found last *)
+  mutable title_version : int;                      (* the tree's version its title was read at *)
+  mutable title_search : float;                     (* when its title element was looked for last *)
   mutable laid : (int * Layout.page) option;      (* for a width *)
   mutable last : Layout.page option;              (* the last laid out: painted while scripts have the tree *)
   mutable last_version : int;                     (* ... its scripts' tree's version then (-1: none) *)
@@ -419,6 +422,15 @@ let window_step_ref : (loaded -> string -> string -> string list) ref = ref (fun
    as the user's presses and the scripts' focus() moved it (an editor in a
    frame: CryptPad's pad, two frames deep) *)
 let key_session : Scripts.session option ref = ref None
+(* whether there is a microphone (soundd's input: a virtio card's, a USB
+   one's); [MIC-HAS] MyNOS 1.0's package build makes it false: 1.0's soundd
+   records nothing, its mediad has no microphone node *)
+let mic_has () = match Sound.input () with (rate, _, _) -> rate > 0 | exception _ -> false
+(* the microphone's choices, by origin, for the session (Allow, Block); the
+   ask shown: its page's session, its number, the origin *)
+let mic_choice : (string, bool) Hashtbl.t = Hashtbl.create 4
+let mic_bar : (Scripts.session * int * string) option ref = ref None
+
 (* a page's session given the window's answers (its pictures' state, its
    scrolls, its frames' realms and windows, its sheets' texts): a loaded
    page's (load's on_session), and a frame realm's made at a script's ask
@@ -439,7 +451,8 @@ let hook_session l (ss : Scripts.session) =
       | None -> None);
   ss.Scripts.dom.import_text <- (fun u -> Mutex.protect sheets_lock (fun () -> Hashtbl.find_opt css_texts u));
   ss.Scripts.dom.clipboard_read <- (fun () -> try Clipboard.get () with _ -> "");
-  ss.Scripts.dom.clipboard_write <- (fun s -> try Clipboard.set s with _ -> ())
+  ss.Scripts.dom.clipboard_write <- (fun s -> try Clipboard.set s with _ -> ());
+  ss.Scripts.dom.mic_has <- mic_has
 
 (* the preload scanner (as browsers' speculative parsers): a document's
    text read ahead by its tokens alone, for what it will fetch: its <base>,
@@ -587,7 +600,7 @@ let load ?post ?html ?base_url ?framed ?frame ?(tab = 0) ?parent ?agent ?(sandbo
   let ms a b = (b -. a) *. 1000. in
   let title_of () = match Dom.find (fun n -> Dom.is_html n "title") doc with
     | Some t -> String.trim (Text.collapse (Dom.text_content t)) | None -> "" in
-  let l = { response; doc; base; sandbox; sheets; css; title = title_of (); laid = None; last = None; styled = None;
+  let l = { response; doc; base; sandbox; sheets; css; title = title_of (); title_el = None; title_version = -2; title_search = 0.; laid = None; last = None; styled = None;
             pics = Hashtbl.create 16; started = Hashtbl.create 16; ended = Hashtbl.create 16; imgs = Hashtbl.create 16; svg_pics = Hashtbl.create 4; lazy_imgs = Hashtbl.create 4; lazy_index = None; view_index = None; anim_shown = false; load_waits = ""; relaid = false; anim_dirt = Hashtbl.create 8; hover_dirt = Hashtbl.create 8; anim_last = 0.; el_scroll = Hashtbl.create 4; snapped = Hashtbl.create 2; snap_passing = Hashtbl.create 1; snap_wheel = 0.; scrolled = Hashtbl.create 4; scroll_gen = 0; imgs_version = -1; imgs_ins = -1; imgs_view = (0, 0); links = Hashtbl.create 8; links_version = -1; links_ins = -1; reported = Hashtbl.create 16; hurried = Hashtbl.create 16; policies = Hashtbl.create 4;
             sized = 0; laid_sized = 0; console = ""; session = None; js = None; scripts_done = false; attached = false;
             frames_version = -1; frames_scanned = false; load_sent = false; window_loaded = false;
@@ -914,10 +927,28 @@ let restyle_at l ~width ~height =
         let ts1 = now () in
         if debug then trace "cascade: the sheets in %.0f ms" ((now () -. ts0) *. 1000.);
         let same = List.length sheets = List.length l.sheets && List.for_all2 ( == ) sheets l.sheets in
-        let dirt = match l.session, l.js with
-          | Some s, _ -> Dom_api.take_dirt s.Scripts.dom
-          | None, Some s when l.sharing -> Dom_api.take_dirt s.Scripts.dom
-          | None, _ -> None in
+        let dirt, reshaped = match l.session, l.js with
+          | Some s, _ -> let d = Dom_api.take_dirt s.Scripts.dom in (d, Dom_api.take_reshaped s.Scripts.dom)
+          | None, Some s when l.sharing -> let d = Dom_api.take_dirt s.Scripts.dom in (d, Dom_api.take_reshaped s.Scripts.dom)
+          | None, _ -> (None, Hashtbl.create 1) in
+        (* (the children of an element whose children changed, rechecked
+           with it: only those a rule placed by their siblings may name, and
+           those new since;
+           Style.sibling_keys. All when there are shadow trees: their
+           sheets are not among these) *)
+        (match dirt with
+         | Some (_, checks, _) when Hashtbl.length checks > 0 && Hashtbl.length reshaped > 0
+                                    && Hashtbl.length Nodes.shadows = 0 ->
+           (match Style.sibling_keys sheets with
+            | None -> ()
+            | Some keys ->
+              Hashtbl.filter_map_inplace (fun id (n : Dom.node) ->
+                  let sibling = match n.parent with Some p -> Hashtbl.mem reshaped p.id | None -> false in
+                  (* (one new since: its style to make, whatever names it;
+                     innerHTML's new children are rechecked, no more) *)
+                  let fresh = match before with Some (_, ps) -> Style.get ps n = None | None -> true in
+                  if not sibling || fresh || Hashtbl.mem reshaped id || Style.named_by keys n then Some n else None) checks)
+         | _ -> ());
         (* (the elements whose animations run: restyled, as the scripts'
            changes are; a page without scripts, they alone) *)
         (* (those only animated: Style.compute's ~animated) *)
@@ -954,9 +985,11 @@ let restyle_at l ~width ~height =
         (* (the parser's insertions: the layout sees them, each node's
            shape kept from the last) *)
         (match dirt with
-         | Some (roots, checks, changes) ->
+         | Some (roots, _checks, changes) ->
+           (* (the rechecked elements whose children did not change: their
+              style compared by the layout, not changed for it) *)
            let c = Hashtbl.create 64 in
-           List.iter (fun t -> Hashtbl.iter (fun id _ -> Hashtbl.replace c id ()) t) [ roots; checks ];
+           List.iter (fun t -> Hashtbl.iter (fun id _ -> Hashtbl.replace c id ()) t) [ roots; reshaped ];
            Hashtbl.iter (fun id _ -> Hashtbl.replace c id ()) changes;
            changed := Some c
          | _ -> ());
@@ -1114,6 +1147,28 @@ let restyle_at l ~width ~height =
 
 (* its scripts' tree's version (-1: none): what a layout is of *)
 let tree_version l = match l.session, l.js with Some s, _ | None, Some s -> s.Scripts.dom.version | None, None -> -1
+
+(* a page's title as its scripts leave it (the HTML Standard's
+   document.title: its first title element's text, white space stripped and
+   collapsed), read again when its tree changed: from the title element
+   found last while it is still in the document; else looked for, at most
+   once a second (a page with none: no walk of its tree at each change) *)
+let refresh_title l =
+  let v = tree_version l in
+  if v <> l.title_version then begin
+    l.title_version <- v;
+    let rec inside (n : Dom.node) = n == l.doc || (match n.parent with Some p -> inside p | None -> false) in
+    let el = match l.title_el with
+      | Some t when inside t -> Some t
+      | _ when Unix.gettimeofday () -. l.title_search >= 1. ->
+        l.title_search <- Unix.gettimeofday ();
+        let t = Dom.find (fun n -> Dom.is_html n "title") l.doc in
+        l.title_el <- t; t
+      | _ -> None in
+    match el with
+    | Some t -> l.title <- String.trim (Text.collapse (Dom.text_content t))
+    | None -> ()
+  end
 
 (* ---- CSS Scroll Snap: a scroll container's port and snap areas (Snap's),
    from a layout ---- *)
@@ -1319,7 +1374,9 @@ let rec layout_at ?(snapping = true) l ~width ~height =
     let scroll_of id = Option.value (Hashtbl.find_opt l.el_scroll id) ~default:(0, 0) in
     let cpu0 = Sys.time () in
     let p = Layout.timed "layout" (fun () ->
-        Layout.layout ~cache:l.lcache ?changed:!changed ~scroll_of ~image:(pic_size l) ~natural:(pic_natural l) ~width ~height styles l.doc) in
+        (* (the tree's changes all in the list: the page parsed, a session's
+           restyle made it; Layout.prepare_cache) *)
+        Layout.layout ~cache:l.lcache ?changed:!changed ~tracked:(l.session <> None && !restyled) ~scroll_of ~image:(pic_size l) ~natural:(pic_natural l) ~width ~height styles l.doc) in
     let cpu = Sys.time () -. cpu0 in
     let real, dry, meas = Layout.take_stats () in
     let replayed = !Layout.stats_replayed and dry_replayed = !Layout.stats_dry_replayed in
@@ -1732,7 +1789,7 @@ let bookmarks_save () =
       let text = Places.bookmarks_text () in
       Out_channel.with_open_bin f (fun oc -> output_string oc text))) bookmarks_file
 (* each tab's page last recorded: its address and title *)
-let recorded : (int, string * string) Hashtbl.t = Hashtbl.create 8
+let recorded : (int, string * string * float) Hashtbl.t = Hashtbl.create 8
 (* the address bar's suggestions: for which text, them, the one picked
    (-1: none), the text Escape closed them for; where they are drawn *)
 let suggest_for = ref "" and suggest_list : (string * string * bool) list ref = ref [] and suggest_sel = ref (-1)
@@ -1755,6 +1812,50 @@ let menu_size entries =
   let w = List.fold_left (fun m e -> match e with Some e -> max m (Gfx.cells e.mlabel) | None -> m) 0 entries * Gfx.char_w + 40 in
   let h = List.fold_left (fun h e -> h + (match e with Some _ -> menu_row | None -> menu_gap)) 8 entries in
   (w, h)
+
+(* ---- sequential focus navigation (the HTML Standard's, Tab and
+   Shift-Tab): the elements that take the focus in a document, in order:
+   those with a positive tabindex first, by it, then the others (tabindex 0,
+   or none and focusable of themselves: links, buttons, form controls, a
+   details' summary, frames, editing hosts, media with controls), in tree
+   order; none disabled, none with a negative tabindex, only those [shown]
+   (laid out with a box) ---- *)
+let focus_order (doc : Dom.node) shown =
+  let pos = ref [] and rest = ref [] and i = ref 0 in
+  let native (n : Dom.node) =
+    (Dom.is_html n "a" || Dom.is_html n "area") && Dom.attr n "href" <> None
+    || Dom.is_html n "button" || Dom.is_html n "select" || Dom.is_html n "textarea" || Dom.is_html n "iframe"
+    || (Dom.is_html n "input" && String.lowercase_ascii (Option.value (Dom.attr n "type") ~default:"") <> "hidden")
+    || (Dom.is_html n "summary" && (match n.parent with
+        | Some d when Dom.is_html d "details" -> List.find_opt (fun c -> Dom.is_html c "summary") (Dom.children d) == Some n
+        | _ -> false))
+    || ((Dom.is_html n "audio" || Dom.is_html n "video") && Dom.attr n "controls" <> None)
+    || (match Dom.attr n "contenteditable" with Some v -> let v = String.lowercase_ascii v in v = "" || v = "true" || v = "plaintext-only" | None -> false) in
+  Dom.iter (fun n ->
+      match n.Dom.kind with
+      | Dom.Element _ ->
+        incr i;
+        let ti = Option.bind (Dom.attr n "tabindex") (fun v -> int_of_string_opt (String.trim v)) in
+        let focusable = match ti with Some t -> t >= 0 | None -> native n in
+        if focusable && not (Forms.disabled n) && shown n then
+          (match ti with Some t when t > 0 -> pos := (t, !i, n) :: !pos | _ -> rest := n :: !rest)
+      | _ -> ()) doc;
+  List.map (fun (_, _, n) -> n) (List.sort (fun (a, i, _) (b, j, _) -> compare (a, i) (b, j)) !pos) @ List.rev !rest
+
+(* an element's box on a page: its boxes' and inline boxes' union *)
+let node_box (pg : Layout.page) (el : Dom.node) =
+  let acc = ref None in
+  let add (h : Layout.hit) =
+    if h.hnode == el && h.hw > 0 && h.hh > 0 then
+      acc := Some (match !acc with
+          | None -> (h.hx, h.hy, h.hx + h.hw, h.hy + h.hh)
+          | Some (a, b, c, d) -> (min a h.hx, min b h.hy, max c (h.hx + h.hw), max d (h.hy + h.hh))) in
+  Array.iter add pg.Layout.hits; Array.iter add pg.Layout.frags;
+  Option.map (fun (a, b, c, d) -> (a, b, c - a, d - b)) !acc
+
+(* the element the keyboard focused last (its ring drawn while it has the
+   focus; a pointer's press puts it away) *)
+let key_focus : Dom.node option ref = ref None
 
 (* Chrome's accent for chosen check boxes and radio buttons *)
 let accent = 0x1A73E8
@@ -3891,6 +3992,25 @@ let window first =
              t.loading <- None; t.arrival_scroll <- None;
              if not (t == !cur && ui.Gui.field = 1) then t.address <- t.shown.response.url
            | _ -> ()) !tabs);
+      (* getUserMedia's asks of the tab shown's page: answered at once (no
+         microphone; the origin's choice made already), else asked in the
+         status line (Allow, Block); those of tabs not shown wait *)
+      (match !cur.shown.session with
+       | Some s when locked && s.Scripts.dom.mic_asks <> [] && (match !mic_bar with Some (b, _, _) -> b != s | None -> true) ->
+         let answer id a = ignore (Scripts.eval s ~name:"microphone" ~entry:"__micAnswer" (Printf.sprintf "[%d, %S]" id a)) in
+         let origin = Scripts.origin !cur.shown.response.url in
+         (match s.dom.mic_asks with
+          | id :: rest ->
+            s.dom.mic_asks <- rest;
+            if not (mic_has ()) then answer id "none"
+            else (match Hashtbl.find_opt mic_choice origin with
+                | Some true -> answer id "granted"
+                | Some false -> answer id "denied"
+                | None -> mic_bar := Some (s, id, origin))
+          | [] -> ())
+       | _ -> ());
+      (* the tabs' titles, as their pages' scripts set them *)
+      if locked then List.iter (fun t -> refresh_title t.shown) !tabs;
       (* history: each tab's page (the web's, a file), once a page is shown
          and answered: a visit when its address changes (a page, a script's
          pushState), its title when it learns it *)
@@ -3898,13 +4018,16 @@ let window first =
           let l = t.shown in
           if t.loading = None && Loader.ok l.response then begin
             let url = fst (Url.strip_fragment l.response.url) and title = l.title in
+            (* (a title that keeps changing, a chat's count, a clock:
+               written at most once a minute) *)
             match Hashtbl.find_opt recorded t.tab_id with
-            | Some (u, ti) when u = url -> if ti <> title && title <> "" then begin
-                Hashtbl.replace recorded t.tab_id (url, title);
+            | Some (u, ti, at) when u = url ->
+              if ti <> title && title <> "" && now () -. at >= 60. then begin
+                Hashtbl.replace recorded t.tab_id (url, title, now ());
                 Option.iter history_add (Places.visit ~count:false ~now:(now ()) url title)
               end
             | _ ->
-              Hashtbl.replace recorded t.tab_id (url, title);
+              Hashtbl.replace recorded t.tab_id (url, title, (if title = "" then 0. else now ()));
               Option.iter history_add (Places.visit ~now:(now ()) url title)
           end) !tabs;
       (* pages arrived: each shown in the tab that asked for it last (one
@@ -3973,7 +4096,10 @@ let window first =
             let title = match t.loading with
               | Some (u, _) -> "loading " ^ u
               | None -> if t.shown.title <> "" then t.shown.title else if t.address <> "" then t.address else "New tab" in
-            ignore (Gfx.text ~max:(max 1 ((tab_w - 30) / Gfx.char_w)) g (tx + 8) 9 title
+            let live = match t.shown.session with Some s -> s.Scripts.dom.mic_live | None -> false in
+            if live then Gfx.fill g (tx + 7) 12 8 8 0xE53935;
+            let title_x = if live then tx + 12 else tx in
+            ignore (Gfx.text ~max:(max 1 ((tab_w - 30 - (if live then 12 else 0)) / Gfx.char_w)) g (title_x + 8) 9 title
                       (if shown then 0xFFFFFF else 0xB8C7D6));
             let cx = tx + tab_w - 20 in
             let over_x = Gui.hovered ui cx 6 16 18 in
@@ -4330,6 +4456,7 @@ let window first =
                       | Some n -> Dom.name n ^ (match Dom.attr n "id" with Some i -> "#" ^ i | None -> "")
                                   ^ (match Dom.attr n "class" with Some c -> "." ^ c | None -> "")
                       | None -> "nothing");
+                  Nodes.focus_by_key := false; key_focus := None;
                   let p = Scripts.pointer rs ~kind:"down" t ~x:cx ~y:cy ~button ~buttons:bs ~detail ~mods:"" in
                   (* (contextmenu not canceled: the window's menu) *)
                   if button = 2 && String.contains !Scripts.pointer_defaults 'm' then menu_request := Some (x, y);
@@ -4431,7 +4558,11 @@ let window first =
         List.iter (fun k ->
             let by d = if not still then Gui.scroll_to ui 2 (max 0 (min (page.height - box_h) (!offset + d))) in
             match k with
-            | "\027[6~" | " " -> by (box_h - 40)
+            | "\027[6~" -> by (box_h - 40)
+            (* (Space: a button's, a check box's the keyboard focused: below) *)
+            | " " -> if not (match !key_focus with
+                | Some n -> Nodes.is_focused n && (Dom.is_html n "button" || Dom.is_html n "summary" || Dom.is_html n "input")
+                | None -> false) then by (box_h - 40)
             | "\027[5~" -> by (-(box_h - 40))
             | "\027[B" -> by 48
             | "\027[A" -> by (-48)
@@ -4516,6 +4647,69 @@ let window first =
           if mine && ui.Gui.clicked && px >= box_x && px < box_x + box_w && py >= box_y && py < box_y + box_h then ui.Gui.field <- 0;
           if close || (mine && has "\027") then (st.find <- None; ui.Gui.field <- 0)
       end;
+      (* Tab and Shift-Tab (not prevented by the page): the focus to the
+         next or previous element of the focus order (the address bar's
+         Tab: the page's first); a text control's, the keys; scrolled to it,
+         its ring drawn. Enter on a focused link or button, Space on a
+         button, a check box, a radio, a summary: a click on it (replayed
+         in a frame that has the tree), as browsers activate them *)
+      (if not full && st.popup = None && ui.Gui.field <> find_field && !menu = None then begin
+         let l = st.shown in
+         let base = Option.value page.Layout.base ~default:page in
+         let moves = List.filter (fun k -> k = "\t" || k = "\027[Z") ui.Gui.keys in
+         if moves <> [] then begin
+           let shown_ids = Hashtbl.create 256 in
+           let mark (h : Layout.hit) = if h.hw > 0 && h.hh > 0 then Hashtbl.replace shown_ids h.hnode.Dom.id () in
+           Array.iter mark base.hits; Array.iter mark base.frags;
+           let order = Array.of_list (focus_order l.doc (fun n -> Hashtbl.mem shown_ids n.Dom.id)) in
+           let n = Array.length order in
+           if n > 0 then begin
+             let cur = ref (Hashtbl.find_opt Nodes.focused l.doc.Dom.id) in
+             if ui.Gui.field = 1 then (cur := None; ui.Gui.field <- 0);
+             List.iter (fun k ->
+                 let back = k = "\027[Z" in
+                 let rec find i = if i >= n then None else if (match !cur with Some c -> c == order.(i) | None -> false) then Some i else find (i + 1) in
+                 let next = match find 0 with
+                   | Some i -> if back then (i - 1 + n) mod n else (i + 1) mod n
+                   | None -> if back then n - 1 else 0 in
+                 cur := Some order.(next)) moves;
+             match !cur with
+             | Some el ->
+               Nodes.focus_by_key := true;
+               key_focus := Some el;
+               (match l.session with
+                | Some s -> Scripts.focus_to s (Some el)
+                | None -> Hashtbl.replace Nodes.focused l.doc.Dom.id el);
+               st.focus <- (match Forms.kind el with
+                   | Forms.Field _ | Forms.Area -> Some (el, String.length (Forms.value el))
+                   | _ -> None);
+               (match node_box base el with
+                | Some (x, y, w, h) ->
+                  let view = box_h - 2 in
+                  if not still && (y < !offset || y + h > !offset + view) then
+                    Gui.scroll_to ui 2 (max 0 (min (base.height - box_h) (y - view / 3)));
+                  if x < st.hscroll || x + w > st.hscroll + view_w then st.hscroll <- max 0 (min max_h (x - view_w / 3))
+                | None -> ())
+             | None -> ()
+           end
+         end;
+         (* Enter, Space on the element the keyboard focused *)
+         (match !key_focus with
+          | Some el when Nodes.is_focused el && st.focus = None && ui.Gui.field <> 1 ->
+            let typ = String.lowercase_ascii (Option.value (Dom.attr el "type") ~default:"") in
+            let enter = List.exists (fun k -> k = "\r" || k = "\n") ui.Gui.keys and space = List.mem " " ui.Gui.keys in
+            let by_enter = ((Dom.is_html el "a" || Dom.is_html el "area") && Dom.attr el "href" <> None)
+                           || Dom.is_html el "button" || (Dom.is_html el "input" && List.mem typ [ "submit"; "reset"; "button"; "image" ]) in
+            let by_space = Dom.is_html el "button" || Dom.is_html el "summary"
+                           || (Dom.is_html el "input" && List.mem typ [ "submit"; "reset"; "button"; "image"; "checkbox"; "radio" ]) in
+            if (enter && by_enter) || (space && by_space) then
+              (match node_box page el with
+               | Some (x, y, w, h) ->
+                 let cx = page_x + x + w / 2 and cy = box_y + 1 - !offset + y + h / 2 in
+                 held_click := Some ((cx, cy), (cx, cy), 1)
+               | None -> ())
+          | _ -> ())
+       end);
       (* page zoom: Ctrl-+ (or =), Ctrl--, Ctrl-0 (as the console sends them:
          CSI u; Ctrl-- also as Ctrl-_), not prevented by the page *)
       List.iter (fun k ->
@@ -6026,6 +6220,21 @@ incr frames_painted;
                (yy + menu_row, i + 1)
              | None -> Gfx.fill g (x0 + 8) (yy + menu_gap / 2) (w - 16) 1 0xE3E8EE; (yy + menu_gap, i)) (y0 + 4, 0) entries)
        | None -> ());
+      (* the keyboard's focus: its ring (Chrome's blue, two pixels round
+         its box), within the page's view *)
+      (match !key_focus with
+       | Some el when Nodes.is_focused el && not full ->
+         let sp = Layout.scrolled page ~sx:st.hscroll ~sy:!offset in
+         (match node_box sp el with
+          | Some (x, y, w, h) ->
+            let x = page_x + x - 3 and y = !top_ref + y - 3 and w = w + 6 and h = h + 6 in
+            let x0 = box_x and y0 = box_y and x1 = box_x + box_w - 14 and y1 = box_y + box_h in
+            let band bx by bw bh =
+              let ax = max x0 bx and ay = max y0 by and bx' = min x1 (bx + bw) and by' = min y1 (by + bh) in
+              if bx' > ax && by' > ay then Gfx.fill g ax ay (bx' - ax) (by' - ay) 0x1A73E8 in
+            band x y w 2; band x (y + h - 2) w 2; band x y 2 h; band (x + w - 2) y 2 h
+          | None -> ())
+       | _ -> ());
       (* the address bar's suggestions, over the page: each its title and
          address, a star for a bookmark; the one picked lit *)
       (match !suggest_rect with
@@ -6088,6 +6297,34 @@ incr frames_painted;
           Gfx.fill g 0 (height - 22) w 3 0x3A7DB8
         end
       end;
+      (* the microphone's ask: the status line's place, orange, Allow and
+         Block (the origin's choice kept for the session); the sign while
+         a page's microphone is live *)
+      (match !mic_bar with
+       | Some (s, id, origin) when not full ->
+         if s.Scripts.closed || (match st.shown.session with Some x -> x != s | None -> true) then ()
+         else begin
+           let y0 = height - 24 in
+           Gfx.fill g 0 y0 width 24 0xFFE0B2;
+           let text = Printf.sprintf "%s wants to use your microphone" origin in
+           let cols = (width - 200) / Gfx.char_w in
+           ignore (Gfx.text ~max:cols g 8 (y0 + 4) text 0x5D3A00);
+           let allow = Gui.button ~h:20 ui (width - 176) (y0 + 2) 80 "Allow" in
+           let block = Gui.button ~h:20 ui (width - 90) (y0 + 2) 80 "Block" in
+           if (allow || block) && locked then begin
+             mic_bar := None;
+             Hashtbl.replace mic_choice origin allow;
+             ignore (Scripts.eval s ~name:"microphone" ~entry:"__micAnswer" (Printf.sprintf "[%d, %S]" id (if allow then "granted" else "denied")))
+           end
+         end
+       | _ ->
+         (match st.shown.session with
+          | Some s when s.Scripts.dom.mic_live && not full && st.find = None ->
+            let y0 = height - 22 in
+            Gfx.fill g (width - 180) y0 180 22 0xFDECEA;
+            Gfx.fill g (width - 172) (y0 + 7) 8 8 0xE53935;
+            ignore (Gfx.text g (width - 158) (y0 + 3) "Microphone in use" 0x8E1B16)
+          | _ -> ()));
       frames_time := !frames_time +. (now () -. t_frame);
       (* (a frame that painted: what showing a change costs) *)
       let painted = !frames_painted + !frames_damaged in

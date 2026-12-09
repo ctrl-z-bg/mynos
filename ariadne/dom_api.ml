@@ -84,6 +84,10 @@ type t = {
   mutable caret_range : int option;                 (* ... or the live range it is (Nodes.ranges): where the DOM's changes move it *)
   mutable sel_segments : (Dom.node * int * int) list;   (* a selection in an editing host: its texts' selected bytes (the window's highlight) *)
   mutable clipboard_read : unit -> string;          (* the system's clipboard (the window's: Clipboard.get), for copy/paste events *)
+  mutable mic_has : unit -> bool;                   (* a microphone there is (the window's: Sound.input) *)
+  mutable mic_asks : int list;                      (* getUserMedia's asks the window answers (__micAnswer), the first first *)
+  mutable mic_next : int;
+  mutable mic_live : bool;                          (* a microphone's track is live: the window's sign *)
   mutable clipboard_write : string -> unit;
   ready : string -> bool;                          (* ... and its answer in *)
   nodes : (int, Dom.node) Hashtbl.t;        (* the handles given out *)
@@ -134,6 +138,12 @@ type t = {
   check : (int, Dom.node) Hashtbl.t;
   attr_changes : (int, Dom.node * (string * string option) list) Hashtbl.t;   (* attributes changed: their old values *)                   (* elements whose own style to compute again (their subtrees kept if it is the same) *)
   mutable dirt_all : bool;
+  (* the elements whose children changed (an insertion's, a removal's
+     parent, a text's): the layout's to look at (take_reshaped); [check]
+     holds their children too, whose style alone may change (a row inserted
+     in a list: its 1500 others were laid out again, not replayed,
+     mynos-3a9g.89.8) *)
+  reshaped : (int, Dom.node) Hashtbl.t;
   (* the scripts' layout while the page loads took the dirt (Scripts):
      the window's styles, when it takes the page, are made again *)
   mutable loading_restyled : bool;
@@ -215,14 +225,14 @@ let sandbox_union a b = a @ List.filter (fun f -> not (List.mem f a)) b
 
 let create ?(cookies = ((fun () -> ""), ignore)) ?(fetch = fun _ -> failwith "NetworkError: no network here")
     ?(prefetch = ignore) ?(ready = fun _ -> true) ?(clock = fun () -> 0.) doc =
-  let t = { doc; cookies; fetch; layout_stamp = (fun () -> ""); fetched = ignore; fetches = Hashtbl.create 4; spawn = (fun f -> f ()); gone = false; sleep = ignore; prefetch; prefetch_module = ignore; caret = None; caret_range = None; sel_segments = []; clipboard_read = (fun () -> ""); clipboard_write = ignore; ready; nodes = Hashtbl.create 256; runtime_nodes = Hashtbl.create 256; downloads_asked = []; changed = false; image_state = (fun _ -> [ "1"; "0"; "0" ]); image_pixels = (fun _ -> []); decode_picture = (fun _ -> []); canvases = Hashtbl.create 2; set_scroll = (fun _ _ _ -> ()); images_watched = Hashtbl.create 4; images_restart = Hashtbl.create 4; geometry = no_geometry; version = 0; qcache = Hashtbl.create 64; qstamp = (-1, -1); parsed = 0; parsed_iframes = []; loading_restyled = false;
+  let t = { doc; cookies; fetch; layout_stamp = (fun () -> ""); fetched = ignore; fetches = Hashtbl.create 4; spawn = (fun f -> f ()); gone = false; sleep = ignore; prefetch; prefetch_module = ignore; caret = None; caret_range = None; sel_segments = []; clipboard_read = (fun () -> ""); clipboard_write = ignore; mic_has = (fun () -> false); mic_asks = []; mic_next = 0; mic_live = false; ready; nodes = Hashtbl.create 256; runtime_nodes = Hashtbl.create 256; downloads_asked = []; changed = false; image_state = (fun _ -> [ "1"; "0"; "0" ]); image_pixels = (fun _ -> []); decode_picture = (fun _ -> []); canvases = Hashtbl.create 2; set_scroll = (fun _ _ _ -> ()); images_watched = Hashtbl.create 4; images_restart = Hashtbl.create 4; geometry = no_geometry; version = 0; qcache = Hashtbl.create 64; qstamp = (-1, -1); parsed = 0; parsed_iframes = []; loading_restyled = false;
             navigation = None; target_navs = []; outbox = []; opened = []; activation = neg_infinity; sandbox = []; clock;
             start_worker = (fun _ _ -> failwith "no workers here"); end_worker = ignore; claim_port = ignore;
             ever_active = false; storage = (fun _ -> []); session_storage = (fun _ -> []); submit_request = None;
             websocket = (fun _ _ -> failwith "NetworkError: no WebSockets here");
             media = (fun op _ -> match op with "mediaCanPlay" -> [ "" ] | "mediaAutoplay" -> [ "0" ] | _ -> [ ""; "no media here" ]); media_end = ignore;
             frame_realm = (fun _ -> []); frame_window = (fun _ -> []); frame_views = (fun () -> []); window_step = (fun _ _ -> []); sheet_text = (fun _ -> None); import_text = (fun _ -> None); url_now = None;
-            event_stream = (fun _ _ _ ~head:_ ~write:_ -> failwith "no event streams"); event_sources = Hashtbl.create 1; focus_request = None; ignore_writes = 0; dirt = Hashtbl.create 16; check = Hashtbl.create 16; attr_changes = Hashtbl.create 16; dirt_all = false; set_realm_cx = (fun _ _ -> ()); prelude = (fun () -> []) } in
+            event_stream = (fun _ _ _ ~head:_ ~write:_ -> failwith "no event streams"); event_sources = Hashtbl.create 1; focus_request = None; ignore_writes = 0; dirt = Hashtbl.create 16; check = Hashtbl.create 16; attr_changes = Hashtbl.create 16; dirt_all = false; reshaped = Hashtbl.create 16; set_realm_cx = (fun _ _ -> ()); prelude = (fun () -> []) } in
   Hashtbl.replace t.nodes doc.Dom.id doc;
   Mutex.protect owners_lock (fun () -> Hashtbl.replace owners doc.Dom.id t);
   t
@@ -1653,11 +1663,11 @@ let rec call_ t op (args : string list) : string list =
     let id = (node t n).id in
     Mutex.protect Style.overrides_lock (fun () ->
         Hashtbl.remove Style.override_rules id; Hashtbl.replace Style.overrides id (was, now));
-    Dom.mutated (); changed (); []
+    Dom.sheets_changed (); Dom.mutated (); changed (); []
   | "clearSheetText", [ n ] ->
     let id = (node t n).id in
     Mutex.protect Style.overrides_lock (fun () -> Hashtbl.remove Style.overrides id; Hashtbl.remove Style.override_rules id);
-    Dom.mutated (); changed (); []
+    Dom.sheets_changed (); Dom.mutated (); changed (); []
   (* a sheet's top-level rules' texts (the CSSOM's: its text theirs, one a
      line), then their insertions and deletions ("i", index, text; "d",
      index): its new rules alone parsed (Style.scripted_rules). "0": not
@@ -1666,7 +1676,7 @@ let rec call_ t op (args : string list) : string list =
     let id = (node t n).id and a = Array.of_list rules in
     Mutex.protect Style.overrides_lock (fun () ->
         Hashtbl.replace Style.override_rules id a; Hashtbl.replace Style.overrides id (was, String.concat "\n" rules));
-    Dom.mutated (); changed (); []
+    Dom.sheets_changed (); Dom.mutated (); changed (); []
   | "sheetOps", n :: was :: ops ->
     let id = (node t n).id in
     let applied = Mutex.protect Style.overrides_lock (fun () ->
@@ -1699,7 +1709,7 @@ let rec call_ t op (args : string list) : string list =
              true
            | None -> false)
         | _ -> false) in
-    if applied then (Dom.mutated (); changed (); [ "1" ]) else [ "0" ]
+    if applied then (Dom.sheets_changed (); Dom.mutated (); changed (); [ "1" ]) else [ "0" ]
   (* a popover shown or hidden (the prelude's showPopover, hidePopover):
      the state :popover-open matches *)
   | "popoverOpen", [ n; v ] ->
@@ -1734,7 +1744,7 @@ let rec call_ t op (args : string list) : string list =
   | "testActivate", [] ->
     if test_driver then (t.activation <- t.clock (); t.ever_active <- true); []
   | "setAdopted", d :: texts ->
-    Mutex.protect Style.overrides_lock (fun () -> Hashtbl.replace Style.adopted (node t d).id texts); Dom.mutated (); changed (); []
+    Mutex.protect Style.overrides_lock (fun () -> Hashtbl.replace Style.adopted (node t d).id texts); Dom.sheets_changed (); Dom.mutated (); changed (); []
   | "sheetText", [ n ] -> (match t.sheet_text (node t n) with Some s -> [ s ] | None -> [])
   | "importText", [ u ] -> (match t.import_text u with Some s -> [ s ] | None -> [])
   (* an EventSource's connection (the HTML Standard's 9.2): its number;
@@ -1938,6 +1948,11 @@ let rec call_ t op (args : string list) : string list =
   (* the system's clipboard, for the Clipboard API's events (the user's
      copy, cut, paste) and navigator.clipboard *)
   | "clipboardRead", [] -> [ t.clipboard_read () ]
+  (* the microphone (Media Capture and Streams): getUserMedia's ask, the
+     window's to answer; a live track; whether there is one *)
+  | "micAsk", [] -> t.mic_next <- t.mic_next + 1; t.mic_asks <- t.mic_asks @ [ t.mic_next ]; [ string_of_int t.mic_next ]
+  | "micLive", [ on ] -> t.mic_live <- on = "1"; []
+  | "micHas", [] -> [ (if t.mic_has () then "1" else "0") ]
   | "clipboardWrite", [ s ] -> t.clipboard_write s; []
   (* the caret to draw (none: ""), as the selection is in an editing host *)
   | "caret", [] -> t.caret <- None; t.caret_range <- None; []
@@ -1989,6 +2004,7 @@ let recheck_children t (p : Dom.node) =
   match p.kind with
   | Dom.Element _ ->
     Hashtbl.replace t.check p.id p;
+    Hashtbl.replace t.reshaped p.id p;
     List.iter (fun (c : Dom.node) -> match c.kind with Dom.Element _ -> Hashtbl.replace t.check c.id c | _ -> ())
       (Dom.children p)
   | Dom.Document _ | Dom.Fragment -> ()
@@ -2096,6 +2112,7 @@ let mark_dirt ?old t op args =
 let parsed_insert t (p : Dom.node) (c : Dom.node) =
   t.parsed <- t.parsed + 1;
   if Dom.is_html c "iframe" then t.parsed_iframes <- c :: t.parsed_iframes;
+  (match p.kind with Dom.Element _ -> Hashtbl.replace t.reshaped p.id p | _ -> ());
   (match c.kind with Dom.Element _ -> Hashtbl.replace t.dirt c.id c | _ -> ());
   if Hashtbl.mem t.check p.id then
     (match c.kind with Dom.Element _ -> Hashtbl.replace t.check c.id c | _ -> ())
@@ -2104,6 +2121,11 @@ let parsed_insert t (p : Dom.node) (c : Dom.node) =
 (* the cascade's: the elements to restyle (None: all), now forgotten *)
 (* changes not yet taken (take_dirt): the tree is not as last restyled *)
 let has_dirt t = t.dirt_all || Hashtbl.length t.dirt > 0 || Hashtbl.length t.check > 0 || Hashtbl.length t.attr_changes > 0
+
+(* the elements whose children changed since this was last taken *)
+let take_reshaped t =
+  let r = Hashtbl.copy t.reshaped in
+  Hashtbl.reset t.reshaped; r
 
 let take_dirt t =
   let r = if t.dirt_all then None else Some (Hashtbl.copy t.dirt, Hashtbl.copy t.check, Hashtbl.copy t.attr_changes) in
