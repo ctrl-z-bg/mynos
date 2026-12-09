@@ -5620,7 +5620,12 @@ incr frames_painted;
                   else find (next_char v c) in
                 st.focus <- Some (node, if Forms.kind node = Forms.Area then String.length v else find 0);
                 ui.Gui.field <- -1
-              | Forms.Check | Forms.Radio -> Forms.toggle node; ignore (event node "change"); st.focus <- None
+              (* (a page with scripts: ticked in the click's dispatch, its
+                 activation behavior, before its listeners, the DOM Standard's
+                 order; without, here) *)
+              | Forms.Check | Forms.Radio ->
+                if st.shown.session = None then (Forms.toggle node; ignore (event node "change"));
+                st.focus <- None
               | Forms.Button { submit = true; _ } -> st.focus <- None; submit ~submitter:node node
               | Forms.Select -> st.focus <- None; st.popup <- Some (node, x, y + h, w, font)
               | _ -> ())
