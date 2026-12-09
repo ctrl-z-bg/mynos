@@ -3,7 +3,7 @@
 # (doc/decisions/service-providers.md), in place of the built-in jsd
 # (QuickJS's), which stays. ports/v8/build.sh first. x86-64 only for now.
 NAME=jsd-v8
-VERSION=0.1
+VERSION=0.2
 DESCRIPTION='JavaScript by V8, for Ariadne: heavy pages respond sooner than with the built-in engine (jsd, QuickJS), with more memory used; pkg use js jsd goes back to the built-in one'
 CATEGORY=internet
 LICENSE='GPL-2.0-or-later; V8: BSD-3-Clause; ICU: Unicode-3.0; mbedTLS: Apache-2.0 OR GPL-2.0-or-later'
