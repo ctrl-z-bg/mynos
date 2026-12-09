@@ -1242,6 +1242,7 @@ let dom_key k =
   match k with
   | "\r" | "\n" -> Some ("Enter", "Enter", 13, "")
   | "\t" -> Some ("Tab", "Tab", 9, "")
+  | "\027[Z" -> Some ("Tab", "Tab", 9, "s")
   | "\027" -> Some ("Escape", "Escape", 27, "")
   | "\127" | "\b" -> Some ("Backspace", "Backspace", 8, "")
   | _ when n = 3 && k.[0] = '\027' && (k.[1] = '[' || k.[1] = 'O') ->

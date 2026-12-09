@@ -430,7 +430,7 @@ let rec simple_matches (n : Dom.node) s =
   | Hover -> Nodes.is_hovered n
   (* :focus-visible: a focused text control (a pointer's focus elsewhere shows no ring) *)
   | Focus_visible ->
-    Nodes.is_focused n && (Dom.is_html n "textarea" || (Dom.is_html n "input"
+    Nodes.is_focused n && (!Nodes.focus_by_key || Dom.is_html n "textarea" || (Dom.is_html n "input"
                                                          && not (List.mem (String.lowercase_ascii (Option.value (Dom.attr n "type") ~default:"text"))
                                                                    [ "checkbox"; "radio"; "button"; "submit"; "reset"; "image"; "file"; "range"; "color" ])))
   | Never -> false
