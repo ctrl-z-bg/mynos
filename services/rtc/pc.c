@@ -38,7 +38,7 @@ enum { C_HOST, C_PRFLX, C_SRFLX, C_RELAY };
 static const int type_pref[] = { 126, 110, 100, 0 };
 static const char * type_name[] = { "host", "prflx", "srflx", "relay" };
 
-struct cand { uint32_t ip; int port, type, local; uint32_t priority; };
+struct cand { uint32_t ip; int port, type, local; uint32_t priority; char mdns[48]; };
 enum { P_WAITING, P_PROGRESS, P_SUCCEEDED, P_FAILED };
 struct pair {
   int l, r, state, tries, nominate, nominated;
@@ -208,18 +208,19 @@ static void cand_line(const struct cand * c, char * out, int n)
 {
   char ip[16];
   ipstr(c->ip, ip);
-  snprintf(out, (size_t)n, "candidate:%u 1 udp %u %s %d typ %s", (unsigned)(c->type * 1000 + c->local), c->priority, ip,
-           c->port, type_name[c->type]);
+  snprintf(out, (size_t)n, "candidate:%u 1 udp %u %s %d typ %s", (unsigned)(c->type * 1000 + c->local), c->priority,
+           c->mdns[0] ? c->mdns : ip, c->port, type_name[c->type]);
 }
 
-int pc_add_local(struct pc * p, uint32_t ip, int port)
+int pc_add_local(struct pc * p, uint32_t ip, int port, const char * mdns)
 {
   struct cand * c;
-  char line[128];
+  char line[160];
   int i;
   if (p->nlocal == MAXLOCAL) return -1;
   c = &p->local[p->nlocal];
   c->ip = ip; c->port = port; c->type = C_HOST; c->local = p->nlocal;
+  snprintf(c->mdns, sizeof c->mdns, "%s", mdns ? mdns : "");
   c->priority = cand_priority(C_HOST, 65535 - p->nlocal);
   p->nlocal++;
   for (i = 0; i < p->nremote; i++) add_pair(p, p->nlocal - 1, i);
@@ -267,7 +268,12 @@ int pc_add_remote_candidate(struct pc * p, const char * line)
   if (sscanf(line, "%63s %u %15s %u %63s %d %15s %15s", found, &comp, proto, &prio, ip, &port, typ, type) != 8) return -1;
   if (comp != 1 || strcmp(typ, "typ") != 0) return 0;          /* (RTCP's: rtcp-mux) */
   if (strcasecmp(proto, "udp") != 0) return 0;                  /* (TCP candidates: not yet) */
-  if (parse_ip(ip, &a) < 0) return 0;                           /* (IPv6, mDNS names: not yet) */
+  /* (an mDNS name: resolved, or the candidate dropped, the draft's; IPv6:
+     not yet) */
+  if (parse_ip(ip, &a) < 0) {
+    size_t k = strlen(ip);
+    if (!(k > 6 && strcasecmp(ip + k - 6, ".local") == 0 && p->cb.resolve && p->cb.resolve(p->arg, ip, &a) == 0)) return 0;
+  }
   t = strcmp(type, "host") == 0 ? C_HOST : strcmp(type, "srflx") == 0 ? C_SRFLX : strcmp(type, "relay") == 0 ? C_RELAY : C_PRFLX;
   return add_remote(p, a, port, t, prio) < 0 ? -1 : 0;
 }

@@ -29,14 +29,19 @@ struct pc_callbacks {
      a=candidate line's value), "iceconnectionstate", "connectionstate"
      ("new", "checking", "connected", "failed"...), "error" */
   void (*event)(void * arg, const char * kind, const char * value);
+  /* an mDNS name's address (a remote candidate's "NAME.local"): 0 and
+     *ip, or -1 (not known: the candidate dropped); NULL: none known */
+  int (*resolve)(void * arg, const char * name, uint32_t * ip);
 };
 
 struct pc;
 struct pc * pc_new(const struct pc_callbacks * cb, void * arg);
 void pc_free(struct pc * p);
 
-/* a local host candidate: socket [local]'s address (host order) */
-int pc_add_local(struct pc * p, uint32_t ip, int port);
+/* a local host candidate: socket [local]'s address (host order); told
+   the page as mdns (its "NAME.local", draft-ietf-mmusic-mdns-ice-candidates),
+   not as the address, unless mdns is NULL */
+int pc_add_local(struct pc * p, uint32_t ip, int port, const char * mdns);
 /* the descriptions (malloc'd SDP): an offer, an answer to the remote offer */
 char * pc_create_offer(struct pc * p);
 char * pc_create_answer(struct pc * p);

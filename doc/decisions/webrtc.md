@@ -98,6 +98,14 @@ browsers.
    network. MyNOS has no mDNS. **Recommended:** host candidates only for
    a page the user let use the microphone (Chrome does the same), else
    server reflexive and relayed ones only.
+   - Since milestone 2: without the permission the host candidate is
+     still given, its address hidden behind a random name
+     (`UUID.local`, draft-ietf-mmusic-mdns-ice-candidates, as the other
+     browsers do), never the address. rtcd resolves the names of its own
+     connections (two in one page, two pages of one machine); another
+     machine's are dropped (no mDNS queries on the network yet). WPT's
+     tests make their tracks from Web Audio, without the permission:
+     without these names none of their connections could connect.
 7. **DTLS and SRTP:**
    - mbedTLS built for rtcd with DTLS 1.2 and `use_srtp`; an ECDSA P-256
      certificate a connection, self-signed; the peer's checked against
@@ -126,7 +134,12 @@ browsers.
    track: 440 Hz. ICE between host candidates, DTLS, SRTP, Opus both
    ways, the jitter buffer.
 2. **WPT's `webrtc`** (with `ARIADNE_TRUSTWORTHY` and the permission
-   answered by the test driver).
+   answered by the test driver: its `set_permission`, the runner's only;
+   the tone microphone on the test machine's disk, a sound card that
+   plays to nothing). Their tracks: Web Audio's
+   `MediaStreamAudioDestinationNode`, which a call sends as it sends the
+   microphone (mediad's node writes the call's ring; the microphone is
+   not recorded for it).
 3. **Against another browser** (decided: yes): Ariadne in QEMU and a headless
    Chrome on the host (its fake microphone), a page of the test server
    passing their descriptions: Chrome's DTLS, SRTP and Opus.
@@ -155,6 +168,9 @@ the Pi.
   the PC (QEMU, KVM; `ps -t`, the kernel's ticks); webrtc.js, run in every
   page's context, 0.08 to 0.14 ms a page (jsd keeps it compiled); rtcd's
   program 1.3 MB on the RAM disk.
+- Milestone 2 (2026-12-09): webrtc.js 0.23 to 0.27 ms a page on the PC
+  (0.1 ms of it WebIDL's enumerable members, done the cheapest way
+  measured); rtcd takes a UDP socket only when a connection gathers.
 
 ## Where it is
 
@@ -168,17 +184,33 @@ the Pi.
   MyNOS: two connections in one page, tonemic's 440 Hz into one, the
   other's remote track at 441 Hz (the analyser's bin) and the tone's
   level, 50 packets a second, none lost.
+- **Milestone 2, done (2026-12-09):** WPT's `webrtc` and
+  `mediacapture-streams` (250 files) on aleforce2: webrtc 847 of 1,909
+  subtests (493 of 1,781 before), mediacapture-streams 234 of 414 (130
+  of 375). What it took: `MediaStreamAudioDestinationNode` (mediad's
+  node `K_STREAMDST` writes the call's ring, the microphone not
+  recorded), mDNS names for the host candidate without the permission
+  (choice 6), a socket only when a connection gathers (and 64
+  connections, netd 32 UDP sockets), rtcd's events one task each,
+  `iceServers`' URLs and credentials checked, `rtcpMuxPolicy`,
+  `RTCIceCandidate`'s grammar (RFC 8839), `RTCError` and its event,
+  `generateCertificate`'s algorithms, the descriptions the same objects,
+  WebIDL's enumerable members; for the runner, testdriver's
+  `set_permission` (the microphone's) and its asks allowed, as the other
+  browsers' runners have them.
 - Not yet: STUN and TURN servers (server reflexive and relayed
-  candidates), ICE restarts, RTCP's reports, data channels, the
-  descriptions' directions (an offer is always `sendrecv`), more than one
-  m-line.
+  candidates), ICE restarts, RTCP's reports, data channels (choice 10),
+  the descriptions' directions (an offer is always `sendrecv`), more than
+  one m-line (video ones negotiated without media: mynos-3a9g.116.2.2),
+  `RTCDtlsTransport` and `RTCIceTransport`, the Permissions Policy's
+  `microphone` (a frame never has it; the header is not read).
 
 ## Not now
 
 - Video (.116.3: a camera driver, VP8 or H.264 encoded live), screen
   sharing, simulcast.
 - DTMF, insertable streams, `RTCRtpScriptTransform`.
-- IPv6, mDNS candidates.
+- IPv6; mDNS on the network (another machine's `.local` candidates).
 
 ## Open questions
 

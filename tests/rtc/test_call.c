@@ -52,10 +52,22 @@ static void deliver(void)
   }
 }
 
-/* a call: a tone from A for 5 s, what B pulls after 2 s measured */
-static void call(int drop, double * rms, double * hz, unsigned * concealed)
+/* (the mDNS names: the ends' own) */
+#define A_NAME "1f0e3dad-9990-4be5-9f3c-3a0b5ad6a1c1.local"
+#define B_NAME "6c8349cc-7260-4e62-9a6f-2e8f0d1a2b3c.local"
+static int resolve_cb(void * arg, const char * name, uint32_t * ip)
 {
-  const struct pc_callbacks cb = { send_cb, event_cb };
+  (void)arg;
+  if (!strcmp(name, A_NAME)) { *ip = A_IP; return 0; }
+  if (!strcmp(name, B_NAME)) { *ip = B_IP; return 0; }
+  return -1;
+}
+
+/* a call: a tone from A for 5 s, what B pulls after 2 s measured; the
+   candidates' addresses as mDNS names (mdns), or not */
+static void call(int drop, int mdns, double * rms, double * hz, unsigned * concealed)
+{
+  const struct pc_callbacks cb = { send_cb, event_cb, resolve_cb };
   char * offer, * answer;
   int i, ms, ngot = 0;
   static int16_t tone[960], got[960 * 150];
@@ -66,7 +78,7 @@ static void call(int drop, double * rms, double * hz, unsigned * concealed)
   A.ncands = B.ncands = 0;
   drop_every = drop; sent_rtp = 0; innet = 0;
   A.pc = pc_new(&cb, &A); B.pc = pc_new(&cb, &B);
-  pc_add_local(A.pc, A_IP, 5000); pc_add_local(B.pc, B_IP, 5000);
+  pc_add_local(A.pc, A_IP, 5000, mdns ? A_NAME : NULL); pc_add_local(B.pc, B_IP, 5000, mdns ? B_NAME : NULL);
   offer = pc_create_offer(A.pc);
   pc_set_remote(B.pc, offer, 1);
   answer = pc_create_answer(B.pc);
@@ -99,14 +111,19 @@ int main(void)
 {
   double rms, hz;
   unsigned concealed;
-  call(0, &rms, &hz, &concealed);
+  call(0, 0, &rms, &hz, &concealed);
   printf("  A: %s/%s, B: %s/%s; B heard rms %.0f, %.1f Hz, %u concealed\n", A.ice, A.state, B.ice, B.state, rms, hz, concealed);
   check("ICE and DTLS: both ends connected", !strcmp(A.state, "connected") && !strcmp(B.state, "connected"));
   check("the tone heard at the other end (440 Hz, about 5600 rms)", fabs(hz - 440) < 5 && rms > 4000 && rms < 7000);
   pc_free(A.pc); pc_free(B.pc);
-  call(10, &rms, &hz, &concealed);
+  call(10, 0, &rms, &hz, &concealed);
   printf("  a packet in ten lost: B heard rms %.0f, %.1f Hz, %u concealed\n", rms, hz, concealed);
   check("... a packet in ten lost: still the tone, the losses concealed", fabs(hz - 440) < 10 && rms > 3000 && concealed > 0);
+  pc_free(A.pc); pc_free(B.pc);
+  call(0, 1, &rms, &hz, &concealed);
+  printf("  mDNS names: A's candidate %s; B: %s, heard rms %.0f, %.1f Hz\n", A.ncands ? A.cands[0] : "none", B.state, rms, hz);
+  check("mDNS names: the candidates name no address", A.ncands == 1 && strstr(A.cands[0], A_NAME) && !strstr(A.cands[0], "10.") && B.ncands == 1 && strstr(B.cands[0], B_NAME));
+  check("... both ends connected through them, the tone heard", !strcmp(A.state, "connected") && !strcmp(B.state, "connected") && fabs(hz - 440) < 5);
   pc_free(A.pc); pc_free(B.pc);
   printf(fails ? "call: FAIL (%d)\n" : "call: all checks passed\n", fails);
   return fails != 0;

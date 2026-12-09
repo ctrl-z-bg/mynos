@@ -343,7 +343,7 @@ static void ev_compact(struct param * p, double t)
 enum {
   K_DEST, K_GAIN, K_BUFSRC, K_OSC, K_CONST, K_STEREO, K_DELAY, K_MERGER, K_SPLITTER,
   K_BIQUAD, K_WAVESHAPER, K_IIR, K_ANALYSER, K_COMPRESSOR, K_PANNER, K_LISTENER, K_MEDIASRC, K_CONVOLVER, K_SCRIPT,
-  K_MICSRC, K_RTCSRC, K_KINDS
+  K_MICSRC, K_RTCSRC, K_STREAMDST, K_KINDS
 };
 enum { MODE_MAX, MODE_CLAMPED, MODE_EXPLICIT };
 enum { OSC_SINE, OSC_SQUARE, OSC_SAW, OSC_TRIANGLE, OSC_CUSTOM };
@@ -431,6 +431,11 @@ struct node {
   /* MediaElementAudioSourceNode (1.22): its feed */
   struct wa_feed * feed;
   double rtc_token;                                /* (K_RTCSRC's ring) */
+  /* MediaStreamAudioDestinationNode (1.25): where its 48 kHz samples are,
+     in its input's frames since the last one of the quantum before, and
+     that one */
+  double sd_at;
+  float sd_last;
   /* ConvolverNode (1.19): its response's partitions, its state */
   struct conv * conv;
   int conv_normalize;
@@ -1688,14 +1693,18 @@ static int mic_users, mic_running;
    out, its remote track in; changed under the requests' lock and
    mic_lock, read by the graph (the requests' lock) and the microphone's
    thread (mic_lock) */
-#define RTC_MAX 16
-static struct { double token; struct rtc_ring * ring; } rtc_rings[RTC_MAX];
+#define RTC_MAX 64
+struct node;
+/* (fed: the MediaStreamAudioDestinationNode that writes the ring's out,
+   the microphone not; webrtc.js: rtc.feed) */
+static struct { double token; struct rtc_ring * ring; struct node * fed; } rtc_rings[RTC_MAX];
 
+/* (whether a call wants the microphone's sound: none fed by a node) */
 static int rtc_wanting(void)
 {
   int i;
   for (i = 0; i < RTC_MAX; i++)
-    if (rtc_rings[i].ring && __atomic_load_n(&rtc_rings[i].ring->want_mic, __ATOMIC_ACQUIRE)) return 1;
+    if (rtc_rings[i].ring && !rtc_rings[i].fed && __atomic_load_n(&rtc_rings[i].ring->want_mic, __ATOMIC_ACQUIRE)) return 1;
   return 0;
 }
 
@@ -1741,7 +1750,7 @@ static void * mic_thread(void * arg)
       if (mic_feeds[i] && wa_feed_room(mic_feeds[i]) >= (unsigned int)n) wa_feed_write(mic_feeds[i], pcm, (unsigned int)n);
     /* (and the calls that send it: mono) */
     for (i = 0; i < RTC_MAX; i++)
-      if (rtc_rings[i].ring && __atomic_load_n(&rtc_rings[i].ring->want_mic, __ATOMIC_ACQUIRE)) {
+      if (rtc_rings[i].ring && !rtc_rings[i].fed && __atomic_load_n(&rtc_rings[i].ring->want_mic, __ATOMIC_ACQUIRE)) {
         static int16_t mono[MIC_RATE / 50];
         int k;
         for (k = 0; k < n && k < MIC_RATE / 50; k++) mono[k] = (int16_t)((pcm[2 * k] + pcm[2 * k + 1]) / 2);
@@ -1768,7 +1777,7 @@ int wa_rtc_attach(double token, void * mem, unsigned long size)
   if (size < sizeof *r || r->magic != RTC_RING_MAGIC || rtc_ring_of(token)) return -1;
   pthread_mutex_lock(&mic_lock);
   for (i = 0; i < RTC_MAX && rtc_rings[i].ring; i++) ;
-  if (i < RTC_MAX) { rtc_rings[i].token = token; rtc_rings[i].ring = r; }
+  if (i < RTC_MAX) { rtc_rings[i].token = token; rtc_rings[i].ring = r; rtc_rings[i].fed = NULL; }
   pthread_mutex_unlock(&mic_lock);
   return i < RTC_MAX ? 0 : -1;
 }
@@ -1777,7 +1786,32 @@ void wa_rtc_detach(double token)
 {
   int i;
   pthread_mutex_lock(&mic_lock);
-  for (i = 0; i < RTC_MAX; i++) if (rtc_rings[i].ring && rtc_rings[i].token == token) rtc_rings[i].ring = NULL;
+  for (i = 0; i < RTC_MAX; i++) if (rtc_rings[i].ring && rtc_rings[i].token == token) { rtc_rings[i].ring = NULL; rtc_rings[i].fed = NULL; }
+  pthread_mutex_unlock(&mic_lock);
+}
+
+/* a ring's out written by node n (on), or by the microphone again (the
+   requests' lock held) */
+static int rtc_feed(struct node * n, double token, int on)
+{
+  int i, found = 0;
+  pthread_mutex_lock(&mic_lock);
+  for (i = 0; i < RTC_MAX; i++)
+    if (rtc_rings[i].ring && rtc_rings[i].token == token) {
+      found = 1;
+      if (on) rtc_rings[i].fed = n;
+      else if (rtc_rings[i].fed == n) rtc_rings[i].fed = NULL;
+    }
+  pthread_mutex_unlock(&mic_lock);
+  return found ? 0 : -1;
+}
+
+/* (a node gone: the rings it wrote, silent until another feeds them) */
+static void rtc_unfeed(struct node * n)
+{
+  int i;
+  pthread_mutex_lock(&mic_lock);
+  for (i = 0; i < RTC_MAX; i++) if (rtc_rings[i].fed == n) rtc_rings[i].fed = NULL;
   pthread_mutex_unlock(&mic_lock);
 }
 
@@ -1866,6 +1900,43 @@ static void process_rtcsrc(struct node * n)
     }
   }
   process_micsrc(n);
+}
+
+/* MediaStreamAudioDestinationNode (1.25): its input (mixed to one
+   channel, the speakers' way) into the rings it feeds while their calls
+   send, at the rings' rate (48 kHz; the context's another: linear
+   steps between its frames) */
+static void process_streamdst(struct node * n)
+{
+  struct input * in = &n->in[0];
+  float mono[Q + 1];
+  int16_t o[256];
+  double step;
+  int i, k, used = 0;
+  input_mix(n, in, n->count, n->mode, n->interp);
+  memset(mono, 0, sizeof mono);
+  mono[0] = n->sd_last;
+  mix_into(mono + 1, 1, in->bus, in->ch, MIX_SPEAKERS);
+  n->sd_last = mono[Q];
+  for (i = 0; i < RTC_MAX; i++)
+    if (rtc_rings[i].fed == n && __atomic_load_n(&rtc_rings[i].ring->want_mic, __ATOMIC_ACQUIRE)) { used = 1; break; }
+  if (!used) { n->sd_at = 0; return; }
+  step = n->ctx->rate / 48000.0;
+  for (;;) {
+    int m = 0;
+    while (m < 256 && n->sd_at < Q) {
+      int j = (int)n->sd_at;
+      double f = n->sd_at - j, v = mono[j] * (1 - f) + mono[j + 1] * f;
+      v = v > 1 ? 1 : v < -1 ? -1 : v;
+      o[m++] = (int16_t)lrint(v * 32767);
+      n->sd_at += step;
+    }
+    if (m == 0) break;
+    for (k = 0; k < RTC_MAX; k++)
+      if (rtc_rings[k].fed == n && __atomic_load_n(&rtc_rings[k].ring->want_mic, __ATOMIC_ACQUIRE))
+        rtc_write(&rtc_rings[k].ring->out, o, (uint32_t)m);
+  }
+  n->sd_at -= Q;
 }
 
 /* ScriptProcessorNode (1.29): its input gathered a buffer at a time
@@ -1961,6 +2032,7 @@ static void pull(struct node * n)
   case K_MEDIASRC: process_mediasrc(n); break;
   case K_MICSRC: process_micsrc(n); break;
   case K_RTCSRC: process_rtcsrc(n); break;
+  case K_STREAMDST: process_streamdst(n); break;
   case K_CONVOLVER: process_convolver(n); break;
   case K_SCRIPT: process_script(n); break;
   default: out_silence(&n->out[0], 1); break;
@@ -2016,6 +2088,7 @@ static void node_parts_free(struct node * n)
   free(n->curve); free(n->iir_x); free(n->iir_y); free(n->look);
   sp_release(n);
   if (n->feed && n->kind == K_MICSRC) mic_detach(n->feed);
+  if (n->kind == K_STREAMDST) rtc_unfeed(n);
   if (n->feed) { n->feed->node_gone = 1; wa_feed_release(n->feed); }
   obj_remove(&n->o);
   free(n);
@@ -2124,6 +2197,9 @@ static struct node * node_new(struct ctx * c, int kind, double arg, int owner)
     if (!(n->feed = feed_new())) { free(n); return NULL; }
     wa_feed_start(n->feed, 48000);
     n->rtc_token = arg;
+    break;
+  case K_STREAMDST:                                /* (1.25: no output) */
+    n->nout = 0; n->mode = MODE_EXPLICIT;
     break;
   case K_CONVOLVER:
     n->mode = MODE_CLAMPED;
@@ -2269,7 +2345,7 @@ static const float * render_quantum(struct ctx * c)
      the sources scheduled, to end: their ended events, WPT's
      constant-source-onended-not-connected) */
   for (n = c->nodes; n; n = n->all)
-    if (n->kind == K_ANALYSER || n->kind == K_MEDIASRC || n->kind == K_MICSRC || n->kind == K_RTCSRC || (n->kind == K_SCRIPT && n->sp_listen)
+    if (n->kind == K_ANALYSER || n->kind == K_MEDIASRC || n->kind == K_MICSRC || n->kind == K_RTCSRC || n->kind == K_STREAMDST || (n->kind == K_SCRIPT && n->sp_listen)
         || ((n->kind == K_BUFSRC || n->kind == K_OSC || n->kind == K_CONST) && n->scheduled && !n->finished)) pull(n);
   /* the delays read first: their inputs written (which may pull nodes
      only they reach, and so other delays) */
@@ -2835,6 +2911,13 @@ int wa_call(int owner, int group, const char * op, const struct wa_args * a, str
     NEED(1);
     { NODE(n, 0); if (n->kind == K_MICSRC && n->feed) { mic_detach(n->feed); wa_feed_pause(n->feed, 1); }
       if (n->kind == K_RTCSRC && n->feed) wa_feed_pause(n->feed, 1); }
+    return 0;
+  }
+  if (!strcmp(op, "rtc.feed")) {                   /* node (a MediaStreamAudioDestinationNode),
+                                                      a call's ring's token, on: the
+                                                      node's sound sent in that call */
+    NEED(3);
+    { NODE(n, 0); if (n->kind != K_STREAMDST) return -1; if (rtc_feed(n, a->n[1], a->n[2] != 0) < 0) return -1; }
     return 0;
   }
   if (!strcmp(op, "buffer.new")) {                 /* channels, length, rate */

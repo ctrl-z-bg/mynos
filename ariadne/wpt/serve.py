@@ -34,7 +34,9 @@ ref_state = {"index": 0, "ready": None}
 # WPT's testdriver-vendor.js, Ariadne's: test_driver.click as the user's
 # click on the element (its press, release and click, their user
 # activation: the prelude's __ariadneClick, ARIADNE_TESTDRIVER=1, which
-# run.sh sets); the rest of testdriver not here (its defaults)
+# run.sh sets); set_permission the microphone's (the origin's choice, as
+# the window's Allow or Block: __ariadneSetPermission, applied by the
+# window's next frame); the rest of testdriver not here (its defaults)
 VENDOR_JS = r"""(function () {
   if (typeof window.__ariadneTestDriver !== "function" || !window.__ariadneTestDriver()) return;
   window.test_driver_internal.in_automation = true;
@@ -42,6 +44,12 @@ VENDOR_JS = r"""(function () {
     return new Promise(function (resolve, reject) {
       try { window.__ariadneClick(element, coords.x, coords.y); } catch (e) { reject(e); return; }
       setTimeout(resolve, 0);
+    });
+  };
+  window.test_driver_internal.set_permission = function (params, context) {
+    return new Promise(function (resolve, reject) {
+      try { window.__ariadneSetPermission(params.descriptor.name, params.state); } catch (e) { reject(e); return; }
+      setTimeout(resolve, 100);
     });
   };
 })();

@@ -1114,7 +1114,7 @@ static void objects(int ch, wire_reader * r, int caller, object_call call)
 }
 
 /* the rings lent: their messages, freed when rtcd takes them back */
-#define RTC_LENT 16
+#define RTC_LENT 64
 static struct { double token; mynos_msg_t * m; } rtc_lent[RTC_LENT];
 
 static void rtcring(int ch, wire_reader * r)

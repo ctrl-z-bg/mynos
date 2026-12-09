@@ -3995,6 +3995,17 @@ let window first =
       (* getUserMedia's asks of the tab shown's page: answered at once (no
          microphone; the origin's choice made already), else asked in the
          status line (Allow, Block); those of tabs not shown wait *)
+      (* (WPT's testdriver's set_permission, the runner's only: the
+         origin's choice made, before its asks are answered) *)
+      (match !cur.shown.session with
+       | Some s when locked && s.Scripts.dom.mic_test <> None ->
+         let origin = Scripts.origin !cur.shown.response.url in
+         (match s.dom.mic_test with
+          | Some "granted" -> Hashtbl.replace mic_choice origin true
+          | Some "denied" -> Hashtbl.replace mic_choice origin false
+          | _ -> Hashtbl.remove mic_choice origin);
+         s.dom.mic_test <- None
+       | _ -> ());
       (match !cur.shown.session with
        | Some s when locked && s.Scripts.dom.mic_asks <> [] && (match !mic_bar with Some (b, _, _) -> b != s | None -> true) ->
          let answer id a = ignore (Scripts.eval s ~name:"microphone" ~entry:"__micAnswer" (Printf.sprintf "[%d, %S]" id a)) in
@@ -4006,6 +4017,10 @@ let window first =
             else (match Hashtbl.find_opt mic_choice origin with
                 | Some true -> answer id "granted"
                 | Some false -> answer id "denied"
+                (* (WPT's runner: no one to ask, the asks allowed, as the
+                   other browsers' runners set them: Chrome's
+                   --use-fake-ui-for-media-stream) *)
+                | None when Dom_api.test_driver -> answer id "granted"
                 | None -> mic_bar := Some (s, id, origin))
           | [] -> ())
        | _ -> ());

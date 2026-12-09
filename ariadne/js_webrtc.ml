@@ -55,14 +55,27 @@ let source = {js|
     toJSON() { return { type: this.type, sdp: this.sdp }; }
   }
   tag(RTCSessionDescription, "RTCSessionDescription");
-  // (an a=candidate value's fields, as RTCIceCandidate reads them)
+  // (a candidate-attribute's fields, RFC 8839's grammar, as RTCIceCandidate
+  // reads them: none (all null) if it does not parse)
   const candFields = c => {
-    const m = /^(?:a=)?candidate:(\S+) (\d+) (\S+) (\d+) (\S+) (\d+) typ (\S+)(.*)$/.exec(c);
+    const m = /^candidate:([A-Za-z0-9+\/]{1,32}) (\d{1,3}) ([A-Za-z0-9!#$%&'*+\-.^_`{|}~]+) (\d{1,10}) (\S+) (\d{1,5}) typ ([A-Za-z0-9!#$%&'*+\-.^_`{|}~]+)((?: \S+ \S+)*)$/.exec(c);
     if (!m) return null;
-    const rest = m[8], rel = /raddr (\S+)/.exec(rest), rport = /rport (\d+)/.exec(rest), tt = /tcptype (\S+)/.exec(rest), uf = /ufrag (\S+)/.exec(rest);
-    return { foundation: m[1], component: m[2] === "1" ? "rtp" : "rtcp", protocol: m[3].toLowerCase(), priority: +m[4], address: m[5],
-             port: +m[6], type: m[7], relatedAddress: rel ? rel[1] : null, relatedPort: rport ? +rport[1] : null,
-             tcpType: tt ? tt[1] : null, usernameFragment: uf ? uf[1] : null };
+    const comp = +m[2], prio = +m[4], port = +m[6], protocol = m[3].toLowerCase(), type = m[7].toLowerCase();
+    if (comp < 1 || comp > 256 || prio < 1 || prio > 0x7FFFFFFF || port > 65535) return null;
+    const ext = m[8].trim() ? m[8].trim().split(" ") : [];
+    let i = 0, raddr = null, rport = null, tcpType = null;
+    if (ext[i] === "raddr") {
+      if (ext[i + 2] !== "rport" || !/^\d{1,5}$/.test(ext[i + 3] || "") || +ext[i + 3] > 65535) return null;
+      raddr = ext[i + 1]; rport = +ext[i + 3]; i += 4;
+    }
+    if (type !== "host" && raddr === null) return null;
+    if (protocol === "tcp" && ext[i] && ext[i].toLowerCase() === "tcptype") {
+      tcpType = String(ext[i + 1]).toLowerCase();
+      if (!["active", "passive", "so"].includes(tcpType)) return null;
+      i += 2;
+    } else if (protocol === "tcp" && type !== "relay") return null;
+    return { foundation: m[1], component: comp === 1 ? "rtp" : comp === 2 ? "rtcp" : null, protocol, priority: prio, address: m[5],
+             port, type, relatedAddress: raddr, relatedPort: rport, tcpType };
   };
   class RTCIceCandidate {
     constructor(init) {
@@ -71,13 +84,16 @@ let source = {js|
       const sdpMLineIndex = init.sdpMLineIndex === undefined || init.sdpMLineIndex === null ? null : Number(init.sdpMLineIndex) & 0xFFFF;
       if (sdpMid === null && sdpMLineIndex === null) throw new TypeError("RTCIceCandidate: sdpMid or sdpMLineIndex is required");
       const candidate = init.candidate === undefined ? "" : String(init.candidate);
-      S.set(this, { candidate, sdpMid, sdpMLineIndex, f: candFields(candidate) || {},
-                    usernameFragment: init.usernameFragment === undefined ? null : init.usernameFragment === null ? null : String(init.usernameFragment) });
+      const opt = v => v === undefined || v === null ? null : String(v);
+      S.set(this, { candidate, sdpMid, sdpMLineIndex, f: candFields(candidate) || {}, usernameFragment: opt(init.usernameFragment),
+                    relayProtocol: opt(init.relayProtocol), url: opt(init.url) });
     }
     get candidate() { return st(this).candidate; }
     get sdpMid() { return st(this).sdpMid; }
     get sdpMLineIndex() { return st(this).sdpMLineIndex; }
-    get usernameFragment() { return st(this).usernameFragment !== null ? st(this).usernameFragment : st(this).f.usernameFragment || null; }
+    get usernameFragment() { return st(this).usernameFragment; }
+    get relayProtocol() { return st(this).relayProtocol; }
+    get url() { return st(this).url; }
     toJSON() { return { candidate: this.candidate, sdpMid: this.sdpMid, sdpMLineIndex: this.sdpMLineIndex, usernameFragment: this.usernameFragment }; }
   }
   for (const k of ["foundation", "component", "priority", "address", "protocol", "port", "type", "tcpType", "relatedAddress", "relatedPort"])
@@ -104,6 +120,34 @@ let source = {js|
     get url() { return st(this).url; }
     get errorCode() { return st(this).errorCode; }
     get errorText() { return st(this).errorText; }
+  }
+  // RTCError (an OperationError with the WebRTC's details) and its event
+  const ERROR_DETAILS = ["data-channel-failure", "dtls-failure", "fingerprint-failure", "sctp-failure", "sdp-syntax-error",
+                         "hardware-encoder-not-available", "hardware-encoder-error"];
+  class RTCError extends g.DOMException {
+    constructor(init, message) {
+      if (init === undefined || init === null || typeof init !== "object") throw new TypeError("RTCError: an RTCErrorInit is required");
+      if (init.errorDetail === undefined) throw new TypeError("RTCError: errorDetail is required");
+      const detail = String(init.errorDetail);
+      if (!ERROR_DETAILS.includes(detail)) throw new TypeError("RTCError: no errorDetail " + detail);
+      const n = (v, lo, hi) => { if (v === undefined || v === null) return null; v = Number(v); if (!isFinite(v)) throw new TypeError("RTCError: not a number"); v = Math.trunc(v); return v < lo || v > hi ? ((v % 2 ** 32) + 2 ** 32) % 2 ** 32 : v; };
+      super(message === undefined ? "" : String(message), "OperationError");
+      S.set(this, { errorDetail: detail, sdpLineNumber: n(init.sdpLineNumber, -(2 ** 31), 2 ** 31 - 1), sctpCauseCode: n(init.sctpCauseCode, -(2 ** 31), 2 ** 31 - 1),
+                    receivedAlert: n(init.receivedAlert, 0, 2 ** 32 - 1), sentAlert: n(init.sentAlert, 0, 2 ** 32 - 1) });
+    }
+    get errorDetail() { return st(this).errorDetail; }
+    get sdpLineNumber() { return st(this).sdpLineNumber; }
+    get sctpCauseCode() { return st(this).sctpCauseCode; }
+    get receivedAlert() { return st(this).receivedAlert; }
+    get sentAlert() { return st(this).sentAlert; }
+  }
+  class RTCErrorEvent extends g.Event {
+    constructor(type, init) {
+      if (arguments.length < 2 || !init || !(init.error instanceof RTCError)) throw new TypeError("RTCErrorEvent: an error is required");
+      super(type, init);
+      S.set(this, { error: init.error });
+    }
+    get error() { return st(this).error; }
   }
 
   // ---- senders, receivers, transceivers
@@ -209,14 +253,21 @@ let source = {js|
     s.transceivers.push(t);
     return t;
   };
-  // (the microphone sent while a sender has a live track and its
-  // transceiver sends; the track disabled: silence)
+  // (the track's sound sent while a sender has a live track and its
+  // transceiver sends; the track disabled: silence. The microphone's, or
+  // a MediaStreamAudioDestinationNode's: its node writes the ring, told
+  // before rtcd is, so mediad never records for it)
   const sendState = pc => {
     const s = st(pc);
     if (s.closed || !s.id) return;
     const t = s.transceivers.find(x => !st(x).stopping);
     const tr = t && st(st(t).sender).track;
     const on = !!(tr && tr.readyState === "live" && !tr[$trk].remote && /send/.test(st(t).direction));
+    const fed = on && tr[$trk].feed ? tr : null;
+    if (s.fed !== fed) {
+      try { if (s.fed) s.fed[$trk].feed(s.token, false); if (fed) fed[$trk].feed(s.token, true); } catch (e) {}
+      s.fed = fed;
+    }
     try { R("send", [s.id, on ? 1 : 0, on && !tr.enabled ? 1 : 0]); } catch (e) {}
     if (tr && !s.sinkOf.has(tr)) {
       s.sinkOf.add(tr);
@@ -246,40 +297,48 @@ let source = {js|
   };
   const ICE_STATES = { "new": "new", checking: "checking", connected: "connected", completed: "completed", failed: "failed",
                        disconnected: "disconnected", closed: "closed" };
-  // rtcd's events, every 50 ms while a connection is open
+  // rtcd's events, every 50 ms while a connection is open; each one its
+  // own task (the Standard's "queue a task": a candidate's handler's
+  // promises settled before the next one fires)
   const poll = () => {
     for (const pc of conns) {
       const s = st(pc);
       if (s.closed || !s.id || !s.described) continue;
       let ev;
       try { ev = R("events", [s.id])[1]; } catch (e) { continue; }
-      for (let i = 0; i + 1 < ev.length; i += 2) {
-        const kind = text(ev[i]), value = text(ev[i + 1]);
-        if (kind === "icecandidate") {
-          if (s.gathering === "new") { s.gathering = "gathering"; fire(pc, new g.Event("icegatheringstatechange")); }
-          const c = new RTCIceCandidate({ candidate: value, sdpMid: "0", sdpMLineIndex: 0 });
-          s.localCands.push(value);
-          fire(pc, new RTCPeerConnectionIceEvent("icecandidate", { candidate: c }));
-        } else if (kind === "gathered") {
-          if (s.gathering === "new") { s.gathering = "gathering"; fire(pc, new g.Event("icegatheringstatechange")); }
-          s.gathering = "complete";
-          fire(pc, new g.Event("icegatheringstatechange"));
-          fire(pc, new RTCPeerConnectionIceEvent("icecandidate", { candidate: null }));
-        } else if (kind === "iceconnectionstate") {
-          const v = ICE_STATES[value] || value;
-          if (s.ice !== v) { s.ice = v; fire(pc, new g.Event("iceconnectionstatechange")); }
-        } else if (kind === "connectionstate") {
-          if (s.conn !== value) {
-            s.conn = value;
-            fire(pc, new g.Event("connectionstatechange"));
-            if (value === "connected") for (const t of s.transceivers) { const tr = st(st(t).receiver).track; if (tr) tr.dispatchEvent(new g.Event("unmute")); }
-          }
-        } else if (kind === "error") {
-          try { g.console.warn("RTCPeerConnection: " + value); } catch (e) {}
-        }
-      }
+      for (let i = 0; i + 1 < ev.length; i += 2) s.evq.push([text(ev[i]), text(ev[i + 1])]);
+      if (s.evq.length && !s.evTask) { s.evTask = true; g.setTimeout(() => nextEvent(pc), 0); }
     }
     if (![...conns].some(pc => !st(pc).closed)) { g.clearInterval(polling); polling = 0; }
+  };
+  const nextEvent = pc => {
+    const s = st(pc);
+    s.evTask = false;
+    if (s.closed || !s.evq.length) { s.evq.length = 0; return; }
+    const [kind, value] = s.evq.shift();
+    if (s.evq.length) { s.evTask = true; g.setTimeout(() => nextEvent(pc), 0); }
+    if (kind === "icecandidate") {
+      if (s.gathering === "new") { s.gathering = "gathering"; fire(pc, new g.Event("icegatheringstatechange")); }
+      const c = new RTCIceCandidate({ candidate: value, sdpMid: "0", sdpMLineIndex: 0 });
+      s.localCands.push(value);
+      fire(pc, new RTCPeerConnectionIceEvent("icecandidate", { candidate: c }));
+    } else if (kind === "gathered") {
+      if (s.gathering === "new") { s.gathering = "gathering"; fire(pc, new g.Event("icegatheringstatechange")); }
+      s.gathering = "complete";
+      fire(pc, new g.Event("icegatheringstatechange"));
+      fire(pc, new RTCPeerConnectionIceEvent("icecandidate", { candidate: null }));
+    } else if (kind === "iceconnectionstate") {
+      const v = ICE_STATES[value] || value;
+      if (s.ice !== v) { s.ice = v; fire(pc, new g.Event("iceconnectionstatechange")); }
+    } else if (kind === "connectionstate") {
+      if (s.conn !== value) {
+        s.conn = value;
+        fire(pc, new g.Event("connectionstatechange"));
+        if (value === "connected") for (const t of s.transceivers) { const tr = st(st(t).receiver).track; if (tr) tr.dispatchEvent(new g.Event("unmute")); }
+      }
+    } else if (kind === "error") {
+      try { g.console.warn("RTCPeerConnection: " + value); } catch (e) {}
+    }
   };
   const startPolling = () => { if (!polling) polling = g.setInterval(poll, 50); };
   // (the operations chain: one at a time, in order)
@@ -290,27 +349,62 @@ let source = {js|
     s.ops = p.catch(() => {});
     return p;
   };
-  // (the descriptions' text: their candidates with them, as gathered)
+  // (the descriptions' text: their candidates with them, as gathered; the
+  // same object until a candidate is added)
   const withCandidates = (sdp, cands) => cands.length ? sdp + cands.map(c => "a=" + c + "\r\n").join("") : sdp;
+  const descObject = (d, cands) => {
+    if (!d) return null;
+    if (!d.obj || d.objCands !== cands.length) { d.obj = new RTCSessionDescription({ type: d.type, sdp: withCandidates(d.sdp, cands) }); d.objCands = cands.length; }
+    return d.obj;
+  };
+
+  // (the configuration's ICE servers, validated (4.4.1.4): RFC 7064's
+  // and 7065's URLs (host, port, a TURN one's transport), a TURN server's
+  // username and credential; a copy, urls a list)
+  const HOST = "(?:[A-Za-z0-9\\-._~!$&'()*+,;=%]+|\\[[0-9A-Fa-f:.]+\\])";
+  const STUN_URL = new RegExp("^(stuns?):" + HOST + "(?::(\\d{1,5}))?$"), TURN_URL = new RegExp("^(turns?):" + HOST + "(?::(\\d{1,5}))?(?:\\?transport=(udp|tcp))?$");
+  const iceServers = list => {
+    if (list === undefined) return [];
+    if (list === null || typeof list !== "object" || typeof list[Symbol.iterator] !== "function") throw new TypeError("iceServers: a sequence");
+    const out = [];
+    for (const sv of list) {
+      if (sv !== undefined && sv !== null && typeof sv !== "object") throw new TypeError("an RTCIceServer is a dictionary");
+      const d = sv || {};
+      if (d.urls === undefined) throw new TypeError("an RTCIceServer's urls are required");
+      const urls = typeof d.urls === "string" ? [d.urls] : d.urls !== null && typeof d.urls === "object" && typeof d.urls[Symbol.iterator] === "function"
+        ? [...d.urls].map(String) : [String(d.urls)];
+      if (!urls.length) throw DE("an RTCIceServer without URLs", "SyntaxError");
+      const user = d.username === undefined ? undefined : String(d.username), cred = d.credential === undefined ? undefined : String(d.credential);
+      for (const u of urls) {
+        const m = STUN_URL.exec(u) || TURN_URL.exec(u);
+        if (!m || (m[2] !== undefined && +m[2] > 65535)) throw DE("not a STUN or TURN URL: " + u, "SyntaxError");
+        if (m[1].startsWith("turn")) {
+          if (user === undefined || cred === undefined) throw DE("a TURN server's username and credential are required", "InvalidAccessError");
+          if (cred === "") throw DE("a TURN server's credential is empty", "InvalidAccessError");
+          if (utf8(user).length > 509) throw DE("a TURN server's username is longer than 509 bytes", "InvalidAccessError");
+        }
+      }
+      const o = { urls };
+      if (user !== undefined) o.username = user;
+      if (cred !== undefined) o.credential = cred;
+      out.push(o);
+    }
+    return out;
+  };
 
   class RTCPeerConnection extends g.EventTarget {
     constructor(configuration) {
       super();
       configuration = dict(configuration, "configuration");
-      const servers = configuration.iceServers === undefined ? [] : configuration.iceServers;
-      if (!Array.isArray(servers)) throw new TypeError("iceServers: a sequence");
-      for (const sv of servers) {
-        const urls = typeof (sv || {}).urls === "string" ? [sv.urls] : (sv || {}).urls;
-        if (!Array.isArray(urls)) throw new TypeError("an RTCIceServer's urls are required");
-        for (const u of urls) if (!/^(stun|stuns|turn|turns):/.test(String(u))) throw DE("not a STUN or TURN URL: " + u, "SyntaxError");
-      }
+      const servers = iceServers(configuration.iceServers);
       const pol = configuration.iceTransportPolicy === undefined ? "all" : String(configuration.iceTransportPolicy);
       if (!["all", "relay"].includes(pol)) throw new TypeError("iceTransportPolicy: all or relay");
       const bundle = configuration.bundlePolicy === undefined ? "balanced" : String(configuration.bundlePolicy);
       if (!["balanced", "max-compat", "max-bundle"].includes(bundle)) throw new TypeError("bundlePolicy: balanced, max-compat or max-bundle");
+      if (configuration.rtcpMuxPolicy !== undefined && String(configuration.rtcpMuxPolicy) !== "require") throw new TypeError("rtcpMuxPolicy: require");
       S.set(this, { on: {}, id: 0, token: 0, closed: false, signaling: "stable", gathering: "new", ice: "new", conn: "new",
                     local: null, remote: null, pendingLocal: null, pendingRemote: null, transceivers: [], ops: Promise.resolve(),
-                    needed: false, neededQueued: false, described: false, localCands: [], sinkOf: new Set(), lastOffer: null, lastAnswer: null,
+                    needed: false, neededQueued: false, described: false, evq: [], evTask: false, localCands: [], sinkOf: new Set(), lastOffer: null, lastAnswer: null,
                     config: { iceServers: servers, iceTransportPolicy: pol, bundlePolicy: bundle, rtcpMuxPolicy: "require", iceCandidatePoolSize: 0,
                               certificates: [] } });
       conns.add(this);
@@ -320,17 +414,28 @@ let source = {js|
     get iceConnectionState() { return st(this).ice; }
     get connectionState() { return st(this).conn; }
     get canTrickleIceCandidates() { return st(this).remote || st(this).pendingRemote ? true : null; }
-    get localDescription() { const s = st(this), d = s.pendingLocal || s.local; return d ? new RTCSessionDescription({ type: d.type, sdp: withCandidates(d.sdp, s.localCands) }) : null; }
-    get currentLocalDescription() { const s = st(this), d = s.local; return d ? new RTCSessionDescription({ type: d.type, sdp: withCandidates(d.sdp, s.localCands) }) : null; }
-    get pendingLocalDescription() { const s = st(this), d = s.pendingLocal; return d ? new RTCSessionDescription({ type: d.type, sdp: withCandidates(d.sdp, s.localCands) }) : null; }
-    get remoteDescription() { const s = st(this), d = s.pendingRemote || s.remote; return d ? new RTCSessionDescription(d) : null; }
-    get currentRemoteDescription() { const d = st(this).remote; return d ? new RTCSessionDescription(d) : null; }
-    get pendingRemoteDescription() { const d = st(this).pendingRemote; return d ? new RTCSessionDescription(d) : null; }
-    getConfiguration() { return Object.assign({}, st(this).config); }
+    get localDescription() { const s = st(this); return descObject(s.pendingLocal || s.local, s.localCands); }
+    get currentLocalDescription() { const s = st(this); return descObject(s.local, s.localCands); }
+    get pendingLocalDescription() { const s = st(this); return descObject(s.pendingLocal, s.localCands); }
+    get remoteDescription() { const s = st(this); return descObject(s.pendingRemote || s.remote, []); }
+    get currentRemoteDescription() { return descObject(st(this).remote, []); }
+    get pendingRemoteDescription() { return descObject(st(this).pendingRemote, []); }
+    getConfiguration() {
+      const c = st(this).config;
+      return Object.assign({}, c, { iceServers: c.iceServers.map(x => Object.assign({}, x, { urls: x.urls.slice() })), certificates: c.certificates.slice() });
+    }
     setConfiguration(c) {
       if (st(this).closed) throw DE("the connection is closed", "InvalidStateError");
       c = dict(c, "configuration");
-      if (c.iceServers !== undefined) st(this).config.iceServers = c.iceServers;
+      const cf = st(this).config;
+      if (c.bundlePolicy !== undefined && String(c.bundlePolicy) !== cf.bundlePolicy) throw DE("bundlePolicy cannot change", "InvalidModificationError");
+      if (c.rtcpMuxPolicy !== undefined && String(c.rtcpMuxPolicy) !== "require") throw new TypeError("rtcpMuxPolicy: require");
+      if (c.iceTransportPolicy !== undefined) {
+        const pol = String(c.iceTransportPolicy);
+        if (!["all", "relay"].includes(pol)) throw new TypeError("iceTransportPolicy: all or relay");
+        cf.iceTransportPolicy = pol;
+      }
+      cf.iceServers = iceServers(c.iceServers);
     }
     createOffer() {
       return chain(this, () => {
@@ -408,6 +513,10 @@ let source = {js|
         if ((type === "answer" || type === "pranswer") && s.signaling !== "have-local-offer" && s.signaling !== "have-remote-pranswer")
           throw DE("an answer in state " + s.signaling, "InvalidStateError");
         const audio = /^m=audio /m.test(sdp);
+        // (rtcpMuxPolicy "require": every media section muxes RTCP)
+        const sections = sdp.split(/\r?\nm=/).slice(1);
+        if (sections.some(m => !/^(application|[^ ]+ 0 )/.test(m) && !/^a=rtcp-mux\s*$/m.test(m)))
+          throw DE("a media section without rtcp-mux (rtcpMuxPolicy require)", "InvalidAccessError");
         try { R("remote", [handle(this), type === "offer" ? 1 : 0], [sdp]); }
         catch (e) { throw DE(String(e && e.message || e), "OperationError"); }
         const t = audio ? transceiverOf(this) : null;
@@ -516,8 +625,27 @@ let source = {js|
       if (s.id) { try { R("close", [s.id]); } catch (e) {} }
       conns.delete(this);
     }
+    // (the algorithms WebRTC asks for: ECDSA P-256, RSASSA-PKCS1-v1_5 with
+    // SHA-256; expires: at most a year, 30 days by default. rtcd makes a
+    // connection's own still, an ECDSA P-256 one)
     static generateCertificate(alg) {
-      return Promise.resolve(Object.create(RTCCertificate.prototype, { [Symbol.for("rtc.expires")]: { value: Date.now() + 30 * 86400e3 } }));
+      try {
+        const a = typeof alg === "string" ? { name: alg } : dict(alg, "keygenAlgorithm");
+        const name = String(a.name === undefined ? "" : a.name).toUpperCase();
+        const hash = a.hash === undefined ? "" : String(typeof a.hash === "object" && a.hash ? a.hash.name : a.hash).toUpperCase();
+        const ok = name === "ECDSA" ? String(a.namedCurve) === "P-256"
+          : name === "RSASSA-PKCS1-V1_5" ? hash === "SHA-256" && [1024, 2048, 3072, 4096].includes(+a.modulusLength) : false;
+        if (!ok) throw DE("generateCertificate: ECDSA P-256 or RSASSA-PKCS1-v1_5 with SHA-256", "NotSupportedError");
+        let life = 30 * 86400e3;
+        if (a.expires !== undefined) {
+          const e = Number(a.expires);
+          if (!isFinite(e) || e < 0) throw new TypeError("generateCertificate: expires, milliseconds");
+          life = Math.min(Math.trunc(e), 365 * 86400e3);
+        }
+        const c = Object.create(RTCCertificate.prototype);
+        S.set(c, { expires: Date.now() + life, alg: name });
+        return Promise.resolve(c);
+      } catch (e) { return Promise.reject(e); }
     }
   }
   handler(RTCPeerConnection, "negotiationneeded", "icecandidate", "icecandidateerror", "signalingstatechange", "iceconnectionstatechange",
@@ -526,7 +654,7 @@ let source = {js|
   const setTransceiversMid = pc => { st(pc).transceivers.forEach((t, i) => { if (st(t).mid === null) st(t).mid = String(i); }); };
   class RTCCertificate {
     constructor() { throw new TypeError("Illegal constructor"); }
-    get expires() { return this[Symbol.for("rtc.expires")]; }
+    get expires() { return st(this).expires; }
     getFingerprints() { return []; }
   }
   tag(RTCCertificate, "RTCCertificate");
@@ -542,8 +670,18 @@ let source = {js|
     [Symbol.iterator]() { return st(this).entries(); }
   }
   tag(RTCStatsReport, "RTCStatsReport");
+  tag(RTCError, "RTCError"); tag(RTCErrorEvent, "RTCErrorEvent"); tag(RTCTrackEvent, "RTCTrackEvent");
+  tag(RTCPeerConnectionIceEvent, "RTCPeerConnectionIceEvent"); tag(RTCPeerConnectionIceErrorEvent, "RTCPeerConnectionIceErrorEvent");
   for (const [n, C] of Object.entries({ RTCPeerConnection, RTCSessionDescription, RTCIceCandidate, RTCPeerConnectionIceEvent,
-      RTCPeerConnectionIceErrorEvent, RTCRtpSender, RTCRtpReceiver, RTCRtpTransceiver, RTCTrackEvent, RTCCertificate, RTCStatsReport }))
+      RTCPeerConnectionIceErrorEvent, RTCRtpSender, RTCRtpReceiver, RTCRtpTransceiver, RTCTrackEvent, RTCCertificate, RTCStatsReport,
+      RTCError, RTCErrorEvent })) {
     Object.defineProperty(g, n, { configurable: true, writable: true, value: C });
+    // (WebIDL: operations and attributes enumerable on the prototype)
+    for (const k of Object.getOwnPropertyNames(C.prototype)) {
+      if (k === "constructor") continue;
+      const d = Object.getOwnPropertyDescriptor(C.prototype, k);
+      if (d.configurable && !d.enumerable) { d.enumerable = true; Object.defineProperty(C.prototype, k, d); }
+    }
+  }
 })();
 |js}
