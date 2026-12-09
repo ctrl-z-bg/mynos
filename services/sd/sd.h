@@ -46,6 +46,8 @@ struct sd_host {
      written from buf, then its stop (CMD12) when count > 1; returns
      when a write is on the card: 0, or -1 */
   int (*transfer)(int write, int index, unsigned int arg, int count, unsigned char * buf);
+  /* its registers logged, after a failure (for a board's first tries) */
+  void (*diag)(void);
 };
 
 extern const struct sd_host sd_sdhci, sd_sdhost;

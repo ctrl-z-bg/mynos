@@ -269,4 +269,10 @@ int sdhci_map(unsigned long phys, unsigned long gpio_phys, int is_pi4)
   return emmc && (!gpio_phys || gpio) ? 0 : -1;
 }
 
-const struct sd_host sd_sdhci = { "SDHCI", init, command, set_clock, wide, transfer };
+static void diag(void)
+{
+  mynos_log("sdhcid: SDHCI STATUS %x CONTROL0 %x CONTROL1 %x INTERRUPT %x\n",
+            R(STATUS), R(CONTROL0), R(CONTROL1), R(INTERRUPT));
+}
+
+const struct sd_host sd_sdhci = { "SDHCI", init, command, set_clock, wide, transfer, diag };

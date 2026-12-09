@@ -4538,3 +4538,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   the SDHOST finds no card and there is no Wi-Fi); checked on QEMU raspi3b
   and raspi3ap, the Pi 4's still on the SDHCI (mynos-b66o.3; the board
   still to try).
+- **2026-12-09** — `sdhcid` says which step of the card's identification
+  failed, and the controller's registers then (`struct sd_host`'s `diag`),
+  for the first boot on a Zero 2 W (mynos-b66o.2). Suites not yet green on
+  zero2w: i386 and x86_64 failed ariadne, spawn, pkgjs (x86_64 also trace,
+  files, sh) and aarch64's lane h hung in the IPC pair, under a machine
+  loaded by three suites and another QEMU; to run again before merging
+  into next.

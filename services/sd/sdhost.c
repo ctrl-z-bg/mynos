@@ -68,6 +68,7 @@
 
 static volatile unsigned int * h, * gpio;
 static unsigned int core_hz, hcfg;
+static unsigned int last_cmd, last_sts;  /* a failed command's, for diag */
 
 #define R(OFF) h[(OFF) / 4]
 
@@ -172,6 +173,7 @@ static int send(unsigned int cmd, unsigned int arg, int no_crc)
   if (wait_reg(SDCMD, SDCMD_NEW_FLAG, 0, 500) < 0) return -1;
   if (R(SDCMD) & SDCMD_FAIL_FLAG) {
     st = R(SDHSTS);
+    last_cmd = cmd; last_sts = st;
     R(SDHSTS) = st;
     return no_crc && (st & SDHSTS_ERRORS) == 0x10 ? 0 : -1;
   }
@@ -253,4 +255,12 @@ int sdhost_map(void)
   return h && gpio ? 0 : -1;
 }
 
-const struct sd_host sd_sdhost = { "SDHOST", init, command, set_clock, wide, transfer };
+static void diag(void)
+{
+  mynos_log("sdhcid: SDHOST core clock %u Hz, divider %u; last failed SDCMD %x SDHSTS %x;"
+            " now SDCMD %x SDHSTS %x SDEDM %x SDHCFG %x SDVDD %x\n",
+            core_hz, R(SDCDIV), last_cmd, last_sts, R(SDCMD), R(SDHSTS), R(SDEDM),
+            R(SDHCFG), R(SDVDD));
+}
+
+const struct sd_host sd_sdhost = { "SDHOST", init, command, set_clock, wide, transfer, diag };
