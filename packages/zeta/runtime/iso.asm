@@ -1111,3 +1111,235 @@ zi_draw_o:
     call zi_reset
     pop af
     jp zi_draw
+
+; ---- collisions: boxes against the room's blocks (SPEC C14) ----
+; A solid block fills its cell: x 16 cx to 16 cx + 15, y 16 cy to
+; 16 cy + 15, z 12 cz to 12 cz + 11; a flat one (a floor's slab) fills
+; nothing. The ground is z = 0; the room's sides are walls.
+
+;@@ zi_cvars
+;@ram zi_x0 1
+;@ram zi_x1 1
+;@ram zi_y0 1
+;@ram zi_y1 1
+;@ram zi_z0 1
+;@ram zi_z1 1
+;@ram zi_cz2 1
+
+;@@ zi_div12
+; A = A / 12 (A < 192)
+zi_div12:
+    ld b,0
+.d:
+    sub 12
+    jr c,.e
+    inc b
+    jr .d
+.e:
+    ld a,b
+    ret
+
+;@@ zi_solid
+;@deps zi_vars zi_cvars
+; whether a solid block is in the cells [zi_x0, zi_x1] x [zi_y0, zi_y1]
+; of the layer zi_cz2: NZ (A = 1) if one is, Z if none
+zi_solid:
+    ld a,(zi_y0)
+    ld c,a
+.y:
+    ld a,(zi_x0)
+    ld b,a
+.x:
+    ; the cell (B, C, zi_cz2): cells + (cz Y + cy) X + cx
+    push bc
+    ld a,(zi_cz2)
+    ld e,a
+    ld d,0
+    ld hl,0
+    or a
+    jr z,.nz
+    push bc
+    ld b,a
+    ld de,ZI_X*ZI_Y
+.mz:
+    add hl,de
+    djnz .mz
+    pop bc
+.nz:
+    ld a,c
+    or a
+    jr z,.ny
+    ld de,ZI_X
+.my:
+    add hl,de
+    dec c
+    jr nz,.my
+.ny:
+    ld e,b
+    ld d,0
+    add hl,de
+    ld de,(zi_cells)
+    add hl,de
+    ld a,(hl)
+    pop bc
+    or a
+    jr z,.empty
+    ld e,a                  ; a flat block fills nothing
+    ld d,0
+    ld hl,zi_bflags
+    add hl,de
+    ld a,(hl)
+    and 1
+    jr nz,.empty
+    ld a,1
+    or a
+    ret
+.empty:
+    ld a,(zi_x1)
+    cp b
+    jr z,.nx
+    inc b
+    jr .x
+.nx:
+    ld a,(zi_y1)
+    cp c
+    jr z,.none
+    inc c
+    jr .y
+.none:
+    xor a
+    ret
+
+;@@ zi_feet
+;@deps zi_cvars
+; the footprint x = A, y = B, its width C, depth D: its cells, zi_x0 to
+; zi_x1 and zi_y0 to zi_y1; carry if it leaves the room
+zi_feet:
+    ld e,a
+    srl a
+    srl a
+    srl a
+    srl a
+    ld (zi_x0),a
+    ld a,e
+    add a,c
+    ret c
+    dec a
+    cp ZI_X*16
+    ccf
+    ret c
+    srl a
+    srl a
+    srl a
+    srl a
+    ld (zi_x1),a
+    ld a,b
+    srl a
+    srl a
+    srl a
+    srl a
+    ld (zi_y0),a
+    ld a,b
+    add a,d
+    ret c
+    dec a
+    cp ZI_Y*16
+    ccf
+    ret c
+    srl a
+    srl a
+    srl a
+    srl a
+    ld (zi_y1),a
+    or a
+    ret
+
+;@@ zi_free
+;@deps zi_vars zi_cvars zi_feet zi_solid zi_div12
+; A = x, B = y, C = z, D = width, E = depth, L = height: A = 1 if the box
+; is in the room and in no solid block, else 0
+zi_free:
+    push hl
+    push bc
+    ld h,c                  ; (z)
+    ld c,d
+    ld d,e
+    call zi_feet
+    pop bc
+    pop hl
+    jr c,.no
+    ld a,c                  ; its layers: z / 12 to (z + h - 1) / 12
+    push hl
+    call zi_div12
+    ld (zi_z0),a
+    pop hl
+    ld a,c
+    add a,l
+    dec a
+    call zi_div12
+    cp ZI_Z
+    jr c,.top
+    ld a,ZI_Z-1             ; (above the room's top: free there)
+.top:
+    ld (zi_z1),a
+    ld a,(zi_z0)
+    cp ZI_Z
+    jr nc,.yes
+.layer:
+    ld (zi_cz2),a
+    call zi_solid
+    jr nz,.no
+    ld a,(zi_cz2)
+    ld hl,zi_z1
+    cp (hl)
+    jr nc,.yes
+    inc a
+    jr .layer
+.yes:
+    ld a,1
+    ret
+.no:
+    xor a
+    ret
+
+;@@ zi_floor
+;@deps zi_vars zi_cvars zi_feet zi_solid zi_div12
+; A = x, B = y, C = z, D = width, E = depth: A = the highest top of a
+; solid block under the footprint at or below z (12 (cz + 1)), else 0
+zi_floor:
+    push bc
+    ld c,d
+    ld d,e
+    call zi_feet
+    pop bc
+    jr c,.ground
+    ld a,c                  ; the layers whose tops are at or below z
+    call zi_div12           ; z / 12: the first is the one below it
+    or a
+    jr z,.ground
+    cp ZI_Z+1
+    jr c,.from
+    ld a,ZI_Z
+.from:
+    dec a
+.layer:
+    ld (zi_cz2),a
+    call zi_solid
+    jr nz,.found
+    ld a,(zi_cz2)
+    or a
+    jr z,.ground
+    dec a
+    jr .layer
+.found:
+    ld a,(zi_cz2)           ; its top: 12 (cz + 1)
+    inc a
+    ld b,a
+    xor a
+.t:
+    add a,12
+    djnz .t
+    ret
+.ground:
+    xor a
+    ret

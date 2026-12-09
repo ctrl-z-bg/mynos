@@ -1591,9 +1591,13 @@ drawn first) and rooms, `objects "FILE"` (pictures, `object NAME [foot
 N]`, pre-shifted 8 ways); `W.draw(room)` (the room, back to front,
 through the blocks' masks), `W.place(k, picture, x, y, z)` (up to 8
 objects), `W.hide(k)`, `W.update()` (what moved drawn again in a buffer,
-in depth order, then copied: a step in about 3 frames on the 48K).
-**Not yet:** the objects as actors (`actor … iso walker`, `pushable`,
-`falls`), collisions, exits, the MSX2. The worlds of
+in depth order, then copied: a step in about 3 frames on the 48K);
+`W.free(x, y, z, w, d, h)` (1 if the box is in the room and in no solid
+block) and `W.floor(x, y, z, w, d)` (the highest block top under the
+footprint at or below z, else 0): walking, falling, jumping onto blocks,
+written in the game (`isoroom.zt`). **Not yet:** the objects as actors
+(`actor … iso walker`, `pushable`, `falls`: the same, by the
+vocabulary), objects standing on objects, exits, the MSX2. The worlds of
 Ultimate's Filmation (Knight Lore, Alien 8, 1984) and Filmation II (Head
 over Heels, 1987): rooms of blocks in three dimensions, seen from a
 fixed corner, objects that walk, fall, are stood on, pushed and carried.
