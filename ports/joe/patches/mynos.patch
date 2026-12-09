@@ -1,0 +1,75 @@
+diff -ru a/joe/main.c b/joe/main.c
+--- a/joe/main.c	2026-04-23 17:22:34.000000000 +0200
++++ b/joe/main.c	2026-12-09 13:19:12.679474971 +0100
+@@ -352,6 +352,14 @@
+ #else
+ 	run = namprt(argv[0]);
+ #endif
++	/* (MyNOS: a package's commands run one program, which is told the
++	   name it goes by: joe --as=jmacs FILE is jmacs FILE) */
++	if (argc > 1 && !strncmp(argv[1], "--as=", 5)) {
++		run = vsncpy(NULL, 0, sz(argv[1] + 5));
++		argv[1] = argv[0];
++		++argv;
++		--argc;
++	}
+ 
+ 	if ((s = getenv("LINES")) != NULL)
+ 		env_lines = ztoi(s);
+@@ -754,8 +762,8 @@
+ 			cstart ((BW *)maint->curwin->object, NULL, NULL, NULL, NULL, 0, 1, NULL, SHELL_TYPE_RAW);
+ 			/* Close stdin, so that if user kills the copying the program feeding stdin sees a SIGPIPE */
+ 			/* It won't if there are any extra file descriptors open */
+-			fclose(stdin);
+-			stdin = fopen("/dev/tty", "rb");
++			/* (MyNOS: stdin is a constant in musl; freopen, as POSIX has it) */
++			freopen("/dev/tty", "rb", stdin);
+ 		}
+ 	}
+ 
+diff -ru a/joe/tty.c b/joe/tty.c
+--- a/joe/tty.c	2026-04-23 17:22:34.000000000 +0200
++++ b/joe/tty.c	2026-12-09 12:56:10.830385535 +0100
+@@ -341,7 +341,10 @@
+ #endif
+ 
+ 	if (!termin) {
+-		if (idleout ? (!(termin = stdin) || !(termout = stdout)) : (!(termin = fopen("/dev/tty", "r")) || !(termout = fopen("/dev/tty", "w")))) {
++		/* (MyNOS: a system without /dev/tty: the terminal is stdin and stdout) */
++		if (!idleout && (!(termin = fopen("/dev/tty", "r")) || !(termout = fopen("/dev/tty", "w"))))
++			termin = stdin, termout = stdout;
++		if (idleout ? (!(termin = stdin) || !(termout = stdout)) : (!termin || !termout)) {
+ 			fputs(joe_gettext(_("Couldn\'t open /dev/tty\n")), stderr);
+ 			exit(1);
+ 		} else {
+@@ -525,6 +528,8 @@
+ 
+ /* Check for type-ahead */
+ 
++#include <poll.h>
++
+ int ttcheck(void)
+ {
+ 	/* Ack previous packet */
+@@ -551,15 +556,13 @@
+ 			} else
+ 				fcntl(mpxfd, F_SETFL, 0);
+ 		} else {
+-			/* Set terminal input to non-blocking */
+-			fcntl(fileno(termin), F_SETFL, O_NDELAY);
+-
+-			/* Try to read */
+-			if (read(fileno(termin), &havec, 1) == 1)
++			/* (MyNOS: its console has no non-blocking reads; poll
++			   says whether a key waits, then it is read) */
++			struct pollfd p;
++			p.fd = fileno(termin);
++			p.events = POLLIN;
++			if (poll(&p, 1, 0) == 1 && (p.revents & POLLIN) && read(fileno(termin), &havec, 1) == 1)
+ 				have = 1;
+-
+-			/* Set terminal back to blocking */
+-			fcntl(fileno(termin), F_SETFL, 0);
+ 		}
+ 	}
+ 	return have;
