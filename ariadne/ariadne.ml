@@ -3225,15 +3225,113 @@ let selected_text (page : Layout.page) sel =
   Buffer.contents b
 
 let find_field = 9   (* find in page: its text field's id (the address bar's is 1) *)
-(* the matches of the page as laid out (its base: the same while it is
-   scrolled), kept till another layout or text *)
-let find_cache : (Layout.page * string * (int * int * int) list array) option ref = ref None
-let find_of (page : Layout.page) q =
-  let page = Option.value page.Layout.base ~default:page in
+(* find in page, in the tab's page and its frames' (at any depth, as they
+   are drawn: 4): a match's page (its layout's base: the same while it is
+   scrolled), a frame's placed in its parent's where its iframe's Frame item
+   is, less the frame's scroll *)
+type find_src = { ql : loaded; qpage : Layout.page; qframe : frame option; qparent : find_src option; qat : int * int }
+type find_hit = { msrc : find_src; mparts : (int * int * int) list }
+type find_tree = { ft_src : find_src; ft_at : int; ft_kids : find_tree list }
+(* (ft_at: a frame's place in its parent's text, the number of its
+   iframe's frag there: the frags are in tree order) *)
+let rec find_origin s = match s.qframe, s.qparent with
+  | Some f, Some p -> let px, py = find_origin p and fx, fy = s.qat in (px + fx, py + fy - f.fscroll)
+  | _ -> (0, 0)
+let find_sources (page : Layout.page) (l : loaded) =
+  let base (p : Layout.page) = Option.value p.Layout.base ~default:p in
+  let rec places acc dx dy (items : Layout.item array) = Array.fold_left (fun acc (it : Layout.item) -> match it with
+      | Layout.Frame { x; y; node; _ } -> (node.Dom.id, (dx + x, dy + y)) :: acc
+      | Layout.Group { m; items; _ } when m.(0) = 1. && m.(1) = 0. && m.(2) = 0. && m.(3) = 1. ->
+        places acc (dx + int_of_float m.(4)) (dy + int_of_float m.(5)) items
+      | _ -> acc) acc items in
+  let rec go depth l pg fr parent at ft_at =
+    let s = { ql = l; qpage = pg; qframe = fr; qparent = parent; qat = at } in
+    let kids =
+      if depth >= 4 || Hashtbl.length l.frames = 0 then []
+      else
+        let at_of = places [] 0 0 pg.Layout.items in
+        Hashtbl.fold (fun id f acc -> match List.assoc_opt id at_of, Mutex.protect frames_lock (fun () -> f.child) with
+            | Some at, Some c ->
+              (match c.last with
+               | Some cp ->
+                 let frags = pg.Layout.frags in
+                 let rec place i = if i >= Array.length frags then max_int else if frags.(i).Layout.hnode == f.felement then i else place (i + 1) in
+                 go (depth + 1) c (base cp) (Some f) (Some s) at (place 0) :: acc
+               | None -> acc)
+            | _ -> acc) l.frames [] in
+    { ft_src = s; ft_at = ft_at; ft_kids = kids } in
+  go 0 l (base page) None None (0, 0) 0
+(* the matches in tree order, the scrolls' whatever they are: a page's,
+   each frame's together where its iframe is *)
+let rec find_ordered q t =
+  let s = t.ft_src in
+  let own = Array.to_list (Find.matches s.qpage q) |> List.map (fun parts ->
+      let at = match parts with (fi, _, _) :: _ -> fi | [] -> 0 in
+      (at, [ { msrc = s; mparts = parts } ])) in
+  let blocks = List.map (fun k -> (k.ft_at, find_ordered q k)) t.ft_kids
+               |> List.filter (fun (_, l) -> l <> []) |> List.stable_sort (fun (a, _) (b, _) -> compare a b) in
+  let rec merge own blocks = match own, blocks with
+    | _, [] -> List.concat_map snd own
+    | [], bs -> List.concat_map snd bs
+    | (y, m) :: rest, (by, b) :: bs -> if by < y then b @ merge own bs else m @ merge rest blocks in
+  merge own blocks
+let rec find_pages t = t.ft_src.qpage :: List.concat_map find_pages t.ft_kids
+(* kept till another layout (of the page or a frame's) or text *)
+let find_cache : (Layout.page list * string * find_hit array) option ref = ref None
+let find_of page l q =
+  let t = find_sources page l in
+  let ps = find_pages t in
   match !find_cache with
-  | Some (p, q', m) when p == page && q' = q -> m
-  | _ -> let m = Find.matches page q in find_cache := Some (page, q, m); m
-let find_reveal = ref false
+  | Some (ps', q', m) when q' = q && List.length ps' = List.length ps && List.for_all2 ( == ) ps' ps -> m
+  | _ ->
+    let m = Array.of_list (List.filteri (fun i _ -> i < Find.limit) (find_ordered q t)) in
+    find_cache := Some (ps, q, m); m
+(* a match's box in the tab's page (its frames' scrolls as they are) *)
+let find_box h = match List.filter_map (Find.rect h.msrc.qpage) h.mparts with
+  | (x, y, w, hh) :: _ -> let ox, oy = find_origin h.msrc in Some (ox + x, oy + y, w, hh)
+  | [] -> None
+(* the innermost scroll container a node is in, on its page *)
+let find_scroller (pg : Layout.page) (n : Dom.node) =
+  let rec up (x : Dom.node option) = match x with
+    | None -> None
+    | Some x -> (match List.assoc_opt x.Dom.id pg.Layout.scrollers with
+        | Some sc when sc.Layout.sys || sc.sxs -> Some sc
+        | _ -> up x.parent) in
+  up (Some n)
+(* a match brought into view, a step a frame (a scroll container's scroll
+   lays its page out again): its scroll container scrolled to it, a third
+   in; then its frames', from the innermost out. True: only the tab's
+   page's scroll is left (the caller's) *)
+let find_inner_step h =
+  let s = h.msrc in
+  match h.mparts, List.filter_map (Find.rect s.qpage) h.mparts with
+  | (fi, _, _) :: _, (x, y, w, hh) :: _ when fi < Array.length s.qpage.Layout.frags ->
+    let fr = s.qpage.Layout.frags.(fi) in
+    let moved = match find_scroller s.qpage fr.Layout.hnode with
+      | Some sc ->
+        let out_y = sc.sys && (y < sc.spy || y + hh > sc.spy + sc.sph)
+        and out_x = sc.sxs && (x < sc.spx || x + w > sc.spx + sc.spw) in
+        if out_y || out_x then begin
+          let top = if out_y then sc.stop + y - sc.spy - sc.sph / 3 else sc.stop
+          and left = if out_x then sc.sleft + x - sc.spx - sc.spw / 3 else sc.sleft in
+          let m = set_scroll s.ql sc.snode (max 0 left) (max 0 top) in
+          if m then Option.iter (fun ss -> Scripts.post ss (fun () -> Scripts.element_scrolled ss sc.snode)) s.ql.session;
+          m
+        end else false
+      | None -> false in
+    if moved then false
+    else begin
+      let rec frames s (y, hh) = match s.qframe, s.qparent with
+        | Some f, Some p ->
+          let fh = max 1 f.fh in
+          if y < f.fscroll || y + hh > f.fscroll + fh then
+            f.fscroll <- max 0 (min (s.qpage.Layout.height - fh) (y - fh / 3));
+          frames p (snd s.qat + y - f.fscroll, hh)
+        | _ -> () in
+      frames s (y, hh); true
+    end
+  | _ -> true
+let find_reveal = ref 0
 
 (* the style whose overflow is the viewport's (CSS Overflow 3 §3.3): the
    root's, else the body's if the root's is visible *)
@@ -4124,15 +4222,16 @@ let window first =
             | "\027[D" -> st.hscroll <- max 0 (st.hscroll - 48)
             | _ -> ()) ui.Gui.keys;
       (* find in page: Ctrl-F (not prevented by the page) opens its bar, in
-         the status line's place; Enter (in it) or Ctrl-G the next match,
-         Prev the one before (the console sends no function keys, nor
-         Shift with Enter); Escape (in it) or x closes it; a click on the
-         page gives the keys back to it *)
+         the status line's place, its text selected (to type over); Enter
+         (in it), Ctrl-G or F3 the next match, Prev or Shift-F3 the one
+         before (Shift does not change Enter); Escape (in it) or x closes
+         it; a click on the page gives the keys back to it *)
       if not full then begin
         let has k = List.mem k ui.Gui.keys in
-        if has "\006" then begin
+        let opened = has "\006" in
+        if opened then begin
           if st.find = None then (st.find <- Some ""; st.find_cur <- 0);
-          ui.Gui.field <- find_field; find_reveal := true
+          ui.Gui.field <- find_field; find_reveal := 4
         end;
         match st.find with
         | None -> ()
@@ -4143,10 +4242,13 @@ let window first =
           let fw = max 120 (min 320 (width / 3)) in
           let mine = ui.Gui.field = find_field in
           let enter = mine && List.exists (fun k -> k = "\r" || k = "\n") ui.Gui.keys in
+          (* (its text all selected: End, then Shift-Home, its keys) *)
+          let keys = ui.Gui.keys in
+          if opened then ui.Gui.keys <- keys @ [ "\027[F"; "\027[1;2H" ];
           let q' = Gui.text_field ui find_field 48 (y0 + 1) fw q in
+          ui.Gui.keys <- keys;
           st.find <- Some q';
-          let base = Option.value page.Layout.base ~default:page in
-          let m = find_of base q' in
+          let m = find_of page st.shown q' in
           let n = Array.length m in
           let bx = 48 + fw + 8 in
           let prev = Gui.button ~h:20 ui bx (y0 + 2) 50 "Prev" in
@@ -4154,30 +4256,35 @@ let window first =
           let close = Gui.button ~h:20 ui (width - 30) (y0 + 2) 24 "x" in
           if q' <> q then begin
             (* another text: from the first match in view or after it *)
-            let rec first i = if i >= n then 0 else match List.filter_map (Find.rect base) m.(i) with
-                | (_, y, _, _) :: _ when y >= !offset -> i
+            let rec first i = if i >= n then 0 else match find_box m.(i) with
+                | Some (_, y, _, _) when y >= !offset -> i
                 | _ -> first (i + 1) in
-            st.find_cur <- first 0; find_reveal := true
+            st.find_cur <- first 0; find_reveal := 4
           end;
-          let step d = if n > 0 then (st.find_cur <- ((st.find_cur + d) mod n + n) mod n; find_reveal := true) in
-          if enter || next || has "\007" then step 1;
-          if prev then step (-1);
+          let step d = if n > 0 then (st.find_cur <- ((st.find_cur + d) mod n + n) mod n; find_reveal := 4) in
+          if enter || next || has "\007" || has "\027[13~" then step 1;
+          if prev || has "\027[13;2~" then step (-1);
           st.find_cur <- (if n = 0 then 0 else min st.find_cur (n - 1));
           let told =
             if Find.query q' = "" || Find.query q' = " " then ""
             else if n = 0 then "No matches"
             else Printf.sprintf "%d of %d%s" (st.find_cur + 1) n (if n >= Find.limit then "+" else "") in
           ignore (Gfx.text g (bx + 116) (y0 + 6) told (if n = 0 && told <> "" then 0xB3261E else Gui.muted));
-          (* the match shown: scrolled into view, a third down *)
-          if !find_reveal && n > 0 then begin
-            find_reveal := false;
-            match List.filter_map (Find.rect base) m.(st.find_cur) with
-            | (x, y, w, h) :: _ ->
-              let view = box_h - 2 in
-              if not still && (y < !offset || y + h > !offset + view) then
-                Gui.scroll_to ui 2 (max 0 (min (page.height - box_h) (y - view / 3)));
-              if x < st.hscroll || x + w > st.hscroll + view_w then st.hscroll <- max 0 (min max_h (x - view_w / 3))
-            | [] -> ()
+          (* the match shown: brought into view (its scroll container, its
+             frames, then the page), a third down *)
+          if !find_reveal > 0 && n > 0 then begin
+            decr find_reveal;
+            let h = m.(st.find_cur) in
+            if find_inner_step h then begin
+              find_reveal := 0;
+              match find_box h with
+              | Some (x, y, w, h) ->
+                let view = box_h - 2 in
+                if not still && (y < !offset || y + h > !offset + view) then
+                  Gui.scroll_to ui 2 (max 0 (min (page.height - box_h) (y - view / 3)));
+                if x < st.hscroll || x + w > st.hscroll + view_w then st.hscroll <- max 0 (min max_h (x - view_w / 3))
+              | None -> ()
+            end
           end;
           let px, py = ui.Gui.press in
           if mine && ui.Gui.clicked && px >= box_x && px < box_x + box_w && py >= box_y && py < box_y + box_h then ui.Gui.field <- 0;
@@ -5139,31 +5246,41 @@ incr frames_painted;
          kept_incomplete := !paint_incomplete
        | None -> ());
       (* find in page: its matches, translucent over the text; the one
-         shown stronger *)
+         shown stronger. The page's in its view; a frame's where it was
+         drawn, within its box *)
       (match st.find with
        | Some q when not full ->
-         let m = find_of page q in
+         let m = find_of page st.shown q in
          if Array.length m > 0 then begin
            let sp = Layout.scrolled page ~sx:st.hscroll ~sy:!offset and top = !top_ref in
-           let x0 = box_x and y0 = box_y and x1 = box_x + box_w - 14 and y1 = box_y + box_h in
-           Array.iteri (fun i parts ->
-               List.iter (fun ((fi, _, _) as part) ->
-                   if fi < Array.length sp.Layout.frags then begin
-                     let h = sp.Layout.frags.(fi) in
-                     if top + h.hy + h.hh > y0 && top + h.hy < y1 then
-                       (* (cut, as its text is, by the overflow clip it is in) *)
-                       let cx0, cy0, cx1, cy1 = match h.hclip with
-                         | Some (a, b, c, d) -> (page_x + a, top + b, page_x + c, top + d)
-                         | None -> (min_int, min_int, max_int, max_int) in
-                       match Find.rect sp part with
-                       | Some (x, y, w, h) ->
-                         let ax = max (max x0 cx0) (page_x + x) and ay = max (max y0 cy0) (top + y)
-                         and bx = min (min x1 cx1) (page_x + x + w) and by = min (min y1 cy1) (top + y + h) in
-                         if bx > ax && by > ay then
-                           if i = st.find_cur then Gfx.draw_mask ~opacity:150 g ax ay (full_mask (bx - ax) (by - ay)) 0xFF8C00
-                           else Gfx.draw_mask ~opacity:110 g ax ay (full_mask (bx - ax) (by - ay)) 0xFFD400
-                       | None -> ()
-                   end) parts) m
+           let bx0 = box_x and by0 = box_y and bx1 = box_x + box_w - 14 and by1 = box_y + box_h in
+           let place (s : find_src) = match s.qframe with
+             | None -> Some (sp, page_x, top, (bx0, by0, bx1, by1))
+             | Some f ->
+               List.find_map (fun (x0, y0, x1, y1, f', _, cp, cox, coy) ->
+                   if f' == f then Some (cp, cox, coy, (max x0 bx0, max y0 by0, min x1 bx1, min y1 by1)) else None)
+                 !frames_drawn in
+           Array.iteri (fun i hit ->
+               match place hit.msrc with
+               | None -> ()
+               | Some (pg, ox, oy, (x0, y0, x1, y1)) ->
+                 List.iter (fun ((fi, _, _) as part) ->
+                     if fi < Array.length pg.Layout.frags then begin
+                       let fr = pg.Layout.frags.(fi) in
+                       if oy + fr.hy + fr.hh > y0 && oy + fr.hy < y1 then
+                         (* (cut, as its text is, by the overflow clip it is in) *)
+                         let cx0, cy0, cx1, cy1 = match fr.hclip with
+                           | Some (a, b, c, d) -> (ox + a, oy + b, ox + c, oy + d)
+                           | None -> (min_int, min_int, max_int, max_int) in
+                         match Find.rect pg part with
+                         | Some (x, y, w, h) ->
+                           let ax = max (max x0 cx0) (ox + x) and ay = max (max y0 cy0) (oy + y)
+                           and bx = min (min x1 cx1) (ox + x + w) and by = min (min y1 cy1) (oy + y + h) in
+                           if bx > ax && by > ay then
+                             if i = st.find_cur then Gfx.draw_mask ~opacity:150 g ax ay (full_mask (bx - ax) (by - ay)) 0xFF8C00
+                             else Gfx.draw_mask ~opacity:110 g ax ay (full_mask (bx - ax) (by - ay)) 0xFFD400
+                         | None -> ()
+                     end) hit.mparts) m
          end
        | _ -> ());
       (* the sideways bar, at the view's foot: dragged, the page follows *)
