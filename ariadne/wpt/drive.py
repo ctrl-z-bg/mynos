@@ -4,7 +4,7 @@ GUI and a Terminal, then type, move and click the mouse, take screenshots.
 
   drive.py boot TREE OUT          boot (QEMU stays running), gui, a Terminal
   drive.py do TREE OUT ACTION...  actions, in order:
-      keys:TEXT  send:QEMU-KEY  click:X,Y  to:X,Y  down  up  wheel:N  sleep:S  shot:NAME  quit
+      keys:TEXT  send:QEMU-KEY  click:X,Y  rclick:X,Y  mclick:X,Y  to:X,Y  down  up  wheel:N  sleep:S  shot:NAME  quit
 The pointer's position is kept in OUT/pos (moves are relative).
 Environment: DISK (the disk image), MEM (MB), KVM (set: -accel kvm),
 VIRTIO (passed on to run-qemu.sh)."""
@@ -77,9 +77,12 @@ else:
     for a in sys.argv[4:]:
         k, _, v = a.partition(":")
         if k == "keys": keys(v)
-        elif k in ("click", "to"):
+        elif k in ("click", "to", "rclick", "mclick"):
             x, y = (int(n) for n in v.split(",")); to(x, y)
             if k == "click": mon("mouse_button 1"); mon("mouse_button 0")
+            # (the secondary button, the middle one: QEMU's bits 2 and 4)
+            if k == "rclick": mon("mouse_button 2"); mon("mouse_button 0")
+            if k == "mclick": mon("mouse_button 4"); mon("mouse_button 0")
         elif k == "wheel": mon("mouse_move 0 0 %d" % int(v))
         elif k == "send": mon("sendkey " + v)
         elif k == "down": mon("mouse_button 1")

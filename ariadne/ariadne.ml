@@ -1738,6 +1738,24 @@ let recorded : (int, string * string) Hashtbl.t = Hashtbl.create 8
 let suggest_for = ref "" and suggest_list : (string * string * bool) list ref = ref [] and suggest_sel = ref (-1)
 let suggest_closed = ref "" and suggest_rect : (int * int * int * int) option ref = ref None
 
+(* the window's menu (the secondary button's): where it is, its entries
+   (None: a line between), the one picked; asked by a page's pointer events
+   (contextmenu not canceled) or, a page without scripts, by the press; a
+   middle click's link opened in a tab behind (auxclick not canceled);
+   Back, Forward, Reload asked from it, done by the bar's buttons *)
+type menu_entry = { mlabel : string; mon : bool; mdo : unit -> unit }
+let menu : (int * int * menu_entry option list) option ref = ref None
+let menu_sel = ref (-1)
+let menu_request : (int * int) option ref = ref None
+let middle_request : (int * int) option ref = ref None
+let pending_nav : [ `Back | `Forward | `Reload ] option ref = ref None
+let take_nav n = if !pending_nav = Some n then (pending_nav := None; true) else false
+let menu_row = 24 and menu_gap = 9
+let menu_size entries =
+  let w = List.fold_left (fun m e -> match e with Some e -> max m (Gfx.cells e.mlabel) | None -> m) 0 entries * Gfx.char_w + 40 in
+  let h = List.fold_left (fun h e -> h + (match e with Some _ -> menu_row | None -> menu_gap)) 8 entries in
+  (w, h)
+
 (* Chrome's accent for chosen check boxes and radio buttons *)
 let accent = 0x1A73E8
 let radio_ring = lazy { Gfx.mask_width = 13; mask_height = 13; grey = Forms.circle_mask 13 ~ring:true }
@@ -3975,7 +3993,38 @@ let window first =
       let z = page_zoom st.shown in
       (* the bar: Back, Forward, Reload or Stop, the address, Go *)
       Gfx.fill g 0 strip_h width 40 0x1B3A57;
-      let back = Gui.button ui 6 (strip_h + 7) 34 "<" and fwd = Gui.button ui 44 (strip_h + 7) 34 ">" in
+      (* the window's menu open: its keys and clicks (none the page's) *)
+      (match !menu with
+       | Some (mx0, my0, entries) ->
+         let (mw, mh) = menu_size entries in
+         let rows = List.filter_map Fun.id entries in
+         let n = List.length rows in
+         let run i = let e = List.nth rows i in menu := None; if e.mon then e.mdo () in
+         List.iter (fun k -> match k with
+             | "\027[B" -> menu_sel := (if !menu_sel + 1 >= n then 0 else !menu_sel + 1)
+             | "\027[A" -> menu_sel := (if !menu_sel <= 0 then n - 1 else !menu_sel - 1)
+             | "\r" | "\n" -> if !menu_sel >= 0 && !menu_sel < n then run !menu_sel else menu := None
+             | "\027" -> menu := None
+             | _ -> ()) ui.Gui.keys;
+         ui.Gui.keys <- [];
+         (* (the row at a point: its entry's number among the rows) *)
+         let row_at x y =
+           if x < mx0 || x >= mx0 + mw || y < my0 + 4 || y >= my0 + mh - 4 then None
+           else
+             let rec go i yy = function
+               | [] -> None
+               | Some _ :: rest -> if y < yy + menu_row then Some i else go (i + 1) (yy + menu_row) rest
+               | None :: rest -> if y < yy + menu_gap then None else go i (yy + menu_gap) rest in
+             go 0 (my0 + 4) entries in
+         (match row_at ui.Gui.mx ui.Gui.my with Some i -> menu_sel := i | None -> ());
+         if ui.Gui.clicked then begin
+           let px, py = ui.Gui.press in
+           ui.Gui.clicked <- false;
+           match row_at px py with Some i -> run i | None -> menu := None
+         end
+       | None -> ());
+      let back = Gui.button ui 6 (strip_h + 7) 34 "<" || take_nav `Back
+      and fwd = Gui.button ui 44 (strip_h + 7) 34 ">" || take_nav `Forward in
       (* loading (the page coming, or the one shown until it settles): a
          spinner in the button, which stops it *)
       let page_settles l =
@@ -3985,7 +4034,7 @@ let window first =
         end in
       if st.loading = None then page_settles st.shown;
       let busy = st.loading <> None || not st.shown.settled in
-      let reload = Gui.button ui 82 (strip_h + 7) 70 (if busy then "" else "Reload") in
+      let reload = Gui.button ui 82 (strip_h + 7) 70 (if busy then "" else "Reload") || take_nav `Reload in
       if busy then begin
         (* eight dots in a ring, the lit one going round; "Stop" beside *)
         let cx = 82 + 18 and cy = strip_h + 7 + 12 in
@@ -4178,7 +4227,17 @@ let window first =
        let push e = match e with
          | `Down (x, y, _, _, _) | `Up (x, y, _, _, _) | `Move (x, y, _) when over_suggest (x, y) -> ()
          | e -> push_input e in
+       let over_suggest p = !menu <> None || over_suggest p in
+       let push e = match e with
+         | `Down (x, y, _, _, _) | `Up (x, y, _, _, _) | `Move (x, y, _) when over_suggest (x, y) -> ()
+         | e -> push e in
        if over_suggest (mx, my) then ui.Gui.wheel <- 0;
+       (* (a page without scripts: the secondary button's press, the menu;
+          the middle one let go, its link) *)
+       if st.shown.session = None && !menu = None then begin
+         if b land 2 <> 0 && b0 land 2 = 0 then menu_request := Some (mx, my);
+         if b land 4 = 0 && b0 land 4 <> 0 then middle_request := Some (mx, my)
+       end;
        let move_to x y bs = if (x, y) <> !last_pointer then (push (`Move (x, y, bs)); last_pointer := (x, y)) in
        if b <> b0 then
          List.iter (fun (bit, button) ->
@@ -4272,6 +4331,8 @@ let window first =
                                   ^ (match Dom.attr n "class" with Some c -> "." ^ c | None -> "")
                       | None -> "nothing");
                   let p = Scripts.pointer rs ~kind:"down" t ~x:cx ~y:cy ~button ~buttons:bs ~detail ~mods:"" in
+                  (* (contextmenu not canceled: the window's menu) *)
+                  if button = 2 && String.contains !Scripts.pointer_defaults 'm' then menu_request := Some (x, y);
                   (* (the keys follow the focus: a press whose mousedown was
                      canceled moves neither, an editor's toolbar button) *)
                   if not p then key_session := Some rs;
@@ -4281,7 +4342,9 @@ let window first =
              | `Up (x, y, button, bs, detail) ->
                (match route x y with
                 | Some (rs, t, cx, cy) ->
-                  ignore (Scripts.pointer rs ~kind:"up" t ~x:cx ~y:cy ~button ~buttons:bs ~detail ~mods:"")
+                  ignore (Scripts.pointer rs ~kind:"up" t ~x:cx ~y:cy ~button ~buttons:bs ~detail ~mods:"");
+                  (* (auxclick not canceled: a middle click's link, in a tab) *)
+                  if button = 1 && String.contains !Scripts.pointer_defaults 'a' then middle_request := Some (x, y)
                 | None ->
                   if !pointer_inside then
                     ignore (Scripts.pointer s ~kind:"up" None ~x:(unzoom z (x - box_x)) ~y:(unzoom z (y - box_y)) ~button ~buttons:bs ~detail ~mods:"")))
@@ -5898,6 +5961,71 @@ incr frames_painted;
                | Some { session = Some fs; _ } -> Scripts.animation_event fs n typ name t
                | _ -> ()) (Style.take_anim_events ())
        | _ -> ());
+      (* what a point shows: the page (its own or a frame's) and the
+         element there; its link's and picture's addresses, resolved *)
+      let context_at x y =
+        let l, el = match frame_at x y with
+          | Some (_, _, _, _, _, c, cp, cox, coy) -> (c, Layout.element_at () cp ~x:(x - cox) ~y:(y - coy))
+          | None -> (st.shown, click_target x y) in
+        let link = Option.bind (Option.bind el anchor_of) (fun a -> Option.map (Url.resolve l.base) (Dom.attr a "href")) in
+        let img = match el with
+          | Some n when Dom.is_html n "img" -> Option.map (Url.resolve l.base) (Dom.attr n "src")
+          | _ -> None in
+        (link, img) in
+      (match !middle_request with
+       | Some (x, y) ->
+         middle_request := None;
+         (match context_at x y with
+          | Some u, _ when (match Url.scheme_of u with Some ("javascript" | "mailto" | "tel") -> false | _ -> true) ->
+            ignore (open_tab ~shown:false u)
+          | _ -> ())
+       | None -> ());
+      (match !menu_request with
+       | Some (x, y) ->
+         menu_request := None; menu_sel := -1;
+         let link, img = context_at x y in
+         let text = match st.sel with Some sel -> selected_text page (ordered sel) | None -> "" in
+         let e mlabel mon mdo = Some { mlabel; mon; mdo } in
+         let here = st.shown.response.url in
+         let navigable u = match Url.scheme_of u with Some ("javascript" | "mailto" | "tel") -> false | _ -> true in
+         let entries =
+           (match link with
+            | Some u -> [ e "Open link in new tab" (navigable u) (fun () -> ignore (open_tab ~shown:false u));
+                          e "Copy link address" true (fun () -> Clipboard.set u); None ]
+            | None -> [])
+           @ (match img with
+               | Some u -> [ e "Open image in new tab" true (fun () -> ignore (open_tab ~shown:false u));
+                             e "Copy image address" true (fun () -> Clipboard.set u);
+                             e "Save image" true (fun () -> download_link u "" None); None ]
+               | None -> [])
+           @ (if text <> "" then [ e "Copy" true (fun () -> Clipboard.set text); None ] else [])
+           @ [ e "Back" (st.back <> []) (fun () -> pending_nav := Some `Back);
+               e "Forward" (st.forward <> []) (fun () -> pending_nav := Some `Forward);
+               e "Reload" true (fun () -> pending_nav := Some `Reload);
+               None;
+               e (if Places.bookmarked here then "Remove bookmark" else "Bookmark this page") (Places.kept here) (fun () ->
+                   if Places.bookmarked here then Places.unbookmark here else Places.bookmark ~now:(now ()) here st.shown.title;
+                   bookmarks_save ());
+               e "Find in page" (not full) (fun () ->
+                   if st.find = None then (st.find <- Some ""; st.find_cur <- 0);
+                   ui.Gui.field <- find_field) ] in
+         let w, h = menu_size entries in
+         let x = max 0 (min x (width - w)) and y = if y + h > height then max 0 (y - h) else y in
+         menu := Some (x, y, entries)
+       | None -> ());
+      (match !menu with
+       | Some (x0, y0, entries) ->
+         let w, h = menu_size entries in
+         Gfx.fill g (x0 + 3) (y0 + 3) w h 0x8090A0;
+         Gfx.fill g x0 y0 w h 0xFFFFFF;
+         Gfx.rect g x0 y0 w h 0x8FA3B8;
+         ignore (List.fold_left (fun (yy, i) en -> match en with
+             | Some en ->
+               if i = !menu_sel && en.mon then Gfx.fill g (x0 + 1) yy (w - 2) menu_row 0xD6E6F7;
+               ignore (Gfx.text g (x0 + 16) (yy + (menu_row - Gfx.char_h) / 2) en.mlabel (if en.mon then 0x1B2B3A else 0xA0AAB4));
+               (yy + menu_row, i + 1)
+             | None -> Gfx.fill g (x0 + 8) (yy + menu_gap / 2) (w - 16) 1 0xE3E8EE; (yy + menu_gap, i)) (y0 + 4, 0) entries)
+       | None -> ());
       (* the address bar's suggestions, over the page: each its title and
          address, a star for a bookmark; the one picked lit *)
       (match !suggest_rect with
