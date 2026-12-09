@@ -26,7 +26,8 @@ let usage () =
    SVG's without natural dimensions, the default object size's); [nat]
    its natural dimensions *)
 type pic = { data : string; nw : int; nh : int; nat : Layout.natural; mutable scaled : ((int * int) * Gfx.image) list;
-             mutable asked : (int * int) list }
+             mutable asked : (int * int) list;
+             readers : [ `All | `Origin of string ] (* whose scripts may read its pixels (a canvas's) *) }
 
 (* a picture's natural dimensions: an SVG document's from its root
    element (Svg.natural_of_text; not NanoSVG's, whose viewBox stands for
@@ -1349,14 +1350,19 @@ let img_policy l (node : Dom.node) key =
   | "" -> Hashtbl.remove l.policies key
   | p -> Hashtbl.replace l.policies key p
 
+(* whether a page's scripts may read a picture's pixels: its own origin's,
+   or one whose answer let that origin (CORS) *)
+let readable l p = match p.readers with `All -> true | `Origin o -> o = origin_of l
+
 (* a page's picture met (under pics_lock): from the cache, or to fetch
-   (true) *)
+   (true; one asked with CORS, kept for another origin: the check is each
+   origin's own) *)
 let register l u =
   if Hashtbl.mem l.pics u then false
   else match Hashtbl.find_opt cache u with
-    | Some p -> Hashtbl.replace l.pics u (Some p); Hashtbl.replace l.started u (); Hashtbl.replace l.ended u ();
+    | Some p when fst (Layout.pic_request u) = None || readable l p -> Hashtbl.replace l.pics u (Some p); Hashtbl.replace l.started u (); Hashtbl.replace l.ended u ();
       l.sized <- l.sized + 1; false
-    | None -> Hashtbl.replace l.pics u None; Loader.ask l.progress; true
+    | _ -> Hashtbl.replace l.pics u None; Loader.ask l.progress; true
 
 
 let worker () =
@@ -1391,15 +1397,20 @@ let worker () =
              if a.a_status < 200 || a.a_status > 299 then None
              else if cross && not (Scripts.cors_check ~origin:mine ~with_creds:creds a) then
                (trace "%s: not allowed to %s (CORS)" url mine; None)
-             else Some a.a_body
+             else Some (a.a_body, `Origin mine)
            | _ ->
              let r = Loader.load ~dest:Loader.Image ~referrer:l.response.url ~policy url in
              trace "fetched %s: %s, %d bytes" url r.Loader.status (String.length r.body);
-             if Loader.ok r then Some r.body else None
+             (* (by its last URL, after the redirects; a data: URL's, a
+                file's, anyone's) *)
+             let readers = match Url.scheme_of r.url with
+               | Some ("http" | "https") -> `Origin (Request.origin_of r.url)
+               | _ -> `All in
+             if Loader.ok r then Some (r.body, readers) else None
          with e -> trace "failed %s: %s" url (Printexc.to_string e); None in
        let url = key in
        let p = match body with
-         | Some data ->
+         | Some (data, readers) ->
            (try
               let nw, nh = Images.size ~images data in
               let nat = natural_of data (nw, nh) in
@@ -1407,7 +1418,7 @@ let worker () =
                  dimensions) *)
               let nw, nh = if nat.Layout.natw = nw && nat.nath = nh then (nw, nh) else Layout.natural_concrete nat in
               trace "size %s: %d x %d" url nw nh;
-              Some { data; nw; nh; nat; scaled = []; asked = [] }
+              Some { data; nw; nh; nat; scaled = []; asked = []; readers }
             with e -> trace "failed %s: %s" url (Printexc.to_string e); None)
          | None -> None in
        Loader.got l.progress;
@@ -2581,7 +2592,8 @@ let check_media () =
 (* an img's pixels for a canvas's drawImage (createPattern): at its own
    size, from a picture decoded at that size or decoded now (a
    connection to imaged of their own); width, height, RGBA bytes (as
-   Dom_api.wire_of_bytes); [] if not in (or too large: 16 M pixels) *)
+   Dom_api.wire_of_bytes), "0" if the page may draw them and not read them
+   back (HTML's origin-clean); [] if not in (or too large: 16 M pixels) *)
 let canvas_images = lazy (try Some (Images.connect ()) with _ -> None)
 let canvas_images_lock = Mutex.create ()
 (* a picture's pixels for a script: width, height, RGBA (Dom_api.wire_of_bytes) *)
@@ -2632,7 +2644,7 @@ let image_pixels l (n : Dom.node) =
                 | None -> None) in
         match img with
         | None -> []
-        | Some i -> wire_pixels i
+        | Some i -> wire_pixels i @ [ if readable l p then "1" else "0" ]
 let () = image_pixels_ref := image_pixels; decode_picture_ref := decode_picture
 (* CSS animations run by the time of day *)
 let () = Style.clock := Unix.gettimeofday

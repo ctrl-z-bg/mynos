@@ -229,13 +229,15 @@ let rec fetch_for ?ah ?mine ~page ~log = function
     (* the mode: cors, no-cors, same-origin, script; then the credentials
        mode (omit, same-origin, with_creds), then "preflight" (XHR's upload
        listeners: a preflight in any case) *)
-    (* (and cache=MODE: the request's cache mode, the HTTP cache's) *)
-    let mode, creds, force_preflight, cache = match String.split_on_char '|' mode with
+    (* (and cache=MODE: the request's cache mode, the HTTP cache's;
+       redirect=MODE, its redirect mode) *)
+    let mode, creds, force_preflight, cache, redirect = match String.split_on_char '|' mode with
       | m :: c :: rest ->
-        (m, c, List.mem "preflight" rest,
-         List.find_map (fun t -> if String.starts_with ~prefix:"cache=" t then Some (String.sub t 6 (String.length t - 6)) else None) rest)
-      | [ m ] -> (m, "same-origin", false, None)
-      | [] -> ("cors", "same-origin", false, None) in
+        let option k = List.find_map (fun t -> if String.starts_with ~prefix:k t
+                                       then Some (String.sub t (String.length k) (String.length t - String.length k)) else None) rest in
+        (m, c, List.mem "preflight" rest, option "cache=", Option.value (option "redirect=") ~default:"follow")
+      | [ m ] -> (m, "same-origin", false, None, "follow")
+      | [] -> ("cors", "same-origin", false, None, "follow") in
     let with_creds = creds = "include" in
     (* (mine: the document's origin, an opaque one's "null": a sandboxed
        document's without allow-same-origin) *)
@@ -253,6 +255,8 @@ let rec fetch_for ?ah ?mine ~page ~log = function
     if not same && mode = "same-origin" then failwith ("NetworkError: " ^ theirs ^ ": not this origin (a same-origin request)");
     if not same && mode = "no-cors" && not (safelisted_method meth) then
       failwith ("TypeError: " ^ meth ^ ": not a no-cors method");
+    if not same && mode = "no-cors" && redirect <> "follow" then
+      failwith ("NetworkError: " ^ url ^ ": a no-cors request that does not follow redirects");
     (* another origin's, in cors mode: a preflight first, unless the request
        is simple (its method and headers safelisted), or cached *)
     if not same && mode <> "no-cors" then begin
@@ -302,6 +306,9 @@ let rec fetch_for ?ah ?mine ~page ~log = function
             | None -> None)
       | _ -> None in
     let t_wait = Unix.gettimeofday () in
+    (* whether another origin was asked on the way (its redirect's too): the
+       Fetch Standard's response tainting, no longer basic *)
+    let foreign = ref (not same) in
     let a = match fetched_ahead with
       | Some a -> Loader.await a
       | None ->
@@ -311,14 +318,21 @@ let rec fetch_for ?ah ?mine ~page ~log = function
            page's fetch) *)
         let dest = if mode = "script" then Loader.Script else Loader.Empty in
         let fmode = match mode with "script" -> "no-cors" | m -> m in
-        count ah (fun () -> Loader.fetch ~credentials:((same && creds <> "omit") || with_creds) ~dest ~referrer:page ~mode:fmode
+        count ah (fun () -> Loader.fetch ~credentials:((same && creds <> "omit") || with_creds)
+                     ~cookies_to:(fun u -> with_creds || mode = "script" || origin u = mine)
+                     ~hop:(fun u -> if mode <> "script" && not data && origin u <> mine then foreign := true)
+                     ~redirect ~dest ~referrer:page ~mode:fmode
                      ?cache ~meth ~headers ?body url) in
     log (Printf.sprintf "request %s %s%s: %d %s, %d bytes, %.0f ms waited%s" meth url
            (match has_body with "1" | "2" -> Printf.sprintf " (a body of %d)" (String.length body) | _ -> "")
            a.Loader.a_status a.a_reason (String.length a.a_body) ((Unix.gettimeofday () -. t_wait) *. 1000.)
            (if fetched_ahead <> None then " (fetched ahead)" else ""));
     if a.Loader.a_status = 0 then failwith ("NetworkError: " ^ a.a_reason);
-    (* no-cors (a beacon): sent, its answer opaque: nothing to check *)
+    (* no-cors, another origin's: its answer opaque, nothing of it the
+       page's to read, not even its status (the Fetch Standard's opaque
+       filtered response: a status of 0, its type in the reason's place) *)
+    if !foreign && mode = "no-cors" then [ "0"; "opaque"; ""; "" ]
+    else begin
     (* (a redirect to another origin: that answer CORS's too) *)
     let cross = (not same || (mode <> "script" && not data && origin a.Loader.a_url <> mine)) && mode <> "no-cors" in
     if cross && not (cors_check ~origin:mine ~with_creds a) then
@@ -332,6 +346,9 @@ let rec fetch_for ?ah ?mine ~page ~log = function
               let k = lower k in
               k <> "set-cookie" && k <> "set-cookie2" && (all || List.mem k safelisted_response || List.mem k exposed)) a.a_headers }
       end in
+    (* a redirect not followed: an opaque-redirect filtered response *)
+    if redirect = "manual" && List.mem a.a_status [ 301; 302; 303; 307; 308 ] then [ "0"; "opaqueredirect"; a.a_url; "" ]
+    else
     let ct = Option.value (List.assoc_opt "content-type" a.a_headers) ~default:"" in
     let text =
       if raw = "1" then begin
@@ -342,6 +359,7 @@ let rec fetch_for ?ah ?mine ~page ~log = function
     (* a cut body: one more item past the header pairs *)
     [ string_of_int a.a_status; a.a_reason; a.a_url; text ] @ List.concat_map (fun (k, v) -> [ k; v ]) a.a_headers
     @ (if a.a_truncated then [ "truncated" ] else [])
+    end
   | _ -> failwith "fetch: its arguments"
 
 (* JavaScript's types for <script> (and none: JavaScript) *)
