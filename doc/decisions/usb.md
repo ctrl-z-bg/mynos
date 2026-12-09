@@ -39,8 +39,12 @@ work, and nobody else should be able to read what is typed.
 - `control`: a request on endpoint 0.
 - `setting`: an interface's alternate setting, its endpoints configured.
 - `stream`: an isochronous endpoint's data through a ring shared with the
-  class driver (choice 4). Bulk and interrupt transfers come with the
-  first driver that needs them.
+  class driver (choice 4).
+- `bulk`: one transfer on a bulk endpoint, up to 64 KB, with a time
+  limit; a stall is the error "stalled", the endpoint already cleared on
+  both sides. `clear`: an endpoint made new on both sides (after a
+  class's reset). For storage (choice 6). Interrupt transfers come with
+  the first driver that needs them.
 
 ### 3. Who may claim what
 
@@ -89,6 +93,26 @@ not know where the sound comes from.
   without a screen that takes sound), since a USB one may come.
 
 Audio class 1 first (the K38 below, most headsets), class 2 after.
+
+### 6. Drives are their own process, `umsd`, in the base system
+
+Sticks, card readers and disks (mass storage, Bulk-Only Transport, SCSI
+commands): `umsd` claims each storage interface, asks how many units it
+has (a card reader: one a slot), waits until each is ready or says it
+has no medium, and serves each medium as a block service, `usb0`,
+`usb1`... in the order found: the protocol of `ata0`, `vblk0` and
+`sd0`. Units of one drive take turns; a failed command's reason is
+asked (REQUEST SENSE) and the command tried once more; a transfer gone
+wrong gets the specification's reset recovery.
+
+`/disk` on a drive: fatfs tries `usb0` after the others, and waits 30 s
+instead of 10 when there is USB (a reader's slots take seconds). A Pi
+started from USB (its bootloader's `/chosen/bootloader/boot-mode`, 4 or
+5; `mynos_piDevices` bit 8) gets `/disk` from the drive even with a
+card in its slot: sdhcid serves the card as `sd1` then (the owner's
+choice, mynos-sf5h). Several drives at once, each as a folder of its
+own, and drives plugged in later, with a safe way to remove them:
+mynos-e35k.12. Sectors of 512 bytes only, for now.
 
 ## Order of work, and how each step is tested
 
