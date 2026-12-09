@@ -75,3 +75,6 @@ start uaudiod
 # block service usb0, usb1...; fatfs takes usb0 when there is no other
 # disk; doc/decisions/usb.md): no privilege; last; without USB it ends
 start umsd
+# a USB Ethernet adapter (CDC ECM: ucdcd, through usbd), netd's card when
+# there is no other (mynos-gx3x.3)
+start ucdcd
