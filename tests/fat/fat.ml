@@ -67,6 +67,14 @@ let () =
   Sys.rmdir "/disk/empty";
   ok &&& check "rmdir" (not (Sys.file_exists "/disk/empty"));
   ok &&& check "a missing file" (fails (fun () -> read "/disk/nothing"));
+  (* a directory does not go inside itself, however deep *)
+  let into target = match Sys.rename "/disk/self" target with
+    | () -> false | exception Sys_error _ -> true in
+  Sys.mkdir "/disk/self" 0o755; Sys.mkdir "/disk/self/a" 0o755; Sys.mkdir "/disk/self/a/b" 0o755;
+  ok &&& check "a directory moved inside itself is refused"
+    (into "/disk/self/x" && into "/disk/self/a/x" && into "/disk/SELF/a/b/x"
+     && Sys.file_exists "/disk/self/a/b");
+  Sys.rmdir "/disk/self/a/b"; Sys.rmdir "/disk/self/a"; Sys.rmdir "/disk/self";
   (* a rename that changes only the case keeps the file *)
   Out_channel.with_open_bin "/disk/case.txt" (fun oc -> output_string oc "kept");
   Sys.rename "/disk/case.txt" "/disk/CASE.txt";

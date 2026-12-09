@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>A canvas's origin-clean flag: another origin's picture is drawn, not read back</title>
+<script src="/resources/testharness.js"></script>
+<script src="/resources/testharnessreport.js"></script>
+<body>
+<script>
+const here = "/images/red.png", there = "http://{{domains[www]}}:{{ports[http][0]}}/images/red.png";
+const load = (src, cors) => new Promise((ok, no) => {
+  const i = new Image(); if (cors) i.crossOrigin = "anonymous";
+  i.onload = () => ok(i); i.onerror = () => no(new Error("not loaded: " + src)); i.src = src;
+});
+const canvas = (w = 8, h = 8) => { const c = document.createElement("canvas"); c.width = w; c.height = h; return c; };
+const drawn = img => { const c = canvas(); c.getContext("2d").drawImage(img, 0, 0); return c; };
+const refused = c => {
+  assert_throws_dom("SecurityError", () => c.getContext("2d").getImageData(0, 0, 1, 1), "getImageData");
+  assert_throws_dom("SecurityError", () => c.toDataURL(), "toDataURL");
+  assert_throws_dom("SecurityError", () => c.toBlob(() => {}), "toBlob");
+};
+const read = c => { assert_equals(c.getContext("2d").getImageData(0, 0, 1, 1).data[3], 255); assert_true(c.toDataURL().startsWith("data:image/png")); };
+promise_test(async () => read(drawn(await load(here))), "this origin's picture: read");
+promise_test(async () => refused(drawn(await load(there))), "another origin's: refused");
+promise_test(async () => read(drawn(await load(there + "?pipe=header(Access-Control-Allow-Origin,*)", true))), "another origin's that allows it (CORS): read");
+promise_test(async () => {
+  const u = there + "?pipe=header(Access-Control-Allow-Origin,*)&2";
+  refused(drawn(await load(u))); read(drawn(await load(u, true))); refused(drawn(await load(u)));
+}, "the same URL without crossorigin, with it, without it");
+promise_test(async () => refused(drawn(drawn(await load(there)))), "a canvas drawn on a canvas");
+promise_test(async () => {
+  const c = canvas(), x = c.getContext("2d");
+  x.fillStyle = x.createPattern(await load(there), "repeat"); x.fillRect(0, 0, 8, 8);
+  refused(c);
+}, "a pattern");
+promise_test(async () => {
+  const b = await createImageBitmap(await load(there));
+  refused(drawn(b));
+  assert_throws_dom("DataCloneError", () => structuredClone(b));
+  read(drawn(structuredClone(await createImageBitmap(await load(here)))));
+}, "an ImageBitmap, and its clone");
+promise_test(async t => {
+  const o = new OffscreenCanvas(8, 8);
+  o.getContext("2d").drawImage(await load(there), 0, 0);
+  await promise_rejects_dom(t, "SecurityError", o.convertToBlob());
+  refused(drawn(o.transferToImageBitmap()));
+}, "an OffscreenCanvas");
+promise_test(async () => {
+  const c = drawn(await load(there));
+  c.width = 8;
+  assert_equals(c.getContext("2d").getImageData(0, 0, 1, 1).data[3], 0);
+}, "emptied by a new size: nothing of the picture left");
+</script>

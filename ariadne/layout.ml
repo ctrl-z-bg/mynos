@@ -268,6 +268,10 @@ end = struct
   let fold_left f acc b = let r = ref acc in for i = 0 to b.len - 1 do r := f !r (Array.unsafe_get b.arr i) done; !r
 end
 
+(* an inline svg's picture (Svg.data_url), at its size; clean: nothing in
+   it changed since *)
+type svg_kept = { mutable sw : int; mutable sh : int; s_url : string; mutable s_clean : bool }
+
 type recorded = {
   r_x : int; r_y : int; r_cw : int; r_fw : int option; r_fh : int option; r_valign : int; r_cbh : int option;
   r_legacy : Style.align option; r_clip : (int * int * int * int) option; r_own : bool;
@@ -370,6 +374,8 @@ type out = {
   replay : (int, recorded) Hashtbl.t;                 (* the last layout's boxes, for those whose subtree is clean *)
   dirty : (int, unit) Hashtbl.t option;               (* ... the elements whose subtree changed (None: all) *)
   recorded_ : (int, recorded) Hashtbl.t;              (* this layout's, for the next *)
+  svgs : (int, svg_kept) Hashtbl.t;                   (* the inline svgs' pictures, by element, kept while clean *)
+  svg_was : (string, string) Hashtbl.t;               (* a picture's element's one before it *)
   (* the outermost stacking contexts ended so far, the last first: in
      items_, hits_, frags_ *)
   mutable sealed_i : range list; mutable sealed_h : range list; mutable sealed_f : range list;
@@ -773,15 +779,19 @@ let scrolled page ~sx ~sy =
       let port (kk : sticky) = match kk.kport with
         | None -> Some (sx, sy, vw, vh)
         | Some id -> Option.map (fun (sc : scroller) -> (sc.spx, sc.spy, sc.spw, sc.sph)) (List.assoc_opt id scrollers) in
-      let rec stick (ax, ay) it = match it with
+      (* ([outer]: the boxes it is in, each one's port and offset: a moved
+         group's items keep their coordinates, so the port is seen moved
+         back by those that stick in the same one) *)
+      let rec stick ?(outer = []) (ax, ay) it = match it with
         | Group { sticky = Some kk; _ } ->
-          let dx, dy = match port kk with Some pt -> sticky_offset kk ~port:pt | None -> (0, 0) in
-          let ax = ax + dx and ay = ay + dy in
+          let bx, by = List.fold_left (fun (x, y) (p, dx, dy) -> if p = kk.kport then (x + dx, y + dy) else (x, y)) (0, 0) outer in
+          let dx, dy = match port kk with Some (x, y, w, h) -> sticky_offset kk ~port:(x - bx, y - by, w, h) | None -> (0, 0) in
+          let ax = ax + dx and ay = ay + dy and outer = (kk.kport, dx, dy) :: outer in
           Hashtbl.replace offsets kk.kid (ax, ay);
           (match move_item dx dy it with
-           | Group gr -> Group { gr with items = Array.map (stick (ax, ay)) gr.items }
+           | Group gr -> Group { gr with items = Array.map (stick ~outer (ax, ay)) gr.items }
            | it -> it)
-        | Group gr when has_sticky it -> Group { gr with items = Array.map (stick (ax, ay)) gr.items }
+        | Group gr when has_sticky it -> Group { gr with items = Array.map (stick ~outer (ax, ay)) gr.items }
         | it -> it in
       let items = if k.pitems = [||] then items else (let a = if items == b.items then Array.copy items else items in
                                                       Array.iter (fun i -> a.(i) <- stick (0, 0) a.(i)) k.pitems; a) in
@@ -1150,7 +1160,14 @@ let round_group ?key o m rr =
 let sticky_group o m (k : sticky) =
   let n = Buf.length o.items_ in
   if o.dry = 0 then begin
-    if m.mi < n then begin
+    (* (nothing painted, an empty box: a group of nothing, for where the
+       box sticks: what a script reads of it, an observer's sentinel) *)
+    let empty okey items =
+      Buf.add_last o.items_ (Group { m = [| 1.; 0.; 0.; 1.; 0.; 0. |]; items; gx = k.kx; gy = k.ky; gw = 0; gh = 0;
+                                     clip = None; round = None; sticky = Some k; mask = None });
+      Buf.add_last o.okeys_ okey; Buf.add_last o.zkeys_ o.zkey in
+    if m.mi >= n then empty (o.oprefix @ [ o.oseq ]) [||]
+    else begin
       let subs = Array.init (n - m.mi) (fun i -> (Buf.get o.zkeys_ (m.mi + i), Buf.get o.okeys_ (m.mi + i), Buf.get o.items_ (m.mi + i))) in
     let okey0 = Array.fold_left (fun k (_, ok, _) -> if compare_okeys ok k < 0 then ok else k) (Buf.get o.okeys_ m.mi) subs in
       Array.stable_sort (fun (a, oa, _) (b, ob, _) -> let c = zcompare a b in if c <> 0 then c else compare_okeys oa ob) subs;
@@ -1166,7 +1183,7 @@ let sticky_group o m (k : sticky) =
         Buf.add_last o.items_ (Group { m = [| 1.; 0.; 0.; 1.; 0.; 0. |]; items; gx = x0; gy = y0; gw = x1 - x0; gh = y1 - y0;
                                             clip = None; round = None; sticky = Some k; mask = None });
         Buf.add_last o.okeys_ okey0; Buf.add_last o.zkeys_ o.zkey
-      end
+      end else empty okey0 items
     end;
     for i = m.mh to Buf.length o.hits_ - 1 do
       let h = Buf.get o.hits_ i in if h.hstick = 0 then Buf.set o.hits_ i { h with hstick = k.kid }
@@ -1761,7 +1778,19 @@ let atomic o (n : Dom.node) (st : Style.t) ~cw : atom_kind option =
       | None, None, None -> (300, 150) in
     if w <= 0 || h <= 0 || not st.visible then None
     else Some (Box { ins = no_ins; w; h; label = ""; frame = false; ctl = None; nested = None;
-                     img = (if o.dry > 0 then Some "" else Some (Svg.data_url o.styles ~w ~h n)) })
+                     img = (if o.dry > 0 then Some "" else
+                              (* (the one it was, if nothing in it changed: a chart's is some
+                                 megabytes, made anew at each layout of its page) *)
+                              match Hashtbl.find_opt o.svgs n.id with
+                              | Some k when k.s_clean && k.sw = w && k.sh = h -> Some k.s_url
+                              | was ->
+                                let u = Svg.data_url o.styles ~w ~h n in
+                                (match was with
+                                 | Some k when k.s_url = u -> k.s_clean <- true; k.sw <- w; k.sh <- h; Some k.s_url
+                                 | _ ->
+                                   Option.iter (fun k -> Hashtbl.replace o.svg_was u k.s_url) was;
+                                   Hashtbl.replace o.svgs n.id { sw = w; sh = h; s_url = u; s_clean = true };
+                                   Some u)) })
   | _ -> None
 
 (* a picture laid out as a block (a flex or grid item, display: block):
@@ -5046,6 +5075,8 @@ and table_ o (n : Dom.node) (st : Style.t) ~x ~y ~cw ~depth =
 type cache = {
   c_measures : (int * int * int, int * int * int * int * bool) Hashtbl.t;
   c_intrinsics : (int, int * int) Hashtbl.t;
+  c_svgs : (int, svg_kept) Hashtbl.t;                 (* its inline svgs' pictures *)
+  c_svg_was : (string, string) Hashtbl.t;             (* ... each one's element's before it: shown till it is decoded *)
   mutable c_styles : Style.styles option;
   mutable c_size : int * int;
   c_pics : (string, (int * int) option) Hashtbl.t;    (* the pictures' sizes they were measured with *)
@@ -5073,13 +5104,13 @@ let shape (n : Dom.node) =
   | Dom.Text { data } -> String.length data
   | _ -> Hashtbl.hash (List.map (fun (k : Dom.node) -> k.id) (Nodes.flat_children n))
 
-let new_cache () = { c_measures = Hashtbl.create 1024; c_intrinsics = Hashtbl.create 1024; c_styles = None; c_size = (0, 0);
+let new_cache () = { c_measures = Hashtbl.create 1024; c_intrinsics = Hashtbl.create 1024; c_svgs = Hashtbl.create 16; c_svg_was = Hashtbl.create 4; c_styles = None; c_size = (0, 0);
                      c_pics = Hashtbl.create 64; c_boxes = Hashtbl.create 1; c_dirty = None;
                      c_shapes = Hashtbl.create 1024; c_font_keys = Hashtbl.create 1024; c_mutations = -1; c_font_gen = -1;
                      c_nodes = Hashtbl.create 1024; c_nodes_at = -1; c_imgs = []; c_uses = [] }
 
 let reset_cache c =
-  Hashtbl.reset c.c_measures; Hashtbl.reset c.c_intrinsics; Hashtbl.reset c.c_pics; c.c_styles <- None;
+  Hashtbl.reset c.c_measures; Hashtbl.reset c.c_intrinsics; Hashtbl.iter (fun _ k -> k.s_clean <- false) c.c_svgs; Hashtbl.reset c.c_pics; c.c_styles <- None;
   c.c_boxes <- Hashtbl.create 1; c.c_dirty <- None; Hashtbl.reset c.c_shapes; Hashtbl.reset c.c_font_keys;
   c.c_mutations <- -1; c.c_font_gen <- -1;
   Hashtbl.reset c.c_nodes; c.c_nodes_at <- -1; c.c_imgs <- []; c.c_uses <- []
@@ -5225,6 +5256,7 @@ let prepare_cache c ~image ~width ~height (styles : Style.styles) (doc : Dom.nod
     uses_pass dirty;
     Hashtbl.filter_map_inplace (fun (id, _, _) v -> if Hashtbl.mem dirty id then None else Some v) c.c_measures;
     Hashtbl.filter_map_inplace (fun id v -> if Hashtbl.mem dirty id then None else Some v) c.c_intrinsics;
+    Hashtbl.iter (fun id k -> if Hashtbl.mem dirty id then k.s_clean <- false) c.c_svgs;
     c.c_dirty <- Some dirty
   | Some prev, Some changed when c.c_size = (width, height) ->
     let dirty = Hashtbl.create 64 in
@@ -5282,6 +5314,7 @@ let prepare_cache c ~image ~width ~height (styles : Style.styles) (doc : Dom.nod
     uses_pass dirty;
     Hashtbl.filter_map_inplace (fun (id, _, _) v -> if Hashtbl.mem dirty id then None else Some v) c.c_measures;
     Hashtbl.filter_map_inplace (fun id v -> if Hashtbl.mem dirty id then None else Some v) c.c_intrinsics;
+    Hashtbl.iter (fun id k -> if Hashtbl.mem dirty id then k.s_clean <- false) c.c_svgs;
     c.c_dirty <- Some dirty
   | _ ->
     if prof_on then dirty_note (match c.c_styles, changed with
@@ -5326,7 +5359,7 @@ let dump ?(deep = false) p =
         (* a data: URL (an inline svg's): its type and length *)
         let src = if String.starts_with ~prefix:"data:" src then
             Printf.sprintf "%s (%d bytes)" (List.hd (String.split_on_char ';' (List.hd (String.split_on_char ',' src))))
-              (String.length src)
+              (String.length src - if String.starts_with ~prefix:Svg.inline_prefix src then String.length ";inline" else 0)
           else src in
         Printf.bprintf b "image %d,%d %dx%d %s%s\n" x y w h src (op_note op)
       | Control { x; y; w; h; node; paint; _ } ->
@@ -5381,18 +5414,18 @@ let rec layout ?(image = fun _ -> None) ?natural ?cache ?changed ?(scroll_of = f
       let seen = Hashtbl.create 64 in
       fun u -> match Hashtbl.find_opt seen u with Some v -> v | None -> let v = image u in Hashtbl.replace seen u v; v
     end else image in
-  let measures, intrinsics, replay, dirty = match cache with
+  let measures, intrinsics, svgs, svg_was, replay, dirty = match cache with
     | Some c ->
       prepare_cache c ~image ~width ~height styles doc changed;
       c.c_styles <- Some styles; c.c_size <- (width, height);
-      (c.c_measures, c.c_intrinsics, (if replaying then c.c_boxes else Hashtbl.create 1), c.c_dirty)
-    | None -> (Hashtbl.create 1024, Hashtbl.create 1024, Hashtbl.create 1, None) in
+      (c.c_measures, c.c_intrinsics, c.c_svgs, c.c_svg_was, (if replaying then c.c_boxes else Hashtbl.create 1), c.c_dirty)
+    | None -> (Hashtbl.create 1024, Hashtbl.create 1024, Hashtbl.create 16, Hashtbl.create 1, Hashtbl.create 1, None) in
   let o = { items_ = Buf.create (); links_ = Buf.create (); hits_ = Buf.create (); frags_ = Buf.create ();
             anchors_ = []; styles;
             vw = width; vh = height; dry = 0; clamp = None; firstbl = -1; lastbl = -1; item_bl = false; clip = None; cbh = Some height; op = 255; measures;
             intrinsics; abs = [ ref [] ]; image;
             natural = (match natural with Some f -> f | None -> fun u -> Option.map natural_of_size (image u)); unsized_ = []; grids_ = []; grid_names = ([], 0, [], 0); caller = None;
-            replay; dirty; recorded_ = Hashtbl.create (if cache = None then 1 else 256); sealed_i = []; sealed_h = []; sealed_f = []; scroll_of; scrollers_ = [];
+            svgs; svg_was; replay; dirty; recorded_ = Hashtbl.create (if cache = None then 1 else 256); sealed_i = []; sealed_h = []; sealed_f = []; scroll_of; scrollers_ = [];
             zkey = []; zctx = []; zkeys_ = Buf.create (); oprefix = []; oseq = 0; absn = 0; okeys_ = Buf.create (); item_keys = Hashtbl.create 64 } in
   ph "prepare";
   let root = Dom.find (fun n -> Dom.is_html n "html") doc in

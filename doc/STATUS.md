@@ -15,7 +15,7 @@ found along the way, bug by bug, is in `doc/JOURNAL.md` (shared with
 ports, SMP, the Raspberry Pis) and `doc/JOURNAL-apps.md` (the
 applications, from `main`).
 
-Last updated: 2026-12-08
+Last updated: 2026-12-09
 
 ---
 
@@ -4480,3 +4480,19 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   minutes without input a labyrinth, the Minotaur and Ariadne's thread;
   after 20 the screen off; `screensaver X Y`, `off`. display/1 has
   `wait_idle` and `screen_off`.
+- **2026-12-09** — doc/decisions/remote-display.md brought up to date:
+  its three roads are all built (the browser, mynos-c9g3.4; remote
+  windows, mynos-c9g3.5 by mynos-3vfk.3), and its "Not yet" says what
+  remote windows still lack (the pointer's shape, the clipboard, the
+  sound, speed, a window on two displays with two people's input).
+- **2026-12-09** — MyNOS 2.0.1 (tag on the branch `v2.0.x`): 2.0.0 and two
+  fixes `next` has already: the kernel's messages from above 4 GB
+  (mynos-85zk.13), a closed page's contexts freed (mynos-lqqb). jsd-v8's
+  package needs it.
+- **2026-12-09** — Files and the clipboard (mynos-0bvw): the clipboard
+  holds files and pictures too, and the last 20 things copied (the menu's
+  Clipboard, `screenshot -c`); Files copies, moves and deletes folders and
+  several files at once, between windows, shows PNG and JPEG, opens each
+  kind with its program, sorts, searches, has a right-click menu. /tmp has
+  folders. fatfs no longer lets a folder be moved inside itself (it was
+  lost).

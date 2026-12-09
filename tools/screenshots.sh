@@ -119,7 +119,7 @@ to 900 700; sleep 1
 shot tabs
 # Files (10-6): /disk, a program chosen
 click 240 332; sleep 3
-click 420 335; sleep 2
+click 420 357; sleep 2
 to 900 720; sleep 1
 shot files
 # Services (10-5): fatfs's list, called with /

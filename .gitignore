@@ -144,6 +144,7 @@ tests/zeta/_*/
 tests/smp/heap
 tests/smp/clock
 tests/smp/argrace
+tests/smp/ipchigh
 tests/smp/argchild
 tests/smp/argchild.h
 services/vc/vchiqd

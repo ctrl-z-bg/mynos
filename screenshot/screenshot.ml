@@ -3,6 +3,7 @@
    mynos-c9g3.2). While it reads, the top bar says SHARED.
 
      screenshot [-d SECONDS] [FILE]       (FILE: /tmp/screen.png)
+     screenshot [-d SECONDS] -c           on the clipboard, to paste (in Files: a file)
 
    The PNG is compressed by the picture service, imaged (Images.encode,
    mynos-hhmr.3); without it, this file's own PNG, not compressed (its
@@ -81,12 +82,13 @@ let png w h pixels =
   Buffer.contents out
 
 let () =
-  let file = ref "/tmp/screen.png" and delay = ref 0. in
+  let file = ref "/tmp/screen.png" and delay = ref 0. and clip = ref false in
   let rec opts = function
     | "-d" :: s :: rest -> delay := float_of_string s; opts rest
+    | "-c" :: rest -> clip := true; opts rest
     | [ f ] when f <> "" && f.[0] <> '-' -> file := f
     | [] -> ()
-    | _ -> prerr_endline "usage: screenshot [-d SECONDS] [FILE]"; exit 2 in
+    | _ -> prerr_endline "usage: screenshot [-d SECONDS] [-c | FILE]"; exit 2 in
   opts (List.tl (Array.to_list Sys.argv));
   if !delay > 0. then Mynos.sleep !delay;
   match Display.screen_open () with
@@ -107,5 +109,11 @@ let () =
       Images.encode `Png { Gfx.image_width = c.width; image_height = c.height;
                            bgra = Bytes.unsafe_to_string px } in
     let data = try encoded () with Mynos.Error _ | Ipc.Remote_error _ -> png c.width c.height pixels in
+    if !clip then
+      match Clipboard.call (Clipboard.Set_item (Clipboard.Picture data)) with
+      | () -> Printf.printf "on the clipboard: %dx%d\n" c.width c.height; exit 0
+      | exception Ipc.Remote_error (_, m) -> prerr_endline ("screenshot: " ^ m); exit 1
+      | exception Mynos.Error _ -> prerr_endline "screenshot: no clipboard service"; exit 1
+    else
     Out_channel.with_open_bin !file (fun oc -> output_string oc data);
     Printf.printf "%s: %dx%d\n" !file c.width c.height

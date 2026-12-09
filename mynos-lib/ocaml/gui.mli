@@ -83,9 +83,11 @@ val scroll : ?colour:int -> ui -> int -> int -> int -> int -> int -> (int -> int
 
 val scroll_to_end : ui -> int -> unit
 
-val scroll_to : ui -> int -> int -> unit
+val scroll_to : ?content:int -> ui -> int -> int -> unit
 (** [scroll_to ui id offset]: the box [id] scrolled so that its content's
-    pixel [offset] is at its top, at the next frame (a line found). *)
+    pixel [offset] is at its top, at the next frame (a line found).
+    [content]: the height of what it will show, if other than the last it
+    drew, which limits the place else. *)
 (** The box [id], scrolled to its end at the next frame (a log, a
     conversation). *)
 
@@ -150,6 +152,27 @@ val file_picker : ui -> int -> picked option
 (** Draw the picker [id] if it is open: [Some] once it is answered (it is
     closed then). *)
 
+(** {1 The right button, Shift and Ctrl, a menu} *)
+
+val right_clicked : ui -> int -> int -> int -> int -> bool
+(** The right button was pressed in this frame, in the rectangle. *)
+
+val modifiers : ui -> bool * bool
+(** Shift and Ctrl, held now (with a click: to choose several). Call it at
+    every frame. *)
+
+val open_menu : ui -> int -> string list -> unit
+(** [open_menu ui id labels]: a menu at the pointer; ["-"]: a line between
+    two groups. While it is open, the window's other widgets get no pointer
+    and no keys. *)
+
+val menu : ui -> int -> int option
+(** Draw the menu [id] if it is open, last, over the rest: [Some i] in the
+    frame where its [i]-th label was chosen. A click elsewhere or Escape
+    closes it. *)
+
+val menu_open : int -> bool
+
 exception Quit
 
 val run : ?title:string -> ?tick:float -> ?resizable:int * int -> ?unsaved:(unit -> bool) ->
@@ -166,14 +189,24 @@ val run : ?title:string -> ?tick:float -> ?resizable:int * int -> ?unsaved:(unit
 val present_lock : Mutex.t
 val present_hook : (Display.window -> unit) ref
 (** With [run ~back:true] a frame is drawn in a buffer of its own, then
-    copied to the window's pixels (displayd's) under [present_lock], and
-    [!present_hook] called, the lock still held. Another domain may draw
+    copied to the window's pixels (displayd's), the rows that changed, under
+    [present_lock], and [!present_hook] called, the lock still held. Another domain may draw
     in the window's pixels between frames, under the lock, and tell
     displayd itself ({!Display.damage}): Ariadne's videos. *)
+
+val present_whole : unit -> unit
+(** This frame's pixels all copied, not the changed rows alone: what
+    another domain drew over the window's is to go. *)
 
 val set_tick : float option -> unit
 (** [Some t]: {!run}'s frames every [t] seconds from now on (a video
     playing); [None]: its own tick again. *)
+
+val next_event : (timeout:float -> Display.window -> Display.event) ref
+(** How {!run} waits for the window's next event: {!Display.next_event}. A
+    program may put its own in its place, one that its other threads cut
+    short, answering [Display.Tick]: a frame when they have something to
+    show, not at the next tick (Ariadne's pages). *)
 
 val width : ui -> int
 val height : ui -> int

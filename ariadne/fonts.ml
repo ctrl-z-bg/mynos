@@ -355,6 +355,17 @@ let pick faces ~weight ~italic =
 
 let web_fonts : (string, font) Hashtbl.t = Hashtbl.create 16
 
+(* a web font's name in its key: its URL; a long one's (a data: URL: the
+   font itself, some 100 KB), a number. The key is in those of the caches,
+   each word's width, each element's font: with the URL, a copy of the font
+   in each (npr.org's charts: 117 MB a layout, and the widths' kept) *)
+let long_names : (string, string) Hashtbl.t = Hashtbl.create 4
+let name_of_url url =
+  if String.length url <= 256 then url
+  else match Hashtbl.find_opt long_names url with
+    | Some n -> n
+    | None -> let n = Printf.sprintf "#%d" (Hashtbl.length long_names + 1) in Hashtbl.replace long_names url n; n
+
 let font_of_face key t size =
   let s v = float v *. float size /. float t.Ttf.upem in
   { ttf = Some t; key; size; ascent = int_of_float (Float.ceil (s t.ascent)); descent = int_of_float (Float.ceil (s (- t.descent)));
@@ -419,7 +430,7 @@ and font_for_named (st : Style.t) declared =
                 | Some (url, _) ->
                   match Hashtbl.find_opt web url with
                   | Some (Some t) ->
-                    let key = Printf.sprintf "web:%s %d" url size in
+                    let key = Printf.sprintf "web:%s %d" (name_of_url url) size in
                     (match Hashtbl.find_opt web_fonts key with
                      | Some f -> Some f
                      | None -> let f = font_of_face key t size in Hashtbl.replace web_fonts key f; Some f)

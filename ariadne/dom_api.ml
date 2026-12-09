@@ -72,6 +72,8 @@ type t = {
   mutable parsed_iframes : Dom.node list;          (* iframes the parser inserted since its last script, latest first *)
   cookies : (unit -> string) * (string -> unit);   (* document.cookie: read, set (the Loader's jar) *)
   fetch : string list -> string list;              (* a request: the browser's (fetch, XMLHttpRequest) *)
+  mutable layout_stamp : unit -> string;               (* another when the boxes or the scroll may be (Scripts') *)
+  mutable fetched : int -> unit;                       (* a request's answer is in (Scripts': its poll at once) *)
   fetches : (int, string list option ref) Hashtbl.t;   (* requests started: their answers when in *)
   mutable spawn : (unit -> unit) -> unit;              (* work in a thread of its own (Scripts'); here, at once *)
   mutable gone : bool;                                 (* its page closed (left): a call waiting gives up *)
@@ -163,6 +165,12 @@ let set_doc_csp (doc : Dom.node) l =
    parent's) is that document's to restyle and lay out again *)
 let owners : (int, t) Hashtbl.t = Hashtbl.create 8
 let owners_lock = Mutex.create ()
+(* a closed page's: its entry gone, which kept its session, its layout, its
+   document for good (mynos-mjac) *)
+let disown t =
+  Mutex.protect owners_lock (fun () ->
+      Hashtbl.filter_map_inplace (fun _ o -> if o == t then None else Some o) owners)
+
 let owner_of t (n : Dom.node) =
   let rec root (n : Dom.node) = match n.parent, n.host with
     | Some p, _ -> root p
@@ -207,7 +215,7 @@ let sandbox_union a b = a @ List.filter (fun f -> not (List.mem f a)) b
 
 let create ?(cookies = ((fun () -> ""), ignore)) ?(fetch = fun _ -> failwith "NetworkError: no network here")
     ?(prefetch = ignore) ?(ready = fun _ -> true) ?(clock = fun () -> 0.) doc =
-  let t = { doc; cookies; fetch; fetches = Hashtbl.create 4; spawn = (fun f -> f ()); gone = false; sleep = ignore; prefetch; prefetch_module = ignore; caret = None; caret_range = None; sel_segments = []; clipboard_read = (fun () -> ""); clipboard_write = ignore; ready; nodes = Hashtbl.create 256; runtime_nodes = Hashtbl.create 256; downloads_asked = []; changed = false; image_state = (fun _ -> [ "1"; "0"; "0" ]); image_pixels = (fun _ -> []); decode_picture = (fun _ -> []); canvases = Hashtbl.create 2; set_scroll = (fun _ _ _ -> ()); images_watched = Hashtbl.create 4; images_restart = Hashtbl.create 4; geometry = no_geometry; version = 0; qcache = Hashtbl.create 64; qstamp = (-1, -1); parsed = 0; parsed_iframes = []; loading_restyled = false;
+  let t = { doc; cookies; fetch; layout_stamp = (fun () -> ""); fetched = ignore; fetches = Hashtbl.create 4; spawn = (fun f -> f ()); gone = false; sleep = ignore; prefetch; prefetch_module = ignore; caret = None; caret_range = None; sel_segments = []; clipboard_read = (fun () -> ""); clipboard_write = ignore; ready; nodes = Hashtbl.create 256; runtime_nodes = Hashtbl.create 256; downloads_asked = []; changed = false; image_state = (fun _ -> [ "1"; "0"; "0" ]); image_pixels = (fun _ -> []); decode_picture = (fun _ -> []); canvases = Hashtbl.create 2; set_scroll = (fun _ _ _ -> ()); images_watched = Hashtbl.create 4; images_restart = Hashtbl.create 4; geometry = no_geometry; version = 0; qcache = Hashtbl.create 64; qstamp = (-1, -1); parsed = 0; parsed_iframes = []; loading_restyled = false;
             navigation = None; target_navs = []; outbox = []; opened = []; activation = neg_infinity; sandbox = []; clock;
             start_worker = (fun _ _ -> failwith "no workers here"); end_worker = ignore; claim_port = ignore;
             ever_active = false; storage = (fun _ -> []); session_storage = (fun _ -> []); submit_request = None;
@@ -534,6 +542,19 @@ let query_deep root (m : Dom.node -> bool) =
    it, the matches (mynos-9d65: YouTube's selector lists took 20-46 ms) *)
 let debug_queries = Sys.getenv_opt "ARIADNE_DEBUG" <> None
 let style_diffs_told = ref 0
+
+(* the nodes with a wheel listener that may stop the scroll (one not
+   passive; true: their document's window), the prelude's wheelTold; and
+   whether a wheel's event at [n] may be stopped: one on its path, an
+   onwheel attribute. Asked by the window without the tree *)
+let wheel_stops : (int * bool, unit) Hashtbl.t = Hashtbl.create 8
+let wheel_lock = Mutex.create ()
+let wheel_may_stop (n : Dom.node) =
+  let rec up (n : Dom.node) =
+    Mutex.protect wheel_lock (fun () -> Hashtbl.mem wheel_stops (n.id, false) || Hashtbl.mem wheel_stops (n.id, true))
+    || (match n.kind with Dom.Element _ -> Dom.attr n "onwheel" <> None && not (Dom.is_html n "body" || Dom.is_html n "html") | _ -> false)
+    || (match n.parent, n.host with Some p, _ | None, Some p -> up p | None, None -> false) in
+  up n
 let slow_query_log : (string -> unit) ref = ref prerr_endline
 let describe_root (n : Dom.node) =
   let rec top (n : Dom.node) = match n.parent with Some p -> top p | None -> n in
@@ -781,6 +802,14 @@ let byte_of_utf16 s u =
    tree took 0.5 ms a call (mynos-3a9g.89) *)
 let ids_by_root : (int, (int * int) * int ref * (string, Dom.node) Hashtbl.t option ref) Hashtbl.t = Hashtbl.create 4
 let ids_lock = Mutex.create ()
+(* a closed page's: its media's, its wheel listeners', its documents' ids
+   (Nodes.forget) *)
+let () = Nodes.forget_also := (fun mine ->
+    let drop t = Hashtbl.filter_map_inplace (fun id v -> if mine id then None else Some v) t in
+    Mutex.protect canvas_lock (fun () -> drop videos; drop media_shown; drop video_cues);
+    Mutex.protect wheel_lock (fun () ->
+        Hashtbl.filter_map_inplace (fun (id, _) v -> if mine id then None else Some v) wheel_stops);
+    Mutex.protect ids_lock (fun () -> drop ids_by_root)) :: !Nodes.forget_also
 let by_id (root : Dom.node) id =
   let stamp = (Atomic.get Dom.mutations, Atomic.get Dom.id_changes) in
   let search () = Dom.find (fun n -> n != root && (match n.kind with Dom.Element _ -> true | _ -> false) && Dom.attr n "id" = Some id) root in
@@ -1258,6 +1287,11 @@ let rec call_ t op (args : string list) : string list =
        Mutex.protect canvas_lock (fun () -> Hashtbl.replace videos e.Dom.id { v_res = id; v_w = 0; v_h = 0 }; incr media_gen)
      | _ -> ());
     r
+  (* a node's, or its window's, wheel listeners may stop the scroll *)
+  | "wheelStops", [ n; on; may ] ->
+    let k = ((node t n).Dom.id, on = "window") in
+    Mutex.protect wheel_lock (fun () -> if may = "1" then Hashtbl.replace wheel_stops k () else Hashtbl.remove wheel_stops k);
+    []
   (* its video's own size: the layout's *)
   | "mediaVideo", [ n; w; h ] ->
     let e = node t n in
@@ -1808,7 +1842,8 @@ let rec call_ t op (args : string list) : string list =
     Hashtbl.replace t.fetches id cell;
     t.spawn (fun () ->
         let r = try t.fetch args with Failure m -> [ "!"; m ] | e -> [ "!"; Printexc.to_string e ] in
-        cell := Some r);
+        cell := Some r;
+        t.fetched id);
     [ string_of_int id ]
   | "fetchPoll", [ id ] ->
     (match Hashtbl.find_opt t.fetches (int_of_string id) with
@@ -1838,6 +1873,7 @@ let rec call_ t op (args : string list) : string list =
     scroll_kind := (match kind with [ "passing" ] -> `Passing | [ "by" ] -> `By | _ -> `To);
     Fun.protect ~finally:(fun () -> scroll_kind := `To) (fun () ->
         t.set_scroll (node t n) (Option.value (int_of_string_opt x) ~default:0) (Option.value (int_of_string_opt y) ~default:0)); []
+  | "layoutStamp", [] -> [ t.layout_stamp () ]
   | "viewport", [] ->
     let sx, sy, w, h = t.geometry.viewport () in List.map string_of_int [ sx; sy; w; h ]
   | "screenInfo", [] -> let sw, sh, ow, oh = Atomic.get window_info in List.map string_of_int [ sw; sh; ow; oh ]
