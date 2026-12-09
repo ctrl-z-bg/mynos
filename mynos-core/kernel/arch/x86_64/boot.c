@@ -67,6 +67,24 @@ void x86_64_reserve_holes(void)
   printk(" pages not RAM below its end\n");
 }
 
+/* a device's memory a driver may map (mem.c's __OS_mapPhysical): with
+   a memory map, any page it does not give as RAM (a GPU's framebuffer
+   in the window below 4 GB; QEMU's ramfb, reserved RAM); without one,
+   as before: above the RAM's pages, below 4 GB or above every RAM's end */
+int x86_64_device_phys_ok(paddr_t phys, uint32_t npages)
+{
+  uint32_t i;
+  extern paddr_t mem_ram_top;
+  if (map_n) {
+    for (i = 0; i < npages; i++)
+      if (is_ram(phys + ((paddr_t)i << 12))) return 0;
+    return 1;
+  }
+  if ((phys >> 12) < __total_phy_pages) return 0;
+  if ((phys >> 12) + npages > 0x100000 && ((phys >> 12) < 0x100000 || phys < mem_ram_top)) return 0;
+  return 1;
+}
+
 static multiboot_info_t * from_multiboot2(uint32_t addr)
 {
   uint8_t * p = (uint8_t *)(vaddr_t)addr;
@@ -147,6 +165,7 @@ static multiboot_info_t * from_multiboot2(uint32_t addr)
   if (ram_top > DIRECT_MAP_TOP) ram_top = DIRECT_MAP_TOP;
   if (ram_top) _asm_global_mem_size = (uint32_t)(ram_top >> 20);
   else _asm_global_mem_size = info.mem_upper / 1024 + 1;
+  x86_fb_text_init();                       /* the screen, before any message */
   return &info;
 }
 

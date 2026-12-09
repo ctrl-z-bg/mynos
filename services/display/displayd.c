@@ -285,8 +285,12 @@ static void vgpu_off(void)
    here, the picture drawn straight in it; given back at the end, the
    kernel's text console drawn again ---- */
 
-static int pifb = 0;                     /* the screen is a Pi's */
-#ifdef __aarch64__
+static int pifb = 0;                     /* the screen is a Pi's (or a PC's firmware's) */
+/* a PC's firmware's framebuffer (UEFI's GOP, Multiboot2's: mynos-gx3x.1;
+   arch/x86_64/fbcon.c), through the same call: its mode is the
+   firmware's, fixed (op 3 says it), the session at that size */
+static int pifb_fixed = 0;
+#if defined __aarch64__ || defined __x86_64__
 static unsigned long pifb_phys, pifb_bytes;
 static unsigned int * pifb_map;
 
@@ -312,6 +316,17 @@ static int pifb_mode(void)
 
 static void pifb_off(void) { mynos_piScreen(1, 0, 0, NULL); }
 
+/* the screen's own size, if it is fixed (a PC's firmware's): 0 */
+static int pifb_size(int * w, int * h)
+{
+  unsigned long out[3];
+  if (mynos_piScreen(3, 0, 0, out) != 0) return -1;
+  *w = (int)out[0];
+  *h = (int)out[1];
+  return 0;
+}
+
+#ifdef __aarch64__
 /* the firmware's "blank screen" (tag 0x40002): the HDMI output too, if
    config.txt says hdmi_blanking=1; refused, the picture is black */
 static void pifb_blank(int on)
@@ -320,10 +335,14 @@ static void pifb_blank(int on)
   mynos_piFirmware(b, sizeof b);
 }
 #else
+static void pifb_blank(int on) { (void)on; }     /* (the picture black) */
+#endif
+#else
 static int pifb_present(void) { return 0; }
 static int pifb_mode(void) { return -1; }
 static void pifb_off(void) { }
 static void pifb_blank(int on) { (void)on; }
+static int pifb_size(int * w, int * h) { (void)w; (void)h; return -1; }
 static unsigned int * pifb_map;
 #endif
 
@@ -1752,6 +1771,7 @@ static void start_session(int w, int h)
     pthread_mutex_lock(&lock);
   }
   if (active) return;
+  if (pifb_fixed) { w = W; h = H; }     /* the firmware's mode, whatever was asked */
   if (w != W || h != H || !back) {
     b = realloc(back, (size_t)w * h * 4);
     if (!b) return;
@@ -3252,11 +3272,18 @@ int main(void)
     lfb = 0;
     vram = 16UL << 20;          /* what dmaAlloc gives in one piece */
   } else if (pifb_present()) {
+    int fw, fh;
     pifb = 1;
     lfb = 0;
     vram = 64UL << 20;          /* (the firmware says no if it has less) */
+    if (pifb_size(&fw, &fh) == 0) {        /* a PC's: the firmware's mode */
+      pifb_fixed = 1;
+      W = fw; H = fh;
+      vram = (unsigned long)fw * fh * 4;
+      mynos_log("displayd: %dx%d, the firmware's framebuffer\n", W, H);
+    }
   } else {
-    mynos_log("displayd: no Bochs VGA (QEMU's standard VGA), no virtio GPU, no Pi's screen: no graphics\n");
+    mynos_log("displayd: no Bochs VGA (QEMU's standard VGA), no virtio GPU, no Pi's or firmware's screen: no graphics\n");
     return 0;                 /* by choice: init does not start it again */
   }
   back = malloc(W * H * 4);

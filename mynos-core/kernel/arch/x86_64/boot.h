@@ -20,4 +20,7 @@ extern const uint8_t * x86_boot_rsdp;
 /* init_memory's ARCH_RESERVE_HOLES */
 void x86_64_reserve_holes(void);
 
+/* the text console on the framebuffer, if there is one (fbcon.c) */
+void x86_fb_text_init(void);
+
 #endif

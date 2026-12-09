@@ -22,6 +22,14 @@
 /* the memory map's holes (boot.c: under UEFI, the RAM to its end) */
 void x86_64_reserve_holes(void);
 #define ARCH_RESERVE_HOLES() x86_64_reserve_holes()
+/* the text console: VGA's, or on the firmware's framebuffer under UEFI
+   (fbcon.c: the cells in RAM, drawn after each change) */
+#define ARCH_TEXT_ON_FB
+#define ARCH_TEXT_CELLS_MOVE
+/* the devices' memory a driver may map: not RAM by the memory map
+   (boot.c) */
+int x86_64_device_phys_ok(unsigned long phys, unsigned int npages);
+#define ARCH_DEVICE_PHYS_OK(P, N) x86_64_device_phys_ok((P), (N))
 
 /* ---- interrupts ---- */
 
