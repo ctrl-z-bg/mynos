@@ -5210,6 +5210,7 @@ type cache = {
   mutable c_imgs : Dom.node list;
   mutable c_uses : Dom.node list;   (* its SVG <use>s *)
   mutable c_added : int;            (* nodes the tree's changes added to c_nodes since the last walk of all *)
+  mutable c_lost_gen : int;         (* Dom.lost_gen then *)
 }
 
 (* a node's shape: what changes when nodes are inserted in it or removed
@@ -5223,13 +5224,13 @@ let shape (n : Dom.node) =
 let new_cache () = { c_measures = Hashtbl.create 1024; c_intrinsics = Hashtbl.create 1024; c_svgs = Hashtbl.create 16; c_svg_was = Hashtbl.create 4; c_styles = None; c_size = (0, 0);
                      c_pics = Hashtbl.create 64; c_boxes = Hashtbl.create 1; c_dirty = None;
                      c_shapes = Hashtbl.create 1024; c_font_keys = Hashtbl.create 1024; c_mutations = -1; c_font_gen = -1;
-                     c_nodes = Hashtbl.create 1024; c_nodes_at = -1; c_imgs = []; c_uses = []; c_added = 0 }
+                     c_nodes = Hashtbl.create 1024; c_nodes_at = -1; c_imgs = []; c_uses = []; c_added = 0; c_lost_gen = -1 }
 
 let reset_cache c =
   Hashtbl.reset c.c_measures; Hashtbl.reset c.c_intrinsics; Hashtbl.iter (fun _ k -> k.s_clean <- false) c.c_svgs; Hashtbl.reset c.c_pics; c.c_styles <- None;
   c.c_boxes <- Hashtbl.create 1; c.c_dirty <- None; Hashtbl.reset c.c_shapes; Hashtbl.reset c.c_font_keys;
   c.c_mutations <- -1; c.c_font_gen <- -1;
-  Hashtbl.reset c.c_nodes; c.c_nodes_at <- -1; c.c_imgs <- []; c.c_uses <- []; c.c_added <- 0
+  Hashtbl.reset c.c_nodes; c.c_nodes_at <- -1; c.c_imgs <- []; c.c_uses <- []; c.c_added <- 0; c.c_lost_gen <- -1
 
 (* the last layout's kept measurements: [changed], the nodes the scripts
    changed (None: anything may have) *)
@@ -5258,6 +5259,12 @@ let prepare_cache ?(tracked = false) c ~image ~width ~height (styles : Style.sty
      nodes' shapes not looked at, nor the fonts of elements whose style is
      the same. Walking them took two thirds of this, on every layout) *)
   let mutations = Atomic.get Dom.mutations and font_gen = Fonts.locked (fun () -> !Fonts.web_gen) in
+  (* (the parents in this document that lost a child since: taken now,
+     whatever the way the dirty nodes are found below) *)
+  let lost_gen = Atomic.get Dom.lost_gen in
+  let lost =
+    let rec root (n : Dom.node) = match n.parent with Some p -> root p | None -> (match n.host with Some h -> root h | None -> n) in
+    Dom.take_lost (fun p -> root p == doc) in
   let tree_same = c.c_mutations = mutations and fonts_same = c.c_font_gen = font_gen in
   (* (an img whose box its picture's size does not decide: both its width
      and height attributes, or a width and a height in absolute lengths or
@@ -5384,7 +5391,7 @@ let prepare_cache ?(tracked = false) c ~image ~width ~height (styles : Style.sty
      stay in it till then) *)
   | Some prev, Some changed_ids when tracked && not tree_same && c.c_size = (width, height) && fonts_same
                                 && c.c_nodes_at = c.c_mutations && Hashtbl.length Nodes.shadows = 0
-                                && c.c_added <= Hashtbl.length c.c_nodes / 4
+                                && c.c_added <= Hashtbl.length c.c_nodes / 4 && lost_gen = c.c_lost_gen
                                 && (styles == prev || (match styles.touched with Some (g, _) -> g = prev.gen | None -> false)) ->
     let dirty = Hashtbl.create 64 in
     let look (n : Dom.node) =
@@ -5410,6 +5417,7 @@ let prepare_cache ?(tracked = false) c ~image ~width ~height (styles : Style.sty
     (match styles.touched with Some (_, l) when styles != prev -> List.iter look l | _ -> ());
     Hashtbl.iter (fun id () -> match Hashtbl.find_opt c.c_nodes id with Some n -> look n | None -> ()) changed_ids;
     List.iter look !fresh;
+    List.iter (fun (p : Dom.node) -> up dirty p; Hashtbl.replace c.c_shapes p.id (shape p)) lost;
     List.iter look c.c_imgs;
     uses_pass dirty;
     Hashtbl.filter_map_inplace (fun (id, _, _) v -> if Hashtbl.mem dirty id then None else Some v) c.c_measures;
@@ -5487,7 +5495,7 @@ let prepare_cache ?(tracked = false) c ~image ~width ~height (styles : Style.sty
       List.iter walk (Nodes.flat_children n) in
     walk doc);
   (* (read before the walk: a change meanwhile is seen next time) *)
-  c.c_mutations <- mutations; c.c_font_gen <- font_gen;
+  c.c_mutations <- mutations; c.c_font_gen <- font_gen; c.c_lost_gen <- lost_gen;
   if !nodes_seen then c.c_nodes_at <- mutations
 
 (* an item's opacity in the dump, if it has one *)

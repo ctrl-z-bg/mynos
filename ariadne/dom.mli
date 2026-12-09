@@ -99,6 +99,11 @@ val sheet_changes : int Atomic.t
 val sheets_changed : unit -> unit
 (* whether a node is inside a <style> (its text a part of a sheet's) *)
 val in_style : node -> bool
+(* the parents that lost a child (a removal, a move) since their
+   document's layout last took them: those [take_lost] keeps, taken; its
+   table forgotten when it grew too large, [lost_gen] moved on then *)
+val lost_gen : int Atomic.t
+val take_lost : (node -> bool) -> node list
 
 (** An id attribute's changes (set, changed, removed): a count. *)
 val id_changes : int Atomic.t

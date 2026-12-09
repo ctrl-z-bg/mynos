@@ -145,12 +145,28 @@ let holds_sheet root =
   match root.kind with Element _ -> down root | _ -> false
 let sheet_touched n = if in_style n || holds_sheet n then sheets_changed ()
 
+(* the parents that lost a child since the layout of their document last
+   looked (a removal, a move: a move's old parent is in no change list;
+   Layout.prepare_cache); more than 4096: forgotten, [lost_gen] moved on *)
+let lost_lock = Mutex.create ()
+let lost : (int, node) Hashtbl.t = Hashtbl.create 64
+let lost_gen = Atomic.make 0
+let note_lost p = Mutex.protect lost_lock (fun () ->
+    if Hashtbl.length lost >= 4096 then (Hashtbl.reset lost; Atomic.incr lost_gen);
+    Hashtbl.replace lost p.id p)
+let take_lost keep =
+  Mutex.protect lost_lock (fun () ->
+      let l = Hashtbl.fold (fun _ p acc -> if keep p then p :: acc else acc) lost [] in
+      List.iter (fun (p : node) -> Hashtbl.remove lost p.id) l;
+      l)
+
 let remove n =
   (match n.parent with
    | None -> ()
    | Some p ->
      !on_remove n;
      sheet_touched n;
+     (match p.kind with Fragment -> () | _ -> note_lost p);
      (match n.prev with Some s -> s.next <- n.next | None -> p.first_child <- n.next);
      (match n.next with Some s -> s.prev <- n.prev | None -> p.last_child <- n.prev);
      mutated ());
