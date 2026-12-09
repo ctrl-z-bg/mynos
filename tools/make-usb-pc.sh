@@ -46,6 +46,9 @@ cat > "$w/grub.cfg" <<CFG
 set timeout=3
 set default=0
 insmod all_video
+# the firmware's own mode (the panel's, 32 bits), not one GRUB would pick
+# (QEMU's standard VGA: 24 bits, which the console does not draw)
+set gfxpayload=keep
 menuentry "MyNOS $version (x86-64)" {
     multiboot2 /boot/mynos/kernel.elf
     module2 /boot/mynos/ocamlrun ocamlrun

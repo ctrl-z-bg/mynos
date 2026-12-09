@@ -169,6 +169,7 @@ boot_pml4:	resb 4096
 boot_pdpt_low:	resb 4096
 boot_pd_low:	resb 4096
 boot_pdpt_high:	resb 4096
+global boot_pd_high
 boot_pd_high:	resb 4 * 4096
 align 16
 boot_stack:

@@ -47,14 +47,24 @@ static unsigned char cells[ROWS * COLUMNS * 2];
 extern const unsigned char font_psf[], font_psf_end[];
 static unsigned char glyphs[256][16];
 
-static volatile uint32_t * fb;          /* NULL: no screen */
-static uint32_t fb_w, fb_h, fb_pitch;   /* (the pitch in pixels) */
+static volatile uint8_t * fb;           /* NULL: no screen */
+static uint32_t fb_w, fb_h, fb_pitch;   /* (the pitch in bytes) */
+static uint32_t fb_bytes;               /* a pixel's: 4, or 3 (24 bits: OVMF's
+                                           mode for QEMU's standard VGA) */
+
+/* a pixel at p: 32 or 24 bits */
+static inline void put(volatile uint8_t * p, uint32_t v)
+{
+  if (fb_bytes == 4) *(volatile uint32_t *)p = v;
+  else { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); }
+}
 static uint32_t scale, left, top;       /* the text's size and place */
 static int text_on = 0;                 /* the console is drawn */
 static unsigned short shadow[ROWS * COLUMNS];
 static int shadow_ok = 0;
 static int cur_r = ROWS, cur_c = 0;     /* the cursor drawn */
 static uint32_t palette[16];
+static int fb_said;                     /* 1: not usable; 2: used (fb_say) */
 
 static const uint32_t vga_rgb[16] = {
   0x000000, 0x0000AA, 0x00AA00, 0x00AAAA, 0xAA0000, 0xAA00AA, 0xAA5500, 0xAAAAAA,
@@ -71,24 +81,24 @@ static uint32_t pixel(uint32_t rgb)
 
 static void fill(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t v)
 {
-  volatile uint32_t * p = fb + y * fb_pitch + x;
+  volatile uint8_t * p = fb + y * fb_pitch + x * fb_bytes;
   uint32_t i, j;
   for (j = 0; j < h; j++, p += fb_pitch)
-    for (i = 0; i < w; i++) p[i] = v;
+    for (i = 0; i < w; i++) put(p + i * fb_bytes, v);
 }
 
 static void draw_cell(int r, int c, unsigned short v)
 {
   const unsigned char * g = glyphs[v & 0xFF];
   uint32_t fg = palette[(v >> 8) & 15], bg = palette[(v >> 12) & 7];
-  volatile uint32_t * row = fb + (top + (uint32_t)r * 16 * scale) * fb_pitch +
-                            left + (uint32_t)c * 8 * scale;
+  volatile uint8_t * row = fb + (top + (uint32_t)r * 16 * scale) * fb_pitch +
+                           (left + (uint32_t)c * 8 * scale) * fb_bytes;
   uint32_t y, x, k;
   for (y = 0; y < 16; y++) {
     unsigned char bits = g[y];
     for (k = 0; k < scale; k++, row += fb_pitch)
       for (x = 0; x < 8 * scale; x++)
-        row[x] = (bits & (0x80 >> (x / scale))) ? fg : bg;
+        put(row + x * fb_bytes, (bits & (0x80 >> (x / scale))) ? fg : bg);
   }
 }
 
@@ -158,26 +168,58 @@ static void text_again(void)
 }
 
 /* at boot (boot.c), before the first message: the text on the
-   firmware's framebuffer, if Multiboot2 gave one we can draw (32 bits a
-   pixel, RGB, within the direct map) */
+   firmware's framebuffer, if Multiboot2 gave one we can draw (32 or 24
+   bits a pixel, RGB, within the direct map) */
 void x86_fb_text_init(void)
 {
   const struct x86_boot_fb * f = &x86_boot_fb;
   int i;
-  if (!f->addr || f->type != 1 || f->bpp != 32 || f->width < TEXT_W || f->height < TEXT_H ||
-      f->addr + (paddr_t)f->pitch * f->height > (4ULL << 30))
+  if (!f->addr) return;
+  if (f->type != 1 || (f->bpp != 32 && f->bpp != 24) || f->width < TEXT_W || f->height < TEXT_H ||
+      f->addr + (paddr_t)f->pitch * f->height > (4ULL << 30)) {
+    fb_said = 1;                            /* (said at the first message) */
     return;
+  }
   fb = PHYS_TO_VIRT(f->addr);
   fb_w = f->width;
   fb_h = f->height;
-  fb_pitch = f->pitch / 4;
+  fb_pitch = f->pitch;
+  fb_bytes = f->bpp / 8;
   scale = fb_w / TEXT_W < fb_h / TEXT_H ? fb_w / TEXT_W : fb_h / TEXT_H;
   left = (fb_w - TEXT_W * scale) / 2;
   top = (fb_h - TEXT_H * scale) / 2;
   for (i = 0; i < 16; i++) palette[i] = pixel(vga_rgb[i]);
+  /* the direct map's 2 MB pages over it write-combining (PWT: the PAT's
+     entry 1, gdt.c, from arch_init_kernel_space on), where they hold no
+     RAM (a GPU's window; not QEMU's ramfb, in RAM) */
+  {
+    extern uint64_t boot_pd_high[];
+    paddr_t a = f->addr & ~0x1FFFFFULL, end = f->addr + (paddr_t)f->pitch * f->height;
+    if (x86_64_device_phys_ok(a, (uint32_t)(((end + 0x1FFFFF) & ~0x1FFFFFULL) - a) >> 12))
+      for (; a < end; a += 0x200000) {
+        boot_pd_high[a >> 21] |= 8;
+        __asm__ volatile ("invlpg (%0)" : : "r"(PHYS_TO_VIRT(a)) : "memory");
+      }
+  }
   glyphs_init();
   video_base = (unsigned long)cells;
   text_again();
+  fb_said = 2;
+}
+
+/* the firmware's framebuffer, said in the log (main.c, after the
+   welcome: before, nothing is written): its size, place and format, and
+   whether the console is on it */
+void x86_fb_say(void)
+{
+  const struct x86_boot_fb * f = &x86_boot_fb;
+  if (!fb_said) return;
+  printk("Screen: the firmware's framebuffer, ");
+  print_uint(f->width); printk("x"); print_uint(f->height);
+  printk(", "); print_uint(f->bpp); printk(" bits, type "); print_uint(f->type);
+  printk(", pitch "); print_uint(f->pitch); printk(", at ");
+  print_uint_hex(f->addr);
+  printk(fb_said == 2 ? ": the console on it\n" : ": not usable here\n");
 }
 
 /* native call 104 (displayd, the io privilege): op 3, the screen's size
@@ -188,21 +230,21 @@ void x86_fb_text_init(void)
 long x86_fb_call(long op, long w, long h, unsigned long * out)
 {
   if (!(processTable[currProcess]->privileges & MYNOS_PRIV_IO)) return MYNOS_ERR_DENY;
-  if (op == 2) return fb ? 0 : MYNOS_ERR_INVALID;
+  if (op == 2) return fb && fb_bytes == 4 ? 0 : MYNOS_ERR_INVALID;   /* (displayd: 32 bits) */
   if (!fb) return MYNOS_ERR_INVALID;
   if (op == 3 || op == 0) {
     if (!__mem_userArea(out, 3 * sizeof *out)) return MYNOS_ERR_INVALID;
     if (op == 3) {
       out[0] = fb_w;
       out[1] = fb_h;
-      out[2] = fb_pitch * 4;
+      out[2] = fb_pitch;
       return 0;
     }
     if ((uint32_t)w != fb_w || (uint32_t)h != fb_h) return MYNOS_ERR_INVALID;
     text_on = 0;
     out[0] = x86_boot_fb.addr;
-    out[1] = (unsigned long)fb_pitch * 4 * fb_h;
-    out[2] = fb_pitch * 4;
+    out[1] = (unsigned long)fb_pitch * fb_h;
+    out[2] = fb_pitch;
     return 0;
   }
   if (op == 1) {

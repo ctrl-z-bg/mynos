@@ -64,6 +64,7 @@ void x86_64_reserve_holes(void)
       __number_of_free_physical_pages--;
       n++;
     }
+  x86_fb_say();
   printk("Memory map: ");
   print_uint(n);
   printk(" pages not RAM below its end\n");

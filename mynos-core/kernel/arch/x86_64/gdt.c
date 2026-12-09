@@ -121,5 +121,8 @@ void gdt_load_ap(uint32_t id)
    the same (ap_main), before any entry with PWT */
 void x86_pat_init(void)
 {
+  unsigned long cr3;
   wrmsr(0x277, 0x0007040600070106ULL);
+  /* the TLB again: its entries may keep the types of before */
+  __asm__ volatile ("movq %%cr3, %0; movq %0, %%cr3" : "=r"(cr3) : : "memory");
 }

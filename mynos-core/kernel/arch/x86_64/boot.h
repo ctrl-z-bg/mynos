@@ -22,5 +22,7 @@ void x86_64_reserve_holes(void);
 
 /* the text console on the framebuffer, if there is one (fbcon.c) */
 void x86_fb_text_init(void);
+/* the framebuffer said in the log (fbcon.c) */
+void x86_fb_say(void);
 
 #endif
