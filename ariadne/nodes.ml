@@ -114,6 +114,11 @@ let selectedness (n : Dom.node) =
    its scripts' focus steps left it (the window's clicks run them too) ---- *)
 let focused : (int, Dom.node) Hashtbl.t = Hashtbl.create 4
 
+(* the focus moved by the keyboard last (Tab), not by a pointer's press:
+   :focus-visible matches then whatever is focused (the HTML Standard leaves
+   it to the browser: browsers show the ring for the keyboard's focus) *)
+let focus_by_key = ref false
+
 let is_focused (n : Dom.node) =
   match Dom.node_document n with
   | Some d -> (match Hashtbl.find_opt focused d.id with Some f -> f == n | None -> false)
