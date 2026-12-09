@@ -37,6 +37,14 @@ let next_id = ref 0
    mynos-3a9g.83) *)
 let mutations = Atomic.make 0
 let mutated () = Atomic.incr mutations
+(* the changes that may change a document's style sheets (Style.sources):
+   a <style> or <link> inserted or removed (or a subtree holding one), a
+   <style>'s text, their attributes, a script's CSSOM edits. The sheets
+   were looked for again at each of the tree's changes: a whole walk of
+   the page and every <style>'s text at each key typed in Gmail, 18 ms of
+   a forced layout's 69 on a Pi (mynos-3a9g.89.10) *)
+let sheet_changes = Atomic.make 0
+let sheets_changed () = Atomic.incr sheet_changes
 (* an id attribute's changes (getElementById's index) *)
 let id_changes = Atomic.make 0
 
@@ -122,11 +130,27 @@ let set_owner_tree root d =
    Standard's removing steps that the layout's state needs (Nodes) *)
 let on_remove : (node -> unit) ref = ref (fun _ -> ())
 
+(* whether [n] is in a <style> (its text, a part of a sheet's), or is or
+   holds a <style> or a <link> *)
+let is_sheet_element n = match n.kind with Element e -> e.name = "style" || e.name = "link" | _ -> false
+let rec in_style n = match n.parent with
+  | Some ({ kind = Element { name = "style"; _ }; _ }) -> true
+  | Some p -> in_style p
+  | None -> false
+(* (tail calls only, as set_owner_tree) *)
+let holds_sheet root =
+  let rec down n = is_sheet_element n || (match n.first_child with Some c -> down c | None -> up n)
+  and up n =
+    n != root && (match n.next with Some s -> down s | None -> (match n.parent with Some p -> up p | None -> false)) in
+  match root.kind with Element _ -> down root | _ -> false
+let sheet_touched n = if in_style n || holds_sheet n then sheets_changed ()
+
 let remove n =
   (match n.parent with
    | None -> ()
    | Some p ->
      !on_remove n;
+     sheet_touched n;
      (match n.prev with Some s -> s.next <- n.next | None -> p.first_child <- n.next);
      (match n.next with Some s -> s.prev <- n.prev | None -> p.last_child <- n.prev);
      mutated ());
@@ -154,6 +178,7 @@ let insert_before parent child reference =
     (match r.prev with Some p -> p.next <- Some child | None -> parent.first_child <- Some child);
     r.prev <- Some child);
   mutated ();
+  sheet_touched child;
   !on_insert child
 
 let append parent child = insert_before parent child None
@@ -168,6 +193,7 @@ let set_attrs n a = match n.kind with
     let v l k = List.find_map (fun (x : attr) -> if x.name = k then Some x.value else None) l in
     if v e.attrs "slot" <> v a "slot" || v e.attrs "name" <> v a "name"
        || ((e.name = "link" || e.name = "style") && e.attrs != a) then mutated ();
+    if (e.name = "link" || e.name = "style") && e.attrs != a then sheets_changed ();
     if v e.attrs "id" <> v a "id" then Atomic.incr id_changes;
     if e.attrs != a then Atomic.incr attr_changes;
     e.attrs <- a; n.cls <- None

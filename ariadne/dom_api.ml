@@ -1653,11 +1653,11 @@ let rec call_ t op (args : string list) : string list =
     let id = (node t n).id in
     Mutex.protect Style.overrides_lock (fun () ->
         Hashtbl.remove Style.override_rules id; Hashtbl.replace Style.overrides id (was, now));
-    Dom.mutated (); changed (); []
+    Dom.sheets_changed (); Dom.mutated (); changed (); []
   | "clearSheetText", [ n ] ->
     let id = (node t n).id in
     Mutex.protect Style.overrides_lock (fun () -> Hashtbl.remove Style.overrides id; Hashtbl.remove Style.override_rules id);
-    Dom.mutated (); changed (); []
+    Dom.sheets_changed (); Dom.mutated (); changed (); []
   (* a sheet's top-level rules' texts (the CSSOM's: its text theirs, one a
      line), then their insertions and deletions ("i", index, text; "d",
      index): its new rules alone parsed (Style.scripted_rules). "0": not
@@ -1666,7 +1666,7 @@ let rec call_ t op (args : string list) : string list =
     let id = (node t n).id and a = Array.of_list rules in
     Mutex.protect Style.overrides_lock (fun () ->
         Hashtbl.replace Style.override_rules id a; Hashtbl.replace Style.overrides id (was, String.concat "\n" rules));
-    Dom.mutated (); changed (); []
+    Dom.sheets_changed (); Dom.mutated (); changed (); []
   | "sheetOps", n :: was :: ops ->
     let id = (node t n).id in
     let applied = Mutex.protect Style.overrides_lock (fun () ->
@@ -1699,7 +1699,7 @@ let rec call_ t op (args : string list) : string list =
              true
            | None -> false)
         | _ -> false) in
-    if applied then (Dom.mutated (); changed (); [ "1" ]) else [ "0" ]
+    if applied then (Dom.sheets_changed (); Dom.mutated (); changed (); [ "1" ]) else [ "0" ]
   (* a popover shown or hidden (the prelude's showPopover, hidePopover):
      the state :popover-open matches *)
   | "popoverOpen", [ n; v ] ->
@@ -1734,7 +1734,7 @@ let rec call_ t op (args : string list) : string list =
   | "testActivate", [] ->
     if test_driver then (t.activation <- t.clock (); t.ever_active <- true); []
   | "setAdopted", d :: texts ->
-    Mutex.protect Style.overrides_lock (fun () -> Hashtbl.replace Style.adopted (node t d).id texts); Dom.mutated (); changed (); []
+    Mutex.protect Style.overrides_lock (fun () -> Hashtbl.replace Style.adopted (node t d).id texts); Dom.sheets_changed (); Dom.mutated (); changed (); []
   | "sheetText", [ n ] -> (match t.sheet_text (node t n) with Some s -> [ s ] | None -> [])
   | "importText", [ u ] -> (match t.import_text u with Some s -> [ s ] | None -> [])
   (* an EventSource's connection (the HTML Standard's 9.2): its number;

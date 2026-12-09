@@ -807,6 +807,7 @@ let rec replace_data (n : Dom.node) offset count data =
 (* character data replaced: its record *)
 and set_data (n : Dom.node) data =
   Dom.mutated ();
+  if Dom.in_style n then Dom.sheets_changed ();
   match n.kind with
   | Text r -> queue_record ~old:r.data "characterData" n; r.data <- data
   | Comment r -> queue_record ~old:r.data "characterData" n; r.data <- data

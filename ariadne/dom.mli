@@ -92,6 +92,13 @@ val set_shadow : node -> node -> unit
     module. *)
 val mutations : int Atomic.t
 val mutated : unit -> unit
+(* the changes that may change a document's style sheets: a <style> or
+   <link> inserted or removed (or a subtree holding one), a <style>'s text,
+   their attributes, a script's CSSOM edits (Style.sources) *)
+val sheet_changes : int Atomic.t
+val sheets_changed : unit -> unit
+(* whether a node is inside a <style> (its text a part of a sheet's) *)
+val in_style : node -> bool
 
 (** An id attribute's changes (set, changed, removed): a count. *)
 val id_changes : int Atomic.t

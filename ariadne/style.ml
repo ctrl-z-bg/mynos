@@ -4043,12 +4043,13 @@ let source_of_style (n : Dom.node) =
   let over = Mutex.protect overrides_lock (fun () -> Hashtbl.find_opt overrides n.Dom.id) in
   Inline_sheet ((match over with Some (was, now) when was = t -> now | _ -> t), Dom.attr n "media")
 
-(* (by document: the tree's changes then, the sources; walking the whole
-   tree for them at each restyle took 1.3 ms of radio24's frames) *)
+(* (by document: the changes that may change its sheets then
+   (Dom.sheet_changes), the sources; walking the whole tree for them at
+   each restyle took 1.3 ms of radio24's frames) *)
 let sources_memo : (int, int * source list) Hashtbl.t = Hashtbl.create 4
 let sources_lock = Mutex.create ()
 let rec sources (doc : Dom.node) =
-  let stamp = Atomic.get Dom.mutations in
+  let stamp = Atomic.get Dom.sheet_changes in
   match Mutex.protect sources_lock (fun () -> Hashtbl.find_opt sources_memo doc.id) with
   | Some (st, r) when st = stamp -> r
   | _ ->
