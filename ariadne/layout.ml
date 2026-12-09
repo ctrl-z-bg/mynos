@@ -5265,7 +5265,7 @@ let prepare_cache ?(tracked = false) c ~image ~width ~height (styles : Style.sty
   let lost_gen = Atomic.get Dom.lost_gen in
   let lost = if c.c_mutations = mutations then [] else
     let rec root (n : Dom.node) = match n.parent with Some p -> root p | None -> (match n.host with Some h -> root h | None -> n) in
-    Dom.take_lost (fun p -> root p == doc) in
+    Dom.take_lost doc (fun p -> root p == doc) in
   let tree_same = c.c_mutations = mutations and fonts_same = c.c_font_gen = font_gen in
   (* (an img whose box its picture's size does not decide: both its width
      and height attributes, or a width and a height in absolute lengths or

@@ -1219,6 +1219,7 @@ let intersects r (n : Dom.node) =
    of its nodes' (a node kept there keeps its whole tree: mynos-mjac) *)
 let forget_also : ((int -> bool) -> unit) list ref = ref []
 let forget (doc : Dom.node) =
+  Dom.forget_lost doc;
   let ids = Hashtbl.create 1024 in
   let rec walk (n : Dom.node) =
     Hashtbl.replace ids n.id ();

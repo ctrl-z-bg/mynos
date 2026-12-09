@@ -148,19 +148,31 @@ let sheet_touched n = if in_style n || holds_sheet n then sheets_changed ()
 (* the parents that lost a child since the layout of their document last
    looked (a removal, a move: a move's old parent is in no change list;
    Layout.prepare_cache; one in a tree out of any document stays till it
-   is in one again, or forgotten); more than 1024: all forgotten,
-   [lost_gen] moved on *)
+   is in one again, or forgotten), by their node document (forget_lost: a
+   page closed, its nodes not kept); more than 1024 for a document: all
+   its own forgotten, [lost_gen] moved on *)
 let lost_lock = Mutex.create ()
-let lost : (int, node) Hashtbl.t = Hashtbl.create 64
+let lost : (int, (int, node) Hashtbl.t) Hashtbl.t = Hashtbl.create 8
 let lost_gen = Atomic.make 0
-let note_lost p = Mutex.protect lost_lock (fun () ->
-    if Hashtbl.length lost >= 1024 then (Hashtbl.reset lost; Atomic.incr lost_gen);
-    Hashtbl.replace lost p.id p)
-let take_lost keep =
+let note_lost p =
+  match node_document p with
+  | None -> ()
+  | Some d ->
+    Mutex.protect lost_lock (fun () ->
+        let t = match Hashtbl.find_opt lost d.id with
+          | Some t -> t
+          | None -> let t = Hashtbl.create 16 in Hashtbl.replace lost d.id t; t in
+        if Hashtbl.length t >= 1024 then (Hashtbl.reset t; Atomic.incr lost_gen);
+        Hashtbl.replace t p.id p)
+let take_lost doc keep =
   Mutex.protect lost_lock (fun () ->
-      let l = Hashtbl.fold (fun _ p acc -> if keep p then p :: acc else acc) lost [] in
-      List.iter (fun (p : node) -> Hashtbl.remove lost p.id) l;
-      l)
+      match Hashtbl.find_opt lost doc.id with
+      | None -> []
+      | Some t ->
+        let l = Hashtbl.fold (fun _ p acc -> if keep p then p :: acc else acc) t [] in
+        List.iter (fun (p : node) -> Hashtbl.remove t p.id) l;
+        l)
+let forget_lost doc = Mutex.protect lost_lock (fun () -> Hashtbl.remove lost doc.id)
 
 let remove n =
   (match n.parent with
