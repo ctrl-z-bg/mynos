@@ -1,0 +1,19 @@
+JOE 4.8 (Joe's Own Editor) for MyNOS: jmacs (Emacs's keys), jstar
+(WordStar's), jpico (pico's), joe; syntax highlighting for some 70
+languages (OCaml, C, sh, Python, Makefiles, ...), in the Terminal window.
+
+  ports/joe/build.sh [i386|x86_64|aarch64]
+
+builds it with MyNOS's own compilers (musl-gcc in the dev containers),
+linked with libmynos, into build/joe-ARCH/stage/disk/pkg/joe: bin/joe and
+its links, etc/joe (the rc files), share/joe (syntax, colours, charmaps).
+
+patches/mynos.patch, two things, neither MyNOS-specific in spirit:
+- main.c: stdin is a constant in musl: freopen, not stdin = fopen;
+- tty.c: without /dev/tty the terminal is stdin and stdout; typeahead
+  is checked with poll(0), not with a non-blocking read (MyNOS's console
+  has no O_NONBLOCK reads: without it JOE never drew).
+
+Run: /disk/pkg/joe/bin/jmacs FILE (Ctrl-X Ctrl-S saves, Ctrl-X Ctrl-C
+quits). Checked on x86_64 (2026-12-09): OCaml and C highlighted, a line
+typed and saved, another file opened.
