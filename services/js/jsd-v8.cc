@@ -25,8 +25,9 @@
  * the DOM's services; an isolate is touched by its own thread alone (but
  * for V8's calls made for other threads: TerminateExecution,
  * RequestInterrupt).
- * * V8 itself single-threaded (--single-threaded: no compiler or collector
- * threads; mynos-6sl9). A second thread, the watchdog, ends a run past
+ * * V8's own helper threads: one, its collector's marking alone (no
+ * compiler threads, no other collector's; mynos-6sl9, mynos-85zk.12). A
+ * thread, the watchdog, ends a run past
  * its deadline (TerminateExecution), where QuickJS polled an interrupt
  * handler. A page's private fields are V8's private symbols, as
  * QuickJS's (V8's internal factory: the public API cannot give one to
@@ -1796,29 +1797,45 @@ static void v8_start(void)
   static int started;
   if (started) return;
   started = 1;
-  /* V8 on one thread (mynos-6sl9: its helper threads cost more than they
-     give on MyNOS's processors for now) */
-  v8::V8::SetFlagsFromString("--single-threaded");
-  /* (measuring: more of V8's flags, one line, from /disk/jsd-v8.flags:
-     its tiers, its statistics) */
+  /* V8 with one helper thread, for marking alone: the collector marks the
+     heap beside the page's runs (a long run's allocations filled the heap
+     before marking was done, and the rest was marked in one pause: 100-250
+     ms on Bluesky; none of 50 ms with the helper, mynos-85zk.12). V8's
+     other helpers stay off (mynos-6sl9: they cost more than they give on
+     MyNOS's processors for now); (NB: --no-parallel-marking would turn
+     concurrent marking off too.) (measuring: more of V8's flags, one line,
+     from /disk/jsd-v8.flags: its tiers, its statistics; --single-threaded:
+     no helper at all, as before) */
+  char line[512] = "";
   {
     FILE * f = fopen("/disk/jsd-v8.flags", "r");
-    char line[512];
     if (f) {
-      if (fgets(line, sizeof line, f)) {
-        line[strcspn(line, "\n")] = 0;
-        v8::V8::SetFlagsFromString(line);
-        mynos_log("jsd: V8's flags from /disk/jsd-v8.flags: %s\n", line);
-      }
+      if (!fgets(line, sizeof line, f)) line[0] = 0;
+      line[strcspn(line, "\n")] = 0;
       fclose(f);
     }
+  }
+  bool marker = strstr(line, "--single-threaded") == NULL;
+  if (marker)
+    v8::V8::SetFlagsFromString("--no-concurrent-sparkplug --wasm-num-compilation-tasks=0 --no-wasm-async-compilation --no-wasm-tier-up "
+                               "--no-concurrent-recompilation --no-concurrent-builtin-generation --no-lazy-compile-dispatcher "
+                               "--no-parallel-compile-tasks-for-eager-toplevel --no-parallel-compile-tasks-for-lazy "
+                               "--no-maglev-deopt-data-on-background --no-maglev-build-code-on-background "
+                               "--no-concurrent-sweeping --no-parallel-compaction --no-parallel-pointer-update "
+                               "--no-parallel-weak-ref-clearing --no-parallel-scavenge --no-concurrent-array-buffer-sweeping "
+                               "--no-cppheap-concurrent-marking");
+  else
+    v8::V8::SetFlagsFromString("--single-threaded");
+  if (line[0]) {
+    v8::V8::SetFlagsFromString(line);
+    mynos_log("jsd: V8's flags from /disk/jsd-v8.flags: %s\n", line);
   }
   {
     UErrorCode e = U_ZERO_ERROR;
     udata_setCommonData(icusmdt78_dat, &e);
     if (U_FAILURE(e)) mynos_log("jsd: ICU's data refused: %s\n", u_errorName(e));
   }
-  platform = v8::platform::NewSingleThreadedDefaultPlatform();
+  platform = marker ? v8::platform::NewDefaultPlatform(1) : v8::platform::NewSingleThreadedDefaultPlatform();
   v8::V8::InitializePlatform(platform.get());
   v8::V8::Initialize();
 }
