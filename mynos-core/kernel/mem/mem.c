@@ -224,7 +224,7 @@ void * __OS_mapPhysical(paddr_t phys, uint32_t npages) {
   for (i = 0; i < npages; i++) {
     uint32_t page = start + i;
     pte_t * pte = arch_pte((vaddr_t)page << 12);
-    pte_set(pte, (phys + (i << 12)) | PF_USER | PF_READWRITE | PF_PRESENT | PF_SHARED |
+    pte_set(pte, (phys + ((paddr_t)i << 12)) | PF_USER | PF_READWRITE | PF_PRESENT | PF_SHARED |
             PF_DEVICE | PF_NX);
     INVALIDATE_THE_CACHE((vaddr_t)page << 12);
   }
@@ -248,7 +248,7 @@ void * __OS_mapDmaArea(void) {
     uint32_t page = start + i;
     pte_t * pte = arch_pte((vaddr_t)page << 12);
     pmem_set((__dma_area >> 12) + i);
-    pte_set(pte, (__dma_area + (i << 12)) | PF_USER | PF_READWRITE | PF_PRESENT | PF_SHARED |
+    pte_set(pte, (__dma_area + ((paddr_t)i << 12)) | PF_USER | PF_READWRITE | PF_PRESENT | PF_SHARED |
             PF_NX);
     INVALIDATE_THE_CACHE((vaddr_t)page << 12);
   }

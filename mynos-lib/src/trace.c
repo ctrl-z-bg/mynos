@@ -68,8 +68,13 @@ void * mynos_pagerRegion(int pid, unsigned int npages, unsigned int token, int w
   return page <= 0 ? (void *)0 : (void *)((unsigned long)page << 12);
 }
 
+/* (the kernel tells the page's number, 32 bits as the rest: its address
+   may be above 4 GB, mynos-ydxe) */
 int mynos_pagerNext(mynos_pager_fault_t * f) {
-  return __mynos_syscall(37, MYNOS_PAGER_NEXT, (long)f, 0, 0, 0);
+  unsigned int e[4];
+  int r = __mynos_syscall(37, MYNOS_PAGER_NEXT, (long)e, 0, 0, 0);
+  if (r == 1) { f->pid = (int)e[0]; f->addr = (unsigned long)e[1] << 12; f->token = e[2]; f->write = (int)e[3]; }
+  return r;
 }
 
 int mynos_pagerSupply(int pid, void * addr, void * src) {
