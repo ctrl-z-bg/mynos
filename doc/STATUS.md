@@ -4522,3 +4522,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-09** — `pkg optimize` skips a package optimized already
   (marked native for this generation, its `.opt` programs there): it
   says so; `-f` compiles it again all the same.
+- **2026-12-09** — QEmacs on MyNOS (`ports/qemacs`, mynos-gk8b): an Emacs
+  in C, 1.3 MB, in the Terminal window; Emacs's keys, buffers, windows,
+  M-x; some 55 languages highlighted (OCaml, C...) and Zeta, by a mode of
+  MyNOS's own (`files/zeta.c`). Native package qemacs 6.5.2 (`qe`,
+  `qemacs`), i386, x86-64, AArch64. Nothing of MyNOS's changed for it.
