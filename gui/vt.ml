@@ -85,6 +85,10 @@ let saved = ref None
 (* what the terminal answers (DSR, DA): to the program's input *)
 let reply : (string -> unit) ref = ref (fun _ -> ())
 let set_title : (string -> unit) ref = ref (fun _ -> ())
+(* the window's own colours, 0xRRGGBB, foreground and background: told to
+   a program that asks (OSC 10 and 11 with ?, as xterm: GNU Emacs picks
+   its colours for a dark background so) *)
+let colours = ref (0xD8DEE4, 0x0F1419)
 
 (* the alternate screen: the main one kept meanwhile, with its cursor *)
 let alternate : (cell array array * int * int) option ref = ref None
@@ -399,7 +403,9 @@ let csi marker inter params final =
    | '?', "", ('h' | 'l') -> List.iter (set_mode true (final = 'h')) params
    | '\000', "", ('h' | 'l') -> List.iter (set_mode false (final = 'h')) params
    | '\000', "!", 'p' -> soft_reset ()
-   | '>', "", 'c' -> !reply "\027[>1;10;0c"            (* a VT220, version 1.0 *)
+   (* xterm's answer, a recent one's (41: a VT420; version 279): what
+      xterm-256color is; GNU Emacs then asks the colours (OSC 11) *)
+   | '>', "", 'c' -> !reply "\027[>41;279;0c"
    | '\000', "", 'c' -> if p 0 0 = 0 then !reply "\027[?1;2c"   (* a VT100 with AVO *)
    | '\000', "", 'n' ->
      (match p 0 0 with
@@ -503,9 +509,14 @@ let control b =
   | _ -> ()
 
 let osc s =
+  let rgb c =                           (* xterm's form: 16 bits a channel *)
+    let h v = Printf.sprintf "%02x%02x" v v in
+    "rgb:" ^ h (c lsr 16) ^ "/" ^ h ((c lsr 8) land 0xFF) ^ "/" ^ h (c land 0xFF) in
   match String.index_opt s ';' with
   | Some i when (String.sub s 0 i = "0" || String.sub s 0 i = "2") ->
     !set_title (String.sub s (i + 1) (String.length s - i - 1))
+  | _ when s = "10;?" -> !reply ("\027]10;" ^ rgb (fst !colours) ^ "\027\\")
+  | _ when s = "11;?" -> !reply ("\027]11;" ^ rgb (snd !colours) ^ "\027\\")
   | _ -> ()
 
 let esc inter b =

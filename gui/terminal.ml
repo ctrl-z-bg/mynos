@@ -434,6 +434,7 @@ let () =
   (* the terminal's answers (DSR, DA) are the program's input; OSC 0 and 2
      name the window (under the lock: the service's domain writes) *)
   Vt.reply := (fun s -> Buffer.add_string input s);
+  Vt.colours := (default_fg, default_bg);
   Vt.onlcr := true;                    (* as MyNOS's tcgetattr says, until a mode says otherwise *)
   Vt.set_title := (fun t ->
       match !window with

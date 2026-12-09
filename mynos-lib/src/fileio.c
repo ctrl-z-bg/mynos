@@ -1045,7 +1045,11 @@ static int dir_open(int s, const char * path)
 {
   char abs[CWD_MAX];
   int slot;
-  if (absolute(path, abs, sizeof abs) < 0) return -1;
+  /* its path from the root ("/" before absolute's, which has none): its
+     listing (fdopendir) and the *at functions' paths, wherever the
+     current directory is */
+  abs[0] = '/';
+  if (absolute(path, abs + 1, sizeof abs - 1) < 0) return -1;
   for (slot = 0; slot < FD_MAX - 3 && files[slot].used; slot++)
     ;
   if (slot == FD_MAX - 3) { errno = EMFILE; return -1; }

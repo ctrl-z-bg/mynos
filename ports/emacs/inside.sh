@@ -43,7 +43,7 @@ fi
 if [ ! -f $em/.mynos-configured ]; then
   (cd $em && CPPFLAGS="-I$deps/include -I$deps/include/ncursesw" LDFLAGS="-static -L$deps/lib" \
      CFLAGS=-O2 ./configure --prefix=$prefix --without-all --without-x --with-x-toolkit=no \
-     --with-dumping=none --without-native-compilation --without-modules \
+     --without-native-compilation --without-modules \
      --without-sound --without-gpm --without-selinux --without-libsystemd \
      --without-compress-install --disable-build-details \
      >/tmp/emacs-configure.log 2>&1) || { tail -40 /tmp/emacs-configure.log; exit 1; }
@@ -66,6 +66,27 @@ make -C $em install DESTDIR=$stage >/tmp/emacs-install.log 2>&1 ||
 link=$(cd $em/src && rm -f temacs && make -n temacs 2>/dev/null |
          sed -e :a -e '/\\$/N; s/\\\n//; ta' | grep -E "^$t-gcc .* -o temacs\.tmp" | tail -1)
 [ -n "$link" ] || { echo "inside.sh: no temacs link line"; exit 1; }
+# The dump is made on MyNOS (emacs --batch -l loadup --temacs=pdump: a
+# dump holds the program's own addresses), where Emacs looks for its Lisp
+# while dumping in PATH_DUMPLOADSEARCH, this build's lisp/ (EMACSLOADPATH
+# is ignored then): lread.c and callproc.c compiled again for MyNOS with
+# the Lisp where it is installed.
+# The dump read whole into memory at start, not mapped: pdumper maps it
+# page by page where there is mmap (MAP_FIXED), and on MyNOS a page of a
+# file comes from the pager, one request each (3,000 for Emacs's dump):
+# pdumper.c compiled again for MyNOS as without mmap
+(cd $em/src &&
+   cp epaths.h epaths.h.linux && cp pdumper.c pdumper.c.linux &&
+   sed -i "s|^#define PATH_DUMPLOADSEARCH .*|#define PATH_DUMPLOADSEARCH \"$prefix/share/emacs/31.1/lisp\"|" epaths.h &&
+   sed -i "s|^#define VM_POSIX 1|#undef HAVE_MMAP /* (MyNOS: the dump read, not mapped) */\n#define VM_POSIX 1|" pdumper.c &&
+   for o in lread callproc pdumper; do
+     mv $o.o $o.o.linux && make $o.o >/dev/null && mv $o.o $o.mynos.o && mv $o.o.linux $o.o || exit 1
+   done &&
+   mv epaths.h.linux epaths.h && touch -r lread.o epaths.h &&
+   mv pdumper.c.linux pdumper.c && touch -r pdumper.o pdumper.c) ||
+  { echo "inside.sh: lread.c, callproc.c, pdumper.c for MyNOS"; exit 1; }
+link=$(echo "$link" | sed 's/ lread\.o / lread.mynos.o /; s/ callproc\.o / callproc.mynos.o /; s/ pdumper\.o / pdumper.mynos.o /')
+echo "$link" | grep -q " lread.mynos.o .* callproc.mynos.o \| callproc.mynos.o .* lread.mynos.o " || { echo "inside.sh: lread.o not in the link line"; exit 1; }
 rm -f $em/src/temacs.mynos
 (cd $em/src && sh -c "$(echo "$link" | sed 's/-o temacs\.tmp/-o temacs.mynos/') $mynos -L$tree/mynos-lib/lib -lmynos") \
   >/tmp/emacs-link.log 2>&1 || { tail -30 /tmp/emacs-link.log; exit 1; }
