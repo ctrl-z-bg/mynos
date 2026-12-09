@@ -4,10 +4,15 @@ CC = $(MYNOS_CC)
 CFLAGS = -Wall -O2 -I../../mynos-lib/include
 LDFLAGS = -L../../mynos-lib/lib/ -lmynos $(MYNOS_LDFLAGS)
 
-all: ringtest
+all: ringtest tonemic
 
 ringtest: ringtest.o ../../mynos-lib/lib/libmynos.a
 	$(CC) ringtest.o -o ringtest $(LDFLAGS)
 
+# a microphone that hears a tone, for the tests (Ariadne's getUserMedia):
+# a package's service (soundd takes sources from init's services only)
+tonemic: tonemic.o ../../mynos-lib/lib/libmynos.a
+	$(CC) tonemic.o -o tonemic -lm $(LDFLAGS)
+
 clean:
-	rm -f *~ *.o ringtest
+	rm -f *~ *.o ringtest tonemic

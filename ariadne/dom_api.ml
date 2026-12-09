@@ -84,6 +84,10 @@ type t = {
   mutable caret_range : int option;                 (* ... or the live range it is (Nodes.ranges): where the DOM's changes move it *)
   mutable sel_segments : (Dom.node * int * int) list;   (* a selection in an editing host: its texts' selected bytes (the window's highlight) *)
   mutable clipboard_read : unit -> string;          (* the system's clipboard (the window's: Clipboard.get), for copy/paste events *)
+  mutable mic_has : unit -> bool;                   (* a microphone there is (the window's: Sound.input) *)
+  mutable mic_asks : int list;                      (* getUserMedia's asks the window answers (__micAnswer), the first first *)
+  mutable mic_next : int;
+  mutable mic_live : bool;                          (* a microphone's track is live: the window's sign *)
   mutable clipboard_write : string -> unit;
   ready : string -> bool;                          (* ... and its answer in *)
   nodes : (int, Dom.node) Hashtbl.t;        (* the handles given out *)
@@ -215,7 +219,7 @@ let sandbox_union a b = a @ List.filter (fun f -> not (List.mem f a)) b
 
 let create ?(cookies = ((fun () -> ""), ignore)) ?(fetch = fun _ -> failwith "NetworkError: no network here")
     ?(prefetch = ignore) ?(ready = fun _ -> true) ?(clock = fun () -> 0.) doc =
-  let t = { doc; cookies; fetch; layout_stamp = (fun () -> ""); fetched = ignore; fetches = Hashtbl.create 4; spawn = (fun f -> f ()); gone = false; sleep = ignore; prefetch; prefetch_module = ignore; caret = None; caret_range = None; sel_segments = []; clipboard_read = (fun () -> ""); clipboard_write = ignore; ready; nodes = Hashtbl.create 256; runtime_nodes = Hashtbl.create 256; downloads_asked = []; changed = false; image_state = (fun _ -> [ "1"; "0"; "0" ]); image_pixels = (fun _ -> []); decode_picture = (fun _ -> []); canvases = Hashtbl.create 2; set_scroll = (fun _ _ _ -> ()); images_watched = Hashtbl.create 4; images_restart = Hashtbl.create 4; geometry = no_geometry; version = 0; qcache = Hashtbl.create 64; qstamp = (-1, -1); parsed = 0; parsed_iframes = []; loading_restyled = false;
+  let t = { doc; cookies; fetch; layout_stamp = (fun () -> ""); fetched = ignore; fetches = Hashtbl.create 4; spawn = (fun f -> f ()); gone = false; sleep = ignore; prefetch; prefetch_module = ignore; caret = None; caret_range = None; sel_segments = []; clipboard_read = (fun () -> ""); clipboard_write = ignore; mic_has = (fun () -> false); mic_asks = []; mic_next = 0; mic_live = false; ready; nodes = Hashtbl.create 256; runtime_nodes = Hashtbl.create 256; downloads_asked = []; changed = false; image_state = (fun _ -> [ "1"; "0"; "0" ]); image_pixels = (fun _ -> []); decode_picture = (fun _ -> []); canvases = Hashtbl.create 2; set_scroll = (fun _ _ _ -> ()); images_watched = Hashtbl.create 4; images_restart = Hashtbl.create 4; geometry = no_geometry; version = 0; qcache = Hashtbl.create 64; qstamp = (-1, -1); parsed = 0; parsed_iframes = []; loading_restyled = false;
             navigation = None; target_navs = []; outbox = []; opened = []; activation = neg_infinity; sandbox = []; clock;
             start_worker = (fun _ _ -> failwith "no workers here"); end_worker = ignore; claim_port = ignore;
             ever_active = false; storage = (fun _ -> []); session_storage = (fun _ -> []); submit_request = None;
@@ -1938,6 +1942,11 @@ let rec call_ t op (args : string list) : string list =
   (* the system's clipboard, for the Clipboard API's events (the user's
      copy, cut, paste) and navigator.clipboard *)
   | "clipboardRead", [] -> [ t.clipboard_read () ]
+  (* the microphone (Media Capture and Streams): getUserMedia's ask, the
+     window's to answer; a live track; whether there is one *)
+  | "micAsk", [] -> t.mic_next <- t.mic_next + 1; t.mic_asks <- t.mic_asks @ [ t.mic_next ]; [ string_of_int t.mic_next ]
+  | "micLive", [ on ] -> t.mic_live <- on = "1"; []
+  | "micHas", [] -> [ (if t.mic_has () then "1" else "0") ]
   | "clipboardWrite", [ s ] -> t.clipboard_write s; []
   (* the caret to draw (none: ""), as the selection is in an editing host *)
   | "caret", [] -> t.caret <- None; t.caret_range <- None; []

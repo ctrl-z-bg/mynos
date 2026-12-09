@@ -40,7 +40,7 @@ let source = {js|
 
   const MODES = ["max", "clamped-max", "explicit"], INTERPS = ["speakers", "discrete"];
   const OSC = ["sine", "square", "sawtooth", "triangle", "custom"];
-  const K = { dest: 0, gain: 1, bufsrc: 2, osc: 3, constant: 4, stereo: 5, delay: 6, merger: 7, splitter: 8, biquad: 9, shaper: 10, iir: 11, analyser: 12, compressor: 13, panner: 14, mediasrc: 16, convolver: 17, script: 18 };
+  const K = { dest: 0, gain: 1, bufsrc: 2, osc: 3, constant: 4, stereo: 5, delay: 6, merger: 7, splitter: 8, biquad: 9, shaper: 10, iir: 11, analyser: 12, compressor: 13, panner: 14, mediasrc: 16, convolver: 17, script: 18, micsrc: 19 };
   const BQ = ["lowpass", "highpass", "bandpass", "lowshelf", "highshelf", "peaking", "notch", "allpass"];
 
   // ---- events
@@ -997,6 +997,31 @@ let source = {js|
   // MediaElementAudioSourceNode (1.22): the element's sound into the graph
   // (its mediad session's, routed by Ariadne, the session's owner)
   const routed = new WeakSet();
+  // MediaStreamAudioSourceNode (1.24): a stream's first audio track (by
+  // its id's order), the microphone's: mediad's node records while it is
+  // there; the track disabled, silence; ended (stop()), the microphone no
+  // more its
+  const $trackSinks = g.__private("__trackSinks");
+  class MediaStreamAudioSourceNode extends AudioNode {
+    constructor(ctx, options) {
+      super();
+      if (!(ctx instanceof AudioContext)) throw new TypeError("the first argument is not an AudioContext");
+      options = dict(options, "options");
+      const stream = options.mediaStream;
+      if (!(stream instanceof g.MediaStream)) throw new TypeError("mediaStream is not a MediaStream");
+      const tracks = stream.getAudioTracks().sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+      if (!tracks.length) throw DE("the stream has no audio track", "InvalidStateError");
+      const track = tracks[0];
+      const s = makeNode(this, ctx, K.micsrc, 0, { nin: 0 }, null);
+      s.stream = stream;
+      if (track.readyState === "ended") A("mic.end", [s.id]);
+      else {
+        if (!track.enabled) A("mic.mute", [s.id, 1]);
+        track[$trackSinks].add({ mute: m => A("mic.mute", [s.id, m ? 1 : 0]), end: () => A("mic.end", [s.id]) });
+      }
+    }
+    get mediaStream() { return st(this).stream; }
+  }
   class MediaElementAudioSourceNode extends AudioNode {
     constructor(ctx, options) {
       super();
@@ -1267,6 +1292,7 @@ let source = {js|
       return new Promise(resolve => task(() => { setState(this, "closed"); resolve(); }));
     }
     createMediaElementSource(el) { return new MediaElementAudioSourceNode(this, { mediaElement: el }); }
+    createMediaStreamSource(stream) { return new MediaStreamAudioSourceNode(this, { mediaStream: stream }); }
     getOutputTimestamp() { const t = this.currentTime; return { contextTime: t, performanceTime: g.performance ? g.performance.now() : 0 }; }
   }
   // renderSizeHint (1.2.2): "default" 128, "hardware" the device's (128
@@ -1344,7 +1370,7 @@ let source = {js|
     AudioParam, AudioNode, AudioDestinationNode, AudioScheduledSourceNode, AudioBufferSourceNode, OscillatorNode,
     PeriodicWave, ConstantSourceNode, GainNode, DelayNode, StereoPannerNode, ChannelMergerNode, ChannelSplitterNode,
     BiquadFilterNode, AnalyserNode, WaveShaperNode, IIRFilterNode, AudioListener, PannerNode,
-    DynamicsCompressorNode, MediaElementAudioSourceNode, AudioPlaybackStats, ConvolverNode,
+    DynamicsCompressorNode, MediaElementAudioSourceNode, MediaStreamAudioSourceNode, AudioPlaybackStats, ConvolverNode,
     ScriptProcessorNode, AudioProcessingEvent };
   for (const [n, c] of Object.entries(ifaces)) {
     Object.defineProperty(g, n, { value: c, writable: true, configurable: true, enumerable: false });

@@ -78,4 +78,21 @@ int mynos_sound_ring_pause(mynos_sound_ring * r, int paused);
 /* the end: once what it holds has played (drain), or at once; frees r */
 int mynos_sound_ring_close(mynos_sound_ring * r, int drain);
 
+/* ---- recording (sound.md's 8): from the microphone, one program at a
+   time (soundd's record, read, stop) ---- */
+
+/* the microphone: its rate and channels (0 and 0: none), and the process
+   that records now (0: none): 0, or -1 (no soundd) */
+int mynos_sound_input(int * rate, int * channels, int * recorder);
+/* a recording at rate (8000 to 96000): its number, or -1 (no microphone,
+   another program records: soundd's words in why, if not NULL) */
+int mynos_sound_record(int rate, char * why, unsigned int why_size);
+/* the recording's next frames (stereo, 16-bit), up to frames (a second's at
+   most) into pcm, waited for; how many were lost before them (not read in
+   time: soundd keeps two seconds) in *lost: the frames read, or -1 (the
+   recording ended: stopped, its source gone) */
+int mynos_sound_read(int recording, short * pcm, int frames, int * lost);
+/* a recording (or a stream) ended at once: 0, or -1 */
+int mynos_sound_stop(int id);
+
 #endif
