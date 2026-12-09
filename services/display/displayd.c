@@ -305,7 +305,7 @@ static int pifb_mode(void)
     return -1;
   }
   if (out[0] != pifb_phys || out[1] > pifb_bytes || !pifb_map) {
-    void * m = mynos_mapPhysical(out[0], (out[1] + 4095) / 4096);
+    void * m = mynos_mapFramebuffer(out[0], (out[1] + 4095) / 4096);
     if (!m) { mynos_piScreen(1, 0, 0, NULL); return -1; }
     pifb_map = m;
     pifb_phys = out[0];
@@ -3327,7 +3327,7 @@ int main(void)
     return 1;
   }
   mynos_log("displayd: %dx%d (up to %lu MB of video memory), %s, %s%s%s\n",
-            W, H, vram >> 20, vgpu ? "virtio GPU" : pifb ? "a Pi's framebuffer" : "Bochs VGA",
+            W, H, vram >> 20, vgpu ? "virtio GPU" : pifb_fixed ? "the firmware's framebuffer" : pifb ? "a Pi's framebuffer" : "Bochs VGA",
 	    vmmouse ? "vmmouse (absolute)" : sem >= 0 ? "PS/2 mouse" : "no PS/2 mouse",
 	    packet == 4 ? ", wheel" : "", vptr_kind ? vptr_kind : "");
 

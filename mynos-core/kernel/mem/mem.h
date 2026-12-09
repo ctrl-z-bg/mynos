@@ -59,6 +59,13 @@
    uncached RAM's (its DMA is coherent) */
 #define PF_DEVICE          0x0
 #define PF_UNCACHED        0x0
+/* write-combining, for a framebuffer (mapPhysical's flag): x86-64's PAT
+   entry 1, which gdt.c makes WC, chosen by PWT; the i386 has none */
+#ifdef ARCH_PAT_WC
+#define PF_WC              (1<<3)
+#else
+#define PF_WC              0x0
+#endif
 #endif
 
 /* a page with no access that keeps its frame (PF_NOACCESS), and an
@@ -102,6 +109,8 @@ void mem_reserveAtBoot(paddr_t start, uint32_t len);
    'NULL'     if some problem occours
 */
 void * __OS_mapPhysical(paddr_t phys, uint32_t npages);
+/* the same, write-combining where the processor has it (a framebuffer) */
+void * __OS_mapPhysicalWC(paddr_t phys, uint32_t npages);
 #define DMA_AREA_SIZE 0x10000
 extern uint32_t __dma_area;
 void * __OS_mapDmaArea(void);

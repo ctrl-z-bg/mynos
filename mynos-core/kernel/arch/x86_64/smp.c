@@ -465,11 +465,13 @@ void arch_smp_start(void)
 }
 
 /* another processor's first C: its struct cpu, tables and devices */
+void x86_pat_init(void);
 void ap_main(uint64_t n)
 {
   struct cpu * c = &cpus[n];
   arch_cpu_set(c);
   gdt_load_ap(n);
+  x86_pat_init();                            /* as processor 0's (gdt.c) */
   idt_load();
   arch_init_calls();
   fpu_init();

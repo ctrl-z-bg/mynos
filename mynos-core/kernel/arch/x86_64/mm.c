@@ -56,6 +56,8 @@ pte_t * arch_pte_make(vaddr_t va)
   return arch_pte_make_in(arch_cr3(), va);
 }
 
+void x86_pat_init(void);                       /* gdt.c */
+
 /* the kernel's space at boot: its page directory and all its page
    tables, the boot's pages and the modules mapped at linear == physical,
    the direct map kept (start.asm's), and the switch to these tables */
@@ -107,6 +109,7 @@ void arch_init_kernel_space(uint32_t first_free_phy_page, const paddr_t * start,
 
   __asm__ volatile ("movq %0, %%cr3" : : "r"(kernel_pml4) : "memory");
   _init_gdt();
+  x86_pat_init();                                /* PF_WC: gdt.c */
 }
 
 /* a fresh frame, reached through the direct map: no window needed */

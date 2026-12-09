@@ -318,6 +318,9 @@ int mynos_processInfo(int pid);
 /* a device's memory (not RAM: a frame buffer), npages from physical
    address phys, mapped here (drivers only): its address, or NULL */
 void * mynos_mapPhysical(unsigned long phys, int npages);
+/* the same, write-combining where the processor has it (a framebuffer:
+   writes gathered, not one bus write a pixel) */
+void * mynos_mapFramebuffer(unsigned long phys, int npages);
 /* a Raspberry Pi's screen (native call 104; drivers only: displayd):
    op 0, a framebuffer of w x h x 32 bits for the graphical session, its
    physical address, size and pitch (bytes) in out[0..2], the kernel's

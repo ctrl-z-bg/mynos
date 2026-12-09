@@ -28,6 +28,8 @@ void x86_64_reserve_holes(void);
 #define ARCH_TEXT_CELLS_MOVE
 /* the clocks where the PIT does not count (clock.c) */
 #define ARCH_CLOCK_WITHOUT_PIT
+/* write-combining by the PAT (gdt.c, mem.h's PF_WC) */
+#define ARCH_PAT_WC
 /* the devices' memory a driver may map: not RAM by the memory map
    (boot.c) */
 int x86_64_device_phys_ok(unsigned long phys, unsigned int npages);

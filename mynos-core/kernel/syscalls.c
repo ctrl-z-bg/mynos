@@ -76,12 +76,15 @@ int _mynos_syscall_channelPeer(int32_t c) {
 
 /* mapPhysical (28): npages of a device's memory (not RAM: a frame
    buffer) from physical address phys, mapped into the caller: their
-   address. Drivers only (the io privilege). */
+   address. Drivers only (the io privilege). npages' top bit: write-
+   combining where the processor has it (a framebuffer: x86-64's PAT;
+   mynos-gx3x.1), else as without it */
 long _mynos_syscall_mapPhysical(paddr_t phys, uint32_t npages) {
   void * a;
   if (!(processTable[currProcess]->privileges & MYNOS_PRIV_IO))
     return MYNOS_ERR_DENY;
-  a = __OS_mapPhysical(phys, npages);
+  if (npages & 0x80000000u) a = __OS_mapPhysicalWC(phys, npages & 0x7FFFFFFFu);
+  else a = __OS_mapPhysical(phys, npages);
   return a ? (long)a : MYNOS_ERR_INVALID;
 }
 
