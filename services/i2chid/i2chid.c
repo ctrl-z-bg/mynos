@@ -160,7 +160,15 @@ static int gpio_init(void)
     return -1;
   }
   padcfg = (volatile unsigned int *)(c + padbar + 8 * pad);
-  say("GPIO pad %d: DW0 %08x DW1 %08x (level %s)", pad, padcfg[0], padcfg[1], pin_low() ? "low" : "high");
+  say("GPIO community %x, PADBAR %x; pad %d: DW0 %08x DW1 %08x (level %s)", base, padbar, pad,
+      padcfg[0], padcfg[1], pin_low() ? "low" : "high");
+  {
+    char line[200];
+    int k, at = 0;
+    for (k = 0; k < 12 && padbar + 8 * (k + 1) <= 0x4000; k++)
+      at += snprintf(line + at, sizeof line - at, "%08x ", *(volatile unsigned int *)(c + padbar + 8 * k));
+    say("pads 0-11 DW0: %s", line);
+  }
   return 0;
 }
 
@@ -269,7 +277,7 @@ static int xfer(const unsigned char * w, int wn, unsigned char * r, int rn)
 
 /* ---- HID over I2C ---- */
 
-static unsigned int rd_reg, rd_len, in_reg, in_max, cmd_reg;
+static unsigned int rd_reg, rd_len, in_reg, in_max, cmd_reg, data_reg;
 static unsigned char rdesc[4096], report[512];
 
 static int command(int op, int arg)
@@ -281,6 +289,15 @@ static int command(int op, int arg)
 /* the mouse's report: where its buttons, X, Y and wheel are */
 static int m_id, m_btn, m_nbtn, m_x, m_xs, m_y, m_ys, m_w, m_ws, m_abs;
 static int m_tip, m_tips;                     /* (a digitizer: the finger's tip switch) */
+struct lay { int ok, id, btn, nbtn, x, xs, y, ys, w, ws, tip, tips; };
+static struct lay mouse, digi;
+static void keep(struct lay * l) {
+  l->ok = 1; l->id = m_id; l->btn = m_btn; l->nbtn = m_nbtn; l->x = m_x; l->xs = m_xs;
+  l->y = m_y; l->ys = m_ys; l->w = m_w; l->ws = m_ws; l->tip = m_tip; l->tips = m_tips;
+}
+/* the Input Mode feature (digitizers, usage 0x52; Microsoft's precision
+   touchpads: 0 a mouse, 3 a touchpad): its report id, its byte; -1 none */
+static int mode_id = -1, mode_off;
 
 static int bits(const unsigned char * r, int len, int off, int size, int sign)
 {
@@ -321,6 +338,13 @@ static int layout(const unsigned char * p, int len, int want_abs)
       else if (tag == 1) umin = (int)v;
       else if (tag == 2) umax = (int)v;
     } else if (type == 0) {
+      if (tag == 11 && page == 0x0D) {          /* a feature: the Input Mode? */
+        for (i = 0; i < count; i++) {
+          int u = i < nu ? usages[i] : nu ? usages[nu - 1] : umin + i;
+          if (u == 0x52 && mode_id < 0) { mode_id = id; mode_off = off + i * size; }
+        }
+      }
+      if (tag == 11) off += 0;                  /* (features: their own reports) */
       if (tag == 8) {                         /* an input */
         int rel = (v & 4) != 0;
         for (i = 0; i < count; i++) {
@@ -372,19 +396,31 @@ static void send_pointer(int dx, int dy, int b, int wh)
 }
 
 static int last_x = -1, last_y = -1, shown;
+static unsigned char prev[64];
+static int prev_len;
+static unsigned int per_id[256];
 
 static void handle(const unsigned char * r, int len)
 {
   int x, y, b, wh = 0;
-  if (shown < 5) {                              /* the first few, for the trace */
-    char hex[3 * 24 + 1];
+  if (len >= 1) per_id[r[0]]++;
+  if (shown < 40 && (len != prev_len || memcmp(r, prev, len < 64 ? len : 64))) {
+    char hex[3 * 32 + 1];                       /* those that differ, for the trace */
     int i;
-    for (i = 0; i < len && i < 24; i++) sprintf(hex + 3 * i, "%02x ", r[i]);
+    for (i = 0; i < len && i < 32; i++) sprintf(hex + 3 * i, "%02x ", r[i]);
     hex[3 * i] = 0;
     say("report (%d bytes): %s", len, hex);
     shown++;
+    prev_len = len;
+    memcpy(prev, r, len < 64 ? len : 64);
   }
-  if (m_id && (len < 1 || r[0] != m_id)) return;  /* another report */
+  if (mouse.ok && (!mouse.id || (len >= 1 && r[0] == mouse.id))) {
+    m_id = mouse.id; m_btn = mouse.btn; m_nbtn = mouse.nbtn; m_x = mouse.x; m_xs = mouse.xs;
+    m_y = mouse.y; m_ys = mouse.ys; m_w = mouse.w; m_ws = mouse.ws; m_abs = 0;
+  } else if (digi.ok && (!digi.id || (len >= 1 && r[0] == digi.id))) {
+    m_id = digi.id; m_btn = digi.btn; m_nbtn = digi.nbtn; m_x = digi.x; m_xs = digi.xs;
+    m_y = digi.y; m_ys = digi.ys; m_tip = digi.tip; m_tips = digi.tips; m_ws = 0; m_abs = 1;
+  } else return;                                /* another report */
   b = m_nbtn ? bits(r, len, m_btn, m_nbtn, 0) & ((1 << m_nbtn) - 1) : 0;
   if (!m_abs) {
     x = bits(r, len, m_x, m_xs, 1);
@@ -410,6 +446,7 @@ static int hid_init(void)
   rd_len = d[4] | d[5] << 8; rd_reg = d[6] | d[7] << 8;
   in_reg = d[8] | d[9] << 8; in_max = d[10] | d[11] << 8;
   cmd_reg = d[16] | d[17] << 8;
+  data_reg = d[18] | d[19] << 8;
   say("HID %04x:%04x, version %04x; report descriptor %u bytes at %04x, input %u at %04x, commands at %04x",
       d[20] | d[21] << 8, d[22] | d[23] << 8, d[24] | d[25] << 8, rd_len, rd_reg, in_max, in_reg, cmd_reg);
   if (in_max > sizeof report || rd_len > sizeof rdesc || in_max < 3) { say("sizes too large"); return -1; }
@@ -420,11 +457,39 @@ static int hid_init(void)
   xfer(NULL, 0, report, in_max);                                    /* (its empty report) */
   w[0] = rd_reg & 0xFF; w[1] = rd_reg >> 8;
   if (xfer(w, 2, rdesc, rd_len) < 0) { say("no report descriptor"); return -1; }
-  if (layout(rdesc, rd_len, 0) == 0)
+  for (i = 0; i < (int)rd_len; i += 32) {          /* all of it, for the trace */
+    char hex[3 * 32 + 1];
+    int k;
+    for (k = 0; k < 32 && i + k < (int)rd_len; k++) sprintf(hex + 3 * k, "%02x ", rdesc[i + k]);
+    say("rdesc %03x: %s", i, hex);
+  }
+  if (layout(rdesc, rd_len, 0) == 0) {
+    keep(&mouse);
     say("a mouse: report %d, X at %d (%d bits), %d buttons%s", m_id, m_x, m_xs, m_nbtn, m_ws ? ", a wheel" : "");
-  else if (layout(rdesc, rd_len, 1) == 0)
-    say("a digitizer: report %d, X at %d (%d bits), the tip at %d, %d buttons", m_id, m_x, m_xs, m_tip, m_nbtn);
-  else { say("neither a mouse nor a digitizer in its report descriptor"); return -1; }
+  }
+  if (layout(rdesc, rd_len, 1) == 0) {
+    keep(&digi);
+    say("a digitizer: report %d, X at %d (%d bits), Y at %d, the tip at %d, %d buttons",
+        m_id, m_x, m_xs, m_y, m_tip, m_nbtn);
+  }
+  if (!mouse.ok && !digi.ok) { say("neither a mouse nor a digitizer in its report descriptor"); return -1; }
+  /* a precision touchpad: asked to be a mouse (SET_REPORT, the feature
+     Input Mode = 0), as before Windows asks it otherwise */
+  if (mode_id >= 0 && mouse.ok) {
+    unsigned char sr[16];
+    int n = 0, len = 2 + 1 + 1;                    /* the length, the id, the mode */
+    sr[n++] = cmd_reg & 0xFF; sr[n++] = cmd_reg >> 8;
+    if (mode_id < 15) sr[n++] = 0x30 | mode_id;    /* feature, its id */
+    else { sr[n++] = 0x3F; }
+    sr[n++] = 0x03;                                /* SET_REPORT */
+    if (mode_id >= 15) sr[n++] = (unsigned char)mode_id;
+    sr[n++] = data_reg & 0xFF; sr[n++] = data_reg >> 8;
+    sr[n++] = len & 0xFF; sr[n++] = len >> 8;
+    sr[n++] = (unsigned char)mode_id;
+    sr[n++] = 0;                                   /* mouse */
+    say("Input Mode (report %d, bit %d): set to mouse: %s", mode_id, mode_off,
+        xfer(sr, n, NULL, 0) == 0 ? "done" : "no answer");
+  }
   return 0;
 }
 
@@ -446,11 +511,30 @@ int main(void)
     return 0;                                       /* (init does not start it again) */
   }
   say("ready");
-  for (;;) {
-    if (!pin_low()) { mynos_sleep(5000); continue; }
-    if (xfer(NULL, 0, report, in_max) < 0) { mynos_sleep(20000); continue; }
-    n = report[0] | report[1] << 8;
-    if (n <= 2 || n > (int)in_max) continue;          /* (empty: a reset's) */
-    handle(report + 2, n - 2);
+  {
+    unsigned int polls = 0, lows = 0, reads = 0, empty = 0, rounds = 0;
+    unsigned long long t0 = 0;
+    for (;;) {
+      polls++;
+      if (!pin_low()) { mynos_sleep(5000); goto tick; }
+      lows++;
+      if (xfer(NULL, 0, report, in_max) < 0) { mynos_sleep(20000); goto tick; }
+      reads++;
+      n = report[0] | report[1] << 8;
+      if (n <= 2 || n > (int)in_max) { empty++; mynos_sleep(2000); goto tick; }   /* (empty) */
+      handle(report + 2, n - 2);
+    tick:
+      if (rounds < 6 && polls >= 2000) {             /* about 10 s: what came */
+        char ids[128];
+        int k, at = 0;
+        for (k = 0; k < 256 && at < 100; k++)
+          if (per_id[k]) at += snprintf(ids + at, sizeof ids - at, "%d:%u ", k, per_id[k]);
+        ids[at] = 0;
+        say("in %u polls: pin low %u, reads %u, empty %u; reports by id: %s", polls, lows, reads, empty, ids);
+        polls = lows = reads = empty = 0;
+        rounds++;
+      }
+      (void)t0;
+    }
   }
 }

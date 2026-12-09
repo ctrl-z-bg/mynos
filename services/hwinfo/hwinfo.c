@@ -136,6 +136,7 @@ int main(int argc, char ** argv)
   cpu();
   pci();
   acpi();
+  klog();                                       /* now, and */
   if (argc == 1) sleep(30);                     /* the boot's messages, all */
   klog();
   printf("hwinfo: done\n");
