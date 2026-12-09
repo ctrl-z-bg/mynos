@@ -445,6 +445,34 @@ inside one window.
 - `/tmp` has folders (tmpfs): a folder could not be pasted there.
 - Found on the way: fatfs let a folder be moved inside itself, and lost it.
 
+## The Terminal, a VT100 and an xterm-256color (2026-12-09; mynos-17kh)
+
+The owner: "make it vt100 compliant, ANSI escapes and all".
+
+- The spec is a list, not a feeling: terminfo's xterm-256color, every
+  capability it says a terminal has (infocmp), and the keys it says a
+  terminal sends. `TERM=xterm-256color` is set only because of that.
+- The emulator is a module of its own, `gui/vt.ml`, without a window:
+  `tests/vt` runs it on the host and compares it with pyte, another
+  emulator: every capability as tput writes it, then random streams.
+  Where pyte is no VT100 (CBT, REP, SU/SD, NEL, the alternate screen, the
+  DEC character sets, DECSTR, origin mode, a region's odd parameters,
+  the cursor after the last column) the cases say what xterm shows
+  instead. One difference is left on purpose: LF after the last column
+  forgets the pending wrap, as VTE and st do.
+- MyNOS has no tty between a program and its terminal, and its C
+  library says ONLCR is on: the Terminal writes LF as CR LF, as a tty
+  would. A program that turns it off (Emacs, curses) means LF as a move
+  down: libmynos tells the console service so, console/1's mode bit
+  CONSOLE_RAWOUT. (Without it, Emacs's Tetris fell at the screen's left
+  edge.)
+- Keys come from consoled through displayd: the function keys, Shift-Tab,
+  Alt (ESC before the key, xterm's metaSendsEscape) and Ctrl-H (not
+  Backspace) are consoled's. The cursor keys' application mode is the
+  Terminal's.
+- Not done: double-width characters (CJK, emoji), left and right margins
+  (DECLRMM), the palette set by OSC 4, a printer.
+
 ## Not now
 
 - Several screens, other resolutions chosen by the user, other cards

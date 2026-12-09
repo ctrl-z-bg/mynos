@@ -330,6 +330,9 @@ static int key_releases = 0, key_scancodes = 0;
 
 /* set the console's mode: line editing and echo, Ctrl-C an interrupt or a
    character, and for raw reads VMIN and VTIME; -1 without a console */
+/* output as written (termios without OPOST or ONLCR): CONSOLE_RAWOUT */
+static int raw_output = 0;
+
 static int console_mode(int canon, int echo, int isig, int vmin, int vtime)
 {
   wire_writer w;
@@ -338,7 +341,8 @@ static int console_mode(int canon, int echo, int isig, int vmin, int vtime)
   wire_put_int(&w, (canon ? CONSOLE_CANON : 0) | (echo ? CONSOLE_ECHO : 0)
                | (isig ? 0 : CONSOLE_NOSIG)
                | (!canon && key_releases ? CONSOLE_RELEASES : 0)
-               | (!canon && key_scancodes ? CONSOLE_SCANCODES : 0));
+               | (!canon && key_scancodes ? CONSOLE_SCANCODES : 0)
+               | (raw_output ? CONSOLE_RAWOUT : 0));
   wire_put_int(&w, vmin);
   wire_put_int(&w, vtime);
   if (console_simple(console_cache.port, &w) < 0) return -1;
@@ -433,6 +437,7 @@ int ioctl(int fd, IOCTL_REQ req, ...)
       /* the console's interrupt is Ctrl-C (and Ctrl-Z stops): a program
          that chose other keys (GNU Emacs: C-g) gets every key as typed */
       int isig = (t->c_lflag & ISIG) && t->c_cc[VINTR] == 3;
+      raw_output = !(t->c_oflag & OPOST) || !(t->c_oflag & ONLCR);
       if (console_mode((t->c_lflag & ICANON) != 0, (t->c_lflag & ECHO) != 0,
 		       isig, t->c_cc[VMIN], t->c_cc[VTIME]) < 0) {
 	errno = EIO;
