@@ -30,8 +30,8 @@ world castle = iso "lore/rooms.txt" blocks "lore/blocks.txt" objects "lore/objec
     'c': crate
 
 const SPIKES = 3                            # blocks.txt's third
-const W = 12                                # the hero's footprint, its height
-const H = 20
+const W = 14                                # the hero's footprint, its height
+const H = 30
 # each room's charm: x, y, z (its footprint 8)
 const CX: rom u8[] = [84, 84, 52, 52, 52, 68]
 const CY: rom u8[] = [36, 68, 68, 52, 92, 52]
@@ -45,7 +45,7 @@ var lives: u8 = 3
 var ex: u8 = 50                             # where the hero came in
 var ey: u8 = 50
 
-actor Hero iso walker picture hero height 20 x 50 y 50 jump 10:
+actor Hero iso walker picture hero foot 14 height 30 x 50 y 50 jump 10:
     hurt_t: u8
 
 # a room entered: drawn, its charm (if not taken), the hero at (x, y)
@@ -91,10 +91,10 @@ scene Play:
     update:
         castle.update()
         # the doorways: room = 2 my + mx, a map of 2 x 3
-        if hero.wx == 0 and room & 1 == 1: enter_room(room - 1, 98, 50); return
-        if hero.wx >= 100 and room & 1 == 0: enter_room(room + 1, 2, 50); return
-        if hero.wy == 0 and room >= 2: enter_room(room - 2, 50, 98); return
-        if hero.wy >= 100 and room < 4: enter_room(room + 2, 50, 2); return
+        if hero.wx == 0 and room & 1 == 1: enter_room(room - 1, 96, 50); return
+        if hero.wx >= 98 and room & 1 == 0: enter_room(room + 1, 2, 50); return
+        if hero.wy == 0 and room >= 2: enter_room(room - 2, 50, 96); return
+        if hero.wy >= 98 and room < 4: enter_room(room + 2, 50, 2); return
         # the charm: the hero's box on its own
         if got & BIT[room] == 0:
             let cx: u8 = CX[room]
@@ -108,7 +108,7 @@ scene Play:
                 log "charm {}", charms
                 if charms == 6: go Won
         # spikes underfoot
-        if hero.wz == 0 and castle.cell((hero.wx + 6) >> 4, (hero.wy + 6) >> 4, 0) == SPIKES:
+        if hero.wz == 0 and castle.cell((hero.wx + 7) >> 4, (hero.wy + 7) >> 4, 0) == SPIKES:
             lives -= 1
             log "spikes, lives {}", lives
             if lives == 0: go Over
