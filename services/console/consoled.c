@@ -83,9 +83,6 @@
 /* End with Ctrl and Alt (ESC [ 1 ; 7 F, as xterm: displayd ends the
    graphical session, for a screen without a mouse) */
 #define CTRL_ALT 0x4000000
-/* a key with Alt (left, without Ctrl): in raw mode ESC before it, as
-   xterm's metaSendsEscape (GNU Emacs's Meta: M-x) */
-#define META 0x8000000
 
 /* the line being edited (keyboard thread only), and the cursor in it
    (a byte offset, at the start of a character) */
@@ -507,10 +504,6 @@ static void raw_key(unsigned int c)
 {
   const char * seq = NULL;
   char b;
-  if (c & META) {
-    queue_input("\033", 1, 0);
-    c &= ~META;
-  }
   if (c & CTRL_ALT) {                 /* as xterm: the modifier 7 */
     if ((c & ~CTRL_ALT) == KEY_END) queue_input("\033[1;7F", 6, 0);
     /* Page Up / Down: a window's zoom in displayd (mynos-1jx1) */
@@ -556,9 +549,7 @@ static void raw_key(unsigned int c)
   if (c > 0xFF) return;
   b = (char)c;
   if (b == '\n') b = '\r';
-  /* Backspace sends DEL, as terminals do; Ctrl-H stays 0x08 (GNU Emacs's
-     help) */
-  else if (b == 0x08 && !(control_keys & CK_CTRL)) b = 0x7F;
+  else if (b == 0x08) b = 0x7F;
   queue_input(&b, 1, 0);
   if (echo && b >= ' ' && b < 0x7F) raw_write(&b, 1);
 }
@@ -666,7 +657,7 @@ static void key_typed(unsigned int c)
     raw_key(c);
     return;
   }
-  c &= ~(SHIFTED | CTRL_ALT | META);   /* line editing: an arrow is an arrow */
+  c &= ~(SHIFTED | CTRL_ALT);          /* line editing: an arrow is an arrow */
   if (c == KEY_UP || c == CTRL_P) {
     if (echo) history_move(-1);        /* (unseen, no history: a password) */
   } else if (c == KEY_DOWN || c == CTRL_N) {
@@ -812,11 +803,7 @@ static void scancode(unsigned int key)
     /* Ctrl + Alt is AltGr too, for keyboards without it (key 0x53, Delete,
        is left to Ctrl + Alt + Delete) */
     c = c >= 0x80 ? (UNI | c) : c;
-  else if (!extended && key < 0x80 && (control_keys & (CK_CTRL | CK_ALT)) == CK_ALT &&
-           !altgr_key && (c = layout_char(key)) != 0) {
-    keymap_translate(key);             /* (its state: the locks) */
-    c = META | (c >= 0x80 ? (UNI | c) : c);
-  } else
+  else
     c = keymap_translate(key);
   ext = extended;
   extended = 0;
