@@ -431,3 +431,14 @@ void __init_tls(size_t * aux)
   /* (the thread pointer: always fatal if not set) */
   if (__init_tp(__copy_tls(mem)) < 0) __builtin_trap();
 }
+
+/* umask: kept, given back; MyNOS's file services have no permissions to
+   apply it to */
+#include <sys/stat.h>
+static mode_t mask = 022;
+mode_t umask(mode_t m)
+{
+  mode_t old = mask;
+  mask = m & 0777;
+  return old;
+}
