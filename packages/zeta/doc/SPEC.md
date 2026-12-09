@@ -1583,6 +1583,67 @@ frame, the log of the scene joins.
 
 ---
 
+## C14. Isometric worlds (Filmation)
+
+**Not yet** (mynos-ovtn.1, being built on branch `iso`). The worlds of
+Ultimate's Filmation (Knight Lore, Alien 8, 1984) and Filmation II (Head
+over Heels, 1987): rooms of blocks in three dimensions, seen from a
+fixed corner, objects that walk, fall, are stood on, pushed and carried.
+The Spectrum first: it draws everything in software, and so do these
+worlds; the MSX2 later, through its VDP's commands; the MSX1 not.
+
+```
+game "Lore" for zx48, zx128
+
+blocks stone_b = txt "lore/blocks.txt"     # each block: its picture and mask, in ASCII
+world castle = iso "lore/rooms.txt" blocks stone_b:
+    size (7, 7, 5)                         # cells a room: x, y, height
+    ink 6 on 0                             # a room's colours (or a column in rooms.txt)
+    '#': stone
+    '^': spikes hazard
+    'D': door exit
+    'b': spawn Box
+actor Hero iso walker speed 1 jump 12 sprite hero_s size (12, 12, 18)
+actor Box max 6 iso pushable carryable falls sprite box_s size (14, 14, 14)
+actor Guard max 4 iso moves patrol harms Hero sprite guard_s size (12, 12, 16)
+```
+
+- **Space.** A room is a box of cells, `size (X, Y, Z)`: X to the right
+  and down the screen, Y to the left and down, Z up. A cell is 16 × 16
+  units across and 12 high; an object's position is in units (`x`, `y`,
+  `z`, `ufix`), its box `size (w, d, h)` from its lowest, nearest corner.
+- **The picture.** Isometric: a point (x, y, z) is shown at column
+  `ox + x − y`, line `oy + (x + y) / 2 − z`; a block is 32 pixels wide,
+  its top a diamond 32 × 16 and its sides 12 high, so its columns fall on
+  whole bytes. A room is drawn once, on entry, back to front, each block
+  through its mask; then each frame redraws only where objects moved: the
+  rectangle around an object's old and new places, every block and object
+  in it again in depth order, clipped to it, in a buffer, then copied to
+  the screen (no flicker, no tearing). An object's depth: x + y of its
+  box's centre, then its z; blocks the same by their cell.
+- **Colour.** A room has one ink and one paper (the Spectrum's
+  attributes are 8 × 8 cells: as Filmation, the room's colours, not each
+  object's); its HUD has its own.
+- **`rooms.txt`.** Rooms one after the other, each its layers from the
+  floor up, a layer Y lines of X characters (`.` empty), a blank line
+  between layers, `room N exits n: 3, e: 4` before them (the rooms on
+  its four sides; a door's cell, in a wall, is the way through).
+- **Movement.** Boxes against boxes: a block's cell, an object's box. An
+  object `falls` until something is under it; it stands on blocks and on
+  objects (one carried on a moving one moves with it). `walker`: the
+  stick moves along X and Y (the screen's diagonals), `jump` height in
+  units; `pushable` is moved by a walker that walks into it, if nothing
+  is behind; `carryable` is picked up (`fire2`) and put down where the
+  carrier stands. `moves patrol` turns at a wall; `harms`, `hazard`,
+  `hp` as for flat worlds (C6, C11).
+- **Leaving a room.** Walking out through an exit enters the next room
+  at the opposite side; the room is drawn again (on the 128K on the
+  second screen, then shown).
+- **What it costs.** On entry the room's drawing (`--report` says how
+  long); each frame, the rectangles of what moved: Knight Lore's speed,
+  a few objects at 12-25 frames a second on the Spectrum.
+
+
 # Part E — Outside v0.4
 
 - MSX2+.
