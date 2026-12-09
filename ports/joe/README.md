@@ -16,6 +16,11 @@ patches/mynos.patch, two things, neither MyNOS-specific in spirit:
 - main.c: --as=NAME first, the name it goes by (jmacs, jstar, jpico):
   a package's commands all run bin/joe, not links to it.
 
+files/zeta.jsf: MyNOS's own syntax file, for Zeta (packages/zeta), the
+language of MyNOS's games for Z80 machines: build.sh adds it to JOE's
+syntax files and *.zt to its ftyperc (declarations, types, commands,
+strings, numbers, comments).
+
 The package (ports/joe/package; tools/pkg-build-native.sh): pkg install
 joe, then jmacs FILE (Ctrl-X Ctrl-S saves, Ctrl-X Ctrl-C quits), jstar,
 jpico, joe. It runs on MyNOS 2.0.0 and later: it uses only the ANSI

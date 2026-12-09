@@ -4516,3 +4516,6 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   reverse-i-search; Ctrl-Left and Ctrl-Right (Alt-B, Alt-F) move by a
   word. consoled and vncd send Ctrl with an arrow, Home or End as xterm
   does (`ESC [ 1 ; 5 D`...).
+- **2026-12-09** — JOE highlights Zeta (`ports/joe/files/zeta.jsf`,
+  `*.zt`): the declarations, the types, the commands and the vocabulary,
+  strings, numbers and comments. Package joe 4.8-1.

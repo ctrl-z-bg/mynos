@@ -3,8 +3,8 @@
 # each processor. Its data (rc files, syntax, colours, charmaps) are the
 # same for all three: listed from whichever build is there.
 NAME=joe
-VERSION=4.8
-DESCRIPTION="JOE 4.8, Joe's Own Editor, in the Terminal window: jmacs with Emacs's keys, jstar with WordStar's, jpico with pico's, joe; syntax highlighting for some 70 languages (OCaml, C, sh, Python, Makefiles...)"
+VERSION=4.8-1
+DESCRIPTION="JOE 4.8, Joe's Own Editor, in the Terminal window: jmacs with Emacs's keys, jstar with WordStar's, jpico with pico's, joe; syntax highlighting for some 70 languages (OCaml, C, sh, Python, Makefiles...) and for Zeta (.zt)"
 CATEGORY=productivity
 LICENSE=GPL-2.0-only
 ARCHS='i386 x86_64 aarch64'
