@@ -399,6 +399,8 @@ int mynos_consoleForeground(int pid)
 #define IOCTL_REQ int             /* as musl declares ioctl */
 
 static int std_fd(int fd);
+static int is_tty(int fd);
+static int console_ready(void);
 
 int ioctl(int fd, IOCTL_REQ req, ...)
 {
@@ -420,7 +422,7 @@ int ioctl(int fd, IOCTL_REQ req, ...)
     errno = ENOTTY;
     return -1;
   }
-  if (fd >= 0 && fd <= 2 && service_port(console_name(), &console_cache) >= 0) {
+  if (((fd >= 0 && fd <= 2) || is_tty(fd)) && service_port(console_name(), &console_cache) >= 0) {
     switch (req) {
     case TCGETS:
       tio_init();
@@ -428,8 +430,11 @@ int ioctl(int fd, IOCTL_REQ req, ...)
       return 0;
     case TCSETS: case TCSETSW: case TCSETSF: {
       const struct termios * t = arg;
+      /* the console's interrupt is Ctrl-C (and Ctrl-Z stops): a program
+         that chose other keys (GNU Emacs: C-g) gets every key as typed */
+      int isig = (t->c_lflag & ISIG) && t->c_cc[VINTR] == 3;
       if (console_mode((t->c_lflag & ICANON) != 0, (t->c_lflag & ECHO) != 0,
-		       (t->c_lflag & ISIG) != 0, t->c_cc[VMIN], t->c_cc[VTIME]) < 0) {
+		       isig, t->c_cc[VMIN], t->c_cc[VTIME]) < 0) {
 	errno = EIO;
 	return -1;
       }
@@ -437,6 +442,12 @@ int ioctl(int fd, IOCTL_REQ req, ...)
       tio = *t;
       return 0;
     }
+    case FIONREAD:
+      /* what a read would get at once: the console says whether there is
+         something, not how much (GNU Emacs asks, and takes a failure for
+         its terminal gone) */
+      *(int *)arg = console_ready() ? 1 : 0;
+      return 0;
     case TIOCGWINSZ: {
       /* the console's size: a terminal window's changes */
       struct winsize * w = arg;
@@ -619,6 +630,9 @@ static struct {
   int track;                    /* not appending: pos, spos, the cache */
   int ro;                       /* read only: the blocks below */
   int pipe;                     /* tmpfs's: no position, nothing kept */
+  int dir;                      /* a directory: no descriptor of its service;
+                                   fstat, close, and the *at functions' start */
+  int tty;                      /* /dev/tty: the console, as 0 and 1 are */
   long long pos, spos, coff;
   int clen;
   char * cache;
@@ -874,7 +888,7 @@ int poll(struct pollfd * fds, nfds_t nfds, int timeout)
         sidx[nsock++] = i;
         continue;
       }
-      if (f == 0 && service_port(console_name(), &console_cache) >= 0) {
+      if ((f == 0 || is_tty(f)) && service_port(console_name(), &console_cache) >= 0) {
         console = 1;
         if ((fds[i].events & (POLLIN | POLLRDNORM)) && console_ready())
           ev = POLLIN | POLLRDNORM;
@@ -961,8 +975,10 @@ int pselect(int n, fd_set * rd, fd_set * wr, fd_set * ex,
                    ts ? (int)(ts->tv_sec * 1000 + (ts->tv_nsec + 999999) / 1000000) : -1);
 }
 
-/* fcntl: a socket's flags here (O_NONBLOCK); the rest to the kernel, as
-   musl's would (which has no fcntl: -ENOSYS) */
+/* fcntl: a socket's flags here (O_NONBLOCK); a file's of the services
+   here too: no descriptor flags to keep (MyNOS's spawn passes none of
+   them: FD_CLOEXEC is so already), its status flags as it was opened; the
+   rest to the kernel, as musl's would (which has no fcntl: -ENOSYS) */
 int fcntl(int fd, int cmd, ...)
 {
   va_list ap;
@@ -971,11 +987,71 @@ int fcntl(int fd, int cmd, ...)
   arg = va_arg(ap, long);
   va_end(ap);
   if (SOCKET(fd)) return __mynos_sock_ops->fcntl(fd, cmd, arg);
+  {
+    int slot = file_slot(fd);
+    if (slot >= 0)
+      switch (cmd) {
+      case F_GETFD: return FD_CLOEXEC;
+      case F_SETFD: return 0;
+      case F_GETFL:
+        return files[slot].dir ? O_RDONLY | O_DIRECTORY
+          : (files[slot].ro ? O_RDONLY : O_RDWR) | (files[slot].track ? 0 : O_APPEND);
+      case F_SETFL: return 0;
+      default: errno = EINVAL; return -1;
+      }
+  }
   if (cmd == F_SETFL) arg |= O_LARGEFILE;
   return result(sys3(NR_fcntl, fd, cmd, arg));
 }
 
 /* ---- the replaced functions ---- */
+
+static void dir_stat(struct stat * st, int writable)
+{
+  memset(st, 0, sizeof(*st));
+  st->st_mode = S_IFDIR | (writable ? 0755 : 0555);
+  st->st_nlink = 2;
+}
+
+static int is_tty(int fd)
+{
+  int slot = file_slot(fd);
+  return slot >= 0 && files[slot].tty;
+}
+
+/* /dev/tty's descriptor: a slot that is the console */
+static int tty_open(void)
+{
+  int slot;
+  if (service_port(console_name(), &console_cache) < 0) { errno = ENXIO; return -1; }
+  for (slot = 0; slot < FD_MAX - 3 && files[slot].used; slot++)
+    ;
+  if (slot == FD_MAX - 3) { errno = EMFILE; return -1; }
+  memset(&files[slot], 0, sizeof files[slot]);
+  files[slot].used = 1;
+  files[slot].tty = 1;
+  files[slot].fd = -1;
+  files[slot].path = strdup("/dev/tty");
+  return FD_BASE + slot;
+}
+
+/* a directory's descriptor: a slot without a service's descriptor */
+static int dir_open(int s, const char * path)
+{
+  char abs[CWD_MAX];
+  int slot;
+  if (absolute(path, abs, sizeof abs) < 0) return -1;
+  for (slot = 0; slot < FD_MAX - 3 && files[slot].used; slot++)
+    ;
+  if (slot == FD_MAX - 3) { errno = EMFILE; return -1; }
+  memset(&files[slot], 0, sizeof files[slot]);
+  files[slot].used = 1;
+  files[slot].dir = 1;
+  files[slot].service = s;
+  files[slot].fd = -1;
+  files[slot].path = strdup(abs);
+  return FD_BASE + slot;
+}
 
 int open(const char * path, int flags, ...)
 {
@@ -991,6 +1067,8 @@ int open(const char * path, int flags, ...)
     va_end(ap);
   }
 
+  /* the terminal of the program: the console (GNU Emacs opens it) */
+  if (!strcmp(path, "/dev/tty")) return tty_open();
   if ((s = resolve(path, name)) < 0) return -1;
   if (service(s) < 0) {
     if (s == MEMROFS)    /* no filesystem: the kernel's own file */
@@ -998,9 +1076,11 @@ int open(const char * path, int flags, ...)
     errno = ENOENT;
     return -1;
   }
-  if (!name[0]) { errno = EISDIR; return -1; }
-
-  if ((flags & O_ACCMODE) != O_RDONLY) f |= FS_O_WRITE;
+  /* (musl's O_ACCMODE has O_PATH in it: the two bits alone, O_PATH reads) */
+  if ((flags & 3) != O_RDONLY) f |= FS_O_WRITE;
+  /* a directory, opened to read: a descriptor of its own, as POSIX has
+     them (O_DIRECTORY, O_PATH: GNU Emacs asks so whether it is one) */
+  if (!name[0]) return (f & FS_O_WRITE) ? (errno = EISDIR, -1) : dir_open(s, path);
   if (flags & O_CREAT)  f |= FS_O_CREAT;
   if (flags & O_TRUNC)  f |= FS_O_TRUNC;
   if (flags & O_APPEND) f |= FS_O_APPEND;
@@ -1012,6 +1092,14 @@ int open(const char * path, int flags, ...)
   if ((fd = fs_simple(s, &w, 1)) < 0) {
     if (s == MEMROFS && errno == ENOENT && !strcmp(name, KERNEL_BYTECODE))
       return result(sys3(NR_open, (long)path, flags, 0));
+    if (errno == EISDIR && !(f & FS_O_WRITE)) return dir_open(s, path);
+    return -1;
+  }
+  if (flags & O_DIRECTORY) {            /* a file, not what was asked */
+    fs_start(&w, FS_CLOSE);
+    wire_put_int(&w, fd);
+    fs_simple(s, &w, 0);
+    errno = ENOTDIR;
     return -1;
   }
   limit = redir_opening ? FD_MAX : FD_MAX - 3;
@@ -1025,12 +1113,14 @@ int open(const char * path, int flags, ...)
     return -1;
   }
   files[slot].used = 1;
+  files[slot].dir = 0;
+  files[slot].tty = 0;
   files[slot].service = s;
   files[slot].fd = (int)fd;
   files[slot].path = NULL;
   files[slot].pipe = s == TMPFS && fd >= FS_PIPE_FD;
   files[slot].track = !(flags & O_APPEND) && !files[slot].pipe;
-  files[slot].ro = (flags & O_ACCMODE) == O_RDONLY;
+  files[slot].ro = (flags & 3) == O_RDONLY;
   files[slot].pos = files[slot].spos = files[slot].coff = 0;
   files[slot].clen = 0;
   files[slot].cache = NULL;
@@ -1060,6 +1150,7 @@ int close(int fd)
   files[slot].used = 0;
   free(files[slot].path);
   files[slot].path = NULL;
+  if (files[slot].dir || files[slot].tty) return 0;   /* nothing open in a service */
   free(files[slot].cache);
   files[slot].cache = NULL;
   files[slot].clen = 0;
@@ -1205,11 +1296,12 @@ ssize_t read(int fd, void * buf, size_t count)
 
   fd = std_fd(fd);
   if (SOCKET(fd)) return __mynos_sock_ops->read(fd, buf, count);
-  if (fd == 0 && service_port(console_name(), &console_cache) >= 0)
+  if ((fd == 0 || is_tty(fd)) && service_port(console_name(), &console_cache) >= 0)
     return console_read(console_cache.port, buf, count);
   slot = file_slot(fd);
   if (CLOSED(fd, slot)) { errno = EBADF; return -1; }
   if (slot < 0) return result(sys3(NR_read, fd, (long)buf, count));
+  if (files[slot].dir) { errno = EISDIR; return -1; }
 
   if (files[slot].track && files[slot].ro) {
     ssize_t r;
@@ -1249,7 +1341,7 @@ ssize_t write(int fd, const void * buf, size_t count)
   if (SOCKET(fd)) return __mynos_sock_ops->write(fd, buf, count);
   slot = file_slot(fd);
 
-  if (slot < 0 && (fd == 1 || fd == 2) && console_owns_output() &&
+  if (((slot < 0 && (fd == 1 || fd == 2) && console_owns_output()) || is_tty(fd)) &&
       service_port(console_name(), &console_cache) >= 0)
     return console_write(console_cache.port, buf, count);
   if (CLOSED(fd, slot)) { errno = EBADF; return -1; }
@@ -1283,7 +1375,8 @@ off_t lseek(int fd, off_t offset, int whence)
 
   if (CLOSED(fd, slot)) { errno = EBADF; return -1; }
   if (slot < 0) return result(sys3(NR_lseek, fd, (long)offset, whence));
-  if (files[slot].pipe) { errno = ESPIPE; return -1; }
+  if (files[slot].pipe || files[slot].tty) { errno = ESPIPE; return -1; }
+  if (files[slot].dir) return 0;
   if (files[slot].track && (whence == SEEK_SET || whence == SEEK_CUR)) {
     long long p = whence == SEEK_SET ? offset : files[slot].pos + offset;
     if (p < 0) { errno = EINVAL; return -1; }
@@ -1369,7 +1462,7 @@ int fstat(int fd, struct stat * st)
   if (SOCKET(fd)) return __mynos_sock_ops->fstat(fd, st);
   slot = file_slot(fd);
   memset(st, 0, sizeof(*st));
-  if (slot < 0 && fd >= 0 && fd <= 2) {
+  if ((slot < 0 && fd >= 0 && fd <= 2) || is_tty(fd)) {
     /* the console: a terminal, a character device (the kernel's fstat64
        knows only its bytecode file's descriptor) */
     st->st_mode = S_IFCHR | 0620;
@@ -1395,6 +1488,10 @@ int fstat(int fd, struct stat * st)
     return 0;
   } else {
     off_t cur, size;
+    if (files[slot].dir) {
+      dir_stat(st, files[slot].service != MEMROFS);
+      return 0;
+    }
     if (files[slot].pipe) {
       st->st_mode = S_IFIFO | 0600;
       st->st_nlink = 1;
@@ -1414,12 +1511,6 @@ int fstat(int fd, struct stat * st)
   }
 }
 
-static void dir_stat(struct stat * st, int writable)
-{
-  memset(st, 0, sizeof(*st));
-  st->st_mode = S_IFDIR | (writable ? 0755 : 0555);
-  st->st_nlink = 2;
-}
 
 int stat(const char * path, struct stat * st)
 {
@@ -1466,6 +1557,134 @@ int access(const char * path, int mode)
   return 0;
 }
 
+/* The *at functions: the plain ones, a relative path taken from the
+   directory dirfd (one open: its path) or the current one. musl's make
+   calls the kernel does not have; gnulib's programs use them (GNU Emacs). */
+static const char * at(int dirfd, const char * path, char * buf)
+{
+  int slot;
+  if (dirfd == AT_FDCWD || path[0] == '/') return path;
+  slot = file_slot(dirfd);
+  if (slot < 0 || !files[slot].path) { errno = EBADF; return NULL; }
+  if (!files[slot].dir) { errno = ENOTDIR; return NULL; }
+  if (snprintf(buf, CWD_MAX, "%s/%s", files[slot].path, path) >= CWD_MAX) {
+    errno = ENAMETOOLONG;
+    return NULL;
+  }
+  return buf;
+}
+
+int openat(int dirfd, const char * path, int flags, ...)
+{
+  int mode = 0;
+  if (flags & O_CREAT) {
+    va_list ap;
+    va_start(ap, flags);
+    mode = va_arg(ap, int);
+    va_end(ap);
+  }
+  char buf[CWD_MAX];
+  if (!(path = at(dirfd, path, buf))) return -1;
+  return open(path, flags, mode);
+}
+
+int fstatat(int dirfd, const char * path, struct stat * st, int flags)
+{
+  char buf[CWD_MAX];
+  if ((flags & AT_EMPTY_PATH) && !path[0]) return fstat(dirfd, st);
+  if (!(path = at(dirfd, path, buf))) return -1;
+  return (flags & AT_SYMLINK_NOFOLLOW) ? lstat(path, st) : stat(path, st);
+}
+
+int mkdirat(int dirfd, const char * path, mode_t mode)
+{
+  char buf[CWD_MAX];
+  if (!(path = at(dirfd, path, buf))) return -1;
+  return mkdir(path, mode);
+}
+
+int unlinkat(int dirfd, const char * path, int flags)
+{
+  char buf[CWD_MAX];
+  if (!(path = at(dirfd, path, buf))) return -1;
+  return (flags & AT_REMOVEDIR) ? rmdir(path) : unlink(path);
+}
+
+int renameat(int olddirfd, const char * from, int newdirfd, const char * to)
+{
+  char b1[CWD_MAX], b2[CWD_MAX];
+  if (!(from = at(olddirfd, from, b1)) || !(to = at(newdirfd, to, b2))) return -1;
+  return rename(from, to);
+}
+
+/* faccessat: access, for a path from the current directory or absolute
+   (no directory descriptors: ENOTSUP); musl's makes a call the kernel does
+   not have (GNU Emacs looks for its Lisp with it) */
+int faccessat(int dirfd, const char * path, int mode, int flags)
+{
+  char buf[CWD_MAX];
+  (void)flags;                 /* AT_EACCESS, AT_SYMLINK_NOFOLLOW: the same here */
+  if (!(path = at(dirfd, path, buf))) return -1;
+  return access(path, mode);
+}
+
+
+/* MyNOS has no users and no permissions (access): a mode or an owner is
+   accepted, and changes nothing, for a file that is there (GNU Emacs sets
+   a file's modes after it saves it) */
+int chmod(const char * path, mode_t mode)
+{
+  struct stat st;
+  (void)mode;
+  return stat(path, &st);
+}
+
+int fchmod(int fd, mode_t mode)
+{
+  struct stat st;
+  (void)mode;
+  return fstat(fd, &st);
+}
+
+int fchmodat(int dirfd, const char * path, mode_t mode, int flags)
+{
+  char buf[CWD_MAX];
+  (void)flags;
+  if (!(path = at(dirfd, path, buf))) return -1;
+  return chmod(path, mode);
+}
+
+int chown(const char * path, uid_t owner, gid_t group)
+{
+  struct stat st;
+  (void)owner; (void)group;
+  return stat(path, &st);
+}
+
+int fchown(int fd, uid_t owner, gid_t group)
+{
+  struct stat st;
+  (void)owner; (void)group;
+  return fstat(fd, &st);
+}
+
+/* MyNOS's files have no symbolic links: a file that is there is not one */
+ssize_t readlink(const char * path, char * buf, size_t size)
+{
+  struct stat st;
+  (void)buf; (void)size;
+  if (lstat(path, &st) < 0) return -1;
+  errno = EINVAL;
+  return -1;
+}
+
+ssize_t readlinkat(int dirfd, const char * path, char * buf, size_t size)
+{
+  char b[CWD_MAX];
+  if (!(path = at(dirfd, path, b))) return -1;
+  return readlink(path, buf, size);
+}
+
 /* ---- directories ---- */
 
 struct __dirstream {
@@ -1477,6 +1696,7 @@ struct __dirstream {
   int count;
   char * names;            /* count names, each with its final 0 */
   char * dirs;             /* count flags: a directory */
+  int fd;                  /* fdopendir's: closed with it (-1: none) */
   struct dirent entry;
 };
 
@@ -1498,6 +1718,7 @@ DIR * opendir(const char * path)
   }
   if ((d = calloc(1, sizeof(*d))) == NULL) { errno = ENOMEM; return NULL; }
   d->service = s;
+  d->fd = -1;
   strcpy(d->name, name);
   return d;
 }
@@ -1589,8 +1810,29 @@ void rewinddir(DIR * d)
   free(d->dirs); d->dirs = NULL;
 }
 
+/* a directory's descriptor (open, O_DIRECTORY) listed: its path's; the
+   descriptor is the DIR's from then on, closed by closedir (POSIX). musl's
+   reads the kernel's directory, which MyNOS's files are not */
+DIR * fdopendir(int fd)
+{
+  int slot = file_slot(fd);
+  DIR * d;
+  if (slot < 0) { errno = EBADF; return NULL; }
+  if (!files[slot].dir || !files[slot].path) { errno = ENOTDIR; return NULL; }
+  if (!(d = opendir(files[slot].path))) return NULL;
+  d->fd = fd;
+  return d;
+}
+
+int dirfd(DIR * d)
+{
+  if (d->fd < 0) { errno = ENOTSUP; return -1; }
+  return d->fd;
+}
+
 int closedir(DIR * d)
 {
+  if (d->fd >= 0) close(d->fd);
   free(d->names);
   free(d->dirs);
   free(d);

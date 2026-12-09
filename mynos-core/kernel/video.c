@@ -361,21 +361,26 @@ static void erase(int r, int c0, int c1)    /* row r, columns c0..c1-1 */
   }
 }
 
-static void scroll_up(int top, int n)       /* lines top.. move up by n */
+/* the scrolling region (CSI top ; bottom r, a VT100's DECSTBM): the lines
+   a newline at its bottom, IND, RI, IL and DL move; the whole screen
+   unless a program sets one (GNU Emacs scrolls a window so) */
+static int margin_top = 0, margin_bottom = ROWS - 1;
+
+static void scroll_up(int top, int n)       /* lines top..bottom move up by n */
 {
-  int r;
-  if (top == 0 && !on_alternate)
+  int r, bottom = margin_bottom;
+  if (top == 0 && bottom == ROWS - 1 && !on_alternate)
     for (r = 0; r < n && r < ROWS; r++) sb_push(r);
-  for (r = top; r < ROWS; r++) {
-    if (r + n < ROWS) kmemcpy(CELL(r, 0), CELL(r + n, 0), 2 * COLUMNS);
+  for (r = top; r <= bottom; r++) {
+    if (r + n <= bottom) kmemcpy(CELL(r, 0), CELL(r + n, 0), 2 * COLUMNS);
     else erase(r, 0, COLUMNS);
   }
 }
 
-static void scroll_down(int top, int n)     /* lines top.. move down by n */
+static void scroll_down(int top, int n)     /* lines top..bottom move down by n */
 {
   int r;
-  for (r = ROWS - 1; r >= top; r--) {
+  for (r = margin_bottom; r >= top; r--) {
     if (r - n >= top) kmemcpy(CELL(r, 0), CELL(r - n, 0), 2 * COLUMNS);
     else erase(r, 0, COLUMNS);
   }
@@ -385,10 +390,8 @@ static void newline(void)
 {
   col = 0;
   wrap_pending = 0;
-  if (++row >= ROWS) {
-    scroll_up(0, 1);
-    row = ROWS - 1;
-  }
+  if (row == margin_bottom) scroll_up(margin_top, 1);
+  else if (row < ROWS - 1) row++;
 }
 
 static void put(char c, char a)
@@ -463,11 +466,13 @@ static void alternate(int on)
       for (r = 0; r < ROWS; r++) erase(r, 0, COLUMNS);
       row = col = 0;
     }
+    margin_top = 0; margin_bottom = ROWS - 1;
   } else if (!on && on_alternate) {
     kmemcpy((char *)BASE_VIDEO, saved_screen, sizeof(saved_screen));
     row = saved_screen_row;
     col = saved_screen_col;
     on_alternate = 0;
+    margin_top = 0; margin_bottom = ROWS - 1;
   }
 }
 
@@ -525,8 +530,16 @@ static void csi(char final)
     default: erase(row, 0, COLUMNS);
     }
     break;
-  case 'L': scroll_down(row, n); break;
-  case 'M': scroll_up(row, n); break;
+  /* lines inserted, deleted: inside the scrolling region only */
+  case 'L': if (row >= margin_top && row <= margin_bottom) scroll_down(row, n); break;
+  case 'M': if (row >= margin_top && row <= margin_bottom) scroll_up(row, n); break;
+  case 'r': {
+    int t = param(0, 1) - 1, b = param(1, ROWS) - 1;
+    if (b > ROWS - 1) b = ROWS - 1;
+    if (t < b) { margin_top = t; margin_bottom = b; }
+    row = col = 0;                    /* the cursor home, as a VT100's */
+    break;
+  }
   case 'P':                           /* delete n characters */
     for (c = col; c < COLUMNS; c++) {
       if (c + n < COLUMNS) {
@@ -576,12 +589,15 @@ static void term_char(char c)
       params[0] = 0;
     } else if (c == 'E') newline();               /* NEL: next line */
     else if (c == 'D') {                           /* IND: down, scrolling */
-      if (row == ROWS - 1) scroll_up(0, 1); else row++;
+      if (row == margin_bottom) scroll_up(margin_top, 1); else if (row < ROWS - 1) row++;
     } else if (c == 'M') {                         /* RI: up, scrolling */
-      if (row == 0) scroll_down(0, 1); else row--;
+      if (row == margin_top) scroll_down(margin_top, 1); else if (row > 0) row--;
     } else if (c == '7') { saved_row = row; saved_col = col; }
     else if (c == '8') { row = saved_row; col = saved_col; }
-    else if (c == 'c') { clear_screen(); fg = 7; bg = 0; bold = reverse = 0; update_attr(); }
+    else if (c == 'c') {
+      margin_top = 0; margin_bottom = ROWS - 1;
+      clear_screen(); fg = 7; bg = 0; bold = reverse = 0; update_attr();
+    }
     return;
   }
   if (esc_state == 2) {               /* CSI parameters, then the final */
