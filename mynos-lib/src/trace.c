@@ -12,6 +12,8 @@
 
 /* The event recorder's system call (native 32): see mynos.h. */
 
+#include <unistd.h>
+#include <stdlib.h>
 #include <mynos.h>
 #include "syscall.h"
 
@@ -22,6 +24,19 @@ int mynos_trace(int op, void * arg1, unsigned int arg2) {
 /* processes (native 33) */
 int mynos_processes(mynos_process_t * buf, int max) {
   return __mynos_syscall(33, (long)buf, max, 0, 0, 0);
+}
+
+int mynos_isSibling(int pid) {
+  mynos_process_t * ps = malloc(1000 * sizeof *ps);
+  int n, i, ours = -1, its = -2, self = (int)getpid();
+  if (!ps) return 0;
+  n = mynos_processes(ps, 1000);
+  for (i = 0; i < n; i++) {
+    if (ps[i].pid == self) ours = ps[i].ppid;
+    if (ps[i].pid == pid) its = ps[i].ppid;
+  }
+  free(ps);
+  return ours == its;
 }
 
 /* kill (native 34) */

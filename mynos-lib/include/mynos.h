@@ -160,6 +160,9 @@ typedef struct {
   char name[16];              /* the program's base name */
 } mynos_process_t;
 int mynos_processes(mynos_process_t * buf, int max);
+/* whether pid is a child of our own parent: for a service that init
+   started, whether pid is another of init's */
+int mynos_isSibling(int pid);
 
 /* end a process (native 34), as killed (SIGKILL): not init, not one with
    privileges the caller lacks; 0 or an error */
@@ -328,11 +331,13 @@ int mynos_piScreen(int op, int w, int h, unsigned long * out);
 int mynos_piFirmware(unsigned int * buf, int len);
 /* a Raspberry Pi's devices, as its firmware's device tree says (native
    call 106): MYNOS_PI_PCIE, MYNOS_PI_GENET, MYNOS_PI_WIFI (the Wi-Fi on
-   the Arasan SDHCI, which QEMU's raspi4b gives the SD card instead); 0
+   the Arasan SDHCI, which QEMU's raspi4b gives the SD card instead),
+   MYNOS_PI_USB_BOOT (the firmware started it from a USB drive); 0
    elsewhere */
 #define MYNOS_PI_PCIE  1
 #define MYNOS_PI_GENET 2
 #define MYNOS_PI_WIFI  4
+#define MYNOS_PI_USB_BOOT 8
 int mynos_piDevices(void);
 /* the DMA area: MYNOS_DMA_AREA_SIZE bytes of RAM below 16 MB, on a 64 KB
    boundary, chosen by the kernel at boot, for ISA DMA (a sound card's),
