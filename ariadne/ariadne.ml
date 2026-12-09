@@ -3001,7 +3001,7 @@ let held_wheel : (int * float) option ref = ref None
 let push_input e = if List.length !input_queue < 400 then input_queue := !input_queue @ [ e ]
 
 (* a mask that covers all of a w x h box (a translucent fill: drawn with
-   its alpha as the opacity); the last few kept *)
+   its alpha as the opacity); the last few kept, 8 MB at most *)
 let full_masks : ((int * int) * Gfx.mask) list ref = ref []
 let full_mask w h =
   match List.assoc_opt (w, h) !full_masks with
@@ -3009,7 +3009,12 @@ let full_mask w h =
   | None ->
     (* (all ink: Gfx's masks have 0 the ink, 255 the paper) *)
     let m = { Gfx.mask_width = w; mask_height = h; grey = String.make (w * h) '\000' } in
-    full_masks := ((w, h), m) :: List.filteri (fun i _ -> i < 7) !full_masks;
+    (* (8 MB of them at most: one of a picture painted aside, a transformed
+       box's, is up to 8 MB alone; eight of those were kept) *)
+    let rec keep room = function
+      | ((_, m) as x) :: rest when room - String.length m.Gfx.grey >= 0 -> x :: keep (room - String.length m.Gfx.grey) rest
+      | _ -> [] in
+    full_masks := keep (8 * 1024 * 1024) (((w, h), m) :: List.filteri (fun i _ -> i < 7) !full_masks);
     m
 
 (* a video's native controls (the HTML Standard's: the user agent's): a
