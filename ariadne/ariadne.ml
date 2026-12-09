@@ -104,6 +104,7 @@ type loaded = {
   started : (string, unit) Hashtbl.t;             (* fetches begun (pics_lock) *)
   ended : (string, unit) Hashtbl.t;               (* fetches over, a picture or not (pics_lock) *)
   imgs : (int, img_req) Hashtbl.t;                (* its imgs' requests, by element (the window's thread) *)
+  svg_pics : (string, unit) Hashtbl.t;            (* of its pictures, those of inline svgs (Svg.data_url) *)
   lazy_imgs : (int, Dom.node * string) Hashtbl.t; (* loading=lazy imgs not yet near the viewport: their URLs *)
   mutable lazy_index : (Layout.page * Layout.index) option;   (* the last layout's index, for them *)
   mutable anim_shown : bool;                      (* CSS animations run in view (anim_tick) *)
@@ -564,7 +565,7 @@ let load ?post ?html ?base_url ?framed ?frame ?(tab = 0) ?parent ?agent ?(sandbo
   let title_of () = match Dom.find (fun n -> Dom.is_html n "title") doc with
     | Some t -> String.trim (Text.collapse (Dom.text_content t)) | None -> "" in
   let l = { response; doc; base; sandbox; sheets; css; title = title_of (); laid = None; last = None; styled = None;
-            pics = Hashtbl.create 16; started = Hashtbl.create 16; ended = Hashtbl.create 16; imgs = Hashtbl.create 16; lazy_imgs = Hashtbl.create 4; lazy_index = None; view_index = None; anim_shown = false; load_waits = ""; relaid = false; anim_dirt = Hashtbl.create 8; hover_dirt = Hashtbl.create 8; anim_last = 0.; el_scroll = Hashtbl.create 4; snapped = Hashtbl.create 2; snap_passing = Hashtbl.create 1; snap_wheel = 0.; scrolled = Hashtbl.create 4; scroll_gen = 0; imgs_version = -1; imgs_ins = -1; imgs_view = (0, 0); links = Hashtbl.create 8; links_version = -1; links_ins = -1; reported = Hashtbl.create 16; hurried = Hashtbl.create 16; policies = Hashtbl.create 4;
+            pics = Hashtbl.create 16; started = Hashtbl.create 16; ended = Hashtbl.create 16; imgs = Hashtbl.create 16; svg_pics = Hashtbl.create 4; lazy_imgs = Hashtbl.create 4; lazy_index = None; view_index = None; anim_shown = false; load_waits = ""; relaid = false; anim_dirt = Hashtbl.create 8; hover_dirt = Hashtbl.create 8; anim_last = 0.; el_scroll = Hashtbl.create 4; snapped = Hashtbl.create 2; snap_passing = Hashtbl.create 1; snap_wheel = 0.; scrolled = Hashtbl.create 4; scroll_gen = 0; imgs_version = -1; imgs_ins = -1; imgs_view = (0, 0); links = Hashtbl.create 8; links_version = -1; links_ins = -1; reported = Hashtbl.create 16; hurried = Hashtbl.create 16; policies = Hashtbl.create 4;
             sized = 0; laid_sized = 0; console = ""; session = None; js = None; scripts_done = false; attached = false;
             frames_version = -1; frames_scanned = false; load_sent = false; window_loaded = false;
             closed = false; frames = Hashtbl.create 2; up = frame; tab; last_version = -1; t_relayout = 0.; t_changed = 0.; font_gen = 0; restyle = false; restyled_since = false; changed_since = None; unchanged_since = true; relaying = false; inval = 0; sharing = false; lcache = Layout.new_cache (); progress; settled = false; lh = 0;
@@ -1213,6 +1214,43 @@ let resnap l (page : Layout.page) =
           true
         end) false page.scrollers
 
+(* an inline svg's versions (one animated, a chart its script draws again:
+   each a picture of its own, its text, its pixels): those the page shows
+   now are kept, and while one is not decoded, the last of its element's
+   that is, shown meanwhile; the others dropped, after each layout. (They
+   were kept, up to [max_pics], as long as the page: gigabytes, where a
+   chart's are megabytes; and no version after those was shown) *)
+let decoded l u = match Hashtbl.find_opt l.pics u with Some (Some p) -> p.scaled <> [] | _ -> false
+let svgs_kept l =
+  Mutex.protect pics_lock (fun () ->
+      if Hashtbl.length l.svg_pics > 0 then begin
+        let c = l.lcache in
+        if Hashtbl.length c.Layout.c_nodes > 0 then
+          Hashtbl.filter_map_inplace (fun id k -> if Hashtbl.mem c.Layout.c_nodes id then Some k else None) c.c_svgs;
+        let keep = Hashtbl.create 16 and was = Hashtbl.create 16 in
+        let rec back u k =
+          if k > 0 && not (decoded l u) then
+            match Hashtbl.find_opt c.c_svg_was u with
+            | Some v when not (Hashtbl.mem keep v) ->
+              (* (the versions between, not decoded, skipped) *)
+              let rec last v k = if decoded l v || k = 0 then Some v else Option.bind (Hashtbl.find_opt c.c_svg_was v) (fun v -> last v (k - 1)) in
+              (match last v k with Some v when decoded l v -> Hashtbl.replace keep v (); Hashtbl.replace was u v | _ -> ())
+            | Some v -> Hashtbl.replace was u v
+            | None -> () in
+        Hashtbl.iter (fun _ (k : Layout.svg_kept) -> Hashtbl.replace keep k.s_url ()) c.c_svgs;
+        Hashtbl.iter (fun _ (k : Layout.svg_kept) -> back k.s_url 100) c.c_svgs;
+        Hashtbl.reset c.c_svg_was; Hashtbl.iter (Hashtbl.replace c.c_svg_was) was;
+        Hashtbl.filter_map_inplace (fun u () ->
+            (* (one being fetched: once it is in) *)
+            if Hashtbl.mem keep u || (Hashtbl.mem l.started u && not (Hashtbl.mem l.ended u)) then Some ()
+            else begin
+              if not (Hashtbl.mem l.ended u) then Loader.got l.progress;
+              Hashtbl.remove l.pics u; Hashtbl.remove l.started u; Hashtbl.remove l.ended u; Hashtbl.remove l.hurried u;
+              Hashtbl.remove l.reported u;
+              None
+            end) l.svg_pics
+      end)
+
 let rec layout_at ?(snapping = true) l ~width ~height =
   view_height l height;
   match l.laid with
@@ -1281,6 +1319,7 @@ let rec layout_at ?(snapping = true) l ~width ~height =
     end;
     keep p;
     l.last <- Some p;
+    svgs_kept l;
     l.last_version <- tree_version l;
     l.relaid <- true;
     (* (the scripts' copy is of the one before: an animation's step changes
@@ -1375,7 +1414,8 @@ let worker () =
      | Fetch (l, key), Some images
        when (not l.closed) && Mutex.protect pics_lock (fun () ->
            (* once: a picture on screen is asked for first, then met again in order *)
-           if Hashtbl.mem l.started key then false else (Hashtbl.replace l.started key (); true)) ->
+           (* (nor one dropped meanwhile: svgs_kept) *)
+           if Hashtbl.mem l.started key || not (Hashtbl.mem l.pics key) then false else (Hashtbl.replace l.started key (); true)) ->
        let cors, url = Layout.pic_request key in
        let policy = Mutex.protect pics_lock (fun () -> Option.value (Hashtbl.find_opt l.policies key) ~default:"") in
        let body =
@@ -1424,7 +1464,9 @@ let worker () =
        Loader.got l.progress;
        Mutex.protect pics_lock (fun () ->
            Hashtbl.replace l.pics url p; Hashtbl.replace l.ended url (); incr pics_gen;
-           match p with Some p -> l.sized <- l.sized + 1; cache_add url p | None -> ())
+           match p with
+           | Some p -> l.sized <- l.sized + 1; if not (String.starts_with ~prefix:Svg.inline_prefix url) then cache_add url p
+           | None -> ())
      | Scale (p, w, h), Some images ->
        let t0 = now () in
        (match Images.decode ~images ~width:w ~height:h p.data with
@@ -1556,12 +1598,19 @@ let pic_image l src w h =
         (* not met before (an inline svg's): fetched first *)
         paint_incomplete := true;
         if Hashtbl.length l.pics < max_pics && register l u then begin
-          Hashtbl.replace l.hurried u (); first := true
+          Hashtbl.replace l.hurried u (); first := true;
+          if String.starts_with ~prefix:Svg.inline_prefix u then Hashtbl.replace l.svg_pics u ()
         end;
         None) in
   (match !ask with Some p -> enqueue (Scale (p, w, h)) | None -> ());
   if !first then enqueue ~first:true (Fetch (l, u));
-  r
+  (* (an inline svg's new version, not decoded yet: the one before) *)
+  match r with
+  | None when String.starts_with ~prefix:Svg.inline_prefix u ->
+    Mutex.protect pics_lock (fun () ->
+        Option.bind (Hashtbl.find_opt l.lcache.Layout.c_svg_was u) (fun v ->
+            match Hashtbl.find_opt l.pics v with Some (Some p) -> List.assoc_opt (w, h) p.scaled | _ -> None))
+  | r -> r
 
 (* ---- --dump, --layout, --time ---- *)
 
@@ -2241,14 +2290,13 @@ let images_tick l =
     Hashtbl.iter (fun _ r -> Hashtbl.replace mine r.iurl ()) l.imgs;
     let css = Mutex.protect pics_lock (fun () ->
         Hashtbl.fold (fun u () acc ->
-            if Hashtbl.mem l.reported u || Hashtbl.mem mine u then acc else u :: acc) l.ended []) in
+            if String.starts_with ~prefix:"data:" u || Hashtbl.mem l.reported u || Hashtbl.mem mine u then acc else u :: acc) l.ended []) in
     let fonts = List.concat_map (fun (sh : Style.sheet) ->
         List.concat_map (fun (f : Style.font_face) -> List.map fst f.ff_src) sh.faces) l.sheets
                 |> List.filter (fun u -> not (Hashtbl.mem l.reported u) && Loader.timing u <> None) in
     let css = List.sort_uniq compare (css @ fonts) in
     List.iter (fun u -> Hashtbl.replace l.reported u ()) css;
     Hashtbl.iter (fun u () -> Hashtbl.replace l.reported u ()) mine;
-    let css = List.filter (fun u -> not (String.starts_with ~prefix:"data:" u)) css in
     (match session with Some s when css <> [] -> Scripts.post s (fun () -> Scripts.css_loads s css) | _ -> ());
     not !waiting
 
@@ -2953,7 +3001,7 @@ let held_wheel : (int * float) option ref = ref None
 let push_input e = if List.length !input_queue < 400 then input_queue := !input_queue @ [ e ]
 
 (* a mask that covers all of a w x h box (a translucent fill: drawn with
-   its alpha as the opacity); the last few kept *)
+   its alpha as the opacity); the last few kept, 8 MB at most *)
 let full_masks : ((int * int) * Gfx.mask) list ref = ref []
 let full_mask w h =
   match List.assoc_opt (w, h) !full_masks with
@@ -2961,7 +3009,12 @@ let full_mask w h =
   | None ->
     (* (all ink: Gfx's masks have 0 the ink, 255 the paper) *)
     let m = { Gfx.mask_width = w; mask_height = h; grey = String.make (w * h) '\000' } in
-    full_masks := ((w, h), m) :: List.filteri (fun i _ -> i < 7) !full_masks;
+    (* (8 MB of them at most: one of a picture painted aside, a transformed
+       box's, is up to 8 MB alone; eight of those were kept) *)
+    let rec keep room = function
+      | ((_, m) as x) :: rest when room - String.length m.Gfx.grey >= 0 -> x :: keep (room - String.length m.Gfx.grey) rest
+      | _ -> [] in
+    full_masks := keep (8 * 1024 * 1024) (((w, h), m) :: List.filteri (fun i _ -> i < 7) !full_masks);
     m
 
 (* a video's native controls (the HTML Standard's: the user agent's): a
@@ -3461,6 +3514,11 @@ let window first =
     | Gui.Quit -> raise Gui.Quit
     | e -> Mynos.log (Printf.sprintf "ariadne: a frame failed: %s\n" (Printexc.to_string e)); st in
   window_events ();
+  (* (the young objects' space, 8 MB for 2: a layout's, a cascade's die in
+     it. A quarter fewer reached the old space, whose collections are slow to
+     come when pages change often: the heap's peak 423 MB for 679 on four
+     heavy sites, the processor's time 6% less; mynos-h2cp) *)
+  if Sys.word_size = 64 then Gc.set { (Gc.get ()) with Gc.minor_heap_size = 1 lsl 20 };
   Gui.run ~title:"Ariadne" ~tick:0.1 ~resizable:(400, 300) ~back:video_domain 900 640 st0 @@ guarded (fun ui _ ->
       (* the page's tree, unless its scripts have it now: then the page as
          last laid out, and nothing done to the tree this frame *)
