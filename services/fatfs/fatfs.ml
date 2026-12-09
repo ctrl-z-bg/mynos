@@ -38,29 +38,37 @@ let set_u32 b i v = set_u16 b i (v land 0xFFFF); set_u16 b (i + 2) (v lsr 16)
 
 (* ---- the volume ---- *)
 
-(* the disk: ata's (ata0), a virtio disk's (vblk0, vblkd) or a
-   Raspberry Pi's SD card (sd0, sdhcid) *)
+(* the disk: ata's (ata0), a virtio disk's (vblk0, vblkd), a Raspberry
+   Pi's SD card (sd0, sdhcid) or a USB drive's medium (usb0, umsd: a Pi
+   started from a USB drive; sdhcid then leaves sd0 alone) *)
 let rec device tries =
-  match Block.connect () with
-  | d -> d
-  | exception Mynos.Error _ ->
-    match Block.connect ~service:"vblk0" () with
-    | d -> d
-    | exception Mynos.Error _ ->
-      match Block.connect ~service:"sd0" () with
-      | d -> d
-      | exception (Mynos.Error _ as e) ->
-        if tries > 0 then (Mynos.sleep 0.1; device (tries - 1)) else raise e
+  let rec first = function
+    | [] -> None
+    | s :: rest ->
+      match Block.connect ~service:s () with
+      | d -> Some d
+      | exception Mynos.Error _ -> first rest in
+  match first [ "ata0"; "vblk0"; "sd0"; "usb0" ] with
+  | Some d -> d
+  | None ->
+    if tries > 0 then (Mynos.sleep 0.1; device (tries - 1))
+    else raise (Mynos.Error ("no disk", -1))
 
-(* no block service after 10 s: no disk (ata found none, or is not there).
-   Ending with 0 says so to init, which then does not start fatfs again
-   five times (mynos-f2d) *)
+(* no block service after 10 s, 30 s if there is USB (a drive's medium is
+   found a few seconds after usbd starts, later for a card reader's slots):
+   no disk (ata found none, or is not there). Ending with 0 says so to
+   init, which then does not start fatfs again five times (mynos-f2d) *)
 let dev =
-  match device 100 with
-  | d -> d
-  | exception Mynos.Error _ ->
-    Mynos.log "fatfs: no disk (no block service): no /disk\n";
-    exit 0
+  let found tries = match device tries with d -> Some d | exception Mynos.Error _ -> None in
+  let usb_here () = match Mynos.lookup "usb" with _ -> true | exception Mynos.Error _ -> false in
+  match found 100 with
+  | Some d -> d
+  | None ->
+    match (if usb_here () then found 200 else None) with
+    | Some d -> d
+    | None ->
+      Mynos.log "fatfs: no disk (no block service): no /disk\n";
+      exit 0
 
 (* where the volume starts: sector 0 if the disk is the volume (mkfs.fat
    on the whole disk: MyNOS's disk images), else the first FAT

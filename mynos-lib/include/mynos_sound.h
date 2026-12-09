@@ -44,7 +44,9 @@ struct mynos_sound_ring_header {
   unsigned int rate;             /* the stream's rate */
   unsigned int pad0[5];
   unsigned int read;             /* frames soundd has taken, mod 2^32 */
-  unsigned int pad1[7];
+  unsigned int wanted;           /* a source's (a USB microphone's): 1 while
+                                    soundd wants its frames */
+  unsigned int pad1[6];
 };
 
 typedef struct {

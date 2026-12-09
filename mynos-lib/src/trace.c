@@ -12,6 +12,8 @@
 
 /* The event recorder's system call (native 32): see mynos.h. */
 
+#include <unistd.h>
+#include <stdlib.h>
 #include <mynos.h>
 #include "syscall.h"
 
@@ -22,6 +24,19 @@ int mynos_trace(int op, void * arg1, unsigned int arg2) {
 /* processes (native 33) */
 int mynos_processes(mynos_process_t * buf, int max) {
   return __mynos_syscall(33, (long)buf, max, 0, 0, 0);
+}
+
+int mynos_isSibling(int pid) {
+  mynos_process_t * ps = malloc(1000 * sizeof *ps);
+  int n, i, ours = -1, its = -2, self = (int)getpid();
+  if (!ps) return 0;
+  n = mynos_processes(ps, 1000);
+  for (i = 0; i < n; i++) {
+    if (ps[i].pid == self) ours = ps[i].ppid;
+    if (ps[i].pid == pid) its = ps[i].ppid;
+  }
+  free(ps);
+  return ours == its;
 }
 
 /* kill (native 34) */
@@ -68,8 +83,13 @@ void * mynos_pagerRegion(int pid, unsigned int npages, unsigned int token, int w
   return page <= 0 ? (void *)0 : (void *)((unsigned long)page << 12);
 }
 
+/* (the kernel tells the page's number, 32 bits as the rest: its address
+   may be above 4 GB, mynos-ydxe) */
 int mynos_pagerNext(mynos_pager_fault_t * f) {
-  return __mynos_syscall(37, MYNOS_PAGER_NEXT, (long)f, 0, 0, 0);
+  unsigned int e[4];
+  int r = __mynos_syscall(37, MYNOS_PAGER_NEXT, (long)e, 0, 0, 0);
+  if (r == 1) { f->pid = (int)e[0]; f->addr = (unsigned long)e[1] << 12; f->token = e[2]; f->write = (int)e[3]; }
+  return r;
 }
 
 int mynos_pagerSupply(int pid, void * addr, void * src) {

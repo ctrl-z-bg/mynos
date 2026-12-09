@@ -188,7 +188,7 @@ let source = {js|
     $callerCtx = privateName("__callerCtx"), $crypto = privateName("__crypto"), $ctxId = privateName("__ctxId"),
     $dom = privateName("__dom"), $downloadHyperlink = privateName("__downloadHyperlink"),
     $elementScrolled = privateName("__elementScrolled"), $endScript = privateName("__endScript"),
-    $evalScript = privateName("__evalScript"), $event = privateName("__event"),
+    $evalScript = privateName("__evalScript"), $event = privateName("__event"), $byWindow = privateName("__byWindow"),
     $fetchModule = privateName("__fetchModule"), $focusTo = privateName("__focusTo"),
     $followHyperlink = privateName("__followHyperlink"), $fsUserExit = privateName("__fsUserExit"),
     $htmlDDA = privateName("__htmlDDA"), $implicitSubmit = privateName("__implicitSubmit"),
@@ -1124,9 +1124,14 @@ let source = {js|
       const path = [this];
       if (this !== g) for (let n = eventParent(this, ev, tRoot); n; n = eventParent(n, ev, tRoot)) path.push(n);
       ev[$path] = path; ev[$target] = target;
-      // a script's click (a MouseEvent): its activation target
+      // a click (a MouseEvent), a script's or the user's: its activation
+      // target (the DOM Standard's dispatch: its legacy-pre-activation
+      // behavior before the listeners, a check box ticked as they see it;
+      // its activation behavior after, unless canceled). Whatever is drawn:
+      // an invisible check box over a styled one (Material's, Google
+      // sign-in's Show password), a label (its control clicked)
       let act = null, actState = null;
-      if (ev.type === "click" && !ev[$byUser] && (ev instanceof MouseEvent || ev[$isMouse])) {
+      if (ev.type === "click" && (ev instanceof MouseEvent || ev[$isMouse])) {
         for (const n of path) if (isNodeObject(n) && hasActivation(n)) { act = n; break; }
         if (act) actState = preActivate(act);
       }
@@ -2816,18 +2821,20 @@ let source = {js|
   g[$downloadHyperlink] = (href, name) => downloadHyperlink(href, name);
   function activate(el, ev, s) {
     const ln = el.localName;
+    // (the window's click: it follows links and submits forms itself)
+    const win = !!ev[$byWindow];
     if (ln === "input") {
       if (el.type === "checkbox" || (el.type === "radio" && s && !s.was)) {
         if (!el.isConnected) return;
         el.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
         el.dispatchEvent(new Event("change", { bubbles: true }));
-      } else if ((el.type === "submit" || el.type === "image") && !el.matches(":disabled")) { const f = el.form; if (f && el.isConnected) submitForm(f, el, false); }
+      } else if ((el.type === "submit" || el.type === "image") && !el.matches(":disabled")) { const f = el.form; if (f && el.isConnected && !win) submitForm(f, el, false); }
       else if (el.type === "reset" && !el.matches(":disabled")) { const f = el.form; if (f && el.isConnected) f.reset(); }
       if (el.type === "button") popoverTargetActivation(el);
     } else if (ln === "button") {
       if (el.matches(":disabled")) return;
       const f = el.form;
-      if (f && el.isConnected) { if (el.type === "submit") submitForm(f, el, false); else if (el.type === "reset") f.reset(); }
+      if (f && el.isConnected) { if (el.type === "submit") { if (!win) submitForm(f, el, false); } else if (el.type === "reset") f.reset(); }
       popoverTargetActivation(el);
     } else if (ln === "label") {
       const c = el.control;
@@ -2835,6 +2842,7 @@ let source = {js|
       for (let n = ev[$target]; n && n !== el; n = n.parentNode) if (n === c || interactive(n)) return;
       c.click();
     } else if (ln === "a" || ln === "area") {
+      if (win) return;
       const href = el.href, target = el.getAttribute("target") || "";
       if (!href) return;
       // a download attribute: the hyperlink downloaded (same origin, blob:
@@ -16920,17 +16928,12 @@ let source = {js|
     else if (what === "focus" || what === "blur") ev = new FocusEvent(what, { composed: true, view: g });
     else ev = new Event(what, { bubbles: what !== "load", cancelable: false });
     ev[$byUser] = true;
+    // (a click: its activation behavior in the dispatch, but for links and
+    // submit buttons, which the window follows and submits)
+    if (what === "click") ev[$byWindow] = true;
     // the user's edit (too long, too short count only after one)
     if (what === "input") n[$userEdited] = true;
-    const ok = n.dispatchEvent(ev);
-    // (a user's click on a popovertarget button: its activation, which
-    // the window does not know)
-    if (ok && what === "click") {
-      let b = n;
-      while (b && !(b.nodeType === 1 && (b.localName === "button" || b.localName === "input"))) b = b.parentNode;
-      if (b) popoverTargetActivation(b);
-    }
-    return ok;
+    return n.dispatchEvent(ev);
   };
   // the user's edit of a text control (Input Events 2, UI Events): before
   // it, beforeinput (cancelable: canceled, no edit), after it, input; each

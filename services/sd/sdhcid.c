@@ -14,7 +14,8 @@
  * doc/decisions/aarch64.md, choice 11), through its SDHCI controller
  * (a Pi 3's or Zero 2 W's: Arasan's, "EMMC", at 0x3F300000; a Pi 4's or
  * 400's: EMMC2, at 0xFE340000), served as the block service "sd0",
- * protocol block/1, the same as ata's and vblkd's: fatfs uses any.
+ * protocol block/1, the same as ata's and vblkd's: fatfs uses any. As
+ * "sd1" when the Pi started from a USB drive (/disk is that drive's).
  *
  * On a Pi 3 the card's pins (GPIO 48-53) go to this controller (their
  * function ALT3; the firmware leaves them to the Broadcom SDHOST); a
@@ -34,7 +35,10 @@
 #include <mynos.h>
 #include <mynos_wire.h>
 
-#define SERVICE  "sd0"
+/* sd0: fatfs's /disk when there is no other disk; sd1 when the Pi
+   started from a USB drive, whose medium /disk is then (umsd's usb0; the
+   owner's choice, mynos-sf5h) */
+static const char * service = "sd0";
 #define PROTOCOL "block/1"
 #define SECTOR   512
 #define MAXCOUNT 32
@@ -327,7 +331,7 @@ static void serve(wire_reader * r, wire_writer * w)
   if (kind == 1) { lba = wire_get_int(r); count = wire_get_int(r); }
   else if (kind == 2) { lba = wire_get_int(r); bytes = wire_get_string(r, &blen); }
   if (r->error || !wire_at_end(r) || kind < 0 || kind > 3) {
-    wire_reply_error(w, "invalid: " SERVICE " speaks " PROTOCOL);
+    wire_reply_error(w, "invalid: an SD card speaks " PROTOCOL);
     return;
   }
   if (kind == 0) {
@@ -394,13 +398,15 @@ int main(void)
     mynos_log("sdhcid: no SD card controller (a Raspberry Pi's)\n");
     return 0;
   }
-  port = mynos_registryRegister(SERVICE);
+  if (mynos_piDevices() & MYNOS_PI_USB_BOOT) service = "sd1";
+  port = mynos_registryRegister((char *)service);
   if (port < 0) {
     mynos_log("sdhcid: cannot register (%d)\n", port);
     return 1;
   }
-  mynos_log("sdhcid: SD%s card, %u sectors, as " SERVICE "\n",
-            sdhc ? "HC" : "SC", (unsigned int)capacity);
+  mynos_log("sdhcid: SD%s card, %u sectors, as %s%s\n",
+            sdhc ? "HC" : "SC", (unsigned int)capacity, service,
+            service[2] == '1' ? " (the Pi started from USB: /disk is there)" : "");
 
   for (;;) {
     int channel = mynos_listenPort(port);
@@ -425,7 +431,7 @@ int main(void)
     else if (!r.error && idlen == strlen(PROTOCOL) && !memcmp(id, PROTOCOL, idlen))
       serve(&r, &w);
     else
-      wire_reply_error(&w, "invalid: " SERVICE " speaks " PROTOCOL);
+      wire_reply_error(&w, "invalid: an SD card speaks " PROTOCOL);
     if (!w.error) mynos_send(channel, w.buf, w.len, 0);
     wire_writer_free(&w);
     mynos_freeMsg(&msg);

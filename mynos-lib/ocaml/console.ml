@@ -9,7 +9,7 @@ type _ request =
   | Size : (int * int) request
   | Ready : bool request
 
-let canon = 1 and echo = 2 and nosig = 4
+let canon = 1 and echo = 2 and nosig = 4 and rawout = 32
 let layout_us = 0 and layout_it = 1
 
 let mode_args = Wire.(triple (field "mode" int) (field "vmin" int) (field "vtime" int))

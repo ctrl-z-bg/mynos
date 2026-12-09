@@ -4496,3 +4496,19 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   kind with its program, sorts, searches, has a right-click menu. /tmp has
   folders. fatfs no longer lets a folder be moved inside itself (it was
   lost).
+- **2026-12-09** — the Terminal window is a VT100 and an xterm-256color
+  (mynos-17kh): `gui/vt.ml`, every capability of that terminfo entry,
+  checked against pyte (`tests/vt`); `TERM=xterm-256color`. consoled
+  sends Shift-Tab, Alt as Meta and Ctrl-H; console/1
+  has CONSOLE_RAWOUT (a program without ONLCR: LF moves down only).
+- **2026-12-09** — JOE 4.8, an editor with syntax highlighting, as a
+  native package (`ports/joe`, `pkg install joe`): jmacs (Emacs's keys),
+  jstar, jpico, joe, in the Terminal window; i386, x86-64, AArch64.
+  Patched for musl and the console (stdin by freopen, typeahead by
+  poll), and `--as=NAME`, a package's commands sharing one program.
+- **2026-12-09** — Alt+Tab in the graphical session (mynos-jiee): the
+  window in front goes to the back and the next one is raised and gets
+  the keyboard; Alt+Shift+Tab brings back the one at the back. displayd
+  decides; consoled (to a reader of releases) and vncd send it as CSI u,
+  `ESC [ 9 ; 3 u` (`; 4 u` with Shift); elsewhere Alt+Tab stays ESC Tab.
+  Checked by rfbtest over VNC.

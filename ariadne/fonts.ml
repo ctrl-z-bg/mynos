@@ -371,6 +371,28 @@ let font_of_face key t size =
   { ttf = Some t; key; size; ascent = int_of_float (Float.ceil (s t.ascent)); descent = int_of_float (Float.ceil (s (- t.descent)));
     line = int_of_float (Float.round (s (t.ascent - t.descent + t.line_gap))) }
 
+(* a font zoomed (page zoom): the same face at z times its size; its key
+   the same with that size (the same as a font asked for at that size) *)
+let zoomed_fonts : (string, font) Hashtbl.t = Hashtbl.create 64
+let zoomed (f : font) z =
+  if z = 1. then f
+  else begin
+    let size = max 1 (int_of_float (Float.round (float f.size *. z))) in
+    let stem = match String.rindex_opt f.key ' ' with Some i -> String.sub f.key 0 i | None -> f.key in
+    let key = Printf.sprintf "%s %d" stem size in
+    locked (fun () ->
+        match Hashtbl.find_opt zoomed_fonts key with
+        | Some g -> g
+        | None ->
+          let g = match f.ttf with
+            | Some t -> font_of_face key t size
+            | None ->
+              let k v = max 1 (int_of_float (Float.round (float v *. z))) in
+              { f with key; size; ascent = k f.ascent; descent = k f.descent; line = k f.line } in
+          Hashtbl.replace zoomed_fonts key g;
+          g)
+  end
+
 (* a style's font: the first of its families its document declared (and
    loaded: one still to come is wanted, and the next family stands in),
    else the built-in families *)

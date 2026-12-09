@@ -175,6 +175,8 @@ type page = {
   view : int * int;                  (* the viewport's size it was laid out for *)
   base : page option;                (* {!scrolled}: the page as laid out *)
   mutable shifted : (int * int * page) option;   (* the last {!scrolled} *)
+  mutable zoomed : (float * page) option;        (* the last {!zoom} of it *)
+  zoom_of : (float * page) option;   (* {!zoom}: the factor, and the page as laid out *)
 }
 
 (* the boxes fixed to the viewport (position: fixed: CSS 2 §9.6.1, their
@@ -750,12 +752,18 @@ let rec has_sticky = function
   | Group { items; _ } -> Array.exists has_sticky items
   | _ -> false
 
+(* (the fonts zoomed lately: a page has a few, its words alternate them) *)
+let zfont_seen : (Fonts.font * float * Fonts.font) array ref = ref [||]
+
 (* the page as the viewport shows it scrolled to (sx, sy): its boxes fixed
    to the viewport moved with it (CSS 2 §9.6.1: they stay where they are
    in the viewport), its sticky boxes where they stick, the rest as laid
    out; the same page again for the same scroll *)
-let scrolled page ~sx ~sy =
+let rec scrolled page ~sx ~sy =
   let b = Option.value page.base ~default:page in
+  match b.zoom_of with
+  | Some (z, ub) -> zoom_scrolled z ub b ~sx ~sy
+  | None ->
   let p = b.pins and k = b.sticks in
   if p.pitems = [||] && p.phits = [||] && p.pfrags = [||] && p.plinks = [||] && p.pscrollers = [] && k.pitems = [||] then b
   else match b.shifted with
@@ -801,9 +809,116 @@ let scrolled page ~sx ~sy =
       let hits = restick hits k.phits (fun b -> b.hits) (fun h -> by h.hstick move_hit h) in
       let frags = restick frags k.pfrags (fun b -> b.frags) (fun h -> by h.hstick move_hit h) in
       let links = restick links k.plinks (fun b -> b.links) (fun l -> by l.lstick move_link l) in
-      let q = { b with items; hits; frags; links; scrollers; base = Some b; shifted = None } in
+      let q = { b with items; hits; frags; links; scrollers; base = Some b; shifted = None; zoomed = None } in
       b.shifted <- Some (sx, sy, q);
       q
+
+(* ---- page zoom: the CSS pixel z of the screen's (browsers' zoom, CSS
+   Values 4 §6.2: the reference pixel's size is the user agent's). The page
+   is laid out in CSS pixels, for a viewport z times smaller; the window
+   draws and hit-tests a copy with every coordinate and size z times its
+   own, its text in fonts z times the size (drawn sharp, not a picture
+   scaled). Made once a layout; while it scrolls, only its fixed and sticky
+   boxes again ---- *)
+and zoom_scrolled z ub zb ~sx ~sy =
+  let p = ub.pins and k = ub.sticks in
+  if p.pitems = [||] && p.phits = [||] && p.pfrags = [||] && p.plinks = [||] && p.pscrollers = [] && k.pitems = [||] then zb
+  else match zb.shifted with
+    | Some (x, y, q) when x = sx && y = sy -> q
+    | _ ->
+      (* the fixed ones: moved by the scroll, the screen's pixels (as the
+         page under them); the sticky ones: where they stick at the scroll
+         in CSS pixels, zoomed *)
+      let move_clip dx dy = Option.map (fun (a, b, c, d) -> (a + dx, b + dy, c + dx, d + dy)) in
+      let move_hit dx dy h = { h with hx = h.hx + dx; hy = h.hy + dy; hclip = move_clip dx dy h.hclip; hu = move_hu dx dy h.hu } in
+      let move_link dx dy l = { l with lx = l.lx + dx; ly = l.ly + dy } in
+      let uq = if k.pitems = [||] then ub
+        else scrolled ub ~sx:(int_of_float (Float.round (float sx /. z))) ~sy:(int_of_float (Float.round (float sy /. z))) in
+      let redo a fixed sticky f g =
+        if fixed = [||] && sticky = [||] then a
+        else (let a = Array.copy a in Array.iter (fun i -> a.(i) <- f a.(i)) fixed; Array.iter (fun i -> a.(i) <- g i) sticky; a) in
+      let items = redo zb.items p.pitems k.pitems (move_item sx sy) (fun i -> zoom_item z uq.items.(i)) in
+      let hits = redo zb.hits p.phits k.phits (move_hit sx sy) (fun i -> zoom_hit z uq.hits.(i)) in
+      let frags = redo zb.frags p.pfrags k.pfrags (move_hit sx sy) (fun i -> zoom_hit z uq.frags.(i)) in
+      let links = redo zb.links p.plinks k.plinks (move_link sx sy) (fun i -> zoom_link z uq.links.(i)) in
+      let scrollers = List.map (fun (id, (sc : scroller)) ->
+          if List.mem id p.pscrollers then (id, { sc with spx = sc.spx + sx; spy = sc.spy + sy }) else (id, sc)) zb.scrollers in
+      let q = { zb with items; hits; frags; links; scrollers; base = Some zb; shifted = None; zoomed = None } in
+      zb.shifted <- Some (sx, sy, q);
+      q
+
+and zl z v = int_of_float (Float.round (float v *. z))
+(* (a font zoomed: one of those zoomed lately, most often; else
+   Fonts.zoomed, by its key) *)
+and zfont z (f : Fonts.font) =
+  let seen = !zfont_seen in
+  let n = Array.length seen in
+  let rec find i = if i >= n then None else let f', z', g = seen.(i) in if f' == f && z' = z then Some g else find (i + 1) in
+  match find 0 with
+  | Some g -> g
+  | None ->
+    let g = Fonts.zoomed f z in
+    zfont_seen := Array.append [| (f, z, g) |] (if n >= 32 then Array.sub seen 0 31 else seen);
+    g
+(* a box: its edges zoomed (two boxes side by side stay so) *)
+and zbox z x w = let x0 = zl z x in (x0, zl z (x + w) - x0)
+and zclip z = Option.map (fun (a, b, c, d) -> (zl z a, zl z b, zl z c, zl z d))
+and zrrect z (r : rrect) =
+  let rx, rw = zbox z r.rx r.rw and ry, rh = zbox z r.ry r.rh in
+  { rx; ry; rw; rh; rr = Array.map (fun v -> v *. z) r.rr }
+and zoom_item z it = match it with
+  | Fill f ->
+    if f.w = 0 && f.h = 0 then it
+    else let x, w = zbox z f.x f.w and y, h = zbox z f.y f.h in Fill { f with x; y; w; h }
+  | Text t -> Text { t with x = zl z t.x; y = zl z t.y; font = zfont z t.font }
+  | Image i -> let x, w = zbox z i.x i.w and y, h = zbox z i.y i.h in Image { i with x; y; w; h; clip = zclip z i.clip }
+  | Bg b -> let x, w = zbox z b.x b.w and y, h = zbox z b.y b.h in Bg { b with x; y; w; h; clip = zclip z b.clip }
+  | Control c ->
+    let x, w = zbox z c.x c.w and y, h = zbox z c.y c.h in
+    Control { c with x; y; w; h; font = zfont z c.font; pt = zl z c.pt; pb = zl z c.pb }
+  | Gradient g -> let x, w = zbox z g.x g.w and y, h = zbox z g.y g.h in Gradient { g with x; y; w; h; clip = zclip z g.clip }
+  | Frame f -> let x, w = zbox z f.x f.w and y, h = zbox z f.y f.h in Frame { f with x; y; w; h; clip = zclip z f.clip }
+  | Round r ->
+    let x, w = zbox z r.x r.w and y, h = zbox z r.y r.h in
+    Round { r with x; y; w; h; r = Array.map (fun v -> v *. z) r.r; hole = Option.map (zrrect z) r.hole; clip = zclip z r.clip }
+  | Group g ->
+    (* (x' = a x + c y + e: the items' coordinates and e, f zoomed) *)
+    let m = Array.copy g.m in
+    m.(4) <- m.(4) *. z; m.(5) <- m.(5) *. z;
+    let gx, gw = zbox z g.gx g.gw and gy, gh = zbox z g.gy g.gh in
+    Group { g with m; items = Array.map (zoom_item z) g.items; gx; gy; gw; gh; clip = zclip z g.clip;
+                   round = Option.map (zrrect z) g.round; mask = Option.map (Array.map (zoom_item z)) g.mask }
+and zoom_hit z h =
+  let hx, hw = zbox z h.hx h.hw and hy, hh = zbox z h.hy h.hh in
+  { h with hx; hy; hw; hh; hclip = zclip z h.hclip;
+           hu = Option.map (fun (x, y, w, hh) -> let x, w = zbox z x w and y, hh = zbox z y hh in (x, y, w, hh)) h.hu;
+           (* (its text's font as laid out: its widths zoomed by those
+              who measure, {!text_width}; a copy less a word) *)
+           htext = h.htext }
+and zoom_link z l = let lx, lw = zbox z l.lx l.lw and ly, lh = zbox z l.ly l.lh in { l with lx; ly; lw; lh }
+and zoom_scroller z (sc : scroller) =
+  let spx, spw = zbox z sc.spx sc.spw and spy, sph = zbox z sc.spy sc.sph in
+  { sc with spx; spy; spw; sph; sext_w = zl z sc.sext_w; sext_h = zl z sc.sext_h; sleft = zl z sc.sleft; stop = zl z sc.stop }
+
+(* the page zoomed (z 1: the page itself); kept with it for the next ask *)
+let zoom z page =
+  if z = 1. then page
+  else
+    let b = Option.value page.base ~default:page in
+    if b.zoom_of <> None then page
+    else match b.zoomed with
+      | Some (z', q) when z' = z -> q
+      | _ ->
+        let vw, vh = b.view in
+        let items = Array.map (zoom_item z) b.items and links = Array.map (zoom_link z) b.links
+        and hits = Array.map (zoom_hit z) b.hits and frags = Array.map (zoom_hit z) b.frags in
+        let q = { b with items; links;
+                         height = zl z b.height; anchors = List.map (fun (n, y) -> (n, zl z y)) b.anchors;
+                         hits; frags;
+                         scrollers = List.map (fun (id, sc) -> (id, zoom_scroller z sc)) b.scrollers;
+                         view = (zl z vw, zl z vh); base = None; shifted = None; zoomed = None; zoom_of = Some (z, b) } in
+        b.zoomed <- Some (z, q);
+        q
 
 (* an item's box (x, y, w, h): a text's from its font; a group's after
    its transform *)
@@ -5589,7 +5704,7 @@ let rec layout ?(image = fun _ -> None) ?natural ?cache ?changed ?(scroll_of = f
                    |> List.map fst) !fixed } in
   let page = { items; links = links_a; height = max total bottom; background; canvas;
     anchors = o.anchors_; unsized = o.unsized_; grids = o.grids_; hits = hits_a;
-    frags = frags_a; scrollers = o.scrollers_; pins; sticks; view = (width, height); base = None; shifted = None } in
+    frags = frags_a; scrollers = o.scrollers_; pins; sticks; view = (width, height); base = None; shifted = None; zoomed = None; zoom_of = None } in
   ph "arrays";
   (match cache with
    | Some c ->
@@ -5630,7 +5745,12 @@ and first_difference a b =
 
 (* where a background (or mask) picture of its own size [natural] goes in
    the box x, y, w, h: its tiles, x, y, w, h each (the box clips them) *)
-let tiles ~x ~y ~w ~h (l : Style.layer) ~natural:(nw, nh) =
+let tiles ?(zoom = 1.) ~x ~y ~w ~h (l : Style.layer) ~natural:(nw, nh) =
+  (* (zoomed: the picture's natural size, the lengths' pixels) *)
+  let nw, nh = if zoom = 1. then (nw, nh) else (zl zoom nw, zl zoom nh) in
+  let px (l : length) ~of_ = match l with
+    | Len (p, pct) when zoom <> 1. -> px (Len (p *. zoom, pct)) ~of_
+    | l -> px l ~of_ in
   if w <= 0 || h <= 0 || nw <= 0 || nh <= 0 then []
   else begin
     let fw = float w and fh = float h and fnw = float nw and fnh = float nh in
@@ -5645,7 +5765,7 @@ let tiles ~x ~y ~w ~h (l : Style.layer) ~natural:(nw, nh) =
     let tw = max 1 (int_of_float (Float.round tw)) and th = max 1 (int_of_float (Float.round th)) in
     (* a percentage: of the box less the picture (50%: centred) *)
     let off (l : length) avail = match l with
-      | Len (p, pct) -> int_of_float (Float.round (p +. pct *. float avail /. 100.)) | Auto -> 0 in
+      | Len (p, pct) -> int_of_float (Float.round (p *. zoom +. pct *. float avail /. 100.)) | Auto -> 0 in
     let ox = x + off l.pos_x (w - tw) and oy = y + off l.pos_y (h - th) in
     (* the tiles' starts: from before the box's start, if repeated *)
     let starts o t lo hi rep =
@@ -5669,7 +5789,10 @@ let tiles ~x ~y ~w ~h (l : Style.layer) ~natural:(nw, nh) =
    their neighbours, none before the one before), each segment between two
    stops a band of one colour if they are the same, else one every 3 px
    (96 at most) *)
-let bands ~x ~y ~w ~h (g : Style.gradient) =
+let bands ?(zoom = 1.) ~x ~y ~w ~h (g : Style.gradient) =
+  let px (l : length) ~of_ = match l with
+    | Len (p, pct) when zoom <> 1. -> px (Len (p *. zoom, pct)) ~of_
+    | l -> px l ~of_ in
   match g.stops with
   | [] -> []
   | [ (c, _) ] -> [ (x, y, w, h, c) ]
@@ -5872,6 +5995,12 @@ let next_char s i =
 (* the text position nearest a point of the page: a word's (or space's)
    text node and the byte of its data there, the nearer side of the
    character under the point; the fragments on the point's line first *)
+(* a piece of a frag's text's width on a page: zoomed as the page is *)
+let text_width (page : page) font s =
+  match page.zoom_of with
+  | Some (z, _) -> zl z (Fonts.width font s)
+  | None -> Fonts.width font s
+
 let caret_at (page : page) ~x ~y =
   let best = ref None and bd = ref max_int in
   (* (a fragment its overflow clip hides wholly: not a place to go) *)
@@ -5895,7 +6024,7 @@ let caret_at (page : page) ~x ~y =
       if i >= n then n
       else
         let j = next_char s i in
-        let w = Fonts.width t.tfont (String.sub s 0 j) in
+        let w = text_width page t.tfont (String.sub s 0 j) in
         if rel < (prev_w + w) / 2 then i else go j w in
     let k = if rel <= 0 then 0 else go 0 0 in
     let len = t.tend - t.tstart in
@@ -5922,7 +6051,7 @@ let caret_rect (page : page) (node : Dom.node) off =
     (* (on a character's start) *)
     let k = let k = ref (max 0 (min k (String.length s))) in
       while !k > 0 && !k < String.length s && Char.code s.[!k] land 0xC0 = 0x80 do decr k done; !k in
-    Some (h.hx + Fonts.width t.tfont (String.sub s 0 k), h.hy, h.hh)
+    Some (h.hx + text_width page t.tfont (String.sub s 0 k), h.hy, h.hh)
   | None ->
     let el = match node.kind with Dom.Element _ -> Some node | _ -> node.parent in
     match el with
@@ -5957,7 +6086,7 @@ let text_spans (page : page) (node : Dom.node) s e =
           let k = if String.length sh = len then k else if len = 0 then 0 else k * String.length sh / len in
           let k = max 0 (min k (String.length sh)) in
           let k = let k = ref k in while !k > 0 && !k < String.length sh && Char.code sh.[!k] land 0xC0 = 0x80 do decr k done; !k in
-          Fonts.width t.tfont (String.sub sh 0 k) in
+          text_width page t.tfont (String.sub sh 0 k) in
         let x0 = h.hx + at (max s t.tstart) and x1 = h.hx + at (min e t.tend) in
         if x1 > x0 then (x0, h.hy, x1 - x0, h.hh) :: acc else acc
       | _ -> acc) [] page.frags

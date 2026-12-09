@@ -60,6 +60,12 @@ wifi.cmi: wifi.mli ipc.cmi
 wifi.cmo: wifi.ml wifi.cmi
 	$(OCAMLC) -c wifi.ml
 
+usb.cmi: usb.mli ipc.cmi
+	$(OCAMLC) -c usb.mli
+
+usb.cmo: usb.ml usb.cmi
+	$(OCAMLC) -c usb.ml
+
 json.cmi: json.mli
 	$(OCAMLC) -c json.mli
 
@@ -255,7 +261,7 @@ tracing.cmi: tracing.mli ipc.cmi tracer.cmi
 tracing.cmo: tracing.ml tracing.cmi wire.cmi
 	$(OCAMLC) -c tracing.ml
 
-MODULES = mynos.cmo machine.cmo thread_info.cmo jobs.cmo gzip.cmo wire.cmo ipc.cmo block.cmo fs.cmo console.cmo registry.cmo net.cmo wifi.cmo json.cmo hpack.cmo http2.cmo http.cmo llm.cmo tools.cmo tracer.cmo gfx.cmo picture.cmo display.cmo clipboard.cmo gui.cmo textarea.cmo power.cmo supervisor.cmo timed.cmo sound.cmo media.cmo images.cmo agent.cmo voice.cmo comp.cmo fontd.cmo js.cmo pager.cmo approvals.cmo agents.cmo board.cmo tracing.cmo
+MODULES = mynos.cmo machine.cmo thread_info.cmo jobs.cmo gzip.cmo wire.cmo ipc.cmo block.cmo fs.cmo console.cmo registry.cmo net.cmo wifi.cmo usb.cmo json.cmo hpack.cmo http2.cmo http.cmo llm.cmo tools.cmo tracer.cmo gfx.cmo picture.cmo display.cmo clipboard.cmo gui.cmo textarea.cmo power.cmo supervisor.cmo timed.cmo sound.cmo media.cmo images.cmo agent.cmo voice.cmo comp.cmo fontd.cmo js.cmo pager.cmo approvals.cmo agents.cmo board.cmo tracing.cmo
 
 # every module but Mynos uses Mynos: a change in mynos.mli recompiles them
 $(filter-out mynos.cmo,$(MODULES)) $(filter-out mynos.cmi,$(MODULES:.cmo=.cmi)): mynos.cmi

@@ -147,6 +147,18 @@ void mynos_main(multiboot_info_t *boot_info) {
       kernel_cmdline[i] = s[i];
     kernel_cmdline[i] = 0;
   }
+  /* where the RAM ends, above the first 4 GB too (multiboot's memory map):
+     no device's memory is mapped for a driver there (__OS_mapPhysical) */
+  if (boot_info->flags & 0x40) {
+    vaddr_t a = boot_info->mmap_addr, end = a + boot_info->mmap_length;
+    while (a < end) {
+      memory_map_t * m = (memory_map_t *)a;
+      paddr_t top = (((paddr_t)m->base_addr_high << 16) << 16) + m->base_addr_low +
+        (((paddr_t)m->length_high << 16) << 16) + m->length_low;
+      if (m->type == 1 && top > mem_ram_top) mem_ram_top = top;
+      a += m->size + 4;
+    }
+  }
   module = (module_t *)(vaddr_t)boot_info->mods_addr;
   nmodules = boot_info->mods_count;
   /* the bootloader's structures, read after init_memory: no DMA area

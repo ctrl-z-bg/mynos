@@ -1739,6 +1739,29 @@ let webvtt () =
   check "webvtt: a cue's text" (t = [ "E"; "v"; ""; "Bob"; ""; "T"; "Hi "; "E"; "c"; "a b"; ""; ""; "T"; "&"; "/"; "T"; " ";
                                       "P"; "00:00:01.500"; "E"; "ruby"; ""; ""; ""; "T"; "x"; "E"; "rt"; ""; ""; ""; "T"; "y"; "/"; "/"; "/" ])
 
+(* find in page (Find): the laid-out text's matches, across elements,
+   capitals and white space as one; blocks apart *)
+let finds () =
+  let page html =
+    let doc = Html.parse html in
+    Layout.layout ~width:800 ~height:600 (Style.compute ~width:800 ~height:600 [] doc) doc in
+  let p = page "<body><p>one two<b>three</b> Four</p><p>Citt\xc3\xa0  \xc3\x88 ok</p><div>ab</div><div>cd</div>" in
+  let n q = Array.length (Find.matches p q) in
+  check "find: across elements (two<b>three</b>), in two pieces" (match Find.matches p "twothree" with [| [ (a, _, _); (b, _, _) ] |] -> a <> b | _ -> false);
+  check "find: capitals as small letters" (n "FOUR" = 1 && n "four" = 1);
+  check "find: Latin-1's capitals too (\xc3\x80..\xc3\x9e)" (n "CITT\xc3\x80" = 1 && n "\xc3\xa8 OK" = 1);
+  check "find: white space runs one space" (n "one   two" = 1 && n "citt\xc3\xa0 \xc3\xa8" = 1);
+  check "find: nothing, or no match" (n "" = 0 && n " " = 0 && n "five" = 0);
+  check "find: two blocks apart (a space between)" (n "bc" = 0 && n "b c" = 1);
+  check "find: every match, not overlapping" (Array.length (Find.matches (page "<p>aaaa a</p>") "aa") = 2);
+  check "find: a match's box within its word's" (match Find.matches p "two" with
+      | [| [ part ] |] ->
+        (match Find.rect p part, Find.matches p "one" with
+         | Some (x, _, w, h), [| [ o ] |] ->
+           (match Find.rect p o with Some (ox, _, ow, _) -> x > ox + ow && w > 0 && h > 0 | None -> false)
+         | _ -> false)
+      | _ -> false)
+
 let () =
   match List.tl (Array.to_list Sys.argv) with
   | [ "--print-layout"; name ] ->
@@ -1789,5 +1812,6 @@ let () =
     forgotten ();
     pages ();
     layouts ();
+    finds ();
     if !failures = 0 then print_endline "ariadne: all checks passed"
     else (Printf.printf "ariadne: FAIL (%d)\n%!" !failures; exit 1)

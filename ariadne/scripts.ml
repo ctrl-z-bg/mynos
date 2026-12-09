@@ -1216,6 +1216,7 @@ let dom_key k =
   let tilde = function
     | "1" | "7" -> Some ("Home", "Home", 36) | "4" | "8" -> Some ("End", "End", 35) | "2" -> Some ("Insert", "Insert", 45)
     | "3" -> Some ("Delete", "Delete", 46) | "5" -> Some ("PageUp", "PageUp", 33) | "6" -> Some ("PageDown", "PageDown", 34)
+    | "11" -> Some ("F1", "F1", 112) | "12" -> Some ("F2", "F2", 113) | "13" -> Some ("F3", "F3", 114) | "14" -> Some ("F4", "F4", 115)
     | "15" -> Some ("F5", "F5", 116) | "17" -> Some ("F6", "F6", 117) | "18" -> Some ("F7", "F7", 118) | "19" -> Some ("F8", "F8", 119)
     | "20" -> Some ("F9", "F9", 120) | "21" -> Some ("F10", "F10", 121) | "23" -> Some ("F11", "F11", 122) | "24" -> Some ("F12", "F12", 123)
     | _ -> None in
@@ -1241,6 +1242,15 @@ let dom_key k =
     (match String.split_on_char ';' (String.sub k 2 (n - 3)) with
      | [ num ] -> Option.map (fun (a, b, c) -> (a, b, c, "")) (tilde num)
      | [ num; m ] -> Option.map (fun (a, b, c) -> (a, b, c, mods_of m)) (tilde num)
+     | _ -> None)
+  (* (a character with its modifiers, CSI u: Ctrl-+ ESC [ 43 ; 5 u) *)
+  | _ when n >= 6 && k.[0] = '\027' && k.[1] = '[' && k.[n - 1] = 'u' ->
+    (match String.split_on_char ';' (String.sub k 2 (n - 3)) with
+     | [ code; m ] ->
+       (match int_of_string_opt code with
+        | Some c when c >= 32 && c < 127 ->
+          Option.map (fun (a, b, kc, md) -> (a, b, kc, md ^ mods_of m)) (char_key (String.make 1 (Char.chr c)) "")
+        | _ -> None)
      | _ -> None)
   | _ when n >= 6 && k.[0] = '\027' && k.[1] = '[' && String.contains k ';' ->
     (match String.split_on_char ';' (String.sub k 2 (n - 3)) with

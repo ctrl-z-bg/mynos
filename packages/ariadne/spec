@@ -5,7 +5,7 @@
 # It uses MyNOS's services jsd (JavaScript), imaged (pictures), compd
 # (compression) and fontd (web fonts), which stay in the system.
 NAME=ariadne
-VERSION=0.7
+VERSION=0.8
 DESCRIPTION='Ariadne, the web browser: HTML, CSS (flexbox, grid, web fonts), JavaScript (QuickJS, in jsd), forms, downloads; ariadne URL opens a window, ariadne --dump URL prints a page'
 CATEGORY=internet
 LICENSE=MIT
@@ -21,7 +21,7 @@ SOURCES='argb.mli argb.ml sha1.mli sha1.ml par.ml url.ml request.ml encoding_dat
   tokenizer.ml dom.mli dom.ml nodes.ml xml.ml treebuilder.ml html.mli
   html.ml text.mli text.ml css.ml css_data.ml cssgrammar.ml selector.ml
   style.ml ttf.ml inflate.ml brotli_data.ml brotli.ml woff2.ml fonts.ml
-  forms.ml cookies.ml httpcache.ml webvtt.ml snap.ml dom_api.ml svg.ml layout.ml pages.ml loader.ml waker.ml websocket.ml media_element.ml
+  forms.ml cookies.ml httpcache.ml webvtt.ml snap.ml dom_api.ml svg.ml layout.ml find.ml pages.ml loader.ml waker.ml websocket.ml media_element.ml
   check_images.ml check_js.ml js_prelude.ml js_webaudio.ml scripts.ml ariadne.ml'
 RUN=ariadne
 DOC=packages/ariadne/README.md

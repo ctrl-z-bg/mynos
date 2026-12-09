@@ -721,7 +721,17 @@ speak HID's boot protocol, keyboards and mice, become keys for `keys`
 (a mouse in its report protocol when its report descriptor is
 understood: its wheel too)
 (a held key repeated: 500 ms, then 30 a second) and reports for
-`pointer`. Without an xHCI it ends at once.
+`pointer`. Without an xHCI it ends at once. Other devices are left to
+drivers of their own kind, ordinary processes without privilege, which
+ask usbd for them through its service `usb` (protocol usb/1:
+`doc/decisions/usb.md`); the command `usb` lists the devices and who
+drives each.
+
+**umsd** (USB drives: sticks, card readers, disks) serves each medium
+it finds as a block service, `usb0`, `usb1`..., protocol block/1 as
+`ata0`'s. fatfs takes `usb0` for `/disk` when there is no other disk:
+a Raspberry Pi started from a USB drive, whose SD card, if any, is then
+`sd1`. Without USB it ends at once.
 
 **wifid** (the Wi-Fi, `services/wifi/`, being written: btq.9,
 `doc/decisions/wifi.md`) drives a Raspberry Pi 4's or 400's Cypress

@@ -193,6 +193,10 @@ void * __OS_askPages(unsigned int npages, int alloc_now, pte_t flags) {
 /* physical memory that is not RAM (a device's: a frame buffer), mapped
    into the current process: its address, or NULL. The pages are shared
    (PF_SHARED: a fork keeps them as they are) and never counted as RAM. */
+/* the end of the RAM, all of it (main.c, from multiboot's memory map): 0
+   if not told */
+paddr_t mem_ram_top;
+
 void * __OS_mapPhysical(paddr_t phys, uint32_t npages) {
   uint32_t start, i;
   if (npages == 0 || (phys & 0xFFF))
@@ -202,9 +206,13 @@ void * __OS_mapPhysical(paddr_t phys, uint32_t npages) {
      RAM's numbering does not share) */
   if (!ARCH_DEVICE_PHYS_OK(phys, npages)) return NULL;
 #else
-  /* not RAM, below 4 GB */
-  if ((phys >> 12) < __total_phy_pages || (phys >> 12) + npages > 0x100000)
-    return NULL;
+  /* not RAM: below 4 GB, or (64-bit) above every RAM's end: with 4 GB and
+     more, a PC's devices may have their windows up there (QEMU's 64-bit
+     BARs: mynos-9bjv) */
+  if ((phys >> 12) < __total_phy_pages) return NULL;
+  if ((phys >> 12) + npages > 0x100000) {
+    if (sizeof(paddr_t) < 8 || (phys >> 12) < 0x100000 || phys < mem_ram_top) return NULL;
+  }
 #endif
   start = rg_alloc(&(processTable[currProcess]->regions), npages, RG_COMMITTED, RG_READ | RG_WRITE,
                    RG_MAPPED);
@@ -216,7 +224,7 @@ void * __OS_mapPhysical(paddr_t phys, uint32_t npages) {
   for (i = 0; i < npages; i++) {
     uint32_t page = start + i;
     pte_t * pte = arch_pte((vaddr_t)page << 12);
-    pte_set(pte, (phys + (i << 12)) | PF_USER | PF_READWRITE | PF_PRESENT | PF_SHARED |
+    pte_set(pte, (phys + ((paddr_t)i << 12)) | PF_USER | PF_READWRITE | PF_PRESENT | PF_SHARED |
             PF_DEVICE | PF_NX);
     INVALIDATE_THE_CACHE((vaddr_t)page << 12);
   }
@@ -240,7 +248,7 @@ void * __OS_mapDmaArea(void) {
     uint32_t page = start + i;
     pte_t * pte = arch_pte((vaddr_t)page << 12);
     pmem_set((__dma_area >> 12) + i);
-    pte_set(pte, (__dma_area + (i << 12)) | PF_USER | PF_READWRITE | PF_PRESENT | PF_SHARED |
+    pte_set(pte, (__dma_area + ((paddr_t)i << 12)) | PF_USER | PF_READWRITE | PF_PRESENT | PF_SHARED |
             PF_NX);
     INVALIDATE_THE_CACHE((vaddr_t)page << 12);
   }

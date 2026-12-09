@@ -59,6 +59,7 @@
 #   log/log.byte                     the kernel's log
 #   play/play.byte                   sound: media files, tones (mediad, soundd)
 #   record/record.byte               the microphone into a WAV file (soundd)
+#   usb/usb.byte                     the USB devices connected (usbd)
 #   services/media/mediad            media: MP3, Vorbis, Opus, FLAC, AAC, WAV
 #   screenshot/screenshot.byte       the graphical session's screen into a PNG
 #   vncd/vncd.byte                   the screen over VNC (RFB), for ssh -L
@@ -150,6 +151,7 @@ make -C fetch
 make -C log
 make -C play
 make -C record
+make -C usb
 make -C screenshot
 make -C vncd
 make -C services/llm
@@ -169,6 +171,8 @@ make -C services/font
 make -C services/js
 make -C services/sd
 make -C services/usb
+make -C services/uaudio
+make -C services/umsd
 make -C services/wifi
 make -C services/vc
 make -C gui

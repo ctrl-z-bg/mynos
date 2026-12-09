@@ -1151,10 +1151,12 @@ let rec key () =
         | 'A' -> Up | 'B' -> Down | 'C' -> Right | 'D' -> Left
         | 'H' -> Home | 'F' -> End_
         | '0' .. '9' as d ->
+          (* (to the sequence's final byte: ~, a letter; ESC [ 1 ; 2 A,
+             ESC [ 61 ; 5 u read whole, not up to a ~ to come) *)
           let rec upto acc = match byte () with
-            | '~' -> acc | c -> upto (acc ^ String.make 1 c) in
+            | c when c >= '@' && c <= '~' -> (acc, c) | c -> upto (acc ^ String.make 1 c) in
           (match upto (String.make 1 d) with
-           | "1" | "7" -> Home | "4" | "8" -> End_ | "3" -> Delete | _ -> key ())
+           | ("1" | "7"), '~' -> Home | ("4" | "8"), '~' -> End_ | "3", '~' -> Delete | _ -> key ())
         | _ -> key ())
      | _ -> key ()
      | exception End_of_file -> Eof)

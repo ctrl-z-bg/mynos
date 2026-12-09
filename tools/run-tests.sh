@@ -2870,6 +2870,7 @@ if [ -f system/ramdisk.dsk ]; then
     expect "mse: sound: aac 48000 Hz, 1002 ms"
     expect "video: h264 160x120: red@166ms green@416ms blue@666ms white@916ms"
     expect "mse: SourceBuffer 2, removed from 0.5 s on: 0.000-0.512"
+    expect "mse: SourceBuffers removed while played: sound ended, video ended"
     expect "vtest: a picture before play"             # (paused, its first picture shown)
     expect "vtest: the picture kept in a new ring"    # (paused, a ring of a resized box)
     expect "vtest: in step"
