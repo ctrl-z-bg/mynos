@@ -1667,6 +1667,8 @@ type st = {
   mutable scroll : int;                              (* a tab not shown: where it was scrolled *)
   mutable hscroll : int;                             (* the page scrolled sideways (wider than the view) *)
   mutable sel : ((int * int) * (int * int)) option;  (* text selected: from, to (page coordinates, as dragged) *)
+  mutable find : string option;                      (* find in page: its bar open, the text to find *)
+  mutable find_cur : int;                            (* ... the match shown (its number) *)
 }
 
 (* Chrome's accent for chosen check boxes and radio buttons *)
@@ -3222,6 +3224,17 @@ let selected_text (page : Layout.page) sel =
       Buffer.add_string b s; Some y) None words);
   Buffer.contents b
 
+let find_field = 9   (* find in page: its text field's id (the address bar's is 1) *)
+(* the matches of the page as laid out (its base: the same while it is
+   scrolled), kept till another layout or text *)
+let find_cache : (Layout.page * string * (int * int * int) list array) option ref = ref None
+let find_of (page : Layout.page) q =
+  let page = Option.value page.Layout.base ~default:page in
+  match !find_cache with
+  | Some (p, q', m) when p == page && q' = q -> m
+  | _ -> let m = Find.matches page q in find_cache := Some (page, q, m); m
+let find_reveal = ref false
+
 (* the style whose overflow is the viewport's (CSS Overflow 3 §3.3): the
    root's, else the body's if the root's is visible *)
 let viewport_style l =
@@ -3342,7 +3355,7 @@ let window first =
   let page_height = ref (640 - 28 - 44 - 24) in
   let tab_count = ref 0 in    (* the view's (vh), as last drawn *)
   let new_tab () = { tab_id = (incr tab_count; !tab_count); shown = load "about:start"; address = ""; loading = None; back = []; forward = [];
-                     want_scroll = None; arrival_scroll = None; fetching = Loader.new_progress (); hover = None; focus = None; popup = None; scroll = 0; hscroll = 0; sel = None } in
+                     want_scroll = None; arrival_scroll = None; fetching = Loader.new_progress (); hover = None; focus = None; popup = None; scroll = 0; hscroll = 0; sel = None; find = None; find_cur = 0 } in
   (* the tabs, in their order; the one shown *)
   let became_downloads = ref [] in        (* navigations (their numbers) that became downloads (lock) *)
   let st0 = new_tab () in
@@ -3924,8 +3937,8 @@ let window first =
          order with the pointer's events, given to its scripts (or a
          frame's: the focus's) when the frame has the tree; what they did
          not prevent typed then. A page without: typed, as they come *)
-      if ui.Gui.field = 1 then st.focus <- None;
-      let page_keys = ui.Gui.field <> 1 && st.popup = None && (st.shown.session <> None || st.focus <> None) in
+      if ui.Gui.field = 1 || ui.Gui.field = find_field then st.focus <- None;
+      let page_keys = ui.Gui.field <> 1 && ui.Gui.field <> find_field && st.popup = None && (st.shown.session <> None || st.focus <> None) in
       let queued_keys = page_keys && st.shown.session <> None in
       if queued_keys then begin
         List.iter (fun k -> push_input (`Key k)) (!held_keys @ ui.Gui.keys);
@@ -4090,7 +4103,7 @@ let window first =
          (match st.focus with Some (n, _) when n == node -> st.focus <- Some (node, !c) | _ -> ())
        | None -> ());
       let still = page_still st.shown in
-      if ui.Gui.field <> 1 && st.focus = None then
+      if ui.Gui.field <> 1 && ui.Gui.field <> find_field && st.focus = None then
         List.iter (fun k ->
             let by d = if not still then Gui.scroll_to ui 2 (max 0 (min (page.height - box_h) (!offset + d))) in
             match k with
@@ -4110,6 +4123,66 @@ let window first =
             | "\027[C" -> st.hscroll <- min max_h (st.hscroll + 48)
             | "\027[D" -> st.hscroll <- max 0 (st.hscroll - 48)
             | _ -> ()) ui.Gui.keys;
+      (* find in page: Ctrl-F (not prevented by the page) opens its bar, in
+         the status line's place; Enter (in it) or Ctrl-G the next match,
+         Prev the one before (the console sends no function keys, nor
+         Shift with Enter); Escape (in it) or x closes it; a click on the
+         page gives the keys back to it *)
+      if not full then begin
+        let has k = List.mem k ui.Gui.keys in
+        if has "\006" then begin
+          if st.find = None then (st.find <- Some ""; st.find_cur <- 0);
+          ui.Gui.field <- find_field; find_reveal := true
+        end;
+        match st.find with
+        | None -> ()
+        | Some q ->
+          let y0 = height - 24 in
+          Gfx.fill g 0 y0 width 24 0xE8EDF2;
+          ignore (Gfx.text g 8 (y0 + 6) "Find" Gui.muted);
+          let fw = max 120 (min 320 (width / 3)) in
+          let mine = ui.Gui.field = find_field in
+          let enter = mine && List.exists (fun k -> k = "\r" || k = "\n") ui.Gui.keys in
+          let q' = Gui.text_field ui find_field 48 (y0 + 1) fw q in
+          st.find <- Some q';
+          let base = Option.value page.Layout.base ~default:page in
+          let m = find_of base q' in
+          let n = Array.length m in
+          let bx = 48 + fw + 8 in
+          let prev = Gui.button ~h:20 ui bx (y0 + 2) 50 "Prev" in
+          let next = Gui.button ~h:20 ui (bx + 54) (y0 + 2) 50 "Next" in
+          let close = Gui.button ~h:20 ui (width - 30) (y0 + 2) 24 "x" in
+          if q' <> q then begin
+            (* another text: from the first match in view or after it *)
+            let rec first i = if i >= n then 0 else match List.filter_map (Find.rect base) m.(i) with
+                | (_, y, _, _) :: _ when y >= !offset -> i
+                | _ -> first (i + 1) in
+            st.find_cur <- first 0; find_reveal := true
+          end;
+          let step d = if n > 0 then (st.find_cur <- ((st.find_cur + d) mod n + n) mod n; find_reveal := true) in
+          if enter || next || has "\007" then step 1;
+          if prev then step (-1);
+          st.find_cur <- (if n = 0 then 0 else min st.find_cur (n - 1));
+          let told =
+            if Find.query q' = "" || Find.query q' = " " then ""
+            else if n = 0 then "No matches"
+            else Printf.sprintf "%d of %d%s" (st.find_cur + 1) n (if n >= Find.limit then "+" else "") in
+          ignore (Gfx.text g (bx + 116) (y0 + 6) told (if n = 0 && told <> "" then 0xB3261E else Gui.muted));
+          (* the match shown: scrolled into view, a third down *)
+          if !find_reveal && n > 0 then begin
+            find_reveal := false;
+            match List.filter_map (Find.rect base) m.(st.find_cur) with
+            | (x, y, w, h) :: _ ->
+              let view = box_h - 2 in
+              if not still && (y < !offset || y + h > !offset + view) then
+                Gui.scroll_to ui 2 (max 0 (min (page.height - box_h) (y - view / 3)));
+              if x < st.hscroll || x + w > st.hscroll + view_w then st.hscroll <- max 0 (min max_h (x - view_w / 3))
+            | [] -> ()
+          end;
+          let px, py = ui.Gui.press in
+          if mine && ui.Gui.clicked && px >= box_x && px < box_x + box_w && py >= box_y && py < box_y + box_h then ui.Gui.field <- 0;
+          if close || (mine && has "\027") then (st.find <- None; ui.Gui.field <- 0)
+      end;
       let link_in (cp : Layout.page) x y =
         Array.fold_left (fun found (k : Layout.link) ->
             if x >= k.lx && x < k.lx + k.lw && y >= k.ly && y < k.ly + k.lh then Some k else found) None cp.links in
@@ -5065,6 +5138,34 @@ incr frames_painted;
          painted_page := !to_keep_page;
          kept_incomplete := !paint_incomplete
        | None -> ());
+      (* find in page: its matches, translucent over the text; the one
+         shown stronger *)
+      (match st.find with
+       | Some q when not full ->
+         let m = find_of page q in
+         if Array.length m > 0 then begin
+           let sp = Layout.scrolled page ~sx:st.hscroll ~sy:!offset and top = !top_ref in
+           let x0 = box_x and y0 = box_y and x1 = box_x + box_w - 14 and y1 = box_y + box_h in
+           Array.iteri (fun i parts ->
+               List.iter (fun ((fi, _, _) as part) ->
+                   if fi < Array.length sp.Layout.frags then begin
+                     let h = sp.Layout.frags.(fi) in
+                     if top + h.hy + h.hh > y0 && top + h.hy < y1 then
+                       (* (cut, as its text is, by the overflow clip it is in) *)
+                       let cx0, cy0, cx1, cy1 = match h.hclip with
+                         | Some (a, b, c, d) -> (page_x + a, top + b, page_x + c, top + d)
+                         | None -> (min_int, min_int, max_int, max_int) in
+                       match Find.rect sp part with
+                       | Some (x, y, w, h) ->
+                         let ax = max (max x0 cx0) (page_x + x) and ay = max (max y0 cy0) (top + y)
+                         and bx = min (min x1 cx1) (page_x + x + w) and by = min (min y1 cy1) (top + y + h) in
+                         if bx > ax && by > ay then
+                           if i = st.find_cur then Gfx.draw_mask ~opacity:150 g ax ay (full_mask (bx - ax) (by - ay)) 0xFF8C00
+                           else Gfx.draw_mask ~opacity:110 g ax ay (full_mask (bx - ax) (by - ay)) 0xFFD400
+                       | None -> ()
+                   end) parts) m
+         end
+       | _ -> ());
       (* the sideways bar, at the view's foot: dragged, the page follows *)
       if max_h > 0 then begin
         let bar_x = box_x + 1 and bar_y = box_y + box_h - 9 and bar_w = view_w and bar_h = 8 in
@@ -5497,8 +5598,8 @@ incr frames_painted;
                | Some { session = Some fs; _ } -> Scripts.animation_event fs n typ name t
                | _ -> ()) (Style.take_anim_events ())
        | _ -> ());
-      (* the status line (none in full screen) *)
-      if not full then begin
+      (* the status line (none in full screen, nor under the find bar) *)
+      if not full && st.find = None then begin
         Gfx.fill g 0 (height - 22) width 22 0xE8EDF2;
         let status = match st.loading, st.hover with
           | Some (u, _), _ -> "loading " ^ u ^ "..."
