@@ -77,11 +77,13 @@ system/sdhcid
 services/usb/usbd
 services/uaudio/uaudiod
 services/umsd/umsd
+services/hidpad/hidpadd
 services/wifi/wifid
 services/wifi/mbedtls/
 system/usbd
 system/uaudiod
 system/umsd
+system/hidpadd
 system/wifid
 services/net/netd
 tests/net/sockets

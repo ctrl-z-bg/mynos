@@ -66,3 +66,7 @@ start uaudiod
 # block service usb0, usb1...; fatfs takes usb0 when there is no other
 # disk; doc/decisions/usb.md): no privilege; last; without USB it ends
 start umsd
+# game controllers (hidpadd: HID joysticks and pads through usbd, the
+# service gamepad; doc/decisions/usb.md): no privilege; last; without USB
+# it ends
+start hidpadd
