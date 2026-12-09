@@ -2398,6 +2398,7 @@ static int release_text(const unsigned char * s, int n, char * text)
   else if (mod == 1 && final >= 'A' && final <= 'H') snprintf(text, 32, "\033[%c", final);
   else if (final >= 'A' && final <= 'H') snprintf(text, 32, "\033[1;%d%c", mod, final);
   else if (final == '~') snprintf(text, 32, "\033[%u;%d~", num, mod);   /* (Shift-F3...) */
+  else if (final == 'u') snprintf(text, 32, "\033[%u;%du", num, mod);   /* (Ctrl-+...: CSI u) */
   else return 0;
   return 1;
 }

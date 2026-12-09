@@ -87,9 +87,22 @@
    too (SHIFTED): ESC [ n ~ as a VT220's and xterm's (F1 11, F2 12, ...,
    F5 15, F6 17, ..., F10 21, F11 23, F12 24), ESC [ n ; 2 ~ with Shift */
 #define FKEY 0x8000000
+/* Ctrl with a symbol the layout gives (its character in the low byte):
+   = + - 0, the keys browsers zoom by, which sent nothing (or Ctrl-_) as
+   control characters; ESC [ code ; 5 u (with Shift ; 6 u), as fixterms
+   and xterm's CSI u, and their releases */
+#define CTRL_SYM 0x10000000
 static const unsigned char fkey_num[13] = { 0, 11, 12, 13, 14, 15, 17, 18, 19, 20, 21, 23, 24 };
 /* a scan code's function key (set 1: F1..F10 0x3B..0x44, F11 0x57, F12
    0x58), 0 if it is not one */
+/* the zoom's symbols with Ctrl: the layout's character of the key
+   (the keypad's + and - too), if it is one of = + - 0 */
+static unsigned int layout_char(unsigned int key);
+static unsigned int ctrl_sym(unsigned int key)
+{
+  unsigned int ch = key == 0x4E ? '+' : key == 0x4A ? '-' : layout_char(key);
+  return (ch == '=' || ch == '+' || ch == '-' || ch == '0') ? ch : 0;
+}
 static int fkey_of(unsigned int key)
 {
   if (key >= 0x3B && key <= 0x44) return key - 0x3B + 1;
@@ -518,6 +531,21 @@ static void raw_key(unsigned int c)
 {
   const char * seq = NULL;
   char b;
+  if (c & CTRL_SYM) {
+    char s[16];
+    unsigned int ch = c & 0x7F;
+    int n = 0;
+    s[n++] = '\033';
+    s[n++] = '[';
+    if (ch >= 100) s[n++] = '0' + ch / 100;
+    s[n++] = '0' + ch / 10 % 10;
+    s[n++] = '0' + ch % 10;
+    s[n++] = ';';
+    s[n++] = (c & SHIFTED) ? '6' : '5';
+    s[n++] = 'u';
+    queue_input(s, n, 0);
+    return;
+  }
   if (c & FKEY) {                     /* (no C library: the keyboard thread) */
     char s[12];
     unsigned int num = fkey_num[c & 0x0F];
@@ -611,6 +639,10 @@ static void release_key(unsigned int c)
   if (canon || !releases) return;
   if (c & FKEY) {
     queue_release_mod(fkey_num[c & 0x0F], (c & SHIFTED) ? 2 : 1, '~');
+    return;
+  }
+  if (c & CTRL_SYM) {
+    queue_release_mod(c & 0x7F, (c & SHIFTED) ? 6 : 5, 'u');
     return;
   }
   if (c & CTRL_ALT) {
@@ -829,6 +861,9 @@ static void scancode(unsigned int key)
     c = key << 8;
   else if (!extended && fkey_of(key & 0x7F))
     c = FKEY | fkey_of(key & 0x7F);
+  else if (!extended && key < 0x80 && (control_keys & (CK_CTRL | CK_ALT)) == CK_CTRL && !altgr_key &&
+           ctrl_sym(key))
+    c = CTRL_SYM | ctrl_sym(key) | ((control_keys & CK_SHIFT) ? SHIFTED : 0);
   else if (!extended && key < 0x80 &&
 	   ((control_keys & (CK_CTRL | CK_ALT)) == 0 ||
 	    (control_keys & (CK_CTRL | CK_ALT)) == (CK_CTRL | CK_ALT)) &&

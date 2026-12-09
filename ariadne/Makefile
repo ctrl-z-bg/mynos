@@ -88,6 +88,7 @@ webvtt.cmo: entities_data.cmo
 dom_api.cmo: webvtt.cmo dom.cmi nodes.cmo xml.cmo cssgrammar.cmo style.cmo html.cmi selector.cmo css.cmo forms.cmo text.cmo ttf.cmo fonts.cmo
 svg.cmo: style.cmo dom.cmi dom_api.cmo
 layout.cmo: par.cmo style.cmo fonts.cmo forms.cmo svg.cmo dom.cmi nodes.cmo dom_api.cmo
+find.cmo: layout.cmo fonts.cmo dom.cmi
 
 # the checks, on the host's ocamlrun: the core's (tests/run_tests.ml), and
 # html5lib-tests (tests/html5lib.ml, with a copy of MyNOS's Json)

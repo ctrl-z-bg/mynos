@@ -93,7 +93,7 @@ let rect (page : Layout.page) (fi, a, z) =
     let h = page.Layout.frags.(fi) in
     match h.htext with
     | Some t when z <= String.length t.tshown ->
-      let w k = Fonts.width t.tfont (String.sub t.tshown 0 k) in
+      let w k = Layout.text_width page t.tfont (String.sub t.tshown 0 k) in
       let x0 = h.hx + (if a = 0 then 0 else w a) in
       let x1 = if z >= String.length t.tshown then h.hx + h.hw else h.hx + w z in
       Some (x0, h.hy, max 1 (x1 - x0), h.hh)

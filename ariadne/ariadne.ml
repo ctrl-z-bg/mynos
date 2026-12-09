@@ -184,6 +184,29 @@ and frame = {
 and source = Src of string | Srcdoc of string | Blank | Post of string * (string * string)   (* a form's POST: url, its content type and body *)
 
 let frames_lock = Mutex.create ()
+
+(* page zoom (Ctrl+, Ctrl-, Ctrl-0): by site (its origin), for the session,
+   as browsers keep it; Chrome's steps *)
+let zooms : (string, float) Hashtbl.t = Hashtbl.create 8
+let zoom_steps = [| 0.25; 0.33; 0.5; 0.67; 0.75; 0.8; 0.9; 1.; 1.1; 1.25; 1.5; 1.75; 2.; 2.5; 3.; 4.; 5. |]
+(* (a frame's: its tab's page's) *)
+let rec page_zoom (l : loaded) = match l.up with
+  | Some f -> page_zoom f.fpage
+  | None -> Option.value (Hashtbl.find_opt zooms (Scripts.origin l.response.url)) ~default:1.
+let zoom_step (l : loaded) d =
+  let z = page_zoom l in
+  let n = Array.length zoom_steps in
+  let rec at i = if i >= n - 1 || zoom_steps.(i) >= z -. 0.001 then i else at (i + 1) in
+  let i = at 0 in
+  let i = if d > 0 then (if zoom_steps.(i) > z +. 0.001 then i else min (n - 1) (i + 1)) else if d < 0 then max 0 (i - 1) else 7 in
+  let k = Scripts.origin l.response.url in
+  if zoom_steps.(i) = 1. then Hashtbl.remove zooms k else Hashtbl.replace zooms k zoom_steps.(i)
+(* the devicePixelRatio each page's scripts were told (by session) *)
+let dpr_told : (int, float) Hashtbl.t = Hashtbl.create 8
+(* a length in the screen's pixels as CSS pixels at zoom z *)
+let unzoom z v = if z = 1. then v else int_of_float (Float.round (float v /. z))
+let zoomv z v = if z = 1. then v else int_of_float (Float.round (float v *. z))
+
 let navs = Atomic.make 0
 let new_nav () = 1 + Atomic.fetch_and_add navs 1
 
@@ -1317,6 +1340,10 @@ let rec layout_at ?(snapping = true) l ~width ~height =
       if now () -. t1 > 1.0 then
         trace "slow layout: %.0f ms, the process's CPU %.0f ms meanwhile; %s" ((now () -. t1) *. 1000.) (cpu *. 1000.) prof
     end;
+    (* (zoomed: its copy for the window made here, before it is the last
+       layout, in this thread: a layout behind the window's frames, the
+       window not waiting for it) *)
+    (let z = page_zoom l in if z <> 1. then ignore (Layout.zoom z p));
     keep p;
     l.last <- Some p;
     svgs_kept l;
@@ -2740,12 +2767,16 @@ let () = set_scroll_ref := (fun l n x y -> ignore (set_scroll l n x y))
    time: its next turns, within a quarter of a second of one that did, are
    the same gesture's (a wheel's few notches would pass as many of YouTube's
    Shorts). Whether it took it, and moved *)
-let wheel_scroll l (sc : Layout.scroller) d =
+let wheel_scroll ?(z = 1.) l (sc : Layout.scroller) d =
   let on () = Hashtbl.find_opt l.snapped sc.snode.Dom.id in
   let before = on () in
   if before <> None && now () -. l.snap_wheel < 0.25 then `Taken
   else begin
-    let moved = set_scroll ~toward:true l sc.snode sc.sleft (sc.stop + d) in
+    (* (zoomed: its offsets as laid out, CSS pixels, the wheel's too) *)
+    let sc = if z = 1. then sc else match l.last with
+        | Some p -> Option.value (List.assoc_opt sc.snode.Dom.id p.Layout.scrollers) ~default:sc
+        | None -> sc in
+    let moved = set_scroll ~toward:true l sc.snode sc.sleft (sc.stop + unzoom z d) in
     if moved && on () <> before then l.snap_wheel <- now ();
     if moved then `Moved else `Left
   end
@@ -3235,7 +3266,7 @@ type find_tree = { ft_src : find_src; ft_at : int; ft_kids : find_tree list }
 (* (ft_at: a frame's place in its parent's text, the number of its
    iframe's frag there: the frags are in tree order) *)
 let rec find_origin s = match s.qframe, s.qparent with
-  | Some f, Some p -> let px, py = find_origin p and fx, fy = s.qat in (px + fx, py + fy - f.fscroll)
+  | Some f, Some p -> let px, py = find_origin p and fx, fy = s.qat in (px + fx, py + fy - zoomv (page_zoom s.ql) f.fscroll)
   | _ -> (0, 0)
 let find_sources (page : Layout.page) (l : loaded) =
   let base (p : Layout.page) = Option.value p.Layout.base ~default:p in
@@ -3252,7 +3283,7 @@ let find_sources (page : Layout.page) (l : loaded) =
         let at_of = places [] 0 0 pg.Layout.items in
         Hashtbl.fold (fun id f acc -> match List.assoc_opt id at_of, Mutex.protect frames_lock (fun () -> f.child) with
             | Some at, Some c ->
-              (match c.last with
+              (match Option.map (Layout.zoom (page_zoom c)) c.last with
                | Some cp ->
                  let frags = pg.Layout.frags in
                  let rec place i = if i >= Array.length frags then max_int else if frags.(i).Layout.hnode == f.felement then i else place (i + 1) in
@@ -3314,7 +3345,8 @@ let find_inner_step h =
         if out_y || out_x then begin
           let top = if out_y then sc.stop + y - sc.spy - sc.sph / 3 else sc.stop
           and left = if out_x then sc.sleft + x - sc.spx - sc.spw / 3 else sc.sleft in
-          let m = set_scroll s.ql sc.snode (max 0 left) (max 0 top) in
+          let z = page_zoom s.ql in
+          let m = set_scroll s.ql sc.snode (max 0 (unzoom z left)) (max 0 (unzoom z top)) in
           if m then Option.iter (fun ss -> Scripts.post ss (fun () -> Scripts.element_scrolled ss sc.snode)) s.ql.session;
           m
         end else false
@@ -3323,10 +3355,11 @@ let find_inner_step h =
     else begin
       let rec frames s (y, hh) = match s.qframe, s.qparent with
         | Some f, Some p ->
-          let fh = max 1 f.fh in
-          if y < f.fscroll || y + hh > f.fscroll + fh then
-            f.fscroll <- max 0 (min (s.qpage.Layout.height - fh) (y - fh / 3));
-          frames p (snd s.qat + y - f.fscroll, hh)
+          let z = page_zoom s.ql in
+          let fh = max 1 (zoomv z f.fh) and fs = zoomv z f.fscroll in
+          if y < fs || y + hh > fs + fh then
+            f.fscroll <- unzoom z (max 0 (min (s.qpage.Layout.height - fh) (y - fh / 3)));
+          frames p (snd s.qat + y - zoomv z f.fscroll, hh)
         | _ -> () in
       frames s (y, hh); true
     end
@@ -3879,6 +3912,8 @@ let window first =
       if List.mem "\020" ui.Gui.keys then (ignore (open_tab "about:start"); ui.Gui.field <- 1);
       if List.mem "\023" ui.Gui.keys then close_tab !cur;
       let st = !cur in
+      (* (the page's zoom: its CSS pixel's size in the window's) *)
+      let z = page_zoom st.shown in
       (* the bar: Back, Forward, Reload or Stop, the address, Go *)
       Gfx.fill g 0 strip_h width 40 0x1B3A57;
       let back = Gui.button ui 6 (strip_h + 7) 34 "<" and fwd = Gui.button ui 44 (strip_h + 7) 34 ">" in
@@ -3904,7 +3939,10 @@ let window first =
         done;
         ignore (Gfx.text ~bold:true g (82 + 32) (strip_h + 7 + (26 - Gfx.char_h) / 2) "Stop" 0xFFFFFF)
       end;
-      let field_w = width - 158 - 64 in
+      let zoom_w = if z = 1. then 0 else 56 in
+      let field_w = width - 158 - 64 - zoom_w in
+      if z <> 1. && Gui.button ui (158 + field_w + 4) (strip_h + 7) (zoom_w - 4) (Printf.sprintf "%d%%" (int_of_float (Float.round (z *. 100.))))
+      then zoom_step st.shown 0;
       st.address <- Gui.text_field ~select_on_focus:true ui 1 158 (strip_h + 9) field_w st.address;
       let enter = ui.Gui.field = 1 && List.exists (fun k -> k = "\r" || k = "\n") ui.Gui.keys in
       let gob = Gui.button ui (width - 58) (strip_h + 7) 52 "Go" in
@@ -3942,20 +3980,20 @@ let window first =
       let box_x, box_y, box_h = if full then (-1, -1, height + 2) else (4, strip_h + 44, height - strip_h - 44 - 24) in
       (* the page wider than the view (a site's fixed desktop width): its
          sideways scroll, kept within it; the page drawn from page_x *)
-      let page_w = page_wide st.shown in
-      let view_w = !page_width in
+      let page_w = zoomv z (page_wide st.shown) in
+      let view_w = (if full then width + 14 else width - 8) - 14 in   (* (box_w - 14) *)
       let max_h = max 0 (page_w - view_w) in
       st.hscroll <- max 0 (min max_h st.hscroll);
       let page_x = box_x - st.hscroll in
       let box_w = if full then width + 14 else width - 8 in
-      page_width := box_w - 14;
+      page_width := unzoom z (box_w - 14);
       fetch_width := !page_width;
       (* (the viewport: the view's inside, its frame's 2 pixels not) *)
-      fetch_height := box_h - 2;
+      fetch_height := unzoom z (box_h - 2);
       fetch_fonts ();
       mark "before anim";
       (* (with the lock: a layout behind restyles, refresh) *)
-      if locked then anim_tick st.shown ~left:st.hscroll ~top:!offset ~view_h:box_h;
+      if locked then anim_tick st.shown ~left:(unzoom z st.hscroll) ~top:(unzoom z !offset) ~view_h:(unzoom z box_h);
       (* (a video playing: its pictures drawn as mediad shows them) *)
       Gui.set_tick (if Media_element.videos_playing () && not !vd_covering then Some 0.02
                     else if animating st.shown then Some (show_pace ()) else None);
@@ -3967,7 +4005,7 @@ let window first =
       (* every tab's frames (a tab not shown loads, and gets its load events, too) *)
       if locked then List.iter (fun t -> frames_tick t.shown) !tabs;
       mark "frames_tick";
-      view_h := box_h - 2; page_height := box_h - 2;
+      view_h := unzoom z (box_h - 2); page_height := !view_h;
       (* (laid out at the view's height, inside the box's border, as the
          page's scripts and its first layout are: at the box's, the
          window's layout and a script's alternated between two heights,
@@ -3984,6 +4022,8 @@ let window first =
           | Some p -> p
           | None -> Layout.layout ~width:!page_width ~height:!view_h (Style.compute ~width:1 ~height:1 [] (Dom.document ()))
                       (Dom.document ()) in
+      (* (zoomed: as the window draws it, its coordinates the screen's) *)
+      let page = Layout.zoom z page in
       (match st.want_scroll with
        | Some s ->
          let s = match snd (Url.strip_fragment st.address) with
@@ -3996,6 +4036,7 @@ let window first =
          out: once it is laid out as it is now) *)
       (match st.shown.session with
        | Some ({ Scripts.want_scroll = Some (_, y); _ } as s) when locked ->
+         let y = zoomv z y in
          let most = max 0 (page.height - box_h) in
          if y <= most || (st.shown.laid <> None && st.shown.last_version = tree_version st.shown) then (s.want_scroll <- None; Gui.scroll_to ~content:page.height ui 2 (min y most))
        | _ -> ());
@@ -4053,12 +4094,12 @@ let window first =
             (its page's element there, its viewport's coordinates: a
             consent dialog in an iframe listens for mousedown, w3schools') *)
          let route x y =
-           if inside x y then Some (s, target x y, x - box_x, y - box_y)
+           if inside x y then Some (s, target x y, unzoom z (x - box_x), unzoom z (y - box_y))
            else if not (in_box x y) then None
            else match frame_at x y with
              | Some (_, _, _, _, f, c, cp, cox, coy) ->
                (match c.session with
-                | Some fs -> Some (fs, Layout.element_at () cp ~x:(x - cox) ~y:(y - coy), x - cox, y - coy - f.fscroll)
+                | Some fs -> Some (fs, Layout.element_at () cp ~x:(x - cox) ~y:(y - coy), unzoom z (x - cox), unzoom z (y - coy) - f.fscroll)
                 | None -> None)
              | None -> None in
          (* (the keys' scripts: the page's or frame's the focus is in) *)
@@ -4099,7 +4140,7 @@ let window first =
                 | None -> ());
                (* (out of the page now: its last move there, at no element) *)
                if !pointer_inside && not ins then
-                 ignore (Scripts.pointer s ~kind:"move" None ~x:(x - box_x) ~y:(y - box_y) ~button:(-1) ~buttons:bs ~detail:0 ~mods:"");
+                 ignore (Scripts.pointer s ~kind:"move" None ~x:(unzoom z (x - box_x)) ~y:(unzoom z (y - box_y)) ~button:(-1) ~buttons:bs ~detail:0 ~mods:"");
                pointer_inside := ins
              | `Down (x, y, button, bs, detail) ->
                (match route x y with
@@ -4121,7 +4162,7 @@ let window first =
                   ignore (Scripts.pointer rs ~kind:"up" t ~x:cx ~y:cy ~button ~buttons:bs ~detail ~mods:"")
                 | None ->
                   if !pointer_inside then
-                    ignore (Scripts.pointer s ~kind:"up" None ~x:(x - box_x) ~y:(y - box_y) ~button ~buttons:bs ~detail ~mods:"")))
+                    ignore (Scripts.pointer s ~kind:"up" None ~x:(unzoom z (x - box_x)) ~y:(unzoom z (y - box_y)) ~button ~buttons:bs ~detail ~mods:"")))
            now_q;
          let mx = ui.Gui.mx and my = ui.Gui.my in
          (* (the wheel's event: to the page's or the frame's scripts under
@@ -4290,6 +4331,14 @@ let window first =
           if mine && ui.Gui.clicked && px >= box_x && px < box_x + box_w && py >= box_y && py < box_y + box_h then ui.Gui.field <- 0;
           if close || (mine && has "\027") then (st.find <- None; ui.Gui.field <- 0)
       end;
+      (* page zoom: Ctrl-+ (or =), Ctrl--, Ctrl-0 (as the console sends them:
+         CSI u; Ctrl-- also as Ctrl-_), not prevented by the page *)
+      List.iter (fun k ->
+          match k with
+          | "\027[43;5u" | "\027[43;6u" | "\027[61;5u" | "\027[61;6u" -> zoom_step st.shown 1
+          | "\027[45;5u" | "\027[45;6u" | "\031" -> zoom_step st.shown (-1)
+          | "\027[48;5u" -> zoom_step st.shown 0
+          | _ -> ()) ui.Gui.keys;
       let link_in (cp : Layout.page) x y =
         Array.fold_left (fun found (k : Layout.link) ->
             if x >= k.lx && x < k.lx + k.lw && y >= k.ly && y < k.ly + k.lh then Some k else found) None cp.links in
@@ -4305,7 +4354,7 @@ let window first =
                && (if d > 0 then sc.stop < sc.sext_h - sc.sph else sc.stop > 0)) cp.Layout.scrollers in
            (match List.sort (fun (_, (a : Layout.scroller)) (_, (b : Layout.scroller)) -> compare (a.spw * a.sph) (b.spw * b.sph)) under with
             | (_, sc) :: _ ->
-              (match wheel_scroll c sc d with
+              (match wheel_scroll ~z c sc d with
                | `Moved ->
                  ui.Gui.wheel <- 0;
                  Option.iter (fun s -> Scripts.post s (fun () -> Scripts.element_scrolled s sc.snode)) c.session
@@ -4319,10 +4368,10 @@ let window first =
       (if ui.Gui.wheel <> 0 then
          match frame_at ui.Gui.mx ui.Gui.my with
          | Some (_, _, _, _, f, c, cp, _, _)
-           when cp.height > f.fh && not (page_still c)
+           when cp.height > zoomv z f.fh && not (page_still c)
                 && (match Dom.attr f.felement "scrolling" with
                     | Some v -> String.lowercase_ascii (String.trim v) <> "no" | None -> true) ->
-           let target = max 0 (min (cp.height - f.fh) (f.fscroll + ui.Gui.wheel * 48)) in
+           let target = max 0 (min (unzoom z cp.height - f.fh) (f.fscroll + unzoom z (ui.Gui.wheel * 48))) in
            if target <> f.fscroll then (f.fscroll <- target; ui.Gui.wheel <- 0)
          | _ -> ());
       (* the wheel over a scroll container (overflow auto, scroll): the
@@ -4337,7 +4386,7 @@ let window first =
                && (if d > 0 then sc.stop < sc.sext_h - sc.sph else sc.stop > 0)) lp.Layout.scrollers in
            (match List.sort (fun (_, (a : Layout.scroller)) (_, (b : Layout.scroller)) -> compare (a.spw * a.sph) (b.spw * b.sph)) under with
             | (_, sc) :: _ ->
-              (match wheel_scroll st.shown sc d with
+              (match wheel_scroll ~z st.shown sc d with
                | `Moved ->
                  ui.Gui.wheel <- 0;
                  Option.iter (fun s -> Scripts.post s (fun () -> Scripts.element_scrolled s sc.snode)) st.shown.session
@@ -4573,7 +4622,7 @@ let window first =
                         Gfx.draw_mask ~opacity:a g sx0 sy0 (full_mask (sx1 - sx0) (sy1 - sy0)) (Argb.rgb c)
                     end
                   end)
-                (Layout.bands ~x ~y ~w ~h gr)
+                (Layout.bands ~zoom:z ~x ~y ~w ~h gr)
             end
           | Bg { x; y; w; h; layer; tint; clip; op } ->
             let yy = oy + y in
@@ -4592,7 +4641,7 @@ let window first =
                               match pic_image l src tw th with
                               | Some img -> Picture.draw ~opacity:op ?tint g (ox + tx) (oy + ty) img
                               | None -> ())
-                          (Layout.tiles ~x ~y ~w ~h layer ~natural))
+                          (Layout.tiles ~zoom:z ~x ~y ~w ~h layer ~natural))
                 | None -> ())
              | _ -> ())) (Option.value items ~default:page.items)
       (* a transformed element (CSS Transforms): its items drawn as laid
@@ -4882,7 +4931,7 @@ let window first =
         let f = if locked then Some (frame_of l node) else Hashtbl.find_opt l.frames node.Dom.id in
         match f with
         | Some f when depth < 4 ->
-          f.fw <- w; f.fh <- h;
+          f.fw <- unzoom z w; f.fh <- unzoom z h;
           (match Mutex.protect frames_lock (fun () -> f.child) with
            | Some c ->
              if locked && not f.started then (f.started <- true; fetch_pictures c);
@@ -4911,7 +4960,8 @@ let window first =
                 s.dom.submit_request <- None;
                 navigate_to ~frame:f ~user:(s.dom.clock () -. s.dom.activation < 5.) (form_target ?submitter form c.doc) (nav_of req)
               | _ ->
-                let cp = if locked then Some (layout_at c ~width:w ~height:h) else c.last in
+                let cp = if locked then Some (layout_at c ~width:f.fw ~height:f.fh) else c.last in
+                let cp = Option.map (Layout.zoom z) cp in
                 match cp with
                 | Some cp when x1 > x0 && y1 > y0 ->
                   (* (its scripts' scroll: scrollTo, scrollIntoView) *)
@@ -4919,20 +4969,20 @@ let window first =
                    | Some s when locked ->
                      (match s.Scripts.want_scroll with Some (_, y) -> s.want_scroll <- None; f.fscroll <- y | None -> ())
                    | _ -> ());
-                  f.fscroll <- max 0 (min f.fscroll (cp.height - h));
+                  f.fscroll <- max 0 (min f.fscroll (unzoom z cp.height - f.fh));
                   (match c.session with
                    | Some s when locked ->
                      (* (its iframe resized: its window's resize steps, as the
                         window's, media queries looked at again) *)
                      let before = s.Scripts.view in
-                     s.Scripts.view <- (w, h);
-                     if debug && before <> (w, h) then trace "frame %s: its viewport %dx%d -> %dx%d" c.response.url (fst before) (snd before) w h;
-                     if before <> (0, 0) && before <> (w, h) then Scripts.resized s;
+                     s.Scripts.view <- (f.fw, f.fh);
+                     if debug && before <> (f.fw, f.fh) then trace "frame %s: its viewport %dx%d -> %dx%d" c.response.url (fst before) (snd before) f.fw f.fh;
+                     if before <> (0, 0) && before <> (f.fw, f.fh) then Scripts.resized s;
                      Scripts.scrolled_to s (0, f.fscroll)
                    | _ -> ());
-                  let cox = sx and coy = sy - f.fscroll in
+                  let cox = sx and coy = sy - zoomv z f.fscroll in
                   let cp0 = cp in
-                  let cp = Layout.scrolled cp ~sx:0 ~sy:f.fscroll in
+                  let cp = Layout.scrolled cp ~sx:0 ~sy:(zoomv z f.fscroll) in
                   frames_drawn := (x0, y0, x1, y1, f, c, cp, cox, coy) :: !frames_drawn;
                   Hashtbl.replace frames_prepared node.Dom.id (x0, y0, x1, y1, f, c, cp, cox, coy, cp0, f.fscroll);
                   if !frame_mode = `Live then run_frames c cp ~ox:cox ~oy:coy ~vy0:y0 ~vy1:y1 ~depth:(depth + 1)
@@ -5426,7 +5476,7 @@ incr frames_painted;
            let allowed = match c.session with
              | Some s -> (match Layout.element_at () cp ~x ~y with
                  | Some n ->
-                   let ok = Scripts.event ~at:(x, y - f.fscroll) s n "click" in
+                   let ok = Scripts.event ~at:(unzoom z x, unzoom z y - f.fscroll) s n "click" in
                    if debug then trace "click in a frame at %d,%d: %s%s" x y (Dom.name n)
                        (match Dom.attr n "class" with Some c -> "." ^ c | None -> "");
                    (* its default action: a submit button's activation (the
@@ -5496,9 +5546,9 @@ incr frames_painted;
              click, and a second's dblclick *)
           match target with
           | Some n ->
-            let ok = event ~at:(px - box_x, py - box_y) n "click" in
+            let ok = event ~at:(unzoom z (px - box_x), unzoom z (py - box_y)) n "click" in
             if debug && not ok then trace "click at %d,%d: canceled by the page's scripts" px py;
-            if ui.Gui.clicks = 2 then ignore (event ~at:(px - box_x, py - box_y) n "dblclick");
+            if ui.Gui.clicks = 2 then ignore (event ~at:(unzoom z (px - box_x), unzoom z (py - box_y)) n "dblclick");
             (if ok then
                let rec activation (n : Dom.node) =
                  match Forms.kind n with
@@ -5700,11 +5750,17 @@ incr frames_painted;
        | Some s when locked ->
          (* (a new size: the page's resize steps) *)
          let before = s.Scripts.view in
-         s.Scripts.view <- (!page_width, box_h - 2);
+         s.Scripts.view <- (!page_width, !view_h);
+         (* (zoomed: its devicePixelRatio, the screen's pixels in a CSS pixel) *)
+         if Hashtbl.find_opt dpr_told s.Scripts.sid <> Some z then begin
+           Hashtbl.replace dpr_told s.Scripts.sid z;
+           if z <> 1. || before <> (0, 0) then
+             Scripts.post s (fun () -> ignore (Scripts.eval s ~name:"zoom" (Printf.sprintf "globalThis.devicePixelRatio = %g" z)))
+         end;
          if before <> (0, 0) && before <> s.Scripts.view then Scripts.resized s;
          (* (not while a script's own scroll waits to be drawn: it would be
             told the place before it, and a scroll event for it) *)
-         if s.want_scroll = None then Scripts.scrolled_to s (st.hscroll, !offset) else !Scripts.window_wake ~now:true;
+         if s.want_scroll = None then Scripts.scrolled_to s (unzoom z st.hscroll, unzoom z !offset) else !Scripts.window_wake ~now:true;
          (* the CSS animations' events met by the restyles since: each to
             its document's page (the page's own, or a frame's) *)
          List.iter (fun ((n : Dom.node), typ, name, t) ->

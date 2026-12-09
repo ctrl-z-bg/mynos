@@ -1243,6 +1243,15 @@ let dom_key k =
      | [ num ] -> Option.map (fun (a, b, c) -> (a, b, c, "")) (tilde num)
      | [ num; m ] -> Option.map (fun (a, b, c) -> (a, b, c, mods_of m)) (tilde num)
      | _ -> None)
+  (* (a character with its modifiers, CSI u: Ctrl-+ ESC [ 43 ; 5 u) *)
+  | _ when n >= 6 && k.[0] = '\027' && k.[1] = '[' && k.[n - 1] = 'u' ->
+    (match String.split_on_char ';' (String.sub k 2 (n - 3)) with
+     | [ code; m ] ->
+       (match int_of_string_opt code with
+        | Some c when c >= 32 && c < 127 ->
+          Option.map (fun (a, b, kc, md) -> (a, b, kc, md ^ mods_of m)) (char_key (String.make 1 (Char.chr c)) "")
+        | _ -> None)
+     | _ -> None)
   | _ when n >= 6 && k.[0] = '\027' && k.[1] = '[' && String.contains k ';' ->
     (match String.split_on_char ';' (String.sub k 2 (n - 3)) with
      | [ _; m ] -> Option.map (fun (a, b, c) -> (a, b, c, mods_of m)) (named k.[n - 1])
