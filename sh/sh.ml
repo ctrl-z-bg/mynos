@@ -1057,7 +1057,8 @@ let run_file f args =
    The interactive shell reads the console key by key (raw mode) and edits
    the line itself, as bash does with readline: Tab completes commands and
    file names, Up and Down recall the history (kept in /disk/.sh_history),
-   and the usual keys move and edit. *)
+   Ctrl-R searches it, Ctrl-Left and Ctrl-Right move by a word, and the
+   usual keys move and edit. *)
 
 let history_file = "/disk/.sh_history"
 let history_max = 200
@@ -1091,6 +1092,7 @@ let history_add line =
 type key =
   | Char of char | Text of string | Enter | Backspace | Delete | Tab
   | Left | Right | Up | Down | Home | End_ | Ctrl of char | Eof
+  | Word_left | Word_right             (* Ctrl-Left, Ctrl-Right; Alt-B, Alt-F *)
 
 let pending = Buffer.create 16
 
@@ -1156,8 +1158,10 @@ let rec key () =
           let rec upto acc = match byte () with
             | c when c >= '@' && c <= '~' -> (acc, c) | c -> upto (acc ^ String.make 1 c) in
           (match upto (String.make 1 d) with
+           | ("1;5" | "1;3"), 'D' -> Word_left | ("1;5" | "1;3"), 'C' -> Word_right
            | ("1" | "7"), '~' -> Home | ("4" | "8"), '~' -> End_ | "3", '~' -> Delete | _ -> key ())
         | _ -> key ())
+     | 'b' -> Word_left | 'f' -> Word_right      (* Meta, as bash's *)
      | _ -> key ()
      | exception End_of_file -> Eof)
   | c when c < ' ' -> Ctrl (Char.chr (Char.code c + 64))
@@ -1325,9 +1329,66 @@ let read_line_edited prompt =
           names;
         if List.length names mod per_line <> 0 then print_string "\n"
       end in
+  (* words, as bash's: letters, digits, _ and any character beyond ASCII *)
+  let in_word c = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+                  || c = '_' || Char.code c >= 0x80 in
+  let word_left () =
+    let t = text () in
+    let i = ref !pos in
+    while !i > 0 && not (in_word t.[!i - 1]) do decr i done;
+    while !i > 0 && in_word t.[!i - 1] do decr i done;
+    pos := !i in
+  let word_right () =
+    let t = text () and n = Buffer.length line in
+    let i = ref !pos in
+    while !i < n && not (in_word t.[!i]) do incr i done;
+    while !i < n && in_word t.[!i] do incr i done;
+    pos := !i in
+  (* Ctrl-R, as bash's reverse-i-search: what is typed is looked for in the
+     history, the most recent first; Ctrl-R again an older one; Backspace
+     takes back a character. Enter runs the line found, Ctrl-G or Ctrl-C
+     go back to the line as it was, any other key edits the line found
+     (and is that key's). The key that ended it, and the line found *)
+  let search () =
+    let h = Array.of_list !history in
+    let query = Buffer.create 16 in
+    let found = ref (-1) and failed = ref false in
+    let contains l q =
+      let n = String.length l and m = String.length q in
+      let rec at i = i + m <= n && (String.sub l i m = q || at (i + 1)) in
+      at 0 in
+    let look from =
+      let q = Buffer.contents query in
+      let rec go i = if i >= Array.length h then None else if contains h.(i) q then Some i else go (i + 1) in
+      if q = "" then (found := -1; failed := false)
+      else match go (max 0 from) with
+        | Some i -> found := i; failed := false
+        | None -> failed := true in
+    let show () =
+      let l = if !found >= 0 then h.(!found) else "" in
+      let s = (if !failed then "(failed reverse-i-search)`" else "(reverse-i-search)`")
+              ^ Buffer.contents query ^ "': " ^ l in
+      (* on one line: as many characters as fit *)
+      let i = ref 0 and c = ref 0 in
+      while !i < String.length s && !c < columns - 1 do i := next_char s !i; incr c done;
+      print_string ("\r" ^ String.sub s 0 !i ^ "\027[K"); flush stdout in
+    show ();
+    let rec go () =
+      match key () with
+      | Ctrl 'R' -> look (!found + 1); show (); go ()
+      | Char c -> Buffer.add_char query c; look !found; show (); go ()
+      | Text t -> Buffer.add_string query t; look !found; show (); go ()
+      | Backspace ->
+        let q = Buffer.contents query in
+        if q <> "" then begin
+          Buffer.clear query; Buffer.add_string query (String.sub q 0 (prev_char q (String.length q)))
+        end;
+        look 0; show (); go ()
+      | k -> k, (if !found >= 0 then Some !found else None) in
+    go () in
   print_string prompt; flush stdout;
-  let rec loop () =
-    let k = key () in
+  let rec loop ?k () =
+    let k = match k with Some k -> k | None -> key () in
     let was_tab = !last_tab in
     last_tab := false;
     match k with
@@ -1336,6 +1397,17 @@ let read_line_edited prompt =
     | Ctrl 'D' when text () = "" -> print_string "\n"; None
     | Ctrl 'C' when prompt = more_prompt -> print_string "^C\n"; raise Interrupted
     | Ctrl 'C' -> print_string "^C\n"; set "" 0; print_string prompt; flush stdout; loop ()
+    | Ctrl 'R' ->
+      (match search () with
+       | (Ctrl 'G' | Ctrl 'C'), _ -> redraw (); loop ()
+       | k, None -> redraw (); loop ~k ()     (* nothing found: the line as it was *)
+       | k, Some i ->
+         if !hist = -1 then saved := text ();
+         hist := i;
+         let l = (Array.of_list !history).(i) in
+         set l (String.length l);
+         redraw ();
+         loop ~k ())
     | k ->
       (match k with
        | Char c -> insert (String.make 1 c)
@@ -1345,6 +1417,8 @@ let read_line_edited prompt =
          if !pos < Buffer.length line then delete_range !pos (next_char (text ()) !pos)
        | Left -> if !pos > 0 then pos := prev_char (text ()) !pos
        | Right -> if !pos < Buffer.length line then pos := next_char (text ()) !pos
+       | Word_left -> word_left ()
+       | Word_right -> word_right ()
        | Home | Ctrl 'A' -> pos := 0
        | End_ | Ctrl 'E' -> pos := Buffer.length line
        | Ctrl 'K' -> delete_range !pos (Buffer.length line)

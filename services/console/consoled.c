@@ -99,6 +99,9 @@
    ESC [ 9 ; 3 u (; 4 u), as CSI u, which displayd takes for its windows'
    focus (mynos-jiee); to any other reader ESC Tab, as Meta */
 #define ALT_TAB 0x40000000
+/* an arrow, Home or End with Ctrl (without Alt, Shift): ESC [ 1 ; 5 C...,
+   as xterm (sh moves by a word with Ctrl-Left, Ctrl-Right) */
+#define CTRLED 0x80000000u
 static const unsigned char fkey_num[13] = { 0, 11, 12, 13, 14, 15, 17, 18, 19, 20, 21, 23, 24 };
 /* a scan code's function key (set 1: F1..F10 0x3B..0x44, F11 0x57, F12
    0x58), 0 if it is not one */
@@ -581,6 +584,18 @@ static void raw_key(unsigned int c)
     if ((c & ~CTRL_ALT) == KEY_PGDN) queue_input("\033[6;7~", 6, 0);
     return;
   }
+  if (c & CTRLED) {                    /* as xterm: the modifier 5 */
+    switch (c & ~CTRLED) {
+    case KEY_UP:    seq = "\033[1;5A"; break;
+    case KEY_DOWN:  seq = "\033[1;5B"; break;
+    case KEY_RIGHT: seq = "\033[1;5C"; break;
+    case KEY_LEFT:  seq = "\033[1;5D"; break;
+    case KEY_HOME:  seq = "\033[1;5H"; break;
+    case KEY_END:   seq = "\033[1;5F"; break;
+    }
+    if (seq) queue_input(seq, strlen(seq), 0);
+    return;
+  }
   if (c & SHIFTED) {                   /* as xterm: the modifier 2 */
     switch (c & ~SHIFTED) {
     case KEY_UP:    seq = "\033[1;2A"; break;
@@ -672,6 +687,17 @@ static void release_key(unsigned int c)
     if ((c & ~CTRL_ALT) == KEY_END) queue_release_mod(1, 7, 'F');
     return;
   }
+  if (c & CTRLED) {
+    switch (c & ~CTRLED) {
+    case KEY_UP:    queue_release_mod(1, 5, 'A'); return;
+    case KEY_DOWN:  queue_release_mod(1, 5, 'B'); return;
+    case KEY_RIGHT: queue_release_mod(1, 5, 'C'); return;
+    case KEY_LEFT:  queue_release_mod(1, 5, 'D'); return;
+    case KEY_HOME:  queue_release_mod(1, 5, 'H'); return;
+    case KEY_END:   queue_release_mod(1, 5, 'F'); return;
+    }
+    return;
+  }
   if (c & SHIFTED) {
     switch (c & ~SHIFTED) {
     case KEY_UP:    queue_release_mod(1, 2, 'A'); return;
@@ -743,7 +769,7 @@ static void key_typed(unsigned int c)
     raw_key(c);
     return;
   }
-  c &= ~(SHIFTED | CTRL_ALT | META);   /* line editing: an arrow is an arrow */
+  c &= ~(SHIFTED | CTRL_ALT | META | CTRLED);   /* line editing: an arrow is an arrow */
   if (c == KEY_UP || c == CTRL_P) {
     if (echo) history_move(-1);        /* (unseen, no history: a password) */
   } else if (c == KEY_DOWN || c == CTRL_N) {
@@ -908,6 +934,9 @@ static void scancode(unsigned int key)
   if ((control_keys & CK_SHIFT) && (c == KEY_UP || c == KEY_DOWN || c == KEY_LEFT ||
 				    c == KEY_RIGHT || c == KEY_HOME || c == KEY_END || (c & FKEY)))
     c |= SHIFTED;
+  else if ((control_keys & (CK_CTRL | CK_ALT | CK_SHIFT)) == CK_CTRL &&
+           (c == KEY_UP || c == KEY_DOWN || c == KEY_LEFT || c == KEY_RIGHT || c == KEY_HOME || c == KEY_END))
+    c |= CTRLED;
   else if ((control_keys & (CK_CTRL | CK_ALT)) == (CK_CTRL | CK_ALT) &&
            (c == KEY_END || c == KEY_PGUP || c == KEY_PGDN))
     c |= CTRL_ALT;
