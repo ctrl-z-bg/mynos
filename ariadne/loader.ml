@@ -25,7 +25,7 @@ let machine = try Machine.name () with _ -> "x86_64"
 
 (* Ariadne's version: its package's (packages/ariadne/spec, VERSION), on
    its start page, from ariadne --version and in the User-Agent *)
-let version = "0.8"
+let version = "0.9"
 (* (no X11 among its system's tokens, the owner's, 2026-12-07: Google
    named the system of a sign-in Linux from it) *)
 let user_agent = Printf.sprintf "Mozilla/5.0 (MyNOS %s; rv:128.0) Gecko/20100101 Firefox/128.0 Ariadne/%s" machine version
@@ -61,6 +61,57 @@ press Enter.</p>
 <li><a href="https://en.wikipedia.org/wiki/Ariadne">https://en.wikipedia.org/wiki/Ariadne</a></li>
 <li><a href="https://news.ycombinator.com/">https://news.ycombinator.com/</a></li>
 </ul>|} version version
+
+(* the start page: the bookmarks first (the last added first, 30 at most),
+   then the version's words and the pages to try *)
+let start_page () =
+  let marks = Places.all_bookmarks () in
+  let li u t = Printf.sprintf "<li><a href=\"%s\">%s</a></li>" (escape u) (escape (if t = "" then u else t)) in
+  let marks_html =
+    if marks = [] then ""
+    else "<h2>Bookmarks</h2><ul>" ^ String.concat "" (List.filteri (fun i _ -> i < 30) marks |> List.map (fun b -> li b.Places.burl b.btitle))
+         ^ "</ul><p><a href=\"about:bookmarks\">All bookmarks</a> \u{b7} <a href=\"about:history\">History</a></p>" in
+  (* (the static page, its title and h1 first) *)
+  match String.index_opt start_page '\n' with
+  | Some i ->
+    let j = try String.index_from start_page (i + 1) '\n' with Not_found -> i in
+    String.sub start_page 0 (j + 1) ^ marks_html ^ String.sub start_page (j + 1) (String.length start_page - j - 1)
+    ^ (if marks = [] then "<p><a href=\"about:bookmarks\">Bookmarks</a> \u{b7} <a href=\"about:history\">History</a> (Ctrl-D bookmarks the page shown)</p>" else "")
+  | None -> marks_html ^ start_page
+
+(* a time as the history shows it: its day, its hour *)
+let day_of t = let tm = Unix.localtime t in Printf.sprintf "%04d-%02d-%02d" (tm.Unix.tm_year + 1900) (tm.tm_mon + 1) tm.tm_mday
+let hour_of t = let tm = Unix.localtime t in Printf.sprintf "%02d:%02d" tm.Unix.tm_hour tm.tm_min
+
+(* the history: the pages visited lately (300), by day, the last first;
+   each its title, address, visits *)
+let history_page () =
+  let l = Places.recent 300 in
+  let b = Buffer.create 4096 in
+  Buffer.add_string b "<title>History</title><h1>History</h1>";
+  if l = [] then Buffer.add_string b "<p>No pages visited yet.</p>"
+  else begin
+    let day = ref "" in
+    List.iter (fun (v : Places.visit) ->
+        let d = day_of v.last in
+        if d <> !day then (if !day <> "" then Buffer.add_string b "</ul>"; day := d; Buffer.add_string b ("<h2>" ^ d ^ "</h2><ul>"));
+        Buffer.add_string b (Printf.sprintf "<li>%s <a href=\"%s\">%s</a> <small>%s%s</small></li>" (hour_of v.last) (escape v.url)
+                               (escape (if v.title = "" then v.url else v.title)) (escape v.url)
+                               (if v.visits > 1 then Printf.sprintf ", %d visits" v.visits else ""))) l;
+    Buffer.add_string b "</ul>"
+  end;
+  Buffer.add_string b (Printf.sprintf "<p>%d pages kept (in /disk/ariadne-history.txt). <a href=\"about:bookmarks\">Bookmarks</a></p>" (Places.history_size ()));
+  Buffer.contents b
+
+(* the bookmarks: all, the last added first *)
+let bookmarks_page () =
+  let l = Places.all_bookmarks () in
+  "<title>Bookmarks</title><h1>Bookmarks</h1>"
+  ^ (if l = [] then "<p>No bookmarks yet: Ctrl-D, or the star by the address, bookmarks the page shown.</p>"
+     else "<ul>" ^ String.concat "" (List.map (fun (k : Places.bookmark) ->
+         Printf.sprintf "<li><a href=\"%s\">%s</a> <small>%s, %s</small></li>" (escape k.burl)
+           (escape (if k.btitle = "" then k.burl else k.btitle)) (escape k.burl) (day_of k.added)) l) ^ "</ul>")
+  ^ "<p><a href=\"about:history\">History</a></p>"
 
 let tests_page () =
   "<title>Test pages</title><h1>Test pages</h1><ul>"
@@ -417,7 +468,9 @@ let load_ ?post ?download ?on_download ?(dest = Document) ?referrer ?policy ?use
     | Some "about" ->
       let what = String.sub url 6 (String.length url - 6) in
       (match what with
-       | "start" -> html url start_page
+       | "start" -> html url (start_page ())
+       | "history" -> html url (history_page ())
+       | "bookmarks" -> html url (bookmarks_page ())
        | "blank" -> html url ""
        | "tests" -> html url (tests_page ())
        | w when String.starts_with ~prefix:"test/" w ->

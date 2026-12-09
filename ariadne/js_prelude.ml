@@ -17333,7 +17333,24 @@ let source = {js|
     // till the pointer is up; Pointer Events 11)
     if (kind === "down") pointer.suppressMouse = prevented;
     if (!pointer.suppressMouse) prevented = !userDispatch(target, new MouseEvent(mt, base)) || prevented;
-    if (kind === "down" && button === 2) prevented = !userDispatch(target, new PointerEvent("contextmenu", { ...base, buttons: 0 })) || prevented;
+    // (the secondary button pressed: contextmenu, its default the
+    // browser's menu: "m" told back unless canceled; a button other than
+    // the main one let go over the element it was pressed on, or within
+    // it: auxclick (UI Events), its default a middle click's: "a")
+    let menu = false, aux = false;
+    if (kind === "down" && button === 2) {
+      const ok = userDispatch(target, new PointerEvent("contextmenu", { ...base, buttons: 0 }));
+      prevented = !ok || prevented; menu = ok;
+    }
+    if (kind === "down" && button > 0) pointer.auxDown = target;
+    if (kind === "up" && button > 0 && pointer.auxDown) {
+      const d = pointer.auxDown;
+      pointer.auxDown = null;
+      let common = target;
+      while (common && !(common === d || (common.contains && common.contains(d)))) common = common.parentNode;
+      if (common && common.nodeType === 1)
+        aux = userDispatch(common, new PointerEvent("auxclick", { ...base, buttons }));
+    }
     // (a press in an editing host, not canceled: its caret, the default action)
     if (kind === "down" && button === 0 && hit && !prevented && g[$editPress]) g[$editPress](hit, x, y, m);
     // (a drag from a press in an editing host: the selection's focus follows)
@@ -17353,7 +17370,7 @@ let source = {js|
         userDispatch(c, new PointerEvent("lostpointercapture", { ...base, bubbles: true, cancelable: false }));
       }
     }
-    return prevented ? "1" : "0";
+    return (prevented ? "1" : "0") + (menu ? "m" : "") + (aux ? "a" : "");
   };
   // pointer capture (Pointer Events 10): the mouse's pointer, id 1
   Object.assign(Element.prototype, {

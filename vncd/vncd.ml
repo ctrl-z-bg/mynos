@@ -162,6 +162,8 @@ let key_press m ks =
   let ctl c = Some (String.make 1 (Char.chr c), Printf.sprintf "\027[%d;1:3u" c) in
   let arrow final sc =
     sc, (if m.shift && String.contains "ABCDHF" final then seq ~shifted:true final 1 final
+         else if m.ctrl && not m.alt then        (* Ctrl-Left...: as xterm, the modifier 5 *)
+           Some (Printf.sprintf "\027[1;5%c" final, Printf.sprintf "\027[1;5:3%c" final)
          else seq final 1 final) in
   match ks with
   | 0xff08 -> Some 0x0E, ctl 0x7F                         (* BackSpace *)

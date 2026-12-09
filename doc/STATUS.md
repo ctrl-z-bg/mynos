@@ -4512,3 +4512,13 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   decides; consoled (to a reader of releases) and vncd send it as CSI u,
   `ESC [ 9 ; 3 u` (`; 4 u` with Shift); elsewhere Alt+Tab stays ESC Tab.
   Checked by rfbtest over VNC.
+- **2026-12-09** — sh: Ctrl-R searches the history as bash's
+  reverse-i-search; Ctrl-Left and Ctrl-Right (Alt-B, Alt-F) move by a
+  word. consoled and vncd send Ctrl with an arrow, Home or End as xterm
+  does (`ESC [ 1 ; 5 D`...).
+- **2026-12-09** — JOE highlights Zeta (`ports/joe/files/zeta.jsf`,
+  `*.zt`): the declarations, the types, the commands and the vocabulary,
+  strings, numbers and comments. Package joe 4.8-1.
+- **2026-12-09** — `pkg optimize` skips a package optimized already
+  (marked native for this generation, its `.opt` programs there): it
+  says so; `-f` compiles it again all the same.

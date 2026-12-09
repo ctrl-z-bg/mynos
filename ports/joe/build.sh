@@ -43,4 +43,16 @@ tools/in-container.sh $image sh -c "cd $w/$v &&
   make -j4 LDFLAGS='$ldflags -L/mynos/$tree/mynos-lib/lib' LIBS='-lmynos' > ../make.log 2>&1 &&
   make install DESTDIR=/mynos/$w/stage > ../install.log 2>&1" ||
     { tail -30 $w/configure.log $w/make.log $w/install.log 2>/dev/null; exit 1; }
+# MyNOS's own: Zeta's syntax (ports/joe/files/zeta.jsf), for *.zt
+cp ports/joe/files/zeta.jsf $w/stage/disk/pkg/joe/share/joe/syntax/
+cat >> $w/stage/disk/pkg/joe/etc/joe/ftyperc <<'END'
+
+ Zeta, MyNOS's language for games on Z80 machines (packages/zeta)
+[zeta]
+*.zt
+-autoindent
+-syntax zeta
+-highlighter_context
+-hash_comment
+END
 ls -l $w/stage/disk/pkg/joe/bin/
