@@ -7,6 +7,10 @@ The system at work, in a window, updated once a second:
   with a graph of its last two minutes;
 - the file systems, `/` (the RAM disk), `/tmp` and `/disk`: used and
   total space;
+- on a Raspberry Pi, its ARM clock (now, of its maximum), its temperature
+  and whether it throttled: under-voltage, the clock capped, throttling,
+  the temperature limit, now or since boot (in red: the Pi slowed itself,
+  a weak power supply or heat). From the firmware, through pistatd;
 - a table of the processes: pid, name, CPU (% of one processor in the
   last second), memory (its pages in memory, the RAM disk's apart),
   threads, page faults a second, and the services it serves. A process
