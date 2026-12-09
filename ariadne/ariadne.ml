@@ -927,10 +927,10 @@ let restyle_at l ~width ~height =
         let ts1 = now () in
         if debug then trace "cascade: the sheets in %.0f ms" ((now () -. ts0) *. 1000.);
         let same = List.length sheets = List.length l.sheets && List.for_all2 ( == ) sheets l.sheets in
-        let dirt = match l.session, l.js with
-          | Some s, _ -> Dom_api.take_dirt s.Scripts.dom
-          | None, Some s when l.sharing -> Dom_api.take_dirt s.Scripts.dom
-          | None, _ -> None in
+        let dirt, reshaped = match l.session, l.js with
+          | Some s, _ -> let d = Dom_api.take_dirt s.Scripts.dom in (d, Dom_api.take_reshaped s.Scripts.dom)
+          | None, Some s when l.sharing -> let d = Dom_api.take_dirt s.Scripts.dom in (d, Dom_api.take_reshaped s.Scripts.dom)
+          | None, _ -> (None, Hashtbl.create 1) in
         (* (the elements whose animations run: restyled, as the scripts'
            changes are; a page without scripts, they alone) *)
         (* (those only animated: Style.compute's ~animated) *)
@@ -967,9 +967,11 @@ let restyle_at l ~width ~height =
         (* (the parser's insertions: the layout sees them, each node's
            shape kept from the last) *)
         (match dirt with
-         | Some (roots, checks, changes) ->
+         | Some (roots, _checks, changes) ->
+           (* (the rechecked elements whose children did not change: their
+              style compared by the layout, not changed for it) *)
            let c = Hashtbl.create 64 in
-           List.iter (fun t -> Hashtbl.iter (fun id _ -> Hashtbl.replace c id ()) t) [ roots; checks ];
+           List.iter (fun t -> Hashtbl.iter (fun id _ -> Hashtbl.replace c id ()) t) [ roots; reshaped ];
            Hashtbl.iter (fun id _ -> Hashtbl.replace c id ()) changes;
            changed := Some c
          | _ -> ());
