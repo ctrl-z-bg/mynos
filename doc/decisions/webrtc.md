@@ -3,8 +3,11 @@
 - **Issues:** mynos-3a9g.116.2 (audio calls), .116.3 (video), .116.4 (the
   microphone's rest)
 - **Date:** 2026-12-09
-- **Status:** draft, for the owner to review. Nothing is built. Open
-  choices are marked **(open)**, each with a recommendation.
+- **Status:** decided by the owner (2026-12-09): built as proposed,
+  milestone 1 first; host candidates only after the microphone's
+  permission (choice 6); a headset first, speex's echo canceller after
+  (choice 9); a headless Chrome on the host for milestone 3. Data
+  channels (choice 10) still open.
 
 ## Why
 
@@ -90,7 +93,7 @@ browsers.
    - full ICE, controlling or controlled; trickle; consent freshness;
      ICE restarts;
    - IPv4 only (netd's).
-6. **(open) The host's addresses in candidates.** Browsers hide them
+6. **The host's addresses in candidates** (decided: after the permission). Browsers hide them
    behind mDNS names (`….local`) so that a page cannot learn the local
    network. MyNOS has no mDNS. **Recommended:** host candidates only for
    a page the user let use the microphone (Chrome does the same), else
@@ -107,7 +110,7 @@ browsers.
    - Opus at 48 kHz, mono, 20 ms, about 32 kbit/s, in-band FEC on;
    - an adaptive jitter buffer (40 to 200 ms), Opus's concealment for
      what is lost.
-9. **(open) Echo cancellation.** Without it, the far end hears itself
+9. **Echo cancellation** (decided: a headset first). Without it, the far end hears itself
    through a speaker and a microphone. **Recommended:** none at first, a
    headset (the owner's); then speex's AEC (small, BSD) in rtcd, rather
    than a port of WebRTC's AEC3 (large, C++).
@@ -124,7 +127,7 @@ browsers.
    ways, the jitter buffer.
 2. **WPT's `webrtc`** (with `ARIADNE_TRUSTWORTHY` and the permission
    answered by the test driver).
-3. **(open) Against another browser:** Ariadne in QEMU and a headless
+3. **Against another browser** (decided: yes): Ariadne in QEMU and a headless
    Chrome on the host (its fake microphone), a page of the test server
    passing their descriptions: Chrome's DTLS, SRTP and Opus.
    **Recommended:** yes, Chrome headless on the host for this test only,
@@ -154,9 +157,8 @@ the Pi.
 
 ## Open questions
 
-- (a) The first target: **recommended** the call in one page (milestone 1),
-  then WPT, then another browser, then Meet.
-- (b) Host candidates: choice 6.
-- (c) Echo cancellation: choice 9.
-- (d) Data channels: choice 10.
-- (e) Chrome on the host for milestone 3.
+- Data channels: choice 10, once Meet's offer is seen.
+
+(Decided 2026-12-09: the order of the milestones as above; choices 6 and
+9 as recommended; Chrome headless on the host for milestone 3, a
+temporary profile, only the local test server.)
