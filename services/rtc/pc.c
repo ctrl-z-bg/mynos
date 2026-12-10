@@ -33,6 +33,8 @@
 #define FRAME 960                   /* 20 ms at 48 kHz */
 #define JITTER 32                   /* the jitter buffer's slots */
 #define PT_OPUS 111
+#define PT_VP8 96
+#define MAXM 32                     /* m-lines a description */
 
 enum { C_HOST, C_PRFLX, C_SRFLX, C_RELAY };
 static const int type_pref[] = { 126, 110, 100, 0 };
@@ -45,6 +47,10 @@ struct pair {
   uint8_t txid[12];
   long long sent;
 };
+
+/* an m-line: its kind, mid, direction ("reject": port 0), and, a remote
+   one's, the payload type answered (Opus's, VP8's or the first codec's) */
+struct mline { char kind[12], mid[33], dir[10], codec[32]; int pt; };
 
 struct slot { int used; uint16_t seq; int len; uint8_t data[1500]; };
 
@@ -71,6 +77,8 @@ struct pc {
   unsigned long long session;
   char stream[37], track[37], cname[17];
   int remote_pt;
+  struct mline rm[MAXM];                         /* the remote description's */
+  int nrm;
   /* sending */
   uint32_t ssrc;
   uint16_t seq;
@@ -84,6 +92,7 @@ struct pc {
   struct slot jb[JITTER];
   int jb_started;
   uint16_t next_seq;
+  uint32_t rx_ssrc;                              /* the stream played (one at a time) */
   long long last_rtp;
   int16_t out[FRAME * 3];
   int nout;
@@ -126,7 +135,8 @@ static void set_state(struct pc * p, char * field, const char * kind, const char
   p->cb.event(p->arg, kind, v);
 }
 
-static void error(struct pc * p, const char * why) { p->cb.event(p->arg, "error", why); }
+/* (an error: the page told, and the log: a call that fails says why) */
+static void error(struct pc * p, const char * why) { fprintf(stderr, "rtcd: %s\n", why); p->cb.event(p->arg, "error", why); }
 static void dtls_out(void * arg, const uint8_t * d, int n);
 
 struct pc * pc_new(const struct pc_callbacks * cb, void * arg)
@@ -280,40 +290,90 @@ int pc_add_remote_candidate(struct pc * p, const char * line)
 
 /* ---- the descriptions ---- */
 
-static char * describe(struct pc * p, int offer)
+/* the page's m-lines (webrtc.js: a line each, "KIND MID DIRECTION", the
+   direction "reject" for a rejected one); NULL: one audio, sendrecv */
+static int layout_of(const char * l, struct mline * m)
 {
-  char * s = malloc(4096), line[160];
-  int n = 0, i;
-  if (!s) return NULL;
-#define ADD(...) n += snprintf(s + n, (size_t)(4096 - n), __VA_ARGS__)
-  ADD("v=0\r\no=- %llu 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n", p->session);
-  ADD("a=group:BUNDLE 0\r\na=msid-semantic: WMS %s\r\n", p->stream);
-  ADD("m=audio 9 UDP/TLS/RTP/SAVPF %d\r\nc=IN IP4 0.0.0.0\r\na=rtcp:9 IN IP4 0.0.0.0\r\n", p->remote_pt);
-  ADD("a=ice-ufrag:%s\r\na=ice-pwd:%s\r\na=ice-options:trickle\r\n", p->lufrag, p->lpwd);
-  ADD("a=fingerprint:%s\r\n", dtls_cert_fingerprint(p->cert));
-  /* (the offerer lets the answerer choose; we answer as DTLS's client) */
-  ADD("a=setup:%s\r\na=mid:0\r\na=sendrecv\r\n", offer ? "actpass" : "active");
-  ADD("a=msid:%s %s\r\na=rtcp-mux\r\na=rtcp-rsize\r\n", p->stream, p->track);
-  ADD("a=rtpmap:%d opus/48000/2\r\na=fmtp:%d minptime=10;useinbandfec=1\r\n", p->remote_pt, p->remote_pt);
-  ADD("a=ssrc:%u cname:%s\r\na=ssrc:%u msid:%s %s\r\n", p->ssrc, p->cname, p->ssrc, p->stream, p->track);
-  for (i = 0; i < p->nlocal; i++) { cand_line(&p->local[i], line, sizeof line); ADD("a=%s\r\n", line); }
+  int n = 0, used;
+  if (!l || !*l) {
+    memset(m, 0, sizeof *m);
+    strcpy(m->kind, "audio"); strcpy(m->mid, "0"); strcpy(m->dir, "sendrecv");
+    return 1;
+  }
+  while (n < MAXM) {
+    memset(&m[n], 0, sizeof m[n]);
+    l += strspn(l, " \r\n");
+    if (sscanf(l, "%11s %32s %9s%n", m[n].kind, m[n].mid, m[n].dir, &used) != 3) break;
+    l += used;
+    n++;
+  }
+  return n;
+}
+
+static const struct mline * remote_line(struct pc * p, const char * mid)
+{
+  int i;
+  for (i = 0; i < p->nrm; i++) if (!strcmp(p->rm[i].mid, mid)) return &p->rm[i];
+  return NULL;
+}
+
+/* a description: the m-lines of the layout, bundled on one transport (the
+   first's candidates), the first audio one the call's (Opus, its ssrc and
+   msid when it sends); others negotiated without media (their packets
+   dropped): audio ones Opus, video ones VP8 (or the offer's first codec) */
+static char * describe(struct pc * p, int offer, const char * layout)
+{
+  struct mline m[MAXM];
+  int nm = layout_of(layout, m), size, n = 0, i, k, first = 1, primary = 0;
+  char * s, line[160];
+  size = 1024 + nm * 1024 + p->nlocal * 160;
+  if (!(s = malloc((size_t)size))) return NULL;
+#define ADD(...) n += snprintf(s + n, (size_t)(n < size ? size - n : 0), __VA_ARGS__)
+  ADD("v=0\r\no=- %llu 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE", p->session);
+  for (i = 0; i < nm; i++) if (strcmp(m[i].dir, "reject")) ADD(" %s", m[i].mid);
+  ADD("\r\na=msid-semantic: WMS %s\r\n", p->stream);
+  for (i = 0; i < nm; i++) {
+    const struct mline * r = offer ? NULL : remote_line(p, m[i].mid);
+    int audio = !strcmp(m[i].kind, "audio"), video = !strcmp(m[i].kind, "video");
+    int pt = audio ? (r && r->pt ? r->pt : p->remote_pt) : r && r->pt ? r->pt : PT_VP8;
+    const char * codec = audio ? "opus/48000/2" : r && r->codec[0] ? r->codec : "VP8/90000";
+    if (!strcmp(m[i].dir, "reject") || (!audio && !video)) {
+      if (!audio && !video) ADD("m=%s 0 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\na=mid:%s\r\n", m[i].kind, m[i].mid);
+      else ADD("m=%s 0 UDP/TLS/RTP/SAVPF %d\r\nc=IN IP4 0.0.0.0\r\na=mid:%s\r\na=inactive\r\na=rtpmap:%d %s\r\n",
+               m[i].kind, pt, m[i].mid, pt, codec);
+      continue;
+    }
+    ADD("m=%s 9 UDP/TLS/RTP/SAVPF %d\r\nc=IN IP4 0.0.0.0\r\na=rtcp:9 IN IP4 0.0.0.0\r\n", m[i].kind, pt);
+    ADD("a=ice-ufrag:%s\r\na=ice-pwd:%s\r\na=ice-options:trickle\r\n", p->lufrag, p->lpwd);
+    ADD("a=fingerprint:%s\r\n", dtls_cert_fingerprint(p->cert));
+    /* (the offerer lets the answerer choose; we answer as DTLS's client) */
+    ADD("a=setup:%s\r\na=mid:%s\r\na=%s\r\n", offer ? "actpass" : "active", m[i].mid, m[i].dir);
+    if (audio && !primary++ && strstr(m[i].dir, "send")) ADD("a=msid:%s %s\r\n", p->stream, p->track);
+    ADD("a=rtcp-mux\r\na=rtcp-rsize\r\na=rtpmap:%d %s\r\n", pt, codec);
+    if (audio) ADD("a=fmtp:%d minptime=10;useinbandfec=1\r\n", pt);
+    if (audio && primary == 1 && strstr(m[i].dir, "send"))
+      ADD("a=ssrc:%u cname:%s\r\na=ssrc:%u msid:%s %s\r\n", p->ssrc, p->cname, p->ssrc, p->stream, p->track);
+    if (first) for (k = 0; k < p->nlocal; k++) { cand_line(&p->local[k], line, sizeof line); ADD("a=%s\r\n", line); }
+    first = 0;
+  }
 #undef ADD
+  if (n >= size) { free(s); return NULL; }
   return s;
 }
 
-char * pc_create_offer(struct pc * p)
+char * pc_create_offer(struct pc * p, const char * layout)
 {
   p->local_offer = 1;
   p->controlling = 1;                              /* (the offerer controls, both full ICE) */
-  return describe(p, 1);
+  return describe(p, 1, layout);
 }
 
-char * pc_create_answer(struct pc * p)
+char * pc_create_answer(struct pc * p, const char * layout)
 {
   if (!p->remote_set) return NULL;
   p->local_offer = 0;
   p->controlling = 0;
-  return describe(p, 0);
+  return describe(p, 0, layout);
 }
 
 int pc_set_remote(struct pc * p, const char * sdp, int is_offer)
@@ -321,7 +381,9 @@ int pc_set_remote(struct pc * p, const char * sdp, int is_offer)
   const char * l = sdp;
   char setup[16] = "";
   int has_opus = 0, audio = 0;
+  struct mline * cur = NULL;
   p->rufrag[0] = p->rpwd[0] = p->rfp[0] = 0;
+  p->nrm = 0;
   while (l && *l) {
     const char * e = strpbrk(l, "\r\n");
     int n = e ? (int)(e - l) : (int)strlen(l);
@@ -329,7 +391,16 @@ int pc_set_remote(struct pc * p, const char * sdp, int is_offer)
     if (n >= (int)sizeof line) n = sizeof line - 1;
     memcpy(line, l, (size_t)n);
     line[n] = 0;
-    if (strncmp(line, "m=audio", 7) == 0) audio = 1;
+    if (strncmp(line, "m=", 2) == 0) {
+      cur = p->nrm < MAXM ? &p->rm[p->nrm++] : NULL;
+      if (cur) {
+        memset(cur, 0, sizeof *cur);
+        sscanf(line + 2, "%11s", cur->kind);
+        snprintf(cur->mid, sizeof cur->mid, "%d", p->nrm - 1);
+      }
+      if (strncmp(line, "m=audio", 7) == 0) audio = 1;
+    }
+    else if (strncmp(line, "a=mid:", 6) == 0) { if (cur) snprintf(cur->mid, sizeof cur->mid, "%s", line + 6); }
     else if (strncmp(line, "a=ice-ufrag:", 12) == 0) snprintf(p->rufrag, sizeof p->rufrag, "%s", line + 12);
     else if (strncmp(line, "a=ice-pwd:", 10) == 0) snprintf(p->rpwd, sizeof p->rpwd, "%s", line + 10);
     else if (strncmp(line, "a=fingerprint:", 14) == 0) snprintf(p->rfp, sizeof p->rfp, "%s", line + 14);
@@ -338,8 +409,15 @@ int pc_set_remote(struct pc * p, const char * sdp, int is_offer)
     else if (strncmp(line, "a=rtpmap:", 9) == 0) {
       int pt;
       char codec[64];
-      if (sscanf(line + 9, "%d %63s", &pt, codec) == 2 && strncasecmp(codec, "opus/48000", 10) == 0 && !has_opus) {
-        p->remote_pt = pt; has_opus = 1;
+      if (sscanf(line + 9, "%d %63s", &pt, codec) == 2) {
+        int opus = strncasecmp(codec, "opus/48000", 10) == 0;
+        if (opus && !has_opus && cur && !strcmp(cur->kind, "audio")) { p->remote_pt = pt; has_opus = 1; }
+        /* (a line's: Opus for audio; VP8, else the first, for video) */
+        if (cur && (!strcmp(cur->kind, "audio") ? opus && !cur->pt
+                    : !cur->pt || (strncasecmp(codec, "VP8/", 4) == 0 && strncasecmp(cur->codec, "VP8/", 4) != 0))) {
+          cur->pt = pt;
+          snprintf(cur->codec, sizeof cur->codec, "%s", codec);
+        }
       }
     }
     l = e ? e + strspn(e, "\r\n") : NULL;
@@ -542,8 +620,10 @@ static void ice_tick(struct pc * p)
 static void dtls_progress(struct pc * p, int r)
 {
   if (r == DTLS_DONE && !p->srtp_ready) {
-    uint8_t sk[16], ss[14], rk[16], rs[14];
-    if (dtls_srtp_keys(p->dtls, sk, ss, rk, rs) < 0 || srtp_init(&p->tx, sk, ss) < 0 || srtp_init(&p->rx, rk, rs) < 0) {
+    uint8_t sk[SRTP_MAX_KEY], ss[SRTP_MAX_SALT], rk[SRTP_MAX_KEY], rs[SRTP_MAX_SALT];
+    int prof = dtls_srtp_profile(p->dtls);
+    if (dtls_srtp_keys(p->dtls, sk, ss, rk, rs) < 0 || srtp_init_profile(&p->tx, prof, sk, ss) < 0
+        || srtp_init_profile(&p->rx, prof, rk, rs) < 0) {
       error(p, "SRTP's keys could not be made");
       set_state(p, p->conn_state, "connectionstate", "failed");
       return;
@@ -565,12 +645,23 @@ static void dtls_progress(struct pc * p, int r)
 static void rtp_in(struct pc * p, uint8_t * d, int n)
 {
   int len, h;
+  uint32_t ssrc;
   uint16_t seq;
   struct slot * s;
   /* RTCP (RFC 5761: payload types 64 to 95 with the marker) */
   if (n >= 2 && d[1] >= 192 && d[1] <= 223) { srtcp_unprotect(&p->rx, d, n); return; }
+  /* (only Opus's, before decrypting: a bundled video line's packets
+     dropped; one stream played at a time, another taken when it has been
+     quiet 300 ms, an SFU's speakers) */
+  if (n < 12 || (d[1] & 0x7F) != p->remote_pt) return;
+  ssrc = (uint32_t)d[8] << 24 | (uint32_t)d[9] << 16 | (uint32_t)d[10] << 8 | d[11];
+  if (ssrc != p->rx_ssrc) {
+    if (p->rx_ssrc && now_ms() - p->last_rtp < 300) return;
+    p->rx_ssrc = ssrc;
+    memset(p->jb, 0, sizeof p->jb);
+    p->jb_started = 0;
+  }
   if ((len = srtp_unprotect(&p->rx, d, n)) < 0) return;
-  if ((d[1] & 0x7F) != p->remote_pt) return;
   h = 12 + 4 * (d[0] & 15);
   if (d[0] & 0x10) { if (len < h + 4) return; h += 4 + 4 * (d[h + 2] << 8 | d[h + 3]); }
   if (d[0] & 0x20) { int pad = d[len - 1]; if (pad > len - h) return; len -= pad; }
@@ -596,7 +687,7 @@ int pc_send_audio(struct pc * p, const int16_t * pcm, int samples)
       int n;
       p->npending = 0;
       if (!p->srtp_ready || p->selected < 0) continue;
-      n = opus_encode(p->enc, p->pending, FRAME, pkt + 12, 1500 - 12 - SRTP_TAG);
+      n = opus_encode(p->enc, p->pending, FRAME, pkt + 12, 1500 - 12 - SRTP_MAX_TAG);
       if (n < 0) continue;
       pkt[0] = 0x80; pkt[1] = (uint8_t)(p->remote_pt | (p->marker ? 0x80 : 0));
       pkt[2] = p->seq >> 8; pkt[3] = (uint8_t)p->seq;

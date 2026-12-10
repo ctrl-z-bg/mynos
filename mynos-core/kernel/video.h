@@ -23,7 +23,14 @@
 
 #include "global.h"
 
+#ifdef ARCH_TEXT_CELLS_MOVE
+/* VGA's text memory, or the cells in RAM drawn on a framebuffer
+   (x86-64 under UEFI: arch/x86_64/fbcon.c) */
+extern unsigned long video_base;
+#define BASE_VIDEO video_base
+#else
 #define BASE_VIDEO 0xB8000
+#endif
 #define END_VIDEO  0xB8F9E
 #define COLUMNS 80
 #define ROWS    25

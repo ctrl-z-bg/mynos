@@ -22,7 +22,7 @@ RTC_OBJ = obj/rtcd.o obj/pc.o obj/stun.o obj/dtls.o obj/srtp.o
 
 all: rtcd
 
-obj/mbedtls/%.o: $(TP)/mbedtls/library/%.c rtc_mbedtls.h
+obj/mbedtls/%.o: $(TP)/mbedtls/library/%.c rtc_mbedtls.h $(TP)/mbedtls/library/ssl_misc.h $(TP)/mbedtls/include/mbedtls/ssl.h
 	@mkdir -p $(dir $@)
 	$(CC) -O2 -w -I$(TP)/mbedtls/include -I. -DMBEDTLS_USER_CONFIG_FILE='"rtc_mbedtls.h"' -c $< -o $@
 

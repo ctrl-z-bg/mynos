@@ -197,7 +197,14 @@ void * __OS_askPages(unsigned int npages, int alloc_now, pte_t flags) {
    if not told */
 paddr_t mem_ram_top;
 
+static void * map_physical(paddr_t phys, uint32_t npages, pte_t type);
 void * __OS_mapPhysical(paddr_t phys, uint32_t npages) {
+  return map_physical(phys, npages, PF_DEVICE);
+}
+void * __OS_mapPhysicalWC(paddr_t phys, uint32_t npages) {
+  return map_physical(phys, npages, PF_DEVICE | PF_WC);
+}
+static void * map_physical(paddr_t phys, uint32_t npages, pte_t type) {
   uint32_t start, i;
   if (npages == 0 || (phys & 0xFFF))
     return NULL;
@@ -225,7 +232,7 @@ void * __OS_mapPhysical(paddr_t phys, uint32_t npages) {
     uint32_t page = start + i;
     pte_t * pte = arch_pte((vaddr_t)page << 12);
     pte_set(pte, (phys + ((paddr_t)i << 12)) | PF_USER | PF_READWRITE | PF_PRESENT | PF_SHARED |
-            PF_DEVICE | PF_NX);
+            type | PF_NX);
     INVALIDATE_THE_CACHE((vaddr_t)page << 12);
   }
   return (void *)((vaddr_t)start << 12);

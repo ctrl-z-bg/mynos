@@ -277,6 +277,8 @@ struct dev {
   int holder[32];                     /* an interface's process, by its number; 0 none */
   struct ring bulk[32];               /* a bulk endpoint's, by its DCI (t NULL: none) */
   int bulk_ready[32];                 /* configured on the controller */
+  int alt[32];                        /* an interface's alternate setting (setting) */
+  int nconfigs;                       /* its configurations (the device descriptor's) */
 };
 
 #define MAXDEV 16
@@ -384,6 +386,9 @@ static int wait_endpoint(struct dev * d, int dci, unsigned long at, int * residu
     if (TRB_GET_TYPE(e.control) == T_EV_TRANSFER && (int)(e.control >> 24) == d->slot &&
         (int)((e.control >> 16) & 0x1F) == dci) {
       if (residue && e.param != at) *residue = e.status & 0xFFFFFF;
+      /* a bulk transfer is one TRB: a short packet's residue is in its own
+         event (endpoint 0's: in its data stage's, before the status's) */
+      if (residue && e.param == at && dci != 1) *residue = e.status & 0xFFFFFF;
       if (e.param == at) return e.status >> 24;
       if ((e.status >> 24) != 1 && (e.status >> 24) != 13) return e.status >> 24;
       continue;                      /* (a short packet's event: the status's comes) */
@@ -986,6 +991,8 @@ static void attach(int port, unsigned int route, int speed, struct dev * hub, in
   d->vendor = ctl_buf[8] | ctl_buf[9] << 8;
   d->product = ctl_buf[10] | ctl_buf[11] << 8;
   d->class = ctl_buf[4];
+  d->nconfigs = ctl_buf[17];
+  memset(d->alt, 0, sizeof d->alt);
   read_string(d, ctl_buf[15], d->name, sizeof d->name);
   /* the configuration: its interfaces, the first HID boot one's (or a
      hub's) interrupt IN endpoint */
@@ -1355,29 +1362,63 @@ static void root_port_change(int p, unsigned int v)
 
 /* ---- the controller ---- */
 
-static int find_xhci(int * bus_out, int * dev_out)
+/* the xHCI: on any bus, device and function (a PC's may be anywhere:
+   mynos-gx3x.2; a Pi 4's on bus 1) */
+static int find_xhci(int * bus_out, int * dev_out, int * fn_out)
 {
-  int bus, dev;
-  for (bus = 0; bus < 2; bus++)
-    for (dev = 0; dev < 32; dev++) {
-      unsigned int id = pci_read32(bus, dev, 0, 0), class;
-      if (id == 0xFFFFFFFF || id == 0) continue;
-      class = pci_read32(bus, dev, 0, 8) >> 8;
-      if (class == 0x0C0330) { *bus_out = bus; *dev_out = dev; return 0; }
-    }
+  int bus, dev, fn;
+#if defined __x86_64__ || defined __i386__
+  const int buses = 256, fns = 8;
+#else
+  const int buses = 2, fns = 1;           /* (a Pi 4's PCIe: no reads where nothing is) */
+#endif
+  for (bus = 0; bus < buses; bus++)
+    for (dev = 0; dev < 32; dev++)
+      for (fn = 0; fn < fns; fn++) {
+        unsigned int id = pci_read32(bus, dev, fn, 0), class;
+        if (id == 0xFFFFFFFF || id == 0) { if (fn == 0) break; continue; }
+        class = pci_read32(bus, dev, fn, 8) >> 8;
+        if (class == 0x0C0330) { *bus_out = bus; *dev_out = dev; *fn_out = fn; return 0; }
+        if (fn == 0 && !((pci_read32(bus, dev, 0, 12) >> 16) & 0x80)) break;   /* one function */
+      }
   return -1;
 }
 
-static int start(int bus, int dev)
+/* the controller taken from the firmware (xHCI 4.22.1: its extended
+   capability USB Legacy Support, ID 1): the OS's semaphore set, the
+   BIOS's waited for (a second at most), the firmware's SMIs off. A PC's
+   firmware keeps the keyboard so (its PS/2 emulation); a Pi's has none */
+static void take_from_firmware(void)
 {
-  unsigned long bar = pci_read32(bus, dev, 0, 0x10), dcbaa_bus, erst_bus;
+  unsigned int off = (R32(mmio, HCCPARAMS1) >> 16) << 2, ms;
+  while (off) {
+    volatile unsigned int * cap = (volatile unsigned int *)(mmio + off);
+    unsigned int next = ((cap[0] >> 8) & 0xFF) << 2;
+    if ((cap[0] & 0xFF) == 1) {
+      if (cap[0] & (1u << 16)) {
+        cap[0] |= 1u << 24;                       /* the OS's */
+        for (ms = 0; ms < 1000 && (cap[0] & (1u << 16)); ms++) mynos_sleep(1000);
+        mynos_log("usbd: the controller %s the firmware\n",
+                  (cap[0] & (1u << 16)) ? "not given up by" : "taken from");
+      }
+      cap[1] = (cap[1] & ~0xE011u) | 0xE0000000u;   /* SMIs off, their status cleared */
+      return;
+    }
+    off = next ? off + next : 0;
+  }
+}
+
+static int start(int bus, int dev, int fn)
+{
+  unsigned long bar = pci_read32(bus, dev, fn, 0x10), dcbaa_bus, erst_bus;
   unsigned long * erst;
   unsigned int caplen, scratch, i, ms;
-  if ((bar & 6) == 4) bar |= (unsigned long)pci_read32(bus, dev, 0, 0x14) << 32;
+  if ((bar & 6) == 4) bar |= (unsigned long)pci_read32(bus, dev, fn, 0x14) << 32;
   bar = pci_cpu_address(bar & ~0xFUL);  /* (a Pi 4's: through its PCIe's window) */
-  pci_write32(bus, dev, 0, 4, pci_read32(bus, dev, 0, 4) | 0x6);  /* memory, bus master */
+  pci_write32(bus, dev, fn, 4, pci_read32(bus, dev, fn, 4) | 0x6);  /* memory, bus master */
   mmio = mynos_mapPhysical(bar, 16);
   if (!mmio) { mynos_log("usbd: cannot map the controller at %lx\n", bar); return -1; }
+  take_from_firmware();
   caplen = mmio[CAPLENGTH];
   op = (volatile unsigned int *)(mmio + caplen);
   rt = (volatile unsigned int *)(mmio + (R32(mmio, RTSOFF) & ~0x1Fu));
@@ -1471,14 +1512,21 @@ static const wire_request_doc requests[] = {
     "A transfer on a bulk endpoint of a claimed interface: data sent (OUT), or up to length "
     "bytes read (IN), at most 64 KB, within timeout ms (up to 60000). A stall is an error "
     "\"stalled\", the endpoint cleared on both sides." },
+  { 0, "clear", "(id:I,interface:I,endpoint:I)", "U",
+    "A bulk endpoint of a claimed interface made new, on the controller and on the device "
+    "(CLEAR_FEATURE ENDPOINT_HALT): after a class reset." },
   { 0, "reports", "(id:I,interface:I,size:I)", "U",
     "A claimed interface's interrupt IN endpoint (its setting 0's) read from now on, each "
     "report into a ring shared with the caller (mynos_usb.h): the same connection then carries "
     "it, a 64-byte header and size bytes, a power of 2; a report its length (a byte), then its "
     "bytes. A game controller's." },
-  { 0, "clear", "(id:I,interface:I,endpoint:I)", "U",
-    "A bulk endpoint of a claimed interface made new, on the controller and on the device "
-    "(CLEAR_FEATURE ENDPOINT_HALT): after a class reset." },
+  { 1, "configuration at", "(id:I,index:I)", "S",
+    "A device's configuration number index (0 to its count less 1), its descriptors, as it "
+    "gave them: to choose another than the first." },
+  { 0, "configure", "(id:I,value:I)", "U",
+    "The device's configuration whose value this is, from now on (its interfaces anew), if "
+    "none of its interfaces is held." },
+  { 1, "string", "(id:I,index:I)", "S", "A device's string descriptor (its MAC address: CDC Ethernet's)." },
 };
 
 static void reply(int ch, wire_writer * w)
@@ -1607,6 +1655,15 @@ static const char * set_interface(struct dev * d, int n, int alt)
     iface_quiet(d, n);
     return "the device refused the setting";
   }
+  /* its bulk endpoints: the setting's, configured at their first use
+     (a CDC Ethernet's data interface has them in setting 1 only) */
+  d->alt[n] = alt;
+  for (i = 0; i + 2 <= d->cfg_len && d->cfg[i] >= 2 && i + d->cfg[i] <= d->cfg_len; i += d->cfg[i]) {
+    unsigned char * p = d->cfg + i;
+    if (p[1] == 4 && p[0] >= 9) in = p[2] == n && p[3] == alt;
+    else if (p[1] == 5 && p[0] >= 7 && in && (p[3] & 3) == 2)
+      d->bulk_ready[(p[2] & 0xF) * 2 + ((p[2] & 0x80) ? 1 : 0)] = 0;
+  }
   return NULL;
 }
 
@@ -1622,8 +1679,9 @@ static const char * set_interface(struct dev * d, int n, int alt)
 static unsigned char * bulk_buf;
 static unsigned long bulk_bus;
 
-/* the bulk endpoint [addr] of interface [n] (its setting 0), its
-   descriptor and its companion's max burst (SuperSpeed) */
+/* the bulk endpoint [addr] of interface [n] (its setting now: 0, or the
+   one setting chose), its descriptor and its companion's max burst
+   (SuperSpeed) */
 static unsigned char * bulk_endpoint(struct dev * d, int n, int addr, int * burst)
 {
   int i, in = 0;
@@ -1631,7 +1689,7 @@ static unsigned char * bulk_endpoint(struct dev * d, int n, int addr, int * burs
   *burst = 0;
   for (i = 0; i + 2 <= d->cfg_len && d->cfg[i] >= 2 && i + d->cfg[i] <= d->cfg_len; i += d->cfg[i]) {
     unsigned char * p = d->cfg + i;
-    if (p[1] == 4 && p[0] >= 9) { if (e) break; in = p[2] == n && p[3] == 0; }
+    if (p[1] == 4 && p[0] >= 9) { if (e) break; in = p[2] == n && p[3] == d->alt[n]; }
     else if (p[1] == 5 && p[0] >= 7 && in && !e && p[2] == addr && (p[3] & 3) == 2) e = p;
     else if (p[1] == 0x30 && p[0] >= 6 && e) { *burst = p[2] & 15; break; }
     else if (p[1] == 5 && e) break;
@@ -1704,6 +1762,25 @@ static int bulk_transfer(struct dev * d, int n, int addr, int len, int limit, co
   if (cc == 1 || cc == 13) {
     if (in) cache_drop(bulk_buf, len);
     return len - residue;
+  }
+  /* an IN transfer that saw nothing in its time (a network adapter's: no
+     frame came, mynos-gx3x.3): the endpoint stopped and its ring's
+     dequeue moved past the transfer, the device left as it is (its
+     toggle kept: a clear would lose its frames), nothing said; what came
+     as it stopped, returned */
+  if (cc < 0 && in && (R32(op, PORTSC(d->port)) & PS_CCS)) {   /* (still connected) */
+    struct ring * rr = &d->bulk[dci];
+    unsigned int ep = (unsigned int)dci << 16 | (unsigned int)d->slot << 24;
+    command(0, 0, TRB_TYPE(T_STOP_EP) | ep, NULL);
+    cc = wait_endpoint(d, dci, at, &residue, 5);
+    if (cc == 1 || cc == 13) {
+      cache_drop(bulk_buf, len);
+      return len - residue;
+    }
+    command((rr->bus + (unsigned long)rr->i * 16) | (unsigned long)rr->cycle, 0,
+            TRB_TYPE(T_SET_TR_DEQ) | ep, NULL);
+    *why = "timed out";
+    return -1;
   }
   /* a stall (6), a failure, or no answer: the endpoint anew, both sides */
   *why = cc == 6 ? "stalled" : cc < 0 ? "timed out" : "failed";
@@ -1802,9 +1879,67 @@ static void handle(int ch, int caller, const void * msg, unsigned int len)
     reply_error(ch, "too many programs wait already");
     return;
   }
-  if (kind < 0 || kind > 10) { reply_error(ch, "unknown request"); return; }
+  if (kind < 0 || kind > 13) { reply_error(ch, "unknown request"); return; }
   id = (int)wire_get_int(&r);
   d = device(id);
+  if (kind == 11 || kind == 12 || kind == 13) {
+    int arg = (int)wire_get_int(&r), len, k;
+    wire_writer w;
+    END();
+    if (!d) { reply_error(ch, "no such device"); return; }
+    if (kind == 13) {                              /* string */
+      char text[128];
+      if (arg < 1 || arg > 255) { reply_error(ch, "no such string"); return; }
+      text[0] = 0;
+      read_string(d, arg, text, sizeof text);
+      if (!text[0]) { reply_error(ch, "no such string"); return; }
+      wire_writer_init(&w);
+      wire_reply_ok(&w);
+      wire_put_cstring(&w, text);
+      reply(ch, &w);
+      return;
+    }
+    if (kind == 11) {                              /* configuration number arg, its descriptors */
+      if (arg < 0 || arg >= d->nconfigs) { reply_error(ch, "no such configuration"); return; }
+      if (control(d, 0x80, 6, 0x200 | arg, 0, 9) < 9) { reply_error(ch, "the device did not answer"); return; }
+      len = ctl_buf[2] | ctl_buf[3] << 8;
+      if (len > PAGE) len = PAGE;
+      if (control(d, 0x80, 6, 0x200 | arg, 0, len) < len) { reply_error(ch, "the device did not answer"); return; }
+      wire_writer_init(&w);
+      wire_reply_ok(&w);
+      wire_put_string(&w, ctl_buf, (unsigned int)len);
+      reply(ch, &w);
+      return;
+    }
+    /* configure: the configuration whose value is arg, the device's from
+       now on (its interfaces anew), if no interface is held */
+    for (k = 0; k < 32; k++)
+      if (d->holder[k]) { reply_error(ch, "an interface is held"); return; }
+    if (!mynos_isSibling(caller)) { reply_error(ch, "only a service that init started may configure"); return; }
+    for (k = 0; k < d->nconfigs; k++) {
+      if (control(d, 0x80, 6, 0x200 | k, 0, 9) < 9) continue;
+      if (ctl_buf[5] != arg) continue;
+      len = ctl_buf[2] | ctl_buf[3] << 8;
+      if (len > PAGE) len = PAGE;
+      if (control(d, 0x80, 6, 0x200 | k, 0, len) < len) break;
+      if (control(d, 0x00, 9, arg, 0, 0) < 0) break;               /* SET_CONFIGURATION */
+      free(d->cfg);
+      d->cfg = malloc(len);
+      if (!d->cfg) { d->cfg_len = 0; break; }
+      memcpy(d->cfg, ctl_buf, len);
+      d->cfg_len = len;
+      d->config = arg;
+      d->configured = 1;
+      memset(d->alt, 0, sizeof d->alt);
+      memset(d->bulk_ready, 0, sizeof d->bulk_ready);
+      changes++;
+      mynos_log("usbd: port %s: configuration %d\n", d->loc, arg);
+      reply_unit(ch);
+      return;
+    }
+    reply_error(ch, "no such configuration, or the device refused it");
+    return;
+  }
   if (kind == 2) {                                 /* configuration */
     wire_writer w;
     END();
@@ -2029,15 +2164,15 @@ static void * serve(void * arg)
 
 int main(void)
 {
-  int bus, dev, n, port;
+  int bus, dev, fn, n, port;
   unsigned int turns = 0;
   pthread_t t;
   struct event e;
-  if (find_xhci(&bus, &dev) < 0) {
+  if (find_xhci(&bus, &dev, &fn) < 0) {
     mynos_log("usbd: no USB controller (xHCI)\n");
     return 0;                         /* by choice: init does not start it again */
   }
-  if (start(bus, dev) < 0) return 1;
+  if (start(bus, dev, fn) < 0) return 1;
   mynos_sleep(100000);                /* the ports' connections seen */
   /* the service first, its requests waiting (the lock) until the devices
      are found */

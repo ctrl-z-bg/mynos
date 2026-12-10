@@ -26,6 +26,10 @@
 #include "delay.h"
 #include "arch.h"
 #include "layout.h"
+#include "boot.h"
+#include "io.h"
+#include "pic.h"
+#include "clock.h"
 #include "idt.h"
 #include "mem/dynalloc.h"
 #include "kstat.h"
@@ -59,6 +63,10 @@ void arch_cpu_set(struct cpu * c);
 
 static volatile uint32_t * lapic;
 
+/* the local APIC's counts in 10 ms (a time slice, as the PIT's
+   SCHED_TICKS), measured by processor 0 before starting the others */
+static uint32_t lapic_10ms;
+
 static uint32_t lapic_read(uint32_t r) { return lapic[r / 4]; }
 static void lapic_write(uint32_t r, uint32_t v) { lapic[r / 4] = v; }
 
@@ -88,6 +96,39 @@ static void lapic_ipi(uint32_t apic, uint32_t low)
 }
 
 static void lapic_eoi(void) { lapic_write(LAPIC_EOI, 0); }
+
+/* ---- processor 0's tick from its local APIC, where the PIT does not
+   count (clock.c: a PC whose firmware gates the 8254's clock, Gemini
+   Lake's) ---- */
+
+/* the end of the tick's interrupt (pit.c), the APIC's as well as the
+   8259's: 1 if the APIC gives the tick */
+static int lapic_ticks;
+void x86_tick_eoi(void)
+{
+  outportb(0x20, 0x20);
+  if (lapic_ticks) lapic_eoi();
+}
+
+/* processor 0's local APIC timer, periodic, hz a second on the PIT's
+   vector (pit_ISR), measured against the TSC (tsc_hz, a second's cycles) */
+void x86_lapic_tick_start(uint32_t hz, uint64_t tsc_hz)
+{
+  uint64_t t0;
+  uint32_t counts;
+  lapic = PHYS_TO_VIRT(rdmsr(0x1B) & 0xFFFFF000);
+  lapic_enable();
+  lapic_write(LAPIC_TIMER_DIV, 0x3);              /* divided by 16 */
+  lapic_write(LAPIC_TIMER, 1 << 16);              /* masked, one shot */
+  lapic_write(LAPIC_TIMER_INIT, 0xFFFFFFFF);
+  t0 = clock_tsc();
+  while (clock_tsc() - t0 < tsc_hz / 100) ;       /* 10 ms */
+  counts = 0xFFFFFFFF - lapic_read(LAPIC_TIMER_CUR);
+  lapic_10ms = counts;
+  lapic_write(LAPIC_TIMER, (1 << 17) | M_VEC);    /* periodic, the PIT's vector */
+  lapic_write(LAPIC_TIMER_INIT, counts / 10 * 1000 / hz);
+  lapic_ticks = 1;
+}
 
 /* ---- the big kernel lock ----
    Taken at every way into the kernel (entry.asm, idt.h, pit.c), left at
@@ -231,9 +272,6 @@ void arch_smp_kick_process(pid_t pid)
     }
 }
 
-/* the local APIC's counts in 10 ms (a time slice, as the PIT's
-   SCHED_TICKS), measured by processor 0 before starting the others */
-static uint32_t lapic_10ms;
 
 /* another processor's interrupts: an IPI (the TLB was flushed by
    kernel_enter; a thread may be ready) or its timer: a new round */
@@ -268,6 +306,69 @@ static const uint8_t * rsdp_in(paddr_t from, paddr_t to)
   return NULL;
 }
 
+/* ACPI's table of this signature (4 letters), or NULL */
+const uint8_t * acpi_table(const char * sig)
+{
+  const uint8_t * rsdp, * sdt;
+  paddr_t ebda = (paddr_t)*(uint16_t *)PHYS_TO_VIRT(0x40E) << 4;
+  uint32_t n, i, entry_size;
+
+  /* Multiboot2's copy (UEFI has no BIOS areas); else the BIOS's places */
+  rsdp = x86_boot_rsdp;
+  if (!rsdp) rsdp = ebda ? rsdp_in(ebda, ebda + 1024) : NULL;
+  if (!rsdp) rsdp = rsdp_in(0xE0000, 0x100000);
+  if (!rsdp) return NULL;
+  /* ACPI 2: the XSDT (64-bit entries); else the RSDT */
+  if (rsdp[15] >= 2 && *(uint64_t *)(rsdp + 24)) {
+    sdt = PHYS_TO_VIRT(*(uint64_t *)(rsdp + 24));
+    entry_size = 8;
+  } else {
+    sdt = PHYS_TO_VIRT((paddr_t)*(uint32_t *)(rsdp + 16));
+    entry_size = 4;
+  }
+  n = (*(uint32_t *)(sdt + 4) - 36) / entry_size;
+  for (i = 0; i < n; i++) {
+    paddr_t t = entry_size == 8 ? *(uint64_t *)(sdt + 36 + 8 * i)
+                                : *(uint32_t *)(sdt + 36 + 4 * i);
+    const uint8_t * table = PHYS_TO_VIRT(t);
+    if (!kmemcmp((char *)table, (char *)sig, 4)) return table;
+  }
+  return NULL;
+}
+
+/* ACPI's table number i, in the XSDT's (or RSDT's) order; -1: the DSDT
+   (the FADT names it, not the XSDT); NULL past the last */
+const uint8_t * acpi_table_at(long i)
+{
+  const uint8_t * rsdp, * sdt;
+  paddr_t ebda = (paddr_t)*(uint16_t *)PHYS_TO_VIRT(0x40E) << 4;
+  uint32_t n, entry_size;
+
+  if (i == -1) {
+    const uint8_t * f = acpi_table("FACP");
+    paddr_t d;
+    if (!f) return NULL;
+    d = *(const uint32_t *)(f + 4) >= 148 && *(const uint64_t *)(f + 140)
+      ? *(const uint64_t *)(f + 140) : *(const uint32_t *)(f + 40);
+    return d ? PHYS_TO_VIRT(d) : NULL;
+  }
+  rsdp = x86_boot_rsdp;
+  if (!rsdp) rsdp = ebda ? rsdp_in(ebda, ebda + 1024) : NULL;
+  if (!rsdp) rsdp = rsdp_in(0xE0000, 0x100000);
+  if (!rsdp || i < 0) return NULL;
+  if (rsdp[15] >= 2 && *(uint64_t *)(rsdp + 24)) {
+    sdt = PHYS_TO_VIRT(*(uint64_t *)(rsdp + 24));
+    entry_size = 8;
+  } else {
+    sdt = PHYS_TO_VIRT((paddr_t)*(uint32_t *)(rsdp + 16));
+    entry_size = 4;
+  }
+  n = (*(uint32_t *)(sdt + 4) - 36) / entry_size;
+  if ((uint32_t)i >= n) return NULL;
+  return PHYS_TO_VIRT(entry_size == 8 ? *(uint64_t *)(sdt + 36 + 8 * i)
+                                      : (paddr_t)*(uint32_t *)(sdt + 36 + 4 * i));
+}
+
 /* the enabled processors' local APIC ids, in ids; their number */
 static int madt_cpus(uint32_t * ids, int max)
 {
@@ -276,7 +377,9 @@ static int madt_cpus(uint32_t * ids, int max)
   uint32_t n, i, entry_size;
   int found = 0;
 
-  rsdp = ebda ? rsdp_in(ebda, ebda + 1024) : NULL;
+  /* Multiboot2's copy (UEFI has no BIOS areas); else the BIOS's places */
+  rsdp = x86_boot_rsdp;
+  if (!rsdp) rsdp = ebda ? rsdp_in(ebda, ebda + 1024) : NULL;
   if (!rsdp) rsdp = rsdp_in(0xE0000, 0x100000);
   if (!rsdp) return 0;
   /* ACPI 2: the XSDT (64-bit entries); else the RSDT */
@@ -334,15 +437,21 @@ void arch_smp_start(void)
   me = lapic_id();
   cpus[0].apic_id = me;
   count = madt_cpus(ids, MAXCPUS);
-  if (count <= 1) { lapic = NULL; return; }
+  if (count <= 1) {
+    if (!lapic_ticks) lapic = NULL;               /* (processor 0's tick: kept) */
+    return;
+  }
 
-  /* the local APIC timer's speed: counts in 10 ms, divided by 16 */
-  lapic_write(LAPIC_TIMER_DIV, 0x3);
-  lapic_write(LAPIC_TIMER, 1 << 16);              /* masked, one shot */
-  lapic_write(LAPIC_TIMER_INIT, 0xFFFFFFFF);
-  delay(10);
-  lapic_10ms = 0xFFFFFFFF - lapic_read(LAPIC_TIMER_CUR);
-  lapic_write(LAPIC_TIMER_INIT, 0);
+  /* the local APIC timer's speed: counts in 10 ms, divided by 16 (where
+     it gives processor 0's tick, measured then and running) */
+  if (!lapic_ticks) {
+    lapic_write(LAPIC_TIMER_DIV, 0x3);
+    lapic_write(LAPIC_TIMER, 1 << 16);            /* masked, one shot */
+    lapic_write(LAPIC_TIMER_INIT, 0xFFFFFFFF);
+    delay(10);
+    lapic_10ms = 0xFFFFFFFF - lapic_read(LAPIC_TIMER_CUR);
+    lapic_write(LAPIC_TIMER_INIT, 0);
+  }
   set_vector(ipi_entry, VEC_IPI, D_INT + D_PRESENT);
   set_vector(lapic_timer_entry, VEC_TIMER, D_INT + D_PRESENT);
 
@@ -389,11 +498,13 @@ void arch_smp_start(void)
 }
 
 /* another processor's first C: its struct cpu, tables and devices */
+void x86_pat_init(void);
 void ap_main(uint64_t n)
 {
   struct cpu * c = &cpus[n];
   arch_cpu_set(c);
   gdt_load_ap(n);
+  x86_pat_init();                            /* as processor 0's (gdt.c) */
   idt_load();
   arch_init_calls();
   fpu_init();

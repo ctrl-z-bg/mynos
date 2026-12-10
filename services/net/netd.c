@@ -180,6 +180,7 @@ static unsigned char mac[6];
 /* the card: a virtio one if there is one, else a Pi 4's GENET, else the
    NE2000 */
 enum { NE2K, VIRTIO, GENET, WIFI };
+static int usbnet;                /* WIFI's link is a USB adapter's (ucdcd) */
 static int card = NE2K;
 static int card_send(const void * frame, unsigned int len) {
   return card == VIRTIO ? vnet_send(frame, len) :
@@ -862,11 +863,11 @@ static void do_config(int ch) {
 
 /* interface (15): the card, its link (the top bar's network icon) */
 static void do_interface(int ch) {
-  static const char * names[] = { "ne2k", "virtio", "genet", "wifi" };
+  static const char * names[] = { "ne2k", "virtio", "genet", "wifi", "usb" };
   wire_writer w;
   wire_writer_init(&w);
   wire_reply_ok(&w);
-  wire_put_cstring(&w, names[card]);
+  wire_put_cstring(&w, names[card == WIFI && usbnet ? 4 : card]);
   wire_put_int(&w, netif_is_link_up(&netif) ? 1 : 0);
   send_reply(ch, &w);
 }
@@ -1730,8 +1731,20 @@ int main(void) {
     mynos_log("netd: Wi-Fi (wifid), %02x:%02x:%02x:%02x:%02x:%02x\n",
               mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
   } else if (ne2k_init(NE2K_IOBASE, mac) < 0) {
-    mynos_log("netd: no network card (virtio, NE2000 at 0x%x)\n", NE2K_IOBASE);
-    return 0;                     /* nothing to serve: not a failure (init) */
+    /* a USB Ethernet adapter (ucdcd, its frames over IPC as wifid's: a
+       PC without a card of its own, mynos-gx3x.3): if there is USB (usbd
+       starts after netd: a few seconds for it), 20 s for the adapter */
+    int i, usb = -1;
+    for (i = 0; i < 50 && (usb = mynos_registryLookUp("usb")) < 0; i++) mynos_sleep(100000);
+    wifi_services("usbnet", "usbnetrx");
+    if (usb < 0 || wifi_init(mac, 20, card_wake) < 0) {
+      mynos_log("netd: no network card (virtio, NE2000 at 0x%x, a USB adapter)\n", NE2K_IOBASE);
+      return 0;                   /* nothing to serve: not a failure (init) */
+    }
+    card = WIFI;                  /* (the same link: frames over IPC) */
+    usbnet = 1;
+    mynos_log("netd: a USB Ethernet adapter (ucdcd), %02x:%02x:%02x:%02x:%02x:%02x\n",
+              mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
   } else
     mynos_log("netd: NE2000 at 0x%x, %02x:%02x:%02x:%02x:%02x:%02x\n",
               NE2K_IOBASE, mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);

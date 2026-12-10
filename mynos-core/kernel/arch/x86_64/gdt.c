@@ -52,6 +52,7 @@ void gdt_set_rsp0(uint64_t rsp0)
 
 #define MSR_GS_BASE        0xC0000101
 #define MSR_KERNEL_GS_BASE 0xC0000102
+void x86_pat_init(void);
 static void wrmsr(uint32_t msr, uint64_t v)
 {
   __asm__ volatile ("wrmsr" : : "c"(msr), "a"((uint32_t)v), "d"((uint32_t)(v >> 32)));
@@ -111,4 +112,17 @@ void gdt_load_ap(uint32_t id)
 {
   load_gdt();
   __asm__ volatile ("ltr %w0" : : "r"(GDT_TSS_SEL + 16 * id));
+}
+
+/* the PAT (MSR 0x277): its reset value but entry 1, write-through, made
+   write-combining (PWT in an entry chooses it: mem.h's PF_WC, for a
+   framebuffer: uncached, the firmware's, a pixel a bus write: a desktop of
+   1920x1080 crawled on the BMAX Y11; mynos-gx3x.1). Every processor's
+   the same (ap_main), before any entry with PWT */
+void x86_pat_init(void)
+{
+  unsigned long cr3;
+  wrmsr(0x277, 0x0007040600070106ULL);
+  /* the TLB again: its entries may keep the types of before */
+  __asm__ volatile ("movq %%cr3, %0; movq %0, %%cr3" : "=r"(cr3) : : "memory");
 }

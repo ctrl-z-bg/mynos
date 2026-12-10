@@ -296,9 +296,21 @@ let source = {js|
   const parentOf = n => cachedTree(n, "p", () => one(D("parent", n[$h])));
   const nextOf = n => cachedTree(n, "n", () => one(D("next", n[$h])));
   const prevOf = n => cachedTree(n, "v", () => one(D("prev", n[$h])));
-  const kidsOf = n => n[$cn] || (n[$cn] = collection(NodeList, () => kidsRead(n, nodesOf(D("children", n[$h]))), "tree"));
+  const kidsOf = n => n[$cn] || (n[$cn] = collection(NodeList, () => {
+    const l = kidsRead(n, nodesOf(D("children", n[$h])));
+    cachedTree(n, "e", () => [l.length ? l[0] : null, l.length ? l[l.length - 1] : null]);
+    return l;
+  }, "tree"));
+  // a node's first and last children: with all of them when they are few
+  // (kidsRead's), else the two alone (a long list's first child after each
+  // change of the tree was all of it read; mynos-3a9g.89.8)
+  const endsOf = n => cachedTree(n, "e", () => {
+    const r = D("ends", n[$h]), l = nodesOf(r.slice(1));
+    if (r[0] === "a") { kidsRead(n, l); return [l.length ? l[0] : null, l.length ? l[l.length - 1] : null]; }
+    return [l[0] || null, l[1] || null];
+  });
   const elKidsOf = n => n[$ch] || (n[$ch] = liveTreeList(HTMLCollection, () => D("elements", n[$h])));
-  const firstOf = n => kidsOf(n).item(0);
+  const firstOf = n => endsOf(n)[0];
   const elNext = n => { for (n = nextOf(n); n && n.nodeType !== 1; n = nextOf(n)); return n; };
   const elPrev = n => { for (n = prevOf(n); n && n.nodeType !== 1; n = prevOf(n)); return n; };
   let treeRoot;   // getRootNode's (below)
@@ -1823,7 +1835,7 @@ let source = {js|
     get parentNode() { return parentOf(this); }
     get childNodes() { return kidsOf(this); }
     get firstChild() { return firstOf(this); }
-    get lastChild() { const c = kidsOf(this); return c.item(c.length - 1); }
+    get lastChild() { return endsOf(this)[1]; }
     get nextSibling() { return nextOf(this); }
     get previousSibling() { return prevOf(this); }
   }
@@ -3183,12 +3195,22 @@ let source = {js|
       resolvedOptions() { return { locale, type: this[$type],
         pluralCategories: this[$type] === "ordinal" ? ["few", "one", "two", "other"] : ["one", "other"] }; }
     }
+    const $cmp = privateName("__cmp");
     class Collator {
       constructor(locales, options) { this[$o] = Object.assign({ sensitivity: "variant", numeric: false }, options); }
-      compare(a, b) {
+      /* (ECMA-402: compare a getter, a function bound to its collator, as
+         sort(collator.compare) takes it; one a collator) */
+      get compare() {
+        const o = this[$o];
+        if (!o) throw new TypeError("Intl.Collator.prototype.compare: not a Collator");
+        return this[$cmp] || (this[$cmp] = (a, b) => collatorCompare(o, a, b));
+      }
+      resolvedOptions() { return Object.assign({ locale, usage: "sort", collation: "default" }, this[$o]); }
+    }
+    function collatorCompare(o, a, b) {
         a = String(a); b = String(b);
-        if (this[$o].sensitivity === "base" || this[$o].sensitivity === "accent") { a = a.toLowerCase(); b = b.toLowerCase(); }
-        if (this[$o].numeric) {
+        if (o.sensitivity === "base" || o.sensitivity === "accent") { a = a.toLowerCase(); b = b.toLowerCase(); }
+        if (o.numeric) {
           const re = /(\d+)|(\D+)/g, xa = a.match(re) || [], xb = b.match(re) || [];
           for (let i = 0; i < Math.min(xa.length, xb.length); i++) {
             const na = /^\d/.test(xa[i]) && /^\d/.test(xb[i]);
@@ -3199,8 +3221,6 @@ let source = {js|
         }
         const c = a.localeCompare(b);
         return c < 0 ? -1 : c > 0 ? 1 : 0;
-      }
-      resolvedOptions() { return Object.assign({ locale, usage: "sort", collation: "default" }, this[$o]); }
     }
     class RelativeTimeFormat {
       constructor(locales, options) { this[$o] = Object.assign({ numeric: "always", style: "long" }, options); }
@@ -15400,7 +15420,7 @@ let source = {js|
       // microphone's, no sign for them)
       if (!this[$trk].remote && !this[$trk].feed) liveChange(1);
     }
-    get kind() { return "audio"; }
+    get kind() { return this[$trk].kind || "audio"; }
     get id() { return this[$trk].id; }
     get label() { return this[$trk].label; }
     get enabled() { return this[$trk].enabled; }
@@ -15411,7 +15431,7 @@ let source = {js|
       T.enabled = v;
       if (!T.ended) for (const k of this[$trackSinks]) k.mute(!v);
     }
-    get muted() { return false; }
+    get muted() { return !!this[$trk].muted; }
     get readyState() { return this[$trk].ended ? "ended" : "live"; }
     get contentHint() { return this[$trk].hint; }
     set contentHint(v) { v = String(v); if (["", "speech", "speech-recognition", "music"].includes(v)) this[$trk].hint = v; }
@@ -15428,7 +15448,7 @@ let source = {js|
     clone() {
       const T = this[$trk];
       const c = new MediaStreamTrack(capKey, { label: T.label, enabled: T.enabled, constraints: T.constraints, hint: T.hint,
-                                               remote: T.remote, feed: T.feed });
+                                               remote: T.remote, feed: T.feed, kind: T.kind, muted: T.muted });
       if (T.ended) c.stop();
       return c;
     }
@@ -15505,6 +15525,8 @@ let source = {js|
   // host candidates, and a call's remote tracks made)
   g[privateName("__micGranted")] = () => micGranted;
   g[privateName("__remoteTrack")] = token => new MediaStreamTrack(capKey, { label: "remote audio", remote: token });
+  // (a call's video line's: negotiated, no media, muted)
+  g[privateName("__remoteVideoTrack")] = () => new MediaStreamTrack(capKey, { label: "remote video", kind: "video", remote: -1, muted: true });
   // (for webaudio.js: a MediaStreamAudioDestinationNode's track, feed(token,
   // on) its node's sound into a call's ring, or no more)
   g[privateName("__feedTrack")] = feed => new MediaStreamTrack(capKey, { label: "MediaStreamAudioDestinationNode", feed });

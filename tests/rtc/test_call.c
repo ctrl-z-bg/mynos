@@ -64,8 +64,17 @@ static int resolve_cb(void * arg, const char * name, uint32_t * ip)
 }
 
 /* a call: a tone from A for 5 s, what B pulls after 2 s measured; the
-   candidates' addresses as mDNS names (mdns), or not */
-static void call(int drop, int mdns, double * rms, double * hz, unsigned * concealed)
+   candidates' addresses as mDNS names (mdns), or not; the m-lines of the
+   offer and the answer (olay, alay: pc.h's layouts, NULL: one audio
+   line), the descriptions kept in last_offer, last_answer */
+static char * last_offer, * last_answer;
+static int count(const char * s, const char * w)
+{
+  int n = 0;
+  while (s && (s = strstr(s, w))) { n++; s++; }
+  return n;
+}
+static void call(int drop, int mdns, const char * olay, const char * alay, double * rms, double * hz, unsigned * concealed)
 {
   const struct pc_callbacks cb = { send_cb, event_cb, resolve_cb };
   char * offer, * answer;
@@ -79,9 +88,9 @@ static void call(int drop, int mdns, double * rms, double * hz, unsigned * conce
   drop_every = drop; sent_rtp = 0; innet = 0;
   A.pc = pc_new(&cb, &A); B.pc = pc_new(&cb, &B);
   pc_add_local(A.pc, A_IP, 5000, mdns ? A_NAME : NULL); pc_add_local(B.pc, B_IP, 5000, mdns ? B_NAME : NULL);
-  offer = pc_create_offer(A.pc);
+  offer = pc_create_offer(A.pc, olay);
   pc_set_remote(B.pc, offer, 1);
-  answer = pc_create_answer(B.pc);
+  answer = pc_create_answer(B.pc, alay);
   pc_set_remote(A.pc, answer, 0);
   for (i = 0; i < B.ncands; i++) pc_add_remote_candidate(A.pc, B.cands[i]);
   for (i = 0; i < A.ncands; i++) pc_add_remote_candidate(B.pc, A.cands[i]);
@@ -104,26 +113,42 @@ static void call(int drop, int mdns, double * rms, double * hz, unsigned * conce
   *hz = ngot ? z / 2.0 / (ngot / 48000.0) : 0;
   pc_stats(B.pc, &st);
   *concealed = st.concealed;
-  free(offer); free(answer);
+  free(last_offer); free(last_answer);
+  last_offer = offer; last_answer = answer;
 }
 
 int main(void)
 {
   double rms, hz;
   unsigned concealed;
-  call(0, 0, &rms, &hz, &concealed);
+  call(0, 0, NULL, NULL, &rms, &hz, &concealed);
   printf("  A: %s/%s, B: %s/%s; B heard rms %.0f, %.1f Hz, %u concealed\n", A.ice, A.state, B.ice, B.state, rms, hz, concealed);
   check("ICE and DTLS: both ends connected", !strcmp(A.state, "connected") && !strcmp(B.state, "connected"));
   check("the tone heard at the other end (440 Hz, about 5600 rms)", fabs(hz - 440) < 5 && rms > 4000 && rms < 7000);
   pc_free(A.pc); pc_free(B.pc);
-  call(10, 0, &rms, &hz, &concealed);
+  call(10, 0, NULL, NULL, &rms, &hz, &concealed);
   printf("  a packet in ten lost: B heard rms %.0f, %.1f Hz, %u concealed\n", rms, hz, concealed);
   check("... a packet in ten lost: still the tone, the losses concealed", fabs(hz - 440) < 10 && rms > 3000 && concealed > 0);
   pc_free(A.pc); pc_free(B.pc);
-  call(0, 1, &rms, &hz, &concealed);
+  call(0, 1, NULL, NULL, &rms, &hz, &concealed);
   printf("  mDNS names: A's candidate %s; B: %s, heard rms %.0f, %.1f Hz\n", A.ncands ? A.cands[0] : "none", B.state, rms, hz);
   check("mDNS names: the candidates name no address", A.ncands == 1 && strstr(A.cands[0], A_NAME) && !strstr(A.cands[0], "10.") && B.ncands == 1 && strstr(B.cands[0], B_NAME));
   check("... both ends connected through them, the tone heard", !strcmp(A.state, "connected") && !strcmp(B.state, "connected") && fabs(hz - 440) < 5);
+  pc_free(A.pc); pc_free(B.pc);
+  /* (Meet's kind of offer: a video line first, two audio lines, a data
+     channel's line refused) */
+  call(0, 0, "video v0 recvonly\naudio a1 sendrecv\naudio a2 recvonly\napplication d3 reject\n",
+       "video v0 inactive\naudio a1 sendrecv\naudio a2 inactive\napplication d3 reject\n", &rms, &hz, &concealed);
+  printf("  four m-lines: B: %s, heard rms %.0f, %.1f Hz\n", B.state, rms, hz);
+  check("four m-lines: bundled but the refused one, the first carrying the candidates",
+        last_offer && strstr(last_offer, "a=group:BUNDLE v0 a1 a2\r\n") && strstr(last_offer, "m=video 9 UDP/TLS/RTP/SAVPF 96\r\n")
+        && strstr(last_offer, "m=application 0 ") && strstr(last_offer, "a=mid:v0\r\na=recvonly\r\n")
+        && strstr(strstr(last_offer, "m=video"), "a=candidate:") < strstr(last_offer, "m=audio"));
+  check("... the answer: VP8 on the video line, the second audio inactive, one ssrc (the first audio's)",
+        last_answer && strstr(last_answer, "a=rtpmap:96 VP8/90000") && strstr(last_answer, "a=mid:a2\r\na=inactive\r\n")
+        && count(last_answer, " cname:") == 1 && strstr(last_answer, "m=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 0.0.0.0\r\n")
+        && strstr(last_answer, "m=application 0 "));
+  check("... the call on the first audio line: connected, the tone heard", !strcmp(A.state, "connected") && !strcmp(B.state, "connected") && fabs(hz - 440) < 5);
   pc_free(A.pc); pc_free(B.pc);
   printf(fails ? "call: FAIL (%d)\n" : "call: all checks passed\n", fails);
   return fails != 0;
