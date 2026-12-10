@@ -223,10 +223,10 @@ static const int dcache_on = 1;
    that of the registry's lookups among it (a slow run logs them) */
 static __thread long dom_calls, dom_lookups;
 static __thread long copy_answered, copy_syncs, copy_entries, copy_piggy;   /* a run's, JSD_OCAML */
-static __thread long long copy_sync_us;
+static __thread long long copy_sync_us, copy_apply_us, copy_ariadne_us;
 /* all runs' (all pages'), for /disk/jsd-totals: a line every 10 s while
    they move (the measures of doc/decisions/libdom.md) */
-static long long tot_run_us, tot_dom_us, tot_sync_us;
+static long long tot_run_us, tot_dom_us, tot_sync_us, tot_apply_us, tot_ariadne_us;
 static long tot_runs, tot_calls, tot_answered, tot_syncs, tot_entries, tot_piggy;
 static __thread long long dom_us, lookup_us;
 /* the DOM's services (a browser's each: the contexts of its pages share
@@ -1054,6 +1054,13 @@ static int copy_take(struct context * c, const char * sid, size_t sidn, wire_rea
   if (count <= 0 || !ss || !ns) { free(ss); free(ns); return 0; }
   for (k = 0; k < count && !r->error; k++) ss[k] = wire_get_string(r, &ns[k]);
   if (!r->error) {
+    long long a0 = now_us();
+    if (ns[0] > 3 && ns[0] < 24 && !memcmp(ss[0], "ok ", 3)) {
+      char b[24];
+      memcpy(b, ss[0] + 3, ns[0] - 3);
+      b[ns[0] - 3] = 0;
+      copy_ariadne_us += atoll(b);
+    }
     caml_acquire_runtime_system();
     {
       CAMLparam0();
@@ -1074,6 +1081,7 @@ static int copy_take(struct context * c, const char * sid, size_t sidn, wire_rea
     }
     caml_release_runtime_system();
     copy_entries += count - 1;
+    copy_apply_us += now_us() - a0;
   }
   free(ss);
   free(ns);
@@ -1866,7 +1874,7 @@ static void run_request(int ch, struct context * c, const char * code, unsigned 
   c->rs->deadline = now_ms() + RUN_MS;
   c->rs->running = c;
   c->rs->copy_gen++;
-  copy_answered = copy_syncs = copy_entries = copy_piggy = 0; copy_sync_us = 0;
+  copy_answered = copy_syncs = copy_entries = copy_piggy = 0; copy_sync_us = copy_apply_us = copy_ariadne_us = 0;
   long long run0 = now_us();
   long gc_runs0;
   long long gc_us0 = gc_us_of(c->rt, &gc_runs0);
@@ -1929,6 +1937,8 @@ static void run_request(int ch, struct context * c, const char * code, unsigned 
     __atomic_fetch_add(&tot_syncs, copy_syncs, __ATOMIC_RELAXED);
     __atomic_fetch_add(&tot_entries, copy_entries, __ATOMIC_RELAXED);
     __atomic_fetch_add(&tot_piggy, copy_piggy, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&tot_apply_us, copy_apply_us, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&tot_ariadne_us, copy_ariadne_us, __ATOMIC_RELAXED);
     if (run > 1000000)
       mynos_log("jsd: a run of %lld ms (%s): %ld DOM calls, %lld ms waiting for them (%ld lookups, %lld ms); %ld reads remembered; %ld collections, %lld ms; "
                 "%ld reads answered by the copy, %ld syncs (%ld nodes, %lld ms)\n",
@@ -2210,8 +2220,9 @@ static void watch_owners(int port)
     mynos_sleep(1000UL * 1000);
     if (++tick % 10 == 0 && access("/disk/jsd-totals", F_OK) == 0 && tot_runs != last_runs) {
       last_runs = tot_runs;
-      mynos_log("jsd totals: %ld runs %lld ms: DOM %lld ms (%ld calls to the browser); the copy: %ld reads answered, %ld syncs (%lld ms), %ld changes with a call's answer, %ld nodes\n",
-                tot_runs, tot_run_us / 1000, tot_dom_us / 1000, tot_calls, tot_answered, tot_syncs, tot_sync_us / 1000, tot_piggy, tot_entries);
+      mynos_log("jsd totals: %ld runs %lld ms: DOM %lld ms (%ld calls to the browser); the copy: %ld reads answered, %ld syncs (%lld ms), %ld changes with a call's answer, %ld nodes; Ariadne's work on them %lld ms, jsd's %lld ms\n",
+                tot_runs, tot_run_us / 1000, tot_dom_us / 1000, tot_calls, tot_answered, tot_syncs, tot_sync_us / 1000, tot_piggy, tot_entries,
+                tot_ariadne_us / 1000, tot_apply_us / 1000);
     }
     for (i = 0; i < MAXCTX && !gone; i++) {
       int info, owner = 0;

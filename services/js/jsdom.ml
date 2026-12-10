@@ -42,7 +42,7 @@ let read gen = function
 let apply gen sid entries =
   let c = copy_of sid in
   match entries with
-  | "ok" :: l ->
+  | ok :: l when String.length ok >= 2 && String.sub ok 0 2 = "ok" ->
     (try
        (match c.t with
         | None -> c.t <- Some (Dom_api.copy_start l)

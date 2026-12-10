@@ -179,11 +179,13 @@ val set_data : node -> string -> unit
 val watched : int Atomic.t
 (** How many copies are kept: none, {!on_touch} is not called. *)
 
-val on_touch : (node -> unit) ref
-(** Told of each node whose own state changed: its kind's data, its
-    attributes, its links (owner, host, content, shadow), its children. *)
+val on_touch : (node -> bool -> unit) ref
+(** Told of each node whose own state changed (false): its kind's data,
+    its attributes, its links (owner, host, content, shadow); or whose
+    children changed (true). *)
 
 val touch : node -> unit
+val touch_kids : node -> unit
 
 val replica : int -> kind -> node
 (** A copy's node: the id of the node it copies, no links yet. *)

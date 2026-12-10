@@ -61,7 +61,7 @@ let user_agent = ref ("Mozilla/5.0", "x86_64")
 (* a session's copy of the trees, kept by jsd (doc/decisions/libdom.md,
    mynos-cizl): the nodes it has (known), those of them changed since its
    last sync, and nodes handed out that it lacks (dirty) *)
-type copy = { known : (int, unit) Hashtbl.t; dirty : (int, Dom.node) Hashtbl.t }
+type copy = { known : (int, unit) Hashtbl.t; dirty : (int, Dom.node) Hashtbl.t; kids : (int, unit) Hashtbl.t }
 
 type t = {
   mutable copy : copy option;   (* jsd keeps a copy of this session's trees: what it has *)
@@ -201,9 +201,13 @@ let all_lock = Mutex.create ()
    parser's and the window's threads as well as from the sessions *)
 let copies_lock = Mutex.create ()
 let copies : copy list ref = ref []
-let () = Dom.on_touch := (fun n ->
+let () = Dom.on_touch := (fun n kids ->
     Mutex.protect copies_lock (fun () ->
-        List.iter (fun c -> if Hashtbl.mem c.known n.Dom.id then Hashtbl.replace c.dirty n.Dom.id n) !copies))
+        List.iter (fun c ->
+            if Hashtbl.mem c.known n.Dom.id then begin
+              Hashtbl.replace c.dirty n.Dom.id n;
+              if kids then Hashtbl.replace c.kids n.Dom.id ()
+            end) !copies))
 
 (* a node in a sync: its fields, each with its length ("5:hello") *)
 let enc_fields l =
@@ -227,9 +231,9 @@ let ans_of_code s = match s.[0] with
 let quirks_code = function Dom.No_quirks -> "0" | Quirks -> "1" | Limited_quirks -> "2"
 let quirks_of = function "1" -> Dom.Quirks | "2" -> Dom.Limited_quirks | _ -> Dom.No_quirks
 
-(* [id; parent; owner; host; content; shadow; children's ids, by commas;
-   its kind's tag and fields] *)
-let copy_entry (n : Dom.node) =
+(* [id; parent; owner; host; content; shadow; children's ids, by commas
+   ("-": as they were); its kind's tag and fields] *)
+let copy_entry ~kids (n : Dom.node) =
   let id = function Some (m : Dom.node) -> string_of_int m.id | None -> "" in
   let kind = match n.kind with
     | Document d -> [ "D"; quirks_code d.quirks; d.ctype ]
@@ -241,22 +245,24 @@ let copy_entry (n : Dom.node) =
     | Text x -> [ "X"; x.data; if x.cdata then "1" else "0" ]
     | Comment c -> [ "C"; c.data ]
     | Pi p -> [ "P"; p.target; p.data ] in
-  let kids = String.concat "," (List.map (fun (c : Dom.node) -> string_of_int c.id) (Dom.children n)) in
+  let kids = if kids then String.concat "," (List.map (fun (c : Dom.node) -> string_of_int c.id) (Dom.children n)) else "-" in
   enc_fields (string_of_int n.id :: id n.parent :: id n.owner :: id n.host :: id n.content :: id n.shadow :: kids :: kind)
 
 (* "sync": the session's copy made at its first, then what changed *)
 let copy_sync t =
+  let t0 = t.clock () in
   let c = match t.copy with
     | Some c -> c
     | None ->
-      let c = { known = Hashtbl.create 1024; dirty = Hashtbl.create 64 } in
+      let c = { known = Hashtbl.create 1024; dirty = Hashtbl.create 64; kids = Hashtbl.create 64 } in
       Hashtbl.replace c.dirty t.doc.id t.doc;
       Mutex.protect copies_lock (fun () -> copies := c :: !copies);
       Atomic.incr Dom.watched;
       t.copy <- Some c;
       c in
-  let todo = Mutex.protect copies_lock (fun () ->
-      let l = Hashtbl.fold (fun _ n acc -> n :: acc) c.dirty [] in Hashtbl.reset c.dirty; l) in
+  let todo, kids = Mutex.protect copies_lock (fun () ->
+      let l = Hashtbl.fold (fun _ n acc -> n :: acc) c.dirty [] and k = Hashtbl.copy c.kids in
+      Hashtbl.reset c.dirty; Hashtbl.reset c.kids; l, k) in
   let queue = Queue.create () and sent = Hashtbl.create 64 and sent_nodes = ref [] and out = ref [] in
   List.iter (fun n -> Queue.add n queue) todo;
   let want = function
@@ -267,9 +273,11 @@ let copy_sync t =
     if not (Hashtbl.mem sent n.Dom.id) then begin
       Hashtbl.replace sent n.id ();
       sent_nodes := n :: !sent_nodes;
-      out := copy_entry n :: !out;
+      (* its children: if they changed, or the copy has not had it yet *)
+      let with_kids = Hashtbl.mem kids n.id || not (Hashtbl.mem c.known n.id) in
+      out := copy_entry ~kids:with_kids n :: !out;
       want n.parent; want n.owner; want n.host; want n.content; want n.shadow;
-      List.iter (fun ch -> want (Some ch)) (Dom.children n)
+      if with_kids then List.iter (fun ch -> want (Some ch)) (Dom.children n)
     end
   done;
   Mutex.protect copies_lock (fun () -> Hashtbl.iter (fun id () -> Hashtbl.replace c.known id ()) sent);
@@ -278,7 +286,8 @@ let copy_sync t =
   List.iter (fun (n : Dom.node) -> Hashtbl.replace t.nodes n.id n) !sent_nodes;
   if !sent_nodes <> [] then
     Mutex.protect all_lock (fun () -> List.iter (fun (n : Dom.node) -> Hashtbl.replace t.runtime_nodes n.id n) !sent_nodes);
-  "ok" :: List.rev !out
+  (* "ok" and the microseconds this took (jsd's totals) *)
+  Printf.sprintf "ok %.0f" ((t.clock () -. t0) *. 1e6) :: List.rev !out
 
 let copy_end t =
   match t.copy with
@@ -2596,6 +2605,7 @@ let copy_apply t entries =
   List.iter (function
       | id :: _ :: _ :: _ :: _ :: _ :: kids :: _ ->
         let n = get id in
+        if kids <> "-" then
         let want = if kids = "" then [] else List.map get (String.split_on_char ',' kids) in
         let have = Dom.children n in
         if not (List.compare_lengths want have = 0 && List.for_all2 ( == ) want have) then begin

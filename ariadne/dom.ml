@@ -70,8 +70,10 @@ let ids_since from =
    (its kind's data, attributes, links, children) changed. [watched]: how
    many copies there are; none, nothing is told *)
 let watched = Atomic.make 0
-let on_touch : (node -> unit) ref = ref (fun _ -> ())
-let touch n = if Atomic.get watched > 0 then !on_touch n
+let on_touch : (node -> bool -> unit) ref = ref (fun _ _ -> ())
+let touch n = if Atomic.get watched > 0 then !on_touch n false
+(* its children changed (a child in, a child out) *)
+let touch_kids n = if Atomic.get watched > 0 then !on_touch n true
 
 let make kind =
   incr next_id;
@@ -215,7 +217,7 @@ let remove n =
      (match n.prev with Some s -> s.next <- n.next | None -> p.first_child <- n.next);
      (match n.next with Some s -> s.prev <- n.prev | None -> p.last_child <- n.prev);
      mutated ();
-     touch p; touch n);
+     touch_kids p);
   n.parent <- None; n.prev <- None; n.next <- None
 
 (* told of a node inserted (its subtree with it): the HTML Standard's
@@ -240,7 +242,7 @@ let insert_before parent child reference =
     (match r.prev with Some p -> p.next <- Some child | None -> parent.first_child <- Some child);
     r.prev <- Some child);
   mutated ();
-  touch parent; touch child;
+  touch_kids parent;
   sheet_touched child;
   (match child.kind with Element _ | Fragment -> note_id child | _ -> ());
   !on_insert child
