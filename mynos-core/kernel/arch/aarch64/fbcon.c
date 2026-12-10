@@ -207,6 +207,19 @@ static int text_screen(void)
   return fb_set(TEXT_W, TEXT_H);
 }
 
+/* at boot, once printk is there (raspi.c's init_pics): the screen the
+   firmware gave, for a photo of a board without its serial port */
+void raspi_fb_report(void)
+{
+  if (!fb) { printk("screen: none\n"); return; }
+  printk("screen: ");
+  print_uint(fb_w); printk(" x "); print_uint(fb_h);
+  printk(", pitch "); print_uint(fb_pitch);
+  printk(", text x"); print_uint(scale);
+  printk(" at "); print_uint(off_x); printk(","); print_uint(off_y);
+  printk("\n");
+}
+
 /* at boot (dtb.c): the text screen, if the firmware gives one */
 void raspi_fb_init(void)
 {

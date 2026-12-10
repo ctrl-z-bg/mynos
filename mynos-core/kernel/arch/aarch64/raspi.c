@@ -561,11 +561,14 @@ static void gpu_irq(int g, int on)
   else R(IC + (g < 32 ? IC_DISABLE1 : IC_DISABLE2)) = 1u << (g & 31);
 }
 
+void raspi_fb_report(void);
+
 void init_pics()
 {
   lines_on = 0;
   if (raspi_pi4) {
     printk(raspi_pi5 ? "(BCM2712, GIC-400) " : "(GIC-400) ");
+    if (raspi_pi5) raspi_fb_report();
     gicv2_init();
     return;
   }
