@@ -61,9 +61,18 @@
 # expect log: knocked out
 # expect log: comes to
 # expect log: room 34 at 96 50
+# scenario: over
+# The thread across a pit: room 4 entered first by its west door (came[4]
+# 1), its pit next to the middle on the way (2, 3); the escape from there.
+# frames: 200
+# poke: 30:g_start_escape:1
+# poke: 30:g_start_room:4
+# poke: 61:g_came+4:1
+# input: 60:SPACE 66:
+# expect log: thread over 2 3
 # scenario: thread
 # Room 0 first entered by its south door (g_came 4: came[0]), the escape
-# begun there: the thread to that door, her ball in the middle (Theseus
+# begun there: the thread from that door on through the middle (Theseus
 # walks off it: the last frame shows them).
 # frames: 300
 # poke: 30:g_start_escape:1
@@ -248,6 +257,8 @@ proc enter_room(r: u8, x: u8, y: u8, side: u8) bank 4:
     if escaping:
         st_on[0] = 0
         st_on[1] = 0
+    palace.hide(2)                          # (the thread over a pit: thread_over)
+    palace.hide(5)
     if r == OUTSIDE: courtyard()
     else:
         build(r)
@@ -264,6 +275,7 @@ proc enter_room(r: u8, x: u8, y: u8, side: u8) bank 4:
     else:
         let k: u8 = LAB[r]
         if k != 255 and got & BIT[k] == 0 and not escaping: palace.place(1, labrys, LX[k], LY[k], LZ[k])
+        if escaping: thread_over(r, side)
     hud()
     log "room {} at {} {}", r, x, y
 
@@ -357,6 +369,39 @@ proc thread_to(d: u8) bank 4:
         elif d == 2: thread_cell(6 - i, 3, THREAD_X)
         elif d == 3: thread_cell(3, i, THREAD_Y)
         else: thread_cell(3, 6 - i, THREAD_Y)
+
+# the thread across a pit or through spikes on its way (no slab there to
+# lay it on: thread_cell left it out), drawn over them (objects 2 and 5;
+# the rooms' pits and spikes on its way are next to the middle, two at most)
+proc thread_over(r: u8, side: u8) bank 4:
+    let d: u8 = came[r]
+    if d == 0: return
+    let k: u8 = over_to(d, 2)
+    if side != 0 and side != d: over_to(side, k)
+
+proc over_to(d: u8, k: u8) -> u8 bank 4:
+    for i in 0 .. 3:
+        let x: u8 = i
+        let y: u8 = 3
+        if d == 2: x = 6 - i
+        elif d == 3:
+            x = 3
+            y = i
+        elif d == 4:
+            x = 3
+            y = 6 - i
+        if k <= 5 and hazard(x, y):
+            palace.place(k, thread_ox + ((d - 1) >> 1), 16 * x + 8, 16 * y + 8, 0)
+            log "thread over {} {}", x, y
+            k += 3
+    return k
+
+# a pit or spikes of the room's own at (x, y) (its table, as bare)
+proc hazard(x: u8, y: u8) -> bool bank 4:
+    let c: u8 = x + 8 * y
+    for k in RS[room] .. RS[room + 1]:
+        if IC[k] == c and (IB[k] == 0 or IB[k] == SPIKES): return true
+    return false
 
 proc thread_cell(x: u8, y: u8, b: u8) bank 4:
     if bare(x, y): palace.set(x, y, 0, b)
