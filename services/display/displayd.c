@@ -67,6 +67,8 @@ static int fb_rows_skipped;              /* rows of FB_SKIP, rounded up */
 #define MAXWIN 32
 #define MAXEV 64
 #define FB_SKIP (256 * 1024)           /* VGA's text-mode memory: kept */
+#include "igfx.h"
+
 #define FONT "/terminus16.psf"
 #define FONT_BOLD "/terminus16-bold.psf"
 
@@ -1218,6 +1220,7 @@ static void draw_pointer(void)
 {
   int r, c, k0 = pointer_kind();
   drawn_shape = k0;
+  igfx_cursor(px - PHX, py, k0, pointer_shapes[k0], PW, PH);   /* (Intel's, over it) */
   for (r = 0; r < PH; r++)
     for (c = 0; c < PW; c++) {
       char k = pointer_shapes[k0][r][c];
@@ -1260,6 +1263,7 @@ static void compose(int x0, int y0, int x1, int y1)
     struct window * w = &win[fullscreen];
     unsigned int * src = w->copy ? w->copy : w->pix;
     int k, ox, oy;
+    igfx_cursor_hide();                  /* (its own pointer, if any) */
     full_geometry(w, &k, &ox, &oy);
     /* its pixels where it has them (it may still be smaller than the
        screen, before it answers the resize; or zoomed to fit), black
@@ -1336,6 +1340,7 @@ static void set_dark(int on)
 {
   if (!active || on == screen_dark) return;
   screen_dark = on;
+  if (on) igfx_cursor_hide();
   if (on) {
     memset(fb, 0, (size_t)W * H * 4);
     if (vgpu) vgpu_flush(0, 0, W, H);
@@ -1605,6 +1610,11 @@ static int deliver_key(const unsigned char * k, int len)
     return 0;
   }
   if (len == 8 && (!memcmp(k, "\033[9;3:3u", 8) || !memcmp(k, "\033[9;4:3u", 8))) return 0;
+  /* Ctrl-Alt-Up, Down (ESC [ 1 ; 7 A, B): the backlight brighter, darker,
+     where displayd drives it (Intel's Gen9, mynos-gx3x.10) */
+  if (len == 6 && (!memcmp(k, "\033[1;7A", 6) || !memcmp(k, "\033[1;7B", 6)) &&
+      igfx_backlight(k[5] == 'A' ? 1 : -1) >= 0)
+    return 0;
   if (focus < 0) return 2;
   /* Ctrl-Alt-PgUp, PgDn (ESC [ 5 ; 7 ~, ESC [ 6 ; 7 ~): the focused
      window's zoom, one more, one less (mynos-1jx1) */
@@ -1829,6 +1839,7 @@ static void end_session(void)
   idle_answer(0);
   active = 0;
   viewers_all();
+  igfx_cursor_hide();
   if (vgpu) vgpu_off(); else if (pifb) pifb_off(); else mode_text();
   for (i = 0; i < nwaiters; i++) tell_ended(waiters[i]);
   nwaiters = 0;
@@ -3281,6 +3292,7 @@ int main(void)
       W = fw; H = fh;
       vram = (unsigned long)fw * fh * 4;
       mynos_log("displayd: %dx%d, the firmware's framebuffer\n", W, H);
+      igfx_init(W, H);                     /* Intel's engine beside it, if Gen9's */
     }
   } else {
     mynos_log("displayd: no Bochs VGA (QEMU's standard VGA), no virtio GPU, no Pi's or firmware's screen: no graphics\n");
