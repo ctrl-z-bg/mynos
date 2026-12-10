@@ -222,6 +222,10 @@ static const int dcache_on = 1;
 static __thread long dom_calls, dom_lookups;
 static __thread long copy_answered, copy_syncs, copy_entries;   /* a run's, JSD_OCAML */
 static __thread long long copy_sync_us;
+/* all runs' (all pages'), for /disk/jsd-totals: a line every 10 s while
+   they move (the measures of doc/decisions/libdom.md) */
+static long long tot_run_us, tot_dom_us, tot_sync_us;
+static long tot_runs, tot_calls, tot_answered, tot_syncs, tot_entries;
 static __thread long long dom_us, lookup_us;
 /* the DOM's services (a browser's each: the contexts of its pages share
    it): the port, looked up once (again if it no longer answers), and a
@@ -1852,6 +1856,14 @@ static void run_request(int ch, struct context * c, const char * code, unsigned 
     long long gc_us = gc_us_of(c->rt, &gc_runs) - gc_us0;
     gc_runs -= gc_runs0;
     if (prof_on) prof_run(fname, run, gc_runs, gc_us);
+    __atomic_fetch_add(&tot_run_us, run, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&tot_dom_us, dom_us, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&tot_sync_us, copy_sync_us, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&tot_runs, 1, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&tot_calls, dom_calls, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&tot_answered, copy_answered, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&tot_syncs, copy_syncs, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&tot_entries, copy_entries, __ATOMIC_RELAXED);
     if (run > 1000000)
       mynos_log("jsd: a run of %lld ms (%s): %ld DOM calls, %lld ms waiting for them (%ld lookups, %lld ms); %ld reads remembered; %ld collections, %lld ms; "
                 "%ld reads answered by the copy, %ld syncs (%ld nodes, %lld ms)\n",
@@ -2127,9 +2139,15 @@ static void * serve(void * arg)
    runtimes' threads'; only read here, under lk) */
 static void watch_owners(int port)
 {
+  long tick = 0, last_runs = -1;
   for (;;) {
     int i, gone = 0;
     mynos_sleep(1000UL * 1000);
+    if (++tick % 10 == 0 && access("/disk/jsd-totals", F_OK) == 0 && tot_runs != last_runs) {
+      last_runs = tot_runs;
+      mynos_log("jsd totals: %ld runs %lld ms: DOM %lld ms (%ld calls to the browser); the copy: %ld reads answered, %ld syncs (%ld nodes, %lld ms)\n",
+                tot_runs, tot_run_us / 1000, tot_dom_us / 1000, tot_calls, tot_answered, tot_syncs, tot_entries, tot_sync_us / 1000);
+    }
     for (i = 0; i < MAXCTX && !gone; i++) {
       int info, owner = 0;
       LOCK(); if (ctxs[i].used && !ctxs[i].doomed) owner = ctxs[i].owner; UNLOCK();
