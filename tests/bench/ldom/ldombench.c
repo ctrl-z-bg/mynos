@@ -37,15 +37,27 @@ static JSValue js_noop(JSContext *cx, JSValueConst this, int argc, JSValueConst 
   return JS_NewInt32(cx, n);
 }
 
+/* held: the script's thread keeps OCaml's runtime lock while it runs
+   (the "lock held" loops), its calls do not take it */
+static __thread int held;
+
+/* the runtime lock taken and given back, nothing called */
+static JSValue js_lock(JSContext *cx, JSValueConst this, int argc, JSValueConst *argv)
+{
+  caml_acquire_runtime_system();
+  caml_release_runtime_system();
+  return JS_NewInt32(cx, 1);
+}
+
 /* an int -> int operation: first child, next sibling */
 static JSValue int_op(JSContext *cx, const value *f, JSValueConst a)
 {
   int32_t n;
   value r;
   JS_ToInt32(cx, &n, a);
-  caml_acquire_runtime_system();
+  if (!held) caml_acquire_runtime_system();
   r = caml_callback(*f, Val_int(n));
-  caml_release_runtime_system();
+  if (!held) caml_release_runtime_system();
   return JS_NewInt32(cx, Int_val(r));
 }
 
@@ -109,7 +121,10 @@ static const char *loops[][2] = {
   { "nextSibling walk", "let s = 0, n = first(B); for (let i = 0; i < N; i++) { n = next(n); if (n < 0) n = first(B); s += n } s" },
   { "getAttribute", "let s = 0, n = first(B); for (let i = 0; i < N; i++) { n = next(n); if (n < 0) n = first(B); s += get(n, 'class').length } s" },
   { "setAttribute", "let n = first(B); for (let i = 0; i < N; i++) { n = next(n); if (n < 0) n = first(B); set(n, 'data-x', 'v' + (i & 15)) } 0" },
+  { "lock pair only", "let s = 0; for (let i = 0; i < N; i++) s += lock(i); s" },
+  { "firstChild, lock held", "let s = 0; for (let i = 0; i < N; i++) s += first(B); s" },
 };
+#define HELD 7   /* loops[HELD]: run with the lock held */
 
 struct run { int which, n, body; double us; };
 
@@ -120,6 +135,7 @@ static void script_body(struct run *r)
   JSValue g = JS_GetGlobalObject(cx), v;
   char src[512];
   double t;
+  JS_SetPropertyStr(cx, g, "lock", JS_NewCFunction(cx, js_lock, "lock", 1));
   JS_SetPropertyStr(cx, g, "noop", JS_NewCFunction(cx, js_noop, "noop", 1));
   JS_SetPropertyStr(cx, g, "first", JS_NewCFunction(cx, js_first, "first", 1));
   JS_SetPropertyStr(cx, g, "next", JS_NewCFunction(cx, js_next, "next", 1));
@@ -129,9 +145,12 @@ static void script_body(struct run *r)
   JS_SetPropertyStr(cx, g, "N", JS_NewInt32(cx, r->n));
   JS_FreeValue(cx, g);
   snprintf(src, sizeof src, "(() => { %s })()", loops[r->which][1]);
+  if ((held = r->which == HELD)) caml_acquire_runtime_system();
   t = now();
   v = JS_Eval(cx, src, strlen(src), "<ldom>", JS_EVAL_TYPE_GLOBAL);
   r->us = (now() - t) * 1e6 / r->n;
+  if (held) caml_release_runtime_system();
+  held = 0;
   if (JS_IsException(v)) { JSValue e = JS_GetException(cx); const char *m = JS_ToCString(cx, e); fprintf(stderr, "ldom: %s\n", m); r->us = -1; }
   JS_FreeValue(cx, v);
   JS_FreeContext(cx);
@@ -207,6 +226,7 @@ int main(int argc, char **argv)
   for (int round = 0; round < 2; round++)
     for (int w = 1; w < (int)(sizeof loops / sizeof *loops); w++) {
       printf("ldom: %-24s 1 domain  %8.3f us\n", loops[w][0], run_domains(w, 1, n));
+      if (w == HELD) continue;
       printf("ldom: %-24s 4 threads %8.3f us\n", loops[w][0], run(w, 4, n / 10));
       printf("ldom: %-24s 4 domains %8.3f us\n", loops[w][0], run_domains(w, 4, n));
       fflush(stdout);
