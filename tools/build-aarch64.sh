@@ -4,7 +4,7 @@
 # into build/aarch64/tree, built there by the dev-aarch64 container (a
 # cross toolchain: musl-gcc makes AArch64 programs, gcc the build's own
 # tools, ocamlc bytecode, which is the same everywhere).
-# Usage: tools/build-aarch64.sh [commands to run there instead]
+# Usage: [TOOLCHAIN=0] tools/build-aarch64.sh [commands to run there instead]
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 tree=$root/build/aarch64/tree
@@ -40,6 +40,15 @@ default="export STRIP=aarch64-linux-gnu-strip
 $default"
 script=${*:-$default}
 # MyNOS's C code was written where char is signed (x86): the same here
-exec podman run --rm --platform linux/amd64 -v "$tree:/mynos:Z" -w /mynos \
+podman run --rm --platform linux/amd64 -v "$tree:/mynos:Z" -w /mynos \
     ${KERNEL_OPT:+-e KERNEL_OPT="$KERNEL_OPT"} \
     -e MYNOS_CC="musl-gcc -fsigned-char" mynos-dev-aarch64 sh -euc "$script"
+# a whole build: then the native compiler for pkg optimize (/disk/ocaml),
+# as a Raspberry Pi's card has it, built (about 15 minutes the first time,
+# binutils and OCaml downloaded; then only relinked) and put on the tree's
+# disk, unless it is there already (tools/toolchain-to-disk.sh);
+# TOOLCHAIN=0 leaves it out
+if [ $# -eq 0 ] && [ "${TOOLCHAIN:-1}" != 0 ]; then
+    ARCH=aarch64 "$root/tools/build-toolchain-mynos.sh"
+    ARCH=aarch64 BUILD=1 "$root/tools/toolchain-to-disk.sh"
+fi

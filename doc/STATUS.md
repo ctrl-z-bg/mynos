@@ -4674,3 +4674,11 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   qemu lists and imports them with no `ipc trust`, 27 of 27; tried in
   the graphical session with two MyNOS. Checked: the three builds,
   lanes c and e.
+- **2026-12-10** — The native compiler on the 64-bit builds' disks by
+  default (the owner): a whole `tools/build-x86_64.sh` or
+  `build-aarch64.sh` ends with `tools/build-toolchain-mynos.sh` and
+  `tools/toolchain-to-disk.sh`, which copies `/disk/ocaml` only when it
+  changed (`/disk/ocaml/.sum`), makes a disk under 256 MB larger first,
+  and leaves a disk in use as it is; `TOOLCHAIN=0` without it. So
+  `pkg optimize` and the Packages window's Optimize work on x86-64 and
+  AArch64 in QEMU after a build (doc/decisions/ocaml-native.md).

@@ -236,3 +236,18 @@ of 10^8) compiled, assembled and linked inside MyNOS in 9.1 s; it runs
 in 0.43 s, its bytecode in 15.4 s. `pkg optimize bench` in 18 s: bench's
 cpu score from 73 to 497 (the sieve 22 to 619 runs a second, Mandelbrot
 10 to 281). Under KVM the bytecode is faster and the gain smaller.
+
+## On the 64-bit builds' disks by default (2026-12-10)
+
+The owner: the compiler goes on the x86-64 disk by default, as on a
+Pi's card. A whole `tools/build-x86_64.sh` ends by building it
+(`tools/build-toolchain-mynos.sh`: 15 minutes and the downloads the
+first time, about a minute after) and putting it on the tree's disk;
+`tools/build-aarch64.sh` the same, for QEMU's virt machine, so that the
+two 64-bit builds behave alike (this replaces "`build-aarch64.sh` does
+not build it" above). `tools/toolchain-to-disk.sh` keeps the copied
+compiler's sum in `/disk/ocaml/.sum` and copies it only when it
+changed; a disk smaller than 256 MB is made larger first
+(`tools/grow-disk.sh`, its files kept); a disk QEMU is using is left
+as it is, said, without failing the build. `TOOLCHAIN=0` builds
+without it. The suites make disks of their own: they do not see it.
