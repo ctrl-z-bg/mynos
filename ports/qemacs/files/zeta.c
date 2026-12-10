@@ -41,6 +41,7 @@ static char const zeta_commands[] = {
     "|vblank|tick|hit|hits|held|pressed|released|moves|hurt|harms"
     "|strikes|fire|anims|bounds|score|lives|hp"
     "|walker|place|hide"             /* isometric worlds (SPEC C14) */
+    "|backdrop"                      /* the large sprites' background (SPEC B2) */
     "|"
 };
 
