@@ -1,0 +1,787 @@
+#!/usr/bin/env python3
+"""mynos-hubd: the hub of a MyNOS network over WireGuard, and its relay
+(mynos-o6qh.3; doc/decisions/wireguard.md, "Phase 2").
+
+The hub (on a Linux machine, as root: it runs ip and wg):
+  mynos-hubd serve [--state DIR] [--interface mynos0] [--wg wg] [--ip ip]
+                   [--create wireguard-go]
+      the interface (10.77.0.1/24, UDP 51820) and its peers as the members
+      file says; the join protocol (UDP 51821) and the members' commands
+      (TCP 51821: from 127.0.0.1, the hub's own commands below; from
+      10.77.0.N, a member's)
+  mynos-hubd invite              a one-time code, for 10 minutes
+  mynos-hubd members             the members
+  mynos-hubd remove NAME         a member taken away
+
+The relay (in a house without the hub, on a machine of the tailnet; no
+keys, no root):
+  mynos-hubd ponte --hub ADDRESS
+      UDP 51820 and 51821 on this machine's networks forwarded to the
+      hub's, from a socket of their own for each source
+
+A member that is not a MyNOS (a Linux machine; and the tests):
+  mynos-hubd join CODE --hub ADDRESS --name NAME [--key FILE]
+      joins, and prints the wg-quick file of its wg0
+
+  mynos-hubd selftest            SPAKE2 and the box, both sides here
+
+Nothing but Python 3's standard library (and, to serve, ip and wg).
+"""
+
+import argparse
+import base64
+import hashlib
+import hmac
+import ipaddress
+import json
+import os
+import re
+import secrets
+import select
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import threading
+import time
+
+JOIN_PORT = 51821              # UDP: discovery and joining; TCP: the members' commands
+WG_PORT = 51820
+NET = ipaddress.ip_network('10.77.0.0/24')
+HUB_ADDRESS = '10.77.0.1'
+INVITE_TTL = 600
+INVITE_TRIES = 5            # SPAKE2's sessions on one invitation: a guess each
+SESSION_TTL = 60
+
+
+def log(m):
+    print('mynos-hubd: ' + m, file=sys.stderr, flush=True)
+
+# ---------------------------------------------------------------- edwards25519
+
+P = 2 ** 255 - 19
+L = 2 ** 252 + 27742317777372353535851937790883648493
+D = -121665 * pow(121666, P - 2, P) % P
+SQRT_M1 = pow(2, (P - 1) // 4, P)
+IDENTITY = (0, 1, 1, 0)
+
+
+def inv(x):
+    return pow(x, P - 2, P)
+
+
+def pt_add(a, b):
+    x1, y1, z1, t1 = a
+    x2, y2, z2, t2 = b
+    A = (y1 - x1) * (y2 - x2) % P
+    B = (y1 + x1) * (y2 + x2) % P
+    C = 2 * t1 * t2 * D % P
+    Dd = 2 * z1 * z2 % P
+    E, F, G, H = B - A, Dd - C, Dd + C, B + A
+    return (E * F % P, G * H % P, F * G % P, E * H % P)
+
+
+def pt_neg(a):
+    x, y, z, t = a
+    return (-x % P, y, z, -t % P)
+
+
+def pt_mul(k, a):
+    r = IDENTITY
+    while k > 0:
+        if k & 1:
+            r = pt_add(r, a)
+        a = pt_add(a, a)
+        k >>= 1
+    return r
+
+
+def pt_equal(a, b):
+    return (a[0] * b[2] - b[0] * a[2]) % P == 0 and (a[1] * b[2] - b[1] * a[2]) % P == 0
+
+
+def pt_encode(a):
+    zi = inv(a[2])
+    x, y = a[0] * zi % P, a[1] * zi % P
+    return (y | ((x & 1) << 255)).to_bytes(32, 'little')
+
+
+def pt_decode(s):
+    """A point of the prime-order group, or None (RFC 9382's check)."""
+    if len(s) != 32:
+        return None
+    y = int.from_bytes(s, 'little')
+    sign = y >> 255
+    y &= (1 << 255) - 1
+    if y >= P:
+        return None
+    x2 = (y * y - 1) * inv(D * y * y + 1) % P
+    x = pow(x2, (P + 3) // 8, P)
+    if (x * x - x2) % P != 0:
+        x = x * SQRT_M1 % P
+    if (x * x - x2) % P != 0:
+        return None
+    if x == 0 and sign:
+        return None
+    if x & 1 != sign:
+        x = P - x
+    pt = (x, y, 1, x * y % P)
+    if pt_equal(pt, IDENTITY) or not pt_equal(pt_mul(L, pt), IDENTITY):
+        return None
+    return pt
+
+
+BASE = pt_decode(bytes.fromhex('5866666666666666666666666666666666666666666666666666666666666666'))
+# RFC 9382's M and N for edwards25519
+SPAKE_M = pt_decode(bytes.fromhex('d048032c6ea0b6d697ddc2e86bda85a33adac920f1bf18e1b0c6d166a5cecdaf'))
+SPAKE_N = pt_decode(bytes.fromhex('d3bfb518f44f3430f29d0c92af503865a1ed3281dc69b35dd868ba85f886c4ab'))
+HUB_IDENTITY = b'mynos-hub'
+
+# ---------------------------------------------------------------- X25519 (WireGuard's keys)
+
+
+def x25519(k, u):
+    k = bytearray(k)
+    k[0] &= 248
+    k[31] &= 127
+    k[31] |= 64
+    k = int.from_bytes(k, 'little')
+    u = int.from_bytes(u, 'little') & ((1 << 255) - 1)
+    x1, x2, z2, x3, z3, swap = u, 1, 0, u, 1, 0
+    for t in reversed(range(255)):
+        kt = (k >> t) & 1
+        swap ^= kt
+        if swap:
+            x2, x3, z2, z3 = x3, x2, z3, z2
+        swap = kt
+        a = x2 + z2
+        aa = a * a
+        b = x2 - z2
+        bb = b * b
+        e = aa - bb
+        c = x3 + z3
+        d = x3 - z3
+        da = d * a
+        cb = c * b
+        x3 = (da + cb) ** 2 % P
+        z3 = x1 * (da - cb) ** 2 % P
+        x2 = aa * bb % P
+        z2 = e * (aa + 121665 * e) % P
+    if swap:
+        x2, z2 = x3, z3
+    return (x2 * inv(z2) % P).to_bytes(32, 'little')
+
+
+def wg_genkey():
+    k = bytearray(os.urandom(32))
+    k[0] &= 248
+    k[31] = (k[31] & 127) | 64
+    return bytes(k)
+
+
+def wg_public(k):
+    return x25519(k, (9).to_bytes(32, 'little'))
+
+# ---------------------------------------------------------------- ChaCha20-Poly1305 (RFC 8439)
+
+M32 = 0xffffffff
+CONST = [0x61707865, 0x3320646e, 0x79622d32, 0x6b206574]
+
+
+def rotl(x, n):
+    return ((x << n) | (x >> (32 - n))) & M32
+
+
+def chacha_block(key, counter, nonce):
+    init = CONST + list(struct.unpack('<8I', key)) + [counter] + list(struct.unpack('<3I', nonce))
+    s = list(init)
+
+    def qr(a, b, c, d):
+        s[a] = (s[a] + s[b]) & M32; s[d] = rotl(s[d] ^ s[a], 16)
+        s[c] = (s[c] + s[d]) & M32; s[b] = rotl(s[b] ^ s[c], 12)
+        s[a] = (s[a] + s[b]) & M32; s[d] = rotl(s[d] ^ s[a], 8)
+        s[c] = (s[c] + s[d]) & M32; s[b] = rotl(s[b] ^ s[c], 7)
+    for _ in range(10):
+        qr(0, 4, 8, 12); qr(1, 5, 9, 13); qr(2, 6, 10, 14); qr(3, 7, 11, 15)
+        qr(0, 5, 10, 15); qr(1, 6, 11, 12); qr(2, 7, 8, 13); qr(3, 4, 9, 14)
+    return struct.pack('<16I', *[(a + b) & M32 for a, b in zip(s, init)])
+
+
+def chacha20(key, counter, nonce, data):
+    out = bytearray()
+    for i in range(0, len(data), 64):
+        block = chacha_block(key, counter + i // 64, nonce)
+        out += bytes(a ^ b for a, b in zip(data[i:i + 64], block))
+    return bytes(out)
+
+
+def poly1305(key, msg):
+    r = int.from_bytes(key[:16], 'little') & 0x0ffffffc0ffffffc0ffffffc0fffffff
+    s = int.from_bytes(key[16:], 'little')
+    p = (1 << 130) - 5
+    acc = 0
+    for i in range(0, len(msg), 16):
+        acc = (acc + int.from_bytes(msg[i:i + 16] + b'\x01', 'little')) * r % p
+    return ((acc + s) & ((1 << 128) - 1)).to_bytes(16, 'little')
+
+
+def _tag(key, nonce, ct):
+    otk = chacha_block(key, 0, nonce)[:32]
+    return poly1305(otk, ct + b'\x00' * (-len(ct) % 16) + struct.pack('<QQ', 0, len(ct)))
+
+
+def box_seal(key, n, plain):
+    nonce = b'\x00' * 4 + struct.pack('<Q', n)
+    ct = chacha20(key, 1, nonce, plain)
+    return ct + _tag(key, nonce, ct)
+
+
+def box_open(key, n, sealed):
+    nonce = b'\x00' * 4 + struct.pack('<Q', n)
+    if len(sealed) < 16:
+        return None
+    ct, tag = sealed[:-16], sealed[-16:]
+    if not hmac.compare_digest(_tag(key, nonce, ct), tag):
+        return None
+    return chacha20(key, 1, nonce, ct)
+
+# ---------------------------------------------------------------- SPAKE2 (RFC 9382)
+
+CODE_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'      # Crockford's base32
+
+
+def new_code():
+    n = secrets.randbits(60)
+    s = ''.join(CODE_ALPHABET[(n >> (5 * i)) & 31] for i in reversed(range(12)))
+    return s[0:4] + '-' + s[4:8] + '-' + s[8:12]
+
+
+def normal_code(code):
+    c = code.upper().replace('-', '').replace(' ', '')
+    c = c.replace('O', '0').replace('I', '1').replace('L', '1')
+    if len(c) != 12 or any(ch not in CODE_ALPHABET for ch in c):
+        return None
+    return c
+
+
+def code_w(code):
+    return int.from_bytes(hashlib.sha512(b'mynos-net-join/1' + code.encode()).digest(), 'big') % L
+
+
+def hkdf(ikm, info, n):
+    prk = hmac.new(b'\x00' * 32, ikm, hashlib.sha256).digest()
+    out, t, i = b'', b'', 1
+    while len(out) < n:
+        t = hmac.new(prk, t + info + bytes([i]), hashlib.sha256).digest()
+        out += t
+        i += 1
+    return out[:n]
+
+
+def lp(b):
+    return struct.pack('<Q', len(b)) + b
+
+
+def spake_keys(a_id, b_id, pa, pb, k, w):
+    """(box key, cA, cB) from the transcript (RFC 9382's TT, Ke, Ka, KcA, KcB)."""
+    tt = lp(a_id) + lp(b_id) + lp(pa) + lp(pb) + lp(pt_encode(k)) + lp(w.to_bytes(32, 'big'))
+    digest = hashlib.sha256(tt).digest()
+    ke, ka = digest[:16], digest[16:]
+    kc = hkdf(ka, b'ConfirmationKeys', 32)
+    ca = hmac.new(kc[:16], tt, hashlib.sha256).digest()
+    cb = hmac.new(kc[16:], tt, hashlib.sha256).digest()
+    return hkdf(ke, b'mynos-net-join box', 32), ca, cb
+
+
+def spake_start(w, mine):
+    """x, and pA (mine = M) or pB (mine = N), encoded."""
+    x = secrets.randbelow(L)
+    return x, pt_encode(pt_add(pt_mul(w, mine), pt_mul(x, BASE)))
+
+
+def spake_k(x, w, theirs_pt, their_point):
+    """K = h*x*(theirs - w*their_point), None if not in the group or the identity."""
+    p = pt_decode(theirs_pt)
+    if p is None:
+        return None
+    k = pt_mul(8 * x, pt_add(p, pt_neg(pt_mul(w, their_point))))
+    if pt_equal(k, IDENTITY):
+        return None
+    return k
+
+
+def b64(b):
+    return base64.b64encode(b).decode()
+
+
+def unb64(s):
+    try:
+        return base64.b64decode(s, validate=True)
+    except (ValueError, TypeError):
+        return b''
+
+# ---------------------------------------------------------------- the hub
+
+
+NAME_RE = re.compile(r'^[a-z0-9][a-z0-9-]{0,31}$')
+
+
+class Hub:
+    def __init__(self, args):
+        self.state = args.state
+        self.iface = args.interface
+        self.wg = args.wg
+        self.ip = args.ip
+        self.no_interface = args.no_interface
+        self.create = args.create
+        self.lock = threading.Lock()
+        self.invites = {}         # id -> {code, expires, tries, by}
+        self.sessions = {}        # (addr, id) -> session
+        os.makedirs(self.state, mode=0o700, exist_ok=True)
+        kf = os.path.join(self.state, 'key')
+        if not os.path.exists(kf):
+            fd = os.open(kf, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            os.write(fd, (b64(wg_genkey()) + '\n').encode())
+            os.close(fd)
+        self.key_file = kf
+        with open(kf) as f:
+            self.public = b64(wg_public(unb64(f.read().strip())))
+        self.members_file = os.path.join(self.state, 'members.json')
+        try:
+            with open(self.members_file) as f:
+                self.members = json.load(f)
+        except FileNotFoundError:
+            self.members = []
+
+    # -- the interface
+    def run(self, *cmd):
+        r = subprocess.run(cmd, capture_output=True, text=True)
+        if r.returncode != 0:
+            raise RuntimeError('%s: %s' % (' '.join(cmd), r.stderr.strip()))
+        return r.stdout
+
+    def setup(self):
+        if self.no_interface:
+            return
+        links = self.run(self.ip, '-o', 'link', 'show')
+        if not re.search(r'^\d+: %s[:@]' % re.escape(self.iface), links, re.M):
+            if self.create:          # a userspace WireGuard (wireguard-go: tests)
+                self.run(*(self.create.split() + [self.iface]))
+            else:
+                self.run(self.ip, 'link', 'add', self.iface, 'type', 'wireguard')
+        self.run(self.wg, 'set', self.iface, 'private-key', self.key_file, 'listen-port', str(WG_PORT))
+        addrs = self.run(self.ip, '-o', 'addr', 'show', 'dev', self.iface)
+        if HUB_ADDRESS + '/' not in addrs:
+            self.run(self.ip, 'addr', 'add', '%s/%d' % (HUB_ADDRESS, NET.prefixlen), 'dev', self.iface)
+        self.run(self.ip, 'link', 'set', self.iface, 'up')
+        # members talk to each other through the hub: what comes in on the
+        # interface may go out again (that interface only: the hub is not
+        # made a router for its other networks)
+        fwd = '/proc/sys/net/ipv4/conf/%s/forwarding' % self.iface
+        try:
+            with open(fwd, 'w') as f:
+                f.write('1\n')
+        except OSError as e:
+            log('%s: %s: members will not reach each other' % (fwd, e))
+        have = set(self.run(self.wg, 'show', self.iface, 'peers').split())
+        want = {m['key'] for m in self.members}
+        for k in have - want:
+            self.run(self.wg, 'set', self.iface, 'peer', k, 'remove')
+        for m in self.members:
+            self.run(self.wg, 'set', self.iface, 'peer', m['key'], 'allowed-ips', m['address'] + '/32')
+        log('%s up: %s, %d member(s), public key %s' % (self.iface, HUB_ADDRESS, len(self.members), self.public))
+
+    def save(self):
+        tmp = self.members_file + '.new'
+        with open(tmp, 'w') as f:
+            json.dump(self.members, f, indent=1)
+        os.replace(tmp, self.members_file)
+
+    def member_list(self):
+        return [{'name': 'hub', 'address': HUB_ADDRESS}] + \
+            [{'name': m['name'], 'address': m['address']} for m in self.members]
+
+    # -- invitations and members (under the lock)
+    def invite(self, by):
+        now = time.time()
+        for i in [i for i, v in self.invites.items() if v['expires'] < now]:
+            del self.invites[i]
+        while True:
+            code = new_code()
+            ident = normal_code(code)[:2]
+            if ident not in self.invites:
+                break
+        self.invites[ident] = {'code': normal_code(code), 'expires': now + INVITE_TTL, 'tries': 0, 'by': by}
+        log('an invitation (%s), by %s' % (ident, by))
+        return code
+
+    def add_member(self, name, key, by):
+        used = {m['address'] for m in self.members} | {HUB_ADDRESS}
+        address = next(str(a) for a in NET.hosts() if str(a) not in used)
+        m = {'name': name, 'key': key, 'address': address, 'by': by,
+             'since': time.strftime('%Y-%m-%d %H:%M:%S')}
+        if not self.no_interface:
+            self.run(self.wg, 'set', self.iface, 'peer', key, 'allowed-ips', address + '/32')
+        self.members.append(m)
+        self.save()
+        log('%s joined: %s (invited by %s)' % (name, address, by))
+        return m
+
+    def remove(self, name, by):
+        """(error, after): after takes its peer out of the interface, once
+        the answer is sent (it may be going to that peer, through it)."""
+        m = next((m for m in self.members if m['name'] == name), None)
+        if m is None:
+            return 'no member named %s' % name, None
+        self.members.remove(m)
+        self.save()
+        log('%s removed, by %s' % (name, by))
+        if self.no_interface:
+            return None, None
+        return None, lambda: self.run(self.wg, 'set', self.iface, 'peer', m['key'], 'remove')
+
+    # -- joining (UDP)
+    def datagram(self, data, addr):
+        try:
+            msg = json.loads(data)
+            t = msg.get('t')
+        except (ValueError, AttributeError):
+            return None
+        if t == 'where':
+            return {'t': 'here', 'hub': True}
+        with self.lock:
+            if t == 'join1':
+                return self.join1(msg, addr)
+            if t == 'join3':
+                return self.join3(msg, addr)
+        return None
+
+    def join1(self, msg, addr):
+        ident, name, pa = msg.get('id', ''), msg.get('name', ''), unb64(msg.get('pA', ''))
+        inv_ = self.invites.get(ident)
+        if inv_ is None or inv_['expires'] < time.time():
+            return {'t': 'error', 'error': 'no such invitation, or it expired'}
+        if not NAME_RE.match(name):
+            return {'t': 'error', 'error': 'a name is lower-case letters, digits and -'}
+        if name == 'hub' or any(m['name'] == name for m in self.members):
+            return {'t': 'error', 'error': 'the name %s is taken' % name}
+        s = self.sessions.get((addr, ident))
+        if s and s['pA'] == pa:
+            return s['join2']
+        # each new pA is one guess at the code (cB answers it): five, then
+        # the invitation is spent
+        inv_['tries'] += 1
+        if inv_['tries'] > INVITE_TRIES:
+            del self.invites[ident]
+            log('invitation %s spent: %d tries' % (ident, INVITE_TRIES))
+            return {'t': 'error', 'error': 'no such invitation, or it expired'}
+        w = code_w(inv_['code'])
+        y, pb = spake_start(w, SPAKE_N)
+        k = spake_k(y, w, pa, SPAKE_M)
+        if k is None:
+            return {'t': 'error', 'error': 'pA is not a point of the group'}
+        box, ca, cb = spake_keys(name.encode(), HUB_IDENTITY, pa, pb, k, w)
+        reply = {'t': 'join2', 'pB': b64(pb), 'cB': b64(cb)}
+        self.sessions[(addr, ident)] = {'pA': pa, 'name': name, 'box': box, 'cA': ca,
+                                        'join2': reply, 'join4': None, 'at': time.time()}
+        for key in [key for key, v in self.sessions.items() if v['at'] < time.time() - SESSION_TTL]:
+            del self.sessions[key]
+        return reply
+
+    def join3(self, msg, addr):
+        ident = msg.get('id', '')
+        s = self.sessions.get((addr, ident))
+        if s is None:
+            return {'t': 'error', 'error': 'join1 first'}
+        if s['join4'] is not None:
+            return s['join4']
+        if not hmac.compare_digest(unb64(msg.get('cA', '')), s['cA']):
+            del self.sessions[(addr, ident)]
+            log('a wrong code from %s:%d' % addr)
+            return {'t': 'error', 'error': 'wrong code'}
+        inv_ = self.invites.get(ident)
+        if inv_ is None:
+            return {'t': 'error', 'error': 'the invitation is gone'}
+        plain = box_open(s['box'], 0, unb64(msg.get('box', '')))
+        try:
+            key = unb64(json.loads(plain)['key'])
+        except (TypeError, ValueError, KeyError):
+            key = b''
+        if len(key) != 32:
+            return {'t': 'error', 'error': 'a bad box'}
+        if any(m['key'] == b64(key) for m in self.members):
+            return {'t': 'error', 'error': 'that key is already a member'}
+        if any(m['name'] == s['name'] for m in self.members):
+            return {'t': 'error', 'error': 'the name %s is taken' % s['name']}
+        m = self.add_member(s['name'], b64(key), inv_['by'])
+        del self.invites[ident]
+        inner = {'address': '%s/%d' % (m['address'], NET.prefixlen), 'hub_key': self.public,
+                 'hub_address': HUB_ADDRESS, 'members': self.member_list()}
+        s['join4'] = {'t': 'join4', 'box': b64(box_seal(s['box'], 1, json.dumps(inner).encode()))}
+        return s['join4']
+
+    # -- the members' commands (TCP)
+    def command(self, msg, peer):
+        """(the answer, what to do once it is sent, or None)"""
+        if peer == '127.0.0.1':
+            who = 'the hub'
+        else:
+            m = next((m for m in self.members if m['address'] == peer), None)
+            if m is None:
+                return {'error': 'not a member'}, None
+            who = m['name']
+        t = msg.get('t')
+        with self.lock:
+            if t == 'invite':
+                return {'code': self.invite(who), 'expires': INVITE_TTL}, None
+            if t == 'members':
+                return {'members': self.member_list()}, None
+            if t == 'remove':
+                e, after = self.remove(msg.get('name', ''), who)
+                return ({'error': e} if e else {'ok': True}), after
+            if t == 'leave' and who != 'the hub':
+                _, after = self.remove(who, who)
+                return {'ok': True}, after
+        return {'error': 'unknown command'}, None
+
+
+def serve(args):
+    hub = Hub(args)
+    hub.setup()
+    udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    udp.bind(('0.0.0.0', JOIN_PORT))
+    tcp = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    tcp.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    tcp.bind(('0.0.0.0', JOIN_PORT))
+    tcp.listen(8)
+
+    def client(c, addr):
+        try:
+            c.settimeout(10)
+            f = c.makefile('rwb')
+            line = f.readline(65536)
+            try:
+                msg = json.loads(line)
+            except ValueError:
+                msg = {}
+            reply, after = hub.command(msg, addr[0])
+            f.write((json.dumps(reply) + '\n').encode())
+            f.flush()
+            c.close()
+            if after is not None:
+                time.sleep(0.5)          # the answer on its way, through the tunnel
+                with hub.lock:
+                    after()
+        except (OSError, RuntimeError) as e:
+            log('a command from %s: %s' % (addr[0], e))
+        finally:
+            c.close()
+
+    def tcp_loop():
+        while True:
+            c, addr = tcp.accept()
+            threading.Thread(target=client, args=(c, addr), daemon=True).start()
+    threading.Thread(target=tcp_loop, daemon=True).start()
+    log('serving: join on UDP %d, commands on TCP %d' % (JOIN_PORT, JOIN_PORT))
+    while True:
+        data, addr = udp.recvfrom(4096)
+        try:
+            reply = hub.datagram(data, addr)
+        except Exception as e:            # a bad request never stops the hub
+            log('%s:%d: %r' % (addr[0], addr[1], e))
+            reply = {'t': 'error', 'error': 'the hub failed'}
+        if reply is not None:
+            udp.sendto(json.dumps(reply).encode(), addr)
+
+
+def ask(msg, host='127.0.0.1'):
+    with socket.create_connection((host, JOIN_PORT), timeout=10) as c:
+        c.sendall((json.dumps(msg) + '\n').encode())
+        return json.loads(c.makefile('rb').readline())
+
+# ---------------------------------------------------------------- the relay
+
+
+def ponte(args):
+    hub = socket.gethostbyname(args.hub)
+    listen = {}
+    for port in (WG_PORT, JOIN_PORT):
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        s.bind(('0.0.0.0', port))
+        listen[s] = port
+    up = {}       # (port, source) -> socket to the hub
+    down = {}     # socket to the hub -> (listening socket, source, last)
+    log('relay: UDP %d and %d to %s' % (WG_PORT, JOIN_PORT, hub))
+    while True:
+        ready, _, _ = select.select(list(listen) + list(down), [], [], 30)
+        now = time.time()
+        for s in ready:
+            if s in listen:
+                data, src = s.recvfrom(65535)
+                port = listen[s]
+                if port == JOIN_PORT and data.startswith(b'{') and b'"where"' in data:
+                    s.sendto(json.dumps({'t': 'here', 'hub': False}).encode(), src)
+                    continue
+                u = up.get((port, src))
+                if u is None:
+                    u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                    u.connect((hub, port))
+                    up[(port, src)] = u
+                    log('%s:%d -> the hub\'s %d' % (src[0], src[1], port))
+                down[u] = (s, src, now)
+                try:
+                    u.send(data)
+                except OSError as e:
+                    log('to the hub: %s' % e)
+            else:
+                l_, src, _ = down[s]
+                try:
+                    data = s.recv(65535)
+                except OSError:
+                    continue
+                down[s] = (l_, src, now)
+                l_.sendto(data, src)
+        for u, (l_, src, last) in list(down.items()):
+            if last < now - 180:
+                del down[u]
+                del up[(listen[l_], src)]
+                u.close()
+
+# ---------------------------------------------------------------- a member's side
+
+
+def join(args):
+    code = normal_code(args.code)
+    if code is None:
+        sys.exit('mynos-hubd: a code is 12 letters and digits (K7QM-2XRF-9TBD)')
+    name = args.name
+    key = wg_genkey()
+    if args.key:
+        with open(args.key) as f:
+            key = unb64(f.read().strip())
+    hub = (socket.gethostbyname(args.hub), JOIN_PORT)
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.settimeout(2)
+
+    def call(msg):
+        for _ in range(5):
+            s.sendto(json.dumps(msg).encode(), hub)
+            try:
+                data, _ = s.recvfrom(4096)
+                r = json.loads(data)
+            except (socket.timeout, ValueError):
+                continue
+            if r.get('t') == 'error':
+                sys.exit('mynos-hubd: the hub says: ' + r.get('error', '?'))
+            return r
+        sys.exit('mynos-hubd: no answer from %s:%d' % hub)
+    w = code_w(code)
+    x, pa = spake_start(w, SPAKE_M)
+    r = call({'t': 'join1', 'v': 1, 'id': code[:2], 'name': name, 'pA': b64(pa)})
+    pb = unb64(r.get('pB', ''))
+    k = spake_k(x, w, pb, SPAKE_N)
+    if k is None:
+        sys.exit('mynos-hubd: pB is not a point of the group')
+    box, ca, cb = spake_keys(name.encode(), HUB_IDENTITY, pa, pb, k, w)
+    if not hmac.compare_digest(unb64(r.get('cB', '')), cb):
+        sys.exit('mynos-hubd: the hub does not know this code (or it is not the hub)')
+    r = call({'t': 'join3', 'id': code[:2], 'cA': b64(ca),
+              'box': b64(box_seal(box, 0, json.dumps({'key': b64(wg_public(key))}).encode()))})
+    plain = box_open(box, 1, unb64(r.get('box', '')))
+    if plain is None:
+        sys.exit('mynos-hubd: a bad answer')
+    j = json.loads(plain)
+    print('[Interface]\nPrivateKey = %s\nAddress = %s\n\n[Peer]\nPublicKey = %s\n'
+          'Endpoint = %s:%d\nAllowedIPs = %s\nPersistentKeepalive = 25'
+          % (b64(key), j['address'], j['hub_key'], hub[0], WG_PORT, NET))
+    for m in j['members']:
+        print('# member %s %s' % (m['address'], m['name']))
+
+
+def selftest(_args):
+    ok = True
+
+    def check(what, cond):
+        nonlocal ok
+        print('mynos-hubd: %-50s %s' % (what, 'ok' if cond else 'FAIL'))
+        ok = ok and cond
+    check('M and N are points of the group', SPAKE_M is not None and SPAKE_N is not None)
+    check('the base point has order L', pt_equal(pt_mul(L, BASE), IDENTITY))
+    h = hashlib.sha512(bytes.fromhex('9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60')).digest()
+    a = int.from_bytes(h[:32], 'little') & ((1 << 254) - 8) | (1 << 254)
+    check("RFC 8032's first public key", pt_encode(pt_mul(a, BASE)).hex() ==
+          'd75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a')
+    check('M and N encoded back as RFC 9382 has them', pt_encode(SPAKE_M).hex().startswith('d048032c')
+          and pt_encode(SPAKE_N).hex().startswith('d3bfb518'))
+    check('a point encoded and decoded', pt_equal(pt_decode(pt_encode(pt_mul(12345, BASE))), pt_mul(12345, BASE)))
+    code = normal_code(new_code())
+    w = code_w(code)
+    x, pa = spake_start(w, SPAKE_M)
+    y, pb = spake_start(w, SPAKE_N)
+    ka = spake_k(x, w, pb, SPAKE_N)
+    kb = spake_k(y, w, pa, SPAKE_M)
+    check('SPAKE2: the same K on both sides', pt_equal(ka, kb))
+    ba, ca, cb = spake_keys(b'pc', HUB_IDENTITY, pa, pb, ka, w)
+    bb, ca2, cb2 = spake_keys(b'pc', HUB_IDENTITY, pa, pb, kb, w)
+    check('SPAKE2: the same keys and confirmations', (ba, ca, cb) == (bb, ca2, cb2))
+    w2 = code_w(normal_code(new_code()))
+    kw = spake_k(y, w2, pa, SPAKE_M)
+    check('SPAKE2: another code, another K', not pt_equal(ka, kw))
+    check('the box opened', box_open(ba, 0, box_seal(ba, 0, b'hello')) == b'hello')
+    check('the box refused with the other nonce', box_open(ba, 1, box_seal(ba, 0, b'hello')) is None)
+    check('a code normalized (lower case, O and I)',
+          normal_code('k7qm-2xrf-9tbo') == 'K7QM2XRF9TB0' and normal_code('short') is None)
+    check('not a point refused', pt_decode(b'\xff' * 32) is None)
+    check('the identity refused', pt_decode(pt_encode(IDENTITY)) is None)
+    return ok
+
+
+def main():
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    ap = argparse.ArgumentParser(prog='mynos-hubd', description=__doc__.split('\n')[0])
+    sub = ap.add_subparsers(dest='cmd', required=True)
+    s = sub.add_parser('serve')
+    s.add_argument('--state', default='/var/lib/mynos-hub')
+    s.add_argument('--interface', default='mynos0')
+    s.add_argument('--wg', default='wg')
+    s.add_argument('--ip', default='ip')
+    s.add_argument('--no-interface', action='store_true', help='no ip nor wg (tests)')
+    s.add_argument('--create', help='the command that makes the interface, its name last (wireguard-go)')
+    sub.add_parser('invite')
+    sub.add_parser('members')
+    r = sub.add_parser('remove')
+    r.add_argument('name')
+    p = sub.add_parser('ponte')
+    p.add_argument('--hub', required=True)
+    j = sub.add_parser('join')
+    j.add_argument('code')
+    j.add_argument('--hub', required=True)
+    j.add_argument('--name', required=True)
+    j.add_argument('--key')
+    sub.add_parser('selftest')
+    a = ap.parse_args()
+    if a.cmd == 'serve':
+        serve(a)
+    elif a.cmd == 'invite':
+        r = ask({'t': 'invite'})
+        print(r.get('code') or r.get('error'))
+    elif a.cmd == 'members':
+        r = ask({'t': 'members'})
+        for m in r.get('members', []):
+            print('%-12s %s' % (m['address'], m['name']))
+    elif a.cmd == 'remove':
+        r = ask({'t': 'remove', 'name': a.name})
+        if r.get('error'):
+            sys.exit('mynos-hubd: ' + r['error'])
+    elif a.cmd == 'ponte':
+        ponte(a)
+    elif a.cmd == 'join':
+        join(a)
+    elif a.cmd == 'selftest':
+        sys.exit(0 if selftest(a) else 1)
+
+
+if __name__ == '__main__':
+    main()

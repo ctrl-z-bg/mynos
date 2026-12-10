@@ -1558,6 +1558,85 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
 fi
 }
 
+sec_wg() {
+# WireGuard (mynos-o6qh): netd's wg0 against tools/wg-peer.py, a peer in
+# Python on the host (10.0.2.2:47120 from the guest), a boot of its own
+# (lane c). A configuration with an unknown name is refused (its line
+# named); wg up /disk/wg-test.conf (not /disk/wg0.conf, which netd
+# would bring up at boot), whose PersistentKeepalive starts the
+# handshake at once; the peer answers the first initiation with a cookie
+# (as a responder under load), so the second carries its mac2; MyNOS
+# pings 10.77.0.1 and asks it a DNS question (UDP); the peer pings MyNOS,
+# then starts a handshake of its own and pings again with its keys (MyNOS
+# the responder); wg show; wg down, and the tunnel is gone. Against
+# Linux's wg: tools/wg-linux-test.sh (doc/decisions/wireguard.md).
+nt=$(ls -t tmp/packages/packages/nettools-*.tar 2>/dev/null | head -1)
+if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/fat/fat16.img ]; then
+    : > "$tmp/logwg"
+    w=tests/fat/run-wg
+    rm -rf "$w"; mkdir -p "$w"
+    tar -xf "$nt" -C "$w" ./nettools.byte
+    set -- $(python3 tools/wg-peer.py genkey) $(python3 tools/wg-peer.py genkey)
+    printf '[Interface]\nPrivateKey = %s\nAddress = 10.77.0.2/24\n\n[Peer]\nPublicKey = %s\nEndpoint = 10.0.2.2:47120\nAllowedIPs = 10.77.0.0/24\nPersistentKeepalive = 25\n' \
+        "$1" "$4" > "$w/wg0.conf"
+    printf '[Interface]\nPrivateKey = %s\nAddress = 10.77.0.2/24\nListenPorts = 1\n' "$1" > "$w/bad.conf"
+    echo "$1" > "$w/wg.key"
+    python3 tools/wg-peer.py run 47120 "$3" "$2" --cookie > "$tmp/logwgpeer" 2>&1 &
+    peer=$!
+    cp tests/fat/fat16.img "$w.img"
+    tools/in-container.sh dev sh -c "mcopy -i $w.img $w/nettools.byte ::/nettools.byte && mcopy -i $w.img $w/wg0.conf ::/wg-test.conf && mcopy -i $w.img $w/bad.conf ::/bad.conf && mcopy -i $w.img $w/wg.key ::/wg.key"
+    NET=1 DISK=$w.img MEM=256 tools/run-qemu.sh "$ocamlrun" \
+        services/registry/registry services/fs/memrofs/memrofsd \
+        system/ramdisk.dsk \
+        -- -machine vmport=off -display none -serial null -serial "file:$tmp/logwg" \
+           -monitor "unix:$tmp/mon-wg,server,nowait" &
+    qemu=$!
+    upto_wg() {   # $1 s at most until the console has $2 (a regexp)
+        i=0
+        while [ $i -lt $(($1 * slow)) ] && ! tr -d '\r' < "$tmp/logwg" | grep -aq -- "$2"; do
+            sleep 1; i=$((i + 1))
+        done
+    }
+    upto_wg 30 'mynos:/'
+    # (wg pubkey: the public key Python computed; wg genkey: a key)
+    tools/type-keys.py "$tmp/mon-wg" '/disk/nettools.byte wg pubkey < /disk/wg.key\n'
+    upto_wg 20 "^$2"
+    tools/type-keys.py "$tmp/mon-wg" '/disk/nettools.byte wg genkey | /disk/nettools.byte wg pubkey\n'
+    sleep $((3 * slow))
+    tools/type-keys.py "$tmp/mon-wg" '/disk/nettools.byte wg up /disk/bad.conf\n'
+    upto_wg 30 'has no ListenPorts'
+    tools/type-keys.py "$tmp/mon-wg" '/disk/nettools.byte wg up /disk/wg-test.conf\n'
+    # (the cookie costs the handshake a retry: 5 s)
+    upto_wg 30 'wg0: a session with'
+    tools/type-keys.py "$tmp/mon-wg" 'ping 10.77.0.1 2\n'
+    upto_wg 30 'reply from 10.77.0.1'
+    sleep $((3 * slow))   # (its second ping: what is typed next waits)
+    tools/type-keys.py "$tmp/mon-wg" '/disk/nettools.byte dig mynos.test A @10.77.0.1\n'
+    upto_wg 30 'IN A *10.77.0.1'
+    # (the peer pings 4 s after MyNOS's first ping, then its handshake)
+    i=0
+    while [ $i -lt $((30 * slow)) ] && ! grep -aq 'echo reply 2' "$tmp/logwgpeer"; do
+        sleep 1; i=$((i + 1))
+    done
+    tools/type-keys.py "$tmp/mon-wg" '/disk/nettools.byte wg\n'
+    upto_wg 20 'latest handshake'
+    tools/type-keys.py "$tmp/mon-wg" '/disk/nettools.byte wg down\n'; sleep $((2 * slow))
+    tools/type-keys.py "$tmp/mon-wg" 'ping 10.77.0.1 1\n'
+    upto_wg 20 '10.77.0.1: timeout'
+    printf 'quit\n' | socat - "UNIX-CONNECT:$tmp/mon-wg" >/dev/null || true
+    wait $qemu || true
+    kill $peer 2>/dev/null; wait $peer 2>/dev/null || true
+    grep -a '^wg-peer: ' "$tmp/logwgpeer" | sed 's/^/wg: /' >> "$part"
+    tr -d '\r' < "$tmp/logwg" | grep -aqx -- "$2" && echo "wg: wg pubkey: Python's public key" >> "$part"
+    [ "$(tr -d '\r' < "$tmp/logwg" | grep -av "$(printf '\033')" | grep -axE '[A-Za-z0-9+/]{43}=' | grep -cvx -- "$2")" -ge 1 ] &&
+        echo "wg: wg genkey | wg pubkey: a key" >> "$part"
+    tr -d '\r' < "$tmp/logwg" | grep -av "$(printf '\033')\\[K" |
+        grep -a 'has no ListenPorts\|netd: wg0\|reply from 10.77\|IN A *10.77\|latest handshake\|transfer: \|10.77.0.1: ' |
+        sed 's/^/wg: /' >> "$part"
+    rm -rf "$w" "$w.img"
+fi
+}
+
 sec_record() {
 # recording (mynos-o7p): the virtio sound card's microphone, a tone of a
 # PulseAudio server's own (the test container has it; not on a host
@@ -2528,7 +2607,7 @@ for lane in ${LANES:-$lanes_all}; do
         case $lane in
             a) timed sec_first; timed sec_effects; timed sec_storage; timed sec_fat; timed sec_domains; timed sec_threads; timed sec_fpu; timed sec_smp ;;
             b) timed sec_mlib; timed sec_files; timed sec_libs; timed sec_ariadne; timed sec_stress; timed sec_spawn; timed sec_console; timed sec_ipc ;;
-            c) timed sec_nocom2; timed sec_reboots; timed sec_jobs; timed sec_script; timed sec_virtio; timed sec_emu; timed sec_viewer; timed sec_vnc ;;
+            c) timed sec_nocom2; timed sec_reboots; timed sec_jobs; timed sec_script; timed sec_virtio; timed sec_emu; timed sec_viewer; timed sec_vnc; timed sec_wg ;;
             d) timed sec_gui ;;
             i) timed sec_gui2; timed sec_saver; timed sec_files_window ;;
             e) timed sec_net; timed sec_seventh_a ;;
@@ -2718,6 +2797,7 @@ if [ -f system/ramdisk.dsk ]; then
     expect "stdio: poll on stdin, at once: 1"          # ... a pipe's file: ready
     expect "stdio: read [piped-line]"                  # ... and redirected
     expect "stdio: isatty(1) 1"                        # a terminal...
+    expect "stdio: the console's answers [^[[5;7R] [^[[?1;2c]"  # ESC [ 6n, ESC [ c answered; ESC ( B not printed
     expect "stdio: isatty(1) 0"                        # ... or a file
     expect "stdio: read [into-a-file]"                 # all of stdout in the file
     expect "sh: wifi: no Wi-Fi on this machine"         # no wifid on a PC, nor on virt
@@ -3025,6 +3105,23 @@ PY
     expect "gui: displayd describes display/1 as display.ml does"
     expect "viewer: done 0 failed"                     # display/1's viewers, screenshot
     expect "ipctest: done 0 failed"                    # typed IPC between machines (ipcd)
+    # WireGuard (sec_wg): netd's wg0 and tools/wg-peer.py
+    expect "wg: wg pubkey: Python's public key"         # X25519 in nettools
+    expect "wg: wg genkey | wg pubkey: a key"
+    expect "wg: wg: line 4: [Interface] has no ListenPorts"   # a bad configuration, its line
+    expect "wg: netd: wg0 up, 10.77.0.2/24"
+    expect "wg: wg-peer: cookie reply sent"            # a responder under load
+    expect "wg: wg-peer: initiation with the cookie (mac2 ok)"
+    expect "wg: wg-peer: handshake 1: MyNOS initiated, responded"
+    expect "wg: reply from 10.77.0.1: time"            # MyNOS's ping, through wg0
+    expect "wg: wg-peer: DNS question from 10.77.0.2 answered"   # UDP through wg0
+    expect "wg: wg-peer: echo reply 1 from 10.77.0.2"  # the peer's ping, MyNOS's keys
+    expect "wg: wg-peer: handshake 2: we initiated, MyNOS responded"
+    expect "wg: wg-peer: echo reply 2 from 10.77.0.2"  # the new keys, MyNOS the responder
+    expect "wg:   latest handshake: "                  # wg show
+    expect "wg: 10.77.0.1: timeout"                    # wg down: no tunnel
+    reject "wg: wg-peer: data: refused"
+    reject "wg: wg-peer: initiation: bad"
     expect "ipcpair: ok fixed addresses (/disk/address)" # netd without DHCP
     expect "ipcpair: ok heard"                         # ipcd's announcement heard
     expect "ipcpair: ok refused until trusted"         # before the other trusts this one

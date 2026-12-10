@@ -1,0 +1,21 @@
+# The other end of WireGuard's tests (mynos-o6qh): Linux's wg and
+# wireguard-go (WireGuard's own implementation in user space: a rootless
+# container cannot load the kernel's module), iproute2, ping, Python for
+# a web server on the tunnel's address. Run with --device /dev/net/tun
+# --cap-add NET_ADMIN and WG_I_PREFER_BUGGY_USERSPACE_TO_POLISHED_KMOD=1
+# (wireguard-go refuses to start where the kernel has WireGuard).
+#
+# wg is also installed as /usr/local/bin/wgt: on an Ubuntu host the
+# AppArmor profile of /usr/bin/wg (/etc/apparmor.d/wg) applies inside the
+# container too, and lets it open neither wireguard-go's socket nor a key
+# file outside /etc/wireguard.
+#
+# Build:  tools/containers/build-image.sh wg
+
+FROM docker.io/library/debian:trixie-slim
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      wireguard-go wireguard-tools iproute2 iputils-ping python3 curl \
+ && rm -rf /var/lib/apt/lists/* \
+ && cp /usr/bin/wg /usr/local/bin/wgt
+ENV WG_I_PREFER_BUGGY_USERSPACE_TO_POLISHED_KMOD=1

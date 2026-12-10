@@ -1266,7 +1266,7 @@ in the system while the thread lives.
 ## 24.25 misc(2)
 
 **NAME** — `mynos_sleep`, `mynos_setTimer`, `mynos_log`, `mynos_klog`,
-`mynos_faults`, `mynos_procstat`, `mynos_consoleMode`,
+`mynos_answers`, `mynos_faults`, `mynos_procstat`, `mynos_consoleMode`,
 `mynos_consoleModeSig`, `mynos_consoleForeground`: time, the log,
 statistics, the console.
 
@@ -1277,6 +1277,7 @@ int  mynos_sleep(unsigned long usec);
 int  mynos_setTimer(unsigned long usec);          /* old name of mynos_sleep */
 void mynos_log(const char * fmt, ...);
 int  mynos_klog(unsigned int from, char * buf, unsigned int max);
+int  mynos_answers(char * buf, unsigned int max);
 int  mynos_faults(int pid, unsigned int out[2]);
 int  mynos_procstat(int pid, unsigned int out[6]);
 int  mynos_consoleMode(int canon, int echo, int vmin, int vtime);
@@ -1286,7 +1287,9 @@ int  mynos_consoleForeground(int pid);
 
 **DESCRIPTION** — `sleep` blocks the calling thread at least `usec`
 microseconds, in 1 ms ticks. `log` writes a line to the kernel log,
-`klog` reads it back (35). `faults` (36) and `procstat` (38) are
+`klog` reads it back (35). `answers` (44) takes what the kernel's
+terminal answered a program's questions (`ESC [ 6n`, `ESC [ c`):
+`consoled` gives them to the program as input. `faults` (36) and `procstat` (38) are
 Mynos(3)'s `faults` and `process_stats`; the pager's calls (37) are in
 B.14. `consoleMode` sets the console's input mode (as `tcsetattr`;
 `Sig`: Ctrl-C's meaning too); `consoleForeground` names the program

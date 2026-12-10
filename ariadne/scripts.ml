@@ -122,9 +122,14 @@ let service = lazy (
          | None -> failwith "no such page"
          | exception Failure _ -> failwith "no such page")
       | Call (_, []) -> failwith "no page" } in
-  (* jsd's calls come as a session (one channel, kept: mynos-85zk.4) *)
-  ignore (Thread.create (fun () -> Loader.name_thread "dom/1 listen";
-      S.serve_sessions ~spawn:(Loader.spawn "dom/1 session") name handler) ());
+  (* jsd's calls come as a session (one channel, kept: mynos-85zk.4), its
+     thread in a domain of their own: in the main domain, a call that came
+     waited for OCaml's runtime lock while the window's, the fetches' and
+     the parser's threads had it (YouTube's watch page on a Pi's processor:
+     121 000 calls, 3.9 s; a call is 5 us of work there; mynos-skr1). The
+     trees are dom_lock's, as before *)
+  ignore (Domain.spawn (fun () -> Loader.name_thread "dom/1 listen";
+      S.serve_sessions ~spawn:(Loader.spawn "dom/1 session") name handler));
   (* registered by the thread: a moment to be there *)
   Thread.delay 0.05;
   name)
