@@ -32,6 +32,7 @@
 unsigned int pci_read32(int bus, int dev, int fn, int reg);   /* libmynos */
 
 static const char * dir = "/disk/hwinfo";
+static char machine_dir[256];
 
 static FILE * out(const char * name)
 {
@@ -232,6 +233,8 @@ int main(int argc, char ** argv)
     sleep(1);
   }
   if (stat(dir, &st) != 0 || !S_ISDIR(st.st_mode)) return 0;     /* not asked */
+  if (argc == 1 && mynos_hwinfoDir(machine_dir, sizeof machine_dir) == 0)
+    dir = machine_dir;                          /* this machine's own folder in it */
   printf("hwinfo: writing %s\n", dir);
   cpu();
   pci();

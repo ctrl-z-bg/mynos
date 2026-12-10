@@ -295,6 +295,54 @@ static void keep(struct lay * l) {
   l->ok = 1; l->id = m_id; l->btn = m_btn; l->nbtn = m_nbtn; l->x = m_x; l->xs = m_xs;
   l->y = m_y; l->ys = m_ys; l->w = m_w; l->ws = m_ws; l->tip = m_tip; l->tips = m_tips;
 }
+/* a precision touchpad's report (the digitizer's): each finger's tip,
+   contact id, X and Y (Microsoft's precision touchpads: up to 5 fingers
+   in one report, each in a collection of its own), mynos-gx3x.7 */
+#define MAXF 8
+static int nf, f_tip[MAXF], f_cid[MAXF], f_cids[MAXF], f_x[MAXF], f_y[MAXF], f_xs, f_ys;
+
+static void fingers(const unsigned char * p, int len, int rid)
+{
+  int page = 0, size = 0, count = 0, id = 0, off = 0, i, umin = 0, umax = -1, nu = 0;
+  int usages[16];
+  unsigned int v;
+  nf = 0;
+  while (len > 0) {
+    int b = p[0], sz = (b & 3) == 3 ? 4 : b & 3, type = (b >> 2) & 3, tag = b >> 4;
+    if (b == 0xFE) { int n = len > 1 ? p[1] + 3 : len; p += n; len -= n; continue; }
+    if (1 + sz > len) break;
+    for (v = 0, i = 0; i < sz; i++) v |= (unsigned int)p[1 + i] << (8 * i);
+    if (type == 1) {
+      if (tag == 0) page = (int)v;
+      else if (tag == 7) size = (int)v;
+      else if (tag == 9) count = (int)v;
+      else if (tag == 8) { id = (int)v; off = 8; }
+    } else if (type == 2) {
+      if (tag == 0 && nu < 16) usages[nu++] = (int)(sz == 4 ? v & 0xFFFF : v);
+      else if (tag == 1) umin = (int)v;
+      else if (tag == 2) umax = (int)v;
+    } else if (type == 0) {
+      if (tag == 8) {                           /* an input */
+        for (i = 0; i < count; i++) {
+          int u = i < nu ? usages[i] : nu ? usages[nu - 1] : umin + i, at = off + i * size;
+          if ((v & 1) || id != rid) continue;
+          if (page == 0x0D && u == 0x42 && nf < MAXF) { f_tip[nf] = at; f_cid[nf] = -1; f_x[nf] = f_y[nf] = -1; nf++; }
+          else if (nf && page == 0x0D && u == 0x51) { f_cid[nf - 1] = at; f_cids[nf - 1] = size; }
+          else if (nf && page == 1 && u == 0x30) { f_x[nf - 1] = at; f_xs = size; }
+          else if (nf && page == 1 && u == 0x31) { f_y[nf - 1] = at; f_ys = size; }
+        }
+        off += count * size;
+      }
+      nu = 0; umin = 0; umax = -1;
+    }
+    (void)umax;
+    p += 1 + sz;
+    len -= 1 + sz;
+  }
+  for (i = 0; i < nf && f_x[i] >= 0 && f_y[i] >= 0; i++) ;
+  if (i < nf) nf = i;                           /* (only whole fingers) */
+}
+
 /* the Input Mode feature (digitizers, usage 0x52; Microsoft's precision
    touchpads: 0 a mouse, 3 a touchpad): its report id, its byte; -1 none */
 static int mode_id = -1, mode_off;
@@ -396,6 +444,8 @@ static void send_pointer(int dx, int dy, int b, int wh)
 }
 
 static int last_x = -1, last_y = -1, shown;
+static int t_n, t_cid[MAXF], t_x[MAXF], t_y[MAXF];    /* the fingers down, last report */
+static int acc_x, acc_y, last_b;                       /* (what a move's /4 left) */
 static unsigned char prev[64];
 static int prev_len;
 static unsigned int per_id[256];
@@ -427,6 +477,37 @@ static void handle(const unsigned char * r, int len)
     y = bits(r, len, m_y, m_ys, 1);
     if (m_ws) wh = bits(r, len, m_w, m_ws, 1);
     send_pointer(x, y, b, wh);
+    return;
+  }
+  /* a precision touchpad: its fingers, each known by its contact id; the
+     pointer moves as the finger that moves most (another may only hold
+     the click down), never from one finger's place to another's (that
+     jumped: a drag that clicks with one finger and moves another sent the
+     pointer to the top, mynos-gx3x.7); the moves' remainders kept, so
+     that a slow one moves too */
+  if (nf > 0) {
+    int n = 0, i, j, cid[MAXF], fx[MAXF], fy[MAXF], best = -1, bx = 0, by = 0;
+    for (i = 0; i < nf; i++) {
+      if (!bits(r, len, f_tip[i], 1, 0)) continue;
+      cid[n] = f_cid[i] >= 0 ? bits(r, len, f_cid[i], f_cids[i], 0) : i;
+      fx[n] = bits(r, len, f_x[i], f_xs, 0);
+      fy[n] = bits(r, len, f_y[i], f_ys, 0);
+      n++;
+    }
+    for (i = 0; i < n; i++)
+      for (j = 0; j < t_n; j++)
+        if (t_cid[j] == cid[i]) {
+          int dx = fx[i] - t_x[j], dy = fy[i] - t_y[j], m = (dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy);
+          if (m > best) { best = m; bx = dx; by = dy; }
+        }
+    for (i = 0; i < n; i++) { t_cid[i] = cid[i]; t_x[i] = fx[i]; t_y[i] = fy[i]; }
+    t_n = n;
+    if (!n) acc_x = acc_y = 0;
+    acc_x += bx; acc_y += by;
+    x = acc_x / 4; y = acc_y / 4;
+    acc_x -= x * 4; acc_y -= y * 4;
+    if (x || y || b != last_b) send_pointer(x, y, b, 0);
+    last_b = b;
     return;
   }
   /* a digitizer: one finger's moves, from where it was */
@@ -471,6 +552,8 @@ static int hid_init(void)
     keep(&digi);
     say("a digitizer: report %d, X at %d (%d bits), Y at %d, the tip at %d, %d buttons",
         m_id, m_x, m_xs, m_y, m_tip, m_nbtn);
+    fingers(rdesc, rd_len, digi.id);
+    say("its fingers: %d, each its tip, contact id, X and Y", nf);
   }
   if (!mouse.ok && !digi.ok) { say("neither a mouse nor a digitizer in its report descriptor"); return -1; }
   /* a precision touchpad: asked to be a mouse (SET_REPORT, the feature
@@ -503,7 +586,11 @@ int main(void)
     sleep(1);
   }
   if (read_conf() < 0) return 0;                    /* not this machine's */
-  if (stat("/disk/hwinfo", &st) == 0 && S_ISDIR(st.st_mode)) trace = fopen("/disk/hwinfo/i2chid.txt", "w");
+  {                                              /* (this machine's folder: the N510 wrote over the Y11's) */
+    char d[200], f[240];
+    if (mynos_hwinfoDir(d, sizeof d) == 0) { snprintf(f, sizeof f, "%s/i2chid.txt", d); trace = fopen(f, "w"); }
+    (void)st;
+  }
   say("touchpad: I2C %02x:%02x.%x, address %02x, HID at %04x, pin %s %d",
       pbus, pdev, pfn, address, hidreg, gpio_field, pad);
   if (gpio_init() < 0 || i2c_init() < 0 || hid_init() < 0) {

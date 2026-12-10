@@ -7,6 +7,13 @@
 # card (tools/make-sd-raspi.sh): written whole with dd, nothing else.
 # Build MyNOS for x86-64 first (tools/build-x86_64.sh).
 #
+# An old PC with a BIOS boots it too (mynos-gx3x.11: an Atom N270, a
+# processor of 32 bits): GRUB for a BIOS in the MBR and the gap before the
+# partition, and MyNOS for the i386 beside the x86-64's (boot/mynos/i386,
+# if it is built: tools/build-all.sh); a processor without long mode
+# starts the i386's, in VGA's text, another the x86-64's in a VBE mode.
+# I386=0 leaves the i386's out.
+#
 # Usage: tools/make-usb-pc.sh [OUT [SIZE_MB]]   (tmp/mynos-pc.img, 512)
 #   dd if=tmp/mynos-pc.img of=/dev/sdX bs=4M conv=fsync   (the whole stick)
 # Tried in QEMU with UEFI (OVMF), the image as a USB stick:
@@ -29,6 +36,14 @@ for f in $kernel $t/system/ocamlrun $t/services/registry/registry \
     [ -f "$f" ] || { echo "make-usb-pc.sh: no $f: build first (tools/build-x86_64.sh)" >&2; exit 1; }
 done
 version=$(cat $t/VERSION 2>/dev/null || tools/version.sh)
+# the i386's, if built (and wanted)
+i386=
+if [ "${I386:-1}" != 0 ] && [ -f mynos-core/kernel/kernel.elf ] && [ -f system/ramdisk.dsk ] &&
+   [ -f "$(tools/ocamlrun-path.sh)" ] && [ -f services/registry/registry ]; then
+    i386=yes
+    ocamlrun32=$(tools/ocamlrun-path.sh)
+    ocamlrun32=${ocamlrun32#"$root"/}      # (the container sees the repository only)
+fi
 w=tmp/usb-pc
 rm -rf "$w"; mkdir -p "$w" "$(dirname "$out")"
 # GRUB's own configuration, built into BOOTX64.EFI: the partition with
@@ -46,9 +61,15 @@ cat > "$w/grub.cfg" <<CFG
 set timeout=3
 set default=0
 insmod all_video
-# the firmware's own mode (the panel's, 32 bits), not one GRUB would pick
-# (QEMU's standard VGA: 24 bits, which the console does not draw)
+# UEFI: the firmware's own mode (the panel's, 32 bits), not one GRUB would
+# pick (QEMU's standard VGA: 24 bits, which the console does not draw).
+# A BIOS: a VBE mode of 32 bits for the x86-64's console and windows; a
+# processor without long mode (cpuid -l) starts the i386's
 set gfxpayload=keep
+if [ "\$grub_platform" = pc ]; then
+    set gfxpayload=1024x768x32,800x600x32,auto
+    if ! cpuid -l; then set default=2; fi
+fi
 menuentry "MyNOS $version (x86-64)" {
     multiboot2 /boot/mynos/kernel.elf
     module2 /boot/mynos/ocamlrun ocamlrun
@@ -66,20 +87,50 @@ menuentry "MyNOS $version (x86-64), its messages on the screen" {
     boot
 }
 CFG
+if [ -n "$i386" ]; then
+    cat >> "$w/grub.cfg" <<CFG
+menuentry "MyNOS $version (i386: a PC of 32 bits, with a BIOS)" {
+    set gfxpayload=text
+    multiboot /boot/mynos/i386/kernel.elf
+    module /boot/mynos/i386/ocamlrun ocamlrun
+    module /boot/mynos/i386/registry registry
+    module /boot/mynos/i386/memrofsd memrofsd
+    module /boot/mynos/i386/ramdisk.dsk ramdisk.dsk
+    boot
+}
+CFG
+fi
 tools/in-container.sh dev-x86_64 sh -euc "
   grub-mkstandalone -O x86_64-efi -o $w/BOOTX64.EFI \
     --modules='part_msdos part_gpt fat multiboot2 normal search search_fs_file configfile efi_gop efi_uga all_video' \
     --locales= --fonts= 'boot/grub/grub.cfg=$w/embedded.cfg'
+  # a BIOS's GRUB: its core (the modules it needs in it, the same
+  # embedded configuration) for the gap before the partition
+  grub-mkimage -O i386-pc -o $w/core.img -c $w/embedded.cfg -p '(hd0,msdos1)/boot/grub' \
+    biosdisk part_msdos fat multiboot multiboot2 normal search search_fs_file configfile \
+    cpuid test all_video
   rm -f $out
   truncate -s ${size}M $out
-  # the MBR: one partition, FAT32 (0x0C, active), from 1 MB to the end
-  python3 - $out $size <<'PY'
+  # the MBR: GRUB's boot.img (it loads the core from sector 1: what
+  # grub-bios-setup does), one partition, FAT32 (0x0C, active), from 1 MB
+  # to the end; the core in sectors 1 to 2047
+  python3 - $out $size $w/core.img /usr/lib/grub/i386-pc/boot.img <<'PY'
 import struct, sys
-path, size = sys.argv[1], int(sys.argv[2])
+path, size, core, boot = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4]
 start, count = 2048, size * 2048 - 2048
+c = open(core, 'rb').read()
+if len(c) > 2047 * 512: sys.exit('make-usb-pc.sh: GRUB core.img too big for the gap: %d' % len(c))
+b = bytearray(open(boot, 'rb').read()[:440])
+b[0x5C:0x64] = struct.pack('<Q', 1)      # the core's first sector
+b[0x64] = 0xFF                           # the drive: the BIOS's (DL)
+b[0x66:0x68] = b'\x90\x90'               # a hard disk's (a stick's): no floppy check
+first = struct.unpack('<QHH', c[0x1F4:0x200])
+if first[0] != 2: sys.exit('make-usb-pc.sh: core.img blocklist starts at %d, not 2' % first[0])
 entry = struct.pack('<B3sB3sII', 0x80, b'\xfe\xff\xff', 0x0C, b'\xfe\xff\xff', start, count)
 with open(path, 'r+b') as f:
+    f.write(bytes(b))
     f.seek(446); f.write(entry + bytes(48) + b'\x55\xaa')
+    f.seek(512); f.write(c)
 PY
   img=$out@@1M
   mformat -i \$img -F -T $(( size * 2048 - 2048 )) -v MYNOS ::
@@ -89,7 +140,14 @@ PY
   mcopy -i \$img $kernel ::/boot/mynos/kernel.elf
   mcopy -i \$img $t/system/ocamlrun $t/services/registry/registry \
     $t/services/fs/memrofs/memrofsd $t/system/ramdisk.dsk ::/boot/mynos/
-  printf 'MyNOS %s for a PC (x86-64, UEFI). This partition is /disk too.\r\n' '$version' > $w/README.TXT
+  if [ -n '$i386' ]; then
+    mmd -i \$img ::/boot/mynos/i386
+    mcopy -i \$img mynos-core/kernel/kernel.elf ::/boot/mynos/i386/kernel.elf
+    mcopy -i \$img ${ocamlrun32:-none} ::/boot/mynos/i386/ocamlrun
+    mcopy -i \$img services/registry/registry services/fs/memrofs/memrofsd \
+      system/ramdisk.dsk ::/boot/mynos/i386/
+  fi
+  printf 'MyNOS %s for a PC (x86-64, UEFI or a BIOS; i386 for a BIOS PC of 32 bits). This partition is /disk too.\r\n' '$version' > $w/README.TXT
   mcopy -i \$img $w/README.TXT ::/README.TXT
 "
 rm -rf "$w"

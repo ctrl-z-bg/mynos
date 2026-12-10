@@ -92,3 +92,6 @@ driver ahcid
 # a USB Ethernet adapter (CDC ECM: ucdcd, through usbd), netd's card when
 # there is no other (mynos-gx3x.3)
 start ucdcd
+# an old PC's USB 2 (EHCI: ehcid, the service usb when usbd found no xHCI):
+# its USB stick, umsd's, /disk (an Atom netbook's, mynos-gx3x.11); last
+driver ehcid
