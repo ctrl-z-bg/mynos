@@ -48,6 +48,19 @@
 # poke: 200:g_left:2
 # input: 60:SPACE 66:
 # expect log: collapsed
+# scenario: stone
+# A stone falls on Theseus in the escape (poked over him: the Minotaur's
+# room's middle): knocked out, not killed; he comes to and walks on.
+# frames: 700
+# poke: 30:g_start_escape:1
+# poke: 120:g_st_x:50
+# poke: 120:g_st_y:50
+# poke: 120:g_st_z:8
+# poke: 120:g_st_on:1
+# input: 60:SPACE 66: 400:LEFT 640:
+# expect log: knocked out
+# expect log: comes to
+# expect log: room 34 at 96 50
 # scenario: thread
 # Room 0 first entered by its south door (g_came 4: came[0]), the escape
 # begun there: the thread to that door, her ball in the middle (Theseus
@@ -151,13 +164,18 @@ const COLUMN = 5                            # a column's foot, its capital
 const CAPITAL = 6
 const SHAFT = 11                            # a column's upper part (wider: Minoan)
 const GRASS = 12                            # outside: the courtyard's
-const THREAD_TURN = 13                      # the thread turning (from north to west)
+const TURN_NW = 13                          # the thread turning in a cell's middle, from north to west
 const MAZE = 14                             # the labyrinth of the coins, carved in a wall
 const HORNS = 15                            # the horns of consecration
 const OUTSIDE = 64                          # the courtyard before the palace: a room of its own
 const THREAD_X = 8                          # Ariadne's thread on a slab, along x, along y
 const THREAD_Y = 9
-const BALL = 10                             # her ball of thread, the room's middle
+const TURN_NE = 10                          # (north to east, south to west, south to east)
+const TURN_SW = 16
+const TURN_SE = 17
+# the thread's piece in a room's middle, between the doors a and b (1 west,
+# 2 east, 3 north, 4 south): MIDDLE[4 (a - 1) + b - 1]; one door, straight on
+const MIDDLE: rom u8[] = [8, 8, 13, 16, 8, 8, 10, 17, 13, 10, 9, 9, 16, 17, 9, 9] bank 4
 const SECONDS = 150                         # the escape's: the palace falls then
 
 var start_room: u8 = OUTSIDE                # the first room (a scenario's poke)
@@ -186,8 +204,31 @@ var st_z: u8[2]
 # six, the next every 3 units he walks, his feet keeping to the ground);
 # each names his top half, one each way, composed over them as they are
 # placed (objects.txt: top theseus 23)
-actor Hero iso walker picture legs turns steps 7 stride 3 foot 14 height 30 x 50 y 50 jump 10 speed 2:
-    hurt_t: u8
+# Struck by a stone he is knocked out for KO of the escape's seconds: he
+# stands dazed, stars over his head, the clock running on. (No RAM to
+# spare: ko the second it began, 0 none; the stars' picture in hint_t,
+# the hint's, not shown in the escape)
+const KO = 3
+actor Hero iso walker picture legs turns steps 7 stride 3 foot 14 height 30 x 50 y 50 jump 10 speed 2 bank 4:
+    ko: u8
+    update:
+        if ko == 0:
+            act_()
+            return
+        if ko - left >= KO:
+            ko = 0
+            palace.hide(4)
+            log "comes to"
+            return
+        let w: u8 = (ticks >> 3) & 1
+        if w != hint_t:
+            hint_t = w
+            palace.place(4, stars + w, wx, wy, wz + 44)
+
+    # knocked out: still, the stars shown
+    proc knock():
+        ko = left
+        hint_t = 2
 
 # a room entered (by its door side: 1 west, 2 east, 3 north, 4 south; 0
 # again): drawn, its labrys (if not taken), Theseus at (x, y); the first
@@ -258,7 +299,7 @@ proc courtyard() bank 4:
             palace.set(x, 1, 2, CAPITAL)
     if escaping:
         for y in 0 .. 5: palace.set(3, y, 0, THREAD_Y)
-        palace.set(3, 5, 0, THREAD_TURN)
+        palace.set(3, 5, 0, TURN_NW)
         palace.set(2, 5, 0, THREAD_X)
 
 # room r built from its few bytes, as Filmation's (palace.set; drawn by
@@ -300,8 +341,12 @@ proc thread_laid(r: u8, side: u8) bank 4:
     let d: u8 = came[r]
     if d != 0:
         thread_to(d)
-        if side != 0 and side != d: thread_to(side)
-        if bare(3, 3): palace.set(3, 3, 0, BALL)
+        let e: u8 = d
+        if side != 0 and side != d:
+            thread_to(side)
+            e = side
+        # in the middle: on, or turning from one door to the other
+        if bare(3, 3): palace.set(3, 3, 0, MIDDLE[4 * (d - 1) + e - 1])
         log "thread {}", d
 
 # the thread from the room's middle to door d (1 west, 2 east, 3 north,
@@ -523,25 +568,27 @@ proc quake() bank 4:
             let cx: u8 = 1 + rand(5)
             let cy: u8 = 1 + rand(5)
             let f: u8 = palace.cell(cx, cy, 0)
-            if (f == SLAB or f == THREAD_X or f == THREAD_Y or f == BALL) and palace.cell(cx, cy, 1) == 0:
+            if (f == SLAB or f == THREAD_X or f == THREAD_Y or f == TURN_NE or f == TURN_NW or f == TURN_SW or f == TURN_SE) and palace.cell(cx, cy, 1) == 0:
                 st_on[k] = 1
                 st_x[k] = cx * 16 + 2
                 st_y[k] = cy * 16 + 2
                 st_z[k] = 40
 
-# a stone down: rubble in its cell, the room shaken (drawn again); Theseus
-# under it, crushed (a life)
+# a stone down: rubble in its cell, the room shaken (drawn again); on
+# Theseus, it breaks on him and knocks him out (no rubble: he stands there)
 proc land(k: u8) bank 4:
     st_on[k] = 0
     let cx: u8 = st_x[k] >> 4
     let cy: u8 = st_y[k] >> 4
     palace.hide(6 + k)
-    palace.set(cx, cy, 0, RUBBLE)
     sound rumble priority 1
     if hero.wz < 12 and hero.wx + W > cx * 16 and hero.wx < cx * 16 + 16 and hero.wy + W > cy * 16 and hero.wy < cy * 16 + 16:
-        log "crushed"
-        fallen()
+        log "knocked out"
+        sound uh priority 3
+        border white
+        hero.knock()
         return
+    palace.set(cx, cy, 0, RUBBLE)
     # (a room drawn starts afresh: Theseus placed again)
     palace.draw(255)
     hero.shown = false
