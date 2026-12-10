@@ -11,6 +11,7 @@
 #include <sys/wait.h>
 #include <sys/utsname.h>
 #include <sys/auxv.h>
+#include <signal.h>
 
 static int failures = 0;
 
@@ -612,6 +613,42 @@ static void freed_channel_checks(void) {
         i == FC_ROUNDS && broken == FC_ROUNDS && st == 0);
 }
 
+#if defined(__i386__) || defined(__x86_64__)
+/* A SIMD floating-point exception (vector 19): a program that unmasks
+   one in MXCSR and divides by zero ends, as on x86-64. Until mynos-sz9z
+   vector 19 led to int_null, an iret: the processor ran the faulting
+   instruction again, for ever: the program never ended. In assembly
+   only: the C code is not compiled for SSE. */
+static void simd_exception_checks(void) {
+  unsigned a = 1, b, c, d;
+  int st = 0, i;
+  pid_t pid;
+  __asm__ volatile("cpuid" : "+a"(a), "=b"(b), "=c"(c), "=d"(d));
+  if (!((d >> 25) & 1)) {
+    printf("abi: no SSE here, the SIMD exception not checked\n");
+    return;
+  }
+  pid = fork();
+  if (pid == 0) {
+    unsigned mxcsr = 0x1F80 & ~(1u << 9);   /* divide by zero unmasked */
+    float x = 1.0f, z = 0.0f;
+    __asm__ volatile("ldmxcsr %0" : : "m"(mxcsr));
+    __asm__ volatile("movss %0, %%xmm0\n\tdivss %1, %%xmm0" : : "m"(x), "m"(z));
+    _exit(0);
+  }
+  for (i = 0; i < 40 && waitpid(pid, &st, WNOHANG) == 0; i++)
+    mynos_sleep(50000);
+  if (i == 40) { kill(pid, SIGKILL); waitpid(pid, &st, 0); }
+  /* QEMU's emulation (TCG, the suite's) raises no SIMD exception: the
+     division only sets MXCSR's flag, and the child exits. The check is
+     real with a real processor (KVM=1, or a PC) */
+  if (i < 40 && WIFEXITED(st) && WEXITSTATUS(st) == 0)
+    printf("abi: this processor raised no SIMD exception (QEMU's emulation?)\n");
+  check("a SIMD exception (divide by zero unmasked) ends the program",
+        i < 40 && (WIFSIGNALED(st) || (WIFEXITED(st) && WEXITSTATUS(st) == 0)));
+}
+#endif
+
 int main(int argc, char ** argv) {
   long r;
   int sem;
@@ -885,6 +922,7 @@ int main(int argc, char ** argv) {
   pager_checks();
 #if defined(__i386__) || defined(__x86_64__)
   direction_flag_checks();             /* x86's direction flag */
+  simd_exception_checks();             /* x86's SIMD exception, vector 19 */
 #endif
   thread_id_checks();
   thread_time_checks();

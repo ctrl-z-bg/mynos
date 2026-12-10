@@ -4497,3 +4497,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   command line now waits for up to 240 s, not 90: on the emulated i386
   Ariadne's checks and mediatool's took more, and the boot ended before
   ringtest's and the sound's checks (they failed on main too).
+- **2026-12-10** — i386's IDT: vector 11 (segment not present) gets its
+  handler, which it never had (a #NP became a double fault), and vector
+  19 (SIMD floating-point exception, enabled by `fpu_init`) one of its
+  own instead of `int_null`'s `iret`, which ran the faulting instruction
+  again: under KVM a program dividing by zero with the exception
+  unmasked stopped the system. tests/abi checks it (real under KVM;
+  QEMU's emulation raises no SIMD exception) (mynos-sz9z).

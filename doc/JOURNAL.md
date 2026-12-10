@@ -4947,3 +4947,44 @@ processors' loads, in cycles, no longer the idle process's ticks.
 **Lesson.** A bytecode package cannot ask whether a primitive exists. A
 new primitive therefore goes in a module of its own, and every package
 that links that module needs `MIN_MYNOS`.
+## 2026-12-10 — Two exceptions with nowhere to go
+
+**Symptom.** None seen in use. Writing the kernel tutorial's step on
+interrupts (branch `tutorial`, mynos-eq6p), `init_idt` read: vectors 0
+to 10 and 12 to 16 are set, 11 is not, though `_int11` exists; vectors
+17 to 255 go to `int_null`, an `iret` (mynos-sz9z).
+
+**Diagnosis.** Two cases, each made to happen:
+- **11, segment not present.** In gdb, a data descriptor marked not
+  present written into the GDT and loaded into FS: the processor found
+  vector 11's gate empty, which is itself a fault while delivering one,
+  and the kernel said `int8: Double fault`, with no address. After the
+  fix: `int11: Segment not present in the kernel at` the instruction.
+  No program can make one (MyNOS's descriptors are all present, and a
+  zeroed one is a general protection fault): only a kernel bug can.
+- **19, SIMD floating-point exception.** `fpu_init` turns on
+  CR4.OSXMMEXCPT where the processor has SSE, so a program that unmasks
+  an exception in MXCSR and divides by zero gets vector 19. Its gate was
+  `int_null`: the `iret` went back to the faulting instruction, which
+  faulted again. tests/abi now does it in a child: under KVM, before the
+  fix, the system went no further (40 s without a line after the check
+  began, the parent never woke to end the child); after, `process N
+  killed: int19: SIMD floating-point exception`, as x86-64 already
+  did. QEMU's emulation (TCG, the suite's) raises no SIMD exception at
+  all: the division only sets MXCSR's flag. The check says so, and is
+  real only under KVM or on a PC.
+
+**Cause.** The IDT of 2002 listed the exceptions of the 386 one by one,
+and skipped 11; 19 came with SSE, years later, and the kernel that
+enabled SSE's exceptions never gave them a handler.
+
+**Fix.** Vector 11 to `_int11`, vector 19 to a new `_int19`; both
+through `exception()`, which ends a program or stops the kernel with
+the address. (Vectors 17, 18 and 20 need CR0.AM, CR4.MCE or
+virtualization, which MyNOS does not turn on. x86-64 installs all 32
+exceptions; AArch64's table has an entry for each of its 16 vectors.)
+
+**Lesson.** Turning on a processor feature that raises exceptions
+(CR4.OSXMMEXCPT) is half the work: the other half is the gate. And a
+table written out by hand ("0, 1, 2... 10, 12") is worth reading against
+its list.
