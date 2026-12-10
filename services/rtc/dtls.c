@@ -26,6 +26,7 @@
 #include "mbedtls/sha256.h"
 #include "mbedtls/error.h"
 #include "dtls.h"
+#include "srtp.h"
 
 /* ---- randomness: one generator, seeded once ---- */
 
@@ -206,7 +207,9 @@ static void export_keys(void * p, mbedtls_ssl_key_export_type type, const unsign
   d->have_master = 1;
 }
 
-static const mbedtls_ssl_srtp_profile profiles[] = { MBEDTLS_TLS_SRTP_AES128_CM_HMAC_SHA1_80, MBEDTLS_TLS_SRTP_UNSET };
+/* (Chrome's order; Meet's media servers take only AES-256-GCM) */
+static const mbedtls_ssl_srtp_profile profiles[] = { MBEDTLS_TLS_SRTP_AEAD_AES_256_GCM, MBEDTLS_TLS_SRTP_AEAD_AES_128_GCM,
+                                                      MBEDTLS_TLS_SRTP_AES128_CM_HMAC_SHA1_80, MBEDTLS_TLS_SRTP_UNSET };
 static const int suites[] = { MBEDTLS_TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256, MBEDTLS_TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
                               MBEDTLS_TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256, 0 };
 
@@ -310,18 +313,29 @@ int dtls_timeout(struct dtls * d)
   return left < 0 ? 0 : (int)left;
 }
 
-/* RFC 5764 4.2: the keying material, client key, server key, client
-   salt, server salt; ours the client's if we are the client */
-int dtls_srtp_keys(struct dtls * d, uint8_t send_key[16], uint8_t send_salt[14], uint8_t recv_key[16], uint8_t recv_salt[14])
+int dtls_srtp_profile(struct dtls * d)
 {
-  unsigned char m[60];
-  const uint8_t * ck = m, * sk = m + 16, * cs = m + 32, * ss = m + 46;
-  if (!d->done || !d->have_master) return -1;
-  if (mbedtls_ssl_tls_prf(d->prf, d->master, 48, "EXTRACTOR-dtls_srtp", d->randoms, 64, m, 60) != 0) return -1;
-  memcpy(send_key, d->server ? sk : ck, 16);
-  memcpy(send_salt, d->server ? ss : cs, 14);
-  memcpy(recv_key, d->server ? ck : sk, 16);
-  memcpy(recv_salt, d->server ? cs : ss, 14);
+  mbedtls_dtls_srtp_info srtp;
+  if (!d->done) return 0;
+  mbedtls_ssl_get_dtls_srtp_negotiation_result(&d->ssl, &srtp);
+  return srtp.MBEDTLS_PRIVATE(chosen_dtls_srtp_profile);
+}
+
+/* RFC 5764 4.2: the keying material, client key, server key, client
+   salt, server salt (the profile's sizes); ours the client's if we are
+   the client */
+int dtls_srtp_keys(struct dtls * d, uint8_t * send_key, uint8_t * send_salt, uint8_t * recv_key, uint8_t * recv_salt)
+{
+  unsigned char m[2 * (SRTP_MAX_KEY + SRTP_MAX_SALT)];
+  int k, s;
+  const uint8_t * ck, * sk, * cs, * ss;
+  if (!d->done || !d->have_master || srtp_sizes(dtls_srtp_profile(d), &k, &s) < 0) return -1;
+  ck = m; sk = m + k; cs = m + 2 * k; ss = m + 2 * k + s;
+  if (mbedtls_ssl_tls_prf(d->prf, d->master, 48, "EXTRACTOR-dtls_srtp", d->randoms, 64, m, (size_t)(2 * (k + s))) != 0) return -1;
+  memcpy(send_key, d->server ? sk : ck, (size_t)k);
+  memcpy(send_salt, d->server ? ss : cs, (size_t)s);
+  memcpy(recv_key, d->server ? ck : sk, (size_t)k);
+  memcpy(recv_salt, d->server ? cs : ss, (size_t)s);
   memset(m, 0, sizeof m);
   return 0;
 }

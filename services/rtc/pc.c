@@ -620,8 +620,10 @@ static void ice_tick(struct pc * p)
 static void dtls_progress(struct pc * p, int r)
 {
   if (r == DTLS_DONE && !p->srtp_ready) {
-    uint8_t sk[16], ss[14], rk[16], rs[14];
-    if (dtls_srtp_keys(p->dtls, sk, ss, rk, rs) < 0 || srtp_init(&p->tx, sk, ss) < 0 || srtp_init(&p->rx, rk, rs) < 0) {
+    uint8_t sk[SRTP_MAX_KEY], ss[SRTP_MAX_SALT], rk[SRTP_MAX_KEY], rs[SRTP_MAX_SALT];
+    int prof = dtls_srtp_profile(p->dtls);
+    if (dtls_srtp_keys(p->dtls, sk, ss, rk, rs) < 0 || srtp_init_profile(&p->tx, prof, sk, ss) < 0
+        || srtp_init_profile(&p->rx, prof, rk, rs) < 0) {
       error(p, "SRTP's keys could not be made");
       set_state(p, p->conn_state, "connectionstate", "failed");
       return;
@@ -685,7 +687,7 @@ int pc_send_audio(struct pc * p, const int16_t * pcm, int samples)
       int n;
       p->npending = 0;
       if (!p->srtp_ready || p->selected < 0) continue;
-      n = opus_encode(p->enc, p->pending, FRAME, pkt + 12, 1500 - 12 - SRTP_TAG);
+      n = opus_encode(p->enc, p->pending, FRAME, pkt + 12, 1500 - 12 - SRTP_MAX_TAG);
       if (n < 0) continue;
       pkt[0] = 0x80; pkt[1] = (uint8_t)(p->remote_pt | (p->marker ? 0x80 : 0));
       pkt[2] = p->seq >> 8; pkt[3] = (uint8_t)p->seq;
