@@ -65,6 +65,14 @@ let ids_since from =
       if now - from > id_log_size || from > now then None
       else Some (List.filter_map (fun i -> Weak.get id_log (i mod id_log_size)) (List.init (now - from) (fun i -> from + i)), now))
 
+(* the tree's changes, told to whoever keeps a copy of it (Dom_api's
+   copies for jsd: doc/decisions/libdom.md): a node whose own state
+   (its kind's data, attributes, links, children) changed. [watched]: how
+   many copies there are; none, nothing is told *)
+let watched = Atomic.make 0
+let on_touch : (node -> unit) ref = ref (fun _ -> ())
+let touch n = if Atomic.get watched > 0 then !on_touch n
+
 let make kind =
   incr next_id;
   { id = !next_id; kind; parent = None; first_child = None; last_child = None;
@@ -90,9 +98,15 @@ let generated_box e which data =
 let rec originating n = if n.id >= 0 then n else match n.parent with Some p -> originating p | None -> n
 let doctype ?(public_id = "") ?(system_id = "") name =
   make (Doctype { name; public_id; system_id })
-let set_content t f = t.content <- Some f; f.host <- Some t
-let set_shadow e r = e.shadow <- Some r; r.host <- Some e; mutated ()
-let set_content_target t f = t.content <- Some f
+let set_content t f = t.content <- Some f; f.host <- Some t; touch t; touch f
+let set_shadow e r = e.shadow <- Some r; r.host <- Some e; mutated (); touch e; touch r
+let set_content_target t f = t.content <- Some f; touch t
+
+(* a copy's node (jsd's: Dom_api), with the id of the node it copies, and
+   its links as that node's *)
+let replica id kind = { id; kind; parent = None; first_child = None; last_child = None;
+                        prev = None; next = None; content = None; cls = None; owner = None; host = None; shadow = None }
+let set_links n ~owner ~host ~content ~shadow = n.owner <- owner; n.host <- host; n.content <- content; n.shadow <- shadow
 
 let html_ns = "http://www.w3.org/1999/xhtml"
 let svg_ns = "http://www.w3.org/2000/svg"
@@ -132,7 +146,7 @@ let node_document n = match n.kind with Document _ -> Some n | _ -> n.owner
 
 (* the DOM Standard's adopt, its last step: [n] and its descendants'
    node document [d] *)
-let set_owner n d = match n.kind with Document _ -> () | _ -> n.owner <- d
+let set_owner n d = match n.kind with Document _ -> () | _ -> if n.owner != d then (n.owner <- d; touch n)
 
 (* the DOM Standard's adopt, its last step: [root] and its descendants'
    node document [d] (tail calls only, as walk below) *)
@@ -200,7 +214,8 @@ let remove n =
      (match p.kind with Fragment -> () | _ -> note_lost p);
      (match n.prev with Some s -> s.next <- n.next | None -> p.first_child <- n.next);
      (match n.next with Some s -> s.prev <- n.prev | None -> p.last_child <- n.prev);
-     mutated ());
+     mutated ();
+     touch p; touch n);
   n.parent <- None; n.prev <- None; n.next <- None
 
 (* told of a node inserted (its subtree with it): the HTML Standard's
@@ -225,6 +240,7 @@ let insert_before parent child reference =
     (match r.prev with Some p -> p.next <- Some child | None -> parent.first_child <- Some child);
     r.prev <- Some child);
   mutated ();
+  touch parent; touch child;
   sheet_touched child;
   (match child.kind with Element _ | Fragment -> note_id child | _ -> ());
   !on_insert child
@@ -244,10 +260,16 @@ let set_attrs n a = match n.kind with
     if (e.name = "link" || e.name = "style") && e.attrs != a then sheets_changed ();
     if v e.attrs "id" <> v a "id" then (Atomic.incr id_changes; note_id n);
     if e.attrs != a then Atomic.incr attr_changes;
-    e.attrs <- a; n.cls <- None
+    e.attrs <- a; n.cls <- None; touch n
+  | _ -> ()
+(* a text's, a comment's, a processing instruction's data replaced *)
+let set_data n s = match n.kind with
+  | Text r -> r.data <- s; touch n
+  | Comment r -> r.data <- s; touch n
+  | Pi r -> r.data <- s; touch n
   | _ -> ()
 let scripted : (int, unit) Hashtbl.t = Hashtbl.create 4
-let set_quirks n q = match n.kind with Document d -> d.quirks <- q | _ -> ()
+let set_quirks n q = match n.kind with Document d -> d.quirks <- q; touch n | _ -> ()
 let content_type n = match n.kind with Document d -> d.ctype | _ -> ""
 (* an HTML document (not an XML one) *)
 let is_html_document n = content_type n = "text/html"

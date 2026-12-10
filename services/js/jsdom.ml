@@ -11,7 +11,53 @@ external agent_main : nativeint -> unit = "jsd_agent_main"
    was made (OCaml's domains have a limit: 128) *)
 let spawn rs = match Domain.spawn (fun () -> agent_main rs) with _ -> true | exception _ -> false
 
+(* ---- the copies of the trees (doc/decisions/libdom.md): the reads a
+   page's scripts make answered here, from a copy of its trees that
+   Ariadne keeps up to date (Dom_api's copy_*) ----
+   A domain's (a page's runtime's) copies, by session (a page's or a
+   frame's realm): the copy, the runtime's generation it was synced at (one
+   more at each run's start and after each call that may change a tree:
+   jsd.c), off for good after a failure (Ariadne then answers all) *)
+type copy = { mutable t : Dom_api.t option; mutable gen : int; mutable off : bool }
+let copies_key = Domain.DLS.new_key (fun () -> (Hashtbl.create 4 : (string, copy) Hashtbl.t))
+let copy_of sid =
+  let h = Domain.DLS.get copies_key in
+  match Hashtbl.find_opt h sid with
+  | Some c -> c
+  | None -> let c = { t = None; gen = -1; off = false } in Hashtbl.replace h sid c; c
+
+(* a call (op :: sid :: its arguments): (0, the answer), (1, []): a sync
+   first, (2, []): Ariadne's to answer *)
+let read gen = function
+  | op :: sid :: args when List.mem op Dom_api.copy_reads ->
+    let c = copy_of sid in
+    (match c.t with
+     | _ when c.off -> (2, [])
+     | Some t when c.gen = gen -> (match Dom_api.copy_read t op args with r -> (0, r) | exception _ -> (2, []))
+     | _ -> (1, []))
+  | _ -> (2, [])
+
+(* a sync's answer ("ok" and its entries, or "mismatch": Ariadne's core is
+   not this one) into the session's copy: whether it is there now *)
+let apply gen sid entries =
+  let c = copy_of sid in
+  match entries with
+  | "ok" :: l ->
+    (try
+       (match c.t with
+        | None -> c.t <- Some (Dom_api.copy_start l)
+        | Some t -> Dom_api.copy_apply t l);
+       c.gen <- gen; true
+     with _ -> c.off <- true; c.t <- None; false)
+  | _ -> c.off <- true; c.t <- None; false
+
+(* a session gone (its context destroyed): its copy dropped *)
+let forget sid = Hashtbl.remove (Domain.DLS.get copies_key) sid
+
 let () =
   ignore (Thread.self ());   (* the threads library: jsd's front thread registers *)
-  ignore (Sys.opaque_identity Dom_api.create);   (* Ariadne's core, linked *)
-  Callback.register "jsd_spawn" spawn
+  Callback.register "jsd_spawn" spawn;
+  Callback.register "jsd_copy_read" read;
+  Callback.register "jsd_copy_apply" apply;
+  Callback.register "jsd_copy_forget" forget;
+  Callback.register "jsd_copy_digest" Core_digest.v

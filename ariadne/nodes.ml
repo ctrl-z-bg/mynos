@@ -814,9 +814,9 @@ and set_data (n : Dom.node) data =
   Dom.mutated ();
   if Dom.in_style n then Dom.sheets_changed ();
   match n.kind with
-  | Text r -> queue_record ~old:r.data "characterData" n; r.data <- data
-  | Comment r -> queue_record ~old:r.data "characterData" n; r.data <- data
-  | Pi r -> queue_record ~old:r.data "characterData" n; r.data <- data
+  | Text r -> queue_record ~old:r.data "characterData" n; Dom.set_data n data
+  | Comment r -> queue_record ~old:r.data "characterData" n; Dom.set_data n data
+  | Pi r -> queue_record ~old:r.data "characterData" n; Dom.set_data n data
   | _ -> ()
 
 (* setAttribute *)
@@ -1069,10 +1069,8 @@ let partially r (n : Dom.node) = inclusive_ancestor n r.sc <> inclusive_ancestor
 
 let clone_part (n : Dom.node) offset count =
   let c = clone ~deep:false n in
-  (match n.kind, c.kind with
-   | (Text { data; _ } | Comment { data } | Pi { data; _ }), (Text t) -> t.data <- sub16 data offset count
-   | (Text { data; _ } | Comment { data } | Pi { data; _ }), (Comment t) -> t.data <- sub16 data offset count
-   | (Text { data; _ } | Comment { data } | Pi { data; _ }), (Pi t) -> t.data <- sub16 data offset count
+  (match n.kind with
+   | Text { data; _ } | Comment { data } | Pi { data; _ } -> Dom.set_data c (sub16 data offset count)
    | _ -> ());
   c
 

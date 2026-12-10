@@ -156,3 +156,4 @@ tests/smp/argchild
 tests/smp/argchild.h
 services/vc/vchiqd
 system/vchiqd
+ariadne/core_digest.ml

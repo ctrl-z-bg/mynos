@@ -84,6 +84,8 @@ struct rtstate {
   JSRuntime * rt;                        /* made by its thread (NULL: not yet, or freed) */
   int dom_ch;                            /* its session with its DOM's service, -1: none */
   long deadline;                         /* ms, while running */
+  int copy_gen;                          /* JSD_OCAML: one more at each run's start and each call that may
+                                            change a tree: a copy synced at another is synced again */
   struct context * running;
   /* what a freed context's functions find in its place (a page keeps a
      removed frame's): this runtime, no page, no number; not its entry in
@@ -218,6 +220,8 @@ static const int dcache_on = 1;
 /* a run's calls to the DOM's service: how many, the time waited for them,
    that of the registry's lookups among it (a slow run logs them) */
 static __thread long dom_calls, dom_lookups;
+static __thread long copy_answered, copy_syncs, copy_entries;   /* a run's, JSD_OCAML */
+static __thread long long copy_sync_us;
 static __thread long long dom_us, lookup_us;
 /* the DOM's services (a browser's each: the contexts of its pages share
    it): the port, looked up once (again if it no longer answers), and a
@@ -1003,6 +1007,175 @@ static JSValue objects_call(JSContext * cx, int argc, JSValueConst * argv, const
 
 static JSValue dom_reply(JSContext * cx, const char * bytes, unsigned int size, mynos_msg_t * msg);
 
+#ifdef JSD_OCAML
+/* ---- the copies of the trees (doc/decisions/libdom.md, mynos-cizl) ----
+   A read that looks at the tree alone (Dom_api.copy_reads) is answered by
+   jsdom.ml from a copy of the session's trees, which Ariadne keeps up to
+   date ("sync": at the first read after a run's start or after a call
+   that may change a tree); anything else, or a node the copy lacks, goes
+   to Ariadne as before. /disk/jsd-copy: "0", no copies; "check", each
+   read answered both ways, a difference logged (the copies' test) */
+static int copy_mode(void)
+{
+  static long next;
+  static int mode = 1;
+  long t = now_ms();
+  if (t >= next) {
+    char b[8] = "";
+    FILE * f = fopen("/disk/jsd-copy", "r");
+    next = t + 2000;
+    if (f) { if (!fgets(b, sizeof b, f)) b[0] = 0; fclose(f); }
+    mode = !f ? 1 : b[0] == '0' ? 0 : !strncmp(b, "check", 5) ? 2 : 1;
+  }
+  return mode;
+}
+static const char * const copy_ops[] = {
+  "parent", "next", "prev", "children", "ends", "root", "ownerDocument", "documentElement",
+  "body", "head", "getAttr", "getAttrNS", "attrNames", "byId", "byTag", "byClass", NULL
+};
+static char copy_digest[64];
+static long copy_mismatches;
+
+/* a sync: Ariadne's answer (its entries) given to the session's copy */
+static void copy_sync(struct context * c, const char * sid, size_t sidn)
+{
+  static const value * apply;
+  wire_writer w;
+  mynos_msg_t * msg = NULL;
+  long long u0 = now_us();
+  long t0 = now_ms();
+  int ok = 0;
+  wire_writer_init(&w);
+  wire_put_cstring(&w, DOM_PROTOCOL);
+  wire_put_int(&w, 0);
+  wire_put_cstring(&w, "sync");
+  wire_put_int(&w, 2);
+  wire_put_string(&w, sid, (unsigned int)sidn);
+  wire_put_cstring(&w, copy_digest);
+  if (!w.error && dom_exchange(c->rs, c->dom_svc, w.buf, w.len, &msg) == 0) {
+    wire_reader r;
+    wire_reader_init(&r, msg->start, msg->size);
+    if (wire_get_int(&r) == 0) {
+      long long count = wire_get_int(&r), k;
+      const char ** ss = count > 0 ? malloc(count * sizeof *ss) : NULL;
+      unsigned int * ns = count > 0 ? malloc(count * sizeof *ns) : NULL;
+      for (k = 0; k < count && ss && ns && !r.error; k++) ss[k] = wire_get_string(&r, &ns[k]);
+      if (count > 0 && (!ss || !ns)) r.error = 1;
+      caml_acquire_runtime_system();
+      {
+        CAMLparam0();
+        CAMLlocal3(list, cell, sv);
+        list = Val_emptylist;
+        /* (built from its end: a cell's tail is the list so far) */
+        for (k = count - 1; k >= 0 && !r.error; k--) {
+          sv = caml_alloc_initialized_string(ns[k], ss[k]);
+          cell = caml_alloc_small(2, 0);
+          Field(cell, 0) = sv;
+          Field(cell, 1) = list;
+          list = cell;
+        }
+        if (!r.error) {
+          if (!apply) apply = caml_named_value("jsd_copy_apply");
+          sv = caml_alloc_initialized_string(sidn, sid);
+          ok = Bool_val(caml_callback3(*apply, Val_int(c->rs->copy_gen), sv, list));
+        }
+        CAMLdrop;
+      }
+      caml_release_runtime_system();
+      free(ss);
+      free(ns);
+      copy_entries += count > 0 ? count - 1 : 0;
+    }
+    mynos_freeMsg(&msg);
+  }
+  wire_writer_free(&w);
+  copy_syncs++;
+  copy_sync_us += now_us() - u0;
+  if (c->rs->deadline > 0) c->rs->deadline += now_ms() - t0;
+  if (!ok) mynos_log("jsd: session %.*s: its copy of the trees off (Ariadne answers all its reads)\n", (int)sidn, sid);
+}
+
+/* a read answered by the session's copy: 1 and [out], or 0 (Ariadne's) */
+static int copy_answer(JSContext * cx, struct context * c, int argc, JSValueConst * argv, JSValue * out)
+{
+  static const value * read;
+  const char * s[16];
+  size_t n[16];
+  int i, k, code = 2, tries;
+  if (argc < 2 || argc > 16 || c->dom_svc < 0) return 0;
+  for (i = 0; i < argc; i++)
+    if (!(s[i] = JS_ToCStringLen(cx, &n[i], argv[i]))) { while (--i >= 0) JS_FreeCString(cx, s[i]); return 0; }
+  for (k = 0; copy_ops[k]; k++) if (strlen(copy_ops[k]) == n[0] && !memcmp(copy_ops[k], s[0], n[0])) break;
+  for (tries = 0; copy_ops[k] && tries < 2; tries++) {
+    caml_acquire_runtime_system();
+    {
+      CAMLparam0();
+      CAMLlocal3(list, cell, r);
+      if (!read) read = caml_named_value("jsd_copy_read");
+      list = Val_emptylist;
+      for (i = argc - 1; i >= 0; i--) {
+        r = caml_alloc_initialized_string(n[i], s[i]);
+        cell = caml_alloc_small(2, 0);
+        Field(cell, 0) = r;
+        Field(cell, 1) = list;
+        list = cell;
+      }
+      r = caml_callback2(*read, Val_int(c->rs->copy_gen), list);
+      code = Int_val(Field(r, 0));
+      if (code == 0) {
+        JSValue a = JS_NewArray(cx);
+        uint32_t j = 0;
+        value l = Field(r, 1);
+        for (; l != Val_emptylist; l = Field(l, 1))
+          JS_SetPropertyUint32(cx, a, j++, JS_NewStringLen(cx, String_val(Field(l, 0)), caml_string_length(Field(l, 0))));
+        *out = a;
+      }
+      CAMLdrop;
+    }
+    caml_release_runtime_system();
+    if (code != 1) break;
+    copy_sync(c, s[1], n[1]);
+  }
+  for (i = 0; i < argc; i++) JS_FreeCString(cx, s[i]);
+  if (code == 0) copy_answered++;
+  return code == 0;
+}
+
+/* the check: the copy's answer against Ariadne's (both arrays of strings) */
+static void copy_compare(JSContext * cx, int argc, JSValueConst * argv, JSValueConst mine, JSValueConst theirs)
+{
+  int64_t a = -1, b = -1, i;
+  int same;
+  if (JS_IsException(theirs)) return;
+  JS_GetLength(cx, mine, &a);
+  JS_GetLength(cx, theirs, &b);
+  same = a == b;
+  for (i = 0; same && i < a; i++) {
+    JSValue x = JS_GetPropertyUint32(cx, mine, (uint32_t)i), y = JS_GetPropertyUint32(cx, theirs, (uint32_t)i);
+    const char * xs = JS_ToCString(cx, x), * ys = JS_ToCString(cx, y);
+    same = xs && ys && !strcmp(xs, ys);
+    if (xs) JS_FreeCString(cx, xs);
+    if (ys) JS_FreeCString(cx, ys);
+    JS_FreeValue(cx, x);
+    JS_FreeValue(cx, y);
+  }
+  if (!same && copy_mismatches++ < 200) {
+    const char * op = JS_ToCString(cx, argv[0]), * a1 = argc > 2 ? JS_ToCString(cx, argv[2]) : NULL, * a2 = argc > 3 ? JS_ToCString(cx, argv[3]) : NULL;
+    JSValue j1 = JS_JSONStringify(cx, mine, JS_UNDEFINED, JS_UNDEFINED), j2 = JS_JSONStringify(cx, theirs, JS_UNDEFINED, JS_UNDEFINED);
+    const char * m = JS_ToCString(cx, j1), * t = JS_ToCString(cx, j2);
+    mynos_log("jsd: copy differs: %s(%s, %s): copy %.200s, Ariadne %.200s\n", op ? op : "?", a1 ? a1 : "", a2 ? a2 : "",
+              m ? m : "?", t ? t : "?");
+    if (op) JS_FreeCString(cx, op);
+    if (a1) JS_FreeCString(cx, a1);
+    if (a2) JS_FreeCString(cx, a2);
+    if (m) JS_FreeCString(cx, m);
+    if (t) JS_FreeCString(cx, t);
+    JS_FreeValue(cx, j1);
+    JS_FreeValue(cx, j2);
+  }
+}
+#endif
+
 static JSValue dom_call(JSContext * cx, JSValueConst this, int argc, JSValueConst * argv)
 {
   struct context * c = JS_GetContextOpaque(cx);
@@ -1013,6 +1186,14 @@ static JSValue dom_call(JSContext * cx, JSValueConst this, int argc, JSValueCons
   (void)this;
   if (c->dom[0] == 0) return JS_ThrowReferenceError(cx, "no DOM in this context");
   if (argc < 1) return JS_ThrowTypeError(cx, "__dom: no operation");
+#ifdef JSD_OCAML
+  JSValue mine = JS_UNDEFINED;
+  int have_mine = 0, mode = copy_mode();
+  if (mode && copy_answer(cx, c, argc, argv, &mine)) {
+    if (mode == 1) return mine;
+    have_mine = 1;
+  }
+#endif
   wire_writer_init(&w);
   wire_put_cstring(&w, DOM_PROTOCOL);
   wire_put_int(&w, 0);
@@ -1033,6 +1214,9 @@ static JSValue dom_call(JSContext * cx, JSValueConst this, int argc, JSValueCons
     size_t n;
     const char * op = JS_ToCStringLen(cx, &n, argv[0]);
     read = dcache_on && op && is_read(op, n);
+#ifdef JSD_OCAML
+    if (!op || !is_read(op, n)) c->rs->copy_gen++;
+#endif
     if (prof_on && op) { pthread_mutex_lock(&prof_lk); site = prof_site(cx, op, n); pthread_mutex_unlock(&prof_lk); }
     if (op) JS_FreeCString(cx, op);
   }
@@ -1086,6 +1270,14 @@ static JSValue dom_call(JSContext * cx, JSValueConst this, int argc, JSValueCons
     if (wire_get_int(&r) == 0) dcache_add(c->rs, w.buf, w.len, msg->start, msg->size);
   }
   wire_writer_free(&w);
+#ifdef JSD_OCAML
+  if (have_mine) {
+    JSValue theirs = dom_reply(cx, msg->start, msg->size, msg);
+    copy_compare(cx, argc, argv, mine, theirs);
+    JS_FreeValue(cx, mine);
+    return theirs;
+  }
+#endif
   return dom_reply(cx, msg->start, msg->size, msg);
 }
 
@@ -1605,6 +1797,8 @@ static void run_request(int ch, struct context * c, const char * code, unsigned 
   c->out_len = 0;
   c->rs->deadline = now_ms() + RUN_MS;
   c->rs->running = c;
+  c->rs->copy_gen++;
+  copy_answered = copy_syncs = copy_entries = 0; copy_sync_us = 0;
   long long run0 = now_us();
   long gc_runs0;
   long long gc_us0 = gc_us_of(c->rt, &gc_runs0);
@@ -1659,8 +1853,10 @@ static void run_request(int ch, struct context * c, const char * code, unsigned 
     gc_runs -= gc_runs0;
     if (prof_on) prof_run(fname, run, gc_runs, gc_us);
     if (run > 1000000)
-      mynos_log("jsd: a run of %lld ms (%s): %ld DOM calls, %lld ms waiting for them (%ld lookups, %lld ms); %ld reads remembered; %ld collections, %lld ms\n",
-                run / 1000, fname, dom_calls, dom_us / 1000, dom_lookups, lookup_us / 1000, dom_cached, gc_runs, gc_us / 1000);
+      mynos_log("jsd: a run of %lld ms (%s): %ld DOM calls, %lld ms waiting for them (%ld lookups, %lld ms); %ld reads remembered; %ld collections, %lld ms; "
+                "%ld reads answered by the copy, %ld syncs (%ld nodes, %lld ms)\n",
+                run / 1000, fname, dom_calls, dom_us / 1000, dom_lookups, lookup_us / 1000, dom_cached, gc_runs, gc_us / 1000,
+                copy_answered, copy_syncs, copy_entries, copy_sync_us / 1000);
   }
   free(src);
   wire_writer_init(&w);
@@ -1969,6 +2165,7 @@ int main(void)
        OCaml's 256k (2 MB a page); the environment's, if set, first */
     setenv("OCAMLRUNPARAM", "s=32k", 0);
     caml_startup(args);
+    snprintf(copy_digest, sizeof copy_digest, "%s", String_val(*caml_named_value("jsd_copy_digest")));
     caml_release_runtime_system();   /* this thread runs no OCaml after */
     clock_gettime(CLOCK_MONOTONIC, &b);
     mynos_log("jsd: OCaml's runtime and Ariadne's core started in %ld ms\n",

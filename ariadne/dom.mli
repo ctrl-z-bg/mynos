@@ -170,6 +170,25 @@ val remove : node -> unit
 (** Out of its parent; its own children stay with it. *)
 
 val set_attrs : node -> attr list -> unit
+val set_data : node -> string -> unit
+(** A text's, a comment's or a processing instruction's data replaced
+    (every change of it goes through here: {!touch}). *)
+
+(** {1 Copies of the tree (jsd's: doc/decisions/libdom.md)} *)
+
+val watched : int Atomic.t
+(** How many copies are kept: none, {!on_touch} is not called. *)
+
+val on_touch : (node -> unit) ref
+(** Told of each node whose own state changed: its kind's data, its
+    attributes, its links (owner, host, content, shadow), its children. *)
+
+val touch : node -> unit
+
+val replica : int -> kind -> node
+(** A copy's node: the id of the node it copies, no links yet. *)
+
+val set_links : node -> owner:node option -> host:node option -> content:node option -> shadow:node option -> unit
 (* the documents parsed with scripting enabled (the HTML Standard's
    scripting flag: their noscript elements raw text, not rendered) *)
 val scripted : (int, unit) Hashtbl.t

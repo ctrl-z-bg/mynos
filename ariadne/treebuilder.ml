@@ -356,7 +356,7 @@ let insert_chars p s =
       match prev with
       | Some ({ kind = Text t; _ } as tn) ->
         let old = t.data in
-        t.data <- t.data ^ s;
+        Dom.set_data tn (t.data ^ s);
         Dom.mutated ();
         if Dom.in_style tn then Dom.sheets_changed ();
         if Nodes.observing () then Nodes.queue_record ~old "characterData" tn

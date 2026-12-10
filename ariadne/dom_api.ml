@@ -58,7 +58,13 @@ type event_source = { es_lock : Mutex.t; mutable es_items : string list; mutable
    Loader comes after this module) *)
 let user_agent = ref ("Mozilla/5.0", "x86_64")
 
+(* a session's copy of the trees, kept by jsd (doc/decisions/libdom.md,
+   mynos-cizl): the nodes it has (known), those of them changed since its
+   last sync, and nodes handed out that it lacks (dirty) *)
+type copy = { known : (int, unit) Hashtbl.t; dirty : (int, Dom.node) Hashtbl.t }
+
 type t = {
+  mutable copy : copy option;   (* jsd keeps a copy of this session's trees: what it has *)
   doc : Dom.node;
   mutable geometry : geometry;
   mutable version : int;                           (* one more at each change: a layout's freshness *)
@@ -179,9 +185,104 @@ let set_doc_csp (doc : Dom.node) l =
    parent's) is that document's to restyle and lay out again *)
 let owners : (int, t) Hashtbl.t = Hashtbl.create 8
 let owners_lock = Mutex.create ()
+(* ---- jsd's copies of the trees (doc/decisions/libdom.md, mynos-cizl) ----
+   Ariadne's trees stay the ones that count. A session whose jsd keeps a
+   copy asks for what changed ("sync") at each run's start and after each
+   of its writes, and answers its reads (parent, getAttr...) from the copy
+   with this module's own code (copy_read): the same code on the same tree,
+   the same answer. A copy's dirty nodes: those it has that changed
+   (Dom.touch, from every change of a tree), and nodes handed out that it
+   lacks; a sync sends them as they are now, with whatever they link to
+   that the copy lacks (so a node comes with its whole tree, and its
+   document's). Under copies_lock: the trees' changes come from the
+   parser's and the window's threads as well as from the sessions *)
+let copies_lock = Mutex.create ()
+let copies : copy list ref = ref []
+let () = Dom.on_touch := (fun n ->
+    Mutex.protect copies_lock (fun () ->
+        List.iter (fun c -> if Hashtbl.mem c.known n.Dom.id then Hashtbl.replace c.dirty n.Dom.id n) !copies))
+
+(* a node in a sync: its fields, each with its length ("5:hello") *)
+let enc_fields l =
+  let b = Buffer.create 64 in
+  List.iter (fun s -> Buffer.add_string b (string_of_int (String.length s)); Buffer.add_char b ':'; Buffer.add_string b s) l;
+  Buffer.contents b
+let dec_fields s =
+  let rec go i acc =
+    if i >= String.length s then List.rev acc
+    else
+      let j = String.index_from s i ':' in
+      let n = int_of_string (String.sub s i (j - i)) in
+      go (j + 1 + n) (String.sub s (j + 1) n :: acc) in
+  go 0 []
+let ns_code = function Dom.Html -> "h" | Svg -> "s" | Mathml -> "m" | Null_ns -> "n" | Other_ns u -> "o" ^ u
+let ns_of_code s = match s.[0] with
+  | 'h' -> Dom.Html | 's' -> Svg | 'm' -> Mathml | 'n' -> Null_ns | _ -> Other_ns (String.sub s 1 (String.length s - 1))
+let ans_code = function Dom.No_ns -> "-" | Xlink -> "l" | Xml -> "x" | Xmlns -> "n" | Attr_ns u -> "a" ^ u
+let ans_of_code s = match s.[0] with
+  | '-' -> Dom.No_ns | 'l' -> Xlink | 'x' -> Xml | 'n' -> Xmlns | _ -> Attr_ns (String.sub s 1 (String.length s - 1))
+let quirks_code = function Dom.No_quirks -> "0" | Quirks -> "1" | Limited_quirks -> "2"
+let quirks_of = function "1" -> Dom.Quirks | "2" -> Dom.Limited_quirks | _ -> Dom.No_quirks
+
+(* [id; parent; owner; host; content; shadow; children's ids, by commas;
+   its kind's tag and fields] *)
+let copy_entry (n : Dom.node) =
+  let id = function Some (m : Dom.node) -> string_of_int m.id | None -> "" in
+  let kind = match n.kind with
+    | Document d -> [ "D"; quirks_code d.quirks; d.ctype ]
+    | Fragment -> [ "F" ]
+    | Doctype d -> [ "T"; d.name; d.public_id; d.system_id ]
+    | Element e ->
+      [ "E"; e.name; ns_code e.ns; e.prefix;
+        enc_fields (List.concat_map (fun (a : Dom.attr) -> [ a.name; a.value; ans_code a.ans ]) e.attrs) ]
+    | Text x -> [ "X"; x.data; if x.cdata then "1" else "0" ]
+    | Comment c -> [ "C"; c.data ]
+    | Pi p -> [ "P"; p.target; p.data ] in
+  let kids = String.concat "," (List.map (fun (c : Dom.node) -> string_of_int c.id) (Dom.children n)) in
+  enc_fields (string_of_int n.id :: id n.parent :: id n.owner :: id n.host :: id n.content :: id n.shadow :: kids :: kind)
+
+(* "sync": the session's copy made at its first, then what changed *)
+let copy_sync t =
+  let c = match t.copy with
+    | Some c -> c
+    | None ->
+      let c = { known = Hashtbl.create 1024; dirty = Hashtbl.create 64 } in
+      Hashtbl.replace c.dirty t.doc.id t.doc;
+      Mutex.protect copies_lock (fun () -> copies := c :: !copies);
+      Atomic.incr Dom.watched;
+      t.copy <- Some c;
+      c in
+  let todo = Mutex.protect copies_lock (fun () ->
+      let l = Hashtbl.fold (fun _ n acc -> n :: acc) c.dirty [] in Hashtbl.reset c.dirty; l) in
+  let queue = Queue.create () and sent = Hashtbl.create 64 and out = ref [] in
+  List.iter (fun n -> Queue.add n queue) todo;
+  let want = function
+    | Some (m : Dom.node) when m.id >= 0 && not (Hashtbl.mem c.known m.id) && not (Hashtbl.mem sent m.id) -> Queue.add m queue
+    | _ -> () in
+  while not (Queue.is_empty queue) do
+    let n = Queue.pop queue in
+    if not (Hashtbl.mem sent n.Dom.id) then begin
+      Hashtbl.replace sent n.id ();
+      out := copy_entry n :: !out;
+      want n.parent; want n.owner; want n.host; want n.content; want n.shadow;
+      List.iter (fun ch -> want (Some ch)) (Dom.children n)
+    end
+  done;
+  Mutex.protect copies_lock (fun () -> Hashtbl.iter (fun id () -> Hashtbl.replace c.known id ()) sent);
+  "ok" :: List.rev !out
+
+let copy_end t =
+  match t.copy with
+  | None -> ()
+  | Some c ->
+    t.copy <- None;
+    Mutex.protect copies_lock (fun () -> copies := List.filter (fun x -> x != c) !copies);
+    Atomic.decr Dom.watched
+
 (* a closed page's: its entry gone, which kept its session, its layout, its
    document for good (mynos-mjac) *)
 let disown t =
+  copy_end t;
   Mutex.protect owners_lock (fun () ->
       Hashtbl.filter_map_inplace (fun _ o -> if o == t then None else Some o) owners)
 
@@ -236,7 +337,7 @@ let create ?(cookies = ((fun () -> ""), ignore)) ?(fetch = fun _ -> failwith "Ne
             websocket = (fun _ _ -> failwith "NetworkError: no WebSockets here");
             media = (fun op _ -> match op with "mediaCanPlay" -> [ "" ] | "mediaAutoplay" -> [ "0" ] | _ -> [ ""; "no media here" ]); media_playing = (fun () -> false); media_end = ignore;
             frame_realm = (fun _ -> []); frame_window = (fun _ -> []); frame_views = (fun () -> []); window_step = (fun _ _ -> []); sheet_text = (fun _ -> None); import_text = (fun _ -> None); url_now = None;
-            event_stream = (fun _ _ _ ~head:_ ~write:_ -> failwith "no event streams"); event_sources = Hashtbl.create 1; focus_request = None; ignore_writes = 0; dirt = Hashtbl.create 16; check = Hashtbl.create 16; attr_changes = Hashtbl.create 16; dirt_all = false; reshaped = Hashtbl.create 16; set_realm_cx = (fun _ _ -> ()); prelude = (fun () -> []) } in
+            event_stream = (fun _ _ _ ~head:_ ~write:_ -> failwith "no event streams"); event_sources = Hashtbl.create 1; focus_request = None; ignore_writes = 0; dirt = Hashtbl.create 16; check = Hashtbl.create 16; attr_changes = Hashtbl.create 16; copy = None; dirt_all = false; reshaped = Hashtbl.create 16; set_realm_cx = (fun _ _ -> ()); prelude = (fun () -> []) } in
   Hashtbl.replace t.nodes doc.Dom.id doc;
   Mutex.protect owners_lock (fun () -> Hashtbl.replace owners doc.Dom.id t);
   t
@@ -248,6 +349,10 @@ let create ?(cookies = ((fun () -> ""), ignore)) ?(fetch = fun _ -> failwith "Ne
 let all_lock = Mutex.create ()
 
 let handle t (n : Dom.node) =
+  (match t.copy with
+   | Some c when n.id >= 0 ->
+     Mutex.protect copies_lock (fun () -> if not (Hashtbl.mem c.known n.id) then Hashtbl.replace c.dirty n.id n)
+   | _ -> ());
   Hashtbl.replace t.nodes n.id n;
   Mutex.protect all_lock (fun () -> Hashtbl.replace t.runtime_nodes n.id n);
   string_of_int n.id
@@ -1246,6 +1351,10 @@ let rec call_ t op (args : string list) : string list =
       else match x.parent with Some p -> up p | None -> None in
     opt (Selector.with_scope n (fun () -> up n))
   | "info", [ n ] -> let n = node t n in [ string_of_int (node_type n); node_name n ]
+  (* jsd's copy of this session's trees (copy_sync): what changed, if
+     jsd's core is this one (its digest); else "mismatch", and jsd asks
+     here as before *)
+  | "sync", [ digest ] -> if digest <> Core_digest.v then [ "mismatch" ] else copy_sync t
   | "parent", [ n ] -> opt (node t n).parent
   (* DOM 4.4, getRootNode: its tree's root, through shadow roots to their
      hosts' trees if composed; in one call (isConnected, at every check a
@@ -2424,3 +2533,78 @@ let caret_now t =
      | _ -> None
      | exception _ -> None)
   | None -> t.caret
+
+(* ---- jsd's side of the copies (services/js/jsdom.ml) ----
+   The reads it answers from its copy: those that look at the tree alone
+   (not at layout, style, state, the network). Others go to Ariadne *)
+let copy_reads = [ "parent"; "next"; "prev"; "children"; "ends"; "root"; "ownerDocument"; "documentElement";
+                   "body"; "head"; "getAttr"; "getAttrNS"; "attrNames"; "byId"; "byTag"; "byClass" ]
+
+let attrs_of s =
+  let rec go = function
+    | name :: value :: ans :: r -> { Dom.name; value; ans = ans_of_code ans } :: go r
+    | _ -> [] in
+  go (dec_fields s)
+let kind_of = function
+  | "D" :: q :: ctype :: _ -> Dom.Document { quirks = quirks_of q; ctype }
+  | "F" :: _ -> Dom.Fragment
+  | "T" :: name :: public_id :: system_id :: _ -> Dom.Doctype { name; public_id; system_id }
+  | "E" :: name :: ns :: prefix :: attrs :: _ -> Dom.Element { name; ns = ns_of_code ns; prefix; attrs = attrs_of attrs }
+  | "X" :: data :: cdata :: _ -> Dom.Text { data; cdata = cdata = "1" }
+  | "C" :: data :: _ -> Dom.Comment { data }
+  | "P" :: target :: data :: _ -> Dom.Pi { target; data }
+  | _ -> failwith "copy: a node's kind"
+
+(* a sync's entries into the copy (its nodes: t.nodes, by Ariadne's ids):
+   new nodes made, the others' own state brought up to date; then the
+   children (as Dom's own insertions: its indexes kept); then the links *)
+let copy_apply t entries =
+  let nodes = t.nodes in
+  let get s = Hashtbl.find nodes (int_of_string s) in
+  let find s = if s = "" then None else Hashtbl.find_opt nodes (int_of_string s) in
+  let decoded = List.map dec_fields entries in
+  List.iter (function
+      | id :: _ :: _ :: _ :: _ :: _ :: _ :: kind ->
+        let i = int_of_string id in
+        (match Hashtbl.find_opt nodes i with
+         | None -> Hashtbl.replace nodes i (Dom.replica i (kind_of kind))
+         | Some n ->
+           match n.kind, kind with
+           | Element e, "E" :: _ :: _ :: _ :: attrs :: _ ->
+             let a = attrs_of attrs in if e.attrs <> a then Dom.set_attrs n a
+           | (Text { data; _ } | Comment { data }), ("X" | "C") :: d :: _ -> if data <> d then Dom.set_data n d
+           | Pi { data; _ }, "P" :: _ :: d :: _ -> if data <> d then Dom.set_data n d
+           | Document { quirks; _ }, "D" :: q :: _ -> if quirks <> quirks_of q then Dom.set_quirks n (quirks_of q)
+           | _ -> ())
+      | _ -> failwith "copy: an entry") decoded;
+  List.iter (function
+      | id :: _ :: _ :: _ :: _ :: _ :: kids :: _ ->
+        let n = get id in
+        let want = if kids = "" then [] else List.map get (String.split_on_char ',' kids) in
+        let have = Dom.children n in
+        if not (List.compare_lengths want have = 0 && List.for_all2 ( == ) want have) then begin
+          List.iter Dom.remove have;
+          List.iter (fun c -> Dom.insert_before n c None) want
+        end
+      | _ -> ()) decoded;
+  List.iter (function
+      | id :: _ :: owner :: host :: content :: shadow :: _ ->
+        Dom.set_links (get id) ~owner:(find owner) ~host:(find host) ~content:(find content) ~shadow:(find shadow)
+      | _ -> ()) decoded
+
+(* a session's copy from its first sync: the session's document first *)
+let copy_start entries =
+  match entries with
+  | first :: _ ->
+    (match dec_fields first with
+     | id :: _ :: _ :: _ :: _ :: _ :: _ :: kind ->
+       let i = int_of_string id in
+       let t = create (Dom.replica i (kind_of kind)) in
+       copy_apply t entries;
+       t
+     | _ -> failwith "copy: its first entry")
+  | [] -> failwith "copy: an empty first sync"
+
+(* a read, answered by the copy as Ariadne answers it: this module's own
+   code; an unknown node (one the copy lacks) fails, and jsd asks Ariadne *)
+let copy_read t op args = call_ t op args

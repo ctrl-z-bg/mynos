@@ -1,7 +1,7 @@
 # The package ariadne (tools/pkg-build.sh): Ariadne, MyNOS's web browser
 # (doc/decisions/browser.md, BROWSER-TODO.md). Its sources are ariadne/,
 # with the files its make generates (argb.ml, sha1.ml, encoding_data.ml, entities_data.ml,
-# brotli_data.ml, pages.ml): pkg-build.sh runs after tools/build-all.sh.
+# brotli_data.ml, pages.ml, core_digest.ml): pkg-build.sh runs after tools/build-all.sh.
 # It uses MyNOS's services jsd (JavaScript), imaged (pictures), compd
 # (compression) and fontd (web fonts), which stay in the system.
 NAME=ariadne
@@ -21,7 +21,7 @@ SOURCES='argb.mli argb.ml sha1.mli sha1.ml par.ml url.ml request.ml encoding_dat
   tokenizer.ml dom.mli dom.ml nodes.ml xml.ml treebuilder.ml html.mli
   html.ml text.mli text.ml css.ml css_data.ml cssgrammar.ml selector.ml
   style.ml ttf.ml inflate.ml brotli_data.ml brotli.ml woff2.ml fonts.ml
-  forms.ml cookies.ml httpcache.ml webvtt.ml snap.ml dom_api.ml svg.ml layout.ml find.ml places.ml pages.ml loader.ml waker.ml websocket.ml media_element.ml
+  forms.ml cookies.ml httpcache.ml webvtt.ml snap.ml core_digest.ml dom_api.ml svg.ml layout.ml find.ml places.ml pages.ml loader.ml waker.ml websocket.ml media_element.ml
   check_images.ml check_js.ml js_prelude.ml js_webaudio.ml js_webrtc.ml scripts.ml ariadne.ml'
 RUN=ariadne
 DOC=packages/ariadne/README.md

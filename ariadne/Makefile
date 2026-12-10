@@ -18,7 +18,7 @@ EXPECTED_LAYOUT = $(sort $(wildcard tests/expected-layout/*.txt))
 # the engine's core: no input or output (the plan's rule 5), so it is
 # built and checked on the host too
 CORE = argb.cmo sha1.cmo par.cmo url.cmo request.cmo encoding_data.cmo encoding.cmo entities_data.cmo tokenizer.cmo dom.cmo nodes.cmo xml.cmo treebuilder.cmo \
-	html.cmo text.cmo css.cmo css_data.cmo cssgrammar.cmo selector.cmo style.cmo ttf.cmo inflate.cmo brotli_data.cmo brotli.cmo woff2.cmo fonts.cmo forms.cmo cookies.cmo httpcache.cmo webvtt.cmo snap.cmo dom_api.cmo svg.cmo layout.cmo find.cmo places.cmo pages.cmo
+	html.cmo text.cmo css.cmo css_data.cmo cssgrammar.cmo selector.cmo style.cmo ttf.cmo inflate.cmo brotli_data.cmo brotli.cmo woff2.cmo fonts.cmo forms.cmo cookies.cmo httpcache.cmo webvtt.cmo snap.cmo core_digest.cmo dom_api.cmo svg.cmo layout.cmo find.cmo places.cmo pages.cmo
 
 all: ariadne.byte
 
@@ -58,6 +58,14 @@ encoding_data.ml: FORCE
 	ocaml gen-encodings.ml ../third_party/whatwg-encoding/encodings.json ../third_party/whatwg-encoding/indexes.json > $@.new
 	cmp -s $@.new $@ && rm $@.new || mv $@.new $@
 encoding.cmo: encoding_data.cmo
+# the DOM's code, its digest: jsd keeps copies of the trees and answers
+# their reads with this code (doc/decisions/libdom.md); only if its digest
+# is this Ariadne's (the 64-bit builds compile jsd with the same rule)
+DIGESTED = tokenizer.mli tokenizer.ml dom.mli dom.ml nodes.ml xml.ml treebuilder.ml html.mli html.ml text.mli text.ml \
+	css.ml css_data.ml cssgrammar.ml selector.ml style.ml forms.ml webvtt.ml dom_api.ml
+core_digest.ml: FORCE
+	echo "let v = \"$$(cat $(DIGESTED) | md5sum | cut -c1-32)\"" > $@.new
+	cmp -s $@.new $@ && rm $@.new || mv $@.new $@
 entities_data.ml: FORCE
 	sh gen-entities.sh ../third_party/whatwg-entities/entities.json > $@.new
 	cmp -s $@.new $@ && rm $@.new || mv $@.new $@
@@ -85,7 +93,7 @@ style.cmo: argb.cmo par.cmo css.cmo cssgrammar.cmo selector.cmo dom.cmi nodes.cm
 fonts.cmo: ttf.cmo inflate.cmo woff2.cmo style.cmo
 forms.cmo: dom.cmi nodes.cmo text.cmo url.cmo fonts.cmo
 webvtt.cmo: entities_data.cmo
-dom_api.cmo: webvtt.cmo dom.cmi nodes.cmo xml.cmo cssgrammar.cmo style.cmo html.cmi selector.cmo css.cmo forms.cmo text.cmo ttf.cmo fonts.cmo
+dom_api.cmo: core_digest.cmo webvtt.cmo dom.cmi nodes.cmo xml.cmo cssgrammar.cmo style.cmo html.cmi selector.cmo css.cmo forms.cmo text.cmo ttf.cmo fonts.cmo
 svg.cmo: style.cmo dom.cmi dom_api.cmo
 layout.cmo: par.cmo style.cmo fonts.cmo forms.cmo svg.cmo dom.cmi nodes.cmo dom_api.cmo
 find.cmo: layout.cmo fonts.cmo dom.cmi

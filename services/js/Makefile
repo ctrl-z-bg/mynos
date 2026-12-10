@@ -51,10 +51,10 @@ else
 ARIADNE = ../../ariadne
 CORE = argb sha1 par url request encoding_data encoding entities_data tokenizer dom nodes xml \
 	treebuilder html text css css_data cssgrammar selector style ttf inflate brotli_data brotli \
-	woff2 fonts forms cookies httpcache webvtt snap dom_api
+	woff2 fonts forms cookies httpcache webvtt snap core_digest dom_api
 CORE_SRC = $(foreach m,$(CORE),$(wildcard $(ARIADNE)/$(m).mli) $(ARIADNE)/$(m).ml)
 OCAML_WHERE := $(shell $(MYNOS_OCAMLOPT) -where)
-GENERATED = argb.ml sha1.ml brotli_data.ml encoding_data.ml entities_data.ml
+GENERATED = argb.ml sha1.ml brotli_data.ml encoding_data.ml entities_data.ml core_digest.ml
 
 # Ariadne's generated sources (its Makefile's), made again at each build
 # as Ariadne's are; jsd linked again with them
