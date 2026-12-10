@@ -339,7 +339,11 @@ let rec fetch_for ?ah ?mine ~page ~log = function
         end
       end
     end;
-    let headers = if same then headers else ("Origin", mine) :: headers in
+    (* Origin: another origin's request, and any whose method is not GET or
+       HEAD (Fetch's "append a request Origin header": a same-origin POST
+       too; Google's signed-in calls check their SAPISIDHASH against it) *)
+    let headers = if not same || (not data && mode <> "script" && meth <> "GET" && meth <> "HEAD")
+      then ("Origin", mine) :: headers else headers in
     let fetched_ahead = match ah with
       | Some ah when mode = "script" && meth = "GET" ->
         Mutex.protect ah.pre_lock (fun () ->
