@@ -3183,12 +3183,22 @@ let source = {js|
       resolvedOptions() { return { locale, type: this[$type],
         pluralCategories: this[$type] === "ordinal" ? ["few", "one", "two", "other"] : ["one", "other"] }; }
     }
+    const $cmp = privateName("__cmp");
     class Collator {
       constructor(locales, options) { this[$o] = Object.assign({ sensitivity: "variant", numeric: false }, options); }
-      compare(a, b) {
+      /* (ECMA-402: compare a getter, a function bound to its collator, as
+         sort(collator.compare) takes it; one a collator) */
+      get compare() {
+        const o = this[$o];
+        if (!o) throw new TypeError("Intl.Collator.prototype.compare: not a Collator");
+        return this[$cmp] || (this[$cmp] = (a, b) => collatorCompare(o, a, b));
+      }
+      resolvedOptions() { return Object.assign({ locale, usage: "sort", collation: "default" }, this[$o]); }
+    }
+    function collatorCompare(o, a, b) {
         a = String(a); b = String(b);
-        if (this[$o].sensitivity === "base" || this[$o].sensitivity === "accent") { a = a.toLowerCase(); b = b.toLowerCase(); }
-        if (this[$o].numeric) {
+        if (o.sensitivity === "base" || o.sensitivity === "accent") { a = a.toLowerCase(); b = b.toLowerCase(); }
+        if (o.numeric) {
           const re = /(\d+)|(\D+)/g, xa = a.match(re) || [], xb = b.match(re) || [];
           for (let i = 0; i < Math.min(xa.length, xb.length); i++) {
             const na = /^\d/.test(xa[i]) && /^\d/.test(xb[i]);
@@ -3199,8 +3209,6 @@ let source = {js|
         }
         const c = a.localeCompare(b);
         return c < 0 ? -1 : c > 0 ? 1 : 0;
-      }
-      resolvedOptions() { return Object.assign({ locale, usage: "sort", collation: "default" }, this[$o]); }
     }
     class RelativeTimeFormat {
       constructor(locales, options) { this[$o] = Object.assign({ numeric: "always", style: "long" }, options); }
