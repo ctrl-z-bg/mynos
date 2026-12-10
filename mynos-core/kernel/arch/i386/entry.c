@@ -94,6 +94,8 @@ __asm__ (".pushsection .text\n" \
 	 "   je .mynos_threads\n"\
 	 "   cmpl $42, %eax\n"\
 	 "   je .mynos_threadName\n"\
+	 "   cmpl $44, %eax\n"\
+	 "   je .mynos_answers\n"\
 	 "   cmpl $45, %eax\n"\
 	 "   je .mynos_setTime\n"\
 	 "   cmpl $46, %eax\n"\
@@ -263,6 +265,12 @@ __asm__ (".pushsection .text\n" \
 	 "   pushl %ebx\n"\
 	 "   call _mynos_syscall_klog\n"\
 	 "   addl $12, %esp\n"\
+	 "   jmp .exit_mynos_syscall\n"\
+	 ".mynos_answers:\n"\
+	 "   pushl %ecx\n"\
+	 "   pushl %ebx\n"\
+	 "   call _mynos_syscall_answers\n"\
+	 "   addl $8, %esp\n"\
 	 "   jmp .exit_mynos_syscall\n"\
 	 ".mynos_pager:\n"\
 	 "   pushl %edi\n"\

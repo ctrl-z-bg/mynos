@@ -51,6 +51,7 @@ extern int _mynos_syscall_setTime();
 extern long _mynos_syscall_mapPhysical(), _mynos_syscall_dmaArea(), _mynos_syscall_dmaAlloc(), _mynos_syscall_ramdisk();
 extern int _mynos_syscall_spawn(), _mynos_syscall_log(), _mynos_syscall_trace();
 extern int _mynos_syscall_processes(), _mynos_syscall_kill(), _mynos_syscall_klog();
+extern int _mynos_syscall_answers();
 extern int _mynos_syscall_faults(), _mynos_syscall_pager(), _mynos_syscall_procstat();
 extern int _mynos_syscall_threads(), _mynos_syscall_threadName(), _mynos_syscall_signal();
 extern int _mynos_syscall_enableIrq(), _mynos_syscall_disableIrq();
@@ -132,6 +133,7 @@ static const struct { int n; call_t f; int wide; } natives[] = {
   { 36, C(_mynos_syscall_faults) }, { 37, C(_mynos_syscall_pager) },
   { 38, C(_mynos_syscall_procstat) }, { 39, C(_mynos_syscall_dmaAlloc), 1 }, { 40, C(_mynos_syscall_ramdisk), 1 },
   { 41, C(_mynos_syscall_threads) }, { 42, C(_mynos_syscall_threadName) },
+  { 44, C(_mynos_syscall_answers) },
   { 45, C(_mynos_syscall_setTime) }, { 46, C(_mynos_syscall_signal) },
   { 100, C(_mynos_syscall_enableIrq) }, { 101, C(_mynos_syscall_disableIrq) },
   { 102, C(native_portio) }, { 104, C(native_fb), 1 }, { 105, C(native_firmware) }, { 106, C(native_devices) },

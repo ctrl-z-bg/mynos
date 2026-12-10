@@ -15,7 +15,8 @@
  * Right, Home and End or Ctrl-A and Ctrl-E, Ctrl-D for end of file) and gives
  * complete lines to clients over IPC: it is what a program reads as its
  * standard input (see mynos-lib/src/fileio.c). Output still goes straight
- * to the kernel's screen driver.
+ * to the kernel's screen driver; what that answers a program's questions
+ * (ESC [ 6n, ESC [ c) comes back here as its input (native call 44).
  *
  * Protocol (mynos_console.h), port registered as "console", one connection
  * per request: CONSOLE_READ returns up to len bytes of input (0 bytes: end
@@ -282,6 +283,18 @@ static void queue_input(const char * s, int n, int eof)
   if (eof) eof_pending = 1;
   mynos_V(lock);
   mynos_V(available);
+}
+
+/* the kernel console's answers to a program's questions (ESC [ 6n, the
+   cursor's place; ESC [ c, what terminal this is): the program asked by
+   writing to the screen, and waits for them on its input, as typed keys.
+   Taken when it reads, or asks whether it may (select): it asked before.
+   In line mode they would be typed into the line: dropped */
+static void take_answers(void)
+{
+  char b[64];
+  int n = mynos_answers(b, sizeof b);
+  if (n > 0 && !canon) queue_input(b, n, 0);
 }
 
 /* the cursor back over n cells (Backspace moves it, erasing nothing) */
@@ -1417,6 +1430,7 @@ int main()
         vtime = 0;
         isig = 1;
       }
+      take_answers();
       history_sync();            /* a program is about to read: a good time */
       keymap_sync();
       {                          /* queued: the reader thread answers it */
@@ -1448,6 +1462,7 @@ int main()
       wire_put_int(&w, CONSOLE_ROWS);
     } else if (kind == CONSOLE_READY) {
       int ready;
+      take_answers();
       mynos_P(lock);
       ready = queue_len > 0 || eof_pending;
       mynos_V(lock);

@@ -53,6 +53,11 @@ int mynos_klog(unsigned int from, char * buf, unsigned int max) {
   return __mynos_syscall(35, (long)from, (long)buf, (long)max, 0, 0);
 }
 
+/* the kernel console's answers (native 44) */
+int mynos_answers(char * buf, unsigned int max) {
+  return __mynos_syscall(44, (long)buf, (long)max, 0, 0, 0);
+}
+
 /* the page faults resolved (native 36) */
 int mynos_faults(int pid, unsigned int out[2]) {
   return __mynos_syscall(36, pid, (long)out, 0, 0, 0);
