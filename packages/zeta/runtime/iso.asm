@@ -208,9 +208,10 @@ zi_draw:
 ;
 ; Up to 8 objects, each a picture of zi_pics (dw its data; db its width in
 ; bytes, one more than its pixels' for the shift; its height; its width in
-; pixels; its footprint, in units) at (x, y, z) in units: shown with its
-; bottom line where its box's front corner is (OY + (x + f + y + f) / 2 -
-; z), centred on its footprint's middle (OXB*8 + (x - y)), in depth
+; pixels; its footprint, in units; its base; 0: 8 bytes) at (x, y, z) in
+; units: shown with its bottom line where its box's front corner is (OY +
+; (x + f + y + f) / 2 - z), or its base's lines above it (a figure stands
+; in the middle of its footprint, not on its front corner), centred on its footprint's middle (OXB*8 + (x - y)), in depth
 ; between the blocks of the diagonal its middle is on (s = (x + y + f) /
 ; 16). Its picture: 8 copies, each shifted a pixel more, line by line,
 ; each byte a mask then a picture. A move marks the rectangle its old and
@@ -748,14 +749,12 @@ zi_robjs:
     ld (zi_blin),hl
     ld a,(ix+ZIO_COL)
     ld (zi_bcol),a
-    ld a,(ix+ZIO_PIC)       ; its width and height
-    add a,a
-    ld l,a
-    add a,a
-    add a,l                 ; 6 A
-    ld e,a
-    ld d,0
-    ld hl,zi_pics+2
+    ld l,(ix+ZIO_PIC)       ; its width and height: zi_pics + 8 A + 2
+    ld h,0
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    ld de,zi_pics+2
     add hl,de
     ld a,(hl)
     ld (zi_bw),a
@@ -798,14 +797,12 @@ zi_place:
     ld (ix+ZIO_X),c
     ld (ix+ZIO_Y),d
     ld (ix+ZIO_Z),e
-    ; its picture: zi_pics + 6 B
-    ld a,b
-    add a,a
-    ld l,a
-    add a,a
-    add a,l
-    ld l,a
+    ; its picture: zi_pics + 8 B
+    ld l,b
     ld h,0
+    add hl,hl
+    add hl,hl
+    add hl,hl
     ld de,zi_pics
     add hl,de
     push hl
@@ -832,6 +829,9 @@ zi_place:
     ld d,0
     or a
     sbc hl,de               ; the bottom line
+    ld e,(iy+6)             ; its base's lines above
+    or a
+    sbc hl,de
     ld e,(iy+3)             ; - height + 1: the first line
     dec e
     or a

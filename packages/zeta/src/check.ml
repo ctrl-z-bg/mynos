@@ -866,7 +866,7 @@ let scrollers : scroller list ref = ref []
    the floor up, each layer by rows) *)
 type iso_info = { i_x : int; i_y : int; i_z : int; i_attr : int; i_blocks : string list; i_rooms : string list;
                   i_flat : bool list;          (* a block flat: drawn before the objects *)
-                  i_pics : (string * (int * int * int * int * string)) list }
+                  i_pics : (string * (int * int * int * int * int * string)) list }   (* bytes a line, lines, pixels, footprint, base, data *)
                   (* the objects' pictures: name, (bytes a line, lines, pixels, footprint, 8 shifted copies) *)
 let iso_worlds : (string * iso_info) list ref = ref []
 
@@ -888,9 +888,9 @@ let iso_rom (_, i) =
                          (String.concat "" (List.map (fun f -> if f then ",1" else ",0") i.i_flat)));
   if i.i_pics <> [] then begin
     Buffer.add_string b "zi_pics:\n";
-    List.iteri (fun k (_, (wb, h, w, f, _)) ->
-        Buffer.add_string b (Printf.sprintf "    dw zi_pic_%d\n    db %d,%d,%d,%d\n" k wb h w f)) i.i_pics;
-    List.iteri (fun k (_, (_, _, _, _, d)) -> Buffer.add_string b (Printf.sprintf "zi_pic_%d:\n" k); bytes d) i.i_pics
+    List.iteri (fun k (_, (wb, h, w, f, base, _)) ->
+        Buffer.add_string b (Printf.sprintf "    dw zi_pic_%d\n    db %d,%d,%d,%d,%d,0\n" k wb h w f base)) i.i_pics;
+    List.iteri (fun k (_, (_, _, _, _, _, d)) -> Buffer.add_string b (Printf.sprintf "zi_pic_%d:\n" k); bytes d) i.i_pics
   end;
   Buffer.add_string b "zi_rooms_addr:\n";
   List.iteri (fun k _ -> Buffer.add_string b (Printf.sprintf "    dw zi_room_%d\n" k)) i.i_rooms;
@@ -1750,11 +1750,18 @@ and iso_call sc line w m args =
   if not (String.starts_with ~prefix:"zx" !build_target) then err line "%s: an iso world is the Spectrum's, for now (SPEC C14)" w;
   let i = List.assoc w !iso_worlds in
   let objs () = if i.i_pics = [] then err line "%s.%s: the world has no objects (objects \"FILE\")" w m in
-  (* a picture: its name in the objects' file, or a number *)
-  let pic e = match e.Syntax.e with
+  (* a picture: its name in the objects' file, or a number; or an
+     expression with pictures' names in it, their numbers (theseus + look:
+     the pictures in the file's order, one for each way he faces) *)
+  let rec pics (e : Syntax.expr) = match e.e with
     | Syntax.Name n when List.mem_assoc n i.i_pics ->
-      mk (K (Option.get (List.find_index (fun (p, _) -> p = n) i.i_pics))) U8
-    | _ -> u8 e in
+      { e with e = Syntax.Int (Option.get (List.find_index (fun (p, _) -> p = n) i.i_pics)) }
+    | Syntax.Binop (o, a, b) -> { e with e = Syntax.Binop (o, pics a, pics b) }
+    | Syntax.Unop (o, a) -> { e with e = Syntax.Unop (o, pics a) }
+    | Syntax.Cond (c, a, b) -> { e with e = Syntax.Cond (pics c, pics a, pics b) }
+    | Syntax.Index (a, b) -> { e with e = Syntax.Index (pics a, pics b) }
+    | _ -> e in
+  let pic e = u8 (pics e) in
   match m, pos with
   | "draw", [ r ] -> mk (Rt ((if i.i_pics = [] then "zi_draw" else "zi_draw_o"), [ "a", u8 r ])) Void
   | "place", [ k; p; x; y; z ] -> objs ();
@@ -3420,32 +3427,53 @@ let load_iso line (w : Syntax.world) =
                   | None -> err line "%s: room %d: '%c' is not in the legend" w.wfile k c) r) rows) ls;
     Bytes.to_string b in
   (* the objects' pictures: "object NAME [foot N]", then up to 48 lines of
-     up to 24 characters (as a block's); 8 copies, each shifted a pixel
-     more (SPEC C14) *)
+     up to 24 characters (as a block's); or "object NAME mirror OTHER [foot
+     N]", OTHER's picture (drawn above) the other way round, as wide (an
+     object facing the other way: Knossos's Theseus). 8 copies, each shifted
+     a pixel more (SPEC C14) *)
   let pics = match List.assoc_opt "objects" w.wopts with
     | Some (Some { Syntax.e = Str f; _ }) ->
       let ps = ref [] and cur = ref None in
-      let close () = match !cur with Some (n, foot, rows) -> ps := (n, foot, List.rev rows) :: !ps; cur := None | None -> () in
+      let close () = match !cur with Some (n, foot, rows, m) -> ps := (n, foot, List.rev rows, m) :: !ps; cur := None | None -> () in
       List.iter (fun l ->
           let t = String.trim l in
           if String.starts_with ~prefix:"object " t then begin
             close ();
+            let bad () = err line "%s: object NAME [mirror OTHER] [foot N] [base N]" f in
+            let num k = match int_of_string_opt k with Some v -> v | None -> bad () in
             match String.split_on_char ' ' t |> List.filter (( <> ) "") with
-            | [ _; n ] -> cur := Some (n, 12, [])
-            | [ _; n; "foot"; k ] -> cur := Some (n, int_of_string k, [])
-            | _ -> err line "%s: object NAME [foot N]" f
+            | _ :: n :: opts ->
+              let rec go (foot, base, m) = function
+                | [] -> (foot, base, m)
+                | "foot" :: k :: r -> go (num k, base, m) r
+                | "base" :: k :: r -> go (foot, num k, m) r
+                | "mirror" :: o :: r -> go (foot, base, Some o) r
+                | _ -> bad () in
+              let foot, base, m = go (12, 0, None) opts in
+              cur := Some ((n, base), foot, [], m)
+            | _ -> bad ()
           end
           else if t = "" || t.[0] = ';' then ()
           else match !cur with
-            | Some (n, foot, rows) -> cur := Some (n, foot, l :: rows)
+            | Some ((n, _), _, _, Some _) -> err line "%s: object %s is a mirror: no lines of its own" f n
+            | Some (n, foot, rows, None) -> cur := Some (n, foot, l :: rows, None)
             | None -> err line "%s: an object's picture begins with \"object NAME\"" f) (String.split_on_char '\n' (read_rel line f));
       close ();
-      List.rev_map (fun (n, foot, rows) ->
-          let w = List.fold_left (fun m r -> max m (String.length (String.trim r |> fun _ -> r))) 0 rows in
-          let w = List.fold_left (fun m r ->
-              let k = ref (String.length r) in
-              while !k > 0 && (r.[!k - 1] = '.' || r.[!k - 1] = ' ') do decr k done;
-              max m !k) 0 rows |> min w in
+      (* its width: up to its last column with something in it *)
+      let width rows = List.fold_left (fun m r ->
+          let k = ref (String.length r) in
+          while !k > 0 && (r.[!k - 1] = '.' || r.[!k - 1] = ' ') do decr k done;
+          max m !k) 0 rows in
+      let drawn = List.rev !ps in
+      let ps = List.map (fun (n, foot, rows, m) -> match m with
+          | None -> (n, foot, rows, width rows)
+          | Some o -> (match List.find_opt (fun ((n', _), _, _, m') -> n' = o && m' = None) drawn with
+              | Some (_, _, src, _) ->
+                let w = width src in
+                let pad r = if String.length r >= w then String.sub r 0 w else r ^ String.make (w - String.length r) '.' in
+                (n, foot, List.map (fun r -> String.init w (fun i -> (pad r).[w - 1 - i])) src, w)
+              | None -> err line "%s: object %s mirror %s: no picture %s drawn above" f (fst n) o o)) drawn in
+      List.map (fun ((n, base), foot, rows, w) ->
           let h = List.length rows in
           if w < 1 || w > 24 || h < 1 || h > 48 then err line "%s: object %s: 1 to 24 pixels across, 1 to 48 lines" f n;
           let wb = (w + 7) / 8 + 1 in
@@ -3463,10 +3491,10 @@ let load_iso line (w : Syntax.world) =
                   Buffer.add_char b (Char.chr !m); Buffer.add_char b (Char.chr !p)
                 done) rows
           done;
-          (n, (wb, h, w, foot, Buffer.contents b))) !ps
+          (n, (wb, h, w, foot, base, Buffer.contents b))) ps
     | Some _ -> err line "world %s = iso … objects \"FILE\"" w.wname
     | None -> [] in
-  if List.length pics > 42 then err line "world %s = iso: 42 objects' pictures at most" w.wname;
+  if List.length pics > 128 then err line "world %s = iso: 128 objects' pictures at most" w.wname;
   { i_x = nx; i_y = ny; i_z = nz; i_attr = attr; i_blocks = List.map (fun (_, r) -> picture r) blocks;
     i_rooms = List.mapi cells rooms; i_flat = List.map (fun ((_, f), _) -> f) blocks; i_pics = pics }
 

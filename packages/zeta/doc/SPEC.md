@@ -1588,7 +1588,10 @@ frame, the log of the scene joins.
 **Built so far** (mynos-ovtn.1, branch `iso`; the Spectrum's;
 `isoroom.zt`): `world W = iso` with its blocks (`flat` ones: the floor,
 drawn first) and rooms, `objects "FILE"` (pictures, `object NAME [foot
-N]`, pre-shifted 8 ways); `W.draw(room)` (the room, back to front,
+N] [base N]`, pre-shifted 8 ways; `base`: its bottom line that many lines
+above its footprint's front corner, a figure standing in the middle of
+its footprint; `object NAME mirror OTHER`: OTHER's picture the other way
+round, facing the other way); `W.draw(room)` (the room, back to front,
 through the blocks' masks), `W.place(k, picture, x, y, z)` (up to 8
 objects), `W.hide(k)`, `W.update()` (what moved drawn again in a buffer,
 in depth order, then copied: a step in about 3 frames on the 48K);
@@ -1597,13 +1600,22 @@ block) and `W.floor(x, y, z, w, d)` (the highest block top under the
 footprint at or below z, else 0): walking, falling, jumping onto blocks,
 written in the game (`isoroom.zt`); and the same by the vocabulary,
 `actor Hero iso walker picture P [height h] [foot f] [x X y Y z Z]
-[speed n] [jump j] [slot k]:` (a singleton: its place `wx`, `wy`, `wz`;
+[speed n] [jump j] [slot k] [turns] [steps n]:` (a singleton: its place `wx`, `wy`, `wz`;
+`turns`: P is the first of four pictures, the way it faces, +y, +x, -x,
+-y (down-left, down-right, up-left, up-right on the screen); `steps n`:
+each the first of n, in turn as it walks, a frame every 6; `place`'s
+picture may be an expression with pictures' names in it, `P + look * 2
++ step`;
 `act_()`, its default update: the stick, `free`, fire jumps, it falls,
 it is placed in the world when it moved; the game calls `W.update()`
 once a frame, after its actors: `isowalk.zt`); `W.cell(cx, cy, cz)`,
-the block in a cell (by its number in blocks.txt; 0 empty). **Lore**
-(`lore.zt`): the demonstration, six rooms in a map of 2 x 3 (doorways
-by the game, from a table), a charm in each, crates, spikes.
+the block in a cell (by its number in blocks.txt; 0 empty). **Knossos**
+(`knossos.zt`, once Lore; mynos-4zav): the demonstration, Theseus in the
+labyrinth: six rooms in a map of 2 x 3 (doorways by the game, from a
+table), a labrys in each, larnakes, spikes; Theseus facing the way he
+walks, two steps each way; the blocks drawn along the isometric faces
+(`knossos/art/*.py` make the pictures). To come: the Minotaur, the
+fight, Ariadne's thread, the escape, music (128K).
 **Not yet:** `pushable`,
 `carryable`, `moves patrol`, objects standing on objects, exits, the
 MSX2. The worlds of

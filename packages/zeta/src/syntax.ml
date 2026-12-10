@@ -877,7 +877,7 @@ let actor_lines = [ "anims"; "jump"; "hurt"; "moves"; "harms"; "stomps"; "rides"
 let formation_lines = [ "each"; "march"; "emits" ]
 
 (* the actor's options that take no value *)
-let actor_flags = [ "platformer"; "topdown"; "body"; "twinstick"; "ship"; "racer" ]
+let actor_flags = [ "platformer"; "topdown"; "body"; "twinstick"; "ship"; "racer"; "turns" ]   (* turns: an iso walker's (SPEC C14) *)
 
 (* the lines of a block below line l, tokenized *)
 let block_lines src (l : line) =
