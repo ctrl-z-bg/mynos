@@ -2067,3 +2067,11 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   prototype: steps 1-3 (booting and the screen, paging, memory) and the
   hunt for `clear_page_table`'s bug of 2002. The kernel itself unchanged
   but the markers and a stop after `mynos_main`, should it return.
+- **2026-12-10** — Tutorial: step 0, the environment
+  (`tutorial/00-environment.md`, `tutorial/check-env.sh` checks the host's
+  programs, builds the dev container if missing, builds and boots the
+  whole kernel); the reader's own files in `tutorial/mine/` (git-ignored)
+  take the place of the kernel's in the steps' builds, a function not
+  written yet becomes a stub naming itself (`tutorial/mine.sh [-n] FILE`
+  starts one); every chapter ends with the book's sections on it, and the
+  README says where to start (mynos-eq6p).

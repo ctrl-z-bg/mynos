@@ -6,6 +6,11 @@
 # With BUG, tutorial/bugs/BUG.patch is applied to that code first: a bug
 # hunt (tutorial/bugs/BUG.md).
 #
+# Your own files: a file you write, in tutorial/mine/ at the same path as
+# in mynos-core/kernel (tutorial/mine/video.c, tutorial/mine/mem/...),
+# is used in place of the kernel's (tutorial/mine.sh starts one). Not in
+# a bug hunt, nor with MINE=0.
+#
 # Usage: tutorial/build-step.sh N [BUG]
 set -eu
 n=${1:?usage: tutorial/build-step.sh N [BUG]}
@@ -18,8 +23,15 @@ k=$out/$src
 rm -rf "$out"
 mkdir -p "$k" "$out/mynos-lib"
 cp -r mynos-lib/include "$out/mynos-lib/"
-(cd $src && find . -name '*.h') | while read -r h; do
-    mkdir -p "$k/$(dirname "$h")"; cp "$src/$h" "$k/$h"
+mine=tutorial/mine
+[ -z "$bug" ] && [ "${MINE:-1}" != 0 ] || mine=/nonexistent
+# the reader's file when there is one, else the kernel's
+from() {
+    if [ -f "$mine/$1" ]; then echo "  yours: $mine/$1" >&2; echo "$mine/$1"
+    else echo "$src/$1"; fi
+}
+(cd $src && find . -name '*.h' | sed 's|^\./||') | while read -r h; do
+    mkdir -p "$k/$(dirname "$h")"; cp "$(from "$h")" "$k/$h"
 done
 
 steps() { awk -v n="$n" '!/^#/ && NF && $1 <= n' tutorial/steps; }
@@ -40,7 +52,7 @@ strip() {
 for pat in $(steps | awk '{for (i = 3; i <= NF; i++) if ($i != "-") print $i}'); do
     for f in $(cd $src && ls $pat); do
         mkdir -p "$k/$(dirname "$f")"
-        strip "$src/$f" > "$k/$f"
+        strip "$(from "$f")" > "$k/$f"
         echo "$f" >> "$out/sources"
     done
 done

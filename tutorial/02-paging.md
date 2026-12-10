@@ -111,3 +111,11 @@ At `mynos_main` it shows:
 - the first table's entries mapping pages 0, 1, 2, 3 onto themselves;
 - `esp` at `0xffbfef..`;
 - QEMU's own view of the mappings.
+
+## In the book
+
+*The MyNOS Reference Manual*, appendix B (`doc/manual/appendix-b-memory.md`):
+- B.2, "The linear address space": the map the paging block begins;
+- B.3, "How the kernel reaches the page tables": the directory's last
+  entry, pointing to itself;
+- B.7, "Page table entries and the page fault": the bits of an entry.

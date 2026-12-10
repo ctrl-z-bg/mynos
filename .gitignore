@@ -85,3 +85,4 @@ tests/emu/emutest_msx.byte
 tests/msx/_*/
 tests/nettools/_*/
 tutorial/out/
+tutorial/mine/

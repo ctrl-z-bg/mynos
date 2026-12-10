@@ -126,3 +126,11 @@ It stops three times:
   is off.
 - **After the `printk`:** the words at `0xB8000` are `0x0a57 0x0a65
   ...`, that is `W` and `e` in colour `0x0a`, light green on black.
+
+## In the book
+
+*The MyNOS Reference Manual*, appendix A.2, "The boot"
+(`doc/manual/appendix-a-microkernel.md`): the whole of `mynos_main`, of
+which this step writes the first lines. Appendix J.2 lists the
+*Multiboot Specification*, the source for the header and the structure
+`ebx` points to.

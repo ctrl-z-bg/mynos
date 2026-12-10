@@ -5,8 +5,30 @@ This tutorial walks through MyNOS's microkernel (the 32-bit one, branch
 retype, a part of the kernel. Then you build the kernel of the steps so
 far, boot it in QEMU and look at the machine.
 
-**Status: a prototype.** Only steps 1 to 3 are written, with one bug
+**Status: a prototype.** Only steps 0 to 3 are written, with one bug
 hunt. They are enough to try the method before going on.
+
+## Where to start
+
+1. [Step 0: the environment](00-environment.md). What you need, the
+   sources, one command that checks it all (`tutorial/check-env.sh`).
+2. The steps, in order. Each chapter goes the same way:
+   - what you will see at its end;
+   - the concepts;
+   - the code, file by file;
+   - build, boot, check;
+   - the guided tour in gdb;
+   - where the book tells more;
+   - sometimes, a bug hunt.
+3. Write the code yourself, if you like, in `tutorial/mine/`
+   (`tutorial/mine.sh`, step 0). Or read the kernel's and follow it.
+
+You should know C and a Linux shell. Each step takes an hour or two.
+
+The book, *The MyNOS Reference Manual* (`doc/manual`, printed from the
+commit tagged `v1.0-book`), describes this same kernel, as a finished
+whole. The tutorial builds it piece by piece. Each chapter ends with the
+book's sections for that step.
 
 ## How it works
 
@@ -30,6 +52,10 @@ real kernel's sources (`mynos-core/kernel`).
 
   So every step links and boots. When your code reaches something not
   written yet, the kernel tells you where it is.
+- Your own files, in `tutorial/mine/` at the same path as in
+  `mynos-core/kernel`, take the place of the kernel's in the builds
+  (`tutorial/mine.sh FILE` copies one, `-n` starts it empty). A function
+  you have not written yet is a stub too.
 - `tutorial/check-step.sh N` boots step N in QEMU for a few seconds. It
   shows what the kernel printed on its log port (the second serial
   port), then checks the lines `tutorial/expect` gives for the step.
@@ -52,9 +78,12 @@ The steps' kernels are built in `tutorial/out/`, which git ignores.
 
 - **podman**, with the `dev` container: MyNOS's own toolchain, gcc 14
   and nasm (`tools/in-container.sh`).
-- **qemu-system-i386** and **gdb** on the host.
+- **qemu-system-i386**, **gdb**, **patch** and **git** on the host.
+
+Step 0 explains them, and checks them.
 
 ```sh
+tutorial/check-env.sh           # step 0: the environment
 tutorial/build-step.sh 1        # build step 1's kernel
 tutorial/check-step.sh 1        # boot it, check what it printed
 tutorial/tour.sh 1              # its guided tour
@@ -65,6 +94,7 @@ MON="info mem" tutorial/check-step.sh 3   # also QEMU's monitor commands
 
 | Step | Chapter | What the kernel does at its end |
 |---|---|---|
+| 0 | [The environment](00-environment.md) | the whole kernel, built and booted: where the steps arrive |
 | 1 | [Booting and writing on the screen](01-boot.md) | says "Welcome to MyNOS" on the screen and on the log port |
 | 2 | [Paging](02-paging.md) | the same, with paging on and its stack at the top of the 4 GB |
 | 3 | [Memory](03-memory.md) | knows its physical memory page by page; MyNOS's GDT; the kernel's page tables |

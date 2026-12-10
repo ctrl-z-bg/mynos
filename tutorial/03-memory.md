@@ -91,6 +91,15 @@ tutorial/check-step.sh 3
 
 Now 14 stubs, all of later steps or of files not in the tutorial yet.
 
+## In the book
+
+*The MyNOS Reference Manual*:
+- appendix B (`doc/manual/appendix-b-memory.md`): B.4, "Physical
+  memory: a bitmap and reference counts"; B.5, "Linear space: who gets
+  which addresses"; B.6, "The kernel heap: kmalloc and kfree";
+- appendix A.3, "The processor's tables" (`doc/manual/appendix-a-microkernel.md`):
+  the GDT, and why `_init_gdt` reloads every segment register.
+
 ## Then: the bug hunt
 
 [The page tables of 2002](bugs/page-tables.md): a bug that lived in
