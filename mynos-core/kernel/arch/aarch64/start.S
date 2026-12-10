@@ -187,6 +187,8 @@ el1:
 	str	x1, [x0, #(64 * 8)]
 	ldr	x1, =(0x1040000000 | BLOCK_DEVICE) /* a Pi 5's peripherals, GIC */
 	str	x1, [x0, #(65 * 8)]
+	ldr	x1, =(0x1F00000000 | BLOCK_DEVICE) /* a Pi 5's RP1, behind PCIe */
+	str	x1, [x0, #(124 * 8)]
 #else
 	ldr	x1, =(0x4000000000 | BLOCK_DEVICE)
 	str	x1, [x0, #(256 * 8)]

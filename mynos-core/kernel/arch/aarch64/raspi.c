@@ -115,13 +115,17 @@ extern int raspi_pcie_present;
 /* piDevices (106): what the firmware's device tree has, for drivers that
    share a controller or must not touch an absent device: 1 the PCIe, 2
    the GENET, 4 the Wi-Fi (on the Arasan SDHCI, which QEMU's raspi4b
-   gives the SD card instead), 8 started from a USB drive */
+   gives the SD card instead), 8 started from a USB drive, 16 a Pi 5's
+   RP1 (behind its PCIe, which the firmware leaves up: config.txt's
+   pciex4_reset=0, make-sd-raspi.sh's [pi5]; its peripherals at
+   0x1F00000000, RAM at 0x10_0000_0000 for its DMA) */
 long raspi_devices_call(void)
 {
   /* (a Pi 5's Wi-Fi, also a bcm4329-fmac, is on another controller:
      not said until wifid knows it, mynos-lm9z.5) */
   return (raspi_pcie_present ? 1 : 0) | (raspi_genet_present ? 2 : 0) |
-         (raspi_wifi_present && !raspi_pi5 ? 4 : 0) | (raspi_usb_boot ? 8 : 0);
+         (raspi_wifi_present && !raspi_pi5 ? 4 : 0) | (raspi_usb_boot ? 8 : 0) |
+         (raspi_pi5 ? 16 : 0);
 }
 /* ---- RAM: its regions (btq.13) ----
    The device tree's memory node (dtb.c): a Pi 3's one region (948 MB,
@@ -241,7 +245,8 @@ int raspi_device_ok(unsigned long p, unsigned long n)
   if (raspi_pcie_up && p >= 0x600000000UL && end <= 0x640000000UL) return 1;
   if (raspi_pi5)                            /* below 1 GB the screen only (the */
     return raspi_fb_holds(p, end) ||        /* rest is the firmware's: a Pi 3's */
-           (p >= 0x1000000000UL && end <= 0x1080000000UL);   /* SD at 0x3F300000 is */
+           (p >= 0x1000000000UL && end <= 0x1080000000UL) ||   /* SD at 0x3F300000 is */
+           (p >= 0x1F00000000UL && end <= 0x1F00410000UL);     /* (the RP1's) */
                                             /* RAM there); the peripherals, SD's, PCIe's */
   if (end <= (raspi_pi4 ? 0x40000000UL : 0x40040000UL)) return 1;
   return raspi_pi4 && p >= 0xFC000000UL && end <= 0x100000000UL;

@@ -129,6 +129,11 @@ dtoverlay=disable-bt
 gpu_mem=64
 disable_overscan=1
 hdmi_force_hotplug=1
+[pi5]
+# the PCIe to the RP1 (its USB: the keyboard) left up by the firmware for
+# MyNOS (mynos-lm9z.3)
+pciex4_reset=0
+[all]
 CFG
 printf 'This is the MyNOS disk of a Raspberry Pi: a FAT32 partition, mounted at /disk.\nThe Pi boots from its files: leave them.\n' > "$w/README.TXT"
 
