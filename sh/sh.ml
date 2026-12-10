@@ -327,7 +327,9 @@ let size f =
   | ic -> let n = in_channel_length ic in close_in ic; n
   | exception Sys_error _ -> 0
 
-let ls out args =
+(* ls: on the terminal (not into a file, a pipe or $(...)), its names
+   coloured as Linux's ls does: directories blue, programs green *)
+let ls ?(colour = false) out args =
   let opts, paths = List.partition (fun a -> a = "-l" || a = "-a" || a = "-la" || a = "-al") args in
   let long = List.exists (fun o -> String.contains o 'l') opts in
   let all = List.exists (fun o -> String.contains o 'a') opts in
@@ -336,8 +338,16 @@ let ls out args =
   let show dir f =
     let p = if dir = "" then f else Filename.concat dir f in
     let d = Sys.is_directory p in
-    if long then Printf.fprintf out "%8s  %s%s\n" (if d then "dir" else human (size p)) f (if d then "/" else "")
-    else Printf.fprintf out "%s%s\n" f (if d then "/" else "") in
+    let name = f ^ (if d then "/" else "") in
+    let name =
+      if not colour then name
+      else if d then "\027[1;34m" ^ name ^ "\027[0m"
+      else if (Filename.check_suffix f ".byte" || Filename.check_suffix f ".opt"
+               || not (String.contains f '.')) && is_command p
+      then "\027[1;32m" ^ name ^ "\027[0m"
+      else name in
+    if long then Printf.fprintf out "%8s  %s\n" (if d then "dir" else human (size p)) name
+    else Printf.fprintf out "%s\n" name in
   List.iter (fun p ->
       if not (Sys.file_exists p) then (error "ls: %s: no such file" p; status := 1)
       else if Sys.is_directory p then begin
@@ -616,7 +626,10 @@ let rec builtin name args (io : Script.io) out =
       | Some t when t >= 0. -> flush out; Mynos.sleep t
       | _ -> fail "sleep: %s: not a number of seconds" n)
    | "cat", _ -> each (fun f -> output_string out (In_channel.with_open_bin f In_channel.input_all))
-   | "ls", _ -> ok := ls out args
+   | "ls", _ ->
+     let colour = (match io.out with Script.Out -> true | _ -> false)
+                  && Sys.getenv_opt "MYNOS_STDOUT" = None in
+     ok := ls ~colour out args
    | "cp", [ s; d ] -> (try copy s d with Sys_error e -> fail "cp: %s" e)
    | "mv", [ s; d ] ->
      let d = if Sys.file_exists d && Sys.is_directory d
