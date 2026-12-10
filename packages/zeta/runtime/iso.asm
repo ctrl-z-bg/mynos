@@ -139,10 +139,20 @@ zi_block:
 
 ;@@ zi_draw
 ;@deps zi_vars zi_cell zi_block
+;@if ZIRBUF
+;@deps zi_rvars
+;@endif
 ; A = a room: the screen cleared, the room's colours, its blocks drawn
 ; from the back (cx + cy, then cz from the floor up): each in front of
-; what is behind it
+; what is behind it. A = 255: the room the game built (zi_set)
 zi_draw:
+;@if ZIRBUF
+    cp 255
+    jr nz,.file
+    ld hl,zi_rbuf
+    jr .cells
+.file:
+;@endif
     ld l,a
     ld h,0
     add hl,hl
@@ -152,6 +162,7 @@ zi_draw:
     inc hl
     ld h,(hl)
     ld l,a
+.cells:
     ld (zi_cells),hl
     ld hl,0x4000            ; the bitmap cleared
     ld de,0x4001
@@ -208,12 +219,14 @@ zi_draw:
 ;
 ; Up to 8 objects, each a picture of zi_pics (dw its data; db its width in
 ; bytes, one more than its pixels' for the shift; its height; its width in
-; pixels; its footprint, in units) at (x, y, z) in units: shown with its
-; bottom line where its box's front corner is (OY + (x + f + y + f) / 2 -
-; z), centred on its footprint's middle (OXB*8 + (x - y)), in depth
-; between the blocks of the diagonal its middle is on (s = (x + y + f) /
-; 16). Its picture: 8 copies, each shifted a pixel more, line by line,
-; each byte a mask then a picture. A move marks the rectangle its old and
+; pixels; its footprint, in units; its base; 0: 8 bytes) at (x, y, z) in
+; units: shown with its bottom line where its box's front corner is (OY +
+; (x + f + y + f) / 2 - z), or its base's lines above it (a figure stands
+; in the middle of its footprint, not on its front corner), centred on its footprint's middle (OXB*8 + (x - y)), in depth
+; after the blocks of the diagonal its footprint's back corner is in (s =
+; x / 16 + y / 16), before the nearer ones. Its picture: 8 copies (or 4:
+; shifts 4), each shifted a pixel more, line by line, each byte a mask then
+; a picture. A move marks the rectangle its old and
 ; new places cover; update() draws each marked rectangle again in a
 ; buffer (the flat blocks first, then the others and the objects, from the
 ; back to the front, clipped to it) and copies it to the screen.
@@ -717,9 +730,17 @@ zi_rect:
 
 ;@@ zi_robjs
 ;@deps zi_vars zi_ovars zi_blit
+;@if ZIBANKS
+;@deps zi_mapb
+;@endif
 ; the objects on the diagonal zi_s (the last one: those past it too),
-; into the buffer
+; into the buffer (the 128K: each picture's bank mapped as it is drawn,
+; the one that was there put back)
 zi_robjs:
+;@if ZIBANKS
+    ld a,(rv_bank)
+    ld (zi_home),a
+;@endif
     ld ix,zi_objs
     ld b,ZI_OBJS
 .o:
@@ -748,20 +769,26 @@ zi_robjs:
     ld (zi_blin),hl
     ld a,(ix+ZIO_COL)
     ld (zi_bcol),a
-    ld a,(ix+ZIO_PIC)       ; its width and height
-    add a,a
-    ld l,a
-    add a,a
-    add a,l                 ; 6 A
-    ld e,a
-    ld d,0
-    ld hl,zi_pics+2
+    ld l,(ix+ZIO_PIC)       ; its width and height: zi_pics + 8 A + 2
+    ld h,0
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    ld de,zi_pics+2
     add hl,de
     ld a,(hl)
     ld (zi_bw),a
     inc hl
     ld a,(hl)
     ld (zi_bh),a
+;@if ZIBANKS
+    inc hl
+    inc hl
+    inc hl
+    inc hl
+    ld a,(hl)               ; its bank
+    call zi_mapb
+;@endif
     push ix
     call zi_blit
     pop ix
@@ -770,6 +797,29 @@ zi_robjs:
     add ix,de
     pop bc
     djnz .o
+;@if ZIBANKS
+    ld a,(zi_home)
+    jp zi_mapb
+;@endif
+    ret
+
+;@@ zi_mapb
+;@deps zt_bank_vars
+;@ram zi_home 1
+; A = a bank, mapped at 0xC000 (rv_bank first: the interrupt's wrappers
+; map back what they find there); not if it is there already. A lost
+zi_mapb:
+    push hl
+    ld hl,rv_bank
+    cp (hl)
+    pop hl
+    ret z
+    ld (rv_bank),a
+    or 0x10
+    push bc
+    ld bc,0x7FFD
+    out (c),a
+    pop bc
     ret
 
 ;@@ zi_place
@@ -798,19 +848,17 @@ zi_place:
     ld (ix+ZIO_X),c
     ld (ix+ZIO_Y),d
     ld (ix+ZIO_Z),e
-    ; its picture: zi_pics + 6 B
-    ld a,b
-    add a,a
-    ld l,a
-    add a,a
-    add a,l
-    ld l,a
+    ; its picture: zi_pics + 8 B
+    ld l,b
     ld h,0
+    add hl,hl
+    add hl,hl
+    add hl,hl
     ld de,zi_pics
     add hl,de
     push hl
     pop iy                  ; IY: the picture's entry
-    ; the footprint's middle: m = x - y (screen), s = (x + y + f) / 16
+    ; the footprint's middle: m = x - y (screen)
     ld a,(ix+ZIO_X)
     add a,(iy+5)            ; x + f
     ld c,a
@@ -832,22 +880,34 @@ zi_place:
     ld d,0
     or a
     sbc hl,de               ; the bottom line
+    ld e,(iy+6)             ; its base's lines above
+    or a
+    sbc hl,de
     ld e,(iy+3)             ; - height + 1: the first line
     dec e
     or a
     sbc hl,de
     ld (ix+ZIO_TOP),l
     ld (ix+ZIO_TOP+1),h
-    pop hl                  ; x + y + 2f
-    ld e,(iy+5)
-    or a
-    sbc hl,de               ; x + y + f
-    srl h
-    rr l
-    srl l
-    srl l
-    srl l                   ; / 16
-    ld a,l
+    pop hl                  ; (x + y + 2f)
+    ; its depth: the diagonal of the cell of its footprint's back corner
+    ; (x / 16 + y / 16): the blocks of that diagonal and the nearer ones
+    ; it cannot be in are in front of it (the middle's diagonal drew it
+    ; over the wall beside a doorway it stood in)
+    ld a,(ix+ZIO_X)
+    rrca
+    rrca
+    rrca
+    rrca
+    and 15
+    ld l,a
+    ld a,(ix+ZIO_Y)
+    rrca
+    rrca
+    rrca
+    rrca
+    and 15
+    add a,l
     ld (ix+ZIO_KEY),a
     ; the picture's left: OXB*8 + x - y - width / 2 (16 bits)
     ld l,(ix+ZIO_X)
@@ -866,6 +926,10 @@ zi_place:
     sbc hl,de               ; HL: the left pixel
     ld a,l
     and 7                   ; the shifted copy: data + shift x (bw x h x 2)
+;@if ZISH4
+    and 6                   ; (shifts 4: a copy each 2 pixels)
+    rrca
+;@endif
     push hl
     push af
     ld e,(iy+2)
@@ -1382,4 +1446,55 @@ zi_cellat:
     ret
 .out:
     xor a
+    ret
+
+;@@ zi_rvars
+;@ram zi_rbuf 256
+; a room the game builds (W.set, W.clear), drawn by W.draw(255): its cells
+; as a room file's, layer by layer from the floor up, each by rows
+zi_rvars:
+
+;@@ zi_set
+;@deps zi_rvars
+; W.set(cx, cy, cz, b): A = cx, B = cy, C = cz, D = the block (0 empty)
+zi_set:
+    ld e,a
+    ld hl,zi_rbuf
+    ld a,d
+    ld d,0
+    add hl,de
+    ld e,a                  ; E: the block
+    ld a,b
+    or a
+    jr z,.ny
+    push de
+    ld de,ZI_X
+.y:
+    add hl,de
+    djnz .y
+    pop de
+.ny:
+    ld a,c
+    or a
+    jr z,.nz
+    ld b,a
+    push de
+    ld de,ZI_X*ZI_Y
+.z:
+    add hl,de
+    djnz .z
+    pop de
+.nz:
+    ld (hl),e
+    ret
+
+;@@ zi_clear
+;@deps zi_rvars
+; W.clear(b): every cell of the room built block A
+zi_clear:
+    ld hl,zi_rbuf
+    ld (hl),a
+    ld de,zi_rbuf+1
+    ld bc,ZI_X*ZI_Y*ZI_Z-1
+    ldir
     ret

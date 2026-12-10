@@ -182,6 +182,23 @@ away (any member may: being a member is being trusted by all); `leave`
 removes oneself, then MyNOS deletes `/disk/wg0.conf` and its block in
 `/disk/hosts`.
 
+**Remote IPC across the network (mynos-o6qh.7).** ipcd finds machines by
+a broadcast on the local network, which does not cross `wg0`, and pairs
+them with `ipc trust` and a code compared on both screens. Between
+members neither is needed: a member is trusted by all (that is what
+joining means). At `net join` a MyNOS gives the hub, in the box, its
+ipc key too (sshd's host key, the one ipcd logs in with); `net members`
+gives it as well (members of before). The hub hands the keys out with
+the members, and `net` writes them in `/disk/ipc/peers` between two
+lines of its own (`NAME ssh-ed25519 KEY 10.77.0.N`), taking them out at
+`net leave`; a line of the user's for the same name is kept, and wins.
+ipcd announces itself to each trusted machine with an address too, not
+only by a broadcast, so that `ipc peers` sees the members. What a member
+may use is still what the other exports (`/disk/ipc/exports`). The
+window shows a member's exports with **Import**, and **Share files**,
+**Share screen** (`fatfs read-only`, `display windows`), which start
+`sshd` and `ipcd` if ipcd is not running.
+
 **At boot.** `netd` brings `wg0` up itself, once it has an address, if
 `/disk/wg0.conf` exists (as `wg up` would). On a Pi, the clock first
 (mynos-e451).

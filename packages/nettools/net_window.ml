@@ -11,7 +11,7 @@
    the command does. *)
 
 let width = 500
-let height = 520
+let height = 660
 
 type member = { m_name : string; m_addr : string; mutable rtt : int option; mutable asked : bool }
 
@@ -31,12 +31,21 @@ type state = {
   mutable busy : string;
   mutable message : string;
   mutable failed : bool;
+  (* remote IPC (mynos-o6qh.7) *)
+  mutable selected : string;          (* a member chosen ("" none) *)
+  mutable services : (string * string * string) list;   (* its exports, asked *)
+  mutable services_of : string;
+  mutable files_shared : bool;        (* /disk/ipc/exports has fatfs *)
+  mutable screen_shared : bool;       (* and display *)
+  mutable ipcd_up : bool;
 }
 
 let st = {
   joined = false; name = ""; address = ""; up = false; endpoint = ""; handshake = None;
   transfer = ""; members = []; code = ""; hub = ""; invite = ""; confirm_leave = false;
-  busy = ""; message = ""; failed = false }
+  busy = ""; message = ""; failed = false;
+  selected = ""; services = []; services_of = ""; files_shared = false; screen_shared = false;
+  ipcd_up = false }
 
 let lock = Mutex.create ()
 let locked f = Mutex.lock lock; Fun.protect ~finally:(fun () -> Mutex.unlock lock) f
@@ -82,6 +91,62 @@ let set_members l =
       | Some m when m.m_name = n -> m
       | _ -> { m_name = n; m_addr = a; rtt = None; asked = false }) l
 
+(* {1 remote IPC: what this machine shares, what the others export} *)
+
+let exports_file = Filename.concat Ipc_disc.dir "exports"
+let export_lines () = Net_main.read_lines exports_file |> List.filter (fun l -> String.trim l <> "")
+let shares service = List.exists (fun l -> match Ipc_disc.words l with s :: _ -> s = service | [] -> false)
+    (export_lines ())
+
+(* this program, to start ipcd and sshd with: the package's, else the one
+   running *)
+let nettools () =
+  if Sys.file_exists "/disk/bin/nettools.byte" then "/disk/bin/nettools.byte" else Sys.argv.(0)
+
+let ipcd_running () = try ignore (Mynos.lookup "ipc"); true with _ -> false
+
+(* ipcd (and sshd, which the others' ipcd log in to) started, if ipcd is
+   not running; an sshd running already ends at once (its port taken) *)
+let start_daemons () =
+  if not (ipcd_running ()) then begin
+    Gui.spawn ~args:[ "sshd" ] (nettools ());
+    Gui.spawn ~args:[ "ipcd" ] (nettools ());
+    let rec wait n = if n > 0 && not (ipcd_running ()) then (Mynos.sleep 0.5; wait (n - 1)) in
+    wait 20
+  end
+
+let share service mode on =
+  start (if on then "Sharing..." else "Sharing no more...") (fun () ->
+      let others = List.filter (fun l -> match Ipc_disc.words l with s :: _ -> s <> service | [] -> true)
+          (export_lines ()) in
+      let lines = if on then others @ [ service ^ " " ^ mode ] else others in
+      if not (Sys.file_exists Ipc_disc.dir) then Sys.mkdir Ipc_disc.dir 0o755;
+      Out_channel.with_open_bin exports_file (fun oc ->
+          List.iter (fun l -> output_string oc (l ^ "\n")) lines);
+      if on then start_daemons ();
+      match service, on with
+      | "fatfs", true -> "The files of /disk shared, read-only, with the network's members."
+      | "display", true -> "The screen shared: the members may open their windows on it."
+      | _ -> "Shared no more.")
+
+let ipc () = Ipcd.I.connect "ipc"
+
+let show_services name =
+  start ("Asking " ^ name ^ " what it shares...") (fun () ->
+      start_daemons ();
+      let l = Ipcd.I.call (ipc ()) (Ipcd.List name) in
+      locked (fun () -> st.services <- l; st.services_of <- name);
+      if l = [] then name ^ " shares nothing (its /disk/ipc/exports is empty)." else "")
+
+let import name service =
+  start (Printf.sprintf "Importing %s/%s..." name service) (fun () ->
+      let proxy = Ipcd.I.call (ipc ()) (Ipcd.Import (name, service)) in
+      match service with
+      | "display" -> Printf.sprintf "%s is a service here: a program started with \
+                                     MYNOS_DISPLAY=%s opens its windows on %s's screen." proxy proxy name
+      | _ -> Printf.sprintf "%s is a service here: the programs reach it as they reach \
+                             their own (the Services window lists it)." proxy)
+
 (* the state, every 2 s; the members pinged every 5 s *)
 let poll () =
   ignore (Domain.spawn (fun () ->
@@ -91,6 +156,7 @@ let poll () =
         let endpoint, handshake, transfer = read_show show in
         let address = if joined then Net_main.conf_value "address" else "" in
         let members = if joined then Net_main.local_members () else [] in
+        let files = shares "fatfs" and screen = shares "display" and ipcd = ipcd_running () in
         locked (fun () ->
             st.joined <- joined;
             st.address <- address;
@@ -98,6 +164,7 @@ let poll () =
             st.endpoint <- endpoint;
             st.handshake <- handshake;
             st.transfer <- transfer;
+            st.files_shared <- files; st.screen_shared <- screen; st.ipcd_up <- ipcd;
             set_members members);
         Mynos.sleep 2.0;
         loop () in
@@ -202,10 +269,10 @@ let frame ui () =
           Gui.label ~colour:Gui.muted ui 16 (y + 44) ("There: net join " ^ st.invite);
           if Gui.button ui (width - 16 - 80) (y + 18) 80 "Hide" then st.invite <- ""
         end;
-        (* the members *)
-        let ly = 220 in
-        Gui.label ~colour:Gui.muted ui 16 ly "Members";
-        Gui.scroll ui 3 16 (ly + 20) (width - 32) (height - ly - 80) (fun top ->
+        (* the members: a click chooses one, for its services *)
+        let ly = 220 and lh = 150 in
+        Gui.label ~colour:Gui.muted ui 16 ly "Members (a click: what it shares)";
+        Gui.scroll ui 3 16 (ly + 20) (width - 32) lh (fun top ->
             List.iteri (fun i m ->
                 let y = top + i * 24 in
                 let me = m.m_name = st.name || m.m_addr = (match String.index_opt st.address '/' with
@@ -217,12 +284,42 @@ let frame ui () =
                     | Some ms, _ -> green, Printf.sprintf "%d ms" ms
                     | None, true -> red, "silent"
                     | None, false -> Gui.muted, "..." in
+                let selected = st.selected = m.m_name in
+                if Gui.list_item ui 16 y (width - 32 - 12) ~selected "" && not me && m.m_name <> "hub"
+                   && st.busy = "" then begin
+                  st.selected <- m.m_name;
+                  show_services m.m_name
+                end;
+                let fg = if selected then 0xFFFFFF else Gui.foreground in
+                let mg = if selected then 0xFFFFFF else Gui.muted in
                 dot g 20 (y + 7) colour;
-                Gui.label ui 36 (y + 2) (m.m_name ^ ".mynos");
-                Gui.label ~colour:Gui.muted ui 220 (y + 2) m.m_addr;
-                Gui.label ~colour:Gui.muted ui 340 (y + 2) what)
+                Gui.label ~colour:fg ui 36 (y + 2) (m.m_name ^ ".mynos");
+                Gui.label ~colour:mg ui 220 (y + 2) m.m_addr;
+                Gui.label ~colour:mg ui 340 (y + 2) what)
               st.members;
-            24 * List.length st.members)
+            24 * List.length st.members);
+        (* what this machine shares *)
+        let sy = ly + 20 + lh + 14 in
+        Gui.label ~colour:Gui.muted ui 16 (sy + 4) "This machine shares";
+        if Gui.button ui 180 sy 150 (if st.files_shared then "Files: shared" else "Share files")
+           && st.busy = "" then share "fatfs" "read-only" (not st.files_shared);
+        if Gui.button ui 338 sy 146 (if st.screen_shared then "Screen: shared" else "Share screen")
+           && st.busy = "" then share "display" "windows" (not st.screen_shared);
+        (* the member chosen: its services, Import *)
+        let vy = sy + 40 in
+        if st.services_of <> "" && st.services_of = st.selected then begin
+          Gui.label ~bold:true ui 16 vy (st.services_of ^ " shares");
+          List.iteri (fun i (svc, mode, _) ->
+              let y = vy + 24 + i * 30 in
+              Gui.label ui 32 (y + 4) svc;
+              Gui.label ~colour:Gui.muted ui 160 (y + 4) mode;
+              if Gui.button ui (width - 16 - 100) y 100 "Import" && st.busy = "" then
+                import st.services_of svc)
+            st.services
+        end else if st.selected = "" then
+          Gui.label ~colour:Gui.muted ui 16 vy
+            (if st.ipcd_up then "Choose a member to see what it shares."
+             else "Choose a member to see what it shares (ipcd starts).")
       end;
       let my = height - 44 in
       if st.busy <> "" then Gui.label ~colour:Gui.muted ui 16 my st.busy

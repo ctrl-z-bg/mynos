@@ -1,0 +1,29 @@
+; KNOSSOS, the labyrinth: eerie, slow. E Phrygian (the F half a step over
+; E, the B flat a tritone away), 60 a minute, 16 bars of 4/4 (64 s), loops.
+; A drone on E that sinks to F and back; a heartbeat in the deep bass
+; (the effects borrow channel C, the quietest); a high line, sparse, long
+; notes and long silences, as if heard down the corridors.
+;   bars 1-4    the drone and the heart alone, the line's first call
+;   bars 5-8    it answers, the tritone
+;   bars 9-12   it climbs, and falls
+;   bars 13-16  F to E: the turn back to the top
+; Every part 16 bars (equal loop lengths), a bar a group below.
+loop: yes
+
+A: T60 V9 O5 L4
+A: R1               R2 E2           F1              E2 R2
+A: R1               B-2 A2          G1              F2 E2
+A: R1               R2 >C2<         B1              A2 G2
+A: F1               E1              R1              R1
+
+B: T60 V10 O2 L1
+B: E E F E
+B: E E F E
+B: E E F E
+B: F F E E
+
+C: T60 V11 O1 L8
+C: E R16 E16 R4 R2  E R16 E16 R4 R2  E R16 E16 R4 R2  E R16 E16 R4 R2
+C: E R16 E16 R4 R2  E R16 E16 R4 R2  E R16 E16 R4 R2  E R16 E16 R4 R2
+C: E R16 E16 R4 R2  E R16 E16 R4 R2  E R16 E16 R4 R2  E R16 E16 R4 R2
+C: F R16 F16 R4 R2  F R16 F16 R4 R2  E R16 E16 R4 R2  E R16 E16 R4 R2
