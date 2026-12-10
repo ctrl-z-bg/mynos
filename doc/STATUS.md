@@ -491,7 +491,8 @@ last commit that still builds with that toolchain `legacy-last`.
   and the graphical session.
 - **Terminal.** The kernel's screen driver is a small VT100-like terminal
   for programs' output: cursor moves, erasing, colours, an alternate
-  screen. The console service has a raw input mode (keys one by one, the
+  screen; it answers programs' questions (`ESC [ 6n`, `ESC [ c`) on their
+  input, through consoled (native call 44, mynos-racb). The console service has a raw input mode (keys one by one, the
   arrows and editing keys as escape sequences) that `libmynos` maps from
   termios (`tcgetattr`, `tcsetattr`), with the window size (80x25). kilo
   (`third_party/kilo`) runs on it. Since `doc/decisions/console.md`:
@@ -4617,3 +4618,11 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   Ariadne's two `transform: rotate` checks, which fail on `next` as
   well), `tools/wg-join-test.sh` 20 of 20 and `tools/wg-linux-test.sh`
   7 of 7.
+- **2026-12-10** — The kernel's terminal answers programs' questions, as
+  the Terminal window does (mynos-racb): `ESC [ 6n` (the cursor's place),
+  `ESC [ 5n`, `ESC [ c` and `ESC [ > c`, kept for consoled, which takes
+  them with a new native call, 44 (`answers`), whenever a program in raw
+  mode reads or polls, and gives them as its input. It also passes over
+  `ESC` with intermediates (`ESC ( B`, `ESC ) 0`). QEmacs on the text
+  console no longer shows `B0` at each redraw, nor an `é` and a wait for
+  a key at its start. Checked by stdio-test in the seventh boot.
