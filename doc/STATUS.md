@@ -4493,4 +4493,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   primitives with a `MIN_MYNOS`: no fallback for an older MyNOS (the
   owner: everything is in development). Lane g checks it on x86-64 and
   AArch64: with a loop of sh's in the background, one processor of four
-  at 85% or more and the other three at 25% or less.
+  at 85% or more and the other three at 25% or less. Lane g's media
+  command line now waits for up to 240 s, not 90: on the emulated i386
+  Ariadne's checks and mediatool's took more, and the boot ended before
+  ringtest's and the sound's checks (they failed on main too).
