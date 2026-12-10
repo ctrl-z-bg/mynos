@@ -4426,3 +4426,40 @@ creature (from above), and stops itself after MAXSEC seconds of CPU.
 **Lesson.** A wave that ends only when every creature dies needs every
 creature to be reachable; a search that plays the game finds out. And a
 timeout outside a container does not reach the work inside it.
+
+## 2026-12-10 — The V9938's commands were instant, and the old timing tables were wrong (mynos-ccb.1)
+
+**Symptom.** msx did every V9938 command at once: CE was never seen
+set, so a program that works while a copy runs, or measures it, saw it
+done before it began. The obvious fix, the timing tables blueMSX and
+older openMSX carried (cycles a unit, by command, display and sprites),
+would have been a guess: nobody here had checked them.
+**Diagnosis.** A test ROM (`tests/msx/rom/cmdtime.asm`) starts each
+command at the picture's start and counts its polls of CE, on openMSX
+21 (headless, `-script`, `set renderer none`) and on msx. Three shapes
+of the same 1,024-byte HMMV separated a unit's cost from a row's (64
+cycles). The units' costs mostly match the old tables, but not all:
+LMMM with the sprites on is 153 cycles, not 197; YMMM 89 and 122, not
+68 and 125; LINE and SRCH depend on the sprites too. And a command
+started at the vertical blank goes at the display-off speed until the
+picture begins: a first ROM that started there measured the blank only
+for the short commands.
+**Fix.** `vdp_cmd.ml` runs a command a unit at a time from the VDP's
+clock (the machine's T-states, six VDP cycles each), at the speed of
+the line the beam is on. All the ROM's counts come within 2% of
+openMSX's. The same ROMs found two flags msx had wrong: TR stays set
+after an HMMC's last byte, and a SRCH that finds nothing leaves BD as it
+was.
+Three of Zeta's recorded MSX2 plays then failed. With instant commands
+and everything else new they passed: the timing alone moved them.
+landfall's descent had replayed msxdsl's keys frame for frame; on
+openMSX msxdsl's LANDFALL takes 53 frames from Descent's enter to its
+first update and Zeta's port 65 (msx now 64, with instant commands 48):
+the match was the instant commands', and no shift of the keys gives
+the 490 back (mynos-eohz). Adventure's and Archipelago's runs were found
+by searches on the instant emulator (mynos-qe3k).
+**Lesson.** A timing table is a measurement someone made; measure
+again where it matters, against the reference you trust, and measure
+where the thing runs (in the picture, not in the blank). And a play
+recorded on an emulator holds only its timing: a port that matches its
+original there may not on the machine.

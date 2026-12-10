@@ -78,9 +78,13 @@ type t = {
   mutable stamp : int;
   mutable cur : int;                    (* the frame's line now *)
   mutable clock : unit -> int;          (* T-states into the line now *)
+  mutable time : (unit -> int) option;  (* the machine's T-states, from its start *)
+  mutable synced : int;                 (* the command engine's time: up to there *)
   mutable draw : bool;
   mutable blink_on : bool;              (* text 2's blinking's phase *)
   mutable blink_count : int;
+  mutable field : bool;                 (* S2's EO: the frame's field, odd or even *)
+  mutable planar : bool;                (* Graphics 6 or 7: the VRAM's two banks interleaved *)
   cmd : Vdp_cmd.t;
 }
 
@@ -97,13 +101,15 @@ let create ?(v9938 = false) () =
     px = Array.make (width * height) 0; changed = Array.make height true;
     lb = Array.make 512 0; occ = Array.make 256 0; drawn = Array.make 256 0;
     sidx = Array.make 256 0; grp = Array.make 256 0; stamp = 0; cur = 0;
-    clock = (fun () -> 0); draw = true; blink_on = false; blink_count = 0;
+    clock = (fun () -> 0); time = None; synced = 0; draw = true; blink_on = false; blink_count = 0;
+    field = false; planar = false;
     cmd = Vdp_cmd.create vram }
 
 let width t = t.width
 let height t = t.height
 let is_v9938 t = t.v9938
 let set_clock t f = t.clock <- f
+let set_time t f = t.time <- Some f; t.synced <- f ()
 let set_draw t b = t.draw <- b
 
 let set_pal t i raw =
@@ -117,11 +123,20 @@ let reset t =
   t.addr <- 0; t.latch <- false; t.first <- 0; t.buffer <- 0; t.pal_first <- -1;
   if t.v9938 then
     Array.iteri (fun i (r, g, b) -> set_pal t i ((r lsl 8) lor (g lsl 4) lor b)) msx2_palette;
+  t.planar <- false; t.field <- false; t.blink_on <- false; t.blink_count <- 0;
   Vdp_cmd.reset t.cmd
 
 let vram t = t.vram
 let register t r = t.regs.(r land 63)
 let vb t a = Char.code (Bytes.unsafe_get t.vram (a land t.vmask))
+
+(* Graphics 6 and 7 see the VRAM's two banks of 64 KB interleaved: the
+   address's bit 0 chooses the bank, the others the byte in it; their
+   addresses (the CPU's, the picture's, the sprites', the commands')
+   go there. The VRAM is kept as the chip's (a picture written in one
+   mode shows interleaved in the other, as on an MSX2) *)
+let phys t a = if t.planar then ((a land 1) lsl 16) lor ((a land t.vmask) lsr 1) else a land t.vmask
+let vm t a = Char.code (Bytes.unsafe_get t.vram (phys t a))
 
 let mode t =
   let r0 = t.regs.(0) and r1 = t.regs.(1) in
@@ -133,8 +148,30 @@ let mode t =
     | 4 -> Graphics5 | 5 -> Graphics6 | 7 -> Graphics7 | _ -> Graphics1
 
 (* the command engine's view of the mode: the bitmaps' number, the
-   others as Graphics 7 *)
-let cmd_mode t = match mode t with Graphics4 -> 4 | Graphics5 -> 5 | Graphics6 -> 6 | _ -> 7
+   others 8 (as Graphics 7, but not interleaved) *)
+let cmd_mode t = match mode t with
+  | Graphics4 -> 4 | Graphics5 -> 5 | Graphics6 -> 6 | Graphics7 -> 7 | _ -> 8
+
+let set_planar t = t.planar <- t.v9938 && (match mode t with Graphics6 | Graphics7 -> true | _ -> false)
+
+let lines_shown t = if t.v9938 && t.regs.(9) land 0x80 <> 0 then 212 else 192
+
+(* the command engine brought to now: the time since spent on its
+   command, at the speed of the line the beam was on (the display off or
+   outside the picture's lines; the sprites off; on) *)
+let sync t =
+  match t.time with
+  | None -> ()
+  | Some f ->
+    let now = f () in
+    if now > t.synced && t.v9938 then begin
+      let cls =
+        if t.regs.(1) land 0x40 = 0 || t.cur >= lines_shown t then 0
+        else if t.regs.(8) land 2 <> 0 then 1
+        else match mode t with Text | Text2 -> 1 | _ -> 2 in
+      Vdp_cmd.advance t.cmd t.st ~cycles:(6 * (now - t.synced)) ~cls
+    end;
+    t.synced <- now
 
 (* the VRAM address goes on: on the V9938, into register 14 but in the
    TMS9918A's modes (there the low 14 bits wrap) *)
@@ -148,14 +185,16 @@ let advance t =
       t.regs.(14) <- (t.addr lsr 14) land 7
 
 let write_data t v =
-  Bytes.unsafe_set t.vram t.addr (Char.unsafe_chr (v land 0xFF));
+  sync t;
+  Bytes.unsafe_set t.vram (phys t t.addr) (Char.unsafe_chr (v land 0xFF));
   t.buffer <- v land 0xFF;
   advance t;
   t.latch <- false
 
 let read_data t =
+  sync t;
   let r = t.buffer in
-  t.buffer <- vb t t.addr;
+  t.buffer <- vm t t.addr;
   advance t;
   t.latch <- false;
   r
@@ -165,14 +204,19 @@ let set_reg t r v =
   else if r < 47 then begin
     t.regs.(r) <- v;
     match r with
+    | 0 | 1 -> set_planar t
+    | 13 -> t.blink_on <- v <> 0; t.blink_count <- 0    (* the on time first *)
     | 14 -> t.addr <- (t.addr land 0x3FFF) lor ((v land 7) lsl 14)
     | 16 -> t.pal_first <- -1
     | 44 -> Vdp_cmd.colour_written t.cmd t.regs v t.st (cmd_mode t)
-    | 46 -> Vdp_cmd.start t.cmd t.regs t.st (cmd_mode t)
+    | 46 ->
+      Vdp_cmd.start t.cmd t.regs t.st (cmd_mode t);
+      if t.time = None then Vdp_cmd.complete t.cmd t.st
     | _ -> ()
   end
 
 let write_ctrl t v =
+  sync t;
   let v = v land 0xFF in
   if not t.latch then begin t.first <- v; t.latch <- true end
   else begin
@@ -182,7 +226,7 @@ let write_ctrl t v =
       let hi = if t.v9938 then (t.regs.(14) land 7) lsl 14 else 0 in
       t.addr <- hi lor t.first lor ((v land 0x3F) lsl 8);
       if v land 0x40 = 0 then begin
-        t.buffer <- vb t t.addr;
+        t.buffer <- vm t t.addr;
         advance t
       end
     end
@@ -205,15 +249,15 @@ let write_palette t v =
    bit 7 *)
 let write_indirect t v =
   if t.v9938 then begin
+    sync t;
     let r17 = t.regs.(17) in
     let r = r17 land 0x3F in
     if r <> 17 then set_reg t r (v land 0xFF);
     if r17 land 0x80 = 0 then t.regs.(17) <- (r17 land 0xC0) lor ((r + 1) land 0x3F)
   end
 
-let lines_shown t = if t.v9938 && t.regs.(9) land 0x80 <> 0 then 212 else 192
-
 let read_status t =
+  sync t;
   t.latch <- false;
   if not t.v9938 then begin
     let s = t.st.(0) in
@@ -226,6 +270,7 @@ let read_status t =
     | 2 ->
       let hr = t.clock () >= 171 and vr = t.cur >= lines_shown t in
       Vdp_cmd.status2 t.cmd lor (if hr then 0x20 else 0) lor (if vr then 0x40 else 0) lor 0x0C
+      lor (if t.field then 2 else 0)
     | 7 -> Vdp_cmd.read_colour t.cmd t.regs t.st (cmd_mode t)
     | 9 -> t.st.(9) lor 0xFE
     | n when n < 10 -> t.st.(n)
@@ -326,7 +371,7 @@ let sprites2 t y ~draw =
   let group = ref (-1) in
   while not !stop && !i < 32 do
     let a = sat + 4 * !i in
-    let sy = vb t a in
+    let sy = vm t a in
     if sy = 216 then begin last := !i; stop := true end
     else begin
       let dy = (y - sy - 1) land 255 in
@@ -337,12 +382,12 @@ let sprites2 t y ~draw =
         end else begin
           incr shown;
           let row = dy / mag in
-          let c = vb t (sct + 16 * !i + row) in
+          let c = vm t (sct + 16 * !i + row) in
           let cc = c land 0x40 <> 0 and ic = c land 0x20 <> 0 in
           if not cc then group := !i;
-          let x0 = vb t (a + 1) - (if c land 0x80 <> 0 then 32 else 0) in
+          let x0 = vm t (a + 1) - (if c land 0x80 <> 0 then 32 else 0) in
           let col = c land 15 in
-          let name = if size = 16 then vb t (a + 2) land 0xFC else vb t (a + 2) in
+          let name = if size = 16 then vm t (a + 2) land 0xFC else vm t (a + 2) in
           let base = spg + name * 8 + row in
           (* a CC sprite with no sprite before it on the line: not shown *)
           if not cc || !group >= 0 then
@@ -350,7 +395,7 @@ let sprites2 t y ~draw =
               let sx = x0 + p in
               if sx >= 0 && sx < 256 then begin
                 let k = p / mag in
-                let byte = if k < 8 then vb t base else vb t (base + 16) in
+                let byte = if k < 8 then vm t base else vm t (base + 16) in
                 if (byte lsr (7 - (k land 7))) land 1 <> 0 then begin
                   if not cc && not ic then begin
                     if Array.unsafe_get t.occ sx = stamp then t.st.(0) <- t.st.(0) lor 0x20
@@ -379,6 +424,14 @@ let sprites2 t y ~draw =
 
 (* ---- the background, a line: lb's colours (0xRRGGBB), 256 or 512 of
    them; the line's width returned ---- *)
+
+(* the bitmaps' page shown: register 2's, or the even page before it (bit
+   5 cleared) on the even fields when register 9's EO is set, and while
+   register 13's blinking is on (as openMSX) *)
+let shown_page t =
+  let r2 = t.regs.(2) in
+  if t.v9938 && ((t.regs.(9) land 4 <> 0 && not t.field) || (t.regs.(13) <> 0 && t.blink_on))
+  then r2 land lnot 0x20 else r2
 
 let background t y =
   let r = t.regs and lb = t.lb in
@@ -460,7 +513,7 @@ let background t y =
     256
   | Graphics4 ->
     (* SCREEN 5: 256 x 4 bits, 128 bytes a line, a page of 32 KB *)
-    let base = ((r.(2) land 0x60) lsl 10) lor (y lsl 7) in
+    let base = ((shown_page t land 0x60) lsl 10) lor (y lsl 7) in
     for x = 0 to 127 do
       let b = vb t (base + x) in
       Array.unsafe_set lb (2 * x) (colour t (b lsr 4));
@@ -469,7 +522,7 @@ let background t y =
     256
   | Graphics5 ->
     (* SCREEN 6: 512 x 2 bits *)
-    let base = ((r.(2) land 0x60) lsl 10) lor (y lsl 7) in
+    let base = ((shown_page t land 0x60) lsl 10) lor (y lsl 7) in
     for x = 0 to 127 do
       let b = vb t (base + x) in
       for k = 0 to 3 do
@@ -479,18 +532,18 @@ let background t y =
     512
   | Graphics6 ->
     (* SCREEN 7: 512 x 4 bits, 256 bytes a line, a page of 64 KB *)
-    let base = ((r.(2) land 0x20) lsl 11) lor (y lsl 8) in
+    let base = ((shown_page t land 0x20) lsl 11) lor (y lsl 8) in
     for x = 0 to 255 do
-      let b = vb t (base + x) in
+      let b = vm t (base + x) in
       Array.unsafe_set lb (2 * x) (colour t (b lsr 4));
       Array.unsafe_set lb (2 * x + 1) (colour t (b land 15))
     done;
     512
   | Graphics7 ->
     (* SCREEN 8: 256 x 8 bits *)
-    let base = ((r.(2) land 0x20) lsl 11) lor (y lsl 8) in
+    let base = ((shown_page t land 0x20) lsl 11) lor (y lsl 8) in
     for x = 0 to 255 do
-      Array.unsafe_set lb x (Array.unsafe_get g7_colour (vb t (base + x)))
+      Array.unsafe_set lb x (Array.unsafe_get g7_colour (vm t (base + x)))
     done;
     256
 
@@ -507,7 +560,15 @@ let border_row t y =
   let bd = backdrop t in
   for x = 0 to t.width - 1 do put t y x bd done
 
-let top t = (t.height - lines_shown t) / 2
+(* register 18's adjustment of the picture: its low nibble the
+   horizontal, its high the vertical, each from -7 (7: left, up) to +8
+   (8: right, down), 0 none (as openMSX: the nibble xor 7, less 7); in
+   the chip's pixels (on the V9938's picture two of ours) and lines *)
+let adjust n = (n lxor 7) - 7
+let hadjust t = if t.v9938 then adjust (t.regs.(18) land 15) else 0
+let vadjust t = if t.v9938 then adjust (t.regs.(18) lsr 4) else 0
+
+let top t = (t.height - lines_shown t) / 2 + vadjust t
 
 let sprites_on t =
   match mode t with
@@ -543,8 +604,10 @@ let draw_line t y ~status =
       let i = Array.unsafe_get t.sidx x in
       if g7 then Array.unsafe_get g7_sprite i else colour t i in
     let bd = backdrop t in
-    for x = 0 to t.left - 1 do put t py x bd; put t py (t.width - 1 - x) bd done;
-    let l = t.left in
+    let l = t.left + 2 * hadjust t in
+    let r = l + (if t.v9938 then 512 else 256) in
+    for x = 0 to l - 1 do put t py x bd done;
+    for x = r to t.width - 1 do put t py x bd done;
     if not t.v9938 then
       for x = 0 to 255 do
         put t py (l + x) (if on && Array.unsafe_get t.drawn x = stamp then spr x else Array.unsafe_get t.lb x)
@@ -561,22 +624,30 @@ let draw_line t y ~status =
       done
   end
 
-(* line [y] of the frame, as the beam reaches it (0 to 261): an active
+(* the frame's lines: 262 (NTSC, 60 a second), or 313 with register
+   9's NT (PAL, 50) *)
+let frame_lines t = if t.v9938 && t.regs.(9) land 2 <> 0 then 313 else 262
+
+(* line [y] of the frame, as the beam reaches it (0 to 261, or 312): an active
    line drawn (or only its sprites' status found) with the VRAM and the
    registers of now; after the last, the bottom border and the frame's
    end (F, the interrupt) *)
 let line t y =
+  sync t;
   t.cur <- y;
   let shown = lines_shown t in
   if y = 0 then begin
+    if t.v9938 then t.field <- not t.field;
     if t.draw then for r = 0 to top t - 1 do border_row t r done;
-    (* text 2's blinking: register 13's on and off times, in tenths of
-       frames' sixes *)
+    (* text 2's blinking, and the bitmaps' pages: register 13's on and
+       off times, ten frames a unit; a time of 0 skipped (as openMSX,
+       tests/msx/rom's pictures) *)
     if t.v9938 && t.regs.(13) <> 0 then begin
+      let len on = (if on then t.regs.(13) lsr 4 else t.regs.(13) land 15) * 10 in
       t.blink_count <- t.blink_count + 1;
-      let on = (t.regs.(13) lsr 4) * 10 and off = (t.regs.(13) land 15) * 10 in
-      if t.blink_count >= (if t.blink_on then on else off) then begin
-        t.blink_on <- not t.blink_on; t.blink_count <- 0
+      if t.blink_count >= len t.blink_on then begin
+        if len (not t.blink_on) > 0 then t.blink_on <- not t.blink_on;
+        t.blink_count <- 0
       end
     end
   end;
@@ -612,9 +683,18 @@ let changed t = t.changed
    latch, the read-ahead (the V9938's palette and command engine), then
    the VRAM ---- *)
 
-let state_size t = if t.v9938 then 64 + 10 + 6 + 32 + Vdp_cmd.state_size + 0x20000 else 8 + 6 + 0x4000
+(* the V9938's after the command engine's: the field, text 2's (and the
+   bitmaps' pages') blinking, its count (none in a state of msx 2.4's and
+   before, whose VRAM is in Graphics 6 and 7 as the CPU saw it) *)
+let extra = 4
+
+let state_size t =
+  if t.v9938 then 64 + 10 + 6 + 32 + Vdp_cmd.state_size + extra + 0x20000 else 8 + 6 + 0x4000
+let old_state_size t =
+  if t.v9938 then state_size t - Vdp_cmd.state_size - extra + Vdp_cmd.old_state_size else state_size t
 
 let save t =
+  sync t;
   let b = Buffer.create (state_size t) in
   let byte v = Buffer.add_char b (Char.chr (v land 0xFF)) in
   if t.v9938 then begin Array.iter byte t.regs; Array.iter byte t.st end
@@ -625,13 +705,18 @@ let save t =
   byte t.first; byte t.buffer;
   if t.v9938 then begin
     Array.iter (fun v -> byte (v lsr 8); byte v) t.palraw;
-    Buffer.add_string b (Vdp_cmd.save t.cmd)
+    Buffer.add_string b (Vdp_cmd.save t.cmd);
+    byte (if t.field then 1 else 0); byte (if t.blink_on then 1 else 0);
+    byte t.blink_count; byte (t.blink_count lsr 8)
   end;
   Buffer.add_bytes b t.vram;
   Buffer.contents b
 
 let restore t s =
-  if String.length s <> state_size t then failwith "vdp: a state of another size";
+  if String.length s <> state_size t && String.length s <> old_state_size t then
+    failwith "vdp: a state of another size";
+  let old = t.v9938 && String.length s <> state_size t in
+  let cmd_size = if old then Vdp_cmd.old_state_size else Vdp_cmd.state_size in
   let p = ref 0 in
   let byte () = let v = Char.code s.[!p] in incr p; v in
   if t.v9938 then begin
@@ -654,8 +739,18 @@ let restore t s =
       let l = byte () in
       set_pal t i ((h lsl 8) lor l)
     done;
-    Vdp_cmd.restore t.cmd (String.sub s !p Vdp_cmd.state_size);
-    p := !p + Vdp_cmd.state_size
+    Vdp_cmd.restore t.cmd (String.sub s !p cmd_size);
+    p := !p + cmd_size;
+    if not old then begin
+      t.field <- byte () <> 0; t.blink_on <- byte () <> 0;
+      let l = byte () in
+      t.blink_count <- l lor (byte () lsl 8)
+    end
   end;
-  Bytes.blit_string s !p t.vram 0 (Bytes.length t.vram);
+  set_planar t;
+  if old && t.planar then
+    (* the VRAM as Graphics 6 or 7's CPU saw it: put where the chip has it *)
+    for a = 0 to Bytes.length t.vram - 1 do Bytes.unsafe_set t.vram (phys t a) s.[!p + a] done
+  else Bytes.blit_string s !p t.vram 0 (Bytes.length t.vram);
+  (match t.time with Some f -> t.synced <- f () | None -> ());
   Array.fill t.changed 0 t.height true

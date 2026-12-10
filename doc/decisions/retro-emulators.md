@@ -371,6 +371,53 @@ the pitch (f + 1: 1119 Hz for f = 99) and the loudness against the PSG
 (0.795 in RMS), which `tests/msx` checks. Not done: the SCC+ (SCC-I),
 the deformation register.
 
+### 15. The V9938 finished: the commands' time, PAL, register 18, interlace, SCREEN 7 and 8's VRAM (2026-12-10)
+
+`msx` 2.5 (mynos-ccb.1-5), what section 13 left undone, each compared
+with openMSX 21 on the host, the reference since real MSX2s are not at
+hand:
+
+- The commands take their time. `vdp_cmd.ml` runs a command a unit (a
+  byte, a pixel) at a time as the machine's T-states go (`Vdp.sync`, at
+  each port's access and each line); CE stays set until it ends. A
+  unit's VDP cycles (6 to a T-state) depend on the command and on what
+  the beam does: the display off or outside the picture's lines, drawing
+  them with the sprites off, with them on; a rectangle's row costs 64
+  more. The numbers are openMSX's, measured with
+  `tests/msx/rom/cmdtime.asm` (a command started at the picture's start,
+  CE polled): they are not the old tables blueMSX and openMSX once had
+  (LMMM with the sprites on: 153, not 197; YMMM 89 and 122, not 68 and
+  125). Every count of that ROM comes within 2% of openMSX's.
+- PAL: with register 9's NT a frame is 313 lines (71,364 T-states, 50 a
+  second), chosen at each frame's start; `Emu_frontend`'s machines give
+  their rate as a function (`hz`), the window and the headless loop
+  pace by it.
+- S#2's EO changes at each frame (openMSX's: interlace or not); with
+  register 9's EO the bitmaps show register 2's page on odd fields and
+  the page before it on even ones, and register 13's blinking alternates
+  them too: a write of register 13 starts its on time (the even page, or
+  text 2's blinking colours), a time of 0 is skipped (openMSX's
+  pictures, taken with `screenshot -raw` in a window: without one it
+  takes none). Interlace's half-line shift is not drawn: a picture of 212
+  lines.
+- Register 18 moves the picture: each nibble from -7 to +8 pixels or
+  lines (the nibble xor 7, less 7, as openMSX).
+- SCREEN 7 and 8 address the VRAM's two banks interleaved (bit 0 of an
+  address the bank): the CPU's accesses, the picture, the sprites and the
+  commands in those modes; the VRAM is kept as the chip's, so a picture
+  written in one mode shows in another as on an MSX2. A state of msx 2.4
+  (the VRAM as the CPU saw it) is converted when it is read.
+- `tests/msx/rom` (sjasmplus): test ROMs whose results `openmsx.sh` takes
+  from openMSX (`NAME.expect`, kept); `tests/msx/msxtest.ml` runs them on
+  msx's MSX2 and compares. `vdp.rom` runs in lane c too, through emu/1
+  (`emutest_msx.byte msx2`).
+- What it cost: three of Zeta's recorded MSX2 plays relied on instant
+  commands and are kept off until they are found again (mynos-qe3k) or
+  the game is as fast as its original (landfall's Descent: 65 frames
+  from its enter to its first update on openMSX, msxdsl's 53;
+  mynos-eohz). A recording made on the emulator holds only as long as
+  the emulator's timing does.
+
 ## Not now
 
 The 128K (its AY is written, with the MSX); memory

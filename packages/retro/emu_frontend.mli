@@ -33,8 +33,8 @@ module type MACHINE = sig
   val title : string
   (** The window's. *)
 
-  val hz : float
-  (** Frames a second. *)
+  val hz : t -> float
+  (** Frames a second, now (the MSX2's PAL changes them). *)
 
   val width : int
   val height : int

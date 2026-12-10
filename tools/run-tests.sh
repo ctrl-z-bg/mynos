@@ -670,7 +670,8 @@ sec_emu() {
 # and drives it through emu/1: the ROM's message read from the screen,
 # PRINT 2+2 typed and its 4 read back, registers, memory, a disassembly,
 # a screenshot, breakpoints, watchpoints, waits, a state saved and loaded;
-# then camlboy (emutest_gb.byte) and the MSX (emutest_msx.byte) the same way
+# then camlboy (emutest_gb.byte) and the MSX (emutest_msx.byte) the same
+# way, and the MSX2 (emutest_msx.byte msx2: a test ROM against openMSX)
 if [ -f tests/emu/emu.img ] && [ -f system/ramdisk.dsk ]; then
     cp tests/emu/emu.img "$tmp/emu.img"
     : > "$tmp/logemu"
@@ -718,6 +719,18 @@ if [ -f tests/emu/emu.img ] && [ -f system/ramdisk.dsk ]; then
     # a minute alone, more on a loaded machine, mynos-at59)
     i=0
     while [ $i -lt 300 ] && ! grep -aq 'emu-msx: all checks passed\|emu-msx: some checks FAILED\|PANIC' "$tmp/logemu"; do
+        sleep 1; i=$((i + 1))
+    done
+    sleep 1        # (the prompt back)
+    # the MSX2: C-BIOS's and a test ROM of tests/msx/rom, its results
+    # compared with openMSX's (mynos-ccb.4); the MSX1 paused meanwhile
+    tools/type-keys.py "$tmp/mon-emu" '/disk/msx/msx.byte --msx2 --headless vdp.rom &\n'
+    i=0
+    while [ $i -lt 60 ] && ! grep -aq 'msx: msx2' "$tmp/logemu"; do sleep 1; i=$((i + 1)); done
+    sleep 1
+    tools/type-keys.py "$tmp/mon-emu" '/disk/msx/emutest_msx.byte msx2\n'
+    i=0
+    while [ $i -lt 300 ] && ! grep -aq 'emu-msx2: all checks passed\|emu-msx2: some checks FAILED\|PANIC' "$tmp/logemu"; do
         sleep 1; i=$((i + 1))
     done
     printf 'quit\n' | socat - "UNIX-CONNECT:$tmp/mon-emu" >/dev/null || true
@@ -2981,6 +2994,10 @@ if [ -f tests/emu/emu.img ]; then
     expect "emu-msx: watch write FC9E (JIFFY), frames 3                ok"
     expect "emu-msx: state saved, 30 frames, loaded: JIFFY back        ok"
     expect "emu-msx: all checks passed"
+    expect "emu-msx2: vdp.rom: its results there                       ok"
+    expect "emu-msx2: vdp.rom: S#2's EO, TR, BD, CE as openMSX's       ok"
+    expect "emu-msx2: vdp.rom: Graphics 7's VRAM interleaved, as openMSX's ok"
+    expect "emu-msx2: all checks passed"
 fi
 reject "PANIC"
 reject "page fault (?)"

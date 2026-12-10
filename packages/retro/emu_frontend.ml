@@ -11,7 +11,7 @@ module type MACHINE = sig
   val program : string
   val service : string
   val title : string
-  val hz : float
+  val hz : t -> float
   val width : int
   val height : int
   val x_scale : int
@@ -285,14 +285,16 @@ module Make (M : MACHINE) = struct
     let st = make file in
     M.set_draw st.m false;
     Printf.printf "%s: %s, no window\n%!" M.program (Emu_service.name st.svc);
-    let start = ref (Mynos.uptime ()) and done_frames = ref 0 in
+    let start = ref (Mynos.uptime ()) and done_frames = ref 0 and rate = ref (M.hz st.m) in
     let frames = ref 0 and since = ref !start in
     while true do
       serve st;
       let now = Mynos.uptime () in
       if st.paused then begin start := now; done_frames := 0; Thread.delay 0.02 end
       else begin
-        let due = int_of_float ((now -. !start) *. M.hz) - !done_frames in
+        let hz = M.hz st.m in
+        if hz <> !rate then begin rate := hz; start := now; done_frames := 0 end;
+        let due = int_of_float ((now -. !start) *. hz) - !done_frames in
         if due > 4 then begin start := now; done_frames := 0 end;
         if due >= 1 then begin
           ignore (run_frame st); incr done_frames; incr frames
@@ -389,10 +391,10 @@ module Make (M : MACHINE) = struct
             Queue.push c chunks;
             while Queue.length chunks > 5 do ignore (Queue.pop chunks) done;
             Condition.signal ready) in
-    let start = ref (Mynos.uptime ()) and done_frames = ref 0 in
+    let start = ref (Mynos.uptime ()) and done_frames = ref 0 and rate = ref (M.hz st.m) in
     let frames = ref 0 and since = ref (Mynos.uptime ()) in
     let title = M.title ^ (match file with Some f -> ": " ^ Filename.basename f | None -> "") in
-    Gui.run ~title ~tick:(1. /. M.hz) width (pic_h + 24) ()
+    Gui.run ~title ~tick:(1. /. !rate) width (pic_h + 24) ()
       (fun ui () ->
          let now = Mynos.uptime () in
          List.iter (function
@@ -415,7 +417,9 @@ module Make (M : MACHINE) = struct
          if ui.Gui.tick then begin
            serve st;
            if not st.paused then begin
-             let due = int_of_float ((now -. !start) *. M.hz) - !done_frames in
+             let hz = M.hz st.m in
+             if hz <> !rate then begin rate := hz; start := now; done_frames := 0 end;
+             let due = int_of_float ((now -. !start) *. hz) - !done_frames in
              let n = max 1 (min 4 due) in
              if due > 4 then begin start := now; done_frames := 0 end;
              let i = ref 0 in
@@ -432,7 +436,7 @@ module Make (M : MACHINE) = struct
              incr windows;
              (* slow: below nine tenths of the machine's rate, for two
                 windows of two seconds *)
-             if !windows > 1 && not st.paused && st.fps < 0.9 *. M.hz then incr slow_windows
+             if !windows > 1 && not st.paused && st.fps < 0.9 *. !rate then incr slow_windows
              else slow_windows := 0;
              if !slow_windows >= 2 && not !too_slow then begin too_slow := true; audio () end
            end;

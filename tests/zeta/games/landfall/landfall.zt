@@ -18,6 +18,10 @@
 # counter set as msxdsl's: msxdsl's screens, frame for frame, to GAME OVER
 # with the same 490 (the run held the lives at 3 with pokes; without them
 # both ROMs lose the game on the way)
+# Kept off (# on: none) since msx 2.5's V9938 commands take their time:
+# Zeta's Descent then starts 12 frames later than msxdsl's (openMSX: 65
+# against 53) and the replay ends at 390 (mynos-eohz).
+# on: none
 # frames: 9300
 # poke: 360:sys_frame:201
 # input: 300:SPACE 302: 434:SPACE 522:LEFT+SPACE 720:RIGHT+SPACE
