@@ -97,5 +97,5 @@ into the library, in the same process: well under a microsecond.
 4. The prelude's tree operations called in process; WPT (dom, html,
    cssom) and the measured pages (YouTube, Bluesky, Gmail's keys)
    against next at each step.
-5. One jsd per Ariadne, in the ariadne package.
+5. (Later, the owner 2026-12-10: jsd stays one system service for now.)
 6. jsd-v8 links the library.
