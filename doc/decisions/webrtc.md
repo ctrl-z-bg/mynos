@@ -289,6 +289,16 @@ the Pi.
   (Ariadne already admitted in that conference: "Join now"): the owner
   heard tonemic's 440 Hz, and Ariadne's sound card played the owner's
   voice (recorded: speech's levels and pauses, silence before joining).
+  Then (2026-12-10): Meet's icons drawn (fonts: GSUB's ligatures for web
+  fonts, fontd's new request); the call view drawn (its toolbar, the
+  tiles). reCAPTCHA, the owner's way ("the legitimate way": its script's
+  failures debugged as any page's, nothing faked): Google's public v3
+  demo gives Ariadne a token its backend verifies; on a fresh meeting the
+  test account knocked, Meet's reCAPTCHA Enterprise token resolved, no
+  error in its frame, the owner admitted it with no warning, and heard
+  the tone. The earlier "failed to generate a token" not seen again
+  (before the event, getStats and SSRC fixes; that session since signed
+  out by Google). Milestone 4's call works: join, knock, sound both ways.
 - Not yet: STUN and TURN servers (server reflexive and relayed
   candidates), ICE restarts, RTCP's reports, data channels (choice 10),
   the descriptions' directions (an offer is always `sendrecv`), more than

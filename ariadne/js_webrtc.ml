@@ -14,7 +14,8 @@ let source = {js|
   if (typeof g.__private !== "function") return;
   const $rtc = g.__private("__rtc"), $trk = g.__private("__trk"), $trackSinks = g.__private("__trackSinks"),
     $micGranted = g.__private("__micGranted"), $remoteTrack = g.__private("__remoteTrack"),
-    $remoteVideoTrack = g.__private("__remoteVideoTrack"), $debugging = g.__private("__debugging");
+    $remoteVideoTrack = g.__private("__remoteVideoTrack"), $debugging = g.__private("__debugging"),
+    $rtcLive = g.__private("__rtcLive");
   if (typeof g[$rtc] !== "function" || typeof g.MediaStreamTrack !== "function") return;
   // (strings sent as their UTF-8 bytes)
   const utf8 = x => {
@@ -665,6 +666,8 @@ let source = {js|
                     config: { iceServers: servers, iceTransportPolicy: pol, bundlePolicy: bundle, rtcpMuxPolicy: "require", iceCandidatePoolSize: 0,
                               certificates: [] } });
       conns.add(this);
+      // (a call open: the page busy, not one to discard when memory is short)
+      if (conns.size === 1 && g[$rtcLive]) g[$rtcLive](true);
     }
     get signalingState() { return st(this).signaling; }
     get iceGatheringState() { return st(this).gathering; }
@@ -975,6 +978,7 @@ let source = {js|
       if (s.sctp) st(s.sctp).state = "closed";
       if (s.id) { try { R("close", [s.id]); } catch (e) {} }
       conns.delete(this);
+      if (conns.size === 0 && g[$rtcLive]) g[$rtcLive](false);
     }
     // (the algorithms WebRTC asks for: ECDSA P-256, RSASSA-PKCS1-v1_5 with
     // SHA-256; expires: at most a year, 30 days by default. rtcd makes a

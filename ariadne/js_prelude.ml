@@ -15526,6 +15526,7 @@ let source = {js|
   // host candidates, and a call's remote tracks made)
   g[privateName("__micGranted")] = () => micGranted;
   // (asked when used: the prelude is run before any page)
+  g[privateName("__rtcLive")] = on => { try { D("rtcLive", on ? "1" : "0"); } catch (e) {} };
   g[privateName("__debugging")] = () => { try { return D("debugging").length > 0; } catch (e) { return false; } };
   g[privateName("__remoteTrack")] = token => new MediaStreamTrack(capKey, { label: "remote audio", remote: token });
   // (a call's video line's: negotiated, no media, muted)

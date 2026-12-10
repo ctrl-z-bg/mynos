@@ -88,6 +88,7 @@ type t = {
   mutable mic_asks : int list;                      (* getUserMedia's asks the window answers (__micAnswer), the first first *)
   mutable mic_next : int;
   mutable mic_live : bool;                          (* a microphone's track is live: the window's sign *)
+  mutable rtc_live : bool;                          (* a call's connection open (webrtc.js): a page busy *)
   mutable mic_test : string option;                 (* WPT's testdriver's set_permission (the runner's only): the origin's
                                                        choice to make, "granted", "denied" or "prompt" *)
   mutable clipboard_write : string -> unit;
@@ -227,7 +228,7 @@ let sandbox_union a b = a @ List.filter (fun f -> not (List.mem f a)) b
 
 let create ?(cookies = ((fun () -> ""), ignore)) ?(fetch = fun _ -> failwith "NetworkError: no network here")
     ?(prefetch = ignore) ?(ready = fun _ -> true) ?(clock = fun () -> 0.) doc =
-  let t = { doc; cookies; fetch; layout_stamp = (fun () -> ""); fetched = ignore; fetches = Hashtbl.create 4; spawn = (fun f -> f ()); gone = false; sleep = ignore; prefetch; prefetch_module = ignore; caret = None; caret_range = None; sel_segments = []; clipboard_read = (fun () -> ""); clipboard_write = ignore; mic_has = (fun () -> false); mic_asks = []; mic_next = 0; mic_live = false; mic_test = None; ready; nodes = Hashtbl.create 256; runtime_nodes = Hashtbl.create 256; downloads_asked = []; changed = false; image_state = (fun _ -> [ "1"; "0"; "0" ]); image_pixels = (fun _ -> []); decode_picture = (fun _ -> []); canvases = Hashtbl.create 2; set_scroll = (fun _ _ _ -> ()); images_watched = Hashtbl.create 4; images_restart = Hashtbl.create 4; geometry = no_geometry; version = 0; qcache = Hashtbl.create 64; qstamp = (-1, -1); parsed = 0; parsed_iframes = []; loading_restyled = false;
+  let t = { doc; cookies; fetch; layout_stamp = (fun () -> ""); fetched = ignore; fetches = Hashtbl.create 4; spawn = (fun f -> f ()); gone = false; sleep = ignore; prefetch; prefetch_module = ignore; caret = None; caret_range = None; sel_segments = []; clipboard_read = (fun () -> ""); clipboard_write = ignore; mic_has = (fun () -> false); mic_asks = []; mic_next = 0; mic_live = false; rtc_live = false; mic_test = None; ready; nodes = Hashtbl.create 256; runtime_nodes = Hashtbl.create 256; downloads_asked = []; changed = false; image_state = (fun _ -> [ "1"; "0"; "0" ]); image_pixels = (fun _ -> []); decode_picture = (fun _ -> []); canvases = Hashtbl.create 2; set_scroll = (fun _ _ _ -> ()); images_watched = Hashtbl.create 4; images_restart = Hashtbl.create 4; geometry = no_geometry; version = 0; qcache = Hashtbl.create 64; qstamp = (-1, -1); parsed = 0; parsed_iframes = []; loading_restyled = false;
             navigation = None; target_navs = []; outbox = []; opened = []; activation = neg_infinity; sandbox = []; clock;
             start_worker = (fun _ _ -> failwith "no workers here"); end_worker = ignore; claim_port = ignore;
             ever_active = false; storage = (fun _ -> []); session_storage = (fun _ -> []); submit_request = None;
@@ -2015,6 +2016,8 @@ let rec call_ t op (args : string list) : string list =
      window's to answer; a live track; whether there is one *)
   | "micAsk", [] -> t.mic_next <- t.mic_next + 1; t.mic_asks <- t.mic_asks @ [ t.mic_next ]; [ string_of_int t.mic_next ]
   | "micLive", [ on ] -> t.mic_live <- on = "1"; []
+  (* (webrtc.js: an RTCPeerConnection open, or the last one closed) *)
+  | "rtcLive", [ on ] -> t.rtc_live <- on = "1"; []
   | "micHas", [] -> [ (if t.mic_has () then "1" else "0") ]
   | "clipboardWrite", [ s ] -> t.clipboard_write s; []
   (* the caret to draw (none: ""), as the selection is in an editing host *)
