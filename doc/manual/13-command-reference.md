@@ -419,7 +419,7 @@ cat a.txt b.txt > both.txt
 cat /disk/notes.txt | cat
 ```
 
-**See also** ECHO, EDIT; chapter 7.
+**See also** ECHO, EDIT, HEAD, TAIL; chapter 7.
 
 ---
 
@@ -737,6 +737,29 @@ from any program. `gui check` compares the display server's description
 of its protocol with the library's (for the tests).
 
 **See also** chapter 10.
+
+---
+
+### HEAD, TAIL
+
+**Purpose** Print the first or the last lines.
+
+**Syntax** `head [-n N | -N] [FILE...]`, `tail [-n N | -N] [FILE...]`
+
+**Type** Built in.
+
+**Description** `head` writes the first N lines (10 if not said) of the
+files, one after the other, or of its input (from `<` or a pipe);
+`tail` the last N.
+
+**Examples**
+
+```
+log | tail -40
+head -n 3 /init.rc
+```
+
+**See also** CAT, LOG.
 
 ---
 
