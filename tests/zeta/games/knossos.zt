@@ -13,6 +13,7 @@
 # frames: 200
 # input: 60:SPACE 66:
 # expect log: room 63 at 50 96
+# expect sound: yes
 # scenario: north
 # Up through the entrance's north door: the next room.
 # frames: 700
@@ -35,6 +36,9 @@ game "Knossos" for zx128
 
 use "duel"
 use "knossos"
+
+# the labyrinth's music: eerie (the audio bank, with the duel's sound)
+song labyrinth_m = mml "knossos/sound/labyrinth.mml" bank auto
 
 # H: the way to the Minotaur (the owner: "a cheat hint")
 controls:
@@ -98,7 +102,7 @@ proc enter_room(r: u8, x: u8, y: u8):
 # draw(255)): the floor, the back walls three high, the front ones one (low
 # enough to see in over them), its doors in the middle of its walls, its
 # items (a block here, a pit there)
-proc build(r: u8):
+proc build(r: u8) bank 4:
     palace.clear(0)
     for y in 0 .. 7:
         for x in 0 .. 7:
@@ -131,7 +135,7 @@ proc hud():
     text 24, 0, "LIVES"
     number 30, 0, lives digits 1
 
-screen Title:
+screen Title music labyrinth_m:
     text center 4, "KNOSSOS"
     text center 6, "THESEUS IN THE LABYRINTH"
     text 2, 9, "FIND THE MINOTAUR AT ITS HEART"
@@ -147,7 +151,7 @@ screen Title:
         lives = 3
         go Play
 
-scene Play:
+scene Play music labyrinth_m:
     enter:
         if not hero.alive: spawn Hero()
         enter_room(start_room, 50, 96)

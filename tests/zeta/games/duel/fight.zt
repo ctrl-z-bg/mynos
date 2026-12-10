@@ -31,6 +31,15 @@ tiles vase = txt "duel/tiles.txt" names "blank key_tl key_tr key_bl key_br groun
 
 # (the frames, T_* and M_*, and where blows land: poses.zt)
 
+# the sound (the 128K's AY; all in the audio bank): the fight's theme; the
+# Minotaur's roar as each attack begins, his cry when struck; Theseus's
+# "uh" when struck; the clang of a parry
+song duel_m = mml "duel/sound/duel.mml" bank auto
+sfx roar = tone volume [5, 8, 11, 13, 14, 15, 15, 15, 15, 14, 14, 13, 13, 12, 11, 10, 8, 6, 4, 2, 0] period [31, 31, 30, 30, 29, 29, 30, 31, 31, 30, 29, 29, 30, 31, 31, 31, 31, 31, 31, 31, 31] noise bank auto
+sfx cry = tone volume [15, 15, 14, 14, 13, 12, 11, 10, 9, 8, 6, 4, 2, 0] period [380, 400, 420, 450, 480, 520, 560, 600, 640, 680, 720, 760, 800, 840] bank auto
+sfx uh = tone volume [12, 13, 12, 10, 8, 5, 2, 0] period [520, 540, 560, 600, 640, 680, 720, 760] bank auto
+sfx clang = tone volume [15, 13, 11, 9, 7, 5, 3, 1, 0] period [2, 2, 3, 3, 4, 4, 5, 5, 6] noise bank auto
+
 # the heights of a blow, and of a parry
 const HIGH = 1
 const MID = 2
@@ -66,7 +75,7 @@ var ai: u8 = 1                           # 0: the Minotaur only walks (a test's 
 
 # an actor's animation: frames a0 .. a0 + an - 1 (poses.zt's sequences), each
 # rate steps; looping (cyc), or held on its last (ended); a loop's wrap told
-actor Fighter:
+actor Fighter bank 3:
     st: u8
     hp: u8 = FULL
     pose: u8
@@ -186,6 +195,7 @@ actor Fighter:
         # open only where a parry left him, just after it: else he guards
         if beast.st != S_STUN or beast.open != blow:
             log "parried by the minotaur"
+            sound clang priority 2
             if beast.st != S_STUN: beast.guard(blow)
             flash = 1
             return
@@ -197,6 +207,7 @@ actor Fighter:
     proc wound(n: u8):
         if st == S_DOWN: return
         log "hit theseus {}", n
+        sound uh priority 3
         flash = 3
         freeze = 4
         if hp <= n:
@@ -215,7 +226,7 @@ actor Fighter:
         st = S_WIN
         play(T_WIN_A, T_WIN_N, 5, false)
 
-actor Beast:
+actor Beast bank 3:
     st: u8
     t: u8
     hp: u8 = FULL
@@ -286,6 +297,7 @@ actor Beast:
                 if ai == 3: r = 5
                 landed = false
                 st = S_WIND
+                sound roar priority 1
                 if r < 4:
                     blow = HIGH
                     wind = 3
@@ -383,6 +395,7 @@ actor Beast:
             st = S_STUN
             t = OPEN
             play(M_STAG_A, M_STAG_N, 4, true)
+            sound clang priority 2
             log "parried by theseus, open {}", open
             return
         if blow == HIGH: fighter.wound(12)
@@ -392,6 +405,7 @@ actor Beast:
     proc wound(n: u8):
         if st == S_DOWN: return
         log "hit minotaur {}", n
+        sound cry priority 3
         flash = 3
         freeze = 4
         if hp <= n:
@@ -441,7 +455,7 @@ proc vase_drawn():
     bright(0, 1)
     bright(4, 19)
 
-scene Fight:
+scene Fight music duel_m:
     enter:
         vase_drawn()
         backdrop tiles

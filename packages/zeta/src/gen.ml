@@ -2294,6 +2294,19 @@ let build (g : game) =
     List.iter (fun b ->
         pr "; ---- bank %d\n    org 0xC000\n%s%s" b (match List.assoc_opt b bank_texts with Some t -> t | None -> "")
           (match List.assoc_opt b g.fig_banks with Some t -> t | None -> "");
+        (* the tables the program puts in this bank (const … bank N) *)
+        List.iter (fun (b', (s : Check.sym)) ->
+            if b' = b then begin
+              pr "%s:\n" s.label;
+              let et = match s.sty with Rom (et, _) -> et | t -> t in
+              let rec rows = function
+                | [] -> ()
+                | l -> let row = List.filteri (fun i _ -> i < 16) l and rest = List.filteri (fun i _ -> i >= 16) l in
+                  if elem_size et = 2 then pr "    dw %s\n" (String.concat "," (List.map (fun v -> string_of_int (v land 0xFFFF)) row))
+                  else pr "    db %s\n" (String.concat "," (List.map (fun v -> string_of_int (v land 0xFF)) row));
+                  rows rest in
+              rows (List.map (Check.raw_of 0 et) s.rom)
+            end) g.banked;
         if b = !audio_bank then
           List.iter (fun (s : Check.sym) ->
               if in_audio s then begin

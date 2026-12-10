@@ -13,6 +13,7 @@
 # Theseus stands still: the Minotaur comes and strikes him.
 # frames: 1200
 # expect log: hit theseus
+# expect sound: yes
 
 # scenario: parry
 # Theseus holds his shield high: the fist and the horns stopped on it.

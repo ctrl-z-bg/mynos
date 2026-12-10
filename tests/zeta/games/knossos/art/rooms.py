@@ -86,13 +86,13 @@ with open(os.path.join(out, 'labyrinth.zt'), 'w') as f:
     f.write("# each room's doors: 1 west, 2 east, 4 north, 8 south\n")
     f.write('const DOORS: rom u8[] = [%s]\n' % ', '.join(str(sum(b for d, b in (('w', 1), ('e', 2), ('n', 4), ('s', 8)) if d in doors[r])) for r in range(N * N)))
     f.write("# each room's items, RS[r] to RS[r + 1] of IC (the cell: x + 8 y + 64 z)\n"
-            "# and IB (the block there; 0 a pit in the floor)\n")
+            "# and IB (the block there; 0 a pit in the floor); in bank 4, with build\n")
     rs = [0]
     for it in items: rs.append(rs[-1] + len(it))
-    f.write('const RS: rom u16[] = [%s]\n' % ', '.join(map(str, rs)))
+    f.write('const RS: rom u16[] = [%s] bank 4\n' % ', '.join(map(str, rs)))
     flat = [c for it in items for c in it]
-    f.write('const IC: rom u8[] = [%s]\n' % ', '.join(str(x + 8 * y + 64 * z) for (x, y, z, b) in flat))
-    f.write('const IB: rom u8[] = [%s]\n' % ', '.join(str(b) for (x, y, z, b) in flat))
+    f.write('const IC: rom u8[] = [%s] bank 4\n' % ', '.join(str(x + 8 * y + 64 * z) for (x, y, z, b) in flat))
+    f.write('const IB: rom u8[] = [%s] bank 4\n' % ', '.join(str(b) for (x, y, z, b) in flat))
     # the way to the Minotaur from each room (the H key's hint): the door
     # to the neighbour nearer him, as the key that walks to it (1 LEFT,
     # west; 2 RIGHT, east; 3 UP, north; 4 DOWN, south; 0 his room)
