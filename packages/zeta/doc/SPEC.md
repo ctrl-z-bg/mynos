@@ -1285,7 +1285,7 @@ hud top:                                      # or: bottom, at (x, y), pages 2 (
 screen Title picture "title.png" music theme:        # picture: MSX2 bitmap, or tiles; not yet
     text center 8, "THE ROOMS"
     number 20, 2, best digits 6                      # best: not yet; zt today: digits 1 to 5
-    blink center 20, "PUSH SPACE" every 32
+    blink center 20, "PRESS SPACE" every 32
     on fire: new game; go Play
     after 900: demo                                  # §C12; not yet
 screen Over keep:                                    # over the last room
