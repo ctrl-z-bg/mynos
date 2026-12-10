@@ -993,7 +993,7 @@ let check name =
 let info name =
   let e = find name in
   say "%s %s\n%s\nlicence: %s\narchive: %s, %d bytes%s\nbuilt on MyNOS %s\n"
-    e.name e.version e.description e.license e.archive e.size
+    e.name (version_text e.version e.revision) e.description e.license e.archive e.size
     (if e.compression = "none" then "" else ", " ^ e.compression) e.mynos;
   (match List.find_opt (fun c -> c.id = e.category) (index_categories ()) with
    | Some c -> say "category: %s\n" c.title

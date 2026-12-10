@@ -31,6 +31,8 @@
 /* registers of a device, not RAM (mapPhysical): device memory, its real
    address */
 #define PF_DEVICE          (1UL << 59)
+/* write-combining (mapPhysical's flag, x86-64's): a device's, as before */
+#define PF_WC              PF_DEVICE
 /* no hardware access and dirty bits on ARMv8.0: kept by software (the
    pager's clock; a page that may be written counts as written) */
 #define PF_ACCESSED        (1UL << 60)

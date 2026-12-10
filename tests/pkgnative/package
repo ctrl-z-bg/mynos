@@ -3,6 +3,7 @@
 # the processor it was built for, its configuration, its service
 NAME=pkghello
 VERSION=1.0
+REVISION=1     # (a port's revision, mynos-pjz1: pkg info shows it)
 DESCRIPTION='A test of native packages: a program, its configuration, its service'
 CATEGORY=system
 LICENSE=GPL-2.0-or-later

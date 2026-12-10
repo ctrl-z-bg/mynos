@@ -16,7 +16,10 @@
 # relative to the repository, as the tests' server serves it; publishing
 # gives the release's URL).
 #
-# A spec (shell assignments) names: NAME, VERSION, DESCRIPTION, LICENSE;
+# A spec (shell assignments) names: NAME, VERSION (a port's: the version
+# it was ported from, as its authors number it), DESCRIPTION, LICENSE;
+# REVISION, a port's: MyNOS's changes to it, 1, 2... (none: 0), for the
+# same VERSION (pkg upgrades to it: another archive);
 # CATEGORY, one of packages/categories's (in the index only); ARCHS, the processors to build for (i386 x86_64 aarch64; without it, the
 # one of the first binary, from its ELF header); FILES, the package's
 # files, SOURCE:PATH ($ARCH in SOURCE stands for the processor:
@@ -75,7 +78,7 @@ entries=
 for spec in "$@"; do
     NAME= VERSION= DESCRIPTION= LICENSE= ARCHS= FILES= BINARIES= RUN= CONFIG=
     SERVICES= PROVIDES= DEPENDS= DOC= SOURCE= SCRIPT_COMMANDS= CATEGORY= ON_INSTALL= ON_REMOVE=
-    MIN_MYNOS= GENERATION=
+    MIN_MYNOS= GENERATION= REVISION=
     . "./$spec"
     printf '%s\n' "$categories" | cut -d' ' -f1 | grep -qxF "$CATEGORY" ||
         { echo "pkg-build-native: $NAME: CATEGORY '$CATEGORY' is not in packages/categories" >&2; exit 1; }
@@ -134,7 +137,7 @@ for spec in "$@"; do
         cat > "$d/package.json" <<JSON
 {
   "name": "$(json "$NAME")",
-  "version": "$(json "$VERSION")",
+  "version": "$(json "$VERSION")",$( [ -n "$REVISION" ] && printf '\n  "revision": %d,' "$REVISION" )
   "description": "$(json "$DESCRIPTION")",
   "license": "$(json "$LICENSE")",
   "kind": "native",
@@ -162,8 +165,8 @@ JSON
         rm -rf "$d"
     done
     [ -z "$archives" ] && continue
-    entry=$(printf '    {"name": "%s", "version": "%s", "description": "%s",\n     "license": "%s", "kind": "native", "mynos": "%s", "category": "%s",\n     "generation": "%s", "min_mynos": "%s",\n     "depends": [%s], "programs": [%s],\n     "archives": {\n%s\n     }}' \
-        "$(json "$NAME")" "$(json "$VERSION")" "$(json "$DESCRIPTION")" "$(json "$LICENSE")" \
+    entry=$(printf '    {"name": "%s", "version": "%s",%s "description": "%s",\n     "license": "%s", "kind": "native", "mynos": "%s", "category": "%s",\n     "generation": "%s", "min_mynos": "%s",\n     "depends": [%s], "programs": [%s],\n     "archives": {\n%s\n     }}' \
+        "$(json "$NAME")" "$(json "$VERSION")" "$( [ -n "$REVISION" ] && printf ' "revision": %d,' "$REVISION" )" "$(json "$DESCRIPTION")" "$(json "$LICENSE")" \
         "$(json "$mynos")" "$(json "$CATEGORY")" "$GENERATION" "$MIN_MYNOS" "$(jlist "$DEPENDS")" "$(jlist "$commands")" "$archives")
     entries=${entries:+$entries,
 }$entry

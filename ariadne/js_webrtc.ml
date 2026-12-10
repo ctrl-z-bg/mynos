@@ -13,7 +13,8 @@ let source = {js|
   const g = globalThis;
   if (typeof g.__private !== "function") return;
   const $rtc = g.__private("__rtc"), $trk = g.__private("__trk"), $trackSinks = g.__private("__trackSinks"),
-    $micGranted = g.__private("__micGranted"), $remoteTrack = g.__private("__remoteTrack");
+    $micGranted = g.__private("__micGranted"), $remoteTrack = g.__private("__remoteTrack"),
+    $remoteVideoTrack = g.__private("__remoteVideoTrack");
   if (typeof g[$rtc] !== "function" || typeof g.MediaStreamTrack !== "function") return;
   // (strings sent as their UTF-8 bytes)
   const utf8 = x => {
@@ -172,7 +173,7 @@ let source = {js|
     setStreams(...streams) { st(this).streams = streams; }
     getStats() { return st(this).pc.getStats(); }
     static getCapabilities(kind) {
-      if (kind !== "audio") return null;
+      if (kind !== "audio") return null;                // (no video sent: no camera, no encoder)
       return { codecs: [{ mimeType: "audio/opus", clockRate: 48000, channels: 2, sdpFmtpLine: "minptime=10;useinbandfec=1" }], headerExtensions: [] };
     }
   }
@@ -181,12 +182,18 @@ let source = {js|
     constructor() { throw new TypeError("Illegal constructor"); }
     get track() { return st(this).track; }
     get transport() { return null; }
-    getParameters() { return { headerExtensions: [], rtcp: { cname: "", reducedSize: true },
-                               codecs: [{ payloadType: 111, mimeType: "audio/opus", clockRate: 48000, channels: 2 }] }; }
+    getParameters() {
+      return { headerExtensions: [], rtcp: { cname: "", reducedSize: true },
+               codecs: st(this).track.kind === "video" ? [{ payloadType: 96, mimeType: "video/VP8", clockRate: 90000 }]
+                 : [{ payloadType: 111, mimeType: "audio/opus", clockRate: 48000, channels: 2 }] };
+    }
     getContributingSources() { return []; }
     getSynchronizationSources() { return []; }
     getStats() { return st(this).pc.getStats(); }
-    static getCapabilities(kind) { return RTCRtpSender.getCapabilities(kind); }
+    // (a video line received: negotiated, its packets dropped, VP8 named)
+    static getCapabilities(kind) {
+      return kind === "video" ? { codecs: [{ mimeType: "video/VP8", clockRate: 90000 }], headerExtensions: [] } : RTCRtpSender.getCapabilities(kind);
+    }
   }
   tag(RTCRtpReceiver, "RTCRtpReceiver");
   class RTCRtpTransceiver {
@@ -240,19 +247,84 @@ let source = {js|
     if (s.id === 0) { const r = R("new")[0]; s.id = r[0]; s.token = r[1]; }
     return s.id;
   };
-  const transceiverOf = pc => {
+  // (the transceivers: the first audio one is the call's, rtcd's sound
+  // both ways; the others, audio or video, negotiated without media,
+  // their remote tracks silent, a video one's muted)
+  const newTransceiver = (pc, kind, direction) => {
     const s = st(pc);
-    let t = s.transceivers.find(x => !st(x).stopping);
-    if (t) return t;
-    t = Object.create(RTCRtpTransceiver.prototype);
+    const t = Object.create(RTCRtpTransceiver.prototype);
     const sender = Object.create(RTCRtpSender.prototype), receiver = Object.create(RTCRtpReceiver.prototype);
     handle(pc);
+    const call = kind === "audio" && !primaryOf(pc);
     S.set(sender, { pc, track: null, streams: [] });
-    S.set(receiver, { pc, track: g[$remoteTrack](s.token) });
-    S.set(t, { pc, sender, receiver, direction: "sendrecv", current: null, mid: null, stopping: false });
+    S.set(receiver, { pc, track: kind === "video" ? g[$remoteVideoTrack]() : g[$remoteTrack](call ? s.token : -1) });
+    S.set(t, { pc, kind, sender, receiver, direction: direction || "sendrecv", current: null, mid: null, stopping: false, call });
     s.transceivers.push(t);
     return t;
   };
+  const primaryOf = pc => st(pc).transceivers.find(x => st(x).call && !st(x).stopping);
+  const transceiverOf = pc => primaryOf(pc) || newTransceiver(pc, "audio");
+  // (a transceiver's mid: its own, or the first number no other has, in
+  // the transceivers' order: the same at createOffer and at
+  // setLocalDescription)
+  const midsOf = pc => {
+    const ts = st(pc).transceivers, used = new Set(ts.map(t => st(t).mid).filter(m => m !== null)), out = new Map();
+    let k = 0;
+    for (const t of ts) {
+      if (st(t).mid !== null) { out.set(t, st(t).mid); continue; }
+      if (st(t).stopping) continue;
+      while (used.has(String(k))) k++;
+      used.add(String(k)); out.set(t, String(k));
+    }
+    return out;
+  };
+  // (rtcd's layout of a description: "KIND MID DIRECTION" a line; an
+  // offer's, the transceivers'; an answer's, the remote offer's lines in
+  // their order, each one's direction the transceiver's against the
+  // offer's, a line rtcd cannot carry (a data channel's) or stopped refused)
+  const REVERSE = { sendrecv: "sendrecv", sendonly: "recvonly", recvonly: "sendonly", inactive: "inactive" };
+  const both = (a, b) => {
+    const send = /send/.test(a) && /send/.test(b), recv = /recv/.test(a) && /recv/.test(b);
+    return send && recv ? "sendrecv" : send ? "sendonly" : recv ? "recvonly" : "inactive";
+  };
+  const layoutOf = (pc, answer) => {
+    const s = st(pc);
+    let lines;
+    if (answer) {
+      lines = (s.remoteLines || []).map(l => {
+        const t = l.t;
+        const dir = !t || st(t).stopping || l.port === 0 ? "reject" : both(st(t).direction, REVERSE[l.dir] || "inactive");
+        return l.kind + " " + l.mid + " " + dir;
+      });
+    } else {
+      const mids = midsOf(pc);
+      lines = s.transceivers.filter(t => mids.has(t)).map(t => st(t).kind + " " + mids.get(t) + " " + (st(t).stopping ? "reject" : st(t).direction));
+    }
+    const first = lines.find(l => !/ reject$/.test(l));
+    s.firstMid = first ? first.split(" ")[1] : "0";
+    return lines.join("\n") + "\n";
+  };
+  // (a description changed by the page before setLocalDescription, as
+  // Meet adds its rtcp-fb lines: taken as the other browsers take it, if
+  // what rtcd made stands, ICE's credentials, the fingerprint, the lines'
+  // kinds and mids; rtcd's own description is the one used, the page's
+  // the one shown. The Standard's InvalidModificationError otherwise)
+  const sameCall = (a, b) => {
+    if (a === b) return true;
+    const key = sdp => {
+      const l = linesOf(sdp).map(x => x.kind + " " + x.mid).join(",");
+      const v = k => (sdp.match(new RegExp("^a=" + k + ":.*$", "gm")) || []).map(x => x.trim()).sort().join(" ");
+      return l + "|" + v("ice-ufrag") + "|" + v("ice-pwd") + "|" + v("fingerprint");
+    };
+    return key(a) === key(b);
+  };
+  // (a description's m-lines: kind, port, mid, direction)
+  const linesOf = sdp => sdp.split(/\r?\nm=/).slice(1).map((m, i) => {
+    const h = /^(\S+) (\d+)/.exec(m) || [, "", "0"];
+    return { kind: h[1], port: +h[2], mid: (/^a=mid:(\S+)/m.exec(m) || [, String(i)])[1],
+             dir: (/^a=(sendrecv|sendonly|recvonly|inactive)\s*$/m.exec(m) || [, "sendrecv"])[1],
+             msid: (/^a=msid:(\S+)/m.exec(m) || [, null])[1] };
+  });
   // (the track's sound sent while a sender has a live track and its
   // transceiver sends; the track disabled: silence. The microphone's, or
   // a MediaStreamAudioDestinationNode's: its node writes the ring, told
@@ -260,7 +332,7 @@ let source = {js|
   const sendState = pc => {
     const s = st(pc);
     if (s.closed || !s.id) return;
-    const t = s.transceivers.find(x => !st(x).stopping);
+    const t = primaryOf(pc);
     const tr = t && st(st(t).sender).track;
     const on = !!(tr && tr.readyState === "live" && !tr[$trk].remote && /send/.test(st(t).direction));
     const fed = on && tr[$trk].feed ? tr : null;
@@ -319,7 +391,7 @@ let source = {js|
     if (s.evq.length) { s.evTask = true; g.setTimeout(() => nextEvent(pc), 0); }
     if (kind === "icecandidate") {
       if (s.gathering === "new") { s.gathering = "gathering"; fire(pc, new g.Event("icegatheringstatechange")); }
-      const c = new RTCIceCandidate({ candidate: value, sdpMid: "0", sdpMLineIndex: 0 });
+      const c = new RTCIceCandidate({ candidate: value, sdpMid: s.firstMid || "0", sdpMLineIndex: 0 });
       s.localCands.push(value);
       fire(pc, new RTCPeerConnectionIceEvent("icecandidate", { candidate: c }));
     } else if (kind === "gathered") {
@@ -351,7 +423,16 @@ let source = {js|
   };
   // (the descriptions' text: their candidates with them, as gathered; the
   // same object until a candidate is added)
-  const withCandidates = (sdp, cands) => cands.length ? sdp + cands.map(c => "a=" + c + "\r\n").join("") : sdp;
+  // (the candidates in the first bundled m-line, its port not 0)
+  const withCandidates = (sdp, cands) => {
+    if (!cands.length) return sdp;
+    const parts = sdp.split(/(?=\r?\nm=)/), add = cands.map(c => "a=" + c + "\r\n").join("");
+    const i = parts.findIndex((p, k) => k > 0 && !/^\r?\nm=\S+ 0 /.test(p));
+    if (i < 0) return sdp + add;
+    if (i === parts.length - 1) parts[i] = parts[i] + add;
+    else parts[i] = parts[i] + "\r\n" + add.slice(0, -2);
+    return parts.join("");
+  };
   const descObject = (d, cands) => {
     if (!d) return null;
     if (!d.obj || d.objCands !== cands.length) { d.obj = new RTCSessionDescription({ type: d.type, sdp: withCandidates(d.sdp, cands) }); d.objCands = cands.length; }
@@ -440,8 +521,8 @@ let source = {js|
     createOffer() {
       return chain(this, () => {
         const s = st(this);
-        if (!s.transceivers.length) transceiverOf(this);          // (rtcd's offers have their audio)
-        const sdp = text(R("offer", [handle(this)])[1][0]);
+        if (!s.transceivers.length) transceiverOf(this);          // (an offer without a transceiver: the call's audio)
+        const sdp = text(R("offer", [handle(this)], [layoutOf(this, false)])[1][0]);
         s.lastOffer = sdp;
         return { type: "offer", sdp };
       });
@@ -451,7 +532,7 @@ let source = {js|
         const s = st(this);
         if (s.signaling !== "have-remote-offer" && s.signaling !== "have-local-pranswer")
           throw DE("createAnswer without a remote offer", "InvalidStateError");
-        const sdp = text(R("answer", [handle(this)])[1][0]);
+        const sdp = text(R("answer", [handle(this)], [layoutOf(this, true)])[1][0]);
         s.lastAnswer = sdp;
         return { type: "answer", sdp };
       });
@@ -469,11 +550,11 @@ let source = {js|
           return;
         }
         if (!sdp) {
-          if (!s.transceivers.length) transceiverOf(this);
-          sdp = text(R(type === "offer" ? "offer" : "answer", [handle(this)])[1][0]);
-        } else if (type === "offer" && s.lastOffer !== null && sdp !== s.lastOffer)
+          if (type === "offer" && !s.transceivers.length) transceiverOf(this);
+          sdp = text(R(type === "offer" ? "offer" : "answer", [handle(this)], [layoutOf(this, type !== "offer")])[1][0]);
+        } else if (type === "offer" && s.lastOffer !== null && !sameCall(sdp, s.lastOffer))
           throw DE("the offer is not the last createOffer gave", "InvalidModificationError");
-        else if (type === "answer" && s.lastAnswer !== null && sdp !== s.lastAnswer)
+        else if (type === "answer" && s.lastAnswer !== null && !sameCall(sdp, s.lastAnswer))
           throw DE("the answer is not the last createAnswer gave", "InvalidModificationError");
         if (type === "offer") {
           if (s.signaling !== "stable" && s.signaling !== "have-local-offer") throw DE("an offer in state " + s.signaling, "InvalidStateError");
@@ -512,30 +593,48 @@ let source = {js|
         if (type === "offer" && s.signaling !== "stable" && s.signaling !== "have-remote-offer") throw DE("an offer in state " + s.signaling, "InvalidStateError");
         if ((type === "answer" || type === "pranswer") && s.signaling !== "have-local-offer" && s.signaling !== "have-remote-pranswer")
           throw DE("an answer in state " + s.signaling, "InvalidStateError");
-        const audio = /^m=audio /m.test(sdp);
         // (rtcpMuxPolicy "require": every media section muxes RTCP)
         const sections = sdp.split(/\r?\nm=/).slice(1);
         if (sections.some(m => !/^(application|[^ ]+ 0 )/.test(m) && !/^a=rtcp-mux\s*$/m.test(m)))
           throw DE("a media section without rtcp-mux (rtcpMuxPolicy require)", "InvalidAccessError");
         try { R("remote", [handle(this), type === "offer" ? 1 : 0], [sdp]); }
         catch (e) { throw DE(String(e && e.message || e), "OperationError"); }
-        const t = audio ? transceiverOf(this) : null;
+        // (each audio or video line its transceiver: the one of its mid; an
+        // offer's, else one of its kind without a mid (the call's first for
+        // audio), else a new one, recvonly (JSEP 5.10))
+        const lines = linesOf(sdp);
+        for (const l of lines) {
+          if (l.kind !== "audio" && l.kind !== "video") continue;
+          l.t = s.transceivers.find(x => st(x).mid === l.mid) || null;
+          if (!l.t && type === "offer" && l.port !== 0) {
+            const free = x => st(x).kind === l.kind && st(x).mid === null && !st(x).stopping;
+            l.t = (l.kind === "audio" && primaryOf(this) && free(primaryOf(this)) ? primaryOf(this) : s.transceivers.find(free))
+              || newTransceiver(this, l.kind, "recvonly");
+            st(l.t).mid = l.mid;
+          }
+        }
         if (type === "offer") {
           s.pendingRemote = { type, sdp };
-          if (t) st(t).mid = (/^a=mid:(\S+)/m.exec(sdp) || [, "0"])[1];
+          s.remoteLines = lines;
           setSignaling(this, "have-remote-offer");
         } else if (type === "answer") {
           s.remote = { type, sdp }; s.local = s.pendingLocal; s.pendingLocal = s.pendingRemote = null;
           for (const x of s.transceivers) st(x).current = st(x).direction;
           setSignaling(this, "stable");
         } else { s.pendingRemote = { type, sdp }; setSignaling(this, "have-remote-pranswer"); }
-        // (the remote track, once: its event; the stream the remote's msid names)
-        if (t && !st(t).fired && /^a=(sendrecv|sendonly)/m.test(sdp)) {
+        // (each remote track, once: its event; the stream its line's msid
+        // names, one for the lines naming the same)
+        const streams = new Map();
+        for (const l of lines) {
+          const t = l.t;
+          if (!t || l.port === 0 || st(t).fired || !/send/.test(l.dir)) continue;
           st(t).fired = true;
           const track = st(st(t).receiver).track;
-          const ms = /^a=msid:(\S+)/m.exec(sdp);
-          const stream = new g.MediaStream([track]);
-          if (ms && ms[1] !== "-") Object.defineProperty(stream, "id", { configurable: true, value: ms[1] });
+          let stream = l.msid && l.msid !== "-" ? streams.get(l.msid) : null;
+          if (!stream) {
+            stream = new g.MediaStream([track]);
+            if (l.msid && l.msid !== "-") { Object.defineProperty(stream, "id", { configurable: true, value: l.msid }); streams.set(l.msid, stream); }
+          } else stream.addTrack(track);
           fire(this, new RTCTrackEvent("track", { receiver: st(t).receiver, track, streams: [stream], transceiver: t }));
         }
       });
@@ -556,7 +655,7 @@ let source = {js|
       const s = st(this);
       if (s.closed) throw DE("the connection is closed", "InvalidStateError");
       if (!(track instanceof g.MediaStreamTrack)) throw new TypeError("addTrack: not a MediaStreamTrack");
-      if (track.kind !== "audio") throw DE("only audio calls", "NotSupportedError");
+      if (track.kind !== "audio") throw DE("no video sent (no camera, no encoder)", "NotSupportedError");
       for (const t of s.transceivers) if (st(st(t).sender).track === track) throw DE("the track has a sender already", "InvalidAccessError");
       const t = transceiverOf(this), sender = st(t).sender;
       if (st(sender).track) throw DE("one audio track a connection", "NotSupportedError");
@@ -585,13 +684,14 @@ let source = {js|
       init = dict(init, "init");
       const kind = trackOrKind instanceof g.MediaStreamTrack ? trackOrKind.kind : String(trackOrKind);
       if (kind !== "audio" && kind !== "video") throw new TypeError("addTransceiver: audio or video");
-      if (kind !== "audio") throw DE("only audio calls", "NotSupportedError");
-      if (s.transceivers.some(x => !st(x).stopping)) throw DE("one audio transceiver a connection", "NotSupportedError");
       const dir = init.direction === undefined ? "sendrecv" : String(init.direction);
       if (!DIRECTIONS.includes(dir) || dir === "stopped") throw new TypeError("direction: sendrecv, sendonly, recvonly or inactive");
-      const t = transceiverOf(this);
-      st(t).direction = dir;
-      if (trackOrKind instanceof g.MediaStreamTrack) { st(st(t).sender).track = trackOrKind; st(st(t).sender).streams = init.streams || []; }
+      const track = trackOrKind instanceof g.MediaStreamTrack ? trackOrKind : null;
+      if (track && kind === "video") throw DE("no video sent (no camera, no encoder)", "NotSupportedError");
+      // (the call's sound: the first audio transceiver's; another's track not sent)
+      if (track && primaryOf(this)) throw DE("one audio track a connection", "NotSupportedError");
+      const t = newTransceiver(this, kind, dir);
+      if (track) { st(st(t).sender).track = track; st(st(t).sender).streams = init.streams || []; }
       needNegotiation(this);
       sendState(this);
       return t;
@@ -651,7 +751,7 @@ let source = {js|
   handler(RTCPeerConnection, "negotiationneeded", "icecandidate", "icecandidateerror", "signalingstatechange", "iceconnectionstatechange",
           "icegatheringstatechange", "connectionstatechange", "track", "datachannel");
   tag(RTCPeerConnection, "RTCPeerConnection");
-  const setTransceiversMid = pc => { st(pc).transceivers.forEach((t, i) => { if (st(t).mid === null) st(t).mid = String(i); }); };
+  const setTransceiversMid = pc => { for (const [t, m] of midsOf(pc)) st(t).mid = m; };
   class RTCCertificate {
     constructor() { throw new TypeError("Illegal constructor"); }
     get expires() { return st(this).expires; }

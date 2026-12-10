@@ -1,0 +1,76 @@
+<!doctype html><title>Call with another browser</title>
+<body style="font:18px sans-serif;margin:20px">
+<button id=go style="font-size:20px">Call</button>
+<pre id=out style="font:15px monospace"></pre>
+<script>
+const q = new URLSearchParams(location.search), me = q.get("me"), role = q.get("role"), N = +(q.get("n") || 12);
+const out = document.getElementById("out");
+const log = s => { out.textContent += s + "\n"; fetch("/log/" + me, { method: "POST", body: s }).catch(() => {}); };
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const poll = async name => { for (;;) { const r = await fetch("/box/" + name); if (r.status === 200) return JSON.parse(await r.text()); await sleep(250); } };
+const gathered = pc => new Promise(r => { if (pc.iceGatheringState === "complete") return r(); pc.addEventListener("icegatheringstatechange", () => { if (pc.iceGatheringState === "complete") r(); }); setTimeout(r, 5000); });
+log(me + " " + role + ": " + navigator.userAgent);
+async function call() {
+  try {
+    let s;
+    if (q.get("src") === "osc") {
+      const c = new AudioContext(), o = c.createOscillator(), d = c.createMediaStreamDestination();
+      o.frequency.value = 550; o.connect(d); o.start(); s = d.stream;
+    } else s = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+    log("microphone " + s.getAudioTracks()[0].label);
+    const pc = new RTCPeerConnection();
+    pc.onconnectionstatechange = () => log("connection " + pc.connectionState);
+    pc.oniceconnectionstatechange = () => log("ice " + pc.iceConnectionState);
+    pc.ontrack = e => {
+      log("track " + e.track.kind + ", streams " + e.streams.length);
+      const st = e.streams[0] || new MediaStream([e.track]);
+      if (/Chrome/.test(navigator.userAgent)) { const el = new Audio(); el.muted = true; el.srcObject = st; el.play().catch(() => {}); }
+      const ctx = new AudioContext(), src = ctx.createMediaStreamSource(st), an = ctx.createAnalyser();
+      an.fftSize = 4096; src.connect(an);
+      const td = new Float32Array(an.fftSize), fd = new Float32Array(an.frequencyBinCount);
+      let n = 0;
+      const iv = setInterval(async () => {
+        an.getFloatTimeDomainData(td); an.getFloatFrequencyData(fd);
+        let rms = 0; for (const v of td) rms += v * v; rms = Math.sqrt(rms / td.length);
+        let k = 0; for (let i = 1; i < fd.length; i++) if (fd[i] > fd[k]) k = i;
+        let sent = 0, got = 0, lost = 0, pair = "", q = "";
+        const stats = await pc.getStats(), byId = {};
+        stats.forEach(r => { byId[r.id] = r; });
+        stats.forEach(r => {
+          if (r.type === "outbound-rtp") sent = r.packetsSent;
+          if (r.type === "inbound-rtp") { got = r.packetsReceived; lost = r.packetsLost; if (r.totalSamplesReceived) q += " concealed " + r.concealedSamples + " of " + r.totalSamplesReceived + ", jitter " + r.jitter + " s, buffer " + (r.jitterBufferDelay / r.jitterBufferEmittedCount * 1000).toFixed(0) + " ms"; }
+          if (r.type === "transport" && r.dtlsState) q += " dtls " + r.dtlsState + " " + r.tlsVersion + " " + r.dtlsCipher + " srtp " + r.srtpCipher + " role " + r.dtlsRole;
+          if (r.type === "codec") q += " codec " + r.mimeType + "/" + r.clockRate + "/" + r.channels + " " + (r.sdpFmtpLine || "");
+          if (r.type === "local-candidate" && n === 2) log("local candidate " + r.candidateType + " " + (r.address || r.ip) + ":" + r.port);
+          if (r.type === "candidate-pair" && r.nominated && r.state === "succeeded") { const l = byId[r.localCandidateId] || {}, m = byId[r.remoteCandidateId] || {}; pair = " pair " + l.candidateType + " " + (l.address || l.ip) + ":" + l.port + " - " + m.candidateType + " " + (m.address || m.ip) + ":" + m.port; }
+        });
+        log("hears " + rms.toFixed(3) + ", peak " + Math.round(k * ctx.sampleRate / an.fftSize) + " Hz; sent " + sent + ", got " + got + ", lost " + lost + pair);
+        if (++n === N - 1 || n === 3) log("stats:" + q);
+        if (n === N) { clearInterval(iv); pc.close(); log("closed"); }
+      }, 1000);
+    };
+    if (role === "offer") {
+      pc.addTrack(s.getAudioTracks()[0], s);
+      await pc.setLocalDescription(await pc.createOffer());
+      await gathered(pc);
+      fetch("/box/offer", { method: "POST", body: JSON.stringify(pc.localDescription) });
+      log("offer sent:\n" + pc.localDescription.sdp);
+      const a = await poll("answer");
+      log("answer got:\n" + a.sdp);
+      await pc.setRemoteDescription(a);
+      log("remote set, " + pc.signalingState);
+    } else {
+      const o = await poll("offer");
+      log("offer got:\n" + o.sdp);
+      await pc.setRemoteDescription(o);
+      pc.addTrack(s.getAudioTracks()[0], s);
+      await pc.setLocalDescription(await pc.createAnswer());
+      await gathered(pc);
+      fetch("/box/answer", { method: "POST", body: JSON.stringify(pc.localDescription) });
+      log("answer sent:\n" + pc.localDescription.sdp);
+    }
+  } catch (e) { log("error: " + e.name + ": " + e.message + "\n" + e.stack); }
+}
+document.getElementById("go").onclick = call;
+if (q.has("auto")) call();
+</script>

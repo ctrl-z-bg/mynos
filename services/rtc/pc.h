@@ -10,7 +10,8 @@
 */
 
 /* pc.h: a peer connection's call, rtcd's (doc/decisions/webrtc.md): its
-   SDP (JSEP's offer and answer, one audio m-line, Opus), ICE (RFC 8445:
+   SDP (JSEP's offer and answer, Opus on the first audio m-line, the
+   others bundled without media), ICE (RFC 8445:
    checks, nomination, answers to the peer's checks, consent), DTLS-SRTP,
    RTP with Opus 20 ms at 48 kHz, a jitter buffer with Opus's concealment
    and FEC. No sockets nor sound here: datagrams in and out through the
@@ -42,9 +43,13 @@ void pc_free(struct pc * p);
    the page as mdns (its "NAME.local", draft-ietf-mmusic-mdns-ice-candidates),
    not as the address, unless mdns is NULL */
 int pc_add_local(struct pc * p, uint32_t ip, int port, const char * mdns);
-/* the descriptions (malloc'd SDP): an offer, an answer to the remote offer */
-char * pc_create_offer(struct pc * p);
-char * pc_create_answer(struct pc * p);
+/* the descriptions (malloc'd SDP): an offer, an answer to the remote
+   offer; layout: the m-lines, a line each "KIND MID DIRECTION" (sendrecv,
+   sendonly, recvonly, inactive, or reject: port 0), in their order (an
+   answer's the offer's); NULL: one audio line, sendrecv. The first audio
+   line is the call's; the others are negotiated without media */
+char * pc_create_offer(struct pc * p, const char * layout);
+char * pc_create_answer(struct pc * p, const char * layout);
 /* the remote description (an offer or an answer): 0, or -1 (why: an
    "error" event) */
 int pc_set_remote(struct pc * p, const char * sdp, int is_offer);

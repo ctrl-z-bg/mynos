@@ -48,6 +48,33 @@ esac
 raspi=
 [ "${ARCH:-i386}" = aarch64 ] && [ -f build/aarch64/kernel8.img ] && raspi=yes
 lanes_all="a b c d e f g h i${raspi:+ j}"
+# the host's ports the suite's servers take (net-peer.py's, QEMU's
+# forwards: 47000-47999 on 127.0.0.1) free, else no check can be trusted:
+# another suite runs here, or a stopped one's servers were left behind and
+# answer in place of this one's, which cannot take their ports
+# (mynos-8qj0: a files server of a deleted tree, 404 for everything, the
+# Packages window's check failed on the i386 only, the 64-bit suites ran
+# in containers). A listener only: ports in TIME_WAIT are free (the
+# probe's SO_REUSEADDR). PORTS_BUSY_OK=1 runs all the same
+if [ -z "${PORTS_BUSY_OK:-}" ]; then
+    busy=$(python3 -c '
+import socket
+busy = []
+for p in range(47000, 48000):
+    s = socket.socket()
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    try:
+        s.bind(("127.0.0.1", p))
+    except OSError:
+        busy.append(str(p))
+    finally:
+        s.close()
+print(" ".join(busy))')
+    if [ -n "$busy" ]; then
+        echo "run-tests.sh: the host's ports $busy are taken: another suite runs here, or a stopped one's servers were left behind (ss -ltnp | grep ':47' says whose); in a container (tools/run-tests-all.sh) a suite has ports of its own. PORTS_BUSY_OK=1 runs all the same" >&2
+        exit 2
+    fi
+fi
 tmp=$(mktemp -d)
 # (Ariadne's package version, its spec's: it changes often)
 ariadne_version=$(sed -n "s/^VERSION=['\"]*\([^'\"]*\).*/\1/p" packages/ariadne/spec 2>/dev/null)
@@ -2715,6 +2742,7 @@ if [ -f system/ramdisk.dsk ]; then
     expect "pkg: pkghello 1.0 installed (native, "    # a native package...
     expect "configuration: greetings from the package" # its configuration
     expect "pkghello: its service ran"                 # its service
+    expect "pkghello 1.0, MyNOS revision 1"            # pkg info: a port's revision
     expect "bytes, gzip"                               # pkg info
     expect "category: System"                          # ... its category
     expect "start /disk/pkg/pkghello/bin/pkghello --service"

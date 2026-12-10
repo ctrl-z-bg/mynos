@@ -108,7 +108,9 @@ let refusal gen min =
 
 type entry = {
   name : string;
-  version : string;
+  version : string;       (* a port's: the version it was ported from *)
+  revision : int;         (* a port's: MyNOS's changes to that version,
+                             1, 2...; 0: none (mynos-pjz1) *)
   description : string;
   license : string;
   archive : string;       (* its path, from the repository's root, or (a
@@ -127,6 +129,16 @@ type entry = {
 
 (* the processor this MyNOS runs on: "i386", "x86_64", "aarch64" *)
 let machine () = Machine.name ()
+
+(* a port's revision (mynos-pjz1): "revision", 0 when it is not there *)
+let revision_of v = match Json.member "revision" v with
+  | Json.Null -> 0
+  | r -> Json.to_int r
+
+(* a version as it is shown: a port's revision after its version, never
+   in it ("6.5.2, MyNOS revision 1"): the version stays its authors' *)
+let version_text v r =
+  if r > 0 then Printf.sprintf "%s, MyNOS revision %d" v r else v
 
 (* an optional list of strings: [] when the field is not there *)
 let strings k v =
@@ -156,7 +168,7 @@ let entries text =
     member "packages" v |> to_list |> List.filter_map (fun p ->
         let s k = member k p |> to_string_value in
         let so k = match member k p with Null -> "" | x -> to_string_value x in
-        let base = { name = s "name"; version = s "version"; description = s "description";
+        let base = { name = s "name"; version = s "version"; revision = revision_of p; description = s "description";
                      license = so "license"; archive = ""; size = 0; hash = ""; mynos = so "mynos";
                      depends = strings "depends" p; programs = strings "programs" p;
                      native = false; compression = "none"; category = so "category";
@@ -298,6 +310,7 @@ type manifest = {
   needs : string list;         (* "depends" *)
   run : string list;           (* the window to start, and its arguments *)
   doc : string option;         (* a file of the package: its documentation *)
+  revision : int;              (* a port's revision (mynos-pjz1): 0, none *)
   native_kind : bool;          (* "kind": "native" *)
   native_for : string;         (* ... its programs' generation *)
   binaries : (string * string * string list * bool) list;
@@ -359,6 +372,7 @@ let manifest_of text =
     commands = (if native_kind then [] else strings "commands" v);
     libraries = strings "libraries" v; needs = strings "depends" v; run;
     doc = (match member "doc" v with Null -> None | d -> Some (to_string_value d));
+    revision = revision_of v;
     native_kind; native_for = made_for v;
     binaries = (match member "binaries" v with
         | Null -> []

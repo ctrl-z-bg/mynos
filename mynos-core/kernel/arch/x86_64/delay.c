@@ -36,6 +36,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "pic.h"
 #include "gdt.h"
 #include "idt.h"
+#include "clock.h"
 
 extern void pit_delay_ISR(void);         /* Timer ISR for calibration   */
 
@@ -198,16 +199,53 @@ void delayCalibInt(void)      /* The timer ISR                  */
 
 #define PRECISION 8                 /* Calibration precision          */
 
+/* the loops in a millisecond, by the TSC's speed (clock.c) */
+static unsigned long by_tsc(void)
+{
+    uint64_t best = ~0ULL, t0, c;
+    unsigned long n = 1UL << 20;
+    int i;
+    for (i = 0; i < 5; i++) {
+        t0 = clock_tsc();
+        __delay(n);
+        c = clock_tsc() - t0;
+        if (c < best) best = c;
+    }
+    delay_count = (unsigned long)(n * (clock_tsc_hz / 1000) / best);
+    if (!delay_count) delay_count = 1;
+    return delay_count;
+}
+
 unsigned long calibrateDelayLoop(void)
 {
     unsigned int prevtick;          /* Temporary variable             */
     unsigned int i;                 /* Counter variable               */
     unsigned int calib_bit;         /* Bit to calibrate (see below)   */
 
+    /* the clocks: is the PIT counting, the TSC's speed (clock.c); a
+       PIT that does not count (a PC whose firmware gates it): the loops
+       in a millisecond by the TSC */
+    clock_init();
+    if (clock_pit_dead) return by_tsc();
+
     /* Initialise timer interrupt with MILLISECOND ms interval        */
     init_pit(FREQ, 0);
     set_vector(pit_delay_ISR, M_VEC, (D_INT + D_PRESENT));
     enable_irq(0);
+
+    /* its first interrupt, a few seconds at most: a PIT that counts but
+       whose interrupt does not come (the 8259 not wired to processor 0)
+       is taken as one that does not count */
+    {
+        uint64_t t0 = clock_tsc();
+        prevtick = ticks;
+        while (prevtick == ticks && clock_tsc() - t0 < 6000000000ULL) ;
+        if (prevtick == ticks) {
+            disable_irq(0);
+            clock_pit_no_interrupt();
+            return by_tsc();
+        }
+    }
 
     /* Stage 1:  Coarse calibration                                   */
 

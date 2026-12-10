@@ -47,6 +47,23 @@ let sheet_changes = Atomic.make 0
 let sheets_changed () = Atomic.incr sheet_changes
 (* an id attribute's changes (getElementById's index) *)
 let id_changes = Atomic.make 0
+(* the subtrees inserted and the elements whose id changed, in turn: an
+   index of ids (Dom_api.by_id) brought up to date with them alone, not
+   made anew at each change of the tree (YouTube's forced layouts each
+   walked the whole page again for their <use>s' targets, 0.6 ms of 1.5 on
+   a PC: mynos-3a9g.89.8). Weak: a closed page's nodes not kept by it; the
+   last [id_log_size] *)
+let id_log_size = 4096
+let id_log : node Weak.t = Weak.create id_log_size
+let id_logged = ref 0
+let id_lock = Mutex.create ()
+let note_id n = Mutex.protect id_lock (fun () -> Weak.set id_log (!id_logged mod id_log_size) (Some n); incr id_logged)
+let ids_logged () = Mutex.protect id_lock (fun () -> !id_logged)
+let ids_since from =
+  Mutex.protect id_lock (fun () ->
+      let now = !id_logged in
+      if now - from > id_log_size || from > now then None
+      else Some (List.filter_map (fun i -> Weak.get id_log (i mod id_log_size)) (List.init (now - from) (fun i -> from + i)), now))
 
 let make kind =
   incr next_id;
@@ -209,6 +226,7 @@ let insert_before parent child reference =
     r.prev <- Some child);
   mutated ();
   sheet_touched child;
+  (match child.kind with Element _ | Fragment -> note_id child | _ -> ());
   !on_insert child
 
 let append parent child = insert_before parent child None
@@ -224,7 +242,7 @@ let set_attrs n a = match n.kind with
     if v e.attrs "slot" <> v a "slot" || v e.attrs "name" <> v a "name"
        || ((e.name = "link" || e.name = "style") && e.attrs != a) then mutated ();
     if (e.name = "link" || e.name = "style") && e.attrs != a then sheets_changed ();
-    if v e.attrs "id" <> v a "id" then Atomic.incr id_changes;
+    if v e.attrs "id" <> v a "id" then (Atomic.incr id_changes; note_id n);
     if e.attrs != a then Atomic.incr attr_changes;
     e.attrs <- a; n.cls <- None
   | _ -> ()
