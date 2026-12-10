@@ -1,13 +1,13 @@
 # jsd on V8, as a native package (tools/pkg-build-native.sh,
 # doc/decisions/binary-packages.md): a provider of the system's service js
 # (doc/decisions/service-providers.md), in place of the built-in jsd
-# (QuickJS's), which stays. ports/v8/build.sh first. x86-64 only for now.
+# (QuickJS's), which stays. ports/v8/build.sh ARCH first (x86_64, aarch64).
 NAME=jsd-v8
 VERSION=0.2
 DESCRIPTION='JavaScript by V8, for Ariadne: heavy pages respond sooner than with the built-in engine (jsd, QuickJS), with more memory used; pkg use js jsd goes back to the built-in one'
 CATEGORY=internet
 LICENSE='GPL-2.0-or-later; V8: BSD-3-Clause; ICU: Unicode-3.0; mbedTLS: Apache-2.0 OR GPL-2.0-or-later'
-ARCHS='x86_64'
+ARCHS='x86_64 aarch64'
 FILES='build/v8-$ARCH/stage/jsd-v8:bin/jsd-v8 COPYING:LICENSE build/v8-$ARCH/node-v24.19.0/deps/v8/LICENSE:licenses/V8.txt build/v8-$ARCH/node-v24.19.0/deps/v8/LICENSE.fdlibm:licenses/V8-fdlibm.txt build/v8-$ARCH/node-v24.19.0/deps/v8/LICENSE.strongtalk:licenses/V8-strongtalk.txt build/v8-$ARCH/node-v24.19.0/deps/v8/LICENSE.v8:licenses/V8-v8.txt build/v8-$ARCH/node-v24.19.0/deps/icu-small/LICENSE:licenses/ICU.txt third_party/mbedtls/LICENSE:licenses/mbedTLS.txt'
 PROVIDES='js bin/jsd-v8'
 MIN_MYNOS=2.0.1
