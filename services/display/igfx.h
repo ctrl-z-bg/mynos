@@ -15,6 +15,10 @@ int igfx_init(int w, int h);
 void igfx_cursor(int x, int y, int kind, const char * const * rows, int pw, int ph);
 void igfx_cursor_hide(void);
 
+/* the hardware cursor is the pointer (checked at its first showing): the
+   display server draws none of its own */
+int igfx_cursor_live(void);
+
 /* the backlight a step (10%) up (+1) or down (-1): its level in %, or -1
    (none to drive) */
 int igfx_backlight(int step);

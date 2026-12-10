@@ -1239,7 +1239,8 @@ static void draw_pointer(void)
 {
   int r, c, k0 = pointer_kind();
   drawn_shape = k0;
-  igfx_cursor(px - PHX, py, k0, pointer_shapes[k0], PW, PH);   /* (Intel's, over it) */
+  igfx_cursor(px - PHX, py, k0, pointer_shapes[k0], PW, PH);   /* (Intel's) */
+  if (igfx_cursor_live()) return;      /* (the hardware's is the pointer) */
   for (r = 0; r < PH; r++)
     for (c = 0; c < PW; c++) {
       char k = pointer_shapes[k0][r][c];
@@ -2130,6 +2131,12 @@ static void pointer_to(int x, int y, int buttons)
     was_inside = inside;
   }
   if (menu_open) compose(MENU_X, TOP, MENU_X + MENU_W, TOP + NMENU * MENU_ITEM + 10);
+  if (igfx_cursor_live()) {            /* a move: the cursor's register, no redraw */
+    int k0 = pointer_kind();
+    drawn_shape = k0;
+    igfx_cursor(px - PHX, py, k0, pointer_shapes[k0], PW, PH);
+    return;
+  }
   compose(ox - PHX, oy, ox - PHX + PW, oy + PH);
   compose(px - PHX, py, px - PHX + PW, py + PH);
 }

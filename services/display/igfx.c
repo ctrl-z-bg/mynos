@@ -24,9 +24,13 @@
  *  - a trace: what the engine was left as, and what was done, to
  *    /disk/hwinfo/igfx.txt if that folder exists.
  *
- * First version (no Intel GPU in QEMU: tried on the machine only): the
- * cursor is drawn red over displayd's own pointer, which stays, so that
- * a failure costs nothing; a file /disk/noigfx turns all of it off.
+ * Checked on the machine itself (no Intel GPU in QEMU): at its first
+ * showing the cursor must be live (the engine's live surface register is
+ * its image's) and the picture whole (no underrun latched since the
+ * display buffer was shared); then it is the pointer (displayd draws its
+ * own no more: a move is a register, not a redraw), else all goes back as
+ * the firmware left it and displayd draws the pointer. A file
+ * /disk/noigfx turns all of it off.
  */
 #include <stdarg.h>
 #include <stdio.h>
@@ -63,6 +67,10 @@ unsigned int pci_read32(int bus, int dev, int fn, int reg);            /* libmyn
 #define WM_ENABLE           0x80000000u
 #define WM_BLOCKS(v)        ((v) & 0x7FF)
 #define GFX_FLSH_CNTL       0x101008
+#define CURSURFLIVE(p)      PIPE(p, 0x700AC)       /* the cursor's surface being shown */
+#define DE_PIPE_IMR(p)      (0x44404 + (p) * 0x10)
+#define DE_PIPE_IIR(p)      (0x44408 + (p) * 0x10)  /* latched where IMR lets: no interrupt (IER) */
+#define UNDERRUN            0x80000000u             /* the pipe's FIFO ran dry: a picture lost */
 #define CURSOR_ARGB_64      0x27                    /* 64 x 64, 32 bpp, alpha */
 
 /* the backlight's PWM */
@@ -121,6 +129,26 @@ static void next_frame(void)
 static unsigned int * cur_img;                /* 64 x 64 ARGB, 16 KB */
 static unsigned int cur_gtt;                  /* its address in the GTT */
 static int cur_ok, cur_shown, cur_kind = -1;
+static int cur_checked, cur_live;             /* checked at its first showing; live: the pointer */
+static unsigned int imr_was;                  /* the pipe's IMR as the firmware left it */
+/* the display buffer's shares and watermarks as the firmware left them:
+   put back if the cursor does not show, or the picture suffers */
+static unsigned int sv_buf, sv_wm[8], sv_wmt, sv_cbuf, sv_cwm[8], sv_cwmt, sv_taken;
+
+static void cursor_undo(void)
+{
+  int l;
+  wr(CURCNTR(pipe), 0);
+  wr(CURBASE(pipe), cur_gtt);
+  if (!sv_taken) return;
+  wr(CUR_BUF_CFG(pipe), sv_cbuf);
+  for (l = 0; l < 8; l++) wr(CUR_WM(pipe, l), sv_cwm[l]);
+  wr(CUR_WM_TRANS(pipe), sv_cwmt);
+  for (l = 0; l < 8; l++) wr(PLANE_WM(pipe, l), sv_wm[l]);
+  wr(PLANE_WM_TRANS(pipe), sv_wmt);
+  wr(PLANE_BUF_CFG(pipe), sv_buf);
+  wr(PLANE_SURF(pipe), rd(PLANE_SURF(pipe)));  /* (armed: at the next frame) */
+}
 
 /* the cursor's share of the display buffer, taken from the primary's:
    0, or -1 (none to spare) */
@@ -134,6 +162,9 @@ static int cursor_ddb(void)
     return 0;
   }
   if (!size || size <= wm0 + 8) { say("cursor: no buffer to spare (primary %u-%u, its watermark %u)\n", s, e, wm0); return -1; }
+  sv_buf = buf; sv_wmt = rd(PLANE_WM_TRANS(pipe)); sv_cbuf = cur; sv_cwmt = rd(CUR_WM_TRANS(pipe));
+  for (l = 0; l < 8; l++) { sv_wm[l] = rd(PLANE_WM(pipe, l)); sv_cwm[l] = rd(CUR_WM(pipe, l)); }
+  sv_taken = 1;
   take = size - wm0 - 1;
   if (take > 32) take = 32;
   /* the primary's watermarks past its new share: off (level 0 fits) */
@@ -168,7 +199,13 @@ static int cursor_init(void)
   (void)rd(GFX_FLSH_CNTL);
   cur_gtt = (gtt_entries - 4) * 4096u;
   say("cursor: image at %lx, in the GTT at %x\n", phys, cur_gtt);
-  if (cursor_ddb() < 0) return -1;
+  /* the pipe's underruns latched from now on (its IMR's bit open, its
+     interrupt not: IER untouched), for the check at the first showing */
+  imr_was = rd(DE_PIPE_IMR(pipe));
+  wr(DE_PIPE_IMR(pipe), imr_was & ~UNDERRUN);
+  wr(DE_PIPE_IIR(pipe), UNDERRUN);
+  say("cursor: pipe IMR %08x, IIR %08x (underruns latched from now)\n", imr_was, rd(DE_PIPE_IIR(pipe)));
+  if (cursor_ddb() < 0) { wr(DE_PIPE_IMR(pipe), imr_was); return -1; }
   cur_ok = 1;
   return 0;
 }
@@ -183,7 +220,7 @@ void igfx_cursor(int x, int y, int kind, const char * const * rows, int pw, int 
     for (r = 0; r < ph && r < 64; r++)
       for (c = 0; c < pw && c < 64; c++) {
         char k = rows[r][c];
-        if (k != ' ') cur_img[r * 64 + c] = k == 'X' ? 0xFFD01010 : 0xFFFFFFFF;
+        if (k != ' ') cur_img[r * 64 + c] = k == 'X' ? 0xFF000000 : 0xFFFFFFFF;
       }
     for (r = 0; r < 64 * 64 * 4; r += 64) __builtin_ia32_clflush((char *)cur_img + r);
     __builtin_ia32_mfence();
@@ -198,7 +235,32 @@ void igfx_cursor(int x, int y, int kind, const char * const * rows, int pw, int 
     say("cursor: shown at %d,%d\n", x, y);
   }
   wr(CURBASE(pipe), cur_gtt);
+  /* its first showing: shown (the engine's live surface is the cursor's)
+     and the picture whole (no underrun since the display buffer was
+     shared): then it is the pointer; else all as the firmware left it */
+  if (!cur_checked) {
+    unsigned int live, iir;
+    cur_checked = 1;
+    next_frame();
+    next_frame();
+    live = rd(CURSURFLIVE(pipe));
+    iir = rd(DE_PIPE_IIR(pipe));
+    wr(DE_PIPE_IMR(pipe), imr_was);
+    if ((live & ~0xFFFu) == cur_gtt && !(iir & UNDERRUN)) {
+      cur_live = 1;
+      say("cursor: live (its surface %08x shown, no underrun): the pointer from now on\n", live);
+      mynos_log("displayd: Intel's hardware cursor is the pointer\n");
+    } else {
+      say("cursor: not live (surface shown %08x, ours %08x; pipe IIR %08x%s): off, the display buffer as it was\n",
+          live, cur_gtt, iir, iir & UNDERRUN ? ", an underrun" : "");
+      mynos_log("displayd: Intel's hardware cursor did not show right: displayd's pointer kept\n");
+      cursor_undo();
+      cur_ok = cur_shown = 0;
+    }
+  }
 }
+
+int igfx_cursor_live(void) { return cur_live && cur_ok; }
 
 void igfx_cursor_hide(void)
 {
@@ -315,7 +377,7 @@ int igfx_init(int w, int h)
   }
   cursor_init();
   mynos_log("displayd: Intel Gen9 graphics %04x, pipe %c: hardware cursor %s, backlight %s\n",
-            device, 'A' + pipe, cur_ok ? "on (red, over the pointer)" : "not",
+            device, 'A' + pipe, cur_ok ? "ready (checked at its first showing)" : "not",
             bl_ctl >= 0 || bl_pch ? "Ctrl-Alt-Up/Down" : "not");
   return 0;
 }
@@ -323,6 +385,7 @@ int igfx_init(int w, int h)
 #else   /* no Intel graphics but on a PC */
 
 int igfx_init(int w, int h) { (void)w; (void)h; return -1; }
+int igfx_cursor_live(void) { return 0; }
 void igfx_cursor(int x, int y, int kind, const char * const * rows, int pw, int ph)
 { (void)x; (void)y; (void)kind; (void)rows; (void)pw; (void)ph; }
 void igfx_cursor_hide(void) { }
