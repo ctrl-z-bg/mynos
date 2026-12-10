@@ -4,7 +4,7 @@
   microphone's rest)
 - **Date:** 2026-12-09
 - **Status:** decided by the owner (2026-12-09): built as proposed,
-  milestone 1 first; host candidates only after the microphone's
+  milestone 1 first (milestones 1 to 3 done, 2026-12-10); host candidates only after the microphone's
   permission (choice 6); a headset first, speex's echo canceller after
   (choice 9); a headless Chrome on the host for milestone 3. Data
   channels (choice 10) still open.
@@ -171,6 +171,9 @@ the Pi.
 - Milestone 2 (2026-12-09): webrtc.js 0.23 to 0.27 ms a page on the PC
   (0.1 ms of it WebIDL's enumerable members, done the cheapest way
   measured); rtcd takes a UDP socket only when a connection gathers.
+- Milestone 3 (2026-12-10): a call with Chrome, rtcd's call thread 4 to
+  6 ms of processor a second of call on the PC (QEMU, KVM; `ps -t`);
+  mediad's player 2 ms. The Pi's not measured yet.
 
 ## Where it is
 
@@ -198,11 +201,31 @@ the Pi.
   WebIDL's enumerable members; for the runner, testdriver's
   `set_permission` (the microphone's) and its asks allowed, as the other
   browsers' runners have them.
+- **Milestone 3, done (2026-12-10):** against Chrome 158 (headless on
+  the host, a fresh profile, its fake microphone a 660 Hz tone, only the
+  test server's page): `tests/rtc/chrome/run.sh OUT offer|answer
+  [mic|osc]`, the two pages passing their descriptions through the test
+  server. Both ways (Ariadne offering, answering) and both of Ariadne's
+  sources (tonemic's 440 Hz after the permission, an oscillator through
+  `MediaStreamAudioDestinationNode` without it, a `.local` candidate
+  only): Chrome hears 445 Hz (its analyser's bin) or 551 Hz, Ariadne
+  660 Hz at 657, 50 packets a second each way, none lost. Chrome's
+  stats: DTLS 1.2, TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256, SRTP
+  AES128_CM_HMAC_SHA1_80, Opus 48000/2 with in-band FEC, Chrome's DTLS
+  role client or server as the offer goes, 0 samples concealed of
+  1,138,560 (23.7 s), a jitter of 5 ms, its buffer 60 to 75 ms. The pair:
+  Chrome's host candidate and Ariadne's peer reflexive address (QEMU's
+  NAT: Ariadne's checks make it). rtcd's call thread 4 to 6 ms of
+  processor a second of call on the PC (one end: an Opus encoding and a
+  decoding every 20 ms). Nothing changed in rtcd for it; the one fix
+  was tonemic's, paced by the monotonic clock (timed's step of the clock
+  made it write a second ahead: a burst of 60 packets).
 - Not yet: STUN and TURN servers (server reflexive and relayed
   candidates), ICE restarts, RTCP's reports, data channels (choice 10),
   the descriptions' directions (an offer is always `sendrecv`), more than
   one m-line (video ones negotiated without media: mynos-3a9g.116.2.2),
-  `RTCDtlsTransport` and `RTCIceTransport`, the Permissions Policy's
+  `RTCDtlsTransport` and `RTCIceTransport`, `getStats` beyond the
+  packets (mynos-3a9g.116.2.3), the Permissions Policy's
   `microphone` (a frame never has it; the header is not read).
 
 ## Not now

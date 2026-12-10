@@ -24,7 +24,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
-#include <sys/time.h>
+#include <time.h>
 #include <mynos.h>
 #include <mynos_wire.h>
 #include <mynos_sound.h>
@@ -89,14 +89,14 @@ int main(int argc, char ** argv)
       /* (wanted: the tone written as soundd reads, 50 ms ahead, and no
          faster than the clock, as a microphone hears: soundd reads what
          there is) */
-      struct timeval t0, t;
+      struct timespec t0, t;           /* (monotonic: timed may step the clock) */
       unsigned long long given = 0;
-      gettimeofday(&t0, NULL);
+      clock_gettime(CLOCK_MONOTONIC, &t0);
       while (on && __atomic_load_n(&out->wanted, __ATOMIC_ACQUIRE)) {
         unsigned int to = out->written, held = to - __atomic_load_n(&out->read, __ATOMIC_ACQUIRE), i;
         unsigned long long due;
-        gettimeofday(&t, NULL);
-        due = (unsigned long long)((t.tv_sec - t0.tv_sec) * 1000000LL + (t.tv_usec - t0.tv_usec)) * RATE / 1000000 + AHEAD;
+        clock_gettime(CLOCK_MONOTONIC, &t);
+        due = (unsigned long long)((t.tv_sec - t0.tv_sec) * 1000000LL + (t.tv_nsec - t0.tv_nsec) / 1000) * RATE / 1000000 + AHEAD;
         for (i = 0; held + i < AHEAD && given + i < due; i++) {
           short v = (short)(8000 * sin(phase));
           short * f = frames + 2 * ((to + i) & (FRAMES - 1));
