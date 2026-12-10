@@ -42,18 +42,23 @@ def front(step):
     # the neck; the head in a Corinthian helmet, its face to the left: the
     # crest on its crown, from the brow back to the nape
     p.cap((10, 10), (10, 14), 1.8)
+    # incised (black): the eye openings and the nose guard between them;
+    # the brow line from the eye back round the dome to the nape; the slit
+    # between the cheek plates; the cheek plate's back edge from the eye
+    # down to the jaw, the ear behind it, and the notch under the ear
+    # between the cheek plate and the neck guard
     HELM = [".....XXXXXX.....",
             "...XXXXXXXXXX...",
             "..XXXXXXXXXXXX..",
             ".XXXXXXXXXXXXXX.",
-            ".X---XXXXXXXXXX.",
-            "X--X--XXXXXXXXX.",
-            "XX-XXXXXXXXXXX..",
-            ".XX-XXXXXXXXXX..",
-            ".XX-XXXXXXXXX...",
-            "..X-XXXXXXXX....",
-            "..XXXXXXXXX.....",
-            "...XX..XXX......"]
+            ".X---X------XXX.",
+            "X--X--XXXXXX-XX.",
+            "XX-XX-XXXXXXX-X.",
+            ".XX-XX-X--XXXX..",
+            ".XX-XXX-X-XXXX..",
+            "..X-XXXX-XXXX...",
+            "..XXXXXX.XXX....",
+            "...XX....XXX...."]
     CREST = [".....XXXXXXXX.....",
              "...XX-X-X-X-XXX...",
              "..X-X-X-X-X-X-XX..",
@@ -96,14 +101,17 @@ def back(step):
     # the neck; the helmet from behind (no face), the crest over its crown
     # from his brow (up-left) to the nape (down-right)
     p.cap((12, 10), (12, 14), 1.8)
+    # incised (black): the dome's rim round the back of his head, lowest
+    # at the nape, the neck guard flaring under it; on his left (toward
+    # us) the cheek plate's back edge going down from it
     HELM = [".....XXXXXX.....",
             "...XXXXXXXXXX...",
             "..XXXXXXXXXXXX..",
             ".XXXXXXXXXXXXXX.",
             ".XXXXXXXXXXXXXX.",
-            ".XXXXXXXXXXXXXX.",
-            ".XXXXXXXXXXXXXX.",
-            "..XXXXXXXXXXXX..",
+            ".--XXXXXXXXXX--.",
+            ".XX--XXXXXX--XX.",
+            "..XXX------XXX..",
             "..XX-XXXXXXXXX..",
             "...X-XXXXXXXX...",
             "....XXXXXXXX....",

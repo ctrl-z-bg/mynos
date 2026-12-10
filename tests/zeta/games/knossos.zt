@@ -82,6 +82,12 @@
 # frames: 760
 # input: 60:SPACE 66: 80:LEFT 400: 400:DOWN 700:
 # expect log: room 64 at 50 50
+# scenario: wall
+# Theseus against the palace's front, his head before its stones: the
+# black outline round his helmet keeps it apart from them (the last frame).
+# frames: 300
+# input: 60:SPACE 66: 80:LEFT 130: 130:UP 260:
+# expect log: room 64 at 50 50
 # scenario: back
 # Out of the palace on the way back: the thread on the grass, from the
 # door turning to Ariadne's hand (the last frame shows it).
