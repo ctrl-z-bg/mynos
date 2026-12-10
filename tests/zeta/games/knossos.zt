@@ -9,8 +9,8 @@
 # frames: 200
 # expect log: title
 # scenario: start
-# The game begins outside the palace, in its courtyard, Ariadne on her
-# bench out in the field, no thread laid yet.
+# The game begins outside the palace, in its courtyard, Ariadne standing
+# out in the field, no thread laid yet.
 # frames: 200
 # input: 60:SPACE 66:
 # expect log: room 64 at 50 50
@@ -148,7 +148,6 @@ const GRASS = 12                            # outside: the courtyard's
 const THREAD_TURN = 13                      # the thread turning (from north to west)
 const MAZE = 14                             # the labyrinth of the coins, carved in a wall
 const HORNS = 15                            # the horns of consecration
-const BENCH = 16                            # Ariadne's seat, a gypsum bench
 const OUTSIDE = 64                          # the courtyard before the palace: a room of its own
 const THREAD_X = 8                          # Ariadne's thread on a slab, along x, along y
 const THREAD_Y = 9
@@ -206,7 +205,7 @@ proc enter_room(r: u8, x: u8, y: u8, side: u8) bank 4:
     hero.wz = 0
     hero.up = 0
     hero.shown = false
-    if r == OUTSIDE: palace.place(3, ariadne, AX, AY, 12)
+    if r == OUTSIDE: palace.place(3, ariadne, AX, AY, 0)
     else:
         let k: u8 = LAB[r]
         if k != 255 and got & BIT[k] == 0 and not escaping: palace.place(1, labrys, LX[k], LY[k], LZ[k])
@@ -216,12 +215,12 @@ proc enter_room(r: u8, x: u8, y: u8, side: u8) bank 4:
 # the courtyard before the palace (outside): an open field of grass; north
 # the palace's front, three courses of ashlar, its door in the middle
 # between two red columns (a propylon), the labyrinth of the coins carved
-# either side, the horns of consecration on its top; Ariadne on her bench
+# either side, the horns of consecration on its top; Ariadne standing
 # out in the field, away from the door (west of its line, so Theseus
 # never passes her on screen). Her thread is not laid yet when Theseus
 # sets out (he unwinds it as he goes); on his way back it runs on the
 # grass from the door, turning to her hand
-const AX = 17                               # Ariadne on her bench (cell 1, 5)
+const AX = 17                               # Ariadne (cell 1, 5)
 const AY = 81
 proc courtyard() bank 4:
     palace.clear(0)
@@ -243,7 +242,6 @@ proc courtyard() bank 4:
             palace.set(x, 1, 0, COLUMN)
             palace.set(x, 1, 1, SHAFT)
             palace.set(x, 1, 2, CAPITAL)
-    palace.set(1, 5, 0, BENCH)
     if escaping:
         for y in 0 .. 5: palace.set(3, y, 0, THREAD_Y)
         palace.set(3, 5, 0, THREAD_TURN)
@@ -467,7 +465,7 @@ scene Escape music escape_m:
         palace.update()
         if step(): return
         if room == OUTSIDE:
-            # out: the clock stopped, no stones; Ariadne waiting on her bench
+            # out: the clock stopped, no stones; Ariadne waiting
             if hero.wx + 33 > AX + 7 and hero.wx < AX + 33 and hero.wy + 33 > AY + 7 and hero.wy < AY + 33:
                 go Escaped
             return

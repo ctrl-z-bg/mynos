@@ -246,16 +246,6 @@ def horns():
     return p.g
 
 # a rock to sit on (Ariadne's): a boulder, lit above and to the left
-# Ariadne's seat: a bench of dressed gypsum, as along the walls at
-# Knossos: its top a slab with a moulded edge (a line round it), its
-# sides plain, a groove under the slab
-def bench_top(x, y):
-    d = y - ytop(x); e = ymid(x) - y
-    return 'X' if d == 2 or e == 2 else '-'
-def bench_l(x, h): return '-' if h == 3 else 'X'
-def bench_r(x, h): return '-' if h == 3 else hatch(x, h)
-def bench(): return solid(bench_top, bench_l, bench_r)
-
 def rock():
     g = grid()
     import random
@@ -322,4 +312,3 @@ print(out('grass', grass(), True))
 print(out('thread_turn', thread_turn(), True))     # 13: the hedge's, gone with the courtyard's edges
 print(out('maze', maze))
 print(out('horns', horns()))
-print(out('bench', bench()))
