@@ -990,6 +990,9 @@ fatfs: FAT32, 129022 clusters of 512 bytes, service fs/1 as fatfs
 default), sorted, directories followed by `/`; names starting with `.`
 are not shown. A file is listed by its name. With `-l`, each line starts
 with the size (in bytes below 10,000, else in KB, `397K`) or `dir`.
+On the terminal the names are coloured, as Linux's `ls` does:
+directories blue, programs green. Into a file, a pipe or `$(...)`, they
+are plain text.
 
 **Examples** `ls`, `ls -l /disk`, `ls /*.cma`
 
