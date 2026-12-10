@@ -59,6 +59,10 @@ the sound on and off (off at the start), Escape quits. Not reachable
 from a window: F1-F5, STOP, SELECT, GRAPH, CODE, and SHIFT or CTRL
 alone (emu/1's `keys` has them all).
 
+**A game controller** (a USB joystick or pad: MyNOS's `gamepad` service,
+hidpadd): joystick 1 (both ports read it); its D-pad or its first stick,
+buttons 1 and 3 trigger A, 2 and 4 trigger B.
+
 **Sound.** The PSG's three channels, its noise and envelope, through the
 sound service when there is a sound card (Page Down turns it on); below
 54 frames a second for a few seconds it turns itself off.

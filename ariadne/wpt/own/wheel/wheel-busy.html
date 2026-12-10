@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>The wheel over a page whose scripts are busy</title>
+<!-- no testharness test: the wheel turned by a person, or by drive.py
+     (to:X,Y wheel:-1 ...), ten turns over each box, then the pointer on the
+     line under them: what each should have is written in it -->
+<style>
+body { margin: 8px; font: 14px/18px sans-serif }
+.s { float: left; width: 180px; height: 200px; overflow: auto; border: 1px solid; margin-right: 10px }
+.s div { height: 4000px; background: linear-gradient(white, silver) }
+#out { clear: both; white-space: pre; font: 14px/20px monospace; padding-top: 10px }
+</style>
+<div class=s id=a><div>passive: 10 events, scrolled</div></div>
+<div class=s id=b><div>prevents, busy 0.2 s: 10 events, all cancelable, at 0</div></div>
+<div class=s id=c><div>prevents, busy 1.5 s: 10 turns in events, some late, scrolled then</div></div>
+<div class=s id=d><div>listener removed, busy 0.2 s: scrolled</div></div>
+<div id=out>-</div>
+<script>
+const n = {}, busyFor = { a: 300, b: 200, c: 1500, d: 200 };
+let over = "";
+for (const s of document.querySelectorAll(".s")) {
+  n[s.id] = { turns: 0, cancelable: 0 };
+  s.addEventListener("pointerenter", () => { over = s.id; });
+  s.addEventListener("pointerleave", () => { over = ""; });
+  // (counted on the document: passive there)
+}
+document.addEventListener("wheel", (e) => {
+  const s = e.target.closest(".s"); if (!s) return;
+  n[s.id].turns += e.deltaY / 100; n[s.id].cancelable += e.cancelable ? e.deltaY / 100 : 0;
+});
+const stop = (e) => e.preventDefault();
+a.addEventListener("wheel", stop, { passive: true });
+b.addEventListener("wheel", stop);
+c.onwheel = stop;
+d.addEventListener("wheel", stop); d.removeEventListener("wheel", stop);
+setInterval(() => {
+  const t = performance.now() + (busyFor[over] || 0);
+  while (performance.now() < t) ;
+  if (!over) out.textContent = Object.keys(n).map(k =>
+    k + ": turns in events " + n[k].turns + ", cancelable " + n[k].cancelable + ", scrollTop " + window[k].scrollTop).join("\n");
+}, 20);
+</script>

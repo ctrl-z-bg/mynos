@@ -12,6 +12,7 @@
 
 /* sound.c: a C client of soundd's shared streams (mynos_sound.h) */
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "../include/mynos.h"
@@ -175,4 +176,79 @@ int mynos_sound_ring_close(mynos_sound_ring * r, int drain)
   free(r->mem);
   r->mem = NULL;
   return ret;
+}
+
+/* ---- recording ---- */
+
+int mynos_sound_input(int * rate, int * channels, int * recorder)
+{
+  wire_writer w;
+  wire_reader r;
+  mynos_msg_t * msg;
+  int port = mynos_registryLookUp("sound");
+  if (port < 0) return -1;
+  start(&w, 14);                                   /* input */
+  if (call(port, &w, &r, &msg, -1) < 0) return -1;
+  *rate = (int)wire_get_int(&r);
+  *channels = (int)wire_get_int(&r);
+  *recorder = (int)wire_get_int(&r);
+  mynos_freeMsg(&msg);
+  return 0;
+}
+
+int mynos_sound_record(int rate, char * why, unsigned int why_size)
+{
+  wire_writer w;
+  wire_reader r;
+  mynos_msg_t * msg;
+  int port = mynos_registryLookUp("sound"), ch, id = -1;
+  if (why && why_size) why[0] = 0;
+  if (port < 0) { if (why && why_size) snprintf(why, why_size, "no sound service"); return -1; }
+  start(&w, 15);                                   /* record */
+  wire_put_int(&w, rate);
+  if (w.error) { wire_writer_free(&w); return -1; }
+  /* (the call's own way, to keep an error's words) */
+  ch = mynos_connectToPort(port);
+  if (ch < 0) { wire_writer_free(&w); return -1; }
+  if (mynos_send(ch, w.buf, w.len, 0) >= 0 && mynos_recv(ch, &msg, 0, 0) >= 0) {
+    wire_reader_init(&r, msg->start, msg->size);
+    if (wire_get_int(&r) == 0) id = (int)wire_get_int(&r);
+    else if (why && why_size) wire_get_cstring(&r, why, why_size);
+    mynos_freeMsg(&msg);
+  }
+  mynos_freeChannel(ch);
+  wire_writer_free(&w);
+  return id;
+}
+
+int mynos_sound_read(int recording, short * pcm, int frames, int * lost)
+{
+  wire_writer w;
+  wire_reader r;
+  mynos_msg_t * msg;
+  const char * s;
+  unsigned int len;
+  int port = mynos_registryLookUp("sound"), n;
+  if (port < 0) return -1;
+  start(&w, 16);                                   /* read */
+  wire_put_int(&w, recording);
+  wire_put_int(&w, frames);
+  if (call(port, &w, &r, &msg, -1) < 0) return -1;
+  s = wire_get_string(&r, &len);
+  *lost = (int)wire_get_int(&r);
+  n = (int)(len / 4);
+  if (n > frames) n = frames;
+  if (s) memcpy(pcm, s, (size_t)n * 4);
+  mynos_freeMsg(&msg);
+  return n;
+}
+
+int mynos_sound_stop(int id)
+{
+  wire_writer w;
+  int port = mynos_registryLookUp("sound");
+  if (port < 0) return -1;
+  start(&w, 4);                                    /* stop */
+  wire_put_int(&w, id);
+  return call_unit(port, &w);
 }

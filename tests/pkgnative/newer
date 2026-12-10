@@ -1,0 +1,13 @@
+# A package for a MyNOS newer than any (MIN_MYNOS; doc/decisions/
+# binary-packages.md, mynos-dlno): pkg refuses it before it downloads
+# anything, the package it needs neither (tools/run-tests.sh, lane g)
+NAME=pkgnewer
+VERSION=1.0
+DESCRIPTION='A test of packages: one that needs a newer MyNOS'
+CATEGORY=system
+LICENSE=GPL-2.0-or-later
+MIN_MYNOS=99.1.2
+FILES='tests/pkgnative/pkghello:bin/pkgnewer'
+BINARIES='pkgnewer:bin/pkgnewer'
+DEPENDS='pkgsvc'
+SOURCE='tests/pkgnative/pkghello.c in the MyNOS repository'

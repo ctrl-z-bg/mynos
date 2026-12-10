@@ -1,0 +1,6 @@
+<!doctype html>
+<script>
+let error = null;
+try { document.domain = location.hostname.replace(/^www1\./, ""); } catch (e) { error = e.name; }
+parent.postMessage({ domain: document.domain, error }, "*");
+</script>

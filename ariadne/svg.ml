@@ -9,6 +9,7 @@
    input or output here. *)
 
 let escape s =
+  if not (String.exists (function '&' | '<' | '>' | '"' -> true | _ -> false) s) then s else
   let b = Buffer.create (String.length s) in
   String.iter (fun c -> match c with
       | '&' -> Buffer.add_string b "&amp;" | '<' -> Buffer.add_string b "&lt;"
@@ -79,6 +80,9 @@ let color_of styles ~ctx (n : Dom.node) =
   | Some st when st.svg_set land 8 <> 0 -> st.color
   | _ -> ctx
 
+(* (whether a node has element children) *)
+let has_elements (n : Dom.node) = List.exists (fun (c : Dom.node) -> match c.kind with Element _ -> true | _ -> false) (Dom.children n)
+
 (* the children of [n], serialized (uses can chain: at most 8 deep) *)
 let rec children styles ~color ~depth b (n : Dom.node) =
   List.iter (fun c -> node styles ~color ~depth b c) (Dom.children n)
@@ -101,12 +105,23 @@ and node styles ~color ~depth b (c : Dom.node) =
        Buffer.add_string b "</g>"
      | None -> ())
   | Element { name = ("script" | "style" | "title" | "desc" | "foreignObject" | "symbol"); _ } -> ()
+  (* (display: none: not drawn, nor its content; a shape hidden
+     (visibility: hidden), not drawn) *)
+  | Element _ when (match Style.get styles c with
+      | Some st -> st.display = Style.None_ || (not st.visible && not (has_elements c))
+      | None -> false) -> ()
   | Element { name; _ } ->
     let color = color_of styles ~ctx:color c in
     let st = Style.get styles c in
-    Printf.bprintf b "<%s%s%s>" name
+    (* (its own opacity, the cascade's: CSS's, a class's or its style's,
+       which NanoSVG multiplies into what it and its content paint) *)
+    let opacity = match st with
+      | Some st when st.own_opacity < 1. -> Printf.sprintf " opacity=\"%.3f\"" (Float.max 0. st.own_opacity)
+      | _ -> "" in
+    Printf.bprintf b "<%s%s%s%s>" name
       (match st with Some st -> paint_attrs ~color st | None -> "")
-      (attrs_text ~color ~styled:(st <> None) c ~skip:[]);
+      opacity
+      (attrs_text ~color ~styled:(st <> None) c ~skip:(if opacity <> "" then [ "opacity" ] else []));
     children styles ~color ~depth b c;
     Printf.bprintf b "</%s>" name
   | Text { data } -> Buffer.add_string b (escape data)
@@ -163,7 +178,10 @@ let base64 s =
   done;
   Buffer.contents b
 
-let data_url styles ~w ~h svg = "data:image/svg+xml;base64," ^ base64 (document styles ~w ~h svg)
+(* (its parameter tells it from a page's own data: URLs: its versions go
+   with the element that shows them) *)
+let inline_prefix = "data:image/svg+xml;inline;base64,"
+let data_url styles ~w ~h svg = inline_prefix ^ base64 (document styles ~w ~h svg)
 
 (* its ratio (height / width): the viewBox's, or a lone symbol's *)
 let ratio (svg : Dom.node) =
@@ -176,3 +194,42 @@ let ratio (svg : Dom.node) =
                        (String.split_on_char ' ' (String.map (fun c -> if c = ',' then ' ' else c) v))) vb with
   | Some [ _; _; w; h ] when w > 0. && h > 0. -> Some (h /. w)
   | _ -> None
+
+(* an SVG document's natural dimensions, as an image (CSS Images 3 5.1,
+   SVG 2's sizing of an SVG image): its root svg's width and height when
+   absolute lengths (a number, px, in, cm, mm, pt, pc; em and ex of 16px;
+   a percentage, a negative, none: no natural dimension), its natural
+   ratio theirs when both, else its viewBox's; None: not an svg document *)
+let natural_of_text text =
+  match (try Some (Xml.parse ~ctype:"image/svg+xml" text) with _ -> None) with
+  | None -> None
+  | Some doc ->
+    match List.find_opt (fun (n : Dom.node) -> Dom.name n = "svg") (Dom.children doc) with
+    | None -> None
+    | Some root ->
+      let length k = match Dom.attr root k with
+        | None -> None
+        | Some v ->
+          let v = String.trim v in
+          let n = String.length v in
+          (* (the number: digits, a sign, a point, an exponent, not em's or ex's e) *)
+          let rec num_end i =
+            if i < n && (match v.[i] with '0' .. '9' | '.' | '+' | '-' -> true
+                                        | 'e' | 'E' -> not (i + 1 < n && (v.[i + 1] = 'm' || v.[i + 1] = 'x'))
+                                        | _ -> false)
+            then num_end (i + 1) else i in
+          let i = num_end 0 in
+          let unit = String.lowercase_ascii (String.sub v i (n - i)) in
+          let factor = match unit with
+            | "" | "px" -> Some 1. | "in" -> Some 96. | "cm" -> Some (96. /. 2.54) | "mm" -> Some (96. /. 25.4)
+            | "pt" -> Some (96. /. 72.) | "pc" -> Some 16. | "em" -> Some 16. | "ex" -> Some 8.
+            | _ -> None in
+          (match float_of_string_opt (String.sub v 0 i), factor with
+           | Some x, Some f when x >= 0. -> Some (x *. f)
+           | _ -> None) in
+      let w = length "width" and h = length "height" in
+      let r = match w, h with
+        | Some w, Some h when w > 0. && h > 0. -> Some (h /. w)
+        | _ -> ratio root in
+      let round x = int_of_float (Float.round x) in
+      Some (Option.map round w, Option.map round h, r)

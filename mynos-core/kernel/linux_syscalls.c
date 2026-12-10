@@ -28,6 +28,8 @@
 #include "kutils.h"
 #include "linux_syscalls.h"
 #include "mem/dynalloc.h"
+#include "mem/regions.h"
+#include "mem/regcalls.h"
 #include "sched.h"
 #include "sem.h"
 #include "time.h"
@@ -251,17 +253,10 @@ int _linux_syscall_uname(struct new_utsname * u) {
   return 0;
 }
 
-/* mremap (163): a mapping is never grown or moved in place; -ENOMEM, and
-   musl's realloc allocates anew and copies, as it does on Linux when a
-   mapping cannot grow (answered quietly: not an unknown call) */
-int _linux_syscall_mremap() {
-  return -12;
-}
-
-/* mprotect (125): no page protections beyond read/write yet, accept it */
-int _linux_syscall_mprotect(void * addr, size_t len, int prot) {
-  return 0;
-}
+/* mmap, munmap, mprotect, madvise, mremap: not the kernel's. MyNOS is a
+   microkernel, and Linux's memory calls are libmynos's functions
+   (mynos-lib/src/linux.c) over the kernel's mechanism, native call 43:
+   doc/decisions/address-space-regions.md, the revision (mynos-85zk.2.3) */
 
 
 /* unknown Linux system call: fail with -ENOSYS, as Linux does, so that
@@ -297,9 +292,12 @@ void _linux_syscall_exit(int status) {
 /*
  * waitpid (7) and wait4 (114, what musl uses): wait for a child to end and
  * collect its status. pid > 0 waits for that child, -1 (or 0: there are no
- * process groups) for any. The only option is WNOHANG; rusage is not filled.
+ * process groups) for any. The options are WNOHANG, and WUNTRACED: a child
+ * stopped (signal, native 46) answers too, once each time, and stays a
+ * child; rusage is not filled.
  */
 #define WNOHANG 1
+#define WUNTRACED 2
 #define ECHILD 10
 
 int _linux_syscall_wait4(int pid, int * status, int options, void * rusage) {
@@ -324,6 +322,13 @@ int _linux_syscall_wait4(int pid, int * status, int options, void * rusage) {
 	else
 	  p->reaped = 1;   /* the reaper will free it */
 	return pid;
+      }
+      if ((options & WUNTRACED) && p->stopped && !p->stopTold) {
+	int st = STOP_STATUS(p->stopped);
+	if (status && copy_to_user(status, &st, sizeof *status) < 0)
+	  return -14;   /* -EFAULT */
+	p->stopTold = 1;
+	return p->pid;
       }
     }
     if (!children) return -ECHILD;
@@ -507,68 +512,6 @@ int _linux_syscall_getppid() {
   return processTable[currProcess]->ppid;
 }
 
-int _linux_syscall_munmap(void *start, size_t length) {
-  uint32_t npages;
-#ifdef DEBUG
-  printk("munmap: ");
-  print_ulong_hex((long32_t)start);
-  print_char(' ');
-  print_long((long32_t)length);
-  print_char('\n');
-#endif
-  if (length == 0 || (vaddr_t)start < USER_AREA_START ||
-      (vaddr_t)start + length < (vaddr_t)start ||
-      (vaddr_t)start + length > USER_AREA_END)
-    return -22;
-  npages = (length - 1) / PAGE_SIZE + 1;
-  /* the RAM disk is every process's: not to be unmapped (mynos-q5b) */
-  if (__OS_touchesRamdisk((vaddr_t)start, npages * PAGE_SIZE))
-    return -22;
-  if (__OS_releasePages(start, npages, 1, 1) == NULL)
-    return -1;
-  return 0;
-}
-
-/* mmap2 (192) passes the arguments in registers: args points to them on
-   the kernel stack (the system call entry pushed them); the old mmap (90)
-   passes a pointer to a struct in the process's memory */
-void * _linux_syscall_mmap(struct mmap_args * args);
-
-void * _linux_syscall_old_mmap(struct mmap_args * args) {
-  if (!__mem_userArea(args, sizeof *args)) return (void *)-14;
-  return _linux_syscall_mmap(args);
-}
-
-void * _linux_syscall_mmap(struct mmap_args * args) {
-  uint32_t npages;
-  void * ret;
-
-  if (args->length == 0) return (void *)-22;
-  npages = (args->length - 1) / PAGE_SIZE + 1;
-  ret =__OS_askPages(npages, 0, PF_READWRITE | PF_USER);
-  if (ret == NULL)
-    ret = (void *)-12; /* -ENOMEM: libcs test for -4095..-1, not NULL */
-
-#ifdef DEBUG
-  printk("mmap: ");
-  print_long((long32_t)args->start);
-  print_char(' ');
-  print_long((long32_t)args->length);
-  print_char(' ');
-  print_long((long32_t)args->prot);
-  print_char(' ');
-  print_long((long32_t)args->flags);
-  print_char(' ');
-  print_long((long32_t)args->fd);
-  print_char(' ');
-  print_long((long32_t)args->offset);
-  printk(" = ");
-  print_uint_hex(ret);
-  print_char('\n');
-#endif //DEBUG
-
-  return ret;
-}
 
 /* the child's only thread: a copy of the calling one */
 static tss_t * copyThread(process_descriptor_t * ddest,
@@ -597,9 +540,9 @@ int _linux_syscall_fork() {
 	  processTable[currProcess],
 	  sizeof(process_descriptor_t));
 
-  /* copy the linear space map */
-  processTable[PSLOT(new_pid)]->lmemmap = 
-    __lmt_copyList(processTable[currProcess]->lmemmap);
+  /* the parent's regions (kmalloc failing: the child gets none, its
+     faults end it; the system goes on) */
+  rg_copy(&processTable[PSLOT(new_pid)]->regions, &processTable[currProcess]->regions);
 
   /* initialize the channel and port lists */
   listInit(processTable[PSLOT(new_pid)]->channelList);
@@ -616,12 +559,19 @@ int _linux_syscall_fork() {
   TRACE(TRACE_SPAWN, CURRPID, new_pid, -1, 0, 0, processTable[PSLOT(new_pid)]->name,
 	kstrlen(processTable[PSLOT(new_pid)]->name));
   processTable[PSLOT(new_pid)]->isAlive = 1;
+  /* the pages of the parent's regions marked MADV_DONTFORK: not the
+     child's (its map has none of them; the fork copied their entries).
+     (Its pid and isAlive set: the external entries need them; the child
+     has not run yet, its frame is made below) */
+  region_forkDrop(new_pid);
   processTable[PSLOT(new_pid)]->exitStatus = 0;
   processTable[PSLOT(new_pid)]->cpuTicks = 0;
   processTable[PSLOT(new_pid)]->faultsAlloc = 0;
   processTable[PSLOT(new_pid)]->faultsCow = 0;
   kbzero(processTable[PSLOT(new_pid)]->childWaiting,
 	 sizeof processTable[PSLOT(new_pid)]->childWaiting);
+  processTable[PSLOT(new_pid)]->stopped = 0;
+  processTable[PSLOT(new_pid)]->stopTold = 0;
   processTable[PSLOT(new_pid)]->reaped = 0;
   processTable[PSLOT(new_pid)]->childSem = __OS_sem_allocateSemaphore(0);
   processTable[PSLOT(new_pid)]->deadThreads = NULL;   /* the parent's are its own */

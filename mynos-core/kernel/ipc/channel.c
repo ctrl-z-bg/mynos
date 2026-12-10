@@ -113,6 +113,14 @@ unichannel_t * getMyReadChannel(uint32_t c) {
   return mine->receiver == CURRPID ? mine : NULL;
 }
 
+/* whether uc is still the end c names, as it was before a wait: its
+   channel not freed since (an id is not used again for long: it has a
+   generation), whoever closed it */
+int isReadEnd(uint32_t c, unichannel_t * uc) {
+  channel_t * channel = getChannel(c);
+  return channel && ((c & 1) ? channel->c2 : channel->c1) == uc;
+}
+
 /* the other end, where the caller's messages go */
 unichannel_t * getMyWriteChannel(uint32_t c) {
   channel_t * channel = getChannel(c);
@@ -159,6 +167,29 @@ msg_t * nextMsg(unichannel_t * channel) {
 int32_t isChannelBroken(int32_t c) {
   unichannel_t * chan = getMyWriteChannel(c);
   return (chan->receiver == -1);
+}
+
+/* A send waits until its message is taken. A service that answers a client
+   stopped before it asked for the answer would wait as long as it is
+   stopped, and every other client of the service with it: its message
+   stays in the channel, and it goes on (ipc.c: so does one that sends to a
+   process already stopped) */
+void __OS_ipc_receiverStopped(pid_t pid) {
+  list_elem_t * e;
+  for (e = proc(pid)->channelList->head; e; e = e->next) {
+    uint32_t i, c = (uint32_t)(long)e->elem;
+    channel_t * chan = getChannel(c);
+    unichannel_t * uc;
+    if (chan == NULL) continue;
+    uc = (c & 1) ? chan->c2 : chan->c1;
+    if (uc->receiver != pid) continue;
+    for (i = 0; i < MAXMSGS; i++)
+      if (uc->msg[i] && uc->msg[i]->sem != -1) {
+	int32_t sem = uc->msg[i]->sem;
+	uc->msg[i]->sem = -1;
+	__OS_sem_V(sem);
+      }
+  }
 }
 
 int32_t __OS_ipc_freeChannel(int32_t c) {

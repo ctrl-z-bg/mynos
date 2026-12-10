@@ -74,7 +74,8 @@
 
 void init_pit(int freq, unsigned char channel);
 void pit_ISR();
-void pit_handler();
-void ap_timer_handler(void);  /* the other processors' timers (smp.c) */
+void pit_handler(uint32_t n);
+void ap_timer_handler(uint32_t n);  /* the other processors' timers (smp.c) */
+uint32_t timer_rearm(void);
 
 #endif

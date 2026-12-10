@@ -4,7 +4,9 @@
 
     Its tools: [run_command] (a line of sh), [run_ocaml] (a program,
     type-checked by ocamlc against MyNOS's libraries before it runs),
-    [ocaml_signature], [read_file], [write_file], [list_directory], and
+    [ocaml_signature], [read_file], [write_file], [list_directory]
+    ([read_file] on a picture, and [screenshot], give a model that takes
+    pictures the picture itself: {!Llm.Models}), and
     every request of the typed services given, from their descriptions
     (module {!Tools}), and the tools of the installed packages
     ([/disk/pkg/NAME/tool.json]: a command whose words take the tool's
@@ -20,7 +22,14 @@ type event =
   | Result of { text : string; error : bool }   (** a tool's result *)
   | Note of string                 (** the recording, a stop *)
 
-type answer = Yes | No | All       (** [All]: yes, and to everything after *)
+type answer =
+  | Yes
+  | No
+  | All                            (** yes, and to everything after *)
+  | Noted of answer * string
+      (** an answer with a person's note, given to the model with the
+          tool's result: "yes, but leave the .ml files", "no: write it in
+          /tmp instead" (approvals/1, mynos-hhmr.7) *)
 
 type t
 (** A session: the model, the tools, the conversation so far. *)
@@ -40,21 +49,34 @@ val string_schema : (string * string) list -> string
 val create :
   ?profile:string -> ?services:string list -> ?max_turns:int -> ?trace_file:string ->
   ?yes_to_all:bool -> ?warn:(string -> unit) ->
-  ?system:string -> ?record:bool -> ?extra:extra list -> ?machine:string -> unit -> t
+  ?system:string -> ?record:bool -> ?extra:extra list -> ?machine:string ->
+  ?max_tokens:int -> ?max_cost:float -> ?on_behalf:string -> unit -> t
 (** [services]: the typed services it may use (["net"]); [max_turns]: model
     calls per task (20); [trace_file]: [/tmp/agent.trc]. [system]: the
     model's instructions, in place of the agent's; [record]: each task
     under the event recorder (true); [extra]: tools of the program's (see
     module {!Voice}); [machine]: the processor, for its instructions
-    ({!Machine.name}; else only 32 or 64 bits). @raise Failure without the
-    language model service. *)
+    ({!Machine.name}; else only 32 or 64 bits). [max_tokens], [max_cost]:
+    a task's budget, its model calls' tokens (in and out) and their cost
+    from the profile's prices ({!Llm.Models}; 0: none): once one is
+    reached the task stops, the tools of the last answer not run.
+    [on_behalf]: another machine's name, whose task this is (agentd):
+    llmd counts its model calls as that machine's use and holds them to
+    its limit ({!Llm.Chat_for}).
+    @raise Failure without the language model service, or with a budget in
+    money for a profile without prices. *)
 
-val run : t -> emit:(event -> unit) -> confirm:(string -> answer) -> string -> int
+val run :
+  ?inbox:(unit -> string list) -> t -> emit:(event -> unit) -> confirm:(string -> answer) ->
+  string -> int
 (** [run a ~emit ~confirm task]: carries the task out, in the conversation
     so far (a follow-up can say "and now..."), telling [emit] what happens
     and asking [confirm] (the action, shown) before what changes things.
     0 once the model answered, 1 if it stopped (an error, a refusal, too
-    many calls). *)
+    many calls). [inbox]: the messages for the task that came since it was
+    last asked (a note on the board, agent/1's [Tell]), given to the model
+    with the next tool's result (one that comes while the model gives its
+    last answer is not read). *)
 
 val ocamlc_libraries : string -> string list
 (** The arguments that give ocamlc, inside MyNOS, the libraries a
@@ -64,8 +86,28 @@ val ocamlc_libraries : string -> string list
     [Graphics]). The run_ocaml and build_ocaml tools and {!Shell.compile}
     use it. *)
 
+val screenshot : unit -> string * int * int
+(** The graphical session's screen as a PNG (display/1's viewer, encoded by
+    imaged), with its width and height: the agent's [screenshot] tool.
+    @raise Failure without a display or a graphical session. *)
+
 val tokens : t -> int * int
 (** In and out, since the session started. *)
+
+val cost : t -> float
+(** What its model calls cost since the session started, from the
+    profile's prices (0. if they are not said), the cached tokens at
+    their own (llmd's bill, {!Llm.billed}). *)
+
+val context : t -> (string * int) list
+(** What every model call carries before the conversation, in bytes:
+    [("system prompt", n)], then each tool (its name, description and
+    schema), in the order the model gets them (mynos-xz8z). A token is
+    about 4 bytes of English. *)
+
+val cached : t -> int * int
+(** Of its tokens in, those read from the provider's cache and those
+    written to it, since the session started (mynos-xz8z). *)
 
 val trace_file : t -> string
 (** Where each task's recording is saved. *)

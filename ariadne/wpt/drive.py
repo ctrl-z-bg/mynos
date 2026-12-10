@@ -4,7 +4,7 @@ GUI and a Terminal, then type, move and click the mouse, take screenshots.
 
   drive.py boot TREE OUT          boot (QEMU stays running), gui, a Terminal
   drive.py do TREE OUT ACTION...  actions, in order:
-      keys:TEXT  send:QEMU-KEY  click:X,Y  to:X,Y  down  up  wheel:N  sleep:S  shot:NAME  quit
+      keys:TEXT  send:QEMU-KEY  click:X,Y  rclick:X,Y  mclick:X,Y  to:X,Y  down  up  wheel:N  sleep:S  shot:NAME  quit
 The pointer's position is kept in OUT/pos (moves are relative).
 Environment: DISK (the disk image), MEM (MB), KVM (set: -accel kvm),
 VIRTIO (passed on to run-qemu.sh)."""
@@ -48,11 +48,17 @@ if cmd == "boot":
     for f in (log, mon_path, pos_file):
         if os.path.exists(f): os.remove(f)
     ocamlrun = subprocess.check_output(["tools/ocamlrun-path.sh"], cwd=tree, text=True).strip()
-    env = dict(os.environ, ARCH="x86_64", NET="1", MEM=os.environ.get("MEM", "256"),
+    # (DRIVE_ARCH: aarch64 too, on a Pi with KVM; its pointer moved by
+    # steps as here, a mouse, not the tablet)
+    arch = os.environ.get("DRIVE_ARCH", "x86_64")
+    env = dict(os.environ, ARCH=arch, NET="1", MEM=os.environ.get("MEM", "256"),
                DISK=os.environ.get("DISK", "system/disk.img"))
+    if arch == "aarch64": env["POINTER"] = "mouse"
+    x86 = arch != "aarch64"
     q = subprocess.Popen(["tools/run-qemu.sh", ocamlrun, "services/registry/registry",
-                          "services/fs/memrofs/memrofsd", "system/ramdisk.dsk", "--",
-                          "-machine", "vmport=off"] + (["-accel", "kvm"] if os.environ.get("KVM") else []) +
+                          "services/fs/memrofs/memrofsd", "system/ramdisk.dsk", "--"] +
+                         (["-machine", "vmport=off"] if x86 else []) +
+                         (["-accel", "kvm"] if os.environ.get("KVM") and x86 else []) +
                          ["-display", "none", "-serial", "null",
                           "-serial", "file:" + log, "-monitor", "unix:%s,server,nowait" % mon_path],
                          cwd=tree, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -71,9 +77,12 @@ else:
     for a in sys.argv[4:]:
         k, _, v = a.partition(":")
         if k == "keys": keys(v)
-        elif k in ("click", "to"):
+        elif k in ("click", "to", "rclick", "mclick"):
             x, y = (int(n) for n in v.split(",")); to(x, y)
             if k == "click": mon("mouse_button 1"); mon("mouse_button 0")
+            # (the secondary button, the middle one: QEMU's bits 2 and 4)
+            if k == "rclick": mon("mouse_button 2"); mon("mouse_button 0")
+            if k == "mclick": mon("mouse_button 4"); mon("mouse_button 0")
         elif k == "wheel": mon("mouse_move 0 0 %d" % int(v))
         elif k == "send": mon("sendkey " + v)
         elif k == "down": mon("mouse_button 1")

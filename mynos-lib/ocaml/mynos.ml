@@ -21,7 +21,11 @@ external version : unit -> string = "caml_mynos_version"
 external uptime : unit -> float = "caml_mynos_uptime"
 external time : unit -> float = "caml_mynos_time"
 external sleep_us : int -> unit = "caml_mynos_sleep_us"
-let sleep s = if s > 0. then sleep_us (int_of_float (s *. 1e6))
+(* (1000 s at a time: the i386's integers stop at 1073 s of microseconds,
+   and a sleep of an hour ended at once) *)
+let rec sleep s =
+  if s > 1000. then (sleep_us 1_000_000_000; sleep (s -. 1000.))
+  else if s > 0. then sleep_us (int_of_float (s *. 1e6))
 
 type stats = {
   processes : int; threads : int; pid : int; ppid : int; free_pages : int;
@@ -76,6 +80,7 @@ external channel_peer : int -> int = "caml_mynos_channel_peer"
 type process_info = { alive : bool; io : bool }
 
 external process_info_raw : int -> int = "caml_mynos_process_info"
+let process_flags pid = max 0 (process_info_raw pid)
 let process_info pid =
   let r = process_info_raw pid in
   if r < 0 then None

@@ -9,7 +9,7 @@ type event =
   | Result of { text : string; error : bool }
   | Note of string
 
-type answer = Yes | No | All
+type answer = Yes | No | All | Noted of answer * string
 
 (* ---- the agent's own tools ---- *)
 
@@ -63,7 +63,10 @@ let own_tools = [
                    Mynos, Net, Http, Json, Llm, Ipc, Wire, Tools, Block, Gfx, \
                    Display, Gui, Graphics, Str, Num, List...";
     schema = string_schema [ "module", "the module's name, such as Net" ] };
-  { name = "read_file"; description = "The contents of a file.";
+  { name = "read_file";
+    description = "The contents of a file. A picture (PNG, JPEG, GIF, WebP) comes as \
+                   the picture itself, made smaller if it is large, when the model \
+                   takes pictures.";
     schema = string_schema [ "path", "the file's path" ] };
   { name = "write_file";
     description = "Write a file (created, or replaced): the user confirms it first.";
@@ -221,6 +224,60 @@ let build_ocaml ~emit ~confirm code output =
     end
   end
 
+(* ---- pictures, for a model that takes them (mynos-hhmr.4) ---- *)
+
+(* Claude's API takes pictures up to 5 MB (Base64 adds a third) and makes
+   those larger than 1568 pixels on a side smaller itself: sent smaller
+   from here, they cost fewer tokens and less time on the bridge *)
+let max_side = 1568
+let max_picture = 3_750_000
+
+(* a picture's bytes, as a model gets them: (media, data, width, height);
+   made smaller by the picture service (imaged) when they are large, as
+   they are when it is not there and they are small enough *)
+let for_model media data =
+  let small (w, h) = w <= max_side && h <= max_side && String.length data <= max_picture in
+  match Images.size data with
+  | (w, h) when small (w, h) -> (media, data, w, h)
+  | _ ->
+    let png = media = "image/png" in
+    let w, h, d = Images.recode ~max_side (if png then `Png else `Jpeg) data in
+    if png && String.length d > max_picture then
+      let w, h, d = Images.recode ~max_side `Jpeg data in ("image/jpeg", d, w, h)
+    else ((if png then "image/png" else "image/jpeg"), d, w, h)
+  | exception (Mynos.Error _ | Ipc.Remote_error _) ->
+    if String.length data <= max_picture then (media, data, 0, 0)
+    else failwith (Printf.sprintf "a picture of %d bytes, too large for the model, and no \
+                                   picture service (imaged) to make it smaller"
+                     (String.length data))
+
+let describe_picture what media data w h =
+  Printf.sprintf "%s: a picture%s (%s, %d bytes), attached after this result."
+    what (if w > 0 then Printf.sprintf ", %d x %d" w h else "") media (String.length data)
+
+(* the screen of the graphical session, as a PNG: (data, width, height) *)
+let screenshot () =
+  match Display.screen_open () with
+  | exception (Mynos.Error _ | Failure _) -> failwith "no display service"
+  | v ->
+    Fun.protect ~finally:(fun () -> Display.screen_close v) (fun () ->
+        let c = Display.changes ~timeout:(-1.) v in
+        if not c.active then failwith "no graphical session (start it with gui)";
+        (* 0xRRGGBB, little endian: blue, green, red and a byte that is not
+           an alpha: made opaque *)
+        let px = Bytes.of_string (Display.frame v 0 0 c.width c.height) in
+        for i = 0 to c.width * c.height - 1 do Bytes.unsafe_set px (4 * i + 3) '\255' done;
+        let img = { Gfx.image_width = c.width; image_height = c.height;
+                    bgra = Bytes.unsafe_to_string px } in
+        (Images.encode `Png img, c.width, c.height))
+
+let screenshot_tool =
+  { Llm.name = "screenshot";
+    description = "The screen of the graphical session as it is now, as a picture: \
+                   the windows, what they show, the top bar. To see what a program \
+                   you started draws.";
+    schema = string_schema [] }
+
 let list_directory path =
   let names = List.sort compare (Array.to_list (Sys.readdir path)) in
   String.concat "\n" (List.map (fun n ->
@@ -290,8 +347,9 @@ type extra = {
   run : emit:(event -> unit) -> confirm:(string -> bool) -> string -> string * bool;
 }
 
-(* a tool call: (result, is an error) *)
-let execute ~emit ~confirm ?(package_tools = []) ?(extra = []) service_tools name input =
+(* a tool call: (result, is an error); the pictures it gives, for a model
+   that takes them ([sees]), into [pictures] *)
+let execute ~emit ~confirm ~sees ~pictures ?(package_tools = []) ?(extra = []) service_tools name input =
   match List.find_opt (fun t -> t.tool.Llm.name = name) extra with
   | Some t -> t.run ~emit ~confirm input
   | None ->
@@ -312,7 +370,22 @@ let execute ~emit ~confirm ?(package_tools = []) ?(extra = []) service_tools nam
   | "read_file" ->
     let p = arg input "path" in
     emit (Action ("read " ^ p));
-    (clip (In_channel.with_open_bin p In_channel.input_all), false)
+    let data = In_channel.with_open_bin p In_channel.input_all in
+    (match Llm.image_type data with
+     | Some media when sees ->
+       let media, d, w, h = for_model media data in
+       pictures := [ (media, d) ];
+       (describe_picture p media d w h, false)
+     | Some media ->
+       (Printf.sprintf "%s: a picture (%s, %d bytes); this model does not take pictures."
+          p media (String.length data), false)
+     | None -> (clip data, false))
+  | "screenshot" when sees ->
+    emit (Action "screenshot");
+    let data, w, h = screenshot () in
+    let media, d, _, _ = for_model "image/png" data in
+    pictures := [ (media, d) ];
+    (describe_picture "the screen" media d w h, false)
   | "write_file" ->
     let p = arg input "path" and content = arg input "content" in
     if confirm (Printf.sprintf "write %s (%d bytes)" p (String.length content)) then begin
@@ -332,12 +405,13 @@ let execute ~emit ~confirm ?(package_tools = []) ?(extra = []) service_tools nam
         (clip (Tools.call t input), false)
       end else ("The user did not allow this request.", true)
 
-let execute ~emit ~confirm ?package_tools ?extra service_tools name input =
-  match execute ~emit ~confirm ?package_tools ?extra service_tools name input with
-  | r -> r
-  | exception (Failure m | Sys_error m | Invalid_argument m) -> (m, true)
-  | exception Ipc.Remote_error (s, m) -> (s ^ ": " ^ m, true)
-  | exception Mynos.Error (f, code) -> (f ^ ": " ^ Mynos.error_name code, true)
+let execute ~emit ~confirm ~sees ?package_tools ?extra service_tools name input =
+  let pictures = ref [] in
+  match execute ~emit ~confirm ~sees ~pictures ?package_tools ?extra service_tools name input with
+  | text, error -> (text, error, !pictures)
+  | exception (Failure m | Sys_error m | Invalid_argument m) -> (m, true, [])
+  | exception Ipc.Remote_error (s, m) -> (s ^ ": " ^ m, true, [])
+  | exception Mynos.Error (f, code) -> (f ^ ": " ^ Mynos.error_name code, true, [])
 
 (* ---- the model's context ---- *)
 
@@ -355,13 +429,15 @@ let system_prompt ?machine services =
      done), answer with a short final report and no tool call. Answer in \
      the user's language.";
     "";
-    "run_command runs one line of MyNOS sh: words with 'quotes' and \
-     \"quotes\", $VAR, NAME=value, commands joined by ; && ||, redirections \
-     < > >>, pipes |, * and ? in file names; PROGRAM & starts a program \
+    "run_command runs commands of MyNOS sh, whose language is POSIX sh's: \
+     quotes, variables, ; && ||, if for while case, functions, $(...), \
+     $((...)), ${VAR:-...}, < > >> 2> 2>&1 <<, pipes |, file name \
+     patterns, test, printf, read, set -e; PROGRAM & starts a program \
      in the background and returns at once (a service, which never ends: \
-     its pid in $!). There is no arithmetic, no if/for/while, no command \
-     substitution. Built in: cd pwd echo cat ls \
-     (ls -l) cp mv rm mkdir rmdir touch export unset env which free; \
+     its pid in $!). It is not bash: no arrays, no [[ ]], no <( ). There are \
+     no sed and awk, and no Unix programs but those named here or installed. \
+     Built in: cd pwd echo cat ls \
+     (ls -l) cp mv rm mkdir rmdir touch export unset env which free sleep; \
      ifconfig, ping HOST, host NAME; ps (the processes, and the services \
      each one registered); kill PID or kill SERVICE ends a process. Programs: fetch [-i] [-o FILE] [-H \
      'Name: value'] [-d DATA] URL (HTTP and HTTPS), ocamlc, llm QUESTION, \
@@ -407,15 +483,23 @@ type t = {
   system : string;
   max_turns : int;
   trace_file : string;
+  sees : bool;                 (* its model takes pictures (Llm.Models) *)
+  model : Llm.profile option;  (* its profile, for the prices *)
+  max_tokens : int;            (* a task's budget: 0, none *)
+  max_cost : float;
+  on_behalf : string;          (* "": this machine's use; else Chat_for that machine *)
   mutable yes_to_all : bool;
   mutable messages : Llm.message list;
   mutable tokens_in : int;
   mutable tokens_out : int;
+  mutable spent : float;
+  mutable cache_read : int;     (* of tokens_in, read from the provider's cache *)
+  mutable cache_written : int;  (* and written to it *)
 }
 
 let create ?(profile = "") ?(services = [ "net" ]) ?(max_turns = 20)
     ?(trace_file = "/tmp/agent.trc") ?(yes_to_all = false) ?(warn = prerr_endline)
-    ?system ?(record = true) ?(extra = []) ?machine () =
+    ?system ?(record = true) ?(extra = []) ?machine ?(max_tokens = 0) ?(max_cost = 0.) ?(on_behalf = "") () =
   let llm = try Llm.connect () with Mynos.Error _ ->
     failwith "no language model service (llmd)" in
   let service_tools = List.concat_map (fun s ->
@@ -424,28 +508,61 @@ let create ?(profile = "") ?(services = [ "net" ]) ?(max_turns = 20)
       | exception e -> warn (Printf.sprintf "service %s: %s" s (Printexc.to_string e)); [])
       services in
   let package_tools = package_tools ~warn () in
-  { llm; profile; services; service_tools; package_tools; extra; record;
-    tools = List.map (fun t -> t.tool) extra @ own_tools @ List.map (fun t -> t.ptool) package_tools
+  (* whether the profile's model takes pictures: an llmd of before
+     Models (mynos-hhmr.2) does not say, and gets none *)
+  let model =
+    match Llm.call llm Llm.Models with
+    | [] -> None
+    | default :: _ as ms ->
+      (match List.find_opt (fun (m : Llm.profile) -> m.name = String.lowercase_ascii profile) ms with
+       | Some m -> Some m
+       | None -> if profile = "" then Some default else None)
+    | exception _ -> None in
+  let sees = match model with Some m -> m.images | None -> false in
+  if max_cost > 0. && (match model with
+      | Some m -> m.price_in = 0. && m.price_out = 0. | None -> true) then
+    failwith "a budget in money needs the profile's prices (LLM_<NAME>_PRICE_IN, _PRICE_OUT)";
+  { llm; profile; services; service_tools; package_tools; extra; record; sees; model;
+    max_tokens; max_cost; on_behalf;
+    tools = List.map (fun t -> t.tool) extra @ own_tools
+            @ (if sees then [ screenshot_tool ] else [])
+            @ List.map (fun t -> t.ptool) package_tools
             @ List.map (fun t -> t.Tools.tool) service_tools;
     system = (match system with Some s -> s | None -> system_prompt ?machine services)
              ^ (if package_tools = [] then "" else
                   "\nThe installed packages add these tools: "
                   ^ String.concat ", " (List.map (fun t -> t.ptool.Llm.name) package_tools) ^ "."); max_turns; trace_file; yes_to_all;
-    messages = []; tokens_in = 0; tokens_out = 0 }
+    messages = []; tokens_in = 0; tokens_out = 0; spent = 0.;
+    cache_read = 0; cache_written = 0 }
 
 let tokens a = (a.tokens_in, a.tokens_out)
+let cost a = a.spent
+let cached a = (a.cache_read, a.cache_written)
+
+(* what every model call carries before the conversation: the system
+   prompt and each tool (its name, description and schema), in bytes *)
+let context a =
+  ("system prompt", String.length a.system)
+  :: List.map (fun (t : Llm.tool) ->
+      (t.name, String.length t.name + String.length t.description + String.length t.schema))
+    a.tools
 let trace_file a = a.trace_file
 let set_yes_to_all a b = a.yes_to_all <- b
 let forget a = a.messages <- []
 
-let run a ~emit ~confirm task =
+let run ?(inbox = fun () -> []) a ~emit ~confirm task =
   (* what changes things: asked, unless yes to all *)
+  (* a person's note on the last answer, for the model *)
+  let note = ref "" in
   let confirm what =
     if a.yes_to_all then (emit (Action what); true)
-    else match confirm what with
-      | Yes -> true
-      | All -> a.yes_to_all <- true; true
-      | No -> false in
+    else
+      let rec decide = function
+        | Yes -> true
+        | All -> a.yes_to_all <- true; true
+        | No -> false
+        | Noted (x, n) -> note := n; decide x in
+      decide (confirm what) in
   (* the recorder, read after every step so that its buffer does not fill *)
   let raw = Buffer.create 65536 in
   let recording =
@@ -456,30 +573,50 @@ let run a ~emit ~confirm task =
       emit (Note "not recorded: another program is recording"); false
     | exception _ -> false in
   let drain () = if recording then Buffer.add_string raw (Tracer.read ()) in
+  (* the task's budget (mynos-hhmr.6): what its model calls cost so far *)
+  let used_tokens = ref 0 and used_cost = ref 0. in
+  let over () =
+    if a.max_tokens > 0 && !used_tokens >= a.max_tokens then
+      Some (Printf.sprintf "stopped: the task's budget of %d tokens reached (%d used)"
+              a.max_tokens !used_tokens)
+    else if a.max_cost > 0. && !used_cost >= a.max_cost then
+      Some (Printf.sprintf "stopped: the task's budget of %g reached (%g spent)"
+              a.max_cost !used_cost)
+    else None in
   let rec turn n messages =
     if n > a.max_turns then begin
       emit (Note (Printf.sprintf "stopped after %d model calls" a.max_turns));
       (messages, 1)
     end else begin
-      if recording then Tracer.mark (Printf.sprintf "model call %d" n);
-      match Llm.call a.llm (Llm.Chat { Llm.chat with profile = a.profile; system = a.system;
-                                                     messages; tools = a.tools }) with
+      (* marked whoever records: this agent, or traced for a recording of
+         several machines (Tracing) *)
+      Tracer.mark (Printf.sprintf "model call %d" n);
+      let c = { Llm.chat with profile = a.profile; system = a.system; messages; tools = a.tools } in
+      match Llm.billed ~machine:a.on_behalf a.llm c with
       | exception Ipc.Remote_error (_, m) -> emit (Note m); (messages, 1)
       | exception Mynos.Error _ -> emit (Note "the language model service is not answering");
         (messages, 1)
-      | r ->
+      | r, bill ->
         drain ();
         a.tokens_in <- a.tokens_in + r.input_tokens;
         a.tokens_out <- a.tokens_out + r.output_tokens;
+        a.cache_read <- a.cache_read + bill.Llm.cache_read;
+        a.cache_written <- a.cache_written + bill.cache_written;
+        used_tokens := !used_tokens + r.input_tokens + r.output_tokens;
+        (* the cost as llmd prices it: the cached tokens at their own prices *)
+        used_cost := !used_cost +. bill.cost; a.spent <- a.spent +. bill.cost;
         (match Llm.text r with "" -> () | t -> emit (Said (String.trim t)));
         let calls = List.filter_map (function
             | Llm.Tool_call { id; name; input } -> Some (id, name, input)
             | _ -> None) r.content in
         let messages = messages @ [ { Llm.role = Assistant; content = r.content } ] in
-        match r.stop, calls with
-        | Llm.Tool_use, _ :: _ ->
-          let results = List.map (fun (id, name, input) ->
-              if recording then begin
+        match r.stop, calls, over () with
+        | Llm.Tool_use, _ :: _, Some why ->
+          (* the tools it asked for are not run: the budget is spent *)
+          emit (Note why); (messages, 1)
+        | Llm.Tool_use, _ :: _, None ->
+          let results = List.concat_map (fun (id, name, input) ->
+              begin
                 (* the tool and the start of its input: what the step is *)
                 let arg = match Json.of_string input with
                   | Json.Object ((_, Json.String s) :: _) -> s
@@ -487,15 +624,32 @@ let run a ~emit ~confirm task =
                 let arg = String.map (fun c -> if c < ' ' then ' ' else c) arg in
                 Tracer.mark (name ^ (if arg = "" then "" else ": " ^ arg))
               end;
-              let content, error = execute ~emit ~confirm ~package_tools:a.package_tools ~extra:a.extra
+              note := "";
+              let content, error, pictures =
+                execute ~emit ~confirm ~sees:a.sees ~package_tools:a.package_tools ~extra:a.extra
                   a.service_tools name input in
+              let content =
+                if !note = "" then content
+                else content ^ "\nThe user's note on this: " ^ !note in
               drain ();
               emit (Result { text = content; error });
-              Llm.Tool_result { id; content; error })
+              (* a tool's pictures right after its result (llm.mli) *)
+              Llm.Tool_result { id; content; error }
+              :: List.map (fun (media, data) -> Llm.Image { media; data }) pictures)
               calls in
+          (* the messages for this task that came meanwhile (a note on
+             the board, agent/1's tell): with the first result *)
+          let results = match inbox (), results with
+            | [], _ -> results
+            | ms, Llm.Tool_result r :: rest ->
+              List.iter (fun m -> emit (Note ("a message: " ^ m))) ms;
+              Llm.Tool_result { r with content = r.content ^ "\n\nMessages for this task, \
+                                                              meanwhile:\n" ^ String.concat "\n" ms }
+              :: rest
+            | _, _ -> results in
           turn (n + 1) (messages @ [ { Llm.role = User; content = results } ])
-        | Llm.Max_tokens, _ -> emit (Note "the answer was cut (max_tokens)"); (messages, 1)
-        | Llm.Refusal, _ -> emit (Note "the model declined"); (messages, 1)
+        | Llm.Max_tokens, _, _ -> emit (Note "the answer was cut (max_tokens)"); (messages, 1)
+        | Llm.Refusal, _, _ -> emit (Note "the model declined"); (messages, 1)
         | _ -> (messages, 0)
     end in
   emit (Task task);

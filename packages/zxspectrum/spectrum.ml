@@ -1,8 +1,8 @@
 (* A ZX Spectrum 48K or 128K (spectrum.mli). Memory: 64 KB, the ROM in the first
    16 (writes there ignored). Port 0xFE (any even port): the keyboard's
    half-rows and EAR in, the border, MIC and the beeper out. Port 0x1F: a
-   Kempston joystick, none held. Others read 0xFF (the floating bus is
-   not followed: no game here needs it). Port 0x2F out: a debug port that
+   Kempston joystick, none held. Others read the floating bus: the byte
+   the ULA fetches then, 0xFF in the border (Ula.floating). Port 0x2F out: a debug port that
    is not the Spectrum's, ASCII for the tests (Zeta's log, as the MSX's
    openMSX debugdevice); a real machine ignores it.
 
@@ -34,6 +34,8 @@ type t = {
   beeper : Beeper.t;
   kb : Keyboard.t;                      (* the window's keys *)
   kq : Keyboard.t;                      (* emu/1's, from [keys_queue] *)
+  kp : Keyboard.t;                      (* a game controller's keys (set_pad) *)
+  mutable kempston : int;               (* its Kempston bits: right 1, left 2, down 4, up 8, fire 16 *)
   keys_queue : (Keyboard.key list * int) Queue.t;
   mutable key_now : (Keyboard.key list * int) option;   (* held, frames left *)
   mutable key_gap : int;                (* frames let go after a group *)
@@ -60,10 +62,24 @@ let peek_b t a = Char.code (Bytes.unsafe_get t.mem a)
 
 (* the bus: memory at once; the ports through the machine, which is made
    after it ([t_ref] set then) *)
+(* the screen shown: bank 5 (at 0x4000), or a 128K's bank 7 *)
+let shown t =
+  if t.m128 && t.port_7ffd land 8 <> 0 then
+    (if t.paged = 7 then t.mem, 0xC000 else t.banks.(7), 0)
+  else t.mem, 0x4000
+
+let flash t = t.frame land 16 <> 0
+
+(* the picture composed up to now, before the screen changes *)
+let beam t =
+  let mem, base = shown t in
+  Ula.catch_up t.ula mem ~base ~flash:(flash t) ~tstate:t.ft
+
 (* port 0x7FFD: the bank at 0xC000 (the one that was there copied back),
    the screen, the ROM; locked once bit 5 is set *)
 let page t v =
   if t.port_7ffd land 0x20 = 0 then begin
+    beam t;
     let bank = v land 7 in
     if bank <> t.paged then begin
       (match t.paged with
@@ -93,6 +109,10 @@ let make_bus t_ref alias mem =
   let rd a = Char.code (Bytes.unsafe_get mem a) in
   let wr a v =
     if a >= 0x4000 then begin
+      (* the screen (bank 5's, or a 128K's at 0xC000): the picture the
+         beam composed up to now first *)
+      if a < 0x5B00 || (a >= 0xC000 && a < 0xDB00) then
+        (match !t_ref with Some t -> beam t | None -> ());
       let c = Char.unsafe_chr v in
       Bytes.unsafe_set mem a c;
       let al = !alias in
@@ -106,10 +126,13 @@ let make_bus t_ref alias mem =
     | Some t ->
     if t.m128 && port land 0xC003 = 0xC001 then Ay8910.read t.ay
     else if port land 1 = 0 then
-      (Keyboard.read t.kb (port lsr 8) land Keyboard.read t.kq (port lsr 8))
+      (Keyboard.read t.kb (port lsr 8) land Keyboard.read t.kq (port lsr 8) land Keyboard.read t.kp (port lsr 8))
       lor 0xA0 lor (if t.ear_out <> 0 then 0x40 else 0)
-    else if port land 0xFF = 0x1F then 0
-    else 0xFF in
+    else if port land 0xFF = 0x1F then t.kempston
+    else
+      (* the floating bus: the IN's read, ~8 T-states into it *)
+      let mem, base = shown t in
+      Ula.floating t.ula mem ~base ~tstate:(t.ft + 8) in
   let output port v =
     match !t_ref with
     | None -> ()
@@ -150,7 +173,7 @@ let create ~rom =
   let alias = ref 0 in
   let direct = make_bus t_ref alias mem in
   let t = { mem; z = Z80.create direct; direct; ula = Ula.create ~m128 (); beeper = Beeper.create ~clock:(if m128 then 3546900 else 3500000) ();
-            kb = Keyboard.create (); kq = Keyboard.create (); keys_queue = Queue.create ();
+            kb = Keyboard.create (); kq = Keyboard.create (); kp = Keyboard.create (); kempston = 0; keys_queue = Queue.create ();
             key_now = None; key_gap = 0; ft = 0; int_taken = false; frame = 0; ear_out = 0;
             tape = None; watch_hit = -1; font = font_of roms.(Array.length roms - 1); dbg = Buffer.create 256;
             m128; flen = (if m128 then 70908 else frame_t); ilen = (if m128 then 36 else int_len); roms;
@@ -171,7 +194,8 @@ let reset t =
   Z80.reset t.z;
   t.ft <- 0; t.int_taken <- false; t.tape <- None;
   Queue.clear t.keys_queue; t.key_now <- None; t.key_gap <- 0;
-  Keyboard.clear t.kq
+  Keyboard.clear t.kq;
+  Ula.invalidate t.ula
 
 let z80 t = t.z
 let frame t = t.frame
@@ -211,21 +235,15 @@ let keys_frame t =
 
 (* the frame's end: its picture, the next frame begun *)
 let end_frame t =
-  Ula.frame_done t.ula;
+  (let mem, base = shown t in Ula.frame_done t.ula mem ~base ~flash:(flash t));
   t.ft <- t.ft - t.flen;
   t.frame <- t.frame + 1;
   t.int_taken <- false;
   keys_frame t
 
-(* the screen shown: bank 5 (at 0x4000), or a 128K's bank 7 *)
-let shown t =
-  if t.m128 && t.port_7ffd land 8 <> 0 then
-    (if t.paged = 7 then t.mem, 0xC000 else t.banks.(7), 0)
-  else t.mem, 0x4000
-
 let render t =
   let mem, base = shown t in
-  Ula.render ~base t.ula mem ~flash:(t.frame land 16 <> 0)
+  Ula.render ~base t.ula mem ~flash:(flash t)
 
 (* one instruction, and what comes with it: the tape's trap; or the
    interrupt taken while /INT lasts, alone: the handler's first
@@ -287,12 +305,15 @@ let peek t space a =
 let poke t space a v =
   let v = Char.unsafe_chr (v land 0xFF) in
   match space with
-  | Emu_proto.Cpu -> t.direct.Z80.write (a land 0xFFFF) (Char.code v)
-  | Emu_proto.Ram -> if a < 0 || a >= 0xC000 then failwith "ram: 0 to 0xBFFF" else t.direct.Z80.write (0x4000 + a) (Char.code v)
+  | Emu_proto.Cpu -> t.direct.Z80.write (a land 0xFFFF) (Char.code v); Ula.invalidate t.ula
+  | Emu_proto.Ram -> if a < 0 || a >= 0xC000 then failwith "ram: 0 to 0xBFFF" else (t.direct.Z80.write (0x4000 + a) (Char.code v); Ula.invalidate t.ula)
   | Emu_proto.Rom -> failwith "the rom is read only"
   | Emu_proto.Vram -> failwith "a Spectrum has no vram"
 
 let screen t = render t; Ula.pixels t.ula
+
+let count_tears t on = let mem, base = shown t in Ula.count_tears t.ula mem ~base on
+let torn t = Ula.torn t.ula
 let changed t = Ula.changed t.ula
 
 let screen_text t =
@@ -346,6 +367,7 @@ let load t file =
   | ".sna" ->
     let border = Snapshot.load_sna data t.z t.mem in
     Ula.set_border t.ula ~tstate:0 border; t.ft <- 0; t.int_taken <- true;
+    Ula.invalidate t.ula;
     Printf.sprintf "snapshot %s (.sna)" (Filename.basename file)
   | ".z80" ->
     let im = Snapshot.read_z80 data t.z in
@@ -370,6 +392,7 @@ let load t file =
       if t.m128 then begin t.paged <- 0; t.port_7ffd <- 0; t.alias := 0; page t 0x30 end
     end;
     Ula.set_border t.ula ~tstate:0 im.border; t.ft <- 0; t.int_taken <- true;
+    Ula.invalidate t.ula;
     Printf.sprintf "snapshot %s (.z80%s)" (Filename.basename file) (if im.m128 then ", 128K" else "")
   | ".tap" ->
     let tape = Tape.of_string data in
@@ -380,6 +403,26 @@ let load t file =
     queue_keys t (([], 110) :: Keyboard.parse (if t.m128 then "ENTER" else "J SS+P SS+P ENTER"));
     Printf.sprintf "tape %s, %d blocks" (Filename.basename file) (Tape.blocks tape)
   | e -> failwith ("not a .sna, .z80 or .tap: " ^ e)
+
+(* a state saved by save_state at a frame's end, to go on from: as load,
+   but the next frame's interrupt still to come (load takes it as taken: a
+   snapshot's first frame without one); runs that save and load are then
+   the same as one that goes straight on *)
+let load_state t file =
+  let r = load t file in
+  t.int_taken <- false;
+  (* the frame's T-state where save_state left it and the CPU's HALT
+     (FILE.ft: a .z80 keeps neither): the run then goes on to the T-state,
+     as if it had never stopped *)
+  (try
+     match String.split_on_char ' ' (String.trim (read_file (file ^ ".ft"))) with
+     | [ ft; h ] -> t.ft <- int_of_string ft; Z80.set_halted t.z (h = "1")
+     | [ ft ] -> t.ft <- int_of_string ft
+     | _ -> ()
+   with _ -> ());
+  (* this frame's picture: the cells the beam passed, from the state *)
+  (let mem, base = shown t in Ula.restart t.ula mem ~base ~flash:(flash t) ~tstate:t.ft);
+  r
 
 let save_state t file =
   let border = Ula.border t.ula in
@@ -392,4 +435,23 @@ let save_state t file =
     | e -> failwith ("a state is a .z80 or .sna: " ^ e) in
   let oc = open_out_bin file in
   output_string oc data;
+  close_out oc;
+  (* beside it, the frame's T-state (load_state's) *)
+  let oc = open_out_bin (file ^ ".ft") in
+  output_string oc (Printf.sprintf "%d %d" t.ft (if Z80.halted t.z then 1 else 0));
   close_out oc
+
+(* a game controller: as a Kempston joystick (port 0x1F), and as the keys
+   of a cursor joystick and Zeta's games (5 left, 6 down, 7 up, 8 right, 0
+   fire; M the second button) *)
+let set_pad t ~dirs ~fire ~fire2 =
+  let up = dirs land 1 <> 0 and down = dirs land 2 <> 0 and left = dirs land 4 <> 0
+  and right = dirs land 8 <> 0 in
+  t.kempston <- (if right then 1 else 0) lor (if left then 2 else 0) lor (if down then 4 else 0)
+                lor (if up then 8 else 0) lor (if fire then 16 else 0);
+  Keyboard.set t.kp (Keyboard.Digit 7) up;
+  Keyboard.set t.kp (Keyboard.Digit 6) down;
+  Keyboard.set t.kp (Keyboard.Digit 5) left;
+  Keyboard.set t.kp (Keyboard.Digit 8) right;
+  Keyboard.set t.kp (Keyboard.Digit 0) fire;
+  Keyboard.set t.kp (Keyboard.Letter 'M') fire2

@@ -2,9 +2,11 @@
 # Build native packages (doc/decisions/binary-packages.md, mynos-6mlv):
 # programs for one processor each (ELF), from a spec, into
 # OUTDIR/native/NAME-VERSION-ARCH-HASH.tar.gz (HASH: the first 12
-# hexadecimal digits of the archive's BLAKE2b-256), then OUTDIR/index-2.json
-# (format 2): OUTDIR/index.json's packages (tools/pkg-build.sh, format 1,
-# which MyNOS 1.0's pkg reads and which stays as it is), and these.
+# hexadecimal digits of the archive's BLAKE2b-256), then the index of this
+# tree's native generation (tools/pkg-generation.sh: OUTDIR/index-1.0.json
+# for 1.0, index-2.0.json for 2.0; format 2): OUTDIR/index.json's packages
+# (tools/pkg-build.sh, format 1, which MyNOS 1.0's pkg reads and which
+# stays as it is), and these.
 #
 # Usage: tools/pkg-build-native.sh OUTDIR SPEC...
 #   (tools/build-all.sh: tests/pkgnative/package, a test of pkg, into
@@ -14,7 +16,10 @@
 # relative to the repository, as the tests' server serves it; publishing
 # gives the release's URL).
 #
-# A spec (shell assignments) names: NAME, VERSION, DESCRIPTION, LICENSE;
+# A spec (shell assignments) names: NAME, VERSION (a port's: the version
+# it was ported from, as its authors number it), DESCRIPTION, LICENSE;
+# REVISION, a port's: MyNOS's changes to it, 1, 2... (none: 0), for the
+# same VERSION (pkg upgrades to it: another archive);
 # CATEGORY, one of packages/categories's (in the index only); ARCHS, the processors to build for (i386 x86_64 aarch64; without it, the
 # one of the first binary, from its ELF header); FILES, the package's
 # files, SOURCE:PATH ($ARCH in SOURCE stands for the processor:
@@ -27,7 +32,14 @@
 # the window the Packages window starts (PATH ARGS); CONFIG, files copied
 # where its programs look if not there yet, PATH:PLACE (PLACE on /disk);
 # SERVICES, one per line, "PATH ARGS", started by init at each boot (never
-# as drivers); DEPENDS; DOC, its documentation (kept as README.md);
+# as drivers); PROVIDES, one per line, "NAME PROGRAM ARGS": a service of the
+# system's that the package provides in its place, if init.rc lets it (js:
+# doc/decisions/service-providers.md); ON_INSTALL and ON_REMOVE, scripts of sh's (files) that pkg
+# runs when it is installed and removed (doc/decisions/package-services.md);
+# DEPENDS; DOC, its documentation (kept as README.md); MIN_MYNOS, the
+# oldest MyNOS it runs on, if it needs one newer than the first of its
+# generation (2.0.2: pkg refuses it on an older one); GENERATION, for
+# pkg's tests only, a generation that is not this tree's;
 # SOURCE, where its sources are (text, kept as SOURCES.txt: what the
 # licence asks of a binary).
 #
@@ -43,6 +55,7 @@ mkdir -p "$out/native"
 out=$(cd "$out" && pwd)
 url=${NATIVE_URL-native/}
 mynos=$(cat VERSION 2>/dev/null || echo unknown)
+. tools/pkg-generation.sh
 stage=$root/tmp/pkg-native-stage
 
 json() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
@@ -64,10 +77,19 @@ cjson=$(printf '%s\n' "$categories" | while read -r n t; do
 entries=
 for spec in "$@"; do
     NAME= VERSION= DESCRIPTION= LICENSE= ARCHS= FILES= BINARIES= RUN= CONFIG=
-    SERVICES= DEPENDS= DOC= SOURCE= SCRIPT_COMMANDS= CATEGORY=
+    SERVICES= PROVIDES= DEPENDS= DOC= SOURCE= SCRIPT_COMMANDS= CATEGORY= ON_INSTALL= ON_REMOVE=
+    MIN_MYNOS= GENERATION= REVISION=
     . "./$spec"
     printf '%s\n' "$categories" | cut -d' ' -f1 | grep -qxF "$CATEGORY" ||
         { echo "pkg-build-native: $NAME: CATEGORY '$CATEGORY' is not in packages/categories" >&2; exit 1; }
+    # what its programs must hold: a program left from a build of another
+    # generation would be published as this one's, and not run
+    marker=
+    [ -n "$GENERATION" ] || marker=$(marker_of "$generation")
+    GENERATION=${GENERATION:-$generation}
+    MIN_MYNOS=${MIN_MYNOS:-$GENERATION}
+    is_version "$MIN_MYNOS" ||
+        { echo "pkg-build-native: $NAME: MIN_MYNOS '$MIN_MYNOS' is not a version (2.0.2)" >&2; exit 1; }
     if [ -z "$ARCHS" ]; then
         set -- $BINARIES; first=${1:-}; first=${first#*:}; first=${first%%:*}
         for f in $FILES; do
@@ -98,6 +120,8 @@ for spec in "$@"; do
             [ "$p" != "$rest" ] && a=$(echo "${rest#*:}" | tr , ' ')
             [ "$(elf_arch "$d/$p")" = "$ARCH" ] ||
                 { echo "pkg-build-native: $NAME: $p is not an ELF for $ARCH" >&2; exit 1; }
+            [ -z "$marker" ] || grep -qaF "$marker" "$d/$p" ||
+                { echo "pkg-build-native: $NAME: $p ($ARCH) was not built for MyNOS $generation (no \"$marker\" in it): build it again" >&2; exit 1; }
             sc=false
             case " $SCRIPT_COMMANDS " in *" $c "*) sc=true ;; esac
             bins=${bins:+$bins, }"{\"command\": \"$(json "$c")\", \"file\": \"$(json "$p")\", \"args\": [$(jlist "$a")], \"script\": $sc}"
@@ -107,26 +131,23 @@ for spec in "$@"; do
         for c in $CONFIG; do
             conf=${conf:+$conf, }"{\"file\": \"$(json "${c%%:*}")\", \"to\": \"$(json "${c#*:}")\"}"
         done
-        svcs=
-        while IFS= read -r l; do
-            [ -n "$l" ] && svcs=${svcs:+$svcs, }"\"$(json "$l")\""
-        done <<EOF
-$SERVICES
-EOF
+        . tools/pkg-services.sh
         [ -n "$DOC" ] && cp "$DOC" "$d/README.md"
         [ -n "$SOURCE" ] && printf '%s\n' "$SOURCE" > "$d/SOURCES.txt"
         cat > "$d/package.json" <<JSON
 {
   "name": "$(json "$NAME")",
-  "version": "$(json "$VERSION")",
+  "version": "$(json "$VERSION")",$( [ -n "$REVISION" ] && printf '\n  "revision": %d,' "$REVISION" )
   "description": "$(json "$DESCRIPTION")",
   "license": "$(json "$LICENSE")",
   "kind": "native",
   "machine": "$ARCH",
+  "generation": "$GENERATION",
+  "min_mynos": "$MIN_MYNOS",
   "binaries": [$bins],
   "run": [$(jlist "$RUN")],
   "config": [$conf],
-  "services": [$svcs],
+  "services": [$svcs],$provides$scripts
   "depends": [$(jlist "$DEPENDS")],$( [ -n "$DOC" ] && printf '\n  "doc": "README.md",' )
   "mynos": "$(json "$mynos")"
 }
@@ -144,20 +165,22 @@ JSON
         rm -rf "$d"
     done
     [ -z "$archives" ] && continue
-    entry=$(printf '    {"name": "%s", "version": "%s", "description": "%s",\n     "license": "%s", "kind": "native", "mynos": "%s", "category": "%s",\n     "depends": [%s], "programs": [%s],\n     "archives": {\n%s\n     }}' \
-        "$(json "$NAME")" "$(json "$VERSION")" "$(json "$DESCRIPTION")" "$(json "$LICENSE")" \
-        "$(json "$mynos")" "$(json "$CATEGORY")" "$(jlist "$DEPENDS")" "$(jlist "$commands")" "$archives")
+    entry=$(printf '    {"name": "%s", "version": "%s",%s "description": "%s",\n     "license": "%s", "kind": "native", "mynos": "%s", "category": "%s",\n     "generation": "%s", "min_mynos": "%s",\n     "depends": [%s], "programs": [%s],\n     "archives": {\n%s\n     }}' \
+        "$(json "$NAME")" "$(json "$VERSION")" "$( [ -n "$REVISION" ] && printf ' "revision": %d,' "$REVISION" )" "$(json "$DESCRIPTION")" "$(json "$LICENSE")" \
+        "$(json "$mynos")" "$(json "$CATEGORY")" "$GENERATION" "$MIN_MYNOS" "$(jlist "$DEPENDS")" "$(jlist "$commands")" "$archives")
     entries=${entries:+$entries,
 }$entry
 done
 rm -rf "$stage"
 # the native packages' entries alone (tools/pkg-publish.sh merges them), and
-# index-2.json: index.json's packages, then these
+# the generation's index: index.json's packages, then these (another
+# generation's, from before in OUTDIR, would name archives gone)
+rm -f "$out"/index-*.json
 printf '[\n%s\n]\n' "$entries" > "$out/native.json"
 bytecode=
 [ -f "$out/index.json" ] &&
     bytecode=$(sed -n '/"packages": \[/,/^  \]/p' "$out/index.json" | sed '1d;$d')
 sep=
 [ -n "$bytecode" ] && [ -n "$entries" ] && sep=,
-printf '{\n  "format": 2,\n  "categories": [\n%s\n  ],\n  "packages": [\n%s%s\n%s\n  ]\n}\n' \
-    "$cjson" "$bytecode" "$sep" "$entries" > "$out/index-2.json"
+printf '{\n  "format": 2,\n  "generation": "%s",\n  "categories": [\n%s\n  ],\n  "packages": [\n%s%s\n%s\n  ]\n}\n' \
+    "$generation" "$cjson" "$bytecode" "$sep" "$entries" > "$out/$(index_of "$generation")"

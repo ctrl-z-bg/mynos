@@ -38,6 +38,7 @@ type state = {
   mutable uptime : int;                         (* seconds *)
   mutable disks : (string * int * int) list;    (* where, size KB, free KB *)
   mutable disks_at : float;
+  mutable pi : (string * bool) option;          (* a Raspberry Pi's clock, temperature, throttling *)
   mutable sort : sort;
   mutable selected : int option;
   mutable confirm : int option;                 (* the pid a click will end *)
@@ -94,7 +95,9 @@ let sample st =
     st.disks <- List.filter_map (fun (service, at) ->
         match Fs.call (Fs.connect service) Fs.Space with
         | size, free -> Some (at, size, free)
-        | exception _ -> None) mounts
+        | exception _ -> None) mounts;
+    (* a Pi's figures (pistatd, mynos-sk1y): elsewhere none *)
+    st.pi <- Option.map Pistat.describe (Pistat.status ())
   end
 
 let mb kb = if kb >= 10240 then Printf.sprintf "%d MB" (kb / 1024)
@@ -169,6 +172,11 @@ let frame ui st =
       Gfx.fill ui.Gui.g bx by bw 6 0xE1E7ED;
       if size > 0 then Gfx.fill ui.Gui.g bx by (bw * used / size) 6 0xD9822B;
       x + max 190 ((Gfx.cells s + 3) * Gfx.char_w)) 12 st.disks);
+  (match st.pi with                             (* a Pi: its clock, temperature, throttling *)
+   | Some (s, bad) ->
+     Gui.label ~bold:bad ~colour:(if bad then 0xC0392B else Gui.muted) ui
+       (w - 12 - Gfx.cells s * Gfx.char_w) dy s
+   | None -> ());
   (* the processes *)
   let ty = 198 in
   Gui.panel ui 12 ty (w - 24) (h - ty - 50);
@@ -225,7 +233,7 @@ let frame ui st =
 let () =
   let st = { prev = []; prev_idle = 0; prev_clock = 0; rows = []; busy = 0.;
              cpu_hist = Array.make history 0.; mem_hist = Array.make history 0.;
-             mem_used_kb = 0; mem_total_kb = 0; uptime = 0; disks = []; disks_at = 0.;
+             mem_used_kb = 0; mem_total_kb = 0; uptime = 0; disks = []; disks_at = 0.; pi = None;
              sort = By_cpu; selected = None; confirm = None; message = "";
              next = 0.; unsupported = false } in
   Gui.run ~title:"System monitor" ~tick:1.0 ~resizable:(640, 440) 780 560 st frame

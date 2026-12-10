@@ -45,6 +45,28 @@ so="-F /dev/null -o UserKnownHostsFile=/dev/null -o GlobalKnownHostsFile=/dev/nu
    -o StrictHostKeyChecking=no -o LogLevel=ERROR -o IdentitiesOnly=yes -o IdentityAgent=none -o BatchMode=yes -P $PORT -i $d/_k/id"
 scp $so "$d/_k/f1.bin" test@127.0.0.1: && rc=0 || rc=$?
 check "OpenSSH scp up" "$rc:$(cmp -s "$d/_k/f1.bin" "$d/_k/home/f1.bin" && echo same)" "0:same"
+# over a longer file (mynos-plmg): OpenSSH's scp opens it without emptying
+# it, and sets its size at the end; nothing of the old one left, no
+# temporary file either
+head -c 100001 /dev/urandom > "$d/_k/f2.bin"
+cp "$d/_k/f1.bin" "$d/_k/home/over.bin"
+scp $so "$d/_k/f2.bin" test@127.0.0.1:over.bin && rc=0 || rc=$?
+check "OpenSSH scp up, over a longer file" "$rc:$(cmp "$d/_k/f2.bin" "$d/_k/home/over.bin" 2>&1 && echo same)" "0:same"
+scp $so "$d/_k/f1.bin" test@127.0.0.1:over.bin && rc=0 || rc=$?
+check "OpenSSH scp up, over a shorter one" "$rc:$(cmp "$d/_k/f1.bin" "$d/_k/home/over.bin" 2>&1 && echo same)" "0:same"
+: > "$d/_k/empty"
+scp $so "$d/_k/empty" test@127.0.0.1:over.bin && rc=0 || rc=$?
+check "OpenSSH scp up, an empty file over another" "$rc:$(wc -c < "$d/_k/home/over.bin" | tr -d ' ')" "0:0"
+rm -f "$d/_k/home/over.bin"
+check "no temporary file left" "$(ls -A "$d/_k/home" | tr '\n' ' ')" "f1.bin "
+# the disk full: an error, not a file cut short and an "ok" (/dev/full)
+if [ -c /dev/full ]; then
+    scp $so "$d/_k/f2.bin" test@127.0.0.1:/dev/full 2>/dev/null && rc=0 || rc=1
+    check "OpenSSH scp up, a write that fails is said" "$rc" 1
+    echo short > "$d/_k/short"
+    scp $so "$d/_k/short" test@127.0.0.1:/dev/full 2>/dev/null && rc=0 || rc=1
+    check "... a small file's too, written only at the close" "$rc" 1
+fi
 scp $so test@127.0.0.1:f1.bin "$d/_k/back/f1.bin" && rc=0 || rc=$?
 check "OpenSSH scp down" "$rc:$(cmp -s "$d/_k/f1.bin" "$d/_k/back/f1.bin" && echo same)" "0:same"
 scp $so -r "$d/_k/tree" test@127.0.0.1: && rc=0 || rc=$?

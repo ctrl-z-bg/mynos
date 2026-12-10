@@ -81,8 +81,8 @@ type chat = {
 
 `Llm.chat` is an empty one to fill with `{ Llm.chat with ... }`. A
 message is a role, `User` or `Assistant`, and a list of blocks: `Text`,
-`Tool_call`, `Tool_result`, or `Opaque`, a block of the provider's own
-(Claude's thinking) kept as JSON. `Llm.user s` is a user message of one
+`Tool_call`, `Tool_result`, `Opaque`, a block of the provider's own
+(Claude's thinking) kept as JSON, or `Image`, a picture (below). `Llm.user s` is a user message of one
 text. The reply is an `answer`:
 
 | Field | |
@@ -107,6 +107,70 @@ print_endline (Llm.text b)
 
 Give back the answer's `content` whole, `Opaque` blocks included: the
 provider may refuse a conversation in which they are missing or changed.
+
+### Pictures, and what a model can do
+
+A user message may carry pictures: `Image { media; data }`, the
+picture's type (`"image/png"`, `"image/jpeg"`, `"image/gif"` or
+`"image/webp"`) and its bytes, as read from a file. `Llm.image_type`
+tells the type from the first bytes:
+
+```ocaml
+let data = In_channel.with_open_bin "/disk/photo.jpg" In_channel.input_all in
+match Llm.image_type data with
+| None -> print_endline "not a picture"
+| Some media ->
+  let m = { Llm.role = User;
+            content = [ Text "What is in this picture?"; Image { media; data } ] } in
+  print_endline (Llm.text (Llm.call l (Llm.Chat { Llm.chat with messages = [ m ] })))
+```
+
+An `Image` right after a `Tool_result` belongs to that result: a tool
+that answers with a picture (a camera, a screenshot) puts it there.
+`llmd` sends it the way each API wants it: inside the tool result for
+Claude's, in a user message after the tool's for Chat Completions, whose
+tool messages carry text only.
+
+Not every model sees. The request `Models` lists the profiles with what
+their models can do, as `/disk/llm.env` says (chapter 12):
+
+```ocaml
+type profile = {
+  name : string; api : string; model : string;
+  images : bool;       (* it takes pictures *)
+  tools : bool;        (* it calls tools *)
+  context : int;       (* its context window; 0: not said *)
+  max_tokens : int;    (* the longest answer *)
+  price_in : float;    (* a million tokens in; 0.: not said *)
+  price_out : float;   (* and out *)
+}
+```
+
+A program chooses a profile that sees before sending a picture; `llmd`
+refuses a picture for a model that does not take them (`profile text:
+its model does not take images (LLM_TEXT_IMAGES)`), and tools for one
+without, rather than drop them in silence. `Llm.cost p a` is what the
+answer `a` cost, from `p`'s prices.
+
+The owner of the machine can set daily limits per profile (tokens, cost)
+and for all of them (chapter 12); a request past one fails with a message
+that names the line. The request `Usage` says where each profile stands
+today: its tokens, its cost, its limits, and first a line for all of
+them together (`u_profile = ""`).
+
+`Chat_for (machine, chat)` is a chat on another machine's behalf:
+`llmd` counts it as that machine's use and holds it to that machine's
+limit. Only this machine's programs may send it (agentd does, for a task
+another machine gave); from across the bridge it is refused.
+
+`Llm.billed l chat` is a chat and its bill (`Billed_chat`, or
+`Billed_chat_for` with `~machine`): of the answer's tokens in, those
+read from the provider's cache and those written to it, and what it
+cost, each kind of token at its own price (`_PRICE_CACHE_READ`,
+`_PRICE_CACHE_WRITE`). New requests rather than a wider `Chat`, whose
+reply installed programs read; from an older `llmd`, `Llm.billed` falls
+back to `Chat`, without the cache. The agent uses it (`Agent.cost`,
+`Agent.cached`).
 
 ## 21.4 Tools
 
@@ -258,8 +322,12 @@ A real model answers in words, after the same tool call.
 `agent` command and the agent window use it. Its tools are its own
 (`run_command`, a line of `sh`; `run_ocaml`, a program type-checked by
 `ocamlc` before it runs; `build_ocaml`; `ocaml_signature`; `read_file`,
-`write_file`, `list_directory`), those the installed packages add, and
-the requests of the typed services it is given, through `Tools`. A program gives it two functions: `emit`,
+`write_file`, `list_directory`; `screenshot` for a model that sees: then
+`read_file` and `screenshot` put an `Image` after their result, made
+smaller by `Images.recode`), those the installed packages add, and
+the requests of the typed services it is given, through `Tools`.
+`Agent.create ~max_tokens ~max_cost` gives each task a budget: past it,
+the task stops (a `Note`). A program gives it two functions: `emit`,
 told what happens, and `confirm`, asked before anything that changes
 things (a command, a write, a program, an unsafe request):
 
@@ -343,6 +411,15 @@ The network test (`tests/net/net_test.ml`) does exactly this.
 ## 21.9 Known limits
 
 - No streaming: an answer comes whole, after the model has finished.
+- A picture takes memory in llmd while it is asked about: some nine
+  bytes for each of its own (its message, the Base64 written once into
+  the request's body, the HTTP request, the network's message), given
+  back after the answer. Make it smaller first (below).
+- Pictures go to the model as they are given: a provider refuses one
+  too large (Claude's: 5 MB) and counts a large one's tokens (about
+  width x height / 750). `Images.recode ~max_side:1568 \`Jpeg data` (the
+  picture service, imaged) makes one smaller first; `Images.encode`
+  turns a `Gfx.image` (a screenshot's pixels) into PNG or JPEG.
 - `Tools` maps strings as JSON strings: binary data (a disk sector) does
   not suit a model's tools.
 - Descriptions are asked by name, and only of typed services

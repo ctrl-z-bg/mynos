@@ -51,15 +51,25 @@ let strip_comment s =
       | _ -> go (i + 1) q in
   go 0 None
 
+(* the brackets a line leaves open (outside strings and a character
+   literal: a map's legend '[': … is no bracket) *)
 let depth_change s =
-  let d = ref 0 and q = ref false in
-  String.iteri (fun i c ->
-      if !q then (if c = '"' && (i = 0 || s.[i - 1] <> '\\') then q := false)
-      else match c with
-        | '"' -> q := true
-        | '(' | '[' | '{' -> incr d
-        | ')' | ']' | '}' -> decr d
-        | _ -> ()) s;
+  let d = ref 0 and q = ref false and n = String.length s in
+  let rec go i =
+    if i < n then begin
+      let c = s.[i] in
+      if !q then (if c = '"' && (i = 0 || s.[i - 1] <> '\\') then q := false; go (i + 1))
+      else if c = '\'' && i + 2 < n && s.[i + 2] = '\'' then go (i + 3)
+      else begin
+        (match c with
+         | '"' -> q := true
+         | '(' | '[' | '{' -> incr d
+         | ')' | ']' | '}' -> decr d
+         | _ -> ());
+        go (i + 1)
+      end
+    end in
+  go 0;
   !d
 
 let indent_of s =
@@ -253,6 +263,7 @@ and ddesc =
   | World of world
   | Block of string * tok list * (tok list * int) list   (* rules:, hud top: — the library reads them *)
   | Song of string * (char * string) list * (string * expr option) list   (* mml a: "…", once, volume n *)
+  | Wave of string * expr * (string * expr option) list  (* wave W = [32 samples] | saw … [decay n] *)
   | Sfx of string * (string * expr option) list          (* tone volume […] period […] noise *)
   | When of string list * decl list * decl list          (* when zx48: … else: … *)
   | Use of string                                        (* use "../common": its folder's files *)
@@ -262,7 +273,7 @@ and ddesc =
 and world = {
   wname : string;
   wfile : string;
-  wkind : string;                       (* txt, tiled *)
+  wkind : string;                       (* txt, tiled; iso (SPEC C14) *)
   wopts : (string * expr option) list;  (* tiles T, top N *)
   legend : (int * tok list * int) list; (* the character, the rest of its line, its line *)
   named : (string * tok list * int) list;   (* a tile by its name (tiled): its flags, its action *)
@@ -783,7 +794,7 @@ and simple_stmt st src _indent =
     (* draw [SHEET] [frame F] [flip] [color C] *)
     let st = { toks = rest; no } in
     let sheet = match peek st with
-      | Some (TName w) when not (List.mem w [ "frame"; "flip"; "color"; "first"; "at" ]) -> advance st; [ { e = Name w; at = no } ]
+      | Some (TName w) when not (List.mem w [ "frame"; "flip"; "color"; "first"; "at"; "ox"; "oy" ]) -> advance st; [ { e = Name w; at = no } ]
       | _ -> [] in
     let rec opts acc =
       match peek st with
@@ -792,7 +803,7 @@ and simple_stmt st src _indent =
         (* draw flip: the actor's flip; draw flip EXPR *)
         advance st;
         (match peek st with
-         | None | Some (TName ("frame" | "color" | "first" | "at")) -> opts (("flip", None) :: acc)
+         | None | Some (TName ("frame" | "color" | "first" | "at" | "ox" | "oy")) -> opts (("flip", None) :: acc)
          | _ -> let e = expr st in opts (("flip", Some e) :: acc))
       | Some (TName ("first" as w)) -> advance st; opts ((w, None) :: acc)
       | Some (TName w) -> advance st; let e = expr st in opts ((w, Some e) :: acc)
@@ -858,7 +869,7 @@ let params st =
 let src_ref = ref { lines = [||]; i = 0 }
 
 (* the lines of an actor that the library reads (LIBRARY §L11, §L22) *)
-let actor_lines = [ "anims"; "jump"; "hurt"; "moves"; "harms"; "fire"; "move"; "aim"; "lock"; "bounds";
+let actor_lines = [ "anims"; "jump"; "hurt"; "moves"; "harms"; "stomps"; "rides"; "fire"; "move"; "aim"; "lock"; "bounds";
                      "hp"; "score"; "die"; "strikes"; "life"; "on"; "draw"; "emits"; "rough"; "gas"; "crash" ]
 
 (* a formation's lines (LIBRARY L23): its members' fields, its march, what
@@ -1118,6 +1129,12 @@ let rec decl ?(at = 0) src =
         match peek st with
         | None | Some (TOp ":") -> List.rev acc
         | Some (TName ("mirror" | "shared" | "overlap" as w)) -> advance st; options ((w, None) :: acc)
+        (* turn [N]: N quarter turns clockwise (1 without N) *)
+        | Some (TName "turn") ->
+          advance st;
+          (match peek st with
+           | Some (TInt _) -> let e = expr st in options (("turn", Some e) :: acc)
+           | _ -> options (("turn", None) :: acc))
         | Some (TName w) -> advance st; let e = expr st in options ((w, Some e) :: acc)
         | Some t -> err no "%s is not expected here" (show t) in
       let opts = options [] in
@@ -1238,8 +1255,10 @@ let rec decl ?(at = 0) src =
       let kind =
         if kw = "map" then (match next st with TName k -> k | t -> err no "map %s = txt \"FILE\", not %s" n (show t))
         else begin
-          expect_name st "rooms";
-          match peek st with Some (TName k) -> advance st; k | _ -> "txt"
+          match next st with
+          | TName "iso" -> "iso"                 (* world W = iso "rooms.txt" … (SPEC C14) *)
+          | TName "rooms" -> (match peek st with Some (TName k) -> advance st; k | _ -> "txt")
+          | t -> err no "world %s = rooms \"FILE\" or iso \"FILE\", not %s" n (show t)
         end in
       let path = match next st with TStr p -> p | t -> err no "a file name in quotes, not %s" (show t) in
       let rec options acc =
@@ -1278,13 +1297,26 @@ let rec decl ?(at = 0) src =
         | TName w :: r -> (w, None) :: opts r
         | t :: _ -> err no "%s is not expected here" (show t) in
       mk (Song (n, [ ('p', f) ], opts rest))
-    | TName "song" :: TName n :: TOp "=" :: TName "mml" :: rest ->
-      (* song NAME = mml a: "…" b: "…" c: "…" [once] [volume n] *)
+    | TName "wave" :: TName n :: TOp "=" :: rest ->
+      (* wave NAME = [32 samples, -128..127] | saw | square | … [decay n]:
+         an SCC waveform (runtime/scc.asm), `@k` in an SCC song's MML *)
       let st = { toks = rest; no } in
+      let shape = expr st in
+      let rec opts acc =
+        match peek st with
+        | None -> List.rev acc
+        | Some (TName w) -> advance st; let e = expr st in opts ((w, Some e) :: acc)
+        | Some t -> err no "%s is not expected in a wave" (show t) in
+      mk (Wave (n, shape, opts []))
+    | TName "song" :: TName n :: TOp "=" :: TName ("mml" | "scc" as kind) :: rest ->
+      (* song NAME = mml a: "…" b: "…" c: "…" [once] [volume n]; scc: the
+         SCC's five channels, a to e *)
+      let st = { toks = rest; no } in
+      let scc = kind = "scc" in
       let rec parts acc opts =
         match peek st with
-        | None -> List.rev acc, List.rev opts
-        | Some (TName (("a" | "b" | "c") as c)) ->
+        | None -> List.rev acc, (if scc then [ ("scc", None) ] else []) @ List.rev opts
+        | Some (TName (("a" | "b" | "c" | "d" | "e") as c)) when scc || c < "d" ->
           advance st; expect st ":";
           (match next st with
            | TStr t -> parts ((c.[0], t) :: acc) opts
@@ -1375,6 +1407,7 @@ let rec decl ?(at = 0) src =
     | TName "arena" :: rest -> mk (Block ("arena", rest, []))
     | TName "type" :: rest -> mk (Block ("type", rest, []))
     | TName "rate" :: rest -> mk (Block ("rate", rest, []))
+    | TName "tick" :: rest -> mk (Block ("tick", rest, []))
     | TName "flow" :: rest -> mk (Block ("flow", rest, []))
     | TName "skip" :: TName "key" :: _ -> err no "skip key K: not yet (the keyboard's keys are not read yet)"
     | TName "effect" :: rest -> mk (Block ("effect", rest, []))

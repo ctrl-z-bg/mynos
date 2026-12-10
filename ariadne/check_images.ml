@@ -1,7 +1,8 @@
 (* ariadne --check-images: imaged (services/image) checked from MyNOS, for
    tools/run-tests.sh. Its description against module Images', then three
    small pictures decoded and sampled: a PNG with transparency, a JPEG, an
-   SVG drawn at twice its size. The pictures were made with PIL. *)
+   SVG drawn at twice its size. The pictures were made with PIL. Then
+   pictures encoded, as PNG and JPEG, and made smaller. *)
 
 (* 4 x 2, RGBA: red, green, blue, transparent; white at alpha 128,
    (10, 20, 30), (200, 100, 50), (1, 2, 3) *)
@@ -47,6 +48,40 @@ let run () =
      && (let _, _, _, a = px s 15 10 in a = 0));
   check "not a picture: an error"
     (match Images.decode ~images "not a picture" with _ -> false | exception Ipc.Remote_error _ -> true);
+  (* encoded (mynos-hhmr.3): PNG without loss, alpha kept; JPEG; a picture
+     made smaller; compressed; bad requests refused *)
+  let again data = Images.decode ~images data in
+  let png2 = Images.encode ~images `Png p.image in
+  check "encode: PNG, decoded the same, alpha kept"
+    (Llm.image_type png2 = Some "image/png" && (again png2).image = p.image);
+  let j3 = Images.encode ~images ~quality:90 `Jpeg j.image in
+  let j3d = again j3 in
+  check "encode: JPEG, its size and colour"
+    (Llm.image_type j3 = Some "image/jpeg" && j3d.natural_width = 16 && near (px j3d 8 8) (200, 40, 40, 255) 8);
+  (* JPEG mixes colours within its blocks of 8 x 8: a picture all
+     transparent, so that white is all there is to see *)
+  check "encode: JPEG, the transparent on white"
+    (let clear = { Gfx.image_width = 16; image_height = 16; bgra = String.make (16 * 16 * 4) '\000' } in
+     let t = again (Images.encode ~images `Jpeg clear) in
+     near (px t 0 0) (255, 255, 255, 255) 2 && near (px t 15 15) (255, 255, 255, 255) 2);
+  let plain = { Gfx.image_width = 300; image_height = 200;
+                bgra = String.init (300 * 200 * 4) (fun i -> if i land 3 = 3 then '\255' else '\120') } in
+  let big = Images.encode ~images `Png plain in
+  check "encode: PNG compressed (240 000 bytes of pixels)" (String.length big < 3000);
+  (match Images.recode ~images ~max_side:100 `Jpeg big with
+   | w, h, d -> check "recode: 300 x 200 to 100 x 66, JPEG"
+                  (w = 100 && h = 66 && Llm.image_type d = Some "image/jpeg"
+                   && (let r = again d in r.natural_width = 100 && r.natural_height = 66))
+   | exception e -> print_endline (Printexc.to_string e); check "recode: 300 x 200 to 100 x 66, JPEG" false);
+  check "recode: never larger, PNG kept as it was"
+    (match Images.recode ~images ~max_side:1000 `Png png with
+     | w, h, d -> w = 4 && h = 2 && (again d).image = p.image
+     | exception _ -> false);
+  let refused r = match Images.call images r with _ -> false | exception Ipc.Remote_error _ -> true in
+  check "encode: too few pixels, a GIF, a quality of 101: refused"
+    (refused (Images.Encode (("abc", 4, 2), ("png", 0)))
+     && refused (Images.Encode ((p.image.bgra, 4, 2), ("gif", 0)))
+     && refused (Images.Encode ((p.image.bgra, 4, 2), ("jpeg", 101))));
   print_endline (if !ok then "ariadne: imaged: all checks passed" else "ariadne: imaged: FAIL");
   (* compd (services/comp): its description, encodings and decodings, a
      bomb stopped, bad data refused *)

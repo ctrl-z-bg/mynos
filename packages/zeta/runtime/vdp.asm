@@ -322,7 +322,7 @@ rt_colors_base:
     ret
 
 ;@@ rt_load_font
-;@deps rt_vcopy rt_vfill rt_txt_clear
+;@deps rt_vcopy rt_vcopy3 rt_vfill rt_txt_clear
 ; copy the BIOS font into the pattern table (3 banks in screen 2, plus a colour
 ; table filled with FORCLR/BAKCLR) and clear the name table to spaces.
 rt_load_font:
@@ -339,16 +339,10 @@ rt_load_font:
     call rt_vcopy
     jp rt_txt_clear
 .g2:
+    ld hl,(CGTABL)
     ld de,(CGPBAS)
-    call .bank
-    ld hl,0x0800
-    add hl,de
-    ex de,hl
-    call .bank
-    ld hl,0x0800
-    add hl,de
-    ex de,hl
-    call .bank
+    ld bc,2048
+    call rt_vcopy3
     ld a,(FORCLR)
     add a,a
     add a,a
@@ -363,13 +357,6 @@ rt_load_font:
     ld bc,6144
     call rt_vfill
     jp rt_txt_clear
-.bank:  ; copy 2K of font to DE, preserve DE
-    push de
-    ld hl,(CGTABL)
-    ld bc,2048
-    call rt_vcopy
-    pop de
-    ret
 
 ;@@ rt_load_fontc
 ;@deps rt_load_font rt_vcopy rt_vcopy3
@@ -440,8 +427,30 @@ rt_load_fontc:
 ;@@ rt_vcopy3
 ;@deps rt_vcopy
 ; copy RAM/ROM -> VRAM three times (the screen 2 banks): HL=source,
-; DE=VRAM address, BC=count; the banks are 0x800 apart
+; DE=VRAM address, BC=count; the banks are 0x800 apart. ONEBANK (a
+; Scroller cells on the MSX2): in one pattern bank (zs_onebank) a pattern
+; copy skips bank 1, the second name table's (banks 0 and 2 only)
 rt_vcopy3:
+;@if ONEBANK
+    ld a,(RG4SAV)
+    and 3
+    jr nz,.three
+    ld a,d
+    cp 0x08
+    jr nc,.three            ; the colours: the three banks
+    push hl
+    push de
+    push bc
+    call rt_vcopy
+    pop bc
+    pop hl
+    ld de,0x1000
+    add hl,de
+    ex de,hl
+    pop hl
+    jp rt_vcopy
+.three:
+;@endif
     ld a,3
 .l: push af
     push hl

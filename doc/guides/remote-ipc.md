@@ -217,6 +217,7 @@ working, the suite says so.
 | `ipc: ipcd is not running` | `ipcd &` on that machine |
 | the Pi is not in `ipc peers` | its `ipcd` must run and export something (step 2); both on the same network (a broadcast does not cross a router; in QEMU, the same segment and addresses of one network, `10.0.9.x/24`); the same group, if one has `/disk/ipc/group` |
 | `connection reset` or `connection refused` in QEMU | QEMU's usual network is on the segment (`-net user`): take it away |
+| the Pi imports from the PC and gets `pc: connection refused` | the importer opens the link, to the exporter's `sshd`: the PC needs step 2 too (its `/disk/ipc/exports` and `sshd &`), not only the Pi |
 | `ipc: not_found: no machine called pi400 heard` | as above: `ipc trust` needs the machine heard |
 | `pi400: pi400 does not trust this machine yet` | `ipc trust pc` on the Pi (step 4) |
 | `pi400: the machine at ... is not the pi400 this one trusts` | another key answers there: the Pi was installed again, or it is another machine. Take its line out of `/disk/ipc/peers` and pair again |

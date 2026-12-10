@@ -1,0 +1,46 @@
+# mapspawn.zt: spawns in a map's legend on a horizontal scroller (LIBRARY
+# L4): 'm': spawn Mark, 'n': spawn Nib; each such cell is born as its
+# column comes into the view the next frame shows (msxdsl's platformer
+# kit's spawn table, spawn_due), at its column's screen pixel and its
+# row's line; the cell itself the map's empty. The view steps right by
+# itself (auto 1): the mark at column 5 is born at once at (40, 32), the
+# one at column 40 at the right edge (254, 88), the nib at column 50 too
+# (254, 168); the marks scroll with the view.
+# frames: 900
+# expect log: born mark 40 32
+# expect log: born mark 254 88
+# expect log: born nib 254 168
+
+game "MapSpawn" for msx1, msx2
+
+tiles cave_t = txt "scroll_tiles.txt" names "empty rock gem" palette {'.': black, 'G': gray, 'L': light_green}
+sprite bat_s = txt "rooms_bat.txt" size 16 color magenta
+
+map cave = txt "mapspawn_map.txt" tiles cave_t:
+    '.': empty
+    '#': rock solid
+    'm': spawn Mark
+    'n': empty spawn Nib
+    '[': gem                    # a bracket in quotes opens nothing
+    ')': rock solid
+
+object view = Scroller smooth(cave, steps 4, top 1, frames 4, auto 1)
+
+actor Mark max 3 sprite bat_s scrolls with view:
+    seen: bool
+    update:
+        if not seen:
+            log "born mark {} {}", int(x), int(y)
+            seen = true
+        draw
+
+actor Nib max 1 sprite bat_s scrolls with view:
+    seen: bool
+    update:
+        if not seen:
+            log "born nib {} {}", int(x), int(y)
+            seen = true
+        draw
+
+scene Play:
+    enter: view.start

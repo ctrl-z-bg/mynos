@@ -1,0 +1,1728 @@
+# arith_u16k.zt: u16's arithmetic and comparisons with constants (tests/zeta/arith/make.py writes it: do not edit; the
+# expected values are SPEC A3's, computed by the generator). 197 cases.
+# frames: 400
+# expect log: arith done fails 0
+
+game "Arith u16 k" for msx1, msx2, zx48, zx128
+
+var fails: u16 = 0
+
+proc fail(c: u16, k: u16):
+    log "fail {} {}", c, k
+    fails += 1
+
+var gb: u8 = 0
+const V_U16: rom u16[] = [0, 1, 2, 255, 256, 1000, 32767, 32768, 40000, 65534, 65535]
+const K17: rom u16[] = [0, 1, 2, 255, 256, 1000, 32767, 32768, 40000, 65534, 65535]
+const K18: rom u16[] = [1, 2, 3, 256, 257, 1001, 32768, 32769, 40001, 65535, 0]
+const K19: rom u16[] = [2, 3, 4, 257, 258, 1002, 32769, 32770, 40002, 0, 1]
+const K20: rom u16[] = [3, 4, 5, 258, 259, 1003, 32770, 32771, 40003, 1, 2]
+const K21: rom u16[] = [4, 5, 6, 259, 260, 1004, 32771, 32772, 40004, 2, 3]
+const K22: rom u16[] = [100, 101, 102, 355, 356, 1100, 32867, 32868, 40100, 98, 99]
+const K23: rom u16[] = [65535, 0, 1, 254, 255, 999, 32766, 32767, 39999, 65533, 65534]
+const K24: rom u16[] = [0, 1, 2, 255, 256, 1000, 32767, 32768, 40000, 65534, 65535]
+const K25: rom u16[] = [65535, 0, 1, 254, 255, 999, 32766, 32767, 39999, 65533, 65534]
+const K26: rom u16[] = [65534, 65535, 0, 253, 254, 998, 32765, 32766, 39998, 65532, 65533]
+const K27: rom u16[] = [65533, 65534, 65535, 252, 253, 997, 32764, 32765, 39997, 65531, 65532]
+const K28: rom u16[] = [65532, 65533, 65534, 251, 252, 996, 32763, 32764, 39996, 65530, 65531]
+const K29: rom u16[] = [65436, 65437, 65438, 155, 156, 900, 32667, 32668, 39900, 65434, 65435]
+const K30: rom u16[] = [1, 2, 3, 256, 257, 1001, 32768, 32769, 40001, 65535, 0]
+const K31: rom u16[] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+const K32: rom u16[] = [0, 1, 0, 1, 0, 0, 1, 0, 0, 0, 1]
+const K33: rom u16[] = [0, 1, 2, 15, 0, 8, 15, 0, 0, 14, 15]
+const K34: rom u16[] = [0, 0, 0, 128, 0, 128, 128, 0, 0, 128, 128]
+const K35: rom u16[] = [0, 1, 2, 255, 256, 1000, 32767, 32768, 40000, 65534, 65535]
+const K36: rom u16[] = [0, 1, 2, 255, 256, 1000, 32767, 32768, 40000, 65534, 65535]
+const K37: rom u16[] = [1, 1, 3, 255, 257, 1001, 32767, 32769, 40001, 65535, 65535]
+const K38: rom u16[] = [15, 15, 15, 255, 271, 1007, 32767, 32783, 40015, 65535, 65535]
+const K39: rom u16[] = [64, 65, 66, 255, 320, 1000, 32767, 32832, 40000, 65534, 65535]
+const K40: rom u16[] = [65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535]
+const K41: rom u16[] = [0, 1, 2, 255, 256, 1000, 32767, 32768, 40000, 65534, 65535]
+const K42: rom u16[] = [1, 0, 3, 254, 257, 1001, 32766, 32769, 40001, 65535, 65534]
+const K43: rom u16[] = [15, 14, 13, 240, 271, 999, 32752, 32783, 40015, 65521, 65520]
+const K44: rom u16[] = [64, 65, 66, 191, 320, 936, 32703, 32832, 39936, 65470, 65471]
+const K45: rom u16[] = [65535, 65534, 65533, 65280, 65279, 64535, 32768, 32767, 25535, 1, 0]
+const K46: rom u16[] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+const K47: rom u16[] = [0, 1, 2, 255, 256, 1000, 32767, 32768, 40000, 65534, 65535]
+const K48: rom u16[] = [0, 2, 4, 510, 512, 2000, 65534, 0, 14464, 65532, 65534]
+const K49: rom u16[] = [0, 3, 6, 765, 768, 3000, 32765, 32768, 54464, 65530, 65533]
+const K50: rom u16[] = [0, 4, 8, 1020, 1024, 4000, 65532, 0, 28928, 65528, 65532]
+const K51: rom u16[] = [0, 5, 10, 1275, 1280, 5000, 32763, 32768, 3392, 65526, 65531]
+const K52: rom u16[] = [0, 6, 12, 1530, 1536, 6000, 65530, 0, 43392, 65524, 65530]
+const K53: rom u16[] = [0, 7, 14, 1785, 1792, 7000, 32761, 32768, 17856, 65522, 65529]
+const K54: rom u16[] = [0, 8, 16, 2040, 2048, 8000, 65528, 0, 57856, 65520, 65528]
+const K55: rom u16[] = [0, 10, 20, 2550, 2560, 10000, 65526, 0, 6784, 65516, 65526]
+const K56: rom u16[] = [0, 12, 24, 3060, 3072, 12000, 65524, 0, 21248, 65512, 65524]
+const K57: rom u16[] = [0, 16, 32, 4080, 4096, 16000, 65520, 0, 50176, 65504, 65520]
+const K58: rom u16[] = [0, 24, 48, 6120, 6144, 24000, 65512, 0, 42496, 65488, 65512]
+const K59: rom u16[] = [0, 100, 200, 25500, 25600, 34464, 65436, 0, 2304, 65336, 65436]
+const K60: rom u16[] = [0, 255, 510, 65025, 65280, 58392, 32513, 32768, 41920, 65026, 65281]
+const K61: rom u16[] = [0, 1, 2, 255, 256, 1000, 32767, 32768, 40000, 65534, 65535]
+const K62: rom u16[] = [0, 0, 1, 127, 128, 500, 16383, 16384, 20000, 32767, 32767]
+const K63: rom u16[] = [0, 0, 0, 85, 85, 333, 10922, 10922, 13333, 21844, 21845]
+const K64: rom u16[] = [0, 0, 0, 63, 64, 250, 8191, 8192, 10000, 16383, 16383]
+const K65: rom u16[] = [0, 0, 0, 36, 36, 142, 4681, 4681, 5714, 9362, 9362]
+const K66: rom u16[] = [0, 0, 0, 31, 32, 125, 4095, 4096, 5000, 8191, 8191]
+const K67: rom u16[] = [0, 0, 0, 25, 25, 100, 3276, 3276, 4000, 6553, 6553]
+const K68: rom u16[] = [0, 0, 0, 15, 16, 62, 2047, 2048, 2500, 4095, 4095]
+const K69: rom u16[] = [0, 0, 0, 2, 2, 10, 327, 327, 400, 655, 655]
+const K70: rom u16[] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+const K71: rom u16[] = [0, 1, 0, 1, 0, 0, 1, 0, 0, 0, 1]
+const K72: rom u16[] = [0, 1, 2, 0, 1, 1, 1, 2, 1, 2, 0]
+const K73: rom u16[] = [0, 1, 2, 3, 0, 0, 3, 0, 0, 2, 3]
+const K74: rom u16[] = [0, 1, 2, 3, 4, 6, 0, 1, 2, 0, 1]
+const K75: rom u16[] = [0, 1, 2, 7, 0, 0, 7, 0, 0, 6, 7]
+const K76: rom u16[] = [0, 1, 2, 5, 6, 0, 7, 8, 0, 4, 5]
+const K77: rom u16[] = [0, 1, 2, 15, 0, 8, 15, 0, 0, 14, 15]
+const K78: rom u16[] = [0, 1, 2, 55, 56, 0, 67, 68, 0, 34, 35]
+const K79: rom u16[] = [0, 1, 2, 255, 256, 1000, 32767, 32768, 40000, 65534, 65535]
+const K80: rom u16[] = [0, 2, 4, 510, 512, 2000, 65534, 0, 14464, 65532, 65534]
+const K81: rom u16[] = [0, 4, 8, 1020, 1024, 4000, 65532, 0, 28928, 65528, 65532]
+const K82: rom u16[] = [0, 8, 16, 2040, 2048, 8000, 65528, 0, 57856, 65520, 65528]
+const K83: rom u16[] = [0, 16, 32, 4080, 4096, 16000, 65520, 0, 50176, 65504, 65520]
+const K84: rom u16[] = [0, 32, 64, 8160, 8192, 32000, 65504, 0, 34816, 65472, 65504]
+const K85: rom u16[] = [0, 64, 128, 16320, 16384, 64000, 65472, 0, 4096, 65408, 65472]
+const K86: rom u16[] = [0, 128, 256, 32640, 32768, 62464, 65408, 0, 8192, 65280, 65408]
+const K87: rom u16[] = [0, 256, 512, 65280, 0, 59392, 65280, 0, 16384, 65024, 65280]
+const K88: rom u16[] = [0, 512, 1024, 65024, 0, 53248, 65024, 0, 32768, 64512, 65024]
+const K89: rom u16[] = [0, 1024, 2048, 64512, 0, 40960, 64512, 0, 0, 63488, 64512]
+const K90: rom u16[] = [0, 2048, 4096, 63488, 0, 16384, 63488, 0, 0, 61440, 63488]
+const K91: rom u16[] = [0, 4096, 8192, 61440, 0, 32768, 61440, 0, 0, 57344, 61440]
+const K92: rom u16[] = [0, 8192, 16384, 57344, 0, 0, 57344, 0, 0, 49152, 57344]
+const K93: rom u16[] = [0, 16384, 32768, 49152, 0, 0, 49152, 0, 0, 32768, 49152]
+const K94: rom u16[] = [0, 32768, 0, 32768, 0, 0, 32768, 0, 0, 0, 32768]
+const K95: rom u16[] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+const K96: rom u16[] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+const K97: rom u16[] = [0, 1, 2, 255, 256, 1000, 32767, 32768, 40000, 65534, 65535]
+const K98: rom u16[] = [0, 0, 1, 127, 128, 500, 16383, 16384, 20000, 32767, 32767]
+const K99: rom u16[] = [0, 0, 0, 63, 64, 250, 8191, 8192, 10000, 16383, 16383]
+const K100: rom u16[] = [0, 0, 0, 31, 32, 125, 4095, 4096, 5000, 8191, 8191]
+const K101: rom u16[] = [0, 0, 0, 15, 16, 62, 2047, 2048, 2500, 4095, 4095]
+const K102: rom u16[] = [0, 0, 0, 7, 8, 31, 1023, 1024, 1250, 2047, 2047]
+const K103: rom u16[] = [0, 0, 0, 3, 4, 15, 511, 512, 625, 1023, 1023]
+const K104: rom u16[] = [0, 0, 0, 1, 2, 7, 255, 256, 312, 511, 511]
+const K105: rom u16[] = [0, 0, 0, 0, 1, 3, 127, 128, 156, 255, 255]
+const K106: rom u16[] = [0, 0, 0, 0, 0, 1, 63, 64, 78, 127, 127]
+const K107: rom u16[] = [0, 0, 0, 0, 0, 0, 31, 32, 39, 63, 63]
+const K108: rom u16[] = [0, 0, 0, 0, 0, 0, 15, 16, 19, 31, 31]
+const K109: rom u16[] = [0, 0, 0, 0, 0, 0, 7, 8, 9, 15, 15]
+const K110: rom u16[] = [0, 0, 0, 0, 0, 0, 3, 4, 4, 7, 7]
+const K111: rom u16[] = [0, 0, 0, 0, 0, 0, 1, 2, 2, 3, 3]
+const K112: rom u16[] = [0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1]
+const K113: rom u16[] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+const K114: rom u16[] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+const W115: rom u8[] = [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2]
+const W116: rom u8[] = [1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2]
+const W117: rom u8[] = [1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2]
+const W118: rom u8[] = [1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2]
+const W119: rom u8[] = [1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2]
+const W120: rom u8[] = [1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2]
+const W121: rom u8[] = [1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2]
+const W122: rom u8[] = [1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2]
+const W123: rom u8[] = [1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2]
+const W124: rom u8[] = [1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2]
+const W125: rom u8[] = [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2]
+const W126: rom u8[] = [1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2]
+const W127: rom u8[] = [1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2]
+const W128: rom u8[] = [1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2]
+const W129: rom u8[] = [1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2]
+const W130: rom u8[] = [1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2]
+const W131: rom u8[] = [1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2]
+const W132: rom u8[] = [1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2]
+const W133: rom u8[] = [1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2]
+const W134: rom u8[] = [1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2]
+const W135: rom u8[] = [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2]
+const W136: rom u8[] = [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+const W137: rom u8[] = [2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+const W138: rom u8[] = [2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+const W139: rom u8[] = [2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1]
+const W140: rom u8[] = [2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1]
+const W141: rom u8[] = [2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1]
+const W142: rom u8[] = [2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1]
+const W143: rom u8[] = [2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1]
+const W144: rom u8[] = [2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1]
+const W145: rom u8[] = [2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1]
+const W146: rom u8[] = [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1]
+const W147: rom u8[] = [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2]
+const W148: rom u8[] = [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+const W149: rom u8[] = [2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+const W150: rom u8[] = [2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1]
+const W151: rom u8[] = [2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1]
+const W152: rom u8[] = [2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1]
+const W153: rom u8[] = [2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1]
+const W154: rom u8[] = [2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1]
+const W155: rom u8[] = [2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1]
+const W156: rom u8[] = [2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1]
+const W157: rom u8[] = [2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1]
+const W158: rom u8[] = [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1]
+const W159: rom u8[] = [1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2]
+const W160: rom u8[] = [2, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2]
+const W161: rom u8[] = [2, 2, 2, 1, 2, 2, 2, 2, 2, 2, 2]
+const W162: rom u8[] = [2, 2, 2, 2, 1, 2, 2, 2, 2, 2, 2]
+const W163: rom u8[] = [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2]
+const W164: rom u8[] = [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2]
+const W165: rom u8[] = [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2]
+const W166: rom u8[] = [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2]
+const W167: rom u8[] = [2, 2, 2, 2, 2, 2, 1, 2, 2, 2, 2]
+const W168: rom u8[] = [2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 2]
+const W169: rom u8[] = [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1]
+const W170: rom u8[] = [2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+const W171: rom u8[] = [1, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+const W172: rom u8[] = [1, 1, 1, 2, 1, 1, 1, 1, 1, 1, 1]
+const W173: rom u8[] = [1, 1, 1, 1, 2, 1, 1, 1, 1, 1, 1]
+const W174: rom u8[] = [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+const W175: rom u8[] = [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+const W176: rom u8[] = [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+const W177: rom u8[] = [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+const W178: rom u8[] = [1, 1, 1, 1, 1, 1, 2, 1, 1, 1, 1]
+const W179: rom u8[] = [1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 1]
+const W180: rom u8[] = [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2]
+const N181: rom u8[] = [0, 0, 1, 1, 0, 0, 1, 0, 0, 1, 1]
+const N182: rom u8[] = [0, 0, 1, 3, 0, 0, 3, 0, 0, 3, 3]
+const N183: rom u8[] = [0, 0, 1, 127, 0, 116, 127, 0, 32, 127, 127]
+const N184: rom u8[] = [0, 0, 0, 0, 128, 128, 128, 0, 0, 128, 128]
+const N185: rom u8[] = [0, 0, 1, 127, 128, 244, 255, 0, 32, 255, 255]
+const N186: rom u8[] = [0, 0, 0, 1, 0, 0, 1, 0, 0, 1, 1]
+const N187: rom u8[] = [0, 0, 0, 3, 0, 2, 3, 0, 0, 3, 3]
+const N188: rom u8[] = [0, 0, 0, 63, 0, 58, 63, 0, 16, 63, 63]
+const N189: rom u8[] = [0, 0, 0, 0, 64, 64, 64, 0, 0, 64, 64]
+const N190: rom u8[] = [0, 0, 0, 63, 64, 250, 255, 0, 16, 255, 255]
+const N191: rom u8[] = [0, 0, 0, 1, 0, 1, 1, 0, 0, 1, 1]
+const N192: rom u8[] = [0, 0, 0, 3, 0, 1, 3, 0, 0, 3, 3]
+const N193: rom u8[] = [0, 0, 0, 31, 0, 29, 31, 0, 8, 31, 31]
+const N194: rom u8[] = [0, 0, 0, 0, 32, 32, 32, 0, 0, 32, 32]
+const N195: rom u8[] = [0, 0, 0, 31, 32, 125, 255, 0, 136, 255, 255]
+const N196: rom u8[] = [0, 0, 0, 1, 0, 0, 1, 0, 0, 1, 1]
+const N197: rom u8[] = [0, 0, 0, 3, 0, 2, 3, 0, 0, 3, 3]
+const N198: rom u8[] = [0, 0, 0, 15, 0, 14, 15, 0, 4, 15, 15]
+const N199: rom u8[] = [0, 0, 0, 0, 16, 16, 16, 0, 0, 16, 16]
+const N200: rom u8[] = [0, 0, 0, 15, 16, 62, 255, 0, 196, 255, 255]
+const N201: rom u8[] = [0, 0, 0, 1, 0, 1, 1, 0, 0, 1, 1]
+const N202: rom u8[] = [0, 0, 0, 3, 0, 3, 3, 0, 2, 3, 3]
+const N203: rom u8[] = [0, 0, 0, 7, 0, 7, 7, 0, 2, 7, 7]
+const N204: rom u8[] = [0, 0, 0, 0, 8, 8, 8, 0, 0, 8, 8]
+const N205: rom u8[] = [0, 0, 0, 7, 8, 31, 255, 0, 226, 255, 255]
+const N206: rom u8[] = [0, 0, 0, 1, 0, 1, 1, 0, 1, 1, 1]
+const N207: rom u8[] = [0, 0, 0, 3, 0, 3, 3, 0, 1, 3, 3]
+const N208: rom u8[] = [0, 0, 0, 0, 4, 4, 4, 0, 0, 4, 4]
+const N209: rom u8[] = [0, 0, 0, 3, 4, 15, 255, 0, 113, 255, 255]
+const N210: rom u8[] = [0, 0, 0, 1, 0, 1, 1, 0, 0, 1, 1]
+const N211: rom u8[] = [0, 0, 0, 0, 2, 2, 2, 0, 0, 2, 2]
+const N212: rom u8[] = [0, 0, 0, 1, 2, 3, 3, 0, 0, 3, 3]
+const N213: rom u8[] = [0, 0, 0, 1, 2, 7, 255, 0, 56, 255, 255]
+
+proc k17():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a + 0
+        if r != K17[k]: fail(17, k)
+
+proc k18():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a + 1
+        if r != K18[k]: fail(18, k)
+
+proc k19():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a + 2
+        if r != K19[k]: fail(19, k)
+
+proc k20():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a + 3
+        if r != K20[k]: fail(20, k)
+
+proc k21():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a + 4
+        if r != K21[k]: fail(21, k)
+
+proc k22():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a + 100
+        if r != K22[k]: fail(22, k)
+
+proc k23():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a + 65535
+        if r != K23[k]: fail(23, k)
+
+proc k24():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a - 0
+        if r != K24[k]: fail(24, k)
+
+proc k25():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a - 1
+        if r != K25[k]: fail(25, k)
+
+proc k26():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a - 2
+        if r != K26[k]: fail(26, k)
+
+proc k27():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a - 3
+        if r != K27[k]: fail(27, k)
+
+proc k28():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a - 4
+        if r != K28[k]: fail(28, k)
+
+proc k29():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a - 100
+        if r != K29[k]: fail(29, k)
+
+proc k30():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a - 65535
+        if r != K30[k]: fail(30, k)
+
+proc k31():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a & 0
+        if r != K31[k]: fail(31, k)
+
+proc k32():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a & 1
+        if r != K32[k]: fail(32, k)
+
+proc k33():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a & 15
+        if r != K33[k]: fail(33, k)
+
+proc k34():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a & 128
+        if r != K34[k]: fail(34, k)
+
+proc k35():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a & 65535
+        if r != K35[k]: fail(35, k)
+
+proc k36():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a | 0
+        if r != K36[k]: fail(36, k)
+
+proc k37():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a | 1
+        if r != K37[k]: fail(37, k)
+
+proc k38():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a | 15
+        if r != K38[k]: fail(38, k)
+
+proc k39():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a | 64
+        if r != K39[k]: fail(39, k)
+
+proc k40():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a | 65535
+        if r != K40[k]: fail(40, k)
+
+proc k41():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a ^ 0
+        if r != K41[k]: fail(41, k)
+
+proc k42():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a ^ 1
+        if r != K42[k]: fail(42, k)
+
+proc k43():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a ^ 15
+        if r != K43[k]: fail(43, k)
+
+proc k44():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a ^ 64
+        if r != K44[k]: fail(44, k)
+
+proc k45():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a ^ 65535
+        if r != K45[k]: fail(45, k)
+
+proc k46():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a * 0
+        if r != K46[k]: fail(46, k)
+
+proc k47():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a * 1
+        if r != K47[k]: fail(47, k)
+
+proc k48():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a * 2
+        if r != K48[k]: fail(48, k)
+
+proc k49():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a * 3
+        if r != K49[k]: fail(49, k)
+
+proc k50():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a * 4
+        if r != K50[k]: fail(50, k)
+
+proc k51():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a * 5
+        if r != K51[k]: fail(51, k)
+
+proc k52():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a * 6
+        if r != K52[k]: fail(52, k)
+
+proc k53():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a * 7
+        if r != K53[k]: fail(53, k)
+
+proc k54():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a * 8
+        if r != K54[k]: fail(54, k)
+
+proc k55():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a * 10
+        if r != K55[k]: fail(55, k)
+
+proc k56():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a * 12
+        if r != K56[k]: fail(56, k)
+
+proc k57():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a * 16
+        if r != K57[k]: fail(57, k)
+
+proc k58():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a * 24
+        if r != K58[k]: fail(58, k)
+
+proc k59():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a * 100
+        if r != K59[k]: fail(59, k)
+
+proc k60():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a * 255
+        if r != K60[k]: fail(60, k)
+
+proc k61():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a // 1
+        if r != K61[k]: fail(61, k)
+
+proc k62():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a // 2
+        if r != K62[k]: fail(62, k)
+
+proc k63():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a // 3
+        if r != K63[k]: fail(63, k)
+
+proc k64():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a // 4
+        if r != K64[k]: fail(64, k)
+
+proc k65():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a // 7
+        if r != K65[k]: fail(65, k)
+
+proc k66():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a // 8
+        if r != K66[k]: fail(66, k)
+
+proc k67():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a // 10
+        if r != K67[k]: fail(67, k)
+
+proc k68():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a // 16
+        if r != K68[k]: fail(68, k)
+
+proc k69():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a // 100
+        if r != K69[k]: fail(69, k)
+
+proc k70():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a % 1
+        if r != K70[k]: fail(70, k)
+
+proc k71():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a % 2
+        if r != K71[k]: fail(71, k)
+
+proc k72():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a % 3
+        if r != K72[k]: fail(72, k)
+
+proc k73():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a % 4
+        if r != K73[k]: fail(73, k)
+
+proc k74():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a % 7
+        if r != K74[k]: fail(74, k)
+
+proc k75():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a % 8
+        if r != K75[k]: fail(75, k)
+
+proc k76():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a % 10
+        if r != K76[k]: fail(76, k)
+
+proc k77():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a % 16
+        if r != K77[k]: fail(77, k)
+
+proc k78():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a % 100
+        if r != K78[k]: fail(78, k)
+
+proc k79():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a << 0
+        if r != K79[k]: fail(79, k)
+
+proc k80():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a << 1
+        if r != K80[k]: fail(80, k)
+
+proc k81():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a << 2
+        if r != K81[k]: fail(81, k)
+
+proc k82():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a << 3
+        if r != K82[k]: fail(82, k)
+
+proc k83():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a << 4
+        if r != K83[k]: fail(83, k)
+
+proc k84():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a << 5
+        if r != K84[k]: fail(84, k)
+
+proc k85():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a << 6
+        if r != K85[k]: fail(85, k)
+
+proc k86():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a << 7
+        if r != K86[k]: fail(86, k)
+
+proc k87():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a << 8
+        if r != K87[k]: fail(87, k)
+
+proc k88():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a << 9
+        if r != K88[k]: fail(88, k)
+
+proc k89():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a << 10
+        if r != K89[k]: fail(89, k)
+
+proc k90():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a << 11
+        if r != K90[k]: fail(90, k)
+
+proc k91():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a << 12
+        if r != K91[k]: fail(91, k)
+
+proc k92():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a << 13
+        if r != K92[k]: fail(92, k)
+
+proc k93():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a << 14
+        if r != K93[k]: fail(93, k)
+
+proc k94():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a << 15
+        if r != K94[k]: fail(94, k)
+
+proc k95():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a << 16
+        if r != K95[k]: fail(95, k)
+
+proc k96():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a << 17
+        if r != K96[k]: fail(96, k)
+
+proc k97():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a >> 0
+        if r != K97[k]: fail(97, k)
+
+proc k98():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a >> 1
+        if r != K98[k]: fail(98, k)
+
+proc k99():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a >> 2
+        if r != K99[k]: fail(99, k)
+
+proc k100():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a >> 3
+        if r != K100[k]: fail(100, k)
+
+proc k101():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a >> 4
+        if r != K101[k]: fail(101, k)
+
+proc k102():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a >> 5
+        if r != K102[k]: fail(102, k)
+
+proc k103():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a >> 6
+        if r != K103[k]: fail(103, k)
+
+proc k104():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a >> 7
+        if r != K104[k]: fail(104, k)
+
+proc k105():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a >> 8
+        if r != K105[k]: fail(105, k)
+
+proc k106():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a >> 9
+        if r != K106[k]: fail(106, k)
+
+proc k107():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a >> 10
+        if r != K107[k]: fail(107, k)
+
+proc k108():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a >> 11
+        if r != K108[k]: fail(108, k)
+
+proc k109():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a >> 12
+        if r != K109[k]: fail(109, k)
+
+proc k110():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a >> 13
+        if r != K110[k]: fail(110, k)
+
+proc k111():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a >> 14
+        if r != K111[k]: fail(111, k)
+
+proc k112():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a >> 15
+        if r != K112[k]: fail(112, k)
+
+proc k113():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a >> 16
+        if r != K113[k]: fail(113, k)
+
+proc k114():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u16 = a >> 17
+        if r != K114[k]: fail(114, k)
+
+proc q115():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        gb = 0
+        if a < 0: gb = 1
+        if not (a < 0): gb += 2
+        if gb != W115[k]: fail(115, k)
+
+proc q116():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        gb = 0
+        if a < 1: gb = 1
+        if not (a < 1): gb += 2
+        if gb != W116[k]: fail(116, k)
+
+proc q117():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        gb = 0
+        if a < 255: gb = 1
+        if not (a < 255): gb += 2
+        if gb != W117[k]: fail(117, k)
+
+proc q118():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        gb = 0
+        if a < 256: gb = 1
+        if not (a < 256): gb += 2
+        if gb != W118[k]: fail(118, k)
+
+proc q119():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        gb = 0
+        if a < 257: gb = 1
+        if not (a < 257): gb += 2
+        if gb != W119[k]: fail(119, k)
+
+proc q120():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        gb = 0
+        if a < 4608: gb = 1
+        if not (a < 4608): gb += 2
+        if gb != W120[k]: fail(120, k)
+
+proc q121():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        gb = 0
+        if a < 4863: gb = 1
+        if not (a < 4863): gb += 2
+        if gb != W121[k]: fail(121, k)
+
+proc q122():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        gb = 0
+        if a < 32512: gb = 1
+        if not (a < 32512): gb += 2
+        if gb != W122[k]: fail(122, k)
+
+proc q123():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        gb = 0
+        if a < 32767: gb = 1
+        if not (a < 32767): gb += 2
+        if gb != W123[k]: fail(123, k)
+
+proc q124():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        gb = 0
+        if a < 65534: gb = 1
+        if not (a < 65534): gb += 2
+        if gb != W124[k]: fail(124, k)
+
+proc q125():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        gb = 0
+        if a < 65535: gb = 1
+        if not (a < 65535): gb += 2
+        if gb != W125[k]: fail(125, k)
+
+proc q126():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        gb = 0
+        if a <= 0: gb = 1
+        if not (a <= 0): gb += 2
+        if gb != W126[k]: fail(126, k)
+
+proc q127():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        gb = 0
+        if a <= 1: gb = 1
+        if not (a <= 1): gb += 2
+        if gb != W127[k]: fail(127, k)
+
+proc q128():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        gb = 0
+        if a <= 255: gb = 1
+        if not (a <= 255): gb += 2
+        if gb != W128[k]: fail(128, k)
+
+proc q129():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        gb = 0
+        if a <= 256: gb = 1
+        if not (a <= 256): gb += 2
+        if gb != W129[k]: fail(129, k)
+
+proc q130():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        gb = 0
+        if a <= 257: gb = 1
+        if not (a <= 257): gb += 2
+        if gb != W130[k]: fail(130, k)
+
+proc q131():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        gb = 0
+        if a <= 4608: gb = 1
+        if not (a <= 4608): gb += 2
+        if gb != W131[k]: fail(131, k)
+
+proc q132():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        gb = 0
+        if a <= 4863: gb = 1
+        if not (a <= 4863): gb += 2
+        if gb != W132[k]: fail(132, k)
+
+proc q133():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        gb = 0
+        if a <= 32512: gb = 1
+        if not (a <= 32512): gb += 2
+        if gb != W133[k]: fail(133, k)
+
+proc q134():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        gb = 0
+        if a <= 32767: gb = 1
+        if not (a <= 32767): gb += 2
+        if gb != W134[k]: fail(134, k)
+
+proc q135():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        gb = 0
+        if a <= 65534: gb = 1
+        if not (a <= 65534): gb += 2
+        if gb != W135[k]: fail(135, k)
+
+proc q136():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        gb = 0
+        if a <= 65535: gb = 1
+        if not (a <= 65535): gb += 2
+        if gb != W136[k]: fail(136, k)
+
+proc q137():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        gb = 0
+        if a > 0: gb = 1
+        if not (a > 0): gb += 2
+        if gb != W137[k]: fail(137, k)
+
+proc q138():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        gb = 0
+        if a > 1: gb = 1
+        if not (a > 1): gb += 2
+        if gb != W138[k]: fail(138, k)
+
+proc q139():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        gb = 0
+        if a > 255: gb = 1
+        if not (a > 255): gb += 2
+        if gb != W139[k]: fail(139, k)
+
+proc q140():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        gb = 0
+        if a > 256: gb = 1
+        if not (a > 256): gb += 2
+        if gb != W140[k]: fail(140, k)
+
+proc q141():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        gb = 0
+        if a > 257: gb = 1
+        if not (a > 257): gb += 2
+        if gb != W141[k]: fail(141, k)
+
+proc q142():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        gb = 0
+        if a > 4608: gb = 1
+        if not (a > 4608): gb += 2
+        if gb != W142[k]: fail(142, k)
+
+proc q143():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        gb = 0
+        if a > 4863: gb = 1
+        if not (a > 4863): gb += 2
+        if gb != W143[k]: fail(143, k)
+
+proc q144():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        gb = 0
+        if a > 32512: gb = 1
+        if not (a > 32512): gb += 2
+        if gb != W144[k]: fail(144, k)
+
+proc q145():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        gb = 0
+        if a > 32767: gb = 1
+        if not (a > 32767): gb += 2
+        if gb != W145[k]: fail(145, k)
+
+proc q146():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        gb = 0
+        if a > 65534: gb = 1
+        if not (a > 65534): gb += 2
+        if gb != W146[k]: fail(146, k)
+
+proc q147():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        gb = 0
+        if a > 65535: gb = 1
+        if not (a > 65535): gb += 2
+        if gb != W147[k]: fail(147, k)
+
+proc q148():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        gb = 0
+        if a >= 0: gb = 1
+        if not (a >= 0): gb += 2
+        if gb != W148[k]: fail(148, k)
+
+proc q149():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        gb = 0
+        if a >= 1: gb = 1
+        if not (a >= 1): gb += 2
+        if gb != W149[k]: fail(149, k)
+
+proc q150():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        gb = 0
+        if a >= 255: gb = 1
+        if not (a >= 255): gb += 2
+        if gb != W150[k]: fail(150, k)
+
+proc q151():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        gb = 0
+        if a >= 256: gb = 1
+        if not (a >= 256): gb += 2
+        if gb != W151[k]: fail(151, k)
+
+proc q152():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        gb = 0
+        if a >= 257: gb = 1
+        if not (a >= 257): gb += 2
+        if gb != W152[k]: fail(152, k)
+
+proc q153():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        gb = 0
+        if a >= 4608: gb = 1
+        if not (a >= 4608): gb += 2
+        if gb != W153[k]: fail(153, k)
+
+proc q154():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        gb = 0
+        if a >= 4863: gb = 1
+        if not (a >= 4863): gb += 2
+        if gb != W154[k]: fail(154, k)
+
+proc q155():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        gb = 0
+        if a >= 32512: gb = 1
+        if not (a >= 32512): gb += 2
+        if gb != W155[k]: fail(155, k)
+
+proc q156():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        gb = 0
+        if a >= 32767: gb = 1
+        if not (a >= 32767): gb += 2
+        if gb != W156[k]: fail(156, k)
+
+proc q157():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        gb = 0
+        if a >= 65534: gb = 1
+        if not (a >= 65534): gb += 2
+        if gb != W157[k]: fail(157, k)
+
+proc q158():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        gb = 0
+        if a >= 65535: gb = 1
+        if not (a >= 65535): gb += 2
+        if gb != W158[k]: fail(158, k)
+
+proc q159():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        gb = 0
+        if a == 0: gb = 1
+        if not (a == 0): gb += 2
+        if gb != W159[k]: fail(159, k)
+
+proc q160():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        gb = 0
+        if a == 1: gb = 1
+        if not (a == 1): gb += 2
+        if gb != W160[k]: fail(160, k)
+
+proc q161():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        gb = 0
+        if a == 255: gb = 1
+        if not (a == 255): gb += 2
+        if gb != W161[k]: fail(161, k)
+
+proc q162():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        gb = 0
+        if a == 256: gb = 1
+        if not (a == 256): gb += 2
+        if gb != W162[k]: fail(162, k)
+
+proc q163():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        gb = 0
+        if a == 257: gb = 1
+        if not (a == 257): gb += 2
+        if gb != W163[k]: fail(163, k)
+
+proc q164():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        gb = 0
+        if a == 4608: gb = 1
+        if not (a == 4608): gb += 2
+        if gb != W164[k]: fail(164, k)
+
+proc q165():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        gb = 0
+        if a == 4863: gb = 1
+        if not (a == 4863): gb += 2
+        if gb != W165[k]: fail(165, k)
+
+proc q166():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        gb = 0
+        if a == 32512: gb = 1
+        if not (a == 32512): gb += 2
+        if gb != W166[k]: fail(166, k)
+
+proc q167():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        gb = 0
+        if a == 32767: gb = 1
+        if not (a == 32767): gb += 2
+        if gb != W167[k]: fail(167, k)
+
+proc q168():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        gb = 0
+        if a == 65534: gb = 1
+        if not (a == 65534): gb += 2
+        if gb != W168[k]: fail(168, k)
+
+proc q169():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        gb = 0
+        if a == 65535: gb = 1
+        if not (a == 65535): gb += 2
+        if gb != W169[k]: fail(169, k)
+
+proc q170():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        gb = 0
+        if a != 0: gb = 1
+        if not (a != 0): gb += 2
+        if gb != W170[k]: fail(170, k)
+
+proc q171():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        gb = 0
+        if a != 1: gb = 1
+        if not (a != 1): gb += 2
+        if gb != W171[k]: fail(171, k)
+
+proc q172():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        gb = 0
+        if a != 255: gb = 1
+        if not (a != 255): gb += 2
+        if gb != W172[k]: fail(172, k)
+
+proc q173():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        gb = 0
+        if a != 256: gb = 1
+        if not (a != 256): gb += 2
+        if gb != W173[k]: fail(173, k)
+
+proc q174():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        gb = 0
+        if a != 257: gb = 1
+        if not (a != 257): gb += 2
+        if gb != W174[k]: fail(174, k)
+
+proc q175():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        gb = 0
+        if a != 4608: gb = 1
+        if not (a != 4608): gb += 2
+        if gb != W175[k]: fail(175, k)
+
+proc q176():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        gb = 0
+        if a != 4863: gb = 1
+        if not (a != 4863): gb += 2
+        if gb != W176[k]: fail(176, k)
+
+proc q177():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        gb = 0
+        if a != 32512: gb = 1
+        if not (a != 32512): gb += 2
+        if gb != W177[k]: fail(177, k)
+
+proc q178():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        gb = 0
+        if a != 32767: gb = 1
+        if not (a != 32767): gb += 2
+        if gb != W178[k]: fail(178, k)
+
+proc q179():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        gb = 0
+        if a != 65534: gb = 1
+        if not (a != 65534): gb += 2
+        if gb != W179[k]: fail(179, k)
+
+proc q180():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        gb = 0
+        if a != 65535: gb = 1
+        if not (a != 65535): gb += 2
+        if gb != W180[k]: fail(180, k)
+
+proc n181():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u8 = u8(a >> 1) & 1
+        if r != N181[k]: fail(181, k)
+
+proc n182():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u8 = u8(a >> 1) & 3
+        if r != N182[k]: fail(182, k)
+
+proc n183():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u8 = u8(a >> 1) & 127
+        if r != N183[k]: fail(183, k)
+
+proc n184():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u8 = u8(a >> 1) & 128
+        if r != N184[k]: fail(184, k)
+
+proc n185():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u8 = u8(a >> 1) & 255
+        if r != N185[k]: fail(185, k)
+
+proc n186():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u8 = u8(a >> 2) & 1
+        if r != N186[k]: fail(186, k)
+
+proc n187():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u8 = u8(a >> 2) & 3
+        if r != N187[k]: fail(187, k)
+
+proc n188():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u8 = u8(a >> 2) & 63
+        if r != N188[k]: fail(188, k)
+
+proc n189():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u8 = u8(a >> 2) & 64
+        if r != N189[k]: fail(189, k)
+
+proc n190():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u8 = u8(a >> 2) & 255
+        if r != N190[k]: fail(190, k)
+
+proc n191():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u8 = u8(a >> 3) & 1
+        if r != N191[k]: fail(191, k)
+
+proc n192():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u8 = u8(a >> 3) & 3
+        if r != N192[k]: fail(192, k)
+
+proc n193():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u8 = u8(a >> 3) & 31
+        if r != N193[k]: fail(193, k)
+
+proc n194():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u8 = u8(a >> 3) & 32
+        if r != N194[k]: fail(194, k)
+
+proc n195():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u8 = u8(a >> 3) & 255
+        if r != N195[k]: fail(195, k)
+
+proc n196():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u8 = u8(a >> 4) & 1
+        if r != N196[k]: fail(196, k)
+
+proc n197():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u8 = u8(a >> 4) & 3
+        if r != N197[k]: fail(197, k)
+
+proc n198():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u8 = u8(a >> 4) & 15
+        if r != N198[k]: fail(198, k)
+
+proc n199():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u8 = u8(a >> 4) & 16
+        if r != N199[k]: fail(199, k)
+
+proc n200():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u8 = u8(a >> 4) & 255
+        if r != N200[k]: fail(200, k)
+
+proc n201():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u8 = u8(a >> 5) & 1
+        if r != N201[k]: fail(201, k)
+
+proc n202():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u8 = u8(a >> 5) & 3
+        if r != N202[k]: fail(202, k)
+
+proc n203():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u8 = u8(a >> 5) & 7
+        if r != N203[k]: fail(203, k)
+
+proc n204():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u8 = u8(a >> 5) & 8
+        if r != N204[k]: fail(204, k)
+
+proc n205():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u8 = u8(a >> 5) & 255
+        if r != N205[k]: fail(205, k)
+
+proc n206():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u8 = u8(a >> 6) & 1
+        if r != N206[k]: fail(206, k)
+
+proc n207():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u8 = u8(a >> 6) & 3
+        if r != N207[k]: fail(207, k)
+
+proc n208():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u8 = u8(a >> 6) & 4
+        if r != N208[k]: fail(208, k)
+
+proc n209():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u8 = u8(a >> 6) & 255
+        if r != N209[k]: fail(209, k)
+
+proc n210():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u8 = u8(a >> 7) & 1
+        if r != N210[k]: fail(210, k)
+
+proc n211():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u8 = u8(a >> 7) & 2
+        if r != N211[k]: fail(211, k)
+
+proc n212():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u8 = u8(a >> 7) & 3
+        if r != N212[k]: fail(212, k)
+
+proc n213():
+    for k in 0..11:
+        let a: u16 = V_U16[k]
+        let r: u8 = u8(a >> 7) & 255
+        if r != N213[k]: fail(213, k)
+
+main:
+    k17()
+    k18()
+    k19()
+    k20()
+    k21()
+    k22()
+    k23()
+    k24()
+    k25()
+    k26()
+    k27()
+    k28()
+    k29()
+    k30()
+    k31()
+    k32()
+    k33()
+    k34()
+    k35()
+    k36()
+    k37()
+    k38()
+    k39()
+    k40()
+    k41()
+    k42()
+    k43()
+    k44()
+    k45()
+    k46()
+    k47()
+    k48()
+    k49()
+    k50()
+    k51()
+    k52()
+    k53()
+    k54()
+    k55()
+    k56()
+    k57()
+    k58()
+    k59()
+    k60()
+    k61()
+    k62()
+    k63()
+    k64()
+    k65()
+    k66()
+    k67()
+    k68()
+    k69()
+    k70()
+    k71()
+    k72()
+    k73()
+    k74()
+    k75()
+    k76()
+    k77()
+    k78()
+    k79()
+    k80()
+    k81()
+    k82()
+    k83()
+    k84()
+    k85()
+    k86()
+    k87()
+    k88()
+    k89()
+    k90()
+    k91()
+    k92()
+    k93()
+    k94()
+    k95()
+    k96()
+    k97()
+    k98()
+    k99()
+    k100()
+    k101()
+    k102()
+    k103()
+    k104()
+    k105()
+    k106()
+    k107()
+    k108()
+    k109()
+    k110()
+    k111()
+    k112()
+    k113()
+    k114()
+    q115()
+    q116()
+    q117()
+    q118()
+    q119()
+    q120()
+    q121()
+    q122()
+    q123()
+    q124()
+    q125()
+    q126()
+    q127()
+    q128()
+    q129()
+    q130()
+    q131()
+    q132()
+    q133()
+    q134()
+    q135()
+    q136()
+    q137()
+    q138()
+    q139()
+    q140()
+    q141()
+    q142()
+    q143()
+    q144()
+    q145()
+    q146()
+    q147()
+    q148()
+    q149()
+    q150()
+    q151()
+    q152()
+    q153()
+    q154()
+    q155()
+    q156()
+    q157()
+    q158()
+    q159()
+    q160()
+    q161()
+    q162()
+    q163()
+    q164()
+    q165()
+    q166()
+    q167()
+    q168()
+    q169()
+    q170()
+    q171()
+    q172()
+    q173()
+    q174()
+    q175()
+    q176()
+    q177()
+    q178()
+    q179()
+    q180()
+    n181()
+    n182()
+    n183()
+    n184()
+    n185()
+    n186()
+    n187()
+    n188()
+    n189()
+    n190()
+    n191()
+    n192()
+    n193()
+    n194()
+    n195()
+    n196()
+    n197()
+    n198()
+    n199()
+    n200()
+    n201()
+    n202()
+    n203()
+    n204()
+    n205()
+    n206()
+    n207()
+    n208()
+    n209()
+    n210()
+    n211()
+    n212()
+    n213()
+    log "arith done fails {}", fails
+    loop:
+        wait frame

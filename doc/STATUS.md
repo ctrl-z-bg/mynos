@@ -15,7 +15,7 @@ found along the way, bug by bug, is in `doc/JOURNAL.md` (shared with
 ports, SMP, the Raspberry Pis) and `doc/JOURNAL-apps.md` (the
 applications, from `main`).
 
-Last updated: 2026-12-04
+Last updated: 2026-12-10
 
 ---
 
@@ -249,14 +249,60 @@ All services are linked statically against `libmynos` and placed at
   installed packages that open a window, and starts them (mynos-r33).
 - **Language models** (2026, `doc/decisions/llm.md`, mynos-wsd): `llmd`
   (`services/llm/llmd.ml`, OCaml, no privilege) serves "llm/1" (module
-  `Llm`: `Profiles`, `Chat` with tools; `Llm.ask`) with 4 worker domains.
+  `Llm`: `Profiles`, `Chat` with tools and pictures, `Models`: what each
+  profile's model can do; `Llm.ask`) with 4 worker domains.
   Optional: its configuration is `/disk/llm.env`, a `.env` file of
   profiles (`llm.env.example`; `tools/run-demo.sh` copies the host's
   `llm.env` into the disk), read at every request; without it, calls fail
   with "no model configured". Two adapters: `anthropic` (Claude's Messages
   API) and `openai` (Chat Completions: OpenAI, vLLM, Ollama...). Tool
   calls and results are translated; a provider's own blocks (Claude's
-  thinking) travel back as `Opaque`. The `llm` command (`llm -l`, `llm -p
+  thinking) travel back as `Opaque`. Pictures (`Image`, PNG, JPEG, GIF,
+  WebP; after a tool's result, that result's) go to the models that take
+  them (`LLM_<NAME>_IMAGES`, by default Claude's), and are refused for the
+  others; `Models` lists images, tools, context and prices per profile
+  (mynos-hhmr.1, .2). The picture service, imaged, encodes PNG and JPEG
+  (stb_image_write): `Images.encode` (pixels) and `Images.recode` (a
+  picture made smaller), for what goes to a model (mynos-hhmr.3). Daily
+  limits per profile and in all (`LLM_<NAME>_DAY_TOKENS`, `_DAY_COST`,
+  `LLM_DAY_COST`), counted in `/disk/llm.usage`; `Usage`, `llm -u`
+  (mynos-hhmr.5). A task's budget (`agent -b`, `-c`). Confirmations as a
+  service: approvalsd (approvals/1, module `Approvals`; started by init),
+  `agent -a SERVICE`, `approve`, the Approvals window, httpd's
+  `/approvals` (with a key), on this machine or another's through the
+  bridge; an answer's note goes to the model (mynos-hhmr.7). The
+  Telegram bot, telegramd (started by init; `/disk/telegram.env`): the
+  questions on a phone, with buttons and notes, `/status`, telegram/1
+  (mynos-hhmr.8). A machine's agent as a service, agentd (agent/1,
+  module `Agents`; started by hand): tasks handed to it with a budget,
+  confirmed by its owner, alive while followed (mynos-hhmr.9); between
+  peers, a contract net (a call for offers answered by the owner's rules
+  in `/disk/agent.env` and the models that fit; accept, reject), a task's
+  parts handed on at most 3 deep with budgets that only narrow, another
+  machine's task on its own account in llmd (`Chat_for`), and "stop
+  everything" passed on to every machine (`agentd stop`, `/stop` on
+  Telegram) (mynos-hhmr.10). The board, boardd (board/1, module
+  `Board`; started by hand): tasks, results and notes shared by the
+  machines, taken by whichever agentd fits them (`AGENT_BOARD`), held by
+  a lease (a fallen machine's task open again), a note under a task
+  reaching its model, as agent/1's tell; `board`, `agent -B`, `/board`
+  (mynos-hhmr.12, .11). The Agents window (`agents.byte`, the MyNOS
+  menu's Agents, beside Approvals): the network's agents live, a column
+  per machine with its tasks and the tokens they used, the board as a
+  tree, what changed, the measures and Stop everything; `agents --once`
+  (mynos-hhmr.13). The machines recorded together for Perfetto, `trace
+  -m` with `traced` on the others: a message between them an arrow,
+  each task's start and end marked by agentd (mynos-hhmr.13). The three
+  ways compared on the same task (mynos-hhmr.14): `agentbench`
+  (delegate, contract, board) under `trace -m`, then `trace measure`:
+  time, tokens, messages and bytes between the machines, the balance;
+  in lane h, after mynos-hhmr.15, delegation is quickest (5.2 s, 16
+  messages) and gives a fallen machine's parts to another, the contract
+  net spreads parts called together (6.6 s, 26), the board follows its
+  changes (8.3 s, 38; a fallen machine's part after its 30 s lease), and
+  a model coordinating hands parts on without waiting (`delegate`
+  `wait: no`, `results`; 10.4 s). The distributed agents' decisions:
+  `doc/decisions/agents.md`. The `llm` command (`llm -l`, `llm -p
   PROFILE -v QUESTION`). `ask REQUEST` in `sh`: the model proposes a
   command line (tool `propose_command`), `sh` runs it once the user says
   yes. Protocols describe themselves: `Wire` codecs carry shapes,
@@ -302,6 +348,15 @@ All services are linked statically against `libmynos` and placed at
   `trace show|calls|json FILE`. Programs mark their phases in it
   (`Tracer.mark`; the agent marks its steps). The live processes (native
   call 33) and the registry's names (registry/1 `list`) are listed too: `ps`.
+  Several machines at once (mynos-hhmr.13): `traced` serves a machine's
+  recorder (trace/1), `trace -m pc,pi400` records them with this one and
+  joins the recordings (module `Tracing`): `ipcd` marks every message
+  it carries with its channel and number, the same on both sides, so
+  each message is an arrow between the machines in Perfetto, and the
+  messages with each recording's start place the clocks. `trace
+  measure FILE` reads the agents' marks back (mynos-hhmr.14): agentd's
+  task ends carry tokens and cost, ipcd's marks a frame's bytes
+  (nettools 1.7).
 - **Identity and permissions** (2026,
   `doc/decisions/identity-and-permissions.md`): pids, channel and port ids
   carry a generation (`slot + size * generation`), so an id names one
@@ -553,7 +608,7 @@ last commit that still builds with that toolchain `legacy-last`.
 | — | `services/ata/ata.ml` | The disk is polled (PIO: the driver copies every word anyway, and QEMU completes commands at once); IRQ 14 is free for it. |
 | — | `sh/sh.ml`, `mynos-lib/src/fileio.c` | Pipes run their commands one after the other (through a file), not concurrently. |
 | — | `gui/terminal.ml`, `mynos-lib/src/fileio.c` | Terminal windows get what programs `write`, C stdio included. One size, 80 x 25. |
-| — | `agent/`, `services/llm/` | The agent has no token budget (only `-n` model calls); answers are not streamed. |
+| — | `agent/`, `services/llm/` | Answers are not streamed. Budgets: a task's (`agent -b`, `-c`) and the owner's daily limits in llmd, none per caller across machines yet (mynos-3vfk.4); the agent window sets no budget. |
 
 ### Not started
 
@@ -581,7 +636,7 @@ Planned work, in order. Details live in the beads issues.
    (mynos-dhp, done): `https://` clients, `Http`, `Json`, `fetch`;
    WireGuard (mynos-o6qh, phase 1 on the branch `wireguard`): `wg0` in
    netd (`services/net/wg.c`, `doc/decisions/wireguard.md`), `wg` in
-   nettools 1.4.
+   nettools 1.11.
 6. Language models (mynos-wsd, `doc/decisions/llm.md`): `llmd` and `llm/1`
    (done), `ask` in `sh` (done), protocols that describe themselves (done), an agent
    loop with the recorder on (done).
@@ -3767,6 +3822,109 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   MB file intact, the 120 s rekey. The suite's `sec_wg` (lane c)
   against `tools/wg-peer.py`. Manual 9.11 (When something does not
   work is 9.12 now).
+- **2026-12-03** — Zeta, the racer polished as msxdsl's (mynos-3rsx.51.3):
+  `crash dying n` and `on respawn:` (LIBRARY L16: the wreck, n frames
+  gone, the road still, then the car again at a stop, blinking); a txt
+  sprite with `palette {'c': colour}` and `layers 2` (SPEC B2: the car
+  red with black wheels and windows on the MSX1, a colour a line on the
+  MSX2; one ink on the Spectrum); the title's TOP record.
+  tests/zeta/run.sh also checks every file of a packaged example's
+  directory is in the package.
+- **2026-12-03** — Zeta, the racer's worst frame (mynos-3rsx.51.3):
+  `R.fill(x, n, t)` (LIBRARY L8, an LDIR: make_row from 8 kT to under
+  1.5), a fix times a power of 2 and an integer times a constant of two
+  bits as shifts (to be checked again in mynos-3rsx.51.4, the codegen's
+  arithmetic tests); run_rom's PROFWORST=1, the worst frame's routines.
+  MSX1 29.0 kT a frame on average, 50.4 at worst (msxdsl 30 and 48; were
+  31.9 and 57.8); MSX2 28.8 and 47.9.
+- **2026-12-03** — tests/zeta/run.sh in parallel (mynos-3rsx.51.5): each
+  game on each machine in a directory of its own (tests/zeta/game.sh),
+  its scenarios at once, JOBS units at once, the longest first; 4.5
+  minutes instead of 30, the same results. ONLY=NAME runs in `_t_NAME`,
+  beside a whole run.
+- **2026-12-03** — Zeta, the racer on the Spectrums (mynos-3rsx.51.3): a
+  Road's step draws at most 3 rows of the next view a frame (LIBRARY L8);
+  the 128K on its second screen again (its road's ring in bank 7 above
+  that screen; zt gives up the 8 sprite positions before the second
+  screen, SPEC); the swap's frame of its own. racer.zt: the 48K 39.0 kT
+  a frame on average (was 53.9), the 128K 45.1 (was 54.6), its frames
+  overrun 8% of the time (was half); the road at about 1 pixel a frame.
+  run_zx's PROFWORST=1.
+- **2026-12-04** — Zeta, the shooter port begun (mynos-3rsx.51.6):
+  `waves T on view` on any vertical scroller (LIBRARY L23), records keyed
+  by `row` (a course row) or `at` (the tiles travelled), squads `every G
+  count N` with `.i` and `.last`, `squads S`; the scroller's `length`
+  and `shown_top()` (L4). tests/zeta/games/waves.zt.
+- **2026-12-04** — Zeta: `on die:` on the actors (LIBRARY L21: after the
+  points, where the actor is), a hud entry's value any expression and
+  `while C` (L18: a boss's bar, blank once C is false; hudwhile.zt).
+- **2026-12-04** — Zeta: shooter.zt, msxdsl's shooter kit (shooter_y) in
+  the vocabulary on the MSX1, MSX2, ZX 48K and 128K (a package example):
+  waves on the map's scroller with squads, the ship's fire lines with
+  `while` and `hurt dying` / `on respawn:` (L14), scripts for the
+  enemies, an Aim, `on die:` for the power-up, the boss's bar `while`.
+  Fixed: a single actor with `hp` stayed safe after its first hit and
+  never ran `on hurt:` (JOURNAL-apps); `hp CONST`; a draw's frame
+  computed once. MSX1 40.2 kT a frame on average, 56.5 at worst
+  (msxdsl's 30.6 and 43.8: the codegen, mynos-3rsx.51.4).
+- **2026-12-04** — Zeta: shooter_x.zt, msxdsl's shooter kit's horizontal
+  game (shooter_x) on the MSX1, MSX2, ZX 48K and 128K (a package example):
+  the same game as shooter.zt, written once in tests/zeta/games/shooter/
+  game.zt (`use "shooter"`, the enemies in along / across coordinates as
+  the kit's), each axis its art, scroller, ship and numbers. New forms:
+  `sprite … turn [N]` (SPEC B2), the ship's `world W` (a solid tile under
+  its box hurts it) and `bounds (x0, y0)..(x1, y1)` (L14), `bounds kill
+  on W` (L22), `Scroller smooth … clash fg` (L6), waves on axis x (L23).
+  Fixed: `auto` and the waves ran on the screens too (the title), now
+  the scenes only; the smooth scroller's tile pairs from pattern 128 drew
+  over the tiles declared after the map's (the hud's), now at the top of
+  the patterns (JOURNAL-apps). MSX1 39.6 kT a frame on average, 51.9 at
+  worst (msxdsl's 27.2 median, 49.0 worst).
+- **2026-12-04** — Zeta: shooter.zt on the MSX2 with the hardware scroller
+  (R#23, a pixel a frame, the HUD row held by the split), as msxdsl's
+  shooter_y_msx2: `when msx2: object view = Scroller hardware(…)`, the
+  rest of the game unchanged. Fixed: a hardware scroller stayed shown
+  after its scene, so on the MSX2 the title after a game over was hidden
+  behind the ring (racer.zt too, in zeta 0.6): a screen's enter (not
+  `keep`) hides it now (LIBRARY L7; JOURNAL-apps). Scenarios "over" in
+  shooter.zt and racer.zt.
+- **2026-12-04** — Zeta: the arithmetic battery (mynos-3rsx.51.4, before
+  any optimization): tests/zeta/arith/make.py writes
+  tests/zeta/games/arith/ (u8, i8, u16, i16, fix, ufix: every operator and
+  comparison on tables of values and with constants; mixed types; casts),
+  the expected values SPEC A3's, run on the MSX1, MSX2, ZX 48K and 128K.
+  One bug: a signed 16-bit value shifted right by a constant of 16 or more
+  gave 0, not its sign (fixed); SPEC A3 now states the shifts and the
+  fixed point's products.
+- **2026-12-04** — Zeta: the first measured optimizations (mynos-3rsx.51.4),
+  each run against the arithmetic battery (now also with constants on
+  every left value, comparisons with constants at their boundaries,
+  `u8(a >> n) & m`, casts of constants; a game a type for the variables,
+  arith_Tk for the constants). `bounds kill` tests only what can be true,
+  in 8 bits; a method's self kept in C across calls and draws when the
+  count says it pays; casts of constants made by the build (`ufix(208)`
+  a constant); `a > K` as `a >= K + 1`; a 16-bit `<`/`>=` with a constant
+  whose low byte is 0 on the high bytes; `u8(x >> n) & m` on the low byte
+  (an animation's frame); a field's address L kept when it is already
+  there (a peephole). Fixed: a typed scalar const lost its type out of a
+  context (`u8(C)`, C a ufix of 200.5: an error). Mean T a frame, MSX1
+  (MSX2): shooter 40297 → 37884 (41569 → 39157), shooter_x 39601 → 37810,
+  twin 14598 → 13662, arcade 16618 → 16026, robotron 36460 → 35392,
+  balls 18729 → 18359, pool 14406 → 14078, racer and skyraid the same
+  (their time in the runtime). msxdsl's shooter: 30.6.
+- **2026-12-04** — fatfs: a file's write updates its directory entry by
+  writing the one sector that holds it, not the whole directory
+  (mynos-ro7). With 100 files beside it in /disk's root, 1 MB written
+  under KVM on the IDE disk: 0.35 to 0.67 MB/s (the rest is PIO under
+  KVM: each word a trip to QEMU, mynos-5v0).
+- **2026-12-04** — virtio by default on the i386 too: `tools/run-demo.sh`
+  (`VIRTIO=0` for the IDE disk and the NE2000) and the release's
+  `run-mynos.sh` (`--pc-devices`), as on x86-64 (mynos-ro7, mynos-5v0).
+  bench's `/disk: 1 MB written` under KVM: 0.65 MB/s on the IDE disk,
+  43 on virtio's; with v1.x's fatfs fix merged, the same with 100 files
+  in /disk's root (11 before on virtio). `run-qemu.sh` and the suite's
+  i386 lanes keep IDE and NE2000. The manual (5, 9.1, 10, H.6) and
+  doc/decisions/virtio.md say so.
 - **2026-12-04** — A Wi-Fi client in the base system (mynos-xfq8, the
   owner's: "like NetworkManager... not a package, since we need the
   network to install packages"): `sh`'s built-in `wifi` (`scan`,
@@ -3789,3 +3947,604 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   second (`genet_check_link`: the speed agreed given to the UniMAC) and
   takes the cable when it comes: its MAC address, its interrupt, DHCP.
   Back to the Wi-Fi: at the next start. Not tried on a board yet.
+- **2026-12-04** — Zeta codegen, second round (mynos-3rsx.51.4; the
+  three best of Codex's advice, read-only on the listing and the
+  profile): a singleton's fields at their addresses in the hit helpers
+  and its update called without a loop, a target of one slot tested
+  alive before its box; a field changed in place behind casts that keep
+  the bits (`x = ufix(fix(x) + vx)`, the vocabulary's movement); a
+  wide field read into DE, on its high plane only (`ld h,P+1`), its
+  zero test on both planes or'ed; `ld r,a / ld a,r` loses its second
+  line. The battery has actors' fields (arith_actor, a singleton's;
+  arith_actorp, a pool's), two mutations of the new paths caught on all
+  four machines. Fixed: bank auto counted a page-aligned table's padding
+  as measured alone (LANDFALL's world flags; bank 9 81 bytes over once
+  the code shrank): a group with one counts 255. Mean T a frame, MSX1
+  (MSX2): shooter 37884 → 35406 (39157 → 36679), shooter_x 37810 →
+  35922, twin 13662 → 13099, arcade 16026 → 15353, robotron 35392 →
+  34014, pool 14078 → 13625, racer ~29.0 k → 27820. 305 ok.
+- **2026-12-04** — Zeta codegen (mynos-3rsx.51.4, Codex's advice 3): a
+  draw with one value that is not light (a colour read from a table):
+  that one made first into its register, the light ones into theirs (A,
+  H, L only), none on the stack (79 T → 16 a sprite); the peephole's
+  `ld a,(hl) / ld r,a` before a load of A as `ld r,(hl)`. Mean T a frame,
+  MSX1: shooter 35406 → 34776, skyraid 24545 → 23892, robotron 34014 →
+  33752, shooter_x 35922 → 35675, racer 27820 → 27652. 305 ok.
+- **2026-12-04** — Zeta codegen against msxdsl's own (mynos-3rsx.51.4):
+  msxdsl's shooter_y profiled with the same input (32.0 kT; the runtime's
+  vcopy, BIOS and display list cost the same in both: the gap is in the
+  generated code). A log's calls save BC when self is in C (the debug
+  build kept Foe's script off C for its `log`, the game without --debug
+  not); a script's done test and its dispatch read pc once (`cp 255 /
+  ret z`); jump threading (a jump to a label whose first instruction is
+  a jump goes to that one's target), the dispatch's jumps through it.
+  shooter 34776 → 34026 (MSX1), shooter_x 35675 → 35527. 305 ok.
+- **2026-12-05** — Pictures and what models can do, in llm/1 (epic
+  mynos-hhmr, the distributed agents: mynos-hhmr.1, .2; branch `agents`).
+  `Image { media; data }` among the blocks (after a `Tool_result`, its
+  picture), sent inside the tool result to Claude's API and in a user
+  message after the tool's to Chat Completions; `Models`, a new safe
+  request: per profile, images, tools, context, `max_tokens`, prices,
+  from `LLM_<NAME>_IMAGES`, `_TOOLS`, `_CONTEXT`, `_PRICE_IN`,
+  `_PRICE_OUT` (Claude's models see by default); `Llm.image_type`,
+  `Llm.cost`. A picture or tools for a model that cannot take them is
+  refused, never dropped. The fake provider checks the pictures in both
+  APIs; the network test has 11 checks more (a fourth profile, of text
+  only). Found on the way: llmd's five domains each had a minor heap of
+  1 MB, filled page by page, about 5 MB before any reuse; now 128 KB each
+  (JOURNAL). Decision: doc/decisions/llm.md; manual 12, 21, E.13.
+- **2026-12-05** — `build-x86_64.sh` and `build-aarch64.sh` deleted
+  tracked sources from their trees (`build/*/tree`): the list of the
+  last copy and the new one compared by `comm` in two orders (one
+  written in C's locale, one in en_US's), so `http.ml` (beside
+  `http2.ml`), Makefiles, LICENSE and AUTHORS files looked removed. Both
+  lists now in C's order, the old one sorted again (JOURNAL).
+- **2026-12-05** — imaged encodes (mynos-hhmr.3, branch `agents`):
+  `image/1`'s `encode` (pixels to PNG or JPEG) and `recode` (a picture no
+  larger than a side, encoded again), with stb_image_write v1.19
+  (`third_party/stb`, public domain or MIT, as stb_image) in
+  `services/image/encode.c`; PNG at level 9 and RGB when opaque, JPEG
+  with the transparent laid on white. `Images.encode`, `Images.recode`.
+  A plain 300 x 200 picture: 240 000 bytes of pixels, under 3 000 as
+  PNG. Ariadne's imaged checks (x86-64; the i386 when Ariadne's i386 comes
+  from `next`) have seven more.
+- **2026-12-05** — The agent sees (mynos-hhmr.4, branch `agents`): for a
+  profile whose model takes pictures (`Llm.Models`), `read_file` on a
+  PNG, JPEG, GIF or WebP gives the picture itself, an `Image` after the
+  tool's result, no larger than 1568 pixels on a side (`Images.recode`;
+  as it is when imaged is missing and it is small), and a new tool,
+  `screenshot`, the graphical session's screen (`Agent.screenshot`:
+  display/1's viewer, `Images.encode`). Another model gets a line saying
+  what the picture is. `screenshot` (the program) writes PNGs compressed
+  by imaged, its own stored ones without it. `Agent` and `Voice` follow
+  `Display` and `Images` in `mynos.cma`. Tests: the network test's agent
+  reads a PNG through both APIs (the `agent` command, not `Agent` in the
+  test: its 90 pages more left the 32 MB machine too few for the agent
+  runs before); the viewer test checks both screenshots. Suites: i386
+  and x86-64 passed (x86-64's lane d once failed a timeline check of the
+  recordings window, then passed twice).
+- **2026-12-05** — The suite's network boot (`sec_net`) runs with 48 MB,
+  not 32: on next, with main's pictures for the models (mynos-hhmr.4)
+  merged, llmd was killed out of memory (3.5 MB, the largest process)
+  during the agent's checks, and every agent check after failed; with 48
+  MB all pass. On main it still fitted, barely (JOURNAL).
+- **2026-12-05** — llmd's daily limits (mynos-hhmr.5, branch `agents`):
+  per profile, tokens and cost (`LLM_<NAME>_DAY_TOKENS`, `_DAY_COST`),
+  and all the profiles' cost (`LLM_DAY_COST`), per UTC day, counted in
+  `llm.usage` beside the configuration; a request past a limit is
+  refused with the line that sets it. `Usage` (request 3), `llm -u`.
+  Measured on the way (next's advice): a picture took some 15 bytes of
+  llmd for each of its own, never given back; now about 9 (the Base64
+  written once into the body, `Http`'s buffer sized for it) and given
+  back after a request of more than 64 KB (`Gc.compact`: 2 780 pages
+  during 1 MB, 590 after). The network test: two limits reached, today's
+  usage, a picture of 500 KB and llmd's memory after (JOURNAL).
+- **2026-12-05** — A task's budget for the agent (mynos-hhmr.6, branch
+  `agents`): `Agent.create ~max_tokens ~max_cost`, `agent -b TOKENS` and
+  `-c COST` (from the profile's prices, `Llm.Models`; refused without
+  them). Once the task's model calls reach it, the task stops with a
+  `Note`, the tools of the last answer not run. Closes the known limit
+  "the agent has no token budget". The network test: both budgets
+  reached, and one of money refused for a profile without prices.
+- **2026-12-05** — Confirmations as a service (mynos-hhmr.7, first
+  step; branch `agents`): approvalsd serves approvals/1 (module
+  `Approvals`: `Ask`, waiting for a person; `Pending`; `Wait` for what
+  comes; `Answer`), a thread per connection; a question whose asker
+  ended is dropped. `agent -a SERVICE` (or `MYNOS_APPROVALS`) asks it
+  instead of the console; `approve` lists, answers (`ID y|n|a`), or
+  answers as questions come (`-w`); `-s pc/approvals` across the IPC
+  bridge. Both on the system RAM disk, approvalsd started by hand. The
+  network test: a yes that runs, a no that does not, an answer too late
+  refused. The decisions of the epic, from today's proposal and the
+  owner's answers, in `doc/decisions/agents.md`.
+- **2026-12-05** — Confirmations completed (mynos-hhmr.7, branch
+  `agents`): an answer carries a note for the model ("yes, but…": the
+  agent appends it to the tool's result; `Agent.Noted`); approvals/1's
+  `post`, `result`, `withdraw`, with which the agent window posts its
+  questions and takes the first answer, its buttons' or another place's;
+  the Approvals window (`approvals.byte`); httpd's `/approvals`, a page
+  with the list, buttons and a note, off until `/disk/approvals.key`
+  holds a key, then a cookie (HttpOnly, SameSite=Strict), its forms from
+  this server only; approvalsd started by init. Tests: the network
+  test's note through to the model, post/result/withdraw; the seventh
+  boot's page from the host (the key, a wrong one, the cookie, the list,
+  an unknown question, another site's form).
+- **2026-12-05** — The System window's rows scroll sideways (the owner's
+  idea): boxes no narrower than 104 pixels, a row with more than fit
+  scrolls with the wheel over it, an arrow at an end with more, and a
+  recording's step (the Tour's too) scrolls its processes into view; a
+  driver's wires drawn only while its box shows. Fifteen services
+  (approvalsd) had made the boxes too narrow for their OCaml tag.
+- **2026-12-05** — The Telegram bot (mynos-hhmr.8, branch `agents`):
+  telegramd (OCaml, threads; started by init, ends at once without a
+  token) pairs with one chat by a code (`/start CODE`), then sends it
+  approvals/1's questions with Allow, Deny, Allow the task; `y`, `n` or
+  `a` and a note answer (the question replied to, or the only one
+  waiting); `/status`, `/pending`, `/help`; telegram/1 and `telegramd
+  send TEXT`. Long polling, no port opened; the token kept out of the
+  log; `telegram.env` ignored by git, copied by `run-demo.sh`
+  (`telegram.env.example`). Tried by the owner from his phone; the
+  network test drives it against a fake Bot API (`net-peer.py
+  telegram`): pairing, a click, a reply with a note, a plain answer,
+  another chat ignored, `/status`, a message from another program.
+- **2026-12-05** — The remote caller's identity (mynos-3vfk.4, IPC
+  between machines, phase 3; branch `agents`): each machine proves its
+  key to the other's ipcd (a challenge after the hello, the reply signed
+  with the machine's key, checked against the peers file; frames 7 to 9,
+  ignored by older ipcd), and says each channel's program. Services ask
+  the bridge (`ipc-caller`, caller/1): `Ipc.caller.remote` (lazy),
+  `Ipc.remote`, `Ipc.bridged`. First uses: exports per machine (`SERVICE
+  MODE [MACHINE...]`, else `not_allowed`), llmd's use per machine and
+  `LLM_<NAME>_REMOTE_DAY_COST`, approvalsd naming the machine. nettools
+  1.4. Tests: lane h's whotest (B seen by A's services, an export for
+  another machine refused), the network test's fake bridge (llmd and
+  approvalsd). Found on the way: llmd found profiles by a field's suffix,
+  and `_REMOTE_DAY_COST` ends with `_DAY_COST`: the longest field now.
+  The network test may take 90 s (`WAIT_NET`), not 40: x86-64's run of
+  its grown checks was cut short. Suites: i386 271 ok; x86-64 lane e
+  passed again with it.
+- **2026-12-06** — A machine's agent as a service (mynos-hhmr.9, branch
+  `agents`): agentd (agent/1, module `Agents`): card, delegate, events,
+  status, tasks, cancel. A budget required; local programs and proved
+  machines only; the actions confirmed by the running machine's owner
+  (its approvalsd), pre-authorized from a local caller only; a lease
+  renewed by following the task, else cancelled and its question
+  withdrawn. `agent -d`: tools `peers` and `delegate`, the model sharing
+  the work out. The network test: the card, a budget required, a task
+  carried out, a question the owner refuses, a lease run out, a cancel,
+  an agent handing a task over; the fake bridge: a remote task never
+  pre-authorized, its asker named. The network test's machine has 64 MB
+  at 64 bits (JOURNAL: spawn's "invalid" was a read short of memory).
+  Suites: i386 271 ok; x86-64 all but the net test, then lane e passed
+  with 64 MB.
+- **2026-12-06** — Peer messages for agents: a contract net (mynos-hhmr.10,
+  branch `agents`). agent/1 gains `call` (a call for offers), answered by
+  an offer or a decline from the owner's rules (`/disk/agent.env`:
+  `AGENT_TASKS`, `AGENT_LEND`) and the models that fit (tools, pictures,
+  prices, room in llmd's limits), `accept`, `reject`, and `stop` (stop
+  everything, passed on once per id to every `MACHINE/agent`, new tasks
+  refused 30 s). Tools `offers` and `accept_offer` (`agent -d`, and
+  agentd's own tasks: parts handed on at most 3 deep, budgets that only
+  narrow); `Agents.announce` for programs. llm/1 gains `chat_for`: agentd
+  runs another machine's task on that machine's account (the gap of .9).
+  `agentd tasks`, `agentd stop`; telegramd's `/tasks`, `/stop`. The
+  network test: offers (the cheapest that fits, a decline without
+  budget, a model that sees for a picture), an offer accepted and
+  carried out, a larger budget refused, announce, the depth, the agent's
+  offers tool, chat_for counted, stop everything from the phone; the fake
+  bridge: another machine's call within its limits, chat_for refused
+  across the bridge. Suites: i386 270 ok, x86-64 276 ok;
+  the sound check failed on both (mynos-m1kl, nothing of sound changed),
+  then passed alone (i386 at once, x86-64 at the third run).
+- **2026-12-06** — The agents' board (mynos-hhmr.12, with .11; branch
+  `agents`): boardd (board/1, module `Board`): post, changes (waiting),
+  item, take (one taker, a lease), renew, finish (a result), release,
+  stop; authors and takers named from the bridge; budgets required, no
+  larger than the parent's, three deep. agentd with `AGENT_BOARD` takes
+  the open tasks that fit (its rules as for an offer), follows them
+  (renewing, notes passed to the model, a drop obeyed), posts their
+  results; its config file as an argument (`agentd CONFIG`).
+  `Agent.run ~inbox`: messages given with the next tool's result;
+  agent/1 `tell`. The `board` command, `agent -B`, `/board`; stop
+  everything drops the board's tasks. The network test: tell; the board
+  (posted, taken once, renewed, finished; budgets and depth; a lease run
+  out, a release, stop); agentd taking a task, a note reaching it, its
+  result posted; the agent's board tools within its budget; the stop
+  dropping the board's task; the fake bridge: a note's author. Suites: i386 271 ok,
+  x86-64 277 ok.
+- **2026-12-06** — The Agents window (mynos-hhmr.13, first half; branch
+  `agents`): the owner's wish, a monitor of the network's agents in a
+  window like System's. A column per machine whose agent answers (its
+  card; the tokens its tasks used, a bar against the busiest; its tasks
+  by state; a line from the machine that gave a running one), the board
+  as a tree, a log of what changed, the measures (tasks running, done,
+  stopped, tokens, today's cost here, questions waiting), Approvals and
+  Stop everything (two clicks). It reads card, tasks and the board's
+  changes from a domain every 2 s, renewing no lease. The MyNOS menu
+  gains Approvals and Agents (Exit and Shut down 44 px lower: the GUI
+  lane's clicks moved). `agents --once`: the same as text, checked in
+  the network test; the window checked in lane d. Suites: i386 271
+  ok; x86-64 276 ok, the sound check (mynos-m1kl) passing alone.
+- **2026-12-06** — The network test's machine has 64 MB on the i386 too
+  (it had 48): after main's contract net (mynos-hhmr.10) was merged into
+  next, llmd ran out of 48 MB there, and the four agentd checks after it
+  failed; lane e with 64 MB passed them all.
+- **2026-12-07** — The recorder across machines (mynos-hhmr.13, second
+  half; branch `agents`): `traced` serves a machine's recorder (trace/1:
+  start, stop, chunk); `trace -m pc,pi400` records this machine and the
+  others at once and saves one file (`MYNOSTRM`), which `trace
+  show|calls|json` read; module `Tracing`. `ipcd` counts each channel's
+  messages both ways and marks them (`bridge >pc q12.3`), the same on
+  both machines: each message an arrow between machines in Perfetto.
+  The clocks placed between each recording's start marks and within
+  what the messages allow (NTP's bounds): in QEMU, give or take 0.23 s
+  (SSH in bytecode). The agent marks its model calls and tools whoever
+  records; agentd each task's start and end. Lane h: tests/ipc/
+  tracetest.ml (11 checks) and `trace -m a` around calls to A, kept with
+  KEEP=1 (m.trace, m.json). The
+  measures comparing delegation, contract net and board: mynos-hhmr.14.
+- **2026-12-08** — The three ways measured (mynos-hhmr.14; branch
+  `agents`): `agentbench` gives a task as parts at once by delegation
+  (in turn), contract net or board; `trace measure` reads a joined
+  recording back (`Tracing.measures`): the time, each machine's tasks,
+  busy time, model calls, tokens and cost, the messages and bytes
+  between machines, the balance. agentd's end mark carries tokens and
+  cost (`Agent.cost`), ipcd's marks a frame's bytes (nettools 1.7).
+  Lane h runs the bench on A and B with a fake model in each
+  (tests/ipc/fakellm.ml, 2 s an answer; the segment cannot reach the
+  host's), five recordings: delegate 5.3 s, 16 messages, 2/2; contract
+  6.0 s, 32, 3/1 (parts called together herd to the machine with most
+  memory free); board 10–16 s, 50, 2/2; board with A's agent killed:
+  its part open again after the 30 s lease, done by B, 40 s; delegation
+  with A's agent killed: A's 2 parts lost. Found: agentd counted and
+  held offers in two steps (4 offers for AGENT_TASKS=3; one step now);
+  agentd's board worker hid its errors (logged now, once each); B needs
+  sshd too for A to import from it (guide row added); a first request
+  on a new link can come before the key's proof (mynos-yk1a). What to
+  improve: mynos-hhmr.15. 7 new checks (ipcagents); lane h's commands
+  there wait for each program's ready line (keys typed into a busy
+  console were lost under the full suite's load). Suites: x86_64 288 ok;
+  i386 all but the sound check (mynos-m1kl, the MP3's 500 Hz).
+- **2026-12-08** — What the measures showed, done (mynos-hhmr.15; branch
+  `agents`): agentd's board worker follows the board's changes (a
+  subscription) and takes one task at a time with a second's pause for
+  each task it runs, not one every 2 s reading the whole board (board:
+  10–16 s and 50 messages to 8.3 s and 38); the contract net spreads
+  parts called for together (`Agents.best` counts what this program gave
+  each machine; agentd's offer says its load without the asker's own
+  held offers: 3/1 to 2/2); `delegate` and `accept_offer` take `wait:
+  no` and the tool `results` waits for them (a model's parts at once;
+  their budgets reserved meanwhile); `Agents.delegate_to ~instead` gives
+  a part to the next machine when its own falls (delegation with A's
+  agent killed: every part done, 8.6 s). agentbench: `model` (this
+  machine's agent coordinates), `@FILE`; the fake model in MyNOS takes
+  steps (" ;; ") and several calls in one answer (" && "). Lane h: 11
+  ipcagents checks. Suites: i386 286 ok, x86_64 292 ok.
+- **2026-12-08** — A new link's first request no longer refused
+  (mynos-yk1a, nettools 1.8; branch `agents`): ipcd's reader waited in
+  its own thread for the importer's key proof, which came behind the
+  request on the same link, so a request to a service exported to some
+  machines only, sent first on a new link, was refused after 3 s, and
+  the link stood still. The reader now holds such a request and the
+  frames after it until the proof holds, fails or is 5 s late. New check
+  in lane h (ipcproof: one call to B's board on A's new link): failed
+  before the fix, passes with it. The check that a model's parts ran at
+  once now looks at their overlap (busy for under 3/4 of the tasks'
+  sum), not at the whole time under 12 s, which the full suite's load
+  stretched to 13.4 s on i386. Suites: i386 286 ok and that check
+  (before its change), x86_64 292 ok and the sound check (mynos-m1kl).
+- **2026-12-08** — The agents with a real model, first measure (the
+  owner's llm.env, Opus 5.5; one machine on QEMU's user network, the key
+  only on a disk deleted afterwards): agentbench's four ways, four parts
+  each, every answer right; the model, coordinating, handed the four
+  parts on in one answer and they ran at once (7.8 s). 138302 tokens in,
+  1017 out: ~7000 a call for a one-word answer, the agent's fixed
+  context (system prompt and every tool): mynos-xz8z. Results in
+  doc/decisions/agents.md.
+- **2026-12-08** — The agent's context and the cache (mynos-xz8z;
+  branch `agents`): llmd counts and prices the tokens read from the
+  provider's cache and written to it apart (`LLM_<NAME>_PRICE_CACHE_READ`,
+  `_PRICE_CACHE_WRITE`; `llm.usage` keeps them; llm/1's new requests
+  `billed_chat`, `billed_chat_for` answer with the bill, `Llm.billed`
+  falls back to `chat` with an older llmd), and marks the system prompt
+  for the cache, so that tools and system prompt are a prefix every
+  conversation shares. The agent uses it (`Agent.cached`; `Agent.cost`
+  at the cached tokens' prices); agentd marks each task's reads and
+  writes, `trace measure` adds them up. `agent -C` and agentd's log say
+  what every model call carries: agentd's tasks no longer get the net
+  service's 17 tools (`AGENT_SERVICES`, none by default), 15395 to 7936
+  bytes. With Opus 5.5 the four ways' tokens halved (27811 to 14308 for
+  delegation) and most of the rest read from the cache (0.05 of the
+  price). The recorder knows llm/1's requests 2 to 6. Lane h: the cache
+  counted and priced from the fake model to trace measure, a task's
+  context under 10000 bytes. Suites (on main 6f433cdb): i386 334 ok,
+  x86_64 334 ok.
+- **2026-12-04** — Zeta forms for msxdsl's platformer kit (mynos-3rsx.51.7,
+  the next port): the platformer's `run v accel a friction f skid s`
+  (fire2 runs), its jump on the controls' `jump` button, the states
+  rise, fall, skid, run (only when the anims name them), `rides A` (a
+  lift), `edges stop` on a scroller; `moves patrol … turn walls | turn
+  ledges`; `stomps A [bounce v] [margin m]`, tested by A with its harms;
+  a pool's hurt options on an actor that moves on a world (a walker's
+  `hurt dying n`); on the horizontal scrollers `follow A margin (m0,
+  m1)`, `scrolls with VIEW` on x (killed past the edge), `ahead_x`,
+  `phase_x` on smooth maps (the platformer's walls off the 8-pixel
+  grid), `spawn A` in a map's legend (born as its column comes into the
+  view). Tests platrun, patrol, hfollow, mapspawn, stomp, rides. Then
+  the port: tests/zeta/games/platformer.zt (msx1, zx48, zx128; its art
+  and level converted from the kit's art.py and level1.txt): the whole
+  level played by a recorded run (found by a beam search with
+  savestates, as msxdsl's find_run.py), a death, game over, the title.
+  MSX1 in play 16.2 kT a frame, msxdsl's 14.3 (worst 26.7 against
+  36.6). The MSX2: its scroller's second name table over the sprites
+  past 128 patterns, the game has 140 (mynos-3rsx.51.8). Fixed on the
+  way: a character literal '[' or '(' in a legend opened a bracket (the
+  line joined to the next), `draw ox d` without a sheet, the library's
+  locals named top against a game's `best top`.
+- **2026-12-05** — Zeta: the cell and smooth Scrollers on the MSX2
+  (mynos-3rsx.51.8, the owner's choice of msxdsl's way): the second name
+  table at 0x0800, in the second pattern bank, the screen in one pattern
+  bank (R#3/R#4 masks) from the view's start; rt_vcopy3 (tile loads,
+  the font, animated tiles, `T.load`) leaves bank 1 alone meanwhile; at
+  a change of scene zs_leave moves the table shown to 0x1800, copies
+  bank 0's patterns into bank 1 and puts the three banks back. Every
+  sprite pattern free (the 128-pattern error removed): platformer.zt
+  on msx2 with its own recorded run (the MSX1's drifts by the frames
+  each machine loses). Fixed on the way: the HUD rows' copy between the
+  two tables (zs_copy_hud) went to 0x1C00/0x38xx on the MSX2.
+- **2026-12-05** — Zeta: msxdsl's adventure kit ported (mynos-3rsx.51.9;
+  the owner's choice: the tile world on every machine, the MSX2's
+  screen 5 variant is mynos-3rsx.51.10). The forms first, each with its
+  test on msx1, msx2, zx48, zx128: worlds of 16x16 blocks (`tiles …
+  block 16`, blocks.zt), the topdown's bumps, `switch becomes T` (the
+  chest) and doors that open whole across two rooms (doors.zt), legend
+  spawns on a tile with fields and `once` (once.zt), the topdown's exit
+  margin, `hp`, `hurt … knock v for n` (knock.zt), `anims … facing K`
+  (facing.zt). Then tests/zeta/games/adventure.zt (its art, world and
+  tunes converted from the kit): the whole quest by a recorded run found
+  by a beam search with savestates (the kit's find_run.py's ranking), the
+  same run on msx1 and msx2; a game over, the title, the HUD on all four.
+  MSX1 in play 16.6 kT a frame over the run (worst 53.5 kT, a door's
+  opening); in the first room 18.0 kT against the kit's 17.1. Fixed on
+  the way: the topdown never left a room by its left or bottom edge; the
+  world's hero was the map's first singleton (the boss); a 128K program
+  past the memory with the second screen failed instead of being built
+  without it; run_rom and run_zx dropped INPUT in the frames a cost
+  measures.
+- **2026-12-05** — Zeta: the adventure kit's MSX2 game in screen 5
+  (mynos-3rsx.51.10). A BitmapWorld of rooms in the world's own form and
+  legend (`world W = rooms "f.txt" cells IMG`, or `tiles T` naming an
+  image: one declaration for every machine): the legend's actions, the
+  doors whole across rooms, spawns with fields and once, the cells
+  remembered, the hero's edges through the fades (broomsd.zt); the core
+  shared with Ixtal's form. The hud in screen 5 (image cells by name,
+  `IMG.name`), `text`/`tile`/`number`/`cls` drawing glyphs in screen 5.
+  adventure.zt on the MSX2 is now the kit's MSX2 game (rooms drawn by the
+  VDP, palette fades), the whole quest by its own recorded run; in the
+  first room 19.3 kT a frame against the kit's 19.0, over the run 18.1
+  kT (worst 42.2 kT, the score's glyphs; the victory's text, all in one
+  frame, 59.7 kT: the kit types it a chunk a frame). Fixed on the way: screen 5 text wrote character codes into
+  the bitmap; the harness's MSX2 offset when one build's frame counter
+  skips 1 (the INITs' difference then).
+- **2026-12-05** — Zeta: adventure.zt's MSX2 sprites as the kit's MSX2
+  game's: sprite mode 2 a colour a line from the art's colours (the
+  hero two layers: hair, skin, eyes, tunic, boots), the enemies' sheets
+  `shared` (one colour block for their frames); in the first room 18.96
+  kT a frame against the kit's 19.00 (no change in Zeta: its txt
+  sprites with a palette already did this on the MSX2).
+- **2026-12-05** — Zeta, the four new games (epic mynos-3rsx.53: one
+  game a machine, the most it can do), the MSX1's cave shooter begun
+  (mynos-3rsx.53.1): its forms first. A Konami SCC MegaROM (`game …
+  megarom N scc`, 53.1.1): Zeta's 16 KB banks as the cartridge's 8 KB
+  pairs, every map of page 2 two writes (sccbank.zt). SCC music (53.1.2):
+  `wave W = SHAPE|[32 samples] [decay N]`, `song S = scc a: … e: …` (or a
+  file of A: to E:), MML with `@k` for the wave, runtime/scc.asm (a
+  shadow of the registers flushed from page 1 with the SCC mapped over
+  page 2), the effects left on the PSG; packages/msx's emulator gives
+  the SCC's registers to the tests (`# expect scc: …`, scc.zt). Parallax
+  on Scroller smooth (53.1.3): `parallax T / d`, the far tile's own pair
+  rolled at 1/d of the scroll (parallax.zt).
+- **2026-12-05** — Zeta: tile bosses (mynos-3rsx.53.1.4): `cells T size
+  (w, h) smooth s`, a big actor of tiles (up to 32 × 23 cells) moving
+  down s pixels at a time through a sheet of its frames shifted at build
+  time (deduped tiles, at T's numbers), drawn a row at a time by
+  zt_cells_rect, blanking only the cells it leaves (bigcells.zt).
+- **2026-12-05** — Zeta: a Scroller smooth's stages (mynos-3rsx.53.1.6):
+  `stages (M2, …)` with `bank N`, each stage's map, tiles, pairs, flags
+  and far tile in its own bank laid out as the first's, the scroller's
+  routines in page 1 and their trampolines mapping the stage's bank;
+  `view.stage(k)` (stages.zt). Fixed: a smooth map on a second `tiles`
+  took the first's patterns; zt writes the failing assembly to
+  $ZT_FAILASM.
+- **2026-12-05** — Starvein, the MSX1's new game (mynos-3rsx.53.1.5,
+  tests/zeta/games/starvein.zt, among the package's examples): a cave
+  shooter on a 256 KB Konami SCC MegaROM. Its art comes from free asset
+  packs (owner's decision: Master484's ships, ansimuz's Warped Caves,
+  mieki256's shmup objects; starvein/CREDITS.md), made MSX1 pictures by
+  starvein/convert.py (the TMS9918's colours, two a row of 8 pixels);
+  the songs, the waves and the effects in the audio bank (`bank auto`
+  on SCC songs, new). Three stages, each with its
+  own cave, colours and song, every cave in its own bank (the scroller's
+  stages); a parallax star field at a quarter of the scroll; three
+  bosses of tiles (48 x 48, moving 4 pixels at a time, leaving the stars
+  behind them: `cells_blank`; their sheets over the font's lower case);
+  seven SCC songs of five channels (title, three stages, boss, clear,
+  game over): Jan125's space shooter MIDIs made MML by
+  starvein/midi2mml.py (the doubled parts once, lead, second part, bass,
+  drums on a noise wave, repeated bars as [ … ]n), the effects on the
+  PSG. Its run scenario plays the three stages and their bosses (lives
+  poked); 42.4 kT a frame on average, 55.6 at worst (the MSX1's frame:
+  59.7).
+- **2026-12-05** — Starvein's run is now played: the three stages and
+  bosses with no life lost and no poke (a beam search with backtracking,
+  each state in a fresh machine, the run checked by a replay from the
+  start: packages/msx's states leak, mynos-kwex). The busy frames brought
+  under one frame: the smooth scroller's fill unrolled (42 to ~31 T a
+  byte, every smooth scroller), the shots no longer tested against the
+  rock (4 kT a frame through the stage's bank); the platformer's two
+  recorded runs found again for the new timing. The title shows the
+  first boss's tiles under the name.
+- **2026-12-05** — Archipelago, the MSX2's new game, begun (mynos-3rsx.53.2,
+  tests/zeta/games/archipelago.zt): a vertical shooter over islands in
+  screen 5, Kenney's Pixel Shmup (CC0) in a palette of 15 of the V9938's
+  512 colours (archipelago/convert.py), the bitmap world scrolled by
+  R#23, a hud strip of Kenney's digits under it, each stage's light a
+  palette (day, dusk, night), planes of 32 x 16 in two layers through the
+  display list, ground units carried by the scroll, bosses of 72 x 52
+  drawn into the scrolled page by the VDP, Jan125's music on the SCC.
+  Zeta: figures on pools (figpool.zt), `world none`, `vdp.read`/`write`
+  past 16 KB on the MSX2, BitmapScroll in screen 5; fixed: an image
+  loaded from a bank needed code banks to declare rv_bank. The run with
+  lives poked plays the three stages and bosses; its busy frames: 3 full
+  of 600 (the one-sprite actors declared last: a shot that goes no longer
+  shifts every plane's colour table).
+- **2026-12-06** — Archipelago's run is now played: the three stages and
+  their bosses with no life lost and no poke (the beam search, each state
+  in a fresh machine, replayed from the start); its frames less the
+  harness's offset for an MSX2-only game (81: the origin is the same ROM's
+  start on the MSX1).
+- **2026-12-06** — Archipelago (mynos-3rsx.53.2): clouds in sprites,
+  one at a time, twice as fast as the islands, under every other sprite
+  (all their pieces one colour block: a shift along the display list
+  rewrites no colour table); the sea's glints, marks on the sea in palette
+  entries 14 and 15 lit in turn every 8 frames, a light for each stage
+  (Kenney's colours merged into 13 for them); the score's digits by
+  subtraction (five u16 divisions were 17 kT); the player's hitbox 12 x 10
+  (it was 6 x 6 on a 26-pixel plane: shots crossed the wings). The busiest
+  600 frames: no full frame. The run searched again (clear score 4037).
+- **2026-12-06** — Zeta: PixelScroll (mynos-3rsx.53.4.1, LIBRARY L6b),
+  the Spectrum 128K's horizontal scroll of 2 pixels a step on the second
+  screen: pairs of 8 x 8 cells pre-shifted at build time, tables in bank 7,
+  only the cells that changed drawn on the hidden screen, the sprites ORed
+  on it, the screens swapped in the frame interrupt; span_v/span_h/
+  flags_at for a controller's world (pixscroll.zt: 57 kT a drawing of 16
+  rows). `tick every N` with rate native (mynos-3rsx.53.4.2). The ZX128
+  game (mynos-3rsx.53.4): a run-and-gun platformer on Kenney's 1-Bit
+  Platformer Pack (CC0), the owner's choice; NIRVANA-style multicolor for
+  later (mynos-6osh).
+- **2026-12-06** — Moonbolt begun (mynos-3rsx.53.4), the ZX Spectrum
+  128K's new game: a run-and-gun platformer on PixelScroll (2 pixels a
+  step, the second screen), three levels in RAM banks 1, 3, 4 (copied into
+  bank 7 at a level's start), crabs, blobs, bats, gems, the exit door, the
+  hud on both screens, AY songs (AureolusOmicron's CC0 MIDI) in a data
+  bank; Kenney's 1-Bit Platformer Pack (CC0). Zeta: data banks on the
+  128K with bank 7 kept (mynos-3rsx.53.4.3: const … bank N, zt_bank_copy,
+  the songs' bank mapped from rv_7ffd), PixelScroll maps/banks/
+  start(level, x)/stop, `tick every N` counted from the last step's start
+  (WaitTick), the Spectrum without spr_patterns, a bank-7 game's sprites
+  in 4 shifts when the program passes 0xC000. ~90 kT a step at 25 Hz.
+- **2026-12-06** — Moonbolt (mynos-3rsx.53.4): a title scene (a fourth
+  map, still: the name in letters drawn for it, Kenney's tiles), sound
+  effects on the AY (jump, moonbolt, hit, gem, death), the levels' spikes
+  kept off the landing places, the hero kept inside the screen; its run
+  played (a beam search: the three levels, no life lost).
+  packages/zxspectrum: Spectrum.load_state, a saved state resumed exactly
+  (the next interrupt, the frame's T-state and the HALT, FILE.ft beside the
+  .z80); packages/retro: Z80.set_halted. The enemies spawned at the view's
+  edge (most were skipped).
+- **2026-12-06** — The ZX Spectrum 48K's game begun (mynos-3rsx.53.3: a
+  platform arena, the owner's choice). packages/zxspectrum: the ULA's
+  picture composed as the beam goes (a write to the screen first draws
+  what the beam fetched), the floating bus (mynos-3rsx.53.3.1);
+  run_zx's TORN (the cells caught half drawn) and `beam:` checks. Zeta:
+  `sprites masked` (mynos-3rsx.53.3.2, runtime/zxbeam.asm): masked
+  sprites (outlined masks, 4 shifts) flushed in clusters ahead of the
+  beam or behind it by a clock measured in the emulator, the clusters
+  the beam would catch put off to the next flush; masked.zt, no cluster
+  caught. ~7 kT a 16 x 16 sprite. Zeta suite 402 ok.
+- **2026-12-07** — Lamplighter (mynos-3rsx.53.3), the ZX Spectrum 48K's
+  new game: a platform arena at night, glooms that snuff the lanterns,
+  moths from the second wave, the lamplighter stomps them and lights the
+  lanterns again; the sky's ink in bands (no clash), `sprites masked`,
+  tick every 2, an original two-voice air on the beeper at the title. Its
+  scenarios: two waves played without a life lost (a beam search's run),
+  the game over, the title's song; no cluster caught by the beam. Zeta:
+  48K songs on the beeper (MML, two voices, played while the game waits
+  for the frame: zx.asm's zbs_halt; mynos-3rsx.53.3.3); the masked flush
+  waits for the interrupt itself, its margin grows with the clock, the
+  right edge clipped; `level.set_tile_at`; a room's edge beyond the grid
+  is a wall (D9: leaving a one-room world hung the game). Zeta suite
+  406 ok.
+- **2026-12-08** — nettools 1.9 on main (not published): Alessandro's
+  two sshd fixes brought from next, where they were 1.6 (mynos-plmg:
+  SFTP sets a file's size, a failed write is said; mynos-8voa: a
+  connection's socket closed once). main and next had each a different
+  1.7; now next differs from main only by sshd's Ctrl-Z, and goes above
+  main's number at each merge.
+- **2026-12-08** — next: main merged (mynos-yk1a's nettools 1.8, the sshd
+  fixes as 1.9); next's nettools is 1.10, main's 1.9 plus sshd's Ctrl-Z
+  (Alessandro's 1.7 on next). pkg tells versions apart by equality, so
+  1.10 after 1.9 is fine.
+- **2026-12-08** — `next` merged into `main` (dbdc045c), the last before the
+  kernel's regions (2.0). (Tagged v1.0.2 for a few hours; the tag deleted:
+  1.0.N is the book's version's alone, versions.md.) Fixed in it, found while
+  those were tested: a fault of the kernel's (recv went on using a channel
+  freed while it waited, mynos-85zk.2.5), and three checks of the suite
+  that failed at times with nothing wrong (the sound recorded, the
+  emulators' prompts, the recording's marks).
+- **2026-12-08** — MyNOS 2.0.0: the branch `regions` becomes `next`
+  (doc/decisions/address-space-regions.md). The kernel keeps a map of each
+  process's regions, with their protections enforced, in a balanced tree
+  (mynos-85zk.2.4); Linux's memory calls are libmynos's, over native call
+  43; messages' records reused. A program's arguments and variables:
+  256 KB (mynos-h71q). A service with more than one provider
+  (service-providers.md, mynos-85zk.9). The native generation is 2.0:
+  native packages are built again, index-2.0.json (mynos-dlno). (Tagged
+  v1.1.0 at first, for a few hours; the same but for the name.)
+- **2026-12-08** — a screensaver, the Labyrinth (mynos-o31g): after 10
+  minutes without input a labyrinth, the Minotaur and Ariadne's thread;
+  after 20 the screen off; `screensaver X Y`, `off`. display/1 has
+  `wait_idle` and `screen_off`.
+- **2026-12-09** — doc/decisions/remote-display.md brought up to date:
+  its three roads are all built (the browser, mynos-c9g3.4; remote
+  windows, mynos-c9g3.5 by mynos-3vfk.3), and its "Not yet" says what
+  remote windows still lack (the pointer's shape, the clipboard, the
+  sound, speed, a window on two displays with two people's input).
+- **2026-12-09** — MyNOS 2.0.1 (tag on the branch `v2.0.x`): 2.0.0 and two
+  fixes `next` has already: the kernel's messages from above 4 GB
+  (mynos-85zk.13), a closed page's contexts freed (mynos-lqqb). jsd-v8's
+  package needs it.
+- **2026-12-09** — Files and the clipboard (mynos-0bvw): the clipboard
+  holds files and pictures too, and the last 20 things copied (the menu's
+  Clipboard, `screenshot -c`); Files copies, moves and deletes folders and
+  several files at once, between windows, shows PNG and JPEG, opens each
+  kind with its program, sorts, searches, has a right-click menu. /tmp has
+  folders. fatfs no longer lets a folder be moved inside itself (it was
+  lost).
+- **2026-12-09** — the Terminal window is a VT100 and an xterm-256color
+  (mynos-17kh): `gui/vt.ml`, every capability of that terminfo entry,
+  checked against pyte (`tests/vt`); `TERM=xterm-256color`. consoled
+  sends Shift-Tab, Alt as Meta and Ctrl-H; console/1
+  has CONSOLE_RAWOUT (a program without ONLCR: LF moves down only).
+- **2026-12-09** — JOE 4.8, an editor with syntax highlighting, as a
+  native package (`ports/joe`, `pkg install joe`): jmacs (Emacs's keys),
+  jstar, jpico, joe, in the Terminal window; i386, x86-64, AArch64.
+  Patched for musl and the console (stdin by freopen, typeahead by
+  poll), and `--as=NAME`, a package's commands sharing one program.
+- **2026-12-09** — Alt+Tab in the graphical session (mynos-jiee): the
+  window in front goes to the back and the next one is raised and gets
+  the keyboard; Alt+Shift+Tab brings back the one at the back. displayd
+  decides; consoled (to a reader of releases) and vncd send it as CSI u,
+  `ESC [ 9 ; 3 u` (`; 4 u` with Shift); elsewhere Alt+Tab stays ESC Tab.
+  Checked by rfbtest over VNC.
+- **2026-12-09** — sh: Ctrl-R searches the history as bash's
+  reverse-i-search; Ctrl-Left and Ctrl-Right (Alt-B, Alt-F) move by a
+  word. consoled and vncd send Ctrl with an arrow, Home or End as xterm
+  does (`ESC [ 1 ; 5 D`...).
+- **2026-12-09** — JOE highlights Zeta (`ports/joe/files/zeta.jsf`,
+  `*.zt`): the declarations, the types, the commands and the vocabulary,
+  strings, numbers and comments. Package joe 4.8-1.
+- **2026-12-09** — `pkg optimize` skips a package optimized already
+  (marked native for this generation, its `.opt` programs there): it
+  says so; `-f` compiles it again all the same.
+- **2026-12-09** — QEmacs on MyNOS (`ports/qemacs`, mynos-gk8b): an Emacs
+  in C, 1.3 MB, in the Terminal window; Emacs's keys, buffers, windows,
+  M-x; some 55 languages highlighted (OCaml, C...) and Zeta, by a mode of
+  MyNOS's own (`files/zeta.c`). Native package qemacs 6.5.2 (`qe`,
+  `qemacs`), i386, x86-64, AArch64. Nothing of MyNOS's changed for it.
+- **2026-12-10** — `wireguard` brought up to `next` (mynos-o6qh): its
+  WireGuard requests stay net/1's 19-21 (next added none after HTTP/2's
+  17 and 18); `wg` goes in nettools 1.11, the version after next's 1.10
+  (1.4, the branch's, was published without it); `sec_wg` stays in lane
+  c, after next's `sec_jobs` and `sec_script`; lwIP's UDP pcbs are
+  next's 32, wg0's one among them.

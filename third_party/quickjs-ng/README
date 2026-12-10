@@ -1,7 +1,7 @@
 QuickJS-ng v0.18.0 (https://github.com/quickjs-ng/quickjs, the release
 of 2026-11-01): the library's sources (quickjs.c, libregexp.c,
 libunicode.c, dtoa.c and their headers; not quickjs-libc, the REPL or
-the tests), with five changes, marked "MyNOS". In quickjs.c/quickjs.h:
+the tests), with six changes, marked "MyNOS". In quickjs.c/quickjs.h:
 JS_GetCallerRealm (the realm of a calling JavaScript frame: the HTML
 Standard's incumbent settings object, for postMessage), and
 performance.timeOrigin as the Unix epoch's time (HR-Time's; the release
@@ -10,7 +10,9 @@ stack's setter taking any value (V8's and SpiderMonkey's; less.js sets an
 object, the release threw a TypeError), and RegExp's legacy static
 properties (RegExp.$1-$9, lastMatch, lastParen, leftContext,
 rightContext, input: the "RegExp legacy features" proposal, as every
-browser has them; rough.js, Excalidraw's, reads RegExp.$1). In
+browser has them; rough.js, Excalidraw's, reads RegExp.$1), and the
+hash of Map's and Set's keys mixed (integers and objects fell in a few
+buckets: 5000 integer keys 35 times faster to look up). In
 libregexp.c: a pattern that
 starts with ^ (not multiline) compiled without the search's prologue,
 which tried every position of the subject in vain on each failing exec

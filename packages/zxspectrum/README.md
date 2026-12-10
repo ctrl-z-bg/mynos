@@ -45,6 +45,11 @@ its key; Backspace: DELETE; the arrows: CAPS SHIFT and 5 to 8. Several
 keys at once, held as long as they are held. Page Up pauses, Page Down
 turns the sound on and off (off at the start), Escape quits.
 
+**A game controller** (a USB joystick or pad: MyNOS's `gamepad` service,
+hidpadd): a Kempston joystick, and the keys of a cursor joystick (5 6 7
+8, 0 to fire), which Zeta's games read too; its D-pad or its first stick,
+buttons 1 and 3 fire, 2 and 4 the second button (M).
+
 **Sound.** The beeper, through the sound service when there is a sound
 card (Page Down turns it on); below 45 frames a second for a few seconds
 it turns itself off, and Page Down tries again.
@@ -56,5 +61,10 @@ snapshots loaded, the state saved. The Services window, scripts and the
 agent can use it. `zxspectrum --headless [FILE]`: the machine and its
 service without a window.
 
-Not emulated: the 128K, memory contention, the floating bus, turbo
+The picture is composed as the beam goes (2026-12-06): a write to the
+screen first draws the cells the beam already fetched, so a picture
+changed while the beam passes it tears as on the real machine; the ports
+nobody answers read the floating bus (the byte the ULA fetches then).
+
+Not emulated: memory contention, effects within 8 pixels, turbo
 loaders (a tape's blocks reach the machine only through the ROM's loader).

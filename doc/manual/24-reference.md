@@ -314,6 +314,8 @@ val io_max : int
 val ok : int  val not_found : int  val too_many : int  val denied : int
 val not_open : int  val invalid : int  val read_only : int  val no_space : int
 val is_dir : int  val not_empty : int  val exists : int  val not_dir : int
+val broken_pipe : int
+val o_pipe : int  val o_mkpipe : int  val pipe_fd : int  val pipe_max : int
 val error_name : int -> string
 val error_of : string -> int
 val fail : int -> 'a
@@ -477,6 +479,27 @@ acts (ACPI, or the keyboard controller's reset line). Any process may
 ask.
 
 **SEE ALSO** — appendix E.17.
+
+**NAME** — `Supervisor`: supervisor/1, the services `init` supervises.
+
+**SYNOPSIS**
+
+```ocaml
+type info = { name : string; command : string; package : string;
+              pid : int; state : string }
+val list : unit -> info list
+val start : string -> info list
+val stop : string -> info list
+val restart : string -> info list
+```
+
+**DESCRIPTION** — `init` serves it as `supervisor`. A service is named by
+its program's file (`"jsd"`), its path or its command line. `start`
+returns when the service is ready; a refusal, or a service that fails at
+once, is `Ipc.Remote_error` with the reason. The system's services can be
+restarted, not stopped; the drivers, neither.
+
+**SEE ALSO** — service(1) (chapter 13); appendix E.17.
 
 ---
 
@@ -707,6 +730,7 @@ val create : ?profile:string -> ?services:string list -> ?max_turns:int ->
 val run : t -> emit:(event -> unit) -> confirm:(string -> answer) -> string -> int
 val ocamlc_libraries : string -> string list
 val tokens : t -> int * int
+val cost : t -> float
 val trace_file : t -> string
 val set_yes_to_all : t -> bool -> unit
 val forget : t -> unit
@@ -720,7 +744,13 @@ program's tools (21.7; `string_schema` describes their input);
 `ocamlc_libraries` gives `ocamlc` the libraries a source names (8.8). `run a ~emit ~confirm task` carries a task out in the
 conversation so far, telling `emit` what happens and asking `confirm`
 before any command, write, program or unsafe request (`All`: yes to the
-rest). Each task is recorded, with marks.
+rest). Each task is recorded, with marks. `tokens` and `cost` tell what
+its model calls used since the session started (the cost from the
+profile's prices, the cached tokens at their own, 0. if they are not
+said); `cached` how many of its tokens in were read from the
+provider's cache and written to it; `context` what each model call
+carries before the conversation, in bytes (the system prompt, each
+tool).
 
 **RETURN VALUE** — `run`: 0 when the model answered, 1 when it stopped
 (an error, a refusal, a cut answer, too many calls).
@@ -770,6 +800,9 @@ type call = { client : int; server : int; start : float; finish : float;
 val calls : recording -> call list
 val print_calls : out_channel -> recording -> unit
 val to_json : recording -> string
+val json_events : ?machine:string -> ?pid_base:int -> recording -> (string -> unit) -> unit
+val json_document : ((string -> unit) -> unit) -> string
+val is_bridge_mark : string -> bool
 ```
 
 **DESCRIPTION** — `start` begins a recording of the whole system (8,192
@@ -783,6 +816,15 @@ file (`MYNOSTR1`). `calls` rebuilds requests and replies, nested;
 Perfetto) are the ready views; `describe` puts one message in words;
 `name r pid` is `"fatfs(8)"`. Times are milliseconds from the first
 event; a call's `finish` is `nan` when its reply is not recorded.
+`json_events` gives `to_json`'s events one by one, for a recording
+among others (its processes named after the machine, their pids moved);
+`is_bridge_mark` tells the IPC bridge's marks (`bridge >pc q12.3 412`).
+Module `Tracing` (`tracing.mli`) records several machines at once
+through their `traced` and joins the recordings (22.8); its `measures`
+and `print_measures` (`trace measure`) say what the agents' tasks in a
+recording cost the machines: each task's machine, time, tokens and cost
+(agentd's marks), each machine's share, model calls and messages and
+bytes to the others, and the balance of the work (12.13).
 
 **EXCEPTIONS** — `start`: `Busy` if another process records.
 `stop`, `read`: `Mynos.Error (_, -4)` (`deny`) for a recording not the
@@ -1146,7 +1188,8 @@ address, or `NULL`.
 ## 24.23 process(2)
 
 **NAME** — `mynos_spawn`, `mynos_spawnPriv`, `mynos_spawnImage`,
-`mynos_processInfo`, `mynos_processes`, `mynos_kill`, `mynos_stats`:
+`mynos_processInfo`, `mynos_processes`, `mynos_kill`, `mynos_signal`,
+`mynos_signalTree`, `mynos_stats`:
 processes.
 
 **SYNOPSIS**
@@ -1160,6 +1203,8 @@ typedef struct { int pid, ppid; unsigned int privileges; unsigned int threads;
                  char name[16]; } mynos_process_t;
 int mynos_processes(mynos_process_t * buf, int max);
 int mynos_kill(int pid);
+int mynos_signal(int pid, int sig);
+int mynos_signalTree(int pid, int sig);
 void mynos_stats(mynos_stats_t * st);
 ```
 
@@ -1169,15 +1214,19 @@ looked for at the RAM disk's root, then in the current directory; wait
 for it with `waitpid`. `spawnPriv` gives it privileges
 (`MYNOS_PRIV_IO`), at most the caller's; `spawnImage` starts an image in
 memory. `processInfo` returns a process's privileges, with
-`MYNOS_PROC_ALIVE` while it runs. `processes` fills `buf` with the live
+`MYNOS_PROC_ALIVE` while it runs, and `MYNOS_PROC_STOPPED` if it is
+stopped. `processes` fills `buf` with the live
 processes (`MYNOS_PROC_BYTECODE` in `privileges` for OCaml programs).
 `kill` ends a process as killed, not `init` and not one with privileges
-the caller lacks. `stats` fills counts of processes, threads and free
+the caller lacks. `signal` does, with the same rules, what a signal does
+to a program that does not handle it: `SIGINT`, `SIGTERM`, `SIGKILL` end
+it, `SIGSTOP` and `SIGTSTP` stop it, `SIGCONT` continues it;
+`signalTree` to a process and all it started. `stats` fills counts of processes, threads and free
 pages.
 
 **RETURN VALUE** — `spawn*`: a pid or a `MYNOS_ERR_*` (`DENY` for a
 privilege the caller lacks). `processInfo`: the bits, or `INVALID` for a
-pid that is gone. `processes`: how many. `kill`: 0 or an error.
+pid that is gone. `processes`: how many. `kill`, `signal`, `signalTree`: 0 or an error.
 
 **SEE ALSO** — Mynos(3); appendix A.4, A.9; appendix D for `fork`,
 `execve` and `waitpid`.

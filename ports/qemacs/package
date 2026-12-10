@@ -1,0 +1,14 @@
+# QEmacs's native package (tools/pkg-build-native.sh,
+# doc/decisions/binary-packages.md): ports/qemacs/build.sh ARCH first, for
+# each processor. One program, no data files (the terminal version).
+NAME=qemacs
+VERSION=6.5.2
+REVISION=1
+DESCRIPTION="QEmacs, Quick Emacs, in the Terminal window: Emacs's keys, buffers and windows, M-x, macros, search and replace, a directory browser; syntax highlighting for some 55 languages (OCaml, C, Python, sh, Makefiles...) and Zeta; type qe FILE"
+CATEGORY=productivity
+LICENSE=MIT
+ARCHS='i386 x86_64 aarch64'
+FILES='build/qemacs-$ARCH/stage/disk/pkg/qemacs/bin/qe:bin/qe'
+BINARIES='qe:bin/qe qemacs:bin/qe'
+DOC=ports/qemacs/README.md
+SOURCE="QEmacs 6.5.2, commit 9108e9dd9854c935a2f8c1cfec8b8487a5d62265: https://github.com/qemacs/qemacs/archive/9108e9dd9854c935a2f8c1cfec8b8487a5d62265.tar.gz (sha256 4c95c73b1adf66872537ba6a03e1c7c10ae013000fa0a822d8acd4c6d8d17935); Zeta's mode and the build: ports/qemacs in MyNOS (https://github.com/ctrl-z-bg/mynos)"

@@ -1548,6 +1548,8 @@ static int evict(struct sbuf * s, long long now, size_t more)
 
 /* ---- the objects ---- */
 
+static void mse_forget(struct media * m, const struct sbuf * s);
+
 static struct msrc * find_ms(int id)
 {
   int i;
@@ -1626,7 +1628,10 @@ int mse_call(int owner, int group, const char * op, const struct wa_args * a, st
   o->error = NULL;
   if (!strcmp(op, "forget")) {
     for (i = 0; i < MAX_MS; i++)
-      if (sources[i] && sources[i]->owner == owner && sources[i]->group == group && !sources[i]->playing) ms_free(sources[i]);
+      if (sources[i] && sources[i]->owner == owner && sources[i]->group == group) {
+        if (!sources[i]->playing) ms_free(sources[i]);
+        else sources[i]->owner = -1;            /* (freed when its session ends, as msFree's) */
+      }
     return 0;
   }
   if (!strcmp(op, "msNew")) {
@@ -1702,6 +1707,7 @@ int mse_call(int owner, int group, const char * op, const struct wa_args * a, st
     int k;
     if (a->nn < 1 || !(s = find_sb((int)n[0], &ms)) || ms->owner != owner) return out_err(o, "mse: no such SourceBuffer");
     if (!strcmp(op, "sbRemove")) {
+      if (ms->playing) mse_forget(ms->playing, s);
       for (i = 0; i < ms->nsb; i++)
         if (ms->sb[i] == s) { memmove(ms->sb + i, ms->sb + i + 1, (size_t)(ms->nsb - i - 1) * sizeof s); ms->nsb--; break; }
       sb_free(s);
@@ -1852,6 +1858,22 @@ struct mplay {
   int vneedkey;
   struct source src;                     /* (none fed: its `ended`, the MediaSource's) */
 };
+
+/* a SourceBuffer [s] removed while its MediaSource plays [m]: its tracks
+   gone with it, the sound's decoder too (opened on their configuration);
+   what was played from them ends, as MSE's removeSourceBuffer has it (they
+   were read freed: mediad killed at the next seek, on Bluesky) */
+static void mse_forget(struct media * m, const struct sbuf * s)
+{
+  struct mplay * p = m->st;
+  if (!p) return;
+  if (p->at >= s->tb && p->at < s->tb + s->ntb) {
+    if (p->c_open && p->c.close) p->c.close(&p->c);
+    p->c_open = 0;
+    p->at = NULL;
+  }
+  if (p->vt >= s->tb && p->vt < s->tb + s->ntb) p->vt = NULL;
+}
 
 /* the first frame of b (decode order) at or after decode time t */
 static int at_or_after(const struct tbuf * b, long long t)

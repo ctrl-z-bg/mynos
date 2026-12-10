@@ -2050,6 +2050,135 @@ rt_beep_update:
     out (0xFE),a
     ret
 
+; ---- the 48K's songs on the beeper (Mml.beeper_song, mynos-3rsx.53.3.3):
+; two voices, each a 16-bit phase accumulator whose bit 12 is its square
+; wave, put out in turn (the speaker averages them: pulse interleaving),
+; 125 T-states a turn (28,000 a second). A song plays while the loop
+; waits for the frame interrupt (zbs_halt instead of halt): the frame's
+; work is silent, the interrupt a click; the border black meanwhile.
+
+;@@ zbs_vars
+;@ram zbs_song 2
+;@ram zbs_ptr 2
+;@ram zbs_left 2
+;@ram zbs_fa 2
+;@ram zbs_fb 2
+;@ram zbs_pa 2
+;@ram zbs_pb 2
+zbs_vars:
+
+;@@ zbs_play
+;@deps zbs_vars
+; HL = a beeper song: played from its start by zbs_halt
+zbs_play:
+    ld (zbs_song),hl
+    inc hl
+    ld (zbs_ptr),hl
+    ld hl,0
+    ld (zbs_left),hl
+    ld (zbs_fa),hl
+    ld (zbs_fb),hl
+    ret
+
+;@@ zbs_stop
+;@deps zbs_vars
+zbs_stop:
+    ld hl,0
+    ld (zbs_song),hl
+    ret
+
+;@@ zbs_halt
+;@deps zbs_vars
+; the loop's wait for the frame interrupt: a halt, or while a song plays,
+; the song played until the interrupt has come (sys_frame changed); its
+; place and phases kept for the next wait
+zbs_halt:
+    ld hl,(zbs_song)
+    ld a,h
+    or l
+    jr nz,.go
+    halt
+    ret
+.go:
+    ld a,(sys_frame)
+    ld (.cp + 1),a
+    ld hl,(zbs_pb)
+    ld de,(zbs_fb)
+    exx
+    ld hl,(zbs_pa)
+    ld de,(zbs_fa)
+    ld bc,(zbs_left)
+    ld a,b
+    or c
+    jr z,.next
+.t: add hl,de                   ; voice a
+    ld a,h
+    and 0x10
+    out (0xFE),a
+    exx
+    add hl,de                   ; voice b
+    ld a,h
+    and 0x10
+    out (0xFE),a
+    exx
+    dec bc
+    ld a,(sys_frame)
+.cp:cp 0                        ; patched: the frame at the start
+    jr nz,.done
+    ld a,b
+    or c
+    jp nz,.t
+.next:
+    ; the next segment: its turns, voice a's step, voice b's
+    push hl
+    ld hl,(zbs_ptr)
+.rd:ld c,(hl)
+    inc hl
+    ld b,(hl)
+    inc hl
+    ld a,b
+    or c
+    jr z,.end
+    ld e,(hl)
+    inc hl
+    ld d,(hl)
+    inc hl
+    ld a,(hl)
+    inc hl
+    exx
+    ld e,a
+    exx
+    ld a,(hl)
+    inc hl
+    exx
+    ld d,a
+    exx
+    ld (zbs_ptr),hl
+    pop hl
+    jp .t
+.end:
+    ld hl,(zbs_song)            ; its end: again from the start, or stopped
+    ld a,(hl)
+    inc hl
+    or a
+    jr nz,.rd
+    pop hl
+    ld hl,0
+    ld (zbs_song),hl
+    xor a
+    out (0xFE),a
+    halt
+    ret
+.done:
+    ld (zbs_left),bc
+    ld (zbs_pa),hl
+    ld (zbs_fa),de
+    exx
+    ld (zbs_pb),hl
+    ld (zbs_fb),de
+    exx
+    ret
+
 ; ---- the AY of a 128K: its ports are 16-bit (0xFFFD: the register,
 ; read; 0xBFFD: written). The MSX's players (music.asm, sfx.asm) call
 ; these where they had out (PSG_ADDR),a / out (PSG_WR),a / in a,(PSG_RD):
@@ -2299,6 +2428,10 @@ zs_step:
 ;@endif
     pop bc
     ld b,2
+;@if SCROLL2
+    ld a,b                  ; the swap's frame (~35 kT): the next step
+    ret                     ; begins at the next call
+;@endif
 .moving:
     ld a,c
     or a

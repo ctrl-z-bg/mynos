@@ -107,8 +107,12 @@ Click **MyNOS**, top left. The menu opens:
 | Applications | the installed packages that open a window; a click starts one (10.14) |
 | Text | the text editor (10.9) |
 | Ask MyNOS | MyNOS itself, answering in the first person (10.12, chapter 21.7) |
-| Exit | ends the session: back to the text console (10.16) |
-| Shut down | turns the machine off (10.16) |
+| Approvals | what agents ask before they change things, answered with a click (12.6) |
+| Agents | the agents of the network of machines at work, live (12.12) |
+| Clipboard | what was copied, to choose from (10.4) |
+| Exit | ends the session: back to the text console (10.17) |
+| Reboot | restarts the machine (10.17) |
+| Shut down | turns the machine off (10.17) |
 
 Click an item to start it; a click anywhere else closes the menu. Each
 item starts a new program, so choosing Clock twice gives two clocks.
@@ -130,6 +134,11 @@ right:
 - **Focus.** A click in a window brings it to the front and gives it the
   keyboard. Everything typed goes to that window, Ctrl-C included.
 - **Moving.** Drag a window by its title bar.
+- **Changing window.** Alt+Tab gives the keyboard to the window under
+  the one in front and raises it; the one in front goes to the back, so
+  pressing it again goes through every window in turn. Alt+Shift+Tab
+  brings back the window at the very back. It works the same from a VNC
+  client; not while a window has the whole screen.
 - **Closing.** Press the close box and release on it: the window closes.
   If you slip off it before releasing, nothing happens.
 - **Zoom.** The button left of the close box shows each of the window's
@@ -147,7 +156,12 @@ right:
   a service (`clipboard`), so what Text copies Studio pastes, and back.
   Ctrl-C, Ctrl-X, Ctrl-V in the text boxes and fields; in a Terminal a
   right click pastes. From `sh`, the package `utils`'s `clip` prints it
-  or copies (`ls | clip`).
+  or copies (`ls | clip`). It holds files and pictures too: Files copies
+  and pastes them (10.9), `screenshot -c` copies the screen.
+- **What was copied before.** The menu's **Clipboard** shows the last 20
+  things copied (8 MB at most); the first is what Paste gives, and a click
+  on another copies it again. They are in memory until the machine stops:
+  after you copied a password, **Forget all** empties it.
 - **Editing a field.** A one-line field (the agent's question, Find,
   a file's name) has a cursor: a click places it, Left and Right move
   it, Home and End (or Ctrl-A, Ctrl-E) go to its ends, Backspace and
@@ -204,10 +218,24 @@ The terminal is itself a small console service, registered as
 keys from it and write to it, not to the text console. Full-screen
 programs such as `edit` run in it too.
 
+- **What terminal it is.** A VT100, with what xterm added: `TERM` is
+  `xterm-256color`, and everything that terminfo entry promises works:
+  the scrolling region, insert mode, tab stops, line drawing, bold, dim,
+  italic, underline, blink, reverse, invisible and crossed-out text,
+  8, 16, 256 and 24-bit colours, the alternate screen, the cursor keys'
+  application mode, bracketed paste, the mouse for programs that ask
+  for it, answers to the cursor's position and the device's kind. The
+  function keys, Shift-Tab and Alt (as Meta: ESC before the key) send
+  what xterm sends. So programs written for Unix terminals (an editor
+  such as mg or GNU Emacs, or one written with curses) work as they
+  would in xterm. It is checked against another terminal emulator
+  (`tests/vt`).
+
 - **Scrolling back.** The last 1000 lines that went off the top are
   kept. The wheel, or a drag on the bar at the right, scrolls back; a key
   brings the view to the bottom again.
-- **Ctrl-C** ends the program `sh` is waiting for.
+- **Ctrl-C** ends the program `sh` is waiting for; **Ctrl-Z** stops it,
+  and `fg` goes on with it (chapter 6, 6.10).
 - **Leaving.** `exit` in the terminal ends `sh` and closes the window.
   Closing the window while `sh` runs is a hang-up: `sh`, and what it
   started, end with it. A program that has left `sh`'s family (a service
@@ -277,9 +305,9 @@ windows' consoles), each one about its protocol: `ata0`, `clipboard`,
 
 The menu's **Files** is a file manager:
 
-![Figure 10-6. Files on `/disk`: on the left, the process that serves it; a program chosen, and what Open will do](../screenshots/files.png)
+![Figure 10-6. Files on `/disk`: on the left, the process that serves it; two folders and a file chosen](../screenshots/files.png)
 
-*Figure 10-6. Files on `/disk`: on the left, the process that serves it; a program chosen, and what Open will do.*
+*Figure 10-6. Files on `/disk`: on the left, the process that serves it; two folders and a file chosen.*
 
 **Step 1.** Click a place on the left: `/` (the RAM disk), `/tmp` (in
 memory) or `/disk` (the FAT disk). Under the places, the window says
@@ -296,16 +324,40 @@ it:
 | a folder | enters it (Up, or Backspace, goes back up) |
 | a program, `.byte` | starts it |
 | a recording, `.trc` or `.trace` | shows it in the Recordings window |
-| a `.pgm` image | shows it in the window |
-| text | shows it in the window (Back returns to the list) |
-| anything else | says it is not text |
+| a picture: PNG, JPEG, GIF, BMP, SVG, PGM | shows it in the window; `<` and `>`, or the arrows, go to the folder's others; Copy puts it on the clipboard |
+| a web page | opens it in Ariadne |
+| music, a video | plays it in Orpheus |
+| a story (`.z5`), a Game Boy, Spectrum or MSX game | starts its package |
+| text, and anything else | shows it in the window if it is text (Edit opens it in Text) |
 
-**Step 3.** To change things: **New folder** and **Rename** ask for a
-name at the bottom (Enter or OK); **Delete** asks first ("It cannot be
-undone"); **Copy** or **Cut**, then go to another folder and **Paste**.
-Moving a file between `/tmp` and `/disk` is a copy then a removal, since
-two different services keep them. Folders cannot be copied yet. `/` is
-read-only: changes there fail with the service's message.
+If a package is needed and not installed, the window says which one.
+
+**Step 3.** To choose several: click the little boxes at the left, or
+click with **Ctrl** held; with **Shift** held, all those between two
+clicks. Ctrl-A chooses them all.
+
+**Step 4.** To change things, use the buttons, the **right button**'s
+menu or the keys:
+
+- **Copy** or **Cut** (Ctrl-C, Ctrl-X), then go to another folder, or to
+  another Files window, and **Paste** (Ctrl-V). Folders go with all that
+  is in them. If a name is already there, Files asks: keep both (the new
+  one is called `notes 2.txt`), replace, or cancel. A long copy shows how
+  far it is, and can be stopped: no half file stays, and what was not yet
+  moved is still where it was.
+- A text or a picture on the clipboard is pasted as a new file,
+  `pasted.txt` or `pasted.png`.
+- **New folder** and **Rename** ask for a name at the bottom.
+- **Delete** (the Delete key) asks first, and says how many things are in
+  the folders. "It cannot be undone."
+
+`/` is read-only: changes there fail with the service's message.
+
+**Step 5.** To find things: a click on **Name**, **Kind** or **Size**
+sorts by it, a second click the other way. Type in **Search** (Ctrl-F) to
+see only the names with those letters; Enter looks in the folders below
+too. Escape shows all again. There is no sorting by date: MyNOS's file
+services do not keep one.
 
 Names starting with `.` are shown, unlike in `ls`.
 
@@ -348,8 +400,10 @@ as a timeline or as a list. Chapter 11 explains it.
 
 The menu's **System** draws MyNOS as it is at this moment: the hardware
 at the bottom, the kernel, then the drivers, the services and the
-programs, one box per process (figure 10-7). A recording can be replayed
-on it, message by message. Chapter 11 explains it.
+programs, one box per process (figure 10-7). A row with more boxes than
+fit scrolls sideways: the wheel over it, an arrow at the end with more.
+A recording can be replayed on it, message by message, each step's
+processes brought into view. Chapter 11 explains it.
 
 ![Figure 10-7. The System window](../screenshots/system.png)
 
@@ -482,8 +536,9 @@ While a client is connected, the top bar says REMOTE. One client at a
 time: a new one takes the place of the one before. Only the pixels that changed travel (a window drawn again the same
 sends nothing), uncompressed; a client that draws the cursor itself
 (TigerVNC, Remmina do) moves the pointer at once, without waiting for
-MyNOS's screen. In QEMU, `VIRTIO=1 tools/run-demo.sh` is far faster:
-QEMU's NE2000 carries about 0.75 MB a second, virtio forty times that.
+MyNOS's screen. In QEMU, `tools/run-demo.sh` gives MyNOS virtio's
+network card, which carries forty times what QEMU's NE2000 does (about
+0.75 MB a second; `VIRTIO=0` gives the NE2000).
 VNC's own password is not used (SSH's login stands for it), so a client
 that insists on one (macOS's Screen Sharing) does not connect yet.
 `screenshot` (chapter 13) saves the screen as a picture instead.
@@ -491,11 +546,11 @@ that insists on one (macOS's Screen Sharing) does not connect yet.
 **Trying it in QEMU, step by step.** On the host, with MyNOS built
 (`tools/build-all.sh`) and TigerVNC (`vncviewer`) or Remmina installed:
 
-1. Start MyNOS with virtio's network card (the NE2000 is slow for
-   pictures) and this terminal as a console:
+1. Start MyNOS with this terminal as a console (and virtio's network
+   card, the default: the NE2000 is slow for pictures):
 
    ```
-   $ VIRTIO=1 SERIAL=1 tools/run-demo.sh
+   $ SERIAL=1 tools/run-demo.sh
    ```
 
 2. *The quick way, for QEMU only: no SSH.* In MyNOS, let QEMU's host in
@@ -570,7 +625,7 @@ LAN, with the Pi's address: `ssh -L 5900:127.0.0.1:5900 alice@PI`, then
 **If something is wrong.** `vncd -v` prints each client and why it went;
 "refused: this machine only" means a direct connection without `-a` (use
 SSH, or `-a`). The window shows the screen but the pointer lags: the
-NE2000 (use `VIRTIO=1`) or SSH's speed. No window at all: is `gui`
+NE2000 (`VIRTIO=0` chose it) or SSH's speed. No window at all: is `gui`
 running? vncd waits for the session before it answers.
 
 ## 10.17 Step 5: leaving the session
@@ -579,6 +634,8 @@ running? vncd waits for the session before it answers.
   text console, as it was when you typed `gui`. `gui` then prints `gui:
   the graphical session ended` and the prompt comes back. The terminal
   windows' shells end with their windows.
+- **Reboot**, in the MyNOS menu, ends the session and restarts the
+  machine.
 - **Shut down**, in the MyNOS menu, ends the session and turns the
   machine off: QEMU ends.
 - `gui stop`, typed in a terminal or anywhere else, ends the session
@@ -587,6 +644,31 @@ running? vncd waits for the session before it answers.
   screen without a mouse (a Raspberry Pi, for now), or from a serial
   terminal (which sends it as `ESC [ 1 ; 7 F`).
 
-`shutdown` and `shutdown -r` (chapter 13) do the same from the shell:
+`shutdown` and `reboot` (chapter 13) do the same from the shell:
 `init` ends the session first, then turns the machine off or restarts
 it.
+
+## 10.18 When nobody is there: the Labyrinth
+
+After 10 minutes without a key or the mouse, the screen goes dark and a
+labyrinth builds itself around the Minotaur. Ariadne's thread comes in
+from the edge, tries the corridors, winds back from the dead ends, and
+finds him. Then all crumbles, and another labyrinth begins, never the
+same. After 20 minutes the screen goes off.
+
+![Figure 10-8. The Labyrinth](../screenshots/screensaver.png)
+
+*Figure 10-8. The Labyrinth, and Ariadne's thread.*
+
+Any key or the mouse brings the session back as it was; that key is not
+typed in your window. While a window has the whole screen (a video, a
+game), neither comes.
+
+```
+mynos:/$ screensaver 5 15      the Labyrinth after 5 minutes, off after 15
+mynos:/$ screensaver off       neither
+mynos:/$ screensaver           the Labyrinth, now
+```
+
+It is for the graphical session only: the text console stays on. Nothing
+is locked: whoever moves the mouse has the session.

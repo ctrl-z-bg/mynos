@@ -32,14 +32,57 @@ let () =
   let c = run [| "crash" |] in
   ok &&& check "an uncaught exception: exit code 2"
     (Mynos.wait c = Mynos.Exited 2);
+  (* arguments and variables in more than a page (mynos-h71q): 5000
+     arguments, a variable of 100,000 bytes, both whole; more than 256 KB
+     refused, and nothing taken *)
+  let many n = Array.append [| "sum"; string_of_int n |]
+      (Array.init n (fun i -> "argument " ^ string_of_int (i + 3))) in
+  let long n = [| "LONG=" ^ String.init n (fun i -> Char.chr (97 + i mod 26)) |] in
+  let run_env env args =
+    Mynos.spawn ~env "ocamlrun" (Array.append [| "ocamlrun"; "child.byte" |] args) in
+  ok &&& check "5000 arguments" (Mynos.wait (run (many 5000)) = Mynos.Exited 9);
+  ok &&& check "a variable of 100,000 bytes"
+    (Mynos.wait (run_env (long 100_000) (many 1000)) = Mynos.Exited 100);
+  (* every size around the pages' ends *)
+  let sizes = ref true in
+  for i = 0 to 40 do
+    if Mynos.wait (run_env (long (8000 + 8 * i)) [| "sum"; "0" |]) <> Mynos.Exited 8 then sizes := false
+  done;
+  ok &&& check "sizes around a page's end" !sizes;
+  (* (the strings made once, each call tried once before the count: this
+     program's own memory is not what is counted) *)
+  let free () = (Mynos.stats ()).Mynos.free_pages in
+  let too_long = long 270_000 and too_many = many 20_000 and big = long 100_000 in
+  let refuse n =
+    let all = ref true in
+    for _ = 1 to n do
+      if not (fails (fun () -> run_env too_long [| "0" |]) && fails (fun () -> run too_many))
+      then all := false
+    done;
+    !all in
+  ok &&& check "more than 256 KB refused" (refuse 3);
+  (* six times 200: what the system's own programs do meanwhile moves the
+     count up and down; what is lost at each refusal would only go down *)
+  let after = List.init 6 (fun _ -> ignore (refuse 200); free ()) in
+  Printf.printf "spawn: free pages after each 200 refused: %s\n%!"
+    (String.concat " " (List.map string_of_int after));
+  let best l = List.fold_left max 0 l in
+  ok &&& check "and nothing taken"
+    (best (List.filteri (fun i _ -> i < 3) after) - best (List.filteri (fun i _ -> i >= 3) after) <= 8);
   (* processes give their memory back when they end (mynos-pg6). First
      let this program touch all of its minor heap (1 MB, whose pages are
      allocated on first use), so that only the children count. *)
   let free () = (Mynos.stats ()).Mynos.free_pages in
   for _ = 1 to 400_000 do ignore (Sys.opaque_identity (ref 0)) done;
+  let runs n = for i = 1 to n do
+      ignore (Mynos.wait (if i mod 2 = 0 then run [| "0" |] else run_env big [| "0" |])) done in
+  (* (counted from after the first 20: this program's own pages, touched
+     for the first time, are not the children's) *)
+  let first = free () in
+  runs 20;
   let before = free () in
-  for _ = 1 to 20 do ignore (Mynos.wait (run [| "0" |])) done;
+  runs 60;
   let after = free () in
-  Printf.printf "spawn: 20 runs, free pages %d -> %d\n%!" before after;
-  ok &&& check "20 runs give their memory back" (before - after <= 4);
+  Printf.printf "spawn: 20 runs, then 60: free pages %d -> %d -> %d\n%!" first before after;
+  ok &&& check "runs give their memory back" (before - after <= 4);
   print_endline (if !ok then "spawn: all checks passed" else "spawn: FAIL")

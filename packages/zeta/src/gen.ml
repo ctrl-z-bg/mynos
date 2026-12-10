@@ -103,8 +103,8 @@ let library machine features =
      also the MSX's music and effects, on its AY *)
   let files = List.sort compare (List.filter (fun f -> Filename.check_suffix f ".asm") (Array.to_list (Sys.readdir dir))) in
   let ay = [ "music.asm"; "sfx.asm"; "ayfx.asm"; "pt3.asm" ] in
-  let files = if zx () then List.filter (fun f -> List.mem f ([ "math.asm"; "zeta.asm"; "zx.asm"; "hscroll.asm" ] @ (if !target = "zx128" then ay else []))) files
-    else List.filter (( <> ) "zx.asm") files in
+  let files = if zx () then List.filter (fun f -> List.mem f ([ "math.asm"; "zeta.asm"; "zx.asm"; "hscroll.asm"; "iso.asm" ] @ "zxbeam.asm" :: (if !target = "zx128" then "zxpix.asm" :: ay else []))) files
+    else List.filter (fun f -> f <> "zx.asm" && f <> "iso.asm") files in   (* (iso.asm: the Spectrum's, SPEC C14) *)
   (* the AY's ports on the Spectrum: 16-bit, through zx.asm's zx_ay_* *)
   let ay_line ln =
     let code = match String.index_opt ln ';' with Some k -> String.sub ln 0 k | None -> ln in
@@ -223,6 +223,11 @@ let rec light e =
 
 (* what the game has: sprites to load at screen, input to read at wait frame *)
 let has_sprites = ref false
+(* screen 5 in the program: the text commands through rt_t5_* *)
+let s5 = ref false
+let t5r r = if !s5 then (match r with
+    | "rt_txt_at" -> "rt_t5_at" | "rt_txt_puts" -> "rt_t5_puts" | "rt_txt_putc" -> "rt_t5_putc"
+    | "rt_txt_clear" -> "rt_t5_clear" | r -> r) else r
 let global_sprites = ref false
 let has_input = ref false
 let custom_input = ref false       (* a controls: block: zt_input_poll is the game's *)
@@ -232,14 +237,24 @@ let in_irq = ref false
 (* a line interrupt (Scroller hardware's split): wait frame waits for the
    frame counter, not for any interrupt *)
 let line_wait = ref false
+(* a PixelScroll (zxpix.asm): flush sprites draws the view too *)
+let pixel_scroll = ref false
+(* sprites masked (zxbeam.asm): the flush by character rows, the beam's *)
+let masked = ref false
+(* bank 7 kept at 0xC000 with the songs in a bank (keep7): the audio's
+   trampolines map from rv_7ffd, the interrupt leaves the banks alone *)
+let keep7 = ref false
 (* the audio bank (bank auto on the songs and effects): the players in
    page 1, called through za_ wrappers that map the bank around them *)
 let audio_bank = ref 0
 let audio_family r =
-  List.exists (fun p -> String.starts_with ~prefix:p r) [ "rt_music"; "rt_mus_"; "rt_afx"; "rt_sfx"; "rt_snd"; "rt_pt3" ]
+  List.exists (fun p -> String.starts_with ~prefix:p r) [ "rt_music"; "rt_mus_"; "rt_afx"; "rt_sfx"; "rt_snd"; "rt_pt3"; "rt_scc" ]
 let audio_calls : (string, unit) Hashtbl.t = Hashtbl.create 8
 let di () = if not !in_irq then emit "di"
 let ei () = if not !in_irq then emit "ei"
+(* the loop's wait for the frame interrupt: on the 48K with songs, the
+   beeper's song played meanwhile (zx.asm's zbs_halt) *)
+let halt () = if !Check.beeper_songs <> [] then (use "zbs_halt"; emit "call zbs_halt") else emit "halt"
 
 (* the loops' labels: continue, break *)
 let loops : (string * string) list ref = ref []
@@ -254,6 +269,16 @@ let rec has_call e =
   | B (_, a, b) | Cmp (_, a, b) | Log (_, a, b) -> has_call a || has_call b
   | U (_, a) | Not a | Cast a -> has_call a
   | Ifx (c, a, b) -> has_call c || has_call a || has_call b
+
+(* a value whose code may write memory: a procedure's call, a runtime
+   routine's (rand only changes its seed) *)
+let rec calls_out e =
+  match e.k with
+  | Callp _ | Rt _ -> true
+  | K _ | KStr _ | V _ | Ticks | Rand None -> false
+  | Rand (Some a) | Ix (_, a) | U (_, a) | Not a | Cast a -> calls_out a
+  | B (_, a, b) | Cmp (_, a, b) | Log (_, a, b) -> calls_out a || calls_out b
+  | Ifx (c, a, b) -> calls_out c || calls_out a || calls_out b
 
 let is_pow2 n = n > 0 && n land (n - 1) = 0
 let log2 n = let rec go k m = if m = 1 then k else go (k + 1) (m lsr 1) in go 0 n
@@ -395,8 +420,9 @@ and neg16 () = emit "xor a"; emit "sub l"; emit "ld l,a"; emit "sbc a,a"; emit "
 and elem s = match s.sty with Arr (t, _) | Rom (t, _) -> t | t -> t
 
 (* HL = a column's element: the index in A, then its page *)
-and col_addr s i =
-  let c = Option.get (column s) in
+and col_addr ?(hi = false) s i =
+  (* hi: the high bytes' plane, a page further (ld h,P+1, not inc h) *)
+  let c = Option.get (column s) + if hi then 256 else 0 in
   let i = simp i in
   (match i.k with
    | K n -> emit "ld hl,%d" (c + (n land 0xFF))
@@ -409,6 +435,29 @@ and col_addr s i =
      if c land 0xFF <> 0 then emit "add a,%d" (c land 0xFF);
      emit "ld l,a");
   emit "ld h,%d" (c lsr 8))
+
+(* A = a wide value's high byte (a fix's whole part), L = its low byte:
+   a column's field read on one plane only *)
+and hi8 e =
+  match (simp e).k with
+  | Ix (s, { k = K i; _ }) when column s <> None -> emit "ld a,(0x%04X)" (Option.get (column s) + i + 256)
+  | Ix (s, i) when column s <> None && not (wide i.t) && simple i -> col_addr ~hi:true s i; emit "ld a,(hl)"
+  | _ -> gen16 e; emit "ld a,h"
+
+and lo8 e =
+  match (simp e).k with
+  | Ix (s, { k = K i; _ }) when column s <> None -> emit "ld a,(0x%04X)" (Option.get (column s) + i)
+  | Ix (s, i) when column s <> None && not (wide i.t) && simple i -> col_addr s i; emit "ld a,(hl)"
+  | _ -> gen16 e; emit "ld a,l"
+
+(* DE = a wide value (HL lost): a column's field read into it, a
+   constant loaded, else through HL *)
+and de16 e =
+  match (simp e).k with
+  | K n -> emit "ld de,%d" (n land 0xFFFF)
+  | Ix (s, i) when column s <> None && not (wide i.t) && simple i && (match i.k with K _ -> false | _ -> true) ->
+    col_addr s i; emit "ld e,(hl)"; emit "inc h"; emit "ld d,(hl)"
+  | _ -> gen16 e; emit "ex de,hl"
 
 (* HL = the element's address *)
 and addr_of s i =
@@ -440,17 +489,19 @@ and cast t x =
     else (emit "ld l,a"; emit "ld h,0")
   | 2, 1 ->
     (match x.k with
-     | Ix (s, i) when column s <> None && not (wide i.t) && simple i ->
-       (* one plane of a column: the high bytes (a fix's whole part) or the low *)
-       col_addr s i; if is_fix from then emit "inc h"; emit "ld a,(hl)"
-     | _ ->
-       gen16 x;
-       if is_fix from then emit "ld a,h" else emit "ld a,l")
+     (* one plane of a column: the high bytes (a fix's whole part) or the low *)
+     | _ -> if is_fix from then hi8 x else lo8 x)
   | _ -> fail "cannot convert a %s to a %s" (show_ty from) (show_ty t)
 
 (* A = a OP b; [b] put in B (or used at once when it is a constant) *)
 and bin8 op t a b =
-  (* A = a, B = b *)
+  (* u8(x >> n) & m with m below 2^(8 - n): the bits wanted are x's low
+     byte's (an animation's u8(ticks >> 3) & 1): an 8-bit shift of it *)
+  let a = match op, a.k, b.k with
+    | "&", Cast ({ k = B (">>", x, { k = K n; _ }); t = st }), K m
+      when wide st && not (is_fix st) && n >= 1 && n <= 7 && m >= 0 && m < 1 lsl (8 - n) ->
+      { k = B (">>", { k = Cast x; t = U8 }, { k = K n; t = U8 }); t = U8 }
+    | _ -> a in
   let both () =
     if simple a then (gen8 b; emit "ld b,a"; gen8 a)
     else if simple b then (gen8 a; emit "ld d,a"; gen8 b; emit "ld b,a"; emit "ld a,d")
@@ -496,9 +547,9 @@ and bin16 op t a b =
   let both () =
     match b.k with
     | V s -> gen16 a; emit "ld de,(%s)" s.label
-    | _ when simple a -> gen16 b; emit "ex de,hl"; gen16 a
+    | _ when simple a -> de16 b; gen16 a
     | _ when simple b -> gen16 a; emit "ex de,hl"; gen16 b; emit "ex de,hl"
-    | _ -> gen16 a; emit "push hl"; gen16 b; emit "ex de,hl"; emit "pop hl" in
+    | _ -> gen16 a; emit "push hl"; de16 b; emit "pop hl" in
   let bytes name =
     (match b.k with K n -> gen16 a; emit "ld de,%d" (n land 0xFFFF) | _ -> both ());
     emit "ld a,l"; emit "%s e" name; emit "ld l,a"; emit "ld a,h"; emit "%s d" name; emit "ld h,a" in
@@ -518,6 +569,21 @@ and bin16 op t a b =
     (match b.k with
      | K n when is_pow2 n && not (is_fix b.t) && not (t = Fix && b.t = Fix) ->
        gen16 a; for _ = 1 to log2 n do emit "add hl,hl" done
+     (* a fix times a power of 2 not below 1.0 (raw 256 << k): k shifts,
+        the product's middle 16 bits as the multiply's *)
+     | K n when is_fix b.t && (t = Fix || t = UFix) && is_pow2 n && n >= 256 ->
+       gen16 a; for _ = 1 to log2 n - 8 do emit "add hl,hl" done
+     (* an integer times a constant of two bits (6, 10, 12, 24, …): the
+        shifts and an add *)
+     | K n when not (is_fix b.t) && not (is_fix t) && n land 0xFFFF = n && n > 0
+                && is_pow2 (n land (n - 1)) && n land (n - 1) <> n ->
+       let hi = n land (n - 1) in
+       let lo = n - hi in
+       gen16 a;
+       for _ = 1 to log2 lo do emit "add hl,hl" done;
+       emit "ld d,h"; emit "ld e,l";
+       for _ = 1 to log2 hi - log2 lo do emit "add hl,hl" done;
+       emit "add hl,de"
      | _ ->
        let r = if t = Fix && b.t = Fix then "rt_mulfix" else if t = UFix && is_fix b.t then "rt_mulufix" else "rt_mul16" in
        use r;
@@ -541,7 +607,10 @@ and bin16 op t a b =
       else if signed t then (emit "sra h"; emit "rr l")
       else (emit "srl h"; emit "rr l") in
     (match b.k with
-     | K n when n >= 16 -> emit "ld hl,0"
+     | K n when n >= 16 ->
+       (* a signed value shifted right by 16 or more: its sign (-1 or 0) *)
+       if op = ">>" && signed t then (gen16 a; emit "ld a,h"; emit "rla"; emit "sbc a,a"; emit "ld h,a"; emit "ld l,a")
+       else emit "ld hl,0"
      | K n -> gen16 a; for _ = 1 to n do step () done
      | _ ->
        let l = fresh () and s = fresh () in
@@ -571,9 +640,9 @@ and compare a b =
     (match b.k with
      | K n -> gen16 a; emit "ld de,%d" (n land 0xFFFF)
      | V s -> gen16 a; emit "ld de,(%s)" s.label
-     | _ when simple a -> gen16 b; emit "ex de,hl"; gen16 a
+     | _ when simple a -> de16 b; gen16 a
      | _ when simple b -> gen16 a; emit "ex de,hl"; gen16 b; emit "ex de,hl"
-     | _ -> gen16 a; emit "push hl"; gen16 b; emit "ex de,hl"; emit "pop hl");
+     | _ -> gen16 a; emit "push hl"; de16 b; emit "pop hl");
     if signed t then (emit "ld a,h"; emit "xor 0x80"; emit "ld h,a"; emit "ld a,d"; emit "xor 0x80"; emit "ld d,a");
     emit "or a"; emit "sbc hl,de"
   end
@@ -592,8 +661,15 @@ and zero_ok op a =
    true, for false) as lists of conditions, or None for the general way *)
 and zero_cmp op a =
   let s = signed a.t in
-  let test_z () = if wide a.t then (gen16 a; emit "ld a,h"; emit "or l") else (gen8 a; emit "or a") in
-  let test_s () = if wide a.t then (gen16 a; emit "bit 7,h") else (gen8 a; emit "or a") in
+  let test_z () =
+    if wide a.t then
+      (match (simp a).k with
+       | Ix (s, i) when column s <> None && not (wide i.t) && simple i && (match i.k with K _ -> false | _ -> true) ->
+         (* a column's field: its two planes or'ed *)
+         col_addr s i; emit "ld a,(hl)"; emit "inc h"; emit "or (hl)"
+       | _ -> gen16 a; emit "ld a,h"; emit "or l")
+    else (gen8 a; emit "or a") in
+  let test_s () = if wide a.t then (hi8 a; emit "bit 7,a") else (gen8 a; emit "or a") in
   let neg = if wide a.t then "nz" else "m" and pos = if wide a.t then "z" else "p" in
   match op with
   | "==" -> test_z (); Some (`Any [ "z" ], `Any [ "nz" ])
@@ -605,7 +681,29 @@ and zero_cmp op a =
   | _ -> None
 
 (* jump to [f] when [e] is false *)
+(* a comparison with a constant made cheaper: a > K as a >= K + 1, a <= K
+   as a < K + 1 (one jump, not two; K = 0 keeps the zero test) *)
+and norm_cmp e =
+  match e.k with
+  | Cmp ((">" | "<=") as op, a, ({ k = K n; _ } as b)) when n <> 0 && (is_int a.t || is_fix a.t) && a.t <> Bool
+                                                          && n + 1 <= snd (range a.t) ->
+    { e with k = Cmp ((if op = ">" then ">=" else "<"), a, { b with k = K (n + 1) }) }
+  | _ -> e
+
+(* a wide a < K or a >= K, K's low byte 0: the high bytes only (the carry
+   of H - hi(K), both flipped when signed) *)
+and hi_cmp op a b =
+  match op, b.k with
+  | ("<" | ">="), K n when wide a.t && n land 0xFF = 0 ->
+    let flip = signed a.t in
+    hi8 a;
+    if flip then emit "xor 0x80";
+    emit "cp %d" ((((n lsr 8) land 0xFF) lxor (if flip then 0x80 else 0)) land 0xFF);
+    true
+  | _ -> false
+
 and jf e f =
+  let e = norm_cmp e in
   match e.k with
   | K n -> if n = 0 then jp_ "" f
   | Not x -> jt x f
@@ -616,7 +714,7 @@ and jf e f =
      | Some (_, `Any fs) -> List.iter (fun c -> jp_ c f) fs
      | None -> ())
   | Cmp (op, a, b) ->
-    compare a b;
+    if not (hi_cmp op a b) then compare a b;
     (match op with
      | "==" -> jp_ "nz" f
      | "!=" -> jp_ "z" f
@@ -629,6 +727,7 @@ and jf e f =
 
 (* jump to [l] when [e] is true *)
 and jt e l =
+  let e = norm_cmp e in
   match e.k with
   | K n -> if n <> 0 then jp_ "" l
   | Not x -> jf x l
@@ -639,7 +738,7 @@ and jt e l =
      | Some (`Any ts, _) -> List.iter (fun c -> jp_ c l) ts
      | None -> ())
   | Cmp (op, a, b) ->
-    compare a b;
+    if not (hi_cmp op a b) then compare a b;
     (match op with
      | "==" -> jp_ "z" l
      | "!=" -> jp_ "nz" l
@@ -671,6 +770,10 @@ and call p args =
   if wrap then begin
     emit "call %s ;@safe" p.plabel;
     List.iter (fun r -> emit "pop %s ;@safe" r) (List.rev !protect)
+  end else if !self_in_c <> None then begin
+    (* a method's self kept in C: saved around the call (21 T; a field's
+       address from C saves ~9 T an access) *)
+    emit "push bc ;@selfc"; emit "call %s ;@safe" p.plabel; emit "pop bc ;@safe"
   end else emit "call %s" p.plabel
 
 (* ---------------------------------------------------------------- statements *)
@@ -783,6 +886,25 @@ let attempt f ok =
     Hashtbl.reset jumps; Hashtbl.iter (Hashtbl.replace jumps) js; false
   end
 
+(* s[i] = s[i] ± b behind casts that keep the bits (fix and ufix, i16
+   and u16, i8 and u8: SPEC A3, the raw value kept), as the movement's
+   x = ufix(fix(x) + vx): the same sum written as s[i] ± b, for the
+   in-place change; None when there is no cast to drop or no such sum *)
+let in_place s i v =
+  let rec raw e = match e.k with
+    | Cast x when size x.t = size e.t && is_fix x.t = is_fix e.t -> raw x
+    | _ -> e in
+  let rv = raw v in
+  match rv.k with
+  | B ((("+" | "-") as op), a, b) ->
+    let ra = raw a in
+    (match ra.k with
+     | Ix (s', i') when s'.label = s.label && i' = i && (rv != v || ra != a)
+                       && size b.t = size (elem s) && size ra.t = size (elem s) && simple b ->
+       Some { k = B (op, ra, b); t = ra.t }
+     | _ -> None)
+  | _ -> None
+
 let rec stmts l = List.iter stmt l
 
 and stmt = function
@@ -791,6 +913,9 @@ and stmt = function
     let c = Option.get (column s) + k in
     if wide v.t then (gen16 v; emit "ld a,l"; emit "ld (0x%04X),a" c; emit "ld a,h"; emit "ld (0x%04X),a" (c + 256))
     else (gen8 v; emit "ld (0x%04X),a" c)
+  | SSetIx (s, i, v) when column s <> None && not (wide i.t) && simple i && in_place s i v <> None ->
+    (* x = ufix(fix(x) + vx): the casts keep the bits, the field changed in place *)
+    stmt (SSetIx (s, i, Option.get (in_place s i v)))
   | SSetIx (s, i, { k = B ((("+" | "-") as op), { k = Ix (s', i'); _ }, b); _ })
     when s.label = s'.label && i = i' && column s <> None && not (wide i.t) && simple i && simple b ->
     (* a field changed in place: one address, add (adc) on its planes *)
@@ -800,7 +925,7 @@ and stmt = function
        | K n -> col_addr s i;
          emit "ld a,(hl)"; emit "%s a,%d" lo (n land 0xFF); emit "ld (hl),a";
          emit "inc h"; emit "ld a,(hl)"; emit "%s a,%d" hi ((n lsr 8) land 0xFF); emit "ld (hl),a"
-       | _ -> gen16 b; emit "ex de,hl"; col_addr s i;
+       | _ -> de16 b; col_addr s i;
          emit "ld a,(hl)"; emit "%s a,e" lo; emit "ld (hl),a";
          emit "inc h"; emit "ld a,(hl)"; emit "%s a,d" hi; emit "ld (hl),a")
     end else begin
@@ -814,7 +939,7 @@ and stmt = function
     (match v.k with
      | K n when not (wide v.t) -> col_addr s i; emit "ld (hl),%d" (n land 0xFF)
      | _ ->
-       if wide v.t then (gen16 v; emit "ex de,hl"; col_addr s i; emit "ld (hl),e"; emit "inc h"; emit "ld (hl),d")
+       if wide v.t then (de16 v; col_addr s i; emit "ld (hl),e"; emit "inc h"; emit "ld (hl),d")
        else (gen8 v; emit "ld e,a"; col_addr s i; emit "ld (hl),e"))
   | SSetIx (s, i, v) when column s <> None && not (wide i.t) ->
     if wide v.t then (gen16 v; emit "push hl"; col_addr s i; emit "pop de"; emit "ld (hl),e"; emit "inc h"; emit "ld (hl),d")
@@ -873,11 +998,10 @@ and stmt = function
   | SCmd c -> command c
   | SResume k -> label (Printf.sprintf ".r%d" k)
   | SDispatch (pc, n) ->
-    (* pc 0 falls through to the start, k jumps to resume point k *)
-    if n > 0 then begin
-      gen8 pc;
-      for k = 1 to n do emit "dec a"; emit "jp z,.r%d" k done
-    end
+    (* pc read once: 255 (the script done) returns, 0 falls through to the
+       start, k jumps to resume point k *)
+    gen8 pc; emit "cp 255"; emit "ret z";
+    for k = 1 to n do emit "dec a"; jp_ "z" (Printf.sprintf ".r%d" k) done
 
 and for_loop marked s lo hi step incl body =
     let top = fresh () and next = fresh () and out = fresh () in
@@ -969,13 +1093,23 @@ and command = function
       ei ()
     end
   | Text (x, y, s) ->
-    use "rt_txt_at"; use "rt_txt_puts";
+    (* (a program in screen 5: the glyphs drawn there, rt_t5_*, which in
+       the other modes go on to the name table's routines) *)
+    let at_r = t5r "rt_txt_at" and puts = t5r "rt_txt_puts" in
+    use at_r; use puts;
     (match s.k with
-     | KStr _ -> at x y; di (); emit "call rt_txt_at"; gen16 s; emit "call rt_txt_puts"; ei ()
-     | _ -> gen16 s; emit "push hl"; at x y; di (); emit "call rt_txt_at"; emit "pop hl"; emit "call rt_txt_puts"; ei ())
+     | KStr _ -> at x y; di (); emit "call %s" at_r; gen16 s; emit "call %s" puts; ei ()
+     | _ -> gen16 s; emit "push hl"; at x y; di (); emit "call %s" at_r; emit "pop hl"; emit "call %s" puts; ei ())
   | Put (x, y, t) ->
-    use "rt_txt_at"; use "rt_txt_putc";
-    gen8 t; emit "push af"; at x y; di (); emit "call rt_txt_at"; emit "pop af"; emit "call rt_txt_putc"; ei ()
+    let at_r = t5r "rt_txt_at" and putc = t5r "rt_txt_putc" in
+    use at_r; use putc;
+    gen8 t; emit "push af"; at x y; di (); emit "call %s" at_r; emit "pop af"; emit "call %s" putc; ei ()
+  | Number (x, y, v, digits) when !s5 ->
+    use "rt_t5_at"; use "rt_t5_num";
+    gen v;
+    if not (wide v.t) then (if signed v.t then (emit "ld l,a"; emit "rla"; emit "sbc a,a"; emit "ld h,a") else (emit "ld l,a"; emit "ld h,0"));
+    emit "push hl"; at x y; di (); emit "call rt_t5_at"; emit "pop hl";
+    emit "ld c,%d" digits; emit "call rt_t5_num"; ei ()
   | Number (x, y, v, digits) ->
     use "rt_txt_at"; use "rt_txt_num";
     gen v;
@@ -1008,32 +1142,64 @@ and command = function
     gen8 paper; emit "ld (BAKCLR),a";
     (match border with Some b -> gen8 b; emit "ld (BDRCLR),a" | None -> ());
     emit "call CHGCLR"
-  | Cls -> use "rt_txt_clear"; di (); emit "call rt_txt_clear"; ei ()
+  | Cls -> let r = t5r "rt_txt_clear" in use r; di (); emit "call %s" r; ei ()
   | Logs [] -> ()                    (* a log without --debug: nothing *)
   | Logs parts ->
+    (* a method's self kept in C: BC saved around each of the log's calls
+       (a debug build's only: not counted against self in C, so that the
+       game without --debug is the one measured) *)
+    let dcall r =
+      if !self_in_c <> None then (emit "push bc"; emit "call %s ;@safe" r; emit "pop bc ;@safe")
+      else emit "call %s" r in
     List.iter (function
-        | Either.Left l -> use "rt_dbg_str"; emit "ld hl,%s" l; emit "call rt_dbg_str"
+        | Either.Left l -> use "rt_dbg_str"; emit "ld hl,%s" l; dcall "rt_dbg_str"
         | Either.Right v ->
           gen v;
           if not (wide v.t) then (if signed v.t then (emit "ld l,a"; emit "rla"; emit "sbc a,a"; emit "ld h,a") else (emit "ld l,a"; emit "ld h,0"));
           let r = if signed v.t then "zt_dbg_sdec" else "zt_dbg_dec" in
-          use r; emit "call %s" r) parts;
-    use "zt_dbg_nl"; emit "call zt_dbg_nl"
+          use r; dcall r) parts;
+    use "zt_dbg_nl"; dcall "zt_dbg_nl"
   | WaitFrame ->
     if !in_irq then fail "wait frame in the interrupt";
     if !line_wait then begin
       (* a line interrupt wakes halt too: wait for the frame counter *)
       let w = fresh () in
-      emit "ld a,(sys_frame)"; emit "ld b,a"; label w; emit "halt"; emit "ld a,(sys_frame)"; emit "cp b";
+      emit "ld a,(sys_frame)"; emit "ld b,a"; label w; halt (); emit "ld a,(sys_frame)"; emit "cp b";
       emit "jr z,%s" w
     end else
-    emit "halt";
+    halt ();
+    if !has_input then ((if not !custom_input then use "zt_input_poll"); di (); emit "call zt_input_poll"; ei ())
+  | WaitTick n ->
+    (* tick every N: the frames counted from the last step's start, so a
+       step whose work passes a frame keeps its N frames (two halts after
+       it would make it N + 1) *)
+    if !in_irq then fail "wait frame in the interrupt";
+    let w = fresh () and d = fresh () in
+    label w; emit "ld hl,(sys_frame)"; emit "ld de,(zt_tick0)"; emit "or a"; emit "sbc hl,de";
+    emit "ld a,h"; emit "or a"; emit "jr nz,%s" d; emit "ld a,l"; emit "cp %d" n; emit "jr nc,%s" d;
+    halt (); emit "jr %s" w;
+    label d; emit "ld hl,(sys_frame)"; emit "ld (zt_tick0),hl";
     if !has_input then ((if not !custom_input then use "zt_input_poll"); di (); emit "call zt_input_poll"; ei ())
   | FlushSprites ->
     (* rotated (multiplexed) on the TMS9918; on the MSX2 in sprite mode 2
        in the list's order, as msxdsl's scenes do (rt_dl_auto): 8 sprites a
        line, and a rotation would rewrite the colour slots every frame *)
     let keep = if !target = "msx2" then 0 else !Check.keep_bytes in
+    if !masked then begin
+      (* sprites masked (zxbeam.asm): the list published, then drawn row
+         by row with the beam; a beep's frame after it *)
+      use "rt_dl_swap"; use "zbm_flush";
+      halt ();
+      emit "ld hl,(sys_frame)"; emit "ld (zt_tick0),hl";
+      di (); emit "call rt_dl_swap"; ei (); emit "call zbm_flush";
+      if !Check.beep_after_flush then (use "rt_beep_update"; emit "call rt_beep_update")
+    end else
+    if !pixel_scroll then begin
+      (* a PixelScroll (zxpix.asm): the list published, then the view and
+         the sprites drawn on the hidden screen, interrupts on *)
+      use "rt_dl_swap"; use "zxp_frame";
+      di (); emit "call rt_dl_swap"; ei (); emit "call zxp_frame"
+    end else
     let flush = if !target = "msx2" then "rt_dl_auto" else if keep > 0 then "rt_dl_rotk" else "rt_dl_mux" in
     use "rt_dl_swap"; use flush;
     di (); emit "call rt_dl_swap";
@@ -1083,6 +1249,41 @@ and command = function
       gen8 col; emit "ld (de),a"; emit "inc de";
       emit "ld (rv_dl_ptr),de";
       label full
+    end else if !self_in_c <> None then begin
+      (* self kept in C: the four values on the stack, then stored from
+         the entry's end back (A, H, L and DE only) *)
+      let done_ = fresh () in
+      emit ";@selfd";
+      gen8 y; emit "dec a"; emit "cp 208"; emit "jr nz,%s" ok; emit "inc a"; label ok; emit "push af";
+      gen8 x; emit "push af";
+      gen8 pat; emit "push af";
+      gen8 col; emit "push af";
+      emit "ld hl,(rv_dl_ptr)"; emit "ld a,(rv_dl_end)"; emit "cp l"; emit "jr z,%s" full;
+      emit "inc hl"; emit "inc hl"; emit "inc hl";
+      emit "pop af"; emit "ld (hl),a"; emit "dec hl";
+      emit "pop af"; emit "ld (hl),a"; emit "dec hl";
+      emit "pop af"; emit "ld (hl),a"; emit "dec hl";
+      emit "pop af"; emit "ld (hl),a";
+      emit "ld de,4"; emit "add hl,de"; emit "ld (rv_dl_ptr),hl"; emit "jr %s" done_;
+      label full; emit "ld hl,8"; emit "add hl,sp"; emit "ld sp,hl";
+      label done_
+    end else if !in_reg = [] && List.length (List.filter (fun v -> not (light v)) [ y; x; pat; col ]) = 1
+                && List.for_all (fun v -> light v || not (calls_out v)) [ y; x; pat; col ] then begin
+      (* one value that is not light (a colour from a table): made first,
+         into its register, then the light ones into theirs (only A, H, L
+         used: B, C, D, E kept), none on the stack. The order changes only
+         reads: the value made first calls nothing *)
+      let one (v, r) =
+        gen8 v;
+        if r = "b" then (emit "dec a"; emit "cp 208"; emit "jr nz,%s" ok; emit "inc a"; label ok);
+        emit "ld %s,a" r in
+      let vs = [ y, "b"; x, "c"; pat, "d"; col, "e" ] in
+      List.iter one (List.filter (fun (v, _) -> not (light v)) vs);
+      List.iter one (List.filter (fun (v, _) -> light v) vs);
+      emit "ld hl,(rv_dl_ptr)"; emit "ld a,(rv_dl_end)"; emit "cp l"; emit "jr z,%s" full;
+      emit "ld (hl),b"; emit "inc hl"; emit "ld (hl),c"; emit "inc hl"; emit "ld (hl),d"; emit "inc hl";
+      emit "ld (hl),e"; emit "inc hl"; emit "ld (rv_dl_ptr),hl";
+      label full
     end else begin
     gen8 y; emit "dec a"; emit "cp 208"; emit "jr nz,%s" ok; emit "inc a"; label ok; emit "push af";
     gen8 x; emit "push af";
@@ -1124,7 +1325,16 @@ let proc_text ~irq (p : proc) =
      body ();
      self_in_c := None;
      let text = Buffer.sub buf start (Buffer.length buf - start) in
-     if List.exists writes_c (String.split_on_char '\n' text) then begin
+     let lines = String.split_on_char '\n' text in
+     (* worth it: ~9 T an access to self (ld a,c for ld a,(self); the
+        entry's ld c,a too) against 21 T a call saved around and ~60 a
+        draw without B, C (counted once, in a loop or not) *)
+     let n p = List.length (List.filter p lines) in
+     let has s l = let t = String.trim l in String.length t >= String.length s
+                                            && String.sub t (String.length t - String.length s) (String.length s) = s in
+     let gain = 9 * (1 + n (fun l -> String.trim l = "ld a,c" || String.trim l = "ld l,c"))
+                - 21 * n (has ";@selfc") - 60 * n (fun l -> String.trim l = ";@selfd") in
+     if gain <= 0 || List.exists writes_c lines then begin
        Buffer.truncate buf before;
        let c, j, js = saved in
        counter := c; jcount := j; Hashtbl.reset jumps; Hashtbl.iter (Hashtbl.replace jumps) js;
@@ -1148,6 +1358,14 @@ let render code =
   (* ld (x),a then ld a,(x): the second goes; push then pop of the same:
      both go; a jump to the next line goes *)
   let rec peep = function
+    (* ld a,(hl) / ld r,a, then A loaded again: ld r,(hl) (A's value lost
+       at once, the flags untouched by both) *)
+    | a :: b :: c :: rest
+      when String.trim a = "ld a,(hl)"
+           && List.mem (String.trim b) [ "ld b,a"; "ld c,a"; "ld d,a"; "ld e,a" ]
+           && (let tc = String.trim c in String.starts_with ~prefix:"ld a," tc && tc <> "ld a,a"
+                                          && not (String.starts_with ~prefix:"ld a,(hl" tc)) ->
+      peep (("    ld " ^ String.sub (String.trim b) 3 1 ^ ",(hl)") :: c :: rest)
     | a :: b :: rest ->
       let ta = String.trim a and tb = String.trim b in
       let store_load =
@@ -1167,6 +1385,9 @@ let render code =
               && (String.starts_with ~prefix:"and " ta || String.starts_with ~prefix:"or " ta
                   || String.starts_with ~prefix:"xor " ta) then peep (a :: rest)
       else if (ta = "ld a,h" && tb = "ld h,a") || (ta = "ld a,l" && tb = "ld l,a") then peep (a :: rest)
+      (* ld r,a then ld a,r: A holds r already (a method's ld c,a, then
+         its self read) *)
+      else if List.exists (fun r -> ta = "ld " ^ r ^ ",a" && tb = "ld a," ^ r) [ "b"; "c"; "d"; "e"; "h"; "l" ] then peep (a :: rest)
       else a :: peep (b :: rest)
     | l -> l in
   (* a load of A from a memory cell that A holds already goes: A known to
@@ -1199,7 +1420,68 @@ let render code =
            if t = "" || String.starts_with ~prefix:";" t then l :: reload known rest
            else if keeps t then l :: reload known rest
            else l :: reload None rest) in
-  String.concat "\n" (reload None (peep lines))
+  (* a field's address L = base + N (the actors' columns: H the field's
+     page, L the slot plus the field's offset) that L holds already goes:
+     ld a,c / add a,N / ld l,a (or ld a,(self), ld a,b; ld l,c) before
+     ld h,P, when the lines since touched neither L nor the base and the
+     line after ld h (and inc h) uses (hl) without reading A (A held the
+     address only). Any line not known to keep them forgets it. *)
+  let field_addr ls =
+    let tr = List.map String.trim in
+    let base b = b = "c" || b = "b" || (String.length b > 2 && b.[0] = '(' && b.[String.length b - 1] = ')' && fixed_mem (String.sub b 1 (String.length b - 2))) in
+    match ls with
+    | a :: b :: c :: d :: rest when (match tr [ a; b; c; d ] with
+        | [ ta; tb; "ld l,a"; td ] -> String.starts_with ~prefix:"ld a," ta && base (String.sub ta 5 (String.length ta - 5))
+                                      && String.starts_with ~prefix:"add a," tb && String.starts_with ~prefix:"ld h," td
+        | _ -> false) ->
+      let ta = String.trim a and tb = String.trim b in
+      Some (String.sub ta 5 (String.length ta - 5) ^ "+" ^ String.sub tb 6 (String.length tb - 6), [ a; b; c ], d :: rest)
+    | a :: c :: d :: rest when (match tr [ a; c; d ] with
+        | [ ta; "ld l,a"; td ] -> String.starts_with ~prefix:"ld a," ta && base (String.sub ta 5 (String.length ta - 5))
+                                  && String.starts_with ~prefix:"ld h," td
+        | _ -> false) ->
+      let ta = String.trim a in Some (String.sub ta 5 (String.length ta - 5) ^ "+0", [ a; c ], d :: rest)
+    | a :: d :: rest when (let ta = String.trim a in (ta = "ld l,c" || ta = "ld l,b") && String.starts_with ~prefix:"ld h," (String.trim d)) ->
+      Some (String.sub (String.trim a) 5 1 ^ "+0", [ a ], d :: rest)
+    | _ -> None in
+  let src_of key = String.sub key 0 (String.index key '+') in
+  (* after ld h,P (and inc h): a use of (hl) that does not read A *)
+  let no_a_after = function
+    | _ :: rest ->
+      let rest = match rest with x :: r when String.trim x = "inc h" -> r | r -> r in
+      (match rest with
+       | x :: _ -> let t = String.trim x in
+         t = "ld a,(hl)" || t = "inc (hl)" || t = "dec (hl)" || t = "ld e,(hl)" || t = "ld d,(hl)"
+         || (String.starts_with ~prefix:"ld (hl)," t && t <> "ld (hl),a")
+       | [] -> false)
+    | [] -> false in
+  let l_keeps key t =
+    let p x = String.starts_with ~prefix:x t in
+    let src = src_of key in
+    let writes_src = (src = "c" && (p "ld c," || t = "inc c" || t = "dec c" || p "pop bc" || p "ld bc,"))
+                     || (src = "b" && (p "ld b," || t = "inc b" || t = "dec b" || p "pop bc" || p "ld bc," || p "djnz "))
+                     || (src.[0] = '(' && p ("ld " ^ src)) in
+    not writes_src &&
+    (t = "" || p ";" || (String.length t > 3 && String.sub t 0 3 = ".zj")
+     || p "ld h," || t = "inc h" || t = "dec h" || t = "ld a,(hl)" || p "ld (hl)," || t = "inc (hl)" || t = "dec (hl)"
+     || List.mem t [ "ld e,(hl)"; "ld d,(hl)"; "ld b,(hl)"; "ld c,(hl)"; "ld e,a"; "ld d,a"; "ld b,a"; "ld c,a"; "ld a,e"; "ld a,d";
+                     "ld a,b"; "ld a,c"; "ld a,h"; "inc a"; "dec a"; "neg"; "cpl"; "rla"; "rra"; "rlca"; "rrca"; "or a"; "and a";
+                     "srl a"; "sla a"; "sra a"; "push af"; "pop af"; "push de"; "pop de"; "push bc"; "pop bc" ]
+     || (p "ld a," && not (p "ld a,(hl")) || p "ld e," && not (p "ld e,(") || p "ld d," && not (p "ld d,(") || p "ld de,"
+     || p "add a," || p "adc a," || p "sub " || p "sbc a," || p "and " || p "or " || p "xor " || p "cp "
+     || (p "jr " || (p "jp " && t <> "jp (hl)"))
+     || (p "ld (" && String.ends_with ~suffix:"),a" t && fixed_mem (String.sub t 4 (String.length t - 6)))) in
+  let rec lre known = function
+    | [] -> []
+    | (l :: rest) as ls ->
+      (match field_addr ls with
+       | Some (key, addr, after) ->
+         if known = Some key && no_a_after after then lre known after
+         else addr @ lre (Some key) after
+       | None ->
+         let t = String.trim l in
+         l :: lre (match known with Some k when l_keeps k t -> known | _ -> None) rest) in
+  String.concat "\n" (lre None (reload None (peep lines)))
 
 let string_db s =
   let b = Buffer.create (String.length s * 2) in
@@ -1221,6 +1503,8 @@ let build (g : game) =
   Buffer.clear buf; Hashtbl.reset used; counter := 0; loops := []; asm_blocks := 0;
   (* sprites: the size set by screen; the global patterns copied there,
      a group's by sprites.load *)
+  s5 := g.uses_s5 && !target = "msx2";
+  masked := g.masked;
   has_sprites := g.sprite_bytes <> [] || g.sprite_groups <> []; global_sprites := g.sprite_bytes <> []; has_input := g.uses_input; custom_input := g.uses_input && g.controls;
   if g.uses_dl then (use "rt_dl_reset"; use "rt_dl_vars");
   let reachable =
@@ -1279,10 +1563,16 @@ let build (g : game) =
   Hashtbl.reset jumps; jcount := 0;
   (* (the 128K with bank 7 kept at 0xC000, a world's or a scroller's
      second screen, the game's: the songs stay in the program) *)
-  audio_bank := (if zx () && (g.bank7 || (List.mem_assoc "ZW_TAKEN" g.equates || List.mem_assoc "ZS_ROWS" g.equates) && !shadow_ok)
+  audio_bank := (if zx () && ((g.bank7 && not (List.mem_assoc "ZXP_ROWS" g.equates))
+                                || (List.mem_assoc "ZW_TAKEN" g.equates || List.mem_assoc "ZS_ROWS" g.equates) && !shadow_ok)
                  then 0 else g.audio_bank);
+  (* a PixelScroll's game (bank 7 kept at 0xC000): its songs in a data
+     bank all the same, mapped by the audio's trampolines from the copy of
+     port 0x7FFD (the screen shown kept), bank 7 back after *)
+  keep7 := zx () && g.bank7 && !audio_bank > 0;
   Hashtbl.reset audio_calls;
   line_wait := g.line_irq <> None && not (zx ());
+  pixel_scroll := List.mem_assoc "ZXP_ROWS" g.equates;
   let irq_world = match g.vblank with Some v -> world v | None -> Hashtbl.create 1 in
   (* MegaROM code banks: a proc's text cut out to its bank's buffer *)
   let bank_code : (int, Buffer.t) Hashtbl.t = Hashtbl.create 4 in
@@ -1306,6 +1596,9 @@ let build (g : game) =
       let named = ref [] and called = ref [] in
       if const_tables <> [] || measuring then begin
         let text = Buffer.sub buf before (Buffer.length buf - before) in
+        (* (a line marked ;@far names a table only to copy it out of its
+           bank: zt_bank_copy) *)
+        let text = String.concat "\n" (List.filter (fun l -> let k = String.length l in not (k >= 5 && (let rec f i = i + 5 <= k && (String.sub l i 5 = ";@far" || f (i + 1)) in f 0))) (String.split_on_char '\n' text)) in
         let n = String.length text in
         let is_id c = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c = '_' in
         let i = ref 0 in
@@ -1351,6 +1644,7 @@ let build (g : game) =
   if !audio_bank > 0 && zx () && (Hashtbl.mem used "zx_ula_shadow" || Hashtbl.mem used "zx_ula_bank") then
     fail "ula.shadow and ula.bank with the audio bank (bank auto on the songs): both write port 0x7FFD (not yet together)";
   if code_banks || !audio_bank > 0 then use "zt_bank_vars";
+  if g.stage_roms <> [] then use "zs_stage_vars";
   let hook = g.uses_ticks || g.vblank <> None in
   (match g.line_irq with Some (_, r) -> use r; use "rt_v9938_sync"; use "rt_v9938_vars" | None -> ());
   (* the controls of a controls: block: the routine that reads them *)
@@ -1375,7 +1669,7 @@ let build (g : game) =
   if g.bank7 && code_banks then fail "code banks with ula.draw_to or a Canvas of 2 pages: both want the 16 KB at 0xC000";
   if shadow && code_banks then fail "code banks and a world on the 128K: the world keeps bank 7 at 0xC000 (put the banked procedures in a game without a world)";
   let lib = if zx () then library (String.uppercase_ascii !target)
-        ([ "ZX" ] @ (if g.extra_rom <> "" || Hashtbl.mem used "zt_tiles_load" then [ "TILES" ] else []) @ (if g.clash then [ "CLASH" ] else [])
+        ([ "ZX" ] @ (if List.mem_assoc "ZW_AFTER" g.equates then [ "WAFTER" ] else []) @ (if g.extra_rom <> "" || Hashtbl.mem used "zt_tiles_load" then [ "TILES" ] else []) @ (if g.clash then [ "CLASH" ] else [])
          @ (if shadow then [ "SHADOW" ] else []) @ (if scroll then [ "SCROLL" ] else [])
          @ (if scroll2 then [ "SCROLL2" ] else [])
          @ (if List.mem ("ZS_ROAD", 1) g.equates then [ "CROAD" ] else [])
@@ -1384,6 +1678,10 @@ let build (g : game) =
          @ (if world || scroll then [] else [ "KEEP" ]))
     else library (String.uppercase_ascii !target)
         ((if List.mem_assoc "ZSX_SMOOTH" g.equates then [ "SMOOTH" ] else [])
+         @ (if g.scc then [ "SCC" ] else [])
+         @ (if List.mem_assoc "ZSX_FAR" g.equates then [ "FAR" ] else [])
+         @ (if List.mem_assoc "ZS_ONEBANK" g.equates then [ "ONEBANK" ] else [])
+         @ (if List.mem_assoc "ZW_AFTER" g.equates then [ "WAFTER" ] else [])
          (* screen 8: its sprite tables and mode changes (SC78), the
             multi-mode text (SC678); text on a bitmap page (TBX) *)
          @ (if g.sc8 then [ "SC78"; "SC678" ] else [])
@@ -1428,6 +1726,7 @@ let build (g : game) =
       | Some v, t -> add_init s.label (size t) (raw_bytes t v)
       | None, t -> add_zero s.label (size t)) g.globals;
   if hook then add_zero "sys_frame" 2;
+  if !Lib.tick > 1 || g.masked then add_zero "zt_tick0" 2;
   if !custom_input then (add_zero "zt_in_cur" (Controls.bytes ()); add_zero "zt_in_prev" (Controls.bytes ()));
   let rt_ram = Hashtbl.create 16 in
   List.iter (fun r -> List.iter (fun (n, sz, init) ->
@@ -1492,6 +1791,13 @@ let build (g : game) =
   Buffer.add_buffer out equs;
   (* the fixed sprites (msxdsl's): the hidden y, the highest slot shown + 1,
      the flush's loop that ends at a y of 208 *)
+  (* sprites masked: the beam's times, in units of 8 T-states (a 48K's
+     line 224, its picture's first at line 64; a 128K's 228, 63), the
+     flush's clock at its start (the interrupt, the wait, the input) *)
+  if g.masked then begin
+    let lt, l0 = if !target = "zx128" then 228, 63 else 224, 64 in
+    pr "ZBM_S0 equ %d\nZBM_RU equ %d\nZBM_T0 equ %d\nZBM_MARGIN equ %d\n" (l0 * lt / 8) lt 145 125
+  end;
   if g.fixed_top > 0 then begin
     pr "SPR_HIDE equ 213\n";
     if !target = "msx2" then pr "SPR_TOP equ %d\nSPR_FLUSH_LOOP equ rt_sprites_flush2.l\n" g.fixed_top
@@ -1512,19 +1818,25 @@ let build (g : game) =
   pr "\n    org 0x4000\nrom_header:\n    db \"AB\"\n    dw rt_boot\n    dw 0,0,0\n    ds 6,0\nrt_boot:\n    di\n    ld sp,0x%04X\n" stack;
   if g.rom_size > 0x4000 && not (zx ()) then
     pr "    ; page 2 (0x8000-0xBFFF) from the cartridge's slot\n    call RSLREG\n    rrca\n    rrca\n    and 3\n    ld c,a\n    ld b,0\n    ld hl,EXPTBL\n    add hl,bc\n    ld a,(hl)\n    and 0x80\n    or c\n    ld c,a\n    inc hl\n    inc hl\n    inc hl\n    inc hl\n    ld a,(hl)\n    and 0x0C\n    or c\n    ld h,0x80\n    call ENASLT\n    di\n";
-  (* an ASCII16 MegaROM: bank 1 in page 2 (the home's second half) *)
-  if g.megarom > 0 then pr "    ld a,1\n    ld (0x77FF),a\n";
+  (* a MegaROM's bank in page 2, A = Zeta's 16 KB bank (A lost): ASCII16's
+     one write; Konami SCC's 8 KB banks 2A at 0x8000, 2A + 1 at 0xA000 *)
+  let p2 = if g.scc then "    add a,a\n    ld (0x9000),a\n    inc a\n    ld (0xB000),a\n" else "    ld (0x77FF),a\n" in
+  (* an ASCII16 MegaROM: bank 1 in page 2 (the home's second half); the
+     SCC's are there from the start, written again (a mapper told by its writes) *)
+  if g.megarom > 0 then pr "    ld a,1\n%s" p2;
   if columns_end > ram0 then
     pr "    ld hl,0x%04X\n    ld de,0x%04X\n    ld bc,%d\n    ld (hl),0\n    ldir\n" ram0 (ram0 + 1) (columns_end - ram0 - 1);
   if init_bytes <> [] then pr "    ld hl,ram_init_data\n    ld de,0x%04X\n    ld bc,%d\n    ldir\n" ram_base (List.length init_bytes);
   (* the 128K: bank 0 at 0xC000 from the boot (rv_bank's 1 is the MSX's) *)
-  if zx () && (code_banks || !audio_bank > 0) then pr "    xor a\n    ld (rv_bank),a\n";
+  if zx () && (code_banks || !audio_bank > 0) then pr (if !keep7 then "    ld a,7\n    ld (rv_bank),a\n" else "    xor a\n    ld (rv_bank),a\n");
   let zsize = ram_end - zero_start in
   if zsize = 1 then pr "    xor a\n    ld (0x%04X),a\n" zero_start
   else if zsize > 1 then pr "    ld hl,0x%04X\n    ld de,0x%04X\n    ld bc,%d\n    ld (hl),0\n    ldir\n" zero_start (zero_start + 1) (zsize - 1);
   (* the fixed sprites' shadow SAT (after the zeros): every one hidden *)
   if g.fixed_top > 0 then pr "    ld hl,rv_sat\n    ld b,32\n    ld de,4\n.zsat:\n    ld (hl),SPR_HIDE\n    add hl,de\n    djnz .zsat\n";
   if Hashtbl.mem rt_ram "rv_txtpos" && not (zx ()) then pr "    ld hl,(NAMBAS)\n    ld (rv_txtpos),hl\n";
+  (* stages: the first's bank *)
+  if g.stage_roms <> [] then pr "    ld a,%d\n    ld (rv_sbank),a\n" g.sbank;
   if g.uses_dl then pr "    call rt_dl_reset\n";
   if List.exists (fun r -> r.rname = "zx_glinit") routines then pr "    call zx_glinit\n";
   (* the line interrupt (msxdsl's @proc(line=N), SPEC §8): on H.KEYI;
@@ -1541,25 +1853,25 @@ let build (g : game) =
     pr "; the frame interrupt (IM2): the frame counter, the handler\nrt_isr:\n    push af\n    push bc\n    push de\n    push hl\n    push ix\n    push iy\n    ex af,af'\n    push af\n    exx\n    push bc\n    push de\n    push hl\n";
     if hook then pr "    ld hl,(sys_frame)\n    inc hl\n    ld (sys_frame),hl\n";
     (* code banks: the home's bank 0 at 0xC000 while the handler runs *)
-    if code_banks || !audio_bank > 0 then pr "    ld a,(rv_bank)\n    push af\n    xor a\n    ld (rv_bank),a\n    ld a,0x10\n    ld bc,0x7FFD\n    out (c),a\n";
+    if (code_banks || !audio_bank > 0) && not !keep7 then pr "    ld a,(rv_bank)\n    push af\n    xor a\n    ld (rv_bank),a\n    ld a,0x10\n    ld bc,0x7FFD\n    out (c),a\n";
     (match g.vblank with Some v -> pr "    call %s\n" v.plabel | None -> ());
-    if code_banks || !audio_bank > 0 then pr "    pop af\n    ld (rv_bank),a\n    or 0x10\n    ld bc,0x7FFD\n    out (c),a\n";
+    if (code_banks || !audio_bank > 0) && not !keep7 then pr "    pop af\n    ld (rv_bank),a\n    or 0x10\n    ld bc,0x7FFD\n    out (c),a\n";
     pr "    pop hl\n    pop de\n    pop bc\n    exx\n    pop af\n    ex af,af'\n    pop iy\n    pop ix\n    pop hl\n    pop de\n    pop bc\n    pop af\n    ei\n    reti\n\n"
   end else
   if hook then begin
     pr "; the frame interrupt (H.TIMI): the frame counter, the handler\nrt_isr:\n    push af\n    ld hl,(sys_frame)\n    inc hl\n    ld (sys_frame),hl\n";
     (* code banks: the home's bank 1 in page 2 while the handler runs *)
     (* (rv_bank too: a wrapper the handler calls maps back what it finds there) *)
-    if code_banks || !audio_bank > 0 then pr "    ld a,(rv_bank)\n    push af\n    ld a,1\n    ld (rv_bank),a\n    ld (0x77FF),a\n";
+    if code_banks || !audio_bank > 0 then pr "    ld a,(rv_bank)\n    push af\n    ld a,1\n    ld (rv_bank),a\n%s" p2;
     (match g.vblank with Some v -> pr "    call %s\n" v.plabel | None -> ());
-    if code_banks || !audio_bank > 0 then pr "    pop af\n    ld (rv_bank),a\n    ld (0x77FF),a\n";
+    if code_banks || !audio_bank > 0 then pr "    pop af\n    ld (rv_bank),a\n%s" p2;
     pr "    pop af\n    ret\n\n"
   end;
   (match g.line_irq with
    | Some (_, r) ->
      (* S#1 read (it clears FH), R#15 back to 0 before the BIOS reads S#0;
         the routine when FH was set *)
-     pr "; the line interrupt (H.KEYI)\nrt_keyi:\n    ld a,1\n    out (VDP_CTRL),a\n    ld a,0x8F\n    out (VDP_CTRL),a\n    in a,(VDP_CTRL)\n    ld b,a\n    xor a\n    out (VDP_CTRL),a\n    ld a,0x8F\n    out (VDP_CTRL),a\n    ld a,b\n    rrca\n    ret nc\n%s" (if code_banks || !audio_bank > 0 then Printf.sprintf "    ld a,(rv_bank)\n    push af\n    ld a,1\n    ld (rv_bank),a\n    ld (0x77FF),a\n    call %s\n    pop af\n    ld (rv_bank),a\n    ld (0x77FF),a\n    ret\n\n" r else Printf.sprintf "    jp %s\n\n" r)
+     pr "; the line interrupt (H.KEYI)\nrt_keyi:\n    ld a,1\n    out (VDP_CTRL),a\n    ld a,0x8F\n    out (VDP_CTRL),a\n    in a,(VDP_CTRL)\n    ld b,a\n    xor a\n    out (VDP_CTRL),a\n    ld a,0x8F\n    out (VDP_CTRL),a\n    ld a,b\n    rrca\n    ret nc\n%s" (if code_banks || !audio_bank > 0 then Printf.sprintf "    ld a,(rv_bank)\n    push af\n    ld a,1\n    ld (rv_bank),a\n%s    call %s\n    pop af\n    ld (rv_bank),a\n%s    ret\n\n" p2 r p2 else Printf.sprintf "    jp %s\n\n" r)
    | None -> ());
   (* a MegaROM: the routines that map a bank in page 2 (and what they
      call while it is in) stay in page 1, before the code *)
@@ -1588,7 +1900,16 @@ let build (g : game) =
   (* the 128K's banks at 0xC000: code's, the audio's *)
   let zx_bank_list bank_texts = List.sort_uniq Stdlib.compare (List.map fst bank_texts @ (if !audio_bank > 0 then [ !audio_bank ] else [])) in
   let audio_rts = if !audio_bank > 0 then List.filter audio_family (List.map (fun r -> r.rname) routines) else [] in
+  (* stages (Scroller smooth … stages): the scroller's routines in page 1,
+     its data in the stage's bank (rv_sbank) mapped in page 2 *)
+  let stages = g.stage_roms <> [] in
+  let stage_family r =
+    stages && (List.exists (fun p -> String.starts_with ~prefix:p r) [ "zs_"; "zsx_" ] || r = "zw_tiles" || r = "zw_rows")
+    && not (String.ends_with ~suffix:"_vars" r) in
   let pinned = if g.megarom > 0 then [ "zt_img_load_b"; "rt_img_load_di" ]
+                                      @ List.filter stage_family (List.map (fun r -> r.rname) routines)
+                                      (* the SCC's flush maps the SCC over page 2 *)
+                                      @ (if g.scc then [ "rt_scc_flush" ] else [])
                                       @ (if g.sprite_group_banks <> [] then [ "zt_spr_load_b"; "zt_spr_load"; "rt_vcopy" ] else [])
                                       @ audio_rts
     else audio_rts in
@@ -1607,8 +1928,9 @@ let build (g : game) =
      maps it back) *)
   if !audio_bank > 0 then
     Hashtbl.iter (fun r () ->
-        let map = if zx () then "    ld (rv_bank),a\n    or 0x10\n    push bc\n    ld bc,0x7FFD\n    out (c),a\n    pop bc\n"
-          else "    ld (rv_bank),a\n    ld (0x77FF),a\n" in
+        let map = if !keep7 then "    ld (rv_bank),a\n    push bc\n    ld b,a\n    ld a,(rv_7ffd)\n    and 0xF8\n    or b\n    ld bc,0x7FFD\n    out (c),a\n    pop bc\n"
+          else if zx () then "    ld (rv_bank),a\n    or 0x10\n    push bc\n    ld bc,0x7FFD\n    out (c),a\n    pop bc\n"
+          else "    ld (rv_bank),a\n" ^ p2 in
         pr "za_%s:\n    ex af,af'\n    ld a,(rv_bank)\n    push af\n    ld a,%d\n%s    ex af,af'\n    call %s\n    ex af,af'\n    pop af\n%s    ex af,af'\n    ret\n" r !audio_bank map r map)
       audio_calls;
   (* code banks: a call (or jp) to a proc of another bank, or from a bank
@@ -1631,8 +1953,14 @@ let build (g : game) =
     else begin
       let b = match Hashtbl.find_opt bank_code g.sbank with
         | Some b -> b | None -> let b = Buffer.create 4096 in Hashtbl.replace bank_code g.sbank b; b in
-      List.iter (fun r -> if scroll_family r.rname then Printf.bprintf b ";@@ %s (bank %d)\n%s\n" r.rname g.sbank r.text) routines;
+      if not stages then
+        List.iter (fun r -> if scroll_family r.rname then Printf.bprintf b ";@@ %s (bank %d)\n%s\n" r.rname g.sbank r.text) routines;
       if g.extra_rom <> "" then Printf.bprintf b "; ---- the scroller's data\n%s" g.extra_rom;
+      (* the other stages' data, each in its bank *)
+      List.iter (fun (sb, text) ->
+          let b = match Hashtbl.find_opt bank_code sb with
+            | Some b -> b | None -> let b = Buffer.create 4096 in Hashtbl.replace bank_code sb b; b in
+          Printf.bprintf b "; ---- the scroller's stage in bank %d\n%s" sb text) g.stage_roms;
       banked_labels @ List.filter_map (fun r -> if scroll_family r.rname then Some (r.rname, g.sbank) else None) routines
     end in
   let banked_labels =
@@ -1715,9 +2043,11 @@ let build (g : game) =
     (* the trampolines; the ROM's tables and strings in page 1, seen
        from every bank *)
     let map = if zx () then "    ld (rv_bank),a\n    or 0x10\n    push bc\n    ld bc,0x7FFD\n    out (c),a\n    pop bc\n"
-      else "    ld (rv_bank),a\n    ld (0x77FF),a\n" in
+      else "    ld (rv_bank),a\n" ^ p2 in
     Hashtbl.iter (fun tr (b, target) ->
-        pr "%s:\n    ex af,af'\n    ld a,(rv_bank)\n    push af\n    ld a,%d\n%s    ex af,af'\n    call %s\n    ex af,af'\n    pop af\n%s    ex af,af'\n    ret\n" tr b map target map) tramps;
+        (* a stage's routine: the stage's bank, rv_sbank *)
+        let load = if stages && b = g.sbank then "ld a,(rv_sbank)" else Printf.sprintf "ld a,%d" b in
+        pr "%s:\n    ex af,af'\n    ld a,(rv_bank)\n    push af\n    %s\n%s    ex af,af'\n    call %s\n    ex af,af'\n    pop af\n%s    ex af,af'\n    ret\n" tr load map target map) tramps;
     pr "; ---- strings (page 1)\npage1_data:\n";
     List.iter (fun (l, s) -> pr "%s:\n    db %s\n" l (string_db s)) g.strings;
     print_tables ();
@@ -1766,8 +2096,81 @@ let build (g : game) =
       | l -> let row = List.filteri (fun i _ -> i < 16) l in
         pr "    db %s\n" (String.concat "," (List.map string_of_int row));
         rows (List.filteri (fun i _ -> i >= 16) l) in
-    rows g.sprite_bytes;
+    (* (the Spectrum draws from spr_zx below: the patterns themselves are
+       not needed in its memory) *)
+    if not (zx ()) then rows g.sprite_bytes;
     pr "spr_patterns_end:\n";
+    if zx () && g.masked then begin
+      (* sprites masked (zxbeam.asm): each frame's mask, the image with its
+         holes filled (what the frame's edges do not reach through its
+         paper) grown by a pixel all round; its box; at the 4 even shifts
+         the pairs (mask, image) of the bytes the mask touches, row by row,
+         a row left to right, the next right to left *)
+      let b = Array.of_list g.sprite_bytes in
+      let nf = Array.length b / 32 in
+      let img f = Array.init 16 (fun r -> (b.(f * 32 + r) lsl 8) lor b.(f * 32 + 16 + r)) in
+      let mask_of im =
+        let out = Array.make_matrix 16 16 false in
+        let ink y x = im.(y) land (0x8000 lsr x) <> 0 in
+        let rec fill y x =
+          if y >= 0 && y < 16 && x >= 0 && x < 16 && not out.(y).(x) && not (ink y x) then begin
+            out.(y).(x) <- true; fill (y - 1) x; fill (y + 1) x; fill y (x - 1); fill y (x + 1) end in
+        for k = 0 to 15 do fill 0 k; fill 15 k; fill k 0; fill k 15 done;
+        let sil = Array.init 16 (fun y -> List.fold_left (fun m x -> if out.(y).(x) then m else m lor (0x8000 lsr x)) 0 (List.init 16 Fun.id)) in
+        Array.init 16 (fun y ->
+            List.fold_left (fun m dy ->
+                let yy = y + dy in
+                if yy < 0 || yy > 15 then m else m lor sil.(yy) lor ((sil.(yy) lsl 1) land 0xFFFF) lor (sil.(yy) lsr 1)) 0 [ -1; 0; 1 ]) in
+      let boxes = Array.init nf (fun f ->
+          let im = img f in
+          let m = mask_of im in
+          let used = List.filter (fun r -> m.(r) <> 0) (List.init 16 Fun.id) in
+          match used with
+          | [] -> None
+          | r0 :: _ ->
+            let r1 = List.fold_left max r0 used in
+            let cm = List.fold_left (fun a r -> a lor m.(r)) 0 used in
+            let cols = List.filter (fun c -> cm land (0x8000 lsr c) <> 0) (List.init 16 Fun.id) in
+            Some (im, m, r0, r1, List.hd cols, List.fold_left max 0 cols)) in
+      pr "spr_zm:\n";
+      let offs = Array.make_matrix nf 4 0 and at = ref 0 in
+      Array.iteri (fun f bx ->
+          match bx with
+          | None -> ()
+          | Some (im, m, r0, r1, p0, p1) ->
+            for sl = 0 to 3 do
+              let sh = 2 * sl in
+              let c0 = (p0 + sh) / 8 and c1 = (p1 + sh) / 8 in
+              offs.(f).(sl) <- !at;
+              let bytes = List.concat (List.init (r1 - r0 + 1) (fun k ->
+                  let r = r0 + k in
+                  let vi = (im.(r) lsl 8) lsr sh and vm = (m.(r) lsl 8) lsr sh in
+                  let byte v c = (v lsr (8 * (2 - c))) land 255 in
+                  let cs = List.init (c1 - c0 + 1) (fun j -> c0 + j) in
+                  let cs = if k land 1 = 1 then List.rev cs else cs in
+                  List.concat_map (fun c -> [ 255 - byte vm c; byte vi c ]) cs)) in
+              at := !at + List.length bytes;
+              rows bytes
+            done) boxes;
+      (* each frame's 4 shifts, 8 bytes each: the pairs, the first byte,
+         the bytes, the box's first row, its rows - 1 (255: empty), the
+         drawing's cost and the erase's in its first character row (units
+         of 16 T-states, measured with tmp/zx/calls.ml: the flush's clock,
+         zxbeam.asm) *)
+      let dcost n l = (330 + 640 + l * (37 * n + 35) + 8) / 16
+      and ecost n l = (22 * n * l + 640 + 280 + 100 * n + 8) / 16 in
+      pr "spr_zm_desc:\n";
+      Array.iteri (fun f bx ->
+          match bx with
+          | None -> for _ = 0 to 3 do pr "    dw spr_zm\n    db 0,1,0,255,0,0\n" done
+          | Some (_, _, r0, r1, p0, p1) ->
+            for sl = 0 to 3 do
+              let sh = 2 * sl in
+              let c0 = (p0 + sh) / 8 and c1 = (p1 + sh) / 8 in
+              let n = c1 - c0 + 1 and l = r1 - r0 + 1 in
+              pr "    dw spr_zm + %d\n    db %d,%d,%d,%d,%d,%d\n" offs.(f).(sl) c0 n r0 (r1 - r0) (dcost n l) (ecost n l)
+            done) boxes
+    end else
     if zx () then begin
       (* the Spectrum's sprites, pre-shifted (SPEC §B2): each 16 x 16 frame
          (four patterns, the left column's 16 bytes then the right's) shifted
@@ -1827,7 +2230,7 @@ let build (g : game) =
   pr "; ---- runtime\n";
   (* the home's routines: their calls into a banked scroller's through
      trampolines *)
-  List.iter (fun r -> if not (List.mem r.rname pinned) && not (scroll_family r.rname) && not (scroll_family_b r.rname) then
+  List.iter (fun r -> if not (List.mem r.rname pinned) && (stages || not (scroll_family r.rname)) && not (scroll_family_b r.rname) then
                 pr ";@@ %s\n%s\n" r.rname (if g.sbank > 0 || g.sbank_b > 0 then rewrite 0 r.text else r.text)) routines;
   if List.exists (fun r -> r.rname = "zx_flip") routines then
     pr "zx_scr_tab:\n%s    dw 0\n" (String.concat "" (List.map (fun e -> "    dw " ^ e ^ "\n") (scr_table routines)));
@@ -1840,8 +2243,43 @@ let build (g : game) =
         rows (List.filteri (fun i _ -> i >= 16) l) in
     rows init_bytes
   end;
-  if shadow || scroll2 then pr "rom_end:\n    ASSERT rom_end <= 0xC000, \"%s (bank 7, the second screen, is there)\"\n" shadow_full
-  else if g.bank7 then pr "rom_end:\n    ASSERT rom_end <= 0xC000, \"the program must end under 0xC000 (bank 7, the second screen, is there)\"\n"
+  (* the 128K's data banks (const … bank N with bank 7 kept: no code
+     banks): each at 0xC000, its tables, copied out by zt_bank_copy *)
+  let data_banks () =
+    (* far_LABEL: a data bank's table named by the home only to copy it
+       out (zt_bank_copy), outside the check of the tables a bank reads *)
+    List.iter (fun (_, (s : Check.sym)) -> pr "far_%s equ %s\n" s.label s.label) g.banked;
+    List.iter (fun b ->
+        pr "; ---- bank %d (data)\n    org 0xC000\n" b;
+        List.iter (fun (b', (s : Check.sym)) ->
+            if b' = b then begin
+              pr "%s:\n" s.label;
+              let et = match s.sty with Rom (et, _) -> et | t -> t in
+              let rec rows = function
+                | [] -> ()
+                | l -> let row = List.filteri (fun i _ -> i < 16) l and rest = List.filteri (fun i _ -> i >= 16) l in
+                  if elem_size et = 2 then pr "    dw %s\n" (String.concat "," (List.map (fun v -> string_of_int (v land 0xFFFF)) row))
+                  else pr "    db %s\n" (String.concat "," (List.map (fun v -> string_of_int (v land 0xFF)) row));
+                  rows rest in
+              rows (List.map (Check.raw_of 0 et) s.rom)
+            end) g.banked;
+        if b = !audio_bank then
+          List.iter (fun (s : Check.sym) ->
+              if in_audio s then begin
+                pr "%s:\n" s.label;
+                let et = match s.sty with Rom (et, _) -> et | t -> t in
+                let rec rows = function
+                  | [] -> ()
+                  | l -> let row = List.filteri (fun i _ -> i < 16) l and rest = List.filteri (fun i _ -> i >= 16) l in
+                    if elem_size et = 2 then pr "    dw %s\n" (String.concat "," (List.map (fun v -> string_of_int (v land 0xFFFF)) row))
+                    else pr "    db %s\n" (String.concat "," (List.map (fun v -> string_of_int (v land 0xFF)) row));
+                    rows rest in
+                rows (List.map (Check.raw_of 0 et) s.rom)
+              end) g.tables;
+        pr "bank%d_end:\n    ASSERT bank%d_end <= 0xFDFD, \"bank %d is full\"\n    ds 0xFDFD - $, 0\n    jp rt_isr\n    ds 257, 0xFD\n    ds 0x10000 - $, 0\n" b b b)
+      (List.sort_uniq Stdlib.compare (List.map fst g.banked @ (if !audio_bank > 0 then [ !audio_bank ] else []))) in
+  if shadow || scroll2 then (pr "rom_end:\n    ASSERT rom_end <= 0xC000, \"%s (bank 7, the second screen, is there)\"\n" shadow_full; if zx () then data_banks ())
+  else if g.bank7 then (pr "rom_end:\n    ASSERT rom_end <= 0xC000, \"the program must end under 0xC000 (bank 7, the second screen, is there)\"\n"; data_banks ())
   else if zx () then begin
     if !Check.ula_bank_used then
       pr "rom_end:\n    ASSERT rom_end <= 0xC000, \"ula.bank: the program must end under 0xC000 (the bank window)\"\n"
@@ -1979,9 +2417,38 @@ let build (g : game) =
         | exception Zasm.Error (_, l2, m2) ->
           fail "the tables do not fit in page 1 (and then line %d: %s: %s)" l2
             (match List.nth_opt (String.split_on_char '\n' free) (l2 - 1) with Some l -> String.trim l | None -> "?") m2
-      end else
+      end else begin
+      (* ZT_FAILASM=FILE: the source that failed, to read *)
+      (match Sys.getenv_opt "ZT_FAILASM" with
+       | Some f -> Out_channel.with_open_bin f (fun oc -> output_string oc (String.concat "\n" lines))
+       | None -> ());
       fail "the assembly fails at its line %d (%s): %s" line
-        (match List.nth_opt lines (line - 1) with Some l -> String.trim l | None -> "?") m in
+        (match List.nth_opt lines (line - 1) with Some l -> String.trim l | None -> "?") m end in
+  (* a jump to a local label whose first instruction is a jump always
+     goes straight to that one's target (jump threading: .r7: jr .z76) *)
+  let () =
+    let alias = Hashtbl.create 64 in
+    let pending = ref [] and scope = ref "" in
+    List.iter (fun l ->
+        let t = String.trim l in
+        if t = "" || t.[0] = ';' then ()
+        else if String.ends_with ~suffix:":" t && not (String.contains t ' ') then begin
+          let name = String.sub t 0 (String.length t - 1) in
+          if name.[0] = '.' then (if not (String.starts_with ~prefix:".zj" name) then pending := name :: !pending)
+          else (scope := name; pending := [])
+        end else begin
+          (if String.starts_with ~prefix:"@@J" t then
+             match Hashtbl.find_opt jumps (int_of_string (String.sub t 3 (String.length t - 3))) with
+             | Some ("", target, _, pl) when target.[0] = '.' && pl = !scope ->
+               List.iter (fun n -> Hashtbl.replace alias (pl, n) target) !pending
+             | _ -> ());
+          pending := []
+        end) (String.split_on_char '\n' template);
+    let rec final pl t n = match Hashtbl.find_opt alias (pl, t) with
+      | Some t' when n < 8 && t' <> t -> final pl t' (n + 1)
+      | _ -> t in
+    Hashtbl.filter_map_inplace (fun _ ((cc, target, short, pl) as j) ->
+        if target <> "" && target.[0] = '.' then Some (cc, final pl target 0, short, pl) else Some j) jumps in
   (* jr where the target is near: assemble, shorten, again until nothing
      changes (shortening a jump only brings the others' targets nearer) *)
   (* (the sizes checked once the jumps are short: a bank full with the
@@ -2041,9 +2508,10 @@ let build (g : game) =
   (* the 128K's code banks follow the image: each 16 KB, cut out *)
   let rom, zx_banks =
     if zx () && (code_banks || !audio_bank > 0) && !Check.auto_top > 0 then o.Zasm.bytes, []    (* bank auto's measuring build: its labels only *)
-    else if zx () && (code_banks || !audio_bank > 0) then begin
+    else if zx () && (code_banks || !audio_bank > 0 || g.banked <> []) then begin
       let main = (try List.assoc "rom_end" o.Zasm.symbols with Not_found -> 0) - 0x8000 in
-      let bs = zx_bank_list (Hashtbl.fold (fun b _ acc -> (b, ()) :: acc) bank_code []) in
+      let bs = if not code_banks then List.sort_uniq Stdlib.compare (List.map fst g.banked @ (if !audio_bank > 0 then [ !audio_bank ] else []))
+        else zx_bank_list (Hashtbl.fold (fun b _ acc -> (b, ()) :: acc) bank_code []) in
       String.sub o.Zasm.bytes 0 main,
       List.mapi (fun i b -> b, String.sub o.Zasm.bytes (main + i * 0x4000) 0x4000) bs
     end else o.Zasm.bytes, [] in

@@ -8,7 +8,8 @@ MYNOS = ../mynos-lib/ocaml/mynos.cmi ../mynos-lib/ocaml/mynos.cma \
 PROGRAMS = gui.byte welcome.byte clock.byte services.byte terminal.byte recordings.byte files.byte \
 	tour.byte log_window.byte \
 	system.byte \
-	agent_window.byte ask.byte text.byte wifi_window.byte
+	agent_window.byte ask.byte text.byte wifi_window.byte approvals.byte agents.byte \
+	screensaver.byte copied.byte
 
 all: $(PROGRAMS)
 
@@ -23,6 +24,26 @@ system.byte: system.ml lesson.cmo $(MYNOS)
 
 tour.byte: tour.ml lesson.cmo $(MYNOS)
 	$(OCAMLC) mynos.cma lesson.cmo -o $@ tour.ml
+
+# the screensaver and its picture (mynos-o31g)
+screensaver.byte: labyrinth.ml screensaver.ml $(MYNOS)
+	$(OCAMLC) mynos.cma -o $@ labyrinth.ml screensaver.ml
+
+# Files: what a file is, the work on files (tests/clipboard tests it)
+files.byte: kinds.ml fileops.ml files.ml $(MYNOS)
+	$(OCAMLC) mynos.cma -o $@ kinds.ml fileops.ml files.ml
+
+# the Terminal, its terminal emulator apart (tests/vt tests it)
+terminal.byte: vt.ml terminal.ml $(MYNOS)
+	$(OCAMLC) mynos.cma -o $@ vt.ml terminal.ml
+
+# the Approvals window (mynos-hhmr.7)
+approvals.byte: approvals_window.ml $(MYNOS)
+	$(OCAMLC) mynos.cma -o $@ approvals_window.ml
+
+# the Agents window (mynos-hhmr.13)
+agents.byte: agents_window.ml $(MYNOS)
+	$(OCAMLC) mynos.cma -o $@ agents_window.ml
 
 # Ask MyNOS: the agent window, which knows itself by its name
 ask.byte: agent_window.byte

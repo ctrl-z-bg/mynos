@@ -9,6 +9,9 @@
 # HTTP=PORT forwards another host port to httpd. With /dev/kvm usable,
 # KVM runs the processor (KVM= emulates it). A Sound Blaster 16 plays
 # through the host's audio (SOUND=BACKEND chooses QEMU's, SOUND= none);
+# on the x86-64 through PipeWire, MyNOS can record from the host's
+# microphone too, on only while a program records (MIC=0: none; MIC=1:
+# through another backend, where QEMU may hold it open from the start);
 # with sound, QEMU's window is SDL's, not GTK's (QEMU_DISPLAY=gtk chooses
 # it again: with a sound card it froze). llm.env, if there is one
 # (see llm.env.example), is copied into the disk as /disk/llm.env, for llmd.
@@ -16,12 +19,13 @@
 # port: doc/decisions/console.md), with the host's copy and paste,
 # scrollback and fonts; QEMU's window shows the same. Ctrl-C goes to MyNOS:
 # close the window, or type Ctrl-A then X, to stop QEMU.
-# VIRTIO=1 gives MyNOS virtio devices (a virtio disk, a virtio network
-# card) instead of the PC's IDE disk and NE2000 (doc/decisions/virtio.md):
-# the default on x86-64, where VIRTIO=0 gives the IDE disk and NE2000
-# (with QEMU's NE2000, packets reach MyNOS hundreds of ms late: a TLS
-# connection takes about a second, against 0.1 s with virtio; see
-# BROWSER-TODO.md, "Network speed").
+# MyNOS gets virtio devices (a virtio disk, a virtio network card;
+# doc/decisions/virtio.md); VIRTIO=0 gives the PC's IDE disk and NE2000
+# instead. Under KVM those two are slow: the IDE disk writes 0.65 MB/s
+# against virtio's 43 (each word of a PIO write a trip to QEMU:
+# mynos-ro7), and with QEMU's NE2000 packets reach MyNOS hundreds of ms
+# late (a TLS connection about a second, against 0.1 s; BROWSER-TODO.md,
+# "Network speed").
 # PKG=local serves the packages just built (tmp/packages) to MyNOS from
 # this machine, and MyNOS upgrades the installed ones at boot: packages
 # tried before they are published.
@@ -45,8 +49,9 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 if [ "${ARCH:-i386}" = x86_64 ] && [ -d "$root/build/x86_64/tree/tools" ]; then
     cd "$root/build/x86_64/tree" && exec tools/run-demo.sh "$@"
 fi
-# virtio by default on x86-64; VIRTIO=0: the IDE disk and the NE2000
-if [ "${ARCH:-i386}" = x86_64 ]; then VIRTIO=${VIRTIO-1}; fi
+# virtio by default (on the i386 too since 2026-12-04, mynos-ro7);
+# VIRTIO=0: the IDE disk and the NE2000
+VIRTIO=${VIRTIO-1}
 if [ "${VIRTIO:-}" = 0 ]; then VIRTIO=; fi
 export VIRTIO
 if [ "${ARCH:-i386}" = aarch64 ]; then
@@ -78,6 +83,15 @@ if [ -f llm.env ] && [ -n "${DISK:-}" ]; then
     else
         tools/in-container.sh dev mcopy -o -i "$DISK" llm.env ::/llm.env
     fi && echo "run-demo.sh: llm.env copied to /disk/llm.env" >&2
+fi
+# the Telegram bot's token (and its pairing), as llm.env: telegramd, started
+# by init, reads /disk/telegram.env (telegram.env.example)
+if [ -f telegram.env ] && [ -n "${DISK:-}" ]; then
+    if command -v mcopy >/dev/null; then
+        mcopy -o -i "$DISK" telegram.env ::/telegram.env
+    else
+        tools/in-container.sh dev mcopy -o -i "$DISK" telegram.env ::/telegram.env
+    fi && echo "run-demo.sh: telegram.env copied to /disk/telegram.env" >&2
 fi
 # PKG=local: the packages just built (tools/build-all.sh, tmp/packages)
 # served from this machine, before they are published: /disk/pkg/url
@@ -136,6 +150,12 @@ if [ -z "${SOUND+set}" ]; then
     else echo "run-demo.sh: no audio backend found: no sound" >&2
     fi
 fi
+# the microphone (MIC), by default where QEMU opens it inactive, until the
+# guest records: through PipeWire (through ALSA it is live from the start:
+# doc/decisions/sound.md), with the x86-64's virtio sound card
+if [ "${SOUND:-}" = pipewire ] && [ "${ARCH:-i386}" = x86_64 ] && [ -n "$VIRTIO" ]; then MIC=${MIC-1}; fi
+if [ "${MIC:-}" = 0 ]; then MIC=; fi
+export MIC="${MIC:-}"
 # KVM: the host's processor, if /dev/kvm is there and ours
 if [ -z "${KVM+set}" ]; then
     if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then

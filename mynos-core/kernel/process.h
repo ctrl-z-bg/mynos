@@ -22,7 +22,7 @@
 #define __PROCESS_H__
 
 #include "tss.h"
-#include "mem/lmemtrack.h"
+#include "mem/regions.h"
 #include "global.h"
 #include "list.h"
 
@@ -61,8 +61,8 @@ typedef struct {
 
   processData_t * processData;
 
-  /* linear space map */
-  pdListEl * lmemmap;
+  /* its linear space's regions (mem/regions.h) */
+  rgmap_t regions;
 
   /* these are the lists of ports and channels of this process */
   list_t channelList[1];
@@ -98,6 +98,10 @@ typedef struct {
   /* page faults resolved for it (mynos-0ho): fresh pages allocated on
      use, copy-on-write copies (or a last reference made writable) */
   uint32_t faultsAlloc, faultsCow;
+  /* stopped (signal, native 46: Ctrl-Z): none of its threads is scheduled
+     until it is continued; they stay in the queues they are in, so that a
+     wake-up meanwhile is kept. stopTold: its parent's wait has said it */
+  uint32_t stopped, stopTold;
   /* its threads waiting in wait4 for a child, each on its own private
      semaphore: a child's end wakes them all (each may wait for another
      child). Beyond CHILD_WAITERS, on childSem, one at a time. */
@@ -135,7 +139,6 @@ extern uint32_t ncpus;
 /* the current process's pid */
 #define CURRPID (processTable[currProcess]->pid)
 
-int __OS_touchesRamdisk(vaddr_t start, uint32_t len);
 /* out of memory: the largest process (not init, not a driver) ends;
    1 if it is another than the caller (process.c) */
 int oomKillLargest(void);
@@ -167,11 +170,13 @@ void initProcessTable();
 
 process_descriptor_t * spawnProcess(process_descriptor_t * desc, 
 				    uint32_t * test_start, uint32_t test_len,
-				    char ** argv, char ** envp);
+				    char ** argv, char ** envp, int user);
 int createProcess(uint32_t * elf, uint32_t len, char ** argv, char ** envp,
-		  pid_t ppid, uint32_t privileges);
+		  pid_t ppid, uint32_t privileges,
+		  int user);
 void killProcess(int status);
 int _mynos_syscall_kill(pid_t pid);
+int _mynos_syscall_signal(pid_t pid, int sig);
 int allocPid(void);
 /* frees the frames of an address space given its page directory's and
    its mirror's frames (an ended process's, or a fork's that failed) */
@@ -189,6 +194,13 @@ void freeProcessDescriptor(pid_t pid);
 #define SIGILL  4
 #define SIGFPE  8
 #define SIGKILL 9
+#define SIGINT 2
+#define SIGTERM 15
+#define SIGCONT 18
+#define SIGSTOP 19
+#define SIGTSTP 20
+/* ... and of one stopped (wait4 with WUNTRACED) */
+#define STOP_STATUS(sig) (((sig) << 8) | 0x7F)
 #define SIGSEGV 11
 
 #endif

@@ -99,7 +99,7 @@ to 422, and few.
 
 ## D.3 The calls
 
-The kernel answers the 55 call numbers below. Every other number gets
+The kernel answers the 49 call numbers below. Every other number gets
 `-ENOSYS` (D.5).
 
 **Processes.**
@@ -109,7 +109,7 @@ The kernel answers the 55 call numbers below. Every other number gets
 | 1 | `exit` | ends the calling thread; with the process's last thread, the process (D.7) |
 | 252 | `exit_group` | ends the process, with the status for its parent; a non-zero status is written to the log |
 | 2 | `fork` | a copy of the process, its memory shared copy-on-write; the child has one thread, a copy of the caller (as POSIX says); `-ENOMEM`, with what it took freed, when memory runs out |
-| 114 | `wait4` | waits for a child (`pid` > 0: that one; -1 or 0: any, as there are no process groups) and collects its status; option `WNOHANG` only; the resource usage is not filled; `-ECHILD` without children |
+| 114 | `wait4` | waits for a child (`pid` > 0: that one; -1 or 0: any, as there are no process groups) and collects its status; options `WNOHANG` and `WUNTRACED` only; the resource usage is not filled; `-ECHILD` without children |
 | 7 | `waitpid` | the same as `wait4` |
 | 20 | `getpid` | the pid (appendix A.4) |
 | 122 | `uname` | `MyNOS`, `mynos`, the version (`1.0`, appendix A.2), `#1`, `i386` |
@@ -125,15 +125,10 @@ There is no `execve`: a program starts another with the native `spawn`
 run by MyNOS's shell, `sh -c`, and waited for; OCaml's `Sys.command`
 goes through it.
 
-**Memory.**
-
-| No. | Call | On MyNOS |
-|---|---|---|
-| 192 | `mmap2` | anonymous memory: fresh, zeroed pages, allocated on first use; the address hint, protection, flags, file and offset are ignored; `-ENOMEM` when there is no room. A file is mapped by libmynos, through the external pager (B.14), before the call is made |
-| 90 | `mmap` | the same, with the arguments in a structure in the caller's memory (the old i386 form) |
-| 91 | `munmap` | gives the pages back |
-| 125 | `mprotect` | accepted, and nothing is done: pages are read-write |
-| 163 | `mremap` | `-ENOMEM`: a mapping never grows or moves, so musl's `realloc` allocates anew and copies, as on Linux when a mapping cannot grow |
+**Memory.** None: `mmap`, `munmap`, `mprotect`, `madvise` and `mremap`
+are libmynos's functions over native call 43, the kernel's regions (D.4,
+B.5); MyNOS is a microkernel, and Linux's memory semantics are policy,
+not the kernel's.
 
 There is no `brk` (45): it fails with `-ENOSYS`, and musl's `malloc`
 falls back to `mmap`. Zeroed pages are a requirement, not a courtesy:
@@ -160,8 +155,13 @@ services.
 | 54 | `ioctl` | `TIOCGWINSZ` on descriptors 0-2: 25 rows, 80 columns (musl's `isatty` asks it); anything else `-ENOTTY` |
 
 **Time.** The clocks come from `kernel/time.c`: timer ticks at 1000 Hz,
-plus, for `CLOCK_REALTIME`, the CMOS clock read once at boot. Their
-resolution is therefore 1 ms. The CPU-time clocks
+plus, for `CLOCK_REALTIME`, the CMOS clock read once at boot, or the
+network's time once `timed` has set it (native call 45, `setTime`). Their
+resolution is therefore 1 ms. The ticks are time, not the timer's
+interrupts, which a busy kernel takes late: they are counted by the
+processor's own counter (AArch64's `CNTVCT`; the TSC on a PC, where it
+runs at one speed, measured at boot; on an older PC each interrupt is a
+tick). The CPU-time clocks
 (`CLOCK_PROCESS_CPUTIME_ID`, `CLOCK_THREAD_CPUTIME_ID`) give the
 process's CPU time, the timer ticks that found it running, kept in its
 descriptor (`cpuTicks`), and the calling thread's, counted the same way
@@ -282,6 +282,56 @@ takes. Until November 2026 none of this worked (mynos-d6k):
 `fopen` opened the module-1 file, `fgets(stdin)` failed, `printf` went to
 the text screen.
 
+**Calls the library answers itself.** MyNOS is a microkernel: what a
+Linux program asks of a Linux kernel and MyNOS can answer with what it
+already offers is answered in the program, by a library function (man 3,
+not man 2), never by a new kernel call. `mynos-lib/src/linux.c` replaces
+musl's `sysinfo` (and `__lsysinfo`, which `sysconf` calls for
+`_SC_PHYS_PAGES` and `_SC_AVPHYS_PAGES`: the RAM from the kernel's
+statistics, native 38, less every process's pages), `prctl`'s
+`PR_SET_NAME` and `PR_GET_NAME` (the thread's name, native calls 42 and
+41), `setpriority` and `getpriority` (no nice levels: accepted, nice 0),
+`sched_getscheduler`, `sched_getparam` and `pthread_getschedparam`
+(`SCHED_OTHER`, priority 0). `mynos.mk` names the object with
+`-u __mynos_linux_calls`, as stdio's (mynos-85zk.2.2).
+
+**Memory is the library's too** (mynos-85zk.2.3). `linux.c` gives
+`mmap` (mmap2), `munmap`, `mprotect`, `madvise`, `posix_madvise` and
+`mremap`, and musl's internal `__mmap`, `__munmap`, `__mprotect`,
+`__madvise` and `__mremap`, which its `malloc` and `pthread_create`
+call. They work over the kernel's regions, native call 43 (B.5), which
+is the mechanism; Linux's meanings are these functions':
+- `PROT_NONE` reserves (addresses, no access, no memory), and a
+  protection commits (zeroed pages at their first touch).
+- The address is a hint; `MAP_FIXED` replaces what is there, in one
+  native call; `MAP_FIXED_NOREPLACE` refuses taken pages (`EEXIST`).
+- `mprotect` gives a reservation access; `PROT_NONE` keeps committed
+  pages' contents. Read-only, no access and never executed are enforced
+  by the kernel (B.5); a file opened read-only made writable is
+  `EACCES`.
+- `madvise`'s `MADV_DONTNEED` and `MADV_FREE` drop the contents,
+  `MADV_DONTFORK` and `MADV_DOFORK` choose what a child gets, and the
+  other advice is a hint for mapped pages (`ENOMEM` if not).
+- `munmap` gives any part of any mappings back, free pages let be.
+- `mremap` shrinks in place, but never grows or moves (`ENOMEM`: musl's
+  `realloc` copies), and answers `EFAULT` where nothing is mapped.
+
+A file's mapping stays `fileio.c`'s (through pagerd, B.14), which calls
+these for anonymous memory.
+
+musl makes two memory calls with the system call instruction itself,
+which no function could replace; `linux.c` replaces the functions they
+are in:
+- `__unmapself`, by which a detached thread that ends gives its stack
+  back: the native release, then the thread's exit, in assembly for each
+  architecture.
+- `__init_tls`, which lays out the main thread's TLS: musl 1.2.5's, its
+  one `mmap` made native call 43 (a static buffer when the TLS is small).
+  It calls musl's own `__copy_tls` and `__init_tp`. The size of musl's
+  private `struct pthread` has a bound there, never smaller.
+
+The kernel has no Linux memory call.
+
 ## D.5 Unknown calls
 
 A call whose number is not in D.3 returns `-ENOSYS` (-38), as Linux does
@@ -310,15 +360,16 @@ checks the behaviour with call 400.
 A Linux program does not start at `main`. It starts at `_start`, which
 expects the stack to hold what the kernel prepared: the argument count,
 the arguments, the environment and the auxiliary vector. musl reads all
-of it before `main`. `buildInitialStack` in `kernel/process.c` writes it
-in the top page of the new process's stack:
+of it before `main`. `fillInitialStack` (`kernel/initstack.c`, the same
+for every architecture) writes it, and the loader puts it at the top of
+the new process's stack:
 
 ```
   top of the user stack  ┌──────────────────────────────────┐
-                         │ "argv[0]" "argv[1]" … "envp[0]" … │ the strings, copied
-                         │                                  │ from the top down
+                         │ "argv[0]" "argv[1]" … "envp[0]" … │ 16 random bytes, the strings,
+                         │                                  │ copied from the top down
                          │ (free: the size is rounded to 16)│
-                         │ 0  0           auxv: AT_NULL     │
+                         │ auxv, ended by 0 0 (AT_NULL)     │
                          │ 0                                │
                          │ &envp[n-1] … &envp[0]            │
                          │ 0                                │
@@ -333,17 +384,21 @@ in the top page of the new process's stack:
   parent gave; `libmynos` passes the parent's environment by default,
   with `PWD` set to the parent's current directory. Without arguments the
   kernel uses `argv = { "mynos" }`.
-- **It must fit in one page.** Vectors and strings together are limited
-  to 4,096 bytes; a `spawn` that asks for more fails. Before that, the
-  kernel checks the vectors a parent passes: fewer than 1,024 entries,
-  each string shorter than 4,096 bytes.
-- **The auxiliary vector is empty**: only its terminator, `AT_NULL`.
-  musl copes; without `AT_SYSINFO`, for instance, it makes its calls
-  with `int 0x80`.
-- **The user stack** is 256 pages (1 MB), below the kernel stack and the
-  process information at the top of the address space. Only the top page,
-  which holds this structure, is allocated at once; the others are
-  allocated when first touched.
+- **It takes 256 KB at most**, strings and pointers together
+  (`INITIAL_STACK_BYTES`; one page until December 2026); a `spawn` that
+  asks for more fails, before anything is taken for the process. The
+  strings are the parent's memory, which another of its threads may change
+  meanwhile, as it may the pointers to them: they are measured, then
+  copied with each pointer and length looked at again, and refused if they
+  no longer fit or are not the parent's.
+- **The auxiliary vector** has the program's headers (`AT_PHDR`,
+  `AT_PHENT`, `AT_PHNUM`: musl finds the TLS there), `AT_PAGESZ`,
+  `AT_ENTRY` and `AT_RANDOM`, 16 random bytes for the stack protector.
+  Without `AT_SYSINFO`, musl makes its calls on the i386 with `int 0x80`.
+- **The user stack** is 2,048 pages (8 MB), below the kernel stack and the
+  process information at the top of the address space. Only the pages that
+  hold this structure are allocated at once; the others are allocated when
+  first touched.
 
 The first thread starts at the ELF entry point with ESP (and EBP)
 pointing at `argc`, in user mode, with the plain data segment in every
@@ -490,7 +545,7 @@ service learns that a client went away when its channel breaks
 
 - The calls are a subset, and some are partial: `mmap` gives anonymous
   memory only (libmynos maps a file through the external pager, B.14;
-  a static binary of another libc cannot), `mprotect` does nothing, the signal calls are accepted
+  a static binary of another libc cannot), the i386 runs any readable page, the signal calls are accepted
   without effect, `kill` reaches only oneself. The CPU time is
   sampled at each tick, not measured, and is all user time.
   The gaps are collected in mynos-51c.
@@ -502,7 +557,7 @@ service learns that a client went away when its channel breaks
   replaces `fopen` only (D.4).
 - The kernel's own file calls ignore their path: on a system without
   file services every `open` and `stat` finds module 1.
-- The initial stack must fit in one page; the auxiliary vector is empty.
+- The arguments and the environment take 256 KB at most, together.
 - Futexes: 256 waiters in all; no priority inheritance or robust lists.
 - The clocks tick at 1000 Hz: no time is finer than 1 ms, and a sleep
   lasts what it asked plus up to a tick. The tick counter has 32 bits:

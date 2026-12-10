@@ -1,0 +1,40 @@
+<!doctype html>
+<meta charset=utf-8>
+<title>A transformed inline replaced element (img, canvas): its getBoundingClientRect where the transform puts it, its offsetWidth as laid out (CSS Transforms 1, CSSOM View)</title>
+<script src=/resources/testharness.js></script>
+<script src=/resources/testharnessreport.js></script>
+<style>
+  body { margin: 0 }
+  div { position: absolute; left: 0; line-height: 0 }
+  img, canvas { width: 60px; height: 60px; vertical-align: top; background: green }
+</style>
+<body>
+<div style="top: 0"><img id=scaled src=/images/green.png style="transform: scale(0.5)"></div>
+<div style="top: 100px"><img id=moved src=/images/green.png style="transform: translate(10px, 20px)"></div>
+<div style="top: 200px"><canvas id=canvas width=60 height=60 style="transform: scale(2); transform-origin: 0 0"></canvas></div>
+<div style="top: 400px; overflow: hidden; width: 200px; height: 200px; position: absolute"><img id=clipped src=/images/green.png style="transform: scale(0.5)"></div>
+<script>
+const box = id => document.getElementById(id).getBoundingClientRect();
+test(() => {
+  const r = box("scaled");
+  assert_equals(r.width, 30, "width"); assert_equals(r.height, 30, "height");
+  assert_equals(r.left, 15, "left"); assert_equals(r.top, 15, "top");
+  assert_equals(document.getElementById("scaled").offsetWidth, 60, "offsetWidth: as laid out");
+}, "an img scaled by half about its centre");
+test(() => {
+  const r = box("moved");
+  assert_equals(r.left, 10, "left"); assert_equals(r.top, 120, "top"); assert_equals(r.width, 60, "width");
+}, "an img translated");
+test(() => {
+  const r = box("canvas");
+  assert_equals(r.width, 120, "width"); assert_equals(r.left, 0, "left"); assert_equals(r.top, 200, "top");
+}, "a canvas scaled from its top left corner");
+test(() => {
+  const r = box("clipped");
+  assert_equals(r.width, 30, "width"); assert_equals(r.top, 415, "top");
+}, "an img scaled in an overflow: hidden box");
+test(() => {
+  assert_equals(document.elementFromPoint(20, 20), document.getElementById("scaled"), "inside its scaled box");
+  assert_not_equals(document.elementFromPoint(5, 5), document.getElementById("scaled"), "outside its scaled box");
+}, "a scaled img hit where the transform puts it");
+</script>

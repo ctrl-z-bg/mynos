@@ -36,8 +36,9 @@
                                 console service (MYNOS_CONSOLE)            */
 #define CONSOLE_FOREGROUND 4 /* (pid:I): a program the caller started and
                                 waits for (0: none) -> U. Ctrl-C ends it
-                                (an interrupt), unless the mode has
-                                CONSOLE_NOSIG                              */
+                                and all it started, Ctrl-Z stops them,
+                                unless the mode has CONSOLE_NOSIG. One that
+                                is stopped goes on, with the mode it had   */
 #define CONSOLE_SIZE       5 /* () -> (cols:I,rows:I): the screen's size (a
                                 terminal window's, as it is now)           */
 #define CONSOLE_READY      6 /* () -> B: a Read would answer at once (input,
@@ -48,7 +49,7 @@
 /* mode bits (as termios ICANON and ECHO, which libmynos translates) */
 #define CONSOLE_CANON 1  /* line editing: input comes by whole lines */
 #define CONSOLE_ECHO  2  /* typed characters are shown */
-#define CONSOLE_NOSIG 4  /* Ctrl-C is a character, not an interrupt (termios
+#define CONSOLE_NOSIG 4  /* Ctrl-C, Ctrl-Z are characters, not an interrupt (termios
                             without ISIG: editors) */
 #define CONSOLE_RELEASES 8 /* raw mode: key releases too, after the keys,
                             as kitty's keyboard protocol reports them:
@@ -65,6 +66,13 @@
                             the grey keys, E0 before them), Shift, Ctrl and
                             Alt alone too (displayd: the windows that ask
                             for raw keys, mynos-qih6.6) */
+#define CONSOLE_RAWOUT 32 /* output as written: LF moves down only (termios
+                            without OPOST or ONLCR: GNU Emacs, curses).
+                            Without it a terminal writes LF as CR LF, as a
+                            tty's output processing would (MyNOS has none
+                            between a program and its terminal). The
+                            Terminal window's; the text console's LF is
+                            CR LF always */
 
 /* the screen (the kernel's terminal, VT100-like) */
 #define CONSOLE_ROWS 25

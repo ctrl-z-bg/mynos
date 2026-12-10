@@ -1,0 +1,7 @@
+<!doctype html>
+<script>
+const n = new URLSearchParams(location.search).get("n");
+parent.postMessage("starts " + n, "*");
+addEventListener("load", () => setTimeout(() => parent.postMessage("loaded " + n, "*"), 10));
+addEventListener("message", e => { if (e.data === "ping") e.source.postMessage("pong " + n, "*"); });
+</script>

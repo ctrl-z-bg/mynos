@@ -9,7 +9,8 @@ How the network is built is told in chapter 19 and appendix E.
 
 ## 9.1 Before you start
 
-In QEMU, MyNOS has an NE2000 network card on QEMU's **user network**: a
+In QEMU, MyNOS has a network card (virtio's; with `VIRTIO=0`, an
+NE2000) on QEMU's **user network**: a
 small private network that QEMU builds inside itself, with a router, a
 name server and a way out to the real network of your computer.
 
@@ -17,7 +18,7 @@ name server and a way out to the real network of your computer.
    ┌──────────────────────── QEMU ─────────────────────────┐
    │                                                       │
    │   MyNOS  10.0.2.15 ──────── 10.0.2.2  the router ─────┼──► your computer,
-   │   (netd: NE2000,            10.0.2.3  the name server │    and the Internet
+   │   (netd: virtio,            10.0.2.3  the name server │    and the Internet
    │    lwIP, TLS)                                         │
    └───────────────────────────────────────────────────────┘
 ```
@@ -315,6 +316,10 @@ hold configuration and keys: they are not sent, nor listed.
 whose client reaches `vncd` through a WebSocket of `httpd`'s (chapter
 10.16), for whoever may write here, and for MyNOS itself.
 
+`/approvals` is not a file either: the questions agents ask before they
+change things, answered from a browser, once `/disk/approvals.key` holds
+a key (chapter 12, 12.6).
+
 > **THE MyNOS FACTOR — The network is a program you can watch.**
 > In MyNOS the TCP/IP stack and the card's driver are one ordinary
 > process, `netd`. Type `trace ping 10.0.2.2 1` and the recording shows
@@ -365,8 +370,8 @@ https://github.com/ctrl-z-bg/mynos-packages.
 | `pkg info NAME` | description, version, licence, size, the MyNOS it was built on, whether installed |
 | `pkg install NAME...` | download, check, install (again, if it is installed) |
 | `pkg install -s NAME...` | the same, compiled from its sources |
-| `pkg remove NAME...` | remove the program and its files |
-| `pkg optimize NAME...` | compile an installed package to native code, here (a Raspberry Pi with the compiler on its card, an x86-64 MyNOS with it on its disk: chapter 13, PKG); `-u` back to its bytecode |
+| `pkg remove NAME...` | remove the program and its files, and the packages installed only because it needed them; not a package that others need |
+| `pkg optimize NAME...` | compile an installed package to native code, here (a Raspberry Pi with the compiler on its card, an x86-64 MyNOS with it on its disk: chapter 13, PKG), unless it is already; `-f` compiles it again all the same; `-u` back to its bytecode |
 | `pkg categories` | the categories (productivity, internet, multimedia, games, emulators, programming, system, documentation, demos), each with its packages |
 | `pkg list -c CATEGORY` | the packages of one category |
 | `pkg search WORD` | the packages whose name, description or category has the word |
@@ -492,6 +497,14 @@ reading files and directories; opening for writing, removing, renaming
 are refused with `read_only`. While it exports something, `ipcd`
 announces the machine on the local network every ten seconds: its name
 and its key (sshd's, `/disk/ssh/ssh_host_ed25519_key`), signed.
+
+A line may end with machines' names: `approvals full pc` exports
+approvals to the machine `pc` only; another gets `not_allowed`. Each
+machine proves its key to the other's `ipcd` when it connects, so the
+services there know who calls: the machine, and the program on it (a
+service sees it in `Ipc.caller`; `llmd` counts each machine's use and can
+limit it, `LLM_<NAME>_REMOTE_DAY_COST`; `approvalsd` names it). A
+request that comes before the proof waits for it, 5 seconds at most.
 
 **Finding it, and trusting it.** On the other machine, start `ipcd` and
 look:
@@ -691,3 +704,4 @@ file can pretend to be it. In MyNOS every program can read every file.
 | `wg: this netd has no WireGuard` | MyNOS is older than 2026-12-03 |
 | `wg up` works, `latest handshake` never comes | the other machine does not know this one's public key, or its `AllowedIPs`, or `Endpoint` is wrong, or a firewall blocks its UDP port |
 | `read_only: fatfs is exported read-only; ...` | the other machine lets the service be read only |
+| `not_allowed: approvals is not exported to this machine` | the other machine's exports line names other machines (9.10) |

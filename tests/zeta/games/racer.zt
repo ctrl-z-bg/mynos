@@ -13,6 +13,21 @@
 # input: 200:SPACE 210: 300:UP
 # expect log: checkpoint score 15
 # expect screen: OUT OF FUEL
+# expect log: crash lives 2
+# expect log: respawn
+# scenario: over
+# The last car wrecked (the lives poked): the title again (the MSX2's
+# road, a hardware scroller, hidden as the title starts).
+# on: msx
+# frames: 2400
+# poke: 400:g_lives:1
+# input: 200:SPACE 210: 300:UP 600:UP+LEFT 800:UP
+# expect log: crash lives 0
+# expect screen: TOP 001000
+# scenario: title
+# The record on the title: TOP and the hundreds of points, then a 0.
+# frames: 190
+# expect screen: TOP 001000
 # scenario: cost
 # The frames of the race (the road at 2 pixels a frame, the traffic).
 # on: msx
@@ -21,11 +36,22 @@
 # cost: 300
 # expect screen: 000000
 # scenario: zx
+# The Spectrum's road: 3 rows of the next view a frame at most (a frame
+# not overrun), 8 pixels in 8 frames; the gas held, the first checkpoint.
 # on: zx
 # frames: 2400
 # input: 30:SPACE 40: 100:UP
-# expect log: checkpoint score 15
-# expect screen: OUT OF FUEL
+# expect log: checkpoint score 50
+# scenario: zx wreck
+# Steering into the trees: a wreck, the car again at a stop, three times,
+# then the title.
+# on: zx
+# frames: 2400
+# input: 30:SPACE 40: 100:UP 400:UP+LEFT 600:UP
+# expect log: crash lives 2
+# expect log: respawn
+# expect log: crash lives 0
+# expect screen: TOP 001000
 # scenario: zx cost
 # on: zx
 # frames: 400
@@ -44,7 +70,12 @@ tiles road_t = txt "racer/road.txt" names "grass grass2 asphalt curb_r curb_w la
 tiles hud_t = txt "racer/hud.txt" names "life pump bar0 bar1 bar2 bar3 bar4 bar5 bar6 bar7 bar8" palette {'X': light_red}
 
 sprites clash                   # the Spectrum: a sprite's colour into its cells
-sprite car_s = txt "racer/car.txt" color medium_red              # up, then the spin
+# the car, up then the spin: on the MSX two sprites (red, then the
+# others in the second colour); on the Spectrum one ink, the windows holes
+when msx:
+    sprite car_s = txt "racer/car.txt" palette {'R': medium_red, 'W': white, 'K': black} layers 2
+when zx:
+    sprite car_s = txt "racer/car_zx.txt" color medium_red
 sprite traffic_s = txt "racer/traffic.txt" color light_blue
 sprite can_s = txt "racer/can.txt" color light_red
 sprite boom_s = txt "racer/boom.txt" color light_yellow
@@ -123,11 +154,11 @@ proc make_row(y: u16):
     let h: u8 = u8(t) * 37 + u8(t >> 8)
     let g: u8 = road_t.grass
     if h & 16 != 0: g = road_t.grass2
-    for i in 0..32: road_buf[i] = g
+    road.fill(0, 32, g)
     let a: u8 = road_t.asphalt
     if m == 1: a = road_t.check
     elif m == 2: a = road_t.finish
-    for i in 0..w: road_buf[x + i] = a
+    road.fill(x, w, a)
     if m == 0 and u8(t) & 4 != 0:
         let k: u8 = 4
         while k < w - 1:
@@ -182,9 +213,10 @@ actor Car racer top 2.0 accel 0.03125 band 1.25 brake 0.0625 drag 0.015625 steer
     anims stand 0, walk 0, hurt [1, 2, 3, 0] every 4
     rough slow speed 0.75
     gas while fuel > 0 and race_t > 90 and finished == 0
-    crash safe 90 sound wreck_s priority 4
+    crash dying 60 safe 90 sound wreck_s priority 4
     hurt knock 1.0 for 40 slow 0.5 sound bump_s priority 2
-    on crash: log "crash lives {}", lives; spawn Boom(x = u8(car.x), y = CAR_Y); car.x = ufix(mid_x(road.row_at(CAR_Y + 8)))
+    on crash: log "crash lives {}", lives; spawn Boom(x = u8(car.x), y = CAR_Y)
+    on respawn: log "respawn"; car.x = ufix(mid_x(road.row_at(CAR_Y + 8)))
     on hurt: spill()
 
 # the traffic: down the screen with the road, slower than you; a weaver
@@ -213,7 +245,7 @@ actor Can max 2 hitbox (3, 3, 10, 10) sprite can_s scrolls with road:
         let py: u8 = u8(y)
         if py >= 192: kill
         x = ufix(lane_x(road.row_at(py + 8), off))
-        if hits Car:
+        if car.dying_t == 0 and hits Car:
             if fuel + 16 > FUEL: fuel = FUEL
             else: fuel += 16
             score += 50
@@ -256,6 +288,9 @@ proc finish_line():
 # ---------------------------------------------------------------- the screens
 screen Title music title_m:
     text center 5, "RACER"
+    text 9, 8, "TOP"
+    number 13, 8, top digits 5
+    text 18, 8, "0"
     text 4, 15, "LEFT/RIGHT      STEER"
     text 4, 16, "UP/SPACE        GAS"
     text 4, 17, "DOWN            BRAKE"
@@ -283,7 +318,7 @@ scene Play music race_m:
         if finished > 0:
             finished += 1
             if finished == 240: done
-        elif fuel == 0 and car.v == 0:
+        elif fuel == 0 and car.v == 0 and car.dying_t == 0:
             say "OUT OF FUEL" for 240
             over
     # the fuel runs down while the car moves; a beep when it is low

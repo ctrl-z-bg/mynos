@@ -53,16 +53,15 @@ int32_t _mynos_syscall_WRONGSYSCALL(uint32_t syscall_id) {
    It used to only store a wake-up time nobody read, in the wrong unit. */
 /* spawn (30): start a new process, child of the caller, from an ELF image
    in the caller's memory, with arguments and environment (NULL-terminated
-   vectors, either may be NULL). Returns the pid or a MYNOS_ERR_* code. */
+   vectors, either may be NULL), 256 KB of them in all at most
+   (initstack.h). Returns the pid or a MYNOS_ERR_* code. */
 int _mynos_syscall_spawn(uint32_t * elf, uint32_t len, char ** argv,
 			 char ** envp, uint32_t privileges) {
-  if (!__mem_userArea(elf, len) || __mem_userVector(argv, 1024, 4096) < 0 ||
-      __mem_userVector(envp, 1024, 4096) < 0)
-    return MYNOS_ERR_INVALID;
+  if (!__mem_userArea(elf, len)) return MYNOS_ERR_INVALID;
   /* a child gets at most its parent's privileges */
   if (privileges & ~processTable[currProcess]->privileges)
     return MYNOS_ERR_DENY;
-  return createProcess(elf, len, argv, envp, CURRPID, privileges);
+  return createProcess(elf, len, argv, envp, CURRPID, privileges, 1);
 }
 
 /* channelPeer (26): the pid of the process at the other end of one of the
@@ -149,12 +148,13 @@ long _mynos_syscall_dmaAlloc(uint32_t npages, paddr_t * phys) {
 }
 
 /* processInfo (27): a process's privileges, with MYNOS_PROC_ALIVE while
-   it runs; MYNOS_ERR_INVALID if there is no such pid (it ended and was
+   it runs (and MYNOS_PROC_STOPPED if it is stopped: signal, 46); MYNOS_ERR_INVALID if there is no such pid (it ended and was
    collected, or never was) */
 int _mynos_syscall_processInfo(pid_t pid) {
   process_descriptor_t * p = proc(pid);
   if (p == NULL) return MYNOS_ERR_INVALID;
-  return (int)(p->privileges & 0xFF) | (p->isAlive ? MYNOS_PROC_ALIVE : 0);
+  return (int)(p->privileges & 0xFF) | (p->isAlive ? MYNOS_PROC_ALIVE : 0) |
+    (p->isAlive && p->stopped ? MYNOS_PROC_STOPPED : 0);
 }
 
 /* log (31): write a message of a program to the kernel log (the log port,

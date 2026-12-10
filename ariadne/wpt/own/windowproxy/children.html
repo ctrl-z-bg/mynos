@@ -1,0 +1,24 @@
+<!doctype html>
+<meta charset=utf-8>
+<title>A cross-origin window's child navigables, by index and by name (the HTML Standard's WindowProxy)</title>
+<script src=/resources/testharness.js></script>
+<script src=/resources/testharnessreport.js></script>
+<body>
+<iframe name=brain src="children-brain.html"></iframe>
+<script>
+setup({ explicit_done: true });
+const other = document.createElement("iframe");
+other.name = "asker";
+other.src = "http://www1." + location.hostname + ":" + location.port + "/ariadne-own/windowproxy/children-asker.html";
+addEventListener("message", e => {
+  if (!e.data || !e.data.results) return;
+  test(() => assert_equals(e.source, other.contentWindow), "a frame's message: its source the iframe's contentWindow");
+  test(() => assert_equals(e.source, window[1]), "a frame's message: its source window[1]");
+  test(() => assert_equals(window.length, 2), "window.length");
+  test(() => assert_equals(window[0], frames.brain), "window[0]: the named frame's window");
+  test(() => assert_equals(window[2], undefined), "window[2]: undefined");
+  for (const [name, ok, msg] of e.data.results) test(() => assert_true(ok, msg), name);
+  done();
+});
+document.body.appendChild(other);
+</script>

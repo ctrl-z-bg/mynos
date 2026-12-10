@@ -30,7 +30,8 @@ zsx_vars:
 ;@@ zsx_fill
 ;@deps zsx_vars
 ; B = rows: from the map at offset zs_src to the VRAM at zs_dst (29 T a
-; byte, one address set-up)
+; byte, one address set-up; a smooth map's ~31, its row unrolled by 8:
+; 42 before, 2026-12-05)
 zsx_fill:
     ld hl,(zs_dst)
     di
@@ -48,8 +49,37 @@ zsx_fill:
     ld a,(zsx_off)
     ld e,a
     ld c,VDP_DATA
-.r: ld b,32
-.c: ld a,(hl)
+.r: ld b,4                  ; 8 bytes a loop: 29 T between outs (30 at the loop)
+.c:
+    ld a,(hl)
+    add a,e
+    out (c),a
+    inc hl
+    ld a,(hl)
+    add a,e
+    out (c),a
+    inc hl
+    ld a,(hl)
+    add a,e
+    out (c),a
+    inc hl
+    ld a,(hl)
+    add a,e
+    out (c),a
+    inc hl
+    ld a,(hl)
+    add a,e
+    out (c),a
+    inc hl
+    ld a,(hl)
+    add a,e
+    out (c),a
+    inc hl
+    ld a,(hl)
+    add a,e
+    out (c),a
+    inc hl
+    ld a,(hl)
     add a,e
     out (c),a
     inc hl
@@ -116,8 +146,19 @@ zsx_aim:
 
 ;@@ zsx_show
 ;@deps zsx_vars zsx_fill zsx_aim zs_names
+;@if ONEBANK
+;@deps zs_onebank
+;@endif
+;@if FAR
+;@deps zsx_far
+;@endif
 ; HL = a map column: the view from it, in the first name table, shown
 zsx_show:
+;@if ONEBANK
+    push hl
+    call zs_onebank
+    pop hl
+;@endif
 ;@if SMOOTH
     xor a
     ld (zsx_sub),a
@@ -132,6 +173,10 @@ zsx_show:
     add hl,hl
     add hl,hl
     ld (zsx_world_x),hl
+;@if FAR
+    xor a                   ; the far layer at world_x, block 0
+    call zsx_far
+;@endif
     pop hl
     call zsx_aim
     xor a
@@ -144,6 +189,87 @@ zsx_show:
     ld b,ZSX_ROWS
     jp zsx_fill
 
+;@@ zsx_far
+;@deps zsx_vars
+;@if FAR
+; parallax (Scroller smooth … parallax T / d): HL = world_x, A = the block
+; shown (zsx_off: sub * P). The far tile's pair with itself in that block
+; (pattern ZSX_FARP + A) rolled by (world_x >> ZSX_FARK) & 7: its 8 rows
+; from zsx_far_t, in the three thirds (one with a single bank: the second
+; name table is in the others). ~1.1 kT.
+zsx_far:
+    ld e,a
+    ld b,ZSX_FARK
+    inc b
+    jr .k1
+.k0:
+    srl h
+    rr l
+.k1:
+    djnz .k0
+    ld a,l
+    and 7
+    add a,a
+    add a,a
+    add a,a
+    ld c,a                  ; C = the roll's rows in zsx_far_t
+    ld a,e
+    add a,ZSX_FARP
+    ld l,a
+    ld h,0
+    add hl,hl
+    add hl,hl
+    add hl,hl               ; HL = the pattern in the first third
+;@if ONEBANK
+    ld d,1
+;@else
+    ld d,3
+;@endif
+.third:
+    di
+    ld a,l
+    out (VDP_CTRL),a
+    ld a,h
+    or 0x40
+    out (VDP_CTRL),a
+    push hl
+    ld hl,zsx_far_t
+    ld a,c
+    add a,l
+    ld l,a
+    adc a,h
+    sub l
+    ld h,a
+    ld b,8
+.r:
+    ld a,(hl)
+    out (VDP_DATA),a
+    inc hl
+    djnz .r
+    ei
+    pop hl
+    ld a,h
+    add a,8                 ; the next third (+ 0x800)
+    ld h,a
+    dec d
+    jr nz,.third
+    ret
+;@endif
+
+;@@ zs_stage_vars
+;@ram rv_sbank 1
+; Scroller smooth … stages: the bank of the stage played (its data there;
+; the trampolines to the scroller's routines map it)
+zs_stage_vars:
+
+;@@ zs_stage
+;@deps zs_stage_vars
+; view.stage(k): stage k (0 the first) from now on (then start or show)
+zs_stage:
+    add a,ZS_SBANK
+    ld (rv_sbank),a
+    ret
+
 ;@@ zsx_begin
 ;@deps zsx_show zw_tiles
 ; the tiles loaded, the view at the map's first column
@@ -154,6 +280,9 @@ zsx_begin:
 
 ;@@ zsx_step
 ;@deps zsx_vars zsx_fill zsx_aim zs_names zs_copy_hud
+;@if FAR
+;@deps zsx_far
+;@endif
 ; A = dx (+1 right in the map, the terrain moves left; -1 left; 0 holds),
 ; first thing in a frame: A = 2 the view moved a column (the tables
 ; swapped), 1 the table behind complete (what is fixed to the ground
@@ -187,6 +316,10 @@ zsx_step:
     djnz .wx
 ;@endif
     ld (zsx_world_x),hl
+;@if FAR
+    ld a,(zsx_off)          ; the far layer of the block now shown
+    call zsx_far
+;@endif
     xor a
     ld (zs_state),a
     pop bc
@@ -717,6 +850,22 @@ zsx_phx:
     ld a,255
 .ok:
     pop bc
+    ret
+
+;@@ zsx_ahead_x_get
+;@deps zsx_vars
+; HL = the next frame's view's world pixel x (its screen pixel 0)
+zsx_ahead_x_get:
+    ld hl,(zsx_ahead_x)
+    ret
+
+;@@ zsx_phase_get
+;@deps zsx_vars
+; A = the next frame's view's pixels within its first column (ahead_x &
+; 7): a tile's left edge on the screen is at 8k - A (a smooth map's)
+zsx_phase_get:
+    ld a,(zsx_ahead_x)
+    and 7
     ret
 
 ;@@ zsx_sub_get

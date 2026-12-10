@@ -14,7 +14,7 @@ services themselves are described in appendix E.6 to E.11; how
 | Path | Service | What it is |
 |---|---|---|
 | `/` | `memrofs` (C) | the RAM disk: the system's programs and files; read-only, flat |
-| `/tmp/NAME` | `tmpfs` (OCaml) | files in memory, lost at shutdown; writable, flat |
+| `/tmp/NAME` | `tmpfs` (OCaml) | files in memory, lost at shutdown; writable |
 | `/disk/PATH` | `fatfs` (OCaml) | the FAT16 or FAT32 disk: directories, files that stay |
 
 `libmynos` makes a path absolute against the current directory, cleans
@@ -52,6 +52,7 @@ number:
 | `exists` | `EEXIST` | the name is taken |
 | `read_only` | `EROFS` | writing to memrofs, or to a read-only file |
 | `is_dir`, `not_dir` | `EISDIR`, `ENOTDIR` | a directory where a file was wanted, or the reverse |
+| `broken_pipe` | `EPIPE` | writing on a pipe nobody reads; a program whose standard output it is ends (status 141) |
 | `not_empty` | `ENOTEMPTY` | `rmdir` of a directory with files in it |
 | `denied` | `EACCES` | a descriptor of another process |
 | `too_many`, `no_space` | `EMFILE`, `ENOSPC` | the service's limits |
@@ -315,21 +316,23 @@ buffer.
 
 ## 18.7 Ctrl-C and the foreground program
 
-MyNOS delivers no signals. Ctrl-C is the console **killing** a program:
-the one that the shell said it waits for. `sh` names each command it
+MyNOS delivers no signals. Ctrl-C is the console **ending** a program, and
+all it started: the one that the shell said it waits for. `sh` names each command it
 runs in the foreground with `Foreground pid` (`Mynos.console_foreground`,
 `mynos_consoleForeground`), and names none (0) when it ends. The console
 accepts only a child of the caller. When Ctrl-C is typed and the mode
-has interrupts on, the console kills that program, shows `^C` and drops
-what was typed for it; its parent's `wait` sees `Signaled 9`, and `sh`
-sets `$?` to 137:
+has interrupts on, the console ends that program, shows `^C` and drops
+what was typed for it; its parent's `wait` sees `Signaled 2`, and `sh`
+sets `$?` to 130. Ctrl-Z stops it instead: the console keeps its input
+mode and the reads it waits in, and gives them back when the shell names
+it again (`fg`), which also continues it:
 
 ```
 mynos:/$ /disk/worker.byte forever
 worker 18: GREETING=(none), args [forever]
 ^C
 mynos:/$ echo status $?
-status 137
+status 130
 ```
 
 A program that starts others does the same as `sh`:
@@ -433,7 +436,7 @@ has input, and kill its `Foreground` program on Ctrl-C, as
 
 ## 18.9 Known limits
 
-- memrofs and tmpfs are flat; only fatfs has directories. No owners,
+- memrofs is flat; tmpfs and fatfs have directories. No owners,
   permissions, links or file locks.
 - A process has at most 64 open files; a path inside a service is at
   most 255 bytes (63 until December 2026); a name on the RAM disk, 63.

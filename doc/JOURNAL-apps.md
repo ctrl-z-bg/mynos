@@ -3649,3 +3649,780 @@ concerned.
 **Lesson.** Before suspecting the guest, check the guest's own clock
 against the host's: the arrows' hold times, exact in MyNOS, said the
 delay was before it.
+
+## 2026-12-03 — tests/zeta/run.sh in parallel (mynos-3rsx.51.5)
+
+**Symptom.** The Zeta suite took about 30 minutes, one game, machine and
+scenario after another on one of 16 cores; every check of a change to
+the compiler waited for it. A game run alone (ONLY=NAME) while the suite
+ran deleted the suite's directory (`_t`), the rule "never two at once".
+**Diagnosis.** By game the run took 8 minutes, castle alone 458 s; by
+game and machine 7, castle on the MSX2 409 s; with the scenarios too at
+once 5, landfall on the MSX2 last because it started 120th of 126 (its
+build alone a minute).
+**Fix.** tests/zeta/game.sh runs one game on one machine in a directory
+of its own, its scenarios at once; run.sh builds the tools once, runs
+the units JOBS at once (the cores), the longest of the last whole run
+first (tests/zeta/_times/units.txt), and prints their lines in the
+order of before. ONLY=NAME works in `_t_NAME`. 4 min 27 s, the same ok
+lines and the same costs as the sequential run, twice in a row.
+**Lesson.** The time of a parallel run is its longest unit: split
+until no unit dominates, then start the long ones first.
+
+## 2026-12-04 — Zeta: a boss that could not be hurt (mynos-3rsx.51.6)
+
+**Symptom.** In shooter.zt (msxdsl's shooter kit) the boss took the
+shots and never lost a point: 5000 frames under fire, its bar full.
+**Diagnosis.** Its `hurt` returned at once: `safe` was not 0. A log of
+it showed safe stuck; with it counting, `on hurt:` (the flash, a point a
+hit) still never ran.
+**Cause.** Two gaps of the library's combat for a single actor with
+`hp` and no controller: `safe` (set to 8 by a hit when hp > 1) counted
+down only in a pool's slots (the controllers count it in their
+control()), so the first hit left it safe for ever; and the `hurt`
+generated for an actor with `hp` did not run its `on hurt:` lines (only
+the controllers' did).
+**Fix.** `safe` counts down in every actor without a controller;
+`on hurt:` runs at each hit taken, hp already down, before the die.
+**Lesson.** A form built for pools (Robotron's, Castle's) was used by a
+single actor for the first time: the vocabulary's combinations need a
+test each (a boss is a single actor with hp).
+
+## 2026-12-04 — Zeta: a horizontal shooter's hud drawn with the cave (mynos-3rsx.51.6)
+
+**Symptom.** In shooter_x.zt on the MSX the hud's row showed pieces of
+rock and a crystal where the boss's bar and the lives' icons go; on the
+Spectrum the hud was right. And the title scenario found no "TOP" on
+the screen: on the Spectrum the log said "squad 0 at 4" before SPACE.
+**Diagnosis.** Two causes. The hud's tiles were at patterns 133..142, and
+the Scroller smooth wrote its pre-shifted pairs from pattern 128 over
+them: the cave's sheet (5 tiles at 128) is never loaded as it is, only
+its pairs (P × steps of them), so the tiles declared after it overlap.
+The title: the scroller's `auto` stepped on the title screen (the smooth
+one flips its name tables, the title went), and the waves ran there too
+(their cursor reset at every screen's enter).
+**Cause.** Tiles placed one sheet after the other from 128 assumed every
+sheet is loaded as declared, which a smooth map's is not; `auto` and the
+library's frame procedures were added to every scene and screen alike,
+and the vertical shooter passed by chance (a cell scroller before its
+start does not move the screen).
+**Fix.** The pairs at the top of the patterns (256 − steps × P .. 255),
+an error if another sheet reaches them; `auto` and the waves in the
+scenes only (not the screens).
+**Lesson.** A test that looks only at the logs passes with a broken hud:
+the screenshots of each new game are worth a look on every machine.
+
+## 2026-12-04 — Zeta: the MSX2's title hidden after a game over (mynos-3rsx.51.6)
+
+**Symptom.** shooter.zt on the MSX2 with the hardware scroller: after the
+last ship the screen showed the sea and nothing else, GAME OVER and then
+the title never appeared; the scenarios passed, as none went past a game
+over on the MSX2. racer.zt (zeta 0.6, a Road on the hardware scroller)
+did the same: its build with the compiler before the fix showed the
+road where the title should be.
+**Diagnosis.** The texts were written (the logs, the frame counter went
+on) into the normal name table, while R#2 still pointed at the
+scroller's ring and the line interrupt went on splitting the screen.
+**Cause.** Nothing turned the hardware scroller off when its scene was
+left: msxdsl's title calls `unscroll()` itself, skyraid.zt (the
+low-level port) its own `view.hide()`; the vocabulary's screens did not.
+The cell scrollers hide the problem, their tables being the normal ones.
+**Fix.** At the enter of a screen that is not `keep` a shown hardware
+scroller is hidden (zh_leave: `hide` if active); scenes and kept screens
+keep it (skyraid's Over writes into the ring). The shooter's GAME OVER
+went into its HUD row (the rows under it are the ring's there). A
+scenario "over" in both games (the lives poked to 1).
+**Lesson.** A state a scene sets (a mode, a split) must be undone when it
+is left, by the library that set it; and a game's scenarios should go
+round its whole flow once on every machine, game over and title again.
+
+## 2026-12-04 — Zeta: an arithmetic battery before optimizing (mynos-3rsx.51.4)
+
+**Symptom.** None seen: the battery was written first, as the owner
+asked, so that the code generator's optimizations have something to
+break against. It found one wrong result on every machine: an `i16`
+shifted right by a constant of 16 or 17 gave 0 for a negative value.
+**Diagnosis.** gen.ml's bin16 for `>>` by a constant ≥ 16 emitted `ld
+hl,0` whatever the sign; bin8 already gave the sign (`rla; sbc a,a`).
+**Cause.** The 16-bit shortcut written for the unsigned case only.
+**Fix.** The sign byte into H and L for a signed `>>`. The battery:
+tests/zeta/arith/make.py computes every expected value with whole
+numbers and SPEC A3's rules (the left operand's type, wrapped; `//`, `%`
+rounding down; fix * fix the middle bits rounded down; casts from fix
+rounding down) and writes a game per type, plus mixed types and casts:
+the operands of two variables read from ROM tables (every pair of eleven
+values a type), and a variable with constants (the powers of two and
+the constants of two bits of the multiply's shortcuts, divisions by
+constants). A mutation (two expected values changed) was caught on all
+four machines.
+**Lesson.** The rest passed at once: the generator was right in the
+cases its shortcuts cover; the battery's value is from now on, each
+optimization run against it.
+
+## 2026-12-04 — Zeta: the first optimizations, measured (mynos-3rsx.51.4)
+
+**Symptom.** shooter.zt 40.3 kT a frame on the MSX1, msxdsl's 30.6; the
+profile (PROF): Foe's script 4.0 kT, its drawing 3.5, the shots' moves
+and bounds 3.2, their hits 3.2.
+**Diagnosis.** The code generated for the actors: `bounds kill` as four
+16-bit comparisons (`u16(x) + 6 < 5`, two never true); each field's
+address made again from self in RAM (`ld a,(self) / add a,N / ld l,a /
+ld h,P`, 31 T) because one call in a method was enough to give up self
+in C; `ufix(208)` a cast made in the game; `a > K` two jumps; `u8(ticks
+>> 3) & 1` a 16-bit shift.
+**Fix.** One at a time, each measured on the same play (the same score at
+its end) and run against the battery: bounds in 8 bits, its possible
+tests only (−1.6 kT); self in C with BC saved around the calls, when a
+count of the accesses against the calls and draws says it pays (the
+first try, always, was worse: −0.1 kT in the end); constant casts folded
+(−0.2); `>` / `<=` with K as `>=` / `<` with K + 1 and the high bytes
+only against a K with a low byte 0 (−0.15); the masked shift on the low
+byte (−0.15); a field's L kept in the peephole (−0.1). shooter.zt 37.9
+kT, −6 %; twin −6 %, arcade −4 %, robotron −3 %. The battery found one
+more bug on the way, not in the generator: a typed const (`const C: ufix
+= 200.5`) was a bare literal out of a context, so `u8(C)` failed (200.5
+does not fit a fix); it keeps its type there now.
+**Lesson.** A generator's shortcut can lose: self in C saved 9 T an
+access and cost 21 a call and ~60 a draw, so the first version made
+Foe's drawing slower; decide per method with a count, then measure. And
+on a machine whose frames overrun (balls on the ZX 48K) a faster loop
+shows a higher cost a frame: it does more rounds in a frame (the main
+loop +6.6 %, the update a round −4 %); compare the work a round there.
+The rest of the gap to msxdsl is in the layout (a field a page with the
+slot in L would make an address one `ld h,P`, the "H = field, L = actor"
+of the Z80's struct-of-arrays) and in the runtime's share.
+
+
+## 2026-12-04 — Zeta: the second optimizations, and bank auto's padding (mynos-3rsx.51.4)
+
+**Symptom.** shooter.zt 37.9 kT a frame on the MSX1 after the first
+round. Codex, asked for advice (read-only, the listing and the profile),
+ranked eight changes; the owner chose three: singletons, the in-place
+update behind casts, a field read where it is wanted. Once made, the
+suite failed only LANDFALL on the MSX2: "bank 9 is full: 81 bytes over",
+though every procedure of it was smaller (−1010 bytes in all).
+**Diagnosis.** The code: a singleton's slot is 0, yet its hit helpers
+built each address from it (`xor a / add a,178 / ld l,a / ld h,194`, 42 T
+a read, not `ld a,(0xC2B2)` 13) and its update ran a loop of one; the
+vocabulary's `x = ufix(fix(x) + vx)` missed the in-place sum (`add` and
+`adc` on the field's planes) because of its casts, though fix and ufix
+have the same bits; a 16-bit field went through HL to DE (`ex de,hl`)
+and was read whole for its high byte. The bank: bank auto measures each
+group alone, then packs; a group with a page-aligned table (the world's
+flags, `ds (256 - ($ & 255)) & 255`) was measured with its padding where
+it stood alone. With the code smaller the groups moved, LANDFALL's caves
+landed in bank 9 with 24 bytes to spare by the measure, and the padding
+there was 105 bytes more.
+**Cause.** For the bank: the 255 bytes of a possible padding were kept
+for the fixed banks only, not for the groups that carry one.
+**Fix.** check.ml: hit_proc reads a singleton's fields at their
+addresses (its slot K 0), tests a one-slot target alive before computing
+its box; the updates call a one-slot actor's method without the loop.
+gen.ml: `in_place` drops the casts that keep the bits (same size, both
+fixed point or neither) to find `s[i] = s[i] ± b`; `de16` loads a field
+(or a constant) into DE; `hi8` / `lo8` read one plane (`ld h,P+1`, no
+`inc h`); a wide field's zero test or's its planes; the peephole drops
+`ld a,r` after `ld r,a`. auto_pack counts 255 more for a group with an
+aligned table. The battery got actors' fields (arith_actor,
+arith_actorp: in place, behind casts, copies, zero and high-byte
+comparisons, casts to a byte), and two mutations of the new paths (the
+in-place sum's sign, the high plane's page) failed on all four machines.
+Mean T a frame, MSX1: shooter 37884 → 35406 (−6.5 %), shooter_x 37810 →
+35922, twin −4 %, arcade −4 %, robotron −4 %, pool −3 %, racer 29.0 k →
+27.8 k.
+**Lesson.** The battery's tables of ROM never reach a field's own paths
+(columns, planes, a singleton's addresses): an optimization of those
+needs cases on actors first. And a packer that works from a measure must
+count what depends on where a thing lands (an alignment's padding) at its
+worst: shrinking code moved things and turned a slack of 24 bytes into an
+overflow.
+
+## 2026-12-04 — Zeta: a sprite's four values without the stack (mynos-3rsx.51.4)
+
+**Symptom.** Foe's drawing in shooter.zt, 3.3 kT a frame, pushed three
+of its display-list entry's values (`push af` three times) and popped
+them into B, C, D after the colour: 79 T a sprite to move four bytes.
+**Diagnosis.** The draw command had two ways: all four values light
+(made in A with H and L only), straight into the list; else each one
+pushed while the next was made. A colour from a sprite's colour table
+(`ld e,a / ld d,0 / add hl,de`) uses DE, so every coloured sprite took
+the stack.
+**Fix.** gen.ml `Draw`: when one value only is not light and calls
+nothing (calls_out: no procedure, no runtime routine; rand only changes
+its seed), it is made first into its register (y into B, x into C, the
+pattern into D, the colour into E), then the light ones into theirs:
+B, C, D and E kept, 16 T. Not with a loop's counter in a register, nor
+with self in C (their own ways). The peephole: `ld a,(hl) / ld r,a`
+followed by a load of A is `ld r,(hl)` (one byte and 4 T less, the flags
+the same). shooter.zt 35.4 → 34.8 kT, skyraid 24.5 → 23.9, robotron
+−0.26 kT.
+**Lesson.** Evaluating out of order is safe when the moved value calls
+nothing: the others are reads; say so in the guard, not in a comment.
+
+## 2026-12-04 — Zeta against msxdsl's code: a log that cost a register (mynos-3rsx.51.4)
+
+**Symptom.** shooter.zt 34.8 kT a frame, msxdsl's shooter_y (profiled
+with the same input) 32.0. The runtime was the first suspect.
+**Diagnosis.** The runtime is not it: rt_vcopy 2910 T against 2915, the
+BIOS 2474 against 2474, rt_dl_out 1650 against 1621 (Zeta's runtime is
+msxdsl's). The gap is in the enemies' code (script, update, drawing:
+~9.3 kT against ~8.1). Side by side: msxdsl keeps the slot in C in
+Foe's script, Zeta read it from RAM (13 T an access); its fields are laid
+out on several pages at one offset, so that L = slot serves many of them
+(`ld l,c / ld h,P`); its script dispatch is a jump table. Zeta's
+heuristic had chosen self in C for the script (a gain of 444) and dropped
+it for one line: `log "gone {}"`, whose `call rt_dbg_str` may write C. A
+log is in the debug builds only, the ones the tests and the measures
+run: the game without --debug had self in C, the measure did not.
+**Fix.** gen.ml: a log's calls save BC around them when self is in C,
+not counted against it (the debug build decides as the release does);
+SDispatch reads pc once (`cp 255 / ret z`, the done test was a second
+read, check.ml no longer emits it apart), its jumps through jp_ (made
+jr when near); jump threading before the relaxation: a jump to a local
+label whose first instruction is an unconditional jump goes to that
+one's target (`jp z,.r7` to `.r7: jr .z74`). The jump table: with 7
+resume points it costs about what the chain does on average (58 T
+against 14 T a point), not taken. shooter.zt 34.8 → 34.0 kT.
+**Lesson.** Measure the same thing as the comparison: a debug-only line
+changed a register choice, so the measured build was not the game. And
+before optimizing the runtime, profile the reference: the same routines
+cost the same.
+
+## 2026-12-04 — Zeta: the platformer kit's forms (mynos-3rsx.51.7)
+
+**Symptom.** Porting msxdsl's platformer kit needed what Zeta's
+platformer lacked: momentum, lifts, stomping, a camera that follows on
+x, enemies born from the level's map. Two surprises on the way: a
+walker's `hurt dying 20` did nothing, and the lift test failed on the
+Spectrum only.
+**Diagnosis.** The hurt options (`safe`, `knock`, `dying`) were read for
+a "pool" defined as an actor without a controller *and without a
+world*: an actor with `body` that patrols a world had its hurt line
+ignored without a word. The lift: the hero's offset on it was exact to
+the 256th of a pixel (1120 every frame), but the test compared whole
+pixels, and at the Spectrum's speeds (x 1.2) the fractions of the two
+x differ: the whole parts' difference swings by one.
+**Fix.** lib.ml: the hurt options for any actor without a controller.
+The forms: `run` (msxdsl's Body.run), the finer states only when the
+anims name them (so other platformers pay nothing), `rides A` (land_
+after the move, ride_ before it with A's vx), `edges stop`, `stomps`
+generated inside A's harms test (the stomp first, whatever the
+declaration order: msxdsl's kit tests it in the foe's update), `follow`
+and `scrolls with` on x (the shift on the frame zsx_step gives 1, the
+one that passes the edge killed), x snapping at `((px + phase_x) &
+0xF8) - phase_x` on smooth maps, legend spawns as a generated table and
+a frame procedure (as the waves). The test compares the offsets as ufix.
+**Lesson.** An option a form accepts must act or be refused: a silent
+no-op hides for months. And a test on positions with fractions compares
+them whole, not their integer parts.
+
+## 2026-12-04 — Zeta: the platformer kit ported (mynos-3rsx.51.7)
+
+**Symptom.** platformer.zt, written in the vocabulary, hit three
+compiler errors that had nothing to do with it: `'[': pipe_tl solid`
+in the map's legend joined the next line to it; `draw ox 16` said "16
+is not expected in draw"; `rules: score best top = 2000` with a
+platformer said "top is the name of a global". And msxdsl's recorded
+run of the level died half way through.
+**Diagnosis.** The line joiner counts brackets outside strings, but not
+outside a character literal: `'['` opened one. `draw` takes its first
+name as the sheet unless it is an option's; `ox` and `oy` were missing
+from the list. The library's move_ (and run's walk_) had locals named
+`top`, which a game's `best top` makes a global. The run: our physics
+are msxdsl's, but small differences (an actor born on its block, not 8
+pixels above it; the camera stepping after the hero's move, not before)
+add up over 80 segments.
+**Fix.** syntax.ml skips `'c'`; `ox`, `oy` are options; the locals are
+`__top`. The run: our own, found as msxdsl's find_run.py finds its own
+(tmp/plat/search.ml: segments of 12 frames, a beam of 8 savestates kept
+by the hero's world x, the dead dropped), 74 segments to the flag.
+**Lesson.** A library's generated code must use names a game cannot
+take. And a recorded input is a property of one implementation: port
+the search that made it, not the input.
+
+## 2026-12-05 — Zeta: the scroller's second name table on the MSX2 (mynos-3rsx.51.8)
+
+**Symptom.** platformer.zt did not build for the MSX2: "Scroller cells
+on the MSX2: the sprites use 140 patterns of 8x8, at most 128". Once it
+built, its recorded run (the MSX1's, shifted by the MSX2's later boot)
+stopped at the last staircase, short of the flag.
+**Diagnosis.** Screen 4 keeps the sprite colours and attributes at
+0x1C00-0x1E7F, where the MSX1's second name table goes; it had moved to
+0x3C00, over the sprite patterns past 128. msxdsl's kits put it at
+0x0800 instead, in the second pattern bank, and switch the screen to
+one pattern bank (R#3 & 0x9F, R#4 & 0xFC: every third drawn with bank
+0's patterns and colours). Two things then write bank 1 while it is a
+name table: every copy into the three banks (tile loads, the font,
+animated tiles, `T.load`), and the next scene, which expects three
+banks. Reading the code for the copies turned up an older bug: the HUD
+rows' copy between the tables flipped bit 10 of the address (0x18 ^
+0x04), right for 0x1800/0x1C00 only; on the MSX2 it wrote the sprite
+colours and patterns. The run: a trace of both builds frame by frame
+showed the MSX1 losing a frame at the scene's enter (its slower tile
+load) and other frames elsewhere; the MSX2 does not lose the same ones.
+**Fix.** ZS_NT1 = 0x0800 on the MSX2; zs_onebank at the view's show;
+rt_vcopy3, under ONEBANK, copies a pattern into banks 0 and 2 only
+while the screen is in one bank; zs_leave, at a change of scene, moves
+the table shown to 0x1800, copies bank 0's patterns into bank 1 and
+puts the three banks back; the HUD copy flips (0x1800 ^ ZS_NT1) >> 8.
+The MSX2 scenario has its own run, found by the same search on the
+MSX2 build.
+**Lesson.** A trick that borrows VRAM (a bank as a name table) needs
+both ends: every writer of what it borrows, and the way back. And a
+recorded run is a property of one machine too, not only of one
+implementation: frames lost to a slow load shift it.
+
+## 2026-12-05 — Zeta: the adventure kit's forms (mynos-3rsx.51.9)
+
+**Symptom.** msxdsl's adventure kit (a top-down Zelda-like) needs what
+Zeta's worlds did not have: rooms of 16x16 blocks, chests and locked
+doors that the hero bumps into, doors that sit on the edge of two rooms
+and open together, keys, hearts and a boss that are sprites but must not
+come back once taken, a topdown hero with hearts, knock-back and frames
+by facing. Writing the tests turned up three older faults: the topdown
+never left a room by its left or bottom edge; the world's hero was the
+first singleton the map spawned (the kit's boss, in an earlier room);
+on the 128K a program past the memory failed instead of being built
+again without the second screen.
+**Diagnosis.** The topdown's move stops it at x 0..240 and y ..176
+(msxdsl's max_x, max_y), but the world's step changed room only past
+the screen's edges (the platformer's rule): unreachable on two sides;
+topdown.zt only tried the right edge. The hero: load_world took the
+first single actor of the legend. The 128K: zt builds again on the
+ASSERT that the code ends below 0xC000, but a bigger program failed in
+the assembly first (a word out of range), which only the 48K's step
+(the sprites in 4 positions) caught. On the way, two of my own: the
+topdown hero has blocked_left / blocked_right too (the body's fields),
+so the bump code took the platformer's branch; and a knock's last frame
+left its velocity, which the world's step read as walking out of the
+room. Castle's door (two tiles, the action on the top one) stopped
+opening when the doors became groups of the action's tiles.
+**Fix.** `tiles … block 16` (a name a block of four tiles) and a world
+over them (a character a block); a table zw_after (what a taken tile
+becomes: an empty block's quarter, a switch's T), only in the games
+that need it; `switch [becomes T]`; the doors as groups of door-flag
+cells joined across the rooms' edges, computed by the compiler, opened
+by a world procedure `open`; the topdown's bumps (the cell beyond the
+side that refused the step); `spawn A(f = v) once` with a hidden field
+and taken bits after the rooms'; the topdown's exit margin (2), `hp`,
+`hurt … knock v for n` (no room change while knocked, still at its
+end), `anims … facing K`; the hero is the singleton with a controller;
+a 128K program past the memory with the second screen is treated as
+past 0xC000. `take` on a block loops over its four cells (unrolled it
+cost 0.4 KB, which the Spectrum needed).
+**Lesson.** A controller's limits and the world's rules must be tested
+on every side, not the one the first game used. And a group defined by
+an action misses the tiles that only carry the flag: define it by the
+flag, which is what the runtime sees.
+
+## 2026-12-05 — Zeta: the adventure kit ported (mynos-3rsx.51.9)
+
+**Symptom.** Two measurements of different inputs gave the same cost to
+the T-state (16908, worst 41217); later, the whole recorded run showed
+a frame of 59.7 kT (a lost frame) when the hero opened the boss's door.
+**Diagnosis.** run_rom (and run_zx) applied INPUT only in the frames
+before the measured ones: in the measured N frames the keys stayed as
+they were, so any measure with inputs inside the window measured
+something else (the platformer's had every input before its window:
+right). The door: `open` computed each cell's taken byte as room × 88
+with the general 16-bit multiplication, twice a cell (a read, a write),
+35 kT for the boss's 16 cells and the 24 of the other door.
+**Fix.** The inputs go on in the measured frames. The world keeps a
+table of each room's first taken byte (no multiplication, in `take`
+too); a door's opening is 25.6 kT, in budget. Two tables a cell were
+faster still, but did not fit the 128K (100 bytes free). The recorded
+run had to be searched again: the door's frame no longer overran, and
+every later frame moved.
+**Lesson.** A measuring tool must replay the whole scenario it
+measures; a constant result across different inputs is a sign that it
+does not. And a recorded run depends on the frames the game loses:
+making a slow frame fast breaks the run as surely as changing the game.
+
+## 2026-12-05 — Zeta: the adventure kit's MSX2 game in screen 5 (mynos-3rsx.51.10)
+
+**Symptom.** The kit's MSX2 game draws its rooms in screen 5 (a
+BitmapWorld: VDP-drawn 16x16 cells, palette fades). Zeta's BitmapWorld
+had another form (`object W = BitmapWorld(rooms "f.csv" …)`, Ixtal's)
+and none of the legend's actions. Once the world was written, the MSX2
+build showed a black title with a dotted green line on top, and the
+harness never pressed SPACE (its MSX2 scenarios saw nothing).
+**Diagnosis.** `text`, `tile`, `number` and `cls` always called the name
+table's routines: in screen 5 they wrote the characters' codes into the
+first lines of the bitmap (the green dots: 0x20 is a green pixel and a
+black one). The runtime had screen 5 glyph routines (rt_t5_*: they go on
+to the name table's in the other modes), used only by `vdp.print`. The
+harness: it shifts an MSX2 scenario's frames by the difference between
+the frames where each build's frame counter reaches 1; the MSX1 build's
+counter went from 0 to 2 in its first frame (a slow start-up), so it
+never "reached 1" and the offset came out as -1919.
+**Fix.** lib.ml writes a world of rooms in screen 5 from the world's own
+declaration and legend (the same rooms file and actions as a world of
+tiles: doors whole across rooms, switches, spawns with fields and once,
+the cells remembered), over the core it now shares with Ixtal's form;
+the hero's edges change room through the fades, its input off while the
+room fades out, no actor while it is drawn. `tiles T` naming an image
+makes the same declaration this world on the MSX2. The hud draws image
+cells by name. A program in screen 5 sends the text commands through
+rt_t5_*. The harness takes the counters' difference only when both
+builds show 1, else the INITs' (what it did by accident when neither
+did: Robotron's case, which a first try, "1 or more", broke).
+**Lesson.** A command that compiles on every screen must be tested on
+every screen: `text` "worked" on screen 5 for months because nothing
+looked at a screen 5 picture with text in it. And a harness that waits
+for an exact value of a counter waits for ever when a slow frame skips
+it; its fallback was right by accident, so the fix had to keep it.
+
+## 2026-12-05 — Zeta: the SCC, its MegaROM and its music (mynos-3rsx.53.1.1, 53.1.2)
+
+**Symptom.** The MSX1's new game (the most the machine can do) wants
+Konami's SCC: five channels of wavetable sound. The emulator had the
+chip and the cartridge; Zeta made only ASCII16 MegaROMs, and the SCC is
+on another cartridge, Konami's SCC mapper.
+**Diagnosis.** Konami SCC has four 8 KB banks (written at 0x5000,
+0x7000, 0x9000, 0xB000) where ASCII16 has two of 16 KB; and the SCC
+answers at 0x9800 only while bank 0x3F is at 0x8000, that is over the
+lower half of page 2, where Zeta's banked code, the audio bank and the
+home's second half live.
+**Fix.** `megarom N scc` keeps Zeta's 16 KB banks: bank b is the 8 KB
+banks 2b and 2b + 1, a map two writes (34 T for 13, A lost), made in the
+one place gen.ml writes it and the two loaders that map a bank by
+themselves; the boot writes bank 1 too, so that a mapper told by its
+writes (openMSX's, fMSX's, ours) finds Konami SCC. The player writes a
+shadow of the SCC's registers in RAM while it reads the song with page
+2's bank in; rt_scc_flush, pinned in page 1, maps the SCC, writes the
+waves that changed (each through a 32-byte buffer, read before the
+SCC goes in), the periods that changed (a note's), the volumes and the
+channels on, then rv_bank's
+half back: so the flush works from the frame interrupt whatever bank
+the program was in, and from the audio bank's trampolines too.
+**Lesson.** When a chip's registers sit in the address space that code
+and data use, keep everything but the last copy away from the window:
+a shadow and a short flush in fixed memory make the window's opening
+one place to get right.
+
+## 2026-12-05 — Zeta: parallax on the pre-shifted scroller (mynos-3rsx.53.1.3)
+
+**Symptom.** The cave shooter wants a far layer moving slower than the
+cave, on the MSX1, whose only scroll is the pre-shifted tile pairs.
+**Diagnosis.** A pair's pattern is fixed per step (block of patterns);
+the far layer's offset is another, slower number. Every pair holding the
+far tile would need rewriting each step: too many patterns.
+**Fix.** Only the far tile beside itself shows the far layer: its pair's
+pattern, in the block now shown, is written again at each step rolled by
+(world_x / d) mod 8 (8 rolls a table, 24 bytes a step, ~1.1 kT); beside
+another tile the far tile is its background. With sparse art (stars)
+the edges need no care.
+**Lesson.** On a machine without the feature, pick the art that makes
+the cheap version look right: a parallax of stars costs 24 bytes a step,
+a parallax of a full wall would cost every pair.
+
+## 2026-12-05 — Zeta: tile bosses and a scroller's stages (mynos-3rsx.53.1.4, 53.1.6)
+
+**Symptom.** The cave shooter's bosses are big (tens of cells) and its
+levels each have their own cave; Zeta's cells actors were up to 16 cells
+moving a cell at a time, and a Scroller smooth had one map. Building the
+stages, a second map drew with the first map's tiles' patterns, and the
+stages' data would not lie at the same addresses.
+**Diagnosis.** smooth_map read a tile's pixels at (number - 128): right
+only for the first `tiles` of a game. The stages' layout: the second
+map's width was the first's after its pairs were made (one column
+fewer).
+**Fix.** A big cells actor's sheet is made at build time, its frames
+shifted down a few pixels at a time (a pixel row moves with its
+colours: no clash), the same tiles once, at the source tiles' numbers;
+a routine writes it a row at a time and blanks only the cells it
+leaves. The stages: one layout for every stage (pairs padded, the far
+pair first), each stage's data in its bank with labels renamed and
+asserted at the first's addresses; the routines in page 1, the
+trampolines mapping the stage's bank. Pairs read their tiles from their
+own base. zt writes the failing source to $ZT_FAILASM.
+**Lesson.** Assert the layout you rely on: the assembler's ASSERTs
+pointed at the one table that moved, and the dumped source showed why
+in one count.
+
+## 2026-12-05 — Starvein: the asset packs' art, and page 1 full (mynos-3rsx.53.1.5)
+
+**Symptom.** The MSX1's new game first had art drawn by scripts; the
+owner asked for free asset packs. With the packs' bosses (48 x 48) and
+seven SCC songs the build stopped: "the tables do not fit in page 1:
+2055 bytes over", the songs the largest tables.
+**Diagnosis.** With code in banks (the scroller's stages) the ROM's
+tables go in page 1, which every bank sees; an SCC song could not go in
+the audio bank (`bank auto` was the AY's only). The art: shaded 24-bit
+pixel art does not survive a plain nearest-colour mapping on the
+TMS9918, which wants two colours a row of 8 pixels in a tile; fixed
+luminance thresholds flattened the caves' rock into one tone.
+**Fix.** `bank auto` on SCC songs: the songs, the waves and the effects
+in the audio bank, the player called through that bank's trampolines
+(rt_scc in the audio routines' family), the flush mapping it back.
+starvein/convert.py turns the packs' pictures (kept in src/, credited in
+CREDITS.md) into MSX1 pictures: each piece's shades in thirds of its own
+range, mapped to a stage's three colours, rows of 8 pixels brought to
+two colours; the bosses' sheets (58 to 79 shifted tiles) over the
+font's lower case, which the game never writes.
+**Lesson.** Measure an asset against the machine before drawing the
+game around it: the bosses' tile counts decided where their patterns
+could live, and the conversion's thresholds had to be the piece's own.
+
+## 2026-12-05 — Starvein's recorded run, and a state that leaks (mynos-3rsx.53.1.5, mynos-kwex)
+
+**Symptom.** A beam search over Starvein's moves (states saved and loaded,
+as the adventure's and the platformer's) found runs through the three
+stages and bosses, but the same input replayed from the start lost lives
+in the third stage and never killed its boss.
+**Diagnosis.** Two faults. The search compared the lives with the three
+at the start, so after the extra lives a lost one passed unseen. And
+the replay left the search's states at one segment (a RAM hash kept for
+each move pointed at it): saving a state, playing another candidate on
+the same machine and loading the state back does not give the machine
+the state had: the RAM then differs from a straight run at frame 5235
+(first in the C-BIOS work area); a state loaded into a fresh machine
+gives the same RAM for 12600 frames. Something of packages/msx's machine
+is not in its .state (mynos-kwex).
+**Fix.** The searches (Starvein's, the platformer's) load each state into
+a fresh machine, check the lives segment by segment, and replay the run
+from the start at the end, comparing each segment's RAM hash. Starvein's
+run: the three stages and bosses, no life lost, 5458 points. The smooth
+scroller's fill, made faster (its row unrolled), moved the platformer's
+busy frames: its two recorded runs were found again.
+**Lesson.** A search over savestates is only as good as the states: test
+a save/load round trip with something else played in between, not just
+save-then-load; and verify every found run by replaying it from scratch.
+
+## 2026-12-05 — Archipelago: MSX2 sprites that cost a frame (mynos-3rsx.53.2)
+
+**Symptom.** The MSX2 game overran its frame about one in eight in busy
+stretches; one frame in the profile spent 13.6 kT in rt_spr2_dirty,
+another 14.4 kT later.
+**Diagnosis.** Sprite mode 2 keeps a table of 16 line colours per
+hardware sprite; the flush rewrites a slot's table when the sprite shown
+there changes. `draw first` on the player makes the MSX2's flush rotate
+the list every frame (the MSX1's multiplexing), so every slot changed
+every frame. Without it the list keeps its order, but an actor that goes
+shifts all the ones after it by its sprites: a shot dying ahead of the
+planes moved every plane piece one slot on.
+**Fix.** No `draw first` (the player, declared first, is first anyway);
+the one-sprite actors (shots, bullets) declared last, where a shift lands
+each on a sprite of the same colours. 3 full frames in 600.
+**Lesson.** On the MSX2 the order of the display list is a cost: put what
+comes and goes often, and looks alike, at its end.
+
+## 2026-12-06 — Archipelago's clouds and glints: what a frame can still take (mynos-3rsx.53.2)
+
+**Symptom.** With two clouds in sprites (32 x 16, the last in the
+display list) the busiest 600 frames of the run went from one full frame
+to six, and the recorded run, found frame by frame, no longer reached the
+end (any change in which frames overrun moves the game against its
+input).
+**Diagnosis.** Three costs. The clouds' first picture gave each of their
+16 x 16 pieces its own line colours, so a shot gone ahead of them moved
+them on to sprites whose colour tables had to be written again
+(rt_spr2_dirty, ~600 T a slot). The hud's score, five `% 10` and `// 10`
+of a u16, took 17 kT in the frame a plane was shot (rt_div16). And a cloud
+costs ~1 kT a frame of its own (its update and its two pieces' entries).
+**Fix.** The clouds drawn so that all four pieces have the same colour
+for each line (lines 2..15 drawn in every piece, white then the shade):
+the compiler gives them one colour block, and a shift moves only the
+boundary slot's table. The score's digits by subtraction of 10000, 1000,
+100, 10, 1 (a few hundred T). One cloud at a time, 40 frames apart. The
+same 600 frames: no full frame (the worst 55.6 kT). The run was searched
+again.
+**Lesson.** On the MSX2 a sprite's line colours are part of its cost:
+pieces that share a colour block move along the display list for free.
+And a u16 division is 3.4 kT on the Z80: a counter shown in decimal is
+cheaper by subtraction (or kept in BCD).
+The glints cost nothing a frame: two palette entries (14, 15) that the
+game rewrites every 8 frames (vdp.palette_color, ~100 T), the marks on
+the sea drawn once, in the map's cells.
+
+## 2026-12-06 — Archipelago: "the bullets don't hurt the plane" (mynos-3rsx.53.2)
+
+**Symptom.** In the video the owner saw the enemies' bullets cross the
+player's plane without a hit.
+**Diagnosis.** Frame by frame (the ship's and the bullets' places read
+from the RAM): one bullet crossed the cockpit in the last frames of the
+2 s of safety at a stage's start (the plane blinks then); all the others
+crossed the wings. The hitbox was (13, 5, 6, 6): 6 x 6 on the cockpit of
+a plane 26 pixels wide; and the recorded run, found by a search that
+drops any try that loses a life, flies as close to the bullets as it can.
+**Fix.** The hitbox (10, 3, 12, 10): the fuselage and the wings' inner
+half; a shot on a wing's tip still goes by.
+**Lesson.** A small hitbox is a shooter's convention, but it must look
+fair on the sprite: what the player sees hit must be hit.
+
+## 2026-12-06 — Zeta: a pixel scroller for the Spectrum 128K (mynos-3rsx.53.4.1)
+
+**Symptom.** The ZX128 game (a run-and-gun platformer, the owner's
+choice) wants a horizontal scroll of 2 pixels a step; Zeta's Spectrum
+scrollers move a character (8 pixels) at a time, every 8 frames.
+**Diagnosis.** The ULA has no scroll register: every step redraws the
+view. A full-screen copy is ~130 kT (two frames); shifting the bitmap
+in place is slower still. Most of a platformer's view is sky or solid
+ground, the same at every pixel offset.
+**Fix.** PixelScroll (lib.ml, runtime/zxpix.asm): at build time the map's
+8 x 8 cells in horizontal pairs, each pair's image at the 4 even phases
+pre-shifted and deduplicated, the tables in bank 7 above its screen; each
+step draws the hidden screen (bank 5 or 7), only the cells whose pair
+changed, or that are not uniform when the view moved (a shadow of the
+pair ids per screen), ORs the sprites on it through ula.draw_to, marks
+their cells stale, and the frame interrupt swaps the screens. pixscroll.zt:
+57 kT a drawing (16 rows), with `tick every 2` (built: the scenes' loop
+waits N frames; with rate native) inside the 141 kT of two frames. The
+tiles' flags give span_v/span_h/flags_at, so the platformer controller
+can use it as its world.
+**Lesson.** The hot loop stays in the runtime's assembly (~56 T a cell
+kept, ~310 T a cell drawn; the compiler's code would be several times
+slower), everything else in Zeta and at build time: the work moves to the
+build, where it is free.
+
+## 2026-12-06 — Moonbolt: 16 KB under bank 7 (mynos-3rsx.53.4.3)
+
+**Symptom.** Moonbolt's first build passed 0xC000: with bank 7 kept at
+0xC000 (the second screen) the program must end under it, and Zeta
+refuses code banks with bank 7. The view's tables were 9.3 KB, the
+pre-shifted sprites 8 KB, the songs a few more.
+**Diagnosis.** Code banks and a kept bank 7 both want the 16 KB window;
+data does not need the window while it is used, only a copy at a level's
+start. And on the Spectrum the sprites' unshifted patterns (spr_patterns,
+672 bytes) were emitted though the runtime draws only from the shifted
+ones.
+**Fix.** Data banks on the 128K: `const … bank N` (1, 3, 4, 6) with bank 7
+kept puts a table in RAM bank N; zt_bank_copy copies it out through a
+buffer under 0xC000 (the asm names it far_LABEL, outside the check of the
+tables a bank's code reads). PixelScroll(maps […] banks […]): each level's
+tables in its bank, copied into bank 7 and RAM by start(level, x). The
+songs of such a game in a data bank too, the audio's trampolines mapping
+from the copy of port 0x7FFD (the screen shown kept) and the interrupt
+leaving the banks alone. A program past 0xC000 with bank 7 kept is built
+again with its sprites in 4 shifts; spr_patterns empty on the Spectrum.
+**Lesson.** On the 128K the 16 KB window is the scarce thing, not the
+128 KB: what is read once (a level, a song's bytes) belongs in a bank.
+
+## 2026-12-06 — tick every 2 lasted 3 frames (mynos-3rsx.53.4.2)
+
+**Symptom.** Moonbolt's screen changed every 3 frames, not every 2,
+though a step's work (~66 kT) was under two frames' 141 kT.
+**Diagnosis.** `tick every N` was N `wait frame`s after the work: a step
+whose work passed one frame (70.9 kT) waited for the next interrupt and
+then one more. Also the tile collisions multiplied (rt_mul16, 2.6 kT a
+frame) for the tile map's row.
+**Fix.** WaitTick: the frames counted from the last step's start
+(sys_frame), halting only while fewer than N have passed; the tile map in
+RAM with rows 256 bytes apart. The ground's inside a checker of a 2-pixel
+period (the same at every phase: never drawn again). Now 25 Hz (174 of 185
+changes 2 frames apart), ~90 kT a step.
+**Lesson.** "Every N frames" means from the start of the last step, not N
+waits after it.
+
+## 2026-12-06 — Moonbolt's search: three ways to stand still (mynos-3rsx.53.4)
+
+**Symptom.** The beam search for Moonbolt's recorded run stayed for
+thousands of segments at the first pit (progress ~330 pixels), or at a
+progress no input could explain.
+**Diagnosis.** Three causes, one under the other. (1) Walking left past
+the screen's edge, the hero's x (a u8) wrapped to ~250, which the view's
+follow took for the far right: the view jumped on, the hero with it. (2)
+A state saved and loaded did not go on as the machine would have: the
+Spectrum emulator's `load` takes a snapshot's first interrupt as already
+served (a .z80's first frame has none) and sets the frame's T-state to
+0, and a .z80 keeps no HALT: a CPU halted at the save, its PC on the
+HALT, took the interrupt before the HALT and halted again for a whole
+frame. The game (its steps counted from the frame counter) went a frame
+off the run that had not stopped: the search found moves that worked only
+across loads (a test: the same run straight on and saved at frame 150,
+the RAM compared frame by frame). (3) The search kept one candidate a
+place, the place its x: a jump and a walk at the same x were the same
+place, the walk kept, the jump dropped for good (its state file deleted),
+so no backtracking could find it. And most enemies never came: a column
+just in the view was 248..256 pixels on, and spawn_ahead skipped for good
+what it could not place under 248.
+**Fix.** The hero kept inside the screen; the enemies born at x 240 at
+most (moonbolt.zt). Spectrum.load_state (packages/zxspectrum: load, the
+next interrupt still to come, the frame's T-state and the HALT from
+FILE.ft, which save_state now writes beside the .z80; Z80.set_halted in
+packages/retro) for states written by save_state: the same RAM as the
+straight run for 1350 frames. The search's place its x and its height,
+its rank the progress plus 3 pixels a point of score (a run that shoots).
+**Lesson.** A search is a test of the game: what it cannot do points at
+a bug, in the game or in the tools, before it points at the search. And
+a saved state must resume exactly where the machine was, interrupts
+included, or every run found through it is suspect.
+
+## 2026-12-06 — Masked sprites against the beam: the bookkeeping costs more than the pixels (mynos-3rsx.53.3.2)
+
+**Symptom.** The first flush of `sprites masked` (character row by
+character row, each row's pieces built from the display list) took ~9 kT
+a sprite, twelve balls ~110 kT a flush: two frames; and the rows it
+judged ahead of the beam tore.
+**Diagnosis.** tmp/zx/calls.ml (each routine's real T-states from its
+entry to its return, with its sprite's bytes and lines) and lprof.ml
+(T-states by local label): the pixels (the masked drawing, the erase
+from the glyphs) were ~3.5 kT a sprite; the rest was bookkeeping: each
+piece of a sprite (a character row of it) built, listed and costed
+cost ~1.3 kT, three pieces a sprite. Estimating by counting
+instructions was wrong by half: IX/IY and memory operands make the
+average Z80 instruction ~10 T. The clock, built on those estimates, ran
+3-4 times behind the real time: the "ahead" decisions were wrong.
+**Fix.** Sprites, not pieces: each sprite's info built once, the old and
+new sprites sorted by top line, taken in clusters whose lines overlap
+(erased, then drawn: overlaps come out right), the drawing crossing the
+character rows itself. The costs measured and fitted (drawing 330 T +
+lines x (37 bytes + 35); erase per row 280 + 100 bytes + 22 a byte-line;
+build ~1.5 kT a sprite + 120 T a sprite moved in the order) and put in
+the descriptors at build time; the clock within ~1 kT of the real one.
+A cluster that can be neither ahead of the beam nor behind it is put off
+to the next flush instead of waited for (waiting cost 25-40 kT). The
+picture check (TORN) counts such a cluster's frame-late picture as torn,
+so the test checks the beam itself: no cluster's work overlaps the beam
+on its lines (run_zx `beam:`).
+**Lesson.** On the Z80, measure, never count: a routine's cost from the
+emulator, per call, with its arguments, gives a model in minutes that
+instruction counting misses by a factor of two. And when the overhead is
+per piece, reduce the pieces before tuning them.
+
+## 2026-12-07 — Lamplighter: the clusters the beam caught in play, a room with no edge (mynos-3rsx.53.3)
+
+**Symptom.** masked.zt caught no cluster, but Lamplighter (tick every 2,
+~8 sprites) had 52 caught clusters in 2500 frames; the hero vanished
+near the right edge; walking off the right edge showed garbage and hung
+the game.
+**Diagnosis.** run_zx's `beam:` check gives the frame of the first
+caught cluster. With tick every 2 the flush did not start at the frame
+interrupt: the step that ran long pushed it into the frame, and the
+clock (from the interrupt) was behind. The remaining drift grew with the
+time since the interrupt (the clock's costs a little low). The vanishing
+hero: the engine skipped a sprite past x 240 (no clipping). The hang: a
+world of one room has no room beyond its edge; leaving it loaded the
+room at an index past the grid.
+**Fix.** The masked flush waits for the interrupt itself (`halt`, or the
+beeper song's player) and the main loop waits tick − 1 frames; the
+cluster and pending costs measured; the margin grows with the clock
+(125 units + now/16). Right-edge clipping (routines for 1 or 2 of a
+sprite's 3 bytes). Beyond the grid a room's edge is a wall, as D9 says
+(the hero clamped, its speed zeroed). In play now no cluster caught in
+~3100 (several 2500-frame runs).
+**Lesson.** A frame budget checked on a demo with fixed sprites says
+little about a game: the game's long steps move when the work starts.
+Check the beam where it is played.
+
+## 2026-12-07 — Lamplighter's second wave never ended (mynos-3rsx.53.3)
+
+**Symptom.** The search for a played run cleared the first wave, then
+sat at score 90 in the second for 250,000 frames (and its `timeout`
+never stopped it: the signal does not reach the process in the
+container).
+**Diagnosis.** Two causes, one after the other. First the search's: after
+the game over the title keeps lives at 0, a life never "lost", so the
+search parked there with its old score. With those runs dropped, the
+game's: the glooms stomped, the two moths stayed alive. `moves wave` is a
+square wave (D42): with period 32 the moths shuttled ±48 pixels around
+their chimney, at the top of the arena, out of reach; they never snuff,
+so nothing ended the wave.
+**Fix.** The moths' periods 128 in x and y: they cross the arena and
+drift down and up again through its upper half (a ledge stops them from
+above), within reach of the middle tiers. The search drops runs with no
+lives or a dying hero, breaks its ties by the distance to the nearest
+creature (from above), and stops itself after MAXSEC seconds of CPU.
+**Lesson.** A wave that ends only when every creature dies needs every
+creature to be reachable; a search that plays the game finds out. And a
+timeout outside a container does not reach the work inside it.

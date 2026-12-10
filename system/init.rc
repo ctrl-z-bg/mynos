@@ -4,6 +4,10 @@
 #   driver PROGRAM ARGS...    the same, with the io privilege: port I/O and
 #                             IRQs (doc/decisions/identity-and-permissions.md)
 #   respawn PROGRAM ARGS...   start it, and again whenever it ends
+#   provide NAME PROGRAM ARGS...
+#                             as start: the system's provider of the service
+#                             NAME; a package may provide it instead, and only
+#                             the names here (doc/decisions/service-providers.md)
 # A .byte program runs on ocamlrun.
 
 driver consoled
@@ -17,7 +21,7 @@ driver netd
 driver displayd
 driver soundd
 start imaged
-start jsd
+provide js jsd
 start llmd.byte
 start httpd.byte
 start pkg.byte boot
@@ -43,3 +47,35 @@ start mediad
 # the handshake, logged; mynos-rjgz): last, so that the other programs keep
 # their pids; elsewhere it ends at once
 driver vchiqd
+# confirmations (approvalsd: what agents ask before they change things,
+# answered with approve, the Approvals window, from another machine;
+# doc/decisions/agents.md): last, so that the other programs keep their pids
+start approvalsd.byte
+# the Telegram bot (telegramd: the agents' questions on a phone, if
+# /disk/telegram.env holds a token; else it ends at once): last
+start telegramd.byte
+# the time from the network (timed: NTP, /disk/ntp; doc/decisions/timed.md):
+# a driver, as it sets the clock; last, so that the other programs keep
+# their pids
+driver timed.byte
+# USB microphones (uaudiod: through usbd, offered to soundd;
+# doc/decisions/usb.md): no privilege; last, so that the other programs keep
+# their pids; without USB it ends at once
+start uaudiod
+# USB drives, sticks and card readers (umsd: through usbd, each medium a
+# block service usb0, usb1...; fatfs takes usb0 when there is no other
+# disk; doc/decisions/usb.md): no privilege; last; without USB it ends
+start umsd
+# game controllers (hidpadd: HID joysticks and pads through usbd, the
+# service gamepad; doc/decisions/usb.md): no privilege; last; without USB
+# it ends
+start hidpadd
+# a Raspberry Pi's clock, temperature and throttling (pistatd: from its
+# firmware, the service pistat, for System Monitor and pistatd show):
+# a driver (the mailbox); last; elsewhere it ends at once
+driver pistatd
+# calls (rtcd: WebRTC's ICE, DTLS-SRTP and Opus for Ariadne;
+# doc/decisions/webrtc.md; its sound through mediad's rings): idle (no
+# thread but its requests') until a page makes a call; last, so that the
+# other programs keep their pids
+start rtcd

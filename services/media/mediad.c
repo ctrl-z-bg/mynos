@@ -52,6 +52,10 @@
    __audio */
 #define WEBAUDIO "webaudio/1"
 #define MSE "mse/1"
+/* rtcd's rings (../rtc/rtc_ring.h), a call's sound: request kind 0, attach
+   (token:F, then the ring, shared, on the same connection), 1 detach
+   (token), 2 the microphone wanted (token) -> unit */
+#define RTCRING "rtcring/1"
 
 #define MAXSESSION 64
 #define TICK_MS 20               /* the player's pace while something plays */
@@ -315,7 +319,7 @@ static void log_video(struct session * s, const char * how)
 {
   if (s->vshown || s->vdropped)
     mynos_log("mediad: video %s %dx%d to %dx%d: %lld pictures shown, %lld dropped; decoded in %lld ms, "
-              "converted in %lld ms (%s)\n", vcodec_name(s->m.vcodec), s->m.vwidth, s->m.vheight, s->vw, s->vh,
+              "converted in %lld ms (%s)\n", s->vdec ? vdec_name(s->vdec) : vcodec_name(s->m.vcodec), s->m.vwidth, s->m.vheight, s->vw, s->vh,
               s->vshown, s->vdropped, s->vdecode_us / 1000, s->vconvert_us / 1000, how);
 }
 
@@ -607,7 +611,15 @@ static unsigned int wa_room(void * p)
   struct wa_ring * r = p;
   long long held = r->silent ? r->written - wa_played(r) : (long long)mynos_sound_ring_held(&r->ring);
   unsigned int room, step;
-  if (held >= r->cap) return 0;
+  /* full (no room for a quantum): soundd may not be playing (it starts its card on a request, not
+     on frames written in a shared ring; idle since boot, or 20 s of
+     silence): a wait it answers at once (the level held already) tells it
+     there is sound to play. A context stalled at a tenth of a second, its
+     currentTime with it, else */
+  if (held + WA_QUANTUM > r->cap) {
+    if (!r->silent) mynos_sound_ring_wait(&r->ring, r->cap);
+    return 0;
+  }
   room = (unsigned int)(r->cap - held);
   step = (unsigned int)r->rate * 2 * WA_TICK_MS / 1000;
   if (step < WA_QUANTUM) step = WA_QUANTUM;
@@ -639,6 +651,15 @@ static void wa_close(void * p)
 
 static const struct wa_sink_ops wa_sink = { wa_open, wa_room, wa_write, wa_pause, wa_close };
 
+/* a session's program still there (a pid long gone: an error, a negative
+   number, whose bits include MYNOS_PROC_ALIVE: a closed Ariadne's video
+   played on, mynos-n6b1) */
+static int owner_alive(int pid)
+{
+  int info = mynos_processInfo(pid);
+  return info >= 0 && (info & MYNOS_PROC_ALIVE);
+}
+
 static void * player(void * arg)
 {
   struct timespec until;
@@ -653,7 +674,7 @@ static void * player(void * arg)
       struct session * s = &sessions[i];
       if (!s->used) continue;
       /* a session goes with its program (every second or so) */
-      if (check && !(mynos_processInfo(s->owner) & MYNOS_PROC_ALIVE)) {
+      if (check && !owner_alive(s->owner)) {
         drop(s);
         continue;
       }
@@ -806,7 +827,7 @@ static void * video_thread(void * arg)
     if (r == MEDIA_MORE) { timed_wait(&vwake, 20000); continue; }
     /* (a stream's new configuration, MSE's: a decoder for it) */
     if (r == MEDIA_OK && p.reconfig) {
-      struct vdec * d = vdec_open(s->m.vcodec, s->m.vconfig, s->m.vconfig_len, vcodec_cpus(), &err);
+      struct vdec * d = vdec_open(s->m.vcodec, s->m.vconfig, s->m.vconfig_len, s->m.vwidth, s->m.vheight, vcodec_cpus(), &err);
       if (!d) { mynos_log("mediad: session %d: video: %s\n", s->id, err ? err : "?"); s->vended = 1; continue; }
       vdec_close(s->vdec);
       s->vdec = d;
@@ -937,7 +958,7 @@ static const char * video_start(struct session * s)
   pthread_attr_t attr;
   const char * err = NULL;
   if (s->vthread_on) return NULL;
-  if (!(s->vdec = vdec_open(s->m.vcodec, s->m.vconfig, s->m.vconfig_len, vcodec_cpus(), &err))) return err;
+  if (!(s->vdec = vdec_open(s->m.vcodec, s->m.vconfig, s->m.vconfig_len, s->m.vwidth, s->m.vheight, vcodec_cpus(), &err))) return err;
   s->vstop = 0;
   s->vsince = -1;
   pthread_attr_init(&attr);
@@ -1092,6 +1113,38 @@ static void objects(int ch, wire_reader * r, int caller, object_call call)
   pthread_cond_signal(&wake);
 }
 
+/* the rings lent: their messages, freed when rtcd takes them back */
+#define RTC_LENT 64
+static struct { double token; mynos_msg_t * m; } rtc_lent[RTC_LENT];
+
+static void rtcring(int ch, wire_reader * r)
+{
+  int kind = (int)wire_get_int(r), i;
+  double token = wire_get_float(r);
+  if (r->error || !wire_at_end(r)) { reply_error(ch, "malformed request"); return; }
+  if (kind == 0) {
+    mynos_msg_t * m = NULL;
+    unsigned int got;
+    pthread_mutex_unlock(&lock);
+    got = mynos_recv(ch, &m, 0, 2000);
+    pthread_mutex_lock(&lock);
+    for (i = 0; i < RTC_LENT && rtc_lent[i].m; i++) ;
+    if ((int)got < 0 || !m || i == RTC_LENT || wa_rtc_attach(token, m->start, m->size) < 0) {
+      if (m) mynos_freeMsg(&m);
+      reply_error(ch, "rtcring: no ring");
+      return;
+    }
+    rtc_lent[i].token = token; rtc_lent[i].m = m;
+  } else if (kind == 1) {
+    wa_rtc_detach(token);
+    for (i = 0; i < RTC_LENT; i++)
+      if (rtc_lent[i].m && rtc_lent[i].token == token) mynos_freeMsg(&rtc_lent[i].m);
+  } else if (kind == 2) wa_rtc_mic();
+  else { reply_error(ch, "rtcring: unknown request"); return; }
+  reply_unit(ch);
+  pthread_cond_signal(&wake);
+}
+
 static void handle(int ch, const char * msg, unsigned int len, int caller)
 {
   wire_reader r;
@@ -1112,6 +1165,10 @@ static void handle(int ch, const char * msg, unsigned int len, int caller)
   }
   if (!r.error && n == strlen(MSE) && !memcmp(id, MSE, n)) {
     mse(ch, &r, caller);
+    return;
+  }
+  if (!r.error && n == strlen(RTCRING) && !memcmp(id, RTCRING, n)) {
+    rtcring(ch, &r);
     return;
   }
   if (r.error || n != strlen(PROTOCOL) || memcmp(id, PROTOCOL, n)) {

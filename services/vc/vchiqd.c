@@ -64,7 +64,11 @@
 #include <string.h>
 #include <stddef.h>
 #include <time.h>
+#include <stdlib.h>
+#include <pthread.h>
 #include <mynos.h>
+#include <mynos_registry.h>
+#include <mynos_wire.h>
 
 #ifdef __aarch64__
 
@@ -102,7 +106,9 @@
 #define MMAL_VERSION_MIN 10
 #define MMAL_GET_VERSION 3
 #define MMAL_COMPONENT_CREATE 4
+#define MMAL_COMPONENT_DESTROY 5
 #define MMAL_COMPONENT_ENABLE 6
+#define MMAL_COMPONENT_DISABLE 7
 #define MMAL_PORT_INFO_GET 8
 #define MMAL_PORT_INFO_SET 9
 #define MMAL_PORT_ACTION 10
@@ -112,6 +118,9 @@
 #define MMAL_FLAG_EOS   1u
 #define MMAL_TIME_UNKNOWN (1ULL << 63)
 #define MMAL_PORT_ACTION_ENABLE 1
+#define MMAL_PORT_ACTION_DISABLE 2
+#define MMAL_FLAG_FRAME_END 4u
+#define MMAL_FLAG_TRANSMISSION_FAILED 0x400u
 #define MMAL_PORT_INPUT 2
 #define MMAL_PORT_OUTPUT 3
 #define MMAL_ES_VIDEO   3
@@ -166,7 +175,9 @@ static void vlog(const char * fmt, ...)
   vsnprintf(line + n, sizeof line - (size_t)n, fmt, a);
   va_end(a);
   mynos_log("%s", line);
-  if (log_used + strlen(line) < sizeof log_kept) { memcpy(log_kept + log_used, line, strlen(line)); log_used += strlen(line); }
+  if (log_used + strlen(line) >= sizeof log_kept) log_used = 0;   /* (full: from the start again) */
+  memcpy(log_kept + log_used, line, strlen(line));
+  log_used += strlen(line);
 }
 static void log_save(void)
 {
@@ -426,7 +437,7 @@ static unsigned int get_port(unsigned int component, unsigned int type, struct p
   memset(r, 0, sizeof *r);
   if (mmal_call(MMAL_PORT_INFO_GET, q, sizeof q, r, sizeof *r) < (int)offsetof(struct port_reply, info.extradata)) return 0;
   fourcc_text(r->info.format.encoding, enc);
-  vlog("vchiqd: the decoder's %s: status %u, handle %u, %s %ux%u, buffers %u x %u bytes (at least %u x %u)\n",
+  if (r->status != 0) vlog("vchiqd: the decoder's %s: status %u, handle %u, %s %ux%u, buffers %u x %u bytes (at least %u x %u)\n",
             type == MMAL_PORT_INPUT ? "input" : "output", r->status, r->handle, enc,
             r->info.video.width, r->info.video.height, r->info.port.buffer_num_recommended,
             r->info.port.buffer_size_recommended, r->info.port.buffer_num_min, r->info.port.buffer_size_min);
@@ -435,7 +446,7 @@ static unsigned int get_port(unsigned int component, unsigned int type, struct p
 
 /* a port's format set (PORT_INFO_SET): its status */
 static int set_port(unsigned int component, unsigned int type, struct port_reply * cur, unsigned int encoding,
-                    unsigned int w, unsigned int h, unsigned int nbuf)
+                    unsigned int w, unsigned int h, unsigned int nbuf, unsigned int size)
 {
   struct { unsigned int component, type, index; struct mmal_port_info info; } q;
   struct port_reply r;
@@ -444,7 +455,7 @@ static int set_port(unsigned int component, unsigned int type, struct port_reply
   q.type = type;
   q.info = cur->info;
   q.info.port.buffer_num = nbuf ? nbuf : cur->info.port.buffer_num_recommended;
-  q.info.port.buffer_size = cur->info.port.buffer_size_recommended;
+  q.info.port.buffer_size = size ? size : cur->info.port.buffer_size_recommended;
   q.info.format.type = MMAL_ES_VIDEO;
   q.info.format.encoding = encoding;
   q.info.format.encoding_variant = 0;
@@ -458,7 +469,7 @@ static int set_port(unsigned int component, unsigned int type, struct port_reply
   q.info.video.rate_den = 1;
   q.info.video.par_num = q.info.video.par_den = 1;
   if (mmal_call(MMAL_PORT_INFO_SET, &q, sizeof q, &r, sizeof r) < 4) return -1;
-  vlog("vchiqd: the decoder's %s set: status %u\n", type == MMAL_PORT_INPUT ? "input" : "output", r.status);
+  if (r.status != 0) vlog("vchiqd: the decoder's %s not set: status %u\n", type == MMAL_PORT_INPUT ? "input" : "output", r.status);
   return (int)r.status;
 }
 
@@ -540,7 +551,7 @@ static int bulk(int dir, struct buf * b, unsigned int len)
 /* a buffer given to a port: an output's empty, an input's with len bytes
    (then sent by a bulk transmit) */
 static int give(unsigned int component, unsigned int port, unsigned int context, struct buf * b,
-                unsigned int len, unsigned int flags, int input)
+                unsigned int len, unsigned int flags, int input, long long pts)
 {
   struct mmal_buffer m;
   memset(&m, 0, sizeof m);
@@ -552,7 +563,8 @@ static int give(unsigned int component, unsigned int port, unsigned int context,
   m.alloc_size = b->size;
   m.length = input ? len : 0;
   m.flags = input ? flags : 0;
-  m.pts = m.dts = (long long)MMAL_TIME_UNKNOWN;
+  m.pts = pts;
+  m.dts = (long long)MMAL_TIME_UNKNOWN;
   b->busy = 1;
   if (mmal_send(MMAL_BUFFER_FROM_HOST, &m, sizeof m) < 0) return -1;
   if (input && len > 0) {
@@ -562,11 +574,56 @@ static int give(unsigned int component, unsigned int port, unsigned int context,
   return 0;
 }
 
-static unsigned int fnv(unsigned int h, const unsigned char * p, unsigned int n)
-{
-  while (n--) h = (h ^ *p++) * 0x01000193u;
-  return h;
-}
+/* ---- 4: the decoder as a service, decode/1 ----
+
+   One session at a time (a second client is told the decoder is busy:
+   mediad decodes in software then). The client (mediad's vcodec.c) opens
+   it with its pictures' size, shares a ring of picture slots (the next
+   message after the request, MYNOS_IPC_SHARED), then sends packets (H.264
+   in Annex B, each a frame, with its time) and takes pictures. A thread of
+   ours (pump) keeps the firmware fed between the client's requests:
+   packets wait in a queue for an input buffer; a picture received goes
+   into a free slot (copied from the output buffer, which goes back to the
+   decoder at once); a slot given to the client is its until its next
+   request. The buffers are allocated once, for 1920x1088 (MyNOS gives DMA
+   memory back to no one: no dmaFree), and kept for the next sessions. */
+
+#define MAX_W     1920
+#define MAX_H     1088
+#define N_IN      4
+#define IN_SIZE   (512u * 1024u)
+#define OUT_SIZE  ((unsigned int)MAX_W * MAX_H * 3 / 2)
+#define RING_MAX  8
+#define FIFO      256
+#define SERVICE   "decode/1"
+
+static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t changed = PTHREAD_COND_INITIALIZER;
+
+static struct buf ib[N_IN], ob[OUT_BUFFERS];
+static int bufs_ready;
+
+struct pkt { unsigned char * d; unsigned int len, at, flags; long long pts; };
+struct pic { int k; unsigned int len, flags; long long pts; unsigned int video[10]; };
+
+static struct {
+  int on, enabled, broken, component_on;
+  unsigned int component;
+  struct port_reply in, out;
+  int w, h;
+  unsigned int out_size;                /* a picture's buffer, a slot's */
+  struct pkt q[FIFO]; int qh, qn;       /* packets waiting for an input buffer */
+  struct pic rx[OUT_BUFFERS]; int rxn;  /* bulk receives asked, in order */
+  struct pic done[OUT_BUFFERS]; int dn; /* pictures received, waiting for a slot */
+  mynos_msg_t * ring; int slots;
+  int state[RING_MAX];                  /* 0 free, 1 a picture, 2 the client's */
+  struct pic shown[RING_MAX];
+  int fill[RING_MAX], fh, fn;           /* the slots with a picture, in order */
+  int held;                             /* the client's slot, or -1 */
+  int eos_out;                          /* the stream's end came out */
+  long long packets, pictures, dropped;
+  double t0;
+} S;
 
 static double now_ms(void)
 {
@@ -575,187 +632,494 @@ static double now_ms(void)
   return t.tv_sec * 1e3 + t.tv_nsec / 1e6;
 }
 
-#define N_IN  4
-#define N_OUT 6
-
-/* 3c: /disk/test.h264 through the decoder (the ports enabled), its
-   pictures counted and checked */
-static void decode_test(unsigned int component, struct port_reply * in, struct port_reply * out)
+/* an output buffer back to the decoder (or kept, the ports off) */
+static void give_out(int k)
 {
-  static struct buf ib[N_IN], ob[N_OUT];
-  int n_in = N_IN, n_out = OUT_BUFFERS, i, t, done = 0, eos_sent = 0, frames = 0;
-  unsigned int in_size = in->info.port.buffer_size_recommended, out_size = out->info.port.buffer_size_recommended;
-  unsigned int wa = out->info.video.width, ha = out->info.video.height;
-  unsigned int cw = (unsigned int)out->info.video.crop_w, ch = (unsigned int)out->info.video.crop_h;
-  unsigned int chain = 0x811c9dc5u, rx_fifo[N_OUT], rx_len[N_OUT], rx_flags[N_OUT], last = 0;
-  int rx_n = 0, tx_done = 0;
-  double t0 = 0, t1;
-  FILE * f = NULL;
-  if (n_out > N_OUT) n_out = N_OUT;
-  if (n_out < (int)out->info.port.buffer_num_min) n_out = (int)out->info.port.buffer_num_min;
-  if (n_out > N_OUT) n_out = N_OUT;
-  if (cw == 0 || ch == 0) { cw = wa; ch = ha; }
-  for (t = 0; t < 300 && !(f = fopen("/disk/test.h264", "rb")); t++) mynos_sleep(100000);
-  if (!f) { vlog("vchiqd: no /disk/test.h264: nothing decoded\n"); return; }
-  for (i = 0; i < n_in; i++) if (buf_alloc(&ib[i], in_size) < 0) { vlog("vchiqd: no memory for an input buffer\n"); return; }
-  for (i = 0; i < n_out; i++) if (buf_alloc(&ob[i], out_size) < 0) { vlog("vchiqd: no memory for an output buffer\n"); return; }
-  vlog("vchiqd: decoding /disk/test.h264: %d input buffers of %u bytes, %d output of %u (%ux%u, %ux%u shown)\n",
-            n_in, in_size, n_out, out_size, wa, ha, cw, ch);
-  for (i = 0; i < n_out; i++) if (give(component, out->handle, 100 + i, &ob[i], 0, 0, 0) < 0) return;
-  t0 = now_ms();
-  while (!done && now_ms() - t0 < 20000) {
-    int progress = 0;
-    /* the input: the file in buffers, its end flagged */
-    for (i = 0; i < n_in && !eos_sent; i++) {
-      size_t n;
-      if (ib[i].busy || bulk_tx_out >= BULKS) continue;
-      n = fread(ib[i].v, 1, in_size, f);
-      vlog("vchiqd: > input buffer %d: %u bytes%s (tx %d out)\n", i, (unsigned int)n, n < in_size ? ", end of stream" : "", bulk_tx_out);
-      if (give(component, in->handle, i, &ib[i], (unsigned int)n, n < in_size ? MMAL_FLAG_EOS : 0, 1) < 0) return;
-      if (n < in_size) eos_sent = 1;
-      progress = 1;
-    }
-    if (receive() < 0) return;
-    while (q_count > 0) {
-      unsigned char d[512];
-      unsigned int len;
-      int type;
-      unqueue(0, &type, d, &len);
-      progress = 1;
-      if (type == MSG_DATA && len >= sizeof(struct mmal_header) + 32) {
-        struct mmal_header * mh = (struct mmal_header *)d;
-        unsigned int * w = (unsigned int *)(d + sizeof *mh);
-        if (mh->type == MMAL_BUFFER_TO_HOST)
-          vlog("vchiqd: < buffer %u back: length %u, flags %x, cmd %x, status %u [frames %d, rx %d out, tx %d out, tx_pos %d, rx_pos %d]\n",
-               w[3], w[13], w[15], w[10], mh->status, frames, bulk_rx_out, bulk_tx_out, tx_pos, rx_pos);
-        else vlog("vchiqd: < MMAL %u, status %u, words %x %x %x %x %x\n", mh->type, mh->status, w[0], w[1], w[2], w[3], w[4]);
-      }
-      else vlog("vchiqd: < VCHIQ %d, %u bytes, %d [frames %d, rx %d out, tx %d out]\n", type, len,
-                len >= 4 ? *(int *)d : 0, frames, bulk_rx_out, bulk_tx_out);
-      if (type == MSG_BULK_TX_DONE) { tx_done++; bulk_tx_out--; continue; }
-      if (type == MSG_BULK_RX_DONE) {
-        int actual = len >= 4 ? *(int *)d : -1;
-        unsigned int k, y;
-        struct buf * b;
-        if (rx_n == 0) { vlog("vchiqd: a bulk receive done, none asked\n"); continue; }
-        bulk_rx_out--;
-        k = rx_fifo[0];
-        b = &ob[k];
-        if (actual < 0) vlog("vchiqd: a bulk receive failed (%d): output buffer %u, %u bytes asked\n", actual, k, rx_len[0]);
-        else {
-          unsigned int h = 0x811c9dc5u;
-          const unsigned char * yp = (unsigned char *)b->v, * up = yp + wa * ha, * vp = up + (wa / 2) * (ha / 2);
-          fresh(b->v, rx_len[0]);
-          for (y = 0; y < ch; y++) { h = fnv(h, yp + y * wa, cw); chain = fnv(chain, yp + y * wa, cw); }
-          for (y = 0; y < ch / 2; y++) { h = fnv(h, up + y * (wa / 2), cw / 2); chain = fnv(chain, up + y * (wa / 2), cw / 2); }
-          for (y = 0; y < ch / 2; y++) { h = fnv(h, vp + y * (wa / 2), cw / 2); chain = fnv(chain, vp + y * (wa / 2), cw / 2); }
-          if (frames < 2) vlog("vchiqd: picture %d: %d bytes, fnv %08x\n", frames, actual, h);
-          last = h;
-          frames++;
-        }
-        if (rx_flags[0] & MMAL_FLAG_EOS) done = 1;
-        for (y = 1; y < (unsigned int)rx_n; y++) { rx_fifo[y - 1] = rx_fifo[y]; rx_len[y - 1] = rx_len[y]; rx_flags[y - 1] = rx_flags[y]; }
-        rx_n--;
-        if (!done && give(component, out->handle, 100 + k, b, 0, 0, 0) < 0) return;
-        continue;
-      }
-      if (type == MSG_DATA && len >= sizeof(struct mmal_header)) {
-        struct mmal_header * mh = (struct mmal_header *)d;
-        if (mh->type == MMAL_BUFFER_TO_HOST && len >= sizeof *mh + offsetof(struct mmal_buffer, short_data)) {
-          /* (the firmware's is shorter than the host's: no short data unless
-             there is some) */
-          struct mmal_buffer * m = (struct mmal_buffer *)(d + sizeof *mh);
-          memset(d + len, 0, sizeof d - len < sizeof(struct mmal_buffer) ? sizeof d - len : sizeof(struct mmal_buffer));
-          unsigned int c = m->drv_context;
-          if (mh->status != 0) vlog("vchiqd: a buffer back with status %u\n", mh->status);
-          if (c < (unsigned int)n_in) { ib[c].busy = 0; continue; }
-          if (c >= 100 && c < 100 + (unsigned int)n_out) {
-            struct buf * b = &ob[c - 100];
-            if (m->length == 0) {
-              if (m->flags & MMAL_FLAG_EOS) done = 1;
-              else if (give(component, out->handle, c, b, 0, 0, 0) < 0) return;
-              continue;
-            }
-            if (frames + rx_n < 3)
-              vlog("vchiqd: output buffer back: cmd %08x, length %u, offset %u, flags %x, planes %u, offsets %u %u %u, pitches %u %u %u\n",
-                   m->cmd, m->length, m->offset, m->flags, m->video[0], m->video[1], m->video[2], m->video[3],
-                   m->video[5], m->video[6], m->video[7]);
-            if (m->payload_in_message) { vlog("vchiqd: a picture in the message (%u bytes): not expected\n", m->payload_in_message); continue; }
-            if ((m->length & 63) != 0) vlog("vchiqd: a picture of %u bytes: not whole cache lines\n", m->length);
-            fresh(b->v, m->length);
-            rx_fifo[rx_n] = c - 100; rx_len[rx_n] = m->length; rx_flags[rx_n] = m->flags; rx_n++;
-            vlog("vchiqd: > bulk receive: output buffer %u, %u bytes (%d out)\n", c - 100, m->length, bulk_rx_out + 1);
-            if (bulk(MSG_BULK_RX, b, m->length) < 0) return;
-            continue;
-          }
-          vlog("vchiqd: a buffer back with context %u\n", c);
-          continue;
-        }
-        if (mh->type == MMAL_EVENT_TO_HOST) {
-          /* (client_component, port_type, port_num, cmd, length, then the event's data) */
-          unsigned int * e = (unsigned int *)(d + sizeof *mh);
-          char cmd[5];
-          fourcc_text(len >= sizeof *mh + 16 ? e[3] : 0, cmd);
-          vlog("vchiqd: an MMAL event %s on port type %u, %u bytes of data; status %u; words %x %x %x %x %x %x\n", cmd,
-                    len >= sizeof *mh + 8 ? e[1] : 0, len >= sizeof *mh + 20 ? e[4] : 0, mh->status,
-                    e[0], e[1], e[2], e[3], e[4], len >= sizeof *mh + 24 ? e[5] : 0);
-          continue;
-        }
-        vlog("vchiqd: MMAL message %u, status %u, during the decoding\n", mh->type, mh->status);
-      }
-    }
-    if (!progress) mynos_sleep(1000);
-  }
-  t1 = now_ms();
-  fclose(f);
-  vlog("vchiqd: %d pictures in %.0f ms (%.1f a second), %d bulk transmits; the last fnv %08x, all %08x%s\n",
-            frames, t1 - t0, frames * 1000.0 / (t1 - t0 > 0 ? t1 - t0 : 1), tx_done, last, chain,
-            done ? "" : " (not to its end: 20 s)");
-  log_save();
+  if (!S.enabled) { ob[k].busy = 0; return; }
+  if (give(S.component, S.out.handle, 100 + (unsigned int)k, &ob[k], 0, 0, 0, (long long)MMAL_TIME_UNKNOWN) < 0) S.broken = 1;
 }
 
-/* 3a and 3b: the decoder created, its ports read and set, all enabled */
-static void decoder_setup(void)
+/* the queued packets into the free input buffers (a packet larger than a
+   buffer in several, the last marked the frame's end) */
+static int feed(void)
+{
+  int i, progress = 0;
+  while (S.enabled && S.qn > 0 && bulk_tx_out < BULKS) {
+    struct pkt * p = &S.q[S.qh];
+    unsigned int n, flags = 0;
+    for (i = 0; i < N_IN && ib[i].busy; i++) ;
+    if (i == N_IN) break;
+    n = p->len - p->at;
+    if (n > IN_SIZE) n = IN_SIZE;
+    if (n) memcpy(ib[i].v, p->d + p->at, n);
+    if (p->at + n == p->len) flags = MMAL_FLAG_FRAME_END | p->flags;
+    if (give(S.component, S.in.handle, (unsigned int)i, &ib[i], n, flags, 1,
+             p->at == 0 ? p->pts : (long long)MMAL_TIME_UNKNOWN) < 0) { S.broken = 1; return progress; }
+    p->at += n;
+    if (p->at == p->len) { free(p->d); p->d = NULL; S.qh = (S.qh + 1) % FIFO; S.qn--; }
+    progress = 1;
+  }
+  return progress;
+}
+
+/* the pictures received into free slots: copied, their buffers back to
+   the decoder (the ports off: dropped) */
+static int deliver(void)
+{
+  int progress = 0;
+  while (S.dn > 0) {
+    struct pic p = S.done[0];
+    int sl = -1, i;
+    if (S.enabled && S.ring) {
+      for (i = 0; i < S.slots; i++) if (S.state[i] == 0) { sl = i; break; }
+      if (sl < 0) break;                /* (all taken: the decoder waits) */
+      fresh(ob[p.k].v, p.len);
+      memcpy((char *)S.ring->start + (size_t)sl * S.out_size, ob[p.k].v, p.len);
+      S.state[sl] = 1;
+      S.shown[sl] = p;
+      S.fill[(S.fh + S.fn++) % RING_MAX] = sl;
+      S.pictures++;
+    } else if (S.enabled) break;        /* (no ring yet: kept) */
+    else S.dropped++;
+    memmove(S.done, S.done + 1, (size_t)--S.dn * sizeof *S.done);
+    give_out(p.k);
+    progress = 1;
+  }
+  return progress;
+}
+
+/* the firmware's messages, the queue fed, the pictures delivered: whether
+   anything moved (the lock held) */
+static int pump(void)
+{
+  int progress = feed();
+  if (receive() < 0) { S.broken = 1; return progress; }
+  while (q_count > 0) {
+    unsigned char d[512];
+    unsigned int len;
+    int type;
+    struct mmal_header * mh;
+    unqueue(0, &type, d, &len);
+    progress = 1;
+    if (type == MSG_BULK_TX_DONE) {
+      bulk_tx_out--;
+      if (len >= 4 && *(int *)d < 0) vlog("vchiqd: a packet's transfer was aborted\n");
+      continue;
+    }
+    if (type == MSG_BULK_RX_DONE) {
+      int actual = len >= 4 ? *(int *)d : -1;
+      struct pic p;
+      bulk_rx_out--;
+      if (S.rxn == 0) { vlog("vchiqd: a picture's transfer done, none asked\n"); continue; }
+      p = S.rx[0];
+      memmove(S.rx, S.rx + 1, (size_t)--S.rxn * sizeof *S.rx);
+      if (p.flags & MMAL_FLAG_EOS) S.eos_out = 1;
+      if (actual < 0) { vlog("vchiqd: a picture's transfer was aborted\n"); S.dropped++; give_out(p.k); continue; }
+      S.done[S.dn++] = p;
+      continue;
+    }
+    if (type != MSG_DATA || len < sizeof *mh) continue;
+    mh = (struct mmal_header *)d;
+    if (mh->type == MMAL_BUFFER_TO_HOST && len >= sizeof *mh + offsetof(struct mmal_buffer, short_data)) {
+      /* (the firmware's message is shorter than ours: no short data) */
+      struct mmal_buffer * m = (struct mmal_buffer *)(d + sizeof *mh);
+      unsigned int c;
+      memset(d + len, 0, sizeof d - len);
+      c = m->drv_context;
+      if (c < N_IN) {
+        ib[c].busy = 0;
+        if (m->flags & MMAL_FLAG_TRANSMISSION_FAILED) vlog("vchiqd: a packet not received by the decoder\n");
+        continue;
+      }
+      if (c >= 100 && c < 100 + OUT_BUFFERS) {
+        int k = (int)c - 100;
+        if (m->length == 0) {
+          if (m->flags & MMAL_FLAG_EOS) S.eos_out = 1;
+          give_out(k);
+          continue;
+        }
+        if (m->payload_in_message || m->length > ob[k].size || S.rxn == OUT_BUFFERS) {
+          vlog("vchiqd: a picture of %u bytes not taken\n", m->length);
+          give_out(k);
+          continue;
+        }
+        fresh(ob[k].v, m->length);
+        S.rx[S.rxn].k = k;
+        S.rx[S.rxn].len = m->length;
+        S.rx[S.rxn].flags = m->flags;
+        S.rx[S.rxn].pts = m->pts;
+        memcpy(S.rx[S.rxn].video, m->video, sizeof m->video);
+        S.rxn++;
+        if (bulk(MSG_BULK_RX, &ob[k], m->length) < 0) S.broken = 1;
+        continue;
+      }
+      continue;
+    }
+    if (mh->type == MMAL_EVENT_TO_HOST) continue;   /* (a format's change: the size is the client's) */
+    vlog("vchiqd: MMAL message %u (status %u) not asked for: dropped\n", mh->type, mh->status);
+  }
+  progress |= deliver();
+  if (progress) pthread_cond_broadcast(&changed);
+  return progress;
+}
+
+static void * pump_thread(void * arg)
+{
+  (void)arg;
+  mynos_threadName("vchiqd-pump");
+  for (;;) {
+    int progress = 0;
+    pthread_mutex_lock(&lock);
+    if (S.on && S.enabled && !S.broken) progress = pump();
+    pthread_mutex_unlock(&lock);
+    if (!progress) mynos_sleep(S.on ? 1000 : 20000);
+  }
+  return NULL;
+}
+
+/* the ports enabled, the output buffers given */
+static int ports_on(void)
+{
+  struct { unsigned int component, port, action; struct mmal_port p; } a;
+  struct port_reply * ports[2] = { &S.in, &S.out };
+  unsigned int st;
+  int i;
+  for (i = 0; i < 2; i++) {
+    memset(&a, 0, sizeof a);
+    a.component = S.component;
+    a.port = ports[i]->handle;
+    a.action = MMAL_PORT_ACTION_ENABLE;
+    a.p = ports[i]->info.port;
+    a.p.buffer_num = i == 0 ? N_IN : OUT_BUFFERS;
+    a.p.buffer_size = i == 0 ? IN_SIZE : S.out_size;
+    if (mmal_call(MMAL_PORT_ACTION, &a, sizeof a, &st, sizeof st) < 4 || st != 0) {
+      vlog("vchiqd: the decoder's %s not enabled\n", i == 0 ? "input" : "output");
+      return -1;
+    }
+  }
+  S.enabled = 1;
+  S.eos_out = 0;
+  for (i = 0; i < OUT_BUFFERS; i++) give_out(i);
+  return S.broken ? -1 : 0;
+}
+
+/* the ports disabled, every buffer back (the transfers done first);
+   with destroy, the component gone too: -1 if the firmware did not give
+   everything back (the decoder then refused from now on) */
+static int ports_off(int destroy)
+{
+  struct { unsigned int component, port, action; struct mmal_port p; } a;
+  struct port_reply * ports[2] = { &S.in, &S.out };
+  unsigned int st;
+  double t;
+  int i, busy = 0;
+  S.enabled = 0;
+  while (S.qn > 0) { free(S.q[S.qh].d); S.q[S.qh].d = NULL; S.qh = (S.qh + 1) % FIFO; S.qn--; }
+  for (t = now_ms(); (bulk_tx_out > 0 || bulk_rx_out > 0) && now_ms() - t < 1000; ) if (!pump()) mynos_sleep(1000);
+  for (i = 0; i < 2 && S.component_on; i++) {
+    memset(&a, 0, sizeof a);
+    a.component = S.component;
+    a.port = ports[i]->handle;
+    a.action = MMAL_PORT_ACTION_DISABLE;
+    a.p = ports[i]->info.port;
+    if (mmal_call(MMAL_PORT_ACTION, &a, sizeof a, &st, sizeof st) < 4 || st != 0)
+      vlog("vchiqd: the decoder's %s not disabled\n", i == 0 ? "input" : "output");
+  }
+  for (t = now_ms(); now_ms() - t < 1000; ) {
+    for (busy = 0, i = 0; i < N_IN; i++) busy |= ib[i].busy;
+    for (i = 0; i < OUT_BUFFERS; i++) busy |= ob[i].busy;
+    if (!busy && bulk_tx_out == 0 && bulk_rx_out == 0 && S.rxn == 0) break;
+    if (!pump()) mynos_sleep(1000);
+  }
+  if (busy || bulk_tx_out || bulk_rx_out || S.rxn) {
+    vlog("vchiqd: buffers not back from the decoder: refused from now on\n");
+    S.broken = 1;
+    return -1;
+  }
+  S.dn = 0;
+  S.fh = S.fn = 0;
+  for (i = 0; i < RING_MAX; i++) S.state[i] = 0;
+  S.held = -1;
+  S.eos_out = 0;
+  if (destroy && S.component_on) {
+    mmal_call(MMAL_COMPONENT_DISABLE, &S.component, sizeof S.component, &st, sizeof st);
+    mmal_call(MMAL_COMPONENT_DESTROY, &S.component, sizeof S.component, &st, sizeof st);
+    S.component_on = 0;
+  }
+  return 0;
+}
+
+/* a session's decoder: created, its ports set for w x h and enabled */
+static const char * start(int w, int h)
 {
   struct { unsigned int client; char name[128]; unsigned int pid; } create;
   struct { unsigned int status, handle, inputs, outputs, clocks; } created;
-  struct port_reply in, out;
-  unsigned int component, st;
+  unsigned int st;
+  int i;
+  if (S.broken) return "the VideoCore's decoder failed earlier";
+  if (w < 16 || h < 16 || w > MAX_W || h > MAX_H) return "a size the VideoCore's decoder does not take here (up to 1920x1088)";
+  if (!bufs_ready) {
+    for (i = 0; i < N_IN; i++) if (buf_alloc(&ib[i], IN_SIZE) < 0) return "no memory for the decoder's buffers";
+    for (i = 0; i < OUT_BUFFERS; i++) if (buf_alloc(&ob[i], OUT_SIZE) < 0) return "no memory for the decoder's buffers";
+    bufs_ready = 1;
+  }
   memset(&create, 0, sizeof create);
   create.client = 1;
   strcpy(create.name, "ril.video_decode");
-  if (mmal_call(MMAL_COMPONENT_CREATE, &create, sizeof create, &created, sizeof created) < (int)sizeof created) return;
-  vlog("vchiqd: ril.video_decode: status %u, handle %u, %u inputs, %u outputs, %u clocks\n",
-            created.status, created.handle, created.inputs, created.outputs, created.clocks);
-  if (created.status != 0) return;
-  component = created.handle;
-  if (!get_port(component, MMAL_PORT_INPUT, &in) || !get_port(component, MMAL_PORT_OUTPUT, &out)) return;
-  if (set_port(component, MMAL_PORT_INPUT, &in, MMAL_H264, 1280, 720, 0) != 0) return;
-  if (!get_port(component, MMAL_PORT_OUTPUT, &out)) return;
-  /* (three output buffers: the decoder recommends one, which stalled it at
-     the third picture of a stream with B-frames) */
-  if (set_port(component, MMAL_PORT_OUTPUT, &out, MMAL_I420, 1280, 720, OUT_BUFFERS) != 0) return;
-  if (!get_port(component, MMAL_PORT_INPUT, &in) || !get_port(component, MMAL_PORT_OUTPUT, &out)) return;
-  if (mmal_call(MMAL_COMPONENT_ENABLE, &component, sizeof component, &st, sizeof st) < 4) return;
-  vlog("vchiqd: the decoder enabled: status %u\n", st);
-  {
-    struct { unsigned int component, port, action; struct mmal_port p; } a;
-    struct port_reply * ports[2] = { &in, &out };
-    int i;
-    for (i = 0; i < 2; i++) {
-      memset(&a, 0, sizeof a);
-      a.component = component;
-      a.port = ports[i]->handle;
-      a.action = MMAL_PORT_ACTION_ENABLE;
-      a.p = ports[i]->info.port;
-      a.p.buffer_num = i == 0 ? ports[i]->info.port.buffer_num_recommended : OUT_BUFFERS;
-      a.p.buffer_size = ports[i]->info.port.buffer_size_recommended;
-      if (mmal_call(MMAL_PORT_ACTION, &a, sizeof a, &st, sizeof st) < 4) return;
-      vlog("vchiqd: the decoder's %s enabled: status %u\n", i == 0 ? "input" : "output", st);
-      if (st != 0) return;
-    }
+  if (mmal_call(MMAL_COMPONENT_CREATE, &create, sizeof create, &created, sizeof created) < (int)sizeof created || created.status != 0)
+    return "the firmware made no decoder";
+  S.component = created.handle;
+  S.component_on = 1;
+  if (!get_port(S.component, MMAL_PORT_INPUT, &S.in) || !get_port(S.component, MMAL_PORT_OUTPUT, &S.out) ||
+      set_port(S.component, MMAL_PORT_INPUT, &S.in, MMAL_H264, (unsigned int)w, (unsigned int)h, N_IN, IN_SIZE) != 0 ||
+      !get_port(S.component, MMAL_PORT_OUTPUT, &S.out) ||
+      set_port(S.component, MMAL_PORT_OUTPUT, &S.out, MMAL_I420, (unsigned int)w, (unsigned int)h, OUT_BUFFERS, 0) != 0 ||
+      !get_port(S.component, MMAL_PORT_INPUT, &S.in) || !get_port(S.component, MMAL_PORT_OUTPUT, &S.out)) {
+    ports_off(1);
+    return "the decoder's ports not set";
   }
-  decode_test(component, &in, &out);
+  S.out_size = S.out.info.port.buffer_size_recommended;
+  if (S.out_size == 0 || S.out_size > OUT_SIZE) { ports_off(1); return "the decoder's pictures larger than its buffers"; }
+  if (mmal_call(MMAL_COMPONENT_ENABLE, &S.component, sizeof S.component, &st, sizeof st) < 4 || st != 0) {
+    ports_off(1);
+    return "the decoder not enabled";
+  }
+  if (ports_on() < 0) { ports_off(1); return "the decoder's ports not enabled"; }
+  S.w = w;
+  S.h = h;
+  return NULL;
+}
+
+/* ---- the requests ---- */
+
+static void reply(int ch, wire_writer * w)
+{
+  if (w->error) { wire_writer_free(w); wire_writer_init(w); wire_reply_error(w, "vchiqd: out of memory"); }
+  mynos_send(ch, w->buf, w->len, 0);
+  wire_writer_free(w);
+}
+
+static void reply_unit(int ch) { wire_writer w; wire_writer_init(&w); wire_reply_ok(&w); reply(ch, &w); }
+static void reply_error(int ch, const char * e) { wire_writer w; wire_writer_init(&w); wire_reply_error(&w, e); reply(ch, &w); }
+
+static const wire_request_doc docs[] = {
+  { 0, "open", "(width:I,height:I)", "(slot_bytes:I)",
+    "A session (one at a time: else an error, busy): the VideoCore's H.264 decoder set for pictures of that size "
+    "(up to 1920x1088). A slot's bytes: an I420 picture as the decoder lays it out." },
+  { 0, "ring", "(slots:I)", "U",
+    "The ring of 2 to 8 picture slots, slots * slot_bytes: the next message on the channel, shared (MYNOS_IPC_SHARED)." },
+  { 0, "send", "(pts:I,packet:S)", "U",
+    "A packet: H.264 in Annex B, a frame (a key frame's SPS and PPS before it), its time in microseconds. Queued." },
+  { 1, "receive", "(wait:B)", "O(slot:I,pts:I,width:I,height:I,y:I,u:I,v:I,y_pitch:I,u_pitch:I,v_pitch:I)",
+    "The next picture, in display order: its slot (the client's until its next request), its time, its size, its planes' "
+    "offsets in the slot and their pitches; none yet (wait: for up to a second, at the stream's end)." },
+  { 0, "flush", "U", "U", "The stream's end: the pictures held back come out (receive with wait, until none)." },
+  { 0, "reset", "U", "U", "Everything queued and decoded forgotten (a seek): the next packet a key frame, its SPS and PPS before it." },
+  { 0, "close", "U", "U", "The session's end." },
+};
+
+static void describe(int ch)
+{
+  wire_writer w;
+  wire_writer_init(&w);
+  wire_reply_description(&w, SERVICE, "The Raspberry Pi's VideoCore H.264 decoder (vchiqd): packets in, I420 pictures out.",
+                         docs, (int)(sizeof docs / sizeof docs[0]));
+  reply(ch, &w);
+}
+
+/* a session's end: the decoder gone, the ring let go */
+static void finish(void)
+{
+  if (!S.on) return;
+  ports_off(1);
+  if (S.ring) mynos_freeMsg(&S.ring);
+  vlog("vchiqd: a session's end: %lld packets, %lld pictures (%lld dropped) in %.0f ms\n",
+       S.packets, S.pictures, S.dropped, now_ms() - S.t0);
+  S.on = 0;
+}
+
+/* a session's request (the lock held); 1 when the session ends */
+static int request(int ch, wire_reader * r)
+{
+  int kind = (int)wire_get_int(r);
+  if (S.held >= 0) { S.state[S.held] = 0; S.held = -1; }   /* (the client's slot: free again) */
+  switch (kind) {
+  case 1: {                                       /* ring */
+    int n = (int)wire_get_int(r), i;
+    mynos_msg_t * m = NULL;
+    if (r->error || n < 2 || n > RING_MAX) { reply_error(ch, "ring: 2 to 8 slots"); return 0; }
+    pthread_mutex_unlock(&lock);
+    i = mynos_recv(ch, &m, 0, 2000);
+    pthread_mutex_lock(&lock);
+    if (i < 0 || !m || m->size < (size_t)n * S.out_size) {
+      if (m) mynos_freeMsg(&m);
+      reply_error(ch, "ring: no ring of that size");
+      return 0;
+    }
+    if (S.ring) mynos_freeMsg(&S.ring);
+    S.ring = m;
+    S.slots = n;
+    S.fh = S.fn = 0;
+    for (i = 0; i < RING_MAX; i++) S.state[i] = 0;
+    reply_unit(ch);
+    return 0;
+  }
+  case 2: {                                       /* send */
+    long long pts = wire_get_int(r);
+    unsigned int n;
+    const char * b = wire_get_string(r, &n);
+    struct pkt * p;
+    if (r->error || n == 0) { reply_error(ch, "send: a packet"); return 0; }
+    if (S.qn == FIFO) { reply_error(ch, "send: the decoder's queue is full"); return 0; }
+    p = &S.q[(S.qh + S.qn) % FIFO];
+    if (!(p->d = malloc(n))) { reply_error(ch, "vchiqd: out of memory"); return 0; }
+    memcpy(p->d, b, n);
+    p->len = n; p->at = 0; p->flags = 0; p->pts = pts;
+    S.qn++;
+    S.packets++;
+    reply_unit(ch);
+    return 0;
+  }
+  case 3: {                                       /* receive */
+    int wait = wire_get_bool(r), sl;
+    wire_writer w;
+    double t0 = now_ms();
+    /* (the end: its flag back, and no picture still on its way) */
+    while (wait && S.fn == 0 && !(S.eos_out && S.rxn == 0 && S.dn == 0) && !S.broken && now_ms() - t0 < 1000) {
+      struct timespec until;
+      clock_gettime(CLOCK_REALTIME, &until);
+      until.tv_nsec += 20000000L;
+      if (until.tv_nsec >= 1000000000L) { until.tv_sec++; until.tv_nsec -= 1000000000L; }
+      pthread_cond_timedwait(&changed, &lock, &until);
+    }
+    wire_writer_init(&w);
+    wire_reply_ok(&w);
+    if (S.fn == 0) wire_put_bool(&w, 0);
+    else {
+      struct pic * p;
+      sl = S.fill[S.fh];
+      S.fh = (S.fh + 1) % RING_MAX;
+      S.fn--;
+      S.state[sl] = 2;
+      S.held = sl;
+      p = &S.shown[sl];
+      wire_put_bool(&w, 1);
+      wire_put_int(&w, sl);
+      wire_put_int(&w, p->pts);
+      wire_put_int(&w, S.w);
+      wire_put_int(&w, S.h);
+      wire_put_int(&w, p->video[1]); wire_put_int(&w, p->video[2]); wire_put_int(&w, p->video[3]);
+      wire_put_int(&w, p->video[5]); wire_put_int(&w, p->video[6]); wire_put_int(&w, p->video[7]);
+    }
+    reply(ch, &w);
+    return 0;
+  }
+  case 4: {                                       /* flush */
+    struct pkt * p;
+    if (S.qn == FIFO) { reply_error(ch, "flush: the decoder's queue is full"); return 0; }
+    p = &S.q[(S.qh + S.qn) % FIFO];
+    p->d = NULL; p->len = 0; p->at = 0; p->flags = MMAL_FLAG_EOS; p->pts = (long long)MMAL_TIME_UNKNOWN;
+    S.qn++;
+    reply_unit(ch);
+    return 0;
+  }
+  case 5:                                         /* reset */
+    if (ports_off(0) < 0 || ports_on() < 0) { reply_error(ch, "reset: the decoder failed"); return 0; }
+    reply_unit(ch);
+    return 0;
+  case 6:                                         /* close */
+    finish();                                     /* (the ring let go before the client frees it) */
+    reply_unit(ch);
+    return 1;
+  default:
+    reply_error(ch, "decode/1: an unknown request");
+    return 0;
+  }
+}
+
+/* a session: its requests until close, or its client gone */
+static void * session(void * arg)
+{
+  int ch = (int)(long)arg;
+  mynos_threadName("vchiqd-session");
+  for (;;) {
+    mynos_msg_t * m;
+    wire_reader r;
+    unsigned int n;
+    const char * id;
+    int end;
+    if (mynos_recv(ch, &m, 0, 0) < 0) break;
+    pthread_mutex_lock(&lock);
+    wire_reader_init(&r, m->start, m->size);
+    id = wire_get_string(&r, &n);
+    if (r.error || n != strlen(SERVICE) || memcmp(id, SERVICE, n)) { reply_error(ch, "decode/1: not its protocol"); end = 0; }
+    else end = request(ch, &r);
+    pthread_mutex_unlock(&lock);
+    mynos_freeMsg(&m);
+    if (end) break;
+  }
+  pthread_mutex_lock(&lock);
+  finish();                                       /* (the client gone without close) */
+  pthread_mutex_unlock(&lock);
+  mynos_freeChannel(ch);
+  log_save();
+  return NULL;
+}
+
+/* the service: each connection's first request open (or describe) */
+static void serve(void)
+{
+  pthread_t t;
+  int port;
+  S.held = -1;
+  if (pthread_create(&t, NULL, pump_thread, NULL)) { vlog("vchiqd: no pump thread\n"); return; }
+  if ((port = mynos_registryRegister(SERVICE)) < 0) { vlog("vchiqd: %s not registered (%d)\n", SERVICE, port); return; }
+  vlog("vchiqd: the VideoCore's H.264 decoder: service %s\n", SERVICE);
+  log_save();
+  for (;;) {
+    mynos_msg_t * m;
+    wire_reader r;
+    unsigned int n;
+    const char * id;
+    int ch = mynos_listenPort(port);
+    if (ch < 0) continue;
+    if (mynos_recv(ch, &m, 0, 5000) < 0) { mynos_freeChannel(ch); continue; }
+    wire_reader_init(&r, m->start, m->size);
+    id = wire_get_string(&r, &n);
+    if (!r.error && n == strlen(WIRE_DESCRIBE) && !memcmp(id, WIRE_DESCRIBE, n)) describe(ch);
+    else if (r.error || n != strlen(SERVICE) || memcmp(id, SERVICE, n)) reply_error(ch, "decode/1: not its protocol");
+    else if (wire_get_int(&r) != 0) reply_error(ch, "decode/1: open first");
+    else {
+      int w = (int)wire_get_int(&r), h = (int)wire_get_int(&r);
+      const char * err;
+      pthread_mutex_lock(&lock);
+      if (r.error) err = "open: a width and a height";
+      else if (S.on) err = "the VideoCore's decoder is busy (another session)";
+      else err = start(w, h);
+      if (!err) {
+        wire_writer wr;
+        S.on = 1;
+        S.held = -1;
+        S.packets = S.pictures = S.dropped = 0;
+        S.t0 = now_ms();
+        vlog("vchiqd: a session, %dx%d\n", w, h);
+        wire_writer_init(&wr);
+        wire_reply_ok(&wr);
+        wire_put_int(&wr, S.out_size);
+        reply(ch, &wr);
+      }
+      pthread_mutex_unlock(&lock);
+      if (!err && pthread_create(&t, NULL, session, (void *)(long)ch) == 0) { pthread_detach(t); mynos_freeMsg(&m); continue; }
+      if (!err) {                       /* (no thread: the session undone) */
+        pthread_mutex_lock(&lock);
+        ports_off(1);
+        S.on = 0;
+        pthread_mutex_unlock(&lock);
+      } else reply_error(ch, err);
+    }
+    mynos_freeMsg(&m);
+    mynos_freeChannel(ch);
+  }
 }
 
 /* the VideoCore's doorbells: a Pi 4's or 400's, else a Pi 3's (the
@@ -856,7 +1220,7 @@ int main(void)
         vlog("vchiqd: the mmal service opened (its port %d, VCHIQ version %d)\n", mmal_port, mmal_version);
         if (mmal_call(MMAL_GET_VERSION, v, sizeof v, v, sizeof v) == (int)sizeof v) {
           vlog("vchiqd: MMAL %u.%u (at least %u)\n", v[1], v[2], v[3]);
-          decoder_setup();
+          serve();                    /* (returns only if the service could not start) */
         }
       }
     }

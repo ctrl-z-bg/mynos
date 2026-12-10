@@ -67,6 +67,14 @@ let () =
   Sys.rmdir "/disk/empty";
   ok &&& check "rmdir" (not (Sys.file_exists "/disk/empty"));
   ok &&& check "a missing file" (fails (fun () -> read "/disk/nothing"));
+  (* a directory does not go inside itself, however deep *)
+  let into target = match Sys.rename "/disk/self" target with
+    | () -> false | exception Sys_error _ -> true in
+  Sys.mkdir "/disk/self" 0o755; Sys.mkdir "/disk/self/a" 0o755; Sys.mkdir "/disk/self/a/b" 0o755;
+  ok &&& check "a directory moved inside itself is refused"
+    (into "/disk/self/x" && into "/disk/self/a/x" && into "/disk/SELF/a/b/x"
+     && Sys.file_exists "/disk/self/a/b");
+  Sys.rmdir "/disk/self/a/b"; Sys.rmdir "/disk/self/a"; Sys.rmdir "/disk/self";
   (* a rename that changes only the case keeps the file *)
   Out_channel.with_open_bin "/disk/case.txt" (fun oc -> output_string oc "kept");
   Sys.rename "/disk/case.txt" "/disk/CASE.txt";
@@ -88,4 +96,28 @@ let () =
   Sys.chdir "/";
   ok &&& check "a path past 255 characters is refused"
     (fails (fun () -> write (d2 ^ "/" ^ String.make 200 'x') "x"));
+  (* a file open twice (mynos-jk1q: a script's sh and its programs, all
+     writing to sh's output): each had its own idea of the file's size and
+     clusters, and wrote over the other; fsck.fat, after this, finds the
+     clusters that were lost *)
+  let append f = open_out_gen [ Open_wronly; Open_append; Open_creat; Open_binary ] 0o644 f in
+  let say oc s = output_string oc s; flush oc in
+  let a = append "/disk/shared.txt" in
+  let b = append "/disk/shared.txt" in
+  say a "a1\n"; say b "b1\n"; say a "a2\n"; say b "b2\n";
+  ok &&& check "two appending to a new file" (read "/disk/shared.txt" = "a1\nb1\na2\nb2\n");
+  let k = String.make 9000 'k' and l = String.make 9000 'l' in
+  say a k; say b l; say a "end\n";
+  ok &&& check "and past a cluster" (read "/disk/shared.txt" = "a1\nb1\na2\nb2\n" ^ k ^ l ^ "end\n");
+  (* emptied by a third: the two go on from its start; another file takes the
+     clusters given back, and keeps its contents *)
+  close_out (open_out_bin "/disk/shared.txt");
+  write "/disk/other.txt" (k ^ l);
+  say a "again a\n"; say b "again b\n";
+  ok &&& check "emptied while open" (read "/disk/shared.txt" = "again a\nagain b\n"
+                                     && read "/disk/other.txt" = k ^ l);
+  let r = open_in_bin "/disk/shared.txt" in
+  say a "more\n";
+  ok &&& check "a reader sees what is added" (In_channel.input_all r = "again a\nagain b\nmore\n");
+  close_in r; close_out a; close_out b;
   print_endline (if !ok then "fat: all checks passed" else "fat: FAIL")

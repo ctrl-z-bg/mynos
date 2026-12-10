@@ -1,0 +1,32 @@
+<!doctype html>
+<meta charset=utf-8>
+<title>History's and Location's members act on the object they are called on, another realm's methods too (WebIDL)</title>
+<script src=/resources/testharness.js></script>
+<script src=/resources/testharnessreport.js></script>
+<body>
+<script>
+// (a page taking pristine methods from an about:blank frame, as YouTube
+// does, and calling them on its own window's objects)
+async_test(t => {
+  const f = document.createElement("iframe");
+  f.onload = t.step_func_done(() => {
+    const H = f.contentWindow.History.prototype, L = f.contentWindow.Location.prototype;
+    const before = location.pathname;
+    H.replaceState.call(history, { n: 1 }, "", "cross-realm-methods.html?replaced");
+    assert_equals(location.search, "?replaced", "the frame's replaceState changed this window's URL");
+    assert_equals(location.pathname, before, "resolved against this window's document");
+    assert_equals(history.state && history.state.n, 1, "this window's state");
+    assert_equals(f.contentWindow.location.href, "about:blank", "the frame's own URL unchanged");
+    H.pushState.call(history, null, "", "?pushed");
+    assert_equals(location.search, "?pushed", "the frame's pushState");
+    assert_equals(Object.getOwnPropertyDescriptor(H, "length").get.call(history), history.length, "length, this window's");
+    L.replace.call(location, "#here");
+    assert_equals(location.hash, "#here", "the frame's Location.replace, on this window's location");
+    assert_equals(Object.getOwnPropertyDescriptor(L, "href").get.call(location), location.href, "href, this window's");
+    assert_throws_js(TypeError, () => History.prototype.pushState.call({}, null, "", "?x"), "another this: a TypeError");
+    assert_throws_js(TypeError, () => Location.prototype.assign.call({}, "#x"), "another this: a TypeError");
+    assert_throws_js(TypeError, () => new History(), "History not constructible");
+  });
+  document.body.appendChild(f);
+}, "an about:blank frame's History and Location methods, called on this window's history and location");
+</script>

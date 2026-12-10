@@ -16,12 +16,19 @@ type response = {
    (2026-12-01: so that CKEditor 4 runs, which takes a browser whose
    navigator.product is "Gecko", as every browser's is, and which has no
    AppleWebKit/ token, for a Gecko, its version from rv:, none being 0:
-   too old; CryptPad's pad); Firefox's compatibility tokens, Ariadne/0.1
+   too old; CryptPad's pad); Firefox's compatibility tokens, Ariadne/VERSION
+   (its version, the owner's: 2026-12-07)
    last (2026-12-03: Google's sign-in refused the browser from its
    request alone, before any script: as Edge carries Chrome's tokens and
    Chrome Safari's). The processor: the system's (uname's) *)
 let machine = try Machine.name () with _ -> "x86_64"
-let user_agent = Printf.sprintf "Mozilla/5.0 (X11; MyNOS %s; rv:128.0) Gecko/20100101 Firefox/128.0 Ariadne/0.1" machine
+
+(* Ariadne's version: its package's (packages/ariadne/spec, VERSION), on
+   its start page, from ariadne --version and in the User-Agent *)
+let version = "0.10"
+(* (no X11 among its system's tokens, the owner's, 2026-12-07: Google
+   named the system of a sign-in Linux from it) *)
+let user_agent = Printf.sprintf "Mozilla/5.0 (MyNOS %s; rv:128.0) Gecko/20100101 Firefox/128.0 Ariadne/%s" machine version
 
 (* a request's headers, as the Fetch Standard sets them: Request's *)
 type dest = Request.dest = Document | Iframe | Image | Style | Script | Font | Audio | Video | Empty
@@ -39,20 +46,72 @@ let escape s =
 let message title text =
   Printf.sprintf "<title>%s</title><h1>%s</h1><p>%s</p>" (escape title) (escape title) (escape text)
 
-let start_page = {|<title>Ariadne</title>
-<h1>Ariadne</h1>
-<p>MyNOS's new browser, in OCaml (doc/decisions/browser.md,
-BROWSER-TODO.md). It parses pages with the HTML Standard's parser, applies
-their CSS and lays them out: blocks and lines, floats, positioning,
-flexbox, grid and tables. Pictures, real fonts and JavaScript are still to
-come. Type an address above and press Enter.</p>
+let start_page = Printf.sprintf {|<title>Ariadne %s</title>
+<h1>Ariadne %s</h1>
+<p>MyNOS's web browser, in OCaml (doc/decisions/browser.md,
+BROWSER-TODO.md). It parses pages with the HTML Standard's parser, runs
+their JavaScript (QuickJS, in jsd), applies their CSS, web fonts too, and
+lays them out: blocks and lines, floats, positioning, flexbox, grid and
+tables, with their pictures, audio and video. Type an address above and
+press Enter.</p>
 <h2>Try</h2>
 <ul>
 <li><a href="about:tests">about:tests</a>: the test pages, built into Ariadne</li>
 <li><a href="file:/disk/">file:/disk/</a>: the disk</li>
 <li><a href="https://en.wikipedia.org/wiki/Ariadne">https://en.wikipedia.org/wiki/Ariadne</a></li>
 <li><a href="https://news.ycombinator.com/">https://news.ycombinator.com/</a></li>
-</ul>|}
+</ul>|} version version
+
+(* the start page: the bookmarks first (the last added first, 30 at most),
+   then the version's words and the pages to try *)
+let start_page () =
+  let marks = Places.all_bookmarks () in
+  let li u t = Printf.sprintf "<li><a href=\"%s\">%s</a></li>" (escape u) (escape (if t = "" then u else t)) in
+  let marks_html =
+    if marks = [] then ""
+    else "<h2>Bookmarks</h2><ul>" ^ String.concat "" (List.filteri (fun i _ -> i < 30) marks |> List.map (fun b -> li b.Places.burl b.btitle))
+         ^ "</ul><p><a href=\"about:bookmarks\">All bookmarks</a> \u{b7} <a href=\"about:history\">History</a></p>" in
+  (* (the static page, its title and h1 first) *)
+  match String.index_opt start_page '\n' with
+  | Some i ->
+    let j = try String.index_from start_page (i + 1) '\n' with Not_found -> i in
+    String.sub start_page 0 (j + 1) ^ marks_html ^ String.sub start_page (j + 1) (String.length start_page - j - 1)
+    ^ (if marks = [] then "<p><a href=\"about:bookmarks\">Bookmarks</a> \u{b7} <a href=\"about:history\">History</a> (Ctrl-D bookmarks the page shown)</p>" else "")
+  | None -> marks_html ^ start_page
+
+(* a time as the history shows it: its day, its hour *)
+let day_of t = let tm = Unix.localtime t in Printf.sprintf "%04d-%02d-%02d" (tm.Unix.tm_year + 1900) (tm.tm_mon + 1) tm.tm_mday
+let hour_of t = let tm = Unix.localtime t in Printf.sprintf "%02d:%02d" tm.Unix.tm_hour tm.tm_min
+
+(* the history: the pages visited lately (300), by day, the last first;
+   each its title, address, visits *)
+let history_page () =
+  let l = Places.recent 300 in
+  let b = Buffer.create 4096 in
+  Buffer.add_string b "<title>History</title><h1>History</h1>";
+  if l = [] then Buffer.add_string b "<p>No pages visited yet.</p>"
+  else begin
+    let day = ref "" in
+    List.iter (fun (v : Places.visit) ->
+        let d = day_of v.last in
+        if d <> !day then (if !day <> "" then Buffer.add_string b "</ul>"; day := d; Buffer.add_string b ("<h2>" ^ d ^ "</h2><ul>"));
+        Buffer.add_string b (Printf.sprintf "<li>%s <a href=\"%s\">%s</a> <small>%s%s</small></li>" (hour_of v.last) (escape v.url)
+                               (escape (if v.title = "" then v.url else v.title)) (escape v.url)
+                               (if v.visits > 1 then Printf.sprintf ", %d visits" v.visits else ""))) l;
+    Buffer.add_string b "</ul>"
+  end;
+  Buffer.add_string b (Printf.sprintf "<p>%d pages kept (in /disk/ariadne-history.txt). <a href=\"about:bookmarks\">Bookmarks</a></p>" (Places.history_size ()));
+  Buffer.contents b
+
+(* the bookmarks: all, the last added first *)
+let bookmarks_page () =
+  let l = Places.all_bookmarks () in
+  "<title>Bookmarks</title><h1>Bookmarks</h1>"
+  ^ (if l = [] then "<p>No bookmarks yet: Ctrl-D, or the star by the address, bookmarks the page shown.</p>"
+     else "<ul>" ^ String.concat "" (List.map (fun (k : Places.bookmark) ->
+         Printf.sprintf "<li><a href=\"%s\">%s</a> <small>%s, %s</small></li>" (escape k.burl)
+           (escape (if k.btitle = "" then k.burl else k.btitle)) (escape k.burl) (day_of k.added)) l) ^ "</ul>")
+  ^ "<p><a href=\"about:history\">History</a></p>"
 
 let tests_page () =
   "<title>Test pages</title><h1>Test pages</h1><ul>"
@@ -181,19 +240,24 @@ let save_soon () =
   end
 let () = at_exit (fun () -> Mutex.protect cookie_lock (fun () -> if !save_pending then (save_pending := false; save_cookies ())))
 
-let store_cookie url header =
+(* (a cookie ignored, RFC 6265bis's rules: the window's trace, with
+   ARIADNE_DEBUG; the cookie's name and the rule) *)
+let cookie_ignored : (string -> string -> string -> unit) ref = ref (fun _ _ _ -> ())
+
+let store_cookie ?http url header =
   match where url with
   | Some (host, path, secure) ->
     Mutex.protect cookie_lock (fun () ->
         let j = Lazy.force jar in
         let before = j.Cookies.cookies in
-        Cookies.set j ~now:(now ()) ~host ~path ~secure_origin:secure header;
+        let name = match String.index_opt header '=' with Some i -> String.trim (String.sub header 0 i) | None -> "" in
+        Cookies.set ?http ~why:(fun r -> !cookie_ignored host name r) j ~now:(now ()) ~host ~path ~secure_origin:secure header;
         if (try j.cookies <> before with Invalid_argument _ -> true) then save_soon ())
   | None -> ()
 
 (* document.cookie: the page's cookies (not HttpOnly); one set by a script *)
 let script_cookies url = Option.value (cookie_header ~script:true url) ~default:""
-let script_set_cookie url header = store_cookie url header
+let script_set_cookie url header = store_cookie ~http:false url header
 
 (* [post]: a form's content type and body, sent with POST; a redirect
    after it is followed with GET *)
@@ -395,7 +459,7 @@ let with_cache ?cache ~meth ~headers url (go : (string * string) list -> Http.re
   | exception Truncated r -> r
   | exception Httpcache.Not_cached -> raise (Http.Error "only-if-cached: not in the cache")
 
-let load_ ?post ?download ?on_download ?(dest = Document) ?referrer ?user url =
+let load_ ?post ?download ?on_download ?(dest = Document) ?referrer ?policy ?user url =
   let asked = url and t0 = now () in
   let rec go ?post url redirects =
     if Url.scheme_of url = Some "data" then data_url url else
@@ -404,7 +468,9 @@ let load_ ?post ?download ?on_download ?(dest = Document) ?referrer ?user url =
     | Some "about" ->
       let what = String.sub url 6 (String.length url - 6) in
       (match what with
-       | "start" -> html url start_page
+       | "start" -> html url (start_page ())
+       | "history" -> html url (history_page ())
+       | "bookmarks" -> html url (bookmarks_page ())
        | "blank" -> html url ""
        | "tests" -> html url (tests_page ())
        | w when String.starts_with ~prefix:"test/" w ->
@@ -427,7 +493,7 @@ let load_ ?post ?download ?on_download ?(dest = Document) ?referrer ?user url =
             { url; status = "a file"; content_type = ct; body; headers = [] }
           | exception Sys_error m -> html ~status:m url (message "Cannot open" m))
     | Some ("http" | "https") ->
-      let headers = [ "User-Agent", user_agent ] @ fetch_headers ~dest ?referrer ?user url @ [ accept_encoding ]
+      let headers = [ "User-Agent", user_agent ] @ fetch_headers ~dest ?referrer ?policy ?user url @ [ accept_encoding ]
                     @ (match post, referrer with Some _, Some r -> [ "Origin", origin_of r ] | _ -> [])
                     @ (match cookie_header url with Some c -> [ "Cookie", c ] | None -> []) in
       (* the cookies an answer sets: kept, a redirect's too *)
@@ -487,8 +553,8 @@ let load_ ?post ?download ?on_download ?(dest = Document) ?referrer ?user url =
     | None -> go ?post (Url.of_typed url) redirects in
   go ?post url 0
 
-let load ?post ?download ?on_download ?(dest = Document) ?referrer ?user url =
-  let r = load_ ?post ?download ?on_download ~dest ?referrer ?user url in
+let load ?post ?download ?on_download ?(dest = Document) ?referrer ?policy ?user url =
+  let r = load_ ?post ?download ?on_download ~dest ?referrer ?policy ?user url in
   (match dest with
    | (Script | Style | Document | Iframe) when save_dir <> None ->
      save_script ~ext:(match dest with Script -> "js" | Style -> "css" | _ -> "html") r.url r.body
@@ -536,17 +602,23 @@ type answer = {
    the Fetch Standard's own steps below, each hop's cookies, methods,
    CORS) *)
 (* any method, headers and body; redirects followed (a 303, or a 301/302
-   after POST: then GET); cookies sent and kept when [credentials]. data:,
+   after POST: then GET); cookies sent and kept when [credentials], at the
+   URLs [cookies_to] lets have them (each hop's asked). [redirect]: the
+   request's redirect mode, "follow"; "manual", the redirect itself is the
+   answer; "error", a network error. [hop]: told each URL asked. data:,
    about: and file: URLs answer as load does *)
-let fetch ?(credentials = true) ?(dest = Empty) ?referrer ?mode ?cache ~meth ~headers ?body url =
+let fetch ?(credentials = true) ?(cookies_to = fun _ -> true) ?(redirect = "follow") ?(hop = ignore)
+    ?(dest = Empty) ?referrer ?policy ?mode ?cache ~meth ~headers ?body url =
   let asked = url and t0 = now () in
   let rec go meth body url redirects =
+    hop url;
+    let credentials = credentials && cookies_to url in
     match Url.scheme_of url with
     | Some ("http" | "https") ->
       (* (the Fetch Standard's: those the page did not set) *)
       let has k = List.exists (fun (k', _) -> String.lowercase_ascii k' = String.lowercase_ascii k) headers in
       let headers = headers @ [ "User-Agent", user_agent; accept_encoding ]
-                    @ List.filter (fun (k, _) -> not (has k)) (fetch_headers ~dest ?referrer ?mode url)
+                    @ List.filter (fun (k, _) -> not (has k)) (fetch_headers ~dest ?referrer ?policy ?mode url)
                     @ (if credentials then match cookie_header url with Some c -> [ "Cookie", c ] | None -> [] else []) in
       (match with_cache ?cache ~meth ~headers url (fun extra ->
            Http.request ~redirects:0 ~meth ~headers:(headers @ extra) ?body ~timeout:20000 ~max_body:body_limit url) with
@@ -556,6 +628,9 @@ let fetch ?(credentials = true) ?(dest = Empty) ?referrer ?mode ?cache ~meth ~he
             that is not a URL, or not HTTP(S)'s: a network error *)
          let net_error m = { a_url = url; a_status = 0; a_reason = m; a_headers = []; a_body = ""; a_truncated = false } in
          (match r.status, Http.header "location" r with
+          | (301 | 302 | 303 | 307 | 308), _ when redirect = "error" -> net_error "a redirect, which the request refuses"
+          | (301 | 302 | 303 | 307 | 308), _ when redirect = "manual" ->
+            { a_url = url; a_status = r.status; a_reason = r.reason; a_headers = r.headers; a_body = ""; a_truncated = false }
           | (301 | 302 | 303 | 307 | 308), Some _ when redirects >= 20 -> net_error "too many redirects"
           | (301 | 302 | 303 | 307 | 308), Some loc ->
             let target = Url.resolve url loc in

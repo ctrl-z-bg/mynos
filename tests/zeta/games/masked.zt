@@ -1,0 +1,55 @@
+# masked.zt: sprites masked on the Spectrum (zxbeam.asm, mynos-3rsx.53.3.2):
+# six balls bouncing over a screen of text, drawn in clusters ahead of
+# the beam or behind it, or put off to the next frame: never caught half
+# drawn (run_zx: no cluster drawn while the beam was on its lines).
+# frames: 400
+# cost: 60
+# expect beam: 0 clusters
+# expect log: balls 6
+
+game "Masked" for zx48
+
+sprites masked
+
+sprite ball color light_yellow:
+    ....XXXX....
+    ..XXXXXXXX..
+    .XXX..XXXXX.
+    .XX..XXXXXX.
+    XXXXXXXXXXXX
+    XXXXXXXXXXXX
+    XXXXXXXXXXXX
+    XXXXXXXXXXXX
+    .XXXXXXXXXX.
+    .XXXXXXXXXX.
+    ..XXXXXXXX..
+    ....XXXX....
+
+actor Ball max 6:
+    y: ufix
+    vy: fix
+
+    update:
+        vy += 0.125
+        y += vy
+        if y > 170: vy = -3.5
+        draw ball
+
+var count: u8 = 0
+var told: u8 = 0
+
+main:
+    screen tiles
+    for r in 0 .. 24:
+        text 0, r, "MASKED SPRITES OVER THE TEXT ++"
+    loop:
+        wait frame
+        flush sprites
+        spawn Ball(x = rand(240), y = rand(128))
+        update all Ball
+        count = 0
+        for b in Ball:
+            count += 1
+        if ticks >= 100 and told == 0:
+            told = 1
+            log "balls {}", count

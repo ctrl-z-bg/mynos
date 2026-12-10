@@ -3,8 +3,8 @@
 # to the edges of its band and down, faster as it thins, and emits drops
 # every 20 frames from a member; a ship on one axis (dirs x), clamped to
 # the arena, that fires up while SPACE is held; score E (a kind's
-# points), on hurt (the drops cleared), on empty (the formation again,
-# lower). The ship sweeps the formation's band, x 8 to 88. rate native:
+# points), on hurt (the drops cleared), on die (after the points), on
+# empty (the formation again, lower). The ship sweeps the formation's band, x 8 to 88. rate native:
 # the same frames on both machines.
 # frames: 1400
 # input: 10:SPACE+LEFT 200:SPACE+RIGHT 240:SPACE+LEFT 280:SPACE+RIGHT 320:SPACE+LEFT 360:SPACE+RIGHT 400:SPACE+LEFT 440:SPACE+RIGHT 480:SPACE+LEFT 520:SPACE+RIGHT 560:SPACE+LEFT 600:SPACE+RIGHT 640:SPACE+LEFT 680:SPACE+RIGHT 720:SPACE+LEFT 760:SPACE+RIGHT 800:SPACE+LEFT 840:SPACE+RIGHT 880:SPACE+LEFT 920:SPACE+RIGHT 960:SPACE+LEFT 1000:SPACE+RIGHT 1040:SPACE+LEFT 1080:SPACE+RIGHT 1120:SPACE+LEFT 1160:SPACE+RIGHT 1200:SPACE+LEFT 1240:SPACE+RIGHT 1280:SPACE+LEFT 1320:SPACE+RIGHT 1360:SPACE+LEFT
@@ -14,6 +14,7 @@
 # expect log: step 32 80 32 48 6
 # expect log: ship 8
 # expect log: hurt lives 2 at
+# expect log: die kind 1 score 1
 # expect log: empty score 18
 # expect log: step 8 56 80 96 6
 
@@ -61,6 +62,7 @@ actor Blob max 6 hitbox (0, 0, 16, 8) cells blob_t size (2, 1):
     kind: u8
     score POINTS[kind]
     draw frame kind * 2 + phase
+    on die: log "die kind {} score {}", kind, score
 
 formation Pack of Blob grid (3, 2) step (24, 16):
     each kind = row

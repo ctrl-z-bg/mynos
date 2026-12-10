@@ -19,7 +19,8 @@ stays in its history for ever.
 
 ## The choices
 
-1. **A second index, `index-2.json`, beside `index.json`.** The pkgs
+1. **A second index, `index-2.json`, beside `index.json`** (since
+   2026-12-08 `index-1.0.json`: "Generations", below). The pkgs
    already out (MyNOS 1.0, the `v1.x` line, the cards made so far)
    refuse an index whose `"format"` is not 1: `index.json` stays as it
    is, the bytecode packages only. `index-2.json` (format 2) has the
@@ -64,7 +65,8 @@ stays in its history for ever.
    starts them at once; `init` reads that directory at each boot, once
    `/disk` is there, and supervises them as `init.rc`'s. A package never
    gets the io privilege: `init` takes only `start` lines of programs in
-   `/disk/pkg`.
+   `/disk/pkg`. (Since 2026-12-07 `init` starts them at the install too,
+   and stops them, at pkg's request: package-services.md.)
 8. **Their sources.** The licences (GPL) ask that a binary come with its
    sources, or where to get them: each package has `SOURCES.txt` (the
    upstream archives, their SHA-256, and MyNOS's `ports/` that build
@@ -91,6 +93,19 @@ stays in its history for ever.
   processors (lane g). It is never published: `pkg-publish.sh` takes the
   native packages from NATIVE only.
 
+## A port's version and its revision (mynos-pjz1)
+
+A port keeps the version it was ported from, as its authors number it
+(QEmacs 6.5.2, JOE 4.8, DOSBox 0.74-3: that "-3" is DOSBox's own). What
+MyNOS changes in it (Zeta's mode in QEmacs, a patch, a fix to the build)
+is its *revision*: the spec's `REVISION=1`, `2`... (none: 0), the
+index's and `package.json`'s `"revision"`. pkg shows it after the
+version, never in it ("qemacs 6.5.2, MyNOS revision 1": `pkg info`, the
+Packages window, which also offers a later revision of the version
+installed). It upgrades to it as to any rebuild of the same version
+(another archive: its hash). Decided by the owner, 2026-12-10, after
+qemacs had been published as 6.5.2-1 (and joe as 4.8-1).
+
 ## A bytecode package's native build (the emulators on the Pis)
 
 An OCaml package can have, besides its bytecode for every processor, a
@@ -111,6 +126,61 @@ on the host, 2026-11-30):
   `msx2`) are `#!` scripts (`"script": true`, a spec's
   `SCRIPT_COMMANDS`): the program gets the script's path as the
   bytecode did, in the same place of its arguments.
+
+## Generations: which MyNOS a native package runs on (mynos-dlno)
+
+The owner, 2026-12-08, before the branch `regions` is merged: a native
+package is to have a minimum MyNOS version, so that a new one cannot be
+installed on an old system it does not run on; and, if possible, the old
+native packages are kept for the old version, MyNOS 1.0 seeing those valid
+for it and 2.0 its own.
+
+`regions` (address-space-regions.md) breaks native programs both ways: a
+program built before it makes Linux's `mmap`, which the new kernel does not
+answer; one built after it makes native call 43, which the old kernel does
+not have. A minimum alone would let a 2.0 install 1.0's packages. And the
+pkgs already out read `index-2.json` and check no version: a package for 2.0
+must never be in it.
+
+1. **The system has a native generation**: the first MyNOS whose native
+   programs run on it (`generation` in `pkg/pkgdb.ml`, the one place it is
+   written; the tools read it from there, `tools/pkg-generation.sh`). 1.0
+   until `regions`, 2.0 with it. It changes in the commit that breaks the
+   programs built before, not at each release: 2.1 is of generation 2.0 if it
+   runs 2.0's programs. It is not taken from the git tag, so a build of 2.0
+   before its tag is of generation 2.0 already. (For a few hours on
+   2026-12-08 this version was 1.1.0, its generation 1.1: renamed, Cesare's
+   and the owner's choice.)
+2. **Each generation has its index and its release**: 1.0's are
+   `index-1.0.json` and `native`; 2.0's are `index-2.0.json` and
+   `native-2.0`. `index-2.json`, the name 1.0's list had before there were
+   generations (a format's number, read as a version: the owner, 2026-12-08),
+   is deleted: the few systems built before dbdc045c that ask for it find
+   `index.json`. pkg reads its own generation's, else `index.json`
+   (bytecode), never another's. Publishing for one leaves the others' native
+   packages as they are; their bytecode packages are `index.json`'s, the same
+   for all. A package for 1.0 can still be published, from a tree of that
+   generation (dbdc045c, the last one).
+3. **A package says both**: `"generation"`, and `"min_mynos"`, the oldest
+   MyNOS it runs on (a spec's `MIN_MYNOS`; without it, the generation's
+   first). pkg refuses a native package of another generation, and any
+   package whose minimum is newer than the system, before it downloads or
+   removes anything, the packages it needs neither. `"min_mynos"` may be a
+   bytecode package's too; the pkgs before dbdc045c do not know it.
+4. **A system upgraded under its packages**: the copy of the index on
+   `/disk` is another generation's, so pkg reads its own. `pkg list -i` and
+   the Packages window say which installed packages do not run any more;
+   `pkg upgrade` installs the same version built for this generation. The
+   programs `pkg optimize` made go back to their bytecode, and are compiled
+   again if the compiler on the disk runs. A native package the index does not
+   have for this generation stays, said.
+5. **A program left from an older build is not published as a new one**:
+   from 2.0 on, libmynos puts a text in every native program (`MyNOS native
+   generation 2.0`), and `tools/pkg-build-native.sh` refuses a program
+   without its generation's.
+
+What it does not do: keep an older version of a *bytecode* package for the
+older systems (`index.json` has one version of each).
 
 ## What it will not do
 

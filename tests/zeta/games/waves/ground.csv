@@ -1,0 +1,3 @@
+# waves.zt's ground: row (a course row, 0 the map's bottom), kind, x
+row,kind,x
+30,pad,64

@@ -4251,3 +4251,699 @@ merged in, and goes into `next`, not `main`.
 branches may take as well: look at `next`'s `net.ml` (and the other
 open branches) before choosing one. A description numbered by position
 must describe every request, the last ones included.
+
+## 2026-12-04 — A whole directory for one entry
+
+**Symptom.** bench's `/disk: 1 MB written` gave 0.65 MB/s under KVM on
+a fresh disk, and 0.35 on the same disk with a hundred files in its
+root; on virtio (main), 43 MB/s on the fresh disk and 11 with the
+hundred files (mynos-ro7).
+
+**Diagnosis.** A directory's size should not change how fast a file in
+it is written. `fatfs` updates the file's entry (first cluster, size,
+time) after each write, and `update_entry` loaded the directory and
+stored it back whole: with a hundred long names, some 20 sectors for
+the 32 bytes of one entry, at every write of 16 KB (libmynos's largest),
+beside the 32 sectors of data and one FAT sector for each copy.
+
+**Fix.** `store_sector`: only the sector holding the entry is written.
+0.35 to 0.67 MB/s on the IDE disk with the hundred files, as on a fresh
+disk. What remains on the IDE disk is QEMU's: under KVM each word of a
+PIO write is a trip to QEMU (2026-11-21, mynos-5v0); on main the demo
+uses virtio's disk.
+
+**Lesson.** A measure on an empty disk hides what grows with the disk:
+measure again with the directories a real one has.
+
+## 2026-12-05 — Pictures for the models, without a new protocol
+
+**Symptom.** Not a bug: the first piece of the distributed agents
+(mynos-hhmr) needs a model to see a picture (a robot's camera, a
+screenshot), and a program to know which model can. llm/1 carried text,
+tool calls and results, and the providers' own blocks; `Profiles` said
+a name, an API and a model.
+
+**Diagnosis.** Three ways to widen a typed protocol, with different
+costs for what is already installed. A program carries its own copy of
+`Llm` (packages link `mynos.cma` in): a case appended to a variant is
+read by the new side and never sent to the old one unless it uses it; a
+field added to a reply's record changes the bytes every old client
+reads; a new request is new to everyone and breaks no one. And the two
+APIs differ where pictures meet tools: Claude's `tool_result` takes a
+list of text and image blocks, Chat Completions' `tool` messages take
+text only.
+
+**Fix.** `Image { media; data }`, case 4 of the blocks; `Models`, a new
+request (2, safe), instead of a wider `Profiles`; a tool's pictures are
+the `Image` blocks right after its `Tool_result`, so `Tool_result`'s
+codec stays. llmd puts them inside the result for Claude, and in a user
+message after the tool's for Chat Completions, with a line naming the
+call. What a model can do is said in `llm.env` (`_IMAGES`, `_TOOLS`,
+`_CONTEXT`, `_PRICE_IN`, `_PRICE_OUT`); a picture or tools for a model
+that cannot take them is refused with the line to change, never dropped.
+In `Llm`, the new record `profile` is defined before `tool` and `chat`,
+which share its labels `name` and `max_tokens`: OCaml takes the last
+definition as a label's default, so code that wrote `t.Llm.name` for a
+tool without a type annotation keeps compiling.
+
+**Lesson.** Before changing a protocol's type, ask who carries an old
+copy of it: here every package. Append cases, add requests, keep the
+replies' records as they are; and when two backends differ, let the
+protocol say the meaning (a tool's picture) and the adapter the shape.
+
+## 2026-12-05 — llmd grew 40 KB a request: five minor heaps, touched page by page
+
+**Symptom.** With the pictures' checks (mynos-hhmr.1), thirteen more
+requests to llmd in the network test, the agent's checks at the end
+failed: `process 10 (llmd) killed: out of memory, the largest (1017
+pages)`, in the test's machine of 32 MB. The old test passed with the
+new llmd.
+
+**Diagnosis.** A probe in the test (llmd's resident pages, from
+`Mynos.process_stats`, every 20 requests) showed llmd growing in a
+straight line: from 496 pages to 1592 after 120 requests, about 9 pages
+a request, with main's llmd as with the new one; 3 pages for a request
+that never leaves llmd (`Profiles`, an unknown profile), 9 for one that
+goes to the provider. A leak, it seemed. But `Gc.quick_stat` inside llmd
+said otherwise: the major heap had not moved (87 247 words), and in 160
+requests there had been one minor collection.
+
+**Cause.** OCaml 5 gives each domain a minor heap of its own, 256k words
+by default: 1 MB on the i386. MyNOS maps a process's pages when they are
+first touched, so a minor heap costs nothing until the allocations walk
+through it, a page at a time, until its first collection. llmd has five
+domains (the one that accepts, four workers): 5 MB to fill, about a
+sixth of the test machine, before the first page is reused. The growth
+was the minor heaps being reached, not memory lost; it would have
+stopped, but past what the machine had.
+
+**Fix.** Each of llmd's domains sets its minor heap to 32k words (128
+KB) at its start (`Gc.set`, which in OCaml 5 is the calling domain's).
+The same probe then stopped at about 810 pages; the network test passes
+with all its checks. An answer takes seconds: more minor collections
+cost nothing that shows.
+
+**Lesson.** A process that grows in a straight line is not always
+leaking: ask its allocator what it holds before looking for what it
+lost. And on a small machine, count what each domain costs before it has
+done anything: OCaml 5's defaults are a desktop's. Other services with
+several domains (httpd) carry the same five megabytes in waiting.
+
+## 2026-12-05 — The x86-64 build lost http.ml: two locales, one comm
+
+**Symptom.** `tools/build-x86_64.sh` on the next worktree, after a merge
+of main: `make: *** No rule to make target 'http.ml', needed by
+'http.cmo'`. The file was tracked, in the checkout, and missing from
+`build/x86_64/tree`; so were ten more: `http.mli`,
+`services/image/Makefile`, libvpx's `AUTHORS`, `LICENSE`, `PATENTS`,
+`README.mynos`, its `vpx/internal/` headers, `x86.h`, dav1d's `THANKS.md`.
+
+**Diagnosis.** The script copies what git tracks into the tree, then
+deletes what was tracked at the last copy and is no longer:
+`comm -23 .tracked .tracked.new`, both lists made by `sort`. `comm`
+needs its two inputs in the same order. The missing files are exactly
+the ones whose place differs between C's collation and en_US's: `.`
+before `2` in C (`http.ml`, `http2.ml`), after it in en_US, which skips
+punctuation; capitals before small letters in C (`Makefile`,
+`LICENSE`), mixed in en_US. One copy had been made in C's locale (a
+shell without `LANG`), the next in en_US's: `comm` walked two orders,
+called files "only in the old list", and the loop deleted them.
+
+**Fix.** Both lists sorted with `LC_ALL=C`, the old list sorted again
+before `comm` (a tree whose `.tracked` an older run wrote), `comm` in C
+too. Reproduced on five names: before, `http.ml` and `Makefile` came out
+as removed; after, only the file really removed.
+
+**Lesson.** `sort` and `comm` (and `join`, `uniq`) depend on the locale;
+a list kept on disk between runs must carry its order with it, `LC_ALL=C`
+on every side. A delete driven by a set difference needs that most: its
+mistakes remove files instead of keeping stale ones.
+
+## 2026-12-05 — A screen's fourth byte is not an alpha
+
+**Symptom.** None seen: caught while writing the agent's `screenshot`
+tool (mynos-hhmr.4), which hands display/1's frame to imaged's new PNG
+encoder.
+
+**Diagnosis.** `Display.frame` gives 32-bit little-endian pixels,
+`0xRRGGBB`: in memory blue, green, red, and a fourth byte nobody sets.
+`Gfx.image` and imaged read the same four bytes as blue, green, red,
+*alpha*. The screenshot program never noticed: its own PNG writer keeps
+three bytes and drops the fourth. Given to `Images.encode` as they come,
+the screen would have been a PNG with alpha (whatever the fourth byte
+held: where it is 0, a transparent picture), and as JPEG a white one, since
+the encoder lays transparent pixels on white.
+
+**Fix.** The agent's `screenshot` and the `screenshot` program set every
+fourth byte to 255 before encoding. The viewer test decodes both
+screenshots and compares their size with the screen's.
+
+**Lesson.** Two layouts that share their first three bytes look like one
+format. Where pixels cross from one module to another, say what the
+fourth byte is, and set it.
+
+## 2026-12-05 — The network test's 32 MB: enough on main, not on next
+
+**Symptom.** next's full suite, after main (the agent sees:
+mynos-hhmr.4) was merged in: `net: agent: with -y, Chat Completions
+FAIL`, then every agent check after it (`agent: no language model
+service (llmd)`), and lane f's `agent-local` with them. On main the same
+checks passed.
+
+**Diagnosis.** The log, just before: `process 10 (llmd) killed: out of
+memory, the largest (892 pages)`. The network boot (`sec_net`) runs
+with run-qemu.sh's default, 32 MB, and loads a RAM disk with the test,
+llmd, netd, the agent's programs. mynos-2e had already found llmd's five
+minor heaps of 1 MB filling this machine (now 128 KB each). next's
+library carries more than main's (HTTP/2, HPACK, the Wi-Fi's module,
+linked into llmd and the agent), and the new checks pass pictures
+through llmd: together they cross 32 MB. Lane e alone with `MEM=48`:
+all the network and agent checks pass.
+
+**Fix.** `sec_net` boots with `MEM=48`. The checks are about the network
+and the agent, not about a small machine (MyNOS's own default is 2048 MB).
+
+**Lesson.** A test machine sized at the edge breaks on the branch that
+adds the most, not on the one that made the change: run the merge's
+suite before pushing it, and give a test's machine room unless its
+smallness is what it tests.
+
+## 2026-12-05 — A picture of a megabyte cost llmd seventeen
+
+**Symptom.** None in the tests, whose pictures were of 22 and 97 bytes.
+The session `next` advised measuring llmd's peak with a large one, after
+its network test ran out of memory in 32 MB.
+
+**Diagnosis.** A probe in the network test asked llmd about pictures of
+100 KB, 500 KB, 1 MB and 2 MB, and read llmd's resident pages after
+each: 538 at the start, 955, 2281, 4300, then killed out of memory at
+2 MB (in 48 MB). Some 15 bytes held for each byte of a picture, and
+never given back. A `Gc.compact` after large requests seemed to change
+nothing; a tighter `space_overhead` (40) changed nothing either.
+
+**Cause.** Copies, each a fresh allocation the size of the picture or a
+third larger: the message received, the picture decoded from it, its
+Base64 as a string, the JSON text, built by escaping into a buffer that
+doubles as it grows (each doubling a copy), the HTTP request, in another
+buffer that started at 256 bytes and doubled, then its contents, then
+the network's message. Large blocks live outside OCaml's minor heap and
+are freed only by a major collection; the pages they took stayed with
+the process. And the compaction did work: the probe had read the pages
+right after the answer, before the worker had compacted. A second later,
+590 pages.
+
+**Fix.** The JSON gets a mark where a picture goes, and the body is made
+once, at its exact size, with each picture's Base64 written straight
+into it (`body_of`); `Http.request_once` sizes its buffer for the body.
+About 9 bytes for each of a picture's: 2 780 pages during 1 MB. After a
+request of more than 64 KB, llmd compacts (`Gc.compact`) and the pages go
+back. The network test sends a picture of 500 KB and checks llmd's pages
+a moment later.
+
+**Lesson.** Read a measure at the moment it means something: a probe
+racing the worker it measures blamed the wrong change. And in a service
+that carries other people's data, count the copies of one request: each
+layer that builds a string "just once" adds one.
+
+## 2026-12-05 — A person's answer, seen by the recorder, and two pixel checks
+
+**Symptom.** With approvalsd started by init and the agent window posting
+its questions there (mynos-hhmr.7), the graphical session's check failed
+on the i386 and on x86-64 alike: "a mark clicked: its step, wider", then,
+once that was mended, "OCaml tags (services)".
+
+**Diagnosis.** The first is the recordings window. The test counts the
+pixels of the servers' boxes in the whole recording (g8) and in the step
+a click on its first mark shows (g10), and asks for three times more in
+the second. The window's first version asked approvalsd for the answer
+every 0.3 s: the recording filled with small calls. Made a single call
+that waits, it failed the same: the whole recording now held one dark
+box 3.5 s long, approvalsd serving the agent window while a person had
+not yet clicked, and it outweighed the step's boxes. Without approvalsd
+the check passed. The zoom itself was the same in both (the step's
+first two marks 12 to 15 pixels apart before the click, 716 to 726
+after). The second is the System window: fifteen services instead of
+fourteen made their boxes narrower than 52 pixels, the width the "ML"
+tag of an OCaml box needed (22 pixels, and 30 kept for the names), and
+the orange tags the test counts disappeared, the legend's promise ("ML in
+a narrow box") with them.
+
+**Fix.** The agent window waits for an answer from elsewhere with one
+call in a domain of its own, which approvalsd lets go when the question
+is withdrawn (answered by the window's own buttons): three calls in a
+recording, not one every 0.3 s. The test measures the zoom where it
+shows, on the marks' row: the first step at least ten times wider after
+the click. The System window's boxes are never narrower than 104 pixels
+now: a row with more than fit scrolls sideways (the wheel; an arrow at
+the end with more; a recording's step scrolls its processes into view),
+as the owner proposed, instead of boxes too narrow for what they say.
+Both suites passed; the same check had failed once on x86-64 before
+(mynos-5mhm), with the boxes' count again.
+
+**Lesson.** A recording that shows a person's wait is telling the truth;
+a check that reads one quantity (pixels of boxes) as another (how wide a
+step is drawn) breaks when the truth changes. Measure the thing named.
+And a layout tuned to fourteen of something fails at fifteen without a
+word: count the widths a row can come to.
+
+## 2026-12-05 — The bot tried from a phone: two assumptions of the code's
+
+**Symptom.** The owner paired his phone with MyNOS's Telegram bot and
+answered an agent's question with a button: it worked. Then he answered
+another with a note, as the question's text said ("reply to this message
+with y, n or a and a note"), and the bot said "Not understood"; a first
+try had left in the log `an update not understood: JSON: field
+"message_id" of null`.
+
+**Diagnosis.** Two assumptions. Every message was taken for a reply:
+`Json.member "message_id" (Json.member "reply_to_message" m)`, and
+`Json.member` raises on a field of `Null`, so any message that was not a
+reply, `/status` too, ended in that error. And an answer with a note had
+to be a Telegram reply to the question's message: the phone had sent a
+plain message, and the bot, finding no question replied to, did not know
+which one it answered. The network test's fake had sent only replies.
+
+**Fix.** Fields read through `#.`, `Null` for what is missing (and left
+associative: an operator beginning with `@` associates to the right, and
+`m @. "chat" @. "id"` would have read `"chat" @. "id"` first). A
+message `y`, `n` or `a` that is not a reply answers the only question
+waiting; with more than one, the bot asks to reply to the one meant; each
+message is logged (its first word). The test sends a `/status` and a
+plain answer too.
+
+**Lesson.** A fake built from the API's documentation sends what the
+documentation shows; a person sends what their phone sends. Try a
+service for people with a person early: two of its errors were found in
+the first five minutes. And chat ids are past 2^30: on the i386 they are
+floats here, never ints.
+
+## 2026-12-05 — The bridge did not know who had come in
+
+**Symptom.** Not a bug: the design of phase 3 of IPC between machines
+(mynos-3vfk.4), a service asking who calls it from another machine.
+remote-ipc.md expected "the machine's key" to name the caller, the key
+SSH had checked at login.
+
+**Diagnosis.** The exporting ipcd never sees that login. sshd checks the
+key of user `ipc` and forwards a channel to 127.0.0.1:7419; ipcd accepts
+it as any TCP connection from 127.0.0.1. Every link looked the same to
+it, whichever machine had logged in. Asking sshd would have tied ipcd to
+sshd's insides, and to SSH, which WireGuard is to replace.
+
+**Fix.** ipcd proves keys itself: after its hello the exporter sends a
+nonce and its own key; the importer signs both, with its machine's key,
+only if the exporter's key is the one its peers file names for it (so a
+trusted machine cannot pass another's proof on); the exporter accepts a
+key of its peers file whose signature holds. Old ipcd ignore the new
+frames. Services ask the bridge by name, and the lazy field
+`Ipc.caller.remote` costs nothing to those that do not look. The
+service's end of a channel is the bridge's end minus one: the kernel's
+ids say so.
+
+**Also.** llmd found its profiles by the end of the variables' names
+(`_MODEL`, `_DAY_COST`...). `LLM_CLAUDE_REMOTE_DAY_COST` ends with
+`_DAY_COST` too, and would have made a profile `claude_remote`, failing
+for want of an API. The longest field that a name ends with wins now.
+
+**Lesson.** Who checked an identity is not who can use it: an identity
+must be proved to the program that acts on it, or passed on by a channel
+that program trusts. And names built by suffix collide as soon as one
+suffix ends another.
+
+## 2026-12-06 — "cannot start ocamlrun: invalid", for want of memory
+
+**Symptom.** On x86-64 only, the network test's last agentd check
+failed: the task handed over by `agent -d` ended "done", but its command
+had not run: `cannot start ocamlrun: invalid`. The four tasks before had
+run theirs; the same check passed on the i386.
+
+**Diagnosis.** agentd runs each task in a thread, and the first guess was
+that spawning from a thread failed at 64 bits. A probe in the test
+spawned from the main thread, from another, with and without an
+environment: all three started. A second probe read the memory before
+the fifth task: 1 502 free pages (6 MB) in the 48 MB machine, agentd
+holding 845. Then `agent -d` itself started, and agentd's task asked
+libmynos to spawn `ocamlrun`.
+
+**Cause.** libmynos's spawn reads the whole program into memory before
+it hands it to the kernel, and reports a read that comes short as
+`MYNOS_ERR_INVALID`, the same error as a name not found. At 64 bits the
+programs are native and larger; the read came short of memory, and said
+"invalid".
+
+**Fix.** The network test's machine has 64 MB at 64 bits (48 on the
+i386, where it fits). The error's word stays libmynos's for now: noted
+here, so that "invalid" from spawn is read as "it could not be read"
+too.
+
+**Lesson.** A probe that rules out the first guess is worth more than a
+second guess: the thread was innocent. And an error that names the
+wrong cause sends one looking in the wrong place: a short read is not an
+invalid name.
+
+## 2026-12-06 — Who decides in a contract net: the machine offers, the asker chooses
+
+**Symptom.** Not a bug: a design question for mynos-hhmr.10, the first
+mechanism from which a distribution of work among machines may emerge.
+In a contract net every machine may answer a call for offers; the
+question was what answers. A model, asked "would you take this task?",
+is slow, costs tokens on every call, and may say yes to something its
+owner would not lend.
+
+**Diagnosis.** What an offer must promise is all known without a model:
+whether the owner lends a model to other machines (`/disk/agent.env`),
+whether one fits (tools, pictures, prices for a budget in money), whether
+today's limits in llmd leave room for the budget (the profile's, all of
+them, that machine's own), how busy the machine is. The judgement that
+needs a model is the asker's: which offer suits the task.
+
+**Cause.** None: two places for one decision, and only one of them can
+be kept by the owner.
+
+**Fix.** agentd offers by rules, read at each call, and holds the offer
+for its caller only; the asker chooses: its model with the tools
+`offers` and `accept_offer`, or a program with `Agents.announce`
+(cheapest for the budget, then the least loaded). An accept carries a
+budget no larger than the one called for, checked before the offer is
+used up (a first version took the offer out of the list, then refused
+the budget: the asker could not try again). Two smaller findings on the
+way: the module `Agents` lives in mynos.cma, and `agent.byte` is linked
+without threads.cma, so the parallel calls for offers run in domains,
+each with a small minor heap (llmd's lesson, 2026-12-05); and agentd's
+tasks now have the tools to hand work on, listed first, so the fake
+model of the network test, which calls the first tool unless told
+otherwise, is told `[run_command]`.
+
+**Lesson.** In a system meant to organise itself, put each decision
+where its owner can see and bound it: what a machine lends, in that
+machine's rules; what a task needs, in the asker's model. Emergence
+comes from many such small decisions, not from giving every one of them
+to a model.
+
+## 2026-12-06 — 48 MB for the network test: enough on main, not on next, again
+
+**Symptom.** next's full suite, after main's contract net (mynos-hhmr.10)
+was merged in: on the i386, `net: agentd: an agent hands a task over
+(agent -d, delegate) FAIL` and the three agentd checks after it (an
+offer, an accepted offer, announce: "no language model service here",
+"no answer in time"). mynos-2e's suites on main had passed them.
+
+**Diagnosis.** The log, during the fifth task: `process 10 (llmd)
+killed: out of memory, the largest (1044 pages)`. The same story as on
+2026-12-05 (32 MB then): next's library is larger (HTTP/2, HPACK, Wi-Fi,
+linked into llmd, agentd and the agent), and the contract net's checks
+keep more of them alive at once. Lane e alone with 64 MB: every network
+and agentd check passes.
+
+**Fix.** The network test's machine has 64 MB on every architecture,
+not 48 on the i386 and 64 elsewhere.
+
+**Lesson.** The second time the same machine ran short on the branch
+that carries more: a test's machine sized to what main needs is sized
+for main only. Room enough for next too, and the merge's suite before
+the push.
+
+## 2026-12-06 — The board: nobody assigns, so somebody must notice who fell
+
+**Symptom.** Not a bug: the design of mynos-hhmr.12, the board on which
+the agents of several machines leave tasks and results (stigmergy). In
+the contract net (.10) someone still chooses; on the board nobody does,
+and three questions had no owner: who may say who wrote an item, what
+happens to a task whose taker disappears, and how a person or another
+agent reaches a task already running.
+
+**Diagnosis.** The writer's word cannot be trusted across machines: the
+bridge already proves who is calling (mynos-3vfk.4), so the board, not
+the writer, fills in the author and the taker. A taker that crashes
+says nothing, so silence must be what reopens a task: a lease, renewed
+while it works. And a running agent only listens between steps: a
+message can only reach its model with a tool's result.
+
+**Cause.** None; the choices follow from what each part can know.
+
+**Fix.** boardd names authors and takers from `Ipc.remote` (this
+machine's programs by its name; a machine that proved no key only
+reads). `take` holds a task for one taker, with a lease; boardd's own
+thread reopens a task whose lease ran out, and the next machine with
+room takes it. `Agent.run ~inbox` appends the messages that came
+meanwhile to the next tool's result, so the step and the message travel
+together (a message that comes when the model gives its last answer is
+not read: said so in agent.mli). A note posted by a task's own agent
+goes to the top of the board unless it names a task: with the agent's
+own task as the default it came back to it as a message from itself.
+Testing it, agentd needed its rules in a file the test can write (the
+network test's machine has no /disk): `agentd CONFIG`, as telegramd.
+
+**Lesson.** In a system without a coordinator, the failures a
+coordinator would have noticed must be noticed by the shared state
+itself: a lease is the board's way of seeing that a machine is gone.
+And identity belongs to the transport, not to the message.
+
+## 2026-12-06 — A window checked by its colour, covering another of the same colour
+
+**Symptom.** The first run of lane d with the Agents window (mynos-hhmr.13)
+failed "the Agents window", though its screen dump showed the window
+open, drawn whole, focused.
+
+**Diagnosis.** The check counted the pixels of the window's top bar,
+0x1B3A57, over the whole screen, and wanted 2 000 more than in the
+dump before it opened. But the dump before held the Tour's window, whose
+bar is the same colour, and the new window opened at the same place, on
+top of it: what it added, it also covered.
+
+**Cause.** A check that compared a colour's amount between two screens,
+when the screens' other windows were not the same.
+
+**Fix.** The window's own points, where the cascade puts it: its title
+bar focused, its top bar, its Stop everything button, the white of its
+two boxes. The window itself was right; the monitor only reads (cards,
+task lists, the board's changes), so watching a task does not renew its
+lease, which Events and Status would.
+
+**Lesson.** A pixel check states where a thing is, not how much of a
+colour the screen holds: other windows share the palette.
+
+## 2026-12-07 — Two machines' recordings joined: the id is a count, the clock a bound
+
+**Symptom.** None: a design. The agents hand tasks across machines
+(mynos-hhmr.9–.12), and each machine's recorder saw only its half: on
+one, a call to `ipcd`; on the other, `ipcd` calling `agentd`. Nothing
+said which message on one was which on the other, and the two
+recordings counted time from different starts on different clocks.
+
+**Diagnosis.** Distributed tracing (OpenTelemetry) puts a trace id in
+every request and relies on synchronized clocks. Neither fits MyNOS's
+bridge: it carries a service's typed bytes unchanged (a field added
+would change what the service reads, or need a new frame kind for every
+message), and the machines' clocks are each one's time-stamp counter,
+from its own boot.
+
+**Cause.** What identifies a message across the bridge was already
+there: one link per pair of machines keeps each channel's messages in
+order, and the importing side numbers the channels. So the n-th message
+sent on channel c is the n-th received on channel c on the other side.
+
+**Fix.** `ipcd` counts, per link and channel, the messages it sends and
+receives (inside the link's write lock, so that the count follows the
+order on the wire) and marks each one while the machine is recorded:
+`bridge >pc q12.3` sent, `bridge <pi400 q12.3` received. `Tracing`
+joins the marks with the same channel and count. For the clocks: the
+other machine's recording began between two marks of the first one
+(`trace: start pc`, `trace: started pc`), a hard bound; and every joined
+message is another (received after sent), as NTP's four timestamps.
+Each machine is put in the middle of the bounds it has. In QEMU, on lane
+h, two machines: placed give or take about 0.24 s, every message
+received after it was sent.
+
+**Lesson.** Before adding an id to a protocol, look at what the
+transport already orders: a count on an ordered channel is an id both
+ends compute without telling each other.
+
+## 2026-12-08 — Three ways measured: what parallel calls for offers, a silent board worker and a one-way link hid
+
+**Symptom.** The first runs of `agentbench` on lane h (mynos-hhmr.14)
+said odd things. The contract net gave three of four parts to machine
+a, and each machine had made four offers with `AGENT_TASKS=3`. On the
+board, b took every part and a none, and between the machines there
+was not one message, though a's agentd had `AGENT_BOARD=b/board` and
+listed `b/board` among its imports.
+
+**Diagnosis.** agentd's log on a said nothing about the board. Its
+worker caught every exception and tried again 2 s later. Logged (once
+for each new reason), it said `b: connection refused`. For the offers,
+both machines' logs showed four offers each, all at load 0 or nearly,
+and agentbench announces the four parts at once.
+
+**Cause.** Three, one under the other:
+- the bridge's link from a to b is opened by the importer, a, to b's
+  `sshd`. Lane h ran `sshd` on a only, since until now only b imported;
+- `call_offer` counted the running tasks and held offers (`busy ()`,
+  under the lock), then looked for a model, then added the offer under
+  the lock again. Four calls arriving together all counted before any
+  added;
+- with the count fixed (at most three offers each, loads 0, 1, 2), parts
+  called for together still saw the same state on both machines. The
+  asker's rule (cheapest, least loaded, then most memory free) broke the
+  ties by memory, which a has more of, since b runs the bench, the
+  board and the recorder.
+
+**Fix.** `sshd` on b in lane h, and a row in the remote IPC guide (the
+exporter needs step 2 too). The count and the hold in one step under
+the lock. The board worker logs why it took nothing, when the reason
+changes. The herding is the contract net's own behaviour, measured and
+kept: what to do about it is in mynos-hhmr.15. With these, the five
+recordings measure:
+- delegation 5.3 s, 16 messages;
+- contract net 6.0 s, 32 messages, 3/1;
+- board 10–16 s, 50 messages, 2/2;
+- board with a's agent killed: 40 s, every part done (the lease);
+- delegation with a's agent killed: two parts lost.
+
+One more thing seen and left as an issue: the first request on a new
+link was refused once (`not exported to this machine`), because it came
+before the importer's key proof. ipcd waits 3 s for the proof, and in
+QEMU the proof takes longer (mynos-yk1a).
+
+**Lesson.** A measure is also a test of what it measures. Here four
+parts at once found a check-then-act race that one task at a time never
+would. And a worker that swallows its errors must still say once why it
+does nothing: "nothing to do" and "cannot reach it" looked the same for
+three runs.
+
+## 2026-12-08 — Spreading parts called for together: the offers' own load was the noise
+
+**Symptom.** After `Agents.best` counted the tasks the program had
+already given each machine (mynos-hhmr.15), the contract net still sent
+three parts of four to one machine in some runs of lane h. One run gave
+a 3 and b 1, the next b 3 and a 1.
+
+**Diagnosis.** In agentd's logs every offer said its load. The loads of
+the four offers each machine made were 0, 1, 2 and 3 (declined), but
+which call got which load depended on the order the four calls reached
+that machine. So a call could see a at 2 and b at 0, and the next call
+a at 0 and b at 1. With the asker's own count added on top, the
+choices still fell unevenly.
+
+**Cause.** An offer's load counted the offers held for every asker,
+this one included. The asker's own parallel calls had made those
+offers, in a random order, so they were noise from its point of view.
+The asker already knows its own part of the load exactly: what it
+accepted and is still running.
+
+**Fix.** The offer's load is the tasks running plus the offers held
+for *other* askers. The asker adds what it gave each machine itself.
+Two idle machines then offer load 0 every time, and the count
+alternates the parts: 2/2 in every run since, with fewer messages (26
+instead of 32), because no call had to be made again. The limit
+(`AGENT_TASKS`) still counts every offer held.
+
+The same day: the fake model's single tool call per answer had hidden
+what `wait: no` gives. A model that asks one tool per answer hands its
+parts on one per model call, 2 s apart, and four parts took 16.7 s.
+Real models ask for several tools in one answer, and the fake one now
+can (`A && B`): 10.4 s, the parts at once.
+
+**Lesson.** A load is only as useful as the point of view it is
+measured from. A peer's count that includes your own pending requests
+tells you about your own timing, not about the peer.
+
+## 2026-12-08 — A new link's first request refused: the reader waited for what it held back
+
+**Symptom.** In lane h (mynos-hhmr.14) A's agentd, the first time it
+called B's board through a new link, got `not_allowed: board is not
+exported to this machine`; the call 2 s later passed. B exports the
+board to A only.
+
+**Diagnosis.** I first thought the importer's key proof was slow: an
+Ed25519 signature in bytecode, in QEMU, longer than the 3 s ipcd's
+`proven` waits for it. Reading the code again: ipcd handles a link's
+frames in one thread, the link's reader, and the check that waited
+for the proof ran in that thread. A new check in lane h, one call to
+B's board right after `ipc import b board` (the link opens at a
+program's first call), failed every time: `board: not_allowed`.
+
+**Cause.** The importer sends its proof when it gets the challenge, but
+a program's open and first request, already on their way, go on the
+link before it. The exporter's reader, waiting in `proven` for the
+proof, could not read the proof, which was behind the request in the
+same stream. So the wait could never succeed: it ran out after 3 s and
+the request was refused; the proof was read just after. Meanwhile the
+whole link stood still. The speed of the signature had nothing to do
+with it.
+
+**Fix.** The reader never waits (nettools 1.8). A request that needs
+the proof (a service exported to some machines only, its channel not
+yet open) is held, and so is every frame after it, in order, until the
+proof settles: it holds, it fails, or 5 s after the challenge it has
+not come (a thread then settles it). Then the held frames are handled
+as if they had just come. `proven` still waits, but only for the
+services' question (caller/1), asked from another thread.
+
+**Lesson.** A wait in the thread that reads a stream cannot wait for
+something on that same stream. When a "slow" explanation fits, check
+whether the thing waited for could arrive at all.
+
+## 2026-12-08 — A real model's first measure: the context costs, not the messages
+
+**Symptom.** Measured with the fake model, the ways of giving out a
+task differed by their messages between machines (16 to 38) and their
+time. With the owner's real model (Opus 5.5) on one machine, four
+parts "name a prime number greater than N" cost 27811 tokens in for
+four one-word answers.
+
+**Diagnosis.** One model call per part, ~7000 tokens in each. The
+agent's system prompt is about a thousand tokens (sh, files, OCaml,
+windows, terminals); the rest is the tools' schemas: the agent's own,
+the net service's requests, the packages', `Agents.tools` and
+`Board.tools`, all given to every task agentd runs.
+
+**Cause.** `Agent.create` gives every agent the whole context a person's
+agent needs. A delegated part, often a small question, carries it too.
+And llmd adds cache reads and writes to the tokens in, priced as
+such, though each has its own price, per model: on Opus 5.5 a read
+is 0.05 of the price in, a write 1.25. Parts sent at once with the
+same prefix all write the entry: none can read what another is still
+writing.
+
+**Fix.** None yet: mynos-xz8z (a part's short prompt and only the tools
+it needs; cached tokens counted apart; measured again with prices).
+
+**Lesson.** A fake model measures the protocol; only a real one shows
+where the cost is. Here the messages between machines (hundreds of
+bytes) are nothing beside the context each model call carries.
+
+## 2026-12-08 — The cache that every part wrote and none read
+
+**Symptom.** With the cached tokens counted apart (mynos-xz8z), Opus
+5.5 measured again: four parts given at once wrote 14280 tokens to the
+cache and read none. The next way's four parts, the same prompts a
+minute later, read all of it. The board's four parts and the
+coordinating model's wrote everything again.
+
+**Diagnosis.** llmd asked Claude's API to cache the prompt with one
+mark, at the end of the request. That makes one entry per whole prompt.
+Every part's prompt is the same tools and system prompt (~3500 tokens)
+followed by a different task, so the parts never shared an entry; a
+read happened only when a prompt came back identical. Entries are also
+readable only once the answer that wrote them has begun, so parts sent
+together all write.
+
+**Cause.** The cache's breakpoint was where the conversation ends, not
+where the shared part ends.
+
+**Fix.** The system prompt goes as a block with its own cache mark.
+Tools and system prompt, rendered first, become a prefix of their own:
+written once, read by every task that has them. Measured again: the
+board's parts 12237 read and 4443 written (the first one wrote the
+prefix with the board's tools), the coordinated parts 16316 read and 380
+written.
+
+On the way: agentd's end mark grew to carry the cache counts and the
+measures saw no task end at all. A recorder's mark holds 56 bytes
+(TRACE_DATA); "task 12 done, 76 tokens, 0.000595, cache 20 read 20
+written" is 61, cut, and no longer parsed. The counts are a mark of
+their own now.
+
+**Lesson.** A cache pays only where requests share a prefix, so mark
+where the shared part ends. And a format carried by a fixed-size record
+needs its length checked when it grows.

@@ -38,7 +38,10 @@
 #define MEM_SIZE                (64 * 1024)
 #define MEMP_NUM_PBUF           128
 #define MEMP_NUM_RAW_PCB        4
-#define MEMP_NUM_UDP_PCB        10  /* wg0's one among them */
+/* (DNS, DHCP, and rtcd's calls: a socket a peer connection that gathers;
+   wg0's one;
+   8 ran out on a page of WebRTC's tests) */
+#define MEMP_NUM_UDP_PCB        32
 /* a browser's: a page reaches some 20 to 60 servers, a connection each
    (HTTP/2: one per server; HTTP/1.1: up to 6), browsers some 256 in all;
    a pcb some 200 bytes, a TLS connection's buffers malloc'ed (~35 KB) */
@@ -56,6 +59,8 @@
 #define TCP_SND_BUF             (8 * TCP_MSS)
 #define TCP_SND_QUEUELEN        (4 * TCP_SND_BUF / TCP_MSS)
 #define TCP_LISTEN_BACKLOG      1
+/* a listening socket's SOF_REUSEADDR (netd's do_listen, mynos-sybv) */
+#define SO_REUSE                1
 
 /* TLS: altcp (TCP, or TLS over TCP) with mbedTLS; mbedTLS's memory from
    malloc */

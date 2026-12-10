@@ -211,8 +211,16 @@ The handler's first argument says who sent the request, from the
 kernel, not from the message (appendix E.1):
 
 ```ocaml
-type caller = { pid : int; io : bool }   (* Ipc.caller *)
+type caller = { pid : int; io : bool; remote : remote option Lazy.t }   (* Ipc.caller *)
 ```
+
+A request from another machine comes through the IPC bridge (9.10): its
+`pid` is the bridge's. `Ipc.remote caller` says who is behind it: the
+machine (`machine`, by the name of its key, which the bridge checked),
+the key's fingerprint, and the program there (`rpid`, `program`); `None`
+for a local caller, or for a machine whose bridge proved nothing (an
+older one: `Ipc.bridged caller` tells that case apart). The bridge is
+asked only when a service looks.
 
 **Errors.** Any exception raised by a handler becomes the reply: an
 Error with the exception's message (that of `Failure`, `Invalid_argument`

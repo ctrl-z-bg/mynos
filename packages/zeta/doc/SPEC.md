@@ -210,6 +210,15 @@ music on the AY. With `zx48` among the targets one more line is enough
   game, the compiler generates the correction; with divisors that are
   powers of two they cost a shift (**zt today:** on unsigned values only; a
   signed one calls the division routine).
+- **Shifts:** `<<` wraps; `>>` of a signed value is arithmetic (it rounds
+  down), by the type's width or more its sign (−1 or 0), of an unsigned
+  one 0. **Fixed point:** `fix * fix` is the middle 16 bits of the
+  product, rounded down (`ufix * ufix` likewise); `fix * n`, `fix // n`
+  with an integer n multiply and divide the raw value (rounded down).
+  Every rule of this section is checked on every machine by
+  tests/zeta/games/arith/ (tests/zeta/arith/make.py: each type's
+  operators and comparisons on tables of values and with constants,
+  mixed types, casts; mynos-3rsx.51.4).
 - **`round` at build time:** rounds half away from zero. **zt today:**
   halves to even, as Python's (below).
 - **Casts:** `u8(e)`, `i16(e)`, `fix(e)`, `ufix(e)`; from `fix` to an
@@ -238,6 +247,13 @@ assert len(WAVES) <= 32, "too many waves"       # not yet
 fn bonus(k: int) -> int: return 100 * (k + 1)
 ```
 
+- **A typed scalar const** (`const TOP_SPEED: ufix = 200.5`) keeps its
+  type where nothing asks for one (`u8(TOP_SPEED)`, a `let` without a
+  type); where the context asks for one it takes that one, as a literal
+  does (2026-12-04: before, it was a literal everywhere, and 200.5 out of
+  any context a fix, which cannot hold it). A cast of a constant is made
+  by the build, with the game's rules (wrapped; 8.8 to an integer
+  rounding down): `ufix(208)` is the constant 0xD000.
 - **Build types:** `int` (unbounded), `float`, `string`, `bool`, tuples,
   `list[T]`, dictionaries (`{k: v}`), records, `T?`, anonymous functions
   (`fn x: x * 2`). **Built so far:** `int` (63 bits, not unbounded),
@@ -342,6 +358,13 @@ inline proc near(a: u8, b: u8) -> bool: return dist(a, b) < 8   # zt today: inli
   (msxdsl's figure=): frames of 32 x 32, each cut into its 16 x 16
   quarters (their shared colours a quarter's over the frames); a single
   actor with `slot N` draws quarter q of layer k on sprite N + q + k · Q.
+  Built too (2026-12-05, Archipelago): a figure on any actor without
+  `slot` (a pool's): its pieces through the display list, piece (frame ·
+  Q · L + q · L + k) at (x + 16 (q mod nx), y + 16 (q / nx)); figures of
+  any size in 16 x 16 pieces (32 x 16: two across);
+  tests/zeta/games/figpool.zt. In sprite mode 2 the display list keeps
+  its order (a rotation, as `draw first`'s, rewrites the colour tables
+  of the slots every frame: 13 kT for Archipelago's planes).
   `palette sprite8`: screen 8's 16 fixed sprite colours (msxdsl's
   SPRITE8).
 - **Fixed sprites (v0.5):** `actor A … slot N` (msxdsl's `sprite_base`):
@@ -596,7 +619,8 @@ game "Castle" for msx1 megarom 128
 - **Targets:** `msx1`, `msx2`, `zx48`, `zx128`. `zt build` produces one
   output per target; `--target` chooses one.
 - **Formats:**
-  - MSX: 16 or 32 KB ROM, or ASCII16 MegaROM with `megarom N`.
+  - MSX: 16 or 32 KB ROM, or ASCII16 MegaROM with `megarom N`, or
+    Konami SCC MegaROM with `megarom N scc` (§B9).
   - ZX: `.tap` and `.z80`. A ZX game larger than the memory is split into
     `part`s, loaded from the tape one at a time (§B9). `.tap` and `part`s:
     **Not yet** (zt writes a `.z80`).
@@ -660,15 +684,21 @@ is accepted and ignored (the block is a statement, not a value).
 
 - **Default colours:** white on black, black border, on all machines.
 - **`center`** is the column (32 − len) // 2, rounded down; on bitmaps the
-  centre in pixels. On bitmaps: **Not yet** (**zt today:** there `text`
-  writes the characters' codes into the bitmap as into a name table, and
-  `center` is the column; `vdp.print` draws text on a bitmap).
+  centre in pixels. On bitmaps: **Not yet** (**zt today:** `center` is
+  the column; `vdp.print` draws text on a bitmap). **Built** (2026-12-05):
+  in a program that uses screen 5 (`screen bitmap16`, a world of rooms
+  in screen 5) `text`, `tile`, `number` and `cls` draw the BIOS font's
+  glyphs in screen 5 (8x8 cells; `cls` the draw page by HMMV) and in the
+  other modes go on to the name table (until then they wrote the codes
+  into the bitmap as into a name table).
 - **`cycle`** runs at step 4d in all the scenes that show those tiles.
   **Not yet.**
 
 **Maps and cell images:** `map M = csv "f.csv" | txt "f.txt"` (a grid of
 characters or numbers, with `legend`), `image I = png "f.png" cells (w,
-h)` (a sheet of cells for the bitmap worlds, MSX2).
+h) [names "a b …"]` (a sheet of cells for the bitmap worlds, MSX2; with
+`names`, `I.name` is a cell's number and a world's legend names its
+cells; 2026-12-05).
 
 **Tiles** are values, not numbers. The compiler assigns the patterns;
 `T.name` is the number of a tile by name (`T["glyph 0"]` for a name with
@@ -730,22 +760,55 @@ image), not the scene's.
 ```
 sprite hero_s = png "hero.png" size 16 mirror          # frames from left to right
 sprite hero_s = txt "hero.txt" size 16 mirror color light_green   # art in text
+sprite car_s = txt "car.txt" palette {'R': medium_red, 'K': black} layers 2   # colours in text
 sprite boss_s = png "boss.png" figure (32, 32) layers 2 # MSX2
+sprite ship_s = txt "ship.txt" palette {'W': white} turn     # drawn pointing up, shown pointing right
 sprite (slime, archer, bat) = png "sprites/{}.png" size 16        # by position; not yet
 sprites spr = png "sprites/*.png" size 16               # a bank: spr.hero, spr.grunt; not yet
 sprites keep Hero, Boss                                 # never flickering (MSX1: 4 per line); not yet (zt has draw … first)
 sprites clash                                           # ZX: the sprite's colour goes into the cell
+sprites masked                                          # ZX: masked, timed against the beam (no flicker)
 ```
 
 - **`txt`:** as for the tiles; `.` is transparent, every other character
-  is the `color C`. A frame smaller than `size` is completed with `.` on
+  is the `color C`; or, with `palette {'c': colour, …}` (no `color`), each
+  character its colour, the art then taken as a png's: `layers 2`
+  (2026-12-03, racer.zt's car: red, then the windows and wheels). A frame smaller than `size` is completed with `.` on
   the right and at the bottom.
+- **`turn [N]`** (a txt's, 2026-12-04): each frame N quarter turns
+  clockwise (1 without N): what was drawn pointing up points right
+  (msxdsl's `art.turn`; shooter_x.zt shows shooter.zt's art turned). A
+  figure drawn as its quarters turns each quarter: the game draws them in
+  their new places (the top left one is the bottom left turned). A png
+  turned: **Not yet**.
 - **A bank** (a single name for many files, or for the entries of an
   `.afb`, §B3) is a namespace like a tile sheet: `spr.hero` does not
   clash with the singleton `hero`. **Built so far:** the `.afb` banks.
 - **`sprites clash`** and **`sprites mono`** act only on the ZX; on the
   other machines they do nothing. With `clash` a sheet of several colours
   gives the cell the frame's most frequent ink.
+- **`sprites masked`** (the ZX, a single screen; 2026-12-06,
+  mynos-3rsx.53.3.2, runtime/zxbeam.asm): each frame drawn through a mask
+  (the image with its holes filled, grown by a pixel: a dark outline),
+  so sprites overlap the scenery and each other cleanly; the cells' ink,
+  as with `mono`. The flush is timed against the beam: the old and new
+  sprites, sorted by their top lines, go in clusters of overlapping
+  lines; a cluster is erased (its bytes redrawn from the map) and drawn
+  either before the beam reaches it or after the beam has passed it,
+  by a clock the flush keeps from the frame interrupt (the flush waits
+  for the step's last frame itself, the loop one frame fewer, so that it
+  starts at the interrupt even after a step that ran long; the costs are
+  estimated, measured in the emulator: tmp/zx's calls.ml, beamcal.ml);
+  a cluster the beam would catch is put off to the start of the next
+  flush (its sprites a frame late, never torn). 4 shifts (x by 2
+  pixels); 16 sprites at most; a sprite past the right edge clipped. Cost:
+  ~7 kT a 16 x 16 sprite (its erase, drawing and bookkeeping): 4 or 5
+  at 50 frames a second beside a game's logic, about twice as many with
+  `tick every 2`. tests/zeta/games/masked.zt (run_zx's `beam:` check: no
+  cluster drawn while the beam was on its lines). On a real 48K the
+  contended memory makes the screen's writes slower than the clock
+  counts: the margin (ZBM_MARGIN, and a 16th of the time gone) is the
+  emulator's.
 
 | | MSX1 | MSX2 | ZX |
 |---|---|---|---|
@@ -829,6 +892,33 @@ sfx crash = beep noise frames 8 [ms 3]
   period, one with the noise only a noise step). The bytes are
   msxdsl's (tests/zeta/mml: files.out, afb.out). Not built: `sfx (a, b)
   = afb` by position, `.afx` files (`pt3` is built since: above).
+- **Built** (2026-12-05, mynos-3rsx.53.1.2): the SCC's music, on a
+  Konami SCC MegaROM (`game … megarom N scc`, §B9):
+
+  ```
+  wave lead = saw decay 3          # saw, square, pulse, narrow, triangle, sine, organ
+  wave bell = [0, 24, …]           # or its 32 samples, -128..127
+  song stage1 = scc a: "@0 T150 O5 …" b: "@1 …" c: "…" d: "…" e: "…" [once] [volume n]
+  song stage2 = scc "stage2.mml"   # A: to E: lines, as an MML file's
+  ```
+
+  Five channels, a to e, in MSX BASIC's MML as the AY's songs, with `@k`:
+  the k-th `wave` declared (from 0; every channel starts on wave 0); a
+  wave's `decay N` lowers the volume a step every N frames from each
+  note's start (0, the default: held). The periods are the SCC's (its
+  clock over 32 (p + 1)); channels d and e share one wave (the SCC's
+  fifth plays the fourth's: the last `@` of either wins). `music S`,
+  `music stop`, `music tempo d` as for the AY's songs (one song plays at
+  a time: an SCC song stops the AY's, and the other way round); the
+  effects stay on the PSG (`sound`). runtime/scc.asm: the player writes a
+  shadow of the registers, and rt_scc_flush, in page 1, maps the SCC
+  (bank 0x3F at 0x9000) to write the waves and the periods that changed,
+  the volumes and the channels on, then page 2's bank back. `bank auto` on an
+  SCC song (2026-12-05): the songs, the waves and the effects in the
+  audio bank, as the AY's (the player, in page 1, called through the
+  audio bank's trampolines; the flush maps that bank back).
+  tests/zeta/games/scc.zt (the
+  emulator's SCC registers, `# expect scc: …`).
 - **`period`** is in units of the MSX's AY (1.7897725 MHz): on the 128K
   the compiler rescales it for its clock (1.7734 MHz), so the pitch stays.
   With `noise`, `period` is the noise period (R6, 0..31).
@@ -843,9 +933,16 @@ sfx crash = beep noise frames 8 [ms 3]
 - **The derived beep:** on the zx48 a `tone` without a `beep` clause
   becomes a beep by itself: one step per frame, the frequency clock / (16
   · period), a step at volume 0 silent; `noise` becomes `beep noise`.
-- **ZX 48K:** it has no music; `play` of a song is an error, except with
-  `music none on zx48`. **zt today:** the `song` declaration is the error;
-  with `music none on zx48` the songs and their `music S` are dropped.
+- **ZX 48K:** an MML song plays on the beeper, two voices (channels a
+  and b; c is not played; V ignored), each note cut 1/8 short unless
+  tied (2026-12-06, mynos-3rsx.53.3.3: Mml.beeper_song, zx.asm's
+  zbs_halt). The CPU makes the sound, so the song plays only while the
+  loop waits for the frame interrupt: in a screen that waits (a title,
+  Game Over) it sounds whole; in a busy scene it would sound in bursts,
+  so a game's play scene has none. Its pitch is a few per cent flat when
+  the frame's work takes that share of the frame; the border black while
+  it plays. A PT3 song or an SCC one is an error on the 48K. With `music
+  none on zx48` the songs and their `music S` are dropped, as before.
 - **Music in the audio bank** (built 2026-12-02): `bank auto` at the end
   of a `song` or an `sfx` line puts its data in the audio bank, one bank
   for all of them (every song and effect has it, or none: the players
@@ -926,6 +1023,7 @@ declarations:
 | `World rooms` | flip-screen rooms (ASCII, CSV, Tiled) | yes | yes | yes |
 | `BitmapWorld rooms` | rooms in bitmap, with fades | — | yes | — |
 | `Scroller cells` | character scroll, vertical or horizontal | yes | yes | yes (shadow screen on the 128K; at most ~1 px per frame, L5) |
+| `PixelScroll` | horizontal, 2 pixels a step, the second screen | — | — | 128K (LIBRARY L6b, built 2026-12-06) |
 | `Scroller smooth` | to the pixel, pre-shifted tiles | yes | yes | — |
 | `Scroller hardware` | R#23 + line interrupt | — | yes | — |
 | `BitmapWorld scroll` | scrolling bitmap world. **zt today:** written `BitmapScroll(…)` | — | yes | — |
@@ -989,7 +1087,7 @@ The full signatures are in the annex.
 
 | Machine | Memory |
 |---|---|
-| MSX | ROM from 0x4000; RAM from 0xC000; ASCII16 MegaROM (bank 0 fixed, banks at 0x8000) |
+| MSX | ROM from 0x4000; RAM from 0xC000; ASCII16 MegaROM (bank 0 fixed, banks at 0x8000), or Konami SCC (`scc`: the same banks of 16 KB, each two of the cartridge's 8 KB) |
 | ZX 48K | code from 0x8000; large buffers in 0x5B00–0x7FFF |
 | ZX 128K | in addition, banks at 0xC000; shadow screen in bank 7 |
 
@@ -1041,7 +1139,11 @@ The full signatures are in the annex.
   pre-shifted sprites go in 0x8000–0xBFFF, or in a bank with a copy per
   frame (`--report` says which). **zt today:** they are in the program,
   with the code; the bank: **Not yet** (`--report` says only when they
-  are in 4 positions).
+  are in 4 positions). When the code of a 128K game with a world or a
+  scroller does not fit under 0xC000 beside the second screen (bank 7),
+  zt builds it again with the sprites in 4 positions, then, if that is
+  not enough, without the second screen and in 8 again (2026-12-03:
+  the smooth scroll before the odd x).
 
 **Built** (v0.5, 2026-11-30): `game "…" for msx2 megarom N` (64, 128,
 256, 512 KB, ASCII16): the first 32 KB are the home (banks 0 and 1, at
@@ -1062,6 +1164,16 @@ with N among 1, 3, 4, 6, 7, the banks at 0xC000 (port 0x7FFD), the home's
 bank 0, the snapshot holding each bank; not with a world (it keeps bank
 7 there). The audio bank: §B3. (The emulator takes a 64 KB file for a plain ROM: a MegaROM
 is 128 KB at least to be recognised.)
+
+**Built** (2026-12-05, mynos-3rsx.53.1.1): `game "…" for msx1 megarom N
+scc`, Konami's SCC MegaROM (the cartridge with the sound chip, §B3): Zeta's
+banks are the same 16 KB banks, bank b the cartridge's 8 KB banks 2b at
+0x8000 (written at 0x9000) and 2b + 1 at 0xA000 (written at 0xB000); a map
+is two writes where ASCII16's is one (34 T for 13, A lost); every map of
+page 2 (the boot's, the interrupts', the trampolines', `I.load`'s,
+`sprites.load`'s) the same way; the boot writes bank 1 too, so that a
+mapper told by its writes (openMSX, fMSX, packages/msx) finds Konami SCC
+(tests/zeta/games/sccbank.zt: banks 3, 4 and the last, 15).
 
 `part NAME:` (ZX) splits the game into parts loaded from the tape one at a
 time. Each part has its own scenes; `load part NAME` loads it and enters
@@ -1392,13 +1504,15 @@ exceptions:
 - `soft over page` (**Not yet**) is MSX2 only (the ZX has software sprites of its own);
 - `picture` (**Not yet**) on ZX needs a convertible image (a `.scr`, or a PNG that
   respects the cells);
-- songs on the 48K (§B3).
+- songs on the 48K: on its beeper, while the loop waits (§B3).
 
 The cost changes from machine to machine: it is measured on each
 (`zt profile`, a scenario's `# cost: N`; a static estimate by `--report`
 is in IDEAS.md).
 `tick every 2 on zx128` halves the frequency of the game logic
-without rewriting the timings. **Not yet.**
+without rewriting the timings. **Not yet.** **Built so far**
+(2026-12-06): `tick every N` with `rate native` (the scenes' loop waits
+N frames a step; the times are the game's steps; LIBRARY §C13).
 
 **50 and 60 Hz.** The timings and speeds of the vocabulary are written
 per frame at 60 Hz (`rate 60`, the default: the msxdsl games). On the ZX,
@@ -1468,6 +1582,90 @@ later start (C-BIOS). Not built: assertions on RAM and VRAM, budgets per
 frame, the log of the scene joins.
 
 ---
+
+## C14. Isometric worlds (Filmation)
+
+**Built so far** (mynos-ovtn.1, branch `iso`; the Spectrum's;
+`isoroom.zt`): `world W = iso` with its blocks (`flat` ones: the floor,
+drawn first) and rooms, `objects "FILE"` (pictures, `object NAME [foot
+N]`, pre-shifted 8 ways); `W.draw(room)` (the room, back to front,
+through the blocks' masks), `W.place(k, picture, x, y, z)` (up to 8
+objects), `W.hide(k)`, `W.update()` (what moved drawn again in a buffer,
+in depth order, then copied: a step in about 3 frames on the 48K);
+`W.free(x, y, z, w, d, h)` (1 if the box is in the room and in no solid
+block) and `W.floor(x, y, z, w, d)` (the highest block top under the
+footprint at or below z, else 0): walking, falling, jumping onto blocks,
+written in the game (`isoroom.zt`); and the same by the vocabulary,
+`actor Hero iso walker picture P [height h] [foot f] [x X y Y z Z]
+[speed n] [jump j] [slot k]:` (a singleton: its place `wx`, `wy`, `wz`;
+`act_()`, its default update: the stick, `free`, fire jumps, it falls,
+it is placed in the world when it moved; the game calls `W.update()`
+once a frame, after its actors: `isowalk.zt`); `W.cell(cx, cy, cz)`,
+the block in a cell (by its number in blocks.txt; 0 empty). **Lore**
+(`lore.zt`): the demonstration, six rooms in a map of 2 x 3 (doorways
+by the game, from a table), a charm in each, crates, spikes.
+**Not yet:** `pushable`,
+`carryable`, `moves patrol`, objects standing on objects, exits, the
+MSX2. The worlds of
+Ultimate's Filmation (Knight Lore, Alien 8, 1984) and Filmation II (Head
+over Heels, 1987): rooms of blocks in three dimensions, seen from a
+fixed corner, objects that walk, fall, are stood on, pushed and carried.
+The Spectrum first: it draws everything in software, and so do these
+worlds; the MSX2 later, through its VDP's commands; the MSX1 not.
+
+```
+game "Lore" for zx48, zx128
+
+world castle = iso "lore/rooms.txt" blocks "lore/blocks.txt" cols 7 rows 7 layers 5 ink 6 paper 0:
+    '#': stone                             # the legend: a character, a block of blocks.txt
+    '^': spikes hazard
+    'D': door exit
+    'b': spawn Box
+actor Hero iso walker speed 1 jump 12 sprite hero_s size (12, 12, 18)
+actor Box max 6 iso pushable carryable falls sprite box_s size (14, 14, 14)
+actor Guard max 4 iso moves patrol harms Hero sprite guard_s size (12, 12, 16)
+```
+
+- **Blocks.** `blocks.txt`: `block NAME`, then its picture, 28 lines of
+  32 characters (`X` or `#` ink, `-` paper, `.` or a space nothing: the
+  mask comes from it): its top, a diamond 32 × 16, and its sides, 12
+  lines. At most 255 blocks.
+- **Space.** A room is a box of cells, `cols X rows Y layers Z` (X + Y at
+  most 16, the screen's width): X to the right
+  and down the screen, Y to the left and down, Z up. A cell is 16 × 16
+  units across and 12 high; an object's position is in units (`x`, `y`,
+  `z`, `ufix`), its box `size (w, d, h)` from its lowest, nearest corner.
+- **The picture.** Isometric: a point (x, y, z) is shown at column
+  `ox + x − y`, line `oy + (x + y) / 2 − z`; a block is 32 pixels wide,
+  its top a diamond 32 × 16 and its sides 12 high, so its columns fall on
+  whole bytes. A room is drawn once, on entry, back to front, each block
+  through its mask; then each frame redraws only where objects moved: the
+  rectangle around an object's old and new places, every block and object
+  in it again in depth order, clipped to it, in a buffer, then copied to
+  the screen (no flicker, no tearing). An object's depth: x + y of its
+  box's centre, then its z; blocks the same by their cell.
+- **Colour.** A room has one ink and one paper (the Spectrum's
+  attributes are 8 × 8 cells: as Filmation, the room's colours, not each
+  object's); its HUD has its own.
+- **`rooms.txt`.** Rooms one after the other, each its layers from the
+  floor up, a layer Y lines of X characters (`.` empty), a blank line
+  between layers, `room N exits n: 3, e: 4` before them (the rooms on
+  its four sides; a door's cell, in a wall, is the way through).
+- **Movement.** Boxes against boxes: a block's cell, an object's box. An
+  object `falls` until something is under it; it stands on blocks and on
+  objects (one carried on a moving one moves with it). `walker`: the
+  stick moves along X and Y (the screen's diagonals), `jump` height in
+  units; `pushable` is moved by a walker that walks into it, if nothing
+  is behind; `carryable` is picked up (`fire2`) and put down where the
+  carrier stands. `moves patrol` turns at a wall; `harms`, `hazard`,
+  `hp` as for flat worlds (C6, C11).
+- **Leaving a room.** Walking out through an exit enters the next room
+  at the opposite side; the room is drawn again (on the 128K on the
+  second screen, then shown).
+- **What it costs.** On entry the room's drawing (`--report` says how
+  long); each frame, the rectangles of what moved: Knight Lore's speed,
+  a few objects at 12-25 frames a second on the Spectrum.
+
 
 # Part E — Outside v0.4
 

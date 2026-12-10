@@ -14,7 +14,7 @@ set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 : "${MYNOS_OCAMLOPT:?no cross ocamlopt here: run in the dev-aarch64 container}"
 ldflags=${MYNOS_LDFLAGS:-"-static -Wl,-Ttext-segment=0x40000000 -Wl,-z,noseparate-code -Wl,--build-id=none"}
-ldflags="$ldflags -Wl,-u,__stdio_read -Wl,-u,__stdio_write -Wl,-u,__stdout_write -Wl,-u,__stdio_seek -Wl,-u,__stdio_close"
+ldflags="$ldflags -Wl,-u,__stdio_read -Wl,-u,__stdio_write -Wl,-u,__stdout_write -Wl,-u,__stdio_seek -Wl,-u,__stdio_close -Wl,-u,__mynos_linux_calls"
 exec "$MYNOS_OCAMLOPT" -I "$root/mynos-lib/ocaml" -I "$root/third_party/num" "$@" \
     -ccopt "$ldflags" \
     -cclib "-lasmrun -L$root/mynos-runtime -lmynosrt -L$root/mynos-lib/lib -lmynos"

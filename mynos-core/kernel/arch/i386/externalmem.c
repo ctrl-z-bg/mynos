@@ -176,9 +176,10 @@ static int32_t __mapPageTo(pid_t pid,
       ppage = (*pte)>>12;
       pmem_set(ppage);
       
-      // I could just copy the flags between descriptors, but
-      // I would copy processor flags too
-      flags = *pte & 0xFFF;
+      /* copy-on-write in the receiver, whatever the sender's page (a
+	 read-only one's frame may be a forked child's too; the
+	 receiver's region is writable) */
+      flags = PF_USER | PF_PRESENT | PF_COW;
       
       __setExternalProcessPage(pid,
 			       __ADDRESS_PD_INDEX(laddrreceiver),
@@ -199,8 +200,8 @@ static int32_t __mapPageTo(pid_t pid,
     pte = (uint32_t*)__GET_PAGE_TABLE_ENTRY(__ADDRESS_PD_INDEX(laddrsender), 
 					    __ADDRESS_PT_INDEX(laddrsender));
 
-    // set my page as shared if it's not already and it's not read-only
-    if (!(*pte & PF_SHARED) && (*pte & PF_READWRITE)) {
+    /* my page shared (a writable region's: __mem_sendablePage) */
+    if (!(*pte & PF_SHARED)) {
       *pte |= PF_SHARED;
       INVALIDATE_THE_CACHE(laddrsender);
     }
@@ -208,8 +209,8 @@ static int32_t __mapPageTo(pid_t pid,
     ppage = (*pte)>>12;
     pmem_set(ppage);
 
-    // set the flags
-    flags = *pte & 0xFFF;
+    /* writable on both sides */
+    flags = PF_USER | PF_PRESENT | PF_READWRITE | PF_SHARED;
     
     __setExternalProcessPage(pid,
 			     __ADDRESS_PD_INDEX(laddrreceiver),
@@ -231,15 +232,21 @@ int32_t __OS_mapPagesTo(pid_t pid, uint32_t lpage,
      kernel does not wait for the pager in a system call */
   for (i = 0; i < npages; i++) {
     uint32_t a = (lpage + i) << 12;
+    pte_t * e;
+    /* (the process's own, with access; shared, writable) */
+    if (!__mem_sendablePage(lpage + i, (mode & MYNOS_IPC_SHARED) != 0))
+      return MYNOS_ERR_INVALID;
+    /* (a committed page never touched: its entry, and its page table,
+       made first) */
+    if ((e = __mem_userPage(a)) == NULL || *e == 0) return MYNOS_ERR_INVALID;
     if (IS_PAGER_ENTRY(*(uint32_t*)__GET_PAGE_TABLE_ENTRY(__ADDRESS_PD_INDEX(a),
                                                           __ADDRESS_PT_INDEX(a))))
       return MYNOS_ERR_INVALID;
   }
 
   // alloc a new area in the receiver linear space
-  newLPage = __lmt_allocArea(&(proc(pid)->lmemmap),
-			     npages);
-  /* no room in the receiver's linear space: __lmt_allocArea's failure
+  newLPage = rg_alloc(&(proc(pid)->regions), npages, RG_COMMITTED, RG_READ | RG_WRITE, 0);
+  /* no room in the receiver's linear space: rg_alloc's failure
      values are small page numbers, below the user area (mynos-py9: page 1
      is inside the kernel's page table, shared by every process) */
   if (newLPage < USERMINPAGE) return MYNOS_ERR_FULL;
@@ -254,12 +261,12 @@ int32_t __OS_mapPagesTo(pid_t pid, uint32_t lpage,
    mynos-vzp): read one, or write one (making its page table if needed).
    Through the kernel's one window: the pointer is good until the window
    is used again. */
-pte_t * __mem_externalPTE(pid_t pid, uint32_t laddr) {
+pte_t * __mem_externalPTE(pid_t pid, vaddr_t laddr) {
   if (__mapProcessPT(pid, __ADDRESS_PD_INDEX(laddr)) != 0) return NULL;
   return (uint32_t *)__EXTERNAL_VMSPACE_PAGE + __ADDRESS_PT_INDEX(laddr);
 }
 
-void __mem_setExternalPTE(pid_t pid, uint32_t laddr, pte_t entry) {
+void __mem_setExternalPTE(pid_t pid, vaddr_t laddr, pte_t entry) {
   __setExternalProcessPage(pid, __ADDRESS_PD_INDEX(laddr),
                            __ADDRESS_PT_INDEX(laddr), entry >> 12, entry & 0xFFF);
 }

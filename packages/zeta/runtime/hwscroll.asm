@@ -274,6 +274,16 @@ zh_off:
     ld (zh_spl),a
     ret
 
+;@@ zh_leave
+;@deps zh_vars zh_hide
+; a screen's enter (the title, not one kept over the play): the scroller
+; shown, hidden (its scene's start or show turns it on again)
+zh_leave:
+    ld a,(zh_active)
+    or a
+    ret z
+    jp zh_hide
+
 ;@@ zh_hide
 ;@deps zh_vars rt_wrvdp rt_vscroll
 ; the scroll stopped: the normal name table everywhere, unscrolled, three

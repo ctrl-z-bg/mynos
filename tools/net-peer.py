@@ -12,12 +12,15 @@
                                  an HTTPS server with that certificate:
                                  answers each request with "METHOD PATH
                                  BODY-IN-CAPITALS", chunked (until killed)
+  net-peer.py telegram PORT      a fake of Telegram's Bot API (telegramd's tests)
   net-peer.py llm PORT           a fake language model provider over HTTP
                                  (llmd's tests, doc/decisions/llm.md): both
                                  Claude's Messages API (POST /v1/messages)
                                  and Chat Completions (POST
                                  /v1/chat/completions), with their headers
                                  and request shapes checked
+  net-peer.py ntp PORT SECONDS   an NTP server, its clock SECONDS ahead of
+                                 the host's (timed)
   net-peer.py files PORT DIR     the files of DIR over HTTP (GET), as the
                                  packages' repository on GitHub serves
                                  them to pkg (until killed); /redirect/PATH
@@ -31,6 +34,7 @@
                                  10.0.9.0/24, no router (until killed)
 """
 import json
+import re
 import socket
 import ssl
 import sys
@@ -124,6 +128,27 @@ def udpecho(port):
         srv.sendto(data.upper(), peer)
 
 
+def ntp(port, offset):
+    """an NTP server whose clock is [offset] seconds ahead of the host's; to
+    each question a forged answer first (another originate time), which a
+    client must not take"""
+    import struct
+    import time
+    srv = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    srv.bind(("127.0.0.1", port))
+    while True:
+        data, peer = srv.recvfrom(256)
+        if len(data) < 48:
+            continue
+        def ts(t):
+            t += 2208988800
+            return struct.pack("!II", int(t), int((t % 1) * 2**32))
+        now = time.time() + offset
+        head = bytes([0x24, 2, 6, 0xEC]) + bytes(8) + b"TEST" + ts(now)
+        srv.sendto(head + b"forgedxx" + ts(now + 1e6) + ts(now + 1e6), peer)
+        srv.sendto(head + data[40:48] + ts(now) + ts(time.time() + offset), peer)
+
+
 KEY = "test-key"
 
 
@@ -186,6 +211,39 @@ def last_text(blocks):
     return "".join(b["text"] for b in blocks if b.get("type") == "text")
 
 
+IMAGE_TYPES = ("image/png", "image/jpeg", "image/gif", "image/webp")
+
+
+def image_bytes(media, data):
+    """a picture's bytes from its Base64, checked; " [TYPE N]" says it"""
+    import base64
+    need(media in IMAGE_TYPES, "image media type %r" % media)
+    try:
+        raw = base64.b64decode(data, validate=True)
+    except ValueError:
+        raise Bad(400, "invalid_request_error", "image data: not Base64")
+    need(raw, "image data: empty")
+    return " [%s %d]" % (media, len(raw))
+
+
+def anthropic_image(b):
+    src = b.get("source", {})
+    need(src.get("type") == "base64", "image source: base64")
+    return image_bytes(src.get("media_type"), src.get("data", ""))
+
+
+def result_text(content):
+    """a tool_result's content: a string, or text and image blocks"""
+    if isinstance(content, str):
+        return content
+    need(isinstance(content, list), "tool_result content: a string or a list")
+    out = ""
+    for b in content:
+        need(b.get("type") in ("text", "image"), "tool_result block %r" % b.get("type"))
+        out += b["text"] if b["type"] == "text" else anthropic_image(b)
+    return out
+
+
 def anthropic(headers, req):
     """Claude's Messages API: a text that echoes the last user text (and
     the system prompt); with tools, a call of the first one (each
@@ -201,6 +259,13 @@ def anthropic(headers, req):
          "max_tokens: a positive integer")
     if "cache_control" in req:
         need(req["cache_control"] == {"type": "ephemeral"}, "cache_control")
+    if isinstance(req.get("system"), list):
+        # text blocks, the last one marked for the cache (llmd, mynos-xz8z)
+        need(all(b.get("type") == "text" and isinstance(b.get("text"), str)
+                 for b in req["system"]), "system: text blocks")
+        need(all(b.get("cache_control", {"type": "ephemeral"}) == {"type": "ephemeral"}
+                 for b in req["system"]), "system: cache_control")
+        req["system"] = "".join(b["text"] for b in req["system"])
     if "fallbacks" in req:
         need("server-side-fallback-2026-07-01" in headers.get("anthropic-beta", ""),
              "fallbacks needs its beta header")
@@ -211,8 +276,13 @@ def anthropic(headers, req):
         need(isinstance(m.get("content"), list), "content: a list of blocks")
         for b in m["content"]:
             t = b.get("type")
-            need(t in ("text", "tool_use", "tool_result", "thinking"),
+            need(t in ("text", "tool_use", "tool_result", "thinking", "image"),
                  "unknown block type %r" % t)
+            if t == "image":
+                need(m["role"] == "user", "images in user messages only")
+                anthropic_image(b)
+            if t == "tool_result":
+                result_text(b.get("content"))
             if t == "text":
                 need(b.get("text"), "text blocks must be non-empty")
             if t == "tool_use":
@@ -229,7 +299,9 @@ def anthropic(headers, req):
              "thinking blocks must be passed back unchanged")
         uses = [b["id"] for b in before if b["type"] == "tool_use"]
         need(results[0]["tool_use_id"] in uses, "tool_result for an unknown tool_use")
-        content = [{"type": "text", "text": "tool said: " + results[0]["content"]}]
+        content = [{"type": "text", "text": "tool said: " + result_text(results[0]["content"])
+                    + "".join(anthropic_image(b) for b in last["content"]
+                              if b["type"] == "image")}]
         stop = "end_turn"
     elif req.get("tools"):
         tool, text = pick(req["tools"], last_text(last["content"]), lambda t: t["name"])
@@ -238,7 +310,8 @@ def anthropic(headers, req):
                     "input": fill(tool["input_schema"], text)}]
         stop = "tool_use"
     else:
-        text = "echo: " + last_text(last["content"])
+        text = "echo: " + last_text(last["content"]) + "".join(
+            anthropic_image(b) for b in last["content"] if b["type"] == "image")
         if req.get("system"):
             text += " (system: %s)" % req["system"]
         content = [{"type": "text", "text": text}]
@@ -246,6 +319,13 @@ def anthropic(headers, req):
     return {"id": "msg_1", "type": "message", "role": "assistant",
             "model": req["model"], "content": content, "stop_reason": stop,
             "usage": {"input_tokens": 11, "output_tokens": 7}}
+
+
+def openai_image(part):
+    url = part.get("image_url", {}).get("url", "")
+    need(url.startswith("data:") and ";base64," in url, "image_url: a data URL")
+    media, _, data = url[5:].partition(";base64,")
+    return image_bytes(media, data)
 
 
 def openai(headers, req):
@@ -265,6 +345,11 @@ def openai(headers, req):
             prev = [x for x in msgs[:i] if x["role"] != "tool"][-1]
             need(any(c["id"] == m["tool_call_id"] for c in prev.get("tool_calls", [])),
                  "a tool message must answer the assistant's tool_calls")
+        if m["role"] == "user" and isinstance(m.get("content"), list):
+            for part in m["content"]:
+                need(part.get("type") in ("text", "image_url"), "part %r" % part.get("type"))
+                if part["type"] == "image_url":
+                    openai_image(part)
         if m["role"] == "assistant":
             for c in m.get("tool_calls", []):
                 need(c.get("type") == "function", "tool_calls: functions")
@@ -274,8 +359,20 @@ def openai(headers, req):
         need(t["function"]["parameters"].get("type") == "object", "parameters: object")
     last = msgs[-1]
     message = {"role": "assistant", "content": None}
-    if last["role"] == "tool":
+    # pictures after tool results: a user message of parts, the tool's
+    if (last["role"] == "user" and isinstance(last["content"], list)
+            and len(msgs) > 1 and msgs[-2]["role"] == "tool"):
+        message["content"] = "tool said: " + msgs[-2]["content"] + "".join(
+            openai_image(part) if part["type"] == "image_url" else ""
+            for part in last["content"])
+        finish = "stop"
+    elif last["role"] == "tool":
         message["content"] = "tool said: " + last["content"]
+        finish = "stop"
+    elif isinstance(last["content"], list):
+        message["content"] = "echo: " + "".join(
+            part["text"] if part["type"] == "text" else openai_image(part)
+            for part in last["content"])
         finish = "stop"
     elif req.get("tools"):
         tool, text = pick(req["tools"], last["content"], lambda t: t["function"]["name"])
@@ -333,6 +430,75 @@ def llm(port):
                 pass
 
 
+def telegram(port):
+    """a fake of Telegram's Bot API, for telegramd (mynos-hhmr.8), token
+    "test-token": getUpdates (long polling, at most 3 s here), sendMessage,
+    editMessageText, answerCallbackQuery, setMyCommands. The test drives it:
+    POST /control/update queues an update (its update_id given here), GET
+    /control/calls the methods called so far, with their JSON"""
+    import http.server
+    import threading
+    lock = threading.Condition()
+    updates, calls = [], []
+    next_id = [100]
+    message_id = [1000]
+
+    class Bot(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def answer(self, status, obj):
+            out = json.dumps(obj).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(out)))
+            self.end_headers()
+            self.wfile.write(out)
+
+        def do_GET(self):
+            if self.path == "/control/calls":
+                with lock:
+                    self.answer(200, calls)
+            else:
+                self.answer(404, {"ok": False, "description": "Not Found"})
+
+        def do_POST(self):
+            n = int(self.headers.get("Content-Length", "0"))
+            body = json.loads(self.rfile.read(n) or b"{}")
+            if self.path == "/control/update":
+                with lock:
+                    next_id[0] += 1
+                    body["update_id"] = next_id[0]
+                    updates.append(body)
+                    lock.notify_all()
+                return self.answer(200, {"ok": True})
+            prefix = "/bottest-token/"
+            if not self.path.startswith(prefix):
+                return self.answer(401, {"ok": False, "description": "Unauthorized"})
+            method = self.path[len(prefix):]
+            if method == "getUpdates":
+                offset = body.get("offset", 0)
+                with lock:
+                    lock.wait_for(lambda: any(u["update_id"] >= offset for u in updates),
+                                  timeout=min(3, body.get("timeout", 0)))
+                    result = [u for u in updates if u["update_id"] >= offset]
+                return self.answer(200, {"ok": True, "result": result})
+            with lock:
+                calls.append({"method": method, "body": body})
+            if method == "sendMessage":
+                if not isinstance(body.get("chat_id"), (int, float)):
+                    return self.answer(400, {"ok": False, "description": "chat_id: a number"})
+                with lock:
+                    message_id[0] += 1
+                    calls[-1]["message_id"] = message_id[0]
+                    return self.answer(200, {"ok": True, "result": {"message_id": message_id[0]}})
+            if method in ("editMessageText", "answerCallbackQuery", "setMyCommands"):
+                return self.answer(200, {"ok": True, "result": True})
+            return self.answer(404, {"ok": False, "description": "Not Found: method " + method})
+
+    http.server.ThreadingHTTPServer(("127.0.0.1", port), Bot).serve_forever()
+
+
 def files(port, root):
     import functools
     import http.server
@@ -349,6 +515,26 @@ def files(port, root):
                     self.send_header("Content-Length", "0")
                     self.end_headers()
                     return
+            # an index older than the repository's (pkg's 404 recovery):
+            # 2048's archive under a name the repository no longer has
+            if re.fullmatch(r"/stale/index(-[0-9.]+)?\.json", self.path):
+                import os
+                try:
+                    with open(os.path.join(root, self.path[len("/stale/"):])) as f:
+                        index = json.load(f)
+                except OSError:
+                    self.send_error(404)
+                    return
+                for e in index["packages"]:
+                    if e["name"] == "2048" and "archive" in e:
+                        e["archive"] = "packages/2048-1.0-000000000000.tar"
+                body = json.dumps(index).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             super().do_GET()
 
     handler = functools.partial(Quiet, directory=root)
@@ -420,8 +606,12 @@ if __name__ == "__main__":
         echo(int(sys.argv[2]))
     elif sys.argv[1] == "udpecho":
         udpecho(int(sys.argv[2]))
+    elif sys.argv[1] == "ntp":
+        ntp(int(sys.argv[2]), float(sys.argv[3]))
     elif sys.argv[1] == "llm":
         llm(int(sys.argv[2]))
+    elif sys.argv[1] == "telegram":
+        telegram(int(sys.argv[2]))
     elif sys.argv[1] == "files":
         files(int(sys.argv[2]), sys.argv[3])
     elif sys.argv[1] == "dhcp":

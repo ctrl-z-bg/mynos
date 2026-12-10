@@ -1,0 +1,85 @@
+#!/bin/sh
+# One game on one machine of tests/zeta/run.sh (run in the dev container
+# by it, several at once): sh game.sh GAME.zt MACHINE [TOOLS]
+#   GAME.zt  the game (absolute path)
+#   MACHINE  msx1 or msx2 (a cartridge, run by run_rom), zx48 or zx128 (a
+#            snapshot, run by run_zx: the same scenarios, without the
+#            sprites: lines, which are about the MSX VDP)
+#   TOOLS    (or $ZT_WORK) the run's directory: zt.byte, run_rom.byte,
+#            run_zx.byte, runtime/; the game works in TOOLS/NAME@MACHINE,
+#            its result lines go to TOOLS/NAME@MACHINE.res (ok, FAIL,
+#            cost), printed by run.sh in order, its seconds to .time
+set -u
+g=$1; t=$2; T=${3:-$ZT_WORK}
+n=$(basename "$g" .zt)
+mkdir -p "$T/$n@$t" && cd "$T/$n@$t" || exit 1
+exec >"$T/$n@$t.res" 2>&1
+t0=$(date +%s)
+zt() { ZETA_RUNTIME="$T/runtime" ocamlrun "$T/zt.byte" "$@"; }
+case $t in
+  msx1) img=$n.rom; run=run_rom.byte; sfx=; model=; ref= ;;
+  msx2) img=${n}_msx2.rom; run=run_rom.byte; sfx=@$t; model=msx2; ref=
+        # the MSX1's build too, when the game has one: its start, to
+        # shift the scenarios' frames by the MSX2's later boot (run_rom)
+        if grep -q "^game .* for .*msx1" "$g" &&
+           zt build "$g" --debug --target msx1 -o "$n.rom" --sym "$n.sym" >/dev/null 2>&1; then
+          ref="$n.rom $n.sym"
+        fi ;;
+  zx48) img=$n.z80; run=run_zx.byte; sfx=@$t; model=; ref= ;;
+  zx128) img=${n}_128.z80; run=run_zx.byte; sfx=@$t; model=128; ref= ;;
+esac
+if ! zt build "$g" --debug --target $t -o "$img" --asm "$n$sfx.asm" --sym "$n$sfx.sym" >build.txt 2>&1; then
+  echo "FAIL games/$n$sfx: $(cat build.txt)"; exit 0
+fi
+# the scenarios: the header up to the first "# scenario: NAME", then each
+# one (its frames, keys, cost and expect lines); all at once, each into
+# its own part, printed in order
+ns=$(grep -c "^# scenario: " "$g" || true)
+scenario() {   # K: the scenario's lines into part$K.txt
+  k=$1
+  h=hdr$k.txt
+  awk -v k=$k "/^# scenario: /{c++} c==k" "$g" >$h
+  if [ $k = 0 ]; then r=$n$sfx; else r="$n:$(sed -n "s/^# scenario: //p" $h)$sfx"; fi
+  o=$(echo "$r" | tr ":@" "__")
+  # "# on: MACHINES": the scenario only for those (msx, zx: both of each)
+  on=$(sed -n "s/^# on: //p" $h)
+  if [ -n "$on" ]; then
+    want=0
+    for w in $on; do case "$w" in "$t") want=1;; msx) case $t in msx*) want=1;; esac;; zx) case $t in zx*) want=1;; esac;; esac; done
+    [ $want = 1 ] || return 0
+  fi
+  frames=$(sed -n "s/^# frames: //p" $h); frames=${frames:-200}
+  cost=$(sed -n "s/^# cost: //p" $h)
+  keys=$(sed -n "s/^# keys: //p" $h)
+  pokes=$(sed -n "s/^# poke: //p" $h | tr "\n" " ")
+  input=$(sed -n "s/^# input: //p" $h | tr "\n" " ")
+  # "# expect sound: yes" (on the Spectrum): the run counts the frames that sound
+  sound=; grep -q "^# expect sound" $h && sound=1
+  # "# expect torn: 0 cells" (on the Spectrum): the cells the beam caught
+  # being drawn; "# expect beam: 0 clusters": sprites masked's clusters
+  # drawn while the beam was on their lines
+  torn=; grep -q "^# expect \(torn\|beam\)" $h && torn=1
+  TORN="$torn" SOUND="$sound" MODEL="$model" REF="$ref" INPUT="$input" KEYS="$keys" POKES="$pokes" SYM="$n$sfx.sym" PNG="$o.png" \
+    ocamlrun "$T/$run" /mynos "$img" "$frames" $cost >"$o.out" 2>&1 || echo "the run stopped" >>"$o.out"
+  grep "^cost:" "$o.out" | sed "s/^/     $r /"
+  if grep -q "^vram too fast" "$o.out" && ! grep -q "^# expect vram too fast" "$g"; then
+    echo "FAIL games/$r: $(grep "^vram too fast" "$o.out")"; return 0
+  fi
+  sed -n "s/^# expect //p" $h >"$o.want"
+  [ $t = msx1 ] || { grep -v "^sprites:" "$o.want" >"$o.w2" || true; mv "$o.w2" "$o.want"; }
+  while IFS= read -r w; do
+    grep -qF -- "$w" "$o.out" || { echo "FAIL games/$r: no \"$w\" in what it showed:"; sed "s/^/    /" "$o.out"; return 0; }
+  done <"$o.want"
+  echo "ok   games/$r"
+}
+k=0
+while [ $k -le $ns ]; do
+  scenario $k >part$k.txt 2>&1 &
+  k=$((k + 1))
+done
+wait
+k=0
+while [ $k -le $ns ]; do cat part$k.txt; k=$((k + 1)); done
+# its seconds, for run.sh's order next time (the longest first)
+echo $(( $(date +%s) - t0 )) >"$T/$n@$t.time"
+exit 0

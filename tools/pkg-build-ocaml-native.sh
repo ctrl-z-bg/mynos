@@ -2,15 +2,19 @@
 # A bytecode package (tools/pkg-build.sh) as a native package
 # (doc/decisions/binary-packages.md): its archive in tmp/packages
 # unpacked, the sources it carries (src/) compiled to native code by the
-# cross ocamlopt (tools/ocamlopt-mynos.sh: the dev-aarch64 container, so
-# AArch64: the Raspberry Pis), its data and documentation kept where they
-# were, the same version. pkg on an AArch64 MyNOS installs it in place of
+# ocamlopt for MyNOS (tools/ocamlopt-mynos.sh, MYNOS_OCAMLOPT: the
+# dev-aarch64 container's cross one, AArch64, the Raspberry Pis; the
+# dev-x86_64 container's, x86-64), its data and documentation kept where
+# they were, the same version. A source with a file for each word size
+# (VARIANTS: argb.ml from argb_32.ml or argb_64.ml) gets its 64-bit one:
+# native code is 64-bit only. pkg on an AArch64 MyNOS installs it in place of
 # the bytecode one (Pkgdb: a native package of this processor takes the
 # place of the bytecode package of its name); the other processors keep
 # the bytecode. What pkg optimize does on a Pi with TOOLCHAIN=1, done
 # once, on the host.
 #
-# Usage, in the dev-aarch64 container, in build/aarch64/tree:
+# Usage, in the dev-aarch64 container, in build/aarch64/tree (or
+# dev-x86_64's, in build/x86_64/tree):
 #   tools/pkg-build-ocaml-native.sh OUTDIR NAME...
 # (OUTDIR/native/*.tar.gz, OUTDIR/native.json: tools/pkg-publish.sh
 # CLONE OUTDIR publishes them). The program finds its files as its
@@ -48,11 +52,20 @@ for k, v in (("VERSION", m["version"]), ("DESCRIPTION", m["description"]),
              ("LIBS", " ".join(m.get("libraries", []))),
              ("COMMANDS", " ".join(m.get("commands", []))),
              ("DEPENDS", " ".join(m.get("depends", []))),
-             ("RUN", " ".join(run)), ("HASDOC", "yes" if m.get("doc") else "")):
+             ("RUN", " ".join(run)), ("HASDOC", "yes" if m.get("doc") else ""),
+             ("VARIANTS", " ".join(m.get("variants", [])))):
     print("%s=%s" % (k, shlex.quote(v)))
 PY
 )"
     [ -n "$PROGS" ] || { echo "pkg-build-ocaml-native: $name: no program" >&2; exit 1; }
+    # its category: its spec's (the index's only, not in its archive)
+    [ -f "packages/$name/spec" ] || { echo "pkg-build-ocaml-native: $name: no packages/$name/spec" >&2; exit 1; }
+    CATEGORY=$(CATEGORY=; . "./packages/$name/spec"; printf '%s' "$CATEGORY")
+    # the oldest MyNOS it runs on: its spec's, unless the generation is newer
+    MIN_MYNOS=$(MIN_MYNOS=; . "./packages/$name/spec"; printf '%s' "$MIN_MYNOS")
+    if [ -n "$MIN_MYNOS" ]; then
+        MIN_MYNOS=$(. tools/pkg-generation.sh; printf '%s\n%s\n' "$MIN_MYNOS" "$generation" | sort -V | tail -n 1)
+    fi
     incs= cmxas=
     for l in $LIBS; do
         case $l in
@@ -63,6 +76,11 @@ PY
             graphics) incs="$incs -I $root/graphics"; cmxas="$cmxas graphics.cmxa" ;;
             *) echo "pkg-build-ocaml-native: $name: unknown library $l" >&2; exit 1 ;;
         esac
+    done
+    # (each variant its 64-bit file, as pkg optimize chooses them)
+    for v in $VARIANTS; do
+        [ -f "$st/src/${v%.ml}_64.ml" ] || { echo "pkg-build-ocaml-native: $name: no ${v%.ml}_64.ml among its sources" >&2; exit 1; }
+        cp "$st/src/${v%.ml}_64.ml" "$st/src/$v"
     done
     bins= first=
     mkdir -p "$st/bin"
@@ -85,6 +103,7 @@ PY
     fi
     files=$(cd "$st" && find . -type f | sed 's#^\./##' | sort | while read -r f; do printf '%s ' "$st/$f:$f"; done)
     {
+        printf 'CATEGORY=%s\nMIN_MYNOS=%s\n' "$CATEGORY" "$MIN_MYNOS"
         printf 'NAME=%s\nVERSION=%s\nDESCRIPTION=%s\nLICENSE=%s\n' "$name" \
             "$(printf '%s' "$VERSION" | sed "s/'/'\\\\''/g;s/^/'/;s/\$/'/")" \
             "$(printf '%s' "$DESCRIPTION" | sed "s/'/'\\\\''/g;s/^/'/;s/\$/'/")" \

@@ -23,28 +23,47 @@ int mynos_send(int channel, void * buf, unsigned int size,
   return ret;
 }
 
-static int  __mynos_recv(int channel, mynos_msg_t * msg,
-			 void * shortmsg, unsigned int flags,
-			 unsigned int timeout) {
-  int ret;
-  ret = __mynos_syscall(4, (long)channel, (long)msg, (long)shortmsg, (long)flags, (long)timeout);
-  if (ret < 0) {
-    if (shortmsg != NULL) free(shortmsg);
-    if (msg != NULL) free(msg);
-  } else 
-    if (msg && (msg->start != shortmsg))  // if it wasn't a short message...
-      if (shortmsg != NULL) free(shortmsg);
-  return ret;
+/* a message received: what mynos_recv gives, and a short one's bytes. A
+   few given back (mynos_freeMsg) are kept for the next: malloc and free,
+   twice each, were half of a small message's time. Each slot is taken and
+   filled by one atomic exchange: any thread may, without a lock */
+struct record {
+  mynos_msg_t msg;                 /* (first: the program has its address) */
+  char bytes[MYNOS_SHORT_MESSAGE_SIZE] __attribute__((aligned(8)));
+};
+#define RECORDS 4
+static struct record * records[RECORDS];
+
+static struct record * takeRecord(void) {
+  int i;
+  for (i = 0; i < RECORDS; i++)
+    if (__atomic_load_n(&records[i], __ATOMIC_RELAXED)) {
+      struct record * r = __atomic_exchange_n(&records[i], NULL, __ATOMIC_ACQUIRE);
+      if (r) return r;
+    }
+  return malloc(sizeof(struct record));
+}
+
+static void giveRecord(struct record * r) {
+  int i;
+  for (i = 0; i < RECORDS; i++) {
+    struct record * none = NULL;
+    if (!__atomic_load_n(&records[i], __ATOMIC_RELAXED) &&
+        __atomic_compare_exchange_n(&records[i], &none, r, 0, __ATOMIC_RELEASE, __ATOMIC_RELAXED))
+      return;
+  }
+  free(r);
 }
 
 int mynos_recv(int channel, mynos_msg_t **pmsg, 
 		   unsigned int flags, unsigned int timeout) {
-  void * shortmsg = malloc(MYNOS_SHORT_MESSAGE_SIZE);
+  struct record * r = takeRecord();
   int ret;
-  (*pmsg) = (mynos_msg_t*)malloc(sizeof(mynos_msg_t));
-  ret = __mynos_recv(channel, *pmsg, shortmsg, flags, timeout);
-  /* on an error __mynos_recv freed both: no dangling pointer */
-  if (ret < 0) *pmsg = NULL;
+  *pmsg = NULL;
+  if (r == NULL) return MYNOS_ERR_FULL;
+  ret = __mynos_syscall(4, (long)channel, (long)&r->msg, (long)r->bytes, (long)flags, (long)timeout);
+  if (ret < 0) giveRecord(r);      /* (no dangling pointer) */
+  else *pmsg = &r->msg;
   return ret;
 }
 
@@ -53,7 +72,7 @@ void mynos_signalSync(int channel) {
 }
 
 void mynos_waitSync(int channel) {
-  __mynos_recv(channel, NULL, NULL, 0, 0);
+  __mynos_syscall(4, (long)channel, 0, 0, 0, 0);
 }
 
 int mynos_freeChannel(int c) {
@@ -68,14 +87,12 @@ int mynos_freeMsg(mynos_msg_t ** pmsg) {
   unsigned int len;
   if (msg == NULL) return 0;
   *pmsg = NULL;
-  if (msg->isShort)
-    free(msg->start);
-  else {
+  if (!msg->isShort && msg->start) {
     start = (void *)((unsigned long)(msg->start) & ~0xFFFUL);
     len = ((unsigned long)(msg->start) & 0xFFF) + msg->size;
     munmap(start, len);
   }
-  free(msg);
+  giveRecord((struct record *)msg);
   return 0;
 }
 

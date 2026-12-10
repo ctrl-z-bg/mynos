@@ -1,0 +1,16 @@
+<!doctype html>
+<script>
+const results = [];
+const t = (name, f) => { try { const r = f(); results.push([name, r === true, String(r)]); } catch (e) { results.push([name, false, e.name + ": " + e.message]); } };
+const security = f => { try { f(); return "no exception"; } catch (e) { return e.name === "SecurityError" || e.name; } };
+t("parent[0]: the sibling, another window", () => parent[0] !== window);
+t("parent[1]: this window", () => parent[1] === window || [typeof parent[1], parent.length, parent[1] === self, parent[1] === globalThis, parent[1] && parent[1].location.href].join());
+t("parent[0].shared: its global", () => parent[0].shared === 42 || parent[0].shared);
+t("parent[0].callMe(): its function, called", () => parent[0].callMe(1) === "the first, given 1" || parent[0].callMe(1));
+t("parent[0].document.title: its document", () => parent[0].document.title === "the first" || parent[0].document.title);
+t("parent[0].parent === parent", () => parent[0].parent === parent);
+t("parent[0].location.href: readable", () => parent[0].location.href.endsWith("/siblings-first.html") || parent[0].location.href);
+t("parent.first: not exposed (its document another origin than its parent)", () => security(() => parent.first));
+t("parent.document: a SecurityError", () => security(() => parent.document));
+parent.postMessage({ results }, "*");
+</script>

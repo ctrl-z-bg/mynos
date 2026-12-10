@@ -84,6 +84,11 @@ module Machine (P : sig val msx2 : bool end) = struct
   let step t = conv (Msx.step t.m)
   let set_watch t w = Msx.set_watch t.m w
   let press t k down = Msx.press t.m k down
+  (* a game controller as joystick 1: its buttons 1 and 3 trigger A, 2 and
+     4 trigger B *)
+  let set_pad t ~dirs ~buttons =
+    Msx.set_joystick t.m (dirs lor (if buttons land 0b0101 <> 0 then 16 else 0)
+                          lor (if buttons land 0b1010 <> 0 then 32 else 0))
 
   let k = Msx_keys.of_name
   let keys_of s =

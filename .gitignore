@@ -34,8 +34,11 @@ services/serial/seriald
 *.cmxa
 *.byte
 *.dsk
+tests/regions/regions_test
 tests/abi/abi
 tests/pkgnative/pkghello
+tests/pkgnative/pkg98/
+tests/pkgnative/*.cm[io]
 tests/bench/bench
 tests/stress/stress
 build/
@@ -53,10 +56,15 @@ services/display/displayd
 system/soundd
 services/sound/soundd
 system/imaged
+services/comp/compd
+services/font/fontd
 services/image/imaged
 services/image/picture
 system/mediad
 services/media/mediad
+system/rtcd
+services/rtc/rtcd
+services/rtc/obj/
 services/media/mediatool
 services/media/watest
 services/media/obj/
@@ -70,9 +78,17 @@ services/virtio/vblkd
 services/sd/sdhcid
 system/sdhcid
 services/usb/usbd
+services/uaudio/uaudiod
+services/umsd/umsd
+services/hidpad/hidpadd
+services/pistat/pistatd
 services/wifi/wifid
 services/wifi/mbedtls/
 system/usbd
+system/uaudiod
+system/umsd
+system/hidpadd
+system/pistatd
 system/wifid
 services/net/netd
 tests/net/sockets
@@ -92,6 +108,7 @@ system/kilo
 
 # Language model keys (llm.env.example is the reference)
 llm.env
+telegram.env
 
 # scratch files of the owner, never committed
 /tmp/
@@ -132,3 +149,10 @@ tests/msx/_*/
 tests/nettools/_*/
 tests/zeta/_*/
 tests/smp/heap
+tests/smp/clock
+tests/smp/argrace
+tests/smp/ipchigh
+tests/smp/argchild
+tests/smp/argchild.h
+services/vc/vchiqd
+system/vchiqd

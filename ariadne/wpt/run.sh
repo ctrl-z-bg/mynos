@@ -3,7 +3,8 @@
 # LIST, from a WPT checkout, served from the host (serve.py, at 10.0.2.2 for
 # the guest); their results in OUT/results.jsonl, summed up in OUT/summary.txt.
 #   ariadne/wpt/run.sh WPT_ROOT LIST OUT     (after tools/build-x86_64.sh;
-#   ARIADNE_BYTE: another build's ariadne.byte, to compare)
+#   ARIADNE_BYTE: another build's ariadne.byte, to compare; ARIADNE_OPT,
+#   a native one, run in its place)
 # Environment: TREE (the build tree: build/x86_64/tree), BASE_DISK (the disk
 # copied for the guest: TREE's system/disk.img), PORT (8123), TEST_TIMEOUT (s a
 # test may take: 120), STALL (s with no new result before giving up: 300)
@@ -41,6 +42,8 @@ trap 'exit 130' INT TERM   # (a stopped run cleans up too)
 # ariadne would put it
 mmd -i "$OUT/disk.img" ::/bin 2>/dev/null || true
 mcopy -o -i "$OUT/disk.img" "${ARIADNE_BYTE:-$TREE/ariadne/ariadne.byte}" ::/bin/ariadne.byte
+# (ARIADNE_OPT: a native build, ariadne.opt, which sh runs first)
+[ -z "${ARIADNE_OPT:-}" ] || mcopy -o -i "$OUT/disk.img" "$ARIADNE_OPT" ::/bin/ariadne.opt
 (cd "$TREE" && VIRTIO=1 KVM=1 MEM=2048 DISK="$OUT/disk.img" python3 "$HERE/drive.py" boot "$TREE" "$OUT/vm")
 # GUEST_ENV: more variables for Ariadne in MyNOS (ARIADNE_LAYOUT_CHECK=1...)
 [ -n "${GUEST_ENV:-}" ] && python3 "$HERE/drive.py" do "$TREE" "$OUT/vm" "keys:export $GUEST_ENV\n"

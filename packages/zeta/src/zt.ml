@@ -209,14 +209,25 @@ let compile ?(target = "msx1") src =
     let rec at i = i + n <= String.length m && (String.sub m i n = w || at (i + 1)) in at 0 in
   try
     Gen.shadow_ok := true; Gen.half_shifts := false;
-    (* a 128K's world whose code passes 0xC000: again, without the second
-       screen (the room change of the 48K); a Spectrum's code past the
-       memory: again, the sprites pre-shifted in 4 positions *)
+    (* a 128K's world or scroller whose code passes 0xC000 (bank 7, the
+       second screen): again with the sprites pre-shifted in 4 positions,
+       then without the second screen (the 48K's room change, its redraw
+       at each step), the sprites in 8 again; a Spectrum's code past the
+       memory: again, the sprites in 4 *)
+    let full m = has m "the memory is full" || has m "out of range (-32768 to 65535)" in
     let rec attempt () =
       try go () with
-      | Gen.Error m when !Gen.shadow_ok && has m Gen.shadow_full -> Gen.shadow_ok := false; attempt ()
-      | Gen.Error m when String.starts_with ~prefix:"zx" target && not !Gen.half_shifts
-                        && (has m "the memory is full" || has m "out of range (-32768 to 65535)") ->
+      (* (a 128K's code past the memory with the second screen: as past
+         0xC000, the assembly failing before its ASSERT) *)
+      | Gen.Error m when !Gen.shadow_ok && (has m Gen.shadow_full || (target = "zx128" && full m)) && not !Gen.half_shifts ->
+        Gen.half_shifts := true; attempt ()
+      | Gen.Error m when !Gen.shadow_ok && (has m Gen.shadow_full || (target = "zx128" && full m)) ->
+        Gen.shadow_ok := false; Gen.half_shifts := false; attempt ()
+      | Gen.Error m when String.starts_with ~prefix:"zx" target && not !Gen.half_shifts && full m ->
+        Gen.half_shifts := true; attempt ()
+      (* (bank 7 kept by the game itself, ula.draw_to or a PixelScroll:
+         the sprites in 4 positions) *)
+      | Gen.Error m when target = "zx128" && not !Gen.half_shifts && has m "bank 7, the second screen, is there" ->
         Gen.half_shifts := true; attempt () in
     attempt ()
   with

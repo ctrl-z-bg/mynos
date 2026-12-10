@@ -3,9 +3,11 @@
    mynos-c9g3.2). While it reads, the top bar says SHARED.
 
      screenshot [-d SECONDS] [FILE]       (FILE: /tmp/screen.png)
+     screenshot [-d SECONDS] -c           on the clipboard, to paste (in Files: a file)
 
-   The PNG is not compressed (its deflate's stored blocks): 2.3 MB for
-   1024x768. *)
+   The PNG is compressed by the picture service, imaged (Images.encode,
+   mynos-hhmr.3); without it, this file's own PNG, not compressed (its
+   deflate's stored blocks): 2.3 MB for 1024x768. *)
 
 (* CRC and Adler are 32 bits: Int32 (an int is 31 bits on the i386), as
    packages/retro/png.ml *)
@@ -80,12 +82,13 @@ let png w h pixels =
   Buffer.contents out
 
 let () =
-  let file = ref "/tmp/screen.png" and delay = ref 0. in
+  let file = ref "/tmp/screen.png" and delay = ref 0. and clip = ref false in
   let rec opts = function
     | "-d" :: s :: rest -> delay := float_of_string s; opts rest
+    | "-c" :: rest -> clip := true; opts rest
     | [ f ] when f <> "" && f.[0] <> '-' -> file := f
     | [] -> ()
-    | _ -> prerr_endline "usage: screenshot [-d SECONDS] [FILE]"; exit 2 in
+    | _ -> prerr_endline "usage: screenshot [-d SECONDS] [-c | FILE]"; exit 2 in
   opts (List.tl (Array.to_list Sys.argv));
   if !delay > 0. then Mynos.sleep !delay;
   match Display.screen_open () with
@@ -98,5 +101,19 @@ let () =
     end;
     let pixels = Display.frame v 0 0 c.width c.height in
     Display.screen_close v;
-    Out_channel.with_open_bin !file (fun oc -> output_string oc (png c.width c.height pixels));
+    (* imaged's PNG: 0xRRGGBB little endian is blue, green, red and a byte
+       that is not an alpha, made opaque *)
+    let encoded () =
+      let px = Bytes.of_string pixels in
+      for i = 0 to c.width * c.height - 1 do Bytes.unsafe_set px (4 * i + 3) '\255' done;
+      Images.encode `Png { Gfx.image_width = c.width; image_height = c.height;
+                           bgra = Bytes.unsafe_to_string px } in
+    let data = try encoded () with Mynos.Error _ | Ipc.Remote_error _ -> png c.width c.height pixels in
+    if !clip then
+      match Clipboard.call (Clipboard.Set_item (Clipboard.Picture data)) with
+      | () -> Printf.printf "on the clipboard: %dx%d\n" c.width c.height; exit 0
+      | exception Ipc.Remote_error (_, m) -> prerr_endline ("screenshot: " ^ m); exit 1
+      | exception Mynos.Error _ -> prerr_endline "screenshot: no clipboard service"; exit 1
+    else
+    Out_channel.with_open_bin !file (fun oc -> output_string oc data);
     Printf.printf "%s: %dx%d\n" !file c.width c.height

@@ -26,6 +26,7 @@ let () =
           int_of_string_opt (List.nth (List.filter (( <> ) "") (String.split_on_char ' ' (String.sub l (i + 1) (String.length l - i - 1)))) 1)
         | _ -> None)
     with _ -> None in
+  (* (the INIT's frame, and the frame the counter reaches 1, if it does) *)
   let start two rom sym =
     let m = machine two in
     ignore (Msx.load m rom);
@@ -42,13 +43,17 @@ let () =
       (* then the frame its counter, cleared by the game, reaches 1 *)
       let is v = Msx.peek m Emu_proto.Cpu a = v && Msx.peek m Emu_proto.Cpu (a + 1) = 0 in
       let rec until v f = if f > f0 + 2000 || is v then f else (ignore (Msx.run_fast m); until v (f + 1)) in
-      until 1 (until 0 f0)
-    | None -> f0 in
+      let f1 = until 1 (until 0 f0) in
+      f0, (if f1 <= f0 + 2000 then Some f1 else None)
+    | None -> f0, None in
+  (* both counters seen at 1: their difference; else the INITs' (a build
+     whose counter skips 1, a slow first frame: 0, then 2) *)
+  let diff (a0, a1) (b0, b1) = match a1, b1 with Some x, Some y -> x - y | _ -> a0 - b0 in
   let offset =
     if not msx2 then 0
     else match Option.map (String.split_on_char ' ') (Sys.getenv_opt "REF") with
-      | Some [ r; s ] -> start true rom (Sys.getenv_opt "SYM") - start false r (Some s)
-      | _ -> start true rom None - start false rom None in
+      | Some [ r; s ] -> diff (start true rom (Sys.getenv_opt "SYM")) (start false r (Some s))
+      | _ -> diff (start true rom None) (start false rom None) in
   if Sys.getenv_opt "OFFSET" <> None then Printf.printf "offset %d\n" offset;
   print_endline ("loaded: " ^ Msx.load m rom);
   Msx.set_vram_check m true;
@@ -106,14 +111,18 @@ let () =
       Out_channel.with_open_bin name (fun oc ->
           output_string oc (Png.to_string ~width ~height:(Array.length px / width) px))
     | _ -> () in
-  for f = 1 to frames + offset do
+  (* the keys of INPUT at frame f (in the measured frames too) *)
+  let apply_input f =
     List.iter (fun (at, k) ->
         if at + offset = f then begin
           let ks = if k = "" then [] else List.concat_map fst (Msx_keys.parse k) in
           List.iter (fun x -> if not (List.mem x ks) then Msx.press m x false) !held;
           List.iter (fun x -> Msx.press m x true) ks;
           held := ks
-        end) input;
+        end) input in
+  let scc_last = ref None in
+  for f = 1 to frames + offset do
+    apply_input f;
     List.iter (fun (at, k) -> if at + offset = f then Msx.queue_keys m (Msx_keys.parse k)) keys;
     List.iter (fun (at, a, v) -> if at + offset = f then Msx.poke m Emu_proto.Cpu a v) pokes;
     (* HITS=FILE.sym:l1,l2,…: the frames where those labels run (two ROMs'
@@ -141,6 +150,17 @@ let () =
         ((r.(1) land 15) lsl 8 lor r.(0)) ((r.(3) land 15) lsl 8 lor r.(2)) ((r.(5) land 15) lsl 8 lor r.(4))
         (r.(6) land 31) (r.(7) land 63) (r.(8) land 15) (r.(9) land 15) (r.(10) land 15)
     end;
+    (* a Konami SCC cartridge: the SCC's registers when they change (the
+       periods, the volumes, the channels on, samples 0 and 8 of each
+       wave), the frame last: "# expect scc: per …" *)
+    (match Msx.scc_registers m with
+     | Some r when Some r <> !scc_last ->
+       scc_last := Some r;
+       Printf.printf "scc: per %s vol %s on %02X w %s (frame %d)\n"
+         (String.concat " " (List.init 5 (fun c -> Printf.sprintf "%03X" r.(c))))
+         (String.concat " " (List.init 5 (fun c -> Printf.sprintf "%X" r.(5 + c)))) r.(10)
+         (String.concat " " (List.init 4 (fun w -> Printf.sprintf "%d,%d" r.(11 + 32 * w) r.(11 + 32 * w + 8)))) f
+     | _ -> ());
     (* SAT=a..b: the sprite attribute table's first entries (y, x, pattern)
        after each frame of that range: two ROMs' positions compared *)
     (match Sys.getenv_opt "SAT" with
@@ -252,7 +272,12 @@ let () =
          | Some a when Array.length a > 0 && pc >= fst a.(0) -> Printf.sprintf "%s@%d" (owner a pc) b
          | _ -> owner syms pc)
       | _ -> owner syms pc in
-    let costs = List.init n (fun _ ->
+    (* PROFWORST=1 (with PROF): the worst frame's own routines too *)
+    let worst = ref (-1, Hashtbl.create 1) in
+    let costs = List.init n (fun i ->
+        (* a recorded play goes on in the measured frames *)
+        apply_input (frames + offset + 1 + i);
+        let hf = Hashtbl.create 64 in
         let last = ref (Msx.cycles m) and idle = ref 0 and halted = ref (Z80.halted z) and lpc = ref (-1) in
         ignore (Msx.run_checked m ~check:(fun pc ->
             let c = Msx.cycles m in
@@ -260,10 +285,13 @@ let () =
             else (match prof with
                 | Some (syms, h) when !lpc >= 0 ->
                   let o = if !lpc < 0x4000 then "(bios)" else owner syms !lpc in
-                  Hashtbl.replace h o ((try Hashtbl.find h o with Not_found -> 0) + (c - !last))
+                  Hashtbl.replace h o ((try Hashtbl.find h o with Not_found -> 0) + (c - !last));
+                  Hashtbl.replace hf o ((try Hashtbl.find hf o with Not_found -> 0) + (c - !last))
                 | _ -> ());
             last := c; lpc := pc; halted := Z80.halted z; false));
-        59736 - !idle) in
+        let cost = 59736 - !idle in
+        if cost > fst !worst then worst := (cost, hf);
+        cost) in
     let sorted = List.sort compare costs in
     (* the mean: C-BIOS scans the keyboard in some frames' interrupts, a
        step a median can land on *)
@@ -271,7 +299,10 @@ let () =
     (match prof with
      | Some (_, h) ->
        Hashtbl.fold (fun k v acc -> (v, k) :: acc) h [] |> List.sort compare |> List.rev
-       |> List.iter (fun (v, k) -> Printf.printf "prof: %-24s %8d T a frame\n" k (v / n))
+       |> List.iter (fun (v, k) -> Printf.printf "prof: %-24s %8d T a frame\n" k (v / n));
+       if Sys.getenv_opt "PROFWORST" <> None then
+         Hashtbl.fold (fun k v acc -> (v, k) :: acc) (snd !worst) [] |> List.sort compare |> List.rev
+         |> List.iter (fun (v, k) -> Printf.printf "worst: %-24s %8d T\n" k v)
      | None -> ());
     if Sys.getenv_opt "COSTS" <> None then
       Printf.printf "costs: %s\n" (String.concat " " (List.map string_of_int costs))

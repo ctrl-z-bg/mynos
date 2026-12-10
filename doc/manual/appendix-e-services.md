@@ -162,7 +162,7 @@ A program whose name ends in `.byte` runs as `ocamlrun PROGRAM ...`.
 **The packages' services.** Once `/disk` is there (fatfs comes a
 moment after `init.rc` started it; without a disk, `init` waits 15 s and
 no more), `init` reads `/disk/pkg/services/*.rc`, which `pkg` writes for
-the native packages that have services (doc/decisions/binary-packages.md),
+the packages that have services (doc/decisions/package-services.md),
 and starts their lines as `init.rc`'s, supervised alike, from a domain
 of its own. Only `start` lines of a program in `/disk/pkg` are taken: a
 `driver` line (the io privilege) or another program is refused and
@@ -178,7 +178,8 @@ name and gets a new port. `Ipc` clients look the name up again (E.2),
 and so does libmynos: when a connection fails it forgets that port in
 all its caches and sends the undelivered request to the port the
 registry now gives (`fs_request`, `mynos-lib/src/fileio.c`). `init` is
-a service too: one of its domains serves **power/1** (E.17).
+a service too: two of its domains serve **power/1** and **supervisor/1**
+(E.17).
 
 ## E.4 The running system
 
@@ -187,9 +188,10 @@ a service too: one of its domains serves **power/1** (E.17).
 | `registry` | `services/registry/registry.c` | C | io | boot module | registry/1 |
 | `memrofs` | `services/fs/memrofs/memrofsd.c` | C | io | boot module | fs/1 |
 | `power` | `init/init.ml` | OCaml | io | boot module (`ocamlrun`) | power/1 |
+| `supervisor` | `init/init.ml` | OCaml | io | boot module (`ocamlrun`) | supervisor/1 |
 | `console` | `services/console/consoled.c` | C | io | `driver` | console/1 |
 | `tmpfs` | `services/tmpfs/tmpfs.ml` | OCaml | — | `start` | fs/1 |
-| `clipboard` | `services/clipboard/clipboard_service.ml` | OCaml | — | `start` | clipboard/1: `get`, `set` (the text copied last, for every program) |
+| `clipboard` | `services/clipboard/clipboard_service.ml` | OCaml | — | `start` | clipboard/1: `get`, `set` (a text), `get_item`, `set_item` (a text, files or a PNG picture), `history`, `choose`, `forget` (what was copied before: 20 things, 8 MB) |
 | `ata0` | `services/ata/ata.ml` | OCaml | io | `driver` | block/1 |
 | `vblk0` | `services/virtio/vblkd.c` | C | io | `driver` | block/1 (a virtio disk, E.8) |
 | `fatfs` | `services/fatfs/fatfs.ml` | OCaml | — | `start` | fs/1 |
@@ -198,6 +200,12 @@ a service too: one of its domains serves **power/1** (E.17).
 | `display` | `services/display/displayd.c` | C | io | `driver` | display/1 |
 | `sound` | `services/sound/soundd.c` | C | io | `driver` | sound/1 |
 | `llm` | `services/llm/llmd.ml` | OCaml | — | `start` | llm/1 |
+| `agent` | `services/agentd/agentd.ml` | OCaml | — | by hand | agent/1: tasks handed to this machine's agent (card, delegate, events, status, tasks, cancel); a contract net (call, accept, reject); stop everything (stop, passed on); tell |
+| `board` | `services/board/boardd.ml` | OCaml | — | by hand | board/1: the agents' board, tasks, results and notes; whoever fits takes a task, held by a lease (post, changes, item, take, renew, finish, release, stop) |
+| `trace` | `trace/traced.ml` | OCaml | — | by hand | trace/1: this machine's recorder for another (`trace -m`): start, stop, chunk (the events, in pieces) |
+| `telegram` | `services/telegram/telegramd.ml` | OCaml | — | `start` | telegram/1: a message to the paired phone; the approvals' questions sent there (ends at once without `/disk/telegram.env`) |
+| `time` | `services/time/timed_main.ml` | OCaml | io | `driver` | time/1: the clock set by NTP servers (`/disk/ntp`) when the network is up, then each hour |
+| `approvals` | `services/approvals/approvalsd.ml` | OCaml | — | `start` | approvals/1: an agent's questions, answered by a person (`approve`, the Approvals window, httpd's `/approvals`) |
 | — | `httpd/httpd.ml` | OCaml | — | `start` | a client of net/1 |
 | — | `pkg/pkg.ml` (`pkg boot`) | OCaml | — | `start` | runs once: upgrades packages if asked (H.9) |
 | — | `sh/sh.ml` | OCaml | — | `respawn` | a client |
@@ -225,7 +233,7 @@ The first column is the name in the registry. Who talks to whom:
                                  └──fs/1──► memrofs        (fonts, logo)
   sh in a window ──console/1──► its terminal ("term<pid>") ──display/1──► displayd
 
-  init ──spawn, wait──► every service above; serves power/1
+  init ──spawn, wait──► every service above; serves power/1, supervisor/1
 ```
 
 Services are clients of each other through the same library as any
@@ -245,8 +253,13 @@ with `allocPortP`). Protocol **registry/1**
 | 0 | `register` | `name:S` | `I`: a new port, now the caller's | |
 | 1 | `lookup` | `name:S` | `I`: the name's port | yes |
 | 2 | `list` | `U` | `L<(name:S,port:I,owner:I)>` | yes |
+| 3 | `keep` | `name:S` | `U`: only the caller's children register it from now on | |
 
-Errors start with `not_found`, `exists` or `invalid`; names are at most
+`keep` is for a process with the `io` privilege: `init` keeps the names of
+the services that a package may provide (`js`), so that no other program
+takes one while a provider gives way to the next.
+
+Errors start with `not_found`, `exists`, `denied` or `invalid`; names are at most
 63 bytes (`MAXNAMELEN`: 20 from 2002 to 2026, then 63 for the proxy names
 of remote IPC, `classroom-pi-12/fatfs`).
 
@@ -329,6 +342,19 @@ files, each a growing `Bytes` buffer, a table of descriptors (3 to 1,000,
 reused in turn), and one polymorphic handler given to `Fs.serve`. A
 removed file stays readable through the descriptors still open on it;
 `mkdir` and `rmdir` answer `invalid`.
+
+**Pipes.** `tmpfs` also makes *pipes* (`Open` with `o_creat` and
+`o_mkpipe`), for `sh`'s `a | b`. A `Read` of one waits until something is
+written, and answers `""` once no living process has it open for writing;
+a `Write` waits while it holds 64 KB, and fails (`broken_pipe`) once none
+has it open for reading. `tmpfs` keeps the channel of a request that
+waits, and answers the others meanwhile. A caller that says it knows pipes
+(`o_pipe`: `libmynos` does) gets a descriptor from 100000 on, and reads
+what there is; a program built before pipes takes one for a file, and its
+reads wait for all they ask, or the end. The shell holds both ends open
+while its programs start, and closes each when the program that uses it
+has ended: that, and not inherited descriptors, is how the end of a pipe
+is known. The name `.null` is `sh`'s `/dev/null`.
 
 ## E.8 ata: the disk driver
 
@@ -574,13 +600,22 @@ again, on the new `netd`.
 |---|---|---|---|---|
 | 0 | `profiles` | `U` | `L<(name:S,api:S,model:S)>`, the default first | yes |
 | 1 | `chat` | profile, system prompt, `max_tokens`, messages, tools | content, stop reason, model, input and output tokens | |
+| 2 | `models` | `U` | each profile with what its model can do: name, API, model, images, tools, context, `max_tokens`, prices in and out | yes |
+| 3 | `usage` | `U` | today's use (UTC) of all the profiles, then of each: tokens in and out, cost, daily limits | yes |
+| 4 | `chat_for` | machine, chat | as `chat`, counted as that machine's use; this machine's programs only | |
+| 5 | `billed_chat` | as `chat` | as `chat`, and its bill: of the tokens in, those read from the cache and written to it, and the cost at each kind's price | |
+| 6 | `billed_chat_for` | machine, chat | as `chat_for`, billed | |
 
 A message is a role and a list of blocks: `text`, `tool_call`,
-`tool_result`, or `opaque`, a provider's own block (Claude's thinking)
-carried back unchanged. The stop reason is `end`, `tool_use`,
+`tool_result`, `opaque`, a provider's own block (Claude's thinking)
+carried back unchanged, or `image`, a picture (its type and bytes: PNG,
+JPEG, GIF or WebP; after a `tool_result`, that result's), refused for a
+profile whose model does not take pictures. The stop reason is `end`, `tool_use`,
 `max_tokens`, `refusal` or `other`. The configuration, `/disk/llm.env`, is a `.env` file of profiles
 (`LLM_<NAME>_API`, `_MODEL`, `_KEY`, `_URL`, `_MAX_TOKENS`, `_EFFORT`,
-`_FALLBACKS`, and `LLM_DEFAULT`), read again at every request, so it can
+`_FALLBACKS`, `_IMAGES`, `_TOOLS`, `_CONTEXT`, `_PRICE_IN`, `_PRICE_OUT`,
+`_PRICE_CACHE_READ`, `_PRICE_CACHE_WRITE`, `_DAY_TOKENS`, `_DAY_COST`, `_REMOTE_DAY_COST`, and `LLM_DEFAULT`, `LLM_DAY_COST`); a request
+past a daily limit is refused, the day's use kept in `/disk/llm.usage`), read again at every request, so it can
 be edited while the system runs; without it, `chat` fails with `no model
 configured`. A profile speaks one of two HTTP APIs: `anthropic` (the
 Messages API) or `openai` (Chat Completions, also spoken by vLLM, Ollama,
@@ -636,6 +671,8 @@ no graphical session: displayd logs it at boot and ends with code 0. Protocol **
 | 26 | `attach_copy` | `window:I` | `U`: pixels displayd keeps (white), not shared: a program of another machine |
 | 27 | `put` | `(window:I,tiles:L<((x:I,y:I),(width:I,height:I),pixels:S)>)` | `U`: an `attach_copy` window's rectangles, 32-bit pixels; shown at once |
 | 28 | `resize_copy` | `(window:I,width:I,height:I)` | `U`: an `attach_copy` window's new size, white again |
+| 29 | `wait_idle` | `seconds:I` | `B`: true once no key was pressed and the pointer did not move for so long (a full-screen window counts as somebody there); false if the session ended, or another program waits instead |
+| 30 | `screen_off` | `U` | `U`: the screen off, until a key, the pointer or the wheel |
 
 - *Pixels are shared, not sent.* After `attach` the same connection
   carries one more message, sent with `MYNOS_IPC_SHARED`: the window's
@@ -684,7 +721,26 @@ speak HID's boot protocol, keyboards and mice, become keys for `keys`
 (a mouse in its report protocol when its report descriptor is
 understood: its wheel too)
 (a held key repeated: 500 ms, then 30 a second) and reports for
-`pointer`. Without an xHCI it ends at once.
+`pointer`. Without an xHCI it ends at once. Other devices are left to
+drivers of their own kind, ordinary processes without privilege, which
+ask usbd for them through its service `usb` (protocol usb/1:
+`doc/decisions/usb.md`); the command `usb` lists the devices and who
+drives each.
+
+**umsd** (USB drives: sticks, card readers, disks) serves each medium
+it finds as a block service, `usb0`, `usb1`..., protocol block/1 as
+`ata0`'s. fatfs takes `usb0` for `/disk` when there is no other disk:
+a Raspberry Pi started from a USB drive, whose SD card, if any, is then
+`sd1`. Without USB it ends at once. A drive that goes for a moment and
+comes back (the same one) is served again under its old name.
+
+**hidpadd** (game controllers: USB joysticks and pads that speak HID)
+serves `gamepad` (protocol gamepad/1, module `Gamepad`): request 0 `pads`
+(each controller's number, name, axes, whether it has a D-pad, buttons),
+1 `state` (its version, buttons as bits, its D-pad 0 up to 7 clockwise or
+-1, its axes from -32767 to 32767), 2 `changed` (the same once it differs
+from a version, or after a time). `hidpadd watch` prints the state at
+each change. Without USB it ends at once.
 
 **wifid** (the Wi-Fi, `services/wifi/`, being written: btq.9,
 `doc/decisions/wifi.md`) drives a Raspberry Pi 4's or 400's Cypress
@@ -753,6 +809,9 @@ Protocol **sound/1** (`mynos-lib/ocaml/sound.ml`):
 | 11 | `open_shared` | `(rate:I,frames:I)`, then a shared message: a 64-byte header and the ring's frames | `I`: a stream whose samples come through that ring |
 | 12 | `wait` | `(stream:I,frames:I)` | `U`, once a shared stream's ring holds that many frames or fewer |
 | 13 | `pause` | `(stream:I,paused:I)` | `U`: paused (1), it is not mixed and its position stays; 0 plays it again |
+| 14 | `input` (safe) | `U` | `(rate:I,channels:I,recorder:I)`: the microphone's (0 and 0: none), and the process that records (0: none) |
+| 15 | `record` | `rate:I` (8000–96000) | `I`: a recording, one program at a time; `stop` ends it |
+| 16 | `read` | `(stream:I,frames:I)` | `(samples:S,lost:I)`: its next frames, waited for (a second's at most), and how many were lost before them |
 
 A stream is its creator's, and goes when that process ends. A C program
 can give a stream its samples through a ring it shares with `soundd`
@@ -762,6 +821,11 @@ takes them and moves its own; no request and no copy per write. The pace of
 the music is the card's: a program writes a second at a time and waits.
 `play` (chapter 13) plays tones with module `Sound`, and media files
 through `mediad`.
+
+A virtio card's **microphone** (QEMU's, `MIC`) is recorded by one
+program at a time, which `input` names to anyone who asks; the card's
+input runs only meanwhile. `soundd` keeps the last two seconds not read
+yet (`record`, chapter 13).
 
 **mediad** (`services/media/mediad.c`, C, 2026), registered as `media`,
 plays media (`doc/decisions/media.md`). A program opens a **session** for
@@ -871,6 +935,23 @@ user.
 > happens to be `init`. The service explorer or a language model's tool
 > can send it the same way, and it describes itself like any other.
 
+**supervisor/1** (`mynos-lib/ocaml/supervisor.ml`) is `init`'s too, as
+`supervisor`: the services it supervises. Case 0 `list`, case 1 `start`,
+case 2 `stop`, case 3 `restart`, the last three with a service's name;
+each answers with the services' names, command lines, packages, pids and
+states. `start` and `restart` answer when the service has registered a
+name, so that the next program finds it. `pkg` asks when a package with
+services is installed, upgraded or removed, `sh`'s `service` for the user
+and the packages' scripts. Any process may ask, but a driver is left
+alone, and a service of `init.rc` is restarted, never stopped.
+
+A line `provide NAME PROGRAM` of `init.rc` is a service that a package may
+provide in the system's place (`js`: `jsd`, or a package's;
+`doc/decisions/service-providers.md`). `init` starts the one chosen with `pkg
+use`, else a package's, else the system's, and goes on to the next if one
+fails or does not answer the requests this MyNOS makes. The providers are in
+`list` under the service's name; a request on one is answered with all.
+
 ## E.18 emu/1: the emulators
 
 **emu/1** (`packages/retro/emu_proto.mli`) is served by each emulator a
@@ -935,7 +1016,7 @@ OCaml bytecode program with the `io` privilege.
   decision (a single-user system: doc/decisions/identity-and-permissions.md).
 - The file services do not close the descriptors of a client that has
   ended, unlike netd's sockets and displayd's windows (mynos-f2d).
-- memrofs and tmpfs are flat; paths inside a service are at most 255
+- memrofs is flat; paths inside a service are at most 255
   characters (the RAM disk's names, 63); `rename` works within one service.
 - The registry and memrofs are boot modules: if either ends, nobody
   starts it again.

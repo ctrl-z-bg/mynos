@@ -641,7 +641,23 @@ exists, as of 2026-12-02:
      pictures. They match ffmpeg's within 1 (the chroma rounds by 1 in
      about 0.1% of its bytes): a test compares within 1, not checksums;
   4. a decoder service (`decode/1`) mediad uses for H.264 when there is
-     one;
+     one (done: on a Pi 400, mediatool and
+     Orpheus decode H.264 through it, 2026-12-05): vchiqd's, one session at a
+     time (a second is told the decoder is busy: openh264 for it), up to
+     1920x1088. mediad's vcodec.c opens it with the container's size,
+     shares a ring of 4 picture slots (the message after the request,
+     MYNOS_IPC_SHARED), sends its packets as Annex B (as for openh264) and
+     takes the pictures in display order: a slot is mediad's until its next
+     request. A thread of vchiqd's keeps the firmware fed between
+     requests: packets wait in a queue for an input buffer (a packet larger
+     than one in several, the last marked the frame's end), a picture goes
+     into a free slot and its buffer straight back to the decoder. A seek
+     is the ports disabled and enabled again; the session's end, the
+     component destroyed. The buffers are allocated once, for 1920x1088
+     (no dmaFree), and kept. vchiqd gone mid-stream: openh264 from the next
+     key frame; MEDIA_HW=0: openh264 always. mediatool decodes through it
+     too (on a Pi: the hardware's speed); mediad's log says whose decoder
+     it was;
   5. Ariadne offering YouTube H.264 on a Pi with the decoder.
   The slots and the page lists are DMA memory mapped uncached
   (`MYNOS_DMA_UNCACHED`, dmaAlloc's option; AArch64's only, x86's DMA
@@ -1289,9 +1305,10 @@ decoding thread, the conversion to a 1280x720 window:
 
 ## Not now
 
-- WebRTC: `getUserMedia`, the camera and microphone, peer connections.
-- `MediaRecorder`, and recording from the microphone. soundd plays, it
-  does not record.
+- WebRTC: peer connections, the camera (`webrtc.md`: calls, rtcd; the
+  microphone's `getUserMedia` since 2026-12-09, mynos-3a9g.116.1).
+- `MediaRecorder`. (soundd records since 2026-12-07, `sound.md`'s 8: the
+  command `record`; no page can yet, mynos-3a9g.116.)
 - Picture-in-picture.
 - Surround sound: more than two channels are mixed down to stereo.
 

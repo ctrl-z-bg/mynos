@@ -89,7 +89,9 @@ int32_t __OS_ipc_send(int32_t c, void * start, uint32_t size,
   msg->isShort = 0;
   if (!justSync) {
     if ((size > MYNOS_SHORT_MESSAGE_SIZE) || (flags & MYNOS_IPC_SHARED))
-      msg->start = (void*)(destpageaddr + (uintstart - (spage<<12)));
+      /* (its place in its page: less spage<<12, 32 bits wide, a message sent
+	 from above 4 GB came to the receiver as many times 4 GB too far) */
+      msg->start = (void*)(destpageaddr + (uintstart & 0xFFF));
     else {   // short message
       kmemcpy(msg->shortmsg, start, size);
       msg->start = msg->shortmsg;
@@ -114,7 +116,8 @@ int32_t __OS_ipc_send(int32_t c, void * start, uint32_t size,
   }
 
   if (channel->sem == -1) {  // the receiver is not waiting
-    if (!(flags & MYNOS_IPC_NONBLOCK)) {
+    process_descriptor_t * to = proc(channel->receiver);
+    if (!(flags & MYNOS_IPC_NONBLOCK) && !(to && to->stopped)) {
       msg->sem = currThread->privSem;
       privP();
     }
@@ -175,6 +178,13 @@ int32_t __OS_ipc_recv(int32_t c, mynos_msg_t * mmsg,
       timerQueueInsert(currThread, timeout);
 
     privP();
+
+    /* the channel freed while it waited (another thread of the process
+       closed this end, then the other side its own, which woke it): rc is
+       no longer ours, its block may be anything's by now. UNLOCK_CHANNEL's
+       0 was written there: in the middle of another channel, or of a
+       region of some process's memory (mynos-85zk.2.5) */
+    if (!isReadEnd(c, rc)) return MYNOS_ERR_BROKEN;
 
     /* the timer woke it (no sender did: a sender sets sem to -1), so
        nothing came: no longer waiting. Else a sender took it off the

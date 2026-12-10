@@ -65,7 +65,8 @@ and prints its fingerprint; `sshd -v` also prints each connection,
 login and session. A session runs `sh` (or `sh -c COMMAND`) with a
 console of its own, as a terminal window does. With a terminal (what
 `ssh` asks for when given no command), the line is edited as in the
-window, and Ctrl-C ends the program `sh` waits for. You get two minutes
+window, Ctrl-C ends the program `sh` waits for and Ctrl-Z stops it (`fg`
+goes on with it; since 1.10, on a MyNOS after 1.0.1). You get two minutes
 to log in, and six tries.
 
 ### Forwarding a port through SSH
@@ -145,6 +146,8 @@ scp -P 2222 /disk/a.txt /disk/b.txt alice@10.0.2.2:/tmp/
 
 A remote path is from the user's home folder unless it starts with `/`.
 SFTP's times and modes are not kept on MyNOS, and files stop at 1 GB.
+Until 1.9, a file copied into MyNOS over a longer one kept that one's end,
+and a disk that filled up could go unsaid: copy such files again.
 
 ## Services of another MyNOS: ipcd
 
@@ -184,6 +187,13 @@ drops, a waiting caller gets an error naming the machine, and the
 request is not sent again. While another machine calls, the top bar
 says IPC.
 
+Each machine proves its key to the other's ipcd when the connection
+opens (a signature of a challenge, by the key of `/disk/ipc/peers`), and
+an exports line may end with machines' names (`board full pc`): only
+those may call. A request that comes before the proof waits for it, 5 s
+at most (since 1.8: before, the first request of a new connection was
+refused).
+
 Windows on another machine's screen: that machine exports `display
 windows` (its own windows and their events only: no viewer of the
 screen, no session started or stopped); here, `ipc import NAME display`
@@ -193,10 +203,18 @@ each damage; displayd keeps them: display/1's attach_copy and put).
 ipcd closes the windows of a program that ended, or of a machine whose
 connection went.
 
+Recorded: while the machine's recorder is on, ipcd marks every message
+it carries (`bridge >pc q12.3 412`: the 3rd message sent on channel 12
+to pc, a frame of 412 bytes; `<` received), counted the same on both
+machines, so that `trace -m` joins two machines' recordings, a message
+an arrow from one to the other (the manual's 22.8; since 1.5; the bytes
+since 1.7, for `trace measure`).
+
 ## WireGuard: wg
 
-`wg` sets up `wg0`, the WireGuard interface of `netd` (a MyNOS of
-2026-12-03 or later), from a file in the format of Linux's `wg-quick`:
+`wg` (since 1.11) sets up `wg0`, the WireGuard interface of `netd` (a
+MyNOS whose netd has it: next, from 2026-12-10), from a file in the
+format of Linux's `wg-quick`:
 
 ```
 mynos:/$ wg genkey > /disk/wg.key
@@ -211,9 +229,9 @@ The manual's 9.11 has a whole file and what each line means;
 
 ## Speed
 
-In QEMU with KVM on the reference PC, a key exchange takes a few
-milliseconds and a whole `ssh` command about a second. Output comes at
-about 500 KB/s, and input at under 100 KB/s, limited by the console.
-`scp` into MyNOS goes at about 100 KB/s (MyNOS's disk writes are slow:
-mynos-ro7), out of it at about 250 KB/s.
-Without KVM, or on a Raspberry Pi, everything is slower.
+In QEMU with KVM on a PC, a key exchange takes a few milliseconds and a
+whole `ssh` command 0.1 s (0.3 on a Raspberry Pi 4). Files go at about
+0.9 MB/s on the PC and 0.15 on the Pi 4, both ways: nearly all of it is
+the encryption, in OCaml's bytecode. Where there is the native compiler,
+`pkg optimize nettools` makes that 6.5 and 1.2 MB/s (start `sshd` again
+after it). Over a slow network (a Pi 400's Wi-Fi), less.

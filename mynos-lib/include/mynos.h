@@ -44,6 +44,7 @@
 /* processInfo's result: the privileges, and this bit while it runs */
 #define MYNOS_PROC_ALIVE 0x100
 #define MYNOS_PROC_BYTECODE 0x200   /* processes(): an OCaml program, on ocamlrun */
+#define MYNOS_PROC_STOPPED 0x400    /* stopped (mynos_signal) */
 
 // under this size (byte) the message is copied if not shared
 // (copied twice, to be honest)
@@ -159,10 +160,20 @@ typedef struct {
   char name[16];              /* the program's base name */
 } mynos_process_t;
 int mynos_processes(mynos_process_t * buf, int max);
+/* whether pid is a child of our own parent: for a service that init
+   started, whether pid is another of init's */
+int mynos_isSibling(int pid);
 
 /* end a process (native 34), as killed (SIGKILL): not init, not one with
    privileges the caller lacks; 0 or an error */
 int mynos_kill(int pid);
+/* what a signal does to a process that does not handle it (native 46):
+   SIGINT, SIGTERM, SIGKILL (2, 15, 9) end it, SIGSTOP and SIGTSTP (19, 20)
+   stop it until SIGCONT (18); kill's rules; 0 or an error */
+int mynos_signal(int pid, int sig);
+/* the same to a process and all it started (a shell's job: a script and the
+   program it runs), it first; 0, or the error for pid itself */
+int mynos_signalTree(int pid, int sig);
 int mynos_trace(int op, void * arg1, unsigned int arg2);
 /* the kernel's log (native 35): its messages since boot, the last 64 KB of
    them. buf NULL: the position now (bytes ever logged); otherwise copies
@@ -189,6 +200,10 @@ int mynos_threads(int pid, mynos_thread_t * buf, int max);
 /* name the calling thread (native 42): its first 15 bytes kept; 0 or an
    error */
 int mynos_threadName(const char * name);
+/* the wall clock (CLOCK_REALTIME): now is sec and nsec since 1970 UTC. The
+   monotonic clock does not move. Drivers only (timed: services/time); 0 or
+   an error */
+int mynos_setTime(unsigned int sec, unsigned int nsec);
 
 /* THE EXTERNAL PAGER (native 37; doc/manual/appendix-b-memory.md, B.14) */
 #define MYNOS_PAGER_REGISTER 0
@@ -201,7 +216,7 @@ int mynos_threadName(const char * name);
 /* a page a process waits for */
 typedef struct {
   int pid;
-  unsigned int addr;       /* the page's address in that process */
+  unsigned long addr;      /* the page's address in that process */
   unsigned int token;      /* the region's token, plus the page's index */
   int write;               /* the first access was a write */
 } mynos_pager_fault_t;
@@ -225,6 +240,55 @@ int mynos_pagerQuery(int pid, void * addr);
 int mynos_pagerEvict(int pid, void * addr, void * dst, unsigned int token, int writable);
 /* that page copied into ours at dst, its writes forgotten; 0 or an error */
 int mynos_pagerCopy(int pid, void * addr, void * dst);
+
+/* REGIONS: the process's memory, a range of pages at a time (native 43;
+   doc/manual/appendix-b-memory.md, B.5). A range reserved has its
+   addresses and nothing else: no access, no memory; committed, its pages
+   are usable, each a zeroed frame at its first touch, with its
+   protection: read, write, execute, or none (its contents kept until
+   access comes back); writable and executable at once if asked for, as
+   on Linux. A file's pages opened read-only are never made writable:
+   MYNOS_ERR_DENY. The i386 cannot keep a readable page from being run.
+   Addresses on a page, sizes rounded up to pages. */
+#define MYNOS_REGION_RESERVE  0
+#define MYNOS_REGION_COMMIT   1
+#define MYNOS_REGION_DECOMMIT 2
+#define MYNOS_REGION_PROTECT  3
+#define MYNOS_REGION_DISCARD  4
+#define MYNOS_REGION_RELEASE  5
+#define MYNOS_REGION_INHERIT  6
+#define MYNOS_REGION_QUERY    7
+#define MYNOS_REGION_FIXED    1      /* reserve: at the hint, or fail */
+#define MYNOS_REGION_REPLACE  2      /* reserve: at the hint, what is there released */
+/* reserve: and committed, with prot, in the same call */
+#define MYNOS_REGION_COMMITTED(prot) ((prot) << 4)
+#define MYNOS_REGION_ANY      1      /* release: the free pages among them let be */
+#define MYNOS_PROT_NONE       0
+#define MYNOS_PROT_READ       1
+#define MYNOS_PROT_WRITE      2
+#define MYNOS_PROT_EXEC       4
+/* size bytes reserved, at hint if it is free (MYNOS_REGION_FIXED: there
+   or not at all; MYNOS_REGION_REPLACE: there, what was there released in
+   the same call; MYNOS_REGION_COMMITTED(prot): usable at once, as after
+   mynos_regionCommit): their address, or NULL */
+void * mynos_regionReserve(void * hint, unsigned long size, int flags);
+/* pages reserved or committed made usable with prot; 0 or an error */
+int mynos_regionCommit(void * addr, unsigned long size, int prot);
+/* pages back to reserved, their memory freed; 0 or an error */
+int mynos_regionDecommit(void * addr, unsigned long size);
+/* committed pages given a protection (reserved ones among them: only
+   none, and they stay reserved); 0 or an error */
+int mynos_regionProtect(void * addr, unsigned long size, int prot);
+/* committed pages' contents dropped: zeros at their next touch, memory
+   freed until then; 0 or an error */
+int mynos_regionDiscard(void * addr, unsigned long size);
+/* pages given back (any part of a region, every page in one; with
+   MYNOS_REGION_ANY the free pages among them let be); 0 or an error */
+int mynos_regionRelease(void * addr, unsigned long size, int flags);
+/* whether a child (fork) gets the pages; 0 or an error */
+int mynos_regionInherit(void * addr, unsigned long size, int inherit);
+/* whether every page is in a region: 1, 0, or an error */
+int mynos_regionMapped(void * addr, unsigned long size);
 
 /* the main thread's stack: 8 MB (the kernel's USER_STACK_NPAGES), its
    pages on first use, a guard page below it; getrlimit(RLIMIT_STACK) */
@@ -267,11 +331,13 @@ int mynos_piScreen(int op, int w, int h, unsigned long * out);
 int mynos_piFirmware(unsigned int * buf, int len);
 /* a Raspberry Pi's devices, as its firmware's device tree says (native
    call 106): MYNOS_PI_PCIE, MYNOS_PI_GENET, MYNOS_PI_WIFI (the Wi-Fi on
-   the Arasan SDHCI, which QEMU's raspi4b gives the SD card instead); 0
+   the Arasan SDHCI, which QEMU's raspi4b gives the SD card instead),
+   MYNOS_PI_USB_BOOT (the firmware started it from a USB drive); 0
    elsewhere */
 #define MYNOS_PI_PCIE  1
 #define MYNOS_PI_GENET 2
 #define MYNOS_PI_WIFI  4
+#define MYNOS_PI_USB_BOOT 8
 int mynos_piDevices(void);
 /* the DMA area: MYNOS_DMA_AREA_SIZE bytes of RAM below 16 MB, on a 64 KB
    boundary, chosen by the kernel at boot, for ISA DMA (a sound card's),

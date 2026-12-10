@@ -207,10 +207,16 @@ again with an empty disk, delete it and build. It is not in git (`*.img`).
 
 ## H.6 Running
 
+**virtio by default.** `tools/run-demo.sh` gives MyNOS virtio's disk
+and network card (since 2026-12-04 on the i386 too); `VIRTIO=0` gives
+the PC's IDE disk and NE2000, which under KVM are slow: each word a PIO
+write moves is a trip to QEMU, so the disk writes about 0.65 MB a second
+(virtio: 43), and network packets arrive hundreds of milliseconds late.
+`tools/run-qemu.sh` keeps IDE and NE2000 unless `VIRTIO` is set: the
+test suite's i386 lanes run their drivers.
+
 **Other architectures.** `ARCH=x86_64 tools/run-demo.sh` runs the
-x86-64 build, with four processors (`SMP=N` for another number) and
-virtio's disk and network card (`VIRTIO=0` for the PC's IDE disk and
-NE2000, on which network packets arrive hundreds of milliseconds late);
+x86-64 build, with four processors (`SMP=N` for another number);
 `ARCH=aarch64 tools/run-demo.sh` the AArch64 one, four processors too,
 on QEMU's `virt`
 machine, with virtio's disk, network card, keyboard, tablet and GPU.
@@ -397,7 +403,7 @@ ports do not meet: the i386's and the x86-64's in about 4 minutes.
 |---|---|
 | a | `hello.byte` with the first services and `tests/abi` (system call checks); effect handlers; `ata` on a 2,048-sector disk; `fatfs` on FAT16 and FAT32 images; domains; threads; each thread's FPU state |
 | b | the `Mynos` library; files read through the standard library; Str and Num; the kernel stress test; `init` spawning about twenty-five programs; the console, typed on the keyboard and on COM2 |
-| c | the system without COM2 (as QEMU's window starts it), then `shutdown -r`; four boots in a row through `shutdown -r` |
+| c | the system without COM2 (as QEMU's window starts it), then `shutdown -r`; four boots in a row through `shutdown -r`; Ctrl-Z, `fg`, `bg` and Ctrl-C; `sh`'s language, its scripts next to `dash`'s |
 | d | the graphical session: windows, the mouse, the terminal, the agent window, Recordings, System, Files, the tour, `shutdown` |
 | e | the network, against servers on the host; then the "seventh boot", the system RAM disk driven through the keyboard, in four parts that boot at once: here the toplevel, `sh`, the editors, `trace` |
 | f | the seventh boot's second part: the agent, `kill`, threads compiled inside MyNOS, `httpd`, C's stdio |

@@ -77,6 +77,11 @@ val changed : t -> bool array
 (** The rows of [screen] its last call changed (240): the drawer clears
     them as it draws them. *)
 
+val count_tears : t -> bool -> unit
+val torn : t -> int
+(** Tests: the cells of the last frame's picture the beam caught while
+    they were being drawn (Ula.count_tears), once [count_tears t true]. *)
+
 val screen_text : t -> string
 (** 24 lines of 32: each 8 x 8 cell compared with the ROM's font
     (0x3D00, characters 32-127), inverse too; [?] for the others. *)
@@ -94,5 +99,18 @@ val load : t -> string -> string
     go to the ROM's LD-BYTES at once, through a trap on 0x0556; loading
     one resets the machine and types LOAD "" when the ROM is ready. *)
 
+val load_state : t -> string -> string
+(** A state written by [save_state] at a frame's end, to go on from: as
+    [load], with the next frame's interrupt still to come and the frame's
+    T-state and the CPU's HALT as they were (FILE.ft, written by
+    [save_state]). *)
+
 val save_state : t -> string -> unit
-(** A .z80 (version 3) or .sna, by its name. *)
+(** A .z80 (version 3) or .sna, by its name; and FILE.ft, the frame's
+    T-state and the CPU's HALT, for [load_state]. *)
+
+val set_pad : t -> dirs:int -> fire:bool -> fire2:bool -> unit
+(** A game controller held so ([dirs]: up 1, down 2, left 4, right 8): as a
+    Kempston joystick on port 0x1F, and as the keys of a cursor joystick (5
+    left, 6 down, 7 up, 8 right, 0 fire) and of Zeta's games (M the second
+    button). *)

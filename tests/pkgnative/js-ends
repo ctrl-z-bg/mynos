@@ -1,0 +1,11 @@
+# A provider of js that ends at once: passed over, the system's serves
+# (doc/decisions/service-providers.md; tools/run-tests.sh, lane g)
+NAME=pkgjsends
+VERSION=1.0
+DESCRIPTION='A test of packages: a provider of js that ends at once'
+CATEGORY=system
+LICENSE='GPL-2.0-or-later; jsd: MIT'
+FILES='tests/pkgnative/pkghello:bin/pkgjsends'
+BINARIES='pkgjsends:bin/pkgjsends'
+PROVIDES='js bin/pkgjsends --fail'
+SOURCE='in the MyNOS repository'

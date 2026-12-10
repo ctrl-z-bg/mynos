@@ -77,6 +77,15 @@ can end a driver). Only the process named ends; its children go on. A
 whole tree is ended by walking `Mynos.processes ()`, as a terminal
 window does when it closes (`gui/terminal.ml`).
 
+`mynos_signal(pid, sig)` (module `Jobs` in OCaml) does what a signal does
+to a program that does not handle it: `SIGINT`, `SIGTERM` and `SIGKILL`
+end it, each with its status; `SIGSTOP` stops it, none of its threads runs
+until `SIGCONT`. What is sent to a stopped process waits, and whoever
+waits for its answer waits too. `mynos_signalTree` (`Jobs.interrupt`,
+`Jobs.stop`, `Jobs.continue`) does it to a process and all it started: a
+shell's job. A parent learns that a child stopped with `waitpid`'s
+`WUNTRACED` (`Jobs.wait`).
+
 `Mynos.processes ()` lists the live processes: pid, parent, `io`
 privilege, threads, name, and whether it is bytecode. In C,
 `mynos_processes(buf, max)` fills `mynos_process_t` records.
@@ -247,7 +256,7 @@ pid or the name a service registered:
 
 ```
 mynos:/$ /disk/kv.byte &
-[14]
+[1] 14
 mynos:/$ echo started $!
 started 14
 mynos:/$ /disk/kv.byte set colour green
@@ -255,7 +264,7 @@ mynos:/$ /disk/kv.byte get colour
 green
 mynos:/$ kill kv
 mynos:/$ GREETING=hi /disk/worker.byte 0
-[14] done, status 137
+[1] 14 done, status 137  /disk/kv.byte
 worker 17: GREETING=hi, args [0]
 ```
 

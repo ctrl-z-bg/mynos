@@ -145,7 +145,7 @@ static int video(struct media * m, struct source * src, const unsigned char * fi
   /* MEDIATOOL_THREADS=N: the decoder's threads (1 by default) */
   const char * nt = getenv("MEDIATOOL_THREADS");
   int threads = nt && atoi(nt) > 0 ? atoi(nt) : 1;
-  if (!(d = vdec_open(m->vcodec, m->vconfig, m->vconfig_len, threads, &err))) {
+  if (!(d = vdec_open(m->vcodec, m->vconfig, m->vconfig_len, m->vwidth, m->vheight, threads, &err))) {
     printf("video: %s: %s\n", vcodec_name(m->vcodec), err);
     return 1;
   }
@@ -207,7 +207,7 @@ static int video(struct media * m, struct source * src, const unsigned char * fi
          m->error ? ": " : "", m->error ? m->error : "");
   if (tbuf && pictures > 0)
     printf("time: %s %dx%d: decoded in %lld ms (%.1f a second), converted to %dx%d in %lld ms (%.2f ms a picture), sum %016llx\n",
-           vcodec_name(m->vcodec), w, h, dec_us / 1000, pictures * 1e6 / (dec_us ? dec_us : 1), tw, th, conv_us / 1000,
+           vdec_name(d), w, h, dec_us / 1000, pictures * 1e6 / (dec_us ? dec_us : 1), tw, th, conv_us / 1000,
            conv_us / 1000.0 / pictures, sum);
   free(tbuf);
   vdec_close(d);
@@ -307,6 +307,27 @@ static int mse_mode(int argc, char ** argv)
       ranges_print(&o, 0);
       printf("\n");
     }
+  }
+  /* played again, each one removed meanwhile: the sound and the video end
+     (mediad read the removed tracks at the next seek); a new session's */
+  memset(&m, 0, sizeof m);
+  if (mse_attach(&m, ms, &err) == 0 && media_open(&m, "") == MEDIA_OK) {
+    struct vpacket pk;
+    size_t need;
+    int ra, rv;
+    for (i = 0; i < nsb; i++) {
+      out_free(&o);
+      nums[0] = sbs[i]; a.nn = 1; a.nb = 0;
+      mse_call(1, 1, "sbRemove", &a, &o);
+    }
+    media_seek(&m, 0, 1, &need);
+    ra = m.codec ? media_decode(&m) : MEDIA_END;
+    memset(&pk, 0, sizeof pk);
+    rv = m.fmt->video ? m.fmt->video(&m, &pk) : MEDIA_END;
+    printf("mse: SourceBuffers removed while played: sound %s, video %s\n",
+           ra == MEDIA_END ? "ended" : "not ended", rv == MEDIA_END ? "ended" : "not ended");
+    if (ra != MEDIA_END || rv != MEDIA_END) bad = 1;
+    media_close(&m);
   }
   out_free(&o);
   return bad;

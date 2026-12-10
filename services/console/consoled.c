@@ -54,6 +54,7 @@
  */
 
 #include <fcntl.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -82,6 +83,43 @@
 /* End with Ctrl and Alt (ESC [ 1 ; 7 F, as xterm: displayd ends the
    graphical session, for a screen without a mouse) */
 #define CTRL_ALT 0x4000000
+/* a key with Alt (left, without Ctrl): in raw mode ESC before it, as
+   xterm's metaSendsEscape (Meta: Emacs's M-x) */
+#define META 0x10000000
+/* a function key, F1 to F12 (its number in the low byte), Shift with it
+   too (SHIFTED): ESC [ n ~ as a VT220's and xterm's (F1 11, F2 12, ...,
+   F5 15, F6 17, ..., F10 21, F11 23, F12 24), ESC [ n ; 2 ~ with Shift */
+#define FKEY 0x8000000
+/* Ctrl with a symbol the layout gives (its character in the low byte):
+   = + - 0, the keys browsers zoom by, which sent nothing (or Ctrl-_) as
+   control characters; ESC [ code ; 5 u (with Shift ; 6 u), as fixterms
+   and xterm's CSI u, and their releases */
+#define CTRL_SYM 0x20000000
+/* Alt+Tab (with Shift: SHIFTED), to a reader of releases (displayd):
+   ESC [ 9 ; 3 u (; 4 u), as CSI u, which displayd takes for its windows'
+   focus (mynos-jiee); to any other reader ESC Tab, as Meta */
+#define ALT_TAB 0x40000000
+/* an arrow, Home or End with Ctrl (without Alt, Shift): ESC [ 1 ; 5 C...,
+   as xterm (sh moves by a word with Ctrl-Left, Ctrl-Right) */
+#define CTRLED 0x80000000u
+static const unsigned char fkey_num[13] = { 0, 11, 12, 13, 14, 15, 17, 18, 19, 20, 21, 23, 24 };
+/* a scan code's function key (set 1: F1..F10 0x3B..0x44, F11 0x57, F12
+   0x58), 0 if it is not one */
+/* the zoom's symbols with Ctrl: the layout's character of the key
+   (the keypad's + and - too), if it is one of = + - 0 */
+static unsigned int layout_char(unsigned int key);
+static unsigned int ctrl_sym(unsigned int key)
+{
+  unsigned int ch = key == 0x4E ? '+' : key == 0x4A ? '-' : layout_char(key);
+  return (ch == '=' || ch == '+' || ch == '-' || ch == '0') ? ch : 0;
+}
+static int fkey_of(unsigned int key)
+{
+  if (key >= 0x3B && key <= 0x44) return key - 0x3B + 1;
+  if (key == 0x57) return 11;
+  if (key == 0x58) return 12;
+  return 0;
+}
 
 /* the line being edited (keyboard thread only), and the cursor in it
    (a byte offset, at the start of a character) */
@@ -111,6 +149,44 @@ static int isig = 1;          /* Ctrl-C ends the foreground program */
 static int releases = 0;      /* raw mode: key releases too (CONSOLE_RELEASES) */
 static int scancodes = 0;     /* raw mode: scan codes too (CONSOLE_SCANCODES) */
 static int foreground = 0;    /* the program a shell waits for (CONSOLE_FOREGROUND) */
+
+/* Ctrl-Z: the programs stopped, each with the input mode it had, given back
+   when its shell names it as the foreground again (fg) */
+static struct stopped_job {
+  int pid, canon, echo, isig, vmin, vtime, releases, scancodes, mode_owner;
+} stopped_jobs[16];
+
+static int proc_flags(int pid)         /* MYNOS_PROC_*; 0: no such process */
+{
+  int f = mynos_processInfo(pid);
+  return f < 0 ? 0 : f;
+}
+
+static void keep_mode(int pid)
+{
+  int i, k = 0;
+  for (i = 0; i < 16; i++)
+    if (!stopped_jobs[i].pid || stopped_jobs[i].pid == pid ||
+        !(proc_flags(stopped_jobs[i].pid) & MYNOS_PROC_ALIVE)) k = i;
+  stopped_jobs[k] = (struct stopped_job){ pid, canon, echo, isig, vmin, vtime, releases,
+                                          scancodes, mode_owner };
+  canon = echo = isig = vmin = 1;
+  vtime = releases = scancodes = 0;
+}
+
+static void give_mode(int pid)
+{
+  int i;
+  for (i = 0; i < 16; i++) {
+    struct stopped_job * j = &stopped_jobs[i];
+    if (j->pid != pid) continue;
+    canon = j->canon; echo = j->echo; isig = j->isig;
+    vmin = j->vmin; vtime = j->vtime;
+    releases = j->releases; scancodes = j->scancodes;
+    mode_owner = j->mode_owner;
+    j->pid = 0;
+  }
+}
 
 /* keys beyond ASCII (keymap_translate: scan code << 8) */
 #define KEY_UP     0x4800
@@ -465,11 +541,59 @@ static void raw_key(unsigned int c)
 {
   const char * seq = NULL;
   char b;
+  if (c & META) {
+    queue_input("\033", 1, 0);
+    c &= ~META;
+  }
+  if (c & ALT_TAB) {
+    queue_input((c & SHIFTED) ? "\033[9;4u" : "\033[9;3u", 6, 0);
+    return;
+  }
+  if (c & CTRL_SYM) {
+    char s[16];
+    unsigned int ch = c & 0x7F;
+    int n = 0;
+    s[n++] = '\033';
+    s[n++] = '[';
+    if (ch >= 100) s[n++] = '0' + ch / 100;
+    s[n++] = '0' + ch / 10 % 10;
+    s[n++] = '0' + ch % 10;
+    s[n++] = ';';
+    s[n++] = (c & SHIFTED) ? '6' : '5';
+    s[n++] = 'u';
+    queue_input(s, n, 0);
+    return;
+  }
+  if (c & FKEY) {                     /* (no C library: the keyboard thread) */
+    char s[12];
+    unsigned int num = fkey_num[c & 0x0F];
+    int n = 0;
+    s[n++] = '\033';
+    s[n++] = '[';
+    s[n++] = '0' + num / 10;
+    s[n++] = '0' + num % 10;
+    if (c & SHIFTED) { s[n++] = ';'; s[n++] = '2'; }
+    s[n++] = '~';
+    queue_input(s, n, 0);
+    return;
+  }
   if (c & CTRL_ALT) {                 /* as xterm: the modifier 7 */
     if ((c & ~CTRL_ALT) == KEY_END) queue_input("\033[1;7F", 6, 0);
     /* Page Up / Down: a window's zoom in displayd (mynos-1jx1) */
     if ((c & ~CTRL_ALT) == KEY_PGUP) queue_input("\033[5;7~", 6, 0);
     if ((c & ~CTRL_ALT) == KEY_PGDN) queue_input("\033[6;7~", 6, 0);
+    return;
+  }
+  if (c & CTRLED) {                    /* as xterm: the modifier 5 */
+    switch (c & ~CTRLED) {
+    case KEY_UP:    seq = "\033[1;5A"; break;
+    case KEY_DOWN:  seq = "\033[1;5B"; break;
+    case KEY_RIGHT: seq = "\033[1;5C"; break;
+    case KEY_LEFT:  seq = "\033[1;5D"; break;
+    case KEY_HOME:  seq = "\033[1;5H"; break;
+    case KEY_END:   seq = "\033[1;5F"; break;
+    }
+    if (seq) queue_input(seq, strlen(seq), 0);
     return;
   }
   if (c & SHIFTED) {                   /* as xterm: the modifier 2 */
@@ -494,6 +618,7 @@ static void raw_key(unsigned int c)
   case KEY_PGUP:   seq = "\033[5~"; break;
   case KEY_PGDN:   seq = "\033[6~"; break;
   case KEY_INSERT: seq = "\033[2~"; break;
+  case 0x0F00: seq = "\033[Z"; break;    /* Shift-Tab, as xterm's */
   case KEY_DELETE: seq = "\033[3~"; break;
   }
   if (seq) {
@@ -510,7 +635,9 @@ static void raw_key(unsigned int c)
   if (c > 0xFF) return;
   b = (char)c;
   if (b == '\n') b = '\r';
-  else if (b == 0x08) b = 0x7F;
+  /* Backspace sends DEL, as terminals do; Ctrl-H stays itself (help, in
+     Emacs's) */
+  else if (b == 0x08 && !(control_keys & CK_CTRL)) b = 0x7F;
   queue_input(&b, 1, 0);
   if (echo && b >= ' ' && b < 0x7F) raw_write(&b, 1);
 }
@@ -543,8 +670,32 @@ static void queue_release(unsigned int num, char final)
 static void release_key(unsigned int c)
 {
   if (canon || !releases) return;
+  c &= ~META;                          /* (its ESC came with the press) */
+  if (c & FKEY) {
+    queue_release_mod(fkey_num[c & 0x0F], (c & SHIFTED) ? 2 : 1, '~');
+    return;
+  }
+  if (c & ALT_TAB) {
+    queue_release_mod(9, (c & SHIFTED) ? 4 : 3, 'u');
+    return;
+  }
+  if (c & CTRL_SYM) {
+    queue_release_mod(c & 0x7F, (c & SHIFTED) ? 6 : 5, 'u');
+    return;
+  }
   if (c & CTRL_ALT) {
     if ((c & ~CTRL_ALT) == KEY_END) queue_release_mod(1, 7, 'F');
+    return;
+  }
+  if (c & CTRLED) {
+    switch (c & ~CTRLED) {
+    case KEY_UP:    queue_release_mod(1, 5, 'A'); return;
+    case KEY_DOWN:  queue_release_mod(1, 5, 'B'); return;
+    case KEY_RIGHT: queue_release_mod(1, 5, 'C'); return;
+    case KEY_LEFT:  queue_release_mod(1, 5, 'D'); return;
+    case KEY_HOME:  queue_release_mod(1, 5, 'H'); return;
+    case KEY_END:   queue_release_mod(1, 5, 'F'); return;
+    }
     return;
   }
   if (c & SHIFTED) {
@@ -618,7 +769,7 @@ static void key_typed(unsigned int c)
     raw_key(c);
     return;
   }
-  c &= ~(SHIFTED | CTRL_ALT);          /* line editing: an arrow is an arrow */
+  c &= ~(SHIFTED | CTRL_ALT | META | CTRLED);   /* line editing: an arrow is an arrow */
   if (c == KEY_UP || c == CTRL_P) {
     if (echo) history_move(-1);        /* (unseen, no history: a password) */
   } else if (c == KEY_DOWN || c == CTRL_N) {
@@ -679,18 +830,20 @@ static void input(unsigned int c)
     raw_write("\033[?0v", 5);
     looking_back = 0;
   }
-  if (c == 0x03 && isig && foreground > 0) {
-    /* Ctrl-C: an interrupt. The program the shell waits for ends (MyNOS
-       has no signals: it is killed); what was typed for it is dropped */
+  if ((c == 0x03 || c == 0x1A) && isig && foreground > 0) {
+    /* Ctrl-C, Ctrl-Z: the program the shell waits for, and all it started
+       (a script's programs), end or stop; what was typed for it is
+       dropped. Everything here first: its shell goes on at once */
     int pid = foreground;
     foreground = 0;
-    raw_write("^C\n", 3);
+    raw_write(c == 0x03 ? "^C\n" : "^Z\n", 3);
     line_len = cur = 0;
     mynos_P(lock);
     queue_len = 0;
     mynos_V(lock);
-    mynos_kill(pid);
-    mynos_V(available);                /* a read it was waiting in ends */
+    if (c == 0x1A) keep_mode(pid);
+    mynos_signalTree(pid, c == 0x03 ? SIGINT : SIGSTOP);
+    mynos_V(available);                /* a read it was waiting in ends, or is put aside */
   } else
     key_typed(c);
   mynos_V(input_lock);
@@ -755,6 +908,14 @@ static void scancode(unsigned int key)
 			key == 0x4D || key == 0x47 || key == 0x4F ||
 			key == 0x49 || key == 0x51 || key == 0x52 || key == 0x53))
     c = key << 8;
+  else if (!extended && fkey_of(key & 0x7F))
+    c = FKEY | fkey_of(key & 0x7F);
+  else if (!extended && (key & 0x7F) == 0x0F && !canon && releases &&
+           (control_keys & (CK_CTRL | CK_ALT)) == CK_ALT && !altgr_key)
+    c = ALT_TAB | ((control_keys & CK_SHIFT) ? SHIFTED : 0);
+  else if (!extended && key < 0x80 && (control_keys & (CK_CTRL | CK_ALT)) == CK_CTRL && !altgr_key &&
+           ctrl_sym(key))
+    c = CTRL_SYM | ctrl_sym(key) | ((control_keys & CK_SHIFT) ? SHIFTED : 0);
   else if (!extended && key < 0x80 &&
 	   ((control_keys & (CK_CTRL | CK_ALT)) == 0 ||
 	    (control_keys & (CK_CTRL | CK_ALT)) == (CK_CTRL | CK_ALT)) &&
@@ -762,13 +923,20 @@ static void scancode(unsigned int key)
     /* Ctrl + Alt is AltGr too, for keyboards without it (key 0x53, Delete,
        is left to Ctrl + Alt + Delete) */
     c = c >= 0x80 ? (UNI | c) : c;
-  else
+  else if (!extended && key < 0x80 && (control_keys & (CK_CTRL | CK_ALT)) == CK_ALT &&
+           !altgr_key && (c = layout_char(key)) != 0) {
+    keymap_translate(key);             /* (its state: the locks) */
+    c = META | (c >= 0x80 ? (UNI | c) : c);
+  } else
     c = keymap_translate(key);
   ext = extended;
   extended = 0;
   if ((control_keys & CK_SHIFT) && (c == KEY_UP || c == KEY_DOWN || c == KEY_LEFT ||
-				    c == KEY_RIGHT || c == KEY_HOME || c == KEY_END))
+				    c == KEY_RIGHT || c == KEY_HOME || c == KEY_END || (c & FKEY)))
     c |= SHIFTED;
+  else if ((control_keys & (CK_CTRL | CK_ALT | CK_SHIFT)) == CK_CTRL &&
+           (c == KEY_UP || c == KEY_DOWN || c == KEY_LEFT || c == KEY_RIGHT || c == KEY_HOME || c == KEY_END))
+    c |= CTRLED;
   else if ((control_keys & (CK_CTRL | CK_ALT)) == (CK_CTRL | CK_ALT) &&
            (c == KEY_END || c == KEY_PGUP || c == KEY_PGDN))
     c |= CTRL_ALT;
@@ -947,8 +1115,8 @@ static void * serial_thread(void * arg)
       unsigned char b = inportb(COM2);
       if (!canon) {                    /* raw: as the terminal sends them */
 	char ch = (char)b;
-	if (b == 0x03 && isig && foreground > 0) {   /* Ctrl-C, as a key */
-	  input(0x03);
+	if ((b == 0x03 || b == 0x1A) && isig && foreground > 0) {   /* Ctrl-C, Ctrl-Z */
+	  input(b);
 	  continue;
 	}
 	mynos_P(input_lock);
@@ -1003,18 +1171,23 @@ static void * serial_thread(void * arg)
    within timeout_ms (if > 0) */
 /* the process whose read take_input is serving: if it ends meanwhile
    (Ctrl-C kills it), the read is given up, and the next line is not
-   swallowed by a dead reader */
+   swallowed by a dead reader; if it is stopped (Ctrl-Z), the read is put
+   aside until it goes on */
 static int reader = 0;
+#define READER_GONE (-1)
+#define READER_STOPPED (-2)
 
-static int reader_alive(void)
+static int reader_state(int pid)
 {
-  int info = reader > 0 ? mynos_processInfo(reader) : 0;
-  return reader <= 0 || (info >= 0 && (info & MYNOS_PROC_ALIVE));
+  int f;
+  if (pid <= 0) return 0;
+  f = proc_flags(pid);
+  return !(f & MYNOS_PROC_ALIVE) ? READER_GONE : f & MYNOS_PROC_STOPPED ? READER_STOPPED : 0;
 }
 
 static int take_input(char * buf, int n, int timeout_ms)
 {
-  int got, waited = 0;
+  int got, waited = 0, state;
  again:
   if (timeout_ms > 0) {
     while (mynos_tryP(available) != 0) {
@@ -1025,10 +1198,10 @@ static int take_input(char * buf, int n, int timeout_ms)
   } else
     mynos_P(available);
   mynos_P(lock);
-  if (!reader_alive()) {               /* its reader has ended meanwhile: */
+  if ((state = reader_state(reader)) < 0) {   /* ended or stopped meanwhile: */
     mynos_V(lock);                     /* the input stays for the next one */
     mynos_V(available);
-    return -1;
+    return state;
   }
   /* every piece of input V'd `available`, and a read takes them all at
      once: the V's of what an earlier read took wake us to an empty queue
@@ -1036,7 +1209,7 @@ static int take_input(char * buf, int n, int timeout_ms)
      wait again */
   if (queue_len == 0 && !eof_pending) {
     mynos_V(lock);
-    if (!reader_alive()) return -1;  /* woken by Ctrl-C: its reader is gone */
+    if ((state = reader_state(reader)) < 0) return state;  /* woken by Ctrl-C, Ctrl-Z */
     goto again;
   }
   if (queue_len == 0 && eof_pending) {
@@ -1073,14 +1246,56 @@ static void give_back(const char * buf, int n)
    wait for the input itself: a program whose thread was reading could
    not change the mode back, nor end, until a key came, and that key went
    to it, lost to the shell.) A read whose program has ended gets
-   nothing: the input stays for the next one. */
+   nothing: the input stays for the next one. One whose program is stopped
+   is held: passed over until that program is in the foreground again. */
 struct pending_read {
-  int channel, caller, len, timeout_ms;
+  int channel, caller, len, timeout_ms, held;
   struct pending_read * next;
 };
 static struct pending_read * reads_head, ** reads_tail = &reads_head;
 static int reads_lock;                 /* mutex for the queue of reads */
-static int reads_waiting;              /* V'd for each read queued */
+static int reads_waiting;              /* V'd for each read queued, or no longer held */
+
+static void queue_read(struct pending_read * p)
+{
+  p->next = NULL;
+  mynos_P(reads_lock);
+  *reads_tail = p;
+  reads_tail = &p->next;
+  mynos_V(reads_lock);
+  mynos_V(reads_waiting);
+}
+
+/* the next read to serve, taken out (NULL: none but the held ones); those
+   of programs that ended while stopped go */
+static struct pending_read * next_read(void)
+{
+  struct pending_read ** pp = &reads_head, * p, * found = NULL;
+  mynos_P(reads_lock);
+  while ((p = *pp) != NULL) {
+    int gone = p->held && reader_state(p->caller) == READER_GONE;
+    if (!gone && (p->held || found)) { pp = &p->next; continue; }
+    *pp = p->next;
+    if (gone) { mynos_freeChannel(p->channel); free(p); }
+    else found = p;
+  }
+  reads_tail = pp;
+  mynos_V(reads_lock);
+  return found;
+}
+
+/* a program in the foreground again: its reads, held while it was stopped */
+static void release_reads(void)
+{
+  struct pending_read * p;
+  mynos_P(reads_lock);
+  for (p = reads_head; p; p = p->next)
+    if (p->held && reader_state(p->caller) == 0) {
+      p->held = 0;
+      mynos_V(reads_waiting);
+    }
+  mynos_V(reads_lock);
+}
 
 static void * reader_thread(void * arg)
 {
@@ -1091,14 +1306,17 @@ static void * reader_thread(void * arg)
     wire_writer w;
     int n;
     mynos_P(reads_waiting);
-    mynos_P(reads_lock);
-    p = reads_head;
-    reads_head = p->next;
-    if (!reads_head) reads_tail = &reads_head;
-    mynos_V(reads_lock);
+    if ((p = next_read()) == NULL) continue;
     reader = p->caller;
-    n = take_input(rbuf, p->len, p->timeout_ms);
+    n = reader_state(reader) == READER_STOPPED ? READER_STOPPED
+        : take_input(rbuf, p->len, p->timeout_ms);
     reader = 0;
+    if (n == READER_STOPPED) {
+      p->held = 1;
+      queue_read(p);
+      if (reader_state(p->caller) == 0) release_reads();   /* continued in between */
+      continue;
+    }
     if (n >= 0) {                      /* (else its reader has ended) */
       wire_writer_init(&w);
       wire_reply_ok(&w);
@@ -1119,7 +1337,7 @@ static const wire_request_doc requests[] = {
     "Up to max bytes of input: a line in line mode, keys in raw mode; \"\" at the "
     "end of the input (Ctrl-D, a hang-up) or when VTIME passes." },
   { 0, "mode", "(mode:I,vmin:I,vtime:I)", "U",
-    "The input mode: 1 line editing, 2 echo, 4 Ctrl-C is a key (not an interrupt), "
+    "The input mode: 1 line editing, 2 echo, 4 Ctrl-C and Ctrl-Z are keys (not an interrupt), "
     "8 key releases too (raw mode: ESC [ code ; 1:3 u, or the key's own final), "
     "16 scan codes too (raw mode: ESC [ > code k, set 1, 0xE000 + the grey keys'); "
     "vmin and vtime as termios VMIN and VTIME (raw mode)." },
@@ -1128,7 +1346,7 @@ static const wire_request_doc requests[] = {
   { 0, "write", "data:S", "U", "Output, to the screen." },
   { 0, "foreground", "pid:I", "U",
     "The program the caller waits for (one of its children; 0: none): Ctrl-C ends "
-    "it." },
+    "it and all it started, Ctrl-Z stops them; a stopped one goes on." },
   { 1, "size", "U", "(cols:I,rows:I)",
     "The screen: its columns and rows (a terminal window's, as it is now)." },
   { 1, "ready", "U", "B",
@@ -1335,12 +1553,8 @@ int main()
           p->caller = caller;
           p->len = len;
           p->timeout_ms = (!canon && vmin == 0 && vtime > 0) ? vtime * 100 : 0;
-          p->next = NULL;
-          mynos_P(reads_lock);
-          *reads_tail = p;
-          reads_tail = &p->next;
-          mynos_V(reads_lock);
-          mynos_V(reads_waiting);
+          p->held = 0;
+          queue_read(p);
           wire_writer_free(&w);
           mynos_freeMsg(&msg);
           continue;
@@ -1367,7 +1581,13 @@ int main()
       wire_reply_ok(&w);
       wire_put_bool(&w, ready);
     } else if (kind == CONSOLE_FOREGROUND) {
-      if (a1 == 0 || child_of(a1, caller)) foreground = a1;
+      if (a1 == 0) foreground = 0;
+      else if (child_of(a1, caller)) {
+        give_mode(a1);           /* stopped by Ctrl-Z: it goes on (fg) */
+        foreground = a1;
+        mynos_signalTree(a1, SIGCONT);
+        release_reads();
+      }
       wire_reply_ok(&w);
     } else if (kind == CONSOLE_MODE) {
       canon = (a1 & CONSOLE_CANON) != 0;

@@ -330,6 +330,9 @@ static int key_releases = 0, key_scancodes = 0;
 
 /* set the console's mode: line editing and echo, Ctrl-C an interrupt or a
    character, and for raw reads VMIN and VTIME; -1 without a console */
+/* output as written (termios without OPOST or ONLCR): CONSOLE_RAWOUT */
+static int raw_output = 0;
+
 static int console_mode(int canon, int echo, int isig, int vmin, int vtime)
 {
   wire_writer w;
@@ -338,7 +341,8 @@ static int console_mode(int canon, int echo, int isig, int vmin, int vtime)
   wire_put_int(&w, (canon ? CONSOLE_CANON : 0) | (echo ? CONSOLE_ECHO : 0)
                | (isig ? 0 : CONSOLE_NOSIG)
                | (!canon && key_releases ? CONSOLE_RELEASES : 0)
-               | (!canon && key_scancodes ? CONSOLE_SCANCODES : 0));
+               | (!canon && key_scancodes ? CONSOLE_SCANCODES : 0)
+               | (raw_output ? CONSOLE_RAWOUT : 0));
   wire_put_int(&w, vmin);
   wire_put_int(&w, vtime);
   if (console_simple(console_cache.port, &w) < 0) return -1;
@@ -428,6 +432,9 @@ int ioctl(int fd, IOCTL_REQ req, ...)
       return 0;
     case TCSETS: case TCSETSW: case TCSETSF: {
       const struct termios * t = arg;
+      /* a program that writes LF as a move down only (Emacs, curses): the
+         terminal told (CONSOLE_RAWOUT), as a tty's ONLCR would be off */
+      raw_output = !(t->c_oflag & OPOST) || !(t->c_oflag & ONLCR);
       if (console_mode((t->c_lflag & ICANON) != 0, (t->c_lflag & ECHO) != 0,
 		       (t->c_lflag & ISIG) != 0, t->c_cc[VMIN], t->c_cc[VTIME]) < 0) {
 	errno = EIO;
@@ -618,6 +625,7 @@ static struct {
   char * path;
   int track;                    /* not appending: pos, spos, the cache */
   int ro;                       /* read only: the blocks below */
+  int pipe;                     /* tmpfs's: no position, nothing kept */
   long long pos, spos, coff;
   int clen;
   char * cache;
@@ -660,6 +668,7 @@ static int status_errno(int status)
   case FS_NOT_EMPTY: return ENOTEMPTY;
   case FS_EXISTS:    return EEXIST;
   case FS_NOT_DIR:   return ENOTDIR;
+  case FS_BROKEN_PIPE: return EPIPE;
   default:           return EINVAL;
   }
 }
@@ -1003,6 +1012,7 @@ int open(const char * path, int flags, ...)
   if (flags & O_TRUNC)  f |= FS_O_TRUNC;
   if (flags & O_APPEND) f |= FS_O_APPEND;
   if ((flags & (O_CREAT | O_EXCL)) == (O_CREAT | O_EXCL)) f |= FS_O_EXCL;
+  if (s == TMPFS) f |= FS_O_PIPE;       /* we know them */
   fs_start(&w, FS_OPEN);
   wire_put_cstring(&w, name);
   wire_put_int(&w, f);
@@ -1025,7 +1035,8 @@ int open(const char * path, int flags, ...)
   files[slot].service = s;
   files[slot].fd = (int)fd;
   files[slot].path = NULL;
-  files[slot].track = !(flags & O_APPEND);
+  files[slot].pipe = s == TMPFS && fd >= FS_PIPE_FD;
+  files[slot].track = !(flags & O_APPEND) && !files[slot].pipe;
   files[slot].ro = (flags & O_ACCMODE) == O_RDONLY;
   files[slot].pos = files[slot].spos = files[slot].coff = 0;
   files[slot].clen = 0;
@@ -1215,6 +1226,7 @@ ssize_t read(int fd, void * buf, size_t count)
     return r;
   }
   if (files[slot].track) return tracked_read(slot, buf, count);
+  if (files[slot].pipe) return count ? fs_read(slot, buf, count) : 0;   /* what there is */
   /* like a Linux regular file: all that was asked, unless the file ends */
   while (done < count) {
     ssize_t n = fs_read(slot, (char *)buf + done, count - done);
@@ -1238,7 +1250,7 @@ static ssize_t fs_write(int slot, const char * buf, size_t count)
 ssize_t write(int fd, const void * buf, size_t count)
 {
   size_t done = 0;
-  int slot;
+  int slot, std = fd >= 0 && fd <= 2;
 
   fd = std_fd(fd);
   if (SOCKET(fd)) return __mynos_sock_ops->write(fd, buf, count);
@@ -1255,6 +1267,9 @@ ssize_t write(int fd, const void * buf, size_t count)
   }
   while (done < count) {
     ssize_t n = fs_write(slot, (const char *)buf + done, count - done);
+    /* its output goes to a pipe nobody reads (yes | head -1): the program
+       ends, as SIGPIPE ends it elsewhere */
+    if (n < 0 && errno == EPIPE && std) _exit(128 + 13);
     if (n < 0) break;
     if (n == 0) break;
     done += n;
@@ -1275,6 +1290,7 @@ off_t lseek(int fd, off_t offset, int whence)
 
   if (CLOSED(fd, slot)) { errno = EBADF; return -1; }
   if (slot < 0) return result(sys3(NR_lseek, fd, (long)offset, whence));
+  if (files[slot].pipe) { errno = ESPIPE; return -1; }
   if (files[slot].track && (whence == SEEK_SET || whence == SEEK_CUR)) {
     long long p = whence == SEEK_SET ? offset : files[slot].pos + offset;
     if (p < 0) { errno = EINVAL; return -1; }
@@ -1385,8 +1401,15 @@ int fstat(int fd, struct stat * st)
     st->st_ino = k.st_ino;
     return 0;
   } else {
-    off_t cur = lseek(fd, 0, SEEK_CUR);
-    off_t size = lseek(fd, 0, SEEK_END);
+    off_t cur, size;
+    if (files[slot].pipe) {
+      st->st_mode = S_IFIFO | 0600;
+      st->st_nlink = 1;
+      st->st_blksize = 4096;
+      return 0;
+    }
+    cur = lseek(fd, 0, SEEK_CUR);
+    size = lseek(fd, 0, SEEK_END);
     if (cur < 0 || size < 0) return -1;
     lseek(fd, cur, SEEK_SET);
     st->st_mode = S_IFREG | (files[slot].service == MEMROFS ? 0444 : 0644);

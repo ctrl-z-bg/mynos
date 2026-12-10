@@ -60,6 +60,24 @@ wifi.cmi: wifi.mli ipc.cmi
 wifi.cmo: wifi.ml wifi.cmi
 	$(OCAMLC) -c wifi.ml
 
+usb.cmi: usb.mli ipc.cmi
+	$(OCAMLC) -c usb.mli
+
+usb.cmo: usb.ml usb.cmi
+	$(OCAMLC) -c usb.ml
+
+gamepad.cmi: gamepad.mli ipc.cmi wire.cmi
+	$(OCAMLC) -c gamepad.mli
+
+gamepad.cmo: gamepad.ml gamepad.cmi
+	$(OCAMLC) -c gamepad.ml
+
+pistat.cmi: pistat.mli ipc.cmi wire.cmi
+	$(OCAMLC) -c pistat.mli
+
+pistat.cmo: pistat.ml pistat.cmi
+	$(OCAMLC) -c pistat.ml
+
 json.cmi: json.mli
 	$(OCAMLC) -c json.mli
 
@@ -96,13 +114,31 @@ tools.cmo: tools.ml tools.cmi
 agent.cmi: agent.mli llm.cmi tools.cmi
 	$(OCAMLC) -c agent.mli
 
-agent.cmo: agent.ml agent.cmi tracer.cmi
+agent.cmo: agent.ml agent.cmi tracer.cmi display.cmi images.cmi
 	$(OCAMLC) -c agent.ml
+
+agents.cmi: agents.mli ipc.cmi agent.cmi
+	$(OCAMLC) -c agents.mli
+
+agents.cmo: agents.ml agents.cmi
+	$(OCAMLC) -c agents.ml
+
+board.cmi: board.mli ipc.cmi agent.cmi
+	$(OCAMLC) -c board.mli
+
+board.cmo: board.ml board.cmi json.cmi
+	$(OCAMLC) -c board.ml
+
+approvals.cmi: approvals.mli ipc.cmi
+	$(OCAMLC) -c approvals.mli
+
+approvals.cmo: approvals.ml approvals.cmi
+	$(OCAMLC) -c approvals.ml
 
 voice.cmi: voice.mli agent.cmi
 	$(OCAMLC) -c voice.mli
 
-voice.cmo: voice.ml voice.cmi
+voice.cmo: voice.ml voice.cmi tracer.cmi
 	$(OCAMLC) -c voice.ml
 
 gfx.cmi: gfx.mli
@@ -189,11 +225,29 @@ power.cmi: power.mli ipc.cmi
 power.cmo: power.ml power.cmi
 	$(OCAMLC) -c power.ml
 
+supervisor.cmi: supervisor.mli ipc.cmi
+	$(OCAMLC) -c supervisor.mli
+
+supervisor.cmo: supervisor.ml supervisor.cmi
+	$(OCAMLC) -c supervisor.ml
+
+timed.cmi: timed.mli ipc.cmi
+	$(OCAMLC) -c timed.mli
+
+timed.cmo: timed.ml timed.cmi
+	$(OCAMLC) -c timed.ml
+
 machine.cmi: machine.mli
 	$(OCAMLC) -c machine.mli
 
 machine.cmo: machine.ml machine.cmi
 	$(OCAMLC) -c machine.ml
+
+jobs.cmi: jobs.mli mynos.cmi
+	$(OCAMLC) -c jobs.mli
+
+jobs.cmo: jobs.ml jobs.cmi
+	$(OCAMLC) -c jobs.ml
 
 thread_info.cmi: thread_info.mli
 	$(OCAMLC) -c thread_info.mli
@@ -213,7 +267,13 @@ tracer.cmi: tracer.mli
 tracer.cmo: tracer.ml tracer.cmi
 	$(OCAMLC) -c tracer.ml
 
-MODULES = mynos.cmo machine.cmo thread_info.cmo gzip.cmo wire.cmo ipc.cmo block.cmo fs.cmo console.cmo registry.cmo net.cmo wifi.cmo json.cmo hpack.cmo http2.cmo http.cmo llm.cmo tools.cmo tracer.cmo agent.cmo voice.cmo gfx.cmo picture.cmo display.cmo clipboard.cmo gui.cmo textarea.cmo power.cmo sound.cmo media.cmo images.cmo comp.cmo fontd.cmo js.cmo pager.cmo
+tracing.cmi: tracing.mli ipc.cmi tracer.cmi
+	$(OCAMLC) -c tracing.mli
+
+tracing.cmo: tracing.ml tracing.cmi wire.cmi
+	$(OCAMLC) -c tracing.ml
+
+MODULES = mynos.cmo machine.cmo thread_info.cmo jobs.cmo gzip.cmo wire.cmo ipc.cmo block.cmo fs.cmo console.cmo registry.cmo net.cmo wifi.cmo usb.cmo gamepad.cmo pistat.cmo json.cmo hpack.cmo http2.cmo http.cmo llm.cmo tools.cmo tracer.cmo gfx.cmo picture.cmo display.cmo clipboard.cmo gui.cmo textarea.cmo power.cmo supervisor.cmo timed.cmo sound.cmo media.cmo images.cmo agent.cmo voice.cmo comp.cmo fontd.cmo js.cmo pager.cmo approvals.cmo agents.cmo board.cmo tracing.cmo
 
 # every module but Mynos uses Mynos: a change in mynos.mli recompiles them
 $(filter-out mynos.cmo,$(MODULES)) $(filter-out mynos.cmi,$(MODULES:.cmo=.cmi)): mynos.cmi

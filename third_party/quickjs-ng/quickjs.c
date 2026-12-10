@@ -361,6 +361,9 @@ struct JSRuntime {
     struct list_head tmp_obj_list; /* used during GC */
     JSGCPhaseEnum gc_phase : 8;
     size_t malloc_gc_threshold;
+    /* MyNOS (mynos-3a9g.89): the collector's runs and their time, for jsd's profiler */
+    long gc_runs;
+    uint64_t gc_ns;
 #ifdef ENABLE_DUMPS // JS_DUMP_LEAKS
     struct list_head string_list; /* list of JSString.link */
 #endif
@@ -7493,6 +7496,7 @@ static void gc_free_cycles(JSRuntime *rt)
 
 void JS_RunGC(JSRuntime *rt)
 {
+    uint64_t t0 = js__hrtime_ns();
     /* decrement the reference of the children of each object. mark =
        1 after this pass. */
     gc_decref(rt);
@@ -7502,6 +7506,15 @@ void JS_RunGC(JSRuntime *rt)
 
     /* free the GC objects in a cycle */
     gc_free_cycles(rt);
+    rt->gc_runs++;
+    rt->gc_ns += js__hrtime_ns() - t0;
+}
+
+/* MyNOS (mynos-3a9g.89): how many times the collector ran, and for how long */
+void JS_GetGCStats(JSRuntime *rt, long *runs, uint64_t *ns)
+{
+    *runs = rt->gc_runs;
+    *ns = rt->gc_ns;
 }
 
 /* Return false if not an object or if the object has already been
@@ -8685,6 +8698,28 @@ int JS_StackFunctions(JSContext *ctx, void **keys, JSAtom *names, JSAtom *files,
         names[n] = b->func_name;
         files[n] = b->filename;
         lines[n] = b->line_num;
+        n++;
+    }
+    return n;
+}
+
+/* MyNOS (mynos-3a9g.89): the line each bytecode frame is at now, as
+   JS_StackFunctions lists them (0: not known) */
+int JS_StackPcLines(JSContext *ctx, int *lines, int max)
+{
+    JSStackFrame *sf;
+    int n = 0, col;
+    for (sf = ctx->rt->current_stack_frame; sf && n < max; sf = sf->prev_frame) {
+        JSObject *p;
+        JSFunctionBytecode *b;
+        if (JS_VALUE_GET_TAG(sf->cur_func) != JS_TAG_OBJECT)
+            continue;
+        p = JS_VALUE_GET_OBJ(sf->cur_func);
+        if (!js_class_has_bytecode(p->class_id))
+            continue;
+        b = p->u.func.function_bytecode;
+        lines[n] = (sf->cur_pc && sf->cur_pc > b->byte_code_buf)
+            ? find_line_num(ctx, b, sf->cur_pc - b->byte_code_buf - 1, &col) : 0;
         n++;
     }
     return n;
@@ -53618,6 +53653,12 @@ static uint32_t map_hash_key(JSContext *ctx, JSValueConst key)
         h = 0;
         break;
     }
+    /* (MyNOS, mynos-3a9g.89.6: h's bits mixed (MurmurHash3's
+       finalizer; a product alone leaves low zeros). The index is its low
+       ones, and those of an object's address or of a small integer as a
+       double are zeros: all in a few buckets, 5000 integer keys in chains of
+       hundreds, 3.6 us a lookup) */
+    h ^= h >> 16; h *= 0x85ebca6b; h ^= h >> 13; h *= 0xc2b2ae35; h ^= h >> 16;
     return h ^ ctx->hash_seed ^ hash32(tag);
 }
 

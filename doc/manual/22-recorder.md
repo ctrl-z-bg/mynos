@@ -5,7 +5,8 @@ whom, every connection, every message with its first 56 bytes, every
 interrupt. The `trace` command uses this from the shell; this chapter
 shows how a program uses it, through module `Tracer`
 (`mynos-lib/ocaml/tracer.mli`): to record (22.1–22.3), with a complete
-example (22.4), to keep a recording (22.5), and to read one (22.6).
+example (22.4), to keep a recording (22.5), to read one (22.6), and to
+record several machines at once (22.8).
 What the kernel records, and how the player rebuilds calls from
 messages, is explained in appendix G; this chapter does not repeat it.
 
@@ -278,9 +279,97 @@ call a box on its client's and its server's (G.11).
   contents, the start of network data, a model's prompt. Any process may
   record; MyNOS has one user (G.15).
 
-## 22.8 Known limits
+## 22.8 Several machines at once
+
+With the IPC bridge (chapter 9), a program on one machine calls the
+services of another, and the agents hand tasks to each other (12.10).
+To see what each machine did, `trace -m` records them together and
+joins the recordings into one.
+
+On each machine to be recorded, start `traced` (its recorder as a
+service, protocol `trace/1`) and export it to the machine that will
+record, in `/disk/ipc/exports`:
+
+```
+pc:/$ traced &
+pc:/$ cat /disk/ipc/exports
+trace full pi400
+```
+
+On the recording machine, import it, then name the machines with `-m`.
+Here two machines in QEMU, `b` recording itself and `a` while a
+program of `b` lists a directory of `a`'s disk and reads a file there
+through the bridge (lane h of the test suite does this):
+
+```
+b:/$ ipc import a trace
+a/trace
+b:/$ trace -m a -o /disk/m.trace /disk/tracetest.byte a list
+...
+== b: 2103 events (the clock the others are put on)
+...
+== a: 1264 events, from 402.316 ms, give or take 234.230 ms (placed by its start and the messages between the machines)
+...
+== 2 machines, 12 messages between them
+recording: /disk/m.trace (b 2103 events, a 1264 events; 12 messages between them); trace calls/json /disk/m.trace
+b:/$ trace json /disk/m.trace /disk/m.json
+/disk/m.json: open it in ui.perfetto.dev
+```
+
+Twelve messages, each seen leaving one machine and arriving at the
+other: `a`'s answer to the start, five calls to `a`'s fatfs (a listing,
+another, open, read, close), each a request and its reply, and the
+request to stop (the start's request came before `a` recorded, the
+stop's answer after). In QEMU, where SSH runs in bytecode, a message
+takes a quarter of a second from one bridge to the other, so `a`'s
+clock is placed give or take that much; between real machines it is
+the network's time.
+
+In Perfetto each machine's processes come together, named after it
+(`a: fatfs(7)`), and every message between the machines is an arrow
+from the bridge's track on one to the bridge's track on the other: with
+agents, a call on pi400, the bridge, pc's `agentd`, its model's calls,
+the tools it ran, and the answer back. `trace -m pc,pi400 -s 30`
+records the machines for 30 seconds without a command.
+
+How the recordings are joined:
+
+- **The bridge marks its messages.** `ipcd` counts the messages on each
+  of its channels, both ways, and marks each one while its machine is
+  recorded (22.3): `bridge >pc q12.3` when it sends the 3rd message of
+  channel 12 to pc, `bridge <pi400 q12.3` when that message arrives
+  there (then the frame's bytes, since nettools 1.7). The count is the same on both sides, so the two marks are
+  found and joined.
+- **The clocks are placed.** Each recording counts from its own start.
+  pc's began while pi400 waited for its `start` (two marks, `trace:
+  start pc` and `trace: started pc`): it is put between them. Every
+  message narrows that: it was received after it was sent. `trace
+  calls` says where each machine was put, and give or take how much.
+- **Programs mark their phases**: the agent each model call and tool,
+  `agentd` each task's start and end (`task 3 for pi400: ...`, `task 3
+  cache 20 read 20 written`, `task 3 done, 36 tokens, 0.00046`; a mark
+  has 56 bytes at most), whoever records. `trace measure FILE`
+  reads them back: each machine's tasks, model calls, tokens, the
+  messages and bytes between the machines, the balance of the work
+  (12.13).
+
+`Tracing` (`mynos-lib/ocaml/tracing.mli`) does the same from a program:
+`Tracing.record ~machines ~at_start finished`, `save`, `load`,
+`print_calls`, `to_json`, `measures`.
+
+`traced` keeps one recording at a time, ends it by itself after the
+seconds its start asked for (600 for `trace -m`, an hour at most), keeps
+16 MB of events, and refuses a machine that proved no key (a recording
+holds the first bytes of every message, 22.7).
+
+## 22.9 Known limits
 
 The limits of appendix G.15 apply: one recording at a time, 8,192 events
 before the buffer must be drained, no filters in the kernel, pids
 recorded in 16 bits. A `recording` from `stop_and_get` or `load` cannot be
 saved again (`save` takes raw events; `stop_and_save` saves as it stops).
+Across machines (22.8), the clocks are placed only as well as the
+messages between them allow (in QEMU, with SSH in bytecode, hundreds of
+milliseconds; between a Pi and a PC, the network's and the cipher's
+time), and each machine's clock rate is measured against its own 100 Hz
+timer.

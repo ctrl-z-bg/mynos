@@ -1,0 +1,8 @@
+<!doctype html>
+<script>
+const n = location.search.slice(1), c = new MessageChannel(), b = new ArrayBuffer(8), length = b.byteLength;
+c.port1.onmessage = e => parent.postMessage({ k: "got " + n, text: e.data }, "*");
+// (the buffer sent first, to say in the hello whether it was detached)
+parent.postMessage({ k: "buffer " + n }, "*", [b]);
+parent.postMessage({ k: "hello " + n, length, detached: b.byteLength === 0 }, "*", [c.port2]);
+</script>

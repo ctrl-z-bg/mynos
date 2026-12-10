@@ -225,8 +225,8 @@ Devices' interrupts stay on processor 0.
 The scheduler (`kernel/sched.c`) is a **round robin** over one queue of
 ready threads, from every process. It runs every ten timer ticks (the
 timer runs at 1000 Hz: a thread runs at most 10 ms before the next one),
-at any tick when a sleeper is due or the idle thread is running, and
-whenever a thread blocks. Each time it:
+at any tick when a sleeper is due (it runs at once) or the idle thread is
+running, and whenever a thread blocks. Each time it:
 
 1. wakes the threads whose sleep has ended: a second queue, ordered by
    time to wake, holds the sleepers;
@@ -333,6 +333,9 @@ The native calls:
 | 40 | `ramdisk`: the RAM disk mapped read-only into the caller, or its length (`io` only: memrofs) | B |
 | 41 | `threads`: a process's threads, each one's processor time (ms) and name (`ps -t`) | A.4 |
 | 42 | `threadName`: name the calling thread | A.4 |
+| 43 | `region`: the caller's memory, a range at a time: reserve (or replace), commit, decommit, protect, discard, release, inherit, query; the mechanism under libmynos's `mmap` & co. | B.5 |
+| 45 | `setTime`: the wall clock (`io` only: timed) | A.5 |
+| 46 | `signal`: a signal's default action on a process: ended, stopped, continued (Ctrl-C, Ctrl-Z, `fg`) | A.9 |
 | 100, 101 | `enableIrq`, `disableIrq` | A.7 |
 | 102 | `portio`: on AArch64, which has no I/O ports, a driver's `inportb` and `outportb`; the kernel answers the ports its machine has (COM2 on the UART), the rest read 0xFF (`io` only) | — |
 | 103 | `pciConfig`: on the PC, a register of PCI's configuration space read or written, the address (port 0xCF8) and the data (0xCFC) together: another driver's address cannot come in between (`io` only; libmynos's `pci_read32`, `pci_write32`) | — |

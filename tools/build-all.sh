@@ -23,8 +23,12 @@
 #   tests/keys/keys.byte             a window that logs keys and releases
 #   tests/viewer/viewer.byte         display/1's viewers, checked from inside
 #   tests/vnc/cliptest.byte          the clipboard, for rfbtest.py (vncd)
+#   tests/clipboard/clipfiles.byte   the clipboard, Files' copies, checked from inside
 #   tests/ipc/ipctest.byte           typed IPC between machines, the importing side
 #   tests/ipc/wintest.byte           a window on another machine's screen
+#   tests/ipc/whotest.byte           the remote caller's identity
+#   tests/ipc/tracetest.byte         two machines recorded together
+#   tests/ipc/fakellm.byte           a fake model provider inside MyNOS (lane h)
 #   tests/cpu/ticks.byte             each process's CPU ticks (measurements)
 #   tests/cpu/par.byte               the same work in N domains (SMP measurements)
 #   tests/smp/kcount, smpwork.byte   the kernel's counters around bench's measures
@@ -42,7 +46,8 @@
 #   tests/sound/ringtest             a stream through a ring shared with soundd
 #   tests/stress/stress, ramdisk.dsk kernel stress test
 #   tests/pkgnative/pkghello         the native package of pkg's tests
-#                                    (tmp/packages: index-2.json, native/;
+#                                    (tmp/packages: index-1.0.json, its
+#                                    generation's, native/;
 #                                    its URL through two of net-peer.py's
 #                                    redirects, as GitHub's assets answer)
 #   tests/libs/ramdisk.dsk           Str, Num and the calls they need, on tmpfs
@@ -53,7 +58,10 @@
 #   orpheus/orpheus.byte             Orpheus, the media player (doc/decisions/media.md): the package orpheus
 #   log/log.byte                     the kernel's log
 #   play/play.byte                   sound: media files, tones (mediad, soundd)
+#   record/record.byte               the microphone into a WAV file (soundd)
+#   usb/usb.byte                     the USB devices connected (usbd)
 #   services/media/mediad            media: MP3, Vorbis, Opus, FLAC, AAC, WAV
+#   services/rtc/rtcd                calls (WebRTC): ICE, DTLS-SRTP, Opus
 #   screenshot/screenshot.byte       the graphical session's screen into a PNG
 #   vncd/vncd.byte                   the screen over VNC (RFB), for ssh -L
 set -eu
@@ -79,8 +87,8 @@ make -C tests/smp
 make -C tests/stdio
 make -C tests/sound
 make -C tests/stress
-make -C tests/pkgnative
 make -C mynos-lib/ocaml
+make -C tests/pkgnative           # (pkg98.byte needs mynos.cma)
 (cd tests/mynos-ocaml && ocamlc -use-prims ../../mynos-runtime/primitives \
    -I ../../mynos-lib/ocaml mynos.cma -o mynos_test.byte mynos_test.ml)
 (cd tests/console && ocamlc -o echo.byte echo.ml)
@@ -94,12 +102,25 @@ make -C tests/spawn
    -I ../../mynos-lib/ocaml mynos.cma -o keys.byte keys.ml)
 (cd tests/viewer && ocamlc -use-prims ../../mynos-runtime/primitives \
    -I ../../mynos-lib/ocaml mynos.cma -o viewer.byte viewer.ml)
+(cd tests/clipboard && cp ../../services/clipboard/store.ml ../../gui/fileops.ml . &&
+   ocamlc -use-prims ../../mynos-runtime/primitives \
+   -I ../../mynos-lib/ocaml mynos.cma -o clipfiles.byte store.ml fileops.ml cliptest.ml &&
+   rm -f store.ml fileops.ml)
 (cd tests/vnc && ocamlc -use-prims ../../mynos-runtime/primitives \
    -I ../../mynos-lib/ocaml mynos.cma -o cliptest.byte cliptest.ml)
 (cd tests/ipc && ocamlc -use-prims ../../mynos-runtime/primitives \
    -I ../../mynos-lib/ocaml mynos.cma -o ipctest.byte ipctest.ml)
 (cd tests/ipc && ocamlc -use-prims ../../mynos-runtime/primitives \
+   -I ../../mynos-lib/ocaml mynos.cma -o late.byte late.ml)
+(cd tests/ipc && ocamlc -use-prims ../../mynos-runtime/primitives \
    -I ../../mynos-lib/ocaml mynos.cma -o wintest.byte wintest.ml)
+(cd tests/ipc && ocamlc -use-prims ../../mynos-runtime/primitives \
+   -I ../../mynos-lib/ocaml mynos.cma -o whotest.byte whotest.ml)
+(cd tests/ipc && ocamlc -use-prims ../../mynos-runtime/primitives \
+   -I ../../mynos-lib/ocaml mynos.cma -o tracetest.byte tracetest.ml)
+(cd tests/ipc && ocamlc -use-prims ../../mynos-runtime/primitives \
+   -I ../../mynos-lib/ocaml -I +unix -I +threads -noautolink \
+   mynos.cma unix.cma threads.cma -o fakellm.byte fakellm.ml)
 (cd tests/cpu && ocamlc -use-prims ../../mynos-runtime/primitives \
    -I ../../mynos-lib/ocaml mynos.cma -o ticks.byte ticks.ml)
 (cd tests/cpu && ocamlc -use-prims ../../mynos-runtime/primitives -I +unix \
@@ -130,20 +151,32 @@ make -C trace
 make -C fetch
 make -C log
 make -C play
+make -C record
+make -C usb
 make -C screenshot
 make -C vncd
 make -C services/llm
+make -C services/approvals
+make -C services/telegram
+make -C services/time
+make -C services/agentd
+make -C services/board
 make -C llm
 make -C agent
 make -C services/display
 make -C services/sound
 make -C services/image
 make -C services/media
+make -C services/rtc
 make -C services/comp
 make -C services/font
 make -C services/js
 make -C services/sd
 make -C services/usb
+make -C services/uaudio
+make -C services/umsd
+make -C services/hidpad
+make -C services/pistat
 make -C services/wifi
 make -C services/vc
 make -C gui
@@ -160,5 +193,8 @@ make -C pkg
 make -C system
 tools/build-examples.sh
 tools/pkg-build.sh tmp/packages
-NATIVE_URL=redirect2/native/ tools/pkg-build-native.sh tmp/packages tests/pkgnative/package
+NATIVE_URL=redirect2/native/ tools/pkg-build-native.sh tmp/packages tests/pkgnative/package tests/pkgnative/service tests/pkgnative/user tests/pkgnative/newer tests/pkgnative/older tests/pkgnative/js tests/pkgnative/js-ends tests/pkgnative/js-other tests/pkgnative/net
+mkdir -p tmp/packages/98
+PKG_GENERATION=98.0 tools/pkg-build-native.sh tmp/packages/98 tests/pkgnative/upgraded
+cp tests/pkgnative/pkg98.byte tests/pkgnative/jshold.byte tmp/packages/98/
 '

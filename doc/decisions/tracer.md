@@ -6,6 +6,8 @@
   module `Tracer` (`mynos-lib/ocaml/tracer.mli`; `Trace` is taken by the
   toplevel's compiler libraries), the `trace` program (`trace/`). Messages
   keep their first 56 bytes (events are 96 bytes). Next: mynos-6yr.
+  Across machines (`Tracing`, `traced`, `trace -m`): mynos-hhmr.13;
+  measures from such a recording (`trace measure`): mynos-hhmr.14.
 
 ## Goal
 
@@ -110,6 +112,70 @@ which can be an option later.
   its names** (request 4, `Mynos.registered`): name, port, owner. `ps` in
   `sh` shows both: which process serves which name. With these, a window
   can draw the system as it is now (mynos-81t).
+
+## Across machines (2026-12-07, mynos-hhmr.13)
+
+To see what every machine did for one task of the agents, the
+recordings of several machines are taken at once and joined into one
+(module `Tracing`, `trace/traced.ml`):
+
+- **Each machine records itself.** `traced` serves this machine's
+  recorder as protocol `trace/1` (`start` for at most N seconds, which
+  answers with the machine's name; `stop`, which answers with the size,
+  the clock's rate and the events lost; `chunk`, the events from an
+  offset, 256 KB at most). It drains the kernel's buffer every 50 ms and
+  keeps at most 16 MB. Another machine calls it through the IPC bridge,
+  once exported (`trace full b`). Every message's first bytes are in a
+  recording, so a caller that proved no key may not start one.
+- **`trace -m pc,pi400`** starts recording here, then on each machine,
+  runs the command (or waits `-s` seconds), stops them, fetches their
+  events, and saves one file (magic `MYNOSTRM`: the parts, where each
+  was put, the raw events). `show`, `calls` and `json` take it like a
+  single recording's.
+- **Joined in causes: the bridge marks its messages.** `ipcd` numbers
+  every message on each of its channels, both ways, and marks it if the
+  machine is being recorded: `bridge >pc q12.3` (the 3rd message sent
+  to pc on channel 12, from the side that imported: `q`; from the
+  exporting side: `r`), `bridge <pi400 q12.3` where it arrives. The
+  channel's number and the message's count are the same on both
+  machines, so the two marks of a message are found and joined. This is
+  the id the bridge carries: no field was added to its frames, the
+  counting is done the same way on both sides (one link, in order).
+  OpenTelemetry carries a trace id in every request instead; MyNOS's
+  messages are typed bytes that the bridge does not change, and the
+  recorder already sees every message, so counting suffices.
+- **Joined in time.** Each recording counts from its own start, on its
+  own clock. A machine's recording began while the first machine waited
+  for its `start`: between the marks `trace: start pc` and `trace:
+  started pc`, a bound. Every joined message is another, as in NTP: one
+  sent from p to q says that q's clock is at least (sent on p) −
+  (received on q) ahead; one from q to p, at most. Each machine is put
+  in the middle of all its bounds, the first machine's clock being the
+  reference, machines with messages to one already placed first. `trace
+  calls` says where each was put, give or take how much. In QEMU, with
+  SSH in bytecode, a round trip is half a second, and the uncertainty
+  about a quarter of a second; on the Pi and a PC it is the network's
+  and the cipher's time.
+- **Perfetto.** Each machine's processes are named `pc: fatfs(7)` and
+  sorted together (pids moved by 100,000 per machine); the bridge's
+  marks are short boxes on ipcd's threads, and each message is an arrow
+  from one machine's box to the other's. The agent marks its model
+  calls and tools whoever records (no longer only its own recordings),
+  and `agentd` marks where each task starts (`task 3 for pi400: ...`)
+  and ends.
+
+Measures (2026-12-08, mynos-hhmr.14): `trace measure` reads the
+agents' marks back (doc/decisions/agents.md, *The measures*): for that
+`agentd`'s end mark carries the tokens and money a task used (`task 3
+done, 36 tokens, 0.00046`) and `ipcd`'s a frame's bytes (`bridge >pc
+q12.3 412`, nettools 1.7; an older ipcd's marks still join, without
+bytes). Marks are the measure's whole source: nothing new in the
+kernel.
+
+Not done: a recording that follows one task only (a filter by the
+arrows reachable from its first call), the clocks' rates corrected
+between machines (each one's rate is measured against its own 100 Hz
+timer: an error of a tick over the recording).
 
 ## Later
 

@@ -92,6 +92,28 @@ int registryLookUp(char * name) {
   return ret;
 }
 
+/* the names kept: registered by the keeper's children only, so that no
+   other program takes one between a provider's end and the next one's start
+   (doc/decisions/service-providers.md). init keeps them, and never ends */
+#define MAXKEPT 16
+static struct { char name[MAXNAMELEN + 1]; int keeper; } kept[MAXKEPT];
+static int nkept = 0;
+
+static int keeperOf(const char * name) {
+  int i;
+  for (i = 0; i < nkept; i++)
+    if (!strcmp(kept[i].name, name)) return kept[i].keeper;
+  return -1;
+}
+
+static int parentOf(int pid) {
+  static mynos_process_t ps[1024];
+  int i, n = mynos_processes(ps, sizeof ps / sizeof ps[0]);
+  for (i = 0; i < n; i++)
+    if (ps[i].pid == pid) return ps[i].ppid;
+  return -1;
+}
+
 /* ---- registry/1 (mynos_registry.h): typed IPC ---- */
 
 static void send_reply(int channel, wire_writer * w)
@@ -124,6 +146,9 @@ static const wire_request_doc requests[] = {
   { 1, "lookup", "name:S", "I", "The port of a name." },
   { 1, "list", "U", "L<(name:S,port:I,owner:I)>",
     "Every name, with its port and the process that registered it." },
+  { 0, "keep", "name:S", "U",
+    "Keep a name: from now on only the caller's children may register it (init's, for a "
+    "service with more than one provider). For a process with the io privilege." },
 };
 
 static void describe(int channel)
@@ -191,12 +216,34 @@ static void serve(int channel) {
       registryList(channel);
     } else {
       wire_get_cstring(&r, name, sizeof name);   /* a name too long: an error */
-      if (r.error || (kind != REGISTRY_REGISTER && kind != REGISTRY_LOOKUP))
+      if (r.error || (kind != REGISTRY_REGISTER && kind != REGISTRY_LOOKUP && kind != REGISTRY_KEEP))
         reply_error(channel, "invalid: a request of registry/1, a name of 63 bytes at most");
       else if (kind == REGISTRY_LOOKUP) {
         int port = registryLookUp(name);
         if (port < 0) reply_error(channel, "not_found: no such name");
         else reply_int(channel, port);
+      } else if (kind == REGISTRY_KEEP) {
+        int peer = mynos_channelPeer(channel), info = mynos_processInfo(peer);
+        if (info < 0 || !(info & MYNOS_PRIV_IO))
+          reply_error(channel, "denied: a name is kept by a process with the io privilege");
+        else if (keeperOf(name) >= 0 && keeperOf(name) != peer)
+          reply_error(channel, "exists: the name is kept already");
+        else if (keeperOf(name) < 0 && nkept == MAXKEPT)
+          reply_error(channel, "invalid: too many names kept");
+        else {
+          wire_writer w;
+          if (keeperOf(name) < 0) {
+            strcpy(kept[nkept].name, name);
+            kept[nkept++].keeper = peer;
+          }
+          wire_writer_init(&w);
+          wire_reply_ok(&w);
+          send_reply(channel, &w);
+        }
+      } else if (keeperOf(name) >= 0 && parentOf(mynos_channelPeer(channel)) != keeperOf(name)) {
+        mynos_log("Warning registry: name %s is kept, pid %d may not have it\n", name,
+                  mynos_channelPeer(channel));
+        reply_error(channel, "exists: the name is kept for init's services");
       } else if (registryLookUp(name) >= 0) {
         mynos_log("Warning registry: name %s is already present\n", name);
         reply_error(channel, "exists: the name is taken");

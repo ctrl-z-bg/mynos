@@ -250,7 +250,7 @@ VERBOSE=1 tools/run-demo.sh                   kernel messages stay on the screen
 | Variable | Default | Effect |
 |---|---|---|
 | `SERIAL` | not set | `SERIAL=1`: the terminal you started it from becomes a second console of MyNOS, with your terminal's copy and paste and scrollback (6.11). Ctrl-C then goes to MyNOS; Ctrl-A then X stops QEMU. |
-| `NET` | `1` | the network card (NE2000) on QEMU's user network: MyNOS is 10.0.2.15, the host 10.0.2.2. `NET=` (empty) boots without it. |
+| `NET` | `1` | the network card on QEMU's user network: MyNOS is 10.0.2.15, the host 10.0.2.2. `NET=` (empty) boots without it. |
 | `HTTP` | `8080`, if free | the host port (on 127.0.0.1 only) forwarded to MyNOS's web server |
 | `MEM` | `2048` | memory, in MB. QEMU takes from the host only what MyNOS uses. MyNOS is 32-bit without PAE: it addresses 4 GB, RAM and devices together, and counts the RAM in one piece above the first MB (appendix B.15). With QEMU that is at most 3583 MB; from 3584 on, QEMU moves what is above 3 GB past 4 GB, and MyNOS sees 3 GB |
 | `KVM` | `1`, with `/dev/kvm` | the host's processor runs MyNOS's; `KVM=` emulates it |
@@ -259,6 +259,7 @@ VERBOSE=1 tools/run-demo.sh                   kernel messages stay on the screen
 | `PKG` | not set | `PKG=local`: the packages just built (`tmp/packages`) from this machine instead of GitHub, the installed ones upgraded at boot (appendix H.9) |
 | `UDP` | not set | with `NET`, this UDP port of the host forwarded to the same port of MyNOS, from any address: `UDP=7145` for GavML's network game |
 | `DISK` | `system/disk.img`, if it exists | the disk image |
+| `VIRTIO` | `1` | the disk and the network card are virtio devices (`vblkd`, `netd`'s virtio driver). `VIRTIO=0`: the PC's IDE disk and NE2000, which QEMU makes slow under KVM (the disk writes about 0.65 MB a second, against 43 with virtio; network packets arrive hundreds of milliseconds late) |
 | `VERBOSE` | not set | `verbose` on the kernel's command line |
 | `CPU` | `qemu32,+rdrand,+rdseed` | QEMU's processor model |
 
@@ -343,6 +344,9 @@ profile by its name in lower case, or get the one `LLM_DEFAULT` names:
 | `LLM_<NAME>_MAX_TOKENS` | the longest answer, in tokens (default 16000) |
 | `LLM_<NAME>_EFFORT` | for `anthropic`: how much the model thinks |
 | `LLM_<NAME>_FALLBACKS` | for `anthropic`: `default` lets the API answer with another model |
+| `LLM_<NAME>_IMAGES`, `_TOOLS` | `yes` or `no`: what the model can do (chapter 12) |
+| `LLM_<NAME>_CONTEXT`, `_PRICE_IN`, `_PRICE_OUT`, `_PRICE_CACHE_READ`, `_PRICE_CACHE_WRITE` | its context window, and the price of a million tokens (read from the cache and written to it: by default as in) |
+| `LLM_<NAME>_DAY_TOKENS`, `_DAY_COST`, `LLM_DAY_COST` | daily limits: a profile's tokens and cost, all the profiles' cost (chapter 12) |
 
 `NAME=value` lines, `#` comments, values in quotes or not, and `${NAME}`
 for a value set above, as in any `.env` file. The example has profiles
