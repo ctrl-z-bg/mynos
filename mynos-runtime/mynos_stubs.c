@@ -326,6 +326,24 @@ CAMLprim value caml_mynos_klog_position(value unit)
   return Val_int(mynos_klog(0, NULL, 0));
 }
 
+/* a PC's ACPI table (Mynos.acpi_table): number i in the XSDT's order,
+   -1 the DSDT; "" where there is none (native call 107: x86-64's, the io
+   privilege; elsewhere none) */
+CAMLprim value caml_mynos_acpi_table(value i)
+{
+  CAMLparam1(i);
+  CAMLlocal1(r);
+  long n = mynos_acpiTable(Int_val(i), NULL, 0);
+  char * buf;
+  if (n <= 0 || n > (16 << 20)) CAMLreturn(caml_alloc_string(0));
+  buf = malloc(n);
+  if (buf == NULL) caml_raise_out_of_memory();
+  if (mynos_acpiTable(Int_val(i), buf, n) != n) { free(buf); CAMLreturn(caml_alloc_string(0)); }
+  r = caml_alloc_initialized_string(n, buf);
+  free(buf);
+  CAMLreturn(r);
+}
+
 /* the kernel's log from a position, at most max bytes (Mynos.log_read) */
 CAMLprim value caml_mynos_klog_read(value from, value max)
 {

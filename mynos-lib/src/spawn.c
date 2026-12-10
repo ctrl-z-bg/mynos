@@ -31,6 +31,12 @@ int mynos_spawnImage(void * elf, unsigned int len, char ** argv, char ** envp)
 }
 
 /* mapPhysical (28): the address, or an error (a small negative number) */
+/* the same, write-combining where the processor has it: a framebuffer
+   (mapPhysical's npages, its top bit) */
+void * mynos_mapFramebuffer(unsigned long phys, int npages) {
+  return mynos_mapPhysical(phys, (int)((unsigned int)npages | 0x80000000u));
+}
+
 void * mynos_mapPhysical(unsigned long phys, int npages) {
   unsigned long r = (unsigned long)__mynos_syscall(28, phys, npages, 0, 0, 0);
   return r >= (unsigned long)-4096 ? NULL : (void *)r;
@@ -39,6 +45,11 @@ void * mynos_mapPhysical(unsigned long phys, int npages) {
 /* piScreen (104): mynos.h */
 int mynos_piScreen(int op, int w, int h, unsigned long * out) {
   return (int)__mynos_syscall(104, op, w, h, (long)out, 0);
+}
+
+/* acpiTable (107, x86-64): mynos.h */
+long mynos_acpiTable(int i, void * buf, unsigned long max) {
+  return __mynos_syscall(107, i, (long)buf, (long)max, 0, 0);
 }
 
 /* piFirmware (105): mynos.h */
