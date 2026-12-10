@@ -108,6 +108,25 @@ driver sends SIGINT to the foreground program:
   boxes): xterm's sequences, `ESC [ 1 ; 2 A`..., and their releases with
   the modifier, `ESC [ 1 ; 2:3 A`.
 
+### 5. The terminal's answers (2026-12-10, mynos-racb)
+
+Full-screen programs ask their terminal questions by writing to it: the
+cursor's place (`ESC [ 6n`, QEmacs's test of UTF-8: is `é` one cell or
+two?), the status (`ESC [ 5n`), what terminal it is (`ESC [ c`,
+`ESC [ > c`). A terminal answers on their input, as if typed. The
+kernel's terminal draws the screen but the input is consoled's, which
+never sees the output: the kernel keeps its answers (the same as the
+Terminal window's, `gui/vt.ml`: a VT100 with AVO, a VT220 1.0), and
+consoled takes them with native call 44 (`answers`) whenever a program
+reads or asks whether it may (`select`, `poll`): the program asked
+before either. In line mode they are dropped, as they would be typed
+into the line. The kernel also passes over `ESC` with intermediates
+(`ESC ( B`, `ESC ) 0`, the character sets; `ESC # 8`...): QEmacs's
+redraws showed `B0`.
+
+A terminal on the serial port (`SERIAL=1`) answers the same questions
+too: there the program gets each answer twice.
+
 ## Not now
 
 - A graphical console (bitmap fonts, any Unicode character): with the GUI

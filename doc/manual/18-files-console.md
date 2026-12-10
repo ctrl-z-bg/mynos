@@ -248,7 +248,10 @@ at most *t* tenths of a second and may return `""`. A raw mode belongs to
 the process that set it: when another process reads, the console goes
 back to line mode, so a program that ended without restoring it leaves
 no harm behind. `consoled`'s screen is 80 × 25 and understands VT100
-sequences; `TIOCGWINSZ` asks the console's `Size`.
+sequences; `TIOCGWINSZ` asks the console's `Size`. It answers as a
+terminal does, on the input of a program in raw mode: `ESC [ 6n`
+gives the cursor's place (`ESC [ row ; column R`), `ESC [ c` what
+terminal it is.
 
 A C program sets the mode with termios; `libmynos` translates `ICANON`,
 `ECHO`, `ISIG`, `VMIN` and `VTIME` (the other flags are kept but mean

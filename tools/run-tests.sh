@@ -2811,6 +2811,7 @@ if [ -f system/ramdisk.dsk ]; then
     expect "stdio: poll on stdin, at once: 1"          # ... a pipe's file: ready
     expect "stdio: read [piped-line]"                  # ... and redirected
     expect "stdio: isatty(1) 1"                        # a terminal...
+    expect "stdio: the console's answers [^[[5;7R] [^[[?1;2c]"  # ESC [ 6n, ESC [ c answered; ESC ( B not printed
     expect "stdio: isatty(1) 0"                        # ... or a file
     expect "stdio: read [into-a-file]"                 # all of stdout in the file
     expect "sh: wifi: no Wi-Fi on this machine"         # no wifid on a PC, nor on virt

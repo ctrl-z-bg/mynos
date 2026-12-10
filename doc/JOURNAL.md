@@ -4980,3 +4980,37 @@ with a comment on the encoding; the count is 29 (net/1's 22, llm/1's
 the protocol's end, not the first free one. And a merge that renumbers
 a protocol needs the whole suite, not only the checks of the feature
 that moved.
+
+## 2026-12-10 — QEmacs on the text console: B0 at every redraw, an é and a wait at start
+
+**Symptom.** QEmacs (`qe`, on next) works in the Terminal window. On the
+text console it shows `B0` wherever it redraws. At its start it shows an
+`é` and waits for a key before drawing.
+
+**Diagnosis.** The Terminal window's emulator, `gui/vt.ml`, is a whole
+VT100/xterm: it knows the character sets (`ESC ( B`, `ESC ) 0`) and
+answers `ESC [ 6n` and `ESC [ c`. The kernel's terminal (video.c) knew
+neither. After `ESC` it took one byte: `(` was dropped, and the `B` that
+names the set was printed, and the same for `)` and `0`. QEmacs's test
+of UTF-8 writes an `é` and asks where the cursor is (`ESC [ 6n`). Nothing
+answered, so it waited for input, and a typed key ended the wait.
+
+**Cause.** The kernel's terminal draws the screen, but the input belongs
+to consoled, which never sees the output. No path went from the screen
+back to the input, so the kernel could not answer.
+
+**Fix.** video.c passes over `ESC` with intermediate bytes (0x20-0x2F)
+up to the final byte. It keeps its answers to `6n`, `5n`, `c` and `> c`
+(the same as vt.ml's) in a small buffer. Native call 44 (`answers`, on
+i386, x86-64 and AArch64) hands them to consoled, which takes them
+whenever a program reads or asks whether it may read (`select`, `poll`).
+The program wrote its question before either, so the answer is already
+there. consoled queues the answers as typed input in raw mode and drops
+them in line mode. stdio-test checks this in the seventh boot: `5;7R`
+after `ESC ( B ESC ) 0` (it would be `5;9R` if they were printed), and
+`?1;2c`.
+
+**Lesson.** A terminal is two-way: some escape sequences are questions.
+An emulator that only draws them leaves the program waiting for an
+answer that cannot come.
+
