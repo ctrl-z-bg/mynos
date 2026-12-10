@@ -1965,6 +1965,9 @@ int main(void)
     char * args[] = { "jsd", NULL };
     struct timespec a, b;
     clock_gettime(CLOCK_MONOTONIC, &a);
+    /* each domain's (each page's) minor heap: 32k words (256 KB), not
+       OCaml's 256k (2 MB a page); the environment's, if set, first */
+    setenv("OCAMLRUNPARAM", "s=32k", 0);
     caml_startup(args);
     caml_release_runtime_system();   /* this thread runs no OCaml after */
     clock_gettime(CLOCK_MONOTONIC, &b);
