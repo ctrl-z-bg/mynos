@@ -717,6 +717,10 @@ static void * player(void * arg)
 #define VR_DROPPED  5
 #define VR_PIC_W    6            /* the decoded picture's own size */
 #define VR_PIC_H    7
+#define VR_MIRROR   8            /* (the owner's) its pictures mirrored: 1
+                                    left to right, 2 top to bottom (a video
+                                    under transform: scaleX(-1), Meet's own
+                                    camera: shown by Ariadne's video domain) */
 #define VR_WORDS    16
 #define VR_ROWS(w)  ((VR_WORDS + (w) - 1) / (w))
 #define VR_SLOTS    3
@@ -737,6 +741,22 @@ static void timed_wait(pthread_cond_t * c, long long us)
 static void vring_show(struct session * s, int slot, long long pts_us, int pw, int ph);
 
 /* a picture of sw x sh pixels (0xRRGGBB) scaled to dw x dh (bilinear) */
+/* a slot's picture mirrored in place (the ring's VR_MIRROR) */
+static void mirror_slot(unsigned int * px, int w, int h, unsigned int how)
+{
+  int i, j;
+  if (how & 1)
+    for (j = 0; j < h; j++) {
+      unsigned int * r = px + (size_t)j * w;
+      for (i = 0; i < w / 2; i++) { unsigned int t = r[i]; r[i] = r[w - 1 - i]; r[w - 1 - i] = t; }
+    }
+  if (how & 2)
+    for (j = 0; j < h / 2; j++) {
+      unsigned int * a = px + (size_t)j * w, * b = px + (size_t)(h - 1 - j) * w;
+      for (i = 0; i < w; i++) { unsigned int t = a[i]; a[i] = b[i]; b[i] = t; }
+    }
+}
+
 static void rgb_scale(const unsigned int * src, int sw, int sh, unsigned int * dst, int dw, int dh)
 {
   int x, y;
@@ -892,6 +912,7 @@ static void * video_thread(void * arg)
         pthread_mutex_unlock(&lock);
         t0 = now_us();
         vpicture_rgb_par(&pic, px, w, h, w, vcodec_cpus());   /* (in bands, one a processor) */
+        mirror_slot(px, w, h, s->vhdr[VR_MIRROR] & 3);
         t0 = now_us() - t0;
         pthread_mutex_lock(&lock);
         s->vconvert_us += t0;
@@ -919,6 +940,7 @@ static void * video_thread(void * arg)
         s->vbusy = 1;
         pthread_mutex_unlock(&lock);
         vpicture_rgb_par(&pic, px, w, h, w, vcodec_cpus());
+        mirror_slot(px, w, h, s->vhdr[VR_MIRROR] & 3);
         pthread_mutex_lock(&lock);
         s->vbusy = 0;
         if (s->vnew || s->vstop || gen != s->vgen) continue;
