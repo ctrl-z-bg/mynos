@@ -4,6 +4,23 @@ import math, sys
 sys.path.insert(0, __import__('os').path.dirname(__file__)); from cel import *
 SLOPE = math.atan2(1, 2)      # the isometric axes: 2 across, 1 down
 
+def helmet(p, HELM, hx, hy, CREST):
+    """the helmet (rows HELM at hx, hy) and its crest; then a black outline
+    round the helmet, the crest kept: against the ground, and under the
+    cheek plates (where they hang over his neck and shoulders)"""
+    helm = set()
+    for y, r in enumerate(HELM):
+        for x, c in enumerate(r):
+            if c != '.': p.dot(x + hx, y + hy, c); helm.add((x + hx, y + hy))
+    crest = set()
+    for y, r in enumerate(CREST):
+        for x, c in enumerate(r):
+            if c != '.': p.dot(x + 3, y, c); crest.add((x + 3, y))
+    for (x, y) in helm:
+        for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            q = (x + dx, y + dy)
+            if q not in helm and q not in crest: p.dot(q[0], q[1], '-')
+
 def front(step):
     """facing south-west (down-left, toward us)"""
     p = Pic(24, 38)
@@ -37,9 +54,6 @@ def front(step):
             "..X-XXXXXXXX....",
             "..XXXXXXXXX.....",
             "...XX..XXX......"]
-    for y, r in enumerate(HELM):
-        for x, c in enumerate(r):
-            if c != '.': p.dot(x + 3, y + 3, c)
     CREST = [".....XXXXXXXX.....",
              "...XX-X-X-X-XXX...",
              "..X-X-X-X-X-X-XX..",
@@ -48,9 +62,7 @@ def front(step):
              "...............XX.",
              "...............X-X",
              "...............XX."]
-    for y, r in enumerate(CREST):
-        for x, c in enumerate(r):
-            if c != '.': p.dot(x + 3, y, c)
+    helmet(p, HELM, 3, 3, CREST)
     # the round shield on his left arm, facing down-left: an ellipse leaning
     # with the axis (upright, and 2 across 1 down), a rim and its boss
     sx, sy = 16, 21
@@ -96,9 +108,6 @@ def back(step):
             "...X-XXXXXXXX...",
             "....XXXXXXXX....",
             "......XXXX......"]
-    for y, r in enumerate(HELM):
-        for x, c in enumerate(r):
-            if c != '.': p.dot(x + 4, y + 3, c)
     CREST = [".....XXXXXXXX.....",
              "...XX-X-X-X-XXX...",
              "..X-X-X-X-X-X-XX..",
@@ -107,9 +116,7 @@ def back(step):
              "...............XX.",
              "...............X-X",
              "...............XX."]
-    for y, r in enumerate(CREST):
-        for x, c in enumerate(r):
-            if c != '.': p.dot(x + 3, y, c)
+    helmet(p, HELM, 4, 3, CREST)
     return p.rows()
 
 for n, f, s in (('theseus', front, 0), ('theseus_sw1', front, 1), ('theseus_nw0', back, 0), ('theseus_nw1', back, 1)):

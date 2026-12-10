@@ -43,5 +43,7 @@ X..XX--X................
 ...XXXXX................'''
 
 if __name__ == '__main__':
-    print('; Ariadne, sitting on her rock outside the palace (art/ariadne.py)')
-    print('object ariadne foot 14 base 6'); print(SEATED); print()
+    # drawn facing down-left; she sits west of the door, so turned to face
+    # down-right, toward the field and the palace's door
+    print('; Ariadne, sitting on her bench outside the palace (art/ariadne.py)')
+    print('object ariadne foot 14 base 6'); print('\n'.join(r[::-1] for r in SEATED.split('\n'))); print()
