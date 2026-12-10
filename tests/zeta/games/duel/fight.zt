@@ -10,10 +10,12 @@
 # blow (a cut at the head, after a wind-up), with DOWN a low one (a lunge
 # at the legs). A parry stops the blows at its height; the chest's, either
 # parry. The Minotaur closes in and attacks, each attack shown first (its
-# wind-up) and followed by his recovery, when he is open: the fist at the
-# head, the kick at the legs, the horns' charge at the chest (a thrust
-# into it stuns him); he guards against Theseus's wind-ups, more often,
-# and his own come quicker, as he weakens.
+# wind-up): the fist at the head, the kick at the legs, the horns' charge
+# at the chest; his wind-ups quicker as he weakens. He is hurt only just
+# after a parry of his attack (the owner's rule), and only where it left
+# him open: the fist parried, low; the kick parried, high; the charge
+# parried, the chest; he staggers, open, OPEN steps. Any other blow he
+# guards.
 #
 # A blow lands where the drawings meet (poses.zt, measured by art/make.py):
 # its tip reaching the other's front at its height, in its active steps;
@@ -51,6 +53,7 @@ const S_STUN = 11
 const GROUND = 158                       # the ground line's top: the feet on it
 const NEAR = 30                          # the closest they come (the Minotaur's x - Theseus's): body to body
 const FULL = 96                          # the health: 12 cells of 8
+const OPEN = 20                          # steps he is open after a parry
 
 var duel_hp: u8 = FULL                   # Theseus's health as the fight begins
 var flash: u8 = 0                        # frames of a blow's white border
@@ -143,18 +146,19 @@ actor Fighter:
         if beast.st == S_DOWN: return
         if x + T_TIP[pose] < beast.front(blow): return
         landed = true
-        if (beast.st == S_PHIGH and blow != LOW) or (beast.st == S_PLOW and blow != HIGH):
+        # open only where a parry left him, just after it: else he guards
+        if beast.st != S_STUN or beast.open != blow:
             log "parried by the minotaur"
+            if beast.st != S_STUN:
+                beast.st = S_PLOW if blow == LOW else S_PHIGH
+                beast.t = 8
             beast.x += 3
             flash = 1
             return
-        if blow == MID and beast.st == S_RUSH:
-            beast.wound(15)                  # the thrust into his charge
-            beast.st = S_STUN
-            beast.t = 40
-        elif blow == HIGH: beast.wound(10)
-        elif blow == MID: beast.wound(7)
-        else: beast.wound(8)
+        beast.open = 0
+        if blow == HIGH: beast.wound(16)
+        elif blow == MID: beast.wound(14)
+        else: beast.wound(12)
 
     proc wound(n: u8):
         if st == S_DOWN: return
@@ -181,6 +185,7 @@ actor Beast:
     pose: u8
     blow: u8
     landed: bool
+    open: u8                             # parried: where he is open (HIGH, MID, LOW; 0 nowhere)
     rest: u8 = 50                        # steps before his next attack
     update:
         if freeze == 0: act()
@@ -198,10 +203,6 @@ actor Beast:
             if ai == 0:
                 if d > NEAR + 6: x -= 1
                 return
-            if fighter.st == S_WIND and rand(100) < 30 + ((FULL - hp) >> 1):
-                st = S_PHIGH if fighter.blow == HIGH else S_PLOW
-                t = 12
-                return
             if d > NEAR + 6:
                 x -= 1
                 pose = M_WALK if (age >> 3) & 1 else M_IDLE
@@ -209,6 +210,8 @@ actor Beast:
                 rest -= 1
             elif d < NEAR + 16:
                 let r: u8 = rand(10)
+                if ai == 2: r = 0                    # (tests: g_ai 2 the fist only, 3 the kick only)
+                if ai == 3: r = 5
                 landed = false
                 if r < 4:
                     blow = HIGH
@@ -258,13 +261,21 @@ actor Beast:
             pose = M_GUARDH if st == S_PHIGH else M_GUARDL
             t -= 1
             if t == 0: st = S_READY
-        elif st == S_HURT or st == S_STUN:
+        elif st == S_HURT:
             pose = M_HURT
             if x < 190: x += 1
             t -= 1
             if t == 0:
                 st = S_READY
                 rest = 25
+        elif st == S_STUN:
+            # parried: staggering, open where the parry left him
+            pose = M_HURT
+            t -= 1
+            if t == 0:
+                st = S_READY
+                open = 0
+                rest = 15
         elif st == S_DOWN:
             pose = M_DOWN
         else:
@@ -281,10 +292,16 @@ actor Beast:
         if x + M_TIP[pose] > fighter.front(blow): return
         landed = true
         if (fighter.st == S_PHIGH and blow != LOW) or (fighter.st == S_PLOW and blow != HIGH):
-            log "parried by theseus"
+            # parried: he staggers, open where the parry leaves him (the
+            # fist's, low; the kick's, high; the charge's, the chest)
             flash = 1
             if fighter.x > 6: fighter.x -= 4
-            if blow == MID: fighter.wound(2)      # the charge's weight, even on the shield
+            if blow == HIGH: open = LOW
+            elif blow == LOW: open = HIGH
+            else: open = MID
+            st = S_STUN
+            t = OPEN
+            log "parried by theseus, open {}", open
             return
         if blow == HIGH: fighter.wound(12)
         elif blow == MID: fighter.wound(16)
@@ -303,9 +320,8 @@ actor Beast:
             over = 1
         else:
             hp -= n
-            if st != S_STUN:
-                st = S_HURT
-                t = 10
+            st = S_HURT
+            t = 10
         bars()
 
 # the health bars: 12 cells each, Theseus's from the left, the Minotaur's to the right
