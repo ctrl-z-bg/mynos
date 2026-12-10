@@ -92,6 +92,22 @@ def column(capital=False):
                 g[y][x] = c
     return g
 
+# rubble: stones fallen from the ceiling, a heap filling the cell's foot
+# (a layer high: jumped over)
+def rubble():
+    g = grid()
+    import random
+    rr = random.Random(7)
+    stones = [(9, 21, 5, 3), (16, 23, 6, 3), (23, 21, 5, 3), (12, 17, 5, 3), (20, 17, 5, 3), (16, 13, 5, 3), (6, 18, 3, 2), (26, 18, 3, 2)]
+    for (cx, cy, rx, ry) in stones:
+        for y in range(28):
+            for x in range(32):
+                d = ((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2
+                if d <= 1:
+                    edge = d > 0.6
+                    g[y][x] = 'X' if edge or (x < cx and y < cy) else ('X' if (x + y) % 2 == 0 else '-')
+    return g
+
 # the spikes: Lore's, drawn by hand (cones on a slab)
 SPIKES = '''block spikes flat
 ................................
@@ -132,3 +148,4 @@ print(SPIKES)
 print(out('larnax', larnax))
 print(out('column', column()))
 print(out('capital', column(True)))
+print(out('rubble', rubble()))
