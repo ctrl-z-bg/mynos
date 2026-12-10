@@ -718,9 +718,17 @@ zi_rect:
 
 ;@@ zi_robjs
 ;@deps zi_vars zi_ovars zi_blit
+;@if ZIBANKS
+;@deps zi_mapb
+;@endif
 ; the objects on the diagonal zi_s (the last one: those past it too),
-; into the buffer
+; into the buffer (the 128K: each picture's bank mapped as it is drawn,
+; the one that was there put back)
 zi_robjs:
+;@if ZIBANKS
+    ld a,(rv_bank)
+    ld (zi_home),a
+;@endif
     ld ix,zi_objs
     ld b,ZI_OBJS
 .o:
@@ -761,6 +769,14 @@ zi_robjs:
     inc hl
     ld a,(hl)
     ld (zi_bh),a
+;@if ZIBANKS
+    inc hl
+    inc hl
+    inc hl
+    inc hl
+    ld a,(hl)               ; its bank
+    call zi_mapb
+;@endif
     push ix
     call zi_blit
     pop ix
@@ -769,6 +785,29 @@ zi_robjs:
     add ix,de
     pop bc
     djnz .o
+;@if ZIBANKS
+    ld a,(zi_home)
+    jp zi_mapb
+;@endif
+    ret
+
+;@@ zi_mapb
+;@deps zt_bank_vars
+;@ram zi_home 1
+; A = a bank, mapped at 0xC000 (rv_bank first: the interrupt's wrappers
+; map back what they find there); not if it is there already. A lost
+zi_mapb:
+    push hl
+    ld hl,rv_bank
+    cp (hl)
+    pop hl
+    ret z
+    ld (rv_bank),a
+    or 0x10
+    push bc
+    ld bc,0x7FFD
+    out (c),a
+    pop bc
     ret
 
 ;@@ zi_place
@@ -866,6 +905,10 @@ zi_place:
     sbc hl,de               ; HL: the left pixel
     ld a,l
     and 7                   ; the shifted copy: data + shift x (bw x h x 2)
+;@if ZISH4
+    and 6                   ; (shifts 4: a copy each 2 pixels)
+    rrca
+;@endif
     push hl
     push af
     ld e,(iy+2)

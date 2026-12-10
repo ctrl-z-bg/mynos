@@ -749,6 +749,10 @@ let fig_slots : (string * (int * int)) list ref = ref []  (* an actor's first sl
 let fig_layout ~second_screen =
   if !figs = [] then "", [] else begin
     let free = List.filter (fun b -> not (List.mem b !reserved_banks)) ((if second_screen then [] else [ 7 ]) @ [ 6; 4; 3; 1 ]) in
+    (* the shift tables only for frames shifted as drawn (no shifts N):
+       else the banks are the frames' up to the interrupt's table *)
+    let tabled = List.exists (fun (_, _, sh, _, _, _) -> sh = 0) !fig_frames in
+    let top = if tabled then 0xED00 else 0xFDFD in
     let banks = ref [] and cur = ref None in
     let entries = Buffer.create 1024 in
     let open_bank () = match List.filter (fun b -> not (List.mem_assoc b !banks)) free with
@@ -760,9 +764,9 @@ let fig_layout ~second_screen =
       | [] -> err 0 "the large sprites' frames: no bank of the 128K left (1, 3, 4, 6, less those the program names)" in
     List.iteri (fun k (wb, h, shifts, copies, x0, y0) ->
         let size = List.fold_left (fun a c -> a + String.length c) (if shifts = 0 then 0 else 2 * shifts) copies in
-        if size > 0xED00 - 0xC000 then err 0 "a large sprite's frame of %d bytes: a bank holds %d" size (0xED00 - 0xC000);
+        if size > top - 0xC000 then err 0 "a large sprite's frame of %d bytes: a bank holds %d" size (top - 0xC000);
         let b, t = match !cur with
-          | Some (b, t, at) when at + size <= 0xED00 -> cur := Some (b, t, at + size); (b, t)
+          | Some (b, t, at) when at + size <= top -> cur := Some (b, t, at + size); (b, t)
           | _ -> let b, t = open_bank () in
             (match !cur with Some (_, _, at) -> cur := Some (b, t, at + size) | None -> ()); (b, t) in
         Printf.bprintf t "zf_fr_%d:\n" k;
@@ -789,8 +793,9 @@ let fig_layout ~second_screen =
     reserved_banks := List.sort_uniq compare (!reserved_banks @ List.map fst !banks);
     let home = Printf.sprintf "ZF_N equ %d\nZF_BBANK equ %d\nzf_frames:\n%s" slots (fst (List.hd !banks)) (Buffer.contents entries) in
     home, List.map (fun (b, t) ->
-        b, Printf.sprintf "%s    ASSERT $ <= 0xED00, \"bank %d: the large sprites' frames reach the shift tables\"\n    ds 0xED00 - $, 0\n%s"
-          (Buffer.contents t) b (Buffer.contents tables)) !banks
+        b, if tabled then Printf.sprintf "%s    ASSERT $ <= 0xED00, \"bank %d: the large sprites' frames reach the shift tables\"\n    ds 0xED00 - $, 0\n%s"
+             (Buffer.contents t) b (Buffer.contents tables)
+        else Buffer.contents t) !banks
   end
 let () = pal_lookup := (fun n -> Option.map fst (List.assoc_opt n !palettes))
 
@@ -929,6 +934,7 @@ let scrollers : scroller list ref = ref []
    the floor up, each layer by rows) *)
 type iso_info = { i_x : int; i_y : int; i_z : int; i_attr : int; i_blocks : string list; i_rooms : string list;
                   i_flat : bool list;          (* a block flat: drawn before the objects *)
+                  i_shifts : int;              (* its objects' shifted copies: 8, or 4 (each 2 pixels) *)
                   i_pics : (string * (int * int * int * int * int * string)) list }   (* bytes a line, lines, pixels, footprint, base, data *)
                   (* the objects' pictures: name, (bytes a line, lines, pixels, footprint, 8 shifted copies) *)
 let iso_worlds : (string * iso_info) list ref = ref []
@@ -938,22 +944,49 @@ let iso_worlds : (string * iso_info) list ref = ref []
 let iso_oxb i = 16 - (i.i_x - i.i_y)
 let iso_oy i = (192 - (8 * (i.i_x + i.i_y) + 12 * i.i_z)) / 2 + 12 * i.i_z
 
+(* the 128K: the objects' pictures in banks (the 128K's data banks the
+   program, the large sprites and the songs leave), each picture whole in
+   one; zi_robjs maps its bank as it draws it (mynos-4zav.3). The table
+   stays in the home: its eighth byte the picture's bank, 255 the home *)
+let iso_banks : (int * Buffer.t) list ref = ref []
 let iso_rom (_, i) =
   let b = Buffer.create 8192 in
-  let bytes s =
+  let bytes_to b s =
     String.iteri (fun k c ->
         Buffer.add_string b (if k mod 16 = 0 then "    db " else ",");
         Buffer.add_string b (string_of_int (Char.code c));
         if k mod 16 = 15 || k = String.length s - 1 then Buffer.add_char b '\n') s in
+  let bytes = bytes_to b in
+  let banked = !build_target = "zx128" in
+  let cur = ref None in
+  let place size =
+    if not banked then 255 else begin
+      let fits = match !cur with Some (bk, used) when used + size <= 0xFDFD - 0xC000 -> Some bk | _ -> None in
+      match fits with
+      | Some bk -> cur := Some (bk, snd (Option.get !cur) + size); bk
+      | None ->
+        let free = List.filter (fun bk -> not (List.mem bk !reserved_banks)) ((if !bank7 then [] else [ 7 ]) @ [ 1; 3; 4; 6 ]) |> List.sort compare in
+        (match free with
+         | bk :: _ ->
+           if size > 0xFDFD - 0xC000 then err 0 "an isometric picture of %d bytes: a bank holds %d" size (0xFDFD - 0xC000);
+           reserved_banks := bk :: !reserved_banks;
+           iso_banks := !iso_banks @ [ (bk, Buffer.create 16384) ];
+           cur := Some (bk, size); bk
+         | [] -> err 0 "the isometric pictures: no bank of the 128K left (1, 3, 4, 6, 7, less those the program, the large sprites and the songs take)")
+    end in
   Buffer.add_string b "zi_blocks:\n";
   List.iter bytes i.i_blocks;
   Buffer.add_string b (Printf.sprintf "zi_bflags:\n    db 0%s\n"
                          (String.concat "" (List.map (fun f -> if f then ",1" else ",0") i.i_flat)));
   if i.i_pics <> [] then begin
     Buffer.add_string b "zi_pics:\n";
+    let banks = List.map (fun (_, (_, _, _, _, _, d)) -> place (String.length d)) i.i_pics in
     List.iteri (fun k (_, (wb, h, w, f, base, _)) ->
-        Buffer.add_string b (Printf.sprintf "    dw zi_pic_%d\n    db %d,%d,%d,%d,%d,0\n" k wb h w f base)) i.i_pics;
-    List.iteri (fun k (_, (_, _, _, _, _, d)) -> Buffer.add_string b (Printf.sprintf "zi_pic_%d:\n" k); bytes d) i.i_pics
+        Buffer.add_string b (Printf.sprintf "    dw zi_pic_%d\n    db %d,%d,%d,%d,%d,%d\n" k wb h w f base (List.nth banks k))) i.i_pics;
+    List.iteri (fun k (_, (_, _, _, _, _, d)) ->
+        let bk = List.nth banks k in
+        let out = if bk = 255 then b else List.assoc bk !iso_banks in
+        Buffer.add_string out (Printf.sprintf "zi_pic_%d:\n" k); bytes_to out d) i.i_pics
   end;
   Buffer.add_string b "zi_rooms_addr:\n";
   List.iteri (fun k _ -> Buffer.add_string b (Printf.sprintf "    dw zi_room_%d\n" k)) i.i_rooms;
@@ -3444,7 +3477,7 @@ let tile_line ?tile_no line (flags : int array) gflags n toks =
 (* world W = iso "ROOMS" blocks "BLOCKS" cols X rows Y layers Z ink I
    paper P bright B, its legend 'c': BLOCK (SPEC C14) *)
 let load_iso line (w : Syntax.world) =
-  let known = [ "blocks"; "objects"; "cols"; "rows"; "layers"; "ink"; "paper"; "bright" ] in
+  let known = [ "blocks"; "objects"; "cols"; "rows"; "layers"; "ink"; "paper"; "bright"; "shifts" ] in
   List.iter (fun (k, _) -> if not (List.mem k known) then
                 err line "world %s = iso: %s is not one of its options (%s)" w.wname k (String.concat ", " known)) w.wopts;
   let opt k d = match List.assoc_opt k w.wopts with Some (Some e) -> int_of line (eval [] e) | _ -> d in
@@ -3536,6 +3569,11 @@ let load_iso line (w : Syntax.world) =
      N]", OTHER's picture (drawn above) the other way round, as wide (an
      object facing the other way: Knossos's Theseus). 8 copies, each shifted
      a pixel more (SPEC C14) *)
+  (* shifts 4: the objects' pictures in 4 copies (x to 2 pixels), not 8: half the memory *)
+  let iso_shifts = match List.assoc_opt "shifts" w.wopts with
+    | Some (Some { Syntax.e = Int 4; _ }) -> 4
+    | Some (Some { Syntax.e = Int 8; _ }) | None -> 8
+    | Some _ -> err line "world %s = iso … shifts 4 (or 8)" w.wname in
   let pics = match List.assoc_opt "objects" w.wopts with
     | Some (Some { Syntax.e = Str f; _ }) ->
       let ps = ref [] and cur = ref None in
@@ -3583,7 +3621,8 @@ let load_iso line (w : Syntax.world) =
           if w < 1 || w > 24 || h < 1 || h > 48 then err line "%s: object %s: 1 to 24 pixels across, 1 to 48 lines" f n;
           let wb = (w + 7) / 8 + 1 in
           let b = Buffer.create (8 * wb * h * 2) in
-          for sh = 0 to 7 do
+          for c = 0 to iso_shifts - 1 do
+            let sh = c * 8 / iso_shifts in
             List.iter (fun r ->
                 for byte = 0 to wb - 1 do
                   let m = ref 0 and p = ref 0 in
@@ -3601,7 +3640,7 @@ let load_iso line (w : Syntax.world) =
     | None -> [] in
   if List.length pics > 128 then err line "world %s = iso: 128 objects' pictures at most" w.wname;
   { i_x = nx; i_y = ny; i_z = nz; i_attr = attr; i_blocks = List.map (fun (_, r) -> picture r) blocks;
-    i_rooms = List.mapi cells rooms; i_flat = List.map (fun ((_, f), _) -> f) blocks; i_pics = pics }
+    i_rooms = List.mapi cells rooms; i_flat = List.map (fun ((_, f), _) -> f) blocks; i_pics = pics; i_shifts = iso_shifts }
 
 let load_world line (w : Syntax.world) =
   let opt k = match List.assoc_opt k w.wopts with Some (Some e) -> Some e | _ -> None in
@@ -6584,6 +6623,7 @@ let check (decls : Syntax.decl list) : game =
   end;
   (* the large sprites' banks first (the audio bank takes another) *)
   let fig_rom, fig_banks = fig_layout ~second_screen:!bank7 in
+  iso_banks := [];
   (* the audio bank: every song and effect, or none (the players read one
      bank); the first with room, after the images (SPEC B3, B9) *)
   (match !audio, !audio_not with
@@ -6610,6 +6650,9 @@ let check (decls : Syntax.decl list) : game =
   let banked_syms = List.filter_map (fun (b, l) -> Option.map (fun s -> b, s) (List.find_opt (fun s -> s.label = l) tables)) !banked in
   let tables = List.filter (fun s -> not (List.mem_assoc s.label (List.map (fun (b, l) -> l, b) !banked))) tables in
   let by_name l = List.sort (fun a b -> compare a.sname b.sname) l in
+  (* (after the large sprites' banks and the songs': the isometric
+     pictures take the banks left) *)
+  let iso_roms = List.map iso_rom !iso_worlds in
   { title = !title; targets = !targets; rom_size = !rom_size * 1024; megarom = !megarom; scc = !scc; banked = banked_syms; audio_bank = !audio_bank; audio_tables = !audio_labels;
     sbank = (match !scrollers with s :: _ -> s.s_bank | [] -> 0);
     fixed_top = !fixed_top;
@@ -6632,9 +6675,9 @@ let check (decls : Syntax.decl list) : game =
                  if List.length splits > 1 then splits else []);
     sprite_bytes = !sprite_bytes; sprite_groups = List.map (fun (g, (_, b)) -> g, !b) !sprite_groups;
     sprite_group_banks = !group_banks; uses_input = !uses_input; controls = !Controls.custom; uses_dl = !uses_dl;
-    fig_rom; fig_banks;
+    fig_rom; fig_banks = fig_banks @ List.map (fun (bk, t) -> bk, Buffer.contents t) !iso_banks;
     extra_rom = String.concat "" (List.map (fun (_, w) -> world_rom w) !worlds @ List.map scroller_rom (List.filter (fun s -> s.s_pfx = "") !scrollers)
-                                  @ List.map iso_rom !iso_worlds);
+                                  @ iso_roms);
     scroll_b = List.exists (fun s -> s.s_pfx <> "") !scrollers;
     sbank_b = (match List.find_opt (fun s -> s.s_pfx <> "") !scrollers with Some s -> s.s_bank | None -> 0);
     extra_rom_b = (match List.find_opt (fun s -> s.s_pfx <> "") !scrollers with Some s -> rename_b (scroller_rom s) | None -> "");
@@ -6648,5 +6691,7 @@ let check (decls : Syntax.decl list) : game =
           "ZW_TAKEN", 4 * w.w_h * w.w_cols * w.w_rows + 2 * ((w.w_once + 15) / 16); "ZW_NT", List.length w.w_tiles.ts_names ]
         @ (if world_after w then [ "ZW_AFTER", 1 ] else [])) !worlds
       @ List.concat_map (fun (_, i) -> [ "ZI_X", i.i_x; "ZI_Y", i.i_y; "ZI_Z", i.i_z; "ZI_OXB", iso_oxb i; "ZI_OY", iso_oy i;
-                                         "ZI_ATTR", i.i_attr ]) !iso_worlds;
+                                         "ZI_ATTR", i.i_attr ]) !iso_worlds
+      @ (if !iso_banks <> [] then [ "ZI_BANKED", 1 ] else [])
+      @ (if List.exists (fun (_, i) -> i.i_shifts = 4) !iso_worlds then [ "ZI_SH4", 1 ] else []);
     clash = !sprite_mode = "clash"; masked = !sprite_mode = "masked" && String.starts_with ~prefix:"zx" !build_target; uses_s5 = !uses_s5 || !Lib.bitmap_rooms <> [] }
