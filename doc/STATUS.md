@@ -12,7 +12,7 @@ Actionable work is tracked in beads (`bd list`); this document refers to
 issues by ID instead of keeping its own TODO lists. The story of what was
 found along the way, bug by bug, is in `doc/JOURNAL.md`.
 
-Last updated: 2026-12-04
+Last updated: 2026-12-10
 
 ---
 
@@ -2056,3 +2056,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   (mynos-ro7). With 100 files beside it in /disk's root, 1 MB written
   under KVM on the IDE disk: 0.35 to 0.67 MB/s (the rest is PIO under
   KVM: each word a trip to QEMU, mynos-5v0).
+- **2026-12-10** — i386's IDT: vector 11 (segment not present) gets its
+  handler, which it never had (a #NP became a double fault), and vector
+  19 (SIMD floating-point exception, enabled by `fpu_init`) one of its
+  own instead of `int_null`'s `iret`, which ran the faulting instruction
+  again: under KVM a program dividing by zero with the exception
+  unmasked stopped the system. tests/abi checks it (real under KVM;
+  QEMU's emulation raises no SIMD exception) (mynos-sz9z).
