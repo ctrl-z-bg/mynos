@@ -93,6 +93,19 @@ stays in its history for ever.
   processors (lane g). It is never published: `pkg-publish.sh` takes the
   native packages from NATIVE only.
 
+## A port's version and its revision (mynos-pjz1)
+
+A port keeps the version it was ported from, as its authors number it
+(QEmacs 6.5.2, JOE 4.8, DOSBox 0.74-3: that "-3" is DOSBox's own). What
+MyNOS changes in it (Zeta's mode in QEmacs, a patch, a fix to the build)
+is its *revision*: the spec's `REVISION=1`, `2`... (none: 0), the
+index's and `package.json`'s `"revision"`. pkg shows it after the
+version, never in it ("qemacs 6.5.2, MyNOS revision 1": `pkg info`, the
+Packages window, which also offers a later revision of the version
+installed). It upgrades to it as to any rebuild of the same version
+(another archive: its hash). Decided by the owner, 2026-12-10, after
+qemacs had been published as 6.5.2-1 (and joe as 4.8-1).
+
 ## A bytecode package's native build (the emulators on the Pis)
 
 An OCaml package can have, besides its bytecode for every processor, a
