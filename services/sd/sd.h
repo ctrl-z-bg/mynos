@@ -55,6 +55,7 @@ extern const struct sd_host sd_sdhci, sd_sdhost;
 /* sdhci.c: which SDHCI (its registers, and on a Pi 3 the GPIO, which
    gives it the card's pins); 0, or -1 if not mapped */
 int sdhci_map(unsigned long phys, unsigned long gpio_phys, int pi4);
+int sdhci_map5(unsigned long phys);
 /* sdhost.c: the SDHOST and the GPIO; 0, or -1 */
 int sdhost_map(void);
 

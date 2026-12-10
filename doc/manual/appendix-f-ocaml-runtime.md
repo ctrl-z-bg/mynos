@@ -295,6 +295,7 @@ interface (`.mli`) for each module. Its modules, in link order:
 |---|---|
 | `Mynos` | the native calls: ports, channels, semaphores, sleeping, the registry, starting and waiting for programs, processes, port I/O and IRQs for drivers, console modes |
 | `Machine` | the processor MyNOS runs on (`i386`, `x86_64`, `aarch64`): a module of its own, linked only by the programs that use it, because its primitive came after 1.0.1 (below) |
+| `Cpus` | each processor's load: the cycles each spent in its idle thread, from the kernel's counters (`times`, and `busy` between two readings, 0 to 100); a module of its own, as `Machine`, its primitive newer than 1.0.2 (`top`, `htop`, `sysmonitor`) |
 | `Wire` | the wire format of typed IPC: codecs that write and check values (zigzag LEB128 integers, length-prefixed strings, variants by case number) |
 | `Ipc` | typed IPC: a protocol is a GADT of requests indexed by their reply's type; `Ipc.Make` gives a typed `call` and a `serve` loop |
 | `Block` | `block/1`: sectors of a block device, such as the `ata` driver |
@@ -325,7 +326,10 @@ A bytecode file names every primitive of the modules it links, and
 built on the latest MyNOS still starts on a 1.0.1 (or the `v1.x`
 branch), `tools/pkg-build.sh` links the packages against 1.0.1's list of
 primitives (`tools/primitives-1.0.txt`): a package that needs a newer one
-is not built, and `ocamlc` names it.
+is not built, and `ocamlc` names it, unless its spec says
+`PRIMITIVES=tree` (Ariadne; `utils` and `sysmonitor`, for `Cpus`) and,
+with `MIN_MYNOS`, the oldest MyNOS it starts on: an older one's `pkg`
+refuses it.
 
 Programs outside the library's directory compile with
 `-I mynos-lib/ocaml mynos.cma` (and `-use-prims`, F.3). Inside MyNOS

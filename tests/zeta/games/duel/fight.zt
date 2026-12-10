@@ -23,7 +23,8 @@
 # border flashing. The art: art/make.py.
 #
 # The game: duel_hp, Theseus's health when it begins (go Fight); proc
-# duel_over(won: bool), called when it ends (the screen cleared).
+# duel_over(won: bool), called when it ends (the screen cleared); a
+# button skip (its controls): the duel won at once (a cheat).
 
 sprite th = txt "duel/theseus.txt" figure (80, 80) shifts 1 nomask
 sprite mi = txt "duel/minotaur.txt" figure (80, 96) shifts 1 nomask
@@ -75,7 +76,7 @@ var ai: u8 = 1                           # 0: the Minotaur only walks (a test's 
 
 # an actor's animation: frames a0 .. a0 + an - 1 (poses.zt's sequences), each
 # rate steps; looping (cyc), or held on its last (ended); a loop's wrap told
-actor Fighter bank 3:
+actor Fighter bank 4:
     st: u8
     hp: u8 = FULL
     pose: u8
@@ -226,7 +227,7 @@ actor Fighter bank 3:
         st = S_WIN
         play(T_WIN_A, T_WIN_N, 5, false)
 
-actor Beast bank 3:
+actor Beast bank 4:
     st: u8
     t: u8
     hp: u8 = FULL
@@ -481,6 +482,10 @@ scene Fight music duel_m:
             flash -= 1
             if flash == 0: border red
             else: border white
+        if pressed skip and over == 0:
+            log "skip, won"
+            fight_end(true)
+            return
         if over > 0:
             over += 1
             if over == 2:
@@ -488,14 +493,15 @@ scene Fight music duel_m:
                 else: text 11, 0, "VICTORIOUS"
                 bright(0, 1)
                 log "over {}", fighter.hp
-            if over == 150:
-                # the fight's end: the fighters gone, the large sprites
-                # told the screen is another's now, the colours the game's
-                let won: bool = fighter.st != S_DOWN
-                fighter.kill()
-                beast.kill()
-                backdrop tiles
-                color white on black border black
-                cls
-                duel_over(won)
+            if over == 150: fight_end(fighter.st != S_DOWN)
+
+# the fight's end: the fighters gone, the large sprites told the screen is
+# another's now, the colours the game's
+proc fight_end(won: bool):
+    fighter.kill()
+    beast.kill()
+    backdrop tiles
+    color white on black border black
+    cls
+    duel_over(won)
 

@@ -3,9 +3,10 @@
    sysmonitor's: a process's CPU is the clock's ticks that found it
    running, so a share over one second is good to a few per cent; its
    memory counts pages it shares (copy-on-write after a fork) as its own.
-   On x86-64 MyNOS runs on several processors: the kernel's idle ticks
-   are theirs together, and a process whose threads run on several at
-   once can pass 100%. *)
+   MyNOS runs on several processors (x86-64, the Pis): each one's load is
+   the time it spent outside its idle thread (the kernel's counters, in
+   cycles: Cpus, mynos-vva4), the total their average; a process whose
+   threads run on several at once can pass 100%. *)
 
 type row = {
   pid : int;
@@ -19,25 +20,31 @@ type row = {
   services : string;    (* the names it registered, sorted *)
 }
 
-(* the processors: 1 where the kernel does not tell (sched_getaffinity) *)
-let processors = max 1 (Domain.recommended_domain_count ())
+(* one sample: the kernel's statistics (its clock, its memory), each
+   process with its statistics, and the processors' idle times *)
+type sample = {
+  k : Mynos.process_stats;
+  procs : (Mynos.process * Mynos.process_stats) list;
+  cpus : Cpus.times;
+}
 
-(* one sample: the kernel's (its CPU ticks are the idle time), each
-   process with its statistics *)
-type sample = Mynos.process_stats * (Mynos.process * Mynos.process_stats) list
-
-let sample () : sample =
+let sample () =
+  let cpus = Cpus.times () in
   let k = Mynos.process_stats 0 in
   let procs = List.filter_map (fun (p : Mynos.process) ->
       if p.p_pid = 0 then None
       else match Mynos.process_stats p.p_pid with
         | s -> Some (p, s)
         | exception Mynos.Error _ -> None) (Mynos.processes ()) in
-  (k, procs)
+  { k; procs; cpus }
 
-(* between two samples: how busy the processors were (all of them
-   together, %), and the rows, in the kernel's order *)
-let rows ?(services = false) ((k0 : Mynos.process_stats), before) ((k1 : Mynos.process_stats), now) =
+(* the load between two samples: all the processors' (their average) and
+   each one's, 0-100 *)
+type load = { busy : float; each : float array }
+
+(* between two samples: the processors' load, and the rows, in the
+   kernel's order *)
+let rows ?(services = false) { k = k0; procs = before; cpus = c0 } { k = k1; procs = now; cpus = c1 } =
   let dt = max 1 (k1.clock_ticks - k0.clock_ticks) in
   let faults (s : Mynos.process_stats) = s.faults_alloc + s.faults_cow in
   let names = if services then (try Mynos.registered () with _ -> []) else [] in
@@ -52,8 +59,10 @@ let rows ?(services = false) ((k0 : Mynos.process_stats), before) ((k1 : Mynos.p
         driver = p.p_io;
         services = String.concat " " (List.sort compare (List.filter_map
             (fun (n, _, o) -> if o = p.p_pid then Some n else None) names)) }) now in
-  let idle = float (k1.cpu_ticks - k0.cpu_ticks) /. float (dt * processors) in
-  (min 100. (max 0. (100. -. 100. *. idle)), rs)
+  let each = Cpus.busy c0 c1 in
+  let n = Array.length each in
+  let busy = if n = 0 then 0. else Array.fold_left (+.) 0. each /. float n in
+  ({ busy; each }, rs)
 
 (* the memory, in KB: the RAM, and how much of it is in use *)
 let memory (k : Mynos.process_stats) =

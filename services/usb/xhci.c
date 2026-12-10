@@ -44,6 +44,7 @@
 /* ---- the controller's registers ---- */
 
 static volatile unsigned char * mmio;
+static unsigned long mmio_len;          /* its bytes mapped */
 static volatile unsigned int * op, * rt, * db;
 static unsigned int max_slots, max_ports, ctx_size;
 
@@ -118,10 +119,15 @@ static void cache_drop(const volatile void * p, unsigned long len)
 #endif
 }
 
+/* where the controller sees RAM: its physical address + dma_off (a Pi
+   5's RP1, behind PCIe: 0x10_0000_0000) */
+static unsigned long dma_off;
+
 /* pages of DMA memory: their address here, their bus address in *bus */
 static void * dma(int npages, unsigned long * bus)
 {
   void * p = mynos_dmaAlloc(npages, bus);
+  if (p) *bus += dma_off;
   if (p) cache_clean(p, (unsigned long)npages * PAGE);
   return p;
 }
@@ -139,6 +145,7 @@ struct trb { unsigned long param; unsigned int status, control; };
 #define T_ISOCH           5
 #define T_LINK            6
 #define T_ENABLE_SLOT     9
+#define T_NOOP_CMD        23
 #define T_DISABLE_SLOT    10
 #define T_ADDRESS_DEVICE  11
 #define T_CONFIGURE_EP    12
@@ -957,8 +964,12 @@ static int find_xhci(int * bus_out, int * dev_out, int * fn_out)
    firmware keeps the keyboard so (its PS/2 emulation); a Pi's has none */
 static void take_from_firmware(void)
 {
-  unsigned int off = (R32(mmio, HCCPARAMS1) >> 16) << 2, ms;
+  unsigned int off = (R32(mmio, HCCPARAMS1) >> 16) << 2, ms, n = 0;
   while (off) {
+    if (off + 8 > mmio_len || ++n > 64) {         /* (a controller's nonsense) */
+      mynos_log("usbd: its capabilities run off at %x\n", off);
+      return;
+    }
     volatile unsigned int * cap = (volatile unsigned int *)(mmio + off);
     unsigned int next = ((cap[0] >> 8) & 0xFF) << 2;
     if ((cap[0] & 0xFF) == 1) {
@@ -975,16 +986,94 @@ static void take_from_firmware(void)
   }
 }
 
+static int start_at(unsigned long bar, int dwc3);
+
 static int start(int bus, int dev, int fn)
 {
-  unsigned long bar = pci_read32(bus, dev, fn, 0x10), dcbaa_bus, erst_bus;
-  unsigned long * erst;
-  unsigned int caplen, scratch, i, ms;
+  unsigned long bar = pci_read32(bus, dev, fn, 0x10);
   if ((bar & 6) == 4) bar |= (unsigned long)pci_read32(bus, dev, fn, 0x14) << 32;
   bar = pci_cpu_address(bar & ~0xFUL);  /* (a Pi 4's: through its PCIe's window) */
   pci_write32(bus, dev, fn, 4, pci_read32(bus, dev, fn, 4) | 0x6);  /* memory, bus master */
-  mmio = mynos_mapPhysical(bar, 16);
+  return start_at(bar, 0);
+}
+
+/* a DWC3 (Synopsys's, a Pi 5's RP1's): its global registers past the
+   xHCI's; GCTL's port capability direction, host (1); GSTS's current
+   mode (bits 0-1: 0 device, 1 host); GSNPSID, the core's id */
+#define DWC3_GCTL    0xC110
+#define DWC3_GSTS    0xC118
+#define DWC3_GSNPSID 0xC120
+#define DWC3_GUSB2PHYCFG  0xC200
+#define DWC3_GUSB3PIPECTL 0xC2C0
+#define DWC3_CORESOFTRESET (1u << 11)
+#define DWC3_PHYSOFTRST    (1u << 31)
+
+/* what the RP1's controllers said: repeated after the boot's messages
+   when none started (a Pi 500 without its serial port: its screen) */
+static char rp1_said[1536];
+static int rp1_n;
+
+/* an xHCI's capability registers, believable: their length, version */
+static int xhci_believable(void)
+{
+  unsigned int caplen = mmio[CAPLENGTH], v = R32(mmio, 0) >> 16;
+  return caplen >= 0x20 && !(caplen & 3) &&
+         (v == 0x0090 || v == 0x0095 || v == 0x0096 || v == 0x0100 || v == 0x0110 || v == 0x0120);
+}
+
+/* a DWC3's state, kept (rp1_said) and logged */
+static void dwc3_said(unsigned long bar, const char * when)
+{
+  int k = snprintf(rp1_said + rp1_n, sizeof rp1_said - (unsigned long)rp1_n,
+                   "usbd: DWC3 %lx %s: id %08x GCTL %08x GSTS %08x xHCI %08x %08x %08x\n",
+                   bar, when, R32(mmio, DWC3_GSNPSID), R32(mmio, DWC3_GCTL),
+                   R32(mmio, DWC3_GSTS), R32(mmio, 0), R32(mmio, HCSPARAMS1),
+                   R32(mmio, HCCPARAMS1));
+  if (k > 0 && k < (int)(sizeof rp1_said) - rp1_n) {
+    mynos_log("%s", rp1_said + rp1_n);
+    rp1_n += k;
+  }
+}
+
+/* a DWC3 to host: GCTL's port capability direction; if its xHCI does
+   not answer then, Linux's older reset (dwc3_core_reset): the core held,
+   both PHYs reset and let go, the core let go, host again */
+static void dwc3_host(unsigned long bar)
+{
+  volatile unsigned char * g = mmio;
+  dwc3_said(bar, "found");
+  R32(g, DWC3_GCTL) = (R32(g, DWC3_GCTL) & ~(3u << 12)) | (1u << 12);
+  mynos_sleep(20000);
+  dwc3_said(bar, "host");
+  if (xhci_believable()) return;
+  R32(g, DWC3_GCTL) |= DWC3_CORESOFTRESET;
+  R32(g, DWC3_GUSB3PIPECTL) |= DWC3_PHYSOFTRST;
+  R32(g, DWC3_GUSB2PHYCFG) |= DWC3_PHYSOFTRST;
+  mynos_sleep(100000);
+  R32(g, DWC3_GUSB3PIPECTL) &= ~DWC3_PHYSOFTRST;
+  R32(g, DWC3_GUSB2PHYCFG) &= ~DWC3_PHYSOFTRST;
+  mynos_sleep(100000);
+  R32(g, DWC3_GCTL) &= ~DWC3_CORESOFTRESET;
+  R32(g, DWC3_GCTL) = (R32(g, DWC3_GCTL) & ~(3u << 12)) | (1u << 12);
+  mynos_sleep(20000);
+  dwc3_said(bar, "reset");
+}
+
+/* the controller at [bar] (physical), started */
+static int start_at(unsigned long bar, int dwc3)
+{
+  unsigned long dcbaa_bus, erst_bus;
+  unsigned long * erst;
+  unsigned int caplen, scratch, i, ms;
+  mmio_len = (dwc3 ? 64 : 16) * 4096UL;
+  mmio = mynos_mapPhysical(bar, mmio_len / 4096);
   if (!mmio) { mynos_log("usbd: cannot map the controller at %lx\n", bar); return -1; }
+  if (dwc3) dwc3_host(bar);
+  /* an xHCI there: its capabilities' length and version believable */
+  if (!xhci_believable()) {
+    mynos_log("usbd: no xHCI answers at %lx (%08x)\n", bar, R32(mmio, 0));
+    return -1;
+  }
   take_from_firmware();
   caplen = mmio[CAPLENGTH];
   op = (volatile unsigned int *)(mmio + caplen);
@@ -1062,10 +1151,45 @@ static struct usb_hc hc = {
   .iso_close = iso_close,
 };
 
-/* the xHCI on PCI, started: NULL if there is none, or it did not start */
+/* a root port with a device on it (PORTSC's CCS) */
+static int any_connected(void)
+{
+  unsigned int p;
+  for (p = 0; p < max_ports; p++)
+    if (R32(op, 0x400 + 0x10 * p) & 1) return 1;
+  return 0;
+}
+
+/* the xHCI on PCI, started: NULL if there is none, or it did not start.
+   A Pi 5's: the RP1's two DWC3s (its ports, and the Pi 500's keyboard):
+   one driven for now, the first with a device on it (else the first) */
 struct usb_hc * xhci_find(void)
 {
   int bus, dev, fn;
+  if (mynos_piDevices() & MYNOS_PI_RP1) {
+    /* where the firmware puts it (pciex4_reset=0), where Linux does */
+    static const unsigned long rp1[2] = { 0x1C00000000UL, 0x1F00000000UL };
+    int b, k;
+    dma_off = 0x1000000000UL;
+    for (b = 0; b < 2; b++)
+      for (k = 0; k < 2; k++) {
+        if (start_at(rp1[b] + 0x200000UL + 0x100000UL * (unsigned long)k, 1) < 0) continue;
+        mynos_sleep(500000);            /* the ports' connections seen */
+        if (any_connected() || k == 1) {
+          mynos_log("usbd: the RP1's USB %d at %lx\n", k, rp1[b]);
+          /* the controller reaching RAM (its rings): a no-op's completion */
+          int cc = command(0, 0, TRB_TYPE(T_NOOP_CMD), NULL);
+          if (cc != 1)
+            mynos_log("usbd: the RP1's xHCI does not reach RAM: a no-op command %d (USBSTS %08x)\n",
+                      cc, R32(op, USBSTS));
+          return &hc;
+        }
+        R32(op, USBCMD) &= ~CMD_RS;     /* none here: the other */
+      }
+    mynos_sleep(25000000);            /* (said again, last on the screen) */
+    mynos_log("usbd: the RP1's USB did not start:\n%s", rp1_said);
+    return NULL;
+  }
   if (find_xhci(&bus, &dev, &fn) < 0) return NULL;
   if (start(bus, dev, fn) < 0) return NULL;
   return &hc;

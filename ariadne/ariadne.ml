@@ -430,6 +430,12 @@ let mic_has () = match Sound.input () with (rate, _, _) -> rate > 0 | exception 
    ask shown: its page's session, its number, the origin *)
 let mic_choice : (string, bool) Hashtbl.t = Hashtbl.create 4
 let mic_bar : (Scripts.session * int * string) option ref = ref None
+(* whether there is a camera (a driver registered "camera": testcam, a USB
+   one's); the camera's choices, by origin, as the microphone's *)
+let cam_has () = try Mynos.lookup "camera" >= 0 with _ -> false
+let cam_choice : (string, bool) Hashtbl.t = Hashtbl.create 4
+(* what an ask wants: "audio" (the microphone), "video" (the camera), "both" *)
+let ask_what (s : Scripts.session) id = Option.value (List.assoc_opt id s.Scripts.dom.ask_what) ~default:"audio"
 
 (* a page's session given the window's answers (its pictures' state, its
    scrolls, its frames' realms and windows, its sheets' texts): a loaded
@@ -452,7 +458,8 @@ let hook_session l (ss : Scripts.session) =
   ss.Scripts.dom.import_text <- (fun u -> Mutex.protect sheets_lock (fun () -> Hashtbl.find_opt css_texts u));
   ss.Scripts.dom.clipboard_read <- (fun () -> try Clipboard.get () with _ -> "");
   ss.Scripts.dom.clipboard_write <- (fun s -> try Clipboard.set s with _ -> ());
-  ss.Scripts.dom.mic_has <- mic_has
+  ss.Scripts.dom.mic_has <- mic_has;
+  ss.Scripts.dom.cam_has <- cam_has
 
 (* the preload scanner (as browsers' speculative parsers): a document's
    text read ahead by its tokens alone, for what it will fetch: its <base>,
@@ -1753,6 +1760,10 @@ type st = {
   mutable sel : ((int * int) * (int * int)) option;  (* text selected: from, to (page coordinates, as dragged) *)
   mutable find : string option;                      (* find in page: its bar open, the text to find *)
   mutable find_cur : int;                            (* ... the match shown (its number) *)
+  mutable shown_at : float;                          (* when it was last the tab shown *)
+  mutable discarded : (string * int * string) option;
+      (* its page closed while memory was short: its address, scroll and
+         title, loaded again when it is shown *)
 }
 
 (* ---- history and bookmarks (Places): their files on /disk, beside the
@@ -3140,6 +3151,42 @@ let rec animating l =
    by a thread of its own, one at a time, so that the pages' threads can
    cut the wait short (Scripts.window_wake): a frame at once, or when a
    change may be shown again (show_pace) *)
+(* the system's free memory, in MB (-1: not known) *)
+let free_mb () = try (Mynos.stats ()).Mynos.free_pages * 4 / 1024 with _ -> -1
+(* memory short: the system's free memory under ARIADNE_DISCARD_MB (256
+   MB), looked at every 3 s by a thread of its own; the window then gives
+   its heap back, or discards a tab (its frame's maintain). And with no
+   input for 15 s, the heap grown past what the last compaction left by
+   150 MB or half: given back then too. OCaml's heap keeps what it has
+   used, and five heavy tabs' 70-90 MB of live data were 600-800 MB of it
+   (mynos-3a9g.134, mynos-h2cp): Gc.compact hands the rest to the system
+   (OCaml 5's pools, through the regions' munmap), 400-500 MB at a time *)
+let memory_short = Atomic.make false
+let compact_due = Atomic.make false
+let heap_floor = ref 0          (* the heap's MB after the last compaction *)
+let last_compact = ref 0.
+let discard_mb = match Option.bind (Sys.getenv_opt "ARIADNE_DISCARD_MB") int_of_string_opt with Some n -> n | None -> 256
+let heap_mb () = let st = Gc.quick_stat () in (st.Gc.heap_words * (Sys.word_size / 8)) lsr 20, (st.Gc.top_heap_words * (Sys.word_size / 8)) lsr 20
+let memory_log = Sys.getenv_opt "ARIADNE_MEMLOG" <> None
+let memory_watch = lazy (ignore (Thread.create (fun () -> Loader.name_thread "memory watch";
+    let told = ref 0. in
+    while true do
+      Thread.delay 3.;
+      if memory_log && now () -. !told >= 30. then begin
+        told := now ();
+        let h, top = heap_mb () in
+        Mynos.log (Printf.sprintf "ariadne memory: heap %d MB (at most %d), free %d MB\n" h top (free_mb ()))
+      end;
+      let f = free_mb () in
+      let short = f >= 0 && f < discard_mb in
+      let h, _ = heap_mb () in
+      (* (not while a video plays: the pause would show) *)
+      let due = now () -. !last_input >= 15. && h > !heap_floor + max 150 (!heap_floor / 2)
+                && not (Media_element.videos_playing ()) in
+      Atomic.set memory_short short;
+      Atomic.set compact_due due;
+      if short || due then !Scripts.window_wake ~now:true
+    done) ()))
 let look_now = Atomic.make false and look_soon = Atomic.make false and last_look = ref 0.
 let event_lock = Mutex.create () and event_asked = Condition.create ()
 let asked : Display.window option ref = ref None and waiting_event = ref false
@@ -3640,6 +3687,7 @@ let window first =
   (* (the history and bookmarks read before the first tab's page: the
      start page lists the bookmarks) *)
   Lazy.force places_loaded;
+  Lazy.force memory_watch;
   let lock = Mutex.create () in
   (* pages loaded, each for the tab that asked (its load's number) *)
   let arrived : (int * loaded) list ref = ref [] in
@@ -3650,7 +3698,8 @@ let window first =
   let page_height = ref (640 - 28 - 44 - 24) in
   let tab_count = ref 0 in    (* the view's (vh), as last drawn *)
   let new_tab () = { tab_id = (incr tab_count; !tab_count); shown = load "about:start"; address = ""; loading = None; back = []; forward = [];
-                     want_scroll = None; arrival_scroll = None; fetching = Loader.new_progress (); hover = None; focus = None; popup = None; scroll = 0; hscroll = 0; sel = None; find = None; find_cur = 0 } in
+                     want_scroll = None; arrival_scroll = None; fetching = Loader.new_progress (); hover = None; focus = None; popup = None; scroll = 0; hscroll = 0; sel = None; find = None; find_cur = 0;
+                     shown_at = now (); discarded = None } in
   (* the tabs, in their order; the one shown *)
   let became_downloads = ref [] in        (* navigations (their numbers) that became downloads (lock) *)
   let st0 = new_tab () in
@@ -3782,6 +3831,52 @@ let window first =
       cur := (match after, List.rev before with x :: _, _ -> x | [], x :: _ -> x | [], [] -> List.hd !tabs);
       !cur.want_scroll <- Some !cur.scroll
     end in
+  (* memory short (memory_watch): the page of a tab not shown closed, the
+     one shown least recently, its scripts' memory freed with it in jsd
+     (five heavy tabs, 1.6 GB of QuickJS's heaps, filled a 4 GB machine
+     with Ariadne's: the kernel ended jsd, the largest, and every tab's
+     scripts with it; mynos-2o8l). Not a tab loading, nor one whose page
+     or frames play media, hold the microphone or are in a call. One at a time, 20 s
+     apart: the memory a closed page leaves comes back in a while *)
+  let last_discard = ref 0. in
+  let discard () =
+    let rec busy (l : loaded) =
+      (match l.session with
+       | Some s -> s.Scripts.dom.Dom_api.mic_live || s.Scripts.dom.Dom_api.cam_live || s.Scripts.dom.Dom_api.rtc_live || s.Scripts.dom.Dom_api.media_playing ()
+       | None -> false)
+      || List.exists (function Some c -> busy c | None -> false)
+        (Mutex.protect frames_lock (fun () -> Hashtbl.fold (fun _ f acc -> f.child :: acc) l.frames [])) in
+    if now () -. !last_discard >= 20. then
+      match List.filter (fun t -> t != !cur && t.discarded = None && t.loading = None && t.shown.session <> None
+                                  && not (busy t.shown)) !tabs
+            |> List.sort (fun a b -> compare a.shown_at b.shown_at) with
+      | t :: _ ->
+        last_discard := now ();
+        let url = t.shown.response.url in
+        Mynos.log (Printf.sprintf "ariadne: memory short (%d MB free): the tab of %s discarded, loaded again when shown\n"
+                     (free_mb ()) (if String.length url > 80 then String.sub url 0 80 else url));
+        t.discarded <- Some (url, t.scroll, t.shown.title);
+        close_page t.shown;
+        t.shown <- load "about:blank";
+        (* (what it held given back at the next look: a compaction) *)
+        last_compact := 0.
+      | [] -> () in
+  (* the heap given back (a compaction: every domain stops meanwhile, 0.4
+     to 0.9 s on x86-64 for 700 MB); memory short: given back first, a tab
+     discarded only if that was done in the last 30 s *)
+  let compact why =
+    let f0 = free_mb () and h0, _ = heap_mb () and t0 = now () in
+    Gc.compact ();
+    let h1, _ = heap_mb () in
+    heap_floor := h1; last_compact := now (); Atomic.set memory_short false; Atomic.set compact_due false;
+    Mynos.log (Printf.sprintf "ariadne: heap given back (%s) in %.0f ms: %d -> %d MB, the system's free %d -> %d MB\n"
+                 why ((now () -. t0) *. 1000.) h0 h1 f0 (free_mb ())) in
+  (* (the watcher's flag read again here: what a compaction gave back
+     since it looked) *)
+  let maintain () =
+    if Atomic.get memory_short && (let f = free_mb () in f >= 0 && f < discard_mb) then
+      (if now () -. !last_compact >= 30. then compact "memory short" else discard ())
+    else if Atomic.get compact_due then (Atomic.set compact_due false; compact "idle") in
   (* a form sent: by a button, or by Enter in a field (with the form's
      first submit button) *)
   (* an event for the page's scripts: whether its default action stays *)
@@ -4015,8 +4110,16 @@ let window first =
          (match s.dom.mic_asks with
           | id :: rest ->
             s.dom.mic_asks <- rest;
-            if not (mic_has ()) then answer id "none"
-            else (match Hashtbl.find_opt mic_choice origin with
+            let what = ask_what s id in
+            let audio = what <> "video" and video = what <> "audio" in
+            (* (each device's choice; both asked: allowed if both are) *)
+            let choice = match (if audio then Hashtbl.find_opt mic_choice origin else Some true),
+                               (if video then Hashtbl.find_opt cam_choice origin else Some true) with
+              | Some false, _ | _, Some false -> Some false
+              | Some true, Some true -> Some true
+              | _ -> None in
+            if (audio && not (mic_has ())) || (video && not (cam_has ())) then answer id "none"
+            else (match choice with
                 | Some true -> answer id "granted"
                 | Some false -> answer id "denied"
                 (* (WPT's runner: no one to ask, the asks allowed, as the
@@ -4112,8 +4215,10 @@ let window first =
             Gfx.fill g tx 4 (tab_w - 2) (strip_h - 4) (if shown then 0x1B3A57 else 0x22405C);
             let title = match t.loading with
               | Some (u, _) -> "loading " ^ u
-              | None -> if t.shown.title <> "" then t.shown.title else if t.address <> "" then t.address else "New tab" in
-            let live = match t.shown.session with Some s -> s.Scripts.dom.mic_live | None -> false in
+              | None -> match t.discarded with
+                | Some (_, _, title) when title <> "" -> title
+                | _ -> if t.shown.title <> "" then t.shown.title else if t.address <> "" then t.address else "New tab" in
+            let live = match t.shown.session with Some s -> s.Scripts.dom.mic_live || s.dom.cam_live | None -> false in
             if live then Gfx.fill g (tx + 7) 12 8 8 0xE53935;
             let title_x = if live then tx + 12 else tx in
             ignore (Gfx.text ~max:(max 1 ((tab_w - 30 - (if live then 12 else 0)) / Gfx.char_w)) g (title_x + 8) 9 title
@@ -4131,6 +4236,12 @@ let window first =
       if Gui.button ~h:20 ui plus_x 4 26 "+" then (ignore (open_tab "about:start"); ui.Gui.field <- 1);
       if List.mem "\020" ui.Gui.keys then (ignore (open_tab "about:start"); ui.Gui.field <- 1);
       if List.mem "\023" ui.Gui.keys then close_tab !cur;
+      (* a tab discarded, shown again: loaded again, where it was scrolled *)
+      (match !cur.discarded with
+       | Some (u, sc, _) -> !cur.discarded <- None; !cur.arrival_scroll <- Some sc; start ~tab:!cur u
+       | None -> ());
+      !cur.shown_at <- now ();
+      if Atomic.get memory_short || Atomic.get compact_due then maintain ();
       let st = !cur in
       (* (the page's zoom: its CSS pixel's size in the window's) *)
       let z = page_zoom st.shown in
@@ -6323,24 +6434,31 @@ incr frames_painted;
          else begin
            let y0 = height - 24 in
            Gfx.fill g 0 y0 width 24 0xFFE0B2;
-           let text = Printf.sprintf "%s wants to use your microphone" origin in
+           let what = ask_what s id in
+           let text = Printf.sprintf "%s wants to use your %s" origin
+               (match what with "video" -> "camera" | "both" -> "camera and microphone" | _ -> "microphone") in
            let cols = (width - 200) / Gfx.char_w in
            ignore (Gfx.text ~max:cols g 8 (y0 + 4) text 0x5D3A00);
            let allow = Gui.button ~h:20 ui (width - 176) (y0 + 2) 80 "Allow" in
            let block = Gui.button ~h:20 ui (width - 90) (y0 + 2) 80 "Block" in
            if (allow || block) && locked then begin
              mic_bar := None;
-             Hashtbl.replace mic_choice origin allow;
+             if what <> "video" then Hashtbl.replace mic_choice origin allow;
+             if what <> "audio" then Hashtbl.replace cam_choice origin allow;
+             s.dom.ask_what <- List.remove_assoc id s.dom.ask_what;
              ignore (Scripts.eval s ~name:"microphone" ~entry:"__micAnswer" (Printf.sprintf "[%d, %S]" id (if allow then "granted" else "denied")))
            end
          end
        | _ ->
          (match st.shown.session with
-          | Some s when s.Scripts.dom.mic_live && not full && st.find = None ->
+          | Some s when (s.Scripts.dom.mic_live || s.dom.cam_live) && not full && st.find = None ->
             let y0 = height - 22 in
-            Gfx.fill g (width - 180) y0 180 22 0xFDECEA;
-            Gfx.fill g (width - 172) (y0 + 7) 8 8 0xE53935;
-            ignore (Gfx.text g (width - 158) (y0 + 3) "Microphone in use" 0x8E1B16)
+            let text = match s.dom.mic_live, s.dom.cam_live with
+              | true, true -> "Camera and microphone in use" | false, _ -> "Camera in use" | _ -> "Microphone in use" in
+            let w = 22 + String.length text * Gfx.char_w + 8 in
+            Gfx.fill g (width - w) y0 w 22 0xFDECEA;
+            Gfx.fill g (width - w + 8) (y0 + 7) 8 8 0xE53935;
+            ignore (Gfx.text g (width - w + 22) (y0 + 3) text 0x8E1B16)
           | _ -> ()));
       frames_time := !frames_time +. (now () -. t_frame);
       (* (a frame that painted: what showing a change costs) *)

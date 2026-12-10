@@ -139,6 +139,64 @@ browsers.
     switch and two constants, noted in third_party/mbedtls/README.md);
     the SRTP itself rtcd's (srtp.c, mbedTLS's GCM). Offered as Chrome
     does: AES-256-GCM, AES-128-GCM, then AES128_CM_HMAC_SHA1_80.
+12. **Received video** (mynos-3a9g.116.5, the owner's go 2026-12-10),
+    as the sound's way (choice 2), decoding where YouTube's VP8 is:
+    - **rtcd** rebuilds VP8's frames (RFC 7741) for each video line
+      bound (its SSRCs a=ssrc-group:FID's, RTX's unwrapped, RFC 4588):
+      the packets held by sequence number, a frame given once whole,
+      in order, from a key frame. A missing packet asked again (NACK,
+      RFC 4585, each 40 ms, ten times at most); a frame not recovered
+      in 400 ms lost: a key frame asked for (FIR, RFC 5104, if the remote
+      takes it and not PLI, Meet's; else PLI), the frames dropped until
+      it comes. The frames go into a ring lent to mediad (rtc_vring.h:
+      a megabyte, whole frames), written only while mediad reads it.
+    - **mediad** plays a session attached to that ring (rtc_attach):
+      VP8 through vcodec (libvpx), live (each picture shown once
+      decoded, none dropped as late), into the vring Ariadne blits.
+    - **Ariadne:** a video transceiver's remote track carries the
+      stream's token; a `<video>` whose `srcObject` has it opens that
+      session, ready (loadedmetadata, videoWidth) at its first picture,
+      resize when the pictures' size changes (another layer); the track
+      unmuted while packets come, muted after 3 s without; `getStats`'
+      inbound-rtp for video (frames, key frames, size, NACK, PLI, FIR,
+      packets lost).
+    - Not sent: transport-cc, REMB (the sender's estimate its own);
+      VP9, AV1, H.264 received (VP8 only answered).
+13. **The camera and video sent** (mynos-3a9g.116.3; the owner's
+    choices 2026-12-10: VP8 encoded in rtcd, camera/1 read by mediad
+    alone, 640x360 at 15 a second):
+    - **camera/1** (`mynos_camera.h`): a camera's driver registers
+      `camera`; only the process that registered `media` may open it.
+      Open gives a ring of three I420 pictures, the driver's, lent to
+      mediad, filled while its `wanted` is 1. `tests/camera/testcam` is
+      a test camera (as `tonemic` a test microphone): colour bars, a
+      square, the picture's number. A USB video class driver later.
+    - **mediad** opens the camera at 640x360, 15 a second, while
+      something wants its pictures, and closes it two seconds after the
+      last is done: a session showing it (`camera_attach`: a raw I420
+      picture through the video path, live), or a call's ring of rtcd's
+      (rtcring/1 kinds 5 and 6, the same layout) it fills with the
+      newest picture.
+    - **Ariadne:** `getUserMedia({video})` asks the user (the same bar:
+      "wants to use your camera", or "camera and microphone"; a choice
+      per origin and device, for the session); a `videoinput` device;
+      the video track's settings 640x360 at 15; a `<video>` whose
+      `srcObject` has it shows the camera (the track stopped or
+      disabled: its session dropped, the camera off when nothing else
+      wants it); a sign "Camera in use".
+    - **rtcd** encodes VP8 (libvpx 1.17.0's encoder, real-time only:
+      `third_party/libvpx/vp8enc-*.txt`, `config-vp8enc`; `venc.c`: no
+      frames held back, constant rate, 500 kbit/s, cpu-used -6, a key
+      frame only when asked) in a thread of its own, outside the lock
+      (the call's sound goes on meanwhile). A video line that sends (its
+      SSRCs and RTX's in offers and answers, a=ssrc-group:FID) is given
+      the camera by `vsend [id, on] [mid]`: a ring of rtcd's lent to
+      mediad, filled while on. RFC 7741's packets (a 15-bit picture ID,
+      1100 bytes of VP8 at most), the last 512 kept for NACK, sent again
+      as RTX (RFC 4588) if the line has it; a key frame for PLI or FIR.
+      `getStats`' outbound-rtp for video.
+    - Not yet: the rate adapted (REMB, transport-cc), simulcast, the
+      track disabled sending black pictures (it stops sending).
 
 ## Milestones and tests
 
@@ -289,6 +347,16 @@ the Pi.
   (Ariadne already admitted in that conference: "Join now"): the owner
   heard tonemic's 440 Hz, and Ariadne's sound card played the owner's
   voice (recorded: speech's levels and pauses, silence before joining).
+  Then (2026-12-10): Meet's icons drawn (fonts: GSUB's ligatures for web
+  fonts, fontd's new request); the call view drawn (its toolbar, the
+  tiles). reCAPTCHA, the owner's way ("the legitimate way": its script's
+  failures debugged as any page's, nothing faked): Google's public v3
+  demo gives Ariadne a token its backend verifies; on a fresh meeting the
+  test account knocked, Meet's reCAPTCHA Enterprise token resolved, no
+  error in its frame, the owner admitted it with no warning, and heard
+  the tone. The earlier "failed to generate a token" not seen again
+  (before the event, getStats and SSRC fixes; that session since signed
+  out by Google). Milestone 4's call works: join, knock, sound both ways.
 - Not yet: STUN and TURN servers (server reflexive and relayed
   candidates), ICE restarts, RTCP's reports, data channels (choice 10),
   the descriptions' directions (an offer is always `sendrecv`), more than
@@ -299,8 +367,8 @@ the Pi.
 
 ## Not now
 
-- Video (.116.3: a camera driver, VP8 or H.264 encoded live), screen
-  sharing, simulcast.
+- A USB camera's driver (the video class); screen sharing; simulcast.
+  (Received video: choice 12; the camera and video sent: 13.)
 - DTMF, insertable streams, `RTCRtpScriptTransform`.
 - IPv6; mDNS on the network (another machine's `.local` candidates).
 

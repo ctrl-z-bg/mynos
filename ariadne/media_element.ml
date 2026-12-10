@@ -264,11 +264,11 @@ let run r ~url ~credentials ~referrer ~dest =
 (* a MediaSource's resource (Media Source Extensions, V2): no bytes
    fetched, its session attached to the page's MediaSource (mediad's,
    mse/1: the page's script appends to it); open until dropped *)
-let run_mse r ~source =
+let run_attached r attach =
   (match Media.open_session ~hint:"" () with
    | exception e -> push r [ "neterror"; "no media service: " ^ message e ]
    | session ->
-     match Media.mse_attach session source with
+     match attach session with
      | exception e -> push r [ "neterror"; message e ]; (try Media.close session with _ -> ())
      | () ->
        Mutex.protect r.m (fun () ->
@@ -327,7 +327,27 @@ let call ~owner ~page op args =
               restart = None; dropped = false; meta = false; lengthed = true; hold = false; owner;
               video = None; ring = None; ring_failed = None; playing = false; follow = false; length = -1 } in
     let id = Mutex.protect ress_lock (fun () -> incr next_id; Hashtbl.replace ress !next_id r; !next_id) in
-    Loader.spawn "media" (fun () -> run_mse r ~source:(int_of_string source));
+    Loader.spawn "media" (fun () -> run_attached r (fun s -> Media.mse_attach s (int_of_string source)));
+    [ string_of_int id ]
+  (* a call's received video (a MediaStream's remote video track): its
+     session attached to rtcd's stream [token], live *)
+  | "mediaOpenRtc", [ token ] ->
+    let r = { m = Mutex.create (); cv = Condition.create (); session = None; hint = ""; want_play = false;
+              want_volume = None; want_route = 0; events = Queue.create (); fed = 0;
+              restart = None; dropped = false; meta = false; lengthed = true; hold = false; owner;
+              video = None; ring = None; ring_failed = None; playing = false; follow = false; length = -1 } in
+    let id = Mutex.protect ress_lock (fun () -> incr next_id; Hashtbl.replace ress !next_id r; !next_id) in
+    Loader.spawn "media" (fun () -> run_attached r (fun s -> Media.rtc_attach s (int_of_string token)));
+    [ string_of_int id ]
+  (* the camera's pictures (getUserMedia's video track, the page
+     allowed): its session attached to the camera, live *)
+  | "mediaOpenCam", [] ->
+    let r = { m = Mutex.create (); cv = Condition.create (); session = None; hint = ""; want_play = false;
+              want_volume = None; want_route = 0; events = Queue.create (); fed = 0;
+              restart = None; dropped = false; meta = false; lengthed = true; hold = false; owner;
+              video = None; ring = None; ring_failed = None; playing = false; follow = false; length = -1 } in
+    let id = Mutex.protect ress_lock (fun () -> incr next_id; Hashtbl.replace ress !next_id r; !next_id) in
+    Loader.spawn "media" (fun () -> run_attached r Media.camera_attach);
     [ string_of_int id ]
   (* a video's pictures shown and dropped (its ring's header, mediad's) *)
   | "mediaQuality", [ id ] ->
@@ -374,6 +394,17 @@ let call ~owner ~page op args =
        (* (the info, once mediad has it: the last piece's may come after
           the fetch has ended; an Ogg's duration after its end is in) *)
        if not (r.meta && r.lengthed) then tell_info r;
+       (* (the pictures' own size changed: a call's video, another
+          layer's; the ring's header says it) *)
+       (match r.ring, r.video with
+        | Some (_, _, g), Some (vw, vh) ->
+          let w = g.Gfx.width in
+          let pw = Gfx.get g (6 mod w) (6 / w) land 0xFFFFFF and ph = Gfx.get g (7 mod w) (7 / w) land 0xFFFFFF in
+          if pw > 0 && ph > 0 && pw <= 8192 && ph <= 8192 && (pw <> vw || ph <> vh) then begin
+            r.video <- Some (pw, ph);
+            push r [ "video"; string_of_int pw; string_of_int ph ]
+          end
+        | _ -> ());
        let evs = Mutex.protect r.m (fun () -> let l = List.of_seq (Queue.to_seq r.events) in Queue.clear r.events; l) in
        let st = match Option.map Media.status (Mutex.protect r.m (fun () -> r.session)) with
          | None -> [ "status"; "0"; "0"; "" ]
@@ -438,4 +469,5 @@ let videos_playing () =
 let wire (t : Dom_api.t) ~page =
   let owner = new_owner () in
   t.media <- call ~owner ~page;
-  t.media_end <- (fun () -> drop_owner owner)
+  t.media_end <- (fun () -> drop_owner owner);
+  t.media_playing <- (fun () -> Mutex.protect ress_lock (fun () -> Hashtbl.fold (fun _ r acc -> acc || (r.owner = owner && r.playing)) ress false))

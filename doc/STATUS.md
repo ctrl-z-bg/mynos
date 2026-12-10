@@ -4674,3 +4674,40 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   qemu lists and imports them with no `ipc trust`, 27 of 27; tried in
   the graphical session with two MyNOS. Checked: the three builds,
   lanes c and e.
+- **2026-12-10** — The native compiler on the 64-bit builds' disks by
+  default (the owner): a whole `tools/build-x86_64.sh` or
+  `build-aarch64.sh` ends with `tools/build-toolchain-mynos.sh` and
+  `tools/toolchain-to-disk.sh`, which copies `/disk/ocaml` only when it
+  changed (`/disk/ocaml/.sum`), makes a disk under 256 MB larger first,
+  and leaves a disk in use as it is; `TOOLCHAIN=0` without it. So
+  `pkg optimize` and the Packages window's Optimize work on x86-64 and
+  AArch64 in QEMU after a build (doc/decisions/ocaml-native.md).
+- **2026-12-10** — Lane h's IPC pair no longer waits 40 minutes when
+  the two machines are not paired (mynos-bi6o): the cause, in agent1's
+  logs, was keys lost while B's console was busy ("ipc trust" without
+  its " a" only listed the machines). `ipc trust` is typed again once if
+  its question does not come; not paired, or B refusing A's first link,
+  is a FAIL and the rest of the section is skipped. And
+  `ARCH=x86_64|aarch64 tools/run-tests.sh` from the sources runs in that
+  architecture's tree, the scripts synced, as run-tests-all.sh does:
+  from the sources it gave QEMU the i386's ocamlrun (the 64-bit kernel
+  refused it, init never started, the lane waited without end) and made
+  its disks where QEMU did not look. Checked: lane g on i386 and x86_64,
+  lane h on aarch64.
+- **2026-12-10** — Each processor's load (mynos-vva4): a runtime
+  primitive, `caml_mynos_cpu_times`, over the kernel's counters
+  (kstat.h, `MYNOS_TRACE_COUNTERS`: the cycles now and each processor's
+  cycles in its idle thread), behind a module of its own, `Cpus` (as
+  `Machine`: a bytecode program names the primitives of every module it
+  links). `top` prints a line `CPU0 12%  CPU1 3% ...`, `htop` a meter for
+  each processor (two columns from three on, as Linux's htop),
+  `sysmonitor` a bar for each under the processors' graph; the total is
+  their average, in cycles, no longer the idle process's ticks. utils 1.4
+  and sysmonitor 1.2 (not published) are linked against this tree's
+  primitives with a `MIN_MYNOS`: no fallback for an older MyNOS (the
+  owner: everything is in development). Lane g checks it on x86-64 and
+  AArch64: with a loop of sh's in the background, one processor of four
+  at 85% or more and the other three at 25% or less. Lane g's media
+  command line now waits for up to 240 s, not 90: on the emulated i386
+  Ariadne's checks and mediatool's took more, and the boot ended before
+  ringtest's and the sound's checks (they failed on main too).

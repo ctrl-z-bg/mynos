@@ -41,6 +41,8 @@
 #include "webaudio.h"
 #include "mse.h"
 #include "vcodec.h"
+#include "../rtc/rtc_vring.h"
+#include "camera.h"
 
 #define SERVICE  "media"
 #define PROTOCOL "media/1"
@@ -54,7 +56,10 @@
 #define MSE "mse/1"
 /* rtcd's rings (../rtc/rtc_ring.h), a call's sound: request kind 0, attach
    (token:F, then the ring, shared, on the same connection), 1 detach
-   (token), 2 the microphone wanted (token) -> unit */
+   (token), 2 the microphone wanted (token); 3 and 4 a received video
+   stream's ring (rtc_vring.h) attached, detached; 5 and 6 a ring for a
+   call's video sent (mynos_camera.h's layout, camera.c fills it)
+   attached, detached -> unit */
 #define RTCRING "rtcring/1"
 
 #define MAXSESSION 64
@@ -871,7 +876,7 @@ static void * video_thread(void * arg)
       last_pts = pic.pts;
       if (target >= 0 && pic.pts + frame_us <= target) continue;   /* (before a seek's place) */
       /* late by more than a frame: not shown (but the first) */
-      if (s->vstarted && s->state == S_PLAYING && media_us(s) - pic.pts > frame_us) {
+      if (!s->m.live && s->vstarted && s->state == S_PLAYING && media_us(s) - pic.pts > frame_us) {
         s->vdropped++;
         if (s->vhdr) s->vhdr[VR_DROPPED] = (unsigned int)(s->vdropped & 0xFFFFFF);
         continue;
@@ -895,7 +900,7 @@ static void * video_thread(void * arg)
       if (s->vnew) continue;                     /* (for the ring before: the next for the new) */
       conv = s->vhdr;
       /* its time: shown once the media's time reaches it */
-      while (!s->vstop && gen == s->vgen && s->vstarted) {
+      while (!s->m.live && !s->vstop && gen == s->vgen && s->vstarted) {
         long long due;
         if (s->state != S_PLAYING) { timed_wait(&vwake, 50000); continue; }
         due = pic.pts - media_us(s);
@@ -1037,6 +1042,12 @@ static const wire_request_doc requests[] = {
     "The sound heard now, its frequencies: 32 bands, log-spaced from 40 Hz to 16 kHz, each a "
     "byte (0: -72 dB or less, 255: full scale), from the 2048 frames before the card's place "
     "(the first answer starts keeping them: zeros at first)." },
+  { 0, "rtc_attach", "(session:I,token:I)", "U",
+    "The session plays a call's received video (rtcd's stream, its token), VP8, live: "
+    "each picture shown once decoded, no sound, no end." },
+  { 0, "camera_attach", "session:I", "U",
+    "The session shows the camera's pictures (camera/1's, opened while something shows or "
+    "sends them), live: no sound, no end. The caller asked the user (getUserMedia)." },
 };
 
 static void describe(int ch)
@@ -1113,9 +1124,118 @@ static void objects(int ch, wire_reader * r, int caller, object_call call)
   pthread_cond_signal(&wake);
 }
 
+/* ---- a call's received video (rtcd's rings, ../rtc/rtc_vring.h): a
+   session attached to one (rtc_attach) plays its frames, VP8, live: no
+   sound, no end, each picture shown once decoded ---- */
+
+#define RTC_VLENT 64
+static struct { double token; mynos_msg_t * m; } rtc_vlent[RTC_VLENT];
+
+struct rplay {
+  double token;
+  struct rtc_vring * v;                  /* (NULL: rtcd took it back) */
+  unsigned char * buf;
+  size_t cap;
+  uint32_t last_ts;
+  long long pts;                         /* (the last frame's, in us) */
+  int started;
+};
+
+static int rtc_open(struct media * m)
+{
+  struct rplay * p = m->st;
+  const uint8_t * f;
+  uint32_t ts, flags;
+  int n;
+  if (!p->v) return media_fail(m, "the call's video ended");
+  /* (its first key frame: the picture's size) */
+  while ((n = rtc_vpeek(p->v, &f, &ts, &flags)) >= 0) {
+    if ((flags & RTC_VKEY) && n >= 10 && f[3] == 0x9d && f[4] == 0x01 && f[5] == 0x2a) {
+      m->vcodec = VCODEC_VP8;
+      m->vwidth = (f[6] | f[7] << 8) & 0x3FFF;
+      m->vheight = (f[8] | f[9] << 8) & 0x3FFF;
+      m->codec = NULL;                    /* (video alone: a timeline of milliseconds) */
+      m->rate = 1000;
+      m->channels = 2;
+      m->duration = -1;
+      m->live = 1;
+      return MEDIA_OK;
+    }
+    rtc_vnext(p->v, (uint32_t)n);
+  }
+  return MEDIA_MORE;
+}
+
+static int rtc_decode(struct media * m) { (void)m; return MEDIA_MORE; }
+
+static void rtc_close(struct media * m)
+{
+  struct rplay * p = m->st;
+  if (!p) return;
+  if (p->v) __atomic_store_n(&p->v->reading, 0, __ATOMIC_RELEASE);
+  free(p->buf);
+  free(p);
+  m->src->ended = 0;
+}
+
+static int rtc_seek(struct media * m, long long frame, size_t * need) { (void)m; (void)frame; (void)need; return MEDIA_OK; }
+
+/* the next frame, copied (the ring's place given back at once); its time
+   from its RTP timestamp (90 kHz) */
+static int rtc_video(struct media * m, struct vpacket * pk)
+{
+  struct rplay * p = m->st;
+  const uint8_t * f;
+  uint32_t ts, flags;
+  int n;
+  if (!p->v) return MEDIA_END;
+  if ((n = rtc_vpeek(p->v, &f, &ts, &flags)) < 0) return MEDIA_MORE;
+  if ((size_t)n > p->cap) {
+    unsigned char * b = realloc(p->buf, (size_t)n);
+    if (!b) { rtc_vnext(p->v, (uint32_t)n); return MEDIA_MORE; }
+    p->buf = b;
+    p->cap = (size_t)n;
+  }
+  memcpy(p->buf, f, (size_t)n);
+  rtc_vnext(p->v, (uint32_t)n);
+  if (p->started) p->pts += (long long)(int32_t)(ts - p->last_ts) * 100 / 9;
+  p->started = 1;
+  p->last_ts = ts;
+  pk->data = p->buf;
+  pk->len = (size_t)n;
+  pk->pts = p->pts;
+  pk->key = (flags & RTC_VKEY) != 0;
+  return MEDIA_OK;
+}
+
+static const struct format format_rtc = { "rtc", rtc_open, rtc_decode, rtc_close, rtc_seek, rtc_video };
+
+static int rtc_attach(struct media * m, double token, const char ** err)
+{
+  struct rplay * p;
+  int i;
+  for (i = 0; i < RTC_VLENT && !(rtc_vlent[i].m && rtc_vlent[i].token == token); i++) ;
+  if (i == RTC_VLENT) { *err = "rtc_attach: no such video stream"; return -1; }
+  if (!(p = calloc(1, sizeof *p))) { *err = "mediad: out of memory"; return -1; }
+  p->token = token;
+  p->v = (struct rtc_vring *)rtc_vlent[i].m->start;
+  if (__atomic_load_n(&p->v->reading, __ATOMIC_ACQUIRE)) { free(p); *err = "rtc_attach: the video stream is shown already"; return -1; }
+  rtc_vflush(p->v);
+  __atomic_store_n(&p->v->want_key, 1, __ATOMIC_RELEASE);
+  __atomic_store_n(&p->v->reading, 1, __ATOMIC_RELEASE);
+  m->st = p;
+  m->fmt = &format_rtc;
+  m->duration = -1;
+  m->limit = -1;
+  m->target = -1;
+  return 0;
+}
+
 /* the rings lent: their messages, freed when rtcd takes them back */
 #define RTC_LENT 64
 static struct { double token; mynos_msg_t * m; } rtc_lent[RTC_LENT];
+/* (and the rings for the video sent) */
+static struct { double token; mynos_msg_t * m; } cam_lent[RTC_VLENT];
 
 static void rtcring(int ch, wire_reader * r)
 {
@@ -1140,6 +1260,46 @@ static void rtcring(int ch, wire_reader * r)
     for (i = 0; i < RTC_LENT; i++)
       if (rtc_lent[i].m && rtc_lent[i].token == token) mynos_freeMsg(&rtc_lent[i].m);
   } else if (kind == 2) wa_rtc_mic();
+  else if (kind == 3) {                            /* (a video stream's ring) */
+    mynos_msg_t * m = NULL;
+    unsigned int got;
+    pthread_mutex_unlock(&lock);
+    got = mynos_recv(ch, &m, 0, 2000);
+    pthread_mutex_lock(&lock);
+    for (i = 0; i < RTC_VLENT && rtc_vlent[i].m; i++) ;
+    if ((int)got < 0 || !m || i == RTC_VLENT || m->size < sizeof(struct rtc_vring)
+        || ((struct rtc_vring *)m->start)->magic != RTC_VRING_MAGIC) {
+      if (m) mynos_freeMsg(&m);
+      reply_error(ch, "rtcring: no video ring");
+      return;
+    }
+    rtc_vlent[i].token = token; rtc_vlent[i].m = m;
+  } else if (kind == 4) {
+    /* (its sessions: the stream ended, their last picture stays) */
+    for (i = 0; i < MAXSESSION; i++)
+      if (sessions[i].used && sessions[i].m.fmt == &format_rtc && ((struct rplay *)sessions[i].m.st)->token == token)
+        ((struct rplay *)sessions[i].m.st)->v = NULL;
+    for (i = 0; i < RTC_VLENT; i++)
+      if (rtc_vlent[i].m && rtc_vlent[i].token == token) mynos_freeMsg(&rtc_vlent[i].m);
+  }
+  else if (kind == 5) {                            /* (a ring for the video sent) */
+    mynos_msg_t * m = NULL;
+    unsigned int got;
+    pthread_mutex_unlock(&lock);
+    got = mynos_recv(ch, &m, 0, 2000);
+    pthread_mutex_lock(&lock);
+    for (i = 0; i < RTC_VLENT && cam_lent[i].m; i++) ;
+    if ((int)got < 0 || !m || i == RTC_VLENT || camera_send_attach(token, m->start, m->size) < 0) {
+      if (m) mynos_freeMsg(&m);
+      reply_error(ch, "rtcring: no camera ring");
+      return;
+    }
+    cam_lent[i].token = token; cam_lent[i].m = m;
+  } else if (kind == 6) {
+    camera_send_detach(token);
+    for (i = 0; i < RTC_VLENT; i++)
+      if (cam_lent[i].m && cam_lent[i].token == token) mynos_freeMsg(&cam_lent[i].m);
+  }
   else { reply_error(ch, "rtcring: unknown request"); return; }
   reply_unit(ch);
   pthread_cond_signal(&wake);
@@ -1403,6 +1563,29 @@ static void handle(int ch, const char * msg, unsigned int len, int caller)
     reply_unit(ch);
     return;
   }
+  case 21: {                                       /* rtc_attach */
+    int sid = (int)wire_get_int(&r);
+    double token = (double)wire_get_int(&r);
+    const char * err = NULL;
+    END();
+    if (!(s = owned(ch, sid, caller))) return;
+    if (s->m.opened || s->m.fmt) { reply_error(ch, "rtc_attach: the session has a media already"); return; }
+    if (rtc_attach(&s->m, token, &err) < 0) { reply_error(ch, err); return; }
+    reply_unit(ch);
+    pthread_cond_signal(&wake);
+    return;
+  }
+  case 22: {                                       /* camera_attach */
+    int sid = (int)wire_get_int(&r);
+    const char * err = NULL;
+    END();
+    if (!(s = owned(ch, sid, caller))) return;
+    if (s->m.opened || s->m.fmt) { reply_error(ch, "camera_attach: the session has a media already"); return; }
+    if (camera_attach(&s->m, &err) < 0) { reply_error(ch, err); return; }
+    reply_unit(ch);
+    pthread_cond_signal(&wake);
+    return;
+  }
   case 16: {                                       /* mse_attach */
     int sid = (int)wire_get_int(&r), id = (int)wire_get_int(&r);
     const char * err = NULL;
@@ -1483,6 +1666,7 @@ int main(void)
     return 1;
   }
   wa_set_sink(&wa_sink);
+  camera_start();
   /* the decoders want more stack than a thread's default */
   pthread_attr_init(&attr);
   pthread_attr_setstacksize(&attr, 1 << 20);

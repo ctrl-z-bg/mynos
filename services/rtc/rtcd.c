@@ -34,6 +34,17 @@
  *   send [id, on, muted]     (a track sends the microphone, or not)
  *   events [id]              -> [] [kind, value, kind, value...]
  *   stats [id]               -> [sent, received, lost, concealed, connected]
+ *   vring [id]               -> [k, token]  (a received video stream: its
+ *                               frames' ring lent to mediad, rtc_vring.h)
+ *   vbind [id, k] [mid]      (stream k: the video m-line mid's)
+ *   vsend [id, on] [mid]     (the video m-line mid sends the camera, or
+ *                               not: its pictures' ring lent to mediad,
+ *                               which fills it while on; webrtc.md, 13)
+ *   vtstats [id] [mid]       -> [ssrc, packets, bytes, frames, keys, nacks,
+ *                               plis, firs, retransmitted, width, height]
+ *   vstats [id, k]           -> [ssrc, packets, bytes, frames, keys, lost
+ *                               (frames), nacks, plis, firs, width, height,
+ *                               dropped (the ring full), packets lost]
  *   close [id]
  *   forget                   (the group's connections, all closed)
  * Two threads: the requests (main), and the call's, which every 10 ms
@@ -42,6 +53,7 @@
  */
 
 #include <errno.h>
+#include <stddef.h>
 #include <fcntl.h>
 #include <poll.h>
 #include <pthread.h>
@@ -53,6 +65,7 @@
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#include <time.h>
 #include <mynos.h>
 #include <mynos_wire.h>
 #include <mynos_registry.h>
@@ -60,6 +73,9 @@
 #include "dtls.h"
 #include "sctp.h"
 #include "rtc_ring.h"
+#include "rtc_vring.h"
+#include "venc.h"
+#include <mynos_camera.h>
 
 #define SERVICE "rtc"
 #define PROTOCOL "rtc/1"
@@ -82,6 +98,11 @@ struct conn {
   /* (the other received streams' rings: pc_bind_stream's 1 to 7, each a
      remote track's at mediad, its token) */
   struct { struct rtc_ring * ring; size_t size; double token; int lent; } xr[8];
+  /* (the received video streams' rings: pc_bind_video's 0 to 7) */
+  struct { struct rtc_vring * ring; size_t size; double token; int lent, live; unsigned seen; long long at; } vr[8];
+  /* (the video lines that send the camera: the pictures' ring, mediad's
+     to fill (mynos_camera.h's layout), its token) */
+  struct { struct mynos_camera_ring * ring; size_t size; double token; int lent; char mid[33]; } vs[4];
   uint32_t mdns_ip;
 };
 
@@ -94,7 +115,8 @@ static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static int media_port = -1;
 
 /* rtcring/1 to mediad: kind 0 attach (token, then the ring shared), 1
-   detach (token), 2 the microphone wanted (token) */
+   detach (token), 2 the microphone wanted (token); 3 and 4 a video
+   stream's ring (rtc_vring.h) attached, detached */
 static int media_ring(int kind, double token, void * mem, size_t size)
 {
   wire_writer w;
@@ -242,6 +264,8 @@ static void conn_close(struct conn * c)
   if (!c->used) return;
   if (c->ring_lent) media_ring(1, c->token, NULL, 0);
   for (i = 1; i < 8; i++) if (c->xr[i].ring) { if (c->xr[i].lent) media_ring(1, c->xr[i].token, NULL, 0); free(c->xr[i].ring); }
+  for (i = 0; i < 8; i++) if (c->vr[i].ring) { if (c->vr[i].lent) media_ring(4, c->vr[i].token, NULL, 0); free(c->vr[i].ring); }
+  for (i = 0; i < 4; i++) if (c->vs[i].ring) { if (c->vs[i].lent) media_ring(6, c->vs[i].token, NULL, 0); free(c->vs[i].ring); }
   pc_free(c->pc);
   if (c->fd >= 0) close(c->fd);
   for (i = 0; i < c->nev; i++) { free(c->ev[i].kind); free(c->ev[i].value); }
@@ -252,6 +276,46 @@ static void conn_close(struct conn * c)
 }
 
 /* ---- the call's thread ---- */
+
+/* a connection's received video: its frames into their rings while
+   mediad reads them (a frame that does not fit: dropped, a key frame
+   asked for) */
+static void video_out(struct conn * c)
+{
+  static uint8_t f[RTC_VRING_BYTES / 2];
+  int k;
+  for (k = 0; k < 8; k++) {
+    struct rtc_vring * v = c->vr[k].ring;
+    struct pc_vstats st;
+    uint32_t ts;
+    int n, key, reading;
+    if (!v) continue;
+    reading = (int)__atomic_load_n(&v->reading, __ATOMIC_ACQUIRE);
+    pc_video_reader(c->pc, k, reading, reading && __atomic_exchange_n(&v->want_key, 0, __ATOMIC_ACQ_REL));
+    while (reading && (n = pc_pull_video(c->pc, k, f, sizeof f, &ts, &key)) > 0)
+      if (rtc_vwrite(v, f, (uint32_t)n, ts, key ? RTC_VKEY : 0) < 0) { v->dropped++; pc_video_reader(c->pc, k, 1, 1); break; }
+    pc_video_stats(c->pc, k, &st);
+    /* (its packets flowing, or none for 3 s: the remote track unmuted,
+       muted) */
+    {
+      struct timespec now;
+      long long ms;
+      char kv[8];
+      clock_gettime(CLOCK_MONOTONIC, &now);
+      ms = (long long)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+      snprintf(kv, sizeof kv, "%d", k);
+      if (st.packets != c->vr[k].seen) {
+        c->vr[k].seen = st.packets; c->vr[k].at = ms;
+        if (!c->vr[k].live) { c->vr[k].live = 1; push_event(c, "vlive", (const uint8_t *)kv, (int)strlen(kv)); }
+      } else if (c->vr[k].live && ms - c->vr[k].at > 3000) {
+        c->vr[k].live = 0;
+        push_event(c, "vdead", (const uint8_t *)kv, (int)strlen(kv));
+      }
+    }
+    v->frames = st.frames; v->keys = st.keys; v->width = st.width; v->height = st.height;
+    v->key_requests = st.plis + st.firs;
+  }
+}
 
 static void * call_thread(void * arg)
 {
@@ -307,9 +371,80 @@ static void * call_thread(void * arg)
             if (rtc_write(&c->xr[k].ring->in, pcm, 960) < 960) break;
           }
       }
+      video_out(c);
     }
     pthread_mutex_unlock(&lock);
   }
+}
+
+/* ---- the video sent: its encoder's thread ---- */
+
+/* the pictures sent (the owner's choice: 640x360 at 15 a second) */
+#define VS_W 640
+#define VS_H 360
+#define VS_FPS 15
+#define VS_KBPS 500
+
+/* each line's encoder (the thread's own: freed when its line is no
+   more), the picture it last took */
+static struct { int used, conn; double token; struct venc * v; uint32_t seen; } encs[MAXPC];
+static int enc_running;
+
+static void * enc_thread(void * arg)
+{
+  static uint8_t pic[VS_W * VS_H * 3 / 2], frame[512 * 1024];
+  (void)arg;
+  for (;;) {
+    int i, k, j, work = 0;
+    for (i = 0; i < MAXPC; i++)
+      for (k = 0; k < 4; k++) {
+        struct conn * c = &conns[i];
+        struct mynos_camera_ring * r;
+        uint32_t seen;
+        uint64_t us;
+        int key, len, got_key, id;
+        char mid[33];
+        double token;
+        pthread_mutex_lock(&lock);
+        r = c->used ? c->vs[k].ring : NULL;
+        if (!r || !__atomic_load_n(&r->wanted, __ATOMIC_ACQUIRE)) { pthread_mutex_unlock(&lock); continue; }
+        token = c->vs[k].token; id = c->id;
+        for (j = 0; j < MAXPC && !(encs[j].used && encs[j].conn == id && encs[j].token == token); j++) ;
+        if (j == MAXPC) {
+          for (j = 0; j < MAXPC && encs[j].used; j++) ;
+          if (j == MAXPC) { pthread_mutex_unlock(&lock); continue; }
+          encs[j].used = 1; encs[j].conn = id; encs[j].token = token; encs[j].seen = 0;
+          encs[j].v = venc_new(VS_W, VS_H, VS_FPS, VS_KBPS);
+        }
+        seen = encs[j].seen;
+        if (!encs[j].v || r->width != VS_W || r->height != VS_H || !mynos_camera_take(r, pic, &seen, &us)) { pthread_mutex_unlock(&lock); continue; }
+        encs[j].seen = seen;
+        snprintf(mid, sizeof mid, "%s", c->vs[k].mid);
+        key = pc_video_key_asked(c->pc, mid);
+        pthread_mutex_unlock(&lock);
+        /* (encoded outside the lock: the call's sound goes on meanwhile) */
+        len = venc_encode(encs[j].v, pic, (long long)us, key, frame, sizeof frame, &got_key);
+        work = 1;
+        if (len <= 0) continue;
+        pthread_mutex_lock(&lock);
+        if (c->used && c->id == id && c->vs[k].ring && c->vs[k].token == token)
+          pc_send_video(c->pc, mid, frame, len, (uint32_t)(us * 9 / 100), got_key);
+        pthread_mutex_unlock(&lock);
+      }
+    /* (the encoders of lines gone) */
+    pthread_mutex_lock(&lock);
+    for (j = 0; j < MAXPC; j++)
+      if (encs[j].used) {
+        int alive = 0;
+        for (i = 0; i < MAXPC && !alive; i++)
+          if (conns[i].used && conns[i].id == encs[j].conn)
+            for (k = 0; k < 4; k++) if (conns[i].vs[k].ring && conns[i].vs[k].token == encs[j].token) alive = 1;
+        if (!alive) { venc_free(encs[j].v); memset(&encs[j], 0, sizeof encs[j]); }
+      }
+    pthread_mutex_unlock(&lock);
+    if (!work) mynos_sleep(5000);
+  }
+  return NULL;
 }
 
 /* ---- the requests ---- */
@@ -519,6 +654,96 @@ static const char * call(int group, const char * op, const double * n, int nn, c
     m = blen[0] < 32 ? blen[0] : 32;
     memcpy(mid, b[0], m); mid[m] = 0;
     if (pc_bind_stream(c->pc, (int)n[1], mid) < 0) return "rtcd: no such stream";
+    return NULL;
+  }
+  if (!strcmp(op, "vring")) {
+    int k;
+    uint64_t t;
+    for (k = 0; k < 8 && c->vr[k].ring; k++) ;
+    if (k == 8) return "rtcd: too many received video streams";
+    c->vr[k].size = (sizeof *c->vr[k].ring + PAGE - 1) / PAGE * PAGE;
+    if (!(c->vr[k].ring = aligned_alloc(PAGE, c->vr[k].size))) return "rtcd: out of memory";
+    memset(c->vr[k].ring, 0, offsetof(struct rtc_vring, data));
+    c->vr[k].ring->magic = RTC_VRING_MAGIC;
+    c->vr[k].ring->size = RTC_VRING_BYTES;
+    dtls_random(&t, sizeof t);
+    c->vr[k].token = (double)(t & ((1ULL << 52) - 1)) + 1;
+    if (media_ring(3, c->vr[k].token, c->vr[k].ring, c->vr[k].size) == 0) c->vr[k].lent = 1;
+    o->n[0] = k; o->n[1] = c->vr[k].token; o->nn = 2;
+    return NULL;
+  }
+  if (!strcmp(op, "vbind")) {
+    char mid[33];
+    unsigned m;
+    if (nn < 2 || nb < 1) return "rtcd: vbind's arguments";
+    m = blen[0] < 32 ? blen[0] : 32;
+    memcpy(mid, b[0], m); mid[m] = 0;
+    if ((int)n[1] < 0 || (int)n[1] >= 8 || !c->vr[(int)n[1]].ring || pc_bind_video(c->pc, (int)n[1], mid) < 0) return "rtcd: no such video stream";
+    return NULL;
+  }
+  if (!strcmp(op, "vsend")) {
+    char mid[33];
+    unsigned m;
+    int k, on = nn >= 2 && n[1] != 0;
+    if (nn < 2 || nb < 1) return "rtcd: vsend's arguments";
+    m = blen[0] < 32 ? blen[0] : 32;
+    memcpy(mid, b[0], m); mid[m] = 0;
+    for (k = 0; k < 4 && !(c->vs[k].ring && !strcmp(c->vs[k].mid, mid)); k++) ;
+    if (k == 4) {
+      uint64_t t;
+      struct mynos_camera_ring * r;
+      if (!on) return NULL;
+      for (k = 0; k < 4 && c->vs[k].ring; k++) ;
+      if (k == 4) return "rtcd: too many video lines sending";
+      c->vs[k].size = mynos_camera_ring_bytes(VS_W, VS_H);
+      if (!(r = aligned_alloc(PAGE, c->vs[k].size))) return "rtcd: out of memory";
+      memset(r, 0, CAMERA_HEADER);
+      r->magic = CAMERA_MAGIC;
+      r->width = VS_W; r->height = VS_H; r->fps = VS_FPS;
+      r->picture = VS_W * VS_H * 3 / 2;
+      r->slot = mynos_camera_slot_bytes(VS_W, VS_H);
+      c->vs[k].ring = r;
+      snprintf(c->vs[k].mid, sizeof c->vs[k].mid, "%s", mid);
+      dtls_random(&t, sizeof t);
+      c->vs[k].token = (double)(t & ((1ULL << 52) - 1)) + 1;
+      if (media_ring(5, c->vs[k].token, r, c->vs[k].size) == 0) c->vs[k].lent = 1;
+    }
+    __atomic_store_n(&c->vs[k].ring->wanted, (uint32_t)on, __ATOMIC_RELEASE);
+    if (on && !enc_running) {
+      pthread_t t;
+      pthread_attr_t attr;
+      pthread_attr_init(&attr);
+      pthread_attr_setstacksize(&attr, 1 << 20);
+      pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+      if (pthread_create(&t, &attr, enc_thread, NULL) == 0) enc_running = 1;
+      pthread_attr_destroy(&attr);
+    }
+    return NULL;
+  }
+  if (!strcmp(op, "vtstats")) {
+    char mid[33];
+    unsigned m;
+    struct pc_vtstats st;
+    if (nb < 1) return "rtcd: vtstats's arguments";
+    m = blen[0] < 32 ? blen[0] : 32;
+    memcpy(mid, b[0], m); mid[m] = 0;
+    memset(&st, 0, sizeof st);
+    if (pc_video_sent_stats(c->pc, mid, &st) < 0) return "rtcd: no such video line";
+    o->n[0] = st.ssrc; o->n[1] = st.packets; o->n[2] = (double)st.bytes; o->n[3] = st.frames; o->n[4] = st.keys;
+    o->n[5] = st.nacks; o->n[6] = st.plis; o->n[7] = st.firs; o->n[8] = st.retransmitted;
+    o->n[9] = VS_W; o->n[10] = VS_H;
+    o->nn = 11;
+    return NULL;
+  }
+  if (!strcmp(op, "vstats")) {
+    struct pc_vstats st;
+    int k = nn >= 2 ? (int)n[1] : -1;
+    pc_video_stats(c->pc, k, &st);
+    o->n[0] = st.ssrc; o->n[1] = st.packets; o->n[2] = (double)st.bytes; o->n[3] = st.frames; o->n[4] = st.keys;
+    o->n[5] = st.lost; o->n[6] = st.nacks; o->n[7] = st.plis; o->n[8] = st.firs; o->n[9] = st.width; o->n[10] = st.height;
+    o->n[11] = k >= 0 && k < 8 && c->vr[k].ring ? c->vr[k].ring->dropped : 0;
+    o->n[12] = st.packets_lost;
+    o->nn = 13;
     return NULL;
   }
   if (!strcmp(op, "close")) { conn_close(c); return NULL; }

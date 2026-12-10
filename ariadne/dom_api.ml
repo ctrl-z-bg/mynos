@@ -88,6 +88,10 @@ type t = {
   mutable mic_asks : int list;                      (* getUserMedia's asks the window answers (__micAnswer), the first first *)
   mutable mic_next : int;
   mutable mic_live : bool;                          (* a microphone's track is live: the window's sign *)
+  mutable cam_has : unit -> bool;                   (* a camera there is (the window's: "camera" registered) *)
+  mutable ask_what : (int * string) list;           (* what an ask wants: "video", "both" (none: "audio", the microphone) *)
+  mutable cam_live : bool;                          (* a camera's track is live: the window's sign *)
+  mutable rtc_live : bool;                          (* a call's connection open (webrtc.js): a page busy *)
   mutable mic_test : string option;                 (* WPT's testdriver's set_permission (the runner's only): the origin's
                                                        choice to make, "granted", "denied" or "prompt" *)
   mutable clipboard_write : string -> unit;
@@ -115,6 +119,7 @@ type t = {
   mutable websocket : string -> string list -> string list;   (* WebSockets' operations (Websocket.call) *)
   mutable media : string -> string list -> string list;       (* media elements' resources (Media_element.call) *)
   mutable media_end : unit -> unit;                            (* the page gone: its media end *)
+  mutable media_playing : unit -> bool;                        (* one of its media elements plays (the window keeps its tab) *)
   mutable frame_realm : Dom.node -> string list;
   mutable frame_window : Dom.node -> string list;
   mutable frame_views : unit -> string list;   (* the rendering's update: frames' viewports from the page's layout; those of the agent resized (their contexts) *)
@@ -227,12 +232,12 @@ let sandbox_union a b = a @ List.filter (fun f -> not (List.mem f a)) b
 
 let create ?(cookies = ((fun () -> ""), ignore)) ?(fetch = fun _ -> failwith "NetworkError: no network here")
     ?(prefetch = ignore) ?(ready = fun _ -> true) ?(clock = fun () -> 0.) doc =
-  let t = { doc; cookies; fetch; layout_stamp = (fun () -> ""); fetched = ignore; fetches = Hashtbl.create 4; spawn = (fun f -> f ()); gone = false; sleep = ignore; prefetch; prefetch_module = ignore; caret = None; caret_range = None; sel_segments = []; clipboard_read = (fun () -> ""); clipboard_write = ignore; mic_has = (fun () -> false); mic_asks = []; mic_next = 0; mic_live = false; mic_test = None; ready; nodes = Hashtbl.create 256; runtime_nodes = Hashtbl.create 256; downloads_asked = []; changed = false; image_state = (fun _ -> [ "1"; "0"; "0" ]); image_pixels = (fun _ -> []); decode_picture = (fun _ -> []); canvases = Hashtbl.create 2; set_scroll = (fun _ _ _ -> ()); images_watched = Hashtbl.create 4; images_restart = Hashtbl.create 4; geometry = no_geometry; version = 0; qcache = Hashtbl.create 64; qstamp = (-1, -1); parsed = 0; parsed_iframes = []; loading_restyled = false;
+  let t = { doc; cookies; fetch; layout_stamp = (fun () -> ""); fetched = ignore; fetches = Hashtbl.create 4; spawn = (fun f -> f ()); gone = false; sleep = ignore; prefetch; prefetch_module = ignore; caret = None; caret_range = None; sel_segments = []; clipboard_read = (fun () -> ""); clipboard_write = ignore; mic_has = (fun () -> false); mic_asks = []; mic_next = 0; mic_live = false; cam_has = (fun () -> false); ask_what = []; cam_live = false; rtc_live = false; mic_test = None; ready; nodes = Hashtbl.create 256; runtime_nodes = Hashtbl.create 256; downloads_asked = []; changed = false; image_state = (fun _ -> [ "1"; "0"; "0" ]); image_pixels = (fun _ -> []); decode_picture = (fun _ -> []); canvases = Hashtbl.create 2; set_scroll = (fun _ _ _ -> ()); images_watched = Hashtbl.create 4; images_restart = Hashtbl.create 4; geometry = no_geometry; version = 0; qcache = Hashtbl.create 64; qstamp = (-1, -1); parsed = 0; parsed_iframes = []; loading_restyled = false;
             navigation = None; target_navs = []; outbox = []; opened = []; activation = neg_infinity; sandbox = []; clock;
             start_worker = (fun _ _ -> failwith "no workers here"); end_worker = ignore; claim_port = ignore;
             ever_active = false; storage = (fun _ -> []); session_storage = (fun _ -> []); submit_request = None;
             websocket = (fun _ _ -> failwith "NetworkError: no WebSockets here");
-            media = (fun op _ -> match op with "mediaCanPlay" -> [ "" ] | "mediaAutoplay" -> [ "0" ] | _ -> [ ""; "no media here" ]); media_end = ignore;
+            media = (fun op _ -> match op with "mediaCanPlay" -> [ "" ] | "mediaAutoplay" -> [ "0" ] | _ -> [ ""; "no media here" ]); media_playing = (fun () -> false); media_end = ignore;
             frame_realm = (fun _ -> []); frame_window = (fun _ -> []); frame_views = (fun () -> []); window_step = (fun _ _ -> []); sheet_text = (fun _ -> None); import_text = (fun _ -> None); url_now = None;
             event_stream = (fun _ _ _ ~head:_ ~write:_ -> failwith "no event streams"); event_sources = Hashtbl.create 1; focus_request = None; ignore_writes = 0; dirt = Hashtbl.create 16; check = Hashtbl.create 16; attr_changes = Hashtbl.create 16; dirt_all = false; reshaped = Hashtbl.create 16; set_realm_cx = (fun _ _ -> ()); prelude = (fun () -> []) } in
   Hashtbl.replace t.nodes doc.Dom.id doc;
@@ -1348,6 +1353,24 @@ let rec call_ t op (args : string list) : string list =
        Mutex.protect canvas_lock (fun () -> Hashtbl.replace videos e.Dom.id { v_res = id; v_w = 0; v_h = 0 }; incr media_gen)
      | _ -> ());
     r
+  (* the camera's pictures (a getUserMedia video track's session): its node's *)
+  | "mediaOpenCam", [ n ] ->
+    let e = node t n in
+    let r = t.media "mediaOpenCam" [] in
+    (match r with
+     | [ id ] when id <> "" ->
+       Mutex.protect canvas_lock (fun () -> Hashtbl.replace videos e.Dom.id { v_res = id; v_w = 0; v_h = 0 }; incr media_gen)
+     | _ -> ());
+    r
+  (* a call's received video (a remote track's session): its node's *)
+  | "mediaOpenRtc", [ token; n ] ->
+    let e = node t n in
+    let r = t.media "mediaOpenRtc" [ token ] in
+    (match r with
+     | [ id ] when id <> "" ->
+       Mutex.protect canvas_lock (fun () -> Hashtbl.replace videos e.Dom.id { v_res = id; v_w = 0; v_h = 0 }; incr media_gen)
+     | _ -> ());
+    r
   (* a MediaSource's resource (V2): a video's, its node's *)
   | "mediaOpenMse", [ source; video; n ] ->
     let e = node t n in
@@ -2014,7 +2037,16 @@ let rec call_ t op (args : string list) : string list =
   (* the microphone (Media Capture and Streams): getUserMedia's ask, the
      window's to answer; a live track; whether there is one *)
   | "micAsk", [] -> t.mic_next <- t.mic_next + 1; t.mic_asks <- t.mic_asks @ [ t.mic_next ]; [ string_of_int t.mic_next ]
+  (* (the camera, or both: getUserMedia's video) *)
+  | "micAsk", [ what ] ->
+    t.mic_next <- t.mic_next + 1; t.mic_asks <- t.mic_asks @ [ t.mic_next ];
+    if what = "video" || what = "both" then t.ask_what <- (t.mic_next, what) :: t.ask_what;
+    [ string_of_int t.mic_next ]
+  | "camLive", [ on ] -> t.cam_live <- on = "1"; []
+  | "camHas", [] -> [ (if t.cam_has () then "1" else "0") ]
   | "micLive", [ on ] -> t.mic_live <- on = "1"; []
+  (* (webrtc.js: an RTCPeerConnection open, or the last one closed) *)
+  | "rtcLive", [ on ] -> t.rtc_live <- on = "1"; []
   | "micHas", [] -> [ (if t.mic_has () then "1" else "0") ]
   | "clipboardWrite", [ s ] -> t.clipboard_write s; []
   (* the caret to draw (none: ""), as the selection is in an editing host *)
