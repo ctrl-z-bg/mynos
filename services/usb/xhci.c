@@ -260,6 +260,7 @@ static struct usb_hc xhcs[MAXXHC];
 static int nxhc, xcur;
 #define HC (&xhcs[xcur])
 static void sel(struct usb_hc * h);
+static void sel_k(int k);
 
 #define X(D) ((struct xdev *)(D)->x)
 
@@ -332,8 +333,10 @@ static void other_event(struct event * e)
 static void events(struct usb_hc * h)
 {
   struct event e;
+  int was = xcur;
   sel(h);
   while (next_event(&e)) other_event(&e);
+  sel_k(was);                 /* (usb_nap's polling, amid another's work) */
 }
 
 /* the completion of the command at bus address [at] (other events served
@@ -1014,6 +1017,9 @@ static int start(int bus, int dev, int fn)
 #define DWC3_GSNPSID 0xC120
 #define DWC3_GUSB2PHYCFG  0xC200
 #define DWC3_GUSB3PIPECTL 0xC2C0
+#define DWC3_GTXTHRCFG 0xC108
+#define DWC3_GUCTL1  0xC11C
+#define DWC3_GUCTL2  0xC19C
 #define DWC3_CORESOFTRESET (1u << 11)
 #define DWC3_PHYSOFTRST    (1u << 31)
 
@@ -1047,6 +1053,22 @@ static void dwc3_said(unsigned long bar, const char * when)
 /* a DWC3 to host: GCTL's port capability direction; if its xHCI does
    not answer then, Linux's older reset (dwc3_core_reset): the core held,
    both PHYs reset and let go, the core let go, host again */
+/* the RP1's DWC3s as Linux's dwc3 core.c sets them from rp1.dtsi's
+   quirks (a DWC_usb3 3.30b): USB 2's and 3's park modes off, the
+   full-speed NAKs' enhancement (GUCTL1: bits 15-17, 19; without them a
+   full-speed keyboard's Address Device ended in a transaction error),
+   USB 3's receiver detection off in P3 (GUSB3PIPECTL 28), the transmit
+   threshold (GTXTHRCFG: 2 packets, bursts of 8), the port reset's
+   active bit later (GUCTL2 14, from 3.10a) */
+static void dwc3_quirks(volatile unsigned char * g)
+{
+  R32(g, DWC3_GUCTL1) |= 1u << 19 | 1u << 17 | 1u << 16 | 1u << 15;
+  R32(g, DWC3_GUSB3PIPECTL) |= 1u << 28;
+  R32(g, DWC3_GTXTHRCFG) = (R32(g, DWC3_GTXTHRCFG) & ~(0xFu << 24 | 0xFFu << 16)) |
+                           1u << 29 | 2u << 24 | 8u << 16;
+  R32(g, DWC3_GUCTL2) |= 1u << 14;
+}
+
 static void dwc3_host(unsigned long bar)
 {
   volatile unsigned char * g = mmio;
@@ -1054,7 +1076,7 @@ static void dwc3_host(unsigned long bar)
   R32(g, DWC3_GCTL) = (R32(g, DWC3_GCTL) & ~(3u << 12)) | (1u << 12);
   mynos_sleep(20000);
   dwc3_said(bar, "host");
-  if (xhci_believable()) return;
+  if (xhci_believable()) { dwc3_quirks(g); return; }
   R32(g, DWC3_GCTL) |= DWC3_CORESOFTRESET;
   R32(g, DWC3_GUSB3PIPECTL) |= DWC3_PHYSOFTRST;
   R32(g, DWC3_GUSB2PHYCFG) |= DWC3_PHYSOFTRST;
@@ -1065,6 +1087,7 @@ static void dwc3_host(unsigned long bar)
   R32(g, DWC3_GCTL) &= ~DWC3_CORESOFTRESET;
   R32(g, DWC3_GCTL) = (R32(g, DWC3_GCTL) & ~(3u << 12)) | (1u << 12);
   mynos_sleep(20000);
+  dwc3_quirks(g);
   dwc3_said(bar, "reset");
 }
 
