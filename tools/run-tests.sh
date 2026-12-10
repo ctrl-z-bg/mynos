@@ -88,7 +88,7 @@ logs=$tmp/logs logn=$tmp/logn
 # files, monitor sockets and host ports); within a lane, one after the
 # other. Each lane appends its logs to its own part of the log, and writes
 # the results the checks need to a file; the checks run once all are done.
-results="virtio_disk virtio_net virtio_gui raspi_disk raspi_fb raspi_gui raspi_text raspi_off raspi4_disk raspi4_off usb_gui disk_reads files_ok net_fetched disk_written fat_checks nocom2 rebooted reboots_ok jobs_ok script_ok saver_ok filewin_ok gui_ok powered_off gui_hangup pkgwin_ok history_saved kilo_saved edit_saved sh_saved trace_calls trace_json agent_marks serial_same_sh httpd_private httpd_upload httpd_approvals sound_ok edit_utf8 log_shown"
+results="virtio_disk virtio_net virtio_gui raspi_disk raspi_fb raspi_gui raspi_text raspi_off raspi3ap_disk raspi3ap_fb raspi3ap_gui raspi3ap_text raspi3ap_off raspi4_disk raspi4_off usb_gui disk_reads files_ok net_fetched disk_written fat_checks nocom2 rebooted reboots_ok jobs_ok script_ok saver_ok filewin_ok gui_ok powered_off gui_hangup pkgwin_ok history_saved kilo_saved edit_saved sh_saved trace_calls trace_json agent_marks serial_same_sh httpd_private httpd_upload httpd_approvals sound_ok edit_utf8 log_shown"
 save_results() {
     for v in $results; do
         eval "x=\${$v:-}"            # only what the lane found: an empty
@@ -291,12 +291,23 @@ fi
 
 sec_ariadne() {
 # Ariadne's core (ariadne/, doc/decisions/browser.md): init.byte from the
-# RAM disk is the program make -C ariadne test runs on the host
+# RAM disk is the program make -C ariadne test runs on the host. Its own
+# limit, 40 s, waited for until its last line: on x86_64 its checks took
+# 13.9 s on an idle machine (2026-12-10), more under the lanes, past
+# WAIT's 15
 if [ -f tests/ariadne/ramdisk.dsk ]; then
-    MEM=64 timeout "${WAIT:-15}" tools/run-qemu.sh "$ocamlrun" \
+    MEM=64 timeout "${WAIT_ARIADNE:-40}" tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         tests/ariadne/ramdisk.dsk \
-        -- -display none -serial null -serial "file:$tmp/logar" || true
+        -- -display none -serial null -serial "file:$tmp/logar" &
+    qemu=$!
+    i=0
+    while [ $i -lt "${WAIT_ARIADNE:-40}" ] &&
+          ! grep -aq 'ariadne: all checks passed\|ariadne: FAIL\|PANIC' "$tmp/logar" 2>/dev/null; do
+        sleep 1; i=$((i + 1))
+    done
+    kill $qemu 2>/dev/null || true
+    wait $qemu 2>/dev/null || true
     cat "$tmp/logar" >> "$part"
 fi
 }
@@ -502,14 +513,26 @@ fi
 }
 
 sec_raspi() {
+pi3_run raspi3b raspi
+raspi_disk=$p_disk raspi_fb=$p_fb raspi_gui=$p_gui raspi_text=$p_text raspi_off=$p_off
+}
+sec_raspi3ap() {
+# the same on QEMU's Pi 3 A+, 512 MB: the nearest to a Zero 2 W (mynos-b66o.1),
+# with a USB keyboard and mouse on its DWC2 (mynos-b66o.5: QEMU puts them
+# behind a full-speed hub of its own), a line typed on the keyboard
+pi3_run raspi3ap raspi3ap
+raspi3ap_disk=$p_disk raspi3ap_fb=$p_fb raspi3ap_gui=$p_gui raspi3ap_text=$p_text raspi3ap_off=$p_off
+}
+pi3_run() {   # MACHINE TAG: p_disk p_fb p_gui p_text p_off
 # a Raspberry Pi 3 (QEMU raspi3b, mynos-btq.7; AArch64 only): kernel8.img,
 # the UART the terminal (no keyboard: the keys come through it), an SD
-# card with a partition table (fatfs's /disk on its first partition: a
+# card on the SDHOST (mynos-b66o.3) with a partition table (fatfs's /disk on its first partition: a
 # file written there is on the image the host reads), the console drawn
 # on the framebuffer, the graphical session on it and back (Ctrl-Alt-End
 # from the terminal: no mouse), then the
 # watchdog's power off ending QEMU
-raspi_disk= raspi_fb= raspi_gui= raspi_text= raspi_off=
+p_disk= p_fb= p_gui= p_text= p_off= usbdev=
+[ "$1" = raspi3ap ] && usbdev="-device usb-kbd -device usb-mouse"
 if [ "${ARCH:-i386}" = aarch64 ] && [ -f build/aarch64/kernel8.img ] &&
    [ -f system/sdhcid ] && [ -f tests/fat/fat16.img ]; then
     python3 - tests/fat/fat16.img tests/fat/run-raspi.img <<'PY'
@@ -522,12 +545,13 @@ img = bytes(mbr) + bytes(2048 * 512 - 512) + data
 open(sys.argv[2], 'wb').write(img + bytes(32 * 1024 * 1024 - len(img)))
 PY
     : > "$tmp/logpi"
-    MACHINE=raspi3b tools/run-qemu.sh "$ocamlrun" \
+    echo "== $1" >> "$part"
+    MACHINE=$1 tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         system/ramdisk.dsk \
         -- -display none -monitor "unix:$tmp/mon-pi,server,nowait" \
            -chardev "socket,id=ru,host=127.0.0.1,port=47190,server=on,wait=off,logfile=$tmp/logpi" \
-           -serial null -serial chardev:ru \
+           -serial null -serial chardev:ru $usbdev \
            -drive "file=tests/fat/run-raspi.img,format=raw,if=sd" &
     qemu=$!
     # the terminal: a line typed a key at a time (the UART has no FIFO's
@@ -565,15 +589,16 @@ PY
     while [ $i -lt 90 ] && ! grep -aq 'mynos:/' "$tmp/logpi" 2>/dev/null; do
         sleep 1; i=$((i + 1))
     done
-    rtype 'X=ok; echo raspi-$X > /disk/r.txt; cat /disk/r.txt\n'; sleep 5
-    rshot text && raspi_fb=yes
+    rtype "X=ok; echo $2-\$X > /disk/r.txt; cat /disk/r.txt; free\\n"; sleep 5
+    [ -n "$usbdev" ] && { tools/type-keys.py "$tmp/mon-pi" 'X=ok; echo dwc2keys-$X\n'; sleep 4; }
+    rshot text && p_fb=yes
     rtype 'gui\n'
     i=0
-    while [ $i -lt 30 ]; do sleep 3; rshot gui && { raspi_gui=yes; break; }; i=$((i + 1)); done
+    while [ $i -lt 30 ]; do sleep 3; rshot gui && { p_gui=yes; break; }; i=$((i + 1)); done
     sleep 3
     rtype '\e[1;7F'                # Ctrl-Alt-End, a terminal's: the session ends
     i=0
-    while [ $i -lt 20 ]; do sleep 3; rshot text && { raspi_text=yes; break; }; i=$((i + 1)); done
+    while [ $i -lt 20 ]; do sleep 3; rshot text && { p_text=yes; break; }; i=$((i + 1)); done
     # (typed again until QEMU ends: a line typed as the session ends may
     # still go to displayd's keys)
     i=0
@@ -583,10 +608,10 @@ PY
     done
     if kill -0 $qemu 2>/dev/null; then
         printf 'quit\n' | socat - "UNIX-CONNECT:$tmp/mon-pi" >/dev/null || true
-    else raspi_off=yes; fi
+    else p_off=yes; fi
     wait $qemu || true
-    [ "$(tools/in-container.sh dev mtype -i tests/fat/run-raspi.img@@1M ::/r.txt 2>/dev/null)" = raspi-ok ] &&
-        raspi_disk=yes
+    [ "$(tools/in-container.sh dev mtype -i tests/fat/run-raspi.img@@1M ::/r.txt 2>/dev/null)" = "$2-ok" ] &&
+        p_disk=yes
     cat "$tmp/logpi" >> "$part"
     rm -f tests/fat/run-raspi.img
 fi
@@ -2618,7 +2643,7 @@ for lane in ${LANES:-$lanes_all}; do
             # are done: at the start, with all of them, the machine was so
             # loaded that other lanes' timed checks failed; it still ends
             # before the longest lane)
-            j) sleep "${LANE_J_DELAY:-100}"; timed sec_raspi; timed sec_raspi4; timed sec_usb ;;
+            j) sleep "${LANE_J_DELAY:-100}"; timed sec_raspi; timed sec_raspi3ap; timed sec_raspi4; timed sec_usb ;;
         esac
         save_results "$lane"
     ) &
@@ -3298,7 +3323,7 @@ if [ -f tests/console/echo.byte ] && [ -f services/console/consoled ]; then
 fi
 if [ -n "$raspi" ]; then
     expect "Initializing a Raspberry Pi's interrupt controllers... (BCM2836 and BCM2835) done."
-    expect "sdhcid: SDSC card, 65536 sectors, as sd0"
+    expect "sdhcid: SDSC card, 65536 sectors, as sd0, on the SDHOST"   # (a Pi 3's: mynos-b66o.3)
     expect "raspi-ok"
     if [ -n "$raspi_fb" ]; then echo "ok    raspi: the console drawn on a Raspberry Pi's framebuffer"
     else echo "FAIL  raspi: the console drawn on a Raspberry Pi's framebuffer"; fail=1; fi
@@ -3310,8 +3335,20 @@ if [ -n "$raspi" ]; then
     else echo "FAIL  raspi: a file written on an SD card's partition, read by the host"; fail=1; fi
     if [ -n "$raspi_off" ]; then echo "ok    raspi: turned off by the watchdog (QEMU ended)"
     else echo "FAIL  raspi: turned off by the watchdog (QEMU ended)"; fail=1; fi
+    expect "RAM (MB): 0-448, 448 MB in all"   # (QEMU's VideoCore keeps 64 MB, as gpu_mem=64)
+    expect "raspi3ap-ok"
+    expect "usbd: port 1.1: a keyboard"        # (raspi3ap's DWC2, behind QEMU's hub)
+    expect "dwc2keys-ok"
+    for c in "fb:the console drawn on its framebuffer" "gui:the graphical session" \
+             "text:the console drawn again after the session" \
+             "disk:a file written on its SD card, read by the host" \
+             "off:turned off by the watchdog (QEMU ended)"; do
+        if [ -n "$(eval echo "\$raspi3ap_${c%%:*}")" ]; then echo "ok    raspi3ap (512 MB): ${c#*:}"
+        else echo "FAIL  raspi3ap (512 MB): ${c#*:}"; fail=1; fi
+    done
     expect "Initializing a Raspberry Pi's interrupt controllers... (GIC-400) done."
     expect "raspi4-ok"
+    expect "sdhcid: SDSC card, 32768 sectors, as sd0, on the SDHCI"    # (QEMU's Pi 4: its Arasan)
     if [ -n "$raspi4_disk" ]; then echo "ok    raspi4: a file written on a Pi 4's SD card, read by the host"
     else echo "FAIL  raspi4: a file written on a Pi 4's SD card, read by the host"; fail=1; fi
     if [ -n "$raspi4_off" ]; then echo "ok    raspi4: turned off by the watchdog (QEMU ended)"

@@ -4630,3 +4630,36 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   it): a MyNOS built from `next` says 2.0.1+N, not 2.0.0+N, and `pkg`
   installs on it what needs 2.0.1 (jsd-v8: it refused it, 2.0.0+N being
   older for it). The two fixes were on `next` already.
+- **2026-12-09** — Raspberry Pi Zero 2 W, first steps (epic mynos-b66o,
+  branch zero2w). QEMU's Pi 3 A+ (`MACHINE=raspi3ap`, 512 MB: 448 the
+  ARM's, as a Zero's with `gpu_mem=64`; 362 MB free at the shell): lane j
+  runs the Pi 3's section there too, the console, the graphical session,
+  the SD card, the power off (mynos-b66o.1). `sdhcid` split into the card
+  (`services/sd/sdcard.c`) and its controllers (`sd.h`'s `struct
+  sd_host`: `sdhci.c`, `sdhost.c`): a Pi 3's or Zero's card on the Broadcom
+  SDHOST, as on Linux, the Arasan SDHCI left to the Wi-Fi (the SDHCI if
+  the SDHOST finds no card and there is no Wi-Fi); checked on QEMU raspi3b
+  and raspi3ap, the Pi 4's still on the SDHCI (mynos-b66o.3; the board
+  still to try).
+- **2026-12-09** — `sdhcid` says which step of the card's identification
+  failed, and the controller's registers then (`struct sd_host`'s `diag`),
+  for the first boot on a Zero 2 W (mynos-b66o.2). Suites not yet green on
+  zero2w: i386 and x86_64 failed ariadne, spawn, pkgjs (x86_64 also trace,
+  files, sh) and aarch64's lane h hung in the IPC pair, under a machine
+  loaded by three suites and another QEMU; to run again before merging
+  into next.
+- **2026-12-10** — USB on a Pi 3 and Zero 2 W, the design
+  (doc/decisions/usb.md, choice 8): usbd split into a common part and
+  one per controller (`struct usb_hc`: xHCI, DWC2), more than one
+  controller at a time; the DWC2's steps (mynos-b66o.5-.7).
+- **2026-12-10** — usbd split (mynos-b66o.5): the common part
+  (`services/usb/usbd.c`) and its controllers through `struct usb_hc`
+  (`usbhc.h`): `xhci.c` (the code of before) and `dwc2.c`, a Pi 3's and
+  Zero 2 W's DWC2 (control, interrupt and bulk transfers, its port; no
+  split transactions, no isochronous yet). QEMU raspi3b/raspi3ap: a
+  keyboard and a mouse behind QEMU's hub, a stick through umsd; lane j
+  types a line on raspi3ap's USB keyboard. The board still to try.
+- **2026-12-10** — The suite's Ariadne section has its own limit,
+  `WAIT_ARIADNE` (40 s), and stops at its last line: on x86_64 its checks
+  took 13.9 s on an idle machine, past `WAIT`'s 15 under the lanes, and
+  the section failed though every check passed.

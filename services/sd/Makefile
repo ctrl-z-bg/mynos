@@ -10,10 +10,12 @@ LDFLAGS = -L../../mynos-lib/lib/ -lmynos $(MYNOS_LDFLAGS)
 
 all: sdhcid
 
-sdhcid: sdhcid.o ../../mynos-lib/lib/libmynos.a
-	$(CC) sdhcid.o -o $@ $(LDFLAGS)
+OBJS = sdhcid.o sdcard.o sdhci.o sdhost.o
 
-%.o: %.c
+sdhcid: $(OBJS) ../../mynos-lib/lib/libmynos.a
+	$(CC) $(OBJS) -o $@ $(LDFLAGS)
+
+%.o: %.c sd.h
 	$(CC) $(CFLAGS) -c $< -o $@
 
 clean:
