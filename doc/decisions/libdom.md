@@ -50,11 +50,12 @@ into the library, in the same process: well under a microsecond.
 1. **jsd as an OCaml service with the JS engine as C?** In effect yes:
    OCaml and C in one program is how every native OCaml program in
    MyNOS is linked already (`tools/ocamlopt-mynos.sh`: libasmrun with
-   libmynos and C stubs). Keeping jsd's C main and linking the OCaml
-   part (`-output-complete-obj`) changes least in jsd and lets jsd-v8
-   (C++) link the same; an OCaml main giving each page's runtime a
-   domain of its own is the alternative if pages wait on each other for
-   the runtime's lock.
+   libmynos and C stubs). jsd keeps its C main (`caml_startup`) and
+   jsd-v8 (C++) can link the same; **each page's thread is an OCaml
+   domain**, spawned from OCaml, running the page's C loop: with C
+   threads registered in domain 0 instead, all pages share one runtime
+   lock and a call costs 30-200 us as soon as four pages call at once
+   (step 1's measures below).
 2. **The DOM in C, linked by jsd and jsd-v8?** Not easier: it would
    rewrite the tree, ~250 operations, the selector engine and the HTML
    parser (~6 000 lines of OCaml with their WPT behaviour), in a
@@ -67,11 +68,11 @@ into the library, in the same process: well under a microsecond.
    page's DOM. What moves is page content and what is typed in forms
    (passwords too). The boundary that matters is the browser's: the
    network, cookies, saved passwords, the window stay in Ariadne.
-   Proposed with this change: **one jsd per Ariadne** (started by
-   Ariadne, in the ariadne package) instead of one for the system, so
-   no user's pages share a process with another's, and jsd's version
-   always matches the Ariadne whose code it links. Later, if wanted: a
-   jsd per site (site isolation), which this design makes natural.
+   Later: one jsd per Ariadne (in the ariadne package, so that its
+   version always matches the Ariadne whose code it links), then if
+   wanted a jsd per site (site isolation), which this design makes
+   natural. **The owner, 2026-12-10: jsd stays one system service for
+   now** (MyNOS has one user); to be changed eventually.
 
 ## Open points
 
@@ -85,11 +86,39 @@ into the library, in the same process: well under a microsecond.
   focus:** where each lives (most of it is the prelude's JavaScript
   already, in jsd).
 
+## Step 1's measures (2026-12-10)
+
+`tests/bench/ldom`: a C main with OCaml's runtime (`caml_startup`),
+Ariadne's own `dom.ml` and `nodes.ml`, QuickJS (jsd's objects) on
+threads of their own calling into the tree; KVM, 200 000 calls a loop,
+3 rounds (2 for domains), within a few percent of each other. Microseconds
+a call, the loop's JavaScript included:
+
+| | x86-64 | AArch64 | AArch64, 4 domains | 4 C threads, one lock (x86-64 / AArch64) |
+|---|---|---|---|---|
+| a C function, no OCaml | 0.055 | 0.22 | 0.22 | 0.05 / 0.25 |
+| firstChild | 0.18 | 1.45 | 1.56 | 28 / 87 |
+| nextSibling | 0.19 | 1.55 | 1.84 | 29 / 92 |
+| getAttribute | 0.40 | 3.9 | 4.8 | 60 / 196 |
+| setAttribute | 0.68 | 6.9 | 8.8 | 63 / 208 |
+
+Today's getAttribute through jsd and Ariadne: ~20 us on x86-64, 86-100
+on AArch64. On AArch64 a firstChild's 1.45 us: QuickJS's C call 0.22,
+the runtime lock taken and given back ~0.6, the call into OCaml ~0.4.
+Four domains cost little more than one (each minor collection stops
+them all); four C threads in domain 0 hand the one lock round through
+the kernel at each call.
+
+What this does not remove: the prelude's own JavaScript around each
+call (getAttribute's path, its caches, `D`), ~25-30 us on AArch64 in
+today's measures. It exists because calls were dear; with calls this
+cheap, step 4 gives the hot operations a direct path.
+
 ## Steps
 
-1. **Spike:** a small OCaml library linked into QuickJS's jsd on
-   MyNOS (x86-64, AArch64); an in-process call timed against today's
-   IPC call.
+1. **Done (above):** OCaml's runtime and Ariadne's tree in a C program
+   with QuickJS, on MyNOS x86-64 and AArch64; a domain per page's
+   thread.
 2. Ariadne's DOM code split into a library without `Style`, `Layout`,
    `Forms` (geometry and form state behind an interface).
 3. jsd hosts the documents' trees and the parser; Ariadne's mirror fed
