@@ -476,13 +476,44 @@ type session = {
 
 (* (the tree changes by scripts, and by a parser: a script's read while its
    page loads, of what was parsed since its last, is of a new layout) *)
+(* ARIADNE_FORCED: the layouts scripts make the window do (a box read
+   after a change: CSSOM View's), timed: the styles (restyle) and the boxes
+   (layout) apart, a line every 10 s (ariadne.ml's layout_at adds to them
+   while [forcing] is set in its domain) *)
+let forced_log = Sys.getenv_opt "ARIADNE_FORCED" <> None
+let forcing = Domain.DLS.new_key (fun () -> false)
+let forced_lock = Mutex.create ()
+let forced_n = ref 0 and forced_all = ref 0. and forced_restyle = ref 0. and forced_layout = ref 0. and forced_told = ref 0.
+let forced_add what dt =
+  Mutex.protect forced_lock (fun () ->
+      match what with
+      | `Restyle -> forced_restyle := !forced_restyle +. dt
+      | `Layout -> forced_layout := !forced_layout +. dt)
+let forced_layout_of f =
+  if not forced_log then f ()
+  else begin
+    let t0 = Unix.gettimeofday () in
+    Domain.DLS.set forcing true;
+    let r = Fun.protect f ~finally:(fun () -> Domain.DLS.set forcing false) in
+    let t1 = Unix.gettimeofday () in
+    Mutex.protect forced_lock (fun () ->
+        incr forced_n; forced_all := !forced_all +. (t1 -. t0);
+        if t1 -. !forced_told >= 10. then begin
+          forced_told := t1;
+          Mynos.log (Printf.sprintf "ariadne forced layouts: %d, %.0f ms: restyle %.0f ms, layout %.0f ms, the rest %.0f ms\n"
+                       !forced_n (!forced_all *. 1000.) (!forced_restyle *. 1000.) (!forced_layout *. 1000.)
+                       ((!forced_all -. !forced_restyle -. !forced_layout) *. 1000.))
+        end);
+    r
+  end
+
 let laid_out s =
   let fresh = s.fresh () and ins = Atomic.get Treebuilder.document_insertions in
   match s.laid with
   | Some (v, page, idx, styles) when v = s.dom.version && s.laid_fresh = fresh && s.laid_ins = ins -> (page, idx, styles)
   | _ ->
     (* (laid out again: the tree changed, or a picture's size, a font arrived) *)
-    let page, styles = Layout.timed "scripts' layout" s.layout in
+    let page, styles = forced_layout_of (fun () -> Layout.timed "scripts' layout" s.layout) in
     let idx = Layout.timed "index" (fun () -> Layout.index page) in
     s.laid <- Some (s.dom.version, page, idx, styles);
     s.laid_fresh <- fresh; s.laid_ins <- ins;

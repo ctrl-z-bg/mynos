@@ -1346,7 +1346,10 @@ let rec layout_at ?(snapping = true) l ~width ~height =
        but not kept, made again at its next frame) *)
     let inval0 = l.inval in
     let keep p = l.laid <- (if l.inval = inval0 then Some (width, p) else None) in
+    let forced = Scripts.forced_log && Domain.DLS.get Scripts.forcing in
+    let tr0 = if forced then Unix.gettimeofday () else 0. in
     let styles = Layout.timed "restyle" (fun () -> restyle_at l ~width ~height) in
+    if forced then Scripts.forced_add `Restyle (Unix.gettimeofday () -. tr0);
     (* the scripts' changes restyled nothing, and touched no attribute a
        layout reads, nor the tree: the last layout stands; the nodes they
        changed (None: anything may have) *)
@@ -1373,11 +1376,13 @@ let rec layout_at ?(snapping = true) l ~width ~height =
     Hashtbl.reset l.scrolled;
     let scroll_of id = Option.value (Hashtbl.find_opt l.el_scroll id) ~default:(0, 0) in
     let cpu0 = Sys.time () in
+    let tl0 = if forced then Unix.gettimeofday () else 0. in
     let p = Layout.timed "layout" (fun () ->
         (* (the tree's changes all in the list: the page parsed, a session's
            restyle made it; Layout.prepare_cache) *)
         Layout.layout ~cache:l.lcache ?changed:!changed ~tracked:(l.session <> None && !restyled) ~scroll_of ~image:(pic_size l) ~natural:(pic_natural l) ~width ~height styles l.doc) in
     let cpu = Sys.time () -. cpu0 in
+    if forced then Scripts.forced_add `Layout (Unix.gettimeofday () -. tl0);
     let real, dry, meas = Layout.take_stats () in
     let replayed = !Layout.stats_replayed and dry_replayed = !Layout.stats_dry_replayed in
     Layout.stats_replayed := 0; Layout.stats_dry_replayed := 0;
