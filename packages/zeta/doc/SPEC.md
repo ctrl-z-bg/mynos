@@ -787,7 +787,7 @@ sprites masked                                          # ZX: masked, timed agai
 - **Large sprites on the Spectrum 128K** (2026-12-10, mynos-4zav.9,
   runtime/zxfig.asm, tests/zeta/games/figtest.zt): `sprite S = txt "F"
   figure (w, h) [mirror] [shifts N]` (or the art below the line): one
-  sprite drawn whole, w up to 64 (a multiple of 8), h up to 128; `X`
+  sprite drawn whole, w up to 128 (a multiple of 8), h up to 128; `X`
   ink, `-` paper inside the figure, `.` nothing; frames side by side.
   `draw S [frame F] [flip]` in an actor, `flush sprites` (the scenes'
   loop flushes them too), and `backdrop`: the screen as it is now, the

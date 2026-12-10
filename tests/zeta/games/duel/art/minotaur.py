@@ -31,7 +31,7 @@ def minotaur(**over):
     # horns rising from the poll like a lyre, the ear out behind, the
     # forehead sloping to the deep muzzle; the eye, the nostril, the mouth incised
     f.limb(p['neck'], p['head'], 6)
-    cx, cy = p['head']
+    cx, cy = round(p['head'][0]), round(p['head'][1])
     HEAD = ["..XX..............XX..",
             ".XX................XX.",
             ".XX................XX.",

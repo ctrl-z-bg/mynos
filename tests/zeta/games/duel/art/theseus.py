@@ -41,7 +41,7 @@ def theseus(sword_drawn=True, **over):
     # at the temple and open in front (its edges incised), the face in
     # profile (brow, eye, nose, lips, chin); the crest on its stand
     f.limb(p['neck'], (p['head'][0], p['head'][1] + 4), 2.4)
-    cx, cy = p['head']
+    cx, cy = round(p['head'][0]), round(p['head'][1])
     HEAD = ["....XXXXXXX.....",
             "..XXXXXXXXXXX...",
             ".XXXXXXXXXXXXX..",

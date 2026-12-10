@@ -18,6 +18,12 @@
 # frames: 700
 # input: 60:SPACE 66: 80:UP 600:
 # expect log: room 55 at 50 96
+# scenario: hint
+# H: the way to the Minotaur, the key that walks to it (from the
+# entrance: north, UP).
+# frames: 200
+# input: 60:SPACE 66: 120:H 124:
+# expect log: way 3
 # scenario: minotaur
 # Into the Minotaur's room: the duel (duel/fight.zt), Theseus as strong as
 # the axes he found.
@@ -29,6 +35,10 @@ game "Knossos" for zx128
 
 use "duel"
 use "knossos"
+
+# H: the way to the Minotaur (the owner: "a cheat hint")
+controls:
+    button hint = key h
 
 world palace = iso "knossos/rooms.txt" blocks "knossos/blocks.txt" objects "knossos/objects.txt" cols 7 rows 7 layers 4 ink 6 paper 0 shifts 4:
     '#': ashlar
@@ -53,6 +63,7 @@ var room: u8 = 0
 var got: u8 = 0                             # the labryes taken, a bit each
 var axes: u8 = 0
 var lives: u8 = 3
+var hint_t: u8 = 0                          # frames the hint stays
 var ex: u8 = 50                             # where the hero came in
 var ey: u8 = 50
 
@@ -125,6 +136,7 @@ screen Title:
     text center 6, "THESEUS IN THE LABYRINTH"
     text 2, 9, "FIND THE MINOTAUR AT ITS HEART"
     text 2, 11, "THE DOUBLE AXES MAKE YOU STRONG"
+    text 6, 18, "H SHOWS THE WAY"
     text 3, 14, "CURSORS WALK  SPACE JUMPS"
     text 1, 16, "THE SPIKES AND PITS TAKE A LIFE"
     blink 10, 20, "PUSH SPACE" every 8
@@ -141,6 +153,18 @@ scene Play:
         enter_room(start_room, 50, 96)
     update:
         palace.update()
+        # the hint: the way to the Minotaur, the key that walks to it
+        if pressed hint:
+            let w: u8 = WAY[room]
+            if w == 1: text 12, 0, "GO LEFT "
+            elif w == 2: text 12, 0, "GO RIGHT"
+            elif w == 3: text 12, 0, "GO UP   "
+            else: text 12, 0, "GO DOWN "
+            hint_t = 100
+            log "way {}", w
+        if hint_t > 0:
+            hint_t -= 1
+            if hint_t == 0: text 12, 0, "        "
         # the doorways (room = 4 my + mx): only on the floor, through a
         # door (the walls keep him from the edges elsewhere); the entrance's
         # south door, the way out

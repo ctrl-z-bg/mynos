@@ -25,8 +25,8 @@
 # The game: duel_hp, Theseus's health when it begins (go Fight); proc
 # duel_over(won: bool), called when it ends (the screen cleared).
 
-sprite th = txt "duel/theseus.txt" figure (64, 80) shifts 2
-sprite mi = txt "duel/minotaur.txt" figure (64, 96) shifts 2
+sprite th = txt "duel/theseus.txt" figure (80, 80) shifts 1 nomask
+sprite mi = txt "duel/minotaur.txt" figure (80, 96) shifts 1 nomask
 tiles vase = txt "duel/tiles.txt" names "blank key_tl key_tr key_bl key_br ground line ray_t ray_b bottom bar_full bar_empty" palette {'.': light_red, 'K': black}
 
 # (the frames, T_* and M_*, and where blows land: poses.zt)
@@ -49,9 +49,11 @@ const S_WIN = 8
 const S_CROUCH = 9                       # the Minotaur's charge: shown
 const S_RUSH = 10                        # and run
 const S_STUN = 11
+const S_WALKF = 12                       # a step forward, back (its frames, then 8 pixels)
+const S_WALKB = 13
 
 const GROUND = 158                       # the ground line's top: the feet on it
-const NEAR = 30                          # the closest they come (the Minotaur's x - Theseus's): body to body
+const NEAR = 32                          # the closest they come (the Minotaur's x - Theseus's): body to body
 const FULL = 96                          # the health: 12 cells of 8
 const OPEN = 20                          # steps he is open after a parry
 
@@ -62,97 +64,128 @@ var over: u16 = 0                        # steps since one fell
 var age: u16 = 0                         # the fight's steps
 var ai: u8 = 1                           # 0: the Minotaur only walks (a test's poke: g_ai)
 
+# an actor's animation: frames a0 .. a0 + an - 1 (poses.zt's sequences), each
+# rate steps; looping (cyc), or held on its last (ended); a loop's wrap told
 actor Fighter:
     st: u8
-    t: u8
     hp: u8 = FULL
     pose: u8
     blow: u8                             # HIGH, MID, LOW
     landed: bool
+    a0: u8
+    an: u8
+    fi: u8
+    ft: u8
+    rate: u8
+    cyc: bool
+    ended: bool
     update:
         if freeze == 0: act()
+        pose = a0 + fi
         draw th frame pose
+
+    proc play(a: u8, n: u8, r: u8, lp: bool):
+        a0 = a
+        an = n
+        fi = 0
+        ft = 0
+        rate = r
+        cyc = lp
+        ended = false
+
+    # a step of the animation: true when a cyc starts again
+    proc tick() -> bool:
+        ft += 1
+        if ft < rate: return false
+        ft = 0
+        if fi + 1 < an:
+            fi += 1
+            return false
+        if cyc:
+            fi = 0
+            return true
+        ended = true
+        return false
+
+    proc ready():
+        st = S_READY
+        play(T_IDLE_A, T_IDLE_N, 14, true)
 
     proc act():
         let d: u8 = beast.x - x
-        if st == S_READY:
-            pose = T_IDLE
-            if pressed fire:
-                if move.y < 0:
-                    blow = HIGH
-                    st = S_WIND
-                    t = 7
-                elif move.y > 0:
-                    blow = LOW
-                    st = S_WIND
-                    t = 4
-                else:
-                    blow = MID
-                    st = S_BLOW
-                    t = 4
+        if st == S_READY or st == S_WALKF or st == S_WALKB:
+            # a blow, a parry: at once (a step half taken, finished)
+            if pressed fire or move.y != 0:
+                if st == S_WALKF and fi >= 2: x += 8
+                if st == S_WALKB and fi >= 2: x -= 8
+                if pressed fire:
                     landed = false
-            elif move.y < 0:
-                st = S_PHIGH
-            elif move.y > 0:
-                st = S_PLOW
-            elif move.x > 0 and d > NEAR + 1:
-                x += 2
-                pose = T_WALK if (age >> 2) & 1 else T_IDLE
-            elif move.x < 0 and x > 4:
-                x -= 2
-                pose = T_WALK if (age >> 2) & 1 else T_IDLE
-        elif st == S_WIND:
-            pose = T_WIND if blow == HIGH else T_PLOW
-            t -= 1
-            if t == 0:
-                st = S_BLOW
-                t = 4
-                landed = false
+                    st = S_BLOW
+                    if move.y < 0:
+                        blow = HIGH
+                        play(T_HIGH_A, T_HIGH_N, 2, false)
+                    elif move.y > 0:
+                        blow = LOW
+                        play(T_LOW_A, T_LOW_N, 2, false)
+                    else:
+                        blow = MID
+                        play(T_MID_A, T_MID_N, 2, false)
+                elif move.y < 0:
+                    st = S_PHIGH
+                    play(T_PHIGH_A, T_PHIGH_N, 2, false)
+                else:
+                    st = S_PLOW
+                    play(T_PLOW_A, T_PLOW_N, 2, false)
+                return
+        if st == S_READY:
+            tick()
+            if move.x > 0 and d >= NEAR + 8:
+                st = S_WALKF
+                play(T_WALKF_A, T_WALKF_N, 2, true)
+            elif move.x < 0 and x >= 16:
+                st = S_WALKB
+                play(T_WALKB_A, T_WALKB_N, 2, true)
+        elif st == S_WALKF or st == S_WALKB:
+            # the step's frames carry him on inside his frame; then 8
+            if tick():
+                if st == S_WALKF: x += 8
+                else: x -= 8
+                if st == S_WALKF and (move.x <= 0 or d < NEAR + 16): ready()
+                elif st == S_WALKB and (move.x >= 0 or x < 16): ready()
         elif st == S_BLOW:
-            if blow == HIGH: pose = T_HIGH
-            elif blow == MID: pose = T_MID
-            else: pose = T_LOW
-            if not landed: strike()
-            t -= 1
-            if t == 0:
-                st = S_RECOVER
-                t = 8 if blow == LOW else 6
-        elif st == S_RECOVER:
-            t -= 1
-            if t == 0: st = S_READY
+            tick()
+            if not landed and T_TIP[a0 + fi] != 0: strike()
+            if ended: ready()
         elif st == S_PHIGH:
-            pose = T_PHIGH
-            if move.y >= 0: st = S_READY
+            tick()
+            if move.y >= 0: ready()
         elif st == S_PLOW:
-            pose = T_PLOW
-            if move.y <= 0: st = S_READY
+            tick()
+            if move.y <= 0: ready()
         elif st == S_HURT:
-            pose = T_HURT
-            t -= 1
-            if t == 0: st = S_READY
-        elif st == S_DOWN:
-            pose = T_DOWN
+            tick()
+            if ended:
+                if x >= 16: x -= 8
+                ready()
         else:
-            pose = T_WIN
+            tick()
 
-    # his front at a height, in the pose he is in (poses.zt)
+    # his front at a height, in the frame he shows (poses.zt)
     proc front(h: u8) -> u8:
-        if h == HIGH: return x + TF_H[pose]
-        if h == MID: return x + TF_M[pose]
-        return x + TF_L[pose]
+        let f: u8 = a0 + fi
+        if h == HIGH: return x + TF_H[f]
+        if h == MID: return x + TF_M[f]
+        return x + TF_L[f]
 
     # his blow's tip at the Minotaur's front, at its height: it lands
     proc strike():
         if beast.st == S_DOWN: return
-        if x + T_TIP[pose] < beast.front(blow): return
+        if x + T_TIP[a0 + fi] < beast.front(blow): return
         landed = true
         # open only where a parry left him, just after it: else he guards
         if beast.st != S_STUN or beast.open != blow:
             log "parried by the minotaur"
-            if beast.st != S_STUN:
-                beast.st = S_PLOW if blow == LOW else S_PHIGH
-                beast.t = 8
-            beast.x += 3
+            if beast.st != S_STUN: beast.guard(blow)
             flash = 1
             return
         beast.open = 0
@@ -165,18 +198,21 @@ actor Fighter:
         log "hit theseus {}", n
         flash = 3
         freeze = 4
-        if x > 10: x -= 8
-        else: x = 2
         if hp <= n:
             hp = 0
             st = S_DOWN
-            beast.st = S_WIN
+            play(T_DOWN_A, T_DOWN_N, 4, false)
+            beast.win()
             over = 1
         else:
             hp -= n
             st = S_HURT
-            t = 10
+            play(T_HURT_A, T_HURT_N, 3, false)
         bars()
+
+    proc win():
+        st = S_WIN
+        play(T_WIN_A, T_WIN_N, 5, false)
 
 actor Beast:
     st: u8
@@ -187,120 +223,165 @@ actor Beast:
     landed: bool
     open: u8                             # parried: where he is open (HIGH, MID, LOW; 0 nowhere)
     rest: u8 = 50                        # steps before his next attack
+    wind: u8                             # the frames of his attack's wind-up (its tell)
+    a0: u8
+    an: u8
+    fi: u8
+    ft: u8
+    rate: u8
+    cyc: bool
+    ended: bool
     update:
         if freeze == 0: act()
+        pose = a0 + fi
         draw mi frame pose
 
-    # his wind-ups shorter, his guard more ready, as he weakens
-    proc quick(n: u8) -> u8:
-        return n - ((FULL - hp) >> 4)
+    proc play(a: u8, n: u8, r: u8, lp: bool):
+        a0 = a
+        an = n
+        fi = 0
+        ft = 0
+        rate = r
+        cyc = lp
+        ended = false
+
+    proc tick() -> bool:
+        ft += 1
+        if ft < rate: return false
+        ft = 0
+        if fi + 1 < an:
+            fi += 1
+            return false
+        if cyc:
+            fi = 0
+            return true
+        ended = true
+        return false
+
+    proc ready():
+        st = S_READY
+        play(M_IDLE_A, M_IDLE_N, 16, true)
+
+    # his wind-ups slower (their tells: 5 steps a frame), quicker as he weakens
+    proc tell() -> u8:
+        return 5 - ((FULL - hp) >> 5)
 
     proc act():
         let d: u8 = x - fighter.x
         if st == S_READY:
-            pose = M_IDLE
-            # a blow of Theseus's coming: he guards against it, often
+            tick()
             if ai == 0:
-                if d > NEAR + 6: x -= 1
+                if d > NEAR + 8:
+                    st = S_WALKF
+                    play(M_WALKF_A, M_WALKF_N, 3, true)
                 return
-            if d > NEAR + 6:
-                x -= 1
-                pose = M_WALK if (age >> 3) & 1 else M_IDLE
-            if rest > 0:
-                rest -= 1
-            elif d < NEAR + 16:
+            if rest > 0: rest -= 1
+            if d > NEAR + 8 or (d > NEAR and rest > 0):
+                st = S_WALKF
+                play(M_WALKF_A, M_WALKF_N, 3, true)
+            elif rest == 0:
                 let r: u8 = rand(10)
                 if ai == 2: r = 0                    # (tests: g_ai 2 the fist only, 3 the kick only)
                 if ai == 3: r = 5
                 landed = false
+                st = S_WIND
                 if r < 4:
                     blow = HIGH
-                    st = S_WIND
-                    t = quick(16)
+                    wind = 3
+                    play(M_FIST_A, M_FIST_N, tell(), false)
                 elif r < 7:
                     blow = LOW
-                    st = S_WIND
-                    t = quick(14)
+                    wind = 2
+                    play(M_KICK_A, M_KICK_N, tell(), false)
                 else:
                     blow = MID
-                    st = S_CROUCH
-                    t = quick(18)
+                    wind = 3
+                    play(M_CHARGE_A, M_CHARGE_N, tell(), false)
+        elif st == S_WALKF:
+            if tick():
+                x -= 8
+                if d <= NEAR + 8 or ai != 0 and rest == 0: ready()
+                if ai == 0 and d <= NEAR + 8: ready()
         elif st == S_WIND:
-            pose = M_WIND if blow == HIGH else M_RAISE
-            t -= 1
-            if t == 0:
-                st = S_BLOW
-                t = 4
+            # the tell, slow; then the blow, quick
+            tick()
+            if fi >= wind:
+                rate = 2
+                if blow == MID:
+                    st = S_RUSH
+                    rate = 255           # (its charging frame held while he runs)
+                else:
+                    st = S_BLOW
         elif st == S_BLOW:
-            pose = M_SWING if blow == HIGH else M_KICK
-            if not landed: strike()
-            t -= 1
-            if t == 0:
-                st = S_RECOVER
-                t = 14
-        elif st == S_CROUCH:
-            pose = M_CHARGE
-            t -= 1
-            if t == 0: st = S_RUSH
+            tick()
+            if not landed and M_TIP[a0 + fi] != 255: strike()
+            if ended:
+                ready()
+                rest = 20 + rand(30)
         elif st == S_RUSH:
-            pose = M_CHARGE
+            if fi < 3:
+                fi = 3
             strike()
             if st == S_RUSH:
-                if landed or d <= NEAR - 4:
-                    st = S_RECOVER
-                    t = 18
+                if landed or d <= NEAR:
+                    st = S_BLOW
+                    rate = 3
+                    fi = 3
+                    ft = 0
                 else:
-                    x -= 4
-        elif st == S_RECOVER:
-            pose = M_IDLE
-            t -= 1
-            if t == 0:
-                st = S_READY
-                rest = 20 + rand(30)
-        elif st == S_PHIGH or st == S_PLOW:
-            pose = M_GUARDH if st == S_PHIGH else M_GUARDL
-            t -= 1
-            if t == 0: st = S_READY
-        elif st == S_HURT:
-            pose = M_HURT
-            if x < 190: x += 1
-            t -= 1
-            if t == 0:
-                st = S_READY
-                rest = 25
+                    x -= 8
         elif st == S_STUN:
             # parried: staggering, open where the parry left him
-            pose = M_HURT
+            tick()
             t -= 1
             if t == 0:
-                st = S_READY
                 open = 0
+                ready()
                 rest = 15
-        elif st == S_DOWN:
-            pose = M_DOWN
+        elif st == S_PHIGH or st == S_PLOW:
+            tick()
+            t -= 1
+            if t == 0: ready()
+        elif st == S_HURT:
+            tick()
+            if ended:
+                if x < 184: x += 8
+                ready()
+                rest = 25
         else:
-            pose = M_IDLE
+            tick()
+
+    proc guard(h: u8):
+        st = S_PLOW if h == LOW else S_PHIGH
+        t = 8
+        if h == LOW: play(M_GUARDL_A, M_GUARDL_N, 2, false)
+        else: play(M_GUARDH_A, M_GUARDH_N, 2, false)
+
+    proc win():
+        st = S_WIN
+        play(M_IDLE_A, M_IDLE_N, 16, true)
 
     proc front(h: u8) -> u8:
-        if h == HIGH: return x + MF_H[pose]
-        if h == MID: return x + MF_M[pose]
-        return x + MF_L[pose]
+        let f: u8 = a0 + fi
+        if h == HIGH: return x + MF_H[f]
+        if h == MID: return x + MF_M[f]
+        return x + MF_L[f]
 
     # his blow's tip at Theseus's front, at its height: it lands
     proc strike():
         if fighter.st == S_DOWN or landed: return
-        if x + M_TIP[pose] > fighter.front(blow): return
+        if x + M_TIP[a0 + fi] > fighter.front(blow): return
         landed = true
         if (fighter.st == S_PHIGH and blow != LOW) or (fighter.st == S_PLOW and blow != HIGH):
             # parried: he staggers, open where the parry leaves him (the
             # fist's, low; the kick's, high; the charge's, the chest)
             flash = 1
-            if fighter.x > 6: fighter.x -= 4
             if blow == HIGH: open = LOW
             elif blow == LOW: open = HIGH
             else: open = MID
             st = S_STUN
             t = OPEN
+            play(M_STAG_A, M_STAG_N, 4, true)
             log "parried by theseus, open {}", open
             return
         if blow == HIGH: fighter.wound(12)
@@ -312,16 +393,16 @@ actor Beast:
         log "hit minotaur {}", n
         flash = 3
         freeze = 4
-        if x < 184: x += 8
         if hp <= n:
             hp = 0
             st = S_DOWN
-            fighter.st = S_WIN
+            play(M_DOWN_A, M_DOWN_N, 4, false)
+            fighter.win()
             over = 1
         else:
             hp -= n
             st = S_HURT
-            t = 10
+            play(M_HURT_A, M_HURT_N, 3, false)
         bars()
 
 # the health bars: 12 cells each, Theseus's from the left, the Minotaur's to the right
@@ -363,8 +444,10 @@ scene Fight:
     enter:
         vase_drawn()
         backdrop
-        spawn Fighter(x = 20, y = GROUND - 80, hp = duel_hp)
-        spawn Beast(x = 170, y = GROUND - 96)
+        spawn Fighter(x = 16, y = GROUND - 80, hp = duel_hp)
+        spawn Beast(x = 168, y = GROUND - 96)
+        fighter.ready()
+        beast.ready()
         flash = 0
         freeze = 0
         over = 0

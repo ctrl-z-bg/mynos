@@ -1129,7 +1129,7 @@ let rec decl ?(at = 0) src =
       let rec options acc =
         match peek st with
         | None | Some (TOp ":") -> List.rev acc
-        | Some (TName ("mirror" | "shared" | "overlap" as w)) -> advance st; options ((w, None) :: acc)
+        | Some (TName ("mirror" | "shared" | "overlap" | "nomask" as w)) -> advance st; options ((w, None) :: acc)
         (* turn [N]: N quarter turns clockwise (1 without N) *)
         | Some (TName "turn") ->
           advance st;

@@ -28,7 +28,8 @@
 ; The compiler gives: ZF_N (the slots: one an actor that draws a figure),
 ; ZF_BBANK (the backdrop's bank) and zf_frames (each frame: db its bank,
 ; dw its address, db its bytes a line, its lines, its copies (0: shifted
-; through the tables), dw a copy's bytes, db its crop's x and y: 10 bytes).
+; through the tables), 1 if it has no mask (nomask: its spans' bytes the
+; picture's alone, drawn by OR), 0, db its crop's x and y: 10 bytes).
 
 ;@@ zf_vars
 ;@deps zt_bank_vars
@@ -57,6 +58,7 @@
 ;@ram zf_x 1
 ;@ram zf_y 1
 ;@ram zf_pa 1
+;@ram zf_nom 1
 ZFS_USED  equ 0             ; drawn this frame
 ZFS_SHOWN equ 1             ; on the screen
 ZFS_F     equ 2             ; drawn: its frame, x, y
@@ -540,6 +542,8 @@ zf_blit:
     ld (zf_wb),a
     ld a,(iy+4)
     ld (zf_h),a
+    ld a,(iy+6)
+    ld (zf_nom),a           ; (no mask: drawn by OR)
     ld a,(iy+0)             ; its bank (its copies' table is there)
     call zf_map
     ; shifted copies: copy (x & 7) N / 8, its address from the frame's
@@ -824,7 +828,11 @@ zf_blit:
     inc hl
     ld d,0
     add hl,de
+    ld a,(zf_nom)
+    or a
+    jr nz,.skip1
     add hl,de
+.skip1:
     djnz .skip
 .sp0:
     ld (zf_sl),hl
@@ -835,8 +843,12 @@ zf_blit:
     ld b,(hl)               ; how many
     inc hl
     push hl
+    ld a,(zf_nom)
+    or a
     ld a,b
+    jr nz,.pn1
     add a,a
+.pn1:
     ld e,a
     ld d,0
     add hl,de
@@ -865,9 +877,13 @@ zf_blit:
     jr c,.pnext
     jr z,.pnext
     ld b,a                  ; the bytes drawn
+    ld a,(zf_nom)
+    or a
     ld a,(hl)
     sub c
+    jr nz,.pn2
     add a,a
+.pn2:
     add a,e
     ld e,a
     adc a,d
@@ -882,6 +898,17 @@ zf_blit:
     adc a,h
     sub l
     ld h,a
+    ld a,(zf_nom)
+    or a
+    jr z,.pc
+.po:
+    ld a,(de)               ; no mask: the picture, by OR
+    inc de
+    or (hl)
+    ld (hl),a
+    inc hl
+    djnz .po
+    jr .pnext
 .pc:
     ld a,(de)               ; the mask
     inc de
@@ -904,5 +931,5 @@ zf_blit:
     ld a,(zf_rows)
     dec a
     ld (zf_rows),a
-    jr nz,.pline
+    jp nz,.pline
     ret

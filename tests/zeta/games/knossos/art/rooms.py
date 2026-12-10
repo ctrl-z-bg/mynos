@@ -93,6 +93,22 @@ with open(os.path.join(out, 'labyrinth.zt'), 'w') as f:
     flat = [c for it in items for c in it]
     f.write('const IC: rom u8[] = [%s]\n' % ', '.join(str(x + 8 * y + 64 * z) for (x, y, z, b) in flat))
     f.write('const IB: rom u8[] = [%s]\n' % ', '.join(str(b) for (x, y, z, b) in flat))
+    # the way to the Minotaur from each room (the H key's hint): the door
+    # to the neighbour nearer him, as the key that walks to it (1 LEFT,
+    # west; 2 RIGHT, east; 3 UP, north; 4 DOWN, south; 0 his room)
+    tm = {MINOTAUR: 0}; q = [MINOTAUR]
+    while q:
+        r = q.pop(0)
+        for d, m in nb(r):
+            if d in doors[r] and m not in tm: tm[m] = tm[r] + 1; q.append(m)
+    way = []
+    for r in range(N * N):
+        best = 0
+        for d, m in nb(r):
+            if d in doors[r] and tm.get(m, 999) < tm.get(r, 999): best = {'w': 1, 'e': 2, 'n': 3, 's': 4}[d]
+        way.append(best)
+    f.write("# the way to the Minotaur (the H key): 1 LEFT, 2 RIGHT, 3 UP, 4 DOWN\n")
+    f.write('const WAY: rom u8[] = [%s]\n' % ', '.join(map(str, way)))
     f.write("# each room's labrys (its number, 255 none), and theirs: x, y, z\n")
     f.write('const LAB: rom u8[] = [%s]\n' % ', '.join(str(labs.index(r) if r in labs else 255) for r in range(N * N)))
     for k, nm in enumerate(('LX', 'LY', 'LZ')):

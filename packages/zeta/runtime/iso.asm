@@ -223,9 +223,10 @@ zi_draw:
 ; units: shown with its bottom line where its box's front corner is (OY +
 ; (x + f + y + f) / 2 - z), or its base's lines above it (a figure stands
 ; in the middle of its footprint, not on its front corner), centred on its footprint's middle (OXB*8 + (x - y)), in depth
-; between the blocks of the diagonal its middle is on (s = (x + y + f) /
-; 16). Its picture: 8 copies, each shifted a pixel more, line by line,
-; each byte a mask then a picture. A move marks the rectangle its old and
+; after the blocks of the diagonal its footprint's back corner is in (s =
+; x / 16 + y / 16), before the nearer ones. Its picture: 8 copies (or 4:
+; shifts 4), each shifted a pixel more, line by line, each byte a mask then
+; a picture. A move marks the rectangle its old and
 ; new places cover; update() draws each marked rectangle again in a
 ; buffer (the flat blocks first, then the others and the objects, from the
 ; back to the front, clipped to it) and copies it to the screen.
@@ -857,7 +858,7 @@ zi_place:
     add hl,de
     push hl
     pop iy                  ; IY: the picture's entry
-    ; the footprint's middle: m = x - y (screen), s = (x + y + f) / 16
+    ; the footprint's middle: m = x - y (screen)
     ld a,(ix+ZIO_X)
     add a,(iy+5)            ; x + f
     ld c,a
@@ -888,16 +889,25 @@ zi_place:
     sbc hl,de
     ld (ix+ZIO_TOP),l
     ld (ix+ZIO_TOP+1),h
-    pop hl                  ; x + y + 2f
-    ld e,(iy+5)
-    or a
-    sbc hl,de               ; x + y + f
-    srl h
-    rr l
-    srl l
-    srl l
-    srl l                   ; / 16
-    ld a,l
+    pop hl                  ; (x + y + 2f)
+    ; its depth: the diagonal of the cell of its footprint's back corner
+    ; (x / 16 + y / 16): the blocks of that diagonal and the nearer ones
+    ; it cannot be in are in front of it (the middle's diagonal drew it
+    ; over the wall beside a doorway it stood in)
+    ld a,(ix+ZIO_X)
+    rrca
+    rrca
+    rrca
+    rrca
+    and 15
+    ld l,a
+    ld a,(ix+ZIO_Y)
+    rrca
+    rrca
+    rrca
+    rrca
+    and 15
+    add a,l
     ld (ix+ZIO_KEY),a
     ; the picture's left: OXB*8 + x - y - width / 2 (16 bits)
     ld l,(ix+ZIO_X)

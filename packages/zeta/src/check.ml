@@ -751,7 +751,7 @@ let fig_layout ~second_screen =
     let free = List.filter (fun b -> not (List.mem b !reserved_banks)) ((if second_screen then [] else [ 7 ]) @ [ 6; 4; 3; 1 ]) in
     (* the shift tables only for frames shifted as drawn (no shifts N):
        else the banks are the frames' up to the interrupt's table *)
-    let tabled = List.exists (fun (_, _, sh, _, _, _) -> sh = 0) !fig_frames in
+    let tabled = List.exists (fun (_, _, sh, _, _, _) -> sh land 127 = 0) !fig_frames in
     let top = if tabled then 0xED00 else 0xFDFD in
     let banks = ref [] and cur = ref None in
     let entries = Buffer.create 1024 in
@@ -762,7 +762,8 @@ let fig_layout ~second_screen =
         if first then Buffer.add_string t "zf_backdrop_area:\n    ds 6144, 0\n";
         banks := !banks @ [ (b, t) ]; cur := Some (b, t, (if first then 0xC000 + 6144 else 0xC000)); (b, t)
       | [] -> err 0 "the large sprites' frames: no bank of the 128K left (1, 3, 4, 6, less those the program names)" in
-    List.iteri (fun k (wb, h, shifts, copies, x0, y0) ->
+    List.iteri (fun k (wb, h, shf, copies, x0, y0) ->
+        let shifts = shf land 127 in
         let size = List.fold_left (fun a c -> a + String.length c) (if shifts = 0 then 0 else 2 * shifts) copies in
         if size > top - 0xC000 then err 0 "a large sprite's frame of %d bytes: a bank holds %d" size (top - 0xC000);
         let b, t = match !cur with
@@ -778,8 +779,8 @@ let fig_layout ~second_screen =
                 if i mod 16 = 0 then Buffer.add_string t (if i = 0 then "    db " else "\n    db ") else Buffer.add_char t ',';
                 Buffer.add_string t (string_of_int (Char.code ch))) bytes;
             Buffer.add_char t '\n') copies;
-        Printf.bprintf entries "    db %d\n    dw zf_fr_%d\n    db %d,%d,%d\n    dw %d\n    db %d,%d\n" b k wb h shifts
-          0 x0 y0) !fig_frames;
+        Printf.bprintf entries "    db %d\n    dw zf_fr_%d\n    db %d,%d,%d\n    db %d,0\n    db %d,%d\n" b k wb h shifts
+          (shf lsr 7) x0 y0) !fig_frames;
     let tables = Buffer.create 4096 in
     for s = 0 to 7 do
       List.iter (fun f ->
@@ -5004,9 +5005,9 @@ let check (decls : Syntax.decl list) : game =
           let w, h = match List.assoc_opt "figure" opts with
             | Some (Some e) -> (match eval [] e with VList [ a; b ] -> int_of line a, int_of line b | _ -> err line "sprite … figure (w, h)")
             | _ -> err line "sprite … figure (w, h)" in
-          if w < 8 || w > 64 || w mod 8 <> 0 || h < 1 || h > 128 then
-            err line "sprite %s … figure (%d, %d): on the Spectrum w 8 to 64, a multiple of 8; h 1 to 128" n w h;
-          List.iter (fun (k, _) -> if not (List.mem k [ "figure"; "mirror"; "shifts" ]) then
+          if w < 8 || w > 128 || w mod 8 <> 0 || h < 1 || h > 128 then
+            err line "sprite %s … figure (%d, %d): on the Spectrum w 8 to 128, a multiple of 8; h 1 to 128" n w h;
+          List.iter (fun (k, _) -> if not (List.mem k [ "figure"; "mirror"; "shifts"; "nomask" ]) then
                         err line "sprite %s … figure: %s, not yet on the Spectrum" n k) opts;
           (* shifts N: each frame in N copies, each 8 / N pixels further
              right (drawn as they are: faster; x in steps of 8 / N); none:
@@ -5016,6 +5017,12 @@ let check (decls : Syntax.decl list) : game =
               if not (List.mem v [ 1; 2; 4; 8 ]) then err line "sprite %s … shifts N: 1, 2, 4 or 8" n; v
             | Some None -> err line "sprite %s … shifts N" n
             | None -> 0 in
+          (* nomask: no mask, drawn by OR: the paper inside the figure shows
+             what is behind it (a black figure on the vase's red: its
+             incisions the backdrop's red); half the memory, quicker. With
+             shifts N only *)
+          let nomask = List.mem_assoc "nomask" opts in
+          if nomask && shifts = 0 then err line "sprite %s … nomask: with shifts N" n;
           let rows = match src with
             | Art rows -> rows
             | File ("txt", path) -> String.split_on_char '\n' (read_rel line path)
@@ -5072,17 +5079,19 @@ let check (decls : Syntax.decl list) : game =
                 let b = Buffer.create (String.length data) in
                 for y = 0 to ch - 1 do
                   let m k = Char.code data.[2 * (y * wb + k)] in
-                  let ks = List.filter (fun k -> m k <> 0) (List.init wb Fun.id) in
+                  let ks = List.filter (fun k -> (if nomask then Char.code data.[2 * (y * wb + k) + 1] else m k) <> 0) (List.init wb Fun.id) in
                   match ks with
                   | [] -> Buffer.add_char b '\000'; Buffer.add_char b '\000'
                   | k0 :: _ ->
                     let k1 = List.fold_left max k0 ks in
                     Buffer.add_char b (Char.chr k0); Buffer.add_char b (Char.chr (k1 - k0 + 1));
-                    Buffer.add_string b (String.sub data (2 * (y * wb + k0)) (2 * (k1 - k0 + 1)))
+                    if nomask then
+                      for k = k0 to k1 do Buffer.add_char b data.[2 * (y * wb + k) + 1] done
+                    else Buffer.add_string b (String.sub data (2 * (y * wb + k0)) (2 * (k1 - k0 + 1)))
                 done;
                 Buffer.contents b in
               let copies = if shifts = 0 then [ bytes 0 rows ] else List.init shifts (fun c -> spans (bytes (c * 8 / shifts) rows)) in
-              (wb, ch, shifts, copies, x0, y0)) all;
+              (wb, ch, (if nomask then 128 else 0) lor shifts, copies, x0, y0)) all;
           figs := (n, { fg_first = first; fg_frames = List.length frames; fg_w = w; fg_h = h; fg_mirrored = mirrored }) :: !figs;
           raise_notrace Exit
         end;
