@@ -55,6 +55,7 @@
 
 struct usb_hc * xhci_find(void);
 struct usb_hc * dwc2_find(void);
+int ehci_find(struct usb_hc ** out, int max);   /* (USB 2's: an old PC's, ehci.c) */
 
 /* ---- the controllers ---- */
 
@@ -1346,8 +1347,9 @@ int main(void)
   struct usb_hc * h;
   if ((h = xhci_find()) != NULL) hcs[nhcs++] = h;
   if (!nhcs && (h = dwc2_find()) != NULL) hcs[nhcs++] = h;   /* (a Pi 3's, a Zero 2 W's) */
+  nhcs += ehci_find(hcs + nhcs, MAXHC - nhcs);              /* (a PC's USB 2: the N510's) */
   if (!nhcs) {
-    mynos_log("usbd: no USB controller (xHCI, DWC2)\n");
+    mynos_log("usbd: no USB controller (xHCI, DWC2, EHCI)\n");
     return 0;                         /* by choice: init does not start it again */
   }
   for (n = 0; n < nhcs; n++) hcs[n]->number = n + 1;
