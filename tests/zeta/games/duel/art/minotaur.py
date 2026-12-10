@@ -64,15 +64,21 @@ def minotaur(**over):
 POSES = {
     'm_idle': {},
     'm_walk': dict(fkn=(35, 75), fft=(36, 93), nkn=(27, 75), nft=(26, 93)),
-    # the swing: the far fist raised back, then thrown forward
+    # the high fist: raised back, then thrown forward at the head
     'm_wind': dict(fel=(36, 20), fha=(28, 11), nel=(26, 44), nha=(33, 48)),
     'm_swing': dict(hip=(32, 56), neck=(38, 29), head=(45, 21), fsh=(40, 33), fel=(50, 30), fha=(59, 27),
                     fkn=(41, 74), fft=(48, 93), nkn=(22, 75), nft=(15, 93)),
-    # the charge: head down, the horns forward
+    # the charge: head down, the horns forward at the chest
     'm_charge': dict(hip=(26, 58), neck=(38, 40), head=(47, 44), fsh=(39, 43), fel=(36, 54), fha=(30, 60), nsh=(33, 43), nel=(27, 52), nha=(22, 58),
                      fkn=(36, 74), fft=(44, 93), nkn=(17, 76), nft=(9, 93)),
-    # the stomp: the near foot raised high
-    'm_stomp': dict(nkn=(36, 64), nft=(40, 76), fkn=(30, 75), fft=(30, 93), nel=(23, 42), nha=(26, 32), fel=(42, 40), fha=(46, 30)),
+    # the low kick: the near knee raised, then the foot driven at the legs
+    'm_raise': dict(nkn=(36, 64), nft=(40, 76), fkn=(30, 75), fft=(30, 93), nel=(23, 42), nha=(26, 32), fel=(42, 40), fha=(46, 30)),
+    'm_kick': dict(hip=(28, 56), neck=(28, 28), head=(33, 20), nkn=(42, 70), nft=(58, 82), fkn=(28, 75), fft=(24, 93),
+                   nel=(22, 44), nha=(26, 36), fel=(40, 42), fha=(44, 34)),
+    # the guards: the forearms before his face; lowered before his thighs
+    'm_guardh': dict(fel=(43, 32), fha=(46, 18), nel=(38, 34), nha=(43, 20)),
+    'm_guardl': dict(hip=(30, 60), neck=(35, 32), head=(41, 24), fel=(42, 52), fha=(46, 62), nel=(36, 54), nha=(43, 66),
+                     fkn=(38, 77), fft=(42, 93), nkn=(22, 78), nft=(16, 93)),
     'm_hurt': dict(neck=(28, 28), head=(33, 20), hip=(30, 57), fel=(42, 40), fha=(48, 40), nel=(22, 42), nha=(24, 52),
                    fkn=(36, 75), fft=(40, 93), nkn=(22, 75), nft=(14, 93)),
     # fallen to his knees

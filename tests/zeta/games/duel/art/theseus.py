@@ -2,12 +2,12 @@
 import sys, math
 sys.path.insert(0, '.')
 from bf import Fig
-W, H = 56, 80
+W, H = 64, 80
 IDLE = dict(hip=(24, 47), neck=(26, 23), head=(28, 16),
             fsh=(28, 26), fel=(35, 33), fha=(40, 29), sword=(-50, 17),     # sword: its angle (degrees, 0 = right, - up), its length
             nsh=(23, 26), shield=(31, 37),
             fkn=(31, 61), fft=(36, 77), nkn=(17, 62), nft=(11, 77))
-def theseus(**over):
+def theseus(sword_drawn=True, **over):
     p = dict(IDLE); p.update(over)
     f = Fig(W, H)
     INK = 'X'
@@ -19,11 +19,12 @@ def theseus(**over):
     f.limb(p['fsh'], p['fel'], 2.6, 2.2)
     f.limb(p['fel'], p['fha'], 2.2, 1.8)
     a, l = p['sword']; hx, hy = p['fha']
-    tip = (hx + l * math.cos(math.radians(a)), hy + l * math.sin(math.radians(a)))
-    f.limb((hx, hy), tip, 1.4, 0.5)
-    gx, gy = math.cos(math.radians(a + 90)) * 3, math.sin(math.radians(a + 90)) * 3
-    f.limb((hx - gx + 1.5 * math.cos(math.radians(a)), hy - gy + 1.5 * math.sin(math.radians(a))),
-           (hx + gx + 1.5 * math.cos(math.radians(a)), hy + gy + 1.5 * math.sin(math.radians(a))), 0.8)
+    if sword_drawn:
+        tip = (hx + l * math.cos(math.radians(a)), hy + l * math.sin(math.radians(a)))
+        f.limb((hx, hy), tip, 1.4, 0.5)
+        gx, gy = math.cos(math.radians(a + 90)) * 3, math.sin(math.radians(a + 90)) * 3
+        f.limb((hx - gx + 1.5 * math.cos(math.radians(a)), hy - gy + 1.5 * math.sin(math.radians(a))),
+               (hx + gx + 1.5 * math.cos(math.radians(a)), hy + gy + 1.5 * math.sin(math.radians(a))), 0.8)
     # the body in its chiton: shoulders to mid-thigh, the hem flaring
     hx, hy = p['hip']; nx, ny = p['neck']
     f.poly([(nx - 5, ny + 1), (nx + 5, ny + 2), (hx + 6, hy - 4), (hx + 9, hy + 6), (hx - 8, hy + 6), (hx - 6, hy - 4)])
@@ -83,18 +84,21 @@ def theseus(**over):
 POSES = {
     't_idle': {},
     't_walk': dict(fkn=(28, 62), fft=(29, 77), nkn=(21, 62), nft=(19, 77)),
-    # the slash: the sword raised back over his head, then brought down forward
+    # the high blow: the sword raised back over his head, then brought down
+    # forward at the head's height
     't_wind': dict(fel=(31, 18), fha=(27, 11), sword=(-150, 17), shield=(30, 38)),
-    't_slash': dict(hip=(26, 47), neck=(30, 24), head=(32, 17), fsh=(31, 27), fel=(38, 28), fha=(45, 30), sword=(12, 18), shield=(29, 38),
-                    fkn=(33, 61), fft=(39, 77), nkn=(18, 62), nft=(12, 77)),
-    # the low thrust: a deep lunge, the sword straight forward at the knees
-    't_thrust': dict(hip=(23, 53), neck=(29, 31), head=(32, 24), fsh=(30, 34), fel=(37, 42), fha=(44, 46), sword=(4, 18), shield=(27, 44),
-                     fkn=(31, 64), fft=(38, 77), nkn=(13, 66), nft=(7, 77)),
-    # the shield raised high
-    't_block': dict(shield=(33, 27), fel=(30, 35), fha=(34, 38), sword=(-30, 16)),
-    # ducked behind the shield
-    't_duck': dict(hip=(23, 62), neck=(27, 42), head=(30, 35), fsh=(29, 45), fel=(35, 52), fha=(40, 50), sword=(-25, 15), shield=(32, 52),
-                   fkn=(33, 67), fft=(37, 77), nkn=(15, 70), nft=(10, 77)),
+    't_high': dict(hip=(26, 47), neck=(30, 24), head=(32, 17), fsh=(31, 26), fel=(37, 19), fha=(44, 17), sword=(8, 18), shield=(29, 38),
+                   fkn=(33, 61), fft=(39, 77), nkn=(18, 62), nft=(12, 77)),
+    # the thrust at the chest: the arm straight, the sword level
+    't_mid': dict(hip=(26, 47), neck=(30, 24), head=(32, 17), fsh=(31, 27), fel=(38, 31), fha=(45, 32), sword=(0, 18), shield=(28, 38),
+                  fkn=(34, 61), fft=(40, 77), nkn=(18, 62), nft=(12, 77)),
+    # the low blow: a deep lunge, the sword at the knees
+    't_low': dict(hip=(23, 53), neck=(29, 31), head=(32, 24), fsh=(30, 34), fel=(36, 46), fha=(43, 53), sword=(8, 18), shield=(27, 44),
+                  fkn=(31, 64), fft=(38, 77), nkn=(13, 66), nft=(7, 77)),
+    # the parries: the shield high, the shield low (the knees bent behind it)
+    't_phigh': dict(shield=(33, 27), fel=(30, 35), fha=(34, 38), sword=(-30, 16)),
+    't_plow': dict(hip=(23, 54), neck=(27, 32), head=(29, 25), fsh=(28, 35), fel=(33, 43), fha=(37, 42), sword=(-35, 15), shield=(32, 52),
+                   fkn=(32, 66), fft=(36, 77), nkn=(15, 67), nft=(10, 77)),
     # struck: thrown back
     't_hurt': dict(hip=(23, 48), neck=(20, 25), head=(18, 18), fsh=(22, 28), fel=(29, 34), fha=(34, 33), sword=(-60, 16), shield=(26, 38),
                    fkn=(28, 62), fft=(33, 77), nkn=(15, 62), nft=(9, 77)),

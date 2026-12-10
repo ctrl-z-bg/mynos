@@ -3,15 +3,43 @@
 # frames: 200
 # expect log: fight
 # scenario: slash
-# Theseus walks in and slashes the Minotaur.
+# Theseus walks in and thrusts at the Minotaur's chest.
 # frames: 400
-# input: 60:RIGHT 160: 164:SPACE 170:
+# input: 60:RIGHT 160: 164:SPACE 168:
 # expect log: hit minotaur
 # scenario: struck
 # Theseus stands still: the Minotaur comes and strikes him.
 # frames: 1200
 # expect log: hit theseus
 
+# scenario: parry
+# Theseus holds his shield high: the fist and the horns stopped on it.
+# frames: 1200
+# input: 60:UP
+# expect log: parried by theseus
+# scenario: guard
+# In close, the high blow: the Minotaur sees it coming and guards.
+# frames: 400
+# input: 60:RIGHT 160: 164:SPACE+UP 168:
+# expect log: parried by the minotaur
+# scenario: high
+# The Minotaur only walking (g_ai 0): the high blow lands (10).
+# frames: 400
+# poke: 30:g_ai:0
+# input: 60:RIGHT 160: 164:SPACE+UP 168:
+# expect log: hit minotaur 10
+# scenario: low
+# The same, the low blow (8).
+# frames: 400
+# poke: 30:g_ai:0
+# input: 60:RIGHT 160: 164:SPACE+DOWN 168:
+# expect log: hit minotaur 8
+# scenario: far
+# Out of reach, the thrust does not land.
+# frames: 300
+# poke: 30:g_ai:0
+# input: 64:SPACE 68:
+# expect log: fight
 game "Duel" for zx128
 
 use "duel"
