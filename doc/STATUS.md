@@ -4626,3 +4626,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   `ESC` with intermediates (`ESC ( B`, `ESC ) 0`). QEmacs on the text
   console no longer shows `B0` at each redraw, nor an `é` and a wait for
   a key at its start. Checked by stdio-test in the seventh boot.
+- **2026-12-10** — `v2.0.x` merged into `next` (its tag `v2.0.1` behind
+  it): a MyNOS built from `next` says 2.0.1+N, not 2.0.0+N, and `pkg`
+  installs on it what needs 2.0.1 (jsd-v8: it refused it, 2.0.0+N being
+  older for it). The two fixes were on `next` already.
