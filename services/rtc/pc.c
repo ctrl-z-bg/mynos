@@ -115,6 +115,24 @@ struct vrx {
   struct pc_vstats st;
 };
 
+/* a video line that sends (choice 13): its SSRCs and payload types, its
+   packets' sequence numbers, VP8's picture ID; the packets sent kept for
+   NACK (plain, as sent before SRTP: resent as RTX, RFC 4588, if the line
+   has it); a key frame asked for (PLI, FIR) */
+#define VTXH 512
+#define VPAYLOAD 1100                /* a packet's VP8 bytes at most */
+struct vtxpkt { uint16_t seq; int len; uint8_t data[12 + 4 + VPAYLOAD]; };
+struct vtx {
+  int used;
+  char mid[33];
+  uint32_t ssrc, rtx_ssrc;
+  int pt, rtx_pt;
+  uint16_t seq, rtx_seq, picture_id;
+  int key_asked;
+  struct vtxpkt * hist;
+  struct pc_vtstats st;
+};
+
 struct pc {
   struct pc_callbacks cb;
   void * arg;
@@ -156,6 +174,9 @@ struct pc {
   /* receiving */
   struct recv recv[MAXRX];
   struct vrx vrx[MAXVX];
+  struct vtx vtx[MAXVX];
+  char lmid[MAXM][33];                           /* our description's lines' mids */
+  int nlm;
   struct pc_stats stats;
   /* data channels: the association, once both descriptions have an
      application line (sctp_local: ours, sctp_remote: theirs) and DTLS is up */
@@ -240,6 +261,8 @@ struct pc * pc_new(const struct pc_callbacks * cb, void * arg)
 
 void pc_free(struct pc * p)
 {
+  int vt;
+  if (p) for (vt = 0; vt < MAXVX; vt++) free(p->vtx[vt].hist);
   if (!p) return;
   if (p->sctp) sctp_free(p->sctp);
   if (p->dtls) dtls_free(p->dtls);
@@ -403,8 +426,10 @@ static char * describe(struct pc * p, int offer, const char * layout)
   ADD("v=0\r\no=- %llu 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE", p->session);
   for (i = 0; i < nm; i++) if (strcmp(m[i].dir, "reject")) ADD(" %s", m[i].mid);
   ADD("\r\na=msid-semantic: WMS %s\r\n", p->stream);
+  p->nlm = nm;
   for (i = 0; i < nm; i++) {
     const struct mline * r = offer ? NULL : remote_line(p, m[i].mid);
+    strcpy(p->lmid[i], m[i].mid);
     int audio = !strcmp(m[i].kind, "audio"), video = !strcmp(m[i].kind, "video"), app = !strcmp(m[i].kind, "application");
     int pt = audio ? (r && r->pt ? r->pt : p->remote_pt) : r && r->pt ? r->pt : PT_VP8;
     const char * codec = audio ? "opus/48000/2" : r && r->codec[0] ? r->codec : "VP8/90000";
@@ -428,7 +453,7 @@ static char * describe(struct pc * p, int offer, const char * layout)
     {
       /* (a video line that sends, offered: VP8 and its RTX, Chrome's
          form; its SSRCs and track id the line's, kept) */
-      int vsend = video && offer && strstr(m[i].dir, "send") && i < MAXM;
+      int vsend = video && strstr(m[i].dir, "send") && i < MAXM;
       if (vsend && !p->vssrc[i][0]) { rnd(p->vssrc[i], 8); uuid(p->vtrack[i]); }
       /* (every video line: VP8's RTX, offered, or the offer's answered;
          the feedback we send, receiving: NACK, PLI and FIR) */
@@ -447,7 +472,7 @@ static char * describe(struct pc * p, int offer, const char * layout)
     if (rtx) ADD("a=rtpmap:%d rtx/90000\r\na=fmtp:%d apt=%d\r\n", rtx, rtx, pt);
     if (audio && primary == 1 && strstr(m[i].dir, "send"))
       ADD("a=ssrc:%u cname:%s\r\na=ssrc:%u msid:%s %s\r\n", p->ssrc, p->cname, p->ssrc, p->stream, p->track);
-    if (video && offer && strstr(m[i].dir, "send") && i < MAXM) {
+    if (video && strstr(m[i].dir, "send") && i < MAXM) {
       uint32_t v = p->vssrc[i][0], x = p->vssrc[i][1];
       ADD("a=msid:%s %s\r\n", p->stream, p->vtrack[i]);
       ADD("a=ssrc-group:FID %u %u\r\na=ssrc:%u cname:%s\r\na=ssrc:%u msid:%s %s\r\na=ssrc:%u cname:%s\r\na=ssrc:%u msid:%s %s\r\n",
@@ -828,6 +853,8 @@ static void rtcp_send(struct pc * p, const uint8_t * fb, int len)
 }
 
 static void put32(uint8_t * b, uint32_t v) { b[0] = v >> 24; b[1] = v >> 16; b[2] = v >> 8; b[3] = (uint8_t)v; }
+static struct vtx * vtx_of(struct pc * p, uint32_t ssrc);
+static void vtx_resend(struct pc * p, struct vtx * t, uint16_t seq);
 
 /* RTCP in (a compound packet, decrypted: n bytes, or -1): the feedback
    counted, NACK's packets (each FCI's and its bitmask's), PLI, FIR */
@@ -836,14 +863,28 @@ static void rtcp_in(struct pc * p, const uint8_t * d, int n)
   while (n >= 4) {
     int len = ((d[2] << 8 | d[3]) + 1) * 4, fmt = d[0] & 31, i;
     if (len > n) return;
+    uint32_t media = len >= 12 ? (uint32_t)d[8] << 24 | (uint32_t)d[9] << 16 | (uint32_t)d[10] << 8 | d[11] : 0;
+    struct vtx * t = vtx_of(p, media);
     if (d[1] == 205 && fmt == 1)
       for (i = 12; i + 4 <= len; i += 4) {
-        unsigned blp = (unsigned)(d[i + 2] << 8 | d[i + 3]);
+        unsigned pid = (unsigned)(d[i] << 8 | d[i + 1]), blp = (unsigned)(d[i + 2] << 8 | d[i + 3]), b;
         p->stats.nacked_received++;
-        while (blp) { p->stats.nacked_received += blp & 1; blp >>= 1; }
+        if (t) { t->st.nacks++; vtx_resend(p, t, (uint16_t)pid); }
+        for (b = 0; b < 16; b++)
+          if (blp >> b & 1) {
+            p->stats.nacked_received++;
+            if (t) vtx_resend(p, t, (uint16_t)(pid + b + 1));
+          }
       }
-    else if (d[1] == 206 && fmt == 1) p->stats.plis_received++;
-    else if (d[1] == 206 && fmt == 4) p->stats.firs_received += (unsigned)(len - 12) / 8;
+    else if (d[1] == 206 && fmt == 1) { p->stats.plis_received++; if (t) { t->st.plis++; t->key_asked = 1; } }
+    else if (d[1] == 206 && fmt == 4) {
+      p->stats.firs_received += (unsigned)(len - 12) / 8;
+      /* (FIR's media SSRC 0: each FCI names its stream) */
+      for (i = 12; i + 8 <= len; i += 8) {
+        struct vtx * f = vtx_of(p, (uint32_t)d[i] << 24 | (uint32_t)d[i + 1] << 16 | (uint32_t)d[i + 2] << 8 | d[i + 3]);
+        if (f) { f->st.firs++; f->key_asked = 1; }
+      }
+    }
     d += len; n -= len;
   }
 }
@@ -853,6 +894,124 @@ int pc_send_rtp(struct pc * p, uint8_t * pkt, int len)
   int n;
   if (!p->srtp_ready || p->selected < 0 || (n = srtp_protect(&p->tx, pkt, len)) < 0) return -1;
   dtls_out(p, pkt, n);
+  return 0;
+}
+
+/* ---- video sent (choice 13) ---- */
+
+static struct vtx * vtx_of(struct pc * p, uint32_t ssrc)
+{
+  int k;
+  if (!ssrc) return NULL;
+  for (k = 0; k < MAXVX; k++) if (p->vtx[k].used && p->vtx[k].ssrc == ssrc) return &p->vtx[k];
+  return NULL;
+}
+
+/* a packet sent again (NACK): as RTX's (its original sequence number
+   first), or as it was if the line has no RTX */
+static void vtx_resend(struct pc * p, struct vtx * t, uint16_t seq)
+{
+  struct vtxpkt * h = t->hist ? &t->hist[seq % VTXH] : NULL;
+  uint8_t pkt[sizeof h->data + 2 + SRTP_MAX_TAG];
+  int n;
+  if (!h || h->len == 0 || h->seq != seq || !p->srtp_ready || p->selected < 0) return;
+  if (t->rtx_pt && t->rtx_ssrc) {
+    memcpy(pkt, h->data, 12);
+    pkt[1] = (uint8_t)((h->data[1] & 0x80) | t->rtx_pt);
+    pkt[2] = t->rtx_seq >> 8; pkt[3] = (uint8_t)t->rtx_seq;
+    put32(pkt + 8, t->rtx_ssrc);
+    pkt[12] = seq >> 8; pkt[13] = (uint8_t)seq;
+    memcpy(pkt + 14, h->data + 12, (size_t)(h->len - 12));
+    t->rtx_seq++;
+    n = h->len + 2;
+  } else {
+    memcpy(pkt, h->data, (size_t)h->len);
+    n = h->len;
+  }
+  if ((n = srtp_protect(&p->tx, pkt, n)) > 0) { dtls_out(p, pkt, n); t->st.retransmitted++; t->st.bytes += (unsigned)n; }
+}
+
+/* the line mid's sender: its SSRCs ours (describe's), its payload types
+   the remote description's (or ours offered) */
+static struct vtx * vtx_for(struct pc * p, const char * mid)
+{
+  int i, k, free_k = -1;
+  const struct mline * r;
+  for (k = 0; k < MAXVX; k++) {
+    if (p->vtx[k].used && !strcmp(p->vtx[k].mid, mid)) break;
+    if (!p->vtx[k].used && free_k < 0) free_k = k;
+  }
+  if (k == MAXVX) {
+    for (i = 0; i < p->nlm && strcmp(p->lmid[i], mid); i++) ;
+    if (i == p->nlm || free_k < 0 || !p->vssrc[i][0]) return NULL;
+    k = free_k;
+    memset(&p->vtx[k], 0, sizeof p->vtx[k]);
+    if (!(p->vtx[k].hist = calloc(VTXH, sizeof *p->vtx[k].hist))) return NULL;
+    p->vtx[k].used = 1;
+    snprintf(p->vtx[k].mid, sizeof p->vtx[k].mid, "%s", mid);
+    p->vtx[k].ssrc = p->vssrc[i][0];
+    p->vtx[k].rtx_ssrc = p->vssrc[i][1];
+    rnd(&p->vtx[k].seq, 2);
+    rnd(&p->vtx[k].rtx_seq, 2);
+    rnd(&p->vtx[k].picture_id, 2);
+    p->vtx[k].st.ssrc = p->vtx[k].ssrc;
+  }
+  /* (the payload types: the remote's line, once it has one) */
+  r = remote_line(p, mid);
+  p->vtx[k].pt = r && r->pt ? r->pt : PT_VP8;
+  p->vtx[k].rtx_pt = r ? r->rtx_pt : PT_VP8 + 1;
+  return &p->vtx[k];
+}
+
+int pc_send_video(struct pc * p, const char * mid, const uint8_t * frame, int len, uint32_t ts, int key)
+{
+  struct vtx * t = vtx_for(p, mid);
+  int npk, per, off = 0, i;
+  if (!t) return -1;
+  if (!p->srtp_ready || p->selected < 0 || len <= 0) return 0;
+  /* (RFC 7741: the frame in packets of about equal size, each with the
+     payload descriptor: X, S on the first, PID 0; I, a 15-bit picture ID) */
+  npk = (len + VPAYLOAD - 1) / VPAYLOAD;
+  per = (len + npk - 1) / npk;
+  for (i = 0; i < npk; i++) {
+    struct vtxpkt * h = &t->hist[t->seq % VTXH];
+    uint8_t pkt[sizeof h->data + SRTP_MAX_TAG];
+    int take = len - off < per ? len - off : per, n, last = i == npk - 1;
+    pkt[0] = 0x80; pkt[1] = (uint8_t)(t->pt | (last ? 0x80 : 0));
+    pkt[2] = t->seq >> 8; pkt[3] = (uint8_t)t->seq;
+    put32(pkt + 4, ts); put32(pkt + 8, t->ssrc);
+    pkt[12] = (uint8_t)(0x80 | (i == 0 ? 0x10 : 0));
+    pkt[13] = 0x80;
+    pkt[14] = (uint8_t)(0x80 | (t->picture_id >> 8 & 0x7F)); pkt[15] = (uint8_t)t->picture_id;
+    memcpy(pkt + 16, frame + off, (size_t)take);
+    n = 16 + take;
+    h->seq = t->seq; h->len = n;
+    memcpy(h->data, pkt, (size_t)n);
+    t->seq++;
+    off += take;
+    if ((n = srtp_protect(&p->tx, pkt, n)) > 0) { dtls_out(p, pkt, n); t->st.packets++; t->st.bytes += (unsigned)n; }
+  }
+  t->picture_id = (uint16_t)((t->picture_id + 1) & 0x7FFF);
+  t->st.frames++;
+  if (key) t->st.keys++;
+  return 0;
+}
+
+int pc_video_key_asked(struct pc * p, const char * mid)
+{
+  struct vtx * t = vtx_for(p, mid);
+  int k;
+  if (!t) return 0;
+  k = t->key_asked;
+  t->key_asked = 0;
+  return k;
+}
+
+int pc_video_sent_stats(struct pc * p, const char * mid, struct pc_vtstats * s)
+{
+  struct vtx * t = vtx_for(p, mid);
+  if (!t) return -1;
+  *s = t->st;
   return 0;
 }
 

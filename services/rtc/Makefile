@@ -9,7 +9,7 @@ include ../../mynos.mk
 CC = $(MYNOS_CC)
 AR ?= ar
 TP = ../../third_party
-CFLAGS = -Wall -Wno-format-truncation -O2 -I../../mynos-lib/include -I$(TP)/mbedtls/include -I$(TP)/opus/include -I. \
+CFLAGS = -Wall -Wno-format-truncation -O2 -I../../mynos-lib/include -I$(TP)/mbedtls/include -I$(TP)/opus/include -I$(TP)/libvpx -I. \
 	-DMBEDTLS_USER_CONFIG_FILE='"rtc_mbedtls.h"'
 LDFLAGS = -L../../mynos-lib/lib/ -lmynos $(MYNOS_LDFLAGS)
 
@@ -32,7 +32,7 @@ VPXE_OBJ = $(patsubst $(TP)/libvpx/%.c,obj/vpx/%.o,$(VPXE_SRC)) $(patsubst $(TP)
 VPXE_CONF = $(TP)/libvpx/config-vp8enc$(if $(VPXE_KIND),/$(VPXE_KIND))
 VPXE_FLAGS = -O2 -w -DNDEBUG -std=gnu11 -I$(VPXE_CONF) -I$(TP)/libvpx -I$(TP)/libvpx/config-vp8enc
 NASM_FMT = $(if $(filter x86_64,$(VPXE_KIND)),-f elf64,-f elf32)
-RTC_OBJ = obj/rtcd.o obj/pc.o obj/stun.o obj/dtls.o obj/srtp.o obj/sctp.o
+RTC_OBJ = obj/rtcd.o obj/pc.o obj/stun.o obj/dtls.o obj/srtp.o obj/sctp.o obj/venc.o
 
 all: rtcd
 
@@ -57,7 +57,7 @@ obj/vpx/%.asm.o: $(TP)/libvpx/%.asm Makefile
 	@mkdir -p $(dir $@)
 	nasm $(NASM_FMT) -I$(TP)/libvpx/ -I$(VPXE_CONF)/ $< -o $@
 
-obj/%.o: %.c pc.h stun.h dtls.h srtp.h sctp.h rtc_ring.h rtc_vring.h rtc_mbedtls.h
+obj/%.o: %.c pc.h stun.h dtls.h srtp.h sctp.h venc.h rtc_ring.h rtc_vring.h rtc_mbedtls.h ../../mynos-lib/include/mynos_camera.h
 	@mkdir -p obj
 	$(CC) $(CFLAGS) -c $< -o $@
 

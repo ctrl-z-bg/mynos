@@ -2,13 +2,16 @@
    connections in one process, their datagrams through a pretend network;
    the offer and answer exchanged, ICE, DTLS-SRTP, Opus both ways; a tone
    sent, heard at the other end; then the same with a packet in ten lost;
-   then video received (VP8's frames rebuilt, NACK, RTX, PLI) */
+   then video received (VP8's frames rebuilt, NACK, RTX, PLI); then video
+   sent (libvpx's VP8 encoded, packetized, NACK answered by RTX, a key
+   frame for PLI/FIR) */
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
 #include <math.h>
 #include <unistd.h>
 #include "../../services/rtc/pc.h"
+#include "../../services/rtc/venc.h"
 
 static int fails;
 static void check(const char * what, int ok) { printf("%-60s %s\n", what, ok ? "ok" : "FAIL"); if (!ok) fails++; }
@@ -19,6 +22,9 @@ static void check(const char * what, int ok) { printf("%-60s %s\n", what, ok ? "
 struct dgram { uint32_t from, to; int fport, tport, len; uint8_t d[1600]; };
 static struct dgram net[512], copy[512];
 static int innet, drop_every, sent_rtp;
+/* (video sent: A's VP8 packets counted, two dropped by their number; its
+   RTX dropped while rtx_blocked) */
+static int vcount, vdrop1 = -1, vdrop2 = -1, rtx_blocked, rtx_dropped;
 struct end { struct pc * pc; const char * name; char state[32], ice[32]; char cands[8][128]; int ncands; uint32_t ip;
              /* data channels: opened (their ids), the peer's (its label), messages (the last), closed */
              int opens, open_ids[4], channels, msgs, closes, last_binary; char channel_label[64], last[64]; };
@@ -30,6 +36,10 @@ static void send_cb(void * arg, int local, uint32_t ip, int port, const uint8_t 
   (void)local;
   if (innet == 512 || n > 1600) return;
   if (d[0] >= 128 && d[0] <= 191 && drop_every && ++sent_rtp % drop_every == 0) return;   /* (lost) */
+  if (e->ip == A_IP && n >= 12 && d[0] >= 128 && d[0] <= 191 && (d[1] < 192 || d[1] > 223)) {
+    if ((d[1] & 0x7F) == 96 && (++vcount == vdrop1 || vcount == vdrop2)) { if (vcount == vdrop2) rtx_blocked = 1; return; }
+    if ((d[1] & 0x7F) == 97 && rtx_blocked) { rtx_dropped++; return; }
+  }
   net[innet].from = e->ip; net[innet].fport = 5000; net[innet].to = ip; net[innet].tport = port; net[innet].len = n;
   memcpy(net[innet].d, d, (size_t)n);
   innet++;
@@ -265,6 +275,75 @@ static void video_call(unsigned * plis, unsigned * nacked, int * key_after)
   last_offer = offer; last_answer = answer;
 }
 
+/* video sent: A encodes a moving picture (320x180, 15 a second) and sends
+   it on its sendonly video line; B rebuilds the frames. A's 40th packet
+   lost (B's NACK, A's RTX); its 100th lost for good (its RTX dropped for
+   a second): B asks for a key frame, A encodes one */
+static struct { int frames, keys, bad; } vs;
+static void video_send_call(struct pc_vtstats * st, char ** answer2)
+{
+  const struct pc_callbacks cb = { send_cb, event_cb, resolve_cb, dc_cb };
+  char * offer, * answer;
+  struct venc * enc = venc_new(320, 180, 15, 300);
+  static uint8_t pic[320 * 180 * 3 / 2], frame[256 * 1024];
+  int ms, i, f = 0, blocked_at = -1;
+  memset(&vs, 0, sizeof vs);
+  A.state[0] = B.state[0] = A.ice[0] = B.ice[0] = 0;
+  A.ncands = B.ncands = 0;
+  drop_every = 0; innet = 0; vcount = 0; vdrop1 = 40; vdrop2 = 100; rtx_blocked = 0; rtx_dropped = 0;
+  A.pc = pc_new(&cb, &A); B.pc = pc_new(&cb, &B);
+  pc_add_local(A.pc, A_IP, 5000, NULL); pc_add_local(B.pc, B_IP, 5000, NULL);
+  offer = pc_create_offer(A.pc, "audio 0 sendrecv\nvideo 1 sendonly\n");
+  pc_set_remote(B.pc, offer, 1);
+  pc_bind_video(B.pc, 0, "1");
+  answer = pc_create_answer(B.pc, "audio 0 sendrecv\nvideo 1 recvonly\n");
+  pc_set_remote(A.pc, answer, 0);
+  for (i = 0; i < B.ncands; i++) pc_add_remote_candidate(A.pc, B.cands[i]);
+  for (i = 0; i < A.ncands; i++) pc_add_remote_candidate(B.pc, A.cands[i]);
+  for (ms = 0; ms < 9000 && enc; ms += 10) {
+    uint8_t out[256 * 1024];
+    uint32_t ts;
+    int key, n;
+    pc_tick(A.pc); pc_tick(B.pc);
+    deliver(); deliver();
+    pc_video_reader(B.pc, 0, 1, 0);
+    if (rtx_blocked && blocked_at < 0) blocked_at = ms;
+    if (blocked_at >= 0 && ms - blocked_at > 1000) rtx_blocked = 0;
+    if (ms % 70 == 0 && !strcmp(A.state, "connected")) {
+      int x, y, got_key, len;
+      /* (a gradient sliding by, a bright square moving) */
+      for (y = 0; y < 180; y++) for (x = 0; x < 320; x++)
+        pic[y * 320 + x] = (uint8_t)((x + f * 4) & 0xFF) / 2 + ((x / 16 + y / 16 + f / 4) % 3 == 0 ? 100 : 16);
+      memset(pic + 320 * 180, 128, 320 * 180 / 2);
+      key = pc_video_key_asked(A.pc, "1");
+      len = venc_encode(enc, pic, (long long)f * 70000, key, frame, sizeof frame, &got_key);
+      if (len > 0) pc_send_video(A.pc, "1", frame, len, (uint32_t)f * 6300, got_key);
+      f++;
+    }
+    while ((n = pc_pull_video(B.pc, 0, out, sizeof out, &ts, &key)) > 0) {
+      int ok = (out[0] & 1) == !key;
+      if (key) ok = ok && n >= 10 && out[3] == 0x9d && out[4] == 0x01 && out[5] == 0x2a
+                && ((out[6] | out[7] << 8) & 0x3FFF) == 320 && ((out[8] | out[9] << 8) & 0x3FFF) == 180;
+      if (!ok) vs.bad++;
+      vs.frames++; vs.keys += key;
+    }
+    usleep(10000);
+  }
+  memset(st, 0, sizeof *st);
+  pc_video_sent_stats(A.pc, "1", st);
+  venc_free(enc);
+  /* (an answer that sends video: its SSRCs, as an offer's) */
+  {
+    struct pc * c = pc_new(&cb, &B);
+    pc_add_local(c, B_IP, 5001, NULL);
+    pc_set_remote(c, offer, 1);
+    *answer2 = pc_create_answer(c, "audio 0 sendrecv\nvideo 1 sendrecv\n");
+    pc_free(c);
+  }
+  free(last_offer); free(last_answer);
+  last_offer = offer; last_answer = answer;
+}
+
 int main(void)
 {
   double rms, hz;
@@ -334,6 +413,23 @@ int main(void)
           nacked > 0 && resent_frame > 0 && vg.got[resent_frame - 1] && vg.got[resent_frame] && vg.got[resent_frame + 1]);
     check("... a packet lost for good: frames dropped until the key frame asked for (PLI)",
           plis >= 2 && key_after > 81 && !gap && vg.got[key_after] && vg.got[key_after + 1]);
+    pc_free(A.pc); pc_free(B.pc);
+  }
+  {
+    struct pc_vtstats st;
+    char * answer2 = NULL;
+    video_send_call(&st, &answer2);
+    printf("  video sent: A %u frames (%u key), %u packets, %llu bytes, %u NACKs, %u resent, %u PLI, %u FIR; "
+           "B %d frames (%d key), %d bad; %d RTX dropped\n", st.frames, st.keys, st.packets, st.bytes, st.nacks,
+           st.retransmitted, st.plis, st.firs, vs.frames, vs.keys, vs.bad, rtx_dropped);
+    check("video sent: VP8 encoded, its frames rebuilt at the other end (320x180)",
+          st.frames > 100 && vs.frames > 90 && !vs.bad && st.ssrc != 0);
+    check("... the offer's SSRCs (FID group), and an answer's that sends",
+          last_offer && strstr(last_offer, "a=ssrc-group:FID ") && answer2 && strstr(answer2, "a=ssrc-group:FID "));
+    check("... a lost packet asked again (NACK): A sent it again (RTX)", st.nacks > 0 && st.retransmitted > 0);
+    check("... a packet lost for good: B asked for a key frame, A encoded one",
+          st.plis + st.firs > 0 && st.keys >= 2 && vs.keys >= 2);
+    free(answer2);
     pc_free(A.pc); pc_free(B.pc);
   }
   printf(fails ? "call: FAIL (%d)\n" : "call: all checks passed\n", fails);

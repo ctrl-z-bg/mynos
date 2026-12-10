@@ -185,9 +185,18 @@ browsers.
       disabled: its session dropped, the camera off when nothing else
       wants it); a sign "Camera in use".
     - **rtcd** encodes VP8 (libvpx 1.17.0's encoder, real-time only:
-      `third_party/libvpx/vp8enc-*.txt`, `config-vp8enc`), RFC 7741's
-      packets, the sent ones kept for NACK (RTX), a key frame for PLI or
-      FIR.
+      `third_party/libvpx/vp8enc-*.txt`, `config-vp8enc`; `venc.c`: no
+      frames held back, constant rate, 500 kbit/s, cpu-used -6, a key
+      frame only when asked) in a thread of its own, outside the lock
+      (the call's sound goes on meanwhile). A video line that sends (its
+      SSRCs and RTX's in offers and answers, a=ssrc-group:FID) is given
+      the camera by `vsend [id, on] [mid]`: a ring of rtcd's lent to
+      mediad, filled while on. RFC 7741's packets (a 15-bit picture ID,
+      1100 bytes of VP8 at most), the last 512 kept for NACK, sent again
+      as RTX (RFC 4588) if the line has it; a key frame for PLI or FIR.
+      `getStats`' outbound-rtp for video.
+    - Not yet: the rate adapted (REMB, transport-cc), simulcast, the
+      track disabled sending black pictures (it stops sending).
 
 ## Milestones and tests
 
