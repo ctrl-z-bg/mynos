@@ -39,7 +39,9 @@ mid = [(N // 2 - 1 + j) * N + N // 2 - 1 + i for j in (0, 1) for i in (0, 1)]
 MINOTAUR = max(mid, key=lambda r: dist[r])
 # the blocks (blocks.txt's order, from 1); 0: nothing (a pit, in the floor)
 PIT, ASHLAR, SLAB, SPIKES, LARNAX, COLUMN, CAPITAL = 0, 1, 2, 3, 4, 5, 6
-def col(x, y): return [(x, y, 0, COLUMN), (x, y, 1, COLUMN), (x, y, 2, CAPITAL)]
+SHAFT, MAZE = 11, 14
+# a Minoan column: its foot, its upper shaft (wider), its capital
+def col(x, y): return [(x, y, 0, COLUMN), (x, y, 1, SHAFT), (x, y, 2, CAPITAL)]
 # each room its own few items, as Filmation's rooms (a block here, a pit
 # there): columns, larnakes (some stacked), spikes, pits; off the middle
 # cross (the ways between the doors), but now and then one across it, to
@@ -76,6 +78,12 @@ lab_xyz = {}
 for r in labs:
     x, y, z = tops(items[r])[0]
     lab_xyz[r] = (x * 16 + 4, y * 16 + 4, (z + 1) * 12)
+# the labyrinth of Knossos's coins carved in some rooms' back walls (the
+# middle course, off the doorways), four in the Minotaur's chamber
+for r in range(N * N):
+    if r == MINOTAUR: items[r] += [(1, 0, 1, MAZE), (5, 0, 1, MAZE), (0, 1, 1, MAZE), (0, 5, 1, MAZE)]
+    elif r % 5 == 2: items[r].append((5, 0, 1, MAZE))
+    elif r % 5 == 4: items[r].append((0, 5, 1, MAZE))
 with open(os.path.join(out, 'labyrinth.zt'), 'w') as f:
     f.write("# labyrinth.zt: Knossos's labyrinth (made by art/rooms.py; no game line:\n"
             "# knossos.zt's, by use \"knossos\"): %d x %d rooms, built as entered\n\n" % (N, N))

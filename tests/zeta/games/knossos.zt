@@ -9,13 +9,15 @@
 # frames: 200
 # expect log: title
 # scenario: start
-# The game begins in the entrance, Theseus at its south door.
+# The game begins outside the palace, in its courtyard, Ariadne on her
+# rock by the door.
 # frames: 200
 # input: 60:SPACE 66:
-# expect log: room 63 at 50 96
+# expect log: room 64 at 50 82
 # expect sound: yes
 # scenario: north
-# Up through the entrance's north door: the next room.
+# Up through the palace's door, the entrance, its north door: the next
+# room.
 # frames: 700
 # input: 60:SPACE 66: 80:UP 600:
 # expect log: room 55 at 50 96
@@ -74,6 +76,15 @@
 # input: 60:SPACE 66: 120:N 124: 200:N 204:
 # expect log: escape
 # expect log: thread
+# scenario: home
+# The escape's end: from the entrance out by its south door into the
+# courtyard (the clock stopped), and up to Ariadne.
+# frames: 420
+# poke: 30:g_start_escape:1
+# poke: 30:g_start_room:63
+# input: 60:SPACE 66: 100:DOWN 330:
+# expect log: room 64 at 50 2
+# expect log: escaped
 game "Knossos" for zx128
 
 use "duel"
@@ -110,12 +121,21 @@ const BIT: rom u8[] = [1, 2, 4, 8, 16, 32, 64, 128]
 const ASHLAR = 1                            # blocks.txt's
 const SLAB = 2
 const RUBBLE = 7
+const COLUMN = 5                            # a column's foot, its capital
+const CAPITAL = 6
+const SHAFT = 11                            # a column's upper part (wider: Minoan)
+const GRASS = 12                            # outside: the courtyard's
+const HEDGE = 13
+const MAZE = 14                             # the labyrinth of the coins, carved in a wall
+const HORNS = 15                            # the horns of consecration
+const ROCK = 16                             # Ariadne's
+const OUTSIDE = 64                          # the courtyard before the palace: a room of its own
 const THREAD_X = 8                          # Ariadne's thread on a slab, along x, along y
 const THREAD_Y = 9
 const BALL = 10                             # her ball of thread, the room's middle
 const SECONDS = 150                         # the escape's: the palace falls then
 
-var start_room: u8 = ENTRANCE               # the first room (a scenario's poke)
+var start_room: u8 = OUTSIDE                # the first room (a scenario's poke)
 var start_escape: u8 = 0                    # 1: the escape at once, from start_room's (a scenario's poke)
 var room: u8 = 0
 var got: u8 = 0                             # the labryes taken, a bit each
@@ -126,7 +146,7 @@ var ex: u8 = 50                             # where the hero came in
 var ey: u8 = 50
 # Ariadne's thread: each room's door Theseus first came in by (1 west,
 # 2 east, 3 north, 4 south; 0 never there): the way he came, back
-var came: u8[64]
+var came: u8[65]
 var escaping: bool
 var left: u8 = SECONDS                      # the escape's seconds left
 var last_t: u16 = 0
@@ -142,7 +162,7 @@ actor Hero iso walker picture theseus turns steps 2 foot 14 height 30 x 50 y 50 
 # again): drawn, its labrys (if not taken), Theseus at (x, y); the first
 # time, the door remembered (the thread). The Minotaur's: the duel,
 # Theseus as strong as the axes he found. Escaping: the thread shown
-proc enter_room(r: u8, x: u8, y: u8, side: u8):
+proc enter_room(r: u8, x: u8, y: u8, side: u8) bank 4:
     if not escaping and came[r] == 0: came[r] = side
     if r == MINOTAUR and not escaping:
         hero.kill()
@@ -153,21 +173,60 @@ proc enter_room(r: u8, x: u8, y: u8, side: u8):
     room = r
     ex = x
     ey = y
-    build(r)
     if escaping:
         st_on[0] = 0
         st_on[1] = 0
-        thread_laid(r, side)
+    if r == OUTSIDE: courtyard()
+    else:
+        build(r)
+        if escaping: thread_laid(r, side)
     palace.draw(255)
     hero.wx = x
     hero.wy = y
     hero.wz = 0
     hero.up = 0
     hero.shown = false
-    let k: u8 = LAB[r]
-    if k != 255 and got & BIT[k] == 0 and not escaping: palace.place(1, labrys, LX[k], LY[k], LZ[k])
+    if r == OUTSIDE: palace.place(3, ariadne, AX, AY, 12)
+    else:
+        let k: u8 = LAB[r]
+        if k != 255 and got & BIT[k] == 0 and not escaping: palace.place(1, labrys, LX[k], LY[k], LZ[k])
     hud()
     log "room {} at {} {}", r, x, y
+
+# the courtyard before the palace (outside): grass and a paved way, hedges
+# round it; north the palace's front, three courses of ashlar, its door in
+# the middle between two red columns (a propylon), the labyrinth of the
+# coins carved either side, the horns of consecration on its top; Ariadne
+# on her rock by the way, her thread from it in at the door
+const AX = 65                               # Ariadne on her rock (cell 4, 3)
+const AY = 49
+proc courtyard() bank 4:
+    palace.clear(0)
+    for y in 0 .. 7:
+        for x in 0 .. 7:
+            palace.set(x, y, 0, GRASS)
+    for i in 0 .. 7:
+        palace.set(0, i, 0, HEDGE)
+        palace.set(6, i, 0, HEDGE)
+        palace.set(i, 6, 0, HEDGE)
+        for z in 0 .. 3:
+            palace.set(i, 0, z, ASHLAR)
+    doorway(3, 0)
+    palace.set(1, 0, 1, MAZE)
+    palace.set(5, 0, 1, MAZE)
+    palace.set(0, 0, 3, HORNS)
+    palace.set(2, 0, 3, HORNS)
+    palace.set(4, 0, 3, HORNS)
+    palace.set(6, 0, 3, HORNS)
+    for x in 2 .. 5:
+        if x != 3:
+            palace.set(x, 1, 0, COLUMN)
+            palace.set(x, 1, 1, SHAFT)
+            palace.set(x, 1, 2, CAPITAL)
+    for y in 0 .. 4: palace.set(3, y, 0, THREAD_Y)
+    palace.set(3, 4, 0, SLAB)
+    palace.set(3, 5, 0, SLAB)
+    palace.set(4, 3, 0, ROCK)
 
 # room r built from its few bytes, as Filmation's (palace.set; drawn by
 # draw(255)): the floor, the back walls three high, the front ones one (low
@@ -233,7 +292,7 @@ proc bare(x: u8, y: u8) -> bool bank 4:
         if IC[k] == c: return false
     return true
 
-proc hud():
+proc hud() bank 4:
     if escaping:
         text 0, 0, "TIME"
         number 5, 0, left digits 3
@@ -267,7 +326,7 @@ screen Title music labyrinth_m:
 scene Play music labyrinth_m:
     enter:
         if not hero.alive: spawn Hero()
-        enter_room(start_room, 50, 96, 4)
+        enter_room(start_room, 50, 82, 4)
     update:
         palace.update()
         if step(): return
@@ -276,7 +335,8 @@ scene Play music labyrinth_m:
             return
         # the hint: the way to the Minotaur, the key that walks to it
         if pressed hint:
-            let w: u8 = WAY[room]
+            let w: u8 = 3
+            if room != OUTSIDE: w = WAY[room]
             if w == 1: text 12, 0, "GO LEFT "
             elif w == 2: text 12, 0, "GO RIGHT"
             elif w == 3: text 12, 0, "GO UP   "
@@ -291,7 +351,7 @@ scene Play music labyrinth_m:
 # the floor, through a door; the walls keep him from the edges elsewhere),
 # the way out (escaping, the entrance's south door), the labrys, the spikes
 # and the pits. True when he left the room (the step's end)
-proc step() -> bool:
+proc step() -> bool bank 4:
     if hero.wz == 0:
         if hero.wx == 0:
             enter_room(room - 1, 96, 50, 2)
@@ -300,15 +360,14 @@ proc step() -> bool:
             enter_room(room + 1, 2, 50, 1)
             return true
         if hero.wy == 0:
-            enter_room(room - N, 50, 96, 4)
+            if room == OUTSIDE: enter_room(ENTRANCE, 50, 96, 4)
+            else: enter_room(room - N, 50, 96, 4)
             return true
         if hero.wy >= 98:
-            if room != ENTRANCE:
-                enter_room(room + N, 50, 2, 3)
-                return true
-            if escaping:
-                go Escaped
-                return true
+            if room == ENTRANCE: enter_room(OUTSIDE, 50, 2, 3)
+            else: enter_room(room + N, 50, 2, 3)
+            return true
+    if room == OUTSIDE: return false
     # the labrys: Theseus's box on it
     let k: u8 = LAB[room]
     if k != 255 and got & BIT[k] == 0 and not escaping:
@@ -331,9 +390,13 @@ proc step() -> bool:
 # N in the labyrinth: straight to the Minotaur, Ariadne's thread laid as if
 # Theseus had walked the way there (WAY) from this room, so the escape has
 # it to follow
-proc to_minotaur():
+proc to_minotaur() bank 4:
     let r: u8 = room
     let s: u8 = 0
+    if r == OUTSIDE:
+        r = ENTRANCE
+        s = 4
+        if came[r] == 0: came[r] = s
     while r != MINOTAUR:
         let w: u8 = WAY[r]
         if w == 1:
@@ -352,7 +415,7 @@ proc to_minotaur():
     log "skip to the minotaur"
     enter_room(MINOTAUR, 50, 50, s)
 
-proc fallen():
+proc fallen() bank 4:
     lives -= 1
     log "fallen, lives {}", lives
     if lives == 0:
@@ -371,11 +434,16 @@ scene Escape music escape_m:
         last_t = ticks
         if not hero.alive: spawn Hero()
         log "escape"
-        if start_escape != 0 and start_room != ENTRANCE: enter_room(start_room, 50, 50, 0)
+        if start_escape != 0 and start_room != OUTSIDE: enter_room(start_room, 50, 50, 0)
         else: enter_room(MINOTAUR, 50, 50, 0)
     update:
         palace.update()
         if step(): return
+        if room == OUTSIDE:
+            # out: the clock stopped, no stones; Ariadne waiting on her rock
+            if hero.wx + 33 > AX + 7 and hero.wx < AX + 33 and hero.wy + 33 > AY + 7 and hero.wy < AY + 33:
+                go Escaped
+            return
         if pressed skip:
             go Escaped
             return
