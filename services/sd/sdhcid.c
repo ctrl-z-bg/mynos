@@ -17,6 +17,7 @@
  * drive's).
  *
  * The card (sdcard.c) on one of its controllers (sd.h):
+ * - a Pi 5's or 500's SDIO1 (0x10_00FF_F000; the RP1's bit tells a Pi 5);
  * - a Pi 4's or 400's EMMC2 (0xFE340000, the card's own pins); else its
  *   Arasan SDHCI, where QEMU's raspi4b puts the card, unless the device
  *   tree says the Wi-Fi is there;
@@ -45,6 +46,7 @@ static const char * service = "sd0";
 #define GPIO4_PHYS 0xFE200000UL          /* a Pi 4's */
 #define EMMC4_PHYS 0xFE300000UL          /* a Pi 4's Arasan SDHCI (the Wi-Fi's) */
 #define EMMC2_PHYS 0xFE340000UL          /* a Pi 4's EMMC2 (its card's own pins) */
+#define SDIO1_PHYS 0x1000FFF000UL        /* a Pi 5's SDIO1 (its card's own pins) */
 
 static unsigned char data[MAXCOUNT * SECTOR];
 static int controller;                   /* one found, card or not */
@@ -55,6 +57,11 @@ static const struct sd_host * find_card(void)
 {
 #ifdef __aarch64__
   int wifi = (mynos_piDevices() & MYNOS_PI_WIFI) != 0;
+  if (mynos_piDevices() & MYNOS_PI_RP1) {                  /* a Pi 5 */
+    if (sdhci_map5(SDIO1_PHYS) < 0) return NULL;
+    controller = 1;
+    return sd_card_init(&sd_sdhci) == 0 ? &sd_sdhci : NULL;
+  }
   if (sdhci_map(EMMC2_PHYS, 0, 1) == 0) {                  /* a Pi 4 */
     controller = 1;
     if (sd_card_init(&sd_sdhci) == 0) return &sd_sdhci;
