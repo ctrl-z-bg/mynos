@@ -21,7 +21,7 @@
 #include <caml/mlvalues.h>
 #include <caml/threads.h>
 
-static const value *cb_body, *cb_first, *cb_next, *cb_get, *cb_set;
+static const value *cb_spawn, *cb_body, *cb_first, *cb_next, *cb_get, *cb_set;
 
 static double now(void)
 {
@@ -111,23 +111,21 @@ static const char *loops[][2] = {
   { "setAttribute", "let n = first(B); for (let i = 0; i < N; i++) { n = next(n); if (n < 0) n = first(B); set(n, 'data-x', 'v' + (i & 15)) } 0" },
 };
 
-struct run { int which, n; double us; };
+struct run { int which, n, body; double us; };
 
-static void *script(void *p)
+static void script_body(struct run *r)
 {
-  struct run *r = p;
   JSRuntime *rt = JS_NewRuntime();
   JSContext *cx = JS_NewContext(rt);
   JSValue g = JS_GetGlobalObject(cx), v;
   char src[512];
   double t;
-  if (!caml_c_thread_register()) { fprintf(stderr, "ldom: no thread registered\n"); r->us = -1; return 0; }
   JS_SetPropertyStr(cx, g, "noop", JS_NewCFunction(cx, js_noop, "noop", 1));
   JS_SetPropertyStr(cx, g, "first", JS_NewCFunction(cx, js_first, "first", 1));
   JS_SetPropertyStr(cx, g, "next", JS_NewCFunction(cx, js_next, "next", 1));
   JS_SetPropertyStr(cx, g, "get", JS_NewCFunction(cx, js_get, "get", 2));
   JS_SetPropertyStr(cx, g, "set", JS_NewCFunction(cx, js_set, "set", 3));
-  JS_SetPropertyStr(cx, g, "B", JS_NewInt32(cx, body_id));
+  JS_SetPropertyStr(cx, g, "B", JS_NewInt32(cx, r->body));
   JS_SetPropertyStr(cx, g, "N", JS_NewInt32(cx, r->n));
   JS_FreeValue(cx, g);
   snprintf(src, sizeof src, "(() => { %s })()", loops[r->which][1]);
@@ -138,8 +136,29 @@ static void *script(void *p)
   JS_FreeValue(cx, v);
   JS_FreeContext(cx);
   JS_FreeRuntime(rt);
+}
+
+/* a C thread registered with OCaml's runtime: domain 0's, one lock for
+   all such threads */
+static void *script(void *p)
+{
+  if (!caml_c_thread_register()) { fprintf(stderr, "ldom: no thread registered\n"); ((struct run *)p)->us = -1; return 0; }
+  script_body(p);
   caml_c_thread_unregister();
   return 0;
+}
+
+/* a domain's thread (Domain.spawn in ldom.ml): its own runtime lock */
+static struct run druns[8];
+
+value ldom_script_main(value which, value n, value slot, value body)
+{
+  struct run *r = &druns[Int_val(slot)];
+  *r = (struct run){ Int_val(which), Int_val(n), Int_val(body), 0 };
+  caml_release_runtime_system();
+  script_body(r);
+  caml_acquire_runtime_system();
+  return Val_unit;
 }
 
 /* THREADS scripts at once, each its own runtime on its own thread */
@@ -151,8 +170,19 @@ static double run(int which, int threads, int n)
   double us = 0;
   pthread_attr_init(&at);
   pthread_attr_setstacksize(&at, 8 << 20);
-  for (int i = 0; i < threads; i++) { r[i] = (struct run){ which, n, 0 }; pthread_create(&t[i], &at, script, &r[i]); }
+  for (int i = 0; i < threads; i++) { r[i] = (struct run){ which, n, body_id, 0 }; pthread_create(&t[i], &at, script, &r[i]); }
   for (int i = 0; i < threads; i++) { pthread_join(t[i], 0); us += r[i].us; }
+  return us / threads;
+}
+
+/* THREADS scripts at once, each on a domain of its own */
+static double run_domains(int which, int threads, int n)
+{
+  double us = 0;
+  caml_acquire_runtime_system();
+  caml_callback3(*cb_spawn, Val_int(which), Val_int(threads), Val_int(n));
+  caml_release_runtime_system();
+  for (int i = 0; i < threads; i++) us += druns[i].us;
   return us / threads;
 }
 
@@ -161,6 +191,7 @@ int main(int argc, char **argv)
   int n = 200000;
   char *args[] = { "ldombench", 0 };
   caml_startup(args);
+  cb_spawn = caml_named_value("ldom_spawn");
   cb_body = caml_named_value("ldom_body");
   cb_first = caml_named_value("ldom_first_child");
   cb_next = caml_named_value("ldom_next");
@@ -173,10 +204,13 @@ int main(int argc, char **argv)
       printf("ldom: %-24s 1 thread  %8.3f us\n", loops[w][0], run(w, 1, n));
       fflush(stdout);
     }
-  for (int w = 2; w < (int)(sizeof loops / sizeof *loops); w++) {
-    printf("ldom: %-24s 4 threads %8.3f us\n", loops[w][0], run(w, 4, n));
-    fflush(stdout);
-  }
+  for (int round = 0; round < 2; round++)
+    for (int w = 1; w < (int)(sizeof loops / sizeof *loops); w++) {
+      printf("ldom: %-24s 1 domain  %8.3f us\n", loops[w][0], run_domains(w, 1, n));
+      printf("ldom: %-24s 4 threads %8.3f us\n", loops[w][0], run(w, 4, n / 10));
+      printf("ldom: %-24s 4 domains %8.3f us\n", loops[w][0], run_domains(w, 4, n));
+      fflush(stdout);
+    }
   printf("ldom: end\n");
   fflush(stdout);
   for (;;) sleep(100);
