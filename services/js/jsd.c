@@ -86,6 +86,8 @@ struct rtstate {
   long deadline;                         /* ms, while running */
   int copy_gen;                          /* JSD_OCAML: one more at each run's start and each call that may
                                             change a tree: a copy synced at another is synced again */
+  int copy_live;                         /* a copy synced once: calls that may change a tree go as "~op",
+                                            their answers bring what changed */
   struct context * running;
   /* what a freed context's functions find in its place (a page keeps a
      removed frame's): this runtime, no page, no number; not its entry in
@@ -220,12 +222,12 @@ static const int dcache_on = 1;
 /* a run's calls to the DOM's service: how many, the time waited for them,
    that of the registry's lookups among it (a slow run logs them) */
 static __thread long dom_calls, dom_lookups;
-static __thread long copy_answered, copy_syncs, copy_entries;   /* a run's, JSD_OCAML */
+static __thread long copy_answered, copy_syncs, copy_entries, copy_piggy;   /* a run's, JSD_OCAML */
 static __thread long long copy_sync_us;
 /* all runs' (all pages'), for /disk/jsd-totals: a line every 10 s while
    they move (the measures of doc/decisions/libdom.md) */
 static long long tot_run_us, tot_dom_us, tot_sync_us;
-static long tot_runs, tot_calls, tot_answered, tot_syncs, tot_entries;
+static long tot_runs, tot_calls, tot_answered, tot_syncs, tot_entries, tot_piggy;
 static __thread long long dom_us, lookup_us;
 /* the DOM's services (a browser's each: the contexts of its pages share
    it): the port, looked up once (again if it no longer answers), and a
@@ -1040,15 +1042,53 @@ static const char * const copy_ops[] = {
 static char copy_digest[64];
 static long copy_mismatches;
 
+/* [count] strings read from [r] ("ok" and a sync's entries) given to the
+   session's copy: whether it took them */
+static int copy_take(struct context * c, const char * sid, size_t sidn, wire_reader * r, long long count)
+{
+  static const value * apply;
+  long long k;
+  int ok = 0;
+  const char ** ss = count > 0 ? malloc(count * sizeof *ss) : NULL;
+  unsigned int * ns = count > 0 ? malloc(count * sizeof *ns) : NULL;
+  if (count <= 0 || !ss || !ns) { free(ss); free(ns); return 0; }
+  for (k = 0; k < count && !r->error; k++) ss[k] = wire_get_string(r, &ns[k]);
+  if (!r->error) {
+    caml_acquire_runtime_system();
+    {
+      CAMLparam0();
+      CAMLlocal3(list, cell, sv);
+      list = Val_emptylist;
+      /* (built from its end: a cell's tail is the list so far) */
+      for (k = count - 1; k >= 0; k--) {
+        sv = caml_alloc_initialized_string(ns[k], ss[k]);
+        cell = caml_alloc_small(2, 0);
+        Field(cell, 0) = sv;
+        Field(cell, 1) = list;
+        list = cell;
+      }
+      if (!apply) apply = caml_named_value("jsd_copy_apply");
+      sv = caml_alloc_initialized_string(sidn, sid);
+      ok = Bool_val(caml_callback3(*apply, Val_int(c->rs->copy_gen), sv, list));
+      CAMLdrop;
+    }
+    caml_release_runtime_system();
+    copy_entries += count - 1;
+  }
+  free(ss);
+  free(ns);
+  if (ok) c->rs->copy_live = 1;
+  else mynos_log("jsd: session %.*s: its copy of the trees off (Ariadne answers all its reads)\n", (int)sidn, sid);
+  return ok;
+}
+
 /* a sync: Ariadne's answer (its entries) given to the session's copy */
 static void copy_sync(struct context * c, const char * sid, size_t sidn)
 {
-  static const value * apply;
   wire_writer w;
   mynos_msg_t * msg = NULL;
   long long u0 = now_us();
   long t0 = now_ms();
-  int ok = 0;
   wire_writer_init(&w);
   wire_put_cstring(&w, DOM_PROTOCOL);
   wire_put_int(&w, 0);
@@ -1059,44 +1099,50 @@ static void copy_sync(struct context * c, const char * sid, size_t sidn)
   if (!w.error && dom_exchange(c->rs, c->dom_svc, w.buf, w.len, &msg) == 0) {
     wire_reader r;
     wire_reader_init(&r, msg->start, msg->size);
-    if (wire_get_int(&r) == 0) {
-      long long count = wire_get_int(&r), k;
-      const char ** ss = count > 0 ? malloc(count * sizeof *ss) : NULL;
-      unsigned int * ns = count > 0 ? malloc(count * sizeof *ns) : NULL;
-      for (k = 0; k < count && ss && ns && !r.error; k++) ss[k] = wire_get_string(&r, &ns[k]);
-      if (count > 0 && (!ss || !ns)) r.error = 1;
-      caml_acquire_runtime_system();
-      {
-        CAMLparam0();
-        CAMLlocal3(list, cell, sv);
-        list = Val_emptylist;
-        /* (built from its end: a cell's tail is the list so far) */
-        for (k = count - 1; k >= 0 && !r.error; k--) {
-          sv = caml_alloc_initialized_string(ns[k], ss[k]);
-          cell = caml_alloc_small(2, 0);
-          Field(cell, 0) = sv;
-          Field(cell, 1) = list;
-          list = cell;
-        }
-        if (!r.error) {
-          if (!apply) apply = caml_named_value("jsd_copy_apply");
-          sv = caml_alloc_initialized_string(sidn, sid);
-          ok = Bool_val(caml_callback3(*apply, Val_int(c->rs->copy_gen), sv, list));
-        }
-        CAMLdrop;
-      }
-      caml_release_runtime_system();
-      free(ss);
-      free(ns);
-      copy_entries += count > 0 ? count - 1 : 0;
-    }
+    if (wire_get_int(&r) == 0) copy_take(c, sid, sidn, &r, wire_get_int(&r));
+    else mynos_log("jsd: session %.*s: no copy of the trees (Ariadne answers all its reads)\n", (int)sidn, sid);
     mynos_freeMsg(&msg);
   }
   wire_writer_free(&w);
   copy_syncs++;
   copy_sync_us += now_us() - u0;
   if (c->rs->deadline > 0) c->rs->deadline += now_ms() - t0;
-  if (!ok) mynos_log("jsd: session %.*s: its copy of the trees off (Ariadne answers all its reads)\n", (int)sidn, sid);
+}
+
+/* a "~op"'s answer: [its length; its answer...; "ok"; the entries...]:
+   the answer as an array, the entries given to the copy (its generation
+   already the call's) */
+static JSValue copy_piggy_reply(JSContext * cx, struct context * c, JSValueConst sidv, mynos_msg_t * msg)
+{
+  wire_reader r;
+  long long count, k, n = -1;
+  JSValue arr;
+  wire_reader_init(&r, msg->start, msg->size);
+  if (wire_get_int(&r) != 0) return dom_reply(cx, msg->start, msg->size, msg);
+  count = wire_get_int(&r);
+  if (count >= 1) {
+    unsigned int l;
+    const char * s = wire_get_string(&r, &l);
+    char b[24];
+    if (!r.error && l < sizeof b) { memcpy(b, s, l); b[l] = 0; n = atoll(b); }
+  }
+  if (r.error || n < 0 || n > count - 1) { mynos_freeMsg(&msg); return JS_ThrowInternalError(cx, "the DOM's service: a call's answer malformed"); }
+  arr = JS_NewArray(cx);
+  for (k = 0; k < n && !r.error; k++) {
+    unsigned int l;
+    const char * s = wire_get_string(&r, &l);
+    if (!r.error) JS_SetPropertyUint32(cx, arr, (uint32_t)k, JS_NewStringLen(cx, s, l));
+  }
+  if (!r.error && count - 1 - n > 0) {
+    size_t sidn;
+    const char * sid = JS_ToCStringLen(cx, &sidn, sidv);
+    if (sid) {
+      if (copy_take(c, sid, sidn, &r, count - 1 - n)) copy_piggy++;
+      JS_FreeCString(cx, sid);
+    }
+  }
+  mynos_freeMsg(&msg);
+  return arr;
 }
 
 /* a read answered by the session's copy: 1 and [out], or 0 (Ariadne's) */
@@ -1201,11 +1247,28 @@ static JSValue dom_call(JSContext * cx, JSValueConst this, int argc, JSValueCons
   wire_writer_init(&w);
   wire_put_cstring(&w, DOM_PROTOCOL);
   wire_put_int(&w, 0);
+#ifdef JSD_OCAML
+  int piggy = 0;
+#endif
   for (i = 0; i < argc; i++) {
     size_t n;
     const char * s = JS_ToCStringLen(cx, &n, argv[i]);
     if (!s) { wire_writer_free(&w); return JS_EXCEPTION; }
     if (i == 1) wire_put_int(&w, argc - 1);          /* the arguments: a list */
+#ifdef JSD_OCAML
+    if (i == 0 && argc >= 2 && c->rs->copy_live && mode && !is_read(s, n)) {
+      char * t = malloc(n + 1);
+      if (t) {
+        t[0] = '~';
+        memcpy(t + 1, s, n);
+        wire_put_string(&w, t, (unsigned int)n + 1);
+        free(t);
+        piggy = 1;
+        JS_FreeCString(cx, s);
+        continue;
+      }
+    }
+#endif
     wire_put_string(&w, s, (unsigned int)n);
     JS_FreeCString(cx, s);
   }
@@ -1275,6 +1338,7 @@ static JSValue dom_call(JSContext * cx, JSValueConst this, int argc, JSValueCons
   }
   wire_writer_free(&w);
 #ifdef JSD_OCAML
+  if (piggy) return copy_piggy_reply(cx, c, argv[1], msg);
   if (have_mine) {
     JSValue theirs = dom_reply(cx, msg->start, msg->size, msg);
     copy_compare(cx, argc, argv, mine, theirs);
@@ -1802,7 +1866,7 @@ static void run_request(int ch, struct context * c, const char * code, unsigned 
   c->rs->deadline = now_ms() + RUN_MS;
   c->rs->running = c;
   c->rs->copy_gen++;
-  copy_answered = copy_syncs = copy_entries = 0; copy_sync_us = 0;
+  copy_answered = copy_syncs = copy_entries = copy_piggy = 0; copy_sync_us = 0;
   long long run0 = now_us();
   long gc_runs0;
   long long gc_us0 = gc_us_of(c->rt, &gc_runs0);
@@ -1864,6 +1928,7 @@ static void run_request(int ch, struct context * c, const char * code, unsigned 
     __atomic_fetch_add(&tot_answered, copy_answered, __ATOMIC_RELAXED);
     __atomic_fetch_add(&tot_syncs, copy_syncs, __ATOMIC_RELAXED);
     __atomic_fetch_add(&tot_entries, copy_entries, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&tot_piggy, copy_piggy, __ATOMIC_RELAXED);
     if (run > 1000000)
       mynos_log("jsd: a run of %lld ms (%s): %ld DOM calls, %lld ms waiting for them (%ld lookups, %lld ms); %ld reads remembered; %ld collections, %lld ms; "
                 "%ld reads answered by the copy, %ld syncs (%ld nodes, %lld ms)\n",
@@ -2145,8 +2210,8 @@ static void watch_owners(int port)
     mynos_sleep(1000UL * 1000);
     if (++tick % 10 == 0 && access("/disk/jsd-totals", F_OK) == 0 && tot_runs != last_runs) {
       last_runs = tot_runs;
-      mynos_log("jsd totals: %ld runs %lld ms: DOM %lld ms (%ld calls to the browser); the copy: %ld reads answered, %ld syncs (%ld nodes, %lld ms)\n",
-                tot_runs, tot_run_us / 1000, tot_dom_us / 1000, tot_calls, tot_answered, tot_syncs, tot_entries, tot_sync_us / 1000);
+      mynos_log("jsd totals: %ld runs %lld ms: DOM %lld ms (%ld calls to the browser); the copy: %ld reads answered, %ld syncs (%lld ms), %ld changes with a call's answer, %ld nodes\n",
+                tot_runs, tot_run_us / 1000, tot_dom_us / 1000, tot_calls, tot_answered, tot_syncs, tot_sync_us / 1000, tot_piggy, tot_entries);
     }
     for (i = 0; i < MAXCTX && !gone; i++) {
       int info, owner = 0;

@@ -2479,7 +2479,14 @@ let call_timed t op args =
                                (List.filteri (fun i _ -> i < 6) d))))
       end)
 
-let call t op args =
+let rec call t op args =
+  (* "~op": a call that may change a tree, from a session whose jsd keeps
+     a copy: its answer, then what changed (copy_sync's), in one reply:
+     [its answer's length; its answer...; "ok"; the entries...] *)
+  if String.length op > 1 && op.[0] = '~' then begin
+    let r = call t (String.sub op 1 (String.length op - 1)) args in
+    string_of_int (List.length r) :: r @ copy_sync t
+  end else
   if not profiling then (if slow_calls_ms >= 0. then call_timed t op args else call_measured t op args)
   else begin
     let t0 = t.clock () and c0 = Sys.time () in
