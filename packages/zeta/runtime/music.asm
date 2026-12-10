@@ -47,6 +47,13 @@ rt_music_tempo:
 ;@deps rt_music_vars rt_snd_mix rt_mus_eff
 ; HL = song image (dw off_a, off_b, off_c, then the streams)
 rt_music_play:
+    ; the mixer: the three tones on, the noise off (bits 6-7: 10). Its
+    ; power-on 0 has the noise on in every channel, and only the effects
+    ; wrote it (one channel's bits each): white noise under the songs
+    ld a,7
+    out (PSG_ADDR),a
+    ld a,0xB8
+    out (PSG_WR),a
     xor a
     ld (rv_mus_on),a
     ld (rv_mus_nstop),a
