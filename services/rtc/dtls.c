@@ -297,6 +297,9 @@ int dtls_handle(struct dtls * d, const uint8_t * data, int len)
       return DTLS_FAILED;
     }
     d->done = 1;
+    /* (the handshake's datagrams at most 1200 bytes; then SCTP's packets,
+       1191 bytes and the record's 37: room for them) */
+    mbedtls_ssl_set_mtu(&d->ssl, 1400);
     return DTLS_DONE;
   }
   if (r == MBEDTLS_ERR_SSL_WANT_READ || r == MBEDTLS_ERR_SSL_WANT_WRITE || r == MBEDTLS_ERR_SSL_TIMEOUT) return DTLS_AGAIN;

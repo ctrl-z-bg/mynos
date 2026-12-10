@@ -18,8 +18,10 @@
 #include "sctp.h"
 #include "dtls.h"
 
-#define MTU 1200                    /* an SCTP packet's most (under DTLS and UDP) */
-#define FRAG (MTU - 12 - 16)        /* a DATA chunk's payload: less the common and DATA headers */
+#define MTU 1191                    /* an SCTP packet's most: Chrome's, IPv6's 1280 less IPv6's,
+                                       UDP's and DTLS's (its SCTP drops bigger ones) */
+#define FRAG ((MTU - 12 - 16) & ~3) /* a DATA chunk's payload: less the common and DATA headers,
+                                       a multiple of 4 (the chunk's padding within the MTU) */
 #define RWND (1 << 20)              /* the bytes held for reassembly: the window offered */
 #define QUEUE_MAX (8 << 20)         /* the bytes queued to send */
 #define MAP 8192                    /* TSNs tracked above the cumulative one */

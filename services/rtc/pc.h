@@ -33,6 +33,13 @@ struct pc_callbacks {
   /* an mDNS name's address (a remote candidate's "NAME.local"): 0 and
      *ip, or -1 (not known: the candidate dropped); NULL: none known */
   int (*resolve)(void * arg, const char * name, uint32_t * ip);
+  /* a data channel's event, [handle] pc_dc_open's (or a new one's, the
+     peer's): "dc.open" (data: its id, 2 bytes), "dc.message" (a byte, 1
+     binary, 0 text, then the message's bytes), "dc.close", "dc.channel"
+     (the peer opened one: its id (2), ordered (1), max_rtx (4), max_ms
+     (4: -1 none), negotiated (1), the label's length (2), the label, the
+     protocol). Big-endian numbers */
+  void (*dc_event)(void * arg, const char * kind, int handle, const uint8_t * data, int len);
 };
 
 struct pc;
@@ -66,6 +73,18 @@ void pc_tick(struct pc * p);
    and the remote's pulled, its jitter buffer's (silence while none) */
 int pc_send_audio(struct pc * p, const int16_t * pcm, int samples);
 int pc_pull_audio(struct pc * p, int16_t * pcm, int samples);
+
+/* data channels (RFC 8831, 8832's DCEP), over sctp.h's association,
+   started once DTLS is up and both descriptions have an application
+   line: a channel's handle (id -1: chosen once the DTLS role is known,
+   even for its client, odd for its server; negotiated: no DCEP, the id
+   the page's), or -1. max_rtx, max_ms: -1, reliable */
+int pc_dc_open(struct pc * p, int id, const char * label, const char * protocol, int ordered, int max_rtx, int max_ms, int negotiated);
+/* a message (binary or text): 0, or -1 (not open, too big, the queue full) */
+int pc_dc_send(struct pc * p, int handle, int binary, const uint8_t * data, int len);
+long pc_dc_buffered(struct pc * p, int handle);
+/* closed: our stream reset, "dc.close" once the peer has reset its */
+void pc_dc_close(struct pc * p, int handle);
 
 /* numbers for getStats and the tests */
 struct pc_stats { unsigned sent, received, lost, concealed; int connected; };

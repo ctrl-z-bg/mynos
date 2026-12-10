@@ -35,9 +35,9 @@ $(B)/libopus.a:
 	for f in $(OPUS_SRC); do $(HCC) -O2 $(OPUS_FLAGS) -c $$f -o $(B)/opus/$$(basename $$(dirname $$f))_$$(basename $$f .c).o || exit 1; done
 	ar rcs $@ $(B)/opus/*.o
 
-RTC_SRC = ../../services/rtc/pc.c ../../services/rtc/stun.c ../../services/rtc/dtls.c ../../services/rtc/srtp.c
+RTC_SRC = ../../services/rtc/pc.c ../../services/rtc/stun.c ../../services/rtc/dtls.c ../../services/rtc/srtp.c ../../services/rtc/sctp.c
 $(B)/test_sctp: test_sctp.c ../../services/rtc/sctp.c ../../services/rtc/sctp.h ../../services/rtc/dtls.c $(B)/libmbed.a
 	$(HCC) $(HCFLAGS) -o $@ test_sctp.c ../../services/rtc/sctp.c ../../services/rtc/dtls.c ../../services/rtc/srtp.c $(B)/libmbed.a
 
-$(B)/test_call: test_call.c $(RTC_SRC) ../../services/rtc/pc.h $(B)/libmbed.a $(B)/libopus.a
+$(B)/test_call: test_call.c $(RTC_SRC) ../../services/rtc/pc.h ../../services/rtc/sctp.h $(B)/libmbed.a $(B)/libopus.a
 	$(HCC) $(HCFLAGS) -I$(TP)/opus/include -o $@ test_call.c $(RTC_SRC) $(B)/libmbed.a $(B)/libopus.a -lm

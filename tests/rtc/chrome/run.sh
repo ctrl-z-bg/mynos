@@ -2,6 +2,7 @@
 # tests/rtc/chrome/run.sh OUT ROLE [SRC]: a call between Ariadne in QEMU and a
 # headless Chrome on this host (milestone 3, doc/decisions/webrtc.md).
 #  ROLE: Ariadne's, offer or answer; Chrome takes the other.
+#  DC=1: data channels too (call.html's ?dc).
 #  SRC: mic (default): tests/sound/tonemic's 440 Hz, the permission allowed
 #    by two clicks (Ariadne's host candidate then its address); osc: an
 #    oscillator's 550 Hz through MediaStreamAudioDestinationNode, no
@@ -38,8 +39,8 @@ google-chrome --headless=new --user-data-dir=$O/chrome --no-first-run --no-defau
   --disable-features=WebRtcHideLocalIpsWithMdns,OptimizationHints,MediaRouter,Translate \
   --use-fake-ui-for-media-stream --use-fake-device-for-media-stream --use-file-for-fake-audio-capture=$O/tone660.wav \
   --autoplay-policy=no-user-gesture-required --enable-logging=stderr $CHROME_FLAGS \
-  "http://localhost:$P/call?me=chrome&role=$CR&n=$N&auto" > $O/chrome.log 2>&1 & CP=$!
-U="http://10.0.2.2:$P/call?me=ariadne&role=$R&n=$N"
+  "http://localhost:$P/call?me=chrome&role=$CR&n=$N&auto${DC:+&dc}" > $O/chrome.log 2>&1 & CP=$!
+U="http://10.0.2.2:$P/call?me=ariadne&role=$R&n=$N${DC:+&dc}"
 if [ $SRC = osc ]; then START="sleep:20"; U="$U&src=osc&auto"; else START="click:174,231 sleep:3 click:886,753 sleep:5"; fi
 python3 $D do $T $O "keys:ARIADNE_AUTOPLAY=1 ARIADNE_TRUSTWORTHY=http://10.0.2.2:$P ariadne '$U' &\n" sleep:15 shot:a $START \
   click:110,300 sleep:1 "keys:ps -t $RP\nps -t $MP\n" sleep:10 "keys:ps -t $RP\nps -t $MP\n" sleep:2 shot:e sleep:12 quit > /dev/null 2>&1
