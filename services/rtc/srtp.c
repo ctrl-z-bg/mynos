@@ -129,14 +129,22 @@ void srtp_free(struct srtp_ctx * c)
   memset(c, 0, sizeof *c);
 }
 
-static struct srtp_stream * stream_of(struct srtp_ctx * c, uint32_t ssrc)
+/* a stream's state; a new one's kept (commit) at once when sending,
+   received only once its first packet is authentic (kept): a forged
+   packet's SSRC takes no room */
+static struct srtp_stream * stream_of(struct srtp_ctx * c, uint32_t ssrc, int commit)
 {
   int i;
   for (i = 0; i < c->nstreams; i++) if (c->streams[i].ssrc == ssrc) return &c->streams[i];
   if (c->nstreams == SRTP_STREAMS) return NULL;
   memset(&c->streams[c->nstreams], 0, sizeof c->streams[0]);
   c->streams[c->nstreams].ssrc = ssrc;
-  return &c->streams[c->nstreams++];
+  return commit ? &c->streams[c->nstreams++] : &c->streams[c->nstreams];
+}
+
+static void kept(struct srtp_ctx * c, struct srtp_stream * s)
+{
+  if (c->nstreams < SRTP_STREAMS && s == &c->streams[c->nstreams]) c->nstreams++;
 }
 
 static uint32_t be32(const uint8_t * p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
@@ -216,7 +224,7 @@ int srtp_protect(struct srtp_ctx * c, uint8_t * pkt, int len)
   uint64_t index;
   if (h < 0) return -1;
   seq = (uint16_t)(pkt[2] << 8 | pkt[3]);
-  if (!(s = stream_of(c, be32(pkt + 8)))) return -1;
+  if (!(s = stream_of(c, be32(pkt + 8), 1))) return -1;
   /* (the sender's index: the counter up when the sequence wraps) */
   if (s->seen && seq < s->s_l && s->s_l - seq > 32768) s->roc++;
   if (!s->seen || (uint16_t)(seq - s->s_l) < 32768) s->s_l = seq;
@@ -246,7 +254,7 @@ int srtp_unprotect(struct srtp_ctx * c, uint8_t * pkt, int len)
   uint64_t index, highest;
   if (n < 12 || (h = header_len(pkt, n)) < 0) return -1;
   seq = (uint16_t)(pkt[2] << 8 | pkt[3]);
-  if (!(s = stream_of(c, be32(pkt + 8)))) return -1;
+  if (!(s = stream_of(c, be32(pkt + 8), 0))) return -1;
   /* the index (3.3.1): the rollover counter guessed from the highest */
   if (!s->seen) v = s->roc;
   else if (s->s_l < 32768) v = (seq > s->s_l && seq - s->s_l > 32768) ? s->roc - 1 : s->roc;
@@ -274,6 +282,7 @@ int srtp_unprotect(struct srtp_ctx * c, uint8_t * pkt, int len)
     s->s_l = seq;
     s->seen = 1;
   } else s->window |= 1ULL << (highest - index);
+  kept(c, s);
   return n;
 }
 
@@ -282,7 +291,7 @@ int srtcp_protect(struct srtp_ctx * c, uint8_t * pkt, int len)
   struct srtp_stream * s;
   uint32_t index;
   if (len < 8 || (pkt[0] >> 6) != 2) return -1;
-  if (!(s = stream_of(c, be32(pkt + 4)))) return -1;
+  if (!(s = stream_of(c, be32(pkt + 4), 1))) return -1;
   index = s->rtcp_index++ & 0x7FFFFFFF;
   if (c->gcm_rtcp) {
     /* (RFC 7714 9: the first 8 bytes and E with the index authenticated,
@@ -310,7 +319,7 @@ int srtcp_unprotect(struct srtp_ctx * c, uint8_t * pkt, int len)
   uint8_t tag[SRTP_TAG];
   struct srtp_stream * s;
   if (n < 8 || (pkt[0] >> 6) != 2) return -1;
-  if (!(s = stream_of(c, be32(pkt + 4)))) return -1;
+  if (!(s = stream_of(c, be32(pkt + 4), 0))) return -1;
   e_index = be32(c->gcm_rtcp ? pkt + len - 4 : pkt + n);
   index = e_index & 0x7FFFFFFF;
   if (s->rtcp_seen && index <= s->rtcp_index) {
@@ -339,5 +348,6 @@ int srtcp_unprotect(struct srtp_ctx * c, uint8_t * pkt, int len)
     s->rtcp_index = index;
     s->rtcp_seen = 1;
   } else s->rtcp_window |= 1ULL << (s->rtcp_index - index);
+  kept(c, s);
   return n;
 }

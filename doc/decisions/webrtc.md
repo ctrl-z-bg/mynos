@@ -139,6 +139,29 @@ browsers.
     switch and two constants, noted in third_party/mbedtls/README.md);
     the SRTP itself rtcd's (srtp.c, mbedTLS's GCM). Offered as Chrome
     does: AES-256-GCM, AES-128-GCM, then AES128_CM_HMAC_SHA1_80.
+12. **Received video** (mynos-3a9g.116.5, the owner's go 2026-12-10),
+    as the sound's way (choice 2), decoding where YouTube's VP8 is:
+    - **rtcd** rebuilds VP8's frames (RFC 7741) for each video line
+      bound (its SSRCs a=ssrc-group:FID's, RTX's unwrapped, RFC 4588):
+      the packets held by sequence number, a frame given once whole,
+      in order, from a key frame. A missing packet asked again (NACK,
+      RFC 4585, each 40 ms, ten times at most); a frame not recovered
+      in 400 ms lost: a key frame asked for (FIR, RFC 5104, if the remote
+      takes it and not PLI, Meet's; else PLI), the frames dropped until
+      it comes. The frames go into a ring lent to mediad (rtc_vring.h:
+      a megabyte, whole frames), written only while mediad reads it.
+    - **mediad** plays a session attached to that ring (rtc_attach):
+      VP8 through vcodec (libvpx), live (each picture shown once
+      decoded, none dropped as late), into the vring Ariadne blits.
+    - **Ariadne:** a video transceiver's remote track carries the
+      stream's token; a `<video>` whose `srcObject` has it opens that
+      session, ready (loadedmetadata, videoWidth) at its first picture,
+      resize when the pictures' size changes (another layer); the track
+      unmuted while packets come, muted after 3 s without; `getStats`'
+      inbound-rtp for video (frames, key frames, size, NACK, PLI, FIR,
+      packets lost).
+    - Not sent: transport-cc, REMB (the sender's estimate its own);
+      VP9, AV1, H.264 received (VP8 only answered).
 
 ## Milestones and tests
 
@@ -309,8 +332,8 @@ the Pi.
 
 ## Not now
 
-- Video (.116.3: a camera driver, VP8 or H.264 encoded live), screen
-  sharing, simulcast.
+- Sending video (.116.3: a camera driver, VP8 or H.264 encoded live),
+  screen sharing, simulcast. (Received video: choice 12.)
 - DTMF, insertable streams, `RTCRtpScriptTransform`.
 - IPv6; mDNS on the network (another machine's `.local` candidates).
 

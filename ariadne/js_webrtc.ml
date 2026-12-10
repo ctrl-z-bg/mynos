@@ -15,7 +15,7 @@ let source = {js|
   const $rtc = g.__private("__rtc"), $trk = g.__private("__trk"), $trackSinks = g.__private("__trackSinks"),
     $micGranted = g.__private("__micGranted"), $remoteTrack = g.__private("__remoteTrack"),
     $remoteVideoTrack = g.__private("__remoteVideoTrack"), $debugging = g.__private("__debugging"),
-    $rtcLive = g.__private("__rtcLive");
+    $rtcLive = g.__private("__rtcLive"), $trackMuted = g.__private("__trackMuted");
   if (typeof g[$rtc] !== "function" || typeof g.MediaStreamTrack !== "function") return;
   // (strings sent as their UTF-8 bytes)
   const utf8 = x => {
@@ -377,11 +377,14 @@ let source = {js|
     // (another audio line: its own received stream at rtcd, its ring a
     // remote track's, bound to the line's mid once known: an SFU's
     // speakers each on a line)
-    let token = call ? s.token : -1, rx = 0;
+    let token = call ? s.token : -1, rx = 0, vx = 0;
     if (kind === "audio" && !call) { try { const r = R("ring", [s.id])[0]; rx = r[0]; token = r[1]; } catch (e) {} }
+    // (a video line: its received stream at rtcd, VP8's frames into a
+    // ring lent to mediad, the remote track's token; vx its number + 1)
+    if (kind === "video") { try { const r = R("vring", [s.id])[0]; vx = r[0] + 1; token = r[1]; } catch (e) {} }
     S.set(sender, { pc, track: null, streams: [] });
-    S.set(receiver, { pc, track: kind === "video" ? g[$remoteVideoTrack]() : g[$remoteTrack](token) });
-    S.set(t, { pc, kind, sender, receiver, direction: direction || "sendrecv", current: null, mid: null, stopping: false, call, rx, bound: null });
+    S.set(receiver, { pc, track: kind === "video" ? g[$remoteVideoTrack](token) : g[$remoteTrack](token) });
+    S.set(t, { pc, kind, sender, receiver, direction: direction || "sendrecv", current: null, mid: null, stopping: false, call, rx, bound: null, vx });
     s.transceivers.push(t);
     return t;
   };
@@ -390,8 +393,8 @@ let source = {js|
     const s = st(pc);
     for (const t of s.transceivers) {
       const x = st(t);
-      if (!x.rx || x.mid === null || x.bound === x.mid) continue;
-      try { R("bind", [s.id, x.rx], [x.mid]); x.bound = x.mid; } catch (e) {}
+      if ((!x.rx && !x.vx) || x.mid === null || x.bound === x.mid) continue;
+      try { if (x.rx) R("bind", [s.id, x.rx], [x.mid]); else R("vbind", [s.id, x.vx - 1], [x.mid]); x.bound = x.mid; } catch (e) {}
     }
   };
   const primaryOf = pc => st(pc).transceivers.find(x => st(x).call && !st(x).stopping);
@@ -568,6 +571,14 @@ let source = {js|
         fire(pc, new g.Event("connectionstatechange"));
         if (value === "connected") for (const t of s.transceivers) { const tr = st(st(t).receiver).track; if (tr && tr.kind === "audio") tr.dispatchEvent(new g.Event("unmute")); }
         if (s.sctp && value === "connected" && st(s.sctp).state !== "connected") { st(s.sctp).state = "connected"; fire(s.sctp, new g.Event("statechange")); }
+      }
+    } else if (kind === "vlive" || kind === "vdead") {
+      // (a video stream's packets flowing, or none for a while: its
+      // remote track unmuted, muted)
+      const k = +value;
+      for (const t of s.transceivers) {
+        const x = st(t), tr = st(x.receiver).track;
+        if (x.vx === k + 1 && tr) g[$trackMuted](tr, kind === "vdead");
       }
     } else if (kind === "error") {
       try { g.console.warn("RTCPeerConnection: " + value); } catch (e) {}
@@ -939,6 +950,23 @@ let source = {js|
         m.set("CO", { id: "CO", type: "codec", timestamp: now, transportId: "T", payloadType: 111, mimeType: "audio/opus", clockRate: 48000,
                       channels: 2, sdpFmtpLine: "minptime=10;useinbandfec=1" });
         m.set("CI", Object.assign({}, m.get("CO"), { id: "CI" }));
+        // (each received video stream: rtcd's counts, mediad's pictures
+        // dropped for a full ring among the frames received)
+        for (const tr of s.transceivers) {
+          const x = st(tr);
+          if (!x.vx || x.mid === null) continue;
+          let w = [];
+          try { w = R("vstats", [s.id, x.vx - 1])[0]; } catch (e) { continue; }
+          const u = k => w[k] || 0;
+          if (!u(1)) continue;
+          const id = "IV" + x.mid;
+          m.set(id, { id, type: "inbound-rtp", timestamp: now, kind: "video", mid: x.mid, ssrc: u(0), transportId: "T", codecId: "CV",
+                      trackIdentifier: st(x.receiver).track ? st(x.receiver).track.id : "",
+                      packetsReceived: u(1), bytesReceived: u(2), framesReceived: u(3), framesDecoded: Math.max(0, u(3) - u(11)),
+                      keyFramesDecoded: u(4), framesDropped: u(11), packetsLost: u(12), nackCount: u(6), pliCount: u(7), firCount: u(8),
+                      frameWidth: u(9), frameHeight: u(10) });
+          if (!m.has("CV")) m.set("CV", { id: "CV", type: "codec", timestamp: now, transportId: "T", payloadType: 96, mimeType: "video/VP8", clockRate: 90000 });
+        }
         const srtp = { 1: "AES_CM_128_HMAC_SHA1_80", 7: "AEAD_AES_128_GCM", 8: "AEAD_AES_256_GCM" }[v(24)];
         const t = { id: "T", type: "transport", timestamp: now, dtlsState: v(4) ? "connected" : "new", iceState: s.ice,
                     iceRole: "controlling", packetsSent: v(12), packetsReceived: v(13), bytesSent: v(10), bytesReceived: v(11),

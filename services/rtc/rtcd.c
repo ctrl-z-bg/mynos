@@ -34,6 +34,12 @@
  *   send [id, on, muted]     (a track sends the microphone, or not)
  *   events [id]              -> [] [kind, value, kind, value...]
  *   stats [id]               -> [sent, received, lost, concealed, connected]
+ *   vring [id]               -> [k, token]  (a received video stream: its
+ *                               frames' ring lent to mediad, rtc_vring.h)
+ *   vbind [id, k] [mid]      (stream k: the video m-line mid's)
+ *   vstats [id, k]           -> [ssrc, packets, bytes, frames, keys, lost
+ *                               (frames), nacks, plis, firs, width, height,
+ *                               dropped (the ring full), packets lost]
  *   close [id]
  *   forget                   (the group's connections, all closed)
  * Two threads: the requests (main), and the call's, which every 10 ms
@@ -42,6 +48,7 @@
  */
 
 #include <errno.h>
+#include <stddef.h>
 #include <fcntl.h>
 #include <poll.h>
 #include <pthread.h>
@@ -53,6 +60,7 @@
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#include <time.h>
 #include <mynos.h>
 #include <mynos_wire.h>
 #include <mynos_registry.h>
@@ -60,6 +68,7 @@
 #include "dtls.h"
 #include "sctp.h"
 #include "rtc_ring.h"
+#include "rtc_vring.h"
 
 #define SERVICE "rtc"
 #define PROTOCOL "rtc/1"
@@ -82,6 +91,8 @@ struct conn {
   /* (the other received streams' rings: pc_bind_stream's 1 to 7, each a
      remote track's at mediad, its token) */
   struct { struct rtc_ring * ring; size_t size; double token; int lent; } xr[8];
+  /* (the received video streams' rings: pc_bind_video's 0 to 7) */
+  struct { struct rtc_vring * ring; size_t size; double token; int lent, live; unsigned seen; long long at; } vr[8];
   uint32_t mdns_ip;
 };
 
@@ -94,7 +105,8 @@ static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static int media_port = -1;
 
 /* rtcring/1 to mediad: kind 0 attach (token, then the ring shared), 1
-   detach (token), 2 the microphone wanted (token) */
+   detach (token), 2 the microphone wanted (token); 3 and 4 a video
+   stream's ring (rtc_vring.h) attached, detached */
 static int media_ring(int kind, double token, void * mem, size_t size)
 {
   wire_writer w;
@@ -242,6 +254,7 @@ static void conn_close(struct conn * c)
   if (!c->used) return;
   if (c->ring_lent) media_ring(1, c->token, NULL, 0);
   for (i = 1; i < 8; i++) if (c->xr[i].ring) { if (c->xr[i].lent) media_ring(1, c->xr[i].token, NULL, 0); free(c->xr[i].ring); }
+  for (i = 0; i < 8; i++) if (c->vr[i].ring) { if (c->vr[i].lent) media_ring(4, c->vr[i].token, NULL, 0); free(c->vr[i].ring); }
   pc_free(c->pc);
   if (c->fd >= 0) close(c->fd);
   for (i = 0; i < c->nev; i++) { free(c->ev[i].kind); free(c->ev[i].value); }
@@ -252,6 +265,46 @@ static void conn_close(struct conn * c)
 }
 
 /* ---- the call's thread ---- */
+
+/* a connection's received video: its frames into their rings while
+   mediad reads them (a frame that does not fit: dropped, a key frame
+   asked for) */
+static void video_out(struct conn * c)
+{
+  static uint8_t f[RTC_VRING_BYTES / 2];
+  int k;
+  for (k = 0; k < 8; k++) {
+    struct rtc_vring * v = c->vr[k].ring;
+    struct pc_vstats st;
+    uint32_t ts;
+    int n, key, reading;
+    if (!v) continue;
+    reading = (int)__atomic_load_n(&v->reading, __ATOMIC_ACQUIRE);
+    pc_video_reader(c->pc, k, reading, reading && __atomic_exchange_n(&v->want_key, 0, __ATOMIC_ACQ_REL));
+    while (reading && (n = pc_pull_video(c->pc, k, f, sizeof f, &ts, &key)) > 0)
+      if (rtc_vwrite(v, f, (uint32_t)n, ts, key ? RTC_VKEY : 0) < 0) { v->dropped++; pc_video_reader(c->pc, k, 1, 1); break; }
+    pc_video_stats(c->pc, k, &st);
+    /* (its packets flowing, or none for 3 s: the remote track unmuted,
+       muted) */
+    {
+      struct timespec now;
+      long long ms;
+      char kv[8];
+      clock_gettime(CLOCK_MONOTONIC, &now);
+      ms = (long long)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+      snprintf(kv, sizeof kv, "%d", k);
+      if (st.packets != c->vr[k].seen) {
+        c->vr[k].seen = st.packets; c->vr[k].at = ms;
+        if (!c->vr[k].live) { c->vr[k].live = 1; push_event(c, "vlive", (const uint8_t *)kv, (int)strlen(kv)); }
+      } else if (c->vr[k].live && ms - c->vr[k].at > 3000) {
+        c->vr[k].live = 0;
+        push_event(c, "vdead", (const uint8_t *)kv, (int)strlen(kv));
+      }
+    }
+    v->frames = st.frames; v->keys = st.keys; v->width = st.width; v->height = st.height;
+    v->key_requests = st.plis + st.firs;
+  }
+}
 
 static void * call_thread(void * arg)
 {
@@ -307,6 +360,7 @@ static void * call_thread(void * arg)
             if (rtc_write(&c->xr[k].ring->in, pcm, 960) < 960) break;
           }
       }
+      video_out(c);
     }
     pthread_mutex_unlock(&lock);
   }
@@ -519,6 +573,42 @@ static const char * call(int group, const char * op, const double * n, int nn, c
     m = blen[0] < 32 ? blen[0] : 32;
     memcpy(mid, b[0], m); mid[m] = 0;
     if (pc_bind_stream(c->pc, (int)n[1], mid) < 0) return "rtcd: no such stream";
+    return NULL;
+  }
+  if (!strcmp(op, "vring")) {
+    int k;
+    uint64_t t;
+    for (k = 0; k < 8 && c->vr[k].ring; k++) ;
+    if (k == 8) return "rtcd: too many received video streams";
+    c->vr[k].size = (sizeof *c->vr[k].ring + PAGE - 1) / PAGE * PAGE;
+    if (!(c->vr[k].ring = aligned_alloc(PAGE, c->vr[k].size))) return "rtcd: out of memory";
+    memset(c->vr[k].ring, 0, offsetof(struct rtc_vring, data));
+    c->vr[k].ring->magic = RTC_VRING_MAGIC;
+    c->vr[k].ring->size = RTC_VRING_BYTES;
+    dtls_random(&t, sizeof t);
+    c->vr[k].token = (double)(t & ((1ULL << 52) - 1)) + 1;
+    if (media_ring(3, c->vr[k].token, c->vr[k].ring, c->vr[k].size) == 0) c->vr[k].lent = 1;
+    o->n[0] = k; o->n[1] = c->vr[k].token; o->nn = 2;
+    return NULL;
+  }
+  if (!strcmp(op, "vbind")) {
+    char mid[33];
+    unsigned m;
+    if (nn < 2 || nb < 1) return "rtcd: vbind's arguments";
+    m = blen[0] < 32 ? blen[0] : 32;
+    memcpy(mid, b[0], m); mid[m] = 0;
+    if ((int)n[1] < 0 || (int)n[1] >= 8 || !c->vr[(int)n[1]].ring || pc_bind_video(c->pc, (int)n[1], mid) < 0) return "rtcd: no such video stream";
+    return NULL;
+  }
+  if (!strcmp(op, "vstats")) {
+    struct pc_vstats st;
+    int k = nn >= 2 ? (int)n[1] : -1;
+    pc_video_stats(c->pc, k, &st);
+    o->n[0] = st.ssrc; o->n[1] = st.packets; o->n[2] = (double)st.bytes; o->n[3] = st.frames; o->n[4] = st.keys;
+    o->n[5] = st.lost; o->n[6] = st.nacks; o->n[7] = st.plis; o->n[8] = st.firs; o->n[9] = st.width; o->n[10] = st.height;
+    o->n[11] = k >= 0 && k < 8 && c->vr[k].ring ? c->vr[k].ring->dropped : 0;
+    o->n[12] = st.packets_lost;
+    o->nn = 13;
     return NULL;
   }
   if (!strcmp(op, "close")) { conn_close(c); return NULL; }

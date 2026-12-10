@@ -30,7 +30,7 @@ obj/opus/%.o: $(TP)/opus/%.c
 	@mkdir -p $(dir $@)
 	$(CC) -O2 -w $(OPUS_FLAGS) -c $< -o $@
 
-obj/%.o: %.c pc.h stun.h dtls.h srtp.h sctp.h rtc_ring.h rtc_mbedtls.h
+obj/%.o: %.c pc.h stun.h dtls.h srtp.h sctp.h rtc_ring.h rtc_vring.h rtc_mbedtls.h
 	@mkdir -p obj
 	$(CC) $(CFLAGS) -c $< -o $@
 

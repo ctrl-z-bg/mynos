@@ -46,6 +46,8 @@ type _ request =
       (** its title, artist and album ("" none) *)
   | Spectrum : int -> string request
       (** the sound heard now: 32 bands, a byte each *)
+  | Rtc_attach : int * int -> unit request
+      (** a call's received video: rtcd's stream, its token *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
 
@@ -118,6 +120,11 @@ val vring_rows : int -> int
 val mse_attach : session -> int -> unit
 (** The session plays MediaSource [source] (a page's, made through mse/1
     by its script: Media Source Extensions), instead of bytes fed. *)
+
+val rtc_attach : session -> int -> unit
+(** The session plays a call's received video: rtcd's stream [token]
+    (its ring lent to mediad), VP8, live, each picture shown once
+    decoded. *)
 (** The header's rows in a ring of that width. *)
 
 val live : session -> unit

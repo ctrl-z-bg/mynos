@@ -58,7 +58,7 @@ struct srtp_ctx {
   void * aes_rtp, * aes_rtcp;       /* mbedtls_aes_context, the session keys set */
   int profile, tag;                 /* SRTP_*: the profile; its tag's bytes */
   void * gcm_rtp, * gcm_rtcp;       /* mbedtls_gcm_context (AES-GCM's) */
-#define SRTP_STREAMS 8
+#define SRTP_STREAMS 32
   struct srtp_stream streams[SRTP_STREAMS];
   int nstreams;
 };

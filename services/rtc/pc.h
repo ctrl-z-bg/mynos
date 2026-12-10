@@ -110,7 +110,30 @@ struct pc_stats {
   uint32_t local_ip, remote_ip;
   int local_port, remote_port, local_type, remote_type;
   int srtp_profile, dtls_role;
+  /* the feedback the peer sent (RTCP's): NACKs (the packets asked
+     again), PLIs, FIRs */
+  unsigned nacked_received, plis_received, firs_received;
 };
 void pc_stats(struct pc * p, struct pc_stats * s);
+/* received video (VP8): stream k (0 to 7) bound to the video m-line mid
+   (its SSRCs the remote description's; 0, or -1); its frames, whole and
+   in order from a key frame: the next one's length into out (0: none
+   yet), its RTP timestamp, whether a key frame. Its reader: while there
+   is none (reading 0), its packets dropped and no key frame asked for;
+   want_key: one asked for now, the frames dropped until it comes */
+int pc_bind_video(struct pc * p, int k, const char * mid);
+/* an RTP packet sent as it is (its header the caller's: a video sender's,
+   the tests'), pkt with room for SRTP_MAX_TAG more: 0, or -1 (not
+   connected) */
+int pc_send_rtp(struct pc * p, uint8_t * pkt, int len);
+int pc_pull_video(struct pc * p, int k, uint8_t * out, int cap, uint32_t * ts, int * key);
+void pc_video_reader(struct pc * p, int k, int reading, int want_key);
+struct pc_vstats {
+  uint32_t ssrc;
+  unsigned packets, frames, keys, lost, nacks, plis, firs, width, height;
+  unsigned packets_lost;                         /* (RTP's: expected, not received, while read) */
+  unsigned long long bytes;
+};
+void pc_video_stats(struct pc * p, int k, struct pc_vstats * s);
 
 #endif

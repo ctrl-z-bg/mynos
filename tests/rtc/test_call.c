@@ -1,7 +1,8 @@
 /* test_call.c: a whole call on the host (services/rtc/pc.c): two peer
    connections in one process, their datagrams through a pretend network;
    the offer and answer exchanged, ICE, DTLS-SRTP, Opus both ways; a tone
-   sent, heard at the other end; then the same with a packet in ten lost */
+   sent, heard at the other end; then the same with a packet in ten lost;
+   then video received (VP8's frames rebuilt, NACK, RTX, PLI) */
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -156,6 +157,114 @@ static void call(int drop, int mdns, const char * olay, const char * alay, doubl
   last_offer = offer; last_answer = answer;
 }
 
+/* received video (VP8, RFC 7741): A's video line sends, the test its
+   packets (pc_send_rtp: a frame of 1300 bytes each 30 ms, three packets,
+   its bytes its number's); B's stream 0 bound to that line, read from
+   1 s on. A packet of the first frame after 1.5 s lost, sent again (RTX)
+   once B asks (NACK); one of frame 80 lost for good: B drops the frames until the
+   key frame it asks for (PLI) */
+#define VFRAME 1300
+static struct { int frames, keys, bad, order, got[400]; } vg;
+static int resent_frame;
+static void video_call(unsigned * plis, unsigned * nacked, int * key_after)
+{
+  const struct pc_callbacks cb = { send_cb, event_cb, resolve_cb, dc_cb };
+  char * offer, * answer;
+  const char * q;
+  unsigned vs = 0, xs = 0, seen_plis = 0, seen_nacks = 0;
+  int ms, i, f = 0, key_next = 1, rtx_pt = 0, resend = -1, last = -1;
+  uint16_t seq = 1000, rtx_seq = 7;
+  static uint8_t hist[256][12 + 1 + 500];
+  static int hlen[256];
+  struct pc_stats st;
+  memset(&vg, 0, sizeof vg);
+  *key_after = -1;
+  resent_frame = -1;
+  A.state[0] = B.state[0] = A.ice[0] = B.ice[0] = 0;
+  A.ncands = B.ncands = 0;
+  drop_every = 0; innet = 0;
+  A.pc = pc_new(&cb, &A); B.pc = pc_new(&cb, &B);
+  pc_add_local(A.pc, A_IP, 5000, NULL); pc_add_local(B.pc, B_IP, 5000, NULL);
+  offer = pc_create_offer(A.pc, "audio 0 sendrecv\nvideo 1 sendonly\n");
+  pc_set_remote(B.pc, offer, 1);
+  pc_bind_video(B.pc, 0, "1");
+  answer = pc_create_answer(B.pc, "audio 0 sendrecv\nvideo 1 recvonly\n");
+  pc_set_remote(A.pc, answer, 0);
+  for (i = 0; i < B.ncands; i++) pc_add_remote_candidate(A.pc, B.cands[i]);
+  for (i = 0; i < A.ncands; i++) pc_add_remote_candidate(B.pc, A.cands[i]);
+  if ((q = strstr(offer, "a=ssrc-group:FID "))) sscanf(q + 17, "%u %u", &vs, &xs);
+  if ((q = strstr(answer, " apt=96"))) { while (q > answer && q[-1] != ':') q--; rtx_pt = atoi(q); }
+  for (ms = 0; ms < 6000; ms += 10) {
+    uint8_t out[VFRAME + 64];
+    uint32_t ts;
+    int key, n;
+    pc_tick(A.pc); pc_tick(B.pc);
+    deliver(); deliver();
+    pc_video_reader(B.pc, 0, ms >= 1000, 0);
+    pc_stats(A.pc, &st);
+    if (st.plis_received + st.firs_received != seen_plis) { seen_plis = st.plis_received + st.firs_received; key_next = 1; }
+    /* (asked again: frame 10's lost packet, as RTX: its sequence number
+       first, then its payload) */
+    if (st.nacked_received != seen_nacks) {
+      seen_nacks = st.nacked_received;
+      if (resend >= 0 && rtx_pt) {
+        uint8_t r[12 + 2 + 1 + 500 + 16];
+        int h = resend % 256;
+        memcpy(r, hist[h], 12);
+        r[1] = (uint8_t)((hist[h][1] & 0x80) | rtx_pt);
+        r[2] = rtx_seq >> 8; r[3] = (uint8_t)rtx_seq; rtx_seq++;
+        r[8] = xs >> 24; r[9] = xs >> 16; r[10] = xs >> 8; r[11] = (uint8_t)xs;
+        r[12] = hist[h][2]; r[13] = hist[h][3];
+        memcpy(r + 14, hist[h] + 12, (size_t)(hlen[h] - 12));
+        pc_send_rtp(A.pc, r, hlen[h] + 2);
+        resend = -1;
+      }
+    }
+    if (ms % 30 == 0 && !strcmp(A.state, "connected") && f < 400) {
+      uint8_t frame[VFRAME];
+      int k = key_next, part;
+      for (i = 0; i < VFRAME; i++) frame[i] = (uint8_t)(f + i);
+      frame[0] = k ? 0x00 : 0x01;                /* (the frame tag's P bit: 0 a key frame) */
+      if (k) { frame[3] = 0x9d; frame[4] = 0x01; frame[5] = 0x2a; frame[6] = 64; frame[7] = 0; frame[8] = 48; frame[9] = 0; }
+      if (k && f > 80 && *key_after < 0) *key_after = f;
+      if (ms >= 1500 && resent_frame < 0) resent_frame = f;
+      key_next = 0;
+      for (part = 0; part < 3; part++) {
+        uint8_t pk[12 + 1 + 500 + 16];
+        int from = part * 434, len = part < 2 ? 434 : VFRAME - 868, h = seq % 256;
+        uint32_t ts = (uint32_t)f * 3000;
+        pk[0] = 0x80; pk[1] = (uint8_t)(96 | (part == 2 ? 0x80 : 0));
+        pk[2] = seq >> 8; pk[3] = (uint8_t)seq;
+        pk[4] = ts >> 24; pk[5] = ts >> 16; pk[6] = ts >> 8; pk[7] = (uint8_t)ts;
+        pk[8] = vs >> 24; pk[9] = vs >> 16; pk[10] = vs >> 8; pk[11] = (uint8_t)vs;
+        pk[12] = part == 0 ? 0x10 : 0x00;        /* (VP8's descriptor: S on the first) */
+        memcpy(pk + 13, frame + from, (size_t)len);
+        memcpy(hist[h], pk, (size_t)(13 + len)); hlen[h] = 13 + len;
+        if (part == 1 && f == resent_frame) { resend = seq; seq++; continue; }   /* (lost, sent again) */
+        if (part == 1 && f == 80) { seq++; continue; }                            /* (lost for good) */
+        pc_send_rtp(A.pc, pk, 13 + len);
+        seq++;
+      }
+      f++;
+    }
+    while ((n = pc_pull_video(B.pc, 0, out, sizeof out, &ts, &key)) > 0) {
+      int fr = (int)(ts / 3000), ok = n == VFRAME && out[0] == (key ? 0x00 : 0x01);
+      for (i = 10; ok && i < VFRAME; i++) ok = out[i] == (uint8_t)(fr + i);
+      if (!ok) vg.bad++;
+      if (fr <= last) vg.order++;
+      last = fr;
+      vg.frames++; vg.keys += key;
+      if (fr >= 0 && fr < 400) vg.got[fr] = 1;
+    }
+    usleep(10000);
+  }
+  pc_stats(A.pc, &st);
+  *plis = st.plis_received + st.firs_received;
+  *nacked = st.nacked_received;
+  free(last_offer); free(last_answer);
+  last_offer = offer; last_answer = answer;
+}
+
 int main(void)
 {
   double rms, hz;
@@ -180,7 +289,7 @@ int main(void)
        "video v0 inactive\naudio a1 sendrecv\naudio a2 inactive\napplication d3 reject\n", &rms, &hz, &concealed);
   printf("  four m-lines: B: %s, heard rms %.0f, %.1f Hz\n", B.state, rms, hz);
   check("four m-lines: bundled but the refused one, the first carrying the candidates",
-        last_offer && strstr(last_offer, "a=group:BUNDLE v0 a1 a2\r\n") && strstr(last_offer, "m=video 9 UDP/TLS/RTP/SAVPF 96\r\n")
+        last_offer && strstr(last_offer, "a=group:BUNDLE v0 a1 a2\r\n") && strstr(last_offer, "m=video 9 UDP/TLS/RTP/SAVPF 96 97\r\n")
         && strstr(last_offer, "m=application 0 ") && strstr(last_offer, "a=mid:v0\r\na=recvonly\r\n")
         && strstr(strstr(last_offer, "m=video"), "a=candidate:") < strstr(last_offer, "m=audio"));
   check("... the answer: VP8 on the video line, the second audio inactive, one ssrc (the first audio's)",
@@ -209,6 +318,24 @@ int main(void)
   check("... messages both ways, text and binary", B.msgs == 1 && !strcmp(B.last, "hello") && A.msgs == 1 && A.last_binary == 1);
   check("... the DCEP channel closed at both ends (streams reset)", A.closes == 1 && B.closes == 1);
   pc_free(A.pc); pc_free(B.pc);
+  {
+    unsigned plis, nacked;
+    int key_after, gap = 0, j;
+    video_call(&plis, &nacked, &key_after);
+    for (j = 80; j < key_after && j < 400; j++) gap += vg.got[j];
+    printf("  video: %d frames (%d key), %d bad, %d out of order; A asked %u key frames, %u packets again; frame %d %s; frames 80 to %d: %d; the key frame after %s\n",
+           vg.frames, vg.keys, vg.bad, vg.order, plis, nacked, resent_frame, resent_frame > 0 && vg.got[resent_frame] ? "got" : "lost", key_after, gap,
+           key_after > 0 && key_after < 400 && vg.got[key_after] ? "got" : "lost");
+    check("video: VP8 frames rebuilt whole, in order (B reading from 1 s, from a key frame)", vg.frames > 100 && !vg.bad && !vg.order && !vg.got[0]);
+    check("... the video line: RTX and feedback offered and answered",
+          last_offer && strstr(last_offer, "a=rtpmap:97 rtx/90000") && strstr(last_offer, "a=rtcp-fb:96 nack pli")
+          && last_answer && strstr(last_answer, "a=fmtp:97 apt=96") && strstr(last_answer, "a=rtcp-fb:96 ccm fir"));
+    check("... a lost packet asked again (NACK), its RTX: the frame whole",
+          nacked > 0 && resent_frame > 0 && vg.got[resent_frame - 1] && vg.got[resent_frame] && vg.got[resent_frame + 1]);
+    check("... a packet lost for good: frames dropped until the key frame asked for (PLI)",
+          plis >= 2 && key_after > 81 && !gap && vg.got[key_after] && vg.got[key_after + 1]);
+    pc_free(A.pc); pc_free(B.pc);
+  }
   printf(fails ? "call: FAIL (%d)\n" : "call: all checks passed\n", fails);
   return fails != 0;
 }

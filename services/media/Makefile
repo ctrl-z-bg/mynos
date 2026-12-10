@@ -122,7 +122,7 @@ FAAD_FLAGS = -DHAVE_INTTYPES_H=1 -DHAVE_MEMCPY=1 -DHAVE_STRING_H=1 -DHAVE_STRING
 	-DHAVE_LRINTF=1 -ffloat-store -I$(TP)/faad2/libfaad -I$(TP)/faad2/include
 
 MEDIA_OBJ = media.o codec.o raw.o ogg.o mkv.o mp4.o mse.o decoders.o vcodec.o
-HEADERS = media.h webaudio.h
+HEADERS = media.h webaudio.h ../rtc/rtc_ring.h ../rtc/rtc_vring.h
 
 all: mediad obj/mediatool obj/watest obj/vtest
 

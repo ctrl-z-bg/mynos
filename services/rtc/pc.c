@@ -57,7 +57,12 @@ struct pair {
 
 /* an m-line: its kind, mid, direction ("reject": port 0), and, a remote
    one's, the payload type answered (Opus's, VP8's or the first codec's) */
-struct mline { char kind[12], mid[33], dir[10], codec[32]; int pt; uint32_t ssrc; };
+/* (a video line's: its RTX's payload type and SSRC, a=ssrc-group:FID's;
+   the feedback the remote takes, its a=rtcp-fb: FB_NACK, FB_PLI, FB_FIR) */
+struct mline { char kind[12], mid[33], dir[10], codec[32]; int pt, rtx_pt, fb; uint32_t ssrc, rtx_ssrc; };
+#define FB_NACK 1
+#define FB_PLI 2
+#define FB_FIR 4
 
 struct slot { int used; uint16_t seq; int len; uint8_t data[1500]; };
 
@@ -77,6 +82,37 @@ struct recv {
   long long last_rtp;
   int16_t out[FRAME * 3];
   int nout;
+};
+
+/* a received video stream (VP8, RFC 7741), bound to a video m-line: its
+   packets held by sequence number (RTX's unwrapped), each frame rebuilt
+   once all its packets are in, in order, from a key frame: a packet
+   missing asked again (NACK), a frame lost (not recovered in VLOST ms) a
+   key frame asked for (FIR or PLI, as the remote takes them) and the
+   frames dropped until it comes */
+#define MAXVX 8
+#define VJB 1024                    /* packets held: a 1080p key frame's */
+#define VPKT 1232
+#define VLOST 400
+#define VNACK 40                    /* ms between NACKs of a packet */
+struct vslot { int used; uint16_t seq; uint32_t ts; uint8_t marker; uint8_t nacks; int len; long long nacked; uint8_t data[VPKT]; };
+struct vrx {
+  int used;
+  char mid[33];
+  uint32_t ssrc, rtx_ssrc;
+  int pt, rtx_pt, fb;
+  struct vslot * jb;                /* (VJB, malloc'd at bind) */
+  int need_key, quiet;              /* (quiet: no reader, none asked for) */
+  uint16_t next;                    /* the first packet of the next frame */
+  int have_next;
+  long long gap_since, key_asked;
+  uint8_t fir_seq;
+  uint32_t highest; int have_highest;
+  /* (packetsLost: the extended highest sequence number from the first
+     one read, and the packets kept since) */
+  int counting;
+  uint32_t ext_first, ext_high, unique;
+  struct pc_vstats st;
 };
 
 struct pc {
@@ -119,6 +155,7 @@ struct pc {
   int npending;
   /* receiving */
   struct recv recv[MAXRX];
+  struct vrx vrx[MAXVX];
   struct pc_stats stats;
   /* data channels: the association, once both descriptions have an
      application line (sctp_local: ours, sctp_remote: theirs) and DTLS is up */
@@ -212,6 +249,7 @@ void pc_free(struct pc * p)
   {
     int k;
     for (k = 0; k < MAXRX; k++) if (p->recv[k].dec) opus_decoder_destroy(p->recv[k].dec);
+    for (k = 0; k < MAXVX; k++) free(p->vrx[k].jb);
   }
   free(p);
 }
@@ -357,7 +395,7 @@ static const struct mline * remote_line(struct pc * p, const char * mid)
 static char * describe(struct pc * p, int offer, const char * layout)
 {
   struct mline m[MAXM];
-  int nm = layout_of(layout, m), size, n = 0, i, k, first = 1, primary = 0;
+  int nm = layout_of(layout, m), size, n = 0, i, k, first = 1, primary = 0, rtx = 0;
   char * s, line[160];
   size = 1024 + nm * 1024 + p->nlocal * 160;
   if (!(s = malloc((size_t)size))) return NULL;
@@ -392,7 +430,10 @@ static char * describe(struct pc * p, int offer, const char * layout)
          form; its SSRCs and track id the line's, kept) */
       int vsend = video && offer && strstr(m[i].dir, "send") && i < MAXM;
       if (vsend && !p->vssrc[i][0]) { rnd(p->vssrc[i], 8); uuid(p->vtrack[i]); }
-      if (vsend) ADD("m=video 9 UDP/TLS/RTP/SAVPF %d %d\r\nc=IN IP4 0.0.0.0\r\na=rtcp:9 IN IP4 0.0.0.0\r\n", pt, pt + 1);
+      /* (every video line: VP8's RTX, offered, or the offer's answered;
+         the feedback we send, receiving: NACK, PLI and FIR) */
+      rtx = !video ? 0 : offer ? pt + 1 : r ? r->rtx_pt : 0;
+      if (rtx) ADD("m=video 9 UDP/TLS/RTP/SAVPF %d %d\r\nc=IN IP4 0.0.0.0\r\na=rtcp:9 IN IP4 0.0.0.0\r\n", pt, rtx);
       else ADD("m=%s 9 UDP/TLS/RTP/SAVPF %d\r\nc=IN IP4 0.0.0.0\r\na=rtcp:9 IN IP4 0.0.0.0\r\n", m[i].kind, pt);
     }
     ADD("a=ice-ufrag:%s\r\na=ice-pwd:%s\r\na=ice-options:trickle\r\n", p->lufrag, p->lpwd);
@@ -402,11 +443,13 @@ static char * describe(struct pc * p, int offer, const char * layout)
     if (audio && !primary++ && strstr(m[i].dir, "send")) ADD("a=msid:%s %s\r\n", p->stream, p->track);
     ADD("a=rtcp-mux\r\na=rtcp-rsize\r\na=rtpmap:%d %s\r\n", pt, codec);
     if (audio) ADD("a=fmtp:%d minptime=10;useinbandfec=1\r\n", pt);
+    if (video) ADD("a=rtcp-fb:%d ccm fir\r\na=rtcp-fb:%d nack\r\na=rtcp-fb:%d nack pli\r\n", pt, pt, pt);
+    if (rtx) ADD("a=rtpmap:%d rtx/90000\r\na=fmtp:%d apt=%d\r\n", rtx, rtx, pt);
     if (audio && primary == 1 && strstr(m[i].dir, "send"))
       ADD("a=ssrc:%u cname:%s\r\na=ssrc:%u msid:%s %s\r\n", p->ssrc, p->cname, p->ssrc, p->stream, p->track);
     if (video && offer && strstr(m[i].dir, "send") && i < MAXM) {
       uint32_t v = p->vssrc[i][0], x = p->vssrc[i][1];
-      ADD("a=msid:%s %s\r\na=rtpmap:%d rtx/90000\r\na=fmtp:%d apt=%d\r\n", p->stream, p->vtrack[i], pt + 1, pt + 1, pt);
+      ADD("a=msid:%s %s\r\n", p->stream, p->vtrack[i]);
       ADD("a=ssrc-group:FID %u %u\r\na=ssrc:%u cname:%s\r\na=ssrc:%u msid:%s %s\r\na=ssrc:%u cname:%s\r\na=ssrc:%u msid:%s %s\r\n",
           v, x, v, p->cname, v, p->stream, p->vtrack[i], x, p->cname, x, p->stream, p->vtrack[i]);
     }
@@ -432,6 +475,25 @@ char * pc_create_answer(struct pc * p, const char * layout)
   p->local_offer = 0;
   p->controlling = 0;
   return describe(p, 0, layout);
+}
+
+/* a bound video stream's SSRCs, payload types and feedback: its line's in
+   the remote description (VP8's only: another codec's packets dropped) */
+static void vrx_line(struct pc * p, struct vrx * x)
+{
+  const struct mline * m = remote_line(p, x->mid);
+  int vp8 = m && !strcmp(m->kind, "video") && !strncasecmp(m->codec, "VP8/", 4);
+  uint32_t ssrc = vp8 ? m->ssrc : 0;
+  if (ssrc != x->ssrc || !vp8) {
+    if (x->jb) memset(x->jb, 0, VJB * sizeof *x->jb);
+    x->need_key = 1; x->have_next = 0; x->have_highest = 0; x->gap_since = 0;
+  }
+  x->ssrc = ssrc;
+  x->rtx_ssrc = vp8 ? m->rtx_ssrc : 0;
+  x->pt = vp8 ? m->pt : -1;
+  x->rtx_pt = vp8 && m->rtx_pt ? m->rtx_pt : -1;
+  x->fb = vp8 ? m->fb : 0;
+  x->st.ssrc = x->ssrc;
 }
 
 int pc_set_remote(struct pc * p, const char * sdp, int is_offer)
@@ -461,6 +523,23 @@ int pc_set_remote(struct pc * p, const char * sdp, int is_offer)
     }
     else if (strncmp(line, "a=mid:", 6) == 0) { if (cur) snprintf(cur->mid, sizeof cur->mid, "%s", line + 6); }
     else if (strncmp(line, "a=ssrc:", 7) == 0) { if (cur && !cur->ssrc) cur->ssrc = (uint32_t)strtoul(line + 7, NULL, 10); }
+    else if (strncmp(line, "a=ssrc-group:FID ", 17) == 0) {
+      unsigned long a, b;
+      if (cur && sscanf(line + 17, "%lu %lu", &a, &b) == 2) { cur->ssrc = (uint32_t)a; cur->rtx_ssrc = (uint32_t)b; }
+    }
+    else if (strncmp(line, "a=fmtp:", 7) == 0) {
+      int x, apt;
+      const char * q = strstr(line, "apt=");
+      if (cur && q && sscanf(line + 7, "%d", &x) == 1 && sscanf(q + 4, "%d", &apt) == 1 && apt == cur->pt && !cur->rtx_pt) cur->rtx_pt = x;
+    }
+    else if (strncmp(line, "a=rtcp-fb:", 10) == 0) {
+      char pts[8] = "", what[40] = "";
+      if (cur && sscanf(line + 10, "%7s %39[^\r\n]", pts, what) == 2 && (!strcmp(pts, "*") || (cur->pt && atoi(pts) == cur->pt))) {
+        if (!strcmp(what, "nack")) cur->fb |= FB_NACK;
+        else if (!strcmp(what, "nack pli")) cur->fb |= FB_PLI;
+        else if (!strcmp(what, "ccm fir")) cur->fb |= FB_FIR;
+      }
+    }
     else if (strncmp(line, "a=ice-ufrag:", 12) == 0) snprintf(p->rufrag, sizeof p->rufrag, "%s", line + 12);
     else if (strncmp(line, "a=ice-pwd:", 10) == 0) snprintf(p->rpwd, sizeof p->rpwd, "%s", line + 10);
     else if (strncmp(line, "a=fingerprint:", 14) == 0) snprintf(p->rfp, sizeof p->rfp, "%s", line + 14);
@@ -506,6 +585,7 @@ int pc_set_remote(struct pc * p, const char * sdp, int is_offer)
         uint32_t ssrc = m ? m->ssrc : 0;
         if (ssrc != p->recv[k].ssrc) { p->recv[k].ssrc = ssrc; memset(p->recv[k].jb, 0, sizeof p->recv[k].jb); p->recv[k].jb_started = 0; }
       }
+    for (k = 0; k < MAXVX; k++) if (p->vrx[k].used) vrx_line(p, &p->vrx[k]);
   }
   return 0;
 }
@@ -731,6 +811,303 @@ static void dtls_progress(struct pc * p, int r)
 
 /* ---- RTP ---- */
 
+/* ---- received video (VP8) ---- */
+
+/* RTCP out (rtcp-mux): a compound packet, an empty receiver report then
+   pkt's feedback (len bytes, room after it for the report's 8 and
+   SRTCP's trailer) */
+static void rtcp_send(struct pc * p, const uint8_t * fb, int len)
+{
+  uint8_t pkt[8 + 300 + SRTCP_MAX_TRAILER];
+  int n;
+  if (!p->srtp_ready || p->selected < 0 || len > 300) return;
+  pkt[0] = 0x80; pkt[1] = 201; pkt[2] = 0; pkt[3] = 1;
+  pkt[4] = p->ssrc >> 24; pkt[5] = p->ssrc >> 16; pkt[6] = p->ssrc >> 8; pkt[7] = (uint8_t)p->ssrc;
+  memcpy(pkt + 8, fb, (size_t)len);
+  if ((n = srtcp_protect(&p->tx, pkt, 8 + len)) > 0) dtls_out(p, pkt, n);
+}
+
+static void put32(uint8_t * b, uint32_t v) { b[0] = v >> 24; b[1] = v >> 16; b[2] = v >> 8; b[3] = (uint8_t)v; }
+
+/* RTCP in (a compound packet, decrypted: n bytes, or -1): the feedback
+   counted, NACK's packets (each FCI's and its bitmask's), PLI, FIR */
+static void rtcp_in(struct pc * p, const uint8_t * d, int n)
+{
+  while (n >= 4) {
+    int len = ((d[2] << 8 | d[3]) + 1) * 4, fmt = d[0] & 31, i;
+    if (len > n) return;
+    if (d[1] == 205 && fmt == 1)
+      for (i = 12; i + 4 <= len; i += 4) {
+        unsigned blp = (unsigned)(d[i + 2] << 8 | d[i + 3]);
+        p->stats.nacked_received++;
+        while (blp) { p->stats.nacked_received += blp & 1; blp >>= 1; }
+      }
+    else if (d[1] == 206 && fmt == 1) p->stats.plis_received++;
+    else if (d[1] == 206 && fmt == 4) p->stats.firs_received += (unsigned)(len - 12) / 8;
+    d += len; n -= len;
+  }
+}
+
+int pc_send_rtp(struct pc * p, uint8_t * pkt, int len)
+{
+  int n;
+  if (!p->srtp_ready || p->selected < 0 || (n = srtp_protect(&p->tx, pkt, len)) < 0) return -1;
+  dtls_out(p, pkt, n);
+  return 0;
+}
+
+/* a key frame asked for: FIR (RFC 5104) if the remote takes it and not
+   PLI, else PLI (RFC 4585) */
+static void ask_key(struct pc * p, struct vrx * x)
+{
+  uint8_t b[20];
+  x->key_asked = now_ms();
+  if (!x->ssrc) return;
+  if ((x->fb & FB_FIR) && !(x->fb & FB_PLI)) {
+    b[0] = 0x84; b[1] = 206; b[2] = 0; b[3] = 4;
+    put32(b + 4, p->ssrc); put32(b + 8, 0); put32(b + 12, x->ssrc);
+    b[16] = x->fir_seq++; b[17] = b[18] = b[19] = 0;
+    rtcp_send(p, b, 20);
+    x->st.firs++;
+  } else {
+    b[0] = 0x81; b[1] = 206; b[2] = 0; b[3] = 2;
+    put32(b + 4, p->ssrc); put32(b + 8, x->ssrc);
+    rtcp_send(p, b, 12);
+    x->st.plis++;
+  }
+}
+
+/* VP8's payload descriptor (RFC 7741 4.2): its length (-1: malformed, or
+   no payload after it); *start: the first packet of a frame (S, PID 0) */
+static int vp8_desc(const uint8_t * d, int n, int * start)
+{
+  int h = 1;
+  if (n < 1) return -1;
+  *start = (d[0] & 0x10) && (d[0] & 7) == 0;
+  if (d[0] & 0x80) {
+    uint8_t x;
+    if (n < 2) return -1;
+    x = d[1];
+    h = 2;
+    if (x & 0x80) { if (n <= h) return -1; h += (d[h] & 0x80) ? 2 : 1; }
+    if (x & 0x40) h++;
+    if (x & 0x30) h++;
+  }
+  return h < n ? h : -1;
+}
+
+static void video_in(struct pc * p, uint8_t * d, int n)
+{
+  int pt = d[1] & 0x7F, v, len, h, rtx;
+  uint32_t ssrc = (uint32_t)d[8] << 24 | (uint32_t)d[9] << 16 | (uint32_t)d[10] << 8 | d[11], ts;
+  uint16_t seq;
+  struct vrx * x = NULL;
+  struct vslot * s;
+  for (v = 0; v < MAXVX && !x; v++) {
+    struct vrx * c = &p->vrx[v];
+    if (c->used && c->jb && c->ssrc && (ssrc == c->ssrc || (c->rtx_ssrc && ssrc == c->rtx_ssrc))) x = c;
+  }
+  /* (an SSRC the description did not say: the first stream without one) */
+  for (v = 0; v < MAXVX && !x; v++) {
+    struct vrx * c = &p->vrx[v];
+    if (c->used && c->jb && !c->ssrc && c->pt >= 0 && pt == c->pt) { c->ssrc = c->st.ssrc = ssrc; x = c; }
+  }
+  if (!x || (pt != x->pt && pt != x->rtx_pt)) return;
+  rtx = pt == x->rtx_pt && ssrc != x->ssrc;
+  if ((len = srtp_unprotect(&p->rx, d, n)) < 0) return;
+  h = 12 + 4 * (d[0] & 15);
+  if (d[0] & 0x10) { if (len < h + 4) return; h += 4 + 4 * (d[h + 2] << 8 | d[h + 3]); }
+  if (d[0] & 0x20) { int pad = d[len - 1]; if (pad > len - h) return; len -= pad; }
+  if (h >= len) return;
+  seq = (uint16_t)(d[2] << 8 | d[3]);
+  ts = (uint32_t)d[4] << 24 | (uint32_t)d[5] << 16 | (uint32_t)d[6] << 8 | d[7];
+  if (rtx) {                                     /* (RFC 4588: the original's sequence number first) */
+    if (len - h < 3) return;
+    seq = (uint16_t)(d[h] << 8 | d[h + 1]);
+    h += 2;
+  }
+  x->st.packets++;
+  x->st.bytes += (unsigned)(len - h);
+  if (x->quiet || len - h > VPKT) return;
+  if (x->have_next && !x->need_key) {
+    if ((int16_t)(seq - x->next) < 0) return;    /* (a frame given already) */
+    if ((uint16_t)(seq - x->next) >= VJB) {      /* (too far ahead: what is held is lost) */
+      x->need_key = 1; x->st.lost++;
+      ask_key(p, x);
+    }
+  }
+  s = &x->jb[seq % VJB];
+  if (s->used && s->seq == seq) return;
+  if (!x->counting) { x->counting = 1; x->ext_first = x->ext_high = seq; x->unique = 0; }
+  else if ((int16_t)(seq - (uint16_t)x->ext_high) > 0) x->ext_high += (uint16_t)(seq - (uint16_t)x->ext_high);
+  x->unique++;
+  {
+    uint32_t expected = x->ext_high - x->ext_first + 1;
+    x->st.packets_lost = expected > x->unique ? expected - x->unique : 0;
+  }
+  s->used = 1; s->seq = seq; s->ts = ts; s->marker = (d[1] & 0x80) != 0; s->len = len - h; s->nacks = 0;
+  memcpy(s->data, d + h, (size_t)(len - h));
+  if (!x->have_highest || (int16_t)(seq - x->highest) > 0) { x->highest = seq; x->have_highest = 1; }
+}
+
+/* the frame whose first packet is at seq: its length into out (and
+   *last its last packet), 0 not whole yet, -1 broken */
+static int frame_at(struct vrx * x, uint16_t seq, uint8_t * out, int cap, uint16_t * last, int * key)
+{
+  int n = 0, first = 1, hl, start, count = 0;
+  uint32_t ts = 0;
+  for (;; seq++) {
+    struct vslot * s = &x->jb[seq % VJB];
+    if (!s->used || s->seq != seq) return 0;
+    if ((hl = vp8_desc(s->data, s->len, &start)) < 0) return -1;
+    if (first) {
+      if (!start) return -1;
+      ts = s->ts;
+      *key = !(s->data[hl] & 1);
+    } else if (s->ts != ts || start) return -1;
+    if (n + s->len - hl > cap) return -1;
+    if (out) memcpy(out + n, s->data + hl, (size_t)(s->len - hl));
+    n += s->len - hl;
+    first = 0;
+    if (s->marker) { *last = seq; return n; }
+    if (++count >= VJB) return -1;
+  }
+}
+
+int pc_bind_video(struct pc * p, int k, const char * mid)
+{
+  struct vrx * x;
+  if (k < 0 || k >= MAXVX) return -1;
+  x = &p->vrx[k];
+  if (!x->jb && !(x->jb = calloc(VJB, sizeof *x->jb))) return -1;
+  x->used = 1;
+  x->quiet = 1;
+  snprintf(x->mid, sizeof x->mid, "%s", mid);
+  x->ssrc = (uint32_t)-1;                        /* (vrx_line: reset) */
+  vrx_line(p, x);
+  return 0;
+}
+
+void pc_video_reader(struct pc * p, int k, int reading, int want_key)
+{
+  struct vrx * x = k >= 0 && k < MAXVX && p->vrx[k].used ? &p->vrx[k] : NULL;
+  int was;
+  if (!x) return;
+  was = x->quiet;
+  if (!reading) {
+    if (!was) { memset(x->jb, 0, VJB * sizeof *x->jb); x->have_next = x->have_highest = 0; x->need_key = 1; }
+    x->quiet = 1;
+    return;
+  }
+  x->quiet = 0;
+  if (was) x->counting = 0;
+  if (was || want_key) { x->need_key = 1; ask_key(p, x); }
+}
+
+void pc_video_stats(struct pc * p, int k, struct pc_vstats * s)
+{
+  if (k >= 0 && k < MAXVX && p->vrx[k].used) *s = p->vrx[k].st; else memset(s, 0, sizeof *s);
+}
+
+int pc_pull_video(struct pc * p, int k, uint8_t * out, int cap, uint32_t * ts, int * key)
+{
+  struct vrx * x = k >= 0 && k < MAXVX && p->vrx[k].used ? &p->vrx[k] : NULL;
+  uint16_t last;
+  int n, i;
+  if (!x || !x->jb || x->quiet) return 0;
+  if (x->need_key) {
+    /* (the first whole key frame held: the frames from it) */
+    int best = -1;
+    for (i = 0; i < VJB; i++) {
+      struct vslot * s = &x->jb[i];
+      int start, hl, kf;
+      if (!s->used || (hl = vp8_desc(s->data, s->len, &start)) < 0 || !start || (s->data[hl] & 1)) continue;
+      if (best >= 0 && (int16_t)(s->seq - x->jb[best].seq) > 0) continue;
+      if (frame_at(x, s->seq, NULL, 1 << 30, &last, &kf) > 0) best = i;
+    }
+    if (best < 0) return 0;
+    x->next = x->jb[best].seq;
+    x->have_next = 1;
+    x->need_key = 0;
+    x->gap_since = 0;
+    for (i = 0; i < VJB; i++) if (x->jb[i].used && (int16_t)(x->jb[i].seq - x->next) < 0) x->jb[i].used = 0;
+  }
+  if (!x->have_next) return 0;
+  n = frame_at(x, x->next, out, cap, &last, key);
+  if (n > 0) {
+    uint16_t s;
+    uint32_t t = x->jb[x->next % VJB].ts;
+    for (s = x->next; s != (uint16_t)(last + 1); s++) x->jb[s % VJB].used = 0;
+    x->next = (uint16_t)(last + 1);
+    x->gap_since = 0;
+    x->st.frames++;
+    *ts = t;
+    if (*key) {
+      const uint8_t * f = out;
+      x->st.keys++;
+      if (n >= 10 && f[3] == 0x9d && f[4] == 0x01 && f[5] == 0x2a) {
+        x->st.width = (f[6] | f[7] << 8) & 0x3FFF;
+        x->st.height = (f[8] | f[9] << 8) & 0x3FFF;
+      }
+    }
+    return n;
+  }
+  /* (broken, or a packet missing while later ones came: lost after
+     VLOST ms, the frames from the next key frame) */
+  if (n < 0 || (x->have_highest && (int16_t)(x->highest - x->next) > 0)) {
+    long long t = now_ms();
+    if (n < 0 || (x->gap_since && t - x->gap_since > VLOST)) {
+      x->need_key = 1;
+      x->st.lost++;
+      ask_key(p, x);
+    } else if (!x->gap_since) x->gap_since = t;
+  }
+  return 0;
+}
+
+/* the timers' (pc_tick): the missing packets asked again (NACK, RFC 4585
+   6.2.1: each VNACK ms, ten times at most), a key frame asked again each
+   half second while it has not come */
+static void video_tick(struct pc * p)
+{
+  int k;
+  long long t = now_ms();
+  for (k = 0; k < MAXVX; k++) {
+    struct vrx * x = &p->vrx[k];
+    uint8_t b[12 + 4 * 32];
+    int nf = 0;
+    uint16_t s, end;
+    if (!x->used || !x->jb || x->quiet || !x->ssrc) continue;
+    if (x->need_key) { if (t - x->key_asked > 500) ask_key(p, x); continue; }
+    if (!(x->fb & FB_NACK) || !x->have_next || !x->have_highest || (int16_t)(x->highest - x->next) <= 0) continue;
+    end = x->highest;
+    for (s = x->next; s != end && nf < 32; s++) {
+      struct vslot * q = &x->jb[s % VJB];
+      int i;
+      if (q->used && q->seq == s) continue;
+      if (q->seq != s) { q->seq = s; q->nacks = 0; q->nacked = 0; }
+      if (q->nacks >= 10 || t - q->nacked < VNACK) continue;
+      q->nacks++; q->nacked = t;
+      /* (a FCI: this one, and the next 16 missing in its bitmask) */
+      b[12 + 4 * nf] = s >> 8; b[13 + 4 * nf] = (uint8_t)s; b[14 + 4 * nf] = b[15 + 4 * nf] = 0;
+      for (i = 1; i <= 16 && (uint16_t)(s + i) != end; i++) {
+        struct vslot * o = &x->jb[(uint16_t)(s + i) % VJB];
+        if (o->used && o->seq == (uint16_t)(s + i)) continue;
+        if (o->seq != (uint16_t)(s + i)) { o->seq = (uint16_t)(s + i); o->nacks = 0; }
+        if (o->nacks >= 10) continue;
+        o->nacks++; o->nacked = t;
+        b[14 + 4 * nf + (i <= 8 ? 1 : 0)] |= (uint8_t)(1 << ((i - 1) & 7));
+      }
+      nf++;
+      x->st.nacks++;
+    }
+    if (!nf) continue;
+    b[0] = 0x81; b[1] = 205; b[2] = 0; b[3] = (uint8_t)(2 + nf);
+    put32(b + 4, p->ssrc); put32(b + 8, x->ssrc);
+    rtcp_send(p, b, 12 + 4 * nf);
+  }
+}
+
 static void rtp_in(struct pc * p, uint8_t * d, int n)
 {
   int len, h, k;
@@ -739,7 +1116,8 @@ static void rtp_in(struct pc * p, uint8_t * d, int n)
   struct slot * s;
   struct recv * r;
   /* RTCP (RFC 5761: payload types 64 to 95 with the marker) */
-  if (n >= 2 && d[1] >= 192 && d[1] <= 223) { srtcp_unprotect(&p->rx, d, n); return; }
+  if (n >= 2 && d[1] >= 192 && d[1] <= 223) { rtcp_in(p, d, srtcp_unprotect(&p->rx, d, n)); return; }
+  if (n >= 12 && (d[1] & 0x7F) != p->remote_pt) { video_in(p, d, n); return; }
   /* (only Opus's, before decrypting: a bundled video line's packets
      dropped. Its stream: the one bound to the line whose a=ssrc names it;
      else the connection's, one at a time, another taken when it has been
@@ -902,6 +1280,7 @@ void pc_tick(struct pc * p)
 {
   ice_tick(p);
   if (p->sctp) sctp_tick(p->sctp);
+  video_tick(p);
   if (p->dtls && p->dtls_started && !p->srtp_ready && dtls_timeout(p->dtls) == 0) dtls_progress(p, dtls_handle(p->dtls, NULL, 0));
 }
 

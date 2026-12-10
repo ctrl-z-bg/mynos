@@ -6380,6 +6380,26 @@ let source = {js|
     } else if (s.sctx) s.sctx.suspend();
   };
   const streamEnd = (s) => { if (s.sctx) { try { s.sctx.close(); } catch (e) {} s.sctx = s.sgain = null; } };
+  // a MediaStream's call video (its first video track a call's received
+  // one: rtcd's stream, its token at mediad), shown by a video element:
+  // a session of mediad's attached to it, live (0: none)
+  const streamVideoToken = (el, stream) => {
+    if (el.localName !== "video") return 0;
+    const t = stream.getVideoTracks()[0], T = t && t[privateName("__trk")];
+    return T && T.remote > 0 && !T.ended ? T.remote : 0;
+  };
+  const streamVideo = (el, s) => {
+    const token = streamVideoToken(el, s.provider);
+    if (!token) return false;
+    let r;
+    try { r = MR("mediaOpenRtc", String(token), el[$h]); } catch (e) { return false; }
+    if (!r[0]) return false;
+    s.res = r[0]; s.rtc = true; s.rtcWait = true;
+    mediaWithRes.set(s, el); s.connected = el.isConnected;
+    if (!s.paused) MR("mediaPlay", s.res);
+    mediaPolling(el);
+    return true;
+  };
   // the fetch ended (or never began): the resource dropped
   // the elements with a resource (a removal looks at them)
   const mediaWithRes = new Map();
@@ -6403,6 +6423,7 @@ let source = {js|
     const el = mediaWithRes.get(s);
     if (el && (s.vw || s.vh)) { s.vw = s.vh = 0; try { D("mediaVideo", el[$h], "0", "0"); } catch (e) {} }
     s.hasAudio = false;
+    s.rtc = s.rtcWait = false;
     if (s.res !== null) { try { MR("mediaDrop", s.res); } catch (e) {} s.res = null; mediaWithRes.delete(s); }
     if (s.timer) { g.clearTimeout(s.timer); s.timer = 0; }
     // (a MediaSource attached: detached)
@@ -6461,7 +6482,9 @@ let source = {js|
           s.src = "";
           s.duration = Infinity;
           s.network = 1;
-          mediaReady(el, s, 4);
+          // (a call's video: ready once its first picture is decoded,
+          // its size known at loadedmetadata, as browsers have it)
+          if (!streamVideo(el, s)) mediaReady(el, s, 4);
           if (!s.paused) streamAudio(el, s, true);
           return;
         }
@@ -6653,7 +6676,7 @@ let source = {js|
       let r;
       try { r = MR("mediaPoll", s.res); } catch (e) { r = ["status", "4", "0", String(e && e.message)]; }
       mediaPolled(el, s, r);
-      if (s.gen === gen && s.res !== null && (!s.paused || s.seeking || s.network === 2)) mediaPolling(el);
+      if (s.gen === gen && s.res !== null && (!s.paused || s.seeking || s.network === 2 || s.rtcWait)) mediaPolling(el);
     }, s.paused && !s.seeking ? 250 : 100);
   };
   const mediaPolled = (el, s, r) => {
@@ -6676,6 +6699,7 @@ let source = {js|
           try { D("mediaVideo", el[$h], String(w), String(h)); } catch (e) {}
           if (later) mediaTask(el, () => mfire(el, "resize"));
         }
+        if (s.rtcWait && w > 0 && h > 0) { s.rtcWait = false; mediaReady(el, s, 4); }
       }
       else if (k === "meta") {
         const ms = +r[i + 1]; s.hasAudio = r[i + 3] !== ""; i += 6;
@@ -6713,6 +6737,9 @@ let source = {js|
       } else if (k === "status") {
         const st = +r[i + 1], t = +r[i + 2] / 1000, err = r[i + 3]; i += 4;
         if (st === 4) {
+          // (a call's video ended, its stream gone: its last picture
+          // stays, no error: a MediaStream's track's own end)
+          if (s.rtc) { mediaDropRes(s); return; }
           if (s.ready === 0) { const f = s.fail; mediaDropRes(s); if (f) f(err); return; }
           // corrupted (or not playable after all): MEDIA_ERR_DECODE
           mediaDropRes(s);
@@ -15530,7 +15557,14 @@ let source = {js|
   g[privateName("__debugging")] = () => { try { return D("debugging").length > 0; } catch (e) { return false; } };
   g[privateName("__remoteTrack")] = token => new MediaStreamTrack(capKey, { label: "remote audio", remote: token });
   // (a call's video line's: negotiated, no media, muted)
-  g[privateName("__remoteVideoTrack")] = () => new MediaStreamTrack(capKey, { label: "remote video", kind: "video", remote: -1, muted: true });
+  g[privateName("__remoteVideoTrack")] = token => new MediaStreamTrack(capKey, { label: "remote video", kind: "video", remote: token > 0 ? token : -1, muted: true });
+  // (a remote track's media flowing, or not: muted, its event)
+  g[privateName("__trackMuted")] = (t, on) => {
+    const T = t[privateName("__trk")];
+    if (T.ended || !!T.muted === on) return;
+    T.muted = on;
+    t.dispatchEvent(new g.Event(on ? "mute" : "unmute"));
+  };
   // (for webaudio.js: a MediaStreamAudioDestinationNode's track, feed(token,
   // on) its node's sound into a call's ring, or no more)
   g[privateName("__feedTrack")] = feed => new MediaStreamTrack(capKey, { label: "MediaStreamAudioDestinationNode", feed });

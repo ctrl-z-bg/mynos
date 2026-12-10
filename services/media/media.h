@@ -207,6 +207,8 @@ struct media {
      the picture's size as the container says it, the codec's
      configuration (CodecPrivate, avcC: the format's copy) */
   int vcodec, vwidth, vheight;
+  int live;                    /* (a call's video: each picture shown once
+                                  decoded, none dropped as late) */
   const unsigned char * vconfig;
   size_t vconfig_len;
   long long duration;          /* in frames, -1 unknown */

@@ -1349,6 +1349,15 @@ let rec call_ t op (args : string list) : string list =
        Mutex.protect canvas_lock (fun () -> Hashtbl.replace videos e.Dom.id { v_res = id; v_w = 0; v_h = 0 }; incr media_gen)
      | _ -> ());
     r
+  (* a call's received video (a remote track's session): its node's *)
+  | "mediaOpenRtc", [ token; n ] ->
+    let e = node t n in
+    let r = t.media "mediaOpenRtc" [ token ] in
+    (match r with
+     | [ id ] when id <> "" ->
+       Mutex.protect canvas_lock (fun () -> Hashtbl.replace videos e.Dom.id { v_res = id; v_w = 0; v_h = 0 }; incr media_gen)
+     | _ -> ());
+    r
   (* a MediaSource's resource (V2): a video's, its node's *)
   | "mediaOpenMse", [ source; video; n ] ->
     let e = node t n in
