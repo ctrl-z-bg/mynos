@@ -586,7 +586,11 @@ int main(void)
     sleep(1);
   }
   if (read_conf() < 0) return 0;                    /* not this machine's */
-  if (stat("/disk/hwinfo", &st) == 0 && S_ISDIR(st.st_mode)) trace = fopen("/disk/hwinfo/i2chid.txt", "w");
+  {                                              /* (this machine's folder: the N510 wrote over the Y11's) */
+    char d[200], f[240];
+    if (mynos_hwinfoDir(d, sizeof d) == 0) { snprintf(f, sizeof f, "%s/i2chid.txt", d); trace = fopen(f, "w"); }
+    (void)st;
+  }
   say("touchpad: I2C %02x:%02x.%x, address %02x, HID at %04x, pin %s %d",
       pbus, pdev, pfn, address, hidreg, gpio_field, pad);
   if (gpio_init() < 0 || i2c_init() < 0 || hid_init() < 0) {

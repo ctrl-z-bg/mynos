@@ -327,7 +327,10 @@ int igfx_init(int w, int h)
     mynos_log("displayd: Intel graphics %04x: not Gen9's display engine, the firmware's framebuffer only\n", device);
     return -1;
   }
-  if (stat("/disk/hwinfo", &st) == 0 && S_ISDIR(st.st_mode)) trace = fopen("/disk/hwinfo/igfx.txt", "w");
+  {                                              /* (this machine's folder) */
+    char d[200], f[240];
+    if (mynos_hwinfoDir(d, sizeof d) == 0) { snprintf(f, sizeof f, "%s/igfx.txt", d); trace = fopen(f, "w"); }
+  }
   bar0 = (pci_read32(0, 2, 0, 0x10) & ~0xFul) | (unsigned long)pci_read32(0, 2, 0, 0x14) << 32;
   ggc = pci_read32(0, 2, 0, 0x50) & 0xFFFF;
   l = (ggc >> 6) & 3;                                 /* the GTT: 0, 2, 4, 8 MB */
