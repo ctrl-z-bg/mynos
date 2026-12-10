@@ -149,6 +149,11 @@ PY
   mmd -i \$img ::/EFI ::/EFI/BOOT ::/boot ::/boot/grub ::/boot/mynos
   mcopy -i \$img $w/BOOTX64.EFI ::/EFI/BOOT/BOOTX64.EFI
   mcopy -i \$img $w/grub.cfg ::/boot/grub/grub.cfg
+  # a BIOS's GRUB, its other modules (its core has only what booting
+  # needs): its command line loads them by name (videoinfo, to see the
+  # VBE modes a BIOS offers: the N510's)
+  mmd -i \$img ::/boot/grub/i386-pc
+  mcopy -i \$img /usr/lib/grub/i386-pc/*.mod /usr/lib/grub/i386-pc/*.lst ::/boot/grub/i386-pc/
   mcopy -i \$img $kernel ::/boot/mynos/kernel.elf
   mcopy -i \$img $t/system/ocamlrun $t/services/registry/registry \
     $t/services/fs/memrofs/memrofsd $t/system/ramdisk.dsk ::/boot/mynos/

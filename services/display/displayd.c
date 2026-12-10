@@ -1867,6 +1867,15 @@ static void end_session(void)
 
 /* ---- resizing ---- */
 
+/* the largest window a program may ask for: the screen less its frame, but
+   never less than 1280 x 960: programs are written for 1024 x 768 and more,
+   and on a netbook's smaller screen (the N510's: GRUB's VBE mode, 800 x 600
+   or less) a window bigger than the screen is shown cropped, at the top
+   left, moved by its title, not refused ("bad size": every program but the
+   Clock died there, 12-10) */
+#define WIN_MAX_W (W - 2 > 1280 ? W - 2 : 1280)
+#define WIN_MAX_H (H - TOP - TITLE - 2 > 960 ? H - TOP - TITLE - 2 : 960)
+
 /* the largest content a window can have where it stands */
 static int max_w(struct window * w) { return W - 1 - w->x; }
 static int max_h(struct window * w) { return H - 1 - w->y; }
@@ -2798,7 +2807,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     if (!active) {
       reply_error(ch, "no graphical session: start it with gui"); return;
     }
-    if (ww < 16 || hh < 16 || ww > W - 2 || hh > H - TOP - TITLE - 2) {
+    if (ww < 16 || hh < 16 || ww > WIN_MAX_W || hh > WIN_MAX_H) {
       reply_error(ch, "bad size"); return;
     }
     for (i = 0; i < MAXWIN && win[i].used; i++) ;
@@ -2958,7 +2967,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     END();
     if (!(w = owned(ch, wid, caller))) return;
     full = fullscreen >= 0 && w == &win[fullscreen];
-    if (ww < 16 || hh < 16 || ww > (full ? W : W - 2) || hh > (full ? H : H - TOP - TITLE - 2)) {
+    if (ww < 16 || hh < 16 || ww > (full ? W : WIN_MAX_W) || hh > (full ? H : WIN_MAX_H)) {
       reply_error(ch, "bad size"); return;
     }
     /* the pixels of the new size: the next message, shared */
@@ -3221,7 +3230,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     if (!(w = owned(ch, wid, caller))) return;
     if (w->pix) { reply_error(ch, "resize_copy: not an attach_copy window"); return; }
     full = fullscreen >= 0 && w == &win[fullscreen];
-    if (ww < 16 || hh < 16 || ww > (full ? W : W - 2) || hh > (full ? H : H - TOP - TITLE - 2)) {
+    if (ww < 16 || hh < 16 || ww > (full ? W : WIN_MAX_W) || hh > (full ? H : WIN_MAX_H)) {
       reply_error(ch, "bad size"); return;
     }
     if (!(c = malloc((size_t)ww * hh * 4))) { reply_error(ch, "out of memory"); return; }
