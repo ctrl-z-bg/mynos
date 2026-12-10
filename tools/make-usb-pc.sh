@@ -64,11 +64,13 @@ set default=0
 insmod all_video
 # UEFI: the firmware's own mode (the panel's, 32 bits), not one GRUB would
 # pick (QEMU's standard VGA: 24 bits, which the console does not draw).
-# A BIOS: a VBE mode of 32 bits for the x86-64's console and windows; a
+# A BIOS: a VBE mode of 32 bits, the common panels' first (a UEFI laptop
+# booted the BIOS's way, the Y11: 800x600 on its 1920x1080 panel), for the
+# x86-64's console and windows; a
 # processor without long mode (cpuid -l) starts the i386's
 set gfxpayload=keep
 if [ "\$grub_platform" = pc ]; then
-    set gfxpayload=1024x768x32,800x600x32,auto
+    set gfxpayload=1920x1080x32,1366x768x32,1280x800x32,1280x720x32,1024x768x32,800x600x32,auto
     if ! cpuid -l; then set default=2; fi
 fi
 menuentry "MyNOS $version (x86-64)" {
