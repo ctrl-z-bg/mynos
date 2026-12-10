@@ -17,12 +17,18 @@
 ;
 ; A sheet with `shifts N` (1, 2, 4, 8) has each frame in N copies made by
 ; the compiler, each shifted 8 / N pixels more (a byte wider): drawn as
-; they are, twice as fast, the figure's x in steps of 8 / N.
+; they are, twice as fast, the figure's x in steps of 8 / N. A frame's data
+; then: dw its copies' addresses, then each copy, its lines as spans (db
+; the first byte with something in it, how many; those bytes), the empty
+; bytes at their ends neither kept nor drawn.
+;
+; Each frame is kept cropped to its figure: drawn that far right and down
+; of the sprite's place.
 ;
 ; The compiler gives: ZF_N (the slots: one an actor that draws a figure),
 ; ZF_BBANK (the backdrop's bank) and zf_frames (each frame: db its bank,
 ; dw its address, db its bytes a line, its lines, its copies (0: shifted
-; through the tables), dw a copy's bytes).
+; through the tables), dw a copy's bytes, db its crop's x and y: 10 bytes).
 
 ;@@ zf_vars
 ;@deps zt_bank_vars
@@ -48,6 +54,9 @@
 ;@ram zf_dl 2
 ;@ram zf_s 1
 ;@ram zf_extra 1
+;@ram zf_x 1
+;@ram zf_y 1
+;@ram zf_pa 1
 ZFS_USED  equ 0             ; drawn this frame
 ZFS_SHOWN equ 1             ; on the screen
 ZFS_F     equ 2             ; drawn: its frame, x, y
@@ -101,8 +110,11 @@ zf_fe:
     ld l,a
     ld h,0
     add hl,hl
+    ld e,l
+    ld d,h
     add hl,hl
     add hl,hl
+    add hl,de               ; 10 A
     ld de,zf_frames
     add hl,de
     ret
@@ -171,7 +183,23 @@ zf_unite:
     jr nz,.pre
     inc e                   ; (shifted as drawn: a byte more)
 .pre:
+    inc hl
+    inc hl
+    inc hl
     pop bc
+    ld a,c                  ; its crop's place (past 255: 255)
+    add a,(hl)
+    jr nc,.xo
+    ld a,255
+.xo:
+    ld c,a
+    inc hl
+    ld a,b
+    add a,(hl)
+    jr nc,.yo
+    ld a,255
+.yo:
+    ld b,a
     ld a,c
     rrca
     rrca
@@ -490,34 +518,39 @@ zf_down:
 zf_blit:
     ld a,(ix+ZFS_OF)
     call zf_fe
-    ld a,(hl)               ; its bank
-    inc hl
-    ld e,(hl)
-    inc hl
-    ld d,(hl)
-    inc hl
-    ld (zf_src),de
-    ld c,(hl)
-    inc hl
-    ld b,(hl)
-    inc hl
-    push af                 ; (its bank)
-    ld a,c
+    push hl
+    pop iy                  ; IY: the frame's entry
+    ; where its crop is drawn: x + its x, y + its y (past 255: 255)
+    ld a,(ix+ZFS_OX)
+    add a,(iy+8)
+    jr nc,.xo
+    ld a,255
+.xo:
+    ld (zf_x),a
+    ld a,(ix+ZFS_OY)
+    add a,(iy+9)
+    jr nc,.yo
+    ld a,255
+.yo:
+    ld (zf_y),a
+    ld l,(iy+1)
+    ld h,(iy+2)
+    ld (zf_src),hl
+    ld a,(iy+3)
     ld (zf_wb),a
-    ld a,b
+    ld a,(iy+4)
     ld (zf_h),a
-    ; shifted copies: copy (x & 7) N / 8, drawn as it is
+    ld a,(iy+0)             ; its bank (its copies' table is there)
+    call zf_map
+    ; shifted copies: copy (x & 7) N / 8, its address from the frame's
+    ; table; its lines as spans, drawn as they are
     ld a,1
     ld (zf_extra),a         ; (shifted as drawn: its last column, the bits pushed out)
-    ld a,(hl)
+    ld a,(iy+5)
     or a
     jr z,.tables
     ld b,a                  ; N
-    inc hl
-    ld e,(hl)
-    inc hl
-    ld d,(hl)               ; a copy's bytes
-    ld a,(ix+ZFS_OX)
+    ld a,(zf_x)
     and 7
     ld c,a
     xor a
@@ -528,21 +561,22 @@ zf_blit:
     rrca
     rrca
     and 31                  ; / 8: the copy
+    add a,a
+    ld e,a
+    ld d,0
     ld hl,(zf_src)
-    jr z,.c0th
-    ld b,a
-.cp:
     add hl,de
-    djnz .cp
-.c0th:
+    ld a,(hl)
+    inc hl
+    ld h,(hl)
+    ld l,a
     ld (zf_src),hl
     xor a
     ld (zf_extra),a
 .tables:
-    pop af
-    call zf_map
     ; the lines: r0 = max(rl0, y), r1 = min(rl1, y + h)
-    ld b,(ix+ZFS_OY)
+    ld a,(zf_y)
+    ld b,a
     ld a,(zf_rl0)
     cp b
     jr nc,.r0
@@ -570,7 +604,7 @@ zf_blit:
     ld a,(zf_extra)
     or a
     jr z,.s0
-    ld a,(ix+ZFS_OX)
+    ld a,(zf_x)
     and 7
 .s0:
     ld (zf_s),a
@@ -580,7 +614,7 @@ zf_blit:
     inc a
     ld (.lo+1),a
     ; the columns: col0 = x / 8; i0 = max(0, rc0 - col0), i1 = min(wb + 1, rc1 - col0)
-    ld a,(ix+ZFS_OX)
+    ld a,(zf_x)
     rrca
     rrca
     rrca
@@ -643,8 +677,11 @@ zf_blit:
     ld de,zf_buf
     add hl,de
     ld (zf_dl),hl
+    ld a,(zf_extra)
+    or a
+    jp z,.spans
     ; the source: its data + (r0 - y) x 2 wb + 2 i0
-    ld a,(ix+ZFS_OY)
+    ld a,(zf_y)
     ld b,a
     ld a,(zf_r0)
     sub b
@@ -770,4 +807,102 @@ zf_blit:
     dec a
     ld (zf_rows),a
     jp nz,.line
+    ret
+.spans:
+    ; a shifted copy: each line its first byte with something in it, how
+    ; many, those bytes (mask, picture); line r0 - y, from its first
+    ld hl,(zf_src)
+    ld a,(zf_y)
+    ld b,a
+    ld a,(zf_r0)
+    sub b
+    jr z,.sp0
+    ld b,a
+.skip:
+    inc hl
+    ld e,(hl)
+    inc hl
+    ld d,0
+    add hl,de
+    add hl,de
+    djnz .skip
+.sp0:
+    ld (zf_sl),hl
+.pline:
+    ld hl,(zf_sl)
+    ld c,(hl)               ; its first byte
+    inc hl
+    ld b,(hl)               ; how many
+    inc hl
+    push hl
+    ld a,b
+    add a,a
+    ld e,a
+    ld d,0
+    add hl,de
+    ld (zf_sl),hl           ; (the next line)
+    pop de                  ; DE: its bytes
+    ; drawn: [s, s + n) within [i0, i0 + k)
+    ld a,(zf_i0)
+    cp c
+    jr nc,.pa
+    ld a,c
+.pa:
+    ld (zf_pa),a
+    ld a,c
+    add a,b
+    ld l,a                  ; s + n
+    ld a,(zf_i0)
+    ld h,a
+    ld a,(zf_k)
+    add a,h                 ; i0 + k
+    cp l
+    jr c,.pb
+    ld a,l
+.pb:
+    ld hl,zf_pa
+    sub (hl)
+    jr c,.pnext
+    jr z,.pnext
+    ld b,a                  ; the bytes drawn
+    ld a,(hl)
+    sub c
+    add a,a
+    add a,e
+    ld e,a
+    adc a,d
+    sub e
+    ld d,a                  ; DE: its byte pa
+    ld a,(hl)
+    ld hl,zf_i0
+    sub (hl)                ; pa - i0: its column in the line drawn
+    ld hl,(zf_dl)
+    add a,l
+    ld l,a
+    adc a,h
+    sub l
+    ld h,a
+.pc:
+    ld a,(de)               ; the mask
+    inc de
+    cpl
+    and (hl)
+    ld c,a
+    ld a,(de)               ; the picture
+    inc de
+    or c
+    ld (hl),a
+    inc hl
+    djnz .pc
+.pnext:
+    ld hl,(zf_dl)
+    ld a,(zf_pitch)
+    ld e,a
+    ld d,0
+    add hl,de
+    ld (zf_dl),hl
+    ld a,(zf_rows)
+    dec a
+    ld (zf_rows),a
+    jr nz,.pline
     ret

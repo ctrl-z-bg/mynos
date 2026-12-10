@@ -737,7 +737,7 @@ let images : (string * image_info) list ref = ref []
    an actor that draws them, its slots *)
 type fig = { fg_first : int; fg_frames : int; fg_w : int; fg_h : int; fg_mirrored : bool }
 let figs : (string * fig) list ref = ref []
-let fig_frames : (int * int * int * string) list ref = ref []   (* bytes a line, lines, copies (0: none), a mask and a picture byte each 8 pixels *)
+let fig_frames : (int * int * int * string list * int * int) list ref = ref []   (* bytes a line, lines, copies (0: none), a mask and a picture byte each 8 pixels, the crop's place *)
 let fig_slots : (string * (int * int)) list ref = ref []  (* an actor's first slot, how many *)
 
 (* the large sprites' banks (the 128K's 1, 3, 4, 6 the program does not
@@ -746,9 +746,9 @@ let fig_slots : (string * (int * int)) list ref = ref []  (* an actor's first sl
    0xC000; each the shift tables at 0xED00 (16 pages: a byte shifted right
    s bits, page 0xED + 2s; the bits it pushes into the next, 0xEE + 2s), the
    interrupt's table above. The home: ZF_N, ZF_BBANK, zf_frames *)
-let fig_layout () =
+let fig_layout ~second_screen =
   if !figs = [] then "", [] else begin
-    let free = List.filter (fun b -> not (List.mem b !reserved_banks)) [ 6; 4; 3; 1 ] in
+    let free = List.filter (fun b -> not (List.mem b !reserved_banks)) ((if second_screen then [] else [ 7 ]) @ [ 6; 4; 3; 1 ]) in
     let banks = ref [] and cur = ref None in
     let entries = Buffer.create 1024 in
     let open_bank () = match List.filter (fun b -> not (List.mem_assoc b !banks)) free with
@@ -758,20 +758,24 @@ let fig_layout () =
         if first then Buffer.add_string t "zf_backdrop_area:\n    ds 6144, 0\n";
         banks := !banks @ [ (b, t) ]; cur := Some (b, t, (if first then 0xC000 + 6144 else 0xC000)); (b, t)
       | [] -> err 0 "the large sprites' frames: no bank of the 128K left (1, 3, 4, 6, less those the program names)" in
-    List.iteri (fun k (wb, h, shifts, bytes) ->
-        let size = String.length bytes in
+    List.iteri (fun k (wb, h, shifts, copies, x0, y0) ->
+        let size = List.fold_left (fun a c -> a + String.length c) (if shifts = 0 then 0 else 2 * shifts) copies in
         if size > 0xED00 - 0xC000 then err 0 "a large sprite's frame of %d bytes: a bank holds %d" size (0xED00 - 0xC000);
         let b, t = match !cur with
           | Some (b, t, at) when at + size <= 0xED00 -> cur := Some (b, t, at + size); (b, t)
           | _ -> let b, t = open_bank () in
             (match !cur with Some (_, _, at) -> cur := Some (b, t, at + size) | None -> ()); (b, t) in
         Printf.bprintf t "zf_fr_%d:\n" k;
-        String.iteri (fun i c ->
-            if i mod 16 = 0 then Buffer.add_string t (if i = 0 then "    db " else "\n    db ") else Buffer.add_char t ',';
-            Buffer.add_string t (string_of_int (Char.code c))) bytes;
-        Buffer.add_char t '\n';
-        Printf.bprintf entries "    db %d\n    dw zf_fr_%d\n    db %d,%d,%d\n    dw %d\n" b k wb h shifts
-          (if shifts = 0 then 0 else size / shifts)) !fig_frames;
+        if shifts > 0 then
+          Printf.bprintf t "    dw %s\n" (String.concat "," (List.init shifts (fun c -> Printf.sprintf "zf_fr_%d_%d" k c)));
+        List.iteri (fun c bytes ->
+            if shifts > 0 then Printf.bprintf t "zf_fr_%d_%d:\n" k c;
+            String.iteri (fun i ch ->
+                if i mod 16 = 0 then Buffer.add_string t (if i = 0 then "    db " else "\n    db ") else Buffer.add_char t ',';
+                Buffer.add_string t (string_of_int (Char.code ch))) bytes;
+            Buffer.add_char t '\n') copies;
+        Printf.bprintf entries "    db %d\n    dw zf_fr_%d\n    db %d,%d,%d\n    dw %d\n    db %d,%d\n" b k wb h shifts
+          0 x0 y0) !fig_frames;
     let tables = Buffer.create 4096 in
     for s = 0 to 7 do
       List.iter (fun f ->
@@ -4980,27 +4984,59 @@ let check (decls : Syntax.decl list) : game =
           let all = if mirrored then frames @ List.map (List.map (fun r -> String.init w (fun i -> r.[w - 1 - i]))) frames else frames in
           (* each line: a mask byte (the figure's bits) and a picture byte
              each 8 pixels; a copy shifted sh pixels right, a byte wider *)
-          let wb = w / 8 + (if shifts > 1 then 1 else 0) in
-          let bytes sh rows =
-            let b = Buffer.create (2 * wb * h) in
-            List.iter (fun r ->
-                for k = 0 to wb - 1 do
-                  let m = ref 0 and p = ref 0 in
-                  for bit = 0 to 7 do
-                    m := !m lsl 1; p := !p lsl 1;
-                    let x = 8 * k + bit - sh in
-                    (match if x >= 0 && x < w then r.[x] else '.' with
-                     | 'X' | '#' -> m := !m lor 1; p := !p lor 1
-                     | '.' | ' ' -> ()
-                     | _ -> m := !m lor 1)
-                  done;
-                  Buffer.add_char b (Char.chr !m); Buffer.add_char b (Char.chr !p)
-                done) rows;
-            Buffer.contents b in
-          let copies f = if shifts = 0 then bytes 0 f else String.concat "" (List.init shifts (fun c -> bytes (c * 8 / shifts) f)) in
+          (* each frame cropped to its figure: its place in the frame kept *)
+          let crop rows =
+            let ys = List.filteri (fun _ r -> String.exists (( <> ) '.') r) rows in
+            if ys = [] then (0, 0, [ "........" ]) else begin
+              let y0 = Option.get (List.find_index (fun r -> String.exists (( <> ) '.') r) rows) in
+              let y1 = List.length rows - 1 - Option.get (List.find_index (fun r -> String.exists (( <> ) '.') r) (List.rev rows)) in
+              let x0 = List.fold_left (fun m r -> match String.index_from_opt r 0 'X', String.index_from_opt r 0 '-' with
+                  | Some a, Some b -> min m (min a b) | Some a, None | None, Some a -> min m a | None, None -> m) w rows in
+              let x1 = List.fold_left (fun m r -> let k = ref (String.length r - 1) in
+                                         while !k >= 0 && r.[!k] = '.' do decr k done; max m !k) 0 rows in
+              let cw = (x1 - x0 + 8) / 8 * 8 in
+              (x0, y0, List.filteri (fun y _ -> y >= y0 && y <= y1) rows
+                       |> List.map (fun r -> String.init cw (fun i -> if x0 + i < String.length r then r.[x0 + i] else '.')))
+            end in
           let first = List.length !fig_frames in
           if first + List.length all > 255 then err line "sprite %s: the figures' frames, 255 at most" n;
-          fig_frames := !fig_frames @ List.map (fun f -> (wb, h, shifts, copies f)) all;
+          fig_frames := !fig_frames @ List.map (fun f ->
+              let x0, y0, rows = crop f in
+              let cw = String.length (List.hd rows) and ch = List.length rows in
+              let wb = cw / 8 + (if shifts > 1 then 1 else 0) in
+              let bytes sh rows =
+                let b = Buffer.create (2 * wb * ch) in
+                List.iter (fun r ->
+                    for k = 0 to wb - 1 do
+                      let m = ref 0 and p = ref 0 in
+                      for bit = 0 to 7 do
+                        m := !m lsl 1; p := !p lsl 1;
+                        let x = 8 * k + bit - sh in
+                        (match if x >= 0 && x < cw then r.[x] else '.' with
+                         | 'X' | '#' -> m := !m lor 1; p := !p lor 1
+                         | '.' | ' ' -> ()
+                         | _ -> m := !m lor 1)
+                      done;
+                      Buffer.add_char b (Char.chr !m); Buffer.add_char b (Char.chr !p)
+                    done) rows;
+                Buffer.contents b in
+              (* a shifted copy's lines as spans: the first byte with
+                 something in it, how many, those bytes *)
+              let spans data =
+                let b = Buffer.create (String.length data) in
+                for y = 0 to ch - 1 do
+                  let m k = Char.code data.[2 * (y * wb + k)] in
+                  let ks = List.filter (fun k -> m k <> 0) (List.init wb Fun.id) in
+                  match ks with
+                  | [] -> Buffer.add_char b '\000'; Buffer.add_char b '\000'
+                  | k0 :: _ ->
+                    let k1 = List.fold_left max k0 ks in
+                    Buffer.add_char b (Char.chr k0); Buffer.add_char b (Char.chr (k1 - k0 + 1));
+                    Buffer.add_string b (String.sub data (2 * (y * wb + k0)) (2 * (k1 - k0 + 1)))
+                done;
+                Buffer.contents b in
+              let copies = if shifts = 0 then [ bytes 0 rows ] else List.init shifts (fun c -> spans (bytes (c * 8 / shifts) rows)) in
+              (wb, ch, shifts, copies, x0, y0)) all;
           figs := (n, { fg_first = first; fg_frames = List.length frames; fg_w = w; fg_h = h; fg_mirrored = mirrored }) :: !figs;
           raise_notrace Exit
         end;
@@ -6547,7 +6583,7 @@ let check (decls : Syntax.decl list) : game =
           | GRom x, _ -> audio := (x, 0) :: !audio | _ -> ()) [ "__scc_waves"; "__scc_decay" ]
   end;
   (* the large sprites' banks first (the audio bank takes another) *)
-  let fig_rom, fig_banks = fig_layout () in
+  let fig_rom, fig_banks = fig_layout ~second_screen:!bank7 in
   (* the audio bank: every song and effect, or none (the players read one
      bank); the first with room, after the images (SPEC B3, B9) *)
   (match !audio, !audio_not with
