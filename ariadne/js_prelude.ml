@@ -15525,6 +15525,8 @@ let source = {js|
   // (for webrtc.js: whether the page may tell the machine's address, its
   // host candidates, and a call's remote tracks made)
   g[privateName("__micGranted")] = () => micGranted;
+  // (asked when used: the prelude is run before any page)
+  g[privateName("__debugging")] = () => { try { return D("debugging").length > 0; } catch (e) { return false; } };
   g[privateName("__remoteTrack")] = token => new MediaStreamTrack(capKey, { label: "remote audio", remote: token });
   // (a call's video line's: negotiated, no media, muted)
   g[privateName("__remoteVideoTrack")] = () => new MediaStreamTrack(capKey, { label: "remote video", kind: "video", remote: -1, muted: true });

@@ -979,9 +979,10 @@ let eval ?entry s ~name code =
     end;
     Buffer.add_string s.out r.Js.console;
     (* what the scripts printed, in the trace too (ARIADNE_DEBUG); not a
-       page's left already (its last timers' "no such page") *)
+       page's left already (its last timers' "no such page"); 20 lines a
+       run, 500 with ARIADNE_DEBUG (a busy page's tasks print more) *)
     List.iteri (fun i l ->
-        if i < 20 && l <> "" && not s.closed then
+        if i < (if debugging then 500 else 20) && l <> "" && not s.closed then
           s.log (Printf.sprintf "console (%s): %s" name (if String.length l > 1000 then String.sub l 0 1000 else l)))
       (String.split_on_char '\n' r.Js.console);
     (* (an error's code, where its stack says it was) *)

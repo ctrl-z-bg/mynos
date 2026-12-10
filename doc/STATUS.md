@@ -4626,6 +4626,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   `ESC` with intermediates (`ESC ( B`, `ESC ) 0`). QEmacs on the text
   console no longer shows `B0` at each redraw, nor an `é` and a wait for
   a key at its start. Checked by stdio-test in the seventh boot.
+- **2026-12-10** — `v2.0.x` merged into `next` (its tag `v2.0.1` behind
+  it): a MyNOS built from `next` says 2.0.1+N, not 2.0.0+N, and `pkg`
+  installs on it what needs 2.0.1 (jsd-v8: it refused it, 2.0.0+N being
+  older for it). The two fixes were on `next` already.
 - **2026-12-09** — Raspberry Pi Zero 2 W, first steps (epic mynos-b66o,
   branch zero2w). QEMU's Pi 3 A+ (`MACHINE=raspi3ap`, 512 MB: 448 the
   ARM's, as a Zero's with `gpu_mem=64`; 362 MB free at the shell): lane j
