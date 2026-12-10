@@ -273,7 +273,7 @@ and ddesc =
 and world = {
   wname : string;
   wfile : string;
-  wkind : string;                       (* txt, tiled *)
+  wkind : string;                       (* txt, tiled; iso (SPEC C14) *)
   wopts : (string * expr option) list;  (* tiles T, top N *)
   legend : (int * tok list * int) list; (* the character, the rest of its line, its line *)
   named : (string * tok list * int) list;   (* a tile by its name (tiled): its flags, its action *)
@@ -1255,8 +1255,10 @@ let rec decl ?(at = 0) src =
       let kind =
         if kw = "map" then (match next st with TName k -> k | t -> err no "map %s = txt \"FILE\", not %s" n (show t))
         else begin
-          expect_name st "rooms";
-          match peek st with Some (TName k) -> advance st; k | _ -> "txt"
+          match next st with
+          | TName "iso" -> "iso"                 (* world W = iso "rooms.txt" … (SPEC C14) *)
+          | TName "rooms" -> (match peek st with Some (TName k) -> advance st; k | _ -> "txt")
+          | t -> err no "world %s = rooms \"FILE\" or iso \"FILE\", not %s" n (show t)
         end in
       let path = match next st with TStr p -> p | t -> err no "a file name in quotes, not %s" (show t) in
       let rec options acc =

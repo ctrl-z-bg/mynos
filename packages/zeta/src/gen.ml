@@ -103,8 +103,8 @@ let library machine features =
      also the MSX's music and effects, on its AY *)
   let files = List.sort compare (List.filter (fun f -> Filename.check_suffix f ".asm") (Array.to_list (Sys.readdir dir))) in
   let ay = [ "music.asm"; "sfx.asm"; "ayfx.asm"; "pt3.asm" ] in
-  let files = if zx () then List.filter (fun f -> List.mem f ([ "math.asm"; "zeta.asm"; "zx.asm"; "hscroll.asm" ] @ "zxbeam.asm" :: (if !target = "zx128" then "zxpix.asm" :: ay else []))) files
-    else List.filter (( <> ) "zx.asm") files in
+  let files = if zx () then List.filter (fun f -> List.mem f ([ "math.asm"; "zeta.asm"; "zx.asm"; "hscroll.asm"; "iso.asm" ] @ "zxbeam.asm" :: (if !target = "zx128" then "zxpix.asm" :: ay else []))) files
+    else List.filter (fun f -> f <> "zx.asm" && f <> "iso.asm") files in   (* (iso.asm: the Spectrum's, SPEC C14) *)
   (* the AY's ports on the Spectrum: 16-bit, through zx.asm's zx_ay_* *)
   let ay_line ln =
     let code = match String.index_opt ln ';' with Some k -> String.sub ln 0 k | None -> ln in

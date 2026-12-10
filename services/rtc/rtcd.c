@@ -21,9 +21,12 @@
  * page's), its connections closed with it (forget). The operations:
  *   new                      -> [id, token]  (token: the remote track's
  *                               ring's, for mediad's node)
- *   gather [id, host]        the candidates (setLocalDescription's), host
- *                               ones if the page may tell the machine's
- *                               address (webrtc.md, choice 6)
+ *   gather [id, host]        the candidates (setLocalDescription's): the
+ *                               host one's address if the page may tell
+ *                               the machine's (webrtc.md, choice 6), else
+ *                               a random name for it ("UUID.local", the
+ *                               mDNS draft's), which rtcd resolves for its
+ *                               own connections (one machine's calls)
  *   offer [id]               -> [] [sdp]
  *   answer [id]              -> [] [sdp]
  *   remote [id, is_offer] [sdp]
@@ -45,6 +48,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
@@ -58,7 +62,7 @@
 
 #define SERVICE "rtc"
 #define PROTOCOL "rtc/1"
-#define MAXPC 16
+#define MAXPC 64
 #define MAXEVENTS 64
 #define PAGE 4096
 #define AHEAD (48000 * 60 / 1000)                 /* the remote ring's 60 ms */
@@ -72,6 +76,8 @@ struct conn {
   int ring_lent;
   char * ev[MAXEVENTS][2];
   int nev;
+  char mdns[48];                                  /* (its host candidate's name, or "") */
+  uint32_t mdns_ip;
 };
 
 static struct conn conns[MAXPC];
@@ -156,7 +162,48 @@ static void on_event(void * arg, const char * kind, const char * value)
   c->nev++;
 }
 
-static const struct pc_callbacks callbacks = { on_send, on_event };
+/* (a remote candidate's NAME.local: one of our connections' names; no
+   mDNS on the network yet. The lock held) */
+static int on_resolve(void * arg, const char * name, uint32_t * ip)
+{
+  int i;
+  (void)arg;
+  for (i = 0; i < MAXPC; i++)
+    if (conns[i].used && conns[i].mdns[0] && strcasecmp(conns[i].mdns, name) == 0) { *ip = conns[i].mdns_ip; return 0; }
+  return -1;
+}
+
+static const struct pc_callbacks callbacks = { on_send, on_event, on_resolve };
+
+static void * call_thread(void * arg);
+
+/* a connection's UDP socket, any port, made when it gathers (a page's
+   connections that never do take none of netd's): 0, or -1 */
+static int conn_socket(struct conn * c)
+{
+  struct sockaddr_in a;
+  int k;
+  if (c->port) return 0;
+  if (c->fd < 0 && (c->fd = socket(AF_INET, SOCK_DGRAM, 0)) < 0) return -1;
+  /* (a port of the dynamic range, IANA's 49152 to 65535, at random: netd
+     does not say which port 0 gave) */
+  for (k = 0; k < 32 && !c->port; k++) {
+    uint16_t r;
+    dtls_random(&r, sizeof r);
+    memset(&a, 0, sizeof a);
+    a.sin_family = AF_INET;
+    a.sin_port = htons((uint16_t)(49152 + r % 16384));
+    if (bind(c->fd, (struct sockaddr *)&a, sizeof a) == 0) c->port = ntohs(a.sin_port);
+  }
+  if (!c->port) { close(c->fd); c->fd = -1; return -1; }
+  /* (the call's thread, while a connection has a socket) */
+  if (!call_running) {
+    pthread_t t;
+    call_running = 1;
+    if (pthread_create(&t, NULL, call_thread, NULL) == 0) pthread_detach(t); else call_running = 0;
+  }
+  return 0;
+}
 
 static void conn_close(struct conn * c)
 {
@@ -266,8 +313,6 @@ static const char * call(int group, const char * op, const double * n, int nn, c
     return NULL;
   }
   if (!strcmp(op, "new")) {
-    struct sockaddr_in a;
-    int k;
     for (i = 0; i < MAXPC && conns[i].used; i++) ;
     if (i == MAXPC) return "too many peer connections";
     c = &conns[i];
@@ -286,24 +331,6 @@ static const char * call(int group, const char * op, const double * n, int nn, c
     c->ring->magic = RTC_RING_MAGIC;
     c->ring->rate = 48000;
     if (media_ring(0, c->token, c->ring, c->ring_size) == 0) c->ring_lent = 1;
-    /* its socket, any port */
-    if ((c->fd = socket(AF_INET, SOCK_DGRAM, 0)) < 0) { conn_close(c); return "no socket (netd)"; }
-    /* (a port of the dynamic range, IANA's 49152 to 65535, at random: netd
-       does not say which port 0 gave) */
-    for (k = 0; k < 32 && !c->port; k++) {
-      uint16_t r;
-      dtls_random(&r, sizeof r);
-      memset(&a, 0, sizeof a);
-      a.sin_family = AF_INET;
-      a.sin_port = htons((uint16_t)(49152 + r % 16384));
-      if (bind(c->fd, (struct sockaddr *)&a, sizeof a) == 0) c->port = ntohs(a.sin_port);
-    }
-    if (!c->port) { conn_close(c); return "no UDP port (netd)"; }
-    if (!call_running) {
-      pthread_t t;
-      call_running = 1;
-      if (pthread_create(&t, NULL, call_thread, NULL) == 0) pthread_detach(t); else call_running = 0;
-    }
     o->n[0] = c->id; o->n[1] = c->token; o->nn = 2;
     return NULL;
   }
@@ -331,7 +358,20 @@ static const char * call(int group, const char * op, const double * n, int nn, c
   }
   if (!strcmp(op, "gather")) {
     uint32_t ip;
-    if (!c->gathered && nn > 1 && n[1] != 0 && (ip = local_address()) != 0) pc_add_local(c->pc, ip, c->port);
+    if (!c->gathered && conn_socket(c) < 0) on_event(c, "error", "no UDP port (netd)");
+    else if (!c->gathered && (ip = local_address()) != 0) {
+      if (nn > 1 && n[1] != 0) pc_add_local(c->pc, ip, c->port, NULL);
+      else {
+        /* (a version 4 UUID's name) */
+        uint8_t u[16];
+        dtls_random(u, sizeof u);
+        u[6] = (uint8_t)((u[6] & 0x0f) | 0x40); u[8] = (uint8_t)((u[8] & 0x3f) | 0x80);
+        snprintf(c->mdns, sizeof c->mdns, "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x.local",
+                 u[0], u[1], u[2], u[3], u[4], u[5], u[6], u[7], u[8], u[9], u[10], u[11], u[12], u[13], u[14], u[15]);
+        c->mdns_ip = ip;
+        pc_add_local(c->pc, ip, c->port, c->mdns);
+      }
+    }
     c->gathered = 1;
     on_event(c, "gathered", "");
     return NULL;

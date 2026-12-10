@@ -2725,6 +2725,7 @@ if [ -f system/ramdisk.dsk ]; then
     expect "pkg: pkghello 1.0 installed (native, "    # a native package...
     expect "configuration: greetings from the package" # its configuration
     expect "pkghello: its service ran"                 # its service
+    expect "pkghello 1.0, MyNOS revision 1"            # pkg info: a port's revision
     expect "bytes, gzip"                               # pkg info
     expect "category: System"                          # ... its category
     expect "start /disk/pkg/pkghello/bin/pkghello --service"

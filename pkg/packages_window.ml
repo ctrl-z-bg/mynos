@@ -34,6 +34,8 @@ type state = {
        [installed] *)
   mutable natives : (string * (bool * bool)) list;
     (* name, (has programs, compiled native): read with [installed] *)
+  mutable revisions : (string * int) list;
+    (* name, its revision (a port's, mynos-pjz1): read with [installed] *)
   mutable cats : category list;     (* the index's; none: a list without headings *)
   mutable closed : string list;     (* the categories whose packages are hidden *)
   mutable selected : string;        (* a package's name *)
@@ -64,6 +66,8 @@ let reload st =
            else None) infos
        | exception _ -> []
      else []);
+  st.revisions <- List.map (fun (n, _) ->
+      (n, match manifest n with Some m -> m.revision | None -> 0)) st.installed;
   st.natives <- List.map (fun (n, _) ->
       (n, ((match manifest n with Some m -> m.progs <> [] | None -> false), native n)))
       st.installed
@@ -193,7 +197,8 @@ let details ui st x =
   | Some e ->
     let name = st.selected in
     let inst = List.assoc_opt name st.installed in
-    let title = match e with Some e -> name ^ " " ^ e.version | None -> name in
+    let title = match e with Some e -> name ^ " " ^ version_text e.version e.revision | None -> name in
+    let rev = Option.value (List.assoc_opt name st.revisions) ~default:0 in
     Gui.label ~bold:true ui x 16 title;
     (* its category, beside *)
     (match e with
@@ -237,7 +242,10 @@ let details ui st x =
         Printf.sprintf "%s (%s), later than the index's %s" v how e.version, false
       | Some (v, how), Some e when v <> e.version ->
         Printf.sprintf "%s (%s); the index has %s" v how e.version, true
-      | Some (v, how), _ -> Printf.sprintf "%s (%s)" v how, false in
+      (* the same version, a later revision of its port *)
+      | Some (v, how), Some e when e.revision > rev ->
+        Printf.sprintf "%s (%s); the index has revision %d" (version_text v rev) how e.revision, true
+      | Some (v, how), _ -> Printf.sprintf "%s (%s)" (version_text v rev) how, false in
     let has_progs, is_native =
       Option.value (List.assoc_opt name st.natives) ~default:(false, false) in
     let status = if is_native then status ^ ", native" else status in
@@ -274,7 +282,7 @@ let details ui st x =
     y + 40
 
 let () =
-  let st = { index = []; installed = []; runs = []; outdated = []; provides = []; natives = []; cats = []; closed = [];
+  let st = { index = []; installed = []; runs = []; outdated = []; provides = []; natives = []; revisions = []; cats = []; closed = [];
              selected = ""; job = None; output = []; verdict = None; download = None } in
   reload st;
   if not (Sys.file_exists index_file) then start st "Reading the index" [ "update" ];
@@ -309,6 +317,8 @@ let () =
                 | None, _ -> ""
                 | Some _, Some { refused = None; _ } when List.mem_assoc name st.outdated -> "newer"
                 | Some (v, _), Some { refused = None; version; _ } when compare_versions version v > 0 -> "newer"
+                | Some (v, _), Some { refused = None; version; revision; _ }
+                  when version = v && revision > Option.value (List.assoc_opt name st.revisions) ~default:0 -> "newer"
                 | Some _, _ -> "installed" in
               Gui.label ~colour:(if name = st.selected then 0xD8E6F2 else Gui.muted) ui
                 (side - 16 - Gfx.char_w * String.length mark - 6) (y + 3) mark)

@@ -15395,9 +15395,10 @@ let source = {js|
       Object.defineProperty(this, $trk, { value: Object.assign({ id: g.crypto.randomUUID(), label: "Microphone", enabled: true,
         ended: false, constraints: {}, hint: "" }, init) });
       Object.defineProperty(this, $trackSinks, { value: new Set() });
-      // (a call's remote track, init.remote its ring's token at mediad:
-      // not the microphone's, no sign for it)
-      if (!this[$trk].remote) liveChange(1);
+      // (a call's remote track, init.remote its ring's token at mediad;
+      // a MediaStreamAudioDestinationNode's, init.feed: not the
+      // microphone's, no sign for them)
+      if (!this[$trk].remote && !this[$trk].feed) liveChange(1);
     }
     get kind() { return "audio"; }
     get id() { return this[$trk].id; }
@@ -15422,12 +15423,12 @@ let source = {js|
       T.ended = true;
       for (const k of this[$trackSinks]) k.end();
       this[$trackSinks].clear();
-      if (!T.remote) liveChange(-1);
+      if (!T.remote && !T.feed) liveChange(-1);
     }
     clone() {
       const T = this[$trk];
       const c = new MediaStreamTrack(capKey, { label: T.label, enabled: T.enabled, constraints: T.constraints, hint: T.hint,
-                                               remote: T.remote });
+                                               remote: T.remote, feed: T.feed });
       if (T.ended) c.stop();
       return c;
     }
@@ -15504,12 +15505,17 @@ let source = {js|
   // host candidates, and a call's remote tracks made)
   g[privateName("__micGranted")] = () => micGranted;
   g[privateName("__remoteTrack")] = token => new MediaStreamTrack(capKey, { label: "remote audio", remote: token });
+  // (for webaudio.js: a MediaStreamAudioDestinationNode's track, feed(token,
+  // on) its node's sound into a call's ring, or no more)
+  g[privateName("__feedTrack")] = feed => new MediaStreamTrack(capKey, { label: "MediaStreamAudioDestinationNode", feed });
   class MediaDevices extends EventTarget {
     constructor(key) { if (key !== capKey) throw new TypeError("Illegal constructor"); super(); }
     // (before the permission: the kinds there are, without labels or
     // ids; after: the microphone's)
     enumerateDevices() {
-      const has = D("micHas")[0] === "1";
+      // (a frame's: no microphone, as its getUserMedia has none: the
+      // Permissions Policy's "microphone" not allowed to frames yet)
+      const has = g.top === g && D("micHas")[0] === "1";
       const dev = (kind, label) => Object.defineProperty(Object.create((kind === "audioinput" ? g.InputDeviceInfo : MediaDeviceInfo).prototype),
                                                          $trk, { value: { kind, label, id: micGranted ? "default" : "" } });
       const l = [];
@@ -15561,6 +15567,13 @@ let source = {js|
   Object.defineProperty(MediaDeviceInfo.prototype, Symbol.toStringTag, { configurable: true, value: "MediaDeviceInfo" });
   g.MediaDeviceInfo = MediaDeviceInfo;
   g.InputDeviceInfo = class InputDeviceInfo extends MediaDeviceInfo {};
+  // (WebIDL: operations and attributes enumerable on the prototypes)
+  for (const C of [MediaStreamTrack, MediaStreamTrackEvent, OverconstrainedError, MediaStream, MediaDevices, MediaDeviceInfo])
+    for (const k of Object.getOwnPropertyNames(C.prototype)) {
+      if (k === "constructor") continue;
+      const d = Object.getOwnPropertyDescriptor(C.prototype, k);
+      if (d.configurable && !d.enumerable) { d.enumerable = true; Object.defineProperty(C.prototype, k, d); }
+    }
   let mediaDevices = null;
   Object.defineProperty(Navigator.prototype, "mediaDevices", { configurable: true, enumerable: true,
     get() { return mediaDevices || (mediaDevices = new MediaDevices(capKey)); } });
@@ -17081,6 +17094,14 @@ let source = {js|
     if (!on) return;
     g.__ariadneTestDriver = () => true;
     g.__ariadneClick = testClick;
+    // (set_permission: the microphone's, the origin's choice as the
+    // window's Allow or Block would make it; the camera's, nothing: there
+    // is none, getUserMedia's video not found)
+    g.__ariadneSetPermission = (name, state) => {
+      if (name !== "microphone" && name !== "camera") throw new Error("set_permission: no permission " + name + " in Ariadne");
+      if (!["granted", "denied", "prompt"].includes(state)) throw new TypeError("set_permission: granted, denied or prompt");
+      if (name === "microphone") D("testMicPermission", state);
+    };
   };
   // (the activation notification, the HTML Standard's: the element's
   // window, its ancestors' and its same-origin descendants', those this
