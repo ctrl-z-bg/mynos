@@ -19,7 +19,9 @@
  * (third_party/fonts, in the kernel's image: font.S), each slot's
  * glyph the character video.c gives it, in VGA's 16 colours. The text
  * screen is 640 x 400 pixels, 80 x 25 cells: the firmware scales it to
- * the display.
+ * the display. A Pi 5's firmware stretches it over the whole display (a
+ * 16:9 screen's text squashed): there the framebuffer is the display's
+ * own size and the text is drawn scaled by a whole number, centred.
  *
  * The graphical session (displayd) asks for the screen with native call
  * 104: a framebuffer of its size, whose address it maps; meanwhile the
@@ -54,6 +56,8 @@ static int text_on = 0;                 /* the console is drawn */
 static unsigned short shadow[ROWS * COLUMNS];
 static int shadow_ok = 0;
 static int cur_r = ROWS, cur_c = 0;     /* the cursor drawn */
+static uint32_t scale = 1, off_x, off_y;  /* the text's (a Pi 5's: the display's size) */
+extern int raspi_pi5;
 
 static const uint32_t palette[16] = {
   0x000000, 0x0000AA, 0x00AA00, 0x00AAAA, 0xAA0000, 0xAA00AA, 0xAA5500, 0xAAAAAA,
@@ -94,21 +98,23 @@ static void draw_cell(int r, int c, unsigned short v)
 {
   const unsigned char * g = glyphs[v & 0xFF];
   uint32_t fg = palette[(v >> 8) & 15], bg = palette[(v >> 12) & 7];
-  volatile uint32_t * p = fb + (uint32_t)r * 16 * fb_pitch + (uint32_t)c * 8;
-  int y, x;
-  for (y = 0; y < 16; y++, p += fb_pitch) {
-    unsigned char bits = g[y];
-    for (x = 0; x < 8; x++) p[x] = (bits & (0x80 >> x)) ? fg : bg;
+  volatile uint32_t * p = fb + (off_y + (uint32_t)r * 16 * scale) * fb_pitch +
+                          off_x + (uint32_t)c * 8 * scale;
+  uint32_t y, x;
+  for (y = 0; y < 16 * scale; y++, p += fb_pitch) {
+    unsigned char bits = g[y / scale];
+    for (x = 0; x < 8 * scale; x++) p[x] = (bits & (0x80 >> (x / scale))) ? fg : bg;
   }
 }
 
 static void draw_cursor(int r, int c, unsigned short v)
 {
   uint32_t fg = palette[(v >> 8) & 15];
-  volatile uint32_t * p = fb + ((uint32_t)r * 16 + 14) * fb_pitch + (uint32_t)c * 8;
-  int y, x;
-  for (y = 0; y < 2; y++, p += fb_pitch)
-    for (x = 0; x < 8; x++) p[x] = fg;
+  volatile uint32_t * p = fb + (off_y + ((uint32_t)r * 16 + 14) * scale) * fb_pitch +
+                          off_x + (uint32_t)c * 8 * scale;
+  uint32_t y, x;
+  for (y = 0; y < 2 * scale; y++, p += fb_pitch)
+    for (x = 0; x < 8 * scale; x++) p[x] = fg;
 }
 
 /* after a change of the cells (video.c): those that changed, drawn; the
@@ -169,11 +175,43 @@ int raspi_fb_holds(unsigned long p, unsigned long end)
   return fb && p >= (fb_phys & ~0xFFFUL) && end <= fb_phys + fb_bytes + 0xFFF;
 }
 
+/* the display's size (the firmware's physical one): 0 if not said */
+static int display_size(uint32_t * w, uint32_t * h)
+{
+  mb[0] = 8 * 4;
+  mb[1] = 0;
+  mb[2] = 0x40003; mb[3] = 8; mb[4] = 0; mb[5] = 0; mb[6] = 0;
+  mb[7] = 0;
+  if (raspi_mbox(mb) != 0 || mb[5] < TEXT_W || mb[6] < TEXT_H) return -1;
+  *w = mb[5];
+  *h = mb[6];
+  return 0;
+}
+
+/* the text screen: 640 x 400 (the firmware scales it); a Pi 5's the
+   display's size, the text scaled by a whole number and centred, the
+   rest black. 0 if given */
+static int text_screen(void)
+{
+  uint32_t w, h, y, x;
+  scale = 1; off_x = off_y = 0;
+  if (raspi_pi5 && display_size(&w, &h) == 0 && fb_set(w, h) == 0 &&
+      fb_w >= TEXT_W && fb_h >= TEXT_H) {
+    scale = fb_w / TEXT_W < fb_h / TEXT_H ? fb_w / TEXT_W : fb_h / TEXT_H;
+    off_x = (fb_w - TEXT_W * scale) / 2;
+    off_y = (fb_h - TEXT_H * scale) / 2;
+    for (y = 0; y < fb_h; y++)
+      for (x = 0; x < fb_w; x++) fb[y * fb_pitch + x] = 0;
+    return 0;
+  }
+  return fb_set(TEXT_W, TEXT_H);
+}
+
 /* at boot (dtb.c): the text screen, if the firmware gives one */
 void raspi_fb_init(void)
 {
   glyphs_init();
-  if (fb_set(TEXT_W, TEXT_H) == 0) text_on = 1;
+  if (text_screen() == 0) text_on = 1;
 }
 
 /* native call 104 (displayd, the io privilege): op 0, the screen for
@@ -189,7 +227,7 @@ long raspi_fb_call(long op, long w, long h, unsigned long * out)
     if (!__mem_userArea(out, 3 * sizeof *out)) return MYNOS_ERR_INVALID;
     text_on = 0;
     if (fb_set((uint32_t)w, (uint32_t)h) != 0) {
-      if (fb_set(TEXT_W, TEXT_H) == 0) { text_on = 1; shadow_ok = 0; }
+      if (text_screen() == 0) { text_on = 1; shadow_ok = 0; }
       return MYNOS_ERR_INVALID;
     }
     out[0] = fb_phys;
@@ -199,7 +237,7 @@ long raspi_fb_call(long op, long w, long h, unsigned long * out)
   }
   if (op == 2) return fb ? 0 : MYNOS_ERR_INVALID;     /* is there a screen */
   if (op == 1) {
-    if (fb_set(TEXT_W, TEXT_H) != 0) return MYNOS_ERR_INVALID;
+    if (text_screen() != 0) return MYNOS_ERR_INVALID;
     text_on = 1;
     shadow_ok = 0;
     cur_r = ROWS;
