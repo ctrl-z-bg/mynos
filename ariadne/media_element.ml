@@ -459,4 +459,5 @@ let videos_playing () =
 let wire (t : Dom_api.t) ~page =
   let owner = new_owner () in
   t.media <- call ~owner ~page;
-  t.media_end <- (fun () -> drop_owner owner)
+  t.media_end <- (fun () -> drop_owner owner);
+  t.media_playing <- (fun () -> Mutex.protect ress_lock (fun () -> Hashtbl.fold (fun _ r acc -> acc || (r.owner = owner && r.playing)) ress false))

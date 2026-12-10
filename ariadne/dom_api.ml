@@ -116,6 +116,7 @@ type t = {
   mutable websocket : string -> string list -> string list;   (* WebSockets' operations (Websocket.call) *)
   mutable media : string -> string list -> string list;       (* media elements' resources (Media_element.call) *)
   mutable media_end : unit -> unit;                            (* the page gone: its media end *)
+  mutable media_playing : unit -> bool;                        (* one of its media elements plays (the window keeps its tab) *)
   mutable frame_realm : Dom.node -> string list;
   mutable frame_window : Dom.node -> string list;
   mutable frame_views : unit -> string list;   (* the rendering's update: frames' viewports from the page's layout; those of the agent resized (their contexts) *)
@@ -233,7 +234,7 @@ let create ?(cookies = ((fun () -> ""), ignore)) ?(fetch = fun _ -> failwith "Ne
             start_worker = (fun _ _ -> failwith "no workers here"); end_worker = ignore; claim_port = ignore;
             ever_active = false; storage = (fun _ -> []); session_storage = (fun _ -> []); submit_request = None;
             websocket = (fun _ _ -> failwith "NetworkError: no WebSockets here");
-            media = (fun op _ -> match op with "mediaCanPlay" -> [ "" ] | "mediaAutoplay" -> [ "0" ] | _ -> [ ""; "no media here" ]); media_end = ignore;
+            media = (fun op _ -> match op with "mediaCanPlay" -> [ "" ] | "mediaAutoplay" -> [ "0" ] | _ -> [ ""; "no media here" ]); media_playing = (fun () -> false); media_end = ignore;
             frame_realm = (fun _ -> []); frame_window = (fun _ -> []); frame_views = (fun () -> []); window_step = (fun _ _ -> []); sheet_text = (fun _ -> None); import_text = (fun _ -> None); url_now = None;
             event_stream = (fun _ _ _ ~head:_ ~write:_ -> failwith "no event streams"); event_sources = Hashtbl.create 1; focus_request = None; ignore_writes = 0; dirt = Hashtbl.create 16; check = Hashtbl.create 16; attr_changes = Hashtbl.create 16; dirt_all = false; reshaped = Hashtbl.create 16; set_realm_cx = (fun _ _ -> ()); prelude = (fun () -> []) } in
   Hashtbl.replace t.nodes doc.Dom.id doc;

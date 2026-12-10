@@ -58,9 +58,18 @@
 # poke: 30:g_ai:0
 # input: 64:SPACE 68:
 # expect log: fight
+# scenario: skip
+# N: the duel won at once (the cheat).
+# frames: 200
+# input: 100:N 104:
+# expect log: skip, won
+# expect log: won
 game "Duel" for zx128
 
 use "duel"
+
+controls:
+    button skip = key n
 
 proc duel_over(won: bool):
     if won: log "won"
