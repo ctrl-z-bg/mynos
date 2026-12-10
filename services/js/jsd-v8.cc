@@ -98,7 +98,8 @@ static long long now_us(void)
 
 /* ---- isolates (QuickJS's runtimes) and contexts ---- */
 
-struct dentry { char * key; unsigned int klen; char * val; unsigned int vlen; };
+/* (a key's and a value's bytes: at their offsets in the runtime's arena) */
+struct dentry { unsigned int koff, klen, voff, vlen; bool used; };
 #define DCACHE 2048
 
 struct Context;
@@ -133,6 +134,8 @@ struct Runtime {
   int users;
   struct dentry * dcache;                /* a run's reads of the page */
   int dcache_n;
+  std::vector<char> darena;              /* their keys' and values' bytes (kept: no memory asked a read) */
+  std::vector<unsigned short> dused;     /* the slots taken, to clear those alone */
   /* __private's names: one private symbol a name, the same in every
      context of the isolate */
   std::vector<std::pair<std::string, v8::Global<v8::Symbol>>> pnames;
@@ -217,11 +220,18 @@ static Local<v8::String> str_surrogates(v8::Isolate * iso, const char * p, size_
   return v8::String::NewFromTwoByte(iso, u.data(), v8::NewStringType::kNormal, (int)u.size()).ToLocal(&r) ? r : v8::String::Empty(iso);
 }
 
-/* a JavaScript string from bytes (UTF-8) */
+/* a JavaScript string from bytes (UTF-8); ASCII, most of the DOM's answers,
+   made as it is */
 static Local<v8::String> str(v8::Isolate * iso, const char * s, int n = -1)
 {
   Local<v8::String> r;
-  size_t len = n < 0 ? strlen(s) : (size_t)n;
+  size_t len = n < 0 ? strlen(s) : (size_t)n, i;
+  for (i = 0; i < len && !((unsigned char)s[i] & 0x80); i++) ;
+  if (i == len) {
+    if (!v8::String::NewFromOneByte(iso, (const uint8_t *)s, v8::NewStringType::kNormal, (int)len).ToLocal(&r))
+      r = v8::String::Empty(iso);
+    return r;
+  }
   if (has_surrogates(s, len)) return str_surrogates(iso, s, len);
   if (!v8::String::NewFromUtf8(iso, s, v8::NewStringType::kNormal, n).ToLocal(&r))
     r = v8::String::Empty(iso);
@@ -246,14 +256,14 @@ static void throw_type(v8::Isolate * iso, const char * m)
 
 /* ---- a run's reads of the page (jsd.c's dcache, the same rules) ---- */
 static const char * const reads[] = {
-  "body", "documentElement", "head", "ownerDocument", "parent", "root", "children", "next", "prev",
+  "body", "documentElement", "head", "ownerDocument", "parent", "root", "children", "ends", "next", "prev",
   "computed", "box", "boxes", "viewport", "pageHeight", "offsetParent", "getAttr", "getAttrNS", "attrNames",
   "query", "queryAll", "closest", "matches", "byTag", "byClass", "byId", "shadowRootOf",
   "domVersion", "cssParseDecls", "cssParseValue", "cssParseSheet", "cssParseRule", "cssMediaList", NULL
 };
 static int is_read(const char * op, size_t n)
 {
-  for (int i = 0; reads[i]; i++) if (strlen(reads[i]) == n && !memcmp(reads[i], op, n)) return 1;
+  for (int i = 0; reads[i]; i++) if (reads[i][0] == op[0] && strlen(reads[i]) == n && !memcmp(reads[i], op, n)) return 1;
   return 0;
 }
 static unsigned int dhash(const char * k, unsigned int n)
@@ -262,32 +272,37 @@ static unsigned int dhash(const char * k, unsigned int n)
   for (unsigned int i = 0; i < n; i++) h = (h ^ (unsigned char)k[i]) * 16777619u;
   return h;
 }
+/* (each write clears it: its slots taken alone, not all 2048 looked at
+   and two blocks of memory freed for each; its bytes in one arena, kept) */
+#define DARENA (1u << 20)
 static void dcache_clear(Runtime * rs)
 {
   if (!rs->dcache || rs->dcache_n == 0) return;
-  for (int i = 0; i < DCACHE; i++)
-    if (rs->dcache[i].key) { free(rs->dcache[i].key); free(rs->dcache[i].val); rs->dcache[i].key = NULL; }
+  for (unsigned short i : rs->dused) rs->dcache[i].used = false;
+  rs->dused.clear(); rs->darena.clear();
   rs->dcache_n = 0;
 }
 static struct dentry * dcache_find(Runtime * rs, const char * k, unsigned int n)
 {
   unsigned int i, j;
   if (!rs->dcache) return NULL;
-  for (j = 0, i = dhash(k, n) & (DCACHE - 1); j < DCACHE && rs->dcache[i].key; j++, i = (i + 1) & (DCACHE - 1))
-    if (rs->dcache[i].klen == n && !memcmp(rs->dcache[i].key, k, n)) return &rs->dcache[i];
+  for (j = 0, i = dhash(k, n) & (DCACHE - 1); j < DCACHE && rs->dcache[i].used; j++, i = (i + 1) & (DCACHE - 1))
+    if (rs->dcache[i].klen == n && !memcmp(rs->darena.data() + rs->dcache[i].koff, k, n)) return &rs->dcache[i];
   return NULL;
 }
 static void dcache_add(Runtime * rs, const char * k, unsigned int n, const char * v, unsigned int vn)
 {
   unsigned int i;
-  char * kc, * vc;
   if (!rs->dcache && !(rs->dcache = (struct dentry *)calloc(DCACHE, sizeof *rs->dcache))) return;
-  if (rs->dcache_n >= DCACHE / 2) dcache_clear(rs);
-  kc = (char *)malloc(n); vc = (char *)malloc(vn ? vn : 1);
-  if (!kc || !vc) { free(kc); free(vc); return; }
-  memcpy(kc, k, n); memcpy(vc, v, vn);
-  for (i = dhash(k, n) & (DCACHE - 1); rs->dcache[i].key; i = (i + 1) & (DCACHE - 1)) ;
-  rs->dcache[i].key = kc; rs->dcache[i].klen = n; rs->dcache[i].val = vc; rs->dcache[i].vlen = vn;
+  if (rs->dcache_n >= DCACHE / 2 || rs->darena.size() + n + vn > DARENA) dcache_clear(rs);
+  if ((size_t)n + vn > DARENA) return;
+  if (rs->darena.capacity() == 0) rs->darena.reserve(64 << 10);
+  unsigned int koff = (unsigned int)rs->darena.size();
+  rs->darena.insert(rs->darena.end(), k, k + n);
+  rs->darena.insert(rs->darena.end(), v, v + vn);
+  for (i = dhash(k, n) & (DCACHE - 1); rs->dcache[i].used; i = (i + 1) & (DCACHE - 1)) ;
+  rs->dcache[i] = { koff, n, koff + n, vn, true };
+  rs->dused.push_back((unsigned short)i);
   rs->dcache_n++;
 }
 static thread_local long dom_calls, dom_lookups, dom_cached;   /* (the thread's run's) */
@@ -917,46 +932,79 @@ static void dom_reply(v8::Isolate * iso, const v8::FunctionCallbackInfo<Value> &
   a.GetReturnValue().Set(v8::Array::New(iso, count <= 8 ? few : many.data(), got));
 }
 
+/* a thread's request, written (kept from call to call: no memory asked
+   for one; each argument's UTF-8 written in it from the string itself,
+   not copied twice on the way: jsd's part of a call was 13 us on a Pi's
+   processor, 6 of them the request's; mynos-skr1) */
+static thread_local std::vector<char> rq;
+static inline void rq_int(unsigned long long v)     /* (wire_put_int's, of v >= 0) */
+{
+  unsigned long long z = v << 1;
+  while (z >= 0x80) { rq.push_back((char)((z & 0x7F) | 0x80)); z >>= 7; }
+  rq.push_back((char)z);
+}
+static inline void rq_bytes(const char * s, size_t n) { rq_int(n); rq.insert(rq.end(), s, s + n); }
+/* (as Utf8Value's: lone surrogates kept, 3 bytes) */
+static inline size_t rq_string(v8::Isolate * iso, Local<v8::String> s)
+{
+  size_t n = s->Utf8LengthV2(iso);
+  rq_int(n);
+  size_t at = rq.size();
+  rq.resize(at + n);
+  if (n) s->WriteUtf8V2(iso, rq.data() + at, n);
+  return n;
+}
+
 static void dom_call_(const v8::FunctionCallbackInfo<Value> & a)
 {
   v8::Isolate * iso = a.GetIsolate();
   Context * c = current(iso);
-  wire_writer w;
   mynos_msg_t * msg;
   if (c->dom[0] == 0) { iso->ThrowException(v8::Exception::ReferenceError(str(iso, "no DOM in this context"))); return; }
   if (a.Length() < 1) { throw_type(iso, "__dom: no operation"); return; }
-  wire_writer_init(&w);
-  wire_put_cstring(&w, DOM_PROTOCOL);
-  wire_put_int(&w, 0);
-  std::string op;
-  for (int i = 0; i < a.Length(); i++) {
-    Local<v8::String> s;
-    if (!a[i]->ToString(iso->GetCurrentContext()).ToLocal(&s)) { wire_writer_free(&w); return; }
-    std::string t = text(iso, s);
-    if (i == 0) op = t;
-    if (i == 1) wire_put_int(&w, a.Length() - 1);
-    wire_put_string(&w, t.data(), (unsigned int)t.size());
+  /* (the arguments' strings first: a ToString may run the page's code,
+     which may call the DOM, and the request is the thread's) */
+  Local<v8::String> few[8];
+  v8::LocalVector<v8::String> many(iso);
+  int argc = a.Length();
+  Local<v8::Context> cx = iso->GetCurrentContext();
+  if (argc > 8) many.resize(argc);
+  Local<v8::String> * strs = argc > 8 ? many.data() : few;
+  for (int i = 0; i < argc; i++) {
+    if (a[i]->IsString()) strs[i] = a[i].As<v8::String>();
+    else if (!a[i]->ToString(cx).ToLocal(&strs[i])) return;
   }
-  if (a.Length() == 1) wire_put_int(&w, 0);
-  int read = is_read(op.data(), op.size());
-  if (!w.error) {
-    if (!read) dcache_clear(c->rs);
-    else {
-      struct dentry * e = dcache_find(c->rs, w.buf, w.len);
-      if (e) { wire_writer_free(&w); dom_cached++; dom_reply(iso, a, e->val, e->vlen, NULL); return; }
-    }
+  if (rq.capacity() == 0) rq.reserve(4096);
+  rq.clear();
+  rq_bytes(DOM_PROTOCOL, sizeof DOM_PROTOCOL - 1);
+  rq_int(0);
+  size_t op_at = 0, op_len = 0;
+  for (int i = 0; i < argc; i++) {
+    if (i == 1) rq_int(argc - 1);
+    size_t n = rq_string(iso, strs[i]);
+    if (i == 0) { op_len = n; op_at = rq.size() - n; }
   }
-  long t0 = now_ms();
+  if (argc == 1) rq_int(0);
+  int read = op_len > 0 && is_read(rq.data() + op_at, op_len);
+  if (!read) dcache_clear(c->rs);
+  else {
+    struct dentry * e = dcache_find(c->rs, rq.data(), (unsigned int)rq.size());
+    if (e) { dom_cached++; dom_reply(iso, a, c->rs->darena.data() + e->voff, e->vlen, NULL); return; }
+  }
+  if (c->dom_svc < 0) { throw_error(iso, "the DOM's service is not there"); return; }
   long long u0 = now_us();
-  if (w.error || c->dom_svc < 0) { wire_writer_free(&w); throw_error(iso, "the DOM's service is not there"); return; }
-  switch (dom_exchange(c->rs, c->dom_svc, w.buf, w.len, &msg)) {
+  switch (dom_exchange(c->rs, c->dom_svc, rq.data(), (unsigned int)rq.size(), &msg)) {
   case 0: break;
-  case -1: wire_writer_free(&w); throw_error(iso, "the DOM's service is not there"); return;
-  default: wire_writer_free(&w); throw_error(iso, "the DOM's service did not answer"); return;
+  case -1: throw_error(iso, "the DOM's service is not there"); return;
+  default: throw_error(iso, "the DOM's service did not answer"); return;
   }
-  if (c->rs->deadline > 0) c->rs->deadline += now_ms() - t0;
-  dom_calls++; dom_us += now_us() - u0;
-  /* the page gone (a navigation unloaded it): its run ends at once */
+  long long du = now_us() - u0;
+  /* (the watchdog's deadline moved by the wait, in ms: the rest kept) */
+  static thread_local long long wait_rest;
+  if (c->rs->deadline > 0) { wait_rest += du; c->rs->deadline += wait_rest / 1000; wait_rest %= 1000; }
+  dom_calls++; dom_us += du;
+  /* the page gone (a navigation unloaded it): its run ends at once; a
+     read answered: remembered until the next write */
   {
     wire_reader q;
     wire_reader_init(&q, msg->start, msg->size);
@@ -967,14 +1015,9 @@ static void dom_call_(const v8::FunctionCallbackInfo<Value> & a)
         c->rs->terminated = 1;
         iso->TerminateExecution();
       }
-    }
+    } else if (read && !q.error)
+      dcache_add(c->rs, rq.data(), (unsigned int)rq.size(), (const char *)msg->start, msg->size);
   }
-  if (read && !w.error) {
-    wire_reader r;
-    wire_reader_init(&r, msg->start, msg->size);
-    if (wire_get_int(&r) == 0) dcache_add(c->rs, w.buf, w.len, (const char *)msg->start, msg->size);
-  }
-  wire_writer_free(&w);
   dom_reply(iso, a, (const char *)msg->start, msg->size, msg);
 }
 
