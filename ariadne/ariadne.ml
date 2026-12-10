@@ -3087,8 +3087,10 @@ let () =
             try draw () with Ipc.Remote_error _ | Mynos.Error _ ->
               (try face := Fontd.load ~fontd data; draw () with Ipc.Remote_error _ | Mynos.Error _ -> Ttf.empty) in
           trace "fontd: a face of %d glyphs" f.glyphs;
-          Some (Some (Ttf.of_remote ~upem:f.upem ~ascent:f.ascent ~descent:f.descent ~line_gap:f.line_gap
-                        ~glyphs:f.glyphs ~cmap:(Fontd.glyph_index f) ~kerning:f.kerning ~advance ~raster))
+          let ligatures = Fontd.ligatures ~fontd f in
+          if Array.length ligatures > 0 then trace "fontd: %d ligature lookups" (Array.length ligatures);
+          Some (Some (Ttf.of_remote ~ligatures ~upem:f.upem ~ascent:f.ascent ~descent:f.descent ~line_gap:f.line_gap
+                        ~glyphs:f.glyphs ~cmap:(Fontd.glyph_index f) ~kerning:f.kerning ~advance ~raster ()))
         | exception e -> trace "fontd: refused a font: %s" (Printexc.to_string e); Some None)
 
 let fetch_fonts () =

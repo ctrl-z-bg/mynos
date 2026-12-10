@@ -72,10 +72,13 @@ scenario() {   # K: the scenario's lines into part$K.txt
   done <"$o.want"
   echo "ok   games/$r"
 }
+# ZT_SCENARIOS (run.sh's SCENARIOS): at most so many at once (0: all)
+cap=${ZT_SCENARIOS:-0}
 k=0
 while [ $k -le $ns ]; do
   scenario $k >part$k.txt 2>&1 &
   k=$((k + 1))
+  if [ "$cap" -gt 0 ] && [ $((k % cap)) -eq 0 ]; then wait; fi
 done
 wait
 k=0

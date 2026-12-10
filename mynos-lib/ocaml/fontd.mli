@@ -16,6 +16,10 @@ type _ request =
           to the em, packed: left, top, width, height (2 bytes, signed),
           then the coverage, 0 full ink, 255 none *)
   | Unload : int -> unit request
+  | Ligatures : int -> string request
+      (** a face's ligatures (GSUB's ligature substitutions for liga, clig,
+          rlig), 2 bytes each: lookup rank, first glyph, component count,
+          the other components, the ligature *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
 
@@ -41,3 +45,8 @@ val glyph_index : face -> int -> int
 (** a code point's glyph (0: none) *)
 
 val glyphs : ?fontd:t -> face -> size:int -> int list -> bitmap list
+
+val ligatures : ?fontd:t -> face -> (int, (int array * int) list) Hashtbl.t array
+(** the face's ligatures by lookup, in their order: a first glyph's (the
+    other components, the ligature), the font's order; none from a fontd
+    without the request *)

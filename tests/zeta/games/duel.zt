@@ -1,0 +1,70 @@
+# duel.zt: Knossos's duel on its own (duel/fight.zt, mynos-4zav.5): the
+# fight, again when it ends.
+# frames: 200
+# expect log: fight
+# scenario: slash
+# Theseus walks in and thrusts at the Minotaur's chest, not after a
+# parry: he guards it.
+# frames: 400
+# poke: 30:g_ai:0
+# input: 60:RIGHT 160: 164:SPACE 168:
+# expect log: parried by the minotaur
+# scenario: struck
+# Theseus stands still: the Minotaur comes and strikes him.
+# frames: 1200
+# expect log: hit theseus
+# expect sound: yes
+
+# scenario: parry
+# Theseus holds his shield high: the fist and the horns stopped on it.
+# frames: 1200
+# input: 60:UP
+# expect log: parried by theseus
+# scenario: guard
+# In close, the high blow, not after a parry: he guards it.
+# frames: 400
+# poke: 30:g_ai:0
+# input: 60:RIGHT 160: 164:SPACE+UP 168:
+# expect log: parried by the minotaur
+# scenario: fist
+# His fist only (g_ai 2), the shield high: parried, he is open low; the
+# low blow then lands.
+# frames: 900
+# poke: 30:g_ai:2
+# input: 60:UP
+# expect log: parried by theseus, open 3
+# scenario: counter
+# Open low (poked: f_Beast_st 11, the stagger, f_Beast_open 3, f_Beast_t
+# 200): the low blow lands; the high one would not.
+# frames: 500
+# poke: 30:g_ai:0
+# poke: 220:f_Beast_st:11
+# poke: 220:f_Beast_open:3
+# poke: 220:f_Beast_t:200
+# input: 60:RIGHT 220: 230:SPACE+DOWN 234:
+# expect log: hit minotaur 12
+# scenario: wrong
+# Open low, but the high blow: he guards it.
+# frames: 500
+# poke: 30:g_ai:0
+# poke: 220:f_Beast_st:11
+# poke: 220:f_Beast_open:3
+# poke: 220:f_Beast_t:200
+# input: 60:RIGHT 220: 230:SPACE+UP 234:
+# expect log: parried by the minotaur
+# scenario: far
+# Out of reach, the thrust does not land.
+# frames: 300
+# poke: 30:g_ai:0
+# input: 64:SPACE 68:
+# expect log: fight
+game "Duel" for zx128
+
+use "duel"
+
+proc duel_over(won: bool):
+    if won: log "won"
+    else: log "lost"
+    go Fight
+
+flow Fight

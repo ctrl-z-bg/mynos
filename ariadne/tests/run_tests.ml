@@ -130,6 +130,14 @@ let fonts () =
     check "ttf: advances" (Ttf.advance t 36 = 1366 && Ttf.advance t 68 = 1139);
     check "ttf: kerning (A V)" (Ttf.kern t 36 57 = -152);
     check "ttf: a composite glyph has contours" (Ttf.contours t 171 <> []);
+    (* GSUB's ligatures (fontd's, by lookup): "fi" one glyph, a longer one
+       first in its list taken when its components follow, others left *)
+    let lig = Hashtbl.create 4 in
+    Hashtbl.replace lig 10 [ ([| 11; 12 |], 90); ([| 11 |], 91) ];
+    let lt = Ttf.of_remote ~ligatures:[| lig |] ~upem:1000 ~ascent:800 ~descent:(-200) ~line_gap:0 ~glyphs:100
+        ~cmap:(fun _ -> 0) ~kerning:(Hashtbl.create 1) ~advance:(fun _ -> 500) ~raster:(fun _ _ -> Ttf.empty) () in
+    check "ttf: ligatures (10 11 12 -> 90, 10 11 -> 91, others kept)"
+      (Ttf.ligate lt [| 10; 11; 12; 5; 10; 11; 7; 10 |] = [| 90; 5; 91; 7; 10 |]);
     let b = Ttf.rasterize t 36 ~size:16 in
     let inked = String.fold_left (fun k c -> if Char.code c < 128 then k + 1 else k) 0 b.grey in
     check "ttf: A at 16 px is 11 x 12 (its top: 11.008 px), partly inked" (b.width = 11 && b.height = 12 && inked > 10 && inked < 100);
