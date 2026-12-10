@@ -4566,3 +4566,13 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   join CODE` on MyNOS with SPAKE2 (RFC 9382, edwards25519) on a
   one-time code, the members' commands over the tunnel, names in
   `/disk/hosts`, `wg0` up at boot. Work in mynos-o6qh.3 and .4.
+- **2026-12-10** — `tools/mynos-hubd` (mynos-o6qh.3): the hub (`serve`:
+  `mynos0`, its members file, invitations, join over SPAKE2, the
+  members' commands), the relay (`ponte`), and `join` for a member that
+  is not a MyNOS. `mynos-hubd selftest` (RFC 8032's key, RFC 9382's M
+  and N, SPAKE2 both sides, the box); tried on the host without an
+  interface (join, a spent code, a wrong code, a name taken, five
+  guesses spending an invitation, members, remove), in the `wg`
+  container with wireguard-go (the interface and its peer, the members
+  again after a restart), and through a relay in a second container.
+  MyNOS's side (`net join`) is mynos-o6qh.4.

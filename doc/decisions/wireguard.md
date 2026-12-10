@@ -159,7 +159,8 @@ edwards25519 (its M and N, compressed; cofactor 8; SHA-256, HKDF,
 HMAC): A is the joining machine (its identity its name), B the hub
 (`mynos-hub`); `w` = SHA-512("mynos-net-join/1" || code) mod p (the
 RFC's MHF is a SHOULD: an online guess is the only attack SPAKE2
-leaves, and three failed confirmations spend the invitation). The box's
+leaves, one per session, since the hub's `cB` answers it; five sessions
+spend the invitation). The box's
 key is HKDF(Ke, "mynos-net-join box"), 32 bytes; nonce 0 from MyNOS, 1
 from the hub. So a code read off a screen is enough, and someone who
 sees the datagrams learns nothing that lets them guess it offline.
