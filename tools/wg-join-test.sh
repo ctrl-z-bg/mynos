@@ -22,13 +22,14 @@ done
 
 cleanup() {
     [ -S "$w/mon" ] && printf 'quit\n' | socat - "UNIX-CONNECT:$w/mon" >/dev/null 2>&1 || true
+    [ -S "$w/monb" ] && printf 'quit\n' | socat - "UNIX-CONNECT:$w/monb" >/dev/null 2>&1 || true
     podman rm -f "$ct" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 
 podman rm -f "$ct" >/dev/null 2>&1 || true
 podman run -d --name "$ct" --device /dev/net/tun --cap-add NET_ADMIN \
-    -p 51820:51820/udp -p 51821:51821/udp -v "$PWD/tools:/t:ro,Z" mynos-wg sh -c '
+    --sysctl net.ipv4.ip_forward=1 -p 51820:51820/udp -p 51821:51821/udp -v "$PWD/tools:/t:ro,Z" mynos-wg sh -c '
       python3 -I /t/mynos-hubd serve --wg wgt --create wireguard-go &
       cd /tmp && echo "hello from the hub" > index.html &&
       until ip -br addr show mynos0 2>/dev/null | grep -q 10.77.0.1; do sleep 0.2; done &&
@@ -78,6 +79,26 @@ check "net members" console '10.77.0.2 *qemu'
 type_ '/disk/nettools.byte net invite\n'; upto 20 'for 10 minutes, once'
 check "net invite: a code from a member" console 'for 10 minutes, once'
 check "the hub has the member" sh -c "podman exec $ct python3 -I /t/mynos-hubd members | grep -q 'qemu'"
+# a second MyNOS, b, joins with the code qemu gave; the two talk through the hub
+code_b=$(tr -d '\r' < "$w/log" | sed -n 's/.*on the other machine, net join \([0-9A-Z-]*\).*/\1/p' | tail -1)
+cp tests/fat/fat16.img "$w/diskb.img"
+echo b > "$w/nameb"
+tools/in-container.sh dev sh -c "mcopy -i $w/diskb.img $w/nettools.byte ::/nettools.byte && mmd -i $w/diskb.img ::/ipc && mcopy -i $w/diskb.img $w/nameb ::/ipc/name"
+NET=1 DISK=$w/diskb.img MEM=256 tools/run-qemu.sh "$(tools/ocamlrun-path.sh)" \
+    services/registry/registry services/fs/memrofs/memrofsd system/ramdisk.dsk \
+    -- -machine vmport=off -display none -serial null -serial "file:$w/logb" \
+       -monitor "unix:$w/monb,server,nowait" > "$w/qemub.out" 2>&1 &
+uptob() { i=0; while [ $i -lt "$1" ] && ! tr -d '\r' < "$w/logb" 2>/dev/null | grep -aq -- "$2"; do sleep 1; i=$((i + 1)); done; }
+uptob 60 'mynos:/'
+tools/type-keys.py "$w/monb" "/disk/nettools.byte net join $code_b 10.0.2.2\n"; uptob 60 'wg0: a session with'
+check "b joins with a code a member gave" sh -c "tr -d '\r' < $w/logb | grep -aq 'net: b is 10.77.0.3/24 in the network'"
+sleep 3
+tools/type-keys.py "$w/monb" 'ping qemu.mynos 2\n'; uptob 20 'reply from 10.77.0.2'; sleep 3
+check "b pings qemu by its name, through the hub" sh -c "tr -d '\r' < $w/logb | grep -aq 'reply from 10.77.0.2'"
+type_ '/disk/nettools.byte net members\n'; upto 20 '10.77.0.3 *b'; sleep 3
+type_ 'fetch http://b.mynos/\n'; sleep 6
+check "qemu fetches b's httpd page by its name" sh -c "tr -d '\r' < $w/log | grep -aq '<h1>MyNOS: /</h1>'"
+printf 'quit\n' | socat - "UNIX-CONNECT:$w/monb" >/dev/null 2>&1 || true
 # a reboot: netd brings wg0 up from /disk/wg0.conf
 type_ 'shutdown -r\n'; upto 90 'wg0 up at boot'
 check "after a reboot, wg0 up from /disk/wg0.conf" console 'netd: wg0 up at boot'

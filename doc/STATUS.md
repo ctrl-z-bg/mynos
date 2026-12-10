@@ -4592,3 +4592,9 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   brought up a `/disk/wg0.conf` that `net join` had just written (it
   stops now when the disk is there without the file, and skips a wg0
   already up). `tools/wg-join-test.sh`: 17 of 17.
+- **2026-12-10** — Members reach each other through the hub: `mynos-hubd`
+  turns on forwarding for `mynos0` only (mynoshelper had
+  `ip_forward` 0: a second member would have reached the hub and not the
+  first). `tools/wg-join-test.sh` has a second MyNOS, `b`, joining with
+  the code the first gave (`net invite`), pinging it by name and
+  serving it a page through the hub: 20 of 20.

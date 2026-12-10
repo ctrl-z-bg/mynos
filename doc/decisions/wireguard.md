@@ -117,6 +117,10 @@ copying keys: a code of the hub's, `net join CODE` on MyNOS.
   running `serve` (TCP, 127.0.0.1:51821). Its state is
   `/var/lib/mynos-hub/`: `key` (the private key, 0600) and
   `members.json` (name, public key, address, who invited it, since when).
+  It turns on forwarding for `mynos0` alone
+  (`/proc/sys/net/ipv4/conf/mynos0/forwarding`): a packet from one
+  member to another comes in on `mynos0` and goes out on it again, and
+  the hub is not made a router for its other networks.
 - `mynos-hubd ponte --hub ADDRESS`: the relay, in a house without the
   hub, on a Linux machine of the tailnet (this PC first, then "kindle"),
   as a user service, without keys or root. It listens on UDP 51820 (WireGuard) and

@@ -375,6 +375,15 @@ class Hub:
         if HUB_ADDRESS + '/' not in addrs:
             self.run(self.ip, 'addr', 'add', '%s/%d' % (HUB_ADDRESS, NET.prefixlen), 'dev', self.iface)
         self.run(self.ip, 'link', 'set', self.iface, 'up')
+        # members talk to each other through the hub: what comes in on the
+        # interface may go out again (that interface only: the hub is not
+        # made a router for its other networks)
+        fwd = '/proc/sys/net/ipv4/conf/%s/forwarding' % self.iface
+        try:
+            with open(fwd, 'w') as f:
+                f.write('1\n')
+        except OSError as e:
+            log('%s: %s: members will not reach each other' % (fwd, e))
         have = set(self.run(self.wg, 'show', self.iface, 'peers').split())
         want = {m['key'] for m in self.members}
         for k in have - want:
