@@ -997,8 +997,66 @@ static int start(int bus, int dev, int fn)
 }
 
 /* a DWC3 (Synopsys's, a Pi 5's RP1's): its global registers past the
-   xHCI's; GCTL's port capability direction, host (1) */
-#define DWC3_GCTL 0xC110
+   xHCI's; GCTL's port capability direction, host (1); GSTS's current
+   mode (bits 0-1: 0 device, 1 host); GSNPSID, the core's id */
+#define DWC3_GCTL    0xC110
+#define DWC3_GSTS    0xC118
+#define DWC3_GSNPSID 0xC120
+#define DWC3_GUSB2PHYCFG  0xC200
+#define DWC3_GUSB3PIPECTL 0xC2C0
+#define DWC3_CORESOFTRESET (1u << 11)
+#define DWC3_PHYSOFTRST    (1u << 31)
+
+/* what the RP1's controllers said: repeated after the boot's messages
+   when none started (a Pi 500 without its serial port: its screen) */
+static char rp1_said[512];
+static int rp1_n;
+
+/* an xHCI's capability registers, believable: their length, version */
+static int xhci_believable(void)
+{
+  unsigned int caplen = mmio[CAPLENGTH], v = R32(mmio, 0) >> 16;
+  return caplen >= 0x20 && !(caplen & 3) &&
+         (v == 0x0090 || v == 0x0095 || v == 0x0096 || v == 0x0100 || v == 0x0110 || v == 0x0120);
+}
+
+/* a DWC3's state, kept (rp1_said) and logged */
+static void dwc3_said(unsigned long bar, const char * when)
+{
+  int k = snprintf(rp1_said + rp1_n, sizeof rp1_said - (unsigned long)rp1_n,
+                   "usbd: DWC3 %lx %s: id %08x GCTL %08x GSTS %08x xHCI %08x %08x %08x\n",
+                   bar & 0xFFFFFFF, when, R32(mmio, DWC3_GSNPSID), R32(mmio, DWC3_GCTL),
+                   R32(mmio, DWC3_GSTS), R32(mmio, 0), R32(mmio, HCSPARAMS1),
+                   R32(mmio, HCCPARAMS1));
+  if (k > 0 && k < (int)(sizeof rp1_said) - rp1_n) {
+    mynos_log("%s", rp1_said + rp1_n);
+    rp1_n += k;
+  }
+}
+
+/* a DWC3 to host: GCTL's port capability direction; if its xHCI does
+   not answer then, Linux's older reset (dwc3_core_reset): the core held,
+   both PHYs reset and let go, the core let go, host again */
+static void dwc3_host(unsigned long bar)
+{
+  volatile unsigned char * g = mmio;
+  dwc3_said(bar, "found");
+  R32(g, DWC3_GCTL) = (R32(g, DWC3_GCTL) & ~(3u << 12)) | (1u << 12);
+  mynos_sleep(20000);
+  dwc3_said(bar, "host");
+  if (xhci_believable()) return;
+  R32(g, DWC3_GCTL) |= DWC3_CORESOFTRESET;
+  R32(g, DWC3_GUSB3PIPECTL) |= DWC3_PHYSOFTRST;
+  R32(g, DWC3_GUSB2PHYCFG) |= DWC3_PHYSOFTRST;
+  mynos_sleep(100000);
+  R32(g, DWC3_GUSB3PIPECTL) &= ~DWC3_PHYSOFTRST;
+  R32(g, DWC3_GUSB2PHYCFG) &= ~DWC3_PHYSOFTRST;
+  mynos_sleep(100000);
+  R32(g, DWC3_GCTL) &= ~DWC3_CORESOFTRESET;
+  R32(g, DWC3_GCTL) = (R32(g, DWC3_GCTL) & ~(3u << 12)) | (1u << 12);
+  mynos_sleep(20000);
+  dwc3_said(bar, "reset");
+}
 
 /* the controller at [bar] (physical), started */
 static int start_at(unsigned long bar, int dwc3)
@@ -1009,19 +1067,9 @@ static int start_at(unsigned long bar, int dwc3)
   mmio_len = (dwc3 ? 64 : 16) * 4096UL;
   mmio = mynos_mapPhysical(bar, mmio_len / 4096);
   if (!mmio) { mynos_log("usbd: cannot map the controller at %lx\n", bar); return -1; }
-  if (dwc3) {                         /* host, and time for it to take */
-    volatile unsigned int * gctl = (volatile unsigned int *)(mmio + DWC3_GCTL);
-    unsigned int was = *gctl;
-    *gctl = (was & ~(3u << 12)) | (1u << 12);
-    mynos_sleep(20000);
-    mynos_log("usbd: DWC3 at %lx: GCTL %08x -> %08x, xHCI %08x %08x %08x\n", bar, was, *gctl,
-              R32(mmio, 0), R32(mmio, HCSPARAMS1), R32(mmio, HCCPARAMS1));
-  }
+  if (dwc3) dwc3_host(bar);
   /* an xHCI there: its capabilities' length and version believable */
-  caplen = mmio[CAPLENGTH];
-  i = R32(mmio, 0) >> 16;
-  if (caplen < 0x20 || (caplen & 3) || (i != 0x0090 && i != 0x0095 && i != 0x0096 &&
-                                        i != 0x0100 && i != 0x0110 && i != 0x0120)) {
+  if (!xhci_believable()) {
     mynos_log("usbd: no xHCI answers at %lx (%08x)\n", bar, R32(mmio, 0));
     return -1;
   }
@@ -1130,6 +1178,8 @@ struct usb_hc * xhci_find(void)
       }
       R32(op, USBCMD) &= ~CMD_RS;     /* none here: the other */
     }
+    mynos_sleep(25000000);            /* (said again, last on the screen) */
+    mynos_log("usbd: the RP1's USB did not start:\n%s", rp1_said);
     return NULL;
   }
   if (find_xhci(&bus, &dev, &fn) < 0) return NULL;
