@@ -1562,7 +1562,8 @@ sec_wg() {
 # WireGuard (mynos-o6qh): netd's wg0 against tools/wg-peer.py, a peer in
 # Python on the host (10.0.2.2:47120 from the guest), a boot of its own
 # (lane c). A configuration with an unknown name is refused (its line
-# named); wg up /disk/wg0.conf, whose PersistentKeepalive starts the
+# named); wg up /disk/wg-test.conf (not /disk/wg0.conf, which netd
+# would bring up at boot), whose PersistentKeepalive starts the
 # handshake at once; the peer answers the first initiation with a cookie
 # (as a responder under load), so the second carries its mac2; MyNOS
 # pings 10.77.0.1 and asks it a DNS question (UDP); the peer pings MyNOS,
@@ -1583,7 +1584,7 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/fat/fat16.img ]; then
     python3 tools/wg-peer.py run 47120 "$3" "$2" --cookie > "$tmp/logwgpeer" 2>&1 &
     peer=$!
     cp tests/fat/fat16.img "$w.img"
-    tools/in-container.sh dev sh -c "mcopy -i $w.img $w/nettools.byte ::/nettools.byte && mcopy -i $w.img $w/wg0.conf ::/wg0.conf && mcopy -i $w.img $w/bad.conf ::/bad.conf && mcopy -i $w.img $w/wg.key ::/wg.key"
+    tools/in-container.sh dev sh -c "mcopy -i $w.img $w/nettools.byte ::/nettools.byte && mcopy -i $w.img $w/wg0.conf ::/wg-test.conf && mcopy -i $w.img $w/bad.conf ::/bad.conf && mcopy -i $w.img $w/wg.key ::/wg.key"
     NET=1 DISK=$w.img MEM=256 tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         system/ramdisk.dsk \
@@ -1604,7 +1605,7 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/fat/fat16.img ]; then
     sleep $((3 * slow))
     tools/type-keys.py "$tmp/mon-wg" '/disk/nettools.byte wg up /disk/bad.conf\n'
     upto_wg 30 'has no ListenPorts'
-    tools/type-keys.py "$tmp/mon-wg" '/disk/nettools.byte wg up\n'
+    tools/type-keys.py "$tmp/mon-wg" '/disk/nettools.byte wg up /disk/wg-test.conf\n'
     # (the cookie costs the handshake a retry: 5 s)
     upto_wg 30 'wg0: a session with'
     tools/type-keys.py "$tmp/mon-wg" 'ping 10.77.0.1 2\n'

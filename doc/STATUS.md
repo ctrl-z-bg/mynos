@@ -4609,3 +4609,11 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   `doc/guides/mynos-network.md` (the hub as a service, codes, joining,
   using it, the relay, what to do when it fails), with the window's
   picture.
+- **2026-12-10** — The suite's `sec_wg` keeps its configuration as
+  `/disk/wg-test.conf`: as `/disk/wg0.conf` netd brought it up at boot,
+  and the test's `wg up` began new sessions (its handshakes counted one
+  more). `next`: `wireguard` merged (WireGuard's phases 1 and 2, the
+  window, the guide), after the three builds and the suite (all but
+  Ariadne's two `transform: rotate` checks, which fail on `next` as
+  well), `tools/wg-join-test.sh` 20 of 20 and `tools/wg-linux-test.sh`
+  7 of 7.
