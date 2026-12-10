@@ -39,9 +39,19 @@
  * The mixer's 44100 Hz goes out as it is (HDMI's sinks need 32, 44.1 or
  * 48 kHz).
  *
- * Only a Pi 4's (BCM2711): elsewhere mapPhysical refuses its addresses,
- * and hdmi_open says 0 (soundd then tries its Sound Blaster). On a Pi 4
- * only with a screen, whose EDID the firmware has read.
+ * A Pi 5's or 500's (BCM2712, mynos-lm9z.6), as Linux's vc4_hdmi.c and
+ * bcm2835-dma.c drive it there: the same MAI in the HD block (at
+ * 0x10_7C72_0000), the HDMI blocks at 0x10_7C70_1400 and 0x10_7C70_6400
+ * with their audio registers 8 bytes further than a Pi 4's (vc6's
+ * tables), their packet RAM 0x2400 after them; the DMA a 40-bit channel
+ * (7 of dma40, at 0x10_0001_0700: its control blocks of their own
+ * layout, addressed in 32-byte units), the same DREQs. Its MAI's DREQ
+ * thresholds are left as they are (the D0's fields are laid out
+ * otherwise, not known here).
+ *
+ * Only a Pi 4's and 5's: elsewhere mapPhysical refuses their addresses,
+ * and hdmi_open says 0 (soundd then tries its Sound Blaster). Only with
+ * a screen, whose EDID the firmware has read.
  */
 
 #include <stdio.h>
@@ -58,27 +68,34 @@
 #define DMA_PHYS   0xFE007000UL
 #define DMA_CHAN   7
 #define AUDIO_CLOCK 108000000UL           /* the MAI's ("audio", the DVP's) */
+/* a Pi 5's */
+#define HDMI5_PHYS  0x107C700000UL        /* HDMI0 at +0x1400, HDMI1 at +0x6400 */
+#define HDMI5_PAGES 10
+#define HD5_PHYS    0x107C720000UL
+#define DMA5_PAGE   0x1000010000UL        /* dma40's channel 7 at +0x700 */
+#define DMA5_CHAN   0x700
 #define OUT_RATE   44100
 #define OUT_N      6272                   /* HDMI's N for 44.1 kHz */
 
-/* the HDMI block's registers (from its base) */
-#define MAI_CHANNEL_MAP     0x09C
-#define MAI_CONFIG          0x0A0
-#define AUDIO_PACKET_CONFIG 0x0B8
-#define RAM_PACKET_CONFIG   0x0BC
-#define RAM_PACKET_STATUS   0x0C4
-#define CRP_CFG             0x0C8
-#define CTS_0               0x0CC
-#define CTS_1               0x0D0
-#define HORZA               0x0E4
-#define HORZB               0x0E8
-#define VERTA0              0x0EC
-#define VERTB0              0x0F0
+/* the HDMI block's registers (from its base; a Pi 5's 8 further: v) */
+static unsigned int v;
+#define MAI_CHANNEL_MAP     (0x09C + v)
+#define MAI_CONFIG          (0x0A0 + v)
+#define AUDIO_PACKET_CONFIG (0x0B8 + v)
+#define RAM_PACKET_CONFIG   (0x0BC + v)
+#define RAM_PACKET_STATUS   (0x0C4 + v)
+#define CRP_CFG             (0x0C8 + v)
+#define CTS_0               (0x0CC + v)
+#define CTS_1               (0x0D0 + v)
+#define HORZA               (0x0E4 + v)
+#define HORZB               (0x0E8 + v)
+#define VERTA0              (0x0EC + v)
+#define VERTB0              (0x0F0 + v)
 /* from the HDMI block: its PHY's power-down control, its packet RAM */
 #define PHY_OFF             0x800
 #define PHY_POWERDOWN       0x004
 #define PHY_RNG_PWRDN       (1u << 4)
-#define RAM_OFF             0x1400
+static unsigned int ram_off = 0x1400;     /* a Pi 5's 0x2400 */
 #define RAM_AUDIO           0x090         /* packet 4 (0x84, the audio infoframe), 0x24 each */
 #define PACKET_AUDIO        (1u << 4)
 #define RAM_PACKET_ENABLE   (1u << 16)    /* HDMI, not DVI: the sink takes packets */
@@ -114,6 +131,22 @@
 #define TI_DEST_DREQ (1u << 6)
 #define TI_SRC_INC   (1u << 8)
 #define TI_PERMAP(n) ((unsigned)(n) << 16)
+/* a Pi 5's 40-bit channel (bcm2835-dma.c's BCM2711_DMA40_*) */
+#define D40_CS      0x00
+#define D40_CB      0x04                  /* a control block's address / 32 */
+#define D40_ACTIVE  (1u << 0)
+#define D40_END     (1u << 1)
+#define D40_INT     (1u << 2)
+#define D40_ERR     (1u << 10)
+#define D40_PROT    (3u << 8)
+#define D40_QOS(x)  ((unsigned)(x) << 16)
+#define D40_PANIC(x) ((unsigned)(x) << 20)
+#define D40_WAIT_RESP (1u << 2)
+#define D40_PERMAP(n) ((unsigned)(n) << 9)
+#define D40_D_DREQ  (1u << 15)
+#define D40_INC     (1u << 12)
+struct cb40 { unsigned int ti, src, srci, dst, dsti, len, next, rsvd; };
+static int pi5;
 
 #define SUBFRAMES (HDMI_FRAMES * 2)       /* a buffer: 44.1 kHz frames, 2 channels */
 
@@ -205,7 +238,7 @@ static int wait_bit(unsigned int off, unsigned int bit, int set)
 static int audio_infoframe(void)
 {
   unsigned char b[14] = { 0 };
-  volatile char * ram = (volatile char *)hdmi + RAM_OFF + RAM_AUDIO;
+  volatile char * ram = (volatile char *)hdmi + ram_off + RAM_AUDIO;
   int i, sum = 0x84 + 0x01 + 10;
   R(hdmi, RAM_PACKET_CONFIG) &= ~PACKET_AUDIO;
   if (wait_bit(RAM_PACKET_STATUS, PACKET_AUDIO, 0) < 0) return -1;
@@ -246,7 +279,7 @@ void hdmi_put(int h, const short * pcm)
 
 int hdmi_current(void)
 {
-  unsigned int a = R(dma, DMA_CHAN * 0x100 + DMA_CONBLK);
+  unsigned int a = pi5 ? R(dma, DMA5_CHAN + D40_CB) : R(dma, DMA_CHAN * 0x100 + DMA_CONBLK);
   return a == cb_bus[0] ? 0 : a == cb_bus[1] ? 1 : -1;
 }
 
@@ -277,12 +310,17 @@ int hdmi_open(char * what, int len)
   volatile unsigned int * hdmis;
   int i, n;
 
-  if (!(hdmis = mynos_mapPhysical(HDMI_PHYS, HDMI_PAGES))) return 0;
-  if (!(hd = mynos_mapPhysical(HD_PHYS, 1)) || !(dma = mynos_mapPhysical(DMA_PHYS, 1))) return 0;
+  pi5 = (mynos_piDevices() & MYNOS_PI_RP1) != 0;
+  if (pi5) { v = 8; ram_off = 0x2400; }
+  if (!(hdmis = mynos_mapPhysical(pi5 ? HDMI5_PHYS : HDMI_PHYS, pi5 ? HDMI5_PAGES : HDMI_PAGES)))
+    return 0;
+  if (!(hd = mynos_mapPhysical(pi5 ? HD5_PHYS : HD_PHYS, 1)) ||
+      !(dma = mynos_mapPhysical(pi5 ? DMA5_PAGE : DMA_PHYS, 1)))
+    return 0;
   if (!screen_edid()) return -1;
   /* the HDMI the firmware drives as HDMI (not DVI): 0, else 1 */
   for (n = 0; n < 2; n++) {
-    base = n ? 0x5700 : 0x700;
+    base = pi5 ? (n ? 0x6400 : 0x1400) : n ? 0x5700 : 0x700;
     hdmi = (volatile unsigned int *)((volatile char *)hdmis + base);
     if (R(hdmi, RAM_PACKET_CONFIG) & RAM_PACKET_ENABLE) break;
   }
@@ -303,12 +341,26 @@ int hdmi_open(char * what, int len)
   /* the buffers: two control blocks, then two buffers, in RAM the DMA
      reaches through its uncached alias (below 1 GB, at 0xC0000000) */
   cbs = mynos_dmaAlloc((2 * 32 + 2 * SUBFRAMES * 4 + 4095) / 4096, &phys);
-  if (!cbs || phys >= 0x3C000000UL) return -2;
+  if (!cbs || (!pi5 && phys >= 0x3C000000UL)) return -2;
   bufs[0] = (unsigned int *)(cbs + 2);
   bufs[1] = bufs[0] + SUBFRAMES;
   for (i = 0; i < 192; i++) status_bit[i] = i < 40 && (cs[i / 8] >> (i % 8) & 1);
 
-  for (i = 0; i < 2; i++) {
+  for (i = 0; pi5 && i < 2; i++) {        /* a Pi 5's: 40-bit addresses, as they are */
+    struct cb40 * c = (struct cb40 *)&cbs[i];
+    unsigned long src = phys + 64 + (unsigned long)i * SUBFRAMES * 4;
+    unsigned long dst = HD5_PHYS + hd_off + MAI_DATA;
+    cb_bus[i] = (unsigned int)((phys + (unsigned long)i * 32) >> 5);
+    c->ti = D40_PERMAP(dreq) | D40_D_DREQ | D40_WAIT_RESP;
+    c->src = (unsigned int)src;
+    c->srci = (unsigned int)(src >> 32) | D40_INC;
+    c->dst = (unsigned int)dst;
+    c->dsti = (unsigned int)(dst >> 32);
+    c->len = SUBFRAMES * 4;
+    c->next = (unsigned int)((phys + (unsigned long)(1 - i) * 32) >> 5);
+    c->rsvd = 0;
+  }
+  for (i = 0; !pi5 && i < 2; i++) {
     cb_bus[i] = (unsigned int)((phys + i * 32) | 0xC0000000UL);
     cbs[i].ti = TI_PERMAP(dreq) | TI_SRC_INC | TI_DEST_DREQ | TI_WAIT_RESP;
     cbs[i].src = (unsigned int)((phys + 64 + (unsigned long)i * SUBFRAMES * 4) | 0xC0000000UL);
@@ -317,8 +369,10 @@ int hdmi_open(char * what, int len)
     cbs[i].stride = 0;
     cbs[i].pad[0] = cbs[i].pad[1] = 0;
   }
-  cbs[0].next = cb_bus[1];
-  cbs[1].next = cb_bus[0];
+  if (!pi5) {
+    cbs[0].next = cb_bus[1];
+    cbs[1].next = cb_bus[0];
+  }
   { static const short silence[HDMI_FRAMES * 2]; hdmi_put(0, silence); hdmi_put(1, silence); }
   cache_clean(cbs, 64);
 
@@ -327,7 +381,7 @@ int hdmi_open(char * what, int len)
   R(hd, hd_off + MAI_CTL) = CTL_RESET | CTL_FLUSH | CTL_DLATE | CTL_ERRORE | CTL_ERRORF;
   R(hd, hd_off + MAI_SMP) = mai_smp(AUDIO_CLOCK, OUT_RATE);
   R(hd, hd_off + MAI_FMT) = 8 << 8 | 2 << 16;            /* 44.1 kHz (code 8), PCM */
-  R(hd, hd_off + MAI_THR) = 8 << 24 | 8 << 16 | 6 << 8 | 8;
+  if (!pi5) R(hd, hd_off + MAI_THR) = 8 << 24 | 8 << 16 | 6 << 8 | 8;
   R(hdmi, MAI_CONFIG) = 1u << 27 | 1u << 26 | 0x3;       /* format, bit reversed; 2 channels */
   R(hdmi, MAI_CHANNEL_MAP) = 0x10;                       /* channel 0 to 0, 1 to 1 */
   R(hdmi, AUDIO_PACKET_CONFIG) = 1u << 29 | 1u << 24 | 0xF << 10 | 0x3;
@@ -335,7 +389,23 @@ int hdmi_open(char * what, int len)
   R(hdmi, CTS_0) = (unsigned int)cts;
   R(hdmi, CTS_1) = (unsigned int)cts;
   if (audio_infoframe() < 0) mynos_log("soundd: HDMI's audio infoframe not taken\n");
-  R(hdmi, PHY_OFF + PHY_POWERDOWN) &= ~PHY_RNG_PWRDN;
+  if (!pi5) R(hdmi, PHY_OFF + PHY_POWERDOWN) &= ~PHY_RNG_PWRDN;   /* (vc6: none) */
+
+  if (pi5) {
+    /* the 40-bit channel: stopped, its flags cleared, started at the
+       first control block, with the QoS bcm2712-rpi.dtsi's cell gives */
+    R(dma, DMA5_CHAN + D40_CS) = 0;
+    R(dma, DMA5_CHAN + D40_CS) = D40_END | D40_INT;
+    R(dma, DMA5_CHAN + D40_CB) = cb_bus[0];
+    R(dma, DMA5_CHAN + D40_CS) = D40_PROT | D40_QOS(10) | D40_PANIC(15) | D40_ACTIVE;
+    R(hd, hd_off + MAI_CTL) = 2 << 4 | CTL_WHOLSMP | CTL_CHALIGN | CTL_ENABLE;
+    mynos_sleep(100000);
+    a = R(dma, DMA5_CHAN + D40_CS);
+    snprintf(what, len, "HDMI%d, %lux%lu at %lu.%03lu Hz (pixel clock %lu Hz, N %d, CTS %lu)%s",
+             n, htotal, vtotal, rate / 1000, rate % 1000, pix, OUT_N, cts,
+             (a & D40_ERR) ? ", DMA error" : !(a & D40_ACTIVE) ? ", DMA stopped" : "");
+    return 1;
+  }
 
   /* the DMA channel: on, reset, started at the first control block */
   R(dma, DMA_ENABLE) |= 1u << DMA_CHAN;
