@@ -32,6 +32,40 @@
 unsigned int pci_read32(int bus, int dev, int fn, int reg);   /* libmynos */
 
 static const char * dir = "/disk/hwinfo";
+static char machine_dir[256];
+
+/* the machine's folder in /disk/hwinfo: its processor's name, without
+   the maker, the trademarks and the speed (Celeron-N4120, Atom-N270), so
+   that one stick brings back several machines' (the owner, 12-10: the Y11
+   and the N510 in one trip) */
+static void machine_name(char * out, int max)
+{
+  unsigned int r[13] = { 0 };
+  char words[64], * w, * save = NULL;
+  int k = 0;
+#if defined __x86_64__ || defined __i386__
+  int i;
+  for (i = 0; i < 3; i++)
+    __asm__ volatile ("cpuid" : "=a"(r[4 * i]), "=b"(r[4 * i + 1]), "=c"(r[4 * i + 2]), "=d"(r[4 * i + 3])
+                      : "0"(0x80000002 + i), "2"(0));
+#endif
+  snprintf(words, sizeof words, "%.48s", (char *)r);
+  out[0] = 0;
+  for (w = strtok_r(words, " ", &save); w; w = strtok_r(NULL, " ", &save)) {
+    char * t;
+    if (!strcmp(w, "@")) break;                                /* the speed */
+    while ((t = strstr(w, "(R)")) || (t = strstr(w, "(TM)")) || (t = strstr(w, "(tm)")))
+      memmove(t, strchr(t, ')') + 1, strlen(strchr(t, ')') + 1) + 1);
+    if (!*w || !strcmp(w, "Intel") || !strcmp(w, "CPU") || !strcmp(w, "Processor")) continue;
+    for (t = w; *t && k < max - 2; t++)
+      if ((*t >= 'A' && *t <= 'Z') || (*t >= 'a' && *t <= 'z') || (*t >= '0' && *t <= '9') || *t == '-')
+        out[k++] = *t;
+    if (k < max - 2) out[k++] = '-';
+  }
+  while (k > 0 && out[k - 1] == '-') k--;
+  out[k] = 0;
+  if (!k) snprintf(out, max, "pc");
+}
 
 static FILE * out(const char * name)
 {
@@ -232,6 +266,13 @@ int main(int argc, char ** argv)
     sleep(1);
   }
   if (stat(dir, &st) != 0 || !S_ISDIR(st.st_mode)) return 0;     /* not asked */
+  if (argc == 1) {                              /* this machine's own folder in it */
+    char name[64];
+    machine_name(name, sizeof name);
+    snprintf(machine_dir, sizeof machine_dir, "%s/%s", dir, name);
+    mkdir(machine_dir, 0755);
+    dir = machine_dir;
+  }
   printf("hwinfo: writing %s\n", dir);
   cpu();
   pci();
