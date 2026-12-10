@@ -35,12 +35,15 @@ ashlar = solid(lambda x, y: '-', lambda x, h: '-' if joint_l(x, h) else 'X',
                lambda x, h: '-' if joint_r(x, h) else hatch(x, h))
 
 # the floor: gypsum slabs, their joints along the axes (each tile draws its
-# two far edges: the near ones are its neighbours')
-def floor():
+# two far edges: the near ones are its neighbours'); a light stipple on
+# them, in rows along the axes, so a pit (no slab: black) shows at once
+def floor(stipple=True):
     g = grid()
     for x in range(32):
         for y in range(ftop(x), ybot(x) + 1):
             g[y][x] = 'X' if y == ftop(x) else '-'
+            u, v = x - 2 * y, x + 2 * y        # along the two axes
+            if stipple and y > ftop(x) + 1 and y < ybot(x) and u % 8 == 4 and v % 8 == 0: g[y][x] = 'X'
     return g
 
 # a larnax: a Minoan clay chest; its lid (a rim round the top), a painted
@@ -246,16 +249,6 @@ def horns():
     return p.g
 
 # a rock to sit on (Ariadne's): a boulder, lit above and to the left
-# Ariadne's seat: a bench of dressed gypsum, as along the walls at
-# Knossos: its top a slab with a moulded edge (a line round it), its
-# sides plain, a groove under the slab
-def bench_top(x, y):
-    d = y - ytop(x); e = ymid(x) - y
-    return 'X' if d == 2 or e == 2 else '-'
-def bench_l(x, h): return '-' if h == 3 else 'X'
-def bench_r(x, h): return '-' if h == 3 else hatch(x, h)
-def bench(): return solid(bench_top, bench_l, bench_r)
-
 def rock():
     g = grid()
     import random
@@ -322,4 +315,3 @@ print(out('grass', grass(), True))
 print(out('thread_turn', thread_turn(), True))     # 13: the hedge's, gone with the courtyard's edges
 print(out('maze', maze))
 print(out('horns', horns()))
-print(out('bench', bench()))

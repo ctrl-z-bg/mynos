@@ -412,7 +412,7 @@ let chance_text n = if is_pow2 n then Printf.sprintf "rand() & %d == 0" (n - 1) 
 let iso_actor decls dline (a : actor) =
   let w = match List.find_map (fun d -> match d.d with World w when w.wkind = "iso" -> Some w.wname | _ -> None) decls with
     | Some w -> w | None -> err dline "%s: an iso actor needs a world W = iso" a.aname in
-  let ours = [ "iso"; "walker"; "picture"; "height"; "foot"; "x"; "y"; "z"; "speed"; "jump"; "slot"; "turns"; "steps" ] in
+  let ours = [ "iso"; "walker"; "picture"; "height"; "foot"; "x"; "y"; "z"; "speed"; "jump"; "slot"; "turns"; "steps"; "stride" ] in
   let num k d = match List.assoc_opt k a.aopts with Some (Some e) -> int_of dline e | Some None -> err dline "%s: %s N" a.aname k | None -> d in
   (match List.assoc_opt "iso" a.aopts with
    | Some (Some { e = Name "walker"; _ }) -> ()
@@ -425,11 +425,17 @@ let iso_actor decls dline (a : actor) =
   (* turns: P is the first of four pictures, one for each way it faces: +y
      (down-left on the screen), +x (down-right), -x (up-left), -y
      (up-right); steps N: each of them the first of N, in turn as it walks
-     (a frame every 6) *)
+     (a frame every 6; stride S: the first standing, the others the walk,
+     the next every S units walked, the feet keeping to the ground, still
+     when it pushes against a wall) *)
   let turns = match List.assoc_opt "turns" a.aopts with
     | Some None -> true | None -> false | Some (Some _) -> err dline "%s: turns (no value)" a.aname in
   let steps = num "steps" 1 in
   if steps < 1 || steps > 8 then err dline "%s: steps 1 to 8" a.aname;
+  let stride = num "stride" 0 in
+  if stride < 0 || stride > 32 then err dline "%s: stride 1 to 32" a.aname;
+  if stride > 0 && steps < 2 then err dline "%s: stride S with steps N (2 or more)" a.aname;
+  let paced = if stride > 0 then "; pace += 1" else "" in
   let picture = Printf.sprintf "%s%s%s" pic
       (if turns then Printf.sprintf " + look * %d" steps else "")
       (if steps > 1 then " + step" else "") in
@@ -439,6 +445,17 @@ let iso_actor decls dline (a : actor) =
         elif move.y < 0: look = 3
         elif move.x > 0: look = 1
         elif move.x < 0: look = 2
+%s
+        if look * %d + step != was: moved = true|} steps
+      (if stride > 0 then Printf.sprintf {|
+        if pace >= %d:
+            pace -= %d
+            step += 1
+            if step >= %d: step = 1
+        if move.x == 0 and move.y == 0:
+            pace = 0
+            step = 0|} stride stride steps
+       else Printf.sprintf {|
         if move.x != 0 or move.y != 0:
             pace += 1
             if pace >= 6:
@@ -447,8 +464,7 @@ let iso_actor decls dline (a : actor) =
                 if step >= %d: step = 0
         else:
             pace = 0
-            step = 0
-        if look * %d + step != was: moved = true|} steps steps steps in
+            step = 0|} steps) steps in
   let text = Printf.sprintf {|actor %s:
     wx: u8 = %d
     wy: u8 = %d
@@ -462,10 +478,10 @@ let iso_actor decls dline (a : actor) =
     proc act_():
         moved = not shown
         repeat %d:
-            if move.x > 0 and %s.free(wx + 1, wy, wz, %d, %d, %d): wx += 1; moved = true
-            if move.x < 0 and %s.free(wx - 1, wy, wz, %d, %d, %d): wx -= 1; moved = true
-            if move.y > 0 and %s.free(wx, wy + 1, wz, %d, %d, %d): wy += 1; moved = true
-            if move.y < 0 and %s.free(wx, wy - 1, wz, %d, %d, %d): wy -= 1; moved = true
+            if move.x > 0 and %s.free(wx + 1, wy, wz, %d, %d, %d): wx += 1; moved = true%s
+            if move.x < 0 and %s.free(wx - 1, wy, wz, %d, %d, %d): wx -= 1; moved = true%s
+            if move.y > 0 and %s.free(wx, wy + 1, wz, %d, %d, %d): wy += 1; moved = true%s
+            if move.y < 0 and %s.free(wx, wy - 1, wz, %d, %d, %d): wy -= 1; moved = true%s
         if pressed fire and up == 0 and wz == %s.floor(wx, wy, wz, %d, %d): up = %d
         if up > 0:
             up -= 1
@@ -479,7 +495,7 @@ let iso_actor decls dline (a : actor) =
             shown = true
     update:
         act_()
-|} a.aname (num "x" 16) (num "y" 16) (num "z" 0) speed w f f h w f f h w f f h w f f h w f f jump w f f h w f f facing w slot picture in
+|} a.aname (num "x" 16) (num "y" 16) (num "z" 0) speed w f f h paced w f f h paced w f f h paced w f f h paced w f f jump w f f h w f f facing w slot picture in
   match parse_text text with
   | [ { d = Actor g; _ } ] ->
     let mine m = List.exists (fun (x : proc) -> x.name = m) a.methods in

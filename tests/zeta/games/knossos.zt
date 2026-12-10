@@ -9,8 +9,8 @@
 # frames: 200
 # expect log: title
 # scenario: start
-# The game begins outside the palace, in its courtyard, Ariadne on her
-# bench out in the field, no thread laid yet.
+# The game begins outside the palace, in its courtyard, Ariadne standing
+# out in the field, no thread laid yet.
 # frames: 200
 # input: 60:SPACE 66:
 # expect log: room 64 at 50 50
@@ -88,6 +88,12 @@
 # frames: 300
 # input: 60:SPACE 66: 80:LEFT 130: 130:UP 260:
 # expect log: room 64 at 50 50
+# scenario: meet
+# Theseus does not walk through Ariadne: he stops beside her (the last
+# frame).
+# frames: 400
+# input: 60:SPACE 66: 80:DOWN 160: 160:LEFT 360:
+# expect log: room 64 at 50 50
 # scenario: back
 # Out of the palace on the way back: the thread on the grass, from the
 # door turning to Ariadne's hand (the last frame shows it).
@@ -148,7 +154,6 @@ const GRASS = 12                            # outside: the courtyard's
 const THREAD_TURN = 13                      # the thread turning (from north to west)
 const MAZE = 14                             # the labyrinth of the coins, carved in a wall
 const HORNS = 15                            # the horns of consecration
-const BENCH = 16                            # Ariadne's seat, a gypsum bench
 const OUTSIDE = 64                          # the courtyard before the palace: a room of its own
 const THREAD_X = 8                          # Ariadne's thread on a slab, along x, along y
 const THREAD_Y = 9
@@ -164,6 +169,8 @@ var lives: u8 = 3
 var hint_t: u8 = 0                          # frames the hint stays
 var ex: u8 = 50                             # where the hero came in
 var ey: u8 = 50
+var ox: u8 = 50                             # where the hero was (Ariadne stops him)
+var oy: u8 = 50
 # Ariadne's thread: each room's door Theseus first came in by (1 west,
 # 2 east, 3 north, 4 south; 0 never there): the way he came, back
 var came: u8[65]
@@ -175,7 +182,11 @@ var st_x: u8[2]
 var st_y: u8[2]
 var st_z: u8[2]
 
-actor Hero iso walker picture theseus turns steps 2 foot 14 height 30 x 50 y 50 jump 10 speed 2:
+# Theseus: the walker moves his legs (seven each way: standing, a walk of
+# six, the next every 3 units he walks, his feet keeping to the ground);
+# each names his top half, one each way, composed over them as they are
+# placed (objects.txt: top theseus 23)
+actor Hero iso walker picture legs turns steps 7 stride 3 foot 14 height 30 x 50 y 50 jump 10 speed 2:
     hurt_t: u8
 
 # a room entered (by its door side: 1 west, 2 east, 3 north, 4 south; 0
@@ -203,10 +214,12 @@ proc enter_room(r: u8, x: u8, y: u8, side: u8) bank 4:
     palace.draw(255)
     hero.wx = x
     hero.wy = y
+    ox = x
+    oy = y
     hero.wz = 0
     hero.up = 0
     hero.shown = false
-    if r == OUTSIDE: palace.place(3, ariadne, AX, AY, 12)
+    if r == OUTSIDE: palace.place(3, ariadne, AX, AY, 0)
     else:
         let k: u8 = LAB[r]
         if k != 255 and got & BIT[k] == 0 and not escaping: palace.place(1, labrys, LX[k], LY[k], LZ[k])
@@ -216,12 +229,12 @@ proc enter_room(r: u8, x: u8, y: u8, side: u8) bank 4:
 # the courtyard before the palace (outside): an open field of grass; north
 # the palace's front, three courses of ashlar, its door in the middle
 # between two red columns (a propylon), the labyrinth of the coins carved
-# either side, the horns of consecration on its top; Ariadne on her bench
+# either side, the horns of consecration on its top; Ariadne standing
 # out in the field, away from the door (west of its line, so Theseus
 # never passes her on screen). Her thread is not laid yet when Theseus
 # sets out (he unwinds it as he goes); on his way back it runs on the
 # grass from the door, turning to her hand
-const AX = 17                               # Ariadne on her bench (cell 1, 5)
+const AX = 17                               # Ariadne (cell 1, 5)
 const AY = 81
 proc courtyard() bank 4:
     palace.clear(0)
@@ -243,7 +256,6 @@ proc courtyard() bank 4:
             palace.set(x, 1, 0, COLUMN)
             palace.set(x, 1, 1, SHAFT)
             palace.set(x, 1, 2, CAPITAL)
-    palace.set(1, 5, 0, BENCH)
     if escaping:
         for y in 0 .. 5: palace.set(3, y, 0, THREAD_Y)
         palace.set(3, 5, 0, THREAD_TURN)
@@ -274,7 +286,7 @@ proc build(r: u8) bank 4:
         palace.set(c & 7, (c >> 3) & 7, c >> 6, IB[k])
 
 # a door in a back wall: the floor, the wall above it gone
-proc doorway(x: u8, y: u8):
+proc doorway(x: u8, y: u8) bank 4:
     palace.set(x, y, 0, SLAB)
     palace.set(x, y, 1, 0)
     palace.set(x, y, 2, 0)
@@ -344,7 +356,7 @@ screen Title music labyrinth_m:
         if start_escape != 0: go Escape
         else: go Play
 
-scene Play music labyrinth_m:
+scene Play music labyrinth_m bank 4:
     enter:
         if not hero.alive: spawn Hero()
         if start_room == OUTSIDE: enter_room(OUTSIDE, 50, 50, 4)
@@ -379,6 +391,13 @@ proc step() -> bool bank 4:
         if hero.wx < 2: hero.wx = 2
         if hero.wx > 96: hero.wx = 96
         if hero.wy > 96: hero.wy = 96
+        # nor does he walk through Ariadne: a step into her is undone
+        if hero.wx + W > AX and hero.wx < AX + 14 and hero.wy + W > AY and hero.wy < AY + 14:
+            hero.wx = ox
+            hero.wy = oy
+            hero.shown = false
+        ox = hero.wx
+        oy = hero.wy
     if hero.wz == 0:
         if hero.wx == 0:
             enter_room(room - 1, 96, 50, 2)
@@ -454,7 +473,7 @@ proc fallen() bank 4:
 # and out of its south door before the palace falls (SECONDS); stones
 # falling into the rooms, landing as rubble (a full layer: jumped over),
 # crushing Theseus if he is under one; the border shaking, a rumble
-scene Escape music escape_m:
+scene Escape music escape_m bank 4:
     enter:
         escaping = true
         left = SECONDS
@@ -467,7 +486,7 @@ scene Escape music escape_m:
         palace.update()
         if step(): return
         if room == OUTSIDE:
-            # out: the clock stopped, no stones; Ariadne waiting on her bench
+            # out: the clock stopped, no stones; Ariadne waiting
             if hero.wx + 33 > AX + 7 and hero.wx < AX + 33 and hero.wy + 33 > AY + 7 and hero.wy < AY + 33:
                 go Escaped
             return
@@ -530,7 +549,7 @@ proc land(k: u8) bank 4:
 
 # the duel's end (duel/fight.zt): won, the escape; lost, a life, and the
 # duel again
-proc duel_over(won: bool):
+proc duel_over(won: bool) bank 4:
     if won:
         go Escape
     else:

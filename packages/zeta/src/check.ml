@@ -952,7 +952,8 @@ let scrollers : scroller list ref = ref []
 type iso_info = { i_x : int; i_y : int; i_z : int; i_attr : int; i_blocks : string list; i_rooms : string list;
                   i_flat : bool list;          (* a block flat: drawn before the objects *)
                   i_shifts : int;              (* its objects' shifted copies: 8, or 4 (each 2 pixels) *)
-                  i_pics : (string * (int * int * int * int * int * string)) list }   (* bytes a line, lines, pixels, footprint, base, data *)
+                  i_pics : (string * (int * int * int * int * int * string)) list;   (* bytes a line, lines, pixels, footprint, base, data *)
+                  i_tops : (int * int) list }  (* each picture's top (top NAME LINE): its number and the line it starts at; 255 none *)
                   (* the objects' pictures: name, (bytes a line, lines, pixels, footprint, 8 shifted copies) *)
 let iso_worlds : (string * iso_info) list ref = ref []
 let iso_built = ref false                     (* W.set, W.clear: a room the game builds (draw(255)) *)
@@ -983,7 +984,10 @@ let iso_rom (_, i) =
       match fits with
       | Some bk -> cur := Some (bk, snd (Option.get !cur) + size); bk
       | None ->
-        let free = List.filter (fun bk -> not (List.mem bk !reserved_banks)) ((if !bank7 then [] else [ 7 ]) @ [ 1; 3; 4; 6 ]) |> List.sort compare in
+        (* the audio bank last: its songs, effects and players go after
+           the pictures there, so the others are filled first *)
+        let free = List.filter (fun bk -> not (List.mem bk !reserved_banks)) ((if !bank7 then [] else [ 7 ]) @ [ 1; 3; 4; 6 ])
+                   |> List.sort (fun a b -> compare (a = !audio_bank, a) (b = !audio_bank, b)) in
         (match free with
          | bk :: _ ->
            if size > 0xFDFD - 0xC000 then err 0 "an isometric picture of %d bytes: a bank holds %d" size (0xFDFD - 0xC000);
@@ -1004,7 +1008,14 @@ let iso_rom (_, i) =
     List.iteri (fun k (_, (_, _, _, _, _, d)) ->
         let bk = List.nth banks k in
         let out = if bk = 255 then b else List.assoc bk !iso_banks in
-        Buffer.add_string out (Printf.sprintf "zi_pic_%d:\n" k); bytes_to out d) i.i_pics
+        Buffer.add_string out (Printf.sprintf "zi_pic_%d:\n" k); bytes_to out d) i.i_pics;
+    if List.exists (fun (t, _) -> t <> 255) i.i_tops then begin
+      Buffer.add_string b "zi_tops:\n";
+      List.iter (fun (t, k) -> Buffer.add_string b (Printf.sprintf "    db %d,%d\n" t k)) i.i_tops;
+      (* zi_comp's buffer: the largest whole *)
+      let most = List.fold_left2 (fun m (t, _) (_, (wb, h, _, _, _, _)) -> if t = 255 then m else max m (wb * h * 2)) 0 i.i_tops i.i_pics in
+      Buffer.add_string b (Printf.sprintf "zi_cbuf:\n    ds %d\n" most)
+    end
   end;
   Buffer.add_string b "zi_rooms_addr:\n";
   List.iteri (fun k _ -> Buffer.add_string b (Printf.sprintf "    dw zi_room_%d\n" k)) i.i_rooms;
@@ -3594,7 +3605,7 @@ let load_iso line (w : Syntax.world) =
                   | Some n -> Bytes.set b ((z * ny + y) * nx + x) (Char.chr n)
                   | None -> err line "%s: room %d: '%c' is not in the legend" w.wfile k c) r) rows) ls;
     Bytes.to_string b in
-  (* the objects' pictures: "object NAME [foot N]", then up to 48 lines of
+  (* the objects' pictures: "object NAME [foot N] [base N] [width N]", then up to 48 lines of
      up to 24 characters (as a block's); or "object NAME mirror OTHER [foot
      N]", OTHER's picture (drawn above) the other way round, as wide (an
      object facing the other way: Knossos's Theseus). 8 copies, each shifted
@@ -3604,15 +3615,16 @@ let load_iso line (w : Syntax.world) =
     | Some (Some { Syntax.e = Int 4; _ }) -> 4
     | Some (Some { Syntax.e = Int 8; _ }) | None -> 8
     | Some _ -> err line "world %s = iso … shifts 4 (or 8)" w.wname in
+  let tops_out = ref [] in
   let pics = match List.assoc_opt "objects" w.wopts with
     | Some (Some { Syntax.e = Str f; _ }) ->
-      let ps = ref [] and cur = ref None in
+      let ps = ref [] and cur = ref None and widths = Hashtbl.create 8 and tops = Hashtbl.create 8 in
       let close () = match !cur with Some (n, foot, rows, m) -> ps := (n, foot, List.rev rows, m) :: !ps; cur := None | None -> () in
       List.iter (fun l ->
           let t = String.trim l in
           if String.starts_with ~prefix:"object " t then begin
             close ();
-            let bad () = err line "%s: object NAME [mirror OTHER] [foot N] [base N]" f in
+            let bad () = err line "%s: object NAME [mirror OTHER] [foot N] [base N] [width N] [top OTHER LINE]" f in
             let num k = match int_of_string_opt k with Some v -> v | None -> bad () in
             match String.split_on_char ' ' t |> List.filter (( <> ) "") with
             | _ :: n :: opts ->
@@ -3620,6 +3632,8 @@ let load_iso line (w : Syntax.world) =
                 | [] -> (foot, base, m)
                 | "foot" :: k :: r -> go (num k, base, m) r
                 | "base" :: k :: r -> go (foot, num k, m) r
+                | "width" :: k :: r -> Hashtbl.replace widths n (num k); go (foot, base, m) r
+                | "top" :: t :: k :: r -> Hashtbl.replace tops n (t, num k); go (foot, base, m) r
                 | "mirror" :: o :: r -> go (foot, base, Some o) r
                 | _ -> bad () in
               let foot, base, m = go (12, 0, None) opts in
@@ -3632,17 +3646,23 @@ let load_iso line (w : Syntax.world) =
             | Some (n, foot, rows, None) -> cur := Some (n, foot, l :: rows, None)
             | None -> err line "%s: an object's picture begins with \"object NAME\"" f) (String.split_on_char '\n' (read_rel line f));
       close ();
-      (* its width: up to its last column with something in it *)
-      let width rows = List.fold_left (fun m r ->
-          let k = ref (String.length r) in
-          while !k > 0 && (r.[!k - 1] = '.' || r.[!k - 1] = ' ') do decr k done;
-          max m !k) 0 rows in
+      (* its width: up to its last column with something in it, or width
+         N (pictures that make one, as Knossos's Theseus's top half and
+         his legs: centred alike) *)
+      let width ?n rows =
+        let w = List.fold_left (fun m r ->
+            let k = ref (String.length r) in
+            while !k > 0 && (r.[!k - 1] = '.' || r.[!k - 1] = ' ') do decr k done;
+            max m !k) 0 rows in
+        match Option.bind n (Hashtbl.find_opt widths) with
+        | Some v when v < w -> err line "%s: object %s: width %d, its picture is %d across" f (Option.get n) v w
+        | Some v -> v | None -> w in
       let drawn = List.rev !ps in
       let ps = List.map (fun (n, foot, rows, m) -> match m with
-          | None -> (n, foot, rows, width rows)
+          | None -> (n, foot, rows, width ~n:(fst n) rows)
           | Some o -> (match List.find_opt (fun ((n', _), _, _, m') -> n' = o && m' = None) drawn with
               | Some (_, _, src, _) ->
-                let w = width src in
+                let w = width ~n:o src in
                 let pad r = if String.length r >= w then String.sub r 0 w else r ^ String.make (w - String.length r) '.' in
                 (n, foot, List.map (fun r -> String.init w (fun i -> (pad r).[w - 1 - i])) src, w)
               | None -> err line "%s: object %s mirror %s: no picture %s drawn above" f (fst n) o o)) drawn in
@@ -3666,11 +3686,30 @@ let load_iso line (w : Syntax.world) =
                 done) rows
           done;
           (n, (wb, h, w, foot, base, Buffer.contents b))) ps
+      |> fun pics ->
+      (* top OTHER LINE: OTHER drawn over this picture, this one from
+         OTHER's line LINE on (a figure in two parts, composed as it is
+         placed: zi_comp); its lines in the table the whole's *)
+      let tops_of = List.map (fun (n, (wb, h, w, foot, base, d)) ->
+          match Hashtbl.find_opt tops n with
+          | None -> (n, (wb, h, w, foot, base, d)), (255, 0)
+          | Some (t, k) ->
+            (match List.find_index (fun (p, _) -> p = t) pics with
+             | None -> err line "%s: object %s top %s: no picture %s" f n t t
+             | Some ti ->
+               let (twb, th, tw, _, _, _) = List.assoc t pics in
+               if Hashtbl.mem tops t then err line "%s: object %s top %s: %s has a top of its own" f n t t;
+               if tw <> w || twb <> wb then err line "%s: object %s top %s: as wide as it (width N on both)" f n t;
+               if k + h < th || k < 0 then err line "%s: object %s top %s %d: its lines end at %d, before the top's (%d)" f n t k (k + h) th;
+               (n, (wb, k + h, w, foot, base, d)), (ti, k))) pics in
+      tops_out := List.map snd tops_of;
+      List.map fst tops_of
     | Some _ -> err line "world %s = iso … objects \"FILE\"" w.wname
     | None -> [] in
   if List.length pics > 128 then err line "world %s = iso: 128 objects' pictures at most" w.wname;
   { i_x = nx; i_y = ny; i_z = nz; i_attr = attr; i_blocks = List.map (fun (_, r) -> picture r) blocks;
-    i_rooms = List.mapi cells rooms; i_flat = List.map (fun ((_, f), _) -> f) blocks; i_pics = pics; i_shifts = iso_shifts }
+    i_rooms = List.mapi cells rooms; i_flat = List.map (fun ((_, f), _) -> f) blocks; i_pics = pics; i_shifts = iso_shifts;
+    i_tops = (if !tops_out = [] then List.map (fun _ -> (255, 0)) pics else !tops_out) }
 
 let load_world line (w : Syntax.world) =
   let opt k = match List.assoc_opt k w.wopts with Some (Some e) -> Some e | _ -> None in
@@ -6732,5 +6771,6 @@ let check (decls : Syntax.decl list) : game =
                                          "ZI_ATTR", i.i_attr ]) !iso_worlds
       @ (if !iso_banks <> [] then [ "ZI_BANKED", 1 ] else [])
       @ (if List.exists (fun (_, i) -> i.i_shifts = 4) !iso_worlds then [ "ZI_SH4", 1 ] else [])
+      @ (if List.exists (fun (_, i) -> List.exists (fun (t, _) -> t <> 255) i.i_tops) !iso_worlds then [ "ZI_COMP", 1 ] else [])
       @ (if !iso_built then [ "ZI_RBUF", 1 ] else []);
     clash = !sprite_mode = "clash"; masked = !sprite_mode = "masked" && String.starts_with ~prefix:"zx" !build_target; uses_s5 = !uses_s5 || !Lib.bitmap_rooms <> [] }
