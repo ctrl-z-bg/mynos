@@ -252,6 +252,14 @@ struct xdev {
 static struct xdev xdevs[MAXX];
 static unsigned long * dcbaa;
 static struct usb_hc hc;
+/* the controllers (a Pi 5's RP1: two DWC3s), each its usb_hc; this file's
+   state the selected one's (sel: swapped in at each call, all of them
+   under usbd's one lock) */
+#define MAXXHC 2
+static struct usb_hc xhcs[MAXXHC];
+static int nxhc, xcur;
+#define HC (&xhcs[xcur])
+static void sel(struct usb_hc * h);
 
 #define X(D) ((struct xdev *)(D)->x)
 
@@ -324,7 +332,7 @@ static void other_event(struct event * e)
 static void events(struct usb_hc * h)
 {
   struct event e;
-  (void)h;
+  sel(h);
   while (next_event(&e)) other_event(&e);
 }
 
@@ -421,7 +429,7 @@ static struct xstream xstreams[MAXSTREAM];
 
 static void iso_start(struct stream * st)
 {
-  struct xstream * xs = XS(st);
+  struct xstream * xs = (sel(st->d->hc), XS(st));
   int want = (AHEAD_MS * 8) >> st->interval;
   if (want > ISO_RING - 4) want = ISO_RING - 4;
   if (want < 2) want = 2;
@@ -468,7 +476,7 @@ static void stream_event(struct xstream * xs, struct event * e)
 static int iso_open(struct stream * st, const unsigned char * e, const char ** why)
 {
   struct dev * d = st->d;
-  struct xdev * x = X(d);
+  struct xdev * x = (sel(d->hc), X(d));
   struct xstream * xs;
   volatile unsigned int * c;
   int i, dci = dci_of(e[2]), cc;
@@ -520,7 +528,7 @@ static void drop(struct xdev * x, int dci)
 
 static void iso_close(struct stream * st, int gone)
 {
-  struct xstream * xs = XS(st);
+  struct xstream * xs = (sel(st->d->hc), XS(st));
   if (!xs) return;
   xs->used = 0;
   st->x = NULL;
@@ -578,6 +586,7 @@ static int address(struct dev * d)
   struct xdev * x;
   volatile unsigned int * c;
   int i, slot = 0, cc;
+  sel(d->hc);
   for (i = 0; i < MAXX && xdevs[i].used; i++) ;
   if (i == MAXX) { mynos_log("usbd: port %s: too many devices\n", d->loc); return -1; }
   x = &xdevs[i];
@@ -620,7 +629,7 @@ static int address(struct dev * d)
 /* a full-speed device's endpoint 0: its size, from its descriptor */
 static void ep0_size(struct dev * d, int mps)
 {
-  struct xdev * x = X(d);
+  struct xdev * x = (sel(d->hc), X(d));
   volatile unsigned int * c;
   if (mps == max_packet0(d->speed)) return;
   c = ctx(x->in_ctx, 0); c[0] = 0; c[1] = 0x2;
@@ -632,7 +641,7 @@ static void ep0_size(struct dev * d, int mps)
 /* a device gone: its slot disabled */
 static void forget(struct dev * d)
 {
-  struct xdev * x = X(d);
+  struct xdev * x = (sel(d->hc), X(d));
   int i;
   if (!x) return;
   for (i = 0; i < MAXSTREAM; i++)
@@ -667,7 +676,7 @@ static void ep0_recover(struct xdev * x)
 static int control(struct dev * d, int type, int req, int value, int index, int length,
                    unsigned char * buf)
 {
-  struct xdev * x = X(d);
+  struct xdev * x = (sel(d->hc), X(d));
   unsigned long setup = (unsigned long)(type & 0xFF) | (unsigned long)(req & 0xFF) << 8 |
                         (unsigned long)(value & 0xFFFF) << 16 |
                         (unsigned long)(index & 0xFFFF) << 32 |
@@ -703,7 +712,7 @@ static int control(struct dev * d, int type, int req, int value, int index, int 
 
 static int open_ep(struct dev * d, const unsigned char * e, int burst, int drop_it)
 {
-  struct xdev * x = X(d);
+  struct xdev * x = (sel(d->hc), X(d));
   int dci = dci_of(e[2]), mps = e[4] | (e[5] & 7) << 8, bulk = (e[3] & 3) == 2, cc;
   struct ring * r;
   volatile unsigned int * c;
@@ -747,7 +756,7 @@ static int open_ep(struct dev * d, const unsigned char * e, int burst, int drop_
    configuration); another: taken out of the slot */
 static void close_ep(struct dev * d, int addr)
 {
-  struct xdev * x = X(d);
+  struct xdev * x = (sel(d->hc), X(d));
   int dci = dci_of(addr);
   if (!x || !x->ready[dci]) return;
   if (x->type[dci] == 2) { x->ready[dci] = 0; return; }
@@ -756,7 +765,7 @@ static void close_ep(struct dev * d, int addr)
 
 static void recover(struct dev * d, int addr, int status)
 {
-  struct xdev * x = X(d);
+  struct xdev * x = (sel(d->hc), X(d));
   int dci = dci_of(addr);
   if (!x) return;
   cache_drop(x->out_ctx, PAGE);
@@ -768,7 +777,7 @@ static void recover(struct dev * d, int addr, int status)
 
 static int intr(struct dev * d, int addr, int len)
 {
-  struct xdev * x = X(d);
+  struct xdev * x = (sel(d->hc), X(d));
   int dci = dci_of(addr);
   if (!x || x->type[dci] != 3) return -1;
   if (len > 0 && len <= PAGE) x->len[dci] = len;
@@ -790,7 +799,7 @@ static unsigned long bulk_bus;
    from 0) and the device's (CLEAR_FEATURE ENDPOINT_HALT) */
 static int clear(struct dev * d, const unsigned char * e, int burst)
 {
-  struct xdev * x = X(d);
+  struct xdev * x = (sel(d->hc), X(d));
   int dci = dci_of(e[2]), state;
   unsigned char none[1];
   if (!x) return -1;
@@ -805,7 +814,7 @@ static int clear(struct dev * d, const unsigned char * e, int burst)
 static int bulk(struct dev * d, int addr, const unsigned char * e, int burst,
                 unsigned char * buf, int len, int limit, const char ** why)
 {
-  struct xdev * x = X(d);
+  struct xdev * x = (sel(d->hc), X(d));
   int dci = dci_of(addr), cc, residue = 0, in = (addr & 0x80) != 0;
   unsigned long at;
   if (!x) { *why = "the device went"; return -1; }
@@ -880,7 +889,7 @@ static void port_scan(int n)
     return;
   }
   usb_nap(20000);             /* the device's recovery after the reset */
-  usb_attach(&hc, n, 0, PS_SPEED(v), NULL, 0);
+  usb_attach(HC, n, 0, PS_SPEED(v), NULL, 0);
 }
 
 /* a root port's change (mynos-e35k.2, .15): the device there gone when
@@ -891,7 +900,7 @@ static void port_scan(int n)
 static void root_port_change(int p, unsigned int v)
 {
   int attached = 0, ms;
-  struct dev * d = usb_root_device(&hc, p);
+  struct dev * d = usb_root_device(HC, p);
   if (d) {
     if (!(v & PS_CCS) || (v & (1u << 17))) usb_detach(d);    /* (CSC: a new connection) */
     else attached = 1;
@@ -909,13 +918,13 @@ static void root_port_change(int p, unsigned int v)
   }
 }
 
+static int ports_scanned;              /* (its root ports seen once) */
 static void ports(struct usb_hc * h)
 {
-  static int scanned;
   int n;
-  (void)h;
-  if (!scanned) {
-    scanned = 1;
+  sel(h);
+  if (!ports_scanned) {
+    ports_scanned = 1;
     for (n = 1; n <= (int)max_ports; n++) port_scan(n);
     return;
   }
@@ -1151,46 +1160,86 @@ static struct usb_hc hc = {
   .iso_close = iso_close,
 };
 
-/* a root port with a device on it (PORTSC's CCS) */
-static int any_connected(void)
+/* ---- more than one controller ---- */
+
+/* this file's state, one controller's: kept while another is selected */
+#define XSTATE(F) F(mmio) F(mmio_len) F(op) F(rt) F(db) F(max_slots) F(max_ports) \
+  F(ctx_size) F(ev) F(ev_bus) F(ev_i) F(ev_cycle) F(cmd) F(xdevs) F(dcbaa) F(port_pending) \
+  F(xstreams) F(ctl_dma) F(ctl_bus) F(bulk_dma) F(bulk_bus) F(ports_scanned)
+#define X_DECL(N) __typeof__(N) N;
+#define X_SAVE(N) memcpy(&xsaved[xcur].N, (const void *)&N, sizeof N);
+#define X_LOAD(N) memcpy((void *)&N, &xsaved[k].N, sizeof N);
+struct xstate { XSTATE(X_DECL) };
+static struct xstate xsaved[MAXXHC];
+
+static void sel_k(int k)
 {
-  unsigned int p;
-  for (p = 0; p < max_ports; p++)
-    if (R32(op, 0x400 + 0x10 * p) & 1) return 1;
-  return 0;
+  if (k == xcur) return;
+  XSTATE(X_SAVE)
+  xcur = k;
+  XSTATE(X_LOAD)
 }
 
-/* the xHCI on PCI, started: NULL if there is none, or it did not start.
-   A Pi 5's: the RP1's two DWC3s (its ports, and the Pi 500's keyboard):
-   one driven for now, the first with a device on it (else the first) */
+static void sel(struct usb_hc * h)
+{
+  int k = (int)(h - xhcs);
+  if (k >= 0 && k < nxhc) sel_k(k);
+}
+
+/* a new controller's: this file's state as at its start, selected */
+static void fresh(int k)
+{
+  if (k != xcur) {
+    XSTATE(X_SAVE)
+    xcur = k;
+  }
+  memset(&xsaved[k], 0, sizeof xsaved[k]);
+  xsaved[k].ev_cycle = 1;
+  XSTATE(X_LOAD)
+}
+
+/* the xHCIs, started: each call the next, NULL when there are no more.
+   A PC's: the first on PCI. A Pi 5's: the RP1's two DWC3s (its ports,
+   the Pi 500's keyboard), where the firmware puts them (pciex4_reset=0),
+   else where Linux does */
 struct usb_hc * xhci_find(void)
 {
+  static int found, given;
   int bus, dev, fn;
+  if (found) return given < nxhc ? &xhcs[given++] : NULL;
+  found = 1;
   if (mynos_piDevices() & MYNOS_PI_RP1) {
-    /* where the firmware puts it (pciex4_reset=0), where Linux does */
     static const unsigned long rp1[2] = { 0x1C00000000UL, 0x1F00000000UL };
     int b, k;
     dma_off = 0x1000000000UL;
-    for (b = 0; b < 2; b++)
-      for (k = 0; k < 2; k++) {
+    for (b = 0; b < 2 && !nxhc; b++)
+      for (k = 0; k < 2 && nxhc < MAXXHC; k++) {
+        fresh(nxhc);
         if (start_at(rp1[b] + 0x200000UL + 0x100000UL * (unsigned long)k, 1) < 0) continue;
-        mynos_sleep(500000);            /* the ports' connections seen */
-        if (any_connected() || k == 1) {
-          mynos_log("usbd: the RP1's USB %d at %lx\n", k, rp1[b]);
-          /* the controller reaching RAM (its rings): a no-op's completion */
-          int cc = command(0, 0, TRB_TYPE(T_NOOP_CMD), NULL);
-          if (cc != 1)
-            mynos_log("usbd: the RP1's xHCI does not reach RAM: a no-op command %d (USBSTS %08x)\n",
-                      cc, R32(op, USBSTS));
-          return &hc;
+        /* the controller reaching RAM (its rings): a no-op's completion */
+        int cc = command(0, 0, TRB_TYPE(T_NOOP_CMD), NULL);
+        if (cc != 1) {
+          mynos_log("usbd: the RP1's USB %d does not reach RAM: a no-op command %d (USBSTS %08x)\n",
+                    k, cc, R32(op, USBSTS));
+          R32(op, USBCMD) &= ~CMD_RS;
+          continue;
         }
-        R32(op, USBCMD) &= ~CMD_RS;     /* none here: the other */
+        mynos_log("usbd: the RP1's USB %d at %lx\n", k, rp1[b]);
+        xhcs[nxhc] = hc;
+        nxhc++;
       }
-    mynos_sleep(25000000);            /* (said again, last on the screen) */
-    mynos_log("usbd: the RP1's USB did not start:\n%s", rp1_said);
-    return NULL;
+    if (!nxhc) {
+      mynos_sleep(25000000);          /* (said again, last on the screen) */
+      mynos_log("usbd: the RP1's USB did not start:\n%s", rp1_said);
+      return NULL;
+    }
+    sel_k(0);
+    mynos_sleep(500000);              /* the ports' connections seen */
+    return &xhcs[given++];
   }
   if (find_xhci(&bus, &dev, &fn) < 0) return NULL;
   if (start(bus, dev, fn) < 0) return NULL;
-  return &hc;
+  xhcs[0] = hc;
+  nxhc = 1;
+  return &xhcs[given++];
 }

@@ -169,7 +169,7 @@ static void phy_delays(void)
   int v;
   mdio_write(0x18, 7 << 12 | 7);                     /* read the misc shadow */
   v = mdio_read(0x18);
-  if (v >= 0) mdio_write(0x18, (v | 0x8000 | 0x0100) & ~7 | 7);
+  if (v >= 0) mdio_write(0x18, ((v | 0x8000 | 0x0100) & ~7) | 7);
   mdio_write(0x1C, 3 << 10);                         /* read shadow 3 */
   v = mdio_read(0x1C);
   if (v >= 0) mdio_write(0x1C, 0x8000 | 3 << 10 | ((v | 0x0200) & 0x3FF));

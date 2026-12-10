@@ -1344,7 +1344,7 @@ int main(void)
   unsigned int turns = 0;
   pthread_t t;
   struct usb_hc * h;
-  if ((h = xhci_find()) != NULL) hcs[nhcs++] = h;
+  while (nhcs < MAXHC && (h = xhci_find()) != NULL) hcs[nhcs++] = h;   /* (a Pi 5's: two) */
   if (!nhcs && (h = dwc2_find()) != NULL) hcs[nhcs++] = h;   /* (a Pi 3's, a Zero 2 W's) */
   if (!nhcs) {
     mynos_log("usbd: no USB controller (xHCI, DWC2)\n");
