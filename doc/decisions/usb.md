@@ -1,6 +1,7 @@
 # USB devices: usbd as a service, a process for each kind of device
 
-mynos-e35k.1 (the split), mynos-7xhb (USB audio). Status, 2026-12-08:
+mynos-e35k.1 (the split), mynos-7xhb (USB audio), mynos-b66o.5 (the
+controllers apart, choice 8: done 2026-12-10 on QEMU). Status, 2026-12-08:
 the devices' list works in QEMU; claims, control requests, streams, uaudiod
 and soundd's sources are written and start, but have not driven a
 microphone yet. Playing is not written.

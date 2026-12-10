@@ -4549,3 +4549,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   (doc/decisions/usb.md, choice 8): usbd split into a common part and
   one per controller (`struct usb_hc`: xHCI, DWC2), more than one
   controller at a time; the DWC2's steps (mynos-b66o.5-.7).
+- **2026-12-10** — usbd split (mynos-b66o.5): the common part
+  (`services/usb/usbd.c`) and its controllers through `struct usb_hc`
+  (`usbhc.h`): `xhci.c` (the code of before) and `dwc2.c`, a Pi 3's and
+  Zero 2 W's DWC2 (control, interrupt and bulk transfers, its port; no
+  split transactions, no isochronous yet). QEMU raspi3b/raspi3ap: a
+  keyboard and a mouse behind QEMU's hub, a stick through umsd; lane j
+  types a line on raspi3ap's USB keyboard. The board still to try.

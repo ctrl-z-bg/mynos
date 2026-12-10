@@ -2408,3 +2408,35 @@ guess at the board: read its source before believing either. Whether the
 SDHOST holds on a real card (its timings, the FIFO's thresholds) only the
 Zero will say.
 
+
+## 2026-12-10 — usbd apart from its xHCI, and a Pi 3's DWC2 under it
+
+**Symptom.** None: a Zero 2 W's (and a Pi 3's) USB is a Synopsys DWC2, and
+usbd was written around one xHCI: its slots, input contexts and rings ran
+through the whole file, the keyboard's code and usb/1's included.
+
+**Diagnosis.** What the common part really asks of a controller is small: a
+device made reachable, a control transfer, an endpoint opened, an interrupt
+IN transfer queued and its end told, a bulk transfer waited for, an
+isochronous endpoint's packets, its root ports. An xHCI does much of it by
+itself; a DWC2 does almost none of it: one transaction a channel, the data
+toggle the driver's, an interrupt endpoint polled again after each NAK.
+
+**Fix.** `struct usb_hc` (`services/usb/usbhc.h`): endpoints named by their
+address, never an xHCI DCI; the common part's buffers ordinary memory, each
+controller copying through its own DMA memory (a Pi 3's DWC2 sees memory
+through the VideoCore's alias at 0xC0000000, a Pi 4's xHCI through its
+PCIe); a transfer's end in xHCI's completion codes, whatever the controller.
+`xhci.c` is the code of before (lane j's USB check, an x86_64 boot and a
+stick through umsd unchanged); `dwc2.c` is new: the core powered by the
+firmware, reset, forced into host mode, buffer DMA, channel 0 for the
+transfers waited for, one channel for each interrupt endpoint. On QEMU's
+raspi3b and raspi3ap it found QEMU's full-speed hub, a keyboard and a mouse
+behind it, and a stick's bulk transfers (umsd's usb0, fatfs on it) the first
+time; lane j now types a line on raspi3ap's USB keyboard.
+
+**Lesson.** A split is cheaper with its second user written at once: the
+DWC2 showed which of the xHCI's habits had leaked into the common part (the
+slot in the TT's place, the DCI in the reports, DMA buffers handed down).
+QEMU's DWC2 has no split transactions and no FIFOs; a real hub, a real
+keyboard (low speed) and the board's own timing are still untried.

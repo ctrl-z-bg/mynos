@@ -479,7 +479,9 @@ pi3_run raspi3b raspi
 raspi_disk=$p_disk raspi_fb=$p_fb raspi_gui=$p_gui raspi_text=$p_text raspi_off=$p_off
 }
 sec_raspi3ap() {
-# the same on QEMU's Pi 3 A+, 512 MB: the nearest to a Zero 2 W (mynos-b66o.1)
+# the same on QEMU's Pi 3 A+, 512 MB: the nearest to a Zero 2 W (mynos-b66o.1),
+# with a USB keyboard and mouse on its DWC2 (mynos-b66o.5: QEMU puts them
+# behind a full-speed hub of its own), a line typed on the keyboard
 pi3_run raspi3ap raspi3ap
 raspi3ap_disk=$p_disk raspi3ap_fb=$p_fb raspi3ap_gui=$p_gui raspi3ap_text=$p_text raspi3ap_off=$p_off
 }
@@ -491,7 +493,8 @@ pi3_run() {   # MACHINE TAG: p_disk p_fb p_gui p_text p_off
 # on the framebuffer, the graphical session on it and back (Ctrl-Alt-End
 # from the terminal: no mouse), then the
 # watchdog's power off ending QEMU
-p_disk= p_fb= p_gui= p_text= p_off=
+p_disk= p_fb= p_gui= p_text= p_off= usbdev=
+[ "$1" = raspi3ap ] && usbdev="-device usb-kbd -device usb-mouse"
 if [ "${ARCH:-i386}" = aarch64 ] && [ -f build/aarch64/kernel8.img ] &&
    [ -f system/sdhcid ] && [ -f tests/fat/fat16.img ]; then
     python3 - tests/fat/fat16.img tests/fat/run-raspi.img <<'PY'
@@ -510,7 +513,7 @@ PY
         system/ramdisk.dsk \
         -- -display none -monitor "unix:$tmp/mon-pi,server,nowait" \
            -chardev "socket,id=ru,host=127.0.0.1,port=47190,server=on,wait=off,logfile=$tmp/logpi" \
-           -serial null -serial chardev:ru \
+           -serial null -serial chardev:ru $usbdev \
            -drive "file=tests/fat/run-raspi.img,format=raw,if=sd" &
     qemu=$!
     # the terminal: a line typed a key at a time (the UART has no FIFO's
@@ -549,6 +552,7 @@ PY
         sleep 1; i=$((i + 1))
     done
     rtype "X=ok; echo $2-\$X > /disk/r.txt; cat /disk/r.txt; free\\n"; sleep 5
+    [ -n "$usbdev" ] && { tools/type-keys.py "$tmp/mon-pi" 'X=ok; echo dwc2keys-$X\n'; sleep 4; }
     rshot text && p_fb=yes
     rtype 'gui\n'
     i=0
@@ -3198,6 +3202,8 @@ if [ -n "$raspi" ]; then
     else echo "FAIL  raspi: turned off by the watchdog (QEMU ended)"; fail=1; fi
     expect "RAM (MB): 0-448, 448 MB in all"   # (QEMU's VideoCore keeps 64 MB, as gpu_mem=64)
     expect "raspi3ap-ok"
+    expect "usbd: port 1.1: a keyboard"        # (raspi3ap's DWC2, behind QEMU's hub)
+    expect "dwc2keys-ok"
     for c in "fb:the console drawn on its framebuffer" "gui:the graphical session" \
              "text:the console drawn again after the session" \
              "disk:a file written on its SD card, read by the host" \
