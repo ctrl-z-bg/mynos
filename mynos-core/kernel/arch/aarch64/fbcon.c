@@ -59,7 +59,6 @@ static int cur_r = ROWS, cur_c = 0;     /* the cursor drawn */
 static uint32_t scale = 1, off_x, off_y;  /* the text's (a Pi 5's: the display's size) */
 static uint32_t bpp = 32, org;            /* a Pi 5's firmware's own buffer: its depth (32
                                              or 16), the pixel the display shows first */
-static uint32_t virt_w, virt_h, virt_x, virt_y;   /* (said on the screen: fb_note) */
 
 /* pixel i of the buffer, 0x00RRGGBB (16 bits: RGB 565) */
 static inline void put_px(uint32_t i, uint32_t rgb)
@@ -224,36 +223,16 @@ static int fb_get(void)
   bpp = mb[25];
   fb_w = mb[10];
   fb_h = mb[11];
-  virt_w = mb[15]; virt_h = mb[16]; virt_x = mb[20]; virt_y = mb[21];
   fb_phys = mb[5] & 0x3FFFFFFF;
   fb_bytes = mb[6];
   fb_pitch = mb[29] / (bpp / 8);
-  org = virt_y * fb_pitch + virt_x;
+  org = mb[21] * fb_pitch + mb[20];    /* the virtual offset (y, x) */
   fb = DEVICE(fb_phys);
   return 0;
 }
 
 /* the screen's numbers in its top left corner, outside the text (a
    board without its serial port: a photo shows them) */
-static void fb_note(void)
-{
-  char t[96];
-  int n = 0, k;
-  uint32_t v[9] = { fb_w, fb_h, fb_pitch, bpp, virt_w, virt_h, virt_x, virt_y, scale };
-  const char * lab[9] = { "fb ", "x", " pitch ", " bpp ", " virt ", "x", " at ", ",", " text x" };
-  for (k = 0; k < 9; k++) {
-    const char * l = lab[k];
-    char d[12];
-    int m = 0;
-    uint32_t x = v[k];
-    while (*l) t[n++] = *l++;
-    do { d[m++] = (char)('0' + x % 10); x /= 10; } while (x);
-    while (m) t[n++] = d[--m];
-  }
-  for (k = 0; k < n && (uint32_t)(k + 1) * 8 < fb_w; k++)
-    draw_glyph((uint32_t)k * 8, 0, glyphs[(unsigned char)t[k]], 0xAAAAAA, 0, 1);
-}
-
 /* the text screen: 640 x 400 (the firmware scales it); a Pi 5's the
    display's size, the text scaled by a whole number and centred, the
    rest black. 0 if given */
@@ -269,21 +248,9 @@ static int text_screen(void)
     off_y = (fb_h - TEXT_H * scale) / 2;
     for (y = 0; y < fb_h; y++)
       for (x = 0; x < fb_w; x++) put_px(org + y * fb_pitch + x, 0);
-    if (off_y >= 16) fb_note();
     return 0;
   }
   return fb_set(TEXT_W, TEXT_H);
-}
-
-/* a line of text pinned in the screen's top border, under fb_note's
-   (line k, from 1), where the console's scrolling does not reach (a Pi
-   5's: a board without its serial port, its findings for a photo) */
-void raspi_fb_pin(int k, const char * s)
-{
-  int n;
-  if (!fb || !raspi_pi5 || off_y < 16 * (uint32_t)(k + 1)) return;
-  for (n = 0; s[n] && (uint32_t)(n + 1) * 8 < fb_w; n++)
-    draw_glyph((uint32_t)n * 8, 16 * (uint32_t)k, glyphs[(unsigned char)s[n]], 0xAAAAAA, 0, 1);
 }
 
 /* at boot, once printk is there (raspi.c's init_pics): the screen the

@@ -568,7 +568,6 @@ static void gpu_irq(int g, int on)
 }
 
 void raspi_fb_report(void);
-void raspi_fb_pin(int k, const char * s);
 
 /* ---- a Pi 5's PCIe to the RP1 (its x4 controller, pcie2), as the
    firmware left it: pinned on the screen (mynos-lm9z.3). Its own
@@ -585,89 +584,33 @@ static char * hex8(char * p, uint32_t v)
 }
 static char * str(char * p, const char * s) { while (*s) *p++ = *s++; return p; }
 
-static void pcie5_report(void)
+/* a Pi 5's PCIe to the RP1 (pcie2), as the firmware leaves it with
+   config.txt's pciex4_reset=0: the link up, its window to the RP1's
+   peripherals at 0x1C_0000_0000 (PCIe 0x8000_0000: the RP1's BAR1; usbd
+   finds its USB there). The RP1 reaches RAM at PCIe 0x10_0000_0000 + its
+   address (Linux's bcm2712-rpi-5-b.dts, the RP1's dma-ranges); the
+   firmware leaves the way in (BAR2, 64 GB) at PCIe 0: moved there, as
+   Linux's pcie-brcmstb.c does (the size kept, its UBUS remap to RAM's 0) */
+static void pcie5_setup(void)
 {
-  char t[160], * p;
+  char t[96], * p;
   uint32_t st = R(PCIE2 + 0x4068), bl = R(PCIE2 + 0x4070);
   unsigned long cpu = ((unsigned long)(R(PCIE2 + 0x4080) & 0xFF) << 32) |
                       ((unsigned long)((bl >> 4) & 0xFFF) << 20);
-  p = str(t, "pcie2 status ");
-  p = hex8(p, st);
-  p = str(p, " misc ");
-  p = hex8(p, R(PCIE2 + 0x4008));
-  p = str(p, " win0 ");
-  p = hex8(p, R(PCIE2 + 0x4010));
-  p = hex8(p, R(PCIE2 + 0x400C));
-  p = str(p, " bl ");
-  p = hex8(p, bl);
-  p = str(p, " ");
-  p = hex8(p, R(PCIE2 + 0x4080));
-  p = str(p, " ");
-  p = hex8(p, R(PCIE2 + 0x4084));
-  *p = 0;
-  raspi_fb_pin(1, t);
-  printk(t); printk("\n");
-  if ((st & 0x30) != 0x30) { raspi_fb_pin(2, "pcie2: the link is down"); return; }
-  /* the root port's own header: id, command, buses; the ways in (BAR1-3) */
-  p = str(t, "rc id ");
-  p = hex8(p, R(PCIE2 + 0x00));
-  p = str(p, " cmd ");
-  p = hex8(p, R(PCIE2 + 0x04));
-  p = str(p, " bus ");
-  p = hex8(p, R(PCIE2 + 0x18));
-  p = str(p, " mem ");
-  p = hex8(p, R(PCIE2 + 0x20));
-  p = str(p, " in1 ");
-  p = hex8(p, R(PCIE2 + 0x4030));
-  p = hex8(p, R(PCIE2 + 0x402C));
-  p = str(p, " in2 ");
-  p = hex8(p, R(PCIE2 + 0x4038));
-  p = hex8(p, R(PCIE2 + 0x4034));
-  p = str(p, " in3 ");
-  p = hex8(p, R(PCIE2 + 0x4040));
-  p = hex8(p, R(PCIE2 + 0x403C));
-  p = str(p, " remap2 ");
-  p = hex8(p, R(PCIE2 + 0x40B8));
-  p = hex8(p, R(PCIE2 + 0x40B4));
-  *p = 0;
-  raspi_fb_pin(2, t);
-  printk(t); printk("\n");
-  /* the RP1 reaches RAM at PCIe 0x10_0000_0000 + its address (Linux's
-     bcm2712-rpi-5-b.dts, the RP1's dma-ranges); the firmware leaves the
-     way in (BAR2, 64 GB) at PCIe 0: moved there, as Linux's brcmstb does
-     (the size kept, its UBUS remap to RAM's 0) */
-  R(PCIE2 + 0x4034) = R(PCIE2 + 0x4034) & 0x1F;        /* the size kept (64 GB) */
-  R(PCIE2 + 0x4038) = 0x10;
+  if ((st & 0x30) != 0x30) { printk("pcie2: the link to the RP1 is down\n"); return; }
+  R(PCIE2 + 0x4034) = R(PCIE2 + 0x4034) & 0x1F;        /* BAR2: the size kept (64 GB) */
+  R(PCIE2 + 0x4038) = 0x10;                            /* at PCIe 0x10_0000_0000 */
   R(PCIE2 + 0x40B4) = 1;                               /* RAM's 0, access on */
   R(PCIE2 + 0x40B8) = 0;
-  R(PCIE2 + 0x9000) = 1u << 20;             /* bus 1, device 0, function 0: the RP1 */
-  p = str(t, "rp1 id ");
-  p = hex8(p, R(PCIE2 + 0x8000));
-  p = str(p, " cmd ");
-  p = hex8(p, R(PCIE2 + 0x8004));
-  p = str(p, " bar0 ");
-  p = hex8(p, R(PCIE2 + 0x8010));
-  p = str(p, " bar1 ");
-  p = hex8(p, R(PCIE2 + 0x8014));
-  p = str(p, " bar2 ");
-  p = hex8(p, R(PCIE2 + 0x8018));
-  *p = 0;
-  raspi_fb_pin(3, t);
-  printk(t); printk("\n");
-  /* what answers in the window (mapped: 0x1C.., 0x1F..): the RP1's
-     first word (its chip id), its two DWC3s' ids */
-  if (cpu != 0x1C00000000UL && cpu != 0x1F00000000UL) return;
-  p = str(t, "at ");
+  p = str(t, "pcie2: the link up, the RP1 at ");
   p = hex8(p, (uint32_t)(cpu >> 32));
   p = hex8(p, (uint32_t)cpu);
-  p = str(p, ": ");
-  p = hex8(p, R(cpu));
-  p = str(p, " usb0 ");
-  p = hex8(p, R(cpu + 0x200000 + 0xC120));
-  p = str(p, " usb1 ");
-  p = hex8(p, R(cpu + 0x300000 + 0xC120));
+  if (cpu == 0x1C00000000UL || cpu == 0x1F00000000UL) {  /* (mapped: start.S) */
+    p = str(p, " (chip ");
+    p = hex8(p, R(cpu));
+    p = str(p, ")");
+  }
   *p = 0;
-  raspi_fb_pin(4, t);
   printk(t); printk("\n");
 }
 
@@ -676,7 +619,7 @@ void init_pics()
   lines_on = 0;
   if (raspi_pi4) {
     printk(raspi_pi5 ? "(BCM2712, GIC-400) " : "(GIC-400) ");
-    if (raspi_pi5) { raspi_fb_report(); pcie5_report(); }
+    if (raspi_pi5) { raspi_fb_report(); pcie5_setup(); }
     gicv2_init();
     return;
   }

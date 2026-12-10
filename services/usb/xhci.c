@@ -1178,8 +1178,10 @@ struct usb_hc * xhci_find(void)
         if (any_connected() || k == 1) {
           mynos_log("usbd: the RP1's USB %d at %lx\n", k, rp1[b]);
           /* the controller reaching RAM (its rings): a no-op's completion */
-          mynos_log("usbd: a no-op command: %d (1: done; USBSTS %08x)\n",
-                    command(0, 0, TRB_TYPE(T_NOOP_CMD), NULL), R32(op, USBSTS));
+          int cc = command(0, 0, TRB_TYPE(T_NOOP_CMD), NULL);
+          if (cc != 1)
+            mynos_log("usbd: the RP1's xHCI does not reach RAM: a no-op command %d (USBSTS %08x)\n",
+                      cc, R32(op, USBSTS));
           return &hc;
         }
         R32(op, USBCMD) &= ~CMD_RS;     /* none here: the other */
