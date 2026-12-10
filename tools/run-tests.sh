@@ -291,12 +291,23 @@ fi
 
 sec_ariadne() {
 # Ariadne's core (ariadne/, doc/decisions/browser.md): init.byte from the
-# RAM disk is the program make -C ariadne test runs on the host
+# RAM disk is the program make -C ariadne test runs on the host. Its own
+# limit, 40 s, waited for until its last line: on x86_64 its checks took
+# 13.9 s on an idle machine (2026-12-10), more under the lanes, past
+# WAIT's 15
 if [ -f tests/ariadne/ramdisk.dsk ]; then
-    MEM=64 timeout "${WAIT:-15}" tools/run-qemu.sh "$ocamlrun" \
+    MEM=64 timeout "${WAIT_ARIADNE:-40}" tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         tests/ariadne/ramdisk.dsk \
-        -- -display none -serial null -serial "file:$tmp/logar" || true
+        -- -display none -serial null -serial "file:$tmp/logar" &
+    qemu=$!
+    i=0
+    while [ $i -lt "${WAIT_ARIADNE:-40}" ] &&
+          ! grep -aq 'ariadne: all checks passed\|ariadne: FAIL\|PANIC' "$tmp/logar" 2>/dev/null; do
+        sleep 1; i=$((i + 1))
+    done
+    kill $qemu 2>/dev/null || true
+    wait $qemu 2>/dev/null || true
     cat "$tmp/logar" >> "$part"
 fi
 }

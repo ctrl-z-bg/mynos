@@ -4655,3 +4655,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   split transactions, no isochronous yet). QEMU raspi3b/raspi3ap: a
   keyboard and a mouse behind QEMU's hub, a stick through umsd; lane j
   types a line on raspi3ap's USB keyboard. The board still to try.
+- **2026-12-10** — The suite's Ariadne section has its own limit,
+  `WAIT_ARIADNE` (40 s), and stops at its last line: on x86_64 its checks
+  took 13.9 s on an idle machine, past `WAIT`'s 15 under the lanes, and
+  the section failed though every check passed.
