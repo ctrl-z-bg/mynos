@@ -185,6 +185,9 @@ let set_doc_csp (doc : Dom.node) l =
    parent's) is that document's to restyle and lay out again *)
 let owners : (int, t) Hashtbl.t = Hashtbl.create 8
 let owners_lock = Mutex.create ()
+(* the runtime's handles' table's (runtime_nodes, below) lock *)
+let all_lock = Mutex.create ()
+
 (* ---- jsd's copies of the trees (doc/decisions/libdom.md, mynos-cizl) ----
    Ariadne's trees stay the ones that count. A session whose jsd keeps a
    copy asks for what changed ("sync") at each run's start and after each
@@ -254,7 +257,7 @@ let copy_sync t =
       c in
   let todo = Mutex.protect copies_lock (fun () ->
       let l = Hashtbl.fold (fun _ n acc -> n :: acc) c.dirty [] in Hashtbl.reset c.dirty; l) in
-  let queue = Queue.create () and sent = Hashtbl.create 64 and out = ref [] in
+  let queue = Queue.create () and sent = Hashtbl.create 64 and sent_nodes = ref [] and out = ref [] in
   List.iter (fun n -> Queue.add n queue) todo;
   let want = function
     | Some (m : Dom.node) when m.id >= 0 && not (Hashtbl.mem c.known m.id) && not (Hashtbl.mem sent m.id) -> Queue.add m queue
@@ -263,12 +266,18 @@ let copy_sync t =
     let n = Queue.pop queue in
     if not (Hashtbl.mem sent n.Dom.id) then begin
       Hashtbl.replace sent n.id ();
+      sent_nodes := n :: !sent_nodes;
       out := copy_entry n :: !out;
       want n.parent; want n.owner; want n.host; want n.content; want n.shadow;
       List.iter (fun ch -> want (Some ch)) (Dom.children n)
     end
   done;
   Mutex.protect copies_lock (fun () -> Hashtbl.iter (fun id () -> Hashtbl.replace c.known id ()) sent);
+  (* each node sent is one jsd may name (it hands them out from its copy):
+     known here as a handle given out is *)
+  List.iter (fun (n : Dom.node) -> Hashtbl.replace t.nodes n.id n) !sent_nodes;
+  if !sent_nodes <> [] then
+    Mutex.protect all_lock (fun () -> List.iter (fun (n : Dom.node) -> Hashtbl.replace t.runtime_nodes n.id n) !sent_nodes);
   "ok" :: List.rev !out
 
 let copy_end t =
@@ -346,7 +355,7 @@ let create ?(cookies = ((fun () -> ""), ignore)) ?(fetch = fun _ -> failwith "Ne
    realm and its parent's share their objects, so a node one hands out may
    come back through the other (the table goes with the sessions: one for
    every session ever would keep every page) *)
-let all_lock = Mutex.create ()
+(* (all_lock: above, the copies' syncs take it too) *)
 
 let handle t (n : Dom.node) =
   (match t.copy with
