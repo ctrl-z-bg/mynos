@@ -55,6 +55,16 @@
 # poke: 61:g_came:4
 # input: 60:SPACE 66:
 # expect log: thread 4
+# scenario: skip
+# N in the labyrinth: the Minotaur's room, the duel; N again: won, the
+# escape (the thread laid back to the entrance); N again: out.
+# frames: 400
+# input: 60:SPACE 66: 120:N 124: 200:N 204: 320:N 324:
+# expect log: skip to the minotaur
+# expect log: fight
+# expect log: escape
+# expect log: thread
+# expect log: escaped
 game "Knossos" for zx128
 
 use "duel"
@@ -66,9 +76,12 @@ song labyrinth_m = mml "knossos/sound/labyrinth.mml" bank auto
 song escape_m = mml "knossos/sound/escape.mml" bank auto
 sfx rumble = tone volume [8, 11, 13, 14, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0] period [31, 31, 30, 31, 31, 30, 31, 31, 31, 30, 31, 31, 31, 31, 31, 31, 31, 31, 31] noise bank auto
 
-# H: the way to the Minotaur (the owner: "a cheat hint")
+# H: the way to the Minotaur (the owner: "a cheat hint"); N: on to the
+# next part (a cheat: the labyrinth to the Minotaur, the duel won, out of
+# the falling palace; Esc is the emulator's, it quits)
 controls:
     button hint = key h
+    button skip = key n
 
 world palace = iso "knossos/rooms.txt" blocks "knossos/blocks.txt" objects "knossos/objects.txt" cols 7 rows 7 layers 4 ink 6 paper 0 shifts 4:
     '#': ashlar
@@ -206,7 +219,7 @@ screen Title music labyrinth_m:
     text center 6, "THESEUS IN THE LABYRINTH"
     text 2, 9, "FIND THE MINOTAUR AT ITS HEART"
     text 2, 11, "THE DOUBLE AXES MAKE YOU STRONG"
-    text 6, 18, "H SHOWS THE WAY"
+    text 4, 18, "H SHOWS THE WAY  N SKIPS"
     text 3, 14, "CURSORS WALK  SPACE JUMPS"
     text 1, 16, "THE SPIKES AND PITS TAKE A LIFE"
     blink 10, 20, "PUSH SPACE" every 8
@@ -227,6 +240,9 @@ scene Play music labyrinth_m:
     update:
         palace.update()
         if step(): return
+        if pressed skip:
+            to_minotaur()
+            return
         # the hint: the way to the Minotaur, the key that walks to it
         if pressed hint:
             let w: u8 = WAY[room]
@@ -281,6 +297,30 @@ proc step() -> bool:
         return true
     return false
 
+# N in the labyrinth: straight to the Minotaur, Ariadne's thread laid as if
+# Theseus had walked the way there (WAY) from this room, so the escape has
+# it to follow
+proc to_minotaur():
+    let r: u8 = room
+    let s: u8 = 0
+    while r != MINOTAUR:
+        let w: u8 = WAY[r]
+        if w == 1:
+            r -= 1
+            s = 2
+        elif w == 2:
+            r += 1
+            s = 1
+        elif w == 3:
+            r -= N
+            s = 4
+        else:
+            r += N
+            s = 3
+        if came[r] == 0: came[r] = s
+    log "skip to the minotaur"
+    enter_room(MINOTAUR, 50, 50, s)
+
 proc fallen():
     lives -= 1
     log "fallen, lives {}", lives
@@ -305,6 +345,9 @@ scene Escape music escape_m:
     update:
         palace.update()
         if step(): return
+        if pressed skip:
+            go Escaped
+            return
         quake()
 
 proc quake() bank 4:
