@@ -138,6 +138,11 @@ game "Knossos" for zx128
 use "duel"
 use "knossos"
 
+# the letters (mynos-4zav.11): angular capitals, as painted on the vases
+# (knossos/art/font.py), not the Spectrum's
+tiles greek = txt "knossos/font.txt" palette {'K': white}
+font greek chars " 0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ!'.,:-"
+
 # the labyrinth's music: eerie; the escape's: the palace falling, the clock
 # running; the quake's rumble (the audio bank, with the duel's sound)
 song labyrinth_m = mml "knossos/sound/labyrinth.mml" bank auto
@@ -150,6 +155,7 @@ sfx rumble = tone volume [8, 11, 13, 14, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3
 controls:
     button hint = key h
     button skip = key n
+    button hold = key f
 
 world palace = iso "knossos/rooms.txt" blocks "knossos/blocks.txt" objects "knossos/objects.txt" cols 7 rows 7 layers 4 ink 6 paper 0 shifts 4:
     '#': ashlar
@@ -431,11 +437,11 @@ screen Title music labyrinth_m:
     text center 4, "KNOSSOS"
     text center 6, "THESEUS IN THE LABYRINTH"
     text 2, 9, "FIND THE MINOTAUR AT ITS HEART"
-    text 2, 11, "THE DOUBLE AXES MAKE YOU STRONG"
+    text 1, 11, "THE DOUBLE AXES MAKE YOU STRONG"
     text 4, 18, "H SHOWS THE WAY  N SKIPS"
     text 3, 14, "CURSORS WALK  SPACE JUMPS"
     text 1, 16, "THE SPIKES AND PITS TAKE A LIFE"
-    blink 10, 20, "PUSH SPACE" every 8
+    blink 10, 20, "PRESS SPACE" every 8
     after 1: log "title"
     on fire:
         got = 0

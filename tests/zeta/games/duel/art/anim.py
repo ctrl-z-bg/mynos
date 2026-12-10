@@ -29,12 +29,23 @@ MK['m_rear'] = dict(neck=(31, 26), head=(35, 12), fel=(43, 40), fha=(45, 32), ne
 MK['m_knee1'] = dict(nkn=(31, 68), nft=(33, 85), fel=(43, 38), fha=(47, 30))         # the knee rising
 MK['m_stag2'] = dict(neck=(36, 30), head=(43, 23), hip=(29, 57), fel=(46, 40), fha=(51, 44), nel=(24, 46), nha=(27, 54))
 
+# the walk, a fighter's shuffle: forward, the front foot steps out and
+# the back one follows; back, the other way round. A planted foot keeps
+# its place on the ground (the frame's dx carries the body: its x in the
+# picture less dx), a moving one is lifted. Feet: front 35, back 14 (the
+# stance); 8 pixels a step
+TK['t_wf1'] = dict(fft=(38, 74), nft=(12, 77))
+TK['t_wf2'] = dict(fft=(39, 77), nft=(14, 74))
+TK['t_wf3'] = dict(fft=(37, 77), nft=(14, 75))
+TK['t_wb1'] = dict(fft=(37, 77), nft=(11, 74))
+TK['t_wb2'] = dict(fft=(34, 74), nft=(10, 77))
+TK['t_wb3'] = dict(fft=(34, 75), nft=(12, 77))
 # a frame: (key a, key b, t, dx, active); a sequence: its name and frames
 def F(a, b=None, t=1.0, dx=0, act=False): return (a, b or a, t if b else 1.0, dx, act)
 T_SEQ = [
     ('t_idle',  [F('t_idle'), F('t_breath')]),
-    ('t_walkf', [F('t_idle'), F('t_idle', 't_walk', 1, 2), F('t_stance2', dx=4), F('t_idle', 't_walk', 1, 6)]),
-    ('t_walkb', [F('t_idle'), F('t_idle', 't_walk', 1, -2), F('t_stance2', dx=-4), F('t_idle', 't_walk', 1, -6)]),
+    ('t_walkf', [F('t_idle'), F('t_wf1', dx=2), F('t_wf2', dx=4), F('t_wf3', dx=6)]),
+    ('t_walkb', [F('t_idle'), F('t_wb1', dx=-2), F('t_wb2', dx=-4), F('t_wb3', dx=-6)]),
     ('t_high',  [F('t_idle', 't_wind', .34), F('t_idle', 't_wind', .67), F('t_wind'),
                  F('t_wind', 't_high', .5), F('t_high', act=True), F('t_high', 't_idle', .5), F('t_high', 't_idle', .8)]),
     ('t_mid',   [F('t_draw'), F('t_draw', 't_mid', .5), F('t_mid', act=True), F('t_mid', 't_idle', .5)]),
