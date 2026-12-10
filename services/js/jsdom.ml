@@ -35,6 +35,19 @@ let read gen = function
      | _ when c.off -> (2, [])
      | Some t when c.gen = gen -> (match Dom_api.copy_read t op args with r -> (0, r) | exception _ -> (2, []))
      | _ -> (1, []))
+  (* a write kept back (jsd.c's batch): made on the copy now, its answer
+     (or its error: (3, [the message]), as Ariadne's would be thrown); a
+     node the copy lacks: Ariadne's, now *)
+  | (("setAttr" | "removeAttr") as op) :: sid :: args ->
+    let c = copy_of sid in
+    (match c.t with
+     | _ when c.off -> (2, [])
+     | Some t when c.gen = gen ->
+       (match Dom_api.copy_read t op args with
+        | r -> (0, r)
+        | exception Failure m when not (String.starts_with ~prefix:"no node" m) -> (3, [ m ])
+        | exception _ -> (2, []))
+     | _ -> (1, []))
   | _ -> (2, [])
 
 (* a sync's answer ("ok" and its entries, or "mismatch": Ariadne's core is

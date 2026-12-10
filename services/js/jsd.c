@@ -88,6 +88,11 @@ struct rtstate {
                                             change a tree: a copy synced at another is synced again */
   int copy_live;                         /* a copy synced once: calls that may change a tree go as "~op",
                                             their answers bring what changed */
+  char * batch;                          /* writes made on the copy, kept back for Ariadne (setAttr,
+                                            removeAttr): its fields, sent before the next call */
+  size_t batch_len, batch_cap;
+  int batch_n;
+  char batch_sid[32];                    /* the session they are for */
   struct context * running;
   /* what a freed context's functions find in its place (a page keeps a
      removed frame's): this runtime, no page, no number; not its entry in
@@ -223,12 +228,12 @@ static const int dcache_on = 1;
 /* a run's calls to the DOM's service: how many, the time waited for them,
    that of the registry's lookups among it (a slow run logs them) */
 static __thread long dom_calls, dom_lookups;
-static __thread long copy_answered, copy_syncs, copy_entries, copy_piggy;   /* a run's, JSD_OCAML */
+static __thread long copy_answered, copy_syncs, copy_entries, copy_piggy, copy_batched;   /* a run's, JSD_OCAML */
 static __thread long long copy_sync_us, copy_apply_us, copy_ariadne_us;
 /* all runs' (all pages'), for /disk/jsd-totals: a line every 10 s while
    they move (the measures of doc/decisions/libdom.md) */
 static long long tot_run_us, tot_dom_us, tot_sync_us, tot_apply_us, tot_ariadne_us;
-static long tot_runs, tot_calls, tot_answered, tot_syncs, tot_entries, tot_piggy;
+static long tot_runs, tot_calls, tot_answered, tot_syncs, tot_entries, tot_piggy, tot_batched;
 static __thread long long dom_us, lookup_us;
 /* the DOM's services (a browser's each: the contexts of its pages share
    it): the port, looked up once (again if it no longer answers), and a
@@ -1042,6 +1047,40 @@ static const char * const copy_ops[] = {
   "byId", "byTag", "byClass", "matches", "closest", "query", "queryAll", "queryAllDeep", NULL
 };
 static char copy_digest[64];
+static const char * const batch_ops[] = { "setAttr", "removeAttr", NULL };
+
+/* "LEN:" and the bytes, at the end of [*b] */
+static int put_field(char ** b, size_t * len, size_t * cap, const char * s, size_t n)
+{
+  char head[24];
+  int h = snprintf(head, sizeof head, "%zu:", n);
+  if (*len + h + n > *cap) {
+    size_t c = (*cap ? *cap * 2 : 4096);
+    char * nb;
+    while (c < *len + h + n) c *= 2;
+    if (!(nb = realloc(*b, c))) return 0;
+    *b = nb; *cap = c;
+  }
+  memcpy(*b + *len, head, h); memcpy(*b + *len + h, s, n);
+  *len += h + n;
+  return 1;
+}
+
+/* the op to send: the runtime's batch in front ("&LEN:BATCH" then the op),
+   which is then empty; malloc'd, its length in [*n] */
+static char * with_batch(struct rtstate * rs, const char * op, size_t opn, size_t * n)
+{
+  char * o;
+  char head[24];
+  int h = rs->batch_n ? snprintf(head, sizeof head, "&%zu:", rs->batch_len) : 0;
+  size_t len = h + (rs->batch_n ? rs->batch_len : 0) + opn;
+  if (!(o = malloc(len + 1))) return NULL;
+  if (h) { memcpy(o, head, h); memcpy(o + h, rs->batch, rs->batch_len); }
+  memcpy(o + len - opn, op, opn);
+  *n = len;
+  rs->batch_len = 0; rs->batch_n = 0;
+  return o;
+}
 static long copy_mismatches;
 
 /* [count] strings read from [r] ("ok" and a sync's entries) given to the
@@ -1093,16 +1132,23 @@ static int copy_take(struct context * c, const char * sid, size_t sidn, wire_rea
 }
 
 /* a sync: Ariadne's answer (its entries) given to the session's copy */
+static void batch_flush(struct context * c);
+
 static void copy_sync(struct context * c, const char * sid, size_t sidn)
 {
   wire_writer w;
+  if (c->rs->batch_n && (strlen(c->rs->batch_sid) != sidn || memcmp(c->rs->batch_sid, sid, sidn))) batch_flush(c);
   mynos_msg_t * msg = NULL;
   long long u0 = now_us();
   long t0 = now_ms();
   wire_writer_init(&w);
   wire_put_cstring(&w, DOM_PROTOCOL);
   wire_put_int(&w, 0);
-  wire_put_cstring(&w, "sync");
+  {
+    size_t on;
+    char * o = with_batch(c->rs, "sync", 4, &on);
+    if (o) { wire_put_string(&w, o, (unsigned int)on); free(o); } else wire_put_cstring(&w, "sync");
+  }
   wire_put_int(&w, 2);
   wire_put_string(&w, sid, (unsigned int)sidn);
   wire_put_cstring(&w, copy_digest);
@@ -1155,6 +1201,28 @@ static JSValue copy_piggy_reply(JSContext * cx, struct context * c, JSValueConst
   return arr;
 }
 
+/* the batch sent now, on a call of its own ("nop"): at a run's end, or
+   before another session's write */
+static void batch_flush(struct context * c)
+{
+  struct rtstate * rs = c->rs;
+  wire_writer w;
+  mynos_msg_t * msg = NULL;
+  size_t on, sidn = strlen(rs->batch_sid);
+  char * o;
+  if (!rs->batch_n || c->dom_svc < 0) { rs->batch_n = 0; rs->batch_len = 0; return; }
+  if (!(o = with_batch(rs, "nop", 3, &on))) return;
+  wire_writer_init(&w);
+  wire_put_cstring(&w, DOM_PROTOCOL);
+  wire_put_int(&w, 0);
+  wire_put_string(&w, o, (unsigned int)on);
+  wire_put_int(&w, 1);
+  wire_put_string(&w, rs->batch_sid, (unsigned int)sidn);
+  free(o);
+  if (!w.error && dom_exchange(rs, c->dom_svc, w.buf, w.len, &msg) == 0) mynos_freeMsg(&msg);
+  wire_writer_free(&w);
+}
+
 /* a read answered by the session's copy: 1 and [out], or 0 (Ariadne's) */
 static int copy_answer(JSContext * cx, struct context * c, int argc, JSValueConst * argv, JSValue * out)
 {
@@ -1165,8 +1233,12 @@ static int copy_answer(JSContext * cx, struct context * c, int argc, JSValueCons
   if (argc < 2 || argc > 16 || c->dom_svc < 0) return 0;
   for (i = 0; i < argc; i++)
     if (!(s[i] = JS_ToCStringLen(cx, &n[i], argv[i]))) { while (--i >= 0) JS_FreeCString(cx, s[i]); return 0; }
+  int write = 0;
   for (k = 0; copy_ops[k]; k++) if (strlen(copy_ops[k]) == n[0] && !memcmp(copy_ops[k], s[0], n[0])) break;
-  for (tries = 0; copy_ops[k] && tries < 2; tries++) {
+  if (!copy_ops[k] && c->rs->copy_live && copy_mode() == 1)
+    for (i = 0; batch_ops[i]; i++) if (strlen(batch_ops[i]) == n[0] && !memcmp(batch_ops[i], s[0], n[0])) write = 1;
+  if (write && n[1] >= sizeof c->rs->batch_sid) write = 0;
+  for (tries = 0; (copy_ops[k] || write) && tries < 2; tries++) {
     caml_acquire_runtime_system();
     {
       CAMLparam0();
@@ -1182,6 +1254,10 @@ static int copy_answer(JSContext * cx, struct context * c, int argc, JSValueCons
       }
       r = caml_callback2(*read, Val_int(c->rs->copy_gen), list);
       code = Int_val(Field(r, 0));
+      if (code == 3) {
+        value m = Field(Field(r, 1), 0);
+        *out = JS_ThrowPlainError(cx, "%.*s", (int)caml_string_length(m), String_val(m));
+      }
       if (code == 0) {
         JSValue a = JS_NewArray(cx);
         uint32_t j = 0;
@@ -1196,9 +1272,26 @@ static int copy_answer(JSContext * cx, struct context * c, int argc, JSValueCons
     if (code != 1) break;
     copy_sync(c, s[1], n[1]);
   }
+  /* a write made on the copy: kept back for Ariadne, in the runtime's
+     batch (one session's: another's first sends it) */
+  if (write && code == 0) {
+    struct rtstate * rs = c->rs;
+    dcache_clear(rs);   /* (a read remembered may be one this write changes) */
+    if (rs->batch_n && (strlen(rs->batch_sid) != n[1] || memcmp(rs->batch_sid, s[1], n[1]))) batch_flush(c);
+    if (!rs->batch_n) { memcpy(rs->batch_sid, s[1], n[1]); rs->batch_sid[n[1]] = 0; }
+    {
+      char * item = NULL;
+      size_t il = 0, ic = 0;
+      int ok = put_field(&item, &il, &ic, s[0], n[0]);
+      for (i = 2; i < argc && ok; i++) ok = put_field(&item, &il, &ic, s[i], n[i]);
+      if (ok && put_field(&rs->batch, &rs->batch_len, &rs->batch_cap, item, il)) { rs->batch_n++; copy_batched++; }
+      else code = 2;   /* (out of memory: Ariadne's, now; the copy has it already, the same) */
+      free(item);
+    }
+  }
   for (i = 0; i < argc; i++) JS_FreeCString(cx, s[i]);
-  if (code == 0) copy_answered++;
-  return code == 0;
+  if (code == 0 && !write) copy_answered++;
+  return code == 0 || code == 3;
 }
 
 /* the check: the copy's answer against Ariadne's (both arrays of strings) */
@@ -1266,16 +1359,29 @@ static JSValue dom_call(JSContext * cx, JSValueConst this, int argc, JSValueCons
     if (!s) { wire_writer_free(&w); return JS_EXCEPTION; }
     if (i == 1) wire_put_int(&w, argc - 1);          /* the arguments: a list */
 #ifdef JSD_OCAML
-    if (i == 0 && argc >= 2 && c->rs->copy_live && mode && !is_read(s, n)) {
-      char * t = malloc(n + 1);
+    if (i == 0 && argc >= 2 && (c->rs->batch_n || (c->rs->copy_live && mode && !is_read(s, n)))) {
+      int tilde = c->rs->copy_live && mode && !is_read(s, n);
+      char * t = malloc(n + 1), * o;
+      size_t on;
+      /* (the batch: this session's only; another's sent first) */
+      if (c->rs->batch_n) {
+        size_t sn;
+        const char * sid = JS_ToCStringLen(cx, &sn, argv[1]);
+        if (sid && (strlen(c->rs->batch_sid) != sn || memcmp(c->rs->batch_sid, sid, sn))) batch_flush(c);
+        if (sid) JS_FreeCString(cx, sid);
+      }
       if (t) {
         t[0] = '~';
         memcpy(t + 1, s, n);
-        wire_put_string(&w, t, (unsigned int)n + 1);
+        o = with_batch(c->rs, tilde ? t : t + 1, tilde ? n + 1 : n, &on);
         free(t);
-        piggy = 1;
-        JS_FreeCString(cx, s);
-        continue;
+        if (o) {
+          wire_put_string(&w, o, (unsigned int)on);
+          free(o);
+          piggy = tilde;
+          JS_FreeCString(cx, s);
+          continue;
+        }
       }
     }
 #endif
@@ -1876,7 +1982,7 @@ static void run_request(int ch, struct context * c, const char * code, unsigned 
   c->rs->deadline = now_ms() + RUN_MS;
   c->rs->running = c;
   c->rs->copy_gen++;
-  copy_answered = copy_syncs = copy_entries = copy_piggy = 0; copy_sync_us = copy_apply_us = copy_ariadne_us = 0;
+  copy_answered = copy_syncs = copy_entries = copy_piggy = copy_batched = 0; copy_sync_us = copy_apply_us = copy_ariadne_us = 0;
   long long run0 = now_us();
   long gc_runs0;
   long long gc_us0 = gc_us_of(c->rt, &gc_runs0);
@@ -1922,6 +2028,9 @@ static void run_request(int ch, struct context * c, const char * code, unsigned 
       }
     }
   }
+#ifdef JSD_OCAML
+  batch_flush(c);
+#endif
   c->rs->deadline = 0;
   c->rs->running = NULL;
   {
@@ -1939,6 +2048,7 @@ static void run_request(int ch, struct context * c, const char * code, unsigned 
     __atomic_fetch_add(&tot_syncs, copy_syncs, __ATOMIC_RELAXED);
     __atomic_fetch_add(&tot_entries, copy_entries, __ATOMIC_RELAXED);
     __atomic_fetch_add(&tot_piggy, copy_piggy, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&tot_batched, copy_batched, __ATOMIC_RELAXED);
     __atomic_fetch_add(&tot_apply_us, copy_apply_us, __ATOMIC_RELAXED);
     __atomic_fetch_add(&tot_ariadne_us, copy_ariadne_us, __ATOMIC_RELAXED);
     if (run > 1000000)
@@ -2222,9 +2332,9 @@ static void watch_owners(int port)
     mynos_sleep(1000UL * 1000);
     if (++tick % 10 == 0 && access("/disk/jsd-totals", F_OK) == 0 && tot_runs != last_runs) {
       last_runs = tot_runs;
-      mynos_log("jsd totals: %ld runs %lld ms: DOM %lld ms (%ld calls to the browser); the copy: %ld reads answered, %ld syncs (%lld ms), %ld changes with a call's answer, %ld nodes; Ariadne's work on them %lld ms, jsd's %lld ms\n",
+      mynos_log("jsd totals: %ld runs %lld ms: DOM %lld ms (%ld calls to the browser); the copy: %ld reads answered, %ld syncs (%lld ms), %ld changes with a call's answer, %ld nodes; Ariadne's work on them %lld ms, jsd's %lld ms; %ld writes kept back\n",
                 tot_runs, tot_run_us / 1000, tot_dom_us / 1000, tot_calls, tot_answered, tot_syncs, tot_sync_us / 1000, tot_piggy, tot_entries,
-                tot_ariadne_us / 1000, tot_apply_us / 1000);
+                tot_ariadne_us / 1000, tot_apply_us / 1000, tot_batched);
     }
     for (i = 0; i < MAXCTX && !gone; i++) {
       int info, owner = 0;

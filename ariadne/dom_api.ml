@@ -1373,6 +1373,8 @@ let rec call_ t op (args : string list) : string list =
      jsd's core is this one (its digest); else "mismatch", and jsd asks
      here as before *)
   | "sync", [ digest ] -> if digest <> Core_digest.v then [ "mismatch" ] else copy_sync t
+  (* nothing: a batch's carrier, at a run's end *)
+  | "nop", [] -> []
   | "parent", [ n ] -> opt (node t n).parent
   (* DOM 4.4, getRootNode: its tree's root, through shadow roots to their
      hosts' trees if composed; in one call (isConnected, at every check a
@@ -2498,6 +2500,19 @@ let call_timed t op args =
       end)
 
 let rec call t op args =
+  (* "&N:BATCH" then the call: writes jsd made on its copy and kept back
+     (setAttr, removeAttr: doc/decisions/libdom.md), made here first, in
+     their order: BATCH's fields, each a call's fields (op, its arguments) *)
+  if String.length op > 1 && op.[0] = '&' then begin
+    let colon = String.index op ':' in
+    let n = int_of_string (String.sub op 1 (colon - 1)) in
+    let batch = String.sub op (colon + 1) n and rest = String.sub op (colon + 1 + n) (String.length op - colon - 1 - n) in
+    List.iter (fun item ->
+        match dec_fields item with
+        | o :: a -> (try ignore (call t o a) with _ -> ())
+        | [] -> ()) (dec_fields batch);
+    call t rest args
+  end else
   (* "~op": a call that may change a tree, from a session whose jsd keeps
      a copy: its answer, then what changed (copy_sync's), in one reply:
      [its answer's length; its answer...; "ok"; the entries...] *)
