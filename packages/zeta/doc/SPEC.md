@@ -707,7 +707,7 @@ spaces: **Not yet**), `T.count` how many there are.
 ```
 tiles T = png "f.png" [at N] [names "a b c" | names csv "f.csv"] [dedupe] [reduce]   # zt today: reduce on the ZX only
 tiles T = txt "f.txt" names "…" palette {'R': dark_red, …}       # art in text
-font T [from "glyph space"] [chars " 0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"]   # not yet
+font T [from "glyph space"] [chars " 0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"]
 ```
 
 - **`txt`:** one character per pixel; the tiles sit side by side,
@@ -737,7 +737,14 @@ font T [from "glyph space"] [chars " 0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"]   # 
 - **`font`:** the tiles of T, starting from the one named, in the order
   of `chars`, act as the font for `text`, `banner`, HUD and `say` of the
   game, or of the scene if the `font` is in its body. Without `font` the
-  machine's is used. **Not yet** (`font` is not a declaration).
+  machine's is used. A glyph is its tile's pixels not of the paper `.`
+  (colour 1); `from` names a tile (the first by default), `chars` are
+  characters 32 to 127 (default the line above's). **Built**
+  (2026-12-10, mynos-4zav.11): the game's font as `main` begins and after
+  each `screen`, a scene's (or the game's, or the machine's) at its
+  `enter` (the machine's characters put back, then the font's): on the
+  Spectrum into the glyph pages, on the MSX into the patterns of screens
+  0 to 4. **zt today:** screens 5 to 8 (bitmap) draw the machine's.
 
 The tiles and sprites of a scene are loaded at the `enter` of the scene
 that uses them. **zt today:** a world loads its tiles at its `start`;
@@ -1278,7 +1285,7 @@ hud top:                                      # or: bottom, at (x, y), pages 2 (
 screen Title picture "title.png" music theme:        # picture: MSX2 bitmap, or tiles; not yet
     text center 8, "THE ROOMS"
     number 20, 2, best digits 6                      # best: not yet; zt today: digits 1 to 5
-    blink center 20, "PUSH SPACE" every 32
+    blink center 20, "PRESS SPACE" every 32
     on fire: new game; go Play
     after 900: demo                                  # §C12; not yet
 screen Over keep:                                    # over the last room

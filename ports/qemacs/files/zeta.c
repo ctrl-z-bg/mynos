@@ -27,7 +27,7 @@ static char const zeta_types[] = {
 /* the heads of the declarations */
 static char const zeta_declarations[] = {
     "|game|main|actor|object|scene|screen|proc|inline|fn|const|var|let"
-    "|type|rom|world|map|room|arena|image|palette|tiles|sprite|sprites"
+    "|type|rom|world|map|room|arena|image|palette|tiles|font|sprite|sprites"
     "|song|sfx|music|rules|hud|controls|control|waves|wave|formation"
     "|script|bank|asm|use|canvas|view"
     "|rooms|iso"                     /* world W = rooms/iso "FILE" (SPEC C14) */

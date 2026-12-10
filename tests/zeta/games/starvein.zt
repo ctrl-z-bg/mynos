@@ -372,7 +372,7 @@ screen Title music title_m:
     text 5, 18, "CURSORS/STICK  MOVE"
     text 5, 19, "SPACE/TRIGGER  FIRE"
     text center 22, "MSX1 SCC 2026"
-    blink 11, 15, "PUSH SPACE" every 16
+    blink 10, 15, "PRESS SPACE" every 16
     enter:
         __Warden_cells.load()
         for j in 0..7:

@@ -29,12 +29,25 @@ MK['m_rear'] = dict(neck=(31, 26), head=(35, 12), fel=(43, 40), fha=(45, 32), ne
 MK['m_knee1'] = dict(nkn=(31, 68), nft=(33, 85), fel=(43, 38), fha=(47, 30))         # the knee rising
 MK['m_stag2'] = dict(neck=(36, 30), head=(43, 23), hip=(29, 57), fel=(46, 40), fha=(51, 44), nel=(24, 46), nha=(27, 54))
 
+# the walk: a step a cycle, the back foot swung past the planted one to
+# the front (in black figure his legs are one silhouette: the cycle's
+# first picture serves whichever leg is in front). The body goes 16 a
+# step: the frames 0 and 4 into the picture, the game moving him 8 after
+# the second and the fourth. A planted foot keeps its place on the
+# ground (its x in the picture less the frame's dx), the moving one is
+# lifted. Feet in the stance: front 35, back 19
+TK['t_wf1'] = dict(fft=(31, 77), nft=(31, 73))
+TK['t_wf2'] = dict(fft=(27, 77), nft=(37, 75))
+TK['t_wf3'] = dict(fft=(23, 77), nft=(39, 77))
+TK['t_wb1'] = dict(fft=(23, 73), nft=(23, 77))
+TK['t_wb2'] = dict(fft=(17, 75), nft=(27, 77))
+TK['t_wb3'] = dict(fft=(15, 77), nft=(31, 77))
 # a frame: (key a, key b, t, dx, active); a sequence: its name and frames
 def F(a, b=None, t=1.0, dx=0, act=False): return (a, b or a, t if b else 1.0, dx, act)
 T_SEQ = [
     ('t_idle',  [F('t_idle'), F('t_breath')]),
-    ('t_walkf', [F('t_idle'), F('t_idle', 't_walk', 1, 2), F('t_stance2', dx=4), F('t_idle', 't_walk', 1, 6)]),
-    ('t_walkb', [F('t_idle'), F('t_idle', 't_walk', 1, -2), F('t_stance2', dx=-4), F('t_idle', 't_walk', 1, -6)]),
+    ('t_walkf', [F('t_idle'), F('t_wf1', dx=4), F('t_wf2'), F('t_wf3', dx=4)]),
+    ('t_walkb', [F('t_idle'), F('t_wb1', dx=-4), F('t_wb2'), F('t_wb3', dx=-4)]),
     ('t_high',  [F('t_idle', 't_wind', .34), F('t_idle', 't_wind', .67), F('t_wind'),
                  F('t_wind', 't_high', .5), F('t_high', act=True), F('t_high', 't_idle', .5), F('t_high', 't_idle', .8)]),
     ('t_mid',   [F('t_draw'), F('t_draw', 't_mid', .5), F('t_mid', act=True), F('t_mid', 't_idle', .5)]),

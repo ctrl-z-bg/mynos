@@ -3389,6 +3389,10 @@ let vwindow : Display.window option Atomic.t = Atomic.make None
 let video_shown_by_domain = Atomic.make 0
 (* painting the layers: a video's box filled with this colour *)
 let video_fill : int option ref = ref None
+(* a video painted mirrored (1 left to right, 2 top to bottom): its
+   pictures mirrored by mediad (its ring's header word 8), drawn straight *)
+let video_mirror = ref 0
+let mirror_told = ref ""
 (* the videos the last painting drew: id, ring, box, the part drawn, and
    whether straight in the window (else on a transformed group's surface) *)
 let videos_drawn : (int * Gfx.t * bool * (int * int * int * int) * (int * int * int * int)) list ref = ref []
@@ -4994,6 +4998,12 @@ let window first =
                   if x1 > x0 && y1 > y0 then Gfx.with_clip (ox + x0) (oy + y0) (x1 - x0) (y1 - y0) draw
                 | None -> draw () in
               let ring = Option.bind (Option.bind (int_of_string_opt id) Dom_api.video_res) (fun res -> Media_element.video_ring res ~w ~h) in
+              (* (mirrored or not, as painted: mediad's next pictures so) *)
+              Option.iter (fun (r : Gfx.t) ->
+                  if !video_fill = None && Int32.to_int (Bigarray.Array1.get r.Gfx.pixels 8) land 3 <> !video_mirror then begin
+                    if debug then trace "video %s: its pictures %s" id (if !video_mirror = 0 then "as they are" else "mirrored");
+                    Bigarray.Array1.set r.Gfx.pixels 8 (Int32.of_int !video_mirror)
+                  end) ring;
               (match !video_fill, ring, int_of_string_opt id, drawn_part with
                | None, Some r, Some vid, Some part ->
                  videos_drawn := (vid, r, g == window_g, (ox + x, yy, w, h), part) :: !videos_drawn
@@ -5269,8 +5279,102 @@ let window first =
               let tx = ox + int_of_float m.(4) and ty = oy + int_of_float m.(5) in
               Gfx.with_clip x0 y0 (x1 - x0) (y1 - y0) (fun () ->
                   paint_items ~target:dst ~items l page ~ox:tx ~oy:ty ~vy0:y0 ~vy1:y1 ~depth:(depth + 1))
+            | None when mirror sm && mirrored_video sm items ~ox ~oy <> None ->
+              (* a video alone mirrored (Meet's own camera): drawn
+                 straight where the mirror puts it, its pictures mirrored
+                 by mediad, so that the video domain shows them: nothing
+                 painted at each picture *)
+              let items = Option.get (mirrored_video sm items ~ox ~oy) in
+              video_mirror := (if sm.(0) < 0. then 1 else 0) lor (if sm.(3) < 0. then 2 else 0);
+              Fun.protect ~finally:(fun () -> video_mirror := 0) (fun () ->
+                  Gfx.with_clip x0 y0 (x1 - x0) (y1 - y0) (fun () ->
+                      paint_items ~target:dst ~items l page ~ox ~oy ~vy0:y0 ~vy1:y1 ~depth:(depth + 1)))
+            | _ when mirror sm -> mirror_group l page ~dst ~sm ~items ~round ~depth x0 y0 x1 y1
             | _ -> resample x0 y0 x1 y1
           end
+      (* a mirror (scale(-1, 1), scale(1, -1) or both) moved by whole
+         pixels: Meet's own camera, shown mirrored. Pixels map to pixels:
+         what is under copied mirrored onto a surface, the items painted
+         there as laid out, the surface copied back mirrored; a rounded
+         box's outside put back by its coverage. Resampled (the items
+         painted twice, each pixel from four), Meet's 690x390 picture took
+         220 ms a frame *)
+      and mirror sm =
+        let near v t = Float.abs (v -. t) < 1e-6 in
+        let unit v = near v 1. || near v (-1.) in
+        unit sm.(0) && unit sm.(3) && near sm.(1) 0. && near sm.(2) 0.
+        && near sm.(4) (Float.round sm.(4)) && near sm.(5) (Float.round sm.(5))
+      (* (a group of videos' pictures and fills alone: each drawn straight
+         where the mirror puts its box, the pictures mirrored; else None) *)
+      and mirrored_video sm items ~ox ~oy =
+        let at x y w h = let bx, by, _, _ = Layout.map_rect sm x y w h in (bx - ox, by - oy) in
+        let clip_at = Option.map (fun (a, b, c, d) ->
+            let bx, by, bw, bh = Layout.map_rect sm a b (c - a) (d - b) in (bx - ox, by - oy, bx - ox + bw, by - oy + bh)) in
+        if not (Array.exists (function Layout.Image { src; _ } -> String.starts_with ~prefix:"video:" src | _ -> false) items) then None
+        else
+          let moved = Array.map (fun (it : Layout.item) -> match it with
+              | Image ({ x; y; w; h; src; clip; _ } as r) when String.starts_with ~prefix:"video:" src ->
+                let x, y = at x y w h in Some (Layout.Image { r with x; y; clip = clip_at clip })
+              | Fill ({ x; y; w; h; _ } as r) -> let x, y = at x y w h in Some (Layout.Fill { r with x; y })
+              | _ -> None) items in
+          if Array.for_all Option.is_some moved then Some (Array.map Option.get moved) else None
+      and mirror_group l page ~dst ~sm ~items ~round ~depth x0 y0 x1 y1 =
+        if debug then begin
+          let d = Printf.sprintf "mirror (resampled none, drawn on a surface): %d items (%s)%s" (Array.length items)
+              (String.concat " " (Array.to_list (Array.map (fun (it : Layout.item) -> match it with
+                   | Image { src; _ } when String.starts_with ~prefix:"video:" src -> "video" | Image _ -> "image"
+                   | Fill _ -> "fill" | Text _ -> "text" | Bg _ -> "bg" | Round _ -> "round" | Group _ -> "group"
+                   | Gradient _ -> "gradient" | Frame _ -> "frame" | Control _ -> "control") items)))
+              (if round <> None then ", rounded" else "") in
+          if d <> !mirror_told then (mirror_told := d; trace "%s" d)
+        end;
+        paint_timed 0 "mirror" @@ fun () ->
+        let w = x1 - x0 and h = y1 - y0 in
+        if w * h <= 8_000_000 then begin
+          let ax = sm.(0) < 0. and ay = sm.(3) < 0. in
+          let e = int_of_float (Float.round sm.(4)) and f = int_of_float (Float.round sm.(5)) in
+          (* (the items' pixel under the destination's x: x - e, or, mirrored, e - x - 1) *)
+          let sx0 = if ax then e - x1 else x0 - e and sy0 = if ay then f - y1 else y0 - f in
+          let dx i = if ax then x1 - 1 - i else x0 + i and dy j = if ay then y1 - 1 - j else y0 + j in
+          let tmp = Gfx.create w h in
+          let dp = dst.Gfx.pixels and dw = dst.Gfx.width and tp = tmp.Gfx.pixels in
+          let across f = for j = 0 to h - 1 do let row = dy j * dw in for i = 0 to w - 1 do f (j * w + i) (row + dx i) done done in
+          across (fun t d -> Bigarray.Array1.unsafe_set tp t (Bigarray.Array1.unsafe_get dp d));
+          let under = match round with
+            | Some _ -> let c = Bigarray.Array1.create Bigarray.int32 Bigarray.c_layout (w * h) in Bigarray.Array1.blit tp c; Some c
+            | None -> None in
+          Gfx.without_clip (fun () ->
+              paint_items ~target:tmp ~items l page ~ox:(- sx0) ~oy:(- sy0) ~vy0:0 ~vy1:h ~depth:(depth + 1));
+          (match round, under with
+           | Some rr, Some up ->
+             (* (the rounded box: its corners' pixels by their coverage,
+                outside it what was under) *)
+             let a = rr.Layout.rr and ci v = int_of_float (Float.ceil v) in
+             let top = max (ci a.(1)) (ci a.(3)) and bot = max (ci a.(5)) (ci a.(7))
+             and left = max (ci a.(0)) (ci a.(6)) and right = max (ci a.(2)) (ci a.(4)) in
+             for j = 0 to h - 1 do
+               let py = sy0 + j in
+               for i = 0 to w - 1 do
+                 let px = sx0 + i in
+                 let k =
+                   if px < rr.rx || px >= rr.rx + rr.rw || py < rr.ry || py >= rr.ry + rr.rh then 0
+                   else if (px >= rr.rx + left && px < rr.rx + rr.rw - right) || (py >= rr.ry + top && py < rr.ry + rr.rh - bot) then 256
+                   else int_of_float (256. *. Layout.rr_cover rr (float px +. 0.5) (float py +. 0.5)) in
+                 if k < 256 then begin
+                   let t = j * w + i in
+                   let o = Int32.to_int (Bigarray.Array1.unsafe_get up t) land 0xFFFFFF in
+                   if k <= 0 then Bigarray.Array1.unsafe_set tp t (Int32.of_int o)
+                   else begin
+                     let n = Int32.to_int (Bigarray.Array1.unsafe_get tp t) land 0xFFFFFF in
+                     let mix sh = ((((n lsr sh) land 255) * k + ((o lsr sh) land 255) * (256 - k)) lsr 8) lsl sh in
+                     Bigarray.Array1.unsafe_set tp t (Int32.of_int (mix 16 lor mix 8 lor mix 0))
+                   end
+                 end
+               done
+             done
+           | _ -> ());
+          across (fun t d -> Bigarray.Array1.unsafe_set dp d (Bigarray.Array1.unsafe_get tp t))
+        end
       (* a group's destination rectangle x0, y0 .. x1, y1 drawn: its
          items on two surfaces of their own, then each pixel sampled back
          through the transform; cut to its rounded box, if any *)

@@ -15,10 +15,17 @@
 # expect log: hit theseus
 # expect sound: yes
 
-# scenario: parry
-# Theseus holds his shield high: the fist and the horns stopped on it.
+# scenario: early
+# Theseus holds his shield high from the start: raised too early, it
+# breaks (a parry stops a blow only raised in time, TIMELY).
 # frames: 1200
 # input: 60:UP
+# expect log: too early
+# scenario: parry
+# Theseus raises his shield again and again (held 12 frames, 4 down): one
+# of them is in time for the Minotaur's charge or his fist.
+# frames: 1200
+# input: 60:UP 72: 76:UP 88: 92:UP 104: 108:UP 120: 124:UP 136: 140:UP 152: 156:UP 168: 172:UP 184: 188:UP 200: 204:UP 216: 220:UP 232: 236:UP 248: 252:UP 264: 268:UP 280: 284:UP 296: 300:UP 312: 316:UP 328: 332:UP 344: 348:UP 360: 364:UP 376: 380:UP 392: 396:UP 408: 412:UP 424: 428:UP 440: 444:UP 456: 460:UP 472: 476:UP 488: 492:UP 504: 508:UP 520: 524:UP 536: 540:UP 552: 556:UP 568: 572:UP 584: 588:UP 600: 604:UP 616: 620:UP 632: 636:UP 648: 652:UP 664: 668:UP 680: 684:UP 696: 700:UP 712: 716:UP 728: 732:UP 744: 748:UP 760: 764:UP 776: 780:UP 792: 796:UP 808: 812:UP 824: 828:UP 840: 844:UP 856: 860:UP 872: 876:UP 888: 892:UP 904: 908:UP 920: 924:UP 936: 940:UP 952: 956:UP 968: 972:UP 984: 988:UP 1000: 1004:UP 1016: 1020:UP 1032: 1036:UP 1048: 1052:UP 1064: 1068:UP 1080: 1084:UP 1096: 1100:UP 1112: 1116:UP 1128: 1132:UP 1144: 1148:UP 1160: 1164:UP 1176:
 # expect log: parried by theseus
 # scenario: guard
 # In close, the high blow, not after a parry: he guards it.
@@ -27,11 +34,11 @@
 # input: 60:RIGHT 160: 164:SPACE+UP 168:
 # expect log: parried by the minotaur
 # scenario: fist
-# His fist only (g_ai 2), the shield high: parried, he is open low; the
-# low blow then lands.
+# His fist only (g_ai 2), the shield raised again and again (one in
+# time): parried, he is open low; the low blow then lands.
 # frames: 900
 # poke: 30:g_ai:2
-# input: 60:UP
+# input: 60:UP 72: 76:UP 88: 92:UP 104: 108:UP 120: 124:UP 136: 140:UP 152: 156:UP 168: 172:UP 184: 188:UP 200: 204:UP 216: 220:UP 232: 236:UP 248: 252:UP 264: 268:UP 280: 284:UP 296: 300:UP 312: 316:UP 328: 332:UP 344: 348:UP 360: 364:UP 376: 380:UP 392: 396:UP 408: 412:UP 424: 428:UP 440: 444:UP 456: 460:UP 472: 476:UP 488: 492:UP 504: 508:UP 520: 524:UP 536: 540:UP 552: 556:UP 568: 572:UP 584: 588:UP 600: 604:UP 616: 620:UP 632: 636:UP 648: 652:UP 664: 668:UP 680: 684:UP 696: 700:UP 712: 716:UP 728: 732:UP 744: 748:UP 760: 764:UP 776: 780:UP 792: 796:UP 808: 812:UP 824: 828:UP 840: 844:UP 856: 860:UP 872: 876:UP 888:
 # expect log: parried by theseus, open 3
 # scenario: counter
 # Open low (poked: f_Beast_st 11, the stagger, f_Beast_open 3, f_Beast_t
@@ -44,7 +51,8 @@
 # input: 60:RIGHT 220: 230:SPACE+DOWN 234:
 # expect log: hit minotaur 12
 # scenario: wrong
-# Open low, but the high blow: he guards it.
+# Open low (the stagger after a parried fist), but the high blow: he
+# guards it.
 # frames: 500
 # poke: 30:g_ai:0
 # poke: 220:f_Beast_st:11
@@ -64,12 +72,25 @@
 # input: 100:N 104:
 # expect log: skip, won
 # expect log: won
+# scenario: hold
+# F (a debug key): the Minotaur held still; Theseus walks up to him and
+# strikes, and he does not even guard.
+# frames: 400
+# input: 80:F 84: 100:RIGHT 300: 310:SPACE 314:
+# expect log: minotaur held 4
+# expect log: parried by the minotaur
 game "Duel" for zx128
 
 use "duel"
 
+# the letters (mynos-4zav.11): angular capitals, as painted on the vases
+# (knossos/art/font.py), not the Spectrum's
+tiles greek = txt "knossos/font.txt" palette {'K': white}
+font greek chars " 0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ!'.,:-"
+
 controls:
     button skip = key n
+    button hold = key f
 
 proc duel_over(won: bool):
     if won: log "won"

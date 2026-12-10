@@ -671,6 +671,8 @@ type tileset = {
                                            tiles top left, top right, bottom left, bottom right) *)
 }
 let tilesets : (string * tileset) list ref = ref []
+let game_font : Syntax.font option ref = ref None   (* font T … (SPEC B1): the game's *)
+let font_after_screen : (unit -> st list) ref = ref (fun () -> [])   (* its call after a screen statement *)
 let tiles_at : string list ref = ref []     (* the tiles placed by at N (or shifted sheets): may share numbers *)
 
 (* MSX2 palettes (SPEC B6): 16 entries of R, G, B 0..7, and of 0..255 (the
@@ -2481,7 +2483,7 @@ let run_loop sc line first =
       [ SExpr (mk (Callp (p, [])) Void) ]
     | _ -> [] in
   (* (a world of rooms drawn in screen 5: its screen from the start) *)
-  (if !screen_set then [] else [ SCmd (Screen (if !Lib.bitmap_rooms <> [] then "bitmap16" else "tiles")) ])
+  (if !screen_set then [] else SCmd (Screen (if !Lib.bitmap_rooms <> [] then "bitmap16" else "tiles")) :: !font_after_screen ())
   @ boot
   @ [ SSet (zt_next, mk (K (first.sc_index + 1)) U8);
     (* sprites masked: the flush waits the step's last frame itself (its
@@ -3382,7 +3384,7 @@ and stmt sc (st : Syntax.stmt) : st list =
     uses_freeze := true;
     [ SSet (zt_frozen, mk (K (if c = "freeze" then 1 else 0)) U8) ]
     @ (if c = "thaw" then List.map (fun t -> SSet (t, mk (K 0) U16)) !every_syms else [])
-  | Cmd (c, args, opts) -> [ SCmd (command sc line c args opts) ]
+  | Cmd (c, args, opts) -> SCmd (command sc line c args opts) :: (if c = "screen" then !font_after_screen () else [])
 
 and command sc line c args opts =
   let opt k = List.assoc_opt k opts in
@@ -4906,7 +4908,7 @@ let check (decls : Syntax.decl list) : game =
   scenes := []; per_game := []; Hashtbl.reset helper_by_name; flow := None; uses_over_t := false; songs := []; scc_songs := []; waves := []; Mml.wave_max := -1; pt3s := []; sfxs := []; beeps := []; afxs := [];
   Mml.psg_clock := (if !build_target = "zx128" then 3546900. else 3579545.);
   Mml.cpu_clock := (if !build_target = "zx128" then 3546900 else 3_500_000); Hashtbl.reset spawn_variants; Hashtbl.reset count_procs; every_syms := []; keep_bytes := 0; Hashtbl.reset movers;
-  tilesets := []; tiles_at := []; palettes := []; images := []; canvas := None; worlds := []; iso_worlds := []; scrollers := []; spr2_blocks := []; Hashtbl.reset world_procs; sprite_mode := "mono"; beep_after_flush := false; beeper_songs := [];
+  tilesets := []; game_font := None; tiles_at := []; palettes := []; images := []; canvas := None; worlds := []; iso_worlds := []; scrollers := []; spr2_blocks := []; Hashtbl.reset world_procs; sprite_mode := "mono"; beep_after_flush := false; beeper_songs := [];
   no_music := List.exists (fun (d : Syntax.decl) -> match d.d with Block ("nomusic", _, _) -> true | _ -> false) decls;
   let world_decls = ref [] and map_decls = ref [] and object_decls = ref [] and iso_decls = ref [] in
   let actor_decls = ref [] in
@@ -4927,6 +4929,58 @@ let check (decls : Syntax.decl list) : game =
      | Some (_, l) -> err line "%s is already defined (%s)" name (Syntax.where l)
      | None -> ());
     Hashtbl.replace globals name (d, line) in
+  (* the fonts (SPEC B1): each a table, (a character's code, its 8 rows)
+     … 0, from T's tiles (from the one named, in the order of chars);
+     its rows the tiles' pixels not of the paper '.' (colour 1). At each
+     scene's enter its font, or the game's, or none: the machine's
+     characters again, then the font's over them (zx_font, rt_font) *)
+  let font_n = ref 0 and font_codes = ref [] in
+  let font_table (f : Syntax.font) =
+    let line = f.fline in
+    let ts = match List.assoc_opt f.ftiles !tilesets with
+      | Some t -> t | None -> err line "font %s: no tiles %s" f.ftiles f.ftiles in
+    if ts.ts_block <> 1 then err line "font %s: tiles of 8 x 8 (not block 16)" f.ftiles;
+    let str k d = match List.assoc_opt k f.fopts with
+      | Some (Some e) -> (match eval [] e with VStr v -> v | _ -> err line "font %s %s \"…\"" f.ftiles k)
+      | _ -> d in
+    let chars = str "chars" " 0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ" in
+    let first = match List.assoc_opt "from" f.fopts with
+      | None -> 0
+      | Some _ -> let n = str "from" "" in
+        (match List.find_index (( = ) n) ts.ts_names with
+         | Some i -> i | None -> err line "font %s from \"%s\": %s has no tile %s" f.ftiles n f.ftiles n) in
+    let count = List.length ts.ts_pat / 8 in
+    if first + String.length chars > count then
+      err line "font %s: %d characters from its tile %d, it has %d tiles" f.ftiles (String.length chars) first count;
+    let pat = Array.of_list ts.ts_pat and col = Array.of_list ts.ts_col and seen = Hashtbl.create 64 in
+    let rows = List.concat (List.init (String.length chars) (fun i ->
+        let c = Char.code chars.[i] in
+        if c < 32 || c > 127 then err line "font %s: %C is not a character (32 to 127)" f.ftiles chars.[i];
+        if Hashtbl.mem seen c then err line "font %s: %C twice in its chars" f.ftiles chars.[i];
+        Hashtbl.replace seen c ();
+        if not (List.mem c !font_codes) then font_codes := !font_codes @ [ c ];
+        c :: List.init 8 (fun r ->
+            let k = (first + i) * 8 + r in
+            let p = pat.(k) and ink = col.(k) lsr 4 and paper = col.(k) land 15 in
+            (if ink <> 1 then p else 0) lor (if paper <> 1 then lnot p land 255 else 0)))) @ [ 0 ] in
+    let label = Printf.sprintf "zt_font_%d" !font_n in
+    incr font_n;
+    define label (GRom { sname = label; label; sty = Rom (U8, List.length rows); owner = ""; init = None;
+                         rom = List.map (fun b -> VInt b) rows }) line;
+    label in
+  let game_font_memo = ref None in
+  let game_font_label () = match !game_font, !game_font_memo with
+    | None, _ -> None
+    | Some _, Some l -> Some l
+    | Some f, None -> let l = font_table f in game_font_memo := Some l; Some l in
+  (* the call that puts a font (its table's label; None: the machine's) *)
+  let font_call l =
+    let hl = match l with Some l -> mk (KStr l) U16 | None -> mk (K 0) U16 in
+    if String.starts_with ~prefix:"zx" !build_target then [ SExpr (mk (Rt ("zx_font", [ "hl", hl ])) Void) ]
+    else [ SExpr (mk (Rt ("rt_font", [ "hl", hl; "de", mk (KStr "zt_font_codes") U16 ])) Void) ] in
+  (* the game's font after a screen is set (the MSX's BIOS font loaded
+     with it) and as main begins *)
+  font_after_screen := (fun () -> match game_font_label () with Some l -> font_call (Some l) | None -> []);
   (* freeze anywhere: the scenes' loop tests zt_frozen *)
   let rec has_freeze (l : Syntax.stmt list) = List.exists (fun (st : Syntax.stmt) -> match st.s with
       | Cmd ("freeze", _, _) -> true
@@ -5589,6 +5643,9 @@ let check (decls : Syntax.decl list) : game =
                             | Some { e = Str s; _ } -> List.filter (( <> ) "") (String.split_on_char ' ' s)
                             | Some _ -> err line "image … names \"a b …\"" | None -> []) }) :: !images
       | Asset (kw, _, _, _, _) -> err line "%s: not yet" kw
+      | Font f ->
+        if !game_font <> None then err line "a second font (a scene may have its own: font T in its body)";
+        game_font := Some f
       | Tiles (n, kind, path, opts) ->
         if List.mem_assoc n !tilesets then err line "a second tiles %s" n;
         (* bank N: its tables in MegaROM bank N (read there: a road's) *)
@@ -6210,6 +6267,11 @@ let check (decls : Syntax.decl list) : game =
   if !scenes <> [] then begin
     let mkp name = let p = new_proc name ("p_" ^ name) None 0 in Hashtbl.replace helper_by_name name p; p in
     let zenter = mkp "zt_enter" and zupdate = mkp "zt_update" in
+    let scene_labels = List.map (fun x -> x.sc_name, Option.map font_table x.sc_decl.Syntax.sfont) !scenes in
+    let fonts_on = game_font_label () <> None || List.exists (fun (_, l) -> l <> None) scene_labels in
+    let scene_font (sd : Syntax.scene) =
+      if not fonts_on then []
+      else font_call (match List.assoc sd.scname scene_labels with Some l -> Some l | None -> game_font_label ()) in
     List.iter (fun x ->
         let sd = x.sc_decl in
         let sline = 0 in
@@ -6267,7 +6329,7 @@ let check (decls : Syntax.decl list) : game =
           (* drawn with the display off (the MSX's; the Spectrum has none) *)
           let vshow n = if String.starts_with ~prefix:"zx" !build_target then []
             else [ SExpr (mk (Rt ("zt_vshow", [ "a", mk (K n) U8 ])) Void) ] in
-          pe.body <- set_vars pe @ scene_music sd @ vshow 0 @ (if sd.keep then [] else [ SCmd Cls ]) @ shows @ enter @ vshow 1;
+          pe.body <- set_vars pe @ scene_font sd @ scene_music sd @ vshow 0 @ (if sd.keep then [] else [ SCmd Cls ]) @ shows @ enter @ vshow 1;
           (* every frame: the blinks, the numbers, the on lines, then the
              timers (after, every), each in the order written; the first
              that runs a go closes the frame *)
@@ -6306,7 +6368,7 @@ let check (decls : Syntax.decl list) : game =
               let pr = new_scene_proc m.name in
               pr.body <- stmts (scope pr) m.body;
               typed := pr :: !typed;
-              if m.name = "enter" then (pr.body <- set_vars pr @ scene_music sd @ pr.body; x.sc_enter <- Some pr)
+              if m.name = "enter" then (pr.body <- set_vars pr @ scene_font sd @ scene_music sd @ pr.body; x.sc_enter <- Some pr)
               else if m.name = "update" then x.sc_update <- Some pr
               else if m.name = "vblank" then x.sc_vblank <- Some pr
               else if m.name = "over" then x.sc_over <- Some pr) sd.smethods;
@@ -6337,9 +6399,9 @@ let check (decls : Syntax.decl list) : game =
           uses_freeze := true;
           x.sc_timers <- Some pr
         end;
-        if x.sc_enter = None && (!songs <> [] || x.sc_vars <> []) then begin
+        if x.sc_enter = None && (!songs <> [] || x.sc_vars <> [] || fonts_on) then begin
           let pr = new_scene_proc "enter" in
-          pr.body <- set_vars pr @ scene_music sd;
+          pr.body <- set_vars pr @ scene_font sd @ scene_music sd;
           typed := pr :: !typed;
           x.sc_enter <- Some pr
         end) !scenes;
@@ -6600,7 +6662,7 @@ let check (decls : Syntax.decl list) : game =
     | [ { d = Main b; dline } ] ->
       let p = new_proc "main" "p_main" None dline in
       let sc = { proc = p; vars = []; loop_depth = 0; actor = None; cenv = [] } in
-      p.body <- stmts sc b; p
+      p.body <- !font_after_screen () @ stmts sc b; p
     | _ -> assert false in
   let vblank = match !handlers with
     | [] -> None
@@ -6723,6 +6785,10 @@ let check (decls : Syntax.decl list) : game =
        List.iter (fun s -> banked := (b, s.label) :: !banked) syms;
        audio_bank := b
      end);
+  (* every font's characters (rt_font puts the BIOS's back) *)
+  if !font_codes <> [] then
+    define "zt_font_codes" (GRom { sname = "zt_font_codes"; label = "zt_font_codes"; sty = Rom (U8, List.length !font_codes + 1);
+                                   owner = ""; init = None; rom = List.map (fun b -> VInt b) (!font_codes @ [ 0 ]) }) 0;
   let tables = Hashtbl.fold (fun _ (d, _) acc -> match d with GRom s -> s :: acc | _ -> acc) globals [] in
   let banked_syms = List.filter_map (fun (b, l) -> Option.map (fun s -> b, s) (List.find_opt (fun s -> s.label = l) tables)) !banked in
   let tables = List.filter (fun s -> not (List.mem_assoc s.label (List.map (fun (b, l) -> l, b) !banked))) tables in

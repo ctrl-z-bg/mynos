@@ -6,9 +6,35 @@ W, H = 64, 80
 IDLE = dict(hip=(24, 47), neck=(26, 23), head=(28, 16),
             fsh=(28, 26), fel=(35, 33), fha=(40, 29), sword=(-50, 17),     # sword: its angle (degrees, 0 = right, - up), its length
             nsh=(23, 26), shield=(31, 37),
-            fkn=(31, 61), fft=(36, 77), nkn=(17, 62), nft=(11, 77))
+            fkn=(31, 61), fft=(35, 77), nkn=(17, 62), nft=(19, 77),
+            crouch=3, ik=1)
+# crouch: a fighter's stance, the body that many pixels lower than drawn
+# (the feet stay on the ground), the knees bent; ik: the knees worked out
+# from the hip and the foot, bent forward always (0: as the pose puts
+# them, kneeling)
+THIGH, SHIN = 15.5, 16.5
+def knee(hip, foot):
+    """the knee of a leg from hip to foot, bent forward (toward +x)"""
+    (hx, hy), (fx, fy) = hip, foot
+    dx, dy = fx - hx, fy - hy
+    d = max(1e-6, math.hypot(dx, dy))
+    if d >= THIGH + SHIN - 0.01: return (hx + dx * THIGH / d, hy + dy * THIGH / d)
+    a = (THIGH * THIGH - SHIN * SHIN + d * d) / (2 * d)
+    h = math.sqrt(max(0, THIGH * THIGH - a * a))
+    mx, my = hx + dx * a / d, hy + dy * a / d
+    # the two solutions either side of the hip-foot line: the one forward
+    k1 = (mx + h * dy / d, my - h * dx / d)
+    k2 = (mx - h * dy / d, my + h * dx / d)
+    return k1 if k1[0] > k2[0] else k2
 def theseus(sword_drawn=True, **over):
     p = dict(IDLE); p.update(over)
+    c = p['crouch']
+    for k in list(p):
+        if k in ('fft', 'nft', 'sword', 'crouch', 'ik'): continue
+        x, y = p[k]; p[k] = (x, y + c)
+    if p['ik'] > 0.5:
+        p['fkn'] = knee(p['hip'], p['fft'])
+        p['nkn'] = knee(p['hip'], p['nft'])
     f = Fig(W, H)
     INK = 'X'
     # the far leg (his right), greave below the knee
@@ -103,7 +129,7 @@ POSES = {
     't_hurt': dict(hip=(23, 48), neck=(20, 25), head=(18, 18), fsh=(22, 28), fel=(29, 34), fha=(34, 33), sword=(-60, 16), shield=(26, 38),
                    fkn=(28, 62), fft=(33, 77), nkn=(15, 62), nft=(9, 77)),
     # fallen to one knee
-    't_down': dict(hip=(22, 63), neck=(28, 41), head=(31, 35), fsh=(29, 44), fel=(35, 54), fha=(41, 60), sword=(20, 14), shield=(24, 56),
+    't_down': dict(crouch=0, ik=0, hip=(22, 63), neck=(28, 41), head=(31, 35), fsh=(29, 44), fel=(35, 54), fha=(41, 60), sword=(20, 14), shield=(24, 56),
                    fkn=(33, 66), fft=(34, 77), nkn=(14, 76), nft=(4, 77)),
     # the victory: the sword raised high
     't_win': dict(fel=(32, 17), fha=(34, 9), sword=(-80, 17), shield=(30, 38), fkn=(28, 62), fft=(31, 77), nkn=(19, 62), nft=(16, 77)),
