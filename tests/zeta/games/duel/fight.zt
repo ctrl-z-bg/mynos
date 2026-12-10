@@ -1,0 +1,320 @@
+# fight.zt: the duel of Knossos, Theseus and the Minotaur (mynos-4zav.5),
+# shared by knossos.zt and duel.zt (use "duel"; no game line: part of
+# theirs). A fight in the manner of Mortal Kombat, drawn as a black-figure
+# vase: black figures on terracotta (bright red until ULA+, mynos-4zav.10),
+# the Greek key along the top, rays along the bottom; the fighters are
+# large sprites (sprite … figure, zxfig.asm) over the vase's backdrop.
+#
+# Theseus: LEFT, RIGHT walk; SPACE slashes (a wind-up, then down); DOWN
+# with SPACE, the low thrust; UP raises the shield, DOWN ducks. The
+# Minotaur closes in and attacks, each attack shown first: the swing of
+# his fist (duck it, or take less behind the shield), the charge of his
+# horns (the shield, or meet it with the thrust: it stuns him), the stomp
+# (out of reach: no shield stops it). The art: art/make.py.
+#
+# The game: duel_hp, Theseus's health when it begins (go Fight); proc
+# duel_over(won: bool), called when it ends (the screen cleared).
+
+sprite th = txt "duel/theseus.txt" figure (56, 80) shifts 2
+sprite mi = txt "duel/minotaur.txt" figure (64, 96) shifts 2
+tiles vase = txt "duel/tiles.txt" names "blank key_tl key_tr key_bl key_br ground line ray_t ray_b bottom bar_full bar_empty" palette {'.': light_red, 'K': black}
+
+# Theseus's frames (art/theseus.py's poses, in order)
+const T_IDLE = 0
+const T_WALK = 1
+const T_WIND = 2
+const T_SLASH = 3
+const T_THRUST = 4
+const T_BLOCK = 5
+const T_DUCK = 6
+const T_HURT = 7
+const T_DOWN = 8
+const T_WIN = 9
+# the Minotaur's
+const M_IDLE = 0
+const M_WALK = 1
+const M_WIND = 2
+const M_SWING = 3
+const M_CHARGE = 4
+const M_STOMP = 5
+const M_HURT = 6
+const M_DOWN = 7
+
+# the states (Theseus's and the Minotaur's)
+const S_READY = 0
+const S_WIND = 1
+const S_SLASH = 2
+const S_THRUST = 3
+const S_BLOCK = 4
+const S_DUCK = 5
+const S_HURT = 6
+const S_DOWN = 7
+const S_WIN = 8
+const S_SWING = 9
+const S_CROUCH = 10
+const S_CHARGE = 11
+const S_RAISE = 12
+const S_STOMP = 13
+const S_STUN = 14
+
+const GROUND = 158                       # the ground line's top: the feet on it
+const NEAR = 36                          # the closest they come (the Minotaur's x - Theseus's)
+const REACH = 54                         # a slash, a thrust, a swing reach that far
+const FULL = 96                          # the health: 12 cells of 8
+
+var duel_hp: u8 = FULL                   # Theseus's health as the fight begins
+var flash: u8 = 0                        # frames of a blow's white border
+var over: u16 = 0                        # frames since one fell
+var age: u16 = 0                         # the fight's steps
+
+actor Fighter:
+    st: u8
+    t: u8
+    hp: u8 = FULL
+    pose: u8
+    update:
+        let d: u8 = beast.x - x
+        if st == S_READY:
+            pose = T_IDLE
+            if pressed fire:
+                if move.y > 0:
+                    st = S_THRUST
+                    t = 14
+                    strike(6)
+                else:
+                    st = S_WIND
+                    t = 8
+            elif move.y < 0:
+                st = S_BLOCK
+            elif move.y > 0:
+                st = S_DUCK
+            elif move.x > 0 and d > NEAR + 1:
+                x += 2
+                pose = T_WALK if (ticks >> 3) & 1 else T_IDLE
+            elif move.x < 0 and x > 6:
+                x -= 2
+                pose = T_WALK if (ticks >> 3) & 1 else T_IDLE
+        elif st == S_WIND:
+            pose = T_WIND
+            t -= 1
+            if t == 0:
+                st = S_SLASH
+                t = 10
+                strike(8)
+        elif st == S_SLASH or st == S_THRUST:
+            pose = T_SLASH if st == S_SLASH else T_THRUST
+            t -= 1
+            if t == 0: st = S_READY
+        elif st == S_BLOCK:
+            pose = T_BLOCK
+            if move.y >= 0: st = S_READY
+        elif st == S_DUCK:
+            pose = T_DUCK
+            if move.y <= 0: st = S_READY
+        elif st == S_HURT:
+            pose = T_HURT
+            if x > 4: x -= 1
+            t -= 1
+            if t == 0: st = S_READY
+        elif st == S_DOWN:
+            pose = T_DOWN
+        else:
+            pose = T_WIN
+        draw th frame pose
+
+    # a blow of his sword: the Minotaur within reach is struck
+    proc strike(dmg: u8):
+        if beast.x - x < REACH and beast.st != S_DOWN and beast.st != S_HURT:
+            let n: u8 = dmg
+            if beast.st == S_CHARGE: n = 15          # met head-on: the thrust in his charge
+            beast.wound(n)
+
+    proc wound(n: u8):
+        if st == S_DOWN: return
+        log "hit theseus {}", n
+        flash = 3
+        if hp <= n:
+            hp = 0
+            st = S_DOWN
+            beast.st = S_WIN
+            over = 1
+        else:
+            hp -= n
+            st = S_HURT
+            t = 10
+        bars()
+
+actor Beast:
+    st: u8
+    t: u8
+    hp: u8 = FULL
+    pose: u8
+    rest: u8 = 60                        # frames before his next attack
+    update:
+        let d: u8 = x - fighter.x
+        if st == S_READY:
+            pose = M_IDLE
+            if d > NEAR + 10:
+                x -= 1
+                pose = M_WALK if (ticks >> 3) & 1 else M_IDLE
+            if rest > 0:
+                rest -= 1
+            elif d < REACH + 10:
+                let r: u8 = rand(4)
+                if r < 2:
+                    st = S_WIND
+                    t = 18
+                elif r == 2:
+                    st = S_CROUCH
+                    t = 16
+                else:
+                    st = S_RAISE
+                    t = 16
+        elif st == S_WIND:
+            pose = M_WIND
+            t -= 1
+            if t == 0:
+                st = S_SWING
+                t = 10
+                # the fist: ducked under, or on the shield, or home
+                if d < REACH and fighter.st != S_DUCK:
+                    fighter.wound(3 if fighter.st == S_BLOCK else 12)
+        elif st == S_SWING or st == S_STOMP:
+            pose = M_SWING if st == S_SWING else M_STOMP
+            t -= 1
+            if t == 0:
+                st = S_READY
+                rest = 40 + rand(40)
+        elif st == S_CROUCH:
+            pose = M_CHARGE
+            t -= 1
+            if t == 0: st = S_CHARGE
+        elif st == S_CHARGE:
+            pose = M_CHARGE
+            if d > NEAR:
+                x -= 4
+                if fighter.st == S_THRUST and x - fighter.x < REACH:
+                    wound(15)
+                    st = S_STUN
+                    t = 40
+            else:
+                # the horns: on the shield, or home
+                if fighter.st == S_BLOCK:
+                    fighter.wound(4)
+                else:
+                    fighter.wound(16)
+                st = S_READY
+                rest = 50 + rand(40)
+        elif st == S_RAISE:
+            pose = M_STOMP
+            t -= 1
+            if t == 0:
+                st = S_STOMP
+                t = 8
+                flash = 2
+                if d < REACH + 6: fighter.wound(10)     # no shield stops it
+        elif st == S_HURT or st == S_STUN:
+            pose = M_HURT
+            if x < 190: x += 1
+            t -= 1
+            if t == 0:
+                st = S_READY
+                rest = 30
+        elif st == S_DOWN:
+            pose = M_DOWN
+        else:
+            pose = M_IDLE
+        draw mi frame pose
+
+    proc wound(n: u8):
+        if st == S_DOWN: return
+        log "hit minotaur {}", n
+        flash = 3
+        if hp <= n:
+            hp = 0
+            st = S_DOWN
+            fighter.st = S_WIN
+            over = 1
+        elif st != S_STUN:
+            hp -= n
+            st = S_HURT
+            t = 10
+        else:
+            hp -= n
+        bars()
+
+# the health bars: 12 cells each, Theseus's from the left, the Minotaur's to the right
+proc bars():
+    let a: u8 = (fighter.hp + 7) >> 3
+    let b: u8 = (beast.hp + 7) >> 3
+    for c in 0 .. 12:
+        tile 1 + c, 1, vase.bar_full if c < a else vase.bar_empty
+        tile 30 - c, 1, vase.bar_full if c < b else vase.bar_empty
+
+# rows r0..r1 (r1 not) black on bright red: the rows cls and text paint
+# (color gives BRIGHT to light inks only, and black is not one; the tiles
+# have theirs: each cell's paper its most frequent colour)
+const VASE_ATTR = 0x50                   # BRIGHT, paper red, ink black
+proc bright(r0: u8, r1: u8):
+    for r in r0 .. r1:
+        for c in 0 .. 32:
+            ula.attr(c, r, VASE_ATTR)
+
+# the vase: the Greek key, the ground, the rays
+proc vase_drawn():
+    color black on light_red border red
+    cls
+    vase.load()
+    for c in 0 .. 32:
+        tile c, 2, vase.key_tl if c & 1 == 0 else vase.key_tr
+        tile c, 3, vase.key_bl if c & 1 == 0 else vase.key_br
+        tile c, 19, vase.ground
+        tile c, 20, vase.line
+        tile c, 21, vase.ray_t
+        tile c, 22, vase.ray_b
+        tile c, 23, vase.bottom
+    text 1, 0, "THESEUS"
+    text 23, 0, "MINOTAUR"
+    bright(0, 1)
+    bright(4, 19)
+
+scene Fight:
+    enter:
+        vase_drawn()
+        backdrop
+        spawn Fighter(x = 20, y = GROUND - 80, hp = duel_hp)
+        spawn Beast(x = 170, y = GROUND - 96)
+        flash = 0
+        over = 0
+        age = 0
+        bars()
+        text 13, 0, "FIGHT!"
+        bright(0, 1)
+        log "fight"
+    update:
+        age += 1
+        if age == 40:
+            text 13, 0, "      "
+            bright(0, 1)
+        if flash > 0:
+            flash -= 1
+            if flash == 0: border red
+            else: border white
+        if over > 0:
+            over += 1
+            if over == 2:
+                if fighter.st == S_DOWN: text 12, 0, "DEFEATED"
+                else: text 11, 0, "VICTORIOUS"
+                bright(0, 1)
+                log "over {}", fighter.hp
+            if over == 150:
+                # the fight's end: the fighters gone, the large sprites
+                # told the screen is another's now, the colours the game's
+                let won: bool = fighter.st != S_DOWN
+                fighter.kill()
+                beast.kill()
+                backdrop
+                color white on black border black
+                cls
+                duel_over(won)
+

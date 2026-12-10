@@ -23,7 +23,16 @@
 # frames: 400
 # input: 60:SPACE 66: 80:RIGHT 280:
 # expect log: room 1 at 2 50
+# scenario: minotaur
+# Into the Minotaur's room: the duel (duel/fight.zt), Theseus as strong as
+# the axes he found.
+# frames: 300
+# poke: 30:g_start_room:5
+# input: 60:SPACE 66:
+# expect log: fight
 game "Knossos" for zx128
+
+use "duel"
 
 world palace = iso "knossos/rooms.txt" blocks "knossos/blocks.txt" objects "knossos/objects.txt" cols 7 rows 7 layers 4 ink 6 paper 0 shifts 4:
     '#': ashlar
@@ -40,6 +49,8 @@ const CY: rom u8[] = [36, 68, 68, 52, 92, 52]
 const CZ: rom u8[] = [12, 0, 24, 12, 0, 12]
 const BIT: rom u8[] = [1, 2, 4, 8, 16, 32]
 
+const MINOTAUR = 5                          # the Minotaur's room
+var start_room: u8 = 0                      # the first room (a scenario's poke)
 var room: u8 = 0
 var got: u8 = 0                             # the labryes taken, a bit a room
 var axes: u8 = 0
@@ -50,8 +61,15 @@ var ey: u8 = 50
 actor Hero iso walker picture theseus turns steps 2 foot 14 height 30 x 50 y 50 jump 10 speed 2:
     hurt_t: u8
 
-# a room entered: drawn, its labrys (if not taken), Theseus at (x, y)
+# a room entered: drawn, its labrys (if not taken), Theseus at (x, y); the
+# Minotaur's: the duel, Theseus as strong as the axes he found
 proc enter_room(r: u8, x: u8, y: u8):
+    if r == MINOTAUR:
+        hero.kill()
+        duel_hp = 48 + 8 * axes
+        if duel_hp > FULL: duel_hp = FULL
+        go Fight
+        return
     room = r
     ex = x
     ey = y
@@ -90,7 +108,7 @@ screen Title:
 scene Play:
     enter:
         if not hero.alive: spawn Hero()
-        enter_room(0, 50, 50)
+        enter_room(start_room, 50, 50)
     update:
         palace.update()
         # the doorways: room = 2 my + mx, a map of 2 x 3
@@ -116,6 +134,16 @@ scene Play:
             log "spikes, lives {}", lives
             if lives == 0: go Over
             enter_room(room, ex, ey)
+
+# the duel's end (duel/fight.zt): won, on (the escape, to come); lost, a
+# life, and the duel again
+proc duel_over(won: bool):
+    if won:
+        go Won
+    else:
+        lives -= 1
+        if lives == 0: go Over
+        else: go Fight
 
 screen Over:
     text 11, 11, "GAME OVER"
