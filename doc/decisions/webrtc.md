@@ -281,6 +281,14 @@ the Pi.
   it, was warned by Meet that it might be unsafe: Meet's reCAPTCHA
   ("grecaptcha failed to generate a token"), Google's anti-abuse check;
   not worked around (as the anonymous join's), the owner's to decide.
+  The microphone (2026-12-10): no fault of Ariadne's. Meet asks for it
+  late, about 50 s into a page in QEMU; the tests had clicked "Allow"
+  before the prompt came, so Meet had no stream and joined muted. The
+  prompt answered when shown: Meet's getUserMedia (again with deviceId
+  "default") gets the live track, and the call carried sound both ways
+  (Ariadne already admitted in that conference: "Join now"): the owner
+  heard tonemic's 440 Hz, and Ariadne's sound card played the owner's
+  voice (recorded: speech's levels and pauses, silence before joining).
 - Not yet: STUN and TURN servers (server reflexive and relayed
   candidates), ICE restarts, RTCP's reports, data channels (choice 10),
   the descriptions' directions (an offer is always `sendrecv`), more than
