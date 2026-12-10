@@ -108,6 +108,35 @@ def rubble():
                     g[y][x] = 'X' if edge or (x < cx and y < cy) else ('X' if (x + y) % 2 == 0 else '-')
     return g
 
+# Ariadne's thread on the floor (the escape: the way back): a slab with a
+# bold thread across its top along one axis (x: up-left to down-right, y:
+# up-right to down-left), meeting at the room's middle in her ball of
+# thread. The top face: T (16, 12), L (0, 19.5), B (16, 27), R (31, 19.5)
+def thread(axis):
+    g = floor()
+    if axis == 'x': (ax, ay), (bx, by) = (7.5, 15.75), (23.5, 23.25)
+    else: (ax, ay), (bx, by) = (23.5, 15.75), (7.5, 23.25)
+    import math
+    for i in range(0, 161):
+        t = i / 160
+        x = ax + (bx - ax) * t
+        y = ay + (by - ay) * t + 0.6 * math.sin(t * 2 * math.pi * 2)   # a slack thread
+        for dy in (-1, 0, 1):
+            xi, yi = int(round(x)), int(round(y + dy))
+            if g[yi][xi] != '.': g[yi][xi] = 'X'
+    return g
+
+def ball():
+    g = floor()
+    cx, cy, rx, ry = 15.5, 19.5, 7, 5
+    for y in range(28):
+        for x in range(32):
+            d = ((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2
+            if d <= 1:
+                # wound thread: a rim, and its turns across (every other line, slanting)
+                g[y][x] = 'X' if d > 0.55 or (x + 2 * y) % 4 < 2 else '-'
+    return g
+
 # the spikes: Lore's, drawn by hand (cones on a slab)
 SPIKES = '''block spikes flat
 ................................
@@ -149,3 +178,6 @@ print(out('larnax', larnax))
 print(out('column', column()))
 print(out('capital', column(True)))
 print(out('rubble', rubble()))
+print(out('thread_x', thread('x'), True))
+print(out('thread_y', thread('y'), True))
+print(out('ball', ball(), True))

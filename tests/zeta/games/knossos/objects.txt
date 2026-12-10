@@ -199,11 +199,3 @@ X----XX-----XX
 XX---------XXX
 .XXX-----XXXX.
 ...XXXXXXXX...
-
-; Ariadne's thread on the floor, a curl of it (the way back)
-object thread foot 6
-..XXX...
-.X...X..
-X..X..X.
-X.X...XX
-.X..XX..
