@@ -44,6 +44,7 @@
 /* ---- the controller's registers ---- */
 
 static volatile unsigned char * mmio;
+static unsigned long mmio_len;          /* its bytes mapped */
 static volatile unsigned int * op, * rt, * db;
 static unsigned int max_slots, max_ports, ctx_size;
 
@@ -962,8 +963,12 @@ static int find_xhci(int * bus_out, int * dev_out, int * fn_out)
    firmware keeps the keyboard so (its PS/2 emulation); a Pi's has none */
 static void take_from_firmware(void)
 {
-  unsigned int off = (R32(mmio, HCCPARAMS1) >> 16) << 2, ms;
+  unsigned int off = (R32(mmio, HCCPARAMS1) >> 16) << 2, ms, n = 0;
   while (off) {
+    if (off + 8 > mmio_len || ++n > 64) {         /* (a controller's nonsense) */
+      mynos_log("usbd: its capabilities run off at %x\n", off);
+      return;
+    }
     volatile unsigned int * cap = (volatile unsigned int *)(mmio + off);
     unsigned int next = ((cap[0] >> 8) & 0xFF) << 2;
     if ((cap[0] & 0xFF) == 1) {
@@ -1001,11 +1006,24 @@ static int start_at(unsigned long bar, int dwc3)
   unsigned long dcbaa_bus, erst_bus;
   unsigned long * erst;
   unsigned int caplen, scratch, i, ms;
-  mmio = mynos_mapPhysical(bar, dwc3 ? 64 : 16);
+  mmio_len = (dwc3 ? 64 : 16) * 4096UL;
+  mmio = mynos_mapPhysical(bar, mmio_len / 4096);
   if (!mmio) { mynos_log("usbd: cannot map the controller at %lx\n", bar); return -1; }
-  if (dwc3) {
+  if (dwc3) {                         /* host, and time for it to take */
     volatile unsigned int * gctl = (volatile unsigned int *)(mmio + DWC3_GCTL);
-    *gctl = (*gctl & ~(3u << 12)) | (1u << 12);
+    unsigned int was = *gctl;
+    *gctl = (was & ~(3u << 12)) | (1u << 12);
+    mynos_sleep(20000);
+    mynos_log("usbd: DWC3 at %lx: GCTL %08x -> %08x, xHCI %08x %08x %08x\n", bar, was, *gctl,
+              R32(mmio, 0), R32(mmio, HCSPARAMS1), R32(mmio, HCCPARAMS1));
+  }
+  /* an xHCI there: its capabilities' length and version believable */
+  caplen = mmio[CAPLENGTH];
+  i = R32(mmio, 0) >> 16;
+  if (caplen < 0x20 || (caplen & 3) || (i != 0x0090 && i != 0x0095 && i != 0x0096 &&
+                                        i != 0x0100 && i != 0x0110 && i != 0x0120)) {
+    mynos_log("usbd: no xHCI answers at %lx (%08x)\n", bar, R32(mmio, 0));
+    return -1;
   }
   take_from_firmware();
   caplen = mmio[CAPLENGTH];
