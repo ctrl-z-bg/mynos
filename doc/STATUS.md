@@ -634,9 +634,11 @@ Planned work, in order. Details live in the beads issues.
 5. Typed IPC (mynos-tc3, done) and networking (mynos-4f6, done): lwIP
    and an NE2000 driver in netd, `Net` over "net/1", `httpd`; TLS
    (mynos-dhp, done): `https://` clients, `Http`, `Json`, `fetch`;
-   WireGuard (mynos-o6qh, phase 1 on the branch `wireguard`): `wg0` in
-   netd (`services/net/wg.c`, `doc/decisions/wireguard.md`), `wg` in
-   nettools 1.11.
+   WireGuard (mynos-o6qh, phase 1 done on the branch `wireguard`): `wg0`
+   in netd (`services/net/wg.c`, `doc/decisions/wireguard.md`), `wg` in
+   nettools 1.11; checked against Linux's wg and wireguard-go and
+   against mynoshelper's kernel WireGuard over Tailscale
+   (`tools/wg-hub-test.sh`). Next: the hub and `net join` (phase 2).
 6. Language models (mynos-wsd, `doc/decisions/llm.md`): `llmd` and `llm/1`
    (done), `ask` in `sh` (done), protocols that describe themselves (done), an agent
    loop with the recorder on (done).
@@ -4548,3 +4550,13 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   (1.4, the branch's, was published without it); `sec_wg` stays in lane
   c, after next's `sec_jobs` and `sec_script`; lwIP's UDP pcbs are
   next's 32, wg0's one among them.
+- **2026-12-10** — WireGuard's phase 1 done (mynos-o6qh): MyNOS in QEMU
+  against mynoshelper's kernel WireGuard over Tailscale
+  (`tools/wg-hub-test.sh`, new): handshakes both ways, ping both ways,
+  TCP both ways (the hub's page, MyNOS's httpd from the hub), a 3 MB
+  file intact, the 120 s rekey. Two of the suite's net checks fixed for
+  the new requests: "malformed requests" sent request 20 as an unknown
+  one (wg_show now; 60 instead), and the agent's tools are 29 (net/1's
+  22 described, llm/1's 7) (journal). The suite on `wireguard`: all
+  passed but Ariadne's two `transform: rotate` checks, which fail on
+  `next` (390eab48) as well, inside MyNOS (they pass on the host).

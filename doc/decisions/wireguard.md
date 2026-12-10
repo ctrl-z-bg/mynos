@@ -77,7 +77,21 @@ an interface as `wifid` does. It is in `netd` instead
   started a new handshake). Linux's kernel module could not be used in
   a rootless container (it is not loaded, and loading it needs root);
   wireguard-go is WireGuard's own implementation, and the next step
-  (phase 1's end) is mynoshelper's kernel WireGuard.
+  (phase 1's end) is mynoshelper's kernel WireGuard. On 2026-12-10
+  (after next merged in): 7 of 7 again.
+- `tools/wg-hub-test.sh`, by hand: against a real machine's kernel
+  WireGuard (mynoshelper, a Raspberry Pi with Linux, reached over
+  Tailscale: QEMU's user network goes out through the PC's sockets, so
+  a Tailscale address needs nothing more). On the hub, an interface of
+  its own (`ip link add ... type wireguard`, 10.77.0.1/24, port 51820,
+  gone at its next boot) and a web server; `tools/wg-hub-test.sh key`
+  gives MyNOS's public key for it, `run HUB:PORT KEY SHA256` the rest.
+  On 2026-12-10, all passed: MyNOS's handshake, its ping (~18 ms), the
+  hub's page, a 3 MB file intact (SHA-256), a ping after 130 s with a
+  new handshake (the rekey); from the hub, while MyNOS stayed up
+  (`HOLD`): its ping, curl of MyNOS's httpd, and a handshake of its own
+  (the peer removed and added again with its endpoint). Phase 1 is
+  done.
 - On an Ubuntu host, the AppArmor profile of `/usr/bin/wg`
   (`/etc/apparmor.d/wg`) applies inside containers too, and keeps `wg`
   from wireguard-go's socket and from key files outside

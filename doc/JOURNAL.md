@@ -4947,3 +4947,36 @@ their own now.
 **Lesson.** A cache pays only where requests share a prefix, so mark
 where the shared part ends. And a format carried by a fixed-size record
 needs its length checked when it grows.
+
+## 2026-12-10 — An "unknown request" that WireGuard made known
+
+**Symptom.** After `next` was merged into `wireguard` (mynos-o6qh), lane
+e's net test ended in the middle with `Fatal error: exception
+Ipc.Protocol_error(": message too short")`, right after "both serve";
+the llm and agent checks after it were never run. With that fixed, one
+more failed: "tools: 24 requests of 2 services, as tools".
+
+**Diagnosis.** The check "malformed requests get an error" sends four
+bad messages and expects an error reply to each. One of them,
+`"\010net/1\040"`, is meant as a request number netd does not know. The
+wire's integers are zigzag-encoded, so `\040` is request 20. On `next`
+that number is free; on `wireguard` it is `wg_show`, which takes no
+argument and answers with a string. netd answered it properly, and the
+test read the string as a reply to `Config`. The second failure is a
+count: the test counts the requests that the services describe, and
+`wireguard` describes 22 of net/1's (with HTTP/2's `connect_h2` and
+`alpn`, which `next` handles but does not describe, and WireGuard's
+three) where `next` describes 17.
+
+**Cause.** The test's "unknown" number was the next free one, so it
+stopped being unknown as soon as the protocol grew. The Dec 4 merge that
+moved WireGuard's requests to 19-21 was not followed by a full suite.
+
+**Fix.** The unknown request is 60 (`\120`), far from the last ones,
+with a comment on the encoding; the count is 29 (net/1's 22, llm/1's
+7).
+
+**Lesson.** A test of "an unknown request" must pick a number far from
+the protocol's end, not the first free one. And a merge that renumbers
+a protocol needs the whole suite, not only the checks of the feature
+that moved.
