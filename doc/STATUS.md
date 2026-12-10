@@ -4512,3 +4512,6 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   green; into a file, a pipe or `$(...)` plain text (the owner; manual 7
   and 13). With v1.x's IDT fix merged (mynos-sz9z), the whole suite on
   the three architectures passes.
+- **2026-12-10** — utils 1.4 and sysmonitor 1.2 published (mynos-packages
+  af198bc, from 94132a01): each processor's load, top's first line kept
+  on the screen; `min_mynos` 1.0.1+1069. The other packages unchanged.
