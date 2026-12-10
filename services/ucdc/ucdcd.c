@@ -11,7 +11,8 @@
 
 /*
  * ucdcd (mynos-gx3x.3): a USB Ethernet adapter of the standard class, CDC
- * Ethernet (ECM), as netd's card: a network on a PC whatever its own chip
+ * Ethernet (ECM), or a phone's USB tethering (Microsoft's RNDIS: its
+ * control messages, a 44-byte header to each frame), as netd's card: a network on a PC whatever its own chip
  * (the BMAX Y11 has no Ethernet port, and its Intel Wi-Fi is out of
  * reach). No privilege: usbd (usb/1) moves its frames on the adapter's
  * bulk endpoints, as umsd's sectors.
@@ -45,6 +46,8 @@
 
 static int usb;                               /* usbd's port */
 static int dev_id, comm, data_if, data_alt, ep_in, ep_out;
+static int rndis;                             /* the adapter speaks RNDIS (a phone's tethering) */
+static unsigned int rndis_id;                 /* its requests' numbers */
 static unsigned char mac[6];
 static char name[64];
 
@@ -112,18 +115,23 @@ static int configuration(int i, unsigned char * buf, int max)
   return (int)n;
 }
 
-/* in a configuration: its value, ECM's interfaces, the data interface's
+/* in a configuration: its value, ECM's interfaces (want_rndis: RNDIS's,
+   a phone's: 2/2/0xFF, 0xE0/1/3 or 0xEF/4/1), the data interface's
    setting with bulk endpoints and them, the MAC's string: 0, or -1 */
 static int mac_string;
-static int ecm_in(const unsigned char * c, int len)
+static int ecm_in(const unsigned char * c, int len, int want_rndis)
 {
-  int i, cur_if = -1, cur_alt = 0, cur_class = -1, cur_sub = -1;
+  int i, cur_if = -1, cur_alt = 0, cur_class = -1, cur_sub = -1, cur_proto;
   comm = data_if = -1; ep_in = ep_out = 0; mac_string = 0;
   for (i = 0; i + 2 <= len && c[i] >= 2 && i + c[i] <= len; i += c[i]) {
     const unsigned char * p = c + i;
     if (p[1] == 4 && p[0] >= 9) {
-      cur_if = p[2]; cur_alt = p[3]; cur_class = p[5]; cur_sub = p[6];
-      if (cur_class == 2 && cur_sub == 6 && comm < 0) comm = cur_if;
+      cur_if = p[2]; cur_alt = p[3]; cur_class = p[5]; cur_sub = p[6]; cur_proto = p[7];
+      if (comm < 0 && !want_rndis && cur_class == 2 && cur_sub == 6) comm = cur_if;
+      if (comm < 0 && want_rndis &&
+          ((cur_class == 2 && cur_sub == 2 && cur_proto == 0xFF) ||
+           (cur_class == 0xE0 && cur_sub == 1 && cur_proto == 3) ||
+           (cur_class == 0xEF && cur_sub == 4 && cur_proto == 1))) comm = cur_if;
     } else if (p[1] == 0x24 && p[0] >= 13 && p[2] == 0x0F && cur_if == comm)
       mac_string = p[3];                       /* the Ethernet functional descriptor */
     else if (p[1] == 5 && p[0] >= 7 && cur_class == 10 && comm >= 0 && (p[3] & 3) == 2 &&
@@ -133,6 +141,75 @@ static int ecm_in(const unsigned char * c, int len)
     }
   }
   return comm >= 0 && data_if >= 0 && ep_in && ep_out ? 0 : -1;
+}
+
+/* a class request to the communication interface: out sent (n bytes),
+   or up to max read into in; the bytes read, or -1 */
+static int ctl(int type, int req, int value, const void * out, int n, void * in, int max)
+{
+  wire_writer w;
+  wire_reader r;
+  mynos_msg_t * m;
+  const char * s;
+  unsigned int got;
+  begin(&w, 5);
+  wire_put_int(&w, dev_id);
+  wire_put_int(&w, comm);
+  wire_put_int(&w, type);
+  wire_put_int(&w, req);
+  wire_put_int(&w, value);
+  wire_put_int(&w, comm);
+  wire_put_string(&w, out ? out : "", out ? (unsigned int)n : 0);
+  wire_put_int(&w, in ? max : 0);
+  if (call(&w, &r, &m, NULL) < 0) return -1;
+  s = wire_get_string(&r, &got);
+  if (r.error || got > (unsigned int)max) got = 0;
+  if (in && got) memcpy(in, s, got);
+  mynos_freeMsg(&m);
+  return (int)got;
+}
+
+/* ---- RNDIS (Microsoft's; a phone's USB tethering) ---- */
+
+static void put32(unsigned char * p, unsigned int v) { p[0] = v; p[1] = v >> 8; p[2] = v >> 16; p[3] = v >> 24; }
+static unsigned int get32(const unsigned char * p) { return p[0] | p[1] << 8 | p[2] << 16 | (unsigned int)p[3] << 24; }
+
+/* a control message sent (SEND_ENCAPSULATED_COMMAND), its reply read
+   (GET_ENCAPSULATED_RESPONSE, until it comes: a second at most): the
+   reply's length, or -1 */
+static int rndis_call(unsigned char * msg, int len, unsigned char * reply, int max)
+{
+  int i, n;
+  if (ctl(0x21, 0x00, 0, msg, len, NULL, 0) < 0) return -1;
+  for (i = 0; i < 100; i++) {
+    n = ctl(0xA1, 0x01, 0, NULL, 0, reply, max);
+    if (n >= 16 && get32(reply) == (get32(msg) | 0x80000000u) && get32(reply + 8) == get32(msg + 8)) return n;
+    mynos_sleep(10000);
+  }
+  return -1;
+}
+
+static int rndis_init(void)
+{
+  unsigned char m[64], r[1025];
+  int n;
+  /* INITIALIZE: version 1.0, transfers of 16 KB at most */
+  memset(m, 0, sizeof m);
+  put32(m, 2); put32(m + 4, 24); put32(m + 8, ++rndis_id); put32(m + 12, 1); put32(m + 16, 0); put32(m + 20, 0x4000);
+  if ((n = rndis_call(m, 24, r, sizeof r)) < 52 || get32(r + 12) != 0) { mynos_log("ucdcd: RNDIS: no INITIALIZE\n"); return -1; }
+  /* QUERY its MAC address (OID_802_3_PERMANENT_ADDRESS) */
+  memset(m, 0, sizeof m);
+  put32(m, 4); put32(m + 4, 28); put32(m + 8, ++rndis_id); put32(m + 12, 0x01010101); put32(m + 16, 0); put32(m + 20, 20);
+  if ((n = rndis_call(m, 28, r, sizeof r)) >= 24 && get32(r + 12) == 0 && get32(r + 16) >= 6 &&
+      8 + get32(r + 20) + 6 <= (unsigned int)n)
+    memcpy(mac, r + 8 + get32(r + 20), 6);
+  /* SET its packet filter (OID_GEN_CURRENT_PACKET_FILTER): directed,
+     multicast, all multicast, broadcast */
+  memset(m, 0, sizeof m);
+  put32(m, 5); put32(m + 4, 32); put32(m + 8, ++rndis_id); put32(m + 12, 0x0001010E);
+  put32(m + 16, 4); put32(m + 20, 20); put32(m + 28, 0x0F);
+  if (rndis_call(m, 32, r, sizeof r) < 16 || get32(r + 12) != 0) { mynos_log("ucdcd: RNDIS: no packet filter\n"); return -1; }
+  return 0;
 }
 
 /* a class request to the communication interface (no data) */
@@ -187,17 +264,22 @@ static int setup(int id, const char * dname)
   wire_writer w;
   wire_reader r;
   mynos_msg_t * m;
+  int kind;
   dev_id = id;
-  if ((len = configuration(-1, c, sizeof c)) > 0 && ecm_in(c, len) == 0) value = 0;
+  /* ECM in its configuration now, or in another; else RNDIS so */
+  for (kind = 0; kind < 2 && value < 0; kind++) {
+  rndis = kind;
+  if ((len = configuration(-1, c, sizeof c)) > 0 && ecm_in(c, len, kind) == 0) value = 0;
   for (i = 0; value < 0 && i < 8 && (len = configuration(i, c, sizeof c)) > 0; i++)
-    if (ecm_in(c, len) == 0) {
+    if (ecm_in(c, len, kind) == 0) {
       value = c[5];
       begin(&w, 11);                                 /* configure */
       wire_put_int(&w, id);
       wire_put_int(&w, value);
       if (call_unit(&w, why) < 0) { mynos_log("ucdcd: %s: configuration %d refused: %s\n", dname, value, why); return -1; }
     }
-  if (value < 0) return -1;                          /* not an ECM adapter */
+  }
+  if (value < 0) return -1;                          /* neither ECM nor RNDIS */
   for (i = 0; i < 2; i++) {                          /* claim both */
     begin(&w, 3);
     wire_put_int(&w, id);
@@ -210,9 +292,10 @@ static int setup(int id, const char * dname)
   wire_put_int(&w, data_alt);
   if (data_alt && call_unit(&w, why) < 0) { mynos_log("ucdcd: %s: setting %d refused: %s\n", dname, data_alt, why); return -1; }
   if (!data_alt) wire_writer_free(&w);
-  /* the MAC address: its string, 12 hexadecimal digits */
+  /* the MAC address: its string, 12 hexadecimal digits (RNDIS: asked) */
   memset(mac, 0, 6);
-  if (mac_string) {
+  if (rndis && rndis_init() < 0) return -1;
+  if (!rndis && mac_string) {
     begin(&w, 12);
     wire_put_int(&w, id);
     wire_put_int(&w, mac_string);
@@ -230,10 +313,11 @@ static int setup(int id, const char * dname)
     mac[0] = 0x02; mac[1] = 0x4D; mac[2] = 0x59;       /* (locally administered: "MY") */
     mac[3] = (unsigned char)id; mac[4] = 0x4E; mac[5] = 0x53;
   }
-  class_request(0x43, 0x0E);                         /* SET_ETHERNET_PACKET_FILTER */
+  if (!rndis) class_request(0x43, 0x0E);             /* SET_ETHERNET_PACKET_FILTER */
   snprintf(name, sizeof name, "%s", dname);
-  mynos_log("ucdcd: %s: CDC Ethernet, %02x:%02x:%02x:%02x:%02x:%02x (interfaces %d, %d, setting %d)\n",
-            dname, mac[0], mac[1], mac[2], mac[3], mac[4], mac[5], comm, data_if, data_alt);
+  mynos_log("ucdcd: %s: %s, %02x:%02x:%02x:%02x:%02x:%02x (interfaces %d, %d, setting %d)\n",
+            dname, rndis ? "RNDIS" : "CDC Ethernet", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5],
+            comm, data_if, data_alt);
   return 0;
 }
 
@@ -257,16 +341,31 @@ static void * receiver(void * arg)
       }
       continue;                                      /* (nothing within 20 ms) */
     }
-    if (n < 14 || n > FRAME) continue;
-    pthread_mutex_lock(&qlock);
-    if (qn < QLEN) {
-      int j = (qhead + qn) % QLEN;
-      memcpy(q[j], buf, n);
-      qlen[j] = n;
-      qn++;
-      pthread_cond_broadcast(&qcond);
+    {
+      int at = 0;
+      while (at < n) {
+        const unsigned char * f = buf + at;
+        int fl = n - at;
+        if (rndis) {                                 /* PACKET messages, one after another */
+          unsigned int ml, off, dl;
+          if (fl < 44 || get32(f) != 1) break;
+          ml = get32(f + 4); off = 8 + get32(f + 8); dl = get32(f + 12);
+          if (ml < 44 || ml > (unsigned int)fl || off + dl > ml) break;
+          at += (int)ml;
+          f += off; fl = (int)dl;
+        } else at = n;
+        if (fl < 14 || fl > FRAME) continue;
+        pthread_mutex_lock(&qlock);
+        if (qn < QLEN) {
+          int j = (qhead + qn) % QLEN;
+          memcpy(q[j], f, fl);
+          qlen[j] = fl;
+          qn++;
+          pthread_cond_broadcast(&qcond);
+        }
+        pthread_mutex_unlock(&qlock);
+      }
     }
-    pthread_mutex_unlock(&qlock);
   }
   return NULL;
 }
@@ -281,7 +380,13 @@ static void serve(wire_reader * r, wire_writer * w, int rx)
     const char * f = wire_get_string(r, &n);
     char why[80];
     if (r->error || !wire_at_end(r) || n < 14 || n > FRAME) { wire_reply_error(w, "malformed frame"); return; }
-    if (bulk(ep_out, f, (int)n, NULL, 1000, why) < 0) { wire_reply_error(w, why); return; }
+    if (rndis) {                                     /* in a PACKET message */
+      unsigned char p[44 + FRAME];
+      memset(p, 0, 44);
+      put32(p, 1); put32(p + 4, 44 + n); put32(p + 8, 36); put32(p + 12, n);
+      memcpy(p + 44, f, n);
+      if (bulk(ep_out, p, 44 + (int)n, NULL, 1000, why) < 0) { wire_reply_error(w, why); return; }
+    } else if (bulk(ep_out, f, (int)n, NULL, 1000, why) < 0) { wire_reply_error(w, why); return; }
     wire_reply_ok(w);
     return;
   }
