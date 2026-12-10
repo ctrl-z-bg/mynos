@@ -4682,6 +4682,18 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   and leaves a disk in use as it is; `TOOLCHAIN=0` without it. So
   `pkg optimize` and the Packages window's Optimize work on x86-64 and
   AArch64 in QEMU after a build (doc/decisions/ocaml-native.md).
+- **2026-12-10** — Lane h's IPC pair no longer waits 40 minutes when
+  the two machines are not paired (mynos-bi6o): the cause, in agent1's
+  logs, was keys lost while B's console was busy ("ipc trust" without
+  its " a" only listed the machines). `ipc trust` is typed again once if
+  its question does not come; not paired, or B refusing A's first link,
+  is a FAIL and the rest of the section is skipped. And
+  `ARCH=x86_64|aarch64 tools/run-tests.sh` from the sources runs in that
+  architecture's tree, the scripts synced, as run-tests-all.sh does:
+  from the sources it gave QEMU the i386's ocamlrun (the 64-bit kernel
+  refused it, init never started, the lane waited without end) and made
+  its disks where QEMU did not look. Checked: lane g on i386 and x86_64,
+  lane h on aarch64.
 - **2026-12-10** — Each processor's load (mynos-vva4): a runtime
   primitive, `caml_mynos_cpu_times`, over the kernel's counters
   (kstat.h, `MYNOS_TRACE_COUNTERS`: the cycles now and each processor's

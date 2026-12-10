@@ -27,6 +27,18 @@ set -eu
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
+# ARCH=x86_64 or aarch64 from the sources: the suite runs in that
+# architecture's tree (its programs, its ocamlrun, its test disks), with
+# the scripts as they are now, as tools/run-tests-all.sh does; here it
+# took the i386's ocamlrun, which the 64-bit kernel refused, init never
+# started and the lane waited without end
+case ${ARCH:-i386} in
+    x86_64|aarch64)
+        if [ -d "build/$ARCH/tree/tools" ]; then
+            git ls-files -z tools | rsync -a --from0 --files-from=- ./ "build/$ARCH/tree/"
+            cd "build/$ARCH/tree" && exec tools/run-tests.sh "$@"
+        fi ;;
+esac
 
 ocamlrun=$(tools/ocamlrun-path.sh)
 # the machine: the PC's devices (PS/2 keyboard, COM1, IDE and ata, the
@@ -1757,15 +1769,30 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
         sleep $((5 * slow)); tk b '/disk/nettools.byte ipc peers\n'; sleep 2; n=$((n + 1))
     done
     seen b '^a +10\.0\.9\.1:22 +new$' && echo "ipcpair: ok heard" >> "$part"
-    tk b '/disk/nettools.byte ipc trust a\n'; upto b 60 'The same \(yes/no\)'
-    tk b 'yes\n'; upto b 20 '^a trusted'
+    # M OTHER: M pairs with OTHER; the command typed again once if its
+    # question does not come (keys typed while a loaded machine's console
+    # is busy may be lost: "ipc trust" without its " a" only listed the
+    # machines, B never trusted A, and every later step waited out its
+    # limit, 40 minutes and more, mynos-bi6o)
+    trust_on() {
+        for try in 1 2; do
+            tk "$1" "/disk/nettools.byte ipc trust $2\\n"; upto "$1" 60 'The same \(yes/no\)'
+            seen "$1" 'The same \(yes/no\)' && break
+        done
+        tk "$1" 'yes\n'; upto "$1" 20 "^$2 trusted"
+    }
+    trust_on b a
     tk b '/disk/nettools.byte ipc import a fatfs tmpfs\n'; upto b 30 '^a/tmpfs$'
     tk b '/disk/ipctest.byte a untrusted\n'; upto b 120 'ipctest: (ok|FAIL) refused'
-    tk a '/disk/nettools.byte ipc trust b\n'; upto a 60 'The same \(yes/no\)'
-    tk a 'yes\n'; upto a 20 '^b trusted'
+    trust_on a b
     ca=$(tr -d '\r' < "$tmp/logipc-a" | grep -ao 'code: [0-9]* [0-9]*' | tail -1)
     cb=$(tr -d '\r' < "$tmp/logipc-b" | grep -ao 'code: [0-9]* [0-9]*' | tail -1)
     [ -n "$ca" ] && [ "$ca" = "$cb" ] && echo "ipcpair: ok the same code on both" >> "$part"
+    # not paired: the rest cannot pass; a FAIL, and the machines stopped
+    # at once rather than every step waiting out its limit (mynos-bi6o)
+    if ! seen b '^a trusted' || ! seen a '^b trusted'; then
+        echo "ipcpair: FAIL not paired (a trusts b: $(seen a '^b trusted' && echo yes || echo no), b trusts a: $(seen b '^a trusted' && echo yes || echo no)): the rest skipped" >> "$part"
+    else
     tk b '/disk/ipctest.byte a\n'; upto b 180 'ipctest: done'
     # the two machines recorded together (mynos-hhmr.13, module Tracing):
     # A's traced, imported by B; tests/ipc/tracetest.ml's checks, then
@@ -1817,6 +1844,10 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     # though A's key proof comes after it: B's board is for A only
     # (mynos-yk1a). Lines "ipcproof: ..."
     tk a 'board.byte -s b/board; echo board-once\n'; upto a 60 '^board-once'
+    # B refuses A all the same: the same, the rest skipped
+    if seen a 'does not trust this machine yet'; then
+        echo "ipcpair: FAIL b refuses a's link (does not trust this machine yet): the rest skipped" >> "$part"
+    else
     bench() {   # FILE WAY [TASK]: B gives the task, recorded with A, measured
         tk b "trace -m a -o /disk/$1.trace agentbench.byte -m here,a $2 ${3:-[read_file] /disk/ipc/name}\\n"
         upto b 240 "^recording: /disk/$1\\.trace"
@@ -1859,6 +1890,8 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     sleep $((10 * slow))
     tk b '/disk/wintest.byte draw\n'; upto b 300 'wintest: (ok|FAIL) (drew|key)|FAIL window'
     upto a 150 'wintest: (ok|FAIL) gone'
+    fi   # B refused A's link
+    fi   # not paired
     for m in a b; do
         printf 'quit\n' | socat - "UNIX-CONNECT:$tmp/mon-ipc-$m" >/dev/null || true
     done
