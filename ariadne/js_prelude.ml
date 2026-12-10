@@ -15408,7 +15408,7 @@ let source = {js|
       // microphone's, no sign for them)
       if (!this[$trk].remote && !this[$trk].feed) liveChange(1);
     }
-    get kind() { return "audio"; }
+    get kind() { return this[$trk].kind || "audio"; }
     get id() { return this[$trk].id; }
     get label() { return this[$trk].label; }
     get enabled() { return this[$trk].enabled; }
@@ -15419,7 +15419,7 @@ let source = {js|
       T.enabled = v;
       if (!T.ended) for (const k of this[$trackSinks]) k.mute(!v);
     }
-    get muted() { return false; }
+    get muted() { return !!this[$trk].muted; }
     get readyState() { return this[$trk].ended ? "ended" : "live"; }
     get contentHint() { return this[$trk].hint; }
     set contentHint(v) { v = String(v); if (["", "speech", "speech-recognition", "music"].includes(v)) this[$trk].hint = v; }
@@ -15436,7 +15436,7 @@ let source = {js|
     clone() {
       const T = this[$trk];
       const c = new MediaStreamTrack(capKey, { label: T.label, enabled: T.enabled, constraints: T.constraints, hint: T.hint,
-                                               remote: T.remote, feed: T.feed });
+                                               remote: T.remote, feed: T.feed, kind: T.kind, muted: T.muted });
       if (T.ended) c.stop();
       return c;
     }
@@ -15513,6 +15513,8 @@ let source = {js|
   // host candidates, and a call's remote tracks made)
   g[privateName("__micGranted")] = () => micGranted;
   g[privateName("__remoteTrack")] = token => new MediaStreamTrack(capKey, { label: "remote audio", remote: token });
+  // (a call's video line's: negotiated, no media, muted)
+  g[privateName("__remoteVideoTrack")] = () => new MediaStreamTrack(capKey, { label: "remote video", kind: "video", remote: -1, muted: true });
   // (for webaudio.js: a MediaStreamAudioDestinationNode's track, feed(token,
   // on) its node's sound into a call's ring, or no more)
   g[privateName("__feedTrack")] = feed => new MediaStreamTrack(capKey, { label: "MediaStreamAudioDestinationNode", feed });

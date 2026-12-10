@@ -7,7 +7,8 @@
   milestone 1 first (milestones 1 to 3 done, 2026-12-10); host candidates only after the microphone's
   permission (choice 6); a headset first, speex's echo canceller after
   (choice 9); a headless Chrome on the host for milestone 3. Data
-  channels (choice 10) still open.
+  channels (choice 10, 2026-12-10): rtcd's own SCTP; SRTP's AES-GCM
+  with the two profile numbers added to mbedTLS (choice 11).
 
 ## Why
 
@@ -122,9 +123,22 @@ browsers.
    through a speaker and a microphone. **Recommended:** none at first, a
    headset (the owner's); then speex's AEC (small, BSD) in rtcd, rather
    than a port of WebRTC's AEC3 (large, C++).
-10. **(open) Data channels** (SCTP). Meet may need one to join. **Recommended:**
-    look at what Meet's offer has once audio works; then usrsctp (BSD) in
-    rtcd, or a small SCTP of rtcd's own, whichever is less.
+10. **Data channels** (SCTP). **Decided (2026-12-10): rtcd's own SCTP**,
+    what WebRTC uses of it (RFC 8831, 8832's DCEP, 8261 over DTLS, 4960's
+    association, DATA and SACK, ordered and unordered, RFC 3758's partial
+    reliability), single-threaded as the rest of rtcd; not usrsctp (about
+    80,000 lines, its own threads and timers). Meet needs them: right
+    after connecting it opens ten (media-director, media-session,
+    audio-mesh, captions_v2, reactions...), most negotiated with fixed
+    ids.
+11. **SRTP's AES-GCM** (RFC 7714). Meet's media servers take only
+    AEAD_AES_256_GCM (offered with the others, the server chose 0x0008;
+    offered AES128_CM_HMAC_SHA1_80 alone, no profile agreed). **Decided
+    (2026-12-10):** mbedTLS's use_srtp knows four profiles; the two
+    AEAD ones' numbers (0x0007, 0x0008, IANA's) added to it (its one
+    switch and two constants, noted in third_party/mbedtls/README.md);
+    the SRTP itself rtcd's (srtp.c, mbedTLS's GCM). Offered as Chrome
+    does: AES-256-GCM, AES-128-GCM, then AES128_CM_HMAC_SHA1_80.
 
 ## Milestones and tests
 
@@ -220,6 +234,23 @@ the Pi.
   decoding every 20 ms). Nothing changed in rtcd for it; the one fix
   was tonemic's, paced by the monotonic clock (timed's step of the clock
   made it write a second ahead: a burst of 60 packets).
+- **Milestone 4, Meet, under way (2026-12-10):** a meeting of the
+  owner's, Ariadne in QEMU with a Google account made for the tests (an
+  anonymous guest is refused by Meet's servers: ResolveMeetingSpace's
+  403, its anti-abuse check; not worked around). What it took so far:
+  Origin on same-origin POSTs (Meet's signed-in calls answered 401
+  without it), Intl.Collator's compare bound (Google's account pages);
+  several transceivers, audio and video, each an m-line bundled on one
+  transport, the first audio one the call's, the others negotiated
+  without media (video's packets dropped before decrypting; one remote
+  audio stream played at a time, another taken after 300 ms of quiet, an
+  SFU's speakers); a description changed by the page taken (Meet adds
+  rtcp-fb lines) if ICE's credentials, the fingerprint and the lines
+  stand, as the other browsers do; rtcd's errors in the log. Meet's
+  shape: two connections (one sending: audio, video with three simulcast
+  layers; one receiving: three audio, four video lines), its offers
+  answered by its media server (ICE connected through QEMU's NAT). Next:
+  AES-256-GCM (choice 11), data channels (choice 10).
 - Not yet: STUN and TURN servers (server reflexive and relayed
   candidates), ICE restarts, RTCP's reports, data channels (choice 10),
   the descriptions' directions (an offer is always `sendrecv`), more than
@@ -237,7 +268,7 @@ the Pi.
 
 ## Open questions
 
-- Data channels: choice 10, once Meet's offer is seen.
+- None open (choice 10 decided 2026-12-10).
 
 (Decided 2026-12-09: the order of the milestones as above; choices 6 and
 9 as recommended; Chrome headless on the host for milestone 3, a

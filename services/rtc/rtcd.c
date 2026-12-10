@@ -336,7 +336,14 @@ static const char * call(int group, const char * op, const double * n, int nn, c
   }
   if (nn < 1 || !(c = find(group, n[0]))) return "no such peer connection";
   if (!strcmp(op, "offer") || !strcmp(op, "answer")) {
-    char * s = op[0] == 'o' ? pc_create_offer(c->pc) : pc_create_answer(c->pc);
+    /* (the page's m-lines, its blob: "KIND MID DIRECTION" a line) */
+    char * layout = NULL, * s;
+    if (nb >= 1) {
+      if (!(layout = malloc(blen[0] + 1))) return "rtcd: out of memory";
+      memcpy(layout, b[0], blen[0]); layout[blen[0]] = 0;
+    }
+    s = op[0] == 'o' ? pc_create_offer(c->pc, layout) : pc_create_answer(c->pc, layout);
+    free(layout);
     if (!s) return op[0] == 'o' ? "rtcd: out of memory" : "no remote offer to answer";
     o->owned = s; o->b[0] = s; o->blen[0] = (unsigned)strlen(s); o->nb = 1;
     return NULL;
