@@ -246,7 +246,8 @@ int raspi_device_ok(unsigned long p, unsigned long n)
   if (raspi_pi5)                            /* below 1 GB the screen only (the */
     return raspi_fb_holds(p, end) ||        /* rest is the firmware's: a Pi 3's */
            (p >= 0x1000000000UL && end <= 0x1080000000UL) ||   /* SD at 0x3F300000 is */
-           (p >= 0x1F00000000UL && end <= 0x1F00410000UL);     /* (the RP1's) */
+           (p >= 0x1C00000000UL && end <= 0x1C00410000UL) ||   /* the RP1's, as the */
+           (p >= 0x1F00000000UL && end <= 0x1F00410000UL);     /* firmware, Linux put it */
                                             /* RAM there); the peripherals, SD's, PCIe's */
   if (end <= (raspi_pi4 ? 0x40000000UL : 0x40040000UL)) return 1;
   return raspi_pi4 && p >= 0xFC000000UL && end <= 0x100000000UL;
@@ -586,8 +587,10 @@ static char * str(char * p, const char * s) { while (*s) *p++ = *s++; return p; 
 
 static void pcie5_report(void)
 {
-  char t[128], * p;
-  uint32_t st = R(PCIE2 + 0x4068);
+  char t[160], * p;
+  uint32_t st = R(PCIE2 + 0x4068), bl = R(PCIE2 + 0x4070);
+  unsigned long cpu = ((unsigned long)(R(PCIE2 + 0x4080) & 0xFF) << 32) |
+                      ((unsigned long)((bl >> 4) & 0xFFF) << 20);
   p = str(t, "pcie2 status ");
   p = hex8(p, st);
   p = str(p, " misc ");
@@ -596,7 +599,7 @@ static void pcie5_report(void)
   p = hex8(p, R(PCIE2 + 0x4010));
   p = hex8(p, R(PCIE2 + 0x400C));
   p = str(p, " bl ");
-  p = hex8(p, R(PCIE2 + 0x4070));
+  p = hex8(p, bl);
   p = str(p, " ");
   p = hex8(p, R(PCIE2 + 0x4080));
   p = str(p, " ");
@@ -605,6 +608,27 @@ static void pcie5_report(void)
   raspi_fb_pin(1, t);
   printk(t); printk("\n");
   if ((st & 0x30) != 0x30) { raspi_fb_pin(2, "pcie2: the link is down"); return; }
+  /* the root port's own header: id, command, buses; the ways in (BAR1-3) */
+  p = str(t, "rc id ");
+  p = hex8(p, R(PCIE2 + 0x00));
+  p = str(p, " cmd ");
+  p = hex8(p, R(PCIE2 + 0x04));
+  p = str(p, " bus ");
+  p = hex8(p, R(PCIE2 + 0x18));
+  p = str(p, " mem ");
+  p = hex8(p, R(PCIE2 + 0x20));
+  p = str(p, " in1 ");
+  p = hex8(p, R(PCIE2 + 0x4030));
+  p = hex8(p, R(PCIE2 + 0x402C));
+  p = str(p, " in2 ");
+  p = hex8(p, R(PCIE2 + 0x4038));
+  p = hex8(p, R(PCIE2 + 0x4034));
+  p = str(p, " in3 ");
+  p = hex8(p, R(PCIE2 + 0x4040));
+  p = hex8(p, R(PCIE2 + 0x403C));
+  *p = 0;
+  raspi_fb_pin(2, t);
+  printk(t); printk("\n");
   R(PCIE2 + 0x9000) = 1u << 20;             /* bus 1, device 0, function 0: the RP1 */
   p = str(t, "rp1 id ");
   p = hex8(p, R(PCIE2 + 0x8000));
@@ -617,7 +641,22 @@ static void pcie5_report(void)
   p = str(p, " bar2 ");
   p = hex8(p, R(PCIE2 + 0x8018));
   *p = 0;
-  raspi_fb_pin(2, t);
+  raspi_fb_pin(3, t);
+  printk(t); printk("\n");
+  /* what answers in the window (mapped: 0x1C.., 0x1F..): the RP1's
+     first word (its chip id), its two DWC3s' ids */
+  if (cpu != 0x1C00000000UL && cpu != 0x1F00000000UL) return;
+  p = str(t, "at ");
+  p = hex8(p, (uint32_t)(cpu >> 32));
+  p = hex8(p, (uint32_t)cpu);
+  p = str(p, ": ");
+  p = hex8(p, R(cpu));
+  p = str(p, " usb0 ");
+  p = hex8(p, R(cpu + 0x200000 + 0xC120));
+  p = str(p, " usb1 ");
+  p = hex8(p, R(cpu + 0x300000 + 0xC120));
+  *p = 0;
+  raspi_fb_pin(4, t);
   printk(t); printk("\n");
 }
 

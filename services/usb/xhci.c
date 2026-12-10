@@ -1009,7 +1009,7 @@ static int start(int bus, int dev, int fn)
 
 /* what the RP1's controllers said: repeated after the boot's messages
    when none started (a Pi 500 without its serial port: its screen) */
-static char rp1_said[512];
+static char rp1_said[1536];
 static int rp1_n;
 
 /* an xHCI's capability registers, believable: their length, version */
@@ -1025,7 +1025,7 @@ static void dwc3_said(unsigned long bar, const char * when)
 {
   int k = snprintf(rp1_said + rp1_n, sizeof rp1_said - (unsigned long)rp1_n,
                    "usbd: DWC3 %lx %s: id %08x GCTL %08x GSTS %08x xHCI %08x %08x %08x\n",
-                   bar & 0xFFFFFFF, when, R32(mmio, DWC3_GSNPSID), R32(mmio, DWC3_GCTL),
+                   bar, when, R32(mmio, DWC3_GSNPSID), R32(mmio, DWC3_GCTL),
                    R32(mmio, DWC3_GSTS), R32(mmio, 0), R32(mmio, HCSPARAMS1),
                    R32(mmio, HCCPARAMS1));
   if (k > 0 && k < (int)(sizeof rp1_said) - rp1_n) {
@@ -1166,18 +1166,20 @@ struct usb_hc * xhci_find(void)
 {
   int bus, dev, fn;
   if (mynos_piDevices() & MYNOS_PI_RP1) {
-    static const unsigned long rp1_usb[2] = { 0x1F00200000UL, 0x1F00300000UL };
-    int k;
+    /* where the firmware puts it (pciex4_reset=0), where Linux does */
+    static const unsigned long rp1[2] = { 0x1C00000000UL, 0x1F00000000UL };
+    int b, k;
     dma_off = 0x1000000000UL;
-    for (k = 0; k < 2; k++) {
-      if (start_at(rp1_usb[k], 1) < 0) continue;
-      mynos_sleep(500000);            /* the ports' connections seen */
-      if (any_connected() || k == 1) {
-        mynos_log("usbd: the RP1's USB %d\n", k);
-        return &hc;
+    for (b = 0; b < 2; b++)
+      for (k = 0; k < 2; k++) {
+        if (start_at(rp1[b] + 0x200000UL + 0x100000UL * (unsigned long)k, 1) < 0) continue;
+        mynos_sleep(500000);            /* the ports' connections seen */
+        if (any_connected() || k == 1) {
+          mynos_log("usbd: the RP1's USB %d at %lx\n", k, rp1[b]);
+          return &hc;
+        }
+        R32(op, USBCMD) &= ~CMD_RS;     /* none here: the other */
       }
-      R32(op, USBCMD) &= ~CMD_RS;     /* none here: the other */
-    }
     mynos_sleep(25000000);            /* (said again, last on the screen) */
     mynos_log("usbd: the RP1's USB did not start:\n%s", rp1_said);
     return NULL;
