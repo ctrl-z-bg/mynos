@@ -1,0 +1,69 @@
+/*
+  MyNOS
+  Copyright (C) 2026
+  MyNOS team
+
+  This program is free software; you can redistribute it and/or modify
+  it under the terms of the GNU General Public License as published by
+  the Free Software Foundation; either version 2 of the License, or
+  (at your option) any later version.
+*/
+
+/* pc.h: a peer connection's call, rtcd's (doc/decisions/webrtc.md): its
+   SDP (JSEP's offer and answer, one audio m-line, Opus), ICE (RFC 8445:
+   checks, nomination, answers to the peer's checks, consent), DTLS-SRTP,
+   RTP with Opus 20 ms at 48 kHz, a jitter buffer with Opus's concealment
+   and FEC. No sockets nor sound here: datagrams in and out through the
+   caller, mono 48 kHz samples in and out (pc_send_audio, pc_pull_audio):
+   a whole call can run between two in one process (tests/rtc) */
+
+#ifndef RTC_PC_H
+#define RTC_PC_H
+
+#include <stdint.h>
+
+struct pc_callbacks {
+  /* a datagram out, from the local candidate's socket [local] */
+  void (*send)(void * arg, int local, uint32_t ip, int port, const uint8_t * data, int len);
+  /* a state or a candidate for the page: kind "icecandidate" (an SDP
+     a=candidate line's value), "iceconnectionstate", "connectionstate"
+     ("new", "checking", "connected", "failed"...), "error" */
+  void (*event)(void * arg, const char * kind, const char * value);
+  /* an mDNS name's address (a remote candidate's "NAME.local"): 0 and
+     *ip, or -1 (not known: the candidate dropped); NULL: none known */
+  int (*resolve)(void * arg, const char * name, uint32_t * ip);
+};
+
+struct pc;
+struct pc * pc_new(const struct pc_callbacks * cb, void * arg);
+void pc_free(struct pc * p);
+
+/* a local host candidate: socket [local]'s address (host order); told
+   the page as mdns (its "NAME.local", draft-ietf-mmusic-mdns-ice-candidates),
+   not as the address, unless mdns is NULL */
+int pc_add_local(struct pc * p, uint32_t ip, int port, const char * mdns);
+/* the descriptions (malloc'd SDP): an offer, an answer to the remote offer */
+char * pc_create_offer(struct pc * p);
+char * pc_create_answer(struct pc * p);
+/* the remote description (an offer or an answer): 0, or -1 (why: an
+   "error" event) */
+int pc_set_remote(struct pc * p, const char * sdp, int is_offer);
+/* a remote candidate (an a=candidate line's value, "candidate:..."; "":
+   the end of them) */
+int pc_add_remote_candidate(struct pc * p, const char * cand);
+
+/* a datagram in on socket [local], from ip:port */
+void pc_input(struct pc * p, int local, uint32_t ip, int port, const uint8_t * data, int len);
+/* the timers' work (checks, retransmissions, consent): every 10 to 20 ms */
+void pc_tick(struct pc * p);
+
+/* the sound: mono 48 kHz samples sent (20 ms a packet, once connected),
+   and the remote's pulled, its jitter buffer's (silence while none) */
+int pc_send_audio(struct pc * p, const int16_t * pcm, int samples);
+int pc_pull_audio(struct pc * p, int16_t * pcm, int samples);
+
+/* numbers for getStats and the tests */
+struct pc_stats { unsigned sent, received, lost, concealed; int connected; };
+void pc_stats(struct pc * p, struct pc_stats * s);
+
+#endif

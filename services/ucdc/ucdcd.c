@@ -104,7 +104,7 @@ static int configuration(int i, unsigned char * buf, int max)
   mynos_msg_t * m;
   const char * s;
   unsigned int n;
-  begin(&w, i < 0 ? 2 : 10);
+  begin(&w, i < 0 ? 2 : 11);
   wire_put_int(&w, dev_id);
   if (i >= 0) wire_put_int(&w, i);
   if (call(&w, &r, &m, NULL) < 0) return -1;
@@ -273,7 +273,7 @@ static int setup(int id, const char * dname)
   for (i = 0; value < 0 && i < 8 && (len = configuration(i, c, sizeof c)) > 0; i++)
     if (ecm_in(c, len, kind) == 0) {
       value = c[5];
-      begin(&w, 11);                                 /* configure */
+      begin(&w, 12);                                 /* configure */
       wire_put_int(&w, id);
       wire_put_int(&w, value);
       if (call_unit(&w, why) < 0) { mynos_log("ucdcd: %s: configuration %d refused: %s\n", dname, value, why); return -1; }
@@ -296,7 +296,7 @@ static int setup(int id, const char * dname)
   memset(mac, 0, 6);
   if (rndis && rndis_init() < 0) return -1;
   if (!rndis && mac_string) {
-    begin(&w, 12);
+    begin(&w, 13);                                   /* string */
     wire_put_int(&w, id);
     wire_put_int(&w, mac_string);
     if (call(&w, &r, &m, NULL) == 0) {

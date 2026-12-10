@@ -186,6 +186,9 @@ static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static struct stream streams[MAXSTREAM];
 static struct tone tones[MAXTONE];
 static int next_id = 1, volume = 80;
+/* the microphone's level (input_volume): a USB one's driver makes it the
+   device's own volume; a card's microphone is scaled, 75 as it hears */
+static int in_level = 75;
 static short * area;                 /* the DMA area, mapped */
 static unsigned long area_phys;
 static int playing = 0, started = 0, half = 0, idle = 0;
@@ -618,6 +621,11 @@ static void rec_take(const short * in, int frames)
   int f;
   for (f = 0; f < frames; f++) {
     int l = in[2 * f], r = in[2 * f + 1];
+    if (!rec.src && in_level != 75) {              /* a card's microphone: its level */
+      l = l * in_level / 75; r = r * in_level / 75;
+      l = l > 32767 ? 32767 : l < -32768 ? -32768 : l;
+      r = r > 32767 ? 32767 : r < -32768 ? -32768 : r;
+    }
     if (!rec.begun) {                              /* the first: nothing before it */
       rec.begun = 1;
       rec.l = l;
@@ -758,6 +766,9 @@ static const wire_request_doc requests[] = {
     "Waits until whether the source's frames are wanted is no longer as known: 1 or 0." },
   { 0, "withdraw", "source:I", "U",
     "The source is no more (unplugged): a recording that hears it ends with an error." },
+  { 0, "input_volume", "level:I", "I",
+    "The microphone's level, 0 to 100 (-1: unchanged): the one in use. A USB microphone's "
+    "driver makes it the device's own volume; a card's microphone is scaled (75: as it hears)." },
 };
 
 static void describe(int ch)
@@ -1096,6 +1107,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     src->hdr = m->start;
     src->q = (const short *)((char *)m->start + MYNOS_SOUND_RING_HEADER);
     src->hdr->wanted = 0;
+    __atomic_store_n(&src->hdr->level, (unsigned int)in_level, __ATOMIC_RELEASE);
     src->shm = m;
     mynos_log("soundd: a microphone from process %d, %d Hz, %d channel%s\n", caller, rate,
               channels, channels == 1 ? "" : "s");
@@ -1116,6 +1128,17 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     if (src->waiting >= 0) { reply_error(ch, "asked already"); return; }
     src->told = known;
     src->waiting = ch;
+    break;
+  }
+  case 20: {                                       /* input_volume */
+    int v = wire_get_int(&r);
+    END();
+    if (v >= 0) {
+      in_level = v > 100 ? 100 : v;
+      for (i = 0; i < MAXSOURCE; i++)              /* (each source's driver reads it) */
+        if (sources[i].used && sources[i].hdr) __atomic_store_n(&sources[i].hdr->level, (unsigned int)in_level, __ATOMIC_RELEASE);
+    }
+    reply_int(ch, in_level);
     break;
   }
   default:

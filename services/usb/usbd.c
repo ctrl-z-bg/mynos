@@ -95,6 +95,9 @@ static unsigned int max_slots, max_ports, ctx_size;
 #define PS_SPEED(V) (((V) >> 10) & 0xF)
 #define PS_CHANGES  (0x7Fu << 17)
 #define PS_PRC      (1u << 21)
+#define PS_PLS(V)   (((V) >> 5) & 0xF)
+#define PS_WPR      (1u << 31)       /* a USB 3 port's warm reset */
+#define PS_WRC      (1u << 19)
 /* runtime: interrupter 0 */
 #define IMAN        0x20
 #define ERSTSZ      0x28
@@ -324,13 +327,26 @@ static int next_event(struct event * out)
   return 1;
 }
 
+/* an event that came while waiting for another: a transfer's served, a
+   root port's change kept for the main loop (port_pending), never lost:
+   a drive unplugged while usbd waits on it must still be seen gone */
+static unsigned int port_pending;
+static void other_event(struct event * e)
+{
+  if (TRB_GET_TYPE(e->control) == T_EV_TRANSFER) handle_transfer(e);
+  else if (TRB_GET_TYPE(e->control) == T_EV_PORT) {
+    int p = (int)(e->param >> 24 & 0xFF);
+    if (p >= 1 && p <= 31) port_pending |= 1u << p;
+  }
+}
+
 /* a wait of usec microseconds, the transfers served meanwhile: a stream
    must not run dry while a device is being attached */
 static void nap(long usec)
 {
   struct event e;
   for (; usec > 0; usec -= 1000) {
-    while (next_event(&e)) if (TRB_GET_TYPE(e.control) == T_EV_TRANSFER) handle_transfer(&e);
+    while (next_event(&e)) other_event(&e);
     mynos_sleep(1000);
   }
 }
@@ -347,7 +363,7 @@ static int wait_command(unsigned long at, int * slot)
       if (slot) *slot = e.control >> 24;
       return e.status >> 24;
     }
-    if (TRB_GET_TYPE(e.control) == T_EV_TRANSFER) handle_transfer(&e);
+    other_event(&e);
   }
   return -1;
 }
@@ -377,7 +393,11 @@ static int wait_endpoint(struct dev * d, int dci, unsigned long at, int * residu
       if ((e.status >> 24) != 1 && (e.status >> 24) != 13) return e.status >> 24;
       continue;                      /* (a short packet's event: the status's comes) */
     }
-    if (TRB_GET_TYPE(e.control) == T_EV_TRANSFER) handle_transfer(&e);
+    other_event(&e);
+    /* (its root port's connection gone meanwhile: no answer will come) */
+    if (TRB_GET_TYPE(e.control) == T_EV_PORT && (int)(e.param >> 24 & 0xFF) == d->port &&
+        !(R32(op, PORTSC(d->port)) & PS_CCS))
+      return -1;
   }
   return -1;
 }
@@ -758,12 +778,62 @@ static void stream_event(struct stream * st, struct event * e)
   stream_queue(st);
 }
 
+/* ---- interrupt IN reports for a class driver (usb/1's reports: a game
+   controller's): one transfer always queued, each report put in a ring
+   shared with the driver, as a stream's: its length (a byte), its bytes ---- */
+
+#define MAXREPORTS 4
+
+struct reports {
+  int used, dci, iface, mps, halted;
+  struct dev * d;
+  struct ring ring;
+  unsigned char * buf;                /* a page: the report being read */
+  unsigned long buf_bus;
+  mynos_msg_t * shm;
+  struct mynos_usb_ring_header * h;
+  unsigned char * data;
+  unsigned int size;
+};
+static struct reports reports[MAXREPORTS];
+
+static void reports_queue(struct reports * rp)
+{
+  cache_drop(rp->buf, rp->mps);
+  ring_put(&rp->ring, rp->buf_bus, (unsigned int)rp->mps, TRB_TYPE(T_NORMAL) | C_IOC | C_ISP);
+  db[rp->d->slot] = (unsigned int)rp->dci;
+}
+
+static void reports_event(struct reports * rp, struct event * e)
+{
+  int cc = e->status >> 24, len, i;
+  unsigned int written, held;
+  if (!rp->shm) return;
+  if (cc != 1 && cc != 13) { rp->halted = cc; rp->h->lost++; return; }   /* (main recovers it) */
+  len = rp->mps - (int)(e->status & 0xFFFFFF);
+  cache_drop(rp->buf, rp->mps);
+  written = rp->h->written;
+  held = written - __atomic_load_n(&rp->h->read, __ATOMIC_ACQUIRE);
+  if (len > 0 && len < 256 && held <= rp->size && (unsigned int)len + 1 <= rp->size - held) {
+    rp->data[written & (rp->size - 1)] = (unsigned char)len;
+    for (i = 0; i < len; i++) rp->data[(written + 1 + i) & (rp->size - 1)] = rp->buf[i];
+    rp->h->packets++;
+    __atomic_store_n(&rp->h->written, written + 1 + (unsigned int)len, __ATOMIC_RELEASE);
+  } else if (len > 0) rp->h->dropped += (unsigned int)len;
+  reports_queue(rp);
+}
+
 static void handle_transfer(struct event * e)
 {
   int slot = e->control >> 24, dci = (e->control >> 16) & 0x1F, i, cc = e->status >> 24;
   for (i = 0; i < MAXSTREAM; i++)
     if (streams[i].used && streams[i].d->slot == slot && streams[i].dci == dci) {
       stream_event(&streams[i], e);
+      return;
+    }
+  for (i = 0; i < MAXREPORTS; i++)
+    if (reports[i].used && reports[i].d->slot == slot && reports[i].dci == dci) {
+      reports_event(&reports[i], e);
       return;
     }
   for (i = 0; i < ndevs; i++) {
@@ -1075,7 +1145,47 @@ static int last_dci(struct dev * d)
   for (i = 0; i < MAXSTREAM; i++)
     if (streams[i].used && streams[i].d == d && streams[i].dci > n) n = streams[i].dci;
   for (i = 2; i < 32; i++) if (d->bulk_ready[i] && i > n) n = i;
+  for (i = 0; i < MAXREPORTS; i++)
+    if (reports[i].used && reports[i].d == d && reports[i].dci > n) n = reports[i].dci;
   return n;
+}
+
+static void reports_end(struct reports * rp, int gone)
+{
+  struct dev * d = rp->d;
+  volatile unsigned int * c;
+  if (!rp->used) return;
+  if (rp->shm) {
+    __atomic_store_n(&rp->h->ended, 1, __ATOMIC_RELEASE);
+    mynos_freeMsg(&rp->shm);
+    rp->shm = NULL;
+  }
+  rp->used = 0;
+  if (!gone) {
+    command(0, 0, TRB_TYPE(T_STOP_EP) | (unsigned int)rp->dci << 16 | (unsigned int)d->slot << 24, NULL);
+    memset(d->in_ctx, 0, PAGE);
+    c = ctx(d->in_ctx, 0); c[0] = 1u << rp->dci; c[1] = 1;
+    slot_ctx(ctx(d->in_ctx, 1), d, last_dci(d));
+    cache_clean(d->in_ctx, PAGE);
+    command(d->in_bus, 0, TRB_TYPE(T_CONFIGURE_EP) | (unsigned int)d->slot << 24, NULL);
+  }
+}
+
+/* a report endpoint halted by a failed transfer: reset, read again */
+static void reports_recover(struct reports * rp)
+{
+  struct dev * d = rp->d;
+  unsigned int ep = (unsigned int)rp->dci << 16 | (unsigned int)d->slot << 24;
+  int cc = rp->halted;
+  rp->halted = 0;
+  cache_drop(d->out_ctx, PAGE);
+  if ((ctx(d->out_ctx, rp->dci)[0] & 7) == 2) {
+    command(0, 0, TRB_TYPE(T_RESET_EP) | ep, NULL);
+    if (cc == 6) control(d, 0x02, 1, 0, rp->dci / 2 | 0x80, 0);       /* CLEAR_FEATURE(ENDPOINT_HALT) */
+    command((rp->ring.bus + (unsigned long)rp->ring.i * 16) | (unsigned long)rp->ring.cycle, 0,
+            TRB_TYPE(T_SET_TR_DEQ) | ep, NULL);
+  }
+  reports_queue(rp);
 }
 
 static void stream_end(struct stream * st, int gone)
@@ -1108,6 +1218,8 @@ static void iface_quiet(struct dev * d, int n)
   for (i = 0; i < MAXSTREAM; i++)
     if (streams[i].used && streams[i].d == d && streams[i].iface == n) { any = 1; stream_end(&streams[i], 0); }
   if (any) control(d, 0x01, 11, 0, n, 0);          /* SET_INTERFACE */
+  for (i = 0; i < MAXREPORTS; i++)
+    if (reports[i].used && reports[i].d == d && reports[i].iface == n) reports_end(&reports[i], 0);
 }
 
 /* a device unplugged (or come again: its old self): its slot disabled,
@@ -1121,6 +1233,8 @@ static void detach(struct dev * d)
     if (devs[i].hub == d) detach(&devs[i]);
   for (i = 0; i < MAXSTREAM; i++)
     if (streams[i].used && streams[i].d == d) stream_end(&streams[i], 1);
+  for (i = 0; i < MAXREPORTS; i++)
+    if (reports[i].used && reports[i].d == d) reports_end(&reports[i], 1);
   if (d->slot) {
     command(0, 0, TRB_TYPE(T_DISABLE_SLOT) | (unsigned int)d->slot << 24, NULL);
     dcbaa[d->slot] = 0;
@@ -1184,6 +1298,16 @@ static void hub_changes(struct dev * h)
         nap(100000);          /* (the connection settled) */
         hub_port_attach(h, n);
       }
+    } else if ((st & (1 << 17)) && (st & 1) && !(st & 2)) {
+      /* the hub disabled a port still connected (an error on it: noise
+         while a plug settles; the owner's pad, a hub plugged in again):
+         its device reset and attached again, as Linux does */
+      int i;
+      mynos_log("usbd: port %s.%d: disabled by its hub: reset\n", h->loc, n);
+      for (i = 0; i < ndevs; i++)
+        if (!devs[i].gone && devs[i].hub == h && devs[i].hub_port == n) detach(&devs[i]);
+      nap(100000);
+      hub_port_attach(h, n);
     }
   }
   queue_report(h);
@@ -1208,6 +1332,32 @@ static void port_scan(int n)
   }
   nap(20000);                 /* the device's recovery after the reset */
   attach(n, 0, PS_SPEED(v), NULL, 0);
+}
+
+/* a root port's change (mynos-e35k.2, .15): the device there gone when
+   its connection is (unplugged, or reset by itself: a USB drive on a
+   Pi 400 when a hub plugged in elsewhere dips the power); a USB 3 link
+   left inactive (SS.Inactive, or compliance) warm reset, after which its
+   device connects again; a connection with nothing attached: attached */
+static void root_port_change(int p, unsigned int v)
+{
+  int i, attached = 0, ms;
+  for (i = 0; i < ndevs; i++)
+    if (!devs[i].gone && !devs[i].hub && devs[i].port == p) {
+      if (!(v & PS_CCS) || (v & (1u << 17))) detach(&devs[i]);   /* (CSC: a new connection) */
+      else attached = 1;
+    }
+  if (PS_PLS(v) == 6 || PS_PLS(v) == 10) {
+    mynos_log("usbd: port %d: its USB 3 link inactive: a warm reset\n", p);
+    R32(op, PORTSC(p)) = PS_PP | PS_WPR;
+    for (ms = 0; ms < 500 && !(R32(op, PORTSC(p)) & (PS_WRC | PS_PRC)); ms++) nap(1000);
+    v = R32(op, PORTSC(p));
+    R32(op, PORTSC(p)) = PS_PP | (v & PS_CHANGES);
+  }
+  if ((v & PS_CCS) && !attached) {
+    nap(100000);                      /* (the connection settled) */
+    port_scan(p);
+  }
 }
 
 /* ---- the controller ---- */
@@ -1365,6 +1515,11 @@ static const wire_request_doc requests[] = {
   { 0, "clear", "(id:I,interface:I,endpoint:I)", "U",
     "A bulk endpoint of a claimed interface made new, on the controller and on the device "
     "(CLEAR_FEATURE ENDPOINT_HALT): after a class reset." },
+  { 0, "reports", "(id:I,interface:I,size:I)", "U",
+    "A claimed interface's interrupt IN endpoint (its setting 0's) read from now on, each "
+    "report into a ring shared with the caller (mynos_usb.h): the same connection then carries "
+    "it, a 64-byte header and size bytes, a power of 2; a report its length (a byte), then its "
+    "bytes. A game controller's." },
   { 1, "configuration at", "(id:I,index:I)", "S",
     "A device's configuration number index (0 to its count less 1), its descriptors, as it "
     "gave them: to choose another than the first." },
@@ -1613,7 +1768,7 @@ static int bulk_transfer(struct dev * d, int n, int addr, int len, int limit, co
      dequeue moved past the transfer, the device left as it is (its
      toggle kept: a clear would lose its frames), nothing said; what came
      as it stopped, returned */
-  if (cc < 0 && in) {
+  if (cc < 0 && in && (R32(op, PORTSC(d->port)) & PS_CCS)) {   /* (still connected) */
     struct ring * rr = &d->bulk[dci];
     unsigned int ep = (unsigned int)dci << 16 | (unsigned int)d->slot << 24;
     command(0, 0, TRB_TYPE(T_STOP_EP) | ep, NULL);
@@ -1633,7 +1788,7 @@ static int bulk_transfer(struct dev * d, int n, int addr, int len, int limit, co
   if (bulk_clear(d, e, burst) < 0) *why = cc == 6 ? "stalled, and not cleared" : "failed, and not cleared";
   if (cc < 0) {                       /* (the stopped transfer's event, if late) */
     struct event ev;
-    while (next_event(&ev)) if (TRB_GET_TYPE(ev.control) == T_EV_TRANSFER) handle_transfer(&ev);
+    while (next_event(&ev)) other_event(&ev);
   }
   return -1;
 }
@@ -1724,15 +1879,15 @@ static void handle(int ch, int caller, const void * msg, unsigned int len)
     reply_error(ch, "too many programs wait already");
     return;
   }
-  if (kind < 0 || kind > 12) { reply_error(ch, "unknown request"); return; }
+  if (kind < 0 || kind > 13) { reply_error(ch, "unknown request"); return; }
   id = (int)wire_get_int(&r);
   d = device(id);
-  if (kind == 10 || kind == 11 || kind == 12) {
+  if (kind == 11 || kind == 12 || kind == 13) {
     int arg = (int)wire_get_int(&r), len, k;
     wire_writer w;
     END();
     if (!d) { reply_error(ch, "no such device"); return; }
-    if (kind == 12) {                              /* string */
+    if (kind == 13) {                              /* string */
       char text[128];
       if (arg < 1 || arg > 255) { reply_error(ch, "no such string"); return; }
       text[0] = 0;
@@ -1744,7 +1899,7 @@ static void handle(int ch, int caller, const void * msg, unsigned int len)
       reply(ch, &w);
       return;
     }
-    if (kind == 10) {                              /* configuration number arg, its descriptors */
+    if (kind == 11) {                              /* configuration number arg, its descriptors */
       if (arg < 0 || arg >= d->nconfigs) { reply_error(ch, "no such configuration"); return; }
       if (control(d, 0x80, 6, 0x200 | arg, 0, 9) < 9) { reply_error(ch, "the device did not answer"); return; }
       len = ctl_buf[2] | ctl_buf[3] << 8;
@@ -1886,6 +2041,72 @@ static void handle(int ch, int caller, const void * msg, unsigned int len)
     reply(ch, &w);
     return;
   }
+  if (kind == 10) {                                /* reports */
+    int size = (int)wire_get_int(&r), got, k, in = 0, dci, iv = 10, mps = 0;
+    mynos_msg_t * m = NULL;
+    struct reports * rp = NULL;
+    unsigned char * e = NULL;
+    volatile unsigned int * c;
+    END();
+    if (size < PAGE || size > 1 << 16 || (size & (size - 1))) { reply_error(ch, "a ring of 4 KB to 64 KB, a power of 2"); return; }
+    for (k = 0; k + 2 <= d->cfg_len && d->cfg[k] >= 2 && k + d->cfg[k] <= d->cfg_len; k += d->cfg[k]) {
+      unsigned char * q = d->cfg + k;
+      if (q[1] == 4 && q[0] >= 9) { if (e) break; in = q[2] == n && q[3] == 0; }
+      else if (q[1] == 5 && q[0] >= 7 && in && !e && (q[3] & 3) == 3 && (q[2] & 0x80)) e = q;
+    }
+    if (!e) { reply_error(ch, "no interrupt IN endpoint in that interface"); return; }
+    for (k = 0; k < MAXREPORTS; k++)
+      if (reports[k].used && reports[k].d == d && reports[k].iface == n) { reply_error(ch, "read already"); return; }
+    for (k = 0; k < MAXREPORTS && reports[k].used; k++) ;
+    if (k == MAXREPORTS) { reply_error(ch, "too many report endpoints"); return; }
+    rp = &reports[k];
+    mps = e[4] | (e[5] & 7) << 8;
+    iv = e[6];
+    dci = (e[2] & 0xF) * 2 + 1;
+    if (mps < 1 || mps > PAGE) { reply_error(ch, "reports too large"); return; }
+    /* the ring: the next message (the lock let go meanwhile: all looked
+       up again after) */
+    pthread_mutex_unlock(&lock);
+    got = mynos_recv(ch, &m, 0, 2000);
+    pthread_mutex_lock(&lock);
+    d = device(id);
+    if (got < 0 || !m || m->size < MYNOS_USB_RING_HEADER + (unsigned int)size || !d || d->holder[n] != caller || rp->used) {
+      if (m) mynos_freeMsg(&m);
+      reply_error(ch, "no ring of that size, or the device went");
+      return;
+    }
+    if (!rp->buf) rp->buf = dma(1, &rp->buf_bus);
+    if (!rp->ring.t && ring_init(&rp->ring) < 0) rp->ring.t = NULL;
+    if (!rp->buf || !rp->ring.t) { mynos_freeMsg(&m); reply_error(ch, "no DMA memory"); return; }
+    ring_clear(&rp->ring, RING);
+    rp->d = d; rp->iface = n; rp->dci = dci; rp->mps = mps; rp->halted = 0;
+    rp->used = 1;                                  /* (last_dci counts it) */
+    memset(d->in_ctx, 0, PAGE);
+    c = ctx(d->in_ctx, 0); c[1] = 1u | 1u << dci;
+    slot_ctx(ctx(d->in_ctx, 1), d, last_dci(d));
+    c = ctx(d->in_ctx, 1 + dci);                   /* interrupt IN (7), its interval */
+    c[0] = (unsigned int)ep_interval(d->speed, iv) << 16;
+    c[1] = 3u << 1 | 7u << 3 | (unsigned int)mps << 16;
+    c[2] = (unsigned int)rp->ring.bus | 1;
+    c[3] = (unsigned int)(rp->ring.bus >> 32);
+    c[4] = (unsigned int)mps | (unsigned int)mps << 16;
+    cache_clean(d->in_ctx, PAGE);
+    got = command(d->in_bus, 0, TRB_TYPE(T_CONFIGURE_EP) | (unsigned int)d->slot << 24, NULL);
+    if (got != 1) {
+      rp->used = 0;
+      mynos_freeMsg(&m);
+      mynos_log("usbd: port %s: its report endpoint refused (%d)\n", d->loc, got);
+      reply_error(ch, "the controller refused the endpoint");
+      return;
+    }
+    rp->size = (unsigned int)size;
+    rp->h = m->start;
+    rp->data = (unsigned char *)m->start + MYNOS_USB_RING_HEADER;
+    rp->shm = m;
+    reports_queue(rp);
+    reply_unit(ch);
+    return;
+  }
   if (kind == 9) {                                 /* clear */
     int addr = (int)wire_get_int(&r), burst;
     unsigned char * e;
@@ -1965,13 +2186,18 @@ int main(void)
   for (;;) {
     pthread_mutex_lock(&lock);
     while (next_event(&e)) {
-      if (TRB_GET_TYPE(e.control) == T_EV_TRANSFER) handle_transfer(&e);
-      else if (TRB_GET_TYPE(e.control) == T_EV_PORT) {   /* a root port changed */
-        int p = (int)(e.param >> 24 & 0xFF);
-        unsigned int v = p >= 1 && p <= (int)max_ports ? R32(op, PORTSC(p)) : 0;
-        if (v) {
+      other_event(&e);
+    }
+    while (port_pending) {                         /* the root ports that changed */
+      int p;
+      for (p = 1; p < 32 && !(port_pending & (1u << p)); p++) ;
+      port_pending &= ~(1u << p);
+      if (p <= (int)max_ports) {
+        unsigned int v = R32(op, PORTSC(p));
+        if (v & PS_CHANGES) {
           mynos_log("usbd: port %d: changed (%08x)\n", p, v);
           R32(op, PORTSC(p)) = PS_PP | (v & PS_CHANGES);
+          root_port_change(p, v);
         }
       }
     }
@@ -1982,9 +2208,14 @@ int main(void)
     }
     repeat_keys();
     tell_changes();
-    if (++turns % 200 == 0)           /* (every second: a stream's process ended?) */
+    if (++turns % 200 == 0) {         /* (every second: a stream's process ended?) */
       for (n = 0; n < MAXSTREAM; n++)
         if (streams[n].used) holder(streams[n].d, streams[n].iface);
+      for (n = 0; n < MAXREPORTS; n++)
+        if (reports[n].used) holder(reports[n].d, reports[n].iface);
+    }
+    for (n = 0; n < MAXREPORTS; n++)
+      if (reports[n].used && reports[n].halted && !reports[n].d->gone) reports_recover(&reports[n]);
     pthread_mutex_unlock(&lock);
     mynos_sleep(5000);
   }

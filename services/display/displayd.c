@@ -660,13 +660,16 @@ static int drawn_shape;
 /* the volume (soundd's), left of the clock, when there is sound */
 #define VOL_W 64
 #define VOL_X (W - 8 * 8 - 24 - VOL_W)
-#define VP_W 88
+/* its panel: the volume's slider; the microphone's beside it when there
+   is a microphone (sound/1's input_volume) */
+#define VP_W (mic_level >= 0 ? 176 : 88)
 #define VP_X (VOL_X + VOL_W / 2 - VP_W / 2)
 #define VP_H 176
 #define VP_T0 (TOP + 36)                 /* the slider: from 100 at the top */
 #define VP_T1 (TOP + VP_H - 28)          /* to 0 at the bottom */
 static int volume_level = -1;            /* -1: no sound service */
-static int volume_open = 0, volume_drag = 0;
+static int mic_level = -1;               /* -1: no microphone */
+static int volume_open = 0, volume_drag = 0;   /* volume_drag: 1 the volume's, 2 the microphone's */
 /* the network (mynos-7l5y), left of the volume (or of the clock): an
    icon that says whether MyNOS is on the Internet, on a local network
    only, or on none; a click, a panel with the details. A thread of its
@@ -930,24 +933,31 @@ static void draw_desktop(void)
   }
 }
 
-/* the volume's panel, under the bar: a slider */
-static void draw_volume(void)
+/* the volume's panel, under the bar: a slider, the microphone's beside it */
+static void slider(int cx, int level, const char * label)
 {
-  int y = VP_T1 - (VP_T1 - VP_T0) * volume_level / 100, cx = VP_X + VP_W / 2;
+  int y = VP_T1 - (VP_T1 - VP_T0) * level / 100;
   char v[16];
-  fill(VP_X, TOP, VP_X + VP_W, TOP + VP_H, C_MENU);
-  fill(VP_X, TOP + VP_H, VP_X + VP_W, TOP + VP_H + 1, C_BORDER);
-  text(VP_X + 12, TOP + 8, "Volume", 8, C_MENU_TEXT, 1);
+  text(cx - 4 * (int)strlen(label), TOP + 8, label, 8, C_MENU_TEXT, 1);
   fill(cx - 3, VP_T0, cx + 3, VP_T1, 0xC0C8D0);
   fill(cx - 3, y, cx + 3, VP_T1, C_TITLE_ON);
   fill(cx - 12, y - 4, cx + 12, y + 4, C_ACCENT);
-  snprintf(v, sizeof v, "%d%%", volume_level);
+  snprintf(v, sizeof v, "%d%%", level);
   text(cx - 4 * (int)strlen(v), VP_T1 + 6, v, 5, C_MENU_TEXT, 0);
 }
 
-/* sound/1's volume (case 6): set it (0 to 100) or ask it (-1); -1 when
-   there is no sound service, or it does not answer within half a second */
-static int sound_volume(int level)
+static void draw_volume(void)
+{
+  fill(VP_X, TOP, VP_X + VP_W, TOP + VP_H, C_MENU);
+  fill(VP_X, TOP + VP_H, VP_X + VP_W, TOP + VP_H + 1, C_BORDER);
+  slider(VP_X + 44, volume_level, "Volume");
+  if (mic_level >= 0) slider(VP_X + 132, mic_level, "Mic");
+}
+
+/* a sound/1 request with one int or none (14, input: its channels
+   answered): its first int (14: its second); -1 when there is no sound
+   service, or it does not answer within half a second */
+static int sound_ask(int kind, int level)
 {
   wire_writer w;
   wire_reader r;
@@ -957,8 +967,8 @@ static int sound_volume(int level)
   if (port < 0) return -1;
   wire_writer_init(&w);
   wire_put_cstring(&w, "sound/1");
-  wire_put_int(&w, 6);
-  wire_put_int(&w, level);
+  wire_put_int(&w, kind);
+  if (kind != 14) wire_put_int(&w, level);
   if (w.error || (ch = mynos_connectToPort(port)) < 0) { wire_writer_free(&w); return -1; }
   mynos_send(ch, w.buf, w.len, 0);
   wire_writer_free(&w);
@@ -967,11 +977,20 @@ static int sound_volume(int level)
   wire_reader_init(&r, msg->start, msg->size);
   if (wire_get_int(&r) == 0) {
     v = wire_get_int(&r);
+    if (kind == 14) v = wire_get_int(&r);
     if (!r.error) res = (int)v;
   }
   mynos_freeMsg(&msg);
   return res;
 }
+
+/* sound/1's volume (case 6): set it (0 to 100) or ask it (-1); -1 when
+   there is no sound service */
+static int sound_volume(int level) { return sound_ask(6, level); }
+
+/* the microphone's level (input_volume, case 20), when there is a
+   microphone (input, case 14: its channels): -1 when there is none */
+static int mic_volume(int level) { return sound_ask(14, 0) > 0 ? sound_ask(20, level) : -1; }
 
 /* a request to a service, its reply within ms: 0 and *m (to free), or
    -1 (no such service, no answer) */
@@ -1907,15 +1926,17 @@ static void set_zoom(struct window * w, int k)
   compose_window(w);
 }
 
-#define VOLUME_CHANGED() compose(VP_X < VOL_X ? VP_X : VOL_X, 0, VP_X + VP_W + 1, TOP + VP_H + 2)
+#define VOLUME_CHANGED() compose(VOL_X + VOL_W / 2 - 88, 0, VOL_X + VOL_W / 2 + 89, TOP + VP_H + 2)
 
-/* the volume from the slider's height */
-static void volume_at(int y)
+/* the volume (which 1) or the microphone's level (2) from its slider's
+   height */
+static void volume_at(int which, int y)
 {
   int v = (VP_T1 - y) * 100 / (VP_T1 - VP_T0), got;
   if (v < 0) v = 0;
   if (v > 100) v = 100;
-  if ((got = sound_volume(v)) >= 0) volume_level = got;
+  if (which == 2) { if ((got = mic_volume(v)) >= 0) mic_level = got; }
+  else if ((got = sound_volume(v)) >= 0) volume_level = got;
   VOLUME_CHANGED();
 }
 
@@ -2009,12 +2030,15 @@ static void pointer_to(int x, int y, int buttons)
 
   /* the volume's panel: the slider follows the pointer while held */
   if (volume_drag) {
-    if (buttons & 1) { if (y != oy) volume_at(y); }
+    if (buttons & 1) { if (y != oy) volume_at(volume_drag, y); }
     else volume_drag = 0;
   }
   if ((changed & 1) && (buttons & 1) && volume_open) {
     if (x >= VP_X && x < VP_X + VP_W && y >= TOP && y < TOP + VP_H) {
-      if (y >= VP_T0 - 10 && y <= VP_T1 + 10) { volume_drag = 1; volume_at(y); }
+      if (y >= VP_T0 - 10 && y <= VP_T1 + 10) {
+        volume_drag = mic_level >= 0 && x >= VP_X + VP_W / 2 ? 2 : 1;
+        volume_at(volume_drag, y);
+      }
       return;
     }
     volume_open = 0;                               /* a click elsewhere: closed */
@@ -2024,6 +2048,7 @@ static void pointer_to(int x, int y, int buttons)
              y < TOP && x >= VOL_X && x < VOL_X + VOL_W) {
     int got = sound_volume(-1);
     if (got >= 0) volume_level = got;
+    mic_level = mic_volume(-1);
     volume_open = 1;
     VOLUME_CHANGED();
     return;
@@ -2118,10 +2143,12 @@ static void wheel(int dz)
   input_seen();
   if (volume_level >= 0 && ((py < TOP && px >= VOL_X && px < VOL_X + VOL_W) ||
       (volume_open && px >= VP_X && px < VP_X + VP_W && py < TOP + VP_H))) {
-    int v = volume_level - 5 * dz, got;
+    int mic = volume_open && py >= TOP && mic_level >= 0 && px >= VP_X + VP_W / 2;
+    int v = (mic ? mic_level : volume_level) - 5 * dz, got;
     if (v < 0) v = 0;
     if (v > 100) v = 100;
-    if ((got = sound_volume(v)) >= 0) volume_level = got;
+    if (mic) { if ((got = mic_volume(v)) >= 0) mic_level = got; }
+    else if ((got = sound_volume(v)) >= 0) volume_level = got;
     VOLUME_CHANGED();
     return;
   }
@@ -2594,9 +2621,13 @@ static void * timer_thread(void * arg)
     /* asked without the lock: soundd may take its time (up to half a
        second), and the pointer and the windows must not wait for it */
     if (ask_volume) {
-      int v = sound_volume(-1);
+      int v = sound_volume(-1), mv = v >= 0 ? mic_volume(-1) : -1;
       ask_volume = 0;
       pthread_mutex_lock(&lock);
+      if (mv != mic_level && !volume_drag) {        /* (a microphone came or went) */
+        mic_level = mv;
+        if (volume_open) VOLUME_CHANGED();
+      }
       if (v != volume_level && !volume_drag) {
         int was = volume_level;
         volume_level = v;

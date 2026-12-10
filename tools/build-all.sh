@@ -61,6 +61,7 @@
 #   record/record.byte               the microphone into a WAV file (soundd)
 #   usb/usb.byte                     the USB devices connected (usbd)
 #   services/media/mediad            media: MP3, Vorbis, Opus, FLAC, AAC, WAV
+#   services/rtc/rtcd                calls (WebRTC): ICE, DTLS-SRTP, Opus
 #   screenshot/screenshot.byte       the graphical session's screen into a PNG
 #   vncd/vncd.byte                   the screen over VNC (RFB), for ssh -L
 set -eu
@@ -166,6 +167,7 @@ make -C services/display
 make -C services/sound
 make -C services/image
 make -C services/media
+make -C services/rtc
 make -C services/comp
 make -C services/font
 make -C services/js
@@ -173,6 +175,8 @@ make -C services/sd
 make -C services/usb
 make -C services/uaudio
 make -C services/umsd
+make -C services/hidpad
+make -C services/pistat
 make -C services/hwinfo
 make -C services/i2chid
 make -C services/ahci

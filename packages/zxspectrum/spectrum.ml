@@ -34,6 +34,8 @@ type t = {
   beeper : Beeper.t;
   kb : Keyboard.t;                      (* the window's keys *)
   kq : Keyboard.t;                      (* emu/1's, from [keys_queue] *)
+  kp : Keyboard.t;                      (* a game controller's keys (set_pad) *)
+  mutable kempston : int;               (* its Kempston bits: right 1, left 2, down 4, up 8, fire 16 *)
   keys_queue : (Keyboard.key list * int) Queue.t;
   mutable key_now : (Keyboard.key list * int) option;   (* held, frames left *)
   mutable key_gap : int;                (* frames let go after a group *)
@@ -124,9 +126,9 @@ let make_bus t_ref alias mem =
     | Some t ->
     if t.m128 && port land 0xC003 = 0xC001 then Ay8910.read t.ay
     else if port land 1 = 0 then
-      (Keyboard.read t.kb (port lsr 8) land Keyboard.read t.kq (port lsr 8))
+      (Keyboard.read t.kb (port lsr 8) land Keyboard.read t.kq (port lsr 8) land Keyboard.read t.kp (port lsr 8))
       lor 0xA0 lor (if t.ear_out <> 0 then 0x40 else 0)
-    else if port land 0xFF = 0x1F then 0
+    else if port land 0xFF = 0x1F then t.kempston
     else
       (* the floating bus: the IN's read, ~8 T-states into it *)
       let mem, base = shown t in
@@ -171,7 +173,7 @@ let create ~rom =
   let alias = ref 0 in
   let direct = make_bus t_ref alias mem in
   let t = { mem; z = Z80.create direct; direct; ula = Ula.create ~m128 (); beeper = Beeper.create ~clock:(if m128 then 3546900 else 3500000) ();
-            kb = Keyboard.create (); kq = Keyboard.create (); keys_queue = Queue.create ();
+            kb = Keyboard.create (); kq = Keyboard.create (); kp = Keyboard.create (); kempston = 0; keys_queue = Queue.create ();
             key_now = None; key_gap = 0; ft = 0; int_taken = false; frame = 0; ear_out = 0;
             tape = None; watch_hit = -1; font = font_of roms.(Array.length roms - 1); dbg = Buffer.create 256;
             m128; flen = (if m128 then 70908 else frame_t); ilen = (if m128 then 36 else int_len); roms;
@@ -438,3 +440,18 @@ let save_state t file =
   let oc = open_out_bin (file ^ ".ft") in
   output_string oc (Printf.sprintf "%d %d" t.ft (if Z80.halted t.z then 1 else 0));
   close_out oc
+
+(* a game controller: as a Kempston joystick (port 0x1F), and as the keys
+   of a cursor joystick and Zeta's games (5 left, 6 down, 7 up, 8 right, 0
+   fire; M the second button) *)
+let set_pad t ~dirs ~fire ~fire2 =
+  let up = dirs land 1 <> 0 and down = dirs land 2 <> 0 and left = dirs land 4 <> 0
+  and right = dirs land 8 <> 0 in
+  t.kempston <- (if right then 1 else 0) lor (if left then 2 else 0) lor (if down then 4 else 0)
+                lor (if up then 8 else 0) lor (if fire then 16 else 0);
+  Keyboard.set t.kp (Keyboard.Digit 7) up;
+  Keyboard.set t.kp (Keyboard.Digit 6) down;
+  Keyboard.set t.kp (Keyboard.Digit 5) left;
+  Keyboard.set t.kp (Keyboard.Digit 8) right;
+  Keyboard.set t.kp (Keyboard.Digit 0) fire;
+  Keyboard.set t.kp (Keyboard.Letter 'M') fire2

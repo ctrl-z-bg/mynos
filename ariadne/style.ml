@@ -2747,6 +2747,57 @@ let copy_features feats =
   let c = Hashtbl.create (Hashtbl.length feats) in
   Hashtbl.iter (fun k f -> Hashtbl.replace c k { where = f.where; targets = Option.map Hashtbl.copy f.targets }) feats;
   c
+(* the subjects' keys of the rules whose subjects may match by their place
+   among their siblings (Selector.sibling_sensitive): an element none of
+   them names keeps its style when a sibling is inserted or removed (a row
+   inserted in a list of 1500: each of the others' styles made again and
+   compared, 9 ms; mynos-3a9g.89.8); a rule whose subject may be any
+   element (".menu :first-child"), a key one of its ancestors must have
+   (Selector.ancestor_keys: "#id", ".class", a type): YouTube's one such
+   rule had every sibling rechecked. None: a rule with neither. Kept for
+   the last list of sheets *)
+type sibling_keys = { sk_keys : (string, unit) Hashtbl.t; sk_ancs : string list }
+let sibling_memo : (sheet list * sibling_keys option) option ref = ref None
+let sibling_lock = Mutex.create ()
+let sibling_keys sheets =
+  match Mutex.protect sibling_lock (fun () -> match !sibling_memo with
+      | Some (s, k) when s == sheets -> Some k
+      | _ -> None) with
+  | Some k -> k
+  | None ->
+    let keys = Hashtbl.create 16 and ancs = ref [] and all = ref false in
+    List.iter (fun (sh : sheet) -> List.iter (fun (r : rule) ->
+        if not !all && Selector.sibling_sensitive r.sel then
+          match Selector.subject_keys r.sel, r.anc with
+          | Some k, _ -> Hashtbl.replace keys k ()
+          | None, a :: _ -> if not (List.mem a !ancs) then ancs := a :: !ancs
+          | None, [] -> all := true) sh.rules) sheets;
+    let k = if !all then None else Some { sk_keys = keys; sk_ancs = !ancs } in
+    Mutex.protect sibling_lock (fun () -> sibling_memo := Some (sheets, k));
+    k
+
+(* an element one of these rules may name: by its type, id or a class, or
+   by an ancestor's *)
+let named_by sk (n : Dom.node) =
+  let has_key (x : Dom.node) k = match x.kind with
+    | Dom.Element { name; _ } ->
+      if k = "" then false
+      else if k.[0] = '#' then Dom.attr x "id" = Some (String.sub k 1 (String.length k - 1))
+      else if k.[0] = '.' then List.mem (String.sub k 1 (String.length k - 1)) (Dom.classes x)
+      else String.lowercase_ascii name = k
+    | _ -> false in
+  (match n.kind with
+   | Dom.Element { name; _ } ->
+     Hashtbl.mem sk.sk_keys ("t:" ^ String.lowercase_ascii name)
+     || (match Dom.attr n "id" with Some i -> Hashtbl.mem sk.sk_keys ("i:" ^ i) | None -> false)
+     || List.exists (fun c -> Hashtbl.mem sk.sk_keys ("c:" ^ c)) (Dom.classes n)
+   | _ -> false)
+  || (sk.sk_ancs <> [] &&
+      let rec up (x : Dom.node) = match x.parent with
+        | Some p -> List.exists (has_key p) sk.sk_ancs || up p
+        | None -> false in
+      up n)
+
 let indexes ~width ~height sheets =
   let same a b = List.length a = List.length b && List.for_all2 ( == ) a b in
   match Mutex.protect index_lock (fun () ->
@@ -3017,6 +3068,18 @@ let sheets_hover sheets =
    sheets *)
 let has_memo : (sheet list * bool) option ref = ref None
 let has_lock = Mutex.create ()
+(* the sheets' :has()s (Selector.has_uses), for the last list of sheets *)
+let has_uses_memo : (sheet list * (string list option * string list option) list) option ref = ref None
+let sheets_has_uses sheets =
+  let same a b = List.length a = List.length b && List.for_all2 ( == ) a b in
+  match Mutex.protect has_lock (fun () -> match !has_uses_memo with Some (s, u) when same s sheets -> Some u | _ -> None) with
+  | Some u -> u
+  | None ->
+    let u = List.concat_map (fun (s : sheet) -> List.concat_map (fun (r : rule) -> Selector.has_uses r.sel) s.rules) sheets in
+    let u = List.sort_uniq compare u in
+    Mutex.protect has_lock (fun () -> has_uses_memo := Some (sheets, u));
+    u
+
 let sheets_use_has sheets =
   let same a b = List.length a = List.length b && List.for_all2 ( == ) a b in
   match Mutex.protect has_lock (fun () -> !has_memo) with
@@ -3225,6 +3288,7 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
    | _ -> ());
   (* attributes changed: as the rules read them (the invalidation sets):
      the element's own style, its subtree, its later siblings', or none *)
+  let attr_changes = match prev with Some (_, _, _, ch) -> ch | None -> Hashtbl.create 1 in
   let prev = match prev with
     | Some (ps, (roots : (int, Dom.node) Hashtbl.t), checks, (changes : (int, Dom.node * (string * string option) list) Hashtbl.t)) ->
       let roots = Hashtbl.copy roots in
@@ -3264,24 +3328,91 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
     | None -> None in
   (match prev with
    | Some (_, (roots : (int, Dom.node) Hashtbl.t), _) when has ->
-     let rec up (n : Dom.node) =
-       let p = match n.parent with Some p -> Some p | None -> n.host in
-       match p with
-       | Some p when not (Hashtbl.mem recheck p.id) ->
-         Hashtbl.replace recheck p.id p;
-         let rec before (x : Dom.node option) = match x with
-           | Some x -> Hashtbl.replace recheck x.id x; before x.prev
-           | None -> () in
-         before p.prev;
-         up p
+     (* (only the :has()s a change may flip: those whose argument's subject
+        may be in its subtree, by its keys now or, a class or id changed,
+        before; and of its ancestors and their earlier siblings, only those
+        such a :has()'s anchor may be (YouTube's 50 :has() rules had 20 of
+        them rechecked at each change, a quarter of its forced restyles).
+        A :has() whose argument or anchor may be anything: all, as before *)
+     let uses = sheets_has_uses sheets in
+     (* (keys as three tables: types, ids, classes; an element looked up in
+        them without a string made) *)
+     let tables ks =
+       let t = Hashtbl.create 8 and i = Hashtbl.create 8 and c = Hashtbl.create 8 in
+       List.iter (fun k ->
+           let v = String.sub k 2 (String.length k - 2) in
+           match k.[0] with 't' -> Hashtbl.replace t v () | 'i' -> Hashtbl.replace i v () | _ -> Hashtbl.replace c v ()) ks;
+       (t, i, c) in
+     let lower n = if String.exists (fun ch -> ch >= 'A' && ch <= 'Z') n then String.lowercase_ascii n else n in
+     (* the keys of [x] in these tables, each given to [f] *)
+     let named (t, i, c) (x : Dom.node) f = match x.kind with
+       | Dom.Element { name; _ } ->
+         let name = lower name in
+         if Hashtbl.mem t name then f ("t:" ^ name);
+         if Hashtbl.length i > 0 then (match Dom.attr x "id" with Some v when Hashtbl.mem i v -> f ("i:" ^ v) | _ -> ());
+         if Hashtbl.length c > 0 then List.iter (fun v -> if Hashtbl.mem c v then f ("c:" ^ v)) (Dom.classes x)
        | _ -> () in
+     let all_args = List.sort_uniq compare (List.concat_map (fun (_, a) -> Option.value a ~default:[]) uses) in
+     let args = tables all_args and n_args = List.length all_args in
+     let any_arg = List.exists (fun (_, a) -> a = None) uses in
+     (* the anchors' keys of the :has()s [n]'s change may flip; None: any element *)
+     let anchors_for (n : Dom.node) =
+       let found = Hashtbl.create 8 and visited = ref 0 and big = ref false in
+       let note k = Hashtbl.replace found k () in
+       (* (all of them found: no need to look further; a subtree of more
+          than 2000 nodes: not looked at, any anchor) *)
+       (try Dom.walk n ~leave:ignore ~enter:(fun x ->
+            named args x note;
+            incr visited;
+            if !visited > 2000 then (big := true; raise Exit);
+            if not any_arg && Hashtbl.length found >= n_args then raise Exit;
+            true)
+        with Exit -> ());
+       (match Hashtbl.find_opt attr_changes n.id with
+        | Some (_, l) ->
+          let (_, ai, ac) = args in
+          List.iter (fun (name, old) -> match name, old with
+              | "class", Some v -> List.iter (fun c -> if Hashtbl.mem ac c then note ("c:" ^ c)) (String.split_on_char ' ' v)
+              | "id", Some v -> if Hashtbl.mem ai v then note ("i:" ^ v)
+              | _ -> ()) l
+        | None -> ());
+       let flipped = List.filter (fun (_, a) -> match a with
+           | None -> true
+           | Some ks -> List.exists (Hashtbl.mem found) ks) uses in
+       if !big || List.exists (fun (an, _) -> an = None) flipped then None
+       else Some (List.sort_uniq compare (List.concat_map (fun (an, _) -> Option.value an ~default:[]) flipped)) in
+     (* (the elements looked at, by the anchors' keys asked for: a walk up
+        stops where one of the same keys went) *)
+     let seen_by : (string list option, (int, unit) Hashtbl.t) Hashtbl.t = Hashtbl.create 4 in
      Hashtbl.iter (fun _ n ->
          if not (match animated with Some a -> Hashtbl.mem a n.Dom.id | None -> false) then begin
-           let rec before (x : Dom.node option) = match x with
-             | Some x -> Hashtbl.replace recheck x.id x; before x.prev
-             | None -> () in
-           before n.Dom.prev;
-           up n
+           let anchors = anchors_for n in
+           if anchors <> Some [] then begin
+             let seen = match Hashtbl.find_opt seen_by anchors with
+               | Some t -> t
+               | None -> let t = Hashtbl.create 64 in Hashtbl.replace seen_by anchors t; t in
+             let anchor_tables = Option.map tables anchors in
+             let add (x : Dom.node) = match anchor_tables with
+               | None -> Hashtbl.replace recheck x.id x
+               | Some tb ->
+                 let hit = ref false in
+                 named tb x (fun _ -> hit := true);
+                 if !hit then Hashtbl.replace recheck x.id x in
+             let rec before (x : Dom.node option) = match x with
+               | Some x -> add x; before x.prev
+               | None -> () in
+             let rec up (n : Dom.node) =
+               let p = match n.parent with Some p -> Some p | None -> n.host in
+               match p with
+               | Some p when not (Hashtbl.mem seen p.id) ->
+                 Hashtbl.replace seen p.id ();
+                 add p;
+                 before p.prev;
+                 up p
+               | _ -> () in
+             before n.Dom.prev;
+             up n
+           end
          end) roots
    | _ -> ());
   match prev with

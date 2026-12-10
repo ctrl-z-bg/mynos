@@ -32,15 +32,6 @@ driver sdhcid
 # the USB (usbd: keyboards and mice on an xHCI; a Pi 4's or 400's, QEMU's
 # qemu-xhci), after consoled's keys service
 driver usbd
-# a PC's hardware written to /disk/hwinfo, if that folder is there (a
-# stick brought back: mynos-gx3x.1); else it ends at once
-driver hwinfo
-# a laptop's I2C touchpad (HID over I2C), if its /disk/i2chid.conf says
-# where (mynos-gx3x.7); else it ends at once
-driver i2chid
-# a PC's SATA disk through AHCI, read only, as the block service ahci0
-# (not /disk: fatfs does not look for it; mynos-gx3x.4)
-driver ahcid
 # a Raspberry Pi 4's or 400's Wi-Fi (wifid: its firmware from /disk/wifi)
 driver wifid
 # compression (compd: gzip, deflate, br for Ariadne and any program;
@@ -75,6 +66,29 @@ start uaudiod
 # block service usb0, usb1...; fatfs takes usb0 when there is no other
 # disk; doc/decisions/usb.md): no privilege; last; without USB it ends
 start umsd
+# game controllers (hidpadd: HID joysticks and pads through usbd, the
+# service gamepad; doc/decisions/usb.md): no privilege; last; without USB
+# it ends
+start hidpadd
+# a Raspberry Pi's clock, temperature and throttling (pistatd: from its
+# firmware, the service pistat, for System Monitor and pistatd show):
+# a driver (the mailbox); last; elsewhere it ends at once
+driver pistatd
+# calls (rtcd: WebRTC's ICE, DTLS-SRTP and Opus for Ariadne;
+# doc/decisions/webrtc.md; its sound through mediad's rings): idle (no
+# thread but its requests') until a page makes a call; last, so that the
+# other programs keep their pids
+start rtcd
+# a PC's (mynos-gx3x): last, so that the other programs keep their pids
+# a PC's hardware written to /disk/hwinfo, if that folder is there (a
+# stick brought back: mynos-gx3x.1); else it ends at once
+driver hwinfo
+# a laptop's I2C touchpad (HID over I2C), if its /disk/i2chid.conf says
+# where (mynos-gx3x.7); else it ends at once
+driver i2chid
+# a PC's SATA disk through AHCI, read only, as the block service ahci0
+# (not /disk: fatfs does not look for it; mynos-gx3x.4)
+driver ahcid
 # a USB Ethernet adapter (CDC ECM: ucdcd, through usbd), netd's card when
 # there is no other (mynos-gx3x.3)
 start ucdcd

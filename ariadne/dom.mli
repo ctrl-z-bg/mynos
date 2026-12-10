@@ -109,6 +109,12 @@ val forget_lost : node -> unit
 
 (** An id attribute's changes (set, changed, removed): a count. *)
 val id_changes : int Atomic.t
+(** The subtrees inserted and the elements whose id changed since the
+    [n]th (the count now, {!ids_logged}), and the count now; [None]: some
+    of them no longer told (too many since). For an index of ids kept up
+    to date (Dom_api.by_id). *)
+val ids_logged : unit -> int
+val ids_since : int -> (node list * int) option
 val attr_changes : int Atomic.t
 (** One more at each change of an element's attributes ([set_attrs]) *)
 (** [set_shadow host root]: a shadow root (a fragment) attached *)

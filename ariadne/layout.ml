@@ -2963,10 +2963,13 @@ and block_ o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (st : S
     o.scrollers_ <- r.r_scrollers @ o.scrollers_;
     translate o m 0 (y - r.r_y);
     merge_bl r.r_result;
-    (* (where it was: recorded anew, it would be this record again, its
-       items copied and their keys made once more; an animation's frames
-       replay most of a page there, mynos-3a9g.83) *)
-    if y = r.r_y then Hashtbl.replace o.recorded_ n.id r else record r.r_result;
+    (* (its record kept, wherever it is now: recorded anew, its items would
+       be copied and their keys made once more, and a replay moves them
+       from where the record has them anyway; the rows below a row
+       inserted in a long list, each recorded anew at each forced layout,
+       mynos-3a9g.89.8. An animation's frames replay most of a page,
+       mynos-3a9g.83) *)
+    Hashtbl.replace o.recorded_ n.id r;
     r.r_result
   | None ->
     let abs0 = List.map (fun l -> List.length !l) o.abs in

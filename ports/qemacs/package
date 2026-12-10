@@ -3,6 +3,7 @@
 # each processor. One program, no data files (the terminal version).
 NAME=qemacs
 VERSION=6.5.2
+REVISION=1
 DESCRIPTION="QEmacs, Quick Emacs, in the Terminal window: Emacs's keys, buffers and windows, M-x, macros, search and replace, a directory browser; syntax highlighting for some 55 languages (OCaml, C, Python, sh, Makefiles...) and Zeta; type qe FILE"
 CATEGORY=productivity
 LICENSE=MIT

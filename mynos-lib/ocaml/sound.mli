@@ -46,6 +46,8 @@ type _ request =
       (** [(source, known)]: waits until whether its frames are wanted is no
           longer [known]: 1 or 0 *)
   | Withdraw : int -> unit request      (** the source unplugged *)
+  | Input_volume : int -> int request
+      (** the microphone's level, 0 to 100 (-1: unchanged): the one in use *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
 
@@ -64,6 +66,9 @@ val tone : ?sound:t -> int -> int -> unit
 
 val volume : ?sound:t -> int -> int
 (** [volume level] (0 to 100; -1 asks): the volume in use. *)
+
+val input_volume : ?sound:t -> int -> int
+(** [input_volume level] (0 to 100; -1 asks): the microphone's level in use. *)
 
 (** {2 Streams} *)
 

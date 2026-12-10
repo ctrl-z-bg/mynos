@@ -422,6 +422,15 @@ let window_step_ref : (loaded -> string -> string -> string list) ref = ref (fun
    as the user's presses and the scripts' focus() moved it (an editor in a
    frame: CryptPad's pad, two frames deep) *)
 let key_session : Scripts.session option ref = ref None
+(* whether there is a microphone (soundd's input: a virtio card's, a USB
+   one's); [MIC-HAS] MyNOS 1.0's package build makes it false: 1.0's soundd
+   records nothing, its mediad has no microphone node *)
+let mic_has () = match Sound.input () with (rate, _, _) -> rate > 0 | exception _ -> false
+(* the microphone's choices, by origin, for the session (Allow, Block); the
+   ask shown: its page's session, its number, the origin *)
+let mic_choice : (string, bool) Hashtbl.t = Hashtbl.create 4
+let mic_bar : (Scripts.session * int * string) option ref = ref None
+
 (* a page's session given the window's answers (its pictures' state, its
    scrolls, its frames' realms and windows, its sheets' texts): a loaded
    page's (load's on_session), and a frame realm's made at a script's ask
@@ -442,7 +451,8 @@ let hook_session l (ss : Scripts.session) =
       | None -> None);
   ss.Scripts.dom.import_text <- (fun u -> Mutex.protect sheets_lock (fun () -> Hashtbl.find_opt css_texts u));
   ss.Scripts.dom.clipboard_read <- (fun () -> try Clipboard.get () with _ -> "");
-  ss.Scripts.dom.clipboard_write <- (fun s -> try Clipboard.set s with _ -> ())
+  ss.Scripts.dom.clipboard_write <- (fun s -> try Clipboard.set s with _ -> ());
+  ss.Scripts.dom.mic_has <- mic_has
 
 (* the preload scanner (as browsers' speculative parsers): a document's
    text read ahead by its tokens alone, for what it will fetch: its <base>,
@@ -917,10 +927,28 @@ let restyle_at l ~width ~height =
         let ts1 = now () in
         if debug then trace "cascade: the sheets in %.0f ms" ((now () -. ts0) *. 1000.);
         let same = List.length sheets = List.length l.sheets && List.for_all2 ( == ) sheets l.sheets in
-        let dirt = match l.session, l.js with
-          | Some s, _ -> Dom_api.take_dirt s.Scripts.dom
-          | None, Some s when l.sharing -> Dom_api.take_dirt s.Scripts.dom
-          | None, _ -> None in
+        let dirt, reshaped = match l.session, l.js with
+          | Some s, _ -> let d = Dom_api.take_dirt s.Scripts.dom in (d, Dom_api.take_reshaped s.Scripts.dom)
+          | None, Some s when l.sharing -> let d = Dom_api.take_dirt s.Scripts.dom in (d, Dom_api.take_reshaped s.Scripts.dom)
+          | None, _ -> (None, Hashtbl.create 1) in
+        (* (the children of an element whose children changed, rechecked
+           with it: only those a rule placed by their siblings may name, and
+           those new since;
+           Style.sibling_keys. All when there are shadow trees: their
+           sheets are not among these) *)
+        (match dirt with
+         | Some (_, checks, _) when Hashtbl.length checks > 0 && Hashtbl.length reshaped > 0
+                                    && Hashtbl.length Nodes.shadows = 0 ->
+           (match Style.sibling_keys sheets with
+            | None -> ()
+            | Some keys ->
+              Hashtbl.filter_map_inplace (fun id (n : Dom.node) ->
+                  let sibling = match n.parent with Some p -> Hashtbl.mem reshaped p.id | None -> false in
+                  (* (one new since: its style to make, whatever names it;
+                     innerHTML's new children are rechecked, no more) *)
+                  let fresh = match before with Some (_, ps) -> Style.get ps n = None | None -> true in
+                  if not sibling || fresh || Hashtbl.mem reshaped id || Style.named_by keys n then Some n else None) checks)
+         | _ -> ());
         (* (the elements whose animations run: restyled, as the scripts'
            changes are; a page without scripts, they alone) *)
         (* (those only animated: Style.compute's ~animated) *)
@@ -957,9 +985,11 @@ let restyle_at l ~width ~height =
         (* (the parser's insertions: the layout sees them, each node's
            shape kept from the last) *)
         (match dirt with
-         | Some (roots, checks, changes) ->
+         | Some (roots, _checks, changes) ->
+           (* (the rechecked elements whose children did not change: their
+              style compared by the layout, not changed for it) *)
            let c = Hashtbl.create 64 in
-           List.iter (fun t -> Hashtbl.iter (fun id _ -> Hashtbl.replace c id ()) t) [ roots; checks ];
+           List.iter (fun t -> Hashtbl.iter (fun id _ -> Hashtbl.replace c id ()) t) [ roots; reshaped ];
            Hashtbl.iter (fun id _ -> Hashtbl.replace c id ()) changes;
            changed := Some c
          | _ -> ());
@@ -3962,6 +3992,38 @@ let window first =
              t.loading <- None; t.arrival_scroll <- None;
              if not (t == !cur && ui.Gui.field = 1) then t.address <- t.shown.response.url
            | _ -> ()) !tabs);
+      (* getUserMedia's asks of the tab shown's page: answered at once (no
+         microphone; the origin's choice made already), else asked in the
+         status line (Allow, Block); those of tabs not shown wait *)
+      (* (WPT's testdriver's set_permission, the runner's only: the
+         origin's choice made, before its asks are answered) *)
+      (match !cur.shown.session with
+       | Some s when locked && s.Scripts.dom.mic_test <> None ->
+         let origin = Scripts.origin !cur.shown.response.url in
+         (match s.dom.mic_test with
+          | Some "granted" -> Hashtbl.replace mic_choice origin true
+          | Some "denied" -> Hashtbl.replace mic_choice origin false
+          | _ -> Hashtbl.remove mic_choice origin);
+         s.dom.mic_test <- None
+       | _ -> ());
+      (match !cur.shown.session with
+       | Some s when locked && s.Scripts.dom.mic_asks <> [] && (match !mic_bar with Some (b, _, _) -> b != s | None -> true) ->
+         let answer id a = ignore (Scripts.eval s ~name:"microphone" ~entry:"__micAnswer" (Printf.sprintf "[%d, %S]" id a)) in
+         let origin = Scripts.origin !cur.shown.response.url in
+         (match s.dom.mic_asks with
+          | id :: rest ->
+            s.dom.mic_asks <- rest;
+            if not (mic_has ()) then answer id "none"
+            else (match Hashtbl.find_opt mic_choice origin with
+                | Some true -> answer id "granted"
+                | Some false -> answer id "denied"
+                (* (WPT's runner: no one to ask, the asks allowed, as the
+                   other browsers' runners set them: Chrome's
+                   --use-fake-ui-for-media-stream) *)
+                | None when Dom_api.test_driver -> answer id "granted"
+                | None -> mic_bar := Some (s, id, origin))
+          | [] -> ())
+       | _ -> ());
       (* the tabs' titles, as their pages' scripts set them *)
       if locked then List.iter (fun t -> refresh_title t.shown) !tabs;
       (* history: each tab's page (the web's, a file), once a page is shown
@@ -4049,7 +4111,10 @@ let window first =
             let title = match t.loading with
               | Some (u, _) -> "loading " ^ u
               | None -> if t.shown.title <> "" then t.shown.title else if t.address <> "" then t.address else "New tab" in
-            ignore (Gfx.text ~max:(max 1 ((tab_w - 30) / Gfx.char_w)) g (tx + 8) 9 title
+            let live = match t.shown.session with Some s -> s.Scripts.dom.mic_live | None -> false in
+            if live then Gfx.fill g (tx + 7) 12 8 8 0xE53935;
+            let title_x = if live then tx + 12 else tx in
+            ignore (Gfx.text ~max:(max 1 ((tab_w - 30 - (if live then 12 else 0)) / Gfx.char_w)) g (title_x + 8) 9 title
                       (if shown then 0xFFFFFF else 0xB8C7D6));
             let cx = tx + tab_w - 20 in
             let over_x = Gui.hovered ui cx 6 16 18 in
@@ -6247,6 +6312,34 @@ incr frames_painted;
           Gfx.fill g 0 (height - 22) w 3 0x3A7DB8
         end
       end;
+      (* the microphone's ask: the status line's place, orange, Allow and
+         Block (the origin's choice kept for the session); the sign while
+         a page's microphone is live *)
+      (match !mic_bar with
+       | Some (s, id, origin) when not full ->
+         if s.Scripts.closed || (match st.shown.session with Some x -> x != s | None -> true) then ()
+         else begin
+           let y0 = height - 24 in
+           Gfx.fill g 0 y0 width 24 0xFFE0B2;
+           let text = Printf.sprintf "%s wants to use your microphone" origin in
+           let cols = (width - 200) / Gfx.char_w in
+           ignore (Gfx.text ~max:cols g 8 (y0 + 4) text 0x5D3A00);
+           let allow = Gui.button ~h:20 ui (width - 176) (y0 + 2) 80 "Allow" in
+           let block = Gui.button ~h:20 ui (width - 90) (y0 + 2) 80 "Block" in
+           if (allow || block) && locked then begin
+             mic_bar := None;
+             Hashtbl.replace mic_choice origin allow;
+             ignore (Scripts.eval s ~name:"microphone" ~entry:"__micAnswer" (Printf.sprintf "[%d, %S]" id (if allow then "granted" else "denied")))
+           end
+         end
+       | _ ->
+         (match st.shown.session with
+          | Some s when s.Scripts.dom.mic_live && not full && st.find = None ->
+            let y0 = height - 22 in
+            Gfx.fill g (width - 180) y0 180 22 0xFDECEA;
+            Gfx.fill g (width - 172) (y0 + 7) 8 8 0xE53935;
+            ignore (Gfx.text g (width - 158) (y0 + 3) "Microphone in use" 0x8E1B16)
+          | _ -> ()));
       frames_time := !frames_time +. (now () -. t_frame);
       (* (a frame that painted: what showing a change costs) *)
       let painted = !frames_painted + !frames_damaged in

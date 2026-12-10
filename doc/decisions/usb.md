@@ -43,8 +43,11 @@ work, and nobody else should be able to read what is typed.
 - `bulk`: one transfer on a bulk endpoint, up to 64 KB, with a time
   limit; a stall is the error "stalled", the endpoint already cleared on
   both sides. `clear`: an endpoint made new on both sides (after a
-  class's reset). For storage (choice 6). Interrupt transfers come with
-  the first driver that needs them.
+  class's reset). For storage (choice 6).
+- `reports`: a claimed interface's interrupt IN endpoint read from then
+  on, each report into a ring shared with the driver (its length, a byte,
+  then its bytes), as a stream's: one transfer always queued, so no
+  request waits for a key or a button. For game controllers (choice 7).
 
 ### 3. Who may claim what
 
@@ -113,6 +116,28 @@ card in its slot: sdhcid serves the card as `sd1` then (the owner's
 choice, mynos-sf5h). Several drives at once, each as a folder of its
 own, and drives plugged in later, with a safe way to remove them:
 mynos-e35k.12. Sectors of 512 bytes only, for now.
+
+A drive that goes for a moment (a reset: a Pi 400's 5 V dips when a hub
+is plugged in elsewhere, and its reader drops off its USB 3 port) comes
+back: usbd handles its own ports' changes (a device gone with its
+connection, a USB 3 link left inactive warm reset, a new connection
+attached), umsd knows the same drive (maker, product, name, size) and
+serves it under its old name, and a read or write that failed meanwhile
+waits up to 15 s for it and is tried again (mynos-e35k.15).
+
+### 7. Game controllers: `hidpadd`, and the service `gamepad`
+
+Any HID interface whose report descriptor has a Joystick or a Game Pad
+application collection: hidpadd reads where its axes (X, Y, Z, Rx, Ry,
+Rz, sliders), its hat switch (the D-pad) and its buttons are, and offers
+`gamepad/1`: `pads` (the controllers plugged in), `state` (buttons as
+bits, the D-pad 0-7 or -1, axes from -32767 to 32767), `changed` (the
+state once it moves, for a program that waits). `hidpadd watch` prints
+the first controller's state at each change. The MSX and Spectrum
+emulators read the first controller each frame (Gamepad, in MyNOS's
+library): the MSX's joystick 1, the Spectrum's Kempston joystick and the
+cursor keys that Zeta's games read. Xbox controllers speak their own
+protocol (mynos-e35k.7); a browser's Gamepad API comes later (e35k.9).
 
 ## Order of work, and how each step is tested
 

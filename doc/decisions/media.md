@@ -1305,7 +1305,8 @@ decoding thread, the conversion to a 1280x720 window:
 
 ## Not now
 
-- WebRTC: `getUserMedia`, the camera and microphone, peer connections.
+- WebRTC: peer connections, the camera (`webrtc.md`: calls, rtcd; the
+  microphone's `getUserMedia` since 2026-12-09, mynos-3a9g.116.1).
 - `MediaRecorder`. (soundd records since 2026-12-07, `sound.md`'s 8: the
   command `record`; no page can yet, mynos-3a9g.116.)
 - Picture-in-picture.

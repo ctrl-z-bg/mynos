@@ -52,6 +52,10 @@
    __audio */
 #define WEBAUDIO "webaudio/1"
 #define MSE "mse/1"
+/* rtcd's rings (../rtc/rtc_ring.h), a call's sound: request kind 0, attach
+   (token:F, then the ring, shared, on the same connection), 1 detach
+   (token), 2 the microphone wanted (token) -> unit */
+#define RTCRING "rtcring/1"
 
 #define MAXSESSION 64
 #define TICK_MS 20               /* the player's pace while something plays */
@@ -607,7 +611,15 @@ static unsigned int wa_room(void * p)
   struct wa_ring * r = p;
   long long held = r->silent ? r->written - wa_played(r) : (long long)mynos_sound_ring_held(&r->ring);
   unsigned int room, step;
-  if (held >= r->cap) return 0;
+  /* full (no room for a quantum): soundd may not be playing (it starts its card on a request, not
+     on frames written in a shared ring; idle since boot, or 20 s of
+     silence): a wait it answers at once (the level held already) tells it
+     there is sound to play. A context stalled at a tenth of a second, its
+     currentTime with it, else */
+  if (held + WA_QUANTUM > r->cap) {
+    if (!r->silent) mynos_sound_ring_wait(&r->ring, r->cap);
+    return 0;
+  }
   room = (unsigned int)(r->cap - held);
   step = (unsigned int)r->rate * 2 * WA_TICK_MS / 1000;
   if (step < WA_QUANTUM) step = WA_QUANTUM;
@@ -1101,6 +1113,38 @@ static void objects(int ch, wire_reader * r, int caller, object_call call)
   pthread_cond_signal(&wake);
 }
 
+/* the rings lent: their messages, freed when rtcd takes them back */
+#define RTC_LENT 64
+static struct { double token; mynos_msg_t * m; } rtc_lent[RTC_LENT];
+
+static void rtcring(int ch, wire_reader * r)
+{
+  int kind = (int)wire_get_int(r), i;
+  double token = wire_get_float(r);
+  if (r->error || !wire_at_end(r)) { reply_error(ch, "malformed request"); return; }
+  if (kind == 0) {
+    mynos_msg_t * m = NULL;
+    unsigned int got;
+    pthread_mutex_unlock(&lock);
+    got = mynos_recv(ch, &m, 0, 2000);
+    pthread_mutex_lock(&lock);
+    for (i = 0; i < RTC_LENT && rtc_lent[i].m; i++) ;
+    if ((int)got < 0 || !m || i == RTC_LENT || wa_rtc_attach(token, m->start, m->size) < 0) {
+      if (m) mynos_freeMsg(&m);
+      reply_error(ch, "rtcring: no ring");
+      return;
+    }
+    rtc_lent[i].token = token; rtc_lent[i].m = m;
+  } else if (kind == 1) {
+    wa_rtc_detach(token);
+    for (i = 0; i < RTC_LENT; i++)
+      if (rtc_lent[i].m && rtc_lent[i].token == token) mynos_freeMsg(&rtc_lent[i].m);
+  } else if (kind == 2) wa_rtc_mic();
+  else { reply_error(ch, "rtcring: unknown request"); return; }
+  reply_unit(ch);
+  pthread_cond_signal(&wake);
+}
+
 static void handle(int ch, const char * msg, unsigned int len, int caller)
 {
   wire_reader r;
@@ -1121,6 +1165,10 @@ static void handle(int ch, const char * msg, unsigned int len, int caller)
   }
   if (!r.error && n == strlen(MSE) && !memcmp(id, MSE, n)) {
     mse(ch, &r, caller);
+    return;
+  }
+  if (!r.error && n == strlen(RTCRING) && !memcmp(id, RTCRING, n)) {
+    rtcring(ch, &r);
     return;
   }
   if (r.error || n != strlen(PROTOCOL) || memcmp(id, PROTOCOL, n)) {
