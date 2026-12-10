@@ -2509,6 +2509,9 @@ s7_packages() {
     # df: the file systems' space, each asked (fs/1 space); clip: the
     # clipboard service, set and read back
     shcmd 'df; X=ok; clip clip-$X; clip; ps -f' 20
+    # each processor's load (mynos-vva4): one kept busy by a loop of sh's
+    # in the background, top's line of the processors over 3 s
+    shcmd 'while :; do :; done & S=$!; top -b -n 1 -d 3; kill $S' 30
     # htop (mynos-4gj0): its screen sorted by pid, the tree of who started
     # whom, its help, then q twice (out of the help, out of htop)
     tools/type-keys.py "$mon7" 'htop -s pid\n'; sleep 5
@@ -2553,7 +2556,10 @@ s7_packages() {
 
     # mediad's decoding, by mediatool, the same code (services/media): on
     # every architecture, AArch64's virt too, which has no sound card
-    shcmd "$ariadne_checks"'orpheus --check /disk/media/video-vp9.webm; orpheus --check /disk/media/tone-740.flac; orpheus --check /disk/media/tags.mp3; /disk/mediatool /disk/media/tags.mp3; /disk/mediatool /disk/media/tags.ogg; /disk/mediatool /disk/media/tags.opus; /disk/mediatool /disk/media/tags.flac; /disk/mediatool /disk/media/tags.m4a; /disk/mediatool /disk/media/tags.webm; /disk/mediatool /disk/media/tags.wav; /disk/mediatool /disk/media/tone-500.mp3; /disk/mediatool /disk/media/tone-560.ogg; /disk/mediatool /disk/media/tone-620.opus; /disk/mediatool /disk/media/tone-740.flac; /disk/mediatool /disk/media/tone-800.m4a; /disk/mediatool /disk/media/tone-1000.webm; MEDIATOOL_LIVE=1 /disk/mediatool /disk/media/tone-chain.ogg; /disk/mediatool /disk/media/video-vp9.webm; /disk/mediatool /disk/media/video-vp8.webm; /disk/mediatool /disk/media/video-av1.webm; /disk/mediatool /disk/media/video-h264.mp4; /disk/mediatool /disk/media/mse-h264.mp4; /disk/mediatool --mse video/webm /disk/media/mse-vp9.webm audio/webm /disk/media/mse-opus.webm; /disk/mediatool --mse video/mp4 /disk/media/mse-h264.mp4 audio/mp4 /disk/media/mse-aac.mp4; /disk/mediatool --mse video/mp4 /disk/media/mse-av1.mp4 audio/mp4 /disk/media/mse-opus.mp4; /disk/watest; /disk/vtest /disk/media/video-vp9.webm; play check; play /disk/a440.wav; play /disk/a880.wav; /disk/ringtest; play -t 1320 300; play /disk/media/tone-500.mp3; play /disk/media/tone-560.ogg; play /disk/media/tone-620.opus; play /disk/media/tone-740.flac; play /disk/media/tone-800.m4a; play /disk/media/tone-1000.webm' 90
+    # (waited for up to 240 s: on the emulated i386 Ariadne's checks and
+    # these took more than 90, and the boot ended before ringtest's and
+    # the sound's)
+    shcmd "$ariadne_checks"'orpheus --check /disk/media/video-vp9.webm; orpheus --check /disk/media/tone-740.flac; orpheus --check /disk/media/tags.mp3; /disk/mediatool /disk/media/tags.mp3; /disk/mediatool /disk/media/tags.ogg; /disk/mediatool /disk/media/tags.opus; /disk/mediatool /disk/media/tags.flac; /disk/mediatool /disk/media/tags.m4a; /disk/mediatool /disk/media/tags.webm; /disk/mediatool /disk/media/tags.wav; /disk/mediatool /disk/media/tone-500.mp3; /disk/mediatool /disk/media/tone-560.ogg; /disk/mediatool /disk/media/tone-620.opus; /disk/mediatool /disk/media/tone-740.flac; /disk/mediatool /disk/media/tone-800.m4a; /disk/mediatool /disk/media/tone-1000.webm; MEDIATOOL_LIVE=1 /disk/mediatool /disk/media/tone-chain.ogg; /disk/mediatool /disk/media/video-vp9.webm; /disk/mediatool /disk/media/video-vp8.webm; /disk/mediatool /disk/media/video-av1.webm; /disk/mediatool /disk/media/video-h264.mp4; /disk/mediatool /disk/media/mse-h264.mp4; /disk/mediatool --mse video/webm /disk/media/mse-vp9.webm audio/webm /disk/media/mse-opus.webm; /disk/mediatool --mse video/mp4 /disk/media/mse-h264.mp4 audio/mp4 /disk/media/mse-aac.mp4; /disk/mediatool --mse video/mp4 /disk/media/mse-av1.mp4 audio/mp4 /disk/media/mse-opus.mp4; /disk/watest; /disk/vtest /disk/media/video-vp9.webm; play check; play /disk/a440.wav; play /disk/a880.wav; /disk/ringtest; play -t 1320 300; play /disk/media/tone-500.mp3; play /disk/media/tone-560.ogg; play /disk/media/tone-620.opus; play /disk/media/tone-740.flac; play /disk/media/tone-800.m4a; play /disk/media/tone-1000.webm' 240
     sleep 1        # (the card's last samples into the WAV before QEMU quits:
                    # under load the tone's end was cut, mynos-cea)
     waitfor "Directions: north, south" 60
@@ -2898,7 +2904,7 @@ if [ -f system/ramdisk.dsk ]; then
     expect "pkg: pkgnet does not provide display: display: not a service that a package may provide"
     expect "registry: name js is kept"                 # not for any program
     expect "kept-1"
-    expect "pkg: utils 1.3 installed (its bytecode): grep wc head tail sort uniq find du df hexdump tree clip top htop"
+    expect "pkg: utils 1.4 installed (its bytecode): grep wc head tail sort uniq find du df hexdump tree clip top htop"
     expect "1:alpha"                                  # sort | head | grep
     expect "1267650600228229401496703205376"          # calc
     expect "1/2 = 0.5"
@@ -2928,6 +2934,19 @@ if [ -f system/ramdisk.dsk ]; then
     expect "Directions: north, south"                 # minotaur
     expect "%  /disk"                                 # df
     expect "clip-ok"                                  # clip, the clipboard service
+    # top's processors (mynos-vva4), with one kept busy: that one near
+    # 100%, the others low (where there are several: x86-64, AArch64)
+    case ${ARCH:-i386} in
+    x86_64|aarch64)
+        cpus=$(grep -aoE '^CPU0 [0-9]+%(  CPU[0-9]+ [0-9]+%)+' "$log" | tail -n 1)
+        echo "      top: $cpus"
+        if [ -n "$cpus" ] && echo "$cpus" | tr -s ' ' '\n' | grep -E '^[0-9]+%$' | tr -d % |
+               awk '$1 >= 85 { busy++ } $1 > 25 && $1 < 85 { mid++ } END { exit !(busy == 1 && !mid && NR == 4) }'; then
+            echo "ok    top: one processor busy near 100%, the other three low"
+        else
+            echo "FAIL  top: one processor busy near 100%, the other three low"; fail=1
+        fi ;;
+    esac
     expect "  PID  PPID  %CPU    MEM  THR  FLT/s  NAME"  # htop's table
     expect "Processes:"                               # its header
     expect "\`- "                                     # its tree
