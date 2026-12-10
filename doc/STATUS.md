@@ -4545,3 +4545,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   files, sh) and aarch64's lane h hung in the IPC pair, under a machine
   loaded by three suites and another QEMU; to run again before merging
   into next.
+- **2026-12-10** — USB on a Pi 3 and Zero 2 W, the design
+  (doc/decisions/usb.md, choice 8): usbd split into a common part and
+  one per controller (`struct usb_hc`: xHCI, DWC2), more than one
+  controller at a time; the DWC2's steps (mynos-b66o.5-.7).

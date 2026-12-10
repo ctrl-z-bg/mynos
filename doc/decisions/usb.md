@@ -139,6 +139,74 @@ library): the MSX's joystick 1, the Spectrum's Kempston joystick and the
 cursor keys that Zeta's games read. Xbox controllers speak their own
 protocol (mynos-e35k.7); a browser's Gamepad API comes later (e35k.9).
 
+### 8. One part for all controllers, one for each kind (mynos-b66o.5)
+
+usbd was written around one xHCI: its slots, contexts and rings run
+through the whole file. A Raspberry Pi 3's and Zero 2 W's USB is a
+Synopsys DWC2, which knows none of them, and a Pi 500 has two xHCIs
+inside its RP1, found by address, not on PCI (mynos-lm9z.3). So usbd is
+split:
+
+- `usbd.c`, the common part: the devices (their descriptors, numbers,
+  places), hubs, keyboards and mice, `usb/1`, the streams' and reports'
+  rings shared with class drivers, the main loop. It knows no register.
+- `usbhc.h`: a controller described by a structure of operations,
+  `struct usb_hc`. More than one at a time: usbd keeps a list, and each
+  device the controller it is on.
+- `xhci.c`: today's code, behaviour unchanged (the lanes with `USB=1`
+  pass as before). `dwc2.c`: the new one.
+
+What the structure asks of a controller:
+
+- **its root ports:** how many; a port's state (connected, enabled, its
+  speed, changed since last asked); a port reset, which gives the speed;
+- **a device:** made reachable (xHCI: a slot and Address Device;
+  DWC2: SET_ADDRESS sent to address 0) with endpoint 0 at a first size,
+  then at the size its descriptor gives; told it is a hub (xHCI's slot
+  context wants to know); forgotten when unplugged;
+- **a control transfer**, waited for: setup, data, status;
+- **an endpoint** opened from its descriptor, closed, and recovered after
+  a failure (halted: the toggle kept, unless the device stalled);
+- **an interrupt IN transfer** queued, whose end comes later;
+- **a bulk transfer**, waited for, with a time limit;
+- **an isochronous endpoint's packets**, kept queued ahead (choice 4);
+- **its events looked at** (every 5 ms, from the main loop), each
+  finished transfer handed back to the common part with the device, the
+  endpoint's address, how it went and how many bytes.
+
+The common part names an endpoint by its address (0x81), never by an
+xHCI DCI. Its buffers are ordinary memory: each controller copies through
+DMA memory of its own, since what a bus address is differs (a Pi 4's
+PCIe; the VideoCore's alias at 0xC0000000 a Pi 3's DWC2 sees memory
+through). A copy of at most 64 KB costs nothing next to a USB 2 transfer.
+
+Which controllers: every xHCI on PCI, as now; a Pi 3's or Zero's DWC2
+(0x3F980000) if its id register says so. One list, so a Pi 500's two
+RP1 xHCIs only add a way of finding them. A device's place starts with
+its root port ("1.2"), as now; on a second controller with its number
+first ("2-1.2").
+
+The DWC2 (Linux's dwc2, the BCM2835's datasheet, chapter 15, and QEMU's
+model, `hcd-dwc2.c`) leaves the driver much that an xHCI does itself:
+
+- it is powered by the firmware (the mailbox's SET_POWER_STATE, device
+  3), reset, forced into host mode (on a Zero the port is OTG; a Pi 3's
+  is wired to its hub), its port powered and reset by hand;
+- eight channels, each set up for one transaction at a time: the
+  device's address, the endpoint, its type and size, the packet count,
+  the data PID; nothing is queued in the controller;
+- the data toggle (DATA0, DATA1) is the driver's, kept per endpoint;
+- an interrupt endpoint is polled by the driver: its IN transfer started
+  again each time the device answered NAK, at the main loop's pace
+  (5 ms; a keyboard's interval is usually 8 or 10);
+- buffer DMA mode only (QEMU's model writes no FIFO);
+- a low- or full-speed device behind a high-speed hub needs split
+  transactions (SSPLIT, CSPLIT, timed to the microframe): not in step 1.
+  QEMU's hub is full speed, so splits are tried on a board only;
+- the Pi 3 B's LAN9514 (a hub and its Ethernet) is behind the port: a
+  keyboard on a Pi 3 B needs splits; on a Zero, plugged into the port
+  through an OTG adapter, it does not.
+
 ## Order of work, and how each step is tested
 
 1. `usb/1` without streams, and `usb`, a command that lists the devices.
@@ -156,3 +224,15 @@ protocol (mynos-e35k.7); a browser's Gamepad API comes later (e35k.9).
 
 A crash of uaudiod must leave the keyboard working and let init start it
 again: checked in each step by ending it.
+
+The DWC2 (choice 8, epic mynos-b66o), in its own steps:
+
+4. The split, then the DWC2 up to a keyboard on its port: control
+   transfers, enumeration, interrupt IN (mynos-b66o.5). QEMU raspi3b
+   and raspi3ap with `usb-kbd` and `usb-mouse`, a check in lane j; the
+   lanes with `USB=1` unchanged; then a keyboard typed on in a Zero's
+   shell.
+5. The port's changes, hubs, split transactions (mynos-b66o.6): a
+   keyboard and a mouse behind a USB 2 hub, on the board only.
+6. Bulk and isochronous transfers (mynos-b66o.7): QEMU's `usb-storage`,
+   then a stick and the K38 on the board.
