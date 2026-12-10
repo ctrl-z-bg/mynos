@@ -11,8 +11,8 @@
 
 /*
  * The Raspberry Pis (MYNOS_RASPI, doc/decisions/aarch64.md, choice 11):
- * the Pi 3 and Zero 2 W (BCM2837, btq.7) and the Pi 4 and 400 (BCM2711,
- * btq.8), told apart at boot (raspi_detect: the peripherals' address,
+ * the Pi 3 and Zero 2 W (BCM2837, btq.7), the Pi 4 and 400 (BCM2711,
+ * btq.8) and the Pi 5 and 500 (BCM2712, mynos-lm9z), told apart at boot (raspi_detect: the peripherals' address,
  * the interrupt controller); what QEMU virt's GIC, PSCI and PL031 do
  * there.
  *
@@ -29,11 +29,13 @@
  *     the numbers translated the same way (lines4[]);
  *   - the other processors: the firmware's spin tables (0xD8 + 8 n: an
  *     address written there, an event, and processor n starts there at
- *     EL2, MMU off);
+ *     EL2, MMU off); a Pi 5's: PSCI's CPU_ON (its firmware's ARM Trusted
+ *     Firmware, through smc), the same entry;
  *   - the UART: the PL011 (UART0) on GPIO 14 and 15 (a real Pi 3 gives
  *     them to Bluetooth unless config.txt says dtoverlay=disable-bt);
  *   - restart and power off: the power manager's watchdog (power off:
- *     the firmware's "halt" partition, 63, as Linux does; QEMU ends).
+ *     the firmware's "halt" partition, 63, as Linux does; QEMU ends); a
+ *     Pi 5's: PSCI's SYSTEM_RESET and SYSTEM_OFF, as Linux does there.
  * No real-time clock: the time starts at the build's commit (io.c).
  */
 
@@ -52,16 +54,25 @@
 
 /* ---- the model ----
    From the processor (MIDR's part number), as early as anything: a
-   Cortex-A72 is a Pi 4 or 400 (BCM2711: the peripherals at 0xFE000000,
-   in "low peripheral" mode, the firmware's default; a GIC-400), a
-   Cortex-A53 a Pi 3 or Zero 2 W (BCM2837: the peripherals at
-   0x3F000000; the BCM2836's local controller at 0x40000000) */
-int raspi_pi4;
+   Cortex-A76 is a Pi 5 or 500 (BCM2712: the peripherals from
+   0x10_7C000000, past 4 GB: the mailbox, the debug UART, the power
+   manager and the GIC-400 at addresses of their own), a Cortex-A72 a
+   Pi 4 or 400 (BCM2711: the peripherals at 0xFE000000, in "low
+   peripheral" mode, the firmware's default; a GIC-400), a Cortex-A53 a
+   Pi 3 or Zero 2 W (BCM2837: the peripherals at 0x3F000000; the
+   BCM2836's local controller at 0x40000000). raspi_pi4: a GIC-400 (a
+   Pi 4's or a Pi 5's); raspi_pi5: the BCM2712's differences */
+int raspi_pi4, raspi_pi5;
 unsigned long raspi_peri = 0x3F000000UL;
+unsigned long raspi_uart = 0x3F201000UL;    /* the PL011 (io.c too) */
+static unsigned long mbox_base = 0x3F00B880UL, pm_base = 0x3F100000UL;
 #define PERI        raspi_peri
 #define LOCAL       0x40000000UL
 #define GIC4_DIST   0xFF841000UL
 #define GIC4_CPU    0xFF842000UL
+#define PI5_PERI    0x107C000000UL
+#define GIC5_DIST   0x107FFF9000UL
+#define GIC5_CPU    0x107FFFA000UL
 
 void gicv2_bases(unsigned long dist, unsigned long cpuif);
 void gicv2_init(void);
@@ -76,9 +87,19 @@ void raspi_detect(void)
 {
   uint64_t midr;
   __asm__ volatile ("mrs %0, midr_el1" : "=r"(midr));
-  raspi_pi4 = ((midr >> 4) & 0xFFF) == 0xD08;
-  if (raspi_pi4) {
+  raspi_pi5 = ((midr >> 4) & 0xFFF) == 0xD0B;
+  raspi_pi4 = ((midr >> 4) & 0xFFF) == 0xD08 || raspi_pi5;
+  if (raspi_pi5) {
+    raspi_peri = PI5_PERI;
+    raspi_uart = PI5_PERI + 0x1001000UL;      /* the debug UART's (its 3 pins) */
+    mbox_base = PI5_PERI + 0x13880UL;
+    pm_base = PI5_PERI + 0x1200000UL;
+    gicv2_bases(GIC5_DIST, GIC5_CPU);
+  } else if (raspi_pi4) {
     raspi_peri = 0xFE000000UL;
+    raspi_uart = raspi_peri + 0x201000UL;
+    mbox_base = raspi_peri + 0xB880UL;
+    pm_base = raspi_peri + 0x100000UL;
     gicv2_bases(GIC4_DIST, GIC4_CPU);
   }
 }
@@ -97,8 +118,10 @@ extern int raspi_pcie_present;
    gives the SD card instead), 8 started from a USB drive */
 long raspi_devices_call(void)
 {
+  /* (a Pi 5's Wi-Fi, also a bcm4329-fmac, is on another controller:
+     not said until wifid knows it, mynos-lm9z.5) */
   return (raspi_pcie_present ? 1 : 0) | (raspi_genet_present ? 2 : 0) |
-         (raspi_wifi_present ? 4 : 0) | (raspi_usb_boot ? 8 : 0);
+         (raspi_wifi_present && !raspi_pi5 ? 4 : 0) | (raspi_usb_boot ? 8 : 0);
 }
 /* ---- RAM: its regions (btq.13) ----
    The device tree's memory node (dtb.c): a Pi 3's one region (948 MB,
@@ -201,6 +224,7 @@ void raspi_map_ram(void)
   __asm__ volatile ("dsb ishst; tlbi vmalle1is; dsb ish; isb" ::: "memory");
 }
 
+int raspi_fb_holds(unsigned long p, unsigned long end);
 int raspi_device_ok(unsigned long p, unsigned long n)
 {
   unsigned long end = p + (n << 12), q;
@@ -215,13 +239,17 @@ int raspi_device_ok(unsigned long p, unsigned long n)
      window */
   if (p < 0xFD510000UL && end > 0xFD500000UL) return raspi_pcie_up && end <= 0xFD510000UL;
   if (raspi_pcie_up && p >= 0x600000000UL && end <= 0x640000000UL) return 1;
+  if (raspi_pi5)                            /* below 1 GB the screen only (the */
+    return raspi_fb_holds(p, end) ||        /* rest is the firmware's: a Pi 3's */
+           (p >= 0x1000000000UL && end <= 0x1080000000UL);   /* SD at 0x3F300000 is */
+                                            /* RAM there); the peripherals, SD's, PCIe's */
   if (end <= (raspi_pi4 ? 0x40000000UL : 0x40040000UL)) return 1;
   return raspi_pi4 && p >= 0xFC000000UL && end <= 0x100000000UL;
 }
 
 /* ---- the mailbox ---- */
 
-#define MBOX        (PERI + 0xB880)
+#define MBOX        mbox_base
 #define MBOX_READ   0x00
 #define MBOX_STATUS 0x18
 #define MBOX_WRITE  0x20
@@ -391,7 +419,7 @@ unsigned long raspi_ram_size(void)
 #define GPFSEL1     0x04
 #define GPPUD       0x94
 #define GPPUDCLK0   0x98
-#define UART0       (PERI + 0x201000)
+#define UART0       raspi_uart
 
 /* a wait of [us] microseconds, by the generic timer (mynos-gyzz.20: it
    was 150 turns of a loop, which -O2 runs in about 150 cycles of the
@@ -411,6 +439,15 @@ void raspi_uart_init(void)
 {
   uint32_t sel;
   R(UART0 + 0x30) = 0;                      /* CR: off */
+  if (raspi_pi5) {                          /* the debug UART: pins of its own, */
+    R(UART0 + 0x44) = 0x7FF;                /* its clock 9.216 MHz: 115200 = 5 */
+    R(UART0 + 0x24) = 5;
+    R(UART0 + 0x28) = 0;
+    R(UART0 + 0x2C) = (3u << 5) | (1u << 4);
+    R(UART0 + 0x38) = 0;
+    R(UART0 + 0x30) = (1u << 0) | (1u << 8) | (1u << 9);
+    return;
+  }
   sel = R(GPIO + GPFSEL1);
   sel &= ~((7u << 12) | (7u << 15));
   sel |= (4u << 12) | (4u << 15);           /* ALT0: TXD0, RXD0 */
@@ -432,15 +469,28 @@ void raspi_uart_init(void)
 
 /* ---- restart and power off ---- */
 
-#define PM          (PERI + 0x100000)
+#define PM          pm_base
 #define PM_RSTC     0x1C
 #define PM_RSTS     0x20
 #define PM_WDOG     0x24
 #define PM_PASSWORD 0x5A000000u
 
+/* a Pi 5's: PSCI, its firmware's ARM Trusted Firmware (smc) */
+long raspi_psci(unsigned long fn, unsigned long a1, unsigned long a2, unsigned long a3)
+{
+  register unsigned long x0 __asm__("x0") = fn;
+  register unsigned long x1 __asm__("x1") = a1;
+  register unsigned long x2 __asm__("x2") = a2;
+  register unsigned long x3 __asm__("x3") = a3;
+  __asm__ volatile ("smc #0" : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3) : : "memory");
+  return (long)x0;
+}
+
 void raspi_reset(int halt)
 {
   uint32_t v;
+  if (raspi_pi5)                            /* SYSTEM_OFF, SYSTEM_RESET; the */
+    raspi_psci(halt ? 0x84000008UL : 0x84000009UL, 0, 0, 0);   /* watchdog if back */
   if (halt) {                               /* the firmware stops at partition 63 */
     v = R(PM + PM_RSTS);
     v &= ~0xFFFFFAAAu;
@@ -485,16 +535,23 @@ static const signed char lines[16] = { -1, 57, 62, 56, 9, -1, -1, -1,
 static uint32_t lines_on;
 /* a Pi 4's lines: the GIC's interrupt of each, -1 none. 1 the UART
    (SPI 121), 2 the SD card's EMMC2 (SPI 126), 4 PCIe's INTA (SPI 147:
-   the USB's xHCI), 5 the Ethernet's GENET (SPI 157) */
-static const short lines4[16] = { -1, 153, 158, -1, 179, 189, -1, -1,
-                                  -1, -1, -1, -1, -1, -1, -1, -1 };
+   the USB's xHCI), 5 the Ethernet's GENET (SPI 157). A Pi 5's: 1 the
+   debug UART (SPI 121), 2 the SD card's (SPI 273); the RP1's, behind
+   PCIe, to come (mynos-lm9z.3) */
+static const short lines4_2711[16] = { -1, 153, 158, -1, 179, 189, -1, -1,
+                                       -1, -1, -1, -1, -1, -1, -1, -1 };
+static const short lines4_2712[16] = { -1, 153, 305, -1, -1, -1, -1, -1,
+                                       -1, -1, -1, -1, -1, -1, -1, -1 };
+#define lines4 (raspi_pi5 ? lines4_2712 : lines4_2711)
 static uint32_t last_iar[4];
 
+/* a processor's number: MPIDR's affinity 0, or 1 where the cores are
+   numbered there (MT set: the Cortex-A76, a Pi 5's: 0x81000n00) */
 static uint32_t cpu_id(void)
 {
   uint64_t m;
   __asm__ volatile ("mrs %0, mpidr_el1" : "=r"(m));
-  return m & 3;
+  return (m & (1UL << 24) ? m >> 8 : m) & 3;
 }
 
 static void gpu_irq(int g, int on)
@@ -508,7 +565,7 @@ void init_pics()
 {
   lines_on = 0;
   if (raspi_pi4) {
-    printk("(GIC-400) ");
+    printk(raspi_pi5 ? "(BCM2712, GIC-400) " : "(GIC-400) ");
     gicv2_init();
     return;
   }
@@ -617,13 +674,17 @@ void gic_eoi(uint32_t iar)
 void arch_pci_assign(void) { }
 
 /* processor n started at [entry] (a physical address) by the
-   firmware's spin table */
-void raspi_start_cpu(uint32_t n, unsigned long entry)
+   firmware's spin table; a Pi 5's by PSCI's CPU_ON (its MPIDR: the
+   number in affinity 1). 0 if started */
+long raspi_start_cpu(uint32_t n, unsigned long entry)
 {
-  volatile unsigned long * slot = PHYS_TO_VIRT(0xD8 + 8 * n);
+  volatile unsigned long * slot;
+  if (raspi_pi5) return raspi_psci(0xC4000003UL, (unsigned long)n << 8, entry, n);
+  slot = PHYS_TO_VIRT(0xD8 + 8 * n);
   *slot = entry;
   dcache_clean_inval((void *)slot, 8);
   __asm__ volatile ("sev" : : : "memory");
+  return 0;
 }
 
 #endif

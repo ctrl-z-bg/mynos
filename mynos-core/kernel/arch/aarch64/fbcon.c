@@ -162,6 +162,13 @@ static void glyphs_init(void)
   }
 }
 
+/* the screen's memory: a program may map it (raspi.c's
+   raspi_device_ok, a Pi 5's: of what is below 1 GB, only this) */
+int raspi_fb_holds(unsigned long p, unsigned long end)
+{
+  return fb && p >= (fb_phys & ~0xFFFUL) && end <= fb_phys + fb_bytes + 0xFFF;
+}
+
 /* at boot (dtb.c): the text screen, if the firmware gives one */
 void raspi_fb_init(void)
 {
