@@ -9,50 +9,48 @@
 # frames: 200
 # expect log: title
 # scenario: start
-# The game begins in room 0, its labrys on the larnax at (5, 2).
+# The game begins in the entrance, Theseus at its south door.
 # frames: 200
 # input: 60:SPACE 66:
-# expect log: room 0 at 50 50
-# scenario: labrys
-# From the start, right and up onto the larnax with the labrys: taken.
-# frames: 600
-# input: 60:SPACE 66: 80:RIGHT 160:UP 200:SPACE+UP 206:UP 330:
-# expect log: labrys 1
-# scenario: east
-# Right to the open side: room 1, in its west doorway.
-# frames: 400
-# input: 60:SPACE 66: 80:RIGHT 280:
-# expect log: room 1 at 2 50
+# expect log: room 63 at 50 96
+# scenario: north
+# Up through the entrance's north door: the next room.
+# frames: 700
+# input: 60:SPACE 66: 80:UP 600:
+# expect log: room 55 at 50 96
 # scenario: minotaur
 # Into the Minotaur's room: the duel (duel/fight.zt), Theseus as strong as
 # the axes he found.
 # frames: 300
-# poke: 30:g_start_room:5
+# poke: 30:g_start_room:35
 # input: 60:SPACE 66:
 # expect log: fight
 game "Knossos" for zx128
 
 use "duel"
+use "knossos"
 
 world palace = iso "knossos/rooms.txt" blocks "knossos/blocks.txt" objects "knossos/objects.txt" cols 7 rows 7 layers 4 ink 6 paper 0 shifts 4:
     '#': ashlar
     'f': slab
     '^': spikes
     'c': larnax
+    'k': column
+    'K': capital
 
 const SPIKES = 3                            # blocks.txt's third
 const W = 14                                # the hero's footprint, its height
 const H = 30
-# each room's labrys: x, y, z (its footprint 8)
-const CX: rom u8[] = [84, 84, 52, 52, 52, 68]
-const CY: rom u8[] = [36, 68, 68, 52, 92, 52]
-const CZ: rom u8[] = [12, 0, 24, 12, 0, 12]
-const BIT: rom u8[] = [1, 2, 4, 8, 16, 32]
+# (the labyrinth: knossos/labyrinth.zt: N, ENTRANCE, MINOTAUR, LABS, the
+# rooms' DOORS, items (RS, IC, IB: a block here, a pit there), LAB; the
+# axes' LX, LY, LZ)
+const BIT: rom u8[] = [1, 2, 4, 8, 16, 32, 64, 128]
+const ASHLAR = 1                            # blocks.txt's
+const SLAB = 2
 
-const MINOTAUR = 5                          # the Minotaur's room
-var start_room: u8 = 0                      # the first room (a scenario's poke)
+var start_room: u8 = ENTRANCE               # the first room (a scenario's poke)
 var room: u8 = 0
-var got: u8 = 0                             # the labryes taken, a bit a room
+var got: u8 = 0                             # the labryes taken, a bit each
 var axes: u8 = 0
 var lives: u8 = 3
 var ex: u8 = 50                             # where the hero came in
@@ -66,37 +64,69 @@ actor Hero iso walker picture theseus turns steps 2 foot 14 height 30 x 50 y 50 
 proc enter_room(r: u8, x: u8, y: u8):
     if r == MINOTAUR:
         hero.kill()
-        duel_hp = 48 + 8 * axes
+        duel_hp = 48 + 6 * axes
         if duel_hp > FULL: duel_hp = FULL
         go Fight
         return
     room = r
     ex = x
     ey = y
-    palace.draw(r)
+    build(r)
+    palace.draw(255)
     hero.wx = x
     hero.wy = y
     hero.wz = 0
     hero.up = 0
     hero.shown = false
-    if got & BIT[r] == 0: palace.place(1, labrys, CX[r], CY[r], CZ[r])
+    let k: u8 = LAB[r]
+    if k != 255 and got & BIT[k] == 0: palace.place(1, labrys, LX[k], LY[k], LZ[k])
     hud()
     log "room {} at {} {}", r, x, y
+
+# room r built from its few bytes, as Filmation's (palace.set; drawn by
+# draw(255)): the floor, the back walls three high, the front ones one (low
+# enough to see in over them), its doors in the middle of its walls, its
+# items (a block here, a pit there)
+proc build(r: u8):
+    palace.clear(0)
+    for y in 0 .. 7:
+        for x in 0 .. 7:
+            palace.set(x, y, 0, SLAB)
+    for i in 0 .. 7:
+        for z in 0 .. 3:
+            palace.set(0, i, z, ASHLAR)
+            palace.set(i, 0, z, ASHLAR)
+        palace.set(6, i, 0, ASHLAR)
+        palace.set(i, 6, 0, ASHLAR)
+    let d: u8 = DOORS[r]
+    if d & 1 != 0: doorway(0, 3)
+    if d & 2 != 0: palace.set(6, 3, 0, SLAB)
+    if d & 4 != 0: doorway(3, 0)
+    if d & 8 != 0: palace.set(3, 6, 0, SLAB)
+    for k in RS[r] .. RS[r + 1]:
+        let c: u8 = IC[k]
+        palace.set(c & 7, (c >> 3) & 7, c >> 6, IB[k])
+
+# a door in a back wall: the floor, the wall above it gone
+proc doorway(x: u8, y: u8):
+    palace.set(x, y, 0, SLAB)
+    palace.set(x, y, 1, 0)
+    palace.set(x, y, 2, 0)
 
 proc hud():
     text 0, 0, "AXES"
     number 5, 0, axes digits 1
-    text 7, 0, "OF 6"
+    text 7, 0, "OF 8"
     text 24, 0, "LIVES"
     number 30, 0, lives digits 1
 
 screen Title:
     text center 4, "KNOSSOS"
     text center 6, "THESEUS IN THE LABYRINTH"
-    text 3, 9, "FIND THE SIX DOUBLE AXES"
-    text 6, 11, "IN THE SIX ROOMS"
+    text 2, 9, "FIND THE MINOTAUR AT ITS HEART"
+    text 2, 11, "THE DOUBLE AXES MAKE YOU STRONG"
     text 3, 14, "CURSORS WALK  SPACE JUMPS"
-    text 3, 16, "THE SPIKES TAKE A LIFE"
+    text 1, 16, "THE SPIKES AND PITS TAKE A LIFE"
     blink 10, 20, "PUSH SPACE" every 8
     after 1: log "title"
     on fire:
@@ -108,30 +138,35 @@ screen Title:
 scene Play:
     enter:
         if not hero.alive: spawn Hero()
-        enter_room(start_room, 50, 50)
+        enter_room(start_room, 50, 96)
     update:
         palace.update()
-        # the doorways: room = 2 my + mx, a map of 2 x 3
-        if hero.wx == 0 and room & 1 == 1: enter_room(room - 1, 96, 50); return
-        if hero.wx >= 98 and room & 1 == 0: enter_room(room + 1, 2, 50); return
-        if hero.wy == 0 and room >= 2: enter_room(room - 2, 50, 96); return
-        if hero.wy >= 98 and room < 4: enter_room(room + 2, 50, 2); return
+        # the doorways (room = 4 my + mx): only on the floor, through a
+        # door (the walls keep him from the edges elsewhere); the entrance's
+        # south door, the way out
+        if hero.wz == 0:
+            if hero.wx == 0: enter_room(room - 1, 96, 50); return
+            if hero.wx >= 98: enter_room(room + 1, 2, 50); return
+            if hero.wy == 0: enter_room(room - N, 50, 96); return
+            if hero.wy >= 98 and room != ENTRANCE: enter_room(room + N, 50, 2); return
         # the labrys: Theseus's box on it
-        if got & BIT[room] == 0:
-            let cx: u8 = CX[room]
-            let cy: u8 = CY[room]
-            let cz: u8 = CZ[room]
+        let k: u8 = LAB[room]
+        if k != 255 and got & BIT[k] == 0:
+            let cx: u8 = LX[k]
+            let cy: u8 = LY[k]
+            let cz: u8 = LZ[k]
             if hero.wx + W > cx and hero.wx < cx + 8 and hero.wy + W > cy and hero.wy < cy + 8 and hero.wz + H > cz and hero.wz < cz + 8:
-                got |= BIT[room]
+                got |= BIT[k]
                 axes += 1
                 palace.hide(1)
                 hud()
                 log "labrys {}", axes
-                if axes == 6: go Won
-        # spikes underfoot
-        if hero.wz == 0 and palace.cell((hero.wx + 7) >> 4, (hero.wy + 7) >> 4, 0) == SPIKES:
+
+        # spikes underfoot, or a pit
+        let under: u8 = palace.cell((hero.wx + 7) >> 4, (hero.wy + 7) >> 4, 0)
+        if hero.wz == 0 and (under == SPIKES or under == 0):
             lives -= 1
-            log "spikes, lives {}", lives
+            log "fallen, lives {}", lives
             if lives == 0: go Over
             enter_room(room, ex, ey)
 
@@ -150,8 +185,7 @@ screen Over:
     after 100 or fire after 25: go Title
 
 screen Won:
-    text 7, 10, "THE SIX DOUBLE AXES"
-    text 11, 12, "ARE FOUND"
+    text 6, 10, "THE MINOTAUR IS SLAIN"
     after 200 or fire after 50: go Title
 
 flow Title -> Play

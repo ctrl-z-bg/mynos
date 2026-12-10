@@ -938,6 +938,7 @@ type iso_info = { i_x : int; i_y : int; i_z : int; i_attr : int; i_blocks : stri
                   i_pics : (string * (int * int * int * int * int * string)) list }   (* bytes a line, lines, pixels, footprint, base, data *)
                   (* the objects' pictures: name, (bytes a line, lines, pixels, footprint, 8 shifted copies) *)
 let iso_worlds : (string * iso_info) list ref = ref []
+let iso_built = ref false                     (* W.set, W.clear: a room the game builds (draw(255)) *)
 
 (* where a room is shown: its blocks' columns from ZI_OXB (bytes), its
    lines from ZI_OY, the room centred on the screen *)
@@ -1863,13 +1864,19 @@ and iso_call sc line w m args =
   | "place", [ k; p; x; y; z ] -> objs ();
     mk (Rt ("zi_place", [ "a", u8 k; "b", pic p; "c", u8 x; "d", u8 y; "e", u8 z ])) Void
   | "hide", [ k ] -> objs (); mk (Rt ("zi_hide", [ "a", u8 k ])) Void
+  (* a room the game builds (draw(255) draws it): set(cx, cy, cz, b), clear(b) *)
+  | "set", [ cx; cy; cz; bk ] ->
+    if i.i_x * i.i_y * i.i_z > 256 then err line "%s.set: a built room has 256 cells at most (%d)" w (i.i_x * i.i_y * i.i_z);
+    iso_built := true;
+    mk (Rt ("zi_set", [ "a", u8 cx; "b", u8 cy; "c", u8 cz; "d", u8 bk ])) Void
+  | "clear", [ bk ] -> iso_built := true; mk (Rt ("zi_clear", [ "a", u8 bk ])) Void
   | "update", [] -> objs (); mk (Rt ("zi_update", [])) Void
   | "free", [ x; y; z; bw; bd; bh ] ->
     mk (Rt ("zi_free", [ "a", u8 x; "b", u8 y; "c", u8 z; "d", u8 bw; "e", u8 bd; "l", u8 bh ])) U8
   | "cell", [ cx; cy; cz ] -> mk (Rt ("zi_cellat", [ "a", u8 cx; "b", u8 cy; "c", u8 cz ])) U8
   | "floor", [ x; y; z; bw; bd ] ->
     mk (Rt ("zi_floor", [ "a", u8 x; "b", u8 y; "c", u8 z; "d", u8 bw; "e", u8 bd ])) U8
-  | _ -> err line "%s.%s: an iso world has draw(room), place(k, picture, x, y, z), hide(k), update(), free(x, y, z, w, d, h), floor(x, y, z, w, d), cell(cx, cy, cz)" w m
+  | _ -> err line "%s.%s: an iso world has draw(room), place(k, picture, x, y, z), hide(k), update(), free(x, y, z, w, d, h), floor(x, y, z, w, d), cell(cx, cy, cz), set(cx, cy, cz, b), clear(b)" w m
 
 (* the world's methods (LIBRARY §L1): start, flags_at, span_v, span_h, tile_at *)
 and world_call sc line w m args =
@@ -4851,7 +4858,7 @@ let check (decls : Syntax.decl list) : game =
           find toks) w.legend
       | _ -> []) decls in
   let title = ref "" and targets = ref [] and rom_size = ref 32 in
-  megarom := 0; scc := false; figs := []; fig_frames := []; fig_slots := []; banked := []; audio := []; audio_not := []; audio_bank := 0; audio_labels := []; tile_tables := []; group_banks := []; bank_fill := []; screen_set := false; ula_bank_used := false; world_tiles_by_game := false; hero_step_by_game := false; bank7 := false; zx_canvas_pages := 0; sc8 := false; tbtext := false;
+  megarom := 0; scc := false; iso_built := false; figs := []; fig_frames := []; fig_slots := []; banked := []; audio := []; audio_not := []; audio_bank := 0; audio_labels := []; tile_tables := []; group_banks := []; bank_fill := []; screen_set := false; ula_bank_used := false; world_tiles_by_game := false; hero_step_by_game := false; bank7 := false; zx_canvas_pages := 0; sc8 := false; tbtext := false;
   let mains = ref [] and handlers = ref [] in
   let define name d line =
     (match Hashtbl.find_opt globals name with
@@ -6693,5 +6700,6 @@ let check (decls : Syntax.decl list) : game =
       @ List.concat_map (fun (_, i) -> [ "ZI_X", i.i_x; "ZI_Y", i.i_y; "ZI_Z", i.i_z; "ZI_OXB", iso_oxb i; "ZI_OY", iso_oy i;
                                          "ZI_ATTR", i.i_attr ]) !iso_worlds
       @ (if !iso_banks <> [] then [ "ZI_BANKED", 1 ] else [])
-      @ (if List.exists (fun (_, i) -> i.i_shifts = 4) !iso_worlds then [ "ZI_SH4", 1 ] else []);
+      @ (if List.exists (fun (_, i) -> i.i_shifts = 4) !iso_worlds then [ "ZI_SH4", 1 ] else [])
+      @ (if !iso_built then [ "ZI_RBUF", 1 ] else []);
     clash = !sprite_mode = "clash"; masked = !sprite_mode = "masked" && String.starts_with ~prefix:"zx" !build_target; uses_s5 = !uses_s5 || !Lib.bitmap_rooms <> [] }

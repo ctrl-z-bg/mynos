@@ -63,6 +63,35 @@ def lx_top(x, y):
     return 'X' if d == 2 or e == 2 else '-'
 larnax = solid(lx_top, lx_left, lx_right)
 
+# a Minoan column: a shaft (a cylinder, its lit side ink, its other
+# hatched), and its capital, a wide cushion with a dark band; the cell's
+# own box (solid), the picture narrower, the rest seen through
+def column(capital=False):
+    g = grid()
+    cx = 15.5
+    for x in range(32):
+        for y in range(28):
+            dx = x - cx
+            if capital:                    # resting on the shaft below (its layer's foot)
+                rx, top, bot = 11, 13, 20
+                ry = 4
+            else:                          # a layer's height: from its top to its foot
+                rx, top, bot = 6, 8, 20
+                ry = 2.5
+            if abs(dx) > rx: continue
+            # the ellipse of its top, the sides down to its foot's ellipse
+            e = ry * (1 - (dx / rx) ** 2) ** 0.5
+            ytop, ybot = top - e, bot + e
+            if ytop <= y <= ybot:
+                on_edge = abs(abs(dx) - rx) < 1 or y < ytop + 1 or y > ybot - 1 or abs(y - (top + e)) < 0.6
+                if on_edge: c = 'X'
+                elif y < top + e: c = '-'                           # its top face
+                elif capital and top + e + 2 <= y <= top + e + 4: c = 'X'   # the capital's band
+                elif dx < 0: c = 'X'                                # the lit side
+                else: c = 'X' if (y % 2 == 1) else '-'              # the other, hatched
+                g[y][x] = c
+    return g
+
 # the spikes: Lore's, drawn by hand (cones on a slab)
 SPIKES = '''block spikes flat
 ................................
@@ -101,3 +130,5 @@ print(out('ashlar', ashlar))
 print(out('slab', floor(), True))
 print(SPIKES)
 print(out('larnax', larnax))
+print(out('column', column()))
+print(out('capital', column(True)))

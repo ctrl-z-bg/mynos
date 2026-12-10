@@ -139,10 +139,20 @@ zi_block:
 
 ;@@ zi_draw
 ;@deps zi_vars zi_cell zi_block
+;@if ZIRBUF
+;@deps zi_rvars
+;@endif
 ; A = a room: the screen cleared, the room's colours, its blocks drawn
 ; from the back (cx + cy, then cz from the floor up): each in front of
-; what is behind it
+; what is behind it. A = 255: the room the game built (zi_set)
 zi_draw:
+;@if ZIRBUF
+    cp 255
+    jr nz,.file
+    ld hl,zi_rbuf
+    jr .cells
+.file:
+;@endif
     ld l,a
     ld h,0
     add hl,hl
@@ -152,6 +162,7 @@ zi_draw:
     inc hl
     ld h,(hl)
     ld l,a
+.cells:
     ld (zi_cells),hl
     ld hl,0x4000            ; the bitmap cleared
     ld de,0x4001
@@ -1425,4 +1436,55 @@ zi_cellat:
     ret
 .out:
     xor a
+    ret
+
+;@@ zi_rvars
+;@ram zi_rbuf 256
+; a room the game builds (W.set, W.clear), drawn by W.draw(255): its cells
+; as a room file's, layer by layer from the floor up, each by rows
+zi_rvars:
+
+;@@ zi_set
+;@deps zi_rvars
+; W.set(cx, cy, cz, b): A = cx, B = cy, C = cz, D = the block (0 empty)
+zi_set:
+    ld e,a
+    ld hl,zi_rbuf
+    ld a,d
+    ld d,0
+    add hl,de
+    ld e,a                  ; E: the block
+    ld a,b
+    or a
+    jr z,.ny
+    push de
+    ld de,ZI_X
+.y:
+    add hl,de
+    djnz .y
+    pop de
+.ny:
+    ld a,c
+    or a
+    jr z,.nz
+    ld b,a
+    push de
+    ld de,ZI_X*ZI_Y
+.z:
+    add hl,de
+    djnz .z
+    pop de
+.nz:
+    ld (hl),e
+    ret
+
+;@@ zi_clear
+;@deps zi_rvars
+; W.clear(b): every cell of the room built block A
+zi_clear:
+    ld hl,zi_rbuf
+    ld (hl),a
+    ld de,zi_rbuf+1
+    ld bc,ZI_X*ZI_Y*ZI_Z-1
+    ldir
     ret
