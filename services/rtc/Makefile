@@ -73,3 +73,7 @@ rtcd: $(RTC_OBJ) obj/libdeps.a obj/libvpxenc.a ../../mynos-lib/lib/libmynos.a
 
 clean:
 	rm -rf obj rtcd
+
+# what encoding costs on this machine (not installed: copied to a test disk)
+obj/vencbench: obj/vencbench.o obj/venc.o obj/libvpxenc.a ../../mynos-lib/lib/libmynos.a
+	$(CC) obj/vencbench.o obj/venc.o obj/libvpxenc.a -o $@ -lm -lpthread $(LDFLAGS)
