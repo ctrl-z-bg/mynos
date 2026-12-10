@@ -16,6 +16,13 @@
  * GPIO 34-39 (their function ALT3, CMD and DAT0-3 pulled up). The chip's
  * power is the firmware's GPIO expander's line 1, WL_ON (the mailbox).
  *
+ * A Pi 5's or 500's (mynos-lm9z.5): the BCM2712's SDIO2 (0x10_0110_0000,
+ * Broadcom's SDHCI as the SD card's SDIO1, its configuration 0x400 after
+ * it), wired by GPIO 30-35 (function sd2; CMD and DAT0-3 pulled up),
+ * whose multiplexer is laid out otherwise on the C0 and the D0 (Linux's
+ * pinctrl-bcm2712.c); WL_ON the BCM2712's GPIO 28 (its "gio" block,
+ * gpio-brcmstb.c's registers), as bcm2712-rpi-5-b.dts says.
+ *
  * The controller is driven as sdhcid drives the same one on a Pi 3: a
  * 32-bit word at a time, polled, the data through its port (PIO), a write
  * followed by two of the card's clock periods while that clock is slow.
@@ -37,6 +44,10 @@
 
 #define GPIO_PHYS 0xFE200000UL
 #define MMC_PHYS  0xFE300000UL
+/* a Pi 5's */
+#define SDIO2_PHYS   0x1001100000UL
+#define PINCTRL_PAGE 0x107D504000UL       /* its pin multiplexer at 0x100 */
+#define GIO_PAGE     0x107D508000UL       /* its GPIO at 0x500 */
 
 /* the controller's registers, as 32-bit words (sdhcid's names) */
 #define BLKSIZECNT 0x04
@@ -74,6 +85,8 @@
 #define T_MULTI  (1u << 5)
 
 static volatile unsigned int * mmc, * gpio;
+static volatile unsigned int * gio;       /* a Pi 5's GPIO (bank 0) */
+static int pi5;
 static unsigned int base_hz, rca;
 static int blksz[3] = { 64, 64, 512 };
 
@@ -208,10 +221,38 @@ static void pins(void)
   gpio[0xEC / 4] = pull;
 }
 
-/* WL_ON: the expander's line 1, the firmware's GPIO 129 */
+/* a Pi 5's: GPIO 30-35 to SDIO2 (function sd2), 31-35 (CMD, DAT0-3)
+   pulled up, 30 (the clock) not. Each pin's multiplexer's register (4
+   bits a pin) and pad's (2 bits: 0 none, 2 up), the function's number,
+   as pinctrl-bcm2712.c's tables say for the C0 and the D0 */
+static void pins5(void)
+{
+  static const unsigned char c0[6][5] = {     /* mux reg, bit; pad reg, bit; fsel */
+    { 3, 24, 9, 14, 4 }, { 3, 28, 9, 16, 4 }, { 4, 0, 9, 18, 4 },
+    { 4, 4, 9, 20, 3 }, { 4, 8, 9, 22, 4 }, { 4, 12, 9, 24, 3 } };
+  static const unsigned char d0[6][5] = {
+    { 2, 24, 5, 24, 1 }, { 2, 28, 5, 26, 1 }, { 3, 0, 5, 28, 1 },
+    { 3, 4, 6, 0, 1 }, { 3, 8, 6, 2, 1 }, { 3, 12, 6, 4, 1 } };
+  const unsigned char (*t)[5] = (mynos_piDevices() & MYNOS_PI_BCM2712D0) ? d0 : c0;
+  volatile unsigned int * pc = gpio + 0x100 / 4;
+  int p;
+  for (p = 0; p < 6; p++) {
+    pc[t[p][0]] = (pc[t[p][0]] & ~(0xFu << t[p][1])) | (unsigned int)t[p][4] << t[p][1];
+    pc[t[p][2]] = (pc[t[p][2]] & ~(3u << t[p][3])) | (p ? 2u : 0u) << t[p][3];
+  }
+}
+
+/* WL_ON: a Pi 4's the expander's line 1, the firmware's GPIO 129; a Pi
+   5's its GPIO 28 (gio's bank 0: DATA 0x04, IODIR 0x08, 0 an output) */
 static int wl_on(int on)
 {
   unsigned int in[2] = { 128 + 1, on ? 1u : 0u }, out[2];
+  if (pi5) {
+    volatile unsigned int * b = gio + 0x500 / 4;
+    b[1] = on ? b[1] | 1u << 28 : b[1] & ~(1u << 28);
+    b[2] &= ~(1u << 28);
+    return 0;
+  }
   return pi_property(0x00038041, in, 2, out, 2);
 }
 
@@ -277,13 +318,21 @@ int sdio_init(void)
 {
   unsigned int ocr = 0, clk_in[2] = { 1, 0 }, clk[2];
   int i, f, v;
-  gpio = mynos_mapPhysical(GPIO_PHYS, 1);
-  mmc = mynos_mapPhysical(MMC_PHYS, 1);
-  if (!gpio || !mmc) { mynos_log("wifid: cannot map the SDHCI\n"); return -1; }
+  pi5 = (mynos_piDevices() & MYNOS_PI_RP1) != 0;
+  gpio = mynos_mapPhysical(pi5 ? PINCTRL_PAGE : GPIO_PHYS, 1);
+  mmc = mynos_mapPhysical(pi5 ? SDIO2_PHYS : MMC_PHYS, 1);
+  if (pi5) gio = mynos_mapPhysical(GIO_PAGE, 1);
+  if (!gpio || !mmc || (pi5 && !gio)) { mynos_log("wifid: cannot map the SDHCI\n"); return -1; }
+  if (pi5) {
+    /* SDIO_CFG: the SD's pins (SD_PIN_SEL), the card there (it is
+       soldered: SDCD_N_TEST_EN, its level low), as sdhcid's SDIO1 */
+    R(0x444) = (R(0x444) & ~3u) | 2u;
+    R(0x400) = (R(0x400) & ~(1u << 30)) | (1u << 31);
+  }
   /* the chip off, the pins, the chip on (as Linux's mmc-pwrseq-simple) */
   {
     int off = wl_on(0), on;
-    pins();
+    if (pi5) pins5(); else pins();
     mynos_sleep(20000);
     on = wl_on(1);
     mynos_sleep(150000);
@@ -300,9 +349,9 @@ int sdio_init(void)
   W(IRPT_EN, 0);
   W(IRPT_MASK, 0xFFFFFFFF);
   base_hz = 0;
-  if (pi_property(0x00030002, clk_in, 2, clk, 2) == 0 && clk[0] == 1) base_hz = clk[1];
+  if (!pi5 && pi_property(0x00030002, clk_in, 2, clk, 2) == 0 && clk[0] == 1) base_hz = clk[1];
   if (base_hz == 0) base_hz = ((R(CAPS0) >> 8) & 0xFF) * 1000000u;
-  if (base_hz == 0) base_hz = 250000000u;
+  if (base_hz == 0) base_hz = pi5 ? 200000000u : 250000000u;   /* (a Pi 5's: clk_emmc2) */
   if (set_clock(400000) < 0) { mynos_log("wifid: SDHCI clock not stable\n"); return -1; }
   mynos_sleep(10000);
   /* the card: CMD0, CMD5 until ready, CMD3, CMD7 */

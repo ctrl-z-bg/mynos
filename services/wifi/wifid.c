@@ -1274,7 +1274,9 @@ static void service_loop(void)
 
 /* ---- the board ---- */
 
-/* the board's revision code's type: 0x11 a Pi 4 B, 0x13 a 400, 0x14 a CM4 */
+/* the board's revision code's type: 0x11 a Pi 4 B, 0x13 a 400, 0x14 a CM4;
+   0x17 a Pi 5, 0x18 a CM5, 0x19 a 500 (their CYW43455 the same, on the
+   BCM2712's SDIO2: sdio.c) */
 static int board_type(void)
 {
   unsigned int rev;
@@ -1292,8 +1294,9 @@ int main(void)
   char name[64], ver[256];
   const char * chip;
   struct core * arm, * d11;
-  if (type != 0x11 && type != 0x13 && type != 0x14) {
-    mynos_log("wifid: not a Raspberry Pi 4, 400 or CM4: no Wi-Fi driven\n");
+  if (type != 0x11 && type != 0x13 && type != 0x14 && type != 0x17 && type != 0x18 &&
+      type != 0x19) {
+    mynos_log("wifid: not a Raspberry Pi 4, 400, CM4, 5, 500 or CM5: no Wi-Fi driven\n");
     return 0;                          /* by choice: init does not start it again */
   }
   /* (the device tree's word: QEMU's raspi4b, whose firmware gives none,

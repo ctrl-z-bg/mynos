@@ -114,18 +114,19 @@ extern int raspi_pcie_present;
 
 /* piDevices (106): what the firmware's device tree has, for drivers that
    share a controller or must not touch an absent device: 1 the PCIe, 2
-   the GENET, 4 the Wi-Fi (on the Arasan SDHCI, which QEMU's raspi4b
-   gives the SD card instead), 8 started from a USB drive, 16 a Pi 5's
-   RP1 (behind its PCIe, which the firmware leaves up: config.txt's
-   pciex4_reset=0, make-sd-raspi.sh's [pi5]; its peripherals at
-   0x1F00000000, RAM at 0x10_0000_0000 for its DMA) */
+   the GENET, 4 the Wi-Fi (a Pi 4's on the Arasan SDHCI, which QEMU's
+   raspi4b gives the SD card instead; a Pi 5's on the BCM2712's SDIO2), 8
+   started from a USB drive, 16 a Pi 5's RP1 (behind its PCIe, which the
+   firmware leaves up: config.txt's pciex4_reset=0, make-sd-raspi.sh's
+   [pi5]; its peripherals at 0x1C_0000_0000, RAM at 0x10_0000_0000 for
+   its DMA: pcie5_setup), 32 a BCM2712 D0 (a Pi 500's, a later Pi 5's:
+   its pin multiplexer laid out otherwise than the C0's) */
+int raspi_bcm2712d0;                      /* (dtb.c) */
 long raspi_devices_call(void)
 {
-  /* (a Pi 5's Wi-Fi, also a bcm4329-fmac, is on another controller:
-     not said until wifid knows it, mynos-lm9z.5) */
   return (raspi_pcie_present ? 1 : 0) | (raspi_genet_present ? 2 : 0) |
-         (raspi_wifi_present && !raspi_pi5 ? 4 : 0) | (raspi_usb_boot ? 8 : 0) |
-         (raspi_pi5 ? 16 : 0);
+         (raspi_wifi_present ? 4 : 0) | (raspi_usb_boot ? 8 : 0) |
+         (raspi_pi5 ? 16 : 0) | (raspi_bcm2712d0 ? 32 : 0);
 }
 /* ---- RAM: its regions (btq.13) ----
    The device tree's memory node (dtb.c): a Pi 3's one region (948 MB,
