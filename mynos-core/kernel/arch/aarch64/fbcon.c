@@ -57,6 +57,17 @@ static unsigned short shadow[ROWS * COLUMNS];
 static int shadow_ok = 0;
 static int cur_r = ROWS, cur_c = 0;     /* the cursor drawn */
 static uint32_t scale = 1, off_x, off_y;  /* the text's (a Pi 5's: the display's size) */
+static uint32_t bpp = 32, org;            /* a Pi 5's firmware's own buffer: its depth (32
+                                             or 16), the pixel the display shows first */
+static uint32_t virt_w, virt_h, virt_x, virt_y;   /* (said on the screen: fb_note) */
+
+/* pixel i of the buffer, 0x00RRGGBB (16 bits: RGB 565) */
+static inline void put_px(uint32_t i, uint32_t rgb)
+{
+  if (bpp == 32) fb[i] = rgb;
+  else ((volatile uint16_t *)fb)[i] =
+         (uint16_t)(((rgb >> 8) & 0xF800) | ((rgb >> 5) & 0x07E0) | ((rgb >> 3) & 0x1F));
+}
 extern int raspi_pi5;
 
 static const uint32_t palette[16] = {
@@ -94,27 +105,30 @@ static int fb_set(uint32_t w, uint32_t h)
   return 0;
 }
 
+/* a glyph at pixel (px, py) of the text's place, scaled */
+static void draw_glyph(uint32_t px, uint32_t py, const unsigned char * g, uint32_t fg,
+                       uint32_t bg, uint32_t sc)
+{
+  uint32_t i = org + py * fb_pitch + px, y, x;
+  for (y = 0; y < 16 * sc; y++, i += fb_pitch) {
+    unsigned char bits = g[y / sc];
+    for (x = 0; x < 8 * sc; x++) put_px(i + x, (bits & (0x80 >> (x / sc))) ? fg : bg);
+  }
+}
+
 static void draw_cell(int r, int c, unsigned short v)
 {
-  const unsigned char * g = glyphs[v & 0xFF];
-  uint32_t fg = palette[(v >> 8) & 15], bg = palette[(v >> 12) & 7];
-  volatile uint32_t * p = fb + (off_y + (uint32_t)r * 16 * scale) * fb_pitch +
-                          off_x + (uint32_t)c * 8 * scale;
-  uint32_t y, x;
-  for (y = 0; y < 16 * scale; y++, p += fb_pitch) {
-    unsigned char bits = g[y / scale];
-    for (x = 0; x < 8 * scale; x++) p[x] = (bits & (0x80 >> (x / scale))) ? fg : bg;
-  }
+  draw_glyph(off_x + (uint32_t)c * 8 * scale, off_y + (uint32_t)r * 16 * scale,
+             glyphs[v & 0xFF], palette[(v >> 8) & 15], palette[(v >> 12) & 7], scale);
 }
 
 static void draw_cursor(int r, int c, unsigned short v)
 {
   uint32_t fg = palette[(v >> 8) & 15];
-  volatile uint32_t * p = fb + (off_y + ((uint32_t)r * 16 + 14) * scale) * fb_pitch +
-                          off_x + (uint32_t)c * 8 * scale;
-  uint32_t y, x;
-  for (y = 0; y < 2 * scale; y++, p += fb_pitch)
-    for (x = 0; x < 8 * scale; x++) p[x] = fg;
+  uint32_t i = org + (off_y + ((uint32_t)r * 16 + 14) * scale) * fb_pitch +
+               off_x + (uint32_t)c * 8 * scale, y, x;
+  for (y = 0; y < 2 * scale; y++, i += fb_pitch)
+    for (x = 0; x < 8 * scale; x++) put_px(i + x, fg);
 }
 
 /* after a change of the cells (video.c): those that changed, drawn; the
@@ -188,20 +202,74 @@ static int display_size(uint32_t * w, uint32_t * h)
   return 0;
 }
 
+/* a Pi 5's: the buffer the firmware already shows (its boot screen's),
+   as it is: nothing set, its size, depth, pitch and offset asked. 0 if
+   usable */
+static int fb_get(void)
+{
+  int i = 0;
+  mb[i++] = 0;
+  mb[i++] = 0;
+  mb[i++] = 0x40001; mb[i++] = 8; mb[i++] = 0; mb[i++] = 4096; mb[i++] = 0;  /* 5, 6 */
+  mb[i++] = 0x40003; mb[i++] = 8; mb[i++] = 0; mb[i++] = 0; mb[i++] = 0;     /* 10, 11 */
+  mb[i++] = 0x40004; mb[i++] = 8; mb[i++] = 0; mb[i++] = 0; mb[i++] = 0;     /* 15, 16 */
+  mb[i++] = 0x40009; mb[i++] = 8; mb[i++] = 0; mb[i++] = 0; mb[i++] = 0;     /* 20, 21 */
+  mb[i++] = 0x40005; mb[i++] = 4; mb[i++] = 0; mb[i++] = 0;                 /* 25 */
+  mb[i++] = 0x40008; mb[i++] = 4; mb[i++] = 0; mb[i++] = 0;                 /* 29 */
+  mb[i++] = 0;
+  mb[0] = i * 4;
+  if (raspi_mbox(mb) != 0 || mb[5] == 0 || (mb[25] != 32 && mb[25] != 16) || mb[29] == 0 ||
+      mb[10] < TEXT_W || mb[11] < TEXT_H)
+    return -1;
+  bpp = mb[25];
+  fb_w = mb[10];
+  fb_h = mb[11];
+  virt_w = mb[15]; virt_h = mb[16]; virt_x = mb[20]; virt_y = mb[21];
+  fb_phys = mb[5] & 0x3FFFFFFF;
+  fb_bytes = mb[6];
+  fb_pitch = mb[29] / (bpp / 8);
+  org = virt_y * fb_pitch + virt_x;
+  fb = DEVICE(fb_phys);
+  return 0;
+}
+
+/* the screen's numbers in its top left corner, outside the text (a
+   board without its serial port: a photo shows them) */
+static void fb_note(void)
+{
+  char t[96];
+  int n = 0, k;
+  uint32_t v[9] = { fb_w, fb_h, fb_pitch, bpp, virt_w, virt_h, virt_x, virt_y, scale };
+  const char * lab[9] = { "fb ", "x", " pitch ", " bpp ", " virt ", "x", " at ", ",", " text x" };
+  for (k = 0; k < 9; k++) {
+    const char * l = lab[k];
+    char d[12];
+    int m = 0;
+    uint32_t x = v[k];
+    while (*l) t[n++] = *l++;
+    do { d[m++] = (char)('0' + x % 10); x /= 10; } while (x);
+    while (m) t[n++] = d[--m];
+  }
+  for (k = 0; k < n && (uint32_t)(k + 1) * 8 < fb_w; k++)
+    draw_glyph((uint32_t)k * 8, 0, glyphs[(unsigned char)t[k]], 0xAAAAAA, 0, 1);
+}
+
 /* the text screen: 640 x 400 (the firmware scales it); a Pi 5's the
    display's size, the text scaled by a whole number and centred, the
    rest black. 0 if given */
 static int text_screen(void)
 {
   uint32_t w, h, y, x;
-  scale = 1; off_x = off_y = 0;
-  if (raspi_pi5 && display_size(&w, &h) == 0 && fb_set(w, h) == 0 &&
+  scale = 1; off_x = off_y = 0; bpp = 32; org = 0;
+  if (raspi_pi5 && (fb_get() == 0 ||
+                    (display_size(&w, &h) == 0 && fb_set(w, h) == 0)) &&
       fb_w >= TEXT_W && fb_h >= TEXT_H) {
     scale = fb_w / TEXT_W < fb_h / TEXT_H ? fb_w / TEXT_W : fb_h / TEXT_H;
     off_x = (fb_w - TEXT_W * scale) / 2;
     off_y = (fb_h - TEXT_H * scale) / 2;
     for (y = 0; y < fb_h; y++)
-      for (x = 0; x < fb_w; x++) fb[y * fb_pitch + x] = 0;
+      for (x = 0; x < fb_w; x++) put_px(org + y * fb_pitch + x, 0);
+    if (off_y >= 16) fb_note();
     return 0;
   }
   return fb_set(TEXT_W, TEXT_H);
