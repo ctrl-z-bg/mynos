@@ -716,6 +716,14 @@ boot, as long as `/disk/wg0.conf` is there.
 | `net members` | the machines of the network (and `/disk/hosts` brought up to date) |
 | `net remove NAME` | takes a machine out of the network |
 | `net leave` | takes this one out: `wg0` down, `/disk/wg0.conf` deleted |
+| `net window` | all of it in a window (also in Applications: **MyNOS network**) |
+
+The window shows this machine (its address, the hub's last handshake,
+what went each way) and the members, each pinged every 5 seconds: green
+and its round trip, or red, silent. Outside a network it asks for a code
+and the hub's address; inside, Invite, Refresh, Turn off (`wg0` down,
+still a member) and Leave. The guide `doc/guides/mynos-network.md` goes
+from the hub's setup to two houses talking.
 
 The code is never sent: the two ends prove to each other that they know
 it (SPAKE2), so someone watching the network cannot try codes at leisure.

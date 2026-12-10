@@ -12,6 +12,7 @@
      net remove NAME       a machine taken out of the network
      net leave             this machine out of it: /disk/wg0.conf and the
                            members in /disk/hosts deleted, wg0 down
+     net window            all of it in a window (net_window.ml)
 
    Joining is SPAKE2 (RFC 9382, edwards25519) on the code: someone who
    sees the datagrams cannot try codes offline. This machine's WireGuard
@@ -33,10 +34,13 @@ let message_of = function
   | Ipc.Remote_error (_, m) | Failure m | Sys_error m -> m
   | e -> Printexc.to_string e
 
+(* the core raises Failure (the window shows it); the command dies *)
+let fail m = failwith m
+
 let call r =
   try Net.call (Net.connect ()) r with
-  | Ipc.Remote_error (_, e) -> die e
-  | Mynos.Error _ -> die "no network service (net)"
+  | Ipc.Remote_error (_, e) -> fail e
+  | Mynos.Error _ -> fail "no network service (net)"
 
 (* {1 edwards25519, for SPAKE2} *)
 
@@ -129,12 +133,12 @@ let str k j = match Json.member k j with Json.String s -> s | _ -> ""
 (* send [msg] until an answer comes from [addr] (5 tries, 2 s each) *)
 let exchange u addr msg =
   let rec go n =
-    if n = 0 then die (Printf.sprintf "no answer from %s:%d" addr join_port);
+    if n = 0 then fail (Printf.sprintf "no answer from %s:%d" addr join_port);
     ignore (call (Net.Send_to (u, addr, join_port, Json.to_string msg)));
     match Net.call (Net.connect ()) (Net.Recv_from (u, 4096)) with
     | from, _, data when from = addr ->
       (match Json.of_string data with
-       | j when str "t" j = "error" -> die ("the hub says: " ^ str "error" j)
+       | j when str "t" j = "error" -> fail ("the hub says: " ^ str "error" j)
        | j -> j
        | exception Json.Error _ -> go (n - 1))
     | _ -> go (n - 1)
@@ -158,7 +162,7 @@ let find_hub u = function
     | None ->
       match ask "10.0.2.2" with
       | Some a -> a
-      | None -> die "no hub or relay answers here: net join CODE HUB (its address)"
+      | None -> fail "no hub or relay answers here: net join CODE HUB (its address)"
 
 (* {1 /disk/hosts: the members between two lines of ours} *)
 
@@ -188,16 +192,16 @@ let members_of j =
 
 (* {1 the commands} *)
 
-let join code hub =
+let join ?(say = fun (_ : string) -> ()) code hub =
   let code = match normal_code code with
-    | Some c -> c | None -> die "a code is 12 letters and digits (K7QM-2XRF-9TBD)" in
+    | Some c -> c | None -> fail "a code is 12 letters and digits (K7QM-2XRF-9TBD)" in
   if Sys.file_exists conf_file then
-    die (conf_file ^ " is there: this machine is in a network already (net leave first)");
+    fail (conf_file ^ " is there: this machine is in a network already (net leave first)");
   let name = String.lowercase_ascii (Ipcd.my_name ()) in
   let u = call (Net.Udp_bind 0) in
   call (Net.Set_timeout (u, 2000));
   let hub = find_hub u hub in
-  Printf.printf "net: joining through %s as %s...\n%!" hub name;
+  say (Printf.sprintf "joining through %s as %s..." hub name);
   let w = code_w code in
   let x = mod_big_int (Poly1305.le (Ssh_wire.random 64) 0 64) C.l in
   let pa = C.encode (C.add_pt (C.mul_pt w (Lazy.force spake_m)) (C.mul_pt x C.base)) in
@@ -206,14 +210,14 @@ let join code hub =
                                        "name", Json.String name; "pA", Json.String (b64 pa) ]) in
   let pb = unb64 (str "pB" r) in
   let k = match point pb with
-    | None -> die "the hub's pB is not a point of the group"
+    | None -> fail "the hub's pB is not a point of the group"
     | Some p ->
       let k = C.mul_pt (mult_int_big_int 8 x)
           (C.add_pt p (neg (C.mul_pt w (Lazy.force spake_n)))) in
-      if is_zero k then die "a bad pB" else k in
+      if is_zero k then fail "a bad pB" else k in
   let box, ca, cb = spake_keys name hub_identity pa pb k w in
   if not (Poly1305.equal (unb64 (str "cB" r)) cb) then
-    die "the hub does not know this code (mistyped, used, or older than 10 minutes)";
+    fail "the hub does not know this code (mistyped, used, or older than 10 minutes)";
   let seed = Bytes.of_string (Ssh_wire.random 32) in
   Bytes.set seed 0 (Char.chr (Char.code (Bytes.get seed 0) land 248));
   Bytes.set seed 31 (Char.chr (Char.code (Bytes.get seed 31) land 127 lor 64));
@@ -224,8 +228,8 @@ let join code hub =
                                        "box", Json.String (b64 (seal box 0 inner)) ]) in
   (try call (Net.Close u) with _ -> ());
   let j = match open_ box 1 (unb64 (str "box" r)) with
-    | Some s -> (try Json.of_string s with Json.Error _ -> die "a bad answer")
-    | None -> die "a bad answer (its box)" in
+    | Some s -> (try Json.of_string s with Json.Error _ -> fail "a bad answer")
+    | None -> fail "a bad answer (its box)" in
   let address = str "address" j in
   Out_channel.with_open_bin conf_file (fun oc ->
       Printf.fprintf oc "# net join (%s): this machine in the MyNOS network\n\
@@ -234,8 +238,9 @@ let join code hub =
                          AllowedIPs = 10.77.0.0/24\nPersistentKeepalive = 25\n"
         name (b64 priv) address (str "hub_address" j) (str "hub_key" j) hub wg_port);
   write_hosts (members_of j);
-  Printf.printf "net: %s is %s in the network; its members in %s\n%!" name address hosts_file;
-  Wg_main.up conf_file
+  say (Printf.sprintf "%s is %s in the network; its members in %s" name address hosts_file);
+  call (Net.Wg_up (In_channel.with_open_bin conf_file In_channel.input_all));
+  name, address
 
 (* a command to the hub, over the tunnel: its answer, or Failure *)
 let ask_hub fields =
@@ -258,28 +263,72 @@ let ask_hub fields =
       | j -> j
       | exception Json.Error _ -> fail "a bad answer")
 
-let ask fields = try ask_hub fields with Failure m -> die m
+let ask fields = try ask_hub fields with Failure m -> fail m
 
-let main = function
-  | [ "join"; code ] -> join code None
-  | [ "join"; code; hub ] -> join code (Some hub)
-  | [ "invite" ] ->
-    let j = ask [ "t", Json.String "invite" ] in
-    Printf.printf "%s\n(for 10 minutes, once: on the other machine, net join %s)\n" (str "code" j) (str "code" j)
-  | [ "members" ] ->
-    let ms = members_of (ask [ "t", Json.String "members" ]) in
-    write_hosts ms;
-    List.iter (fun (name, addr) -> Printf.printf "%-12s %s\n" addr name) ms
-  | [ "remove"; name ] ->
-    ignore (ask [ "t", Json.String "remove"; "name", Json.String name ]);
-    write_hosts (members_of (ask [ "t", Json.String "members" ]))
-  | [ "leave" ] ->
-    (try ignore (ask_hub [ "t", Json.String "leave" ])
-     with Failure m -> prerr_endline ("net: " ^ m ^ " (left here only)"));
-    (try Net.call (Net.connect ()) Net.Wg_down with _ -> ());
-    (try Sys.remove conf_file with Sys_error _ -> ());
-    write_hosts [];
-    print_endline "net: out of the network (wg0 down, /disk/wg0.conf deleted)"
-  | _ ->
-    prerr_endline "usage: net join CODE [HUB] | net invite | net members | net remove NAME | net leave";
-    exit 2
+(* {1 for the window too} *)
+
+let joined () = Sys.file_exists conf_file
+
+(* a key's value in /disk/wg0.conf ("" none) *)
+let conf_value key =
+  List.fold_left (fun acc line ->
+      match String.index_opt line '=' with
+      | Some i when String.lowercase_ascii (String.trim (String.sub line 0 i)) = key ->
+        String.trim (String.sub line (i + 1) (String.length line - i - 1))
+      | _ -> acc) "" (read_lines conf_file)
+
+(* the members as /disk/hosts has them (no network) *)
+let local_members () =
+  let rec inside acc = function
+    | [] -> List.rev acc
+    | l :: _ when l = hosts_end -> List.rev acc
+    | l :: rest ->
+      (match String.split_on_char ' ' l with
+       | addr :: _ :: name :: _ -> inside ((name, addr) :: acc) rest
+       | _ -> inside acc rest) in
+  let rec find = function
+    | [] -> [] | l :: rest when l = hosts_begin -> inside [] rest | _ :: rest -> find rest in
+  find (read_lines hosts_file)
+
+let invite () = str "code" (ask_hub [ "t", Json.String "invite" ])
+
+let members () =
+  let ms = members_of (ask_hub [ "t", Json.String "members" ]) in
+  write_hosts ms;
+  ms
+
+let remove name =
+  ignore (ask_hub [ "t", Json.String "remove"; "name", Json.String name ]);
+  ignore (members ())
+
+(* out of the network; Some warning when the hub was not told *)
+let leave () =
+  let warning = try ignore (ask_hub [ "t", Json.String "leave" ]); None
+    with Failure m -> Some (m ^ " (left here only)") in
+  (try Net.call (Net.connect ()) Net.Wg_down with _ -> ());
+  (try Sys.remove conf_file with Sys_error _ -> ());
+  write_hosts [];
+  warning
+
+(* the window (net_window.ml sets it) *)
+let window = ref (fun () -> die "no window here")
+
+let main args =
+  try match args with
+    | [ "join"; code ] | [ "join"; code; _ ] ->
+      let hub = match args with [ _; _; h ] -> Some h | _ -> None in
+      ignore (join ~say:(fun m -> print_endline ("net: " ^ m)) code hub);
+      print_string (call Net.Wg_show)
+    | [ "invite" ] ->
+      let c = invite () in
+      Printf.printf "%s\n(for 10 minutes, once: on the other machine, net join %s)\n" c c
+    | [ "members" ] -> List.iter (fun (name, addr) -> Printf.printf "%-12s %s\n" addr name) (members ())
+    | [ "remove"; name ] -> remove name
+    | [ "leave" ] ->
+      (match leave () with Some w -> prerr_endline ("net: " ^ w) | None -> ());
+      print_endline "net: out of the network (wg0 down, /disk/wg0.conf deleted)"
+    | [ "window" ] -> !window ()
+    | _ ->
+      prerr_endline "usage: net join CODE [HUB] | net invite | net members | net remove NAME | net leave | net window";
+      exit 2
+  with Failure m -> die m

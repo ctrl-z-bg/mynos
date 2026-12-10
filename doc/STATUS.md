@@ -4598,3 +4598,14 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   first). `tools/wg-join-test.sh` has a second MyNOS, `b`, joining with
   the code the first gave (`net invite`), pinging it by name and
   serving it a page through the hub: 20 of 20.
+- **2026-12-10** — The MyNOS network's window (`net window`; nettools's
+  RUN, so **MyNOS network** in Applications): this machine, the hub's
+  last handshake and transfer, the members pinged every 5 s (green and
+  the round trip, red silent); Join (a code, the hub's address), Invite,
+  Refresh, Turn off/on, Leave with a question. `Net_main` split into a
+  core that raises `Failure` (the window's) and the command. Tried in
+  QEMU's graphical session against the `wg` container: joined, a silent
+  member, Invite, Leave, Join from the window. The guide
+  `doc/guides/mynos-network.md` (the hub as a service, codes, joining,
+  using it, the relay, what to do when it fails), with the window's
+  picture.

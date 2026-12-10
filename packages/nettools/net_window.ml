@@ -1,0 +1,238 @@
+(* The MyNOS network's window (mynos-o6qh.6): `net window`, or the
+   Applications window (nettools's RUN). Outside a network: a code (and
+   the hub's address, if it is not on the local network) and Join. In
+   one: this machine (its name, its address, wg0 up or down), the hub
+   (its endpoint, the last handshake, what went each way), the members,
+   each pinged every 5 s (online and its round trip, or silent); Invite
+   (a code, shown large), Refresh (the members, from the hub), Turn off
+   and Turn on (wg0 down and up again: still a member), Leave. What takes
+   seconds (joining, a call to the hub) runs in a domain of its own; the
+   state is read every 2 s, in a domain too. Net_main does the work, as
+   the command does. *)
+
+let width = 500
+let height = 520
+
+type member = { m_name : string; m_addr : string; mutable rtt : int option; mutable asked : bool }
+
+type state = {
+  mutable joined : bool;
+  mutable name : string;
+  mutable address : string;
+  mutable up : bool;
+  mutable endpoint : string;
+  mutable handshake : int option;     (* seconds ago *)
+  mutable transfer : string;
+  mutable members : member list;
+  mutable code : string;
+  mutable hub : string;
+  mutable invite : string;            (* the last code given ("" none) *)
+  mutable confirm_leave : bool;
+  mutable busy : string;
+  mutable message : string;
+  mutable failed : bool;
+}
+
+let st = {
+  joined = false; name = ""; address = ""; up = false; endpoint = ""; handshake = None;
+  transfer = ""; members = []; code = ""; hub = ""; invite = ""; confirm_leave = false;
+  busy = ""; message = ""; failed = false }
+
+let lock = Mutex.create ()
+let locked f = Mutex.lock lock; Fun.protect ~finally:(fun () -> Mutex.unlock lock) f
+
+let reason = function
+  | Failure m -> m
+  | Ipc.Remote_error (_, m) -> m
+  | Mynos.Error _ -> "the network service (netd) is not answering"
+  | e -> Printexc.to_string e
+
+let start label f =
+  if st.busy = "" then begin
+    st.busy <- label;
+    st.message <- "";
+    ignore (Domain.spawn (fun () ->
+        let result = try Ok (f ()) with e -> Error (reason e) in
+        locked (fun () ->
+            st.busy <- "";
+            match result with
+            | Ok m -> st.message <- m; st.failed <- false
+            | Error m -> st.message <- m; st.failed <- true)))
+  end
+
+(* what wg show says: the hub's endpoint, the last handshake, the transfer *)
+let read_show s =
+  let lines = String.split_on_char '\n' s |> List.map String.trim in
+  let after prefix =
+    List.find_map (fun l ->
+        let n = String.length prefix in
+        if String.length l > n && String.sub l 0 n = prefix
+        then Some (String.sub l n (String.length l - n)) else None) lines in
+  let handshake = match after "latest handshake: " with
+    | Some v -> (try Scanf.sscanf v "%d second" (fun n -> Some n) with _ -> None)
+    | None -> None in
+  (match after "endpoint: " with Some e -> e | None -> ""),
+  handshake,
+  (match after "transfer: " with Some t -> t | None -> "")
+
+let set_members l =
+  let old = st.members in
+  st.members <- List.map (fun (n, a) ->
+      match List.find_opt (fun m -> m.m_addr = a) old with
+      | Some m when m.m_name = n -> m
+      | _ -> { m_name = n; m_addr = a; rtt = None; asked = false }) l
+
+(* the state, every 2 s; the members pinged every 5 s *)
+let poll () =
+  ignore (Domain.spawn (fun () ->
+      let rec loop () =
+        let joined = Net_main.joined () in
+        let show = try Net.call (Net.connect ()) Net.Wg_show with _ -> "" in
+        let endpoint, handshake, transfer = read_show show in
+        let address = if joined then Net_main.conf_value "address" else "" in
+        let members = if joined then Net_main.local_members () else [] in
+        locked (fun () ->
+            st.joined <- joined;
+            st.address <- address;
+            st.up <- show <> "";
+            st.endpoint <- endpoint;
+            st.handshake <- handshake;
+            st.transfer <- transfer;
+            set_members members);
+        Mynos.sleep 2.0;
+        loop () in
+      loop ()));
+  ignore (Domain.spawn (fun () ->
+      let rec loop () =
+        let targets = locked (fun () ->
+            if st.up then List.filter (fun m -> m.m_name <> st.name) st.members else []) in
+        List.iter (fun m ->
+            let r = try Some (Net.call (Net.connect ()) (Net.Ping (m.m_addr, 1500))) with _ -> None in
+            locked (fun () -> m.rtt <- r; m.asked <- true)) targets;
+        Mynos.sleep 5.0;
+        loop () in
+      loop ()))
+
+let join () =
+  let code = String.trim st.code and hub = String.trim st.hub in
+  start "Joining..." (fun () ->
+      let name, address = Net_main.join code (if hub = "" then None else Some hub) in
+      locked (fun () -> st.code <- ""; st.name <- name);
+      Printf.sprintf "In the network as %s (%s). The others reach it as %s.mynos." name address name)
+
+let invite () =
+  start "Asking the hub for a code..." (fun () ->
+      let c = Net_main.invite () in
+      locked (fun () -> st.invite <- c);
+      "")
+
+let refresh () =
+  start "Asking the hub for the members..." (fun () ->
+      let ms = Net_main.members () in
+      locked (fun () -> set_members ms);
+      Printf.sprintf "%d machines in the network." (List.length ms))
+
+let power on =
+  start (if on then "Bringing wg0 up..." else "Taking wg0 down...") (fun () ->
+      if on then
+        Net.call (Net.connect ()) (Net.Wg_up (In_channel.with_open_bin Net_main.conf_file In_channel.input_all))
+      else Net.call (Net.connect ()) Net.Wg_down;
+      if on then "wg0 is up." else "wg0 is down: still a member; Turn on brings it back.")
+
+let leave () =
+  start "Leaving..." (fun () ->
+      let w = Net_main.leave () in
+      locked (fun () -> st.invite <- ""; st.members <- []);
+      match w with Some w -> w | None -> "Out of the network.")
+
+let dot g x y c = Gfx.fill g x y 8 8 c
+let green = 0x3FA45A and amber = 0xE8B04A and red = 0xE06C6C
+
+let frame ui () =
+  let g = ui.Gui.g in
+  Mutex.lock lock;
+  Fun.protect ~finally:(fun () -> Mutex.unlock lock) (fun () ->
+      Gui.label ~bold:true ui 16 14 "MyNOS network";
+      if not st.joined then begin
+        let h = Gui.paragraph ~colour:Gui.muted ui 16 44 (width - 32)
+            "This machine is not in a MyNOS network. Ask a member (net invite) or the \
+             hub (mynos-hubd invite) for a code: it works once, for 10 minutes. The hub \
+             is found on the local network; in QEMU, or from elsewhere, give its address \
+             too." in
+        let y = 44 + h + 16 in
+        Gui.label ui 16 (y + 4) "Code";
+        if ui.Gui.field < 0 then ui.Gui.field <- 1;
+        st.code <- Gui.text_field ui 1 120 y (width - 136) st.code;
+        Gui.label ui 16 (y + 40) "Hub address";
+        st.hub <- Gui.text_field ui 2 120 (y + 36) (width - 136) st.hub;
+        Gui.label ~colour:Gui.muted ui 120 (y + 64) "(empty: looked for on this network)";
+        let enter = ui.Gui.field = 1 && List.exists (fun k -> k = "\r" || k = "\n") ui.Gui.keys in
+        if (Gui.button ui 16 (y + 92) 120 "Join" || enter) && st.busy = "" then join ()
+      end else begin
+        (* this machine *)
+        let c = if not st.up then red
+          else match st.handshake with Some s when s < 180 -> green | _ -> amber in
+        dot g 16 46 c;
+        Gui.label ui 32 40
+          (Printf.sprintf "%s, %s%s" (if st.name = "" then "this machine" else st.name) st.address
+             (if st.up then "" else " (wg0 down)"));
+        Gui.label ~colour:Gui.muted ui 32 62
+          (if not st.up then "Not connected: Turn on brings wg0 up again."
+           else match st.handshake with
+             | Some s -> Printf.sprintf "Hub %s, last handshake %d s ago" st.endpoint s
+             | None -> Printf.sprintf "Hub %s, no handshake yet" st.endpoint);
+        if st.transfer <> "" then Gui.label ~colour:Gui.muted ui 32 82 st.transfer;
+        (* the buttons *)
+        if Gui.button ui 16 108 100 "Invite" && st.busy = "" then invite ();
+        if Gui.button ui 124 108 100 "Refresh" && st.busy = "" then refresh ();
+        if Gui.button ui 232 108 110 (if st.up then "Turn off" else "Turn on") && st.busy = "" then
+          power (not st.up);
+        if Gui.button ui (width - 16 - 100) 108 100 "Leave" && st.busy = "" then
+          st.confirm_leave <- true;
+        let y = 146 in
+        if st.confirm_leave then begin
+          ignore (Gui.paragraph ui 16 y (width - 32)
+                    "Leave the network? The hub forgets this machine; joining again needs a \
+                     new code.");
+          if Gui.button ui 16 (y + 40) 120 "Leave it" then (st.confirm_leave <- false; leave ());
+          if Gui.button ui 144 (y + 40) 100 "Cancel" then st.confirm_leave <- false
+        end else if st.invite <> "" then begin
+          Gui.label ~colour:Gui.muted ui 16 y "A code for another machine (once, 10 minutes):";
+          Gui.label ~bold:true ui 16 (y + 22) st.invite;
+          Gui.label ~colour:Gui.muted ui 16 (y + 44) ("There: net join " ^ st.invite);
+          if Gui.button ui (width - 16 - 80) (y + 18) 80 "Hide" then st.invite <- ""
+        end;
+        (* the members *)
+        let ly = 220 in
+        Gui.label ~colour:Gui.muted ui 16 ly "Members";
+        Gui.scroll ui 3 16 (ly + 20) (width - 32) (height - ly - 80) (fun top ->
+            List.iteri (fun i m ->
+                let y = top + i * 24 in
+                let me = m.m_name = st.name || m.m_addr = (match String.index_opt st.address '/' with
+                    | Some j -> String.sub st.address 0 j | None -> st.address) in
+                let colour, what =
+                  if me then green, "this machine"
+                  else if not st.up then Gui.muted, ""
+                  else match m.rtt, m.asked with
+                    | Some ms, _ -> green, Printf.sprintf "%d ms" ms
+                    | None, true -> red, "silent"
+                    | None, false -> Gui.muted, "..." in
+                dot g 20 (y + 7) colour;
+                Gui.label ui 36 (y + 2) (m.m_name ^ ".mynos");
+                Gui.label ~colour:Gui.muted ui 220 (y + 2) m.m_addr;
+                Gui.label ~colour:Gui.muted ui 340 (y + 2) what)
+              st.members;
+            24 * List.length st.members)
+      end;
+      let my = height - 44 in
+      if st.busy <> "" then Gui.label ~colour:Gui.muted ui 16 my st.busy
+      else if st.message <> "" then
+        ignore (Gui.paragraph ~colour:(if st.failed then 0xC0392B else 0x2E7D32) ui 16 my
+                  (width - 32) st.message))
+
+let main () =
+  st.name <- (try String.lowercase_ascii (Ipcd.my_name ()) with _ -> "");
+  poll ();
+  Gui.run ~title:"MyNOS network" ~tick:1.0 width height () frame
+
+let () = Net_main.window := main
