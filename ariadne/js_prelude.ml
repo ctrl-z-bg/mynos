@@ -296,9 +296,21 @@ let source = {js|
   const parentOf = n => cachedTree(n, "p", () => one(D("parent", n[$h])));
   const nextOf = n => cachedTree(n, "n", () => one(D("next", n[$h])));
   const prevOf = n => cachedTree(n, "v", () => one(D("prev", n[$h])));
-  const kidsOf = n => n[$cn] || (n[$cn] = collection(NodeList, () => kidsRead(n, nodesOf(D("children", n[$h]))), "tree"));
+  const kidsOf = n => n[$cn] || (n[$cn] = collection(NodeList, () => {
+    const l = kidsRead(n, nodesOf(D("children", n[$h])));
+    cachedTree(n, "e", () => [l.length ? l[0] : null, l.length ? l[l.length - 1] : null]);
+    return l;
+  }, "tree"));
+  // a node's first and last children: with all of them when they are few
+  // (kidsRead's), else the two alone (a long list's first child after each
+  // change of the tree was all of it read; mynos-3a9g.89.8)
+  const endsOf = n => cachedTree(n, "e", () => {
+    const r = D("ends", n[$h]), l = nodesOf(r.slice(1));
+    if (r[0] === "a") { kidsRead(n, l); return [l.length ? l[0] : null, l.length ? l[l.length - 1] : null]; }
+    return [l[0] || null, l[1] || null];
+  });
   const elKidsOf = n => n[$ch] || (n[$ch] = liveTreeList(HTMLCollection, () => D("elements", n[$h])));
-  const firstOf = n => kidsOf(n).item(0);
+  const firstOf = n => endsOf(n)[0];
   const elNext = n => { for (n = nextOf(n); n && n.nodeType !== 1; n = nextOf(n)); return n; };
   const elPrev = n => { for (n = prevOf(n); n && n.nodeType !== 1; n = prevOf(n)); return n; };
   let treeRoot;   // getRootNode's (below)
@@ -1823,7 +1835,7 @@ let source = {js|
     get parentNode() { return parentOf(this); }
     get childNodes() { return kidsOf(this); }
     get firstChild() { return firstOf(this); }
-    get lastChild() { const c = kidsOf(this); return c.item(c.length - 1); }
+    get lastChild() { return endsOf(this)[1]; }
     get nextSibling() { return nextOf(this); }
     get previousSibling() { return prevOf(this); }
   }
@@ -15417,7 +15429,8 @@ let source = {js|
       v = !!v;
       if (T.enabled === v) return;
       T.enabled = v;
-      if (!T.ended) for (const k of this[$trackSinks]) k.mute(!v);
+      // (a sink's failure is not the page's: enabled set all the same)
+      if (!T.ended) for (const k of [...this[$trackSinks]]) { try { k.mute(!v); } catch (e) {} }
     }
     get muted() { return !!this[$trk].muted; }
     get readyState() { return this[$trk].ended ? "ended" : "live"; }
@@ -15429,7 +15442,7 @@ let source = {js|
       const T = this[$trk];
       if (T.ended) return;
       T.ended = true;
-      for (const k of this[$trackSinks]) k.end();
+      for (const k of [...this[$trackSinks]]) { try { k.end(); } catch (e) {} }
       this[$trackSinks].clear();
       if (!T.remote && !T.feed) liveChange(-1);
     }

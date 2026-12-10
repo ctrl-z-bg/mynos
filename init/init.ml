@@ -511,6 +511,17 @@ let ended s pid status =
   let since, wanted, starting = locked (fun () ->
       s.pid <- 0; s.last <- Some status; (s.since, s.wanted, s.starting)) in
   log "%s (pid %d) ended: %s" (describe s.entry) pid (status_text status);
+  (* SIGSYS: the kernel ended it for a call of MyNOS 1.0's (its memory
+     calls, before the regions): built for an older MyNOS, it would only
+     fail again. Said plainly, not restarted; pkg upgrade replaces it and
+     starts it again (pkg boot does at once, with /disk/pkg/autoupgrade) *)
+  let older = status = Mynos.Signaled 31 in
+  if older then begin
+    log "%s: built for an older MyNOS (1.0), it cannot run on this one: not restarted; \
+         pkg upgrade replaces it%s" (describe s.entry)
+      (if Sys.file_exists "/disk/pkg/autoupgrade" then " (pkg boot is doing it)" else "");
+    if s.entry.provides = "" then locked (fun () -> s.wanted <- false)
+  end;
   (* a provider that does not come back: the next one's turn *)
   let pass_over why =
     if s.entry.provides <> "" then begin
@@ -518,7 +529,8 @@ let ended s pid status =
       locked (fun () -> s.unfit <- true; s.wanted <- false);
       settle_apart ~force:true s.name
     end in
-  if wanted && not starting then
+  if older then pass_over "built for an older MyNOS"
+  else if wanted && not starting then
     if s.entry.respawn then begin
       (* a program that keeps failing at once must not take the CPU *)
       if Mynos.uptime () -. since < 1.0 then Mynos.sleep 1.0;

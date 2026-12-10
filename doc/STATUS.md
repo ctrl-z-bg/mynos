@@ -15,7 +15,7 @@ found along the way, bug by bug, is in `doc/JOURNAL.md` (shared with
 ports, SMP, the Raspberry Pis) and `doc/JOURNAL-apps.md` (the
 applications, from `main`).
 
-Last updated: 2026-12-09
+Last updated: 2026-12-10
 
 ---
 
@@ -633,7 +633,12 @@ Planned work, in order. Details live in the beads issues.
    in OCaml, `/disk` in the shell.
 5. Typed IPC (mynos-tc3, done) and networking (mynos-4f6, done): lwIP
    and an NE2000 driver in netd, `Net` over "net/1", `httpd`; TLS
-   (mynos-dhp, done): `https://` clients, `Http`, `Json`, `fetch`.
+   (mynos-dhp, done): `https://` clients, `Http`, `Json`, `fetch`;
+   WireGuard (mynos-o6qh, phase 1 done on the branch `wireguard`): `wg0`
+   in netd (`services/net/wg.c`, `doc/decisions/wireguard.md`), `wg` in
+   nettools 1.11; checked against Linux's wg and wireguard-go and
+   against mynoshelper's kernel WireGuard over Tailscale
+   (`tools/wg-hub-test.sh`). Next: the hub and `net join` (phase 2).
 6. Language models (mynos-wsd, `doc/decisions/llm.md`): `llmd` and `llm/1`
    (done), `ask` in `sh` (done), protocols that describe themselves (done), an agent
    loop with the recorder on (done).
@@ -3807,6 +3812,18 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-03** — basic 1.1 published (mynos-packages): `STICK` and
   `STRIG`, the two games in `/disk/pkg/basic/games`, the manual's
   chapter 13, `basic FILE.bas` and `SYSTEM` at a stop.
+- **2026-12-03** — WireGuard, phase 1 (mynos-o6qh, branch `wireguard`,
+  `doc/decisions/wireguard.md`): netd's second lwIP interface `wg0`
+  (`wg.c`: Noise IKpsk2 with mbedTLS's X25519 and ChaCha20-Poly1305,
+  BLAKE2s of our own, the paper's timers, cookies answered), configured
+  by wg-quick's file through net/1's `wg_up`/`wg_show`/`wg_down`
+  (19-21: next's HTTP/2 took 17 and 18); `wg` in nettools 1.4 (up,
+  down, show, genkey, pubkey).
+  Against Linux's wg and wireguard-go (`tools/wg-linux-test.sh`,
+  `tools/containers/wg`): both handshakes, ping and TCP both ways, a 3
+  MB file intact, the 120 s rekey. The suite's `sec_wg` (lane c)
+  against `tools/wg-peer.py`. Manual 9.11 (When something does not
+  work is 9.12 now).
 - **2026-12-03** — Zeta, the racer polished as msxdsl's (mynos-3rsx.51.3):
   `crash dying n` and `on respawn:` (LIBRARY L16: the wreck, n frames
   gone, the road still, then the car again at a stop, blinking); a txt
@@ -4527,6 +4544,79 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   M-x; some 55 languages highlighted (OCaml, C...) and Zeta, by a mode of
   MyNOS's own (`files/zeta.c`). Native package qemacs 6.5.2 (`qe`,
   `qemacs`), i386, x86-64, AArch64. Nothing of MyNOS's changed for it.
+- **2026-12-10** — `wireguard` brought up to `next` (mynos-o6qh): its
+  WireGuard requests stay net/1's 19-21 (next added none after HTTP/2's
+  17 and 18); `wg` goes in nettools 1.11, the version after next's 1.10
+  (1.4, the branch's, was published without it); `sec_wg` stays in lane
+  c, after next's `sec_jobs` and `sec_script`; lwIP's UDP pcbs are
+  next's 32, wg0's one among them.
+- **2026-12-10** — WireGuard's phase 1 done (mynos-o6qh): MyNOS in QEMU
+  against mynoshelper's kernel WireGuard over Tailscale
+  (`tools/wg-hub-test.sh`, new): handshakes both ways, ping both ways,
+  TCP both ways (the hub's page, MyNOS's httpd from the hub), a 3 MB
+  file intact, the 120 s rekey. Two of the suite's net checks fixed for
+  the new requests: "malformed requests" sent request 20 as an unknown
+  one (wg_show now; 60 instead), and the agent's tools are 29 (net/1's
+  22 described, llm/1's 7) (journal). The suite on `wireguard`: all
+  passed but Ariadne's two `transform: rotate` checks, which fail on
+  `next` (390eab48) as well, inside MyNOS (they pass on the host).
+- **2026-12-10** — WireGuard's phase 2 designed (mynos-o6qh.2,
+  `doc/decisions/wireguard.md`): `tools/mynos-hubd` on the hub
+  (`mynos0`, members, invitations) and as the relay (`ponte`), `net
+  join CODE` on MyNOS with SPAKE2 (RFC 9382, edwards25519) on a
+  one-time code, the members' commands over the tunnel, names in
+  `/disk/hosts`, `wg0` up at boot. Work in mynos-o6qh.3 and .4.
+- **2026-12-10** — `tools/mynos-hubd` (mynos-o6qh.3): the hub (`serve`:
+  `mynos0`, its members file, invitations, join over SPAKE2, the
+  members' commands), the relay (`ponte`), and `join` for a member that
+  is not a MyNOS. `mynos-hubd selftest` (RFC 8032's key, RFC 9382's M
+  and N, SPAKE2 both sides, the box); tried on the host without an
+  interface (join, a spent code, a wrong code, a name taken, five
+  guesses spending an invitation, members, remove), in the `wg`
+  container with wireguard-go (the interface and its peer, the members
+  again after a restart), and through a relay in a second container.
+  MyNOS's side (`net join`) is mynos-o6qh.4.
+- **2026-12-10** — `net` in nettools 1.11 (mynos-o6qh.4): `net join CODE
+  [HUB]` (SPAKE2 in OCaml with nettools's own Ed25519 points, SHA-2,
+  ChaCha20-Poly1305; the hub found on the LAN, or 10.0.2.2, or given),
+  `invite`, `members`, `remove`, `leave`; `/disk/wg0.conf` and the
+  members in `/disk/hosts`. netd brings `wg0` up at boot from
+  `/disk/wg0.conf` once it has an address. `tools/wg-join-test.sh` (hub
+  in the `wg` container, MyNOS in QEMU): 15 of 15. Manual 9.11.
+- **2026-12-10** — The MyNOS network's hub on mynoshelper (mynos-o6qh.5):
+  `mynos-hubd` as a systemd unit there (`mynos0`, 10.77.0.1); a MyNOS in
+  QEMU joined it straight over Tailscale (`net join CODE 100.68.75.28`),
+  pinged `hub.mynos` (~25 ms) and was pinged back, then left. Two fixes
+  from it: `net leave` timed out (the hub took the peer away before its
+  answer went back through it: now after), and netd's boot reader
+  brought up a `/disk/wg0.conf` that `net join` had just written (it
+  stops now when the disk is there without the file, and skips a wg0
+  already up). `tools/wg-join-test.sh`: 17 of 17.
+- **2026-12-10** — Members reach each other through the hub: `mynos-hubd`
+  turns on forwarding for `mynos0` only (mynoshelper had
+  `ip_forward` 0: a second member would have reached the hub and not the
+  first). `tools/wg-join-test.sh` has a second MyNOS, `b`, joining with
+  the code the first gave (`net invite`), pinging it by name and
+  serving it a page through the hub: 20 of 20.
+- **2026-12-10** — The MyNOS network's window (`net window`; nettools's
+  RUN, so **MyNOS network** in Applications): this machine, the hub's
+  last handshake and transfer, the members pinged every 5 s (green and
+  the round trip, red silent); Join (a code, the hub's address), Invite,
+  Refresh, Turn off/on, Leave with a question. `Net_main` split into a
+  core that raises `Failure` (the window's) and the command. Tried in
+  QEMU's graphical session against the `wg` container: joined, a silent
+  member, Invite, Leave, Join from the window. The guide
+  `doc/guides/mynos-network.md` (the hub as a service, codes, joining,
+  using it, the relay, what to do when it fails), with the window's
+  picture.
+- **2026-12-10** — The suite's `sec_wg` keeps its configuration as
+  `/disk/wg-test.conf`: as `/disk/wg0.conf` netd brought it up at boot,
+  and the test's `wg up` began new sessions (its handshakes counted one
+  more). `next`: `wireguard` merged (WireGuard's phases 1 and 2, the
+  window, the guide), after the three builds and the suite (all but
+  Ariadne's two `transform: rotate` checks, which fail on `next` as
+  well), `tools/wg-join-test.sh` 20 of 20 and `tools/wg-linux-test.sh`
+  7 of 7.
 - **2026-12-09** — Raspberry Pi Zero 2 W, first steps (epic mynos-b66o,
   branch zero2w). QEMU's Pi 3 A+ (`MACHINE=raspi3ap`, 512 MB: 448 the
   ARM's, as a Zero's with `gpu_mem=64`; 362 MB free at the shell): lane j

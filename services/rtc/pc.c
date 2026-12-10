@@ -20,6 +20,13 @@
 #include "stun.h"
 #include "dtls.h"
 #include "srtp.h"
+#include "sctp.h"
+
+#define MAXDC 256                   /* data channels a connection */
+enum { DC_CONNECTING, DC_OPEN, DC_CLOSING, DC_CLOSED };
+struct dc { int used, id, state, negotiated, ordered, max_rtx, max_ms, reset_out; char label[256], proto[256]; };
+struct pc;
+static void sctp_maybe(struct pc * p);
 
 #define MAXLOCAL 8
 #define MAXREMOTE 16
@@ -97,6 +104,11 @@ struct pc {
   int16_t out[FRAME * 3];
   int nout;
   struct pc_stats stats;
+  /* data channels: the association, once both descriptions have an
+     application line (sctp_local: ours, sctp_remote: theirs) and DTLS is up */
+  struct sctp * sctp;
+  int sctp_local, sctp_remote;
+  struct dc dc[MAXDC];
 };
 
 static long long now_ms(void)
@@ -175,6 +187,7 @@ struct pc * pc_new(const struct pc_callbacks * cb, void * arg)
 void pc_free(struct pc * p)
 {
   if (!p) return;
+  if (p->sctp) sctp_free(p->sctp);
   if (p->dtls) dtls_free(p->dtls);
   if (p->cert) dtls_cert_free(p->cert);
   if (p->srtp_ready) { srtp_free(&p->tx); srtp_free(&p->rx); }
@@ -334,9 +347,20 @@ static char * describe(struct pc * p, int offer, const char * layout)
   ADD("\r\na=msid-semantic: WMS %s\r\n", p->stream);
   for (i = 0; i < nm; i++) {
     const struct mline * r = offer ? NULL : remote_line(p, m[i].mid);
-    int audio = !strcmp(m[i].kind, "audio"), video = !strcmp(m[i].kind, "video");
+    int audio = !strcmp(m[i].kind, "audio"), video = !strcmp(m[i].kind, "video"), app = !strcmp(m[i].kind, "application");
     int pt = audio ? (r && r->pt ? r->pt : p->remote_pt) : r && r->pt ? r->pt : PT_VP8;
     const char * codec = audio ? "opus/48000/2" : r && r->codec[0] ? r->codec : "VP8/90000";
+    if (app && strcmp(m[i].dir, "reject")) {
+      /* (data channels: SCTP over DTLS, RFC 8841) */
+      ADD("m=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\n");
+      ADD("a=ice-ufrag:%s\r\na=ice-pwd:%s\r\na=ice-options:trickle\r\n", p->lufrag, p->lpwd);
+      ADD("a=fingerprint:%s\r\na=setup:%s\r\na=mid:%s\r\n", dtls_cert_fingerprint(p->cert), offer ? "actpass" : "active", m[i].mid);
+      ADD("a=sctp-port:%d\r\na=max-message-size:%d\r\n", SCTP_PORT, SCTP_MAX_MESSAGE);
+      if (first) for (k = 0; k < p->nlocal; k++) { cand_line(&p->local[k], line, sizeof line); ADD("a=%s\r\n", line); }
+      first = 0;
+      p->sctp_local = 1;
+      continue;
+    }
     if (!strcmp(m[i].dir, "reject") || (!audio && !video)) {
       if (!audio && !video) ADD("m=%s 0 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\na=mid:%s\r\n", m[i].kind, m[i].mid);
       else ADD("m=%s 0 UDP/TLS/RTP/SAVPF %d\r\nc=IN IP4 0.0.0.0\r\na=mid:%s\r\na=inactive\r\na=rtpmap:%d %s\r\n",
@@ -358,6 +382,7 @@ static char * describe(struct pc * p, int offer, const char * layout)
   }
 #undef ADD
   if (n >= size) { free(s); return NULL; }
+  sctp_maybe(p);
   return s;
 }
 
@@ -399,6 +424,7 @@ int pc_set_remote(struct pc * p, const char * sdp, int is_offer)
         snprintf(cur->mid, sizeof cur->mid, "%d", p->nrm - 1);
       }
       if (strncmp(line, "m=audio", 7) == 0) audio = 1;
+      if (strncmp(line, "m=application ", 14) == 0 && atoi(line + 14) != 0 && strstr(line, "SCTP")) p->sctp_remote = 1;
     }
     else if (strncmp(line, "a=mid:", 6) == 0) { if (cur) snprintf(cur->mid, sizeof cur->mid, "%s", line + 6); }
     else if (strncmp(line, "a=ice-ufrag:", 12) == 0) snprintf(p->rufrag, sizeof p->rufrag, "%s", line + 12);
@@ -422,7 +448,8 @@ int pc_set_remote(struct pc * p, const char * sdp, int is_offer)
     }
     l = e ? e + strspn(e, "\r\n") : NULL;
   }
-  if (!audio || !has_opus) { error(p, "the remote description has no audio with Opus"); return -1; }
+  if (audio && !has_opus) { error(p, "the remote description's audio has no Opus"); return -1; }
+  if (!audio && !p->sctp_remote) { error(p, "the remote description has no audio nor data channels"); return -1; }
   if (!p->rufrag[0] || !p->rpwd[0]) { error(p, "the remote description has no ICE credentials"); return -1; }
   if (strncasecmp(p->rfp, "sha-256 ", 8) != 0) { error(p, "the remote description has no SHA-256 fingerprint"); return -1; }
   /* DTLS's roles (RFC 8842): an offer's actpass, we answer active (the
@@ -436,6 +463,7 @@ int pc_set_remote(struct pc * p, const char * sdp, int is_offer)
   }
   dtls_expect(p->dtls, p->rfp);
   if (strcmp(p->ice_state, "new") == 0 && p->nremote > 0) set_state(p, p->ice_state, "iceconnectionstate", "checking");
+  sctp_maybe(p);
   return 0;
 }
 
@@ -620,8 +648,10 @@ static void ice_tick(struct pc * p)
 static void dtls_progress(struct pc * p, int r)
 {
   if (r == DTLS_DONE && !p->srtp_ready) {
-    uint8_t sk[16], ss[14], rk[16], rs[14];
-    if (dtls_srtp_keys(p->dtls, sk, ss, rk, rs) < 0 || srtp_init(&p->tx, sk, ss) < 0 || srtp_init(&p->rx, rk, rs) < 0) {
+    uint8_t sk[SRTP_MAX_KEY], ss[SRTP_MAX_SALT], rk[SRTP_MAX_KEY], rs[SRTP_MAX_SALT];
+    int prof = dtls_srtp_profile(p->dtls);
+    if (dtls_srtp_keys(p->dtls, sk, ss, rk, rs) < 0 || srtp_init_profile(&p->tx, prof, sk, ss) < 0
+        || srtp_init_profile(&p->rx, prof, rk, rs) < 0) {
       error(p, "SRTP's keys could not be made");
       set_state(p, p->conn_state, "connectionstate", "failed");
       return;
@@ -629,6 +659,7 @@ static void dtls_progress(struct pc * p, int r)
     p->srtp_ready = 1;
     p->stats.connected = 1;
     set_state(p, p->conn_state, "connectionstate", "connected");
+    sctp_maybe(p);
   } else if (r == DTLS_FAILED) {
     char why[160];
     snprintf(why, sizeof why, "DTLS: %s", dtls_error(p->dtls));
@@ -685,7 +716,7 @@ int pc_send_audio(struct pc * p, const int16_t * pcm, int samples)
       int n;
       p->npending = 0;
       if (!p->srtp_ready || p->selected < 0) continue;
-      n = opus_encode(p->enc, p->pending, FRAME, pkt + 12, 1500 - 12 - SRTP_TAG);
+      n = opus_encode(p->enc, p->pending, FRAME, pkt + 12, 1500 - 12 - SRTP_MAX_TAG);
       if (n < 0) continue;
       pkt[0] = 0x80; pkt[1] = (uint8_t)(p->remote_pt | (p->marker ? 0x80 : 0));
       pkt[2] = p->seq >> 8; pkt[3] = (uint8_t)p->seq;
@@ -768,6 +799,12 @@ void pc_input(struct pc * p, int l, uint32_t ip, int port, const uint8_t * data,
     if (p->selected < 0 && r >= 0 && (i = pair_of(p, l, r)) >= 0 && p->pairs[i].state == P_SUCCEEDED) select_pair(p, i);
     p->dtls_started = 1;
     dtls_progress(p, dtls_handle(p->dtls, d, len));
+    /* (after the handshake: application data, SCTP's) */
+    if (p->srtp_ready) {
+      uint8_t a[4096];
+      int n;
+      while ((n = dtls_read(p->dtls, a, sizeof a)) > 0) if (p->sctp) sctp_input(p->sctp, a, n);
+    }
     return;
   }
   if (d[0] >= 128 && d[0] <= 191 && p->srtp_ready) rtp_in(p, d, len);
@@ -776,7 +813,182 @@ void pc_input(struct pc * p, int l, uint32_t ip, int port, const uint8_t * data,
 void pc_tick(struct pc * p)
 {
   ice_tick(p);
+  if (p->sctp) sctp_tick(p->sctp);
   if (p->dtls && p->dtls_started && !p->srtp_ready && dtls_timeout(p->dtls) == 0) dtls_progress(p, dtls_handle(p->dtls, NULL, 0));
 }
 
 void pc_stats(struct pc * p, struct pc_stats * s) { *s = p->stats; }
+
+/* ---- data channels ---- */
+
+static void dc_emit(struct pc * p, const char * kind, int h, const uint8_t * d, int len)
+{
+  if (p->cb.dc_event) p->cb.dc_event(p->arg, kind, h, d, len);
+}
+
+static int dc_by_id(struct pc * p, int id)
+{
+  int h;
+  for (h = 0; h < MAXDC; h++) if (p->dc[h].used && p->dc[h].id == id && p->dc[h].state != DC_CLOSED) return h;
+  return -1;
+}
+
+static void dc_closed(struct pc * p, int h)
+{
+  if (p->dc[h].state == DC_CLOSED) return;
+  p->dc[h].state = DC_CLOSED;
+  dc_emit(p, "dc.close", h, NULL, 0);
+  p->dc[h].used = 0;
+}
+
+/* (the channel opened: its id chosen if the page left it, DCEP's OPEN
+   sent unless negotiated (RFC 8832 5.1: ordered, reliable)) */
+static void dc_start(struct pc * p, int h)
+{
+  struct dc * d = &p->dc[h];
+  uint8_t m[16 + 512], idb[2];
+  if (d->id < 0) {
+    int id;
+    for (id = p->dtls_server ? 1 : 0; id < SCTP_STREAMS && dc_by_id(p, id) >= 0; id += 2) ;
+    if (id >= SCTP_STREAMS) { dc_closed(p, h); return; }
+    d->id = id;
+  }
+  if (!d->negotiated) {
+    int ll = (int)strlen(d->label), pl = (int)strlen(d->proto);
+    m[0] = 0x03;
+    m[1] = (uint8_t)((d->ordered ? 0 : 0x80) | (d->max_rtx >= 0 ? 0x01 : d->max_ms >= 0 ? 0x02 : 0));
+    m[2] = 1; m[3] = 0;                                         /* (priority 256: normal) */
+    {
+      uint32_t r = (uint32_t)(d->max_rtx >= 0 ? d->max_rtx : d->max_ms >= 0 ? d->max_ms : 0);
+      m[4] = r >> 24; m[5] = r >> 16; m[6] = r >> 8; m[7] = (uint8_t)r;
+    }
+    m[8] = (uint8_t)(ll >> 8); m[9] = (uint8_t)ll; m[10] = (uint8_t)(pl >> 8); m[11] = (uint8_t)pl;
+    memcpy(m + 12, d->label, (size_t)ll); memcpy(m + 12 + ll, d->proto, (size_t)pl);
+    sctp_send(p->sctp, d->id, 50, m, 12 + ll + pl, 0, -1, -1);
+  }
+  d->state = DC_OPEN;
+  idb[0] = (uint8_t)(d->id >> 8); idb[1] = (uint8_t)d->id;
+  dc_emit(p, "dc.open", h, idb, 2);
+}
+
+static int dc_new(struct pc * p)
+{
+  int h;
+  for (h = 0; h < MAXDC; h++) if (!p->dc[h].used) { memset(&p->dc[h], 0, sizeof p->dc[h]); p->dc[h].used = 1; return h; }
+  return -1;
+}
+
+static uint32_t rd32(const uint8_t * d) { return (uint32_t)d[0] << 24 | (uint32_t)d[1] << 16 | (uint32_t)d[2] << 8 | d[3]; }
+
+/* DCEP (RFC 8832): the peer's OPEN (a channel, our ACK), its ACK */
+static void dcep_in(struct pc * p, int stream, const uint8_t * d, int len)
+{
+  int h, ll, pl;
+  struct dc * c;
+  uint8_t info[2 + 1 + 4 + 4 + 1 + 2 + 512], ack = 0x02;
+  if (len < 1 || d[0] != 0x03 || len < 12) return;
+  ll = d[8] << 8 | d[9]; pl = d[10] << 8 | d[11];
+  if (12 + ll + pl > len || ll > 255 || pl > 255 || dc_by_id(p, stream) >= 0 || (h = dc_new(p)) < 0) return;
+  c = &p->dc[h];
+  c->id = stream;
+  c->ordered = !(d[1] & 0x80);
+  c->max_rtx = (d[1] & 0x7F) == 0x01 ? (int)rd32(d + 4) : -1;
+  c->max_ms = (d[1] & 0x7F) == 0x02 ? (int)rd32(d + 4) : -1;
+  memcpy(c->label, d + 12, (size_t)ll); c->label[ll] = 0;
+  memcpy(c->proto, d + 12 + ll, (size_t)pl); c->proto[pl] = 0;
+  c->state = DC_OPEN;
+  sctp_send(p->sctp, stream, 50, &ack, 1, 0, -1, -1);
+  info[0] = (uint8_t)(stream >> 8); info[1] = (uint8_t)stream; info[2] = (uint8_t)c->ordered;
+  info[3] = (uint8_t)(c->max_rtx >> 24); info[4] = (uint8_t)(c->max_rtx >> 16); info[5] = (uint8_t)(c->max_rtx >> 8); info[6] = (uint8_t)c->max_rtx;
+  info[7] = (uint8_t)(c->max_ms >> 24); info[8] = (uint8_t)(c->max_ms >> 16); info[9] = (uint8_t)(c->max_ms >> 8); info[10] = (uint8_t)c->max_ms;
+  info[11] = 0; info[12] = (uint8_t)(ll >> 8); info[13] = (uint8_t)ll;
+  memcpy(info + 14, c->label, (size_t)ll); memcpy(info + 14 + ll, c->proto, (size_t)pl);
+  dc_emit(p, "dc.channel", h, info, 14 + ll + pl);
+  info[0] = (uint8_t)(stream >> 8); info[1] = (uint8_t)stream;
+  dc_emit(p, "dc.open", h, info, 2);
+}
+
+static void sctp_out_cb(void * arg, const uint8_t * pkt, int len)
+{
+  struct pc * p = arg;
+  static int told;
+  if (p->dtls && dtls_write(p->dtls, pkt, len) < 0 && !told++) fprintf(stderr, "rtcd: DTLS refused an SCTP packet of %d bytes\n", len);
+}
+
+/* a message: DCEP's (PPID 50), text (51; 56 empty), binary (53; 57 empty) */
+static void sctp_message_cb(void * arg, int stream, uint32_t ppid, const uint8_t * d, int len)
+{
+  struct pc * p = arg;
+  int h, binary = ppid == 53 || ppid == 57, empty = ppid == 56 || ppid == 57;
+  uint8_t * m;
+  if (ppid == 50) { dcep_in(p, stream, d, len); return; }
+  if ((h = dc_by_id(p, stream)) < 0 || p->dc[h].state != DC_OPEN || (ppid != 51 && ppid != 53 && !empty)) return;
+  if (empty) len = 0;
+  if (!(m = malloc((size_t)len + 1))) return;
+  m[0] = (uint8_t)binary;
+  memcpy(m + 1, d, (size_t)len);
+  dc_emit(p, "dc.message", h, m, len + 1);
+  free(m);
+}
+
+static void sctp_event_cb(void * arg, int kind, int stream)
+{
+  struct pc * p = arg;
+  int h;
+  if (kind == SCTP_UP) {
+    for (h = 0; h < MAXDC; h++) if (p->dc[h].used && p->dc[h].state == DC_CONNECTING) dc_start(p, h);
+  } else if (kind == SCTP_DOWN) {
+    for (h = 0; h < MAXDC; h++) if (p->dc[h].used) dc_closed(p, h);
+  } else if (kind == SCTP_RESET && (h = dc_by_id(p, stream)) >= 0) {
+    /* (the peer closed it, or answered our closing: ours reset too) */
+    if (!p->dc[h].reset_out) { sctp_reset(p->sctp, stream); p->dc[h].reset_out = 1; }
+    dc_closed(p, h);
+  }
+}
+
+/* the association, when both descriptions have an application line and
+   DTLS is up (both ends start it, as Chrome's and Firefox's do) */
+static void sctp_maybe(struct pc * p)
+{
+  static const struct sctp_callbacks cb = { sctp_out_cb, sctp_message_cb, sctp_event_cb };
+  if (p->sctp || !p->sctp_local || !p->sctp_remote || !p->srtp_ready) return;
+  if (!(p->sctp = sctp_new(&cb, p))) return;
+  sctp_connect(p->sctp);
+}
+
+int pc_dc_open(struct pc * p, int id, const char * label, const char * protocol, int ordered, int max_rtx, int max_ms, int negotiated)
+{
+  int h;
+  if ((id >= SCTP_STREAMS) || (id >= 0 && dc_by_id(p, id) >= 0) || (h = dc_new(p)) < 0) return -1;
+  p->dc[h].id = id; p->dc[h].ordered = ordered; p->dc[h].max_rtx = max_rtx; p->dc[h].max_ms = max_ms; p->dc[h].negotiated = negotiated;
+  snprintf(p->dc[h].label, sizeof p->dc[h].label, "%s", label ? label : "");
+  snprintf(p->dc[h].proto, sizeof p->dc[h].proto, "%s", protocol ? protocol : "");
+  p->dc[h].state = DC_CONNECTING;
+  if (p->sctp && sctp_up(p->sctp)) dc_start(p, h);
+  return h;
+}
+
+int pc_dc_send(struct pc * p, int h, int binary, const uint8_t * data, int len)
+{
+  struct dc * d;
+  static const uint8_t zero = 0;
+  if (h < 0 || h >= MAXDC || !(d = &p->dc[h])->used || d->state != DC_OPEN || !p->sctp) return -1;
+  /* (an empty message: one byte, PPID 56 or 57, RFC 8831 6.6) */
+  if (len == 0) return sctp_send(p->sctp, d->id, binary ? 57 : 56, &zero, 1, !d->ordered, d->max_rtx, d->max_ms);
+  return sctp_send(p->sctp, d->id, binary ? 53 : 51, data, len, !d->ordered, d->max_rtx, d->max_ms);
+}
+
+long pc_dc_buffered(struct pc * p, int h)
+{
+  if (h < 0 || h >= MAXDC || !p->dc[h].used || !p->sctp || p->dc[h].id < 0) return 0;
+  return sctp_buffered(p->sctp, p->dc[h].id);
+}
+
+void pc_dc_close(struct pc * p, int h)
+{
+  struct dc * d;
+  if (h < 0 || h >= MAXDC || !(d = &p->dc[h])->used || d->state == DC_CLOSED || d->state == DC_CLOSING) return;
+  if (d->state == DC_CONNECTING || !p->sctp || !sctp_up(p->sctp)) { dc_closed(p, h); return; }
+  d->state = DC_CLOSING;
+  if (!d->reset_out) { sctp_reset(p->sctp, d->id); d->reset_out = 1; }
+}

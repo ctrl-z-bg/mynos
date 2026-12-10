@@ -44,8 +44,12 @@ enum { DTLS_AGAIN, DTLS_DONE, DTLS_FAILED };
 int dtls_handle(struct dtls * d, const uint8_t * data, int len);
 /* milliseconds until dtls_handle(NULL) is due (-1: none) */
 int dtls_timeout(struct dtls * d);
-/* once done: the SRTP master keys and salts, ours to send, theirs to receive */
-int dtls_srtp_keys(struct dtls * d, uint8_t send_key[16], uint8_t send_salt[14], uint8_t recv_key[16], uint8_t recv_salt[14]);
+/* once done: the SRTP profile agreed (srtp.h's SRTP_*: AES-256-GCM,
+   AES-128-GCM, AES128_CM_HMAC_SHA1_80 offered, in that order, as Chrome
+   does), and its master keys and salts (srtp_sizes' bytes, at most
+   SRTP_MAX_KEY and SRTP_MAX_SALT), ours to send, theirs to receive */
+int dtls_srtp_profile(struct dtls * d);
+int dtls_srtp_keys(struct dtls * d, uint8_t * send_key, uint8_t * send_salt, uint8_t * recv_key, uint8_t * recv_salt);
 /* application data after the handshake (SCTP's, later) */
 int dtls_write(struct dtls * d, const uint8_t * data, int len);
 int dtls_read(struct dtls * d, uint8_t * buf, int max);

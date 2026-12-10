@@ -2,6 +2,7 @@
 # tests/rtc/chrome/run.sh OUT ROLE [SRC]: a call between Ariadne in QEMU and a
 # headless Chrome on this host (milestone 3, doc/decisions/webrtc.md).
 #  ROLE: Ariadne's, offer or answer; Chrome takes the other.
+#  DC=1: data channels too (call.html's ?dc).
 #  SRC: mic (default): tests/sound/tonemic's 440 Hz, the permission allowed
 #    by two clicks (Ariadne's host candidate then its address); osc: an
 #    oscillator's 550 Hz through MediaStreamAudioDestinationNode, no
@@ -12,7 +13,8 @@
 #  Chrome's DTLS, SRTP, jitter and concealed samples); OUT/e.png, ps -t:
 #  rtcd's and mediad's threads' processor time, 10 s apart.
 #  Needs: tools/build-x86_64.sh's build, build/sweep/base-disk.img,
-#  google-chrome, mtools, KVM. PORT: the test server's (8772).
+#  google-chrome, mtools, KVM. PORT: the test server's (8772); CHROME_FLAGS:
+#  Chrome's more (--enable-webrtc-srtp-aes-gcm: SRTP's AES-GCM, as Meet's).
 [ $# -ge 2 ] || { sed -n '2,16p' "$0"; exit 2; }
 H=$(cd "$(dirname "$0")" && pwd); M=$(cd "$H/../../.." && pwd); T=$M/build/x86_64/tree
 O=$(mkdir -p "$1" && cd "$1" && pwd); R=$2; SRC=${3:-mic}; P=${PORT:-8772}; N=25
@@ -36,9 +38,9 @@ google-chrome --headless=new --user-data-dir=$O/chrome --no-first-run --no-defau
   --disable-domain-reliability --disable-client-side-phishing-detection --metrics-recording-only --no-pings \
   --disable-features=WebRtcHideLocalIpsWithMdns,OptimizationHints,MediaRouter,Translate \
   --use-fake-ui-for-media-stream --use-fake-device-for-media-stream --use-file-for-fake-audio-capture=$O/tone660.wav \
-  --autoplay-policy=no-user-gesture-required --enable-logging=stderr \
-  "http://localhost:$P/call?me=chrome&role=$CR&n=$N&auto" > $O/chrome.log 2>&1 & CP=$!
-U="http://10.0.2.2:$P/call?me=ariadne&role=$R&n=$N"
+  --autoplay-policy=no-user-gesture-required --enable-logging=stderr $CHROME_FLAGS \
+  "http://localhost:$P/call?me=chrome&role=$CR&n=$N&auto${DC:+&dc}" > $O/chrome.log 2>&1 & CP=$!
+U="http://10.0.2.2:$P/call?me=ariadne&role=$R&n=$N${DC:+&dc}"
 if [ $SRC = osc ]; then START="sleep:20"; U="$U&src=osc&auto"; else START="click:174,231 sleep:3 click:886,753 sleep:5"; fi
 python3 $D do $T $O "keys:ARIADNE_AUTOPLAY=1 ARIADNE_TRUSTWORTHY=http://10.0.2.2:$P ariadne '$U' &\n" sleep:15 shot:a $START \
   click:110,300 sleep:1 "keys:ps -t $RP\nps -t $MP\n" sleep:10 "keys:ps -t $RP\nps -t $MP\n" sleep:2 shot:e sleep:12 quit > /dev/null 2>&1

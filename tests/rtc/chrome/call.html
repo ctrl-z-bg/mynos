@@ -21,6 +21,34 @@ async function call() {
     const pc = new RTCPeerConnection();
     pc.onconnectionstatechange = () => log("connection " + pc.connectionState);
     pc.oniceconnectionstatechange = () => log("ice " + pc.iceConnectionState);
+    // (?dc: data channels too: "chat" by DCEP from the offerer, "neg"
+    // negotiated by both (id 5, unordered, 3 retransmissions); text, then
+    // 100,000 bytes checked; "chat" closed near the end)
+    let chat = null;
+    if (q.has("dc")) {
+      const setup = ch => {
+        ch.binaryType = "arraybuffer";
+        ch.onopen = () => {
+          log("dc open " + ch.label + " id " + ch.id);
+          ch.send("hello from " + me + " on " + ch.label);
+          const b = new Uint8Array(100000);
+          for (let i = 0; i < b.length; i++) b[i] = i * 7 & 255;
+          if (ch.label === "chat") ch.send(b);
+        };
+        ch.onmessage = e => {
+          if (typeof e.data === "string") return log("dc message " + ch.label + ": " + e.data);
+          const u = new Uint8Array(e.data);
+          let ok = u.length === 100000;
+          for (let i = 0; ok && i < u.length; i++) ok = u[i] === (i * 7 & 255);
+          log("dc binary " + ch.label + ": " + u.length + " bytes, " + (ok ? "intact" : "CORRUPT"));
+        };
+        ch.onclose = () => log("dc close " + ch.label);
+        if (ch.label === "chat") chat = ch;
+      };
+      if (role === "offer") setup(pc.createDataChannel("chat"));
+      pc.ondatachannel = e => { log("datachannel " + e.channel.label + " id " + e.channel.id); setup(e.channel); };
+      setup(pc.createDataChannel("neg", { negotiated: true, id: 5, ordered: false, maxRetransmits: 3 }));
+    }
     pc.ontrack = e => {
       log("track " + e.track.kind + ", streams " + e.streams.length);
       const st = e.streams[0] || new MediaStream([e.track]);
@@ -46,6 +74,7 @@ async function call() {
         });
         log("hears " + rms.toFixed(3) + ", peak " + Math.round(k * ctx.sampleRate / an.fftSize) + " Hz; sent " + sent + ", got " + got + ", lost " + lost + pair);
         if (++n === N - 1 || n === 3) log("stats:" + q);
+        if (n === N - 4 && chat && role === "offer") { log("dc closing chat"); chat.close(); }
         if (n === N) { clearInterval(iv); pc.close(); log("closed"); }
       }, 1000);
     };

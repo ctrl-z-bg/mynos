@@ -1822,6 +1822,8 @@ static inline mbedtls_ssl_srtp_profile mbedtls_ssl_check_srtp_profile_value
         case MBEDTLS_TLS_SRTP_AES128_CM_HMAC_SHA1_32:
         case MBEDTLS_TLS_SRTP_NULL_HMAC_SHA1_80:
         case MBEDTLS_TLS_SRTP_NULL_HMAC_SHA1_32:
+        case MBEDTLS_TLS_SRTP_AEAD_AES_128_GCM:     /* MyNOS: RFC 7714's */
+        case MBEDTLS_TLS_SRTP_AEAD_AES_256_GCM:
             return srtp_profile_value;
         default: break;
     }

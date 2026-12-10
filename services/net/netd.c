@@ -28,6 +28,9 @@
  * Connect, Ping, Resolve) keeps its channel open, and gets its reply from
  * the lwIP callback that ends the wait.
  *
+ * WireGuard (wg.c) is a second lwIP interface, wg0, set up by requests
+ * 17 to 19 (the command wg, in nettools).
+ *
  * Sockets (TCP, TLS, UDP) belong to the process that made them, known
  * from the request's channel (mynos_channelPeer); once a second, the
  * sockets of processes that ended are closed
@@ -35,6 +38,7 @@
  */
 
 #include <stdio.h>
+#include <dirent.h>
 #include <stdlib.h>
 #include <sys/stat.h>
 #include <string.h>
@@ -66,6 +70,7 @@
 #include "vnet.h"
 #include "genet.h"
 #include "wifinet.h"
+#include "wg.h"
 
 #include "mbedtls/ssl.h"
 #include "mbedtls/x509_crt.h"
@@ -867,6 +872,80 @@ static void do_interface(int ch) {
   send_reply(ch, &w);
 }
 
+/* WireGuard (19-21, wg.c): wg0 set up from a configuration in
+   wg-quick's format, told as `wg show` does, taken down */
+static void do_wg_up(int ch, const char * text, unsigned int n) {
+  const char * e = wg_set(text, n);
+  if (e) reply_error(ch, e);
+  else reply_unit(ch);
+}
+
+/* wg0 at boot (mynos-o6qh.4): once netd has an address, /disk/wg0.conf
+   (net join writes it) brought up as wg up would. A thread reads it (the
+   disk's service may come later than netd: a try a second, 30 s), lwIP's
+   thread sets it up. The file there is the switch: net leave deletes it. */
+#define WG_CONF_FILE "/disk/wg0.conf"
+static char * wg_boot_text;           /* the reader's, under wg_boot_lock */
+static unsigned int wg_boot_len;
+static int wg_boot_state;             /* 0 not started, 1 reading, 2 done */
+static pthread_mutex_t wg_boot_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void * wg_conf_reader(void * arg) {
+  (void)arg;
+  for (int i = 0; i < 30; i++) {
+    FILE * f = fopen(WG_CONF_FILE, "r");
+    if (f == NULL) {
+      /* the disk there and no file: nothing to bring up (a file that
+         net join writes later is its own to bring up) */
+      DIR * d = opendir("/disk");
+      if (d) { closedir(d); return NULL; }
+    }
+    if (f) {
+      static char text[4096];
+      size_t n = fread(text, 1, sizeof text, f);
+      fclose(f);
+      char * t = malloc(n + 1);
+      if (t) { memcpy(t, text, n); t[n] = 0; }
+      pthread_mutex_lock(&wg_boot_lock);
+      wg_boot_text = t;
+      wg_boot_len = (unsigned int)n;
+      pthread_mutex_unlock(&wg_boot_lock);
+      return NULL;
+    }
+    mynos_sleep(1000000);
+  }
+  return NULL;
+}
+
+static void wg_boot(void) {
+  char * t;
+  if (!ready || wg_boot_state == 2) return;
+  if (wg_boot_state == 0) {
+    pthread_t th;
+    wg_boot_state = 1;
+    pthread_create(&th, NULL, wg_conf_reader, NULL);
+    return;
+  }
+  pthread_mutex_lock(&wg_boot_lock);
+  t = wg_boot_text;
+  wg_boot_text = NULL;
+  pthread_mutex_unlock(&wg_boot_lock);
+  if (t == NULL) return;
+  wg_boot_state = 2;
+  if (wg_is_up()) { free(t); return; }     /* brought up already (wg up) */
+  const char * e = wg_set(t, wg_boot_len);
+  if (e) mynos_log("netd: wg0: " WG_CONF_FILE ": %s\n", e);
+  else mynos_log("netd: wg0 up at boot (" WG_CONF_FILE ")\n");
+  free(t);
+}
+
+static void do_wg_show(int ch) {
+  char * s = wg_show();
+  if (s == NULL) { reply_error(ch, "out of memory"); return; }
+  reply_string(ch, s, (unsigned int)strlen(s));
+  free(s);
+}
+
 static void do_connect(int ch, const char * host, long long port) {
   ip_addr_t addr;
   struct sock * s;
@@ -1461,6 +1540,23 @@ static const wire_request_doc requests[] = {
   { 0, "shutdown", "socket:I", "U",
     "Send no more on a TCP socket: the peer gets the end after the data "
     "already sent; recv goes on until its end. Not on TLS." },
+  { 0, "connect_h2", "(host:S,port:I)", "I",
+    "connect_tls, its handshake offering HTTP/2 first (ALPN: h2, then "
+    "http/1.1): its socket; alpn says which the server chose." },
+  { 0, "alpn", "socket:I", "S",
+    "A TLS socket's application protocol, as its server chose it (RFC "
+    "7301): h2, http/1.1, or empty (none, or not TLS)." },
+  { 0, "wg_up", "config:S", "U",
+    "Set up the WireGuard interface wg0 from a configuration in "
+    "wg-quick's format ([Interface] PrivateKey, Address, ListenPort; "
+    "[Peer] PublicKey, Endpoint as ADDRESS:PORT, AllowedIPs, "
+    "PresharedKey, PersistentKeepalive), in place of the one it had." },
+  { 1, "wg_show", "U", "S",
+    "wg0 as wg show tells it: its public key and port, each peer's "
+    "endpoint, allowed IPs, latest handshake and transfer; empty when "
+    "it is down." },
+  { 0, "wg_down", "U", "U",
+    "Take wg0 down: its keys and sessions are forgotten." },
 };
 
 static void describe(int ch) {
@@ -1468,8 +1564,9 @@ static void describe(int ch) {
   wire_writer_init(&w);
   wire_reply_description(&w, PROTOCOL,
     "The network (TCP/IP over the NE2000 card; netd, in C): addresses, DNS, "
-    "TCP connections (also with TLS) and listening sockets, UDP. Sockets "
-    "are numbers and belong to the process that made them.",
+    "TCP connections (also with TLS) and listening sockets, UDP, the "
+    "WireGuard interface wg0. Sockets are numbers and belong to the process "
+    "that made them.",
     requests, sizeof requests / sizeof requests[0]);
   send_reply(ch, &w);
 }
@@ -1528,6 +1625,9 @@ static void handle(int ch, int caller, const char * msg, unsigned int len) {
   case 17: wire_get_cstring(&r, a, sizeof a); x = wire_get_int(&r); END();
     do_connect_tls(ch, a, x, 1); break;
   case 18: x = wire_get_int(&r); END(); do_alpn(ch, x); break;
+  case 19: data = wire_get_string(&r, &n); END(); do_wg_up(ch, data, n); break;
+  case 20: END(); do_wg_show(ch); break;
+  case 21: END(); wg_down(); reply_unit(ch); break;
   default: reply_error(ch, "unknown request"); break;
   }
 #undef END
@@ -1709,12 +1809,14 @@ int main(void) {
     pthread_mutex_unlock(&lock);
 
     poll_card();
+    wg_poll();                            /* wg0's packets, its timers */
     netif_poll_all();                     /* to our own address, to 127.0.0.1 */
     sys_check_timeouts();
     apply_fixed();
     check_wifi();
     check_cable();
     check_address();
+    wg_boot();
     ping_timeouts();
     socket_timeouts();
     owner_checks();
@@ -1722,6 +1824,7 @@ int main(void) {
       struct request * next = r->next;
       handle(r->ch, r->caller, r->msg, r->len);
       poll_card();
+      wg_poll();
       netif_poll_all();
       free(r->msg);
       free(r);

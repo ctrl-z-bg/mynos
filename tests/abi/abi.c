@@ -15,6 +15,8 @@
 #include <sys/prctl.h>
 #include <sys/resource.h>
 #include <sched.h>
+#include <signal.h>
+#include <sys/syscall.h>
 
 static int failures = 0;
 
@@ -709,6 +711,21 @@ static void raw_memory_checks(void) {
         ended_stack != NULL && mynos_regionMapped(ended_stack, PG) == 0);
 }
 
+/* a program built for MyNOS 1.0 (before the regions) made Linux's memory
+   calls of the kernel: they are libmynos's since, and the kernel ends one
+   that still makes them, with SIGSYS, which init and sh put into words
+   (mynos-skyl); here a raw mmap, as such a program's musl did */
+static void older_generation_check(void) {
+  int st = 0;
+  pid_t c = fork();
+  if (c == 0) {
+    syscall(SYS_mmap, 0, 4096, 3, 0x22, -1, 0);   /* (PROT_READ|WRITE, PRIVATE|ANONYMOUS) */
+    _exit(0);
+  }
+  check("kernel: a raw Linux mmap (a MyNOS 1.0 program's) ends it with SIGSYS",
+        c > 0 && waitpid(c, &st, 0) == c && WIFSIGNALED(st) && WTERMSIG(st) == SIGSYS);
+}
+
 /* Linux's calls a C++ runtime with threads makes (V8's, abseil's), libmynos's
    functions (mynos-lib/src/linux.c, not the kernel's): the
    memory's size, a thread's name, priorities, the scheduling policy */
@@ -1302,6 +1319,7 @@ int main(int argc, char ** argv) {
   protection_checks();
   misc_linux_checks();
   raw_memory_checks();
+  older_generation_check();
 #if defined(__i386__) || defined(__x86_64__)
   direction_flag_checks();             /* x86's direction flag */
 #endif
