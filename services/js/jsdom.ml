@@ -29,7 +29,7 @@ let copy_of sid =
 (* a call (op :: sid :: its arguments): (0, the answer), (1, []): a sync
    first, (2, []): Ariadne's to answer *)
 let read gen = function
-  | op :: sid :: args when List.mem op Dom_api.copy_reads ->
+  | op :: sid :: args when Dom_api.copy_answers op args ->
     let c = copy_of sid in
     (match c.t with
      | _ when c.off -> (2, [])

@@ -2563,7 +2563,17 @@ let caret_now t =
    The reads it answers from its copy: those that look at the tree alone
    (not at layout, style, state, the network). Others go to Ariadne *)
 let copy_reads = [ "parent"; "next"; "prev"; "children"; "ends"; "root"; "ownerDocument"; "documentElement";
-                   "body"; "head"; "getAttr"; "getAttrNS"; "attrNames"; "byId"; "byTag"; "byClass" ]
+                   "body"; "head"; "getAttr"; "getAttrNS"; "attrNames"; "getAttrNode"; "attrList"; "content";
+                   "byId"; "byTag"; "byClass"; "matches"; "closest"; "query"; "queryAll"; "queryAllDeep" ]
+(* whether the copy answers this call: a selector with a pseudo-class or
+   element (":") may look at a state (:hover, :checked) the copy has not:
+   Ariadne's, as its own query cache does *)
+let copy_answers op args =
+  List.mem op copy_reads
+  && (match op, args with
+      | ("matches" | "closest" | "query" | "queryAll" | "queryAllDeep"), [ _; sel ] -> not (String.contains sel ':')
+      | ("matches" | "closest" | "query" | "queryAll" | "queryAllDeep"), _ -> false
+      | _ -> true)
 
 let attrs_of s =
   let rec go = function

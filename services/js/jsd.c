@@ -168,6 +168,7 @@ static const char * const reads[] = {
   "body", "documentElement", "head", "ownerDocument", "parent", "root", "children", "ends", "next", "prev",
   "computed", "box", "boxes", "viewport", "pageHeight", "offsetParent", "getAttr", "getAttrNS", "attrNames",
   "query", "queryAll", "closest", "matches", "byTag", "byClass", "byId", "shadowRootOf",
+  "getAttrNode", "attrList", "content", "queryAllDeep", "isValue",
   "domVersion", "cssParseDecls", "cssParseValue", "cssParseSheet", "cssParseRule", "cssMediaList", NULL
 };
 static int is_read(const char * op, size_t n)
@@ -1037,7 +1038,8 @@ static int copy_mode(void)
 }
 static const char * const copy_ops[] = {
   "parent", "next", "prev", "children", "ends", "root", "ownerDocument", "documentElement",
-  "body", "head", "getAttr", "getAttrNS", "attrNames", "byId", "byTag", "byClass", NULL
+  "body", "head", "getAttr", "getAttrNS", "attrNames", "getAttrNode", "attrList", "content",
+  "byId", "byTag", "byClass", "matches", "closest", "query", "queryAll", "queryAllDeep", NULL
 };
 static char copy_digest[64];
 static long copy_mismatches;
