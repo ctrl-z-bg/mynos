@@ -39,5 +39,12 @@ RTC_SRC = ../../services/rtc/pc.c ../../services/rtc/stun.c ../../services/rtc/d
 $(B)/test_sctp: test_sctp.c ../../services/rtc/sctp.c ../../services/rtc/sctp.h ../../services/rtc/dtls.c $(B)/libmbed.a
 	$(HCC) $(HCFLAGS) -o $@ test_sctp.c ../../services/rtc/sctp.c ../../services/rtc/dtls.c ../../services/rtc/srtp.c $(B)/libmbed.a
 
-$(B)/test_call: test_call.c $(RTC_SRC) ../../services/rtc/pc.h ../../services/rtc/sctp.h $(B)/libmbed.a $(B)/libopus.a
-	$(HCC) $(HCFLAGS) -I$(TP)/opus/include -o $@ test_call.c $(RTC_SRC) $(B)/libmbed.a $(B)/libopus.a -lm
+# libvpx's VP8 encoder, as rtcd builds it (its plain C: generic-gnu's)
+VPXE_SRC = $(addprefix $(TP)/libvpx/, $(shell cat $(TP)/libvpx/vp8enc-sources.txt))
+$(B)/libvpxenc.a: $(TP)/libvpx/vp8enc-sources.txt
+	mkdir -p $(B)/vpxenc
+	for f in $(VPXE_SRC); do $(HCC) -O2 -w -DNDEBUG -std=gnu11 -I$(TP)/libvpx/config-vp8enc -I$(TP)/libvpx -c $$f -o $(B)/vpxenc/$$(echo $$f | sed 's@.*/libvpx/@@; s@/@_@g; s@\.c$$@.o@') || exit 1; done
+	ar rcs $@ $(B)/vpxenc/*.o
+
+$(B)/test_call: test_call.c $(RTC_SRC) ../../services/rtc/venc.c ../../services/rtc/pc.h ../../services/rtc/venc.h ../../services/rtc/sctp.h $(B)/libmbed.a $(B)/libopus.a $(B)/libvpxenc.a
+	$(HCC) $(HCFLAGS) -I$(TP)/opus/include -I$(TP)/libvpx -o $@ test_call.c $(RTC_SRC) ../../services/rtc/venc.c $(B)/libmbed.a $(B)/libopus.a $(B)/libvpxenc.a -lm -lpthread

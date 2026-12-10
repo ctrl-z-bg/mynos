@@ -23,6 +23,8 @@ type _ request =
   | Feed_at : int * int * string -> (int * int) request
   | Tags : int -> (string * string * string) request
   | Spectrum : int -> string request
+  | Rtc_attach : int * int -> unit request
+  | Camera_attach : int -> unit request
 
 let session_f = Wire.(field "session" int)
 let feed_args = Wire.(pair session_f (field "bytes" string))
@@ -38,6 +40,7 @@ let room_codec = Wire.(pair (field "offset" int) (field "room" int))
 let feed_at_args = Wire.(pair (pair session_f (field "offset" int)) (field "bytes" string))
 let tags_codec = Wire.(triple (field "title" string) (field "artist" string) (field "album" string))
 let vinfo_codec = Wire.(triple (field "codec" string) (field "width" int) (field "height" int))
+let rtc_args = Wire.(pair session_f (field "token" int))
 let vring_args =
   Wire.(pair (pair session_f (field "width" int)) (pair (field "height" int) (field "slots" int)))
 
@@ -119,7 +122,15 @@ module Protocol = struct
         "The sound heard now, its frequencies: 32 bands, log-spaced from 40 Hz to 16 kHz, each a \
          byte (0: -72 dB or less, 255: full scale), from the 2048 frames before the card's place \
          (the first answer starts keeping them: zeros at first)."
-        session_f Wire.string ]
+        session_f Wire.string;
+      request 21 "rtc_attach"
+        "The session plays a call's received video (rtcd's stream, its token), VP8, live: \
+         each picture shown once decoded, no sound, no end."
+        rtc_args Wire.unit;
+      request 22 "camera_attach"
+        "The session shows the camera's pictures (camera/1's, opened while something shows or \
+         sends them), live: no sound, no end. The caller asked the user (getUserMedia)."
+        session_f Wire.unit ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -148,6 +159,8 @@ module Protocol = struct
     | Feed_at (s, o, b) -> case 18; Wire.write w feed_at_args ((s, o), b)
     | Tags s -> case 19; Wire.write w session_f s
     | Spectrum s -> case 20; Wire.write w session_f s
+    | Rtc_attach (s, t) -> case 21; Wire.write w rtc_args (s, t)
+    | Camera_attach s -> case 22; Wire.write w session_f s
 
   let read_request r =
     match Wire.read r Wire.int with
@@ -172,6 +185,8 @@ module Protocol = struct
     | 18 -> let (s, o), b = Wire.read r feed_at_args in Request (Feed_at (s, o, b))
     | 19 -> Request (Tags (Wire.read r session_f))
     | 20 -> Request (Spectrum (Wire.read r session_f))
+    | 21 -> let s, t = Wire.read r rtc_args in Request (Rtc_attach (s, t))
+    | 22 -> Request (Camera_attach (Wire.read r session_f))
     | n -> raise (Wire.Error (Printf.sprintf "media: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -196,6 +211,8 @@ module Protocol = struct
     | Feed_at _ -> room_codec
     | Tags _ -> tags_codec
     | Spectrum _ -> Wire.string
+    | Rtc_attach _ -> Wire.unit
+    | Camera_attach _ -> Wire.unit
 end
 
 module I = Ipc.Make (Protocol)
@@ -237,6 +254,8 @@ let route s node = call s.media (Route (s.id, node))
 
 let vinfo s = call s.media (Vinfo s.id)
 let mse_attach s source = call s.media (Mse_attach (s.id, source))
+let rtc_attach s token = call s.media (Rtc_attach (s.id, token))
+let camera_attach s = call s.media (Camera_attach s.id)
 
 (* the request, then the ring, shared, on the same connection (as
    Display.window attaches a window's pixels) *)

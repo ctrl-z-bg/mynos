@@ -6380,6 +6380,45 @@ let source = {js|
     } else if (s.sctx) s.sctx.suspend();
   };
   const streamEnd = (s) => { if (s.sctx) { try { s.sctx.close(); } catch (e) {} s.sctx = s.sgain = null; } };
+  // a MediaStream's call video (its first video track a call's received
+  // one: rtcd's stream, its token at mediad), shown by a video element:
+  // a session of mediad's attached to it, live (0: none)
+  const streamVideoToken = (el, stream) => {
+    if (el.localName !== "video") return 0;
+    const t = stream.getVideoTracks()[0], T = t && t[privateName("__trk")];
+    return T && T.remote > 0 && !T.ended ? T.remote : 0;
+  };
+  // (or the camera's pictures: a getUserMedia video track, live and
+  // enabled; the track stopped or disabled, its session dropped, the
+  // camera off when nothing else shows or sends it)
+  const streamCamTrack = (el, stream) => {
+    if (el.localName !== "video") return null;
+    const t = stream.getVideoTracks()[0], T = t && t[privateName("__trk")];
+    return T && T.camera && !T.ended ? t : null;
+  };
+  const streamVideo = (el, s) => {
+    const cam = streamCamTrack(el, s.provider);
+    const token = cam ? 0 : streamVideoToken(el, s.provider);
+    if (!token && !cam) return false;
+    let r;
+    if (cam) {
+      const sinks = cam[privateName("__trackSinks")], gen = s.gen;
+      if (!s.camSink) {
+        const sink = s.camSink = {
+          mute: m => { if (s.gen !== gen) { sinks.delete(sink); return; } if (m) mediaDropRes(s); else if (s.res === null) streamVideo(el, s); },
+          end: () => { if (s.gen === gen) mediaDropRes(s); } };
+        sinks.add(sink);
+      }
+      if (!cam.enabled) return true;
+    }
+    try { r = cam ? MR("mediaOpenCam", el[$h]) : MR("mediaOpenRtc", String(token), el[$h]); } catch (e) { return false; }
+    if (!r[0]) return false;
+    s.res = r[0]; s.rtc = true; s.rtcWait = true;
+    mediaWithRes.set(s, el); s.connected = el.isConnected;
+    if (!s.paused) MR("mediaPlay", s.res);
+    mediaPolling(el);
+    return true;
+  };
   // the fetch ended (or never began): the resource dropped
   // the elements with a resource (a removal looks at them)
   const mediaWithRes = new Map();
@@ -6403,6 +6442,7 @@ let source = {js|
     const el = mediaWithRes.get(s);
     if (el && (s.vw || s.vh)) { s.vw = s.vh = 0; try { D("mediaVideo", el[$h], "0", "0"); } catch (e) {} }
     s.hasAudio = false;
+    s.rtc = s.rtcWait = false;
     if (s.res !== null) { try { MR("mediaDrop", s.res); } catch (e) {} s.res = null; mediaWithRes.delete(s); }
     if (s.timer) { g.clearTimeout(s.timer); s.timer = 0; }
     // (a MediaSource attached: detached)
@@ -6415,7 +6455,7 @@ let source = {js|
   // ---- the load algorithm
   const mediaLoad = (el) => {
     const s = mediaOf(el);
-    s.gen++; s.waitNone = null; s.waitSource = null;
+    s.gen++; s.waitNone = null; s.waitSource = null; s.camSink = null;
     s.showPoster = true; s.ttLast = undefined;
     // (its cues active no more: nothing shown while it loads)
     if (s.ttList && s.ttList[$items].length) ttMarch(el, false, true);
@@ -6461,7 +6501,9 @@ let source = {js|
           s.src = "";
           s.duration = Infinity;
           s.network = 1;
-          mediaReady(el, s, 4);
+          // (a call's video: ready once its first picture is decoded,
+          // its size known at loadedmetadata, as browsers have it)
+          if (!streamVideo(el, s)) mediaReady(el, s, 4);
           if (!s.paused) streamAudio(el, s, true);
           return;
         }
@@ -6653,7 +6695,7 @@ let source = {js|
       let r;
       try { r = MR("mediaPoll", s.res); } catch (e) { r = ["status", "4", "0", String(e && e.message)]; }
       mediaPolled(el, s, r);
-      if (s.gen === gen && s.res !== null && (!s.paused || s.seeking || s.network === 2)) mediaPolling(el);
+      if (s.gen === gen && s.res !== null && (!s.paused || s.seeking || s.network === 2 || s.rtcWait)) mediaPolling(el);
     }, s.paused && !s.seeking ? 250 : 100);
   };
   const mediaPolled = (el, s, r) => {
@@ -6676,6 +6718,7 @@ let source = {js|
           try { D("mediaVideo", el[$h], String(w), String(h)); } catch (e) {}
           if (later) mediaTask(el, () => mfire(el, "resize"));
         }
+        if (s.rtcWait && w > 0 && h > 0) { s.rtcWait = false; mediaReady(el, s, 4); }
       }
       else if (k === "meta") {
         const ms = +r[i + 1]; s.hasAudio = r[i + 3] !== ""; i += 6;
@@ -6713,6 +6756,9 @@ let source = {js|
       } else if (k === "status") {
         const st = +r[i + 1], t = +r[i + 2] / 1000, err = r[i + 3]; i += 4;
         if (st === 4) {
+          // (a call's video ended, its stream gone: its last picture
+          // stays, no error: a MediaStream's track's own end)
+          if (s.rtc) { mediaDropRes(s); return; }
           if (s.ready === 0) { const f = s.fail; mediaDropRes(s); if (f) f(err); return; }
           // corrupted (or not playable after all): MEDIA_ERR_DECODE
           mediaDropRes(s);
@@ -15391,12 +15437,15 @@ let source = {js|
     } });
   g.navigator = new Navigator();
   g.clientInformation = g.navigator;
-  // ---- Media Capture and Streams: the microphone. navigator.mediaDevices
-  // ([SecureContext]); getUserMedia's audio once the user allows it (the
-  // window asks, per origin; a sign while a track is live), no camera
-  // (video: NotFoundError); a track's sound is mediad's (Web Audio's
-  // MediaStreamAudioSourceNode, an audio element's srcObject through one),
-  // the microphone recorded only while something hears it
+  // ---- Media Capture and Streams: the microphone and the camera.
+  // navigator.mediaDevices ([SecureContext]); getUserMedia's audio and
+  // video once the user allows them (the window asks, per origin and
+  // device; a sign while a track is live); a track's sound is mediad's
+  // (Web Audio's MediaStreamAudioSourceNode, an audio element's srcObject
+  // through one), the microphone recorded only while something hears it;
+  // the camera's pictures mediad's too (a video element's srcObject, a
+  // call's video sent), the camera on only while something shows or
+  // sends them (640x360 at 15 a second: webrtc.md, choice 13)
   const $trackSinks = privateName("__trackSinks"), $micAnswer = privateName("__micAnswer"),
     $trk = privateName("__trk"), $strm = privateName("__strm");
   const capKey = {};
@@ -15406,6 +15455,13 @@ let source = {js|
     liveTracks += d;
     if (was !== liveTracks > 0) D("micLive", liveTracks > 0 ? "1" : "0");
   };
+  let camTracks = 0;
+  const camChange = d => {
+    const was = camTracks > 0;
+    camTracks += d;
+    if (was !== camTracks > 0) D("camLive", camTracks > 0 ? "1" : "0");
+  };
+  const CAM = { width: 640, height: 360, frameRate: 15 };
   // the microphone's id for this origin (enumerateDevices', getSettings')
   const micId = () => "default";
   class MediaStreamTrack extends EventTarget {
@@ -15418,7 +15474,7 @@ let source = {js|
       // (a call's remote track, init.remote its ring's token at mediad;
       // a MediaStreamAudioDestinationNode's, init.feed: not the
       // microphone's, no sign for them)
-      if (!this[$trk].remote && !this[$trk].feed) liveChange(1);
+      if (!this[$trk].remote && !this[$trk].feed) (this[$trk].camera ? camChange : liveChange)(1);
     }
     get kind() { return this[$trk].kind || "audio"; }
     get id() { return this[$trk].id; }
@@ -15435,7 +15491,10 @@ let source = {js|
     get muted() { return !!this[$trk].muted; }
     get readyState() { return this[$trk].ended ? "ended" : "live"; }
     get contentHint() { return this[$trk].hint; }
-    set contentHint(v) { v = String(v); if (["", "speech", "speech-recognition", "music"].includes(v)) this[$trk].hint = v; }
+    set contentHint(v) {
+      v = String(v);
+      if ((this.kind === "video" ? ["", "motion", "detail", "text"] : ["", "speech", "speech-recognition", "music"]).includes(v)) this[$trk].hint = v;
+    }
     // (the track ended: its sinks silent, the microphone theirs no more;
     // no ended event for stop(), the Standard's)
     stop() {
@@ -15444,22 +15503,29 @@ let source = {js|
       T.ended = true;
       for (const k of [...this[$trackSinks]]) { try { k.end(); } catch (e) {} }
       this[$trackSinks].clear();
-      if (!T.remote && !T.feed) liveChange(-1);
+      if (!T.remote && !T.feed) (T.camera ? camChange : liveChange)(-1);
     }
     clone() {
       const T = this[$trk];
       const c = new MediaStreamTrack(capKey, { label: T.label, enabled: T.enabled, constraints: T.constraints, hint: T.hint,
-                                               remote: T.remote, feed: T.feed, kind: T.kind, muted: T.muted });
+                                               remote: T.remote, feed: T.feed, kind: T.kind, muted: T.muted, camera: T.camera });
       if (T.ended) c.stop();
       return c;
     }
     getCapabilities() {
+      if (this[$trk].camera)
+        return { deviceId: "camera", groupId: "", width: { min: 16, max: CAM.width }, height: { min: 16, max: CAM.height },
+                 frameRate: { min: 1, max: CAM.frameRate }, aspectRatio: { min: 16 / 360, max: CAM.width / 16 },
+                 facingMode: ["user"], resizeMode: ["none"] };
       return { deviceId: micId(), groupId: "", sampleRate: { min: 48000, max: 48000 }, sampleSize: { min: 16, max: 16 },
                channelCount: { min: 1, max: 2 }, echoCancellation: [false], autoGainControl: [false], noiseSuppression: [false],
                latency: { min: 0.02, max: 0.1 } };
     }
     getConstraints() { return Object.assign({}, this[$trk].constraints); }
     getSettings() {
+      if (this[$trk].camera)
+        return { deviceId: "camera", groupId: "", width: CAM.width, height: CAM.height, frameRate: CAM.frameRate,
+                 aspectRatio: CAM.width / CAM.height, facingMode: "user", resizeMode: "none" };
       return { deviceId: micId(), groupId: "", sampleRate: 48000, sampleSize: 16, channelCount: 2,
                echoCancellation: false, autoGainControl: false, noiseSuppression: false, latency: 0.02 };
     }
@@ -15521,7 +15587,7 @@ let source = {js|
     micAsks.delete(+id);
     k(String(answer));
   };
-  let micGranted = false;
+  let micGranted = false, camGranted = false;
   // (for webrtc.js: whether the page may tell the machine's address, its
   // host candidates, and a call's remote tracks made)
   g[privateName("__micGranted")] = () => micGranted;
@@ -15530,7 +15596,14 @@ let source = {js|
   g[privateName("__debugging")] = () => { try { return D("debugging").length > 0; } catch (e) { return false; } };
   g[privateName("__remoteTrack")] = token => new MediaStreamTrack(capKey, { label: "remote audio", remote: token });
   // (a call's video line's: negotiated, no media, muted)
-  g[privateName("__remoteVideoTrack")] = () => new MediaStreamTrack(capKey, { label: "remote video", kind: "video", remote: -1, muted: true });
+  g[privateName("__remoteVideoTrack")] = token => new MediaStreamTrack(capKey, { label: "remote video", kind: "video", remote: token > 0 ? token : -1, muted: true });
+  // (a remote track's media flowing, or not: muted, its event)
+  g[privateName("__trackMuted")] = (t, on) => {
+    const T = t[privateName("__trk")];
+    if (T.ended || !!T.muted === on) return;
+    T.muted = on;
+    t.dispatchEvent(new g.Event(on ? "mute" : "unmute"));
+  };
   // (for webaudio.js: a MediaStreamAudioDestinationNode's track, feed(token,
   // on) its node's sound into a call's ring, or no more)
   g[privateName("__feedTrack")] = feed => new MediaStreamTrack(capKey, { label: "MediaStreamAudioDestinationNode", feed });
@@ -15541,17 +15614,18 @@ let source = {js|
     enumerateDevices() {
       // (a frame's: no microphone, as its getUserMedia has none: the
       // Permissions Policy's "microphone" not allowed to frames yet)
-      const has = g.top === g && D("micHas")[0] === "1";
-      const dev = (kind, label) => Object.defineProperty(Object.create((kind === "audioinput" ? g.InputDeviceInfo : MediaDeviceInfo).prototype),
-                                                         $trk, { value: { kind, label, id: micGranted ? "default" : "" } });
+      const has = g.top === g && D("micHas")[0] === "1", cam = g.top === g && D("camHas")[0] === "1";
+      const dev = (kind, label, granted, id) => Object.defineProperty(Object.create((kind === "audiooutput" ? MediaDeviceInfo : g.InputDeviceInfo).prototype),
+                                                                      $trk, { value: { kind, label, id: granted ? id : "" } });
       const l = [];
-      if (has) l.push(dev("audioinput", micGranted ? "Microphone" : ""));
-      l.push(dev("audiooutput", micGranted ? "Speakers" : ""));
+      if (has) l.push(dev("audioinput", micGranted ? "Microphone" : "", micGranted, "default"));
+      if (cam) l.push(dev("videoinput", camGranted ? "Camera" : "", camGranted, "camera"));
+      l.push(dev("audiooutput", micGranted ? "Speakers" : "", micGranted, "default"));
       return Promise.resolve(l);
     }
     getSupportedConstraints() {
       const k = ["deviceId", "groupId", "sampleRate", "sampleSize", "channelCount", "echoCancellation", "autoGainControl",
-                 "noiseSuppression", "latency"];
+                 "noiseSuppression", "latency", "width", "height", "frameRate", "aspectRatio", "facingMode", "resizeMode"];
       return Object.fromEntries(k.map(x => [x, true]));
     }
     getUserMedia(c) {
@@ -15559,22 +15633,30 @@ let source = {js|
       if (c === null || typeof c !== "object") return Promise.reject(new TypeError("getUserMedia: constraints are a dictionary"));
       const want = v => v !== undefined && v !== false;
       if (!want(c.audio) && !want(c.video)) return Promise.reject(new TypeError("getUserMedia: neither audio nor video asked for"));
-      // (no camera in MyNOS: a video asked for is not found)
-      if (want(c.video)) return Promise.reject(new g.DOMException("there is no camera", "NotFoundError"));
+      const audio = want(c.audio), video = want(c.video);
+      const what = audio && video ? "both" : video ? "video" : "audio", dev = video ? (audio ? "camera or microphone" : "camera") : "microphone";
       // (a frame's: not yet, its iframe's allow="microphone" not looked at:
       // Permissions Policy's default, 'self', not followed; refused)
-      if (g.top !== g) return Promise.reject(new g.DOMException("the microphone is not allowed in a frame", "NotAllowedError"));
+      if (g.top !== g) return Promise.reject(new g.DOMException("the " + dev + " is not allowed in a frame", "NotAllowedError"));
       return new Promise((resolve, reject) => {
-        const id = +D("micAsk")[0];
-        if (!id) { reject(new g.DOMException("the microphone is not allowed here", "NotAllowedError")); return; }
+        const id = +(video ? D("micAsk", what) : D("micAsk"))[0];
+        if (!id) { reject(new g.DOMException("the " + dev + " is not allowed here", "NotAllowedError")); return; }
         micAsks.set(id, answer => {
           if (answer === "granted") {
-            micGranted = true;
-            const t = new MediaStreamTrack(capKey, { constraints: typeof c.audio === "object" ? Object.assign({}, c.audio) : {} });
-            resolve(new MediaStream([t]));
-          } else if (answer === "none") reject(new g.DOMException("there is no microphone", "NotFoundError"));
+            const l = [];
+            if (audio) {
+              micGranted = true;
+              l.push(new MediaStreamTrack(capKey, { constraints: typeof c.audio === "object" ? Object.assign({}, c.audio) : {} }));
+            }
+            if (video) {
+              camGranted = true;
+              l.push(new MediaStreamTrack(capKey, { kind: "video", label: "Camera", camera: true,
+                                                    constraints: typeof c.video === "object" ? Object.assign({}, c.video) : {} }));
+            }
+            resolve(new MediaStream(l));
+          } else if (answer === "none") reject(new g.DOMException("there is no " + dev, "NotFoundError"));
           else if (answer === "busy") reject(new g.DOMException("another program records from the microphone", "NotReadableError"));
-          else reject(new g.DOMException("the user did not allow the microphone", "NotAllowedError"));
+          else reject(new g.DOMException("the user did not allow the " + dev, "NotAllowedError"));
         });
       });
     }

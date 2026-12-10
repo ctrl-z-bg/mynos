@@ -76,7 +76,7 @@ uint64_t ap_stack_top, ap_ttbr0;
 static volatile int ap_started;
 
 #ifdef MYNOS_RASPI
-void raspi_start_cpu(uint32_t n, unsigned long entry);
+long raspi_start_cpu(uint32_t n, unsigned long entry);
 void raspi_pcie_init(void);
 void raspi_cpu_clock(void);
 #else
@@ -139,10 +139,10 @@ void arch_smp_start(void)
     ap_ttbr0 = kernel_pml4 | ARCH_RAM_BIT;            /* as arch_switch_space */
     __atomic_store_n(&ap_started, 0, __ATOMIC_SEQ_CST);
 #ifdef MYNOS_RASPI
-    /* a Pi's four, from the firmware's spin tables (raspi.c) */
+    /* a Pi's four, from the firmware's spin tables (a Pi 5's: PSCI,
+       raspi.c) */
     if (n >= 4) break;
-    raspi_start_cpu(n, (uint64_t)_start_secondary + ARCH_RAM_BASE);
-    r = 0;
+    r = raspi_start_cpu(n, (uint64_t)_start_secondary + ARCH_RAM_BASE);
 #else
     /* its MPIDR (QEMU virt: affinity 0 is its number, up to 8), where to
        start (a physical address), its number in x0 */

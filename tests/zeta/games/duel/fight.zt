@@ -76,7 +76,7 @@ var ai: u8 = 1                           # 0: the Minotaur only walks (a test's 
 
 # an actor's animation: frames a0 .. a0 + an - 1 (poses.zt's sequences), each
 # rate steps; looping (cyc), or held on its last (ended); a loop's wrap told
-actor Fighter bank 3:
+actor Fighter bank 4:
     st: u8
     hp: u8 = FULL
     pose: u8
@@ -227,7 +227,7 @@ actor Fighter bank 3:
         st = S_WIN
         play(T_WIN_A, T_WIN_N, 5, false)
 
-actor Beast bank 3:
+actor Beast bank 4:
     st: u8
     t: u8
     hp: u8 = FULL

@@ -803,6 +803,162 @@ zi_robjs:
 ;@endif
     ret
 
+;@@ zi_comp
+;@deps zi_ovars zi_mul
+;@if ZIBANKS
+;@deps zi_mapb
+;@endif
+;@ram zi_ccopy 1
+;@ram zi_cbank 1
+;@ram zi_crest 1
+;@ram zi_cdst 2
+; IX = an object's record, IY = its picture's entry, zi_ccopy its shifted
+; copy: a picture with a top (zi_tops: the top's number, the line this
+; one starts at; 255 none) composed in zi_cbuf, that copy only: the top's
+; lines, the lines under them clear, this picture's under the top's (a
+; figure in two parts, Knossos's Theseus: his top half over his legs);
+; ZIO_SRC = zi_cbuf (beside the pictures' table, as large as the largest
+; whole). IX, IY kept. (One such object at a time: one buffer)
+zi_comp:
+    ld l,(ix+ZIO_PIC)
+    ld h,0
+    add hl,hl
+    ld de,zi_tops
+    add hl,de
+    ld a,(hl)
+    cp 255
+    ret z
+    inc hl
+    ld c,(hl)               ; C: the line this picture starts at
+    push iy
+    push bc
+;@if ZIBANKS
+    ld b,a
+    ld a,(rv_bank)
+    ld (zi_cbank),a
+    ld a,b
+;@endif
+    ; the lines under the top: (this one's lines - the top's) x bw pairs
+    ld b,(iy+3)
+    ld l,a                  ; IY: the top's entry, zi_pics + 8 A
+    ld h,0
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    ld de,zi_pics
+    add hl,de
+    push hl
+    pop iy
+    ld a,b
+    sub (iy+3)
+    ld e,(iy+2)
+    call zi_mul
+    ld a,l
+    ld (zi_crest),a
+;@if ZIBANKS
+    ld a,(iy+7)
+    call zi_mapb
+;@endif
+    ; the top's copy into the buffer
+    ld e,(iy+2)
+    ld a,(iy+3)
+    call zi_mul
+    add hl,hl               ; its size
+    push hl
+    ex de,hl
+    ld a,(zi_ccopy)
+    call zi_mul16
+    ld e,(iy+0)
+    ld d,(iy+1)
+    add hl,de
+    pop bc
+    ld de,zi_cbuf
+    ldir
+    ; the lines under it clear (mask all, picture none)
+    ld a,(zi_crest)
+    or a
+    jr z,.under
+    ld b,a
+    ex de,hl
+.clear:
+    ld (hl),255
+    inc hl
+    ld (hl),0
+    inc hl
+    djnz .clear
+.under:
+    ; this picture under it: from its line C on
+    pop bc
+    pop iy
+    push iy
+    push bc
+;@if ZIBANKS
+    ld a,(iy+7)
+    call zi_mapb
+;@endif
+    ld a,c                  ; the buffer from line C: C x bw x 2 on
+    ld e,(iy+2)
+    call zi_mul
+    add hl,hl
+    ld de,zi_cbuf
+    add hl,de
+    ld (zi_cdst),hl
+    pop bc
+    push bc
+    ld a,(iy+3)
+    sub c                   ; its own lines
+    ld e,(iy+2)
+    call zi_mul             ; its pairs
+    ld a,l
+    ld (zi_crest),a
+    add hl,hl               ; its copy's size
+    ex de,hl
+    ld a,(zi_ccopy)
+    call zi_mul16
+    ld e,(iy+0)
+    ld d,(iy+1)
+    add hl,de               ; HL: its copy
+    ld de,(zi_cdst)
+    ld a,(zi_crest)
+    ld b,a
+.pair:
+    ld a,(de)               ; the top's mask
+    ld c,a
+    and (hl)                ; with this one's
+    ld (de),a
+    inc hl
+    inc de
+    ld a,(hl)               ; this one's picture where the top is clear
+    and c
+    ex de,hl
+    or (hl)
+    ld (hl),a
+    ex de,hl
+    inc hl
+    inc de
+    djnz .pair
+;@if ZIBANKS
+    ld a,(zi_cbank)
+    call zi_mapb
+;@endif
+    pop bc
+    pop iy
+    ld hl,zi_cbuf
+    ld (ix+ZIO_SRC),l
+    ld (ix+ZIO_SRC+1),h
+    ret
+
+; HL = A x DE (A small)
+zi_mul16:
+    ld hl,0
+    or a
+    ret z
+.m:
+    add hl,de
+    dec a
+    jr nz,.m
+    ret
+
 ;@@ zi_mapb
 ;@deps zt_bank_vars
 ;@ram zi_home 1
@@ -824,6 +980,9 @@ zi_mapb:
 
 ;@@ zi_place
 ;@deps zi_ovars zi_mul zi_clip zi_mark
+;@if ZICOMP
+;@deps zi_comp
+;@endif
 ; A = an object (0-7), B = its picture, C = x, D = y, E = z: put there;
 ; its old and new places marked for update
 zi_place:
@@ -932,6 +1091,9 @@ zi_place:
 ;@endif
     push hl
     push af
+;@if ZICOMP
+    ld (zi_ccopy),a
+;@endif
     ld e,(iy+2)
     ld a,(iy+3)
     call zi_mul
@@ -951,6 +1113,9 @@ zi_place:
     add hl,de
     ld (ix+ZIO_SRC),l
     ld (ix+ZIO_SRC+1),h
+;@if ZICOMP
+    call zi_comp            ; (a picture with a top: composed)
+;@endif
     pop hl
     sra h                   ; the column: left / 8 (signed)
     rr l
