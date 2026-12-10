@@ -7,8 +7,9 @@
    The language is POSIX sh's, the part scripts use (module Syntax reads it,
    Script runs it): if, while, for, case, functions, $(...), $((...)),
    ${NAME:-...}, <<, 2>, set -e... A pipe's commands run side by side,
-   between them a pipe of tmpfs's. Built in here: cd, pwd, cat, ls, cp, mv,
-   rm, mkdir, rmdir, touch, env, which, free, date, sleep, clear, help;
+   between them a pipe of tmpfs's. Built in here: cd, pwd, cat, head, tail,
+   ls, cp, mv, rm, mkdir, rmdir, touch, env, which, free, date, sleep, clear,
+   help;
    jobs, fg, bg, kill; service (the services init supervises: listed,
    started, stopped, restarted); wifi (a Raspberry Pi's Wi-Fi: its networks,
    joining one); ask REQUEST (a language model proposes a command, run once
@@ -312,7 +313,7 @@ let rec run_program ?(background = false) ?(env = []) ~cmd ~io file args =
 
 (* ---- built-in commands ---- *)
 
-let builtins = [ "cd"; "pwd"; "cat"; "ls"; "cp"; "mv"; "rm"; "mkdir";
+let builtins = [ "cd"; "pwd"; "cat"; "head"; "tail"; "ls"; "cp"; "mv"; "rm"; "mkdir";
                  "rmdir"; "touch"; "env"; "which"; "sleep";
                  "free"; "ps"; "kill"; "jobs"; "fg"; "bg"; "clear"; "help";
                  "ifconfig"; "ping"; "host"; "wifi"; "ask"; "keymap"; "version"; "nproc"; "service"; "date" ]
@@ -373,12 +374,20 @@ let ls out args =
 let copy src dst =
   let dst = if Sys.file_exists dst && Sys.is_directory dst
     then Filename.concat dst (Filename.basename src) else dst in
-  let data = In_channel.with_open_bin src In_channel.input_all in
-  Out_channel.with_open_bin dst (fun oc -> output_string oc data)
+  (* 64 KB at a time, not the whole file in a string: on the i386 a string
+     holds 16 MB at most (cp of a 55 MB file failed: input_all) *)
+  In_channel.with_open_bin src (fun ic ->
+      Out_channel.with_open_bin dst (fun oc ->
+          let buf = Bytes.create 65536 in
+          let rec go () =
+            let n = input ic buf 0 65536 in
+            if n > 0 then (output oc buf 0 n; go ()) in
+          go ()))
 
 let help out =
   output_string out
-    "MyNOS sh. Built in: cd pwd echo cat ls [-l] [-a] cp mv rm mkdir rmdir touch\n\
+    "MyNOS sh. Built in: cd pwd echo cat head tail [-n N] ls [-l] [-a] cp mv rm\n\
+     mkdir rmdir touch \
      export unset env which source free nproc ps kill clear help exit version;\n\
      Ctrl-C ends the program running, Ctrl-Z stops it: fg goes on with it, bg\n\
      too, in the background, as PROGRAM & starts one ($! its pid); jobs: them;\n\
@@ -551,7 +560,8 @@ let ask_context () =
      while case, functions, $(...), $((...)), ${VAR:-...}, < > >> 2> 2>&1, \
      pipes |, file name patterns, test, printf. It \
      is not bash: no arrays, no [[ ]]. There are no sed and awk.";
-    "Built in: cd pwd echo cat ls (ls -l: sizes) cp mv rm mkdir rmdir touch \
+    "Built in: cd pwd echo cat head tail ([-n N] [FILE...]: the first or last N \
+     lines, 10 by default) ls (ls -l: sizes) cp mv rm mkdir rmdir touch \
      export unset env which source free nproc clear help exit true false; \
      ifconfig, ping HOST [COUNT], host NAME (DNS), wifi [scan | connect NAME \
      [PASSPHRASE] | disconnect | on | off] (a Raspberry Pi's Wi-Fi). Programs: fetch [-i] [-o \
@@ -637,6 +647,38 @@ let rec builtin name args (io : Script.io) out =
       | Some t when t >= 0. -> flush out; Mynos.sleep t
       | _ -> fail "sleep: %s: not a number of seconds" n)
    | "cat", _ -> each (fun f -> output_string out (In_channel.with_open_bin f In_channel.input_all))
+   (* the first or the last N lines (10; -n N or -N): of the files, or of
+      the input (a pipe's: log | tail -40) *)
+   | ("head" | "tail"), _ ->
+     let n, files = match args with
+       | "-n" :: k :: rest -> int_of_string_opt k, rest
+       | k :: rest when String.length k > 1 && k.[0] = '-' ->
+         int_of_string_opt (String.sub k 1 (String.length k - 1)), rest
+       | rest -> Some 10, rest in
+     (match n with
+      | None -> fail "%s: -n takes a number of lines" name
+      | Some n ->
+        let text = if files = [] then
+            (match io.inp with
+             | File r ->
+               let t = Lazy.force r.text in
+               let rest = String.sub t r.pos (String.length t - r.pos) in
+               r.pos <- String.length t; rest
+             | Stream s ->
+               let b = Buffer.create 4096 in
+               Buffer.add_string b s.rest; s.rest <- "";
+               let rec go t = if t <> "" then (Buffer.add_string b t; go (s.fill ())) in
+               go (s.fill ()); Buffer.contents b
+             | Console -> read_all_stdin ())
+          else String.concat "" (List.filter_map (fun f ->
+              try Some (In_channel.with_open_bin f In_channel.input_all)
+              with Sys_error e -> fail "%s: %s" name e; None) files) in
+        let lines = String.split_on_char '\n' text in
+        let lines = match List.rev lines with "" :: r -> List.rev r | _ -> lines in
+        let len = List.length lines in
+        let keep = if name = "head" then List.filteri (fun i _ -> i < n) lines
+          else List.filteri (fun i _ -> i >= len - n) lines in
+        List.iter (fun l -> output_string out l; output_char out '\n') keep)
    | "ls", _ -> ok := ls out args
    | "cp", [ s; d ] -> (try copy s d with Sys_error e -> fail "cp: %s" e)
    | "mv", [ s; d ] ->

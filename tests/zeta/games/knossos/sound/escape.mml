@@ -1,0 +1,26 @@
+; KNOSSOS, the escape: the palace falling, the clock running. D minor,
+; 170 a minute, 8 bars of 4/4 (11.3 s), loops. A running arpeggio, the
+; bass pulsing in eighths, an alarm on top (a fourth, again and again).
+;   bars 1-2   Dm Dm    the run, the alarm's first call
+;   bars 3-4   Bb C     on
+;   bars 5-6   Dm Eb    the Phrygian E flat: the walls giving way
+;   bars 7-8   C  A     the turn back to the top
+loop: yes
+
+A: T170 V11 O5 L8
+A: D4 A4 D4 A4      D4 A4 >D4< A4
+A: B-4 F4 B-4 F4    >C4< G4 >C4< G4
+A: D4 A4 D4 A4      E-4 B-4 E-4 B-4
+A: C4 G4 C4 G4      C#4 E4 A4 R4
+
+B: T170 V9 O4 L8
+B: D F A F D F A F      D F A F D F A F
+B: D F B- F D F B- F    E G >C< G E G >C< G
+B: D F A F D F A F      E- G B- G E- G B- G
+B: E G >C< G E G >C< G  C# E A E C# E A E
+
+C: T170 V12 O2 L8
+C: D D D D D D D D      D D D D D D D D
+C: B- B- B- B- B- B- B- B-   >C C C C C C C C<
+C: D D D D D D D D      E- E- E- E- E- E- E- E-
+C: >C C C C C C C C<    A A A A A A A A

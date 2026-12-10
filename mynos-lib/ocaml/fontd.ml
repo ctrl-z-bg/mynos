@@ -5,6 +5,7 @@ type _ request =
   | Load : string -> (int * (int * int * int * int * int) * (string * string * string)) request
   | Glyphs : int * int * string -> string request
   | Unload : int -> unit request
+  | Ligatures : int -> string request
 
 let data_f = Wire.(field "data" string)
 let load_reply = Wire.(triple (field "face" int)
@@ -15,6 +16,7 @@ let load_reply = Wire.(triple (field "face" int)
 let glyphs_args = Wire.(triple (field "face" int) (field "size" int) (field "ids" string))
 let bitmaps_r = Wire.(field "bitmaps" string)
 let face_f = Wire.(field "face" int)
+let ligatures_r = Wire.(field "ligatures" string)
 
 module Protocol = struct
   let id = "font/1"
@@ -31,7 +33,10 @@ module Protocol = struct
         "Glyphs (2 bytes each) drawn at size pixels to the em: for each, left, top (from the baseline up), \
          width, height (2 bytes each, signed) and width x height bytes, 0 full ink, 255 none."
         glyphs_args bitmaps_r;
-      request ~safe:true 2 "unload" "A face no longer needed." face_f Wire.unit ]
+      request ~safe:true 2 "unload" "A face no longer needed." face_f Wire.unit;
+      request ~safe:true 3 "ligatures"
+        "A face's ligatures (OpenType GSUB's ligature substitutions, for liga, clig and rlig), 2 bytes each, big-endian: the lookup's rank, the first glyph, the component count, the other components, the ligature; the lookups in their order."
+        face_f ligatures_r ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -41,18 +46,21 @@ module Protocol = struct
     | Load d -> Wire.write w Wire.int 0; Wire.write w data_f d
     | Glyphs (f, s, ids) -> Wire.write w Wire.int 1; Wire.write w glyphs_args (f, s, ids)
     | Unload f -> Wire.write w Wire.int 2; Wire.write w face_f f
+    | Ligatures f -> Wire.write w Wire.int 3; Wire.write w face_f f
 
   let read_request r =
     match Wire.read r Wire.int with
     | 0 -> Request (Load (Wire.read r data_f))
     | 1 -> let f, s, ids = Wire.read r glyphs_args in Request (Glyphs (f, s, ids))
     | 2 -> Request (Unload (Wire.read r face_f))
+    | 3 -> Request (Ligatures (Wire.read r face_f))
     | n -> raise (Wire.Error (Printf.sprintf "font: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
     | Load _ -> load_reply
     | Glyphs _ -> bitmaps_r
     | Unload _ -> Wire.unit
+    | Ligatures _ -> ligatures_r
 end
 
 module F = Ipc.Make (Protocol)
@@ -113,3 +121,29 @@ let glyphs ?fontd f ~size ids =
       let grey = String.sub s (p + 8) (width * height) in
       pos := p + 8 + width * height;
       { left; top; width; height; grey }) ids
+
+(* a face's ligatures, by lookup (in their order): the first glyph's
+   (the other components, the ligature) list, the font's order; none from
+   a fontd that predates the request *)
+let ligatures ?fontd face =
+  match call (get fontd) (Ligatures face.id) with
+  | exception _ -> [||]
+  | l ->
+    let n = String.length l / 2 in
+    let at k = u16 l (2 * k) in
+    let lookups = ref [] and k = ref 0 in
+    let table rank =
+      match List.assoc_opt rank !lookups with
+      | Some t -> t
+      | None -> let t = Hashtbl.create 64 in lookups := (rank, t) :: !lookups; t in
+    while !k + 3 <= n do
+      let rank = at !k and first = at (!k + 1) and comps = at (!k + 2) in
+      if comps < 1 || !k + 3 + comps > n then k := n
+      else begin
+        let rest = Array.init (comps - 1) (fun i -> at (!k + 3 + i)) and lig = at (!k + 2 + comps) in
+        let t = table rank in
+        Hashtbl.replace t first ((match Hashtbl.find_opt t first with Some l -> l | None -> []) @ [ (rest, lig) ]);
+        k := !k + 3 + comps
+      end
+    done;
+    Array.of_list (List.map snd (List.sort (fun (a, _) (b, _) -> compare a b) !lookups))

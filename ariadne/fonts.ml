@@ -157,7 +157,8 @@ let glyph_run font s =
     (List.rev !out, !x)
   | Some t ->
     let scale = float font.size /. float t.Ttf.upem in
-    let out = ref [] and x = ref 0. and prev = ref (-1) in
+    (* each code point's glyph: the font's (k 0), or a fallback face's *)
+    let items = ref [] in
     decode s (fun _ _ cp ->
         let g = Ttf.glyph_index t cp in
         let rec fb k =
@@ -168,15 +169,36 @@ let glyph_run font s =
         let fb = if g = 0 && cp > 0x20 && not (ignorable cp) then fb 1 else None in
         if g = 0 && ignorable cp then ()
         else match fb with
-        | Some (k, f, g') ->
-          out := (g', !x, k) :: !out;
-          x := !x +. float (Ttf.advance f g') *. float font.size /. float f.Ttf.upem;
+          | Some (k, f, g') -> items := (g', k, f) :: !items
+          | None -> items := (g, 0, t) :: !items);
+    let items = List.rev !items in
+    (* (the font's ligatures over its runs of glyphs: a web font's icons,
+       Material Symbols' "expand_more" one glyph) *)
+    let items =
+      if Array.length t.Ttf.ligatures = 0 then items
+      else begin
+        let out = ref [] and run = ref [] in
+        let flush () =
+          if !run <> [] then begin
+            Array.iter (fun g -> out := (g, 0, t) :: !out) (Ttf.ligate t (Array.of_list (List.rev !run)));
+            run := []
+          end in
+        List.iter (fun ((g, k, _) as it) -> if k = 0 then run := g :: !run else (flush (); out := it :: !out)) items;
+        flush ();
+        List.rev !out
+      end in
+    let out = ref [] and x = ref 0. and prev = ref (-1) in
+    List.iter (fun (g, k, f) ->
+        if k > 0 then begin
+          out := (g, !x, k) :: !out;
+          x := !x +. float (Ttf.advance f g) *. float font.size /. float f.Ttf.upem;
           prev := -1
-        | None ->
+        end else begin
           if !prev >= 0 then x := !x +. float (Ttf.kern t !prev g) *. scale;
           out := (g, !x, 0) :: !out;
           x := !x +. float (Ttf.advance t g) *. scale;
-          prev := g);
+          prev := g
+        end) items;
     (List.rev !out, !x)
 
 let widths : (string, int) Hashtbl.t = Hashtbl.create 4096

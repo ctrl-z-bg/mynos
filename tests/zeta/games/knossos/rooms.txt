@@ -1,0 +1,11 @@
+; Knossos's rooms are built by the game as they are entered (palace.set,
+; draw(255): art/rooms.py, labyrinth.zt); the world's file wants one room
+room 0
+#######
+#ffffff
+#ffffff
+#ffffff
+#ffffff
+#ffffff
+#ffffff
+

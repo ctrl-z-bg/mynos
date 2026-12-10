@@ -155,7 +155,9 @@ kernel's port table; its CMOS clock is a PC's (BCD).
 **11. The Raspberry Pis' base (btq.7).** The same sources make a second
 kernel, `kernel8.img` (`MYNOS_RASPI`: `tools/build-kernel-aarch64.sh`
 builds both), for the Pi 3 and the Zero 2 W (BCM2837), on QEMU `raspi3b`
-(`MACHINE=raspi3b` for `run-qemu.sh`). One image per platform rather than
+(`MACHINE=raspi3b` for `run-qemu.sh`) and `raspi3ap` (a Pi 3 A+: 512 MB,
+448 of them the ARM's, as a Zero 2 W's with `gpu_mem=64`; mynos-b66o.1;
+lane j runs both). One image per platform rather than
 one that finds out: RAM's base is a constant of the kernel's numbering
 (choice 3), 0 on a Pi. What differs, in `raspi.c` and `fbcon.c`:
 
@@ -196,12 +198,19 @@ Ethernet: those (the VL805's xHCI behind PCIe, GENET) are written on the
 board; and it puts the SD card on the Arasan controller, as a Pi 3's
 (`sdhcid` tries EMMC2 first, then that).
 
-The SD card is driven through the SDHCI controller (`sdhcid`, the block
-service `sd0`), whose driver the Pi 4 (EMMC2) and the Wi-Fi (SDIO,
-btq.9) want too; on the Zero 2 W, the Wi-Fi's SDIO then wants the
-SDHCI, and the SD card would move to the Broadcom SDHOST. The card's
-pins are given to the SDHCI (the firmware leaves them to the SDHOST);
-sectors move by the CPU, polled (no DMA, no interrupt: no cache
+The SD card is served by `sdhcid` (the block service `sd0`): the card's
+protocol (`services/sd/sdcard.c`) apart from the controller that carries
+it (`sd.h`'s `struct sd_host`; mynos-b66o.3, 2026-12-09), so that another
+one (the BCM2712's) is one more. A Pi 4's card is on its EMMC2, an SDHCI
+(`sdhci.c`). A Pi 3's or Zero 2 W's is on the Broadcom SDHOST
+(`sdhost.c`), as on Linux: the Wi-Fi's SDIO is wired to GPIO 34-39,
+which only the Arasan SDHCI reaches, so the Arasan is left to `wifid`;
+if the SDHOST finds no card and the device tree has no Wi-Fi, the
+Arasan is tried. The card's pins go to the controller chosen (GPIO 48-53:
+ALT0 the SDHOST, ALT3 the SDHCI; QEMU's raspi3b moves its card between
+the two by them). The SDHOST does not stop a multi-block transfer nor
+say when a busy card is done: `sdhost.c` sends CMD12 and asks the card's
+status (CMD13) until it no longer programs. Sectors move by the CPU, polled (no DMA, no interrupt: no cache
 maintenance to get wrong on real hardware). A real card has a partition
 table: fatfs takes the first FAT partition of an MBR (MyNOS's own
 images stay whole-disk volumes).

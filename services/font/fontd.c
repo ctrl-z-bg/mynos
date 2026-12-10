@@ -625,6 +625,9 @@ static const wire_request_doc requests[] = {
     "Glyphs (2 bytes each) drawn at size pixels to the em: for each, left, top (from the baseline up), "
     "width, height (2 bytes each, signed) and width x height bytes, 0 full ink, 255 none." },
   { 1, "unload", "face:I", "U", "A face no longer needed." },
+  { 1, "ligatures", "face:I", "ligatures:S",
+    "A face's ligatures (OpenType GSUB's ligature substitutions, for liga, clig and rlig), 2 bytes ea"
+    "ch, big-endian: the lookup's rank, the first glyph, the component count, the other components, the ligature; the lookups in their order." },
 };
 
 static void describe(int ch)
@@ -743,6 +746,122 @@ static void glyphs(int ch, wire_reader * r)
   send_reply(ch, &w);
 }
 
+/* ---- GSUB's ligatures (OpenType's ligature substitution, lookup type
+   4, and type 7 extensions of it), for the features CSS's
+   font-variant-ligatures normal asks for: liga, clig, rlig. Out: entries
+   of 2-byte numbers, the lookup's rank, the first glyph, the component
+   count, the other components, the ligature; the lookups in their order.
+   A font's icons are such ligatures (Material Symbols: "expand_more" one
+   glyph). Every offset checked: a web font is anyone's ---- */
+
+#define MAX_LIGATURES 50000
+typedef struct { const unsigned char * d; size_t base, len; int bad; } gs;
+
+static int gs16(gs * g, size_t o)
+{
+  if (o + 2 > g->len) { g->bad = 1; return 0; }
+  return rd16(g->d, g->base + o);
+}
+
+static unsigned long gs32(gs * g, size_t o) { return ((unsigned long)gs16(g, o) << 16) | (unsigned long)gs16(g, o + 2); }
+
+/* the glyphs a coverage table lists, by coverage index: call f for each */
+static void coverage_each(gs * g, size_t o, void (*f)(gs *, int, int, void *), void * arg)
+{
+  int fmt = gs16(g, o), n = gs16(g, o + 2), i, k;
+  if (fmt == 1) for (i = 0; i < n && !g->bad; i++) f(g, gs16(g, o + 4 + 2 * (size_t)i), i, arg);
+  else if (fmt == 2)
+    for (i = 0; i < n && !g->bad; i++) {
+      size_t r = o + 4 + 6 * (size_t)i;
+      int a = gs16(g, r), b = gs16(g, r + 2), ci = gs16(g, r + 4);
+      for (k = a; k <= b && k - a < 65536 && !g->bad; k++) f(g, k, ci + k - a, arg);
+    }
+}
+
+struct ligsub { size_t sub; int rank, count; buf * o; };
+
+static void lig_set(gs * g, int first, int ci, void * arg)
+{
+  struct ligsub * l = arg;
+  size_t set;
+  int n, i, k;
+  if (ci < 0 || ci >= gs16(g, l->sub + 4)) return;
+  set = l->sub + (size_t)gs16(g, l->sub + 6 + 2 * (size_t)ci);
+  n = gs16(g, set);
+  for (i = 0; i < n && !g->bad && l->count < MAX_LIGATURES; i++) {
+    size_t lig = set + (size_t)gs16(g, set + 2 + 2 * (size_t)i);
+    int glyph = gs16(g, lig), comps = gs16(g, lig + 2);
+    if (comps < 1 || comps > 64 || g->bad) continue;
+    put16(l->o, l->rank); put16(l->o, first); put16(l->o, comps);
+    for (k = 1; k < comps; k++) put16(l->o, gs16(g, lig + 4 + 2 * (size_t)(k - 1)));
+    put16(l->o, glyph);
+    l->count++;
+  }
+}
+
+static void gsub_ligatures(face * f, buf * o)
+{
+  size_t off, len = table_len(f->data, f->len, "GSUB", &off);
+  gs g = { f->data, off, len, 0 };
+  int nfeat, nlook, i, k, rank = 0, count = 0;
+  size_t features, lookups;
+  unsigned char want[8192];
+  if (len < 10) return;
+  features = (size_t)gs16(&g, 6);
+  lookups = (size_t)gs16(&g, 8);
+  memset(want, 0, sizeof want);
+  /* (the lookups of liga, clig, rlig, whatever the script) */
+  nfeat = gs16(&g, features);
+  for (i = 0; i < nfeat && !g.bad; i++) {
+    size_t rec = features + 2 + 6 * (size_t)i, feat;
+    const unsigned char * tag;
+    if (g.bad || rec + 6 > len) break;
+    tag = g.d + g.base + rec;
+    if (memcmp(tag, "liga", 4) && memcmp(tag, "clig", 4) && memcmp(tag, "rlig", 4)) continue;
+    feat = features + (size_t)gs16(&g, rec + 4);
+    for (k = 0; k < gs16(&g, feat + 2) && !g.bad; k++) {
+      int li = gs16(&g, feat + 4 + 2 * (size_t)k);
+      if (li < 65536) want[li >> 3] |= (unsigned char)(1 << (li & 7));
+    }
+  }
+  nlook = gs16(&g, lookups);
+  for (i = 0; i < nlook && !g.bad && count < MAX_LIGATURES; i++) {
+    size_t lk;
+    int type, nsub;
+    if (!(want[i >> 3] & (1 << (i & 7)))) continue;
+    lk = lookups + (size_t)gs16(&g, lookups + 2 + 2 * (size_t)i);
+    type = gs16(&g, lk); nsub = gs16(&g, lk + 4);
+    for (k = 0; k < nsub && !g.bad; k++) {
+      size_t sub = lk + (size_t)gs16(&g, lk + 6 + 2 * (size_t)k);
+      int t = type;
+      struct ligsub l;
+      if (t == 7) { t = gs16(&g, sub + 2); sub += gs32(&g, sub + 4); }
+      if (t != 4 || gs16(&g, sub) != 1 || g.bad) continue;
+      l.sub = sub; l.rank = rank; l.count = count; l.o = o;
+      coverage_each(&g, sub + (size_t)gs16(&g, sub + 2), lig_set, &l);
+      count = l.count;
+    }
+    rank++;
+  }
+}
+
+static void ligatures(int ch, wire_reader * r)
+{
+  long long id = wire_get_int(r);
+  face * f;
+  buf o = { 0 };
+  wire_writer w;
+  if (!wire_at_end(r) || r->error) { reply_error(ch, "malformed request"); return; }
+  if (!(f = find((unsigned long)id))) { reply_error(ch, "fontd: no such face"); return; }
+  gsub_ligatures(f, &o);
+  if (o.err) { free(o.b); reply_error(ch, "fontd: out of memory"); return; }
+  wire_writer_init(&w);
+  wire_reply_ok(&w);
+  wire_put_string(&w, o.b ? (const char *)o.b : "", (unsigned int)o.len);
+  free(o.b);
+  send_reply(ch, &w);
+}
+
 static void unload(int ch, wire_reader * r)
 {
   long long id = wire_get_int(r);
@@ -775,6 +894,7 @@ static void handle(int ch, const char * msg, unsigned int len)
   if (kind == 0) load(ch, &r);
   else if (kind == 1) glyphs(ch, &r);
   else if (kind == 2) unload(ch, &r);
+  else if (kind == 3) ligatures(ch, &r);
   else reply_error(ch, "fontd: unknown request");
 }
 

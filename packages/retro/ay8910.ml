@@ -24,6 +24,9 @@ let masks = [| 0xFF; 0x0F; 0xFF; 0x0F; 0xFF; 0x0F; 0x1F; 0xFF;
 
 type t = {
   regs : int array;
+  latest : int array;                         (* what a read sees: the last values written, the writes
+                                                 not yet applied to the generator too (a read after a
+                                                 write saw the old value: R7's noise bits kept on) *)
   mutable sel : int;
   mutable port_in : int -> int;
   mutable on : bool;
@@ -49,7 +52,7 @@ type t = {
 }
 
 let create ~clock ~cpu_clock =
-  { regs = Array.make 16 0; sel = 0; port_in = (fun _ -> 0xFF); on = false; writes = [];
+  { regs = Array.make 16 0; latest = Array.make 16 0; sel = 0; port_in = (fun _ -> 0xFF); on = false; writes = [];
     ticks_per_t = float clock /. 8. /. float cpu_clock;
     ticks_per_sample = float clock /. 8. /. rate;
     count = Array.make 3 0; out = Array.make 3 false;
@@ -71,6 +74,7 @@ let apply t r v =
 let reset t =
   Array.fill t.regs 0 16 0;
   t.regs.(7) <- 0xFF;
+  Array.blit t.regs 0 t.latest 0 16;
   t.sel <- 0; t.writes <- [];
   env_restart t; t.env_hold <- true; t.env_step <- 15; t.env_attack <- false
 
@@ -78,6 +82,7 @@ let select t r = t.sel <- r land 0xFF
 
 let write t ~tstate v =
   if t.sel < 16 then begin
+    t.latest.(t.sel) <- v land masks.(t.sel);
     if t.on then t.writes <- (tstate, t.sel, v) :: t.writes
     else apply t t.sel v
   end
@@ -85,14 +90,14 @@ let write t ~tstate v =
 let read t =
   match t.sel with
   | 14 -> t.port_in 0
-  | 15 -> if t.regs.(7) land 0x80 <> 0 then t.regs.(15) else t.port_in 1
-  | r when r < 16 -> t.regs.(r)
+  | 15 -> if t.latest.(7) land 0x80 <> 0 then t.latest.(15) else t.port_in 1
+  | r when r < 16 -> t.latest.(r)
   | _ -> 0xFF
 
 let set_port_in t f = t.port_in <- f
 let registers t = Array.copy t.regs
 let set_registers t a =
-  Array.iteri (fun i v -> if i < 16 then t.regs.(i) <- v land masks.(i)) a;
+  Array.iteri (fun i v -> if i < 16 then (t.regs.(i) <- v land masks.(i); t.latest.(i) <- v land masks.(i))) a;
   env_restart t
 
 let on t = t.on

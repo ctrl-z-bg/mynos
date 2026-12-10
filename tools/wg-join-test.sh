@@ -98,6 +98,21 @@ check "b pings qemu by its name, through the hub" sh -c "tr -d '\r' < $w/logb | 
 type_ '/disk/nettools.byte net members\n'; upto 20 '10.77.0.3 *b'; sleep 3
 type_ 'fetch http://b.mynos/\n'; sleep 6
 check "qemu fetches b's httpd page by its name" sh -c "tr -d '\r' < $w/log | grep -aq '<h1>MyNOS: /</h1>'"
+# remote IPC across the tunnel (mynos-o6qh.7): the members in each other's
+# /disk/ipc/peers by net (no ipc trust), b shares its files, qemu imports them
+tools/type-keys.py "$w/monb" '/disk/nettools.byte net members\n'; sleep 4
+tools/type-keys.py "$w/monb" 'echo fatfs read-only > /disk/ipc/exports\n'; sleep 1
+tools/type-keys.py "$w/monb" '/disk/nettools.byte sshd &\n'; sleep 3
+tools/type-keys.py "$w/monb" '/disk/nettools.byte ipcd &\n'; sleep 5
+type_ 'cat /disk/ipc/peers\n'; sleep 2
+check "qemu's /disk/ipc/peers has b (net members, no ipc trust)" sh -c "tr -d '\r' < $w/log | grep -aq '^b ssh-ed25519 [A-Za-z0-9+/]* 10.77.0.3'"
+type_ '/disk/nettools.byte ipcd &\n'; sleep 15
+type_ '/disk/nettools.byte ipc peers\n'; sleep 4
+check "ipc peers on qemu: b trusted, through the tunnel" sh -c "tr -d '\r' < $w/log | grep -aq '^b  *10.77.0.3:22 *trusted'"
+type_ '/disk/nettools.byte ipc list b\n'; upto 30 'fatfs  *read-only'
+check "ipc list b: its fatfs, read-only" sh -c "tr -d '\r' < $w/log | grep -aq '^fatfs  *read-only'"
+type_ '/disk/nettools.byte ipc import b fatfs\n'; upto 30 'b/fatfs'
+check "ipc import b fatfs: b/fatfs here" sh -c "tr -d '\r' < $w/log | grep -aq '^b/fatfs'"
 printf 'quit\n' | socat - "UNIX-CONNECT:$w/monb" >/dev/null 2>&1 || true
 # a reboot: netd brings wg0 up from /disk/wg0.conf
 type_ 'shutdown -r\n'; upto 90 'wg0 up at boot'

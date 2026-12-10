@@ -41,14 +41,30 @@ let set_u32 b i v = set_u16 b i (v land 0xFFFF); set_u16 b (i + 2) (v lsr 16)
 (* the disk: ata's (ata0), a virtio disk's (vblk0, vblkd), a Raspberry
    Pi's SD card (sd0, sdhcid) or a USB drive's medium (usb0, umsd: a Pi
    started from a USB drive; sdhcid then leaves sd0 alone) *)
-let rec device tries =
-  let rec first = function
-    | [] -> None
-    | s :: rest ->
+let disks = [ "ata0"; "vblk0"; "sd0"; "usb0" ]
+
+(* a FAT volume on it: the whole disk, or a FAT partition of its MBR (a
+   laptop's own disk, NTFS, before the USB stick in the list: the Samsung
+   N510's, mynos-gx3x.11) *)
+let has_fat d =
+  match Bytes.of_string (Block.read d 0 1) with
+  | s0 ->
+    (u16 s0 11 = 512 && List.mem (u8 s0 13) [1; 2; 4; 8; 16; 32; 64; 128]
+     && (u8 s0 16 = 1 || u8 s0 16 = 2))
+    || (u16 s0 510 = 0xAA55
+        && List.exists (fun i -> List.mem (u8 s0 (446 + 16 * i + 4)) [0x01; 0x04; 0x06; 0x0B; 0x0C; 0x0E])
+             [0; 1; 2; 3])
+  | exception _ -> false
+
+let connected () =
+  List.filter_map (fun s ->
       match Block.connect ~service:s () with
       | d -> Some d
-      | exception Mynos.Error _ -> first rest in
-  match first [ "ata0"; "vblk0"; "sd0"; "usb0" ] with
+      | exception Mynos.Error _ -> None) disks
+
+(* the first disk with a FAT volume *)
+let rec device tries =
+  match List.find_opt has_fat (connected ()) with
   | Some d -> d
   | None ->
     if tries > 0 then (Mynos.sleep 0.1; device (tries - 1))
@@ -67,8 +83,11 @@ let dev =
     match (if usb_here () then found 200 else None) with
     | Some d -> d
     | None ->
-      Mynos.log "fatfs: no disk (no block service): no /disk\n";
-      exit 0
+      match connected () with
+      | d :: _ -> d                     (* none with FAT: the first, as before *)
+      | [] ->
+        Mynos.log "fatfs: no disk (no block service): no /disk\n";
+        exit 0
 
 (* where the volume starts: sector 0 if the disk is the volume (mkfs.fat
    on the whole disk: MyNOS's disk images), else the first FAT
