@@ -1,17 +1,16 @@
 (* sysmonitor: the system at work, in a window, once a second: the
-   processor's load and the memory in use (with their last two minutes in
-   graphs), the file systems' space, and a table of the processes: CPU,
-   memory, threads, page faults a second, the services each one serves.
-   A row clicked is selected; "End process" ends it (a second click
-   confirms). The numbers are the kernel's (system call 38,
-   Mynos.process_stats): CPU in ticks of 10 ms, memory in pages of 4 KB. *)
+   processors' load and the memory in use (with their last two minutes in
+   graphs), each processor's load under the first, the file systems'
+   space, and a table of the processes: CPU, memory, threads, page faults
+   a second, the services each one serves. A row clicked is selected;
+   "End process" ends it (a second click confirms). The numbers are the
+   kernel's (system call 38, Mynos.process_stats): CPU in ticks of 10 ms,
+   memory in pages of 4 KB;
+   the processors' load is the time each one spent out of its idle thread
+   (the kernel's counters, in cycles: Cpus, mynos-vva4), the total their
+   average. A process's CPU time can be more than one processor's. *)
 
 let history = 120                               (* samples kept: 2 minutes *)
-
-(* the processors (x86-64 has several, mynos-btq.5): the kernel's idle
-   time is theirs together, a process's CPU time can be more than one
-   processor's. 1 where the kernel does not tell (sched_getaffinity). *)
-let processors = max 1 (Domain.recommended_domain_count ())
 
 type row = {
   pid : int;
@@ -27,10 +26,11 @@ type sort = By_cpu | By_mem | By_pid | By_name | By_faults
 
 type state = {
   mutable prev : (int * (int * int)) list;      (* pid -> cpu ticks, faults *)
-  mutable prev_idle : int;
+  mutable prev_cpus : Cpus.times option;
   mutable prev_clock : int;
   mutable rows : row list;
   mutable busy : float;
+  mutable each : float array;                   (* each processor's, 0..100 *)
   mutable cpu_hist : float array;               (* 0..100, oldest first *)
   mutable mem_hist : float array;
   mutable mem_used_kb : int;
@@ -51,6 +51,7 @@ let push a v = Array.append (Array.sub a 1 (Array.length a - 1)) [| v |]
 let mounts = [ "memrofs", "/"; "tmpfs", "/tmp"; "fatfs", "/disk" ]
 
 let sample st =
+  let cpus = Cpus.times () in
   let k = Mynos.process_stats 0 in
   let clock = k.Mynos.clock_ticks in
   let dt = max 1 (clock - st.prev_clock) in
@@ -75,11 +76,12 @@ let sample st =
             (fun (n, _, o) -> if o = pid then Some n else None) services)) }) now;
   st.prev <- List.map (fun ((p : Mynos.process), (s : Mynos.process_stats)) ->
       (p.p_pid, (s.cpu_ticks, s.faults_alloc + s.faults_cow))) now;
-  let idle = k.cpu_ticks in
-  st.busy <- if first then 0. else
-      min 100. (max 0. (100. -. 100. *. float (idle - st.prev_idle)
-                                 /. float (dt * processors)));
-  st.prev_idle <- idle;
+  (match st.prev_cpus with
+   | Some c0 ->
+     st.each <- Cpus.busy c0 cpus;
+     st.busy <- Array.fold_left (+.) 0. st.each /. float (max 1 (Array.length st.each))
+   | None -> st.each <- Array.make (Array.length cpus.Cpus.idle) 0.);
+  st.prev_cpus <- Some cpus;
   st.prev_clock <- clock;
   st.uptime <- clock / 100;
   st.mem_total_kb <- k.resident * 4;
@@ -129,6 +131,22 @@ let graph ui x y w h title value colour hist =
       end) hist;
   Gfx.rect ui.Gui.g gx gy gw gh 0xC8D2DC
 
+(* each processor's load under the processors' graph: a label and a bar,
+   four to a row *)
+let per_row = 4
+let cpu_rows st = let n = Array.length st.each in if n <= 1 then 0 else (n + per_row - 1) / per_row
+
+let cpu_bars ui x y w st =
+  let n = Array.length st.each in
+  let cw = w / min n per_row in
+  Array.iteri (fun i v ->
+      let cx = x + (i mod per_row) * cw and cy = y + (i / per_row) * 26 in
+      Gui.label ~colour:Gui.muted ui cx cy (Printf.sprintf "CPU%d  %.0f%%" i v);
+      let bw = cw - 16 in
+      Gfx.fill ui.Gui.g cx (cy + 18) bw 5 0xE1E7ED;
+      Gfx.fill ui.Gui.g cx (cy + 18) (int_of_float (float bw *. Float.min 1. (v /. 100.))) 5 0x2D6CA2)
+    st.each
+
 let columns = [ (* title, x offset, sort *)
   ("PID", 0, By_pid); ("Name", 56, By_name); ("CPU", 196, By_cpu);
   ("Memory", 256, By_mem); ("Thr", 344, By_cpu); ("Faults/s", 392, By_faults);
@@ -142,11 +160,12 @@ let frame ui st =
      with Mynos.Error _ ->
        st.unsupported <- true;
        st.message <- "This MyNOS does not give the processes' statistics \
-                      (system call 38): a newer one is needed.")
+                      or the processors' load: a newer one is needed.")
   end;
   Gfx.fill ui.Gui.g 0 0 w h Gui.background;
   let up = Printf.sprintf "%d:%02d:%02d" (st.uptime / 3600) (st.uptime / 60 mod 60) (st.uptime mod 60) in
   let threads = List.fold_left (fun n r -> n + r.threads) 0 st.rows in
+  let processors = Array.length st.each in
   Gui.label ~bold:true ui 12 10
     (Printf.sprintf "Up %s   %d processes, %d threads   CPU %.0f%%%s   Memory %s of %s"
        up (List.length st.rows) threads st.busy
@@ -159,8 +178,11 @@ let frame ui st =
   graph ui (24 + gw) 34 gw 120
     (Printf.sprintf "Memory, %s of %s" (mb st.mem_used_kb) (mb st.mem_total_kb))
     (100. *. float st.mem_used_kb /. float (max 1 st.mem_total_kb)) 0x3C9A5F st.mem_hist;
+  (* each processor's, under the graph: the rows below go down *)
+  if processors > 1 then cpu_bars ui 14 162 gw st;
+  let down = 26 * cpu_rows st in
   (* the file systems *)
-  let dy = 164 in
+  let dy = 164 + down in
   ignore (List.fold_left (fun x (at, size, free) ->
       let used = max 0 (size - free) in
       let s = Printf.sprintf "%s  %s of %s" at (mb used) (mb size) in
@@ -170,7 +192,7 @@ let frame ui st =
       if size > 0 then Gfx.fill ui.Gui.g bx by (bw * used / size) 6 0xD9822B;
       x + max 190 ((Gfx.cells s + 3) * Gfx.char_w)) 12 st.disks);
   (* the processes *)
-  let ty = 198 in
+  let ty = 198 + down in
   Gui.panel ui 12 ty (w - 24) (h - ty - 50);
   List.iter (fun (title, dx, sort) ->
       let x = 22 + dx in
@@ -223,7 +245,7 @@ let frame ui st =
   st
 
 let () =
-  let st = { prev = []; prev_idle = 0; prev_clock = 0; rows = []; busy = 0.;
+  let st = { prev = []; prev_cpus = None; prev_clock = 0; rows = []; busy = 0.; each = [||];
              cpu_hist = Array.make history 0.; mem_hist = Array.make history 0.;
              mem_used_kb = 0; mem_total_kb = 0; uptime = 0; disks = []; disks_at = 0.;
              sort = By_cpu; selected = None; confirm = None; message = "";

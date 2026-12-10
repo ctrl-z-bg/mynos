@@ -4480,3 +4480,17 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   `ESC` with intermediates (`ESC ( B`, `ESC ) 0`). QEmacs on the text
   console no longer shows `B0` at each redraw, nor an `é` and a wait for
   a key at its start. Checked by stdio-test in the seventh boot.
+- **2026-12-10** — Each processor's load (mynos-vva4): a runtime
+  primitive, `caml_mynos_cpu_times`, over the kernel's counters
+  (kstat.h, `MYNOS_TRACE_COUNTERS`: the cycles now and each processor's
+  cycles in its idle thread), behind a module of its own, `Cpus` (as
+  `Machine`: a bytecode program names the primitives of every module it
+  links). `top` prints a line `CPU0 12%  CPU1 3% ...`, `htop` a meter for
+  each processor (two columns from three on, as Linux's htop),
+  `sysmonitor` a bar for each under the processors' graph; the total is
+  their average, in cycles, no longer the idle process's ticks. utils 1.4
+  and sysmonitor 1.2 (not published) are linked against this tree's
+  primitives with a `MIN_MYNOS`: no fallback for an older MyNOS (the
+  owner: everything is in development). Lane g checks it on x86-64 and
+  AArch64: with a loop of sh's in the background, one processor of four
+  at 85% or more and the other three at 25% or less.

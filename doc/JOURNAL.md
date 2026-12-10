@@ -4912,3 +4912,38 @@ after `ESC ( B ESC ) 0` (it would be `5;9R` if they were printed), and
 An emulator that only draws them leaves the program waiting for an
 answer that cannot come.
 
+
+## 2026-12-10 — Each processor's load: a new primitive leaves no fallback
+
+**Symptom.** `top`, `htop` and `sysmonitor` showed the processors only
+together. The request (mynos-vva4) asked for each processor's load, from
+a new runtime primitive, with a fallback to the total on an older MyNOS
+and no `MIN_MYNOS`.
+
+**Diagnosis.** The kernel already keeps each processor's time in its
+idle thread, in cycles (`kstat.cpu[i].idle_cycles`), and
+`MYNOS_TRACE_COUNTERS` reads it whole, adding the time of a processor
+idling now. Only C read it (tests/smp/kcount.c). The fallback is the
+problem. A bytecode file names every primitive of the modules it links,
+and `ocamlrun` looks each one up when it loads the file: one it lacks
+stops the program before its first line. A program cannot try the
+primitive and fall back to the total. And `utils` is one program, so
+`grep`, `wc` and the rest would not start either.
+
+**Cause.** OCaml's bytecode resolves primitives by name at load time,
+not at the call (the same as `Machine`, JOURNAL 2026-11-28).
+
+**Fix.** The owner, asked: no backward compatibility, everything is in
+development. The primitive goes in a module of its own, `Cpus`, so that
+only the programs that use it need it. utils 1.4 and sysmonitor 1.2 are
+built against this tree's primitives (`PRIMITIVES=tree`), with
+`MIN_MYNOS`, so that an older MyNOS's `pkg` refuses them instead of
+installing a program that does not start. `MIN_MYNOS` is `1.0.1+N`, the
+commit that brings the primitive: main's builds are `1.0.1+N-...`, and a
+`1.0.2` would refuse them. The cycles reach OCaml as floats, because a
+32-bit OCaml's int has 31 bits. The total load is the average of the
+processors' loads, in cycles, no longer the idle process's ticks.
+
+**Lesson.** A bytecode package cannot ask whether a primitive exists. A
+new primitive therefore goes in a module of its own, and every package
+that links that module needs `MIN_MYNOS`.

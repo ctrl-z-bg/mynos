@@ -1,6 +1,6 @@
 # The package sysmonitor (tools/pkg-build.sh)
 NAME=sysmonitor
-VERSION=1.1
+VERSION=1.2
 DESCRIPTION='The system at work, in a window: CPU and memory with their graphs, the disks, the processes (CPU, memory, threads, page faults), ending one'
 CATEGORY=system
 LICENSE=MIT
@@ -9,3 +9,5 @@ SOURCES=sysmonitor.ml
 LIBRARIES=unix
 RUN=sysmonitor
 DOC=packages/sysmonitor/README.md
+PRIMITIVES=tree
+MIN_MYNOS=1.0.1+1069

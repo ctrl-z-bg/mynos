@@ -2182,6 +2182,9 @@ s7_packages() {
     # df: the file systems' space, each asked (fs/1 space); clip: the
     # clipboard service, set and read back
     shcmd 'df; X=ok; clip clip-$X; clip; ps -f' 20
+    # each processor's load (mynos-vva4): one kept busy by a loop of sh's
+    # in the background, top's line of the processors over 3 s
+    shcmd 'while :; do :; done & S=$!; top -b -n 1 -d 3; kill $S' 30
     # htop (mynos-4gj0): its screen sorted by pid, the tree of who started
     # whom, its help, then q twice (out of the help, out of htop)
     tools/type-keys.py "$mon7" 'htop -s pid\n'; sleep 5
@@ -2546,7 +2549,7 @@ if [ -f system/ramdisk.dsk ]; then
     expect "pkg: pkgsvc: no package needs it now"
     expect "pkg: pkgsvc removed"
     expect "kill: pkgsvc: not a pid, nor a service's name"   # its process gone
-    expect "pkg: utils 1.3 installed (its bytecode): grep wc head tail sort uniq find du df hexdump tree clip top htop"
+    expect "pkg: utils 1.4 installed (its bytecode): grep wc head tail sort uniq find du df hexdump tree clip top htop"
     expect "1:alpha"                                  # sort | head | grep
     expect "1267650600228229401496703205376"          # calc
     expect "1/2 = 0.5"
@@ -2576,6 +2579,19 @@ if [ -f system/ramdisk.dsk ]; then
     expect "Directions: north, south"                 # minotaur
     expect "%  /disk"                                 # df
     expect "clip-ok"                                  # clip, the clipboard service
+    # top's processors (mynos-vva4), with one kept busy: that one near
+    # 100%, the others low (where there are several: x86-64, AArch64)
+    case ${ARCH:-i386} in
+    x86_64|aarch64)
+        cpus=$(grep -aoE '^CPU0 [0-9]+%(  CPU[0-9]+ [0-9]+%)+' "$log" | tail -n 1)
+        echo "      top: $cpus"
+        if [ -n "$cpus" ] && echo "$cpus" | tr -s ' ' '\n' | grep -E '^[0-9]+%$' | tr -d % |
+               awk '$1 >= 85 { busy++ } $1 > 25 && $1 < 85 { mid++ } END { exit !(busy == 1 && !mid && NR == 4) }'; then
+            echo "ok    top: one processor busy near 100%, the other three low"
+        else
+            echo "FAIL  top: one processor busy near 100%, the other three low"; fail=1
+        fi ;;
+    esac
     expect "  PID  PPID  %CPU    MEM  THR  FLT/s  NAME"  # htop's table
     expect "Processes:"                               # its header
     expect "\`- "                                     # its tree
