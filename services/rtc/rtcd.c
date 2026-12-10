@@ -58,12 +58,14 @@
 #include <mynos_registry.h>
 #include "pc.h"
 #include "dtls.h"
+#include "sctp.h"
 #include "rtc_ring.h"
 
 #define SERVICE "rtc"
 #define PROTOCOL "rtc/1"
 #define MAXPC 64
-#define MAXEVENTS 64
+#define MAXEVENTS 256                             /* events given a request */
+#define QUEUED_EVENTS 4096                        /* events kept a connection (data channels' messages) */
 #define PAGE 4096
 #define AHEAD (48000 * 60 / 1000)                 /* the remote ring's 60 ms */
 
@@ -74,8 +76,8 @@ struct conn {
   struct rtc_ring * ring;                         /* (lent to mediad) */
   size_t ring_size;
   int ring_lent;
-  char * ev[MAXEVENTS][2];
-  int nev;
+  struct event { char * kind, * value; int len; } * ev;   /* (malloc'd, QUEUED_EVENTS at most) */
+  int nev, evcap, dropped;
   char mdns[48];                                  /* (its host candidate's name, or "") */
   uint32_t mdns_ip;
 };
@@ -153,13 +155,39 @@ static void on_send(void * arg, int local, uint32_t ip, int port, const uint8_t 
   sendto(c->fd, data, (size_t)len, MSG_DONTWAIT, (struct sockaddr *)&to, sizeof to);
 }
 
+/* an event for the page: its kind, its value's bytes */
+static void push_event(struct conn * c, const char * kind, const uint8_t * value, int len)
+{
+  char * k, * v;
+  if (c->nev == c->evcap) {
+    int cap = c->evcap ? 2 * c->evcap : 64;
+    struct event * e;
+    if (cap > QUEUED_EVENTS || !(e = realloc(c->ev, sizeof *e * (size_t)cap))) {
+      if (!c->dropped++) fprintf(stderr, "rtcd: a page reads its connection's events too slowly: some dropped\n");
+      return;
+    }
+    c->ev = e; c->evcap = cap;
+  }
+  if (!(k = strdup(kind)) || !(v = malloc((size_t)len + 1))) { free(k); return; }
+  memcpy(v, value, (size_t)len); v[len] = 0;
+  c->ev[c->nev].kind = k; c->ev[c->nev].value = v; c->ev[c->nev].len = len;
+  c->nev++;
+}
+
 static void on_event(void * arg, const char * kind, const char * value)
 {
-  struct conn * c = arg;
-  if (c->nev == MAXEVENTS) return;
-  c->ev[c->nev][0] = strdup(kind);
-  c->ev[c->nev][1] = strdup(value);
-  c->nev++;
+  push_event(arg, kind, (const uint8_t *)value, (int)strlen(value));
+}
+
+/* a data channel's: its handle (4 bytes), then pc.h's data */
+static void on_dc_event(void * arg, const char * kind, int handle, const uint8_t * data, int len)
+{
+  uint8_t * v = malloc((size_t)len + 4);
+  if (!v) return;
+  v[0] = (uint8_t)(handle >> 24); v[1] = (uint8_t)(handle >> 16); v[2] = (uint8_t)(handle >> 8); v[3] = (uint8_t)handle;
+  if (len) memcpy(v + 4, data, (size_t)len);
+  push_event(arg, kind, v, len + 4);
+  free(v);
 }
 
 /* (a remote candidate's NAME.local: one of our connections' names; no
@@ -173,7 +201,7 @@ static int on_resolve(void * arg, const char * name, uint32_t * ip)
   return -1;
 }
 
-static const struct pc_callbacks callbacks = { on_send, on_event, on_resolve };
+static const struct pc_callbacks callbacks = { on_send, on_event, on_resolve, on_dc_event };
 
 static void * call_thread(void * arg);
 
@@ -212,7 +240,8 @@ static void conn_close(struct conn * c)
   if (c->ring_lent) media_ring(1, c->token, NULL, 0);
   pc_free(c->pc);
   if (c->fd >= 0) close(c->fd);
-  for (i = 0; i < c->nev; i++) { free(c->ev[i][0]); free(c->ev[i][1]); }
+  for (i = 0; i < c->nev; i++) { free(c->ev[i].kind); free(c->ev[i].value); }
+  free(c->ev);
   free(c->ring);
   memset(c, 0, sizeof *c);
   c->fd = -1;
@@ -358,7 +387,7 @@ static const char * call(int group, const char * op, const double * n, int nn, c
     free(s);
     if (r < 0) {
       /* (the reason: the last error event) */
-      for (i = c->nev - 1; i >= 0; i--) if (!strcmp(c->ev[i][0], "error")) return c->ev[i][1];
+      for (i = c->nev - 1; i >= 0; i--) if (!strcmp(c->ev[i].kind, "error")) return c->ev[i].value;
       return op[0] == 'r' ? "the description could not be applied" : "not a candidate";
     }
     return NULL;
@@ -395,23 +424,55 @@ static const char * call(int group, const char * op, const double * n, int nn, c
   }
   if (!strcmp(op, "events")) {
     /* (taken: freed with the next request's reply) */
-    static char * taken[MAXEVENTS][2];
+    /* (MAXEVENTS at most a request, the oldest; the rest the next's) */
+    static struct event taken[MAXEVENTS];
     static int ntaken;
-    for (i = 0; i < ntaken; i++) { free(taken[i][0]); free(taken[i][1]); }
-    ntaken = c->nev;
-    for (i = 0; i < c->nev; i++) {
-      taken[i][0] = c->ev[i][0]; taken[i][1] = c->ev[i][1];
-      o->b[2 * i] = taken[i][0]; o->blen[2 * i] = (unsigned)strlen(taken[i][0]);
-      o->b[2 * i + 1] = taken[i][1]; o->blen[2 * i + 1] = (unsigned)strlen(taken[i][1]);
+    int n = c->nev < MAXEVENTS ? c->nev : MAXEVENTS;
+    for (i = 0; i < ntaken; i++) { free(taken[i].kind); free(taken[i].value); }
+    ntaken = n;
+    for (i = 0; i < n; i++) {
+      taken[i] = c->ev[i];
+      o->b[2 * i] = taken[i].kind; o->blen[2 * i] = (unsigned)strlen(taken[i].kind);
+      o->b[2 * i + 1] = taken[i].value; o->blen[2 * i + 1] = (unsigned)taken[i].len;
     }
-    o->nb = 2 * c->nev;
-    c->nev = 0;
+    o->nb = 2 * n;
+    memmove(c->ev, c->ev + n, sizeof *c->ev * (size_t)(c->nev - n));
+    c->nev -= n;
+    o->n[0] = c->nev; o->nn = 1;                   /* (more waiting) */
     return NULL;
   }
   if (!strcmp(op, "stats")) {
     struct pc_stats s;
     pc_stats(c->pc, &s);
     o->n[0] = s.sent; o->n[1] = s.received; o->n[2] = s.lost; o->n[3] = s.concealed; o->n[4] = s.connected; o->nn = 5;
+    return NULL;
+  }
+  /* data channels: dc.open [id, channel id (-1), ordered, max_rtx, max_ms,
+     negotiated] [label, protocol] -> [handle]; dc.send [id, handle,
+     binary] [data] -> [0 or -1, buffered]; dc.buffered [id, handle];
+     dc.close [id, handle] */
+  if (!strcmp(op, "dc.open")) {
+    char label[256] = "", proto[256] = "";
+    if (nn < 6) return "rtcd: dc.open's numbers";
+    if (nb >= 1) { unsigned k = blen[0] < 255 ? blen[0] : 255; memcpy(label, b[0], k); label[k] = 0; }
+    if (nb >= 2) { unsigned k = blen[1] < 255 ? blen[1] : 255; memcpy(proto, b[1], k); proto[k] = 0; }
+    o->n[0] = pc_dc_open(c->pc, (int)n[1], label, proto, n[2] != 0, (int)n[3], (int)n[4], n[5] != 0); o->nn = 1;
+    return NULL;
+  }
+  if (!strcmp(op, "dc.send")) {
+    if (nn < 3 || nb < 1) return "rtcd: dc.send's arguments";
+    o->n[0] = pc_dc_send(c->pc, (int)n[1], n[2] != 0, (const uint8_t *)b[0], (int)blen[0]);
+    o->n[1] = (double)pc_dc_buffered(c->pc, (int)n[1]); o->nn = 2;
+    return NULL;
+  }
+  if (!strcmp(op, "dc.buffered")) {
+    if (nn < 2) return "rtcd: dc.buffered's handle";
+    o->n[0] = (double)pc_dc_buffered(c->pc, (int)n[1]); o->nn = 1;
+    return NULL;
+  }
+  if (!strcmp(op, "dc.close")) {
+    if (nn < 2) return "rtcd: dc.close's handle";
+    pc_dc_close(c->pc, (int)n[1]);
     return NULL;
   }
   if (!strcmp(op, "close")) { conn_close(c); return NULL; }

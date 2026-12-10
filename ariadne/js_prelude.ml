@@ -15429,7 +15429,8 @@ let source = {js|
       v = !!v;
       if (T.enabled === v) return;
       T.enabled = v;
-      if (!T.ended) for (const k of this[$trackSinks]) k.mute(!v);
+      // (a sink's failure is not the page's: enabled set all the same)
+      if (!T.ended) for (const k of [...this[$trackSinks]]) { try { k.mute(!v); } catch (e) {} }
     }
     get muted() { return !!this[$trk].muted; }
     get readyState() { return this[$trk].ended ? "ended" : "live"; }
@@ -15441,7 +15442,7 @@ let source = {js|
       const T = this[$trk];
       if (T.ended) return;
       T.ended = true;
-      for (const k of this[$trackSinks]) k.end();
+      for (const k of [...this[$trackSinks]]) { try { k.end(); } catch (e) {} }
       this[$trackSinks].clear();
       if (!T.remote && !T.feed) liveChange(-1);
     }

@@ -249,8 +249,20 @@ the Pi.
   stand, as the other browsers do; rtcd's errors in the log. Meet's
   shape: two connections (one sending: audio, video with three simulcast
   layers; one receiving: three audio, four video lines), its offers
-  answered by its media server (ICE connected through QEMU's NAT). Next:
-  AES-256-GCM (choice 11), data channels (choice 10).
+  answered by its media server (ICE connected through QEMU's NAT).
+  Then (2026-12-10): SRTP's AES-256-GCM (choice 11; RFC 7714's vectors);
+  data channels (choice 10: sctp.c, DCEP, RTCDataChannel; with Chrome
+  both ways, text and 100,000 bytes, negotiated and DCEP channels,
+  closed by stream resets; SCTP packets at most 1191 bytes, Chrome's,
+  DTLS's limit widened after the handshake for them). With Meet: its
+  eleven channels open (media-session, media-director, dcrpc...), its
+  server's messages in, "Ask to join", the owner admitted the test
+  account: in the call, Meet's tiles shown. Not yet: no sound either way
+  (Meet's renegotiation, its receiving lines, never answered: its
+  offers after CreateMediaSession's go by the dcrpc channel, under
+  study; muting threw in webaudio.js, fixed), the call dropped after a
+  minute; Meet's icon font's ligatures shown as words (EXPAND_MORE);
+  data channel events reach the page slowly under Meet's load.
 - Not yet: STUN and TURN servers (server reflexive and relayed
   candidates), ICE restarts, RTCP's reports, data channels (choice 10),
   the descriptions' directions (an offer is always `sendrecv`), more than

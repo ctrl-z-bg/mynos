@@ -1021,7 +1021,10 @@ let source = {js|
       if (track.readyState === "ended") A("mic.end", [s.id]);
       else {
         if (!track.enabled) A("mic.mute", [s.id, 1]);
-        track[$trackSinks].add({ mute: m => A("mic.mute", [s.id, m ? 1 : 0]), end: () => A("mic.end", [s.id]) });
+        // (the node gone, its context closed: its hook goes too)
+        const sink = { mute: m => { try { A("mic.mute", [s.id, m ? 1 : 0]); } catch (e) { track[$trackSinks].delete(sink); } },
+                       end: () => { try { A("mic.end", [s.id]); } catch (e) {} } };
+        track[$trackSinks].add(sink);
       }
     }
     get mediaStream() { return st(this).stream; }
