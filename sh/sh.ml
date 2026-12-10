@@ -260,6 +260,13 @@ let wait_foreground ?job pid cmd =
 (* a package's program crashed: said, and pkg says why if it was built for
    another MyNOS (its window never came, and nothing else tells) *)
 let crashed file status =
+  let in_package = String.starts_with ~prefix:"/disk/pkg/" file in
+  (* SIGSYS: the kernel ended it for a call of MyNOS 1.0's (mynos-skyl) *)
+  if status = 128 + 31 && !interactive_sh then
+    error "%s: built for an older MyNOS (1.0), it cannot run on this one: %s"
+      (Filename.basename file)
+      (if in_package then "pkg upgrade replaces it" else "it needs building again for this one")
+  else
   match String.split_on_char '/' file with
   | "" :: "disk" :: "pkg" :: package :: _ :: _
     when !interactive_sh && List.mem (status - 128) [ 4; 6; 7; 8; 11 ] ->
