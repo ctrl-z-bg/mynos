@@ -77,6 +77,7 @@ static volatile unsigned int * mmio;          /* BAR0's first 2 MB */
 static volatile unsigned long * gtt_end;      /* the GTT's last page: its last 512 entries */
 static unsigned int gtt_entries;
 static int pipe = -1, lp;                     /* lp: Apollo or Gemini Lake */
+static int edp_pipe = -1;                     /* the pipe the eDP transcoder takes, if on */
 static unsigned short device;
 static FILE * trace;
 
@@ -87,11 +88,14 @@ static void say(const char * fmt, ...) __attribute__((format(printf, 1, 2)));
 static void say(const char * fmt, ...)
 {
   va_list a;
-  if (!trace) return;
+  char line[512];
   va_start(a, fmt);
-  vfprintf(trace, fmt, a);
+  vsnprintf(line, sizeof line, fmt, a);
   va_end(a);
-  fflush(trace);
+  /* the log too: displayd starts before /disk is there, the file then
+     not made (the Y11, 12-10); hwinfo brings the log back */
+  mynos_log("igfx: %s", line);
+  if (trace) { fputs(line, trace); fflush(trace); }
 }
 
 /* Gen9's: Skylake 19xx, Kaby Lake 59xx, Coffee/Whiskey 3Exx, Comet 9Bxx,
@@ -278,6 +282,14 @@ int igfx_init(int w, int h)
     trace = NULL;
     return -1;
   }
+  /* the laptop's panel (eDP) has a transcoder of its own: on, it is fed by
+     the pipe its DDI function says (bits 14:12: 0 or 4 A, 5 B, 6 C), whose
+     own PIPECONF (transcoder A's, B's, C's) is then off: the Y11's "no
+     pipe shows 1920x1080" (12-10) */
+  {
+    unsigned int sel = (rd(0x6F400) >> 12) & 7;
+    edp_pipe = !(rd(0x7F008) & 0x80000000u) ? -1 : sel == 5 ? 1 : sel == 6 ? 2 : 0;
+  }
   /* what the firmware left */
   for (p = 0; p < 3; p++) {
     unsigned int src = rd(PIPESRC(p)), ctl = rd(PLANE_CTL(p));
@@ -287,11 +299,11 @@ int igfx_init(int w, int h)
         ctl, rd(PLANE_STRIDE(p)), rd(PLANE_POS(p)), rd(PLANE_SIZE(p)), rd(PLANE_SURF(p)), rd(PLANE_OFFSET(p)),
         rd(PLANE_BUF_CFG(p)), rd(PLANE_WM(p, 0)), rd(PLANE_WM(p, 1)), rd(PLANE_WM_TRANS(p)),
         rd(CURCNTR(p)), rd(CURBASE(p)), rd(CURPOS(p)), rd(CUR_BUF_CFG(p)), rd(CUR_WM(p, 0)));
-    if (pipe < 0 && (rd(PIPECONF(p)) & 0x80000000u) && (ctl & 0x80000000u) &&
+    if (pipe < 0 && ((rd(PIPECONF(p)) & 0x80000000u) || p == edp_pipe) && (ctl & 0x80000000u) &&
         (int)(src >> 16) + 1 == w && (int)(src & 0xFFFF) + 1 == h) pipe = p;
   }
-  say("eDP transcoder: PIPECONF %08x, DDI %08x; power wells %08x, DC states %08x; panel power %08x/%08x\n",
-      rd(0x7F008), rd(0x6F400), rd(0x45404), rd(0x45504), rd(0xC7200), rd(0xC7204));
+  say("eDP transcoder: PIPECONF %08x, DDI %08x (pipe %d); power wells %08x, DC states %08x; panel power %08x/%08x\n",
+      rd(0x7F008), rd(0x6F400), edp_pipe, rd(0x45404), rd(0x45504), rd(0xC7200), rd(0xC7204));
   say("PWM: %08x %08x %08x | %08x %08x %08x; CPU's %08x %08x; UTIL_PIN %08x\n",
       rd(0xC8250), rd(0xC8254), rd(0xC8258), rd(0xC8350), rd(0xC8354), rd(0xC8358),
       rd(0x48250), rd(0x48254), rd(0x48400));
