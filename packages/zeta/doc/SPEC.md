@@ -894,9 +894,18 @@ sfx crash = beep noise frames 8 [ms 3]
 ```
 
 - **Statements:** `play S [priority N]` (music or effect), `stop music`,
-  `music tempo d`. Every `sound S` of the vocabulary accepts `priority N`.
+  `music tempo d`, `music volume n [channel c]`. Every `sound S` of the vocabulary
+  accepts `priority N` and `volume n`.
   `play`, `stop music`: **Not yet** (**zt today:** `music
-  S`, `music stop`, `sound S [priority p] [channel c]`). `music tempo d`
+  S`, `music stop`, `sound S [priority p] [channel c] [volume n]`).
+  **Volume** (built 2026-12-10, mynos-4zav.19): `music volume n
+  [channel c]` (0-15, 15 as written) the AY's or PSG's songs (MML, PT3)
+  that loud from then on, on every channel or on channel c (0-2: a part
+  of the song alone, its bass swelling under its tune), each volume less
+  15 - n as the player writes it, at once and while an effect plays; `sound S … volume n` one play of an effect
+  that loud (the same effect at any volume: n an expression). An
+  envelope's volume is left as it is. **zt today:** not the SCC's songs;
+  the beeper (the 48K) has one loudness. `music tempo d`
   (built 2026-12-03): d (signed, a value of the game) added to the MML
   song's tempo, msxdsl's `music.tempo` (the arcade march speeding up);
   nothing for a PT3 song or without music. **zt today:** a
@@ -1639,7 +1648,10 @@ picture may be an expression with pictures' names in it, `P + look * 2
 `act_()`, its default update: the stick, `free`, fire jumps, it falls,
 it is placed in the world when it moved; the game calls `W.update()`
 once a frame, after its actors: `isowalk.zt`); `W.cell(cx, cy, cz)`,
-the block in a cell (by its number in blocks.txt; 0 empty). **Knossos**
+the block in a cell (by its number in blocks.txt; 0 empty). `W.refresh(cx, cy, cz, k)`: a cell set in the room shown
+(after `W.draw(255)` a `W.set` writes it) drawn again at the next
+`W.update()`, marked on object k's record, not the whole room (a stone
+landing as rubble: Knossos). **Knossos**
 (`knossos.zt`, once Lore; mynos-4zav): the demonstration, Theseus in the
 labyrinth: six rooms in a map of 2 x 3 (doorways by the game, from a
 table), a labrys in each, larnakes, spikes; Theseus facing the way he

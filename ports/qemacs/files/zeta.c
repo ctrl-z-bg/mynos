@@ -40,7 +40,8 @@ static char const zeta_commands[] = {
     "|restart|over|done|lose|skip|pass|log|on|once|every|after|enter"
     "|vblank|tick|hit|hits|held|pressed|released|moves|hurt|harms"
     "|strikes|fire|anims|bounds|score|lives|hp"
-    "|walker|place|hide|turns|steps|stride" /* isometric worlds (SPEC C14) */
+    "|volume|tempo"                  /* music volume n, sound S volume n, music tempo d (SPEC B3) */
+    "|walker|place|hide|refresh|turns|steps|stride" /* isometric worlds (SPEC C14) */
     "|backdrop"                      /* the large sprites' background (SPEC B2) */
     "|"
 };

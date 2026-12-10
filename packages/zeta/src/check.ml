@@ -145,6 +145,7 @@ type game = {
   audio_tables : string list;           (* their labels (the 128K: in g.tables, gen puts them in the bank) *)
   globals : sym list;
   tables : sym list;
+  prunable : string list;               (* tables left out when nothing names them (a font's tiles') *)
   strings : (string * string) list;     (* label, text *)
   procs : proc list;                    (* main first, then the handlers *)
   vblank : proc option;
@@ -672,6 +673,9 @@ type tileset = {
 }
 let tilesets : (string * tileset) list ref = ref []
 let game_font : Syntax.font option ref = ref None   (* font T … (SPEC B1): the game's *)
+(* music volume, sound … volume (SPEC B3): the players' attenuation
+   assembled (SNDATT); without them the players as they were *)
+let uses_volume = ref false
 let font_after_screen : (unit -> st list) ref = ref (fun () -> [])   (* its call after a screen statement *)
 let tiles_at : string list ref = ref []     (* the tiles placed by at N (or shifted sheets): may share numbers *)
 
@@ -1901,12 +1905,16 @@ and iso_call sc line w m args =
     mk (Rt ("zi_set", [ "a", u8 cx; "b", u8 cy; "c", u8 cz; "d", u8 bk ])) Void
   | "clear", [ bk ] -> iso_built := true; mk (Rt ("zi_clear", [ "a", u8 bk ])) Void
   | "update", [] -> objs (); mk (Rt ("zi_update", [])) Void
+  (* refresh(cx, cy, cz, k): a cell set in the room shown drawn again at
+     the next update (marked on object k's record), not the whole room *)
+  | "refresh", [ cx; cy; cz; k ] -> objs ();
+    mk (Rt ("zi_refresh", [ "a", u8 cx; "b", u8 cy; "c", u8 cz; "d", u8 k ])) Void
   | "free", [ x; y; z; bw; bd; bh ] ->
     mk (Rt ("zi_free", [ "a", u8 x; "b", u8 y; "c", u8 z; "d", u8 bw; "e", u8 bd; "l", u8 bh ])) U8
   | "cell", [ cx; cy; cz ] -> mk (Rt ("zi_cellat", [ "a", u8 cx; "b", u8 cy; "c", u8 cz ])) U8
   | "floor", [ x; y; z; bw; bd ] ->
     mk (Rt ("zi_floor", [ "a", u8 x; "b", u8 y; "c", u8 z; "d", u8 bw; "e", u8 bd ])) U8
-  | _ -> err line "%s.%s: an iso world has draw(room), place(k, picture, x, y, z), hide(k), update(), free(x, y, z, w, d, h), floor(x, y, z, w, d), cell(cx, cy, cz), set(cx, cy, cz, b), clear(b)" w m
+  | _ -> err line "%s.%s: an iso world has draw(room), place(k, picture, x, y, z), hide(k), update(), free(x, y, z, w, d, h), floor(x, y, z, w, d), cell(cx, cy, cz), set(cx, cy, cz, b), clear(b), refresh(cx, cy, cz, k)" w m
 
 (* the world's methods (LIBRARY §L1): start, flags_at, span_v, span_h, tile_at *)
 and world_call sc line w m args =
@@ -2585,6 +2593,15 @@ and erase_cells sc line a slot =
   | Some p -> [ SExpr (call_method sc line p slot []) ]
   | None -> []
 
+(* sound … volume n: the next effect's volume set first (rt_sfx_vol);
+   none: nothing (the effect as written) *)
+and sound_volume sc line opts =
+  match List.assoc_opt "volume" opts with
+  | Some (Some e) ->
+    uses_volume := true;
+    [ SExpr (mk (Rt ("rt_sfx_vol", [ "a", convert line U8 (elab sc (Some U8) e) ])) Void) ]
+  | _ -> []
+
 and stmt sc (st : Syntax.stmt) : st list =
   let line = st.line in
   let block b = stmts { sc with loop_depth = sc.loop_depth } b in
@@ -3075,8 +3092,8 @@ and stmt sc (st : Syntax.stmt) : st list =
     let ch = match List.assoc_opt "channel" opts with
       | Some (Some e) -> let c = int_of line (eval sc.cenv e) in if c < 0 || c > 2 then err line "channel 0, 1 or 2"; c
       | _ -> 0xFF in
-    List.iter (fun (k, _) -> if not (List.mem k [ "priority"; "channel" ]) then err line "sound … %s?" k) opts;
-    [ SExpr (mk (Rt ("rt_afx_play", [ "hl", mk (KStr s.label) U16; "b", prio; "c", mk (K ch) U8 ])) Void) ]
+    List.iter (fun (k, _) -> if not (List.mem k [ "priority"; "channel"; "volume" ]) then err line "sound … %s?" k) opts;
+    sound_volume sc line opts @ [ SExpr (mk (Rt ("rt_afx_play", [ "hl", mk (KStr s.label) U16; "b", prio; "c", mk (K ch) U8 ])) Void) ]
   | Cmd ("sound", [ { e = Name n; _ } ], opts) ->
     (* sound S [priority p] [channel c]: msxdsl's sfx.play, channel 2 *)
     if not (List.mem n !sfxs) then err line "%s is not an sfx" n;
@@ -3085,10 +3102,12 @@ and stmt sc (st : Syntax.stmt) : st list =
     let ch = match List.assoc_opt "channel" opts with
       | Some (Some e) -> let c = int_of line (eval sc.cenv e) in if c < 0 || c > 2 then err line "channel 0, 1 or 2"; c
       | _ -> 2 in
-    List.iter (fun (k, _) -> if not (List.mem k [ "priority"; "channel" ]) then err line "sound … %s?" k) opts;
-    let play = if List.mem n !beeps then "rt_beep_play" else "rt_sfx_play" in
-    [ SExpr (mk (Rt (play, [ "hl", mk (KStr s.label) U16; "b", prio; "c", mk (K ch) U8 ])) Void) ]
-  | Cmd ("sound", _, _) -> err line "sound S [priority p]"
+    List.iter (fun (k, _) -> if not (List.mem k [ "priority"; "channel"; "volume" ]) then err line "sound … %s?" k) opts;
+    (* volume n (0-15, 15 as written): this play that loud (the beeper has
+       one loudness: none) *)
+    if List.mem n !beeps then [ SExpr (mk (Rt ("rt_beep_play", [ "hl", mk (KStr s.label) U16; "b", prio; "c", mk (K ch) U8 ])) Void) ]
+    else sound_volume sc line opts @ [ SExpr (mk (Rt ("rt_sfx_play", [ "hl", mk (KStr s.label) U16; "b", prio; "c", mk (K ch) U8 ])) Void) ]
+  | Cmd ("sound", _, _) -> err line "sound S [priority p] [channel c] [volume n]"
   | Cmd ("fill", [ x; y; w; h; t ], []) ->
     (* fill x, y, w, h, tile: rows of the name table *)
     let u8 e = convert line U8 (elab sc (Some U8) e) in
@@ -3137,6 +3156,16 @@ and stmt sc (st : Syntax.stmt) : st list =
     stmt sc { st with s = Cmd ("text", [ e (Int x); e (Int y); e (Str shown) ], []) }
     @ stmt sc { st with s = Assign (e (Name "__say_t"), e (Int n)) }
   | Cmd ("say", _, _) -> err line "say \"TEXT\" [for N]"
+  | Cmd ("music volume", _, _) when !no_music || is_zx48 () || (not (mml_songs ()) && !pt3s = []) -> []
+  | Cmd ("music volume", [ v ], opts) ->
+    uses_volume := true;
+    (* music volume n [channel c]: the AY's songs (MML, PT3) n loud (0-15,
+       15 as written) from now on, on every channel or on channel c (0-2):
+       each volume less 15 - n as it is written (rt_snd_att); the channels
+       written again at once *)
+    let ch = match List.assoc_opt "channel" opts with
+      | Some (Some e) -> convert line U8 (elab sc (Some U8) e) | _ -> mk (K 255) U8 in
+    [ SExpr (mk (Rt ("rt_mus_volume", [ "a", convert line U8 (elab sc (Some U8) v); "c", ch ])) Void) ]
   | Cmd ("music tempo", _, _) when !no_music || (not (mml_songs ()) && !scc_songs = []) -> []
   | Cmd ("music tempo", [ d ], []) ->
     (* the MML player's tempo plus d (signed): msxdsl's music.tempo *)
@@ -4908,7 +4937,7 @@ let check (decls : Syntax.decl list) : game =
   scenes := []; per_game := []; Hashtbl.reset helper_by_name; flow := None; uses_over_t := false; songs := []; scc_songs := []; waves := []; Mml.wave_max := -1; pt3s := []; sfxs := []; beeps := []; afxs := [];
   Mml.psg_clock := (if !build_target = "zx128" then 3546900. else 3579545.);
   Mml.cpu_clock := (if !build_target = "zx128" then 3546900 else 3_500_000); Hashtbl.reset spawn_variants; Hashtbl.reset count_procs; every_syms := []; keep_bytes := 0; Hashtbl.reset movers;
-  tilesets := []; game_font := None; tiles_at := []; palettes := []; images := []; canvas := None; worlds := []; iso_worlds := []; scrollers := []; spr2_blocks := []; Hashtbl.reset world_procs; sprite_mode := "mono"; beep_after_flush := false; beeper_songs := [];
+  tilesets := []; game_font := None; uses_volume := false; tiles_at := []; palettes := []; images := []; canvas := None; worlds := []; iso_worlds := []; scrollers := []; spr2_blocks := []; Hashtbl.reset world_procs; sprite_mode := "mono"; beep_after_flush := false; beeper_songs := [];
   no_music := List.exists (fun (d : Syntax.decl) -> match d.d with Block ("nomusic", _, _) -> true | _ -> false) decls;
   let world_decls = ref [] and map_decls = ref [] and object_decls = ref [] and iso_decls = ref [] in
   let actor_decls = ref [] in
@@ -6801,6 +6830,11 @@ let check (decls : Syntax.decl list) : game =
     fixed_top = !fixed_top;
     bank7 = !bank7; sc8 = !sc8; tbtext = !tbtext;
     globals = by_name globals_l; tables = by_name tables; strings = List.rev !strings;
+    (* a font's tiles: their tables, read by nothing else most often (the
+       font's own table has its glyphs): gen leaves them out if so *)
+    prunable = List.concat_map (fun t -> [ "t_" ^ t ^ "_pat"; "t_" ^ t ^ "_col"; "t_" ^ t ^ "_map" ])
+        ((match !game_font with Some f -> [ f.Syntax.ftiles ] | None -> [])
+         @ List.filter_map (fun x -> Option.map (fun (f : Syntax.font) -> f.ftiles) x.sc_decl.Syntax.sfont) !scenes);
     procs = main :: (match vblank with Some v -> [ v ] | None -> [])
             @ List.sort (fun a b -> compare a.pname b.pname) (!typed @ !helpers);
     vblank; uses_ticks = !uses_ticks || vblank <> None;
@@ -6838,5 +6872,6 @@ let check (decls : Syntax.decl list) : game =
       @ (if !iso_banks <> [] then [ "ZI_BANKED", 1 ] else [])
       @ (if List.exists (fun (_, i) -> i.i_shifts = 4) !iso_worlds then [ "ZI_SH4", 1 ] else [])
       @ (if List.exists (fun (_, i) -> List.exists (fun (t, _) -> t <> 255) i.i_tops) !iso_worlds then [ "ZI_COMP", 1 ] else [])
+      @ (if !uses_volume then [ "ZT_SNDATT", 1 ] else [])
       @ (if !iso_built then [ "ZI_RBUF", 1 ] else []);
     clash = !sprite_mode = "clash"; masked = !sprite_mode = "masked" && String.starts_with ~prefix:"zx" !build_target; uses_s5 = !uses_s5 || !Lib.bitmap_rooms <> [] }

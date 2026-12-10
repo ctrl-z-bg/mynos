@@ -39,13 +39,16 @@ tiles vase = txt "duel/tiles.txt" names "blank key_tl key_tr key_bl key_br groun
 
 # (the frames, T_* and M_*, and where blows land: poses.zt)
 
-# the sound (the 128K's AY; all in the audio bank): the fight's theme; the
-# Minotaur's tell of each attack (the charge's roar, the fist's snort, the
-# kick's stamp: the player hears which comes), his cry when struck; Theseus's
-# "uh" when struck; the ting of Theseus's parry (strike now); the clang
-# of a blow on the Minotaur's guard
+# the sound (the 128K's AY; all in the audio bank): the fight's theme;
+# the Minotaur's tell of each attack (the charge's roar, the fist's
+# snort, the kick's stamp: the player hears which comes); the roar a
+# bull's bellow, about a second, low, swelling, sagging, rough (Knossos
+# sounds it in the labyrinth too, softer the farther he is: sound roar
+# volume n); his cry when struck; Theseus's "uh" when struck; the ting
+# of Theseus's parry (strike now); the clang of a blow on the
+# Minotaur's guard
 song duel_m = mml "duel/sound/duel.mml" bank auto
-sfx roar = tone volume [5, 8, 11, 13, 14, 15, 15, 15, 15, 14, 14, 13, 13, 12, 11, 10, 8, 6, 4, 2, 0] period [31, 31, 30, 30, 29, 29, 30, 31, 31, 30, 29, 29, 30, 31, 31, 31, 31, 31, 31, 31, 31] noise bank auto
+sfx roar = tone volume [6, 8, 10, 12, 13, 14, 15, 14, 15, 15, 14, 15, 15, 14, 15, 15, 14, 15, 15, 14, 15, 15, 14, 15, 15, 14, 15, 15, 14, 15, 15, 14, 15, 15, 14, 15, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0] period [910, 1006, 936, 1014, 922, 987, 896, 975, 906, 1004, 943, 1034, 954, 1024, 930, 1000, 920, 1012, 951, 1051, 983, 1064, 975, 1042, 952, 1034, 966, 1067, 1007, 1100, 1021, 1093, 1000, 1072, 994, 1087, 1028, 1129, 1063, 1145, 1057, 1125, 1037, 1120, 1054, 1155, 1097, 1191, 1114, 1186, 1095, 1168] bank auto
 sfx cry = tone volume [15, 15, 14, 14, 13, 12, 11, 10, 9, 8, 6, 4, 2, 0] period [380, 400, 420, 450, 480, 520, 560, 600, 640, 680, 720, 760, 800, 840] bank auto
 sfx uh = tone volume [12, 13, 12, 10, 8, 5, 2, 0] period [520, 540, 560, 600, 640, 680, 720, 760] bank auto
 sfx snort = tone volume [10, 13, 14, 12, 9, 6, 3, 0] period [24, 25, 26, 27, 28, 29, 30, 31] noise bank auto
@@ -545,6 +548,7 @@ proc vase_drawn() bank 4:
 
 scene Fight music duel_m bank 4:
     enter:
+        music volume 15
         vase_drawn()
         backdrop tiles
         spawn Fighter(x = 16, y = GROUND - 80, hp = duel_hp)

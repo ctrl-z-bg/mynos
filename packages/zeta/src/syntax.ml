@@ -714,6 +714,14 @@ and simple_stmt st src _indent =
     let st = { toks = rest; no } in
     let e = expr st in finish st;
     mk (Cmd ("say", [ { e = Str txt; at = no } ], [ "for", Some e ]))
+  | TName "music" :: TName "volume" :: rest ->
+    (* music volume n [channel c] (0-15): the AY's songs that loud from
+       now on, all three channels or one *)
+    let st = { toks = rest; no } in
+    let e = expr st in
+    let ch = if is_name st "channel" then (advance st; [ "channel", Some (expr st) ]) else [] in
+    finish st;
+    mk (Cmd ("music volume", [ e ], ch))
   | TName "music" :: TName "tempo" :: rest ->
     (* music tempo d (SPEC B3): d added to the song's tempo *)
     let st = { toks = rest; no } in
