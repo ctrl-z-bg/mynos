@@ -677,6 +677,52 @@ servers (`httpd`, `sshd`) at `10.77.0.2`.
 The private key is the machine's identity in the network: who has the
 file can pretend to be it. In MyNOS every program can read every file.
 
+### A MyNOS network: `net` (nettools 1.11)
+
+Writing `wg0.conf` by hand means copying keys between machines. If your
+network has a hub (`tools/mynos-hubd` on a Linux machine, as in
+`doc/decisions/wireguard.md`), a code is enough. On the hub, or on a
+machine already in the network:
+
+```
+mynos:/$ net invite
+7KQM-2XRF-9TBD
+(for 10 minutes, once: on the other machine, net join 7KQM-2XRF-9TBD)
+```
+
+On the new machine:
+
+```
+mynos:/$ net join 7KQM-2XRF-9TBD
+net: joining through 192.168.1.20 as pi400...
+net: pi400 is 10.77.0.3/24 in the network; its members in /disk/hosts
+netd: wg0 up, 10.77.0.3/24, UDP port 49153, 1 peer
+mynos:/$ ping hub.mynos
+reply from 10.77.0.1: time 3 ms
+```
+
+`net join` finds the hub, or the relay of your house, by asking on the
+local network; in QEMU, or when nothing answers, give its address: `net
+join CODE 100.68.75.28`. It makes the machine's key (only its public half
+leaves the machine), gets an address from the hub, writes
+`/disk/wg0.conf`, and puts the members' names in `/disk/hosts`
+(`pc.mynos`, or just `pc`). From then on netd brings `wg0` up at each
+boot, as long as `/disk/wg0.conf` is there.
+
+| Command | What it does |
+|---|---|
+| `net join CODE [HUB]` | joins with a code; the machine's name is its ipc name (`/disk/ipc/name`) |
+| `net invite` | a code for another machine: one use, 10 minutes |
+| `net members` | the machines of the network (and `/disk/hosts` brought up to date) |
+| `net remove NAME` | takes a machine out of the network |
+| `net leave` | takes this one out: `wg0` down, `/disk/wg0.conf` deleted |
+
+The code is never sent: the two ends prove to each other that they know
+it (SPAKE2), so someone watching the network cannot try codes at leisure.
+A wrong code says "the hub does not know this code"; five tries spend it.
+Every member may invite and remove: a network is people who trust each
+other.
+
 ## 9.12 When something does not work
 
 | You see | What it means |

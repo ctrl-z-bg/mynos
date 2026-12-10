@@ -2,8 +2,10 @@
 
 Status: phase 1 done (2026-12-03; against mynoshelper's kernel
 WireGuard on 2026-12-10), on the branch `wireguard`. Phase 2 (the hub,
-`net join`, invitations) is designed below; phase 3 is the suite's test
-and the guide.
+`net join`, invitations), below: built and checked against the `wg`
+container (`tools/wg-join-test.sh`) on 2026-12-10; still to be put on
+mynoshelper with this PC as the relay. Phase 3 is the suite's test and
+the guide.
 
 ## What
 
@@ -180,8 +182,14 @@ removes oneself, then MyNOS deletes `/disk/wg0.conf` and its block in
 `/disk/wg0.conf` exists (as `wg up` would). On a Pi, the clock first
 (mynos-e451).
 
-**Tests.** `tools/mynos-hubd` against MyNOS in QEMU with the hub in the
-`wg` container (wireguard-go, as `tools/wg-linux-test.sh`), then on
+**Tests.** `mynos-hubd selftest` (RFC 8032's first key, RFC 9382's M
+and N, SPAKE2 on both sides, the box). `tools/wg-join-test.sh`: the hub
+in the `wg` container (wireguard-go), MyNOS in QEMU: a malformed code and
+a wrong one refused, `net join` (an address, the handshake), the hub by
+its name, a page over the tunnel, `net members`, `net invite` from a
+member, a reboot that brings `wg0` up from `/disk/wg0.conf`, a second
+join refused, `net leave` (on the hub too); 15 of 15 on 2026-12-10. The
+relay was tried between two containers (join through it). Then on
 mynoshelper with this PC as the relay; the suite's test (hub and relay
 in two containers) is phase 3.
 

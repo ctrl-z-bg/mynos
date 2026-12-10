@@ -227,6 +227,16 @@ mynos:/$ wg down
 The manual's 9.11 has a whole file and what each line means;
 `doc/decisions/wireguard.md` how it works.
 
+## A MyNOS network: net
+
+`net` (since 1.11) joins this machine to a network whose hub runs
+`tools/mynos-hubd`, with a code instead of keys: `net join CODE [HUB]`,
+then `net invite`, `net members`, `net remove NAME`, `net leave`. It
+writes `/disk/wg0.conf` (which netd brings up at each boot) and the
+members' names in `/disk/hosts`. Joining is SPAKE2 (RFC 9382) on the
+code. The manual's 9.11 shows a session; `doc/decisions/wireguard.md`
+("Phase 2") the protocol.
+
 ## Speed
 
 In QEMU with KVM on a PC, a key exchange takes a few milliseconds and a

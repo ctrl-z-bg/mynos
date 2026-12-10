@@ -4576,3 +4576,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   container with wireguard-go (the interface and its peer, the members
   again after a restart), and through a relay in a second container.
   MyNOS's side (`net join`) is mynos-o6qh.4.
+- **2026-12-10** — `net` in nettools 1.11 (mynos-o6qh.4): `net join CODE
+  [HUB]` (SPAKE2 in OCaml with nettools's own Ed25519 points, SHA-2,
+  ChaCha20-Poly1305; the hub found on the LAN, or 10.0.2.2, or given),
+  `invite`, `members`, `remove`, `leave`; `/disk/wg0.conf` and the
+  members in `/disk/hosts`. netd brings `wg0` up at boot from
+  `/disk/wg0.conf` once it has an address. `tools/wg-join-test.sh` (hub
+  in the `wg` container, MyNOS in QEMU): 15 of 15. Manual 9.11.

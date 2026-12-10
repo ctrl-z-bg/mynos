@@ -878,6 +878,58 @@ static void do_wg_up(int ch, const char * text, unsigned int n) {
   else reply_unit(ch);
 }
 
+/* wg0 at boot (mynos-o6qh.4): once netd has an address, /disk/wg0.conf
+   (net join writes it) brought up as wg up would. A thread reads it (the
+   disk's service may come later than netd: a try a second, 30 s), lwIP's
+   thread sets it up. The file there is the switch: net leave deletes it. */
+#define WG_CONF_FILE "/disk/wg0.conf"
+static char * wg_boot_text;           /* the reader's, under wg_boot_lock */
+static unsigned int wg_boot_len;
+static int wg_boot_state;             /* 0 not started, 1 reading, 2 done */
+static pthread_mutex_t wg_boot_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void * wg_conf_reader(void * arg) {
+  (void)arg;
+  for (int i = 0; i < 30; i++) {
+    FILE * f = fopen(WG_CONF_FILE, "r");
+    if (f) {
+      static char text[4096];
+      size_t n = fread(text, 1, sizeof text, f);
+      fclose(f);
+      char * t = malloc(n + 1);
+      if (t) { memcpy(t, text, n); t[n] = 0; }
+      pthread_mutex_lock(&wg_boot_lock);
+      wg_boot_text = t;
+      wg_boot_len = (unsigned int)n;
+      pthread_mutex_unlock(&wg_boot_lock);
+      return NULL;
+    }
+    mynos_sleep(1000000);
+  }
+  return NULL;
+}
+
+static void wg_boot(void) {
+  char * t;
+  if (!ready || wg_boot_state == 2) return;
+  if (wg_boot_state == 0) {
+    pthread_t th;
+    wg_boot_state = 1;
+    pthread_create(&th, NULL, wg_conf_reader, NULL);
+    return;
+  }
+  pthread_mutex_lock(&wg_boot_lock);
+  t = wg_boot_text;
+  wg_boot_text = NULL;
+  pthread_mutex_unlock(&wg_boot_lock);
+  if (t == NULL) return;
+  wg_boot_state = 2;
+  const char * e = wg_set(t, wg_boot_len);
+  if (e) mynos_log("netd: wg0: " WG_CONF_FILE ": %s\n", e);
+  else mynos_log("netd: wg0 up at boot (" WG_CONF_FILE ")\n");
+  free(t);
+}
+
 static void do_wg_show(int ch) {
   char * s = wg_show();
   if (s == NULL) { reply_error(ch, "out of memory"); return; }
@@ -1743,6 +1795,7 @@ int main(void) {
     check_wifi();
     check_cable();
     check_address();
+    wg_boot();
     ping_timeouts();
     socket_timeouts();
     owner_checks();
