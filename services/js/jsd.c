@@ -149,7 +149,7 @@ static long long now_us(void)
    again (Google's ads on radio24: 5600 walks, 19 s in one timer;
    mynos-3a9g.81) ---- */
 static const char * const reads[] = {
-  "body", "documentElement", "head", "ownerDocument", "parent", "root", "children", "next", "prev",
+  "body", "documentElement", "head", "ownerDocument", "parent", "root", "children", "ends", "next", "prev",
   "computed", "box", "boxes", "viewport", "pageHeight", "offsetParent", "getAttr", "getAttrNS", "attrNames",
   "query", "queryAll", "closest", "matches", "byTag", "byClass", "byId", "shadowRootOf",
   "domVersion", "cssParseDecls", "cssParseValue", "cssParseSheet", "cssParseRule", "cssMediaList", NULL
