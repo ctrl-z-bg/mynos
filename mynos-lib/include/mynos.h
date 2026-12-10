@@ -348,12 +348,14 @@ int mynos_piFirmware(unsigned int * buf, int len);
 /* a Raspberry Pi's devices, as its firmware's device tree says (native
    call 106): MYNOS_PI_PCIE, MYNOS_PI_GENET, MYNOS_PI_WIFI (the Wi-Fi on
    the Arasan SDHCI, which QEMU's raspi4b gives the SD card instead),
-   MYNOS_PI_USB_BOOT (the firmware started it from a USB drive); 0
-   elsewhere */
+   MYNOS_PI_USB_BOOT (the firmware started it from a USB drive),
+   MYNOS_PI_RP1 (a Pi 5's southbridge, left up by its firmware: its USB
+   controllers at 0x1F00200000 and 0x1F00300000); 0 elsewhere */
 #define MYNOS_PI_PCIE  1
 #define MYNOS_PI_GENET 2
 #define MYNOS_PI_WIFI  4
 #define MYNOS_PI_USB_BOOT 8
+#define MYNOS_PI_RP1   16
 int mynos_piDevices(void);
 /* the DMA area: MYNOS_DMA_AREA_SIZE bytes of RAM below 16 MB, on a 64 KB
    boundary, chosen by the kernel at boot, for ISA DMA (a sound card's),

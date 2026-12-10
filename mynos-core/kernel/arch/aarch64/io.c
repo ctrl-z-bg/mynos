@@ -35,8 +35,8 @@
 #include "io.h"
 
 #ifdef MYNOS_RASPI
-extern unsigned long raspi_peri;
-#define UART      (raspi_peri + 0x201000UL)   /* a Pi's PL011 (raspi.c) */
+extern unsigned long raspi_uart;
+#define UART      raspi_uart            /* a Pi's PL011 (raspi.c) */
 #else
 #define UART      0x09000000UL          /* PL011 */
 #endif

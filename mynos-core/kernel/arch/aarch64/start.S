@@ -50,22 +50,35 @@
 _start:
 	mov	x20, x0                     /* the device tree (a Pi's firmware) */
 	mrs	x0, mpidr_el1               /* processor 0 only: the others */
-	and	x0, x0, #0xFF               /* start powered off (PSCI), or wait */
-	cbnz	x0, park                    /* in the Pi's firmware */
+	tst	x0, #(1 << 24)              /* start powered off (PSCI), or wait */
+	b.eq	3f                          /* in the Pi's firmware. The number: */
+	lsr	x0, x0, #8                  /* affinity 1 if MT (a Cortex-A76's) */
+3:	and	x0, x0, #0xFF
+	cbnz	x0, park
 #ifdef MYNOS_RASPI
 	/* where the firmware put the image: if not at 2 MB, it moves there
-	   (backwards: the two may overlap), and goes on there */
+	   (from its end if below, from its start if above: the two may
+	   overlap), and goes on there */
 	adr	x1, _start
 	ldr	x2, =_start                 /* 2 MB: RAM_BASE 0, linked == real */
 	cmp	x1, x2
 	b.eq	moved
 	ldr	x3, =__bss_start            /* the image's end at 2 MB */
-	sub	x4, x3, x2
+	b.lo	6f
+	mov	x4, x1                      /* above (a Pi 5's firmware?): forwards */
+	mov	x7, x2
+5:	ldp	x5, x6, [x4], #16
+	stp	x5, x6, [x7], #16
+	cmp	x7, x3
+	b.lo	5b
+	b	7f
+6:	sub	x4, x3, x2
 	add	x4, x1, x4                  /* its end where it is */
 4:	ldp	x5, x6, [x4, #-16]!
 	stp	x5, x6, [x3, #-16]!
 	cmp	x3, x2
 	b.hi	4b
+7:
 	dsb	sy
 	ic	iallu
 	dsb	sy
@@ -170,6 +183,14 @@ el1:
 	str	x1, [x0, #8]
 	ldr	x1, =(0xC0000000 | BLOCK_DEVICE)   /* a Pi 4's peripherals' and GIC's */
 	str	x1, [x0, #24]
+	ldr	x1, =(0x1000000000 | BLOCK_DEVICE) /* a Pi 5's SD card, PCIe */
+	str	x1, [x0, #(64 * 8)]
+	ldr	x1, =(0x1040000000 | BLOCK_DEVICE) /* a Pi 5's peripherals, GIC */
+	str	x1, [x0, #(65 * 8)]
+	ldr	x1, =(0x1C00000000 | BLOCK_DEVICE) /* a Pi 5's RP1, behind PCIe, */
+	str	x1, [x0, #(112 * 8)]               /* where the firmware puts it */
+	ldr	x1, =(0x1F00000000 | BLOCK_DEVICE) /* and where Linux does */
+	str	x1, [x0, #(124 * 8)]
 #else
 	ldr	x1, =(0x4000000000 | BLOCK_DEVICE)
 	str	x1, [x0, #(256 * 8)]
@@ -229,8 +250,11 @@ park:
 	.global _start_secondary
 _start_secondary:
 #ifdef MYNOS_RASPI
-	mrs	x19, mpidr_el1              /* (a spin table gives no number) */
-	and	x19, x19, #0xFF
+	mrs	x19, mpidr_el1              /* (a spin table gives no number; */
+	tst	x19, #(1 << 24)             /* a Cortex-A76's: affinity 1) */
+	b.eq	2f
+	lsr	x19, x19, #8
+2:	and	x19, x19, #0xFF
 #else
 	mov	x19, x0
 #endif
