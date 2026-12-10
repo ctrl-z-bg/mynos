@@ -28,16 +28,13 @@ def courtyard():
     for y in range(7):
         for x in range(7): c[x, y, 0] = 'grass'
     for i in range(7):
-        c[0, i, 0] = c[6, i, 0] = c[i, 6, 0] = 'hedge'
         for z in range(3): c[i, 0, z] = 'ashlar'
     c[3, 0, 0] = 'slab'; c.pop((3, 0, 1)); c.pop((3, 0, 2))
     c[1, 0, 1] = c[5, 0, 1] = 'maze'
     for x in (0, 2, 4, 6): c[x, 0, 3] = 'horns'
     for x in (2, 4): c[x, 1, 0], c[x, 1, 1], c[x, 1, 2] = 'column', 'shaft', 'capital'
-    for y in range(4): c[3, y, 0] = 'thread_y'
-    c[3, 4, 0] = c[3, 5, 0] = 'slab'
-    c[4, 3, 0] = 'rock'
-    objs = [('ariadne', 65, 49, 12), ('theseus_nw0', 50, 82, 0)]
+    c[1, 5, 0] = 'bench'                  # no thread yet: Theseus sets out
+    objs = [('ariadne', 17, 81, 12), ('theseus_nw0', 50, 50, 0)]
     return c, objs
 
 def render(cells, objs, out):
