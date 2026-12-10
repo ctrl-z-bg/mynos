@@ -13,6 +13,7 @@ const char * wg_set(const char * text, size_t len);
 void wg_down(void);
 /* wg0 as `wg show` tells it (malloc'ed; "" when it is down) */
 char * wg_show(void);
+int wg_is_up(void);                   /* wg0 set up */
 /* from netd's loop: the packets received, to lwIP; the timers */
 void wg_poll(void);
 

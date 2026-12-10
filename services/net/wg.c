@@ -1133,6 +1133,8 @@ static void bytes(char * out, size_t n, unsigned long long b) {
   else snprintf(out, n, "%.2f GiB", b / 1073741824.0);
 }
 
+int wg_is_up(void) { return up; }
+
 char * wg_show(void) {
   size_t cap = 512 + MAXPEERS * (512 + MAXALLOWED * 24), o = 0;
   char * s = malloc(cap), k[45], rx[32], tx[32];

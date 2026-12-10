@@ -38,6 +38,7 @@
  */
 
 #include <stdio.h>
+#include <dirent.h>
 #include <stdlib.h>
 #include <sys/stat.h>
 #include <string.h>
@@ -892,6 +893,12 @@ static void * wg_conf_reader(void * arg) {
   (void)arg;
   for (int i = 0; i < 30; i++) {
     FILE * f = fopen(WG_CONF_FILE, "r");
+    if (f == NULL) {
+      /* the disk there and no file: nothing to bring up (a file that
+         net join writes later is its own to bring up) */
+      DIR * d = opendir("/disk");
+      if (d) { closedir(d); return NULL; }
+    }
     if (f) {
       static char text[4096];
       size_t n = fread(text, 1, sizeof text, f);
@@ -924,6 +931,7 @@ static void wg_boot(void) {
   pthread_mutex_unlock(&wg_boot_lock);
   if (t == NULL) return;
   wg_boot_state = 2;
+  if (wg_is_up()) { free(t); return; }     /* brought up already (wg up) */
   const char * e = wg_set(t, wg_boot_len);
   if (e) mynos_log("netd: wg0: " WG_CONF_FILE ": %s\n", e);
   else mynos_log("netd: wg0 up at boot (" WG_CONF_FILE ")\n");

@@ -88,6 +88,9 @@ type_ "/disk/nettools.byte net join $code 10.0.2.2\n"; upto 20 'is there: this m
 check "a second join refused (/disk/wg0.conf there)" console 'is there: this machine is in a network'
 type_ '/disk/nettools.byte net leave\n'; upto 20 'out of the network'
 check "net leave" console 'net: out of the network'
+check "net leave: the hub answered first (no timeout)" sh -c "! tr -d '\r' < $w/log | grep -aq 'left here only'"
+check "wg0 brought up once by join (not again by the boot reader)" \
+    test "$(tr -d '\r' < "$w/log" | awk '/Welcome to MyNOS/{n++} n==1' | grep -ac 'netd: wg0 up, ')" -eq 1
 check "the hub without the member" sh -c "! podman exec $ct python3 -I /t/mynos-hubd members | grep -q qemu"
 type_ 'cat /disk/hosts\n'; sleep 2
 check "/disk/hosts without the members" sh -c "! tr -d '\r' < $w/log | grep -aq '^10.77.0.1 hub.mynos'"

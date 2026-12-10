@@ -420,15 +420,17 @@ class Hub:
         return m
 
     def remove(self, name, by):
+        """(error, after): after takes its peer out of the interface, once
+        the answer is sent (it may be going to that peer, through it)."""
         m = next((m for m in self.members if m['name'] == name), None)
         if m is None:
-            return 'no member named %s' % name
-        if not self.no_interface:
-            self.run(self.wg, 'set', self.iface, 'peer', m['key'], 'remove')
+            return 'no member named %s' % name, None
         self.members.remove(m)
         self.save()
         log('%s removed, by %s' % (name, by))
-        return None
+        if self.no_interface:
+            return None, None
+        return None, lambda: self.run(self.wg, 'set', self.iface, 'peer', m['key'], 'remove')
 
     # -- joining (UDP)
     def datagram(self, data, addr):
@@ -512,26 +514,27 @@ class Hub:
 
     # -- the members' commands (TCP)
     def command(self, msg, peer):
+        """(the answer, what to do once it is sent, or None)"""
         if peer == '127.0.0.1':
             who = 'the hub'
         else:
             m = next((m for m in self.members if m['address'] == peer), None)
             if m is None:
-                return {'error': 'not a member'}
+                return {'error': 'not a member'}, None
             who = m['name']
         t = msg.get('t')
         with self.lock:
             if t == 'invite':
-                return {'code': self.invite(who), 'expires': INVITE_TTL}
+                return {'code': self.invite(who), 'expires': INVITE_TTL}, None
             if t == 'members':
-                return {'members': self.member_list()}
+                return {'members': self.member_list()}, None
             if t == 'remove':
-                e = self.remove(msg.get('name', ''), who)
-                return {'error': e} if e else {'ok': True}
+                e, after = self.remove(msg.get('name', ''), who)
+                return ({'error': e} if e else {'ok': True}), after
             if t == 'leave' and who != 'the hub':
-                self.remove(who, who)
-                return {'ok': True}
-        return {'error': 'unknown command'}
+                _, after = self.remove(who, who)
+                return {'ok': True}, after
+        return {'error': 'unknown command'}, None
 
 
 def serve(args):
@@ -553,10 +556,16 @@ def serve(args):
                 msg = json.loads(line)
             except ValueError:
                 msg = {}
-            f.write((json.dumps(hub.command(msg, addr[0])) + '\n').encode())
+            reply, after = hub.command(msg, addr[0])
+            f.write((json.dumps(reply) + '\n').encode())
             f.flush()
-        except OSError:
-            pass
+            c.close()
+            if after is not None:
+                time.sleep(0.5)          # the answer on its way, through the tunnel
+                with hub.lock:
+                    after()
+        except (OSError, RuntimeError) as e:
+            log('a command from %s: %s' % (addr[0], e))
         finally:
             c.close()
 

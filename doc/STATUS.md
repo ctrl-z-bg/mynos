@@ -4583,3 +4583,12 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   members in `/disk/hosts`. netd brings `wg0` up at boot from
   `/disk/wg0.conf` once it has an address. `tools/wg-join-test.sh` (hub
   in the `wg` container, MyNOS in QEMU): 15 of 15. Manual 9.11.
+- **2026-12-10** — The MyNOS network's hub on mynoshelper (mynos-o6qh.5):
+  `mynos-hubd` as a systemd unit there (`mynos0`, 10.77.0.1); a MyNOS in
+  QEMU joined it straight over Tailscale (`net join CODE 100.68.75.28`),
+  pinged `hub.mynos` (~25 ms) and was pinged back, then left. Two fixes
+  from it: `net leave` timed out (the hub took the peer away before its
+  answer went back through it: now after), and netd's boot reader
+  brought up a `/disk/wg0.conf` that `net join` had just written (it
+  stops now when the disk is there without the file, and skips a wg0
+  already up). `tools/wg-join-test.sh`: 17 of 17.
