@@ -30,6 +30,7 @@ static char const zeta_declarations[] = {
     "|type|rom|world|map|room|arena|image|palette|tiles|sprite|sprites"
     "|song|sfx|music|rules|hud|controls|control|waves|wave|formation"
     "|script|bank|asm|use|canvas|view"
+    "|rooms|iso"                     /* world W = rooms/iso "FILE" (SPEC C14) */
     "|"
 };
 
@@ -39,6 +40,7 @@ static char const zeta_commands[] = {
     "|restart|over|done|lose|skip|pass|log|on|once|every|after|enter"
     "|vblank|tick|hit|hits|held|pressed|released|moves|hurt|harms"
     "|strikes|fire|anims|bounds|score|lives|hp"
+    "|walker|place|hide"             /* isometric worlds (SPEC C14) */
     "|"
 };
 
