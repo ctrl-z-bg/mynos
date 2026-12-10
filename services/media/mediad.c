@@ -42,6 +42,7 @@
 #include "mse.h"
 #include "vcodec.h"
 #include "../rtc/rtc_vring.h"
+#include "camera.h"
 
 #define SERVICE  "media"
 #define PROTOCOL "media/1"
@@ -55,7 +56,10 @@
 #define MSE "mse/1"
 /* rtcd's rings (../rtc/rtc_ring.h), a call's sound: request kind 0, attach
    (token:F, then the ring, shared, on the same connection), 1 detach
-   (token), 2 the microphone wanted (token) -> unit */
+   (token), 2 the microphone wanted (token); 3 and 4 a received video
+   stream's ring (rtc_vring.h) attached, detached; 5 and 6 a ring for a
+   call's video sent (mynos_camera.h's layout, camera.c fills it)
+   attached, detached -> unit */
 #define RTCRING "rtcring/1"
 
 #define MAXSESSION 64
@@ -1041,6 +1045,9 @@ static const wire_request_doc requests[] = {
   { 0, "rtc_attach", "(session:I,token:I)", "U",
     "The session plays a call's received video (rtcd's stream, its token), VP8, live: "
     "each picture shown once decoded, no sound, no end." },
+  { 0, "camera_attach", "session:I", "U",
+    "The session shows the camera's pictures (camera/1's, opened while something shows or "
+    "sends them), live: no sound, no end. The caller asked the user (getUserMedia)." },
 };
 
 static void describe(int ch)
@@ -1227,6 +1234,8 @@ static int rtc_attach(struct media * m, double token, const char ** err)
 /* the rings lent: their messages, freed when rtcd takes them back */
 #define RTC_LENT 64
 static struct { double token; mynos_msg_t * m; } rtc_lent[RTC_LENT];
+/* (and the rings for the video sent) */
+static struct { double token; mynos_msg_t * m; } cam_lent[RTC_VLENT];
 
 static void rtcring(int ch, wire_reader * r)
 {
@@ -1272,6 +1281,24 @@ static void rtcring(int ch, wire_reader * r)
         ((struct rplay *)sessions[i].m.st)->v = NULL;
     for (i = 0; i < RTC_VLENT; i++)
       if (rtc_vlent[i].m && rtc_vlent[i].token == token) mynos_freeMsg(&rtc_vlent[i].m);
+  }
+  else if (kind == 5) {                            /* (a ring for the video sent) */
+    mynos_msg_t * m = NULL;
+    unsigned int got;
+    pthread_mutex_unlock(&lock);
+    got = mynos_recv(ch, &m, 0, 2000);
+    pthread_mutex_lock(&lock);
+    for (i = 0; i < RTC_VLENT && cam_lent[i].m; i++) ;
+    if ((int)got < 0 || !m || i == RTC_VLENT || camera_send_attach(token, m->start, m->size) < 0) {
+      if (m) mynos_freeMsg(&m);
+      reply_error(ch, "rtcring: no camera ring");
+      return;
+    }
+    cam_lent[i].token = token; cam_lent[i].m = m;
+  } else if (kind == 6) {
+    camera_send_detach(token);
+    for (i = 0; i < RTC_VLENT; i++)
+      if (cam_lent[i].m && cam_lent[i].token == token) mynos_freeMsg(&cam_lent[i].m);
   }
   else { reply_error(ch, "rtcring: unknown request"); return; }
   reply_unit(ch);
@@ -1548,6 +1575,17 @@ static void handle(int ch, const char * msg, unsigned int len, int caller)
     pthread_cond_signal(&wake);
     return;
   }
+  case 22: {                                       /* camera_attach */
+    int sid = (int)wire_get_int(&r);
+    const char * err = NULL;
+    END();
+    if (!(s = owned(ch, sid, caller))) return;
+    if (s->m.opened || s->m.fmt) { reply_error(ch, "camera_attach: the session has a media already"); return; }
+    if (camera_attach(&s->m, &err) < 0) { reply_error(ch, err); return; }
+    reply_unit(ch);
+    pthread_cond_signal(&wake);
+    return;
+  }
   case 16: {                                       /* mse_attach */
     int sid = (int)wire_get_int(&r), id = (int)wire_get_int(&r);
     const char * err = NULL;
@@ -1628,6 +1666,7 @@ int main(void)
     return 1;
   }
   wa_set_sink(&wa_sink);
+  camera_start();
   /* the decoders want more stack than a thread's default */
   pthread_attr_init(&attr);
   pthread_attr_setstacksize(&attr, 1 << 20);

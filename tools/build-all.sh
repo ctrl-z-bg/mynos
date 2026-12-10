@@ -44,6 +44,7 @@
 #   tests/smp/smp                    threads on several processors at once
 #   tests/stdio/stdio                C stdio over libmynos
 #   tests/sound/ringtest             a stream through a ring shared with soundd
+#   tests/camera/testcam             a test camera (camera/1), a package's service
 #   tests/stress/stress, ramdisk.dsk kernel stress test
 #   tests/pkgnative/pkghello         the native package of pkg's tests
 #                                    (tmp/packages: index-1.0.json, its
@@ -86,6 +87,7 @@ make -C tests/fpu
 make -C tests/smp
 make -C tests/stdio
 make -C tests/sound
+make -C tests/camera
 make -C tests/stress
 make -C mynos-lib/ocaml
 make -C tests/pkgnative           # (pkg98.byte needs mynos.cma)

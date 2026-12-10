@@ -56,6 +56,8 @@
 
 struct vdec {
   int codec, threads;
+  int rw, rh;                   /* (raw: the pictures' size) */
+  const unsigned char * raw;    /* (raw: the packet given, until received) */
   vpx_codec_ctx_t vpx;
   vpx_codec_iter_t iter;
   long long pts;                /* the last packet's */
@@ -93,6 +95,7 @@ const char * vcodec_name(int codec)
   case VCODEC_VP9: return "vp9";
   case VCODEC_AV1: return "av1";
   case VCODEC_H264: return "h264";
+  case VCODEC_RAW: return "raw";
   default: return "none";
   }
 }
@@ -459,6 +462,12 @@ struct vdec * vdec_open(int codec, const unsigned char * config, size_t len, int
   int r;
   /* (VP8, VP9: no configuration; AV1's sequence header comes again in
      its key frames) */
+  if (codec == VCODEC_RAW) {                    /* (a camera's: pictures as they are) */
+    if (width < 2 || height < 2 || (width | height) & 1) { *err = "raw video: an odd size"; return NULL; }
+    if (!(d = calloc(1, sizeof *d))) { *err = "mediad: out of memory"; return NULL; }
+    d->codec = codec; d->rw = width; d->rh = height; d->threads = 1;
+    return d;
+  }
   if (codec != VCODEC_VP8 && codec != VCODEC_VP9 && codec != VCODEC_AV1 && (codec != VCODEC_H264 || !MEDIA_PATENTED)) {
     *err = codec == VCODEC_H264 ? "H.264 is left out of this mediad (MEDIA_PATENTED=0)" : "a video codec mediad does not decode";
     return NULL;
@@ -512,6 +521,12 @@ static int av1_send(struct vdec * d, const unsigned char * p, size_t n, long lon
 
 int vdec_send(struct vdec * d, const unsigned char * p, size_t n, long long pts, const char ** err)
 {
+  if (d->codec == VCODEC_RAW) {
+    if (n < (size_t)d->rw * d->rh * 3 / 2) { *err = "raw video: a short picture"; return -1; }
+    d->raw = p;
+    d->pts = pts;
+    return 0;
+  }
   if (d->codec == VCODEC_AV1) return av1_send(d, p, n, pts, err);
 #if MEDIA_PATENTED
 #if MEDIA_HW
@@ -567,6 +582,22 @@ static int av1_receive(struct vdec * d, struct vpicture * pic)
 int vdec_receive(struct vdec * d, struct vpicture * pic)
 {
   vpx_image_t * img;
+  if (d->codec == VCODEC_RAW) {
+    if (!d->raw) return 0;
+    pic->plane[0] = d->raw;
+    pic->plane[1] = d->raw + d->rw * d->rh;
+    pic->plane[2] = pic->plane[1] + (d->rw / 2) * (d->rh / 2);
+    pic->stride[0] = d->rw;
+    pic->stride[1] = pic->stride[2] = d->rw / 2;
+    pic->width = d->rw;
+    pic->height = d->rh;
+    pic->xs = pic->ys = 1;
+    pic->bt709 = 0;
+    pic->full_range = 0;
+    pic->pts = d->pts;
+    d->raw = NULL;
+    return 1;
+  }
   if (d->codec == VCODEC_AV1) return av1_receive(d, pic);
 #if MEDIA_HW
   if (d->codec == VCODEC_H264 && d->hw) return hw_receive(d, pic);
@@ -607,6 +638,7 @@ void vdec_flush(struct vdec * d)
 void vdec_reset(struct vdec * d)
 {
   const char * err;
+  if (d->codec == VCODEC_RAW) { d->raw = NULL; return; }
   if (d->codec == VCODEC_AV1) { dav1d_release(d); dav1d_drop_queue(d); dav1d_flush(d->dav1d); return; }
 #if MEDIA_HW
   if (d->codec == VCODEC_H264 && d->hw) { d->flushing = 0; d->ps_sent = 0; d->hw_pts = -1; hw_simple(d, 5); return; }
@@ -629,7 +661,8 @@ const char * vdec_name(const struct vdec * d)
 void vdec_close(struct vdec * d)
 {
   if (!d) return;
-  if (d->codec == VCODEC_AV1) { dav1d_release(d); dav1d_drop_queue(d); if (d->dav1d) dav1d_close(&d->dav1d); }
+  if (d->codec == VCODEC_RAW) ;
+  else if (d->codec == VCODEC_AV1) { dav1d_release(d); dav1d_drop_queue(d); if (d->dav1d) dav1d_close(&d->dav1d); }
 #if MEDIA_PATENTED
   else if (d->codec == VCODEC_H264) {
 #if MEDIA_HW

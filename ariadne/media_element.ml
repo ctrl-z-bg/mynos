@@ -339,6 +339,16 @@ let call ~owner ~page op args =
     let id = Mutex.protect ress_lock (fun () -> incr next_id; Hashtbl.replace ress !next_id r; !next_id) in
     Loader.spawn "media" (fun () -> run_attached r (fun s -> Media.rtc_attach s (int_of_string token)));
     [ string_of_int id ]
+  (* the camera's pictures (getUserMedia's video track, the page
+     allowed): its session attached to the camera, live *)
+  | "mediaOpenCam", [] ->
+    let r = { m = Mutex.create (); cv = Condition.create (); session = None; hint = ""; want_play = false;
+              want_volume = None; want_route = 0; events = Queue.create (); fed = 0;
+              restart = None; dropped = false; meta = false; lengthed = true; hold = false; owner;
+              video = None; ring = None; ring_failed = None; playing = false; follow = false; length = -1 } in
+    let id = Mutex.protect ress_lock (fun () -> incr next_id; Hashtbl.replace ress !next_id r; !next_id) in
+    Loader.spawn "media" (fun () -> run_attached r Media.camera_attach);
+    [ string_of_int id ]
   (* a video's pictures shown and dropped (its ring's header, mediad's) *)
   | "mediaQuality", [ id ] ->
     (match find id with
