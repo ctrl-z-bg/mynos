@@ -4560,3 +4560,9 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   22 described, llm/1's 7) (journal). The suite on `wireguard`: all
   passed but Ariadne's two `transform: rotate` checks, which fail on
   `next` (390eab48) as well, inside MyNOS (they pass on the host).
+- **2026-12-10** — WireGuard's phase 2 designed (mynos-o6qh.2,
+  `doc/decisions/wireguard.md`): `tools/mynos-hubd` on the hub
+  (`mynos0`, members, invitations) and as the relay (`ponte`), `net
+  join CODE` on MyNOS with SPAKE2 (RFC 9382, edwards25519) on a
+  one-time code, the members' commands over the tunnel, names in
+  `/disk/hosts`, `wg0` up at boot. Work in mynos-o6qh.3 and .4.

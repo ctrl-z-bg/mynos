@@ -1,8 +1,9 @@
 # WireGuard in netd (mynos-o6qh)
 
-Status: phase 1 done (2026-12-03), on the branch `wireguard`. Phases 2
-and 3 (the hub, `net join`, invitations) are in the issue's design, with
-the architecture page linked there.
+Status: phase 1 done (2026-12-03; against mynoshelper's kernel
+WireGuard on 2026-12-10), on the branch `wireguard`. Phase 2 (the hub,
+`net join`, invitations) is designed below; phase 3 is the suite's test
+and the guide.
 
 ## What
 
@@ -97,6 +98,92 @@ an interface as `wifid` does. It is in `netd` instead
   from wireguard-go's socket and from key files outside
   `/etc/wireguard`: the image has `wg` as `/usr/local/bin/wgt` as well.
 
+## Phase 2: the hub, invitations, `net` (mynos-o6qh.2)
+
+The architecture is the issue's (a hub, relays, members; the page linked
+there). Phase 2 is the part that lets a machine join without anyone
+copying keys: a code of the hub's, `net join CODE` on MyNOS.
+
+**The pieces.**
+
+- `tools/mynos-hubd` (Python 3, nothing but the standard library and
+  `wg`), on the hub (mynoshelper), as root (a systemd unit): `serve`
+  keeps the interface (`mynos0`, `10.77.0.1/24`, port 51820; another
+  name than Tailscale's and than a `wg0` someone may have) and its peers
+  as its members file says, and answers the join and control protocol;
+  `invite`, `members`, `remove NAME` are its commands, which ask the
+  running `serve` (TCP, 127.0.0.1:51821). Its state is
+  `/var/lib/mynos-hub/`: `key` (the private key, 0600) and
+  `members.json` (name, public key, address, who invited it, since when).
+- `mynos-hubd ponte --hub ADDRESS`: the relay, in a house without the
+  hub, on a Linux machine of the tailnet (this PC first, then "kindle"),
+  as a user service, without keys or root. It listens on UDP 51820 (WireGuard) and
+  51821 (join, discovery) on its LAN and forwards each datagram to the
+  hub's same port over Tailscale, from a socket of its own for each LAN
+  source (so the hub sees each member at its own endpoint), and the
+  answers back; a source unheard for 3 minutes is forgotten.
+- On MyNOS, the command `net` (nettools): `join CODE [HUB]`, `invite`,
+  `members`, `remove NAME`, `leave`.
+
+**Addresses and names.** The hub is `10.77.0.1`; it gives each new
+member the lowest free `10.77.0.N` (2-254). A member's name is its
+MyNOS name (`/disk/ipc/name`, ipcd's), unique on the hub (a join with a
+name taken is refused). Each member keeps the list: `net` writes it in
+`/disk/hosts` between two marker lines (`# net members: begin`/`end`),
+`NAME.mynos` and `NAME`, so that `ping pc.mynos` and ipcd's names work.
+
+**Joining.** `net join CODE` finds where to send: the hub given, or a
+broadcast `{"t":"where"}` to UDP 51821 answered by a hub or a relay on
+the LAN, or, in QEMU (where a broadcast stays in QEMU), `10.0.2.2`,
+the PC, if it runs a relay. The address that answered is also the
+WireGuard endpoint. Then four datagrams (JSON, binary fields in
+base64), with retries:
+
+1. MyNOS → hub: `join1`: the invitation's id (the code's first two
+   characters), MyNOS's name, `pA`.
+2. hub → MyNOS: `join2`: `pB`, `cB`.
+3. MyNOS → hub: `join3`: `cA`, and in a box (ChaCha20-Poly1305) MyNOS's
+   WireGuard public key.
+4. hub → MyNOS: `join4`, in a box: its address, the hub's public key,
+   the members. The hub adds the peer (`wg set`) and its member before it
+   answers; the invitation is spent.
+
+MyNOS then writes `/disk/wg0.conf` (its key, made there and never sent;
+the hub as its one peer, `AllowedIPs = 10.77.0.0/24`,
+`PersistentKeepalive = 25`) and brings `wg0` up.
+
+**The code and SPAKE2.** An invitation is a code of 12 characters
+(Crockford's base32, `K7QM-2XRF-9TBD`: 2 the id, 10 the secret, 50
+bits), one use, 10 minutes. It is a password for SPAKE2 (RFC 9382) on
+edwards25519 (its M and N, compressed; cofactor 8; SHA-256, HKDF,
+HMAC): A is the joining machine (its identity its name), B the hub
+(`mynos-hub`); `w` = SHA-512("mynos-net-join/1" || code) mod p (the
+RFC's MHF is a SHOULD: an online guess is the only attack SPAKE2
+leaves, and three failed confirmations spend the invitation). The box's
+key is HKDF(Ke, "mynos-net-join box"), 32 bytes; nonce 0 from MyNOS, 1
+from the hub. So a code read off a screen is enough, and someone who
+sees the datagrams learns nothing that lets them guess it offline.
+Both sides already have what this needs: Python's integers and
+`hashlib`; nettools's `curve25519.ml` (Ed25519's points), `sha2.ml`,
+`chacha20.ml`, `poly1305.ml`.
+
+**The members' commands.** Over the tunnel: TCP to `10.77.0.1:51821`,
+one JSON line each way. A member is who its source address says
+(WireGuard's `AllowedIPs` make it so). `invite` gives a new code (each
+member may invite); `members` the list; `remove NAME` takes a member
+away (any member may: being a member is being trusted by all); `leave`
+removes oneself, then MyNOS deletes `/disk/wg0.conf` and its block in
+`/disk/hosts`.
+
+**At boot.** `netd` brings `wg0` up itself, once it has an address, if
+`/disk/wg0.conf` exists (as `wg up` would). On a Pi, the clock first
+(mynos-e451).
+
+**Tests.** `tools/mynos-hubd` against MyNOS in QEMU with the hub in the
+`wg` container (wireguard-go, as `tools/wg-linux-test.sh`), then on
+mynoshelper with this PC as the relay; the suite's test (hub and relay
+in two containers) is phase 3.
+
 ## Open
 
 - **The clock**: the initiation carries a TAI64N timestamp, and a
@@ -107,4 +194,5 @@ an interface as `wifid` does. It is in `netd` instead
   `wg up`. In QEMU and on a PC the RTC gives the time.
 - Who may call `Wg_up`/`Wg_down`: any program, as any request of
   `netd`'s (doc/decisions/identity-and-permissions.md).
-- `wg up` at boot, and the hub and its invitations (phases 2 and 3).
+- The hub and its invitations: phase 2, above (mynos-o6qh.2-.4); the
+  suite's test and the guide: phase 3.
