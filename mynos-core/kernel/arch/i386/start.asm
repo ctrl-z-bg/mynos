@@ -71,7 +71,12 @@ global	_start
     MULTIBOOT_MEMORY_INFO  equ 1<<1
 
     MULTIBOOT_HEADER_MAGIC equ 0x1BADB002
-    MULTIBOOT_HEADER_FLAGS equ MULTIBOOT_PAGE_ALIGN | MULTIBOOT_MEMORY_INFO
+    ; a video mode wanted (GRUB: a VBE mode on a BIOS PC, its framebuffer
+    ; in the information, flags bit 12: fbcon.c draws the console there;
+    ; its menu's gfxpayload=text keeps VGA's text, as before). QEMU's own
+    ; loader (-kernel) does not set one: VGA's text (mynos-gx3x.11)
+    MULTIBOOT_VIDEO_MODE   equ 1<<2
+    MULTIBOOT_HEADER_FLAGS equ MULTIBOOT_PAGE_ALIGN | MULTIBOOT_MEMORY_INFO | MULTIBOOT_VIDEO_MODE
     CHECKSUM equ -(MULTIBOOT_HEADER_MAGIC + MULTIBOOT_HEADER_FLAGS)
 
     ; The Multiboot header (ELF Format)
@@ -79,6 +84,9 @@ global	_start
     dd MULTIBOOT_HEADER_MAGIC 
     dd MULTIBOOT_HEADER_FLAGS
     dd CHECKSUM
+    dd 0, 0, 0, 0, 0            ; (the addresses: the ELF's, flags bit 16 not set)
+    dd 0                        ; a linear framebuffer
+    dd 1024, 600, 32            ; its size and depth preferred (the N510's panel)
 
 
 _start:

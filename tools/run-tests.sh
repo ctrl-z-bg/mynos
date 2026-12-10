@@ -27,6 +27,18 @@ set -eu
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
+# ARCH=x86_64 or aarch64 from the sources: the suite runs in that
+# architecture's tree (its programs, its ocamlrun, its test disks), with
+# the scripts as they are now, as tools/run-tests-all.sh does; here it
+# took the i386's ocamlrun, which the 64-bit kernel refused, init never
+# started and the lane waited without end
+case ${ARCH:-i386} in
+    x86_64|aarch64)
+        if [ -d "build/$ARCH/tree/tools" ]; then
+            git ls-files -z tools | rsync -a --from0 --files-from=- ./ "build/$ARCH/tree/"
+            cd "build/$ARCH/tree" && exec tools/run-tests.sh "$@"
+        fi ;;
+esac
 
 ocamlrun=$(tools/ocamlrun-path.sh)
 # the machine: the PC's devices (PS/2 keyboard, COM1, IDE and ata, the
@@ -1757,15 +1769,30 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
         sleep $((5 * slow)); tk b '/disk/nettools.byte ipc peers\n'; sleep 2; n=$((n + 1))
     done
     seen b '^a +10\.0\.9\.1:22 +new$' && echo "ipcpair: ok heard" >> "$part"
-    tk b '/disk/nettools.byte ipc trust a\n'; upto b 60 'The same \(yes/no\)'
-    tk b 'yes\n'; upto b 20 '^a trusted'
+    # M OTHER: M pairs with OTHER; the command typed again once if its
+    # question does not come (keys typed while a loaded machine's console
+    # is busy may be lost: "ipc trust" without its " a" only listed the
+    # machines, B never trusted A, and every later step waited out its
+    # limit, 40 minutes and more, mynos-bi6o)
+    trust_on() {
+        for try in 1 2; do
+            tk "$1" "/disk/nettools.byte ipc trust $2\\n"; upto "$1" 60 'The same \(yes/no\)'
+            seen "$1" 'The same \(yes/no\)' && break
+        done
+        tk "$1" 'yes\n'; upto "$1" 20 "^$2 trusted"
+    }
+    trust_on b a
     tk b '/disk/nettools.byte ipc import a fatfs tmpfs\n'; upto b 30 '^a/tmpfs$'
     tk b '/disk/ipctest.byte a untrusted\n'; upto b 120 'ipctest: (ok|FAIL) refused'
-    tk a '/disk/nettools.byte ipc trust b\n'; upto a 60 'The same \(yes/no\)'
-    tk a 'yes\n'; upto a 20 '^b trusted'
+    trust_on a b
     ca=$(tr -d '\r' < "$tmp/logipc-a" | grep -ao 'code: [0-9]* [0-9]*' | tail -1)
     cb=$(tr -d '\r' < "$tmp/logipc-b" | grep -ao 'code: [0-9]* [0-9]*' | tail -1)
     [ -n "$ca" ] && [ "$ca" = "$cb" ] && echo "ipcpair: ok the same code on both" >> "$part"
+    # not paired: the rest cannot pass; a FAIL, and the machines stopped
+    # at once rather than every step waiting out its limit (mynos-bi6o)
+    if ! seen b '^a trusted' || ! seen a '^b trusted'; then
+        echo "ipcpair: FAIL not paired (a trusts b: $(seen a '^b trusted' && echo yes || echo no), b trusts a: $(seen b '^a trusted' && echo yes || echo no)): the rest skipped" >> "$part"
+    else
     tk b '/disk/ipctest.byte a\n'; upto b 180 'ipctest: done'
     # the two machines recorded together (mynos-hhmr.13, module Tracing):
     # A's traced, imported by B; tests/ipc/tracetest.ml's checks, then
@@ -1817,6 +1844,10 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     # though A's key proof comes after it: B's board is for A only
     # (mynos-yk1a). Lines "ipcproof: ..."
     tk a 'board.byte -s b/board; echo board-once\n'; upto a 60 '^board-once'
+    # B refuses A all the same: the same, the rest skipped
+    if seen a 'does not trust this machine yet'; then
+        echo "ipcpair: FAIL b refuses a's link (does not trust this machine yet): the rest skipped" >> "$part"
+    else
     bench() {   # FILE WAY [TASK]: B gives the task, recorded with A, measured
         tk b "trace -m a -o /disk/$1.trace agentbench.byte -m here,a $2 ${3:-[read_file] /disk/ipc/name}\\n"
         upto b 240 "^recording: /disk/$1\\.trace"
@@ -1859,6 +1890,8 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     sleep $((10 * slow))
     tk b '/disk/wintest.byte draw\n'; upto b 300 'wintest: (ok|FAIL) (drew|key)|FAIL window'
     upto a 150 'wintest: (ok|FAIL) gone'
+    fi   # B refused A's link
+    fi   # not paired
     for m in a b; do
         printf 'quit\n' | socat - "UNIX-CONNECT:$tmp/mon-ipc-$m" >/dev/null || true
     done
@@ -2509,6 +2542,9 @@ s7_packages() {
     # df: the file systems' space, each asked (fs/1 space); clip: the
     # clipboard service, set and read back
     shcmd 'df; X=ok; clip clip-$X; clip; ps -f' 20
+    # each processor's load (mynos-vva4): one kept busy by a loop of sh's
+    # in the background, top's line of the processors over 3 s
+    shcmd 'while :; do :; done & S=$!; top -b -n 1 -d 3; kill $S' 30
     # htop (mynos-4gj0): its screen sorted by pid, the tree of who started
     # whom, its help, then q twice (out of the help, out of htop)
     tools/type-keys.py "$mon7" 'htop -s pid\n'; sleep 5
@@ -2553,7 +2589,10 @@ s7_packages() {
 
     # mediad's decoding, by mediatool, the same code (services/media): on
     # every architecture, AArch64's virt too, which has no sound card
-    shcmd "$ariadne_checks"'orpheus --check /disk/media/video-vp9.webm; orpheus --check /disk/media/tone-740.flac; orpheus --check /disk/media/tags.mp3; /disk/mediatool /disk/media/tags.mp3; /disk/mediatool /disk/media/tags.ogg; /disk/mediatool /disk/media/tags.opus; /disk/mediatool /disk/media/tags.flac; /disk/mediatool /disk/media/tags.m4a; /disk/mediatool /disk/media/tags.webm; /disk/mediatool /disk/media/tags.wav; /disk/mediatool /disk/media/tone-500.mp3; /disk/mediatool /disk/media/tone-560.ogg; /disk/mediatool /disk/media/tone-620.opus; /disk/mediatool /disk/media/tone-740.flac; /disk/mediatool /disk/media/tone-800.m4a; /disk/mediatool /disk/media/tone-1000.webm; MEDIATOOL_LIVE=1 /disk/mediatool /disk/media/tone-chain.ogg; /disk/mediatool /disk/media/video-vp9.webm; /disk/mediatool /disk/media/video-vp8.webm; /disk/mediatool /disk/media/video-av1.webm; /disk/mediatool /disk/media/video-h264.mp4; /disk/mediatool /disk/media/mse-h264.mp4; /disk/mediatool --mse video/webm /disk/media/mse-vp9.webm audio/webm /disk/media/mse-opus.webm; /disk/mediatool --mse video/mp4 /disk/media/mse-h264.mp4 audio/mp4 /disk/media/mse-aac.mp4; /disk/mediatool --mse video/mp4 /disk/media/mse-av1.mp4 audio/mp4 /disk/media/mse-opus.mp4; /disk/watest; /disk/vtest /disk/media/video-vp9.webm; play check; play /disk/a440.wav; play /disk/a880.wav; /disk/ringtest; play -t 1320 300; play /disk/media/tone-500.mp3; play /disk/media/tone-560.ogg; play /disk/media/tone-620.opus; play /disk/media/tone-740.flac; play /disk/media/tone-800.m4a; play /disk/media/tone-1000.webm' 90
+    # (waited for up to 240 s: on the emulated i386 Ariadne's checks and
+    # these took more than 90, and the boot ended before ringtest's and
+    # the sound's)
+    shcmd "$ariadne_checks"'orpheus --check /disk/media/video-vp9.webm; orpheus --check /disk/media/tone-740.flac; orpheus --check /disk/media/tags.mp3; /disk/mediatool /disk/media/tags.mp3; /disk/mediatool /disk/media/tags.ogg; /disk/mediatool /disk/media/tags.opus; /disk/mediatool /disk/media/tags.flac; /disk/mediatool /disk/media/tags.m4a; /disk/mediatool /disk/media/tags.webm; /disk/mediatool /disk/media/tags.wav; /disk/mediatool /disk/media/tone-500.mp3; /disk/mediatool /disk/media/tone-560.ogg; /disk/mediatool /disk/media/tone-620.opus; /disk/mediatool /disk/media/tone-740.flac; /disk/mediatool /disk/media/tone-800.m4a; /disk/mediatool /disk/media/tone-1000.webm; MEDIATOOL_LIVE=1 /disk/mediatool /disk/media/tone-chain.ogg; /disk/mediatool /disk/media/video-vp9.webm; /disk/mediatool /disk/media/video-vp8.webm; /disk/mediatool /disk/media/video-av1.webm; /disk/mediatool /disk/media/video-h264.mp4; /disk/mediatool /disk/media/mse-h264.mp4; /disk/mediatool --mse video/webm /disk/media/mse-vp9.webm audio/webm /disk/media/mse-opus.webm; /disk/mediatool --mse video/mp4 /disk/media/mse-h264.mp4 audio/mp4 /disk/media/mse-aac.mp4; /disk/mediatool --mse video/mp4 /disk/media/mse-av1.mp4 audio/mp4 /disk/media/mse-opus.mp4; /disk/watest; /disk/vtest /disk/media/video-vp9.webm; play check; play /disk/a440.wav; play /disk/a880.wav; /disk/ringtest; play -t 1320 300; play /disk/media/tone-500.mp3; play /disk/media/tone-560.ogg; play /disk/media/tone-620.opus; play /disk/media/tone-740.flac; play /disk/media/tone-800.m4a; play /disk/media/tone-1000.webm' 240
     sleep 1        # (the card's last samples into the WAV before QEMU quits:
                    # under load the tone's end was cut, mynos-cea)
     waitfor "Directions: north, south" 60
@@ -2898,7 +2937,7 @@ if [ -f system/ramdisk.dsk ]; then
     expect "pkg: pkgnet does not provide display: display: not a service that a package may provide"
     expect "registry: name js is kept"                 # not for any program
     expect "kept-1"
-    expect "pkg: utils 1.3 installed (its bytecode): grep wc head tail sort uniq find du df hexdump tree clip top htop"
+    expect "pkg: utils 1.4 installed (its bytecode): grep wc head tail sort uniq find du df hexdump tree clip top htop"
     expect "1:alpha"                                  # sort | head | grep
     expect "1267650600228229401496703205376"          # calc
     expect "1/2 = 0.5"
@@ -2928,6 +2967,19 @@ if [ -f system/ramdisk.dsk ]; then
     expect "Directions: north, south"                 # minotaur
     expect "%  /disk"                                 # df
     expect "clip-ok"                                  # clip, the clipboard service
+    # top's processors (mynos-vva4), with one kept busy: that one near
+    # 100%, the others low (where there are several: x86-64, AArch64)
+    case ${ARCH:-i386} in
+    x86_64|aarch64)
+        cpus=$(grep -aoE '^CPU0 [0-9]+%(  CPU[0-9]+ [0-9]+%)+' "$log" | tail -n 1)
+        echo "      top: $cpus"
+        if [ -n "$cpus" ] && echo "$cpus" | tr -s ' ' '\n' | grep -E '^[0-9]+%$' | tr -d % |
+               awk '$1 >= 85 { busy++ } $1 > 25 && $1 < 85 { mid++ } END { exit !(busy == 1 && !mid && NR == 4) }'; then
+            echo "ok    top: one processor busy near 100%, the other three low"
+        else
+            echo "FAIL  top: one processor busy near 100%, the other three low"; fail=1
+        fi ;;
+    esac
     expect "  PID  PPID  %CPU    MEM  THR  FLT/s  NAME"  # htop's table
     expect "Processes:"                               # its header
     expect "\`- "                                     # its tree

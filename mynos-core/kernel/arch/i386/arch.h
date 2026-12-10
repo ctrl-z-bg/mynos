@@ -22,6 +22,18 @@
 /* the machine, as uname says it */
 #define ARCH_MACHINE "i386"
 
+/* the text console: VGA's, or on GRUB's framebuffer (VBE, a BIOS PC's:
+   fbcon.c, the cells in RAM drawn after each change; mynos-gx3x.11) */
+#define ARCH_TEXT_ON_FB
+#define ARCH_TEXT_CELLS_MOVE
+/* write-combining by the PAT (fbcon.c sets it, mem.h's PF_WC) */
+#define ARCH_PAT_WC
+void i386_fb_early(const void * multiboot_info);
+void i386_fb_map(void);
+void i386_fb_say(void);
+#define ARCH_FB_EARLY(I) i386_fb_early(I)
+#define ARCH_FB_LATE() (i386_fb_map(), i386_fb_say())
+
 /* ---- interrupts ---- */
 
 static inline void arch_irq_disable(void) { __asm__ volatile ("cli" ::: "memory"); }

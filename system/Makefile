@@ -60,8 +60,6 @@ ahcid: ../services/ahci/ahcid
 	$(STRIP) -o $@ $<
 ucdcd: ../services/ucdc/ucdcd
 	$(STRIP) -o $@ $<
-ehcid: ../services/ehci/ehcid
-	$(STRIP) -o $@ $<
 wifid: ../services/wifi/wifid
 	$(STRIP) -o $@ $<
 vchiqd: ../services/vc/vchiqd
@@ -75,7 +73,7 @@ ocamlc.byte: $(shell command -v ocamlc.byte 2>/dev/null || echo /opt/ocaml-5.5.2
 NUM_CMI = $(addprefix ../third_party/num/, num.cmi big_int.cmi nat.cmi ratio.cmi \
 	arith_status.cmi arith_flags.cmi int_misc.cmi)
 
-FILES = ../init/init.byte ../init/shutdown.byte ../init/reboot init.rc ocamlrun consoled kilo netd displayd soundd imaged mediad rtcd compd fontd jsd vblkd sdhcid usbd uaudiod umsd hidpadd pistatd hwinfo i2chid ahcid ucdcd ehcid wifid vchiqd ../httpd/httpd.byte \
+FILES = ../init/init.byte ../init/shutdown.byte ../init/reboot init.rc ocamlrun consoled kilo netd displayd soundd imaged mediad rtcd compd fontd jsd vblkd sdhcid usbd uaudiod umsd hidpadd pistatd hwinfo i2chid ahcid ucdcd wifid vchiqd ../httpd/httpd.byte \
 	../gui/gui.byte ../gui/welcome.byte ../gui/clock.byte ../gui/services.byte ../gui/terminal.byte \
 	../gui/agent_window.byte ../gui/ask.byte ../gui/approvals.byte ../gui/agents.byte ../gui/text.byte ../gui/wifi_window.byte ../gui/recordings.byte ../gui/system.byte ../gui/files.byte \
 	../gui/tour.byte ../gui/tour.txt ../gui/screensaver.byte ../gui/copied.byte \
@@ -103,7 +101,7 @@ FILES = ../init/init.byte ../init/shutdown.byte ../init/reboot init.rc ocamlrun 
 	../mynos-lib/ocaml/tracer.cmi ../mynos-lib/ocaml/json.cmi ../mynos-lib/ocaml/http.cmi \
 	../mynos-lib/ocaml/llm.cmi ../mynos-lib/ocaml/tools.cmi \
 	../mynos-lib/ocaml/gfx.cmi ../mynos-lib/ocaml/display.cmi ../mynos-lib/ocaml/gui.cmi \
-	../mynos-lib/ocaml/sound.cmi ../mynos-lib/ocaml/media.cmi ../mynos-lib/ocaml/machine.cmi ../mynos-lib/ocaml/thread_info.cmi ../mynos-lib/ocaml/jobs.cmi ../mynos-lib/ocaml/images.cmi ../mynos-lib/ocaml/picture.cmi ../mynos-lib/ocaml/js.cmi ../mynos-lib/ocaml/textarea.cmi ../mynos-lib/ocaml/clipboard.cmi ../mynos-lib/ocaml/pager.cmi \
+	../mynos-lib/ocaml/sound.cmi ../mynos-lib/ocaml/media.cmi ../mynos-lib/ocaml/machine.cmi ../mynos-lib/ocaml/cpus.cmi ../mynos-lib/ocaml/thread_info.cmi ../mynos-lib/ocaml/jobs.cmi ../mynos-lib/ocaml/images.cmi ../mynos-lib/ocaml/picture.cmi ../mynos-lib/ocaml/js.cmi ../mynos-lib/ocaml/textarea.cmi ../mynos-lib/ocaml/clipboard.cmi ../mynos-lib/ocaml/pager.cmi \
 	../mynos-lib/ocaml/power.cmi ../mynos-lib/ocaml/supervisor.cmi ../mynos-lib/ocaml/timed.cmi ../mynos-lib/ocaml/agent.cmi ../mynos-lib/ocaml/voice.cmi ../mynos-lib/ocaml/approvals.cmi ../mynos-lib/ocaml/agents.cmi ../mynos-lib/ocaml/board.cmi ../mynos-lib/ocaml/tracing.cmi \
 	../mynos-lib/ocaml/comp.cmi ../mynos-lib/ocaml/fontd.cmi \
 	../tests/hello/hello.byte ../tests/spawn/child.byte \
@@ -125,4 +123,4 @@ $(DISK):
 	rm -f $@.readme
 
 clean:
-	rm -f ocamlrun consoled kilo netd displayd soundd imaged mediad rtcd compd fontd jsd vblkd sdhcid usbd uaudiod umsd hidpadd pistatd hwinfo i2chid ahcid ucdcd ehcid wifid vchiqd ocamlc.byte ramdisk.dsk
+	rm -f ocamlrun consoled kilo netd displayd soundd imaged mediad rtcd compd fontd jsd vblkd sdhcid usbd uaudiod umsd hidpadd pistatd hwinfo i2chid ahcid ucdcd wifid vchiqd ocamlc.byte ramdisk.dsk

@@ -2,9 +2,10 @@
 
 The system at work, in a window, updated once a second:
 
-- the processors' load (all of them together: on x86-64 MyNOS runs on
-  several, and the title says how many) and the memory in use, each
-  with a graph of its last two minutes;
+- the processors' load (all of them together: on x86-64 and the
+  Raspberry Pis MyNOS runs on several, and the title says how many) and
+  the memory in use, each with a graph of its last two minutes; under
+  the processors' graph, each one's load (`CPU0`, `CPU1`, ...) as a bar;
 - the file systems, `/` (the RAM disk), `/tmp` and `/disk`: used and
   total space;
 - on a Raspberry Pi, its ARM clock (now, of its maximum), its temperature
@@ -23,8 +24,10 @@ Ending a service is allowed and shown: `init` starts it again.
 
 The numbers are the kernel's, through system call 38
 (`Mynos.process_stats`): CPU time in ticks of 10 ms, memory in pages of
-4 KB, page faults as `ps -f` counts them. A MyNOS older than
-2026-11-23 does not have that call: sysmonitor then says so.
+4 KB, page faults as `ps -f` counts them; each processor's load from
+the kernel's counters of its idle time, in cycles (the module `Cpus`,
+whose primitive came after MyNOS 1.0.2: sysmonitor 1.2 needs a MyNOS as
+new, and `pkg` says so on an older one).
 
 Start it from the menu's Applications, or with `sysmonitor &` in a
 Terminal.
