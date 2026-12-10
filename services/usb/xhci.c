@@ -145,6 +145,7 @@ struct trb { unsigned long param; unsigned int status, control; };
 #define T_ISOCH           5
 #define T_LINK            6
 #define T_ENABLE_SLOT     9
+#define T_NOOP_CMD        23
 #define T_DISABLE_SLOT    10
 #define T_ADDRESS_DEVICE  11
 #define T_CONFIGURE_EP    12
@@ -1176,6 +1177,9 @@ struct usb_hc * xhci_find(void)
         mynos_sleep(500000);            /* the ports' connections seen */
         if (any_connected() || k == 1) {
           mynos_log("usbd: the RP1's USB %d at %lx\n", k, rp1[b]);
+          /* the controller reaching RAM (its rings): a no-op's completion */
+          mynos_log("usbd: a no-op command: %d (1: done; USBSTS %08x)\n",
+                    command(0, 0, TRB_TYPE(T_NOOP_CMD), NULL), R32(op, USBSTS));
           return &hc;
         }
         R32(op, USBCMD) &= ~CMD_RS;     /* none here: the other */

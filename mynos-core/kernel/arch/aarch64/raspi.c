@@ -626,9 +626,20 @@ static void pcie5_report(void)
   p = str(p, " in3 ");
   p = hex8(p, R(PCIE2 + 0x4040));
   p = hex8(p, R(PCIE2 + 0x403C));
+  p = str(p, " remap2 ");
+  p = hex8(p, R(PCIE2 + 0x40B8));
+  p = hex8(p, R(PCIE2 + 0x40B4));
   *p = 0;
   raspi_fb_pin(2, t);
   printk(t); printk("\n");
+  /* the RP1 reaches RAM at PCIe 0x10_0000_0000 + its address (Linux's
+     bcm2712-rpi-5-b.dts, the RP1's dma-ranges); the firmware leaves the
+     way in (BAR2, 64 GB) at PCIe 0: moved there, as Linux's brcmstb does
+     (the size kept, its UBUS remap to RAM's 0) */
+  R(PCIE2 + 0x4034) = R(PCIE2 + 0x4034) & 0x1F;        /* the size kept (64 GB) */
+  R(PCIE2 + 0x4038) = 0x10;
+  R(PCIE2 + 0x40B4) = 1;                               /* RAM's 0, access on */
+  R(PCIE2 + 0x40B8) = 0;
   R(PCIE2 + 0x9000) = 1u << 20;             /* bus 1, device 0, function 0: the RP1 */
   p = str(t, "rp1 id ");
   p = hex8(p, R(PCIE2 + 0x8000));
