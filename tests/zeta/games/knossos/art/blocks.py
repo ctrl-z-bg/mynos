@@ -35,12 +35,15 @@ ashlar = solid(lambda x, y: '-', lambda x, h: '-' if joint_l(x, h) else 'X',
                lambda x, h: '-' if joint_r(x, h) else hatch(x, h))
 
 # the floor: gypsum slabs, their joints along the axes (each tile draws its
-# two far edges: the near ones are its neighbours')
-def floor():
+# two far edges: the near ones are its neighbours'); a light stipple on
+# them, in rows along the axes, so a pit (no slab: black) shows at once
+def floor(stipple=True):
     g = grid()
     for x in range(32):
         for y in range(ftop(x), ybot(x) + 1):
             g[y][x] = 'X' if y == ftop(x) else '-'
+            u, v = x - 2 * y, x + 2 * y        # along the two axes
+            if stipple and y > ftop(x) + 1 and y < ybot(x) and u % 8 == 4 and v % 8 == 0: g[y][x] = 'X'
     return g
 
 # a larnax: a Minoan clay chest; its lid (a rim round the top), a painted
