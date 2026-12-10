@@ -11,7 +11,8 @@
 # processor of 32 bits): GRUB for a BIOS in the MBR and the gap before the
 # partition, and MyNOS for the i386 beside the x86-64's (boot/mynos/i386,
 # if it is built: tools/build-all.sh); a processor without long mode
-# starts the i386's, in VGA's text, another the x86-64's in a VBE mode.
+# starts the i386's in a VBE mode (its console and windows on it; an entry
+# keeps VGA's text), another the x86-64's in a VBE mode.
 # I386=0 leaves the i386's out.
 #
 # Usage: tools/make-usb-pc.sh [OUT [SIZE_MB]]   (tmp/mynos-pc.img, 512)
@@ -90,6 +91,15 @@ CFG
 if [ -n "$i386" ]; then
     cat >> "$w/grub.cfg" <<CFG
 menuentry "MyNOS $version (i386: a PC of 32 bits, with a BIOS)" {
+    set gfxpayload=1024x600x32,1024x768x32,800x600x32,auto
+    multiboot /boot/mynos/i386/kernel.elf
+    module /boot/mynos/i386/ocamlrun ocamlrun
+    module /boot/mynos/i386/registry registry
+    module /boot/mynos/i386/memrofsd memrofsd
+    module /boot/mynos/i386/ramdisk.dsk ramdisk.dsk
+    boot
+}
+menuentry "MyNOS $version (i386, VGA's text only: no graphical session)" {
     set gfxpayload=text
     multiboot /boot/mynos/i386/kernel.elf
     module /boot/mynos/i386/ocamlrun ocamlrun

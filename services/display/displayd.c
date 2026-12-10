@@ -292,7 +292,7 @@ static int pifb = 0;                     /* the screen is a Pi's (or a PC's firm
    arch/x86_64/fbcon.c), through the same call: its mode is the
    firmware's, fixed (op 3 says it), the session at that size */
 static int pifb_fixed = 0;
-#if defined __aarch64__ || defined __x86_64__
+#if defined __aarch64__ || defined __x86_64__ || defined __i386__
 static unsigned long pifb_phys, pifb_bytes;
 static unsigned int * pifb_map;
 
