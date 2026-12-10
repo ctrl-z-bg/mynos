@@ -5,13 +5,14 @@ B = ../../build/rtc-host
 HCC = gcc
 HCFLAGS = -O1 -Wall -I$(TP)/mbedtls/include -I../../services/rtc -DMBEDTLS_USER_CONFIG_FILE='"rtc_mbedtls.h"' 
 
-host: $(B)/test_srtp $(B)/test_stun $(B)/test_dtls $(B)/test_call
+host: $(B)/test_srtp $(B)/test_stun $(B)/test_dtls $(B)/test_sctp $(B)/test_call
 	$(B)/test_srtp
 	$(B)/test_stun
 	$(B)/test_dtls
+	$(B)/test_sctp
 	$(B)/test_call
 
-$(B)/libmbed.a: ../../services/rtc/rtc_mbedtls.h
+$(B)/libmbed.a: ../../services/rtc/rtc_mbedtls.h $(TP)/mbedtls/library/ssl_misc.h $(TP)/mbedtls/include/mbedtls/ssl.h
 	mkdir -p $(B)/mbed
 	cd $(B)/mbed && for f in ../../../third_party/mbedtls/library/*.c; do $(HCC) -O1 -I../../../third_party/mbedtls/include -I../../../third_party/mbedtls/library -I../../../services/rtc -DMBEDTLS_USER_CONFIG_FILE='"rtc_mbedtls.h"' -c $$f || exit 1; done
 	ar rcs $@ $(B)/mbed/*.o
@@ -34,6 +35,9 @@ $(B)/libopus.a:
 	for f in $(OPUS_SRC); do $(HCC) -O2 $(OPUS_FLAGS) -c $$f -o $(B)/opus/$$(basename $$(dirname $$f))_$$(basename $$f .c).o || exit 1; done
 	ar rcs $@ $(B)/opus/*.o
 
-RTC_SRC = ../../services/rtc/pc.c ../../services/rtc/stun.c ../../services/rtc/dtls.c ../../services/rtc/srtp.c
-$(B)/test_call: test_call.c $(RTC_SRC) ../../services/rtc/pc.h $(B)/libmbed.a $(B)/libopus.a
+RTC_SRC = ../../services/rtc/pc.c ../../services/rtc/stun.c ../../services/rtc/dtls.c ../../services/rtc/srtp.c ../../services/rtc/sctp.c
+$(B)/test_sctp: test_sctp.c ../../services/rtc/sctp.c ../../services/rtc/sctp.h ../../services/rtc/dtls.c $(B)/libmbed.a
+	$(HCC) $(HCFLAGS) -o $@ test_sctp.c ../../services/rtc/sctp.c ../../services/rtc/dtls.c ../../services/rtc/srtp.c $(B)/libmbed.a
+
+$(B)/test_call: test_call.c $(RTC_SRC) ../../services/rtc/pc.h ../../services/rtc/sctp.h $(B)/libmbed.a $(B)/libopus.a
 	$(HCC) $(HCFLAGS) -I$(TP)/opus/include -o $@ test_call.c $(RTC_SRC) $(B)/libmbed.a $(B)/libopus.a -lm

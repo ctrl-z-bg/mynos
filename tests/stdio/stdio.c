@@ -23,8 +23,25 @@
 #include <sys/stat.h>
 #include <poll.h>
 #include <sys/resource.h>
+#include <termios.h>
 
 static int failures = 0;
+
+/* the console's answer to a question written to it (raw mode): read up to
+   its final byte, waiting at most 2 s for each piece; ESC shown as ^[ */
+static void answer(const char * question, char final, char * out, int max)
+{
+  char c;
+  int n = 0;
+  struct pollfd p = { 0, POLLIN, 0 };
+  write(1, question, strlen(question));
+  while (n < max - 3 && poll(&p, 1, 2000) == 1 && read(0, &c, 1) == 1) {
+    if (c == 0x1B) { out[n++] = '^'; out[n++] = '['; }
+    else out[n++] = c;
+    if (c == final) break;
+  }
+  out[n] = 0;
+}
 
 static void check(const char * what, int ok)
 {
@@ -137,6 +154,25 @@ int main(void)
     close(fd);
     if ((mf = fopen(path, "r")) != NULL) { if (!fgets(back, sizeof back, mf)) back[0] = 0; fclose(mf); }
     check("mmap MAP_SHARED: the change written to the file", ok && strcmp(back, "mapped file: HELLO\n") == 0);
+  }
+
+  /* the kernel console answers a program's questions on its input, as a
+     terminal does (mynos-racb): the cursor's place (the character sets
+     chosen on the way, ESC ( B and ESC ) 0, are not printed: the cursor
+     stays), and what terminal it is */
+  if (isatty(0) && isatty(1)) {
+    struct termios t, raw;
+    char pos[32], da[32];
+    tcgetattr(0, &t);
+    raw = t;
+    raw.c_lflag &= ~(ICANON | ECHO);
+    raw.c_cc[VMIN] = 1;
+    raw.c_cc[VTIME] = 0;
+    tcsetattr(0, TCSANOW, &raw);
+    answer("\0337\033[5;7H\033(B\033)0\033[6n", 'R', pos, sizeof pos);
+    answer("\0338\033[c", 'c', da, sizeof da);
+    tcsetattr(0, TCSANOW, &t);
+    printf("stdio: the console's answers [%s] [%s]\n", pos, da);
   }
 
   /* standard input: the console, or what the shell redirected. poll

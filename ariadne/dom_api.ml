@@ -1255,6 +1255,16 @@ let rec call_ t op (args : string list) : string list =
       | None -> n in
     h (up (node t n))
   | "children", [ n ] -> many (Dom.children (node t n))
+  (* a node's first and last children (the prelude's firstChild,
+     lastChild): all of its children, "a" first, when they are 500 or
+     fewer (each one's parent and siblings known to the prelude, a walk's
+     next steps); else the two, "e" first: a long list's first child after
+     each change of the tree was all of it, 2000 handles made, 0.27 ms on
+     x86-64 (mynos-3a9g.89.8) *)
+  | "ends", [ n ] ->
+    let n = node t n in
+    let rec few k = function None -> true | Some (c : Dom.node) -> k < 500 && few (k + 1) c.next in
+    if few 0 n.first_child then "a" :: many (Dom.children n) else "e" :: opt n.first_child @ opt n.last_child
   | "elements", [ n ] -> many (List.filter is_element (Dom.children (node t n)))
   | "next", [ n ] -> opt (node t n).next
   | "prev", [ n ] -> opt (node t n).prev
@@ -1375,6 +1385,8 @@ let rec call_ t op (args : string list) : string list =
     (match Sys.getenv_opt "ARIADNE_PRESCRIPT" with
      | Some f when f <> "" -> (try [ In_channel.with_open_bin f In_channel.input_all ] with _ -> [])
      | _ -> [])
+  (* (ARIADNE_DEBUG: the scripts' own traces too, webrtc.js's) *)
+  | "debugging", [] -> if Sys.getenv_opt "ARIADNE_DEBUG" <> None then [ "1" ] else []
   | "trustworthy", [ origin ] ->
     (match Sys.getenv_opt "ARIADNE_TRUSTWORTHY" with
      | Some l when List.mem origin (List.map String.trim (String.split_on_char ',' l)) -> [ "1" ]

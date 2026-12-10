@@ -85,6 +85,22 @@ type _ request =
           on until the peer's end ([shutdown(SHUT_WR)]). A [Send] after it
           fails with ["sending shut down"]. Not on a TLS socket. A netd
           older than 2026-12-02 answers ["unknown request"]. *)
+  | Wg_up : string -> unit request
+      (** WireGuard (doc/decisions/wireguard.md): the interface wg0 set up
+          from a configuration in wg-quick's format, in place of the one it
+          had: [[Interface]] with [PrivateKey], [Address] (one IPv4
+          address and its [/BITS]) and [ListenPort] (none: any), then a
+          [[Peer]] for each peer, with [PublicKey], [AllowedIPs] (the
+          addresses routed to it, and those it may send from),
+          [Endpoint] ([ADDRESS:PORT]: a name must be resolved first, as
+          the command [wg] does), [PresharedKey], [PersistentKeepalive].
+          wg-quick's [DNS], [Table], [PostUp] and the like are ignored.
+          The error names the line. A netd older than 2026-12-03 answers
+          ["unknown request"]. *)
+  | Wg_show : string request
+      (** wg0 as [wg show] tells it; [""] when it is down *)
+  | Wg_down : unit request
+      (** wg0 taken down, its keys forgotten *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
 

@@ -164,8 +164,36 @@ static char attr = CHAR_USER_ATTRIB;
 /* escape sequence parser */
 static int esc_state = 0;             /* 0: text, 1: after ESC, 2: CSI,
                                          3: a control string (OSC...),
-                                         4: an ESC in it */
-static int params[8], nparams, private_mark;
+                                         4: an ESC in it, 5: ESC and an
+                                         intermediate (ESC ( B...) */
+static int params[8], nparams;
+static char private_mark;             /* CSI's ?, > or =; 0: none */
+static int csi_inter;                 /* CSI had intermediates (CSI ! p...) */
+
+/* what the terminal answers (DSR, DA, as the Terminal window's gui/vt.ml):
+   kept for the program's input, which consoled owns: it takes them with
+   native call 44 when the program reads (or asks whether it may) */
+#define ANSWERS_MAX 64
+static char answers[ANSWERS_MAX];
+static uint32_t answers_len = 0;
+
+static void answer(const char * s)
+{
+  while (*s && answers_len < ANSWERS_MAX) answers[answers_len++] = *s++;
+}
+
+/* the answers owed, taken (native call 44): how many bytes, at most max */
+int _mynos_syscall_answers(char * buf, uint32_t max) {
+  uint32_t n = answers_len < max ? answers_len : max;
+  char rest[ANSWERS_MAX];
+  if (n == 0) return 0;
+  if (!__mem_userArea(buf, n)) return MYNOS_ERR_INVALID;
+  kmemcpy(buf, answers, n);
+  answers_len -= n;                   /* the rest, kept for the next call */
+  kmemcpy(rest, answers + n, answers_len);
+  kmemcpy(answers, rest, answers_len);
+  return (int)n;
+}
 
 /* the screen saved by the alternate screen (CSI ?1049h / ?47h) */
 static char saved_screen[2 * COLUMNS * ROWS];
@@ -482,6 +510,33 @@ static void csi(char final)
     }
     return;
   }
+  if (csi_inter) return;              /* CSI ! p, CSI SP q...: not ours */
+  if (final == 'c' && private_mark == '>') {        /* DA2: a VT220, 1.0 */
+    answer("\x1b[>1;10;0c");
+    return;
+  }
+  if (!private_mark && final == 'c') {              /* DA: a VT100 with AVO */
+    if (param(0, 0) == 0) answer("\x1b[?1;2c");
+    return;
+  }
+  if (!private_mark && final == 'n') {              /* DSR: the status, the cursor */
+    if (param(0, 0) == 5) answer("\x1b[0n");
+    else if (param(0, 0) == 6) {
+      char s[16];
+      int i = 0, v, k;
+      s[i++] = 0x1B; s[i++] = '[';
+      for (k = 0; k < 2; k++) {
+        v = (k == 0 ? row : col) + 1;
+        if (v >= 100) s[i++] = '0' + v / 100;
+        if (v >= 10) s[i++] = '0' + v / 10 % 10;
+        s[i++] = '0' + v % 10;
+        s[i++] = k == 0 ? ';' : 'R';
+      }
+      s[i] = 0;
+      answer(s);
+    }
+    return;
+  }
   if (view) view_set(0);
   wrap_pending = 0;
   if (private_mark) {                 /* CSI ? ... h / l */
@@ -547,7 +602,7 @@ static void csi(char final)
   case 'm': sgr(); break;
   case 's': saved_row = row; saved_col = col; break;
   case 'u': row = saved_row; col = saved_col; break;
-  default: break;                     /* r (scroll region), n, ... */
+  default: break;                     /* r (scroll region), ... */
   }
   if (row < 0) row = 0;
   if (row >= ROWS) row = ROWS - 1;
@@ -558,21 +613,29 @@ static void csi(char final)
 /* a character of a program's output */
 static void term_char(char c)
 {
-  if (esc_state >= 3) {               /* a control string: ignored up to */
+  if (esc_state == 3 || esc_state == 4) {   /* a control string: ignored up to */
     if (c == 0x07 || c == 0x18 || c == 0x1A ||   /* BEL (or CAN, SUB: cancelled) */
         (esc_state == 4 && c == '\\'))           /* or ST, ESC \ */
       esc_state = 0;
     else esc_state = c == 0x1B ? 4 : 3;
     return;
   }
+  if (esc_state == 5) {               /* ESC, intermediates: up to the final */
+    if (c == 0x1B) esc_state = 1;
+    else if ((unsigned char)c >= 0x30) esc_state = 0;
+    return;
+  }
   if (esc_state == 1) {               /* after ESC */
     esc_state = 0;
-    if (c == ']' || c == 'P' || c == '_' || c == '^' || c == 'X')
+    if (c >= 0x20 && c <= 0x2F)       /* ESC ( B, ESC ) 0 (character sets), */
+      esc_state = 5;                  /* ESC # 8, ESC % G...: ignored */
+    else if (c == ']' || c == 'P' || c == '_' || c == '^' || c == 'X')
       esc_state = 3;                  /* OSC (titles, cwd, links, marks), DCS, APC, PM, SOS */
     else if (c == '[') {
       esc_state = 2;
       nparams = 0;
       private_mark = 0;
+      csi_inter = 0;
       params[0] = 0;
     } else if (c == 'E') newline();               /* NEL: next line */
     else if (c == 'D') {                           /* IND: down, scrolling */
@@ -592,7 +655,9 @@ static void term_char(char c)
       if (nparams == 0) nparams = 1;
       if (nparams < 8) params[nparams++] = 0;
     } else if (c == '?' || c == '>' || c == '=') {
-      private_mark = 1;
+      private_mark = c;
+    } else if (c >= 0x20 && c <= 0x2F) {
+      csi_inter = 1;
     } else if (c >= 0x40 && c <= 0x7E) {
       esc_state = 0;
       csi(c);

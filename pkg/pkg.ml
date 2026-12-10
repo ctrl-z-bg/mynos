@@ -1025,7 +1025,7 @@ let info name =
   | None -> say_line "not installed"
 
 let usage () =
-  prerr_endline "usage: pkg list [-i | -c CATEGORY] | categories | search WORD | info NAME | install [-s] NAME... | remove [-f] NAME... | optimize [-u | -f] NAME... | use SERVICE [PROVIDER] | update | upgrade";
+  prerr_endline "usage: pkg list [-i | -c CATEGORY] | categories | search WORD | info NAME | install [-s] NAME... | remove [-f] NAME... | optimize [-u | -f] NAME... | use SERVICE [PROVIDER] | update | upgrade | check NAME";
   exit 2
 
 let () =

@@ -20,6 +20,13 @@
 #include "stun.h"
 #include "dtls.h"
 #include "srtp.h"
+#include "sctp.h"
+
+#define MAXDC 256                   /* data channels a connection */
+enum { DC_CONNECTING, DC_OPEN, DC_CLOSING, DC_CLOSED };
+struct dc { int used, id, state, negotiated, ordered, max_rtx, max_ms, reset_out; char label[256], proto[256]; };
+struct pc;
+static void sctp_maybe(struct pc * p);
 
 #define MAXLOCAL 8
 #define MAXREMOTE 16
@@ -50,9 +57,27 @@ struct pair {
 
 /* an m-line: its kind, mid, direction ("reject": port 0), and, a remote
    one's, the payload type answered (Opus's, VP8's or the first codec's) */
-struct mline { char kind[12], mid[33], dir[10], codec[32]; int pt; };
+struct mline { char kind[12], mid[33], dir[10], codec[32]; int pt; uint32_t ssrc; };
 
 struct slot { int used; uint16_t seq; int len; uint8_t data[1500]; };
+
+/* a received audio stream: its decoder and jitter buffer; recv[0] the
+   connection's (an unsignaled SSRC, one at a time), the others bound to
+   an m-line (its mid), the SSRC the remote's a=ssrc names (an SFU's
+   speakers, each its own line: Meet's three) */
+#define MAXRX 8
+struct recv {
+  int used;
+  char mid[33];
+  uint32_t ssrc;
+  OpusDecoder * dec;
+  struct slot jb[JITTER];
+  int jb_started;
+  uint16_t next_seq;
+  long long last_rtp;
+  int16_t out[FRAME * 3];
+  int nout;
+};
 
 struct pc {
   struct pc_callbacks cb;
@@ -78,6 +103,11 @@ struct pc {
   char stream[37], track[37], cname[17];
   int remote_pt;
   struct mline rm[MAXM];                         /* the remote description's */
+  /* a video line that sends (no camera: nothing sent): its SSRC and its
+     RTX's, its track's id, as Chrome describes one (Meet builds its
+     streams from them) */
+  uint32_t vssrc[MAXM][2];
+  char vtrack[MAXM][37];
   int nrm;
   /* sending */
   uint32_t ssrc;
@@ -88,15 +118,13 @@ struct pc {
   int16_t pending[FRAME];
   int npending;
   /* receiving */
-  OpusDecoder * dec;
-  struct slot jb[JITTER];
-  int jb_started;
-  uint16_t next_seq;
-  uint32_t rx_ssrc;                              /* the stream played (one at a time) */
-  long long last_rtp;
-  int16_t out[FRAME * 3];
-  int nout;
+  struct recv recv[MAXRX];
   struct pc_stats stats;
+  /* data channels: the association, once both descriptions have an
+     application line (sctp_local: ours, sctp_remote: theirs) and DTLS is up */
+  struct sctp * sctp;
+  int sctp_local, sctp_remote;
+  struct dc dc[MAXDC];
 };
 
 static long long now_ms(void)
@@ -164,8 +192,9 @@ struct pc * pc_new(const struct pc_callbacks * cb, void * arg)
   strcpy(p->conn_state, "new");
   p->cert = dtls_cert_new();
   p->enc = opus_encoder_create(48000, 1, OPUS_APPLICATION_VOIP, &err);
-  p->dec = opus_decoder_create(48000, 1, &err);
-  if (!p->cert || !p->enc || !p->dec) { pc_free(p); return NULL; }
+  p->recv[0].dec = opus_decoder_create(48000, 1, &err);
+  p->recv[0].used = 1;
+  if (!p->cert || !p->enc || !p->recv[0].dec) { pc_free(p); return NULL; }
   opus_encoder_ctl(p->enc, OPUS_SET_BITRATE(32000));
   opus_encoder_ctl(p->enc, OPUS_SET_INBAND_FEC(1));
   opus_encoder_ctl(p->enc, OPUS_SET_PACKET_LOSS_PERC(5));
@@ -175,11 +204,15 @@ struct pc * pc_new(const struct pc_callbacks * cb, void * arg)
 void pc_free(struct pc * p)
 {
   if (!p) return;
+  if (p->sctp) sctp_free(p->sctp);
   if (p->dtls) dtls_free(p->dtls);
   if (p->cert) dtls_cert_free(p->cert);
   if (p->srtp_ready) { srtp_free(&p->tx); srtp_free(&p->rx); }
   if (p->enc) opus_encoder_destroy(p->enc);
-  if (p->dec) opus_decoder_destroy(p->dec);
+  {
+    int k;
+    for (k = 0; k < MAXRX; k++) if (p->recv[k].dec) opus_decoder_destroy(p->recv[k].dec);
+  }
   free(p);
 }
 
@@ -334,16 +367,34 @@ static char * describe(struct pc * p, int offer, const char * layout)
   ADD("\r\na=msid-semantic: WMS %s\r\n", p->stream);
   for (i = 0; i < nm; i++) {
     const struct mline * r = offer ? NULL : remote_line(p, m[i].mid);
-    int audio = !strcmp(m[i].kind, "audio"), video = !strcmp(m[i].kind, "video");
+    int audio = !strcmp(m[i].kind, "audio"), video = !strcmp(m[i].kind, "video"), app = !strcmp(m[i].kind, "application");
     int pt = audio ? (r && r->pt ? r->pt : p->remote_pt) : r && r->pt ? r->pt : PT_VP8;
     const char * codec = audio ? "opus/48000/2" : r && r->codec[0] ? r->codec : "VP8/90000";
+    if (app && strcmp(m[i].dir, "reject")) {
+      /* (data channels: SCTP over DTLS, RFC 8841) */
+      ADD("m=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\n");
+      ADD("a=ice-ufrag:%s\r\na=ice-pwd:%s\r\na=ice-options:trickle\r\n", p->lufrag, p->lpwd);
+      ADD("a=fingerprint:%s\r\na=setup:%s\r\na=mid:%s\r\n", dtls_cert_fingerprint(p->cert), offer ? "actpass" : "active", m[i].mid);
+      ADD("a=sctp-port:%d\r\na=max-message-size:%d\r\n", SCTP_PORT, SCTP_MAX_MESSAGE);
+      if (first) for (k = 0; k < p->nlocal; k++) { cand_line(&p->local[k], line, sizeof line); ADD("a=%s\r\n", line); }
+      first = 0;
+      p->sctp_local = 1;
+      continue;
+    }
     if (!strcmp(m[i].dir, "reject") || (!audio && !video)) {
       if (!audio && !video) ADD("m=%s 0 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\na=mid:%s\r\n", m[i].kind, m[i].mid);
       else ADD("m=%s 0 UDP/TLS/RTP/SAVPF %d\r\nc=IN IP4 0.0.0.0\r\na=mid:%s\r\na=inactive\r\na=rtpmap:%d %s\r\n",
                m[i].kind, pt, m[i].mid, pt, codec);
       continue;
     }
-    ADD("m=%s 9 UDP/TLS/RTP/SAVPF %d\r\nc=IN IP4 0.0.0.0\r\na=rtcp:9 IN IP4 0.0.0.0\r\n", m[i].kind, pt);
+    {
+      /* (a video line that sends, offered: VP8 and its RTX, Chrome's
+         form; its SSRCs and track id the line's, kept) */
+      int vsend = video && offer && strstr(m[i].dir, "send") && i < MAXM;
+      if (vsend && !p->vssrc[i][0]) { rnd(p->vssrc[i], 8); uuid(p->vtrack[i]); }
+      if (vsend) ADD("m=video 9 UDP/TLS/RTP/SAVPF %d %d\r\nc=IN IP4 0.0.0.0\r\na=rtcp:9 IN IP4 0.0.0.0\r\n", pt, pt + 1);
+      else ADD("m=%s 9 UDP/TLS/RTP/SAVPF %d\r\nc=IN IP4 0.0.0.0\r\na=rtcp:9 IN IP4 0.0.0.0\r\n", m[i].kind, pt);
+    }
     ADD("a=ice-ufrag:%s\r\na=ice-pwd:%s\r\na=ice-options:trickle\r\n", p->lufrag, p->lpwd);
     ADD("a=fingerprint:%s\r\n", dtls_cert_fingerprint(p->cert));
     /* (the offerer lets the answerer choose; we answer as DTLS's client) */
@@ -353,11 +404,18 @@ static char * describe(struct pc * p, int offer, const char * layout)
     if (audio) ADD("a=fmtp:%d minptime=10;useinbandfec=1\r\n", pt);
     if (audio && primary == 1 && strstr(m[i].dir, "send"))
       ADD("a=ssrc:%u cname:%s\r\na=ssrc:%u msid:%s %s\r\n", p->ssrc, p->cname, p->ssrc, p->stream, p->track);
+    if (video && offer && strstr(m[i].dir, "send") && i < MAXM) {
+      uint32_t v = p->vssrc[i][0], x = p->vssrc[i][1];
+      ADD("a=msid:%s %s\r\na=rtpmap:%d rtx/90000\r\na=fmtp:%d apt=%d\r\n", p->stream, p->vtrack[i], pt + 1, pt + 1, pt);
+      ADD("a=ssrc-group:FID %u %u\r\na=ssrc:%u cname:%s\r\na=ssrc:%u msid:%s %s\r\na=ssrc:%u cname:%s\r\na=ssrc:%u msid:%s %s\r\n",
+          v, x, v, p->cname, v, p->stream, p->vtrack[i], x, p->cname, x, p->stream, p->vtrack[i]);
+    }
     if (first) for (k = 0; k < p->nlocal; k++) { cand_line(&p->local[k], line, sizeof line); ADD("a=%s\r\n", line); }
     first = 0;
   }
 #undef ADD
   if (n >= size) { free(s); return NULL; }
+  sctp_maybe(p);
   return s;
 }
 
@@ -399,8 +457,10 @@ int pc_set_remote(struct pc * p, const char * sdp, int is_offer)
         snprintf(cur->mid, sizeof cur->mid, "%d", p->nrm - 1);
       }
       if (strncmp(line, "m=audio", 7) == 0) audio = 1;
+      if (strncmp(line, "m=application ", 14) == 0 && atoi(line + 14) != 0 && strstr(line, "SCTP")) p->sctp_remote = 1;
     }
     else if (strncmp(line, "a=mid:", 6) == 0) { if (cur) snprintf(cur->mid, sizeof cur->mid, "%s", line + 6); }
+    else if (strncmp(line, "a=ssrc:", 7) == 0) { if (cur && !cur->ssrc) cur->ssrc = (uint32_t)strtoul(line + 7, NULL, 10); }
     else if (strncmp(line, "a=ice-ufrag:", 12) == 0) snprintf(p->rufrag, sizeof p->rufrag, "%s", line + 12);
     else if (strncmp(line, "a=ice-pwd:", 10) == 0) snprintf(p->rpwd, sizeof p->rpwd, "%s", line + 10);
     else if (strncmp(line, "a=fingerprint:", 14) == 0) snprintf(p->rfp, sizeof p->rfp, "%s", line + 14);
@@ -422,7 +482,8 @@ int pc_set_remote(struct pc * p, const char * sdp, int is_offer)
     }
     l = e ? e + strspn(e, "\r\n") : NULL;
   }
-  if (!audio || !has_opus) { error(p, "the remote description has no audio with Opus"); return -1; }
+  if (audio && !has_opus) { error(p, "the remote description's audio has no Opus"); return -1; }
+  if (!audio && !p->sctp_remote) { error(p, "the remote description has no audio nor data channels"); return -1; }
   if (!p->rufrag[0] || !p->rpwd[0]) { error(p, "the remote description has no ICE credentials"); return -1; }
   if (strncasecmp(p->rfp, "sha-256 ", 8) != 0) { error(p, "the remote description has no SHA-256 fingerprint"); return -1; }
   /* DTLS's roles (RFC 8842): an offer's actpass, we answer active (the
@@ -436,6 +497,16 @@ int pc_set_remote(struct pc * p, const char * sdp, int is_offer)
   }
   dtls_expect(p->dtls, p->rfp);
   if (strcmp(p->ice_state, "new") == 0 && p->nremote > 0) set_state(p, p->ice_state, "iceconnectionstate", "checking");
+  sctp_maybe(p);
+  /* (the bound streams' SSRCs: their lines' now) */
+  {
+    int k;
+    for (k = 1; k < MAXRX; k++) if (p->recv[k].used) {
+        const struct mline * m = remote_line(p, p->recv[k].mid);
+        uint32_t ssrc = m ? m->ssrc : 0;
+        if (ssrc != p->recv[k].ssrc) { p->recv[k].ssrc = ssrc; memset(p->recv[k].jb, 0, sizeof p->recv[k].jb); p->recv[k].jb_started = 0; }
+      }
+  }
   return 0;
 }
 
@@ -443,6 +514,8 @@ int pc_set_remote(struct pc * p, const char * sdp, int is_offer)
 
 static void send_to(struct pc * p, int l, uint32_t ip, int port, const uint8_t * d, int n)
 {
+  p->stats.dgrams_sent++;
+  p->stats.bytes_sent += (unsigned)n;
   p->cb.send(p->arg, l, ip, port, d, n);
 }
 
@@ -461,6 +534,8 @@ static void send_check(struct pc * p, struct pair * x, int consent)
   stun_add_integrity(&m, p->rpwd, (int)strlen(p->rpwd));
   stun_add_fingerprint(&m);
   if (!consent) { x->sent = now_ms(); x->tries++; x->state = P_PROGRESS; }
+  p->stats.requests_sent++;
+  if (consent) p->stats.consent_sent++;
   send_to(p, p->local[x->l].local, p->remote[x->r].ip, p->remote[x->r].port, m.buf, m.len);
 }
 
@@ -531,6 +606,7 @@ static void stun_in(struct pc * p, int l, uint32_t ip, int port, const uint8_t *
     int tbl;
     if (!u || ul <= (int)lu || memcmp(u, p->lufrag, lu) != 0 || u[lu] != ':') return;
     if (stun_check_integrity(&s, p->lpwd, (int)strlen(p->lpwd)) < 0) return;
+    p->stats.requests_received++;
     /* a role conflict (7.3.1.1): the larger tie-breaker controls */
     if ((tb = stun_attr(&s, p->controlling ? STUN_A_ICE_CONTROLLING : STUN_A_ICE_CONTROLLED, &tbl)) && tbl == 8) {
       for (k = 0; k < 8; k++) theirs = theirs << 8 | tb[k];
@@ -541,6 +617,7 @@ static void stun_in(struct pc * p, int l, uint32_t ip, int port, const uint8_t *
     if (!p->remote_set) return;                    /* (no credentials of theirs yet to check back) */
     r = add_remote(p, ip, port, C_PRFLX, prio);
     stun_reply(p, l, ip, port, &s, 0);
+    p->stats.responses_sent++;
     if (r < 0 || (i = pair_of(p, l, r)) < 0) return;
     if (stun_attr(&s, STUN_A_USE_CANDIDATE, NULL) && !p->controlling) p->pairs[i].nominated = 1;
     /* a triggered check (7.3.1.4): this pair, now */
@@ -550,10 +627,21 @@ static void stun_in(struct pc * p, int l, uint32_t ip, int port, const uint8_t *
   }
   if (cls != STUN_SUCCESS && cls != STUN_ERROR) return;
   if (stun_check_integrity(&s, p->rpwd, (int)strlen(p->rpwd)) < 0) return;
-  if (p->selected >= 0 && memcmp(s.txid, p->consent_tx, 12) == 0) { p->consent_ok = now_ms(); return; }
+  if (p->selected >= 0 && memcmp(s.txid, p->consent_tx, 12) == 0) {
+    p->consent_ok = now_ms();
+    p->stats.responses_received++;
+    p->stats.rtt_current = (double)(p->consent_ok - p->consent_sent) / 1000;
+    p->stats.rtt_total += p->stats.rtt_current; p->stats.rtt_count++;
+    return;
+  }
   for (i = 0; i < p->npairs; i++) {
     struct pair * x = &p->pairs[i];
     if (x->state != P_PROGRESS || memcmp(x->txid, s.txid, 12) != 0) continue;
+    p->stats.responses_received++;
+    if (cls == STUN_SUCCESS) {
+      p->stats.rtt_current = (double)(now_ms() - x->sent) / 1000;
+      p->stats.rtt_total += p->stats.rtt_current; p->stats.rtt_count++;
+    }
     if (cls == STUN_ERROR) {
       int el;
       const uint8_t * e = stun_attr(&s, STUN_A_ERROR_CODE, &el);
@@ -620,8 +708,10 @@ static void ice_tick(struct pc * p)
 static void dtls_progress(struct pc * p, int r)
 {
   if (r == DTLS_DONE && !p->srtp_ready) {
-    uint8_t sk[16], ss[14], rk[16], rs[14];
-    if (dtls_srtp_keys(p->dtls, sk, ss, rk, rs) < 0 || srtp_init(&p->tx, sk, ss) < 0 || srtp_init(&p->rx, rk, rs) < 0) {
+    uint8_t sk[SRTP_MAX_KEY], ss[SRTP_MAX_SALT], rk[SRTP_MAX_KEY], rs[SRTP_MAX_SALT];
+    int prof = dtls_srtp_profile(p->dtls);
+    if (dtls_srtp_keys(p->dtls, sk, ss, rk, rs) < 0 || srtp_init_profile(&p->tx, prof, sk, ss) < 0
+        || srtp_init_profile(&p->rx, prof, rk, rs) < 0) {
       error(p, "SRTP's keys could not be made");
       set_state(p, p->conn_state, "connectionstate", "failed");
       return;
@@ -629,6 +719,7 @@ static void dtls_progress(struct pc * p, int r)
     p->srtp_ready = 1;
     p->stats.connected = 1;
     set_state(p, p->conn_state, "connectionstate", "connected");
+    sctp_maybe(p);
   } else if (r == DTLS_FAILED) {
     char why[160];
     snprintf(why, sizeof why, "DTLS: %s", dtls_error(p->dtls));
@@ -642,22 +733,26 @@ static void dtls_progress(struct pc * p, int r)
 
 static void rtp_in(struct pc * p, uint8_t * d, int n)
 {
-  int len, h;
+  int len, h, k;
   uint32_t ssrc;
   uint16_t seq;
   struct slot * s;
+  struct recv * r;
   /* RTCP (RFC 5761: payload types 64 to 95 with the marker) */
   if (n >= 2 && d[1] >= 192 && d[1] <= 223) { srtcp_unprotect(&p->rx, d, n); return; }
   /* (only Opus's, before decrypting: a bundled video line's packets
-     dropped; one stream played at a time, another taken when it has been
-     quiet 300 ms, an SFU's speakers) */
+     dropped. Its stream: the one bound to the line whose a=ssrc names it;
+     else the connection's, one at a time, another taken when it has been
+     quiet 300 ms) */
   if (n < 12 || (d[1] & 0x7F) != p->remote_pt) return;
   ssrc = (uint32_t)d[8] << 24 | (uint32_t)d[9] << 16 | (uint32_t)d[10] << 8 | d[11];
-  if (ssrc != p->rx_ssrc) {
-    if (p->rx_ssrc && now_ms() - p->last_rtp < 300) return;
-    p->rx_ssrc = ssrc;
-    memset(p->jb, 0, sizeof p->jb);
-    p->jb_started = 0;
+  for (k = 1; k < MAXRX && !(p->recv[k].used && p->recv[k].ssrc == ssrc); k++) ;
+  r = &p->recv[k < MAXRX ? k : 0];
+  if (k == MAXRX && ssrc != r->ssrc) {
+    if (r->ssrc && now_ms() - r->last_rtp < 300) return;
+    r->ssrc = ssrc;
+    memset(r->jb, 0, sizeof r->jb);
+    r->jb_started = 0;
   }
   if ((len = srtp_unprotect(&p->rx, d, n)) < 0) return;
   h = 12 + 4 * (d[0] & 15);
@@ -665,12 +760,12 @@ static void rtp_in(struct pc * p, uint8_t * d, int n)
   if (d[0] & 0x20) { int pad = d[len - 1]; if (pad > len - h) return; len -= pad; }
   if (h >= len || len - h > 1500) return;
   seq = (uint16_t)(d[2] << 8 | d[3]);
-  if (p->jb_started && (int16_t)(seq - p->next_seq) < 0) return;   /* (too late) */
-  s = &p->jb[seq % JITTER];
+  if (r->jb_started && (int16_t)(seq - r->next_seq) < 0) return;   /* (too late) */
+  s = &r->jb[seq % JITTER];
   s->used = 1; s->seq = seq; s->len = len - h;
   memcpy(s->data, d + h, (size_t)(len - h));
   p->stats.received++;
-  p->last_rtp = now_ms();
+  r->last_rtp = now_ms();
 }
 
 int pc_send_audio(struct pc * p, const int16_t * pcm, int samples)
@@ -685,7 +780,7 @@ int pc_send_audio(struct pc * p, const int16_t * pcm, int samples)
       int n;
       p->npending = 0;
       if (!p->srtp_ready || p->selected < 0) continue;
-      n = opus_encode(p->enc, p->pending, FRAME, pkt + 12, 1500 - 12 - SRTP_TAG);
+      n = opus_encode(p->enc, p->pending, FRAME, pkt + 12, 1500 - 12 - SRTP_MAX_TAG);
       if (n < 0) continue;
       pkt[0] = 0x80; pkt[1] = (uint8_t)(p->remote_pt | (p->marker ? 0x80 : 0));
       pkt[2] = p->seq >> 8; pkt[3] = (uint8_t)p->seq;
@@ -704,53 +799,75 @@ int pc_send_audio(struct pc * p, const int16_t * pcm, int samples)
 /* the jitter buffer: playing from three packets held (60 ms); a missing
    packet from the next one's FEC, or concealed; behind more than ten
    (200 ms), skipped ahead */
-static void decode_next(struct pc * p)
+static void decode_next(struct pc * p, struct recv * r)
 {
-  struct slot * s = &p->jb[p->next_seq % JITTER], * after = &p->jb[(uint16_t)(p->next_seq + 1) % JITTER];
+  struct slot * s = &r->jb[r->next_seq % JITTER], * after = &r->jb[(uint16_t)(r->next_seq + 1) % JITTER];
   int n;
-  if (s->used && s->seq == p->next_seq) {
-    n = opus_decode(p->dec, s->data, s->len, p->out + p->nout, FRAME, 0);
+  if (s->used && s->seq == r->next_seq) {
+    n = opus_decode(r->dec, s->data, s->len, r->out + r->nout, FRAME, 0);
     s->used = 0;
-  } else if (after->used && after->seq == (uint16_t)(p->next_seq + 1)) {
-    n = opus_decode(p->dec, after->data, after->len, p->out + p->nout, FRAME, 1);
+  } else if (after->used && after->seq == (uint16_t)(r->next_seq + 1)) {
+    n = opus_decode(r->dec, after->data, after->len, r->out + r->nout, FRAME, 1);
     p->stats.lost++; p->stats.concealed++;
   } else {
-    n = opus_decode(p->dec, NULL, 0, p->out + p->nout, FRAME, 0);
+    n = opus_decode(r->dec, NULL, 0, r->out + r->nout, FRAME, 0);
     p->stats.concealed++;
   }
-  if (n > 0) p->nout += n;
-  p->next_seq++;
+  if (n > 0) r->nout += n;
+  r->next_seq++;
 }
 
-int pc_pull_audio(struct pc * p, int16_t * pcm, int samples)
+int pc_pull_stream(struct pc * p, int k, int16_t * pcm, int samples)
 {
   int i, held = 0, done = 0;
   uint16_t low = 0;
-  for (i = 0; i < JITTER; i++) if (p->jb[i].used) {
-      if (!held || (int16_t)(p->jb[i].seq - low) < 0) low = p->jb[i].seq;
+  struct recv * r = k >= 0 && k < MAXRX && p->recv[k].used && p->recv[k].dec ? &p->recv[k] : NULL;
+  if (!r) { memset(pcm, 0, (size_t)samples * 2); return samples; }
+  for (i = 0; i < JITTER; i++) if (r->jb[i].used) {
+      if (!held || (int16_t)(r->jb[i].seq - low) < 0) low = r->jb[i].seq;
       held++;
     }
-  if (!p->jb_started && held >= 3) { p->jb_started = 1; p->next_seq = low; }
-  if (p->jb_started && held > 10) {                /* (behind: to the oldest held) */
-    for (i = 0; i < JITTER; i++) if (p->jb[i].used && (int16_t)(p->jb[i].seq - p->next_seq) < 0) p->jb[i].used = 0;
-    p->next_seq = low;
+  if (!r->jb_started && held >= 3) { r->jb_started = 1; r->next_seq = low; }
+  if (r->jb_started && held > 10) {                /* (behind: to the oldest held) */
+    for (i = 0; i < JITTER; i++) if (r->jb[i].used && (int16_t)(r->jb[i].seq - r->next_seq) < 0) r->jb[i].used = 0;
+    r->next_seq = low;
   }
-  if (p->jb_started && now_ms() - p->last_rtp > 1000) { p->jb_started = 0; p->nout = 0; }
+  if (r->jb_started && now_ms() - r->last_rtp > 1000) { r->jb_started = 0; r->nout = 0; }
   while (done < samples) {
     int take;
-    if (p->nout == 0) {
-      if (!p->jb_started) break;
-      decode_next(p);
-      if (p->nout == 0) break;
+    if (r->nout == 0) {
+      if (!r->jb_started) break;
+      decode_next(p, r);
+      if (r->nout == 0) break;
     }
-    take = p->nout < samples - done ? p->nout : samples - done;
-    memcpy(pcm + done, p->out, (size_t)take * 2);
-    memmove(p->out, p->out + take, (size_t)(p->nout - take) * 2);
-    p->nout -= take;
+    take = r->nout < samples - done ? r->nout : samples - done;
+    memcpy(pcm + done, r->out, (size_t)take * 2);
+    memmove(r->out, r->out + take, (size_t)(r->nout - take) * 2);
+    r->nout -= take;
     done += take;
   }
   if (done < samples) memset(pcm + done, 0, (size_t)(samples - done) * 2);
   return samples;
+}
+
+int pc_pull_audio(struct pc * p, int16_t * pcm, int samples) { return pc_pull_stream(p, 0, pcm, samples); }
+
+int pc_bind_stream(struct pc * p, int k, const char * mid)
+{
+  struct recv * r;
+  const struct mline * m;
+  int err;
+  if (k < 1 || k >= MAXRX) return -1;
+  r = &p->recv[k];
+  if (!r->dec && !(r->dec = opus_decoder_create(48000, 1, &err))) return -1;
+  r->used = 1;
+  snprintf(r->mid, sizeof r->mid, "%s", mid);
+  m = remote_line(p, r->mid);
+  r->ssrc = m ? m->ssrc : 0;
+  memset(r->jb, 0, sizeof r->jb);
+  r->jb_started = 0;
+  r->nout = 0;
+  return 0;
 }
 
 /* ---- the datagrams in (RFC 7983's demultiplexing) ---- */
@@ -759,6 +876,8 @@ void pc_input(struct pc * p, int l, uint32_t ip, int port, const uint8_t * data,
 {
   uint8_t d[1600];
   if (len <= 0 || len > (int)sizeof d) return;
+  p->stats.dgrams_received++;
+  p->stats.bytes_received += (unsigned)len;
   memcpy(d, data, (size_t)len);
   if (d[0] < 4) { stun_in(p, l, ip, port, d, len); return; }
   if (dtls_is(d, len)) {
@@ -768,6 +887,12 @@ void pc_input(struct pc * p, int l, uint32_t ip, int port, const uint8_t * data,
     if (p->selected < 0 && r >= 0 && (i = pair_of(p, l, r)) >= 0 && p->pairs[i].state == P_SUCCEEDED) select_pair(p, i);
     p->dtls_started = 1;
     dtls_progress(p, dtls_handle(p->dtls, d, len));
+    /* (after the handshake: application data, SCTP's) */
+    if (p->srtp_ready) {
+      uint8_t a[4096];
+      int n;
+      while ((n = dtls_read(p->dtls, a, sizeof a)) > 0) if (p->sctp) sctp_input(p->sctp, a, n);
+    }
     return;
   }
   if (d[0] >= 128 && d[0] <= 191 && p->srtp_ready) rtp_in(p, d, len);
@@ -776,7 +901,193 @@ void pc_input(struct pc * p, int l, uint32_t ip, int port, const uint8_t * data,
 void pc_tick(struct pc * p)
 {
   ice_tick(p);
+  if (p->sctp) sctp_tick(p->sctp);
   if (p->dtls && p->dtls_started && !p->srtp_ready && dtls_timeout(p->dtls) == 0) dtls_progress(p, dtls_handle(p->dtls, NULL, 0));
 }
 
-void pc_stats(struct pc * p, struct pc_stats * s) { *s = p->stats; }
+void pc_stats(struct pc * p, struct pc_stats * s)
+{
+  *s = p->stats;
+  if (p->selected >= 0) {
+    const struct pair * x = &p->pairs[p->selected];
+    s->selected = 1;
+    s->local_ip = p->local[x->l].ip; s->local_port = p->local[x->l].port; s->local_type = p->local[x->l].type;
+    s->remote_ip = p->remote[x->r].ip; s->remote_port = p->remote[x->r].port; s->remote_type = p->remote[x->r].type;
+  }
+  s->srtp_profile = p->srtp_ready ? dtls_srtp_profile(p->dtls) : 0;
+  s->dtls_role = p->dtls ? (p->dtls_server ? 2 : 1) : 0;
+}
+
+/* ---- data channels ---- */
+
+static void dc_emit(struct pc * p, const char * kind, int h, const uint8_t * d, int len)
+{
+  if (p->cb.dc_event) p->cb.dc_event(p->arg, kind, h, d, len);
+}
+
+static int dc_by_id(struct pc * p, int id)
+{
+  int h;
+  for (h = 0; h < MAXDC; h++) if (p->dc[h].used && p->dc[h].id == id && p->dc[h].state != DC_CLOSED) return h;
+  return -1;
+}
+
+static void dc_closed(struct pc * p, int h)
+{
+  if (p->dc[h].state == DC_CLOSED) return;
+  p->dc[h].state = DC_CLOSED;
+  dc_emit(p, "dc.close", h, NULL, 0);
+  p->dc[h].used = 0;
+}
+
+/* (the channel opened: its id chosen if the page left it, DCEP's OPEN
+   sent unless negotiated (RFC 8832 5.1: ordered, reliable)) */
+static void dc_start(struct pc * p, int h)
+{
+  struct dc * d = &p->dc[h];
+  uint8_t m[16 + 512], idb[2];
+  if (d->id < 0) {
+    int id;
+    for (id = p->dtls_server ? 1 : 0; id < SCTP_STREAMS && dc_by_id(p, id) >= 0; id += 2) ;
+    if (id >= SCTP_STREAMS) { dc_closed(p, h); return; }
+    d->id = id;
+  }
+  if (!d->negotiated) {
+    int ll = (int)strlen(d->label), pl = (int)strlen(d->proto);
+    m[0] = 0x03;
+    m[1] = (uint8_t)((d->ordered ? 0 : 0x80) | (d->max_rtx >= 0 ? 0x01 : d->max_ms >= 0 ? 0x02 : 0));
+    m[2] = 1; m[3] = 0;                                         /* (priority 256: normal) */
+    {
+      uint32_t r = (uint32_t)(d->max_rtx >= 0 ? d->max_rtx : d->max_ms >= 0 ? d->max_ms : 0);
+      m[4] = r >> 24; m[5] = r >> 16; m[6] = r >> 8; m[7] = (uint8_t)r;
+    }
+    m[8] = (uint8_t)(ll >> 8); m[9] = (uint8_t)ll; m[10] = (uint8_t)(pl >> 8); m[11] = (uint8_t)pl;
+    memcpy(m + 12, d->label, (size_t)ll); memcpy(m + 12 + ll, d->proto, (size_t)pl);
+    sctp_send(p->sctp, d->id, 50, m, 12 + ll + pl, 0, -1, -1);
+  }
+  d->state = DC_OPEN;
+  idb[0] = (uint8_t)(d->id >> 8); idb[1] = (uint8_t)d->id;
+  dc_emit(p, "dc.open", h, idb, 2);
+}
+
+static int dc_new(struct pc * p)
+{
+  int h;
+  for (h = 0; h < MAXDC; h++) if (!p->dc[h].used) { memset(&p->dc[h], 0, sizeof p->dc[h]); p->dc[h].used = 1; return h; }
+  return -1;
+}
+
+static uint32_t rd32(const uint8_t * d) { return (uint32_t)d[0] << 24 | (uint32_t)d[1] << 16 | (uint32_t)d[2] << 8 | d[3]; }
+
+/* DCEP (RFC 8832): the peer's OPEN (a channel, our ACK), its ACK */
+static void dcep_in(struct pc * p, int stream, const uint8_t * d, int len)
+{
+  int h, ll, pl;
+  struct dc * c;
+  uint8_t info[2 + 1 + 4 + 4 + 1 + 2 + 512], ack = 0x02;
+  if (len < 1 || d[0] != 0x03 || len < 12) return;
+  ll = d[8] << 8 | d[9]; pl = d[10] << 8 | d[11];
+  if (12 + ll + pl > len || ll > 255 || pl > 255 || dc_by_id(p, stream) >= 0 || (h = dc_new(p)) < 0) return;
+  c = &p->dc[h];
+  c->id = stream;
+  c->ordered = !(d[1] & 0x80);
+  c->max_rtx = (d[1] & 0x7F) == 0x01 ? (int)rd32(d + 4) : -1;
+  c->max_ms = (d[1] & 0x7F) == 0x02 ? (int)rd32(d + 4) : -1;
+  memcpy(c->label, d + 12, (size_t)ll); c->label[ll] = 0;
+  memcpy(c->proto, d + 12 + ll, (size_t)pl); c->proto[pl] = 0;
+  c->state = DC_OPEN;
+  sctp_send(p->sctp, stream, 50, &ack, 1, 0, -1, -1);
+  info[0] = (uint8_t)(stream >> 8); info[1] = (uint8_t)stream; info[2] = (uint8_t)c->ordered;
+  info[3] = (uint8_t)(c->max_rtx >> 24); info[4] = (uint8_t)(c->max_rtx >> 16); info[5] = (uint8_t)(c->max_rtx >> 8); info[6] = (uint8_t)c->max_rtx;
+  info[7] = (uint8_t)(c->max_ms >> 24); info[8] = (uint8_t)(c->max_ms >> 16); info[9] = (uint8_t)(c->max_ms >> 8); info[10] = (uint8_t)c->max_ms;
+  info[11] = 0; info[12] = (uint8_t)(ll >> 8); info[13] = (uint8_t)ll;
+  memcpy(info + 14, c->label, (size_t)ll); memcpy(info + 14 + ll, c->proto, (size_t)pl);
+  dc_emit(p, "dc.channel", h, info, 14 + ll + pl);
+  info[0] = (uint8_t)(stream >> 8); info[1] = (uint8_t)stream;
+  dc_emit(p, "dc.open", h, info, 2);
+}
+
+static void sctp_out_cb(void * arg, const uint8_t * pkt, int len)
+{
+  struct pc * p = arg;
+  static int told;
+  if (p->dtls && dtls_write(p->dtls, pkt, len) < 0 && !told++) fprintf(stderr, "rtcd: DTLS refused an SCTP packet of %d bytes\n", len);
+}
+
+/* a message: DCEP's (PPID 50), text (51; 56 empty), binary (53; 57 empty) */
+static void sctp_message_cb(void * arg, int stream, uint32_t ppid, const uint8_t * d, int len)
+{
+  struct pc * p = arg;
+  int h, binary = ppid == 53 || ppid == 57, empty = ppid == 56 || ppid == 57;
+  uint8_t * m;
+  if (ppid == 50) { dcep_in(p, stream, d, len); return; }
+  if ((h = dc_by_id(p, stream)) < 0 || p->dc[h].state != DC_OPEN || (ppid != 51 && ppid != 53 && !empty)) return;
+  if (empty) len = 0;
+  if (!(m = malloc((size_t)len + 1))) return;
+  m[0] = (uint8_t)binary;
+  memcpy(m + 1, d, (size_t)len);
+  dc_emit(p, "dc.message", h, m, len + 1);
+  free(m);
+}
+
+static void sctp_event_cb(void * arg, int kind, int stream)
+{
+  struct pc * p = arg;
+  int h;
+  if (kind == SCTP_UP) {
+    for (h = 0; h < MAXDC; h++) if (p->dc[h].used && p->dc[h].state == DC_CONNECTING) dc_start(p, h);
+  } else if (kind == SCTP_DOWN) {
+    for (h = 0; h < MAXDC; h++) if (p->dc[h].used) dc_closed(p, h);
+  } else if (kind == SCTP_RESET && (h = dc_by_id(p, stream)) >= 0) {
+    /* (the peer closed it, or answered our closing: ours reset too) */
+    if (!p->dc[h].reset_out) { sctp_reset(p->sctp, stream); p->dc[h].reset_out = 1; }
+    dc_closed(p, h);
+  }
+}
+
+/* the association, when both descriptions have an application line and
+   DTLS is up (both ends start it, as Chrome's and Firefox's do) */
+static void sctp_maybe(struct pc * p)
+{
+  static const struct sctp_callbacks cb = { sctp_out_cb, sctp_message_cb, sctp_event_cb };
+  if (p->sctp || !p->sctp_local || !p->sctp_remote || !p->srtp_ready) return;
+  if (!(p->sctp = sctp_new(&cb, p))) return;
+  sctp_connect(p->sctp);
+}
+
+int pc_dc_open(struct pc * p, int id, const char * label, const char * protocol, int ordered, int max_rtx, int max_ms, int negotiated)
+{
+  int h;
+  if ((id >= SCTP_STREAMS) || (id >= 0 && dc_by_id(p, id) >= 0) || (h = dc_new(p)) < 0) return -1;
+  p->dc[h].id = id; p->dc[h].ordered = ordered; p->dc[h].max_rtx = max_rtx; p->dc[h].max_ms = max_ms; p->dc[h].negotiated = negotiated;
+  snprintf(p->dc[h].label, sizeof p->dc[h].label, "%s", label ? label : "");
+  snprintf(p->dc[h].proto, sizeof p->dc[h].proto, "%s", protocol ? protocol : "");
+  p->dc[h].state = DC_CONNECTING;
+  if (p->sctp && sctp_up(p->sctp)) dc_start(p, h);
+  return h;
+}
+
+int pc_dc_send(struct pc * p, int h, int binary, const uint8_t * data, int len)
+{
+  struct dc * d;
+  static const uint8_t zero = 0;
+  if (h < 0 || h >= MAXDC || !(d = &p->dc[h])->used || d->state != DC_OPEN || !p->sctp) return -1;
+  /* (an empty message: one byte, PPID 56 or 57, RFC 8831 6.6) */
+  if (len == 0) return sctp_send(p->sctp, d->id, binary ? 57 : 56, &zero, 1, !d->ordered, d->max_rtx, d->max_ms);
+  return sctp_send(p->sctp, d->id, binary ? 53 : 51, data, len, !d->ordered, d->max_rtx, d->max_ms);
+}
+
+long pc_dc_buffered(struct pc * p, int h)
+{
+  if (h < 0 || h >= MAXDC || !p->dc[h].used || !p->sctp || p->dc[h].id < 0) return 0;
+  return sctp_buffered(p->sctp, p->dc[h].id);
+}
+
+void pc_dc_close(struct pc * p, int h)
+{
+  struct dc * d;
+  if (h < 0 || h >= MAXDC || !(d = &p->dc[h])->used || d->state == DC_CLOSED || d->state == DC_CLOSING) return;
+  if (d->state == DC_CONNECTING || !p->sctp || !sctp_up(p->sctp)) { dc_closed(p, h); return; }
+  d->state = DC_CLOSING;
+  if (!d->reset_out) { sctp_reset(p->sctp, d->id); d->reset_out = 1; }
+}

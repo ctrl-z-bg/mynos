@@ -39,6 +39,7 @@
 #define MEMP_NUM_PBUF           128
 #define MEMP_NUM_RAW_PCB        4
 /* (DNS, DHCP, and rtcd's calls: a socket a peer connection that gathers;
+   wg0's one;
    8 ran out on a page of WebRTC's tests) */
 #define MEMP_NUM_UDP_PCB        32
 /* a browser's: a page reaches some 20 to 60 servers, a connection each
@@ -74,6 +75,11 @@
    loopback interface (lo) */
 #define LWIP_NETIF_LOOPBACK     1
 #define LWIP_HAVE_LOOPIF        1
+
+/* WireGuard's wg0 (wg.c): the addresses its peers own are routed to it,
+   whatever wg0's own network (a peer's AllowedIPs) */
+#define LWIP_HOOK_FILENAME      "wg_hook.h"
+#define LWIP_HOOK_IP4_ROUTE_SRC(src, dest) wg_route(src, dest)
 
 #define LWIP_STATS              0
 #define LWIP_DEBUG              0

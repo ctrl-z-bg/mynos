@@ -249,8 +249,38 @@ the Pi.
   stand, as the other browsers do; rtcd's errors in the log. Meet's
   shape: two connections (one sending: audio, video with three simulcast
   layers; one receiving: three audio, four video lines), its offers
-  answered by its media server (ICE connected through QEMU's NAT). Next:
-  AES-256-GCM (choice 11), data channels (choice 10).
+  answered by its media server (ICE connected through QEMU's NAT).
+  Then (2026-12-10): SRTP's AES-256-GCM (choice 11; RFC 7714's vectors);
+  data channels (choice 10: sctp.c, DCEP, RTCDataChannel; with Chrome
+  both ways, text and 100,000 bytes, negotiated and DCEP channels,
+  closed by stream resets; SCTP packets at most 1191 bytes, Chrome's,
+  DTLS's limit widened after the handshake for them). With Meet: its
+  eleven channels open (media-session, media-director, dcrpc...), its
+  server's messages in, "Ask to join", the owner admitted the test
+  account: in the call, Meet's tiles shown. Not yet: no sound either way
+  (Meet's renegotiation, its receiving lines, never answered: its
+  offers after CreateMediaSession's go by the dcrpc channel, under
+  study; muting threw in webaudio.js, fixed), the call dropped after a
+  minute; Meet's icon font's ligatures shown as words (EXPAND_MORE);
+  data channel events reach the page slowly under Meet's load.
+  Then (2026-12-10, mynos-3a9g.116.2.4): Meet's own log read (its log
+  manager, from the test's script; Meet's scripts saved with
+  ARIADNE_SAVE): its renegotiations are answered (Meet builds the answer
+  itself; the "never answered" was Ariadne's trace dropping lines: 500
+  console lines a run with ARIADNE_DEBUG now). What stopped it: its
+  speakers' audio comes on its own receiving lines, a fixed SSRC each
+  (rtcd: a stream, decoder and ring for each audio line, bound by the
+  remote's a=ssrc); it judges the transport by getStats' candidate pair
+  and transport (now there: ICE's checks and answers, bytes, round
+  trips, the selected pair, SRTP's profile, DTLS's role); rtcd's events
+  reached it seconds late (now all in one task, a microtask turn between
+  them); its local streams come from the offer's SSRCs, Chrome's form
+  (a sending video line: VP8 and RTX, an FID group, its SSRCs and msid;
+  without them "INVALID_ARGUMENT", the call ended). With those: Ariadne
+  joined and stayed, knocking until admitted. Then the owner, admitting
+  it, was warned by Meet that it might be unsafe: Meet's reCAPTCHA
+  ("grecaptcha failed to generate a token"), Google's anti-abuse check;
+  not worked around (as the anonymous join's), the owner's to decide.
 - Not yet: STUN and TURN servers (server reflexive and relayed
   candidates), ICE restarts, RTCP's reports, data channels (choice 10),
   the descriptions' directions (an offer is always `sendrecv`), more than

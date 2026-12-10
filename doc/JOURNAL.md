@@ -4183,6 +4183,75 @@ disk) and reused for a larger one (a path through directories) keeps
 the first thing's size. Where a limit lives in a format (the RAM disk's
 entries) it needs a name of its own, so that the protocol's can move.
 
+---
+
+## 2026-12-03 — WireGuard in netd, and Linux's wg that could not open its own socket
+
+**Symptom.** Two, on the way to MyNOS's WireGuard (mynos-o6qh). First,
+in the container meant to be the other end (Debian, wireguard-go, since
+a rootless container cannot load the kernel's module), `wg set wg0
+private-key /root/k` answered `fopen: Permission denied` and `wg show`
+`Unable to list interfaces: Permission denied`, as root, with the file
+its own and the container unconfined. Second, a design question: the
+issue planned `wgd`, a service in OCaml that would hand `netd` an
+interface as `wifid` does.
+
+**Diagnosis.** The host is Ubuntu, and Ubuntu ships an AppArmor profile
+for `/usr/bin/wg` (`/etc/apparmor.d/wg`): it allows `/etc/wireguard/**`
+and netlink, not a key file elsewhere nor wireguard-go's Unix socket in
+`/var/run/wireguard`. Profiles attach by the program's path, and inside
+a container the path is the same: the host's profile confined the
+container's `wg`. For the design: every packet of a `wgd` would be two
+IPC messages, while netd already holds lwIP and mbedTLS (X25519,
+ChaCha20-Poly1305).
+
+**Fix.** The test image (`tools/containers/wg`) installs `wg` also as
+`/usr/local/bin/wgt`, which no profile names (the first attempt was
+refused by the session's guard as a way around a security policy, and
+done after the owner's go: it changes nothing on the host, only which
+of the container's paths runs). WireGuard is in netd, `wg.c`: a second
+lwIP interface, routed by lwIP's `LWIP_HOOK_IP4_ROUTE_SRC`; BLAKE2s
+written after RFC 7693. One choice came from lwIP itself: a datagram
+decrypted in the UDP callback is not handed to `ip4_input` there, since
+the callback runs inside `ip4_input` for the card's packet and lwIP
+keeps the current packet in globals (`ip_data`); the packets wait in a
+queue that netd's loop empties (`wg_poll`). Against wireguard-go and
+Linux's `wg`, both roles, TCP both ways and 3 MB intact at the first
+attempt that got past the harness's own timing (a command typed while
+`ping` still printed).
+
+**Lesson.** A security profile follows a program's path into
+containers: a permission error that root cannot explain is worth an
+`aa-status` look, or a look in `/etc/apparmor.d`. And a protocol whose
+packets are what a stack sends belongs inside that stack's process when
+one exists: the boundary is the configuration, not every packet.
+
+
+## 2026-12-04 — Two branches, one request number: WireGuard's 17 and HTTP/2's 17
+
+**Symptom.** Merging `next` into `wireguard` conflicted in `netd.c` and
+`net.ml`: on `next`, HTTP/2 (mynos-3a9g.97) had made net/1's requests 17
+`connect_h2` and 18 `alpn`; on `wireguard`, 17 to 19 were `wg_up`,
+`wg_show`, `wg_down`. Both branches had taken the next free number of
+`main`'s protocol.
+
+**Diagnosis.** Nothing checks a number across branches; only the merge
+shows it. And `netd`'s description (`wire_reply_description`) numbers
+its requests by their place in the table, not by a number of their own:
+`next` had left `connect_h2` and `alpn` out of the description, which was
+right while they were the last; a request after them would have been
+described under the wrong number.
+
+**Fix.** WireGuard's requests are 19 to 21, after HTTP/2's; `connect_h2`
+and `alpn` are in the description now, in `netd.c`'s table and in
+`net.ml`'s, so that `wg_up` is described as 19. The branch has `next`
+merged in, and goes into `next`, not `main`.
+
+**Lesson.** A new request of a shared protocol is a number other
+branches may take as well: look at `next`'s `net.ml` (and the other
+open branches) before choosing one. A description numbered by position
+must describe every request, the last ones included.
+
 ## 2026-12-04 — A whole directory for one entry
 
 **Symptom.** bench's `/disk: 1 MB written` gave 0.65 MB/s under KVM on
@@ -4878,3 +4947,70 @@ their own now.
 **Lesson.** A cache pays only where requests share a prefix, so mark
 where the shared part ends. And a format carried by a fixed-size record
 needs its length checked when it grows.
+
+## 2026-12-10 — An "unknown request" that WireGuard made known
+
+**Symptom.** After `next` was merged into `wireguard` (mynos-o6qh), lane
+e's net test ended in the middle with `Fatal error: exception
+Ipc.Protocol_error(": message too short")`, right after "both serve";
+the llm and agent checks after it were never run. With that fixed, one
+more failed: "tools: 24 requests of 2 services, as tools".
+
+**Diagnosis.** The check "malformed requests get an error" sends four
+bad messages and expects an error reply to each. One of them,
+`"\010net/1\040"`, is meant as a request number netd does not know. The
+wire's integers are zigzag-encoded, so `\040` is request 20. On `next`
+that number is free; on `wireguard` it is `wg_show`, which takes no
+argument and answers with a string. netd answered it properly, and the
+test read the string as a reply to `Config`. The second failure is a
+count: the test counts the requests that the services describe, and
+`wireguard` describes 22 of net/1's (with HTTP/2's `connect_h2` and
+`alpn`, which `next` handles but does not describe, and WireGuard's
+three) where `next` describes 17.
+
+**Cause.** The test's "unknown" number was the next free one, so it
+stopped being unknown as soon as the protocol grew. The Dec 4 merge that
+moved WireGuard's requests to 19-21 was not followed by a full suite.
+
+**Fix.** The unknown request is 60 (`\120`), far from the last ones,
+with a comment on the encoding; the count is 29 (net/1's 22, llm/1's
+7).
+
+**Lesson.** A test of "an unknown request" must pick a number far from
+the protocol's end, not the first free one. And a merge that renumbers
+a protocol needs the whole suite, not only the checks of the feature
+that moved.
+
+## 2026-12-10 — QEmacs on the text console: B0 at every redraw, an é and a wait at start
+
+**Symptom.** QEmacs (`qe`, on next) works in the Terminal window. On the
+text console it shows `B0` wherever it redraws. At its start it shows an
+`é` and waits for a key before drawing.
+
+**Diagnosis.** The Terminal window's emulator, `gui/vt.ml`, is a whole
+VT100/xterm: it knows the character sets (`ESC ( B`, `ESC ) 0`) and
+answers `ESC [ 6n` and `ESC [ c`. The kernel's terminal (video.c) knew
+neither. After `ESC` it took one byte: `(` was dropped, and the `B` that
+names the set was printed, and the same for `)` and `0`. QEmacs's test
+of UTF-8 writes an `é` and asks where the cursor is (`ESC [ 6n`). Nothing
+answered, so it waited for input, and a typed key ended the wait.
+
+**Cause.** The kernel's terminal draws the screen, but the input belongs
+to consoled, which never sees the output. No path went from the screen
+back to the input, so the kernel could not answer.
+
+**Fix.** video.c passes over `ESC` with intermediate bytes (0x20-0x2F)
+up to the final byte. It keeps its answers to `6n`, `5n`, `c` and `> c`
+(the same as vt.ml's) in a small buffer. Native call 44 (`answers`, on
+i386, x86-64 and AArch64) hands them to consoled, which takes them
+whenever a program reads or asks whether it may read (`select`, `poll`).
+The program wrote its question before either, so the answer is already
+there. consoled queues the answers as typed input in raw mode and drops
+them in line mode. stdio-test checks this in the seventh boot: `5;7R`
+after `ESC ( B ESC ) 0` (it would be `5;9R` if they were printed), and
+`?1;2c`.
+
+**Lesson.** A terminal is two-way: some escape sequences are questions.
+An emulator that only draws them leaves the program waiting for an
+answer that cannot come.
+
