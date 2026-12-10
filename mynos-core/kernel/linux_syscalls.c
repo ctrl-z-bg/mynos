@@ -259,10 +259,41 @@ int _linux_syscall_uname(struct new_utsname * u) {
    doc/decisions/address-space-regions.md, the revision (mynos-85zk.2.3) */
 
 
+/* Linux's memory calls (mmap, mmap2, munmap, mprotect, mremap, madvise),
+   by their numbers here: a program that makes one is built for MyNOS 1.0
+   (before the regions: its libmynos left them to the kernel; since 2.0 they
+   are libmynos's own, musl's inner names too). No fallback saves it: its
+   first malloc failed, it died later of an "out of memory" with gigabytes
+   free (mynos-skyl). Ended at once instead, with SIGSYS, Linux's "bad
+   system call": init and sh tell the user which program, and what to run */
+#define SIGSYS 31
+static int older_generation_call(uint32_t n) {
+#if defined(__i386__)
+  return n == 90 || n == 91 || n == 125 || n == 163 || n == 192 || n == 219;
+#elif defined(__x86_64__)
+  return n == 9 || n == 10 || n == 11 || n == 25 || n == 28;
+#elif defined(__aarch64__)
+  return n == 215 || n == 216 || n == 222 || n == 226 || n == 233;
+#else
+  (void)n;
+  return 0;
+#endif
+}
+
 /* unknown Linux system call: fail with -ENOSYS, as Linux does, so that
-   libcs and runtimes can fall back. Report each number once. */
+   libcs and runtimes can fall back. Report each number once. A memory
+   call, an older MyNOS's program's: ended (SIGSYS), said each time */
 int32_t _linux_syscall_NOTIMPLEMENTED(uint32_t syscall_id) {
   static uint32_t reported[512 / 32];
+  if (older_generation_call(syscall_id)) {
+    printk("process ");
+    print_uint(CURRPID);
+    printk(": Linux memory call ");
+    print_uint(syscall_id);
+    printk(", an older MyNOS's (built for 1.0): ended (SIGSYS)\n");
+    killProcess(SIGNAL_STATUS(SIGSYS));
+    sched();
+  }
   if (syscall_id >= 512 ||
       !(reported[syscall_id / 32] & (1u << (syscall_id % 32)))) {
     if (syscall_id < 512)

@@ -94,7 +94,6 @@ static long linux3(long n, long a, long b, long c) {
 #define NR_wait 260                             /* wait4 */
 #define NR_getrandom 278
 #define NR_futex 98
-#define NR_munmap 215
 #elif defined(__x86_64__)
 static long native(long n, long a, long b, long c) {
   long ret = n;
@@ -115,7 +114,6 @@ static long linux3(long n, long a, long b, long c) {
 #define NR_wait 61                              /* wait4 */
 #define NR_getrandom 318
 #define NR_futex 202
-#define NR_munmap 11
 #else
 static long native(long n, long a, long b, long c) {
   long ret = n;
@@ -136,7 +134,6 @@ static long linux3(long n, long a, long b, long c) {
 #define NR_wait 7                               /* waitpid */
 #define NR_getrandom 355
 #define NR_futex 240
-#define NR_munmap 91
 #endif
 
 /* bad pointers: the kernel must refuse them (or end this process), never
@@ -168,7 +165,9 @@ static int badptr(int port) {
   R(linux3(NR_wait, -1, (long)kernel, 0));               /* waitpid */
   R(linux3(NR_getrandom, (long)kernel, 16, 0));             /* getrandom */
   R(linux3(NR_futex, (long)kernel, 0, 1));              /* futex */
-  R(linux3(NR_munmap, (long)kernel, 4096, 0));            /* munmap the kernel */
+  /* (no raw munmap of the kernel's pages: since 2.0 Linux's memory calls
+     are libmynos's, and the kernel ends a program that still makes them,
+     one built for MyNOS 1.0, with SIGSYS: tests/abi checks it, mynos-skyl) */
   native(400, (long)kernel, 0, 0);                 /* stats: no result */
 #undef R
   mynos_freeChannel(ch);
