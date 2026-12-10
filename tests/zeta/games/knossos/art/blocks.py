@@ -160,6 +160,20 @@ def thread(axis):
             if g[yi][xi] != '.': g[yi][xi] = 'X'
     return g
 
+# the thread turning: in from the north side (-y, the cell's upper right
+# edge), out by the west (-x, its upper left), a curve round the middle
+def thread_turn():
+    g = floor()
+    (ax, ay), (cx, cy), (bx, by) = (23.5, 15.75), (15.5, 21.5), (7.5, 15.75)
+    for i in range(0, 161):
+        t = i / 160
+        x = (1 - t) ** 2 * ax + 2 * (1 - t) * t * cx + t * t * bx
+        y = (1 - t) ** 2 * ay + 2 * (1 - t) * t * cy + t * t * by
+        for dy in (-1, 0, 1):
+            xi, yi = int(round(x)), int(round(y + dy))
+            if g[yi][xi] != '.': g[yi][xi] = 'X'
+    return g
+
 def ball():
     g = floor()
     cx, cy, rx, ry = 15.5, 19.5, 7, 5
@@ -232,6 +246,16 @@ def horns():
     return p.g
 
 # a rock to sit on (Ariadne's): a boulder, lit above and to the left
+# Ariadne's seat: a bench of dressed gypsum, as along the walls at
+# Knossos: its top a slab with a moulded edge (a line round it), its
+# sides plain, a groove under the slab
+def bench_top(x, y):
+    d = y - ytop(x); e = ymid(x) - y
+    return 'X' if d == 2 or e == 2 else '-'
+def bench_l(x, h): return '-' if h == 3 else 'X'
+def bench_r(x, h): return '-' if h == 3 else hatch(x, h)
+def bench(): return solid(bench_top, bench_l, bench_r)
+
 def rock():
     g = grid()
     import random
@@ -295,7 +319,7 @@ print(out('thread_y', thread('y'), True))
 print(out('ball', ball(), True))
 print(out('shaft', shaft(5.5, 6.5)))
 print(out('grass', grass(), True))
-print(out('hedge', hedge()))
+print(out('thread_turn', thread_turn(), True))     # 13: the hedge's, gone with the courtyard's edges
 print(out('maze', maze))
 print(out('horns', horns()))
-print(out('rock', rock()))
+print(out('bench', bench()))
