@@ -158,6 +158,8 @@ type game = {
   uses_dl : bool;                       (* the sprite display list *)
   fixed_top : int;                      (* the fixed sprites (actor … slot N): the highest + 1, or 0 *)
   extra_rom : string;                   (* assembly of data: the world's *)
+  fig_rom : string;                     (* the large sprites' (ZX: zxfig.asm): their frames' table, ZF_ equates *)
+  fig_banks : (int * string) list;      (* their banks (128K): the backdrop, the frames, the shift tables *)
   spr2 : int list list;                 (* the MSX2's sprite colour blocks *)
   equates : (string * int) list;
   clash : bool;                         (* sprites clash (ZX) *)
@@ -729,6 +731,63 @@ let alloc_bank line what size =
   find 2
 
 let images : (string * image_info) list ref = ref []
+
+(* large sprites on the Spectrum (sprite S = … figure (w, h), SPEC B2,
+   zxfig.asm, mynos-4zav.9): a sheet's frames in fig_frames, from its first;
+   an actor that draws them, its slots *)
+type fig = { fg_first : int; fg_frames : int; fg_w : int; fg_h : int; fg_mirrored : bool }
+let figs : (string * fig) list ref = ref []
+let fig_frames : (int * int * int * string) list ref = ref []   (* bytes a line, lines, copies (0: none), a mask and a picture byte each 8 pixels *)
+let fig_slots : (string * (int * int)) list ref = ref []  (* an actor's first slot, how many *)
+
+(* the large sprites' banks (the 128K's 1, 3, 4, 6 the program does not
+   name, from the last): the first holds the backdrop (a copy of the
+   screen's 6144 bytes at 0xC000), then frames; the others frames from
+   0xC000; each the shift tables at 0xED00 (16 pages: a byte shifted right
+   s bits, page 0xED + 2s; the bits it pushes into the next, 0xEE + 2s), the
+   interrupt's table above. The home: ZF_N, ZF_BBANK, zf_frames *)
+let fig_layout () =
+  if !figs = [] then "", [] else begin
+    let free = List.filter (fun b -> not (List.mem b !reserved_banks)) [ 6; 4; 3; 1 ] in
+    let banks = ref [] and cur = ref None in
+    let entries = Buffer.create 1024 in
+    let open_bank () = match List.filter (fun b -> not (List.mem_assoc b !banks)) free with
+      | b :: _ ->
+        let t = Buffer.create 16384 in
+        let first = !banks = [] in
+        if first then Buffer.add_string t "zf_backdrop_area:\n    ds 6144, 0\n";
+        banks := !banks @ [ (b, t) ]; cur := Some (b, t, (if first then 0xC000 + 6144 else 0xC000)); (b, t)
+      | [] -> err 0 "the large sprites' frames: no bank of the 128K left (1, 3, 4, 6, less those the program names)" in
+    List.iteri (fun k (wb, h, shifts, bytes) ->
+        let size = String.length bytes in
+        if size > 0xED00 - 0xC000 then err 0 "a large sprite's frame of %d bytes: a bank holds %d" size (0xED00 - 0xC000);
+        let b, t = match !cur with
+          | Some (b, t, at) when at + size <= 0xED00 -> cur := Some (b, t, at + size); (b, t)
+          | _ -> let b, t = open_bank () in
+            (match !cur with Some (_, _, at) -> cur := Some (b, t, at + size) | None -> ()); (b, t) in
+        Printf.bprintf t "zf_fr_%d:\n" k;
+        String.iteri (fun i c ->
+            if i mod 16 = 0 then Buffer.add_string t (if i = 0 then "    db " else "\n    db ") else Buffer.add_char t ',';
+            Buffer.add_string t (string_of_int (Char.code c))) bytes;
+        Buffer.add_char t '\n';
+        Printf.bprintf entries "    db %d\n    dw zf_fr_%d\n    db %d,%d,%d\n    dw %d\n" b k wb h shifts
+          (if shifts = 0 then 0 else size / shifts)) !fig_frames;
+    let tables = Buffer.create 4096 in
+    for s = 0 to 7 do
+      List.iter (fun f ->
+          for row = 0 to 15 do
+            Buffer.add_string tables "    db ";
+            Buffer.add_string tables (String.concat "," (List.init 16 (fun i -> string_of_int (f (16 * row + i)))));
+            Buffer.add_char tables '\n'
+          done) [ (fun v -> v lsr s); (fun v -> if s = 0 then 0 else (v lsl (8 - s)) land 0xFF) ]
+    done;
+    let slots = max 1 (List.fold_left (fun acc (_, (b, m)) -> max acc (b + m)) 0 !fig_slots) in
+    reserved_banks := List.sort_uniq compare (!reserved_banks @ List.map fst !banks);
+    let home = Printf.sprintf "ZF_N equ %d\nZF_BBANK equ %d\nzf_frames:\n%s" slots (fst (List.hd !banks)) (Buffer.contents entries) in
+    home, List.map (fun (b, t) ->
+        b, Printf.sprintf "%s    ASSERT $ <= 0xED00, \"bank %d: the large sprites' frames reach the shift tables\"\n    ds 0xED00 - $, 0\n%s"
+          (Buffer.contents t) b (Buffer.contents tables)) !banks
+  end
 let () = pal_lookup := (fun n -> Option.map fst (List.assoc_opt n !palettes))
 
 (* Canvas (LIBRARY L9, MSX2): one a game, its pages in RAM *)
@@ -2360,6 +2419,7 @@ let run_loop sc line first =
             then (uses_ticks := true; [ SCmd (WaitTick (!Lib.tick - 1)) ])
             else if !Lib.tick > 1 then (uses_ticks := true; [ SCmd (WaitTick !Lib.tick) ]) else [ SCmd WaitFrame ])
            @ (if !worlds <> [] then [ SExpr (mk (Rt ("zw_present", [])) Void) ] else [])
+           @ (if !figs <> [] then [ SExpr (mk (Rt ("zf_flush", [])) Void) ] else [])
            @ (if !uses_dl then [ SCmd FlushSprites ] else [])
            @ [ SIf (mk (Cmp ("!=", v zt_next, mk (K 0) U8)) Bool,
                     (if onebank () then [ SExpr (mk (Rt ("zs_leave", [])) Void) ] else [])
@@ -2918,7 +2978,14 @@ and stmt sc (st : Syntax.stmt) : st list =
     let vi = mk (V i) U8 in
     [ SFor (i, mk (K 0) U8, mk (K a.amax) (if a.amax > 255 then U16 else U8), 1, false,
             [ SIf (mk (Cmp ("!=", mk (Ix (a.alive, vi)) U8, mk (K 0) U8)) Bool, [ SExpr (mk (Callp (up, [ vi ])) Void) ], []) ]) ]
-  | Cmd ("flush_sprites", [], []) -> uses_dl := true; [ SCmd FlushSprites ]
+  | Cmd ("flush_sprites", [], []) ->
+    (* the large sprites (zxfig.asm), then the others *)
+    (if !figs <> [] then [ SExpr (mk (Rt ("zf_flush", [])) Void) ] else [])
+    @ (if !figs = [] || !sheets <> [] then (uses_dl := true; [ SCmd FlushSprites ]) else [])
+  | Cmd ("backdrop", [], []) ->
+    (* the screen as it is now: what the large sprites move over *)
+    if !figs = [] then err line "backdrop: the large sprites' (sprite … figure (w, h), the Spectrum 128K)";
+    [ SExpr (mk (Rt ("zf_backdrop", [])) Void) ]
   | Cmd ("sound", [ { e = Field ({ e = Name b; _ }, m); at } ], opts) when List.mem (b ^ "." ^ m) !sfxs ->
     stmt sc { st with s = Cmd ("sound", [ { e = Name (b ^ "." ^ m); at } ], opts) }
   | Cmd ("sound", [ { e = Name n; _ } ], opts) when List.mem n !afxs ->
@@ -2998,6 +3065,40 @@ and stmt sc (st : Syntax.stmt) : st list =
     (* an actor drawn with cells (LIBRARY L22): its cells written again
        when they change *)
     stmt sc { st with s = Expr { e = Call ({ e = Name "cells_"; at = line }, []); at = line } }
+  | Cmd ("draw", sheet, opts) when (match sheet, sc.actor with
+      | [ { e = Name n; _ } ], _ -> List.mem_assoc n !figs
+      | [], Some { asprite = Some n; _ } -> List.mem_assoc n !figs
+      | _ -> false) ->
+    (* a large sprite (zxfig.asm): this frame, the actor's slot shows frame
+       F at (x, y); flushed with the others *)
+    let a = match sc.actor with Some a -> a | None -> err line "draw: in an actor's method (it draws the actor)" in
+    let name = match sheet, a.asprite with
+      | [ { e = Name n; _ } ], _ -> n
+      | _, Some n -> n
+      | _ -> err line "draw SHEET" in
+    let fg = List.assoc name !figs in
+    List.iter (fun (o, _) -> if not (List.mem o [ "frame"; "flip" ]) then err line "draw %s (a figure): frame F, flip; not %s" name o) opts;
+    let u8 e = convert line U8 (elab sc (Some U8) e) in
+    let frame = match List.assoc_opt "frame" opts with
+      | Some (Some f) -> u8 f
+      | _ -> if fg.fg_frames > 1 then mk (Ix (List.assoc "look" a.afields, self_ex sc line)) U8 else mk (K 0) U8 in
+    let frame = match List.assoc_opt "flip" opts with
+      | Some fl when fg.fg_mirrored ->
+        let fl = match fl with Some e -> e | None -> { Syntax.e = Name "flip"; at = line } in
+        mk (Ifx (cond sc fl, mk (B ("+", frame, mk (K fg.fg_frames) U8)) U8, frame)) U8
+      | Some _ -> err line "draw … flip: %s is not mirror" name
+      | None -> frame in
+    let frame = if fg.fg_first = 0 then frame else mk (B ("+", frame, mk (K fg.fg_first) U8)) U8 in
+    let base = match List.assoc_opt a.an !fig_slots with
+      | Some (b, _) -> b
+      | None ->
+        let b = List.fold_left (fun acc (_, (b, m)) -> max acc (b + m)) 0 !fig_slots in
+        if b + a.amax > 8 then err line "draw %s: the figures' slots, 8 at most (%s needs %d)" name a.an a.amax;
+        fig_slots := (a.an, (b, a.amax)) :: !fig_slots; b in
+    let self = self_ex sc line in
+    let slot = if a.single then mk (K base) U8 else mk (B ("+", self, mk (K base) U8)) U8 in
+    let px = pixel (List.assoc "x" a.afields) self and py = pixel (List.assoc "y" a.afields) self in
+    [ SExpr (mk (Rt ("zf_put", [ "a", slot; "b", frame; "c", px; "d", py ])) Void) ]
   | Cmd ("draw", sheet, opts) ->
     let a = match sc.actor with Some a -> a | None -> err line "draw: in an actor's method (it draws the actor)" in
     let name = match sheet, a.asprite with
@@ -4707,7 +4808,7 @@ let check (decls : Syntax.decl list) : game =
           find toks) w.legend
       | _ -> []) decls in
   let title = ref "" and targets = ref [] and rom_size = ref 32 in
-  megarom := 0; scc := false; banked := []; audio := []; audio_not := []; audio_bank := 0; audio_labels := []; tile_tables := []; group_banks := []; bank_fill := []; screen_set := false; ula_bank_used := false; world_tiles_by_game := false; hero_step_by_game := false; bank7 := false; zx_canvas_pages := 0; sc8 := false; tbtext := false;
+  megarom := 0; scc := false; figs := []; fig_frames := []; fig_slots := []; banked := []; audio := []; audio_not := []; audio_bank := 0; audio_labels := []; tile_tables := []; group_banks := []; bank_fill := []; screen_set := false; ula_bank_used := false; world_tiles_by_game := false; hero_step_by_game := false; bank7 := false; zx_canvas_pages := 0; sc8 := false; tbtext := false;
   let mains = ref [] and handlers = ref [] in
   let define name d line =
     (match Hashtbl.find_opt globals name with
@@ -4845,7 +4946,64 @@ let check (decls : Syntax.decl list) : game =
         (match p.bank with Some b -> check_bank line ("proc " ^ p.name) b | None -> ());
         define p.name (GProc { pr with inline = p.inline; budget = p.budget; pbank = Option.value p.bank ~default:0 }) line
       | Sprite (n, opts, src) -> (try
-        if List.mem_assoc n !sheets then err line "a second sprite %s" n;
+        if List.mem_assoc n !sheets || List.mem_assoc n !figs then err line "a second sprite %s" n;
+        (* figure (w, h) on the Spectrum: a large sprite, drawn whole
+           (zxfig.asm): X (or #) ink, - paper, . nothing; frames side by side *)
+        if String.starts_with ~prefix:"zx" !build_target && List.mem_assoc "figure" opts then begin
+          if !build_target <> "zx128" then err line "sprite %s … figure: the Spectrum's large sprites are the 128K's (for zx128)" n;
+          let w, h = match List.assoc_opt "figure" opts with
+            | Some (Some e) -> (match eval [] e with VList [ a; b ] -> int_of line a, int_of line b | _ -> err line "sprite … figure (w, h)")
+            | _ -> err line "sprite … figure (w, h)" in
+          if w < 8 || w > 64 || w mod 8 <> 0 || h < 1 || h > 128 then
+            err line "sprite %s … figure (%d, %d): on the Spectrum w 8 to 64, a multiple of 8; h 1 to 128" n w h;
+          List.iter (fun (k, _) -> if not (List.mem k [ "figure"; "mirror"; "shifts" ]) then
+                        err line "sprite %s … figure: %s, not yet on the Spectrum" n k) opts;
+          (* shifts N: each frame in N copies, each 8 / N pixels further
+             right (drawn as they are: faster; x in steps of 8 / N); none:
+             shifted to the pixel as drawn *)
+          let shifts = match List.assoc_opt "shifts" opts with
+            | Some (Some e) -> let v = int_of line (eval [] e) in
+              if not (List.mem v [ 1; 2; 4; 8 ]) then err line "sprite %s … shifts N: 1, 2, 4 or 8" n; v
+            | Some None -> err line "sprite %s … shifts N" n
+            | None -> 0 in
+          let rows = match src with
+            | Art rows -> rows
+            | File ("txt", path) -> String.split_on_char '\n' (read_rel line path)
+            | File (k, _) -> err line "sprite %s = %s … figure: txt for now on the Spectrum" n k in
+          let frames = List.map (fun rows ->
+              if List.length rows > h then err line "sprite %s: a frame of %d lines, the figure's %d" n (List.length rows) h;
+              List.init h (fun y ->
+                  let r = Option.value (List.nth_opt rows y) ~default:"" in
+                  if String.length r > w then err line "sprite %s: a frame's line %d pixels across, the figure's %d" n (String.length r) w;
+                  r ^ String.make (w - String.length r) '.')) (art_frames line rows) in
+          let mirrored = List.mem_assoc "mirror" opts in
+          let all = if mirrored then frames @ List.map (List.map (fun r -> String.init w (fun i -> r.[w - 1 - i]))) frames else frames in
+          (* each line: a mask byte (the figure's bits) and a picture byte
+             each 8 pixels; a copy shifted sh pixels right, a byte wider *)
+          let wb = w / 8 + (if shifts > 1 then 1 else 0) in
+          let bytes sh rows =
+            let b = Buffer.create (2 * wb * h) in
+            List.iter (fun r ->
+                for k = 0 to wb - 1 do
+                  let m = ref 0 and p = ref 0 in
+                  for bit = 0 to 7 do
+                    m := !m lsl 1; p := !p lsl 1;
+                    let x = 8 * k + bit - sh in
+                    (match if x >= 0 && x < w then r.[x] else '.' with
+                     | 'X' | '#' -> m := !m lor 1; p := !p lor 1
+                     | '.' | ' ' -> ()
+                     | _ -> m := !m lor 1)
+                  done;
+                  Buffer.add_char b (Char.chr !m); Buffer.add_char b (Char.chr !p)
+                done) rows;
+            Buffer.contents b in
+          let copies f = if shifts = 0 then bytes 0 f else String.concat "" (List.init shifts (fun c -> bytes (c * 8 / shifts) f)) in
+          let first = List.length !fig_frames in
+          if first + List.length all > 255 then err line "sprite %s: the figures' frames, 255 at most" n;
+          fig_frames := !fig_frames @ List.map (fun f -> (wb, h, shifts, copies f)) all;
+          figs := (n, { fg_first = first; fg_frames = List.length frames; fg_w = w; fg_h = h; fg_mirrored = mirrored }) :: !figs;
+          raise_notrace Exit
+        end;
         (* palette P: the colours of an MSX2 palette (its 0..255 RGB); a
            txt's palette {'c': colour, …}: its characters' colours, the
            art then a picture as a png's (several colours, layers) *)
@@ -6388,6 +6546,8 @@ let check (decls : Syntax.decl list) : game =
       List.iter (fun n -> match Hashtbl.find globals n with
           | GRom x, _ -> audio := (x, 0) :: !audio | _ -> ()) [ "__scc_waves"; "__scc_decay" ]
   end;
+  (* the large sprites' banks first (the audio bank takes another) *)
+  let fig_rom, fig_banks = fig_layout () in
   (* the audio bank: every song and effect, or none (the players read one
      bank); the first with room, after the images (SPEC B3, B9) *)
   (match !audio, !audio_not with
@@ -6436,6 +6596,7 @@ let check (decls : Syntax.decl list) : game =
                  if List.length splits > 1 then splits else []);
     sprite_bytes = !sprite_bytes; sprite_groups = List.map (fun (g, (_, b)) -> g, !b) !sprite_groups;
     sprite_group_banks = !group_banks; uses_input = !uses_input; controls = !Controls.custom; uses_dl = !uses_dl;
+    fig_rom; fig_banks;
     extra_rom = String.concat "" (List.map (fun (_, w) -> world_rom w) !worlds @ List.map scroller_rom (List.filter (fun s -> s.s_pfx = "") !scrollers)
                                   @ List.map iso_rom !iso_worlds);
     scroll_b = List.exists (fun s -> s.s_pfx <> "") !scrollers;

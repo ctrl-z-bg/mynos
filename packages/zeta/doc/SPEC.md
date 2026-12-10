@@ -784,6 +784,25 @@ sprites masked                                          # ZX: masked, timed agai
 - **A bank** (a single name for many files, or for the entries of an
   `.afb`, §B3) is a namespace like a tile sheet: `spr.hero` does not
   clash with the singleton `hero`. **Built so far:** the `.afb` banks.
+- **Large sprites on the Spectrum 128K** (2026-12-10, mynos-4zav.9,
+  runtime/zxfig.asm, tests/zeta/games/figtest.zt): `sprite S = txt "F"
+  figure (w, h) [mirror] [shifts N]` (or the art below the line): one
+  sprite drawn whole, w up to 64 (a multiple of 8), h up to 128; `X`
+  ink, `-` paper inside the figure, `.` nothing; frames side by side.
+  `draw S [frame F] [flip]` in an actor, `flush sprites` (the scenes'
+  loop flushes them too), and `backdrop`: the screen as it is now, the
+  background they move over (its copy in a bank). Each flush, a figure
+  that changed is drawn again with what it covers: the rectangle of its
+  old and new places (overlapping ones merged) composed in a buffer
+  (the backdrop's bytes, then every figure through its mask, in their
+  actors' order) and copied to the screen: no flicker. Their frames
+  live in the banks the program does not name (1, 3, 4, 6, from the
+  last), stored once and shifted to the pixel as drawn (tables at the
+  top of each bank), or, with `shifts N` (1, 2, 4, 8), in N copies made
+  by zt (x in steps of 8 / N; drawn as they are, faster). The program
+  must end under 0xC000 (their banks are mapped there). Cost, two 48 x
+  64 figures both moving every frame: about 3 frames a step with
+  `shifts`, 4 shifted as drawn. 8 figures at most, 255 frames.
 - **`sprites clash`** and **`sprites mono`** act only on the ZX; on the
   other machines they do nothing. With `clash` a sheet of several colours
   gives the cell the frame's most frequent ink.
