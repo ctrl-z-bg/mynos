@@ -100,6 +100,7 @@ struct qh { volatile unsigned int link, chars, caps, cur; struct qtd o; unsigned
 
 struct hc {
   int bus, dev, fn, nports;
+  unsigned int bar;
   volatile unsigned char * cap;
   volatile unsigned int * op;
   struct qh * head;                       /* the asynchronous ring's head (H) */
@@ -190,8 +191,24 @@ static int start(struct hc * h)
   int ms, p;
   pci_write32(h->bus, h->dev, h->fn, 4, pci_read32(h->bus, h->dev, h->fn, 4) | 0x6);
   bar = pci_read32(h->bus, h->dev, h->fn, 0x10) & ~0xFu;
-  if (!bar || !(h->cap = mynos_mapPhysical(bar, 1))) {
-    mynos_log("ehcid: %02x:%02x.%d: its registers not mapped\n", h->bus, h->dev, h->fn);
+  /* the page mapped already for another controller (NVIDIA's MCP79: two
+     EHCIs' registers, 256 bytes each, in one page; a second mapping of it
+     was refused on the N510) */
+  {
+    int k;
+    for (k = 0; k < MAXHC && &hcs[k] != h; k++)
+      if (hcs[k].cap && (hcs[k].bar & ~0xFFFu) == (bar & ~0xFFFu)) {
+        h->cap = hcs[k].cap - (hcs[k].bar & 0xFFF) + (bar & 0xFFF);
+        break;
+      }
+  }
+  h->bar = bar;
+  if (!h->cap && bar) {
+    volatile unsigned char * page = mynos_mapPhysical(bar & ~0xFFFu, 1);
+    if (page) h->cap = page + (bar & 0xFFF);
+  }
+  if (!bar || !h->cap) {
+    mynos_log("ehcid: %02x:%02x.%d: its registers (BAR %08x) not mapped\n", h->bus, h->dev, h->fn, bar);
     return -1;
   }
   h->op = (volatile unsigned int *)(h->cap + h->cap[0]);

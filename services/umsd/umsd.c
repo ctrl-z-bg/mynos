@@ -268,6 +268,7 @@ static int run(struct drive * d, int lun, const unsigned char * cb, int cblen,
 }
 
 /* the unit ready, its medium's size in *sectors: 0; 1 no medium; -1 */
+static int last_sense, last_tries;                  /* (said with "no medium") */
 static int prepare(struct drive * d, int lun, unsigned long long * sectors, char * what, int whatlen)
 {
   unsigned char cb[16], b[36];
@@ -285,8 +286,11 @@ static int prepare(struct drive * d, int lun, unsigned long long * sectors, char
     if (st == 0) break;
     if (st < 0) return -1;
     s = sense(d, lun);
-    if ((s & 0xFF) == 0x3A) return 1;              /* medium not present */
-    if ((s >> 8) != 6 && (s >> 8) != 2) return -1; /* neither unit attention nor not ready */
+    last_sense = s; last_tries = tries + 1;
+    /* medium not present: believed after a second of it (a reader waking
+       its card says so first) */
+    if ((s & 0xFF) == 0x3A && tries >= 5) return 1;
+    if ((s & 0xFF) != 0x3A && (s >> 8) != 6 && (s >> 8) != 2) return -1; /* neither unit attention nor not ready */
     mynos_sleep(200000);
   }
   if (tries == 75) return 1;
@@ -499,6 +503,11 @@ static void * drive_thread(void * arg)
   wire_put_int(&w, d->id);
   wire_put_int(&w, d->iface);
   if (call_unit(&w, why) < 0) { mynos_log("umsd: %s: not claimed: %s\n", d->name, why); return NULL; }
+  /* a second for it to settle, as Linux's usb-storage gives (delay_use): a
+     card reader just reset says its card is not there while it wakes it
+     (the owner's microSD reader, 14cd:1212, on the N510's EHCI: "no
+     medium", the card it had booted from) */
+  mynos_sleep(1000000);
   /* its units: GET MAX LUN (a drive with one may stall it) */
   if (control(d, 0xA1, 0xFE, 1, &maxlun) < 1 || maxlun >= MAXLUN) maxlun = 0;
   nluns = maxlun + 1;
@@ -511,8 +520,9 @@ static void * drive_thread(void * arg)
     pthread_mutex_unlock(&d->lock);
     if (st != 0) {
       if (nluns == 1 || st < 0)
-        mynos_log("umsd: %s, unit %d: %s\n", d->name, lun,
-                  st > 0 ? "no medium" : d->gone ? "removed" : "does not answer");
+        mynos_log("umsd: %s, unit %d: %s (sense %x/%02x, %d tries)\n", d->name, lun,
+                  st > 0 ? "no medium" : d->gone ? "removed" : "does not answer",
+                  (last_sense >> 8) & 0xF, last_sense & 0xFF, last_tries);
       if (d->gone) break;
       continue;
     }
