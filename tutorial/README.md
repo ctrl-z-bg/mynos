@@ -1,106 +1,111 @@
 # Writing MyNOS's microkernel again: a tutorial
 
-This tutorial walks through MyNOS's microkernel (the 32-bit one, branch
-`v1.x`) one piece at a time. At every step you write, or read and
-retype, a part of the kernel. Then you build the kernel of the steps so
-far, boot it in QEMU and look at the machine.
-
-**Status: a prototype.** Only steps 0 to 3 are written, with one bug
-hunt. They are enough to try the method before going on.
-
-## Where to start
-
-1. [Step 0: the environment](00-environment.md). What you need, the
-   sources, one command that checks it all (`tutorial/check-env.sh`).
-2. The steps, in order. Each chapter goes the same way:
-   - what you will see at its end;
-   - the concepts;
-   - the code, file by file;
-   - build, boot, check;
-   - the guided tour in gdb;
-   - where the book tells more;
-   - sometimes, a bug hunt.
-3. Write the code yourself, if you like, in `tutorial/mine/`
-   (`tutorial/mine.sh`, step 0). Or read the kernel's and follow it.
+You build MyNOS's microkernel (the 32-bit one, of the book) one piece at
+a time. At the end of every step you have a kernel that boots in QEMU
+and does a little more than the step before: first it only says
+`Welcome to MyNOS`, then it turns paging on, then it knows its memory,
+and so on.
 
 You should know C and a Linux shell. Each step takes an hour or two.
 
-The book, *The MyNOS Reference Manual* (`doc/manual`, printed from the
-commit tagged `v1.0-book`), describes this same kernel, as a finished
-whole. The tutorial builds it piece by piece. Each chapter ends with the
-book's sections for that step.
+**Status: a prototype.** Steps 0 to 3 are written, with one bug hunt.
 
-## How it works
-
-The tutorial is not a copy of the kernel: every step is cut out of the
-real kernel's sources (`mynos-core/kernel`).
-
-- `tutorial/steps` lists the steps: a number, a tag, the files the step
-  adds.
-- In a file that several steps share (`start.asm`, `main.c`), a step's
-  code sits between `@step TAG` and `@end` markers in comments.
-- `tutorial/build-step.sh N` builds the kernel of steps 1 to N. It takes
-  the files of those steps and removes the later steps' marked blocks.
-  For everything the later steps write it generates **stubs**:
-  - a function stub stops the kernel and says which step writes the
-    function:
-
-    ```
-    tutorial: kmalloc is not written yet (step 3, mem/dynalloc.c)
-    ```
-  - a variable stub is zeroed memory of the variable's size.
-
-  So every step links and boots. When your code reaches something not
-  written yet, the kernel tells you where it is.
-- Your own files, in `tutorial/mine/` at the same path as in
-  `mynos-core/kernel`, take the place of the kernel's in the builds
-  (`tutorial/mine.sh FILE` copies one, `-n` starts it empty). A function
-  you have not written yet is a stub too.
-- `tutorial/check-step.sh N` boots step N in QEMU for a few seconds. It
-  shows what the kernel printed on its log port (the second serial
-  port), then checks the lines `tutorial/expect` gives for the step.
-- `tutorial/tour.sh N` is the step's **guided tour**. QEMU starts the
-  kernel stopped and gdb follows `tutorial/tours/stepN.gdb`: it stops at
-  the step's key points and shows registers, memory and tables there.
-  With `STAY=1`, gdb stays open at the last stop.
-- `tutorial/bugs/` holds the **bug hunts**. Each is a real bug of
-  MyNOS's history (`doc/JOURNAL.md`), put back into the step's code.
-  You get:
-  - the symptom;
-  - a hint of where or what to look for;
-  - at the end, the fix that was made and the story behind it.
-
-  To build a step with a bug: `tutorial/build-step.sh N BUG`.
-
-The steps' kernels are built in `tutorial/out/`, which git ignores.
-
-## What you need
-
-- **podman**, with the `dev` container: MyNOS's own toolchain, gcc 14
-  and nasm (`tools/in-container.sh`).
-- **qemu-system-i386**, **gdb**, **patch** and **git** on the host.
-
-Step 0 explains them, and checks them.
+## Start here
 
 ```sh
-tutorial/check-env.sh           # step 0: the environment
-tutorial/build-step.sh 1        # build step 1's kernel
-tutorial/check-step.sh 1        # boot it, check what it printed
-tutorial/tour.sh 1              # its guided tour
-MON="info mem" tutorial/check-step.sh 3   # also QEMU's monitor commands
+git clone https://github.com/ctrl-z-bg/mynos.git
+cd mynos
+git checkout tutorial
+tutorial/check-env.sh
 ```
+
+`check-env.sh` is step 0: it checks that your machine has what the
+tutorial needs, and builds and boots the whole kernel once. When it says
+`ok    the environment is ready`, open
+[step 1](01-boot.md). If it fails, [step 0](00-environment.md) says
+what to install and what to do.
+
+## How a step goes
+
+Every chapter has the same parts:
+1. **What you will see** when the step works.
+2. **The concepts**: the hardware and the ideas the step needs.
+3. **The code**: the step's files, explained piece by piece. They are in
+   `mynos-core/kernel`, the kernel's sources.
+4. **Build, boot, check**: one command, `tutorial/check-step.sh N`.
+5. **The tour**: `tutorial/tour.sh N` runs the step's kernel in gdb,
+   stopping at its key points to show registers and memory.
+6. **In the book**: where *The MyNOS Reference Manual* tells more.
+7. Sometimes **a bug hunt**: a real bug of MyNOS's history, put back
+   into the step's code, with a hint and, at the end, the fix.
+
+You can do the code part in two ways.
+
+**Read and follow.** Read the step's files in `mynos-core/kernel`
+alongside the chapter, then run
+
+```sh
+tutorial/check-step.sh 1
+```
+
+It builds the kernel of steps 1 to N from the kernel's own files, boots
+it in QEMU, shows what it printed and checks it:
+
+```
+Welcome to MyNOS 1.0.1+... (i386)
+
+ok    Welcome to MyNOS
+```
+
+**Write it yourself.** Your files go in the folder `tutorial/mine/`.
+When `check-step.sh` builds a step, for each file of the step it takes
+yours, if there is one in `tutorial/mine/`, and the kernel's otherwise.
+An example, step 1, writing `video.c` (the screen):
+
+```sh
+tutorial/mine.sh -n video.c
+```
+
+This makes `tutorial/mine/video.c` with only the `#include` lines, and a
+comment listing what the file must define: `clear_screen()`,
+`printk(char * s)`, and so on. Build and boot it as it is:
+
+```sh
+tutorial/check-step.sh 1
+```
+
+```
+  yours: tutorial/mine/video.c
+
+tutorial: clear_screen is not written yet (step 1, video.c)
+FAIL  Welcome to MyNOS
+```
+
+The kernel boots, reaches the first function you have not written yet,
+and stops there, naming it. Write `clear_screen` in your file, run
+`check-step.sh 1` again: the kernel goes further and names the next
+one. When every check says `ok`, your `video.c` works.
+
+- `tutorial/mine.sh video.c` (without `-n`) starts from a copy of the
+  kernel's file instead, to change it.
+- `diff -u mynos-core/kernel/video.c tutorial/mine/video.c` compares
+  yours with the kernel's.
+- `MINE=0 tutorial/check-step.sh 1` builds without your files.
+- The files in `tutorial/mine/` keep their path in `mynos-core/kernel`:
+  `tutorial/mine/mem/dynalloc.c` for `mem/dynalloc.c`. Git ignores the
+  folder.
 
 ## The steps
 
 | Step | Chapter | What the kernel does at its end |
 |---|---|---|
-| 0 | [The environment](00-environment.md) | the whole kernel, built and booted: where the steps arrive |
+| 0 | [The environment](00-environment.md) | the whole kernel, built and booted once |
 | 1 | [Booting and writing on the screen](01-boot.md) | says "Welcome to MyNOS" on the screen and on the log port |
 | 2 | [Paging](02-paging.md) | the same, with paging on and its stack at the top of the 4 GB |
 | 3 | [Memory](03-memory.md) | knows its physical memory page by page; MyNOS's GDT; the kernel's page tables |
 | | [Bug hunt: the page tables of 2002](bugs/page-tables.md) | |
 
-Planned, following `mynos_main`'s order:
+Planned, following the order in which the kernel starts:
 - interrupts (the PIC, the IDT, exceptions);
 - the timer and time;
 - threads, processes and the scheduler;
@@ -109,11 +114,50 @@ Planned, following `mynos_main`'s order:
 - the services' registry and the first service;
 - `init`.
 
-From the scheduler on, the guided tours can also read the kernel's own
-trace (`trace.c`) as timelines.
+## The commands
 
-## Open points (from the prototype)
+| Command | What it does |
+|---|---|
+| `tutorial/check-env.sh` | step 0: checks the machine, builds and boots the whole kernel |
+| `tutorial/check-step.sh N` | builds the kernel of steps 1 to N, boots it, checks what it says |
+| `tutorial/tour.sh N` | the guided tour of step N, in gdb (`STAY=1`: gdb stays open at the end) |
+| `tutorial/mine.sh [-n] FILE` | starts your own FILE in `tutorial/mine/` (`-n`: empty) |
+| `tutorial/check-step.sh N BUG` | step N with a bug hunt's bug (`tutorial/bugs/BUG.md`) |
+| `MON="info mem" tutorial/check-step.sh N` | also shows QEMU's monitor commands, after the boot |
+| `tutorial/build-step.sh N` | only builds (`check-step.sh` does it too) |
 
+The builds go in `tutorial/out/`, which git ignores.
+
+The book, *The MyNOS Reference Manual* (`doc/manual`, printed from the
+commit tagged `v1.0-book`), describes this same kernel as a finished
+whole; the tutorial builds it piece by piece.
+
+## For the tutorial's authors: how it works
+
+The tutorial is not a copy of the kernel: every step is cut out of the
+real kernel's sources (`mynos-core/kernel`).
+
+- `tutorial/steps` lists the steps: a number, a tag, the files the step
+  adds.
+- In a file that several steps share (`start.asm`, `main.c`), a step's
+  code sits between `@step TAG` and `@end` markers in comments.
+  `build-step.sh N` removes the blocks of the steps after N.
+- For everything the later steps write, `compile-step.sh` (run by
+  `build-step.sh` in the dev container) generates **stubs**:
+  - a function stub stops the kernel, saying which step writes it;
+  - a variable stub is zeroed memory of the variable's size.
+
+  The step and the size come from the whole kernel, built first as the
+  reference. The stubs write their message by themselves, on the log
+  port and the screen's last line, since `printk` may be missing too.
+- `tutorial/expect` holds the lines each step's check looks for.
+- `tutorial/tours/stepN.gdb` are the tours' gdb scripts.
+- `tutorial/bugs/BUG.patch` puts a bug back; `BUG.md` is its hunt.
+
+From the scheduler on, the tours can also read the kernel's own trace
+(`trace.c`) as timelines.
+
+Open points:
 - `video.c` comes whole in step 1, but most of it is a VT100 terminal
   for programs. Markers in `video.c` would leave only `printk`'s path in
   step 1 and the terminal for later.

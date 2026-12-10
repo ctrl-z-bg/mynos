@@ -16,6 +16,7 @@ out=tutorial/out/step$n${bug:+-$bug}
 mkdir -p tutorial/out
 [ "${BUILD:-1}" = 0 ] || tutorial/build-step.sh "$n" $bug > "$out.build" 2>&1 ||
     { cat "$out.build"; exit 1; }
+[ "${BUILD:-1}" = 0 ] || grep '^  yours: ' "$out.build" || true
 log=$out.log
 rm -f "$log"
 {
