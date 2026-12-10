@@ -62,7 +62,7 @@ ariadne-generated:
 	$(MAKE) -s -C $(ARIADNE) $(GENERATED)
 
 jsd: ariadne-generated jsd.c jsdom.ml $(JSD_OBJ) $(wildcard $(CORE_SRC)) ../../mynos-lib/lib/libmynos.a
-	$(CC) $(CFLAGS) -DJSD_OCAML -I$(OCAML_WHERE) -I$(QJS) -c jsd.c -o jsd.o
+	$(CC) $(CFLAGS) -D_GNU_SOURCE -DJSD_OCAML -I$(OCAML_WHERE) -I$(QJS) -c jsd.c -o jsd.o
 	rm -rf dom; mkdir dom; cp $(CORE_SRC) jsdom.ml dom/
 	cd dom && $(MYNOS_OCAMLOPT) -I +unix -I +threads unix.cmxa threads.cmxa \
 	    $(notdir $(CORE_SRC)) jsdom.ml ../jsd.o $(addprefix ../,$(JSD_OBJ)) \
