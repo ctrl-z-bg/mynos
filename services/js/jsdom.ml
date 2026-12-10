@@ -13,7 +13,7 @@ let spawn rs = match Domain.spawn (fun () -> agent_main rs) with _ -> true | exc
 
 (* ---- the copies of the trees (doc/decisions/libdom.md): the reads a
    page's scripts make answered here, from a copy of its trees that
-   Ariadne keeps up to date (Dom_api's copy_*) ----
+   Ariadne keeps up to date (Dom_api's copy functions) ----
    A domain's (a page's runtime's) copies, by session (a page's or a
    frame's realm): the copy, the runtime's generation it was synced at (one
    more at each run's start and after each call that may change a tree:
