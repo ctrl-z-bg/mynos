@@ -823,8 +823,11 @@ int main(void)
   frames = (unsigned int *)(mem + 4 * PAGE); frames_bus = mem_bus + 4 * PAGE;
   bulk_buf = mem + 5 * PAGE; bulk_bus = mem_bus + 5 * PAGE;
   for (i = 0; i < 1024; i++) frames[i] = LINK_T;
-  for (i = 0; i < nhc; i++) if (start(&hcs[i]) == 0) ok = 1; else hcs[i].nports = 0;
-  if (!ok) return 1;
+  /* the service at once, its requests waiting (the lock) until the
+     controllers are ours and their devices found: umsd waits 10 s for
+     "usb", fatfs looks for it once, 10 s after it started; ehcid starts
+     last, and taking the controllers from the BIOS takes its time (a slow
+     Atom's, the N510's) */
   for (i = 0; i < MAXWAIT; i++) waiting[i].ch = -1;
   pthread_mutex_lock(&lock);
   port = mynos_registryRegister(SERVICE);
@@ -833,6 +836,8 @@ int main(void)
     return 1;
   }
   pthread_create(&t, NULL, serve, (void *)(long)port);
+  for (i = 0; i < nhc; i++) if (start(&hcs[i]) == 0) ok = 1; else hcs[i].nports = 0;
+  if (!ok) return 1;
   for (i = 0; i < nhc; i++)
     for (k = 0; k < hcs[i].nports; k++)
       if (OP(&hcs[i], PORTSC(k)) & PS_CCS) {
