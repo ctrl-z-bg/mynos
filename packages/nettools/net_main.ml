@@ -185,10 +185,46 @@ let write_hosts members =
   Out_channel.with_open_bin hosts_file (fun oc ->
       List.iter (fun l -> output_string oc (l ^ "\n")) (kept @ ours))
 
-let members_of j =
+(* the members as the hub tells them: name, address, ipc key ("" none) *)
+let members_full j =
   match Json.member "members" j with
-  | Json.Array l -> List.map (fun m -> str "name" m, str "address" m) l
+  | Json.Array l -> List.map (fun m -> str "name" m, str "address" m, str "ipc" m) l
   | _ -> []
+
+let members_of j = List.map (fun (n, a, _) -> n, a) (members_full j)
+
+(* {1 /disk/ipc/peers: the members, trusted for remote IPC (mynos-o6qh.7)} *)
+
+let peers_begin = "# net members: begin (net writes these lines: the network's machines, trusted)"
+let peers_end = "# net members: end"
+
+(* this machine's ipc key, as a peers line has it ("ssh-ed25519 BASE64") *)
+let my_ipc () =
+  try Ssh_keys.alg ^ " " ^ Ssh_wire.base64 (Ssh_keys.blob (Ipcd.my_key ()).Ssh_keys.pub)
+  with _ -> ""
+
+(* the members with a key, but this machine and the names a line of the
+   user's has already (theirs is kept) *)
+let write_peers members =
+  let file = Ipc_disc.peers_file in
+  let rec outside = function
+    | [] -> []
+    | l :: rest when l = peers_begin ->
+      let rec skip = function [] -> [] | l :: rest when l = peers_end -> rest | _ :: rest -> skip rest in
+      outside (skip rest)
+    | l :: rest -> l :: outside rest in
+  let kept = outside (read_lines file) |> List.filter (fun l -> String.trim l <> "") in
+  let named = List.filter_map (fun l -> match Ipc_disc.words l with n :: _ -> Some n | [] -> None) kept in
+  let me = my_ipc () in
+  let ours = List.filter_map (fun (name, addr, ipc) ->
+      if ipc = "" || ipc = me || List.mem name named then None
+      else Some (Printf.sprintf "%s %s %s" name ipc addr)) members in
+  let ours = if ours = [] then [] else peers_begin :: ours @ [ peers_end ] in
+  if kept <> [] || ours <> [] || Sys.file_exists file then begin
+    if not (Sys.file_exists Ipc_disc.dir) then Sys.mkdir Ipc_disc.dir 0o755;
+    Out_channel.with_open_bin file (fun oc ->
+        List.iter (fun l -> output_string oc (l ^ "\n")) (kept @ ours))
+  end
 
 (* {1 the commands} *)
 
@@ -222,7 +258,8 @@ let join ?(say = fun (_ : string) -> ()) code hub =
   Bytes.set seed 0 (Char.chr (Char.code (Bytes.get seed 0) land 248));
   Bytes.set seed 31 (Char.chr (Char.code (Bytes.get seed 31) land 127 lor 64));
   let priv = Bytes.to_string seed in
-  let inner = Json.to_string (Json.Object [ "key", Json.String (b64 (C.x25519_public priv)) ]) in
+  let inner = Json.to_string (Json.Object [ "key", Json.String (b64 (C.x25519_public priv));
+                                            "ipc", Json.String (my_ipc ()) ]) in
   let r = exchange u hub (Json.Object [ "t", Json.String "join3"; "id", Json.String (String.sub code 0 2);
                                        "cA", Json.String (b64 ca);
                                        "box", Json.String (b64 (seal box 0 inner)) ]) in
@@ -238,6 +275,7 @@ let join ?(say = fun (_ : string) -> ()) code hub =
                          AllowedIPs = 10.77.0.0/24\nPersistentKeepalive = 25\n"
         name (b64 priv) address (str "hub_address" j) (str "hub_key" j) hub wg_port);
   write_hosts (members_of j);
+  write_peers (members_full j);
   say (Printf.sprintf "%s is %s in the network; its members in %s" name address hosts_file);
   call (Net.Wg_up (In_channel.with_open_bin conf_file In_channel.input_all));
   name, address
@@ -293,8 +331,10 @@ let local_members () =
 let invite () = str "code" (ask_hub [ "t", Json.String "invite" ])
 
 let members () =
-  let ms = members_of (ask_hub [ "t", Json.String "members" ]) in
+  let j = ask_hub [ "t", Json.String "members"; "ipc", Json.String (my_ipc ()) ] in
+  let ms = members_of j in
   write_hosts ms;
+  write_peers (members_full j);
   ms
 
 let remove name =
@@ -308,6 +348,7 @@ let leave () =
   (try Net.call (Net.connect ()) Net.Wg_down with _ -> ());
   (try Sys.remove conf_file with Sys_error _ -> ());
   write_hosts [];
+  write_peers [];
   warning
 
 (* the window (net_window.ml sets it) *)

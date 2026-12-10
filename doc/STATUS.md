@@ -4663,3 +4663,14 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   `WAIT_ARIADNE` (40 s), and stops at its last line: on x86_64 its checks
   took 13.9 s on an idle machine, past `WAIT`'s 15 under the lanes, and
   the section failed though every check passed.
+- **2026-12-10** — Remote IPC across the MyNOS network (mynos-o6qh.7):
+  the owner's demo with Alessandro found that `ipc trust` cannot see a
+  member (ipcd's broadcast does not cross `wg0`). Now `net join` and
+  `net members` give the hub the machine's ipc key, the hub hands the
+  members' keys out, and `net` writes them in `/disk/ipc/peers` (its
+  own block); ipcd announces itself to the trusted machines' addresses
+  too. The MyNOS network window: a member's exports with Import, Share
+  files and Share screen. `tools/wg-join-test.sh`: b shares its files,
+  qemu lists and imports them with no `ipc trust`, 27 of 27; tried in
+  the graphical session with two MyNOS. Checked: the three builds,
+  lanes c and e.

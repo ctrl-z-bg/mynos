@@ -325,6 +325,7 @@ def unb64(s):
 
 
 NAME_RE = re.compile(r'^[a-z0-9][a-z0-9-]{0,31}$')
+IPC_RE = re.compile(r'^ssh-ed25519 [A-Za-z0-9+/]{68}$')     # a member's ipcd/sshd key
 
 
 class Hub:
@@ -399,8 +400,12 @@ class Hub:
         os.replace(tmp, self.members_file)
 
     def member_list(self):
-        return [{'name': 'hub', 'address': HUB_ADDRESS}] + \
-            [{'name': m['name'], 'address': m['address']} for m in self.members]
+        def entry(m):
+            e = {'name': m['name'], 'address': m['address']}
+            if m.get('ipc'):
+                e['ipc'] = m['ipc']
+            return e
+        return [{'name': 'hub', 'address': HUB_ADDRESS}] + [entry(m) for m in self.members]
 
     # -- invitations and members (under the lock)
     def invite(self, by):
@@ -416,11 +421,13 @@ class Hub:
         log('an invitation (%s), by %s' % (ident, by))
         return code
 
-    def add_member(self, name, key, by):
+    def add_member(self, name, key, by, ipc=None):
         used = {m['address'] for m in self.members} | {HUB_ADDRESS}
         address = next(str(a) for a in NET.hosts() if str(a) not in used)
         m = {'name': name, 'key': key, 'address': address, 'by': by,
              'since': time.strftime('%Y-%m-%d %H:%M:%S')}
+        if ipc:
+            m['ipc'] = ipc
         if not self.no_interface:
             self.run(self.wg, 'set', self.iface, 'peer', key, 'allowed-ips', address + '/32')
         self.members.append(m)
@@ -505,16 +512,18 @@ class Hub:
             return {'t': 'error', 'error': 'the invitation is gone'}
         plain = box_open(s['box'], 0, unb64(msg.get('box', '')))
         try:
-            key = unb64(json.loads(plain)['key'])
-        except (TypeError, ValueError, KeyError):
-            key = b''
+            inner = json.loads(plain)
+            key = unb64(inner['key'])
+            ipc = inner.get('ipc') if IPC_RE.match(str(inner.get('ipc', ''))) else None
+        except (TypeError, ValueError, KeyError, AttributeError):
+            key, ipc = b'', None
         if len(key) != 32:
             return {'t': 'error', 'error': 'a bad box'}
         if any(m['key'] == b64(key) for m in self.members):
             return {'t': 'error', 'error': 'that key is already a member'}
         if any(m['name'] == s['name'] for m in self.members):
             return {'t': 'error', 'error': 'the name %s is taken' % s['name']}
-        m = self.add_member(s['name'], b64(key), inv_['by'])
+        m = self.add_member(s['name'], b64(key), inv_['by'], ipc)
         del self.invites[ident]
         inner = {'address': '%s/%d' % (m['address'], NET.prefixlen), 'hub_key': self.public,
                  'hub_address': HUB_ADDRESS, 'members': self.member_list()}
@@ -536,6 +545,14 @@ class Hub:
             if t == 'invite':
                 return {'code': self.invite(who), 'expires': INVITE_TTL}, None
             if t == 'members':
+                # a member's ipc key, if it gives one (members of before it, too)
+                ipc = msg.get('ipc')
+                me = next((m for m in self.members if m['name'] == who), None)
+                if me is not None and isinstance(ipc, str) and IPC_RE.match(ipc) \
+                        and me.get('ipc') != ipc:
+                    me['ipc'] = ipc
+                    self.save()
+                    log('%s: its ipc key' % who)
                 return {'members': self.member_list()}, None
             if t == 'remove':
                 e, after = self.remove(msg.get('name', ''), who)
