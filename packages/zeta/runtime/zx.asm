@@ -207,6 +207,32 @@ zx_glinit:
     jr z,.c
     ret
 
+;@@ zx_font
+;@deps zx_glinit
+; font T (SPEC B1): HL = a font's table (a character's code, its 8 rows
+; ... 0) or 0 (none): the ROM's characters again in the glyph pages, then
+; the font's over them. At a scene's enter
+zx_font:
+    push hl
+    call zx_glinit
+    pop hl
+    ld a,h
+    or l
+    ret z
+.c: ld a,(hl)
+    or a
+    ret z
+    inc hl
+    ld e,a
+    ld d,ZX_GL >> 8
+    ld b,8
+.k: ld a,(hl)
+    ld (de),a
+    inc hl
+    inc d
+    djnz .k
+    jr .c
+
 ;@@ zx_restore
 ;@deps zx_cell zx_draw rt_txt_vars
 ; D = row, E = column: the cell drawn again from the maps (a sprite gone);
