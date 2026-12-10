@@ -73,6 +73,11 @@ void pc_tick(struct pc * p);
    and the remote's pulled, its jitter buffer's (silence while none) */
 int pc_send_audio(struct pc * p, const int16_t * pcm, int samples);
 int pc_pull_audio(struct pc * p, int16_t * pcm, int samples);
+/* received streams beyond the connection's: stream k (1 to 7) bound to
+   the m-line mid, the SSRC the remote description's a=ssrc gives it
+   (0, or -1); its samples (silence while none) */
+int pc_bind_stream(struct pc * p, int k, const char * mid);
+int pc_pull_stream(struct pc * p, int k, int16_t * pcm, int samples);
 
 /* data channels (RFC 8831, 8832's DCEP), over sctp.h's association,
    started once DTLS is up and both descriptions have an application
@@ -87,7 +92,25 @@ long pc_dc_buffered(struct pc * p, int handle);
 void pc_dc_close(struct pc * p, int handle);
 
 /* numbers for getStats and the tests */
-struct pc_stats { unsigned sent, received, lost, concealed; int connected; };
+struct pc_stats {
+  unsigned sent, received, lost, concealed;      /* RTP's audio */
+  int connected;
+  /* ICE and the transport (getStats' candidate pair and transport): the
+     checks sent and answered (consent's among them), the peer's received
+     and answered; every datagram and its bytes; the checks' round trips;
+     the selected pair (selected 0: none), its candidates' addresses and
+     types (0 host, 1 prflx, 2 srflx, 3 relay); SRTP's profile, DTLS's
+     role (1 client, 2 server) */
+  unsigned requests_sent, responses_received, consent_sent, requests_received, responses_sent;
+  unsigned long long bytes_sent, bytes_received;
+  unsigned dgrams_sent, dgrams_received;
+  double rtt_total, rtt_current;
+  unsigned rtt_count;
+  int selected;
+  uint32_t local_ip, remote_ip;
+  int local_port, remote_port, local_type, remote_type;
+  int srtp_profile, dtls_role;
+};
 void pc_stats(struct pc * p, struct pc_stats * s);
 
 #endif

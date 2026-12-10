@@ -79,6 +79,9 @@ struct conn {
   struct event { char * kind, * value; int len; } * ev;   /* (malloc'd, QUEUED_EVENTS at most) */
   int nev, evcap, dropped;
   char mdns[48];                                  /* (its host candidate's name, or "") */
+  /* (the other received streams' rings: pc_bind_stream's 1 to 7, each a
+     remote track's at mediad, its token) */
+  struct { struct rtc_ring * ring; size_t size; double token; int lent; } xr[8];
   uint32_t mdns_ip;
 };
 
@@ -238,6 +241,7 @@ static void conn_close(struct conn * c)
   int i;
   if (!c->used) return;
   if (c->ring_lent) media_ring(1, c->token, NULL, 0);
+  for (i = 1; i < 8; i++) if (c->xr[i].ring) { if (c->xr[i].lent) media_ring(1, c->xr[i].token, NULL, 0); free(c->xr[i].ring); }
   pc_free(c->pc);
   if (c->fd >= 0) close(c->fd);
   for (i = 0; i < c->nev; i++) { free(c->ev[i].kind); free(c->ev[i].value); }
@@ -290,10 +294,18 @@ static void * call_thread(void * arg)
           pc_send_audio(c->pc, pcm, 960);
         }
       }
-      /* the remote track's, ahead of mediad */
+      /* the remote tracks', ahead of mediad */
       while (rtc_held(&c->ring->in) < AHEAD) {
         pc_pull_audio(c->pc, pcm, 960);
         if (rtc_write(&c->ring->in, pcm, 960) < 960) break;
+      }
+      {
+        int k;
+        for (k = 1; k < 8; k++)
+          while (c->xr[k].ring && rtc_held(&c->xr[k].ring->in) < AHEAD) {
+            pc_pull_stream(c->pc, k, pcm, 960);
+            if (rtc_write(&c->xr[k].ring->in, pcm, 960) < 960) break;
+          }
       }
     }
     pthread_mutex_unlock(&lock);
@@ -322,7 +334,7 @@ static void reply_error(int ch, const char * m)
   send_reply(ch, &w);
 }
 
-struct out { double n[8]; int nn; const char * b[2 * MAXEVENTS]; unsigned blen[2 * MAXEVENTS]; int nb; char * owned; };
+struct out { double n[32]; int nn; const char * b[2 * MAXEVENTS]; unsigned blen[2 * MAXEVENTS]; int nb; char * owned; };
 
 static struct conn * find(int group, double id)
 {
@@ -444,7 +456,14 @@ static const char * call(int group, const char * op, const double * n, int nn, c
   if (!strcmp(op, "stats")) {
     struct pc_stats s;
     pc_stats(c->pc, &s);
-    o->n[0] = s.sent; o->n[1] = s.received; o->n[2] = s.lost; o->n[3] = s.concealed; o->n[4] = s.connected; o->nn = 5;
+    o->n[0] = s.sent; o->n[1] = s.received; o->n[2] = s.lost; o->n[3] = s.concealed; o->n[4] = s.connected;
+    /* (5 on: the transport's, pc.h's order) */
+    o->n[5] = s.requests_sent; o->n[6] = s.responses_received; o->n[7] = s.consent_sent; o->n[8] = s.requests_received;
+    o->n[9] = s.responses_sent; o->n[10] = (double)s.bytes_sent; o->n[11] = (double)s.bytes_received;
+    o->n[12] = s.dgrams_sent; o->n[13] = s.dgrams_received; o->n[14] = s.rtt_total; o->n[15] = s.rtt_current;
+    o->n[16] = s.rtt_count; o->n[17] = s.selected; o->n[18] = s.local_ip; o->n[19] = s.local_port; o->n[20] = s.local_type;
+    o->n[21] = s.remote_ip; o->n[22] = s.remote_port; o->n[23] = s.remote_type; o->n[24] = s.srtp_profile; o->n[25] = s.dtls_role;
+    o->nn = 26;
     return NULL;
   }
   /* data channels: dc.open [id, channel id (-1), ordered, max_rtx, max_ms,
@@ -473,6 +492,33 @@ static const char * call(int group, const char * op, const double * n, int nn, c
   if (!strcmp(op, "dc.close")) {
     if (nn < 2) return "rtcd: dc.close's handle";
     pc_dc_close(c->pc, (int)n[1]);
+    return NULL;
+  }
+  /* another received stream: ring [id] -> [k, token] (its ring lent to
+     mediad, the remote track's token); bind [id, k] [mid] */
+  if (!strcmp(op, "ring")) {
+    int k;
+    uint64_t t;
+    for (k = 1; k < 8 && c->xr[k].ring; k++) ;
+    if (k == 8) return "rtcd: too many received streams";
+    c->xr[k].size = (sizeof *c->ring + PAGE - 1) / PAGE * PAGE;
+    if (!(c->xr[k].ring = aligned_alloc(PAGE, c->xr[k].size))) return "rtcd: out of memory";
+    memset(c->xr[k].ring, 0, c->xr[k].size);
+    c->xr[k].ring->magic = RTC_RING_MAGIC;
+    c->xr[k].ring->rate = 48000;
+    dtls_random(&t, sizeof t);
+    c->xr[k].token = (double)(t & ((1ULL << 52) - 1)) + 1;
+    if (media_ring(0, c->xr[k].token, c->xr[k].ring, c->xr[k].size) == 0) c->xr[k].lent = 1;
+    o->n[0] = k; o->n[1] = c->xr[k].token; o->nn = 2;
+    return NULL;
+  }
+  if (!strcmp(op, "bind")) {
+    char mid[33];
+    unsigned m;
+    if (nn < 2 || nb < 1) return "rtcd: bind's arguments";
+    m = blen[0] < 32 ? blen[0] : 32;
+    memcpy(mid, b[0], m); mid[m] = 0;
+    if (pc_bind_stream(c->pc, (int)n[1], mid) < 0) return "rtcd: no such stream";
     return NULL;
   }
   if (!strcmp(op, "close")) { conn_close(c); return NULL; }

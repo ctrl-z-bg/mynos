@@ -80,6 +80,10 @@ static int resolve_cb(void * arg, const char * name, uint32_t * ip)
    offer and the answer (olay, alay: pc.h's layouts, NULL: one audio
    line), the descriptions kept in last_offer, last_answer */
 static char * last_offer, * last_answer;
+/* (route: B's stream 1 bound to A's audio line, mid "0": what B hears
+   measured there; stream 0's energy kept in other_rms) */
+static int route;
+static double other_rms;
 static int count(const char * s, const char * w)
 {
   int n = 0;
@@ -92,7 +96,8 @@ static void call(int drop, int mdns, const char * olay, const char * alay, doubl
   char * offer, * answer;
   int i, ms, ngot = 0;
   static int16_t tone[960], got[960 * 150];
-  double ph = 0, s = 0;
+  double ph = 0, s = 0, other = 0;
+  int nother = 0;
   int z = 0;
   struct pc_stats st;
   A.state[0] = B.state[0] = A.ice[0] = B.ice[0] = 0;
@@ -109,6 +114,7 @@ static void call(int drop, int mdns, const char * olay, const char * alay, doubl
   pc_add_local(A.pc, A_IP, 5000, mdns ? A_NAME : NULL); pc_add_local(B.pc, B_IP, 5000, mdns ? B_NAME : NULL);
   offer = pc_create_offer(A.pc, olay);
   pc_set_remote(B.pc, offer, 1);
+  if (route) pc_bind_stream(B.pc, 1, "0");
   answer = pc_create_answer(B.pc, alay);
   pc_set_remote(A.pc, answer, 0);
   for (i = 0; i < B.ncands; i++) pc_add_remote_candidate(A.pc, B.cands[i]);
@@ -125,7 +131,16 @@ static void call(int drop, int mdns, const char * olay, const char * alay, doubl
       for (i = 0; i < 960; i++) { tone[i] = (int16_t)(8000 * sin(ph)); ph += 2 * M_PI * 440 / 48000; }
       pc_send_audio(A.pc, tone, 960);
       pc_send_audio(B.pc, mute, 960);
-      if (ms >= 2000 && ngot + 960 <= (int)(sizeof got / 2)) { pc_pull_audio(B.pc, got + ngot, 960); ngot += 960; }
+      if (ms >= 2000 && ngot + 960 <= (int)(sizeof got / 2)) {
+        if (route) {
+          int j;
+          pc_pull_stream(B.pc, 1, got + ngot, 960);
+          pc_pull_audio(B.pc, sink, 960);
+          for (j = 0; j < 960; j++) other += (double)sink[j] * sink[j];
+          nother += 960;
+        } else pc_pull_audio(B.pc, got + ngot, 960);
+        ngot += 960;
+      }
       else pc_pull_audio(B.pc, sink, 960);
     }
     usleep(10000);
@@ -133,6 +148,7 @@ static void call(int drop, int mdns, const char * olay, const char * alay, doubl
   for (i = 0; i < ngot; i++) s += (double)got[i] * got[i];
   for (i = 1; i < ngot; i++) z += (got[i - 1] < 0) != (got[i] < 0);
   *rms = ngot ? sqrt(s / ngot) : 0;
+  other_rms = nother ? sqrt(other / nother) : 0;
   *hz = ngot ? z / 2.0 / (ngot / 48000.0) : 0;
   pc_stats(B.pc, &st);
   *concealed = st.concealed;
@@ -172,6 +188,14 @@ int main(void)
         && count(last_answer, " cname:") == 1 && strstr(last_answer, "m=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 0.0.0.0\r\n")
         && strstr(last_answer, "m=application 0 "));
   check("... the call on the first audio line: connected, the tone heard", !strcmp(A.state, "connected") && !strcmp(B.state, "connected") && fabs(hz - 440) < 5);
+  pc_free(A.pc); pc_free(B.pc);
+  /* (an SFU's way: B's stream 1 bound to A's line, by the SSRC A's
+     description names there) */
+  route = 1;
+  call(0, 0, NULL, NULL, &rms, &hz, &concealed);
+  route = 0;
+  printf("  a stream bound to A's line: rms %.0f, %.1f Hz; the connection's stream rms %.0f\n", rms, hz, other_rms);
+  check("a stream bound to a line: A's tone there, by its SSRC, not in the connection's", fabs(hz - 440) < 5 && rms > 4000 && other_rms < 50);
   pc_free(A.pc); pc_free(B.pc);
   /* (data channels: an application line beside the audio) */
   call(0, 0, "audio 0 sendrecv\napplication 1 sendrecv\n", "audio 0 sendrecv\napplication 1 sendrecv\n", &rms, &hz, &concealed);
