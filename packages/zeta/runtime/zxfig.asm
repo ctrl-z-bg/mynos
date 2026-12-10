@@ -6,7 +6,9 @@
 ; they are drawn, through tables at the top of each figure bank (page 0xED
 ; + 2s: a byte shifted right s bits; 0xEE + 2s: the bits it pushes into
 ; the next byte). The background they move over is a copy of the screen
-; (`backdrop`: its 6144 bytes at 0xC000 of the first figure bank).
+; (`backdrop`: its 6144 bytes at 0xC000 of the first figure bank); or, with
+; `backdrop tiles`, the screen's tiles and characters themselves, redrawn
+; from its cells' map (zx_map) and the glyph pages: no copy, no bank.
 ;
 ; Each frame (`flush sprites`) a figure drawn (`draw`, zf_put) is compared
 ; with what the screen shows of it; for each one that changed, the
@@ -144,8 +146,12 @@ zf_put:
 ;@@ zf_backdrop
 ;@deps zf_vars zf_map
 ; backdrop: the screen as it is now, the figures' background (the figures
-; are drawn again over it at the next flush)
+; are drawn again over it at the next flush); backdrop tiles: the screen's
+; cells are (nothing copied)
 zf_backdrop:
+;@if ZFTILES
+    jr .shown
+;@endif
     ld a,(rv_bank)
     push af
     ld a,ZF_BBANK
@@ -156,6 +162,7 @@ zf_backdrop:
     ldir
     pop af
     call zf_map
+.shown:
     ld ix,zf_slots
     ld b,ZF_N
 .s:
@@ -384,6 +391,9 @@ zf_flush:
 
 ;@@ zf_compose
 ;@deps zf_vars zf_map zf_blit zx_ula_addr zf_down
+;@if ZFTILES
+;@deps rt_txt_vars zx_glinit
+;@endif
 ; the rectangle [zf_rc0, zf_rc1) x [zf_rl0, zf_rl1) drawn again, in strips
 ; the buffer holds: the backdrop, the figures, then the screen
 zf_compose:
@@ -431,6 +441,54 @@ zf_compose:
     ld (zf_rl0),a
     jr .strip
 .one:
+;@if ZFTILES
+    ; the backdrop: the cells' tiles and characters (zx_map), line by line
+    ; from the glyph pages (row k of code c at ZX_GL + 256 k + c)
+    ld de,zf_buf
+    ld a,(zf_rl0)
+.tline:
+    push af
+    ld c,a
+    and 7
+    add a,ZX_GL >> 8
+    ld b,a                  ; B: the glyph page of this line
+    ld a,c
+    and 0xF8
+    ld l,a
+    ld h,0
+    add hl,hl
+    add hl,hl               ; (line / 8) x 32
+    ld a,(zf_rc0)
+    add a,l
+    ld l,a
+    adc a,h
+    sub l
+    ld h,a
+    push de
+    ld de,zx_map
+    add hl,de
+    pop de                  ; HL: the line's first cell in the map
+    ld a,(zf_pitch)
+    ld c,a
+.tbyte:
+    ld a,(hl)
+    inc hl
+    push hl
+    ld l,a
+    ld h,b
+    ld a,(hl)
+    pop hl
+    ld (de),a
+    inc de
+    dec c
+    jr nz,.tbyte
+    pop af
+    inc a
+    ld hl,zf_rl1
+    cp (hl)
+    jr c,.tline
+    jr .figs
+;@else
     ; the backdrop's bytes (its copy of the screen: + 0x8000)
     ld a,ZF_BBANK
     call zf_map
@@ -458,6 +516,8 @@ zf_compose:
     pop af
     dec a
     jr nz,.bline
+;@endif
+.figs:
     ; the figures, in their slots' order
     ld ix,zf_slots
     ld b,ZF_N

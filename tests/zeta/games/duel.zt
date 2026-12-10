@@ -6,6 +6,7 @@
 # Theseus walks in and thrusts at the Minotaur's chest, not after a
 # parry: he guards it.
 # frames: 400
+# poke: 30:g_ai:0
 # input: 60:RIGHT 160: 164:SPACE 168:
 # expect log: parried by the minotaur
 # scenario: struck
@@ -21,6 +22,7 @@
 # scenario: guard
 # In close, the high blow, not after a parry: he guards it.
 # frames: 400
+# poke: 30:g_ai:0
 # input: 60:RIGHT 160: 164:SPACE+UP 168:
 # expect log: parried by the minotaur
 # scenario: fist

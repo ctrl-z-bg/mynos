@@ -44,12 +44,11 @@ T_SEQ = [
     ('t_plow',  [F('t_idle', 't_plow', .5), F('t_plow')]),
     ('t_hurt',  [F('t_idle', 't_hurt', .5, -2), F('t_hurt', dx=-4), F('t_hurt', 't_idle', .5, -6), F('t_hurt', 't_idle', .8, -8)]),
     ('t_down',  [F('t_hurt'), F('t_hurt', 't_down', .5), F('t_down')]),
-    ('t_win',   [F('t_idle', 't_win', .34), F('t_idle', 't_win', .67), F('t_win')]),
+    ('t_win',   [F('t_idle', 't_win', .5), F('t_win')]),
 ]
 M_SEQ = [
     ('m_idle',   [F('m_idle'), F('m_breath')]),
     ('m_walkf',  [F('m_idle'), F('m_idle', 'm_walk', 1, 2), F('m_stance2', dx=4), F('m_idle', 'm_walk', 1, 6)]),
-    ('m_walkb',  [F('m_idle'), F('m_idle', 'm_walk', 1, -2), F('m_stance2', dx=-4), F('m_idle', 'm_walk', 1, -6)]),
     # the fist: drawn back behind his head, then thrown at the head
     ('m_fist',   [F('m_fist1'), F('m_fist1', 'm_wind', .5), F('m_wind'), F('m_wind', 'm_swing', .5), F('m_swing', act=True),
                   F('m_swing', 'm_idle', .5)]),
@@ -61,8 +60,8 @@ M_SEQ = [
     ('m_stag',   [F('m_hurt'), F('m_stag2')]),
     ('m_hurt',   [F('m_idle', 'm_hurt', .5, -2), F('m_hurt', dx=-4), F('m_hurt', 'm_idle', .5, -6), F('m_hurt', 'm_idle', .8, -8)]),
     ('m_down',   [F('m_hurt'), F('m_hurt', 'm_down', .34), F('m_hurt', 'm_down', .67), F('m_down')]),
-    ('m_guardh', [F('m_idle', 'm_guardh', .5), F('m_guardh')]),
-    ('m_guardl', [F('m_idle', 'm_guardl', .5), F('m_guardl')]),
+    ('m_guardh', [F('m_guardh')]),
+    ('m_guardl', [F('m_guardl')]),
 ]
 
 def pad(rows, left, right): return ['.' * left + r + '.' * right for r in rows]

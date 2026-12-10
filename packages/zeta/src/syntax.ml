@@ -791,6 +791,7 @@ and simple_stmt st src _indent =
   | [ TName "update"; TName "all"; TName n ] -> mk (Cmd ("update_all", [ { e = Name n; at = no } ], []))
   | [ TName "flush"; TName "sprites" ] -> mk (Cmd ("flush_sprites", [], []))
   | [ TName "backdrop" ] -> mk (Cmd ("backdrop", [], []))   (* the large sprites' background: the screen now *)
+  | [ TName "backdrop"; TName "tiles" ] -> mk (Cmd ("backdrop", [], [ "tiles", None ]))   (* … the screen's tiles and text *)
   | TName "draw" :: rest ->
     (* draw [SHEET] [frame F] [flip] [color C] *)
     let st = { toks = rest; no } in
