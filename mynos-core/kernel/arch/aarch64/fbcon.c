@@ -275,6 +275,17 @@ static int text_screen(void)
   return fb_set(TEXT_W, TEXT_H);
 }
 
+/* a line of text pinned in the screen's top border, under fb_note's
+   (line k, from 1), where the console's scrolling does not reach (a Pi
+   5's: a board without its serial port, its findings for a photo) */
+void raspi_fb_pin(int k, const char * s)
+{
+  int n;
+  if (!fb || !raspi_pi5 || off_y < 16 * (uint32_t)(k + 1)) return;
+  for (n = 0; s[n] && (uint32_t)(n + 1) * 8 < fb_w; n++)
+    draw_glyph((uint32_t)n * 8, 16 * (uint32_t)k, glyphs[(unsigned char)s[n]], 0xAAAAAA, 0, 1);
+}
+
 /* at boot, once printk is there (raspi.c's init_pics): the screen the
    firmware gave, for a photo of a board without its serial port */
 void raspi_fb_report(void)

@@ -567,13 +567,66 @@ static void gpu_irq(int g, int on)
 }
 
 void raspi_fb_report(void);
+void raspi_fb_pin(int k, const char * s);
+
+/* ---- a Pi 5's PCIe to the RP1 (its x4 controller, pcie2), as the
+   firmware left it: pinned on the screen (mynos-lm9z.3). Its own
+   registers only, and the RP1's configuration only if the link is up
+   (Linux's brcmstb: MISC_PCIE_STATUS bit 4 the PHY's link, 5 the data
+   link active; the CPU-to-PCIe window 0; the configuration through
+   EXT_CFG_INDEX and EXT_CFG_DATA) */
+#define PCIE2          0x1000120000UL
+static char * hex8(char * p, uint32_t v)
+{
+  int i;
+  for (i = 7; i >= 0; i--) *p++ = "0123456789abcdef"[(v >> (4 * i)) & 15];
+  return p;
+}
+static char * str(char * p, const char * s) { while (*s) *p++ = *s++; return p; }
+
+static void pcie5_report(void)
+{
+  char t[128], * p;
+  uint32_t st = R(PCIE2 + 0x4068);
+  p = str(t, "pcie2 status ");
+  p = hex8(p, st);
+  p = str(p, " misc ");
+  p = hex8(p, R(PCIE2 + 0x4008));
+  p = str(p, " win0 ");
+  p = hex8(p, R(PCIE2 + 0x4010));
+  p = hex8(p, R(PCIE2 + 0x400C));
+  p = str(p, " bl ");
+  p = hex8(p, R(PCIE2 + 0x4070));
+  p = str(p, " ");
+  p = hex8(p, R(PCIE2 + 0x4080));
+  p = str(p, " ");
+  p = hex8(p, R(PCIE2 + 0x4084));
+  *p = 0;
+  raspi_fb_pin(1, t);
+  printk(t); printk("\n");
+  if ((st & 0x30) != 0x30) { raspi_fb_pin(2, "pcie2: the link is down"); return; }
+  R(PCIE2 + 0x9000) = 1u << 20;             /* bus 1, device 0, function 0: the RP1 */
+  p = str(t, "rp1 id ");
+  p = hex8(p, R(PCIE2 + 0x8000));
+  p = str(p, " cmd ");
+  p = hex8(p, R(PCIE2 + 0x8004));
+  p = str(p, " bar0 ");
+  p = hex8(p, R(PCIE2 + 0x8010));
+  p = str(p, " bar1 ");
+  p = hex8(p, R(PCIE2 + 0x8014));
+  p = str(p, " bar2 ");
+  p = hex8(p, R(PCIE2 + 0x8018));
+  *p = 0;
+  raspi_fb_pin(2, t);
+  printk(t); printk("\n");
+}
 
 void init_pics()
 {
   lines_on = 0;
   if (raspi_pi4) {
     printk(raspi_pi5 ? "(BCM2712, GIC-400) " : "(GIC-400) ");
-    if (raspi_pi5) raspi_fb_report();
+    if (raspi_pi5) { raspi_fb_report(); pcie5_report(); }
     gicv2_init();
     return;
   }
