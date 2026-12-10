@@ -23,6 +23,11 @@
  * requests and queues each to its runtime's thread, which serves them in
  * order. [lk] guards what they share: the contexts' table, the queues,
  * the DOM's services; a runtime is touched by its own thread alone.
+ *
+ * JSD_OCAML (the 64-bit builds: doc/decisions/libdom.md, mynos-cizl):
+ * OCaml's runtime in jsd, with Ariadne's core (its DOM) linked in
+ * (jsdom.ml); each page's runtime's thread is then an OCaml domain's, so
+ * that the pages' calls into OCaml do not wait on one another's lock.
  */
 
 #include <stdio.h>
@@ -37,6 +42,13 @@
 #include "../../third_party/quickjs-ng/quickjs.h"
 #include "webcrypto.h"
 #include "jscache.h"
+#ifdef JSD_OCAML
+#define CAML_NAME_SPACE
+#include <caml/alloc.h>
+#include <caml/callback.h>
+#include <caml/mlvalues.h>
+#include <caml/threads.h>
+#endif
 
 #define SERVICE  "js"
 #define PROTOCOL "js/1"
@@ -1775,6 +1787,40 @@ static void * agent(void * arg)
   return NULL;
 }
 
+#ifdef JSD_OCAML
+/* a page's runtime's thread, a domain's (jsdom.ml's spawn): OCaml's lock
+   given back while the page's scripts run */
+value jsd_agent_main(value p)
+{
+  caml_release_runtime_system();
+  agent((void *)Nativeint_val(p));
+  caml_acquire_runtime_system();
+  return Val_unit;
+}
+
+/* the domain made, its thread with the stack QuickJS needs (BIG: a
+   domain's thread is made with the default attributes); called by the
+   front thread alone */
+static int spawn_domain(struct rtstate * rs)
+{
+  static const value * spawn;
+  pthread_attr_t at, old;
+  int ok, set;
+  set = pthread_getattr_default_np(&old) == 0;
+  pthread_attr_init(&at);
+  if (set) set = pthread_attr_setstacksize(&at, BIG) == 0 && pthread_setattr_default_np(&at) == 0;
+  pthread_attr_destroy(&at);
+  if (!set) return 0;
+  caml_acquire_runtime_system();
+  if (!spawn) spawn = caml_named_value("jsd_spawn");
+  ok = spawn && Bool_val(caml_callback(*spawn, caml_copy_nativeint((intnat)rs)));
+  caml_release_runtime_system();
+  pthread_setattr_default_np(&old);
+  pthread_attr_destroy(&old);
+  return ok;
+}
+#endif
+
 /* a new page's runtime and its thread, with its first request (create):
    0 if there is no room */
 static int new_agent(int ch, int caller, mynos_msg_t * m)
@@ -1787,10 +1833,15 @@ static int new_agent(int ch, int caller, mynos_msg_t * m)
   rs->dom_ch = -1;
   pthread_cond_init(&rs->cv, NULL);
   if (!push_job(rs, ch, caller, m)) { pthread_cond_destroy(&rs->cv); free(rs); return 0; }
+#ifdef JSD_OCAML
+  (void)at; (void)t;
+  ok = spawn_domain(rs);
+#else
   pthread_attr_init(&at);
   pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
   ok = pthread_attr_setstacksize(&at, BIG) == 0 && pthread_create(&t, &at, agent, rs) == 0;
   pthread_attr_destroy(&at);
+#endif
   if (ok) return 1;
   free(rs->jobs);
   pthread_cond_destroy(&rs->cv);
@@ -1858,6 +1909,9 @@ static int route(int ch, int caller, mynos_msg_t * m)
 static void * serve(void * arg)
 {
   int port = (int)(long)arg;
+#ifdef JSD_OCAML
+  if (!caml_c_thread_register()) mynos_log("jsd: the front thread not registered with OCaml's runtime\n");
+#endif
   for (;;) {
     mynos_msg_t * m;
     int caller;
@@ -1905,7 +1959,20 @@ static void watch_owners(int port)
 
 int main(void)
 {
-  int port = mynos_registryRegister(SERVICE);
+  int port;
+#ifdef JSD_OCAML
+  {
+    char * args[] = { "jsd", NULL };
+    struct timespec a, b;
+    clock_gettime(CLOCK_MONOTONIC, &a);
+    caml_startup(args);
+    caml_release_runtime_system();   /* this thread runs no OCaml after */
+    clock_gettime(CLOCK_MONOTONIC, &b);
+    mynos_log("jsd: OCaml's runtime and Ariadne's core started in %ld ms\n",
+              (long)((b.tv_sec - a.tv_sec) * 1000 + (b.tv_nsec - a.tv_nsec) / 1000000));
+  }
+#endif
+  port = mynos_registryRegister(SERVICE);
   if (port < 0) {
     mynos_log("jsd: cannot register (%d)\n", port);
     return 1;
