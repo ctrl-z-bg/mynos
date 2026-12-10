@@ -1,20 +1,25 @@
 ; MyNOS on x86-64 (doc/decisions/x86-64.md): the first instructions.
 ;
 ; GRUB and QEMU start a multiboot kernel in 32-bit protected mode, paging
-; off. Here, still in 32 bits: the first page tables, PAE, long mode,
-; paging; then a jump to 64-bit code and to C.
+; off: Multiboot 1 (QEMU's -kernel, GRUB on a PC's BIOS) or Multiboot2
+; (GRUB under UEFI: the firmware's framebuffer, its memory map, ACPI's
+; RSDP; mynos-gx3x.1). Here, still in 32 bits: the first page tables, PAE,
+; long mode, paging; then a jump to 64-bit code and to C (boot.c makes
+; Multiboot2's information Multiboot 1's form).
 ;
-; The first page tables (at fixed physical addresses, as on the i386):
-;   0x100000  PML4: entry 0 the low 1 GB, entry 256 the direct map
-;   0x101000  PDPT of the low half: entry 0 -> 0x102000
-;   0x102000  PD: the first 1 GB, identity-mapped in 2 MB pages (the
-;             kernel at 2 MB, as on the i386)
-;   0x103000  PDPT of the direct map (0xFFFF800000000000): 4 entries
-;   0x104000  4 PDs: the first 4 GB of physical memory, in 2 MB pages
+; The first page tables, in the kernel's own memory (.bss: under UEFI,
+; GRUB may have put the modules or its information anywhere low):
+;   boot_pml4       PML4: entry 0 the low 1 GB, entry 256 the direct map
+;   boot_pdpt_low   PDPT of the low half: entry 0 -> boot_pd_low
+;   boot_pd_low     PD: the first 1 GB, identity-mapped in 2 MB pages (the
+;                   kernel at 2 MB, as on the i386)
+;   boot_pdpt_high  PDPT of the direct map (0xFFFF800000000000): 4 entries
+;   boot_pd_high    4 PDs: the first 4 GB of physical memory, in 2 MB pages
 
 [BITS 32]
 section .text.boot
 extern mynos_main
+extern x86_64_boot_info
 global _start
 
 MB_MAGIC equ 0x1BADB002
@@ -22,11 +27,30 @@ MB_FLAGS equ 3                   ; pages aligned, memory information
 align 4
 	dd MB_MAGIC, MB_FLAGS, -(MB_MAGIC + MB_FLAGS)
 
-PML4      equ 0x100000
-PDPT_LOW  equ 0x101000
-PD_LOW    equ 0x102000
-PDPT_HIGH equ 0x103000
-PD_HIGH   equ 0x104000          ; four of them
+; Multiboot2's header (in the first 32 KB, 8-aligned): a linear
+; framebuffer, any size (UEFI's GOP has no text mode), the modules
+; page-aligned
+MB2_MAGIC equ 0xE85250D6
+align 8
+mb2_header:
+	dd MB2_MAGIC, 0, mb2_header_end - mb2_header
+	dd -(MB2_MAGIC + (mb2_header_end - mb2_header))
+	align 8
+	dw 5, 0                          ; framebuffer: width, height, depth
+	dd 20, 0, 0, 32                  ; (0: the firmware's own)
+	align 8
+	dw 6, 0                          ; modules page-aligned
+	dd 8
+	align 8
+	dw 0, 0                          ; the end
+	dd 8
+mb2_header_end:
+
+PML4      equ boot_pml4
+PDPT_LOW  equ boot_pdpt_low
+PD_LOW    equ boot_pd_low
+PDPT_HIGH equ boot_pdpt_high
+PD_HIGH   equ boot_pd_high          ; four of them
 PRESENT_RW equ 3
 HUGE      equ 0x80              ; a 2 MB page
 
@@ -35,6 +59,8 @@ _start:
 	mov	esp, boot_stack_top
 	mov	esi, ebx                ; the multiboot information
 	mov	edi, eax                ; its magic
+	mov	[mb_magic], eax
+	mov	[mb_info], ebx
 
 	; clear the tables: 8 pages
 	push	edi
@@ -44,9 +70,9 @@ _start:
 	rep stosd
 	pop	edi
 
-	mov	dword [PML4], PDPT_LOW | PRESENT_RW
-	mov	dword [PML4 + 256 * 8], PDPT_HIGH | PRESENT_RW
-	mov	dword [PDPT_LOW], PD_LOW | PRESENT_RW
+	mov	dword [PML4], PDPT_LOW + PRESENT_RW
+	mov	dword [PML4 + 256 * 8], PDPT_HIGH + PRESENT_RW
+	mov	dword [PDPT_LOW], PD_LOW + PRESENT_RW
 
 	; the low 1 GB, identity
 	mov	ecx, 0
@@ -62,7 +88,7 @@ _start:
 	mov	ecx, 0
 .pdpt:	mov	eax, ecx
 	shl	eax, 12
-	add	eax, PD_HIGH | PRESENT_RW
+	add	eax, PD_HIGH + PRESENT_RW
 	mov	[PDPT_HIGH + ecx * 8], eax
 	inc	ecx
 	cmp	ecx, 4
@@ -105,14 +131,13 @@ long_mode:
 	mov	fs, ax
 	mov	gs, ax
 	mov	rsp, boot_stack_top
-	; the memory's size, in MB, as the i386's start.asm finds it: from
-	; multiboot's mem_upper (KB above the first MB)
-	mov	eax, [rsi + 8]
-	shr	eax, 10
-	add	eax, 1
-	mov	[rel _asm_global_mem_size], eax
+	; the boot's information in Multiboot 1's form, the memory's size
+	; set (boot.c): x86_64_boot_info(magic, information)
+	mov	edi, [rel mb_magic]
+	mov	esi, [rel mb_info]
+	call	x86_64_boot_info
 	; mynos_main(multiboot information)
-	mov	edi, esi
+	mov	rdi, rax
 	call	mynos_main
 .halt:	cli
 	hlt
@@ -130,12 +155,22 @@ gdt64_ptr:
 
 global _asm_global_mem_size
 _asm_global_mem_size:			dd 0
+mb_magic:				dd 0
+mb_info:				dd 0
 global _asm_last_kernel_page_dir_entry_used
 _asm_last_kernel_page_dir_entry_used:	dd 510
 global _asm_first_free_physical_page_address
 _asm_first_free_physical_page_address:	dd 0x400000
 
 section .bss
+align 4096
+global boot_pml4
+boot_pml4:	resb 4096
+boot_pdpt_low:	resb 4096
+boot_pd_low:	resb 4096
+boot_pdpt_high:	resb 4096
+global boot_pd_high
+boot_pd_high:	resb 4 * 4096
 align 16
 boot_stack:
 	resb 16384

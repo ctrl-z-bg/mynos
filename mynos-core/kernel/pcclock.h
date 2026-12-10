@@ -33,6 +33,9 @@
 #include "pit.h"
 #include "video.h"
 #include "kutils.h"
+#ifdef ARCH_CLOCK_WITHOUT_PIT
+#include "clock.h"      /* (x86-64: a PIT that does not count) */
+#endif
 
 static uint64_t tsc_tick;               /* the cycles in a tick; 0: not used */
 static uint64_t tsc_last;               /* when timerTicks last moved */
@@ -106,6 +109,20 @@ static uint32_t tsc_measure(void) {
 static void pcclock_init(void) {
   uint32_t i, a = 0, b, port;
   if (!tsc_steady()) return;
+#ifdef ARCH_CLOCK_WITHOUT_PIT
+  /* a PIT that does not count (x86-64's clock.c): the TSC's speed as
+     measured there, by the HPET or said by the processor */
+  if (clock_pit_dead) {
+    if (clock_tsc_hz) {
+      tsc_tick = clock_tsc_hz / PIT_FREQ;
+      printk("(by the cycle counter, ");
+      print_uint((uint32_t)(clock_tsc_hz / 1000000));
+      printk(" MHz) ");
+    }
+    tsc_last = tsc_now();
+    return;
+  }
+#endif
   port = inportb(0x61);
   outportb(0x61, (port & ~2u) | 1);             /* channel 2 counts, the speaker off */
   for (i = 0; i < 10 && !tsc_tick; i++) {

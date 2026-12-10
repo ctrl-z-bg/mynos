@@ -79,3 +79,16 @@ driver pistatd
 # thread but its requests') until a page makes a call; last, so that the
 # other programs keep their pids
 start rtcd
+# a PC's (mynos-gx3x): last, so that the other programs keep their pids
+# a PC's hardware written to /disk/hwinfo, if that folder is there (a
+# stick brought back: mynos-gx3x.1); else it ends at once
+driver hwinfo
+# a laptop's I2C touchpad (HID over I2C), if its /disk/i2chid.conf says
+# where (mynos-gx3x.7); else it ends at once
+driver i2chid
+# a PC's SATA disk through AHCI, read only, as the block service ahci0
+# (not /disk: fatfs does not look for it; mynos-gx3x.4)
+driver ahcid
+# a USB Ethernet adapter (CDC ECM: ucdcd, through usbd), netd's card when
+# there is no other (mynos-gx3x.3)
+start ucdcd

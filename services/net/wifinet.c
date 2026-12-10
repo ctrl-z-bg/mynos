@@ -34,6 +34,13 @@ static int qlen[QLEN], qhead, qn;
 static pthread_mutex_t qlock = PTHREAD_MUTEX_INITIALIZER;
 static void (*wake_main)(void);
 static int wifi_port = -1, rx_port = -1;
+static const char * svc_name = "wifi", * rx_name = "wifirx";
+
+void wifi_services(const char * service, const char * rx)
+{
+  svc_name = service;
+  rx_name = rx;
+}
 
 /* a request to port: its reply's reader (the message in *m), or -1 */
 static int request(int port, wire_writer * w, mynos_msg_t ** m, wire_reader * r, int ms)
@@ -148,8 +155,8 @@ int wifi_init(unsigned char mac[6], int wait_s, void (*wake)(void))
   pthread_t t;
   int i;
   for (i = 0; i < wait_s * 10; i++) {
-    wifi_port = mynos_registryLookUp("wifi");
-    rx_port = mynos_registryLookUp("wifirx");
+    wifi_port = mynos_registryLookUp((char *)svc_name);
+    rx_port = mynos_registryLookUp((char *)rx_name);
     if (wifi_port >= 0 && rx_port >= 0) break;
     mynos_sleep(100000);
   }

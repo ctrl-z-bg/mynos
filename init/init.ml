@@ -76,10 +76,63 @@ let power_off () =
    | exception Mynos.Error _ -> ());
   Mynos.sleep 0.3
 
+(* ACPI's soft off (sleep state 5) as the firmware's tables say it
+   (mynos-gx3x.6: a PC's, the BMAX Y11's): PM1a's and PM1b's control
+   ports and SMI_CMD, ACPI_ENABLE (the FADT), _S5_'s SLP_TYPa and SLP_TYPb
+   (the DSDT: a package of numbers after its name, read from its bytes);
+   None where there are no tables (i386, AArch64) *)
+(* a PC's ACPI table: number i in the firmware's XSDT, -1 its DSDT; ""
+   where there is none (the runtime's, the system's own: not in Mynos,
+   which packages link against the released runtimes' primitives) *)
+external acpi_table : int -> string = "caml_mynos_acpi_table"
+
+let acpi_s5 () =
+  let u8 s o = Char.code s.[o] in
+  let u32 s o = u8 s o lor (u8 s (o + 1) lsl 8) lor (u8 s (o + 2) lsl 16) lor (u8 s (o + 3) lsl 24) in
+  let rec fadt i =
+    let t = acpi_table i in
+    if t = "" then None else if String.sub t 0 4 = "FACP" then Some t else fadt (i + 1) in
+  try
+    match fadt 0 with
+    | None -> None
+    | Some f ->
+      let dsdt = acpi_table (-1) in
+      let rec find i =
+        if i + 8 >= String.length dsdt then raise Not_found
+        else if String.sub dsdt i 4 = "_S5_" && u8 dsdt (i + 4) = 0x12 then i + 5
+        else find (i + 1) in
+      let p = find 36 in
+      (* the package's length (1 to 4 bytes), its count, then its numbers *)
+      let p = p + 1 + (u8 dsdt p lsr 6) + 1 in
+      let number p = match u8 dsdt p with
+        | 0x0A -> u8 dsdt (p + 1), p + 2
+        | 0x0B -> u8 dsdt (p + 1) lor (u8 dsdt (p + 2) lsl 8), p + 3
+        | 0x00 -> 0, p + 1
+        | 0x01 -> 1, p + 1
+        | n when n < 0x0A -> n, p + 1
+        | _ -> raise Not_found in
+      let a, p = number p in
+      let b, _ = number p in
+      Some (u32 f 64, u32 f 68, u32 f 48, u8 f 52, a land 7, b land 7)
+  with _ -> None
+
 let shutdown () =
   log "shutting down";
   power_off ();
   print_endline "\nMyNOS: turning the machine off.";
+  (match acpi_s5 () with
+   | Some (pm1a, pm1b, smi, enable, typa, typb) when pm1a > 0 && pm1a < 0x10000 ->
+     log "ACPI: PM1a %x, PM1b %x, S5 %d %d" pm1a pm1b typa typb;
+     (* in ACPI's mode first (SCI_EN), as the FADT says to ask it *)
+     if Mynos.inw pm1a land 1 = 0 && smi > 0 && smi < 0x10000 && enable > 0 then begin
+       Mynos.outb smi enable;
+       let rec wait n = if n > 0 && Mynos.inw pm1a land 1 = 0 then (Mynos.sleep 0.01; wait (n - 1)) in
+       wait 300
+     end;
+     Mynos.outw pm1a ((typa lsl 10) lor 0x2000);
+     if pm1b > 0 && pm1b < 0x10000 then Mynos.outw pm1b ((typb lsl 10) lor 0x2000);
+     Mynos.sleep 1.0
+   | _ -> ());
   (* ACPI's PM1a control, sleep state 5: QEMU's PIIX4 (0x604), older QEMU
      and Bochs (0xB004), VirtualBox (0x4004) *)
   Mynos.outw 0x604 0x2000;

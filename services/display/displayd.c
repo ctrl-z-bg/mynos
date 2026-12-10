@@ -67,6 +67,8 @@ static int fb_rows_skipped;              /* rows of FB_SKIP, rounded up */
 #define MAXWIN 32
 #define MAXEV 64
 #define FB_SKIP (256 * 1024)           /* VGA's text-mode memory: kept */
+#include "igfx.h"
+
 #define FONT "/terminus16.psf"
 #define FONT_BOLD "/terminus16-bold.psf"
 
@@ -285,8 +287,12 @@ static void vgpu_off(void)
    here, the picture drawn straight in it; given back at the end, the
    kernel's text console drawn again ---- */
 
-static int pifb = 0;                     /* the screen is a Pi's */
-#ifdef __aarch64__
+static int pifb = 0;                     /* the screen is a Pi's (or a PC's firmware's) */
+/* a PC's firmware's framebuffer (UEFI's GOP, Multiboot2's: mynos-gx3x.1;
+   arch/x86_64/fbcon.c), through the same call: its mode is the
+   firmware's, fixed (op 3 says it), the session at that size */
+static int pifb_fixed = 0;
+#if defined __aarch64__ || defined __x86_64__
 static unsigned long pifb_phys, pifb_bytes;
 static unsigned int * pifb_map;
 
@@ -301,7 +307,7 @@ static int pifb_mode(void)
     return -1;
   }
   if (out[0] != pifb_phys || out[1] > pifb_bytes || !pifb_map) {
-    void * m = mynos_mapPhysical(out[0], (out[1] + 4095) / 4096);
+    void * m = mynos_mapFramebuffer(out[0], (out[1] + 4095) / 4096);
     if (!m) { mynos_piScreen(1, 0, 0, NULL); return -1; }
     pifb_map = m;
     pifb_phys = out[0];
@@ -312,6 +318,17 @@ static int pifb_mode(void)
 
 static void pifb_off(void) { mynos_piScreen(1, 0, 0, NULL); }
 
+/* the screen's own size, if it is fixed (a PC's firmware's): 0 */
+static int pifb_size(int * w, int * h)
+{
+  unsigned long out[3];
+  if (mynos_piScreen(3, 0, 0, out) != 0) return -1;
+  *w = (int)out[0];
+  *h = (int)out[1];
+  return 0;
+}
+
+#ifdef __aarch64__
 /* the firmware's "blank screen" (tag 0x40002): the HDMI output too, if
    config.txt says hdmi_blanking=1; refused, the picture is black */
 static void pifb_blank(int on)
@@ -320,10 +337,14 @@ static void pifb_blank(int on)
   mynos_piFirmware(b, sizeof b);
 }
 #else
+static void pifb_blank(int on) { (void)on; }     /* (the picture black) */
+#endif
+#else
 static int pifb_present(void) { return 0; }
 static int pifb_mode(void) { return -1; }
 static void pifb_off(void) { }
 static void pifb_blank(int on) { (void)on; }
+static int pifb_size(int * w, int * h) { (void)w; (void)h; return -1; }
 static unsigned int * pifb_map;
 #endif
 
@@ -1218,6 +1239,7 @@ static void draw_pointer(void)
 {
   int r, c, k0 = pointer_kind();
   drawn_shape = k0;
+  igfx_cursor(px - PHX, py, k0, pointer_shapes[k0], PW, PH);   /* (Intel's, over it) */
   for (r = 0; r < PH; r++)
     for (c = 0; c < PW; c++) {
       char k = pointer_shapes[k0][r][c];
@@ -1260,6 +1282,7 @@ static void compose(int x0, int y0, int x1, int y1)
     struct window * w = &win[fullscreen];
     unsigned int * src = w->copy ? w->copy : w->pix;
     int k, ox, oy;
+    igfx_cursor_hide();                  /* (its own pointer, if any) */
     full_geometry(w, &k, &ox, &oy);
     /* its pixels where it has them (it may still be smaller than the
        screen, before it answers the resize; or zoomed to fit), black
@@ -1336,6 +1359,7 @@ static void set_dark(int on)
 {
   if (!active || on == screen_dark) return;
   screen_dark = on;
+  if (on) igfx_cursor_hide();
   if (on) {
     memset(fb, 0, (size_t)W * H * 4);
     if (vgpu) vgpu_flush(0, 0, W, H);
@@ -1605,6 +1629,11 @@ static int deliver_key(const unsigned char * k, int len)
     return 0;
   }
   if (len == 8 && (!memcmp(k, "\033[9;3:3u", 8) || !memcmp(k, "\033[9;4:3u", 8))) return 0;
+  /* Ctrl-Alt-Up, Down (ESC [ 1 ; 7 A, B): the backlight brighter, darker,
+     where displayd drives it (Intel's Gen9, mynos-gx3x.10) */
+  if (len == 6 && (!memcmp(k, "\033[1;7A", 6) || !memcmp(k, "\033[1;7B", 6)) &&
+      igfx_backlight(k[5] == 'A' ? 1 : -1) >= 0)
+    return 0;
   if (focus < 0) return 2;
   /* Ctrl-Alt-PgUp, PgDn (ESC [ 5 ; 7 ~, ESC [ 6 ; 7 ~): the focused
      window's zoom, one more, one less (mynos-1jx1) */
@@ -1771,6 +1800,7 @@ static void start_session(int w, int h)
     pthread_mutex_lock(&lock);
   }
   if (active) return;
+  if (pifb_fixed) { w = W; h = H; }     /* the firmware's mode, whatever was asked */
   if (w != W || h != H || !back) {
     b = realloc(back, (size_t)w * h * 4);
     if (!b) return;
@@ -1828,6 +1858,7 @@ static void end_session(void)
   idle_answer(0);
   active = 0;
   viewers_all();
+  igfx_cursor_hide();
   if (vgpu) vgpu_off(); else if (pifb) pifb_off(); else mode_text();
   for (i = 0; i < nwaiters; i++) tell_ended(waiters[i]);
   nwaiters = 0;
@@ -3283,11 +3314,19 @@ int main(void)
     lfb = 0;
     vram = 16UL << 20;          /* what dmaAlloc gives in one piece */
   } else if (pifb_present()) {
+    int fw, fh;
     pifb = 1;
     lfb = 0;
     vram = 64UL << 20;          /* (the firmware says no if it has less) */
+    if (pifb_size(&fw, &fh) == 0) {        /* a PC's: the firmware's mode */
+      pifb_fixed = 1;
+      W = fw; H = fh;
+      vram = (unsigned long)fw * fh * 4;
+      mynos_log("displayd: %dx%d, the firmware's framebuffer\n", W, H);
+      igfx_init(W, H);                     /* Intel's engine beside it, if Gen9's */
+    }
   } else {
-    mynos_log("displayd: no Bochs VGA (QEMU's standard VGA), no virtio GPU, no Pi's screen: no graphics\n");
+    mynos_log("displayd: no Bochs VGA (QEMU's standard VGA), no virtio GPU, no Pi's or firmware's screen: no graphics\n");
     return 0;                 /* by choice: init does not start it again */
   }
   back = malloc(W * H * 4);
@@ -3331,7 +3370,7 @@ int main(void)
     return 1;
   }
   mynos_log("displayd: %dx%d (up to %lu MB of video memory), %s, %s%s%s\n",
-            W, H, vram >> 20, vgpu ? "virtio GPU" : pifb ? "a Pi's framebuffer" : "Bochs VGA",
+            W, H, vram >> 20, vgpu ? "virtio GPU" : pifb_fixed ? "the firmware's framebuffer" : pifb ? "a Pi's framebuffer" : "Bochs VGA",
 	    vmmouse ? "vmmouse (absolute)" : sem >= 0 ? "PS/2 mouse" : "no PS/2 mouse",
 	    packet == 4 ? ", wheel" : "", vptr_kind ? vptr_kind : "");
 

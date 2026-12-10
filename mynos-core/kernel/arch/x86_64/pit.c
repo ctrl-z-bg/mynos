@@ -27,12 +27,19 @@
 #include "sched.h"
 #include "process.h"
 #include "pcclock.h"
+#include "clock.h"
 
 void init_pit(int freq, unsigned char channel) {
   unsigned int temp;
 
   /* (the kernel's tick, not the delay loop's measure) */
   if (freq == PIT_FREQ) pcclock_init();
+  /* a PIT that does not count (clock.c): the tick from processor 0's
+     local APIC instead, on the same vector */
+  if (freq == PIT_FREQ && channel == 0 && clock_pit_dead && clock_tsc_hz) {
+    x86_lapic_tick_start(PIT_FREQ, clock_tsc_hz);
+    return;
+  }
   temp = PIT_INPUT_Hz/freq;
   outportb(PIT_CONTROL_WORD, (channel*0x40) + PIT_CW_RW_BOTH + PIT_CW_MODE3);
   outportb((0x40+channel), (unsigned char)temp);
@@ -70,7 +77,7 @@ __asm__ (".pushsection .text\n"
 /* (without the lock: only processor 0's interrupt reads and moves tsc_last) */
 int pit_due(void) {
   if (pcclock_due()) return 1;
-  outportb(0x20, 0x20);
+  x86_tick_eoi();
   return 0;
 }
 
@@ -89,7 +96,7 @@ void pit_handler() {
   static uint32_t round;                /* the last one, in SCHED_TICKS */
   uint32_t n = pcclock_ticks();         /* the time gone by, not one a tick */
   int new_round;
-  if (n == 0) { outportb(0x20, 0x20); return; }
+  if (n == 0) { x86_tick_eoi(); return; }
   timerTicks += n;
   /* the CPU time of the process this tick found running; slot 0's (the
      kernel's idle thread) is the idle time, which sysmonitor shows */
@@ -98,7 +105,7 @@ void pit_handler() {
   if (currThread) currThread->cpuTicks += n;    /* and its thread's */
   random_event(0);
 
-  outportb(0x20, 0x20);
+  x86_tick_eoi();
 
   /* a new round every SCHED_TICKS; in between, only to wake a thread
      whose sleep is over, or when the idle thread runs (a round's first

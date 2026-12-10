@@ -56,6 +56,8 @@ pte_t * arch_pte_make(vaddr_t va)
   return arch_pte_make_in(arch_cr3(), va);
 }
 
+void x86_pat_init(void);                       /* gdt.c */
+
 /* the kernel's space at boot: its page directory and all its page
    tables, the boot's pages and the modules mapped at linear == physical,
    the direct map kept (start.asm's), and the switch to these tables */
@@ -63,7 +65,8 @@ void arch_init_kernel_space(uint32_t first_free_phy_page, const paddr_t * start,
 			    const uint32_t * len, int n)
 {
   paddr_t pdpt, page;
-  pte_t * pd, * pml4, * boot = PHYS_TO_VIRT(0x100000);
+  extern char boot_pml4[];                       /* start.asm's */
+  pte_t * pd, * pml4, * boot = PHYS_TO_VIRT((paddr_t)(vaddr_t)boot_pml4);
   int i;
 
   kernel_pml4 = new_table();
@@ -72,6 +75,24 @@ void arch_init_kernel_space(uint32_t first_free_phy_page, const paddr_t * start,
   pml4 = PHYS_TO_VIRT(kernel_pml4);
   pml4[0] = pdpt | PF_PRESENT | PF_READWRITE | PF_USER;
   pml4[256] = boot[256];                         /* the direct map */
+  /* the direct map past start.asm's first 4 GB, to the RAM's end (boot.c:
+     a PC's memory map, mynos-gx3x.1): a page directory of 2 MB pages for
+     each gigabyte more, in the PDPT every space shares; made before any
+     frame up there is given (the allocator gives the lowest first) */
+  {
+    pte_t * dpdpt = PHYS_TO_VIRT(boot[256] & ~0xFFFUL);
+    paddr_t gb, last = (((paddr_t)__total_phy_pages << 12) + (1UL << 30) - 1) >> 30;
+    for (gb = 4; gb < last && gb < 512; gb++) {
+      paddr_t t = new_table();
+      pte_t * d;
+      int k;
+      if (!t) KPANIC("no frame for the direct map");
+      d = PHYS_TO_VIRT(t);
+      for (k = 0; k < 512; k++)
+        d[k] = ((gb << 30) + ((paddr_t)k << 21)) | PF_PRESENT | PF_READWRITE | 0x80;   /* 2 MB */
+      dpdpt[gb] = t | PF_PRESENT | PF_READWRITE;
+    }
+  }
   ((pte_t *)PHYS_TO_VIRT(pdpt))[0] = kernel_pd | PF_PRESENT | PF_READWRITE | PF_USER;
   pd = PHYS_TO_VIRT(kernel_pd);
   printk("Allocating the kernel's 511 page tables...");
@@ -88,6 +109,7 @@ void arch_init_kernel_space(uint32_t first_free_phy_page, const paddr_t * start,
 
   __asm__ volatile ("movq %0, %%cr3" : : "r"(kernel_pml4) : "memory");
   _init_gdt();
+  x86_pat_init();                                /* PF_WC: gdt.c */
 }
 
 /* a fresh frame, reached through the direct map: no window needed */
