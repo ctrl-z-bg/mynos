@@ -185,13 +185,16 @@ void mynos_main(multiboot_info_t *boot_info) {
   __asm__("cli");
 
   /* initialize the FPU, and record its clean state for new threads */
+/* @step later */
   __asm__("finit");
   fpu_init();
 
+/* @end */
   /* prepare the modules informations */
   /* NB: I do that right now because the memory bitmap allocation can
      reset the grub information
   */
+/* @step memory */
   if (boot_info->flags & 0x4) {         /* a command line */
     char * s = (char *)boot_info->cmdline;
     for (i = 0; s[i] && i < (int)sizeof(kernel_cmdline) - 1; i++)
@@ -219,6 +222,7 @@ void mynos_main(multiboot_info_t *boot_info) {
       module_cut[i] = s[j] != 0;          /* said at start, not in silence */
     }
   }
+/* @end */
 
 
   //boot_info_global = boot_info;
@@ -227,6 +231,7 @@ void mynos_main(multiboot_info_t *boot_info) {
   video_font_init();
   printk("Welcome to MyNOS " MYNOS_VERSION " (i386)\n\n");
 
+/* @step memory */
   init_memory();
 
 #ifdef RAMDISK
@@ -238,7 +243,9 @@ void mynos_main(multiboot_info_t *boot_info) {
       ramdisk_present = i;
     }
 #endif
+/* @end */
 
+/* @step later */
   initProcessTable();
   initScheduler();
 
@@ -252,12 +259,16 @@ void mynos_main(multiboot_info_t *boot_info) {
 
   calibratingDelayLoop();
 
+/* @end */
+/* @step memory */
   printk("Physical Memory : ");
   print_uint(_asm_global_mem_size);
   printk(" MB\n");
 
   print_uint(__memory_bitmap_size);
   printk(" bytes allocated for memory map\n");
+/* @end */
+/* @step later */
 
   printk("Initializing the Intel 8253 Programmable Interval Timer... ");
   init_pit(PIT_FREQ, 0);
@@ -449,6 +460,7 @@ void mynos_main(multiboot_info_t *boot_info) {
   }
 
   KPANIC("\nEND OF KERNEL DEMO");
+/* @end */
 }
 
 void calibratingDelayLoop() {

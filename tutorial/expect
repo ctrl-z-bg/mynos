@@ -1,0 +1,7 @@
+# What each step's kernel prints on its log port (the second serial port),
+# checked by tutorial/check-step.sh: a step number and a line (a fixed
+# string). A step is checked for its own lines and those of earlier steps.
+1 Welcome to MyNOS
+3 Allocating the first 255 PTs... done
+3 Physical Memory : 31 MB
+2 CR0=80000011

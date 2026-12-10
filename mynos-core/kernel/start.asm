@@ -137,6 +137,7 @@ multiboot_entry:
 ;;; ENABLE PAGING
 ;  We put the page directory at 0x100000 (1MB). 
 
+;;; @step paging
 	;; let's clear the first page table and some page tables
 	mov	edi, KERNEL_PAGE_DIR
 	call	clear_page_table
@@ -223,12 +224,19 @@ multiboot_entry:
   	or	eax, 0x80000000
   	mov	cr0, eax
 ;;; END OF PAGING CODE
+;;; @end
 
 	;; save multiboot information pointer for main
 	push ebx
 		
 ;;; jump to main!!!
 	call	mynos_main
+
+	;; main never returns; if it does (a tutorial step that ends
+	;; there), the processor stops here
+.halt:	cli
+	hlt
+	jmp	.halt
 
 
 

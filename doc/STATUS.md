@@ -12,7 +12,7 @@ Actionable work is tracked in beads (`bd list`); this document refers to
 issues by ID instead of keeping its own TODO lists. The story of what was
 found along the way, bug by bug, is in `doc/JOURNAL.md`.
 
-Last updated: 2026-12-04
+Last updated: 2026-12-10
 
 ---
 
@@ -2056,3 +2056,14 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   (mynos-ro7). With 100 files beside it in /disk's root, 1 MB written
   under KVM on the IDE disk: 0.35 to 0.67 MB/s (the rest is PIO under
   KVM: each word a trip to QEMU, mynos-5v0).
+- **2026-12-10** — Branch `tutorial` (from `v1.x`): a tutorial to write
+  the microkernel again step by step (`tutorial/`, mynos-eq6p). Each
+  step is cut out of the real kernel: `tutorial/steps` lists the steps'
+  files, `@step TAG`/`@end` markers in `start.asm` and `main.c` hold a
+  shared file's later code, and `tutorial/build-step.sh N` generates stubs
+  for what later steps write (a function stub stops the kernel naming
+  its step). `check-step.sh` boots a step in QEMU and checks its lines;
+  `tour.sh` is a gdb tour; `bugs/` are bug hunts from the JOURNAL. A
+  prototype: steps 1-3 (booting and the screen, paging, memory) and the
+  hunt for `clear_page_table`'s bug of 2002. The kernel itself unchanged
+  but the markers and a stop after `mynos_main`, should it return.

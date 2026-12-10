@@ -1,0 +1,9 @@
+# The tutorial's steps: number, tag, the files it adds (paths under
+# mynos-core/kernel; - for none). A step has its own files and the code
+# between "@step TAG" and "@end" in files of earlier steps (start.asm,
+# main.c). tutorial/build-step.sh N builds the kernel of steps 1 to N.
+#
+# n  tag      files
+1    boot     start.asm main.c video.c io.c kutils.c
+2    paging   -
+3    memory   mem/*.c gdt.c list.c

@@ -1,0 +1,31 @@
+--- a/mynos-core/kernel/start.asm	2026-12-10 17:00:22.592615754 +0100
++++ b/mynos-core/kernel/start.asm	2026-12-10 17:00:22.684824008 +0100
+@@ -137,6 +137,13 @@
+ ;;; ENABLE PAGING
+ ;  We put the page directory at 0x100000 (1MB). 
+ 
++	;; (the bug hunt's setting: memory left as a boot loader may leave
++	;; it, not zeroed as QEMU's -kernel gives it)
++	mov	edi, KERNEL_PAGE_DIR
++	mov	ecx, 4 * 1024
++	mov	eax, 0x322e3431	; "14.2", as in a compiler's version string
++	rep stosd
++
+ 	;; let's clear the first page table and some page tables
+ 	mov	edi, KERNEL_PAGE_DIR
+ 	call	clear_page_table
+@@ -242,12 +249,10 @@
+ 
+ ;;; set all entries to not present. edi must have the page address
+ clear_page_table:
+-	;; every entry whole (until 2026 only each entry's last byte was
+-	;; cleared: QEMU's -kernel gives zeroed memory, GRUB does not, and its
+-	;; leftovers became present page tables)
++	add	edi, 3		; the entry's last byte
+ 	mov	ecx, 1024
+ .loop:	
+-	mov	DWORD [edi], 0
++	mov	BYTE [edi], 0
+ 	add	edi, 4		; next entry
+ 	loop	.loop
+ 	ret
