@@ -15,7 +15,8 @@
    memory) never cross: phase 2.
 
    Finding machines (ipc_disc.ml). An ipcd that exports something
-   announces itself on the local network every 10 s: a UDP broadcast with
+   announces itself every 10 s, to the trusted machines with an address
+   too (a MyNOS network's members, whom a broadcast does not reach): a UDP broadcast with
    its name (/disk/ipc/name, else mynos-XXXX), its SSH port and its key
    (sshd's host key, the machine's identity), signed. `ipc peers` lists
    the machines heard as new until `ipc trust NAME` (on both machines,
@@ -182,12 +183,22 @@ let hear () =
     | exception e -> warn ("udp: " ^ message_of e); Thread.delay 1.0
   done
 
-(* the announcements: while something is exported, every 10 s *)
+(* the announcements: while something is exported, every 10 s, to the
+   local network (a broadcast) and to each trusted machine with an
+   address (peers): a broadcast does not cross a tunnel (WireGuard's wg0,
+   mynos-o6qh.7), where the MyNOS network's members are *)
 let announce () =
   while true do
-    (if exports () <> [] then
-       try send_datagram Ipc_disc.Here "255.255.255.255"
-       with e -> log ("announce: " ^ message_of e));
+    (if exports () <> [] then begin
+       (try send_datagram Ipc_disc.Here "255.255.255.255"
+        with e -> log ("announce: " ^ message_of e));
+       List.iter (fun (p : Ipc_disc.peer) ->
+           match p.host with
+           | Some h when p.key <> None ->
+             (try send_datagram Ipc_disc.Here h with e -> log ("announce to " ^ h ^ ": " ^ message_of e))
+           | _ -> ())
+         (try peers () with _ -> [])
+     end);
     Thread.delay 10.0
   done
 

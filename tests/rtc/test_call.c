@@ -18,7 +18,9 @@ static void check(const char * what, int ok) { printf("%-60s %s\n", what, ok ? "
 struct dgram { uint32_t from, to; int fport, tport, len; uint8_t d[1600]; };
 static struct dgram net[512], copy[512];
 static int innet, drop_every, sent_rtp;
-struct end { struct pc * pc; const char * name; char state[32], ice[32]; char cands[8][128]; int ncands; uint32_t ip; };
+struct end { struct pc * pc; const char * name; char state[32], ice[32]; char cands[8][128]; int ncands; uint32_t ip;
+             /* data channels: opened (their ids), the peer's (its label), messages (the last), closed */
+             int opens, open_ids[4], channels, msgs, closes, last_binary; char channel_label[64], last[64]; };
 static struct end A = { .name = "A", .ip = A_IP }, B = { .name = "B", .ip = B_IP };
 
 static void send_cb(void * arg, int local, uint32_t ip, int port, const uint8_t * d, int n)
@@ -52,6 +54,16 @@ static void deliver(void)
   }
 }
 
+static void dc_cb(void * arg, const char * kind, int h, const uint8_t * d, int len)
+{
+  struct end * e = arg;
+  (void)h;
+  if (!strcmp(kind, "dc.open") && len == 2 && e->opens < 4) e->open_ids[e->opens++] = d[0] << 8 | d[1];
+  else if (!strcmp(kind, "dc.channel") && len >= 14) { int ll = d[12] << 8 | d[13]; e->channels++; snprintf(e->channel_label, sizeof e->channel_label, "%.*s", ll, (const char *)d + 14); }
+  else if (!strcmp(kind, "dc.message") && len >= 1) { e->msgs++; e->last_binary = d[0]; snprintf(e->last, sizeof e->last, "%.*s", len - 1, (const char *)d + 1); }
+  else if (!strcmp(kind, "dc.close")) e->closes++;
+}
+
 /* (the mDNS names: the ends' own) */
 #define A_NAME "1f0e3dad-9990-4be5-9f3c-3a0b5ad6a1c1.local"
 #define B_NAME "6c8349cc-7260-4e62-9a6f-2e8f0d1a2b3c.local"
@@ -68,6 +80,10 @@ static int resolve_cb(void * arg, const char * name, uint32_t * ip)
    offer and the answer (olay, alay: pc.h's layouts, NULL: one audio
    line), the descriptions kept in last_offer, last_answer */
 static char * last_offer, * last_answer;
+/* (route: B's stream 1 bound to A's audio line, mid "0": what B hears
+   measured there; stream 0's energy kept in other_rms) */
+static int route;
+static double other_rms;
 static int count(const char * s, const char * w)
 {
   int n = 0;
@@ -76,20 +92,29 @@ static int count(const char * s, const char * w)
 }
 static void call(int drop, int mdns, const char * olay, const char * alay, double * rms, double * hz, unsigned * concealed)
 {
-  const struct pc_callbacks cb = { send_cb, event_cb, resolve_cb };
+  const struct pc_callbacks cb = { send_cb, event_cb, resolve_cb, dc_cb };
   char * offer, * answer;
   int i, ms, ngot = 0;
   static int16_t tone[960], got[960 * 150];
-  double ph = 0, s = 0;
+  double ph = 0, s = 0, other = 0;
+  int nother = 0;
   int z = 0;
   struct pc_stats st;
   A.state[0] = B.state[0] = A.ice[0] = B.ice[0] = 0;
   A.ncands = B.ncands = 0;
   drop_every = drop; sent_rtp = 0; innet = 0;
   A.pc = pc_new(&cb, &A); B.pc = pc_new(&cb, &B);
+  A.opens = B.opens = A.channels = B.channels = A.msgs = B.msgs = A.closes = B.closes = 0;
+  if (olay && strstr(olay, "application")) {
+    /* (one by DCEP from A, one negotiated by both, id 7) */
+    pc_dc_open(A.pc, -1, "chat", "", 1, -1, -1, 0);
+    pc_dc_open(A.pc, 7, "neg", "", 0, 0, -1, 1);
+    pc_dc_open(B.pc, 7, "neg", "", 0, 0, -1, 1);
+  }
   pc_add_local(A.pc, A_IP, 5000, mdns ? A_NAME : NULL); pc_add_local(B.pc, B_IP, 5000, mdns ? B_NAME : NULL);
   offer = pc_create_offer(A.pc, olay);
   pc_set_remote(B.pc, offer, 1);
+  if (route) pc_bind_stream(B.pc, 1, "0");
   answer = pc_create_answer(B.pc, alay);
   pc_set_remote(A.pc, answer, 0);
   for (i = 0; i < B.ncands; i++) pc_add_remote_candidate(A.pc, B.cands[i]);
@@ -97,12 +122,25 @@ static void call(int drop, int mdns, const char * olay, const char * alay, doubl
   for (ms = 0; ms < 5000; ms += 10) {             /* (10 ms turns) */
     pc_tick(A.pc); pc_tick(B.pc);
     deliver(); deliver();
+    if (olay && strstr(olay, "application")) {
+      if (ms == 2500) { pc_dc_send(A.pc, 0, 0, (const uint8_t *)"hello", 5); pc_dc_send(B.pc, 0, 1, (const uint8_t *)"\x01\x02", 2); }
+      if (ms == 3000) pc_dc_close(A.pc, 0);
+    }
     if (ms % 20 == 0) {
       int16_t mute[960] = { 0 }, sink[960];
       for (i = 0; i < 960; i++) { tone[i] = (int16_t)(8000 * sin(ph)); ph += 2 * M_PI * 440 / 48000; }
       pc_send_audio(A.pc, tone, 960);
       pc_send_audio(B.pc, mute, 960);
-      if (ms >= 2000 && ngot + 960 <= (int)(sizeof got / 2)) { pc_pull_audio(B.pc, got + ngot, 960); ngot += 960; }
+      if (ms >= 2000 && ngot + 960 <= (int)(sizeof got / 2)) {
+        if (route) {
+          int j;
+          pc_pull_stream(B.pc, 1, got + ngot, 960);
+          pc_pull_audio(B.pc, sink, 960);
+          for (j = 0; j < 960; j++) other += (double)sink[j] * sink[j];
+          nother += 960;
+        } else pc_pull_audio(B.pc, got + ngot, 960);
+        ngot += 960;
+      }
       else pc_pull_audio(B.pc, sink, 960);
     }
     usleep(10000);
@@ -110,6 +148,7 @@ static void call(int drop, int mdns, const char * olay, const char * alay, doubl
   for (i = 0; i < ngot; i++) s += (double)got[i] * got[i];
   for (i = 1; i < ngot; i++) z += (got[i - 1] < 0) != (got[i] < 0);
   *rms = ngot ? sqrt(s / ngot) : 0;
+  other_rms = nother ? sqrt(other / nother) : 0;
   *hz = ngot ? z / 2.0 / (ngot / 48000.0) : 0;
   pc_stats(B.pc, &st);
   *concealed = st.concealed;
@@ -149,6 +188,26 @@ int main(void)
         && count(last_answer, " cname:") == 1 && strstr(last_answer, "m=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 0.0.0.0\r\n")
         && strstr(last_answer, "m=application 0 "));
   check("... the call on the first audio line: connected, the tone heard", !strcmp(A.state, "connected") && !strcmp(B.state, "connected") && fabs(hz - 440) < 5);
+  pc_free(A.pc); pc_free(B.pc);
+  /* (an SFU's way: B's stream 1 bound to A's line, by the SSRC A's
+     description names there) */
+  route = 1;
+  call(0, 0, NULL, NULL, &rms, &hz, &concealed);
+  route = 0;
+  printf("  a stream bound to A's line: rms %.0f, %.1f Hz; the connection's stream rms %.0f\n", rms, hz, other_rms);
+  check("a stream bound to a line: A's tone there, by its SSRC, not in the connection's", fabs(hz - 440) < 5 && rms > 4000 && other_rms < 50);
+  pc_free(A.pc); pc_free(B.pc);
+  /* (data channels: an application line beside the audio) */
+  call(0, 0, "audio 0 sendrecv\napplication 1 sendrecv\n", "audio 0 sendrecv\napplication 1 sendrecv\n", &rms, &hz, &concealed);
+  printf("  data channels: A opened %d (ids %d, %d), B %d; B's peer channel \"%s\"; B got %d (\"%s\"), A %d (binary %d); closed A %d, B %d\n",
+         A.opens, A.open_ids[0], A.open_ids[1], B.opens, B.channel_label, B.msgs, B.last, A.msgs, A.last_binary, A.closes, B.closes);
+  check("data channels: the application line, SCTP over DTLS, the tone too",
+        last_offer && strstr(last_offer, "m=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n") && strstr(last_offer, "a=sctp-port:5000")
+        && fabs(hz - 440) < 5);
+  check("... a DCEP channel (odd id: B answered active, A is DTLS's server) and a negotiated one open",
+        A.opens == 2 && B.opens == 2 && B.channels == 1 && !strcmp(B.channel_label, "chat") && A.open_ids[1] == 7 && A.open_ids[0] % 2 == 1);
+  check("... messages both ways, text and binary", B.msgs == 1 && !strcmp(B.last, "hello") && A.msgs == 1 && A.last_binary == 1);
+  check("... the DCEP channel closed at both ends (streams reset)", A.closes == 1 && B.closes == 1);
   pc_free(A.pc); pc_free(B.pc);
   printf(fails ? "call: FAIL (%d)\n" : "call: all checks passed\n", fails);
   return fails != 0;

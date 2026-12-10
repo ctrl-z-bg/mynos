@@ -1,0 +1,27 @@
+; KNOSSOS, the duel: driving. A Phrygian (the B flat over A), 150 a
+; minute, 8 bars of 4/4 (12.8 s), loops. An ostinato in the bass, A
+; against B flat; stabs in the middle; a short fierce motif on top, the
+; fight's call, twice, the second time higher.
+;   bars 1-2   the ostinato, the stabs
+;   bars 3-4   the call
+;   bars 5-6   the call, higher
+;   bars 7-8   down to A
+loop: yes
+
+A: T150 V11 O5 L8
+A: R1                     R1
+A: E F E D C4 D4          E2 R2
+A: A B- A G F4 G4         A2 R2
+A: G F E D C4 <B-4>       A1
+
+B: T150 V10 O4 L4
+B: A R B- R    A R G R
+B: A R B- R    A R G R
+B: A R B- R    A R G R
+B: F R G R     A R A R
+
+C: T150 V12 O2 L8
+C: A A A B- A A G A   A A A B- A A G A
+C: A A A B- A A G A   A A A B- A A G A
+C: A A A B- A A G A   A A A B- A A G A
+C: F F F G F F E F    A A A B- A A A A

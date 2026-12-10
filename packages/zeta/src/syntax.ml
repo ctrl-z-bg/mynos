@@ -790,6 +790,8 @@ and simple_stmt st src _indent =
     mk (Restart (Some e, n))
   | [ TName "update"; TName "all"; TName n ] -> mk (Cmd ("update_all", [ { e = Name n; at = no } ], []))
   | [ TName "flush"; TName "sprites" ] -> mk (Cmd ("flush_sprites", [], []))
+  | [ TName "backdrop" ] -> mk (Cmd ("backdrop", [], []))   (* the large sprites' background: the screen now *)
+  | [ TName "backdrop"; TName "tiles" ] -> mk (Cmd ("backdrop", [], [ "tiles", None ]))   (* … the screen's tiles and text *)
   | TName "draw" :: rest ->
     (* draw [SHEET] [frame F] [flip] [color C] *)
     let st = { toks = rest; no } in
@@ -877,7 +879,7 @@ let actor_lines = [ "anims"; "jump"; "hurt"; "moves"; "harms"; "stomps"; "rides"
 let formation_lines = [ "each"; "march"; "emits" ]
 
 (* the actor's options that take no value *)
-let actor_flags = [ "platformer"; "topdown"; "body"; "twinstick"; "ship"; "racer" ]
+let actor_flags = [ "platformer"; "topdown"; "body"; "twinstick"; "ship"; "racer"; "turns" ]   (* turns: an iso walker's (SPEC C14) *)
 
 (* the lines of a block below line l, tokenized *)
 let block_lines src (l : line) =
@@ -1128,7 +1130,7 @@ let rec decl ?(at = 0) src =
       let rec options acc =
         match peek st with
         | None | Some (TOp ":") -> List.rev acc
-        | Some (TName ("mirror" | "shared" | "overlap" as w)) -> advance st; options ((w, None) :: acc)
+        | Some (TName ("mirror" | "shared" | "overlap" | "nomask" as w)) -> advance st; options ((w, None) :: acc)
         (* turn [N]: N quarter turns clockwise (1 without N) *)
         | Some (TName "turn") ->
           advance st;

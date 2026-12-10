@@ -10,3 +10,4 @@ it says so: the suite keeps it true.
 | Guide | What you get |
 |---|---|
 | [Using one MyNOS from another](remote-ipc.md) | a Pi's files read from a PC, a PC's program with its window on the Pi's screen (remote IPC) |
+| [A MyNOS network between houses](mynos-network.md) | MyNOS machines in different houses reaching each other by name over WireGuard, joined with a code (a hub, `net join`, the MyNOS network window); `tools/wg-join-test.sh` runs its steps against a hub in a container |

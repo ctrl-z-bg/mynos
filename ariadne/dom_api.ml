@@ -1385,6 +1385,8 @@ let rec call_ t op (args : string list) : string list =
     (match Sys.getenv_opt "ARIADNE_PRESCRIPT" with
      | Some f when f <> "" -> (try [ In_channel.with_open_bin f In_channel.input_all ] with _ -> [])
      | _ -> [])
+  (* (ARIADNE_DEBUG: the scripts' own traces too, webrtc.js's) *)
+  | "debugging", [] -> if Sys.getenv_opt "ARIADNE_DEBUG" <> None then [ "1" ] else []
   | "trustworthy", [ origin ] ->
     (match Sys.getenv_opt "ARIADNE_TRUSTWORTHY" with
      | Some l when List.mem origin (List.map String.trim (String.split_on_char ',' l)) -> [ "1" ]

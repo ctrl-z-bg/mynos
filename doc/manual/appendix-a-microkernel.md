@@ -334,6 +334,7 @@ The native calls:
 | 41 | `threads`: a process's threads, each one's processor time (ms) and name (`ps -t`) | A.4 |
 | 42 | `threadName`: name the calling thread | A.4 |
 | 43 | `region`: the caller's memory, a range at a time: reserve (or replace), commit, decommit, protect, discard, release, inherit, query; the mechanism under libmynos's `mmap` & co. | B.5 |
+| 44 | `answers`: the kernel console's answers to a program's questions (`ESC [ 6n`, `ESC [ c`), owed to its input, taken (`consoled` only; chapter 18) | — |
 | 45 | `setTime`: the wall clock (`io` only: timed) | A.5 |
 | 46 | `signal`: a signal's default action on a process: ended, stopped, continued (Ctrl-C, Ctrl-Z, `fg`) | A.9 |
 | 100, 101 | `enableIrq`, `disableIrq` | A.7 |

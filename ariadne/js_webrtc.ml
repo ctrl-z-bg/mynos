@@ -14,7 +14,7 @@ let source = {js|
   if (typeof g.__private !== "function") return;
   const $rtc = g.__private("__rtc"), $trk = g.__private("__trk"), $trackSinks = g.__private("__trackSinks"),
     $micGranted = g.__private("__micGranted"), $remoteTrack = g.__private("__remoteTrack"),
-    $remoteVideoTrack = g.__private("__remoteVideoTrack");
+    $remoteVideoTrack = g.__private("__remoteVideoTrack"), $debugging = g.__private("__debugging");
   if (typeof g[$rtc] !== "function" || typeof g.MediaStreamTrack !== "function") return;
   // (strings sent as their UTF-8 bytes)
   const utf8 = x => {
@@ -237,6 +237,123 @@ let source = {js|
     get transceiver() { return st(this).transceiver; }
   }
 
+  // ---- data channels (RFC 8831, 8832: rtcd's SCTP over the call's DTLS)
+  const MAX_CHANNELS = 1024, MAX_MESSAGE = 262144, dcKey = {};
+  const ushort = (v, what) => {
+    const n = Number(v);
+    if (!Number.isFinite(n) || n < 0 || n > 65535) throw new TypeError(what + ": an unsigned short");
+    return Math.trunc(n);
+  };
+  const bytesOf = str => { const u = new Uint8Array(str.length); for (let i = 0; i < str.length; i++) u[i] = str.charCodeAt(i); return u; };
+  class RTCDataChannel extends g.EventTarget {
+    constructor(key, pc, init) {
+      if (key !== dcKey) throw new TypeError("Illegal constructor");
+      super();
+      S.set(this, Object.assign({ on: {}, pc, state: "connecting", buffered: 0, low: 0, binaryType: "arraybuffer", openFired: false }, init));
+    }
+    get label() { return st(this).label; }
+    get ordered() { return st(this).ordered; }
+    get maxPacketLifeTime() { return st(this).maxLife; }
+    get maxRetransmits() { return st(this).maxRtx; }
+    get protocol() { return st(this).protocol; }
+    get negotiated() { return st(this).negotiated; }
+    get id() { return st(this).id; }
+    get readyState() { return st(this).state; }
+    get bufferedAmount() { return st(this).buffered; }
+    get bufferedAmountLowThreshold() { return st(this).low; }
+    set bufferedAmountLowThreshold(v) { const n = Number(v); st(this).low = Number.isFinite(n) ? Math.trunc(Math.abs(n)) % 4294967296 : 0; }
+    get binaryType() { return st(this).binaryType; }
+    set binaryType(v) {
+      v = String(v);
+      if (v !== "blob" && v !== "arraybuffer") throw DE("binaryType: blob or arraybuffer", "SyntaxError");
+      st(this).binaryType = v;
+    }
+    get priority() { return "low"; }
+    send(data) {
+      const c = st(this);
+      if (c.state !== "open") throw DE("the channel is not open", "InvalidStateError");
+      let bin = 1, bytes;
+      if (typeof data === "string") { bin = 0; bytes = data; }
+      else if (data instanceof ArrayBuffer) bytes = new Uint8Array(data.slice(0));
+      else if (ArrayBuffer.isView(data)) bytes = new Uint8Array(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength));
+      else if (g.Blob && data instanceof g.Blob) {
+        // (a Blob's bytes read first; its size buffered meanwhile)
+        if (data.size > MAX_MESSAGE) throw new TypeError("send: the message is bigger than the channel's maxMessageSize");
+        c.buffered += data.size;
+        data.arrayBuffer().then(b => { c.buffered -= data.size; if (c.state === "open") this.send(b); });
+        return;
+      } else { bin = 0; bytes = String(data); }
+      const n = bin ? bytes.length : utf8(bytes).length;
+      if (n > MAX_MESSAGE) throw new TypeError("send: the message is bigger than the channel's maxMessageSize");
+      const r = R("dc.send", [st(c.pc).id, c.handle, bin], [bytes])[0];
+      if (r[0] < 0) throw DE("send: the message could not be queued", "OperationError");
+      c.buffered = r[1];
+    }
+    close() {
+      const c = st(this);
+      if (c.state === "closing" || c.state === "closed") return;
+      c.state = "closing";
+      try { R("dc.close", [st(c.pc).id, c.handle]); } catch (e) {}
+    }
+  }
+  handler(RTCDataChannel, "open", "bufferedamountlow", "error", "closing", "close", "message");
+  tag(RTCDataChannel, "RTCDataChannel");
+  class RTCDataChannelEvent extends g.Event {
+    constructor(type, init) {
+      super(type, init);
+      init = dict(init, "eventInitDict");
+      if (!(init.channel instanceof RTCDataChannel)) throw new TypeError("RTCDataChannelEvent: a channel is required");
+      S.set(this, { channel: init.channel });
+    }
+    get channel() { return st(this).channel; }
+  }
+  tag(RTCDataChannelEvent, "RTCDataChannelEvent");
+  class RTCSctpTransport extends g.EventTarget {
+    constructor(key) { if (key !== dcKey) throw new TypeError("Illegal constructor"); super(); S.set(this, { on: {}, state: "connecting" }); }
+    get transport() { return null; }
+    get state() { return st(this).state; }
+    get maxMessageSize() { return MAX_MESSAGE; }
+    get maxChannels() { return st(this).state === "connected" ? MAX_CHANNELS : null; }
+  }
+  handler(RTCSctpTransport, "statechange");
+  tag(RTCSctpTransport, "RTCSctpTransport");
+  const newSctp = () => new RTCSctpTransport(dcKey);
+  // (rtcd's data channel events: the handle, 4 bytes, then pc.h's data)
+  const dcEvent = (pc, kind, v) => {
+    const s = st(pc), h = (v.charCodeAt(0) << 24 | v.charCodeAt(1) << 16 | v.charCodeAt(2) << 8 | v.charCodeAt(3)) >>> 0, d = v.slice(4);
+    const dec = x => new g.TextDecoder().decode(bytesOf(x));
+    if (kind === "dc.channel") {
+      const i32 = k => d.charCodeAt(k) << 24 | d.charCodeAt(k + 1) << 16 | d.charCodeAt(k + 2) << 8 | d.charCodeAt(k + 3);
+      const ll = d.charCodeAt(12) << 8 | d.charCodeAt(13), rtx = i32(3), life = i32(7);
+      const ch = new RTCDataChannel(dcKey, pc, { label: dec(d.slice(14, 14 + ll)), protocol: dec(d.slice(14 + ll)), ordered: !!d.charCodeAt(2),
+        maxRtx: rtx < 0 ? null : rtx, maxLife: life < 0 ? null : life, negotiated: false, id: d.charCodeAt(0) << 8 | d.charCodeAt(1),
+        handle: h, state: "open" });
+      s.dcs.set(h, ch);
+      fire(pc, new RTCDataChannelEvent("datachannel", { channel: ch }));
+      return;
+    }
+    const ch = s.dcs.get(h);
+    if (!ch) return;
+    const c = st(ch);
+    if (kind === "dc.open") {
+      c.id = d.charCodeAt(0) << 8 | d.charCodeAt(1);
+      if (c.state === "connecting") c.state = "open";
+      if (c.state === "open" && !c.openFired) { c.openFired = true; fire(ch, new g.Event("open")); }
+    } else if (kind === "dc.message") {
+      if (c.state !== "open") return;
+      const body = d.slice(1);
+      const data = d.charCodeAt(0) !== 1 ? dec(body) : c.binaryType === "blob" ? new g.Blob([bytesOf(body)]) : bytesOf(body).buffer;
+      fire(ch, new g.MessageEvent("message", { data }));
+    } else if (kind === "dc.close") {
+      if (c.state === "closed") return;
+      if (c.state !== "closing") { c.state = "closing"; fire(ch, new g.Event("closing")); }
+      c.state = "closed";
+      c.buffered = 0;
+      s.dcs.delete(h);
+      fire(ch, new g.Event("close"));
+    }
+  };
+
   // ---- the connection
   const SIGNALING = ["stable", "have-local-offer", "have-remote-offer", "have-local-pranswer", "have-remote-pranswer", "closed"];
   const conns = new Set();
@@ -256,25 +373,47 @@ let source = {js|
     const sender = Object.create(RTCRtpSender.prototype), receiver = Object.create(RTCRtpReceiver.prototype);
     handle(pc);
     const call = kind === "audio" && !primaryOf(pc);
+    // (another audio line: its own received stream at rtcd, its ring a
+    // remote track's, bound to the line's mid once known: an SFU's
+    // speakers each on a line)
+    let token = call ? s.token : -1, rx = 0;
+    if (kind === "audio" && !call) { try { const r = R("ring", [s.id])[0]; rx = r[0]; token = r[1]; } catch (e) {} }
     S.set(sender, { pc, track: null, streams: [] });
-    S.set(receiver, { pc, track: kind === "video" ? g[$remoteVideoTrack]() : g[$remoteTrack](call ? s.token : -1) });
-    S.set(t, { pc, kind, sender, receiver, direction: direction || "sendrecv", current: null, mid: null, stopping: false, call });
+    S.set(receiver, { pc, track: kind === "video" ? g[$remoteVideoTrack]() : g[$remoteTrack](token) });
+    S.set(t, { pc, kind, sender, receiver, direction: direction || "sendrecv", current: null, mid: null, stopping: false, call, rx, bound: null });
     s.transceivers.push(t);
     return t;
+  };
+  // (the extra audio lines' streams bound to their mids at rtcd)
+  const bindStreams = pc => {
+    const s = st(pc);
+    for (const t of s.transceivers) {
+      const x = st(t);
+      if (!x.rx || x.mid === null || x.bound === x.mid) continue;
+      try { R("bind", [s.id, x.rx], [x.mid]); x.bound = x.mid; } catch (e) {}
+    }
   };
   const primaryOf = pc => st(pc).transceivers.find(x => st(x).call && !st(x).stopping);
   const transceiverOf = pc => primaryOf(pc) || newTransceiver(pc, "audio");
   // (a transceiver's mid: its own, or the first number no other has, in
   // the transceivers' order: the same at createOffer and at
   // setLocalDescription)
+  // (the m-lines' things in their order: the transceivers, the data
+  // channels' line where it came; a thing's mid)
+  const linesIn = pc => {
+    const s = st(pc), a = s.transceivers.slice();
+    if (s.dataLine) a.splice(Math.min(s.dataLine.at, a.length), 0, s.dataLine);
+    return a;
+  };
+  const midOf = (pc, e) => e === st(pc).dataLine ? e.mid : st(e).mid;
   const midsOf = pc => {
-    const ts = st(pc).transceivers, used = new Set(ts.map(t => st(t).mid).filter(m => m !== null)), out = new Map();
+    const es = linesIn(pc), used = new Set(es.map(e => midOf(pc, e)).filter(m => m !== null)), out = new Map();
     let k = 0;
-    for (const t of ts) {
-      if (st(t).mid !== null) { out.set(t, st(t).mid); continue; }
-      if (st(t).stopping) continue;
+    for (const e of es) {
+      if (midOf(pc, e) !== null) { out.set(e, midOf(pc, e)); continue; }
+      if (e !== st(pc).dataLine && st(e).stopping) continue;
       while (used.has(String(k))) k++;
-      used.add(String(k)); out.set(t, String(k));
+      used.add(String(k)); out.set(e, String(k));
     }
     return out;
   };
@@ -292,13 +431,15 @@ let source = {js|
     let lines;
     if (answer) {
       lines = (s.remoteLines || []).map(l => {
+        if (l.kind === "application") return "application " + l.mid + (l.port !== 0 && /SCTP/.test(l.proto) ? " sendrecv" : " reject");
         const t = l.t;
         const dir = !t || st(t).stopping || l.port === 0 ? "reject" : both(st(t).direction, REVERSE[l.dir] || "inactive");
         return l.kind + " " + l.mid + " " + dir;
       });
     } else {
       const mids = midsOf(pc);
-      lines = s.transceivers.filter(t => mids.has(t)).map(t => st(t).kind + " " + mids.get(t) + " " + (st(t).stopping ? "reject" : st(t).direction));
+      lines = linesIn(pc).filter(e => mids.has(e)).map(e => e === s.dataLine ? "application " + mids.get(e) + " sendrecv"
+        : st(e).kind + " " + mids.get(e) + " " + (st(e).stopping ? "reject" : st(e).direction));
     }
     const first = lines.find(l => !/ reject$/.test(l));
     s.firstMid = first ? first.split(" ")[1] : "0";
@@ -320,8 +461,8 @@ let source = {js|
   };
   // (a description's m-lines: kind, port, mid, direction)
   const linesOf = sdp => sdp.split(/\r?\nm=/).slice(1).map((m, i) => {
-    const h = /^(\S+) (\d+)/.exec(m) || [, "", "0"];
-    return { kind: h[1], port: +h[2], mid: (/^a=mid:(\S+)/m.exec(m) || [, String(i)])[1],
+    const h = /^(\S+) (\d+) (\S+)/.exec(m) || [, "", "0", ""];
+    return { kind: h[1], port: +h[2], proto: h[3], mid: (/^a=mid:(\S+)/m.exec(m) || [, String(i)])[1],
              dir: (/^a=(sendrecv|sendonly|recvonly|inactive)\s*$/m.exec(m) || [, "sendrecv"])[1],
              msid: (/^a=msid:(\S+)/m.exec(m) || [, null])[1] };
   });
@@ -379,16 +520,34 @@ let source = {js|
       let ev;
       try { ev = R("events", [s.id])[1]; } catch (e) { continue; }
       for (let i = 0; i + 1 < ev.length; i += 2) s.evq.push([text(ev[i]), text(ev[i + 1])]);
+      // (the data channels' bufferedAmount, while some is buffered)
+      for (const ch of s.dcs.values()) {
+        const c = st(ch);
+        if (c.buffered <= 0 || c.handle < 0) continue;
+        let n = 0;
+        try { n = R("dc.buffered", [s.id, c.handle])[0][0]; } catch (e) {}
+        const was = c.buffered;
+        c.buffered = n;
+        if (was > c.low && n <= c.low) g.setTimeout(() => fire(ch, new g.Event("bufferedamountlow")), 0);
+      }
       if (s.evq.length && !s.evTask) { s.evTask = true; g.setTimeout(() => nextEvent(pc), 0); }
     }
     if (![...conns].some(pc => !st(pc).closed)) { g.clearInterval(polling); polling = 0; }
   };
-  const nextEvent = pc => {
+  // (the events waiting, all in one task, each after the last one's
+  // promises have settled (a microtask turn between them): a busy page's
+  // tasks wait long, Meet's ICE "connected" came to it seconds late)
+  const nextEvent = async pc => {
     const s = st(pc);
+    while (s.evq.length && !s.closed) {
+      oneEvent(pc, ...s.evq.shift());
+      for (let k = 0; k < 8; k++) await null;     // (a handler's promise chains settled)
+    }
+    s.evq.length = 0;
     s.evTask = false;
-    if (s.closed || !s.evq.length) { s.evq.length = 0; return; }
-    const [kind, value] = s.evq.shift();
-    if (s.evq.length) { s.evTask = true; g.setTimeout(() => nextEvent(pc), 0); }
+  };
+  const oneEvent = (pc, kind, value) => {
+    const s = st(pc);
     if (kind === "icecandidate") {
       if (s.gathering === "new") { s.gathering = "gathering"; fire(pc, new g.Event("icegatheringstatechange")); }
       const c = new RTCIceCandidate({ candidate: value, sdpMid: s.firstMid || "0", sdpMLineIndex: 0 });
@@ -406,18 +565,35 @@ let source = {js|
       if (s.conn !== value) {
         s.conn = value;
         fire(pc, new g.Event("connectionstatechange"));
-        if (value === "connected") for (const t of s.transceivers) { const tr = st(st(t).receiver).track; if (tr) tr.dispatchEvent(new g.Event("unmute")); }
+        if (value === "connected") for (const t of s.transceivers) { const tr = st(st(t).receiver).track; if (tr && tr.kind === "audio") tr.dispatchEvent(new g.Event("unmute")); }
+        if (s.sctp && value === "connected" && st(s.sctp).state !== "connected") { st(s.sctp).state = "connected"; fire(s.sctp, new g.Event("statechange")); }
       }
     } else if (kind === "error") {
       try { g.console.warn("RTCPeerConnection: " + value); } catch (e) {}
-    }
+    } else if (kind.startsWith("dc.")) dcEvent(pc, kind, value);
   };
   const startPolling = () => { if (!polling) polling = g.setInterval(poll, 50); };
   // (the operations chain: one at a time, in order)
-  const chain = (pc, f) => {
-    const s = st(pc);
+  // (ARIADNE_DEBUG: each operation's start and end on the console, its
+  // connection's rtcd id)
+  let debugOn = null, opSeq = 0;
+  const debugging = () => {
+    // (the private names resolved as webrtc.js loads: __private is gone after)
+    if (debugOn === null) { const f = g[$debugging]; debugOn = typeof f === "function" && !!f(); }
+    return debugOn;
+  };
+  const chain = (pc, f, name) => {
+    const s = st(pc), dbg = debugging();
     if (s.closed) return Promise.reject(DE("the connection is closed", "InvalidStateError"));
-    const p = s.ops.then(() => { if (s.closed) throw DE("the connection is closed", "InvalidStateError"); return f(); });
+    const n = ++opSeq;
+    if (dbg) g.console.log("webrtc: pc " + s.id + " op " + n + " " + name + " queued (" + s.signaling + ")");
+    const p = s.ops.then(() => {
+      if (dbg) g.console.log("webrtc: pc " + s.id + " op " + n + " " + name + " runs");
+      if (s.closed) throw DE("the connection is closed", "InvalidStateError");
+      return f();
+    });
+    if (dbg) p.then(() => g.console.log("webrtc: pc " + s.id + " op " + n + " " + name + " done (" + s.signaling + ")"),
+                          e => g.console.log("webrtc: pc " + s.id + " op " + n + " " + name + " failed: " + (e && e.name) + ": " + (e && e.message)));
     s.ops = p.catch(() => {});
     return p;
   };
@@ -485,7 +661,7 @@ let source = {js|
       if (configuration.rtcpMuxPolicy !== undefined && String(configuration.rtcpMuxPolicy) !== "require") throw new TypeError("rtcpMuxPolicy: require");
       S.set(this, { on: {}, id: 0, token: 0, closed: false, signaling: "stable", gathering: "new", ice: "new", conn: "new",
                     local: null, remote: null, pendingLocal: null, pendingRemote: null, transceivers: [], ops: Promise.resolve(),
-                    needed: false, neededQueued: false, described: false, evq: [], evTask: false, localCands: [], sinkOf: new Set(), lastOffer: null, lastAnswer: null,
+                    needed: false, neededQueued: false, dcs: new Map(), dataLine: null, sctp: null, described: false, evq: [], evTask: false, localCands: [], sinkOf: new Set(), lastOffer: null, lastAnswer: null,
                     config: { iceServers: servers, iceTransportPolicy: pol, bundlePolicy: bundle, rtcpMuxPolicy: "require", iceCandidatePoolSize: 0,
                               certificates: [] } });
       conns.add(this);
@@ -525,7 +701,7 @@ let source = {js|
         const sdp = text(R("offer", [handle(this)], [layoutOf(this, false)])[1][0]);
         s.lastOffer = sdp;
         return { type: "offer", sdp };
-      });
+      }, "createOffer");
     }
     createAnswer() {
       return chain(this, () => {
@@ -535,7 +711,7 @@ let source = {js|
         const sdp = text(R("answer", [handle(this)], [layoutOf(this, true)])[1][0]);
         s.lastAnswer = sdp;
         return { type: "answer", sdp };
-      });
+      }, "createAnswer");
     }
     setLocalDescription(desc) {
       return chain(this, () => {
@@ -569,6 +745,7 @@ let source = {js|
             setSignaling(this, "stable");
           } else { s.pendingLocal = { type, sdp }; setSignaling(this, "have-local-pranswer"); }
         } else throw new TypeError("setLocalDescription: offer, answer, pranswer or rollback");
+        bindStreams(this);
         // (ICE's candidates: from now on, host ones after the permission)
         if (!s.described) {
           s.described = true;
@@ -576,7 +753,7 @@ let source = {js|
           startPolling();
         }
         sendState(this);
-      });
+      }, "setLocalDescription");
     }
     setRemoteDescription(desc) {
       return chain(this, () => {
@@ -603,6 +780,13 @@ let source = {js|
         // offer's, else one of its kind without a mid (the call's first for
         // audio), else a new one, recvonly (JSEP 5.10))
         const lines = linesOf(sdp);
+        lines.forEach((l, i) => {
+          // (a data channels' line: ours, at its place among the lines)
+          if (l.kind !== "application" || l.port === 0 || type !== "offer") return;
+          if (!s.dataLine) s.dataLine = { mid: l.mid, at: lines.slice(0, i).filter(x => x.kind === "audio" || x.kind === "video").length };
+          else if (s.dataLine.mid === null) s.dataLine.mid = l.mid;
+        });
+        if (lines.some(l => l.kind === "application" && l.port !== 0) && !s.sctp) s.sctp = newSctp();
         for (const l of lines) {
           if (l.kind !== "audio" && l.kind !== "video") continue;
           l.t = s.transceivers.find(x => st(x).mid === l.mid) || null;
@@ -622,6 +806,7 @@ let source = {js|
           for (const x of s.transceivers) st(x).current = st(x).direction;
           setSignaling(this, "stable");
         } else { s.pendingRemote = { type, sdp }; setSignaling(this, "have-remote-pranswer"); }
+        bindStreams(this);
         // (each remote track, once: its event; the stream its line's msid
         // names, one for the lines naming the same)
         const streams = new Map();
@@ -637,7 +822,7 @@ let source = {js|
           } else stream.addTrack(track);
           fire(this, new RTCTrackEvent("track", { receiver: st(t).receiver, track, streams: [stream], transceiver: t }));
         }
-      });
+      }, "setRemoteDescription");
     }
     addIceCandidate(c) {
       return chain(this, () => {
@@ -648,7 +833,7 @@ let source = {js|
           throw new TypeError("addIceCandidate: sdpMid or sdpMLineIndex is required");
         try { R("candidate", [handle(this)], [line]); }
         catch (e) { throw DE(String(e && e.message || e), "OperationError"); }
-      });
+      }, "addIceCandidate");
     }
     restartIce() { needNegotiation(this); }
     addTrack(track, ...streams) {
@@ -699,20 +884,82 @@ let source = {js|
     getSenders() { return st(this).transceivers.map(t => st(t).sender); }
     getReceivers() { return st(this).transceivers.map(t => st(t).receiver); }
     getTransceivers() { return st(this).transceivers.slice(); }
-    createDataChannel() { throw DE("data channels: not yet", "NotSupportedError"); }
+    get sctp() { return st(this).sctp; }
+    // (a data channel: rtcd's, its handle; the first one a data channels'
+    // line in the next offer)
+    createDataChannel(label, init) {
+      const s = st(this);
+      if (s.closed) throw DE("the connection is closed", "InvalidStateError");
+      init = dict(init, "dataChannelDict");
+      label = String(label);
+      const protocol = init.protocol === undefined ? "" : String(init.protocol);
+      if (utf8(label).length > 65535) throw new TypeError("createDataChannel: the label is longer than 65,535 bytes");
+      if (utf8(protocol).length > 65535) throw new TypeError("createDataChannel: the protocol is longer than 65,535 bytes");
+      const ordered = init.ordered === undefined ? true : !!init.ordered;
+      const maxRtx = init.maxRetransmits == null ? null : ushort(init.maxRetransmits, "maxRetransmits");
+      const maxLife = init.maxPacketLifeTime == null ? null : ushort(init.maxPacketLifeTime, "maxPacketLifeTime");
+      if (maxRtx !== null && maxLife !== null) throw new TypeError("createDataChannel: maxPacketLifeTime and maxRetransmits, one at most");
+      const negotiated = !!init.negotiated;
+      const id = init.id == null ? null : ushort(init.id, "id");
+      if (negotiated && id === null) throw new TypeError("createDataChannel: a negotiated channel needs its id");
+      if (id !== null && id > 65534) throw new TypeError("createDataChannel: id at most 65534");
+      if (id !== null && id >= MAX_CHANNELS) throw DE("createDataChannel: id at most " + (MAX_CHANNELS - 1) + " here", "OperationError");
+      if (utf8(label).length > 255 || utf8(protocol).length > 255) throw DE("createDataChannel: label and protocol at most 255 bytes here", "OperationError");
+      const h = R("dc.open", [handle(this), id === null ? -1 : id, ordered ? 1 : 0, maxRtx === null ? -1 : maxRtx, maxLife === null ? -1 : maxLife, negotiated ? 1 : 0],
+                  [label, protocol])[0][0];
+      if (h < 0) throw DE("createDataChannel: the id is taken", "OperationError");
+      const ch = new RTCDataChannel(dcKey, this, { label, protocol, ordered, maxRtx, maxLife, negotiated, id, handle: h });
+      s.dcs.set(h, ch);
+      if (!s.dataLine) { s.dataLine = { mid: null, at: s.transceivers.length }; needNegotiation(this); }
+      if (!s.sctp) s.sctp = newSctp();
+      startPolling();
+      return ch;
+    }
+    // (webrtc-stats: the transport, its selected candidate pair and their
+    // candidates, from rtcd's counts: call pages read their state there,
+    // Meet its "transport writable"; the RTP streams; the codecs)
     getStats() {
       const s = st(this);
       const m = new Map();
       const now = g.performance.now() + g.performance.timeOrigin;
       if (s.id && !s.closed) {
-        let n = [0, 0, 0, 0, 0];
+        let n = [];
         try { n = R("stats", [s.id])[0]; } catch (e) {}
-        m.set("OT", { id: "OT", type: "outbound-rtp", timestamp: now, kind: "audio", mid: "0", packetsSent: n[0] });
-        m.set("IT", { id: "IT", type: "inbound-rtp", timestamp: now, kind: "audio", mid: "0", packetsReceived: n[1], packetsLost: n[2],
-                      concealmentEvents: n[3] });
-        m.set("T", { id: "T", type: "transport", timestamp: now, dtlsState: n[4] ? "connected" : "new", iceState: s.ice });
+        const v = k => n[k] || 0;
+        const ip = x => [x >>> 24, x >>> 16 & 255, x >>> 8 & 255, x & 255].join(".");
+        const TYPES = ["host", "prflx", "srflx", "relay"];
+        const selected = v(17) > 0;
+        m.set("OT", { id: "OT", type: "outbound-rtp", timestamp: now, kind: "audio", mid: "0", transportId: "T", codecId: "CO",
+                      packetsSent: v(0) });
+        m.set("IT", { id: "IT", type: "inbound-rtp", timestamp: now, kind: "audio", mid: "0", transportId: "T", codecId: "CI",
+                      packetsReceived: v(1), packetsLost: v(2), concealmentEvents: v(3) });
+        m.set("CO", { id: "CO", type: "codec", timestamp: now, transportId: "T", payloadType: 111, mimeType: "audio/opus", clockRate: 48000,
+                      channels: 2, sdpFmtpLine: "minptime=10;useinbandfec=1" });
+        m.set("CI", Object.assign({}, m.get("CO"), { id: "CI" }));
+        const srtp = { 1: "AES_CM_128_HMAC_SHA1_80", 7: "AEAD_AES_128_GCM", 8: "AEAD_AES_256_GCM" }[v(24)];
+        const t = { id: "T", type: "transport", timestamp: now, dtlsState: v(4) ? "connected" : "new", iceState: s.ice,
+                    iceRole: "controlling", packetsSent: v(12), packetsReceived: v(13), bytesSent: v(10), bytesReceived: v(11),
+                    selectedCandidatePairChanges: selected ? 1 : 0 };
+        if (srtp) t.srtpCipher = srtp;
+        if (v(25)) t.dtlsRole = v(25) === 2 ? "server" : "client";
+        if (v(4)) t.tlsVersion = "FEFD";
+        if (selected) t.selectedCandidatePairId = "CP";
+        m.set("T", t);
+        if (v(5) || selected) {
+          // (the local candidate as the page was told it: its mDNS name, or its address)
+          const lc = s.localCands.find(c => c.split(" ")[5] === String(v(19))) || s.localCands[0] || "";
+          m.set("CL", { id: "CL", type: "local-candidate", timestamp: now, transportId: "T", address: lc.split(" ")[4] || null,
+                        port: v(19), protocol: "udp", candidateType: TYPES[v(20)] || "host", priority: +(lc.split(" ")[3] || 0) });
+          m.set("CR", { id: "CR", type: "remote-candidate", timestamp: now, transportId: "T", address: selected ? ip(v(21)) : null,
+                        port: v(22), protocol: "udp", candidateType: TYPES[v(23)] || "host" });
+          m.set("CP", { id: "CP", type: "candidate-pair", timestamp: now, transportId: "T", localCandidateId: "CL", remoteCandidateId: "CR",
+                        state: selected ? "succeeded" : "in-progress", nominated: selected, writable: v(6) > 0,
+                        requestsSent: v(5) - v(7), responsesReceived: v(6), requestsReceived: v(8), responsesSent: v(9),
+                        consentRequestsSent: v(7), bytesSent: v(10), bytesReceived: v(11), packetsSent: v(12), packetsReceived: v(13),
+                        totalRoundTripTime: v(14), currentRoundTripTime: v(15) });
+        }
       }
-      m.set("P", { id: "P", type: "peer-connection", timestamp: now, dataChannelsOpened: 0, dataChannelsClosed: 0 });
+      m.set("P", { id: "P", type: "peer-connection", timestamp: now, dataChannelsOpened: s.dcs.size, dataChannelsClosed: 0 });
       return Promise.resolve(new RTCStatsReport(m));
     }
     close() {
@@ -722,6 +969,10 @@ let source = {js|
       s.signaling = "closed";
       for (const t of s.transceivers) { st(t).stopping = true; st(t).direction = "stopped"; st(t).current = "stopped"; const tr = st(st(t).receiver).track; if (tr) tr.stop(); }
       s.ice = "closed"; s.conn = "closed";
+      // (its data channels closed, without events: the Standard's)
+      for (const ch of s.dcs.values()) { st(ch).state = "closed"; st(ch).buffered = 0; }
+      s.dcs.clear();
+      if (s.sctp) st(s.sctp).state = "closed";
       if (s.id) { try { R("close", [s.id]); } catch (e) {} }
       conns.delete(this);
     }
@@ -751,7 +1002,7 @@ let source = {js|
   handler(RTCPeerConnection, "negotiationneeded", "icecandidate", "icecandidateerror", "signalingstatechange", "iceconnectionstatechange",
           "icegatheringstatechange", "connectionstatechange", "track", "datachannel");
   tag(RTCPeerConnection, "RTCPeerConnection");
-  const setTransceiversMid = pc => { for (const [t, m] of midsOf(pc)) st(t).mid = m; };
+  const setTransceiversMid = pc => { for (const [e, m] of midsOf(pc)) { if (e === st(pc).dataLine) e.mid = m; else st(e).mid = m; } };
   class RTCCertificate {
     constructor() { throw new TypeError("Illegal constructor"); }
     get expires() { return st(this).expires; }
@@ -774,7 +1025,7 @@ let source = {js|
   tag(RTCPeerConnectionIceEvent, "RTCPeerConnectionIceEvent"); tag(RTCPeerConnectionIceErrorEvent, "RTCPeerConnectionIceErrorEvent");
   for (const [n, C] of Object.entries({ RTCPeerConnection, RTCSessionDescription, RTCIceCandidate, RTCPeerConnectionIceEvent,
       RTCPeerConnectionIceErrorEvent, RTCRtpSender, RTCRtpReceiver, RTCRtpTransceiver, RTCTrackEvent, RTCCertificate, RTCStatsReport,
-      RTCError, RTCErrorEvent })) {
+      RTCError, RTCErrorEvent, RTCDataChannel, RTCDataChannelEvent, RTCSctpTransport })) {
     Object.defineProperty(g, n, { configurable: true, writable: true, value: C });
     // (WebIDL: operations and attributes enumerable on the prototype)
     for (const k of Object.getOwnPropertyNames(C.prototype)) {

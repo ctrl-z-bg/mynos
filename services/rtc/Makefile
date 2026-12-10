@@ -18,7 +18,7 @@ OPUS_SRC = $(CELT_SOURCES) $(SILK_SOURCES) $(SILK_SOURCES_FLOAT) $(OPUS_SOURCES)
 OPUS_OBJ = $(patsubst %.c,obj/opus/%.o,$(OPUS_SRC))
 OPUS_FLAGS = -DOPUS_BUILD -DUSE_ALLOCA -DHAVE_LRINTF -DHAVE_LRINT -I$(TP)/opus/include \
 	-I$(TP)/opus/celt -I$(TP)/opus/silk -I$(TP)/opus/silk/float
-RTC_OBJ = obj/rtcd.o obj/pc.o obj/stun.o obj/dtls.o obj/srtp.o
+RTC_OBJ = obj/rtcd.o obj/pc.o obj/stun.o obj/dtls.o obj/srtp.o obj/sctp.o
 
 all: rtcd
 
@@ -30,7 +30,7 @@ obj/opus/%.o: $(TP)/opus/%.c
 	@mkdir -p $(dir $@)
 	$(CC) -O2 -w $(OPUS_FLAGS) -c $< -o $@
 
-obj/%.o: %.c pc.h stun.h dtls.h srtp.h rtc_ring.h rtc_mbedtls.h
+obj/%.o: %.c pc.h stun.h dtls.h srtp.h sctp.h rtc_ring.h rtc_mbedtls.h
 	@mkdir -p obj
 	$(CC) $(CFLAGS) -c $< -o $@
 
