@@ -2075,3 +2075,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   written yet becomes a stub naming itself (`tutorial/mine.sh [-n] FILE`
   starts one); every chapter ends with the book's sections on it, and the
   README says where to start (mynos-eq6p).
+- **2026-12-10** — Tutorial, step 4: interrupts (`tutorial/04-interrupts.md`:
+  the PICs remapped, the IDT and the exceptions, the delay loop
+  calibrated on the first timer ticks; `main.c`'s block marked
+  `interrupts`); its tour shows the first tick in service and an
+  exception made with `ud2`; a bug hunt from the JOURNAL, the timer's
+  handler in `.bss` (`bugs/timer-bss.md`). The tours' gdb port moved out
+  of 47000-47999, which the test suite wants free (mynos-eq6p).

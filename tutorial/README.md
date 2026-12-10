@@ -8,7 +8,7 @@ and so on.
 
 You should know C and a Linux shell. Each step takes an hour or two.
 
-**Status: a prototype.** Steps 0 to 3 are written, with one bug hunt.
+**Status: a prototype.** Steps 0 to 4 are written, with two bug hunts.
 
 ## Start here
 
@@ -104,9 +104,10 @@ one. When every check says `ok`, your `video.c` works.
 | 2 | [Paging](02-paging.md) | the same, with paging on and its stack at the top of the 4 GB |
 | 3 | [Memory](03-memory.md) | knows its physical memory page by page; MyNOS's GDT; the kernel's page tables |
 | | [Bug hunt: the page tables of 2002](bugs/page-tables.md) | |
+| 4 | [Interrupts](04-interrupts.md) | remaps the PICs, loads the IDT, takes its first timer ticks to calibrate a delay loop |
+| | [Bug hunt: the timer's handler in `.bss`](bugs/timer-bss.md) | |
 
 Planned, following the order in which the kernel starts:
-- interrupts (the PIC, the IDT, exceptions);
 - the timer and time;
 - threads, processes and the scheduler;
 - system calls;

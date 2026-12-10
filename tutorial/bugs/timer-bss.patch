@@ -1,0 +1,11 @@
+--- a/mynos-core/kernel/3parts/delay.c
++++ b/mynos-core/kernel/3parts/delay.c
+@@ -257,7 +257,7 @@
+  * This code is invoked when the PIT finishes its period.
+  */
+ 
+-asm (".pushsection .text\n" 
++asm (".pushsection .bss\n" 
+    ".globl pit_delay_ISR   \n"
+    "pit_delay_ISR:         \n"
+    "   pusha               \n"   /* Save all registers             */

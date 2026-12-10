@@ -248,6 +248,8 @@ void mynos_main(multiboot_info_t *boot_info) {
 /* @step later */
   initProcessTable();
   initScheduler();
+/* @end */
+/* @step interrupts */
 
   printk("Initializing the 8259 Programmable Interrupt Controller... ");
   init_pics();

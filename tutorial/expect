@@ -5,3 +5,6 @@
 3 Allocating the first 255 PTs... done
 3 Physical Memory : 31 MB
 2 CR0=80000011
+4 Initializing the 8259 Programmable Interrupt Controller... done.
+4 Loading Interrupt Descriptor Table... done.
+4 Calibrating delay loop... [

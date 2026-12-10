@@ -7,3 +7,4 @@
 1    boot     start.asm main.c video.c io.c kutils.c
 2    paging   -
 3    memory   mem/*.c gdt.c list.c
+4    interrupts pic.c idt.c irq.c pit.c 3parts/delay.c

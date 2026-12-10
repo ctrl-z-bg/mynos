@@ -10,11 +10,18 @@ n=${1:?usage: tutorial/tour.sh N}
 cd "$(dirname "$0")/.."
 k=tutorial/out/step$n/mynos-core/kernel/kernel.elf
 [ -f "$k" ] || tutorial/build-step.sh "$n" > /dev/null
-port=$((47500 + $$ % 400))
+# out of 47000-47999, which the test suite wants free (tools/run-tests.sh)
+port=$((46000 + $$ % 900))
 qemu-system-i386 -kernel "$k" -m 32 -display none -no-reboot \
     -serial null -serial null -monitor none -gdb tcp::$port -S &
 qemu=$!
 trap 'kill $qemu 2>/dev/null || true' EXIT
-if [ "${STAY:-0}" = 1 ]; then batch=; else batch=-batch; fi
-gdb -q $batch -nx -ex "set confirm off" -ex "set pagination off" \
-    -ex "file $k" -ex "target remote :$port" -x "tutorial/tours/step$n.gdb"
+tour() {
+    gdb -q "$@" -nx -ex "set confirm off" -ex "set pagination off" \
+        -ex "file $k" -ex "target remote :$port" -x "tutorial/tours/step$n.gdb"
+}
+if [ "${STAY:-0}" = 1 ]; then tour
+else
+    # QEMU's "info pic" also lists the I/O APIC, which MyNOS does not use
+    tour -batch 2>&1 | grep --line-buffered -v '^ioapic0\|^  pin \|^  IRR \|^  Remote IRR '
+fi
