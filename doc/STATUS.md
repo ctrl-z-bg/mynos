@@ -4729,6 +4729,9 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-10** — utils 1.4 and sysmonitor 1.2 published (mynos-packages
   af198bc, from 94132a01): each processor's load, top's first line kept
   on the screen; `min_mynos` 1.0.1+1069. The other packages unchanged.
+- **2026-12-11** — README: a section on the kernel tutorial, which lives
+  on its own branch, `tutorial`, made from `v1.x` (the book's 32-bit
+  kernel): switch to that branch first (mynos-eq6p; merged from v1.x).
 - **2026-12-11** — A MyNOS whose clock is a week behind still joins the
   MyNOS network (mynos-e451): timed (Alessandro's) sets the clock by NTP
   before WireGuard's handshake is refused for an old TAI64N; checked by
@@ -4762,6 +4765,17 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   load the thread came late and its `recv` found the channel already
   gone, invalid rather than broken (mynos-pzu8). The check prints what
   it saw when it fails. The kernel unchanged.
+- **2026-12-11** — From the owner's second test with Alessandro (the
+  MyNOS network, remote IPC from the window): `ipc unimport MACHINE
+  SERVICE` and Remove in the network window (mynos-txii): registry/1's
+  request `unregister`, the name given back by the process that
+  registered it, ipcd frees the proxy's port; lane h takes a/whoami
+  back and imports it again. The Services window describes another
+  machine's services apart, up to 10 s each, added as they answer, and
+  has Refresh (mynos-a51u: ale/display's first call opened the SSH link,
+  past the 1 s limit, and was left out). The network window starts
+  `sshd` only when this machine shares something (mynos-113n: a click on
+  a member printed "nobody may log in").
 - **2026-12-10** — msx 2.7 and zxspectrum 1.6 (mynos-ccb.1-5; made as
   2.5 and 1.4 on retro, numbers next had published meanwhile): the
   V9938 finished, each part compared with openMSX 21 on the host. The

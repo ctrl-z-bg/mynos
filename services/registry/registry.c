@@ -70,6 +70,21 @@ int insertIntoRegistry(char * name, int port, int owner) {
 
 /* the port of a name; the entries of processes that ended are dropped on
    the way */
+/* the name given back by its owner: 0, or -1 not found, -2 not the owner's */
+static int registryRemove(const char * name, int caller) {
+  struct table_entry_s ** pp, * e;
+  int ret = -1;
+  mynos_P(registry.sem);
+  for (pp = &registry.head; (e = *pp) != NULL; pp = &e->next)
+    if (!strcmp(e->name, name)) {
+      if (e->owner != caller) ret = -2;
+      else { *pp = e->next; free(e); ret = 0; }
+      break;
+    }
+  mynos_V(registry.sem);
+  return ret;
+}
+
 int registryLookUp(char * name) {
   int ret = MYNOS_ERR_INVALID;
   struct table_entry_s ** pp, * e;
@@ -149,6 +164,9 @@ static const wire_request_doc requests[] = {
   { 0, "keep", "name:S", "U",
     "Keep a name: from now on only the caller's children may register it (init's, for a "
     "service with more than one provider). For a process with the io privilege." },
+  { 0, "unregister", "name:S", "U",
+    "Give a name back: only the process that registered it; its port stays the caller's "
+    "(to free)." },
 };
 
 static void describe(int channel)
@@ -216,9 +234,20 @@ static void serve(int channel) {
       registryList(channel);
     } else {
       wire_get_cstring(&r, name, sizeof name);   /* a name too long: an error */
-      if (r.error || (kind != REGISTRY_REGISTER && kind != REGISTRY_LOOKUP && kind != REGISTRY_KEEP))
+      if (r.error || (kind != REGISTRY_REGISTER && kind != REGISTRY_LOOKUP && kind != REGISTRY_KEEP
+                      && kind != REGISTRY_UNREGISTER))
         reply_error(channel, "invalid: a request of registry/1, a name of 63 bytes at most");
-      else if (kind == REGISTRY_LOOKUP) {
+      else if (kind == REGISTRY_UNREGISTER) {
+        int done = registryRemove(name, mynos_channelPeer(channel));
+        if (done == -1) reply_error(channel, "not_found: no such name");
+        else if (done == -2) reply_error(channel, "denied: the name is another process's");
+        else {
+          wire_writer w;
+          wire_writer_init(&w);
+          wire_reply_ok(&w);
+          send_reply(channel, &w);
+        }
+      } else if (kind == REGISTRY_LOOKUP) {
         int port = registryLookUp(name);
         if (port < 0) reply_error(channel, "not_found: no such name");
         else reply_int(channel, port);

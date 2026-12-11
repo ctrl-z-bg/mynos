@@ -11,6 +11,9 @@ type _ request =
       (** only the caller's children may register it from now on: init's,
           for a service with more than one provider
           (doc/decisions/service-providers.md); with the io privilege *)
+  | Unregister : string -> unit request
+      (** the name given back, by the process that registered it (ipc
+          unimport, mynos-txii); its port stays the caller's, to free *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
 

@@ -12,7 +12,7 @@
 let die m = prerr_endline ("ipc: " ^ m); exit 1
 
 let usage () =
-  prerr_endline "usage: ipc peers | trust MACHINE | exports | list MACHINE | import MACHINE SERVICE... | imports";
+  prerr_endline "usage: ipc peers | trust MACHINE | exports | list MACHINE | import MACHINE SERVICE... | unimport MACHINE SERVICE... | imports";
   exit 2
 
 let main args =
@@ -48,6 +48,9 @@ let main args =
          Printf.printf "%-20s %-10s %s\n" s md sum) l)
   | "import" :: m :: (_ :: _ as services) ->
     List.iter (fun s -> print_endline (call (Ipcd.Import (m, s)))) services
+  | "unimport" :: m :: (_ :: _ as services) ->
+    List.iter (fun s -> call (Ipcd.Unimport (m, s)); Printf.printf "%s/%s: not imported any more\n" m s)
+      services
   | [ "imports" ] ->
     List.iter (fun (n, _, _) -> print_endline n) (call Ipcd.Imports)
   | _ -> usage ()
