@@ -114,18 +114,19 @@ extern int raspi_pcie_present;
 
 /* piDevices (106): what the firmware's device tree has, for drivers that
    share a controller or must not touch an absent device: 1 the PCIe, 2
-   the GENET, 4 the Wi-Fi (on the Arasan SDHCI, which QEMU's raspi4b
-   gives the SD card instead), 8 started from a USB drive, 16 a Pi 5's
-   RP1 (behind its PCIe, which the firmware leaves up: config.txt's
-   pciex4_reset=0, make-sd-raspi.sh's [pi5]; its peripherals at
-   0x1F00000000, RAM at 0x10_0000_0000 for its DMA) */
+   the GENET, 4 the Wi-Fi (a Pi 4's on the Arasan SDHCI, which QEMU's
+   raspi4b gives the SD card instead; a Pi 5's on the BCM2712's SDIO2), 8
+   started from a USB drive, 16 a Pi 5's RP1 (behind its PCIe, which the
+   firmware leaves up: config.txt's pciex4_reset=0, make-sd-raspi.sh's
+   [pi5]; its peripherals at 0x1C_0000_0000, RAM at 0x10_0000_0000 for
+   its DMA: pcie5_setup), 32 a BCM2712 D0 (a Pi 500's, a later Pi 5's:
+   its pin multiplexer laid out otherwise than the C0's) */
+int raspi_bcm2712d0;                      /* (dtb.c) */
 long raspi_devices_call(void)
 {
-  /* (a Pi 5's Wi-Fi, also a bcm4329-fmac, is on another controller:
-     not said until wifid knows it, mynos-lm9z.5) */
   return (raspi_pcie_present ? 1 : 0) | (raspi_genet_present ? 2 : 0) |
-         (raspi_wifi_present && !raspi_pi5 ? 4 : 0) | (raspi_usb_boot ? 8 : 0) |
-         (raspi_pi5 ? 16 : 0);
+         (raspi_wifi_present ? 4 : 0) | (raspi_usb_boot ? 8 : 0) |
+         (raspi_pi5 ? 16 : 0) | (raspi_bcm2712d0 ? 32 : 0);
 }
 /* ---- RAM: its regions (btq.13) ----
    The device tree's memory node (dtb.c): a Pi 3's one region (948 MB,
@@ -136,6 +137,7 @@ long raspi_devices_call(void)
    holes are marked used at boot, and pages there are devices' (arch.h). */
 #define RASPI_RAM_MAX 8
 #define RAM_TOP_MAX 0x180000000UL           /* 6 GB: the bitmap's 200 KB */
+#define RAM_DM_END  0x3F000000UL            /* the direct map's end in the first GB (start.S) */
 unsigned long raspi_ram_base[RASPI_RAM_MAX], raspi_ram_len[RASPI_RAM_MAX];
 int raspi_ram_n;
 static unsigned long ram_first_end;         /* the first region's end: the quick test */
@@ -146,6 +148,13 @@ unsigned long raspi_ram_top(void)
   int i;
   for (i = 0; i < raspi_ram_n; i++) {
     if (raspi_ram_base[i] >= RAM_TOP_MAX) { raspi_ram_len[i] = 0; continue; }
+    /* the first GB's RAM: as far as the direct map goes (start.S: 504
+       blocks of 2 MB, to a Pi 3's peripherals). A Pi 5's firmware says
+       RAM to 0x3F400000 (its framebuffer's start): the pages above
+       0x3F000000, given out, were not mapped (a kernel's page fault at
+       FFFF80003F000000, a 57 MB file written through sshd) */
+    if (raspi_ram_base[i] < RAM_DM_END && raspi_ram_base[i] + raspi_ram_len[i] > RAM_DM_END)
+      raspi_ram_len[i] = RAM_DM_END - raspi_ram_base[i];
     if (raspi_ram_base[i] + raspi_ram_len[i] > RAM_TOP_MAX)
       raspi_ram_len[i] = RAM_TOP_MAX - raspi_ram_base[i];
     if (raspi_ram_base[i] + raspi_ram_len[i] > top) top = raspi_ram_base[i] + raspi_ram_len[i];
@@ -272,15 +281,31 @@ static void dcache_clean_inval(void * p, unsigned long len)
 /* a property request: buf (16-byte aligned, in the kernel's image: its
    address is its physical one) sent on channel 8, the answer in it.
    0 if the firmware answered */
+static uint64_t mbox_ticks(void)
+{
+  uint64_t v;
+  __asm__ volatile ("isb; mrs %0, cntvct_el0" : "=r"(v));
+  return v;
+}
+
+/* (a second at most: a request the firmware never answers, a Pi 5's
+   "blank screen", froze the whole system, the kernel's lock held while
+   it waited; an answer that comes later is read and dropped by the next
+   request, as another's) */
 int raspi_mbox(volatile uint32_t * buf)
 {
   uint32_t msg = (uint32_t)(((unsigned long)buf + ARCH_RAM_BASE) | 0xC0000000u) | 8;
+  uint64_t f, end;
   int tries;
+  __asm__ volatile ("mrs %0, cntfrq_el0" : "=r"(f));
+  end = mbox_ticks() + f;
   dcache_clean_inval((void *)buf, buf[0]);
-  while (R(MBOX + MBOX_STATUS) & MBOX_FULL) ;
+  while (R(MBOX + MBOX_STATUS) & MBOX_FULL)
+    if (mbox_ticks() > end) return -1;
   R(MBOX + MBOX_WRITE) = msg;
   for (tries = 0; tries < 10000000; tries++) {
-    while (R(MBOX + MBOX_STATUS) & MBOX_EMPTY) ;
+    while (R(MBOX + MBOX_STATUS) & MBOX_EMPTY)
+      if (mbox_ticks() > end) return -1;
     if (R(MBOX + MBOX_READ) == msg) {
       dcache_clean_inval((void *)buf, buf[0]);
       return buf[1] == 0x80000000u ? 0 : -1;

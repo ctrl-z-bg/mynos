@@ -3654,6 +3654,31 @@ let no_paint_cache = Sys.getenv_opt "ARIADNE_NO_PAINT_CACHE" <> None
 (* (ARIADNE_DEBUG: the page's top-level items' painting, by kind: count,
    wall-clock ms, a group's with what it holds; told every 10 s) *)
 let paint_kinds : (string, int ref * float ref) Hashtbl.t = Hashtbl.create 16
+(* (a transformed group's resampling: a channel's sum over a pixel's four
+   neighbours, their weights k of 65536 in all) *)
+let sum4 s k00 k10 k01 k11 p00 p10 p01 p11 =
+  (k00 * ((p00 lsr s) land 255) + k10 * ((p10 lsr s) land 255)
+   + k01 * ((p01 lsr s) land 255) + k11 * ((p11 lsr s) land 255)) lsr 16
+(* (a transformed group's two surfaces, its items painted over black and
+   over white, kept while they paint the same (Layout.item_same) at the
+   same place: a spinner, a transition, only the matrix changing, painted
+   once, resampled each frame (a Pi: 2.6 ms of a 60 x 60 ring's 7.4).
+   Fills, texts, rounded boxes, gradients alone: an image may load or play
+   meanwhile. A few, 4 M pixels at most) *)
+let resample_kept : ((int * int * int * int) * Layout.item array * Gfx.t * Gfx.t) list ref = ref []
+let resample_keepable (items : Layout.item array) =
+  Array.length items > 0
+  && Array.for_all (fun (it : Layout.item) -> match it with Fill _ | Text _ | Round _ | Gradient _ -> true | _ -> false) items
+let resample_find key items =
+  List.find_map (fun (k, its, b, w) ->
+      if k = key && Array.length its = Array.length items && Array.for_all2 Layout.item_same its items then Some (b, w) else None)
+    !resample_kept
+let resample_keep key items b w =
+  let rec take room = function
+    | ((_, _, (b : Gfx.t), _) as e) :: rest when room >= 2 * b.Gfx.width * b.Gfx.height ->
+      e :: take (room - 2 * b.Gfx.width * b.Gfx.height) rest
+    | _ -> [] in
+  resample_kept := take 4_000_000 ((key, items, b, w) :: List.filteri (fun i _ -> i < 7) !resample_kept)
 let paint_timed depth k f =
   if not stats || depth > 0 then f ()
   else begin
@@ -3670,6 +3695,21 @@ let painted_before = ref 0
 let frames_painted = ref 0 and frames_kept = ref 0 and frames_time = ref 0. and frames_told = ref 0.
 (* of which the page's items drawn (the frames painted, not copied) *)
 let paint_time = ref 0.
+(* the page's box in the window (its frame, its bar): the whole window,
+   just past its edges, in full screen *)
+let page_box ~full ~strip_h width height =
+  let x, y, h = if full then (-1, -1, height + 2) else (4, strip_h + 44, height - strip_h - 44 - 24) in
+  (x, y, (if full then width + 14 else width - 8), h)
+(* (Gui.run ~clear:false, Gui.scroll ~fill:false: the window's frames
+   draw all of it, the page's box but when kept. A frame that shows the
+   page as the last did, nothing over it in either (a menu, a popup, the
+   find's marks, a focus ring...), and the same window's pixels: its box
+   left as it is, not filled, copied, nor compared (Gui.unchanged) --
+   three passes of 2 MB, half of a frame's 6 ms on a Pi. last_clean: the
+   last frame left the page alone in its box; last_g: its pixels) *)
+let last_clean = ref false and last_g : Gfx.t option ref = ref None and box_skipped = ref false
+(* (and where a frame that left its box drew in it: the page's changed rectangles) *)
+let box_parts : (int * int * int * int) list ref = ref []
 (* (ARIADNE_STATS: each thread's processor time at the last summary) *)
 let stats_threads : (int * string * int) list ref = ref []
 (* (ARIADNE_DEBUG: a slow frame's phases, each from the one before) *)
@@ -3963,7 +4003,7 @@ let window first =
      come when pages change often: the heap's peak 423 MB for 679 on four
      heavy sites, the processor's time 6% less; mynos-h2cp) *)
   if Sys.word_size = 64 then Gc.set { (Gc.get ()) with Gc.minor_heap_size = 1 lsl 20 };
-  Gui.run ~title:"Ariadne" ~tick:0.1 ~settle:1. ~resizable:(400, 300) ~back:video_domain 900 640 st0 @@ guarded (fun ui _ ->
+  Gui.run ~title:"Ariadne" ~tick:0.1 ~settle:1. ~clear:false ~resizable:(400, 300) ~back:video_domain 900 640 st0 @@ guarded (fun ui _ ->
       (* the page's tree, unless its scripts have it now: then the page as
          last laid out, and nothing done to the tree this frame *)
       (* (its tab's, then the trees') *)
@@ -4247,6 +4287,12 @@ let window first =
       (* the tabs: a strip of their titles, each closed by its x; + opens
          one; Ctrl-T opens one (its address to type), Ctrl-W closes this *)
       let strip_h = 28 in
+      (* the window's background (Gui.run ~clear:false), but in the page's box *)
+      (let bx, by, bw, bh = page_box ~full ~strip_h width height in
+       Gfx.fill g 0 0 width (max 0 by) Gui.background;
+       Gfx.fill g 0 (by + bh) width (height - by - bh) Gui.background;
+       Gfx.fill g 0 by (max 0 bx) bh Gui.background;
+       Gfx.fill g (bx + bw) by (width - bx - bw) bh Gui.background);
       Gfx.fill g 0 0 width strip_h 0x10263A;
       let n = List.length !tabs in
       let tab_w = max 60 (min 220 ((width - 44) / max 1 n)) in
@@ -4437,7 +4483,7 @@ let window first =
       if full then (ui.Gui.clicked <- fst chrome_input; ui.Gui.keys <- snd chrome_input);
       (* the page, laid out for the width it has (full screen: the
          window's, the view's frame and scroll bar just past its edges) *)
-      let box_x, box_y, box_h = if full then (-1, -1, height + 2) else (4, strip_h + 44, height - strip_h - 44 - 24) in
+      let box_x, box_y, box_w, box_h = page_box ~full ~strip_h width height in
       (* the page wider than the view (a site's fixed desktop width): its
          sideways scroll, kept within it; the page drawn from page_x *)
       let page_w = zoomv z (page_wide st.shown) in
@@ -4445,7 +4491,6 @@ let window first =
       let max_h = max 0 (page_w - view_w) in
       st.hscroll <- max 0 (min max_h st.hscroll);
       let page_x = box_x - st.hscroll in
-      let box_w = if full then width + 14 else width - 8 in
       page_width := unzoom z (box_w - 14);
       fetch_width := !page_width;
       (* (the viewport: the view's inside, its frame's 2 pixels not) *)
@@ -5438,31 +5483,34 @@ let window first =
             and sx1 = min (gx + gw) (sx + sw + 1) and sy1 = min (gy + gh) (sy + sh + 1) in
             let w = sx1 - sx0 and h = sy1 - sy0 in
             if w > 0 && h > 0 && w * h <= 8_000_000 then begin
-              let black = Gfx.create w h and white = Gfx.create w h in
-              Gfx.without_clip (fun () ->
-                  Gfx.fill black 0 0 w h 0; Gfx.fill white 0 0 w h 0xFFFFFF;
-                  paint_items ~target:black ~items l page ~ox:(- sx0) ~oy:(- sy0) ~vy0:0 ~vy1:h ~depth:(depth + 1);
-                  paint_items ~target:white ~items l page ~ox:(- sx0) ~oy:(- sy0) ~vy0:0 ~vy1:h ~depth:(depth + 1));
+              let key = (sx0, sy0, w, h) and keepable = !selection = None && resample_keepable items in
+              let black, white = match if keepable then resample_find key items else None with
+                | Some bw -> bw
+                | None ->
+                  let black = Gfx.create w h and white = Gfx.create w h in
+                  Gfx.without_clip (fun () ->
+                      Gfx.fill black 0 0 w h 0; Gfx.fill white 0 0 w h 0xFFFFFF;
+                      paint_items ~target:black ~items l page ~ox:(- sx0) ~oy:(- sy0) ~vy0:0 ~vy1:h ~depth:(depth + 1);
+                      paint_items ~target:white ~items l page ~ox:(- sx0) ~oy:(- sy0) ~vy0:0 ~vy1:h ~depth:(depth + 1));
+                  if keepable then resample_keep key items black white;
+                  (black, white) in
               let bp = black.Gfx.pixels and wp = white.Gfx.pixels and dp = dst.Gfx.pixels and dw = dst.Gfx.width in
-              let px a i = Int32.to_int (Bigarray.Array1.unsafe_get a i) land 0xFFFFFF in
+              (* (the array's type given: unknown, a read was a call to C and an
+                 int32 allocated, eight a pixel) *)
+              let px (a : (int32, Bigarray.int32_elt, Bigarray.c_layout) Bigarray.Array1.t) i =
+                Int32.to_int (Bigarray.Array1.unsafe_get a i) land 0xFFFFFF in
               (* (the surface's pixels: u, v from the destination's x, y) *)
               let ua = inv.(0) and uc = inv.(2) and ue = inv.(4) -. float sx0 -. 0.5
               and vb = inv.(1) and vd = inv.(3) and vf = inv.(5) -. float sy0 -. 0.5 in
               (* sums over a pixel's four neighbours (weights of 65536 in
                  all): black's r, g, b, white's r, g, b; outside the
-                 surface, nothing there (black over black, white over white) *)
-              let acc = Array.make 6 0 in
-              let add cx cy k =
-                if k > 0 then begin
-                  let b, wh = if cx >= 0 && cx < w && cy >= 0 && cy < h then
-                      let i = cy * w + cx in (px bp i, px wp i) else (0, 0xFFFFFF) in
-                  Array.unsafe_set acc 0 (Array.unsafe_get acc 0 + k * (b lsr 16));
-                  Array.unsafe_set acc 1 (Array.unsafe_get acc 1 + k * ((b lsr 8) land 255));
-                  Array.unsafe_set acc 2 (Array.unsafe_get acc 2 + k * (b land 255));
-                  Array.unsafe_set acc 3 (Array.unsafe_get acc 3 + k * (wh lsr 16));
-                  Array.unsafe_set acc 4 (Array.unsafe_get acc 4 + k * ((wh lsr 8) land 255));
-                  Array.unsafe_set acc 5 (Array.unsafe_get acc 5 + k * (wh land 255))
-                end in
+                 surface, nothing there (black over black, white over
+                 white). (Ints alone, nothing allocated: with px's array of
+                 no known type and a closure, a tuple and an array per
+                 neighbour, 0.66 us a pixel on a Pi, a spinner's 85 x 85
+                 4.8 ms a frame; now 0.2 us) *)
+              let pb cx cy = if cx >= 0 && cx < w && cy >= 0 && cy < h then px bp (cy * w + cx) else 0 in
+              let pw cx cy = if cx >= 0 && cx < w && cy >= 0 && cy < h then px wp (cy * w + cx) else 0xFFFFFF in
               for y = !y0 to !y1 - 1 do
                 let fy = float y +. 0.5 in
                 for x = !x0 to !x1 - 1 do
@@ -5471,12 +5519,15 @@ let window first =
                   let iu = int_of_float (Float.floor u) and iv = int_of_float (Float.floor v) in
                   if iu >= -1 && iu < w && iv >= -1 && iv < h then begin
                     let wu = int_of_float ((u -. float iu) *. 256.) and wv = int_of_float ((v -. float iv) *. 256.) in
-                    Array.fill acc 0 6 0;
-                    add iu iv ((256 - wu) * (256 - wv)); add (iu + 1) iv (wu * (256 - wv));
-                    add iu (iv + 1) ((256 - wu) * wv); add (iu + 1) (iv + 1) (wu * wv);
-                    let br = acc.(0) lsr 16 and bg = acc.(1) lsr 16 and bb = acc.(2) lsr 16 in
+                    let k00 = (256 - wu) * (256 - wv) and k10 = wu * (256 - wv)
+                    and k01 = (256 - wu) * wv and k11 = wu * wv in
+                    let b00 = pb iu iv and b10 = pb (iu + 1) iv and b01 = pb iu (iv + 1) and b11 = pb (iu + 1) (iv + 1) in
+                    let w00 = pw iu iv and w10 = pw (iu + 1) iv and w01 = pw iu (iv + 1) and w11 = pw (iu + 1) (iv + 1) in
+                    let br = sum4 16 k00 k10 k01 k11 b00 b10 b01 b11 and bg = sum4 8 k00 k10 k01 k11 b00 b10 b01 b11
+                    and bb = sum4 0 k00 k10 k01 k11 b00 b10 b01 b11 in
                     (* coverage: what white lets through less than black *)
-                    let a = 255 - ((acc.(3) lsr 16 - br) + (acc.(4) lsr 16 - bg) + (acc.(5) lsr 16 - bb)) / 3 in
+                    let a = 255 - ((sum4 16 k00 k10 k01 k11 w00 w10 w01 w11 - br) + (sum4 8 k00 k10 k01 k11 w00 w10 w01 w11 - bg)
+                                   + (sum4 0 k00 k10 k01 k11 w00 w10 w01 w11 - bb)) / 3 in
                     (* (cut to the rounded box: its coverage there) *)
                     let k = match round with
                       | Some rr -> int_of_float (256. *. Layout.rr_cover rr (u +. float sx0 +. 0.5) (v +. float sy0 +. 0.5))
@@ -5666,7 +5717,27 @@ let window first =
       let to_keep = ref None and to_keep_page = ref None in
       selection := Option.map ordered st.sel;
       paint_incomplete := false;
-      Gui.scroll ~colour:page.background ui 2 box_x box_y box_w box_h (fun top ->
+      (* what is drawn over the page in its box after it (the same tests as
+         where they are drawn below): then the box is not the page alone *)
+      let over_page () =
+        st.popup <> None || st.find <> None || max_h > 0 || !menu <> None || !suggest_rect <> None
+        || (match !key_focus with Some el -> Nodes.is_focused el && not full | None -> false)
+        || (match (match !key_session with Some ks when not ks.Scripts.closed -> Some ks | _ -> st.shown.session) with
+            | Some ks -> ks.Scripts.dom.caret <> None || ks.Scripts.dom.caret_range <> None || ks.Scripts.dom.sel_segments <> []
+            | None -> false) in
+      (* (the box's frame and its bar's place, which the content's clip
+         leaves out: filled as Gui.scroll did; its inside where the page is
+         drawn, below) *)
+      let inner = (box_x + 1, box_y + 1, box_w - 2 - Gui.bar_w, box_h - 2) in
+      Gfx.fill g box_x box_y box_w 1 page.background;
+      Gfx.fill g box_x (box_y + box_h - 1) box_w 1 page.background;
+      Gfx.fill g box_x box_y 1 box_h page.background;
+      Gfx.fill g (box_x + box_w - 1 - Gui.bar_w) box_y (Gui.bar_w + 1) box_h page.background;
+      box_skipped := false;
+      (* (one drawn at its time: then or at the frame's end, its state
+         changed meanwhile, an Escape closing a popup drawn) *)
+      let over_start = over_page () in
+      Gui.scroll ~colour:page.background ~fill:false ui 2 box_x box_y box_w box_h (fun top ->
           top_ref := top;
           (* (the scroll: the toolkit's offset; the content starts a
              pixel in, inside the box's frame: box_y - top was one less,
@@ -5720,13 +5791,19 @@ let window first =
           let vd_paint : [ `Kept | `Whole | `Part of (int * int * int * int) list ] ref = ref `Kept in
           let draw_whole () =
             vd_paint := `Whole; videos_drawn := [];
+            Gfx.fill g box_x box_y box_w box_h page.background;
             frame_mode := `Draw;
             Fun.protect ~finally:(fun () -> frame_mode := `All) (fun () ->
                 paint_items l page ~ox:page_x ~oy:top ~vy0:box_y ~vy1:(box_y + box_h) ~depth:0) in
+          (* the box left as the last frame left it: the same page, nothing
+             over it then nor now, the same pixels; else filled (the clip:
+             its inside) and drawn *)
+          let reuse = !last_clean && (match !last_g with Some g' -> g' == g | None -> false) && not over_start in
+          box_parts := [];
           (match !page_painted, !painted_page with
            | Some (buf, k), _ when copyable && not !kept_incomplete && same_key k key ->
              incr frames_kept;
-             Gfx.blit buf 0 0 g box_x box_y box_w box_h
+             if reuse then box_skipped := true else Gfx.blit buf 0 0 g box_x box_y box_w box_h
            | Some (buf, k), Some old when keepable && not !kept_incomplete && (!video_rects = [] || !vd_covering) && base_same k
                                          && not (frame_in_group page.items) ->
              let tp0 = now () in
@@ -5757,7 +5834,9 @@ let window first =
               | Some rects when area <= box_w * box_h / 4 ->
                 incr frames_damaged;
                 vd_paint := `Part rects; videos_drawn := [];
-                Gfx.blit buf 0 0 g box_x box_y box_w box_h;
+                (* (the box as the last frame left it: the rectangles alone) *)
+                if reuse then (box_skipped := true; box_parts := rects)
+                else Gfx.blit buf 0 0 g box_x box_y box_w box_h;
                 frame_mode := `Draw;
                 Fun.protect ~finally:(fun () -> frame_mode := `All) (fun () ->
                     List.iter (fun (rx, ry, rw, rh) ->
@@ -5798,6 +5877,7 @@ incr frames_painted;
            | _ ->
 incr frames_painted;
              vd_paint := `Whole; videos_drawn := [];
+             Gfx.fill g box_x box_y box_w box_h page.background;
              frames_drawn := [];
              Hashtbl.reset frames_prepared;
              video_rects := [];
@@ -5950,7 +6030,12 @@ incr frames_painted;
          let buf = match !page_painted with
            | Some (b, _) when b.Gfx.width = box_w && b.Gfx.height = box_h -> b
            | _ -> Gfx.create (max 1 box_w) (max 1 box_h) in
-         Gfx.blit g box_x box_y buf 0 0 box_w box_h;
+         (* (a box the frame left: its buffer, the last page, but where it
+            drew) *)
+         (match !page_painted with
+          | Some (b, _) when b == buf && !box_skipped ->
+            List.iter (fun (x, y, w, h) -> Gfx.blit g x y buf (x - box_x) (y - box_y) w h) !box_parts
+          | _ -> Gfx.blit g box_x box_y buf 0 0 box_w box_h);
          page_painted := Some (buf, key);
          painted_page := !to_keep_page;
          kept_incomplete := !paint_incomplete
@@ -6619,6 +6704,11 @@ incr frames_painted;
          page's change, a picture, a sheet or a font arrived waking it),
          and Gui spaces its idle ticks (ten frames a second of a page read,
          6 ms each on a Pi, 6-9% of a processor) *)
+      (* the box as promised to Gui: left alone, nothing drawn over it *)
+      (let over = over_start || over_page () in
+       Gui.unchanged := (if !box_skipped && not over then Some (inner, !box_parts) else None);
+       last_clean := not over;
+       last_g := Some g);
       Gui.settled := locked && st.popup = None && !menu = None && ui.Gui.buttons = 0 && !held_wheel = None
                      && !input_queue = [] && st.find = None
                      && List.for_all (fun t -> t.loading = None && all_settled t.shown) !tabs

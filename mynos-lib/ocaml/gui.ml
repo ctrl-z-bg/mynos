@@ -446,7 +446,7 @@ let scroll_to ?content _ui id offset =
 
 let bar_w = 10
 
-let scroll ?(colour = panel_colour) ui id x y w h content =
+let scroll ?(colour = panel_colour) ?(fill = true) ui id x y w h content =
   let s = state id in
   let inner = h - 2 in
   let max_off () = max 0 (s.content - inner) in
@@ -470,7 +470,7 @@ let scroll ?(colour = panel_colour) ui id x y w h content =
       s.offset <- (ui.my - y - thumb_h () / 2) * max_off () / room
   end;
   s.offset <- max 0 (min (max_off ()) s.offset);
-  Gfx.fill ui.g x y w h colour;
+  if fill then Gfx.fill ui.g x y w h colour;
   let used = Gfx.with_clip (x + 1) (y + 1) (w - 2 - bar_w) inner
       (fun () -> content (y + 1 - s.offset)) in
   s.content <- used;
@@ -515,6 +515,9 @@ let tick_asked = ref None
 let set_tick t = tick_asked := t
 (* (run ~settle: the frame says nothing it shows changes by itself) *)
 let settled = ref true
+(* (a frame's promise, run ~back: in this rectangle only these may differ
+   from the last frame; None after each frame) *)
+let unchanged : ((int * int * int * int) * (int * int * int * int) list) option ref = ref None
 
 (* a window drawn in a buffer of its own (run ~back:true): each frame
    copied to the window's pixels, which displayd shows, under this lock,
@@ -536,16 +539,35 @@ let present (window : Display.window) (g : Gfx.t) last =
     | Some (p : Gfx.t) when p.width = w && p.height = h -> (p, !whole)
     | _ -> let p = Gfx.create w h in last := Some p; (p, true) in
   let rows (a : Gfx.t) y n = Bigarray.Array1.sub a.pixels (y * w) (n * w) in
+  (* (a row's columns x0 .. x1 the same in both) *)
+  let same_part y x0 x1 =
+    x1 <= x0 || compare (Bigarray.Array1.sub g.pixels (y * w + x0) (x1 - x0))
+                  (Bigarray.Array1.sub prev.pixels (y * w + x0) (x1 - x0)) = 0 in
+  (* a band of n rows from y the same: all of it compared, or, with the
+     frame's promise (unchanged), its parts outside the rectangle and
+     those of the rectangle that may differ *)
+  let band_same y n = match !unchanged with
+    | Some ((ux, uy, uw, uh), parts) when y < uy + uh && y + n > uy ->
+      let ux0 = max 0 ux and ux1 = min w (ux + uw) in
+      let rec go r = r >= y + n || (
+          (if r < uy || r >= uy + uh then same_part r 0 w
+           else same_part r 0 ux0 && same_part r ux1 w
+                && List.for_all (fun (px, py, pw, ph) ->
+                    r < py || r >= py + ph || same_part r (max ux0 px) (min ux1 (px + pw))) parts)
+          && go (r + 1)) in
+      go y
+    | _ -> compare (rows g y n) (rows prev y n) = 0 in
   let rec runs y acc =
     if y >= h then List.rev acc
     else
       let n = min 16 (h - y) in
-      if compare (rows g y n) (rows prev y n) = 0 then runs (y + n) acc
+      if band_same y n then runs (y + n) acc
       else match acc with
         | (y0, n0) :: rest when y0 + n0 = y -> runs (y + n) ((y0, n0 + n) :: rest)
         | _ -> runs (y + n) ((y, n) :: acc) in
   whole := false;
   let changed = if all then [ (0, h) ] else runs 0 [] in
+  unchanged := None;
   if changed <> [] then
     Mutex.protect present_lock (fun () ->
         List.iter (fun (y, n) ->
@@ -561,7 +583,7 @@ let present (window : Display.window) (g : Gfx.t) last =
 let next_event : (timeout:float -> Display.window -> Display.event) ref =
   ref (fun ~timeout w -> Display.next_event ~timeout w)
 
-let run ?(title = "") ?tick:(tick0 = 0.) ?(settle = 0.) ?resizable ?unsaved ?(back = false) w h state frame =
+let run ?(title = "") ?tick:(tick0 = 0.) ?(settle = 0.) ?(clear = true) ?resizable ?unsaved ?(back = false) w h state frame =
   (* (~settle: the tick as spaced after frames that showed nothing new,
      0. when not; an event since the last frame) *)
   let spaced = ref 0. and stirred = ref false in
@@ -620,7 +642,7 @@ let run ?(title = "") ?tick:(tick0 = 0.) ?(settle = 0.) ?resizable ?unsaved ?(ba
       ui.tick <- true;
       next_tick := Mynos.uptime () +. tick ()
     end;
-    Gfx.fill ui.g 0 0 (width ui) (height ui) background;
+    if clear then Gfx.fill ui.g 0 0 (width ui) (height ui) background;
     pieces := [];
     ui.pointer <- Display.Arrow;
     match frame ui state with

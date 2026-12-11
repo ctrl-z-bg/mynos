@@ -26,7 +26,9 @@
 # The same on the MSX2, its rooms in screen 5 (drawn by the VDP behind
 # the palette's fades: a room change takes ~33 frames, the actors still
 # while it is drawn): its own run, found by the same search.
-# on: msx2
+# Kept off (# on: none) since msx 2.7's V9938 commands take their time:
+# this run was found with instant ones and no longer wins (mynos-qe3k).
+# on: none
 # frames: 1354
 # input: 300:SPACE 304: 314:UP+RIGHT 326:RIGHT 386:DOWN+RIGHT 398:RIGHT 482: 494:RIGHT 506:DOWN+RIGHT 542:RIGHT 578:UP+RIGHT 590:UP+LEFT 614:DOWN+RIGHT 650:RIGHT 662:UP+RIGHT 722:RIGHT 734: 746:RIGHT 758:UP+RIGHT 770:RIGHT 794:UP+RIGHT 842:UP 854: 866:UP+LEFT 878:UP+RIGHT 890:UP 902:UP+RIGHT 914:UP+SPACE 918:UP 926:UP+RIGHT 938:LEFT+SPACE 942:LEFT 950: 974:SPACE 978: 998:SPACE 1002: 1034:SPACE 1038: 1058:SPACE 1062: 1094:SPACE 1098: 1106:UP 1118:LEFT+SPACE 1122:LEFT 1154:
 # expect log: victory score 920

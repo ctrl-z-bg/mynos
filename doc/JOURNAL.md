@@ -5126,3 +5126,36 @@ child's status. 8 runs, 5 of them on one contended core: all passed.
 **Lesson.** A sleep that stands for "the other thread has got there"
 fails under load sooner or later, whatever its length: wait for a sign
 of it. And a check that fails now and then should say what it saw.
+
+## 2026-12-11 — One index written for every generation (mynos-g9m1)
+
+**Symptom.** Publishing msx 2.7, zxspectrum 1.6 and zeta 0.8 alone (a
+PKG_SRC with only their entries changed), a run of
+`tools/pkg-publish.sh` on a copy of the packages' clone also put ariadne
+0.11 in `index-1.0.json` and deleted `packages/ariadne-0.10-….tar`, which
+that index named; with NATIVE it would have deleted, from the releases,
+ariadne 0.9's and 0.10's natives, older qemacs's and jsd-v8 0.1's.
+**Diagnosis.** The script wrote each generation's index from
+`index.json`, every bytecode package as it is now: ariadne 0.11 is
+linked with MyNOS 2.0.1's primitives (`tools/primitives-2.0.txt`), and a
+MyNOS 1.0 refuses to start it; Alessandro had kept 0.10 in
+`index-1.0.json` by hand. The archives it kept were the ones
+`index.json` named, not the generations' indexes. And a release's
+assets were pruned by "named by the new or the previous index", over the
+whole release, whoever's they were.
+**Fix.** A generation's index takes a bytecode package of `index.json`
+only if it runs there: its `min_mynos` not of a newer generation, and
+the primitives its programs name (the bytecode's PRIM section, read from
+the archive) all in `tools/primitives-GENERATION.txt`; otherwise it keeps
+its own entry, and the archives every index names stay. Only the assets
+of the packages in NATIVE are pruned. `DRY_RUN=1` does the publication
+in a copy of the clone, gh asked but never told, and prints each index's
+changes; `tests/pkgpublish/run.sh` checks the rules on a made-up
+repository with a stub gh (with the old script, 9 of its 11 checks
+fail). A dry run of today's publication from the clone as it was before
+gives `index.json` and `index-2.0.json` identical to what was published
+by hand (mynos-packages b7f64ed).
+**Lesson.** A file derived from another has to be derived for its
+readers: an index for MyNOS 1.0 lists what a 1.0 runs. And a cleanup
+that deletes "what is not named" must ask named by whom: it can only
+clean up what the run itself put there.

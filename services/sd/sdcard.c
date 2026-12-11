@@ -79,8 +79,17 @@ int sd_card_init(const struct sd_host * host)
 
 int sd_card_rw(int write, unsigned long long lba, int count, unsigned char * buf)
 {
+  static int said = 0;
   int index = write ? (count > 1 ? 25 : 24) : (count > 1 ? 18 : 17);
-  return h->transfer(write, index, (unsigned int)(sd_sdhc ? lba : lba * SECTOR), count, buf);
+  if (h->transfer(write, index, (unsigned int)(sd_sdhc ? lba : lba * SECTOR), count, buf) == 0)
+    return 0;
+  if (said < 3) {                    /* the first failures, with the controller's state */
+    said++;
+    mynos_log("sdhcid: on the %s: CMD%d of %d sectors at %u failed\n", h->name, index, count,
+              (unsigned int)lba);
+    h->diag();
+  }
+  return -1;
 }
 
 /* the card's status (CMD13) until it is ready for data and no longer

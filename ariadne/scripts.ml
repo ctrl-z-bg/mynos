@@ -538,6 +538,14 @@ let geometry_of s : Dom_api.geometry =
   let len (l : Style.length) ~of_ = match l with
     | Style.Len (p, 0.) -> px p
     | Style.Len (p, q) -> px (p +. q *. float (Lazy.force of_) /. 100.) | Auto -> "auto" in
+  (* (a computed value, not a resolved one: a percentage kept, as CSSOM
+     has it for min-height and the others not in its list of resolved
+     values; Meet's min-height: 100% read 878px, the view's width) *)
+  let computed_len (l : Style.length) = match l with
+    | Style.Len (p, 0.) -> px p
+    | Style.Len (0., q) -> Printf.sprintf "%g%%" q
+    | Style.Len (p, q) -> Printf.sprintf "calc(%g%% %s %s)" q (if p < 0. then "-" else "+") (px (Float.abs p))
+    | Auto -> "auto" in
   let box n =
     freshen s ~age:0.05 n;
     let _, idx, styles = laid_out s in
@@ -773,9 +781,9 @@ let geometry_of s : Dom_api.geometry =
         (match (if prop = "row-gap" then st.row_gap else st.column_gap) with
          | Style.Len (0., 0.) -> "normal" | l -> len l ~of_:w_)
       | "min-width" | "min-height" ->
-        (match (if prop = "min-width" then st.min_width else st.min_height) with Style.Auto -> "auto" | l -> len l ~of_:w_)
+        (match (if prop = "min-width" then st.min_width else st.min_height) with Style.Auto -> "auto" | l -> computed_len l)
       | "max-width" | "max-height" ->
-        (match (if prop = "max-width" then st.max_width else st.max_height) with Style.Auto -> "none" | l -> len l ~of_:w_)
+        (match (if prop = "max-width" then st.max_width else st.max_height) with Style.Auto -> "none" | l -> computed_len l)
       (* a custom property: its value, var()s substituted (one that cannot
          be: the guaranteed-invalid value, ""); none: "" (CSS Variables 1) *)
       | p when String.length p > 2 && String.sub p 0 2 = "--" ->
@@ -1930,6 +1938,12 @@ let run ?progress ?(framed = false) ?(tab = 0) ?parent ?(agent = fun _ -> None) 
          parsed (); drive () in
      drive ();
      if still_active p then Hashtbl.remove Treebuilder.active doc.id;
+     (* the parse done: the page shown before the defer ones run, as
+        browsers paint while those are fetched (the HTML Standard's "the
+        end": the event loop spun until each is ready). Without a script
+        out of the head it was shown after them all: Bluesky's splash, in
+        its HTML, 10 s late behind its three deferred bundles (AArch64) *)
+     shown ();
      (* a page without scripts that has media elements: their steps (the
         prelude's) need the session all the same, as their controls do *)
      if !made = None && has_media () then ignore (setup ());

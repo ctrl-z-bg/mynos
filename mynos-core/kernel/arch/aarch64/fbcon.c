@@ -263,6 +263,7 @@ void raspi_fb_report(void)
   printk(", pitch "); print_uint(fb_pitch);
   printk(", text x"); print_uint(scale);
   printk(" at "); print_uint(off_x); printk(","); print_uint(off_y);
+  printk(", "); print_uint(bpp); printk(" bits at "); print_ulong_hex((ulong32_t)fb_phys);
   printk("\n");
 }
 
@@ -281,6 +282,22 @@ void raspi_fb_init(void)
 long raspi_fb_call(long op, long w, long h, unsigned long * out)
 {
   if (!(processTable[currProcess]->privileges & MYNOS_PRIV_IO)) return MYNOS_ERR_DENY;
+  /* a Pi 5's firmware does not change its screen when asked (its
+     buffer's size and depth said, the picture still its own: squashed,
+     its colours wrong): the session takes the firmware's own buffer as
+     it is (op 3 its size, op 0 its address and pitch: 2 bytes a pixel
+     at 16 bits, displayd converting) */
+  if (raspi_pi5 && (op == 0 || op == 3)) {
+    if (!__mem_userArea(out, 3 * sizeof *out)) return MYNOS_ERR_INVALID;
+    if (fb_get() != 0) return MYNOS_ERR_INVALID;
+    if (op == 3) { out[0] = fb_w; out[1] = fb_h; out[2] = bpp; return 0; }
+    if ((uint32_t)w != fb_w || (uint32_t)h != fb_h) return MYNOS_ERR_INVALID;
+    text_on = 0;
+    out[0] = fb_phys + org * (bpp / 8);
+    out[1] = fb_bytes - org * (bpp / 8);
+    out[2] = fb_pitch * (bpp / 8);
+    return 0;
+  }
   if (op == 0) {
     if (w <= 0 || h <= 0 || w > 4096 || h > 4096) return MYNOS_ERR_INVALID;
     if (!__mem_userArea(out, 3 * sizeof *out)) return MYNOS_ERR_INVALID;

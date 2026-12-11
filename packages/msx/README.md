@@ -17,7 +17,11 @@ RAM, 60 frames a second.
 The MSX2: the same Z80 and PSG, the V9938 (128 KB of VRAM, a palette of
 16 colours out of 512, text of 80 columns, SCREEN 4 to 8, sprites of
 mode 2 with a colour a line, 212 lines, the vertical scroll, the line
-interrupt, the command engine's copies, fills and lines), a memory
+interrupt, the command engine's copies, fills and lines, each taking
+the time it takes on the chip (as openMSX gives it), the display's
+adjustment (register 18), PAL's 50 frames a second when a program asks
+for them, interlace's alternating pages and SCREEN 7 and 8's
+interleaved VRAM), a memory
 mapper of 512 KB, the clock (the host's time); slot 3 expanded, the
 SUB-ROM in 3-0 and the RAM in 3-2, as openMSX's C-BIOS MSX2. The
 picture is 512 columns wide: the window shows it at once, not doubled.
@@ -78,8 +82,6 @@ its service without a window.
 
 Not emulated: the MSX2+ and turbo R, the cassette, disks, the SCC+
 (the Sound Cartridge's SCC-I), MSX-MUSIC's and MSX-AUDIO's sound, the
-key click. Of the V9938: the command engine's
-speed (a command is done at once), interlace, the display's adjustment
-(register 18), the mouse and the light pen, Graphics 6 and 7's
-interleaving of the VRAM (shown only when one mode reads what another
-wrote).
+key click. Of the V9938: interlace's half-line shift (its two fields
+show as one picture, the pages they alternate shown one after the
+other), the mouse and the light pen.

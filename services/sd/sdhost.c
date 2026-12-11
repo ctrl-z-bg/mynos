@@ -69,6 +69,7 @@
 static volatile unsigned int * h, * gpio;
 static unsigned int core_hz, hcfg;
 static unsigned int last_cmd, last_sts;  /* a failed command's, for diag */
+static int said;                         /* transfers' failures logged */
 
 #define R(OFF) h[(OFF) / 4]
 
@@ -180,14 +181,40 @@ static int send(unsigned int cmd, unsigned int arg, int no_crc)
   return 0;
 }
 
+/* a long response's own CRC7 (x^7 + x^3 + 1) over its first 15 bytes,
+   the CID's or the CSD's, the 16th holding it: 0 if it matches. On the
+   board a CSD was once read wrong (its words a word off: a 1.3 GB card
+   for a 29 GB one), the next boot right: checked, and asked again */
+static int r2_bad(const unsigned int w[4])
+{
+  unsigned int crc = 0;
+  int i, bit;
+  for (i = 0; i < 15; i++) {
+    unsigned int b = w[3 - i / 4] >> (24 - 8 * (i % 4)) & 0xFF;
+    for (bit = 7; bit >= 0; bit--) {
+      unsigned int top = crc >> 6 & 1;
+      crc = crc << 1 & 0x7F;
+      if (((b >> bit) & 1) ^ top) crc ^= 0x09;
+    }
+  }
+  return crc != (w[0] >> 1 & 0x7F);
+}
+
 static int command(int index, unsigned int arg, int resp, unsigned int r[4])
 {
   unsigned int cmd = (unsigned int)index, w[4];
+  int tries = 0;
   if (resp == SD_R_NONE) cmd |= SDCMD_NO_RESPONSE;
   else if (resp == SD_R136) cmd |= SDCMD_LONG_RESPONSE;
   else if (resp == SD_R48B) cmd |= SDCMD_BUSYWAIT;
-  if (send(cmd, arg, index == 41) < 0) return -1;
-  w[0] = R(SDRSP0); w[1] = R(SDRSP1); w[2] = R(SDRSP2); w[3] = R(SDRSP3);
+  for (;;) {
+    if (send(cmd, arg, index == 41) < 0) return -1;
+    w[0] = R(SDRSP0); w[1] = R(SDRSP1); w[2] = R(SDRSP2); w[3] = R(SDRSP3);
+    if (resp != SD_R136 || !r2_bad(w)) break;
+    mynos_log("sdhcid: SDHOST: CMD%d's response %08x %08x %08x %08x: its CRC wrong%s\n",
+              index, w[0], w[1], w[2], w[3], tries < 2 ? ", asked again" : "");
+    if (++tries == 3) return -1;
+  }
   if (resp == SD_R136) {             /* as an SDHCI's: its CRC dropped */
     r[0] = (w[0] >> 8) | (w[1] << 24);
     r[1] = (w[1] >> 8) | (w[2] << 24);
@@ -241,8 +268,29 @@ static int transfer(int write, int index, unsigned int arg, int count, unsigned 
     if (write) while (n-- > 0) R(SDDATA) = *p++;
     else while (n-- > 0) *p++ = R(SDDATA);
   }
-  ok = words == 0 && transfer_done(write) == 0;
-  if (count > 1)                      /* the stop */
+  if (words && said < 3) {
+    said++;
+    mynos_log("sdhcid: SDHOST: %d of %d words not moved, EDM %x HSTS %x\n", words,
+              count * SECTOR / 4, R(SDEDM), R(SDHSTS));
+  }
+  ok = words == 0;
+  /* a read of several sectors (CMD18) has no end of its own: the card
+     sends the next sectors until the stop, and the controller reads them
+     (its state READDATA, its FIFO full) instead of going back to idle.
+     So the stop first, as Linux's bcm2835.c does, then the state machine
+     (on the board, 2026-12-11: QEMU's controller went idle anyway) */
+  if (count > 1 && !write)
+    if (command(12, 0, SD_R48B, r) < 0) ok = 0;
+  if (transfer_done(write) < 0) {
+    ok = 0;
+    if (said < 3) {
+      said++;
+      mynos_log("sdhcid: SDHOST: the state machine not back to idle, EDM %x\n", R(SDEDM));
+    }
+  }
+  /* a write's stop once the last block has gone (WRITESTART1, the
+     controller waiting for another) */
+  if (count > 1 && write)
     if (command(12, 0, SD_R48B, r) < 0) ok = 0;
   if (write && sd_card_ready(1000) < 0) ok = 0;
   return ok ? 0 : -1;

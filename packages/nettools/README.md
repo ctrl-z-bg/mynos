@@ -15,7 +15,7 @@ OpenSSH, their keys, and small tools for TCP, DNS, the time and domains.
 | `whois NAME` | who holds a domain (IANA, then the registry it names) |
 | `portscan HOST [PORTS]` | which TCP ports answer (`22,80`, `1-1024`; common ones by default) |
 | `ipcd [-p PORT] [-s SSHPORT] [-v]` | the bridge to other MyNOS: their services called as if local, over SSH; it finds them on the local network |
-| `ipc peers\|exports\|imports`, `ipc trust MACHINE`, `ipc list MACHINE`, `ipc import MACHINE SERVICE...` | asks ipcd: the machines (trusted, heard), pairing with one, what is exported, what another machine exports, proxy names |
+| `ipc peers\|exports\|imports`, `ipc trust MACHINE`, `ipc list MACHINE`, `ipc import MACHINE SERVICE...`, `ipc unimport MACHINE SERVICE...` | asks ipcd: the machines (trusted, heard), pairing with one, what is exported, what another machine exports, proxy names |
 | `wg up [FILE]`, `wg down`, `wg [show]`, `wg genkey`, `wg pubkey` | WireGuard: MyNOS in a private network with Linux, macOS, phones; `FILE` in wg-quick's format (`/disk/wg0.conf`) |
 
 The agent gets the tool `dns_lookup` (dig).
@@ -134,7 +134,13 @@ OpenSSH server. From the host, with the forwarding above:
 scp -P 2222 notes.txt alice@127.0.0.1:          into /disk
 scp -P 2222 -r alice@127.0.0.1:/disk/web .      a folder out
 sftp -P 2222 alice@127.0.0.1                    a session of commands
+sshfs -p 2222 alice@127.0.0.1:/disk ~/mynos     /disk as a folder of the host
 ```
+
+With `sshfs` (Linux, FUSE) MyNOS's `/disk` is a folder of the host:
+files read, written, cut short (`truncate`), renamed (over another too,
+as editors save), folders made and removed; `fusermount -u ~/mynos`
+lets it go. `tools/sshfs-test.sh` checks it (the suite's lane k).
 
 From MyNOS:
 

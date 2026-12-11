@@ -10,11 +10,12 @@ LDFLAGS = -L../../mynos-lib/lib/ -lmynos $(MYNOS_LDFLAGS)
 
 all: soundd
 
-soundd: soundd.c hdmi.c hdmi.h vsnd.c vsnd.h ../../mynos-lib/lib/libmynos.a
+soundd: soundd.c hdmi.c hdmi.h vsnd.c vsnd.h vcout.c vcout.h ../../mynos-lib/lib/libmynos.a
 	$(CC) $(CFLAGS) -c soundd.c -o soundd.o
 	$(CC) $(CFLAGS) -c hdmi.c -o hdmi.o
 	$(CC) $(CFLAGS) -c vsnd.c -o vsnd.o
-	$(CC) soundd.o hdmi.o vsnd.o -o $@ -lpthread $(LDFLAGS)
+	$(CC) $(CFLAGS) -c vcout.c -o vcout.o
+	$(CC) soundd.o hdmi.o vsnd.o vcout.o -o $@ -lpthread $(LDFLAGS)
 
 clean:
 	rm -f *.o soundd

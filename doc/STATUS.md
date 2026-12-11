@@ -4729,6 +4729,9 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-10** — utils 1.4 and sysmonitor 1.2 published (mynos-packages
   af198bc, from 94132a01): each processor's load, top's first line kept
   on the screen; `min_mynos` 1.0.1+1069. The other packages unchanged.
+- **2026-12-11** — README: a section on the kernel tutorial, which lives
+  on its own branch, `tutorial`, made from `v1.x` (the book's 32-bit
+  kernel): switch to that branch first (mynos-eq6p; merged from v1.x).
 - **2026-12-11** — A MyNOS whose clock is a week behind still joins the
   MyNOS network (mynos-e451): timed (Alessandro's) sets the clock by NTP
   before WireGuard's handshake is refused for an old TAI64N; checked by
@@ -4762,3 +4765,98 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   load the thread came late and its `recv` found the channel already
   gone, invalid rather than broken (mynos-pzu8). The check prints what
   it saw when it fails. The kernel unchanged.
+- **2026-12-11** — From the owner's second test with Alessandro (the
+  MyNOS network, remote IPC from the window): `ipc unimport MACHINE
+  SERVICE` and Remove in the network window (mynos-txii): registry/1's
+  request `unregister`, the name given back by the process that
+  registered it, ipcd frees the proxy's port; lane h takes a/whoami
+  back and imports it again. The Services window describes another
+  machine's services apart, up to 10 s each, added as they answer, and
+  has Refresh (mynos-a51u: ale/display's first call opened the SSH link,
+  past the 1 s limit, and was left out). The network window starts
+  `sshd` only when this machine shares something (mynos-113n: a click on
+  a member printed "nobody may log in").
+- **2026-12-10** — msx 2.7 and zxspectrum 1.6 (mynos-ccb.1-5; made as
+  2.5 and 1.4 on retro, numbers next had published meanwhile): the
+  V9938 finished, each part compared with openMSX 21 on the host. The
+  commands take their time, a byte or a pixel at a time as the machine's
+  clock goes, CE set until the end, at the speeds openMSX gives (the
+  display off, on, on with sprites: measured, within 2%); PAL's frames
+  (313 lines, 50 a second) when register 9 asks, `Emu_frontend` pacing
+  each machine by its rate now (`hz` a function: zxspectrum's change);
+  register 18's adjustment; S#2's EO changing at each frame, the pages
+  alternated by EO and by register 13's blinking; SCREEN 7 and 8's VRAM
+  interleaved; TR left set after HMMC and BD after a SRCH that finds
+  nothing, as openMSX. `tests/msx/rom`: test ROMs (sjasmplus) whose
+  results `openmsx.sh` records from openMSX, compared by
+  `tests/msx/run.sh`; `vdp.rom` in lane c too (`emutest_msx.byte msx2`);
+  register 18 and register 13's page blinking also checked against
+  openMSX's pictures. Three of Zeta's recorded MSX2 plays no longer hold
+  with the commands' time and are kept off (`# on: none`): adventure's
+  run2 and archipelago's run, found when the commands were instant
+  (mynos-qe3k: their searches again), and landfall's descent, whose
+  Descent starts 12 frames later than msxdsl's on openMSX (65 frames
+  against 53; mynos-eohz). doc/decisions/retro-emulators.md, section 15.
+- **2026-12-11** — Zeta: an image option `raw` (msxdsl's
+  `compress=None`), the lines unpacked, a little more ROM and faster to
+  load. LANDFALL's Descent cells are `raw`, as msxdsl's: Descent's first
+  update 51 frames after its enter (msxdsl's 54, Zeta's RLE 64). The
+  descent scenario is on again, anchored on Zeta's own result under msx
+  2.5 (the boss down with 750, Caves with 2 lives): msxdsl's ROM no
+  longer loses the game at 490 either (mynos-eohz). Adventure's and
+  archipelago's plays are still off (mynos-qe3k). zeta 0.8 for `raw`.
+  retro merged into next (the owner, 2026-12-11: the packages are
+  published from next now, main being behind it): msx 2.7, zxspectrum
+  1.6, zeta 0.8 over next's 2.6, 1.5, 0.7.
+- **2026-12-11** — msx 2.7, zxspectrum 1.6 and zeta 0.8 published
+  (mynos-packages b7f64ed, from next 0c967686), on the owner's go: only
+  those three, every other package as it was (a hand-made PKG_SRC: the
+  published index.json with their entries replaced). msx and zxspectrum
+  native for AArch64 too, for 2.0 and for 1.0; 1.0's built from dbdc045c
+  with Gamepad added (local branch gen10-gamepad 6144411c: msx and
+  zxspectrum need it since 433763dc). Both tried in QEMU AArch64, each
+  generation's MyNOS installing them from a local copy of the repository
+  and running their benches (MSX2 westen 100 frames a second on 2.0, 109
+  on 1.0). pkg-publish.sh would have put ariadne 0.11 in index-1.0.json
+  (it needs 2.0.1's primitives) and deleted 0.10's archive: both kept as
+  they were; the natives uploaded by hand, no release asset deleted.
+- **2026-12-11** — `tools/pkg-publish.sh` (mynos-g9m1): each
+  generation's index lists the bytecode packages that run on it (their
+  `min_mynos`, and their primitives against
+  `tools/primitives-GENERATION.txt`), else keeps its own entry and
+  archive; with NATIVE only the published packages' old release assets
+  are pruned; `DRY_RUN=1` publishes into a copy of the clone and prints
+  what would change. `tests/pkgpublish/run.sh` (host, gh stubbed): all
+  checks passed.
+
+- **2026-12-11** — The file system's names decided
+  (doc/decisions/filesystem.md, mynos-ewyy, with the owner on an RFC):
+  the mount table a service, `mountd`, with a namespace per process
+  that covers the registry's names too; Unix's hierarchy (`/etc`,
+  `/etc/secrets`, `/home/user`, `/var`, `/usr/local`, `/mnt`, `/net`),
+  `/disk` gone; no compatibility (development disks, rebuilt on an
+  agreed day); and five things only MyNOS has, all in the first version:
+  an agent's namespace widened on approval, the MyNOS network as
+  folders, every typed service a folder (svcfs), secrets with a keeper
+  (secretsd), mounts in the tracer. Steps: mynos-ewyy.1-.8.
+- **2026-12-11** — Linux mounts MyNOS's `/disk` with sshfs (mynos-rvp5,
+  part 1): `tools/sshfs-test.sh` (the suite's lane k, where sshfs and
+  /dev/fuse are) mounts it from the host through nettools' sshd and
+  checks reading, writing, appending, cutting short, folders, renaming
+  (over a file too), removing and a megabyte, then mounts again; 18 of
+  18. Found: an SFTP read answered with what one `input` gave, short in
+  the middle of a file, which sshfs took for the file's bytes there; the
+  read is now filled to the length asked unless the file ends. MyNOS
+  mounting another machine (sshfsd) is the file system's step 3,
+  mynos-ewyy.3.
+- **2026-12-11** — The Zero 2 W on the board (epic mynos-b66o, the
+  owner's tests): HDMI, the shell, `gui`; /disk on the SD card through
+  the SDHOST (b66o.3: a multiple read's stop before the controller's
+  state; a long response's CRC7 checked); USB on the port (b66o.5) and
+  behind a USB 2 hub (b66o.6: split transactions, an interrupt
+  endpoint's complete-split at once); the Wi-Fi (b66o.4: CYW43436 with a
+  Cortex-M3 in wifid, WPA2, DHCP; wifid and netd wait 90 s for /disk and
+  the Wi-Fi); the HDMI's sound through the VideoCore's AUDS (b66o.8:
+  vchiqd's vcaudio/1, soundd's vcout.c); OCaml's native compiler on the
+  card, pkg optimize. JOURNAL-next, the five entries of 2026-12-11.
+  Lane j passes.
