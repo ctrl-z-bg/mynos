@@ -12,13 +12,16 @@
 /*
  * wifid: the Wi-Fi of a Raspberry Pi 4, 400 or CM4 (btq.9, doc/decisions/
  * wifi.md): a Cypress (now Infineon/Synaptics) FullMAC chip, CYW43455 or
- * CYW43456 (chip 0x4345, revision 6 or 9), on SDIO (sdio.c). FullMAC: the
+ * CYW43456 (chip 0x4345, revision 6 or 9), on SDIO (sdio.c); and of a
+ * Zero 2 W (mynos-b66o.4): CYW43436 or 43436s (chip 0xA9A6 or 0xA9AC),
+ * whose ARM is a Cortex-M3 with its RAM (SOCRAM) at 0. FullMAC: the
  * chip's own ARM runs the 802.11 stack and WPA2; the host loads its
  * firmware and talks to it.
  *
  * As Linux's brcmfmac does (its register names kept), here so far:
- *   1. the board: a Pi 4, 400 or CM4 only (its revision code: on a Pi 3
- *      the same controller is the SD card's);
+ *   1. the board: a Pi 4, 400, CM4 or Zero 2 W (its revision code: on a
+ *      Pi 3 the same controller may be the SD card's; on a Zero 2 W the
+ *      card is on the SDHOST);
  *   2. the SDIO card (sdio_init), the chip's backplane clock (ALP), its
  *      id from the chipcommon core;
  *   3. its cores, from the enumeration ROM (EROM): chipcommon, the SDIO
@@ -62,8 +65,10 @@
 #define CORE_D11   0x812
 #define CORE_SDIO  0x829
 #define CORE_CR4   0x83E
+#define CORE_CM3   0x82A               /* a 43430's ARM (the Zero 2 W's) */
+#define CORE_SOCRAM 0x80E              /* and its RAM, at 0 */
 
-struct core { unsigned int id, base, wrap; };
+struct core { unsigned int id, base, wrap, rev; };
 static struct core cores[32];
 static int ncores;
 
@@ -137,7 +142,7 @@ static int regaddr(unsigned int * at, unsigned int * base, unsigned int * wrap)
 
 static void erom_scan(void)
 {
-  unsigned int at = rd(CHIPCOMMON + 0xFC), v, id, base, wrap;
+  unsigned int at = rd(CHIPCOMMON + 0xFC), v, id, base, wrap, rev;
   int type = 0, n = 0;
   while (type != DESC_EOT && n++ < 1024) {
     v = desc(&at, &type);
@@ -145,12 +150,14 @@ static void erom_scan(void)
     id = (v >> 8) & 0xFFF;
     v = desc(&at, &type);
     if (DESC_TYPE(v) != DESC_COMPONENT) break;
+    rev = v >> 24;
     if (((v >> 14) & 0x1F) + ((v >> 19) & 0x1F) == 0) continue;   /* no wrappers */
     if (regaddr(&at, &base, &wrap) < 0) continue;
     if (ncores < 32) {
       cores[ncores].id = id;
       cores[ncores].base = base;
       cores[ncores].wrap = wrap;
+      cores[ncores].rev = rev;
       ncores++;
     }
   }
@@ -206,6 +213,36 @@ static unsigned int ram_size(struct core * arm)
   return size;
 }
 
+/* a core up: clocked, not forced, out of reset (brcmf_chip_ai_iscoreup) */
+static int core_up(struct core * c)
+{
+  return (rd(c->wrap + 0x408) & (IOCTL_FGC | IOCTL_CLK)) == IOCTL_CLK &&
+         !(rd(c->wrap + 0x800) & 1);
+}
+
+/* a SOCRAM's size (brcmf_chip_socram_ramsize): its banks, from its
+   CORE_INFO (0x00); before revision 8 (or the 12th) a bank size and a
+   last smaller one, after it each bank's (BANKIDX 0x10, BANKINFO 0x40) */
+static unsigned int socram_size(struct core * c)
+{
+  unsigned int info = rd(c->base), nb, size = 0, i, bank, lss;
+  if (c->rev <= 7 || c->rev == 12) {
+    nb = (info >> 4) & 0xF;
+    lss = (info >> 20) & 0xF;
+    if (lss) nb--;
+    size = nb * (1u << ((info & 0xF) + 14));
+    if (lss) size += 1u << ((lss - 1) + 14);
+    return size;
+  }
+  nb = (info & (c->rev >= 23 ? 0x1F0 : 0xF0)) >> 4;
+  for (i = 0; i < nb; i++) {
+    wr(c->base + 0x10, i);
+    bank = rd(c->base + 0x40);
+    size += ((bank & 0x7F) + 1) * 8192;
+  }
+  return size;
+}
+
 /* ---- the files ---- */
 
 static unsigned char * load(const char * name, long * len)
@@ -216,14 +253,18 @@ static unsigned char * load(const char * name, long * len)
   long n;
   int tries;
   snprintf(path, sizeof path, WIFI_DIR "%s", name);
-  for (tries = 0; tries < 30 && !(f = fopen(path, "rb")); tries++)
-    mynos_sleep(1000000);              /* (/disk comes up after us) */
+  for (tries = 0; tries < 90 && !(f = fopen(path, "rb")); tries++)
+    mynos_sleep(1000000);              /* (/disk comes up after us: on a Zero 2 W late) */
   if (!f) return NULL;
   fseek(f, 0, SEEK_END);
   n = ftell(f);
   fseek(f, 0, SEEK_SET);
   b = malloc((size_t)n + 8);
-  if (b && fread(b, 1, (size_t)n, f) != (size_t)n) { free(b); b = NULL; }
+  if (b && fread(b, 1, (size_t)n, f) != (size_t)n) {
+    mynos_log("wifid: %s: %ld bytes, not read\n", path, n);
+    free(b);
+    b = NULL;
+  }
   fclose(f);
   if (b) memset(b + n, 0, 8);
   *len = n;
@@ -1345,10 +1386,12 @@ int main(void)
   unsigned char * fw, * txt, * nv, check[64];
   char name[64], ver[256];
   const char * chip;
-  struct core * arm, * d11;
-  if (type != 0x11 && type != 0x13 && type != 0x14 && type != 0x17 && type != 0x18 &&
-      type != 0x19) {
-    mynos_log("wifid: not a Raspberry Pi 4, 400, CM4, 5, 500 or CM5: no Wi-Fi driven\n");
+  struct core * arm, * d11, * socram = NULL;
+  int cm3 = 0;
+  if (type == 0x12) sdio_bcm2837 = 1;  /* a Zero 2 W (mynos-b66o.4) */
+  else if (type != 0x11 && type != 0x13 && type != 0x14 && type != 0x17 && type != 0x18 &&
+           type != 0x19) {
+    mynos_log("wifid: not a Raspberry Pi 4, 400, CM4, 5, 500, CM5 or Zero 2 W: no Wi-Fi driven\n");
     return 0;                          /* by choice: init does not start it again */
   }
   /* (the device tree's word: QEMU's raspi4b, whose firmware gives none,
@@ -1369,18 +1412,31 @@ int main(void)
   sdio_byte(1, SB_CHIPCLKCSR, CLK_FORCE_HW_OFF | CLK_FORCE_ALP);
   sdio_byte(1, SB_PULLUP, 0);
   id = rd(CHIPCOMMON);
+  /* the firmware by chip and revision, as the files' names in
+     RPi-Distro's firmware-nonfree say for each board: a Zero 2 W's 43430
+     of revision 1 ("43430") runs 43436s's, of a later one ("43430b0")
+     43436's, as a 43436 (0xA9AC) does */
   chip = (id & 0xFFFF) == 0x4345 && ((id >> 16) & 0xF) == 9 ? "43456" :
-         (id & 0xFFFF) == 0x4345 && ((id >> 16) & 0xF) == 6 ? "43455" : NULL;
+         (id & 0xFFFF) == 0x4345 && ((id >> 16) & 0xF) == 6 ? "43455" :
+         (id & 0xFFFF) == 0xA9A6 && ((id >> 16) & 0xF) == 1 ? "43436s" :
+         (id & 0xFFFF) == 0xA9A6 && ((id >> 16) & 0xF) >= 2 ? "43436" :
+         (id & 0xFFFF) == 0xA9AC ? "43436" : NULL;
   mynos_log("wifid: chip %04x revision %u (%s)\n", id & 0xFFFF, (id >> 16) & 0xF,
             chip ? chip : "not known");
   if (!chip) return 0;
   erom_scan();
   arm = core(CORE_CR4);
+  if (!arm && (arm = core(CORE_CM3)) != NULL) {   /* a Cortex-M3: its RAM at 0 */
+    cm3 = 1;
+    socram = core(CORE_SOCRAM);
+    rambase = 0;
+  }
   d11 = core(CORE_D11);
   sdc = core(CORE_SDIO);
-  mynos_log("wifid: %d cores; ARM %08x, 802.11 %08x, SDIO %08x\n", ncores,
-            arm ? arm->base : 0, d11 ? d11->base : 0, sdc ? sdc->base : 0);
-  if (!arm || !d11 || !sdc) return 0;
+  mynos_log("wifid: %d cores; ARM %s %08x, 802.11 %08x, SDIO %08x%s\n", ncores,
+            cm3 ? "Cortex-M3" : "Cortex-R4", arm ? arm->base : 0, d11 ? d11->base : 0,
+            sdc ? sdc->base : 0, cm3 && !socram ? ", no SOCRAM" : "");
+  if (!arm || !d11 || !sdc || (cm3 && !socram)) return 0;
   /* the files */
   snprintf(name, sizeof name, "brcmfmac%s-sdio.bin", chip);
   fw = load(name, &fwlen);
@@ -1392,10 +1448,24 @@ int main(void)
   }
   nv = nvram(txt, txtlen, &nvlen);
   if (!nv) return 0;
-  /* the ARM halted, the 802.11 core reset; the firmware, the NVRAM */
-  core_reset(arm, rd(arm->wrap + 0x408) & CR4_CPUHALT, CR4_CPUHALT, CR4_CPUHALT);
-  core_reset(d11, D11_PHYRESET | D11_PHYCLOCKEN, D11_PHYCLOCKEN, D11_PHYCLOCKEN);
-  ramsize = ram_size(arm);
+  /* the ARM halted, the 802.11 core reset; the firmware, the NVRAM.
+     A Cortex-M3 (brcmf_chip_cm3_set_passive): disabled, and the SOCRAM
+     reset, its bank 3's remap off on a 43430 */
+  if (cm3) {
+    core_disable(arm, 0, 0);
+    core_reset(d11, D11_PHYRESET | D11_PHYCLOCKEN, D11_PHYCLOCKEN, D11_PHYCLOCKEN);
+    core_reset(socram, 0, 0, 0);
+    if ((id & 0xFFFF) == 0xA9A6) {
+      wr(socram->base + 0x10, 3);      /* BANKIDX */
+      wr(socram->base + 0x44, 0);      /* BANKPDA */
+    }
+    ramsize = socram_size(socram);
+    mynos_log("wifid: SOCRAM revision %u\n", socram->rev);
+  } else {
+    core_reset(arm, rd(arm->wrap + 0x408) & CR4_CPUHALT, CR4_CPUHALT, CR4_CPUHALT);
+    core_reset(d11, D11_PHYRESET | D11_PHYCLOCKEN, D11_PHYCLOCKEN, D11_PHYCLOCKEN);
+    ramsize = ram_size(arm);
+  }
   mynos_log("wifid: RAM %u KB at %06x; firmware %ld bytes, NVRAM %d\n", ramsize / 1024,
             rambase, fwlen, nvlen);
   if (ramsize < (unsigned int)fwlen + (unsigned int)nvlen) return 0;
@@ -1408,11 +1478,18 @@ int main(void)
     mynos_log("wifid: the firmware read back differs\n");
     return 0;
   }
-  /* the ARM released at the firmware's reset vector */
+  /* the ARM released at the firmware's reset vector; a Cortex-M3 starts
+     from its RAM's first word, the firmware's own (brcmf_chip_cm3_set_active:
+     the SOCRAM up, no vector written) */
   rstvec = get32(fw);
   wr(sdc->base + SDIO_INTSTATUS, 0xFFFFFFFF);
-  wr(0, rstvec);
-  core_reset(arm, CR4_CPUHALT, 0, 0);
+  if (cm3) {
+    if (!core_up(socram)) { mynos_log("wifid: the SOCRAM down after its reset\n"); return 0; }
+    core_reset(arm, 0, 0, 0);
+  } else {
+    wr(0, rstvec);
+    core_reset(arm, CR4_CPUHALT, 0, 0);
+  }
   /* the fast clock, function 2 */
   sdio_byte(1, SB_CHIPCLKCSR, CLK_HT_AVAIL_REQ);
   for (i = 0; i < 2000; i++) {

@@ -19286,7 +19286,25 @@ let url_polyfill = {js|
               query: 20, fragment: 21 };
   // the basic URL parser: a record, or null (failure); with [url] and
   // [override], the setters' (true/false: done or not)
+  // a URL that is a scheme not special, ":", then printable ASCII with no
+  // "/" first and no space, "?" nor "#": an opaque path, nothing in it to
+  // trim, remove or encode; the states below make the same record a
+  // character at a time (code points listed, the run scanned, checked for
+  // encoding): YouTube's page data as data:application/json;base64 URLs,
+  // 82 and 350 KB, 0.73 s of each load on AArch64
+  const OPAQUE_FAST = /^([A-Za-z][A-Za-z0-9+.\-]*):[\x21\x22\x24-\x2E\x30-\x3E\x40-\x7E][\x21\x22\x24-\x3E\x40-\x7E]*$/;
   function basicParse(input, base, url, override) {
+    if (!url && !override && input.length > 64) {
+      const m = OPAQUE_FAST.exec(input);
+      if (m) {
+        const scheme = m[1].toLowerCase();
+        if (!isSpecialScheme(scheme)) {
+          const u = newRecord();
+          u.scheme = scheme; u.path = input.slice(m[1].length + 1); u.opaque = true;
+          return u;
+        }
+      }
+    }
     if (!url) {
       url = newRecord();
       input = input.replace(/^[\u0000- ]+|[\u0000- ]+$/g, "");

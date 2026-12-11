@@ -70,6 +70,7 @@
 #include <mynos_wire.h>
 #include <mynos_sound.h>
 #include "hdmi.h"
+#include "vcout.h"
 #include "vsnd.h"
 
 #define SERVICE  "sound"
@@ -193,7 +194,7 @@ static short * area;                 /* the DMA area, mapped */
 static unsigned long area_phys;
 static int playing = 0, started = 0, half = 0, idle = 0;
 static unsigned long blocks = 0;
-static int hdmi;                     /* the output is HDMI's (hdmi.c) */
+static int hdmi;                     /* the output is HDMI's (hdmi.c, or vcout.c) */
 static int vsnd;                     /* the output is a virtio card's (vsnd.c) */
 static int vsnd_free[VSND_PERIODS], vsnd_nfree;  /* its periods not offered */
 static int lag = 2;                  /* buffers mixed, the one the card plays the
@@ -496,6 +497,40 @@ static void * hdmi_thread(void * arg)
     }
     pthread_mutex_unlock(&lock);
     cur = h;
+  }
+  return NULL;
+}
+
+/* HDMI through the VideoCore's firmware (vcout.c: a Zero 2 W's, a Pi
+   3's): blocks of VC_FRAMES mixed by the clock, three ahead of what the
+   screen plays; the firmware's stream stopped after three silent ones,
+   started again with the next sound */
+static void * vc_thread(void * arg)
+{
+  static short pcm[VC_FRAMES * 2];
+  unsigned long long sent = 0;
+  long t0 = 0;
+  int on = 0, start = 0;
+  (void)arg;
+  for (;;) {
+    long due;
+    mynos_sleep(5000);
+    pthread_mutex_lock(&lock);
+    if (!playing) {
+      pthread_mutex_unlock(&lock);
+      if (on) { on = 0; vc_stop(); }
+      continue;
+    }
+    if (!on) { on = 1; start = 1; t0 = now_ms(); sent = 0; }
+    due = (now_ms() - t0) * RATE / 1000 + 3 * VC_FRAMES;
+    if ((long)sent + VC_FRAMES > due) { pthread_mutex_unlock(&lock); continue; }
+    half_began = now_ms();
+    if (mix_into(pcm, VC_FRAMES)) idle = 0;
+    else if (++idle >= 3) playing = 0;           /* three silent blocks */
+    sent += VC_FRAMES;
+    pthread_mutex_unlock(&lock);
+    vc_write(pcm, VC_FRAMES);
+    if (start) { start = 0; vc_start(); }
   }
   return NULL;
 }
@@ -1182,6 +1217,12 @@ int main(void)
   case -2:
     mynos_log("soundd: no DMA memory for HDMI's sound: no sound\n");
     return 0;
+  }
+  if (vc_open(RATE, what, sizeof what) == 1) {   /* another Pi: the firmware's audio */
+    hdmi = 1;
+    lag = 4;
+    pthread_create(&t, NULL, vc_thread, NULL);
+    goto serve;
   }
   if (dsp_reset() < 0) {
     mynos_log("soundd: no Sound Blaster at 0x220: no sound\n");

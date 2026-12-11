@@ -4855,6 +4855,17 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   read is now filled to the length asked unless the file ends. MyNOS
   mounting another machine (sshfsd) is the file system's step 3,
   mynos-ewyy.3.
+- **2026-12-11** — The Zero 2 W on the board (epic mynos-b66o, the
+  owner's tests): HDMI, the shell, `gui`; /disk on the SD card through
+  the SDHOST (b66o.3: a multiple read's stop before the controller's
+  state; a long response's CRC7 checked); USB on the port (b66o.5) and
+  behind a USB 2 hub (b66o.6: split transactions, an interrupt
+  endpoint's complete-split at once); the Wi-Fi (b66o.4: CYW43436 with a
+  Cortex-M3 in wifid, WPA2, DHCP; wifid and netd wait 90 s for /disk and
+  the Wi-Fi); the HDMI's sound through the VideoCore's AUDS (b66o.8:
+  vchiqd's vcaudio/1, soundd's vcout.c); OCaml's native compiler on the
+  card, pkg optimize. JOURNAL-next, the five entries of 2026-12-11.
+  Lane j passes.
 - **2026-12-11** — The mount table is a service (mynos-ewyy.1,
   doc/decisions/filesystem.md step 1): `mountd` (mount/1: mount, umount,
   bind, list, resolve, unshare), first in `init.rc` with the new

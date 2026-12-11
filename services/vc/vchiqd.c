@@ -128,6 +128,7 @@
 #define MMAL_H264       MMAL_FOURCC('H', '2', '6', '4')
 #define MMAL_I420       MMAL_FOURCC('I', '4', '2', '0')
 #define MY_PORT         1             /* our mmal service's port */
+#define AUDS_PORT       2             /* our audio service's (mynos-b66o.8) */
 
 struct event { int armed, fired, unused; };
 struct shared {
@@ -276,6 +277,22 @@ static void recycle(int s)
    its version); its DATA messages and bulk completions, queued (copied: the
    slot goes back) */
 static int connected, mmal_port = -1, mmal_version;
+/* the firmware's audio service, AUDS (Linux's bcm2835-audio,
+   vc_vchi_audioserv_defs.h): its port, its version; its RESULTs (0 ok)
+   and the bytes its COMPLETEs said it played */
+static int auds_port = -1, auds_version, auds_got, auds_result;
+static unsigned long long auds_sent, auds_done;
+struct auds_msg { int type; unsigned int u[4]; };   /* 20 bytes: the type, its union */
+#define AUDS_RESULT   0
+#define AUDS_COMPLETE 1
+#define AUDS_CONFIG   2
+#define AUDS_CONTROL  3
+#define AUDS_OPEN     4
+#define AUDS_START    6
+#define AUDS_STOP     7
+#define AUDS_WRITE    8
+#define AUDS_DEST_HDMI 2
+#define AUDS_PACKET   4000            /* data in messages of this much (version 2) */
 #define QUEUE 64
 static struct { int type; unsigned int len; unsigned char data[512]; } queue[QUEUE];
 static int q_head, q_count;
@@ -285,6 +302,20 @@ static void handle(struct header * h)
   int type = (unsigned int)h->msgid >> TYPE_SHIFT, src = (h->msgid >> 12) & 0xFFF, dst = h->msgid & 0xFFF;
   if (type == MSG_PADDING) return;
   if (type == MSG_CONNECT) { connected = 1; return; }
+  if (type == MSG_OPENACK && dst == AUDS_PORT) {
+    auds_port = src;
+    if (h->size >= 2) { fresh(h + 1, 2); auds_version = *(short *)(h + 1); }
+    return;
+  }
+  if (type == MSG_DATA && dst == AUDS_PORT && h->size >= 8) {
+    struct auds_msg m;
+    memset(&m, 0, sizeof m);
+    fresh(h + 1, h->size < sizeof m ? h->size : sizeof m);
+    memcpy(&m, h + 1, h->size < sizeof m ? h->size : sizeof m);
+    if (m.type == AUDS_RESULT) { auds_result = (int)m.u[0]; auds_got = 1; }
+    else if (m.type == AUDS_COMPLETE) auds_done += m.u[0];
+    return;
+  }
   if (type == MSG_OPENACK && dst == MY_PORT) {
     mmal_port = src;
     if (h->size >= 2) { fresh(h + 1, 2); mmal_version = *(short *)(h + 1); }
@@ -771,6 +802,7 @@ static void * pump_thread(void * arg)
     int progress = 0;
     pthread_mutex_lock(&lock);
     if (S.on && S.enabled && !S.broken) progress = pump();
+    else if (auds_port >= 0) receive();         /* (the audio's COMPLETEs) */
     pthread_mutex_unlock(&lock);
     if (!progress) mynos_sleep(S.on ? 1000 : 20000);
   }
@@ -1067,11 +1099,126 @@ static void * session(void * arg)
 }
 
 /* the service: each connection's first request open (or describe) */
+/* ---- 5: the HDMI's sound, the firmware's AUDS service, as vcaudio/1
+   (mynos-b66o.8: a Zero 2 W's only output; soundd sends its mix here) ---- */
+
+#define AUDIO_SERVICE "vcaudio/1"
+
+/* an AUDS message (under the lock); with wait, its RESULT waited for, up
+   to 2 s: 0, or -1 */
+static int auds_simple(int type, unsigned int a, unsigned int b, unsigned int c, int wait)
+{
+  struct auds_msg m = { type, { a, b, c, 0 } };
+  int t;
+  auds_got = 0;
+  if (send_message(MAKE_MSG(MSG_DATA, AUDS_PORT, auds_port), &m, sizeof m) < 0) return -1;
+  if (!wait) return 0;
+  for (t = 0; t < 200 && !auds_got; t++) {
+    receive();
+    if (!auds_got) { pthread_mutex_unlock(&lock); mynos_sleep(10000); pthread_mutex_lock(&lock); }
+  }
+  return auds_got && auds_result == 0 ? 0 : -1;
+}
+
+/* samples to the firmware (under the lock): a WRITE, then the bytes in
+   messages of AUDS_PACKET (as Linux with a version 2 service) */
+static int auds_write(const unsigned char * d, unsigned int n)
+{
+  struct auds_msg m = { AUDS_WRITE, { n, FOURCC('B', 'C', 'M', 'A'), FOURCC('D', 'A', 'T', 'A'),
+                                      (unsigned int)AUDS_PACKET << 16 } };
+  if (send_message(MAKE_MSG(MSG_DATA, AUDS_PORT, auds_port), &m, sizeof m) < 0) return -1;
+  while (n > 0) {
+    unsigned int k = n < AUDS_PACKET ? n : AUDS_PACKET;
+    if (send_message(MAKE_MSG(MSG_DATA, AUDS_PORT, auds_port), d, k) < 0) return -1;
+    d += k;
+    n -= k;
+  }
+  auds_sent += m.u[0];
+  return 0;
+}
+
+/* vcaudio/1, one client at a time on one channel: 0 open (rate, channels:
+   16-bit samples, to the HDMI), 1 write (bytes) -> the bytes the firmware
+   has not played yet, 2 start, 3 stop */
+static void * audio_thread(void * arg)
+{
+  int port = (int)(long)arg;
+  mynos_threadName("vchiqd-audio");
+  for (;;) {
+    int ch = mynos_listenPort(port), opened = 0;
+    if (ch < 0) continue;
+    for (;;) {
+      mynos_msg_t * m;
+      wire_reader r;
+      wire_writer w;
+      unsigned int n;
+      const char * id, * err = NULL;
+      long long kind;
+      if (mynos_recv(ch, &m, 0, 0) < 0) break;            /* (the client gone) */
+      wire_reader_init(&r, m->start, m->size);
+      id = wire_get_string(&r, &n);
+      kind = wire_get_int(&r);
+      wire_writer_init(&w);
+      if (r.error || n != strlen(AUDIO_SERVICE) || memcmp(id, AUDIO_SERVICE, n)) err = "vcaudio/1: not its protocol";
+      else if (kind != 0 && !opened) err = "vcaudio/1: open first";
+      pthread_mutex_lock(&lock);
+      if (!err && kind == 0) {
+        int rate = (int)wire_get_int(&r), chans = (int)wire_get_int(&r);
+        if (r.error || rate < 8000 || rate > 48000 || chans < 1 || chans > 2) err = "open: a rate and 1 or 2 channels";
+        else if (auds_simple(AUDS_OPEN, 0, 0, 0, 0) < 0 ||
+                 auds_simple(AUDS_CONTROL, 0, AUDS_DEST_HDMI, 0, 1) < 0 ||
+                 auds_simple(AUDS_CONFIG, (unsigned int)chans, (unsigned int)rate, 16, 1) < 0)
+          err = "the VideoCore's audio refused the settings";
+        else {
+          opened = 1;
+          auds_sent = auds_done = 0;
+          vlog("vchiqd: the HDMI's sound: %d Hz, %d channels\n", rate, chans);
+          wire_reply_ok(&w);
+        }
+      } else if (!err && kind == 1) {
+        const char * d = wire_get_string(&r, &n);
+        if (r.error || n % 4) err = "write: whole frames";
+        else if (auds_write((const unsigned char *)d, n) < 0) err = "the VideoCore took no samples";
+        else {
+          receive();
+          wire_reply_ok(&w);
+          wire_put_int(&w, (long long)(auds_sent - auds_done));
+        }
+      } else if (!err && (kind == 2 || kind == 3)) {
+        if (auds_simple(kind == 2 ? AUDS_START : AUDS_STOP, 0, 0, 0, 0) < 0) err = "the VideoCore's audio did not answer";
+        else wire_reply_ok(&w);
+      } else if (!err) err = "vcaudio/1: no such request";
+      pthread_mutex_unlock(&lock);
+      if (err) { wire_writer_free(&w); wire_writer_init(&w); wire_reply_error(&w, err); }
+      reply(ch, &w);
+      mynos_freeMsg(&m);
+    }
+    if (opened) {
+      pthread_mutex_lock(&lock);
+      auds_simple(AUDS_STOP, 0, 0, 0, 0);
+      pthread_mutex_unlock(&lock);
+    }
+    mynos_freeChannel(ch);
+  }
+  return NULL;
+}
+
 static void serve(void)
 {
   pthread_t t;
   int port;
   S.held = -1;
+  if (auds_port >= 0 && auds_version < 2)
+    vlog("vchiqd: the VideoCore's audio is version %d: its samples would go in bulk transfers, "
+         "not written here\n", auds_version);
+  else if (auds_port >= 0) {          /* the sound first: its own thread and service */
+    int ap = mynos_registryRegister(AUDIO_SERVICE);
+    if (ap < 0) vlog("vchiqd: %s not registered (%d)\n", AUDIO_SERVICE, ap);
+    else if (pthread_create(&t, NULL, audio_thread, (void *)(long)ap) == 0) {
+      pthread_detach(t);
+      vlog("vchiqd: the VideoCore's audio (AUDS version %d): service %s\n", auds_version, AUDIO_SERVICE);
+    }
+  }
   if (pthread_create(&t, NULL, pump_thread, NULL)) { vlog("vchiqd: no pump thread\n"); return; }
   if ((port = mynos_registryRegister(SERVICE)) < 0) { vlog("vchiqd: %s not registered (%d)\n", SERVICE, port); return; }
   vlog("vchiqd: the VideoCore's H.264 decoder: service %s\n", SERVICE);
@@ -1219,7 +1366,13 @@ int main(void)
         unsigned int v[4] = { 0, 0, 0, 0 };
         vlog("vchiqd: the mmal service opened (its port %d, VCHIQ version %d)\n", mmal_port, mmal_version);
         if (mmal_call(MMAL_GET_VERSION, v, sizeof v, v, sizeof v) == (int)sizeof v) {
+          struct { int fourcc, client_id; short version, version_min; } auds =
+            { FOURCC('A', 'U', 'D', 'S'), 0, 2, 1 };
           vlog("vchiqd: MMAL %u.%u (at least %u)\n", v[1], v[2], v[3]);
+          /* the audio service too (its data in messages: version 2) */
+          send_message(MAKE_MSG(MSG_OPEN, AUDS_PORT, 0), &auds, sizeof auds);
+          for (t = 0; t < 100 && auds_port < 0; t++) { receive(); if (auds_port < 0) mynos_sleep(10000); }
+          if (auds_port < 0) vlog("vchiqd: the audio service did not open in 1 s\n");
           serve();                    /* (returns only if the service could not start) */
         }
       }

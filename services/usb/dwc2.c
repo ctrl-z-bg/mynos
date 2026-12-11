@@ -33,9 +33,15 @@
  * the VideoCore's alias of the first GB (bus address 0xC0000000 + its
  * physical address), as vchiqd's and hdmi.c's DMA do.
  *
- * Not yet: split transactions, so no low- or full-speed device behind a
- * high-speed hub (a Pi 3 B's LAN9514 is one: its keyboards wait for
- * mynos-b66o.6); isochronous endpoints (mynos-b66o.7).
+ * A low- or full-speed device behind a high-speed hub (a keyboard behind
+ * a USB 2 hub, a Pi 3 B's LAN9514; mynos-b66o.6) is reached through the
+ * hub's transaction translator, with split transactions, as Linux's dwc2
+ * does: each packet a start-split (HCSPLT: the hub's address and port),
+ * which the hub ACKs, then complete-splits until the answer is there
+ * (NYET: not yet), one packet at a time. QEMU's DWC2 has no split
+ * transactions: tried on the board only.
+ *
+ * Not yet: isochronous endpoints (mynos-b66o.7).
  */
 
 #include <string.h>
@@ -92,6 +98,9 @@ static volatile unsigned int * r;
 #define PRT_W1C       (PRT_CONNDET | PRT_ENA | PRT_ENCHNG | PRT_OVRCHNG)
 /* a channel's */
 #define CH_LSPDDEV    (1u << 17)
+#define SPLT_ENA      (1u << 31)
+#define SPLT_COMP     (1u << 16)
+#define SPLT_ALL      (3u << 14)          /* XACTPOS: the whole payload */
 #define CH_ODDFRM     (1u << 29)
 #define CH_DIS        (1u << 30)
 #define CH_ENA        (1u << 31)
@@ -165,6 +174,7 @@ static struct ep * ep_of(struct xdev * x, int addr)
 
 struct chan {
   int busy;                           /* an interrupt transfer going, or waiting its turn */
+  int split, nyets;                   /* behind a hub (polled by split_poll, its due time in due) */
   struct dev * d;
   int addr, len;
   long due;                           /* (after a NAK) when to try again */
@@ -176,25 +186,42 @@ static int nchans;
 
 /* channel [ch] started: [len] bytes at bus address [bus] to or from the
    device's endpoint [addr] of [type] (control: its direction in addr's
-   bit 7 still), its packets of [mps], data PID [pid] */
-static void ch_start(int ch, struct dev * d, int addr, int type, int mps, int pid,
-                     unsigned long bus, int len)
+   bit 7 still), its packets of [mps], data PID [pid]; [split] 0, or for a
+   device behind a high-speed hub 1 a start-split, 2 a complete-split (one
+   packet: an IN asks for a whole one, a complete-split OUT carries none) */
+static void ch_split(int ch, struct dev * d, int addr, int type, int mps, int pid,
+                     unsigned long bus, int len, int split)
 {
   struct xdev * x = X(d);
-  int pkts = len > 0 ? (len + mps - 1) / mps : 1;
-  unsigned int c;
+  int pkts = len > 0 ? (len + mps - 1) / mps : 1, mc = 1;
+  unsigned int c, sp = 0;
+  if (split) {
+    struct xdev * hub = d->tt_hub ? X(d->tt_hub) : NULL;
+    sp = SPLT_ENA | SPLT_ALL | (unsigned int)((hub ? hub->addr : 0) & 0x7F) << 7 |
+         (unsigned int)(d->tt_port & 0x7F) | (split == 2 ? SPLT_COMP : 0);
+    if (addr & 0x80) len = mps;
+    else if (split == 2) len = 0;
+    pkts = 1;
+    if (type == T_INTR) mc = 3;      /* (as Linux: retried at once) */
+  }
   R(HCINT(ch)) = INT_ALL;
   R(HCINTMSK(ch)) = INT_ALL;
-  R(HCSPLT(ch)) = 0;
+  R(HCSPLT(ch)) = sp;
   R(HCTSIZ(ch)) = (unsigned int)len | (unsigned int)pkts << 19 | (unsigned int)pid << 29;
   R(HCDMA(ch)) = (unsigned int)bus;
   c = (unsigned int)mps | (unsigned int)(addr & 0xF) << 11 | ((addr & 0x80) ? 1u << 15 : 0) |
-      (d->speed == 2 ? CH_LSPDDEV : 0) | (unsigned int)type << 18 | 1u << 20 |
+      (d->speed == 2 ? CH_LSPDDEV : 0) | (unsigned int)type << 18 | (unsigned int)mc << 20 |
       (unsigned int)(x->addr & 0x7F) << 22;
   if (type == T_INTR || type == T_ISO)       /* (in the next frame) */
     c |= (R(HFNUM) & 1) ? 0 : CH_ODDFRM;
   R(HCCHAR(ch)) = c;
   R(HCCHAR(ch)) = c | CH_ENA;
+}
+
+static void ch_start(int ch, struct dev * d, int addr, int type, int mps, int pid,
+                     unsigned long bus, int len)
+{
+  ch_split(ch, d, addr, type, mps, pid, bus, len, 0);
 }
 
 /* the channel's end: its HCINT, 0 if still going */
@@ -246,6 +273,61 @@ static unsigned long xfer_bus;
 
 static void events(struct usb_hc * h);
 
+/* channel 0 started, its halt waited for until [end]: its HCINT, 0 if
+   too late (the channel stopped) */
+static unsigned int ch0_wait(long end)
+{
+  unsigned int v;
+  int spins;
+  for (spins = 0; !(v = ch_halted(0)); spins++) {
+    if (now_ms() > end) { ch_stop(0); return 0; }
+    if (spins > 50) { events(&hc); mynos_sleep(1000); }
+  }
+  return v;
+}
+
+/* a transfer through a hub's transaction translator: a packet at a time,
+   each a start-split and its complete-splits (Linux's dwc2: an ACK on the
+   start, then NYET until the hub has the answer, a NAK from the device
+   the whole packet again) */
+static int split_transfer(struct dev * d, int addr, int type, int mps, int * pid, int len,
+                          long end, int * moved)
+{
+  int done = 0, in = (addr & 0x80) != 0, errs = 0;
+  unsigned int v;
+  for (;;) {
+    int n = len - done < mps ? len - done : mps, got;
+    ch_split(0, d, addr, type, mps, *pid, xfer_bus + (unsigned long)done, n, 1);
+    if (!(v = ch0_wait(end))) return -1;
+    if (v & INT_STALL) return USB_STALLED;
+    if (v & INT_NAK) { if (now_ms() > end) return -1; events(&hc); mynos_sleep(1000); continue; }
+    if (!(v & INT_ACK)) {             /* the hub's TT busy, or lost: again */
+      if (++errs > 20 || now_ms() > end) return status_of(v);
+      mynos_sleep(1000);
+      continue;
+    }
+    for (;;) {                        /* the complete-splits */
+      ch_split(0, d, addr, type, mps, *pid, xfer_bus + (unsigned long)done, n, 2);
+      if (!(v = ch0_wait(end))) return -1;
+      if (!(v & INT_NYET)) break;
+      if (now_ms() > end) return -1;
+    }
+    if (v & INT_STALL) return USB_STALLED;
+    if (v & INT_NAK) { if (now_ms() > end) return -1; events(&hc); mynos_sleep(1000); continue; }
+    if (!(v & INT_XFERCOMPL)) {
+      if (++errs > 20 || now_ms() > end) return status_of(v);
+      continue;
+    }
+    errs = 0;
+    got = in ? mps - (int)(R(HCTSIZ(0)) & 0x7FFFF) : n;
+    if (in && got > len - done) got = len - done;
+    *pid = ch_pid(0);
+    done += got;
+    *moved = done;
+    if (done >= len || (in && got < mps)) return USB_DONE;   /* (a short packet: the end) */
+  }
+}
+
 static int transfer(struct dev * d, int addr, int type, int mps, int * pid, int len,
                     int limit, int * moved)
 {
@@ -253,6 +335,7 @@ static int transfer(struct dev * d, int addr, int type, int mps, int * pid, int 
   int done = 0, spins;
   unsigned int v;
   *moved = 0;
+  if (d->tt_hub) return split_transfer(d, addr, type, mps, pid, len, end, moved);
   for (;;) {
     ch_start(0, d, addr, type, mps, *pid, xfer_bus + (unsigned long)done, len - done);
     for (spins = 0; !(v = ch_halted(0)); spins++) {
@@ -313,11 +396,6 @@ static int address(struct dev * d)
   struct xdev * x;
   int i, a;
   unsigned char none[1];
-  if (d->tt_hub) {
-    mynos_log("usbd: port %s: behind a high-speed hub: not yet on this controller "
-              "(split transactions, mynos-b66o.6)\n", d->loc);
-    return -1;
-  }
   for (i = 0; i < MAXX && xdevs[i].used; i++) ;
   if (i == MAXX) { mynos_log("usbd: port %s: too many devices\n", d->loc); return -1; }
   x = &xdevs[i];
@@ -424,8 +502,60 @@ static int intr(struct dev * d, int addr, int len)
   chans[i].len = len;
   chans[i].busy = 1;
   chans[i].due = 0;
-  ch_start(i, d, addr, T_INTR, p->mps, p->toggle, chans[i].bus, len);
-  return 0;
+  chans[i].split = d->tt_hub ? 1 : 0;
+  chans[i].nyets = 0;
+  if (!chans[i].split) ch_start(i, d, addr, T_INTR, p->mps, p->toggle, chans[i].bus, len);
+  return 0;                           /* (behind a hub: events() polls it, at once) */
+}
+
+/* a channel's halt, waited for spinning (a split's answers come within
+   microframes, and the complete-split must follow the start-split within
+   the same frame: usbd's 5 ms between events() were too late, every
+   complete-split a NYET): its HCINT, 0 after [ms] (the channel stopped) */
+static unsigned int ch_spin(int ch, int ms)
+{
+  long end = now_ms() + ms;
+  unsigned int v;
+  while (!(v = ch_halted(ch)))
+    if (now_ms() > end) { ch_stop(ch); return 0; }
+  return v;
+}
+
+/* an interrupt IN endpoint behind a hub, polled: a start-split, then its
+   complete-splits, at once; the data told, or (a NAK, an error) the next
+   poll at its interval */
+static void split_poll(int i, struct chan * c, struct ep * p, long now)
+{
+  unsigned int v;
+  int tries;
+  static int said;
+  c->due = now + p->interval;
+  ch_split(i, c->d, c->addr, T_INTR, p->mps, p->toggle, c->bus, c->len, 1);
+  if (!(v = ch_spin(i, 3)) || !(v & INT_ACK)) {
+    if (v & INT_STALL) { c->busy = 0; usb_intr_done(c->d, c->addr, USB_STALLED, c->buf, 0); return; }
+    if (v && !(v & INT_NAK) && said < 5) {
+      said++;
+      mynos_log("usbd: port %s: interrupt start-split %02x: %03x\n", c->d->loc, c->addr, v);
+    }
+    return;
+  }
+  for (tries = 0; tries < 16; tries++) {
+    ch_split(i, c->d, c->addr, T_INTR, p->mps, p->toggle, c->bus, c->len, 2);
+    if (!(v = ch_spin(i, 3)) || !(v & INT_NYET)) break;
+  }
+  if (v & INT_XFERCOMPL) {
+    int got = p->mps - (int)(R(HCTSIZ(i)) & 0x7FFFF);
+    p->toggle = ch_pid(i);
+    c->busy = 0;
+    usb_intr_done(c->d, c->addr, USB_DONE, c->buf, got < c->len ? got : c->len);
+    return;
+  }
+  if (v & INT_STALL) { c->busy = 0; usb_intr_done(c->d, c->addr, USB_STALLED, c->buf, 0); return; }
+  if (!(v & INT_NAK) && said < 5) {   /* (a NAK: nothing to say yet) */
+    said++;
+    mynos_log("usbd: port %s: interrupt complete-split %02x: %03x after %d\n", c->d->loc,
+              c->addr, v, tries);
+  }
 }
 
 /* the interrupt channels: each that halted, its end told, or (a NAK)
@@ -442,6 +572,12 @@ static void events(struct usb_hc * h)
     struct ep * p;
     if (!c->busy || !c->d || !(x = X(c->d))) continue;
     p = ep_of(x, c->addr);
+    if (c->split) {                   /* behind a hub: polled here, at its interval */
+      if (now < 0) now = now_ms();
+      if (now < c->due) continue;
+      split_poll(i, c, p, now);
+      continue;
+    }
     if (c->due) {                     /* waiting its turn after a NAK */
       if (now < 0) now = now_ms();
       if (now < c->due) continue;
