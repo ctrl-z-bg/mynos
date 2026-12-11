@@ -2147,3 +2147,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   debug helper marked for their steps: steps 1 and 2 build with no
   stubs. A tour for step 3 (the bitmap, the GDT decoded, the frames
   behind it, the kernel's 255 tables) (mynos-eq6p).
+- **2026-12-11** — README: a section on the kernel tutorial, which lives
+  on its own branch, `tutorial` (the owner's choice: it is not merged
+  into `v1.x`, which takes system fixes only; `v1.x` is merged into
+  `tutorial` instead), saying to switch to that branch first
+  (mynos-eq6p).
