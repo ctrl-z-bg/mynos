@@ -15,7 +15,7 @@ found along the way, bug by bug, is in `doc/JOURNAL.md` (shared with
 ports, SMP, the Raspberry Pis) and `doc/JOURNAL-apps.md` (the
 applications, from `main`).
 
-Last updated: 2026-12-10
+Last updated: 2026-12-11
 
 ---
 
@@ -4515,3 +4515,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-10** — utils 1.4 and sysmonitor 1.2 published (mynos-packages
   af198bc, from 94132a01): each processor's load, top's first line kept
   on the screen; `min_mynos` 1.0.1+1069. The other packages unchanged.
+- **2026-12-11** — tests/abi's freed-channel check waits for its thread
+  to be in `recv` (the channel busy) instead of 300 microseconds: under
+  load the thread came late and its `recv` found the channel already
+  gone, invalid rather than broken (mynos-pzu8). The check prints what
+  it saw when it fails. The kernel unchanged.
