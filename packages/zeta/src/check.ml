@@ -981,7 +981,9 @@ type iso_info = { i_x : int; i_y : int; i_z : int; i_attr : int; i_blocks : stri
                   i_faces : (int * int * string) list;   (* the painted blocks (after the others): their base, side (0 left, 1 right), face (12 lines of 2 bytes) *)
                   i_shifts : int;              (* its objects' shifted copies: 8, or 4 (each 2 pixels) *)
                   i_pics : (string * (int * int * int * int * int * string)) list;   (* bytes a line, lines, pixels, footprint, base, data *)
-                  i_tops : (int * int) list }  (* each picture's top (top NAME LINE): its number and the line it starts at; 255 none *)
+                  i_tops : (int * int) list;   (* each picture's top (top NAME LINE): its number and the line it starts at; 255 none *)
+                  i_once : bool;               (* once: each picture stored once (a mask of its own, 1 opaque), shifted and mirrored as drawn *)
+                  i_mirror : int list }        (* once: each picture stored once (-1), the mirror of one (its number), or in shifted copies (-2) *)
                   (* the objects' pictures: name, (bytes a line, lines, pixels, footprint, 8 shifted copies) *)
 let iso_worlds : (string * iso_info) list ref = ref []
 let iso_built = ref false                     (* W.set, W.clear: a room the game builds (draw(255)) *)
@@ -1043,6 +1045,16 @@ let iso_rom (_, i) =
      Buffer.add_string b "zi_blocks:\n";
      List.iter bytes i.i_blocks
    end);
+  (* once: the shift tables (zi_srow's), page-aligned: on the 128K in
+     the bank of the pictures stored once (mapped as they are drawn), else
+     in the home *)
+  let shift_tables out =
+    Buffer.add_string out "    ds (256 - ($ & 255)) & 255, 0\nzi_shtab:\n";
+    let page f = bytes_to out (String.init 256 (fun v -> Char.chr (f v land 255))) in
+    List.iter (fun sh -> page (fun v -> v lsr sh); page (fun v -> v lsl (8 - sh))) [ 2; 4; 6 ];
+    page (fun v -> List.fold_left (fun a k -> if v land (1 lsl k) <> 0 then a lor (1 lsl (7 - k)) else a) 0 (List.init 8 Fun.id)) in
+  let once_ks = List.filteri (fun k _ -> List.nth i.i_mirror k = -1) i.i_pics in
+  if i.i_once && not (banked && once_ks <> []) then shift_tables b;
   (* the painted blocks: each its base, its side, its face's 24 bytes *)
   if i.i_faces <> [] then begin
     Buffer.add_string b "zi_faces:\n";
@@ -1053,13 +1065,28 @@ let iso_rom (_, i) =
                          (String.concat "" (List.map (fun f -> if f then ",1" else ",0") i.i_flat)));
   if i.i_pics <> [] then begin
     Buffer.add_string b "zi_pics:\n";
-    let banks = List.map (fun (_, (_, _, _, _, _, d)) -> place (String.length d)) i.i_pics in
+    (* (once: a mirror's entry its picture's, its width's top bit set) *)
+    let mir k = List.nth i.i_mirror k in
+    (* (the pictures stored once in one bank, with the shift tables) *)
+    let once_bank = if banked && once_ks <> [] then
+        Some (place (List.fold_left (fun a (_, (_, _, _, _, _, d)) -> a + String.length d) (7 * 256 + 255) once_ks))
+      else None in
+    let banks0 = List.mapi (fun k (_, (_, _, _, _, _, d)) ->
+        if mir k >= 0 then 0
+        else match once_bank with Some bk when mir k = -1 -> bk | _ -> place (String.length d)) i.i_pics in
+    let banks = List.mapi (fun k bk -> if mir k >= 0 then List.nth banks0 (mir k) else bk) banks0 in
+    (* (its width's bit 6: stored once; bit 7: flipped) *)
     List.iteri (fun k (_, (wb, h, w, f, base, _)) ->
-        Buffer.add_string b (Printf.sprintf "    dw zi_pic_%d\n    db %d,%d,%d,%d,%d,%d\n" k wb h w f base (List.nth banks k))) i.i_pics;
+        let src = if mir k >= 0 then mir k else k in
+        let w' = w lor (if mir k >= -1 then 64 else 0) lor (if mir k >= 0 then 128 else 0) in
+        Buffer.add_string b (Printf.sprintf "    dw zi_pic_%d\n    db %d,%d,%d,%d,%d,%d\n" src wb h w' f base (List.nth banks k))) i.i_pics;
     List.iteri (fun k (_, (_, _, _, _, _, d)) ->
-        let bk = List.nth banks k in
-        let out = if bk = 255 then b else List.assoc bk !iso_banks in
-        Buffer.add_string out (Printf.sprintf "zi_pic_%d:\n" k); bytes_to out d) i.i_pics;
+        if mir k < 0 then begin
+          let bk = List.nth banks k in
+          let out = if bk = 255 then b else List.assoc bk !iso_banks in
+          Buffer.add_string out (Printf.sprintf "zi_pic_%d:\n" k); bytes_to out d
+        end) i.i_pics;
+    (match once_bank with Some bk -> shift_tables (List.assoc bk !iso_banks) | None -> ());
     if List.exists (fun (t, _) -> t <> 255) i.i_tops then begin
       Buffer.add_string b "zi_tops:\n";
       List.iter (fun (t, k) -> Buffer.add_string b (Printf.sprintf "    db %d,%d\n" t k)) i.i_tops;
@@ -3609,7 +3636,7 @@ let tile_line ?tile_no line (flags : int array) gflags n toks =
 (* world W = iso "ROOMS" blocks "BLOCKS" cols X rows Y layers Z ink I
    paper P bright B, its legend 'c': BLOCK (SPEC C14) *)
 let load_iso line (w : Syntax.world) =
-  let known = [ "blocks"; "objects"; "cols"; "rows"; "layers"; "ink"; "paper"; "bright"; "shifts" ] in
+  let known = [ "blocks"; "objects"; "cols"; "rows"; "layers"; "ink"; "paper"; "bright"; "shifts"; "once" ] in
   List.iter (fun (k, _) -> if not (List.mem k known) then
                 err line "world %s = iso: %s is not one of its options (%s)" w.wname k (String.concat ", " known)) w.wopts;
   let opt k d = match List.assoc_opt k w.wopts with Some (Some e) -> int_of line (eval [] e) | _ -> d in
@@ -3734,7 +3761,9 @@ let load_iso line (w : Syntax.world) =
     | Some (Some { Syntax.e = Int 4; _ }) -> 4
     | Some (Some { Syntax.e = Int 8; _ }) | None -> 8
     | Some _ -> err line "world %s = iso … shifts 4 (or 8)" w.wname in
-  let tops_out = ref [] in
+  let tops_out = ref [] and mirror_out = ref [] in
+  let once = List.mem_assoc "once" w.wopts in
+  if once && iso_shifts <> 4 then err line "world %s = iso … once: with shifts 4 (shifted as drawn by 2 pixels)" w.wname;
   let pics = match List.assoc_opt "objects" w.wopts with
     | Some (Some { Syntax.e = Str f; _ }) ->
       let ps = ref [] and cur = ref None and widths = Hashtbl.create 8 and tops = Hashtbl.create 8 in
@@ -3785,11 +3814,46 @@ let load_iso line (w : Syntax.world) =
                 let pad r = if String.length r >= w then String.sub r 0 w else r ^ String.make (w - String.length r) '.' in
                 (n, foot, List.map (fun r -> String.init w (fun i -> (pad r).[w - 1 - i])) src, w)
               | None -> err line "%s: object %s mirror %s: no picture %s drawn above" f (fst n) o o)) drawn in
-      List.map (fun ((n, base), foot, rows, w) ->
+      (* once: the pictures of a figure in two parts (a top, or one with
+         a top) and their mirrors keep their shifted copies (placed at
+         every step: composed and shifted as drawn would be slower); the
+         others stored once (-1), a mirror its picture's number. -2: the
+         shifted copies *)
+      let pre = Hashtbl.create 8 in
+      Hashtbl.iter (fun n (t, _) -> Hashtbl.replace pre n (); Hashtbl.replace pre t ()) tops;
+      let rec close () =
+        let more = List.exists (fun ((n, _), _, _, m) -> match m with
+            | Some o when Hashtbl.mem pre n <> Hashtbl.mem pre o -> Hashtbl.replace pre n (); Hashtbl.replace pre o (); true
+            | _ -> false) drawn in
+        if more then close () in
+      close ();
+      mirror_out := List.map (fun ((n, _), _, _, m) ->
+          if not once || Hashtbl.mem pre n then -2
+          else match m with
+            | Some o -> (match List.find_index (fun ((n', _), _, _, m') -> n' = o && m' = None) drawn with Some i -> i | None -> -1)
+            | None -> -1) drawn;
+      List.map2 (fun ((n, base), foot, rows, w) mi ->
           let h = List.length rows in
           if w < 1 || w > 24 || h < 1 || h > 48 then err line "%s: object %s: 1 to 24 pixels across, 1 to 48 lines" f n;
           let wb = (w + 7) / 8 + 1 in
           let b = Buffer.create (8 * wb * h * 2) in
+          (* once: one copy, wb - 1 bytes a line, each its mask (1:
+             opaque, so that shifted in, the zeros are nothing) and its
+             picture; a mirror none (its picture's, flipped as drawn) *)
+          if mi <> -2 then begin
+            if mi < 0 then
+              List.iter (fun r ->
+                  for byte = 0 to wb - 2 do
+                    let m = ref 0 and p = ref 0 in
+                    for bit = 0 to 7 do
+                      let j = 8 * byte + bit in
+                      let c = if j < String.length r && j < w then r.[j] else '.' in
+                      m := !m lsl 1; p := !p lsl 1;
+                      (match c with 'X' | '#' -> m := !m lor 1; p := !p lor 1 | '-' -> m := !m lor 1 | _ -> ())
+                    done;
+                    Buffer.add_char b (Char.chr !m); Buffer.add_char b (Char.chr !p)
+                  done) rows
+          end else
           for c = 0 to iso_shifts - 1 do
             let sh = c * 8 / iso_shifts in
             List.iter (fun r ->
@@ -3804,7 +3868,7 @@ let load_iso line (w : Syntax.world) =
                   Buffer.add_char b (Char.chr !m); Buffer.add_char b (Char.chr !p)
                 done) rows
           done;
-          (n, (wb, h, w, foot, base, Buffer.contents b))) ps
+          (n, (wb, h, w, foot, base, Buffer.contents b))) ps !mirror_out
       |> fun pics ->
       (* top OTHER LINE: OTHER drawn over this picture, this one from
          OTHER's line LINE on (a figure in two parts, composed as it is
@@ -3830,7 +3894,8 @@ let load_iso line (w : Syntax.world) =
     i_rooms = List.mapi cells rooms;
     i_flat = List.map (fun ((_, f), _) -> f) blocks @ List.map (fun ((_, b), _, _) -> snd (fst (List.nth blocks (b - 1)))) faces;
     i_faces = List.map (fun ((_, b), side, d) -> (b, side, d)) faces; i_pics = pics; i_shifts = iso_shifts;
-    i_tops = (if !tops_out = [] then List.map (fun _ -> (255, 0)) pics else !tops_out) }
+    i_tops = (if !tops_out = [] then List.map (fun _ -> (255, 0)) pics else !tops_out);
+    i_once = once; i_mirror = (if !mirror_out <> [] then !mirror_out else List.map (fun _ -> -2) pics) }
 
 let load_world line (w : Syntax.world) =
   let opt k = match List.assoc_opt k w.wopts with Some (Some e) -> Some e | _ -> None in
@@ -6969,6 +7034,7 @@ let check (decls : Syntax.decl list) : game =
       @ (if List.exists (fun (_, i) -> i.i_shifts = 4) !iso_worlds then [ "ZI_SH4", 1 ] else [])
       @ (if List.exists (fun (_, i) -> List.exists (fun (t, _) -> t <> 255) i.i_tops) !iso_worlds then [ "ZI_COMP", 1 ] else [])
       @ (match !iso_blk_bank with Some bk -> [ "ZI_BLKB", bk ] | None -> [])
+      @ (if List.exists (fun (_, i) -> i.i_once) !iso_worlds then [ "ZI_ONCE", 1 ] else [])
       @ (match List.find_opt (fun (_, i) -> i.i_faces <> []) !iso_worlds with
          | Some (_, i) -> [ "ZI_FACE", 1; "ZI_FACE1", List.length i.i_blocks + 1 ]
          | None -> [])

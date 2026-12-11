@@ -1655,7 +1655,14 @@ picture may be an expression with pictures' names in it, `P + look * 2
 `act_()`, its default update: the stick, `free`, fire jumps, it falls,
 it is placed in the world when it moved; the game calls `W.update()`
 once a frame, after its actors: `isowalk.zt`); `W.cell(cx, cy, cz)`,
-the block in a cell (by its number in blocks.txt; 0 empty). Painted blocks (2026-12-11, mynos-4zav.21): in
+the block in a cell (by its number in blocks.txt; 0 empty). `world W = iso … shifts 4 once` (2026-12-11, mynos-4zav.22,
+after Gunfright's Filmation II): each object's picture stored once (its
+lines, each byte a mask, 1 opaque, and a picture), shifted 2 pixels a
+step and flipped as drawn (`mirror` pictures a flag, not a copy; zi_srow,
+through tables in the bank of those pictures); a figure in two parts
+(`top`) and its mirrors keep their shifted copies, placed at every step
+(composed as now: no slower). Knossos: its seven others in 616 bytes, not
+3.3 KB. Painted blocks (2026-12-11, mynos-4zav.21): in
 blocks.txt, after the others, `block NAME face BASE left|right` and 12
 lines of 16 (X ink, - paper): BASE with that picture painted on its left
 or right face (its lines 1 to 12, along the face's slope), the engine

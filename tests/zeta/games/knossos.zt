@@ -250,7 +250,7 @@ controls:
     button skip = key n
     button hold = key f
 
-world palace = iso "knossos/rooms.txt" blocks "knossos/blocks.txt" objects "knossos/objects.txt" cols 7 rows 7 layers 4 ink 6 paper 0 shifts 4:
+world palace = iso "knossos/rooms.txt" blocks "knossos/blocks.txt" objects "knossos/objects.txt" cols 7 rows 7 layers 4 ink 6 paper 0 shifts 4 once:
     '#': ashlar
     'f': slab
     '^': spikes
