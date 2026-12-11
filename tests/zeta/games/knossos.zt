@@ -288,6 +288,7 @@ font greek chars " 0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ!'.,:-?"
 # running; the quake's rumble (the audio bank, with the duel's sound)
 song labyrinth_m = mml "knossos/sound/labyrinth.mml" bank auto
 song escape_m = mml "knossos/sound/escape.mml" bank auto
+song death_m = mml "knossos/sound/death.mml" bank auto     # the owner's cue (art/death_song.py)
 sfx rumble = tone volume [8, 11, 13, 14, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0] period [31, 31, 30, 31, 31, 30, 31, 31, 31, 30, 31, 31, 31, 31, 31, 31, 31, 31, 31] noise bank auto
 
 # H: the way to the Minotaur (the owner: "a cheat hint"); N: on to the
@@ -1071,12 +1072,12 @@ screen Shaking:
 
 # the last life lost: the owner's picture (Theseus fallen, the Minotaur
 # over him), kept in bank 0 (bank 1 holds the songs and sounds)
-screen Over picture "knossos/death.png" bank 0:
+screen Over picture "knossos/death.png" music death_m bank 0:
     after 1: log "game over"
     color light_red on black
     text center 15, "THE BEAST STILL REIGNS"
     color white on black
-    after 100 or fire after 25: go Title
+    after 1500 or fire after 50: go Title   # (the cue: 30 s)
 
 # the victory: the owner's picture (Theseus out of the ruins, the
 # Minotaur's head raised, Ariadne running to him), kept in bank 0
@@ -1084,13 +1085,13 @@ screen Over picture "knossos/death.png" bank 0:
 # picture (a hero's bones by a column, his crested helmet, his shield),
 # a quarter of the screen, kept in bank 1 (the room's pictures' and the
 # songs': room there)
-screen Lost picture "knossos/lost.png" data 1 bank 4:
+screen Lost picture "knossos/lost.png" data 1 music death_m bank 4:
     after 1: log "lost"
     color light_red on black
     text center 14, "MANY ENTERED..."
     text center 16, "STILL NO ONE MADE IT OUT"
     color white on black
-    after 100 or fire after 25: go Title
+    after 1500 or fire after 50: go Title   # (the cue: 30 s)
 
 screen Escaped picture "knossos/victory.png" bank 0:
     border black                            # (the escape's shaking stopped)
@@ -1105,12 +1106,12 @@ screen Escaped picture "knossos/victory.png" bank 0:
 # dead in the escape (the time run out, or the last life lost): the
 # owner's picture (Ariadne weeping by the fallen palace), a quarter of the
 # screen, kept in bank 1
-screen Collapse picture "knossos/collapse.png" data 1 bank 4:
+screen Collapse picture "knossos/collapse.png" data 1 music death_m bank 4:
     after 1: log "collapsed"
     color light_red on black
     text center 14, "THE BEAST IS SLAIN,"
     text center 16, "BUT NO ONE WINS"
     color white on black
-    after 200 or fire after 50: go Title
+    after 1500 or fire after 50: go Title   # (the cue: 30 s)
 
 flow Welcome -> Play
