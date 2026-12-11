@@ -136,8 +136,13 @@ let owned (caller : Ipc.caller) fd =
 
 let changes = Fs.(o_write lor o_creat lor o_trunc lor o_append)
 
+(* fatfs's answer passed on as it is: an error its own (not_found, is_dir:
+   a folder's stat, which ssh's and sshd's need), not "invalid" *)
+let relay f = try f () with Ipc.Remote_error (_, m) -> Fs.fail (Fs.error_of m)
+
 let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request) : a ->
     let c = fatfs () in
+    relay @@ fun () : a ->
     match r with
     | Fs.Open (name, flags) ->
       check caller name ~write:(flags land changes <> 0);
