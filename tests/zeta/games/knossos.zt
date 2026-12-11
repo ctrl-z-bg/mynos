@@ -67,8 +67,8 @@
 # expect log: escape
 # expect log: room 35 at 50 50
 # scenario: collapse
-# The clock run out (g_left poked to 2): the palace falls.
-# frames: 600
+# The clock run out (g_left poked to 2): the palace falls, its picture.
+# frames: 400
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_start_escape:1
@@ -195,7 +195,8 @@
 # expect log: escaped
 # scenario: dead
 # The last life lost: Theseus (one life left) put on room 4's spikes
-# (cell 2, 3, art/maze.py's), the room entered: the game over, its picture.
+# (cell 2, 3, art/maze.py's), the room entered: lost in the labyrinth,
+# its picture.
 # frames: 240
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
@@ -205,7 +206,7 @@
 # poke: 160:f_Hero_wy:49
 # input: 60:SPACE 66:
 # expect log: fallen, lives 0
-# expect log: game over
+# expect log: lost
 # scenario: trail
 # N twice: the Minotaur slain, the escape begun in his room; the thread
 # from his room's middle to the door Theseus came in by (its last frame
@@ -914,7 +915,8 @@ proc fallen() bank 4:
     lives -= 1
     log "fallen, lives {}", lives
     if lives == 0:
-        go Over
+        if escaping: go Collapse
+        else: go Lost
         return
     enter_room(room, ex, ey, 0)
 
@@ -1020,12 +1022,23 @@ proc duel_over(won: bool) bank 4:
 screen Over picture "knossos/death.png" bank 0:
     after 1: log "game over"
     color light_red on black
-    text center 15, "GAME OVER"
+    text center 15, "THE BEAST STILL REIGNS"
     color white on black
     after 100 or fire after 25: go Title
 
 # the victory: the owner's picture (Theseus out of the ruins, the
 # Minotaur's head raised, Ariadne running to him), kept in bank 0
+# the last life lost in the labyrinth (spikes, a pit): the owner's
+# picture (a hero's bones by a column, his crested helmet, his shield),
+# a quarter of the screen, kept in bank 0
+screen Lost picture "knossos/lost.png" bank 0:
+    after 1: log "lost"
+    color light_red on black
+    text center 14, "MANY ENTERED..."
+    text center 16, "STILL NO ONE MADE IT OUT"
+    color white on black
+    after 100 or fire after 25: go Title
+
 screen Escaped picture "knossos/victory.png" bank 0:
     after 1: log "escaped"
     color light_yellow on black
@@ -1035,10 +1048,15 @@ screen Escaped picture "knossos/victory.png" bank 0:
     text center 19, "LABYRINTH BY ARIADNE'S THREAD"
     after 300 or fire after 50: go Title
 
-screen Collapse bank 4:
+# dead in the escape (the time run out, or the last life lost): the
+# owner's picture (Ariadne weeping by the fallen palace), a quarter of the
+# screen, kept in bank 0
+screen Collapse picture "knossos/collapse.png" bank 0:
     after 1: log "collapsed"
-    text 6, 10, "THE PALACE FALLS"
-    text 7, 12, "ON THE LABYRINTH"
+    color light_red on black
+    text center 14, "THE BEAST IS SLAIN,"
+    text center 16, "BUT NO ONE WINS"
+    color white on black
     after 200 or fire after 50: go Title
 
 flow Welcome -> Play

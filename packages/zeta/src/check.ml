@@ -1536,24 +1536,25 @@ let spawn_proc a (given : string list) (consts : (string * ex) list) =
 let zx_colour c = [| 0; 0; 4; 12; 1; 9; 2; 13; 10; 10; 6; 14; 4; 3; 7; 15 |].(c land 15)
 
 (* a Spectrum picture (game … loading "f.png", screen … picture "f.png"):
-   256 wide, its height a multiple of 8, in the Spectrum's own colours
+   up to 256 wide and 192 high, both multiples of 8 (narrower: centred), in the Spectrum's own colours
    (0xD7 or 0xFF a component, BRIGHT the latter), two a cell of 8 x 8 (both
    of one brightness, or one black): its lines (32 bytes each, the top
-   first), its attributes (the paper a cell's commoner colour), its rows *)
+   first), its attributes (the paper a cell's commoner colour), its rows,
+   its columns *)
 let zx_picture line what path =
   let im = try Pic.read_png path (read_rel line path) with Pic.Error m -> err line "%s" m in
-  if im.w <> 256 || im.h mod 8 <> 0 || im.h < 8 || im.h > 192 then
-    err line "%s %s: 256 pixels wide and 8 to 192 high (a multiple of 8), not %d x %d" what path im.w im.h;
+  if im.w mod 8 <> 0 || im.w < 8 || im.w > 256 || im.h mod 8 <> 0 || im.h < 8 || im.h > 192 then
+    err line "%s %s: 8 to 256 pixels wide, 8 to 192 high (multiples of 8), not %d x %d" what path im.w im.h;
   let zx (r, g, b) =       (* (colour 0-7, bright) *)
     let lvl v = if v < 0x6C then 0 else if v < 0xEB then 1 else 2 in
     let r, g, b = lvl r, lvl g, lvl b in
     let c = (if g > 0 then 4 else 0) lor (if r > 0 then 2 else 0) lor (if b > 0 then 1 else 0) in
     c, (r = 2 || g = 2 || b = 2) in
-  let px x y = let v = im.rgb.(y * 256 + x) in zx ((v lsr 16) land 255, (v lsr 8) land 255, v land 255) in
-  let rows = im.h / 8 in
-  let lines = Bytes.make (im.h * 32) '\000' and attrs = Bytes.make (rows * 32) '\000' in
+  let px x y = let v = im.rgb.(y * im.w + x) in zx ((v lsr 16) land 255, (v lsr 8) land 255, v land 255) in
+  let rows = im.h / 8 and cols = im.w / 8 in
+  let lines = Bytes.make (im.h * cols) '\000' and attrs = Bytes.make (rows * cols) '\000' in
   for row = 0 to rows - 1 do
-    for col = 0 to 31 do
+    for col = 0 to cols - 1 do
       let cnt = Hashtbl.create 4 and bright = ref false in
       for y = row * 8 to row * 8 + 7 do
         for x = col * 8 to col * 8 + 7 do
@@ -1564,40 +1565,36 @@ let zx_picture line what path =
       let cs = Hashtbl.fold (fun c k acc -> (k, c) :: acc) cnt [] |> List.sort compare |> List.rev in
       if List.length cs > 2 then err line "%s %s: the cell at column %d, row %d has %d colours" what path col row (List.length cs);
       let paper, ink = match cs with [ (_, p); (_, i) ] -> p, i | [ (_, p) ] -> p, p | _ -> 0, 0 in
-      Bytes.set attrs (row * 32 + col) (Char.chr ((if !bright then 0x40 else 0) lor (paper lsl 3) lor ink));
+      Bytes.set attrs (row * cols + col) (Char.chr ((if !bright then 0x40 else 0) lor (paper lsl 3) lor ink));
       for y = row * 8 to row * 8 + 7 do
         let v = ref 0 in
         for x = col * 8 to col * 8 + 7 do
           v := (!v lsl 1) lor (if paper <> ink && fst (px x y) = ink then 1 else 0)
         done;
-        Bytes.set lines (y * 32 + col) (Char.chr !v)
+        Bytes.set lines (y * cols + col) (Char.chr !v)
       done
     done
   done;
-  Bytes.to_string lines, Bytes.to_string attrs, rows
+  Bytes.to_string lines, Bytes.to_string attrs, rows, cols
 
 (* the screen as a picture leaves it, from 0x4000 to its attributes' end
-   (its lines in their places, the rest of the bitmap 0) *)
-let zx_screen_of lines attrs rows =
+   (its lines in their places, centred, the rest 0: the bitmap, and the
+   attributes black, the screen's as cleared) *)
+let zx_screen_of lines attrs rows cols =
+  let x0 = (32 - cols) / 2 in
   let scr = Bytes.make (6144 + rows * 32) '\000' in
   for y = 0 to rows * 8 - 1 do
     let a = ((y land 0xC0) lsl 5) lor ((y land 7) lsl 8) lor ((y land 0x38) lsl 2) in
-    Bytes.blit_string lines (y * 32) scr a 32
+    Bytes.blit_string lines (y * cols) scr (a + x0) cols
   done;
-  Bytes.blit_string attrs 0 scr 6144 (String.length attrs);
+  for r = 0 to rows - 1 do Bytes.blit_string attrs (r * cols) scr (6144 + r * 32 + x0) cols done;
   Bytes.to_string scr
 
 (* game … loading "f.png": the screen's 6912 bytes, the picture at the top *)
 let zx_loading_screen line path =
-  let lines, attrs, rows = zx_picture line "loading" path in
-  let scr = Bytes.make 6912 '\000' in
-  for y = 0 to rows * 8 - 1 do
-    (* the screen's address: the third, the line in the cell, the row *)
-    let a = ((y land 0xC0) lsl 5) lor ((y land 7) lsl 8) lor ((y land 0x38) lsl 2) in
-    Bytes.blit_string lines (y * 32) scr a 32
-  done;
-  Bytes.blit_string attrs 0 scr 6144 (String.length attrs);
-  Bytes.to_string scr
+  let lines, attrs, rows, cols = zx_picture line "loading" path in
+  let s = zx_screen_of lines attrs rows cols in
+  s ^ String.make (6912 - String.length s) '\000'
 
 (* the MSX's tiles (a pattern and two colours a row of 8) as the
    Spectrum's (a pattern, one ink and one paper a cell): the paper the
@@ -6563,12 +6560,12 @@ let check (decls : Syntax.decl list) : game =
            (after its clearing, before its lines); other machines: not yet *)
         let picture = match List.assoc_opt "picture" sd.sopts with
           | Some (Some { e = Str f; _ }) when String.starts_with ~prefix:"zx" !build_target ->
-            let lines, attrs, rows = zx_picture 0 ("screen " ^ sd.scname ^ " picture") f in
+            let lines, attrs, rows, cols = zx_picture 0 ("screen " ^ sd.scname ^ " picture") f in
             let label = "t_pic_" ^ sd.scname in
             (* ZX0 (src/zx0.ml): the screen from 0x4000 to the picture's
                last attribute, decompressed into place by zx_dzx0 (the
                screen cleared just before, the zeros cost a few bytes) *)
-            let data = Zx0.compress (zx_screen_of lines attrs rows) in
+            let data = Zx0.compress (zx_screen_of lines attrs rows cols) in
             define ("pic_" ^ sd.scname) (GRom { sname = "pic_" ^ sd.scname; label; sty = Rom (U8, String.length data); owner = ""; init = None;
                                                 rom = List.init (String.length data) (fun i -> VInt (Char.code data.[i])) }) 0;
             if sbank > 0 then (banked := (sbank, label) :: !banked; tile_tables := (label, sbank) :: !tile_tables);
