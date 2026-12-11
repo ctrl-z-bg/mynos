@@ -2349,6 +2349,57 @@ zx_ula_keys:
     in a,(0xFE)
     ret
 
+;@@ zx_picture
+; screen … picture: HL = its lines (32 bytes each, the top first) then its
+; attributes, A = its rows of cells; drawn at the screen's top
+zx_picture:
+    push af
+    add a,a
+    add a,a
+    add a,a
+    ld b,a                  ; the lines
+    xor a                   ; the line: its address 010T TSSS LLLC CCCC
+.l: push bc
+    push af
+    ld c,a
+    and 0xC0
+    rrca
+    rrca
+    rrca
+    or 0x40
+    ld d,a
+    ld a,c
+    and 7
+    or d
+    ld d,a
+    ld a,c
+    and 0x38
+    add a,a
+    add a,a
+    ld e,a
+    ld bc,32
+    ldir
+    pop af
+    inc a
+    pop bc
+    djnz .l
+    pop af                  ; the attributes: A * 32 of them
+    ld c,a
+    ld b,0
+    sla c
+    rl b
+    sla c
+    rl b
+    sla c
+    rl b
+    sla c
+    rl b
+    sla c
+    rl b
+    ld de,0x5800
+    ldir
+    ret
+
 ;@@ zx_ula_kempston
 ; A = the Kempston joystick (port 0x1F: right, left, down, up, fire)
 zx_ula_kempston:

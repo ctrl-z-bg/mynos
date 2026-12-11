@@ -186,6 +186,26 @@
 # expect log: escape
 # expect log: thread
 # expect log: escaped
+# scenario: again
+# Won (as skip), then SPACE: the Title, its picture drawn from bank 0.
+# frames: 470
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
+# input: 60:SPACE 66: 120:N 124: 200:N 204: 320:N 324: 400:SPACE 404:
+# expect log: escaped
+# scenario: dead
+# The last life lost: Theseus (one life left) put on room 4's spikes
+# (cell 2, 3, art/maze.py's), the room entered: the game over, its picture.
+# frames: 240
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
+# poke: 30:g_start_room:4
+# poke: 160:g_lives:1
+# poke: 160:f_Hero_wx:33
+# poke: 160:f_Hero_wy:49
+# input: 60:SPACE 66:
+# expect log: fallen, lives 0
+# expect log: game over
 # scenario: trail
 # N twice: the Minotaur slain, the escape begun in his room; the thread
 # from his room's middle to the door Theseus came in by (its last frame
@@ -733,7 +753,7 @@ proc new_game() bank 4:
 
 # the first screen: the loading screen's picture (game … loading: the
 # palace, Theseus at its gate, Ariadne's thread, the Minotaur deep in it)
-# kept, the instructions under it; after a game, the Title
+# kept, the instructions under it; after a game, the Title draws it again
 screen Welcome keep music labyrinth_m bank 4:
     music volume 15
     color light_yellow on black
@@ -753,16 +773,20 @@ screen Welcome keep music labyrinth_m bank 4:
         if start_escape != 0: go Escape
         else: go Play
 
-screen Title music labyrinth_m bank 4:
+# after a game: the same, its picture kept in bank 0 (drawn as it begins)
+screen Title picture "knossos/welcome.png" music labyrinth_m bank 0:
     music volume 15
-    text center 4, "KNOSSOS"
-    text center 6, "THESEUS IN THE LABYRINTH"
-    text 1, 9, "FIND THE MINOTAUR AT ITS HEART"
-    text 0, 11, "THE DOUBLE AXES MAKE YOU STRONG"
-    text 0, 13, "THE SPIKES AND PITS TAKE A LIFE"
-    text 3, 15, "SCROLLS TELL HOW TO FIGHT"
-    text center 17, "SPACE JUMPS AND FIGHTS"
-    blink 10, 20, "PRESS SPACE" every 8
+    color light_yellow on black
+    text center 13, "KNOSSOS"
+    color white on black
+    text 1, 15, "FIND THE MINOTAUR AT ITS HEART"
+    text 0, 16, "THE DOUBLE AXES MAKE YOU STRONG"
+    text 0, 17, "THE SPIKES AND PITS TAKE A LIFE"
+    text 3, 18, "SCROLLS TELL HOW TO FIGHT"
+    color cyan on black
+    text center 20, "SPACE JUMPS AND FIGHTS"
+    color white on black
+    blink 10, 22, "PRESS SPACE" every 8
     after 1: log "title"
     on fire:
         new_game()
@@ -991,15 +1015,24 @@ proc duel_over(won: bool) bank 4:
         if lives == 0: go Over
         else: go Fight
 
-screen Over bank 4:
-    text 11, 11, "GAME OVER"
+# the last life lost: the owner's picture (Theseus fallen, the Minotaur
+# over him), kept in bank 0 (bank 1 holds the songs and sounds)
+screen Over picture "knossos/death.png" bank 0:
+    after 1: log "game over"
+    color light_red on black
+    text center 15, "GAME OVER"
+    color white on black
     after 100 or fire after 25: go Title
 
-screen Escaped bank 4:
+# the victory: the owner's picture (Theseus out of the ruins, the
+# Minotaur's head raised, Ariadne running to him), kept in bank 0
+screen Escaped picture "knossos/victory.png" bank 0:
     after 1: log "escaped"
-    text 6, 8, "THE MINOTAUR IS SLAIN"
-    text 3, 11, "THESEUS COMES OUT OF THE"
-    text 3, 13, "LABYRINTH BY ARIADNE'S THREAD"
+    color light_yellow on black
+    text center 14, "THE MINOTAUR IS SLAIN"
+    color white on black
+    text center 17, "THESEUS COMES OUT OF THE"
+    text center 19, "LABYRINTH BY ARIADNE'S THREAD"
     after 300 or fire after 50: go Title
 
 screen Collapse bank 4:

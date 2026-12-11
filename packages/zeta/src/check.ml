@@ -1535,23 +1535,24 @@ let spawn_proc a (given : string list) (consts : (string * ex) list) =
    zx_coltab) *)
 let zx_colour c = [| 0; 0; 4; 12; 1; 9; 2; 13; 10; 10; 6; 14; 4; 3; 7; 15 |].(c land 15)
 
-(* game … loading "f.png": a picture 256 wide, its height a multiple of 8,
-   in the Spectrum's own colours (0xD7 or 0xFF a component, BRIGHT the
-   latter), two a cell of 8 x 8 (both of one brightness, or one black): the
-   screen's bitmap and attributes (the paper a cell's commoner colour),
-   the picture at the top, the rest 0 *)
-let zx_loading_screen line path =
+(* a Spectrum picture (game … loading "f.png", screen … picture "f.png"):
+   256 wide, its height a multiple of 8, in the Spectrum's own colours
+   (0xD7 or 0xFF a component, BRIGHT the latter), two a cell of 8 x 8 (both
+   of one brightness, or one black): its lines (32 bytes each, the top
+   first), its attributes (the paper a cell's commoner colour), its rows *)
+let zx_picture line what path =
   let im = try Pic.read_png path (read_rel line path) with Pic.Error m -> err line "%s" m in
   if im.w <> 256 || im.h mod 8 <> 0 || im.h < 8 || im.h > 192 then
-    err line "loading %s: 256 pixels wide and 8 to 192 high (a multiple of 8), not %d x %d" path im.w im.h;
+    err line "%s %s: 256 pixels wide and 8 to 192 high (a multiple of 8), not %d x %d" what path im.w im.h;
   let zx (r, g, b) =       (* (colour 0-7, bright) *)
     let lvl v = if v < 0x6C then 0 else if v < 0xEB then 1 else 2 in
     let r, g, b = lvl r, lvl g, lvl b in
     let c = (if g > 0 then 4 else 0) lor (if r > 0 then 2 else 0) lor (if b > 0 then 1 else 0) in
     c, (r = 2 || g = 2 || b = 2) in
   let px x y = let v = im.rgb.(y * 256 + x) in zx ((v lsr 16) land 255, (v lsr 8) land 255, v land 255) in
-  let scr = Bytes.make 6912 '\000' in
-  for row = 0 to im.h / 8 - 1 do
+  let rows = im.h / 8 in
+  let lines = Bytes.make (im.h * 32) '\000' and attrs = Bytes.make (rows * 32) '\000' in
+  for row = 0 to rows - 1 do
     for col = 0 to 31 do
       let cnt = Hashtbl.create 4 and bright = ref false in
       for y = row * 8 to row * 8 + 7 do
@@ -1561,21 +1562,30 @@ let zx_loading_screen line path =
           Hashtbl.replace cnt c (1 + try Hashtbl.find cnt c with Not_found -> 0)
         done done;
       let cs = Hashtbl.fold (fun c k acc -> (k, c) :: acc) cnt [] |> List.sort compare |> List.rev in
-      if List.length cs > 2 then err line "loading %s: the cell at column %d, row %d has %d colours" path col row (List.length cs);
+      if List.length cs > 2 then err line "%s %s: the cell at column %d, row %d has %d colours" what path col row (List.length cs);
       let paper, ink = match cs with [ (_, p); (_, i) ] -> p, i | [ (_, p) ] -> p, p | _ -> 0, 0 in
-      Bytes.set scr (6144 + row * 32 + col)
-        (Char.chr ((if !bright then 0x40 else 0) lor (paper lsl 3) lor ink));
+      Bytes.set attrs (row * 32 + col) (Char.chr ((if !bright then 0x40 else 0) lor (paper lsl 3) lor ink));
       for y = row * 8 to row * 8 + 7 do
         let v = ref 0 in
         for x = col * 8 to col * 8 + 7 do
           v := (!v lsl 1) lor (if paper <> ink && fst (px x y) = ink then 1 else 0)
         done;
-        (* the screen's address: the third, the line in the cell, the row *)
-        let a = ((y land 0xC0) lsl 5) lor ((y land 7) lsl 8) lor ((y land 0x38) lsl 2) lor col in
-        Bytes.set scr a (Char.chr !v)
+        Bytes.set lines (y * 32 + col) (Char.chr !v)
       done
     done
   done;
+  Bytes.to_string lines, Bytes.to_string attrs, rows
+
+(* game … loading "f.png": the screen's 6912 bytes, the picture at the top *)
+let zx_loading_screen line path =
+  let lines, attrs, rows = zx_picture line "loading" path in
+  let scr = Bytes.make 6912 '\000' in
+  for y = 0 to rows * 8 - 1 do
+    (* the screen's address: the third, the line in the cell, the row *)
+    let a = ((y land 0xC0) lsl 5) lor ((y land 7) lsl 8) lor ((y land 0x38) lsl 2) in
+    Bytes.blit_string lines (y * 32) scr a 32
+  done;
+  Bytes.blit_string attrs 0 scr 6144 (String.length attrs);
   Bytes.to_string scr
 
 (* the MSX's tiles (a pattern and two colours a row of 8) as the
@@ -6531,12 +6541,27 @@ let check (decls : Syntax.decl list) : game =
         (* the header's options zt reads: music, bank (keep is the
            parser's); the others LIBRARY describes are not built (a
            screen's picture, palette, fade; a scene's world W) *)
-        List.iter (fun (k, _) -> if not (List.mem k [ "music"; "bank" ]) then
-                      err 0 "%s %s … %s: not yet (music M and bank N are)" (if sd.screen_ then "screen" else "scene") sd.scname k) sd.sopts;
+        List.iter (fun (k, _) -> if not (List.mem k [ "music"; "bank"; "picture" ]) then
+                      err 0 "%s %s … %s: not yet (music M, bank N and picture \"f.png\" are)" (if sd.screen_ then "screen" else "scene") sd.scname k) sd.sopts;
         (* scene S … bank N: its enter, update and timers in bank N *)
         let sbank = match List.assoc_opt "bank" sd.sopts with
-          | Some (Some e) -> let b = int_of 0 (eval [] e) in check_bank 0 ("scene " ^ sd.scname) b; b
+          | Some (Some e) -> let b = int_of 0 (eval [] e) in check_bank 0 ("scene " ^ sd.scname) b; bank_in 0 b
           | _ -> 0 in
+        (* screen S … picture "f.png" (the Spectrum's): its lines and
+           attributes in the screen's bank, drawn as it begins (after its
+           clearing, before its lines); other machines: not yet *)
+        let picture = match List.assoc_opt "picture" sd.sopts with
+          | Some (Some { e = Str f; _ }) when String.starts_with ~prefix:"zx" !build_target ->
+            let lines, attrs, rows = zx_picture 0 ("screen " ^ sd.scname ^ " picture") f in
+            let label = "t_pic_" ^ sd.scname in
+            let data = lines ^ attrs in
+            define ("pic_" ^ sd.scname) (GRom { sname = "pic_" ^ sd.scname; label; sty = Rom (U8, String.length data); owner = ""; init = None;
+                                                rom = List.init (String.length data) (fun i -> VInt (Char.code data.[i])) }) 0;
+            if sbank > 0 then (banked := (sbank, label) :: !banked; tile_tables := (label, sbank) :: !tile_tables);
+            [ SExpr (mk (Rt ("zx_picture", [ "hl", mk (KStr label) U16; "a", mk (K rows) U8 ])) Void) ]
+          | Some (Some { e = Str _; _ }) -> err 0 "screen %s … picture: the Spectrum's (not yet on %s)" sd.scname !build_target
+          | Some _ -> err 0 "screen %s … picture \"f.png\"" sd.scname
+          | None -> [] in
         let new_scene_proc suffix =
           let p = new_proc (sd.scname ^ "_" ^ suffix) ("p_" ^ sd.scname ^ "_" ^ suffix) None sline in
           (* its vblank: in the interrupt, so in the home *)
@@ -6582,7 +6607,7 @@ let check (decls : Syntax.decl list) : game =
           (* drawn with the display off (the MSX's; the Spectrum has none) *)
           let vshow n = if String.starts_with ~prefix:"zx" !build_target then []
             else [ SExpr (mk (Rt ("zt_vshow", [ "a", mk (K n) U8 ])) Void) ] in
-          pe.body <- set_vars pe @ scene_font sd @ scene_music sd @ vshow 0 @ (if sd.keep then [] else [ SCmd Cls ]) @ shows @ enter @ vshow 1;
+          pe.body <- set_vars pe @ scene_font sd @ scene_music sd @ vshow 0 @ (if sd.keep then [] else [ SCmd Cls ]) @ picture @ shows @ enter @ vshow 1;
           (* every frame: the blinks, the numbers, the on lines, then the
              timers (after, every), each in the order written; the first
              that runs a go closes the frame *)
