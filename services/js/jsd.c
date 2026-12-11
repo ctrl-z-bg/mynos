@@ -30,6 +30,9 @@
  * that the pages' calls into OCaml do not wait on one another's lock.
  */
 
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE            /* (pthread_getattr_np: the stack a thread has) */
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1609,7 +1612,28 @@ static int make_runtime(struct rtstate * rs)
   if (!(rs->gone = calloc(1, sizeof *rs->gone))) { JS_FreeRuntime(rs->rt); rs->rt = NULL; return 0; }
   rs->gone->rt = rs->rt; rs->gone->rs = rs; rs->gone->id = -1; rs->gone->dom_svc = -1;
   JS_SetMemoryLimit(rs->rt, MEMORY);
-  JS_SetMaxStackSize(rs->rt, stack_limit);
+  /* (the stack this thread really has, less a quarter of a megabyte for
+     the C below QuickJS's checks: the limit assumed BIG, a thread with
+     less (an OCaml domain's, its stack not the default asked for) overran
+     it in deep recursion, jsd killed for an invalid memory access in
+     QuickJS's allocator: Reddit's page, twice) */
+  {
+    size_t limit = stack_limit, size = 0;
+    void * base = NULL;
+    pthread_attr_t a;
+    if (pthread_getattr_np(pthread_self(), &a) == 0) {
+      if (pthread_attr_getstack(&a, &base, &size) == 0 && base) {
+        char here;
+        size_t left = (size_t)(&here - (char *)base);
+        if (left > 512 * 1024 && left - 256 * 1024 < limit) limit = left - 256 * 1024;
+        else if (left <= 512 * 1024) limit = left / 2;
+      }
+      pthread_attr_destroy(&a);
+    }
+    static int told;
+    if (!told) { told = 1; mynos_log("jsd: a runtime's thread: a stack of %zu KB, JavaScript given %zu KB\n", size / 1024, limit / 1024); }
+    JS_SetMaxStackSize(rs->rt, limit);
+  }
   JS_SetInterruptHandler(rs->rt, interrupt, rs);
   JS_SetHostPromiseRejectionTracker(rs->rt, rejection, NULL);
   JS_SetModuleLoaderFunc(rs->rt, module_normalize, module_load, NULL);
