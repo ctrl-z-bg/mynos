@@ -147,13 +147,18 @@ static void log_char(char c) {
 
 static int row = 0, col = 0;          /* the cursor */
 static int wrap_pending = 0;          /* the last column was written */
+/* @step syscalls */
 static int saved_row = 0, saved_col = 0;
+/* @end */
 static int cursor_on = 1;
 
 /* attribute of programs' text: VGA colours, from SGR */
+/* @step syscalls */
 static int fg = 7, bg = 0, bold = 0, reverse = 0;
+/* @end */
 static char attr = CHAR_USER_ATTRIB;
 
+/* @step syscalls */
 /* escape sequence parser */
 static int esc_state = 0;             /* 0: text, 1: after ESC, 2: CSI,
                                          3: a control string (OSC...),
@@ -290,6 +295,7 @@ static void sb_push(int r)
 }
 
 static void view_set(int v);
+/* @end */
 
 static void show_cursor(void)
 {
@@ -297,6 +303,7 @@ static void show_cursor(void)
   else update_cursor(ROWS, 0);        /* off the screen */
 }
 
+/* @step syscalls */
 static void view_set(int v)
 {
   int r;
@@ -334,6 +341,7 @@ static void view_set(int v)
   }
   update_cursor(ROWS, 0);             /* no cursor while looking back */
 }
+/* @end */
 
 static void erase(int r, int c0, int c1)    /* row r, columns c0..c1-1 */
 {
@@ -347,14 +355,17 @@ static void erase(int r, int c0, int c1)    /* row r, columns c0..c1-1 */
 static void scroll_up(int top, int n)       /* lines top.. move up by n */
 {
   int r;
+/* @step syscalls */
   if (top == 0 && !on_alternate)
     for (r = 0; r < n && r < ROWS; r++) sb_push(r);
+/* @end */
   for (r = top; r < ROWS; r++) {
     if (r + n < ROWS) kmemcpy(CELL(r, 0), CELL(r + n, 0), 2 * COLUMNS);
     else erase(r, 0, COLUMNS);
   }
 }
 
+/* @step syscalls */
 static void scroll_down(int top, int n)     /* lines top.. move down by n */
 {
   int r;
@@ -363,6 +374,7 @@ static void scroll_down(int top, int n)     /* lines top.. move down by n */
     else erase(r, 0, COLUMNS);
   }
 }
+/* @end */
 
 static void newline(void)
 {
@@ -399,6 +411,7 @@ static int control(char c)
   return 0;
 }
 
+/* @step syscalls */
 static void update_attr(void)
 {
   int f = fg | (bold ? 8 : 0), b = bg;
@@ -606,7 +619,9 @@ static void term_char(char c)
   }
   if (!control(c) && (unsigned char)c >= ' ') put(c, attr);
 }
+/* @end */
 
+/* @step ipc */
 /* ---- the kernel's log: its messages (printk, the log call), kept in a
    ring for programs to read (native call 35: log, the Log window). A
    position counts every byte ever logged; the ring holds the last
@@ -629,18 +644,26 @@ int _mynos_syscall_klog(uint32_t from, char * buf, uint32_t max) {
   for (i = 0; i < n; i++) buf[i] = klog[(from + i) % KLOG_SIZE];
   return (int)n;
 }
+/* @end */
 
 void _print_char(char c, char attrib) {
   log_char(c);
   if (attrib == CHAR_KERNEL_ATTRIB) {
+/* @step ipc */
     klog[klog_total % KLOG_SIZE] = c;
     klog_total++;
+/* @end */
     if (!kernel_on_screen)
       return;
+/* @step syscalls */
     if (view) view_set(0);
+/* @end */
     if (!control(c)) put(c, attrib);
-  } else
+  }
+/* @step syscalls */
+  else
     term_char(c);
+/* @end */
   show_cursor();
 }
 

@@ -166,9 +166,5 @@ processes born and ended. It comes with the IPC step, and its tours
 will read it as timelines. Step 6's tour makes its timeline of the
 scheduler with a breakpoint on `switchTo`.
 
-Open points:
-- `video.c` comes whole in step 1, but most of it is a VT100 terminal
-  for programs. Markers in `video.c` would leave only `printk`'s path in
-  step 1 and the terminal for later.
-- A file not yet in any step is named in its stubs as "not in the
-  tutorial yet".
+A stub of a file that is in no step says so: "not in the tutorial yet".
+Since step 9 there is none.

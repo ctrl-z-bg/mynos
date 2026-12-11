@@ -2140,3 +2140,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   `tutorial/modules`), then lists from the kernel's tables the
   processes, their CPU time, the ports and the open channels. The
   tutorial's nine steps are complete (mynos-eq6p).
+- **2026-12-11** — Tutorial: `video.c` cut with markers, so that step 1
+  holds only printk's path (239 of 657 lines; the VT100 terminal, UTF-8,
+  the font and the scrollback come with step 7, the kernel's log with
+  step 8), and `main.c`'s `tsksw`, `calibratingDelayLoop` and a 2002
+  debug helper marked for their steps: steps 1 and 2 build with no
+  stubs. A tour for step 3 (the bitmap, the GDT decoded, the frames
+  behind it, the kernel's 255 tables) (mynos-eq6p).

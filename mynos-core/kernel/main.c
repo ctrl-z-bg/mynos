@@ -53,12 +53,15 @@
 #include "ipc/ipc.h"
 #include "softtaskswitch.h"
 
+/* @step memory */
 void __print_free_phy_pages() {
   printk("(adesso ci sono ");
   print_uint(__number_of_free_physical_pages);
   printk(" pagine fisiche non allocate)\n\n");
 }
+/* @end */
 
+/* @step processes */
 extern void softReset();
 
 extern process_descriptor_t * processTable[];
@@ -126,6 +129,7 @@ void tsksw() {
   __asm__ volatile ("ltrw (idle_tssd_selector)\n");
 
 }
+/* @end */
 
 #ifdef RAMDISK
 void * ramdisk;
@@ -228,7 +232,9 @@ void mynos_main(multiboot_info_t *boot_info) {
   //boot_info_global = boot_info;
 
   clear_screen();
+/* @step syscalls */
   video_font_init();
+/* @end */
   printk("Welcome to MyNOS " MYNOS_VERSION " (i386)\n\n");
 
 /* @step memory */
@@ -484,6 +490,7 @@ void mynos_main(multiboot_info_t *boot_info) {
 /* @end */
 }
 
+/* @step interrupts */
 void calibratingDelayLoop() {
   ulong32_t delaycount = 0;
 
@@ -492,3 +499,4 @@ void calibratingDelayLoop() {
   print_ulong(delaycount);
   printk("]\n");
 }
+/* @end */

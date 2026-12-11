@@ -74,11 +74,15 @@ paging, which is step 2's.
 constraints `"d"(port)` and `"a"(value)` ask gcc to put the port in
 `dx` and the value in `al`, as `out` wants.
 
-**`video.c`.** For this step, follow only `printk`:
+**`video.c`.** At this step it holds only `printk`'s path, 239 of its
+657 lines:
 - `printk` calls `print_char` for each character;
-- `print_char` sends the character to `log_char`, then writes it at
-  `CELL(row, col)` with the kernel's colour;
-- `update_cursor` moves the hardware cursor.
+- `print_char` (`_print_char` with the kernel's colour) sends the
+  character to `log_char`, then `control` handles `\n`, `\r`, `\b` and
+  tabs, and `put` writes the others at `CELL(row, col)`;
+- `newline` moves to the next line, and scrolls the screen up at the
+  bottom (`scroll_up`);
+- `show_cursor` and `update_cursor` move the hardware cursor.
 
 `log_char` sets COM2 up the first time:
 - no interrupts;
@@ -88,11 +92,14 @@ constraints `"d"(port)` and `"a"(value)` ask gcc to put the port in
 Then for each character it waits until the transmitter is empty (bit 5
 of the line status register, port `0x2FD`).
 
-The rest of `video.c` (the escape sequences, UTF-8, the alternate
-screen) is for programs and comes later.
+The rest of `video.c` is for programs, and comes with them in step 7:
+a VT100 terminal (the escape sequences, the colours, the alternate
+screen), UTF-8 shown with VGA's font, six glyphs redrawn
+(`video_font_init`), and the scrollback. The kernel's own log, which
+programs read with a native call, comes in step 8.
 
-**`main.c`.** `mynos_main` does only `cli`, `clear_screen()`,
-`video_font_init()` and `printk("Welcome ...")` at this step.
+**`main.c`.** `mynos_main` does only `cli`, `clear_screen()` and
+`printk("Welcome ...")` at this step.
 
 ## Build, boot, check
 
@@ -107,10 +114,9 @@ Welcome to MyNOS 1.0.1+38-tutorial-2c8426aa (i386)
 ok    Welcome to MyNOS
 ```
 
-The build makes 10 stubs. Look at them in
-`tutorial/out/step1/mynos-core/kernel/stubs.c`. `video.c` refers to
-`__mem_userArea`, which step 3 writes, and to `processTable`, which is
-not in the tutorial yet. None is reached at this step.
+The build makes no stubs: these five files need nothing of later steps.
+From step 3 on, `tutorial/out/stepN/mynos-core/kernel/stubs.c` holds
+them.
 
 ## The tour
 

@@ -125,8 +125,9 @@ the middle of `add`, and call `add` itself.
 tutorial/check-step.sh 5
 ```
 
-16 stubs, as in step 4. The scheduler's part of `pit_handler` is not
-compiled yet; `time.c`'s sleeping needs `timerQueueInsert`.
+15 stubs, as in step 4, but not the same: `random_event` is written
+now, and `time.c`'s sleeping needs `timerQueueInsert`. The scheduler's
+part of `pit_handler` is not compiled yet.
 
 Under QEMU's default processor the third line says "no RDRAND":
 `qemu32` does not announce it. MyNOS itself runs with

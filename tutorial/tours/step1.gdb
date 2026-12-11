@@ -18,9 +18,8 @@ printf "paging: %s (CR0 bit 31)\n", ($cr0 & 0x80000000) ? "on" : "off"
 
 echo \n== 3. After printk: the text screen at 0xb8000, a character and its\n
 echo ==    colour for each place (0x0a: light green on black)\n
-break video_font_init
+break printk
 continue
 finish
-next
 x/12xh 0xb8000
 printf "%c%c%c%c%c%c%c\n", *(char*)0xb8000, *(char*)0xb8002, *(char*)0xb8004, *(char*)0xb8006, *(char*)0xb8008, *(char*)0xb800a, *(char*)0xb800c

@@ -89,7 +89,30 @@ Follow `init_memory()` (`mem/mem.c`) from the top:
 tutorial/check-step.sh 3
 ```
 
-Now 14 stubs, all of later steps or of files not in the tutorial yet.
+Now 11 stubs, all of later steps: the semaphores, the processes, the
+scheduler, the trace.
+
+## The tour
+
+```sh
+tutorial/tour.sh 3
+```
+
+It stops four times:
+1. **At `init_memory`:** the boot loader's GDT, at a BIOS address, and
+   the selectors it left in CS and DS.
+2. **At `_init_gdt`:** the bitmap, built: its address and size, the free
+   pages, and its first bytes. Up to 4 MB every page is taken (`0xff`),
+   then all are free. The DMA area is inside the first 4 MB.
+3. **After `_init_gdt`:** QEMU's GDTR now points at `0x400000`, 16 pages
+   that `__OS_askPages` gave. The four flat descriptors, decoded: base 0,
+   a limit of 4 GB counted in pages, DPL 0 for the kernel's and 3 for the
+   users', code and data. Then the frames behind the GDT's first two
+   pages, read through the window on the page tables (step 2's entry
+   1023).
+4. **Before `pmem_createPhyMemManager`:** the directory's present
+   entries, 0 to 254 and step 2's two; entry 255 empty; and the free
+   pages, 16 and 254 fewer.
 
 ## In the book
 
