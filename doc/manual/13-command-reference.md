@@ -1028,6 +1028,29 @@ out and in, written back.
 
 ---
 
+### MD5SUM
+
+**Purpose** Prints files' MD5 sums, to check a copy.
+
+**Syntax** `md5sum FILE...`
+
+**Type** Built in.
+
+**Description** For each file, its MD5 sum in hexadecimal, two spaces and
+its name, as Linux's `md5sum` prints them: a file copied to or from MyNOS
+(`scp`, a card) compared with its original on the other machine, without
+copying it back. MD5 tells a damaged copy from a good one; it is no
+protection against a copy changed on purpose.
+
+**Examples**
+
+```
+mynos:/$ md5sum /disk/kernel8.img
+3f8e2c...  /disk/kernel8.img
+```
+
+---
+
 ### MKDIR
 
 **Purpose** Makes directories.

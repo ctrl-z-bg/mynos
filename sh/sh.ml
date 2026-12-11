@@ -314,7 +314,7 @@ let rec run_program ?(background = false) ?(env = []) ~cmd ~io file args =
 (* ---- built-in commands ---- *)
 
 let builtins = [ "cd"; "pwd"; "cat"; "head"; "tail"; "ls"; "cp"; "mv"; "rm"; "mkdir";
-                 "rmdir"; "touch"; "env"; "which"; "sleep";
+                 "rmdir"; "touch"; "md5sum"; "env"; "which"; "sleep";
                  "free"; "ps"; "kill"; "jobs"; "fg"; "bg"; "clear"; "help";
                  "ifconfig"; "ping"; "host"; "wifi"; "ask"; "keymap"; "version"; "nproc"; "service"; "date" ]
 let is_builtin name = List.mem name builtins
@@ -397,7 +397,7 @@ let copy src dst =
 let help out =
   output_string out
     "MyNOS sh. Built in: cd pwd echo cat head tail [-n N] ls [-l] [-a] cp mv rm\n\
-     mkdir rmdir touch \
+     mkdir rmdir touch md5sum \
      export unset env which source free nproc ps kill clear help exit version;\n\
      Ctrl-C ends the program running, Ctrl-Z stops it: fg goes on with it, bg\n\
      too, in the background, as PROGRAM & starts one ($! its pid); jobs: them;\n\
@@ -592,8 +592,8 @@ let ask_context () =
      pipes |, file name patterns, test, printf. It \
      is not bash: no arrays, no [[ ]]. There are no sed and awk.";
     "Built in: cd pwd echo cat head tail ([-n N] [FILE...]: the first or last N \
-     lines, 10 by default) ls (ls -l: sizes) cp mv rm mkdir rmdir touch \
-     export unset env which source free nproc clear help exit true false; \
+     lines, 10 by default) ls (ls -l: sizes) cp mv rm mkdir rmdir touch md5sum (FILE...: \
+     each one's MD5, as Linux's md5sum) export unset env which source free nproc clear help exit true false; \
      ifconfig, ping HOST [COUNT], host NAME (DNS), wifi [scan | connect NAME \
      [PASSPHRASE] | disconnect | on | off] (a Raspberry Pi's Wi-Fi). Programs: fetch [-i] [-o \
      FILE] [-H 'Name: value'] [-d DATA] URL (HTTP and HTTPS); llm QUESTION \
@@ -741,6 +741,11 @@ let rec builtin name args (io : Script.io) out =
    | "rmdir", _ -> each Sys.rmdir
    | "touch", _ ->
      each (fun f -> close_out (open_out_gen [ Open_wronly; Open_creat; Open_append ] 0o644 f))
+   | "md5sum", _ :: _ ->
+     (* each file's MD5, as Linux's md5sum prints it ("HASH  FILE"):
+        a copy checked against its original, on another machine too
+        (Digest: OCaml's, in C) *)
+     each (fun f -> Printf.fprintf out "%s  %s\n" (Digest.to_hex (Digest.file f)) f)
    | "env", _ ->
      let l = Hashtbl.fold (fun k v acc -> (k ^ "=" ^ v) :: acc) vars [] in
      List.iter (fun s -> output_string out (s ^ "\n")) (List.sort compare l)
