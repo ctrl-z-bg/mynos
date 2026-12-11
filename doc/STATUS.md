@@ -2068,3 +2068,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   Python 3.14 `wave` refuses: the check failed with the sound there) and
   takes each tone within 5% (QEMU's recording runs up to 4% off on a
   loaded host), as main does (tests/sound/recorded.py, mynos-m1kl).
+- **2026-12-11** — README: a section on the kernel tutorial, which lives
+  on its own branch, `tutorial` (the owner's choice: it is not merged
+  into `v1.x`, which takes system fixes only; `v1.x` is merged into
+  `tutorial` instead), saying to switch to that branch first
+  (mynos-eq6p).

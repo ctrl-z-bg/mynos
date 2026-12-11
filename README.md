@@ -56,6 +56,26 @@ is described below.
 - [Appendices](doc/manual/appendix-a-microkernel.md): how it works
   inside, from the microkernel to the build and the tests.
 
+## Write the kernel yourself: the tutorial
+
+A tutorial rebuilds MyNOS's 32-bit microkernel, the kernel of the book
+(this `v1.x` branch), in nine steps: the boot and the screen, paging,
+memory, interrupts, time, processes and the scheduler, system calls,
+messages, and at last the whole system booting on the kernel you wrote.
+Each step is built and checked in QEMU, with a guided tour in gdb, and
+some with a bug hunt from the engineering diary.
+
+**The tutorial is on its own branch, `tutorial`: switch to it first.**
+Its chapters, scripts and programs are not on this branch.
+
+```sh
+git clone https://github.com/ctrl-z-bg/mynos.git    # if you have not yet
+cd mynos
+git checkout tutorial
+```
+
+Then start from [`tutorial/README.md`](https://github.com/ctrl-z-bg/mynos/blob/tutorial/tutorial/README.md).
+
 ## Screenshots
 
 The graphical session as it starts: every window is a separate process,
