@@ -277,6 +277,7 @@ type svg_kept = { mutable sw : int; mutable sh : int; s_url : string; mutable s_
 type recorded = {
   r_x : int; r_y : int; r_cw : int; r_fw : int option; r_fh : int option; r_valign : int; r_cbh : int option;
   r_legacy : Style.align option; r_clip : (int * int * int * int) option; r_own : bool;
+  r_zctx : (int * int) list;   (* the stacking context it was laid out in: a replay only in the same *)
   r_items : item array; r_zkeys : (int * int) list array; r_okeys : int list array; r_links : link array; r_hits : hit array; r_frags : hit array;
   r_anchors : (string * int) list; r_unsized : string list; r_grids : (int * (string * string)) list;
   r_scrollers : (int * scroller) list;
@@ -2305,6 +2306,9 @@ let stats_dry_replayed = ref 0   (* measurements' boxes given their last size *)
 let why_not = Array.make 4 0
 let replaying = Sys.getenv_opt "ARIADNE_NO_REPLAY" = None
 let checking = Sys.getenv_opt "ARIADNE_LAYOUT_CHECK" <> None
+(* (the boxes' records kept from layout to layout: prepare_cache;
+   ARIADNE_KEEP_BOXES=0, the last layout's alone, for a comparison) *)
+let keep_boxes = Sys.getenv_opt "ARIADNE_KEEP_BOXES" <> Some "0"
 let on_check_fail : (string -> unit) ref = ref prerr_endline
 let take_stats () =
   let r = (!stats_real, !stats_dry, !stats_measures) in
@@ -2888,7 +2892,7 @@ and block_ o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (st : S
     else if not clean then (why_not.(1) <- why_not.(1) + 1; None)
     else match Hashtbl.find_opt o.replay n.id with
       | Some r when r.r_x = x && r.r_cw = cw && r.r_fw = force_w && r.r_fh = force_h && r.r_valign = valign && r.r_cbh = o.cbh
-                    && r.r_legacy = legacy && r.r_own = own
+                    && r.r_legacy = legacy && r.r_own = own && r.r_zctx = o.zctx
                     && o.clip = Option.map (fun (a, b, c, d) -> (a, b + y - r.r_y, c, d + y - r.r_y)) r.r_clip -> Some r
       | Some _ -> why_not.(3) <- why_not.(3) + 1; None
       | None -> why_not.(2) <- why_not.(2) + 1; None in
@@ -2926,7 +2930,7 @@ and block_ o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (st : S
       take (List.length l - n0) l in
     Hashtbl.replace o.recorded_ n.id
       { r_x = x; r_y = y; r_cw = cw; r_fw = force_w; r_fh = force_h; r_valign = valign; r_cbh = cbh_in; r_legacy = legacy;
-        r_clip = o.clip; r_own = own; r_items = slice o.items_ m.mi; r_zkeys = slice o.zkeys_ m.mi;
+        r_clip = o.clip; r_own = own; r_zctx = o.zctx; r_items = slice o.items_ m.mi; r_zkeys = slice o.zkeys_ m.mi;
         r_okeys = slice o.okeys_ m.mi; r_links = slice o.links_ m.ml;
         r_hits = slice o.hits_ m.mh; r_frags = slice o.frags_ m.mf; r_anchors = fresh o.anchors_ m.ma;
         r_unsized = fresh o.unsized_ nu; r_grids = fresh o.grids_ ng; r_scrollers = fresh o.scrollers_ m.ms;
@@ -5341,16 +5345,27 @@ let prepare_cache ?(tracked = false) c ~image ~width ~height (styles : Style.sty
     pass 0 in
   (* an element's own state: as it was laid out (its style the same, the
      scripts not changed it, its picture, its font) *)
+  (* its ::before and ::after as they were too, their styles and their
+     text: a pseudo-element's own change (YouTube's drawer's ::after, made
+     position: fixed when it opens) leaves its element's style the same, and
+     its box's record was replayed without it *)
+  let pseudos_same prev (n : Dom.node) =
+    let same = List.for_all (fun w -> match Style.pseudo prev n w, Style.pseudo styles n w with
+        | None, None -> true
+        | Some (a, ta), Some (b, tb) -> ta = tb && Style.equal_but_custom a b
+        | _ -> false) [ "before"; "after" ] in
+    if not same && prof_on then dirty_note "pseudo-element";
+    same in
   let own_clean prev (n : Dom.node) =
     match n.kind with
     | Dom.Element _ ->
-      let same_style = match Style.get prev n, Style.get styles n with
+      let same_style = (match Style.get prev n, Style.get styles n with
         | Some a, Some b ->
           let eq = Style.equal_but_custom a b in
           if not eq && prof_on then dirty_note ("style " ^ first_unequal_field a b);
           eq
         | None, None -> true
-        | _ -> if prof_on then dirty_note "style gained or lost"; false in
+        | _ -> if prof_on then dirty_note "style gained or lost"; false) && pseudos_same prev n in
       let ch = match changed with Some c -> Hashtbl.mem c n.id | None -> true in
       if ch && prof_on then dirty_note "changed";
       let pic = same_style && not ch && pic_changed n in
@@ -5444,7 +5459,7 @@ let prepare_cache ?(tracked = false) c ~image ~width ~height (styles : Style.sty
       let own = match n.kind with
         (* (an SVG <use>: by what it refers to, after the walk) *)
         | Dom.Element _ ->
-          let same_style = match Style.get prev n, Style.get styles n with
+          let same_style = (match Style.get prev n, Style.get styles n with
            (* the same style, or an equal one (a cascade made anew, after a
               sheet a script added: most elements' values are the ones they
               were, and their measures stand) *)
@@ -5456,7 +5471,7 @@ let prepare_cache ?(tracked = false) c ~image ~width ~height (styles : Style.sty
              if not eq && prof_on then dirty_note ("style " ^ first_unequal_field a b);
              eq
            | None, None -> true
-           | _ -> if prof_on then dirty_note "style gained or lost"; false in
+           | _ -> if prof_on then dirty_note "style gained or lost"; false) && pseudos_same prev n in
           let ch = Hashtbl.mem changed n.id in
           if ch && prof_on then dirty_note "changed";
           let reshaped = not tree_same && begin
@@ -5498,6 +5513,17 @@ let prepare_cache ?(tracked = false) c ~image ~width ~height (styles : Style.sty
       Hashtbl.replace c.c_shapes n.id (shape n);
       List.iter walk (Nodes.flat_children n) in
     walk doc);
+  (* the boxes recorded, kept from layout to layout as the measures are:
+     a dirty one's record dropped (its subtree changed, or its style, its
+     picture, its font), the others standing till their box is laid out
+     again. Only the last layout's kept, a box replayed kept its own record
+     and lost its descendants': the next change within it had them all
+     laid out anew (YouTube's ytd-app, 90 boxes a forced layout, 22 ms on
+     AArch64; mynos-x90v). The nodes gone, theirs dropped at a walk of all *)
+  (match c.c_dirty with
+   | Some d -> Hashtbl.iter (fun id () -> Hashtbl.remove c.c_boxes id) d
+   | None -> Hashtbl.reset c.c_boxes);
+  if !nodes_seen then Hashtbl.filter_map_inplace (fun id r -> if Hashtbl.mem c.c_nodes id then Some r else None) c.c_boxes;
   (* (read before the walk: a change meanwhile is seen next time) *)
   c.c_mutations <- mutations; c.c_font_gen <- font_gen; c.c_lost_gen <- lost_gen;
   if !nodes_seen then c.c_nodes_at <- mutations
@@ -5596,7 +5622,7 @@ let rec layout ?(image = fun _ -> None) ?natural ?cache ?changed ?tracked ?(scro
             vw = width; vh = height; dry = 0; clamp = None; firstbl = -1; lastbl = -1; item_bl = false; clip = None; cbh = Some height; op = 255; measures;
             intrinsics; abs = [ ref [] ]; image;
             natural = (match natural with Some f -> f | None -> fun u -> Option.map natural_of_size (image u)); unsized_ = []; grids_ = []; grid_names = ([], 0, [], 0); caller = None;
-            svgs; svg_was; replay; dirty; recorded_ = Hashtbl.create (if cache = None then 1 else 256); sealed_i = []; sealed_h = []; sealed_f = []; scroll_of; scrollers_ = [];
+            svgs; svg_was; replay; dirty; recorded_ = (match cache with Some _ when replaying && keep_boxes -> replay | _ -> Hashtbl.create (if cache = None then 1 else 256)); sealed_i = []; sealed_h = []; sealed_f = []; scroll_of; scrollers_ = [];
             zkey = []; zctx = []; zkeys_ = Buf.create (); oprefix = []; oseq = 0; absn = 0; okeys_ = Buf.create (); item_keys = Hashtbl.create 64 } in
   ph "prepare";
   let root = Dom.find (fun n -> Dom.is_html n "html") doc in

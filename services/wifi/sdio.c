@@ -23,6 +23,13 @@
  * pinctrl-bcm2712.c); WL_ON the BCM2712's GPIO 28 (its "gio" block,
  * gpio-brcmstb.c's registers), as bcm2712-rpi-5-b.dts says.
  *
+ * A Zero 2 W's (mynos-b66o.4) is the same Arasan in a BCM2837 (0x3F300000:
+ * the SD card on the SDHOST, sdhcid), on the same pins, whose pulls are the
+ * BCM2835's (GPPUD and GPPUDCLK); WL_ON is the processor's GPIO 41 (the
+ * device tree's line names: WL_ON, BT_ON, WIFI_CLK on 41-43), the chip's
+ * 32 kHz clock GPCLK2 on GPIO 43 (ALT0), both set by the firmware at boot:
+ * the chip is turned off and on again, as Linux's mmc-pwrseq-simple does.
+ *
  * The controller is driven as sdhcid drives the same one on a Pi 3: a
  * 32-bit word at a time, polled, the data through its port (PIO), a write
  * followed by two of the card's clock periods while that clock is slow.
@@ -42,8 +49,10 @@
 #include <mynos.h>
 #include "sdio.h"
 
-#define GPIO_PHYS 0xFE200000UL
-#define MMC_PHYS  0xFE300000UL
+/* the board, set before sdio_init: a BCM2837 (a Zero 2 W) */
+int sdio_bcm2837;
+#define GPIO_PHYS (sdio_bcm2837 ? 0x3F200000UL : 0xFE200000UL)
+#define MMC_PHYS  (sdio_bcm2837 ? 0x3F300000UL : 0xFE300000UL)
 /* a Pi 5's */
 #define SDIO2_PHYS   0x1001100000UL
 #define PINCTRL_PAGE 0x107D504000UL       /* its pin multiplexer at 0x100 */
@@ -206,14 +215,32 @@ static int set_clock(unsigned int hz)
   return 0;
 }
 
+/* a BCM2835's pulls (GPPUD 0x94, GPPUDCLK1 0x9C: pins 32-53): mode 0
+   none, 2 up, for the pins of mask (bit 0: pin 32) */
+static void pull_2835(unsigned int mode, unsigned int mask)
+{
+  gpio[0x94 / 4] = mode;
+  udelay(5);
+  gpio[0x9C / 4] = mask;
+  udelay(5);
+  gpio[0x94 / 4] = 0;
+  gpio[0x9C / 4] = 0;
+}
+
 /* GPIO 34-39 to the SDHCI (ALT3); 35-39 (CMD, DAT0-3) pulled up, 34 (the
    clock) not (the BCM2711's pull registers: two bits a pin, 1 up) */
 static void pins(void)
 {
-  unsigned int f3 = gpio[0x0C / 4], pull = gpio[0xEC / 4];
+  unsigned int f3 = gpio[0x0C / 4], pull;
   int p;
   for (p = 34; p <= 39; p++) f3 = (f3 & ~(7u << ((p - 30) * 3))) | 7u << ((p - 30) * 3);
   gpio[0x0C / 4] = f3;
+  if (sdio_bcm2837) {
+    pull_2835(0, 1u << (34 - 32));
+    pull_2835(2, 0x1Fu << (35 - 32));
+    return;
+  }
+  pull = gpio[0xEC / 4];
   for (p = 34; p <= 39; p++) {
     pull &= ~(3u << ((p - 32) * 2));
     if (p != 34) pull |= 1u << ((p - 32) * 2);
@@ -243,7 +270,10 @@ static void pins5(void)
 }
 
 /* WL_ON: a Pi 4's the expander's line 1, the firmware's GPIO 129; a Pi
-   5's its GPIO 28 (gio's bank 0: DATA 0x04, IODIR 0x08, 0 an output) */
+   5's its GPIO 28 (gio's bank 0: DATA 0x04, IODIR 0x08, 0 an output); on
+   a BCM2837 the processor's GPIO 41 (an output: GPFSEL4's bits 3-5;
+   GPSET1, GPCLR1), and the chip's 32 kHz clock on GPIO 43 (GPCLK2, ALT0:
+   GPFSEL4's bits 9-11) */
 static int wl_on(int on)
 {
   unsigned int in[2] = { 128 + 1, on ? 1u : 0u }, out[2];
@@ -251,6 +281,18 @@ static int wl_on(int on)
     volatile unsigned int * b = gio + 0x500 / 4;
     b[1] = on ? b[1] | 1u << 28 : b[1] & ~(1u << 28);
     b[2] &= ~(1u << 28);
+    return 0;
+  }
+  if (sdio_bcm2837) {
+    unsigned int f4 = gpio[0x10 / 4];
+    static int said;
+    if (!said++)
+      mynos_log("wifid: GPIO 41 (WL_ON) %s, function %u; GPIO 43 (WIFI_CLK) function %u\n",
+                (gpio[0x38 / 4] >> 9) & 1 ? "high" : "low", (f4 >> 3) & 7, (f4 >> 9) & 7);
+    f4 = (f4 & ~(7u << 3)) | (1u << 3);
+    f4 = (f4 & ~(7u << 9)) | (4u << 9);
+    gpio[0x10 / 4] = f4;
+    gpio[(on ? 0x20 : 0x2C) / 4] = 1u << (41 - 32);
     return 0;
   }
   return pi_property(0x00038041, in, 2, out, 2);

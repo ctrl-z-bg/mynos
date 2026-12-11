@@ -30,6 +30,15 @@
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # input: 60:SPACE 66: 80:UP 600:
+# expect log: say 1
+# expect log: room 55 at 50 96
+# scenario: joystick
+# The Kempston joystick alone: fire starts, up walks north (as north).
+# frames: 700
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
+# kempston: 60:F 66: 80:U 600:
+# expect log: say 1
 # expect log: room 55 at 50 96
 # scenario: hint
 # H: the way to the Minotaur, the key that walks to it (from the
@@ -46,8 +55,9 @@
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_start_room:35
-# input: 60:SPACE 66:
+# input: 60:SPACE 66: 140:SPACE 144:
 # expect log: fight
+# expect log: chamber
 # scenario: escape
 # Straight to the escape (g_start_escape 1): from the Minotaur's room.
 # frames: 300
@@ -58,8 +68,8 @@
 # expect log: escape
 # expect log: room 35 at 50 50
 # scenario: collapse
-# The clock run out (g_left poked to 2): the palace falls.
-# frames: 600
+# The clock run out (g_left poked to 2): the palace falls, its picture.
+# frames: 400
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_start_escape:1
@@ -143,6 +153,16 @@
 # input: 60:SPACE 66:
 # expect log: fresco
 # expect log: room 23 at 50 82
+# scenario: scroll
+# Room 42 (seed 1782's first scroll, in its middle): Theseus walks up to it
+# and takes it; its piece bottom left, the message bottom right.
+# frames: 320
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
+# poke: 30:g_start_room:42
+# input: 60:SPACE 66: 130:UP 260:
+# expect log: scroll 0
+# expect log: say 14
 # scenario: thread
 # Room 0 first entered by its south door (start_came 4), the escape
 # begun there: the thread from that door on through the middle (Theseus
@@ -158,23 +178,46 @@
 # scenario: skip
 # N in the labyrinth: the Minotaur's room, the duel; N again: won, the
 # escape (the thread laid back to the entrance); N again: out.
-# frames: 400
+# frames: 480
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
-# input: 60:SPACE 66: 120:N 124: 200:N 204: 320:N 324:
+# input: 60:SPACE 66: 120:N 124: 160:SPACE 164: 240:N 244: 280:SPACE 284: 400:N 404:
 # expect log: skip to the minotaur
 # expect log: fight
 # expect log: escape
 # expect log: thread
 # expect log: escaped
+# expect log: chamber
+# expect log: shaking
+# scenario: again
+# Won (as skip), then SPACE: the Title, its picture drawn from bank 0.
+# frames: 550
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
+# input: 60:SPACE 66: 120:N 124: 160:SPACE 164: 240:N 244: 280:SPACE 284: 400:N 404: 480:SPACE 484:
+# expect log: escaped
+# scenario: dead
+# The last life lost: Theseus (one life left) put on room 4's spikes
+# (cell 2, 3, art/maze.py's), the room entered: lost in the labyrinth,
+# its picture.
+# frames: 240
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
+# poke: 30:g_start_room:4
+# poke: 160:g_lives:1
+# poke: 160:f_Hero_wx:33
+# poke: 160:f_Hero_wy:49
+# input: 60:SPACE 66:
+# expect log: fallen, lives 0
+# expect log: lost
 # scenario: trail
 # N twice: the Minotaur slain, the escape begun in his room; the thread
 # from his room's middle to the door Theseus came in by (its last frame
 # shows it).
-# frames: 280
+# frames: 360
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
-# input: 60:SPACE 66: 120:N 124: 200:N 204:
+# input: 60:SPACE 66: 120:N 124: 160:SPACE 164: 240:N 244: 280:SPACE 284:
 # expect log: escape
 # expect log: thread
 # scenario: field
@@ -222,7 +265,7 @@
 # input: 60:SPACE 66: 100:DOWN 430: 430:LEFT 560:
 # expect log: room 64 at 50 2
 # expect log: escaped
-game "Knossos" for zx128
+game "Knossos" for zx128 loading "knossos/welcome.png"
 
 use "duel"
 use "knossos"
@@ -234,23 +277,32 @@ tiles greek = txt "knossos/font.txt" palette {'K': white}
 # Theseus's helmet; the spool drawn: knossos/art/icons.py): the axes, the
 # thread, the lives
 tiles icons = txt "knossos/icons.txt" names "axe spool head" palette {'Y': light_yellow, 'R': light_red, 'C': cyan} block 16
-font greek chars " 0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ!'.,:-"
+# the four scrolls' pictures (knossos/art/scrolls.py: block high, strike
+# low, block low, strike high; 12 tiles each), past the font's (128-171)
+# and the icons' (172-183); the duel's vase after them (232-243)
+tiles scrolls = txt "knossos/scrolls.txt" palette {'Y': light_yellow} at 184
+const SC_TILE = 184                         # (their first: at 184)
+font greek chars " 0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ!'.,:-?"
 
 # the labyrinth's music: eerie; the escape's: the palace falling, the clock
 # running; the quake's rumble (the audio bank, with the duel's sound)
 song labyrinth_m = mml "knossos/sound/labyrinth.mml" bank auto
 song escape_m = mml "knossos/sound/escape.mml" bank auto
+song death_m = mml "knossos/sound/death.mml" bank auto     # the owner's cues (art/cues.py)
+song victory_m = mml "knossos/sound/victory.mml" bank auto
 sfx rumble = tone volume [8, 11, 13, 14, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0] period [31, 31, 30, 31, 31, 30, 31, 31, 31, 30, 31, 31, 31, 31, 31, 31, 31, 31, 31] noise bank auto
 
 # H: the way to the Minotaur (the owner: "a cheat hint"); N: on to the
 # next part (a cheat: the labyrinth to the Minotaur, the duel won, out of
 # the falling palace; Esc is the emulator's, it quits)
 controls:
+    stick move = cursors, keys "QAOP", joy 1      # the Kempston joystick too
+    button fire = key SPACE, key 0, joy 1 a
     button hint = key h
     button skip = key n
     button hold = key f
 
-world palace = iso "knossos/rooms.txt" blocks "knossos/blocks.txt" objects "knossos/objects.txt" cols 7 rows 7 layers 4 ink 6 paper 0 shifts 4 once:
+world palace = iso "knossos/rooms.txt" blocks "knossos/blocks.txt" objects "knossos/objects.txt" cols 7 rows 7 layers 4 ink 6 paper 0 shifts 4 once top 12:
     '#': ashlar
     'f': slab
     '^': spikes
@@ -310,6 +362,7 @@ var oy: u8 = 50
 # 2 east, 3 north, 4 south; 0 never there): the way he came, back
 var came: u8[65]
 var escaping: bool
+var short: bool = false                     # the thread spent before his chamber
 var left: u8 = SECONDS                      # the escape's seconds left
 var last_t: u16 = 0
 var st_on: u8[2]                            # the stones falling (slots 6, 7)
@@ -355,20 +408,27 @@ actor Hero iso walker picture legs turns steps 7 stride 3 foot 14 height 30 x 50
 # time, the door remembered (the thread). The Minotaur's: the duel,
 # Theseus as strong as the axes he found. Escaping: the thread shown
 proc enter_room(r: u8, x: u8, y: u8, side: u8) bank 4:
+    let first: bool = not escaping and came[r] == 0
     if not escaping and came[r] == 0 and (spool > 0 or r == OUTSIDE):
         came[r] = side
         if r != OUTSIDE:
             spool -= 1
             if spool == 0:
                 log "the thread runs out"
-                text 17, 0, "NO THREAD"
-                hint_t = 100
+                if r != lair: short = true
+                set_msg(M_SPENT)
+            elif spool == 3:
+                set_msg(M_SHORT)
     if r == lair and not escaping:
         hero.kill()
         duel_hp = 48 + 6 * axes
+        open_fist = HIGH if foe & 1 != 0 else LOW
+        open_kick = LOW if foe & 2 != 0 else HIGH
+        wise = wisdom
         if duel_hp > FULL: duel_hp = FULL
-        go Fight
+        go Chamber
         return
+    let was: u8 = far()                     # (his distance from the room left)
     room = r
     ex = x
     ey = y
@@ -390,15 +450,43 @@ proc enter_room(r: u8, x: u8, y: u8, side: u8) bank 4:
     hero.up = 0
     hero.shown = false
     lab = 255
-    if r == OUTSIDE: palace.place(3, ariadne, AX, AY, 0)
+    if r == OUTSIDE:
+        bones = false
+        palace.place(3, ariadne, AX, AY, 0)
     else:
         # its labrys, if not taken: on its larnax (furnish's, as built)
         for k in 0 .. LABS:
             if lab_room[k] == r and got & BIT[k] == 0 and not escaping: lab = k
         if lab != 255: palace.place(1, labrys, 16 * top_x + 4, 16 * top_y + 4, 12 * top_z + 12)
+        # its scroll, if not found: in its middle
+        scr = 255
+        for k in 0 .. 4:
+            if scroll_room[k] == r and scrolls_got & BIT[k] == 0 and not escaping: scr = k
+        if scr != 255: palace.place(3, scroll, SCX, SCX, 0)
         if escaping: thread_over(r, side)
-    if not escaping: nearness()
+    if not escaping:
+        nearness()
+        # what he finds, the first time
+        if first and r == ENTRANCE: say(M_PALACE)
+        elif first and has_fresco(r): say(M_FRESCO)
+        elif far() <= 2 and r != OUTSIDE and msg == 0: say(M_NEAR)
+        # what the room holds (the owner's): a scroll, a hero's bones
+        elif first and scr != 255: say(M_KNOWLEDGE)
+        elif first and bones and msg == 0: say(M_BONES + rand(M_BONES_N))
+        # farther from him, nearer: the sound, now and then remarked
+        elif r != OUTSIDE and far() > was and rand(2) == 0: say(M_QUIETER)
+        elif r != OUTSIDE and far() < was and rand(2) == 0: say(M_LOUDER)
+        # and now and then his thoughts, nothing else said
+        elif r != OUTSIDE and msg == 0 and rand(4) == 0: say(M_ROAM + rand(M_ROAM_N))
+    elif r != OUTSIDE and msg == 0 and rand(2) == 0:
+        # the escape (the owner's): near the way out; the thread there
+        # (came: laid through the room), or not
+        if (cell[r] & UNSEEN) + 2 >= (cell[ENTRANCE] & UNSEEN): say(M_OUT + rand(M_OUT_N))
+        elif came[r] != 0 and rand(2) == 0: say(M_THREAD + rand(M_THREAD_N))
+        else: say(M_RUN + rand(M_RUN_N))
     hud()
+    draw_scrolls()
+    if msg != 0: show_msg()
     log "room {} at {} {}", r, x, y
 
 # the courtyard before the palace (outside): an open field of grass; north
@@ -508,6 +596,9 @@ proc nearness() bank 4:
 proc call() bank 4:
     sound roar priority 1 volume 15 - ((far() * 5) >> 3)
     log "the minotaur calls {}", far()
+    # now and then, while he is still faint (FAINT rooms away or more):
+    # what is it? (the player made to listen)
+    if room != OUTSIDE and far() >= FAINT and msg == 0 and rand(2) == 0: say(M_SOUND)
     next_call = ticks + CALL + u16(rand(200))
 
 # the thread across a pit or through spikes on its way (no slab there to
@@ -552,7 +643,93 @@ proc thread_cell(x: u8, y: u8, b: u8) bank 4:
 proc bare(x: u8, y: u8) -> bool bank 4:
     return palace.cell(x, y, 0) == SLAB
 
-# the HUD, two lines: each icon its 2 x 2 tiles, its number beside it
+# messages (mynos-4zav.21): what Theseus finds, bottom right, only in the
+# corner the rooms never draw on (knossos/messages.zt, made by
+# art/messages.py from their texts: their numbers, where their lines go,
+# show_msg, msg_clear): written dark, revealed a letter a step (msg_tick),
+# then a while (MSG_T ticks); a new one in its place; shown again when a
+# room is drawn
+const FAINT = 7                             # rooms away: his call faint
+const MSG_T = 150
+var msg: u8 = 0
+var m_shown: u8 = 0                         # its letters revealed
+var scr: u8 = 255                           # the scroll of the room Theseus is in (255 none)
+var scrolls_got: u8 = 0                     # the scrolls found, a bit each
+var wisdom: u8 = 0                          # how many
+var msg_end: u16 = 0
+
+# message k next (shown with the room about to be drawn)
+proc set_msg(k: u8) bank 4:
+    msg = k
+    m_shown = 0
+    msg_end = ticks + MSG_T
+
+proc say(k: u8) bank 4:
+    set_msg(k)
+    show_msg()
+    log "say {}", k
+
+# its letter n revealed (its cell's colour lit)
+proc reveal_at(n: u8) bank 0:
+    let k: u8 = n
+    for i in ML_AT[msg - 1] .. ML_AT[msg]:
+        if k < ML_L[i]:
+            ula.attr(ML_C[i] + k, ML_R[i], ML_A[msg])
+            return
+        k -= ML_L[i]
+
+# its first n (shown again, a room drawn)
+proc reveal(n: u8) bank 0:
+    for i in 0 .. n: reveal_at(i)
+
+proc msg_letters() -> u8 bank 0:
+    let t: u8 = 0
+    for i in ML_AT[msg - 1] .. ML_AT[msg]: t += ML_L[i]
+    return t
+
+# a letter more each step; then its while; then gone
+proc msg_tick() bank 0:
+    if msg == 0: return
+    if m_shown < msg_letters():
+        reveal_at(m_shown)
+        m_shown += 1
+        msg_end = ticks + MSG_T
+    elif ticks - msg_end < 1000:
+        msg = 0
+        msg_clear()
+
+# the scrolls found (mynos-4zav.23), bottom left (the corner the rooms
+# never draw on: columns 0-7, rows 18-23), two by two: the fist's pair
+# yellow (block high, and where he is then open), the kick's grey (block
+# low, and where then): the pictures as this Minotaur fights (foe); each
+# scroll its piece
+const SCX = 52                              # a scroll's place: the room's middle
+# a tile's colours, its yellow grey (white without BRIGHT): ink or paper,
+# whichever the tile made it (a tile mostly lit has the yellow as its paper)
+proc greyed(a: u8) -> u8 bank 4:
+    let ink: u8 = a & 7
+    let paper: u8 = (a >> 3) & 7
+    if ink == 6: ink = 7
+    if paper == 6: paper = 7
+    return ink | (paper << 3)
+proc draw_scrolls() bank 4:
+    for k in 0 .. 4:
+        if scrolls_got & BIT[k] != 0:
+            let pic: u8 = k                 # block high, then strike: low (1) or high (3)
+            if k == 1 and foe & 1 != 0: pic = 3
+            if k == 3:
+                pic = 3
+                if foe & 2 != 0: pic = 1
+            let c0: u8 = (k & 1) * 4
+            let r0: u8 = 18 + (k >> 1) * 3
+            for j in 0 .. 3:
+                for i in 0 .. 4:
+                    tile c0 + i, r0 + j, SC_TILE + 12 * pic + 4 * j + i
+                    if k >= 2: ula.attr(c0 + i, r0 + j, greyed(ula.attr_at(c0 + i, r0 + j)))
+
+# the HUD, two lines, in the top corners (the room's back corner between
+# them): the axes left, the thread and the lives right; each icon its 2 x
+# 2 tiles, its number beside it
 proc icon(c: u8, t: u8) bank 4:
     tile c, 0, t
     tile c + 1, 0, t + 1
@@ -565,52 +742,90 @@ proc hud() bank 4:
         text 0, 1, "TIME"
         number 5, 1, left digits 3
         text 8, 1, "  "
-        text 12, 0, "            "
-        text 12, 1, "            "
+        text 21, 0, "     "
+        text 21, 1, "     "
     else:
         # each its colour: the axes gold, the thread red, the lives cyan
         icon(0, icons.axe)
         color light_yellow on black
         number 3, 1, axes digits 1
         text 5, 1, "OF 8"
-        icon(12, icons.spool)
+        icon(21, icons.spool)
         color light_red on black
-        number 15, 1, spool digits 2
+        number 24, 1, spool digits 2
     icon(27, icons.head)
     color cyan on black
     number 30, 1, lives digits 1
     color white on black
 
-screen Title music labyrinth_m bank 4:
+# a new game: its values, its labyrinth, the thread for it
+proc new_game() bank 4:
+    got = 0
+    axes = 0
+    lives = 3
+    escaping = false
+    short = false
+    msg = 0
+    scrolls_got = 0
+    wisdom = 0
+    labyrinth()
+    spool = (cell[ENTRANCE] & UNSEEN) + 1 + ROAM
+    log "spool {}", spool
+
+# the first screen: the loading screen's picture (game … loading: the
+# palace, Theseus at its gate, Ariadne's thread, the Minotaur deep in it)
+# kept, the instructions under it; after a game, the Title draws it again
+screen Welcome keep music labyrinth_m bank 4:
     music volume 15
-    text center 4, "KNOSSOS"
-    text center 6, "THESEUS IN THE LABYRINTH"
-    text 2, 9, "FIND THE MINOTAUR AT ITS HEART"
-    text 1, 11, "THE DOUBLE AXES MAKE YOU STRONG"
-    text 4, 18, "H SHOWS THE WAY  N SKIPS"
-    text 3, 14, "CURSORS WALK  SPACE JUMPS"
-    text 1, 16, "THE SPIKES AND PITS TAKE A LIFE"
-    blink 10, 20, "PRESS SPACE" every 8
+    color light_yellow on black
+    text center 13, "KNOSSOS"
+    color white on black
+    text 1, 15, "FIND THE MINOTAUR AT ITS HEART"
+    text 0, 16, "THE DOUBLE AXES MAKE YOU STRONG"
+    text 0, 17, "THE SPIKES AND PITS TAKE A LIFE"
+    text 3, 18, "SCROLLS TELL HOW TO FIGHT"
+    color cyan on black
+    text center 20, "SPACE JUMPS AND FIGHTS"
+    color white on black
+    blink 10, 22, "PRESS SPACE" every 8
     after 1: log "title"
     on fire:
-        got = 0
-        axes = 0
-        lives = 3
-        escaping = false
-        labyrinth()
-        spool = (cell[ENTRANCE] & UNSEEN) + 1 + ROAM
-        log "spool {}", spool
+        new_game()
+        if start_escape != 0: go Escape
+        else: go Play
+
+# after a game: the same, its picture kept in bank 0 (drawn as it begins)
+screen Title picture "knossos/welcome.png" music labyrinth_m bank 0:
+    music volume 15
+    color light_yellow on black
+    text center 13, "KNOSSOS"
+    color white on black
+    text 1, 15, "FIND THE MINOTAUR AT ITS HEART"
+    text 0, 16, "THE DOUBLE AXES MAKE YOU STRONG"
+    text 0, 17, "THE SPIKES AND PITS TAKE A LIFE"
+    text 3, 18, "SCROLLS TELL HOW TO FIGHT"
+    color cyan on black
+    text center 20, "SPACE JUMPS AND FIGHTS"
+    color white on black
+    blink 10, 22, "PRESS SPACE" every 8
+    after 1: log "title"
+    on fire:
+        new_game()
         if start_escape != 0: go Escape
         else: go Play
 
 scene Play music labyrinth_m bank 4:
     enter:
         icons.load()
+        scrolls.load()
         if not hero.alive: spawn Hero()
-        if start_room == OUTSIDE: enter_room(OUTSIDE, 50, 50, 4)
+        if start_room == OUTSIDE:
+            enter_room(OUTSIDE, 50, 50, 4)
+            say(M_ARIADNE)                  # (the owner's: hers, in her colour)
         else: enter_room(start_room, 50, 82, 4)
     update:
         palace.update()
+        msg_tick()
         if step(): return
         # his call, when due (ticks past next_call, within a while)
         if ticks - next_call < 1000: call()
@@ -621,17 +836,8 @@ scene Play music labyrinth_m bank 4:
         if pressed hint:
             let w: u8 = 3
             if room != OUTSIDE: w = way(room)
-            if w == 1: text 17, 0, "GO LEFT "
-            elif w == 2: text 17, 0, "GO RIGHT"
-            elif w == 3: text 17, 0, "GO UP   "
-            else: text 17, 0, "GO DOWN "
-            hint_t = 100
+            if w != 0: say(M_GO_LEFT + w - 1)   # (a message, bottom right)
             log "way {}", w
-        if hint_t > 0:
-            hint_t -= 1
-            if hint_t == 0:
-                text 17, 0, "         "
-                hud()
 
 # Theseus in the labyrinth, a step: the doorways (room = N my + mx: only on
 # the floor, through a door; the walls keep him from the edges elsewhere),
@@ -678,9 +884,23 @@ proc step() -> bool bank 4:
             palace.hide(1)
             hud()
             log "labrys {}", axes
+            if axes == LABS: say(M_AXES)
+            else: say(M_AXE)
+    # a scroll: Theseus's box on it
+    if scr != 255:
+        if hero.wx + W > SCX and hero.wx < SCX + 8 and hero.wy + W > SCX and hero.wy < SCX + 8 and hero.wz < 8:
+            scrolls_got |= BIT[scr]
+            wisdom += 1
+            palace.hide(3)
+            log "scroll {}", scr
+            scr = 255
+            draw_scrolls()
+            say(M_SCROLL)
     # spikes underfoot, or a pit
     let under: u8 = palace.cell((hero.wx + 7) >> 4, (hero.wy + 7) >> 4, 0)
     if hero.wz == 0 and (under == SPIKES or under == 0):
+        if under == SPIKES: say(M_SPIKES)
+        else: say(M_PIT)
         fallen()
         return true
     return false
@@ -717,7 +937,8 @@ proc fallen() bank 4:
     lives -= 1
     log "fallen, lives {}", lives
     if lives == 0:
-        go Over
+        if escaping: go Collapse
+        else: go Lost
         return
     enter_room(room, ex, ey, 0)
 
@@ -728,6 +949,7 @@ proc fallen() bank 4:
 scene Escape music escape_m bank 4:
     enter:
         icons.load()
+        scrolls.load()
         music volume 15
         escaping = true
         left = SECONDS
@@ -740,6 +962,7 @@ scene Escape music escape_m bank 4:
         else: enter_room(lair, 50, 50, 0)
     update:
         palace.update()
+        msg_tick()
         if step(): return
         if room == OUTSIDE:
             # out: the clock stopped, no stones; Ariadne waiting
@@ -795,6 +1018,7 @@ proc land(k: u8) bank 4:
     sound rumble priority 1
     if hero.wz < 12 and hero.wx + W > cx * 16 and hero.wx < cx * 16 + 16 and hero.wy + W > cy * 16 and hero.wy < cy * 16 + 16:
         log "knocked out"
+        say(M_STONE)
         sound uh priority 3
         border white
         hero.knock()
@@ -808,27 +1032,89 @@ proc land(k: u8) bank 4:
 # duel again
 proc duel_over(won: bool) bank 4:
     if won:
-        go Escape
+        go Shaking
     else:
         lives -= 1
         if lives == 0: go Over
         else: go Fight
 
-screen Over bank 4:
-    text 11, 11, "GAME OVER"
-    after 100 or fire after 25: go Title
+# the owner's cards (2026-12-11), bright yellow on black (red read poorly), their call white: his chamber's threshold,
+# before the duel; the palace trembling, before the escape (her thread's
+# line only if it reaches his chamber), in the home. SPACE, or a while,
+# goes on
+screen Chamber:
+    after 1: log "chamber"
+    color light_yellow on black
+    text center 4, "AS THESEUS CROSSES"
+    text center 5, "THE THRESHOLD OF THE CHAMBER,"
+    text center 6, "THE NOISE, THE SMELL, THE FEAR"
+    text center 7, "BECOME OVERWHELMING."
+    text center 10, "THIS IS THE DOMAIN OF ASTERION,"
+    text center 11, "THE MINOTAUR OF KNOSSOS!"
+    color white on black
+    text center 15, "PREPARE FOR THE FIGHT"
+    color white on black
+    after 300 or fire after 25: go Fight
 
-screen Escaped bank 4:
+screen Shaking:
+    enter:
+        if not short:
+            color light_yellow on black
+            text center 16, "FOLLOW ARIADNE'S THREAD."
+            color white on black
+    after 1: log "shaking"
+    color light_yellow on black
+    text center 4, "WITH THE DEATH OF ASTERION,"
+    text center 5, "THE VERY FOUNDATIONS OF"
+    text center 6, "THE PALACE BEGIN TO TREMBLE."
+    text center 10, "THE LABYRINTH IS COLLAPSING!"
+    color white on black
+    text center 18, "RUN, THESEUS, RUN!"
+    color white on black
+    after 300 or fire after 25: go Escape
+
+# the last life lost: the owner's picture (Theseus fallen, the Minotaur
+# over him), kept in bank 0 (bank 1 holds the songs and sounds)
+screen Over picture "knossos/death.png" music death_m bank 0:
+    after 1: log "game over"
+    color light_red on black
+    text center 15, "THE BEAST STILL REIGNS"
+    color white on black
+    after 1500 or fire after 50: go Title   # (the cue: 30 s)
+
+# the victory: the owner's picture (Theseus out of the ruins, the
+# Minotaur's head raised, Ariadne running to him), kept in bank 0
+# the last life lost in the labyrinth (spikes, a pit): the owner's
+# picture (a hero's bones by a column, his crested helmet, his shield),
+# a quarter of the screen, kept in bank 1 (the room's pictures' and the
+# songs': room there)
+screen Lost picture "knossos/lost.png" data 0 music death_m bank 4:
+    after 1: log "lost"
+    color light_red on black
+    text center 14, "MANY ENTERED..."
+    text center 16, "STILL NO ONE MADE IT OUT"
+    color white on black
+    after 1500 or fire after 50: go Title   # (the cue: 30 s)
+
+screen Escaped picture "knossos/victory.png" music victory_m bank 0:
+    border black                            # (the escape's shaking stopped)
     after 1: log "escaped"
-    text 6, 8, "THE MINOTAUR IS SLAIN"
-    text 3, 11, "THESEUS COMES OUT OF THE"
-    text 3, 13, "LABYRINTH BY ARIADNE'S THREAD"
-    after 300 or fire after 50: go Title
+    color light_yellow on black
+    text center 14, "THE MINOTAUR IS SLAIN"
+    color white on black
+    text center 17, "THESEUS COMES OUT OF THE"
+    text center 19, "LABYRINTH BY ARIADNE'S THREAD"
+    after 1500 or fire after 50: go Title   # (the cue: 30 s)
 
-screen Collapse bank 4:
+# dead in the escape (the time run out, or the last life lost): the
+# owner's picture (Ariadne weeping by the fallen palace), a quarter of the
+# screen, kept in bank 4 (bank 1 has the songs)
+screen Collapse picture "knossos/collapse.png" music death_m bank 4:
     after 1: log "collapsed"
-    text 6, 10, "THE PALACE FALLS"
-    text 7, 12, "ON THE LABYRINTH"
-    after 200 or fire after 50: go Title
+    color light_red on black
+    text center 14, "THE BEAST IS SLAIN,"
+    text center 16, "BUT NO ONE WINS"
+    color white on black
+    after 1500 or fire after 50: go Title   # (the cue: 30 s)
 
-flow Title -> Play
+flow Welcome -> Play

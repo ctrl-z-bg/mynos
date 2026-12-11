@@ -25,7 +25,12 @@
 # Things to discover (mynos-4zav.21): the bull-leaping fresco, on the
 # north wall right of its door (FRESCO, painted blocks), in FRESCOES rooms:
 # one a third of the way from the entrance to the Minotaur (on the way
-# there: seen), the others anywhere; nothing tall in front of it.
+# there: seen), the others anywhere; nothing tall in front of it. The
+# four scrolls (mynos-4zav.23), each in the middle of a room, spread as
+# the labryses (from the entrance, the labryses and each other). And the
+# Minotaur's kind (foe, from the seed): where he is open after a blocked
+# fist (bit 0: low, or high) and after a blocked kick (bit 1: high, or
+# low): the scrolls show it.
 
 const N = 8                                 # rooms a side
 const ENTRANCE = 63                         # the room nearest us
@@ -34,12 +39,15 @@ const LARNAX = 4                            # blocks.txt's
 const EAST = 64                             # a cell's doors
 const SOUTH = 128
 const UNSEEN = 63                           # its distance not known yet
-const QUART: rom u8[] = [1, 2, 4, 5] bank 4 # the cells off the middle cross, a side
-const CROSS_X: rom u8[] = [3, 3, 2, 4] bank 4   # on it, by the middle
-const CROSS_Y: rom u8[] = [2, 4, 3, 3] bank 4
-const FRESCO = 18                           # blocks.txt's painted ones: the top course, the lower
+const QUART: rom u8[] = [1, 2, 4, 5] # the cells off the middle cross, a side
+const CROSS_X: rom u8[] = [3, 3, 2, 4]   # on it, by the middle
+const CROSS_Y: rom u8[] = [2, 4, 3, 3]
+const FRESCO = 22                           # blocks.txt's painted ones: the top course, the lower
 const FRESCOES = 3
-const BIT16: rom u16[] = [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768] bank 4
+const SKELETON = 18                         # blocks.txt's decorations: the bones (head left, right),
+const PITHOS = 20                           # a storage jar, a lamp
+const LAMP = 21
+const BIT16: rom u16[] = [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768]
 
 var maze_seed: u16 = 0                      # 0: a new labyrinth each game (a test's poke: this one)
 var base: u16 = 1                           # the labyrinth's seed
@@ -51,10 +59,16 @@ var top_x: u8 = 255                         # furnish's first larnax free on top
 var top_y: u8 = 0
 var top_z: u8 = 0
 var used: u16 = 0                           # furnish's cells taken (QUART x QUART)
+var bones: bool = false                     # the room furnished last: a hero's bones in it
 var fresco_room: u8[3]                      # the rooms with the fresco
+var scroll_room: u8[4]                      # each scroll's room
+var md: u8[64]                              # (labyrinth's scratch: each room's distance to the nearest chosen)
+var foe: u8 = 0                             # the Minotaur's kind: 0 as he always was
 
-# the labyrinth made (came[] its scratch: the walk's stack, the search's queue)
-proc labyrinth() bank 4:
+# the labyrinth made (came[] its scratch: the walk's stack, the search's
+# queue). The labyrinth's procedures all in bank 0, the home's second
+# half (bank 4 is full; calls within a bank: no trampoline)
+proc labyrinth() bank 0:
     base = maze_seed
     if base == 0: base = ticks
     seed(base)
@@ -122,33 +136,51 @@ proc labyrinth() bank 4:
         if r != ENTRANCE and r != lair:
             furnish(r, false)
             if top_x != 255: came[r] = 1
+    # (md[r]: room r's distance to the nearest of the entrance and those
+    # chosen so far, kept as each is chosen: one pass a choice)
+    for r in 0 .. 64: md[r] = apart(r, ENTRANCE)
     for k in 0 .. LABS:
         let best: u8 = 0
         let score: u8 = 0
         for r in 0 .. 64:
             if came[r] == 1:
-                let v: u8 = apart(r, ENTRANCE)
-                for j in 0 .. k:
-                    let a: u8 = apart(r, lab_room[j])
-                    if a < v: v = a
-                let s: u8 = 16 * v + ((cell[r] & UNSEEN) >> 2)
+                let s: u8 = 16 * md[r] + ((cell[r] & UNSEEN) >> 2)
                 if s >= score:
                     score = s
                     best = r
         lab_room[k] = best
         came[best] = 0
+        nearest(best)
+    # the scrolls: each in the room farthest from the entrance, the
+    # labryses and the others (not his, not the entrance)
+    for k in 0 .. 4:
+        let best: u8 = 0
+        let score: u8 = 0
+        for r in 0 .. 64:
+            if r != ENTRANCE and r != lair and md[r] > 0 and md[r] >= score:
+                score = md[r]
+                best = r
+        scroll_room[k] = best
+        nearest(best)
+    foe = (base >> 4) & 3
     for r in 0 .. 65: came[r] = 0
     seed(ticks)
-    log "labyrinth {} lair {}", base, lair
+    log "labyrinth {} lair {} foe {}", base, lair, foe
+
+# md[] kept: room m chosen
+proc nearest(m: u8) bank 0:
+    for r in 0 .. 64:
+        let a: u8 = apart(r, m)
+        if a < md[r]: md[r] = a
 
 # room r has the fresco
-proc has_fresco(r: u8) -> bool bank 4:
+proc has_fresco(r: u8) -> bool bank 0:
     for k in 0 .. FRESCOES:
         if fresco_room[k] == r: return true
     return false
 
 # rooms r and m apart: across, and down
-proc apart(r: u8, m: u8) -> u8 bank 4:
+proc apart(r: u8, m: u8) -> u8 bank 0:
     let a: u8 = r & 7
     let b: u8 = m & 7
     let c: u8 = r >> 3
@@ -158,14 +190,14 @@ proc apart(r: u8, m: u8) -> u8 bank 4:
 
 # the neighbour of r by door d (1 west, 2 east, 3 north, 4 south) there,
 # inside the palace and not reached yet
-proc unseen(r: u8, d: u8) -> bool bank 4:
+proc unseen(r: u8, d: u8) -> bool bank 0:
     if d == 1: return r & 7 != 0 and cell[r - 1] & UNSEEN == UNSEEN
     if d == 2: return r & 7 != 7 and cell[r + 1] & UNSEEN == UNSEEN
     if d == 3: return r >= N and cell[r - N] & UNSEEN == UNSEEN
     return r < 56 and cell[r + N] & UNSEEN == UNSEEN
 
 # the door d of r opened: the room beyond
-proc carve(r: u8, d: u8) -> u8 bank 4:
+proc carve(r: u8, d: u8) -> u8 bank 0:
     if d == 1:
         cell[r - 1] = cell[r - 1] | EAST
         return r - 1
@@ -179,7 +211,7 @@ proc carve(r: u8, d: u8) -> u8 bank 4:
     return r + N
 
 # room r's doors: 1 west, 2 east, 4 north, 8 south (the entrance's the way out)
-proc doors(r: u8) -> u8 bank 4:
+proc doors(r: u8) -> u8 bank 0:
     let d: u8 = 0
     if r & 7 != 0 and cell[r - 1] & EAST != 0: d |= 1
     if cell[r] & EAST != 0: d |= 2
@@ -189,7 +221,7 @@ proc doors(r: u8) -> u8 bank 4:
 
 # each room's distance in rooms from room f (a breadth-first search, came[]
 # its queue)
-proc search(f: u8) bank 4:
+proc search(f: u8) bank 0:
     for r in 0 .. 64: cell[r] = (cell[r] & (EAST | SOUTH)) | UNSEEN
     cell[f] = cell[f] & (EAST | SOUTH)
     came[0] = f
@@ -214,7 +246,7 @@ proc search(f: u8) bank 4:
 
 # the way to the Minotaur from room r: the door to a nearer room (1 LEFT,
 # 2 RIGHT, 3 UP, 4 DOWN; 0 his room)
-proc way(r: u8) -> u8 bank 4:
+proc way(r: u8) -> u8 bank 0:
     let d: u8 = cell[r] & UNSEEN
     if d == 0: return 0
     let ds: u8 = doors(r)
@@ -226,8 +258,9 @@ proc way(r: u8) -> u8 bank 4:
 
 # room r's furnishings, from the seed and its number (put: in the palace;
 # else only top_x, top_y, top_z: its first larnax free on top, 255 none)
-proc furnish(r: u8, put: bool) bank 4:
+proc furnish(r: u8, put: bool) bank 0:
     top_x = 255
+    bones = false
     if r == lair:
         if put:
             palace.set(1, 0, 1, MAZE)
@@ -282,13 +315,29 @@ proc furnish(r: u8, put: bool) bank 4:
         let c: u8 = rand(4)
         let b: u8 = SPIKES if rand(2) == 0 else 0
         if put: palace.set(CROSS_X[c], CROSS_Y[c], 0, b)
+    # decorations (mynos-4zav.23), after the rest (the rooms as they were):
+    # a hero's bones on the floor in a room of three, a storage jar and a
+    # lamp in one of four each, in cells off the cross still free
+    if rand(3) == 0:
+        bones = true
+        let c: u8 = free()
+        let b: u8 = SKELETON + rand(2)
+        if put: palace.set(QUART[c & 3], QUART[c >> 2], 0, b)
+    if rand(4) == 0:
+        let c: u8 = free()
+        if put: palace.set(QUART[c & 3], QUART[c >> 2], 0, PITHOS)
+    if rand(4) == 0:
+        let c: u8 = free()
+        if put: palace.set(QUART[c & 3], QUART[c >> 2], 0, LAMP)
     # the coins' labyrinth carved in a back wall
     if put and not fr:
         if r % 5 == 2: palace.set(5, 0, 1, MAZE)
         elif r % 5 == 4: palace.set(0, 5, 1, MAZE)
+    # (the random numbers random again: the stones, the remarks)
+    seed(ticks)
 
 # a cell off the middle cross not taken yet (its number in QUART x QUART)
-proc free() -> u8 bank 4:
+proc free() -> u8 bank 0:
     let c: u8 = rand(16)
     while used & BIT16[c] != 0: c = (c + 1) & 15
     used = used | BIT16[c]

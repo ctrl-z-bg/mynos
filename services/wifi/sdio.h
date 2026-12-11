@@ -19,6 +19,8 @@
 /* the pins, the chip powered (WL_ON), the controller and the card
    initialised, function 1 enabled: 0, or -1 (logged) */
 int sdio_init(void);
+/* 1 on a BCM2837 (a Zero 2 W): set before sdio_init */
+extern int sdio_bcm2837;
 
 /* CMD52: a byte of function fn read (value < 0: the byte, or -1) or
    written (value >= 0: 0, or -1) */

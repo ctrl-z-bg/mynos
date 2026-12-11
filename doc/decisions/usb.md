@@ -72,8 +72,10 @@ packet into (or out of) a ring shared with the class driver, as soundd's
 `open_shared` does, with the same two counters. The controller never
 writes to the class driver's memory: usbd's DMA buffers are its own.
 
-usbd looks at its events every 5 ms, so it keeps 32 packets queued on an
-isochronous endpoint: it may be 30 ms late before one is lost. Packets
+usbd looks at its events every 5 ms, and keeps 96 ms of packets queued on
+an isochronous endpoint (up to 1024): it may be 90 ms late before one is
+lost (a busy machine: a call's encoding, a page's scripts, starved it of
+30 ms now and then, when 32 were queued). Packets
 lost or failed are counted in the ring's header, and a recording's are
 replaced with silence, so that time does not slip.
 
@@ -83,7 +85,8 @@ with `packet` -1 is *framed*: each packet goes into the ring whole, after
 4 bytes of its length, and a lost one is a header alone, marked lost
 (mynos_usb.h). A high-speed camera's packets are up to three transactions
 of 1024 bytes a microframe (xHCI's burst count and last burst's packets
-set for them); 32 ms of them stay queued, 256 packets.
+set for them); 96 ms of them stay queued, 768 packets, the ring of
+1024 four pages.
 
 ### 4b. Cameras are their own process, `uvcd`
 
@@ -255,6 +258,13 @@ The DWC2 (choice 8, epic mynos-b66o), in its own steps:
    lanes with `USB=1` unchanged; then a keyboard typed on in a Zero's
    shell.
 5. The port's changes, hubs, split transactions (mynos-b66o.6): a
-   keyboard and a mouse behind a USB 2 hub, on the board only.
+   keyboard and a mouse behind a USB 2 hub, on the board only. Done
+   2026-12-11, as Linux's dwc2: each packet a start-split the hub ACKs,
+   then complete-splits until the answer (NYET: not yet). For an
+   interrupt endpoint the two follow each other at once, in a short spin
+   (the complete-split must come in the same frame: usbd's 5 ms between
+   two looks at its channels made every one a NYET); control and bulk
+   transfers wait on channel 0 as before. On a Zero 2 W: a Genesys USB 2
+   hub, a low-speed keyboard and a mouse behind it.
 6. Bulk and isochronous transfers (mynos-b66o.7): QEMU's `usb-storage`,
    then a stick and the K38 on the board.

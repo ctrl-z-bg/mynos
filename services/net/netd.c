@@ -1731,7 +1731,8 @@ int main(void) {
 
   int irq = NE2K_IRQ;
   /* a Pi with a Wi-Fi: the service first. Its card may be known only
-     after 5 s (the cable's link) and half a minute more (wifid), and
+     after 5 s (the cable's link) and a minute and a half more (wifid:
+     its firmware read from /disk, late on a Zero 2 W), and
      programs give up after 5 s; requests wait for an address anyway */
   if ((mynos_piDevices() & MYNOS_PI_WIFI) && (port = mynos_registryRegister(SERVICE)) >= 0 &&
       pthread_create(&t, NULL, listener, ARG(port)) == 0)
@@ -1747,7 +1748,7 @@ int main(void) {
     irq = genet_irq;
     mynos_log("netd: the Pi's Ethernet, %02x:%02x:%02x:%02x:%02x:%02x\n",
               mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
-  } else if (registered && wifi_init(mac, 30, card_wake) == 0) {
+  } else if (registered && wifi_init(mac, 90, card_wake) == 0) {
     card = WIFI;                  /* (no cable's link: the Wi-Fi, wifid's) */
     mynos_log("netd: Wi-Fi (wifid), %02x:%02x:%02x:%02x:%02x:%02x\n",
               mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
