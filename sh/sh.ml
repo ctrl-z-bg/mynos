@@ -447,15 +447,36 @@ let resolve n host = if is_address host then host else Net.call n (Net.Resolve h
 
      wifi                              connected or not, to which network
      wifi scan                         the networks in range
-     wifi connect NAME [PASSPHRASE]    join one (WPA2; open without a
-                                       passphrase), remembered in
-                                       /disk/wifi.env for the next start
+     wifi connect NAME [PASSPHRASE]    join one (WPA2), remembered in
+                                       /disk/wifi.env for the next start;
+                                       without PASSPHRASE it is asked, not
+                                       shown (out of the shell's reach and
+                                       of its history; Enter: an open one)
      wifi disconnect                   leave it
      wifi off, wifi on                 the Wi-Fi turned off (nothing joined:
                                        a cable plugged in is taken), or on
                                        (the network remembered joined) *)
 
 let wifi_usage = "usage: wifi [scan | connect NAME [PASSPHRASE] | disconnect | on | off]"
+
+(* the passphrase asked, not shown: what is typed goes to wifid as it is
+   (no $, quotes, spaces read by the shell) and stays out of
+   .sh_history; "" for an open network *)
+let read_passphrase ssid =
+  Printf.printf "passphrase for %s (Enter: an open network): %!" ssid;
+  let line =
+    if Sys.getenv_opt "MYNOS_STDIN" <> None then In_channel.input_line stdin
+    else begin
+      Mynos.console_mode ~canon:true ~echo:false ();
+      Fun.protect ~finally:(fun () -> Mynos.console_mode ~canon:true ~echo:true ())
+        (fun () -> In_channel.input_line stdin)
+    end in
+  print_newline ();
+  match line with
+  | None -> ""
+  | Some l ->
+    let n = String.length l in
+    if n > 0 && l.[n - 1] = '\r' then String.sub l 0 (n - 1) else l
 
 let wifi out args =
   let run w = match args with
@@ -496,7 +517,7 @@ let wifi out args =
            l);
       0
     | "connect" :: ssid :: ([] | [ _ ] as rest) ->
-      let pass = match rest with [ p ] -> p | _ -> "" in
+      let pass = match rest with [ p ] -> p | _ -> read_passphrase ssid in
       if pass <> "" && (String.length pass < 8 || String.length pass > 63) then begin
         error "wifi: a WPA2 passphrase is 8 to 63 characters"; 2
       end else begin
