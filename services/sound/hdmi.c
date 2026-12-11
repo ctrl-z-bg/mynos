@@ -363,6 +363,12 @@ int hdmi_open(char * what, int len)
   hd_off = n ? 0x20 : 0;
   frame_off = n ? 0x64 : 0x60;
   if (n) dreq = 17;
+  /* a BCM2712 D0's (a Pi 500's) DREQs are its own: HDMI0's 12, HDMI1's
+     13 (its device tree's dma40 cells, 41fa000c and 41fa000d, read on a
+     Pi 500 under Raspberry Pi OS: Linux's channel 9 there with TI
+     00009805, PERMAP 12); 10 and 17 are a C0's. On 10 the DMA waited for
+     ever, paused for a request HDMI never made (mynos-lm9z.6) */
+  if (pi5 && (mynos_piDevices() & MYNOS_PI_BCM2712D0)) dreq = n ? 13 : 12;
 
   /* the pixel clock: the frame's size times its rate */
   a = R(hdmi, HORZA); b = R(hdmi, HORZB); va = R(hdmi, VERTA0); vb = R(hdmi, VERTB0);
