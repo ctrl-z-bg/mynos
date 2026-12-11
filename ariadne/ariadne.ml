@@ -258,6 +258,16 @@ let trace fmt = Printf.ksprintf (fun m ->
         end in
       if m = "" then Mynos.log (Printf.sprintf "ariadne %6.0f:\n" t) else go 0
     end) fmt
+let grown_url = ref "" and grown_n = ref 0
+(* ARIADNE_TIMELINE: a page's milestones alone (its navigation, sheets,
+   showing, load's parts, the frames its content grew in), trace's form,
+   without ARIADNE_DEBUG's cost: what a page's first seconds went to *)
+let timeline = debug || Sys.getenv_opt "ARIADNE_TIMELINE" <> None
+let milestone fmt = Printf.ksprintf (fun m ->
+    if timeline then begin
+      let m = short_data m and t = (now () -. t_start) *. 1000. in
+      Mynos.log (Printf.sprintf "ariadne %6.0f: %s\n" t (if String.length m > 170 then String.sub m 0 170 else m))
+    end) fmt
 let () = if debug then Loader.cookie_ignored := (fun host name why ->
     trace "cookie %s=... from %s ignored: %s" name host why)
 
@@ -372,7 +382,7 @@ and current_sheets_ ~wait ~wait_for ?get ~pending c sources =
   let tp = now () in
   let sheets = Par.map (fun (_, (base, t, media)) -> Option.map (Style.parse_sheet_unnumbered ~base ?media) t) todo in
   if todo <> [] then
-    trace "sheets: %d parsed in %.0f ms (%d bytes; %d worker domains)" (List.length todo) ((now () -. tp) *. 1000.)
+    milestone "sheets: %d parsed in %.0f ms (%d bytes; %d worker domains)" (List.length todo) ((now () -. tp) *. 1000.)
       (List.fold_left (fun a (_, (_, t, _)) -> a + Option.fold ~none:0 ~some:String.length t) 0 todo) (Par.workers ());
   let ready = List.combine (List.map fst todo) sheets in
   Mutex.protect sheets_lock (fun () ->
@@ -659,7 +669,7 @@ let load ?post ?html ?base_url ?framed ?frame ?(tab = 0) ?parent ?agent ?(sandbo
       shown := true;
       ins_shown := Atomic.get Treebuilder.document_insertions;
       match early with
-      | Some f -> f l; trace "page %s: shown (its head's scripts run), at %.0f ms" url (ms t0 (now ())); share ()
+      | Some f -> f l; milestone "page %s: shown (its head's scripts run), at %.0f ms" url (ms t0 (now ())); share ()
       | None -> ()
     end in
   (* once shown, the window reads the tree too: a script runs holding it *)
@@ -764,7 +774,7 @@ let load ?post ?html ?base_url ?framed ?frame ?(tab = 0) ?parent ?agent ?(sandbo
     trace "page %s: heap %d MB, free %d MB; faulted in since started (a running total, not held): jsd %d MB, ariadne %d MB" url
       ((Gc.quick_stat ()).Gc.heap_words * (Sys.word_size / 8) / 1_048_576) free (taken "js") mine
   end;
-  trace "page %s: load %.0f, decode %.0f, parse %.0f, css %.0f ms (%d sheets), scripts %.0f ms" url
+  milestone "page %s: load %.0f, decode %.0f, parse %.0f, css %.0f ms (%d sheets), scripts %.0f ms" url
     (ms t0 t1) (ms t1 t2) (ms t2 t3) (ms t3 t4) (List.length sheets) (ms t4 t5);
   l
 
@@ -3753,7 +3763,7 @@ let window first =
                            no more scripts, its frames' neither (it stays
                            shown until this one is) *)
                         if (match st.loading with Some (_, m) -> m = n | None -> false) then begin
-                          trace "navigation to %s: the scripts of %s stopped" url st.shown.response.url;
+                          milestone "navigation to %s: the scripts of %s stopped" url st.shown.response.url;
                           stop_scripts st.shown
                         end)
                     ~early:(fun l ->
@@ -6522,6 +6532,15 @@ incr frames_painted;
         trace "frame %.0f ms: before the page %.0f, the page %.0f (%d items drawn of %d)"
           ((now () -. t_frame) *. 1000.) ((t_paint -. t_frame) *. 1000.) ((t_painted -. t_paint) *. 1000.)
           !drawn (Array.length page.items);
+      (* (ARIADNE_TIMELINE: a page's frames as its content grows, each
+         with half as many items again as the last one told) *)
+      if timeline then begin
+        let u = st.shown.response.url and n = Array.length page.items in
+        if u <> !grown_url then (grown_url := u; grown_n := 0);
+        if n > 0 && n * 2 >= !grown_n * 3 + 2 then begin
+          grown_n := n; milestone "frame of %s: %d items" u n
+        end
+      end;
       st))
 
 (* the window's end by an exception: told in the system's log (where a
