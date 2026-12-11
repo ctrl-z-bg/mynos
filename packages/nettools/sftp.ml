@@ -225,7 +225,14 @@ let server ~home ~log ~(reply : string -> unit) =
            | File { ic = Some ic; _ } ->
              seek_in ic off;
              let b = Bytes.create len in
-             let n = input ic b 0 len in
+             (* as much as asked, unless the file ends: one input gives
+                what the channel's buffer holds, and a short read in the
+                middle of a file was taken by Linux's sshfs for the
+                file's bytes there (mynos-rvp5) *)
+             let rec fill n =
+               if n = len then n
+               else match input ic b n (len - n) with 0 -> n | k -> fill (n + k) in
+             let n = fill 0 in
              if n = 0 then send_status id eof "end of file"
              else reply (packet data (u32 id ^ str (Bytes.sub_string b 0 n)))
            | _ -> raise (Error (failure, "not open for reading")))
