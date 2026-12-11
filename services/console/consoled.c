@@ -926,6 +926,12 @@ static void scancode(unsigned int key)
   else if (!extended && (key & 0x7F) == 0x0F && !canon && releases &&
            (control_keys & (CK_CTRL | CK_ALT)) == CK_ALT && !altgr_key)
     c = ALT_TAB | ((control_keys & CK_SHIFT) ? SHIFTED : 0);
+  /* Ctrl-Alt-Backspace: Ctrl-Alt-End's twin (the graphical session ends),
+     for keyboards whose End is not to be had with Ctrl and Alt held (a
+     Pi 500's, behind its Fn key) */
+  else if (!extended && (key & 0x7F) == 0x0E && !altgr_key &&
+           (control_keys & (CK_CTRL | CK_ALT)) == (CK_CTRL | CK_ALT))
+    c = KEY_END;
   else if (!extended && key < 0x80 && (control_keys & (CK_CTRL | CK_ALT)) == CK_CTRL && !altgr_key &&
            ctrl_sym(key))
     c = CTRL_SYM | ctrl_sym(key) | ((control_keys & CK_SHIFT) ? SHIFTED : 0);

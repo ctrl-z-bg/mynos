@@ -1734,6 +1734,19 @@ if [ -f system/ramdisk.dsk ] && [ -f tests/fat/fat16.img ] && wgnet_ok; then
 fi
 }
 
+# Linux mounts MyNOS's /disk with sshfs (mynos-rvp5): tools/sshfs-test.sh,
+# nettools' sshd and its SFTP, the host's sshfs; where sshfs and /dev/fuse
+# are (not inside run-tests-all's containers); lane k, a boot of a minute
+sshfs_ok() {
+    command -v sshfs >/dev/null 2>&1 && command -v fusermount >/dev/null 2>&1 && [ -c /dev/fuse ]
+}
+sec_sshfs() {
+if [ -f system/ramdisk.dsk ] && [ -f tests/fat/fat32.img ] && sshfs_ok; then
+    timeout 400 tools/sshfs-test.sh > "$tmp/sshfs.log" 2>&1 || true
+    grep -a '^sshfs: ' "$tmp/sshfs.log" >> "$part"
+fi
+}
+
 sec_record() {
 # recording (mynos-o7p): the virtio sound card's microphone, a tone of a
 # PulseAudio server's own (the test container has it; not on a host
@@ -2761,7 +2774,7 @@ for lane in ${LANES:-$lanes_all}; do
             f) timed sec_seventh_b ;;
             g) timed sec_seventh_c ;;
             h) timed sec_seventh_d; timed sec_ipc_pair; timed sec_record ;;
-            k) timed sec_wgnet ;;
+            k) timed sec_wgnet; timed sec_sshfs ;;
             # (j, three emulated boots more, starts once the short lanes
             # are done: at the start, with all of them, the machine was so
             # loaded that other lanes' timed checks failed; it still ends
@@ -3155,6 +3168,14 @@ if [ -f system/ramdisk.dsk ]; then
         expect "wg-join: ok   a week behind: the hub takes the handshake once the clock is right"
         expect "wg-join: ok   net leave"
         expect "wg-join: done 0 failed"
+    fi
+    if sshfs_ok; then                                 # sshfs from the host (lane k)
+        expect "sshfs: ok   sshfs mounts /disk"
+        expect "sshfs: ok   truncate -s 3"
+        expect "sshfs: ok   rename over a file (an editor's save)"
+        expect "sshfs: ok   a megabyte copied and read back"
+        expect "sshfs: ok   mounted again: big.bin the same"
+        expect "sshfs: done 0 failed"
     fi
     if [ -n "$pc" ] || [ -n "$vsound" ]; then        # (a Pi's: none yet)
     if [ -n "$vsound" ]; then

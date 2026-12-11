@@ -4845,6 +4845,16 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   an agent's namespace widened on approval, the MyNOS network as
   folders, every typed service a folder (svcfs), secrets with a keeper
   (secretsd), mounts in the tracer. Steps: mynos-ewyy.1-.8.
+- **2026-12-11** — Linux mounts MyNOS's `/disk` with sshfs (mynos-rvp5,
+  part 1): `tools/sshfs-test.sh` (the suite's lane k, where sshfs and
+  /dev/fuse are) mounts it from the host through nettools' sshd and
+  checks reading, writing, appending, cutting short, folders, renaming
+  (over a file too), removing and a megabyte, then mounts again; 18 of
+  18. Found: an SFTP read answered with what one `input` gave, short in
+  the middle of a file, which sshfs took for the file's bytes there; the
+  read is now filled to the length asked unless the file ends. MyNOS
+  mounting another machine (sshfsd) is the file system's step 3,
+  mynos-ewyy.3.
 - **2026-12-11** — The mount table is a service (mynos-ewyy.1,
   doc/decisions/filesystem.md step 1): `mountd` (mount/1: mount, umount,
   bind, list, resolve, unshare), first in `init.rc` with the new

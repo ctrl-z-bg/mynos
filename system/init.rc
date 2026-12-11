@@ -101,3 +101,6 @@ driver ahcid
 # a USB Ethernet adapter (CDC ECM: ucdcd, through usbd), netd's card when
 # there is no other (mynos-gx3x.3)
 start ucdcd
+# a PC's Intel Wi-Fi, the Wireless-AC 3165 (iwmd: OpenBSD's iwm, its firmware
+# from /disk/wifi; mynos-gx3x.8); without one it ends at once
+driver iwmd

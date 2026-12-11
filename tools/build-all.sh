@@ -188,6 +188,7 @@ make -C services/hwinfo
 make -C services/i2chid
 make -C services/ahci
 make -C services/ucdc
+make -C services/iwm
 make -C services/wifi
 make -C services/vc
 make -C gui

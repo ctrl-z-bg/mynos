@@ -49,6 +49,8 @@ static unsigned char ie[22] = {
   0, 0                                 /* capabilities */
 };
 static int have_ptk;
+static unsigned char assoc_ie[64];      /* the association's RSN element (0: ours) */
+static int assoc_ie_len;
 
 /* ---- HMAC-SHA1, PBKDF2, the PRF ---- */
 
@@ -139,6 +141,14 @@ void wpa_start(const char * ssid, const char * pass, const unsigned char me[6], 
   memcpy(own, me, 6);
   ie[7] = (unsigned char)(group == 2 ? 2 : 4);
   have_ptk = 0;
+  assoc_ie_len = 0;
+}
+
+void wpa_assoc_ie(const unsigned char * rsn, int len)
+{
+  if (len < 2 || len > (int)sizeof assoc_ie || rsn[0] != 0x30 || rsn[1] + 2 != len) return;
+  memcpy(assoc_ie, rsn, (size_t)len);
+  assoc_ie_len = len;
 }
 
 const unsigned char * wpa_ie(int * len)
@@ -258,7 +268,9 @@ int wpa_eapol(const unsigned char * eth, int len, unsigned char * reply, int * r
     memcpy(kek, ptk + 16, 16);
     memcpy(tk, ptk + 32, 16);
     have_ptk = 1;
-    *reply_len = build(reply, 2 | KI_PAIRWISE | KI_MIC, e + K_REPLAY, snonce, ie, sizeof ie);
+    *reply_len = assoc_ie_len
+      ? build(reply, 2 | KI_PAIRWISE | KI_MIC, e + K_REPLAY, snonce, assoc_ie, assoc_ie_len)
+      : build(reply, 2 | KI_PAIRWISE | KI_MIC, e + K_REPLAY, snonce, ie, sizeof ie);
     mynos_log("wifid: WPA: message 1 of 4, message 2 sent\n");
     return WPA_REPLY;
   }
