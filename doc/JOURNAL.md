@@ -5090,3 +5090,39 @@ exceptions; AArch64's table has an entry for each of its 16 vectors.)
 (CR4.OSXMMEXCPT) is half the work: the other half is the gate. And a
 table written out by hand ("0, 1, 2... 10, 12") is worth reading against
 its list.
+
+## 2026-12-11 — 300 microseconds taken for "the thread is waiting"
+
+**Symptom.** tests/abi's check "a channel freed while a thread waits on
+it: told, nothing else touched" (mynos-85zk.2.5) failed now and then on
+64 bits under load (mynos-pzu8): on main with three suites at once, on
+next with AArch64's suite alone. The other abi checks passed, and it
+passed on an idle machine. The check printed only FAIL.
+
+**Diagnosis.** The check starts a thread that waits in `recv` on a
+channel, frees the channel's end from the main thread, then has the
+other side free its own, which wakes the waiter: 150 rounds, each must
+end in `MYNOS_ERR_BROKEN`. Between starting the thread and freeing the
+channel it waited `mynos_sleep(300)`: microseconds, not milliseconds
+(one tick at most). A thread placed on another processor that the host
+had not running then (three QEMUs, sixteen threads of them) reached
+`recv` after the end was freed: `recv` found no channel and said
+`MYNOS_ERR_INVALID`, which is right, but not what the round counts. The
+kernel side holds: the big kernel lock serializes the calls, the
+waiter's channel stays locked while it waits, and an id carries a
+generation, so a freed channel's id names no later one. Not reproduced
+on demand: 25 runs of the old check, QEMU pinned to one host core with
+and without two spinners on it, all passed; the diagnosis is the
+code's.
+
+**Fix.** The main thread now waits until the thread is in `recv`: it
+tries a `recv` of its own with a timeout of one millisecond, and
+`MYNOS_ERR_BUSY` means the channel is locked, by the waiter. The
+waiter, which may find the channel busy with that try, tries again.
+The check also requires that every round saw the thread waiting, and,
+if it fails, prints the rounds, the results other than broken, and the
+child's status. 8 runs, 5 of them on one contended core: all passed.
+
+**Lesson.** A sleep that stands for "the other thread has got there"
+fails under load sooner or later, whatever its length: wait for a sign
+of it. And a check that fails now and then should say what it saw.
