@@ -4729,6 +4729,9 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-10** — utils 1.4 and sysmonitor 1.2 published (mynos-packages
   af198bc, from 94132a01): each processor's load, top's first line kept
   on the screen; `min_mynos` 1.0.1+1069. The other packages unchanged.
+- **2026-12-11** — README: a section on the kernel tutorial, which lives
+  on its own branch, `tutorial`, made from `v1.x` (the book's 32-bit
+  kernel): switch to that branch first (mynos-eq6p; merged from v1.x).
 - **2026-12-11** — A MyNOS whose clock is a week behind still joins the
   MyNOS network (mynos-e451): timed (Alessandro's) sets the clock by NTP
   before WireGuard's handshake is refused for an old TAI64N; checked by
