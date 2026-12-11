@@ -1295,15 +1295,17 @@ let rec call_ t op (args : string list) : string list =
   (* a node jsd's copy made (libdom: its batch, mynos-cizl.9): made here
      too, under the id the copy gave it (from 2^40: Dom.with_id), the page's
      handle to it the same on both sides; known to the copy already *)
-  | "made", id :: (("create" | "createText" | "createComment" | "createNS") as op) :: rest ->
-    (match int_of_string_opt id with
-     | Some i when i >= 1 lsl 40 ->
-       let r = Dom.with_id i (fun () -> call_ t op rest) in
+  | "made", ids :: (("create" | "createText" | "createComment" | "createNS") as op) :: rest ->
+    (match List.map int_of_string_opt (String.split_on_char ',' ids) with
+     | l when l <> [] && List.for_all (function Some i -> i >= 1 lsl 40 | None -> false) l ->
+       let l = List.filter_map Fun.id l in
+       let r = Dom.with_ids l (fun () -> call_ t op rest) in
        (match t.copy with
-        | Some c -> Mutex.protect copies_lock (fun () -> Hashtbl.replace c.known i (); Hashtbl.remove c.dirty i)
+        | Some c -> Mutex.protect copies_lock (fun () ->
+            List.iter (fun i -> Hashtbl.replace c.known i (); Hashtbl.remove c.dirty i) l)
         | None -> ());
        r
-     | _ -> fail "made: not a copy's id: %s" id)
+     | _ -> fail "made: not a copy's ids: %s" ids)
   | "createNS", [ d; ns; qname ] -> h (Nodes.create_element_ns (node t d) (Some ns) qname)
   | "createText", [ d; s ] -> h (Nodes.made (node t d) (Dom.text s))
   | "createCdata", [ d; s ] -> h (Nodes.made (node t d) (Dom.cdata s))

@@ -188,10 +188,12 @@ val touch : node -> unit
 val touch_kids : node -> unit
 
 val replica : int -> kind -> node
-(* the nodes' id counter (jsd's copies count from 2^40: libdom); [with_id
-   id f]: [f]'s first node made under [id] (one jsd's copy made) *)
+(* the nodes' id counter (jsd's copies count from 2^40: libdom); [with_ids
+   ids f]: [f]'s nodes made under [ids], in order (those jsd's copy made);
+   [recording_ids f]: [f]'s answer and the ids of the nodes it made *)
 val next_id : int Atomic.t
-val with_id : int -> (unit -> 'a) -> 'a
+val with_ids : int list -> (unit -> 'a) -> 'a
+val recording_ids : (unit -> 'a) -> 'a * int list
 (** A copy's node: the id of the node it copies, no links yet. *)
 
 val set_links : node -> owner:node option -> host:node option -> content:node option -> shadow:node option -> unit

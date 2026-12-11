@@ -1331,7 +1331,8 @@ static int copy_answer(JSContext * cx, struct context * c, int argc, JSValueCons
   const char * s[16];
   size_t n[16];
   int i, k, code = 2, tries;
-  char made_id[32];
+  char made_id[512];
+  int skip = 0;
   made_id[0] = 0;
   if (argc < 2 || argc > 16 || c->dom_svc < 0) return 0;
   for (i = 0; i < argc; i++)
@@ -1357,6 +1358,17 @@ static int copy_answer(JSContext * cx, struct context * c, int argc, JSValueCons
       }
       r = caml_callback2(*read, Val_int(c->rs->copy_gen), list);
       code = Int_val(Field(r, 0));
+      /* (a node made: its ids, and those of the nodes made with it, first) */
+      if (code == 4) {
+        value l = Field(r, 1);
+        made_id[0] = 0;
+        if (l != Val_emptylist && caml_string_length(Field(l, 0)) < sizeof made_id) {
+          memcpy(made_id, String_val(Field(l, 0)), caml_string_length(Field(l, 0)));
+          made_id[caml_string_length(Field(l, 0))] = 0;
+          skip = 1;
+          code = 0;
+        } else code = 2;
+      }
       if (code == 3) {
         value m = Field(Field(r, 1), 0);
         *out = JS_ThrowPlainError(cx, "%.*s", (int)caml_string_length(m), String_val(m));
@@ -1365,11 +1377,8 @@ static int copy_answer(JSContext * cx, struct context * c, int argc, JSValueCons
         JSValue a = JS_NewArray(cx);
         uint32_t j = 0;
         value l = Field(r, 1);
+        if (skip && l != Val_emptylist) l = Field(l, 1);
         for (; l != Val_emptylist; l = Field(l, 1)) {
-          if (j == 0 && caml_string_length(Field(l, 0)) < sizeof made_id) {
-            memcpy(made_id, String_val(Field(l, 0)), caml_string_length(Field(l, 0)));
-            made_id[caml_string_length(Field(l, 0))] = 0;
-          }
           JS_SetPropertyUint32(cx, a, j++, JS_NewStringLen(cx, String_val(Field(l, 0)), caml_string_length(Field(l, 0))));
         }
         *out = a;

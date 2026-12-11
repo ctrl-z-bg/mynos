@@ -34,8 +34,10 @@ type node = {
    from 2^40, a range Ariadne's never reaches, the nodes they make sent to
    Ariadne under the same ids ([with_id]) *)
 let next_id = Atomic.make 0
-(* (an id given to the next node made in this domain: [with_id]) *)
-let given_id : int option ref Domain.DLS.key = Domain.DLS.new_key (fun () -> ref None)
+(* (the ids given to the next nodes made in this domain, in order:
+   [with_ids]; and, while [recording_ids], those made, the last first) *)
+let given_ids : int list ref Domain.DLS.key = Domain.DLS.new_key (fun () -> ref [])
+let made_ids : int list option ref Domain.DLS.key = Domain.DLS.new_key (fun () -> ref None)
 (* the tree's changes, by anyone (scripts, the parser): a count that moves
    at each insertion, removal, text replaced or appended, shadow root
    attached, slot assignment changed. The layout's cache looks at the
@@ -82,16 +84,25 @@ let touch n = if Atomic.get watched > 0 then !on_touch n false
 let touch_kids n = if Atomic.get watched > 0 then !on_touch n true
 
 let make kind =
-  let g = Domain.DLS.get given_id in
-  let id = match !g with Some i -> g := None; i | None -> Atomic.fetch_and_add next_id 1 + 1 in
+  let g = Domain.DLS.get given_ids in
+  let id = match !g with i :: rest -> g := rest; i | [] -> Atomic.fetch_and_add next_id 1 + 1 in
+  (match Domain.DLS.get made_ids with { contents = Some l } as r -> r := Some (id :: l) | _ -> ());
   { id; kind; parent = None; first_child = None; last_child = None;
     prev = None; next = None; content = None; cls = None; owner = None; host = None; shadow = None }
 
-(* [f]'s first node made under [id] (a node jsd's copy made: libdom) *)
-let with_id id f =
-  let g = Domain.DLS.get given_id in
-  g := Some id;
-  Fun.protect ~finally:(fun () -> g := None) f
+(* [f]'s nodes made under [ids], in order (those jsd's copy made doing the
+   same: libdom; a template's element, its contents, their document) *)
+let with_ids ids f =
+  let g = Domain.DLS.get given_ids in
+  g := ids;
+  Fun.protect ~finally:(fun () -> g := []) f
+(* [f]'s answer, and the ids of the nodes it made, in order *)
+let recording_ids f =
+  let r = Domain.DLS.get made_ids in
+  r := Some [];
+  match f () with
+  | v -> let l = match !r with Some l -> List.rev l | None -> [] in r := None; (v, l)
+  | exception e -> r := None; raise e
 
 let document ?(ctype = "text/html") () = make (Document { quirks = No_quirks; ctype })
 let fragment () = make Fragment

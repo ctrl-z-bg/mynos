@@ -59,8 +59,15 @@ let read gen = function
      | _ when c.off -> (2, [])
      | Some t when c.gen = gen && acts_at_once t op args -> (2, [])
      | Some t when c.gen = gen ->
-       (match Dom_api.copy_read t op args with
-        | r -> (0, r)
+       (* (a node made: the ids of all the nodes made, in order, first,
+          code 4: a template's element, its contents, their document) *)
+       (match
+          if op = "create" || op = "createText" then
+            let r, ids = Dom.recording_ids (fun () -> Dom_api.copy_read t op args) in
+            (4, String.concat "," (List.map string_of_int ids) :: r)
+          else (0, Dom_api.copy_read t op args)
+        with
+        | res -> res
         | exception Failure m when not (String.starts_with ~prefix:"no node" m) -> (3, [ m ])
         | exception _ -> (2, []))
      | _ -> (1, []))
