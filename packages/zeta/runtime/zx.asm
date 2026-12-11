@@ -2349,56 +2349,63 @@ zx_ula_keys:
     in a,(0xFE)
     ret
 
-;@@ zx_picture
-; screen … picture: HL = its lines (32 bytes each, the top first) then its
-; attributes, A = its rows of cells; drawn at the screen's top
-zx_picture:
-    push af
+;@@ zx_dzx0
+; screen … picture: HL = its data, ZX0 (src/zx0.ml), DE = where it goes
+; (the screen: its lines from 0x4000, its attributes from 0x5800).
+; Einar Saukas and Urusergi's ZX0 decoder, its "standard" version (68
+; bytes), github.com/einar-saukas/ZX0: (c) 2021 Einar Saukas, BSD 3-clause
+; licence (doc/ZX0-LICENSE)
+zx_dzx0:
+    ld bc,0xFFFF            ; the default offset 1 kept
+    push bc
+    inc bc
+    ld a,0x80
+.literals:
+    call .elias             ; the length
+    ldir                    ; the literals
+    add a,a                 ; from the last offset, or a new one?
+    jr c,.new_offset
+    call .elias             ; the length
+.copy:
+    ex (sp),hl              ; the source kept, the offset back
+    push hl                 ; the offset kept
+    add hl,de               ; the destination - the offset
+    ldir                    ; copied from there
+    pop hl                  ; the offset back
+    ex (sp),hl              ; the offset kept, the source back
+    add a,a                 ; literals next, or a new offset?
+    jr nc,.literals
+.new_offset:
+    pop bc                  ; the last offset dropped
+    ld c,0xFE               ; a negative offset
+    call .elias_loop        ; its high part
+    inc c
+    ret z                   ; the end marker
+    ld b,c
+    ld c,(hl)               ; its low part
+    inc hl
+    rr b                    ; its last bit the length's first
+    rr c
+    push bc                 ; the new offset kept
+    ld bc,1                 ; the length
+    call nc,.elias_backtrack
+    inc bc
+    jr .copy
+.elias:
+    inc c                   ; interlaced Elias gamma
+.elias_loop:
     add a,a
+    jr nz,.elias_skip
+    ld a,(hl)               ; 8 more bits
+    inc hl
+    rla
+.elias_skip:
+    ret c
+.elias_backtrack:
     add a,a
-    add a,a
-    ld b,a                  ; the lines
-    xor a                   ; the line: its address 010T TSSS LLLC CCCC
-.l: push bc
-    push af
-    ld c,a
-    and 0xC0
-    rrca
-    rrca
-    rrca
-    or 0x40
-    ld d,a
-    ld a,c
-    and 7
-    or d
-    ld d,a
-    ld a,c
-    and 0x38
-    add a,a
-    add a,a
-    ld e,a
-    ld bc,32
-    ldir
-    pop af
-    inc a
-    pop bc
-    djnz .l
-    pop af                  ; the attributes: A * 32 of them
-    ld c,a
-    ld b,0
-    sla c
+    rl c
     rl b
-    sla c
-    rl b
-    sla c
-    rl b
-    sla c
-    rl b
-    sla c
-    rl b
-    ld de,0x5800
-    ldir
-    ret
+    jr .elias_loop
 
 ;@@ zx_ula_kempston
 ; A = the Kempston joystick (port 0x1F: right, left, down, up, fire)

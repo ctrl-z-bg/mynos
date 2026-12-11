@@ -1576,6 +1576,17 @@ let zx_picture line what path =
   done;
   Bytes.to_string lines, Bytes.to_string attrs, rows
 
+(* the screen as a picture leaves it, from 0x4000 to its attributes' end
+   (its lines in their places, the rest of the bitmap 0) *)
+let zx_screen_of lines attrs rows =
+  let scr = Bytes.make (6144 + rows * 32) '\000' in
+  for y = 0 to rows * 8 - 1 do
+    let a = ((y land 0xC0) lsl 5) lor ((y land 7) lsl 8) lor ((y land 0x38) lsl 2) in
+    Bytes.blit_string lines (y * 32) scr a 32
+  done;
+  Bytes.blit_string attrs 0 scr 6144 (String.length attrs);
+  Bytes.to_string scr
+
 (* game … loading "f.png": the screen's 6912 bytes, the picture at the top *)
 let zx_loading_screen line path =
   let lines, attrs, rows = zx_picture line "loading" path in
@@ -6548,17 +6559,20 @@ let check (decls : Syntax.decl list) : game =
           | Some (Some e) -> let b = int_of 0 (eval [] e) in check_bank 0 ("scene " ^ sd.scname) b; bank_in 0 b
           | _ -> 0 in
         (* screen S … picture "f.png" (the Spectrum's): its lines and
-           attributes in the screen's bank, drawn as it begins (after its
-           clearing, before its lines); other machines: not yet *)
+           attributes, compressed, in the screen's bank, drawn as it begins
+           (after its clearing, before its lines); other machines: not yet *)
         let picture = match List.assoc_opt "picture" sd.sopts with
           | Some (Some { e = Str f; _ }) when String.starts_with ~prefix:"zx" !build_target ->
             let lines, attrs, rows = zx_picture 0 ("screen " ^ sd.scname ^ " picture") f in
             let label = "t_pic_" ^ sd.scname in
-            let data = lines ^ attrs in
+            (* ZX0 (src/zx0.ml): the screen from 0x4000 to the picture's
+               last attribute, decompressed into place by zx_dzx0 (the
+               screen cleared just before, the zeros cost a few bytes) *)
+            let data = Zx0.compress (zx_screen_of lines attrs rows) in
             define ("pic_" ^ sd.scname) (GRom { sname = "pic_" ^ sd.scname; label; sty = Rom (U8, String.length data); owner = ""; init = None;
                                                 rom = List.init (String.length data) (fun i -> VInt (Char.code data.[i])) }) 0;
             if sbank > 0 then (banked := (sbank, label) :: !banked; tile_tables := (label, sbank) :: !tile_tables);
-            [ SExpr (mk (Rt ("zx_picture", [ "hl", mk (KStr label) U16; "a", mk (K rows) U8 ])) Void) ]
+            [ SExpr (mk (Rt ("zx_dzx0", [ "hl", mk (KStr label) U16; "de", mk (K 0x4000) U16 ])) Void) ]
           | Some (Some { e = Str _; _ }) -> err 0 "screen %s … picture: the Spectrum's (not yet on %s)" sd.scname !build_target
           | Some _ -> err 0 "screen %s … picture \"f.png\"" sd.scname
           | None -> [] in
