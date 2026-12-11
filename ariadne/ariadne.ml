@@ -1346,6 +1346,19 @@ let svgs_kept l =
             end) l.svg_pics
       end)
 
+(* what the shown page's layouts cost (cascade and layout), lately: one
+   costlier at once, a cheaper one by halves. A cheap one (under 4 ms) is
+   made in the window's frame, shown in it; a costlier one behind it
+   (relayout_behind), the window showing the last meanwhile: then a change
+   took two frames, the last layout's and the new one's, 6 ms each on a Pi
+   (a CSS animation's step: a 1 ms layout, 12 ms of frames) *)
+let cost_page : loaded option ref = ref None and cost_est = ref 0.
+let note_cost l d =
+  match !cost_page with
+  | Some p when p == l -> cost_est := Float.max d (0.5 *. !cost_est +. 0.5 *. d)
+  | _ -> cost_page := Some l; cost_est := d
+let layout_cheap l = match !cost_page with Some p when p == l -> !cost_est < 0.004 | _ -> false
+
 let rec layout_at ?(snapping = true) l ~width ~height =
   view_height l height;
   match l.laid with
@@ -1444,7 +1457,12 @@ and relayout_behind l ~width ~height =
     ignore (Thread.create (fun () -> Loader.name_thread "relayout";
         let t0 = now () in
         Fun.protect ~finally:(fun () -> l.relaying <- false) (fun () ->
-            Scripts.with_page l.tab (fun () -> if not l.closed then ignore (layout_at l ~width ~height)));
+            Scripts.with_page l.tab (fun () ->
+                if not l.closed then begin
+                  let t1 = now () in
+                  ignore (layout_at l ~width ~height);
+                  note_cost l (now () -. t1)
+                end));
         layout_cost := now () -. t0;
         !Scripts.window_wake ~now:true) ())
   end
@@ -4457,9 +4475,20 @@ let window first =
         let l = st.shown in
         match l.laid, l.last with
         | Some (w, p), _ when w = !page_width && locked -> p
+        | _, Some _ when locked && not l.relaying && layout_cheap l ->
+          let t1 = now () in
+          let p = layout_at l ~width:!page_width ~height:!view_h in
+          note_cost l (now () -. t1);
+          (* (its cost in this frame's, shown_at's) *)
+          layout_cost := 0.;
+          p
         | _, Some last when locked -> relayout_behind l ~width:!page_width ~height:!view_h; last
         | _ ->
-        if locked then layout_at st.shown ~width:!page_width ~height:!view_h
+        if locked then begin
+          let t1 = now () in
+          let p = layout_at st.shown ~width:!page_width ~height:!view_h in
+          note_cost st.shown (now () -. t1); p
+        end
         else match st.shown.last with
           | Some p -> p
           | None -> Layout.layout ~width:!page_width ~height:!view_h (Style.compute ~width:1 ~height:1 [] (Dom.document ()))
