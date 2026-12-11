@@ -97,6 +97,10 @@ let forget sid = Hashtbl.remove (Domain.DLS.get copies_key) sid
    Ariadne as "made" with their ids) numbered from 2^40, a range Ariadne's
    counter never reaches (Dom.next_id) *)
 let () = Atomic.set Dom.next_id (1 lsl 40)
+(* (the copy's reads are its own memory's: a node's ends with all its
+   children only when they are few, the prelude's walk asking for the next
+   ones, a few microseconds each) *)
+let () = Dom_api.ends_all_max := 16
 
 let () =
   ignore (Thread.self ());   (* the threads library: jsd's front thread registers *)
