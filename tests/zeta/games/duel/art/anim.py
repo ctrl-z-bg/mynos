@@ -36,9 +36,19 @@ MK['m_stag2'] = dict(neck=(36, 30), head=(43, 23), hip=(29, 57), fel=(46, 40), f
 # the second and the fourth. A planted foot keeps its place on the
 # ground (its x in the picture less the frame's dx), the moving one is
 # lifted. Feet in the stance: front 35, back 19
-TK['t_wf1'] = dict(fft=(31, 77), nft=(31, 73))
-TK['t_wf2'] = dict(fft=(27, 77), nft=(37, 75))
-TK['t_wf3'] = dict(fft=(23, 77), nft=(39, 77))
+# Forward he advances like a hero closing in: the body leaning in and
+# leading, the back leg driven through, the knee high, the foot reaching
+# far out to land (lean: the body that many pixels forward, the head more)
+def lean(d, **k):
+    p = {}
+    for n in ('hip', 'neck', 'head', 'fsh', 'fel', 'fha', 'nsh', 'shield'):
+        x, y = T.IDLE[n]
+        p[n] = (x + (d * 0.4 if n == 'hip' else d + 2 if n == 'head' else d), y)
+    p.update(k); return p
+TK['t_wf0'] = lean(3)
+TK['t_wf1'] = lean(5, fft=(31, 77), nft=(21, 74))
+TK['t_wf2'] = lean(6, fft=(27, 77), nft=(34, 70))
+TK['t_wf3'] = lean(5, fft=(23, 77), nft=(38, 76))
 TK['t_wb1'] = dict(fft=(19, 73), nft=(23, 77), crouch=2)
 TK['t_wb2'] = dict(fft=(13, 74), nft=(27, 77), crouch=2)
 TK['t_wb3'] = dict(fft=(15, 77), nft=(31, 77))
@@ -46,7 +56,7 @@ TK['t_wb3'] = dict(fft=(15, 77), nft=(31, 77))
 def F(a, b=None, t=1.0, dx=0, act=False): return (a, b or a, t if b else 1.0, dx, act)
 T_SEQ = [
     ('t_idle',  [F('t_idle'), F('t_breath')]),
-    ('t_walkf', [F('t_idle'), F('t_wf1', dx=4), F('t_wf2'), F('t_wf3', dx=4)]),
+    ('t_walkf', [F('t_wf0'), F('t_wf1', dx=4), F('t_wf2'), F('t_wf3', dx=4)]),
     ('t_walkb', [F('t_idle'), F('t_wb1', dx=-4), F('t_wb2'), F('t_wb3', dx=-4)]),
     ('t_high',  [F('t_idle', 't_wind', .34), F('t_idle', 't_wind', .67), F('t_wind'),
                  F('t_wind', 't_high', .5), F('t_high', act=True), F('t_high', 't_idle', .5), F('t_high', 't_idle', .8)]),
