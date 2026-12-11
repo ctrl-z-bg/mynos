@@ -272,7 +272,10 @@ static int mouse_layout(struct dev * d, const unsigned char * p, int len)
           if (page == 9 && u >= 1 && (umax < 0 || u <= umax)) {
             if (d->m_nbtn == 0) d->m_btn = at;
             if (d->m_nbtn < 3) d->m_nbtn++;
-          } else if (page == 1 && u == 0x30) { d->m_x = at; d->m_xs = size; d->m_ok = 1; d->m_id = id; }
+          } else if (page == 1 && u == 0x30) {
+            d->m_x = at; d->m_xs = size; d->m_ok = 1; d->m_id = id;
+            d->m_abs = !(v & 4);      /* (not relative) */
+          }
           else if (page == 1 && u == 0x31) { d->m_y = at; d->m_ys = size; }
           else if (page == 1 && u == 0x38) { d->m_w = at; d->m_ws = size; }
         }
@@ -328,6 +331,12 @@ static void mouse_report(struct dev * d, const unsigned char * r, int len)
 static void queue_report(struct dev * d)
 {
   if (d->hc->intr(d, d->ep_addr, d->intr_len) == 0) d->pending = 1;
+}
+
+/* a keyboard's pointer's (ep2) */
+static void queue_report2(struct dev * d)
+{
+  d->hc->intr(d, d->ep2_addr, d->intr2_len);
 }
 
 /* ---- isochronous streams (doc/decisions/usb.md, choice 4) ----
@@ -420,6 +429,21 @@ void usb_intr_done(struct dev * d, int addr, int status, const unsigned char * r
       reports_event(&reports[i], status, r, len);
       return;
     }
+  if (!d->gone && d->ep2_addr && addr == d->ep2_addr) {      /* a keyboard's pointer */
+    if (status != USB_DONE) {
+      d->halted2 = status;
+      d->fails++;
+      if (d->errors++ < 5 || d->errors % 100 == 0)
+        mynos_log("usbd: port %s: a transfer failed (%d), %d so far\n", d->loc, status, d->errors);
+      return;
+    }
+    d->fails = 0;
+    if (len > d->intr2_len) len = d->intr2_len;
+    if (len > 0) memcpy(d->report2, r, len);
+    mouse_report(d, d->report2, len);
+    queue_report2(d);
+    return;
+  }
   if (d->gone || !d->kind || d->ep_addr != addr) return;
   d->pending = 0;
   if (status != USB_DONE) {           /* recovered, then read again, by main */
@@ -471,6 +495,49 @@ static void read_string(struct dev * d, int index, char * out, int size)
   out[o] = 0;
 }
 
+/* a keyboard's pointer on another of its HID interfaces (a wireless
+   keyboard's receiver: the keys on one, the trackpad's or the mouse's
+   reports on another, with report ids): the first whose report
+   descriptor has a relative X and Y, its interrupt IN endpoint read as a
+   mouse's (mouse_report, its layout in d->m_*) */
+static void keyboard_pointer(struct dev * d)
+{
+  unsigned char * p = d->cfg, * ep = NULL;
+  int n, cur = -1, rd = 0, found = -1, len;
+  for (n = 0; n + 2 <= d->cfg_len && p[0] >= 2; n += p[0], p += p[0]) {
+    if (p[1] == 4) {                  /* an interface: a HID one, not the keys' */
+      cur = p[2] != d->own_iface && p[3] == 0 && p[5] == 3 ? p[2] : -1;
+      rd = 0;
+      ep = NULL;
+    } else if (cur >= 0 && p[1] == 0x21 && p[0] >= 9 && p[6] == 0x22)
+      rd = p[7] | p[8] << 8;          /* (its report descriptor's length) */
+    else if (cur >= 0 && !ep && p[1] == 5 && p[0] >= 7 && (p[2] & 0x80) && (p[3] & 3) == 3) {
+      ep = p;
+      if (rd > 0 && rd <= PAGE && control(d, 0x81, 6, 0x2200, cur, rd) == rd &&
+          mouse_layout(d, ctl_buf, rd) == 0 && !d->m_abs) {
+        found = cur;
+        break;
+      }
+      cur = -1;
+    }
+  }
+  if (found < 0) { d->m_ok = 0; return; }
+  control(d, 0x21, 0x0B, 1, found, 0);    /* SET_PROTOCOL: report (a boot one's; others refuse) */
+  control(d, 0x21, 0x0A, 0, found, 0);    /* SET_IDLE: only changes */
+  len = ep[4] | (ep[5] & 7) << 8;
+  d->report2 = calloc(1, len > 8 ? len : 8);
+  if (!d->report2 || len < 1 || len > PAGE || d->hc->open(d, ep, 0, 0) < 0) {
+    mynos_log("usbd: port %s: its pointer's endpoint not opened\n", d->loc);
+    return;
+  }
+  d->ep2_addr = ep[2];
+  d->intr2_len = len;
+  d->own_iface2 = found;
+  mynos_log("usbd: port %s: and a pointer (interface %d)%s\n", d->loc, found,
+            d->m_ws ? ", with a wheel" : "");
+  queue_report2(d);
+}
+
 /* a device at root port [port] of [hc], [route] below it, of [speed]:
    [hub] the hub it is on (NULL: a root port), [hub_port] its port there */
 void usb_attach(struct usb_hc * hc, int port, unsigned int route, int speed,
@@ -485,8 +552,9 @@ void usb_attach(struct usb_hc * hc, int port, unsigned int route, int speed,
   d = &devs[idx];
   free(d->cfg);
   free(d->report);
+  free(d->report2);
   memset(d, 0, sizeof *d);
-  d->own_iface = -1;
+  d->own_iface = d->own_iface2 = -1;
   d->gone = 1;                        /* (until addressed) */
   d->hc = hc;
   d->hub = hub;
@@ -605,6 +673,7 @@ void usb_attach(struct usb_hc * hc, int port, unsigned int route, int speed,
             proto == 2 ? (d->m_ok ? (d->m_ws ? ", with a wheel" : ", no wheel") : ", boot protocol") : "");
   for (i = 0; i < 8; i++) d->last[i] = 0;
   queue_report(d);
+  if (kind == 1) keyboard_pointer(d);
 }
 
 /* a hub's port's status (wPortStatus) and changes (wPortChange << 16),
@@ -748,6 +817,17 @@ static void recover(struct dev * d)
   d->hc->recover(d, d->ep_addr, cc);
   if (cc == USB_STALLED) control(d, 0x02, 1, 0, d->ep_addr, 0);   /* CLEAR_FEATURE(ENDPOINT_HALT) */
   queue_report(d);
+}
+
+/* a keyboard's pointer's endpoint, as recover does the device's own */
+static void recover2(struct dev * d)
+{
+  int cc = d->halted2;
+  d->halted2 = 0;
+  if (d->fails > 20) return;          /* (recover says so) */
+  d->hc->recover(d, d->ep2_addr, cc);
+  if (cc == USB_STALLED) control(d, 0x02, 1, 0, d->ep2_addr, 0);   /* CLEAR_FEATURE(ENDPOINT_HALT) */
+  queue_report2(d);
 }
 
 /* a hub's ports changed (its status change endpoint's bitmap): each
@@ -906,7 +986,7 @@ static int has_endpoint(struct dev * d, int n, int addr)
    its stream ends */
 static int holder(struct dev * d, int n)
 {
-  if (n == d->own_iface) return -1;
+  if (n == d->own_iface || n == d->own_iface2) return -1;
   if (d->holder[n] && !alive(d->holder[n])) {
     d->holder[n] = 0;
     iface_quiet(d, n);
@@ -1370,6 +1450,7 @@ int main(void)
     for (n = 0; n < ndevs; n++) {
       if (devs[n].gone) continue;
       if (devs[n].halted) recover(&devs[n]);
+      if (devs[n].halted2) recover2(&devs[n]);
       if (devs[n].hub_change) hub_changes(&devs[n]);
     }
     repeat_keys();
