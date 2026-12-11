@@ -583,18 +583,23 @@ static void prof_sample_(JSContext * cx, long long d)
         if (!q || !q->ours) break;
         b++;
       }
-      /* (the outermost an anonymous wrapper, a brand check's: the function
-         inside it, the getter or method itself, named or by its line) */
-      pb = prof_func(cx, keys[b], names[b], files[b], lines[b]);
-      if (pb && !strncmp(pb->name, "(anonymous)", 11) && b >= 1) {
-        struct pfunc * in = prof_func(cx, keys[b - 1], names[b - 1], files[b - 1], lines[b - 1]);
-        if (in) nm = in->name;
+      /* (the chain of ours from the outermost inward, three frames at
+         most, each its line: a brand check's wrapper, another, then the
+         getter or method itself; named apart, mapped to the prelude's
+         source by hand) */
+      {
+        static char chain[120];
+        int o = 0;
+        for (k = b; k >= 0 && k > b - 3 && o < (int)sizeof chain - 1; k--) {
+          pb = prof_func(cx, keys[k], names[k], files[k], lines[k]);
+          if (!pb) break;
+          const char * colon = strrchr(pb->name, ':');
+          const char * sp = strchr(pb->name, ' ');
+          o += snprintf(chain + o, sizeof chain - o, "%s%.*s%s", o ? ">" : "",
+                        (sp && strncmp(pb->name, "(anonymous)", 11)) ? (int)(sp - pb->name) : 0, pb->name, colon ? colon : "");
+        }
+        nm = chain;
       }
-      for (k = b; k >= 0 && !nm; k--) {
-        pb = prof_func(cx, keys[k], names[k], files[k], lines[k]);
-        if (pb && strncmp(pb->name, "(anonymous)", 11)) nm = pb->name;
-      }
-      if (!nm) { pb = prof_func(cx, keys[b], names[b], files[b], lines[b]); nm = pb ? pb->name : "?"; }
       for (e = 0; e < PROF_ENTRIES && pentries[e].name[0] && strcmp(pentries[e].name, nm); e++) ;
       if (e < PROF_ENTRIES) {
         if (!pentries[e].name[0]) snprintf(pentries[e].name, sizeof pentries[e].name, "%s%s", nm, b + 1 >= n ? " (no page frame under)" : "");
