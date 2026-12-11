@@ -135,7 +135,7 @@ while read -r g t; do
 done <units.txt
 # tapes (zt build --tap): loaded by the ROM (LOAD "", the 128K menu), the
 # game as from its snapshot; banks.zt fills banks 1, 3, 4 of the 128K;
-# knossos.zt's loading screen loads first, its start keeps it
+# the loading screen of knossos.zt loads first, its start keeps it
 if [ -z "$only" ]; then
   for c in "hello zx48 screen: HELLO MSX" "banks zx128 log: done" "knossos zx128 log: title"; do
     set -- $c; g=$1; t=$2; shift 2
