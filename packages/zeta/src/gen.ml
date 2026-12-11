@@ -2078,7 +2078,7 @@ let build (g : game) =
       else "    ld (rv_bank),a\n" ^ p2 in
     Hashtbl.iter (fun tr (b, target) ->
         (* a stage's routine: the stage's bank, rv_sbank *)
-        let load = if stages && b = g.sbank then "ld a,(rv_sbank)" else Printf.sprintf "ld a,%d" (Check.phys_bank b) in
+        let load = if stages && b = g.sbank then "ld a,(rv_sbank)" else Printf.sprintf "ld a,%d" (if zx () then Check.phys_bank b else b) in
         pr "%s:\n    ex af,af'\n    ld a,(rv_bank)\n    push af\n    %s\n%s    ex af,af'\n    call %s\n    ex af,af'\n    pop af\n%s    ex af,af'\n    ret\n" tr load map target map) tramps;
     pr "; ---- strings (page 1)\npage1_data:\n";
     List.iter (fun (l, s) -> pr "%s:\n    db %s\n" l (string_db s)) g.strings;

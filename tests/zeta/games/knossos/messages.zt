@@ -1,0 +1,115 @@
+# messages.zt: Knossos's messages, made by art/messages.py (their texts
+# there; no game line: knossos.zt's, by use "knossos"): their numbers;
+# each its lines in the corner (ML_R row, ML_C column, ML_L length; a
+# message's lines from ML_AT[k - 1] to ML_AT[k]); show_msg writes them
+# (dark: msg_tick reveals them a letter at a time)
+
+const M_PALACE = 1
+const M_AXE = 2
+const M_AXES = 3
+const M_FRESCO = 4
+const M_NEAR = 5
+const M_SHORT = 6
+const M_SPENT = 7
+const M_PIT = 8
+const M_SPIKES = 9
+const M_FALLING = 10
+const M_STONE = 11
+const M_SOUND = 12
+const M_QUIETER = 13
+const M_LOUDER = 14
+const M_SCROLL = 15
+const M_GO_LEFT = 16
+const M_GO_RIGHT = 17
+const M_GO_UP = 18
+const M_GO_DOWN = 19
+const ML_AT: rom u8[] = [0, 5, 8, 12, 16, 20, 22, 26, 28, 30, 34, 36, 38, 40, 43, 47, 48, 49, 50, 51]
+const ML_R: rom u8[] = [19, 20, 21, 22, 23, 21, 22, 23, 20, 21, 22, 23, 20, 21, 22, 23, 20, 21, 22, 23, 22, 23, 20, 21, 22, 23, 22, 23, 22, 23, 20, 21, 22, 23, 22, 23, 22, 23, 22, 23, 21, 22, 23, 20, 21, 22, 23, 23, 23, 23, 23]
+const ML_C: rom u8[] = [27, 26, 21, 23, 20, 19, 24, 18, 23, 27, 26, 22, 23, 26, 21, 19, 23, 26, 27, 22, 23, 21, 22, 23, 26, 18, 24, 21, 27, 25, 22, 21, 22, 22, 25, 20, 19, 22, 20, 20, 24, 25, 25, 22, 25, 25, 20, 25, 24, 27, 25]
+const ML_L: rom u8[] = [5, 6, 11, 9, 12, 13, 8, 14, 9, 5, 6, 10, 9, 6, 11, 13, 9, 6, 5, 10, 9, 11, 10, 9, 6, 14, 8, 11, 5, 7, 10, 11, 10, 10, 7, 12, 13, 10, 12, 12, 8, 7, 7, 10, 7, 7, 12, 7, 8, 5, 7]
+
+# (in bank 0, the home's second half: bank 4 is full)
+proc show_msg() bank 0:
+    msg_clear()
+    color black on black
+    if msg == M_PALACE:
+        text 27, 19, "HOUSE"
+        text 26, 20, "OF THE"
+        text 21, 21, "DOUBLE AXE."
+        text 23, 22, "THE BEAST"
+        text 20, 23, "WAITS WITHIN"
+    elif msg == M_AXE:
+        text 19, 21, "A DOUBLE AXE!"
+        text 24, 22, "YOUR ARM"
+        text 18, 23, "GROWS STRONGER"
+    elif msg == M_AXES:
+        text 23, 20, "ALL EIGHT"
+        text 27, 21, "AXES!"
+        text 26, 22, "STRONG"
+        text 22, 23, "AS A BULL!"
+    elif msg == M_FRESCO:
+        text 23, 20, "A FRESCO:"
+        text 26, 21, "YOUTHS"
+        text 21, 22, "LEAP OVER A"
+        text 19, 23, "CHARGING BULL"
+    elif msg == M_NEAR:
+        text 23, 20, "THE WALLS"
+        text 26, 21, "SHAKE."
+        text 27, 22, "HE IS"
+        text 22, 23, "VERY NEAR."
+    elif msg == M_SHORT:
+        text 23, 22, "THE SPOOL"
+        text 21, 23, "GROWS LIGHT"
+    elif msg == M_SPENT:
+        text 22, 20, "THE THREAD"
+        text 23, 21, "IS SPENT:"
+        text 26, 22, "NO WAY"
+        text 18, 23, "BACK FROM HERE"
+    elif msg == M_PIT:
+        text 24, 22, "YOU FALL"
+        text 21, 23, "INTO A PIT!"
+    elif msg == M_SPIKES:
+        text 27, 22, "OUCH!"
+        text 25, 23, "SPIKES!"
+    elif msg == M_FALLING:
+        text 22, 20, "THE PALACE"
+        text 21, 21, "IS FALLING!"
+        text 22, 22, "FOLLOW THE"
+        text 22, 23, "THREAD OUT"
+    elif msg == M_STONE:
+        text 25, 22, "A STONE"
+        text 20, 23, "STRIKES YOU!"
+    elif msg == M_SOUND:
+        text 19, 22, "THIS SOUND..."
+        text 22, 23, "THE BEAST?"
+    elif msg == M_QUIETER:
+        text 20, 22, "THE SOUND IS"
+        text 20, 23, "QUIETER HERE"
+    elif msg == M_LOUDER:
+        text 24, 21, "...IS IT"
+        text 25, 22, "GETTING"
+        text 25, 23, "LOUDER?"
+    elif msg == M_SCROLL:
+        text 22, 20, "AN ANCIENT"
+        text 25, 21, "SCROLL:"
+        text 25, 22, "HOW THE"
+        text 20, 23, "BEAST FIGHTS"
+    elif msg == M_GO_LEFT:
+        text 25, 23, "GO LEFT"
+    elif msg == M_GO_RIGHT:
+        text 24, 23, "GO RIGHT"
+    elif msg == M_GO_UP:
+        text 27, 23, "GO UP"
+    elif msg == M_GO_DOWN:
+        text 25, 23, "GO DOWN"
+    color white on black
+    reveal(m_shown)
+
+# the corner cleared
+proc msg_clear() bank 0:
+    text 24, 18, "        "
+    text 22, 19, "          "
+    text 20, 20, "            "
+    text 18, 21, "              "
+    text 18, 22, "              "
+    text 18, 23, "              "

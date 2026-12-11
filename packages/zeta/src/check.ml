@@ -982,6 +982,7 @@ type iso_info = { i_x : int; i_y : int; i_z : int; i_attr : int; i_blocks : stri
                   i_shifts : int;              (* its objects' shifted copies: 8, or 4 (each 2 pixels) *)
                   i_pics : (string * (int * int * int * int * int * string)) list;   (* bytes a line, lines, pixels, footprint, base, data *)
                   i_tops : (int * int) list;   (* each picture's top (top NAME LINE): its number and the line it starts at; 255 none *)
+                  i_top : int;                 (* top N: the room's top line (-1: in the middle) *)
                   i_once : bool;               (* once: each picture stored once (a mask of its own, 1 opaque), shifted and mirrored as drawn *)
                   i_mirror : int list }        (* once: each picture stored once (-1), the mirror of one (its number), or in shifted copies (-2) *)
                   (* the objects' pictures: name, (bytes a line, lines, pixels, footprint, 8 shifted copies) *)
@@ -991,7 +992,8 @@ let iso_built = ref false                     (* W.set, W.clear: a room the game
 (* where a room is shown: its blocks' columns from ZI_OXB (bytes), its
    lines from ZI_OY, the room centred on the screen *)
 let iso_oxb i = 16 - (i.i_x - i.i_y)
-let iso_oy i = (192 - (8 * (i.i_x + i.i_y) + 12 * i.i_z)) / 2 + 12 * i.i_z
+(* the room's top line: top N, else in the middle of the screen *)
+let iso_oy i = (if i.i_top >= 0 then i.i_top else (192 - (8 * (i.i_x + i.i_y) + 12 * i.i_z)) / 2) + 12 * i.i_z
 
 (* the 128K: the objects' pictures in banks (the 128K's data banks the
    program, the large sprites and the songs leave), each picture whole in
@@ -3636,7 +3638,7 @@ let tile_line ?tile_no line (flags : int array) gflags n toks =
 (* world W = iso "ROOMS" blocks "BLOCKS" cols X rows Y layers Z ink I
    paper P bright B, its legend 'c': BLOCK (SPEC C14) *)
 let load_iso line (w : Syntax.world) =
-  let known = [ "blocks"; "objects"; "cols"; "rows"; "layers"; "ink"; "paper"; "bright"; "shifts"; "once" ] in
+  let known = [ "blocks"; "objects"; "cols"; "rows"; "layers"; "ink"; "paper"; "bright"; "shifts"; "once"; "top" ] in
   List.iter (fun (k, _) -> if not (List.mem k known) then
                 err line "world %s = iso: %s is not one of its options (%s)" w.wname k (String.concat ", " known)) w.wopts;
   let opt k d = match List.assoc_opt k w.wopts with Some (Some e) -> int_of line (eval [] e) | _ -> d in
@@ -3895,6 +3897,12 @@ let load_iso line (w : Syntax.world) =
     i_flat = List.map (fun ((_, f), _) -> f) blocks @ List.map (fun ((_, b), _, _) -> snd (fst (List.nth blocks (b - 1)))) faces;
     i_faces = List.map (fun ((_, b), side, d) -> (b, side, d)) faces; i_pics = pics; i_shifts = iso_shifts;
     i_tops = (if !tops_out = [] then List.map (fun _ -> (255, 0)) pics else !tops_out);
+    i_top = (match List.assoc_opt "top" w.wopts with
+        | Some (Some e) ->
+          let t = int_of line (eval [] e) in
+          if t < 0 || t + 8 * (nx + ny) + 12 * nz > 192 then err line "world %s = iso … top %d: the room from 0 to %d" w.wname t (192 - 8 * (nx + ny) - 12 * nz);
+          t
+        | _ -> -1);
     i_once = once; i_mirror = (if !mirror_out <> [] then !mirror_out else List.map (fun _ -> -2) pics) }
 
 let load_world line (w : Syntax.world) =
@@ -4463,7 +4471,7 @@ let hw_split (s : scroller) =
    its code's bank in here 8 (0 is the home), 0 for the machine (paging,
    the snapshot) *)
 let zx_bank0 = 8
-let phys_bank b = if b = zx_bank0 then 0 else b
+let phys_bank b = if b = zx_bank0 then 0 else b    (* (the 128K's only: an MSX MegaROM has a bank 8) *)
 let bank_in line b = if b = 0 && !build_target = "zx128" then (ignore line; zx_bank0) else b
 
 (* bank N on a proc, an actor or a scene: a bank of the machine built *)

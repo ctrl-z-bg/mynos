@@ -266,7 +266,7 @@ controls:
     button skip = key n
     button hold = key f
 
-world palace = iso "knossos/rooms.txt" blocks "knossos/blocks.txt" objects "knossos/objects.txt" cols 7 rows 7 layers 4 ink 6 paper 0 shifts 4 once:
+world palace = iso "knossos/rooms.txt" blocks "knossos/blocks.txt" objects "knossos/objects.txt" cols 7 rows 7 layers 4 ink 6 paper 0 shifts 4 once top 12:
     '#': ashlar
     'f': slab
     '^': spikes
@@ -378,11 +378,9 @@ proc enter_room(r: u8, x: u8, y: u8, side: u8) bank 4:
             spool -= 1
             if spool == 0:
                 log "the thread runs out"
-                msg = M_SPENT
-                msg_end = ticks + MSG_T
+                set_msg(M_SPENT)
             elif spool == 3:
-                msg = M_SHORT
-                msg_end = ticks + MSG_T
+                set_msg(M_SHORT)
     if r == lair and not escaping:
         hero.kill()
         duel_hp = 48 + 6 * axes
@@ -594,92 +592,59 @@ proc thread_cell(x: u8, y: u8, b: u8) bank 4:
 proc bare(x: u8, y: u8) -> bool bank 4:
     return palace.cell(x, y, 0) == SLAB
 
-# messages (mynos-4zav.21): what Theseus finds, bottom right, in the corner
-# the rooms never draw on (rows 22-23, columns 8 on: the scrolls' at their
-# left), right-aligned; a while (MSG_T
-# ticks), a new one in its place; shown again when a room is drawn
-const M_PALACE = 1
-const M_AXE = 2
-const M_AXES = 3
-const M_FRESCO = 4
-const M_NEAR = 5
-const M_SHORT = 6
-const M_SPENT = 7
-const M_PIT = 8
-const M_SPIKES = 9
-const M_FALLING = 10
-const M_STONE = 11
-const M_SOUND = 12                          # (his call, faint, now and then)
+# messages (mynos-4zav.21): what Theseus finds, bottom right, only in the
+# corner the rooms never draw on (knossos/messages.zt, made by
+# art/messages.py from their texts: their numbers, where their lines go,
+# show_msg, msg_clear): written dark, revealed a letter a step (msg_tick),
+# then a while (MSG_T ticks); a new one in its place; shown again when a
+# room is drawn
 const FAINT = 7                             # rooms away: his call faint
-const M_QUIETER = 13                        # (a room farther from him, one in two)
-const M_LOUDER = 14                         # (a room nearer him, one in two)
-const M_SCROLL = 15                         # (a scroll found)
 const MSG_T = 150
+const MSG_ATTR = 0x47                       # a letter revealed: bright white on black
 var msg: u8 = 0
+var m_shown: u8 = 0                         # its letters revealed
 var scr: u8 = 255                           # the scroll of the room Theseus is in (255 none)
 var scrolls_got: u8 = 0                     # the scrolls found, a bit each
 var wisdom: u8 = 0                          # how many
 var msg_end: u16 = 0
 
-proc say(k: u8) bank 4:
+# message k next (shown with the room about to be drawn)
+proc set_msg(k: u8) bank 4:
     msg = k
+    m_shown = 0
     msg_end = ticks + MSG_T
+
+proc say(k: u8) bank 4:
+    set_msg(k)
     show_msg()
     log "say {}", k
 
-# (in bank 0, the home's second half: bank 4 is full)
-proc show_msg() bank 0:
-    msg_clear()
-    color white on black
-    if msg == M_PALACE:
-        text 9, 22, "HOUSE OF THE DOUBLE AXE"
-        text 10, 23, "THE BEAST WAITS WITHIN"
-    elif msg == M_AXE:
-        text 19, 22, "A DOUBLE AXE!"
-        text 9, 23, "YOUR ARM GROWS STRONGER"
-    elif msg == M_AXES:
-        text 17, 22, "ALL EIGHT AXES!"
-        text 15, 23, "STRONG AS A BULL!"
-    elif msg == M_FRESCO:
-        text 11, 22, "A FRESCO: YOUTHS LEAP"
-        text 12, 23, "OVER A CHARGING BULL"
-    elif msg == M_NEAR:
-        text 16, 22, "THE WALLS SHAKE."
-        text 16, 23, "HE IS VERY NEAR."
-    elif msg == M_SHORT:
-        text 11, 23, "THE SPOOL GROWS LIGHT"
-    elif msg == M_SPENT:
-        text 12, 22, "THE THREAD IS SPENT:"
-        text 11, 23, "NO WAY BACK FROM HERE"
-    elif msg == M_PIT:
-        text 12, 23, "YOU FALL INTO A PIT!"
-    elif msg == M_SPIKES:
-        text 16, 23, "THE SPIKES BITE!"
-    elif msg == M_FALLING:
-        text 10, 22, "THE PALACE IS FALLING!"
-        text 11, 23, "FOLLOW THE THREAD OUT"
-    elif msg == M_SOUND:
-        text 19, 22, "THIS SOUND..."
-        text 22, 23, "THE BEAST?"
-    elif msg == M_QUIETER:
-        text 20, 22, "THE SOUND IS"
-        text 20, 23, "QUIETER HERE"
-    elif msg == M_LOUDER:
-        text 16, 22, "...IS IT GETTING"
-        text 25, 23, "LOUDER?"
-    elif msg == M_SCROLL:
-        text 14, 22, "AN ANCIENT SCROLL!"
-        text 16, 23, "THE BEAST'S WAYS"
-    elif msg == M_STONE:
-        text 12, 23, "A STONE STRIKES YOU!"
+# its letter n revealed (its cell's colour lit)
+proc reveal_at(n: u8) bank 0:
+    let k: u8 = n
+    for i in ML_AT[msg - 1] .. ML_AT[msg]:
+        if k < ML_L[i]:
+            ula.attr(ML_C[i] + k, ML_R[i], MSG_ATTR)
+            return
+        k -= ML_L[i]
 
-proc msg_clear() bank 0:
-    text 8, 22, "                        "
-    text 8, 23, "                        "
+# its first n (shown again, a room drawn)
+proc reveal(n: u8) bank 0:
+    for i in 0 .. n: reveal_at(i)
 
-# its while over: gone
-proc msg_tick() bank 4:
-    if msg != 0 and ticks - msg_end < 1000:
+proc msg_letters() -> u8 bank 0:
+    let t: u8 = 0
+    for i in ML_AT[msg - 1] .. ML_AT[msg]: t += ML_L[i]
+    return t
+
+# a letter more each step; then its while; then gone
+proc msg_tick() bank 0:
+    if msg == 0: return
+    if m_shown < msg_letters():
+        reveal_at(m_shown)
+        m_shown += 1
+        msg_end = ticks + MSG_T
+    elif ticks - msg_end < 1000:
         msg = 0
         msg_clear()
 
@@ -705,7 +670,9 @@ proc draw_scrolls() bank 4:
                     tile c0 + i, r0 + j, SC_TILE + 12 * pic + 4 * j + i
                     if k >= 2: ula.attr(c0 + i, r0 + j, SC_GREY)
 
-# the HUD, two lines: each icon its 2 x 2 tiles, its number beside it
+# the HUD, two lines, in the top corners (the room's back corner between
+# them): the axes left, the thread and the lives right; each icon its 2 x
+# 2 tiles, its number beside it
 proc icon(c: u8, t: u8) bank 4:
     tile c, 0, t
     tile c + 1, 0, t + 1
@@ -718,17 +685,17 @@ proc hud() bank 4:
         text 0, 1, "TIME"
         number 5, 1, left digits 3
         text 8, 1, "  "
-        text 12, 0, "            "
-        text 12, 1, "            "
+        text 21, 0, "     "
+        text 21, 1, "     "
     else:
         # each its colour: the axes gold, the thread red, the lives cyan
         icon(0, icons.axe)
         color light_yellow on black
         number 3, 1, axes digits 1
         text 5, 1, "OF 8"
-        icon(12, icons.spool)
+        icon(21, icons.spool)
         color light_red on black
-        number 15, 1, spool digits 2
+        number 24, 1, spool digits 2
     icon(27, icons.head)
     color cyan on black
     number 30, 1, lives digits 1
@@ -779,17 +746,8 @@ scene Play music labyrinth_m bank 4:
         if pressed hint:
             let w: u8 = 3
             if room != OUTSIDE: w = way(room)
-            if w == 1: text 17, 0, "GO LEFT "
-            elif w == 2: text 17, 0, "GO RIGHT"
-            elif w == 3: text 17, 0, "GO UP   "
-            else: text 17, 0, "GO DOWN "
-            hint_t = 100
+            if w != 0: say(M_GO_LEFT + w - 1)   # (a message, bottom right)
             log "way {}", w
-        if hint_t > 0:
-            hint_t -= 1
-            if hint_t == 0:
-                text 17, 0, "         "
-                hud()
 
 # Theseus in the labyrinth, a step: the doorways (room = N my + mx: only on
 # the floor, through a door; the walls keep him from the edges elsewhere),
@@ -907,8 +865,7 @@ scene Escape music escape_m bank 4:
         last_t = ticks
         if not hero.alive: spawn Hero()
         log "escape"
-        msg = M_FALLING
-        msg_end = ticks + MSG_T
+        set_msg(M_FALLING)
         if start_escape != 0 and start_room != OUTSIDE:
             if start_came != 0: came[start_room] = start_came
             enter_room(start_room, 50, 50, 0)
