@@ -82,10 +82,22 @@ stays in its history for ever.
 - `tools/pkg-publish.sh CLONE [NATIVE]`: NATIVE holds only the native
   packages to publish, new ones or new versions (each with all its
   processors); those already published stay as they are. Their archives
-  that the release lacks are uploaded as assets (gh), once, into the one
-  release `native`; the previous index's stay one generation (a cached
-  index finds them), older ones are deleted; the clone's `index-2.json`
-  gets NATIVE's packages in place of those of the same name.
+  that the release lacks are uploaded as assets (gh), once, into their
+  generation's release; of those packages, the previous index's assets
+  stay one generation (a cached index finds them), older ones are
+  deleted, and other packages' assets are never touched; the
+  generation's index gets NATIVE's packages in place of those of the
+  same name. Each generation's index lists the bytecode packages of
+  `index.json` that run on it (their `min_mynos` not of a newer
+  generation, the primitives their bytecode names all in
+  `tools/primitives-GENERATION.txt` when there is one); for one that
+  does not, it keeps its own entry, an older version, whose archive stays
+  (mynos-g9m1, 2026-12-11: ariadne 0.11, linked with 2.0.1's primitives,
+  had replaced 0.10 in `index-1.0.json` and 0.10's archive was deleted;
+  a publication of msx had deleted ariadne's and qemacs's old assets).
+  `DRY_RUN=1` publishes into a copy of the clone, gh only asked, and
+  prints what each index and the release would get; `tests/pkgpublish/run.sh`
+  checks these rules on a made-up repository, gh stubbed.
 - `tools/build-all.sh` builds a native package of the tests,
   `tests/pkgnative` (a program, its configuration, its service), into
   `tmp/packages`, its URL through two redirects of `tools/net-peer.py

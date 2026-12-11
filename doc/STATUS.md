@@ -4820,4 +4820,12 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   on 1.0). pkg-publish.sh would have put ariadne 0.11 in index-1.0.json
   (it needs 2.0.1's primitives) and deleted 0.10's archive: both kept as
   they were; the natives uploaded by hand, no release asset deleted.
+- **2026-12-11** — `tools/pkg-publish.sh` (mynos-g9m1): each
+  generation's index lists the bytecode packages that run on it (their
+  `min_mynos`, and their primitives against
+  `tools/primitives-GENERATION.txt`), else keeps its own entry and
+  archive; with NATIVE only the published packages' old release assets
+  are pruned; `DRY_RUN=1` publishes into a copy of the clone and prints
+  what would change. `tests/pkgpublish/run.sh` (host, gh stubbed): all
+  checks passed.
 
