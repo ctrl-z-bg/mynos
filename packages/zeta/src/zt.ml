@@ -266,7 +266,8 @@ let z80_snapshot_128 (o : Gen.output) =
   let ram = String.sub v1 30 0xC000 in
   let page n data = "\xFF\xFF" ^ String.make 1 (Char.chr n) ^ data in
   let bank b = match b with
-    | 5 -> String.sub ram 0 0x4000 | 2 -> String.sub ram 0x4000 0x4000 | 0 -> String.sub ram 0x8000 0x4000
+    | 5 -> String.sub ram 0 0x4000 | 2 -> String.sub ram 0x4000 0x4000
+    | 0 when not (List.mem_assoc 0 o.Gen.zx_banks) -> String.sub ram 0x8000 0x4000
     | _ -> (match List.assoc_opt b o.Gen.zx_banks with Some d -> d | None -> String.make 0x4000 '\000') in
   Bytes.to_string h ^ String.concat "" (List.init 8 (fun b -> page (b + 3) (bank b)))
 
@@ -296,7 +297,8 @@ let tap ~name ~m128 (o : Gen.output) =
   let trim d = let n = ref (String.length d) in while !n > 0 && d.[!n - 1] = '\000' do decr n done; String.sub d 0 !n in
   let banks = if not m128 then [] else
       List.map (fun b -> 0x10 lor b, true, 0xC000,
-                         match List.assoc_opt b o.Gen.zx_banks with Some d -> trim d | None -> "") [ 1; 3; 4; 6; 7 ] in
+                         match List.assoc_opt b o.Gen.zx_banks with Some d -> trim d | None -> "")
+        ((if List.mem_assoc 0 o.Gen.zx_banks then [ 0 ] else []) @ [ 1; 3; 4; 6; 7 ]) in
   let blocks = ((if m128 then 0x10 else -1), false, 0x8000, rom) :: banks in
   let table = String.concat "\n" (List.map (fun (pg, clear, at, d) ->
       Printf.sprintf "    db %d, %d\n    dw 0x%04X, %d" (if pg < 0 then 255 else pg) (if clear then 1 else 0) at (String.length d)) blocks) in

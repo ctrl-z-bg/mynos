@@ -469,3 +469,13 @@ object thread_oy foot 8 base 1 width 24
 ........................
 ........................
 
+
+; a scroll lying on the floor (mynos-4zav.23): one of the four, the
+; Minotaur's ways; rolled at both ends
+object scroll foot 8
+..XX.......XX..
+.X--XXXXXXX--X.
+X-XX-------X-X.
+X--XXXXXXXXX-X.
+.X-X-------X-X.
+..XX.......XX..

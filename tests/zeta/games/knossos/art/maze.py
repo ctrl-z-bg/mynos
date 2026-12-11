@@ -88,15 +88,25 @@ class Maze:
         for r in range(64):
             if r not in (ENTRANCE, lair) and self.furnish(r)[1] is not None: cand[r] = 1
         labs = []
+        md = [self.apart(r, ENTRANCE) for r in range(64)]
         for k in range(LABS):
             best = score = 0
             for r in range(64):
                 if cand[r]:
-                    v = min([self.apart(r, ENTRANCE)] + [self.apart(r, l) for l in labs])
-                    s = (16 * v + ((cell[r] & UNSEEN) >> 2)) & 255
+                    s = (16 * md[r] + ((cell[r] & UNSEEN) >> 2)) & 255
                     if s >= score: score, best = s, r
             labs.append(best); cand[best] = 0
+            md = [min(md[r], self.apart(r, best)) for r in range(64)]
         self.labs = labs
+        scrolls = []
+        for k in range(4):
+            best = score = 0
+            for r in range(64):
+                if r not in (ENTRANCE, lair) and md[r] > 0 and md[r] >= score: score, best = md[r], r
+            scrolls.append(best)
+            md = [min(md[r], self.apart(r, best)) for r in range(64)]
+        self.scrolls = scrolls
+        self.foe = (base >> 4) & 3
     def apart(self, r, m): return abs((r & 7) - (m & 7)) + abs((r >> 3) - (m >> 3))
     def doors(self, r):
         c = self.cell; d = 0
@@ -187,4 +197,4 @@ if __name__ == '__main__':
                 print(s); print(m.draw()); break
     else:
         m = Maze(int(sys.argv[1]))
-        print(m.draw()); print('lair', m.lair, 'labs', m.labs, 'frescoes', m.frescoes)
+        print(m.draw()); print('lair', m.lair, 'labs', m.labs, 'frescoes', m.frescoes, 'scrolls', m.scrolls, 'foe', m.foe)

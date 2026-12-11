@@ -4459,12 +4459,22 @@ let hw_split (s : scroller) =
   let xt = top * 8 - 2 and xb = (top + s.s_rows) * 8 - 2 in
   if top > 0 then Some (max (xt - 5) 0 + 2) else if bottom > 0 then Some (xb - 5 + 2) else None
 
+(* the 128K's bank 0 (the home's second half, a program under 0xC000):
+   its code's bank in here 8 (0 is the home), 0 for the machine (paging,
+   the snapshot) *)
+let zx_bank0 = 8
+let phys_bank b = if b = zx_bank0 then 0 else b
+let bank_in line b = if b = 0 && !build_target = "zx128" then (ignore line; zx_bank0) else b
+
 (* bank N on a proc, an actor or a scene: a bank of the machine built *)
 let check_bank line what b =
   if b >= auto_base && b < !auto_top then ()          (* bank auto's measuring build *)
   else if !build_target = "zx128" then begin
-    (* the 128K: banks 1, 3, 4, 6 and 7 at 0xC000 (5 and 2 are fixed, 0 the home's) *)
-    if not (List.mem b [ 1; 3; 4; 6; 7 ]) then err line "%s bank %d: the 128K's banks 1, 3, 4, 6, 7" what b
+    (* the 128K: banks 1, 3, 4, 6 and 7 at 0xC000 (5 and 2 are fixed); 0,
+       the home's second half, when the program ends under 0xC000 (a game
+       with large sprites or an isometric world's pictures in banks: gen
+       checks it) *)
+    if not (List.mem b [ 0; 1; 3; 4; 6; 7; zx_bank0 ]) then err line "%s bank %d: the 128K's banks 0, 1, 3, 4, 6, 7" what b
   end
   else if String.starts_with ~prefix:"zx" !build_target then err line "%s bank %d: the 48K has no banks" what b
   else if !megarom = 0 then err line "%s bank %d: a MegaROM's (game … megarom N)" what b
@@ -5294,7 +5304,7 @@ let check (decls : Syntax.decl list) : game =
       | Proc p ->
         let pr = new_proc p.name ("p_" ^ p.name) (Some p) line in
         (match p.bank with Some b -> check_bank line ("proc " ^ p.name) b | None -> ());
-        define p.name (GProc { pr with inline = p.inline; budget = p.budget; pbank = Option.value p.bank ~default:0 }) line
+        define p.name (GProc { pr with inline = p.inline; budget = p.budget; pbank = (match p.bank with Some b -> bank_in line b | None -> 0) }) line
       | Sprite (n, opts, src) -> (try
         if List.mem_assoc n !sheets || List.mem_assoc n !figs then err line "a second sprite %s" n;
         (* figure (w, h) on the Spectrum: a large sprite, drawn whole

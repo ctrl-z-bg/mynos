@@ -144,6 +144,16 @@
 # input: 60:SPACE 66:
 # expect log: fresco
 # expect log: room 23 at 50 82
+# scenario: scroll
+# Room 42 (seed 1782's first scroll, in its middle): Theseus walks up to it
+# and takes it; its piece bottom left, the message bottom right.
+# frames: 320
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
+# poke: 30:g_start_room:42
+# input: 60:SPACE 66: 130:UP 260:
+# expect log: scroll 0
+# expect log: say 15
 # scenario: thread
 # Room 0 first entered by its south door (start_came 4), the escape
 # begun there: the thread from that door on through the middle (Theseus
@@ -235,6 +245,11 @@ tiles greek = txt "knossos/font.txt" palette {'K': white}
 # Theseus's helmet; the spool drawn: knossos/art/icons.py): the axes, the
 # thread, the lives
 tiles icons = txt "knossos/icons.txt" names "axe spool head" palette {'Y': light_yellow, 'R': light_red, 'C': cyan} block 16
+# the four scrolls' pictures (knossos/art/scrolls.py: block high, strike
+# low, block low, strike high; 12 tiles each), past the font's (128-171)
+# and the icons' (172-183); the duel's vase after them (232-243)
+tiles scrolls = txt "knossos/scrolls.txt" palette {'Y': light_yellow} at 184
+const SC_TILE = 184                         # (their first: at 184)
 font greek chars " 0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ!'.,:-?"
 
 # the labyrinth's music: eerie; the escape's: the palace falling, the clock
@@ -371,6 +386,9 @@ proc enter_room(r: u8, x: u8, y: u8, side: u8) bank 4:
     if r == lair and not escaping:
         hero.kill()
         duel_hp = 48 + 6 * axes
+        open_fist = HIGH if foe & 1 != 0 else LOW
+        open_kick = LOW if foe & 2 != 0 else HIGH
+        wise = wisdom
         if duel_hp > FULL: duel_hp = FULL
         go Fight
         return
@@ -402,6 +420,11 @@ proc enter_room(r: u8, x: u8, y: u8, side: u8) bank 4:
         for k in 0 .. LABS:
             if lab_room[k] == r and got & BIT[k] == 0 and not escaping: lab = k
         if lab != 255: palace.place(1, labrys, 16 * top_x + 4, 16 * top_y + 4, 12 * top_z + 12)
+        # its scroll, if not found: in its middle
+        scr = 255
+        for k in 0 .. 4:
+            if scroll_room[k] == r and scrolls_got & BIT[k] == 0 and not escaping: scr = k
+        if scr != 255: palace.place(3, scroll, SCX, SCX, 0)
         if escaping: thread_over(r, side)
     if not escaping:
         nearness()
@@ -413,6 +436,7 @@ proc enter_room(r: u8, x: u8, y: u8, side: u8) bank 4:
         elif r != OUTSIDE and far() > was and rand(2) == 0: say(M_QUIETER)
         elif r != OUTSIDE and far() < was and rand(2) == 0: say(M_LOUDER)
     hud()
+    draw_scrolls()
     if msg != 0: show_msg()
     log "room {} at {} {}", r, x, y
 
@@ -571,7 +595,8 @@ proc bare(x: u8, y: u8) -> bool bank 4:
     return palace.cell(x, y, 0) == SLAB
 
 # messages (mynos-4zav.21): what Theseus finds, bottom right, in the corner
-# the rooms never draw on (rows 22-23), right-aligned; a while (MSG_T
+# the rooms never draw on (rows 22-23, columns 8 on: the scrolls' at their
+# left), right-aligned; a while (MSG_T
 # ticks), a new one in its place; shown again when a room is drawn
 const M_PALACE = 1
 const M_AXE = 2
@@ -588,8 +613,12 @@ const M_SOUND = 12                          # (his call, faint, now and then)
 const FAINT = 7                             # rooms away: his call faint
 const M_QUIETER = 13                        # (a room farther from him, one in two)
 const M_LOUDER = 14                         # (a room nearer him, one in two)
+const M_SCROLL = 15                         # (a scroll found)
 const MSG_T = 150
 var msg: u8 = 0
+var scr: u8 = 255                           # the scroll of the room Theseus is in (255 none)
+var scrolls_got: u8 = 0                     # the scrolls found, a bit each
+var wisdom: u8 = 0                          # how many
 var msg_end: u16 = 0
 
 proc say(k: u8) bank 4:
@@ -598,19 +627,19 @@ proc say(k: u8) bank 4:
     show_msg()
     log "say {}", k
 
-# (in the home: bank 4 is full)
-proc show_msg():
+# (in bank 0, the home's second half: bank 4 is full)
+proc show_msg() bank 0:
     msg_clear()
     color white on black
     if msg == M_PALACE:
-        text 5, 22, "THE HOUSE OF THE DOUBLE AXE"
-        text 4, 23, "THE BEAST WAITS AT ITS HEART"
+        text 9, 22, "HOUSE OF THE DOUBLE AXE"
+        text 10, 23, "THE BEAST WAITS WITHIN"
     elif msg == M_AXE:
         text 19, 22, "A DOUBLE AXE!"
         text 9, 23, "YOUR ARM GROWS STRONGER"
     elif msg == M_AXES:
         text 17, 22, "ALL EIGHT AXES!"
-        text 5, 23, "YOU ARE AS STRONG AS A BULL"
+        text 15, 23, "STRONG AS A BULL!"
     elif msg == M_FRESCO:
         text 11, 22, "A FRESCO: YOUTHS LEAP"
         text 12, 23, "OVER A CHARGING BULL"
@@ -638,18 +667,43 @@ proc show_msg():
     elif msg == M_LOUDER:
         text 16, 22, "...IS IT GETTING"
         text 25, 23, "LOUDER?"
+    elif msg == M_SCROLL:
+        text 14, 22, "AN ANCIENT SCROLL!"
+        text 16, 23, "THE BEAST'S WAYS"
     elif msg == M_STONE:
         text 12, 23, "A STONE STRIKES YOU!"
 
-proc msg_clear():
-    text 0, 22, "                                "
-    text 0, 23, "                                "
+proc msg_clear() bank 0:
+    text 8, 22, "                        "
+    text 8, 23, "                        "
 
 # its while over: gone
 proc msg_tick() bank 4:
     if msg != 0 and ticks - msg_end < 1000:
         msg = 0
         msg_clear()
+
+# the scrolls found (mynos-4zav.23), bottom left (the corner the rooms
+# never draw on: columns 0-7, rows 18-23), two by two: the fist's pair
+# yellow (block high, and where he is then open), the kick's grey (block
+# low, and where then): the pictures as this Minotaur fights (foe); each
+# scroll its piece
+const SCX = 52                              # a scroll's place: the room's middle
+const SC_GREY = 0x07                        # white without BRIGHT, on black
+proc draw_scrolls() bank 4:
+    for k in 0 .. 4:
+        if scrolls_got & BIT[k] != 0:
+            let pic: u8 = k                 # block high, then strike: low (1) or high (3)
+            if k == 1 and foe & 1 != 0: pic = 3
+            if k == 3:
+                pic = 3
+                if foe & 2 != 0: pic = 1
+            let c0: u8 = (k & 1) * 4
+            let r0: u8 = 18 + (k >> 1) * 3
+            for j in 0 .. 3:
+                for i in 0 .. 4:
+                    tile c0 + i, r0 + j, SC_TILE + 12 * pic + 4 * j + i
+                    if k >= 2: ula.attr(c0 + i, r0 + j, SC_GREY)
 
 # the HUD, two lines: each icon its 2 x 2 tiles, its number beside it
 proc icon(c: u8, t: u8) bank 4:
@@ -697,6 +751,8 @@ screen Title music labyrinth_m bank 4:
         lives = 3
         escaping = false
         msg = 0
+        scrolls_got = 0
+        wisdom = 0
         labyrinth()
         spool = (cell[ENTRANCE] & UNSEEN) + 1 + ROAM
         log "spool {}", spool
@@ -706,6 +762,7 @@ screen Title music labyrinth_m bank 4:
 scene Play music labyrinth_m bank 4:
     enter:
         icons.load()
+        scrolls.load()
         if not hero.alive: spawn Hero()
         if start_room == OUTSIDE: enter_room(OUTSIDE, 50, 50, 4)
         else: enter_room(start_room, 50, 82, 4)
@@ -781,6 +838,16 @@ proc step() -> bool bank 4:
             log "labrys {}", axes
             if axes == LABS: say(M_AXES)
             else: say(M_AXE)
+    # a scroll: Theseus's box on it
+    if scr != 255:
+        if hero.wx + W > SCX and hero.wx < SCX + 8 and hero.wy + W > SCX and hero.wy < SCX + 8 and hero.wz < 8:
+            scrolls_got |= BIT[scr]
+            wisdom += 1
+            palace.hide(3)
+            log "scroll {}", scr
+            scr = 255
+            draw_scrolls()
+            say(M_SCROLL)
     # spikes underfoot, or a pit
     let under: u8 = palace.cell((hero.wx + 7) >> 4, (hero.wy + 7) >> 4, 0)
     if hero.wz == 0 and (under == SPIKES or under == 0):
@@ -833,6 +900,7 @@ proc fallen() bank 4:
 scene Escape music escape_m bank 4:
     enter:
         icons.load()
+        scrolls.load()
         music volume 15
         escaping = true
         left = SECONDS

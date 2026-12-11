@@ -2078,7 +2078,7 @@ let build (g : game) =
       else "    ld (rv_bank),a\n" ^ p2 in
     Hashtbl.iter (fun tr (b, target) ->
         (* a stage's routine: the stage's bank, rv_sbank *)
-        let load = if stages && b = g.sbank then "ld a,(rv_sbank)" else Printf.sprintf "ld a,%d" b in
+        let load = if stages && b = g.sbank then "ld a,(rv_sbank)" else Printf.sprintf "ld a,%d" (Check.phys_bank b) in
         pr "%s:\n    ex af,af'\n    ld a,(rv_bank)\n    push af\n    %s\n%s    ex af,af'\n    call %s\n    ex af,af'\n    pop af\n%s    ex af,af'\n    ret\n" tr load map target map) tramps;
     pr "; ---- strings (page 1)\npage1_data:\n";
     List.iter (fun (l, s) -> pr "%s:\n    db %s\n" l (string_db s)) g.strings;
@@ -2319,6 +2319,9 @@ let build (g : game) =
     else if g.fig_banks <> [] then
       pr "rom_end:\n    ASSERT rom_end <= 0xC000, \"large sprites (figure), or an isometric world's pictures in banks: the program must end under 0xC000 (their banks are mapped there)\"\n"
     else pr "rom_end:\n    ASSERT rom_end <= 0xFDFD, \"the memory is full\"\n";
+    (* code in bank 0, the home's second half: the program under it *)
+    if List.mem_assoc Check.zx_bank0 bank_texts then
+      pr "    ASSERT rom_end <= 0xC000, \"code in bank 0: the program must end under 0xC000 (bank 0 is its second half)\"\n";
     (* the 128K's code banks, each at 0xC000 *)
     List.iter (fun b ->
         pr "; ---- bank %d\n    org 0xC000\n%s%s" b (match List.assoc_opt b bank_texts with Some t -> t | None -> "")
@@ -2395,7 +2398,27 @@ let build (g : game) =
     if strict && !Check.auto_top > 0 then assemble ~strict:false asm else
     let asm = if strict then asm else loose asm in
     try Zasm.assemble ~file:"zeta" asm
-    with Zasm.Error (_, line, m) ->
+    with Zasm.Error (_, line, m) when zx () && (let k = "must end under 0xC000" in
+                                                 let n = String.length k and l = String.length m in
+                                                 let rec has i = i + n <= l && (String.sub m i n = k || has (i + 1)) in has 0) ->
+      (* the 128K's home past 0xC000: how much, and its largest parts *)
+      let lines = String.split_on_char '\n' asm in
+      let free = String.concat "\n" (List.filter (fun l ->
+          let t = String.trim l in
+          not (String.starts_with ~prefix:"ASSERT" t || String.starts_with ~prefix:"ds 0x" t)) lines) in
+      (match Zasm.assemble ~file:"zeta" free with
+       | o ->
+         let rom_end = try List.assoc "rom_end" o.Zasm.symbols with Not_found -> 0 in
+         let syms = List.filter (fun (n, a) -> a >= 0x8000 && a <= rom_end && not (String.contains n '.')) o.Zasm.symbols
+                    |> List.sort (fun (_, a) (_, b) -> Stdlib.compare a b) in
+         let rec sizes = function
+           | (n, a) :: ((_, b) :: _ as rest) -> (b - a, n) :: sizes rest
+           | _ -> [] in
+         let big = List.sort Stdlib.compare (sizes syms) |> List.rev |> List.filteri (fun i _ -> i < 10) in
+         fail "%s: %d bytes over; the home's largest parts: %s" m (rom_end - 0xC000)
+           (String.concat ", " (List.map (fun (sz, n) -> Printf.sprintf "%s %d" n sz) big))
+       | exception Zasm.Error _ -> fail "the assembly fails at its line %d (%s)" line m)
+    | Zasm.Error (_, line, m) ->
       let lines = String.split_on_char '\n' asm in
       if String.length m >= 15 && String.sub m (String.length m - 15) 15 = "the ROM is full" then begin
         (* how much over, and the largest parts (the ROM's labels' sizes) *)
@@ -2562,6 +2585,6 @@ let build (g : game) =
       let bs = if not code_banks then List.sort_uniq Stdlib.compare (List.map fst g.banked @ (if !audio_bank > 0 then [ !audio_bank ] else []) @ List.map fst g.fig_banks)
         else zx_bank_list (Hashtbl.fold (fun b _ acc -> (b, ()) :: acc) bank_code []) in
       String.sub o.Zasm.bytes 0 main,
-      List.mapi (fun i b -> b, String.sub o.Zasm.bytes (main + i * 0x4000) 0x4000) bs
+      List.mapi (fun i b -> Check.phys_bank b, String.sub o.Zasm.bytes (main + i * 0x4000) 0x4000) bs
     end else o.Zasm.bytes, [] in
   { rom; asm; symbols = o.Zasm.symbols; report; origin = (if zx () then 0x8000 else 0x4000); zx_banks }
