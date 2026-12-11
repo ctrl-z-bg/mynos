@@ -1030,8 +1030,8 @@ screen Over picture "knossos/death.png" bank 0:
 # Minotaur's head raised, Ariadne running to him), kept in bank 0
 # the last life lost in the labyrinth (spikes, a pit): the owner's
 # picture (a hero's bones by a column, his crested helmet, his shield),
-# a quarter of the screen, kept in bank 0
-screen Lost picture "knossos/lost.png" bank 0:
+# a quarter of the screen, kept in bank 4
+screen Lost picture "knossos/lost.png" bank 4:
     after 1: log "lost"
     color light_red on black
     text center 14, "MANY ENTERED..."
@@ -1040,6 +1040,7 @@ screen Lost picture "knossos/lost.png" bank 0:
     after 100 or fire after 25: go Title
 
 screen Escaped picture "knossos/victory.png" bank 0:
+    border black                            # (the escape's shaking stopped)
     after 1: log "escaped"
     color light_yellow on black
     text center 14, "THE MINOTAUR IS SLAIN"
@@ -1050,8 +1051,8 @@ screen Escaped picture "knossos/victory.png" bank 0:
 
 # dead in the escape (the time run out, or the last life lost): the
 # owner's picture (Ariadne weeping by the fallen palace), a quarter of the
-# screen, kept in bank 0
-screen Collapse picture "knossos/collapse.png" bank 0:
+# screen, kept in bank 4
+screen Collapse picture "knossos/collapse.png" bank 4:
     after 1: log "collapsed"
     color light_red on black
     text center 14, "THE BEAST IS SLAIN,"

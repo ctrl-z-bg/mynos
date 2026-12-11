@@ -1940,13 +1940,17 @@ let build (g : game) =
   let stage_family r =
     stages && (List.exists (fun p -> String.starts_with ~prefix:p r) [ "zs_"; "zsx_" ] || r = "zw_tiles" || r = "zw_rows")
     && not (String.ends_with ~suffix:"_vars" r) in
+  (* the 128K's routines that read their caller's bank (a screen's picture
+     in it: zx_dzx0): below 0xC000 and called straight, no trampoline (one
+     maps bank 0 in page 2 for the home's routines) *)
+  let direct = if zx () && List.exists (fun r -> r.rname = "zx_dzx0") routines then [ "zx_dzx0" ] else [] in
   let pinned = if g.megarom > 0 then [ "zt_img_load_b"; "rt_img_load_di" ]
                                       @ List.filter stage_family (List.map (fun r -> r.rname) routines)
                                       (* the SCC's flush maps the SCC over page 2 *)
                                       @ (if g.scc then [ "rt_scc_flush" ] else [])
                                       @ (if g.sprite_group_banks <> [] then [ "zt_spr_load_b"; "zt_spr_load"; "rt_vcopy" ] else [])
                                       @ audio_rts
-    else audio_rts in
+    else direct @ audio_rts in
   (* (and what they call: page 2 is the bank they read while they run) *)
   let pinned =
     let rec close acc = function
@@ -2028,7 +2032,7 @@ let build (g : game) =
             let cc, target = match String.index_opt rest ',' with
               | Some i -> String.sub rest 0 (i + 1), String.sub rest (i + 1) (String.length rest - i - 1)
               | None -> "", rest in
-            if target = "" || target.[0] = '.' || target.[0] = '(' || target.[0] = '$' then line
+            if target = "" || target.[0] = '.' || target.[0] = '(' || target.[0] = '$' || List.mem target direct then line
             else begin
               let tb = match List.assoc_opt target banked_labels with Some b -> b | None -> 0 in
               let home = if zx () then 0 else 1 in

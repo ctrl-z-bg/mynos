@@ -269,6 +269,61 @@ def rock():
     for (x, y) in ((12, 16), (13, 17), (13, 18), (14, 19), (20, 20), (21, 21)): g[y][x] = '-'   # cracks
     return g
 
+# decorations (mynos-4zav.23): what the labyrinth keeps. A skeleton on the
+# floor: a hero before Theseus, lying across the cell (its long diagonal,
+# the screen's level), drawn by hand: the skull and its eyes, the ribs, the
+# spine, the legs, an arm flung out; its bones lit on the dark slab, head
+# left (or right: turned)
+SKELETON = [
+".XXX....................",
+"XXXXX..X.X.X............",
+"X-X-X.X.X.X.X.XX........",
+"XXXXXXXXXXXXXXXXXXXXXX..",
+".X.X..X.X.X.X.XX..XXXXX.",
+".......X.X.X........XX.X",
+"..XXXXX..........XX.....",
+".X...............X.X...."]
+def skeleton(turn=False):
+    g = floor(stipple=False)
+    for y, row in enumerate(SKELETON):
+        for x, c in enumerate(row):
+            px = 31 - (x + 6) if turn else x + 6
+            if c == 'X':
+                assert g[y + 16][px] != '.', (x, y)      # all of him on the slab
+                g[y + 16][px] = 'X'
+    return g
+
+# a pithos: one of the palace's great storage jars, standing on the floor:
+# its narrow foot, its wide belly, its shoulder, its neck and rim (dark
+# inside), two rope bands round it
+def pithos():
+    def r(y):
+        if y < 5 or y > 21: return 0
+        if y <= 6: return 5.0                            # the rim
+        if y <= 8: return 3.8                            # the neck
+        if y <= 10: return 3.8 + (y - 8) * 1.8           # the shoulder
+        if y <= 15: return 7.6                           # the belly
+        return 7.6 - (y - 15) * 0.75                     # to the foot
+    return turned(r, 5, 21, rings=(11, 16), top=True)
+
+# a stone lamp on its pedestal (as found in the palace): a foot, a stem, a
+# wide bowl, its flame burning above
+def lamp():
+    def r(y):
+        if 19 <= y <= 21: return 5.0                     # the foot
+        if 13 <= y < 19: return 1.6                      # the stem
+        if 10 <= y < 13: return 5.5 - (y - 10) * 1.0     # the bowl
+        return 0
+    g = turned(r, 10, 21, top=True)
+    # the flame: a teardrop above the bowl's middle, lit, its heart dark
+    cx = 15.5
+    for y in range(1, 10):
+        w = {1: 0.5, 2: 0.8, 3: 1.2, 4: 1.7, 5: 2.1, 6: 2.4, 7: 2.5, 8: 2.2, 9: 1.6}[y]
+        for x in range(32):
+            if abs(x + .5 - cx) <= w: g[y][x] = 'X'
+    for (x, y) in ((15, 6), (16, 6), (15, 7), (16, 5)): g[y][x] = '-'
+    return g
+
 # the spikes: Lore's, drawn by hand (cones on a slab)
 SPIKES = '''block spikes flat
 ................................
@@ -320,6 +375,12 @@ print(out('maze', maze))
 print(out('horns', horns()))
 print(out('thread_sw', thread_turn('sw'), True))
 print(out('thread_se', thread_turn('se'), True))
+# decorations (mynos-4zav.23): 18 to 21 (labyrinth.zt's SKELETON, PITHOS,
+# LAMP), before the painted ones (the engine wants those last)
+print(out('skeleton', skeleton(), True))
+print(out('skeleton_r', skeleton(True), True))
+print(out('pithos', pithos()))
+print(out('lamp', lamp()))
 # the bull-leaping fresco (art/fresco.py): painted on six ashlars' left
 # faces (the north wall's, as seen), three across, two courses: 16 x 12
 # each, the engine painting them over the ashlar as it draws them

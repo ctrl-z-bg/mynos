@@ -9,6 +9,7 @@ import sys
 N, ENTRANCE, LABS = 8, 63, 8
 EAST, SOUTH, UNSEEN = 64, 128, 63
 LARNAX, SPIKES, PIT, COLUMN = 4, 3, 0, 5
+SKELETON, PITHOS, LAMP = 18, 20, 21
 QUART = [1, 2, 4, 5]
 CROSS_X, CROSS_Y = [3, 3, 2, 4], [2, 4, 3, 3]
 
@@ -169,6 +170,13 @@ class Maze:
         if g.randn(4) == 0:
             c = g.randn(4); b = SPIKES if g.randn(2) == 0 else PIT
             items.append((CROSS_X[c], CROSS_Y[c], 0, b))
+        # decorations (labyrinth.zt's): bones, a jar, a lamp
+        if g.randn(3, const=False) == 0:
+            c = free(); b = SKELETON + g.randn(2)
+            items.append((QUART[c & 3], QUART[c >> 2], 0, b))
+        for b in (PITHOS, LAMP):
+            if g.randn(4) == 0:
+                c = free(); items.append((QUART[c & 3], QUART[c >> 2], 0, b))
         return items, top
     def draw(self):
         out = []

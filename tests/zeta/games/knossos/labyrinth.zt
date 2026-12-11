@@ -42,8 +42,11 @@ const UNSEEN = 63                           # its distance not known yet
 const QUART: rom u8[] = [1, 2, 4, 5] # the cells off the middle cross, a side
 const CROSS_X: rom u8[] = [3, 3, 2, 4]   # on it, by the middle
 const CROSS_Y: rom u8[] = [2, 4, 3, 3]
-const FRESCO = 18                           # blocks.txt's painted ones: the top course, the lower
+const FRESCO = 22                           # blocks.txt's painted ones: the top course, the lower
 const FRESCOES = 3
+const SKELETON = 18                         # blocks.txt's decorations: the bones (head left, right),
+const PITHOS = 20                           # a storage jar, a lamp
+const LAMP = 21
 const BIT16: rom u16[] = [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768]
 
 var maze_seed: u16 = 0                      # 0: a new labyrinth each game (a test's poke: this one)
@@ -310,6 +313,19 @@ proc furnish(r: u8, put: bool) bank 0:
         let c: u8 = rand(4)
         let b: u8 = SPIKES if rand(2) == 0 else 0
         if put: palace.set(CROSS_X[c], CROSS_Y[c], 0, b)
+    # decorations (mynos-4zav.23), after the rest (the rooms as they were):
+    # a hero's bones on the floor in a room of three, a storage jar and a
+    # lamp in one of four each, in cells off the cross still free
+    if rand(3) == 0:
+        let c: u8 = free()
+        let b: u8 = SKELETON + rand(2)
+        if put: palace.set(QUART[c & 3], QUART[c >> 2], 0, b)
+    if rand(4) == 0:
+        let c: u8 = free()
+        if put: palace.set(QUART[c & 3], QUART[c >> 2], 0, PITHOS)
+    if rand(4) == 0:
+        let c: u8 = free()
+        if put: palace.set(QUART[c & 3], QUART[c >> 2], 0, LAMP)
     # the coins' labyrinth carved in a back wall
     if put and not fr:
         if r % 5 == 2: palace.set(5, 0, 1, MAZE)
