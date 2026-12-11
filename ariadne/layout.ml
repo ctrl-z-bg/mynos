@@ -29,7 +29,7 @@ open Style
 
 (* (ARIADNE_DEBUG) time spent in some of the layout's parts, told with a
    slow layout's profile: calls, and inclusive CPU seconds *)
-let prof_on = Sys.getenv_opt "ARIADNE_DEBUG" <> None
+let prof_on = Sys.getenv_opt "ARIADNE_DEBUG" <> None || Sys.getenv_opt "ARIADNE_STATS" <> None
 let prof_acc : (string, int ref * float ref) Hashtbl.t = Hashtbl.create 8
 (* (the same over the layouts since take_window_profile: ARIADNE_DEBUG's
    every 10 s) *)

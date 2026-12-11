@@ -1038,8 +1038,9 @@ if [ -f tests/clipboard/clipfiles.byte ] && [ -f tests/fat/fat16.img ]; then
     wait $qemu || true
     rm -f tests/fat/run-files.img
     python3 - "$tmp/logfw" <<'PY' >> "$part" 2>&1 && filewin_ok=yes
-import sys
+import re, sys
 s = open(sys.argv[1], "rb").read().decode("utf-8", "replace").replace("\r", "")
+s = re.sub("\x1b\\[[0-9;]*m", "", s)   # ls's colours (directories blue)
 assert "\nfw-tmp-0\n" in s and "\nfw-disk-0\n" in s, "tests/clipboard"
 assert s.count("cliptest: the service asked") == 2, "the clipboard service"
 disk, tmp = s[s.rindex("\n/disk:\n"):s.rindex("\nfw-end")].split("\n/tmp:\n")
@@ -1185,6 +1186,10 @@ sys.exit(0 if (w, h) == (1024, 768) and eval(sys.argv[2]) else 1)
 PY
             sleep 0.4; n=$((n - 1))
         done
+        # not seen in time: said, and the screen kept (SHOTS) to look at
+        waits=$((${waits:-0} + 1))
+        echo "waitpx: not within $1 s: $cond" >> "$part"
+        [ -n "${SHOTS:-}" ] && cp "$tmp/w.ppm" "$SHOTS/waitpx-$waits.ppm"
         return 0
     }
     tools/type-keys.py "$tmp/mon-g" 'gui check\n'; sleep 3
@@ -1301,7 +1306,10 @@ PY
     # Copy; /disk, Paste, Open (viewed); Back, New folder "newdir". The
     # copy and the folder are checked from text mode
     click 20 10; sleep 1; click 40 193
-    waitpx 15 'px(500, 59) == 0x2D6CA2'; sleep 1
+    # (its content drawn too, "/ RAM disk" chosen among the places: on a
+    # machine loaded by every lane, or aarch64's, the window was white for
+    # seconds; the System window under it has a header where Files has its)
+    waitpx 30 'px(500, 59) == 0x2D6CA2 and sum(1 for x in range(52, 212, 4) if px(x, 150) == 0x2D6CA2) > 20'; sleep 1
     mon "screendump $tmp/gui18.ppm"
     click 100 175; sleep $((2 * slow)); click 324 201; sleep $slow; click 642 125; sleep $slow
     click 100 199; sleep $((2 * slow)); click 762 125; sleep $((2 * slow)); click 310 125; sleep $((2 * slow))
@@ -2062,8 +2070,8 @@ if [ -f system/ramdisk.dsk ] && [ -f gui/gui.byte ] && [ -f tests/fat/fat16.img 
     click 265 91; sleep 20
     click 20 10; sleep 1; click 30 435; sleep 4    # the MyNOS menu, Exit
     tools/type-keys.py "$tmp/mon-g2" 'X=ok; echo text2-$X; cat /disk/untitled.txt; ls /disk/studio\n'; sleep 3
-    tools/type-keys.py "$tmp/mon-g2" 'cat /disk/pkg/index.json\n'; sleep 3
-    tools/type-keys.py "$tmp/mon-g2" 'pkg list -i\n'; sleep 3
+    # (one line: keys typed while the index is printed may be lost)
+    tools/type-keys.py "$tmp/mon-g2" 'pkg list -i; cat /disk/pkg/index.json\n'; sleep 4
     tools/type-keys.py "$tmp/mon-g2" 'shutdown\n'
     i=0
     while [ $i -lt 20 ] && kill -0 $qemu 2>/dev/null; do sleep 0.5; i=$((i + 1)); done

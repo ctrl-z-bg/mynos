@@ -42,7 +42,7 @@ static char const zeta_commands[] = {
     "|strikes|fire|anims|bounds|score|lives|hp"
     "|volume|tempo"                  /* music volume n, sound S volume n, music tempo d (SPEC B3) */
     "|walker|place|hide|refresh|turns|steps|stride" /* isometric worlds (SPEC C14) */
-    "|backdrop"                      /* the large sprites' background (SPEC B2) */
+    "|backdrop|turn"                 /* the large sprites' background, a sheet turned (SPEC B2) */
     "|"
 };
 

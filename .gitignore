@@ -90,6 +90,14 @@ system/umsd
 system/hidpadd
 system/pistatd
 system/wifid
+services/ahci/ahcid
+services/hwinfo/hwinfo
+services/i2chid/i2chid
+services/ucdc/ucdcd
+system/ahcid
+system/hwinfo
+system/i2chid
+system/ucdcd
 services/net/netd
 tests/net/sockets
 tests/net/netd

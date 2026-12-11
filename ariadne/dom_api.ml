@@ -2483,7 +2483,7 @@ let call_measured t op args =
 
 (* the calls a page's scripts make, by operation: how many, how long
    (ARIADNE_DEBUG: a slow script's trace says where its time went) *)
-let profiling = Sys.getenv_opt "ARIADNE_DEBUG" <> None
+let profiling = Sys.getenv_opt "ARIADNE_DEBUG" <> None || Sys.getenv_opt "ARIADNE_STATS" <> None
 let op_times : (string, int * float) Hashtbl.t = Hashtbl.create 64
 (* the same, over all runs until taken (ARIADNE_DEBUG: every 10 s) *)
 let op_totals : (string, int * float) Hashtbl.t = Hashtbl.create 64

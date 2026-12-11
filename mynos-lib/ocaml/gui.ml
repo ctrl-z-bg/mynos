@@ -513,6 +513,8 @@ let scan_code c =
 (* the tick a frame asked for (set_tick: a video playing), else run's *)
 let tick_asked = ref None
 let set_tick t = tick_asked := t
+(* (run ~settle: the frame says nothing it shows changes by itself) *)
+let settled = ref true
 
 (* a window drawn in a buffer of its own (run ~back:true): each frame
    copied to the window's pixels, which displayd shows, under this lock,
@@ -550,7 +552,8 @@ let present (window : Display.window) (g : Gfx.t) last =
             Gfx.blit g 0 y window.pixels 0 y w n;
             Gfx.blit g 0 y prev 0 y w n) changed;
         !present_hook window);
-  List.iter (fun (y, n) -> Display.damage ~y ~h:n window) changed
+  List.iter (fun (y, n) -> Display.damage ~y ~h:n window) changed;
+  changed <> []
 
 (* how run waits for the window's next event (timeout: Display's): a
    program's own, one that its other threads may cut short with a Tick
@@ -558,8 +561,11 @@ let present (window : Display.window) (g : Gfx.t) last =
 let next_event : (timeout:float -> Display.window -> Display.event) ref =
   ref (fun ~timeout w -> Display.next_event ~timeout w)
 
-let run ?(title = "") ?tick:(tick0 = 0.) ?resizable ?unsaved ?(back = false) w h state frame =
-  let tick () = match !tick_asked with Some t -> t | None -> tick0 in
+let run ?(title = "") ?tick:(tick0 = 0.) ?(settle = 0.) ?resizable ?unsaved ?(back = false) w h state frame =
+  (* (~settle: the tick as spaced after frames that showed nothing new,
+     0. when not; an event since the last frame) *)
+  let spaced = ref 0. and stirred = ref false in
+  let tick () = match !tick_asked with Some t -> t | None -> if !spaced > 0. then !spaced else tick0 in
   let window =
     try Display.window ~title w h with
     | Ipc.Remote_error (_, m) | Failure m ->
@@ -626,9 +632,15 @@ let run ?(title = "") ?tick:(tick0 = 0.) ?resizable ?unsaved ?(back = false) w h
         shown_pointer := ui.pointer;
         try Display.set_pointer ui.window ui.pointer with Ipc.Remote_error _ | Mynos.Error _ -> ()
       end;
-      match if back then present ui.window ui.g last else Display.damage ui.window with
+      match if back then present ui.window ui.g last else (Display.damage ui.window; true) with
       | exception (Ipc.Remote_error _ | Mynos.Error _) -> ()
-      | () ->
+      | shown ->
+      (* a frame that showed nothing new, nothing stirred since the last,
+         the program settled: the next tick twice as far (a page read on
+         a Pi: ten frames a second, 6 ms each, for nothing) *)
+      spaced := (if settle > 0. && back && tick0 > 0. && !tick_asked = None && !settled && not shown && not !stirred
+                 then Float.min settle (2. *. Float.max tick0 !spaced) else 0.);
+      stirred := false;
       (* a click or a key may have changed the state halfway through the
          frame: what was drawn before it shows the old one (a list's old
          selection), so the frame is drawn once more at once *)
@@ -639,7 +651,7 @@ let run ?(title = "") ?tick:(tick0 = 0.) ?resizable ?unsaved ?(back = false) w h
       (* (a faster tick asked: due sooner) *)
       if tick () > 0. && !next_tick -. Mynos.uptime () > tick () then next_tick := Mynos.uptime () +. tick ();
       let timeout = if tick () > 0. then max 0.001 (!next_tick -. Mynos.uptime ()) else tick () in
-      (match !next_event ~timeout ui.window with
+      (match (let e = !next_event ~timeout ui.window in (match e with Display.Tick -> () | _ -> stirred := true); e) with
        | Display.Close ->
          (match unsaved with
           | Some f when f () ->

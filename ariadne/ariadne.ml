@@ -245,8 +245,14 @@ let short_data m =
   go 0;
   Buffer.contents b
 
-let trace fmt = Printf.ksprintf (fun m ->
-    if debug then begin
+(* ARIADNE_STATS: ARIADNE_DEBUG's summaries every 10 s alone (the calls to
+   the tree, the layout's parts, the painting by kind, the window's frames,
+   each thread's processor time), none of its traces: those cost ms each and
+   made the figures they told (a Pi's Meet call: the main thread 78% of a
+   processor under the trace and bytecode, 10% natively without) *)
+let stats = debug || Sys.getenv_opt "ARIADNE_STATS" <> None
+let trace_if on fmt = Printf.ksprintf (fun m ->
+    if on then begin
       let m = short_data m in
       (* the kernel's log keeps lines of 190 bytes or so: longer ones in parts *)
       let t = (now () -. t_start) *. 1000. and part = 150 in
@@ -258,16 +264,15 @@ let trace fmt = Printf.ksprintf (fun m ->
         end in
       if m = "" then Mynos.log (Printf.sprintf "ariadne %6.0f:\n" t) else go 0
     end) fmt
+let trace fmt = trace_if debug fmt
+let strace fmt = trace_if stats fmt
 let grown_url = ref "" and grown_n = ref 0
-(* ARIADNE_TIMELINE: a page's milestones alone (its navigation, sheets,
-   showing, load's parts, the frames its content grew in), trace's form,
-   without ARIADNE_DEBUG's cost: what a page's first seconds went to *)
-let timeline = debug || Sys.getenv_opt "ARIADNE_TIMELINE" <> None
-let milestone fmt = Printf.ksprintf (fun m ->
-    if timeline then begin
-      let m = short_data m and t = (now () -. t_start) *. 1000. in
-      Mynos.log (Printf.sprintf "ariadne %6.0f: %s\n" t (if String.length m > 170 then String.sub m 0 170 else m))
-    end) fmt
+(* ARIADNE_TIMELINE (or ARIADNE_STATS, ARIADNE_DEBUG): a page's milestones
+   alone (its navigation, sheets, showing, load's parts, the frames its
+   content grew in), without ARIADNE_DEBUG's cost: what a page's first
+   seconds went to *)
+let timeline = stats || Sys.getenv_opt "ARIADNE_TIMELINE" <> None
+let milestone fmt = trace_if timeline fmt
 let () = if debug then Loader.cookie_ignored := (fun host name why ->
     trace "cookie %s=... from %s ignored: %s" name host why)
 
@@ -338,7 +343,8 @@ let start_sheet ?get c k href media =
         trace "sheet %s: added by a script, fetching" u;
         let s = match fetch_css ?get u with Some t -> with_imports ?get ~base:u ~depth:0 ?media t | None -> [] in
         trace "sheet %s: %d rules" u (List.fold_left (fun a (sh : Style.sheet) -> a + List.length sh.rules) 0 s);
-        Mutex.protect sheets_lock (fun () -> Hashtbl.replace c.parsed k s; c.pgen <- c.pgen + 1; c.arrived <- true)) ())
+        Mutex.protect sheets_lock (fun () -> Hashtbl.replace c.parsed k s; c.pgen <- c.pgen + 1; c.arrived <- true);
+        !Scripts.window_wake ~now:false) ())
 
 (* a <style>'s sheet parsed in the background, its imports fetched (a
    <style> a script added, its load event: links_tick), once *)
@@ -348,7 +354,8 @@ let start_style ?get c k text media =
   if start then
     ignore (Thread.create (fun () -> Loader.name_thread "style";
         let s = with_imports ?get ~base:c.sheet_base ~depth:0 ?media text in
-        Mutex.protect sheets_lock (fun () -> Hashtbl.replace c.parsed k s; c.pgen <- c.pgen + 1; c.arrived <- true)) ())
+        Mutex.protect sheets_lock (fun () -> Hashtbl.replace c.parsed k s; c.pgen <- c.pgen + 1; c.arrived <- true);
+        !Scripts.window_wake ~now:false) ())
 
 (* the sheets of [doc] as it is now; [wait]: links fetched now (the page's
    own, when it loads), else in the background *)
@@ -3154,7 +3161,9 @@ let fetch_fonts () =
           trace "font %s: %s, %d bytes" url r.Loader.status (String.length r.body);
           let t0 = now () in
           Fonts.fetched url (if Loader.ok r then r.body else "");
-          trace "font %s: decoded in %.0f ms" url ((now () -. t0) *. 1000.)) ())) (Fonts.take_wanted ());
+          trace "font %s: decoded in %.0f ms" url ((now () -. t0) *. 1000.);
+          (* (the window told: a settled one ticks seldom, Gui.run ~settle) *)
+          !Scripts.window_wake ~now:false) ())) (Fonts.take_wanted ());
   if Fonts.took_arrival () then incr fonts_gen
 
 (* (what changes the styles' inputs or drops the layout: with the DOM's
@@ -3184,6 +3193,12 @@ let refresh l ~locked =
     (* (too soon after the last: at its time) *)
     else !Scripts.window_wake ~now:false
   | _ -> ()
+
+(* a page loaded, and its frames' pages that are (one not made yet: none
+   to wait for) *)
+let rec all_settled l =
+  l.settled && Hashtbl.fold (fun _ f acc -> acc && match Mutex.protect frames_lock (fun () -> f.child) with
+      | Some c -> all_settled c | None -> true) l.frames true
 
 (* the CSS animations in view of a page or of its frames' *)
 let rec animating l =
@@ -3662,7 +3677,7 @@ let no_paint_cache = Sys.getenv_opt "ARIADNE_NO_PAINT_CACHE" <> None
    wall-clock ms, a group's with what it holds; told every 10 s) *)
 let paint_kinds : (string, int ref * float ref) Hashtbl.t = Hashtbl.create 16
 let paint_timed depth k f =
-  if not debug || depth > 0 then f ()
+  if not stats || depth > 0 then f ()
   else begin
     let t0 = Unix.gettimeofday () in
     Fun.protect f ~finally:(fun () ->
@@ -3677,6 +3692,8 @@ let painted_before = ref 0
 let frames_painted = ref 0 and frames_kept = ref 0 and frames_time = ref 0. and frames_told = ref 0.
 (* of which the page's items drawn (the frames painted, not copied) *)
 let paint_time = ref 0.
+(* (ARIADNE_STATS: each thread's processor time at the last summary) *)
+let stats_threads : (int * string * int) list ref = ref []
 (* (ARIADNE_DEBUG: a slow frame's phases, each from the one before) *)
 let frame_marks : (string * float) list ref = ref []
 let mark name = if debug then frame_marks := (name, Unix.gettimeofday ()) :: !frame_marks
@@ -3968,7 +3985,7 @@ let window first =
      come when pages change often: the heap's peak 423 MB for 679 on four
      heavy sites, the processor's time 6% less; mynos-h2cp) *)
   if Sys.word_size = 64 then Gc.set { (Gc.get ()) with Gc.minor_heap_size = 1 lsl 20 };
-  Gui.run ~title:"Ariadne" ~tick:0.1 ~resizable:(400, 300) ~back:video_domain 900 640 st0 @@ guarded (fun ui _ ->
+  Gui.run ~title:"Ariadne" ~tick:0.1 ~settle:1. ~resizable:(400, 300) ~back:video_domain 900 640 st0 @@ guarded (fun ui _ ->
       (* the page's tree, unless its scripts have it now: then the page as
          last laid out, and nothing done to the tree this frame *)
       (* (its tab's, then the trees') *)
@@ -6607,6 +6624,17 @@ incr frames_painted;
             Gfx.fill g (width - w + 8) (y0 + 7) 8 8 0xE53935;
             ignore (Gfx.text g (width - w + 22) (y0 + 3) text 0x8E1B16)
           | _ -> ()));
+      (* settled: nothing loading in any tab (nor in its frames), no
+         download, no menu, no button held, the tree had this frame: what
+         the window shows then changes only through an event (input, a
+         page's change, a picture, a sheet or a font arrived waking it),
+         and Gui spaces its idle ticks (ten frames a second of a page read,
+         6 ms each on a Pi, 6-9% of a processor) *)
+      Gui.settled := locked && st.popup = None && !menu = None && ui.Gui.buttons = 0 && !held_wheel = None
+                     && !input_queue = [] && st.find = None
+                     && List.for_all (fun t -> t.loading = None && all_settled t.shown) !tabs
+                     && not (Mutex.protect Loader.downloads_lock (fun () ->
+                         List.exists (fun d -> not d.Loader.d_done || now () -. d.d_ended < 10.) !Loader.downloads));
       frames_time := !frames_time +. (now () -. t_frame);
       (* (a frame that painted: what showing a change costs) *)
       let painted = !frames_painted + !frames_damaged in
@@ -6620,7 +6648,7 @@ incr frames_painted;
           | _ -> [] in
         trace "slow frame %.0f ms: %s" ((now () -. t_frame) *. 1000.) (String.concat ", " (steps l))
       end;
-      if debug && now () -. !frames_told >= 10. then begin
+      if stats && now () -. !frames_told >= 10. then begin
         (* (and the memory: Ariadne's heap, the system's free pages; an
            hour's radio shows them flat) *)
         (* (and the scripts' calls to the tree meanwhile, the costliest) *)
@@ -6628,16 +6656,16 @@ incr frames_painted;
          | [] -> ()
          | ops ->
            let calls = List.fold_left (fun a (_, (n, _)) -> a + n) 0 ops and t = List.fold_left (fun a (_, (_, d)) -> a +. d) 0. ops in
-           trace "tree calls: %d, %.0f ms: %s" calls (t *. 1000.)
+           strace "tree calls: %d, %.0f ms: %s" calls (t *. 1000.)
              (String.concat ", " (List.filteri (fun i _ -> i < 12) ops |> List.map (fun (op, (n, d)) ->
                   Printf.sprintf "%s %d (%.0f ms)" op n (d *. 1000.)))));
         (match Layout.take_window_profile () with
          | "" -> ()
-         | p -> trace "layout parts: %s" p);
+         | p -> strace "layout parts: %s" p);
         if Hashtbl.length paint_kinds > 0 then begin
           let l = Hashtbl.fold (fun k (c, t) acc -> (k, !c, !t) :: acc) paint_kinds [] in
           Hashtbl.reset paint_kinds;
-          trace "painting by kind: %s" (String.concat ", " (List.map (fun (k, c, t) -> Printf.sprintf "%s %d (%.0f ms)" k c (t *. 1000.))
+          strace "painting by kind: %s" (String.concat ", " (List.map (fun (k, c, t) -> Printf.sprintf "%s %d (%.0f ms)" k c (t *. 1000.))
                                                                 (List.sort (fun (_, _, a) (_, _, b) -> compare b a) l)))
         end;
         (match Dom_api.take_sel_totals () with
@@ -6645,12 +6673,19 @@ incr frames_painted;
          | l ->
            let show l = String.concat " | " (List.filteri (fun i _ -> i < 6) l |> List.map (fun (k, (n, d)) ->
                Printf.sprintf "%s: %d (%.0f ms)" k n (d *. 1000.))) in
-           trace "selector calls: %d selectors; the costliest: %s; the most asked: %s" (List.length l) (show l)
+           strace "selector calls: %d selectors; the costliest: %s; the most asked: %s" (List.length l) (show l)
              (show (List.sort (fun (_, (a, _)) (_, (b, _)) -> compare b a) l)));
-        trace "window: %d frames painted, %d painted where they changed, %d copied, %.0f ms in frames over %.0f s; painting %.0f ms; heap %d MB, free %d MB"
+        strace "window: %d frames painted, %d painted where they changed, %d copied, %.0f ms in frames over %.0f s; painting %.0f ms; heap %d MB, free %d MB"
           !frames_painted !frames_damaged !frames_kept (!frames_time *. 1000.) (now () -. !frames_told) (!paint_time *. 1000.)
           ((Gc.quick_stat ()).Gc.heap_words * (Sys.word_size / 8) / 1_048_576)
           (try (Mynos.stats ()).Mynos.free_pages * 4 / 1024 with _ -> -1);
+        (let cur = !Dom_api.thread_times () in
+         let before tid = match List.find_opt (fun (t', _, _) -> t' = tid) !stats_threads with Some (_, _, c) -> c | None -> 0 in
+         let d = List.filter_map (fun (tid, name, c) -> let d = c - before tid in if d > 0 then Some (d, name, tid) else None) cur in
+         let d = List.sort (fun (a, _, _) (b, _, _) -> compare b a) d in
+         stats_threads := cur;
+         strace "threads: %s" (String.concat ", " (List.map (fun (d, n, tid) -> Printf.sprintf "%s(%d) %d ms" (if n = "" then "?" else n) tid d)
+                                                    (List.filteri (fun i _ -> i < 8) d))));
         paint_time := 0.;
         frames_painted := 0; frames_damaged := 0; frames_kept := 0; frames_time := 0.; frames_told := now (); painted_before := 0
       end;
