@@ -418,7 +418,18 @@ int hdmi_open(char * what, int len)
      MAI neither takes samples nor asks the DMA for them */
   if (pi5) {
     unsigned int misc = R(hdmis, 0x08);
-    mynos_log("soundd: HDMI%d: DVP SW_INIT %08x MISC_CONFIG %08x\n", n, R(hdmis, 0x04), misc);
+    /* the port's own DVP (0x107c701000, HDMI1's 0x107c706000): its
+       CLOCK_STOP (0xbc), which Linux's vc5_hdmi_set_timings writes 0 while
+       the picture runs (only bit 1, the pixel clock's, named: a stop bit
+       the firmware leaves set is cleared by it all the same); the HD
+       block's DVP_CTL logged */
+    unsigned int stop_off = (n ? 0x6000 : 0x1000) + 0xbc, stop = R(hdmis, stop_off);
+    mynos_log("soundd: HDMI%d: DVP SW_INIT %08x MISC_CONFIG %08x; CLOCK_STOP %08x, DVP_CTL %08x\n",
+              n, R(hdmis, 0x04), misc, stop, R(hd, 0));
+    if (stop) {
+      R(hdmis, stop_off) = 0;
+      mynos_log("soundd: HDMI%d: its clock stop bits cleared (%08x), as Linux leaves them\n", n, stop);
+    }
     if (misc & (1u << (3 + n))) {
       R(hdmis, 0x08) = misc & ~(1u << (3 + n));
       mynos_log("soundd: HDMI%d: its 108 MHz audio clock was gated: opened\n", n);
