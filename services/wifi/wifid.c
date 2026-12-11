@@ -544,6 +544,7 @@ static unsigned int be32(const unsigned char * p)
 struct bss { unsigned char bssid[6], ssid[33]; int channel, rssi, secured, group; };
 static struct bss bsses[48];
 static int nbss, scan_done, link_up, keyed, joined;
+static int assoc_ie_asked;              /* the association's RSN element asked (assoc_rsn) */
 /* the last join's outcome: E_SET_SSID's status (-1 none yet), the reason
    of the last deauthentication or disassociation (0 none) */
 static int ssid_status = -1, last_reason;
@@ -620,6 +621,7 @@ static void on_event(const unsigned char * p, int len)
     break;
   case E_LINK:
     link_up = flags & 1;
+    if (link_up) assoc_ie_asked = 0;   /* (a new association: its element asked again) */
     /* (the event's address, at 24: the access point's, which of a
        network's several the firmware chose) */
     mynos_log("wifid: [%lds] link %s (reason %u, %02x:%02x:%02x:%02x:%02x:%02x)\n", secs(),
@@ -669,6 +671,29 @@ static int set_key(int index, const unsigned char * key, int len, const unsigned
   return set_var("wsec_key", k, sizeof k);
 }
 
+/* the RSN element of the association just made, as the firmware sent
+   it (brcmfmac's brcmf_get_assoc_ies: "assoc_info", the request's IEs'
+   length, then "assoc_req_ies"), for message 2 (wpa_assoc_ie); logged,
+   once an association (assoc_ie_asked: above) */
+static void assoc_rsn(void)
+{
+  unsigned char info[8], ies[512];
+  int n, i;
+  assoc_ie_asked = 1;
+  if (get_var("assoc_info", info, sizeof info) < 0) return;
+  n = (int)(info[0] | info[1] << 8 | info[2] << 16 | (unsigned int)info[3] << 24);
+  if (n <= 0 || n > (int)sizeof ies || get_var("assoc_req_ies", ies, n) < 0) return;
+  for (i = 0; i + 2 <= n && i + 2 + ies[i + 1] <= n; i += 2 + ies[i + 1])
+    if (ies[i] == 0x30) {
+      char hex[3 * 64 + 1];
+      int j, l = 2 + ies[i + 1];
+      for (j = 0; j < l && j < 64; j++) snprintf(hex + 3 * j, 4, " %02x", ies[i + j]);
+      mynos_log("wifid: the association's RSN element:%s\n", hex);
+      wpa_assoc_ie(ies + i, l);
+      return;
+    }
+}
+
 static void handle_eapol(void)
 {
   static unsigned char reply[300], f[600];
@@ -683,6 +708,7 @@ static void handle_eapol(void)
     }
     neapol--;
     memset(&k, 0, sizeof k);
+    if (!assoc_ie_asked) assoc_rsn();
     r = wpa_eapol(f, fl, reply, &n, &k);
     if (r & WPA_REPLY) send_data(reply, n);
     {
