@@ -4757,6 +4757,11 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   types `pkg list -i` with the index's `cat` on one line (keys typed
   while it printed were lost on x86_64). Then: i386 375/375 alone,
   aarch64 406/408 (abi's freed channel under load, mynos-pzu8).
+- **2026-12-11** — tests/abi's freed-channel check waits for its thread
+  to be in `recv` (the channel busy) instead of 300 microseconds: under
+  load the thread came late and its `recv` found the channel already
+  gone, invalid rather than broken (mynos-pzu8). The check prints what
+  it saw when it fails. The kernel unchanged.
 - **2026-12-11** — From the owner's second test with Alessandro (the
   MyNOS network, remote IPC from the window): `ipc unimport MACHINE
   SERVICE` and Remove in the network window (mynos-txii): registry/1's
