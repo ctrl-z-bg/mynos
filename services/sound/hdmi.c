@@ -87,6 +87,7 @@ static unsigned int v;
 #define CRP_CFG             (0x0C8 + v)
 #define CTS_0               (0x0CC + v)
 #define CTS_1               (0x0D0 + v)
+#define SCHEDULER_CONTROL   (0x0E0 + v)   /* bit 0 HDMI mode (not DVI), 1 HDMI active */
 #define HORZA               (0x0E4 + v)
 #define HORZB               (0x0E8 + v)
 #define VERTA0              (0x0EC + v)
@@ -317,7 +318,9 @@ int hdmi_open(char * what, int len)
   if (!(hd = mynos_mapPhysical(pi5 ? HD5_PHYS : HD_PHYS, 1)) ||
       !(dma = mynos_mapPhysical(pi5 ? DMA5_PAGE : DMA_PHYS, 1)))
     return 0;
-  if (!screen_edid()) {
+  /* (a Pi 5's firmware answers no EDID: a screen is the port it shows
+     the picture on, below) */
+  if (!pi5 && !screen_edid()) {
     mynos_log("soundd: HDMI: the firmware has no screen's EDID\n");
     return -1;
   }
@@ -326,6 +329,27 @@ int hdmi_open(char * what, int len)
     base = pi5 ? (n ? 0x6400 : 0x1400) : n ? 0x5700 : 0x700;
     hdmi = (volatile unsigned int *)((volatile char *)hdmis + base);
     if (R(hdmi, RAM_PACKET_CONFIG) & RAM_PACKET_ENABLE) break;
+  }
+  if (n == 2 && pi5) {
+    /* a Pi 5's firmware leaves its port in DVI mode: the port with the
+       picture (its HD block's VID_CTL enabled, bit 31) made HDMI as
+       Linux's vc4_hdmi_encoder_post_crtc_enable does: the scheduler's
+       HDMI mode, HDMI active awaited (a second), the packet RAM on */
+    int ms;
+    for (n = 0; n < 2; n++)
+      if (R(hd, n ? 0x48 : 0x44) & (1u << 31)) break;
+    if (n < 2) {
+      hdmi = (volatile unsigned int *)((volatile char *)hdmis + (n ? 0x6400 : 0x1400));
+      R(hdmi, SCHEDULER_CONTROL) |= 1u;
+      for (ms = 0; ms < 1000 && !(R(hdmi, SCHEDULER_CONTROL) & 2u); ms++) mynos_sleep(1000);
+      if (!(R(hdmi, SCHEDULER_CONTROL) & 2u)) {
+        mynos_log("soundd: HDMI%d: not HDMI active after a second (scheduler %08x)\n", n,
+                  R(hdmi, SCHEDULER_CONTROL));
+        return -1;
+      }
+      R(hdmi, RAM_PACKET_CONFIG) = RAM_PACKET_ENABLE;
+      mynos_log("soundd: HDMI%d: switched from DVI to HDMI, for its sound\n", n);
+    }
   }
   if (n == 2) {
     /* (DVI: the screen said it takes no sound, or config.txt; its
