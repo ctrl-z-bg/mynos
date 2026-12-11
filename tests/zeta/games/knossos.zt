@@ -55,8 +55,9 @@
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_start_room:35
-# input: 60:SPACE 66:
+# input: 60:SPACE 66: 140:SPACE 144:
 # expect log: fight
+# expect log: chamber
 # scenario: escape
 # Straight to the escape (g_start_escape 1): from the Minotaur's room.
 # frames: 300
@@ -161,7 +162,7 @@
 # poke: 30:g_start_room:42
 # input: 60:SPACE 66: 130:UP 260:
 # expect log: scroll 0
-# expect log: say 15
+# expect log: say 14
 # scenario: thread
 # Room 0 first entered by its south door (start_came 4), the escape
 # begun there: the thread from that door on through the middle (Theseus
@@ -177,21 +178,23 @@
 # scenario: skip
 # N in the labyrinth: the Minotaur's room, the duel; N again: won, the
 # escape (the thread laid back to the entrance); N again: out.
-# frames: 400
+# frames: 480
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
-# input: 60:SPACE 66: 120:N 124: 200:N 204: 320:N 324:
+# input: 60:SPACE 66: 120:N 124: 160:SPACE 164: 240:N 244: 280:SPACE 284: 400:N 404:
 # expect log: skip to the minotaur
 # expect log: fight
 # expect log: escape
 # expect log: thread
 # expect log: escaped
+# expect log: chamber
+# expect log: shaking
 # scenario: again
 # Won (as skip), then SPACE: the Title, its picture drawn from bank 0.
-# frames: 470
+# frames: 550
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
-# input: 60:SPACE 66: 120:N 124: 200:N 204: 320:N 324: 400:SPACE 404:
+# input: 60:SPACE 66: 120:N 124: 160:SPACE 164: 240:N 244: 280:SPACE 284: 400:N 404: 480:SPACE 484:
 # expect log: escaped
 # scenario: dead
 # The last life lost: Theseus (one life left) put on room 4's spikes
@@ -211,10 +214,10 @@
 # N twice: the Minotaur slain, the escape begun in his room; the thread
 # from his room's middle to the door Theseus came in by (its last frame
 # shows it).
-# frames: 280
+# frames: 360
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
-# input: 60:SPACE 66: 120:N 124: 200:N 204:
+# input: 60:SPACE 66: 120:N 124: 160:SPACE 164: 240:N 244: 280:SPACE 284:
 # expect log: escape
 # expect log: thread
 # scenario: field
@@ -357,6 +360,7 @@ var oy: u8 = 50
 # 2 east, 3 north, 4 south; 0 never there): the way he came, back
 var came: u8[65]
 var escaping: bool
+var short: bool = false                     # the thread spent before his chamber
 var left: u8 = SECONDS                      # the escape's seconds left
 var last_t: u16 = 0
 var st_on: u8[2]                            # the stones falling (slots 6, 7)
@@ -409,6 +413,7 @@ proc enter_room(r: u8, x: u8, y: u8, side: u8) bank 4:
             spool -= 1
             if spool == 0:
                 log "the thread runs out"
+                if r != lair: short = true
                 set_msg(M_SPENT)
             elif spool == 3:
                 set_msg(M_SHORT)
@@ -419,7 +424,7 @@ proc enter_room(r: u8, x: u8, y: u8, side: u8) bank 4:
         open_kick = LOW if foe & 2 != 0 else HIGH
         wise = wisdom
         if duel_hp > FULL: duel_hp = FULL
-        go Fight
+        go Chamber
         return
     let was: u8 = far()                     # (his distance from the room left)
     room = r
@@ -443,7 +448,9 @@ proc enter_room(r: u8, x: u8, y: u8, side: u8) bank 4:
     hero.up = 0
     hero.shown = false
     lab = 255
-    if r == OUTSIDE: palace.place(3, ariadne, AX, AY, 0)
+    if r == OUTSIDE:
+        bones = false
+        palace.place(3, ariadne, AX, AY, 0)
     else:
         # its labrys, if not taken: on its larnax (furnish's, as built)
         for k in 0 .. LABS:
@@ -461,9 +468,20 @@ proc enter_room(r: u8, x: u8, y: u8, side: u8) bank 4:
         if first and r == ENTRANCE: say(M_PALACE)
         elif first and has_fresco(r): say(M_FRESCO)
         elif far() <= 2 and r != OUTSIDE and msg == 0: say(M_NEAR)
+        # what the room holds (the owner's): a scroll, a hero's bones
+        elif first and scr != 255: say(M_KNOWLEDGE)
+        elif first and bones and msg == 0: say(M_BONES + rand(M_BONES_N))
         # farther from him, nearer: the sound, now and then remarked
         elif r != OUTSIDE and far() > was and rand(2) == 0: say(M_QUIETER)
         elif r != OUTSIDE and far() < was and rand(2) == 0: say(M_LOUDER)
+        # and now and then his thoughts, nothing else said
+        elif r != OUTSIDE and msg == 0 and rand(4) == 0: say(M_ROAM + rand(M_ROAM_N))
+    elif r != OUTSIDE and msg == 0 and rand(2) == 0:
+        # the escape (the owner's): near the way out; the thread there
+        # (came: laid through the room), or not
+        if (cell[r] & UNSEEN) + 2 >= (cell[ENTRANCE] & UNSEEN): say(M_OUT + rand(M_OUT_N))
+        elif came[r] != 0 and rand(2) == 0: say(M_THREAD + rand(M_THREAD_N))
+        else: say(M_RUN + rand(M_RUN_N))
     hud()
     draw_scrolls()
     if msg != 0: show_msg()
@@ -631,7 +649,6 @@ proc bare(x: u8, y: u8) -> bool bank 4:
 # room is drawn
 const FAINT = 7                             # rooms away: his call faint
 const MSG_T = 150
-const MSG_ATTR = 0x47                       # a letter revealed: bright white on black
 var msg: u8 = 0
 var m_shown: u8 = 0                         # its letters revealed
 var scr: u8 = 255                           # the scroll of the room Theseus is in (255 none)
@@ -655,7 +672,7 @@ proc reveal_at(n: u8) bank 0:
     let k: u8 = n
     for i in ML_AT[msg - 1] .. ML_AT[msg]:
         if k < ML_L[i]:
-            ula.attr(ML_C[i] + k, ML_R[i], MSG_ATTR)
+            ula.attr(ML_C[i] + k, ML_R[i], ML_A[msg])
             return
         k -= ML_L[i]
 
@@ -745,6 +762,7 @@ proc new_game() bank 4:
     axes = 0
     lives = 3
     escaping = false
+    short = false
     msg = 0
     scrolls_got = 0
     wisdom = 0
@@ -799,7 +817,9 @@ scene Play music labyrinth_m bank 4:
         icons.load()
         scrolls.load()
         if not hero.alive: spawn Hero()
-        if start_room == OUTSIDE: enter_room(OUTSIDE, 50, 50, 4)
+        if start_room == OUTSIDE:
+            enter_room(OUTSIDE, 50, 50, 4)
+            say(M_ARIADNE)                  # (the owner's: hers, in her colour)
         else: enter_room(start_room, 50, 82, 4)
     update:
         palace.update()
@@ -934,7 +954,6 @@ scene Escape music escape_m bank 4:
         last_t = ticks
         if not hero.alive: spawn Hero()
         log "escape"
-        set_msg(M_FALLING)
         if start_escape != 0 and start_room != OUTSIDE:
             if start_came != 0: came[start_room] = start_came
             enter_room(start_room, 50, 50, 0)
@@ -1011,11 +1030,44 @@ proc land(k: u8) bank 4:
 # duel again
 proc duel_over(won: bool) bank 4:
     if won:
-        go Escape
+        go Shaking
     else:
         lives -= 1
         if lives == 0: go Over
         else: go Fight
+
+# the owner's cards (2026-12-11), red on black: his chamber's threshold,
+# before the duel; the palace trembling, before the escape (her thread's
+# line only if it reaches his chamber), in the home. SPACE, or a while,
+# goes on
+screen Chamber:
+    after 1: log "chamber"
+    color light_red on black
+    text center 4, "AS THESEUS CROSSES"
+    text center 5, "THE THRESHOLD OF THE CHAMBER,"
+    text center 6, "THE NOISE, THE SMELL, THE FEAR"
+    text center 7, "BECOME OVERWHELMING."
+    text center 10, "THIS IS THE DOMAIN OF ASTERION,"
+    text center 11, "THE MINOTAUR OF KNOSSOS!"
+    text center 15, "PREPARE FOR THE FIGHT"
+    color white on black
+    after 300 or fire after 25: go Fight
+
+screen Shaking:
+    enter:
+        if not short:
+            color light_red on black
+            text center 16, "FOLLOW ARIADNE'S THREAD."
+            color white on black
+    after 1: log "shaking"
+    color light_red on black
+    text center 4, "WITH THE DEATH OF ASTERION,"
+    text center 5, "THE VERY FOUNDATIONS OF"
+    text center 6, "THE PALACE BEGIN TO TREMBLE."
+    text center 10, "THE LABYRINTH IS COLLAPSING!"
+    text center 18, "RUN, THESEUS, RUN!"
+    color white on black
+    after 300 or fire after 25: go Escape
 
 # the last life lost: the owner's picture (Theseus fallen, the Minotaur
 # over him), kept in bank 0 (bank 1 holds the songs and sounds)
@@ -1030,8 +1082,9 @@ screen Over picture "knossos/death.png" bank 0:
 # Minotaur's head raised, Ariadne running to him), kept in bank 0
 # the last life lost in the labyrinth (spikes, a pit): the owner's
 # picture (a hero's bones by a column, his crested helmet, his shield),
-# a quarter of the screen, kept in bank 4
-screen Lost picture "knossos/lost.png" bank 4:
+# a quarter of the screen, kept in bank 1 (the room's pictures' and the
+# songs': room there)
+screen Lost picture "knossos/lost.png" data 1 bank 4:
     after 1: log "lost"
     color light_red on black
     text center 14, "MANY ENTERED..."
@@ -1051,8 +1104,8 @@ screen Escaped picture "knossos/victory.png" bank 0:
 
 # dead in the escape (the time run out, or the last life lost): the
 # owner's picture (Ariadne weeping by the fallen palace), a quarter of the
-# screen, kept in bank 4
-screen Collapse picture "knossos/collapse.png" bank 4:
+# screen, kept in bank 1
+screen Collapse picture "knossos/collapse.png" data 1 bank 4:
     after 1: log "collapsed"
     color light_red on black
     text center 14, "THE BEAST IS SLAIN,"

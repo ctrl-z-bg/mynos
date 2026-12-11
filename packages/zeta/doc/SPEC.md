@@ -633,6 +633,16 @@ game "Castle" for msx1 megarom 128
   first screen, a `keep` one, draws over it (the instructions under the
   picture). It costs no memory: the next screen that clears it, it is
   gone. Other machines ignore it. **Built** (2026-12-11).
+- **A screen's picture** (the Spectrum's): `screen Over picture "f.png"
+  [data N] bank M:`, a picture as the loading screen's, up to 256 x 192
+  (narrower: centred), drawn at the screen's top as it begins (after its
+  clearing, before its lines). It is kept ZX0-compressed (src/zx0.ml,
+  Einar Saukas's, BSD: doc/ZX0-LICENSE) in the screen's bank, or in bank
+  N (`data N`: mapped while it is decompressed; the 128K's), and
+  decompressed straight into the screen (zx_dzx0, 68 bytes). Knossos's:
+  3,456 bytes a half screen, 2.1 to 2.8 KB kept. A table `const T: rom …
+  = … bank 0` is the 128K's own bank 0, as a proc's. **Built**
+  (2026-12-11).
 - **Build constants for the machines:** `msx1`, `msx2`, `msx` (`msx1 or
   msx2`), `zx48`, `zx128`, `zx`, `megarom`. They are used everywhere: `if
   msx2:` in the code, `X if zx else Y` in expressions, and in

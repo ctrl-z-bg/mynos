@@ -5365,7 +5365,10 @@ let check (decls : Syntax.decl list) : game =
            s.rom <- [ VList [] ];      (* filled below *)
            define n (GRom s) line;
            (match Hashtbl.find_opt Syntax.const_banks n with
-            | Some (b, _) ->
+            | Some (b, no) ->
+              (* (bank 0: the 128K's own bank 0, as a proc's) *)
+              let b = bank_in line b in
+              if b <> 0 then Hashtbl.replace Syntax.const_banks n (b, no);
               if !megarom = 0 && !build_target <> "zx128" then err line "const %s … bank %d: a MegaROM's" n b;
               if !build_target = "zx128" && b = 7 then err line "const %s … bank 7: the 128K's data banks are 1, 3, 4, 6 (7 holds the second screen)" n;
               check_bank line ("const " ^ n) b;
@@ -6549,15 +6552,16 @@ let check (decls : Syntax.decl list) : game =
         (* the header's options zt reads: music, bank (keep is the
            parser's); the others LIBRARY describes are not built (a
            screen's picture, palette, fade; a scene's world W) *)
-        List.iter (fun (k, _) -> if not (List.mem k [ "music"; "bank"; "picture" ]) then
-                      err 0 "%s %s … %s: not yet (music M, bank N and picture \"f.png\" are)" (if sd.screen_ then "screen" else "scene") sd.scname k) sd.sopts;
+        List.iter (fun (k, _) -> if not (List.mem k [ "music"; "bank"; "picture"; "data" ]) then
+                      err 0 "%s %s … %s: not yet (music M, bank N, picture \"f.png\" [data N] are)" (if sd.screen_ then "screen" else "scene") sd.scname k) sd.sopts;
         (* scene S … bank N: its enter, update and timers in bank N *)
         let sbank = match List.assoc_opt "bank" sd.sopts with
           | Some (Some e) -> let b = int_of 0 (eval [] e) in check_bank 0 ("scene " ^ sd.scname) b; bank_in 0 b
           | _ -> 0 in
         (* screen S … picture "f.png" (the Spectrum's): its lines and
-           attributes, compressed, in the screen's bank, drawn as it begins
-           (after its clearing, before its lines); other machines: not yet *)
+           attributes, compressed, in the screen's bank (data N: in bank N,
+           mapped while it is drawn), drawn as it begins (after its
+           clearing, before its lines); other machines: not yet *)
         let picture = match List.assoc_opt "picture" sd.sopts with
           | Some (Some { e = Str f; _ }) when String.starts_with ~prefix:"zx" !build_target ->
             let lines, attrs, rows, cols = zx_picture 0 ("screen " ^ sd.scname ^ " picture") f in
@@ -6568,8 +6572,20 @@ let check (decls : Syntax.decl list) : game =
             let data = Zx0.compress (zx_screen_of lines attrs rows cols) in
             define ("pic_" ^ sd.scname) (GRom { sname = "pic_" ^ sd.scname; label; sty = Rom (U8, String.length data); owner = ""; init = None;
                                                 rom = List.init (String.length data) (fun i -> VInt (Char.code data.[i])) }) 0;
-            if sbank > 0 then (banked := (sbank, label) :: !banked; tile_tables := (label, sbank) :: !tile_tables);
-            [ SExpr (mk (Rt ("zx_dzx0", [ "hl", mk (KStr label) U16; "de", mk (K 0x4000) U16 ])) Void) ]
+            let dbank = match List.assoc_opt "data" sd.sopts with
+              | Some (Some e) ->
+                let b = int_of 0 (eval [] e) in
+                if !build_target <> "zx128" then err 0 "screen %s … data %d: the 128K's banks" sd.scname b;
+                if !bank7 then err 0 "screen %s … data %d: not with the second screen (bank 7)" sd.scname b;
+                check_bank 0 ("screen " ^ sd.scname ^ " … data") b; bank_in 0 b
+              | _ -> sbank in
+            if dbank <> sbank then begin
+              banked := (dbank, label) :: !banked;
+              [ SExpr (mk (Rt ("zx_dzx0_far", [ "hl", mk (KStr label) U16; "de", mk (K 0x4000) U16; "a", mk (K (phys_bank dbank)) U8 ])) Void) ]
+            end else begin
+              if sbank > 0 then (banked := (sbank, label) :: !banked; tile_tables := (label, sbank) :: !tile_tables);
+              [ SExpr (mk (Rt ("zx_dzx0", [ "hl", mk (KStr label) U16; "de", mk (K 0x4000) U16 ])) Void) ]
+            end
           | Some (Some { e = Str _; _ }) -> err 0 "screen %s … picture: the Spectrum's (not yet on %s)" sd.scname !build_target
           | Some _ -> err 0 "screen %s … picture \"f.png\"" sd.scname
           | None -> [] in

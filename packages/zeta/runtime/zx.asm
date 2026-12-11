@@ -2407,6 +2407,26 @@ zx_dzx0:
     rl b
     jr .elias_loop
 
+;@@ zx_dzx0_far
+;@deps zx_dzx0 zt_bank_vars
+; screen … picture … data N: HL = its data in bank A (the 128K's own
+; number), DE = where it goes; that bank mapped in page 2 while it is
+; decompressed (rv_bank first, as the trampolines), the caller's back after
+zx_dzx0_far:
+    ld c,a
+    ld a,(rv_bank)
+    push af
+    ld a,c
+    call .map
+    call zx_dzx0
+    pop af
+.map:
+    ld (rv_bank),a
+    or 0x10
+    ld bc,0x7FFD
+    out (c),a
+    ret
+
 ;@@ zx_ula_kempston
 ; A = the Kempston joystick (port 0x1F: right, left, down, up, fire)
 zx_ula_kempston:

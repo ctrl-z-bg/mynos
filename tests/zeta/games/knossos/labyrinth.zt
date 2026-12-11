@@ -59,6 +59,7 @@ var top_x: u8 = 255                         # furnish's first larnax free on top
 var top_y: u8 = 0
 var top_z: u8 = 0
 var used: u16 = 0                           # furnish's cells taken (QUART x QUART)
+var bones: bool = false                     # the room furnished last: a hero's bones in it
 var fresco_room: u8[3]                      # the rooms with the fresco
 var scroll_room: u8[4]                      # each scroll's room
 var md: u8[64]                              # (labyrinth's scratch: each room's distance to the nearest chosen)
@@ -259,6 +260,7 @@ proc way(r: u8) -> u8 bank 0:
 # else only top_x, top_y, top_z: its first larnax free on top, 255 none)
 proc furnish(r: u8, put: bool) bank 0:
     top_x = 255
+    bones = false
     if r == lair:
         if put:
             palace.set(1, 0, 1, MAZE)
@@ -317,6 +319,7 @@ proc furnish(r: u8, put: bool) bank 0:
     # a hero's bones on the floor in a room of three, a storage jar and a
     # lamp in one of four each, in cells off the cross still free
     if rand(3) == 0:
+        bones = true
         let c: u8 = free()
         let b: u8 = SKELETON + rand(2)
         if put: palace.set(QUART[c & 3], QUART[c >> 2], 0, b)

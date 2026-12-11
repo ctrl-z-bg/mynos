@@ -1943,7 +1943,7 @@ let build (g : game) =
   (* the 128K's routines that read their caller's bank (a screen's picture
      in it: zx_dzx0): below 0xC000 and called straight, no trampoline (one
      maps bank 0 in page 2 for the home's routines) *)
-  let direct = if zx () && List.exists (fun r -> r.rname = "zx_dzx0") routines then [ "zx_dzx0" ] else [] in
+  let direct = if zx () then List.filter (fun n -> List.exists (fun r -> r.rname = n) routines) [ "zx_dzx0"; "zx_dzx0_far" ] else [] in
   let pinned = if g.megarom > 0 then [ "zt_img_load_b"; "rt_img_load_di" ]
                                       @ List.filter stage_family (List.map (fun r -> r.rname) routines)
                                       (* the SCC's flush maps the SCC over page 2 *)
