@@ -4776,3 +4776,35 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   past the 1 s limit, and was left out). The network window starts
   `sshd` only when this machine shares something (mynos-113n: a click on
   a member printed "nobody may log in").
+- **2026-12-10** — msx 2.7 and zxspectrum 1.6 (mynos-ccb.1-5; made as
+  2.5 and 1.4 on retro, numbers next had published meanwhile): the
+  V9938 finished, each part compared with openMSX 21 on the host. The
+  commands take their time, a byte or a pixel at a time as the machine's
+  clock goes, CE set until the end, at the speeds openMSX gives (the
+  display off, on, on with sprites: measured, within 2%); PAL's frames
+  (313 lines, 50 a second) when register 9 asks, `Emu_frontend` pacing
+  each machine by its rate now (`hz` a function: zxspectrum's change);
+  register 18's adjustment; S#2's EO changing at each frame, the pages
+  alternated by EO and by register 13's blinking; SCREEN 7 and 8's VRAM
+  interleaved; TR left set after HMMC and BD after a SRCH that finds
+  nothing, as openMSX. `tests/msx/rom`: test ROMs (sjasmplus) whose
+  results `openmsx.sh` records from openMSX, compared by
+  `tests/msx/run.sh`; `vdp.rom` in lane c too (`emutest_msx.byte msx2`);
+  register 18 and register 13's page blinking also checked against
+  openMSX's pictures. Three of Zeta's recorded MSX2 plays no longer hold
+  with the commands' time and are kept off (`# on: none`): adventure's
+  run2 and archipelago's run, found when the commands were instant
+  (mynos-qe3k: their searches again), and landfall's descent, whose
+  Descent starts 12 frames later than msxdsl's on openMSX (65 frames
+  against 53; mynos-eohz). doc/decisions/retro-emulators.md, section 15.
+- **2026-12-11** — Zeta: an image option `raw` (msxdsl's
+  `compress=None`), the lines unpacked, a little more ROM and faster to
+  load. LANDFALL's Descent cells are `raw`, as msxdsl's: Descent's first
+  update 51 frames after its enter (msxdsl's 54, Zeta's RLE 64). The
+  descent scenario is on again, anchored on Zeta's own result under msx
+  2.5 (the boss down with 750, Caves with 2 lives): msxdsl's ROM no
+  longer loses the game at 490 either (mynos-eohz). Adventure's and
+  archipelago's plays are still off (mynos-qe3k). zeta 0.8 for `raw`.
+  retro merged into next (the owner, 2026-12-11: the packages are
+  published from next now, main being behind it): msx 2.7, zxspectrum
+  1.6, zeta 0.8 over next's 2.6, 1.5, 0.7.

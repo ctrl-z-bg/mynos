@@ -2,7 +2,9 @@
    VDP through its ports, the cartridges' mappers on made-up MegaROMs,
    the PSG's pitch, C-BIOS started without a cartridge (its message read
    from the screen), Westen House started (Graphics II, sprites), a state
-   saved and loaded. A line per check, "msx: ... ok". *)
+   saved and loaded; the V9938, C-BIOS's MSX2, Robotron if it is there;
+   the test ROMs of tests/msx/rom against openMSX's results. A line per
+   check, "msx: ... ok". *)
 
 let read f = let ic = open_in_bin f in let s = really_input_string ic (in_channel_length ic) in close_in ic; s
 let all = ref true
@@ -263,5 +265,44 @@ let () =
     ignore (Msx.load m st);
     ok "msx2: state saved, 60 frames, loaded: VRAM, PC back" (vram () = v0 && Z80.get (Msx.z80 m) Z80.PC = pc0)
   end else print_endline "msx: (no tests/msx/_rom/robotron.rom: Robotron not tried)";
+  (* the test ROMs (tests/msx/rom, mynos-ccb.5): each run on the MSX2
+     until it marks its results done, compared with openMSX's (NAME.expect,
+     made by tests/msx/rom/openmsx.sh): its "; check: W words, B bytes
+     (... within P% ...)" line says how, the words within P%, the bytes
+     the same *)
+  let romdir = Filename.concat dir "tests/msx/rom" in
+  let roms = List.sort compare (List.filter (fun f -> Filename.check_suffix f ".asm")
+                                  (Array.to_list (Sys.readdir romdir))) in
+  List.iter (fun asm ->
+      let n = Filename.chop_suffix asm ".asm" in
+      let f x = Filename.concat romdir (n ^ x) in
+      let lines = String.split_on_char '\n' (read (f ".asm")) in
+      let spec = List.find (fun l -> String.length l > 8 && String.sub l 0 8 = "; check:") lines in
+      let words, bytes, pct =
+        Scanf.sscanf spec "; check: %d words, %d bytes (the words within %d%%" (fun w b p -> w, b, p) in
+      let expect = match String.split_on_char '\n' (read (f ".expect")) with
+        | _ :: hex :: _ -> Array.of_list (List.map (fun h -> int_of_string ("0x" ^ h))
+                                            (String.split_on_char ' ' (String.trim hex)))
+        | _ -> failwith (n ^ ".expect: no results") in
+      let m = msx2 () in
+      Msx.set_draw m false;
+      ignore (Msx.load m (f ".rom"));
+      let pe a = Msx.peek m Emu_proto.Cpu a in
+      let frames = ref 0 in
+      while pe 0xC0FE <> 0xA5 && !frames < 3600 do ignore (Msx.run_fast m); incr frames done;
+      let got = Array.init 128 (fun i -> pe (0xC000 + i)) in
+      let w a i = a.(2 * i) lor (a.(2 * i + 1) lsl 8) in
+      let bad = ref [] in
+      for i = 0 to words - 1 do
+        let e = w expect i and g = w got i in
+        if abs (g - e) * 100 > pct * e then bad := Printf.sprintf "word %d: %d (openMSX %d)" i g e :: !bad
+      done;
+      for i = 2 * words to 2 * words + bytes - 1 do
+        if got.(i) <> expect.(i) then
+          bad := Printf.sprintf "byte %d: %02X (openMSX %02X)" (i - 2 * words) got.(i) expect.(i) :: !bad
+      done;
+      List.iter (fun b -> Printf.printf "msx: (%s: %s)\n" n b) (List.rev !bad);
+      ok (Printf.sprintf "rom %s: %d words, %d bytes as openMSX's" n words bytes)
+        (!frames < 3600 && !bad = [])) roms;
   print_endline (if !all then "msx: all checks passed" else "msx: some checks FAILED");
   exit (if !all then 0 else 1)

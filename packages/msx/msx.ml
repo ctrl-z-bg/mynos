@@ -58,6 +58,9 @@ type t = {
   mutable key_now : (Msx_keys.key list * int) option;
   mutable key_gap : int;
   mutable ft : int;
+  mutable flen : int;                   (* the frame's T-states: 262 lines, or PAL's 313 *)
+  mutable plen : int;                   (* the frame before's (its sound) *)
+  mutable base : int;                   (* the T-states before the frame *)
   mutable line : int;                   (* the frame's next line, 0-262 *)
   mutable line_at : int;                (* the T-state it begins at *)
   mutable frame : int;
@@ -230,12 +233,13 @@ let create ?sub ?(clock = fun () -> 0.) ~bios ?logo () =
             pslot = 0; sslot = 0; mapper = [| 3; 2; 1; 0 |]; port_c = 0; joy;
             vdp = Vdp.create ~v9938:msx2 (); psg; scc = Scc.create (); scc_block = Bytes.make 0x2000 '\xFF'; rtc = Rtc.create ~clock; z = Z80.create dummy_bus;
             direct = dummy_bus; kb = Msx_keys.create (); kq = Msx_keys.create ();
-            keys_queue = Queue.create (); key_now = None; key_gap = 0; ft = 0; line = 0; line_at = 0;
+            keys_queue = Queue.create (); key_now = None; key_gap = 0; ft = 0; flen = frame_t; plen = frame_t; base = 0; line = 0; line_at = 0;
             frame = 0; watch_hit = -1; dbg_mode = 0; dbg_out = Buffer.create 256;
             vcheck = false; m1 = 0; instr_at = 0; instr_pc = 0; last_vram = 0; too_fast = [] } in
   t.direct <- make_bus t;
   Z80.set_bus t.z t.direct;
   Vdp.set_clock t.vdp (fun () -> if t.line = 0 then 0 else t.ft - (t.line - 1) * line_t);
+  Vdp.set_time t.vdp (fun () -> t.base + t.ft);
   Scc.reset t.scc;
   remap t;
   Ay8910.reset psg;
@@ -253,7 +257,7 @@ let reset t =
   Ay8910.reset t.psg;
   Rtc.reset t.rtc;
   Z80.reset t.z;
-  t.ft <- 0; t.line <- 0; t.line_at <- 0;
+  t.ft <- 0; t.line <- 0; t.line_at <- 0; t.flen <- frame_t;
   Queue.clear t.keys_queue; t.key_now <- None; t.key_gap <- 0;
   Msx_keys.clear t.kq
 
@@ -261,7 +265,8 @@ let msx2 t = t.msx2
 let set_draw t b = Vdp.set_draw t.vdp b
 let z80 t = t.z
 let frame t = t.frame
-let cycles t = t.frame * frame_t + t.ft
+let cycles t = t.base + t.ft
+let hz t = if t.flen = frame_t then 60. else 50.
 
 let psg_registers t = Array.copy (Ay8910.registers t.psg)
 
@@ -301,12 +306,13 @@ let keys_frame t =
 
 (* ---- running ---- *)
 
-(* a frame is 262 lines of 228 T-states; line 0 is the picture's first
-   (the VDP's interrupt comes at its end, 192 or 212) *)
+(* a frame is 262 lines of 228 T-states (the V9938's PAL: 313, chosen
+   at the frame's start); line 0 is the picture's first (the VDP's
+   interrupt comes at its end, 192 or 212) *)
 
 (* the lines begun by now: the VDP draws them *)
 let lines t =
-  while t.ft >= t.line_at && t.line < 262 do
+  while t.ft >= t.line_at && t.line_at < t.flen do
     Vdp.line t.vdp t.line;
     t.line <- t.line + 1;
     t.line_at <- t.line_at + line_t
@@ -314,7 +320,10 @@ let lines t =
 
 (* the frame's end, the next one begun *)
 let end_frame t =
-  t.ft <- t.ft - frame_t;
+  t.ft <- t.ft - t.flen;
+  t.base <- t.base + t.flen;
+  t.plen <- t.flen;
+  t.flen <- Vdp.frame_lines t.vdp * line_t;
   t.line <- 0; t.line_at <- 0;
   t.frame <- t.frame + 1;
   keys_frame t;
@@ -326,7 +335,7 @@ let end_frame t =
 let one t =
   let z = t.z in
   if t.vcheck then begin
-    t.instr_at <- t.frame * frame_t + t.ft;
+    t.instr_at <- t.base + t.ft;
     t.instr_pc <- Z80.get z Z80.PC
   end;
   (* an interrupt's acknowledge is an M1 cycle too: its wait state *)
@@ -342,13 +351,13 @@ let one t =
   if t.ft >= t.line_at then lines t
 
 let run_fast t =
-  while t.ft < frame_t do one t done;
+  while t.ft < t.flen do one t done;
   end_frame t;
   Frame_done
 
 let run_checked t ~check =
   let rec go first =
-    if t.ft >= frame_t then begin end_frame t; Frame_done end
+    if t.ft >= t.flen then begin end_frame t; Frame_done end
     else
       let pc = Z80.get t.z Z80.PC in
       if not first && check pc then Breakpoint pc
@@ -363,7 +372,7 @@ let step t =
   t.watch_hit <- -1;
   one t;
   if t.watch_hit >= 0 then Watch (Z80.get t.z Z80.PC, t.watch_hit)
-  else if t.ft >= frame_t then begin end_frame t; Frame_done end
+  else if t.ft >= t.flen then begin end_frame t; Frame_done end
   else Frame_done
 
 let set_watch t w =
@@ -433,11 +442,11 @@ let set_audio t on = Ay8910.set_on t.psg on; Scc.set_on t.scc on
 
 (* the PSG's samples, and the SCC's added to them when it plays *)
 let audio_samples t =
-  let p = Ay8910.samples t.psg ~frame_tstates:frame_t in
+  let p = Ay8910.samples t.psg ~frame_tstates:t.plen in
   let n = String.length p / 4 in
   if n = 0 || not (Scc.active t.scc) then p
   else begin
-    let scc = Scc.render t.scc ~frame_tstates:frame_t n in
+    let scc = Scc.render t.scc ~frame_tstates:t.plen n in
     let b = Bytes.of_string p in
     for k = 0 to n - 1 do
       for ch = 0 to 1 do
@@ -500,7 +509,8 @@ let load_state t s =
   let extra_at = scc_at + (if v1 then 0 else Scc.state_size) in
   let ram_at = extra_at + (if t.msx2 then 1 + 4 + Rtc.state_size else 0) in
   let ram_size = Bytes.length t.ram in
-  if String.length s <> ram_at + ram_size + Vdp.state_size t.vdp || String.sub s 0 m <> magic then
+  let vdp_size = String.length s - ram_at - ram_size in
+  if (vdp_size <> Vdp.state_size t.vdp && vdp_size <> Vdp.old_state_size t.vdp) || String.sub s 0 m <> magic then
     failwith (if t.msx2 then "not a state of this MSX2" else "not a state of this MSX");
   let digest = String.sub s m 16 in
   if digest <> (if t.cart_digest = "" then String.make 16 '\000' else t.cart_digest) then
@@ -509,7 +519,7 @@ let load_state t s =
   List.iteri (fun k r -> Z80.set t.z r (w (regs_at + 2 * k))) regs;
   t.ft <- w after_regs lor (w (after_regs + 2) lsl 16);
   (* the lines begun by then: the next one's *)
-  t.line <- min 262 (t.ft / line_t + 1); t.line_at <- t.line * line_t;
+  t.line <- t.ft / line_t + 1; t.line_at <- t.line * line_t;
   t.pslot <- Char.code s.[after_regs + 4];
   t.port_c <- Char.code s.[after_regs + 5];
   Ay8910.set_registers t.psg (Array.init 16 (fun i -> Char.code s.[after_regs + 7 + i]));
@@ -523,7 +533,9 @@ let load_state t s =
     Rtc.restore t.rtc (String.sub s (extra_at + 5) Rtc.state_size)
   end;
   Bytes.blit_string s ram_at t.ram 0 ram_size;
-  Vdp.restore t.vdp (String.sub s (ram_at + ram_size) (Vdp.state_size t.vdp));
+  Vdp.restore t.vdp (String.sub s (ram_at + ram_size) vdp_size);
+  t.flen <- Vdp.frame_lines t.vdp * line_t;
+  t.line <- min (t.flen / line_t) t.line; t.line_at <- t.line * line_t;
   remap t
 
 let load t file =

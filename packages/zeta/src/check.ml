@@ -5721,7 +5721,7 @@ let check (decls : Syntax.decl list) : game =
         if !build_target <> "msx2" then err line "image %s: the MSX2's bitmap screens (this build is for %s)" n !build_target;
         let opt k = match List.assoc_opt k opts with Some (Some e) -> Some e | _ -> None in
         (* (names "a b …": a world's legend's cells, read by lib) *)
-        List.iter (fun (k, _) -> if not (List.mem k [ "cells"; "palette"; "count"; "mode"; "opaque"; "names" ]) then err line "image … %s?" k) opts;
+        List.iter (fun (k, _) -> if not (List.mem k [ "cells"; "palette"; "count"; "mode"; "opaque"; "raw"; "names" ]) then err line "image … %s?" k) opts;
         (* mode 8 (screen 8): a GRB332 byte a pixel, no palette (msxdsl's
            grb332: green and red the nearest of 8 levels, blue of 4; 0 the
            transparent colour, so black is 1 unless the picture is opaque) *)
@@ -5775,10 +5775,15 @@ let check (decls : Syntax.decl list) : game =
             done done
         done;
         (* the lines in RLE runs of 128 bytes (screen 5's line; screen 8's in two
-           halves), the loader's chunks of at most 254 of them *)
+           halves), the loader's chunks of at most 254 of them; raw (msxdsl's
+           compress=None): a half-line one literal token, 129 bytes of ROM for
+           128 but faster to load (otir, 21 T a byte, against a run's 25 T and
+           ~80 T a token) *)
+        let raw = List.mem_assoc "raw" opts in
+        let enc l = if raw then 127 :: Array.to_list l else rle_line l in
         let halves = List.concat_map (fun row ->
-            if mode = 8 then [ rle_line (Array.sub row 0 128); rle_line (Array.sub row 128 128) ]
-            else [ rle_line (Array.init 128 (fun i -> (row.(2 * i) lsl 4) lor row.(2 * i + 1))) ]) (Array.to_list page) in
+            if mode = 8 then [ enc (Array.sub row 0 128); enc (Array.sub row 128 128) ]
+            else [ enc (Array.init 128 (fun i -> (row.(2 * i) lsl 4) lor row.(2 * i + 1))) ]) (Array.to_list page) in
         let rom nm l = define (n ^ "." ^ nm) (GRom { sname = n ^ "." ^ nm; label = Printf.sprintf "t_%s_%s" n nm;
                                                      sty = Rom (U8, List.length l); owner = ""; init = None;
                                                      rom = List.map (fun b -> VInt b) l }) line in
