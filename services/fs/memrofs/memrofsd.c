@@ -53,6 +53,33 @@ static int find_file(const char * name)
   return -1;
 }
 
+/* Folders (mynos-ewyy.1: /etc/fstab): a file's name may have folders,
+   "etc/fstab"; a folder is there when a file's name starts with it and a
+   "/". The name of the n-th file inside folder dir ("": the root), as
+   that folder has it: up to the next "/" (its length in *len, *is_dir if
+   it is a folder), or NULL if the file is not in dir. */
+static const char * in_folder(int n, const char * dir, int * len, int * is_dir)
+{
+  const char * f = filesystem[n].filename, * slash;
+  size_t d = strlen(dir);
+  if (d) {
+    if (strncmp(f, dir, d) || f[d] != '/') return NULL;
+    f += d + 1;
+  }
+  slash = strchr(f, '/');
+  *len = slash ? (int)(slash - f) : (int)strlen(f);
+  *is_dir = slash != NULL;
+  return f;
+}
+
+static int is_folder(const char * dir)
+{
+  int i, len, is_dir;
+  for (i = 0; i < MAXFILES && filesystem[i].filename[0]; i++)
+    if (in_folder(i, dir, &len, &is_dir)) return 1;
+  return 0;
+}
+
 /* the open file `fd` of `client`, or NULL with *status set */
 static filedescriptor_t * owned(int fd, int client, int * status)
 {
@@ -127,7 +154,8 @@ static void describe(int channel)
   wire_reply_description(&w, FS_PROTOCOL,
     "Files: open, read, write, list and change the files of a file service "
     "(memrofs: /, read-only; tmpfs: /tmp; fatfs: /disk). This one is memrofs, "
-    "the RAM disk (C, 2002), read-only and flat.",
+    "the RAM disk (C, 2002), read-only; its folders are in its files' names "
+    "(etc/fstab).",
     requests, sizeof requests / sizeof requests[0]);
   send_reply(channel, &w);
 }
@@ -140,9 +168,10 @@ static void memrofs_open(int channel, int client, const char * name, int flags)
     return;
   }
   if (!name[0]) { reply_error(channel, FS_IS_DIR); return; }
-  /* names are flat; accept an optional leading slash */
-  idx = find_file(name[0] == '/' ? name + 1 : name);
-  if (idx < 0) { reply_error(channel, FS_NOT_FOUND); return; }
+  /* accept an optional leading slash */
+  if (name[0] == '/') name++;
+  idx = find_file(name);
+  if (idx < 0) { reply_error(channel, is_folder(name) ? FS_IS_DIR : FS_NOT_FOUND); return; }
   for (fd = 3; fd < MAXOPENFILES && filedesc[fd].pid; fd++)
     ;
   if (fd >= MAXOPENFILES) { reply_error(channel, FS_TOO_MANY); return; }
@@ -182,19 +211,32 @@ static void memrofs_seek(int channel, filedescriptor_t * f, long long offset, lo
   reply_int(channel, f->pos);
 }
 
+/* a folder's entries: its files, and its folders once each */
 static void memrofs_list(int channel, const char * name)
 {
   wire_writer w;
-  int i, n = 0;
-  if (name[0]) { reply_error(channel, FS_NOT_FOUND); return; }   /* flat */
-  while (n < MAXFILES && filesystem[n].filename[0]) n++;
+  static int shown[MAXFILES];
+  int i, j, n = 0, len, is_dir, jlen, jdir;
+  const char * e, * f;
+  if (name[0] == '/') name++;
+  for (i = 0; i < MAXFILES && filesystem[i].filename[0]; i++) {
+    shown[i] = 0;
+    if ((e = in_folder(i, name, &len, &is_dir)) == NULL) continue;
+    for (j = 0; j < i; j++)            /* a folder already shown */
+      if (shown[j] && (f = in_folder(j, name, &jlen, &jdir)) && jdir == is_dir &&
+          jlen == len && !memcmp(e, f, len)) break;
+    if (j == i) { shown[i] = 1; n++; }
+  }
+  if (name[0] && n == 0) { reply_error(channel, FS_NOT_FOUND); return; }
   wire_writer_init(&w);
   wire_reply_ok(&w);
   wire_put_int(&w, n);
-  for (i = 0; i < n; i++) {
-    wire_put_cstring(&w, filesystem[i].filename);
-    wire_put_int(&w, filesystem[i].size);
-  }
+  for (i = 0; i < MAXFILES && filesystem[i].filename[0]; i++)
+    if (shown[i]) {
+      e = in_folder(i, name, &len, &is_dir);
+      wire_put_string(&w, e, len);
+      wire_put_int(&w, is_dir ? -1 : (long long)filesystem[i].size);
+    }
   send_reply(channel, &w);
 }
 

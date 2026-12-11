@@ -35,6 +35,8 @@
 /* privileges of a process (doc/decisions/identity-and-permissions.md):
    given at spawn, at most the parent's own */
 #define MYNOS_PRIV_IO 1        /* port I/O and IRQs: drivers */
+#define MYNOS_PRIV_NS 2        /* a process's namespace changed: mountd
+                                  (mynos_namespace) */
 /* with driverRegister's irq: a PCI line, level-triggered, which drivers
    may share; the kernel masks it at each interrupt, and each driver
    acknowledges with enableIrq once it has talked to its device: the line
@@ -171,6 +173,19 @@ int mynos_kill(int pid);
    SIGINT, SIGTERM, SIGKILL (2, 15, 9) end it, SIGSTOP and SIGTSTP (19, 20)
    stop it until SIGCONT (18); kill's rules; 0 or an error */
 int mynos_signal(int pid, int sig);
+/* namespaces (native 47; mynos-ewyy.1, doc/decisions/filesystem.md): a
+   process's namespace is a number, its parent's at spawn and fork, and
+   mountd keeps a mount table for each. MYNOS_NS_OF: pid's (0: ours);
+   MYNOS_NS_SET: pid's set to b (mountd's: MYNOS_PRIV_NS); MYNOS_NS_GENERATION:
+   a number that changes with our namespace's mount table (libmynos asks
+   mountd for its table again then; a change in another namespace may
+   change it too, rarely); MYNOS_NS_CHANGED: namespace a's table changed
+   (MYNOS_PRIV_NS). A number, 0 or an error */
+#define MYNOS_NS_OF         0
+#define MYNOS_NS_SET        1
+#define MYNOS_NS_GENERATION 2
+#define MYNOS_NS_CHANGED    3
+int mynos_namespace(int op, int a, int b);
 /* the same to a process and all it started (a shell's job: a script and the
    program it runs), it first; 0, or the error for pid itself */
 int mynos_signalTree(int pid, int sig);

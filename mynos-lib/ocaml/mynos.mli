@@ -99,7 +99,7 @@ type status =
   | Exited of int     (** the program called [exit] with this code *)
   | Signaled of int   (** killed: 11 for an invalid memory access *)
 
-val spawn : ?env:string array -> ?io:bool -> string -> string array -> int
+val spawn : ?env:string array -> ?io:bool -> ?ns:bool -> string -> string array -> int
 (** [spawn path argv] starts the ELF program in file [path] as a child
     process with arguments [argv] ([argv.(0)] is by convention the program
     name) and returns its pid. A name without [/] is looked for at the root
@@ -109,7 +109,9 @@ val spawn : ?env:string array -> ?io:bool -> string -> string array -> int
     started through the runtime:
     [spawn "ocamlrun" [| "ocamlrun"; "prog.byte"; "arg" |]].
     [~io:true] gives the child the [io] privilege (port I/O, IRQs: a
-    driver), which only a process that has it can give. *)
+    driver), [~ns:true] the namespace privilege (mountd's: it gives
+    processes their namespaces, doc/decisions/filesystem.md); only a
+    process that has a privilege can give it. *)
 
 val channel_peer : int -> int
 (** The pid of the process at the other end of one of our channels: who

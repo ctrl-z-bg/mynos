@@ -21,6 +21,11 @@ let () =
   let ( &&& ) r b = r := !r && b in
   (* the disk's driver: ata, or vblkd on AArch64's virt (no IDE there);
      the other finds nothing and ends *)
+  (* mountd first: /tmp and /disk are its, from /etc/fstab (mynos-ewyy.1) *)
+  ignore (Mynos.spawn ~ns:true "mountd" [| "mountd" |]);
+  (let rec mounted n = match Mynos.lookup "mount" with
+     | _ -> () | exception Mynos.Error _ when n > 0 -> Mynos.sleep 0.01; mounted (n - 1)
+     | exception Mynos.Error _ -> () in mounted 300);
   ignore (Mynos.spawn ~io:true "vblkd" [| "vblkd" |]);
   List.iter (fun p -> ignore (Mynos.spawn ~io:(p = "ata.byte") "ocamlrun" [| "ocamlrun"; p |]))
     [ "ata.byte"; "fatfs.byte" ];

@@ -112,6 +112,10 @@ int createProcess(uint32_t * elf, uint32_t len, char ** argv, char ** envp,
   desc->pid = pid;
   desc->ppid = ppid;
   desc->privileges = privileges;
+  {                                    /* the parent's namespace */
+    process_descriptor_t * parent = proc(ppid);
+    desc->ns = parent ? parent->ns : 0;
+  }
   trace_setName(desc->name, names);
   {                                    /* OCaml bytecode, on ocamlrun? */
     const char * a = names[0] ? names[0] : "", * base = a;
@@ -386,3 +390,40 @@ void reapZombies(void) {
   }
 }
 
+/* namespace (47, mynos-ewyy.1, doc/decisions/filesystem.md): a process's
+   namespace is a number, its parent's at spawn and fork; mountd keeps the
+   mount table of each. A generation counts the changes to a namespace's
+   table: a process keeps its own table and asks for it again when the
+   generation of its namespace, or its namespace, is not the one it read
+   it at. NS_GENERATIONS counters, a namespace's the one of its number
+   modulo that: two namespaces that share one make a process read its
+   table again for nothing, never keep an old one.
+     MYNOS_NS_OF pid (0: the caller)       its namespace
+     MYNOS_NS_SET pid ns                   gives it another (MYNOS_PRIV_NS)
+     MYNOS_NS_GENERATION                   our namespace's generation
+     MYNOS_NS_CHANGED ns                   one more for ns (MYNOS_PRIV_NS) */
+#define NS_GENERATIONS 64
+static uint32_t ns_generation[NS_GENERATIONS];
+
+int _mynos_syscall_namespace(int op, int a, int b) {
+  process_descriptor_t * p;
+  int priv = processTable[currProcess]->privileges & MYNOS_PRIV_NS;
+  switch (op) {
+  case MYNOS_NS_OF:
+    p = a == 0 ? processTable[currProcess] : proc(a);
+    if (p == NULL || !p->isAlive) return MYNOS_ERR_INVALID;
+    return (int)(p->ns & 0x7fffffff);
+  case MYNOS_NS_SET:
+    if (!priv) return MYNOS_ERR_DENY;
+    if (b < 0 || (p = proc(a)) == NULL || !p->isAlive) return MYNOS_ERR_INVALID;
+    p->ns = (uint32_t)b;
+    return 0;
+  case MYNOS_NS_GENERATION:
+    return (int)(ns_generation[processTable[currProcess]->ns % NS_GENERATIONS] & 0x7fffffff);
+  case MYNOS_NS_CHANGED:
+    if (!priv) return MYNOS_ERR_DENY;
+    if (a < 0) return MYNOS_ERR_INVALID;
+    return (int)(++ns_generation[(uint32_t)a % NS_GENERATIONS] & 0x7fffffff);
+  }
+  return MYNOS_ERR_INVALID;
+}

@@ -102,6 +102,8 @@ __asm__ (".pushsection .text\n" \
 	 "   je .mynos_setTime\n"\
 	 "   cmpl $46, %eax\n"\
 	 "   je .mynos_signal\n"\
+	 "   cmpl $47, %eax\n"\
+	 "   je .mynos_namespace\n"\
 	 "   cmpl $31, %eax\n"\
 	 "   je .mynos_log\n"\
 	 "   cmpl $100, %eax\n"\
@@ -326,6 +328,13 @@ __asm__ (".pushsection .text\n" \
 	 "   pushl %ebx\n"\
 	 "   call _mynos_syscall_setTime\n"\
 	 "   addl $8, %esp\n"\
+	 "   jmp .exit_mynos_syscall\n"\
+	 ".mynos_namespace:\n"\
+	 "   pushl %edx\n"\
+	 "   pushl %ecx\n"\
+	 "   pushl %ebx\n"\
+	 "   call _mynos_syscall_namespace\n"\
+	 "   addl $12, %esp\n"\
 	 "   jmp .exit_mynos_syscall\n"\
 	 ".mynos_signal:\n"\
 	 "   pushl %ecx\n"\

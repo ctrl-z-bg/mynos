@@ -5,6 +5,11 @@
                                restarted if it crashes or is killed
      driver PROGRAM ARGS...    the same, with the io privilege (port I/O,
                                IRQs: doc/decisions/identity-and-permissions.md)
+     namespaces PROGRAM ARGS...
+                               the same, with the namespace privilege: mountd,
+                               the mount tables (doc/decisions/filesystem.md),
+                               first; init waits for its name, "mount", before
+                               it goes on: the paths are its from then on
      respawn PROGRAM ARGS...   start it, and again whenever it ends (the
                                shell)
      provide NAME PROGRAM ARGS...
@@ -25,7 +30,7 @@
    (Mynos.log). *)
 
 type entry = {
-  respawn : bool; io : bool; argv : string list;
+  respawn : bool; io : bool; ns : bool; argv : string list;
   provides : string;              (* the service it is a provider of; "": none *)
 }
 
@@ -38,11 +43,13 @@ let parse_line line =
   match words with
   | [] -> None
   | w :: _ when w.[0] = '#' -> None
-  | "start" :: (_ :: _ as argv) -> Some { respawn = false; io = false; argv; provides = "" }
-  | "driver" :: (_ :: _ as argv) -> Some { respawn = false; io = true; argv; provides = "" }
-  | "respawn" :: (_ :: _ as argv) -> Some { respawn = true; io = false; argv; provides = "" }
+  | "start" :: (_ :: _ as argv) -> Some { respawn = false; io = false; ns = false; argv; provides = "" }
+  | "driver" :: (_ :: _ as argv) -> Some { respawn = false; io = true; ns = false; argv; provides = "" }
+  | "namespaces" :: (_ :: _ as argv) ->
+    Some { respawn = false; io = false; ns = true; argv; provides = "" }
+  | "respawn" :: (_ :: _ as argv) -> Some { respawn = true; io = false; ns = false; argv; provides = "" }
   | "provide" :: provides :: (_ :: _ as argv) ->
-    Some { respawn = false; io = false; argv; provides }
+    Some { respawn = false; io = false; ns = false; argv; provides }
   | _ -> log "init.rc: cannot read %S" line; None
 
 let read_config file =
@@ -58,8 +65,20 @@ let start e =
     match e.argv with
     | prog :: _ when Filename.check_suffix prog ".byte" -> "ocamlrun" :: e.argv
     | argv -> argv in
-  match Mynos.spawn ~io:e.io (List.hd argv) (Array.of_list argv) with
-  | pid -> log "started %s (pid %d)" (describe e) pid; Some pid
+  match Mynos.spawn ~io:e.io ~ns:e.ns (List.hd argv) (Array.of_list argv) with
+  | pid ->
+    log "started %s (pid %d)" (describe e) pid;
+    (* mountd: its name before the next program, which may open a path
+       (3 s at most) *)
+    if e.ns then begin
+      let rec wait n =
+        match Mynos.lookup "mount" with
+        | _ -> ()
+        | exception Mynos.Error _ when n > 0 -> Mynos.sleep 0.01; wait (n - 1)
+        | exception Mynos.Error _ -> log "%s: no \"mount\" registered" (describe e) in
+      wait 300
+    end;
+    Some pid
   | exception Mynos.Error (_, code) ->
     log "cannot start %s: %s" (describe e) (Mynos.error_name code); None
 
@@ -231,7 +250,7 @@ let read_packages () =
     |> List.concat_map (fun (package, f) ->
         List.map (service package) (read_config (Filename.concat services_dir f)))
     |> List.filter (fun { entry = e; _ } ->
-        let ok = not e.io && not e.respawn
+        let ok = not e.io && not e.ns && not e.respawn
                  && String.starts_with ~prefix:"/disk/pkg/" (List.hd e.argv)
                  && not (List.mem ".." (String.split_on_char '/' (List.hd e.argv))) in
         if not ok then log "%s: refused (start or provide, a program in /disk/pkg, only)" (describe e);
@@ -465,7 +484,7 @@ let supervisor () =
     | [], Some (s, why) -> failf "%s: %s" s.name why
     | [], None -> failf "%s: no such service" n
     | ss, _ ->
-      List.iter (fun s -> if s.entry.io then failf "%s: a driver: not allowed" s.name) ss;
+      List.iter (fun s -> if s.entry.io || s.entry.ns then failf "%s: a driver: not allowed" s.name) ss;
       ss in
   let infos ss = locked (fun () -> List.map info ss) in
   (* a request on providers: what it does to them, then the service settled;

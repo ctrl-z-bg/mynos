@@ -48,6 +48,11 @@ int mynos_signal(int pid, int sig) {
   return __mynos_syscall(46, pid, sig, 0, 0, 0);
 }
 
+/* namespace (native 47) */
+int mynos_namespace(int op, int a, int b) {
+  return __mynos_syscall(47, op, a, b, 0, 0);
+}
+
 /* the parents before their children: a script ended or stopped does not go
    on to its next command. The list is read first: a process that ends
    leaves its children to nobody */

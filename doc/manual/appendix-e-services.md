@@ -130,6 +130,7 @@ disk. `init` (`init/init.ml`) reads `system/init.rc` and starts its
 lines in order:
 
 ```
+namespaces mountd
 driver consoled          start tmpfs.byte         start clipboard.byte
 driver ata.byte          driver vblkd             start fatfs.byte
 driver pagerd.byte
@@ -142,6 +143,7 @@ respawn sh.byte
 |---|---|
 | `start PROGRAM ARGS` | start it and leave it running: a service |
 | `driver PROGRAM ARGS` | the same, with the `io` privilege (port I/O, IRQs, physical memory: A.7) |
+| `namespaces PROGRAM ARGS` | the same, with the namespace privilege: `mountd` (E.19), first; `init` waits for its name before the next line |
 | `respawn PROGRAM ARGS` | start it, and again whenever it ends: the login shell |
 
 A program whose name ends in `.byte` runs as `ocamlrun PROGRAM ...`.
@@ -274,6 +276,14 @@ of remote IPC, `classroom-pi-12/fatfs`).
 - *It is in its own table*, as `registry`, to be described like any
   service.
 
+*Names per namespace* (mynos-ewyy.1, E.19). The registry records the
+namespace of the process that registers a name (the kernel says it:
+`mynos_namespace`). A name of namespace 0, the system's, is seen from
+every namespace; a name of another namespace only from that one, where it
+hides a system's name like it (`list` too shows a caller what it sees).
+An agent's service registered in the agent's namespace is the agent's
+alone, until `pkg` installs it for everyone.
+
 Programs use it through libmynos (`mynos_registryRegister`,
 `mynos_registryLookUp`, `mynos_registryList`; in OCaml `Mynos.register`,
 `Mynos.lookup`, `Mynos.registered`), which waits up to two seconds for
@@ -293,7 +303,10 @@ kernels at `0x4000000000`), up to 64 MB on the i386 (`RAMDISK_MAXPTS`,
 `arch/i386/space.c`); memrofs reads the table and the files there. No
 other process has it mapped (until November 2026 every process had).
 
-The namespace is flat: `list` works on the root only, and every request
+A file's name may have folders: `etc/fstab` (`createDisk
+etc/fstab=FILE`; mynos-ewyy.1). A folder is there when a file's name
+starts with it: `list` of a folder gives its files and, once each, its
+folders (size -1), and an `open` of a folder answers `is_dir`. Every request
 that would change something (`write`, `remove`, `mkdir`, `rmdir`,
 `rename`, an `open` with any flag) answers `read_only`. Descriptors run
 from 3 to 999. A `read` copies the bytes into the reply: sending them
@@ -968,7 +981,47 @@ frames, answered at once or later (`wait`, `keys`), from a queue a
 thread fills (`packages/retro/emu_service.ml`). Chapter 25 shows them
 at work.
 
-## E.19 2002 and 2026
+## E.19 mountd: the mount tables
+
+Where a path lives (mynos-ewyy.1, doc/decisions/filesystem.md):
+`services/mount/mountd.c`, C, the first line of `init.rc`. Protocol
+**mount/1** (`mynos-lib/ocaml/mount.mli`, `mynos-lib/include/mynos_mount.h`):
+
+| Case | Request | Arguments | Reply | Safe |
+|---|---|---|---|---|
+| 0 | `mount` | `(path:S,service:S,ro:B)` | `U` | |
+| 1 | `umount` | `path:S` | `U` | |
+| 2 | `bind` | `(from:S,to:S,ro:B)` | `U`: `to` is what `from` is | |
+| 3 | `list` | `U` | `L<((path:S,service:S),(root:S,ro:B))>`: the caller's table | yes |
+| 4 | `resolve` | `path:S` | `(service:S,name:S,ro:B)` | yes |
+| 5 | `unshare` | `U` | `I`: a namespace of the caller's own, its number | |
+
+- *A table per namespace.* A process's namespace is a number the kernel
+  keeps, its parent's at `spawn` and `fork` (native call 47,
+  `mynos_namespace`); only a process with the namespace privilege
+  (`MYNOS_PRIV_NS`: the boot modules, and `mountd`, which `init` gives it)
+  sets another one. `mountd` keeps a table for each; 0, the system's, is
+  read from `/etc/fstab` at start, before `mountd` registers its name
+  (until then libmynos takes `/` for the RAM disk). `unshare` copies the
+  caller's table into a new namespace and puts the caller there; its
+  children from then on are there too.
+- *A generation per namespace.* After a change `mountd` tells the kernel
+  (`MYNOS_NS_CHANGED`): each namespace has a counter (64 of them, by its
+  number modulo 64). libmynos reads its namespace's counter and its
+  namespace at every path, two system calls, and asks `mountd` for its
+  table (`list`) only when one changed. A `bind` in an agent's namespace
+  makes no other process read its table again.
+- *Any service that speaks fs/1 can be mounted*, at any path; the
+  folders above a mount point that do not exist are shown (`/mnt` for
+  `/mnt/usb0`). A mount read-only is enforced by libmynos (`EROFS`).
+- *One request at a time*, as the registry's. If `mountd` ends, `init`
+  starts it again and it reads `/etc/fstab` again: the namespaces of
+  their own are lost (their processes get the system's table).
+
+The commands `mount`, `umount`, `bind`, `ns` and `df` speak it (7.10,
+`mounts/mount_main.ml`).
+
+## E.20 2002 and 2026
 
 The last commit of the original project (tag `legacy-2008`) had four
 services, all in C, each with its own struct protocol: the
@@ -1000,7 +1053,7 @@ displayd and soundd are C, living with C libraries (lwIP, mbedTLS) and
 interrupt threads; ata and pagerd show that a driver can be an ordinary
 OCaml bytecode program with the `io` privilege.
 
-## E.20 Known limits
+## E.21 Known limits
 
 - fatfs and ata answer one request at a time: two programs reading
   `/disk` wait for each other (mynos-cui). So does consoled, whose main

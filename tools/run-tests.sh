@@ -142,6 +142,28 @@ if [ -f tests/effects/effects.byte ]; then
 fi
 }
 
+sec_mounts() {
+# the mount tables and namespaces (mynos-ewyy.1): mountd as a module,
+# tests/mounts mounts and unmounts memrofs, binds /etc, and a child of its
+# in a namespace of its own mounts and registers a name its own child
+# sees and it does not
+if [ -f tests/mounts/ramdisk.dsk ]; then
+    : > "$tmp/logm"
+    timeout $((30 * slow)) tools/run-qemu.sh \
+        services/registry/registry services/fs/memrofs/memrofsd \
+        services/mount/mountd tests/mounts/mounts tests/mounts/ramdisk.dsk \
+        -- -display none -serial null -serial "file:$tmp/logm" &
+    qemu=$!
+    while kill -0 $qemu 2>/dev/null &&
+          ! grep -aqE '^mounts: (all checks passed|SOME CHECKS FAILED)' "$tmp/logm" 2>/dev/null; do
+        sleep 0.5
+    done
+    kill $qemu 2>/dev/null || true
+    wait $qemu 2>/dev/null || true
+    cat "$tmp/logm" >> "$part"
+fi
+}
+
 sec_storage() {
 # ninth boot: the ATA driver (OCaml) on a QEMU disk: 2048 sectors, each
 # starting with "MYNOS SECTOR n"; the test writes sector 1000
@@ -2730,7 +2752,7 @@ for lane in ${LANES:-$lanes_all}; do
         part=$tmp/part-$lane
         : > "$part"
         case $lane in
-            a) timed sec_first; timed sec_effects; timed sec_storage; timed sec_fat; timed sec_domains; timed sec_threads; timed sec_fpu; timed sec_smp ;;
+            a) timed sec_first; timed sec_mounts; timed sec_effects; timed sec_storage; timed sec_fat; timed sec_domains; timed sec_threads; timed sec_fpu; timed sec_smp ;;
             b) timed sec_mlib; timed sec_files; timed sec_libs; timed sec_ariadne; timed sec_stress; timed sec_spawn; timed sec_console; timed sec_ipc ;;
             c) timed sec_nocom2; timed sec_reboots; timed sec_jobs; timed sec_script; timed sec_virtio; timed sec_emu; timed sec_viewer; timed sec_vnc; timed sec_wg ;;
             d) timed sec_gui ;;
@@ -2810,6 +2832,9 @@ if [ -f tests/smp/heap ]; then
     expect "heap: all checks passed"            # copy-on-write: break before make (mynos-m1hr)
 fi
 expect "abi: all checks passed"
+if [ -f tests/mounts/ramdisk.dsk ]; then
+    expect "mounts: all checks passed"     # mountd, namespaces (mynos-ewyy.1)
+fi
 if [ -f tests/stress/ramdisk.dsk ]; then
     expect "stress: all checks passed"
 fi

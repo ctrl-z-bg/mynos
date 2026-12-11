@@ -1,0 +1,8 @@
+# /etc/fstab: the system's mount table, read by mountd at boot
+# (mynos-ewyy.1, doc/decisions/filesystem.md; manual: mount).
+#   SERVICE PATH [ro]         the file service's root at PATH, read-only
+#                             if ro (any service that speaks fs/1)
+#   bind FROM TO [ro]         TO is what FROM is (a folder of a service)
+memrofs  /      ro
+tmpfs    /tmp
+fatfs    /disk

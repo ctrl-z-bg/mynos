@@ -1042,6 +1042,34 @@ out and in, written back.
 
 ---
 
+### MOUNT, UMOUNT, BIND, DF, NS
+
+**Purpose** The mount table: where each file service is.
+
+**Syntax** `mount`, `mount [-r] SERVICE PATH`, `umount PATH`,
+`bind [-r] FROM TO`, `df [-h]`, `ns`, `ns new [COMMAND ARGS...]`
+
+**Type** Program (`/mount.byte`; `umount`, `bind`, `df`, `ns`: scripts
+that run it).
+
+**Description** Through `mountd` (module `Mount`, mount/1). `mount`
+alone prints the table of the shell's namespace; with a service and a
+path it puts the service's files there (any service that speaks fs/1;
+`-r`: read-only), replacing what was there. `umount` takes it away.
+`bind` makes `TO` show what `FROM` is: a folder at another path. `df`
+prints each mounted service's size, used and free space, in KB (`-h`:
+K, M, G). `ns` prints the namespace's number and its table; `ns new`
+runs COMMAND (a shell without one) in a namespace of its own, a copy of
+this one: what it mounts, binds or registers stays there. The system's
+table comes from `/etc/fstab` at boot.
+
+**Examples** `mount -r memrofs /system`, `umount /system`,
+`bind /disk/notes /n`, `df -h`, `ns new ls /tmp`
+
+**See also** LS; sections 7.10 and 18.1; appendix E.19.
+
+---
+
 ### MV
 
 **Purpose** Moves or renames a file.

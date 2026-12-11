@@ -5159,3 +5159,44 @@ by hand (mynos-packages b7f64ed).
 readers: an index for MyNOS 1.0 lists what a 1.0 runs. And a cleanup
 that deletes "what is not named" must ask named by whom: it can only
 clean up what the run itself put there.
+
+## 2026-12-11 — The mount table leaves libmynos: what the fixed table hid
+
+**Symptom.** With the mount table moved into a service (mynos-ewyy.1,
+`mountd`), two of the suite's boots that have no `mountd` broke. Lane b's
+console boot (the registry, consoled and a bytecode program: no RAM
+disk) lost keys: the second line typed, `OKx` then Backspace and Enter,
+came out joined to the third, and the log showed screens of binary
+before the first prompt. Lane a's `effects` and `domains` boots (ocamlrun
+and a bytecode program, no registry at all) ran past their time.
+
+**Diagnosis.** consoled asks `stat("/disk")` at every line, to load its
+history and keyboard layout once a disk is there. With the fixed table
+`/disk` was fatfs: absent, ENOENT. Without `mountd` the bootstrap's table
+is `/` alone, the RAM disk; with no memrofs either, libmynos fell back to
+the kernel's own file, as it did for any path of memrofs, and the
+kernel's `open` gives its file, the bytecode it serves to `ocamlrun`,
+for any name (`_linux_syscall_open` ignores it). So `/disk` existed,
+and consoled read the program's bytecode as its history. The other: a
+process looked `mountd` up in the registry at every path until it
+answered, and with no registry the library waits two seconds for one.
+
+**Cause.** The fixed table answered three questions at once: where a
+path lives, which paths are not the RAM disk's (so never the kernel's
+file), and whether there is anything to ask. Taking it away left the
+last two unanswered.
+
+**Fix.** The kernel's file is served for its name only, `mynos_bytecode`,
+the one `ocamlrun` opens (mynos-runtime/main.c). And `mountd` moves the
+system's generation on once it is registered (the kernel keeps one per
+namespace, decision 5): while it is 0, no `mountd` has started, and
+libmynos takes `/` for the RAM disk without asking anyone. The measure
+that chose the table kept in libmynos over a question at each path
+(`tests/bench`, x86-64 KVM): an open and close 10.9 us with the table,
+16.3 us asking, 15.1 us with the old fixed table; spawn the same.
+
+**Lesson.** A fallback written for one case (the kernel's single file
+when there is no RAM disk) becomes the answer for every case the old
+structure used to keep away from it: before removing a table, list what
+each of its absences meant. And the boots of the suite with less than a
+whole system are where such assumptions show.

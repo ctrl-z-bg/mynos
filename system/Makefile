@@ -40,6 +40,8 @@ jsd: ../services/js/jsd
 	$(STRIP) -o $@ $<
 vblkd: ../services/virtio/vblkd
 	$(STRIP) -o $@ $<
+mountd: ../services/mount/mountd
+	$(STRIP) -o $@ $<
 sdhcid: ../services/sd/sdhcid
 	$(STRIP) -o $@ $<
 usbd: ../services/usb/usbd
@@ -75,7 +77,7 @@ ocamlc.byte: $(shell command -v ocamlc.byte 2>/dev/null || echo /opt/ocaml-5.5.2
 NUM_CMI = $(addprefix ../third_party/num/, num.cmi big_int.cmi nat.cmi ratio.cmi \
 	arith_status.cmi arith_flags.cmi int_misc.cmi)
 
-FILES = ../init/init.byte ../init/shutdown.byte ../init/reboot init.rc ocamlrun consoled kilo netd displayd soundd imaged mediad rtcd compd fontd jsd vblkd sdhcid usbd uaudiod uvcd umsd hidpadd pistatd hwinfo i2chid ahcid ucdcd wifid vchiqd ../httpd/httpd.byte \
+FILES = ../init/init.byte ../init/shutdown.byte ../init/reboot init.rc mountd ocamlrun consoled kilo netd displayd soundd imaged mediad rtcd compd fontd jsd vblkd sdhcid usbd uaudiod uvcd umsd hidpadd pistatd hwinfo i2chid ahcid ucdcd wifid vchiqd ../httpd/httpd.byte \
 	../gui/gui.byte ../gui/welcome.byte ../gui/clock.byte ../gui/services.byte ../gui/terminal.byte \
 	../gui/agent_window.byte ../gui/ask.byte ../gui/approvals.byte ../gui/agents.byte ../gui/text.byte ../gui/wifi_window.byte ../gui/recordings.byte ../gui/system.byte ../gui/files.byte \
 	../gui/tour.byte ../gui/tour.txt ../gui/screensaver.byte ../gui/copied.byte \
@@ -83,7 +85,7 @@ FILES = ../init/init.byte ../init/shutdown.byte ../init/reboot init.rc ocamlrun 
 	$(wildcard ../third_party/liberation-fonts/*.ttf) ../third_party/dejavu-fonts/DejaVuSans.ttf ../third_party/noto-emoji/NotoEmoji.ttf \
 	../gui/mynos-logo.pgm ../gui/mynos-logo-2x.pgm \
 	../trace/trace.byte ../trace/traced.byte ../fetch/fetch.byte ../llm/llm.byte ../agent/agent.byte \
-	../log/log.byte ../gui/log_window.byte ../play/play.byte ../record/record.byte ../usb/usb.byte ../screenshot/screenshot.byte ../vncd/vncd.byte ../httpd/screen.html \
+	../log/log.byte ../gui/log_window.byte ../play/play.byte ../record/record.byte ../usb/usb.byte ../mounts/mount.byte ../mounts/umount ../mounts/bind ../mounts/ns ../mounts/df ../screenshot/screenshot.byte ../vncd/vncd.byte ../httpd/screen.html \
 	../services/llm/llmd.byte ../services/approvals/approvalsd.byte ../services/approvals/approve.byte ../services/telegram/telegramd.byte ../services/time/timed.byte ../services/agentd/agentd.byte ../services/agentd/agentbench.byte ../services/board/boardd.byte ../services/board/board.byte \
 	../third_party/ca-certificates/cacert.pem \
 	../services/tmpfs/tmpfs.byte ../services/clipboard/clipboard.byte ../services/pager/pagerd.byte ../services/pager/mapcat.byte ../services/ata/ata.byte \
@@ -98,7 +100,7 @@ FILES = ../init/init.byte ../init/shutdown.byte ../init/reboot init.rc ocamlrun 
 	../graphics/graphics.cma ../graphics/graphics.cmi ../pkg/pkg.byte ../pkg/packages.byte ../pkg/apps.byte \
 	ocamlc.byte ../mynos-runtime/primitives \
 	../mynos-lib/ocaml/mynos.cma ../mynos-lib/ocaml/block.cmi ../mynos-lib/ocaml/fs.cmi \
-	../mynos-lib/ocaml/console.cmi ../mynos-lib/ocaml/registry.cmi \
+	../mynos-lib/ocaml/console.cmi ../mynos-lib/ocaml/registry.cmi ../mynos-lib/ocaml/mount.cmi \
 	../mynos-lib/ocaml/wire.cmi ../mynos-lib/ocaml/ipc.cmi ../mynos-lib/ocaml/net.cmi ../mynos-lib/ocaml/wifi.cmi ../mynos-lib/ocaml/usb.cmi \
 	../mynos-lib/ocaml/tracer.cmi ../mynos-lib/ocaml/json.cmi ../mynos-lib/ocaml/http.cmi \
 	../mynos-lib/ocaml/llm.cmi ../mynos-lib/ocaml/tools.cmi \
@@ -109,8 +111,9 @@ FILES = ../init/init.byte ../init/shutdown.byte ../init/reboot init.rc ocamlrun 
 	../tests/hello/hello.byte ../tests/spawn/child.byte \
 	../tests/ramdisk/AUTOEXEC.BAT
 
-ramdisk.dsk: $(FILES)
-	../services/fs/memrofs/tool/createDisk $(FILES) >/dev/null
+# (/etc/fstab: a file in a folder, NAME=FILE: mynos-ewyy.1)
+ramdisk.dsk: $(FILES) fstab
+	../services/fs/memrofs/tool/createDisk $(FILES) etc/fstab=fstab >/dev/null
 
 # the disk of the demo, mounted at /disk: made once, and kept (it holds
 # what you save); remove it to start again with an empty one, or make it
@@ -125,4 +128,4 @@ $(DISK):
 	rm -f $@.readme
 
 clean:
-	rm -f ocamlrun consoled kilo netd displayd soundd imaged mediad rtcd compd fontd jsd vblkd sdhcid usbd uaudiod uvcd umsd hidpadd pistatd hwinfo i2chid ahcid ucdcd wifid vchiqd ocamlc.byte ramdisk.dsk
+	rm -f mountd ocamlrun consoled kilo netd displayd soundd imaged mediad rtcd compd fontd jsd vblkd sdhcid usbd uaudiod uvcd umsd hidpadd pistatd hwinfo i2chid ahcid ucdcd wifid vchiqd ocamlc.byte ramdisk.dsk

@@ -19,10 +19,13 @@
  * and pass the rest to the kernel:
  *   - standard input (fd 0) is read from the console service;
  *   - files live on the file services (protocol: mynos_fs.h) and get
- *     descriptors from FD_BASE up. /tmp/NAME is NAME on tmpfs (writable,
- *     in memory), /disk/PATH is PATH on fatfs (the FAT disk); any other
- *     path is on memrofs, the read-only RAM disk, whose root also lists
- *     the mount points;
+ *     descriptors from FD_BASE up. Which service has a path, and the path
+ *     inside it, the mount table of the process's namespace says: mountd
+ *     keeps it (mount/1, mynos_mount.h; mynos-ewyy.1,
+ *     doc/decisions/filesystem.md), a copy is kept here and read again
+ *     when the kernel's generation of the tables moves on. Before mountd
+ *     has registered (init's start), / is the RAM disk (memrofs). A
+ *     folder's listing also shows the mount points in it;
  *   - sockets (socket.c, over the network service) get descriptors from
  *     SOCK_FD_BASE up: read, write and close pass them on (fdhooks.h);
  *   - everything else (stdout, stderr, and the kernel's own single file
@@ -52,6 +55,7 @@
 #include <mynos.h>
 #include <mynos_console.h>
 #include <mynos_fs.h>
+#include <mynos_mount.h>
 #include <mynos_wire.h>
 #include "fdhooks.h"
 
@@ -162,14 +166,15 @@ struct svc { int port; long retry_at; };
    means there is no registry at all (the library waits 2 s for it): give
    up. A service not found is looked up again, once, every 2 s: init may
    start it later. */
-static struct svc * caches[8];
+#define CACHES 48
+static struct svc * caches[CACHES];
 static int ncaches;
 
 static int service_port(const char * name, struct svc * cache)
 {
   int i;
   for (i = 0; i < ncaches && caches[i] != cache; i++) ;
-  if (i == ncaches && ncaches < 8) caches[ncaches++] = cache;
+  if (i == ncaches && ncaches < CACHES) caches[ncaches++] = cache;
   if (cache->port == -2) {
     int tries;
     cache->port = -1;
@@ -470,16 +475,32 @@ int ioctl(int fd, IOCTL_REQ req, ...)
 
 int stat(const char * path, struct stat * st);
 
-enum { MEMROFS, TMPFS, FATFS, NSERVICES };
-static const char * service_name[NSERVICES] =
-  { MEMROFS_SERVICE, TMPFS_SERVICE, FATFS_SERVICE };
-static const char * service_mount[NSERVICES] =
-  { "", TMPFS_MOUNT, FATFS_MOUNT };
-static struct svc service_cache[NSERVICES] = { { -2, 0 }, { -2, 0 }, { -2, 0 } };
+/* the file services the mount table names, by name: a number here for
+   each (s), its port looked up once (service_port) */
+#define FSERVICES 32
+static struct { char name[64]; struct svc cache; } fservices[FSERVICES];
+static int nfservices;
 
 static int service(int s)
 {
-  return service_port(service_name[s], &service_cache[s]);
+  return service_port(fservices[s].name, &fservices[s].cache);
+}
+
+static int service_named(const char * name)
+{
+  int s;
+  for (s = 0; s < nfservices; s++)
+    if (!strcmp(fservices[s].name, name)) return s;
+  if (nfservices == FSERVICES || strlen(name) >= sizeof fservices[0].name) return -1;
+  strcpy(fservices[s].name, name);
+  fservices[s].cache.port = -2;
+  return nfservices++;
+}
+
+/* the RAM disk's: the kernel's own file when there is none (no memrofs) */
+static int is_memrofs(int s)
+{
+  return !strcmp(fservices[s].name, MEMROFS_SERVICE);
 }
 
 /* the path, cleaned: no leading, trailing or doubled "/", no "." and ".."
@@ -584,28 +605,173 @@ int chdir(const char * path)
   return 0;
 }
 
-/* where a path lives: the service, and the path inside it, in name
-   (FS_NAMEMAX bytes; "" for its root). A relative path starts at the
-   current directory. -1 (errno set) if too long. */
-static int resolve(const char * path, char * name)
-{
-  char clean[CWD_MAX];
-  int s;
+/* ---- the mount table (mynos-ewyy.1) ----
 
-  if (absolute(path, clean, sizeof(clean)) < 0) return -1;
-  for (s = 1; s < NSERVICES; s++) {
-    int n = strlen(service_mount[s]);
-    if (!strncmp(clean, service_mount[s], n) &&
-	(clean[n] == 0 || clean[n] == '/')) {
-      const char * rest = clean[n] ? clean + n + 1 : clean + n;
-      if (strlen(rest) >= FS_NAMEMAX) { errno = ENAMETOOLONG; return -1; }
-      strcpy(name, rest);
-      return s;
+   The table of our namespace, as mountd lists it: each path (clean,
+   without its leading "/"), its service (a number of fservices), the
+   folder of the service mounted there, read-only. Read again when the
+   kernel's generation of our namespace's table, or our namespace, is not
+   the one it was read at (two system calls at each path: mynos_namespace). Measured
+   against a question to mountd at each path (decision 5): an open and
+   close 10.9 us here, 16.3 us asking, 15.1 us with the fixed table it
+   replaces (x86-64, KVM; doc/decisions/filesystem.md). Until mountd is
+   there, / is the RAM disk: while the system's generation is 0 no mountd
+   has started (the boots of the suite without one, or without a
+   registry); after, its name is looked up at every path until it
+   answers (a mountd restarted), or in 2 s if the lookup took long. */
+struct mnt { char path[MOUNT_PATHMAX]; char root[MOUNT_PATHMAX]; int service, ro; };
+static struct mnt mtab[MOUNT_MAX];
+static int mtab_n, mtab_gen = -1, mtab_ns = -1;
+static struct svc mount_cache = { -2, 0 };
+static pthread_mutex_t mtab_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static int call(int port, const void * req, int len, mynos_msg_t ** reply,
+		int * channel_out);
+
+static int mount_port(void)
+{
+  int i;
+  for (i = 0; i < ncaches && caches[i] != &mount_cache; i++) ;
+  if (i == ncaches && ncaches < CACHES) caches[ncaches++] = &mount_cache;
+  if (mount_cache.port >= 0) return mount_cache.port;
+  if (mount_cache.port == -2 || now_ms() >= mount_cache.retry_at) {
+    long t0 = now_ms();
+    int p = mynos_registryLookUp(MOUNT_SERVICE);
+    mount_cache.port = p >= 0 ? p : -1;
+    mount_cache.retry_at = now_ms() - t0 > 1000 ? now_ms() + 2000 : 0;
+  }
+  return mount_cache.port;
+}
+
+/* the bootstrap's table: / the RAM disk */
+static void mtab_bootstrap(void)
+{
+  mtab_n = 1;
+  mtab[0].path[0] = mtab[0].root[0] = 0;
+  mtab[0].service = service_named(MEMROFS_SERVICE);
+  mtab[0].ro = 1;
+  mtab_gen = -1;                          /* asked again next time */
+}
+
+/* the table up to date: 0, or -1 (mountd's answer unreadable: the old
+   one kept) */
+static int mtab_load(void)
+{
+  int gen = mynos_namespace(MYNOS_NS_GENERATION, 0, 0);
+  int ns = mynos_namespace(MYNOS_NS_OF, 0, 0);
+  int port, n, i;
+  wire_writer w;
+  wire_reader r;
+  mynos_msg_t * msg;
+
+  if (gen >= 0 && gen == mtab_gen && ns == mtab_ns) return 0;
+  /* no mountd has started yet (it moves the system's generation on once
+     registered): / the RAM disk, without asking the registry (a boot
+     without one: the library waits 2 s for it) */
+  if (gen == 0 && ns == 0) {
+    mtab_bootstrap();
+    mtab_gen = 0;
+    mtab_ns = 0;
+    return 0;
+  }
+  if ((port = mount_port()) < 0) { mtab_bootstrap(); return 0; }
+  wire_writer_init(&w);
+  wire_put_cstring(&w, MOUNT_PROTOCOL);
+  wire_put_int(&w, MOUNT_LIST);
+  if (w.error) { wire_writer_free(&w); return -1; }
+  i = call(port, w.buf, w.len, &msg, NULL);
+  wire_writer_free(&w);
+  if (i < 0) { if (mtab_n == 0) mtab_bootstrap(); return -1; }
+  wire_reader_init(&r, msg->start, msg->size);
+  if (wire_get_int(&r) != 0 || (n = (int)wire_get_int(&r)) < 0 || n > MOUNT_MAX || r.error) {
+    mynos_freeMsg(&msg);
+    if (mtab_n == 0) mtab_bootstrap();
+    return -1;
+  }
+  for (i = 0; i < n; i++) {
+    char svc[64], path[MOUNT_PATHMAX];
+    wire_get_cstring(&r, path, sizeof path);
+    wire_get_cstring(&r, svc, sizeof svc);
+    wire_get_cstring(&r, mtab[i].root, sizeof mtab[i].root);
+    mtab[i].ro = wire_get_bool(&r);
+    if (r.error) break;
+    clean_path(path, mtab[i].path, sizeof mtab[i].path);
+    if ((mtab[i].service = service_named(svc)) < 0) break;
+  }
+  mynos_freeMsg(&msg);
+  mtab_n = i;
+  mtab_gen = gen;
+  mtab_ns = ns;
+  return 0;
+}
+
+/* the entry of the longest mounted path that holds clean (a clean path),
+   or -1 */
+static int mtab_find(const char * clean)
+{
+  int i, best = -1, bl = -1;
+  for (i = 0; i < mtab_n; i++) {
+    int l = strlen(mtab[i].path);
+    if (l > bl && (l == 0 || (!strncmp(clean, mtab[i].path, l) &&
+                              (clean[l] == 0 || clean[l] == '/')))) {
+      best = i;
+      bl = l;
     }
   }
-  if (strlen(clean) >= FS_NAMEMAX) { errno = ENAMETOOLONG; return -1; }
-  strcpy(name, clean);
-  return MEMROFS;
+  return best;
+}
+
+/* where a path lives: the service, and the path inside it, in name
+   (FS_NAMEMAX bytes; "" for its root), read only or not in *ro (ro may
+   be NULL). A relative path starts at the current directory. -1 (errno
+   set) if too long, or if nothing is mounted there. */
+static int resolve_ro(const char * path, char * name, int * ro)
+{
+  char clean[CWD_MAX];
+  const char * rest;
+  int i, l, s;
+
+  if (absolute(path, clean, sizeof(clean)) < 0) return -1;
+  pthread_mutex_lock(&mtab_lock);
+  mtab_load();
+  if ((i = mtab_find(clean)) < 0) {
+    pthread_mutex_unlock(&mtab_lock);
+    errno = ENOENT;
+    return -1;
+  }
+  l = strlen(mtab[i].path);
+  rest = clean + l + (l > 0 && clean[l] == '/');
+  if (strlen(mtab[i].root) + 1 + strlen(rest) >= FS_NAMEMAX) {
+    pthread_mutex_unlock(&mtab_lock);
+    errno = ENAMETOOLONG;
+    return -1;
+  }
+  strcpy(name, mtab[i].root);
+  if (mtab[i].root[0] && rest[0]) strcat(name, "/");
+  strcat(name, rest);
+  s = mtab[i].service;
+  if (ro) *ro = mtab[i].ro;
+  pthread_mutex_unlock(&mtab_lock);
+  return s;
+}
+
+static int resolve(const char * path, char * name)
+{
+  return resolve_ro(path, name, NULL);
+}
+
+/* whether clean (a clean path) is a folder only by the mount points
+   under it (/mnt when /mnt/usb0 is mounted) */
+static int above_mount(const char * clean)
+{
+  int i, l = strlen(clean), yes = 0;
+  pthread_mutex_lock(&mtab_lock);
+  mtab_load();
+  for (i = 0; i < mtab_n && !yes; i++)
+    yes = (int)strlen(mtab[i].path) > l &&
+          (l == 0 || (!strncmp(mtab[i].path, clean, l) && mtab[i].path[l] == '/'));
+  pthread_mutex_unlock(&mtab_lock);
+  return yes;
 }
 
 /* open files: service and its descriptor; used = 0 for a free slot */
@@ -625,6 +791,7 @@ static struct {
   char * path;
   int track;                    /* not appending: pos, spos, the cache */
   int ro;                       /* read only: the blocks below */
+  int mro;                      /* on a mount read only (stat's modes) */
   int pipe;                     /* tmpfs's: no position, nothing kept */
   long long pos, spos, coff;
   int clen;
@@ -738,11 +905,12 @@ static int name_call(const char * path, int type)
 {
   char name[FS_NAMEMAX];
   wire_writer w;
-  int s;
+  int s, ro;
 
-  if ((s = resolve(path, name)) < 0) return -1;
+  if ((s = resolve_ro(path, name, &ro)) < 0) return -1;
   if (service(s) < 0) { errno = ENOENT; return -1; }
-  if (!name[0]) { errno = s == MEMROFS ? EROFS : EBUSY; return -1; }
+  if (ro) { errno = EROFS; return -1; }
+  if (!name[0]) { errno = EBUSY; return -1; }
   fs_start(&w, type);
   wire_put_cstring(&w, name);
   return fs_simple(s, &w, 0) < 0 ? -1 : 0;
@@ -989,7 +1157,7 @@ int open(const char * path, int flags, ...)
   char name[FS_NAMEMAX];
   wire_writer w;
   long long fd;
-  int slot, mode = 0, s, f = 0, limit;
+  int slot, mode = 0, s, f = 0, limit, ro;
 
   if (flags & O_CREAT) {
     va_list ap;
@@ -998,26 +1166,34 @@ int open(const char * path, int flags, ...)
     va_end(ap);
   }
 
-  if ((s = resolve(path, name)) < 0) return -1;
+  if ((s = resolve_ro(path, name, &ro)) < 0) return -1;
   if (service(s) < 0) {
-    if (s == MEMROFS)    /* no filesystem: the kernel's own file */
+    /* no RAM disk: the kernel's own file, the bytecode ocamlrun runs, by
+       its name only (the kernel gives it for any: before mountd, /disk
+       would be it, consoled's history read from it, mynos-ewyy.1) */
+    if (is_memrofs(s) && !strcmp(name, KERNEL_BYTECODE))
       return result(sys3(NR_open, (long)path, flags, mode));
     errno = ENOENT;
     return -1;
   }
   if (!name[0]) { errno = EISDIR; return -1; }
+  /* mounted read-only: no writes (the service may take them) */
+  if (ro && ((flags & O_ACCMODE) != O_RDONLY || (flags & (O_CREAT | O_TRUNC)))) {
+    errno = EROFS;
+    return -1;
+  }
 
   if ((flags & O_ACCMODE) != O_RDONLY) f |= FS_O_WRITE;
   if (flags & O_CREAT)  f |= FS_O_CREAT;
   if (flags & O_TRUNC)  f |= FS_O_TRUNC;
   if (flags & O_APPEND) f |= FS_O_APPEND;
   if ((flags & (O_CREAT | O_EXCL)) == (O_CREAT | O_EXCL)) f |= FS_O_EXCL;
-  if (s == TMPFS) f |= FS_O_PIPE;       /* we know them */
+  f |= FS_O_PIPE;           /* we know them (tmpfs's; others ignore it) */
   fs_start(&w, FS_OPEN);
   wire_put_cstring(&w, name);
   wire_put_int(&w, f);
   if ((fd = fs_simple(s, &w, 1)) < 0) {
-    if (s == MEMROFS && errno == ENOENT && !strcmp(name, KERNEL_BYTECODE))
+    if (is_memrofs(s) && errno == ENOENT && !strcmp(name, KERNEL_BYTECODE))
       return result(sys3(NR_open, (long)path, flags, 0));
     return -1;
   }
@@ -1035,9 +1211,10 @@ int open(const char * path, int flags, ...)
   files[slot].service = s;
   files[slot].fd = (int)fd;
   files[slot].path = NULL;
-  files[slot].pipe = s == TMPFS && fd >= FS_PIPE_FD;
+  files[slot].pipe = fd >= FS_PIPE_FD;
   files[slot].track = !(flags & O_APPEND) && !files[slot].pipe;
   files[slot].ro = (flags & O_ACCMODE) == O_RDONLY;
+  files[slot].mro = ro;
   files[slot].pos = files[slot].spos = files[slot].coff = 0;
   files[slot].clen = 0;
   files[slot].cache = NULL;
@@ -1317,12 +1494,13 @@ int rename(const char * from, const char * to)
 {
   char name[FS_NAMEMAX], newname[FS_NAMEMAX];
   wire_writer w;
-  int s, s2;
+  int s, s2, ro, ro2;
 
-  if ((s = resolve(from, name)) < 0 || (s2 = resolve(to, newname)) < 0)
+  if ((s = resolve_ro(from, name, &ro)) < 0 || (s2 = resolve_ro(to, newname, &ro2)) < 0)
     return -1;
   if (s != s2) { errno = EXDEV; return -1; }
   if (service(s) < 0) { errno = ENOENT; return -1; }
+  if (ro || ro2) { errno = EROFS; return -1; }
   if (!name[0] || !newname[0]) { errno = EBUSY; return -1; }
   fs_start(&w, FS_RENAME);
   wire_put_cstring(&w, name);
@@ -1412,7 +1590,7 @@ int fstat(int fd, struct stat * st)
     size = lseek(fd, 0, SEEK_END);
     if (cur < 0 || size < 0) return -1;
     lseek(fd, cur, SEEK_SET);
-    st->st_mode = S_IFREG | (files[slot].service == MEMROFS ? 0444 : 0644);
+    st->st_mode = S_IFREG | (files[slot].mro ? 0444 : 0644);
     st->st_nlink = 1;
     st->st_size = size;
     st->st_blksize = 4096;
@@ -1430,18 +1608,23 @@ static void dir_stat(struct stat * st, int writable)
 
 int stat(const char * path, struct stat * st)
 {
-  char name[FS_NAMEMAX];
-  int fd, ret, s;
+  char name[FS_NAMEMAX], clean[CWD_MAX];
+  int fd, ret, s, ro;
 
-  if ((s = resolve(path, name)) < 0) return -1;
+  if ((s = resolve_ro(path, name, &ro)) < 0) return -1;
   if (!name[0] && service(s) >= 0) {   /* a service's root */
-    dir_stat(st, s != MEMROFS);
+    dir_stat(st, !ro);
     return 0;
   }
   fd = open(path, O_RDONLY);
   if (fd < 0) {
     if (errno == EISDIR) {             /* a directory inside a service */
-      dir_stat(st, s != MEMROFS);
+      dir_stat(st, !ro);
+      return 0;
+    }
+    /* a folder only by the mount points in it (/mnt of /mnt/usb0) */
+    if (errno == ENOENT && absolute(path, clean, sizeof clean) == 0 && above_mount(clean)) {
+      dir_stat(st, 0);
       return 0;
     }
     return -1;
@@ -1478,8 +1661,10 @@ int access(const char * path, int mode)
 struct __dirstream {
   int service;
   char name[FS_NAMEMAX];   /* the directory inside the service */
+  char path[CWD_MAX];      /* the folder, clean ("": the root) */
   int index;               /* next entry to list */
-  int mounts_listed;       /* "/" also lists the mount points, after */
+  int mounts_listed;       /* the mount points in it, listed after its
+                              entries: the next of the table to look at, + 1 */
   int loaded;              /* the entries came (one List request) */
   int count;
   char * names;            /* count names, each with its final 0 */
@@ -1489,13 +1674,13 @@ struct __dirstream {
 
 DIR * opendir(const char * path)
 {
-  char name[FS_NAMEMAX];
+  char name[FS_NAMEMAX], clean[CWD_MAX];
   int s;
   DIR * d;
 
-  if ((s = resolve(path, name)) < 0) return NULL;
+  if ((s = resolve(path, name)) < 0 || absolute(path, clean, sizeof clean) < 0) return NULL;
   if (service(s) < 0) {
-    errno = s == MEMROFS ? ENOSYS : ENOENT;
+    errno = is_memrofs(s) ? ENOSYS : ENOENT;
     return NULL;
   }
   if (name[0]) {
@@ -1506,6 +1691,7 @@ DIR * opendir(const char * path)
   if ((d = calloc(1, sizeof(*d))) == NULL) { errno = ENOMEM; return NULL; }
   d->service = s;
   strcpy(d->name, name);
+  strcpy(d->path, clean);
   return d;
 }
 
@@ -1526,14 +1712,40 @@ static struct dirent * dir_entry(DIR * d, const char * name, int len,
   return &d->entry;
 }
 
-/* the root of memrofs also shows the mount points of the other services */
+/* whether the folder's service listed a name already */
+static int dir_has(DIR * d, const char * name, int len)
+{
+  const char * n = d->names;
+  int i;
+  for (i = 0; n && i < d->count; i++, n += strlen(n) + 1)
+    if ((int)strlen(n) == len && !memcmp(n, name, len)) return 1;
+  return 0;
+}
+
+/* a folder also shows the mount points in it (the first folder of a
+   deeper one: /mnt in / for /mnt/usb0), once each, after its entries */
 static struct dirent * next_mount(DIR * d)
 {
-  while (d->mounts_listed < NSERVICES - 1) {
-    int s = ++d->mounts_listed;
-    if (service(s) >= 0)
-      return dir_entry(d, service_mount[s], strlen(service_mount[s]), 1);
+  int l = strlen(d->path);
+  pthread_mutex_lock(&mtab_lock);
+  while (d->mounts_listed - 1 < mtab_n) {
+    int i = d->mounts_listed++ - 1, j, len;
+    const char * p = mtab[i].path, * c;
+    if ((int)strlen(p) <= l || (l && (strncmp(p, d->path, l) || p[l] != '/'))) continue;
+    c = p + (l ? l + 1 : 0);
+    len = strcspn(c, "/");
+    if (dir_has(d, c, len)) continue;
+    for (j = 0; j < i; j++) {             /* another one's already */
+      const char * q = mtab[j].path;
+      if ((int)strlen(q) > l && (!l || (!strncmp(q, d->path, l) && q[l] == '/')) &&
+          (int)strcspn(q + (l ? l + 1 : 0), "/") == len && !memcmp(q + (l ? l + 1 : 0), c, len))
+        break;
+    }
+    if (j < i) continue;
+    pthread_mutex_unlock(&mtab_lock);
+    return dir_entry(d, c, len, 1);
   }
+  pthread_mutex_unlock(&mtab_lock);
   return NULL;
 }
 
@@ -1576,10 +1788,14 @@ struct dirent * readdir(DIR * d)
   int i;
 
   if (d->mounts_listed) return next_mount(d);
-  if (!d->loaded && dir_load(d) < 0) return NULL;
+  if (!d->loaded && dir_load(d) < 0) {
+    /* a folder only by its mount points (/mnt): none of its own */
+    if (errno != ENOENT || !above_mount(d->path)) return NULL;
+    d->count = 0;
+  }
   if (d->index >= d->count) {             /* the end: errno unchanged */
-    if (d->service == MEMROFS && !d->name[0]) return next_mount(d);
-    return NULL;
+    d->mounts_listed = 1;
+    return next_mount(d);
   }
   name = d->names;
   for (i = 0; i < d->index; i++) name += strlen(name) + 1;

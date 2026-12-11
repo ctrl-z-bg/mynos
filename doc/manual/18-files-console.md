@@ -13,17 +13,25 @@ services themselves are described in appendix E.6 to E.11; how
 
 | Path | Service | What it is |
 |---|---|---|
-| `/` | `memrofs` (C) | the RAM disk: the system's programs and files; read-only, flat |
+| `/` | `memrofs` (C) | the RAM disk: the system's programs and files; read-only |
 | `/tmp/NAME` | `tmpfs` (OCaml) | files in memory, lost at shutdown; writable |
 | `/disk/PATH` | `fatfs` (OCaml) | the FAT16 or FAT32 disk: directories, files that stay |
 
-`libmynos` makes a path absolute against the current directory, cleans
-it (`.`, `..`, doubled `/`), and chooses the service by its first
-component; the rest is the path inside the service, at most 255 bytes.
-Listing `/` shows the RAM disk's files and, after them, the mount points
-of the services that are running (`tmp`, `disk`). Nothing else is
-shared: there are no owners, permissions or links, and a descriptor
-belongs to the process that opened it.
+Where each one is, the mount table says (7.10; `/etc/fstab`, kept by
+`mountd`: E.19). `libmynos` makes a path absolute against the current
+directory, cleans it (`.`, `..`, doubled `/`), and looks it up in its
+process's table: the longest mounted path that holds it gives the
+service, and the rest, after the folder of the service mounted there, is
+the path inside it, at most 255 bytes. The table is `mountd`'s, of the
+process's namespace (`mount/1`'s `list`): libmynos keeps a copy and reads
+it again only when the kernel says it changed (two system calls at each
+path: the namespace's generation, and the namespace, `mynos_namespace`).
+A mount read-only refuses writes (`EROFS`). Listing a folder shows its
+entries and, after them, the mount points in it (`tmp` and `disk` in `/`;
+`mnt` in `/` for `/mnt/usb0`). Until `mountd` has started (the boots of
+the suite without it), `/` is the RAM disk and nothing else. Nothing
+else is shared: there are no owners, permissions or links, and a
+descriptor belongs to the process that opened it.
 
 ## 18.2 fs/1
 

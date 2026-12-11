@@ -23,6 +23,11 @@ let rec recv_all n s acc =
 let () =
   let ok = ref true in
   let ( &&& ) r b = r := !r && b in
+  (* mountd first: /tmp and /disk are its, from /etc/fstab (mynos-ewyy.1) *)
+  ignore (Mynos.spawn ~ns:true "mountd" [| "mountd" |]);
+  (let rec mounted n = match Mynos.lookup "mount" with
+     | _ -> () | exception Mynos.Error _ when n > 0 -> Mynos.sleep 0.01; mounted (n - 1)
+     | exception Mynos.Error _ -> () in mounted 300);
   ignore (Mynos.spawn ~io:true "netd" [| "netd" |]);
   let n = Net.connect () in
   let c = Net.call n Net.Config in

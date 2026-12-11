@@ -14,7 +14,8 @@
  * fs/1, the protocol of the file services: memrofs, the read-only RAM disk
  * (services/fs/memrofs, C); tmpfs, files in memory (services/tmpfs, OCaml),
  * mounted at /tmp; fatfs, the FAT file system of the disk (services/fatfs,
- * OCaml), mounted at /disk. Programs use them through the file functions of
+ * OCaml), mounted at /disk: where each one is, the mount table says
+ * (mountd, /etc/fstab: mynos_mount.h). Programs use them through the file functions of
  * libmynos (mynos-lib/src/fileio.c); OCaml programs can also speak it typed
  * (module Fs, mynos-lib/ocaml/fs.mli, which defines it).
  *
@@ -27,7 +28,8 @@
  * descriptors are its own.
  *
  * Names are paths inside the service ("dir/file", no leading slash; "" is
- * its root). memrofs and tmpfs are flat: only their root exists.
+ * its root). tmpfs is flat: only its root exists; memrofs's folders are in
+ * its files' names (etc/fstab).
  */
 
 #ifndef __MYNOS_FS_H__
@@ -37,9 +39,8 @@
 
 #define MEMROFS_SERVICE  "memrofs"
 #define TMPFS_SERVICE    "tmpfs"
-#define TMPFS_MOUNT      "tmp"      /* /tmp/NAME is NAME on tmpfs */
 #define FATFS_SERVICE    "fatfs"
-#define FATFS_MOUNT      "disk"     /* /disk/PATH is PATH on fatfs */
+/* (where each is mounted: the mount table, mountd's: mynos_mount.h) */
 
 #define FS_NAMEMAX  256      /* a path inside a service, including the final
                                 0: 255 characters, as Linux's names (63

@@ -144,7 +144,12 @@ All services are linked statically against `libmynos` and placed at
 
 - `registry`: maps names to ports, like a name server (`mynos_registry.h`).
   It serves one request at a time (2026; it used to start a thread per
-  request).
+  request). A name belongs to a namespace: the system's (0) is seen from
+  all, another only from its own (mynos-ewyy.1).
+- `mount` (`mountd`): the mount tables (`mynos_mount.h`, mount/1; module
+  `Mount`): where a path lives, a file service and the path inside it,
+  one table per namespace, the system's from `/etc/fstab`; `init.rc`'s
+  first line (doc/decisions/filesystem.md, mynos-ewyy.1).
 - `keyboard`, `serial`: drivers using `mynos_driverRegister` and port I/O.
 - `console`: the console service (2026). Owns the keyboard, edits the line
   being typed (Backspace; Up/Down or Ctrl-P/Ctrl-N recall the last 64
@@ -448,8 +453,9 @@ Decision and evidence: `doc/decisions/ocaml-runtime.md`.
    `ocamlrun`. A module's command line (`module /path args` in GRUB, `-initrd
    "path args"` in QEMU) is its `argv`.
 4. `ocamlrun` runs `init.byte` from the RAM disk if there is one (through
-   memrofs): with `system/ramdisk.dsk`, that is init, which starts the
-   console service and the shell. Otherwise, as
+   memrofs): with `system/ramdisk.dsk`, that is init, which starts
+   `mountd` first (the mount table, `/etc/fstab`), then the console
+   service and the shell. Otherwise, as
    originally, **module 1 is treated as the OCaml bytecode to execute**:
    the kernel serves it as the single file it knows.
 5. After that, the kernel runs the idle loop.
@@ -602,7 +608,7 @@ last commit that still builds with that toolchain `legacy-last`.
 | mynos-awn | `mynos-core/kernel/` | One CPU: threads and domains run in turn, not in parallel. |
 | mynos-37p | `mynos-core/kernel/` | The io privilege is all or nothing (no per-port I/O bitmap yet); copies to user memory go through `copy_to_user` only where a call blocks first (`recv`, `wait4`): elsewhere the entry check suffices, as the kernel is not preempted. |
 | — | `mynos-core/kernel/threads.c` | Native MyNOS threads (`mynos_threadCreate`) share their creator's TLS: code that uses the C library should use pthreads. |
-| — | `mynos-lib/src/fileio.c` | `/` (memrofs) is read-only and flat, `/tmp` (tmpfs) flat and in memory; `/disk` (fatfs) has directories. `rename` within one service; paths up to 255 characters inside a service (63 until 2026-12-03, mynos-qm03). |
+| — | `mynos-lib/src/fileio.c` | `/` (memrofs) is read-only, its folders in its files' names (`/etc`); `/tmp` (tmpfs) flat and in memory; `/disk` (fatfs) has directories. A mount's read-only rule is libmynos's. A file `mmap`ped in a namespace of its own is reopened by `pagerd` in the system's (mynos-ewyy.1). `rename` within one service; paths up to 255 characters inside a service (63 until 2026-12-03, mynos-qm03). |
 | — | `services/ata/ata.ml` | One disk (primary master), PIO with polling, LBA28 (128 GB). |
 | — | `mynos-lib/src/socket.c`, `fileio.c` | BSD sockets: IPv4 only; no TLS (`net/1`'s `Connect_tls` is not a socket call); a non-blocking `connect` waits. `poll` with the console and sockets together asks each in turn every 20 ms. |
 | — | `services/net/netd.c` | TLS: clients only (no `Listen_tls`); no revocation checks (CRL, OCSP); Mozilla's list is parsed at the first TLS connection (about 1.5 s in QEMU), later handshakes take 0.2-0.4 s; the clear bytes travel between netd and the program over IPC. |
@@ -4839,3 +4845,17 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   an agent's namespace widened on approval, the MyNOS network as
   folders, every typed service a folder (svcfs), secrets with a keeper
   (secretsd), mounts in the tracer. Steps: mynos-ewyy.1-.8.
+- **2026-12-11** — The mount table is a service (mynos-ewyy.1,
+  doc/decisions/filesystem.md step 1): `mountd` (mount/1: mount, umount,
+  bind, list, resolve, unshare), first in `init.rc` with the new
+  namespace privilege; `/etc/fstab` on the RAM disk, which has folders
+  now (memrofs, `createDisk NAME=FILE`); `fileio.c`'s fixed table gone.
+  A namespace per process, a number in the kernel, its parent's at spawn
+  and fork (native call 47, `mynos_namespace`), with a generation per
+  namespace; libmynos keeps its table and asks `mountd` again only when
+  it changed: measured against a question at each path (decision 5: an
+  open 10.9 us, 16.3 us asking, 15.1 us before, x86-64 KVM;
+  `tests/bench` times open, stat and spawn now). The registry's names
+  per namespace. Commands `mount`, `umount`, `bind`, `df`, `ns` (`df`
+  left utils: 1.5). Lane a: `tests/mounts`. Manual 7.10, 18.1, 13, E.19.
+

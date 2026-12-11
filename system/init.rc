@@ -8,8 +8,14 @@
 #                             as start: the system's provider of the service
 #                             NAME; a package may provide it instead, and only
 #                             the names here (doc/decisions/service-providers.md)
+#   namespaces PROGRAM ARGS...
+#                             as start, with the namespace privilege: mountd,
+#                             the mount tables (/etc/fstab;
+#                             doc/decisions/filesystem.md), first; init waits
+#                             for it
 # A .byte program runs on ocamlrun.
 
+namespaces mountd
 driver consoled
 start tmpfs.byte
 start clipboard.byte

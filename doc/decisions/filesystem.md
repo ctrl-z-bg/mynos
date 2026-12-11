@@ -3,7 +3,8 @@
 - **Issues:** mynos-ewyy (epic), its children below; mynos-rvp5 (sshfs)
 - **Date:** 2026-12-11
 - **Status:** accepted (the owner, on the RFC written with him,
-  2026-12-10/11); not yet built
+  2026-12-10/11); step 1 built (mynos-ewyy.1, 2026-12-11: decisions 2-5),
+  the rest not yet
 - **Replaces:** libmynos's fixed table (`mynos-lib/src/fileio.c`,
   `resolve`: `/tmp` tmpfs, `/disk` fatfs, the rest memrofs) and the
   configuration scattered in `/disk`
@@ -42,7 +43,8 @@ services that all speak one protocol, fs/1.
    rest of the path). Any service that speaks fs/1 can be mounted. init
    starts it right after the registry; a path whose service has not
    registered yet waits for it, within a limit. `/etc/fstab`, text, is
-   read at boot; `mount`, `umount`, `df` as on Unix. The table in
+   read at boot (`SERVICE PATH [ro]`, Unix's order; `bind FROM TO
+   [ro]`); `mount`, `umount`, `df` as on Unix. The table in
    `fileio.c` goes.
 3. **A namespace per process, from the start**, as Plan 9's: a process
    has its parent's table, inherited at `spawn`, and may change it for
@@ -53,7 +55,51 @@ services that all speak one protocol, fs/1.
    namespace, until `pkg` installs it for everyone.
 5. **How libmynos asks**: one question to `mountd` at each `open`, or
    the table kept in libmynos with a generation number. Measured first
-   (the cost of `open` and of `spawn`, before and after), then chosen.
+   (the cost of `open` and of `spawn`, before and after), then chosen:
+   **the table kept in libmynos, with a generation per namespace in the
+   kernel**.
+
+   *The measure* (`tests/bench/bench /bench`, x86-64 under KVM, the
+   median of five runs of 500 opens, 500 stats, 20 spawns; a boot of
+   the registry, memrofs, mountd and bench alone):
+
+   | | open and close | stat | spawn and wait | IPC round trip |
+   |---|---|---|---|---|
+   | the fixed table (before) | 15.1 us | 23.6 us | 455 us | 2.5 us |
+   | the table kept, a generation | 10.9 us | 16.2 us | 318 us | 1.7 us |
+   | a question to mountd at each path | 16.3 us | 28.7 us | 313 us | 1.7 us |
+   | no mountd (/ the RAM disk only) | 17.6 us | 30.7 us | 314 us | 1.6 us |
+
+   The two builds differ where libmynos's files play no part (the IPC
+   round trip; a system call: 0.13 us before, 0.08 us after), so the
+   two ways are compared within one build: a question to `mountd` costs
+   5.4 us an open (a connection, a request and its reply) and 12.5 us a
+   stat (two paths); the table kept costs what the fixed table cost,
+   about 6.3 IPC round trips an open in both. Spawn is the same either
+   way: its program is read in a few large reads, and a new process
+   asks `mountd` for its table once, at its first path. (The last line
+   was measured with an early version that looked `mountd` up in the
+   registry at each path; now nothing is asked before `mountd` starts.)
+
+   *The mechanism.* A process's namespace is a number the kernel keeps
+   in its descriptor, its parent's at `spawn` and `fork`. The kernel
+   also keeps a generation for each namespace: 64 counters, a
+   namespace's the one of its number modulo 64 (native call 47,
+   `mynos_namespace`: `MYNOS_NS_OF` and `MYNOS_NS_GENERATION` for any
+   process; `MYNOS_NS_SET` and `MYNOS_NS_CHANGED` for a process with the
+   namespace privilege, `mountd`). libmynos (`fileio.c`) keeps its
+   process's table, as `mountd`'s `list` gave it, with the generation
+   and the namespace it was read at. At every path it reads both again,
+   two system calls (0.1 us each under KVM), and asks `mountd` for the
+   table again only when one changed: a mount, an unmount or a bind in
+   its namespace (`mountd` tells the kernel after each), or a namespace
+   of its own (`unshare`). A change in another namespace whose number
+   shares the counter makes a process read its table again for nothing,
+   never keep an old one; a bind in an agent's namespace makes no
+   process of the system's read anything. Before `mountd` has
+   registered (the system's generation is still 0: `init`'s first
+   moments, the suite's boots without it), `/` is the RAM disk and
+   nothing is asked.
 6. **The hierarchy, Unix's names** (the owner: "Unix, absolutely"):
 
    | Path | What | Where |
@@ -99,7 +145,6 @@ services that all speak one protocol, fs/1.
 
 - The day of the change (to agree with Alessandro and the sessions,
   with the work stopped).
-- Step 5's choice, after its measure.
 
 ## Plan
 
@@ -107,7 +152,8 @@ services that all speak one protocol, fs/1.
    gone, `mount`/`umount`/`df`/`bind`/`ns`; the measure. Suite: a mount
    and an unmount while running, a child that inherits its parent's
    namespace and one that changes its own, a name registered in a
-   namespace not seen outside it.
+   namespace not seen outside it. **Built** (mynos-ewyy.1): see the
+   last section.
 2. The hierarchy, in one commit (decision 6): every program that names
    `/disk` changed; `tools/build-all.sh` makes the new disk; the
    manual, the guides and the suite in the same commit. Then the day of
@@ -118,3 +164,41 @@ services that all speak one protocol, fs/1.
 
 Each step on `next`, with the three builds and the lanes it touches;
 the whole suite on the three architectures after step 2.
+
+## Step 1 as built (mynos-ewyy.1)
+
+- **mountd** (`services/mount/mountd.c`, C, like the registry): mount/1
+  (`mynos_mount.h`; `Mount` in OCaml): `mount`, `umount`, `bind`,
+  `list`, `resolve`, `unshare`. It is `init.rc`'s first line,
+  `namespaces mountd`: started with the namespace privilege
+  (`MYNOS_PRIV_NS`, which the boot modules have too), and `init` waits
+  for its name before the next line. It reads `/etc/fstab` before it
+  registers, through the bootstrap's `/`. A package's service cannot
+  have the privilege.
+- **The kernel** keeps the namespaces and the generations (decision 5);
+  that is all it knows of mounts. A namespace no live process is in is
+  given back when `mountd` needs room (32 at once).
+- **The registry** records each name's namespace: a system's name (0)
+  is seen from every namespace, any other only from its own, where it
+  hides a system's name like it.
+- **The RAM disk has folders**, so that `/etc/fstab` is there: a file's
+  name may have them (`createDisk etc/fstab=FILE`), and memrofs lists
+  and opens them. `/etc` is the RAM disk's until step 2.
+- **libmynos**: the table and its generation, `EROFS` on a read-only
+  mount, a folder's mount points listed after its entries (and the
+  folders above a deeper one: `/mnt` for `/mnt/usb0`). The kernel's own
+  file (the bytecode `ocamlrun` runs when there is no RAM disk) is
+  served for its name only, `mynos_bytecode`: the kernel gives it for
+  any path, and before `mountd` `/disk` became it (consoled read its
+  history from it).
+- **The commands** `mount`, `umount`, `bind`, `df`, `ns` (`ns new`):
+  one program (`mounts/mount_main.ml`); `df` left the utils package.
+- **The suite**: `tests/mounts` (lane a): a mount and an unmount while
+  running, a bind, a child in a namespace of its own that mounts and
+  registers a name its child sees and its parent does not.
+- **Known limits**: a file mapped with `mmap` is opened again by
+  `pagerd` by its path, in `pagerd`'s namespace (the system's): mapped in
+  a namespace of its own, it is the system's file of that path. A
+  restarted `mountd` has only the system's table. The read-only rule is
+  libmynos's, not the service's.
+

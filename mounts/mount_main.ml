@@ -1,0 +1,88 @@
+(* The mount commands (mynos-ewyy.1, doc/decisions/filesystem.md), one
+   program by five names, as it is called:
+
+     mount                      the table of our namespace
+     mount [-r] SERVICE PATH    a file service's root at PATH (-r: read-only)
+     umount PATH                no longer there
+     bind [-r] FROM TO          TO is what FROM is (a service's folder)
+     ns                         our namespace: its number and its table
+     ns new [COMMAND ARGS...]   a namespace of our own, a copy of this one,
+                                for COMMAND (sh's; without one, a shell):
+                                what it mounts or binds stays in it
+     df [-h]                    each mount's service: size, used, free
+
+   They ask mountd (Mount, mount/1). The paths are made absolute against
+   the current directory. On the RAM disk as mount.byte, and umount, bind,
+   ns and df: scripts of sh's, "#!!ocamlrun /mount.byte --as NAME"
+   (mount_main.ml: Mount is the library's module). *)
+
+let name, args =
+  match List.tl (Array.to_list Sys.argv) with
+  | "--as" :: n :: args -> n, args
+  | args ->
+    let n = Filename.basename Sys.argv.(0) in
+    Option.value ~default:n (Filename.chop_suffix_opt ~suffix:".byte" n), args
+
+let fail fmt = Printf.ksprintf (fun s -> prerr_endline (name ^ ": " ^ s); exit 1) fmt
+
+let call r =
+  try Mount.call r with
+  | Ipc.Remote_error (_, m) -> fail "%s" m
+  | Mynos.Error (_, code) -> fail "no mountd (%s)" (Mynos.error_name code)
+
+let absolute p = if Filename.is_relative p then Filename.concat (Sys.getcwd ()) p else p
+
+let show_table () =
+  List.iter (fun (e : Mount.entry) ->
+      Printf.printf "%s%s on %s%s\n" e.service
+        (if e.root = "" then "" else ":" ^ e.root) e.path (if e.ro then " (ro)" else ""))
+    (call Mount.List)
+
+let human kb =
+  let b = float_of_int kb *. 1024. in
+  if b >= 1073741824. then Printf.sprintf "%.1fG" (b /. 1073741824.)
+  else if b >= 1048576. then Printf.sprintf "%.1fM" (b /. 1048576.)
+  else Printf.sprintf "%dK" kb
+
+let df h =
+  let show kb = if h then human kb else string_of_int kb in
+  Printf.printf "%-10s %9s %9s %9s %5s  %s\n" "Service" (if h then "Size" else "1K-blocks")
+    "Used" "Free" "Use%" "Mounted on";
+  List.iter (fun (e : Mount.entry) ->
+      match Fs.call (Fs.connect e.service) Fs.Space with
+      | size, free ->
+        let used = max 0 (size - free) in
+        Printf.printf "%-10s %9s %9s %9s %4d%%  %s\n" e.service (show size) (show used)
+          (show free) (if size > 0 then (used * 100 + size - 1) / size else 0) e.path
+      | exception _ -> Printf.eprintf "df: %s (%s): no answer\n" e.service e.path)
+    (call Mount.List)
+
+(* a command of sh's in the new namespace (a shell without one); its exit
+   status ours *)
+let run_in_new args =
+  let id = call Mount.Unshare in
+  let argv = match args with
+    | [] -> [| "ocamlrun"; "/sh.byte" |]
+    | cmd -> [| "ocamlrun"; "/sh.byte"; "-c"; String.concat " " cmd |] in
+  if args = [] then Printf.printf "ns: namespace %d (exit: back to the one before)\n%!" id;
+  match Mynos.wait (Mynos.spawn "ocamlrun" argv) with
+  | Mynos.Exited n -> exit n
+  | Mynos.Signaled s -> exit (128 + s)
+
+let () =
+  match name, args with
+  | "mount", [] -> show_table ()
+  | "mount", ([ service; path ] | [ "-r"; service; path ] as a) ->
+    call (Mount.Mount (absolute path, service, List.hd a = "-r"))
+  | "umount", [ path ] -> call (Mount.Umount (absolute path))
+  | "bind", ([ from; to_ ] | [ "-r"; from; to_ ] as a) ->
+    call (Mount.Bind (absolute from, absolute to_, List.hd a = "-r"))
+  | "ns", [] -> Printf.printf "namespace %d\n" (Mount.namespace ()); show_table ()
+  | "ns", "new" :: cmd -> run_in_new cmd
+  | "df", ([] | [ "-h" ] as a) -> df (a <> [])
+  | "mount", _ -> fail "usage: mount [-r] SERVICE PATH (none: the table)"
+  | "umount", _ -> fail "usage: umount PATH"
+  | "bind", _ -> fail "usage: bind [-r] FROM TO"
+  | "ns", _ -> fail "usage: ns [new [COMMAND ARGS...]]"
+  | "df", _ -> fail "usage: df [-h]"
+  | _ -> fail "called as mount, umount, bind, ns or df"

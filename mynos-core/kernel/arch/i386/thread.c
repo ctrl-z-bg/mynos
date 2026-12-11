@@ -73,6 +73,7 @@ void tsksw() {
   processTable[0]->faultsAlloc = processTable[0]->faultsCow = 0;
   kbzero(processTable[0]->childWaiting, sizeof processTable[0]->childWaiting);
   processTable[0]->stopped = processTable[0]->stopTold = 0;
+  processTable[0]->ns = 0;
   processTable[0]->tss->tls_base = 0;
   processTable[0]->tss->tls_limit = 0;
   processTable[0]->tss->tls_pages = 0;

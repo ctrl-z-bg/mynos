@@ -27,7 +27,7 @@ is still there after the machine restarts.
 | What it is | the system RAM disk | a disk in memory | the hard disk (`system/disk.img`) |
 | Served by | `memrofs` (C) | `tmpfs` (OCaml) | `fatfs` (OCaml), over `ata` (OCaml) |
 | Writable | no | yes | yes |
-| Directories | no: one flat list | no: one flat list | yes |
+| Directories | a few (`/etc`) | no: one flat list | yes |
 | After a restart | the same (it is the system) | empty | as you left it |
 | Size | the system's files | as much as memory allows | 64 MB |
 
@@ -258,9 +258,9 @@ To see it for yourself:
 
 > **THE MyNOS FACTOR — A file is whatever a process gives you over IPC.**
 > The kernel of MyNOS knows nothing about files. When a program opens
-> `/disk/notes/todo.txt`, the MyNOS library inside it looks at the path,
-> sees `disk`, and sends a message, "open `notes/todo.txt`", to the
-> process registered as `fatfs`; `fatfs` asks the service `ata0` for the
+> `/disk/notes/todo.txt`, the MyNOS library inside it looks at the path
+> in its mount table (7.10), finds `/disk` there, and sends a message,
+> "open `notes/todo.txt`", to the process registered as `fatfs`; `fatfs` asks the service `ata0` for the
 > disk's sectors, and `ata` reads them from the controller. For `/tmp`
 > the message goes to `tmpfs`, which keeps files in an OCaml hash table;
 > for anything else, to `memrofs`. Three programs, written in two
@@ -274,3 +274,69 @@ To see it for yourself:
 >    │                              (OCaml)                  (OCaml)
 >    └──"open notes.txt"──────────► tmpfs   (for /tmp/notes.txt)
 > ```
+
+## 7.10 Mounts: what is where
+
+Which service holds a path is not written into the programs: it is a
+**mount table**, kept by the service `mountd`, which `init` starts
+before anything else. At boot `mountd` reads `/etc/fstab`, on the RAM
+disk:
+
+```
+  mynos:/$ cat /etc/fstab
+  ...
+  memrofs  /      ro
+  tmpfs    /tmp
+  fatfs    /disk
+```
+
+Each line is a file service and where it goes, `ro` if read-only; a line
+`bind FROM TO` makes `TO` what `FROM` is. Any service that speaks the
+file protocol can be mounted, while MyNOS runs:
+
+```
+  mynos:/$ mount
+  memrofs on / (ro)
+  tmpfs on /tmp
+  fatfs on /disk
+  mynos:/$ mount -r memrofs /system
+  mynos:/$ ls /system/etc
+  fstab
+  mynos:/$ umount /system
+  mynos:/$ bind /disk/notes /n
+  mynos:/$ cat /n/todo.txt
+  mynos:/$ df -h
+  Service         Size      Used      Free  Use%  Mounted on
+  memrofs        54.1M     54.1M         0  100%  /
+  ...
+```
+
+| Command | What it does |
+|---|---|
+| `mount` | the table |
+| `mount [-r] SERVICE PATH` | the service's files at `PATH` (`-r`: read-only) |
+| `umount PATH` | no longer there |
+| `bind [-r] FROM TO` | `TO` shows what `FROM` is: a folder at another path |
+| `df [-h]` | each mounted service: size, used, free |
+| `ns` | this shell's namespace: its number and its table |
+| `ns new [COMMAND]` | a namespace of its own for `COMMAND` (a shell without one) |
+
+**Namespaces.** Every process has a namespace, its parent's; the
+system's is number 0. `mount`, `umount` and `bind` change the table of
+the namespace they run in, for every process in it. `ns new` gives a
+command a copy of its own: what is mounted or bound in it stays there,
+and so do the services registered in it, which programs outside it do
+not see:
+
+```
+  mynos:/$ ns new
+  ns: namespace 1 (exit: back to the one before)
+  mynos:/$ bind /disk/notes /tmp
+  mynos:/$ ls /tmp                   (the notes: only in here)
+  mynos:/$ exit
+  mynos:/$ ls /tmp                   (the memory disk again)
+```
+
+This is how an agent will get only the folders it needs
+(`doc/decisions/filesystem.md`).
+
