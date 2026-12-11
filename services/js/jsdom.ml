@@ -36,8 +36,18 @@ let acts_at_once t op args =
     Dom.find (fun (x : Dom.node) -> match x.kind with
         | Dom.Element { name; _ } -> List.mem (String.lowercase_ascii name) at_once
         | _ -> false) n <> None in
+  (* (a node going into another document, a template's contents among
+     them, adopted on the way: Ariadne's at once, as a moved node's
+     document and its custom elements' reactions are Ariadne's to make) *)
+  let other_doc (p : Dom.node) (n : Dom.node) =
+    let doc (x : Dom.node) = match x.kind with Dom.Document _ -> Some x | _ -> x.owner in
+    match doc p, doc n with Some a, Some b -> a != b | _ -> true in
   match op, args with
-  | "insert", _ :: c :: _ | "removeChild", [ _; c ] | "remove", [ c ] ->
+  | "insert", p :: c :: _ ->
+    (match Dom_api.node t c, Dom_api.node t p with
+     | n, pn -> acts n || other_doc pn n
+     | exception _ -> true)
+  | "removeChild", [ _; c ] | "remove", [ c ] ->
     (match Dom_api.node t c with n -> acts n | exception _ -> true)
   | _ -> false
 
