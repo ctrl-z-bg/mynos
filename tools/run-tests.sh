@@ -1692,10 +1692,22 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     while [ $i -lt $((30 * slow)) ] && ! tr -d '\r' < "$tmp/logipc" | grep -aqx 'netmounts-done'; do
         sleep 1; i=$((i + 1))
     done
+    # every typed service a folder (svcfs, mynos-ewyy.6): mountd's; and a
+    # path's resolution in a recording (mynos-ewyy.8)
+    tools/type-keys.py "$tmp/mon-ipc" 'ls /svc/mount > /tmp/svc.txt; n=0; while read l; do n=$((n + 1)); done < /tmp/svc.txt; echo svc-entries-$n; cat /svc/mount/schema.json; echo svc-done\n'
+    i=0
+    while [ $i -lt $((30 * slow)) ] && ! tr -d '\r' < "$tmp/logipc" | grep -aqx 'svc-done'; do
+        sleep 1; i=$((i + 1))
+    done
+    tools/type-keys.py "$tmp/mon-ipc" 'trace -o /tmp/r.trc cat /net/self/disk/etc/ipc/hello.txt > /tmp/o.txt; trace calls /tmp/r.trc > /tmp/c.txt; cat /tmp/c.txt; echo trace-done\n'
+    i=0
+    while [ $i -lt $((60 * slow)) ] && ! tr -d '\r' < "$tmp/logipc" | grep -aqx 'trace-done'; do
+        sleep 1; i=$((i + 1))
+    done
     printf 'quit\n' | socat - "UNIX-CONNECT:$tmp/mon-ipc" >/dev/null || true
     wait $qemu || true
     tr -d '\r' < "$tmp/logipc" | grep -ao 'ipctest: .*' >> "$part"
-    tr -d '\r' < "$tmp/logipc" | grep -aoE 'sshfs: .*|sftp-42|unmounted-42|sec-[0-9]+|prj-[0-9]+|fsdirect: .*|hello, ipc!|net-ls-[0-9]+|s3cret-42' >> "$part"
+    tr -d '\r' < "$tmp/logipc" | grep -aoE 'sshfs: .*|sftp-42|unmounted-42|sec-[0-9]+|prj-[0-9]+|fsdirect: .*|hello, ipc!|net-ls-[0-9]+|s3cret-42|svc-entries-[0-9]+|"mount/1"|resolve /net/self[^ ]* [^ ]* [^ ]*' >> "$part"
     # (when it did not finish: the console's last lines, to see why)
     grep -aq 'ipctest: done' "$tmp/logipc" ||
         tr -d '\r' < "$tmp/logipc" | grep -av "$(printf '\033')\\[K" | tail -30 | sed 's/^/ipc-log: /' >> "$part"
@@ -3379,6 +3391,9 @@ PY
     expect "fsdirect: home/user/ipctest.byte: denied"  # outside its project
     expect "hello, ipc!"                               # an import mounted (mynos-ewyy.5)
     expect "net-ls-0"                                  # /net/self: disk and tmp
+    expect "svc-entries-2"                             # /svc/mount: schema.json, list (svcfs, mynos-ewyy.6)
+    expect '"mount/1"'                                 # its description, JSON
+    expect "resolve /net/self/disk/etc/ipc/hello.txt: self/fatfs etc/ipc/hello.txt"   # in a recording (mynos-ewyy.8)
     expect_count() { [ "$(grep -acF -- "$1" "$log")" -ge "$2" ]; }
     if expect_count "fsdirect: etc/secrets/x: denied" 2; then echo "ok    fsdirect: unconfined too, etc/secrets refused by fatfs (secretsd's)"
     else echo "FAIL  fsdirect: unconfined too, etc/secrets refused by fatfs (secretsd's)"; fail=1; fi

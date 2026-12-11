@@ -11,12 +11,15 @@
    The rules: /etc/secrets/rules, if there is one; else these:
 
      llm.env        llmd@init
+     llm.usage      llmd@init      (its use, counted beside it)
      wifi.env       wifid@init
      telegram.env   telegramd@init
      approvals.key  httpd@init
      wg.key         netd@init nettools
      ssh/           nettools
      *              sh@init sh@terminal sh@nettools
+                    (every secret: the shells of the console, of the
+                    terminal windows and of ssh, the user's own)
 
    A confined process (an agent's task, mynos-ewyy.4) asks a person
    instead (approvalsd), each time. *)
@@ -28,6 +31,7 @@ let log m = Mynos.log ("secretsd: " ^ m)
 
 let default_rules = [
   "llm.env", [ "llmd@init" ];
+  "llm.usage", [ "llmd@init" ];
   "wifi.env", [ "wifid@init" ];
   "telegram.env", [ "telegramd@init" ];
   "approvals.key", [ "httpd@init" ];
@@ -53,12 +57,13 @@ let rules () =
         | _ -> None) (String.split_on_char '\n' text)
   | exception _ -> default_rules
 
-(* init's pid: the process that serves supervisor/1 *)
-let init_pid () =
-  match List.find_opt (fun (n, _, _) -> n = "supervisor") (Registry.call Registry.List) with
-  | Some (_, _, owner) -> owner
+(* init's pid: secretsd's own parent (init starts it, early: before init
+   serves its names, supervisor/1 among them) *)
+let init_pid =
+  let me = Mynos.getpid () in
+  match List.find_opt (fun (p : Mynos.process) -> p.p_pid = me) (Mynos.processes ()) with
+  | Some p -> p.parent
   | None -> -1
-  | exception _ -> -1
 
 (* a caller: its name, its parent's pid and name *)
 let who pid =
@@ -74,17 +79,22 @@ let allowed_by rule (name, ppid, pname) =
   | None -> rule = name
   | Some i ->
     let prog = String.sub rule 0 i and parent = String.sub rule (i + 1) (String.length rule - i - 1) in
-    prog = name && (if parent = "init" then ppid = init_pid () else parent = pname)
+    prog = name && (if parent = "init" then ppid = init_pid else parent = pname)
 
-(* the rule of a secret: its file's, its folder's, else "*" *)
-let rule_of rs secret =
+(* the rule of a secret: its file's, its folder's, else "*"; and "*"'s
+   always (the console's shells: the user's own) *)
+let rec rule_of rs secret =
+  let star = Option.value ~default:[] (List.assoc_opt "*" rs) in
+  star @ specific_rule rs secret
+
+and specific_rule rs secret =
   let first = match String.index_opt secret '/' with
     | Some i -> String.sub secret 0 (i + 1) | None -> secret in
   match List.assoc_opt secret rs with
   | Some r -> r
   | None -> match List.assoc_opt (if String.contains secret '/' then first else secret ^ "/") rs with
     | Some r -> r
-    | None -> Option.value ~default:[] (List.assoc_opt "*" rs)
+    | None -> []
 
 let confined pid =
   match Mount.call (Mount.View (pid, "secrets")) with

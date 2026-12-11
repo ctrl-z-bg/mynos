@@ -365,6 +365,28 @@ not see:
 This is how an agent will get only the folders it needs
 (`doc/decisions/filesystem.md`).
 
+**Confined.** `ns -p PROFILE NAME=VALUE... COMMAND` runs a command in a
+namespace made from a profile (`/etc/profiles`), a fence the file
+services keep too: a program that asks fatfs for a file by name, not by
+path, gets only what the namespace shows. agentd's tasks run so
+(profile `task`: their folder `/home/user/agents/task-N` read-write, the
+system and `/etc` read-only); a `mount` or a `bind` there is asked of
+you (`approve`, the Approvals window, Telegram).
+
+```
+  mynos:/$ ns -p task PROJECT=/home/user/proj cat /home/user/notes.txt
+  sh: cat: /home/user/notes.txt: No such file or directory
+```
+
+**Keys and passwords** are in `/etc/secrets`, kept by `secretsd`: each
+file goes to the programs its rules name (`llm.env` to `llmd`, `ssh/` to
+`ssh` and `sshd`...) and the console's shell; to a confined program,
+only if you say yes. `/etc/secrets/rules` changes the rules.
+
+**Every service a folder.** `/svc` shows the typed services: each its
+description, `schema.json`, and a file for each question it answers
+without arguments (`cat /svc/pistat/status`).
+
 **Mounted while running.** A USB stick (or a second card) put in while
 MyNOS runs is mounted at `/mnt/usb0` (`usb1`... for the next ones) by a
 `fatfs` of its own, which the disk's `fatfs` starts when it sees the

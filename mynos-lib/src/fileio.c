@@ -760,6 +760,17 @@ static int resolve(const char * path, char * name)
   return resolve_ro(path, name, NULL);
 }
 
+/* a path's resolution, an event of the recorder (mynos-ewyy.8, proposal
+   E): trace calls shows "resolve PATH: SERVICE NAME" before the request
+   it leads to; a system call that does nothing while nothing records */
+static void trace_resolve(const char * path, int s, const char * name)
+{
+  char label[200];
+  int n = snprintf(label, sizeof label, "resolve %s: %s %s", path, fservices[s].name, name);
+  if (n > (int)sizeof label - 1) n = sizeof label - 1;
+  mynos_trace(MYNOS_TRACE_MARK, label, n);
+}
+
 /* whether clean (a clean path) is a folder only by the mount points
    under it (/mnt when /mnt/usb0 is mounted) */
 static int above_mount(const char * clean)
@@ -1167,6 +1178,7 @@ int open(const char * path, int flags, ...)
   }
 
   if ((s = resolve_ro(path, name, &ro)) < 0) return -1;
+  trace_resolve(path, s, name);
   if (service(s) < 0) {
     /* no RAM disk: the kernel's own file, the bytecode ocamlrun runs, by
        its name only (the kernel gives it for any: before mountd, /home/user

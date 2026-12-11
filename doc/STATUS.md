@@ -4909,4 +4909,17 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   passed but the new checks, whose lines did not reach the log and whose
   USB boot had no disk of its own (the stick became the disk); both
   fixed and checked again (lanes b and j); x86_64's spawn, at its 120 s.
+- **2026-12-11** — The file system's proposals (mynos-ewyy.4-.8, on branch
+  `fs`; the owner chose that the services check their callers): A,
+  confined namespaces from profiles (`/etc/profiles/task`), `ns -p`,
+  agentd's tasks confined in `/home/user/agents/task-N`, a mount or bind
+  there asked of a person; tmpfs, fatfs and sshfs hold a confined caller
+  to its table (`Fsguard`, mountd's `view`, the kernel's namespace of
+  another process's generation); B, an import of a file service mounted
+  at `/net/MACHINE/disk` (the exports found by themselves: not yet); C,
+  svcfs at `/svc`; D, secretsd keeps `/etc/secrets` (fatfs gives the
+  disk's etc/secrets to it alone, rules by the kernel's name and init's
+  children, a confined caller asks a person); E, resolve and mount marks
+  in recordings. nettools needs this tree's primitives (sshfs's check):
+  its min_mynos goes with the day of the change.
 

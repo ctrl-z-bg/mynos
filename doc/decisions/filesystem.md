@@ -263,3 +263,51 @@ Known limit of step 2: once the disk's `etc` is bound to `/etc`, the RAM
 disk's `/etc/fstab` is hidden (`mount -r memrofs /system` shows it); a
 disk's own `/etc/fstab` is not read.
 
+
+## Step 4 as built (mynos-ewyy.4-.8)
+
+Decided with the owner on 2026-12-11: a namespace that only hid paths in
+libmynos would be a convenience, not a fence (a program can speak fs/1
+to fatfs by name); the services check their callers.
+
+- **A. An agent's namespace** (mynos-ewyy.4). mountd's *confined*
+  namespaces, made from a profile (`/etc/profiles/NAME` on the RAM disk,
+  fstab's words and `hide PATH`, `$NAME` variables): request `confine`.
+  `task`, agentd's: `/` and `/usr/local` read-only, `/etc` read-only,
+  `/etc/secrets` read-only through secretsd (D), `$PROJECT` read-write,
+  `/tmp` (tmpfs has no folders: shared with the system). In a confined
+  namespace a `mount` or a `bind` is asked of a person (approvalsd, in a
+  thread of mountd's), a hide is never unmounted, `unshare` and `confine`
+  only narrow. The file services check: tmpfs, fatfs and sshfs call
+  `Fsguard.guard` at each request that names a file: the caller's
+  namespace from the kernel, what it sees of the service from mountd
+  (`view`), cached by that namespace's generation; names are cleaned
+  first (`a/../etc` is `etc`). `ns -p PROFILE NAME=VALUE... [COMMAND]`
+  runs a command confined. agentd's tasks are confined, each in
+  `/home/user/agents/task-N`: what their tools run goes through `ns -p`,
+  and the files the agent's own tools read and write are checked against
+  the profile's table (`profile`). The interactive `agent` stays the
+  user's, unconfined.
+- **B. The network as folders** (mynos-ewyy.5). `ipc import` of a file
+  service mounts it: `/net/MACHINE/disk` (fatfs), `tmp`, `system`; `ipc
+  unimport` unmounts it. The imports listed in `/etc/ipc/imports` come
+  back at each start of ipcd. Not yet: the members' exports found by
+  themselves (an import each, today; ipcd's announcements do not carry
+  the exports). ipcd does not read the requests it carries: a confined
+  program reaches an imported file service only if its table shows some
+  folder of it.
+- **C. svcfs** (mynos-ewyy.6): `/svc/NAME/schema.json` (the description,
+  JSON Schemas) and a file for each request that changes nothing and
+  takes no argument, made when it is opened (module Tools). Read-only.
+- **D. secretsd** (mynos-ewyy.7): the disk's `etc/secrets` is given by
+  fatfs to secretsd alone (so ipcd's bridge never exports it); secretsd
+  serves it at `/etc/secrets` to the programs its rules name
+  (`/etc/secrets/rules`, else its own: `llm.env` to `llmd@init`, `ssh/`
+  to `nettools`, the rest to the shells of init, terminals and sshd).
+  Identity is the kernel's name of the caller and, with `@init`, its
+  parent being init: a program that only names itself llmd is not
+  llmd@init. A confined caller asks a person, each time.
+- **E. The recorder** (mynos-ewyy.8): libmynos marks each open's
+  resolution ("resolve PATH: SERVICE NAME", a system call that does
+  nothing unless recording), mountd each change of a table; `trace
+  calls` shows them before the requests they lead to.

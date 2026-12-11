@@ -25,6 +25,9 @@ start fatfs.byte
 # the keeper of /etc/secrets (secretsd: keys and passwords to the programs
 # its rules name; mynos-ewyy.7), before the programs that read them
 start secretsd.byte
+# every typed service a folder, /svc (svcfs: schema.json, a request as a
+# file; mynos-ewyy.6)
+start svcfs.byte
 driver pagerd.byte
 driver netd
 driver displayd

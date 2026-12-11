@@ -5237,3 +5237,37 @@ disk.
 **Lesson.** After a mechanical rename, search for the old name with the
 loosest pattern, not the one the rename used; and grep for lists of the
 thing being moved, not only its name.
+
+## 2026-12-11 — A namespace in a library is not a fence
+
+**Symptom.** With namespaces in place (mynos-ewyy.1), the next step was
+an agent's task that sees only its folder (proposal A). A namespace that
+hid `/etc/secrets` from a process's mount table looked like it did the
+job: `cat /etc/secrets/llm.env` failed in it.
+
+**Diagnosis.** The table is libmynos's, in the process itself. Any
+program, one an agent wrote included, can look `fatfs` up in the
+registry and send it `open "etc/secrets/llm.env"` in fs/1: fatfs answered
+anyone, as it always had. The same through ipcd's proxies of another
+machine's services. And a confined process could `umount` its own hide.
+
+**Cause.** In a microkernel a path's meaning lives in the client, but
+access lives in the server: the server has to know who is asking and
+what that caller may see.
+
+**Fix** (the owner's choice, 2026-12-11). The kernel says which namespace
+a process is in (it already did, for libmynos) and how far its table's
+generation has gone, for any namespace; mountd says what a namespace
+sees of a service (`view`). tmpfs, fatfs and sshfs call `Fsguard.guard`
+on every request that names a file, with names cleaned first
+(`home/user/proj/../../../etc` is `etc`), caching the view by the
+generation. mountd refuses to unmount a confined namespace's hide. ipcd
+refuses a confined program a proxy of a file service its table does not
+show. And the secrets went further (proposal D): the disk's
+`etc/secrets` is fatfs's to give to secretsd only, and secretsd names
+its readers by the kernel's name of the process and whether init is its
+parent, which a program cannot pretend.
+
+**Lesson.** A check that runs in the process it is meant to restrain is
+a convenience. Ask, for each fence: who else answers the same question,
+and does it know who is asking?

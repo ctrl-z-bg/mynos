@@ -72,9 +72,10 @@ ask-no.txt:
 FILES = init.byte net_child.byte ocamlrun netd cacert.pem llmd.byte llm-test.env \
 	sh.byte ask-yes.txt ask-no.txt agent.byte tmpfs.byte sockets approvalsd.byte telegramd.byte fakebridge.byte agentd.byte boardd.byte agents.byte
 
-ramdisk.dsk: $(FILES) ../../services/mount/mountd ../../system/fstab
+ramdisk.dsk: $(FILES) ../../services/mount/mountd ../../system/fstab ../../system/profiles/task ../../mounts/mount.byte
 	../../services/fs/memrofs/tool/createDisk $(FILES) ../../services/mount/mountd \
-	  etc/fstab=../../system/fstab >/dev/null
+	  ../../mounts/mount.byte etc/fstab=../../system/fstab \
+	  etc/profiles/task=../../system/profiles/task >/dev/null
 
 clean:
 	rm -f *.cm[io] *.byte ocamlrun netd cacert.pem ramdisk.dsk ask-yes.txt ask-no.txt sockets

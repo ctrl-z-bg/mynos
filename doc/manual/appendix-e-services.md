@@ -1025,8 +1025,32 @@ Where a path lives (mynos-ewyy.1, doc/decisions/filesystem.md):
   starts it again and it reads `/etc/fstab` again: the namespaces of
   their own are lost (their processes get the system's table).
 
-The commands `mount`, `umount`, `bind`, `ns` and `df` speak it (7.10,
-`mounts/mount_main.ml`).
+| 6 | `confine` | `(profile:S,vars:L<(name:S,value:S)>)` | `I`: the caller confined | |
+| 7 | `view` | `(pid:I,service:S)` | `(confined:B,L<(root:S,ro:B,hidden:B)>)` | yes |
+| 8 | `profile` | `(profile:S,vars)` | the table `confine` would give | yes |
+
+- *Confined namespaces* (mynos-ewyy.4): made from `/etc/profiles/NAME`
+  (fstab's words, `hide PATH`, `$NAME`s from the request); a `mount` or a
+  `bind` in one is asked of a person (approvalsd: `ask`, in a thread), a
+  hide stays. tmpfs, fatfs and sshfs check each request that names a
+  file against `view` (module `Fsguard`), cached by the namespace's
+  generation (`MYNOS_NS_GENERATION ns 1`).
+
+The commands `mount`, `umount`, `bind`, `ns` (`ns -p`) and `df` speak it
+(7.10, `mounts/mount_main.ml`). Each change of a table is a mark of the
+recorder; libmynos marks each open's resolution (mynos-ewyy.8).
+
+**secretsd** (`services/secrets/secretsd.ml`, mynos-ewyy.7) serves fs/1
+as `secrets`, at `/etc/secrets`: the disk's `etc/secrets`, which fatfs
+gives to it alone. Its rules (`/etc/secrets/rules`, else its own) name
+who reads and writes each secret: `PROGRAM`, `PROGRAM@PARENT`,
+`@init` (init's own children). A confined caller asks a person.
+
+**svcfs** (`services/svcfs/svcfs.ml`, mynos-ewyy.6) serves fs/1 as
+`svcfs`, at `/svc`, read-only: a folder for each service registered,
+with `schema.json` (its description as JSON Schemas, module `Tools`) and
+a file for each request that is safe and takes no argument, made when it
+is opened.
 
 ## E.20 2002 and 2026
 

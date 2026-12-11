@@ -452,11 +452,21 @@ static void reply_error(int channel, const char * m)
   send_reply(channel, &w);
 }
 
+/* a change of a table, an event of the recorder (mynos-ewyy.8) */
+static void mark(const char * what, int ns)
+{
+  char label[200];
+  int n = snprintf(label, sizeof label, "mountd: %s (namespace %d)", what, ns);
+  if (n > (int)sizeof label - 1) n = sizeof label - 1;
+  mynos_trace(MYNOS_TRACE_MARK, label, n);
+}
+
 /* "" (done: unit, and s's generation moves on) or an error */
 static void reply_done(int channel, struct ns * s, const char * err)
 {
   wire_writer w;
   if (err[0]) { reply_error(channel, err); return; }
+  mark("the table changed", s->id);
   changed(s);
   wire_writer_init(&w);
   wire_reply_ok(&w);

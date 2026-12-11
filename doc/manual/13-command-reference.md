@@ -1070,7 +1070,8 @@ mynos:/$ md5sum /home/user/kernel8.img
 **Purpose** The mount table: where each file service is.
 
 **Syntax** `mount`, `mount [-r] SERVICE PATH`, `umount PATH`,
-`bind [-r] FROM TO`, `df [-h]`, `ns`, `ns new [COMMAND ARGS...]`
+`bind [-r] FROM TO`, `df [-h]`, `ns`, `ns new [COMMAND ARGS...]`,
+`ns -p PROFILE [NAME=VALUE...] [COMMAND ARGS... | -- PROGRAM ARGS...]`
 
 **Type** Program (`/mount.byte`; `umount`, `bind`, `df`, `ns`: scripts
 that run it).
@@ -1083,8 +1084,11 @@ path it puts the service's files there (any service that speaks fs/1;
 prints each mounted service's size, used and free space, in KB (`-h`:
 K, M, G). `ns` prints the namespace's number and its table; `ns new`
 runs COMMAND (a shell without one) in a namespace of its own, a copy of
-this one: what it mounts, binds or registers stays there. The system's
-table comes from `/etc/fstab` at boot.
+this one: what it mounts, binds or registers stays there. `ns -p` runs
+it confined, in a namespace made from `/etc/profiles/PROFILE` whose
+folders the file services hold it to; a mount or a bind there is asked
+of you (`approve`). The system's table comes from `/etc/fstab` at
+boot.
 
 **Examples** `mount -r memrofs /system`, `umount /system`,
 `bind /home/user/notes /n`, `df -h`, `ns new ls /tmp`
