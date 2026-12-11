@@ -1425,7 +1425,18 @@ int main(void)
     scan(1);
     if (env_ssid[0]) {
       char err[96];
-      if (join(env_ssid, env_pass, err, sizeof err) < 0) mynos_log("wifid: %s\n", err);
+      int tries;
+      /* the network remembered: as wifi connect joins it (leave first),
+         twice more if refused (on the Pi 500 the first join after the
+         firmware's start ended in a deauthentication after the
+         handshake's message 2, every boot; one after leave() was taken) */
+      mynos_log("wifid: /disk/wifi.env: \"%s\", a passphrase of %d characters\n",
+                env_ssid, (int)strlen(env_pass));
+      for (tries = 0; tries < 3; tries++) {
+        if (tries) { leave(); mynos_sleep(2000000); }
+        if (join(env_ssid, env_pass, err, sizeof err) == 0) break;
+        mynos_log("wifid: %s\n", err);
+      }
     } else
       mynos_log("wifid: no network to join (wifi connect NAME PASSPHRASE, or /disk/wifi.env: "
                 "SSID=, PASSPHRASE=, COUNTRY=)\n");
