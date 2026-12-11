@@ -320,3 +320,12 @@ print(out('maze', maze))
 print(out('horns', horns()))
 print(out('thread_sw', thread_turn('sw'), True))
 print(out('thread_se', thread_turn('se'), True))
+# the bull-leaping fresco (art/fresco.py): painted on six ashlars' left
+# faces (the north wall's, as seen), three across, two courses: 16 x 12
+# each, the engine painting them over the ashlar as it draws them
+import fresco
+FR = fresco.picture()
+for row, course in ((0, 't'), (12, 'b')):
+    for k, part in enumerate('lmr'):
+        print('block fresco_%s%s face ashlar left' % (course, part))
+        print('\n'.join(r[16 * k:16 * k + 16] for r in FR[row:row + 12]) + '\n')

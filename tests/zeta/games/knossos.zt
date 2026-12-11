@@ -6,37 +6,53 @@
 # came in. Doorways: a gap in the left wall (west), in the right wall
 # (north); the open sides east and south. (To come: the Minotaur, the
 # fight, Ariadne's thread and the escape: mynos-4zav.)
+# The labyrinth is a new one each game; the scenarios' is seed 1782
+# (maze_seed's two bytes, 246 and 6: art/maze.py --find, which draws it).
 # frames: 200
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
 # expect log: title
 # scenario: start
 # The game begins outside the palace, in its courtyard, Ariadne standing
-# out in the field, no thread laid yet.
+# out in the field, no thread laid yet; the spool sized to the labyrinth
+# (seed 1782's: the shortest way 18 rooms, and ROAM 14).
 # frames: 200
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
 # input: 60:SPACE 66:
+# expect log: spool 32
 # expect log: room 64 at 50 50
 # expect sound: yes
 # scenario: north
 # Up through the palace's door, the entrance, its north door: the next
 # room.
 # frames: 700
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
 # input: 60:SPACE 66: 80:UP 600:
 # expect log: room 55 at 50 96
 # scenario: hint
 # H: the way to the Minotaur, the key that walks to it (from the
 # entrance: north, UP).
 # frames: 200
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
 # input: 60:SPACE 66: 120:H 124:
 # expect log: way 3
 # scenario: minotaur
 # Into the Minotaur's room: the duel (duel/fight.zt), Theseus as strong as
 # the axes he found.
 # frames: 300
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
 # poke: 30:g_start_room:35
 # input: 60:SPACE 66:
 # expect log: fight
 # scenario: escape
 # Straight to the escape (g_start_escape 1): from the Minotaur's room.
 # frames: 300
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
 # poke: 30:g_start_escape:1
 # input: 60:SPACE 66:
 # expect log: escape
@@ -44,6 +60,8 @@
 # scenario: collapse
 # The clock run out (g_left poked to 2): the palace falls.
 # frames: 600
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
 # poke: 30:g_start_escape:1
 # poke: 200:g_left:2
 # input: 60:SPACE 66:
@@ -53,11 +71,15 @@
 # and more), a moment after Theseus enters; the music and his call the
 # softer for it.
 # frames: 200
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
 # input: 60:SPACE 66:
 # expect log: the minotaur calls 18
 # scenario: near
 # Next to his chamber (room 34: one room from him), his call louder.
 # frames: 200
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
 # poke: 30:g_start_room:34
 # input: 60:SPACE 66:
 # expect log: the minotaur calls 1
@@ -65,28 +87,35 @@
 # A stone falls on Theseus in the escape (poked over him: the Minotaur's
 # room's middle): knocked out, not killed; he comes to and walks on.
 # frames: 700
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
 # poke: 30:g_start_escape:1
 # poke: 120:g_st_x:50
 # poke: 120:g_st_y:50
 # poke: 120:g_st_z:8
 # poke: 120:g_st_on:1
-# input: 60:SPACE 66: 400:LEFT 640:
+# input: 60:SPACE 66: 200:LEFT 640:
 # expect log: knocked out
 # expect log: comes to
 # expect log: room 34 at 96 50
 # scenario: over
-# The thread across a pit: room 4 entered first by its west door (came[4]
-# 1), its pit next to the middle on the way (2, 3); the escape from there.
+# The thread across a pit: room 4 entered first by its west door
+# (start_came 1), its pit next to the middle on the way (2, 3; the
+# labyrinth of seed 1782, art/maze.py's); the escape from there.
 # frames: 200
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
 # poke: 30:g_start_escape:1
 # poke: 30:g_start_room:4
-# poke: 61:g_came+4:1
+# poke: 30:g_start_came:1
 # input: 60:SPACE 66:
 # expect log: thread over 2 3
 # scenario: rubble
 # A stone falls beside Theseus (poked over cell 1, 1 of the Minotaur's
 # room): rubble there, that cell alone drawn again, Theseus untouched.
 # frames: 300
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
 # poke: 30:g_start_escape:1
 # poke: 120:g_st_x:18
 # poke: 120:g_st_y:18
@@ -98,24 +127,40 @@
 # The thread's last room's worth (g_spool poked to 1): spent on the
 # entrance, the room after it has none.
 # frames: 700
-# poke: 61:g_spool:1
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
+# poke: 110:g_spool:1
 # input: 60:SPACE 66: 80:UP 600:
 # expect log: the thread runs out
 # expect log: room 55 at 50 96
+# scenario: fresco
+# Room 23 (seed 1782's: a third of the way to the Minotaur): the
+# bull-leaping fresco on its north wall, right of the door.
+# frames: 200
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
+# poke: 30:g_start_room:23
+# input: 60:SPACE 66:
+# expect log: fresco
+# expect log: room 23 at 50 82
 # scenario: thread
-# Room 0 first entered by its south door (g_came 4: came[0]), the escape
+# Room 0 first entered by its south door (start_came 4), the escape
 # begun there: the thread from that door on through the middle (Theseus
 # walks off it: the last frame shows them).
 # frames: 300
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
 # poke: 30:g_start_escape:1
 # poke: 30:g_start_room:0
-# poke: 61:g_came:4
+# poke: 30:g_start_came:4
 # input: 60:SPACE 66: 100:UP 130:
 # expect log: thread 4
 # scenario: skip
 # N in the labyrinth: the Minotaur's room, the duel; N again: won, the
 # escape (the thread laid back to the entrance); N again: out.
 # frames: 400
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
 # input: 60:SPACE 66: 120:N 124: 200:N 204: 320:N 324:
 # expect log: skip to the minotaur
 # expect log: fight
@@ -127,6 +172,8 @@
 # from his room's middle to the door Theseus came in by (its last frame
 # shows it).
 # frames: 280
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
 # input: 60:SPACE 66: 120:N 124: 200:N 204:
 # expect log: escape
 # expect log: thread
@@ -134,24 +181,32 @@
 # The courtyard is an open field: its edges keep Theseus in (only the
 # palace's door leads on). The last frame: him at its west corner.
 # frames: 760
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
 # input: 60:SPACE 66: 80:LEFT 400: 400:DOWN 700:
 # expect log: room 64 at 50 50
 # scenario: wall
 # Theseus against the palace's front, his head before its stones: the
 # black outline round his helmet keeps it apart from them (the last frame).
 # frames: 300
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
 # input: 60:SPACE 66: 80:LEFT 130: 130:UP 260:
 # expect log: room 64 at 50 50
 # scenario: meet
 # Theseus does not walk through Ariadne: he stops beside her (the last
 # frame).
 # frames: 400
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
 # input: 60:SPACE 66: 80:DOWN 160: 160:LEFT 360:
 # expect log: room 64 at 50 50
 # scenario: back
 # Out of the palace on the way back: the thread on the grass, from the
 # door turning to Ariadne's hand (the last frame shows it).
 # frames: 330
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
 # poke: 30:g_start_escape:1
 # poke: 30:g_start_room:63
 # input: 60:SPACE 66: 100:DOWN 280:
@@ -160,6 +215,8 @@
 # The escape's end: from the entrance out by its south door into the
 # courtyard (the clock stopped), and up to Ariadne.
 # frames: 620
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
 # poke: 30:g_start_escape:1
 # poke: 30:g_start_room:63
 # input: 60:SPACE 66: 100:DOWN 430: 430:LEFT 560:
@@ -193,7 +250,7 @@ controls:
     button skip = key n
     button hold = key f
 
-world palace = iso "knossos/rooms.txt" blocks "knossos/blocks.txt" objects "knossos/objects.txt" cols 7 rows 7 layers 4 ink 6 paper 0 shifts 4:
+world palace = iso "knossos/rooms.txt" blocks "knossos/blocks.txt" objects "knossos/objects.txt" cols 7 rows 7 layers 4 ink 6 paper 0 shifts 4 once:
     '#': ashlar
     'f': slab
     '^': spikes
@@ -204,9 +261,8 @@ world palace = iso "knossos/rooms.txt" blocks "knossos/blocks.txt" objects "knos
 const SPIKES = 3                            # blocks.txt's third
 const W = 14                                # the hero's footprint, its height
 const H = 30
-# (the labyrinth: knossos/labyrinth.zt: N, ENTRANCE, MINOTAUR, LABS, the
-# rooms' DOORS, items (RS, IC, IB: a block here, a pit there), LAB; the
-# axes' LX, LY, LZ)
+# (the labyrinth, a new one each game: knossos/labyrinth.zt: N, ENTRANCE,
+# LABS; labyrinth(), lair, doors(r), way(r), furnish(r, put), lab_room)
 const BIT: rom u8[] = [1, 2, 4, 8, 16, 32, 64, 128]
 const ASHLAR = 1                            # blocks.txt's
 const SLAB = 2
@@ -231,6 +287,7 @@ const SECONDS = 150                         # the escape's: the palace falls the
 
 var start_room: u8 = OUTSIDE                # the first room (a scenario's poke)
 var start_escape: u8 = 0                    # 1: the escape at once, from start_room's (a scenario's poke)
+var start_came: u8 = 0                      # the door start_room was first come in by, then (a scenario's poke)
 var room: u8 = 0
 var got: u8 = 0                             # the labryes taken, a bit each
 var axes: u8 = 0
@@ -240,9 +297,12 @@ var ex: u8 = 50                             # where the hero came in
 var ey: u8 = 50
 # Ariadne's thread on its spool (mynos-4zav.18): a room's worth unwound
 # into each room Theseus first enters (the courtyard none); spent, the
-# rooms after it have none: the escape's thread ends there (lost, not dead)
-const SPOOL = 26
-var spool: u8 = SPOOL
+# rooms after it have none: the escape's thread ends there (lost, not dead).
+# Sized to the labyrinth: the rooms of the shortest way to the Minotaur
+# (the entrance's and his own counted), and ROAM more to explore (the
+# owner's: searching is slow, the rooms worth looking into)
+const ROAM = 14
+var spool: u8 = 26
 var next_call: u16 = 0                      # (ticks) the Minotaur's next call, heard in the labyrinth
 var ox: u8 = 50                             # where the hero was (Ariadne stops him)
 var oy: u8 = 50
@@ -303,7 +363,7 @@ proc enter_room(r: u8, x: u8, y: u8, side: u8) bank 4:
                 log "the thread runs out"
                 text 17, 0, "NO THREAD"
                 hint_t = 100
-    if r == MINOTAUR and not escaping:
+    if r == lair and not escaping:
         hero.kill()
         duel_hp = 48 + 6 * axes
         if duel_hp > FULL: duel_hp = FULL
@@ -329,10 +389,13 @@ proc enter_room(r: u8, x: u8, y: u8, side: u8) bank 4:
     hero.wz = 0
     hero.up = 0
     hero.shown = false
+    lab = 255
     if r == OUTSIDE: palace.place(3, ariadne, AX, AY, 0)
     else:
-        let k: u8 = LAB[r]
-        if k != 255 and got & BIT[k] == 0 and not escaping: palace.place(1, labrys, LX[k], LY[k], LZ[k])
+        # its labrys, if not taken: on its larnax (furnish's, as built)
+        for k in 0 .. LABS:
+            if lab_room[k] == r and got & BIT[k] == 0 and not escaping: lab = k
+        if lab != 255: palace.place(1, labrys, 16 * top_x + 4, 16 * top_y + 4, 12 * top_z + 12)
         if escaping: thread_over(r, side)
     if not escaping: nearness()
     hud()
@@ -388,14 +451,12 @@ proc build(r: u8) bank 4:
             palace.set(i, 0, z, ASHLAR)
         palace.set(6, i, 0, ASHLAR)
         palace.set(i, 6, 0, ASHLAR)
-    let d: u8 = DOORS[r]
+    let d: u8 = doors(r)
     if d & 1 != 0: doorway(0, 3)
     if d & 2 != 0: palace.set(6, 3, 0, SLAB)
     if d & 4 != 0: doorway(3, 0)
     if d & 8 != 0: palace.set(3, 6, 0, SLAB)
-    for k in RS[r] .. RS[r + 1]:
-        let c: u8 = IC[k]
-        palace.set(c & 7, (c >> 3) & 7, c >> 6, IB[k])
+    furnish(r, true)
 
 # a door in a back wall: the floor, the wall above it gone
 proc doorway(x: u8, y: u8) bank 4:
@@ -438,7 +499,7 @@ proc thread_to(d: u8) bank 4:
 const CALL = 600                            # ticks between his calls
 proc far() -> u8 bank 4:
     if room == OUTSIDE: return 18
-    return DIST[room]
+    return cell[room] & UNSEEN
 
 proc nearness() bank 4:
     music volume 15 - ((far() * 3) >> 3) channel 2
@@ -476,24 +537,20 @@ proc over_to(d: u8, k: u8) -> u8 bank 4:
             k += 2
     return k
 
-# a pit or spikes of the room's own at (x, y) (its table, as bare)
+# a pit or spikes of the room's own at (x, y) (as built: palace.cell
+# reads the room being built)
 proc hazard(x: u8, y: u8) -> bool bank 4:
-    let c: u8 = x + 8 * y
-    for k in RS[room] .. RS[room + 1]:
-        if IC[k] == c and (IB[k] == 0 or IB[k] == SPIKES): return true
-    return false
+    let b: u8 = palace.cell(x, y, 0)
+    return b == 0 or b == SPIKES
 
 proc thread_cell(x: u8, y: u8, b: u8) bank 4:
     if bare(x, y): palace.set(x, y, 0, b)
 
 # the floor of the room being built bare at (x, y): no item of its own
-# there (a pit, the spikes, a block; by its table: palace.cell reads the
-# room drawn, not yet this one). Walls aside: the thread runs between doors
+# there (a pit, the spikes, a block). Walls aside: the thread runs between
+# doors
 proc bare(x: u8, y: u8) -> bool bank 4:
-    let c: u8 = x + 8 * y
-    for k in RS[room] .. RS[room + 1]:
-        if IC[k] == c: return false
-    return true
+    return palace.cell(x, y, 0) == SLAB
 
 # the HUD, two lines: each icon its 2 x 2 tiles, its number beside it
 proc icon(c: u8, t: u8) bank 4:
@@ -539,9 +596,10 @@ screen Title music labyrinth_m bank 4:
         got = 0
         axes = 0
         lives = 3
-        spool = SPOOL
         escaping = false
-        for i in 0 .. 64: came[i] = 0
+        labyrinth()
+        spool = (cell[ENTRANCE] & UNSEEN) + 1 + ROAM
+        log "spool {}", spool
         if start_escape != 0: go Escape
         else: go Play
 
@@ -562,7 +620,7 @@ scene Play music labyrinth_m bank 4:
         # the hint: the way to the Minotaur, the key that walks to it
         if pressed hint:
             let w: u8 = 3
-            if room != OUTSIDE: w = WAY[room]
+            if room != OUTSIDE: w = way(room)
             if w == 1: text 17, 0, "GO LEFT "
             elif w == 2: text 17, 0, "GO RIGHT"
             elif w == 3: text 17, 0, "GO UP   "
@@ -609,13 +667,13 @@ proc step() -> bool bank 4:
             return true
     if room == OUTSIDE: return false
     # the labrys: Theseus's box on it
-    let k: u8 = LAB[room]
-    if k != 255 and got & BIT[k] == 0 and not escaping:
-        let cx: u8 = LX[k]
-        let cy: u8 = LY[k]
-        let cz: u8 = LZ[k]
+    if lab != 255:
+        let cx: u8 = 16 * top_x + 4
+        let cy: u8 = 16 * top_y + 4
+        let cz: u8 = 12 * top_z + 12
         if hero.wx + W > cx and hero.wx < cx + 8 and hero.wy + W > cy and hero.wy < cy + 8 and hero.wz + H > cz and hero.wz < cz + 8:
-            got |= BIT[k]
+            got |= BIT[lab]
+            lab = 255
             axes += 1
             palace.hide(1)
             hud()
@@ -637,8 +695,8 @@ proc to_minotaur() bank 4:
         r = ENTRANCE
         s = 4
         if came[r] == 0: came[r] = s
-    while r != MINOTAUR:
-        let w: u8 = WAY[r]
+    while r != lair:
+        let w: u8 = way(r)
         if w == 1:
             r -= 1
             s = 2
@@ -653,7 +711,7 @@ proc to_minotaur() bank 4:
             s = 3
         if came[r] == 0: came[r] = s
     log "skip to the minotaur"
-    enter_room(MINOTAUR, 50, 50, s)
+    enter_room(lair, 50, 50, s)
 
 proc fallen() bank 4:
     lives -= 1
@@ -676,8 +734,10 @@ scene Escape music escape_m bank 4:
         last_t = ticks
         if not hero.alive: spawn Hero()
         log "escape"
-        if start_escape != 0 and start_room != OUTSIDE: enter_room(start_room, 50, 50, 0)
-        else: enter_room(MINOTAUR, 50, 50, 0)
+        if start_escape != 0 and start_room != OUTSIDE:
+            if start_came != 0: came[start_room] = start_came
+            enter_room(start_room, 50, 50, 0)
+        else: enter_room(lair, 50, 50, 0)
     update:
         palace.update()
         if step(): return

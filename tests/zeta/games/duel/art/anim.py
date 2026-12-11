@@ -12,7 +12,14 @@ def lerp(a, b, t):
     return a + (b - a) * t
 def mix(idle, pa, pb, t):
     A = dict(idle); A.update(pa); B = dict(idle); B.update(pb)
-    return {k: lerp(A[k], B[k], t) for k in A}
+    return {k: lerp(A[k], B.get(k, A[k]), t) for k in A}
+# a picture turned by quarters, clockwise (the leap's somersault): its 80 x
+# 80 square about its middle
+def turned(rows, q):
+    for _ in range(q % 4):
+        n = len(rows)
+        rows = [''.join(rows[n - 1 - x][y] for x in range(n)) for y in range(n)]
+    return rows
 
 # key poses beyond theseus.py's and minotaur.py's
 TK = dict(T.POSES)
@@ -52,6 +59,21 @@ TK['t_wf3'] = lean(5, fft=(23, 77), nft=(38, 76))
 TK['t_wb1'] = dict(fft=(19, 73), nft=(23, 77), crouch=2)
 TK['t_wb2'] = dict(fft=(13, 74), nft=(27, 77), crouch=2)
 TK['t_wb3'] = dict(fft=(15, 77), nft=(31, 77))
+# the leap over the charging bull, after the Knossos bull-leaping fresco:
+# the horns gripped (the first acrobat), a dive over them, the handspring
+# upside down on his back (the second), the legs tucked coming down, the
+# landing behind him, arms flung out (the third); drawn upright, the
+# middle three turned a quarter, a half, three quarters (rot)
+TK['t_grab'] = dict(crouch=6, hip=(26, 47), neck=(31, 25), head=(34, 18), fsh=(32, 27), fel=(40, 25), fha=(48, 22),
+                    sword=(-35, 17), nsh=(28, 27), shield=(39, 33))
+TK['t_dive'] = dict(rot=1, crouch=0, hip=(27, 47), neck=(28, 23), head=(29, 16), fsh=(30, 26), fel=(33, 15), fha=(35, 5),
+                    sword=(-85, 17), nsh=(25, 26), shield=(22, 36), fft=(30, 78), nft=(25, 78))
+TK['t_hand'] = dict(rot=2, crouch=0, ik=0, hip=(27, 47), neck=(28, 23), head=(29, 16), fsh=(30, 26), fel=(32, 15), fha=(33, 5),
+                    sword=(-100, 15), nsh=(25, 26), shield=(21, 34), fkn=(33, 60), fft=(26, 72), nkn=(31, 61), nft=(23, 73))
+TK['t_tuck'] = dict(rot=3, crouch=0, ik=0, hip=(26, 50), neck=(28, 26), head=(30, 19), fsh=(30, 29), fel=(37, 36), fha=(43, 40),
+                    sword=(20, 16), nsh=(25, 29), shield=(30, 40), fkn=(38, 50), fft=(35, 66), nkn=(36, 53), nft=(32, 69))
+TK['t_land'] = dict(crouch=6, fsh=(30, 27), fel=(39, 24), fha=(47, 20), sword=(-40, 17), nsh=(23, 27), shield=(12, 31),
+                    fft=(39, 77), nft=(13, 77))
 # a frame: (key a, key b, t, dx, active); a sequence: its name and frames
 def F(a, b=None, t=1.0, dx=0, act=False): return (a, b or a, t if b else 1.0, dx, act)
 T_SEQ = [
@@ -68,6 +90,7 @@ T_SEQ = [
     ('t_hurt',  [F('t_idle', 't_hurt', .5, -2), F('t_hurt', dx=-4), F('t_hurt', 't_idle', .5, -6), F('t_hurt', 't_idle', .8, -8)]),
     ('t_down',  [F('t_hurt'), F('t_hurt', 't_down', .5), F('t_down')]),
     ('t_win',   [F('t_idle', 't_win', .5), F('t_win')]),
+    ('t_leap',  [F('t_grab'), F('t_dive'), F('t_hand'), F('t_tuck'), F('t_land')]),
 ]
 M_SEQ = [
     ('m_idle',   [F('m_idle'), F('m_breath')]),
@@ -91,7 +114,8 @@ def pad(rows, left, right): return ['.' * left + r + '.' * right for r in rows]
 def t_frame(f, sword=True):
     a, b, t, dx, act = f
     p = mix(T.IDLE, TK[a], TK[b], t)
-    return pad(T.theseus(sword_drawn=sword, **p), 8 + dx, 8 - dx)
+    q = round(p.pop('rot', 0))
+    return turned(pad(T.theseus(sword_drawn=sword, **p), 8 + dx, 8 - dx), q)
 def m_frame(f):
     a, b, t, dx, act = f
     p = mix(M.IDLE, MK[a], MK[b], t)

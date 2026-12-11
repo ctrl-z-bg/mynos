@@ -1,6 +1,7 @@
 #!/bin/sh
 # The MSX's modules on the host (packages/msx, packages/retro's PSG), in
-# the dev container, as bytecode: tests/msx/msxtest.ml (a minute or so).
+# the dev container, as bytecode: tests/msx/msxtest.ml (a minute or so),
+# with the test ROMs of tests/msx/rom against openMSX's results.
 # emu/1's own test, in MyNOS, is tests/emu (run-tests.sh's sec_emu).
 #   tests/msx/run.sh
 set -eu

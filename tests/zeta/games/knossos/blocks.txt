@@ -511,3 +511,87 @@ XX--------X---XXXXX-------X---XX
 ............--------............
 ..............----..............
 
+block fresco_tl face ashlar left
+----------------
+-XXXXXXXXXXXXXXX
+-XXXXXXXXXXXXXXX
+-XXXXXXXXXXXXXXX
+-XXXXXXXXXXXXXXX
+-XXXXXXXXXXXXXXX
+-XXXXXXXXXXXXXXX
+-XXXXXXXXXXXXXXX
+-XXX-XXXX-XXXXXX
+-XXX-X---XXXXXXX
+-XXXX----XXXXXXX
+-XXXXX---XXXXXXX
+
+block fresco_tm face ashlar left
+----------------
+XXXXXXXXXXXXXXXX
+XXXXXX-XXXXXX-XX
+XXXXXXX--XX--XXX
+XXXXXXXXX--XXXXX
+XXXXXXXXX--XXXXX
+XXXXXXXX-X-XXXXX
+XXXXXXXX--XXXXXX
+XXXXXXXX--XXXXXX
+XXXXXXXX--XXXXXX
+XXXXXXXX---XXXXX
+XXXXXXX-XX-XXXXX
+
+block fresco_tr face ashlar left
+----------------
+XXXXXXXXXXXXXXX-
+XXXXXXXXXX-XXXX-
+XXXXXXXXXXX-XX--
+XXXXXXXXXXXX--X-
+XXXXXXXXXXXX-XX-
+XXXXXXXXXXXX-XX-
+XXXXXXXXXXXX--X-
+XXXXXXXXXXXX-XX-
+XXXXXXXXXXXX-XX-
+XXXXXXXX-XX-XXX-
+XXXXXXXX-XX-XXX-
+
+block fresco_bl face ashlar left
+-XXXXX--XXXX-XXX
+-XXXXX--XXXX---X
+-XXXXX--XXX-XXX-
+-XXXXX--XXX-XXX-
+-XXXXX--XXXXXXX-
+-XXXXX--XXXXXXX-
+-XXXXX--XXXXX---
+-XXXXX-X-XX--X-X
+-XXXX-XX---X--XX
+-XXXX-XX-XX-XXXX
+-XXXXXXXXXXXXXXX
+----------------
+
+block fresco_bm face ashlar left
+XXXXX-------XXX-
+X---------------
+----------------
+----------------
+----------------
+----------------
+-XXXX-------XXX-
+XXXXXXXXXXXXXXXX
+XXXXXXXXXXXXXXXX
+XXXXXXXXXXXXXXXX
+XXXXXXXXXXXXXXXX
+----------------
+
+block fresco_br face ashlar left
+--XXXXX-X--XXXX-
+----XXX--XXXXXX-
+---X---X-XXXXXX-
+----XX--XXXXXXX-
+------X--XXXXXX-
+--XXX-----XXXXX-
+--XXXX----XXXXX-
+---XXXX--XXXXXX-
+XX---XXXXXXXXXX-
+XXX-X-XXXXXXXXX-
+XXXXXXXXXXXXXXX-
+----------------
+

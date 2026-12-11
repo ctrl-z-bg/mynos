@@ -4,7 +4,11 @@
    hit by frames, a watchpoint on the BIOS's JIFFY (0xFC9E, counted at
    each interrupt), keys, a disassembly, a screenshot, a state saved and
    loaded, and screen_text refused in Graphics II. A line per check,
-   "emu-msx: ... ok". *)
+   "emu-msx: ... ok".
+   With msx2: msx2<pid> (msx --msx2 --headless vdp.rom, a test ROM of
+   tests/msx/rom), run until the ROM's results are there, compared with
+   openMSX's (vdp.expect: the V9938's frames, fields, command flags,
+   Graphics 7's VRAM; mynos-ccb.4); "emu-msx2: ... ok". *)
 module E = Emu_proto
 module C = Emu_proto.I
 
@@ -13,7 +17,52 @@ let rec service tries =
   | name :: _ -> name
   | [] -> if tries = 0 then failwith "no msx<pid>" else (Mynos.sleep 0.5; service (tries - 1))
 
+(* msx2<pid>: the MSX2 among the msx services (msx<pid> starts so too) *)
+let rec service2 tries =
+  let mine = List.filter (fun n ->
+      match C.call (C.connect n) E.Info with i -> i.E.machine = "MSX2" | exception _ -> false)
+      (E.find "msx") in
+  match mine with
+  | name :: _ -> name
+  | [] -> if tries = 0 then failwith "no msx2<pid>" else (Mynos.sleep 0.5; service2 (tries - 1))
+
+let read f = In_channel.with_open_bin f In_channel.input_all
+
+let msx2 () =
+  let c = C.connect (service2 60) in
+  (* the MSX1 left running by the test before: paused, the CPU the MSX2's *)
+  List.iter (fun n ->
+      let d = C.connect n in
+      match C.call d E.Info with
+      | i when i.E.machine = "MSX1" -> ignore (C.call d E.Pause)
+      | _ | exception _ -> ()) (E.find "msx");
+  let all = ref true in
+  let ok n b = Printf.printf "emu-msx2: %-48s %s\n%!" n (if b then "ok" else "FAIL"); if not b then all := false in
+  let info = C.call c E.Info in
+  ok ("info: " ^ info.E.machine ^ ", " ^ info.E.rom) (info.E.machine = "MSX2");
+  let done_ () = C.call c (E.Peek (E.Cpu, 0xC0FE, 1)) = [ 0xA5 ] in
+  let rec wait n = if n > 0 && not (done_ ()) then (ignore (C.call c (E.Frames 30)); wait (n - 1)) in
+  wait 40;
+  ok "vdp.rom: its results there" (done_ ());
+  (* as tests/msx/msxtest.ml: 4 words within 1%, then 22 bytes *)
+  let expect = match String.split_on_char '\n' (read "/disk/msx/vdp.expect") with
+    | _ :: hex :: _ -> Array.of_list (List.map (fun h -> int_of_string ("0x" ^ h))
+                                        (String.split_on_char ' ' (String.trim hex)))
+    | _ -> [||] in
+  let got = Array.of_list (C.call c (E.Peek (E.Cpu, 0xC000, 30))) in
+  let w a i = a.(2 * i) lor (a.(2 * i + 1) lsl 8) in
+  let frames_ok = Array.length expect >= 30 && List.for_all (fun i ->
+      abs (w got i - w expect i) * 100 <= w expect i) [ 0; 1; 2; 3 ] in
+  ok (Printf.sprintf "vdp.rom: frames NTSC %d, PAL %d (openMSX's)" (w got 0) (w got 1)) frames_ok;
+  let same a b = Array.length expect >= 30 && Array.sub got a b = Array.sub expect a b in
+  ok "vdp.rom: S#2's EO, TR, BD, CE as openMSX's" (same 8 11);
+  ok "vdp.rom: Graphics 7's VRAM interleaved, as openMSX's" (same 19 11);
+  C.call c E.Resume;
+  print_endline (if !all then "emu-msx2: all checks passed" else "emu-msx2: some checks FAILED");
+  exit (if !all then 0 else 1)
+
 let () =
+  if Array.length Sys.argv > 1 && Sys.argv.(1) = "msx2" then msx2 ();
   let c = C.connect (service 60) in
   let all = ref true in
   let ok n b = Printf.printf "emu-msx: %-49s %s\n%!" n (if b then "ok" else "FAIL"); if not b then all := false in

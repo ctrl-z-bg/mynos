@@ -27,6 +27,9 @@
                                  caller's children only (init's, for a name
                                  with more than one provider:
                                  doc/decisions/service-providers.md)         */
+#define REGISTRY_UNREGISTER 4 /* (name:S) -> U: the name given back, by the
+                                 process that registered it (ipc unimport,
+                                 mynos-txii); its port is the caller's to free */
 
 /* 63 since 2026-12-01 (20 until then): "classroom-pi-12/fatfs", the
    proxy names of remote IPC (doc/decisions/remote-ipc.md) */

@@ -11,10 +11,11 @@
     slot 3 expanded, 3-0 the SUB-ROM, 3-2 the mapper's RAM (as openMSX's
     C-BIOS MSX2).
 
-    Frames of 59,736 T-states (262 lines of 228, 60 a second): the VDP
-    draws each line as it begins, the picture's first (192 or 212); its
-    interrupt at the picture's end, and on the MSX2 at the line register
-    19 names. No cassette, no disk. *)
+    Frames of 59,736 T-states (262 lines of 228, 60 a second; on the MSX2
+    with the V9938's PAL bit, register 9's NT, 313 lines, 50 a second):
+    the VDP draws each line as it begins, the picture's first (192 or
+    212); its interrupt at the picture's end, and on the MSX2 at the line
+    register 19 names. No cassette, no disk. *)
 
 type t
 
@@ -47,8 +48,11 @@ val set_watch : t -> (int -> bool -> bool) option -> unit
 val frame : t -> int
 
 val cycles : t -> int
-(** The T-states run since the machine started (frames times 59736, plus
-    the frame's): a frame's cost is the difference at two points. *)
+(** The T-states run since the machine started (the frames', plus the
+    frame's now): a frame's cost is the difference at two points. *)
+
+val hz : t -> float
+(** The frames a second: 60, or 50 while the V9938 makes PAL's. *)
 
 val set_vram_check : t -> bool -> unit
 (** Check the VRAM's timing from now on (off at first): an access through

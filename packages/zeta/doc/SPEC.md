@@ -379,9 +379,11 @@ inline proc near(a: u8, b: u8) -> bool: return dist(a, b) < 8   # zt today: inli
   are all fixed or all in the display list.
 - **Screen 8 (v0.5):** `screen bitmap256` (MSX2: 212 lines of a byte a
   pixel, GRB332, two 64 KB pages; the runtime's SC78/SC678 variants);
-  `image I = png "f.png" mode 8 [opaque] [cells (w, h)]` (each pixel the
+  `image I = png "f.png" mode 8 [opaque] [raw] [cells (w, h)]` (each pixel the
   nearest GRB332 byte as msxdsl's `grb332`, black 1 unless `opaque`; the
-  lines in RLE, a line two runs of 128 bytes, loaded in chunks); the
+  lines in RLE, a line two runs of 128 bytes, loaded in chunks; `raw` (v0.8), in
+  screen 5 too, as msxdsl's `compress=None`: the lines unpacked, a little
+  more ROM, faster to load); the
   `vdp.cmd` copies take pixels as in screen 5. `vdp.putc(x, y, c, ink, paper, page)` (one opaque glyph, the
   character c a value), `vdp.print(x, y, "TEXT",
   ink [, page])`: the BIOS font's glyphs at a pixel of a bitmap page, their
@@ -807,7 +809,14 @@ sprites masked                                          # ZX: masked, timed agai
   last), stored once and shifted to the pixel as drawn (tables at the
   top of each bank), or, with `shifts N` (1, 2, 4, 8), in N copies made
   by zt (x in steps of 8 / N; drawn as they are, faster). The program
-  must end under 0xC000 (their banks are mapped there). Cost, two 48 x
+  must end under 0xC000 (their banks are mapped there). `S.turn()`
+  (2026-12-11, mynos-4zav.17; a sheet with `shifts 1`, without
+  `mirror`): its frames mirrored in place, drawn the other way from then
+  on at no cost (`S.turn()` again: back; a fighter who changes sides);
+  each line's bytes taken backwards and their bits reversed, through a
+  table built in a page of the figures' buffer: about 35 T a byte (9 KB of
+  frames, a sixth of a second), the figures showing them drawn again at
+  the next flush. Cost, two 48 x
   64 figures both moving every frame: about 3 frames a step with
   `shifts`, 4 shifted as drawn. 8 figures at most, 255 frames.
 - **`sprites clash`** and **`sprites mono`** act only on the ZX; on the
@@ -1648,7 +1657,21 @@ picture may be an expression with pictures' names in it, `P + look * 2
 `act_()`, its default update: the stick, `free`, fire jumps, it falls,
 it is placed in the world when it moved; the game calls `W.update()`
 once a frame, after its actors: `isowalk.zt`); `W.cell(cx, cy, cz)`,
-the block in a cell (by its number in blocks.txt; 0 empty). `W.refresh(cx, cy, cz, k)`: a cell set in the room shown
+the block in a cell (by its number in blocks.txt; 0 empty). `world W = iso … shifts 4 once` (2026-12-11, mynos-4zav.22,
+after Gunfright's Filmation II): each object's picture stored once (its
+lines, each byte a mask, 1 opaque, and a picture), shifted 2 pixels a
+step and flipped as drawn (`mirror` pictures a flag, not a copy; zi_srow,
+through tables in the bank of those pictures); a figure in two parts
+(`top`) and its mirrors keep their shifted copies, placed at every step
+(composed as now: no slower). Knossos: its seven others in 616 bytes, not
+3.3 KB. Painted blocks (2026-12-11, mynos-4zav.21): in
+blocks.txt, after the others, `block NAME face BASE left|right` and 12
+lines of 16 (X ink, - paper): BASE with that picture painted on its left
+or right face (its lines 1 to 12, along the face's slope), the engine
+painting it over BASE as it draws it (zi_fpaint): 24 bytes a block, not
+224 (Knossos's bull-leaping fresco: six of them, a 48 x 24 picture on a
+wall). On the 128K the blocks' pictures are in a bank (ZI_BLKB), mapped
+as they are drawn: the home's room kept. `W.refresh(cx, cy, cz, k)`: a cell set in the room shown
 (after `W.draw(255)` a `W.set` writes it) drawn again at the next
 `W.update()`, marked on object k's record, not the whole room (a stone
 landing as rubble: Knossos). **Knossos**

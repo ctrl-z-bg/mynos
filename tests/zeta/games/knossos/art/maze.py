@@ -1,0 +1,190 @@
+# maze.py: Knossos's labyrinth for a seed, made as the game makes it
+# (labyrinth.zt's labyrinth(), furnish(); the runtime's xorshift, rand(n)
+# as zt compiles it), drawn for the eye; and the seeds whose labyrinths
+# the tests want (knossos.zt's scenarios poke maze_seed).
+#   python3 art/maze.py SEED          (in tests/zeta/games/knossos)
+#   python3 art/maze.py --find        the tests' seed
+import sys
+
+N, ENTRANCE, LABS = 8, 63, 8
+EAST, SOUTH, UNSEEN = 64, 128, 63
+LARNAX, SPIKES, PIT, COLUMN = 4, 3, 0, 5
+QUART = [1, 2, 4, 5]
+CROSS_X, CROSS_Y = [3, 3, 2, 4], [2, 4, 3, 3]
+
+class Rng:
+    def __init__(self): self.s = 0xACE1
+    def seed(self, v):
+        v &= 0xFFFF
+        self.s = v if v else 1
+    def rand(self):
+        # rt_rand (zx.asm): xorshift16 (7, 9, 8), as the Z80 does it
+        h, l = self.s >> 8, self.s & 255
+        c = h & 1
+        a = ((l >> 1) | (c << 7)) ^ h
+        h = a
+        c = l & 1                       # (xor h: carry 0; rra of l: its bit 0)
+        a = ((h >> 1) | (c << 7)) ^ l
+        l = a
+        h = a ^ h
+        self.s = (h << 8) | l
+        return h
+    def randn(self, n, const=True):
+        # rand(2^k), a constant: the low bits; else the high byte of rand() x n
+        if const and n & (n - 1) == 0: return self.rand() & (n - 1)
+        return (self.rand() * n) >> 8
+
+class Maze:
+    def __init__(self, base):
+        self.base = base
+        g = Rng(); g.seed(base)
+        cell = [UNSEEN] * 64
+        cell[ENTRANCE] = 0
+        stack = [ENTRANCE]
+        def unseen(r, d):
+            if d == 1: return r & 7 != 0 and cell[r - 1] & UNSEEN == UNSEEN
+            if d == 2: return r & 7 != 7 and cell[r + 1] & UNSEEN == UNSEEN
+            if d == 3: return r >= N and cell[r - N] & UNSEEN == UNSEEN
+            return r < 56 and cell[r + N] & UNSEEN == UNSEEN
+        def carve(r, d):
+            if d == 1: cell[r - 1] |= EAST; return r - 1
+            if d == 2: cell[r] |= EAST; return r + 1
+            if d == 3: cell[r - N] |= SOUTH; return r - N
+            cell[r] |= SOUTH; return r + N
+        while stack:
+            r = stack[-1]
+            n = sum(1 for d in range(1, 5) if unseen(r, d))
+            if n == 0: stack.pop(); continue
+            k = g.randn(n, const=False)
+            for d in range(1, 5):
+                if k != 255 and unseen(r, d):
+                    if k == 0:
+                        m = carve(r, d); cell[m] &= EAST | SOUTH; stack.append(m); k = 255
+                    else: k -= 1
+        opened = 0
+        while opened < N:
+            r = g.randn(64)
+            if g.randn(2) == 0:
+                if r & 7 != 7 and cell[r] & EAST == 0: cell[r] |= EAST; opened += 1
+            elif r < 56 and cell[r] & SOUTH == 0: cell[r] |= SOUTH; opened += 1
+        self.cell = cell
+        self.search(ENTRANCE)
+        lair = 27
+        for r in (28, 35, 36):
+            if cell[r] & UNSEEN > cell[lair] & UNSEEN: lair = r
+        self.lair = lair
+        self.search(lair)
+        # the frescoes: a third of the way in, and anywhere
+        f = ENTRANCE
+        for _ in range(max(1, (cell[ENTRANCE] & UNSEEN) // 3)):
+            w = self.way(f)
+            f = {1: f - 1, 2: f + 1, 3: f - N, 4: f + N}.get(w, f)
+        self.frescoes = [f, 255, 255]
+        for k in range(1, 3):
+            o = g.randn(64)
+            while o in (ENTRANCE, lair) or o in self.frescoes: o = (o + 1) & 63
+            self.frescoes[k] = o
+        cand = [0] * 64
+        for r in range(64):
+            if r not in (ENTRANCE, lair) and self.furnish(r)[1] is not None: cand[r] = 1
+        labs = []
+        for k in range(LABS):
+            best = score = 0
+            for r in range(64):
+                if cand[r]:
+                    v = min([self.apart(r, ENTRANCE)] + [self.apart(r, l) for l in labs])
+                    s = (16 * v + ((cell[r] & UNSEEN) >> 2)) & 255
+                    if s >= score: score, best = s, r
+            labs.append(best); cand[best] = 0
+        self.labs = labs
+    def apart(self, r, m): return abs((r & 7) - (m & 7)) + abs((r >> 3) - (m >> 3))
+    def doors(self, r):
+        c = self.cell; d = 0
+        if r & 7 and c[r - 1] & EAST: d |= 1
+        if c[r] & EAST: d |= 2
+        if r >= N and c[r - N] & SOUTH: d |= 4
+        if c[r] & SOUTH or r == ENTRANCE: d |= 8
+        return d
+    def way(self, r):
+        c = self.cell; d = c[r] & UNSEEN
+        if d == 0: return 0
+        ds = self.doors(r)
+        if ds & 1 and c[r - 1] & UNSEEN < d: return 1
+        if ds & 2 and c[r + 1] & UNSEEN < d: return 2
+        if ds & 4 and c[r - N] & UNSEEN < d: return 3
+        if ds & 8 and r < 56 and c[r + N] & UNSEEN < d: return 4
+        return 0
+    def search(self, f):
+        c = self.cell
+        for r in range(64): c[r] = (c[r] & (EAST | SOUTH)) | UNSEEN
+        c[f] &= EAST | SOUTH
+        q = [f]; h = 0
+        while h < len(q):
+            r = q[h]; h += 1
+            d = min((c[r] & UNSEEN) + 1, 62)
+            ds = self.doors(r)
+            for k in range(1, 5):
+                if ds & (1 << (k - 1)) and (k != 4 or r < 56):
+                    m = {1: r - 1, 2: r + 1, 3: r - N, 4: r + N}[k]
+                    if c[m] & UNSEEN == UNSEEN: c[m] = (c[m] & (EAST | SOUTH)) | d; q.append(m)
+    def furnish(self, r):
+        """its items [(x, y, z, block)], its first larnax free on top (x, y, z) or None"""
+        if r in (self.lair, ENTRANCE): return [], None
+        g = Rng(); g.seed(self.base + r * 251)
+        used = [0xCC if r in self.frescoes else 0]
+        def free():
+            c = g.randn(16)
+            while used[0] & (1 << c): c = (c + 1) & 15
+            used[0] |= 1 << c
+            return c
+        items = []; top = None
+        n = g.randn(4)
+        if n == 3: n = 1
+        for _ in range(n):
+            c = free(); x, y = QUART[c & 3], QUART[c >> 2]
+            items += [(x, y, 0, COLUMN), (x, y, 1, 11), (x, y, 2, 6)]
+        n = g.randn(5, const=False)
+        if n > 1: n -= 1
+        for _ in range(n):
+            c = free(); x, y = QUART[c & 3], QUART[c >> 2]
+            z = 1 if g.randn(10, const=False) < 3 else 0
+            items.append((x, y, 0, LARNAX))
+            if z: items.append((x, y, 1, LARNAX))
+            if top is None: top = (x, y, z)
+        n = g.randn(4)
+        if n > 0: n -= 1
+        for _ in range(n):
+            c = free(); b = SPIKES if g.randn(2) == 0 else PIT
+            items.append((QUART[c & 3], QUART[c >> 2], 0, b))
+        if g.randn(4) == 0:
+            c = g.randn(4); b = SPIKES if g.randn(2) == 0 else PIT
+            items.append((CROSS_X[c], CROSS_Y[c], 0, b))
+        return items, top
+    def draw(self):
+        out = []
+        for y in range(N):
+            out.append(''.join('+' + ('  ' if self.doors(y * N + x) & 4 else '--') for x in range(N)) + '+')
+            row = ''
+            for x in range(N):
+                r = y * N + x
+                row += (' ' if self.doors(r) & 1 else '|')
+                row += 'MM' if r == self.lair else 'LL' if r in self.labs else 'EE' if r == ENTRANCE else 'FF' if r in self.frescoes else '%2d' % (self.cell[r] & UNSEEN)
+            out.append(row + '|')
+        out.append(''.join('+' + ('  ' if self.doors(56 + x) & 8 else '--') for x in range(N)) + '+')
+        return '\n'.join(out)
+
+def hazard_on(m, r, cx, cy):
+    return any((x, y, z) == (cx, cy, 0) and b in (PIT, SPIKES) for x, y, z, b in m.furnish(r)[0])
+
+if __name__ == '__main__':
+    if sys.argv[1:] == ['--find']:
+        # the tests': his chamber 35, room 34 beside it (west, a door
+        # between); the entrance's north door; room 4 with a pit or the
+        # spikes at (2, 3), on the thread from its west door
+        for s in range(1, 65536):
+            m = Maze(s)
+            if m.lair == 35 and m.doors(35) & 1 and m.doors(ENTRANCE) & 4 and m.doors(4) & 1 and hazard_on(m, 4, 2, 3):
+                print(s); print(m.draw()); break
+    else:
+        m = Maze(int(sys.argv[1]))
+        print(m.draw()); print('lair', m.lair, 'labs', m.labs, 'frescoes', m.frescoes)

@@ -38,6 +38,7 @@ type state = {
   mutable files_shared : bool;        (* /disk/ipc/exports has fatfs *)
   mutable screen_shared : bool;       (* and display *)
   mutable ipcd_up : bool;
+  mutable imported : string list;     (* the proxy names here (MACHINE/SERVICE) *)
 }
 
 let st = {
@@ -45,7 +46,7 @@ let st = {
   transfer = ""; members = []; code = ""; hub = ""; invite = ""; confirm_leave = false;
   busy = ""; message = ""; failed = false;
   selected = ""; services = []; services_of = ""; files_shared = false; screen_shared = false;
-  ipcd_up = false }
+  ipcd_up = false; imported = [] }
 
 let lock = Mutex.create ()
 let locked f = Mutex.lock lock; Fun.protect ~finally:(fun () -> Mutex.unlock lock) f
@@ -105,15 +106,24 @@ let nettools () =
 
 let ipcd_running () = try ignore (Mynos.lookup "ipc"); true with _ -> false
 
-(* ipcd (and sshd, which the others' ipcd log in to) started, if ipcd is
-   not running; an sshd running already ends at once (its port taken) *)
-let start_daemons () =
+(* ipcd started, if it is not running: what a member shares is asked
+   through it, and an import is its *)
+let start_ipcd () =
   if not (ipcd_running ()) then begin
-    Gui.spawn ~args:[ "sshd" ] (nettools ());
     Gui.spawn ~args:[ "ipcd" ] (nettools ());
     let rec wait n = if n > 0 && not (ipcd_running ()) then (Mynos.sleep 0.5; wait (n - 1)) in
     wait 20
   end
+
+(* sshd, which the others' ipcd log in to: only when this machine shares
+   something (mynos-113n: started on a member's click, with nothing
+   exported it said "nobody may log in" in the Terminal) *)
+let sshd_running () =
+  match Net_io.connect "127.0.0.1" 22 with
+  | s -> (try Net_io.call (Net.Close s) with _ -> ()); true
+  | exception _ -> false
+
+let start_sshd () = if not (sshd_running ()) then Gui.spawn ~args:[ "sshd" ] (nettools ())
 
 let share service mode on =
   start (if on then "Sharing..." else "Sharing no more...") (fun () ->
@@ -123,7 +133,7 @@ let share service mode on =
       if not (Sys.file_exists Ipc_disc.dir) then Sys.mkdir Ipc_disc.dir 0o755;
       Out_channel.with_open_bin exports_file (fun oc ->
           List.iter (fun l -> output_string oc (l ^ "\n")) lines);
-      if on then start_daemons ();
+      if on then begin start_sshd (); start_ipcd () end;
       match service, on with
       | "fatfs", true -> "The files of /disk shared, read-only, with the network's members."
       | "display", true -> "The screen shared: the members may open their windows on it."
@@ -133,7 +143,7 @@ let ipc () = Ipcd.I.connect "ipc"
 
 let show_services name =
   start ("Asking " ^ name ^ " what it shares...") (fun () ->
-      start_daemons ();
+      start_ipcd ();
       let l = Ipcd.I.call (ipc ()) (Ipcd.List name) in
       locked (fun () -> st.services <- l; st.services_of <- name);
       if l = [] then name ^ " shares nothing (its /disk/ipc/exports is empty)." else "")
@@ -141,11 +151,19 @@ let show_services name =
 let import name service =
   start (Printf.sprintf "Importing %s/%s..." name service) (fun () ->
       let proxy = Ipcd.I.call (ipc ()) (Ipcd.Import (name, service)) in
+      locked (fun () -> if not (List.mem proxy st.imported) then st.imported <- proxy :: st.imported);
       match service with
       | "display" -> Printf.sprintf "%s is a service here: a program started with \
                                      MYNOS_DISPLAY=%s opens its windows on %s's screen." proxy proxy name
       | _ -> Printf.sprintf "%s is a service here: the programs reach it as they reach \
                              their own (the Services window lists it)." proxy)
+
+(* an import taken back (mynos-txii) *)
+let unimport name service =
+  start (Printf.sprintf "Taking %s/%s back..." name service) (fun () ->
+      Ipcd.I.call (ipc ()) (Ipcd.Unimport (name, service));
+      locked (fun () -> st.imported <- List.filter (( <> ) (name ^ "/" ^ service)) st.imported);
+      Printf.sprintf "%s/%s is not a service here any more." name service)
 
 (* the state, every 2 s; the members pinged every 5 s *)
 let poll () =
@@ -157,6 +175,10 @@ let poll () =
         let address = if joined then Net_main.conf_value "address" else "" in
         let members = if joined then Net_main.local_members () else [] in
         let files = shares "fatfs" and screen = shares "display" and ipcd = ipcd_running () in
+        let imported = if ipcd then
+            (try List.map (fun (n, _, _) -> n) (Ipcd.I.call (Ipcd.I.connect "ipc") Ipcd.Imports)
+             with _ -> [])
+          else [] in
         locked (fun () ->
             st.joined <- joined;
             st.address <- address;
@@ -165,6 +187,7 @@ let poll () =
             st.handshake <- handshake;
             st.transfer <- transfer;
             st.files_shared <- files; st.screen_shared <- screen; st.ipcd_up <- ipcd;
+            st.imported <- imported;
             set_members members);
         Mynos.sleep 2.0;
         loop () in
@@ -305,7 +328,7 @@ let frame ui () =
            && st.busy = "" then share "fatfs" "read-only" (not st.files_shared);
         if Gui.button ui 338 sy 146 (if st.screen_shared then "Screen: shared" else "Share screen")
            && st.busy = "" then share "display" "windows" (not st.screen_shared);
-        (* the member chosen: its services, Import *)
+        (* the member chosen: its services, Import (Remove when imported) *)
         let vy = sy + 40 in
         if st.services_of <> "" && st.services_of = st.selected then begin
           Gui.label ~bold:true ui 16 vy (st.services_of ^ " shares");
@@ -313,8 +336,10 @@ let frame ui () =
               let y = vy + 24 + i * 30 in
               Gui.label ui 32 (y + 4) svc;
               Gui.label ~colour:Gui.muted ui 160 (y + 4) mode;
-              if Gui.button ui (width - 16 - 100) y 100 "Import" && st.busy = "" then
-                import st.services_of svc)
+              let here = List.mem (st.services_of ^ "/" ^ svc) st.imported in
+              if Gui.button ui (width - 16 - 100) y 100 (if here then "Remove" else "Import")
+                 && st.busy = "" then
+                (if here then unimport else import) st.services_of svc)
             st.services
         end else if st.selected = "" then
           Gui.label ~colour:Gui.muted ui 16 vy
