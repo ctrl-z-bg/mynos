@@ -282,9 +282,11 @@ void mynos_main(multiboot_info_t *boot_info) {
 /* @step processes */
   __OS_sem_initSemaphores();
 /* @end */
-/* @step later */
+/* @step ipc */
 
   __OS_service_initServicesRegistry();
+/* @end */
+/* @step later */
 
 #ifdef RAMDISK
   if (!ramdisk_present)
@@ -402,9 +404,11 @@ void mynos_main(multiboot_info_t *boot_info) {
     }
   }
 /* @end */
-/* @step later */
+/* @step ipc */
 
   initIPC();
+/* @end */
+/* @step later */
 
   printk("\n-----------------------\n");
 

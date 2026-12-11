@@ -110,11 +110,10 @@ one. When every check says `ok`, your `video.c` works.
 | 6 | [Processes and the scheduler](06-processes.md) | starts two programs, which take turns every 10 ms |
 | 7 | [System calls](07-syscalls.md) | runs a C program built for Linux: `printf`, a thread, `fork`, `wait`, `exit` |
 | | [Bug hunt: a backward copy over the GDT](bugs/direction-flag.md) | |
+| 8 | [Messages between processes](08-ipc.md) | carries messages between a server and a client, and records them: the kernel is whole |
 
-Planned, following the order in which the kernel starts:
-- IPC (ports, messages, channels);
-- the services' registry and the first service;
-- `init`.
+Planned: step 9, the system. Your kernel boots MyNOS's own programs:
+the registry, `init`, the services.
 
 ## The commands
 

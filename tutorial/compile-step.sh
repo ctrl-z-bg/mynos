@@ -85,12 +85,17 @@ echo "$k/kernel.elf ($(wc -l < "$out/missing") stubs)"
 
 # the programs it boots: static, at 0x40000000, where the kernel loads a
 # program (process.c), with musl (mynos.mk); a " * build: FLAGS" line in
-# a program's first comment adds flags (letters.c: no C library)
+# a program's first comment adds flags (letters.c: no C library; -lmynos:
+# MyNOS's library, built first, for the native calls)
 mkdir -p "$out/programs"
 for p in $(awk '{print $1}' "$out/modules" | sort -u); do
     flags=$(sed -n 's/^ \* build: //p' "tutorial/programs/$p.c")
-    musl-gcc $flags -static -fno-pie -no-pie -fno-stack-protector \
-        -g -Wall -Wl,-Ttext-segment=0x40000000 -Wl,-z,noseparate-code \
-        -Wl,--build-id=none "tutorial/programs/$p.c" -o "$out/programs/$p"
+    case " $flags " in
+        *" -lmynos "*) mkdir -p mynos-lib/lib; make -s -C mynos-lib >/dev/null 2>&1 ;;
+    esac
+    musl-gcc -static -fno-pie -no-pie -fno-stack-protector \
+        -g -Wall -Imynos-lib/include -Wl,-Ttext-segment=0x40000000 \
+        -Wl,-z,noseparate-code -Wl,--build-id=none \
+        "tutorial/programs/$p.c" -Lmynos-lib/lib $flags -o "$out/programs/$p"
     echo "$out/programs/$p"
 done

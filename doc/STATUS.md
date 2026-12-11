@@ -2120,3 +2120,13 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   while hello's memmove runs with DF set), with `tour.sh N BUG` for its
   watchpoint. `tutorial/expect` takes N-M for lines that a later step
   changes (mynos-eq6p).
+- **2026-12-11** — Tutorial, step 8: messages between processes
+  (`tutorial/08-ipc.md`: `syscalls.c`, `ipc/`, `trace.c`, `services.c`,
+  `stats.c`; `main.c`'s blocks marked `ipc`): the kernel is whole, no
+  stubs left. Its programs, `echo` and `client`, link libmynos (built
+  on demand, `-lmynos` on a program's build line): a short message and
+  a long one, then the client prints its own recording of the kernel's
+  trace as a timeline. Its tour shows the port and the channel in the
+  kernel's tables, and the long message's frames in both address spaces
+  (QEMU's `xp`, from a gdb command in Python). Step 9, the system, will
+  close the tutorial (mynos-eq6p).

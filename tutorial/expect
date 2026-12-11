@@ -15,8 +15,14 @@
 6-6 AAAAAB
 6-6 BBBBBA
 7 CR0=80010011
-7 hello: pid 1, 2 arguments
-7 hello: a thread of pid 1 says hi
-7 hello: the child, pid 2, of pid 1
-7 process 2 exited with code 7
-7 hello: child 2 ended with 7
+7-7 hello: pid 1, 2 arguments
+7-7 hello: a thread of pid 1 says hi
+7-7 hello: the child, pid 2, of pid 1
+7-7 process 2 exited with code 7
+7-7 hello: child 2 ended with 7
+8 echo: pid 1, listening on port 5
+8 echo: pid 2 connected
+8 client: echo said "HELLO"
+8 client: echo sent back 12288 bytes
+8 echo: the client has gone, after 2 messages
+8 client: the recording
