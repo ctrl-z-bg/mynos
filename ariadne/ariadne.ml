@@ -1045,7 +1045,9 @@ let restyle_at l ~width ~height =
         let tc1 = now () in
         if forced then begin
           fmark := tc1;
-          List.iter (fun (n, t) -> Scripts.forced_part ("s." ^ n) t) !Style.phases
+          List.iter (fun (n, t) -> Scripts.forced_part ("s." ^ n) t) !Style.phases;
+          List.iter (fun (n, v) -> Scripts.forced_part ("w." ^ n) v) !Style.last_prof_vals;
+          Style.last_prof_vals := []
         end;
         (* ARIADNE_STYLE_CHECK: a restyle of the changes alone checked
            against one of all (the elements whose styles differ, named) *)

@@ -2655,6 +2655,8 @@ let may_match (f : filter) r = List.for_all (fun k -> Hashtbl.mem f k) r.anc
 let p_tests = ref 0
 (* the per-element parts timed (matching, values), the tests counted, only when asked *)
 let profiling = ref false
+(* (the last cascade's profile as values: counts, and ms) *)
+let last_prof_vals : (string * float) list ref = ref []
 
 (* the declarations that apply to an element, from the lowest priority to
    the highest: the browser's, the hints, the author's, the style
@@ -4136,6 +4138,10 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
       rules (List.length ix.any) !p_tests (!p_match *. 1000.) (!p_cascade *. 1000.) !p_decls
       !p_recheck_n (!p_recheck_t *. 1000.) (!p_pseudo_t *. 1000.)
       ((!prof_clock () -. p_t0) *. 1000.) ((Gc.minor_words () -. p_w0) /. 1000.) (!p_recheck_w /. 1000.);
+  if !profiling then
+    last_prof_vals := [ "kept", float !kept_n; "computed", float !computed_n; "rechecked", float !p_recheck_n;
+                        "tests", float !p_tests; "match", !p_match *. 1000.; "values", !p_cascade *. 1000.;
+                        "recheck", !p_recheck_t *. 1000.; "pseudo", !p_pseudo_t *. 1000. ];
   ph "end";
   let touched = match prev with
     | Some ((ps : styles), _, _) when !computed_n <= 2000 -> Some (ps.gen, !touched)

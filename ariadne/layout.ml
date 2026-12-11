@@ -2321,6 +2321,16 @@ let prof_key (n : Dom.node) =
     | Some c -> (match String.split_on_char ' ' (String.trim c) with c :: _ when c <> "" -> "." ^ c | _ -> "")
     | None -> "" in
   Dom.name n ^ cls
+(* (ARIADNE_FORCED: the initial containing block's positioned boxes timed
+   one by one, by their element: count, ms, boxes laid out, replayed) *)
+let abs_watch = ref false
+let abs_lock = Mutex.create ()
+let abs_times : (string, int ref * float ref * int ref * int ref) Hashtbl.t = Hashtbl.create 16
+let take_abs_times () =
+  Mutex.protect abs_lock (fun () ->
+      let l = Hashtbl.fold (fun k (c, t, r, p) acc -> (k, !c, !t, !r, !p) :: acc) abs_times [] in
+      Hashtbl.reset abs_times;
+      List.sort (fun (_, _, a, _, _) (_, _, b, _, _) -> compare b a) l)
 let prof_count n =
   if Domain.is_main_domain () then
   let k = prof_key n in
@@ -5618,6 +5628,17 @@ let rec layout ?(image = fun _ -> None) ?natural ?cache ?changed ?tracked ?(scro
   (* (a fixed box's: the viewport (CSS 2 §10.1), at the scroll 0; what it
      emitted kept, for {!scrolled}) *)
   ph "flow";
+  let labs cb (p : pending) =
+    if not !abs_watch then layout_abs o cb p ~depth:1
+    else begin
+      let t0 = !phase_clock () and r0 = !stats_real and p0 = !stats_replayed in
+      layout_abs o cb p ~depth:1;
+      let dt = (!phase_clock () -. t0) *. 1000. and dr = !stats_real - r0 and dp = !stats_replayed - p0 in
+      let k = (if p.pst.position = Fixed then "fixed " else "abs ") ^ prof_key p.pn in
+      Mutex.protect abs_lock (fun () -> match Hashtbl.find_opt abs_times k with
+          | Some (c, t, r, q) -> incr c; t := !t +. dt; r := !r + dr; q := !q + dp
+          | None -> Hashtbl.replace abs_times k (ref 1, ref dt, ref dr, ref dp))
+    end in
   let fixed = ref [] in
   (match o.abs with
    | l :: _ ->
@@ -5627,7 +5648,7 @@ let rec layout ?(image = fun _ -> None) ?natural ?cache ?changed ?tracked ?(scro
          List.iter (fun (p : pending) ->
              if p.pst.position = Fixed then begin
                let m0 = mark o in
-               layout_abs o (0, 0, width, height) p ~depth:1;
+               labs (0, 0, width, height) p;
                (* (in a stacking context: painted where its mark is) *)
                let rec find i = if i >= m0.mi then None else match Buf.get o.items_ i with
                    | Fill f as it when f.x = p.pn.Dom.id && is_mark it ->
@@ -5647,7 +5668,7 @@ let rec layout ?(image = fun _ -> None) ?natural ?cache ?changed ?tracked ?(scro
                      hits o.hits_ m0.mh; hits o.frags_ m0.mf) (find_hit 0)
                end;
                fixed := (m0, mark o) :: !fixed
-             end else layout_abs o (0, 0, width, max height total) p ~depth:1) (List.rev pend);
+             end else labs (0, 0, width, max height total) p) (List.rev pend);
          drain () in
      drain ()
    | [] -> ());

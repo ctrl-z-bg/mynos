@@ -39,7 +39,8 @@ let enabled = Sys.getenv_opt "ARIADNE_NOJS" = None
 let () =
   Style.prof_clock := Unix.gettimeofday;
   Layout.phase_clock := Unix.gettimeofday;
-  Style.profiling := Dom_api.slow_calls_ms >= 0.;
+  Style.profiling := Dom_api.slow_calls_ms >= 0. || Sys.getenv_opt "ARIADNE_FORCED" <> None;
+  Layout.abs_watch := Sys.getenv_opt "ARIADNE_FORCED" <> None;
   Dom_api.thread_times := (fun () ->
       try List.map (fun (x : Thread_info.t) -> (x.tid, x.name, x.cpu_ms)) (Thread_info.of_process (Mynos.getpid ()))
       with Mynos.Error _ -> []);
@@ -509,6 +510,10 @@ let forced_layout_of f =
                        !forced_n (!forced_all *. 1000.) (!forced_restyle *. 1000.) (!forced_layout *. 1000.)
                        ((!forced_all -. !forced_restyle -. !forced_layout) *. 1000.));
           let parts = List.sort (fun (_, a) (_, b) -> compare b a) (Hashtbl.fold (fun k v acc -> (k, v) :: acc) forced_parts []) in
+          (match Layout.take_abs_times () with
+           | [] -> ()
+           | l -> Mynos.log (Printf.sprintf "ariadne forced abs: %s\n" (String.concat ", " (List.filteri (fun i _ -> i < 10) l |> List.map (fun (k, c, t, r, p) ->
+               Printf.sprintf "%s %d (%.0f ms, %d laid out, %d replayed)" k c t r p)))));
           Mynos.log (Printf.sprintf "ariadne forced parts: %s\n"
                        (String.concat ", " (List.map (fun (k, v) -> Printf.sprintf "%s %.0f" k v) (List.filteri (fun i _ -> i < 24) parts))))
         end);
