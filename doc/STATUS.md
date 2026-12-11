@@ -4739,3 +4739,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   (mynos-o6qh.8: podman, the mynos-wg image and /dev/net/tun; skipped
   without them). The guide and the manual name the Applications entry
   "nettools".
+- **2026-12-11** — The Packages window searches (mynos-c332): a field
+  above the list keeps the packages whose name, description or category
+  has the words, as `pkg search` (both through `Pkgdb.about`), the
+  categories open and the empty ones left out; typing anywhere in the
+  window types there, Enter chooses the first found, Esc empties it.
+  Lane i types "windtree", installs it with the window's Install and
+  checks `pkg list -i`. Manual 10.14.

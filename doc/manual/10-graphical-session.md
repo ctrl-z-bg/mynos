@@ -442,7 +442,12 @@ on the left has every package of the index, under the categories'
 headings (Productivity, Internet, Games...: a click on a heading hides or
 shows its packages; a category with no package yet is greyed), with
 `installed` beside those on your disk (`newer` when the index has a
-newer version). On the right,
+newer version). Above the list, a **search** field keeps only the
+packages whose name, description or category has the words typed, as
+`pkg search WORD` (9.8), the categories open and those with nothing
+found left out: typing anywhere in the window types there, **Enter**
+chooses the first package found, **Esc** empties the field and the whole
+list comes back. On the right,
 the chosen one: its description, licence, size, the MyNOS it was built
 on, the packages it needs and the commands it brings, and whether it is
 installed, with buttons:

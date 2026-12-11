@@ -100,7 +100,7 @@ logs=$tmp/logs logn=$tmp/logn
 # files, monitor sockets and host ports); within a lane, one after the
 # other. Each lane appends its logs to its own part of the log, and writes
 # the results the checks need to a file; the checks run once all are done.
-results="virtio_disk virtio_net virtio_gui raspi_disk raspi_fb raspi_gui raspi_text raspi_off raspi3ap_disk raspi3ap_fb raspi3ap_gui raspi3ap_text raspi3ap_off raspi4_disk raspi4_off usb_gui disk_reads files_ok net_fetched disk_written fat_checks nocom2 rebooted reboots_ok jobs_ok script_ok saver_ok filewin_ok gui_ok powered_off gui_hangup pkgwin_ok history_saved kilo_saved edit_saved sh_saved trace_calls trace_json agent_marks serial_same_sh httpd_private httpd_upload httpd_approvals sound_ok edit_utf8 log_shown"
+results="virtio_disk virtio_net virtio_gui raspi_disk raspi_fb raspi_gui raspi_text raspi_off raspi3ap_disk raspi3ap_fb raspi3ap_gui raspi3ap_text raspi3ap_off raspi4_disk raspi4_off usb_gui disk_reads files_ok net_fetched disk_written fat_checks nocom2 rebooted reboots_ok jobs_ok script_ok saver_ok filewin_ok gui_ok powered_off gui_hangup pkgwin_ok pkgsearch_ok history_saved kilo_saved edit_saved sh_saved trace_calls trace_json agent_marks serial_same_sh httpd_private httpd_upload httpd_approvals sound_ok edit_utf8 log_shown"
 save_results() {
     for v in $results; do
         eval "x=\${$v:-}"            # only what the lane found: an empty
@@ -1985,7 +1985,7 @@ sec_gui2() {
 # followed the first in one session (the welcome window, the Clock, then
 # a terminal: displayd places a window by its number, modulo 8), so they
 # are where the clicks expect them
-pkgwin_ok=
+pkgwin_ok= pkgsearch_ok=
 if [ -f system/ramdisk.dsk ] && [ -f gui/gui.byte ] && [ -f tests/fat/fat16.img ]; then
     : > "$tmp/logg2"
     gdisk=tests/fat/run-gui2.img
@@ -2041,6 +2041,12 @@ if [ -f system/ramdisk.dsk ] && [ -f gui/gui.byte ] && [ -f tests/fat/fat16.img 
     # repository /disk/pkg/url names (the host's copy)
     click 20 10; sleep 1; click 40 259; sleep 15
     mon "screendump $tmp/gui22.ppm"
+    # its search field (mynos-c332): typed into without a click, Enter
+    # chooses the first package found (windtree), its Install button
+    # installs it (pkg list -i says so at the end)
+    tools/type-keys.py "$tmp/mon-g2" 'windtree\n'; sleep 2
+    mon "screendump $tmp/gui22s.ppm"
+    click 515 486; sleep 12
     # Text, the session's text editor (the menu's thirteenth item, mynos-y87):
     # a line typed, Ctrl-S, the name it offers (/disk/untitled.txt) taken;
     # the file is read back from text mode
@@ -2057,6 +2063,7 @@ if [ -f system/ramdisk.dsk ] && [ -f gui/gui.byte ] && [ -f tests/fat/fat16.img 
     click 20 10; sleep 1; click 30 435; sleep 4    # the MyNOS menu, Exit
     tools/type-keys.py "$tmp/mon-g2" 'X=ok; echo text2-$X; cat /disk/untitled.txt; ls /disk/studio\n'; sleep 3
     tools/type-keys.py "$tmp/mon-g2" 'cat /disk/pkg/index.json\n'; sleep 3
+    tools/type-keys.py "$tmp/mon-g2" 'pkg list -i\n'; sleep 3
     tools/type-keys.py "$tmp/mon-g2" 'shutdown\n'
     i=0
     while [ $i -lt 20 ] && kill -0 $qemu 2>/dev/null; do sleep 0.5; i=$((i + 1)); done
@@ -2064,6 +2071,7 @@ if [ -f system/ramdisk.dsk ] && [ -f gui/gui.byte ] && [ -f tests/fat/fat16.img 
     wait $qemu || true
     kill $filesg_pid 2>/dev/null; wait $filesg_pid 2>/dev/null || true
     grep -aq '"name": "windtree"' "$tmp/logg2" && pkgwin_ok=yes
+    tr -d '\r' < "$tmp/logg2" | grep -aqE '^windtree +1\.0 ' && pkgsearch_ok=yes
     cat "$tmp/logg2" >> "$part"
     rm -f "$gdisk"
 fi
@@ -3321,6 +3329,11 @@ PY
         echo "ok    files: a file copied between services, a folder made; Ctrl-C and line editing in a terminal"
     else
         echo "FAIL  files: a file copied between services, a folder made; Ctrl-C and line editing in a terminal"; fail=1
+    fi
+    if [ -n "$pkgsearch_ok" ]; then
+        echo "ok    gui: the Packages window's search found windtree, Install installed it"
+    else
+        echo "FAIL  gui: the Packages window's search found windtree, Install installed it"; fail=1
     fi
     if [ -n "$pkgwin_ok" ]; then
         echo "ok    gui: the Packages window read the index through pkg"

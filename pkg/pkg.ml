@@ -932,16 +932,8 @@ let category_of word =
   | None -> fail "%s: no such category (pkg categories lists them)" word
 
 let search word =
-  let w = String.lowercase_ascii word in
-  let has s =
-    let s = String.lowercase_ascii s in
-    let n = String.length w in
-    let rec go i = i + n <= String.length s && (String.sub s i n = w || go (i + 1)) in
-    go 0 in
   let cs = index_categories () in
-  let title e = match List.find_opt (fun c -> c.id = e.category) cs with
-    | Some c -> c.id ^ " " ^ c.title | None -> e.category in
-  match List.filter (fun e -> has e.name || has e.description || has (title e)) (index ()) with
+  match List.filter (about cs word) (index ()) with
   | [] -> say "pkg: no package about %s\n" word
   | es -> List.iter (fun e -> say "%-10s %-8s %s\n" e.name e.version e.description) es
 
