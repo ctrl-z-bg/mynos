@@ -176,7 +176,7 @@ which prints the result.
 tutorial/check-step.sh 4
 ```
 
-17 stubs: the system calls' traps, the scheduler, the semaphores, the
+16 stubs: the system calls' traps, the scheduler, the semaphores, the
 processes, of later steps.
 
 ## The tour

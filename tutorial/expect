@@ -8,3 +8,6 @@
 4 Initializing the 8259 Programmable Interrupt Controller... done.
 4 Loading Interrupt Descriptor Table... done.
 4 Calibrating delay loop... [
+5 Initializing the Intel 8253 Programmable Interval Timer... done.
+5 Real-time clock: 20
+5 Random numbers: time stamps

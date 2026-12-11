@@ -2094,3 +2094,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   Python 3.14 `wave` refuses: the check failed with the sound there) and
   takes each tone within 5% (QEMU's recording runs up to 4% off on a
   loaded host), as main does (tests/sound/recorded.py, mynos-m1kl).
+- **2026-12-11** — Tutorial, step 5: time (`tutorial/05-time.md`: the
+  PIT at 1000 Hz and its handler, the CMOS clock read once at boot, the
+  random pool; `main.c`'s block marked `time`, and `pit_handler`'s call
+  to the scheduler marked `scheduler`, for a later step); its tour
+  unmasks IRQ 0 by hand and follows the first thousand ticks (mynos-eq6p).

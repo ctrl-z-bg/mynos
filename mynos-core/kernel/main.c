@@ -270,7 +270,7 @@ void mynos_main(multiboot_info_t *boot_info) {
   print_uint(__memory_bitmap_size);
   printk(" bytes allocated for memory map\n");
 /* @end */
-/* @step later */
+/* @step time */
 
   printk("Initializing the Intel 8253 Programmable Interval Timer... ");
   init_pit(PIT_FREQ, 0);
@@ -278,6 +278,8 @@ void mynos_main(multiboot_info_t *boot_info) {
   printk("done.\n");
   time_init();
   random_init();
+/* @end */
+/* @step later */
   __OS_sem_initSemaphores();
 
   __OS_service_initServicesRegistry();

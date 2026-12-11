@@ -106,9 +106,9 @@ one. When every check says `ok`, your `video.c` works.
 | | [Bug hunt: the page tables of 2002](bugs/page-tables.md) | |
 | 4 | [Interrupts](04-interrupts.md) | remaps the PICs, loads the IDT, takes its first timer ticks to calibrate a delay loop |
 | | [Bug hunt: the timer's handler in `.bss`](bugs/timer-bss.md) | |
+| 5 | [Time](05-time.md) | starts the timer at 1000 Hz, reads the date from the CMOS clock, seeds the random pool |
 
 Planned, following the order in which the kernel starts:
-- the timer and time;
 - threads, processes and the scheduler;
 - system calls;
 - IPC (ports, messages, channels);
