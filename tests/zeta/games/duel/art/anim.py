@@ -5,6 +5,7 @@
 # and a step's frames carry him 2, 4, 6 pixels on inside his frame; the
 # game then moves him 8 and starts again. The frames are 80 wide: his
 # figure's 64 and 8 either side.
+import math
 import theseus as T, minotaur as M
 
 def lerp(a, b, t):
@@ -20,6 +21,33 @@ def turned(rows, q):
         n = len(rows)
         rows = [''.join(rows[n - 1 - x][y] for x in range(n)) for y in range(n)]
     return rows
+# the leap's in-betweens, turned by an eighth: scaled up 8 times by
+# scale2x (EPX: the edges kept, no blur), turned, each pixel the sample at
+# its centre (as RotSprite does)
+def up2(rows):
+    h, w = len(rows), len(rows[0]); o = [[None] * (2 * w) for _ in range(2 * h)]
+    g = lambda y, x: rows[y][x] if 0 <= y < h and 0 <= x < w else '.'
+    for y in range(h):
+        for x in range(w):
+            P, A, B, C, D = g(y, x), g(y - 1, x), g(y, x + 1), g(y, x - 1), g(y + 1, x)
+            o[2 * y][2 * x] = C if C == A and C != D and A != B else P
+            o[2 * y][2 * x + 1] = A if A == B and A != C and B != D else P
+            o[2 * y + 1][2 * x] = C if D == C and D != B and C != A else P
+            o[2 * y + 1][2 * x + 1] = B if B == D and B != A and D != C else P
+    return [''.join(r) for r in o]
+def rotated(rows, q):
+    if q == int(q): return turned(rows, int(q))
+    big = up2(up2(up2(rows))); n = len(rows); c = n / 2
+    a = math.radians(q * 90); ca, sa = math.cos(a), math.sin(a)
+    out = []
+    for y in range(n):
+        r = ''
+        for x in range(n):
+            dx, dy = x + .5 - c, y + .5 - c
+            bx, by = int((ca * dx + sa * dy + c) * 8), int((-sa * dx + ca * dy + c) * 8)
+            r += big[by][bx] if 0 <= bx < n * 8 and 0 <= by < n * 8 else '.'
+        out.append(r)
+    return out
 
 # key poses beyond theseus.py's and minotaur.py's
 TK = dict(T.POSES)
@@ -63,8 +91,9 @@ TK['t_wb3'] = dict(fft=(15, 77), nft=(31, 77))
 # the horns gripped (the first acrobat), a dive over them, the handspring
 # upside down on his back (the second), the legs tucked coming down, the
 # landing behind him, arms flung out (the third); drawn upright, the
-# middle three turned a quarter, a half, three quarters (rot)
-TK['t_grab'] = dict(crouch=6, hip=(26, 47), neck=(31, 25), head=(34, 18), fsh=(32, 27), fel=(40, 25), fha=(48, 22),
+# middle three turned a quarter, a half, three quarters (rot); between
+# each two, their mix turned an eighth more (seven pictures in the air)
+TK['t_grab'] = dict(rot=0, crouch=6, hip=(26, 47), neck=(31, 25), head=(34, 18), fsh=(32, 27), fel=(40, 25), fha=(48, 22),
                     sword=(-35, 17), nsh=(28, 27), shield=(39, 33))
 TK['t_dive'] = dict(rot=1, crouch=0, hip=(27, 47), neck=(28, 23), head=(29, 16), fsh=(30, 26), fel=(33, 15), fha=(35, 5),
                     sword=(-85, 17), nsh=(25, 26), shield=(22, 36), fft=(30, 78), nft=(25, 78))
@@ -72,7 +101,7 @@ TK['t_hand'] = dict(rot=2, crouch=0, ik=0, hip=(27, 47), neck=(28, 23), head=(29
                     sword=(-100, 15), nsh=(25, 26), shield=(21, 34), fkn=(33, 60), fft=(26, 72), nkn=(31, 61), nft=(23, 73))
 TK['t_tuck'] = dict(rot=3, crouch=0, ik=0, hip=(26, 50), neck=(28, 26), head=(30, 19), fsh=(30, 29), fel=(37, 36), fha=(43, 40),
                     sword=(20, 16), nsh=(25, 29), shield=(30, 40), fkn=(38, 50), fft=(35, 66), nkn=(36, 53), nft=(32, 69))
-TK['t_land'] = dict(crouch=6, fsh=(30, 27), fel=(39, 24), fha=(47, 20), sword=(-40, 17), nsh=(23, 27), shield=(12, 31),
+TK['t_land'] = dict(rot=4, crouch=6, fsh=(30, 27), fel=(39, 24), fha=(47, 20), sword=(-40, 17), nsh=(23, 27), shield=(12, 31),
                     fft=(39, 77), nft=(13, 77))
 # a frame: (key a, key b, t, dx, active); a sequence: its name and frames
 def F(a, b=None, t=1.0, dx=0, act=False): return (a, b or a, t if b else 1.0, dx, act)
@@ -90,7 +119,8 @@ T_SEQ = [
     ('t_hurt',  [F('t_idle', 't_hurt', .5, -2), F('t_hurt', dx=-4), F('t_hurt', 't_idle', .5, -6), F('t_hurt', 't_idle', .8, -8)]),
     ('t_down',  [F('t_hurt'), F('t_hurt', 't_down', .5), F('t_down')]),
     ('t_win',   [F('t_idle', 't_win', .5), F('t_win')]),
-    ('t_leap',  [F('t_grab'), F('t_dive'), F('t_hand'), F('t_tuck'), F('t_land')]),
+    ('t_leap',  [F('t_grab'), F('t_grab', 't_dive', .5), F('t_dive'), F('t_dive', 't_hand', .5), F('t_hand'),
+                 F('t_hand', 't_tuck', .5), F('t_tuck'), F('t_tuck', 't_land', .5), F('t_land')]),
 ]
 M_SEQ = [
     ('m_idle',   [F('m_idle'), F('m_breath')]),
@@ -114,8 +144,8 @@ def pad(rows, left, right): return ['.' * left + r + '.' * right for r in rows]
 def t_frame(f, sword=True):
     a, b, t, dx, act = f
     p = mix(T.IDLE, TK[a], TK[b], t)
-    q = round(p.pop('rot', 0))
-    return turned(pad(T.theseus(sword_drawn=sword, **p), 8 + dx, 8 - dx), q)
+    q = round(p.pop('rot', 0) * 2) / 2
+    return rotated(pad(T.theseus(sword_drawn=sword, **p), 8 + dx, 8 - dx), q)
 def m_frame(f):
     a, b, t, dx, act = f
     p = mix(M.IDLE, MK[a], MK[b], t)

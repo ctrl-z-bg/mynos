@@ -1088,7 +1088,7 @@ screen Over picture "knossos/death.png" music death_m bank 0:
 # picture (a hero's bones by a column, his crested helmet, his shield),
 # a quarter of the screen, kept in bank 1 (the room's pictures' and the
 # songs': room there)
-screen Lost picture "knossos/lost.png" data 1 music death_m bank 4:
+screen Lost picture "knossos/lost.png" data 0 music death_m bank 4:
     after 1: log "lost"
     color light_red on black
     text center 14, "MANY ENTERED..."
