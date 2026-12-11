@@ -170,7 +170,8 @@ browsers.
       Open gives a ring of three I420 pictures, the driver's, lent to
       mediad, filled while its `wanted` is 1. `tests/camera/testcam` is
       a test camera (as `tonemic` a test microphone): colour bars, a
-      square, the picture's number. A USB video class driver later.
+      square, the picture's number. `services/uvc/uvcd` is a USB camera's
+      (the USB Video Class, YUY2; doc/decisions/usb.md, choice 4b).
     - **mediad** opens the camera at 640x360, 15 a second, while
       something wants its pictures, and closes it two seconds after the
       last is done: a session showing it (`camera_attach`: a raw I420

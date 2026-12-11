@@ -452,7 +452,8 @@ as in 9.1. In a session, `~.` at the start of a line closes it.
 
 **Copying files.** `sshd` also serves SFTP, so your computer's `scp`
 and `sftp` reach MyNOS's files: `scp -P 2222 notes.txt alice@127.0.0.1:`
-puts the file in `/disk`. From MyNOS, `scp` copies to and from any SSH
+puts the file in `/disk`, and on Linux `sshfs -p 2222
+alice@127.0.0.1:/disk ~/mynos` makes `/disk` a folder of your computer. From MyNOS, `scp` copies to and from any SSH
 server, `-r` whole folders:
 
 ```

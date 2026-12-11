@@ -28,7 +28,8 @@
 
 #define PAGE 4096
 #define BULK_MAX 65536                /* a bulk transfer's bytes, at most */
-#define ISO_MAX 1024                  /* an isochronous packet's, at most */
+#define ISO_MAX 3072                  /* an isochronous packet's, at most (a high-speed
+                                         endpoint's three transactions of 1024: a camera's) */
 
 #define USB_DONE    0
 #define USB_STALLED 6
@@ -90,6 +91,7 @@ struct stream {
   struct dev * d;
   int iface, interval;                /* interval: 2^n x 125 us */
   int max, nominal;                   /* a packet's bytes: at most, usually */
+  int framed;                         /* packets kept: each with its length (usb/1's stream, packet -1) */
   void * x;                           /* the controller's own */
   mynos_msg_t * shm;                  /* the class driver's ring, once it streams */
   struct mynos_usb_ring_header * h;
