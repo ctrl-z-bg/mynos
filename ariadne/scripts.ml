@@ -514,6 +514,9 @@ let forced_layout_of f =
            | [] -> ()
            | l -> Mynos.log (Printf.sprintf "ariadne forced abs: %s\n" (String.concat ", " (List.filteri (fun i _ -> i < 10) l |> List.map (fun (k, c, t, r, p) ->
                Printf.sprintf "%s %d (%.0f ms, %d laid out, %d replayed)" k c t r p)))));
+          List.iteri (fun i (t, n, m, d) -> if i < 12 then
+                         Mynos.log (Printf.sprintf "ariadne forced rule: %.0f ms, %d tests, %d matched: %s\n" (d *. 1000.) n m t))
+            (Style.take_rule_prof ());
           (* (in lines of 8: the log's lines are cut at 255 bytes) *)
           let rec lines l = match List.filteri (fun i _ -> i < 8) l with
             | [] -> ()

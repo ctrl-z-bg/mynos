@@ -2659,6 +2659,36 @@ let profiling = ref false
 let last_prof_vals : (string * float) list ref = ref []
 (* its clock (the core has no Unix: Scripts gives it the wall clock) *)
 let prof_clock : (unit -> float) ref = ref Sys.time
+(* (profiling: each rule's tests, matches and time, s, by its sheet and
+   place; its selector as text, roughly, for the log) *)
+let rule_prof : (int * int, string * int ref * int ref * float ref) Hashtbl.t = Hashtbl.create 256
+let rule_prof_lock = Mutex.create ()
+let sel_text (c : Selector.complex) =
+  let open Selector in
+  let rec simple = function
+    | Universal -> "*" | Type t -> t | Id i -> "#" ^ i | Class c -> "." ^ c
+    | Attr (n, _, v, _) -> "[" ^ n ^ (if v = "" then "" else "=" ^ v) ^ "]"
+    | Not l -> ":not(" ^ String.concat "," (List.map complex l) ^ ")"
+    | Is l -> ":is(" ^ String.concat "," (List.map complex l) ^ ")"
+    | Where l -> ":where(" ^ String.concat "," (List.map complex l) ^ ")"
+    | Has rels -> ":has(" ^ String.concat "," (List.map (fun (_, c) -> complex c) rels) ^ ")"
+    | Pseudo_element p -> "::" ^ p | Host _ -> ":host" | Root -> ":root"
+    | First_child -> ":first-child" | Last_child -> ":last-child" | Nth_child _ -> ":nth-child" | Hover -> ":hover"
+    | Focus -> ":focus" | Empty -> ":empty" | Defined -> ":defined" | Never -> ":never" | _ -> ":pc"
+  and complex c =
+    let b = Buffer.create 32 in
+    Array.iteri (fun i comp ->
+        if i > 0 then Buffer.add_string b (match c.combs.(i - 1) with
+            | Descendant -> " " | Child -> ">" | Next -> "+" | Subsequent -> "~");
+        List.iter (fun x -> Buffer.add_string b (simple x)) comp) c.comps;
+    Buffer.contents b in
+  let t = complex c in
+  if String.length t > 70 then String.sub t 0 70 else t
+let take_rule_prof () =
+  Mutex.protect rule_prof_lock (fun () ->
+      let l = Hashtbl.fold (fun _ (t, n, m, d) acc -> (t, !n, !m, !d) :: acc) rule_prof [] in
+      Hashtbl.reset rule_prof;
+      List.sort (fun (_, _, _, a) (_, _, _, b) -> compare b a) l)
 (* (declarations_for's parts, profiling: the rules tried, the style
    attribute parsed, the rest: s) *)
 let p_take_t = ref 0. and p_inline_t = ref 0. and p_inline_n = ref 0 and p_rest_t = ref 0.
@@ -2671,7 +2701,19 @@ let declarations_for ?(filter = Hashtbl.create 1) ?pseudo ix (n : Dom.node) =
   let q0 = if prof then !prof_clock () else 0. in
   let candidates = ref [] in
   let take l = List.iter (fun r ->
-      if (pseudo = None || r.pseudo = pseudo) && may_match filter r && ((if !profiling then incr p_tests); Selector.matches r.sel n) then
+      if (pseudo = None || r.pseudo = pseudo) && may_match filter r
+         && (if not prof then Selector.matches r.sel n
+             else begin
+               incr p_tests;
+               let t0 = !prof_clock () in
+               let m = Selector.matches r.sel n in
+               let dt = !prof_clock () -. t0 in
+               Mutex.protect rule_prof_lock (fun () ->
+                   match Hashtbl.find_opt rule_prof (r.sheet, r.order) with
+                   | Some (_, k, h, d) -> incr k; (if m then incr h); d := !d +. dt
+                   | None -> Hashtbl.replace rule_prof (r.sheet, r.order) (sel_text r.sel, ref 1, ref (if m then 1 else 0), ref dt));
+               m
+             end) then
         candidates := r :: !candidates) l in
   take ix.any;
   (match Dom.attr n "id" with Some i -> take (Option.value (Hashtbl.find_opt ix.by_id i) ~default:[]) | None -> ());
