@@ -4808,3 +4808,24 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   retro merged into next (the owner, 2026-12-11: the packages are
   published from next now, main being behind it): msx 2.7, zxspectrum
   1.6, zeta 0.8 over next's 2.6, 1.5, 0.7.
+- **2026-12-11** — msx 2.7, zxspectrum 1.6 and zeta 0.8 published
+  (mynos-packages b7f64ed, from next 0c967686), on the owner's go: only
+  those three, every other package as it was (a hand-made PKG_SRC: the
+  published index.json with their entries replaced). msx and zxspectrum
+  native for AArch64 too, for 2.0 and for 1.0; 1.0's built from dbdc045c
+  with Gamepad added (local branch gen10-gamepad 6144411c: msx and
+  zxspectrum need it since 433763dc). Both tried in QEMU AArch64, each
+  generation's MyNOS installing them from a local copy of the repository
+  and running their benches (MSX2 westen 100 frames a second on 2.0, 109
+  on 1.0). pkg-publish.sh would have put ariadne 0.11 in index-1.0.json
+  (it needs 2.0.1's primitives) and deleted 0.10's archive: both kept as
+  they were; the natives uploaded by hand, no release asset deleted.
+- **2026-12-11** — `tools/pkg-publish.sh` (mynos-g9m1): each
+  generation's index lists the bytecode packages that run on it (their
+  `min_mynos`, and their primitives against
+  `tools/primitives-GENERATION.txt`), else keeps its own entry and
+  archive; with NATIVE only the published packages' old release assets
+  are pruned; `DRY_RUN=1` publishes into a copy of the clone and prints
+  what would change. `tests/pkgpublish/run.sh` (host, gh stubbed): all
+  checks passed.
+
