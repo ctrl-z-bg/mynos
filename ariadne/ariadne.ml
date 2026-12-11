@@ -778,7 +778,7 @@ let load ?post ?html ?base_url ?framed ?frame ?(tab = 0) ?parent ?agent ?(sandbo
         | None -> -1
       with _ -> -1 in
     let mine = try fst (Mynos.faults (Unix.getpid ())) * 4 / 1024 with _ -> -1 in
-    trace "page %s: heap %d MB, free %d MB; faulted in since started (a running total, not held): jsd %d MB, ariadne %d MB" url
+    milestone "page %s: heap %d MB, free %d MB; faulted in since started (a running total, not held): jsd %d MB, ariadne %d MB" url
       ((Gc.quick_stat ()).Gc.heap_words * (Sys.word_size / 8) / 1_048_576) free (taken "js") mine
   end;
   milestone "page %s: load %.0f, decode %.0f, parse %.0f, css %.0f ms (%d sheets), scripts %.0f ms" url
