@@ -72,8 +72,10 @@ packet into (or out of) a ring shared with the class driver, as soundd's
 `open_shared` does, with the same two counters. The controller never
 writes to the class driver's memory: usbd's DMA buffers are its own.
 
-usbd looks at its events every 5 ms, so it keeps 32 packets queued on an
-isochronous endpoint: it may be 30 ms late before one is lost. Packets
+usbd looks at its events every 5 ms, and keeps 96 ms of packets queued on
+an isochronous endpoint (up to 1024): it may be 90 ms late before one is
+lost (a busy machine: a call's encoding, a page's scripts, starved it of
+30 ms now and then, when 32 were queued). Packets
 lost or failed are counted in the ring's header, and a recording's are
 replaced with silence, so that time does not slip.
 
@@ -83,7 +85,8 @@ with `packet` -1 is *framed*: each packet goes into the ring whole, after
 4 bytes of its length, and a lost one is a header alone, marked lost
 (mynos_usb.h). A high-speed camera's packets are up to three transactions
 of 1024 bytes a microframe (xHCI's burst count and last burst's packets
-set for them); 32 ms of them stay queued, 256 packets.
+set for them); 96 ms of them stay queued, 768 packets, the ring of
+1024 four pages.
 
 ### 4b. Cameras are their own process, `uvcd`
 

@@ -1217,7 +1217,7 @@ static void handle(int ch, int caller, const void * msg, unsigned int len)
     mynos_msg_t * m = NULL;
     struct stream * st = NULL;
     END();
-    if (size < PAGE || size > 1 << 20 || (size & (size - 1))) { reply_error(ch, "a ring of 4 KB to 1 MB, a power of 2"); return; }
+    if (size < PAGE || size > 1 << 22 || (size & (size - 1))) { reply_error(ch, "a ring of 4 KB to 4 MB, a power of 2"); return; }
     /* the ring: the next message (the lock let go meanwhile: all looked
        up again after) */
     pthread_mutex_unlock(&lock);

@@ -166,7 +166,7 @@ struct trb { unsigned long param; unsigned int status, control; };
 #define C_SIA             (1u << 31)  /* isochronous: as soon as possible */
 
 #define RING 64                       /* TRBs a ring, the last a link */
-#define ISO_RING (PAGE / 16)          /* an isochronous endpoint's: a page of them */
+#define ISO_RING (4 * PAGE / 16)      /* an isochronous endpoint's: four pages of them, 1024 */
 
 struct ring {
   volatile struct trb * t;
@@ -177,14 +177,14 @@ struct ring {
 /* a ring empty, as new */
 static void ring_clear(struct ring * r, int n)
 {
-  memset((void *)r->t, 0, PAGE);
+  memset((void *)r->t, 0, (size_t)n * sizeof *r->t);
   r->i = 0;
   r->cycle = 1;
   r->n = n;
   r->t[n - 1].param = r->bus;
   r->t[n - 1].status = 0;
   r->t[n - 1].control = TRB_TYPE(T_LINK) | C_TOGGLE;
-  cache_clean(r->t, PAGE);
+  cache_clean((void *)r->t, (unsigned long)n * sizeof *r->t);
 }
 
 /* a ring's page (kept, if it has one), empty */
@@ -406,7 +406,7 @@ static int status_of(int cc)
    TRB's place in the ring), about AHEAD_MS of them queued. */
 
 #define MAXSTREAM 4
-#define AHEAD_MS 32
+#define AHEAD_MS 96
 
 struct xstream {
   int used, dci;
@@ -483,7 +483,7 @@ static int iso_open(struct stream * st, const unsigned char * e, const char ** w
   if (i == MAXSTREAM) { *why = "too many streams"; return -1; }
   xs = &xstreams[i];
   if (!xs->buf) xs->buf = dma(ISO_RING * ISO_MAX / PAGE, &xs->buf_bus);
-  if (!xs->ring.t) xs->ring.t = dma(1, &xs->ring.bus);
+  if (!xs->ring.t) xs->ring.t = dma(ISO_RING * 16 / PAGE, &xs->ring.bus);
   if (!xs->buf || !xs->ring.t) { *why = "no DMA memory"; return -1; }
   ring_clear(&xs->ring, ISO_RING);
   xs->st = st;
