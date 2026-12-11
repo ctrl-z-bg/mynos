@@ -38,7 +38,7 @@ let read gen = function
   (* a write kept back (jsd.c's batch): made on the copy now, its answer
      (or its error: (3, [the message]), as Ariadne's would be thrown); a
      node the copy lacks: Ariadne's, now *)
-  | (("setAttr" | "removeAttr") as op) :: sid :: args ->
+  | (("setAttr" | "removeAttr" | "create" | "createText") as op) :: sid :: args ->
     let c = copy_of sid in
     (match c.t with
      | _ when c.off -> (2, [])
@@ -66,6 +66,11 @@ let apply gen sid entries =
 
 (* a session gone (its context destroyed): its copy dropped *)
 let forget sid = Hashtbl.remove (Domain.DLS.get copies_key) sid
+
+(* the nodes the copies make (create, createText: kept back, sent to
+   Ariadne as "made" with their ids) numbered from 2^40, a range Ariadne's
+   counter never reaches (Dom.next_id) *)
+let () = Atomic.set Dom.next_id (1 lsl 40)
 
 let () =
   ignore (Thread.self ());   (* the threads library: jsd's front thread registers *)

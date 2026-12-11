@@ -1292,6 +1292,18 @@ let rec call_ t op (args : string list) : string list =
   | "setQuirks", [ d; q ] ->
     Dom.set_quirks (node t d) (match q with "quirks" -> Dom.Quirks | "limited" -> Dom.Limited_quirks | _ -> Dom.No_quirks); []
   | "create", [ d; name ] -> h (Nodes.create_element_simple (node t d) name)
+  (* a node jsd's copy made (libdom: its batch, mynos-cizl.9): made here
+     too, under the id the copy gave it (from 2^40: Dom.with_id), the page's
+     handle to it the same on both sides; known to the copy already *)
+  | "made", id :: (("create" | "createText" | "createComment" | "createNS") as op) :: rest ->
+    (match int_of_string_opt id with
+     | Some i when i >= 1 lsl 40 ->
+       let r = Dom.with_id i (fun () -> call_ t op rest) in
+       (match t.copy with
+        | Some c -> Mutex.protect copies_lock (fun () -> Hashtbl.replace c.known i (); Hashtbl.remove c.dirty i)
+        | None -> ());
+       r
+     | _ -> fail "made: not a copy's id: %s" id)
   | "createNS", [ d; ns; qname ] -> h (Nodes.create_element_ns (node t d) (Some ns) qname)
   | "createText", [ d; s ] -> h (Nodes.made (node t d) (Dom.text s))
   | "createCdata", [ d; s ] -> h (Nodes.made (node t d) (Dom.cdata s))

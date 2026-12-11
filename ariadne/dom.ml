@@ -29,7 +29,13 @@ type node = {
   mutable shadow : node option;       (* a shadow host: its shadow root *)
 }
 
-let next_id = ref 0
+(* the nodes' ids, from one counter (atomic: nodes are made in several
+   domains, a jsd's pages' too); jsd's copies of the trees (libdom) count
+   from 2^40, a range Ariadne's never reaches, the nodes they make sent to
+   Ariadne under the same ids ([with_id]) *)
+let next_id = Atomic.make 0
+(* (an id given to the next node made in this domain: [with_id]) *)
+let given_id : int option ref Domain.DLS.key = Domain.DLS.new_key (fun () -> ref None)
 (* the tree's changes, by anyone (scripts, the parser): a count that moves
    at each insertion, removal, text replaced or appended, shadow root
    attached, slot assignment changed. The layout's cache looks at the
@@ -76,9 +82,16 @@ let touch n = if Atomic.get watched > 0 then !on_touch n false
 let touch_kids n = if Atomic.get watched > 0 then !on_touch n true
 
 let make kind =
-  incr next_id;
-  { id = !next_id; kind; parent = None; first_child = None; last_child = None;
+  let g = Domain.DLS.get given_id in
+  let id = match !g with Some i -> g := None; i | None -> Atomic.fetch_and_add next_id 1 + 1 in
+  { id; kind; parent = None; first_child = None; last_child = None;
     prev = None; next = None; content = None; cls = None; owner = None; host = None; shadow = None }
+
+(* [f]'s first node made under [id] (a node jsd's copy made: libdom) *)
+let with_id id f =
+  let g = Domain.DLS.get given_id in
+  g := Some id;
+  Fun.protect ~finally:(fun () -> g := None) f
 
 let document ?(ctype = "text/html") () = make (Document { quirks = No_quirks; ctype })
 let fragment () = make Fragment

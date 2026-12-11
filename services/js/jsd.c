@@ -1142,7 +1142,13 @@ static const char * const copy_ops[] = {
   "byId", "byTag", "byClass", "matches", "closest", "query", "queryAll", "queryAllDeep", NULL
 };
 static char copy_digest[64];
-static const char * const batch_ops[] = { "setAttr", "removeAttr", NULL };
+static const char * const batch_ops[] = { "setAttr", "removeAttr", "create", "createText", NULL };
+/* (those that make a node: the copy's id in the batch, Ariadne making it
+   under the same: "made", the id, then the call) */
+static int makes_node(const char * op, size_t n)
+{
+  return (n == 6 && !memcmp(op, "create", 6)) || (n == 10 && !memcmp(op, "createText", 10));
+}
 
 /* "LEN:" and the bytes, at the end of [*b] */
 static int put_field(char ** b, size_t * len, size_t * cap, const char * s, size_t n)
@@ -1325,6 +1331,8 @@ static int copy_answer(JSContext * cx, struct context * c, int argc, JSValueCons
   const char * s[16];
   size_t n[16];
   int i, k, code = 2, tries;
+  char made_id[32];
+  made_id[0] = 0;
   if (argc < 2 || argc > 16 || c->dom_svc < 0) return 0;
   for (i = 0; i < argc; i++)
     if (!(s[i] = JS_ToCStringLen(cx, &n[i], argv[i]))) { while (--i >= 0) JS_FreeCString(cx, s[i]); return 0; }
@@ -1357,8 +1365,13 @@ static int copy_answer(JSContext * cx, struct context * c, int argc, JSValueCons
         JSValue a = JS_NewArray(cx);
         uint32_t j = 0;
         value l = Field(r, 1);
-        for (; l != Val_emptylist; l = Field(l, 1))
+        for (; l != Val_emptylist; l = Field(l, 1)) {
+          if (j == 0 && caml_string_length(Field(l, 0)) < sizeof made_id) {
+            memcpy(made_id, String_val(Field(l, 0)), caml_string_length(Field(l, 0)));
+            made_id[caml_string_length(Field(l, 0))] = 0;
+          }
           JS_SetPropertyUint32(cx, a, j++, JS_NewStringLen(cx, String_val(Field(l, 0)), caml_string_length(Field(l, 0))));
+        }
         *out = a;
       }
       CAMLdrop;
@@ -1377,7 +1390,10 @@ static int copy_answer(JSContext * cx, struct context * c, int argc, JSValueCons
     {
       char * item = NULL;
       size_t il = 0, ic = 0;
-      int ok = put_field(&item, &il, &ic, s[0], n[0]);
+      int ok = 1;
+      if (makes_node(s[0], n[0]))
+        ok = made_id[0] && put_field(&item, &il, &ic, "made", 4) && put_field(&item, &il, &ic, made_id, strlen(made_id));
+      ok = ok && put_field(&item, &il, &ic, s[0], n[0]);
       for (i = 2; i < argc && ok; i++) ok = put_field(&item, &il, &ic, s[i], n[i]);
       if (ok && put_field(&rs->batch, &rs->batch_len, &rs->batch_cap, item, il)) { rs->batch_n++; copy_batched++; }
       else code = 2;   /* (out of memory: Ariadne's, now; the copy has it already, the same) */
