@@ -67,7 +67,7 @@ Hello from a FAT disk!
    ...
    38.346     0.309  sh(24) -> registry(2)  registry/1 Lookup "fatfs"  =>  Ok 25
    ...
-   93.426     0.545  sh(24) -> fatfs(22)  fs/1 Open ("hello.txt", 0)  =>  Ok 11
+   93.426     0.545  sh(24) -> fatfs(22)  fs/1 Open ("home/user/hello.txt", 0)  =>  Ok 11
    98.587     0.266  sh(24) -> fatfs(22)  fs/1 Read (11, 16384)  =>  Ok "Hello from a FAT disk! "
    98.960     0.172  sh(24) -> fatfs(22)  fs/1 Read (11, 16384)  =>  Ok ""
    99.376     0.152  sh(24) -> fatfs(22)  fs/1 Read (11, 16384)  =>  Ok ""

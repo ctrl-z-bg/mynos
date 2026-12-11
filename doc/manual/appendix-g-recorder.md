@@ -361,11 +361,11 @@ is the real output of the build of 2026-11-18, cut where marked:
   ...                (2 seeks, 42 reads: the 681,968 bytes of ocamlrun, to start sh)
    13.585     0.058  trace(14) -> memrofsd(3)  fs/1 Close 3  =>  Ok
    31.751     0.211  sh(15) -> registry(2)  registry/1 Lookup "fatfs"  =>  Ok 21
-   32.568     0.567  sh(15) -> fatfs(8)  fs/1 Open ("bin/ocamlrun", 0)  =>  Error "not_found"
+   32.568     0.567  sh(15) -> fatfs(8)  fs/1 Open ("local/bin/ocamlrun", 0)  =>  Error "not_found"
    34.782     0.100  sh(15) -> registry(2)  registry/1 Lookup "memrofs"  =>  Ok 16
    34.957     0.081  sh(15) -> memrofsd(3)  fs/1 Open ("ocamlrun", 0)  =>  Ok 3
   ...                (sh, starting, reads its own bytecode)
-   77.137     0.521  sh(15) -> fatfs(8)  fs/1 Open ("hello.txt", 0)  =>  Ok 4
+   77.137     0.521  sh(15) -> fatfs(8)  fs/1 Open ("home/user/hello.txt", 0)  =>  Ok 4
    77.825     0.124  sh(15) -> fatfs(8)  fs/1 Seek (4, 0, 1)  =>  Ok 0
    78.290     0.123  sh(15) -> fatfs(8)  fs/1 Seek (4, 0, 2)  =>  Ok 23
    78.504     0.132  sh(15) -> fatfs(8)  fs/1 Seek (4, 0, 0)  =>  Ok 0
@@ -447,7 +447,7 @@ then opens the System window with `--lesson`, which shows only the
 processes named in `show` and attaches each `note` to the **first step
 whose description contains the pattern** before the `|`. The description
 is the step in words, as `Tracer` decodes it:
-`sh(15) -> fatfs(8)  fs/1 Open ("hello.txt", 0)`, `IRQ 9 -> netd(9)`,
+`sh(15) -> fatfs(8)  fs/1 Open ("home/user/hello.txt", 0)`, `IRQ 9 -> netd(9)`,
 `spawn of hello(16), by sh(15)`, `exit of sh(15): exit, status 0`. A
 pattern is therefore written against the decoder's own output: `fs/1
 Open ("init.rc"` matches the opening of that file, `IRQ 9` the network

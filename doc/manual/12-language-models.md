@@ -416,7 +416,7 @@ mynos:/$ trace calls /tmp/agent.trc
        ms      took  call
     1.743            # agent(32): model call 1
     2.435    27.465  agent(32) -> llmd(11)  llm/1 Chat ""  =>  Ok
-    3.260     0.679    llmd(11) -> fatfs(22)  fs/1 Open ("llm.env", 0)  =>  Ok 31
+    3.260     0.679    llmd(11) -> fatfs(22)  fs/1 Open ("etc/secrets/llm.env", 0)  =>  Ok 31
    ...
    19.412     0.104    llmd(11) -> registry(2)  registry/1 Lookup "net"  =>  Ok 22
    20.024     3.069    llmd(11) -> netd(9)  net/1 Connect ("10.0.2.2", 47592)  =>  Ok 1

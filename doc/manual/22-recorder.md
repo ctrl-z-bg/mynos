@@ -119,7 +119,7 @@ $ tracecall.byte /home/user/hello.txt
        ms      took  call
     0.390            # tracecall(17): open /home/user/hello.txt
     0.874     0.527  tracecall(17) -> registry(2)  registry/1 Lookup "fatfs"  =>  Ok 20
-    1.701     1.803  tracecall(17) -> fatfs(8)  fs/1 Open ("hello.txt", 0)  =>  Ok 3
+    1.701     1.803  tracecall(17) -> fatfs(8)  fs/1 Open ("home/user/hello.txt", 0)  =>  Ok 3
     3.744     0.251  tracecall(17) -> fatfs(8)  fs/1 Seek (3, 0, 1)  =>  Ok 0
     4.530     0.208  tracecall(17) -> fatfs(8)  fs/1 Seek (3, 0, 2)  =>  Ok 23
     4.873     0.168  tracecall(17) -> fatfs(8)  fs/1 Seek (3, 0, 0)  =>  Ok 0
