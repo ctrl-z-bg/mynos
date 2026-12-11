@@ -1188,7 +1188,9 @@ int open(const char * path, int flags, ...)
   if (flags & O_TRUNC)  f |= FS_O_TRUNC;
   if (flags & O_APPEND) f |= FS_O_APPEND;
   if ((flags & (O_CREAT | O_EXCL)) == (O_CREAT | O_EXCL)) f |= FS_O_EXCL;
-  f |= FS_O_PIPE;           /* we know them (tmpfs's; others ignore it) */
+  /* we know pipes: tmpfs makes them (told only to it: the others' opens
+     stay as they were, as the recorder shows them) */
+  if (!strcmp(fservices[s].name, TMPFS_SERVICE)) f |= FS_O_PIPE;
   fs_start(&w, FS_OPEN);
   wire_put_cstring(&w, name);
   wire_put_int(&w, f);
