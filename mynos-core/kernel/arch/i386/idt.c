@@ -68,11 +68,17 @@ void init_idt() {
   set_vector(_int8, 8, D_PRESENT + D_INT);
   set_vector(_int9, 9, D_PRESENT + D_INT);
   set_vector(_int10, 10, D_PRESENT + D_INT);
+  set_vector(_int11, 11, D_PRESENT + D_INT);  /* until 2026-12: none, so a
+                                       #NP became a double fault (mynos-sz9z) */
   set_vector(_int12, 12, D_PRESENT + D_INT);
   set_vector(_int13, 13, D_PRESENT + D_INT);
   set_vector(_page_fault_handler_TRAP, 14, D_PRESENT + D_INT);
   set_vector(_int15, 15, D_PRESENT + D_INT);
   set_vector(_int16, 16, D_PRESENT + D_INT);
+  /* the SSE exceptions, which fpu_init enables (CR4.OSXMMEXCPT): until
+     2026-12 vector 19 was int_null's iret, and the faulting instruction
+     ran again for ever (mynos-sz9z) */
+  set_vector(_int19, 19, D_PRESENT + D_INT);
 
   set_vector(_linux_syscalls_trap_TRAP, 0x80, D_PRESENT + D_INT + D_DPL3);
 
@@ -218,4 +224,8 @@ void _int15() {
 
 void _int16(uint32_t cs) {
   exception("int16: Coprocessor error", (uint32_t)__builtin_return_address(0), cs);
+}
+
+void _int19(uint32_t cs) {
+  exception("int19: SIMD floating-point exception", (uint32_t)__builtin_return_address(0), cs);
 }

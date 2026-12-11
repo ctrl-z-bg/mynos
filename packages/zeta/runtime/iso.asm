@@ -55,9 +55,32 @@ zi_cell:
 
 ;@@ zi_block
 ;@deps zi_vars zx_ula_addr
+;@if ZIFACE
+;@deps zi_fsel zi_fpaint
+;@endif
+;@if ZIBLK
+;@deps zi_mapb
+;@ram zi_bhome 1
+;@endif
 ; A = a block (1-255): drawn at the cell (zi_cx, zi_cy, zi_cz) through its
-; mask, its lines off the screen left out
+; mask, its lines off the screen left out (a painted one: its base, then
+; its face painted over it). ZIBLK: the pictures' bank mapped meanwhile
 zi_block:
+;@if ZIBLK
+    push af
+    ld a,(rv_bank)
+    ld (zi_bhome),a
+    ld a,ZI_BLKB
+    call zi_mapb
+    pop af
+    call .b
+    ld a,(zi_bhome)
+    jp zi_mapb
+.b:
+;@endif
+;@if ZIFACE
+    call zi_fsel
+;@endif
     dec a                   ; its picture: zi_blocks + 224 (A - 1)
     ld l,a
     ld h,0
@@ -100,6 +123,9 @@ zi_block:
     or a
     sbc hl,de
     djnz .dz
+;@if ZIFACE
+    ld (zi_ftop),hl
+;@endif
     ld b,28
 .row:
     push bc
@@ -135,6 +161,15 @@ zi_block:
     inc hl
     pop bc
     djnz .row
+;@if ZIFACE
+    ld a,(zi_fon)
+    or a
+    ret z
+    xor a
+    ld (zi_fmode),a
+    ld a,(zi_col)
+    jp zi_fpaint
+;@endif
     ret
 
 ;@@ zi_draw
@@ -291,6 +326,12 @@ zi_mul:
 
 ;@@ zi_blit
 ;@deps zi_ovars zi_mul
+;@if ZIONCE
+;@deps zi_srow
+;@ram zi_bconv 1
+;@ram zi_srowb 8
+;@ram zi_snext 2
+;@endif
 ; a picture (zi_bsrc: zi_bh lines of zi_bw bytes, each a mask and a
 ; picture) at column zi_bcol (signed), line zi_blin (16 bits, signed)
 ; into zi_buf, the rectangle's [zi_rc0, zi_rc1) x [zi_rl0, zi_rl1),
@@ -363,8 +404,18 @@ zi_blit:
     ret c
     ret z
     ld (zi_rows),a
-    ; the source: bsrc + r0 x 2 bw + soff
+    ; the source: bsrc + r0 x 2 bw + soff (once, converted as drawn:
+    ; bsrc + r0 x 2 sw, its lines' own width)
     ld a,(zi_bw)
+;@if ZIONCE
+    ld e,a
+    ld a,(zi_bconv)
+    or a
+    ld a,e
+    jr z,.sw
+    ld a,(zi_sw)
+.sw:
+;@endif
     add a,a
     ld e,a
     ld a,c
@@ -372,10 +423,16 @@ zi_blit:
     call zi_mul
     ld de,(zi_bsrc)
     add hl,de
+;@if ZIONCE
+    ld a,(zi_bconv)
+    or a
+    jr nz,.nso
+;@endif
     ld a,(zi_soff)
     ld e,a
     ld d,0
     add hl,de
+.nso:
     pop bc
     push hl                 ; the source
     ; the destination: zi_buf + (blin + r0 - rl0) x pitch + column
@@ -398,6 +455,11 @@ zi_blit:
     ld de,zi_buf
     add hl,de               ; HL = the destination
     pop de                  ; DE = the source
+;@if ZIONCE
+    ld a,(zi_bconv)
+    or a
+    jp nz,.conv
+;@endif
     ld a,(zi_rows)
 .row:
     push af
@@ -434,6 +496,49 @@ zi_blit:
     dec a
     jr nz,.row
     ret
+;@if ZIONCE
+.conv:
+    ; each line shifted and flipped into zi_srowb, drawn from its byte b0
+    ld a,(zi_rows)
+.crow:
+    push af
+    push hl                 ; the destination
+    ex de,hl                ; HL: the line (once)
+    ld de,zi_srowb
+    call zi_srow            ; HL: the next line
+    ld (zi_snext),hl
+    ld a,(zi_soff)
+    ld e,a
+    ld d,0
+    ld hl,zi_srowb
+    add hl,de
+    ex de,hl                ; DE: its bytes from b0
+    pop hl
+    push hl
+    ld a,(zi_bn)
+    ld b,a
+.cb:
+    ld a,(de)               ; the mask
+    and (hl)
+    inc de
+    ld c,a
+    ld a,(de)               ; the picture
+    or c
+    ld (hl),a
+    inc de
+    inc hl
+    djnz .cb
+    pop hl
+    ld a,(zi_pitch)
+    ld e,a
+    ld d,0
+    add hl,de
+    ld de,(zi_snext)
+    pop af
+    dec a
+    jr nz,.crow
+    ret
+;@endif
 
 ;@@ zi_bpic
 ;@deps zi_vars zi_ovars
@@ -490,10 +595,28 @@ zi_bpic:
 
 ;@@ zi_rect
 ;@deps zi_vars zi_ovars zi_cell zi_bpic zi_blit zi_robjs zi_mul zx_ula_addr
+;@if ZIFACE
+;@deps zi_fsel zi_fpaint
+;@endif
+;@if ZIBLK
+;@deps zi_mapb
+;@ram zi_rhome 1
+;@endif
 ; the rectangle [zi_rc0, zi_rc1) x [zi_rl0, zi_rl1) drawn again: in
 ; zi_buf, the flat blocks, then the others and the objects by depth, then
-; copied to the screen
+; copied to the screen (ZIBLK: the blocks' bank mapped meanwhile, the
+; objects' put back after each)
 zi_rect:
+;@if ZIBLK
+    ld a,(rv_bank)
+    ld (zi_rhome),a
+    ld a,ZI_BLKB
+    call zi_mapb
+    call .r
+    ld a,(zi_rhome)
+    jp zi_mapb
+.r:
+;@endif
     ld a,(zi_rc0)
     ld b,a
     ld a,(zi_rc1)
@@ -669,8 +792,22 @@ zi_rect:
     and 1
     jp z,.nocell
     ld a,c
+;@if ZIFACE
+    call zi_fsel
+;@endif
     call zi_bpic
     call zi_blit
+;@if ZIFACE
+    ld a,(zi_fon)           ; a painted block: its face over it
+    or a
+    jr z,.nocell
+    ld hl,(zi_blin)
+    ld (zi_ftop),hl
+    ld a,1
+    ld (zi_fmode),a
+    ld a,(zi_bcol)
+    call zi_fpaint
+;@endif
 .nocell:
     ld hl,(zi_cp)
     ld de,ZI_X*ZI_Y
@@ -747,19 +884,19 @@ zi_robjs:
     push bc
     ld a,(ix+ZIO_USED)
     or a
-    jr z,.next
+    jp z,.next
     ld a,(zi_s)
     cp ZI_X+ZI_Y-1
     ld a,(ix+ZIO_KEY)
     jr z,.last
     ld hl,zi_s
     cp (hl)
-    jr nz,.next
+    jp nz,.next
     jr .draw
 .last:
     ld hl,zi_s
     cp (hl)
-    jr c,.next              ; (before it: drawn already)
+    jp c,.next              ; (before it: drawn already)
 .draw:
     ld l,(ix+ZIO_SRC)
     ld h,(ix+ZIO_SRC+1)
@@ -781,6 +918,32 @@ zi_robjs:
     inc hl
     ld a,(hl)
     ld (zi_bh),a
+;@if ZIONCE
+    ; (once: shifted and flipped as drawn, the record's first byte saying
+    ; how; composed ones ready)
+    push hl
+    ld a,(ix+ZIO_USED)
+    ld c,a
+    and 16
+    jr nz,.rd
+    ld a,c
+    and 8
+    ld (zi_sf),a
+    ld a,c
+    and 6
+    jr z,.s0
+    add a,(zi_shtab >> 8) - 2
+.s0:
+    ld (zi_ss),a
+    ld a,(zi_bw)
+    dec a
+    ld (zi_sw),a
+    ld a,1
+.rd:
+    and 1
+    ld (zi_bconv),a
+    pop hl
+;@endif
 ;@if ZIBANKS
     inc hl
     inc hl
@@ -792,11 +955,16 @@ zi_robjs:
     push ix
     call zi_blit
     pop ix
+;@if ZIONCE
+    xor a
+    ld (zi_bconv),a
+;@endif
 .next:
     ld de,ZIO_SIZE
     add ix,de
     pop bc
-    djnz .o
+    dec b
+    jp nz,.o
 ;@if ZIBANKS
     ld a,(zi_home)
     jp zi_mapb
@@ -980,6 +1148,9 @@ zi_mapb:
 
 ;@@ zi_place
 ;@deps zi_ovars zi_mul zi_clip zi_mark
+;@if ZIONCE
+;@deps zi_srow
+;@endif
 ;@if ZICOMP
 ;@deps zi_comp
 ;@endif
@@ -1078,11 +1249,60 @@ zi_place:
     ld de,ZI_OXB*8
     add hl,de
     ld a,(iy+4)
+;@if ZIONCE
+    and 63                  ; (bit 6: stored once; bit 7: flipped)
+;@endif
     srl a
     ld e,a
     ld d,0
     or a
     sbc hl,de               ; HL: the left pixel
+;@if ZIONCE
+    ; stored once (bit 6): its picture as it is (ZIO_SRC), shifted (2
+    ; pixels a step) and flipped as drawn: the record's first byte 1, the
+    ; shift (bits 1-2, s), flipped (bit 3); flipped, the padding of its
+    ; last byte (8 (wb - 1) - w) to the left. Else its shifted copies (a
+    ; figure in two parts and their mirrors): ready (bit 4)
+    bit 6,(iy+4)
+    jr z,.pre
+    bit 7,(iy+4)
+    jr z,.nfl
+    ld a,(iy+2)
+    dec a
+    add a,a
+    add a,a
+    add a,a
+    ld e,a
+    ld a,(iy+4)
+    and 63
+    neg
+    add a,e
+    ld e,a
+    ld d,0
+    or a
+    sbc hl,de
+.nfl:
+    ld a,l
+    and 6
+    ld e,a
+    ld a,(iy+4)
+    and 128
+    rrca
+    rrca
+    rrca
+    rrca
+    or e
+    or 1
+    ld (zi_ouse),a
+    ld e,(iy+0)
+    ld d,(iy+1)
+    ld (ix+ZIO_SRC),e
+    ld (ix+ZIO_SRC+1),d
+    jp .placed
+.pre:
+    ld a,17
+    ld (zi_ouse),a
+;@endif
     ld a,l
     and 7                   ; the shifted copy: data + shift x (bw x h x 2)
 ;@if ZISH4
@@ -1117,6 +1337,7 @@ zi_place:
     call zi_comp            ; (a picture with a top: composed)
 ;@endif
     pop hl
+.placed:
     sra h                   ; the column: left / 8 (signed)
     rr l
     sra h
@@ -1208,7 +1429,12 @@ zi_place:
     add hl,de
     call zi_clip
     ld (ix+ZIO_L1),a
+;@if ZIONCE
+    ld a,(zi_ouse)
+    ld (ix+ZIO_USED),a
+;@else
     ld (ix+ZIO_USED),1
+;@endif
     ret
 
 ;@@ zi_clip
@@ -1228,6 +1454,71 @@ zi_clip:
 .big:
     ld a,192
     ret
+
+;@@ zi_refresh
+;@deps zi_ovars zi_clip zi_mark
+; W.refresh(cx, cy, cz, k): A = cx, B = cy, C = cz, D = an object (0-7):
+; the cell's block's place (its 4 columns, its 28 lines, as zi_bpic puts
+; it) marked on that object's record, drawn again at the next update: a
+; block set in the room shown (W.set after W.draw(255) writes the room
+; shown) without the whole room drawn again
+zi_refresh:
+    push bc
+    push af
+    ld l,d                  ; IX = object D's record: zi_objs + 20 D
+    ld h,0
+    add hl,hl
+    add hl,hl
+    ld e,l
+    ld d,h
+    add hl,hl
+    add hl,hl
+    add hl,de
+    ld de,zi_objs
+    add hl,de
+    push hl
+    pop ix
+    pop af                  ; A = cx
+    pop bc                  ; B = cy, C = cz
+    ld e,a                  ; E = cx
+    sub b
+    add a,a
+    add a,ZI_OXB-2          ; its first column
+    push af                 ; (the columns: kept for the end)
+    ld a,e
+    add a,b                 ; cx + cy
+    ld l,a
+    ld h,0
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    ld de,ZI_OY
+    add hl,de
+    ld a,c
+    inc a
+    ld b,a
+    ld de,12
+.dz:
+    or a
+    sbc hl,de
+    djnz .dz                ; HL: its first line
+    push hl
+    ld de,28
+    add hl,de
+    call zi_clip
+    ld d,a                  ; D: the line after it
+    pop hl
+    call zi_clip
+    ld e,a                  ; E: its first line
+    pop af
+    ld c,a                  ; C: its first column
+    add a,4
+    cp 33
+    jr c,.c1
+    ld a,32
+.c1:
+    ld b,a                  ; B: the column after it
+    jp zi_mark
 
 ;@@ zi_mark
 ;@deps zi_ovars
@@ -1662,4 +1953,385 @@ zi_clear:
     ld de,zi_rbuf+1
     ld bc,ZI_X*ZI_Y*ZI_Z-1
     ldir
+    ret
+
+;@@ zi_fsel
+;@deps zi_fvars
+; A = a block: a painted one (ZI_FACE1 on, blocks.txt's block NAME face
+; BASE left|right) A its base's number, its face noted (zi_fon, zi_fside,
+; zi_fsrc); another as it is (zi_fon 0)
+zi_fsel:
+    cp ZI_FACE1
+    jr nc,.f
+    push af
+    xor a
+    ld (zi_fon),a
+    pop af
+    ret
+.f:
+    sub ZI_FACE1
+    add a,a
+    add a,a
+    ld l,a
+    ld h,0
+    ld de,zi_faces
+    add hl,de
+    ld a,1
+    ld (zi_fon),a
+    inc hl
+    ld a,(hl)
+    ld (zi_fside),a
+    inc hl
+    ld e,(hl)
+    inc hl
+    ld d,(hl)
+    ld (zi_fsrc),de
+    dec hl
+    dec hl
+    dec hl
+    ld a,(hl)               ; its base
+    ret
+
+;@@ zi_fvars
+;@ram zi_fon 1
+;@ram zi_fside 1
+;@ram zi_fsrc 2
+;@ram zi_ftop 2
+;@ram zi_fmode 1
+;@ram zi_fcol 1
+;@ram zi_fx 1
+;@ram zi_fm 1
+;@ram zi_fk 1
+;@ram zi_fr 1
+;@ram zi_fn 1
+;@ram zi_fs 2
+zi_fvars:
+
+;@@ zi_fpaint
+;@deps zi_fvars zi_ovars zx_ula_addr zi_mul
+; a painted block's face (16 x 12 pixels, 2 bytes a line) over its base
+; just drawn: on the screen (zi_fmode 0) or in zi_buf's rectangle (1); A
+; its column (signed), zi_ftop its top line (signed). The face slopes as
+; the block's: each two pixels across a line lower (left: 8 + p, right:
+; 15 - p, for the pair p), so drawn by pairs of columns, each its lines
+; down: a line's two bits (buffer ^ ((buffer ^ face) & mask))
+zi_fpaint:
+    ld (zi_fcol),a
+    ld c,0                  ; C: the pair, 0..7
+.p:
+    push bc
+    ld a,c
+    rrca
+    rrca
+    and 1
+    ld (zi_fk),a            ; its byte in the face's line
+    ld b,a
+    ld a,(zi_fside)
+    add a,a
+    add a,b
+    ld hl,zi_fcol
+    add a,(hl)
+    ld e,a                  ; E: its column (signed)
+    bit 7,a
+    jp nz,.np
+    ld a,(zi_fmode)
+    or a
+    jr nz,.cb
+    ld a,e
+    cp 32
+    jp nc,.np
+    ld d,0                  ; the lines: [0, 192)
+    ld b,192
+    jr .cl
+.cb:
+    ld a,(zi_rc0)           ; the rectangle's columns and lines
+    ld d,a
+    ld a,e
+    cp d
+    jp c,.np
+    ld a,(zi_rc1)
+    ld d,a
+    ld a,e
+    cp d
+    jp nc,.np
+    ld a,(zi_rl0)
+    ld d,a
+    ld a,(zi_rl1)
+    ld b,a
+.cl:
+    ld a,e
+    ld (zi_fx),a
+    ; its first line S = top + 1 + (left: 8 + p; right: 15 - p)
+    ld a,(zi_fside)
+    or a
+    ld a,c
+    jr z,.sl
+    neg
+    add a,16
+    jr .s
+.sl:
+    add a,9
+.s:
+    push de                 ; D: the lines' first; B: past them
+    ld e,a
+    ld d,0
+    ld hl,(zi_ftop)
+    add hl,de
+    ld (zi_fs),hl
+    pop de
+    ; its lines drawn: r0 = D - S, r1 = B - S, each within 0..12
+    ld l,d
+    ld h,0
+    ld de,(zi_fs)
+    or a
+    sbc hl,de
+    call .clamp
+    ld (zi_fr),a
+    ld l,b
+    ld h,0
+    or a
+    sbc hl,de
+    call .clamp
+    ld hl,zi_fr
+    sub (hl)
+    jp z,.np
+    jp c,.np
+    ld (zi_fn),a
+    ld a,c                  ; the mask: 0xC0 >> 2 (p & 3)
+    and 3
+    ld b,a
+    ld a,0xC0
+    jr z,.m1
+.m0:
+    rrca
+    rrca
+    djnz .m0
+.m1:
+    ld (zi_fm),a
+    ld a,(zi_fr)            ; the face's byte: its 2 r0 + k
+    add a,a
+    ld hl,zi_fk
+    add a,(hl)
+    ld e,a
+    ld d,0
+    ld hl,(zi_fsrc)
+    add hl,de
+    push hl
+    ld a,(zi_fr)            ; its first line drawn: S + r0
+    ld e,a
+    ld d,0
+    ld hl,(zi_fs)
+    add hl,de
+    ld a,(zi_fmode)
+    or a
+    jr nz,.ab
+    ld e,l
+    ld a,(zi_fx)
+    call zx_ula_addr
+    jr .ad
+.ab:
+    ld a,(zi_rl0)
+    ld d,a
+    ld a,l
+    sub d
+    ld hl,zi_pitch
+    ld e,(hl)
+    call zi_mul
+    ld a,(zi_rc0)
+    ld d,a
+    ld a,(zi_fx)
+    sub d
+    ld e,a
+    ld d,0
+    add hl,de
+    ld de,zi_buf
+    add hl,de
+.ad:
+    pop de                  ; DE: the face's byte
+    ld a,(zi_fn)
+    ld b,a
+.ln:
+    ld a,(zi_fm)
+    ld c,a
+    ld a,(de)
+    xor (hl)
+    and c
+    xor (hl)
+    ld (hl),a
+    inc de
+    inc de
+    ld a,(zi_fmode)
+    or a
+    jr nz,.nb
+    inc h                   ; the screen's next line
+    ld a,h
+    and 7
+    jr nz,.nx
+    ld a,l
+    add a,32
+    ld l,a
+    jr c,.nx
+    ld a,h
+    sub 8
+    ld h,a
+    jr .nx
+.nb:
+    push de
+    ld a,(zi_pitch)
+    ld e,a
+    ld d,0
+    add hl,de
+    pop de
+.nx:
+    djnz .ln
+.np:
+    pop bc
+    inc c
+    ld a,c
+    cp 8
+    jp c,.p
+    ret
+.clamp:
+    ; HL (signed) within 0..12: A
+    bit 7,h
+    jr nz,.c0
+    ld a,h
+    or a
+    jr nz,.c12
+    ld a,l
+    cp 13
+    ret c
+.c12:
+    ld a,12
+    ret
+.c0:
+    xor a
+    ret
+
+;@@ zi_srow
+;@ram zi_ouse 1
+;@ram zi_sw 1
+;@ram zi_ss 1
+;@ram zi_sf 1
+;@ram zi_sn 1
+;@ram zi_st 6
+; once (a world's pictures stored once, Gunfright's way): HL = a picture's
+; line (zi_sw pairs, each a mask, 1 opaque, and a picture), DE = where it
+; goes: shifted right as zi_ss says (the shift's page, 0 none) and, zi_sf,
+; flipped (zi_shtab, the compiler's: for s = 2, 4, 6 a byte shifted right
+; s bits, page zi_shtab / 256 + s - 2, the bits it pushes into the next
+; byte the page after; each byte's bits reversed, + 6): zi_sw + 1 pairs, each its mask the drawing's (1: nothing).
+; Read first (in place, wider). HL past the line, DE past what it wrote
+zi_srow:
+    push de
+    ld de,zi_st
+    ld a,(zi_sw)
+    add a,a
+    ld c,a
+    ld b,0
+    ldir
+    pop de
+    push hl
+    ld a,(zi_sf)
+    or a
+    jr z,.nf
+    ; flipped: each byte's bits reversed, the pairs the other way (3 at most)
+    push de
+    ld a,(zi_sw)
+    add a,a
+    ld b,a
+    ld hl,zi_st
+    ld d,(zi_shtab >> 8) + 6
+.rv:
+    ld e,(hl)
+    ld a,(de)
+    ld (hl),a
+    inc hl
+    djnz .rv
+    pop de
+    ld a,(zi_sw)
+    cp 2
+    jr c,.nf
+    jr z,.two
+    ld hl,(zi_st)
+    ld bc,(zi_st+4)
+    ld (zi_st),bc
+    ld (zi_st+4),hl
+    jr .nf
+.two:
+    ld hl,(zi_st)
+    ld bc,(zi_st+2)
+    ld (zi_st),bc
+    ld (zi_st+2),hl
+.nf:
+    ld hl,zi_st
+    ld a,(zi_sw)
+    ld (zi_sn),a
+    ld a,(zi_ss)
+    or a
+    jr nz,.sh
+.c0:
+    ld a,(hl)               ; as it is: the mask the drawing's
+    cpl
+    ld (de),a
+    inc hl
+    inc de
+    ld a,(hl)
+    ld (de),a
+    inc hl
+    inc de
+    ld a,(zi_sn)
+    dec a
+    ld (zi_sn),a
+    jr nz,.c0
+    ld a,255                ; (its last pair: nothing)
+    ld (de),a
+    inc de
+    xor a
+    ld (de),a
+    inc de
+    pop hl
+    ret
+.sh:
+    ld bc,0                 ; the bits pushed on: C the mask's, B the picture's
+.sl:
+    ld a,(hl)
+    inc hl
+    push hl
+    ld l,a
+    ld a,(zi_ss)
+    ld h,a
+    ld a,(hl)
+    or c
+    cpl
+    ld (de),a
+    inc de
+    inc h
+    ld c,(hl)
+    pop hl
+    ld a,(hl)
+    inc hl
+    push hl
+    ld l,a
+    ld a,(zi_ss)
+    ld h,a
+    ld a,(hl)
+    or b
+    ld (de),a
+    inc de
+    inc h
+    ld b,(hl)
+    pop hl
+    ld a,(zi_sn)
+    dec a
+    ld (zi_sn),a
+    jr nz,.sl
+    ld a,c
+    cpl
+    ld (de),a
+    inc de
+    ld a,b
+    ld (de),a
+    inc de
+    pop hl
     ret

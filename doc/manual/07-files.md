@@ -123,7 +123,7 @@ A short session, step by step, in `/disk`:
 
 | Command | What it does |
 |---|---|
-| `ls [-l] [-a] [PATH...]` | list a directory (`-l`: sizes, `dir` for a directory; `24K` for 24 kilobytes; `-a`: hidden files too, such as `.sh_history`) |
+| `ls [-l] [-a] [PATH...]` | list a directory (`-l`: sizes, `dir` for a directory; `24K` for 24 kilobytes; `-a`: hidden files too, such as `.sh_history`; on the terminal, directories in blue and programs in green) |
 | `cat FILE...` | print files, one after the other |
 | `cp FROM TO` | copy a file; `TO` may be a directory |
 | `mv FROM TO` | rename or move a file; `TO` may be a directory |

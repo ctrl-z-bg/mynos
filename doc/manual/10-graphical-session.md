@@ -442,7 +442,12 @@ on the left has every package of the index, under the categories'
 headings (Productivity, Internet, Games...: a click on a heading hides or
 shows its packages; a category with no package yet is greyed), with
 `installed` beside those on your disk (`newer` when the index has a
-newer version). On the right,
+newer version). Above the list, a **search** field keeps only the
+packages whose name, description or category has the words typed, as
+`pkg search WORD` (9.8), the categories open and those with nothing
+found left out: typing anywhere in the window types there, **Enter**
+chooses the first package found, **Esc** empties the field and the whole
+list comes back. On the right,
 the chosen one: its description, licence, size, the MyNOS it was built
 on, the packages it needs and the commands it brings, and whether it is
 installed, with buttons:
@@ -452,7 +457,7 @@ installed, with buttons:
 | Install | downloads, checks and installs it (`pkg install NAME`) |
 | Upgrade | the same, when the index has a newer version |
 | Run | starts the installed program, in a window of its own (only for packages that open one) |
-| Optimize | compiles it to native code (`pkg optimize NAME`; where the disk has the compiler: a Raspberry Pi's card, an x86-64 disk); then Bytecode goes back (`pkg optimize -u NAME`) |
+| Optimize | compiles it to native code (`pkg optimize NAME`; where the disk has the compiler: a Raspberry Pi's card, the disk of an x86-64 or AArch64 build); then Bytecode goes back (`pkg optimize -u NAME`) |
 | Remove | uninstalls it (`pkg remove NAME`) |
 | Update index | reads the index again (`pkg update`) |
 

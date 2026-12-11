@@ -12,17 +12,23 @@ const gathered = pc => new Promise(r => { if (pc.iceGatheringState === "complete
 log(me + " " + role + ": " + navigator.userAgent);
 async function call() {
   try {
-    let s;
+    // (?video: each sends its camera's pictures too (Chrome's fake one,
+    // Ariadne's testcam), each shows the other's: its size, the pictures
+    // shown, the track's mute events; the camera and the microphone asked
+    // for at once: one question)
+    const video = q.has("video");
+    let s, cam = null, vid = null;
     if (q.get("src") === "osc") {
       const c = new AudioContext(), o = c.createOscillator(), d = c.createMediaStreamDestination();
       o.frequency.value = 550; o.connect(d); o.start(); s = d.stream;
-    } else s = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+      if (video) cam = (await navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 480 } })).getVideoTracks()[0];
+    } else {
+      s = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+                                                      video: video ? { width: 640, height: 480 } : false });
+      if (video) cam = s.getVideoTracks()[0];
+    }
     log("microphone " + s.getAudioTracks()[0].label);
-    // (?video: Chrome sends its fake camera's pictures too, Ariadne shows
-    // them: its size, the pictures shown, the track's mute events)
-    const video = q.has("video");
-    let cam = null, vid = null;
-    if (video && me === "chrome") { cam = (await navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 480 } })).getVideoTracks()[0]; log("camera " + cam.label); }
+    if (cam) log("camera " + cam.label + " " + JSON.stringify(cam.getSettings()));
     const pc = new RTCPeerConnection();
     pc.onconnectionstatechange = () => log("connection " + pc.connectionState);
     pc.oniceconnectionstatechange = () => log("ice " + pc.iceConnectionState);
@@ -79,13 +85,13 @@ async function call() {
         an.getFloatTimeDomainData(td); an.getFloatFrequencyData(fd);
         let rms = 0; for (const v of td) rms += v * v; rms = Math.sqrt(rms / td.length);
         let k = 0; for (let i = 1; i < fd.length; i++) if (fd[i] > fd[k]) k = i;
-        let sent = 0, got = 0, lost = 0, pair = "", q = "", q2 = "";
+        let sent = 0, got = 0, lost = 0, pair = "", q = "", q2 = "", vin = "", vout = "";
         const stats = await pc.getStats(), byId = {};
         stats.forEach(r => { byId[r.id] = r; });
         stats.forEach(r => {
           if (r.type === "outbound-rtp") sent = r.packetsSent;
-          if (r.type === "inbound-rtp" && r.kind === "video") { q2 += ""; return; }
-          if (r.type === "outbound-rtp" && r.kind === "video") return;
+          if (r.type === "inbound-rtp" && r.kind === "video") { vin = " in: frames " + (r.framesDecoded || r.framesReceived) + " keys " + r.keyFramesDecoded + " " + r.frameWidth + "x" + r.frameHeight + " lost " + r.packetsLost + " nack " + r.nackCount + " pli " + r.pliCount + " fir " + r.firCount; return; }
+          if (r.type === "outbound-rtp" && r.kind === "video") { vout = " out: frames " + (r.framesSent || r.framesEncoded) + " keys " + r.keyFramesEncoded + " " + r.frameWidth + "x" + r.frameHeight + " bytes " + r.bytesSent + " nack " + r.nackCount + " pli " + r.pliCount + " fir " + r.firCount + " resent " + r.retransmittedPacketsSent; return; }
           if (r.type === "inbound-rtp") { got = r.packetsReceived; lost = r.packetsLost; if (r.totalSamplesReceived) q += " concealed " + r.concealedSamples + " of " + r.totalSamplesReceived + ", jitter " + r.jitter + " s, buffer " + (r.jitterBufferDelay / r.jitterBufferEmittedCount * 1000).toFixed(0) + " ms"; }
           if (r.type === "transport" && r.dtlsState) q += " dtls " + r.dtlsState + " " + r.tlsVersion + " " + r.dtlsCipher + " srtp " + r.srtpCipher + " role " + r.dtlsRole;
           if (r.type === "codec") q += " codec " + r.mimeType + "/" + r.clockRate + "/" + r.channels + " " + (r.sdpFmtpLine || "");
@@ -94,6 +100,7 @@ async function call() {
         });
         if (vid) { const vq = vid.getVideoPlaybackQuality ? vid.getVideoPlaybackQuality() : {}; q2 = " video " + vid.videoWidth + "x" + vid.videoHeight + " shown " + vq.totalVideoFrames + " dropped " + vq.droppedVideoFrames + (vid.srcObject ? " muted " + vid.srcObject.getVideoTracks()[0].muted : ""); }
         log("hears " + rms.toFixed(3) + ", peak " + Math.round(k * ctx.sampleRate / an.fftSize) + " Hz; sent " + sent + ", got " + got + ", lost " + lost + pair + q2);
+        if (vin || vout) log("video" + vin + ";" + vout);
         if (++n === N - 1 || n === 3) log("stats:" + q);
         if (n === N - 4 && chat && role === "offer") { log("dc closing chat"); chat.close(); }
         if (n === N) { clearInterval(iv); pc.close(); log("closed"); }

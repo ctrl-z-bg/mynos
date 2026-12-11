@@ -110,6 +110,8 @@ __asm__ (".pushsection .text\n" \
 	 "   je .mynos_disableIrq\n"\
 	 "   cmpl $103, %eax\n"\
 	 "   je .mynos_pciConfig\n"\
+	 "   cmpl $104, %eax\n"\
+	 "   je .mynos_fb\n"\
 	 "   cmpl $200, %eax\n"\
 	 "   je .mynos_createThread\n"\
 	 "   cmpl $201, %eax\n"\
@@ -282,6 +284,14 @@ __asm__ (".pushsection .text\n" \
 	 "   pushl %ebx\n"\
 	 "   call _mynos_syscall_pager\n"\
 	 "   addl $20, %esp\n"\
+	 "   jmp .exit_mynos_syscall\n"\
+	 ".mynos_fb:\n"\
+	 "   pushl %esi\n"\
+	 "   pushl %edx\n"\
+	 "   pushl %ecx\n"\
+	 "   pushl %ebx\n"\
+	 "   call i386_fb_call\n"\
+	 "   addl $16, %esp\n"\
 	 "   jmp .exit_mynos_syscall\n"\
 	 ".mynos_pciConfig:\n"\
 	 "   pushl %edx\n"\

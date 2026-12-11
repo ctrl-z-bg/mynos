@@ -175,7 +175,7 @@ val menu_open : int -> bool
 
 exception Quit
 
-val run : ?title:string -> ?tick:float -> ?resizable:int * int -> ?unsaved:(unit -> bool) ->
+val run : ?title:string -> ?tick:float -> ?settle:float -> ?resizable:int * int -> ?unsaved:(unit -> bool) ->
   ?back:bool -> int -> int -> 'a -> (ui -> 'a -> 'a) -> unit
 (** [run width height state frame]: a window, drawn by [frame] at every
     event (and every [tick] seconds, if given), until it is closed (its
@@ -184,7 +184,16 @@ val run : ?title:string -> ?tick:float -> ?resizable:int * int -> ?unsaved:(unit
     min_h)] the user may resize it (its grip, a double click on its title
     to maximize): [frame] then lays out by {!width} and {!height}. With
     [~unsaved], its close box asks "Close without saving?" while
-    [unsaved ()] is true. *)
+    [unsaved ()] is true. With [~settle] (and [~back:true]): while
+    {!settled} and no frame shows anything new (no event, no pixel
+    changed), the ticks come further apart, twice as far each time, up
+    to [settle] seconds; an event, a changed pixel, {!set_tick} or
+    [settled] false bring back [tick] at once. *)
+
+val settled : bool ref
+(** Set by [frame]: nothing it shows can change unless an event (a
+    {!next_event}'s [Tick] included) tells it so; {!run}'s [~settle]
+    then spaces its ticks. *)
 
 val present_lock : Mutex.t
 val present_hook : (Display.window -> unit) ref

@@ -2,7 +2,7 @@
 # sh does not have, in one program; each command a script of one line
 # that runs it (#!/disk/bin/utils.byte)
 NAME=utils
-VERSION=1.3
+VERSION=1.4
 DESCRIPTION='Commands for text and files: grep, wc, head, tail, sort, uniq, find, du, df, hexdump, tree, clip; top and htop, the processes at work'
 CATEGORY=system
 LICENSE=MIT
@@ -11,3 +11,5 @@ SRC=packages/utils
 SOURCES='util.ml grep.ml wc.ml head.ml tail.ml sort.ml uniq.ml find.ml du.ml df.ml hexdump.ml tree.ml clip.ml procs.ml top.ml htop.ml utils.ml'
 COMMANDS='grep wc head tail sort uniq find du df hexdump tree clip top htop'
 DOC=packages/utils/README.md
+PRIMITIVES=tree
+MIN_MYNOS=1.0.1+1069

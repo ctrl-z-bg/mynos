@@ -11,10 +11,25 @@ IDLE = dict(hip=(30, 56), neck=(34, 28), head=(40, 20),
 def minotaur(**over):
     p = dict(IDLE); p.update(over)
     f = Fig(W, H)
-    def foot(ft, d=1):
-        fx, fy = ft; f.poly([(fx - 2, fy - 3), (fx + 6 * d, fy - 1), (fx + 6 * d, fy + 2), (fx - 2, fy + 2)])
+    # a bull's leg (the owner's picture): the thigh to the knee (bent
+    # forward), the lower leg back to the hock (the raised heel, which
+    # looks like a second knee bent backward), the cannon down to a cloven
+    # hoof; the hock just past the lower leg's middle, pushed back off
+    # the knee-to-hoof line
+    def leg(hip, kn, ft, w):
+        (kx, ky), (fx, fy) = kn, ft
+        vx, vy = fx - kx, fy - ky
+        n = max(1e-6, math.hypot(vx, vy))
+        px, py = -vy / n, vx / n
+        if px > 0: px, py = -px, -py                                     # (backward: toward -x)
+        hk = (kx + vx * .5 + px * 9, ky + vy * .5 + py * 9)
+        f.limb(hip, kn, w, w * .8)
+        f.limb(kn, hk, w * .8, w * .55)
+        f.limb(hk, (fx, fy - 3), w * .5, w * .42)
+        f.poly([(fx - 3, fy - 4), (fx + 3, fy - 4), (fx + 5, fy + 2), (fx - 3, fy + 2)])   # the hoof
+        f.line((fx + 2, fy - 2), (fx + 3, fy + 2))                       # its cleft
     # the far leg, the far arm (behind the body)
-    f.limb(p['hip'], p['fkn'], 5.2, 4.2); f.limb(p['fkn'], p['fft'], 4.2, 2.8); foot(p['fft'])
+    leg(p['hip'], p['fkn'], p['fft'], 5.2)
     f.limb(p['fsh'], p['fel'], 4.4, 3.6); f.limb(p['fel'], p['fha'], 3.6, 3.0)
     f.ell(p['fha'], 3.6, 3.4)                                             # the fist
     # the body: a broad chest, the belly, the loincloth
@@ -25,7 +40,7 @@ def minotaur(**over):
     f.line((hx - 8, hy + 1), (hx + 8, hy + 2))
     f.line((hx, hy + 2), (hx + 1, hy + 9))
     # the near leg
-    f.limb(p['hip'], p['nkn'], 5.6, 4.4); f.limb(p['nkn'], p['nft'], 4.4, 2.9); foot(p['nft'])
+    leg(p['hip'], p['nkn'], p['nft'], 5.6)
     f.line((p['nkn'][0] - 3, p['nkn'][1] - 1), (p['nkn'][0] + 3, p['nkn'][1] + 1))   # the knee
     # the neck, thick; the bull's head, drawn by hand (facing right): the
     # horns rising from the poll like a lyre, the ear out behind, the
@@ -65,14 +80,14 @@ POSES = {
     'm_idle': {},
     'm_walk': dict(fkn=(35, 75), fft=(36, 93), nkn=(27, 75), nft=(26, 93)),
     # the high fist: raised back, then thrown forward at the head
-    'm_wind': dict(fel=(36, 20), fha=(28, 11), nel=(26, 44), nha=(33, 48)),
+    'm_wind': dict(neck=(31, 27), head=(36, 18), fel=(34, 15), fha=(31, 4), nel=(27, 42), nha=(34, 44)),   # (reared back, the fist high over his head: unmistakable)
     'm_swing': dict(hip=(32, 56), neck=(38, 29), head=(45, 21), fsh=(40, 33), fel=(50, 30), fha=(59, 27),
                     fkn=(41, 74), fft=(48, 93), nkn=(22, 75), nft=(15, 93)),
     # the charge: head down, the horns forward at the chest
     'm_charge': dict(hip=(26, 58), neck=(38, 40), head=(47, 44), fsh=(39, 43), fel=(36, 54), fha=(30, 60), nsh=(33, 43), nel=(27, 52), nha=(22, 58),
                      fkn=(36, 74), fft=(44, 93), nkn=(17, 76), nft=(9, 93)),
     # the low kick: the near knee raised, then the foot driven at the legs
-    'm_raise': dict(nkn=(36, 64), nft=(40, 76), fkn=(30, 75), fft=(30, 93), nel=(23, 42), nha=(26, 32), fel=(42, 40), fha=(46, 30)),
+    'm_raise': dict(neck=(31, 29), head=(36, 21), nkn=(40, 56), nft=(42, 72), fkn=(29, 75), fft=(28, 93), nel=(22, 44), nha=(20, 52), fel=(40, 44), fha=(46, 50)),   # (on one leg, the knee up to his chest, the arms low: unmistakable)
     'm_kick': dict(hip=(28, 56), neck=(28, 28), head=(33, 20), nkn=(42, 70), nft=(58, 82), fkn=(28, 75), fft=(24, 93),
                    nel=(22, 44), nha=(26, 36), fel=(40, 42), fha=(44, 34)),
     # the guards: the forearms before his face; lowered before his thighs

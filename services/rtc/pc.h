@@ -115,6 +115,20 @@ struct pc_stats {
   unsigned nacked_received, plis_received, firs_received;
 };
 void pc_stats(struct pc * p, struct pc_stats * s);
+/* video sent (VP8; doc/decisions/webrtc.md, choice 13) on the video
+   m-line mid that sends (its SSRCs our description's): a frame (VP8's,
+   its RTP timestamp at 90 kHz, a key frame or not) in RFC 7741's
+   packets, kept for NACK (resent as RTX if the line has it): 0, 0 not
+   sent (the transport not up yet), -1 no such line */
+int pc_send_video(struct pc * p, const char * mid, const uint8_t * frame, int len, uint32_t ts, int key);
+/* whether the remote asked for a key frame (PLI, FIR) since: 1 once */
+int pc_video_key_asked(struct pc * p, const char * mid);
+struct pc_vtstats {
+  uint32_t ssrc;
+  unsigned packets, frames, keys, nacks, plis, firs, retransmitted;
+  unsigned long long bytes;
+};
+int pc_video_sent_stats(struct pc * p, const char * mid, struct pc_vtstats * s);
 /* received video (VP8): stream k (0 to 7) bound to the video m-line mid
    (its SSRCs the remote description's; 0, or -1); its frames, whole and
    in order from a key frame: the next one's length into out (0: none

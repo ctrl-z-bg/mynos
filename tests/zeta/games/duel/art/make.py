@@ -50,6 +50,14 @@ for b in 'HML':
     lines.append('const TF_%s: rom u8[] = [%s]' % (b, ', '.join(str(z(band_x(r, *TB[b], max), 0)) for r in t_body)))
 for b in 'HML':
     lines.append('const MF_%s: rom u8[] = [%s]' % (b, ', '.join(str(z(band_x(r, *MB[b], min), 255)) for r in m_rows)))
+# the Minotaur's back, his tail end at the chest's height in his stagger
+# (the leap leaves it turned to Theseus): from the frame's far edge
+k = 0
+for n, fs in anim.M_SEQ:
+    if n == 'm_stag':
+        back = max(band_x(m_rows[k + i], *MB['M'], max) for i in range(len(fs)))
+    k += len(fs)
+lines.append('const M_BACK = %d                     # 80 less his back, staggering (struck from behind)' % (79 - back))
 lines.append('const T_TIP: rom u8[] = [%s]          # his blow\'s tip (0: none)' % ', '.join(t_tip))
 lines.append('const M_TIP: rom u8[] = [%s]          # the Minotaur\'s (255: none)' % ', '.join(m_tip))
 with open(os.path.join(out, 'poses.zt'), 'w') as f:

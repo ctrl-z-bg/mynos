@@ -93,8 +93,8 @@ The address after the code is the hub's: its Tailscale address
 network, or on a relay's (step 6), may leave it out: `net join CODE`
 asks the network.
 
-Or, in the graphical session, **MyNOS network** (Applications, or `net
-window`): the code, the hub's address, **Join**.
+Or, in the graphical session, the **MyNOS network** window (Applications:
+**nettools**; or `net window`): the code, the hub's address, **Join**.
 
 ![The MyNOS network window, joined](images/mynos-network-window.png)
 
@@ -129,7 +129,12 @@ trusted).
 
 The **MyNOS network** window shows the hub (its last handshake, what
 went each way) and each member, pinged every 5 seconds: green and its
-round trip, or red, silent.
+round trip, or red, silent. A click on a member shows what it shares,
+each service with **Import** (`ipc import`), **Remove** once imported
+(`ipc unimport`); **Share files** and **Share screen** share this
+machine's (they start `sshd` and `ipcd`; a click on a member starts only
+`ipcd`). The Services window lists an imported service as `NAME/SERVICE`
+once it answers (another machine's may take a few seconds: **Refresh**).
 
 ## 5. Invite, remove, leave
 

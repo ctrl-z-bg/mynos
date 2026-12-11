@@ -984,11 +984,31 @@ static void thread_time_checks(void) {
 #define FC_ROUNDS 150
 #define FC_PAGES 24
 static int fc_chan, fc_result;
+/* the main thread looks for this thread in recv (the channel then busy,
+   below), and while it looks the channel is busy for this thread: it
+   tries again */
 static void * fc_wait(void * arg) {
   mynos_msg_t * m = NULL;
-  fc_result = mynos_recv(fc_chan, &m, 0, 0);
+  while ((fc_result = mynos_recv(fc_chan, &m, 0, 0)) == MYNOS_ERR_BUSY)
+    mynos_sleep(1000);
   if (m) mynos_freeMsg(&m);
   return arg;
+}
+/* the thread is in recv when the channel is locked: a recv with a short
+   timeout then says busy. Until mynos-pzu8 a fixed 300 microseconds
+   stood for this: under load the thread came later, its recv found the
+   channel gone (invalid, not broken) and the check failed */
+static int fc_waiting(void) {
+  int r, tries;
+  for (tries = 0; tries < 5000; tries++) {
+    mynos_msg_t * m = NULL;
+    r = mynos_recv(fc_chan, &m, 0, 1);
+    if (m) mynos_freeMsg(&m);
+    if (r == MYNOS_ERR_BUSY) return 1;
+    if (r != MYNOS_ERR_EXPIRED) return 0;
+    mynos_sleep(1000);
+  }
+  return 0;
 }
 static int fc_hear(int c) {
   mynos_msg_t * m = NULL;
@@ -999,6 +1019,7 @@ static int fc_hear(int c) {
 
 static void freed_channel_checks(void) {
   int ctl = mynos_allocPort(), port = mynos_allocPort(), i, k, cc, broken = 0, st = -1;
+  int late = 0, other = 0, last = 0;
   pid_t child = fork();
   if (child == 0) {
     cc = mynos_connectToPort(ctl);
@@ -1029,20 +1050,60 @@ static void freed_channel_checks(void) {
     if ((fc_chan = mynos_listenPort(port)) < 0 || fc_hear(fc_chan) < 0) break;
     fc_result = 1;
     pthread_create(&t, NULL, fc_wait, NULL);
-    mynos_sleep(300);
+    if (!fc_waiting()) late++;
     mynos_freeChannel(fc_chan);
     mynos_send(cc, "x", 1, 0);
     pthread_join(t, NULL);
     if (fc_result == MYNOS_ERR_BROKEN) broken++;
+    else { other++; last = fc_result; }
     if (fc_hear(cc) < 0) break;
   }
   waitpid(child, &st, 0);
   mynos_freeChannel(cc);
   mynos_freePort(port);
   mynos_freePort(ctl);
+  if (i != FC_ROUNDS || broken != FC_ROUNDS || late || st != 0)
+    printf("abi: freed channel: %d rounds, %d broken, %d other (last %d), "
+           "%d not seen waiting, child %d\n", i, broken, other, last, late, st);
   check("a channel freed while a thread waits on it: told, nothing else touched",
-        i == FC_ROUNDS && broken == FC_ROUNDS && st == 0);
+        i == FC_ROUNDS && broken == FC_ROUNDS && !late && st == 0);
 }
+
+#if defined(__i386__) || defined(__x86_64__)
+/* A SIMD floating-point exception (vector 19): a program that unmasks
+   one in MXCSR and divides by zero ends, as on x86-64. Until mynos-sz9z
+   vector 19 led to int_null, an iret: the processor ran the faulting
+   instruction again, for ever: the program never ended. In assembly
+   only: the C code is not compiled for SSE. */
+static void simd_exception_checks(void) {
+  unsigned a = 1, b, c, d;
+  int st = 0, i;
+  pid_t pid;
+  __asm__ volatile("cpuid" : "+a"(a), "=b"(b), "=c"(c), "=d"(d));
+  if (!((d >> 25) & 1)) {
+    printf("abi: no SSE here, the SIMD exception not checked\n");
+    return;
+  }
+  pid = fork();
+  if (pid == 0) {
+    unsigned mxcsr = 0x1F80 & ~(1u << 9);   /* divide by zero unmasked */
+    float x = 1.0f, z = 0.0f;
+    __asm__ volatile("ldmxcsr %0" : : "m"(mxcsr));
+    __asm__ volatile("movss %0, %%xmm0\n\tdivss %1, %%xmm0" : : "m"(x), "m"(z));
+    _exit(0);
+  }
+  for (i = 0; i < 40 && waitpid(pid, &st, WNOHANG) == 0; i++)
+    mynos_sleep(50000);
+  if (i == 40) { kill(pid, SIGKILL); waitpid(pid, &st, 0); }
+  /* QEMU's emulation (TCG, the suite's) raises no SIMD exception: the
+     division only sets MXCSR's flag, and the child exits. The check is
+     real with a real processor (KVM=1, or a PC) */
+  if (i < 40 && WIFEXITED(st) && WEXITSTATUS(st) == 0)
+    printf("abi: this processor raised no SIMD exception (QEMU's emulation?)\n");
+  check("a SIMD exception (divide by zero unmasked) ends the program",
+        i < 40 && (WIFSIGNALED(st) || (WIFEXITED(st) && WEXITSTATUS(st) == 0)));
+}
+#endif
 
 int main(int argc, char ** argv) {
   long r;
@@ -1322,6 +1383,7 @@ int main(int argc, char ** argv) {
   older_generation_check();
 #if defined(__i386__) || defined(__x86_64__)
   direction_flag_checks();             /* x86's direction flag */
+  simd_exception_checks();             /* x86's SIMD exception, vector 19 */
 #endif
   thread_id_checks();
   thread_time_checks();

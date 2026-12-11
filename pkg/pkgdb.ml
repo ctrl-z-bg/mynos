@@ -254,6 +254,20 @@ let group cs category_of items =
       | [] -> []
       | xs -> [ (other, xs) ])
 
+(* the package is about WORD: in its name, its description or its
+   category's name or title, in any case (pkg search, the Packages
+   window's search field, mynos-c332) *)
+let about cs word e =
+  let w = String.lowercase_ascii word in
+  let has s =
+    let s = String.lowercase_ascii s in
+    let n = String.length w in
+    let rec go i = i + n <= String.length s && (String.sub s i n = w || go (i + 1)) in
+    go 0 in
+  let title = match List.find_opt (fun c -> c.id = e.category) cs with
+    | Some c -> c.id ^ " " ^ c.title | None -> e.category in
+  has e.name || has e.description || has title
+
 (* a category named by its name or its title, in any case *)
 let find_category cs word =
   let w = String.lowercase_ascii word in

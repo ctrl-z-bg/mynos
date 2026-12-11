@@ -381,7 +381,7 @@ https://github.com/ctrl-z-bg/mynos-packages.
 | `pkg install NAME...` | download, check, install (again, if it is installed) |
 | `pkg install -s NAME...` | the same, compiled from its sources |
 | `pkg remove NAME...` | remove the program and its files, and the packages installed only because it needed them; not a package that others need |
-| `pkg optimize NAME...` | compile an installed package to native code, here (a Raspberry Pi with the compiler on its card, an x86-64 MyNOS with it on its disk: chapter 13, PKG), unless it is already; `-f` compiles it again all the same; `-u` back to its bytecode |
+| `pkg optimize NAME...` | compile an installed package to native code, here (a Raspberry Pi with the compiler on its card, a 64-bit MyNOS with it on the disk its build made: chapter 13, PKG), unless it is already; `-f` compiles it again all the same; `-u` back to its bytecode |
 | `pkg categories` | the categories (productivity, internet, multimedia, games, emulators, programming, system, documentation, demos), each with its packages |
 | `pkg list -c CATEGORY` | the packages of one category |
 | `pkg search WORD` | the packages whose name, description or category has the word |
@@ -565,7 +565,10 @@ connects to it is served by the Pi's `fatfs`: in the toplevel,
 `Fs.call (Fs.connect "pi400/fatfs") (Fs.List "")` lists the Pi's disk;
 the service explorer and the agent see it as any service.
 `/disk/ipc/imports`, lines `MACHINE SERVICE`, imports at `ipcd`'s start.
-`ipc peers`, `ipc exports` and `ipc imports` show the rest.
+`ipc unimport pi400 fatfs` takes an import back: the name is given back
+to the registry (programs already connected go on until they end) and
+its line leaves `/disk/ipc/imports`. `ipc peers`, `ipc exports` and
+`ipc imports` show the rest.
 
 **Windows on another machine's screen.** A program can open its
 windows on another MyNOS: that machine exports its display for windows,
@@ -726,7 +729,7 @@ boot, as long as `/disk/wg0.conf` is there.
 | `net members` | the machines of the network (and `/disk/hosts` brought up to date) |
 | `net remove NAME` | takes a machine out of the network |
 | `net leave` | takes this one out: `wg0` down, `/disk/wg0.conf` deleted |
-| `net window` | all of it in a window (also in Applications: **MyNOS network**) |
+| `net window` | all of it in a window, **MyNOS network** (also from Applications: **nettools**) |
 
 The window shows this machine (its address, the hub's last handshake,
 what went each way) and the members, each pinged every 5 seconds: green

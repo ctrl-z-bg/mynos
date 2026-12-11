@@ -254,13 +254,16 @@ builds the compiler for use *inside* MyNOS: `ocamlopt`, GNU `as` and
 C start files, in `build/toolchain-aarch64/stage/ocaml` (about 35 MB;
 15 minutes the first time, seconds after). `tools/make-sd-raspi.sh` runs it
 and puts it on the card's `/disk/ocaml` (`TOOLCHAIN=0`: a card without it); then, on the Pi,
-`/disk/ocaml/bin/ocamlopt prog.ml -o prog`. On x86-64 the same, after
-`tools/build-x86_64.sh` (whose container has a native OCaml for musl):
-`ARCH=x86_64 tools/build-toolchain-mynos.sh` builds it in
-`build/toolchain-x86_64/stage/ocaml` (32 MB), and
-`ARCH=x86_64 tools/toolchain-to-disk.sh` puts it on the x86-64 tree's
-disk (256 MB: `tools/grow-disk.sh` makes an older one larger); then
-`pkg optimize NAME` in MyNOS.
+`/disk/ocaml/bin/ocamlopt prog.ml -o prog`. On x86-64 and on AArch64 in
+QEMU the same, by default: a whole `tools/build-x86_64.sh` (whose
+container has a native OCaml for musl) or `tools/build-aarch64.sh` ends
+by building it (`ARCH=x86_64 tools/build-toolchain-mynos.sh`, in
+`build/toolchain-x86_64/stage/ocaml`, 32 MB; 15 minutes the first time,
+binutils and OCaml downloaded, about a minute after) and putting it on
+the tree's disk (`tools/toolchain-to-disk.sh`, which copies it only
+when it changed, and makes a disk smaller than 256 MB larger first,
+its files kept); `TOOLCHAIN=0` leaves it out. Then `pkg optimize NAME`
+in MyNOS.
 
 **A release.** `tools/make-release.sh` makes
 `tmp/release/mynos-VERSION.tar.gz` and its `.sha256`, for people who

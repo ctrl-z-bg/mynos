@@ -129,6 +129,9 @@ void mynos_main(multiboot_info_t *boot_info) {
   int i;
 
   arch_cpu_boot();                /* this processor's struct cpu (percpu.h) */
+#ifdef ARCH_FB_EARLY
+  ARCH_FB_EARLY(boot_info);       /* (the console's cells in RAM: a framebuffer) */
+#endif
   int nmodules;
 
   arch_irq_disable();
@@ -189,6 +192,9 @@ void mynos_main(multiboot_info_t *boot_info) {
   printk("Welcome to MyNOS " MYNOS_VERSION " (" ARCH_MACHINE ")\n\n");
 
   init_memory();
+#ifdef ARCH_FB_LATE
+  ARCH_FB_LATE();                 /* the framebuffer mapped, the text drawn there */
+#endif
 
 #ifdef RAMDISK
   /* modules above 4MB are readable only after init_memory has mapped them */

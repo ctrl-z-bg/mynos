@@ -24,6 +24,7 @@ type _ request =
   | Tags : int -> (string * string * string) request
   | Spectrum : int -> string request
   | Rtc_attach : int * int -> unit request
+  | Camera_attach : int -> unit request
 
 let session_f = Wire.(field "session" int)
 let feed_args = Wire.(pair session_f (field "bytes" string))
@@ -125,7 +126,11 @@ module Protocol = struct
       request 21 "rtc_attach"
         "The session plays a call's received video (rtcd's stream, its token), VP8, live: \
          each picture shown once decoded, no sound, no end."
-        rtc_args Wire.unit ]
+        rtc_args Wire.unit;
+      request 22 "camera_attach"
+        "The session shows the camera's pictures (camera/1's, opened while something shows or \
+         sends them), live: no sound, no end. The caller asked the user (getUserMedia)."
+        session_f Wire.unit ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -155,6 +160,7 @@ module Protocol = struct
     | Tags s -> case 19; Wire.write w session_f s
     | Spectrum s -> case 20; Wire.write w session_f s
     | Rtc_attach (s, t) -> case 21; Wire.write w rtc_args (s, t)
+    | Camera_attach s -> case 22; Wire.write w session_f s
 
   let read_request r =
     match Wire.read r Wire.int with
@@ -180,6 +186,7 @@ module Protocol = struct
     | 19 -> Request (Tags (Wire.read r session_f))
     | 20 -> Request (Spectrum (Wire.read r session_f))
     | 21 -> let s, t = Wire.read r rtc_args in Request (Rtc_attach (s, t))
+    | 22 -> Request (Camera_attach (Wire.read r session_f))
     | n -> raise (Wire.Error (Printf.sprintf "media: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -205,6 +212,7 @@ module Protocol = struct
     | Tags _ -> tags_codec
     | Spectrum _ -> Wire.string
     | Rtc_attach _ -> Wire.unit
+    | Camera_attach _ -> Wire.unit
 end
 
 module I = Ipc.Make (Protocol)
@@ -247,6 +255,7 @@ let route s node = call s.media (Route (s.id, node))
 let vinfo s = call s.media (Vinfo s.id)
 let mse_attach s source = call s.media (Mse_attach (s.id, source))
 let rtc_attach s token = call s.media (Rtc_attach (s.id, token))
+let camera_attach s = call s.media (Camera_attach s.id)
 
 (* the request, then the ring, shared, on the same connection (as
    Display.window attaches a window's pixels) *)

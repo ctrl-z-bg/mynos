@@ -5014,3 +5014,115 @@ after `ESC ( B ESC ) 0` (it would be `5;9R` if they were printed), and
 An emulator that only draws them leaves the program waiting for an
 answer that cannot come.
 
+
+## 2026-12-10 — Each processor's load: a new primitive leaves no fallback
+
+**Symptom.** `top`, `htop` and `sysmonitor` showed the processors only
+together. The request (mynos-vva4) asked for each processor's load, from
+a new runtime primitive, with a fallback to the total on an older MyNOS
+and no `MIN_MYNOS`.
+
+**Diagnosis.** The kernel already keeps each processor's time in its
+idle thread, in cycles (`kstat.cpu[i].idle_cycles`), and
+`MYNOS_TRACE_COUNTERS` reads it whole, adding the time of a processor
+idling now. Only C read it (tests/smp/kcount.c). The fallback is the
+problem. A bytecode file names every primitive of the modules it links,
+and `ocamlrun` looks each one up when it loads the file: one it lacks
+stops the program before its first line. A program cannot try the
+primitive and fall back to the total. And `utils` is one program, so
+`grep`, `wc` and the rest would not start either.
+
+**Cause.** OCaml's bytecode resolves primitives by name at load time,
+not at the call (the same as `Machine`, JOURNAL 2026-11-28).
+
+**Fix.** The owner, asked: no backward compatibility, everything is in
+development. The primitive goes in a module of its own, `Cpus`, so that
+only the programs that use it need it. utils 1.4 and sysmonitor 1.2 are
+built against this tree's primitives (`PRIMITIVES=tree`), with
+`MIN_MYNOS`, so that an older MyNOS's `pkg` refuses them instead of
+installing a program that does not start. `MIN_MYNOS` is `1.0.1+N`, the
+commit that brings the primitive: main's builds are `1.0.1+N-...`, and a
+`1.0.2` would refuse them. The cycles reach OCaml as floats, because a
+32-bit OCaml's int has 31 bits. The total load is the average of the
+processors' loads, in cycles, no longer the idle process's ticks.
+
+**Lesson.** A bytecode package cannot ask whether a primitive exists. A
+new primitive therefore goes in a module of its own, and every package
+that links that module needs `MIN_MYNOS`.
+## 2026-12-10 — Two exceptions with nowhere to go
+
+**Symptom.** None seen in use. Writing the kernel tutorial's step on
+interrupts (branch `tutorial`, mynos-eq6p), `init_idt` read: vectors 0
+to 10 and 12 to 16 are set, 11 is not, though `_int11` exists; vectors
+17 to 255 go to `int_null`, an `iret` (mynos-sz9z).
+
+**Diagnosis.** Two cases, each made to happen:
+- **11, segment not present.** In gdb, a data descriptor marked not
+  present written into the GDT and loaded into FS: the processor found
+  vector 11's gate empty, which is itself a fault while delivering one,
+  and the kernel said `int8: Double fault`, with no address. After the
+  fix: `int11: Segment not present in the kernel at` the instruction.
+  No program can make one (MyNOS's descriptors are all present, and a
+  zeroed one is a general protection fault): only a kernel bug can.
+- **19, SIMD floating-point exception.** `fpu_init` turns on
+  CR4.OSXMMEXCPT where the processor has SSE, so a program that unmasks
+  an exception in MXCSR and divides by zero gets vector 19. Its gate was
+  `int_null`: the `iret` went back to the faulting instruction, which
+  faulted again. tests/abi now does it in a child: under KVM, before the
+  fix, the system went no further (40 s without a line after the check
+  began, the parent never woke to end the child); after, `process N
+  killed: int19: SIMD floating-point exception`, as x86-64 already
+  did. QEMU's emulation (TCG, the suite's) raises no SIMD exception at
+  all: the division only sets MXCSR's flag. The check says so, and is
+  real only under KVM or on a PC.
+
+**Cause.** The IDT of 2002 listed the exceptions of the 386 one by one,
+and skipped 11; 19 came with SSE, years later, and the kernel that
+enabled SSE's exceptions never gave them a handler.
+
+**Fix.** Vector 11 to `_int11`, vector 19 to a new `_int19`; both
+through `exception()`, which ends a program or stops the kernel with
+the address. (Vectors 17, 18 and 20 need CR0.AM, CR4.MCE or
+virtualization, which MyNOS does not turn on. x86-64 installs all 32
+exceptions; AArch64's table has an entry for each of its 16 vectors.)
+
+**Lesson.** Turning on a processor feature that raises exceptions
+(CR4.OSXMMEXCPT) is half the work: the other half is the gate. And a
+table written out by hand ("0, 1, 2... 10, 12") is worth reading against
+its list.
+
+## 2026-12-11 — 300 microseconds taken for "the thread is waiting"
+
+**Symptom.** tests/abi's check "a channel freed while a thread waits on
+it: told, nothing else touched" (mynos-85zk.2.5) failed now and then on
+64 bits under load (mynos-pzu8): on main with three suites at once, on
+next with AArch64's suite alone. The other abi checks passed, and it
+passed on an idle machine. The check printed only FAIL.
+
+**Diagnosis.** The check starts a thread that waits in `recv` on a
+channel, frees the channel's end from the main thread, then has the
+other side free its own, which wakes the waiter: 150 rounds, each must
+end in `MYNOS_ERR_BROKEN`. Between starting the thread and freeing the
+channel it waited `mynos_sleep(300)`: microseconds, not milliseconds
+(one tick at most). A thread placed on another processor that the host
+had not running then (three QEMUs, sixteen threads of them) reached
+`recv` after the end was freed: `recv` found no channel and said
+`MYNOS_ERR_INVALID`, which is right, but not what the round counts. The
+kernel side holds: the big kernel lock serializes the calls, the
+waiter's channel stays locked while it waits, and an id carries a
+generation, so a freed channel's id names no later one. Not reproduced
+on demand: 25 runs of the old check, QEMU pinned to one host core with
+and without two spinners on it, all passed; the diagnosis is the
+code's.
+
+**Fix.** The main thread now waits until the thread is in `recv`: it
+tries a `recv` of its own with a timeout of one millisecond, and
+`MYNOS_ERR_BUSY` means the channel is locked, by the waiter. The
+waiter, which may find the channel busy with that try, tries again.
+The check also requires that every round saw the thread waiting, and,
+if it fails, prints the rounds, the results other than broken, and the
+child's status. 8 runs, 5 of them on one contended core: all passed.
+
+**Lesson.** A sleep that stands for "the other thread has got there"
+fails under load sooner or later, whatever its length: wait for a sign
+of it. And a check that fails now and then should say what it saw.

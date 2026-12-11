@@ -11,7 +11,8 @@
 # processor of 32 bits): GRUB for a BIOS in the MBR and the gap before the
 # partition, and MyNOS for the i386 beside the x86-64's (boot/mynos/i386,
 # if it is built: tools/build-all.sh); a processor without long mode
-# starts the i386's, in VGA's text, another the x86-64's in a VBE mode.
+# starts the i386's in a VBE mode (its console and windows on it; an entry
+# keeps VGA's text), another the x86-64's in a VBE mode.
 # I386=0 leaves the i386's out.
 #
 # Usage: tools/make-usb-pc.sh [OUT [SIZE_MB]]   (tmp/mynos-pc.img, 512)
@@ -57,17 +58,24 @@ configfile /boot/grub/grub.cfg
 CFG
 # a module's command line is its argv, after the file's name: argv[0]
 # the program's name, as with QEMU's -initrd (tools/make-iso.sh)
+# the modes each entry asks for, set after its multiboot line: GRUB's
+# Multiboot loaders put the kernel header's video request in gfxpayload as
+# they load it (the i386's 1024x600x32: none on the N510's BIOS, then
+# 'auto', 640x480 there; x86-64's 'any': 800x600 on the Y11 booted the
+# BIOS's way), so a gfxpayload set before was lost (12-10)
+modes64=1920x1080x32,1366x768x32,1280x800x32,1280x720x32,1024x768x32,800x600x32,auto
 cat > "$w/grub.cfg" <<CFG
 set timeout=3
 set default=0
 insmod all_video
-# UEFI: the firmware's own mode (the panel's, 32 bits), not one GRUB would
-# pick (QEMU's standard VGA: 24 bits, which the console does not draw).
-# A BIOS: a VBE mode of 32 bits for the x86-64's console and windows; a
-# processor without long mode (cpuid -l) starts the i386's
-set gfxpayload=keep
+# The x86-64's screen, UEFI's (GOP) or a BIOS's (VBE): a mode of 32 bits,
+# the common panels' first, set after the multiboot2 line. Not 'keep'
+# under UEFI: the menu is on the firmware's text console, GRUB's video
+# never set up, so it kept nothing and the kernel got no framebuffer
+# (922c41ed to 12-11); nor the kernel header's 'any': GRUB picked 800x600
+# on the Y11's 1920x1080 panel (its GOP gives no EDID). A processor
+# without long mode (cpuid -l) starts the i386's
 if [ "\$grub_platform" = pc ]; then
-    set gfxpayload=1024x768x32,800x600x32,auto
     if ! cpuid -l; then set default=2; fi
 fi
 menuentry "MyNOS $version (x86-64)" {
@@ -76,6 +84,7 @@ menuentry "MyNOS $version (x86-64)" {
     module2 /boot/mynos/registry registry
     module2 /boot/mynos/memrofsd memrofsd
     module2 /boot/mynos/ramdisk.dsk ramdisk.dsk
+    set gfxpayload=$modes64
     boot
 }
 menuentry "MyNOS $version (x86-64), its messages on the screen" {
@@ -84,25 +93,35 @@ menuentry "MyNOS $version (x86-64), its messages on the screen" {
     module2 /boot/mynos/registry registry
     module2 /boot/mynos/memrofsd memrofsd
     module2 /boot/mynos/ramdisk.dsk ramdisk.dsk
+    set gfxpayload=$modes64
     boot
 }
 CFG
 if [ -n "$i386" ]; then
-    cat >> "$w/grub.cfg" <<CFG
-menuentry "MyNOS $version (i386: a PC of 32 bits, with a BIOS)" {
-    set gfxpayload=text
+    # an old PC's VBE modes (the N510's, NVIDIA's: 640x480, 800x600,
+    # 1024x768, 1360x768 at 32 bits; not its panel's 1024x600): 800x600,
+    # which a panel of 600 lines shows whole, unless 1024x600 is there; an
+    # entry for 1024x768 (shown whole, scaled, or cut: the panel says);
+    # one in VGA's text
+    for e in "i386: a PC of 32 bits, with a BIOS|1024x600x32,800x600x32,auto" \
+             "i386, 1024x768|1024x768x32,800x600x32,auto" \
+             "i386, VGA's text only: no graphical session|text"; do
+        cat >> "$w/grub.cfg" <<CFG
+menuentry "MyNOS $version (${e%%|*})" {
     multiboot /boot/mynos/i386/kernel.elf
     module /boot/mynos/i386/ocamlrun ocamlrun
     module /boot/mynos/i386/registry registry
     module /boot/mynos/i386/memrofsd memrofsd
     module /boot/mynos/i386/ramdisk.dsk ramdisk.dsk
+    set gfxpayload=${e#*|}
     boot
 }
 CFG
+    done
 fi
 tools/in-container.sh dev-x86_64 sh -euc "
   grub-mkstandalone -O x86_64-efi -o $w/BOOTX64.EFI \
-    --modules='part_msdos part_gpt fat multiboot2 normal search search_fs_file configfile efi_gop efi_uga all_video' \
+    --modules='part_msdos part_gpt fat multiboot2 normal search search_fs_file configfile efi_gop efi_uga all_video test cpuid' \
     --locales= --fonts= 'boot/grub/grub.cfg=$w/embedded.cfg'
   # a BIOS's GRUB: its core (the modules it needs in it, the same
   # embedded configuration) for the gap before the partition
@@ -137,6 +156,11 @@ PY
   mmd -i \$img ::/EFI ::/EFI/BOOT ::/boot ::/boot/grub ::/boot/mynos
   mcopy -i \$img $w/BOOTX64.EFI ::/EFI/BOOT/BOOTX64.EFI
   mcopy -i \$img $w/grub.cfg ::/boot/grub/grub.cfg
+  # a BIOS's GRUB, its other modules (its core has only what booting
+  # needs): its command line loads them by name (videoinfo, to see the
+  # VBE modes a BIOS offers: the N510's)
+  mmd -i \$img ::/boot/grub/i386-pc
+  mcopy -i \$img /usr/lib/grub/i386-pc/*.mod /usr/lib/grub/i386-pc/*.lst ::/boot/grub/i386-pc/
   mcopy -i \$img $kernel ::/boot/mynos/kernel.elf
   mcopy -i \$img $t/system/ocamlrun $t/services/registry/registry \
     $t/services/fs/memrofs/memrofsd $t/system/ramdisk.dsk ::/boot/mynos/

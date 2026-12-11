@@ -17,8 +17,8 @@ standard input, so they work in pipes (`ls /disk | sort -r | head -3`).
 | `hexdump [-n N] [-s OFFSET] [FILE...]` | bytes in hexadecimal and as text |
 | `clip [TEXT...]` | the clipboard (the system's, shared with the windows): prints it; with words, or from a pipe (`ls \| clip`), copies |
 | `tree [-ad] [-L N] [DIR...]` | directories as a tree |
-| `top [-b] [-n N] [-d SECS]` | the processes, the busiest first: CPU %, memory, threads, page faults a second, and the processors' load and the memory in use; again every SECS seconds (1) until `q`, or `-b` N tables (1) one after the other |
-| `htop [-d SECS] [-s cpu\|mem\|pid\|threads\|name] [-t]` | top in a whole screen you move around in: the load and the memory as bars, the processes with their parent and the services they serve; arrows and pages move, `P` `M` `N` `T` sort, `t` the tree, `/` searches, `\` filters, `k` ends the selected process, `h` the help, `q` quits |
+| `top [-b] [-n N] [-d SECS]` | the processes, the busiest first: CPU %, memory, threads, page faults a second, and the processors' load (all of them, then each one's: `CPU0 12%  CPU1 3% ...`) and the memory in use; again every SECS seconds (1) until `q`, or `-b` N tables (1) one after the other |
+| `htop [-d SECS] [-s cpu\|mem\|pid\|threads\|name] [-t]` | top in a whole screen you move around in: each processor's load and the memory as bars, the processes with their parent and the services they serve; arrows and pages move, `P` `M` `N` `T` sort, `t` the tree, `/` searches, `\` filters, `k` ends the selected process, `h` the help, `q` quits |
 
 `grep`'s patterns are OCaml's `Str` regular expressions, written as in
 Emacs: `.` `*` `+` `?` `[...]` `^` `$`, `\|` between alternatives,
@@ -48,12 +48,14 @@ letters:
 | `h`, `?` | the help |
 | `q`, Ctrl-C | quit |
 
-`CPU` is the processors' load, all of them together (`x4`: four
-processors, on x86-64); a process's `%CPU` is the share of one
+Above, a bar for each processor's load (`0`, `1`, ...: the time it spent
+out of its idle thread, in two columns from three processors on, as
+Linux's htop), or `CPU` where there is one; a process's `%CPU` is the share of one
 processor, so one whose threads run on several can pass 100. `MEM` is
 its pages in memory, `FLT/s` its page faults a second; drivers are
 grey, and the services a process serves are in brackets. The numbers
-are the kernel's (system call 38), the same as `top`'s and
+are the kernel's (system call 38, and its counters of each processor's
+idle time: the module `Cpus`), the same as `top`'s and
 `sysmonitor`'s. With its output going to a file, `htop` says to use
 `top -b`.
 

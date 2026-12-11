@@ -52,25 +52,53 @@ let wrap width s =
     else go (String.sub s 0 per :: acc) (String.sub s per (String.length s - per)) in
   List.concat_map (go []) (String.split_on_char '\n' s)
 
+(* the services asked: this machine's at once (1 s each); another
+   machine's (MACHINE/SERVICE, remote IPC) apart, up to 10 s each, added as
+   they answer: the first call to a machine opens its link (SSH, over
+   WireGuard too), which took longer than 1 s and left ale/display out
+   (mynos-a51u) *)
+let lock = Mutex.create ()
+let asking = Atomic.make 0                 (* a newer Refresh stops an older one's *)
+
+let discover st =
+  let round = Atomic.fetch_and_add asking 1 + 1 in
+  let describe timeout name =
+    match Ipc.describe ~timeout name with
+    | d -> Some (name, d, Tools.of_description name d)
+    | exception _ -> None in
+  let remote, local = List.partition (fun n -> String.contains n '/') (candidates ()) in
+  let found = List.filter_map (describe 1.0) local in
+  Mutex.protect lock (fun () -> st.services <- found; st.service <- 0; st.request <- 0);
+  if remote <> [] then
+    ignore (Domain.spawn (fun () ->
+        List.iter (fun name ->
+            if Atomic.get asking = round then
+              match describe 10.0 name with
+              | Some s when Atomic.get asking = round ->
+                Mutex.protect lock (fun () -> st.services <- st.services @ [ s ])
+              | _ -> ()) remote))
+
 let () =
   let st = { services = []; service = 0; request = 0; values = []; result = None } in
-  st.services <- List.filter_map (fun name ->
-      match Ipc.describe ~timeout:1.0 name with
-      | d -> Some (name, d, Tools.of_description name d)
-      | exception _ -> None) (candidates ());
-  Gui.run ~title:"Services" 760 520 st (fun ui st ->
+  discover st;
+  Gui.run ~title:"Services" ~tick:0.5 760 520 st (fun ui st ->
+      Mutex.protect lock @@ fun () ->
       let g = ui.Gui.g in
       (* the services *)
       Gfx.fill g 0 0 170 520 0xE6EBF0;
       Gui.label ~bold:true ui 12 10 "Services";
       (* in a box that scrolls: more services than rows (packages', a
          studio's, another machine's) went over the words below *)
-      Gui.scroll ~colour:0xE6EBF0 ui 3 2 30 166 440 (fun top ->
+      Gui.scroll ~colour:0xE6EBF0 ui 3 2 30 166 404 (fun top ->
           List.iteri (fun i (name, _, _) ->
               if Gui.list_item ui 4 (top + 4 + i * 24) 150 ~selected:(i = st.service) name then begin
                 st.service <- i; st.request <- 0; st.values <- []; st.result <- None
               end) st.services;
           8 + 24 * List.length st.services);
+      if Gui.button ui 10 440 150 "Refresh" then begin
+        st.values <- []; st.result <- None;
+        Mutex.unlock lock; discover st; Mutex.lock lock
+      end;
       Gui.label ~colour:Gui.muted ui 12 480 "described by";
       Gui.label ~colour:Gui.muted ui 12 496 "themselves";
       match List.nth_opt st.services st.service with

@@ -20,13 +20,25 @@
 #      a Pi 4: its GIC-400, SD card, power off; the USB (xHCI) on virt
 # Environment: WAIT seconds to let the system run (default 10); SHOTS a
 # directory where the graphical session's screens are kept; LANES the
-# lanes to run (default "a b c d e f g h i", and j on AArch64: the checks
+# lanes to run (default "a b c d e f g h i k", and j on AArch64: the checks
 # of the others fail);
 # KEEP keeps the temporary files (logs, screens) and says where
 set -eu
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
+# ARCH=x86_64 or aarch64 from the sources: the suite runs in that
+# architecture's tree (its programs, its ocamlrun, its test disks), with
+# the scripts as they are now, as tools/run-tests-all.sh does; here it
+# took the i386's ocamlrun, which the 64-bit kernel refused, init never
+# started and the lane waited without end
+case ${ARCH:-i386} in
+    x86_64|aarch64)
+        if [ -d "build/$ARCH/tree/tools" ]; then
+            git ls-files -z tools | rsync -a --from0 --files-from=- ./ "build/$ARCH/tree/"
+            cd "build/$ARCH/tree" && exec tools/run-tests.sh "$@"
+        fi ;;
+esac
 
 ocamlrun=$(tools/ocamlrun-path.sh)
 # the machine: the PC's devices (PS/2 keyboard, COM1, IDE and ata, the
@@ -47,7 +59,7 @@ esac
 # AArch64: a Raspberry Pi 3 too (lane j), if its kernel is built
 raspi=
 [ "${ARCH:-i386}" = aarch64 ] && [ -f build/aarch64/kernel8.img ] && raspi=yes
-lanes_all="a b c d e f g h i${raspi:+ j}"
+lanes_all="a b c d e f g h i k${raspi:+ j}"
 # the host's ports the suite's servers take (net-peer.py's, QEMU's
 # forwards: 47000-47999 on 127.0.0.1) free, else no check can be trusted:
 # another suite runs here, or a stopped one's servers were left behind and
@@ -88,7 +100,7 @@ logs=$tmp/logs logn=$tmp/logn
 # files, monitor sockets and host ports); within a lane, one after the
 # other. Each lane appends its logs to its own part of the log, and writes
 # the results the checks need to a file; the checks run once all are done.
-results="virtio_disk virtio_net virtio_gui raspi_disk raspi_fb raspi_gui raspi_text raspi_off raspi3ap_disk raspi3ap_fb raspi3ap_gui raspi3ap_text raspi3ap_off raspi4_disk raspi4_off usb_gui disk_reads files_ok net_fetched disk_written fat_checks nocom2 rebooted reboots_ok jobs_ok script_ok saver_ok filewin_ok gui_ok powered_off gui_hangup pkgwin_ok history_saved kilo_saved edit_saved sh_saved trace_calls trace_json agent_marks serial_same_sh httpd_private httpd_upload httpd_approvals sound_ok edit_utf8 log_shown"
+results="virtio_disk virtio_net virtio_gui raspi_disk raspi_fb raspi_gui raspi_text raspi_off raspi3ap_disk raspi3ap_fb raspi3ap_gui raspi3ap_text raspi3ap_off raspi4_disk raspi4_off usb_gui disk_reads files_ok net_fetched disk_written fat_checks nocom2 rebooted reboots_ok jobs_ok script_ok saver_ok filewin_ok gui_ok powered_off gui_hangup pkgwin_ok pkgsearch_ok history_saved kilo_saved edit_saved sh_saved trace_calls trace_json agent_marks serial_same_sh httpd_private httpd_upload httpd_approvals sound_ok edit_utf8 log_shown"
 save_results() {
     for v in $results; do
         eval "x=\${$v:-}"            # only what the lane found: an empty
@@ -1026,8 +1038,9 @@ if [ -f tests/clipboard/clipfiles.byte ] && [ -f tests/fat/fat16.img ]; then
     wait $qemu || true
     rm -f tests/fat/run-files.img
     python3 - "$tmp/logfw" <<'PY' >> "$part" 2>&1 && filewin_ok=yes
-import sys
+import re, sys
 s = open(sys.argv[1], "rb").read().decode("utf-8", "replace").replace("\r", "")
+s = re.sub("\x1b\\[[0-9;]*m", "", s)   # ls's colours (directories blue)
 assert "\nfw-tmp-0\n" in s and "\nfw-disk-0\n" in s, "tests/clipboard"
 assert s.count("cliptest: the service asked") == 2, "the clipboard service"
 disk, tmp = s[s.rindex("\n/disk:\n"):s.rindex("\nfw-end")].split("\n/tmp:\n")
@@ -1173,6 +1186,10 @@ sys.exit(0 if (w, h) == (1024, 768) and eval(sys.argv[2]) else 1)
 PY
             sleep 0.4; n=$((n - 1))
         done
+        # not seen in time: said, and the screen kept (SHOTS) to look at
+        waits=$((${waits:-0} + 1))
+        echo "waitpx: not within $1 s: $cond" >> "$part"
+        [ -n "${SHOTS:-}" ] && cp "$tmp/w.ppm" "$SHOTS/waitpx-$waits.ppm"
         return 0
     }
     tools/type-keys.py "$tmp/mon-g" 'gui check\n'; sleep 3
@@ -1289,7 +1306,10 @@ PY
     # Copy; /disk, Paste, Open (viewed); Back, New folder "newdir". The
     # copy and the folder are checked from text mode
     click 20 10; sleep 1; click 40 193
-    waitpx 15 'px(500, 59) == 0x2D6CA2'; sleep 1
+    # (its content drawn too, "/ RAM disk" chosen among the places: on a
+    # machine loaded by every lane, or aarch64's, the window was white for
+    # seconds; the System window under it has a header where Files has its)
+    waitpx 30 'px(500, 59) == 0x2D6CA2 and sum(1 for x in range(52, 212, 4) if px(x, 150) == 0x2D6CA2) > 20'; sleep 1
     mon "screendump $tmp/gui18.ppm"
     click 100 175; sleep $((2 * slow)); click 324 201; sleep $slow; click 642 125; sleep $slow
     click 100 199; sleep $((2 * slow)); click 762 125; sleep $((2 * slow)); click 310 125; sleep $((2 * slow))
@@ -1662,6 +1682,23 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/fat/fat16.img ]; then
 fi
 }
 
+# the MyNOS network (mynos-o6qh.8; doc/guides/mynos-network.md):
+# tools/wg-join-test.sh, mynos-hubd in the wg container (wireguard-go),
+# two MyNOS joining with codes, names, a page and remote IPC through the
+# hub, a reboot, a clock a week behind (timed), leaving. Where podman,
+# its image mynos-wg and /dev/net/tun are (not inside run-tests-all's
+# containers); lane k, alone: two boots and a container for some 10 min
+wgnet_ok() {
+    command -v podman >/dev/null 2>&1 && podman image exists mynos-wg 2>/dev/null &&
+        [ -c /dev/net/tun ]
+}
+sec_wgnet() {
+if [ -f system/ramdisk.dsk ] && [ -f tests/fat/fat16.img ] && wgnet_ok; then
+    timeout 1200 tools/wg-join-test.sh > "$tmp/wgnet.log" 2>&1 || true
+    grep -a '^wg-join: ' "$tmp/wgnet.log" >> "$part"
+fi
+}
+
 sec_record() {
 # recording (mynos-o7p): the virtio sound card's microphone, a tone of a
 # PulseAudio server's own (the test container has it; not on a host
@@ -1757,15 +1794,30 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
         sleep $((5 * slow)); tk b '/disk/nettools.byte ipc peers\n'; sleep 2; n=$((n + 1))
     done
     seen b '^a +10\.0\.9\.1:22 +new$' && echo "ipcpair: ok heard" >> "$part"
-    tk b '/disk/nettools.byte ipc trust a\n'; upto b 60 'The same \(yes/no\)'
-    tk b 'yes\n'; upto b 20 '^a trusted'
+    # M OTHER: M pairs with OTHER; the command typed again once if its
+    # question does not come (keys typed while a loaded machine's console
+    # is busy may be lost: "ipc trust" without its " a" only listed the
+    # machines, B never trusted A, and every later step waited out its
+    # limit, 40 minutes and more, mynos-bi6o)
+    trust_on() {
+        for try in 1 2; do
+            tk "$1" "/disk/nettools.byte ipc trust $2\\n"; upto "$1" 60 'The same \(yes/no\)'
+            seen "$1" 'The same \(yes/no\)' && break
+        done
+        tk "$1" 'yes\n'; upto "$1" 20 "^$2 trusted"
+    }
+    trust_on b a
     tk b '/disk/nettools.byte ipc import a fatfs tmpfs\n'; upto b 30 '^a/tmpfs$'
     tk b '/disk/ipctest.byte a untrusted\n'; upto b 120 'ipctest: (ok|FAIL) refused'
-    tk a '/disk/nettools.byte ipc trust b\n'; upto a 60 'The same \(yes/no\)'
-    tk a 'yes\n'; upto a 20 '^b trusted'
+    trust_on a b
     ca=$(tr -d '\r' < "$tmp/logipc-a" | grep -ao 'code: [0-9]* [0-9]*' | tail -1)
     cb=$(tr -d '\r' < "$tmp/logipc-b" | grep -ao 'code: [0-9]* [0-9]*' | tail -1)
     [ -n "$ca" ] && [ "$ca" = "$cb" ] && echo "ipcpair: ok the same code on both" >> "$part"
+    # not paired: the rest cannot pass; a FAIL, and the machines stopped
+    # at once rather than every step waiting out its limit (mynos-bi6o)
+    if ! seen b '^a trusted' || ! seen a '^b trusted'; then
+        echo "ipcpair: FAIL not paired (a trusts b: $(seen a '^b trusted' && echo yes || echo no), b trusts a: $(seen b '^a trusted' && echo yes || echo no)): the rest skipped" >> "$part"
+    else
     tk b '/disk/ipctest.byte a\n'; upto b 180 'ipctest: done'
     # the two machines recorded together (mynos-hhmr.13, module Tracing):
     # A's traced, imported by B; tests/ipc/tracetest.ml's checks, then
@@ -1817,6 +1869,10 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     # though A's key proof comes after it: B's board is for A only
     # (mynos-yk1a). Lines "ipcproof: ..."
     tk a 'board.byte -s b/board; echo board-once\n'; upto a 60 '^board-once'
+    # B refuses A all the same: the same, the rest skipped
+    if seen a 'does not trust this machine yet'; then
+        echo "ipcpair: FAIL b refuses a's link (does not trust this machine yet): the rest skipped" >> "$part"
+    else
     bench() {   # FILE WAY [TASK]: B gives the task, recorded with A, measured
         tk b "trace -m a -o /disk/$1.trace agentbench.byte -m here,a $2 ${3:-[read_file] /disk/ipc/name}\\n"
         upto b 240 "^recording: /disk/$1\\.trace"
@@ -1859,12 +1915,29 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     sleep $((10 * slow))
     tk b '/disk/wintest.byte draw\n'; upto b 300 'wintest: (ok|FAIL) (drew|key)|FAIL window'
     upto a 150 'wintest: (ok|FAIL) gone'
+    # an import taken back (mynos-txii): a/whoami unregistered here, the
+    # name free for an import again. Lines "ipcunimport: ..."
+    tk b '/disk/nettools.byte ipc unimport a whoami; /disk/nettools.byte ipc imports; echo unimp-listed\n'
+    upto b 60 '^unimp-listed'
+    tk b '/disk/nettools.byte ipc import a whoami; echo reimp-done\n'; upto b 60 '^reimp-done'
+    fi   # B refused A's link
+    fi   # not paired
     for m in a b; do
         printf 'quit\n' | socat - "UNIX-CONNECT:$tmp/mon-ipc-$m" >/dev/null || true
     done
     for p in $qpids; do wait "$p" || true; done
     tr -d '\r' < "$tmp/logipc-b" | grep -ao 'ipctest: .*' | sed 's/^ipctest:/ipcpair:/' >> "$part"
     tr -d '\r' < "$tmp/logipc-b" | grep -ao 'whotest: .*' | sed 's/^whotest:/ipcwho:/' >> "$part"
+    tr -d '\r' < "$tmp/logipc-b" | python3 -c '
+import sys
+s = sys.stdin.read()
+if "a/whoami: not imported any more" not in s or "unimp-listed" not in s:
+    print("ipcunimport: FAIL ipc unimport a whoami"); sys.exit()
+listed = s[s.index("a/whoami: not imported any more"):s.index("\nunimp-listed")]
+print("ipcunimport: " + ("FAIL a/whoami still imported" if "\na/whoami" in listed else "ok a/whoami taken back"))
+after = s[s.index("\nunimp-listed"):]
+print("ipcunimport: " + ("ok imported again" if "\na/whoami\n" in after else "FAIL not imported again"))
+' >> "$part"
     if [ -n "${KEEP:-}" ]; then
         tools/in-container.sh dev sh -c "mcopy -n -i $w/b.img ::/m.trace ::/m.json ::/d.trace ::/c.trace ::/o.trace ::/f.trace ::/g.trace ::/n.trace $w/" ;
             cp "$w"/*.trace "$w/m.json" "$tmp/" 2>/dev/null || true
@@ -1935,7 +2008,7 @@ sec_gui2() {
 # followed the first in one session (the welcome window, the Clock, then
 # a terminal: displayd places a window by its number, modulo 8), so they
 # are where the clicks expect them
-pkgwin_ok=
+pkgwin_ok= pkgsearch_ok=
 if [ -f system/ramdisk.dsk ] && [ -f gui/gui.byte ] && [ -f tests/fat/fat16.img ]; then
     : > "$tmp/logg2"
     gdisk=tests/fat/run-gui2.img
@@ -1991,6 +2064,12 @@ if [ -f system/ramdisk.dsk ] && [ -f gui/gui.byte ] && [ -f tests/fat/fat16.img 
     # repository /disk/pkg/url names (the host's copy)
     click 20 10; sleep 1; click 40 259; sleep 15
     mon "screendump $tmp/gui22.ppm"
+    # its search field (mynos-c332): typed into without a click, Enter
+    # chooses the first package found (windtree), its Install button
+    # installs it (pkg list -i says so at the end)
+    tools/type-keys.py "$tmp/mon-g2" 'windtree\n'; sleep 2
+    mon "screendump $tmp/gui22s.ppm"
+    click 515 486; sleep 12
     # Text, the session's text editor (the menu's thirteenth item, mynos-y87):
     # a line typed, Ctrl-S, the name it offers (/disk/untitled.txt) taken;
     # the file is read back from text mode
@@ -2006,7 +2085,8 @@ if [ -f system/ramdisk.dsk ] && [ -f gui/gui.byte ] && [ -f tests/fat/fat16.img 
     click 265 91; sleep 20
     click 20 10; sleep 1; click 30 435; sleep 4    # the MyNOS menu, Exit
     tools/type-keys.py "$tmp/mon-g2" 'X=ok; echo text2-$X; cat /disk/untitled.txt; ls /disk/studio\n'; sleep 3
-    tools/type-keys.py "$tmp/mon-g2" 'cat /disk/pkg/index.json\n'; sleep 3
+    # (one line: keys typed while the index is printed may be lost)
+    tools/type-keys.py "$tmp/mon-g2" 'pkg list -i; cat /disk/pkg/index.json\n'; sleep 4
     tools/type-keys.py "$tmp/mon-g2" 'shutdown\n'
     i=0
     while [ $i -lt 20 ] && kill -0 $qemu 2>/dev/null; do sleep 0.5; i=$((i + 1)); done
@@ -2014,6 +2094,7 @@ if [ -f system/ramdisk.dsk ] && [ -f gui/gui.byte ] && [ -f tests/fat/fat16.img 
     wait $qemu || true
     kill $filesg_pid 2>/dev/null; wait $filesg_pid 2>/dev/null || true
     grep -aq '"name": "windtree"' "$tmp/logg2" && pkgwin_ok=yes
+    tr -d '\r' < "$tmp/logg2" | grep -aqE '^windtree +1\.0 ' && pkgsearch_ok=yes
     cat "$tmp/logg2" >> "$part"
     rm -f "$gdisk"
 fi
@@ -2509,6 +2590,9 @@ s7_packages() {
     # df: the file systems' space, each asked (fs/1 space); clip: the
     # clipboard service, set and read back
     shcmd 'df; X=ok; clip clip-$X; clip; ps -f' 20
+    # each processor's load (mynos-vva4): one kept busy by a loop of sh's
+    # in the background, top's line of the processors over 3 s
+    shcmd 'while :; do :; done & S=$!; top -b -n 1 -d 3; kill $S' 30
     # htop (mynos-4gj0): its screen sorted by pid, the tree of who started
     # whom, its help, then q twice (out of the help, out of htop)
     tools/type-keys.py "$mon7" 'htop -s pid\n'; sleep 5
@@ -2553,7 +2637,10 @@ s7_packages() {
 
     # mediad's decoding, by mediatool, the same code (services/media): on
     # every architecture, AArch64's virt too, which has no sound card
-    shcmd "$ariadne_checks"'orpheus --check /disk/media/video-vp9.webm; orpheus --check /disk/media/tone-740.flac; orpheus --check /disk/media/tags.mp3; /disk/mediatool /disk/media/tags.mp3; /disk/mediatool /disk/media/tags.ogg; /disk/mediatool /disk/media/tags.opus; /disk/mediatool /disk/media/tags.flac; /disk/mediatool /disk/media/tags.m4a; /disk/mediatool /disk/media/tags.webm; /disk/mediatool /disk/media/tags.wav; /disk/mediatool /disk/media/tone-500.mp3; /disk/mediatool /disk/media/tone-560.ogg; /disk/mediatool /disk/media/tone-620.opus; /disk/mediatool /disk/media/tone-740.flac; /disk/mediatool /disk/media/tone-800.m4a; /disk/mediatool /disk/media/tone-1000.webm; MEDIATOOL_LIVE=1 /disk/mediatool /disk/media/tone-chain.ogg; /disk/mediatool /disk/media/video-vp9.webm; /disk/mediatool /disk/media/video-vp8.webm; /disk/mediatool /disk/media/video-av1.webm; /disk/mediatool /disk/media/video-h264.mp4; /disk/mediatool /disk/media/mse-h264.mp4; /disk/mediatool --mse video/webm /disk/media/mse-vp9.webm audio/webm /disk/media/mse-opus.webm; /disk/mediatool --mse video/mp4 /disk/media/mse-h264.mp4 audio/mp4 /disk/media/mse-aac.mp4; /disk/mediatool --mse video/mp4 /disk/media/mse-av1.mp4 audio/mp4 /disk/media/mse-opus.mp4; /disk/watest; /disk/vtest /disk/media/video-vp9.webm; play check; play /disk/a440.wav; play /disk/a880.wav; /disk/ringtest; play -t 1320 300; play /disk/media/tone-500.mp3; play /disk/media/tone-560.ogg; play /disk/media/tone-620.opus; play /disk/media/tone-740.flac; play /disk/media/tone-800.m4a; play /disk/media/tone-1000.webm' 90
+    # (waited for up to 240 s: on the emulated i386 Ariadne's checks and
+    # these took more than 90, and the boot ended before ringtest's and
+    # the sound's)
+    shcmd "$ariadne_checks"'orpheus --check /disk/media/video-vp9.webm; orpheus --check /disk/media/tone-740.flac; orpheus --check /disk/media/tags.mp3; /disk/mediatool /disk/media/tags.mp3; /disk/mediatool /disk/media/tags.ogg; /disk/mediatool /disk/media/tags.opus; /disk/mediatool /disk/media/tags.flac; /disk/mediatool /disk/media/tags.m4a; /disk/mediatool /disk/media/tags.webm; /disk/mediatool /disk/media/tags.wav; /disk/mediatool /disk/media/tone-500.mp3; /disk/mediatool /disk/media/tone-560.ogg; /disk/mediatool /disk/media/tone-620.opus; /disk/mediatool /disk/media/tone-740.flac; /disk/mediatool /disk/media/tone-800.m4a; /disk/mediatool /disk/media/tone-1000.webm; MEDIATOOL_LIVE=1 /disk/mediatool /disk/media/tone-chain.ogg; /disk/mediatool /disk/media/video-vp9.webm; /disk/mediatool /disk/media/video-vp8.webm; /disk/mediatool /disk/media/video-av1.webm; /disk/mediatool /disk/media/video-h264.mp4; /disk/mediatool /disk/media/mse-h264.mp4; /disk/mediatool --mse video/webm /disk/media/mse-vp9.webm audio/webm /disk/media/mse-opus.webm; /disk/mediatool --mse video/mp4 /disk/media/mse-h264.mp4 audio/mp4 /disk/media/mse-aac.mp4; /disk/mediatool --mse video/mp4 /disk/media/mse-av1.mp4 audio/mp4 /disk/media/mse-opus.mp4; /disk/watest; /disk/vtest /disk/media/video-vp9.webm; play check; play /disk/a440.wav; play /disk/a880.wav; /disk/ringtest; play -t 1320 300; play /disk/media/tone-500.mp3; play /disk/media/tone-560.ogg; play /disk/media/tone-620.opus; play /disk/media/tone-740.flac; play /disk/media/tone-800.m4a; play /disk/media/tone-1000.webm' 240
     sleep 1        # (the card's last samples into the WAV before QEMU quits:
                    # under load the tone's end was cut, mynos-cea)
     waitfor "Directions: north, south" 60
@@ -2639,6 +2726,7 @@ for lane in ${LANES:-$lanes_all}; do
             f) timed sec_seventh_b ;;
             g) timed sec_seventh_c ;;
             h) timed sec_seventh_d; timed sec_ipc_pair; timed sec_record ;;
+            k) timed sec_wgnet ;;
             # (j, three emulated boots more, starts once the short lanes
             # are done: at the start, with all of them, the machine was so
             # loaded that other lanes' timed checks failed; it still ends
@@ -2898,7 +2986,7 @@ if [ -f system/ramdisk.dsk ]; then
     expect "pkg: pkgnet does not provide display: display: not a service that a package may provide"
     expect "registry: name js is kept"                 # not for any program
     expect "kept-1"
-    expect "pkg: utils 1.3 installed (its bytecode): grep wc head tail sort uniq find du df hexdump tree clip top htop"
+    expect "pkg: utils 1.4 installed (its bytecode): grep wc head tail sort uniq find du df hexdump tree clip top htop"
     expect "1:alpha"                                  # sort | head | grep
     expect "1267650600228229401496703205376"          # calc
     expect "1/2 = 0.5"
@@ -2928,6 +3016,19 @@ if [ -f system/ramdisk.dsk ]; then
     expect "Directions: north, south"                 # minotaur
     expect "%  /disk"                                 # df
     expect "clip-ok"                                  # clip, the clipboard service
+    # top's processors (mynos-vva4), with one kept busy: that one near
+    # 100%, the others low (where there are several: x86-64, AArch64)
+    case ${ARCH:-i386} in
+    x86_64|aarch64)
+        cpus=$(grep -aoE '^CPU0 [0-9]+%(  CPU[0-9]+ [0-9]+%)+' "$log" | tail -n 1)
+        echo "      top: $cpus"
+        if [ -n "$cpus" ] && echo "$cpus" | tr -s ' ' '\n' | grep -E '^[0-9]+%$' | tr -d % |
+               awk '$1 >= 85 { busy++ } $1 > 25 && $1 < 85 { mid++ } END { exit !(busy == 1 && !mid && NR == 4) }'; then
+            echo "ok    top: one processor busy near 100%, the other three low"
+        else
+            echo "FAIL  top: one processor busy near 100%, the other three low"; fail=1
+        fi ;;
+    esac
     expect "  PID  PPID  %CPU    MEM  THR  FLT/s  NAME"  # htop's table
     expect "Processes:"                               # its header
     expect "\`- "                                     # its tree
@@ -3008,6 +3109,14 @@ if [ -f system/ramdisk.dsk ]; then
     expect "vtest: in step"
     if command -v pulseaudio >/dev/null 2>&1 && [ "${ARCH:-i386}" != i386 ]; then
         expect "record-check: ok"
+    fi
+    if wgnet_ok; then                                 # the MyNOS network (lane k)
+        expect "wg-join: ok   net join: an address"
+        expect "wg-join: ok   b pings qemu by its name, through the hub"
+        expect "wg-join: ok   ipc import b fatfs: b/fatfs here"
+        expect "wg-join: ok   a week behind: the hub takes the handshake once the clock is right"
+        expect "wg-join: ok   net leave"
+        expect "wg-join: done 0 failed"
     fi
     if [ -n "$pc" ] || [ -n "$vsound" ]; then        # (a Pi's: none yet)
     if [ -n "$vsound" ]; then
@@ -3162,6 +3271,8 @@ PY
     expect "ipctrace: /disk/m.json: open it in ui.perfetto.dev" # for Perfetto
     expect "ipctrace: == a: "                          # trace calls: A's part, placed
     expect "ipcproof: the board is empty"              # a new link's first call, before its proof
+    expect "ipcunimport: ok a/whoami taken back"       # ipc unimport (mynos-txii)
+    expect "ipcunimport: ok imported again"
     # the same task in three ways, measured (mynos-hhmr.14), and a model
     # that coordinates (mynos-hhmr.15)
     expect "ipcagents: agentbench: delegate, 4 parts"
@@ -3243,6 +3354,11 @@ PY
         echo "ok    files: a file copied between services, a folder made; Ctrl-C and line editing in a terminal"
     else
         echo "FAIL  files: a file copied between services, a folder made; Ctrl-C and line editing in a terminal"; fail=1
+    fi
+    if [ -n "$pkgsearch_ok" ]; then
+        echo "ok    gui: the Packages window's search found windtree, Install installed it"
+    else
+        echo "FAIL  gui: the Packages window's search found windtree, Install installed it"; fail=1
     fi
     if [ -n "$pkgwin_ok" ]; then
         echo "ok    gui: the Packages window read the index through pkg"

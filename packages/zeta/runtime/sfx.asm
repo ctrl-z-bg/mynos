@@ -28,6 +28,128 @@ rt_snd_rec:
     inc h
     ret
 
+;@@ rt_snd_att
+;@ram rv_mus_att 3
+; (SNDATT: a game with music volume or sound ... volume; the others get
+; the players as they were) A = the music's volume on channel C (0-2;
+; bit 4, the envelope's: kept as it is): less that channel's attenuation
+; (music volume n [channel c]: 15 - n), not below 0. Keeps BC, DE, HL.
+; rt_snd_att0/1/2: channel 0, 1, 2 (C kept)
+rt_snd_att:
+    bit 4,a
+    ret nz
+    push hl
+    push bc
+    ld b,a
+    ld a,c
+    ld hl,rv_mus_att
+    add a,l
+    ld l,a
+    jr nc,.h
+    inc h
+.h: ld a,b
+    sub (hl)
+    jr nc,.k
+    xor a
+.k: pop bc
+    pop hl
+    ret
+rt_snd_att0:
+    push bc
+    ld c,0
+    call rt_snd_att
+    pop bc
+    ret
+rt_snd_att1:
+    push bc
+    ld c,1
+    call rt_snd_att
+    pop bc
+    ret
+rt_snd_att2:
+    push bc
+    ld c,2
+    call rt_snd_att
+    pop bc
+    ret
+
+;@@ rt_mus_volume
+;@deps rt_snd_vars rt_snd_att
+; music volume n [channel c] (A = n, 0-15, 15 as written; C = the
+; channel, 0-2, or 255 all three): the attenuation 15 - n; the channels'
+; volumes written again at once (not those an effect has: theirs come
+; back attenuated when it ends)
+rt_mus_volume:
+    cp 16
+    jr c,.v
+    ld a,15
+.v: ld b,a
+    ld a,15
+    sub b
+    ld hl,rv_mus_att
+    ld b,a
+    ld a,c
+    cp 3
+    jr nc,.all
+    add a,l
+    ld l,a
+    jr nc,.h
+    inc h
+.h: ld (hl),b
+    jr .w
+.all:
+    ld (hl),b
+    inc hl
+    ld (hl),b
+    inc hl
+    ld (hl),b
+.w: di
+    ld hl,rv_snd_ch
+    ld c,0
+.l: ld a,(hl)               ; +0 owned
+    inc hl
+    or a
+    jr nz,.n
+    ld a,c
+    add a,8
+    out (PSG_ADDR),a
+    ld a,(hl)               ; +1 output volume
+    call rt_snd_att
+    out (PSG_WR),a
+.n: ld de,13
+    add hl,de
+    inc c
+    ld a,c
+    cp 3
+    jr nz,.l
+    ei
+    ret
+
+;@@ rt_sfx_vol
+;@ram rv_sfx_vnext 1 15
+;@ram rv_sfx_att 1
+;@ram rv_afx_att 1
+; sound S volume n: A = n (0-15), the next effect's volume (taken by
+; rt_sfx_play or rt_afx_play, then 15 again: as written). Their
+; attenuations (15 - n) as they play
+rt_sfx_vol:
+    ld (rv_sfx_vnext),a
+    ret
+; A = the next effect's attenuation (15 - its volume, 15 at most); the
+; next volume 15 again. Keeps BC, DE, HL
+rt_sfx_natt:
+    ld a,(rv_sfx_vnext)
+    cp 16
+    jr c,.v
+    ld a,15
+.v: cpl
+    add a,16                ; 15 - A
+    push af
+    ld a,15
+    ld (rv_sfx_vnext),a
+    pop af
+    ret
+
 ;@@ rt_snd_mix
 ; mixer (R7) for channel C: B = 0 tone on + noise off, B = 1 noise on + tone off.
 ; Keeps the other channels and BC; bits 6-7 = 10 (port A input: joysticks).
@@ -72,6 +194,9 @@ rt_sfx_vars:
 
 ;@@ rt_sfx_play
 ;@deps rt_sfx_vars rt_snd_rec rt_sfx_release rt_snd_mix
+;@if SNDATT
+;@deps rt_sfx_vol
+;@endif
 ; HL = effect (flags byte, then volume/lo/hi per frame, 0xFF), B = priority,
 ; C = channel. Replaces the playing effect only if B >= its priority.
 rt_sfx_play:
@@ -92,6 +217,10 @@ rt_sfx_play:
     pop bc
     pop hl
 .go:
+;@if SNDATT
+    call rt_sfx_natt        ; (sound S volume n)
+    ld (rv_sfx_att),a
+;@endif
     ld a,b
     ld (rv_sfx_prio),a
     ld a,c
@@ -111,6 +240,9 @@ rt_sfx_play:
 
 ;@@ rt_sfx_update
 ;@deps rt_sfx_vars rt_sfx_release
+;@if SNDATT
+;@deps rt_sfx_vol
+;@endif
 ; one frame of the current effect (VBLANK)
 rt_sfx_update:
     ld a,(rv_sfx_on)
@@ -122,6 +254,16 @@ rt_sfx_update:
     jp z,rt_sfx_release
     inc hl
     ld e,a
+;@if SNDATT
+    ld a,(rv_sfx_att)       ; its volume less its attenuation, not below 0
+    ld d,a
+    ld a,e
+    sub d
+    jr nc,.va
+    xor a
+.va:
+    ld e,a
+;@endif
     ld a,(rv_sfx_ch)
     ld c,a
     add a,8
@@ -157,6 +299,9 @@ rt_sfx_update:
 
 ;@@ rt_sfx_release
 ;@deps rt_sfx_vars rt_snd_rec rt_snd_mix
+;@if SNDATT
+;@deps rt_snd_att
+;@endif
 ; stop the effect and give its channel back to the music: mixer (tone on,
 ; noise off), period and volume from the channel record
 rt_sfx_release:
@@ -191,5 +336,8 @@ rt_sfx_release:
     add a,8
     out (PSG_ADDR),a
     ld a,e
+;@if SNDATT
+    call rt_snd_att
+;@endif
     out (PSG_WR),a
     ret

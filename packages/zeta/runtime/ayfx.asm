@@ -41,6 +41,9 @@ rt_afx_mask:
 
 ;@@ rt_afx_play
 ;@deps rt_afx_vars rt_snd_rec rt_afx_release
+;@if SNDATT
+;@deps rt_sfx_vol
+;@endif
 ; HL = effect, B = priority, C = channel 0..2 or 0xFF (quietest music channel).
 ; Replaces the playing effect only if B >= its priority.
 rt_afx_play:
@@ -58,6 +61,10 @@ rt_afx_play:
     pop bc
     pop hl
 .go:
+;@if SNDATT
+    call rt_sfx_natt        ; (sound S volume n)
+    ld (rv_afx_att),a
+;@endif
     ld a,b
     ld (rv_afx_prio),a
     ld (rv_afx_ptr),hl
@@ -102,6 +109,9 @@ rt_afx_play:
 
 ;@@ rt_afx_update
 ;@deps rt_afx_vars rt_afx_release rt_afx_mask
+;@if SNDATT
+;@deps rt_sfx_vol
+;@endif
 ; one frame of the effect (VBLANK hook)
 rt_afx_update:
     ld a,(rv_afx_on)
@@ -144,6 +154,16 @@ rt_afx_update:
     out (PSG_ADDR),a        ; volume
     ld a,c
     and 15
+;@if SNDATT
+    ld e,a                  ; less its attenuation, not below 0
+    ld a,(rv_afx_att)
+    ld d,a
+    ld a,e
+    sub d
+    jr nc,.va
+    xor a
+.va:
+;@endif
     out (PSG_WR),a
     bit 7,c
     jr nz,.nz
@@ -189,6 +209,9 @@ rt_afx_update:
 
 ;@@ rt_afx_release
 ;@deps rt_afx_vars rt_snd_rec rt_afx_mask
+;@if SNDATT
+;@deps rt_snd_att
+;@endif
 ; stop the effect; the music gets its channel back (volume, period and mixer
 ; bits from the channel record and rv_snd_mixm)
 rt_afx_release:
@@ -221,6 +244,9 @@ rt_afx_release:
     add a,8
     out (PSG_ADDR),a
     ld a,e
+;@if SNDATT
+    call rt_snd_att
+;@endif
     out (PSG_WR),a
     ld hl,rt_afx_mask
     ld a,c

@@ -15,7 +15,7 @@ OpenSSH, their keys, and small tools for TCP, DNS, the time and domains.
 | `whois NAME` | who holds a domain (IANA, then the registry it names) |
 | `portscan HOST [PORTS]` | which TCP ports answer (`22,80`, `1-1024`; common ones by default) |
 | `ipcd [-p PORT] [-s SSHPORT] [-v]` | the bridge to other MyNOS: their services called as if local, over SSH; it finds them on the local network |
-| `ipc peers\|exports\|imports`, `ipc trust MACHINE`, `ipc list MACHINE`, `ipc import MACHINE SERVICE...` | asks ipcd: the machines (trusted, heard), pairing with one, what is exported, what another machine exports, proxy names |
+| `ipc peers\|exports\|imports`, `ipc trust MACHINE`, `ipc list MACHINE`, `ipc import MACHINE SERVICE...`, `ipc unimport MACHINE SERVICE...` | asks ipcd: the machines (trusted, heard), pairing with one, what is exported, what another machine exports, proxy names |
 | `wg up [FILE]`, `wg down`, `wg [show]`, `wg genkey`, `wg pubkey` | WireGuard: MyNOS in a private network with Linux, macOS, phones; `FILE` in wg-quick's format (`/disk/wg0.conf`) |
 
 The agent gets the tool `dns_lookup` (dig).
@@ -232,7 +232,7 @@ The manual's 9.11 has a whole file and what each line means;
 `net` (since 1.11) joins this machine to a network whose hub runs
 `tools/mynos-hubd`, with a code instead of keys: `net join CODE [HUB]`,
 then `net invite`, `net members`, `net remove NAME`, `net leave`, and
-`net window` (the Applications window's **MyNOS network**). It
+`net window` (its window, **MyNOS network**; Applications: **nettools**). It
 writes `/disk/wg0.conf` (which netd brings up at each boot) and the
 members' names in `/disk/hosts`. Joining is SPAKE2 (RFC 9382) on the
 code. The manual's 9.11 shows a session; `doc/guides/mynos-network.md`

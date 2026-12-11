@@ -88,6 +88,8 @@ static int pipe = -1, lp;                     /* lp: Apollo or Gemini Lake */
 static int edp_pipe = -1;                     /* the pipe the eDP transcoder takes, if on */
 static unsigned short device;
 static FILE * trace;
+static char early[8192];                      /* the lines before the file */
+static int trace_off;                         /* (no Intel GPU: none at all) */
 
 static unsigned int rd(unsigned int r) { return mmio[r / 4]; }
 static void wr(unsigned int r, unsigned int v) { mmio[r / 4] = v; }
@@ -100,10 +102,20 @@ static void say(const char * fmt, ...)
   va_start(a, fmt);
   vsnprintf(line, sizeof line, fmt, a);
   va_end(a);
-  /* the log too: displayd starts before /disk is there, the file then
-     not made (the Y11, 12-10); hwinfo brings the log back */
+  /* the log too; and the file in this machine's folder, made at the
+     first line /disk is there for (displayd starts before it: the Y11's
+     cursor check, at gui's first showing, was in no file, 12-10), with
+     the lines before it kept until then */
   mynos_log("igfx: %s", line);
+  if (!trace && !trace_off) {
+    char d[200], f[240];
+    if (mynos_hwinfoDir(d, sizeof d) == 0) {
+      snprintf(f, sizeof f, "%s/igfx.txt", d);
+      if ((trace = fopen(f, "w"))) fputs(early, trace);
+    }
+  }
   if (trace) { fputs(line, trace); fflush(trace); }
+  else if (strlen(early) + strlen(line) < sizeof early) strcat(early, line);
 }
 
 /* Gen9's: Skylake 19xx, Kaby Lake 59xx, Coffee/Whiskey 3Exx, Comet 9Bxx,
@@ -317,6 +329,7 @@ int igfx_init(int w, int h)
   unsigned long bar0;
   struct stat st;
   int p;
+  trace_off = 1;                                /* (until it is an Intel Gen9) */
   if ((id & 0xFFFF) != 0x8086 || class != 0x0300) return -1;
   if (stat("/disk/noigfx", &st) == 0) {              /* (the way back, if it shows wrong) */
     mynos_log("displayd: Intel graphics: off (/disk/noigfx)\n");
@@ -327,10 +340,7 @@ int igfx_init(int w, int h)
     mynos_log("displayd: Intel graphics %04x: not Gen9's display engine, the firmware's framebuffer only\n", device);
     return -1;
   }
-  {                                              /* (this machine's folder) */
-    char d[200], f[240];
-    if (mynos_hwinfoDir(d, sizeof d) == 0) { snprintf(f, sizeof f, "%s/igfx.txt", d); trace = fopen(f, "w"); }
-  }
+  trace_off = 0;
   bar0 = (pci_read32(0, 2, 0, 0x10) & ~0xFul) | (unsigned long)pci_read32(0, 2, 0, 0x14) << 32;
   ggc = pci_read32(0, 2, 0, 0x50) & 0xFFFF;
   l = (ggc >> 6) & 3;                                 /* the GTT: 0, 2, 4, 8 MB */

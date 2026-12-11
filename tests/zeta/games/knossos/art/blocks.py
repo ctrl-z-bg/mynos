@@ -163,11 +163,14 @@ def thread(axis):
             if g[yi][xi] != '.': g[yi][xi] = 'X'
     return g
 
-# the thread turning: in from the north side (-y, the cell's upper right
-# edge), out by the west (-x, its upper left), a curve round the middle
-def thread_turn():
+# the thread turning in the middle of a cell, from one side to another
+# (the middle of its edge: west -x upper left, east +x lower right, north
+# -y upper right, south +y lower left), a curve round the middle
+EDGE = {'w': (7.5, 15.75), 'e': (23.5, 23.25), 'n': (23.5, 15.75), 's': (7.5, 23.25)}
+BEND = {'nw': (15.5, 21.5), 'ne': (11.5, 19.5), 'sw': (19.5, 19.5), 'se': (15.5, 17.5)}
+def thread_turn(t):
     g = floor()
-    (ax, ay), (cx, cy), (bx, by) = (23.5, 15.75), (15.5, 21.5), (7.5, 15.75)
+    (ax, ay), (cx, cy), (bx, by) = EDGE[t[0]], BEND[t], EDGE[t[1]]
     for i in range(0, 161):
         t = i / 160
         x = (1 - t) ** 2 * ax + 2 * (1 - t) * t * cx + t * t * bx
@@ -309,9 +312,20 @@ print(out('capital', capital()))
 print(out('rubble', rubble()))
 print(out('thread_x', thread('x'), True))
 print(out('thread_y', thread('y'), True))
-print(out('ball', ball(), True))
+print(out('thread_ne', thread_turn('ne'), True))    # 10: the ball's (gone: the thread turns in the middle)
 print(out('shaft', shaft(5.5, 6.5)))
 print(out('grass', grass(), True))
-print(out('thread_turn', thread_turn(), True))     # 13: the hedge's, gone with the courtyard's edges
+print(out('thread_nw', thread_turn('nw'), True))    # 13: the hedge's, gone with the courtyard's edges
 print(out('maze', maze))
 print(out('horns', horns()))
+print(out('thread_sw', thread_turn('sw'), True))
+print(out('thread_se', thread_turn('se'), True))
+# the bull-leaping fresco (art/fresco.py): painted on six ashlars' left
+# faces (the north wall's, as seen), three across, two courses: 16 x 12
+# each, the engine painting them over the ashlar as it draws them
+import fresco
+FR = fresco.picture()
+for row, course in ((0, 't'), (12, 'b')):
+    for k, part in enumerate('lmr'):
+        print('block fresco_%s%s face ashlar left' % (course, part))
+        print('\n'.join(r[16 * k:16 * k + 16] for r in FR[row:row + 12]) + '\n')

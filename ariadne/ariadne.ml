@@ -245,8 +245,14 @@ let short_data m =
   go 0;
   Buffer.contents b
 
-let trace fmt = Printf.ksprintf (fun m ->
-    if debug then begin
+(* ARIADNE_STATS: ARIADNE_DEBUG's summaries every 10 s alone (the calls to
+   the tree, the layout's parts, the painting by kind, the window's frames,
+   each thread's processor time), none of its traces: those cost ms each and
+   made the figures they told (a Pi's Meet call: the main thread 78% of a
+   processor under the trace and bytecode, 10% natively without) *)
+let stats = debug || Sys.getenv_opt "ARIADNE_STATS" <> None
+let trace_if on fmt = Printf.ksprintf (fun m ->
+    if on then begin
       let m = short_data m in
       (* the kernel's log keeps lines of 190 bytes or so: longer ones in parts *)
       let t = (now () -. t_start) *. 1000. and part = 150 in
@@ -258,6 +264,8 @@ let trace fmt = Printf.ksprintf (fun m ->
         end in
       if m = "" then Mynos.log (Printf.sprintf "ariadne %6.0f:\n" t) else go 0
     end) fmt
+let trace fmt = trace_if debug fmt
+let strace fmt = trace_if stats fmt
 let () = if debug then Loader.cookie_ignored := (fun host name why ->
     trace "cookie %s=... from %s ignored: %s" name host why)
 
@@ -328,7 +336,8 @@ let start_sheet ?get c k href media =
         trace "sheet %s: added by a script, fetching" u;
         let s = match fetch_css ?get u with Some t -> with_imports ?get ~base:u ~depth:0 ?media t | None -> [] in
         trace "sheet %s: %d rules" u (List.fold_left (fun a (sh : Style.sheet) -> a + List.length sh.rules) 0 s);
-        Mutex.protect sheets_lock (fun () -> Hashtbl.replace c.parsed k s; c.pgen <- c.pgen + 1; c.arrived <- true)) ())
+        Mutex.protect sheets_lock (fun () -> Hashtbl.replace c.parsed k s; c.pgen <- c.pgen + 1; c.arrived <- true);
+        !Scripts.window_wake ~now:false) ())
 
 (* a <style>'s sheet parsed in the background, its imports fetched (a
    <style> a script added, its load event: links_tick), once *)
@@ -338,7 +347,8 @@ let start_style ?get c k text media =
   if start then
     ignore (Thread.create (fun () -> Loader.name_thread "style";
         let s = with_imports ?get ~base:c.sheet_base ~depth:0 ?media text in
-        Mutex.protect sheets_lock (fun () -> Hashtbl.replace c.parsed k s; c.pgen <- c.pgen + 1; c.arrived <- true)) ())
+        Mutex.protect sheets_lock (fun () -> Hashtbl.replace c.parsed k s; c.pgen <- c.pgen + 1; c.arrived <- true);
+        !Scripts.window_wake ~now:false) ())
 
 (* the sheets of [doc] as it is now; [wait]: links fetched now (the page's
    own, when it loads), else in the background *)
@@ -430,6 +440,12 @@ let mic_has () = match Sound.input () with (rate, _, _) -> rate > 0 | exception 
    ask shown: its page's session, its number, the origin *)
 let mic_choice : (string, bool) Hashtbl.t = Hashtbl.create 4
 let mic_bar : (Scripts.session * int * string) option ref = ref None
+(* whether there is a camera (a driver registered "camera": testcam, a USB
+   one's); the camera's choices, by origin, as the microphone's *)
+let cam_has () = try Mynos.lookup "camera" >= 0 with _ -> false
+let cam_choice : (string, bool) Hashtbl.t = Hashtbl.create 4
+(* what an ask wants: "audio" (the microphone), "video" (the camera), "both" *)
+let ask_what (s : Scripts.session) id = Option.value (List.assoc_opt id s.Scripts.dom.ask_what) ~default:"audio"
 
 (* a page's session given the window's answers (its pictures' state, its
    scrolls, its frames' realms and windows, its sheets' texts): a loaded
@@ -452,7 +468,8 @@ let hook_session l (ss : Scripts.session) =
   ss.Scripts.dom.import_text <- (fun u -> Mutex.protect sheets_lock (fun () -> Hashtbl.find_opt css_texts u));
   ss.Scripts.dom.clipboard_read <- (fun () -> try Clipboard.get () with _ -> "");
   ss.Scripts.dom.clipboard_write <- (fun s -> try Clipboard.set s with _ -> ());
-  ss.Scripts.dom.mic_has <- mic_has
+  ss.Scripts.dom.mic_has <- mic_has;
+  ss.Scripts.dom.cam_has <- cam_has
 
 (* the preload scanner (as browsers' speculative parsers): a document's
    text read ahead by its tokens alone, for what it will fetch: its <base>,
@@ -1329,6 +1346,19 @@ let svgs_kept l =
             end) l.svg_pics
       end)
 
+(* what the shown page's layouts cost (cascade and layout), lately: one
+   costlier at once, a cheaper one by halves. A cheap one (under 4 ms) is
+   made in the window's frame, shown in it; a costlier one behind it
+   (relayout_behind), the window showing the last meanwhile: then a change
+   took two frames, the last layout's and the new one's, 6 ms each on a Pi
+   (a CSS animation's step: a 1 ms layout, 12 ms of frames) *)
+let cost_page : loaded option ref = ref None and cost_est = ref 0.
+let note_cost l d =
+  match !cost_page with
+  | Some p when p == l -> cost_est := Float.max d (0.5 *. !cost_est +. 0.5 *. d)
+  | _ -> cost_page := Some l; cost_est := d
+let layout_cheap l = match !cost_page with Some p when p == l -> !cost_est < 0.004 | _ -> false
+
 let rec layout_at ?(snapping = true) l ~width ~height =
   view_height l height;
   match l.laid with
@@ -1427,7 +1457,12 @@ and relayout_behind l ~width ~height =
     ignore (Thread.create (fun () -> Loader.name_thread "relayout";
         let t0 = now () in
         Fun.protect ~finally:(fun () -> l.relaying <- false) (fun () ->
-            Scripts.with_page l.tab (fun () -> if not l.closed then ignore (layout_at l ~width ~height)));
+            Scripts.with_page l.tab (fun () ->
+                if not l.closed then begin
+                  let t1 = now () in
+                  ignore (layout_at l ~width ~height);
+                  note_cost l (now () -. t1)
+                end));
         layout_cost := now () -. t0;
         !Scripts.window_wake ~now:true) ())
   end
@@ -3104,7 +3139,9 @@ let fetch_fonts () =
           trace "font %s: %s, %d bytes" url r.Loader.status (String.length r.body);
           let t0 = now () in
           Fonts.fetched url (if Loader.ok r then r.body else "");
-          trace "font %s: decoded in %.0f ms" url ((now () -. t0) *. 1000.)) ())) (Fonts.take_wanted ());
+          trace "font %s: decoded in %.0f ms" url ((now () -. t0) *. 1000.);
+          (* (the window told: a settled one ticks seldom, Gui.run ~settle) *)
+          !Scripts.window_wake ~now:false) ())) (Fonts.take_wanted ());
   if Fonts.took_arrival () then incr fonts_gen
 
 (* (what changes the styles' inputs or drops the layout: with the DOM's
@@ -3134,6 +3171,12 @@ let refresh l ~locked =
     (* (too soon after the last: at its time) *)
     else !Scripts.window_wake ~now:false
   | _ -> ()
+
+(* a page loaded, and its frames' pages that are (one not made yet: none
+   to wait for) *)
+let rec all_settled l =
+  l.settled && Hashtbl.fold (fun _ f acc -> acc && match Mutex.protect frames_lock (fun () -> f.child) with
+      | Some c -> all_settled c | None -> true) l.frames true
 
 (* the CSS animations in view of a page or of its frames' *)
 let rec animating l =
@@ -3382,6 +3425,10 @@ let vwindow : Display.window option Atomic.t = Atomic.make None
 let video_shown_by_domain = Atomic.make 0
 (* painting the layers: a video's box filled with this colour *)
 let video_fill : int option ref = ref None
+(* a video painted mirrored (1 left to right, 2 top to bottom): its
+   pictures mirrored by mediad (its ring's header word 8), drawn straight *)
+let video_mirror = ref 0
+let mirror_told = ref ""
 (* the videos the last painting drew: id, ring, box, the part drawn, and
    whether straight in the window (else on a transformed group's surface) *)
 let videos_drawn : (int * Gfx.t * bool * (int * int * int * int) * (int * int * int * int)) list ref = ref []
@@ -3607,8 +3654,33 @@ let no_paint_cache = Sys.getenv_opt "ARIADNE_NO_PAINT_CACHE" <> None
 (* (ARIADNE_DEBUG: the page's top-level items' painting, by kind: count,
    wall-clock ms, a group's with what it holds; told every 10 s) *)
 let paint_kinds : (string, int ref * float ref) Hashtbl.t = Hashtbl.create 16
+(* (a transformed group's resampling: a channel's sum over a pixel's four
+   neighbours, their weights k of 65536 in all) *)
+let sum4 s k00 k10 k01 k11 p00 p10 p01 p11 =
+  (k00 * ((p00 lsr s) land 255) + k10 * ((p10 lsr s) land 255)
+   + k01 * ((p01 lsr s) land 255) + k11 * ((p11 lsr s) land 255)) lsr 16
+(* (a transformed group's two surfaces, its items painted over black and
+   over white, kept while they paint the same (Layout.item_same) at the
+   same place: a spinner, a transition, only the matrix changing, painted
+   once, resampled each frame (a Pi: 2.6 ms of a 60 x 60 ring's 7.4).
+   Fills, texts, rounded boxes, gradients alone: an image may load or play
+   meanwhile. A few, 4 M pixels at most) *)
+let resample_kept : ((int * int * int * int) * Layout.item array * Gfx.t * Gfx.t) list ref = ref []
+let resample_keepable (items : Layout.item array) =
+  Array.length items > 0
+  && Array.for_all (fun (it : Layout.item) -> match it with Fill _ | Text _ | Round _ | Gradient _ -> true | _ -> false) items
+let resample_find key items =
+  List.find_map (fun (k, its, b, w) ->
+      if k = key && Array.length its = Array.length items && Array.for_all2 Layout.item_same its items then Some (b, w) else None)
+    !resample_kept
+let resample_keep key items b w =
+  let rec take room = function
+    | ((_, _, (b : Gfx.t), _) as e) :: rest when room >= 2 * b.Gfx.width * b.Gfx.height ->
+      e :: take (room - 2 * b.Gfx.width * b.Gfx.height) rest
+    | _ -> [] in
+  resample_kept := take 4_000_000 ((key, items, b, w) :: List.filteri (fun i _ -> i < 7) !resample_kept)
 let paint_timed depth k f =
-  if not debug || depth > 0 then f ()
+  if not stats || depth > 0 then f ()
   else begin
     let t0 = Unix.gettimeofday () in
     Fun.protect f ~finally:(fun () ->
@@ -3623,6 +3695,8 @@ let painted_before = ref 0
 let frames_painted = ref 0 and frames_kept = ref 0 and frames_time = ref 0. and frames_told = ref 0.
 (* of which the page's items drawn (the frames painted, not copied) *)
 let paint_time = ref 0.
+(* (ARIADNE_STATS: each thread's processor time at the last summary) *)
+let stats_threads : (int * string * int) list ref = ref []
 (* (ARIADNE_DEBUG: a slow frame's phases, each from the one before) *)
 let frame_marks : (string * float) list ref = ref []
 let mark name = if debug then frame_marks := (name, Unix.gettimeofday ()) :: !frame_marks
@@ -3835,7 +3909,7 @@ let window first =
   let discard () =
     let rec busy (l : loaded) =
       (match l.session with
-       | Some s -> s.Scripts.dom.Dom_api.mic_live || s.Scripts.dom.Dom_api.rtc_live || s.Scripts.dom.Dom_api.media_playing ()
+       | Some s -> s.Scripts.dom.Dom_api.mic_live || s.Scripts.dom.Dom_api.cam_live || s.Scripts.dom.Dom_api.rtc_live || s.Scripts.dom.Dom_api.media_playing ()
        | None -> false)
       || List.exists (function Some c -> busy c | None -> false)
         (Mutex.protect frames_lock (fun () -> Hashtbl.fold (fun _ f acc -> f.child :: acc) l.frames [])) in
@@ -3914,7 +3988,7 @@ let window first =
      come when pages change often: the heap's peak 423 MB for 679 on four
      heavy sites, the processor's time 6% less; mynos-h2cp) *)
   if Sys.word_size = 64 then Gc.set { (Gc.get ()) with Gc.minor_heap_size = 1 lsl 20 };
-  Gui.run ~title:"Ariadne" ~tick:0.1 ~resizable:(400, 300) ~back:video_domain 900 640 st0 @@ guarded (fun ui _ ->
+  Gui.run ~title:"Ariadne" ~tick:0.1 ~settle:1. ~resizable:(400, 300) ~back:video_domain 900 640 st0 @@ guarded (fun ui _ ->
       (* the page's tree, unless its scripts have it now: then the page as
          last laid out, and nothing done to the tree this frame *)
       (* (its tab's, then the trees') *)
@@ -4103,8 +4177,16 @@ let window first =
          (match s.dom.mic_asks with
           | id :: rest ->
             s.dom.mic_asks <- rest;
-            if not (mic_has ()) then answer id "none"
-            else (match Hashtbl.find_opt mic_choice origin with
+            let what = ask_what s id in
+            let audio = what <> "video" and video = what <> "audio" in
+            (* (each device's choice; both asked: allowed if both are) *)
+            let choice = match (if audio then Hashtbl.find_opt mic_choice origin else Some true),
+                               (if video then Hashtbl.find_opt cam_choice origin else Some true) with
+              | Some false, _ | _, Some false -> Some false
+              | Some true, Some true -> Some true
+              | _ -> None in
+            if (audio && not (mic_has ())) || (video && not (cam_has ())) then answer id "none"
+            else (match choice with
                 | Some true -> answer id "granted"
                 | Some false -> answer id "denied"
                 (* (WPT's runner: no one to ask, the asks allowed, as the
@@ -4203,7 +4285,7 @@ let window first =
               | None -> match t.discarded with
                 | Some (_, _, title) when title <> "" -> title
                 | _ -> if t.shown.title <> "" then t.shown.title else if t.address <> "" then t.address else "New tab" in
-            let live = match t.shown.session with Some s -> s.Scripts.dom.mic_live | None -> false in
+            let live = match t.shown.session with Some s -> s.Scripts.dom.mic_live || s.dom.cam_live | None -> false in
             if live then Gfx.fill g (tx + 7) 12 8 8 0xE53935;
             let title_x = if live then tx + 12 else tx in
             ignore (Gfx.text ~max:(max 1 ((tab_w - 30 - (if live then 12 else 0)) / Gfx.char_w)) g (title_x + 8) 9 title
@@ -4418,9 +4500,20 @@ let window first =
         let l = st.shown in
         match l.laid, l.last with
         | Some (w, p), _ when w = !page_width && locked -> p
+        | _, Some _ when locked && not l.relaying && layout_cheap l ->
+          let t1 = now () in
+          let p = layout_at l ~width:!page_width ~height:!view_h in
+          note_cost l (now () -. t1);
+          (* (its cost in this frame's, shown_at's) *)
+          layout_cost := 0.;
+          p
         | _, Some last when locked -> relayout_behind l ~width:!page_width ~height:!view_h; last
         | _ ->
-        if locked then layout_at st.shown ~width:!page_width ~height:!view_h
+        if locked then begin
+          let t1 = now () in
+          let p = layout_at st.shown ~width:!page_width ~height:!view_h in
+          note_cost st.shown (now () -. t1); p
+        end
         else match st.shown.last with
           | Some p -> p
           | None -> Layout.layout ~width:!page_width ~height:!view_h (Style.compute ~width:1 ~height:1 [] (Dom.document ()))
@@ -4979,6 +5072,12 @@ let window first =
                   if x1 > x0 && y1 > y0 then Gfx.with_clip (ox + x0) (oy + y0) (x1 - x0) (y1 - y0) draw
                 | None -> draw () in
               let ring = Option.bind (Option.bind (int_of_string_opt id) Dom_api.video_res) (fun res -> Media_element.video_ring res ~w ~h) in
+              (* (mirrored or not, as painted: mediad's next pictures so) *)
+              Option.iter (fun (r : Gfx.t) ->
+                  if !video_fill = None && Int32.to_int (Bigarray.Array1.get r.Gfx.pixels 8) land 3 <> !video_mirror then begin
+                    if debug then trace "video %s: its pictures %s" id (if !video_mirror = 0 then "as they are" else "mirrored");
+                    Bigarray.Array1.set r.Gfx.pixels 8 (Int32.of_int !video_mirror)
+                  end) ring;
               (match !video_fill, ring, int_of_string_opt id, drawn_part with
                | None, Some r, Some vid, Some part ->
                  videos_drawn := (vid, r, g == window_g, (ox + x, yy, w, h), part) :: !videos_drawn
@@ -5254,8 +5353,102 @@ let window first =
               let tx = ox + int_of_float m.(4) and ty = oy + int_of_float m.(5) in
               Gfx.with_clip x0 y0 (x1 - x0) (y1 - y0) (fun () ->
                   paint_items ~target:dst ~items l page ~ox:tx ~oy:ty ~vy0:y0 ~vy1:y1 ~depth:(depth + 1))
+            | None when mirror sm && mirrored_video sm items ~ox ~oy <> None ->
+              (* a video alone mirrored (Meet's own camera): drawn
+                 straight where the mirror puts it, its pictures mirrored
+                 by mediad, so that the video domain shows them: nothing
+                 painted at each picture *)
+              let items = Option.get (mirrored_video sm items ~ox ~oy) in
+              video_mirror := (if sm.(0) < 0. then 1 else 0) lor (if sm.(3) < 0. then 2 else 0);
+              Fun.protect ~finally:(fun () -> video_mirror := 0) (fun () ->
+                  Gfx.with_clip x0 y0 (x1 - x0) (y1 - y0) (fun () ->
+                      paint_items ~target:dst ~items l page ~ox ~oy ~vy0:y0 ~vy1:y1 ~depth:(depth + 1)))
+            | _ when mirror sm -> mirror_group l page ~dst ~sm ~items ~round ~depth x0 y0 x1 y1
             | _ -> resample x0 y0 x1 y1
           end
+      (* a mirror (scale(-1, 1), scale(1, -1) or both) moved by whole
+         pixels: Meet's own camera, shown mirrored. Pixels map to pixels:
+         what is under copied mirrored onto a surface, the items painted
+         there as laid out, the surface copied back mirrored; a rounded
+         box's outside put back by its coverage. Resampled (the items
+         painted twice, each pixel from four), Meet's 690x390 picture took
+         220 ms a frame *)
+      and mirror sm =
+        let near v t = Float.abs (v -. t) < 1e-6 in
+        let unit v = near v 1. || near v (-1.) in
+        unit sm.(0) && unit sm.(3) && near sm.(1) 0. && near sm.(2) 0.
+        && near sm.(4) (Float.round sm.(4)) && near sm.(5) (Float.round sm.(5))
+      (* (a group of videos' pictures and fills alone: each drawn straight
+         where the mirror puts its box, the pictures mirrored; else None) *)
+      and mirrored_video sm items ~ox ~oy =
+        let at x y w h = let bx, by, _, _ = Layout.map_rect sm x y w h in (bx - ox, by - oy) in
+        let clip_at = Option.map (fun (a, b, c, d) ->
+            let bx, by, bw, bh = Layout.map_rect sm a b (c - a) (d - b) in (bx - ox, by - oy, bx - ox + bw, by - oy + bh)) in
+        if not (Array.exists (function Layout.Image { src; _ } -> String.starts_with ~prefix:"video:" src | _ -> false) items) then None
+        else
+          let moved = Array.map (fun (it : Layout.item) -> match it with
+              | Image ({ x; y; w; h; src; clip; _ } as r) when String.starts_with ~prefix:"video:" src ->
+                let x, y = at x y w h in Some (Layout.Image { r with x; y; clip = clip_at clip })
+              | Fill ({ x; y; w; h; _ } as r) -> let x, y = at x y w h in Some (Layout.Fill { r with x; y })
+              | _ -> None) items in
+          if Array.for_all Option.is_some moved then Some (Array.map Option.get moved) else None
+      and mirror_group l page ~dst ~sm ~items ~round ~depth x0 y0 x1 y1 =
+        if debug then begin
+          let d = Printf.sprintf "mirror (resampled none, drawn on a surface): %d items (%s)%s" (Array.length items)
+              (String.concat " " (Array.to_list (Array.map (fun (it : Layout.item) -> match it with
+                   | Image { src; _ } when String.starts_with ~prefix:"video:" src -> "video" | Image _ -> "image"
+                   | Fill _ -> "fill" | Text _ -> "text" | Bg _ -> "bg" | Round _ -> "round" | Group _ -> "group"
+                   | Gradient _ -> "gradient" | Frame _ -> "frame" | Control _ -> "control") items)))
+              (if round <> None then ", rounded" else "") in
+          if d <> !mirror_told then (mirror_told := d; trace "%s" d)
+        end;
+        paint_timed 0 "mirror" @@ fun () ->
+        let w = x1 - x0 and h = y1 - y0 in
+        if w * h <= 8_000_000 then begin
+          let ax = sm.(0) < 0. and ay = sm.(3) < 0. in
+          let e = int_of_float (Float.round sm.(4)) and f = int_of_float (Float.round sm.(5)) in
+          (* (the items' pixel under the destination's x: x - e, or, mirrored, e - x - 1) *)
+          let sx0 = if ax then e - x1 else x0 - e and sy0 = if ay then f - y1 else y0 - f in
+          let dx i = if ax then x1 - 1 - i else x0 + i and dy j = if ay then y1 - 1 - j else y0 + j in
+          let tmp = Gfx.create w h in
+          let dp = dst.Gfx.pixels and dw = dst.Gfx.width and tp = tmp.Gfx.pixels in
+          let across f = for j = 0 to h - 1 do let row = dy j * dw in for i = 0 to w - 1 do f (j * w + i) (row + dx i) done done in
+          across (fun t d -> Bigarray.Array1.unsafe_set tp t (Bigarray.Array1.unsafe_get dp d));
+          let under = match round with
+            | Some _ -> let c = Bigarray.Array1.create Bigarray.int32 Bigarray.c_layout (w * h) in Bigarray.Array1.blit tp c; Some c
+            | None -> None in
+          Gfx.without_clip (fun () ->
+              paint_items ~target:tmp ~items l page ~ox:(- sx0) ~oy:(- sy0) ~vy0:0 ~vy1:h ~depth:(depth + 1));
+          (match round, under with
+           | Some rr, Some up ->
+             (* (the rounded box: its corners' pixels by their coverage,
+                outside it what was under) *)
+             let a = rr.Layout.rr and ci v = int_of_float (Float.ceil v) in
+             let top = max (ci a.(1)) (ci a.(3)) and bot = max (ci a.(5)) (ci a.(7))
+             and left = max (ci a.(0)) (ci a.(6)) and right = max (ci a.(2)) (ci a.(4)) in
+             for j = 0 to h - 1 do
+               let py = sy0 + j in
+               for i = 0 to w - 1 do
+                 let px = sx0 + i in
+                 let k =
+                   if px < rr.rx || px >= rr.rx + rr.rw || py < rr.ry || py >= rr.ry + rr.rh then 0
+                   else if (px >= rr.rx + left && px < rr.rx + rr.rw - right) || (py >= rr.ry + top && py < rr.ry + rr.rh - bot) then 256
+                   else int_of_float (256. *. Layout.rr_cover rr (float px +. 0.5) (float py +. 0.5)) in
+                 if k < 256 then begin
+                   let t = j * w + i in
+                   let o = Int32.to_int (Bigarray.Array1.unsafe_get up t) land 0xFFFFFF in
+                   if k <= 0 then Bigarray.Array1.unsafe_set tp t (Int32.of_int o)
+                   else begin
+                     let n = Int32.to_int (Bigarray.Array1.unsafe_get tp t) land 0xFFFFFF in
+                     let mix sh = ((((n lsr sh) land 255) * k + ((o lsr sh) land 255) * (256 - k)) lsr 8) lsl sh in
+                     Bigarray.Array1.unsafe_set tp t (Int32.of_int (mix 16 lor mix 8 lor mix 0))
+                   end
+                 end
+               done
+             done
+           | _ -> ());
+          across (fun t d -> Bigarray.Array1.unsafe_set dp d (Bigarray.Array1.unsafe_get tp t))
+        end
       (* a group's destination rectangle x0, y0 .. x1, y1 drawn: its
          items on two surfaces of their own, then each pixel sampled back
          through the transform; cut to its rounded box, if any *)
@@ -5270,31 +5463,34 @@ let window first =
             and sx1 = min (gx + gw) (sx + sw + 1) and sy1 = min (gy + gh) (sy + sh + 1) in
             let w = sx1 - sx0 and h = sy1 - sy0 in
             if w > 0 && h > 0 && w * h <= 8_000_000 then begin
-              let black = Gfx.create w h and white = Gfx.create w h in
-              Gfx.without_clip (fun () ->
-                  Gfx.fill black 0 0 w h 0; Gfx.fill white 0 0 w h 0xFFFFFF;
-                  paint_items ~target:black ~items l page ~ox:(- sx0) ~oy:(- sy0) ~vy0:0 ~vy1:h ~depth:(depth + 1);
-                  paint_items ~target:white ~items l page ~ox:(- sx0) ~oy:(- sy0) ~vy0:0 ~vy1:h ~depth:(depth + 1));
+              let key = (sx0, sy0, w, h) and keepable = !selection = None && resample_keepable items in
+              let black, white = match if keepable then resample_find key items else None with
+                | Some bw -> bw
+                | None ->
+                  let black = Gfx.create w h and white = Gfx.create w h in
+                  Gfx.without_clip (fun () ->
+                      Gfx.fill black 0 0 w h 0; Gfx.fill white 0 0 w h 0xFFFFFF;
+                      paint_items ~target:black ~items l page ~ox:(- sx0) ~oy:(- sy0) ~vy0:0 ~vy1:h ~depth:(depth + 1);
+                      paint_items ~target:white ~items l page ~ox:(- sx0) ~oy:(- sy0) ~vy0:0 ~vy1:h ~depth:(depth + 1));
+                  if keepable then resample_keep key items black white;
+                  (black, white) in
               let bp = black.Gfx.pixels and wp = white.Gfx.pixels and dp = dst.Gfx.pixels and dw = dst.Gfx.width in
-              let px a i = Int32.to_int (Bigarray.Array1.unsafe_get a i) land 0xFFFFFF in
+              (* (the array's type given: unknown, a read was a call to C and an
+                 int32 allocated, eight a pixel) *)
+              let px (a : (int32, Bigarray.int32_elt, Bigarray.c_layout) Bigarray.Array1.t) i =
+                Int32.to_int (Bigarray.Array1.unsafe_get a i) land 0xFFFFFF in
               (* (the surface's pixels: u, v from the destination's x, y) *)
               let ua = inv.(0) and uc = inv.(2) and ue = inv.(4) -. float sx0 -. 0.5
               and vb = inv.(1) and vd = inv.(3) and vf = inv.(5) -. float sy0 -. 0.5 in
               (* sums over a pixel's four neighbours (weights of 65536 in
                  all): black's r, g, b, white's r, g, b; outside the
-                 surface, nothing there (black over black, white over white) *)
-              let acc = Array.make 6 0 in
-              let add cx cy k =
-                if k > 0 then begin
-                  let b, wh = if cx >= 0 && cx < w && cy >= 0 && cy < h then
-                      let i = cy * w + cx in (px bp i, px wp i) else (0, 0xFFFFFF) in
-                  Array.unsafe_set acc 0 (Array.unsafe_get acc 0 + k * (b lsr 16));
-                  Array.unsafe_set acc 1 (Array.unsafe_get acc 1 + k * ((b lsr 8) land 255));
-                  Array.unsafe_set acc 2 (Array.unsafe_get acc 2 + k * (b land 255));
-                  Array.unsafe_set acc 3 (Array.unsafe_get acc 3 + k * (wh lsr 16));
-                  Array.unsafe_set acc 4 (Array.unsafe_get acc 4 + k * ((wh lsr 8) land 255));
-                  Array.unsafe_set acc 5 (Array.unsafe_get acc 5 + k * (wh land 255))
-                end in
+                 surface, nothing there (black over black, white over
+                 white). (Ints alone, nothing allocated: with px's array of
+                 no known type and a closure, a tuple and an array per
+                 neighbour, 0.66 us a pixel on a Pi, a spinner's 85 x 85
+                 4.8 ms a frame; now 0.2 us) *)
+              let pb cx cy = if cx >= 0 && cx < w && cy >= 0 && cy < h then px bp (cy * w + cx) else 0 in
+              let pw cx cy = if cx >= 0 && cx < w && cy >= 0 && cy < h then px wp (cy * w + cx) else 0xFFFFFF in
               for y = !y0 to !y1 - 1 do
                 let fy = float y +. 0.5 in
                 for x = !x0 to !x1 - 1 do
@@ -5303,12 +5499,15 @@ let window first =
                   let iu = int_of_float (Float.floor u) and iv = int_of_float (Float.floor v) in
                   if iu >= -1 && iu < w && iv >= -1 && iv < h then begin
                     let wu = int_of_float ((u -. float iu) *. 256.) and wv = int_of_float ((v -. float iv) *. 256.) in
-                    Array.fill acc 0 6 0;
-                    add iu iv ((256 - wu) * (256 - wv)); add (iu + 1) iv (wu * (256 - wv));
-                    add iu (iv + 1) ((256 - wu) * wv); add (iu + 1) (iv + 1) (wu * wv);
-                    let br = acc.(0) lsr 16 and bg = acc.(1) lsr 16 and bb = acc.(2) lsr 16 in
+                    let k00 = (256 - wu) * (256 - wv) and k10 = wu * (256 - wv)
+                    and k01 = (256 - wu) * wv and k11 = wu * wv in
+                    let b00 = pb iu iv and b10 = pb (iu + 1) iv and b01 = pb iu (iv + 1) and b11 = pb (iu + 1) (iv + 1) in
+                    let w00 = pw iu iv and w10 = pw (iu + 1) iv and w01 = pw iu (iv + 1) and w11 = pw (iu + 1) (iv + 1) in
+                    let br = sum4 16 k00 k10 k01 k11 b00 b10 b01 b11 and bg = sum4 8 k00 k10 k01 k11 b00 b10 b01 b11
+                    and bb = sum4 0 k00 k10 k01 k11 b00 b10 b01 b11 in
                     (* coverage: what white lets through less than black *)
-                    let a = 255 - ((acc.(3) lsr 16 - br) + (acc.(4) lsr 16 - bg) + (acc.(5) lsr 16 - bb)) / 3 in
+                    let a = 255 - ((sum4 16 k00 k10 k01 k11 w00 w10 w01 w11 - br) + (sum4 8 k00 k10 k01 k11 w00 w10 w01 w11 - bg)
+                                   + (sum4 0 k00 k10 k01 k11 w00 w10 w01 w11 - bb)) / 3 in
                     (* (cut to the rounded box: its coverage there) *)
                     let k = match round with
                       | Some rr -> int_of_float (256. *. Layout.rr_cover rr (u +. float sx0 +. 0.5) (v +. float sy0 +. 0.5))
@@ -6419,25 +6618,43 @@ incr frames_painted;
          else begin
            let y0 = height - 24 in
            Gfx.fill g 0 y0 width 24 0xFFE0B2;
-           let text = Printf.sprintf "%s wants to use your microphone" origin in
+           let what = ask_what s id in
+           let text = Printf.sprintf "%s wants to use your %s" origin
+               (match what with "video" -> "camera" | "both" -> "camera and microphone" | _ -> "microphone") in
            let cols = (width - 200) / Gfx.char_w in
            ignore (Gfx.text ~max:cols g 8 (y0 + 4) text 0x5D3A00);
            let allow = Gui.button ~h:20 ui (width - 176) (y0 + 2) 80 "Allow" in
            let block = Gui.button ~h:20 ui (width - 90) (y0 + 2) 80 "Block" in
            if (allow || block) && locked then begin
              mic_bar := None;
-             Hashtbl.replace mic_choice origin allow;
+             if what <> "video" then Hashtbl.replace mic_choice origin allow;
+             if what <> "audio" then Hashtbl.replace cam_choice origin allow;
+             s.dom.ask_what <- List.remove_assoc id s.dom.ask_what;
              ignore (Scripts.eval s ~name:"microphone" ~entry:"__micAnswer" (Printf.sprintf "[%d, %S]" id (if allow then "granted" else "denied")))
            end
          end
        | _ ->
          (match st.shown.session with
-          | Some s when s.Scripts.dom.mic_live && not full && st.find = None ->
+          | Some s when (s.Scripts.dom.mic_live || s.dom.cam_live) && not full && st.find = None ->
             let y0 = height - 22 in
-            Gfx.fill g (width - 180) y0 180 22 0xFDECEA;
-            Gfx.fill g (width - 172) (y0 + 7) 8 8 0xE53935;
-            ignore (Gfx.text g (width - 158) (y0 + 3) "Microphone in use" 0x8E1B16)
+            let text = match s.dom.mic_live, s.dom.cam_live with
+              | true, true -> "Camera and microphone in use" | false, _ -> "Camera in use" | _ -> "Microphone in use" in
+            let w = 22 + String.length text * Gfx.char_w + 8 in
+            Gfx.fill g (width - w) y0 w 22 0xFDECEA;
+            Gfx.fill g (width - w + 8) (y0 + 7) 8 8 0xE53935;
+            ignore (Gfx.text g (width - w + 22) (y0 + 3) text 0x8E1B16)
           | _ -> ()));
+      (* settled: nothing loading in any tab (nor in its frames), no
+         download, no menu, no button held, the tree had this frame: what
+         the window shows then changes only through an event (input, a
+         page's change, a picture, a sheet or a font arrived waking it),
+         and Gui spaces its idle ticks (ten frames a second of a page read,
+         6 ms each on a Pi, 6-9% of a processor) *)
+      Gui.settled := locked && st.popup = None && !menu = None && ui.Gui.buttons = 0 && !held_wheel = None
+                     && !input_queue = [] && st.find = None
+                     && List.for_all (fun t -> t.loading = None && all_settled t.shown) !tabs
+                     && not (Mutex.protect Loader.downloads_lock (fun () ->
+                         List.exists (fun d -> not d.Loader.d_done || now () -. d.d_ended < 10.) !Loader.downloads));
       frames_time := !frames_time +. (now () -. t_frame);
       (* (a frame that painted: what showing a change costs) *)
       let painted = !frames_painted + !frames_damaged in
@@ -6451,7 +6668,7 @@ incr frames_painted;
           | _ -> [] in
         trace "slow frame %.0f ms: %s" ((now () -. t_frame) *. 1000.) (String.concat ", " (steps l))
       end;
-      if debug && now () -. !frames_told >= 10. then begin
+      if stats && now () -. !frames_told >= 10. then begin
         (* (and the memory: Ariadne's heap, the system's free pages; an
            hour's radio shows them flat) *)
         (* (and the scripts' calls to the tree meanwhile, the costliest) *)
@@ -6459,16 +6676,16 @@ incr frames_painted;
          | [] -> ()
          | ops ->
            let calls = List.fold_left (fun a (_, (n, _)) -> a + n) 0 ops and t = List.fold_left (fun a (_, (_, d)) -> a +. d) 0. ops in
-           trace "tree calls: %d, %.0f ms: %s" calls (t *. 1000.)
+           strace "tree calls: %d, %.0f ms: %s" calls (t *. 1000.)
              (String.concat ", " (List.filteri (fun i _ -> i < 12) ops |> List.map (fun (op, (n, d)) ->
                   Printf.sprintf "%s %d (%.0f ms)" op n (d *. 1000.)))));
         (match Layout.take_window_profile () with
          | "" -> ()
-         | p -> trace "layout parts: %s" p);
+         | p -> strace "layout parts: %s" p);
         if Hashtbl.length paint_kinds > 0 then begin
           let l = Hashtbl.fold (fun k (c, t) acc -> (k, !c, !t) :: acc) paint_kinds [] in
           Hashtbl.reset paint_kinds;
-          trace "painting by kind: %s" (String.concat ", " (List.map (fun (k, c, t) -> Printf.sprintf "%s %d (%.0f ms)" k c (t *. 1000.))
+          strace "painting by kind: %s" (String.concat ", " (List.map (fun (k, c, t) -> Printf.sprintf "%s %d (%.0f ms)" k c (t *. 1000.))
                                                                 (List.sort (fun (_, _, a) (_, _, b) -> compare b a) l)))
         end;
         (match Dom_api.take_sel_totals () with
@@ -6476,12 +6693,19 @@ incr frames_painted;
          | l ->
            let show l = String.concat " | " (List.filteri (fun i _ -> i < 6) l |> List.map (fun (k, (n, d)) ->
                Printf.sprintf "%s: %d (%.0f ms)" k n (d *. 1000.))) in
-           trace "selector calls: %d selectors; the costliest: %s; the most asked: %s" (List.length l) (show l)
+           strace "selector calls: %d selectors; the costliest: %s; the most asked: %s" (List.length l) (show l)
              (show (List.sort (fun (_, (a, _)) (_, (b, _)) -> compare b a) l)));
-        trace "window: %d frames painted, %d painted where they changed, %d copied, %.0f ms in frames over %.0f s; painting %.0f ms; heap %d MB, free %d MB"
+        strace "window: %d frames painted, %d painted where they changed, %d copied, %.0f ms in frames over %.0f s; painting %.0f ms; heap %d MB, free %d MB"
           !frames_painted !frames_damaged !frames_kept (!frames_time *. 1000.) (now () -. !frames_told) (!paint_time *. 1000.)
           ((Gc.quick_stat ()).Gc.heap_words * (Sys.word_size / 8) / 1_048_576)
           (try (Mynos.stats ()).Mynos.free_pages * 4 / 1024 with _ -> -1);
+        (let cur = !Dom_api.thread_times () in
+         let before tid = match List.find_opt (fun (t', _, _) -> t' = tid) !stats_threads with Some (_, _, c) -> c | None -> 0 in
+         let d = List.filter_map (fun (tid, name, c) -> let d = c - before tid in if d > 0 then Some (d, name, tid) else None) cur in
+         let d = List.sort (fun (a, _, _) (b, _, _) -> compare b a) d in
+         stats_threads := cur;
+         strace "threads: %s" (String.concat ", " (List.map (fun (d, n, tid) -> Printf.sprintf "%s(%d) %d ms" (if n = "" then "?" else n) tid d)
+                                                    (List.filteri (fun i _ -> i < 8) d))));
         paint_time := 0.;
         frames_painted := 0; frames_damaged := 0; frames_kept := 0; frames_time := 0.; frames_told := now (); painted_before := 0
       end;
