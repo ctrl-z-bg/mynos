@@ -32,6 +32,14 @@
 # input: 60:SPACE 66: 80:UP 600:
 # expect log: say 1
 # expect log: room 55 at 50 96
+# scenario: joystick
+# The Kempston joystick alone: fire starts, up walks north (as north).
+# frames: 700
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
+# kempston: 60:F 66: 80:U 600:
+# expect log: say 1
+# expect log: room 55 at 50 96
 # scenario: hint
 # H: the way to the Minotaur, the key that walks to it (from the
 # entrance: north, UP).
@@ -233,7 +241,7 @@
 # input: 60:SPACE 66: 100:DOWN 430: 430:LEFT 560:
 # expect log: room 64 at 50 2
 # expect log: escaped
-game "Knossos" for zx128
+game "Knossos" for zx128 loading "knossos/welcome.png"
 
 use "duel"
 use "knossos"
@@ -262,6 +270,8 @@ sfx rumble = tone volume [8, 11, 13, 14, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3
 # next part (a cheat: the labyrinth to the Minotaur, the duel won, out of
 # the falling palace; Esc is the emulator's, it quits)
 controls:
+    stick move = cursors, keys "QAOP", joy 1      # the Kempston joystick too
+    button fire = key SPACE, key 0, joy 1 a
     button hint = key h
     button skip = key n
     button hold = key f
@@ -708,28 +718,54 @@ proc hud() bank 4:
     number 30, 1, lives digits 1
     color white on black
 
+# a new game: its values, its labyrinth, the thread for it
+proc new_game() bank 4:
+    got = 0
+    axes = 0
+    lives = 3
+    escaping = false
+    msg = 0
+    scrolls_got = 0
+    wisdom = 0
+    labyrinth()
+    spool = (cell[ENTRANCE] & UNSEEN) + 1 + ROAM
+    log "spool {}", spool
+
+# the first screen: the loading screen's picture (game … loading: the
+# palace, Theseus at its gate, Ariadne's thread, the Minotaur deep in it)
+# kept, the instructions under it; after a game, the Title
+screen Welcome keep music labyrinth_m bank 4:
+    music volume 15
+    color light_yellow on black
+    text center 13, "KNOSSOS"
+    color white on black
+    text 1, 15, "FIND THE MINOTAUR AT ITS HEART"
+    text 0, 16, "THE DOUBLE AXES MAKE YOU STRONG"
+    text 0, 17, "THE SPIKES AND PITS TAKE A LIFE"
+    text 3, 18, "SCROLLS TELL HOW TO FIGHT"
+    color cyan on black
+    text center 20, "SPACE JUMPS AND FIGHTS"
+    color white on black
+    blink 10, 22, "PRESS SPACE" every 8
+    after 1: log "title"
+    on fire:
+        new_game()
+        if start_escape != 0: go Escape
+        else: go Play
+
 screen Title music labyrinth_m bank 4:
     music volume 15
     text center 4, "KNOSSOS"
     text center 6, "THESEUS IN THE LABYRINTH"
-    text 2, 9, "FIND THE MINOTAUR AT ITS HEART"
-    text 1, 11, "THE DOUBLE AXES MAKE YOU STRONG"
-    text 4, 18, "H SHOWS THE WAY  N SKIPS"
-    text 3, 14, "CURSORS WALK  SPACE JUMPS"
-    text 1, 16, "THE SPIKES AND PITS TAKE A LIFE"
+    text 1, 9, "FIND THE MINOTAUR AT ITS HEART"
+    text 0, 11, "THE DOUBLE AXES MAKE YOU STRONG"
+    text 0, 13, "THE SPIKES AND PITS TAKE A LIFE"
+    text 3, 15, "SCROLLS TELL HOW TO FIGHT"
+    text center 17, "SPACE JUMPS AND FIGHTS"
     blink 10, 20, "PRESS SPACE" every 8
     after 1: log "title"
     on fire:
-        got = 0
-        axes = 0
-        lives = 3
-        escaping = false
-        msg = 0
-        scrolls_got = 0
-        wisdom = 0
-        labyrinth()
-        spool = (cell[ENTRANCE] & UNSEEN) + 1 + ROAM
-        log "spool {}", spool
+        new_game()
         if start_escape != 0: go Escape
         else: go Play
 
@@ -972,4 +1008,4 @@ screen Collapse bank 4:
     text 7, 12, "ON THE LABYRINTH"
     after 200 or fire after 50: go Title
 
-flow Title -> Play
+flow Welcome -> Play

@@ -363,6 +363,7 @@ rt_txt_clear:
     ld bc,767
     ld (hl),a
     ldir
+rt_txt_maps:                ; A = rv_attr
     ld hl,zx_amap
     ld de,zx_amap + 1
     ld bc,767
@@ -390,6 +391,15 @@ rt_screen:
     ld a,1
     call zt_border
     jp rt_txt_clear
+
+;@@ rt_screen_keep
+;@deps rt_txt_clear zt_border
+; the loading screen kept (game … loading): only the maps cleared
+rt_screen_keep:
+    ld a,1
+    call zt_border
+    ld a,(rv_attr)
+    jp rt_txt_maps
 
 ;@@ zx_coltab
 ; the colours of the game (the TMS9918's numbers, SPEC §A3) as the

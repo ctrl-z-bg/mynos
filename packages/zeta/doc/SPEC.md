@@ -624,6 +624,15 @@ game "Castle" for msx1 megarom 128
   - ZX: `.tap` and `.z80`. A ZX game larger than the memory is split into
     `part`s, loaded from the tape one at a time (§B9). `.tap` and `part`s:
     **Not yet** (zt writes a `.z80`).
+- **A loading screen** (the Spectrum's): `game "Knossos" for zx128 loading
+  "f.png"`, a picture 256 pixels wide and 8 to 192 high (a multiple of 8),
+  in the Spectrum's colours (0xD7, or 0xFF for BRIGHT, a component), two
+  a cell of 8 x 8 (an error names a cell with more). It is in the screen
+  of the `.z80`, and on the tape the first block, loaded into the screen
+  as the rest loads; the start keeps it (only the maps cleared), so the
+  first screen, a `keep` one, draws over it (the instructions under the
+  picture). It costs no memory: the next screen that clears it, it is
+  gone. Other machines ignore it. **Built** (2026-12-11).
 - **Build constants for the machines:** `msx1`, `msx2`, `msx` (`msx1 or
   msx2`), `zx48`, `zx128`, `zx`, `megarom`. They are used everywhere: `if
   msx2:` in the code, `X if zx else Y` in expressions, and in

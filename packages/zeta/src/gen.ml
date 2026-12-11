@@ -1041,9 +1041,11 @@ and for_loop marked s lo hi step incl body =
 and at x y = gen8 x; emit "push af"; gen8 y; emit "ld c,a"; emit "pop af"; emit "ld e,a"
 
 and command = function
-  | Screen _ when zx () ->
-    (* the sprites are drawn in software from spr_patterns: nothing to load *)
-    use "rt_screen"; di (); emit "call rt_screen"; ei ()
+  | Screen m when zx () ->
+    (* the sprites are drawn in software from spr_patterns: nothing to load;
+       "keep": the screen as it is (a loading screen), only the maps cleared *)
+    use (if m = "keep" then "rt_screen_keep" else "rt_screen"); di ();
+    emit (if m = "keep" then "call rt_screen_keep" else "call rt_screen"); ei ()
   | Screen "bitmap16" ->
     (* screen 5 (MSX2): 212 lines, the sprite tables at 0x7600 / 0x7800
        (R#14 = 1 around the patterns' copy) *)

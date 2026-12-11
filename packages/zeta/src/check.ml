@@ -1535,6 +1535,49 @@ let spawn_proc a (given : string list) (consts : (string * ex) list) =
    zx_coltab) *)
 let zx_colour c = [| 0; 0; 4; 12; 1; 9; 2; 13; 10; 10; 6; 14; 4; 3; 7; 15 |].(c land 15)
 
+(* game … loading "f.png": a picture 256 wide, its height a multiple of 8,
+   in the Spectrum's own colours (0xD7 or 0xFF a component, BRIGHT the
+   latter), two a cell of 8 x 8 (both of one brightness, or one black): the
+   screen's bitmap and attributes (the paper a cell's commoner colour),
+   the picture at the top, the rest 0 *)
+let zx_loading_screen line path =
+  let im = try Pic.read_png path (read_rel line path) with Pic.Error m -> err line "%s" m in
+  if im.w <> 256 || im.h mod 8 <> 0 || im.h < 8 || im.h > 192 then
+    err line "loading %s: 256 pixels wide and 8 to 192 high (a multiple of 8), not %d x %d" path im.w im.h;
+  let zx (r, g, b) =       (* (colour 0-7, bright) *)
+    let lvl v = if v < 0x6C then 0 else if v < 0xEB then 1 else 2 in
+    let r, g, b = lvl r, lvl g, lvl b in
+    let c = (if g > 0 then 4 else 0) lor (if r > 0 then 2 else 0) lor (if b > 0 then 1 else 0) in
+    c, (r = 2 || g = 2 || b = 2) in
+  let px x y = let v = im.rgb.(y * 256 + x) in zx ((v lsr 16) land 255, (v lsr 8) land 255, v land 255) in
+  let scr = Bytes.make 6912 '\000' in
+  for row = 0 to im.h / 8 - 1 do
+    for col = 0 to 31 do
+      let cnt = Hashtbl.create 4 and bright = ref false in
+      for y = row * 8 to row * 8 + 7 do
+        for x = col * 8 to col * 8 + 7 do
+          let c, b = px x y in
+          if c <> 0 then bright := !bright || b;
+          Hashtbl.replace cnt c (1 + try Hashtbl.find cnt c with Not_found -> 0)
+        done done;
+      let cs = Hashtbl.fold (fun c k acc -> (k, c) :: acc) cnt [] |> List.sort compare |> List.rev in
+      if List.length cs > 2 then err line "loading %s: the cell at column %d, row %d has %d colours" path col row (List.length cs);
+      let paper, ink = match cs with [ (_, p); (_, i) ] -> p, i | [ (_, p) ] -> p, p | _ -> 0, 0 in
+      Bytes.set scr (6144 + row * 32 + col)
+        (Char.chr ((if !bright then 0x40 else 0) lor (paper lsl 3) lor ink));
+      for y = row * 8 to row * 8 + 7 do
+        let v = ref 0 in
+        for x = col * 8 to col * 8 + 7 do
+          v := (!v lsl 1) lor (if paper <> ink && fst (px x y) = ink then 1 else 0)
+        done;
+        (* the screen's address: the third, the line in the cell, the row *)
+        let a = ((y land 0xC0) lsl 5) lor ((y land 7) lsl 8) lor ((y land 0x38) lsl 2) lor col in
+        Bytes.set scr a (Char.chr !v)
+      done
+    done
+  done;
+  Bytes.to_string scr
+
 (* the MSX's tiles (a pattern and two colours a row of 8) as the
    Spectrum's (a pattern, one ink and one paper a cell): the paper the
    cell's most frequent colour, the ink the other; a third colour in a
@@ -2542,6 +2585,9 @@ let scene_music (sd : Syntax.scene) =
    update and every live actor's *)
 (* a screen chosen by the code before run (screen bitmap16): run keeps it *)
 let screen_set = ref false
+(* game … loading "f.png" (the Spectrum): the screen's 6912 bytes as the
+   snapshot and the tape hold them, the picture at the top; "" without *)
+let loading = ref ""
 
 let run_loop sc line first =
   let enter = Option.get (Hashtbl.find_opt helper_by_name "zt_enter")
@@ -2565,7 +2611,7 @@ let run_loop sc line first =
       [ SExpr (mk (Callp (p, [])) Void) ]
     | _ -> [] in
   (* (a world of rooms drawn in screen 5: its screen from the start) *)
-  (if !screen_set then [] else SCmd (Screen (if !Lib.bitmap_rooms <> [] then "bitmap16" else "tiles")) :: !font_after_screen ())
+  (if !screen_set then [] else SCmd (Screen (if !Lib.bitmap_rooms <> [] then "bitmap16" else if !loading <> "" then "keep" else "tiles")) :: !font_after_screen ())
   @ boot
   @ [ SSet (zt_next, mk (K (first.sc_index + 1)) U8);
     (* sprites masked: the flush waits the step's last frame itself (its
@@ -5124,7 +5170,7 @@ let check (decls : Syntax.decl list) : game =
           find toks) w.legend
       | _ -> []) decls in
   let title = ref "" and targets = ref [] and rom_size = ref 32 in
-  megarom := 0; scc := false; iso_built := false; fig_tiles := false; fig_copy := false; fig_turn := false; fig_spare := None; figs := []; fig_frames := []; fig_slots := []; banked := []; audio := []; audio_not := []; audio_bank := 0; audio_labels := []; tile_tables := []; group_banks := []; bank_fill := []; screen_set := false; ula_bank_used := false; world_tiles_by_game := false; hero_step_by_game := false; bank7 := false; zx_canvas_pages := 0; sc8 := false; tbtext := false;
+  megarom := 0; scc := false; iso_built := false; fig_tiles := false; fig_copy := false; fig_turn := false; fig_spare := None; figs := []; fig_frames := []; fig_slots := []; banked := []; audio := []; audio_not := []; audio_bank := 0; audio_labels := []; tile_tables := []; group_banks := []; bank_fill := []; screen_set := false; loading := ""; ula_bank_used := false; world_tiles_by_game := false; hero_step_by_game := false; bank7 := false; zx_canvas_pages := 0; sc8 := false; tbtext := false;
   let mains = ref [] and handlers = ref [] in
   let define name d line =
     (match Hashtbl.find_opt globals name with
@@ -5267,7 +5313,12 @@ let check (decls : Syntax.decl list) : game =
                  16 KB bank b their 2b and 2b + 1), the SCC in it *)
               if not (List.mem_assoc "megarom" opts) then err line "scc: a MegaROM's (megarom N scc)";
               if not (String.starts_with ~prefix:"zx" !build_target) then scc := true
-            | o, _ -> err line "%s: not a game option (rom16, rom32, megarom N, scc)" o) opts
+            | "loading", Some { e = Str f; _ } ->
+              (* a loading screen (the Spectrum's): in the snapshot's and
+                 the tape's screen, kept by the start (its first screen a
+                 keep one draws over it); other machines ignore it *)
+              if String.starts_with ~prefix:"zx" !build_target then loading := zx_loading_screen line f
+            | o, _ -> err line "%s: not a game option (rom16, rom32, megarom N, scc, loading \"f.png\")" o) opts
       | Const (names, None, values) ->
         List.iter2 (fun n v -> define n (GConst (v, ref None, ref false)) line) names values
       | Const ([ n ], Some (TyRom (TyArr (TyName r, len))), [ v ]) when Hashtbl.mem records r ->

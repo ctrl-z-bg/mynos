@@ -18,6 +18,8 @@
 #   a family);
 #   "# input: FRAME:KEY+KEY …" the keys held from that frame, exactly (a
 #   play recorded by msx --record);
+#   "# kempston: FRAME:UDLRF …" (the Spectrum) the Kempston joystick alone
+#   held so from that frame (up, down, left, right, fire; none: let go);
 #   "# expect sound: yes" (or none): on the Spectrum, whether any frame
 #   made a sound (run_zx's SOUND);
 #   "# expect scc: per …": a Konami SCC cartridge's SCC registers, printed
@@ -132,9 +134,10 @@ while read -r g t; do
   if grep -q "^FAIL" "$r"; then fail=1; fi
 done <units.txt
 # tapes (zt build --tap): loaded by the ROM (LOAD "", the 128K menu), the
-# game as from its snapshot; banks.zt fills banks 1, 3, 4 of the 128K
+# game as from its snapshot; banks.zt fills banks 1, 3, 4 of the 128K;
+# knossos.zt's loading screen loads first, its start keeps it
 if [ -z "$only" ]; then
-  for c in "hello zx48 screen: HELLO MSX" "banks zx128 log: done"; do
+  for c in "hello zx48 screen: HELLO MSX" "banks zx128 log: done" "knossos zx128 log: title"; do
     set -- $c; g=$1; t=$2; shift 2
     if ZETA_RUNTIME=runtime ocamlrun zt.byte build "../games/$g.zt" --debug --tap --target $t -o "$g.tap" >build.txt 2>&1 &&
        MODEL=$([ $t = zx128 ] && echo 128) ocamlrun run_zx.byte /mynos "$g.tap" 900 >"$g.tap.out" 2>&1 && grep -qF -- "$*" "$g.tap.out"; then
