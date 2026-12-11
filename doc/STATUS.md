@@ -4757,3 +4757,14 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   types `pkg list -i` with the index's `cat` on one line (keys typed
   while it printed were lost on x86_64). Then: i386 375/375 alone,
   aarch64 406/408 (abi's freed channel under load, mynos-pzu8).
+- **2026-12-11** — From the owner's second test with Alessandro (the
+  MyNOS network, remote IPC from the window): `ipc unimport MACHINE
+  SERVICE` and Remove in the network window (mynos-txii): registry/1's
+  request `unregister`, the name given back by the process that
+  registered it, ipcd frees the proxy's port; lane h takes a/whoami
+  back and imports it again. The Services window describes another
+  machine's services apart, up to 10 s each, added as they answer, and
+  has Refresh (mynos-a51u: ale/display's first call opened the SSH link,
+  past the 1 s limit, and was left out). The network window starts
+  `sshd` only when this machine shares something (mynos-113n: a click on
+  a member printed "nobody may log in").
