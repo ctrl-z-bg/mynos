@@ -1028,6 +1028,29 @@ out and in, written back.
 
 ---
 
+### MD5SUM
+
+**Purpose** Prints files' MD5 sums, to check a copy.
+
+**Syntax** `md5sum FILE...`
+
+**Type** Built in.
+
+**Description** For each file, its MD5 sum in hexadecimal, two spaces and
+its name, as Linux's `md5sum` prints them: a file copied to or from MyNOS
+(`scp`, a card) compared with its original on the other machine, without
+copying it back. MD5 tells a damaged copy from a good one; it is no
+protection against a copy changed on purpose.
+
+**Examples**
+
+```
+mynos:/$ md5sum /disk/kernel8.img
+3f8e2c...  /disk/kernel8.img
+```
+
+---
+
 ### MKDIR
 
 **Purpose** Makes directories.
@@ -1869,7 +1892,8 @@ joining one, leaving it.
 and with what signal. `scan` lists the networks in range (about ten
 seconds), the strongest first, `*` before the one connected. `connect`
 joins a network: WPA2 with its passphrase (8 to 63 characters), an open
-one without; it leaves the current one first, waits up to fifteen
+one with an empty one; without PASSPHRASE it is asked, not shown, and
+stays out of the shell's history (Enter alone: an open network); it leaves the current one first, waits up to fifteen
 seconds, and says why when it fails (the passphrase not accepted, no
 such network in range). A network joined is remembered in
 `/disk/wifi.env` and joined again at the next start; netd asks for an
@@ -1881,7 +1905,9 @@ Wi-Fi is not connected (off, left, out of range), a cable plugged into a
 Pi 4 or 400 is taken within a second: netd goes on with the Ethernet
 until the next start. The requests go to wifid (protocol `wifi/1`, module
 `Wifi`); on a machine without a Wi-Fi that MyNOS drives (a PC, QEMU)
-the command says so. Quote a name or passphrase with spaces.
+the command says so. Quote a name with spaces; a passphrase given on
+the command line goes in single quotes (`$`, spaces, quotes, `\`... are
+the shell's).
 
 **Example**
 

@@ -77,6 +77,27 @@ isochronous endpoint: it may be 30 ms late before one is lost. Packets
 lost or failed are counted in the ring's header, and a recording's are
 replaced with silence, so that time does not slip.
 
+A camera's packets cannot run together so: each begins with a header of
+its own (UVC's: which picture, its end, an error). A stream asked for
+with `packet` -1 is *framed*: each packet goes into the ring whole, after
+4 bytes of its length, and a lost one is a header alone, marked lost
+(mynos_usb.h). A high-speed camera's packets are up to three transactions
+of 1024 bytes a microframe (xHCI's burst count and last burst's packets
+set for them); 32 ms of them stay queued, 256 packets.
+
+### 4b. Cameras are their own process, `uvcd`
+
+uvcd claims a USB Video Class camera's interfaces, reads its YUY2 sizes
+and rates, and answers `camera/1` (mynos_camera.h) for mediad, as
+`tests/camera/testcam` does: mediad's open chooses the size (the camera's
+own, the smallest that covers the one asked for) and the rate (the
+nearest), agreed with the camera (UVC's probe and commit); then, while
+mediad wants pictures, the setting whose packets carry what the camera
+said it sends, a framed stream, pictures put together by their headers
+(one with a packet lost or the wrong size dropped), YUY2 turned into
+I420. Not wanted: setting 0. MJPEG, many cameras' larger sizes, waits
+for a JPEG decoder in it.
+
 ### 5. USB audio is its own process, `uaudiod`; soundd still mixes
 
 uaudiod reads the audio class's descriptors, chooses a setting (16 bits

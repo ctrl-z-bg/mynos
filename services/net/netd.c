@@ -11,8 +11,8 @@
 
 /*
  * netd: the network service. The TCP/IP stack is lwIP (third_party/lwip),
- * the card a virtio one (vnet.c), a Raspberry Pi 4's GENET (genet.c), its
- * Wi-Fi when no cable has a link at the start (wifinet.c: wifid's frames
+ * the card a virtio one (vnet.c), a Raspberry Pi 4's GENET (genet.c; a Pi
+ * 5's GEM, gem.c, through the same calls), its Wi-Fi when no cable has a link at the start (wifinet.c: wifid's frames
  * over IPC; a cable plugged in later is taken while the Wi-Fi is not
  * connected) or an NE2000 (ne2k.c), all in this process: a frame is a function
  * call, not an IPC exchange. Programs talk to it over typed IPC, protocol
@@ -349,6 +349,7 @@ static void check_wifi(void) {
 static int genet_ok, genet_irq;
 static unsigned char genet_mac[6];
 static void * irq_thread(void * arg);
+static void * poll_thread(void * arg);
 
 /* lwIP's thread: on the Wi-Fi, while it is not connected (turned off,
    left, out of range: mynos-xfq8), the cable's link asked every second;
@@ -368,8 +369,9 @@ static void check_cable(void) {
   netif_set_link_up(&netif);
   mynos_log("netd: a cable's link: the Ethernet (GENET) from now on, %02x:%02x:%02x:%02x:%02x:%02x\n",
             mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
-  sem = mynos_driverRegister("genet", genet_irq | MYNOS_IRQ_PCI, NULL, NULL);
-  if (sem < 0)
+  if (genet_irq < 0)                        /* (a Pi 5's GEM: polled) */
+    pthread_create(&t, NULL, poll_thread, NULL);
+  else if ((sem = mynos_driverRegister("genet", genet_irq | MYNOS_IRQ_PCI, NULL, NULL)) < 0)
     mynos_log("netd: no IRQ %d (%d): polling every %d ms\n", genet_irq, sem, WAKE_MS);
   else {
     mynos_enableIrq(genet_irq);
@@ -1671,6 +1673,25 @@ static void * irq_thread(void * arg) {
   return NULL;
 }
 
+/* a card without an interrupt (a Pi 5's GEM, its frames polled: 1 ms
+   while they come, then 5 ms): wake the main loop when a frame waits */
+static void * poll_thread(void * arg) {
+  int idle = 0;
+  (void)arg;
+  for (;;) {
+    if (genet_pending()) {
+      idle = 0;
+      pthread_mutex_lock(&lock);
+      interrupted = 1;
+      pthread_cond_signal(&wake);
+      pthread_mutex_unlock(&lock);
+    } else if (idle < 50)
+      idle++;
+    mynos_sleep(idle < 50 ? 1000 : 5000);
+  }
+  return NULL;
+}
+
 /* the requests: received here, handled by the main loop */
 static void * listener(void * arg) {
   int port = IDX(arg);
@@ -1724,7 +1745,7 @@ int main(void) {
     card = GENET;
     memcpy(mac, genet_mac, 6);
     irq = genet_irq;
-    mynos_log("netd: GENET, %02x:%02x:%02x:%02x:%02x:%02x\n",
+    mynos_log("netd: the Pi's Ethernet, %02x:%02x:%02x:%02x:%02x:%02x\n",
               mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
   } else if (registered && wifi_init(mac, 30, card_wake) == 0) {
     card = WIFI;                  /* (no cable's link: the Wi-Fi, wifid's) */
@@ -1765,7 +1786,9 @@ int main(void) {
   dhcp_start(&netif);
   pthread_create(&t, NULL, address_reader, NULL);
 
-  if (card != WIFI) {
+  if (card == GENET && irq < 0)
+    pthread_create(&t, NULL, poll_thread, NULL);
+  else if (card != WIFI) {
     int sem = mynos_driverRegister(card == VIRTIO ? "virtio-net" : card == GENET ? "genet" : "ne2k",
                                    card != NE2K ? (irq | MYNOS_IRQ_PCI) : irq, NULL, NULL);
     if (sem < 0)

@@ -137,6 +137,7 @@ static int rx_i;                            /* the next one's descriptor */
 static unsigned int tx_prod;                /* the frames given (16 bits) */
 static int tx_i;
 static int has_link;
+static int pi5;                             /* the RP1's GEM instead (gem.c) */
 
 static void cache_clean(const void * p, unsigned long len)
 {
@@ -292,6 +293,7 @@ int genet_init(unsigned char mac[6], int * irq)
 {
   unsigned int rev, cmd;
   int speed, full = 1;
+  if (mynos_piDevices() & MYNOS_PI_RP1) { pi5 = 1; return gem_init(mac, irq); }
   regs = mynos_mapPhysical(GENET_BASE, GENET_PAGES);
   if (!regs) return -1;                     /* no GENET (not a Pi 4) */
   rev = R(SYS_REV_CTRL);
@@ -375,6 +377,7 @@ int genet_send(const void * frame, unsigned int len)
   unsigned int cons;
   unsigned char * b;
   int tries;
+  if (pi5) return gem_send(frame, len);
   if (len > NE2K_MAXFRAME) return -1;
   for (tries = 0; ; tries++) {              /* a free descriptor */
     cons = *(volatile unsigned int *)(r + TDMA_CONS_INDEX) & 0xFFFF;
@@ -403,6 +406,7 @@ int genet_recv(void * buf)
   unsigned int prod, ls;
   unsigned char * b;
   int n;
+  if (pi5) return gem_recv(buf);
   prod = *(volatile unsigned int *)(r + RDMA_PROD_INDEX) & 0xFFFF;
   if (prod == rx_cons) return 0;
   ls = R(RX_DESC + 12 * rx_i + DESC_LEN_STATUS);
@@ -422,7 +426,12 @@ int genet_recv(void * buf)
 
 int genet_link(void)
 {
-  return has_link;
+  return pi5 ? gem_link() : has_link;
+}
+
+int genet_pending(void)
+{
+  return pi5 ? gem_pending() : 0;
 }
 
 /* the link asked of the PHY again (a cable plugged in after the start:
@@ -432,6 +441,7 @@ int genet_check_link(void)
 {
   int bmsr, speed, full = 1;
   unsigned int cmd;
+  if (pi5) return gem_check_link();
   if (!regs) return 0;
   mdio_read(1);                             /* (the link bit latches low) */
   bmsr = mdio_read(1);
@@ -452,6 +462,7 @@ int genet_check_link(void)
 
 void genet_ack(void)
 {
+  if (pi5) return;
   R(INTRL2_0 + CPU_CLEAR) = R(INTRL2_0 + CPU_STAT) & ~R(INTRL2_0 + CPU_MASK_STATUS);
   mynos_enableIrq(5);
 }
@@ -464,5 +475,6 @@ int genet_check_link(void) { return 0; }
 int genet_send(const void * frame, unsigned int len) { (void)frame; (void)len; return -1; }
 int genet_recv(void * buf) { (void)buf; return 0; }
 void genet_ack(void) { }
+int genet_pending(void) { return 0; }
 
 #endif
