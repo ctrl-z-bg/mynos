@@ -1132,7 +1132,10 @@ static int copy_mode(void)
     FILE * f = fopen("/disk/jsd-copy", "r");
     next = t + 2000;
     if (f) { if (!fgets(b, sizeof b, f)) b[0] = 0; fclose(f); }
-    mode = !f ? 1 : b[0] == '0' ? 0 : !strncmp(b, "check", 5) ? 2 : 1;
+    /* (0 off, 1 reads answered and writes kept back, 2 check, 3
+       "reads": reads answered, every write Ariadne's at once, for a
+       comparison) */
+    mode = !f ? 1 : b[0] == '0' ? 0 : !strncmp(b, "check", 5) ? 2 : !strncmp(b, "reads", 5) ? 3 : 1;
   }
   return mode;
 }
@@ -1477,7 +1480,7 @@ static JSValue dom_call_(JSContext * cx, JSValueConst this, int argc, JSValueCon
   JSValue mine = JS_UNDEFINED;
   int have_mine = 0, mode = copy_mode();
   if (mode && copy_answer(cx, c, argc, argv, &mine)) {
-    if (mode == 1) return mine;
+    if (mode == 1 || mode == 3) return mine;
     have_mine = 1;
   }
 #endif
