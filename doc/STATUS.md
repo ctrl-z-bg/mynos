@@ -4746,3 +4746,11 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   window types there, Enter chooses the first found, Esc empties it.
   Lane i types "windtree", installs it with the window's Install and
   checks `pkg list -i`. Manual 10.14.
+- **2026-12-11** — Whole suite on next (1666d56e), the first periodic
+  run: i386 374/376, x86_64 374/377, aarch64 399/401. Fixed in the
+  suite: the Files window's copy check read `ls`'s colours (main's,
+  merged: `ab/` in blue was not `ab/`), the escapes taken away first;
+  lane d waits for the Files window's header, not only its frame (under
+  every lane at once it came later); lane i types `pkg list -i` with the
+  index's `cat` on one line (keys typed while it printed were lost on
+  x86_64).
