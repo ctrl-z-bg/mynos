@@ -75,8 +75,9 @@ insmod all_video
 # (922c41ed to 12-11); nor the kernel header's 'any': GRUB picked 800x600
 # on the Y11's 1920x1080 panel (its GOP gives no EDID). A processor
 # without long mode (cpuid -l) starts the i386's (the fourth entry). The
-# third: 800x600 as the Y11 had it on 12-10 (its programs failed to load
-# at 1920x1080 on 12-11: a mode to tell)
+# third: 800x600 with the kernel's messages, a screen any panel shows
+# (the Y11 once failed to load its programs at 1920x1080, 12-11; booted
+# at 1920x1080 at the next try: mynos-gx3x.12)
 if [ "\$grub_platform" = pc ]; then
     if ! cpuid -l; then set default=3; fi
 fi
@@ -110,14 +111,14 @@ menuentry "MyNOS $version (x86-64, 800x600, its messages on the screen)" {
 CFG
 if [ -n "$i386" ]; then
     # an old PC's VBE modes (the N510's, NVIDIA's: 640x480, 800x600,
-    # 1024x768, 1360x768 at 32 bits; its panel is 1366x768): 1024x768 first
-    # (booted on the N510, 12-11), then a small netbook's 1024x600, 800x600;
-    # an entry for 1360x768, the nearest to the N510's panel, to try: the
-    # i386's console maps 4 MB of framebuffer (arch/i386/fbcon.c), which
-    # 1360x768x32 fills only if a line is not padded past 5440 bytes;
-    # one for 800x600 (any panel shows it); one in VGA's text
-    for e in "i386: a PC of 32 bits, with a BIOS|1024x768x32,1024x600x32,800x600x32,auto" \
-             "i386, 1360x768: a wide panel's (the N510's)|1360x768x32,1024x768x32,800x600x32,auto" \
+    # 1024x768, 1360x768 at 32 bits; its panel is 1366x768): 1360x768 first
+    # (the N510's, 12-11: pitch 5440, within the 4 MB of framebuffer the
+    # i386's console maps, arch/i386/fbcon.c; a 1366x768 line padded past
+    # 5461 bytes would not fit), then 1024x768, a small netbook's 1024x600;
+    # an entry for 1024x768 (a BIOS whose 1360x768 is padded: a black
+    # screen), one for 800x600 (any panel shows it), one in VGA's text
+    for e in "i386: a PC of 32 bits, with a BIOS|1360x768x32,1024x768x32,1024x600x32,800x600x32,auto" \
+             "i386, 1024x768|1024x768x32,800x600x32,auto" \
              "i386, 800x600|800x600x32,auto" \
              "i386, VGA's text only: no graphical session|text"; do
         cat >> "$w/grub.cfg" <<CFG
