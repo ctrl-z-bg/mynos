@@ -411,6 +411,20 @@ int hdmi_open(char * what, int len)
   { static const short silence[HDMI_FRAMES * 2]; hdmi_put(0, silence); hdmi_put(1, silence); }
   cache_clean(cbs, 64);
 
+  /* a Pi 5's DVP (the first page of its HDMI's: clk-bcm2711-dvp's,
+     brcm2711-dvp at 0x107c700000): MISC_CONFIG's bit 3 + port gates
+     that port's 108 MHz audio clock when set (CLK_GATE_SET_TO_DISABLE);
+     its firmware, which plays no sound, may leave it shut, and then the
+     MAI neither takes samples nor asks the DMA for them */
+  if (pi5) {
+    unsigned int misc = R(hdmis, 0x08);
+    mynos_log("soundd: HDMI%d: DVP SW_INIT %08x MISC_CONFIG %08x\n", n, R(hdmis, 0x04), misc);
+    if (misc & (1u << (3 + n))) {
+      R(hdmis, 0x08) = misc & ~(1u << (3 + n));
+      mynos_log("soundd: HDMI%d: its 108 MHz audio clock was gated: opened\n", n);
+    }
+  }
+
   /* the MAI: reset, 44.1 kHz PCM, 2 channels; the packets; the PHY's
      audio part on */
   R(hd, hd_off + MAI_CTL) = CTL_RESET | CTL_FLUSH | CTL_DLATE | CTL_ERRORE | CTL_ERRORF;
