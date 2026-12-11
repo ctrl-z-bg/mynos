@@ -30,7 +30,11 @@
 # among them, the text of LICENSE's (MIT: packages/LICENSE; GPL:
 # COPYING; CC-BY: doc/LICENSE) goes in as LICENSE; PRIMITIVES=tree, a
 # package that needs this tree's runtime primitives (linked against them,
-# not 1.0.1's: it starts only on a MyNOS as new; Ariadne's); WORD_SIZE=64,
+# not 1.0.1's: it starts only on a MyNOS as new); PRIMITIVES=2.0, one that
+# needs MyNOS 2.0.1's (tools/primitives-2.0.txt: its runtime's list; a
+# bytecode file names every primitive of the list it was linked with, and
+# this tree's has some 2.0.1 lacks, Cpus's and init's ACPI table: Ariadne
+# 0.11 linked with it would not start there); WORD_SIZE=64,
 # a package whose code needs 63-bit integers (Ariadne's 32-bit colours
 # and hashes): not built where OCaml's int has 31 bits (the i386), and
 # marked so ("word_size": 64) in its package.json and the index, where a
@@ -168,6 +172,7 @@ for spec in packages/*/spec; do
     for ps in $progs; do
         p=${ps%%:*} srcs=$(echo "${ps#*:}" | tr , ' ')
         prims=$root/tools/primitives-1.0.txt
+        [ "$PRIMITIVES" = 2.0 ] && prims=$root/tools/primitives-2.0.txt
         [ "$PRIMITIVES" = tree ] && prims=$root/mynos-runtime/primitives
         (cd "$d/src" &&
          ocamlc -use-prims "$prims" -I "$root/mynos-lib/ocaml" \
