@@ -430,10 +430,18 @@ int hdmi_open(char * what, int len)
   R(hd, hd_off + MAI_CTL) = CTL_RESET | CTL_FLUSH | CTL_DLATE | CTL_ERRORE | CTL_ERRORF;
   R(hd, hd_off + MAI_SMP) = mai_smp(AUDIO_CLOCK, OUT_RATE);
   R(hd, hd_off + MAI_FMT) = 8 << 8 | 2 << 16;            /* 44.1 kHz (code 8), PCM */
-  /* (the FIFO's DREQ and panic levels: vc6's at vc5's place, Linux's
-     vc4_hdmi_audio_prepare writes it there too; without it a Pi 5's
-     DMA may never be asked) */
-  R(hd, hd_off + MAI_THR) = 8 << 24 | 8 << 16 | 6 << 8 | 8;
+  /* the FIFO's DREQ and panic levels, as Linux's vc4_hdmi_audio_prepare
+     writes them: a Pi 4's and a Pi 5's 0x10, 0x10, 0x1c, 0x1c (panic
+     high, low, DREQ high, low), a BCM2712 D0's (a Pi 500's) in its own
+     layout, fields of 7 bits at 23, 15, 7, 0 (VC4_D0_HD_MAI_THR_*): in
+     the C0's, our values were nonsense there and the MAI never asked
+     its DMA (mynos-lm9z.6) */
+  if (pi5 && (mynos_piDevices() & MYNOS_PI_BCM2712D0))
+    R(hd, hd_off + MAI_THR) = 0x10u << 23 | 0x10u << 15 | 0x1cu << 7 | 0x1cu;
+  else if (pi5)
+    R(hd, hd_off + MAI_THR) = 0x10u << 24 | 0x10u << 16 | 0x1cu << 8 | 0x1cu;
+  else
+    R(hd, hd_off + MAI_THR) = 8 << 24 | 8 << 16 | 6 << 8 | 8;
   R(hdmi, MAI_CONFIG) = 1u << 27 | 1u << 26 | 0x3;       /* format, bit reversed; 2 channels */
   R(hdmi, MAI_CHANNEL_MAP) = 0x10;                       /* channel 0 to 0, 1 to 1 */
   R(hdmi, AUDIO_PACKET_CONFIG) = 1u << 29 | 1u << 24 | 0xF << 10 | 0x3;
