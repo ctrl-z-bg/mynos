@@ -545,6 +545,11 @@ struct bss { unsigned char bssid[6], ssid[33]; int channel, rssi, secured, group
 static struct bss bsses[48];
 static int nbss, scan_done, link_up, keyed, joined;
 static int assoc_ie_asked;              /* the association's RSN element asked (assoc_rsn) */
+/* the network remembered is wanted (at the start, wifi on, a join that
+   worked): while not connected, joined again every 20 s (retry_join);
+   wifi disconnect and wifi off say it is not */
+static int want_join;
+static long next_join;
 /* the last join's outcome: E_SET_SSID's status (-1 none yet), the reason
    of the last deauthentication or disassociation (0 none) */
 static int ssid_status = -1, last_reason;
@@ -1232,8 +1237,11 @@ static void do_operation(void)
       mynos_log("wifid: the Wi-Fi turned on\n");
       if (env_ssid[0] && join(env_ssid, env_pass, err, sizeof err) < 0) mynos_log("wifid: %s\n", err);
       err[0] = 0;
+      want_join = env_ssid[0] != 0;
+      next_join = secs() + 20;
     }
   } else if (what == OP_OFF) {
+    want_join = 0;
     leave();
     pthread_mutex_lock(&qlock);
     cur_rssi = 0;
@@ -1245,12 +1253,14 @@ static void do_operation(void)
     }
   } else if (what == OP_SCAN) scan(0);
   else {
+    want_join = 0;                       /* (disconnect; a join says again below) */
     leave();
     pthread_mutex_lock(&qlock);
     cur_rssi = 0;
     pthread_mutex_unlock(&qlock);
     if (what == OP_JOIN) {
       r = join(ssid, pass, err, sizeof err);
+      if (r == 0) { want_join = 1; next_join = secs() + 20; }
       if (r == 0 && (strcmp(env_ssid, ssid) || strcmp(env_pass, pass))) {
         snprintf(env_ssid, sizeof env_ssid, "%s", ssid);
         snprintf(env_pass, sizeof env_pass, "%s", pass);
@@ -1296,6 +1306,17 @@ static void service_loop(void)
     if (neapol) handle_eapol();
     send_queued();
     do_operation();
+    /* the network remembered, not connected (the start's tries refused,
+       an access point that dropped us, rebooted): joined again every
+       20 s, as wpa_supplicant goes on trying (the Pi 500's router held
+       its previous connection more than 90 s after a reboot) */
+    if (want_join && enabled && env_ssid[0] && !CONNECTED() && secs() >= next_join) {
+      char err[96];
+      mynos_log("wifid: \"%s\" not connected: joining it again\n", env_ssid);
+      leave();
+      if (join(env_ssid, env_pass, err, sizeof err) < 0) mynos_log("wifid: %s\n", err);
+      next_join = secs() + 20;
+    }
     deadline(&t, 5);
     pthread_mutex_lock(&qlock);
     if (!txq.n && op == OP_NONE) pthread_cond_timedwait(&work, &qlock, &t);
@@ -1472,6 +1493,8 @@ int main(void)
         if (join(env_ssid, env_pass, err, sizeof err) == 0) break;
         mynos_log("wifid: %s\n", err);
       }
+      want_join = 1;                     /* (then every 20 s, service_loop) */
+      next_join = secs() + 20;
     } else
       mynos_log("wifid: no network to join (wifi connect NAME PASSPHRASE, or /disk/wifi.env: "
                 "SSID=, PASSPHRASE=, COUNTRY=)\n");
