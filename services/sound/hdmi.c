@@ -317,14 +317,25 @@ int hdmi_open(char * what, int len)
   if (!(hd = mynos_mapPhysical(pi5 ? HD5_PHYS : HD_PHYS, 1)) ||
       !(dma = mynos_mapPhysical(pi5 ? DMA5_PAGE : DMA_PHYS, 1)))
     return 0;
-  if (!screen_edid()) return -1;
+  if (!screen_edid()) {
+    mynos_log("soundd: HDMI: the firmware has no screen's EDID\n");
+    return -1;
+  }
   /* the HDMI the firmware drives as HDMI (not DVI): 0, else 1 */
   for (n = 0; n < 2; n++) {
     base = pi5 ? (n ? 0x6400 : 0x1400) : n ? 0x5700 : 0x700;
     hdmi = (volatile unsigned int *)((volatile char *)hdmis + base);
     if (R(hdmi, RAM_PACKET_CONFIG) & RAM_PACKET_ENABLE) break;
   }
-  if (n == 2) return -1;
+  if (n == 2) {
+    /* (DVI: the screen said it takes no sound, or config.txt; its
+       hdmi_drive=2 makes it HDMI) */
+    mynos_log("soundd: HDMI: a screen, both ports DVI (their packet configs %08x %08x): "
+              "hdmi_drive=2 in config.txt for HDMI's sound\n",
+              R((volatile char *)hdmis + (pi5 ? 0x1400 : 0x700), RAM_PACKET_CONFIG),
+              R((volatile char *)hdmis + (pi5 ? 0x6400 : 0x5700), RAM_PACKET_CONFIG));
+    return -1;
+  }
   hd_off = n ? 0x20 : 0;
   frame_off = n ? 0x64 : 0x60;
   if (n) dreq = 17;
