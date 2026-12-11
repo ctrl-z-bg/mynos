@@ -62,12 +62,18 @@ It takes effect within two seconds (`ifconfig` shows it), and at every
 start; `rm /disk/address` goes back to DHCP. Each machine of the
 network needs an address of its own (`10.0.9.2/24` on the second).
 
-On a Raspberry Pi 4 or 400 without a cable, the network is the Wi-Fi.
-`wifi scan` lists the networks in range, `wifi connect NAME PASSPHRASE`
-joins one (WPA2; an open one without a passphrase), and `wifi` alone
-says whether it is connected. The network joined is remembered in
-`/disk/wifi.env` for the next start, and netd asks it for an address
-by DHCP:
+On a Raspberry Pi 4, 400, 5 or 500 without a cable, the network is the
+Wi-Fi. `wifi scan` lists the networks in range, `wifi connect NAME
+PASSPHRASE` joins one (WPA2; an open one without a passphrase), and
+`wifi` alone says whether it is connected. The network joined is
+remembered in `/disk/wifi.env` for the next start, and netd asks it for
+an address by DHCP.
+
+Put the passphrase in single quotes, as below: the shell reads the
+command first, and a `$`, a space, a quote, a `\`, `*`, `?`, `;`, `&`,
+`|`, `<`, `>` or a parenthesis would change it before the Wi-Fi sees it
+(the network then drops the Pi after the handshake's second message, as
+for a wrong passphrase). A name with spaces goes in quotes too:
 
 ```
 mynos:/$ wifi connect home 'my passphrase'
