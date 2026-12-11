@@ -4879,4 +4879,9 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   `tests/bench` times open, stat and spawn now). The registry's names
   per namespace. Commands `mount`, `umount`, `bind`, `df`, `ns` (`df`
   left utils: 1.5). Lane a: `tests/mounts`. Manual 7.10, 18.1, 13, E.19.
+  On branch `fs` (the owner: the whole epic stays there until it is done
+  and tried). Whole suite on `fs`: aarch64 407/407; i386 381/383 and
+  x86_64 381/384, the failures two of this work's (utils 1.5 expected,
+  the recorder's open flags), fixed and checked again with lanes e and
+  g, and x86_64's spawn, which runs out of its 120 s on `next` too.
 
