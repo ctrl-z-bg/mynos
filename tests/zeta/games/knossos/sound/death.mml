@@ -1,5 +1,5 @@
-; KNOSSOS, a death: "The Thread Falls Silent", the owner's cue (30 s,
-; three voices; art/death_song.py from its score). 72 a minute, once.
+; KNOSSOS, death: "The Thread Falls Silent", the owner's cue (30 s,
+; three voices; art/cues.py from its score). 72 a minute, once.
 loop: no
 
 A: T72 V13 L8

@@ -288,7 +288,8 @@ font greek chars " 0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ!'.,:-?"
 # running; the quake's rumble (the audio bank, with the duel's sound)
 song labyrinth_m = mml "knossos/sound/labyrinth.mml" bank auto
 song escape_m = mml "knossos/sound/escape.mml" bank auto
-song death_m = mml "knossos/sound/death.mml" bank auto     # the owner's cue (art/death_song.py)
+song death_m = mml "knossos/sound/death.mml" bank auto     # the owner's cues (art/cues.py)
+song victory_m = mml "knossos/sound/victory.mml" bank auto
 sfx rumble = tone volume [8, 11, 13, 14, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0] period [31, 31, 30, 31, 31, 30, 31, 31, 31, 30, 31, 31, 31, 31, 31, 31, 31, 31, 31] noise bank auto
 
 # H: the way to the Minotaur (the owner: "a cheat hint"); N: on to the
@@ -1093,7 +1094,7 @@ screen Lost picture "knossos/lost.png" data 1 music death_m bank 4:
     color white on black
     after 1500 or fire after 50: go Title   # (the cue: 30 s)
 
-screen Escaped picture "knossos/victory.png" bank 0:
+screen Escaped picture "knossos/victory.png" music victory_m bank 0:
     border black                            # (the escape's shaking stopped)
     after 1: log "escaped"
     color light_yellow on black
@@ -1101,12 +1102,12 @@ screen Escaped picture "knossos/victory.png" bank 0:
     color white on black
     text center 17, "THESEUS COMES OUT OF THE"
     text center 19, "LABYRINTH BY ARIADNE'S THREAD"
-    after 300 or fire after 50: go Title
+    after 1500 or fire after 50: go Title   # (the cue: 30 s)
 
 # dead in the escape (the time run out, or the last life lost): the
 # owner's picture (Ariadne weeping by the fallen palace), a quarter of the
-# screen, kept in bank 1
-screen Collapse picture "knossos/collapse.png" data 1 music death_m bank 4:
+# screen, kept in bank 4 (bank 1 has the songs)
+screen Collapse picture "knossos/collapse.png" music death_m bank 4:
     after 1: log "collapsed"
     color light_red on black
     text center 14, "THE BEAST IS SLAIN,"
