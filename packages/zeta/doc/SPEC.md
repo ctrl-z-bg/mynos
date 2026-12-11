@@ -1206,7 +1206,11 @@ the slimes, the archers, the Guardian, the title and the end in banks 3
 and 4). On the 128K the same (v0.5): `proc … bank N`
 with N among 1, 3, 4, 6, 7, the banks at 0xC000 (port 0x7FFD), the home's
 bank 0, the snapshot holding each bank; not with a world (it keeps bank
-7 there). The audio bank: §B3. (The emulator takes a 64 KB file for a plain ROM: a MegaROM
+7 there). `bank 0` too (2026-12-11, Knossos) when the program ends under
+0xC000 (large sprites, an isometric world's pictures in banks): bank 0,
+the home's second half, then holds only the interrupt's table, and its
+16 KB take code as the others (inside zt it is bank 8, 0 being the
+home). A home past 0xC000 is told with its largest parts. The audio bank: §B3. (The emulator takes a 64 KB file for a plain ROM: a MegaROM
 is 128 KB at least to be recognised.)
 
 **Built** (2026-12-05, mynos-3rsx.53.1.1): `game "…" for msx1 megarom N
