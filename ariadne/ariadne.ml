@@ -920,17 +920,25 @@ let restyle_at l ~width ~height =
   match l.styled with
   | Some (w, s) when w = width && not l.restyle -> s
   | before ->
+        (* (ARIADNE_FORCED: the restyle's parts, a forced layout's) *)
+        let forced = Scripts.forced_log && Domain.DLS.get Scripts.forcing in
+        let fmark = ref 0. in
+        let fpart name = if forced then begin
+            let t = now () in Scripts.forced_part name ((t -. !fmark) *. 1000.); fmark := t end in
         let styles = begin
         (* the sheets as the document is now: scripts may have added some *)
         let ts0 = now () in
+        fmark := ts0;
         let sheets = current_sheets l.css l.doc in
         let ts1 = now () in
+        fpart "r.sheets";
         if debug then trace "cascade: the sheets in %.0f ms" ((now () -. ts0) *. 1000.);
         let same = List.length sheets = List.length l.sheets && List.for_all2 ( == ) sheets l.sheets in
         let dirt, reshaped = match l.session, l.js with
           | Some s, _ -> let d = Dom_api.take_dirt s.Scripts.dom in (d, Dom_api.take_reshaped s.Scripts.dom)
           | None, Some s when l.sharing -> let d = Dom_api.take_dirt s.Scripts.dom in (d, Dom_api.take_reshaped s.Scripts.dom)
           | None, _ -> (None, Hashtbl.create 1) in
+        fpart "r.dirt";
         (* (the children of an element whose children changed, rechecked
            with it: only those a rule placed by their siblings may name, and
            those new since;
@@ -949,6 +957,7 @@ let restyle_at l ~width ~height =
                   let fresh = match before with Some (_, ps) -> Style.get ps n = None | None -> true in
                   if not sibling || fresh || Hashtbl.mem reshaped id || Style.named_by keys n then Some n else None) checks)
          | _ -> ());
+        fpart "r.siblings";
         (* (the elements whose animations run: restyled, as the scripts'
            changes are; a page without scripts, they alone) *)
         (* (those only animated: Style.compute's ~animated) *)
@@ -993,6 +1002,7 @@ let restyle_at l ~width ~height =
            Hashtbl.iter (fun id _ -> Hashtbl.replace c id ()) changes;
            changed := Some c
          | _ -> ());
+        fpart "r.changed";
         let only_free = match dirt with
           | Some (roots, checks, changes) ->
             Hashtbl.length roots = 0 && Hashtbl.length checks = 0
@@ -1007,6 +1017,7 @@ let restyle_at l ~width ~height =
           trace "cascade: sheets changed: %s" (match targets with
               | Some t -> Printf.sprintf "%d keys rechecked" (Hashtbl.length t)
               | None -> "all of it (" ^ !Style.targets_why ^ ")");
+        fpart "r.free+targets";
         (* the scripts' changes alone: their parts restyled, the rest kept *)
         let prev = match before, dirt with
           | Some (w, ps), Some (roots, checks, changes) when w = width && (same || targets <> None) && l.restyle ->
@@ -1032,6 +1043,10 @@ let restyle_at l ~width ~height =
           end else None in
         let s = Style.compute ?prev ~animated ?targets ~tracked ~width ~height l.sheets l.doc in l.styled <- Some (width, s);
         let tc1 = now () in
+        if forced then begin
+          fmark := tc1;
+          List.iter (fun (n, t) -> Scripts.forced_part ("s." ^ n) t) !Style.phases
+        end;
         (* ARIADNE_STYLE_CHECK: a restyle of the changes alone checked
            against one of all (the elements whose styles differ, named) *)
         if style_check && prev <> None then begin
@@ -1133,6 +1148,7 @@ let restyle_at l ~width ~height =
             ((ts1 -. ts0) *. 1000.) ((tc0 -. ts1) *. 1000.) ((tc1 -. tc0) *. 1000.)
             (String.concat ", " (List.rev_map (fun (n, t) -> Printf.sprintf "%s %.1f" n t) !Style.phases))
             ((now () -. tc1) *. 1000.);
+        fpart "r.after";
         s end in
         (* kept for the next layout *)
         if not l.restyled_since then begin
@@ -1349,7 +1365,8 @@ let rec layout_at ?(snapping = true) l ~width ~height =
     let forced = Scripts.forced_log && Domain.DLS.get Scripts.forcing in
     let tr0 = if forced then Unix.gettimeofday () else 0. in
     let styles = Layout.timed "restyle" (fun () -> restyle_at l ~width ~height) in
-    if forced then Scripts.forced_add `Restyle (Unix.gettimeofday () -. tr0);
+    let tr1 = if forced then Unix.gettimeofday () else 0. in
+    if forced then Scripts.forced_add `Restyle (tr1 -. tr0);
     (* the scripts' changes restyled nothing, and touched no attribute a
        layout reads, nor the tree: the last layout stands; the nodes they
        changed (None: anything may have) *)
@@ -1382,7 +1399,11 @@ let rec layout_at ?(snapping = true) l ~width ~height =
            restyle made it; Layout.prepare_cache) *)
         Layout.layout ~cache:l.lcache ?changed:!changed ~tracked:(l.session <> None && !restyled) ~scroll_of ~image:(pic_size l) ~natural:(pic_natural l) ~width ~height styles l.doc) in
     let cpu = Sys.time () -. cpu0 in
-    if forced then Scripts.forced_add `Layout (Unix.gettimeofday () -. tl0);
+    if forced then begin
+      Scripts.forced_add `Layout (Unix.gettimeofday () -. tl0);
+      Scripts.forced_part "l.before" ((tl0 -. tr1) *. 1000.);
+      List.iter (fun (n, t) -> Scripts.forced_part ("l." ^ n) t) !Layout.phases
+    end;
     let real, dry, meas = Layout.take_stats () in
     let replayed = !Layout.stats_replayed and dry_replayed = !Layout.stats_dry_replayed in
     Layout.stats_replayed := 0; Layout.stats_dry_replayed := 0;

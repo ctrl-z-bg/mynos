@@ -484,6 +484,11 @@ let forced_log = Sys.getenv_opt "ARIADNE_FORCED" <> None
 let forcing = Domain.DLS.new_key (fun () -> false)
 let forced_lock = Mutex.create ()
 let forced_n = ref 0 and forced_all = ref 0. and forced_restyle = ref 0. and forced_layout = ref 0. and forced_told = ref 0.
+(* (and their parts: the restyle's and the layout's phases, ms, summed) *)
+let forced_parts : (string, float) Hashtbl.t = Hashtbl.create 32
+let forced_part name ms =
+  Mutex.protect forced_lock (fun () ->
+      Hashtbl.replace forced_parts name (ms +. Option.value (Hashtbl.find_opt forced_parts name) ~default:0.))
 let forced_add what dt =
   Mutex.protect forced_lock (fun () ->
       match what with
@@ -502,7 +507,10 @@ let forced_layout_of f =
           forced_told := t1;
           Mynos.log (Printf.sprintf "ariadne forced layouts: %d, %.0f ms: restyle %.0f ms, layout %.0f ms, the rest %.0f ms\n"
                        !forced_n (!forced_all *. 1000.) (!forced_restyle *. 1000.) (!forced_layout *. 1000.)
-                       ((!forced_all -. !forced_restyle -. !forced_layout) *. 1000.))
+                       ((!forced_all -. !forced_restyle -. !forced_layout) *. 1000.));
+          let parts = List.sort (fun (_, a) (_, b) -> compare b a) (Hashtbl.fold (fun k v acc -> (k, v) :: acc) forced_parts []) in
+          Mynos.log (Printf.sprintf "ariadne forced parts: %s\n"
+                       (String.concat ", " (List.map (fun (k, v) -> Printf.sprintf "%s %.0f" k v) (List.filteri (fun i _ -> i < 24) parts))))
         end);
     r
   end
