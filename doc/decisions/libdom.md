@@ -128,3 +128,31 @@ cheap, step 4 gives the hot operations a direct path.
    against next at each step.
 5. (Later, the owner 2026-12-10: jsd stays one system service for now.)
 6. jsd-v8 links the library.
+
+## Structural writes on the copy (2026-12-11, mynos-cizl.9)
+
+Measured on the ARM VM (jsb/writes.html, 5000 times createElement,
+appendChild, removeChild): 3.52 s with the copy, 2.23 s without it. Each
+structural write still goes to Ariadne (`~op`), and both sides then pay for
+the copy's update (Ariadne 0.36 s making it, jsd 0.34 s applying it). On
+YouTube libdom still wins (the DOM's waits in its long run 3.4-5.4 s
+against 6.5-7.5 s), its reads being most of its calls; a page that mostly
+writes pays.
+
+The design: structural writes made on jsd's copy at once and kept in the
+batch, as setAttr and removeAttr already are.
+
+- Node ids: a handle is a node's id. The copy numbers the nodes it makes
+  from 2^40 up (jsd's `Dom.next_id`), a range Ariadne's never reaches;
+  Ariadne makes such a node under the same id when the batch arrives
+  (`createAs`, `createTextAs`), the handles the page holds valid on both
+  sides.
+- Batched: create, createText, insert, removeChild, remove; sent, in order,
+  before Ariadne's next call (a moTake, a forced layout, any read the copy
+  cannot answer) or at the run's end.
+- Not batched (Ariadne's at once, as now): an insertion whose subtree holds
+  a script, an iframe, a link or a style (they act as they are inserted:
+  an inline script runs, a frame loads, the sheets change); any operation
+  the copy does not know.
+- Checked: jsd's check mode (the copy's answers against Ariadne's), WPT
+  dom/nodes and custom-elements with and without, jsb/writes.html, YouTube.
