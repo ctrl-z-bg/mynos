@@ -706,7 +706,8 @@ sec_usb() {
 # only (no virtio ones), one processor (the suites run side by side: the
 # load), a line typed on the keyboard; in the graphical
 # session the mouse moved onto the welcome window's Clock button and
-# clicked: the Clock opens
+# clicked: the Clock opens. Before the session, a USB stick put in and
+# taken out (mynos-ewyy.3)
 usb_gui=
 if [ "${ARCH:-i386}" = aarch64 ] && [ -f system/usbd ]; then
     : > "$tmp/logusb"
@@ -723,8 +724,24 @@ if [ "${ARCH:-i386}" = aarch64 ] && [ -f system/usbd ]; then
     done
     sleep 2
     tools/type-keys.py "$tmp/mon-usb" 'X=ok; echo usbkeys-$X\n'; sleep 4
-    tools/type-keys.py "$tmp/mon-usb" 'gui\n'
     umon() { printf '%s\n' "$1" | socat - "UNIX-CONNECT:$tmp/mon-usb" >/dev/null; }
+    # a USB stick put in while MyNOS runs (mynos-ewyy.3): umsd's usb0, a
+    # fatfs of its own mounted at /mnt/usb0 (the system's fatfs starts
+    # it); a file read there; taken out: unmounted, that fatfs ended
+    cp tests/fat/fat16.img "$tmp/stick.img"
+    umon "drive_add 0 if=none,id=stick,file=$tmp/stick.img,format=raw"
+    umon "device_add usb-storage,bus=xhci.0,port=3,drive=stick,id=stickdev"
+    i=0
+    while [ $i -lt 60 ] && ! grep -aq 'fatfs-usb0 mounted at /mnt/usb0' "$tmp/logusb"; do
+        sleep 1; i=$((i + 1))
+    done
+    tools/type-keys.py "$tmp/mon-usb" 'cat /mnt/usb0/home/user/hello.txt; echo stick-read-$?\n'; sleep 4
+    umon "device_del stickdev"
+    i=0
+    while [ $i -lt 30 ] && ! grep -aq 'usb0 gone: /mnt/usb0 unmounted' "$tmp/logusb"; do
+        sleep 1; i=$((i + 1))
+    done
+    tools/type-keys.py "$tmp/mon-usb" 'gui\n'
     # the welcome window drawn, then the pointer (at 512,384) moved left
     # and down onto Clock (235,428), a click; the Clock's title, focused
     i=0
@@ -1610,6 +1627,21 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
         sleep 1; i=$((i + 1))
     done
     # (ssh, ending, may still read a key or two: what is typed next waits)
+    sleep $((3 * slow))
+    # sshfs (mynos-ewyy.3): this machine's /home/user through its own sshd,
+    # mounted at /net/self: a file written there, read here and there;
+    # then unmounted and its sshfs ended
+    tools/type-keys.py "$tmp/mon-ipc" '/home/user/nettools.byte sshfs 127.0.0.1:/home/user self &\n'
+    i=0
+    while [ $i -lt $((30 * slow)) ] && ! grep -aq 'at /net/self' "$tmp/logipc"; do
+        sleep 1; i=$((i + 1))
+    done
+    tools/type-keys.py "$tmp/mon-ipc" 'echo sftp-$((40 + 2)) > /net/self/sf.txt; cat /home/user/sf.txt; cat /net/self/sf.txt; echo sshfs-done\n'
+    i=0
+    while [ $i -lt $((30 * slow)) ] && ! tr -d '\r' < "$tmp/logipc" | grep -aqx 'sshfs-done'; do
+        sleep 1; i=$((i + 1))
+    done
+    tools/type-keys.py "$tmp/mon-ipc" '/home/user/nettools.byte sshfs -u self; [ -d /net/self ] || echo unmounted-$((6 * 7))\n'
     sleep $((3 * slow))
     tools/type-keys.py "$tmp/mon-ipc" '/home/user/nettools.byte ipcd &\n'; sleep $((3 * slow))
     # (ipcd may not be ready yet on a loaded machine, or its line lost:
@@ -3299,6 +3331,9 @@ PY
     expect "gui: displayd describes display/1 as display.ml does"
     expect "viewer: done 0 failed"                     # display/1's viewers, screenshot
     expect "ipctest: done 0 failed"                    # typed IPC between machines (ipcd)
+    expect "sshfs: /home/user at /net/self"            # sshfs over its own sshd (mynos-ewyy.3)
+    expect "sftp-42"                                  # written there, read here
+    expect "unmounted-42"                             # sshfs -u: /net/self gone
     # WireGuard (sec_wg): netd's wg0 and tools/wg-peer.py
     expect "wg: wg pubkey: Python's public key"         # X25519 in nettools
     expect "wg: wg genkey | wg pubkey: a key"
@@ -3533,6 +3568,9 @@ if [ -n "$raspi" ]; then
     expect "usbd: port 5.1: a keyboard"
     expect "usbd: port 6: a mouse"
     expect "usbkeys-ok"
+    expect "fatfs: fatfs-usb0 mounted at /mnt/usb0"   # a stick put in (mynos-ewyy.3)
+    expect "stick-read-0"
+    expect "fatfs: usb0 gone: /mnt/usb0 unmounted"     # and taken out
     if [ -n "$usb_gui" ]; then echo "ok    usb: a USB mouse clicked the welcome window's Clock"
     else echo "FAIL  usb: a USB mouse clicked the welcome window's Clock"; fail=1; fi
 fi

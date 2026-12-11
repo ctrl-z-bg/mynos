@@ -5,7 +5,8 @@
    script's name. "nettools ssh ARGS" runs one too. *)
 
 let commands : (string * (string list -> unit)) list = [
-  "ssh", Ssh_main.main; "scp", Scp_main.main; "sshd", Sshd.main; "ssh-keygen", Keygen.main;
+  "ssh", Ssh_main.main; "scp", Scp_main.main; "sshfs", Sshfs_main.main; "sshd", Sshd.main;
+  "ssh-keygen", Keygen.main;
   "nc", Netutils.nc; "dig", Netutils.dig; "sntp", Netutils.sntp;
   "whois", Netutils.whois; "portscan", Netutils.portscan;
   "ipcd", Ipcd.main; "ipc", Ipc_main.main; "wg", Wg_main.main; "net", Net_main.main;

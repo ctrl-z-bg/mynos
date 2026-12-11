@@ -2,14 +2,14 @@
 # and small network commands, in one program; each command a script of
 # one line that runs it (#!/usr/local/bin/nettools.byte)
 NAME=nettools
-VERSION=1.11
+VERSION=1.12
 DESCRIPTION='Network commands: ssh, scp and sshd (SSH 2 and SFTP, compatible with OpenSSH: Ed25519 keys, ChaCha20-Poly1305; sshd forwards local ports, ssh -L), ssh-keygen; ipcd and ipc: the services of another MyNOS, over SSH; nc, dig, sntp, whois, portscan; wg, WireGuard, and net, a MyNOS network over it (join, invite, members)'
 CATEGORY=internet
 LICENSE=MIT
 LIBRARIES='threads num'
 SRC=packages/nettools
-SOURCES='sha2.ml chacha20.ml poly1305.ml curve25519.ml ssh_wire.ml ssh_keys.ml ssh_transport.ml ssh_chan.ml ssh_server.ml ssh_client.ml sftp.ml selftest.ml net_io.ml ipc_disc.ml sshd.ml ssh_main.ml scp_main.ml keygen.ml wg_main.ml netutils.ml ipcd.ml ipc_main.ml net_main.ml net_window.ml nettools.ml'
-COMMANDS='ssh scp sshd ssh-keygen nc dig sntp whois portscan ipcd ipc wg net'
+SOURCES='sha2.ml chacha20.ml poly1305.ml curve25519.ml ssh_wire.ml ssh_keys.ml ssh_transport.ml ssh_chan.ml ssh_server.ml ssh_client.ml sftp.ml selftest.ml net_io.ml ipc_disc.ml sshd.ml ssh_main.ml scp_main.ml sshfs_main.ml keygen.ml wg_main.ml netutils.ml ipcd.ml ipc_main.ml net_main.ml net_window.ml nettools.ml'
+COMMANDS='ssh scp sshfs sshd ssh-keygen nc dig sntp whois portscan ipcd ipc wg net'
 RUN='nettools net window'
 DOC=packages/nettools/README.md
 EXTRA=packages/nettools/tool.json

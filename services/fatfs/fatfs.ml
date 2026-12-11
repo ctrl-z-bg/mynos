@@ -43,6 +43,13 @@ let set_u32 b i v = set_u16 b i (v land 0xFFFF); set_u16 b (i + 2) (v lsr 16)
    started from a USB drive; sdhcid then leaves sd0 alone) *)
 let disks = [ "ata0"; "vblk0"; "sd0"; "usb0" ]
 
+(* fatfs.byte DEVICE: the FAT volume of that block service only, as the
+   service fatfs-DEVICE, mounted at /mnt/DEVICE while the drive is there
+   (mynos-ewyy.3: a USB stick put in while MyNOS runs). The system's fatfs,
+   without an argument, starts one for each other drive that comes *)
+let only = if Array.length Sys.argv > 1 then Some Sys.argv.(1) else None
+let service_name = match only with Some d -> "fatfs-" ^ d | None -> "fatfs"
+
 (* a FAT volume on it: the whole disk, or a FAT partition of its MBR (a
    laptop's own disk, NTFS, before the USB stick in the list: the Samsung
    N510's, mynos-gx3x.11) *)
@@ -56,16 +63,23 @@ let has_fat d =
              [0; 1; 2; 3])
   | exception _ -> false
 
-let connected () =
+(* the block services there, with their names *)
+let connected_named () =
   List.filter_map (fun s ->
       match Block.connect ~service:s () with
-      | d -> Some d
-      | exception Mynos.Error _ -> None) disks
+      | d -> Some (s, d)
+      | exception Mynos.Error _ -> None) (match only with Some d -> [ d ] | None -> disks)
+
+let connected () = List.map snd (connected_named ())
+
+(* the name of the disk taken (the drives the system's fatfs leaves to
+   others: mynos-ewyy.3) *)
+let taken = ref ""
 
 (* the first disk with a FAT volume *)
 let rec device tries =
-  match List.find_opt has_fat (connected ()) with
-  | Some d -> d
+  match List.find_opt (fun (_, d) -> has_fat d) (connected_named ()) with
+  | Some (s, d) -> taken := s; d
   | None ->
     if tries > 0 then (Mynos.sleep 0.1; device (tries - 1))
     else raise (Mynos.Error ("no disk", -1))
@@ -83,10 +97,11 @@ let dev =
     match (if usb_here () then found 200 else None) with
     | Some d -> d
     | None ->
-      match connected () with
-      | d :: _ -> d                     (* none with FAT: the first, as before *)
+      match connected_named () with
+      | (s, d) :: _ -> taken := s; d    (* none with FAT: the first, as before *)
       | [] ->
-        Mynos.log "fatfs: no disk (no block service): no /mnt/disk0\n";
+        Mynos.log (if only = None then "fatfs: no disk (no block service): no /mnt/disk0\n"
+                   else "fatfs: no FAT volume on " ^ service_name ^ "\n");
         exit 0
 
 (* where the volume starts: sector 0 if the disk is the volume (mkfs.fat
@@ -849,7 +864,61 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (q : a Fs.request)
     | Status st -> Fs.fail st
     | Invalid_argument e -> Mynos.log ("fatfs: " ^ e); Fs.fail Fs.invalid }
 
+(* ---- the other drives (mynos-ewyy.3) ----
+
+   The system's fatfs looks for the drives that come after it (a USB
+   stick, a card in a second slot) every two seconds: for each with a FAT
+   volume it starts a fatfs of its own (fatfs.byte DEVICE), which mounts
+   it at /mnt/DEVICE. That one looks at its drive every two seconds too:
+   gone (umsd: "the drive was removed"), it unmounts it and ends; the
+   system's starts another when it is back. *)
+
+let others = [ "usb0"; "usb1"; "usb2"; "usb3"; "sd1" ]
+
+let registered name = match Mynos.lookup name with _ -> true | exception Mynos.Error _ -> false
+
+let watch_others () =
+  let started = Hashtbl.create 4 in
+  while true do
+    Mynos.sleep 2.;
+    List.iter (fun s ->
+        if s <> !taken && registered s && not (registered ("fatfs-" ^ s))
+           && (match Hashtbl.find_opt started s with
+               | Some t -> Mynos.uptime () -. t > 30. | None -> true)
+           && (match Block.connect ~service:s () with
+               | d -> has_fat d | exception Mynos.Error _ -> false) then begin
+          Hashtbl.replace started s (Mynos.uptime ());
+          match Mynos.spawn "ocamlrun" [| "ocamlrun"; "/fatfs.byte"; s |] with
+          | pid -> Mynos.log (Printf.sprintf "fatfs: %s, a FAT volume: fatfs-%s (pid %d) at /mnt/%s" s s pid s)
+          | exception Mynos.Error (_, c) -> Mynos.log ("fatfs: " ^ s ^ ": not started: " ^ Mynos.error_name c)
+        end) others
+  done
+
+(* this drive's fatfs: mounted once its name is registered, unmounted and
+   ended when the drive is gone *)
+let mount_and_watch dev_name =
+  let at = "/mnt/" ^ dev_name in
+  let rec wait n = if not (registered service_name) && n > 0 then (Mynos.sleep 0.05; wait (n - 1)) in
+  wait 200;
+  (match Mount.call (Mount.Mount (at, service_name, false)) with
+   | () -> Mynos.log (Printf.sprintf "fatfs: %s mounted at %s" service_name at)
+   | exception e -> Mynos.log (Printf.sprintf "fatfs: %s not mounted: %s" service_name (Printexc.to_string e)));
+  let d = Block.connect ~service:dev_name () in
+  let rec gone n =
+    if n = 0 then true
+    else match Block.read d 0 1 with
+      | _ -> false
+      | exception _ -> Mynos.sleep 0.5; gone (n - 1) in
+  while not (gone 3) do Mynos.sleep 2. done;
+  (try Mount.call (Mount.Umount at) with _ -> ());
+  Mynos.log (Printf.sprintf "fatfs: %s gone: %s unmounted" dev_name at);
+  exit 0
+
 let () =
-  Mynos.log (Printf.sprintf "fatfs: FAT%d, %d clusters of %d bytes, service fs/1 as fatfs"
-               (if fat32 then 32 else 16) clusters cluster_bytes);
-  Fs.serve "fatfs" handle
+  Mynos.log (Printf.sprintf "fatfs: FAT%d, %d clusters of %d bytes, service fs/1 as %s"
+               (if fat32 then 32 else 16) clusters cluster_bytes service_name);
+  ignore (Domain.spawn (fun () ->
+      match only with
+      | None -> watch_others ()
+      | Some d -> mount_and_watch d));
+  Fs.serve service_name handle
