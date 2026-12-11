@@ -1,0 +1,56 @@
+# font.zt: Zeta's font (SPEC B1, mynos-4zav.11): the game's font, a
+# scene's own, the game's again. The test's fonts are the machine's own
+# letters swapped: the game's A drawn as the Spectrum's B and its B as
+# its A, so "AB" shows as "BA" there (its screen text matches the cells
+# with the ROM's characters); the scene Two's A as the C, its B the
+# machine's ("CB"). (The MSX's screen text reads the codes, not the
+# glyphs: there the scenes only.)
+# expect log: one
+# scenario: game
+# frames: 40
+# on: zx
+# expect screen: BA
+# scenario: scene
+# frames: 170
+# on: zx
+# expect log: two
+# expect screen: CB
+# scenario: again
+# frames: 320
+# expect log: three
+# expect screen: BA
+# on: zx
+# scenario: msx
+# frames: 450
+# on: msx
+# expect log: two
+# expect log: three
+
+game "Font" for msx1, zx48
+
+tiles swap = txt "font/swap.txt" names "a b" palette {'K': white}
+tiles other = txt "font/other.txt" names "c" palette {'K': white}
+font swap chars "AB"
+
+scene One:
+    enter:
+        cls
+        text 10, 10, "AB"
+        log "one"
+    after 100:
+        go Two
+
+scene Two:
+    font other chars "A"
+    enter:
+        cls
+        text 10, 10, "AB"
+        log "two"
+    after 100:
+        go Three
+
+scene Three:
+    enter:
+        cls
+        text 10, 10, "AB"
+        log "three"

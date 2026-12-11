@@ -157,6 +157,9 @@ rt_music_stop:
 
 ;@@ rt_music_update
 ;@deps rt_music_vars rt_mus_eff
+;@if SNDATT
+;@deps rt_snd_att
+;@endif
 ; one frame of the song (VBLANK)
 rt_music_update:
     ld a,(rv_mus_on)
@@ -249,6 +252,9 @@ rt_music_update:
     add a,8
     out (PSG_ADDR),a
     ld a,b
+;@if SNDATT
+    call rt_snd_att         ; (music volume n)
+;@endif
     out (PSG_WR),a
     ret
 ; ---- commands (HL = +8, DE = stream, C = channel)

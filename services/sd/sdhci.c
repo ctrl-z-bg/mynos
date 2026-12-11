@@ -12,7 +12,9 @@
 /*
  * An SDHCI controller carrying the SD card (btq.7.3, btq.8): a Pi 3's
  * Arasan ("EMMC", at 0x3F300000), a Pi 4's EMMC2 (0xFE340000) or its
- * Arasan (0xFE300000, where QEMU's raspi4b puts the card).
+ * Arasan (0xFE300000, where QEMU's raspi4b puts the card), a Pi 5's
+ * SDIO1 (0x10_00FF_F000, Broadcom's: its configuration 0x400 after it;
+ * Linux's sdhci-brcmstb.c, bcm2712.dtsi; mynos-lm9z.2).
  *
  * On a Pi 3 the card's pins (GPIO 48-53) are given to it (ALT3); a Pi 4's
  * EMMC2 has the card's pins of its own. Sectors move by the CPU (PIO: the
@@ -73,6 +75,8 @@
 static volatile unsigned int * emmc, * gpio;
 static int pi4;                        /* (its GPIO's pulls are elsewhere) */
 static unsigned int base_hz;
+static unsigned int base_default = 250000000u;   /* (when CAPS0 says none) */
+static int pi5;
 
 #define R(OFF) emmc[(OFF) / 4]
 
@@ -217,7 +221,7 @@ static int init(void)
   W(IRPT_EN, 0);                    /* no interrupt signalled: polled */
   W(IRPT_MASK, 0xFFFFFFFF);         /* every status kept */
   base_hz = ((R(CAPS0) >> 8) & 0xFF) * 1000000u;
-  if (base_hz == 0) base_hz = 250000000u;   /* (not said: the Pi's most) */
+  if (base_hz == 0) base_hz = base_default;   /* (not said: the Pi's most) */
   if (set_clock(400000) < 0) return -1;
   spin(100000);
   return 0;
@@ -266,13 +270,36 @@ int sdhci_map(unsigned long phys, unsigned long gpio_phys, int is_pi4)
   emmc = mynos_mapPhysical(phys, 1);
   gpio = gpio_phys ? mynos_mapPhysical(gpio_phys, 1) : NULL;
   pi4 = is_pi4;
+  pi5 = 0;
+  base_default = 250000000u;
   return emmc && (!gpio_phys || gpio) ? 0 : -1;
+}
+
+/* a Pi 5's SDIO1: the card's pins its own (SDIO_CFG_SD_PIN_SEL: the SD's,
+   not the eMMC's, as Linux's sdhci_bcm2712_set_clock at an SD card's
+   speeds); its clock 200 MHz (bcm2712.dtsi's clk_emmc2), CAPS0 first */
+#define SDIO_CFG_CTRL       0x400        /* (the configuration's 0) */
+#define SDIO_CFG_SD_PIN_SEL 0x444        /* (the configuration's 0x44) */
+int sdhci_map5(unsigned long phys)
+{
+  if (sdhci_map(phys, 0, 1) < 0) return -1;
+  pi5 = 1;
+  base_default = 200000000u;
+  R(SDIO_CFG_SD_PIN_SEL) = (R(SDIO_CFG_SD_PIN_SEL) & ~3u) | 2u;
+  /* the card there (the Pi started from it): its presence forced, as
+     Linux's cfginit_2712 does for a card it polls (SDIO_CFG_CTRL: the
+     test level low, the test on), whatever the detect pin's routing */
+  R(SDIO_CFG_CTRL) = (R(SDIO_CFG_CTRL) & ~(1u << 30)) | (1u << 31);
+  return 0;
 }
 
 static void diag(void)
 {
   mynos_log("sdhcid: SDHCI STATUS %x CONTROL0 %x CONTROL1 %x INTERRUPT %x\n",
             R(STATUS), R(CONTROL0), R(CONTROL1), R(INTERRUPT));
+  if (pi5)
+    mynos_log("sdhcid: CAPS0 %x (base %u Hz) CONTROL2 %x pins %x cfg %x\n",
+              R(CAPS0), base_hz, R(CONTROL2), R(SDIO_CFG_SD_PIN_SEL), R(SDIO_CFG_CTRL));
 }
 
 const struct sd_host sd_sdhci = { "SDHCI", init, command, set_clock, wide, transfer, diag };

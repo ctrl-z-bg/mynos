@@ -189,7 +189,7 @@ void arch_boot(uint64_t dtb)
   const uint8_t * fdt = PHYS_TO_VIRT(0);
   uint64_t mem = 0, rd_start = 0, rd_end = 0;
 #ifdef MYNOS_RASPI
-  raspi_detect();                           /* a Pi 3 or a Pi 4 (raspi.c) */
+  raspi_detect();                           /* a Pi 3, 4 or 5 (raspi.c) */
   raspi_uart_init();
   fdt = dtb && dtb < 0x3F000000UL ? PHYS_TO_VIRT(dtb) : 0;
   if (fdt && be32(fdt) == 0xd00dfeed) read_fdt(fdt, &mem, &rd_start, &rd_end);

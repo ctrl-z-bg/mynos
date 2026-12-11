@@ -145,6 +145,7 @@ type game = {
   audio_tables : string list;           (* their labels (the 128K: in g.tables, gen puts them in the bank) *)
   globals : sym list;
   tables : sym list;
+  prunable : string list;               (* tables left out when nothing names them (a font's tiles') *)
   strings : (string * string) list;     (* label, text *)
   procs : proc list;                    (* main first, then the handlers *)
   vblank : proc option;
@@ -671,6 +672,11 @@ type tileset = {
                                            tiles top left, top right, bottom left, bottom right) *)
 }
 let tilesets : (string * tileset) list ref = ref []
+let game_font : Syntax.font option ref = ref None   (* font T … (SPEC B1): the game's *)
+(* music volume, sound … volume (SPEC B3): the players' attenuation
+   assembled (SNDATT); without them the players as they were *)
+let uses_volume = ref false
+let font_after_screen : (unit -> st list) ref = ref (fun () -> [])   (* its call after a screen statement *)
 let tiles_at : string list ref = ref []     (* the tiles placed by at N (or shifted sheets): may share numbers *)
 
 (* MSX2 palettes (SPEC B6): 16 entries of R, G, B 0..7, and of 0..255 (the
@@ -952,7 +958,8 @@ let scrollers : scroller list ref = ref []
 type iso_info = { i_x : int; i_y : int; i_z : int; i_attr : int; i_blocks : string list; i_rooms : string list;
                   i_flat : bool list;          (* a block flat: drawn before the objects *)
                   i_shifts : int;              (* its objects' shifted copies: 8, or 4 (each 2 pixels) *)
-                  i_pics : (string * (int * int * int * int * int * string)) list }   (* bytes a line, lines, pixels, footprint, base, data *)
+                  i_pics : (string * (int * int * int * int * int * string)) list;   (* bytes a line, lines, pixels, footprint, base, data *)
+                  i_tops : (int * int) list }  (* each picture's top (top NAME LINE): its number and the line it starts at; 255 none *)
                   (* the objects' pictures: name, (bytes a line, lines, pixels, footprint, 8 shifted copies) *)
 let iso_worlds : (string * iso_info) list ref = ref []
 let iso_built = ref false                     (* W.set, W.clear: a room the game builds (draw(255)) *)
@@ -983,7 +990,10 @@ let iso_rom (_, i) =
       match fits with
       | Some bk -> cur := Some (bk, snd (Option.get !cur) + size); bk
       | None ->
-        let free = List.filter (fun bk -> not (List.mem bk !reserved_banks)) ((if !bank7 then [] else [ 7 ]) @ [ 1; 3; 4; 6 ]) |> List.sort compare in
+        (* the audio bank last: its songs, effects and players go after
+           the pictures there, so the others are filled first *)
+        let free = List.filter (fun bk -> not (List.mem bk !reserved_banks)) ((if !bank7 then [] else [ 7 ]) @ [ 1; 3; 4; 6 ])
+                   |> List.sort (fun a b -> compare (a = !audio_bank, a) (b = !audio_bank, b)) in
         (match free with
          | bk :: _ ->
            if size > 0xFDFD - 0xC000 then err 0 "an isometric picture of %d bytes: a bank holds %d" size (0xFDFD - 0xC000);
@@ -1004,7 +1014,14 @@ let iso_rom (_, i) =
     List.iteri (fun k (_, (_, _, _, _, _, d)) ->
         let bk = List.nth banks k in
         let out = if bk = 255 then b else List.assoc bk !iso_banks in
-        Buffer.add_string out (Printf.sprintf "zi_pic_%d:\n" k); bytes_to out d) i.i_pics
+        Buffer.add_string out (Printf.sprintf "zi_pic_%d:\n" k); bytes_to out d) i.i_pics;
+    if List.exists (fun (t, _) -> t <> 255) i.i_tops then begin
+      Buffer.add_string b "zi_tops:\n";
+      List.iter (fun (t, k) -> Buffer.add_string b (Printf.sprintf "    db %d,%d\n" t k)) i.i_tops;
+      (* zi_comp's buffer: the largest whole *)
+      let most = List.fold_left2 (fun m (t, _) (_, (wb, h, _, _, _, _)) -> if t = 255 then m else max m (wb * h * 2)) 0 i.i_tops i.i_pics in
+      Buffer.add_string b (Printf.sprintf "zi_cbuf:\n    ds %d\n" most)
+    end
   end;
   Buffer.add_string b "zi_rooms_addr:\n";
   List.iteri (fun k _ -> Buffer.add_string b (Printf.sprintf "    dw zi_room_%d\n" k)) i.i_rooms;
@@ -1888,12 +1905,16 @@ and iso_call sc line w m args =
     mk (Rt ("zi_set", [ "a", u8 cx; "b", u8 cy; "c", u8 cz; "d", u8 bk ])) Void
   | "clear", [ bk ] -> iso_built := true; mk (Rt ("zi_clear", [ "a", u8 bk ])) Void
   | "update", [] -> objs (); mk (Rt ("zi_update", [])) Void
+  (* refresh(cx, cy, cz, k): a cell set in the room shown drawn again at
+     the next update (marked on object k's record), not the whole room *)
+  | "refresh", [ cx; cy; cz; k ] -> objs ();
+    mk (Rt ("zi_refresh", [ "a", u8 cx; "b", u8 cy; "c", u8 cz; "d", u8 k ])) Void
   | "free", [ x; y; z; bw; bd; bh ] ->
     mk (Rt ("zi_free", [ "a", u8 x; "b", u8 y; "c", u8 z; "d", u8 bw; "e", u8 bd; "l", u8 bh ])) U8
   | "cell", [ cx; cy; cz ] -> mk (Rt ("zi_cellat", [ "a", u8 cx; "b", u8 cy; "c", u8 cz ])) U8
   | "floor", [ x; y; z; bw; bd ] ->
     mk (Rt ("zi_floor", [ "a", u8 x; "b", u8 y; "c", u8 z; "d", u8 bw; "e", u8 bd ])) U8
-  | _ -> err line "%s.%s: an iso world has draw(room), place(k, picture, x, y, z), hide(k), update(), free(x, y, z, w, d, h), floor(x, y, z, w, d), cell(cx, cy, cz), set(cx, cy, cz, b), clear(b)" w m
+  | _ -> err line "%s.%s: an iso world has draw(room), place(k, picture, x, y, z), hide(k), update(), free(x, y, z, w, d, h), floor(x, y, z, w, d), cell(cx, cy, cz), set(cx, cy, cz, b), clear(b), refresh(cx, cy, cz, k)" w m
 
 (* the world's methods (LIBRARY §L1): start, flags_at, span_v, span_h, tile_at *)
 and world_call sc line w m args =
@@ -2470,7 +2491,7 @@ let run_loop sc line first =
       [ SExpr (mk (Callp (p, [])) Void) ]
     | _ -> [] in
   (* (a world of rooms drawn in screen 5: its screen from the start) *)
-  (if !screen_set then [] else [ SCmd (Screen (if !Lib.bitmap_rooms <> [] then "bitmap16" else "tiles")) ])
+  (if !screen_set then [] else SCmd (Screen (if !Lib.bitmap_rooms <> [] then "bitmap16" else "tiles")) :: !font_after_screen ())
   @ boot
   @ [ SSet (zt_next, mk (K (first.sc_index + 1)) U8);
     (* sprites masked: the flush waits the step's last frame itself (its
@@ -2571,6 +2592,15 @@ and erase_cells sc line a slot =
   match List.assoc_opt "cells_erase_" a.amethods with
   | Some p -> [ SExpr (call_method sc line p slot []) ]
   | None -> []
+
+(* sound … volume n: the next effect's volume set first (rt_sfx_vol);
+   none: nothing (the effect as written) *)
+and sound_volume sc line opts =
+  match List.assoc_opt "volume" opts with
+  | Some (Some e) ->
+    uses_volume := true;
+    [ SExpr (mk (Rt ("rt_sfx_vol", [ "a", convert line U8 (elab sc (Some U8) e) ])) Void) ]
+  | _ -> []
 
 and stmt sc (st : Syntax.stmt) : st list =
   let line = st.line in
@@ -3062,8 +3092,8 @@ and stmt sc (st : Syntax.stmt) : st list =
     let ch = match List.assoc_opt "channel" opts with
       | Some (Some e) -> let c = int_of line (eval sc.cenv e) in if c < 0 || c > 2 then err line "channel 0, 1 or 2"; c
       | _ -> 0xFF in
-    List.iter (fun (k, _) -> if not (List.mem k [ "priority"; "channel" ]) then err line "sound … %s?" k) opts;
-    [ SExpr (mk (Rt ("rt_afx_play", [ "hl", mk (KStr s.label) U16; "b", prio; "c", mk (K ch) U8 ])) Void) ]
+    List.iter (fun (k, _) -> if not (List.mem k [ "priority"; "channel"; "volume" ]) then err line "sound … %s?" k) opts;
+    sound_volume sc line opts @ [ SExpr (mk (Rt ("rt_afx_play", [ "hl", mk (KStr s.label) U16; "b", prio; "c", mk (K ch) U8 ])) Void) ]
   | Cmd ("sound", [ { e = Name n; _ } ], opts) ->
     (* sound S [priority p] [channel c]: msxdsl's sfx.play, channel 2 *)
     if not (List.mem n !sfxs) then err line "%s is not an sfx" n;
@@ -3072,10 +3102,12 @@ and stmt sc (st : Syntax.stmt) : st list =
     let ch = match List.assoc_opt "channel" opts with
       | Some (Some e) -> let c = int_of line (eval sc.cenv e) in if c < 0 || c > 2 then err line "channel 0, 1 or 2"; c
       | _ -> 2 in
-    List.iter (fun (k, _) -> if not (List.mem k [ "priority"; "channel" ]) then err line "sound … %s?" k) opts;
-    let play = if List.mem n !beeps then "rt_beep_play" else "rt_sfx_play" in
-    [ SExpr (mk (Rt (play, [ "hl", mk (KStr s.label) U16; "b", prio; "c", mk (K ch) U8 ])) Void) ]
-  | Cmd ("sound", _, _) -> err line "sound S [priority p]"
+    List.iter (fun (k, _) -> if not (List.mem k [ "priority"; "channel"; "volume" ]) then err line "sound … %s?" k) opts;
+    (* volume n (0-15, 15 as written): this play that loud (the beeper has
+       one loudness: none) *)
+    if List.mem n !beeps then [ SExpr (mk (Rt ("rt_beep_play", [ "hl", mk (KStr s.label) U16; "b", prio; "c", mk (K ch) U8 ])) Void) ]
+    else sound_volume sc line opts @ [ SExpr (mk (Rt ("rt_sfx_play", [ "hl", mk (KStr s.label) U16; "b", prio; "c", mk (K ch) U8 ])) Void) ]
+  | Cmd ("sound", _, _) -> err line "sound S [priority p] [channel c] [volume n]"
   | Cmd ("fill", [ x; y; w; h; t ], []) ->
     (* fill x, y, w, h, tile: rows of the name table *)
     let u8 e = convert line U8 (elab sc (Some U8) e) in
@@ -3124,6 +3156,16 @@ and stmt sc (st : Syntax.stmt) : st list =
     stmt sc { st with s = Cmd ("text", [ e (Int x); e (Int y); e (Str shown) ], []) }
     @ stmt sc { st with s = Assign (e (Name "__say_t"), e (Int n)) }
   | Cmd ("say", _, _) -> err line "say \"TEXT\" [for N]"
+  | Cmd ("music volume", _, _) when !no_music || is_zx48 () || (not (mml_songs ()) && !pt3s = []) -> []
+  | Cmd ("music volume", [ v ], opts) ->
+    uses_volume := true;
+    (* music volume n [channel c]: the AY's songs (MML, PT3) n loud (0-15,
+       15 as written) from now on, on every channel or on channel c (0-2):
+       each volume less 15 - n as it is written (rt_snd_att); the channels
+       written again at once *)
+    let ch = match List.assoc_opt "channel" opts with
+      | Some (Some e) -> convert line U8 (elab sc (Some U8) e) | _ -> mk (K 255) U8 in
+    [ SExpr (mk (Rt ("rt_mus_volume", [ "a", convert line U8 (elab sc (Some U8) v); "c", ch ])) Void) ]
   | Cmd ("music tempo", _, _) when !no_music || (not (mml_songs ()) && !scc_songs = []) -> []
   | Cmd ("music tempo", [ d ], []) ->
     (* the MML player's tempo plus d (signed): msxdsl's music.tempo *)
@@ -3371,7 +3413,7 @@ and stmt sc (st : Syntax.stmt) : st list =
     uses_freeze := true;
     [ SSet (zt_frozen, mk (K (if c = "freeze" then 1 else 0)) U8) ]
     @ (if c = "thaw" then List.map (fun t -> SSet (t, mk (K 0) U16)) !every_syms else [])
-  | Cmd (c, args, opts) -> [ SCmd (command sc line c args opts) ]
+  | Cmd (c, args, opts) -> SCmd (command sc line c args opts) :: (if c = "screen" then !font_after_screen () else [])
 
 and command sc line c args opts =
   let opt k = List.assoc_opt k opts in
@@ -3594,7 +3636,7 @@ let load_iso line (w : Syntax.world) =
                   | Some n -> Bytes.set b ((z * ny + y) * nx + x) (Char.chr n)
                   | None -> err line "%s: room %d: '%c' is not in the legend" w.wfile k c) r) rows) ls;
     Bytes.to_string b in
-  (* the objects' pictures: "object NAME [foot N]", then up to 48 lines of
+  (* the objects' pictures: "object NAME [foot N] [base N] [width N]", then up to 48 lines of
      up to 24 characters (as a block's); or "object NAME mirror OTHER [foot
      N]", OTHER's picture (drawn above) the other way round, as wide (an
      object facing the other way: Knossos's Theseus). 8 copies, each shifted
@@ -3604,15 +3646,16 @@ let load_iso line (w : Syntax.world) =
     | Some (Some { Syntax.e = Int 4; _ }) -> 4
     | Some (Some { Syntax.e = Int 8; _ }) | None -> 8
     | Some _ -> err line "world %s = iso … shifts 4 (or 8)" w.wname in
+  let tops_out = ref [] in
   let pics = match List.assoc_opt "objects" w.wopts with
     | Some (Some { Syntax.e = Str f; _ }) ->
-      let ps = ref [] and cur = ref None in
+      let ps = ref [] and cur = ref None and widths = Hashtbl.create 8 and tops = Hashtbl.create 8 in
       let close () = match !cur with Some (n, foot, rows, m) -> ps := (n, foot, List.rev rows, m) :: !ps; cur := None | None -> () in
       List.iter (fun l ->
           let t = String.trim l in
           if String.starts_with ~prefix:"object " t then begin
             close ();
-            let bad () = err line "%s: object NAME [mirror OTHER] [foot N] [base N]" f in
+            let bad () = err line "%s: object NAME [mirror OTHER] [foot N] [base N] [width N] [top OTHER LINE]" f in
             let num k = match int_of_string_opt k with Some v -> v | None -> bad () in
             match String.split_on_char ' ' t |> List.filter (( <> ) "") with
             | _ :: n :: opts ->
@@ -3620,6 +3663,8 @@ let load_iso line (w : Syntax.world) =
                 | [] -> (foot, base, m)
                 | "foot" :: k :: r -> go (num k, base, m) r
                 | "base" :: k :: r -> go (foot, num k, m) r
+                | "width" :: k :: r -> Hashtbl.replace widths n (num k); go (foot, base, m) r
+                | "top" :: t :: k :: r -> Hashtbl.replace tops n (t, num k); go (foot, base, m) r
                 | "mirror" :: o :: r -> go (foot, base, Some o) r
                 | _ -> bad () in
               let foot, base, m = go (12, 0, None) opts in
@@ -3632,17 +3677,23 @@ let load_iso line (w : Syntax.world) =
             | Some (n, foot, rows, None) -> cur := Some (n, foot, l :: rows, None)
             | None -> err line "%s: an object's picture begins with \"object NAME\"" f) (String.split_on_char '\n' (read_rel line f));
       close ();
-      (* its width: up to its last column with something in it *)
-      let width rows = List.fold_left (fun m r ->
-          let k = ref (String.length r) in
-          while !k > 0 && (r.[!k - 1] = '.' || r.[!k - 1] = ' ') do decr k done;
-          max m !k) 0 rows in
+      (* its width: up to its last column with something in it, or width
+         N (pictures that make one, as Knossos's Theseus's top half and
+         his legs: centred alike) *)
+      let width ?n rows =
+        let w = List.fold_left (fun m r ->
+            let k = ref (String.length r) in
+            while !k > 0 && (r.[!k - 1] = '.' || r.[!k - 1] = ' ') do decr k done;
+            max m !k) 0 rows in
+        match Option.bind n (Hashtbl.find_opt widths) with
+        | Some v when v < w -> err line "%s: object %s: width %d, its picture is %d across" f (Option.get n) v w
+        | Some v -> v | None -> w in
       let drawn = List.rev !ps in
       let ps = List.map (fun (n, foot, rows, m) -> match m with
-          | None -> (n, foot, rows, width rows)
+          | None -> (n, foot, rows, width ~n:(fst n) rows)
           | Some o -> (match List.find_opt (fun ((n', _), _, _, m') -> n' = o && m' = None) drawn with
               | Some (_, _, src, _) ->
-                let w = width src in
+                let w = width ~n:o src in
                 let pad r = if String.length r >= w then String.sub r 0 w else r ^ String.make (w - String.length r) '.' in
                 (n, foot, List.map (fun r -> String.init w (fun i -> (pad r).[w - 1 - i])) src, w)
               | None -> err line "%s: object %s mirror %s: no picture %s drawn above" f (fst n) o o)) drawn in
@@ -3666,11 +3717,30 @@ let load_iso line (w : Syntax.world) =
                 done) rows
           done;
           (n, (wb, h, w, foot, base, Buffer.contents b))) ps
+      |> fun pics ->
+      (* top OTHER LINE: OTHER drawn over this picture, this one from
+         OTHER's line LINE on (a figure in two parts, composed as it is
+         placed: zi_comp); its lines in the table the whole's *)
+      let tops_of = List.map (fun (n, (wb, h, w, foot, base, d)) ->
+          match Hashtbl.find_opt tops n with
+          | None -> (n, (wb, h, w, foot, base, d)), (255, 0)
+          | Some (t, k) ->
+            (match List.find_index (fun (p, _) -> p = t) pics with
+             | None -> err line "%s: object %s top %s: no picture %s" f n t t
+             | Some ti ->
+               let (twb, th, tw, _, _, _) = List.assoc t pics in
+               if Hashtbl.mem tops t then err line "%s: object %s top %s: %s has a top of its own" f n t t;
+               if tw <> w || twb <> wb then err line "%s: object %s top %s: as wide as it (width N on both)" f n t;
+               if k + h < th || k < 0 then err line "%s: object %s top %s %d: its lines end at %d, before the top's (%d)" f n t k (k + h) th;
+               (n, (wb, k + h, w, foot, base, d)), (ti, k))) pics in
+      tops_out := List.map snd tops_of;
+      List.map fst tops_of
     | Some _ -> err line "world %s = iso … objects \"FILE\"" w.wname
     | None -> [] in
   if List.length pics > 128 then err line "world %s = iso: 128 objects' pictures at most" w.wname;
   { i_x = nx; i_y = ny; i_z = nz; i_attr = attr; i_blocks = List.map (fun (_, r) -> picture r) blocks;
-    i_rooms = List.mapi cells rooms; i_flat = List.map (fun ((_, f), _) -> f) blocks; i_pics = pics; i_shifts = iso_shifts }
+    i_rooms = List.mapi cells rooms; i_flat = List.map (fun ((_, f), _) -> f) blocks; i_pics = pics; i_shifts = iso_shifts;
+    i_tops = (if !tops_out = [] then List.map (fun _ -> (255, 0)) pics else !tops_out) }
 
 let load_world line (w : Syntax.world) =
   let opt k = match List.assoc_opt k w.wopts with Some (Some e) -> Some e | _ -> None in
@@ -4867,7 +4937,7 @@ let check (decls : Syntax.decl list) : game =
   scenes := []; per_game := []; Hashtbl.reset helper_by_name; flow := None; uses_over_t := false; songs := []; scc_songs := []; waves := []; Mml.wave_max := -1; pt3s := []; sfxs := []; beeps := []; afxs := [];
   Mml.psg_clock := (if !build_target = "zx128" then 3546900. else 3579545.);
   Mml.cpu_clock := (if !build_target = "zx128" then 3546900 else 3_500_000); Hashtbl.reset spawn_variants; Hashtbl.reset count_procs; every_syms := []; keep_bytes := 0; Hashtbl.reset movers;
-  tilesets := []; tiles_at := []; palettes := []; images := []; canvas := None; worlds := []; iso_worlds := []; scrollers := []; spr2_blocks := []; Hashtbl.reset world_procs; sprite_mode := "mono"; beep_after_flush := false; beeper_songs := [];
+  tilesets := []; game_font := None; uses_volume := false; tiles_at := []; palettes := []; images := []; canvas := None; worlds := []; iso_worlds := []; scrollers := []; spr2_blocks := []; Hashtbl.reset world_procs; sprite_mode := "mono"; beep_after_flush := false; beeper_songs := [];
   no_music := List.exists (fun (d : Syntax.decl) -> match d.d with Block ("nomusic", _, _) -> true | _ -> false) decls;
   let world_decls = ref [] and map_decls = ref [] and object_decls = ref [] and iso_decls = ref [] in
   let actor_decls = ref [] in
@@ -4888,6 +4958,58 @@ let check (decls : Syntax.decl list) : game =
      | Some (_, l) -> err line "%s is already defined (%s)" name (Syntax.where l)
      | None -> ());
     Hashtbl.replace globals name (d, line) in
+  (* the fonts (SPEC B1): each a table, (a character's code, its 8 rows)
+     … 0, from T's tiles (from the one named, in the order of chars);
+     its rows the tiles' pixels not of the paper '.' (colour 1). At each
+     scene's enter its font, or the game's, or none: the machine's
+     characters again, then the font's over them (zx_font, rt_font) *)
+  let font_n = ref 0 and font_codes = ref [] in
+  let font_table (f : Syntax.font) =
+    let line = f.fline in
+    let ts = match List.assoc_opt f.ftiles !tilesets with
+      | Some t -> t | None -> err line "font %s: no tiles %s" f.ftiles f.ftiles in
+    if ts.ts_block <> 1 then err line "font %s: tiles of 8 x 8 (not block 16)" f.ftiles;
+    let str k d = match List.assoc_opt k f.fopts with
+      | Some (Some e) -> (match eval [] e with VStr v -> v | _ -> err line "font %s %s \"…\"" f.ftiles k)
+      | _ -> d in
+    let chars = str "chars" " 0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ" in
+    let first = match List.assoc_opt "from" f.fopts with
+      | None -> 0
+      | Some _ -> let n = str "from" "" in
+        (match List.find_index (( = ) n) ts.ts_names with
+         | Some i -> i | None -> err line "font %s from \"%s\": %s has no tile %s" f.ftiles n f.ftiles n) in
+    let count = List.length ts.ts_pat / 8 in
+    if first + String.length chars > count then
+      err line "font %s: %d characters from its tile %d, it has %d tiles" f.ftiles (String.length chars) first count;
+    let pat = Array.of_list ts.ts_pat and col = Array.of_list ts.ts_col and seen = Hashtbl.create 64 in
+    let rows = List.concat (List.init (String.length chars) (fun i ->
+        let c = Char.code chars.[i] in
+        if c < 32 || c > 127 then err line "font %s: %C is not a character (32 to 127)" f.ftiles chars.[i];
+        if Hashtbl.mem seen c then err line "font %s: %C twice in its chars" f.ftiles chars.[i];
+        Hashtbl.replace seen c ();
+        if not (List.mem c !font_codes) then font_codes := !font_codes @ [ c ];
+        c :: List.init 8 (fun r ->
+            let k = (first + i) * 8 + r in
+            let p = pat.(k) and ink = col.(k) lsr 4 and paper = col.(k) land 15 in
+            (if ink <> 1 then p else 0) lor (if paper <> 1 then lnot p land 255 else 0)))) @ [ 0 ] in
+    let label = Printf.sprintf "zt_font_%d" !font_n in
+    incr font_n;
+    define label (GRom { sname = label; label; sty = Rom (U8, List.length rows); owner = ""; init = None;
+                         rom = List.map (fun b -> VInt b) rows }) line;
+    label in
+  let game_font_memo = ref None in
+  let game_font_label () = match !game_font, !game_font_memo with
+    | None, _ -> None
+    | Some _, Some l -> Some l
+    | Some f, None -> let l = font_table f in game_font_memo := Some l; Some l in
+  (* the call that puts a font (its table's label; None: the machine's) *)
+  let font_call l =
+    let hl = match l with Some l -> mk (KStr l) U16 | None -> mk (K 0) U16 in
+    if String.starts_with ~prefix:"zx" !build_target then [ SExpr (mk (Rt ("zx_font", [ "hl", hl ])) Void) ]
+    else [ SExpr (mk (Rt ("rt_font", [ "hl", hl; "de", mk (KStr "zt_font_codes") U16 ])) Void) ] in
+  (* the game's font after a screen is set (the MSX's BIOS font loaded
+     with it) and as main begins *)
+  font_after_screen := (fun () -> match game_font_label () with Some l -> font_call (Some l) | None -> []);
   (* freeze anywhere: the scenes' loop tests zt_frozen *)
   let rec has_freeze (l : Syntax.stmt list) = List.exists (fun (st : Syntax.stmt) -> match st.s with
       | Cmd ("freeze", _, _) -> true
@@ -5550,6 +5672,9 @@ let check (decls : Syntax.decl list) : game =
                             | Some { e = Str s; _ } -> List.filter (( <> ) "") (String.split_on_char ' ' s)
                             | Some _ -> err line "image … names \"a b …\"" | None -> []) }) :: !images
       | Asset (kw, _, _, _, _) -> err line "%s: not yet" kw
+      | Font f ->
+        if !game_font <> None then err line "a second font (a scene may have its own: font T in its body)";
+        game_font := Some f
       | Tiles (n, kind, path, opts) ->
         if List.mem_assoc n !tilesets then err line "a second tiles %s" n;
         (* bank N: its tables in MegaROM bank N (read there: a road's) *)
@@ -6171,6 +6296,11 @@ let check (decls : Syntax.decl list) : game =
   if !scenes <> [] then begin
     let mkp name = let p = new_proc name ("p_" ^ name) None 0 in Hashtbl.replace helper_by_name name p; p in
     let zenter = mkp "zt_enter" and zupdate = mkp "zt_update" in
+    let scene_labels = List.map (fun x -> x.sc_name, Option.map font_table x.sc_decl.Syntax.sfont) !scenes in
+    let fonts_on = game_font_label () <> None || List.exists (fun (_, l) -> l <> None) scene_labels in
+    let scene_font (sd : Syntax.scene) =
+      if not fonts_on then []
+      else font_call (match List.assoc sd.scname scene_labels with Some l -> Some l | None -> game_font_label ()) in
     List.iter (fun x ->
         let sd = x.sc_decl in
         let sline = 0 in
@@ -6228,7 +6358,7 @@ let check (decls : Syntax.decl list) : game =
           (* drawn with the display off (the MSX's; the Spectrum has none) *)
           let vshow n = if String.starts_with ~prefix:"zx" !build_target then []
             else [ SExpr (mk (Rt ("zt_vshow", [ "a", mk (K n) U8 ])) Void) ] in
-          pe.body <- set_vars pe @ scene_music sd @ vshow 0 @ (if sd.keep then [] else [ SCmd Cls ]) @ shows @ enter @ vshow 1;
+          pe.body <- set_vars pe @ scene_font sd @ scene_music sd @ vshow 0 @ (if sd.keep then [] else [ SCmd Cls ]) @ shows @ enter @ vshow 1;
           (* every frame: the blinks, the numbers, the on lines, then the
              timers (after, every), each in the order written; the first
              that runs a go closes the frame *)
@@ -6267,7 +6397,7 @@ let check (decls : Syntax.decl list) : game =
               let pr = new_scene_proc m.name in
               pr.body <- stmts (scope pr) m.body;
               typed := pr :: !typed;
-              if m.name = "enter" then (pr.body <- set_vars pr @ scene_music sd @ pr.body; x.sc_enter <- Some pr)
+              if m.name = "enter" then (pr.body <- set_vars pr @ scene_font sd @ scene_music sd @ pr.body; x.sc_enter <- Some pr)
               else if m.name = "update" then x.sc_update <- Some pr
               else if m.name = "vblank" then x.sc_vblank <- Some pr
               else if m.name = "over" then x.sc_over <- Some pr) sd.smethods;
@@ -6298,9 +6428,9 @@ let check (decls : Syntax.decl list) : game =
           uses_freeze := true;
           x.sc_timers <- Some pr
         end;
-        if x.sc_enter = None && (!songs <> [] || x.sc_vars <> []) then begin
+        if x.sc_enter = None && (!songs <> [] || x.sc_vars <> [] || fonts_on) then begin
           let pr = new_scene_proc "enter" in
-          pr.body <- set_vars pr @ scene_music sd;
+          pr.body <- set_vars pr @ scene_font sd @ scene_music sd;
           typed := pr :: !typed;
           x.sc_enter <- Some pr
         end) !scenes;
@@ -6561,7 +6691,7 @@ let check (decls : Syntax.decl list) : game =
     | [ { d = Main b; dline } ] ->
       let p = new_proc "main" "p_main" None dline in
       let sc = { proc = p; vars = []; loop_depth = 0; actor = None; cenv = [] } in
-      p.body <- stmts sc b; p
+      p.body <- !font_after_screen () @ stmts sc b; p
     | _ -> assert false in
   let vblank = match !handlers with
     | [] -> None
@@ -6684,6 +6814,10 @@ let check (decls : Syntax.decl list) : game =
        List.iter (fun s -> banked := (b, s.label) :: !banked) syms;
        audio_bank := b
      end);
+  (* every font's characters (rt_font puts the BIOS's back) *)
+  if !font_codes <> [] then
+    define "zt_font_codes" (GRom { sname = "zt_font_codes"; label = "zt_font_codes"; sty = Rom (U8, List.length !font_codes + 1);
+                                   owner = ""; init = None; rom = List.map (fun b -> VInt b) (!font_codes @ [ 0 ]) }) 0;
   let tables = Hashtbl.fold (fun _ (d, _) acc -> match d with GRom s -> s :: acc | _ -> acc) globals [] in
   let banked_syms = List.filter_map (fun (b, l) -> Option.map (fun s -> b, s) (List.find_opt (fun s -> s.label = l) tables)) !banked in
   let tables = List.filter (fun s -> not (List.mem_assoc s.label (List.map (fun (b, l) -> l, b) !banked))) tables in
@@ -6696,6 +6830,11 @@ let check (decls : Syntax.decl list) : game =
     fixed_top = !fixed_top;
     bank7 = !bank7; sc8 = !sc8; tbtext = !tbtext;
     globals = by_name globals_l; tables = by_name tables; strings = List.rev !strings;
+    (* a font's tiles: their tables, read by nothing else most often (the
+       font's own table has its glyphs): gen leaves them out if so *)
+    prunable = List.concat_map (fun t -> [ "t_" ^ t ^ "_pat"; "t_" ^ t ^ "_col"; "t_" ^ t ^ "_map" ])
+        ((match !game_font with Some f -> [ f.Syntax.ftiles ] | None -> [])
+         @ List.filter_map (fun x -> Option.map (fun (f : Syntax.font) -> f.ftiles) x.sc_decl.Syntax.sfont) !scenes);
     procs = main :: (match vblank with Some v -> [ v ] | None -> [])
             @ List.sort (fun a b -> compare a.pname b.pname) (!typed @ !helpers);
     vblank; uses_ticks = !uses_ticks || vblank <> None;
@@ -6732,5 +6871,7 @@ let check (decls : Syntax.decl list) : game =
                                          "ZI_ATTR", i.i_attr ]) !iso_worlds
       @ (if !iso_banks <> [] then [ "ZI_BANKED", 1 ] else [])
       @ (if List.exists (fun (_, i) -> i.i_shifts = 4) !iso_worlds then [ "ZI_SH4", 1 ] else [])
+      @ (if List.exists (fun (_, i) -> List.exists (fun (t, _) -> t <> 255) i.i_tops) !iso_worlds then [ "ZI_COMP", 1 ] else [])
+      @ (if !uses_volume then [ "ZT_SNDATT", 1 ] else [])
       @ (if !iso_built then [ "ZI_RBUF", 1 ] else []);
     clash = !sprite_mode = "clash"; masked = !sprite_mode = "masked" && String.starts_with ~prefix:"zx" !build_target; uses_s5 = !uses_s5 || !Lib.bitmap_rooms <> [] }

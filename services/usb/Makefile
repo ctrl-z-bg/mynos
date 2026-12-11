@@ -11,7 +11,7 @@ LDFLAGS = -L../../mynos-lib/lib/ -lmynos $(MYNOS_LDFLAGS)
 
 all: usbd
 
-OBJS = usbd.o xhci.o dwc2.o
+OBJS = usbd.o xhci.o dwc2.o ehci.o
 
 usbd: $(OBJS) ../../mynos-lib/lib/libmynos.a
 	$(CC) $(OBJS) -o $@ -lpthread $(LDFLAGS)

@@ -440,6 +440,12 @@ let mic_has () = match Sound.input () with (rate, _, _) -> rate > 0 | exception 
    ask shown: its page's session, its number, the origin *)
 let mic_choice : (string, bool) Hashtbl.t = Hashtbl.create 4
 let mic_bar : (Scripts.session * int * string) option ref = ref None
+(* whether there is a camera (a driver registered "camera": testcam, a USB
+   one's); the camera's choices, by origin, as the microphone's *)
+let cam_has () = try Mynos.lookup "camera" >= 0 with _ -> false
+let cam_choice : (string, bool) Hashtbl.t = Hashtbl.create 4
+(* what an ask wants: "audio" (the microphone), "video" (the camera), "both" *)
+let ask_what (s : Scripts.session) id = Option.value (List.assoc_opt id s.Scripts.dom.ask_what) ~default:"audio"
 
 (* a page's session given the window's answers (its pictures' state, its
    scrolls, its frames' realms and windows, its sheets' texts): a loaded
@@ -462,7 +468,8 @@ let hook_session l (ss : Scripts.session) =
   ss.Scripts.dom.import_text <- (fun u -> Mutex.protect sheets_lock (fun () -> Hashtbl.find_opt css_texts u));
   ss.Scripts.dom.clipboard_read <- (fun () -> try Clipboard.get () with _ -> "");
   ss.Scripts.dom.clipboard_write <- (fun s -> try Clipboard.set s with _ -> ());
-  ss.Scripts.dom.mic_has <- mic_has
+  ss.Scripts.dom.mic_has <- mic_has;
+  ss.Scripts.dom.cam_has <- cam_has
 
 (* the preload scanner (as browsers' speculative parsers): a document's
    text read ahead by its tokens alone, for what it will fetch: its <base>,
@@ -3425,6 +3432,10 @@ let vwindow : Display.window option Atomic.t = Atomic.make None
 let video_shown_by_domain = Atomic.make 0
 (* painting the layers: a video's box filled with this colour *)
 let video_fill : int option ref = ref None
+(* a video painted mirrored (1 left to right, 2 top to bottom): its
+   pictures mirrored by mediad (its ring's header word 8), drawn straight *)
+let video_mirror = ref 0
+let mirror_told = ref ""
 (* the videos the last painting drew: id, ring, box, the part drawn, and
    whether straight in the window (else on a transformed group's surface) *)
 let videos_drawn : (int * Gfx.t * bool * (int * int * int * int) * (int * int * int * int)) list ref = ref []
@@ -3878,7 +3889,7 @@ let window first =
   let discard () =
     let rec busy (l : loaded) =
       (match l.session with
-       | Some s -> s.Scripts.dom.Dom_api.mic_live || s.Scripts.dom.Dom_api.rtc_live || s.Scripts.dom.Dom_api.media_playing ()
+       | Some s -> s.Scripts.dom.Dom_api.mic_live || s.Scripts.dom.Dom_api.cam_live || s.Scripts.dom.Dom_api.rtc_live || s.Scripts.dom.Dom_api.media_playing ()
        | None -> false)
       || List.exists (function Some c -> busy c | None -> false)
         (Mutex.protect frames_lock (fun () -> Hashtbl.fold (fun _ f acc -> f.child :: acc) l.frames [])) in
@@ -4146,8 +4157,16 @@ let window first =
          (match s.dom.mic_asks with
           | id :: rest ->
             s.dom.mic_asks <- rest;
-            if not (mic_has ()) then answer id "none"
-            else (match Hashtbl.find_opt mic_choice origin with
+            let what = ask_what s id in
+            let audio = what <> "video" and video = what <> "audio" in
+            (* (each device's choice; both asked: allowed if both are) *)
+            let choice = match (if audio then Hashtbl.find_opt mic_choice origin else Some true),
+                               (if video then Hashtbl.find_opt cam_choice origin else Some true) with
+              | Some false, _ | _, Some false -> Some false
+              | Some true, Some true -> Some true
+              | _ -> None in
+            if (audio && not (mic_has ())) || (video && not (cam_has ())) then answer id "none"
+            else (match choice with
                 | Some true -> answer id "granted"
                 | Some false -> answer id "denied"
                 (* (WPT's runner: no one to ask, the asks allowed, as the
@@ -4246,7 +4265,7 @@ let window first =
               | None -> match t.discarded with
                 | Some (_, _, title) when title <> "" -> title
                 | _ -> if t.shown.title <> "" then t.shown.title else if t.address <> "" then t.address else "New tab" in
-            let live = match t.shown.session with Some s -> s.Scripts.dom.mic_live | None -> false in
+            let live = match t.shown.session with Some s -> s.Scripts.dom.mic_live || s.dom.cam_live | None -> false in
             if live then Gfx.fill g (tx + 7) 12 8 8 0xE53935;
             let title_x = if live then tx + 12 else tx in
             ignore (Gfx.text ~max:(max 1 ((tab_w - 30 - (if live then 12 else 0)) / Gfx.char_w)) g (title_x + 8) 9 title
@@ -5022,6 +5041,12 @@ let window first =
                   if x1 > x0 && y1 > y0 then Gfx.with_clip (ox + x0) (oy + y0) (x1 - x0) (y1 - y0) draw
                 | None -> draw () in
               let ring = Option.bind (Option.bind (int_of_string_opt id) Dom_api.video_res) (fun res -> Media_element.video_ring res ~w ~h) in
+              (* (mirrored or not, as painted: mediad's next pictures so) *)
+              Option.iter (fun (r : Gfx.t) ->
+                  if !video_fill = None && Int32.to_int (Bigarray.Array1.get r.Gfx.pixels 8) land 3 <> !video_mirror then begin
+                    if debug then trace "video %s: its pictures %s" id (if !video_mirror = 0 then "as they are" else "mirrored");
+                    Bigarray.Array1.set r.Gfx.pixels 8 (Int32.of_int !video_mirror)
+                  end) ring;
               (match !video_fill, ring, int_of_string_opt id, drawn_part with
                | None, Some r, Some vid, Some part ->
                  videos_drawn := (vid, r, g == window_g, (ox + x, yy, w, h), part) :: !videos_drawn
@@ -5297,8 +5322,102 @@ let window first =
               let tx = ox + int_of_float m.(4) and ty = oy + int_of_float m.(5) in
               Gfx.with_clip x0 y0 (x1 - x0) (y1 - y0) (fun () ->
                   paint_items ~target:dst ~items l page ~ox:tx ~oy:ty ~vy0:y0 ~vy1:y1 ~depth:(depth + 1))
+            | None when mirror sm && mirrored_video sm items ~ox ~oy <> None ->
+              (* a video alone mirrored (Meet's own camera): drawn
+                 straight where the mirror puts it, its pictures mirrored
+                 by mediad, so that the video domain shows them: nothing
+                 painted at each picture *)
+              let items = Option.get (mirrored_video sm items ~ox ~oy) in
+              video_mirror := (if sm.(0) < 0. then 1 else 0) lor (if sm.(3) < 0. then 2 else 0);
+              Fun.protect ~finally:(fun () -> video_mirror := 0) (fun () ->
+                  Gfx.with_clip x0 y0 (x1 - x0) (y1 - y0) (fun () ->
+                      paint_items ~target:dst ~items l page ~ox ~oy ~vy0:y0 ~vy1:y1 ~depth:(depth + 1)))
+            | _ when mirror sm -> mirror_group l page ~dst ~sm ~items ~round ~depth x0 y0 x1 y1
             | _ -> resample x0 y0 x1 y1
           end
+      (* a mirror (scale(-1, 1), scale(1, -1) or both) moved by whole
+         pixels: Meet's own camera, shown mirrored. Pixels map to pixels:
+         what is under copied mirrored onto a surface, the items painted
+         there as laid out, the surface copied back mirrored; a rounded
+         box's outside put back by its coverage. Resampled (the items
+         painted twice, each pixel from four), Meet's 690x390 picture took
+         220 ms a frame *)
+      and mirror sm =
+        let near v t = Float.abs (v -. t) < 1e-6 in
+        let unit v = near v 1. || near v (-1.) in
+        unit sm.(0) && unit sm.(3) && near sm.(1) 0. && near sm.(2) 0.
+        && near sm.(4) (Float.round sm.(4)) && near sm.(5) (Float.round sm.(5))
+      (* (a group of videos' pictures and fills alone: each drawn straight
+         where the mirror puts its box, the pictures mirrored; else None) *)
+      and mirrored_video sm items ~ox ~oy =
+        let at x y w h = let bx, by, _, _ = Layout.map_rect sm x y w h in (bx - ox, by - oy) in
+        let clip_at = Option.map (fun (a, b, c, d) ->
+            let bx, by, bw, bh = Layout.map_rect sm a b (c - a) (d - b) in (bx - ox, by - oy, bx - ox + bw, by - oy + bh)) in
+        if not (Array.exists (function Layout.Image { src; _ } -> String.starts_with ~prefix:"video:" src | _ -> false) items) then None
+        else
+          let moved = Array.map (fun (it : Layout.item) -> match it with
+              | Image ({ x; y; w; h; src; clip; _ } as r) when String.starts_with ~prefix:"video:" src ->
+                let x, y = at x y w h in Some (Layout.Image { r with x; y; clip = clip_at clip })
+              | Fill ({ x; y; w; h; _ } as r) -> let x, y = at x y w h in Some (Layout.Fill { r with x; y })
+              | _ -> None) items in
+          if Array.for_all Option.is_some moved then Some (Array.map Option.get moved) else None
+      and mirror_group l page ~dst ~sm ~items ~round ~depth x0 y0 x1 y1 =
+        if debug then begin
+          let d = Printf.sprintf "mirror (resampled none, drawn on a surface): %d items (%s)%s" (Array.length items)
+              (String.concat " " (Array.to_list (Array.map (fun (it : Layout.item) -> match it with
+                   | Image { src; _ } when String.starts_with ~prefix:"video:" src -> "video" | Image _ -> "image"
+                   | Fill _ -> "fill" | Text _ -> "text" | Bg _ -> "bg" | Round _ -> "round" | Group _ -> "group"
+                   | Gradient _ -> "gradient" | Frame _ -> "frame" | Control _ -> "control") items)))
+              (if round <> None then ", rounded" else "") in
+          if d <> !mirror_told then (mirror_told := d; trace "%s" d)
+        end;
+        paint_timed 0 "mirror" @@ fun () ->
+        let w = x1 - x0 and h = y1 - y0 in
+        if w * h <= 8_000_000 then begin
+          let ax = sm.(0) < 0. and ay = sm.(3) < 0. in
+          let e = int_of_float (Float.round sm.(4)) and f = int_of_float (Float.round sm.(5)) in
+          (* (the items' pixel under the destination's x: x - e, or, mirrored, e - x - 1) *)
+          let sx0 = if ax then e - x1 else x0 - e and sy0 = if ay then f - y1 else y0 - f in
+          let dx i = if ax then x1 - 1 - i else x0 + i and dy j = if ay then y1 - 1 - j else y0 + j in
+          let tmp = Gfx.create w h in
+          let dp = dst.Gfx.pixels and dw = dst.Gfx.width and tp = tmp.Gfx.pixels in
+          let across f = for j = 0 to h - 1 do let row = dy j * dw in for i = 0 to w - 1 do f (j * w + i) (row + dx i) done done in
+          across (fun t d -> Bigarray.Array1.unsafe_set tp t (Bigarray.Array1.unsafe_get dp d));
+          let under = match round with
+            | Some _ -> let c = Bigarray.Array1.create Bigarray.int32 Bigarray.c_layout (w * h) in Bigarray.Array1.blit tp c; Some c
+            | None -> None in
+          Gfx.without_clip (fun () ->
+              paint_items ~target:tmp ~items l page ~ox:(- sx0) ~oy:(- sy0) ~vy0:0 ~vy1:h ~depth:(depth + 1));
+          (match round, under with
+           | Some rr, Some up ->
+             (* (the rounded box: its corners' pixels by their coverage,
+                outside it what was under) *)
+             let a = rr.Layout.rr and ci v = int_of_float (Float.ceil v) in
+             let top = max (ci a.(1)) (ci a.(3)) and bot = max (ci a.(5)) (ci a.(7))
+             and left = max (ci a.(0)) (ci a.(6)) and right = max (ci a.(2)) (ci a.(4)) in
+             for j = 0 to h - 1 do
+               let py = sy0 + j in
+               for i = 0 to w - 1 do
+                 let px = sx0 + i in
+                 let k =
+                   if px < rr.rx || px >= rr.rx + rr.rw || py < rr.ry || py >= rr.ry + rr.rh then 0
+                   else if (px >= rr.rx + left && px < rr.rx + rr.rw - right) || (py >= rr.ry + top && py < rr.ry + rr.rh - bot) then 256
+                   else int_of_float (256. *. Layout.rr_cover rr (float px +. 0.5) (float py +. 0.5)) in
+                 if k < 256 then begin
+                   let t = j * w + i in
+                   let o = Int32.to_int (Bigarray.Array1.unsafe_get up t) land 0xFFFFFF in
+                   if k <= 0 then Bigarray.Array1.unsafe_set tp t (Int32.of_int o)
+                   else begin
+                     let n = Int32.to_int (Bigarray.Array1.unsafe_get tp t) land 0xFFFFFF in
+                     let mix sh = ((((n lsr sh) land 255) * k + ((o lsr sh) land 255) * (256 - k)) lsr 8) lsl sh in
+                     Bigarray.Array1.unsafe_set tp t (Int32.of_int (mix 16 lor mix 8 lor mix 0))
+                   end
+                 end
+               done
+             done
+           | _ -> ());
+          across (fun t d -> Bigarray.Array1.unsafe_set dp d (Bigarray.Array1.unsafe_get tp t))
+        end
       (* a group's destination rectangle x0, y0 .. x1, y1 drawn: its
          items on two surfaces of their own, then each pixel sampled back
          through the transform; cut to its rounded box, if any *)
@@ -6462,24 +6581,31 @@ incr frames_painted;
          else begin
            let y0 = height - 24 in
            Gfx.fill g 0 y0 width 24 0xFFE0B2;
-           let text = Printf.sprintf "%s wants to use your microphone" origin in
+           let what = ask_what s id in
+           let text = Printf.sprintf "%s wants to use your %s" origin
+               (match what with "video" -> "camera" | "both" -> "camera and microphone" | _ -> "microphone") in
            let cols = (width - 200) / Gfx.char_w in
            ignore (Gfx.text ~max:cols g 8 (y0 + 4) text 0x5D3A00);
            let allow = Gui.button ~h:20 ui (width - 176) (y0 + 2) 80 "Allow" in
            let block = Gui.button ~h:20 ui (width - 90) (y0 + 2) 80 "Block" in
            if (allow || block) && locked then begin
              mic_bar := None;
-             Hashtbl.replace mic_choice origin allow;
+             if what <> "video" then Hashtbl.replace mic_choice origin allow;
+             if what <> "audio" then Hashtbl.replace cam_choice origin allow;
+             s.dom.ask_what <- List.remove_assoc id s.dom.ask_what;
              ignore (Scripts.eval s ~name:"microphone" ~entry:"__micAnswer" (Printf.sprintf "[%d, %S]" id (if allow then "granted" else "denied")))
            end
          end
        | _ ->
          (match st.shown.session with
-          | Some s when s.Scripts.dom.mic_live && not full && st.find = None ->
+          | Some s when (s.Scripts.dom.mic_live || s.dom.cam_live) && not full && st.find = None ->
             let y0 = height - 22 in
-            Gfx.fill g (width - 180) y0 180 22 0xFDECEA;
-            Gfx.fill g (width - 172) (y0 + 7) 8 8 0xE53935;
-            ignore (Gfx.text g (width - 158) (y0 + 3) "Microphone in use" 0x8E1B16)
+            let text = match s.dom.mic_live, s.dom.cam_live with
+              | true, true -> "Camera and microphone in use" | false, _ -> "Camera in use" | _ -> "Microphone in use" in
+            let w = 22 + String.length text * Gfx.char_w + 8 in
+            Gfx.fill g (width - w) y0 w 22 0xFDECEA;
+            Gfx.fill g (width - w + 8) (y0 + 7) 8 8 0xE53935;
+            ignore (Gfx.text g (width - w + 22) (y0 + 3) text 0x8E1B16)
           | _ -> ()));
       frames_time := !frames_time +. (now () -. t_frame);
       (* (a frame that painted: what showing a change costs) *)

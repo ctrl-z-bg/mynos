@@ -35,12 +35,15 @@ ashlar = solid(lambda x, y: '-', lambda x, h: '-' if joint_l(x, h) else 'X',
                lambda x, h: '-' if joint_r(x, h) else hatch(x, h))
 
 # the floor: gypsum slabs, their joints along the axes (each tile draws its
-# two far edges: the near ones are its neighbours')
-def floor():
+# two far edges: the near ones are its neighbours'); a light stipple on
+# them, in rows along the axes, so a pit (no slab: black) shows at once
+def floor(stipple=True):
     g = grid()
     for x in range(32):
         for y in range(ftop(x), ybot(x) + 1):
             g[y][x] = 'X' if y == ftop(x) else '-'
+            u, v = x - 2 * y, x + 2 * y        # along the two axes
+            if stipple and y > ftop(x) + 1 and y < ybot(x) and u % 8 == 4 and v % 8 == 0: g[y][x] = 'X'
     return g
 
 # a larnax: a Minoan clay chest; its lid (a rim round the top), a painted
@@ -160,11 +163,14 @@ def thread(axis):
             if g[yi][xi] != '.': g[yi][xi] = 'X'
     return g
 
-# the thread turning: in from the north side (-y, the cell's upper right
-# edge), out by the west (-x, its upper left), a curve round the middle
-def thread_turn():
+# the thread turning in the middle of a cell, from one side to another
+# (the middle of its edge: west -x upper left, east +x lower right, north
+# -y upper right, south +y lower left), a curve round the middle
+EDGE = {'w': (7.5, 15.75), 'e': (23.5, 23.25), 'n': (23.5, 15.75), 's': (7.5, 23.25)}
+BEND = {'nw': (15.5, 21.5), 'ne': (11.5, 19.5), 'sw': (19.5, 19.5), 'se': (15.5, 17.5)}
+def thread_turn(t):
     g = floor()
-    (ax, ay), (cx, cy), (bx, by) = (23.5, 15.75), (15.5, 21.5), (7.5, 15.75)
+    (ax, ay), (cx, cy), (bx, by) = EDGE[t[0]], BEND[t], EDGE[t[1]]
     for i in range(0, 161):
         t = i / 160
         x = (1 - t) ** 2 * ax + 2 * (1 - t) * t * cx + t * t * bx
@@ -246,16 +252,6 @@ def horns():
     return p.g
 
 # a rock to sit on (Ariadne's): a boulder, lit above and to the left
-# Ariadne's seat: a bench of dressed gypsum, as along the walls at
-# Knossos: its top a slab with a moulded edge (a line round it), its
-# sides plain, a groove under the slab
-def bench_top(x, y):
-    d = y - ytop(x); e = ymid(x) - y
-    return 'X' if d == 2 or e == 2 else '-'
-def bench_l(x, h): return '-' if h == 3 else 'X'
-def bench_r(x, h): return '-' if h == 3 else hatch(x, h)
-def bench(): return solid(bench_top, bench_l, bench_r)
-
 def rock():
     g = grid()
     import random
@@ -316,10 +312,11 @@ print(out('capital', capital()))
 print(out('rubble', rubble()))
 print(out('thread_x', thread('x'), True))
 print(out('thread_y', thread('y'), True))
-print(out('ball', ball(), True))
+print(out('thread_ne', thread_turn('ne'), True))    # 10: the ball's (gone: the thread turns in the middle)
 print(out('shaft', shaft(5.5, 6.5)))
 print(out('grass', grass(), True))
-print(out('thread_turn', thread_turn(), True))     # 13: the hedge's, gone with the courtyard's edges
+print(out('thread_nw', thread_turn('nw'), True))    # 13: the hedge's, gone with the courtyard's edges
 print(out('maze', maze))
 print(out('horns', horns()))
-print(out('bench', bench()))
+print(out('thread_sw', thread_turn('sw'), True))
+print(out('thread_se', thread_turn('se'), True))

@@ -2,7 +2,8 @@
    doc/decisions/wireguard.md, "Phase 2"), whose hub runs
    tools/mynos-hubd:
 
-     net join CODE [HUB]   join with a code of the hub's (or a member's
+     net join CODE [HUB[:PORT]]
+                           join with a code of the hub's (or a member's
                            net invite): HUB, else a hub or relay that
                            answers on the local network, else (in QEMU)
                            10.0.2.2. Writes /disk/wg0.conf and the members
@@ -24,6 +25,10 @@ let die m = prerr_endline ("net: " ^ m); exit 1
 
 let join_port = 51821
 let wg_port = 51820
+(* the hub's ports as this machine reaches them: HUB:PORT given to join,
+   PORT for joining and PORT - 1 for WireGuard (51821 and 51820; another
+   pair where the hub is reached through a port forward) *)
+let hub_port = ref join_port
 let conf_file = "/disk/wg0.conf"
 let hosts_file = "/disk/hosts"
 let hosts_begin = "# net members: begin (net join writes these lines)"
@@ -133,8 +138,8 @@ let str k j = match Json.member k j with Json.String s -> s | _ -> ""
 (* send [msg] until an answer comes from [addr] (5 tries, 2 s each) *)
 let exchange u addr msg =
   let rec go n =
-    if n = 0 then fail (Printf.sprintf "no answer from %s:%d" addr join_port);
-    ignore (call (Net.Send_to (u, addr, join_port, Json.to_string msg)));
+    if n = 0 then fail (Printf.sprintf "no answer from %s:%d" addr !hub_port);
+    ignore (call (Net.Send_to (u, addr, !hub_port, Json.to_string msg)));
     match Net.call (Net.connect ()) (Net.Recv_from (u, 4096)) with
     | from, _, data when from = addr ->
       (match Json.of_string data with
@@ -148,7 +153,14 @@ let exchange u addr msg =
 (* where the hub is: given, or who answers "where" on the local network,
    or 10.0.2.2 (QEMU's host, a relay there) *)
 let find_hub u = function
-  | Some h -> (if Wg_main.is_address h then h else call (Net.Resolve h))
+  | Some h ->
+    let h = match String.rindex_opt h ':' with
+      | Some i ->
+        (match int_of_string_opt (String.sub h (i + 1) (String.length h - i - 1)) with
+         | Some p when p > 1 && p < 65536 -> hub_port := p; String.sub h 0 i
+         | _ -> fail ("not a port: " ^ h))
+      | None -> h in
+    if Wg_main.is_address h then h else call (Net.Resolve h)
   | None ->
     let where = Json.to_string (Json.Object [ "t", Json.String "where" ]) in
     let ask addr =
@@ -273,7 +285,7 @@ let join ?(say = fun (_ : string) -> ()) code hub =
                          [Interface]\nPrivateKey = %s\nAddress = %s\n\n\
                          [Peer]\n# the hub, %s\nPublicKey = %s\nEndpoint = %s:%d\n\
                          AllowedIPs = 10.77.0.0/24\nPersistentKeepalive = 25\n"
-        name (b64 priv) address (str "hub_address" j) (str "hub_key" j) hub wg_port);
+        name (b64 priv) address (str "hub_address" j) (str "hub_key" j) hub (!hub_port - 1));
   write_hosts (members_of j);
   write_peers (members_full j);
   say (Printf.sprintf "%s is %s in the network; its members in %s" name address hosts_file);
@@ -370,6 +382,6 @@ let main args =
       print_endline "net: out of the network (wg0 down, /disk/wg0.conf deleted)"
     | [ "window" ] -> !window ()
     | _ ->
-      prerr_endline "usage: net join CODE [HUB] | net invite | net members | net remove NAME | net leave | net window";
+      prerr_endline "usage: net join CODE [HUB[:PORT]] | net invite | net members | net remove NAME | net leave | net window";
       exit 2
   with Failure m -> die m

@@ -1499,6 +1499,35 @@ let string_db s =
   item "0";
   Buffer.contents b
 
+(* the tables named prunable (a font's tiles') left out of the text when
+   no line but their own definition names them: their label's line and
+   the db/dw lines after it *)
+let prune labels text =
+  if labels = [] then text else begin
+    let lines = String.split_on_char '\n' text in
+    let word_in l w =
+      let n = String.length w and m = String.length l in
+      let ident c = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c = '_' || c = '.' in
+      let rec from i =
+        match String.index_from_opt l i w.[0] with
+        | None -> false
+        | Some k ->
+          if k + n <= m && String.sub l k n = w
+             && (k = 0 || not (ident l.[k - 1])) && (k + n = m || not (ident l.[k + n])) then true
+          else if k + 1 < m then from (k + 1) else false in
+      n > 0 && m >= n && from 0 in
+    let unused = List.filter (fun lb ->
+        not (List.exists (fun l -> String.trim l <> lb ^ ":" && word_in l lb) lines)) labels in
+    let rec drop acc skip = function
+      | [] -> List.rev acc
+      | l :: rest ->
+        let t = String.trim l in
+        if List.exists (fun lb -> t = lb ^ ":") unused then drop acc true rest
+        else if skip && (String.starts_with ~prefix:"db " t || String.starts_with ~prefix:"dw " t) then drop acc true rest
+        else drop (l :: acc) false rest in
+    String.concat "\n" (drop [] false lines)
+  end
+
 let build (g : game) =
   Buffer.clear buf; Hashtbl.reset used; counter := 0; loops := []; asm_blocks := 0;
   (* sprites: the size set by screen; the global patterns copied there,
@@ -1672,7 +1701,7 @@ let build (g : game) =
   if g.bank7 && code_banks then fail "code banks with ula.draw_to or a Canvas of 2 pages: both want the 16 KB at 0xC000";
   if shadow && code_banks then fail "code banks and a world on the 128K: the world keeps bank 7 at 0xC000 (put the banked procedures in a game without a world)";
   let lib = if zx () then library (String.uppercase_ascii !target)
-        ([ "ZX" ] @ (if List.mem_assoc "ZW_AFTER" g.equates then [ "WAFTER" ] else []) @ (if g.extra_rom <> "" || Hashtbl.mem used "zt_tiles_load" then [ "TILES" ] else []) @ (if g.clash then [ "CLASH" ] else []) @ (if List.mem_assoc "ZI_BANKED" g.equates then [ "ZIBANKS" ] else []) @ (if List.mem_assoc "ZI_SH4" g.equates then [ "ZISH4" ] else []) @ (if List.mem_assoc "ZI_RBUF" g.equates then [ "ZIRBUF" ] else []) @ (if g.fig_rom <> "" && (let k = "ZF_TILES equ" in let n = String.length k in let rec has i = i + n <= String.length g.fig_rom && (String.sub g.fig_rom i n = k || has (i + 1)) in has 0) then [ "ZFTILES" ] else [])
+        ([ "ZX" ] @ (if List.mem_assoc "ZW_AFTER" g.equates then [ "WAFTER" ] else []) @ (if g.extra_rom <> "" || Hashtbl.mem used "zt_tiles_load" then [ "TILES" ] else []) @ (if g.clash then [ "CLASH" ] else []) @ (if List.mem_assoc "ZI_BANKED" g.equates then [ "ZIBANKS" ] else []) @ (if List.mem_assoc "ZI_SH4" g.equates then [ "ZISH4" ] else []) @ (if List.mem_assoc "ZI_COMP" g.equates then [ "ZICOMP" ] else []) @ (if List.mem_assoc "ZT_SNDATT" g.equates then [ "SNDATT" ] else []) @ (if List.mem_assoc "ZI_RBUF" g.equates then [ "ZIRBUF" ] else []) @ (if g.fig_rom <> "" && (let k = "ZF_TILES equ" in let n = String.length k in let rec has i = i + n <= String.length g.fig_rom && (String.sub g.fig_rom i n = k || has (i + 1)) in has 0) then [ "ZFTILES" ] else [])
          @ (if shadow then [ "SHADOW" ] else []) @ (if scroll then [ "SCROLL" ] else [])
          @ (if scroll2 then [ "SCROLL2" ] else [])
          @ (if List.mem ("ZS_ROAD", 1) g.equates then [ "CROAD" ] else [])
@@ -2351,7 +2380,7 @@ let build (g : game) =
           end) g.banked;
       pr "bank%d_end:\n    ASSERT bank%d_end <= 0xC000, \"bank %d is full\"\n    ds 0xC000 - $, 0xFF\n" b b b
     done;
-  let template = Buffer.contents out in
+  let template = prune g.prunable (Buffer.contents out) in
   (* the text without its size checks and the paddings to a bank's end
      (each followed by an org): its labels only *)
   let loose asm =

@@ -162,6 +162,41 @@ browsers.
       packets lost).
     - Not sent: transport-cc, REMB (the sender's estimate its own);
       VP9, AV1, H.264 received (VP8 only answered).
+13. **The camera and video sent** (mynos-3a9g.116.3; the owner's
+    choices 2026-12-10: VP8 encoded in rtcd, camera/1 read by mediad
+    alone, 640x360 at 15 a second):
+    - **camera/1** (`mynos_camera.h`): a camera's driver registers
+      `camera`; only the process that registered `media` may open it.
+      Open gives a ring of three I420 pictures, the driver's, lent to
+      mediad, filled while its `wanted` is 1. `tests/camera/testcam` is
+      a test camera (as `tonemic` a test microphone): colour bars, a
+      square, the picture's number. A USB video class driver later.
+    - **mediad** opens the camera at 640x360, 15 a second, while
+      something wants its pictures, and closes it two seconds after the
+      last is done: a session showing it (`camera_attach`: a raw I420
+      picture through the video path, live), or a call's ring of rtcd's
+      (rtcring/1 kinds 5 and 6, the same layout) it fills with the
+      newest picture.
+    - **Ariadne:** `getUserMedia({video})` asks the user (the same bar:
+      "wants to use your camera", or "camera and microphone"; a choice
+      per origin and device, for the session); a `videoinput` device;
+      the video track's settings 640x360 at 15; a `<video>` whose
+      `srcObject` has it shows the camera (the track stopped or
+      disabled: its session dropped, the camera off when nothing else
+      wants it); a sign "Camera in use".
+    - **rtcd** encodes VP8 (libvpx 1.17.0's encoder, real-time only:
+      `third_party/libvpx/vp8enc-*.txt`, `config-vp8enc`; `venc.c`: no
+      frames held back, constant rate, 500 kbit/s, cpu-used -6, a key
+      frame only when asked) in a thread of its own, outside the lock
+      (the call's sound goes on meanwhile). A video line that sends (its
+      SSRCs and RTX's in offers and answers, a=ssrc-group:FID) is given
+      the camera by `vsend [id, on] [mid]`: a ring of rtcd's lent to
+      mediad, filled while on. RFC 7741's packets (a 15-bit picture ID,
+      1100 bytes of VP8 at most), the last 512 kept for NACK, sent again
+      as RTX (RFC 4588) if the line has it; a key frame for PLI or FIR.
+      `getStats`' outbound-rtp for video.
+    - Not yet: the rate adapted (REMB, transport-cc), simulcast, the
+      track disabled sending black pictures (it stops sending).
 
 ## Milestones and tests
 
@@ -332,8 +367,8 @@ the Pi.
 
 ## Not now
 
-- Sending video (.116.3: a camera driver, VP8 or H.264 encoded live),
-  screen sharing, simulcast. (Received video: choice 12.)
+- A USB camera's driver (the video class); screen sharing; simulcast.
+  (Received video: choice 12; the camera and video sent: 13.)
 - DTMF, insertable streams, `RTCRtpScriptTransform`.
 - IPv6; mDNS on the network (another machine's `.local` candidates).
 

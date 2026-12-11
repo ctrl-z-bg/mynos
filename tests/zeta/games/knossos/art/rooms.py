@@ -117,6 +117,10 @@ with open(os.path.join(out, 'labyrinth.zt'), 'w') as f:
         way.append(best)
     f.write("# the way to the Minotaur (the H key): 1 LEFT, 2 RIGHT, 3 UP, 4 DOWN\n")
     f.write('const WAY: rom u8[] = [%s]\n' % ', '.join(map(str, way)))
+    # each room's distance from the Minotaur in rooms (the sound's hint:
+    # his call louder, the music too, the nearer Theseus is)
+    f.write("# each room's distance from the Minotaur, in rooms (the sound's hint)\n")
+    f.write('const DIST: rom u8[] = [%s] bank 4\n' % ', '.join(str(tm[r]) for r in range(N * N)))
     f.write("# each room's labrys (its number, 255 none), and theirs: x, y, z\n")
     f.write('const LAB: rom u8[] = [%s]\n' % ', '.join(str(labs.index(r) if r in labs else 255) for r in range(N * N)))
     for k, nm in enumerate(('LX', 'LY', 'LZ')):

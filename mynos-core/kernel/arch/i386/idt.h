@@ -70,5 +70,6 @@ void _int14(uint32_t addr, uint32_t errcode);
 extern void _page_fault_handler(vaddr_t addr, uint32_t errcode, unsigned long * frame);
 void _int15();
 void _int16(uint32_t cs);
+void _int19(uint32_t cs);
 
 #endif

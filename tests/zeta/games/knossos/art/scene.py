@@ -33,8 +33,7 @@ def courtyard():
     c[1, 0, 1] = c[5, 0, 1] = 'maze'
     for x in (0, 2, 4, 6): c[x, 0, 3] = 'horns'
     for x in (2, 4): c[x, 1, 0], c[x, 1, 1], c[x, 1, 2] = 'column', 'shaft', 'capital'
-    c[1, 5, 0] = 'bench'                  # no thread yet: Theseus sets out
-    objs = [('ariadne', 17, 81, 12), ('theseus_nw0', 50, 50, 0)]
+    objs = [('ariadne', 17, 81, 0), ('legs_nw0', 50, 50, 0), ('theseus_nw', 50, 50, 8)]
     return c, objs
 
 def render(cells, objs, out):

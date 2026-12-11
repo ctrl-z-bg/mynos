@@ -538,8 +538,8 @@ scene Title music title_m:
         vdp.show()
     update:
         t += 1
-        if t & 31 == 0: text 9, 15, "PUSH SPACE KEY"
-        elif t & 31 == 20: text 9, 15, "              "
+        if t & 31 == 0: text 8, 15, "PRESS SPACE KEY"
+        elif t & 31 == 20: text 8, 15, "               "
         if pressed fire:
             demo = false
             seed(t)

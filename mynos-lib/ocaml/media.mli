@@ -48,6 +48,8 @@ type _ request =
       (** the sound heard now: 32 bands, a byte each *)
   | Rtc_attach : int * int -> unit request
       (** a call's received video: rtcd's stream, its token *)
+  | Camera_attach : int -> unit request
+      (** the camera's pictures (getUserMedia's video) *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
 
@@ -112,8 +114,9 @@ val vring : session -> Gfx.t -> width:int -> height:int -> slots:int -> unit
     the pixel [(i mod width, i / width)]): 0 the sequence number of the
     picture shown, 1 its slot, 2 and 3 its time in ms (low 24 bits,
     high), 4 the pictures shown, 5 dropped, 6 and 7 the picture's own
-    size; slot [k] from row [vring_rows width + k * height]. mediad shows
-    each picture at its time. *)
+    size; 8 the owner's: the pictures mirrored (1 left to right, 2 top
+    to bottom); slot [k] from row [vring_rows width + k * height]. mediad
+    shows each picture at its time. *)
 
 val vring_rows : int -> int
 
@@ -125,6 +128,11 @@ val rtc_attach : session -> int -> unit
 (** The session plays a call's received video: rtcd's stream [token]
     (its ring lent to mediad), VP8, live, each picture shown once
     decoded. *)
+
+val camera_attach : session -> unit
+(** The session shows the camera's pictures (mediad opens the camera,
+    camera/1, while something shows or sends them), live: no sound, no
+    end. The caller asked the user first (getUserMedia's permission). *)
 (** The header's rows in a ring of that width. *)
 
 val live : session -> unit

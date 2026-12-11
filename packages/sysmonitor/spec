@@ -9,3 +9,5 @@ SOURCES=sysmonitor.ml
 LIBRARIES=unix
 RUN=sysmonitor
 DOC=packages/sysmonitor/README.md
+PRIMITIVES=tree
+MIN_MYNOS=1.0.1+1069

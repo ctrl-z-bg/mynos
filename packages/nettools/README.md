@@ -232,7 +232,7 @@ The manual's 9.11 has a whole file and what each line means;
 `net` (since 1.11) joins this machine to a network whose hub runs
 `tools/mynos-hubd`, with a code instead of keys: `net join CODE [HUB]`,
 then `net invite`, `net members`, `net remove NAME`, `net leave`, and
-`net window` (the Applications window's **MyNOS network**). It
+`net window` (its window, **MyNOS network**; Applications: **nettools**). It
 writes `/disk/wg0.conf` (which netd brings up at each boot) and the
 members' names in `/disk/hosts`. Joining is SPAKE2 (RFC 9382) on the
 code. The manual's 9.11 shows a session; `doc/guides/mynos-network.md`
