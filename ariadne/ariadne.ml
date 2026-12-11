@@ -336,7 +336,8 @@ let start_sheet ?get c k href media =
         trace "sheet %s: added by a script, fetching" u;
         let s = match fetch_css ?get u with Some t -> with_imports ?get ~base:u ~depth:0 ?media t | None -> [] in
         trace "sheet %s: %d rules" u (List.fold_left (fun a (sh : Style.sheet) -> a + List.length sh.rules) 0 s);
-        Mutex.protect sheets_lock (fun () -> Hashtbl.replace c.parsed k s; c.pgen <- c.pgen + 1; c.arrived <- true)) ())
+        Mutex.protect sheets_lock (fun () -> Hashtbl.replace c.parsed k s; c.pgen <- c.pgen + 1; c.arrived <- true);
+        !Scripts.window_wake ~now:false) ())
 
 (* a <style>'s sheet parsed in the background, its imports fetched (a
    <style> a script added, its load event: links_tick), once *)
@@ -346,7 +347,8 @@ let start_style ?get c k text media =
   if start then
     ignore (Thread.create (fun () -> Loader.name_thread "style";
         let s = with_imports ?get ~base:c.sheet_base ~depth:0 ?media text in
-        Mutex.protect sheets_lock (fun () -> Hashtbl.replace c.parsed k s; c.pgen <- c.pgen + 1; c.arrived <- true)) ())
+        Mutex.protect sheets_lock (fun () -> Hashtbl.replace c.parsed k s; c.pgen <- c.pgen + 1; c.arrived <- true);
+        !Scripts.window_wake ~now:false) ())
 
 (* the sheets of [doc] as it is now; [wait]: links fetched now (the page's
    own, when it loads), else in the background *)
@@ -3119,7 +3121,9 @@ let fetch_fonts () =
           trace "font %s: %s, %d bytes" url r.Loader.status (String.length r.body);
           let t0 = now () in
           Fonts.fetched url (if Loader.ok r then r.body else "");
-          trace "font %s: decoded in %.0f ms" url ((now () -. t0) *. 1000.)) ())) (Fonts.take_wanted ());
+          trace "font %s: decoded in %.0f ms" url ((now () -. t0) *. 1000.);
+          (* (the window told: a settled one ticks seldom, Gui.run ~settle) *)
+          !Scripts.window_wake ~now:false) ())) (Fonts.take_wanted ());
   if Fonts.took_arrival () then incr fonts_gen
 
 (* (what changes the styles' inputs or drops the layout: with the DOM's
@@ -3149,6 +3153,12 @@ let refresh l ~locked =
     (* (too soon after the last: at its time) *)
     else !Scripts.window_wake ~now:false
   | _ -> ()
+
+(* a page loaded, and its frames' pages that are (one not made yet: none
+   to wait for) *)
+let rec all_settled l =
+  l.settled && Hashtbl.fold (fun _ f acc -> acc && match Mutex.protect frames_lock (fun () -> f.child) with
+      | Some c -> all_settled c | None -> true) l.frames true
 
 (* the CSS animations in view of a page or of its frames' *)
 let rec animating l =
@@ -3935,7 +3945,7 @@ let window first =
      come when pages change often: the heap's peak 423 MB for 679 on four
      heavy sites, the processor's time 6% less; mynos-h2cp) *)
   if Sys.word_size = 64 then Gc.set { (Gc.get ()) with Gc.minor_heap_size = 1 lsl 20 };
-  Gui.run ~title:"Ariadne" ~tick:0.1 ~resizable:(400, 300) ~back:video_domain 900 640 st0 @@ guarded (fun ui _ ->
+  Gui.run ~title:"Ariadne" ~tick:0.1 ~settle:1. ~resizable:(400, 300) ~back:video_domain 900 640 st0 @@ guarded (fun ui _ ->
       (* the page's tree, unless its scripts have it now: then the page as
          last laid out, and nothing done to the tree this frame *)
       (* (its tab's, then the trees') *)
@@ -6574,6 +6584,17 @@ incr frames_painted;
             Gfx.fill g (width - w + 8) (y0 + 7) 8 8 0xE53935;
             ignore (Gfx.text g (width - w + 22) (y0 + 3) text 0x8E1B16)
           | _ -> ()));
+      (* settled: nothing loading in any tab (nor in its frames), no
+         download, no menu, no button held, the tree had this frame: what
+         the window shows then changes only through an event (input, a
+         page's change, a picture, a sheet or a font arrived waking it),
+         and Gui spaces its idle ticks (ten frames a second of a page read,
+         6 ms each on a Pi, 6-9% of a processor) *)
+      Gui.settled := locked && st.popup = None && !menu = None && ui.Gui.buttons = 0 && !held_wheel = None
+                     && !input_queue = [] && st.find = None
+                     && List.for_all (fun t -> t.loading = None && all_settled t.shown) !tabs
+                     && not (Mutex.protect Loader.downloads_lock (fun () ->
+                         List.exists (fun d -> not d.Loader.d_done || now () -. d.d_ended < 10.) !Loader.downloads));
       frames_time := !frames_time +. (now () -. t_frame);
       (* (a frame that painted: what showing a change costs) *)
       let painted = !frames_painted + !frames_damaged in
