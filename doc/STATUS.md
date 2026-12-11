@@ -4829,3 +4829,13 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   what would change. `tests/pkgpublish/run.sh` (host, gh stubbed): all
   checks passed.
 
+- **2026-12-11** — The file system's names decided
+  (doc/decisions/filesystem.md, mynos-ewyy, with the owner on an RFC):
+  the mount table a service, `mountd`, with a namespace per process
+  that covers the registry's names too; Unix's hierarchy (`/etc`,
+  `/etc/secrets`, `/home/user`, `/var`, `/usr/local`, `/mnt`, `/net`),
+  `/disk` gone; no compatibility (development disks, rebuilt on an
+  agreed day); and five things only MyNOS has, all in the first version:
+  an agent's namespace widened on approval, the MyNOS network as
+  folders, every typed service a folder (svcfs), secrets with a keeper
+  (secretsd), mounts in the tracer. Steps: mynos-ewyy.1-.8.
