@@ -597,12 +597,14 @@ let install_native name dir m =
         (Printf.sprintf "%s%s\n" (if script then "#!" else "#!!")
            (String.concat " " (path :: args)))) m.binaries;
   (* a configuration: where its programs look, if not there yet (the
-     user's own stays); only on /home/user *)
+     user's own stays); only in /etc (the machine's) or /home/user (the
+     user's: a program's dot file), not /etc/secrets (mynos-ewyy.2) *)
   List.iter (fun (f, dest) ->
       inside name "config" f;
-      if not (String.starts_with ~prefix:"/home/user/" dest)
+      if not (String.starts_with ~prefix:"/etc/" dest || String.starts_with ~prefix:"/home/user/" dest)
+         || String.starts_with ~prefix:"/etc/secrets/" dest
          || List.mem ".." (String.split_on_char '/' dest) then
-        fail "%s: config: not a place on /home/user: %s" name dest;
+        fail "%s: config: not a place in /etc or /home/user: %s" name dest;
       if not (Sys.file_exists dest) then begin
         mkdir_p (Filename.dirname dest);
         write dest (read (Filename.concat dir f))

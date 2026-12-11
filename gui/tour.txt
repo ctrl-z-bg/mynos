@@ -17,14 +17,14 @@ In MyNOS a file is not something the kernel knows about. It is what a service gi
 Look at the arrows: every one goes down into the kernel and up again. The kernel carries the messages; it does not read the file.
 ---
 title: A directory from the disk
-command: ls /disk
+command: ls /home/user
 show: sh, fatfs, ata, registry
 note: Lookup "fatfs" | sh needs the file service of the disk: it asks the registry for fatfs's port.
 note: block/1 Read | fatfs does not touch the disk: it asks the driver, ata, for sectors. This call is made while fatfs serves sh's: a call inside a call.
 note: fs/1 List | sh asks fatfs for the directory's entries: one typed request, and all of them come back in the reply, names and sizes.
 note: fs/1 Open | sh asks fatfs to open a file; fatfs finds it in the directory, which it may first have to read from the disk.
 
-/disk is a FAT disk, kept across boots. Between sh and the disk stand two processes, both written in OCaml: fatfs, the file system, and ata, the driver that talks to the disk controller.
+/home/user is a FAT disk, kept across boots. Between sh and the disk stand two processes, both written in OCaml: fatfs, the file system, and ata, the driver that talks to the disk controller.
 
 Run this lesson twice. The second time, fatfs answers from its cache, and ata is not asked at all: the arrows to ata are gone.
 ---
@@ -62,12 +62,12 @@ note: net/1 Send | The request goes out, as JSON over HTTPS.
 note: net/1 Recv | The answer comes back, a piece at a time.
 note: IRQ 9 | Packets arrive: the card interrupts, netd wakes.
 
-A language model is a service of MyNOS like the others: llmd speaks to the providers configured in /disk/llm.env (see llm.env.example), and programs ask it over typed IPC. The agent works the same way, with tools.
+A language model is a service of MyNOS like the others: llmd speaks to the providers configured in /etc/secrets/llm.env (see llm.env.example), and programs ask it over typed IPC. The agent works the same way, with tools.
 
 It needs a model configured; without one, the lesson shows llmd's answer that there is none.
 ---
 title: A service that dies
-command: kill fatfs; ls /disk
+command: kill fatfs; ls /home/user
 show: sh, fatfs, init, registry, ata
 note: registry/1 List | To end a service by its name, sh asks the registry for every name and the process that registered it. fatfs, the disk's file system, is a process like any other, with a pid.
 note: exit of fatfs | The kernel ends fatfs. It frees what fatfs held, its memory, its ports and channels, and tells whoever was waiting on them. Nothing else stops: the file system was only a program.

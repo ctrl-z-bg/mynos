@@ -9,16 +9,16 @@ Queen, Lure of the Temptress (www.scummvm.org/games).
 ## Use
 
 1. Put each game's files in a folder of its own, for instance
-   `/disk/games/sky`.
+   `/home/user/games/sky`.
 2. In a Terminal of the graphical session:
-   `scummvm --add --recursive --path=/disk/games` finds them;
+   `scummvm --add --recursive --path=/home/user/games` finds them;
    `scummvm` opens the launcher, from which a game starts; `scummvm sky`
    starts one at once.
 
-Its settings and saved games: `/disk/.config/scummvm/scummvm.ini` and
-`/disk/.local/share/scummvm/saves`. The engines' own files (`lure.dat`,
+Its settings and saved games: `/home/user/.config/scummvm/scummvm.ini` and
+`/home/user/.local/share/scummvm/saves`. The engines' own files (`lure.dat`,
 `sky.cpt`, `queen.tbl`, `drascula.dat`) are in the package, in
-`/disk/pkg/scummvm/data`, where the `scummvm` command tells it to look.
+`/usr/local/pkg/scummvm/data`, where the `scummvm` command tells it to look.
 
 ## Where it comes from
 

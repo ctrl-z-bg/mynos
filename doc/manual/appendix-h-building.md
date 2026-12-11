@@ -194,7 +194,8 @@ bytecode compiler `ocamlc.byte`, the standard library's `.cmi` files and
 its modules, and the `primitives` list.
 
 **The disk image** `system/disk.img` is the demo's hard disk, mounted at
-`/home/user` by `fatfs`:
+`/mnt/disk0` by `fatfs`, its folders at `/etc`, `/home`, `/var` and
+`/usr/local` (`tools/disk-folders.sh` makes them):
 
 ```
   mkfs.fat -C -F 32 -n MYNOS disk.img 262144     a 256 MB FAT32 image

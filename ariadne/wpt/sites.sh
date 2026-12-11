@@ -18,7 +18,7 @@ cp "$TREE/system/disk.img" "$OUT/disk.img"
 mmd -i "$OUT/disk.img" ::/local/bin 2>/dev/null || true
 mcopy -o -i "$OUT/disk.img" "${ARIADNE_BYTE:-$TREE/ariadne/ariadne.byte}" ::/local/bin/ariadne.byte
 # COPY: "LOCAL:NAME ..." files put on the disk (file:///home/user/NAME)
-for c in ${COPY:-}; do mcopy -o -i "$OUT/disk.img" "${c%%:*}" "::/${c#*:}"; done
+for c in ${COPY:-}; do mcopy -o -i "$OUT/disk.img" "${c%%:*}" "::/home/user/${c#*:}"; done
 trap 'python3 "$HERE/drive.py" do "$TREE" "$OUT/vm" quit >/dev/null 2>&1 || true; [ -n "${KEEP_DISK:-}" ] || rm -f "$OUT/disk.img"' EXIT
 # (virtio's network card and disk, as run-demo.sh's x86-64 default and
 # run.sh's: the NE2000 takes about a second a connection, virtio 0.1 s)

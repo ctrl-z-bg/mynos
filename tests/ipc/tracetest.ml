@@ -37,8 +37,8 @@ let has s p =
 
 let work machine =
   let c = Fs.connect (machine ^ "/fatfs") in
-  ignore (Fs.call c (Fs.List "ipc"));
-  let fd = Fs.call c (Fs.Open ("ipc/hello.txt", 0)) in
+  ignore (Fs.call c (Fs.List "etc/ipc"));
+  let fd = Fs.call c (Fs.Open ("etc/ipc/hello.txt", 0)) in
   ignore (Fs.call c (Fs.Read (fd, 100)));
   Fs.call c (Fs.Close fd)
 
@@ -49,7 +49,7 @@ let bridge_marks (r : Tracer.recording) =
 let () =
   let machine = Sys.argv.(1) in
   if Array.length Sys.argv > 2 && Sys.argv.(2) = "list" then begin
-    (match Fs.call (Fs.connect (machine ^ "/fatfs")) (Fs.List "ipc") with
+    (match Fs.call (Fs.connect (machine ^ "/fatfs")) (Fs.List "etc/ipc") with
      | l -> Printf.printf "tracetest: %d files on %s\n%!" (List.length l) machine
      | exception e -> Printf.printf "tracetest: list: %s\n%!" (message e));
     (match work machine with

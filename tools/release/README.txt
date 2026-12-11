@@ -39,7 +39,7 @@ Options (./run-mynos.sh --help):
                  virtio's (far slower under KVM)
   --display UI  QEMU's window: sdl by default with sound (QEMU's gtk
                  window could freeze while the card played), or gtk...
-  --reset-disk   start /disk again, empty
+  --reset-disk   start /home/user again, empty
   -- OPTIONS     passed to QEMU (e.g. -- -display none, with --serial)
 
 
@@ -47,16 +47,16 @@ What to try
 -----------
 
   help                 the shell's commands
-  ls /disk; edit /disk/notes.txt     a file of your own (Ctrl-S, Ctrl-Q)
+  ls /home/user; edit /home/user/notes.txt     a file of your own (Ctrl-S, Ctrl-Q)
   ocaml                the OCaml toplevel (#quit;; to leave)
-  trace ls /disk       what the processes said to each other
+  trace ls /home/user       what the processes said to each other
   ps; log              the processes; the kernel's messages
   version              this version
   gui                  the graphical session: the Tour explains how an
                        operating system works, with MyNOS as the specimen
   shutdown             turns the machine off
 
-/disk is the file disk.img here: what you save there is kept between
+/home/user is the file disk.img here: what you save there is kept between
 runs. / is the system, read-only; /tmp is in memory.
 
 
@@ -65,7 +65,7 @@ Language models (optional)
 
 The agent, llm and ask need a model: copy llm.env.example to llm.env
 here, put in your key, and run again (run-mynos.sh copies it into the
-disk if mtools' mcopy is installed); or write /disk/llm.env with edit,
+disk if mtools' mcopy is installed); or write /etc/secrets/llm.env with edit,
 inside MyNOS. Without it, everything else works.
 
 

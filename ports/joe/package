@@ -11,9 +11,9 @@ LICENSE=GPL-2.0-only
 ARCHS='i386 x86_64 aarch64'
 joe_data=
 for joe_a in i386 x86_64 aarch64; do
-    [ -d build/joe-$joe_a/stage/disk/pkg/joe/share/joe ] && { joe_data=build/joe-$joe_a/stage/disk/pkg/joe; break; }
+    [ -d build/joe-$joe_a/stage/usr/local/pkg/joe/share/joe ] && { joe_data=build/joe-$joe_a/stage/usr/local/pkg/joe; break; }
 done
-FILES='build/joe-$ARCH/stage/disk/pkg/joe/bin/joe:bin/joe'
+FILES='build/joe-$ARCH/stage/usr/local/pkg/joe/bin/joe:bin/joe'
 if [ -n "$joe_data" ]; then
     for joe_f in $(cd $joe_data && find etc/joe share/joe -type f | LC_ALL=C sort); do
         FILES="$FILES $joe_data/$joe_f:$joe_f"

@@ -1026,7 +1026,7 @@ filewin_ok=
 if [ -f tests/clipboard/clipfiles.byte ] && [ -f tests/fat/fat16.img ]; then
     : > "$tmp/logfw"
     cp tests/fat/fat16.img tests/fat/run-files.img
-    tools/in-container.sh dev sh -c "mcopy -i tests/fat/run-files.img tests/clipboard/clipfiles.byte ::/"
+    tools/in-container.sh dev sh -c "mcopy -i tests/fat/run-files.img tests/clipboard/clipfiles.byte ::/home/user/"
     DISK=tests/fat/run-files.img MEM=256 POINTER=mouse tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         system/ramdisk.dsk \
@@ -1102,9 +1102,9 @@ if [ -f system/ramdisk.dsk ] && [ -f tests/fat/fat16.img ] && command -v dash >/
     for n in control words subst functions status; do
         cp "tests/sh/scripts/$n.sh" "$w/"
         (cd "$w" && HOME=/home/user dash "$n.sh" A "B C" > "$n.want" 2>/dev/null; echo "status $?" >> "$n.want")
-        tools/in-container.sh dev mcopy -i $sdisk "tests/sh/scripts/$n.sh" "::/$n.sh"
+        tools/in-container.sh dev mcopy -i $sdisk "tests/sh/scripts/$n.sh" "::/home/user/$n.sh"
     done
-    tools/in-container.sh dev mcopy -i $sdisk tests/sh/pipes.sh tests/ipc/late.byte ::/
+    tools/in-container.sh dev mcopy -i $sdisk tests/sh/pipes.sh tests/ipc/late.byte ::/home/user/
     MEM=256 DISK=$sdisk tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         system/ramdisk.dsk \
@@ -1337,17 +1337,18 @@ PY
     tools/type-keys.py "$tmp/mon-g" '{end}{backspace}{backspace}{backspace}{backspace}{backspace}{backspace}{backspace}{backspace}{backspace}{backspace}{backspace}{backspace}{backspace}{backspace}/home/user/old-boot.trc'
     click 364 117; sleep 5
     mon "screendump $tmp/gui17.ppm"
-    # Files (the menu's eighth item, at 40,70): /tmp, aw.txt (the agent's),
-    # Copy; /home/user, Paste, Open (viewed); Back, New folder "newdir". The
-    # copy and the folder are checked from text mode
+    # Files (the menu's eighth item, at 40,70): /tmp (the third place),
+    # aw.txt (the agent's), Copy; Home (the first: /home/user), Paste, Open
+    # (viewed); Back, New folder "newdir". The copy and the folder are
+    # checked from text mode
     click 20 10; sleep 1; click 40 193
-    # (its content drawn too, "/ RAM disk" chosen among the places: on a
+    # (its content drawn too, "/ RAM disk", the second place, chosen: on a
     # machine loaded by every lane, or aarch64's, the window was white for
     # seconds; the System window under it has a header where Files has its)
-    waitpx 30 'px(500, 59) == 0x2D6CA2 and sum(1 for x in range(52, 212, 4) if px(x, 150) == 0x2D6CA2) > 20'; sleep 1
+    waitpx 30 'px(500, 59) == 0x2D6CA2 and sum(1 for x in range(52, 212, 4) if px(x, 174) == 0x2D6CA2) > 20'; sleep 1
     mon "screendump $tmp/gui18.ppm"
-    click 100 175; sleep $((2 * slow)); click 324 201; sleep $slow; click 642 125; sleep $slow
-    click 100 199; sleep $((2 * slow)); click 762 125; sleep $((2 * slow)); click 310 125; sleep $((2 * slow))
+    click 100 199; sleep $((2 * slow)); click 324 201; sleep $slow; click 642 125; sleep $slow
+    click 100 151; sleep $((2 * slow)); click 762 125; sleep $((2 * slow)); click 310 125; sleep $((2 * slow))
     mon "screendump $tmp/gui19.ppm"
     click 848 161; sleep $slow; click 400 125; sleep $slow
     tools/type-keys.py "$tmp/mon-g" 'newdir\n'; sleep $((2 * slow))
@@ -1812,7 +1813,7 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     printf '10.0.9.1/24\n' > "$w/a.address"; printf '10.0.9.2/24\n' > "$w/b.address"
     for m in a b; do
         cp tests/fat/fat16.img "$w/$m.img"
-        tools/in-container.sh dev sh -c "mmd -i $w/$m.img ::/etc/ipc && mcopy -i $w/$m.img $w/$m/* ::/etc/ipc/ && mcopy -i $w/$m.img $w/pkg/nettools.byte ::/home/user/nettools.byte && mcopy -i $w/$m.img tests/ipc/ipctest.byte ::/home/user/ipctest.byte && mcopy -i $w/$m.img tests/ipc/wintest.byte ::/home/user/wintest.byte && mcopy -i $w/$m.img tests/ipc/whotest.byte ::/home/user/whotest.byte && mcopy -i $w/$m.img tests/ipc/tracetest.byte ::/home/user/tracetest.byte && mcopy -i $w/$m.img $w/wincheck.sh ::/home/user/wincheck.sh && mcopy -i $w/$m.img $w/$m.address ::/etc/address && mcopy -i $w/$m.img tests/ipc/fakellm.byte ::/home/user/fakellm.byte && mcopy -i $w/$m.img $w/llm.env $w/agent.env $w/plain.env $w/plan.txt ::/ && mcopy -i $w/$m.img $w/$m-board.env ::/etc/board.env"
+        tools/in-container.sh dev sh -c "mmd -i $w/$m.img ::/etc/ipc && mcopy -i $w/$m.img $w/$m/* ::/etc/ipc/ && mcopy -i $w/$m.img $w/pkg/nettools.byte ::/home/user/nettools.byte && mcopy -i $w/$m.img tests/ipc/ipctest.byte ::/home/user/ipctest.byte && mcopy -i $w/$m.img tests/ipc/wintest.byte ::/home/user/wintest.byte && mcopy -i $w/$m.img tests/ipc/whotest.byte ::/home/user/whotest.byte && mcopy -i $w/$m.img tests/ipc/tracetest.byte ::/home/user/tracetest.byte && mcopy -i $w/$m.img $w/wincheck.sh ::/home/user/wincheck.sh && mcopy -i $w/$m.img $w/$m.address ::/etc/address && mcopy -i $w/$m.img tests/ipc/fakellm.byte ::/home/user/fakellm.byte && mcopy -i $w/$m.img $w/llm.env ::/etc/secrets/ && mcopy -i $w/$m.img $w/agent.env ::/etc/ && mcopy -i $w/$m.img $w/plain.env $w/plan.txt ::/home/user/ && mcopy -i $w/$m.img $w/$m-board.env ::/etc/board.env"
     done
     seg=230.0.0.1:47631
     qpids=
@@ -2324,7 +2325,7 @@ sys.stdout.buffer.write(bytes(cells))' > "$1"
         grep -q 'sh(.*-> fatfs(.*fs/1 Open ("Makefile", 0)' "$tmp/7$p7-calls.txt" &&
             grep -q "^ .*  fatfs(.*-> $disk_drv(.*block/1 Read" "$tmp/7$p7-calls.txt" && trace_calls=yes
         for r in r1 r2; do
-            tools/in-container.sh dev mtype -i $img ::/$r.txt \
+            tools/in-container.sh dev mtype -i $img ::/home/user/$r.txt \
                 2>/dev/null > "$tmp/7$p7-$r.txt" || true
         done
         [ -s "$tmp/7$p7-r1.txt" ] && disk_drv=$disk_drv python3 - "$tmp/7$p7-r1.txt" "$tmp/7$p7-r2.txt" <<'PY' && disk_reads="$(cat "$tmp/7$p7-r-counts")"
@@ -3065,7 +3066,7 @@ if [ -f system/ramdisk.dsk ]; then
     expect "717897987691852588770249"                 # scheme
     expect "Purpose Installs packages: demos"         # man
     expect "Directions: north, south"                 # minotaur
-    expect "%  /home/user"                                 # df
+    expect "%  /mnt/disk0"                                 # df: the disk, whole
     expect "clip-ok"                                  # clip, the clipboard service
     # top's processors (mynos-vva4), with one kept busy: that one near
     # 100%, the others low (where there are several: x86-64, AArch64)

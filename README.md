@@ -178,8 +178,8 @@ the standard system, like `tools/run-demo.sh`. See the scripts for details.
 ## Using it
 
 `tools/run-demo.sh` opens QEMU's window on MyNOS's shell; `help` lists the
-commands. `/home/user` is a FAT disk image (`system/disk.img`) kept across
-boots; `/tmp` is in memory; `/` is the read-only RAM disk. `shutdown`
+commands. `/home/user` (your files), `/etc`, `/var` and `/usr/local` are
+folders of a FAT disk image (`system/disk.img`) kept across boots; `/tmp` is in memory; `/` is the read-only RAM disk. `shutdown`
 turns the machine off (QEMU ends), `shutdown -r` restarts it; `gui`
 starts the graphical session.
 

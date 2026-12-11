@@ -7,7 +7,7 @@
 #
 # Usage: ports/qemacs/build.sh [ARCH]     (x86_64, the default; i386; aarch64)
 # Needs that architecture's MyNOS built first. What goes on MyNOS:
-# build/qemacs-ARCH/stage/disk/pkg/qemacs (bin/qe, share/qe).
+# build/qemacs-ARCH/stage/usr/local/pkg/qemacs (bin/qe, share/qe).
 set -eu
 cd "$(dirname "$0")/../.."
 arch=${1:-x86_64}
@@ -49,6 +49,6 @@ tools/in-container.sh $image sh -c "cd $w/qemacs &&
      --disable-tiny > ../configure.log 2>&1 &&
   make -j4 qe LDFLAGS='$ldflags -L/mynos/$tree/mynos-lib/lib' EXTRALIBS='-lmynos -lm' > ../make.log 2>&1" ||
     { tail -30 $w/configure.log $w/make.log 2>/dev/null; exit 1; }
-mkdir -p $w/stage/disk/pkg/qemacs/bin
-cp $w/qemacs/qe $w/stage/disk/pkg/qemacs/bin/qe
-ls -l $w/stage/disk/pkg/qemacs/bin/
+mkdir -p $w/stage/usr/local/pkg/qemacs/bin
+cp $w/qemacs/qe $w/stage/usr/local/pkg/qemacs/bin/qe
+ls -l $w/stage/usr/local/pkg/qemacs/bin/

@@ -1,6 +1,6 @@
 # The package utils (tools/pkg-build.sh): the text and file commands that
 # sh does not have, in one program; each command a script of one line
-# that runs it (#!/disk/bin/utils.byte)
+# that runs it (#!/usr/local/bin/utils.byte)
 NAME=utils
 VERSION=1.5
 DESCRIPTION='Commands for text and files: grep, wc, head, tail, sort, uniq, find, du, hexdump, tree, clip; top and htop, the processes at work'

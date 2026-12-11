@@ -5,7 +5,7 @@
 #
 # Usage: ports/joe/build.sh [ARCH]     (i386, the default; x86_64; aarch64)
 # Needs that architecture's MyNOS built first. What goes on MyNOS:
-# build/joe-ARCH/stage/disk/pkg/joe (bin/joe, and its rc, syntax and
+# build/joe-ARCH/stage/usr/local/pkg/joe (bin/joe, and its rc, syntax and
 # charmap files in share/joe and etc/joe).
 set -eu
 cd "$(dirname "$0")/../.."
@@ -44,8 +44,8 @@ tools/in-container.sh $image sh -c "cd $w/$v &&
   make install DESTDIR=/mynos/$w/stage > ../install.log 2>&1" ||
     { tail -30 $w/configure.log $w/make.log $w/install.log 2>/dev/null; exit 1; }
 # MyNOS's own: Zeta's syntax (ports/joe/files/zeta.jsf), for *.zt
-cp ports/joe/files/zeta.jsf $w/stage/disk/pkg/joe/share/joe/syntax/
-cat >> $w/stage/disk/pkg/joe/etc/joe/ftyperc <<'END'
+cp ports/joe/files/zeta.jsf $w/stage/usr/local/pkg/joe/share/joe/syntax/
+cat >> $w/stage/usr/local/pkg/joe/etc/joe/ftyperc <<'END'
 
  Zeta, MyNOS's language for games on Z80 machines (packages/zeta)
 [zeta]
@@ -55,4 +55,4 @@ cat >> $w/stage/disk/pkg/joe/etc/joe/ftyperc <<'END'
 -highlighter_context
 -hash_comment
 END
-ls -l $w/stage/disk/pkg/joe/bin/
+ls -l $w/stage/usr/local/pkg/joe/bin/

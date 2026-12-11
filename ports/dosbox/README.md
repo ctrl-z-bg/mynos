@@ -5,15 +5,15 @@ VGA, a Sound Blaster) with DOS, in a window of the graphical session.
 
 ## Use
 
-1. Put the DOS programs and games in `/disk/dos`: it is drive C:.
+1. Put the DOS programs and games in `/home/user/dos`: it is drive C:.
 2. In a Terminal of the graphical session, type `dosbox`: the DOS prompt
    opens in its own window, at `C:\>`.
 3. Type the program's name. `exit` closes DOSBox.
 
-Its settings are in `/disk/.dosbox/dosbox-0.74-3.conf` (put there when the
+Its settings are in `/home/user/.dosbox/dosbox-0.74-3.conf` (put there when the
 package is installed, and left there when it is removed): the window's
 scaler, the processor's speed (`cycles`), the sound card, and, in
-`[autoexec]`, the commands run at the start (`mount c /disk/dos`).
+`[autoexec]`, the commands run at the start (`mount c /home/user/dos`).
 
 The keys are the PC's: F1-F12, Alt, Ctrl and Shift alone reach DOS
 programs.

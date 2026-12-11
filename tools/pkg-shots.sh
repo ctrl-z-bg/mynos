@@ -46,7 +46,7 @@ port=47110
 printf 'http://10.0.2.2:%s/\n' $port > "$w/url"
 copy="mmd -i $w/disk.img ::/local/pkg && mcopy -i $w/disk.img $w/url ::/local/pkg/url"
 if [ -d "$src/shots" ]; then
-    copy="$copy && mmd -i $w/disk.img ::/$name && mcopy -s -i $w/disk.img $src/shots/* ::/$name/"
+    copy="$copy && mmd -i $w/disk.img ::/home/user/$name && mcopy -s -i $w/disk.img $src/shots/* ::/home/user/$name/"
 fi
 if [ $AGENT = 1 ] && [ -f llm.env ]; then
     cp llm.env "$w/llm.env"

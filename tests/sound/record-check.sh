@@ -75,7 +75,7 @@ said "nobody records"; said "process $pid records"; said "record: process $pid i
 if grep -aq 'frames lost' "$d/log"; then echo "record-check: frames lost"; exit 1; fi
 echo "  3 s recorded in $(((t1 - t0) / 1000000)) ms (the command typed and started, too)"
 [ $((t1 - t0)) -ge 3000000000 ] || { echo "record-check: faster than the time it recorded"; exit 1; }
-for f in a b c e f; do mcopy -n -i "$d/disk.img" "::/$f.wav" "$d/$f.wav" 2>/dev/null || echo "record-check: no $f.wav"; done
+for f in a b c e f; do mcopy -n -i "$d/disk.img" "::/home/user/$f.wav" "$d/$f.wav" 2>/dev/null || echo "record-check: no $f.wav"; done
 python3 - "$d" <<'PY'
 import struct, sys, os
 bad = 0

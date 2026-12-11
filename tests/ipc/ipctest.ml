@@ -60,19 +60,19 @@ let () =
    | d -> check "describe" (d.Ipc.protocol = "fs/1") (fun () -> d.Ipc.protocol)
    | exception e -> check "describe" false (fun () -> message e));
   let c = Fs.connect fatfs in
-  (match Fs.call c (Fs.List "ipc") with
+  (match Fs.call c (Fs.List "etc/ipc") with
    | l -> check "list" (List.mem ("hello.txt", 12) l && List.mem ("big.bin", 100000) l)
             (fun () -> String.concat " " (List.map (fun (n, s) -> Printf.sprintf "%s:%d" n s) l))
    | exception e -> check "list" false (fun () -> message e));
   (match
-     let fd = Fs.call c (Fs.Open ("ipc/hello.txt", 0)) in
+     let fd = Fs.call c (Fs.Open ("etc/ipc/hello.txt", 0)) in
      let s = Fs.call c (Fs.Read (fd, 100)) in
      Fs.call c (Fs.Close fd); s
    with
    | s -> check "read" (s = "hello, ipc!\n") (fun () -> String.escaped s)
    | exception e -> check "read" false (fun () -> message e));
   (match
-     let fd = Fs.call c (Fs.Open ("ipc/big.bin", 0)) in
+     let fd = Fs.call c (Fs.Open ("etc/ipc/big.bin", 0)) in
      let b = Buffer.create 100000 in
      let rec go () = match Fs.call c (Fs.Read (fd, Fs.io_max)) with
        | "" -> () | s -> Buffer.add_string b s; go () in
@@ -84,9 +84,9 @@ let () =
      let expected = String.init 100000 (fun i -> Char.chr (i mod 251)) in
      check "read big" (s = expected) (fun () -> Printf.sprintf "%d bytes" (String.length s))
    | exception e -> check "read big" false (fun () -> message e));
-  let m = refused (fun () -> Fs.call c (Fs.Open ("ipc/new.txt", Fs.o_write lor Fs.o_creat))) in
+  let m = refused (fun () -> Fs.call c (Fs.Open ("etc/ipc/new.txt", Fs.o_write lor Fs.o_creat))) in
   check "open for writing refused" (starts "read_only" m) (fun () -> m);
-  let m = refused (fun () -> Fs.call c (Fs.Remove "ipc/hello.txt")) in
+  let m = refused (fun () -> Fs.call c (Fs.Remove "etc/ipc/hello.txt")) in
   check "remove refused" (starts "read_only" m) (fun () -> m);
   let m = refused (fun () -> Fs.call (Fs.connect tmpfs) (Fs.List "")) in
   check "not exported" (starts (machine ^ ": not_found") m) (fun () -> m);
